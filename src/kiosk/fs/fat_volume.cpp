@@ -24,7 +24,9 @@
 #include <cwchar>
 #include <cwctype>
 #else
+#include <cerrno>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -34,11 +36,11 @@ namespace {
 const uint32_t kSector = 512U;
 const size_t kMaxFatCacheSectors = 16384U; // 8 MB of clean FAT sectors
 const uint32_t kMaxChainClusters = 1U << 22;
-const char kJournalMagic[8] = {'K', 'S', 'K', 'J', 'R', 'N', 'L', '3'};
-const char kLegacyJournalMagicV2[8] = {'K', 'S', 'K', 'J', 'R', 'N', 'L', '2'};
-const char kJournalEndMagic[8] = {'K', 'S', 'K', 'J', 'E', 'N', 'D', '3'};
+const char kJournalMagic[8] = {'K', 'S', 'K', 'J', 'R', 'N', 'L', '4'};
+const char kJournalMagicPrefix[7] = {'K', 'S', 'K', 'J', 'R', 'N', 'L'}; // Any version
+const char kJournalEndMagic[8] = {'K', 'S', 'K', 'J', 'E', 'N', 'D', '4'};
 const size_t kJournalHeaderSize = 8U + 8U + 8U + 4U + 4U;
-const size_t kJournalEntrySize = 8U + kSector;
+const size_t kJournalEntrySize = 8U + 2U * kSector; // lba | original | new
 const size_t kJournalTrailerSize = 4U + 8U;
 const uint64_t kMaxJournalBytes = 1ULL << 30;
 
@@ -523,11 +525,26 @@ std::FILE* CreateHostFileExclusive(const std::string& path, int posix_mode) {
 #endif
 }
 
+// MISSING only when the OS positively reports absence; permission or I/O errors are UNKNOWN
+// and must never be mistaken for "no journal" / "image deleted".
+enum class HostPathState { MISSING, PRESENT, UNKNOWN };
+
+HostPathState GetHostPathState(const std::string& path) {
+#if defined(_WIN32)
+    if (GetFileAttributesW(Utf8ToWide(path).c_str()) != INVALID_FILE_ATTRIBUTES) return HostPathState::PRESENT;
+    const DWORD err = GetLastError();
+    return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? HostPathState::MISSING
+                                                                       : HostPathState::UNKNOWN;
+#else
+    struct stat st;
+    if (::stat(path.c_str(), &st) == 0) return HostPathState::PRESENT;
+    return (errno == ENOENT || errno == ENOTDIR) ? HostPathState::MISSING : HostPathState::UNKNOWN;
+#endif
+}
+
+// Conservative: anything not confirmed missing counts as present
 bool HostFileExists(const std::string& path) {
-    std::FILE* f = OpenHostFile(path, "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
+    return GetHostPathState(path) != HostPathState::MISSING;
 }
 
 // Moves an unusable journal aside so it is never applied and never blocks the image again.
@@ -545,21 +562,23 @@ void QuarantineJournalFile(const std::string& jpath, const char* reason) {
     LOG_MSG("KIOSK: FAT journal %s not applied (%s); moved to .bad", jpath.c_str(), reason);
 }
 
-// Journal v3 layout:
-//   "KSKJRNL3" | u64 image_bytes | u64 anchor_lba | u32 crc32(anchor sector) | u32 count
-//   | count x { u64 lba | 512 original } | u32 crc32(everything before) | "KSKJEND3"
-// The anchor is the lowest sector the commit does not touch (normally the MBR/boot sector at
-// LBA 0, which the FAT layer never writes). Image size + anchor CRC bind the journal to the
-// image independently of the sectors being rewritten, so recovery can restore every journaled
-// original even when a power cut left a sector half-written, yet still rejects journals that
-// belong to a replaced or resized image.
+// Journal v4 layout:
+//   "KSKJRNL4" | u64 image_bytes | u64 anchor_lba | u32 crc32(anchor sector) | u32 count
+//   | count x { u64 lba | 512 original | 512 new } | u32 crc32(everything before) | "KSKJEND4"
+// Identity: exact image size + CRC of an anchor sector the commit never writes (normally the
+// MBR/boot sector at LBA 0). Per sector, recovery requires every byte to equal either the
+// original or the new byte at that position: true for untouched, fully written and torn
+// sectors alike, but not for a replacement image that happens to share size and anchor.
 // Caller holds the image's exclusive lock.
 enum class JournalReadStatus { MISSING, IO_ERROR, TOO_LARGE, LOADED };
 
 JournalReadStatus ReadJournalFile(const std::string& jpath, std::vector<uint8_t>& out) {
     out.clear();
     std::FILE* jf = OpenHostFile(jpath, "rb");
-    if (!jf) return HostFileExists(jpath) ? JournalReadStatus::IO_ERROR : JournalReadStatus::MISSING;
+    if (!jf) {
+        return GetHostPathState(jpath) == HostPathState::MISSING ? JournalReadStatus::MISSING
+                                                                 : JournalReadStatus::IO_ERROR;
+    }
     const int64_t jsize = HostFileSize(jf);
     bool ok = jsize >= 0 && SeekHostFile(jf, 0);
     if (ok && static_cast<uint64_t>(jsize) > kMaxJournalBytes) {
@@ -587,8 +606,9 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
         return false;
     }
 
-    if (journal.size() >= 8 && std::memcmp(journal.data(), kLegacyJournalMagicV2, 8) == 0) {
-        QuarantineJournalFile(jpath, "journal from an older kiosk build");
+    if (journal.size() >= 8 && std::memcmp(journal.data(), kJournalMagicPrefix, 7) == 0 &&
+        std::memcmp(journal.data(), kJournalMagic, 8) != 0) {
+        QuarantineJournalFile(jpath, "journal format from an older kiosk build");
         return true;
     }
     bool valid = journal.size() >= kJournalHeaderSize + kJournalTrailerSize &&
@@ -616,7 +636,7 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
 
     std::FILE* img = OpenHostFile(image_path, "rb+");
     if (!img) {
-        if (!HostFileExists(image_path)) {
+        if (GetHostPathState(image_path) == HostPathState::MISSING) {
             QuarantineJournalFile(jpath, "image no longer exists");
             return true;
         }
@@ -651,7 +671,8 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
         return true;
     }
 
-    // Same image: restore every journaled original (torn or fully written alike)
+    // Same image: restore every journaled original (torn or fully written alike), but only if
+    // each sector is a byte-wise mix of the journaled original and new contents.
     std::vector<uint32_t> to_restore;
     for (uint32_t i = 0; i < count; ++i) {
         const uint8_t* ent = journal.data() + kJournalHeaderSize + static_cast<size_t>(i) * kJournalEntrySize;
@@ -665,7 +686,17 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
             std::fclose(img);
             return false; // I/O error: keep the journal
         }
-        if (std::memcmp(current, ent + 8, kSector) != 0) to_restore.push_back(i);
+        const uint8_t* orig = ent + 8;
+        const uint8_t* fresh = ent + 8 + kSector;
+        if (std::memcmp(current, orig, kSector) == 0) continue;
+        for (uint32_t b = 0; b < kSector; ++b) {
+            if (current[b] != orig[b] && current[b] != fresh[b]) {
+                std::fclose(img);
+                QuarantineJournalFile(jpath, "image contents differ from what this journal wrote");
+                return true;
+            }
+        }
+        to_restore.push_back(i);
     }
 
     bool ok = true;
@@ -931,6 +962,7 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
         if (it->second.size() != kSector || !ReadSectors(it->first, 1, original)) return false;
         AppendLe64(journal, it->first);
         journal.insert(journal.end(), original, original + kSector);
+        journal.insert(journal.end(), it->second.begin(), it->second.end());
     }
     AppendLe32(journal, Crc32(journal.data(), journal.size()));
     journal.insert(journal.end(), kJournalEndMagic, kJournalEndMagic + 8);
@@ -972,21 +1004,40 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
     // acknowledged; removing the (now inert) file afterwards is mere cleanup.
     bool committed = false;
     if (ok) {
-        if (g_commit_fault_invalidate.exchange(false)) {
-            committed = false; // Test hook: simulate an invalidation failure
-        } else if (std::FILE* inval = OpenHostFile(jpath, "rb+")) {
+        if (std::FILE* inval = OpenHostFile(jpath, "rb+")) {
             const uint8_t zeros[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            committed = SeekHostFile(inval, 0) && std::fwrite(zeros, 1, sizeof(zeros), inval) == sizeof(zeros) &&
-                        SyncHostFile(inval);
+            const bool header_written = SeekHostFile(inval, 0) &&
+                                        std::fwrite(zeros, 1, sizeof(zeros), inval) == sizeof(zeros);
+            // Test hook: the zeroed header reached the file but its fsync "failed"
+            const bool synced = header_written && !g_commit_fault_invalidate.exchange(false) && SyncHostFile(inval);
             std::fclose(inval);
+            committed = header_written && synced;
         }
     }
     if (!committed) {
-        // Roll back immediately (we hold the exclusive lock) and refuse further use
+        // Not acknowledged: undo the applied sectors from the in-memory journal (the on-disk
+        // header may already be zeroed and would no longer be trusted by recovery).
         std::fflush(m_file);
+        bool rolled_back = true;
+        for (size_t i = 0; i < sectors.size() && rolled_back; ++i) {
+            const uint8_t* ent = journal.data() + kJournalHeaderSize + i * kJournalEntrySize;
+            rolled_back = WriteSectorsDirect(ReadLe64(ent), 1, ent + 8);
+        }
+        rolled_back = rolled_back && SyncHostFile(m_file);
         m_failed = true;
-        if (!RecoverOneJournal(m_path, jpath, nullptr)) {
-            LOG_MSG("KIOSK: FAT commit on %s failed and rollback is still pending (journal kept)", m_path.c_str());
+        if (rolled_back) {
+            RemoveHostFile(jpath);
+            SyncParentDirectory(jpath);
+        } else {
+            // Keep the undo log recoverable: rewrite it whole so the next open rolls back
+            bool rewritten = false;
+            if (std::FILE* jf2 = OpenHostFile(jpath, "rb+")) {
+                rewritten = SeekHostFile(jf2, 0) &&
+                            std::fwrite(journal.data(), 1, journal.size(), jf2) == journal.size() && SyncHostFile(jf2);
+                std::fclose(jf2);
+            }
+            LOG_MSG("KIOSK: FAT commit on %s failed; rollback pending at next open (journal %s)", m_path.c_str(),
+                    rewritten ? "rewritten" : "NOT rewritten");
         }
         return false;
     }

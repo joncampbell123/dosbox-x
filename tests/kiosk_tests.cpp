@@ -33,6 +33,12 @@
 #include <fstream>
 #include <iterator>
 #include <thread>
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "dosbox.h"
 #include "SDL.h"
 #include "sqlite3.h"
@@ -5277,12 +5283,13 @@ TEST(KioskFatVolumeTest, PowerTornSectorIsStillRolledBack) {
     EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
     ASSERT_TRUE(TestFileExists(journal));
     {
-        // Tear the first FAT sector (a journaled metadata sector) with garbage
+        // The first journaled sector (FAT 0, sector 0) was fully applied before the cut.
+        // Model a torn write: first half new bytes, second half still the original bytes.
         std::fstream f(hdd.c_str(), std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(static_cast<std::streamoff>(kSynthFat16FatOffset));
-        const std::vector<uint8_t> garbage(512, 0xA7);
-        f.write(reinterpret_cast<const char*>(garbage.data()), 512);
+        f.seekp(static_cast<std::streamoff>(kSynthFat16FatOffset + 256U));
+        f.write(reinterpret_cast<const char*>(original.data() + kSynthFat16FatOffset + 256U), 256);
     }
+    ASSERT_NE(original, TestReadWholeFile(hdd));
     bool rolled_back = false;
     ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
     EXPECT_TRUE(rolled_back);
@@ -5334,9 +5341,9 @@ TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
     const size_t slash = hdd.find_last_of("\\/");
     ASSERT_NE(std::string::npos, slash);
     const std::string alias = hdd.substr(0, slash + 1) + "." + hdd.substr(slash, 1) + hdd.substr(slash + 1);
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     EXPECT_EQ(KioskFileSectorDevice::JournalPathFor(hdd), KioskFileSectorDevice::JournalPathFor(alias));
     std::remove(KioskFileSectorDevice::JournalPathFor(hdd).c_str());
-    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     FatFaultInjectionGuard guard;
     KioskFileSectorDevice::SetCommitFaultInjection(1);
     EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(alias)); // Interrupted via the alias
@@ -5345,6 +5352,86 @@ TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
     EXPECT_FALSE(vfs.OpenImageFile(hdd)); // A reader via the other spelling still refuses the torn image
     ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
     EXPECT_FALSE(KioskFileSectorDevice::HasPendingJournal(alias));
+    std::remove(hdd.c_str());
+}
+
+TEST(KioskFatVolumeTest, ReplacementImageWithSameSizeAndAnchorIsNotRolledBack) {
+    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatrepl.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    std::remove(journal.c_str());
+    std::remove((journal + ".bad").c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    FatFaultInjectionGuard guard;
+    KioskFileSectorDevice::SetCommitFaultInjection(1);
+    EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
+    ASSERT_TRUE(TestFileExists(journal));
+
+    // Same size, same MBR/anchor sector, but a different FAT and root directory
+    std::vector<uint8_t> replacement = TestReadWholeFile(hdd);
+    std::fill(replacement.begin() + kSynthFat16FatOffset,
+              replacement.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes, static_cast<uint8_t>(0x5A));
+    {
+        std::ofstream out(hdd.c_str(), std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(replacement.data()), static_cast<std::streamsize>(replacement.size()));
+    }
+    bool rolled_back = true;
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
+    EXPECT_FALSE(rolled_back);
+    EXPECT_TRUE(TestFileExists(journal + ".bad"));
+    EXPECT_EQ(replacement, TestReadWholeFile(hdd)); // Not a single byte written
+    std::remove((journal + ".bad").c_str());
+    std::remove(hdd.c_str());
+}
+
+namespace {
+bool TestMakeDir(const std::string& p) {
+#if defined(_WIN32)
+    return _mkdir(p.c_str()) == 0;
+#else
+    return mkdir(p.c_str(), 0700) == 0;
+#endif
+}
+bool TestRemoveDir(const std::string& p) {
+#if defined(_WIN32)
+    return _rmdir(p.c_str()) == 0;
+#else
+    return rmdir(p.c_str()) == 0;
+#endif
+}
+} // anonymous namespace
+
+TEST(KioskFatVolumeTest, InaccessibleJournalOrImageKeepsTheJournal) {
+    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatinacc.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    std::remove(journal.c_str());
+
+    // 1. A journal path that exists but cannot be opened as a file is an I/O error, not "absent"
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    ASSERT_TRUE(TestMakeDir(journal));
+    EXPECT_TRUE(KioskFileSectorDevice::HasPendingJournal(hdd));
+    EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd)); // Fails, keeps it
+    FatReadOnlyVfs vfs;
+    EXPECT_FALSE(vfs.OpenImageFile(hdd));                            // Readers still refuse
+    EXPECT_FALSE(KioskFileSectorDevice::PinForGuestSession(hdd));    // Guests still refuse
+    ASSERT_TRUE(TestRemoveDir(journal));
+
+    // 2. An image that exists but cannot be opened must not get its journal quarantined
+    FatFaultInjectionGuard guard;
+    KioskFileSectorDevice::SetCommitFaultInjection(1);
+    EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
+    ASSERT_TRUE(TestFileExists(journal));
+    const std::string parked = hdd + ".parked";
+    std::remove(parked.c_str());
+    ASSERT_EQ(0, std::rename(hdd.c_str(), parked.c_str()));
+    ASSERT_TRUE(TestMakeDir(hdd)); // Present, but not openable as an image
+    EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    EXPECT_TRUE(TestFileExists(journal));
+    EXPECT_FALSE(TestFileExists(journal + ".bad"));
+    ASSERT_TRUE(TestRemoveDir(hdd));
+    ASSERT_EQ(0, std::rename(parked.c_str(), hdd.c_str()));
+    bool rolled_back = false;
+    EXPECT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
+    EXPECT_TRUE(rolled_back);
     std::remove(hdd.c_str());
 }
 
