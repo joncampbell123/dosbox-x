@@ -1022,7 +1022,13 @@ static bool DOS_FindFirstIntoDTA(const char * search,uint16_t attr,bool fcb_find
 		}
 		dta.SetupSearch(drive, (uint8_t)attr, vol_pattern);
 
-		return Drives[drive]->FindFirst("", dta, fcb_findfirst);
+		/* A search for the label keeps its slot as one for a name does, so the next 4Eh in the
+		 * same DTA and the program's end release it; without it the table fills */
+		if (Drives[drive]->FindFirst("", dta, fcb_findfirst)) {
+			RememberCurrentFindSnapshot(drive, dta, strpbrk(vol_pattern, "*?") != NULL);
+			return true;
+		}
+		return false;
 	}
 
 	if (!DOS_MakeName(search,fullsearch,&drive)) return false;
