@@ -562,6 +562,14 @@ void MenuMountDrive(char drive, const char drive2[DOS_PATHLENGTH]) {
 #endif
 
 std::string newstr="";
+
+/* A word holding a space was quoted; DOS_MakeName packs an unquoted name's spaces
+ * (DOS_PathPackName's rule), so the quotes are put back before the call. */
+static std::string DOS_QuotedWord(const std::string& word) {
+	if (word.empty() || word[0]=='"' || word.find(' ')==std::string::npos) return word;
+	return "\"" + word + "\"";
+}
+
 std::string GetNewStr(const char *str) {
     newstr = str?std::string(str):"";
 #if defined(WIN32)
@@ -2046,14 +2054,6 @@ extern PhysPt boot_code_image_load_to;
 extern uint16_t boot_code_image_stack_ss;
 extern uint16_t boot_code_image_stack_sp;
 
-/* A word CommandLine hands a program has lost the quotes it was typed in, and DOS_MakeName
- * packs the spaces of a name that arrives outside them, reaching another file: "PROGRAM FILES"
- * is PROGRAM. A word holding a space was quoted, so it is given its quotes back. */
-static std::string DOS_QuotedWord(const std::string& word) {
-	if (word.empty() || word[0]=='"' || word.find(' ')==std::string::npos) return word;
-	return "\"" + word + "\"";
-}
-
 /*! \brief          BOOT.COM utility to boot a floppy or hard disk device.
  *
  *  \description    Users will use this command to boot a guest operating system from
@@ -2774,7 +2774,7 @@ public:
                             runImgmount("c -u");
                         }
                         drive = 'C';
-                        mount_string = "2 " + temp_line;
+                        mount_string = "2 \"" + temp_line + "\"";
                         runImgmount(mount_string.c_str()); // loadDiskImage() doesn't work well for hard disks
                     }
                     image_count++;
@@ -2865,7 +2865,7 @@ public:
                             runImgmount("c -u");
                         }
                         drive = 'C';
-                        std::string mount_string = "2 " + temp_line;
+                        std::string mount_string = "2 \"" + temp_line + "\"";
                         runImgmount(mount_string.c_str());
                     }
                 }
@@ -10873,7 +10873,7 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_LOADROM_BASIC_LOADED","BASIC ROM loaded.\n");
     MSG_Add("PROGRAM_BIOSTEST_HELP","Boots into a BIOS image for running CPU tester BIOS.\n\nBIOSTEST image_file\n");
     MSG_Add("PROGRAM_BIOSTEST_SPECIFY_FILE","Must specify BIOS file to load.\n");
-    MSG_Add("PROGRAM_BIOSTEST_OPEN_ERROR","Can't open a file");
+    MSG_Add("PROGRAM_BIOSTEST_OPEN_ERROR","Can't open a file\n");
     MSG_Add("PROGRAM_BIOSTEST_TOO_LARGE", "BIOS File too large");
     MSG_Add("VHD_ERROR_OPENING", "Could not open the specified VHD file.\n");
     MSG_Add("VHD_INVALID_DATA", "The specified VHD file is corrupt and cannot be opened.\n");
@@ -11198,7 +11198,7 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_DELTREE_HELP",
            "Deletes a directory and all the subdirectories and files in it.\n\n"
            "To delete one or more files and directories:\n"
-           "DELTREE [/Y] [drive:]path [[drive:]path[...]]\n\n"
+           "DELTREE [/Y] [drive:]path\n\n"
            "  /Y              Suppresses prompting to confirm you want to delete\n"
            "                  the subdirectory.\n"
            "  [drive:]path    Specifies the name of the directory you want to delete.\n\n"

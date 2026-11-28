@@ -211,12 +211,11 @@ static void StripSpaces(char*&args,char also) {
 		args++;
 }
 
-/* With long file names off a name keeps a space inside it, so a second word after MD's, RD's or
- * DEL's name would become part of that name. COMMAND.COM refuses it and does nothing (MS-DOS 6.22
- * and 7.10: "Too many parameters - BAR" for MD FOO BAR). A name in quotes, the emulator's own way
- * to pass one with a space, stays one word. Returns the second word, cut at its end, or NULL. */
+/* MS-DOS refuses a second word on MD, RD and DEL and does nothing: "Too many parameters - BAR"
+ * for MD FOO BAR, on 6.22 and 7.10 alike, long file names on or off. A name in quotes, the
+ * emulator's own way to pass one with a space, stays one word. Returns the second word, cut at
+ * its end, or NULL. */
 static char* SecondWord(char* args) {
-	if (uselfn) return NULL;
 	bool quoted = false;
 	for (char* p = args; *p; p++) {
 		if (*p == '"') quoted = !quoted;
@@ -953,9 +952,8 @@ void DOS_Shell::CMD_DELTREE(char * args) {
 		WriteOut(MSG_Get("SHELL_MISSING_PARAMETER"));
 		return;
 	}
-	/* A name DOS holds with a space is one word only in quotes: MS-DOS's DELTREE deletes
-	 * nothing for `DELTREE A B` and the folder for `DELTREE "A B"`, as MD, RD and DEL refuse
-	 * the second word */
+	/* DELTREE refuses a second word as MD, RD and DEL do: a name DOS holds with a space is one
+	 * word only in quotes */
 	StripSpaces(args);
 	if (char* word = SecondWord(args)) {
 		WriteOut(MSG_Get("SHELL_TOO_MANY_PARAMETERS"), word);
