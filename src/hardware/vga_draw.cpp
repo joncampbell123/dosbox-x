@@ -241,6 +241,7 @@ struct s3drawstream {
 struct s3drawstream S3SSdraw = {0};
 
 static inline bool S3_SecondaryStreamIsRGB(void);
+static void S3_XGA_SecondaryStreamRenderYUVline(void *linep, const unsigned int bpp);
 static void S3_XGA_SecondaryStreamRenderRGB(void *dst, unsigned int dstbpp);
 
 enum {
@@ -1117,12 +1118,17 @@ static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(Bitu vidstart, Bitu 
 /* VGA_Draw_Linear_Line_24_to_32_HWMouse plus the S3 Streams Processor secondary stream when it holds RGB data */
 static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse(Bitu vidstart, Bitu line) {
     uint8_t *ret = VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(vidstart, line);
-    if (S3SSdraw.draw && S3_SecondaryStreamIsRGB()) {
+    if (S3SSdraw.draw) {
         if (ret != TempLine) {
             memcpy(TempLine, ret, vga.draw.width*4);
             ret = TempLine;
         }
-        S3_XGA_SecondaryStreamRenderRGB(ret, 32u);
+        if (S3_SecondaryStreamIsRGB())
+            S3_XGA_SecondaryStreamRenderRGB(ret, 32u);
+#if !MACOSX_SDL1_WEIRD_RGBA /* the YUV code writes 0x00RRGGBB */
+        else
+            S3_XGA_SecondaryStreamRenderYUVline(ret, 32u);
+#endif
     }
     return ret;
 }
@@ -1655,91 +1661,81 @@ void S3_XGA_RenderYUY2MPEG(uint32_t* temp2/*already adjusted to X coordinate in 
     }
 }
 
+/* Horizontal scaling of the secondary stream (MM8190 DDA accumulator, MM8198 K1/K2).
+ * The datasheets define K1 = W0 - 1, K2 = W0 - W1 and the initial accumulator 2(W0 - 1) - (W1 - 1),
+ * where W0 is the source width and W1 the width on screen. That is a Bresenham line from (0,0) to
+ * (W1 - 1, W0 - 1) with doubled terms: for each output pixel, step to the next source pixel if the
+ * accumulator is >= 0 and add 2*K2, else add 2*K1. It visits source pixels 0 to W0 - 1 exactly.
+ * (Adding K1/K2 undoubled made the first step come early, so the last output pixels read past the
+ * end of the source line: a green column of zeroed YUV at the right edge of XingMPEG's video.)
+ * Drivers program K1 = K2 = 0 for 1:1. */
+struct S3SSHScale {
+    bool        unscaled;
+    int32_t     w0,w1;      /* source and output widths */
+    int32_t     acc;        /* Bresenham accumulator (nearest neighbor) */
+
+    S3SSHScale() {
+        const int32_t k1 = (int32_t)vga.s3.streams.ssctl_k1_hscale;
+        const int32_t k2 = (int32_t)vga.s3.streams.ssctl_k2_hscale;
+        unscaled = (k1 == 0 && k2 == 0);
+        w0 = k1 + 1;
+        w1 = w0 - k2;
+        if (w1 < 1) w1 = 1;
+        acc = vga.s3.streams.ssctl_dda_haccum;
+    }
+    /* nearest neighbor: source pixel for this output pixel, then advance */
+    int32_t next_nearest(int32_t &src) {
+        const int32_t r = src;
+        if (unscaled) { src++; return r; }
+        if (acc >= 0) { src++; acc += 2 * (int32_t)vga.s3.streams.ssctl_k2_hscale; }
+        else          { acc += 2 * (int32_t)vga.s3.streams.ssctl_k1_hscale; }
+        if (src > w0 - 1) src = w0 - 1;
+        return r;
+    }
+};
+
 void S3_XGA_YUY2HProc(unsigned char *dst3yuv,uint32_t vram,int count) {
-    /* nearest neighbor */
-    if (vga.s3.streams.ssctl_sfc == 0) {
-        int32_t haccum = vga.s3.streams.ssctl_dda_haccum;
-        int o = 0;
+    S3SSHScale hs;
+    int o = 0;
 
-        /* To explain the reads below, data in VRAM is 8-bit Y U Y V.
-         * This is a way to nearest neighbor read while stepping across
-         * Y U Y V properly. */
+    /* Data in VRAM is 8-bit Y U Y V: pixel n has Y at 2n and shares U/V at (n & ~1) * 2 + 1 / + 3 */
+    if (hs.unscaled || vga.s3.streams.ssctl_sfc == 0) {
+        /* nearest neighbor */
+        int32_t src = 0;
+
         while (count-- > 0) {
-            dst3yuv[o+0] = S3StreamVRAMRead8(vram+0);             // Y
-            dst3yuv[o+1] = S3StreamVRAMRead8((vram&(~3u))+1);     // U
-            dst3yuv[o+2] = S3StreamVRAMRead8((vram&(~3u))+3);     // V
+            const uint32_t px = (uint32_t)hs.next_nearest(src);
+            const uint32_t y = vram + px * 2u;
+            dst3yuv[o+0] = S3StreamVRAMRead8(y);             // Y
+            dst3yuv[o+1] = S3StreamVRAMRead8((y&(~3u))+1);   // U
+            dst3yuv[o+2] = S3StreamVRAMRead8((y&(~3u))+3);   // V
             o += 3;
-
-            haccum += vga.s3.streams.ssctl_k1_hscale;
-            if (haccum >= 0) {
-                haccum -= vga.s3.streams.ssctl_k1_hscale;
-                haccum += vga.s3.streams.ssctl_k2_hscale;
-                vram += 2;
-            }
         }
     }
     else {
-        /* linear interpolation */
+        /* linear interpolation at the exact source position i * (W0 - 1) / (W1 - 1), never reading
+         * past the last source pixel (W0 - 1) or the last U/V pair ((W0 - 1) / 2) */
+        const uint32_t den = (hs.w1 > 1) ? (uint32_t)(hs.w1 - 1) : 1u;
+        const uint32_t lastpx = (uint32_t)(hs.w0 - 1);
+        const uint32_t lastuv = lastpx / 2u;
+        uint32_t num = 0;
 
-        /* Y */
-        {
-            int32_t haccum = vga.s3.streams.ssctl_dda_haccum;
-            uint32_t lv = vram;
-            int lc = count;
-            int o = 0;
-            int a = 0;
-            int adiv;
+        while (count-- > 0) {
+            /* Y */
+            const uint32_t px = num / den;
+            const uint32_t ya = ((num % den) * 256u) / den;
+            const uint32_t px1 = (px < lastpx) ? (px + 1u) : lastpx;
+            dst3yuv[o+0] = (unsigned char)(((S3StreamVRAMRead8(vram + px * 2u) * (256u - ya)) + (S3StreamVRAMRead8(vram + px1 * 2u) * ya) + 128u) >> 8u);
 
-            adiv = vga.s3.streams.ssctl_k1_hscale - vga.s3.streams.ssctl_k2_hscale;
-            if (adiv == 0) adiv = 1;
+            /* U and V, half resolution: position num / (2 * den) in U/V pairs */
+            const uint32_t uv = num / (2u * den);
+            const uint32_t ca = ((num % (2u * den)) * 256u) / (2u * den);
+            const uint32_t uv1 = (uv < lastuv) ? (uv + 1u) : lastuv;
+            dst3yuv[o+1] = (unsigned char)(((S3StreamVRAMRead8(vram + uv * 4u + 1u) * (256u - ca)) + (S3StreamVRAMRead8(vram + uv1 * 4u + 1u) * ca) + 128u) >> 8u);
+            dst3yuv[o+2] = (unsigned char)(((S3StreamVRAMRead8(vram + uv * 4u + 3u) * (256u - ca)) + (S3StreamVRAMRead8(vram + uv1 * 4u + 3u) * ca) + 128u) >> 8u);
+            o += 3;
 
-            while (lc-- > 0) {
-                if (adiv != 0) {
-                    a = 256 + ((haccum * 0x100) / adiv);
-                    if (a < 0) a = 0;
-                    if (a > 255) a = 255;
-                }
-
-                dst3yuv[o+0] = ((S3StreamVRAMRead8(lv+0) * (256-a)) + (S3StreamVRAMRead8(lv+2) * a) + 128) >> 8;                // Y
-                o += 3;
-
-                haccum += vga.s3.streams.ssctl_k1_hscale;
-                if (haccum >= 0) {
-                    haccum -= vga.s3.streams.ssctl_k1_hscale;
-                    haccum += vga.s3.streams.ssctl_k2_hscale;
-                    lv += 2;
-                }
-            }
-        }
-
-        /* U and V */
-        {
-            int32_t haccum = vga.s3.streams.ssctl_dda_haccum * 2; /* U and V have half resolution, modify DDA appropriately */
-            int o = 0;
-            int a = 0;
-            int adiv;
-
-            adiv = (vga.s3.streams.ssctl_k1_hscale - vga.s3.streams.ssctl_k2_hscale) * 2;
-            if (adiv == 0) adiv = 1;
-
-            while (count-- > 0) {
-                if (adiv != 0) {
-                    a = 256 + ((haccum * 0x100) / adiv);
-                    if (a < 0) a = 0;
-                    if (a > 255) a = 255;
-                }
-
-                dst3yuv[o+1] = ((S3StreamVRAMRead8(vram+1) * (256-a)) + (S3StreamVRAMRead8(vram+5) * a)) >> 8;                  // U
-                dst3yuv[o+2] = ((S3StreamVRAMRead8(vram+3) * (256-a)) + (S3StreamVRAMRead8(vram+7) * a)) >> 8;                  // V
-                o += 3;
-
-                haccum += vga.s3.streams.ssctl_k1_hscale;
-                if (haccum >= 0) {
-                    haccum -= vga.s3.streams.ssctl_k1_hscale * 2;
-                    haccum += vga.s3.streams.ssctl_k2_hscale * 2;
-                    vram += 4;
-                }
-            }
+            num += (uint32_t)(hs.w0 - 1);
         }
     }
 }
@@ -1761,17 +1757,14 @@ static void S3_XGA_SecondaryStreamRenderRGB(void *dst, unsigned int dstbpp) {
     if (S3SSdraw.currentline >= S3SSdraw.starty && S3SSdraw.currentline < S3SSdraw.endy) {
         static const unsigned int srcbytes[8] = { 2, 2, 2, 2, 2, 2, 3, 4 };
         const unsigned int sb = srcbytes[S3SSdraw.pixfmt];
-        const int32_t k1 = vga.s3.streams.ssctl_k1_hscale;
-        const int32_t k2 = vga.s3.streams.ssctl_k2_hscale;
-        const bool unscaled = (k1 == 0 && k2 == 0); /* drivers program 0/0 for 1:1 */
-        int32_t haccum = vga.s3.streams.ssctl_dda_haccum;
-        uint32_t lv = S3SSdraw.vmem_addr;
+        S3SSHScale hs;
+        int32_t src = 0;
         unsigned int endx = S3SSdraw.endx;
 
         if (endx > vga.draw.width) endx = (unsigned int)vga.draw.width;
 
         for (unsigned int x = S3SSdraw.startx; x < endx; x++) {
-            const uint32_t a = lv & vga.mem.memmask;
+            const uint32_t a = (S3SSdraw.vmem_addr + (uint32_t)hs.next_nearest(src) * sb) & vga.mem.memmask;
             unsigned int r, g, b;
 
             switch (S3SSdraw.pixfmt) {
@@ -1799,17 +1792,6 @@ static void S3_XGA_SecondaryStreamRenderRGB(void *dst, unsigned int dstbpp) {
             else
                 ((uint16_t*)dst)[x] = (uint16_t)(((r >> 3u) << 10u) | ((g >> 3u) << 5u) | (b >> 3u));
 
-            if (unscaled) {
-                lv += sb;
-            }
-            else {
-                haccum += k1;
-                if (haccum >= 0) {
-                    haccum -= k1;
-                    haccum += k2;
-                    lv += sb;
-                }
-            }
         }
 
         /* vertical DDA, as in S3_XGA_SecondaryStreamRender() */
@@ -2187,12 +2169,13 @@ static uint8_t * VGA_Draw_LIN16_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
     }
 }
 
-/* YUV secondary stream over a 15/16bpp primary stream. The YUV code composites into 0x00RRGGBB
- * pixels (color key compare included), so expand the 15/16bpp line, let it draw, and pack the
- * overlay's columns back. Expanding with (v << 3) | (v >> 2) and packing with v >> 3 gives back
- * the same 15/16bpp value, so the pixels around the video are unchanged. Windows 3.1 XingMPEG
- * on the S3 ViRGE/VX driver in 64K colors uses this. */
-static void S3_XGA_SecondaryStreamRenderYUVto16(uint16_t *line, const bool is15) {
+/* YUV secondary stream over a 15/16/24/32bpp primary stream. The YUV code composites into 0x00RRGGBB
+ * pixels (color key compare included), so copy the overlay's columns of the line into tmp[] (expanding
+ * 15/16bpp), let it draw, and copy them back. tmp[] also keeps a window wider than the screen inside
+ * the buffer. Expanding with (v << 3) | (v >> 2) and packing with v >> 3 gives back the same 15/16bpp
+ * value, so the pixels around the video are unchanged. Windows 3.1 XingMPEG on the S3 ViRGE/VX driver
+ * in 64K or 16.7M colors uses this. bpp is 15, 16 or 32 (24bpp modes are drawn as 32-bit lines). */
+static void S3_XGA_SecondaryStreamRenderYUVline(void *linep, const unsigned int bpp) {
     static uint32_t tmp[4096 + 2048];
     const unsigned int width = (unsigned int)vga.draw.width;
     const unsigned int maxw = (unsigned int)(sizeof(tmp) / sizeof(tmp[0]));
@@ -2206,6 +2189,17 @@ static void S3_XGA_SecondaryStreamRenderYUVto16(uint16_t *line, const bool is15)
         return;
     }
     if (endx > width) endx = width;
+
+    uint16_t *line = (uint16_t*)linep;
+    uint32_t *line32 = (uint32_t*)linep;
+    const bool is15 = (bpp == 15);
+
+    if (bpp == 32) {
+        for (unsigned int x = startx; x < endx; x++) tmp[x] = line32[x] & 0xFFFFFFu;
+        S3_XGA_SecondaryStreamRender(tmp);
+        for (unsigned int x = startx; x < endx; x++) line32[x] = (line32[x] & 0xFF000000u) | (tmp[x] & 0xFFFFFFu);
+        return;
+    }
 
     for (unsigned int x = startx; x < endx; x++) {
         const uint16_t p = line[x];
@@ -2248,7 +2242,7 @@ static uint8_t * VGA_Draw_LIN16_Line_HWMouse(Bitu vidstart, Bitu line) {
         if (S3_SecondaryStreamIsRGB())
             S3_XGA_SecondaryStreamRenderRGB(ret, (vga.mode == M_LIN15) ? 15u : 16u);
         else
-            S3_XGA_SecondaryStreamRenderYUVto16((uint16_t*)ret, vga.mode == M_LIN15);
+            S3_XGA_SecondaryStreamRenderYUVline(ret, (vga.mode == M_LIN15) ? 15u : 16u);
     }
     return ret;
 }
@@ -2339,12 +2333,17 @@ static uint8_t * VGA_Draw_LIN32_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
 /* VGA_Draw_LIN32_Line_HWMouse plus the S3 Streams Processor secondary stream when it holds RGB data */
 static uint8_t * VGA_Draw_LIN32_Line_HWMouse(Bitu vidstart, Bitu line) {
     uint8_t *ret = VGA_Draw_LIN32_Line_HWMouse_Base(vidstart, line);
-    if (S3SSdraw.draw && S3_SecondaryStreamIsRGB()) {
+    if (S3SSdraw.draw) {
         if (ret != TempLine) {
             memcpy(TempLine, ret, vga.draw.width*4);
             ret = TempLine;
         }
-        S3_XGA_SecondaryStreamRenderRGB(ret, 32u);
+        if (S3_SecondaryStreamIsRGB())
+            S3_XGA_SecondaryStreamRenderRGB(ret, 32u);
+#if !MACOSX_SDL1_WEIRD_RGBA /* the YUV code writes 0x00RRGGBB */
+        else
+            S3_XGA_SecondaryStreamRenderYUVline(ret, 32u);
+#endif
     }
     return ret;
 }
