@@ -517,6 +517,11 @@ Bitu SVGA_S3_ReadCRTC( Bitu reg, Bitu iolen) {
     case 0x36: /* CR36 Reset State Read 1 */
         return vga.s3.reg_36;
     case 0x37: /* Reset state read 2 */
+        /* ViRGE/VX: bits 6-5 are the amount of memory reserved off-screen (01 = 4MB, 10 = 2MB,
+         * 00/11 = none), which the Windows 3.1 VX driver subtracts from the CR36 size. The 0x2b
+         * value has 01 there, so the driver computed a negative memory size and Windows exited. */
+        if (s3Card == S3_ViRGEVX)
+            return 0x0b;
         return 0x2b;
     case 0x38: /* CR38 Register Lock 1 */
         return vga.s3.reg_lock1;
@@ -745,6 +750,23 @@ void SVGA_Setup_S3Trio(void) {
             vga.s3.reg_36 = 0x7a;       // 8mb fast page mode
         else
             vga.s3.reg_36 = 0x1a;       // 4mb fast page mode
+    }
+
+    /* ViRGE/VX: CR36 bits 6-5 are the memory size: 00 = 2MB, 01 = 4MB, 10 = 6MB, 11 = 8MB.
+     * The values above follow older S3 chips, where 0x1a meant 4MB, but the VX reads that
+     * as 2MB. The VX comes with 2MB to 8MB. */
+    if (s3Card == S3_ViRGEVX) {
+        if (vga.mem.memsize < 2048*1024)
+            vga.mem.memsize = 2048*1024;
+        if (vga.mem.memsize > 8192*1024)
+            vga.mem.memsize = 8192*1024;
+
+        vga.s3.reg_36 &= ~0x60u;
+        if (vga.mem.memsize >= 8192*1024)
+            vga.s3.reg_36 |= 0x60u; // 8MB
+        else if (vga.mem.memsize >= 4096*1024)
+            vga.s3.reg_36 |= 0x20u; // 4MB
+        /* else 2MB: 00 */
     }
 
     PCI_AddSVGAS3_Device();
