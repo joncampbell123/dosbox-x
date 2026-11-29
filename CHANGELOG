@@ -1,4 +1,11 @@
 Next version:
+  - [AI] S3 Trio64V+/ViRGE: the VGA registers 3B0h-3DFh can also be
+    accessed at MMIO offsets 83B0h-83DFh, as in the ViRGE/VX datasheet;
+    only 83D4h, 83D5h and 83DAh were decoded before. The Windows 98 ViRGE
+    driver (S3V.DRV) reads SR18 and the MCLK PLL through 83C4h/83C5h when
+    it decides whether to offer the DirectDraw overlay, and got FFh, so
+    it never offered one and XingMPEG played without the YUV overlay.
+    (joncampbell123)
   - [AI] S3 Trio64V+/ViRGE: in 256-color modes with the Streams Processor
     on (CR67 bits 3-2 = 11), the hardware cursor colors are 24-bit RGB
     from the color stacks instead of palette indexes, as the cursor is

@@ -2550,6 +2550,28 @@ bool S3D_Read(Bitu port, Bitu len, uint32_t &val);
 void S3D_Reset(void);
 void XGA_Write(Bitu port, Bitu val, Bitu len);
 
+/* S3 Trio64V+/ViRGE new MMIO: the VGA registers 3B0h-3DFh are also at MMIO offsets 83B0h-83DFh
+ * (ViRGE/VX datasheet, Table 15-1). 83D4h, 83D5h and 83DAh have their own cases in XGA_Write and
+ * XGA_Read. The Windows 98 S3V.DRV reads SR10/SR11 (MCLK) and SR18 through 83C4h/83C5h when it
+ * decides whether to offer the DirectDraw overlay; reading FFh there turned the overlay off. */
+static bool XGA_IsVGARegMMIO(Bitu port) {
+	return port >= 0x83B0 && port < 0x83E0 && (s3Card == S3_Trio64V || s3Card >= S3_ViRGE);
+}
+
+static void XGA_VGARegMMIOWrite(Bitu port, Bitu val, Bitu len) {
+	for (Bitu i=0;i < len && (port+i) < 0x83E0;i++)
+		IO_WriteB(0x300u + ((port+i) & 0xFFu), (uint8_t)(val >> (i * 8u)));
+}
+
+static Bitu XGA_VGARegMMIORead(Bitu port, Bitu len) {
+	Bitu r = 0;
+	for (Bitu i=0;i < len;i++) {
+		const Bitu b = ((port+i) < 0x83E0) ? IO_ReadB(0x300u + ((port+i) & 0xFFu)) : 0xFFu;
+		r |= b << (i * 8u);
+	}
+	return r;
+}
+
 /* Set interrupt status bits in the ViRGE Subsystem Status register (MM8504 read, bits 6-0).
  * FIXME: The PCI interrupt line is not asserted even if the matching enable bit is set;
  *        software that polls the status bits (such as the S3D Toolkit's flip wait) works. */
@@ -2697,6 +2719,11 @@ void XGA_Write(Bitu port, Bitu val, Bitu len) {
 
 	if (S3_ViRGE_MiscReg(port) != NULL) {
 		S3_ViRGE_MiscRegWrite(port, val, len);
+		return;
+	}
+
+	if (port != 0x83d4 && port != 0x83d5 && XGA_IsVGARegMMIO(port)) {
+		XGA_VGARegMMIOWrite(port, val, len);
 		return;
 	}
 
@@ -3341,6 +3368,9 @@ Bitu XGA_Read(Bitu port, Bitu len) {
 
 	if (S3_ViRGE_MiscReg(port) != NULL)
 		return S3_ViRGE_MiscRegRead(port, len);
+
+	if (port != 0x83d4 && port != 0x83d5 && port != 0x83da && XGA_IsVGARegMMIO(port))
+		return XGA_VGARegMMIORead(port, len);
 
 	switch(port) {
 		case 0x8118:
