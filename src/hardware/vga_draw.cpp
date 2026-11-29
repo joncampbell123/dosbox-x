@@ -2187,15 +2187,68 @@ static uint8_t * VGA_Draw_LIN16_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
     }
 }
 
-/* VGA_Draw_LIN16_Line_HWMouse plus the S3 Streams Processor secondary stream when it holds RGB data */
+/* YUV secondary stream over a 15/16bpp primary stream. The YUV code composites into 0x00RRGGBB
+ * pixels (color key compare included), so expand the 15/16bpp line, let it draw, and pack the
+ * overlay's columns back. Expanding with (v << 3) | (v >> 2) and packing with v >> 3 gives back
+ * the same 15/16bpp value, so the pixels around the video are unchanged. Windows 3.1 XingMPEG
+ * on the S3 ViRGE/VX driver in 64K colors uses this. */
+static void S3_XGA_SecondaryStreamRenderYUVto16(uint16_t *line, const bool is15) {
+    static uint32_t tmp[4096 + 2048];
+    const unsigned int width = (unsigned int)vga.draw.width;
+    const unsigned int maxw = (unsigned int)(sizeof(tmp) / sizeof(tmp[0]));
+    unsigned int startx = S3SSdraw.startx;
+    unsigned int endx = S3SSdraw.endx;
+
+    if (S3SSdraw.currentline < S3SSdraw.starty || S3SSdraw.currentline >= S3SSdraw.endy || startx >= width ||
+        endx > maxw) {
+        /* nothing to draw on this line (or the window is too wide for tmp[]): advance the line count only */
+        S3SSdraw.currentline++;
+        return;
+    }
+    if (endx > width) endx = width;
+
+    for (unsigned int x = startx; x < endx; x++) {
+        const uint16_t p = line[x];
+        unsigned int r, g, b;
+
+        if (is15) {
+            r = (p >> 10u) & 0x1Fu; g = (p >> 5u) & 0x1Fu;  b = p & 0x1Fu;
+            g = (g << 3u) | (g >> 2u);
+        }
+        else {
+            r = (p >> 11u) & 0x1Fu; g = (p >> 5u) & 0x3Fu;  b = p & 0x1Fu;
+            g = (g << 2u) | (g >> 4u);
+        }
+        r = (r << 3u) | (r >> 2u);
+        b = (b << 3u) | (b >> 2u);
+        tmp[x] = (r << 16u) | (g << 8u) | b;
+    }
+
+    S3_XGA_SecondaryStreamRender(tmp);
+
+    for (unsigned int x = startx; x < endx; x++) {
+        const uint32_t c = tmp[x];
+        const unsigned int r = (c >> 16u) & 0xFFu, g = (c >> 8u) & 0xFFu, b = c & 0xFFu;
+
+        if (is15)
+            line[x] = (uint16_t)(((r >> 3u) << 10u) | ((g >> 3u) << 5u) | (b >> 3u));
+        else
+            line[x] = (uint16_t)(((r >> 3u) << 11u) | ((g >> 2u) << 5u) | (b >> 3u));
+    }
+}
+
+/* VGA_Draw_LIN16_Line_HWMouse plus the S3 Streams Processor secondary stream (RGB or YUV) */
 static uint8_t * VGA_Draw_LIN16_Line_HWMouse(Bitu vidstart, Bitu line) {
     uint8_t *ret = VGA_Draw_LIN16_Line_HWMouse_Base(vidstart, line);
-    if (S3SSdraw.draw && S3_SecondaryStreamIsRGB()) {
+    if (S3SSdraw.draw) {
         if (ret != TempLine) {
             memcpy(TempLine, ret, vga.draw.width*2);
             ret = TempLine;
         }
-        S3_XGA_SecondaryStreamRenderRGB(ret, (vga.mode == M_LIN15) ? 15u : 16u);
+        if (S3_SecondaryStreamIsRGB())
+            S3_XGA_SecondaryStreamRenderRGB(ret, (vga.mode == M_LIN15) ? 15u : 16u);
+        else
+            S3_XGA_SecondaryStreamRenderYUVto16((uint16_t*)ret, vga.mode == M_LIN15);
     }
     return ret;
 }
