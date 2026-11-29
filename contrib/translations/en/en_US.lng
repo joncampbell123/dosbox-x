@@ -1793,7 +1793,7 @@ Changes to 132x60 text mode.
 Deletes a directory and all the subdirectories and files in it.
 
 To delete one or more files and directories:
-DELTREE [/Y] [drive:]path
+DELTREE [/Y] [drive:]path [[drive:]path[...]]
 
   /Y              Suppresses prompting to confirm you want to delete
                   the subdirectory.

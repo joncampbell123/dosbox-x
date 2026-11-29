@@ -11198,7 +11198,7 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_DELTREE_HELP",
            "Deletes a directory and all the subdirectories and files in it.\n\n"
            "To delete one or more files and directories:\n"
-           "DELTREE [/Y] [drive:]path\n\n"
+           "DELTREE [/Y] [drive:]path [[drive:]path[...]]\n\n"
            "  /Y              Suppresses prompting to confirm you want to delete\n"
            "                  the subdirectory.\n"
            "  [drive:]path    Specifies the name of the directory you want to delete.\n\n"
