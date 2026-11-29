@@ -303,6 +303,9 @@ flowchart TD
 
 **Goal:** Validate all use cases, test edge cases, and prepare clean mergeable patches.
 
+> [!NOTE]
+> Phase 9 starts with an architectural hardening pass (JIT-safe shutdown, crash-safe FAT layer, layering, lifecycle table, upstream footprint, appliance renderer decision) before the validation items below. Status and remaining steps are tracked in [`Phase9_Hardening_Plan.md`](./Phase9_Hardening_Plan.md).
+
 - **9.1 Use Case 1 Validation (First-Run Appliance):**
   - Cold boot -> 30s watchdog -> cancel countdown -> New Machine Wizard (386DX) -> MS-DOS 6.22 3-disk install using F12+D caddy -> GOG import -> Crawler indexing.
 - **9.2 Use Case 2 Validation (Populated System):**

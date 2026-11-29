@@ -1,0 +1,171 @@
+# Phase 9 Implementation Plan: Architectural Hardening & Merge Readiness
+
+**Project:** DOSBox-X Kiosk Edition
+**Document Status:** Living plan with progress tracking (update the status table as work lands)
+**Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (part 2, in progress)
+**Reference Documents:**
+- [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
+- [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
+- [`DOSBox-X Kiosk Launcher Design.md`](./DOSBox-X%20Kiosk%20Launcher%20Design.md)
+
+---
+
+## 1. Why this plan exists
+
+An architectural review of Phases 0–8 found that the product decisions were sound. The implementation, however, had drifted:
+- a C++ exception was thrown through dynamic-core JIT frames;
+- three independent FAT stacks wrote in place to user disk images;
+- the data layer called into the UI, and modules depended on each other in cycles;
+- the lifecycle state machine was not enforced;
+- untrusted import fields went unescaped into the DOSBox-X `[autoexec]`;
+- some upstream behaviour changed for non-kiosk builds;
+- the appliance target could not be built.
+
+Phase 8 needed six PR review rounds, a sign that point fixes were patching structural problems.
+
+This plan fixes the structure first. The end-to-end validation items (9.1–9.5 in the implementation plan) come after it.
+
+## 2. Progress tracker
+
+| Step | Scope | Status | Commits / PR |
+|---|---|---|---|
+| **1** | Safety fixes: JIT-safe guest shutdown (C1), autoexec escaping (H4), relaunch after `Config` teardown (M3) | ✅ Done | `e8b13df80`, `30712b5b9` (PR #8) |
+| **1+** | Z:\ host-program lock (`Z:\SYSTEM\KIOSKLCK.COM`), `KIOSKGO.BAT` field validation | ✅ Done, **verified live** | `30712b5b9`, `14d9f1051` (PR #8) |
+| **2** | One crash-safe FAT layer (`src/kiosk/fs/fat_volume.*`) replacing 3 FAT stacks (C2); per-image locks; guest-session HDD pin | ✅ Done | `316e3ac22`, `3d925d09a`, `e0177999f`, `14d9f1051`, `939ed52e1` (PR #8) |
+| **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
+| **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
+| **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ⬜ Next | — |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | ⬜ Todo | — |
+| **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
+| **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
+| **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
+| **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
+| **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
+
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 (`--gtest_filter=Kiosk*`).
+
+## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
+
+- **Guest shutdown:**
+  - Port `0x8900` and the F12+D "Quit" post a deferred request (`Kiosk_PostGuestShutdown`, `src/kiosk/kiosk_types.h`).
+  - `normal_loop()` (`src/dosbox.cpp`) raises it outside the CPU decoder.
+  - In kiosk builds `main()` is split into `main()` plus `DOSBOX_MainBody()`, so the POSIX `execv()` relaunch runs after the `Config` destructor.
+- **Untrusted import fields:**
+  - `ConfigSynthesizer` validates every host path, the CHS override, and the working dir, executable and arguments.
+  - Launches use an absolute guest path on drives A–E. A rejected launch exits back to the kiosk.
+  - `KIOSKGO.BAT` applies the same validators.
+- **Z:\ lock:**
+  - `PROGRAMS_Handler` (`src/misc/programs.cpp`) refuses MOUNT, IMGMOUNT, IMGMAKE, VHDMAKE, BOOT, CONFIG, CFGTOOL, START, SERIAL, PARALLEL, ETHNET, IPXNET and LOADROM once `KIOSKLCK.COM` has run.
+  - The program name and directory come from one constant pair (`Kiosk_HostProgramLockCommand()`).
+- **FAT layer (`src/kiosk/fs/fat_volume.{h,cpp}`):**
+  - One partition-selection rule; FAT12/16/32 read and write with LFN; FAT32 mirroring and FSInfo.
+  - New data goes only into clusters that were free at mount. Metadata is committed through an fsync'd undo journal, `<canonical image>.kiosk-journal`, format **v4**:
+    - it stores the image size, an anchor-sector CRC, and the original and new bytes of each sector;
+    - recovery restores torn sectors and quarantines journals that belong to other images (`.bad`);
+    - I/O errors keep the journal;
+    - the commit point is a durable header invalidation.
+  - Per-image shared/exclusive locks.
+  - Launches roll back pending journals and pin the HDD for the session (`PinForGuestSession`), so imports cannot write under a mounted guest.
+  - Consumers: the boot injector (AUTOEXEC hook), Mode B import (all-or-nothing) and the crawler (`FatReadOnlyVfs` facade).
+- **Layering:**
+  - `KioskDatabase` exposes `GetChangeGeneration()` / `GetConfigGeneration()`; the UI and the watchdog poll them.
+  - `KioskManager::IsLegalTransition()` and `TryTransition()` gate every state change.
+
+## 4. Remaining work (part 2 onwards)
+
+### Step 3c: pure synthesis (next)
+- `ConfigSynthesizer::SynthesizeAutoexec/SynthesizeConfig` currently call:
+  - `KioskDatabase::GetMedia` (USB check) and `KioskUsbBridge::IsPathContainedInActiveRemovableMount` (`src/kiosk/machine/config_synthesizer.cpp`, caddy loop);
+  - `KioskManager::GetConfig().auto_mount_usb_docs` and `KioskUsbBridge::GetPreferredUsbDocumentsDir()` (INTEGRATED_DOS E: mount).
+
+  Pass those in through an input struct, for example `AutoexecInputs { flags per binding, usb_docs_dir, auto_mount_usb_docs }`, so `config_synthesizer.cpp` drops its includes of `kiosk_db.h`, `kiosk_main.h` and `usb_bridge.h`.
+- `BootInjector::GetDefaultDispatchImagePath()` duplicates the dispatch-dir logic in `KioskManager::GetDefaultSessionConfPath()`; route both through `KioskHost`.
+- Replace the string comparisons (`"REAL_HDD_BOOT"`, `"INTEGRATED_DOS"`, launch mechanisms) with enums at the record boundary. Keep the DB TEXT columns and their CHECK constraints.
+- Make the synthesizer tests in `tests/kiosk_tests.cpp` construct inputs directly. They no longer need a DB.
+
+### Step 3d: service layer and threading
+- Remaining core→UI dependencies in `KioskManager`:
+  - `KioskUI::InvalidateCatalogCache()` at Initialize and session return;
+  - toasts;
+  - `ViewCarousel::WaitForPendingImport()` in `Shutdown()`;
+  - the constructor that force-constructs 7 singletons.
+- Remaining USB bridge→UI dependencies: toasts, `RuntimeOverlay` drive eject, and `DiskCaddyView::InspectMediaFile` called on the worker thread.
+- Threading to fix:
+  - `KioskUsbBridge::PollEventsNonBlocking` starts a new `std::thread` every 500 ms;
+  - the import thread is owned by `ViewCarousel` (`view_carousel.cpp` ~1870);
+  - `ImageCrawler::ScanAndCatalogMachine` runs synchronously on the UI thread (`view_carousel.cpp` ~897, ~1408).
+- Target layering: `host → db → services (Launch / Media / Import, one job worker) → ui`, with a `KioskContext` that owns the subsystems in place of the 13 `GetInstance()` singletons. Introduce it incrementally.
+- Split `view_carousel.cpp` (~2.8k lines) and `archive_importer.cpp` (~2.9k lines: ZIP reader, JSON, ICO→PNG, process runner and pipeline) along the service lines.
+
+### Step 4: upstream footprint
+- **Behaviour changes in kiosk builds even without `-kiosk-mode`:**
+  - FDC DSKCHG is cleared per drive (`src/hardware/floppy.cpp`, six sites);
+  - the DIR register's bit 7 changes when no disk is present;
+  - IDE `common_spinup_response` returns UNIT ATTENTION (`src/hardware/ide.cpp` ~536).
+
+  Gate these at runtime on kiosk mode.
+- **Unguarded changes:**
+  - the `GFX_OpenGLRedrawScreen` → `OUTPUT_OPENGL_RedrawScreen` refactor (`src/output/output_opengl.cpp`);
+  - `glUseProgram`/`glBindTexture` in EndUpdate;
+  - `set_motor` in `FDC_AssignINT13Disk`;
+  - `drives.cpp` `UpdateDPB(drive)`, a genuine upstream bug fix to offer upstream.
+- **Move the media manager out of upstream files:** ~440 lines in `src/dos/drives.cpp` and ~210 in `src/hardware/ide.cpp` go to `src/kiosk/emu_bridge/`, leaving accessor hooks behind. Also:
+  - fix stale `driveInfos` entries after an eject;
+  - allow overlay entry only at instruction-slice boundaries.
+- Strip the CRLF/whitespace-only hunks in `bios.cpp`, `bios_disk.cpp` and the `sdlmain.cpp` re-indents.
+
+### Step 5: platform and DB
+- **Data root:** resolved in five places. Route all of them through `KioskHost`:
+  - `archive_importer.cpp` `GetDefaultKioskDataRoot` (narrow getenv, no XDG);
+  - the `image_crawler.cpp` icon cache;
+  - the `view_wizard.cpp` TEMP fallback;
+  - the two dispatch-dir copies.
+
+  `archive_importer` also re-implements `KioskHost`'s path helpers.
+- **DB robustness:**
+  - add `PRAGMA user_version` migrations (today there is a blind `ALTER TABLE` in `kiosk_db.cpp`);
+  - set `busy_timeout`;
+  - show a UI warning when the DB falls back to `:memory:`;
+  - make the import publish transactional;
+  - increment the play count only after a successful launch.
+- **Subprocess runner** (`archive_importer.cpp`):
+  - avoid allocating between `fork` and `exec`;
+  - mark handles close-on-exec, and on Windows pass a handle list;
+  - add a timeout and a cancel token;
+  - stop the 256 MB whole-file reads.
+- Mode B: if the DB publish fails after a successful HDD commit, the files stay on the disk. Consider keeping the volume uncommitted until the publish succeeds.
+
+### Step 6: appliance (needs a product decision first)
+- **GL requirement:** `configure.ac` requires desktop GL for `--enable-kiosk`, but the Buildroot defconfig is GLES/EGL-only (`GLX=n`). Decide between a GLES2 ImGui backend plus renderer, or libglvnd desktop GL on KMSDRM.
+- **Privileges:** dosbox-x runs as root under BusyBox `inittab`. Drop privileges, and move mount/umount into a small privileged helper. Under the systemd profile (`User=kiosk`) the in-app `umount2` fails.
+- **Packaging:** pick one bootloader (GRUB or systemd-boot are both staged), and add fsck/grow for the 1 GB data partition.
+- **Boot test:** then run the 9.5 QEMU/UEFI boot test.
+
+### Step 7: docs
+- AGENTS.md §4 line landmarks are stale: `sdlmain.cpp` has grown to ~11.3k lines and its hooks have moved.
+- Add Phase 5–8 retrospectives, ADRs for steps 2, 3 and 6, and extend the user guide past Phase 4.
+- `.vcxproj.filters` lists neither `src/kiosk/fs/` nor `src/kiosk/ingest/`.
+- `.agents/skills/github-pr-review` scripts fail under Windows PowerShell 5 (HTTP 400 JSON). Document `pwsh` or fix the scripts.
+
+## 5. Known limitations and open risks
+
+- **Not verified on hardware:** a real guest using the dynamic CPU core (the case the deferred shutdown exists for), and the Buildroot appliance.
+- **8.3 names:** the FAT writer adds `~N` only on a collision, so "Ultima Underworld" becomes `ULTIMAUN`, not the Windows-style `ULTIMA~1`. This matches the old importer.
+- **Debugger:** in `C_DEBUG` builds a posted guest-shutdown request is raised only after the debugger returns control.
+- **Refused launches:** an imported game whose fields contain `%`, `|`, `<`, `>`, `&` or control characters is refused with a message.
+- **Z: lock scope:** the lock covers only `INTEGRATED_DOS` catalog launches; a deliberate machine-only DOS prompt is unlocked.
+
+## 6. Working method (keep doing this)
+
+- One step (or sub-step) per commit, on a phase branch. Follow AGENTS.md §5.
+- **Verify every commit:**
+  - `build.ps1` for `Debug SDL2` and legacy `Debug` x64;
+  - `test-kiosk.ps1 -Tests -TestFilter "Kiosk*"`;
+  - the `test-kiosk.ps1` smoke test.
+- **Live-test guest-visible behaviour, not just synthesized strings.** The Z:\ lock bug passed every unit test.
+  - Seed a kiosk DB with an INTEGRATED_DOS machine plus an item, and set `kiosk_config.default_boot_action='SPECIFIC_ITEM'` and `boot_timeout_sec=0`.
+  - Run `dosbox-x -kiosk-mode -kiosk-db <db> -fastlaunch -time-limit 20` and grep the `LOG: KIOSK:` lines.
+  - `-c` commands are ignored in kiosk mode, and `IF EXIST X:\NUL` is always true. Probe drives with `DIR X:\ > C:\OUT.TXT` instead.
+- Run the `code-reviewer` agent before committing, then work the CodeRabbit/Codex threads with the `github-pr-review` scripts (under `pwsh`).
+- Edit CRLF files with the Edit tool or Python (`rb`/`wb`). Never use `sed -i` (Git Bash converts the file to LF). Do not use `add-source.ps1` either: it rewrites the whole `.vcxproj`. Insert entries surgically.
