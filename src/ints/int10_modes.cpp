@@ -2065,10 +2065,18 @@ bool INT10_SetVideoMode(uint16_t mode) {
 				misc_control_2=0x50;
 				break;
 			case M_LIN24:
-				misc_control_2=0x70; /* FIXME: Is this right? I have no other reference than comments in vga_s3.cpp and s3freak's patch */
+				/* ViRGE family: 1101b is 24-bit color (ViRGE/VX datasheet) */
+				if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)
+					misc_control_2=0xd0;
+				else
+					misc_control_2=0x70; /* FIXME: Is this right? I have no other reference than comments in vga_s3.cpp and s3freak's patch */
 				break;
 			case M_LIN32:
-				misc_control_2=0xd0;
+				/* ViRGE family: no 32bpp display mode in hardware, 0111b is a DOSBox-X value (see VGA_DetermineMode_S3) */
+				if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)
+					misc_control_2=0x70;
+				else
+					misc_control_2=0xd0;
 				break;
 		case M_PACKED4://HACK
 			misc_control_2=0xf0;

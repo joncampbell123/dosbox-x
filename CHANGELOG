@@ -3,6 +3,16 @@ Next version:
     stream (video overlay) over a 15/16-bit desktop too, not only over a
     256-color one. XingMPEG on the Windows 3.1 ViRGE/VX driver in 64K
     colors showed only the magenta color key. (joncampbell123)
+  - [AI] S3 Trio64V+/ViRGE: the secondary stream's horizontal scaling
+    follows the datasheet DDA (K1 = W0 - 1, K2 = W0 - W1, accumulator
+    2(W0 - 1) - (W1 - 1)) and no longer reads past the end of the source
+    line, which showed as a green column at the right edge of XingMPEG's
+    video. A YUV overlay is also drawn over 24bpp and 32bpp desktops.
+    (joncampbell123)
+  - [AI] S3 ViRGE/ViRGE VX: CR67 color mode 1101b is 24-bit color as in the
+    ViRGE/VX datasheet, and on the VX 0010b and 0100b are 15 and 16-bit
+    color. The VESA BIOS writes 1101b for its 24bpp modes on these cards.
+    (joncampbell123)
   - [AI] S3 ViRGE/VX: CR36 and CR37 report the video memory as the VX
     encodes it (CR36 bits 6-5 the size, 2 to 8MB, CR37 nothing reserved
     off-screen), instead of the older S3 values that the VX reads as 2MB

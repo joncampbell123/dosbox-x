@@ -809,10 +809,26 @@ void VGA_DetermineMode_S3(void) {
 			}
 			break;
 		case 1:VGA_SetMode(M_LIN8);break;
+		case 2:/* ViRGE/VX: 15-bit color, 135MHz */
+			if (s3Card == S3_ViRGEVX) VGA_SetMode(M_LIN15);
+			break;
 		case 3:VGA_SetMode(M_LIN15);break;
+		case 4:/* ViRGE/VX: 16-bit color, 135MHz */
+			if (s3Card == S3_ViRGEVX) VGA_SetMode(M_LIN16);
+			break;
 		case 5:VGA_SetMode(M_LIN16);break;
-		case 7:VGA_SetMode(M_LIN24);break;
-		case 13:VGA_SetMode(M_LIN32);break;
+		case 7:
+			/* ViRGE family: not a hardware value (the ViRGE has no 32bpp display mode). DOSBox-X's
+			 * own VESA BIOS uses it for its 32bpp modes, see INT10_SetVideoMode */
+			if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) VGA_SetMode(M_LIN32);
+			else VGA_SetMode(M_LIN24);
+			break;
+		case 13:
+			/* ViRGE family: 1101b is 24-bit color (ViRGE/VX datasheet CR67 bits 7-4). The VESA BIOS
+			 * writes it for the 24bpp modes the Windows 3.1 S3VIRGE.DRV "16.7M" settings use. */
+			if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) VGA_SetMode(M_LIN24);
+			else VGA_SetMode(M_LIN32);
+			break;
 		case 15:VGA_SetMode(M_PACKED4);break;// hacked
 	}
 }
