@@ -1549,7 +1549,7 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
                 // Preserve full target path if working directory differs from executable's directory
                 cr.executable = (ToUpperAscii(work_dir) == ToUpperAscii(dir_part)) ? file_part : canonical_target;
                 cr.arguments = lnk.arguments;
-                cr.launch_mechanism = "WIN9X_RUNONCE_HOOK";
+                cr.launch_mechanism = LaunchMechanism::WIN9X_RUNONCE_HOOK;
                 cr.item_type = "APPLICATION";
 
                 // Inspect target binary for fingerprint & icon
@@ -1641,7 +1641,7 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
                     cr.working_dir = dir_part;
                     cr.executable = file_part;
                     cr.arguments = it.arguments;
-                    cr.launch_mechanism = "WIN3X_PROGMAN_HOOK";
+                    cr.launch_mechanism = LaunchMechanism::WIN3X_PROGMAN_HOOK;
                     cr.item_type = (ToUpperAscii(it.group_title).find("GAME") != std::string::npos) ? "GAME" : "APPLICATION";
 
                     // Check fingerprint & IGNORE_SYSTEM signature before extracting icon PNG
@@ -1846,11 +1846,11 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
             cr.matched_signature = c.has_sig;
 
             if (c.fp.format == KioskExecFormat::WIN16_NE) {
-                cr.launch_mechanism = "WIN3X_PROGMAN_HOOK";
+                cr.launch_mechanism = LaunchMechanism::WIN3X_PROGMAN_HOOK;
             } else if (c.fp.format == KioskExecFormat::WIN32_PE) {
-                cr.launch_mechanism = "WIN9X_RUNONCE_HOOK";
+                cr.launch_mechanism = LaunchMechanism::WIN9X_RUNONCE_HOOK;
             } else {
-                cr.launch_mechanism = "DOS_AUTOEXEC_INJECT";
+                cr.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
             }
 
             if (c.has_sig) {

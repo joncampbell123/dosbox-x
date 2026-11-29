@@ -523,7 +523,7 @@ void ViewCarousel::DrawProceduralMachineCase(
     const std::string arch_tag = ShortArchetypeTag(machine.archetype_id);
     draw_list->AddText(ImVec2(x + 12.0f, text_y + 22.0f), ImGui::ColorConvertFloat4ToU32(pal.accent), arch_tag.c_str());
 
-    const char* mode_str = (machine.boot_mode == "REAL_HDD_BOOT") ? "Real HDD Boot" : "Integrated DOS";
+    const char* mode_str = (machine.boot_mode == BootMode::REAL_HDD_BOOT) ? "Real HDD Boot" : "Integrated DOS";
     draw_list->AddText(ImVec2(x + 12.0f, text_y + 42.0f), IM_COL32(165, 172, 182, 255), mode_str);
     draw_list->PopClipRect();
 
@@ -673,7 +673,7 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
         ImGui::PushStyleColor(ImGuiCol_Text, pal.text_muted);
         ImGui::Text("  [%s]  %s",
                     ShortArchetypeTag(focused_arch).c_str(),
-                    focused.launch_mechanism.c_str());
+                    LaunchMechanismToString(focused.launch_mechanism));
         ImGui::PopStyleColor();
 
         ImGui::Text("Executable: %s%s%s   |   Plays: %d",
@@ -796,7 +796,7 @@ void ViewCarousel::RenderMachinesTab() {
         default_mach.id = "default";
         default_mach.display_name = "Default DOSBox-X";
         default_mach.archetype_id = KioskArchetypes::DX_386;
-        default_mach.boot_mode = "INTEGRATED_DOS";
+        default_mach.boot_mode = BootMode::INTEGRATED_DOS;
 
         for (int i = 0; i < total; ++i) {
             const bool is_focused = (i == m_selected_machine_idx);
@@ -1362,7 +1362,7 @@ void ViewCarousel::RenderContextActionsModal() {
                     break;
                 }
             }
-            if (cur_item && cur_item->launch_mechanism == "INTEGRATED_AUTOEXEC") {
+            if (cur_item && cur_item->launch_mechanism == LaunchMechanism::INTEGRATED_AUTOEXEC) {
                 static const char* kArchLabels[5] = {
                     "XT 8088 (4.77 MHz, CGA)",
                     "AT 286 (12 MHz, EGA, AdLib)",
@@ -1787,7 +1787,7 @@ void ViewCarousel::RenderImportArchiveModal() {
         std::vector<MachineRecord> hdd_machines;
         const std::vector<MachineRecord>& all_machines = ui.GetCachedMachines();
         for (size_t i = 0; i < all_machines.size(); ++i) {
-            if (all_machines[i].boot_mode == "REAL_HDD_BOOT" && !all_machines[i].primary_hdd_path.empty()) {
+            if (all_machines[i].boot_mode == BootMode::REAL_HDD_BOOT && !all_machines[i].primary_hdd_path.empty()) {
                 hdd_machines.push_back(all_machines[i]);
             }
         }

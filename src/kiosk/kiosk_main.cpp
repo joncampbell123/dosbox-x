@@ -153,6 +153,7 @@ void KioskManager::CleanupSessionArtifactsLocked() {
         std::remove(m_session_conf_path.c_str());
         m_session_conf_path.clear();
     }
+    KioskHost::RemoveSessionRuntimeDirIfEmpty();
 }
 
 bool KioskManager::Initialize(const std::string& db_path, const std::string& base_conf) {
@@ -526,7 +527,7 @@ LaunchContext KioskManager::ResolveDefaultBootContext() const {
         MachineRecord mach;
         if (db.GetMachine(cfg.default_target_uuid, mach)) {
             ctx.machine_id = mach.id;
-            ctx.is_real_hdd_boot = (mach.boot_mode == "REAL_HDD_BOOT");
+            ctx.is_real_hdd_boot = (mach.boot_mode == BootMode::REAL_HDD_BOOT);
             return ctx;
         }
         LOG_MSG("KIOSK: Default target machine '%s' not found; falling back to DEFAULT_DOSBOX.",
@@ -538,7 +539,7 @@ LaunchContext KioskManager::ResolveDefaultBootContext() const {
             ctx.machine_id = item.machine_id;
             MachineRecord mach;
             if (db.GetMachine(item.machine_id, mach)) {
-                ctx.is_real_hdd_boot = (mach.boot_mode == "REAL_HDD_BOOT");
+                ctx.is_real_hdd_boot = (mach.boot_mode == BootMode::REAL_HDD_BOOT);
             }
             return ctx;
         }
@@ -562,7 +563,7 @@ LaunchContext KioskManager::ResolveDefaultBootContext() const {
             ctx.machine_id = best_item->machine_id;
             MachineRecord mach;
             if (db.GetMachine(best_item->machine_id, mach)) {
-                ctx.is_real_hdd_boot = (mach.boot_mode == "REAL_HDD_BOOT");
+                ctx.is_real_hdd_boot = (mach.boot_mode == BootMode::REAL_HDD_BOOT);
             }
             return ctx;
         }
@@ -570,7 +571,7 @@ LaunchContext KioskManager::ResolveDefaultBootContext() const {
         auto machines = db.GetAllMachines();
         if (!machines.empty()) {
             ctx.machine_id = machines[0].id;
-            ctx.is_real_hdd_boot = (machines[0].boot_mode == "REAL_HDD_BOOT");
+            ctx.is_real_hdd_boot = (machines[0].boot_mode == BootMode::REAL_HDD_BOOT);
             return ctx;
         }
     }
@@ -614,7 +615,7 @@ bool KioskManager::RequestLaunchMachine(const std::string& machine_id, const std
     LaunchContext ctx;
     ctx.machine_id = mach.id;
     ctx.catalog_item_id.clear();
-    ctx.is_real_hdd_boot = (mach.boot_mode == "REAL_HDD_BOOT");
+    ctx.is_real_hdd_boot = (mach.boot_mode == BootMode::REAL_HDD_BOOT);
     ctx.custom_disk_path = custom_disk_path;
 
     // Only from the countdown or the shell: never while a launch or session is in flight
@@ -639,7 +640,7 @@ bool KioskManager::RequestLaunchItem(const std::string& item_id) {
     LaunchContext ctx;
     ctx.catalog_item_id = item.id;
     ctx.machine_id = item.machine_id;
-    ctx.is_real_hdd_boot = has_mach && (mach.boot_mode == "REAL_HDD_BOOT");
+    ctx.is_real_hdd_boot = has_mach && (mach.boot_mode == BootMode::REAL_HDD_BOOT);
 
     // Only from the countdown or the shell: never while a launch or session is in flight
     if (!TryTransition(KioskState::STATE_SYNTHESIZE_LAUNCH)) return false;
@@ -662,31 +663,6 @@ bool KioskManager::RequestDefaultDosboxLaunch() {
         m_launch_ctx = ctx;
     }
     return true;
-}
-
-std::string KioskManager::GetDefaultSessionConfPath() const {
-#if defined(_WIN32)
-    const char* temp_dir = std::getenv("TEMP");
-    if (!temp_dir || !*temp_dir) {
-        temp_dir = std::getenv("TMP");
-    }
-    if (temp_dir && *temp_dir) {
-        std::string path(temp_dir);
-        if (path.back() != '\\' && path.back() != '/') {
-            path += '\\';
-        }
-        return path + "kiosk_session.conf";
-    }
-    return "kiosk_session.conf";
-#else
-    const char* xdg_dir = std::getenv("XDG_RUNTIME_DIR");
-    if (xdg_dir && *xdg_dir) {
-        std::string path(xdg_dir);
-        if (path.back() != '/') path += '/';
-        return path + "kiosk_session.conf";
-    }
-    return "/tmp/kiosk_session.conf";
-#endif
 }
 
 bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf) {
@@ -721,14 +697,14 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
             machine.display_name = "Default DOSBox-X Machine";
             machine.archetype_id = KioskArchetypes::DX_386;
             machine.archetype_tier = 3;
-            machine.boot_mode = "INTEGRATED_DOS";
+            machine.boot_mode = BootMode::INTEGRATED_DOS;
         }
     } else {
         machine.id = "default";
         machine.display_name = "Default DOSBox-X Machine";
         machine.archetype_id = KioskArchetypes::DX_386;
         machine.archetype_tier = 3;
-        machine.boot_mode = "INTEGRATED_DOS";
+        machine.boot_mode = BootMode::INTEGRATED_DOS;
     }
 
     CatalogItemRecord item;
@@ -760,7 +736,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
     // Phase 3 / Phase 5: Ephemeral Boot Injector or Pending OS Installer Boot for REAL_HDD_BOOT
     std::string active_dispatch_path;
     bool boot_installer_media = false;
-    if (machine.boot_mode == "REAL_HDD_BOOT") {
+    if (machine.boot_mode == BootMode::REAL_HDD_BOOT) {
         bool has_installer_media = false;
         for (size_t i = 0; i < caddy.size(); ++i) {
             if (caddy[i].target_drive == "A" || caddy[i].target_drive == "D") {
@@ -801,7 +777,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
             return false;
         } else {
-            std::string dispatch_path = BootInjector::GetInstance().GetDefaultDispatchImagePath();
+            std::string dispatch_path = KioskHost::GetSessionDispatchImagePath();
             for (const auto& b : caddy) {
                 if (b.target_drive == "B") {
                     LOG_MSG("KIOSK: Drive B: is reserved for ephemeral dispatch floppy during REAL_HDD_BOOT; redirecting B: caddy media '%s' to Drive A: swap queue.",
@@ -845,19 +821,23 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         }
     }
 
+    AutoexecInputs launch_inputs = BuildAutoexecInputs(caddy);
+    launch_inputs.dispatch_image_path = active_dispatch_path;
+    launch_inputs.boot_installer_media = boot_installer_media;
     out_synthesized_conf = ConfigSynthesizer::GetInstance().SynthesizeConfig(
-        machine, item_ptr, caddy, base_conf, active_dispatch_path, boot_installer_media
+        machine, item_ptr, caddy, launch_inputs, base_conf
     );
 
     std::string session_conf_path;
     if (!ctx.machine_id.empty() || !ctx.catalog_item_id.empty() || !base_conf.empty()) {
-        std::string candidate_conf = GetDefaultSessionConfPath();
+        std::string candidate_conf = KioskHost::GetSessionConfPath();
         if (!ConfigSynthesizer::GetInstance().WriteConfigFile(out_synthesized_conf, candidate_conf)) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: Unable to write session configuration to '%s'.",
                     candidate_conf.c_str());
             if (!active_dispatch_path.empty()) {
                 BootInjector::GetInstance().CleanupDispatchVolume(active_dispatch_path);
             }
+            KioskHost::RemoveSessionRuntimeDirIfEmpty();
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
             return false;
         }
@@ -891,6 +871,32 @@ std::string KioskManager::GetActiveDispatchImagePath() const {
 std::string KioskManager::GetSessionConfPath() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_session_conf_path;
+}
+
+AutoexecInputs KioskManager::BuildAutoexecInputs(const std::vector<CaddyBindingRecord>& caddy) const {
+    AutoexecInputs inputs;
+    inputs.usb_containment_checked = true;
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    const KioskUsbBridge& usb = KioskUsbBridge::GetInstance();
+    for (size_t i = 0; i < caddy.size(); ++i) {
+        const CaddyBindingRecord& b = caddy[i];
+        if (b.media_id.empty()) continue;
+        MediaPoolRecord mrec;
+        if (!db.IsOpen() || !db.GetMedia(b.media_id, mrec)) {
+            // Fail closed: the row may have been purged (e.g. a USB volume removal) after the
+            // caddy list was copied, so its USB classification is unknown
+            LOG_MSG("KIOSK: Rejecting media for drive %s: media record could not be resolved", b.target_drive.c_str());
+            inputs.escaped_usb_media_ids.insert(b.media_id);
+        } else if (mrec.is_removable_usb &&
+                   !usb.IsPathContainedInActiveRemovableMount(b.resolved_file_path)) {
+            inputs.escaped_usb_media_ids.insert(b.media_id);
+        }
+    }
+    inputs.auto_mount_usb_docs = GetConfig().auto_mount_usb_docs;
+    if (inputs.auto_mount_usb_docs) {
+        inputs.usb_documents_dir = usb.GetPreferredUsbDocumentsDir();
+    }
+    return inputs;
 }
 
 void KioskManager::EnterRuntimeOverlay() {
@@ -983,8 +989,11 @@ bool KioskManager::BuildInSessionRebootAutoexec(
         }
     }
 
+    AutoexecInputs reboot_inputs = BuildAutoexecInputs(live_caddy);
+    reboot_inputs.dispatch_image_path = dispatch_path;
+    reboot_inputs.boot_installer_media = boot_installer;
     std::string full_autoexec = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(
-        machine, nullptr, live_caddy, dispatch_path, boot_installer
+        machine, nullptr, live_caddy, reboot_inputs
     );
     const std::string header = "[autoexec]\n";
     if (full_autoexec.compare(0, header.size(), header) == 0) {

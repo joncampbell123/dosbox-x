@@ -63,9 +63,6 @@ public:
         const std::string& output_image_path
     ) const;
 
-    // Resolves default temporary path for kiosk_dispatch.img
-    std::string GetDefaultDispatchImagePath() const;
-
     // Removes temporary dispatch image file on session end
     bool CleanupDispatchVolume(const std::string& image_path) const;
 

@@ -8,6 +8,7 @@
 #include <mutex>
 
 typedef union SDL_Event SDL_Event;
+struct AutoexecInputs;
 
 class KioskManager {
 public:
@@ -58,7 +59,9 @@ public:
     std::string GetLastSynthesizedConfig() const;
     std::string GetActiveDispatchImagePath() const;
     std::string GetSessionConfPath() const;
-    std::string GetDefaultSessionConfPath() const;
+    // Gathers the host facts ConfigSynthesizer needs (USB containment per caddy binding,
+    // USB DOCUMENTS auto-mount) so the synthesizer itself stays free of global lookups.
+    AutoexecInputs BuildAutoexecInputs(const std::vector<CaddyBindingRecord>& caddy) const;
 
     // Runtime Overlay & Guest Return Lifecycle
     void EnterRuntimeOverlay();

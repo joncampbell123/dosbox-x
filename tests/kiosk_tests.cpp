@@ -126,7 +126,7 @@ TEST_F(KioskDatabaseFixture, MachineCrudOperations) {
     m.archetype_tier = 4;
     m.os_id = "MSDOS_622";
     m.os_installed = true;
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
     m.primary_hdd_path = "/storage/machines/doom/hdd_c.img";
     m.primary_hdd_chs = "520,16,63";
     m.custom_conf_overrides = "[render]\naspect=true";
@@ -138,7 +138,7 @@ TEST_F(KioskDatabaseFixture, MachineCrudOperations) {
     EXPECT_STREQ("1994 Doom Rig", retrieved.display_name.c_str());
     EXPECT_STREQ(KioskArchetypes::DX2_486, retrieved.archetype_id.c_str());
     EXPECT_EQ(4, retrieved.archetype_tier);
-    EXPECT_STREQ("REAL_HDD_BOOT", retrieved.boot_mode.c_str());
+    EXPECT_EQ(BootMode::REAL_HDD_BOOT, retrieved.boot_mode);
 
     // Update
     m.display_name = "1994 Ultimate Doom Rig";
@@ -345,7 +345,7 @@ TEST(KioskSynthesizerTest, SynthesizeRealHddBootConfig) {
     m.id = "mach-real";
     m.archetype_id = KioskArchetypes::DX2_486;
     m.archetype_tier = 4;
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
     m.primary_hdd_path = "C:\\kiosk\\hdd_c.img";
     m.primary_hdd_chs = "520,16,63";
 
@@ -382,7 +382,7 @@ TEST(KioskSynthesizerTest, SynthesizeIntegratedDosConfig) {
     m.id = "mach-dos";
     m.archetype_id = KioskArchetypes::DX_386;
     m.archetype_tier = 3;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
 
     CatalogItemRecord item;
     item.id = "game-simcity";
@@ -406,7 +406,7 @@ TEST(KioskSynthesizerTest, SynthesizeIntegratedDosWithCaddyAndSpacedExe) {
     m.id = "mach-dos-caddy";
     m.archetype_id = KioskArchetypes::AT_286;
     m.archetype_tier = 2;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
 
     CatalogItemRecord item;
     item.id = "game-spaced";
@@ -443,7 +443,7 @@ TEST(KioskSynthesizerTest, LaunchUsesAbsoluteExecutablePath) {
     MachineRecord m;
     m.id = "mach-dos-abs";
     m.archetype_id = KioskArchetypes::DX_386;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
 
     CatalogItemRecord item;
     item.id = "game-abs";
@@ -494,7 +494,7 @@ TEST(KioskSynthesizerTest, HostileImportedFieldsAreNotEmitted) {
     MachineRecord m;
     m.id = "mach-dos-hostile";
     m.archetype_id = KioskArchetypes::DX_386;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
 
     CatalogItemRecord base;
     base.id = "game-hostile";
@@ -545,7 +545,7 @@ TEST(KioskSynthesizerTest, HostileImportedFieldsAreNotEmitted) {
     MachineRecord hdd;
     hdd.id = "mach-hdd-chs";
     hdd.archetype_id = KioskArchetypes::DX_386;
-    hdd.boot_mode = "REAL_HDD_BOOT";
+    hdd.boot_mode = BootMode::REAL_HDD_BOOT;
     hdd.primary_hdd_path = "C:\\kiosk\\hdd_c.img";
     hdd.primary_hdd_chs = "1024,16,63 -ro";
     const std::string hdd_conf = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(hdd, nullptr, {});
@@ -558,12 +558,99 @@ TEST(KioskSynthesizerTest, CustomOverridesMerge) {
     m.id = "mach-override";
     m.archetype_id = KioskArchetypes::XT_8088;
     m.archetype_tier = 1;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
     m.custom_conf_overrides = "[custom_section]\nmy_key=my_value";
 
     std::string conf = ConfigSynthesizer::GetInstance().SynthesizeConfig(m, nullptr, {});
     EXPECT_NE(std::string::npos, conf.find("[custom_section]"));
     EXPECT_NE(std::string::npos, conf.find("my_key=my_value"));
+}
+
+TEST(KioskSynthesizerTest, AutoexecInputsDriveUsbMountsWithoutGlobalState) {
+    // Pure synthesis: every host fact comes from AutoexecInputs, no DB or USB bridge needed
+    MachineRecord m;
+    m.id = "mach-pure";
+    m.archetype_id = KioskArchetypes::DX_386;
+    m.boot_mode = BootMode::INTEGRATED_DOS;
+    m.primary_hdd_path = "C:\\Games\\Pure";
+
+    CaddyBindingRecord usb_floppy;
+    usb_floppy.media_id = "media-usb-escaped";
+    usb_floppy.target_drive = "A";
+    usb_floppy.slot_order = 1;
+    usb_floppy.resolved_file_path = "C:\\usb\\..\\outside.img";
+
+    CaddyBindingRecord local_cd;
+    local_cd.media_id = "media-local-cd";
+    local_cd.target_drive = "D";
+    local_cd.slot_order = 1;
+    local_cd.resolved_file_path = "C:\\Media\\game.iso";
+
+    const std::vector<CaddyBindingRecord> caddy = {usb_floppy, local_cd};
+
+    // Defaults fail closed: unchecked pool media is dropped, a plain path binding still mounts
+    CaddyBindingRecord raw_path;
+    raw_path.target_drive = "B";
+    raw_path.slot_order = 1;
+    raw_path.resolved_file_path = "C:\\Media\\raw.img";
+    std::vector<CaddyBindingRecord> with_raw = caddy;
+    with_raw.push_back(raw_path);
+    const std::string unchecked = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, with_raw);
+    EXPECT_EQ(std::string::npos, unchecked.find("IMGMOUNT A"));
+    EXPECT_EQ(std::string::npos, unchecked.find("IMGMOUNT D"));
+    EXPECT_NE(std::string::npos, unchecked.find("IMGMOUNT B \"C:\\Media\\raw.img\" -t floppy"));
+    EXPECT_EQ(std::string::npos, unchecked.find("MOUNT E"));
+
+    // Checked with nothing escaped: everything bound is mounted, no USB DOCUMENTS drive
+    AutoexecInputs inputs;
+    inputs.usb_containment_checked = true;
+    const std::string plain = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, caddy, inputs);
+    EXPECT_NE(std::string::npos, plain.find("IMGMOUNT A \"C:\\usb\\..\\outside.img\" -t floppy"));
+    EXPECT_NE(std::string::npos, plain.find("IMGMOUNT D \"C:\\Media\\game.iso\" -t iso"));
+    EXPECT_EQ(std::string::npos, plain.find("MOUNT E"));
+
+    // An escaped USB binding is dropped; other bindings are untouched
+    inputs.escaped_usb_media_ids.insert("media-usb-escaped");
+    inputs.auto_mount_usb_docs = true;
+    inputs.usb_documents_dir = "E:\\USB\\DOCUMENTS";
+    const std::string filtered = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, caddy, inputs);
+    EXPECT_EQ(std::string::npos, filtered.find("IMGMOUNT A"));
+    EXPECT_NE(std::string::npos, filtered.find("IMGMOUNT D \"C:\\Media\\game.iso\" -t iso"));
+    EXPECT_NE(std::string::npos, filtered.find("MOUNT E \"E:\\USB\\DOCUMENTS\"\n"));
+
+    // The flag gates the mount, and an unsafe DOCUMENTS path is never emitted
+    inputs.auto_mount_usb_docs = false;
+    EXPECT_EQ(std::string::npos, ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, caddy, inputs).find("MOUNT E"));
+    inputs.auto_mount_usb_docs = true;
+    inputs.usb_documents_dir = "E:\\USB\" & MOUNT H \"C:\\";
+    EXPECT_EQ(std::string::npos, ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, caddy, inputs).find("MOUNT E"));
+    inputs.usb_documents_dir.clear();
+    EXPECT_EQ(std::string::npos, ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, caddy, inputs).find("MOUNT E"));
+
+    // REAL_HDD_BOOT: the dispatch floppy and installer boot come from the inputs too
+    MachineRecord hdd = m;
+    hdd.boot_mode = BootMode::REAL_HDD_BOOT;
+    hdd.primary_hdd_path = "C:\\kiosk\\hdd.img";
+    AutoexecInputs boot_inputs;
+    boot_inputs.usb_containment_checked = true;
+    boot_inputs.dispatch_image_path = "C:\\tmp\\kiosk_dispatch.img";
+    boot_inputs.boot_installer_media = true;
+    const std::string hdd_conf = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(hdd, nullptr, {local_cd}, boot_inputs);
+    EXPECT_NE(std::string::npos, hdd_conf.find("IMGMOUNT 1 \"C:\\tmp\\kiosk_dispatch.img\" -t floppy -fs none"));
+    EXPECT_NE(std::string::npos, hdd_conf.find("BOOT -el-torito D:"));
+    EXPECT_EQ(std::string::npos, hdd_conf.find("MOUNT E")); // USB DOCUMENTS is INTEGRATED_DOS only
+}
+
+TEST(KioskHostTest, SessionFilesShareOneRuntimeDirectory) {
+    const std::string dir = KioskHost::GetSessionRuntimeDir();
+    ASSERT_FALSE(dir.empty());
+    const std::string dispatch = KioskHost::GetSessionDispatchImagePath();
+    const std::string conf = KioskHost::GetSessionConfPath();
+    EXPECT_TRUE(KioskHost::PathIsWithin(dispatch, dir));
+    EXPECT_TRUE(KioskHost::PathIsWithin(conf, dir));
+    EXPECT_NE(dispatch, conf);
+    EXPECT_NE(std::string::npos, dispatch.find("kiosk_dispatch"));
+    EXPECT_NE(std::string::npos, conf.find("kiosk_session"));
 }
 
 // ----------------------------------------------------------------------------
@@ -640,7 +727,7 @@ TEST_F(KioskLifecycleTest, ResolveDefaultBootActions) {
     m1.display_name = "486 Gaming PC";
     m1.archetype_id = KioskArchetypes::DX2_486;
     m1.archetype_tier = 4;
-    m1.boot_mode = "REAL_HDD_BOOT";
+    m1.boot_mode = BootMode::REAL_HDD_BOOT;
     m1.primary_hdd_path = "C:\\kiosk\\hdd.img";
     m1.primary_hdd_chs = "520,16,63";
     m1.last_booted_at = "2026-01-01 12:00:00";
@@ -704,7 +791,7 @@ TEST_F(KioskLifecycleTest, SynthesizeLaunchAndTelemetryUpdate) {
     m.display_name = "386 Test Rig";
     m.archetype_id = KioskArchetypes::DX_386;
     m.archetype_tier = 3;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
     ASSERT_TRUE(db.InsertMachine(m));
 
     CatalogItemRecord item;
@@ -839,7 +926,7 @@ TEST_F(KioskDatabaseFixture, SchemaCheckConstraintsRejectInvalidEnums) {
     bad_item.title = "Bad Launch Game";
     bad_item.guest_working_dir = "\\GAME";
     bad_item.guest_executable = "GAME.EXE";
-    bad_item.launch_mechanism = "INVALID_MECHANISM";
+    bad_item.launch_mechanism = static_cast<LaunchMechanism>(99); // Out of range: no valid TEXT value
     EXPECT_FALSE(db.InsertCatalogItem(bad_item));
 
     // 3. Invalid media_pool.media_type / physical_style / label_font_style should fail CHECK constraint
@@ -952,7 +1039,7 @@ TEST(KioskBootInjectorTest, OneTimeAutoexecHookIdempotency) {
     std::vector<uint8_t> disk_img;
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(seed_files, disk_img));
 
-    const std::string temp_hdd_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".autoexec_test.img";
+    const std::string temp_hdd_path = KioskHost::GetSessionDispatchImagePath() + ".autoexec_test.img";
     {
         std::ofstream ofs(temp_hdd_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(ofs.is_open());
@@ -994,14 +1081,14 @@ TEST(KioskBootInjectorTest, SynthesizeKioskGoBatForDosAndWin9x) {
     m.id = "mach-go";
     m.archetype_id = KioskArchetypes::DX2_486;
     m.archetype_tier = 4;
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
 
     // 1. Standard DOS game on C: with return_on_exit = true
     CatalogItemRecord dos_game;
     dos_game.guest_working_dir = "\\DOOM2";
     dos_game.guest_executable = "DOOM2.EXE";
     dos_game.guest_arguments = "-skill 4";
-    dos_game.launch_mechanism = "DOS_AUTOEXEC_INJECT";
+    dos_game.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
     dos_game.return_on_exit = true;
 
     std::string bat_dos = BootInjector::GetInstance().SynthesizeKioskGoBat(m, dos_game);
@@ -1014,7 +1101,7 @@ TEST(KioskBootInjectorTest, SynthesizeKioskGoBatForDosAndWin9x) {
     CatalogItemRecord cd_game;
     cd_game.guest_working_dir = "D:\\MYST";
     cd_game.guest_executable = "MYST.EXE";
-    cd_game.launch_mechanism = "DOS_AUTOEXEC_INJECT";
+    cd_game.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
     cd_game.return_on_exit = false;
 
     std::string bat_cd = BootInjector::GetInstance().SynthesizeKioskGoBat(m, cd_game);
@@ -1027,7 +1114,7 @@ TEST(KioskBootInjectorTest, SynthesizeKioskGoBatForDosAndWin9x) {
     win_app.guest_working_dir = "C:\\WINAPPS\\OFFICE";
     win_app.guest_executable = "WINWORD.EXE";
     win_app.guest_arguments = "README.DOC";
-    win_app.launch_mechanism = "WIN3X_PROGMAN_HOOK";
+    win_app.launch_mechanism = LaunchMechanism::WIN3X_PROGMAN_HOOK;
     win_app.return_on_exit = true;
 
     std::string bat_win = BootInjector::GetInstance().SynthesizeKioskGoBat(m, win_app);
@@ -1042,7 +1129,7 @@ TEST(KioskBootInjectorTest, Fat12DispatchImageSynthesisAndFileReadback) {
     m.id = "mach-fat12";
     m.archetype_id = KioskArchetypes::DX2_486;
     m.archetype_tier = 4;
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
 
     CatalogItemRecord item;
     item.id = "item-fat12";
@@ -1050,10 +1137,10 @@ TEST(KioskBootInjectorTest, Fat12DispatchImageSynthesisAndFileReadback) {
     item.title = "Descent";
     item.guest_working_dir = "\\DESCENT";
     item.guest_executable = "DESCENT.EXE";
-    item.launch_mechanism = "DOS_AUTOEXEC_INJECT";
+    item.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
     item.return_on_exit = true;
 
-    const std::string img_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fat12_test.img";
+    const std::string img_path = KioskHost::GetSessionDispatchImagePath() + ".fat12_test.img";
     ASSERT_TRUE(BootInjector::GetInstance().BuildDispatchVolume(img_path, m, item));
 
     std::vector<uint8_t> image_bytes;
@@ -1101,7 +1188,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchMountsDispatchOnFloppyBAndPrese
 
     std::vector<uint8_t> hdd_img;
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(hdd_files, hdd_img));
-    const std::string temp_hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".mode_a_hdd.img";
+    const std::string temp_hdd = KioskHost::GetSessionDispatchImagePath() + ".mode_a_hdd.img";
     {
         std::ofstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(hdd_img.data()), static_cast<std::streamsize>(hdd_img.size()));
@@ -1112,7 +1199,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchMountsDispatchOnFloppyBAndPrese
     m.display_name = "486 CD-ROM Rig";
     m.archetype_id = KioskArchetypes::DX2_486;
     m.archetype_tier = 4;
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
     m.primary_hdd_path = temp_hdd;
     m.primary_hdd_chs = "520,16,63";
     ASSERT_TRUE(db.InsertMachine(m));
@@ -1140,7 +1227,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchMountsDispatchOnFloppyBAndPrese
     item.title = "Command & Conquer";
     item.guest_working_dir = "\\C&C";
     item.guest_executable = "C&C.EXE";
-    item.launch_mechanism = "DOS_AUTOEXEC_INJECT";
+    item.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
     item.return_on_exit = true;
     ASSERT_TRUE(db.InsertCatalogItem(item));
 
@@ -1173,7 +1260,7 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
     std::vector<DispatchFileEntry> hdd_files;
     std::vector<uint8_t> hdd_img;
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(hdd_files, hdd_img));
-    const std::string temp_hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".mode_b_hdd.img";
+    const std::string temp_hdd = KioskHost::GetSessionDispatchImagePath() + ".mode_b_hdd.img";
     {
         std::ofstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(hdd_img.data()), static_cast<std::streamsize>(hdd_img.size()));
@@ -1184,7 +1271,7 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
     m.display_name = "Pure DOS 6.22 Workstation";
     m.archetype_id = KioskArchetypes::DX_386;
     m.archetype_tier = 3;
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
     m.primary_hdd_path = temp_hdd;
     m.primary_hdd_chs = "520,16,63";
     ASSERT_TRUE(db.InsertMachine(m));
@@ -1221,7 +1308,7 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
     m_missing.display_name = "Missing HDD Rig";
     m_missing.archetype_id = KioskArchetypes::DX_386;
     m_missing.archetype_tier = 3;
-    m_missing.boot_mode = "REAL_HDD_BOOT";
+    m_missing.boot_mode = BootMode::REAL_HDD_BOOT;
     m_missing.primary_hdd_path = "C:\\kiosk\\nonexistent_hdd_image_12345.img";
     ASSERT_TRUE(db.InsertMachine(m_missing));
 
@@ -1244,7 +1331,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQue
     std::vector<DispatchFileEntry> hdd_files;
     std::vector<uint8_t> hdd_img;
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(hdd_files, hdd_img));
-    const std::string temp_hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".conflict_hdd.img";
+    const std::string temp_hdd = KioskHost::GetSessionDispatchImagePath() + ".conflict_hdd.img";
     {
         std::ofstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(hdd_img.data()), static_cast<std::streamsize>(hdd_img.size()));
@@ -1255,7 +1342,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQue
     m.display_name = "486 Dual Floppy Rig";
     m.archetype_id = KioskArchetypes::DX2_486;
     m.archetype_tier = 4;
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
     m.primary_hdd_path = temp_hdd;
     m.primary_hdd_chs = "520,16,63";
     ASSERT_TRUE(db.InsertMachine(m));
@@ -1285,7 +1372,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQue
     item.title = "Ultima VII";
     item.guest_working_dir = "\\ULTIMA7";
     item.guest_executable = "ULTIMA7.COM";
-    item.launch_mechanism = "DOS_AUTOEXEC_INJECT";
+    item.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
     item.return_on_exit = true;
     ASSERT_TRUE(db.InsertCatalogItem(item));
 
@@ -1334,7 +1421,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQue
 
 TEST(KioskBootInjectorTest, HostAutoexecPreservesExistingCommandsAndRejectsCorruptImage) {
     // 1. Verify plain-text host AUTOEXEC.BAT preserves all existing lines and appends hook
-    const std::string host_autoexec_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".host_autoexec.bat";
+    const std::string host_autoexec_path = KioskHost::GetSessionDispatchImagePath() + ".host_autoexec.bat";
     const std::string initial_commands = "@ECHO OFF\r\nSET BLASTER=A220 I7 D1 H5 T6\r\nLH C:\\DOS\\SMARTDRV.EXE\r\n";
     {
         std::ofstream out(host_autoexec_path.c_str(), std::ios::binary | std::ios::trunc);
@@ -1365,7 +1452,7 @@ TEST(KioskBootInjectorTest, HostAutoexecPreservesExistingCommandsAndRejectsCorru
     EXPECT_LT(hook_pos, win_pos);
 
     // 3. Verify a small (< 64 KB) or large (>= 64 KB) .img file without a 0x55AA signature is rejected untouched
-    const std::string bad_img_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".bad_raw.img";
+    const std::string bad_img_path = KioskHost::GetSessionDispatchImagePath() + ".bad_raw.img";
     std::vector<char> raw_pattern(4096, 'X');
     {
         std::ofstream out(bad_img_path.c_str(), std::ios::binary | std::ios::trunc);
@@ -1473,7 +1560,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
     write_le32(dent16 + 28, static_cast<uint32_t>(seed_fat16_autoexec.size()));
     std::memcpy(fat16_img.data() + data16_off, seed_fat16_autoexec.data(), seed_fat16_autoexec.size());
 
-    const std::string temp_fat16_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".mbr_fat16_test.img";
+    const std::string temp_fat16_path = KioskHost::GetSessionDispatchImagePath() + ".mbr_fat16_test.img";
     {
         std::ofstream out(temp_fat16_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
@@ -1559,7 +1646,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
     write_le32(fat32_img.data() + fat32_1_off + 8, 0x0FFFFFFFU); // Cluster 2 (Root dir) = EOF
     std::memcpy(fat32_img.data() + fat32_2_off, fat32_img.data() + fat32_1_off, 2U * 512U);
 
-    const std::string temp_fat32_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".mbr_fat32_test.img";
+    const std::string temp_fat32_path = KioskHost::GetSessionDispatchImagePath() + ".mbr_fat32_test.img";
     {
         std::ofstream out(temp_fat32_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
@@ -1594,20 +1681,20 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
     std::remove(temp_fat32_path.c_str());
 }
 
-TEST(KioskBootInjectorTest, Windows9xRunOnceAndOsIdFallbackSynthesis) {
+TEST(KioskBootInjectorTest, WindowsLaunchMechanismsSynthesis) {
     MachineRecord m;
     m.id = "mach-win98";
     m.archetype_id = KioskArchetypes::PENTIUM_3DFX;
     m.archetype_tier = 5;
     m.os_id = "WIN98_SE";
-    m.boot_mode = "REAL_HDD_BOOT";
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
 
     // 1. Explicit WIN9X_RUNONCE_HOOK with spaced working directory and spaced executable
     CatalogItemRecord win9x_game;
     win9x_game.guest_working_dir = "C:\\Program Files\\Valve/Half-Life";
     win9x_game.guest_executable = "HL.EXE";
     win9x_game.guest_arguments = "-console -game cstrike";
-    win9x_game.launch_mechanism = "WIN9X_RUNONCE_HOOK";
+    win9x_game.launch_mechanism = LaunchMechanism::WIN9X_RUNONCE_HOOK;
     win9x_game.return_on_exit = true;
 
     std::string bat_win9x = BootInjector::GetInstance().SynthesizeKioskGoBat(m, win9x_game);
@@ -1616,16 +1703,23 @@ TEST(KioskBootInjectorTest, Windows9xRunOnceAndOsIdFallbackSynthesis) {
     EXPECT_NE(std::string::npos, bat_win9x.find("C:\\WINDOWS\\WIN.COM HL.EXE -console -game cstrike\r\n"));
     EXPECT_NE(std::string::npos, bat_win9x.find("B:\\KIOSKEXT.COM\r\n"));
 
-    // 2. Fallback to machine.os_id ("WIN*") when launch_mechanism is unset and executable has spaces
-    CatalogItemRecord win_fallback;
-    win_fallback.guest_working_dir = "C:\\GAMES\\DIABLO";
-    win_fallback.guest_executable = "DiabloLauncher.exe";
-    win_fallback.launch_mechanism = "";
-    win_fallback.return_on_exit = false;
+    // 2. WIN3X_PROGMAN_HOOK also launches through WIN.COM; no return hook when return_on_exit is off
+    CatalogItemRecord win3x_app;
+    win3x_app.guest_working_dir = "C:\\GAMES\\DIABLO";
+    win3x_app.guest_executable = "DiabloLauncher.exe";
+    win3x_app.launch_mechanism = LaunchMechanism::WIN3X_PROGMAN_HOOK;
+    win3x_app.return_on_exit = false;
 
-    std::string bat_fallback = BootInjector::GetInstance().SynthesizeKioskGoBat(m, win_fallback);
-    EXPECT_NE(std::string::npos, bat_fallback.find("C:\\WINDOWS\\WIN.COM DiabloLauncher.exe\r\n"));
-    EXPECT_EQ(std::string::npos, bat_fallback.find("KIOSKEXT.COM"));
+    std::string bat_win3x = BootInjector::GetInstance().SynthesizeKioskGoBat(m, win3x_app);
+    EXPECT_NE(std::string::npos, bat_win3x.find("C:\\WINDOWS\\WIN.COM DiabloLauncher.exe\r\n"));
+    EXPECT_EQ(std::string::npos, bat_win3x.find("KIOSKEXT.COM"));
+
+    // 3. A DOS item on a Windows machine runs directly: the item's mechanism decides, not os_id
+    CatalogItemRecord dos_on_win = win3x_app;
+    dos_on_win.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
+    std::string bat_dos_on_win = BootInjector::GetInstance().SynthesizeKioskGoBat(m, dos_on_win);
+    EXPECT_EQ(std::string::npos, bat_dos_on_win.find("WIN.COM"));
+    EXPECT_NE(std::string::npos, bat_dos_on_win.find("DiabloLauncher.exe\r\n"));
 }
 
 // ----------------------------------------------------------------------------
@@ -1700,7 +1794,7 @@ bool WriteRawFloppyFileWithVolumeLabel(
 } // anonymous namespace
 
 TEST(KioskDiskCaddyTest, MediaInspectorDetectsFloppyGeometriesAndFatVolumeLabel) {
-    const std::string base = BootInjector::GetInstance().GetDefaultDispatchImagePath();
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string p360  = base + "_360k.img";
     const std::string p720  = base + "_720k.img";
     const std::string p1200 = base + "_1200k.img";
@@ -1737,7 +1831,7 @@ TEST(KioskDiskCaddyTest, MediaInspectorDetectsFloppyGeometriesAndFatVolumeLabel)
 }
 
 TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
-    const std::string base = BootInjector::GetInstance().GetDefaultDispatchImagePath();
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string iso_path = base + "_sc2000.iso";
     const std::string cue_path = base + "_sc2000.cue";
 
@@ -1831,7 +1925,7 @@ TEST(KioskDiskCaddyTest, DeterministicPhysicalStyleVarietyAndAngleJitter) {
 }
 
 TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100ms) {
-    const std::string base = BootInjector::GetInstance().GetDefaultDispatchImagePath();
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string disk1_path = base + "_swap_disk1.img";
     const std::string disk2_path = base + "_swap_disk2.img";
     const std::string diskb_path = base + "_swap_diskb.img";
@@ -1929,7 +2023,7 @@ TEST(KioskRuntimeSwapTest, AtapiCdRomHotSwapTriggersUnitAttentionAsc28) {
 }
 
 TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
-    const std::string base = BootInjector::GetInstance().GetDefaultDispatchImagePath();
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string disk1_path = base + "_ovl_disk1.img";
     const std::string disk2_path = base + "_ovl_disk2.img";
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk1_path, 1440u * 1024u, "KQ6_DISK1"));
@@ -1942,7 +2036,7 @@ TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
     mach.display_name = "486DX2 Sound Blaster 16";
     mach.archetype_id = KioskArchetypes::DX2_486;
     mach.archetype_tier = 4;
-    mach.boot_mode = "INTEGRATED_DOS";
+    mach.boot_mode = BootMode::INTEGRATED_DOS;
     ASSERT_TRUE(db.InsertMachine(mach));
 
     CatalogItemRecord item;
@@ -1950,7 +2044,7 @@ TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
     item.machine_id = mach.id;
     item.item_type = "GAME";
     item.title = "King's Quest VI";
-    item.launch_mechanism = "INTEGRATED_AUTOEXEC";
+    item.launch_mechanism = LaunchMechanism::INTEGRATED_AUTOEXEC;
     item.guest_executable = "SIERRA.EXE";
     ASSERT_TRUE(db.InsertCatalogItem(item));
 
@@ -2083,7 +2177,7 @@ TEST(KioskRuntimeSwapTest, OverlayHotkeyChordLatchesUntilKeyRelease) {
 }
 
 TEST(KioskRuntimeSwapTest, LogicalWriteProtectDecoupledFromHostReadOnly) {
-    const std::string disk_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + "_wp_toggle_test.img";
+    const std::string disk_path = KioskHost::GetSessionDispatchImagePath() + "_wp_toggle_test.img";
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk_path, 1440u * 1024u, "WP_TEST"));
 
     // Mount writable host image initially with logical write protection enabled
@@ -2243,7 +2337,7 @@ TEST(KioskCarouselTest, FiltersSortsAndNavigatesItems) {
     mach.display_name = "Test 486 Rig";
     mach.archetype_id = KioskArchetypes::DX2_486;
     mach.archetype_tier = 4;
-    mach.boot_mode = "INTEGRATED_DOS";
+    mach.boot_mode = BootMode::INTEGRATED_DOS;
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
 
     CatalogItemRecord g1;
@@ -2348,7 +2442,7 @@ TEST(KioskWizardTest, EnforcesArchetypeOsTierCompatibilityAndCreatesMachine) {
     std::remove(temp_hdd.c_str());
 
     wiz.SetDisplayName("My Win98 Voodoo Rig");
-    wiz.SetBootMode("REAL_HDD_BOOT");
+    wiz.SetBootMode(BootMode::REAL_HDD_BOOT);
     wiz.SetHddSizeMb(20);
     wiz.SetPrimaryHddPath(temp_hdd);
     wiz.SetCreateBlankHddOnDisk(true);
@@ -2373,7 +2467,7 @@ TEST(KioskWizardTest, EnforcesArchetypeOsTierCompatibilityAndCreatesMachine) {
     EXPECT_EQ(persisted.display_name, "My Win98 Voodoo Rig");
     EXPECT_EQ(persisted.archetype_id, KioskArchetypes::PENTIUM_3DFX);
     EXPECT_EQ(persisted.os_id, "WIN98_SE");
-    EXPECT_EQ(persisted.boot_mode, "REAL_HDD_BOOT");
+    EXPECT_EQ(persisted.boot_mode, BootMode::REAL_HDD_BOOT);
     EXPECT_EQ(persisted.primary_hdd_chs, chs);
     EXPECT_FALSE(persisted.os_installed);
 
@@ -2419,7 +2513,7 @@ TEST(KioskWizardTest, ImportedHddPreservesNativeGeometryAndRejectsInvalidBinding
     wiz.Reset();
     ASSERT_TRUE(wiz.SelectArchetype(KioskArchetypes::DX2_486));
     wiz.SetDisplayName("Imported 486 Rig");
-    wiz.SetBootMode("REAL_HDD_BOOT");
+    wiz.SetBootMode(BootMode::REAL_HDD_BOOT);
     wiz.SetHddSizeMb(250);
     wiz.SetPrimaryHddPath(existing_hdd);
     wiz.SetCreateBlankHddOnDisk(false);
@@ -2443,7 +2537,7 @@ TEST(KioskWizardTest, ImportedHddPreservesNativeGeometryAndRejectsInvalidBinding
     wiz.Reset();
     ASSERT_TRUE(wiz.SelectArchetype(KioskArchetypes::DX2_486));
     wiz.SetDisplayName("Imported Custom CHS Rig");
-    wiz.SetBootMode("REAL_HDD_BOOT");
+    wiz.SetBootMode(BootMode::REAL_HDD_BOOT);
     wiz.SetCreateBlankHddOnDisk(false);
     wiz.SetPrimaryHddPath(existing_hdd);
     wiz.SetCustomHddChsOverride("1015,16,63");
@@ -2467,7 +2561,7 @@ TEST(KioskWizardTest, ImportedHddPreservesNativeGeometryAndRejectsInvalidBinding
     atomic_mach.display_name = "Atomic Test";
     atomic_mach.archetype_id = KioskArchetypes::DX_386;
     atomic_mach.archetype_tier = 3;
-    atomic_mach.boot_mode = "INTEGRATED_DOS";
+    atomic_mach.boot_mode = BootMode::INTEGRATED_DOS;
     std::vector<CaddyBindingRecord> bad_bindings;
     CaddyBindingRecord good_b; good_b.media_id = valid_flp.id; good_b.target_drive = "A"; good_b.slot_order = 1;
     CaddyBindingRecord bad_b;  bad_b.media_id = "missing-cd-id"; bad_b.target_drive = "D"; bad_b.slot_order = 1;
@@ -2491,7 +2585,7 @@ TEST(KioskWizardTest, ImportedHddPreservesNativeGeometryAndRejectsInvalidBinding
     unfmt_mach.display_name = "Unformatted CD Install Rig";
     unfmt_mach.archetype_id = KioskArchetypes::DX_386;
     unfmt_mach.archetype_tier = 3;
-    unfmt_mach.boot_mode = "REAL_HDD_BOOT";
+    unfmt_mach.boot_mode = BootMode::REAL_HDD_BOOT;
     unfmt_mach.os_installed = false;
     unfmt_mach.primary_hdd_path = existing_hdd; // has 0x55AA but no valid FAT BPB
     std::vector<CaddyBindingRecord> cd_bindings;
@@ -2663,7 +2757,7 @@ TEST(KioskWizardTest, ValidatesChsOverrideCreatesParentDirsAndHandlesFormattedPe
     mach.display_name = "Interrupted Install Rig";
     mach.archetype_id = KioskArchetypes::DX_386;
     mach.archetype_tier = 3;
-    mach.boot_mode = "REAL_HDD_BOOT";
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
     mach.os_installed = false;
     mach.primary_hdd_path = fmt_hdd;
     std::vector<CaddyBindingRecord> b_list;
@@ -2710,7 +2804,7 @@ TEST(KioskWatchdogTest, ResolvesPreviewAndRendersAllShellStatesHeadless) {
     mach.display_name = "My 1992 386 Rig";
     mach.archetype_id = KioskArchetypes::DX_386;
     mach.archetype_tier = 3;
-    mach.boot_mode = "REAL_HDD_BOOT";
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
 
     KioskConfigRecord cfg = KioskManager::GetInstance().GetConfig();
@@ -2999,7 +3093,7 @@ bool WriteSyntheticFat16HddImage(const std::string& out_path) {
 
 TEST(KioskCrawlerTest, Fat12SuperfloppyAndReadOnlyVfs) {
     // Synthesize a valid 1.44MB FAT12 dispatch floppy via BootInjector
-    std::string img_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fat12.img";
+    std::string img_path = KioskHost::GetSessionDispatchImagePath() + ".fat12.img";
     std::string bat = "@ECHO OFF\r\nECHO HELLO FAT12\r\n";
     DispatchFileEntry dfe;
     dfe.filename_8_3 = "KIOSKGO.BAT";
@@ -3031,7 +3125,7 @@ TEST(KioskCrawlerTest, Fat12SuperfloppyAndReadOnlyVfs) {
 
 TEST(KioskCrawlerTest, Fat16MbrVfatLfnPruningAndScoring) {
     KioskDatabase::GetInstance().Open(":memory:");
-    const std::string hdd_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fat16.img";
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".fat16.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
 
     FatReadOnlyVfs vfs;
@@ -3078,7 +3172,7 @@ TEST(KioskCrawlerTest, Fat32MbrClusterChainAndCycleProtection) {
     // Build a minimal in-memory FAT32 disk image (via imageDiskMemory or temp file)
     // FAT32 requires >= 65525 clusters. We create a sparse/small raw file of 300 sectors
     // with BPB reporting 70000 clusters so FatReadOnlyVfs classifies FAT32 without allocating 35MB.
-    const std::string img_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fat32.img";
+    const std::string img_path = KioskHost::GetSessionDispatchImagePath() + ".fat32.img";
     const uint32_t part_lba = 32;
     const uint32_t rsvd_secs = 32;
     const uint32_t fat_secs = 16;
@@ -3251,7 +3345,7 @@ TEST(KioskCrawlerTest, Win31GrpParserAndEmbeddedIcon) {
     EXPECT_EQ(items[0].embedded_icon_h, 16);
     EXPECT_EQ(items[0].embedded_rgba.size(), 16U * 16U * 4U);
 
-    const std::string out_png = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".grp.png";
+    const std::string out_png = KioskHost::GetSessionDispatchImagePath() + ".grp.png";
     ASSERT_TRUE(ImageCrawler::WriteRgbaPng(out_png, 16, 16, items[0].embedded_rgba));
     EXPECT_TRUE(VerifyPngHeaderAndDimensions(out_png, 16, 16));
     std::remove(out_png.c_str());
@@ -3360,7 +3454,7 @@ TEST(KioskCrawlerTest, NeAndPeIconExtractionSelectsBestVariant) {
     std::memcpy(ne.data() + 0x400, dib_16x16.data(), dib_16x16.size());
     std::memcpy(ne.data() + 0x800, dib_32x32.data(), dib_32x32.size());
 
-    const std::string ne_png = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".ne.png";
+    const std::string ne_png = KioskHost::GetSessionDispatchImagePath() + ".ne.png";
     ASSERT_TRUE(ImageCrawler::ExtractPeNeIcon(ne.data(), ne.size(), ne_png));
     EXPECT_TRUE(VerifyPngHeaderAndDimensions(ne_png, 32, 32));
     std::remove(ne_png.c_str());
@@ -3405,7 +3499,7 @@ TEST(KioskCrawlerTest, NeAndPeIconExtractionSelectsBestVariant) {
     TestWriteLe32(pe.data() + rr + 0x60 + 4, static_cast<uint32_t>(dib_32x32.size()));
     std::memcpy(pe.data() + 0x500, dib_32x32.data(), dib_32x32.size());
 
-    const std::string pe_png = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".pe.png";
+    const std::string pe_png = KioskHost::GetSessionDispatchImagePath() + ".pe.png";
     ASSERT_TRUE(ImageCrawler::ExtractPeNeIcon(pe.data(), pe.size(), pe_png));
     EXPECT_TRUE(VerifyPngHeaderAndDimensions(pe_png, 32, 32));
     std::remove(pe_png.c_str());
@@ -3413,7 +3507,7 @@ TEST(KioskCrawlerTest, NeAndPeIconExtractionSelectsBestVariant) {
 
 TEST(KioskCrawlerTest, ScanAndCatalogMachineDeduplicatesOnRescan) {
     KioskDatabase::GetInstance().Open(":memory:");
-    const std::string hdd_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".scan_mach.img";
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".scan_mach.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
 
     MachineRecord mach;
@@ -3421,7 +3515,7 @@ TEST(KioskCrawlerTest, ScanAndCatalogMachineDeduplicatesOnRescan) {
     mach.display_name = "486DX2 Test Rig";
     mach.archetype_id = KioskArchetypes::DX2_486;
     mach.archetype_tier = 4;
-    mach.boot_mode = "REAL_HDD_BOOT";
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
     mach.primary_hdd_path = hdd_path;
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
 
@@ -3451,7 +3545,7 @@ TEST(KioskDatabasePersistenceTest, DefaultPathAndMachinePersistsAcrossReopen) {
     EXPECT_NE(def_path, ":memory:");
     EXPECT_NE(def_path.find("catalog.db"), std::string::npos);
 
-    const std::string temp_db = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".persist_test.db";
+    const std::string temp_db = KioskHost::GetSessionDispatchImagePath() + ".persist_test.db";
     std::remove(temp_db.c_str());
     std::remove((temp_db + "-wal").c_str());
     std::remove((temp_db + "-shm").c_str());
@@ -3464,7 +3558,7 @@ TEST(KioskDatabasePersistenceTest, DefaultPathAndMachinePersistsAcrossReopen) {
     mach.display_name = "Persistent 386DX";
     mach.archetype_id = KioskArchetypes::DX_386;
     mach.archetype_tier = 3;
-    mach.boot_mode = "INTEGRATED_DOS";
+    mach.boot_mode = BootMode::INTEGRATED_DOS;
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
     KioskDatabase::GetInstance().Close();
 
@@ -3489,7 +3583,7 @@ TEST(KioskCrawlerTest, Fat32ActiveFatAndSectorSizeGuard) {
 
     // 2. FAT32 with BPB_ExtFlags = 0x0081 (mirroring disabled, FAT 1 active):
     // FAT 0 has stale EOC at cluster 3, while FAT 1 chains cluster 3 -> cluster 4.
-    const std::string img_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fat32_active.img";
+    const std::string img_path = KioskHost::GetSessionDispatchImagePath() + ".fat32_active.img";
     const uint32_t part_lba = 32;
     const uint32_t rsvd_secs = 32;
     const uint32_t fat_secs = 8;
@@ -3551,7 +3645,7 @@ TEST(KioskCrawlerTest, Fat32ActiveFatAndSectorSizeGuard) {
 
 TEST(KioskCrawlerTest, Round2DriveGuardMbrBoundsAndTruncatedLeWindow) {
     // 1. FindPath must reject non-C: drive letters (e.g. D:\) against mounted C: volume
-    const std::string hdd_path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".r2_drive.img";
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".r2_drive.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
     FatReadOnlyVfs vfs;
     ASSERT_TRUE(vfs.OpenImageFile(hdd_path));
@@ -3784,7 +3878,7 @@ TEST(KioskPhase7Test, ConfTranslatorAutoexecAst) {
 }
 
 TEST(KioskPhase7Test, CueSanitizerAndIsoNormalizer) {
-    const std::string base_tmp = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".p7_cue";
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p7_cue";
     const std::string src_dir = base_tmp + "_src";
     const std::string pool_dir = base_tmp + "_pool";
     std::remove((pool_dir + "/homm2_cd1.cue").c_str());
@@ -3836,7 +3930,7 @@ TEST(KioskPhase7Test, CueSanitizerAndIsoNormalizer) {
 }
 
 TEST(KioskPhase7Test, ZipExtractorDeflateZipSlipAndSteamBackupGuard) {
-    const std::string base_tmp = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".p7_zip";
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p7_zip";
 
     // 1. Valid Deflate + Stored Steam zip with redundant SteamApps/common/MyGame/ wrapper
     const std::string good_zip = base_tmp + "_good.zip";
@@ -3919,7 +4013,7 @@ TEST(KioskPhase7Test, GogMetadataJsonIcoAndCruftSanitizer) {
     EXPECT_EQ(meta.primary_play_task_path, "DOSBOX\\DOSBox.exe");
 
     // Verify Inno Setup PE marker detection
-    const std::string fake_inno = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".p7_inno.exe";
+    const std::string fake_inno = KioskHost::GetSessionDispatchImagePath() + ".p7_inno.exe";
     {
         std::ofstream f(fake_inno.c_str(), std::ios::binary | std::ios::trunc);
         f << "MZ" << std::string(128, '\0') << "Inno Setup Setup Data (5.6.2)";
@@ -3929,7 +4023,7 @@ TEST(KioskPhase7Test, GogMetadataJsonIcoAndCruftSanitizer) {
 }
 
 TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {
-    const std::string base_tmp = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".p7_modea";
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p7_modea";
     const std::string zip_path = base_tmp + ".zip";
     const std::string data_root = base_tmp + "_root";
 
@@ -3960,7 +4054,7 @@ TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {
 
     CatalogItemRecord item;
     ASSERT_TRUE(KioskDatabase::GetInstance().GetItem(res.catalog_item_id, item));
-    EXPECT_EQ(item.launch_mechanism, "INTEGRATED_AUTOEXEC");
+    EXPECT_EQ(item.launch_mechanism, LaunchMechanism::INTEGRATED_AUTOEXEC);
     EXPECT_EQ(item.guest_executable, "EOB.EXE");
     EXPECT_EQ(item.source_origin, "GOG_IMPORT");
     EXPECT_FALSE(item.host_container_dir.empty());
@@ -3975,7 +4069,7 @@ TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {
 }
 
 TEST_F(KioskDatabaseFixture, Phase7ModeBFat16HddInjectionAndPathPatching) {
-    const std::string base_tmp = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".p7_modeb";
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p7_modeb";
     const std::string hdd_path = base_tmp + "_hdd.img";
     const std::string zip_path = base_tmp + ".zip";
     const std::string data_root = base_tmp + "_root";
@@ -3987,7 +4081,7 @@ TEST_F(KioskDatabaseFixture, Phase7ModeBFat16HddInjectionAndPathPatching) {
     mach.display_name = "My 1993 486DX2";
     mach.archetype_id = KioskArchetypes::DX2_486;
     mach.archetype_tier = 4;
-    mach.boot_mode = "REAL_HDD_BOOT";
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
     mach.os_installed = true;
     mach.primary_hdd_path = hdd_path;
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
@@ -4031,7 +4125,7 @@ TEST_F(KioskDatabaseFixture, Phase7ModeBFat16HddInjectionAndPathPatching) {
 }
 
 TEST_F(KioskDatabaseFixture, Phase7SteamSubdirDosExecutableSkipsWin32WrapperAndHonorsArchetypeOverride) {
-    const std::string base_tmp = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".p7_indy";
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p7_indy";
     const std::string zip_path = base_tmp + ".zip";
     const std::string data_root = base_tmp + "_root";
 
@@ -4164,18 +4258,18 @@ TEST(KioskWizardTest, SelectingGuestOSAutoSwitchesToRealHddBoot) {
     ViewWizard& wiz = ViewWizard::GetInstance();
     wiz.Reset();
     ASSERT_TRUE(wiz.SelectArchetype(KioskArchetypes::DX2_486));
-    ASSERT_EQ(wiz.GetDraftMachine().boot_mode, "INTEGRATED_DOS");
+    ASSERT_EQ(wiz.GetDraftMachine().boot_mode, BootMode::INTEGRATED_DOS);
 
     std::string err;
     ASSERT_TRUE(wiz.SelectOSDistribution("MSDOS_622", err)) << err;
-    EXPECT_EQ(wiz.GetDraftMachine().boot_mode, "REAL_HDD_BOOT");
+    EXPECT_EQ(wiz.GetDraftMachine().boot_mode, BootMode::REAL_HDD_BOOT);
     EXPECT_FALSE(wiz.GetDraftMachine().primary_hdd_chs.empty());
     EXPECT_TRUE(wiz.GetCreateBlankHddOnDisk());
 
     // Verify Windows 3.1 (WIN310) is also seeded and compatible with 486DX2
     ASSERT_TRUE(wiz.SelectOSDistribution("WIN310", err)) << err;
     EXPECT_EQ(wiz.GetDraftMachine().os_id, "WIN310");
-    EXPECT_EQ(wiz.GetDraftMachine().boot_mode, "REAL_HDD_BOOT");
+    EXPECT_EQ(wiz.GetDraftMachine().boot_mode, BootMode::REAL_HDD_BOOT);
 
     KioskDatabase::GetInstance().Close();
 }
@@ -4213,7 +4307,7 @@ TEST(KioskRebootTest, InSessionRebootRespectsEjectedInstallerFloppyAndMarksOsIns
     mach.archetype_tier = 4;
     mach.os_id = "MSDOS_622";
     mach.os_installed = false;
-    mach.boot_mode = "REAL_HDD_BOOT";
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
     mach.primary_hdd_path = hdd_path;
     mach.primary_hdd_chs = "507,16,63";
     std::vector<CaddyBindingRecord> bindings;
@@ -4469,7 +4563,7 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     m.display_name = "USB Docs Test";
     m.archetype_id = KioskArchetypes::DX_386;
     m.archetype_tier = 3;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
     m.primary_hdd_path = "C:\\Games\\Test";
 
     KioskConfigRecord cfg;
@@ -4478,7 +4572,11 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     ASSERT_TRUE(KioskDatabase::GetInstance().UpdateConfig(cfg));
     KioskManager::GetInstance().ReloadConfig();
 
-    const std::string synth_with_usb = ConfigSynthesizer::GetInstance().SynthesizeConfig(m);
+    // KioskManager gathers the host facts (config flag + bridge's DOCUMENTS dir) for the synthesizer
+    const AutoexecInputs usb_inputs = KioskManager::GetInstance().BuildAutoexecInputs({});
+    EXPECT_TRUE(usb_inputs.auto_mount_usb_docs);
+    EXPECT_EQ(usb_inputs.usb_documents_dir, docs);
+    const std::string synth_with_usb = ConfigSynthesizer::GetInstance().SynthesizeConfig(m, nullptr, {}, usb_inputs);
     EXPECT_NE(synth_with_usb.find(KioskHost::GetDefaultMapperPath()), std::string::npos);
     EXPECT_NE(synth_with_usb.find("MOUNT E \"" + docs + "\""), std::string::npos);
 
@@ -4489,9 +4587,43 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     cd_e.resolved_file_path = "C:\\Media\\disc2.iso";
     std::vector<CaddyBindingRecord> caddy_e;
     caddy_e.push_back(cd_e);
-    const std::string synth_with_cd_e = ConfigSynthesizer::GetInstance().SynthesizeConfig(m, nullptr, caddy_e);
+    const std::string synth_with_cd_e = ConfigSynthesizer::GetInstance().SynthesizeConfig(m, nullptr, caddy_e, usb_inputs);
     EXPECT_NE(synth_with_cd_e.find("IMGMOUNT E \"C:\\Media\\disc2.iso\""), std::string::npos);
     EXPECT_EQ(synth_with_cd_e.find("MOUNT E \"" + docs + "\""), std::string::npos);
+
+    // BuildAutoexecInputs joins the DB's is_removable_usb with the bridge's mount containment
+    MediaPoolRecord local_media;
+    local_media.id = "media-p8-local";
+    local_media.file_path = KioskHost::JoinPath(base_tmp, "p8_local_floppy.img");
+    local_media.media_type = "FLOPPY_35_1440K";
+    local_media.label_title = "Local Floppy";
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMedia(local_media));
+
+    CaddyBindingRecord usb_inside;  // USB media at its real path inside the mount
+    usb_inside.media_id = usb_media[0].id;
+    usb_inside.target_drive = "A";
+    usb_inside.resolved_file_path = usb_media[0].file_path;
+    CaddyBindingRecord usb_escaped; // USB media id whose resolved path lies outside every mount
+    usb_escaped.media_id = usb_media[1].id;
+    usb_escaped.target_drive = "B";
+    usb_escaped.resolved_file_path = KioskHost::JoinPath(base_tmp, "elsewhere.img");
+    CaddyBindingRecord local_bind;  // Non-USB media outside any mount is never USB-filtered
+    local_bind.media_id = local_media.id;
+    local_bind.target_drive = "A";
+    local_bind.resolved_file_path = local_media.file_path;
+
+    CaddyBindingRecord purged_bind; // Media row gone (purged after the caddy copy): fail closed
+    purged_bind.media_id = "media-p8-purged";
+    purged_bind.target_drive = "B";
+    purged_bind.resolved_file_path = KioskHost::JoinPath(base_tmp, "purged.img");
+
+    const AutoexecInputs joined = KioskManager::GetInstance().BuildAutoexecInputs({usb_inside, usb_escaped, local_bind, purged_bind});
+    EXPECT_TRUE(joined.usb_containment_checked);
+    EXPECT_EQ(joined.escaped_usb_media_ids.count(usb_media[0].id), 0u);
+    EXPECT_EQ(joined.escaped_usb_media_ids.count(usb_media[1].id), 1u);
+    EXPECT_EQ(joined.escaped_usb_media_ids.count(local_media.id), 0u);
+    EXPECT_EQ(joined.escaped_usb_media_ids.count(purged_bind.media_id), 1u);
+    EXPECT_EQ(joined.escaped_usb_media_ids.size(), 2u);
 
     // Verify AUTOEXEC USB path safety rejects control chars, quotes, and '%' batch expansion
     EXPECT_TRUE(ConfigSynthesizer::IsSafeAutoexecMountPath("/run/media/kiosk/My USB Drive/DOCUMENTS"));
@@ -4582,7 +4714,7 @@ uint16_t TestReadFat12Raw(const std::vector<uint8_t>& img, uint32_t cluster) {
 } // anonymous namespace
 
 TEST(KioskFatVolumeTest, InterruptedCommitRollsBackToExactOriginalImage) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatjournal.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatjournal.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
@@ -4624,7 +4756,7 @@ TEST(KioskFatVolumeTest, InterruptedCommitRollsBackToExactOriginalImage) {
 }
 
 TEST(KioskFatVolumeTest, ReadOnlyOpenRefusesPendingJournalAndTornJournalIsDiscarded) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatjournal2.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatjournal2.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
@@ -4666,7 +4798,7 @@ TEST(KioskFatVolumeTest, ReadOnlyOpenRefusesPendingJournalAndTornJournalIsDiscar
 }
 
 TEST(KioskFatVolumeTest, DiscardedTransactionLeavesMetadataUntouched) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatdiscard.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatdiscard.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
     {
@@ -4694,7 +4826,7 @@ TEST(KioskFatVolumeTest, DiscardedTransactionLeavesMetadataUntouched) {
 }
 
 TEST(KioskFatVolumeTest, Fat16WriterRoundTripsLfnDirectoryGrowthAndMirroredFats) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatwrite.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatwrite.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     std::string err;
     {
@@ -4843,7 +4975,7 @@ TEST(KioskFatVolumeTest, PartitionSelectionPrefersActiveFatEntry) {
     // Two FAT16 partitions: entry 0 inactive, entry 1 active -> the active one wins
     const uint32_t part_secs = 9000;
     std::vector<uint8_t> single;
-    const std::string tmp = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatsel.img";
+    const std::string tmp = KioskHost::GetSessionDispatchImagePath() + ".fatsel.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(tmp));
     single = TestReadWholeFile(tmp);
     std::remove(tmp.c_str());
@@ -4873,7 +5005,7 @@ TEST(KioskFatVolumeTest, PartitionSelectionPrefersActiveFatEntry) {
 }
 
 TEST(KioskFatVolumeTest, HostAutoexecRewriteReplacesViaTempFile) {
-    const std::string path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".host_autoexec.bat";
+    const std::string path = KioskHost::GetSessionDispatchImagePath() + ".host_autoexec.bat";
     {
         std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
         out << "@ECHO OFF\r\nPATH C:\\DOS\r\n";
@@ -4888,7 +5020,7 @@ TEST(KioskFatVolumeTest, HostAutoexecRewriteReplacesViaTempFile) {
 }
 
 TEST(KioskFatVolumeTest, StaleJournalForReplacedImageIsQuarantinedNotApplied) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatstale.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatstale.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     std::remove((journal + ".bad").c_str());
@@ -4940,7 +5072,7 @@ TEST(KioskFatVolumeTest, StaleJournalForReplacedImageIsQuarantinedNotApplied) {
 }
 
 TEST(KioskFatVolumeTest, FailedCommitRollsBackImmediatelyAndRefusesRetry) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatretry.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatretry.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
@@ -4965,7 +5097,7 @@ TEST(KioskFatVolumeTest, FailedCommitRollsBackImmediatelyAndRefusesRetry) {
 }
 
 TEST(KioskFatVolumeTest, WritersHoldAnExclusivePerImageLock) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatlock.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatlock.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     // Contention is always probed from a second thread (re-locking on the owner is undefined)
     auto probe_from_other_thread = [&hdd](bool writable) -> bool {
@@ -5059,7 +5191,7 @@ TEST(KioskFatVolumeTest, TrimmedImageMountsWritableButNeverAllocatesPastEof) {
 
 TEST(KioskFatVolumeTest, OddSizedImageStillRollsBack) {
     // Image size not a multiple of 512 (trailing partial sector) must not defeat recovery
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatodd.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatodd.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     std::remove((journal + ".bad").c_str());
@@ -5101,7 +5233,7 @@ TEST(KioskSynthesizerTest, GameLaunchLocksHostReachingZDrivePrograms) {
     MachineRecord m;
     m.id = "mach-lock";
     m.archetype_id = KioskArchetypes::DX_386;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
     CatalogItemRecord item;
     item.id = "game-lock";
     item.host_container_dir = "C:\\games\\lock";
@@ -5163,7 +5295,7 @@ TEST(KioskBootInjectorTest, KioskGoBatRejectsUnsafeImportedFields) {
 }
 
 TEST(KioskFatVolumeTest, ImageLocksAreKeyedByCanonicalPath) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatcanon.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatcanon.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const size_t slash = hdd.find_last_of("\\/");
     // A bare file name (no TEMP/TMP: current directory) gets a ".\" alias instead
@@ -5198,7 +5330,7 @@ TEST_F(KioskDatabaseFixture, MutationsBumpChangeGenerationAndUiReloadsWithoutCal
     m.display_name = "Generation Test";
     m.archetype_id = KioskArchetypes::DX_386;
     m.archetype_tier = 3;
-    m.boot_mode = "INTEGRATED_DOS";
+    m.boot_mode = BootMode::INTEGRATED_DOS;
     ASSERT_TRUE(db.InsertMachine(m));
     const uint64_t gen1 = db.GetChangeGeneration();
     EXPECT_GT(gen1, gen0);
@@ -5279,7 +5411,7 @@ TEST_F(KioskDatabaseFixture, LifecycleRejectsOutOfOrderRequests) {
 
 TEST(KioskFatVolumeTest, PowerTornSectorIsStillRolledBack) {
     // A power cut can leave a journaled sector holding neither the original nor the new bytes.
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fattorn.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fattorn.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     std::remove((journal + ".bad").c_str());
@@ -5323,7 +5455,7 @@ TEST(KioskFatVolumeTest, PowerTornSectorIsStillRolledBack) {
 }
 
 TEST(KioskFatVolumeTest, CommitIsOnlyAcknowledgedAfterDurableCommitPoint) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatcp.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatcp.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
@@ -5343,7 +5475,7 @@ TEST(KioskFatVolumeTest, CommitIsOnlyAcknowledgedAfterDurableCommitPoint) {
 }
 
 TEST(KioskFatVolumeTest, GuestPinIsRefusedWhileAJournalIsPending) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatpin.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatpin.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
@@ -5359,7 +5491,7 @@ TEST(KioskFatVolumeTest, GuestPinIsRefusedWhileAJournalIsPending) {
 }
 
 TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatalias.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatalias.img";
     const size_t slash = hdd.find_last_of("\\/");
     // A bare file name (no TEMP/TMP: current directory) gets a ".\" alias instead
     const std::string alias = (slash == std::string::npos)
@@ -5381,7 +5513,7 @@ TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
 }
 
 TEST(KioskFatVolumeTest, ReplacementImageWithSameSizeAndAnchorIsNotRolledBack) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatrepl.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatrepl.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     std::remove((journal + ".bad").c_str());
@@ -5426,7 +5558,7 @@ bool TestRemoveDir(const std::string& p) {
 } // anonymous namespace
 
 TEST(KioskFatVolumeTest, InaccessibleJournalOrImageKeepsTheJournal) {
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatinacc.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatinacc.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
 
@@ -5463,7 +5595,7 @@ TEST(KioskFatVolumeTest, InaccessibleJournalOrImageKeepsTheJournal) {
 TEST(KioskFatVolumeTest, PowerCutDuringRollbackAfterFailedCommitPointRecovers) {
     // The zeroed header may already be on disk when its fsync fails. The commit must restore a
     // valid journal before undoing anything, so a power cut mid-rollback is still recoverable.
-    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatrbcut.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatrbcut.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
     std::remove(journal.c_str());
     std::remove((journal + ".bad").c_str());
@@ -5486,7 +5618,7 @@ TEST(KioskFatVolumeTest, PowerCutDuringRollbackAfterFailedCommitPointRecovers) {
 }
 
 TEST(KioskFatVolumeTest, HostAutoexecRetryAfterFailedDirectorySyncSyncsAgain) {
-    const std::string path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".host_retry.bat";
+    const std::string path = KioskHost::GetSessionDispatchImagePath() + ".host_retry.bat";
     {
         std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
         out << "@ECHO OFF\r\n";

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <cctype>
 #include <algorithm>
+#include <sstream>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -331,6 +332,80 @@ bool KioskHost::EnsureDataDirectories(const std::string& root_override) {
     ok = EnsureDirectoryRecursive(GetMachinesDir(root)) && ok;
     ok = EnsureDirectoryRecursive(GetIconCacheDir(root)) && ok;
     return ok;
+}
+
+namespace {
+
+#if !defined(_WIN32)
+std::string PrivateSessionDirPath() {
+    std::ostringstream ss;
+    ss << "/tmp/dosbox-kiosk-" << static_cast<unsigned long>(::geteuid())
+       << "-" << static_cast<unsigned long>(::getpid());
+    return ss.str();
+}
+
+bool UsesSharedXdgRuntimeDir() {
+    const char* xdg_dir = std::getenv("XDG_RUNTIME_DIR");
+    return xdg_dir && *xdg_dir;
+}
+#endif
+
+// "<stem>.<ext>", or "<stem>_<pid>.<ext>" in a directory other processes share
+std::string SessionFileName(const char* stem, const char* ext) {
+    std::ostringstream ss;
+    ss << stem;
+#if !defined(_WIN32)
+    if (UsesSharedXdgRuntimeDir()) {
+        ss << "_" << static_cast<unsigned long>(::getpid());
+    }
+#endif
+    ss << "." << ext;
+    return ss.str();
+}
+
+} // namespace
+
+std::string KioskHost::GetSessionRuntimeDir() {
+#if defined(_WIN32)
+    const char* temp_dir = std::getenv("TEMP");
+    if (!temp_dir || !*temp_dir) {
+        temp_dir = std::getenv("TMP");
+    }
+    return (temp_dir && *temp_dir) ? std::string(temp_dir) : std::string(".");
+#else
+    if (UsesSharedXdgRuntimeDir()) {
+        return std::getenv("XDG_RUNTIME_DIR");
+    }
+    // /tmp is world-writable: only use a directory we created (or already own) with 0700
+    const std::string dir = PrivateSessionDirPath();
+    if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+        LOG_MSG("KIOSK: Unable to create session directory '%s' (errno %d)", dir.c_str(), errno);
+        return "";
+    }
+    struct stat st;
+    if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) ||
+        st.st_uid != ::geteuid() || (st.st_mode & 077) != 0) {
+        LOG_MSG("KIOSK: Refusing untrusted session directory '%s' (must be a 0700 directory we own); kiosk launches are disabled", dir.c_str());
+        return "";
+    }
+    return dir;
+#endif
+}
+
+std::string KioskHost::GetSessionDispatchImagePath() {
+    const std::string dir = GetSessionRuntimeDir();
+    return dir.empty() ? std::string() : JoinPath(dir, SessionFileName("kiosk_dispatch", "img"));
+}
+
+std::string KioskHost::GetSessionConfPath() {
+    const std::string dir = GetSessionRuntimeDir();
+    return dir.empty() ? std::string() : JoinPath(dir, SessionFileName("kiosk_session", "conf"));
+}
+
+void KioskHost::RemoveSessionRuntimeDirIfEmpty() {
+#if !defined(_WIN32)
+    (void)::rmdir(PrivateSessionDirPath().c_str()); // Fails harmlessly while files remain
+#endif
 }
 
 bool KioskHost::IsSystemdSupportCompiled() {

@@ -88,7 +88,7 @@ public:
         std::string developer;
         int release_year = 0;
         std::string item_type = "GAME";                  // "GAME" or "APPLICATION"
-        std::string launch_mechanism = "DOS_AUTOEXEC_INJECT";
+        LaunchMechanism launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
         std::string working_dir;                         // e.g. "C:\DOOM2"
         std::string executable;                          // e.g. "DOOM2.EXE"
         std::string arguments;

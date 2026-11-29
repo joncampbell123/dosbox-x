@@ -119,7 +119,7 @@ void ViewWizard::Reset() {
     m_draft.archetype_id = KioskArchetypes::DX_386;
     m_draft.archetype_tier = 3;
     m_draft.display_name = "My 386DX-33 Rig";
-    m_draft.boot_mode = "INTEGRATED_DOS";
+    m_draft.boot_mode = BootMode::INTEGRATED_DOS;
     m_draft.os_id.clear();
     m_draft.os_installed = false;
     m_hdd_size_mb = 250;
@@ -151,7 +151,7 @@ bool ViewWizard::SetStep(WizardStep step) {
                 }
             }
         }
-        if (m_draft.boot_mode == "REAL_HDD_BOOT") {
+        if (m_draft.boot_mode == BootMode::REAL_HDD_BOOT) {
             if (m_create_blank_hdd_file) {
                 m_draft.primary_hdd_chs = ComputeHddChsGeometry(m_hdd_size_mb);
             } else {
@@ -207,10 +207,8 @@ void ViewWizard::SetDisplayName(const std::string& name) {
     std::snprintf(m_name_buf, sizeof(m_name_buf), "%s", name.c_str());
 }
 
-void ViewWizard::SetBootMode(const std::string& boot_mode) {
-    if (boot_mode == "REAL_HDD_BOOT" || boot_mode == "INTEGRATED_DOS") {
-        m_draft.boot_mode = boot_mode;
-    }
+void ViewWizard::SetBootMode(BootMode boot_mode) {
+    m_draft.boot_mode = boot_mode;
 }
 
 bool ViewWizard::SelectOSDistribution(const std::string& os_id, std::string& out_error) {
@@ -231,7 +229,7 @@ bool ViewWizard::SelectOSDistribution(const std::string& os_id, std::string& out
         return false;
     }
     m_draft.os_id = os.id;
-    m_draft.boot_mode = "REAL_HDD_BOOT";
+    m_draft.boot_mode = BootMode::REAL_HDD_BOOT;
     if (os.recommended_hdd_mb > 0) {
         m_hdd_size_mb = os.recommended_hdd_mb;
     }
@@ -503,7 +501,7 @@ bool ViewWizard::CommitMachine(std::string& out_machine_id, std::string& out_err
     m_draft.id = GenerateMachineUuid(m_draft.display_name);
     bool created_new_hdd_file = false;
 
-    if (m_draft.boot_mode == "REAL_HDD_BOOT") {
+    if (m_draft.boot_mode == BootMode::REAL_HDD_BOOT) {
         if (m_create_blank_hdd_file) {
             const bool auto_generated_path = m_draft.primary_hdd_path.empty();
             std::string created_chs;
@@ -596,7 +594,7 @@ bool ViewWizard::CommitMachine(std::string& out_machine_id, std::string& out_err
 
     KioskUI::GetInstance().InvalidateCatalogCache();
     LOG_MSG("KIOSK Wizard: Created machine '%s' (%s, %s)",
-            m_draft.display_name.c_str(), m_draft.archetype_id.c_str(), m_draft.boot_mode.c_str());
+            m_draft.display_name.c_str(), m_draft.archetype_id.c_str(), BootModeToString(m_draft.boot_mode));
     return true;
 }
 
@@ -691,9 +689,9 @@ void ViewWizard::RenderStep2IdentityBoot() {
     ImGui::Text("Boot Mode:");
     ImGui::Spacing();
 
-    const bool is_integrated = (m_draft.boot_mode == "INTEGRATED_DOS");
+    const bool is_integrated = (m_draft.boot_mode == BootMode::INTEGRATED_DOS);
     if (ImGui::RadioButton("Integrated DOS (Fast Container Mode)", is_integrated)) {
-        SetBootMode("INTEGRATED_DOS");
+        SetBootMode(BootMode::INTEGRATED_DOS);
     }
     ImGui::PushStyleColor(ImGuiCol_Text, pal.text_muted);
     ImGui::Indent(24.0f);
@@ -703,7 +701,7 @@ void ViewWizard::RenderStep2IdentityBoot() {
 
     ImGui::Spacing();
     if (ImGui::RadioButton("Real Hard Disk Boot (MS-DOS / FreeDOS / Windows 9x)", !is_integrated)) {
-        SetBootMode("REAL_HDD_BOOT");
+        SetBootMode(BootMode::REAL_HDD_BOOT);
     }
     ImGui::PushStyleColor(ImGuiCol_Text, pal.text_muted);
     ImGui::Indent(24.0f);
@@ -786,12 +784,12 @@ void ViewWizard::RenderStep3OsStorage() {
     ImGui::Spacing();
     ImGui::Text("Hard Disk Image (Drive C:):");
 
-    if (m_draft.boot_mode != "REAL_HDD_BOOT") {
+    if (m_draft.boot_mode != BootMode::REAL_HDD_BOOT) {
         ImGui::PushStyleColor(ImGuiCol_Text, pal.text_muted);
         ImGui::TextWrapped("Currently set to Integrated DOS (host folder C:). Select an OS above or click below to create a virtual hard disk image (.img).");
         ImGui::PopStyleColor();
         if (ImGui::Button("Create Virtual Hard Disk Image (Switch to Real HDD Boot)")) {
-            SetBootMode("REAL_HDD_BOOT");
+            SetBootMode(BootMode::REAL_HDD_BOOT);
             SetCreateBlankHddOnDisk(true);
         }
     } else {
@@ -913,9 +911,9 @@ void ViewWizard::RenderStep4ReviewCreate() {
     ImGui::BeginChild("##WizReviewSummary", ImVec2(-1.0f, 128.0f), true);
     ImGui::Text("Name:       %s", m_draft.display_name.c_str());
     ImGui::Text("Archetype:  %s (Tier %d)", prof ? prof->display_name.c_str() : m_draft.archetype_id.c_str(), m_draft.archetype_tier);
-    ImGui::Text("Boot Mode:  %s", m_draft.boot_mode.c_str());
+    ImGui::Text("Boot Mode:  %s", BootModeToString(m_draft.boot_mode));
     ImGui::Text("Target OS:  %s", m_draft.os_id.empty() ? "DOSBox-X Integrated DOS" : m_draft.os_id.c_str());
-    if (m_draft.boot_mode == "REAL_HDD_BOOT") {
+    if (m_draft.boot_mode == BootMode::REAL_HDD_BOOT) {
         if (m_create_blank_hdd_file) {
             const std::string target_desc = m_draft.primary_hdd_path.empty()
                                                 ? "(Auto-generated in Kiosk machines folder)"
@@ -934,10 +932,11 @@ void ViewWizard::RenderStep4ReviewCreate() {
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("Synthesized DOSBox-X Config Preview")) {
         MachineRecord preview_draft = m_draft;
-        if (preview_draft.boot_mode == "REAL_HDD_BOOT" && m_create_blank_hdd_file && preview_draft.primary_hdd_path.empty()) {
+        if (preview_draft.boot_mode == BootMode::REAL_HDD_BOOT && m_create_blank_hdd_file && preview_draft.primary_hdd_path.empty()) {
             preview_draft.primary_hdd_path = "<auto_generated_hdd_c.img>";
         }
-        const std::string preview = ConfigSynthesizer::GetInstance().SynthesizeConfig(preview_draft);
+        const std::string preview = ConfigSynthesizer::GetInstance().SynthesizeConfig(
+            preview_draft, nullptr, {}, KioskManager::GetInstance().BuildAutoexecInputs({}));
         ImGui::BeginChild("##WizConfPreview", ImVec2(-1.0f, 125.0f), true);
         ImGui::TextUnformatted(preview.c_str());
         ImGui::EndChild();
@@ -989,7 +988,7 @@ void ViewWizard::Render() {
         }
         ImGui::SameLine();
         const bool blank_without_installer =
-            (m_draft.boot_mode == "REAL_HDD_BOOT" && m_create_blank_hdd_file &&
+            (m_draft.boot_mode == BootMode::REAL_HDD_BOOT && m_create_blank_hdd_file &&
              m_installer_floppy_media_id.empty() && m_installer_cd_media_id.empty());
         ImGui::BeginDisabled(blank_without_installer);
         if (ImGui::Button("Create & Boot Now", ImVec2(170.0f, 34.0f))) {

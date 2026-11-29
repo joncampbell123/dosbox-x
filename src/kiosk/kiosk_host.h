@@ -31,6 +31,18 @@ public:
     static std::string GetDefaultBaseConfPath(const std::string& root_override = "");
     static std::string GetDefaultMapperPath(const std::string& root_override = "");
 
+    // Ephemeral per-session files (dispatch floppy, synthesized session conf).
+    // Windows: %TEMP% (fallback %TMP%, then the working directory).
+    // POSIX: $XDG_RUNTIME_DIR, else a private 0700 /tmp/dosbox-kiosk-<euid>-<pid> directory
+    // (an existing one must be a real directory owned by us with no group/other access).
+    // Under the shared $XDG_RUNTIME_DIR the file names carry the PID, so concurrent instances
+    // never collide. Returns "" when no safe directory is available.
+    static std::string GetSessionRuntimeDir();
+    static std::string GetSessionDispatchImagePath();
+    static std::string GetSessionConfPath();
+    // Removes the private /tmp session directory once it is empty (no-op otherwise)
+    static void RemoveSessionRuntimeDirIfEmpty();
+
     // Ensures all standard Kiosk subdirectories exist on disk
     static bool EnsureDataDirectories(const std::string& root_override = "");
     static bool EnsureDirectoryRecursive(const std::string& dir_path);

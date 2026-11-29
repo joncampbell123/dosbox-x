@@ -2779,7 +2779,7 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
         }
 
         item.machine_id = machine_id;
-        item.launch_mechanism = "INTEGRATED_AUTOEXEC";
+        item.launch_mechanism = LaunchMechanism::INTEGRATED_AUTOEXEC;
         item.host_container_dir = container_path;
         item.guest_working_dir = guest_work_dir;
         result.deployed_path = container_path;
@@ -2794,7 +2794,7 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
             result.error_message = "Target machine not found in catalog.db: " + options.target_machine_id;
             return result;
         }
-        if (target_mach.boot_mode != "REAL_HDD_BOOT" || target_mach.primary_hdd_path.empty()) {
+        if (target_mach.boot_mode != BootMode::REAL_HDD_BOOT || target_mach.primary_hdd_path.empty()) {
             result.error_message = "Target machine is not a REAL_HDD_BOOT machine with a valid primary_hdd_path";
             return result;
         }
@@ -2851,7 +2851,7 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
             sub_dir = guest_work_dir.substr(3);
         }
         item.machine_id = target_mach.id;
-        item.launch_mechanism = has_win9x_pe ? "WIN9X_RUNONCE_HOOK" : "DOS_AUTOEXEC_INJECT";
+        item.launch_mechanism = has_win9x_pe ? LaunchMechanism::WIN9X_RUNONCE_HOOK : LaunchMechanism::DOS_AUTOEXEC_INJECT;
         item.guest_working_dir = sub_dir.empty() ? actual_guest_dir : (actual_guest_dir + "\\" + sub_dir);
         result.deployed_path = actual_guest_dir;
     }
@@ -2906,7 +2906,7 @@ std::string ArchiveImporter::GetOrCreateContainerMachine(
 
     std::vector<MachineRecord> machines = db.GetAllMachines();
     for (size_t i = 0; i < machines.size(); ++i) {
-        if (machines[i].boot_mode == "INTEGRATED_DOS" &&
+        if (machines[i].boot_mode == BootMode::INTEGRATED_DOS &&
             machines[i].archetype_id == archetype_id &&
             machines[i].custom_conf_overrides == custom_conf_overrides) {
             return machines[i].id;
@@ -2919,7 +2919,7 @@ std::string ArchiveImporter::GetOrCreateContainerMachine(
     tpl.display_name = prof ? (prof->display_name + " (Container)") : (archetype_id + " (Container)");
     tpl.archetype_id = archetype_id;
     tpl.archetype_tier = prof ? prof->tier : 3;
-    tpl.boot_mode = "INTEGRATED_DOS";
+    tpl.boot_mode = BootMode::INTEGRATED_DOS;
     tpl.os_installed = true;
     tpl.custom_conf_overrides = custom_conf_overrides;
     if (!db.InsertMachine(tpl)) {

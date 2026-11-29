@@ -40,6 +40,26 @@ std::string ColumnTextSafe(sqlite3_stmt* stmt, int col) {
     return text ? reinterpret_cast<const char*>(text) : "";
 }
 
+// The CHECK constraints keep these columns valid; an unknown value can only come from a
+// hand-edited database, and falls back to the column default.
+BootMode ColumnBootMode(sqlite3_stmt* stmt, int col) {
+    const std::string name = ColumnTextSafe(stmt, col);
+    BootMode mode = BootMode::INTEGRATED_DOS;
+    if (!BootModeFromString(name, mode)) {
+        LOG_MSG("KIOSK: Unknown boot_mode '%s' in database; using INTEGRATED_DOS", name.c_str());
+    }
+    return mode;
+}
+
+LaunchMechanism ColumnLaunchMechanism(sqlite3_stmt* stmt, int col) {
+    const std::string name = ColumnTextSafe(stmt, col);
+    LaunchMechanism mechanism = LaunchMechanism::INTEGRATED_AUTOEXEC;
+    if (!LaunchMechanismFromString(name, mechanism)) {
+        LOG_MSG("KIOSK: Unknown launch_mechanism '%s' in database; using INTEGRATED_AUTOEXEC", name.c_str());
+    }
+    return mechanism;
+}
+
 } // anonymous namespace
 
 KioskDatabase& KioskDatabase::GetInstance() {
@@ -408,7 +428,7 @@ std::vector<MachineRecord> KioskDatabase::GetAllMachines() {
         m.archetype_tier = sqlite3_column_int(stmt, 3);
         m.os_id = ColumnTextSafe(stmt, 4);
         m.os_installed = sqlite3_column_int(stmt, 5) != 0;
-        m.boot_mode = ColumnTextSafe(stmt, 6);
+        m.boot_mode = ColumnBootMode(stmt, 6);
         m.primary_hdd_path = ColumnTextSafe(stmt, 7);
         m.primary_hdd_chs = ColumnTextSafe(stmt, 8);
         m.custom_conf_overrides = ColumnTextSafe(stmt, 9);
@@ -439,7 +459,7 @@ bool KioskDatabase::GetMachine(const std::string& id, MachineRecord& out_machine
         out_machine.archetype_tier = sqlite3_column_int(stmt, 3);
         out_machine.os_id = ColumnTextSafe(stmt, 4);
         out_machine.os_installed = sqlite3_column_int(stmt, 5) != 0;
-        out_machine.boot_mode = ColumnTextSafe(stmt, 6);
+        out_machine.boot_mode = ColumnBootMode(stmt, 6);
         out_machine.primary_hdd_path = ColumnTextSafe(stmt, 7);
         out_machine.primary_hdd_chs = ColumnTextSafe(stmt, 8);
         out_machine.custom_conf_overrides = ColumnTextSafe(stmt, 9);
@@ -467,7 +487,7 @@ bool KioskDatabase::InsertMachine(const MachineRecord& machine) {
     sqlite3_bind_int(stmt, 4, machine.archetype_tier);
     BindTextOrNull(stmt, 5, machine.os_id);
     sqlite3_bind_int(stmt, 6, machine.os_installed ? 1 : 0);
-    sqlite3_bind_text(stmt, 7, machine.boot_mode.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 7, BootModeToString(machine.boot_mode), -1, SQLITE_TRANSIENT);
     BindTextOrNull(stmt, 8, machine.primary_hdd_path);
     BindTextOrNull(stmt, 9, machine.primary_hdd_chs);
     BindTextOrNull(stmt, 10, machine.custom_conf_overrides);
@@ -504,7 +524,7 @@ bool KioskDatabase::InsertMachineWithBindings(
             sqlite3_bind_int(stmt, 4, machine.archetype_tier);
             BindTextOrNull(stmt, 5, machine.os_id);
             sqlite3_bind_int(stmt, 6, machine.os_installed ? 1 : 0);
-            sqlite3_bind_text(stmt, 7, machine.boot_mode.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 7, BootModeToString(machine.boot_mode), -1, SQLITE_TRANSIENT);
             BindTextOrNull(stmt, 8, machine.primary_hdd_path);
             BindTextOrNull(stmt, 9, machine.primary_hdd_chs);
             BindTextOrNull(stmt, 10, machine.custom_conf_overrides);
@@ -564,7 +584,7 @@ bool KioskDatabase::UpdateMachine(const MachineRecord& machine) {
     sqlite3_bind_int(stmt, 3, machine.archetype_tier);
     BindTextOrNull(stmt, 4, machine.os_id);
     sqlite3_bind_int(stmt, 5, machine.os_installed ? 1 : 0);
-    sqlite3_bind_text(stmt, 6, machine.boot_mode.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 6, BootModeToString(machine.boot_mode), -1, SQLITE_TRANSIENT);
     BindTextOrNull(stmt, 7, machine.primary_hdd_path);
     BindTextOrNull(stmt, 8, machine.primary_hdd_chs);
     BindTextOrNull(stmt, 9, machine.custom_conf_overrides);
@@ -619,7 +639,7 @@ std::vector<CatalogItemRecord> KioskDatabase::GetAllCatalogItems() {
         it.developer = ColumnTextSafe(stmt, 4);
         it.release_year = sqlite3_column_int(stmt, 5);
         it.source_origin = ColumnTextSafe(stmt, 6);
-        it.launch_mechanism = ColumnTextSafe(stmt, 7);
+        it.launch_mechanism = ColumnLaunchMechanism(stmt, 7);
         it.host_container_dir = ColumnTextSafe(stmt, 8);
         it.guest_working_dir = ColumnTextSafe(stmt, 9);
         it.guest_executable = ColumnTextSafe(stmt, 10);
@@ -661,7 +681,7 @@ std::vector<CatalogItemRecord> KioskDatabase::GetItemsByType(const std::string& 
         it.developer = ColumnTextSafe(stmt, 4);
         it.release_year = sqlite3_column_int(stmt, 5);
         it.source_origin = ColumnTextSafe(stmt, 6);
-        it.launch_mechanism = ColumnTextSafe(stmt, 7);
+        it.launch_mechanism = ColumnLaunchMechanism(stmt, 7);
         it.host_container_dir = ColumnTextSafe(stmt, 8);
         it.guest_working_dir = ColumnTextSafe(stmt, 9);
         it.guest_executable = ColumnTextSafe(stmt, 10);
@@ -701,7 +721,7 @@ bool KioskDatabase::GetItem(const std::string& id, CatalogItemRecord& out_item) 
         out_item.developer = ColumnTextSafe(stmt, 4);
         out_item.release_year = sqlite3_column_int(stmt, 5);
         out_item.source_origin = ColumnTextSafe(stmt, 6);
-        out_item.launch_mechanism = ColumnTextSafe(stmt, 7);
+        out_item.launch_mechanism = ColumnLaunchMechanism(stmt, 7);
         out_item.host_container_dir = ColumnTextSafe(stmt, 8);
         out_item.guest_working_dir = ColumnTextSafe(stmt, 9);
         out_item.guest_executable = ColumnTextSafe(stmt, 10);
@@ -743,7 +763,7 @@ bool KioskDatabase::GetItemsForMachine(const std::string& machine_id, std::vecto
         it.developer = ColumnTextSafe(stmt, 4);
         it.release_year = sqlite3_column_int(stmt, 5);
         it.source_origin = ColumnTextSafe(stmt, 6);
-        it.launch_mechanism = ColumnTextSafe(stmt, 7);
+        it.launch_mechanism = ColumnLaunchMechanism(stmt, 7);
         it.host_container_dir = ColumnTextSafe(stmt, 8);
         it.guest_working_dir = ColumnTextSafe(stmt, 9);
         it.guest_executable = ColumnTextSafe(stmt, 10);
@@ -789,7 +809,7 @@ bool KioskDatabase::InsertCatalogItem(const CatalogItemRecord& item) {
     BindTextOrNull(stmt, 5, item.developer);
     sqlite3_bind_int(stmt, 6, item.release_year);
     sqlite3_bind_text(stmt, 7, item.source_origin.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 8, item.launch_mechanism.empty() ? "INTEGRATED_AUTOEXEC" : item.launch_mechanism.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 8, LaunchMechanismToString(item.launch_mechanism), -1, SQLITE_TRANSIENT);
     BindTextOrNull(stmt, 9, item.host_container_dir);
     sqlite3_bind_text(stmt, 10, item.guest_working_dir.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 11, item.guest_executable.c_str(), -1, SQLITE_TRANSIENT);
@@ -825,7 +845,7 @@ bool KioskDatabase::UpdateCatalogItem(const CatalogItemRecord& item) {
     BindTextOrNull(stmt, 4, item.developer);
     sqlite3_bind_int(stmt, 5, item.release_year);
     sqlite3_bind_text(stmt, 6, item.source_origin.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 7, item.launch_mechanism.empty() ? "INTEGRATED_AUTOEXEC" : item.launch_mechanism.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 7, LaunchMechanismToString(item.launch_mechanism), -1, SQLITE_TRANSIENT);
     BindTextOrNull(stmt, 8, item.host_container_dir);
     sqlite3_bind_text(stmt, 9, item.guest_working_dir.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt, 10, item.guest_executable.c_str(), -1, SQLITE_TRANSIENT);

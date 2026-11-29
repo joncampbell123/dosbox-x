@@ -4,10 +4,7 @@
 
 #include "config_synthesizer.h"
 #include "archetypes.h"
-#include "../kiosk_db.h"
 #include "../kiosk_host.h"
-#include "../kiosk_main.h"
-#include "../ingest/usb_bridge.h"
 #include "logging.h"
 #include <fstream>
 #include <sstream>
@@ -131,15 +128,15 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
     const MachineRecord& machine,
     const CatalogItemRecord* item,
     const std::vector<CaddyBindingRecord>& caddy,
-    const std::string& dispatch_image_path,
-    bool boot_installer_media
+    const AutoexecInputs& inputs
 ) const {
+    const bool boot_installer_media = inputs.boot_installer_media;
     std::ostringstream ss;
     ss << "[autoexec]\n"
        << "@echo off\n";
 
     // Internally generated, but validated like every other host path before emission
-    std::string safe_dispatch_path = dispatch_image_path;
+    std::string safe_dispatch_path = inputs.dispatch_image_path;
     if (!safe_dispatch_path.empty() && !IsSafeAutoexecMountPath(safe_dispatch_path)) {
         LOG_MSG("KIOSK: Rejected unsafe dispatch image path");
         safe_dispatch_path.clear();
@@ -152,13 +149,13 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             LOG_MSG("KIOSK: Rejected unsafe caddy media path for drive %s", b.target_drive.c_str());
             continue; // Quotes, '%' or control chars would break out of the quoted IMGMOUNT argument
         }
-        if (!b.media_id.empty() && KioskDatabase::GetInstance().IsOpen()) {
-            MediaPoolRecord mrec;
-            if (KioskDatabase::GetInstance().GetMedia(b.media_id, mrec) && mrec.is_removable_usb) {
-                if (!KioskUsbBridge::GetInstance().IsPathContainedInActiveRemovableMount(b.resolved_file_path)) {
-                    continue; // Reject escaped USB media path before emitting IMGMOUNT
-                }
-            }
+        if (!b.media_id.empty() && !inputs.usb_containment_checked) {
+            LOG_MSG("KIOSK: Dropped media for drive %s: USB containment was not checked", b.target_drive.c_str());
+            continue; // Fail closed: the caller never resolved whether this media is on USB
+        }
+        if (!b.media_id.empty() && inputs.escaped_usb_media_ids.count(b.media_id) != 0) {
+            LOG_MSG("KIOSK: Dropped USB media for drive %s: not inside an active USB mount", b.target_drive.c_str());
+            continue; // Reject escaped USB media path before emitting IMGMOUNT
         }
         drive_bindings[b.target_drive].push_back(b);
     }
@@ -168,7 +165,7 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
         });
     }
 
-    if (machine.boot_mode == "REAL_HDD_BOOT") {
+    if (machine.boot_mode == BootMode::REAL_HDD_BOOT) {
         // 1. Mount primary HDD
         if (!machine.primary_hdd_path.empty() && IsSafeAutoexecMountPath(machine.primary_hdd_path)) {
             ss << "# Mount primary boot hard drive on Primary IDE Master\n"
@@ -327,12 +324,9 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
                 ss << " \"" << b.resolved_file_path << "\"";
             }
             ss << " -t iso\n";
-        } else if (KioskManager::GetInstance().GetConfig().auto_mount_usb_docs) {
-            const std::string usb_docs = KioskUsbBridge::GetInstance().GetPreferredUsbDocumentsDir();
-            if (IsSafeAutoexecMountPath(usb_docs)) {
-                ss << "# Auto-mount removable USB DOCUMENTS folder as E:\n"
-                   << "MOUNT E \"" << usb_docs << "\"\n";
-            }
+        } else if (inputs.auto_mount_usb_docs && IsSafeAutoexecMountPath(inputs.usb_documents_dir)) {
+            ss << "# Auto-mount removable USB DOCUMENTS folder as E:\n"
+               << "MOUNT E \"" << inputs.usb_documents_dir << "\"\n";
         }
 
         // 4. Dispatch executable
@@ -398,9 +392,8 @@ std::string ConfigSynthesizer::SynthesizeConfig(
     const MachineRecord& machine,
     const CatalogItemRecord* item,
     const std::vector<CaddyBindingRecord>& caddy,
-    const std::string& base_conf_path,
-    const std::string& dispatch_image_path,
-    bool boot_installer_media
+    const AutoexecInputs& inputs,
+    const std::string& base_conf_path
 ) const {
     std::ostringstream ss;
 
@@ -432,7 +425,7 @@ std::string ConfigSynthesizer::SynthesizeConfig(
     }
 
     // 4. Layer 4: Dynamic [autoexec]
-    ss << SynthesizeAutoexec(machine, item, caddy, dispatch_image_path, boot_installer_media) << "\n";
+    ss << SynthesizeAutoexec(machine, item, caddy, inputs) << "\n";
 
     return ss.str();
 }
