@@ -4612,12 +4612,18 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     local_bind.target_drive = "A";
     local_bind.resolved_file_path = local_media.file_path;
 
-    const AutoexecInputs joined = KioskManager::GetInstance().BuildAutoexecInputs({usb_inside, usb_escaped, local_bind});
+    CaddyBindingRecord purged_bind; // Media row gone (purged after the caddy copy): fail closed
+    purged_bind.media_id = "media-p8-purged";
+    purged_bind.target_drive = "B";
+    purged_bind.resolved_file_path = KioskHost::JoinPath(base_tmp, "purged.img");
+
+    const AutoexecInputs joined = KioskManager::GetInstance().BuildAutoexecInputs({usb_inside, usb_escaped, local_bind, purged_bind});
     EXPECT_TRUE(joined.usb_containment_checked);
     EXPECT_EQ(joined.escaped_usb_media_ids.count(usb_media[0].id), 0u);
     EXPECT_EQ(joined.escaped_usb_media_ids.count(usb_media[1].id), 1u);
     EXPECT_EQ(joined.escaped_usb_media_ids.count(local_media.id), 0u);
-    EXPECT_EQ(joined.escaped_usb_media_ids.size(), 1u);
+    EXPECT_EQ(joined.escaped_usb_media_ids.count(purged_bind.media_id), 1u);
+    EXPECT_EQ(joined.escaped_usb_media_ids.size(), 2u);
 
     // Verify AUTOEXEC USB path safety rejects control chars, quotes, and '%' batch expansion
     EXPECT_TRUE(ConfigSynthesizer::IsSafeAutoexecMountPath("/run/media/kiosk/My USB Drive/DOCUMENTS"));

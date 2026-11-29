@@ -17,7 +17,8 @@ struct AutoexecInputs {
     // BuildAutoexecInputs sets this), every caddy binding that references pool media is dropped.
     bool usb_containment_checked = false;
     // media_pool ids of removable-USB media whose file is no longer inside an active USB
-    // mount; caddy bindings to them are dropped instead of mounted
+    // mount, or whose media record could not be resolved; caddy bindings to them are dropped
+    // instead of mounted
     std::set<std::string> escaped_usb_media_ids;
     // INTEGRATED_DOS: mount usb_documents_dir as E: when no E: media is bound
     bool auto_mount_usb_docs = false;

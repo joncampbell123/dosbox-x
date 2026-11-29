@@ -880,10 +880,15 @@ AutoexecInputs KioskManager::BuildAutoexecInputs(const std::vector<CaddyBindingR
     const KioskUsbBridge& usb = KioskUsbBridge::GetInstance();
     for (size_t i = 0; i < caddy.size(); ++i) {
         const CaddyBindingRecord& b = caddy[i];
-        if (b.media_id.empty() || !db.IsOpen()) continue;
+        if (b.media_id.empty()) continue;
         MediaPoolRecord mrec;
-        if (db.GetMedia(b.media_id, mrec) && mrec.is_removable_usb &&
-            !usb.IsPathContainedInActiveRemovableMount(b.resolved_file_path)) {
+        if (!db.IsOpen() || !db.GetMedia(b.media_id, mrec)) {
+            // Fail closed: the row may have been purged (e.g. a USB volume removal) after the
+            // caddy list was copied, so its USB classification is unknown
+            LOG_MSG("KIOSK: Rejecting media for drive %s: media record could not be resolved", b.target_drive.c_str());
+            inputs.escaped_usb_media_ids.insert(b.media_id);
+        } else if (mrec.is_removable_usb &&
+                   !usb.IsPathContainedInActiveRemovableMount(b.resolved_file_path)) {
             inputs.escaped_usb_media_ids.insert(b.media_id);
         }
     }
