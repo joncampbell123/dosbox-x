@@ -1918,6 +1918,23 @@ static uint8_t * VGA_Draw_VGA_Line_Xlat32_HWMouse( Bitu vidstart, Bitu /*line*/)
                 bg = vga.s3.hgc.backstack[0];
             }
 
+            // S3 Trio64V+/ViRGE: with the Streams Processor in full operation (CR67 bits 3-2 = 11),
+            // 8bpp pixels go through the palette to RGB-24 first and the cursor is overlaid on the
+            // Streams Processor output, so the stacks hold a 24-bit color (low byte = blue) instead
+            // of a palette index (ViRGE/VX datasheet, sections 10.1.1 and 10.1.3). The Windows 3.1
+            // S3 driver writes FC FC FC (6-bit DAC white) when it turns on the Streams Processor
+            // for the XingMPEG overlay; read as index FCh that is a blue cursor.
+            uint32_t fgc,bgc;
+            if (svgaCard == SVGA_S3Trio && (s3Card == S3_Trio64V || s3Card >= S3_ViRGE) &&
+                (vga.s3.misc_control_2 & 0x0Cu) == 0x0Cu) {
+                fgc = (uint32_t)vga.s3.hgc.forestack[0] | ((uint32_t)vga.s3.hgc.forestack[1] << 8u) | ((uint32_t)vga.s3.hgc.forestack[2] << 16u);
+                bgc = (uint32_t)vga.s3.hgc.backstack[0] | ((uint32_t)vga.s3.hgc.backstack[1] << 8u) | ((uint32_t)vga.s3.hgc.backstack[2] << 16u);
+            }
+            else {
+                fgc = vga.dac.xlat32[fg];
+                bgc = vga.dac.xlat32[bg];
+            }
+
             // On 86C928 cards, the "horizontal stretch" modes determine how the cursor is formatted
             // to the DAC. Based on Windows 3.1/95 behavior, it apparently also affects the X coordinate
             // which must match the BYTE offset when run through the DAC. Without this code, the
@@ -1968,9 +1985,9 @@ static uint8_t * VGA_Draw_VGA_Line_Xlat32_HWMouse( Bitu vidstart, Bitu /*line*/)
                         // X11 mode: draw when mask bit is set, otherwise transparent
                         if (bitsA & bit) {
                             if (bitsB & bit) {
-                                *xat = *(uint16_t*)vga.s3.hgc.forestack;
+                                *xat = fgc;
                             } else {
-                                *xat = *(uint16_t*)vga.s3.hgc.backstack;
+                                *xat = bgc;
                             }
                         }
                     } else {
@@ -1979,9 +1996,9 @@ static uint8_t * VGA_Draw_VGA_Line_Xlat32_HWMouse( Bitu vidstart, Bitu /*line*/)
                             if (bitsB&bit) *xat ^= 0xFFFFFFFF; // Invert screen data
                             //else Transparent
                         } else if (bitsB&bit) {
-                            *xat = vga.dac.xlat32[fg]; // foreground color
+                            *xat = fgc; // foreground color
                         } else {
-                            *xat = vga.dac.xlat32[bg];
+                            *xat = bgc;
                         }
                     }
                     xat++;

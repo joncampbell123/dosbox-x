@@ -1,4 +1,11 @@
 Next version:
+  - [AI] S3 Trio64V+/ViRGE: in 256-color modes with the Streams Processor
+    on (CR67 bits 3-2 = 11), the hardware cursor colors are 24-bit RGB
+    from the color stacks instead of palette indexes, as the cursor is
+    overlaid on the Streams Processor output. The Windows 3.1 driver writes
+    FC FC FC for white then, and the cursor turned blue while XingMPEG used
+    the overlay. The X11 cursor mode in 256-color modes now looks up the
+    palette instead of drawing the raw stack bytes. (joncampbell123)
   - [AI] S3 Trio64V+/ViRGE: the Streams Processor draws a YUV secondary
     stream (video overlay) over a 15/16-bit desktop too, not only over a
     256-color one. XingMPEG on the Windows 3.1 ViRGE/VX driver in 64K
