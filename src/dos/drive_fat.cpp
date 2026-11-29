@@ -899,15 +899,18 @@ bool fatDrive::getEntryName(const char *fullname, char *entname) {
 	}
 	int j=0;
 	bool lead = false;
+	/* Spaces stay as DOS_MakeName left them: DOS makes F OO.TXT with its space, and a long-name
+	 * call keeps every space inside its quotes, so the name can pass 12 bytes */
 	for (int i=0; i<(int)strlen(findFile); i++) {
-		if (findFile[i]!=' '&&findFile[i]!='"'&&findFile[i]!='+'&&findFile[i]!='='&&findFile[i]!=','&&findFile[i]!=';'&&findFile[i]!=':'&&findFile[i]!='<'&&findFile[i]!='>'&&!((findFile[i]=='['||findFile[i]==']'||findFile[i]=='|'||findFile[i]=='\\')&&(!lead||((dos.loaded_codepage==936||IS_PDOSV)&&!gbk)))&&findFile[i]!='?'&&findFile[i]!='*') findFile[j++]=findFile[i];
+		if (findFile[i]!='"'&&findFile[i]!='+'&&findFile[i]!='='&&findFile[i]!=','&&findFile[i]!=';'&&findFile[i]!=':'&&findFile[i]!='<'&&findFile[i]!='>'&&!((findFile[i]=='['||findFile[i]==']'||findFile[i]=='|'||findFile[i]=='\\')&&(!lead||((dos.loaded_codepage==936||IS_PDOSV)&&!gbk)))&&findFile[i]!='?'&&findFile[i]!='*') findFile[j++]=findFile[i];
 		if (lead) lead = false;
 		else if ((IS_PC98_ARCH && shiftjis_lead_byte(findFile[i]&0xFF)) || (isDBCSCP() && isKanji1_gbk(findFile[i]&0xFF))) lead = true;
 	}
 	findFile[j]=0;
-	if (strlen(findFile)>12)
+	if (strlen(findFile)>12) {
 		strncpy(entname, DBCS_upcase(findFile), 12);
-	else
+		entname[12]=0;
+	} else
 		strcpy(entname, DBCS_upcase(findFile));
 	return true;
 }
@@ -3160,9 +3163,10 @@ nextfile:
 	if (find_name[0] == 0x05) find_name[0] = (char)0xe5;
 	memcpy(extension,&sectbuf[entryoffset].entryname[8],3);
 
+	/* An extension may start with a space (FOO. TX), which is part of it, as DOS_MakeName keeps it */
 	if (!(sectbuf[entryoffset].attrib & DOS_ATTR_VOLUME)) {
 		trimString(&find_name[0]);
-		trimString(&extension[0]);
+		removeTrailingSpaces(&extension[0]);
 	}
 
 	// A label with a blank extension field must not get a stray "." appended

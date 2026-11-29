@@ -562,6 +562,14 @@ void MenuMountDrive(char drive, const char drive2[DOS_PATHLENGTH]) {
 #endif
 
 std::string newstr="";
+
+/* A word holding a space was quoted; DOS_MakeName packs an unquoted name's spaces
+ * (DOS_PathPackName's rule), so the quotes are put back before the call. */
+static std::string DOS_QuotedWord(const std::string& word) {
+	if (word.empty() || word[0]=='"' || word.find(' ')==std::string::npos) return word;
+	return "\"" + word + "\"";
+}
+
 std::string GetNewStr(const char *str) {
     newstr = str?std::string(str):"";
 #if defined(WIN32)
@@ -2084,7 +2092,7 @@ private:
 
         localDrive* ldp=nullptr;
 		bool readonly=wpcolon&&strlen(filename)>1&&filename[0]==':';
-        if (!DOS_MakeName(readonly?filename+1:filename,fullname,&drive)) return NULL;
+        if (!DOS_MakeName(DOS_QuotedWord(readonly?filename+1:filename).c_str(),fullname,&drive)) return NULL;
 
         try {
             ldp=dynamic_cast<localDrive*>(Drives[drive]);
@@ -2767,7 +2775,7 @@ public:
                             runImgmount("c -u");
                         }
                         drive = 'C';
-                        mount_string = "2 " + temp_line;
+                        mount_string = "2 \"" + temp_line + "\"";
                         runImgmount(mount_string.c_str()); // loadDiskImage() doesn't work well for hard disks
                     }
                     image_count++;
@@ -2858,7 +2866,7 @@ public:
                             runImgmount("c -u");
                         }
                         drive = 'C';
-                        std::string mount_string = "2 " + temp_line;
+                        std::string mount_string = "2 \"" + temp_line + "\"";
                         runImgmount(mount_string.c_str());
                     }
                 }
@@ -3632,7 +3640,10 @@ public:
         uint8_t drive;
         char fullname[DOS_PATHLENGTH];
         localDrive* ldp=nullptr;
-        if (!DOS_MakeName(temp_line.c_str(),fullname,&drive)) return;
+        if (!DOS_MakeName(DOS_QuotedWord(temp_line).c_str(),fullname,&drive)) {
+            WriteOut(MSG_Get("PROGRAM_LOADROM_CANT_OPEN"));
+            return;
+        }
 
         try {
             /* try to read ROM file into buffer */
@@ -3714,7 +3725,10 @@ public:
         uint8_t drive;
         char fullname[DOS_PATHLENGTH];
         localDrive* ldp = nullptr;
-        if (!DOS_MakeName(temp_line.c_str(), fullname, &drive)) return;
+        if (!DOS_MakeName(DOS_QuotedWord(temp_line).c_str(), fullname, &drive)) {
+            WriteOut(MSG_Get("PROGRAM_BIOSTEST_OPEN_ERROR"));
+            return;
+        }
 
         try {
             /* try to read ROM file into buffer */
@@ -6517,7 +6531,7 @@ class IMGMOUNT : public Program {
 						if (res) {
 							temp_line = paths[0];
 							continue;
-						} else if ((!DOS_MakeName(tmp, fullname, &dummy) || strncmp(Drives[dummy]->GetInfo(), "local directory", 15)) && !qmount) {
+						} else if ((!DOS_MakeName(DOS_QuotedWord(tmp).c_str(), fullname, &dummy) || strncmp(Drives[dummy]->GetInfo(), "local directory", 15)) && !qmount) {
 							WriteOut(MSG_Get(usedef?"PROGRAM_IMGMOUNT_DEFAULT_NOT_FOUND":"PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE"));
 							return false;
 						}
@@ -10860,7 +10874,7 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_LOADROM_BASIC_LOADED","BASIC ROM loaded.\n");
     MSG_Add("PROGRAM_BIOSTEST_HELP","Boots into a BIOS image for running CPU tester BIOS.\n\nBIOSTEST image_file\n");
     MSG_Add("PROGRAM_BIOSTEST_SPECIFY_FILE","Must specify BIOS file to load.\n");
-    MSG_Add("PROGRAM_BIOSTEST_OPEN_ERROR","Can't open a file");
+    MSG_Add("PROGRAM_BIOSTEST_OPEN_ERROR","Can't open a file\n");
     MSG_Add("PROGRAM_BIOSTEST_TOO_LARGE", "BIOS File too large");
     MSG_Add("VHD_ERROR_OPENING", "Could not open the specified VHD file.\n");
     MSG_Add("VHD_INVALID_DATA", "The specified VHD file is corrupt and cannot be opened.\n");

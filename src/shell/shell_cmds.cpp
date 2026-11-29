@@ -211,6 +211,26 @@ static void StripSpaces(char*&args,char also) {
 		args++;
 }
 
+/* MS-DOS refuses a second word on MD, RD and DEL and does nothing: "Too many parameters - BAR"
+ * for MD FOO BAR, on 6.22 and 7.10 alike, long file names on or off. A name in quotes, the
+ * emulator's own way to pass one with a space, stays one word. Returns the second word, cut at
+ * its end, or NULL. */
+static char* SecondWord(char* args) {
+	bool quoted = false;
+	for (char* p = args; *p; p++) {
+		if (*p == '"') quoted = !quoted;
+		else if (*p == ' ' && !quoted) {
+			while (*p == ' ') p++;
+			if (!*p) return NULL;
+			char* end = p;
+			while (*end && *end != ' ') end++;
+			*end = 0;
+			return p;
+		}
+	}
+	return NULL;
+}
+
 static char* ExpandDot(char*args, char* buffer , size_t bufsize, bool expand) {
 	if(*args == '.') {
 		if(*(args+1) == 0){
@@ -595,6 +615,10 @@ void DOS_Shell::CMD_DELETE(char* args) {
 
     StripSpaces(args);
     args = trim(args);
+    if(char* word = SecondWord(args)) {
+        WriteOut(MSG_Get("SHELL_TOO_MANY_PARAMETERS"), word);
+        return;
+    }
 
     if (!drive_mounted(args)) { WriteOut(MSG_Get("SHELL_ILLEGAL_DRIVE")); return; }
 
@@ -928,22 +952,39 @@ void DOS_Shell::CMD_DELTREE(char * args) {
 		WriteOut(MSG_Get("SHELL_MISSING_PARAMETER"));
 		return;
 	}
-
-	if (uselfn&&strchr(args, '*')) {
-		char * find_last;
-		find_last=strrchr_dbcs(args,'\\');
-		if (find_last==NULL) find_last=args;
-		else find_last++;
-		if (strlen(find_last)>0&&args[strlen(args)-1]=='*'&&strchr(find_last, '.')==NULL) strcat(args, ".*");
-	}
-	char buffer[CROSS_LEN];
-	args = ExpandDot(args,buffer, CROSS_LEN, true);
+	/* MS-DOS deletes every path the line names, one after another: `DELTREE A B` deletes A and
+	 * then B, measured on 6.22 and 7.10. A name DOS holds with a space is one word only in
+	 * quotes, the emulator's own way to pass it. */
 	StripSpaces(args);
+	std::string line(args);
 	RealPt save_dta=dos.dta();
 	dos.dta(dos.tables.tempdta);
 	DOS_DTA dta(dos.dta());
 	tdirs.clear();
-	tdirs.emplace_back(std::string(args));
+	while (*args) {
+		StripSpaces(args);
+		if (!*args) break;
+		char * word=args;
+		if (*word=='"') {
+			char * close=strchr(word+1,'"');
+			if (close==NULL) { word++; args+=strlen(args); }
+			else { *close=0; word++; args=close+1; }
+		} else {
+			char * space=strchr(word,' ');
+			if (space) { *space=0; args=space+1; }
+			else args+=strlen(args);
+		}
+		if (uselfn&&strchr(word, '*')) {
+			char * find_last=strrchr_dbcs(word,'\\');
+			if (find_last==NULL) find_last=word;
+			else find_last++;
+			if (strlen(find_last)>0&&word[strlen(word)-1]=='*'&&strchr(find_last, '.')==NULL) strcat(word, ".*");
+		}
+		char buffer[CROSS_LEN];
+		char * name=ExpandDot(word,buffer, CROSS_LEN, true);
+		StripSpaces(name);
+		if (*name) tdirs.emplace_back(std::string(name));
+	}
 	bool first=true, found=false;
     ctrlbrk=false;
     inshell=true;
@@ -954,7 +995,7 @@ void DOS_Shell::CMD_DELTREE(char * args) {
 		tdirs.erase(tdirs.begin());
 	}
     inshell=true;
-	if (!found) WriteOut(MSG_Get("SHELL_CMD_FILE_NOT_FOUND"),args);
+	if (!found) WriteOut(MSG_Get("SHELL_CMD_FILE_NOT_FOUND"),line.c_str());
 	dos.dta(save_dta);
 }
 #endif
@@ -1596,6 +1637,10 @@ void DOS_Shell::CMD_MKDIR(char * args) {
 		WriteOut(MSG_Get("SHELL_MISSING_PARAMETER"));
 		return;
 	}
+	if (char* word = SecondWord(args)) {
+		WriteOut(MSG_Get("SHELL_TOO_MANY_PARAMETERS"), word);
+		return;
+	}
 	if (!drive_mounted(args)) { WriteOut(MSG_Get("SHELL_ILLEGAL_DRIVE")); return; }
 	if (!DOS_MakeDir(args)) {
 		WriteOut(MSG_Get(dos.errorcode==DOSERR_ACCESS_DENIED?"SHELL_CMD_MKDIR_EXIST":"SHELL_CMD_MKDIR_ERROR"),args);
@@ -1617,6 +1662,10 @@ void DOS_Shell::CMD_RMDIR(char * args) {
 	}
 	if (!*args) {
 		WriteOut(MSG_Get("SHELL_MISSING_PARAMETER"));
+		return;
+	}
+	if (char* word = SecondWord(args)) {
+		WriteOut(MSG_Get("SHELL_TOO_MANY_PARAMETERS"), word);
 		return;
 	}
 	if (!drive_mounted(args)) { WriteOut(MSG_Get("SHELL_ILLEGAL_DRIVE")); return; }
