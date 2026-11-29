@@ -1279,6 +1279,13 @@ uint16_t DOS_PathRenameError(char * oldname,char * newname) {
 	if (!DOS_MakeName(oldname,fullold,&driveold) || !DOS_MakeName(newname,fullnew,&drivenew)) return 0;
 	if (driveold!=drivenew) return DOSERR_NOT_SAME_DEVICE;
 	if (old_error || !new_error) return old_error;
+	/* Renaming onto the clipboard device is the emulator's own extension, which copies the file
+	 * there: DOS_Rename answers it, and the device answer is not this call's */
+	if ((dos_clipboard_device_access==3 || dos_clipboard_device_access==4) && DOS_FindDevice(newname)!=DOS_DEVICES) {
+		const char * last=strrchr_dbcs(newname, '\\');
+		last = last ? last+1 : newname;
+		if (!strcasecmp(last, *dos_clipboard_device_name ? dos_clipboard_device_name : "CLIP$")) return 0;
+	}
 	switch (DOS_PathTarget(oldname,false)) {
 		case DOS_PATH_NO_PARENT: return DOSERR_PATH_NOT_FOUND;
 		case DOS_PATH_ABSENT: return DOSERR_FILE_NOT_FOUND;
