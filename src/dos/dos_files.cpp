@@ -1253,7 +1253,10 @@ uint16_t DOS_PathSetAttrError(char * path,uint16_t attr) {
 	/* a drive that does not exist is the call's answer, 3, as for any other attribute */
 	const uint8_t drive=(path[0] && path[1]==':') ? (uint8_t)((path[0] | 0x20)-'a') : DOS_GetDefaultDrive();
 	if (drive>=DOS_DRIVES || !Drives[drive]) return 0;
-	if (attr & ~(DOS_ATTR_READ_ONLY|DOS_ATTR_HIDDEN|DOS_ATTR_SYSTEM|DOS_ATTR_ARCHIVE)) return DOSERR_ACCESS_DENIED;
+	/* The directory bit is the emulator's own exception, not MS-DOS's: it answers 5 for CX=30h,
+	 * and DOS_SetFileAttr keeps the directory bit as it was and succeeds, which is what lets
+	 * Windows 95's setup turn WINBOOT.INI into a directory. The bit is dropped there. */
+	if (attr & ~(DOS_ATTR_READ_ONLY|DOS_ATTR_HIDDEN|DOS_ATTR_SYSTEM|DOS_ATTR_ARCHIVE|DOS_ATTR_DIRECTORY)) return DOSERR_ACCESS_DENIED;
 	return error;
 }
 
