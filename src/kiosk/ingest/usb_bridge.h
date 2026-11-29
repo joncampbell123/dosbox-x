@@ -3,6 +3,7 @@
 
 #include "../kiosk_types.h"
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -37,9 +38,16 @@ public:
     void Shutdown();
     bool IsInitialized() const { return m_initialized.load(); }
 
-    // Non-blocking poll invoked periodically from Kiosk pre-boot & F12+D overlay loops
+    // Non-blocking poll invoked periodically from Kiosk pre-boot & F12+D overlay loops. Scans run
+    // on one persistent worker thread (started on first use, joined by Shutdown()).
     void PollEventsNonBlocking();
     void RescanNow();
+
+    // Diagnostics (tests): blocks until no scan is running or queued, or the timeout elapses;
+    // and how many times the worker thread has been started since process start.
+    bool WaitForScanIdle(uint32_t timeout_ms) const;
+    uint64_t GetScanWorkerStartCount() const { return m_scan_worker_starts.load(); }
+    uint64_t GetScanPassCount() const { return m_scan_passes.load(); }
 
     // Safely ejects any active DOSBox-X drives pointing into mount_path, purges removable
     // media_pool rows, and requests OS dismount/sync.
@@ -91,6 +99,8 @@ private:
                              std::string& out_docs_dir);
     void EjectActiveDrivesUnderMount(const std::string& mount_path);
     void DispatchAsyncPoll(bool rescan_existing);
+    void ScanWorkerLoop();
+    void RunScanPass(bool rescan_existing);
     void DrainPendingMainThreadActions();
     void JoinScanThread();
 
@@ -98,9 +108,17 @@ private:
     std::atomic<bool> m_initialized;
     std::atomic<uint64_t> m_change_revision;
     std::atomic<bool> m_os_polling_enabled;
-    bool m_scan_running = false;            // Guarded by m_mutex
-    std::atomic<bool> m_scan_cancel;
-    bool m_pending_forced_rescan = false;   // Guarded by m_mutex
+    // Scan worker. m_scan_cv signals a queued pass or a stop; m_scan_idle_cv signals that the
+    // worker went idle. A routine poll arriving during a pass is dropped; a forced rescan is queued.
+    bool m_scan_running = false;            // Guarded by m_mutex: a pass is in progress
+    bool m_scan_queued = false;             // Guarded by m_mutex: a pass is waiting to start
+    bool m_pending_forced_rescan = false;   // Guarded by m_mutex: the next pass rescans volumes
+    bool m_scan_stop = false;               // Guarded by m_mutex: the worker must exit
+    std::atomic<bool> m_scan_cancel;        // Aborts an in-flight pass (shutdown)
+    std::condition_variable m_scan_cv;
+    mutable std::condition_variable m_scan_idle_cv;
+    std::atomic<uint64_t> m_scan_worker_starts{0};
+    std::atomic<uint64_t> m_scan_passes{0};
     uint64_t m_removal_generation = 0;      // Guarded by m_mutex; bumped in OnVolumeRemoved()
     std::thread m_scan_thread;
     std::thread::id m_main_thread_id;

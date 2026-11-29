@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -200,9 +201,7 @@ KioskUsbBridge::KioskUsbBridge()
     : m_initialized(false),
       m_change_revision(0),
       m_os_polling_enabled(true),
-      m_scan_running(false),
       m_scan_cancel(false),
-      m_pending_forced_rescan(false),
       m_removal_generation(0),
       m_main_thread_id(std::this_thread::get_id()),
       m_last_poll_ticks(0),
@@ -316,16 +315,22 @@ void KioskUsbBridge::JoinScanThread() {
     m_scan_cancel.store(true);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        m_scan_stop = true;
+        m_scan_queued = false;
         m_pending_forced_rescan = false;
     }
+    m_scan_cv.notify_all();
     if (m_scan_thread.joinable()) {
         m_scan_thread.join();
     }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_scan_running = false;
+        m_scan_queued = false;
         m_pending_forced_rescan = false;
+        m_scan_stop = false;
     }
+    m_scan_idle_cv.notify_all();
     m_scan_cancel.store(false);
 }
 
@@ -353,49 +358,89 @@ void KioskUsbBridge::DispatchAsyncPoll(bool rescan_existing) {
     }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_scan_running) {
+        if (m_scan_running || m_scan_queued) {
+            // A forced rescan runs as one more pass after the current one (or merges into a
+            // queued routine pass; on Linux unread inotify events are drained on the next tick).
             if (rescan_existing) {
                 m_pending_forced_rescan = true;
             }
+            return; // A routine poll during a pass is dropped; the next poll tick retries
+        }
+        m_scan_queued = true;
+        m_pending_forced_rescan = rescan_existing;
+        // Started under the lock so concurrent dispatchers can never create two workers; the
+        // new worker simply blocks on m_mutex until this block ends.
+        if (!m_scan_thread.joinable()) {
+            try {
+                m_scan_thread = std::thread(&KioskUsbBridge::ScanWorkerLoop, this);
+                m_scan_worker_starts.fetch_add(1);
+            } catch (const std::exception& e) {
+                m_scan_queued = false;
+                m_pending_forced_rescan = false;
+                m_scan_idle_cv.notify_all();
+                LOG_MSG("KIOSK USB: Unable to start the scan worker (%s); will retry on the next poll", e.what());
+                return;
+            }
+        }
+    }
+    m_scan_cv.notify_one();
+}
+
+void KioskUsbBridge::ScanWorkerLoop() {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    for (;;) {
+        m_scan_cv.wait(lock, [this]() { return m_scan_stop || m_scan_queued || m_pending_forced_rescan; });
+        if (m_scan_stop) {
             return;
         }
-        m_scan_running = true;
+        const bool rescan = m_pending_forced_rescan;
+        m_scan_queued = false;
         m_pending_forced_rescan = false;
-    }
-    if (m_scan_thread.joinable()) {
-        m_scan_thread.join();
-    }
-    m_scan_cancel.store(false);
-    m_scan_thread = std::thread([this, rescan_existing]() {
-        bool current_rescan = rescan_existing;
-        for (;;) {
-            if (m_os_polling_enabled.load() && !m_scan_cancel.load()) {
-#if defined(_WIN32)
-                PollWindowsLogicalDrives();
-#elif defined(__linux__)
-                if (current_rescan) {
-                    RefreshLinuxWatchRoots();
-                    ScanExistingLinuxMounts();
-                } else {
-                    PollLinuxInotify();
-                }
-#endif
-            }
-            if (current_rescan && !m_scan_cancel.load()) {
-                const std::vector<UsbVolumeInfo> active = GetActiveVolumes();
-                for (size_t i = 0; i < active.size() && !m_scan_cancel.load(); ++i) {
-                    OnVolumeMounted(active[i].mount_path, active[i].volume_label, active[i].is_optical, true);
-                }
-            }
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (m_pending_forced_rescan && !m_scan_cancel.load()) {
-                m_pending_forced_rescan = false;
-                current_rescan = true;
-                continue;
-            }
-            m_scan_running = false;
-            break;
+        m_scan_running = true;
+        lock.unlock();
+        try {
+            RunScanPass(rescan);
+        } catch (const std::exception& e) {
+            LOG_MSG("KIOSK USB: Scan pass failed (%s); the worker keeps running", e.what());
+        } catch (...) {
+            LOG_MSG("KIOSK USB: Scan pass failed (unknown exception); the worker keeps running");
         }
+        m_scan_passes.fetch_add(1);
+        lock.lock();
+        m_scan_running = false;
+        // Idle only when nothing else is queued, so WaitForScanIdle() never wakes between a
+        // pass and the forced rescan queued behind it
+        if (!m_scan_queued && !m_pending_forced_rescan) {
+            m_scan_idle_cv.notify_all();
+        }
+    }
+}
+
+void KioskUsbBridge::RunScanPass(bool rescan_existing) {
+    if (m_os_polling_enabled.load() && !m_scan_cancel.load()) {
+#if defined(_WIN32)
+        PollWindowsLogicalDrives();
+#elif defined(__linux__)
+        if (rescan_existing) {
+            RefreshLinuxWatchRoots();
+            ScanExistingLinuxMounts();
+        } else {
+            PollLinuxInotify();
+        }
+#endif
+    }
+    if (rescan_existing && !m_scan_cancel.load()) {
+        const std::vector<UsbVolumeInfo> active = GetActiveVolumes();
+        for (size_t i = 0; i < active.size() && !m_scan_cancel.load(); ++i) {
+            OnVolumeMounted(active[i].mount_path, active[i].volume_label, active[i].is_optical, true);
+        }
+    }
+}
+
+bool KioskUsbBridge::WaitForScanIdle(uint32_t timeout_ms) const {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    return m_scan_idle_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this]() {
+        return !m_scan_running && !m_scan_queued && !m_pending_forced_rescan;
     });
 }
 

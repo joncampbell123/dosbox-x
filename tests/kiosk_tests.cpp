@@ -5748,6 +5748,36 @@ TEST(KioskFrontendTest, HeadlessManagerRunsWithoutAFrontend) {
     mgr.Shutdown();
 }
 
+TEST(KioskUsbBridgeTest, ScansReuseOnePersistentWorkerThread) {
+    KioskUsbBridge& bridge = KioskUsbBridge::GetInstance();
+    ASSERT_TRUE(bridge.Initialize("", false)); // No host drive scans; rescans still run on the worker
+    const uint64_t starts = bridge.GetScanWorkerStartCount();
+
+    for (int i = 0; i < 5; ++i) {
+        bridge.RescanNow();
+        ASSERT_TRUE(bridge.WaitForScanIdle(5000));
+    }
+    // A burst coalesces: one pass for the first request, at most one more for the rest
+    const uint64_t passes_before_burst = bridge.GetScanPassCount();
+    for (int i = 0; i < 5; ++i) {
+        bridge.RescanNow();
+    }
+    ASSERT_TRUE(bridge.WaitForScanIdle(5000));
+    const uint64_t burst_passes = bridge.GetScanPassCount() - passes_before_burst;
+    EXPECT_GE(burst_passes, 1u);
+    EXPECT_LE(burst_passes, 2u);
+    EXPECT_EQ(starts + 1, bridge.GetScanWorkerStartCount());
+
+    // Shutdown joins the worker; the next scan after re-initialization starts a fresh one
+    bridge.Shutdown();
+    ASSERT_TRUE(bridge.Initialize("", false));
+    bridge.RescanNow();
+    ASSERT_TRUE(bridge.WaitForScanIdle(5000));
+    EXPECT_EQ(starts + 2, bridge.GetScanWorkerStartCount());
+    bridge.Shutdown();
+    EXPECT_TRUE(bridge.WaitForScanIdle(0)); // Idle immediately after Shutdown()
+}
+
 TEST(KioskFrontendTest, NoticesFromWorkerThreadsAreQueuedAndBounded) {
     std::vector<KioskNotice> drained;
     KioskNotices::TakeAll(drained); // Start from an empty queue
