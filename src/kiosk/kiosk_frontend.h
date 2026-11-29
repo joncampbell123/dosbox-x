@@ -1,0 +1,78 @@
+#ifndef DOSBOX_KIOSK_FRONTEND_H
+#define DOSBOX_KIOSK_FRONTEND_H
+
+#include <cstddef>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <vector>
+
+typedef union SDL_Event SDL_Event;
+
+// What the kiosk core (KioskManager) needs from its presentation layer. The UI provides the
+// implementation (KioskUI::GetFrontend) and sdlmain installs it with
+// KioskManager::SetFrontend(); without one the core runs headless. Core code never includes
+// ui/ headers. All calls are made on the main thread, never during static teardown
+// (~KioskManager detaches the frontend first).
+class KioskFrontend {
+public:
+    virtual ~KioskFrontend() {}
+
+    virtual bool InitializeHeadless() = 0;         // Context setup only (no window yet)
+    virtual void Shutdown() = 0;                   // Waits for UI-owned background work first
+    virtual bool HasDisplay() const = 0;           // A window/GL backend is attached
+    virtual std::string GetToolkitVersion() const = 0;
+
+    virtual void OnCatalogChanged() = 0;           // Drop cached catalog views
+    virtual void OnPreBootLoopBegin() = 0;         // The pre-boot hub loop starts / ends
+    virtual void OnPreBootLoopEnd() = 0;
+    virtual void OnInputDeviceEvent(const SDL_Event& event) = 0; // Controller/joystick hotplug
+    virtual void OnEnterRuntimeOverlay() = 0;
+};
+
+struct KioskNotice {
+    std::string message;
+    float duration_sec = 3.0f;
+};
+
+// Thread-safe queue of user-facing notices (toasts). Core services and worker threads post;
+// the UI drains it on the main thread each frame. Bounded: when nothing drains it (during a
+// guest session) only the newest notices are kept.
+class KioskNotices {
+public:
+    static void Post(const std::string& message, float duration_sec = 3.0f) {
+        if (message.empty()) return;
+        State& s = GetState();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        KioskNotice n;
+        n.message = message;
+        n.duration_sec = duration_sec;
+        s.queue.push_back(n);
+        while (s.queue.size() > kMaxQueued) s.queue.pop_front();
+    }
+
+    // Moves every queued notice into out (oldest first); returns false when there were none
+    static bool TakeAll(std::vector<KioskNotice>& out) {
+        out.clear();
+        State& s = GetState();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.queue.empty()) return false;
+        out.assign(s.queue.begin(), s.queue.end());
+        s.queue.clear();
+        return true;
+    }
+
+private:
+    enum { kMaxQueued = 16 };
+    struct State {
+        std::mutex mutex;
+        std::deque<KioskNotice> queue;
+    };
+    static State& GetState() {
+        // Deliberately leaked: worker threads (USB scan) may still post during static teardown
+        static State* state = new State;
+        return *state;
+    }
+};
+
+#endif // DOSBOX_KIOSK_FRONTEND_H

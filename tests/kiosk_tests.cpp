@@ -23,6 +23,7 @@
 #include "ui/view_disk_caddy.h"
 #include "ui/runtime_overlay.h"
 #include "kiosk_main.h"
+#include "kiosk_frontend.h"
 #include "../src/dos/drives.h"
 #include "bios_disk.h"
 #include "ide.h"
@@ -1806,21 +1807,21 @@ TEST(KioskDiskCaddyTest, MediaInspectorDetectsFloppyGeometriesAndFatVolumeLabel)
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(p1440, 1440u * 1024u, "DOOM2_DISK1", "MONKEY_DISK"));
 
     InspectedMediaInfo info360, info720, info1200, info1440;
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p360, info360));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p360, info360));
     EXPECT_STREQ("FLOPPY_525_360K", info360.media_type.c_str());
     EXPECT_STREQ("CHARCOAL_525", info360.physical_style.c_str());
     EXPECT_STREQ("ULTIMA_IV", info360.volume_label.c_str());
 
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p720, info720));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p720, info720));
     EXPECT_STREQ("FLOPPY_35_720K", info720.media_type.c_str());
     EXPECT_STREQ("MONKEY_DISK", info720.volume_label.c_str());
 
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p1200, info1200));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p1200, info1200));
     EXPECT_STREQ("FLOPPY_525_1200K", info1200.media_type.c_str());
     EXPECT_STREQ("CHARCOAL_525", info1200.physical_style.c_str());
     EXPECT_STREQ("WING_CMD1", info1200.volume_label.c_str());
 
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p1440, info1440));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p1440, info1440));
     EXPECT_STREQ("FLOPPY_35_1440K", info1440.media_type.c_str());
     EXPECT_STREQ("MONKEY_DISK", info1440.volume_label.c_str());
 
@@ -1866,14 +1867,14 @@ TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
     }
 
     InspectedMediaInfo iso_info;
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(iso_path, iso_info));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(iso_path, iso_info));
     EXPECT_STREQ("CDROM_ISO", iso_info.media_type.c_str());
     EXPECT_STREQ("JEWEL_CD", iso_info.physical_style.c_str());
     EXPECT_STREQ("SC2000_SE_CD", iso_info.volume_label.c_str());
     EXPECT_FALSE(iso_info.has_redbook_audio);
 
     InspectedMediaInfo cue_info;
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(cue_path, cue_info));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(cue_path, cue_info));
     EXPECT_STREQ("CDROM_CUE", cue_info.media_type.c_str());
     EXPECT_STREQ("JEWEL_CD", cue_info.physical_style.c_str());
     EXPECT_STREQ("SC2000_SE_CD", cue_info.volume_label.c_str());
@@ -1890,11 +1891,11 @@ TEST(KioskDiskCaddyTest, DeterministicPhysicalStyleVarietyAndAngleJitter) {
 
     for (int i = 0; i < 32; ++i) {
         const std::string seed = "floppy_seed_" + std::to_string(i);
-        const std::string style1 = DiskCaddyView::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
-        const std::string style2 = DiskCaddyView::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
+        const std::string style1 = MediaInspector::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
+        const std::string style2 = MediaInspector::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
         EXPECT_EQ(style1, style2); // Deterministic across runs
 
-        const uint32_t crc_mod = DiskCaddyView::ComputeStringCrc32(seed) % 3u;
+        const uint32_t crc_mod = MediaInspector::ComputeStringCrc32(seed) % 3u;
         if (crc_mod == 0u) {
             EXPECT_STREQ("BEIGE_35", style1.c_str());
             saw_beige = true;
@@ -1919,9 +1920,9 @@ TEST(KioskDiskCaddyTest, DeterministicPhysicalStyleVarietyAndAngleJitter) {
 
     // 5.25" always resolves to CHARCOAL_525; CD-ROM respects GOLD_CD
     EXPECT_STREQ("CHARCOAL_525",
-                 DiskCaddyView::ResolvePhysicalStyle("FLOPPY_525_360K", "", "any").c_str());
+                 MediaInspector::ResolvePhysicalStyle("FLOPPY_525_360K", "", "any").c_str());
     EXPECT_STREQ("GOLD_CD",
-                 DiskCaddyView::ResolvePhysicalStyle("CDROM_ISO", "GOLD_CD", "any").c_str());
+                 MediaInspector::ResolvePhysicalStyle("CDROM_ISO", "GOLD_CD", "any").c_str());
 }
 
 TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100ms) {
@@ -4635,8 +4636,37 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     EXPECT_FALSE(ConfigSynthesizer::IsSafeAutoexecMountPath("/run/media/kiosk/USB%1/DOCUMENTS"));
     EXPECT_FALSE(ConfigSynthesizer::IsSafeAutoexecMountPath(std::string("/run/media/kiosk/USB") + static_cast<char>(0x1A) + "/DOCUMENTS"));
 
-    // 3. Remove simulated USB volume and verify DB purge preserves permanent media
-    ASSERT_TRUE(bridge.OnVolumeRemoved(usb_root));
+    // 3. Remove simulated USB volume and verify DB purge preserves permanent media. A guest
+    // drive backed by the volume is ejected through DriveManager (no UI involved) and the
+    // disconnect notice goes to the thread-safe KioskNotices queue.
+    // The removal runs on a worker thread, as live hotplug does: the eject is queued and only
+    // happens on the main thread's next PollEventsNonBlocking().
+    struct SwapCleanup {
+        ~SwapCleanup() {
+            if (!DriveManager::GetKioskActiveDiskPath(0).empty()) DriveManager::EjectDriveMedia(0, false);
+            for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
+                if (diskSwap[i] != NULL) {
+                    diskSwap[i]->Release();
+                    diskSwap[i] = NULL;
+                }
+            }
+        }
+    } swap_cleanup;
+    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, img_d0, false, false));
+    ASSERT_STREQ(img_d0.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str());
+    std::vector<KioskNotice> notices;
+    KioskNotices::TakeAll(notices); // Drop the mount notices
+    const uint64_t rev_before_removal = bridge.GetChangeRevision();
+    bool removed = false;
+    std::thread remover([&bridge, &usb_root, &removed]() { removed = bridge.OnVolumeRemoved(usb_root); });
+    remover.join();
+    ASSERT_TRUE(removed);
+    EXPECT_STREQ(img_d0.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str()); // Not ejected off-thread
+    bridge.PollEventsNonBlocking();
+    EXPECT_TRUE(DriveManager::GetKioskActiveDiskPath(0).empty());
+    EXPECT_GT(bridge.GetChangeRevision(), rev_before_removal);
+    ASSERT_TRUE(KioskNotices::TakeAll(notices));
+    EXPECT_NE(std::string::npos, notices.back().message.find("RETRO_USB"));
     EXPECT_TRUE(bridge.GetActiveVolumes().empty());
     EXPECT_TRUE(bridge.GetDiscoveredArchives().empty());
     EXPECT_TRUE(KioskDatabase::GetInstance().GetRemovableUsbMedia().empty());
@@ -5634,6 +5664,107 @@ TEST(KioskFatVolumeTest, HostAutoexecRetryAfterFailedDirectorySyncSyncsAgain) {
     EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
     KioskSetDirectorySyncFaultInjection(false);
     std::remove(path.c_str());
+}
+
+// ----------------------------------------------------------------------------
+// Phase 9 step 3d: the core reaches the UI only through KioskFrontend / KioskNotices
+// ----------------------------------------------------------------------------
+
+namespace {
+
+class RecordingFrontend : public KioskFrontend {
+public:
+    int headless_inits = 0;
+    int shutdowns = 0;
+    int catalog_changes = 0;
+    int overlay_entries = 0;
+    int device_events = 0;
+
+    bool InitializeHeadless() override { ++headless_inits; return true; }
+    void Shutdown() override { ++shutdowns; }
+    bool HasDisplay() const override { return false; }
+    std::string GetToolkitVersion() const override { return "recording"; }
+    void OnCatalogChanged() override { ++catalog_changes; }
+    void OnPreBootLoopBegin() override {}
+    void OnPreBootLoopEnd() override {}
+    void OnInputDeviceEvent(const SDL_Event&) override { ++device_events; }
+    void OnEnterRuntimeOverlay() override { ++overlay_entries; }
+};
+
+struct ScopedFrontend {
+    KioskFrontend* previous;
+    explicit ScopedFrontend(KioskFrontend* f) : previous(KioskManager::GetInstance().GetFrontend()) {
+        KioskManager::GetInstance().SetFrontend(f);
+    }
+    ~ScopedFrontend() {
+        KioskManager::GetInstance().Shutdown(); // No-op when the test already shut down
+        KioskManager::GetInstance().SetFrontend(previous);
+    }
+};
+
+} // anonymous namespace
+
+TEST(KioskFrontendTest, ManagerDrivesTheUiThroughTheInstalledFrontend) {
+    RecordingFrontend fake;
+    ScopedFrontend scoped(&fake);
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true);
+    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
+    EXPECT_EQ(1, fake.headless_inits);
+    EXPECT_EQ(1, fake.catalog_changes);
+
+    SDL_Event hotplug;
+    std::memset(&hotplug, 0, sizeof(hotplug));
+    hotplug.type = SDL_CONTROLLERDEVICEADDED;
+    EXPECT_FALSE(mgr.HandlePreBootInputEvent(hotplug));
+    EXPECT_EQ(1, fake.device_events);
+
+    ASSERT_TRUE(mgr.RequestDefaultDosboxLaunch());
+    std::string conf;
+    ASSERT_TRUE(mgr.SynthesizeAndPrepareLaunch(conf));
+    mgr.EnterRuntimeOverlay();
+    EXPECT_EQ(1, fake.overlay_entries);
+    mgr.AbortSessionToShell(); // Session return: cached catalog views (play counts) are stale
+    EXPECT_EQ(2, fake.catalog_changes);
+
+    mgr.Shutdown();
+    EXPECT_EQ(1, fake.shutdowns);
+    mgr.Shutdown(); // Already shut down: the frontend is not called again
+    EXPECT_EQ(1, fake.shutdowns);
+}
+
+TEST(KioskFrontendTest, HeadlessManagerRunsWithoutAFrontend) {
+    ScopedFrontend scoped(nullptr);
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true);
+    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
+    ASSERT_TRUE(mgr.RequestDefaultDosboxLaunch());
+    std::string conf;
+    ASSERT_TRUE(mgr.SynthesizeAndPrepareLaunch(conf));
+    mgr.EnterRuntimeOverlay();
+    EXPECT_EQ(KioskState::STATE_RUNTIME_OVERLAY, mgr.GetState());
+    mgr.AbortSessionToShell();
+    EXPECT_EQ(KioskState::STATE_SHELL_INTERACTIVE, mgr.GetState());
+    mgr.Shutdown();
+}
+
+TEST(KioskFrontendTest, NoticesFromWorkerThreadsAreQueuedAndBounded) {
+    std::vector<KioskNotice> drained;
+    KioskNotices::TakeAll(drained); // Start from an empty queue
+    std::thread worker([]() {
+        for (int i = 0; i < 40; ++i) {
+            KioskNotices::Post("notice " + std::to_string(i), 1.5f);
+        }
+        KioskNotices::Post("", 1.0f); // Empty messages are ignored
+    });
+    worker.join();
+    ASSERT_TRUE(KioskNotices::TakeAll(drained));
+    ASSERT_EQ(16u, drained.size()); // Only the newest are kept while nothing drains the queue
+    EXPECT_EQ("notice 24", drained.front().message);
+    EXPECT_EQ("notice 39", drained.back().message);
+    EXPECT_FLOAT_EQ(1.5f, drained.back().duration_sec);
+    EXPECT_FALSE(KioskNotices::TakeAll(drained));
+    EXPECT_TRUE(drained.empty());
 }
 
 #endif // defined(C_DEBUG) && defined(C_KIOSK)

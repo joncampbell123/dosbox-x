@@ -53,7 +53,7 @@ void EnrichMediaRecordFromInspector(MediaPoolRecord& media) {
     if (media.file_path.empty()) return;
 
     InspectedMediaInfo info;
-    if (DiskCaddyView::InspectMediaFile(media.file_path, info)) {
+    if (MediaInspector::InspectMediaFile(media.file_path, info)) {
         if (media.media_type.empty()) {
             media.media_type = info.media_type;
         }
@@ -69,7 +69,7 @@ void EnrichMediaRecordFromInspector(MediaPoolRecord& media) {
         if (info.has_redbook_audio) {
             media.has_redbook_audio = true;
         }
-        media.physical_style = DiskCaddyView::ResolvePhysicalStyle(
+        media.physical_style = MediaInspector::ResolvePhysicalStyle(
             media.media_type,
             media.physical_style,
             media.id.empty() ? media.file_path : media.id
@@ -82,9 +82,9 @@ void EnrichMediaRecordFromInspector(MediaPoolRecord& media) {
             media.label_title = BasenameFromPath(media.file_path);
         }
         if (media.label_subtitle.empty()) {
-            media.label_subtitle = DiskCaddyView::HumanReadableMediaTypeBadge(media.media_type);
+            media.label_subtitle = MediaInspector::HumanReadableMediaTypeBadge(media.media_type);
         }
-        media.physical_style = DiskCaddyView::ResolvePhysicalStyle(
+        media.physical_style = MediaInspector::ResolvePhysicalStyle(
             media.media_type,
             media.physical_style,
             media.id.empty() ? media.file_path : media.id
@@ -292,7 +292,7 @@ void RuntimeOverlay::RefreshDriveStatuses() {
             for (size_t c = 0; c < m_session_caddy.size(); ++c) {
                 if (PathsMatchNormalized(m_session_caddy[c].media.file_path, st.active_file_path)) {
                     st.active_label = DiskCaddyView::FormatMediaDisplayName(m_session_caddy[c].media);
-                    st.media_type_badge = DiskCaddyView::HumanReadableMediaTypeBadge(
+                    st.media_type_badge = MediaInspector::HumanReadableMediaTypeBadge(
                         m_session_caddy[c].media.media_type
                     );
                     m_session_caddy[c].media.is_write_protected = st.is_write_protected;
@@ -539,6 +539,21 @@ void RuntimeOverlay::RenderHeaderBar() {
 }
 
 void RuntimeOverlay::RenderActiveDriveSlots() {
+    // The USB bridge ejects drives backed by a removed volume on its own; pick that up here
+    const uint64_t usb_rev = KioskUsbBridge::GetInstance().GetChangeRevision();
+    if (usb_rev != m_drive_status_usb_revision) {
+        m_drive_status_usb_revision = usb_rev;
+        const std::vector<RuntimeDriveSlotStatus> before = m_drive_statuses;
+        RefreshDriveStatuses();
+        for (size_t i = 0; i < before.size(); ++i) {
+            if (!before[i].is_mounted) continue;
+            for (size_t j = 0; j < m_drive_statuses.size(); ++j) {
+                if (m_drive_statuses[j].drive_index == before[i].drive_index && !m_drive_statuses[j].is_mounted) {
+                    m_status_message = "Drive " + before[i].drive_letter + ": was ejected because its USB drive was removed.";
+                }
+            }
+        }
+    }
     if (m_drive_statuses.empty()) {
         return;
     }
@@ -704,7 +719,7 @@ void RuntimeOverlay::RenderCompactListView() {
             ImGui::Text("%s:", entry.binding.target_drive.c_str());
 
             ImGui::TableSetColumnIndex(2);
-            ImGui::TextUnformatted(DiskCaddyView::HumanReadableMediaTypeBadge(entry.media.media_type).c_str());
+            ImGui::TextUnformatted(MediaInspector::HumanReadableMediaTypeBadge(entry.media.media_type).c_str());
 
             ImGui::TableSetColumnIndex(3);
             const std::string disp_title = DiskCaddyView::FormatMediaDisplayName(entry.media);
@@ -787,7 +802,7 @@ void RuntimeOverlay::RenderGlobalMediaPoolDrawer() {
                 }
                 const std::string desc = !m.label_subtitle.empty()
                                              ? m.label_subtitle
-                                             : DiskCaddyView::HumanReadableMediaTypeBadge(m.media_type);
+                                             : MediaInspector::HumanReadableMediaTypeBadge(m.media_type);
                 ImGui::Text("  %s  —  %s", m.label_title.c_str(), desc.c_str());
 
                 ImGui::SameLine();

@@ -8743,6 +8743,12 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
     }
 #endif
 #if defined(C_KIOSK)
+    {
+        /* Core first, then UI (two statements: C++14 leaves argument order unspecified), so
+         * static teardown destroys the UI (joining its import worker) before the DB closes. */
+        KioskManager& kiosk_manager = KioskManager::GetInstance();
+        kiosk_manager.SetFrontend(&KioskUI::GetFrontend()); /* also for -tests */
+    }
     if (control->opt_kiosk_mode) {
         fprintf(stderr, "KIOSK: DOSBox-X Kiosk Edition flag detected.\n");
         LOG_MSG("KIOSK: DOSBox-X Kiosk Edition flag detected.");

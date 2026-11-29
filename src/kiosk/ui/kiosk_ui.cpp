@@ -10,6 +10,7 @@
 #include "runtime_overlay.h"
 #include "../kiosk_main.h"
 #include "../kiosk_db.h"
+#include "../kiosk_frontend.h"
 #include "../kiosk_host.h"
 #include "logging.h"
 #include "imgui.h"
@@ -206,6 +207,12 @@ bool KioskUI::ProcessEvent(const SDL_Event* event) {
 
 void KioskUI::NewFrame() {
     if (!m_context_initialized) return;
+    // Notices posted by core services / worker threads; draining before this frame's UI code
+    // runs lets a toast raised during the frame win. One toast at a time: newest wins.
+    std::vector<KioskNotice> notices;
+    if (KioskNotices::TakeAll(notices)) {
+        ShowToast(notices.back().message, notices.back().duration_sec);
+    }
     if (m_backend_initialized && m_window) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
@@ -743,6 +750,42 @@ void KioskUI::CompositeActiveState() {
 
 std::string KioskUI::GetImGuiVersion() const {
     return IMGUI_VERSION;
+}
+
+namespace {
+
+// The UI side of the core's KioskFrontend port (installed by sdlmain)
+class KioskUiFrontend : public KioskFrontend {
+public:
+    bool InitializeHeadless() override {
+        KioskUI& ui = KioskUI::GetInstance();
+        return ui.IsInitialized() || ui.Initialize(nullptr, nullptr);
+    }
+    void Shutdown() override {
+        ViewCarousel::GetInstance().WaitForPendingImport();
+        KioskUI::GetInstance().Shutdown();
+    }
+    bool HasDisplay() const override { return KioskUI::GetInstance().IsBackendInitialized(); }
+    std::string GetToolkitVersion() const override { return "ImGui " + KioskUI::GetInstance().GetImGuiVersion(); }
+    void OnCatalogChanged() override { KioskUI::GetInstance().InvalidateCatalogCache(); }
+    void OnPreBootLoopBegin() override { KioskInputRouter::GetInstance().InitializeControllers(); }
+    void OnPreBootLoopEnd() override { KioskInputRouter::GetInstance().ShutdownControllers(); }
+    void OnInputDeviceEvent(const SDL_Event& event) override {
+        KioskInputRouter::GetInstance().ProcessSDLEvent(event, false);
+    }
+    void OnEnterRuntimeOverlay() override { RuntimeOverlay::GetInstance().OnEnterOverlay(); }
+};
+
+} // anonymous namespace
+
+KioskFrontend& KioskUI::GetFrontend() {
+    // Construct the UI singletons the adapter forwards to first, so they outlive it
+    (void)KioskUI::GetInstance();
+    (void)KioskInputRouter::GetInstance();
+    (void)ViewCarousel::GetInstance();
+    (void)RuntimeOverlay::GetInstance();
+    static KioskUiFrontend frontend;
+    return frontend;
 }
 
 #endif // defined(C_KIOSK)

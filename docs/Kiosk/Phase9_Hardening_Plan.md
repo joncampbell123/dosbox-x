@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (part 2, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (step 3d, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -35,15 +35,15 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **2** | One crash-safe FAT layer (`src/kiosk/fs/fat_volume.*`) replacing 3 FAT stacks (C2); per-image locks; guest-session HDD pin | ✅ Done | `316e3ac22`, `3d925d09a`, `e0177999f`, `14d9f1051`, `939ed52e1` (PR #8) |
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
-| **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | `feat/kiosk-phase-9-part2` |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | ⬜ Next | — |
+| **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1) | `feat/kiosk-phase-9-part3` |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -88,6 +88,15 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 - **Tests:** the synthesizer tests build `AutoexecInputs` directly. `AutoexecInputsDriveUsbMountsWithoutGlobalState` covers escaped USB bindings, the DOCUMENTS flag and path validation, the dispatch floppy and the installer boot. `SessionFilesShareOneRuntimeDirectory` covers the session paths.
 
 ### Step 3d: service layer and threading
+
+**3d-1 (done): the core no longer depends on the UI.**
+- `src/kiosk/kiosk_frontend.h` defines the port: `KioskFrontend` (headless init, shutdown, display check, catalog-changed, pre-boot loop begin/end, input-device hotplug, overlay entry) and `KioskNotices`, a thread-safe bounded toast queue that `KioskUI::NewFrame()` drains.
+- `sdlmain` installs `KioskUI::GetFrontend()` with `KioskManager::SetFrontend()` (core singleton first, so static teardown destroys the UI before the DB). Without a frontend the manager runs headless. `~KioskManager` detaches the frontend before its `Shutdown()`.
+- `kiosk_main.cpp` and `usb_bridge.cpp` include no `ui/` headers. The bridge posts toasts to `KioskNotices` (`KioskUI::ShowToast` is not thread-safe) and ejects drives backed by a removed volume through `DriveManager` directly. The runtime overlay refreshes its drive list, and explains the eject, when the bridge's change revision moves.
+- Media inspection moved from `ui/view_disk_caddy.cpp` to core `src/kiosk/ingest/media_inspector.{h,cpp}` (`MediaInspector`).
+- `.githooks/pre-commit.ps1` rejects `ui/` includes in core files.
+
+**Still to do:**
 - Remaining core→UI dependencies in `KioskManager`:
   - `KioskUI::InvalidateCatalogCache()` at Initialize and session return;
   - toasts;

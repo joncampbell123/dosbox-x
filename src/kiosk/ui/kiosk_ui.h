@@ -9,6 +9,7 @@
 #include <vector>
 
 struct SDL_Window;
+class KioskFrontend;
 typedef union SDL_Event SDL_Event;
 
 struct KioskThemePalette {
@@ -25,6 +26,8 @@ struct KioskThemePalette {
 class KioskUI {
 public:
     static KioskUI& GetInstance();
+    // This UI as the core's presentation port (KioskManager::SetFrontend)
+    static KioskFrontend& GetFrontend();
 
     bool Initialize(SDL_Window* window = nullptr, void* gl_context = nullptr);
     bool InitializeContext();

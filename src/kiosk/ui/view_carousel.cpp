@@ -55,8 +55,8 @@ std::string ShortArchetypeTag(const std::string& archetype_id) {
 }
 
 std::string GenerateSimpleMediaUuid(const std::string& seed) {
-    const uint32_t h1 = DiskCaddyView::ComputeStringCrc32(seed);
-    const uint32_t h2 = DiskCaddyView::ComputeStringCrc32(seed + "_media_pool");
+    const uint32_t h1 = MediaInspector::ComputeStringCrc32(seed);
+    const uint32_t h2 = MediaInspector::ComputeStringCrc32(seed + "_media_pool");
     char buf[40];
     std::snprintf(buf, sizeof(buf), "med-%08x-%04x-4%03x-8%03x-%08x",
                   h1,
@@ -346,7 +346,7 @@ void ViewCarousel::DrawProceduralBoxArtCard(
     bool is_focused
 ) {
     const KioskThemePalette& pal = KioskUI::GetInstance().GetThemePalette();
-    const uint32_t hash = DiskCaddyView::ComputeStringCrc32(item.id.empty() ? item.title : item.id);
+    const uint32_t hash = MediaInspector::ComputeStringCrc32(item.id.empty() ? item.title : item.id);
     const ImU32 cover_accent = BoxArtAccentColor(hash);
     const ImU32 border_col = is_focused
                                  ? ImGui::ColorConvertFloat4ToU32(pal.accent)
@@ -1272,7 +1272,7 @@ void ViewCarousel::RenderMediaPoolTab() {
                 ImGui::TableSetColumnIndex(3);
                 ImGui::TextUnformatted(rec.label_subtitle.c_str());
                 ImGui::TableSetColumnIndex(4);
-                ImGui::TextUnformatted(DiskCaddyView::HumanReadableMediaTypeBadge(rec.media_type).c_str());
+                ImGui::TextUnformatted(MediaInspector::HumanReadableMediaTypeBadge(rec.media_type).c_str());
                 ImGui::TableSetColumnIndex(5);
                 char edit_id[48];
                 std::snprintf(edit_id, sizeof(edit_id), "Edit##mp_ed_%u", static_cast<unsigned int>(i));
@@ -2068,7 +2068,7 @@ ViewCarousel::MediaAddStatus ViewCarousel::AddMediaFileToPool(
     if (file_path.empty()) return MediaAddStatus::INVALID_OR_MISSING;
 
     InspectedMediaInfo info;
-    if (!DiskCaddyView::InspectMediaFile(file_path, info)) {
+    if (!MediaInspector::InspectMediaFile(file_path, info)) {
         return MediaAddStatus::INVALID_OR_MISSING;
     }
 

@@ -9,10 +9,16 @@
 
 typedef union SDL_Event SDL_Event;
 struct AutoexecInputs;
+class KioskFrontend;
 
 class KioskManager {
 public:
     static KioskManager& GetInstance();
+
+    // Installs the presentation layer (see kiosk_frontend.h); nullptr runs headless. Call on
+    // the main thread before Initialize(). The frontend must outlive the next Shutdown().
+    void SetFrontend(KioskFrontend* frontend) { m_frontend = frontend; }
+    KioskFrontend* GetFrontend() const { return m_frontend; }
 
     bool Initialize(const std::string& db_path, const std::string& base_conf);
     void RunMainLoop();
@@ -105,6 +111,7 @@ private:
     void CleanupSessionArtifactsLocked();
     void UpdateParsedOverlayHotkeyLocked();
 
+    KioskFrontend* m_frontend = nullptr; // Main thread only
     mutable std::mutex m_mutex;
     std::atomic<KioskState> m_state;
     KioskConfigRecord m_config;

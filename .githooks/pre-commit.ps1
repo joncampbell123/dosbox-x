@@ -151,7 +151,31 @@ if ($docFiles.Count -gt 0 -and (Test-Path "src/kiosk/kiosk_db.cpp")) {
     }
 }
 
-# 6. Report results
+# 6. Rule 5: Layering. Kiosk core (everything under src/kiosk/ outside ui/) must not include
+# UI headers; it reaches the UI only through KioskFrontend / KioskNotices (kiosk_frontend.h).
+$layeringFiles = @($stagedFiles) + @(git diff --cached --name-only --diff-filter=R)
+foreach ($file in $layeringFiles) {
+    if (($file -like "src/kiosk/*.cpp" -or $file -like "src/kiosk/*.h" -or
+         $file -like "src/kiosk/**/*.cpp" -or $file -like "src/kiosk/**/*.h") -and
+        $file -notlike "src/kiosk/ui/*") {
+        $rawIndexContent = git show ":$file" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $null -ne $rawIndexContent) {
+            $lines = $rawIndexContent -split "`r?`n"
+            $lineNum = 0
+            foreach ($line in $lines) {
+                $lineNum++
+                if ($line -match '^\s*#\s*include\s*["<]([^">]+)[">]') {
+                    $inc = $Matches[1]
+                    if ($inc -match '(^|[/\\])ui[/\\]') {
+                        $violations.Add("$file : Line $lineNum includes UI header '$inc'. Kiosk core must not depend on src/kiosk/ui/ (use kiosk_frontend.h).")
+                    }
+                }
+            }
+        }
+    }
+}
+
+# 7. Report results
 if ($violations.Count -gt 0) {
     Write-Host "[pre-commit] FAILED: Architectural constraint violations found:" -ForegroundColor Red
     foreach ($v in $violations) {

@@ -3,11 +3,13 @@
 #if defined(C_KIOSK)
 
 #include "usb_bridge.h"
+#include "media_inspector.h"
 #include "../kiosk_db.h"
+#include "../kiosk_frontend.h"
 #include "../kiosk_host.h"
-#include "../ui/kiosk_ui.h"
-#include "../ui/view_disk_caddy.h"
-#include "../ui/runtime_overlay.h"
+#include "../../dos/drives.h"
+#include "bios_disk.h"
+#include "ide.h"
 #include "logging.h"
 #include "SDL.h"
 
@@ -70,10 +72,10 @@ std::string GetBaseName(const std::string& path) {
 }
 
 std::string BuildUsbMediaId(const std::string& file_path) {
-    const uint32_t h1 = DiskCaddyView::ComputeStringCrc32(file_path);
-    const uint32_t h2 = DiskCaddyView::ComputeStringCrc32("usb_media_" + file_path);
+    const uint32_t h1 = MediaInspector::ComputeStringCrc32(file_path);
+    const uint32_t h2 = MediaInspector::ComputeStringCrc32("usb_media_" + file_path);
     char buf[48];
-    std::snprintf(buf, sizeof(buf), "usb-%08x-%08x", h1, h2);
+    snprintf(buf, sizeof(buf), "usb-%08x-%08x", h1, h2); // Unqualified: dosbox.h may macro it
     return std::string(buf);
 }
 
@@ -270,8 +272,6 @@ bool KioskUsbBridge::Initialize(const std::string& watch_root, bool enable_os_po
         m_last_poll_ticks = 0;
         m_last_drive_mask = 0;
         std::memset(m_drive_serials, 0, sizeof(m_drive_serials));
-        m_pending_toast_msg.clear();
-        m_pending_toast_sec = 0.0f;
         m_pending_eject_mounts.clear();
         m_watch_roots.clear();
         m_watch_descriptors.clear();
@@ -400,22 +400,14 @@ void KioskUsbBridge::DispatchAsyncPoll(bool rescan_existing) {
 }
 
 void KioskUsbBridge::DrainPendingMainThreadActions() {
-    std::string toast_msg;
-    float toast_sec = 0.0f;
     std::vector<std::string> eject_mounts;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        toast_msg.swap(m_pending_toast_msg);
-        toast_sec = m_pending_toast_sec;
-        m_pending_toast_sec = 0.0f;
         eject_mounts.swap(m_pending_eject_mounts);
     }
 
     for (size_t i = 0; i < eject_mounts.size(); ++i) {
         EjectActiveDrivesUnderMount(eject_mounts[i]);
-    }
-    if (!toast_msg.empty()) {
-        KioskUI::GetInstance().ShowToast(toast_msg, toast_sec);
     }
 }
 
@@ -715,7 +707,7 @@ void KioskUsbBridge::ScanVolumeRecursive(
             if (KioskDatabase::GetInstance().IsOpen() &&
                 !KioskDatabase::GetInstance().GetMediaByPath(full_path, existing)) {
                 InspectedMediaInfo info;
-                if (DiskCaddyView::InspectMediaFile(full_path, info)) {
+                if (MediaInspector::InspectMediaFile(full_path, info)) {
                     MediaPoolRecord rec;
                     rec.id = BuildUsbMediaId(full_path);
                     rec.file_path = full_path;
@@ -849,7 +841,6 @@ bool KioskUsbBridge::OnVolumeMounted(const std::string& mount_path,
     }
     m_change_revision.fetch_add(1);
 
-    const bool on_main_thread = (std::this_thread::get_id() == m_main_thread_id);
     std::string toast_msg;
     float toast_sec = 0.0f;
     if (!already_tracked) {
@@ -868,17 +859,7 @@ bool KioskUsbBridge::OnVolumeMounted(const std::string& mount_path,
         }
     }
 
-    if (on_main_thread) {
-        if (!toast_msg.empty()) {
-            KioskUI::GetInstance().ShowToast(toast_msg, toast_sec);
-        }
-    } else {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        if (!toast_msg.empty()) {
-            m_pending_toast_msg = toast_msg;
-            m_pending_toast_sec = toast_sec;
-        }
-    }
+    KioskNotices::Post(toast_msg, toast_sec); // Thread-safe; empty messages are ignored
 
     LOG_MSG("KIOSK USB: %s '%s' (%s) — %d new disk images, %u archives",
             already_tracked ? "Rescanned" : "Mounted",
@@ -887,22 +868,33 @@ bool KioskUsbBridge::OnVolumeMounted(const std::string& mount_path,
 }
 
 void KioskUsbBridge::EjectActiveDrivesUnderMount(const std::string& mount_path) {
-    RuntimeOverlay::GetInstance().RefreshDriveStatuses();
-    std::vector<std::string> drives_to_eject;
-    {
-        const std::vector<RuntimeDriveSlotStatus>& statuses = RuntimeOverlay::GetInstance().GetDriveStatuses();
-        for (size_t i = 0; i < statuses.size(); ++i) {
-            if (statuses[i].is_mounted && !statuses[i].active_file_path.empty() &&
-                PathStartsWithMount(statuses[i].active_file_path, mount_path)) {
-                drives_to_eject.push_back(statuses[i].drive_letter);
-            }
+    // Swappable guest drives A:, B:, D:, E:, ejected only when actually mounted (the same
+    // checks the runtime overlay applies). The runtime overlay notices the eject through
+    // GetChangeRevision() and refreshes its drive list.
+    static const int kSwappableDrives[] = { 0, 1, 3, 4 };
+    const std::string dispatch_path = KioskHost::GetSessionDispatchImagePath();
+    for (size_t i = 0; i < sizeof(kSwappableDrives) / sizeof(kSwappableDrives[0]); ++i) {
+        const int drv = kSwappableDrives[i];
+        const std::string active = DriveManager::GetKioskActiveDiskPath(drv);
+        if (active.empty() || !PathStartsWithMount(active, mount_path)) continue;
+        if (drv == 1 && !dispatch_path.empty() && KioskHost::PathIsWithin(active, dispatch_path)) {
+            continue; // The B: dispatch floppy is reserved for the session (its dir may be removable)
         }
+        if (drv >= 2) {
+            uint8_t sk = 0, asc = 0, ascq = 0;
+            int load_mode = 0;
+            if (Kiosk_IDE_GetATAPISense(static_cast<unsigned char>(drv), sk, asc, ascq, load_mode) &&
+                load_mode == 0 /* LOAD_NO_DISC */) {
+                continue; // Already ejected
+            }
+        } else if (imageDiskList[drv] == NULL) {
+            continue; // Stale path, nothing mounted
+        }
+        LOG_MSG("KIOSK USB: Ejecting Drive %c: backed by removed volume '%s'",
+                static_cast<char>('A' + drv), mount_path.c_str());
+        DriveManager::EjectDriveMedia(drv, /*is_cdrom=*/drv >= 2);
     }
-    for (size_t i = 0; i < drives_to_eject.size(); ++i) {
-        LOG_MSG("KIOSK USB: Ejecting Drive %s: backed by removed volume '%s'",
-                drives_to_eject[i].c_str(), mount_path.c_str());
-        RuntimeOverlay::GetInstance().EjectDrive(drives_to_eject[i]);
-    }
+    m_change_revision.fetch_add(1);
 }
 
 bool KioskUsbBridge::OnVolumeRemoved(const std::string& mount_path) {
@@ -954,13 +946,7 @@ bool KioskUsbBridge::OnVolumeRemoved(const std::string& mount_path) {
         m_change_revision.fetch_add(1);
         const std::string label = removed_label.empty() ? DeriveVolumeLabelFromPath(norm_path) : removed_label;
         const std::string msg = "Removable drive '" + label + "' disconnected.";
-        if (on_main_thread) {
-            KioskUI::GetInstance().ShowToast(msg, 3.5f);
-        } else {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            m_pending_toast_msg = msg;
-            m_pending_toast_sec = 3.5f;
-        }
+        KioskNotices::Post(msg, 3.5f);
         LOG_MSG("KIOSK USB: Removed '%s' (%d media_pool entries purged)", norm_path.c_str(), deleted_rows);
         return true;
     }
@@ -1108,7 +1094,7 @@ bool KioskUsbBridge::IsPathContainedInActiveRemovableMount(const std::string& fi
     if (GetFileExtensionLower(resolved_file) == ".cue") {
         std::vector<std::string> raw_names;
         std::vector<std::string> resolved_refs;
-        if (!DiskCaddyView::ExtractCueReferencedFiles(resolved_file, raw_names, resolved_refs)) {
+        if (!MediaInspector::ExtractCueReferencedFiles(resolved_file, raw_names, resolved_refs)) {
             return false;
         }
         for (size_t r = 0; r < raw_names.size(); ++r) {
