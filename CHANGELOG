@@ -13,6 +13,13 @@ Next version:
     ViRGE/VX datasheet, and on the VX 0010b and 0100b are 15 and 16-bit
     color. The VESA BIOS writes 1101b for its 24bpp modes on these cards.
     (joncampbell123)
+  - [AI] S3 ViRGE/ViRGE VX: the Memory Port Controller (MM8200-MM820C), DMA
+    (MM8220-MM8224, MM8580-MM8588) and LPB (MMFF00-MMFF5C) registers read
+    back what was written, or their datasheet power-on defaults, instead
+    of 0xFFFFFFFF. The LPB FIFO status reports empty FIFOs and the serial
+    port reports the DDC lines. The Windows 3.1 ViRGE/VX driver
+    read-modify-writes some of them when XingMPEG starts the overlay.
+    (joncampbell123)
   - [AI] S3 ViRGE/VX: CR36 and CR37 report the video memory as the VX
     encodes it (CR36 bits 6-5 the size, 2 to 8MB, CR37 nothing reserved
     off-screen), instead of the older S3 values that the VX reads as 2MB

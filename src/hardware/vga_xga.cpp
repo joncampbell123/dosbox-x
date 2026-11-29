@@ -205,6 +205,14 @@ struct XGAStatus {
 		/* Streams Processor registers MM8180-MM81FF as last written, for read back */
 		uint32_t                         streams_raw[0x20];
 
+		/* ViRGE/VX MMIO registers stored for read back only (not acted on), see S3_ViRGE_MiscReg():
+		 * Memory Port Controller MM8200-MM820C, DMA read MM8220-MM8224, video DMA MM8580-MM8588,
+		 * LPB (Local Peripheral Bus) MMFF00-MMFF5C */
+		uint32_t                         mpc_raw[4];
+		uint32_t                         dmard_raw[2];
+		uint32_t                         vdma_raw[3];
+		uint32_t                         lpb_raw[0x18];
+
 		inline struct reggroup &bitblt_validate_port(const uint32_t port) {
 #ifdef S3_VALIDATE_VIRGE_PORTS
 			assert((port&0xFC00) == 0xA400);
@@ -2611,6 +2619,71 @@ void XGA_ViRGE_CommandDMA(void) {
 		S3_ViRGE_SetSubsysStatus(0x20u); /* CD DON: command DMA done */
 }
 
+/* ViRGE/VX MMIO registers that DOSBox-X keeps for read back but does not act on (ViRGE/VX datasheet
+ * sections 21 and 24): Memory Port Controller MM8200-MM820C, DMA read MM8220-MM8224, video DMA
+ * MM8580-MM8588 and the LPB (Local Peripheral Bus, video capture input) MMFF00-MMFF5C. Drivers
+ * read-modify-write some of them (the Windows 3.1 ViRGE/VX driver does MM8200, MM8208 and MMFF00
+ * when XingMPEG starts the overlay), and used to get 0xFFFFFFFF back.
+ * Returns the register storage for a port, or NULL if the port is not one of these. */
+static uint32_t *S3_ViRGE_MiscReg(Bitu port) {
+	if (s3Card < S3_ViRGE) return NULL;
+	if (port >= 0x8200 && port < 0x8210) return &xga.virge.mpc_raw[(port - 0x8200u) >> 2u];
+	if (port >= 0x8220 && port < 0x8228) return &xga.virge.dmard_raw[(port - 0x8220u) >> 2u];
+	if (port >= 0x8580 && port < 0x858C) return &xga.virge.vdma_raw[(port - 0x8580u) >> 2u];
+	if (port >= 0xFF00 && port < 0xFF60) return &xga.virge.lpb_raw[(port - 0xFF00u) >> 2u];
+	return NULL;
+}
+
+static void S3_ViRGE_MiscRegWrite(Bitu port, Bitu val, Bitu len) {
+	uint32_t *reg = S3_ViRGE_MiscReg(port);
+	const unsigned int sh = ((unsigned int)port & 3u) * 8u;
+	const uint32_t msk = ((len >= 4) ? 0xFFFFFFFFu : ((1u << (len * 8u)) - 1u)) << sh;
+	uint32_t v = (*reg & ~msk) | (((uint32_t)val << sh) & msk);
+
+	switch (port & ~3u) {
+		case 0xFF00: v &= ~0x3800u; break;              /* LPB Mode: CVS/CHS/LBA (bits 13-11) are write-only strobes */
+		case 0xFF04: return;                            /* LPB FIFO Status: read only */
+		case 0xFF08: v &= 0x010F0000u; break;           /* LPB Interrupt Flags: keep the masks and SPW; no LPB events
+		                                                 * happen, so the status bits (written 1 to clear) stay 0 */
+		case 0xFF20: v &= 0x13u; break;                 /* Serial Port: SCW, SDW, SPE are writable */
+		case 0xFF40: case 0xFF44: case 0xFF48: case 0xFF4C:
+		case 0xFF50: case 0xFF54: case 0xFF58: case 0xFF5C:
+			return;                                     /* LPB Output FIFO: data goes nowhere, the FIFO is always empty */
+		default: break;
+	}
+	*reg = v;
+}
+
+static Bitu S3_ViRGE_MiscRegRead(Bitu port, Bitu len) {
+	uint32_t v = *S3_ViRGE_MiscReg(port);
+
+	switch (port & ~3u) {
+		case 0xFF04:
+			/* 8 output FIFO slots free, output FIFO and video FIFOs 0/1 empty (nothing is ever queued) */
+			v = 0x8u | (1u << 12u) | (1u << 21u) | (1u << 30u);
+			break;
+		case 0xFF20: {
+			/* DDC/I2C lines (serial clock C6, serial data B4): low only while ViRGE drives them low
+			 * (SPE set and SCW/SDW clear). No monitor or other device is on the bus. */
+			const bool spe = (v & 0x10u) != 0;
+			const uint32_t scl = (spe && !(v & 1u)) ? 0u : 1u;
+			const uint32_t sda = (spe && !(v & 2u)) ? 0u : 1u;
+			v = (v & 0x13u) | (scl << 2u) | (sda << 3u);
+			v |= (v & 0x1Fu) << 8u;                     /* bits 12-8 mirror bits 4-0 */
+			break; }
+		case 0xFF40: case 0xFF44: case 0xFF48: case 0xFF4C:
+		case 0xFF50: case 0xFF54: case 0xFF58: case 0xFF5C:
+			v = 0;
+			break;
+		default:
+			break;
+	}
+
+	v >>= ((unsigned int)port & 3u) * 8u;
+	if (len < 4) v &= (1u << (len * 8u)) - 1u;
+	return v;
+}
+
 void XGA_Write(Bitu port, Bitu val, Bitu len) {
 //	LOG_MSG("XGA: Write to port %x, val %8x, len %x", (unsigned int)port, (unsigned int)val, (unsigned int)len);
 
@@ -2620,6 +2693,11 @@ void XGA_Write(Bitu port, Bitu val, Bitu len) {
 		const unsigned int sh = ((unsigned int)port & 3u) * 8u;
 		const uint32_t msk = ((len >= 4) ? 0xFFFFFFFFu : ((1u << (len * 8u)) - 1u)) << sh;
 		raw = (raw & ~msk) | (((uint32_t)val << sh) & msk);
+	}
+
+	if (S3_ViRGE_MiscReg(port) != NULL) {
+		S3_ViRGE_MiscRegWrite(port, val, len);
+		return;
 	}
 
 #if 0
@@ -3261,6 +3339,9 @@ Bitu XGA_Read(Bitu port, Bitu len) {
 		return r;
 	}
 
+	if (S3_ViRGE_MiscReg(port) != NULL)
+		return S3_ViRGE_MiscRegRead(port, len);
+
 	switch(port) {
 		case 0x8118:
 		case 0x9ae8:
@@ -3359,6 +3440,11 @@ void VGA_SetupXGA(void) {
 	xga.scissors.x2 = 0xFFF;
 
 	xga.virge.streams_raw[(0x81ECu - 0x8180u) >> 2u] = 0x00007000; /* previous hardcoded read value */
+
+	/* ViRGE/VX datasheet power-on defaults: FIFO Control, Streams Timeout, Miscellaneous Timeout */
+	xga.virge.mpc_raw[(0x8200u - 0x8200u) >> 2u] = 0x00010400;
+	xga.virge.mpc_raw[(0x8208u - 0x8200u) >> 2u] = 0x00000808;
+	xga.virge.mpc_raw[(0x820Cu - 0x8200u) >> 2u] = 0x08080810;
 
 	if (svgaCard != SVGA_S3Trio) return;
 
