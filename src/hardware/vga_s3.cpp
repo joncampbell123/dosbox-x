@@ -765,7 +765,11 @@ void SVGA_Setup_S3Trio(void) {
      * the S3 BIOS MCLK settings 40h/1Ah and 41h/28h (50MHz), 43h/36h (40MHz) and 42h/41h (60MHz);
      * its tables pair 1-cycle EDO with 40/50MHz and 2-cycle EDO with 60MHz.
      *
-     * ViRGE: 1-cycle EDO at 50MHz (SR10/SR11 = 40h/1Ah).
+     * ViRGE: 1-cycle EDO at 40MHz (SR10/SR11 = 43h/36h). At 40MHz the 800x600 64K
+     * color rows at 56/60Hz allow a 1.0x overlay, so XingMPEG plays a 352-pixel video at full width
+     * in a 1:1 window under both the Windows 3.1 (RFMK2V.DLL) and Windows 98 (S3V.DRV) drivers. At
+     * 50MHz the 800x600 64K row asks for 1.5x, and the Windows 98 driver reports that as the minimum
+     * DirectDraw overlay stretch, so XingMPEG doesn't use the overlay at 1:1.
      * ViRGE/VX: the datasheet power-on default of 45MHz (M=99, N=2, R=3); with MCLK 0 XingMPEG drew
      * its 352-pixel video 132 pixels wide in 800x600 64K colors, with 45MHz it gets the full width.
      * MCLK = (M + 2) * 14.318MHz / ((N + 2) * 2^R).
@@ -774,9 +778,9 @@ void SVGA_Setup_S3Trio(void) {
      * INT10_SetVideoMode. (SYSTEM.INI [display] decimation=0 is no way around the tables: the
      * library then stops using the overlay.) */
     if (s3Card == S3_ViRGE) {
-        vga.s3.mclk.n = 0x40 & 0x1f;    /* SR10 = 40h */
-        vga.s3.mclk.r = 0x40 >> 5;
-        vga.s3.mclk.m = 0x1a;           /* SR11 = 1Ah */
+        vga.s3.mclk.n = 0x43 & 0x1f;    /* SR10 = 43h */
+        vga.s3.mclk.r = 0x43 >> 5;
+        vga.s3.mclk.m = 0x36;           /* SR11 = 36h */
         vga.s3.reg_36 &= ~0x0cu;        /* 1-cycle EDO */
     }
     else if (s3Card == S3_ViRGEVX) {

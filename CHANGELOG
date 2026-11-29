@@ -1,4 +1,9 @@
 Next version:
+  - [AI] S3 ViRGE: the MCLK PLL reads back 40MHz (SR10/SR11 = 43h/36h)
+    instead of 50MHz. The S3 Windows 3.1 and Windows 98 drivers' overlay
+    tables allow a 1.0x YUV overlay at 800x600 in 64K colors at 40MHz but
+    ask for 1.5x at 50MHz, which made XingMPEG play at half width in
+    Windows 3.1 and without the overlay in Windows 98. (joncampbell123)
   - [AI] S3 Trio64V+/ViRGE: the VGA registers 3B0h-3DFh can also be
     accessed at MMIO offsets 83B0h-83DFh, as in the ViRGE/VX datasheet;
     only 83D4h, 83D5h and 83DAh were decoded before. The Windows 98 ViRGE

@@ -54,3 +54,22 @@ design, to stay fast.
   emulation out to emulate the whole thing?
 - IRQ/DMA routing (which assigned to PCI, which assigned to ISA)
 
+
+# S3 emulation
+
+- Add a dosbox.conf setting for the S3 memory clock (MCLK, SR10/SR11), next
+  to `vmemsize` in [dosbox], for example `s3 mclk = auto` with a value in MHz
+  (or raw SR10/SR11 PLL values). `auto` (the default) keeps the current
+  per-card values in SVGA_Setup_S3Trio (`src/hardware/vga_s3.cpp`): 40MHz
+  (43h/36h) on the ViRGE, 45MHz (datasheet power-on value) on the ViRGE/VX.
+  Other values would let users emulate a card with a different MCLK, which
+  changes what the S3 Windows drivers do: the Windows 3.1 DCI library
+  (RFMK2V.DLL) and the Windows 98 S3V.DRV look up the minimum YUV overlay
+  stretch in their 5631_*.INI tables by MCLK (e.g. 800x600 64K colors at
+  60Hz: 1.0x at 40MHz, 1.5x at 50MHz), and S3V.DRV offers no DirectDraw
+  overlay at all outside 30-70MHz. The table rows also depend on the memory
+  type (CR36 bits 3-2) and memory size, so it may make sense to allow the
+  memory type to be set too. Convert MHz to the nearest M/N/R with
+  MCLK = (M + 2) * 14.318MHz / ((N + 2) * 2^R), preferring the S3 BIOS
+  values the drivers recognize (40h/1Ah and 41h/28h = 50MHz, 43h/36h =
+  40MHz, 42h/41h = 60MHz).
