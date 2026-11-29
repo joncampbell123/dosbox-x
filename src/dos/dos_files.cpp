@@ -878,7 +878,8 @@ bool DOS_Rename(char const * const oldname,char const * const newname) {
 	}
 	/*Test if target exists => no access */
 	if(Drives[drivenew]->GetFileAttr(fullnew,&attr)&&!(uselfn&&!force_sfn&&strcmp(fullold, fullnew)&&!strcasecmp(fullold, fullnew))) {
-		DOS_SetError(DOSERR_ACCESS_DENIED);
+		/* MS-DOS names a directory in the new name's place 16, and any other entry 5 */
+		DOS_SetError((attr & DOS_ATTR_DIRECTORY) ? DOSERR_REMOVE_CURRENT_DIRECTORY : DOSERR_ACCESS_DENIED);
 		return false;
 	}
 	// Target directory must exist
