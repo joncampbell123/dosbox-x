@@ -517,11 +517,14 @@ Bitu SVGA_S3_ReadCRTC( Bitu reg, Bitu iolen) {
     case 0x36: /* CR36 Reset State Read 1 */
         return vga.s3.reg_36;
     case 0x37: /* Reset state read 2 */
-        /* ViRGE/VX: bits 6-5 are the amount of memory reserved off-screen (01 = 4MB, 10 = 2MB,
-         * 00/11 = none), which the Windows 3.1 VX driver subtracts from the CR36 size. The 0x2b
-         * value has 01 there, so the driver computed a negative memory size and Windows exited. */
+        /* ViRGE/VX: bits 6-5 are the amount of memory reserved off-screen, which the drivers
+         * subtract from the CR36 size. Only 11 means none to both the Windows 3.1 VX driver
+         * (00/11 = none, 01 = 4MB, 10 = 2MB) and the Windows 98 S3V.DRV ((bits ^ 3) * 2MB,
+         * so 00 = 6MB). The 0x2b value has 01 there: the Windows 3.1 driver computed a negative
+         * memory size and Windows exited, and the Windows 98 S3.VXD/S3V.DRV wrapped it around to
+         * 62MB, which ended in a Windows protection error in 640x480 256 colors. */
         if (s3Card == S3_ViRGEVX)
-            return 0x0b;
+            return 0x6b;
         return 0x2b;
     case 0x38: /* CR38 Register Lock 1 */
         return vga.s3.reg_lock1;
