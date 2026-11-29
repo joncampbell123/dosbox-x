@@ -1054,8 +1054,8 @@ static bool DOS_FCBNameSpaced(const char * fcb) {
 /* One name of a path, long file names on, whose soft spaces (outside quotes, or in a call that reads
  * short names) DOS_MakeName has kept: they stay where the name, packed as DOS packs it, is one DOS
  * holds with a space inside, so that a name listed with long names off reaches the same file after
- * they are turned on (F OO.TXT is not FOO.TXT); elsewhere they are dropped, as the emulator always
- * has (MY FILE.TXT is MYFILE.TXT). */
+ * they are turned on (F OO.TXT is not FOO.TXT); elsewhere, in a name whose fields exceed eight or
+ * three characters, they are dropped, as the emulator always has. */
 static void DOS_PathSpacesLFN(char * name,const bool * soft) {
 	const size_t len=strlen(name);
 	size_t i=0;
