@@ -25,6 +25,15 @@ Next version:
     overlay source from MCLK, and on the ViRGE/VX XingMPEG drew its video
     at a fraction of the window width for the overlay to stretch back.
     (joncampbell123)
+  - [AI] S3 ViRGE/ViRGE VX: the VESA BIOS mode set takes the refresh rate
+    from the S3 BIOS refresh flags in CR52/CR41, coded as the Windows 3.1
+    S3VIRGE.DRV REFRESH= setting writes them, instead of always 70Hz, and
+    no longer overwrites those flags. The defaults give 60Hz at 640x480
+    and 800x600, 70Hz at 1024x768 and 85Hz at 1280x1024. The plain ViRGE
+    reports 1-cycle EDO memory and a 50MHz MCLK (SR10/SR11 = 40h/1Ah).
+    S3's Windows 3.1 DCI library picks the video overlay's horizontal
+    decimation from refresh, memory type and MCLK; XingMPEG in 800x600
+    64K colors drew its video at half width at 70Hz. (joncampbell123)
   - [AI] S3 ViRGE/VX: CR36 and CR37 report the video memory as the VX
     encodes it (CR36 bits 6-5 the size, 2 to 8MB, CR37 nothing reserved
     off-screen), instead of the older S3 values that the VX reads as 2MB

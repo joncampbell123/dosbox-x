@@ -755,19 +755,42 @@ void SVGA_Setup_S3Trio(void) {
             vga.s3.reg_36 = 0x1a;       // 4mb fast page mode
     }
 
-    /* ViRGE family: the MCLK PLL (SR10/SR11) comes up at 45MHz (ViRGE/VX datasheet, SR10/SR11 power-on
-     * default; assumed the same for the ViRGE). DOSBox-X's BIOS does not program it, so it read back 0/0.
-     * The Windows 3.1 S3 DCI library (RFMK2V.DLL) sizes the overlay source from MCLK and DCLK: on the
-     * ViRGE/VX in 800x600 64K colors, MCLK 0 made XingMPEG draw its 352-pixel video 132 pixels wide for
-     * the overlay to stretch back; with 45MHz it gets the full width. (On the ViRGE the same library also
-     * decimates by its 5631_*.INI tables and the SYSTEM.INI [display] decimation= threshold, which S3's
-     * INF sets to 3000. decimation=0 does not give a full-width overlay: the driver stops using the
-     * overlay and XingMPEG draws without it.)
-     * (M + 2) * 14.318MHz / ((N + 2) * 2^R) with M=99, N=2, R=3 = 45.19MHz */
-    if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) {
+    /* ViRGE family: memory clock and memory type as an S3 video BIOS leaves them.
+     *
+     * The MCLK PLL (SR10/SR11) was left at 0/0 because DOSBox-X's BIOS does not program it. The
+     * Windows 3.1 S3 DCI library (RFMK2V.DLL) sizes the overlay source by looking up the minimum
+     * overlay stretch in its 5631_*.INI tables (ViRGE) by resolution, depth, refresh, memory type
+     * (CR36 bits 3-2: 00 = 1-cycle EDO, 10 = 2-cycle EDO, 11 = fast page), MCLK and memory size, and
+     * XingMPEG draws its video that much narrower for the overlay to stretch back. The library knows
+     * the S3 BIOS MCLK settings 40h/1Ah and 41h/28h (50MHz), 43h/36h (40MHz) and 42h/41h (60MHz);
+     * its tables pair 1-cycle EDO with 40/50MHz and 2-cycle EDO with 60MHz.
+     *
+     * ViRGE: 1-cycle EDO at 50MHz (SR10/SR11 = 40h/1Ah).
+     * ViRGE/VX: the datasheet power-on default of 45MHz (M=99, N=2, R=3); with MCLK 0 XingMPEG drew
+     * its 352-pixel video 132 pixels wide in 800x600 64K colors, with 45MHz it gets the full width.
+     * MCLK = (M + 2) * 14.318MHz / ((N + 2) * 2^R).
+     *
+     * The refresh rate also matters, see the S3 BIOS refresh flags CR41/CR52 below and in
+     * INT10_SetVideoMode. (SYSTEM.INI [display] decimation=0 is no way around the tables: the
+     * library then stops using the overlay.) */
+    if (s3Card == S3_ViRGE) {
+        vga.s3.mclk.n = 0x40 & 0x1f;    /* SR10 = 40h */
+        vga.s3.mclk.r = 0x40 >> 5;
+        vga.s3.mclk.m = 0x1a;           /* SR11 = 1Ah */
+        vga.s3.reg_36 &= ~0x0cu;        /* 1-cycle EDO */
+    }
+    else if (s3Card == S3_ViRGEVX) {
         vga.s3.mclk.m = 99;
         vga.s3.mclk.n = 2;
         vga.s3.mclk.r = 3;
+    }
+
+    /* ViRGE family: the S3 BIOS refresh rate flags (CR52, CR41) as DOSBox-X's BIOS has always set them.
+     * INT10_SetVideoMode reads them for the refresh rate and leaves them alone on these cards, the way
+     * Windows 3.1 S3VIRGE.DRV (SYSTEM.INI REFRESH=) and S3 refresh utilities expect. */
+    if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) {
+        vga.s3.reg_41 = 0x88;
+        vga.s3.reg_52 = 0x80;
     }
 
     /* ViRGE/VX: CR36 bits 6-5 are the memory size: 00 = 2MB, 01 = 4MB, 10 = 6MB, 11 = 8MB.

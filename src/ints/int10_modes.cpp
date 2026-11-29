@@ -1405,6 +1405,50 @@ static bool ShouldUseVPT(void) {
 }
 
 bool unmask_irq0_on_int10_setmode = true;
+/* Refresh rate for an S3 SVGA mode set. DOSBox-X has always used 70Hz. On the ViRGE family the
+ * S3 BIOS refresh flags select it per resolution, coded as Windows 3.1 S3VIRGE.DRV (SYSTEM.INI
+ * [display] REFRESH=) programs them: 640x480 CR52 bits 6-4, 800x600 CR52 bit 7 + CR41 bits 1-0 as
+ * the high bits, 1024x768 CR41 bits 4-2, 1280x1024 CR41 bits 7-5, 1600x1200 CR52 bits 2-0.
+ * Codes: 0 = lowest (56Hz at 800x600, 43Hz interlaced at 1024x768/1280x1024, which is not emulated,
+ * so 60Hz), 1 = 60Hz, 2 = 72Hz (70Hz at 1024x768), 3 = 75Hz, 4 = 85Hz. The default flags (CR41=88h,
+ * CR52=80h) give 60Hz at 640x480 and 800x600, 70Hz at 1024x768 and 85Hz at 1280x1024.
+ * S3's Windows 3.1 DCI library chooses the video overlay's horizontal decimation by refresh rate. */
+static unsigned int S3_ModeRefreshHz(void) {
+	if (!(s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)) return 70;
+
+	const uint8_t c41 = vga.s3.reg_41, c52 = vga.s3.reg_52;
+	const Bitu w = CurMode->swidth, h = CurMode->sheight;
+	unsigned int code;
+
+	if (w == 640 && h == 480) {
+		code = (c52 >> 4u) & 7u;
+		static const unsigned int hz[8] = { 60, 60, 72, 75, 85, 60, 60, 60 };
+		return hz[code];
+	}
+	else if (w == 800 && h == 600) {
+		code = ((c52 >> 7u) & 1u) | ((unsigned int)(c41 & 3u) << 1u);
+		static const unsigned int hz[8] = { 56, 60, 72, 75, 85, 60, 60, 60 };
+		return hz[code];
+	}
+	else if (w == 1024 && h == 768) {
+		code = (c41 >> 2u) & 7u;
+		static const unsigned int hz[8] = { 60, 60, 70, 75, 85, 60, 60, 60 };
+		return hz[code];
+	}
+	else if (w == 1280 && h == 1024) {
+		code = (c41 >> 5u) & 7u;
+		static const unsigned int hz[8] = { 60, 60, 60, 75, 85, 60, 60, 60 };
+		return hz[code];
+	}
+	else if (w == 1600 && h == 1200) {
+		code = c52 & 7u;
+		static const unsigned int hz[8] = { 60, 60, 60, 75, 85, 60, 60, 60 };
+		return hz[code];
+	}
+
+	return 70;
+}
+
 bool INT10_SetVideoMode(uint16_t mode) {
 	if (IS_EGA_ARCH) {
 		/* "After The War" forces EGA into 200-line CGA 8x8 text mode by
@@ -2047,7 +2091,7 @@ bool INT10_SetVideoMode(uint16_t mode) {
 				misc_output|=0xc0;	//480-line sync
 
 			misc_output|=0x0c;		//Select clock 3
-			Bitu clock=CurMode->vtotal*8*CurMode->htotal*70;
+			Bitu clock=CurMode->vtotal*8*CurMode->htotal*S3_ModeRefreshHz();
 			if(CurMode->type==M_LIN15 || CurMode->type==M_LIN16) clock/=2;
 			VGA_SetClock(3,clock/1000);
 		}
@@ -2485,10 +2529,12 @@ dac_text16:
 		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 24)&0xff));
 
 		/* Setup some remaining S3 registers */
-		IO_Write(crtc_base,0x41); // BIOS scratchpad
-		IO_Write(crtc_base+1u,0x88);
-		IO_Write(crtc_base,0x52); // extended BIOS scratchpad
-		IO_Write(crtc_base+1u,0x80);
+		if (!(s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)) { /* ViRGE: refresh flags, kept (see S3_ModeRefreshHz) */
+			IO_Write(crtc_base,0x41); // BIOS scratchpad
+			IO_Write(crtc_base+1u,0x88);
+			IO_Write(crtc_base,0x52); // extended BIOS scratchpad
+			IO_Write(crtc_base+1u,0x80);
+		}
 
 		IO_Write(0x3c4,0x15);
 		IO_Write(0x3c5,0x03);
