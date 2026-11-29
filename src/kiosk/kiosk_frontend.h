@@ -19,7 +19,7 @@ public:
     virtual ~KioskFrontend() {}
 
     virtual bool InitializeHeadless() = 0;         // Context setup only (no window yet)
-    virtual void Shutdown() = 0;                   // Waits for UI-owned background work first
+    virtual void Shutdown() = 0;                   // Background jobs have already finished
     virtual bool HasDisplay() const = 0;           // A window/GL backend is attached
     virtual std::string GetToolkitVersion() const = 0;
 

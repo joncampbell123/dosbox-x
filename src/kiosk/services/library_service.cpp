@@ -1,0 +1,179 @@
+#include "config.h"
+
+#if defined(C_KIOSK)
+
+#include "library_service.h"
+#include "job_worker.h"
+#include "../kiosk_db.h"
+#include "../fs/fat_volume.h"
+#include "logging.h"
+
+#include <cstdio>
+#include <exception>
+#include <utility>
+
+KioskLibraryService& KioskLibraryService::GetInstance() {
+    static KioskLibraryService instance;
+    return instance;
+}
+
+bool KioskLibraryService::StartImport(const IngestOptions& opts) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_import_in_flight) return false;
+        m_import_in_flight = true;
+        m_import_ready = false;
+    }
+    const bool queued = KioskJobWorker::GetInstance().Submit("import", [this, opts]() {
+        IngestResult res;
+        try {
+            res = ArchiveImporter::ImportArchive(opts);
+        } catch (const std::exception& e) {
+            res.success = false;
+            res.error_message = std::string("Unexpected error during import: ") + e.what();
+        } catch (...) {
+            res.success = false;
+            res.error_message = "Unknown exception during archive import";
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_import_result = std::move(res); // Non-throwing: the in-flight flag always clears via ready
+        m_import_ready = true;
+    }, KioskJobWorker::JobKind::MUST_FINISH);
+    if (!queued) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_import_in_flight = false;
+    }
+    return queued;
+}
+
+bool KioskLibraryService::IsImportInFlight() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_import_in_flight;
+}
+
+bool KioskLibraryService::TakeImportResult(IngestResult& out) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_import_ready) return false;
+    out = std::move(m_import_result);
+    m_import_result = IngestResult();
+    m_import_ready = false;
+    m_import_in_flight = false;
+    return true;
+}
+
+bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const std::string& machine_name) {
+    if (machine_id.empty()) return false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_scan_in_flight) return false;
+        m_scan_in_flight = true;
+        m_scan_started = false;
+        m_scan_ready = false;
+        m_scan_machine_id = machine_id;
+    }
+    const bool queued = KioskJobWorker::GetInstance().Submit("scan " + machine_id, [this, machine_id, machine_name]() {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_scan_started = true;
+        }
+        MachineScanResult res;
+        res.machine_id = machine_id;
+        res.machine_name = machine_name;
+        try {
+            MachineRecord mach;
+            if (KioskDatabase::GetInstance().IsOpen() && KioskDatabase::GetInstance().GetMachine(machine_id, mach) &&
+                !mach.primary_hdd_path.empty() &&
+                KioskFileSectorDevice::IsPinnedForGuestSession(mach.primary_hdd_path)) {
+                // A guest has this disk mounted: its writes would tear our reads
+                res.success = false;
+                res.summary.error_message = "the machine is running a session";
+            } else {
+                res.success = ImageCrawler::ScanAndCatalogMachine(machine_id, "", res.summary);
+            }
+        } catch (const std::exception& e) {
+            res.success = false;
+            res.summary.error_message = std::string("Unexpected error during scan: ") + e.what();
+        } catch (...) {
+            res.success = false;
+            res.summary.error_message = "Unknown exception during scan";
+        }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_scan_result = std::move(res);
+        m_scan_ready = true;
+    }, KioskJobWorker::JobKind::DROPPABLE);
+    if (!queued) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_scan_in_flight = false;
+        m_scan_machine_id.clear();
+    }
+    return queued;
+}
+
+bool KioskLibraryService::IsScanInFlight() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_scan_in_flight;
+}
+
+bool KioskLibraryService::IsScanRunning() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_scan_in_flight && m_scan_started && !m_scan_ready;
+}
+
+std::string KioskLibraryService::GetScanningMachineId() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_scan_in_flight ? m_scan_machine_id : std::string();
+}
+
+bool KioskLibraryService::TakeScanResult(MachineScanResult& out) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_scan_ready) return false;
+    out = std::move(m_scan_result);
+    m_scan_result = MachineScanResult();
+    m_scan_ready = false;
+    m_scan_in_flight = false;
+    m_scan_started = false;
+    m_scan_machine_id.clear();
+    return true;
+}
+
+void KioskLibraryService::Reset() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_import_in_flight = false;
+    m_import_ready = false;
+    m_import_result = IngestResult();
+    m_scan_in_flight = false;
+    m_scan_started = false;
+    m_scan_ready = false;
+    m_scan_machine_id.clear();
+    m_scan_result = MachineScanResult();
+}
+
+std::string KioskLibraryService::DescribeScanResult(const MachineScanResult& result) {
+    const ImageCrawler::CrawlSummary& s = result.summary;
+    const char* name = result.machine_name.empty() ? result.machine_id.c_str() : result.machine_name.c_str();
+    char buf[256];
+    if (result.success) {
+        if (s.newly_inserted > 0) {
+            std::snprintf(buf, sizeof(buf), "Scanned '%s': +%d new title%s (%d icon%s)",
+                          name, s.newly_inserted, s.newly_inserted == 1 ? "" : "s",
+                          s.icons_extracted, s.icons_extracted == 1 ? "" : "s");
+        } else if (s.skipped_duplicates > 0 && s.failed_icon_updates > 0) {
+            std::snprintf(buf, sizeof(buf), "Scanned '%s': %d already cataloged (%d icon update%s failed)",
+                          name, s.skipped_duplicates, s.failed_icon_updates, s.failed_icon_updates == 1 ? "" : "s");
+        } else if (s.skipped_duplicates > 0) {
+            std::snprintf(buf, sizeof(buf), "Scanned '%s': all %d title%s already cataloged",
+                          name, s.skipped_duplicates, s.skipped_duplicates == 1 ? "" : "s");
+        } else {
+            std::snprintf(buf, sizeof(buf), "Scanned '%s': no new software found", name);
+        }
+        return buf;
+    }
+    if (s.newly_inserted > 0 && s.failed_inserts > 0) {
+        std::snprintf(buf, sizeof(buf), "Scanned '%s': +%d added, %d failed to save",
+                      name, s.newly_inserted, s.failed_inserts);
+        return buf;
+    }
+    return "Scan failed: " + s.error_message;
+}
+
+#endif // defined(C_KIOSK)

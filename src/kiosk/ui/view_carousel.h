@@ -4,11 +4,8 @@
 #include "../kiosk_types.h"
 #include "../ingest/archive_importer.h"
 #include "input_router.h"
-#include <atomic>
-#include <mutex>
 #include <set>
 #include <string>
-#include <thread>
 #include <vector>
 
 struct ImDrawList;
@@ -74,8 +71,10 @@ public:
     }
 
     void ResetTransientModals();
-    void WaitForPendingImport();
+    // Picks up finished background jobs (KioskLibraryService) and reports them. Called once per
+    // frame by KioskUI::NewFrame() (main thread), so results surface on any screen.
     void PollImportCompletion();
+    void PollScanCompletion();
     bool IsContextModalOpen() const { return m_show_context_modal; }
 
 private:
@@ -100,6 +99,8 @@ private:
     void RenderCaddyManagerModal();
     void RenderDeleteConfirmModal();
     void RenderImportArchiveModal();
+    std::string ScanButtonLabel(const std::string& machine_id, const std::string& idle_label) const;
+    void StartMachineScanWithToast(const std::string& machine_id, const std::string& machine_name);
     void RenderFilePickerModal();
     void RenderEditMediaModal();
     void OpenEditMediaModal(const MediaPoolRecord& rec);
@@ -168,11 +169,6 @@ private:
     int m_import_target_machine_idx = 0;
     std::string m_import_item_type = "GAME";
     std::string m_import_status_msg;
-    std::thread m_import_worker;
-    std::mutex m_import_mutex;
-    std::atomic<bool> m_import_in_progress{false};
-    bool m_import_result_ready = false;
-    IngestResult m_import_result;
 
     // In-Kiosk Dear ImGui file/folder picker state (no OS dialogs, stays fullscreen)
     struct FilePickerEntry {

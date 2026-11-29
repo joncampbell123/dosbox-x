@@ -20,4 +20,6 @@ libkiosk_a_SOURCES = kiosk_main.cpp kiosk_main.h kiosk_types.h kiosk_frontend.h 
                      ingest/conf_translator.cpp ingest/conf_translator.h \
                      ingest/archive_importer.cpp ingest/archive_importer.h \
                      ingest/usb_bridge.cpp ingest/usb_bridge.h \
-                     ingest/media_inspector.cpp ingest/media_inspector.h
+                     ingest/media_inspector.cpp ingest/media_inspector.h \
+                     services/job_worker.cpp services/job_worker.h \
+                     services/library_service.cpp services/library_service.h

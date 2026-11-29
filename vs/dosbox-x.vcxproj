@@ -1793,6 +1793,12 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\kiosk\ingest\media_inspector.cpp">
       <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
     </ClCompile>
+    <ClCompile Include="..\src\kiosk\services\job_worker.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\services\library_service.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
     <ClCompile Include="..\src\kiosk\fs\fat_volume.cpp">
       <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
     </ClCompile>
@@ -1829,6 +1835,8 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\kiosk\kiosk_host.h" />
     <ClInclude Include="..\src\kiosk\ingest\usb_bridge.h" />
     <ClInclude Include="..\src\kiosk\ingest\media_inspector.h" />
+    <ClInclude Include="..\src\kiosk\services\job_worker.h" />
+    <ClInclude Include="..\src\kiosk\services\library_service.h" />
     <ClInclude Include="..\src\kiosk\kiosk_frontend.h" />
     <ClInclude Include="..\src\kiosk\fs\fat_volume.h" />
     <ClInclude Include="..\include\8255.h" />

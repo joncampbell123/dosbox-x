@@ -866,6 +866,12 @@ bool KioskFileSectorDevice::PinForGuestSession(const std::string& image_path) {
     return true;
 }
 
+bool KioskFileSectorDevice::IsPinnedForGuestSession(const std::string& image_path) {
+    std::shared_ptr<std::shared_timed_mutex> mtx = AcquireImageMutex(image_path); // Canonical per image
+    std::lock_guard<std::mutex> guard(g_guest_pin_mutex);
+    return g_guest_pin && g_guest_pin == mtx;
+}
+
 void KioskFileSectorDevice::ReleaseGuestSessionPin() {
     std::lock_guard<std::mutex> guard(g_guest_pin_mutex);
     if (g_guest_pin) {

@@ -105,6 +105,9 @@ public:
     // previous pin; released by ReleaseGuestSessionPin() or process exit/re-exec.
     static bool PinForGuestSession(const std::string& image_path);
     static void ReleaseGuestSessionPin();
+    // True while image_path is the guest-pinned image. Readers (the software scan) check it
+    // because their shared lock does not exclude the pin's shared lock.
+    static bool IsPinnedForGuestSession(const std::string& image_path);
 
     // Test hook: when >= 0, the next commit stops after the journal is durable and this
     // many sectors were applied. simulate_power_cut leaves the journal as a dead process

@@ -36,14 +36,14 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2) | `feat/kiosk-phase-9-part3` |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3) | `feat/kiosk-phase-9-part3` |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -97,6 +97,12 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 - `.githooks/pre-commit.ps1` rejects `ui/` includes in core files.
 
 **3d-2 (done): one persistent USB scan worker.** `KioskUsbBridge` used to join and start a new `std::thread` on every 500 ms poll. One worker now starts on first dispatch and waits on a condition variable; `Shutdown()` joins it. A routine poll during a pass is dropped and a forced rescan is queued, as before. Thread-start failures and exceptions in a pass are logged instead of crashing the hub. Verified live: the relaunched hub held a constant thread count while polling.
+
+**3d-3 (done): one background job worker; imports and scans leave the UI.**
+- `src/kiosk/services/job_worker.{h,cpp}`: `KioskJobWorker`, one lazily started thread running jobs in submission order. `Shutdown()` (from `KioskManager::Shutdown()`, before the DB closes) finishes MUST_FINISH jobs (imports) and drops queued DROPPABLE ones (scans); its static destructor only joins the running job.
+- `src/kiosk/services/library_service.{h,cpp}`: `KioskLibraryService` runs archive imports and machine software scans on the worker (one of each at a time). The carousel starts them and `KioskUI::NewFrame()` picks up results once per frame, so the UI thread never blocks on `ImageCrawler::ScanAndCatalogMachine` and `ViewCarousel` owns no threads.
+- A scan's shared lock does not exclude the guest pin, so the scan job refuses a guest-pinned image (`KioskFileSectorDevice::IsPinnedForGuestSession`) and `SynthesizeAndPrepareLaunch` refuses a machine whose scan is in flight.
+- Deferred: wrap a scan's catalog inserts in one transaction (atomic scan, fewer UI cache reloads); a cancel token for long imports at shutdown.
 
 **Still to do:**
 - Remaining core→UI dependencies in `KioskManager`:

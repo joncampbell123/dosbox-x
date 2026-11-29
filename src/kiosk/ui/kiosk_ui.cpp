@@ -213,6 +213,8 @@ void KioskUI::NewFrame() {
     if (KioskNotices::TakeAll(notices)) {
         ShowToast(notices.back().message, notices.back().duration_sec);
     }
+    ViewCarousel::GetInstance().PollImportCompletion(); // Finished background imports / scans
+    ViewCarousel::GetInstance().PollScanCompletion();
     if (m_backend_initialized && m_window) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
@@ -761,10 +763,7 @@ public:
         KioskUI& ui = KioskUI::GetInstance();
         return ui.IsInitialized() || ui.Initialize(nullptr, nullptr);
     }
-    void Shutdown() override {
-        ViewCarousel::GetInstance().WaitForPendingImport();
-        KioskUI::GetInstance().Shutdown();
-    }
+    void Shutdown() override { KioskUI::GetInstance().Shutdown(); }
     bool HasDisplay() const override { return KioskUI::GetInstance().IsBackendInitialized(); }
     std::string GetToolkitVersion() const override { return "ImGui " + KioskUI::GetInstance().GetImGuiVersion(); }
     void OnCatalogChanged() override { KioskUI::GetInstance().InvalidateCatalogCache(); }
