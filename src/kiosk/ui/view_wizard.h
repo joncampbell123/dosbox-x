@@ -33,7 +33,7 @@ public:
 
     bool SelectArchetype(const std::string& archetype_id);
     void SetDisplayName(const std::string& name);
-    void SetBootMode(const std::string& boot_mode);
+    void SetBootMode(BootMode boot_mode);
     bool SelectOSDistribution(const std::string& os_id, std::string& out_error);
     void SetHddSizeMb(int size_mb);
     void SetPrimaryHddPath(const std::string& path);

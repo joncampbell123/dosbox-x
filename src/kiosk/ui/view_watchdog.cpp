@@ -52,7 +52,7 @@ void ViewWatchdog::RefreshPreview() {
             MachineRecord mach;
             if (!item.machine_id.empty() && db.GetMachine(item.machine_id, mach)) {
                 m_preview.archetype_badge = ShortArchetypeBadge(mach.archetype_id);
-                m_preview.boot_mode_badge = (mach.boot_mode == "REAL_HDD_BOOT")
+                m_preview.boot_mode_badge = (mach.boot_mode == BootMode::REAL_HDD_BOOT)
                                                 ? "REAL HDD BOOT"
                                                 : "INTEGRATED DOS";
             } else {
@@ -70,7 +70,7 @@ void ViewWatchdog::RefreshPreview() {
             m_preview.title = mach.display_name;
             m_preview.subtitle = "Default Retro Machine";
             m_preview.archetype_badge = ShortArchetypeBadge(mach.archetype_id);
-            m_preview.boot_mode_badge = (mach.boot_mode == "REAL_HDD_BOOT")
+            m_preview.boot_mode_badge = (mach.boot_mode == BootMode::REAL_HDD_BOOT)
                                             ? "REAL HDD BOOT"
                                             : "INTEGRATED DOS";
             m_loaded_preview_generation = target_gen;

@@ -7,6 +7,7 @@
 #include "logging.h"
 #include "../fs/fat_volume.h"
 #include "config_synthesizer.h"
+#include "../kiosk_host.h"
 
 #include <algorithm>
 #include <cctype>
@@ -297,7 +298,7 @@ bool BootInjector::EnsureOneTimeAutoexecHook(const std::string& hdd_or_autoexec_
 }
 
 std::string BootInjector::SynthesizeKioskGoBat(
-    const MachineRecord& machine,
+    const MachineRecord& /*machine*/, // The item's launch_mechanism alone selects DOS vs Windows
     const CatalogItemRecord& item
 ) const {
     std::ostringstream ss;
@@ -351,14 +352,7 @@ std::string BootInjector::SynthesizeKioskGoBat(
         exe_str = "\"" + exe_str + "\"";
     }
 
-    const bool is_windows_target =
-        (item.launch_mechanism == "WIN3X_PROGMAN_HOOK" ||
-         item.launch_mechanism == "WIN9X_RUNONCE_HOOK" ||
-         (item.launch_mechanism != "DOS_AUTOEXEC_INJECT" &&
-          item.launch_mechanism != "INTEGRATED_AUTOEXEC" &&
-          machine.os_id.find("WIN") == 0));
-
-    if (is_windows_target) {
+    if (IsWindowsLaunchMechanism(item.launch_mechanism)) {
         ss << "C:\\WINDOWS\\WIN.COM " << exe_str;
     } else {
         ss << exe_str;
@@ -558,50 +552,10 @@ bool BootInjector::BuildIdleDispatchVolume(
     return true;
 }
 
-std::string BootInjector::GetDefaultDispatchImagePath() const {
-#if defined(_WIN32)
-    const char* temp_dir = std::getenv("TEMP");
-    if (!temp_dir || !*temp_dir) {
-        temp_dir = std::getenv("TMP");
-    }
-    if (temp_dir && *temp_dir) {
-        std::string path(temp_dir);
-        if (path.back() != '\\' && path.back() != '/') {
-            path += '\\';
-        }
-        return path + "kiosk_dispatch.img";
-    }
-    return "kiosk_dispatch.img";
-#else
-    const char* xdg_dir = std::getenv("XDG_RUNTIME_DIR");
-    if (xdg_dir && *xdg_dir) {
-        std::string path(xdg_dir);
-        if (path.back() != '/') path += '/';
-        std::ostringstream oss;
-        oss << path << "kiosk_dispatch_" << static_cast<unsigned long>(::getpid()) << ".img";
-        return oss.str();
-    }
-    std::ostringstream dir_ss;
-    dir_ss << "/tmp/dosbox-kiosk-" << static_cast<unsigned long>(::geteuid())
-           << "-" << static_cast<unsigned long>(::getpid());
-    std::string priv_dir = dir_ss.str();
-    (void)::mkdir(priv_dir.c_str(), 0700);
-    return priv_dir + "/kiosk_dispatch.img";
-#endif
-}
-
 bool BootInjector::CleanupDispatchVolume(const std::string& image_path) const {
     if (image_path.empty()) return false;
     bool removed = (std::remove(image_path.c_str()) == 0);
-#if !defined(_WIN32)
-    if (image_path.compare(0, 18, "/tmp/dosbox-kiosk-") == 0) {
-        size_t slash = image_path.find_last_of('/');
-        if (slash != std::string::npos && slash > 5) {
-            std::string parent_dir = image_path.substr(0, slash);
-            (void)::rmdir(parent_dir.c_str());
-        }
-    }
-#endif
+    KioskHost::RemoveSessionRuntimeDirIfEmpty();
     return removed;
 }
 

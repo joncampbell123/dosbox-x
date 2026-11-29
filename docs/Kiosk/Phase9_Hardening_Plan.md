@@ -35,15 +35,15 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **2** | One crash-safe FAT layer (`src/kiosk/fs/fat_volume.*`) replacing 3 FAT stacks (C2); per-image locks; guest-session HDD pin | ✅ Done | `316e3ac22`, `3d925d09a`, `e0177999f`, `14d9f1051`, `939ed52e1` (PR #8) |
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
-| **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ⬜ Next | — |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | ⬜ Todo | — |
+| **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | `feat/kiosk-phase-9-part2` |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | ⬜ Next | — |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -74,15 +74,18 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 
 ## 4. Remaining work (part 2 onwards)
 
-### Step 3c: pure synthesis (next)
-- `ConfigSynthesizer::SynthesizeAutoexec/SynthesizeConfig` currently call:
-  - `KioskDatabase::GetMedia` (USB check) and `KioskUsbBridge::IsPathContainedInActiveRemovableMount` (`src/kiosk/machine/config_synthesizer.cpp`, caddy loop);
-  - `KioskManager::GetConfig().auto_mount_usb_docs` and `KioskUsbBridge::GetPreferredUsbDocumentsDir()` (INTEGRATED_DOS E: mount).
+### Step 3c: pure synthesis (done)
+- **Synthesizer inputs:** `ConfigSynthesizer::SynthesizeConfig/SynthesizeAutoexec` take an `AutoexecInputs` struct (`src/kiosk/machine/config_synthesizer.h`):
+  - `dispatch_image_path` and `boot_installer_media` (previously loose parameters);
+  - `escaped_usb_media_ids`: removable-USB media whose file is no longer inside an active USB mount; their caddy bindings are dropped;
+  - `usb_containment_checked`: fails closed. A default-constructed struct drops every caddy binding that references pool media, so a new caller cannot skip the USB check by accident;
+  - `auto_mount_usb_docs` and `usb_documents_dir` for the INTEGRATED_DOS E: mount.
 
-  Pass those in through an input struct, for example `AutoexecInputs { flags per binding, usb_docs_dir, auto_mount_usb_docs }`, so `config_synthesizer.cpp` drops its includes of `kiosk_db.h`, `kiosk_main.h` and `usb_bridge.h`.
-- `BootInjector::GetDefaultDispatchImagePath()` duplicates the dispatch-dir logic in `KioskManager::GetDefaultSessionConfPath()`; route both through `KioskHost`.
-- Replace the string comparisons (`"REAL_HDD_BOOT"`, `"INTEGRATED_DOS"`, launch mechanisms) with enums at the record boundary. Keep the DB TEXT columns and their CHECK constraints.
-- Make the synthesizer tests in `tests/kiosk_tests.cpp` construct inputs directly. They no longer need a DB.
+  `KioskManager::BuildAutoexecInputs(caddy)` gathers them from the DB, the kiosk config and the USB bridge. `config_synthesizer.cpp` no longer includes `kiosk_db.h`, `kiosk_main.h` or `usb_bridge.h`. It still reads the optional base-conf file and asks `ArchetypeManager` for the archetype layer.
+- **Session files:** `KioskHost::GetSessionRuntimeDir()`, `GetSessionDispatchImagePath()` and `GetSessionConfPath()` replace `BootInjector::GetDefaultDispatchImagePath()` and `KioskManager::GetDefaultSessionConfPath()`. Windows paths are unchanged. On POSIX without `$XDG_RUNTIME_DIR`, the session conf moves from the predictable `/tmp/kiosk_session.conf` into the private 0700 `/tmp/dosbox-kiosk-<euid>-<pid>` directory. That directory is now checked with `lstat` (it must be ours, with no group/other access), and `RemoveSessionRuntimeDirIfEmpty()` removes it at session teardown.
+- **Enums:** `MachineRecord::boot_mode` is a `BootMode` and `CatalogItemRecord::launch_mechanism` a `LaunchMechanism` (also `ImageCrawler::CrawlResult`). `KioskDatabase` converts at the column boundary (`BootModeToString/FromString`, `LaunchMechanismToString/FromString` in `kiosk_types.h`). The TEXT columns and their CHECK constraints are unchanged. An out-of-range enum value maps to `""`, so the CHECK constraint rejects it rather than coercing it.
+- **Behaviour change:** `KIOSKGO.BAT` used to fall back to `WIN.COM` when an item had an unknown or empty mechanism string and the machine's `os_id` started with `WIN`. The CHECK constraint makes that unreachable for DB records, so the item's mechanism alone now decides (`IsWindowsLaunchMechanism`).
+- **Tests:** the synthesizer tests build `AutoexecInputs` directly. `AutoexecInputsDriveUsbMountsWithoutGlobalState` covers escaped USB bindings, the DOCUMENTS flag and path validation, the dispatch floppy and the installer boot. `SessionFilesShareOneRuntimeDirectory` covers the session paths.
 
 ### Step 3d: service layer and threading
 - Remaining core→UI dependencies in `KioskManager`:
@@ -120,7 +123,7 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
   - `archive_importer.cpp` `GetDefaultKioskDataRoot` (narrow getenv, no XDG);
   - the `image_crawler.cpp` icon cache;
   - the `view_wizard.cpp` TEMP fallback;
-  - the two dispatch-dir copies.
+  - ~~the two dispatch-dir copies~~ (merged into `KioskHost::GetSessionRuntimeDir()` in step 3c).
 
   `archive_importer` also re-implements `KioskHost`'s path helpers.
 - **DB robustness:**

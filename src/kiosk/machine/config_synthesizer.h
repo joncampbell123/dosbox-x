@@ -2,8 +2,27 @@
 #define DOSBOX_KIOSK_CONFIG_SYNTHESIZER_H
 
 #include "kiosk_types.h"
+#include <set>
 #include <string>
 #include <vector>
+
+// Host facts the [autoexec] depends on. The caller gathers them (KioskManager does it from
+// the DB, its config and the USB bridge), so synthesis itself never queries global state.
+struct AutoexecInputs {
+    // REAL_HDD_BOOT: ephemeral dispatch floppy mounted on B: ("" = none)
+    std::string dispatch_image_path;
+    // REAL_HDD_BOOT machine-only launch: boot the bound installer media instead of C:
+    bool boot_installer_media = false;
+    // Fail closed: until the caller has checked USB containment (KioskManager::
+    // BuildAutoexecInputs sets this), every caddy binding that references pool media is dropped.
+    bool usb_containment_checked = false;
+    // media_pool ids of removable-USB media whose file is no longer inside an active USB
+    // mount; caddy bindings to them are dropped instead of mounted
+    std::set<std::string> escaped_usb_media_ids;
+    // INTEGRATED_DOS: mount usb_documents_dir as E: when no E: media is bound
+    bool auto_mount_usb_docs = false;
+    std::string usb_documents_dir;
+};
 
 class ConfigSynthesizer {
 public:
@@ -14,9 +33,8 @@ public:
         const MachineRecord& machine,
         const CatalogItemRecord* item = nullptr,
         const std::vector<CaddyBindingRecord>& caddy = {},
-        const std::string& base_conf_path = "",
-        const std::string& dispatch_image_path = "",
-        bool boot_installer_media = false
+        const AutoexecInputs& inputs = AutoexecInputs(),
+        const std::string& base_conf_path = ""
     ) const;
 
     // Builds the dynamic [autoexec] section block
@@ -24,8 +42,7 @@ public:
         const MachineRecord& machine,
         const CatalogItemRecord* item = nullptr,
         const std::vector<CaddyBindingRecord>& caddy = {},
-        const std::string& dispatch_image_path = "",
-        bool boot_installer_media = false
+        const AutoexecInputs& inputs = AutoexecInputs()
     ) const;
 
     // Writes synthesized config content to a target file

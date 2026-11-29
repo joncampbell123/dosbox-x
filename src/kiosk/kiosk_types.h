@@ -107,6 +107,48 @@ enum class BootMode {
     REAL_HDD_BOOT
 };
 
+// Record-boundary conversions. The DB keeps these as TEXT columns with CHECK constraints;
+// everything above KioskDatabase works with the enums.
+inline const char* BootModeToString(BootMode mode) {
+    switch (mode) {
+        case BootMode::INTEGRATED_DOS: return "INTEGRATED_DOS";
+        case BootMode::REAL_HDD_BOOT:  return "REAL_HDD_BOOT";
+    }
+    return ""; // Out-of-range value: the DB CHECK constraint rejects it instead of coercing it
+}
+
+// Returns false (and leaves out unchanged) for an unrecognised name
+inline bool BootModeFromString(const std::string& name, BootMode& out) {
+    if (name == "INTEGRATED_DOS") { out = BootMode::INTEGRATED_DOS; return true; }
+    if (name == "REAL_HDD_BOOT")  { out = BootMode::REAL_HDD_BOOT;  return true; }
+    return false;
+}
+
+inline const char* LaunchMechanismToString(LaunchMechanism mechanism) {
+    switch (mechanism) {
+        case LaunchMechanism::INTEGRATED_AUTOEXEC: return "INTEGRATED_AUTOEXEC";
+        case LaunchMechanism::DOS_AUTOEXEC_INJECT: return "DOS_AUTOEXEC_INJECT";
+        case LaunchMechanism::WIN3X_PROGMAN_HOOK:  return "WIN3X_PROGMAN_HOOK";
+        case LaunchMechanism::WIN9X_RUNONCE_HOOK:  return "WIN9X_RUNONCE_HOOK";
+    }
+    return ""; // Out-of-range value: the DB CHECK constraint rejects it instead of coercing it
+}
+
+// Returns false (and leaves out unchanged) for an unrecognised name
+inline bool LaunchMechanismFromString(const std::string& name, LaunchMechanism& out) {
+    if (name == "INTEGRATED_AUTOEXEC") { out = LaunchMechanism::INTEGRATED_AUTOEXEC; return true; }
+    if (name == "DOS_AUTOEXEC_INJECT") { out = LaunchMechanism::DOS_AUTOEXEC_INJECT; return true; }
+    if (name == "WIN3X_PROGMAN_HOOK")  { out = LaunchMechanism::WIN3X_PROGMAN_HOOK;  return true; }
+    if (name == "WIN9X_RUNONCE_HOOK")  { out = LaunchMechanism::WIN9X_RUNONCE_HOOK;  return true; }
+    return false;
+}
+
+// True for the mechanisms that start the program through Windows (WIN.COM <exe>)
+inline bool IsWindowsLaunchMechanism(LaunchMechanism mechanism) {
+    return mechanism == LaunchMechanism::WIN3X_PROGMAN_HOOK ||
+           mechanism == LaunchMechanism::WIN9X_RUNONCE_HOOK;
+}
+
 // --- Record Structs ---
 
 struct KioskConfigRecord {
@@ -157,7 +199,7 @@ struct MachineRecord {
     int archetype_tier = 1;
     std::string os_id;
     bool os_installed = false;
-    std::string boot_mode = "INTEGRATED_DOS"; // "INTEGRATED_DOS" or "REAL_HDD_BOOT"
+    BootMode boot_mode = BootMode::INTEGRATED_DOS;
     std::string primary_hdd_path;
     std::string primary_hdd_chs;
     std::string custom_conf_overrides;        // JSON or INI delta
@@ -173,7 +215,7 @@ struct CatalogItemRecord {
     std::string developer;
     int release_year = 0;
     std::string source_origin = "SCANNED"; // "SCANNED", "GOG_IMPORT", etc.
-    std::string launch_mechanism = "INTEGRATED_AUTOEXEC";
+    LaunchMechanism launch_mechanism = LaunchMechanism::INTEGRATED_AUTOEXEC;
     std::string host_container_dir;
     std::string guest_working_dir;
     std::string guest_executable;
