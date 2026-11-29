@@ -761,7 +761,8 @@ void SVGA_Setup_S3Trio(void) {
      * ViRGE/VX in 800x600 64K colors, MCLK 0 made XingMPEG draw its 352-pixel video 132 pixels wide for
      * the overlay to stretch back; with 45MHz it gets the full width. (On the ViRGE the same library also
      * decimates by its 5631_*.INI tables and the SYSTEM.INI [display] decimation= threshold, which S3's
-     * INF sets to 3000; that is driver policy, and decimation=0 turns it off.)
+     * INF sets to 3000. decimation=0 does not give a full-width overlay: the driver stops using the
+     * overlay and XingMPEG draws without it.)
      * (M + 2) * 14.318MHz / ((N + 2) * 2^R) with M=99, N=2, R=3 = 45.19MHz */
     if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) {
         vga.s3.mclk.m = 99;
