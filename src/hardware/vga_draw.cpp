@@ -1041,17 +1041,19 @@ static uint8_t * VGA_Draw_Linear_Line_24_to_32(Bitu vidstart, Bitu /*line*/) {
     return TempLine;
 }
 
-static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(Bitu vidstart, Bitu /*line*/) {
-    VGA_Draw_Linear_Line_24_to_32(vidstart,0/*ignored*/); /* always returns TempLine */
+/* S3 hardware cursor: is the cursor pattern on display line lineat? */
+static bool VGA_S3_HWCursorOnLine(Bitu lineat) {
+    if (!svga.hardware_cursor_active || !svga.hardware_cursor_active()) return false;
+    return !((vga.s3.hgc.posx >= vga.draw.width) ||
+        (lineat < vga.s3.hgc.originy) ||
+        (lineat > (vga.s3.hgc.originy + (63U-vga.s3.hgc.posy))));
+}
 
-    if (!svga.hardware_cursor_active || !svga.hardware_cursor_active())
-        return TempLine;
-
+/* Draw the hardware cursor into a 24bpp line already converted to 32bpp (dst = TempLine) */
+static void VGA_Draw_Linear_Line_24_to_32_HWCursor(Bitu vidstart, uint8_t *dst) {
     Bitu lineat = ((vidstart-(vga.config.real_start<<2)) / 3) / vga.draw.width;
-    if ((vga.s3.hgc.posx >= vga.draw.width) ||
-        (lineat < vga.s3.hgc.originy) || 
-        (lineat > (vga.s3.hgc.originy + (63U-vga.s3.hgc.posy))) ) {
-        return TempLine;
+    if (!VGA_S3_HWCursorOnLine(lineat)) {
+        return;
     } else {
         unsigned int hpos;
 
@@ -1081,7 +1083,7 @@ static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(Bitu vidstart, Bitu 
         Bitu cursorStartBit = sourceStartBit & 0x7u;
         if (cursorMemStart & 0x2) cursorMemStart--;
         Bitu cursorMemEnd = cursorMemStart + (Bitu)((64 - vga.s3.hgc.posx) >> 2);
-        uint32_t* xat = &((uint32_t*)TempLine)[hpos]; // NTS: 24bpp is converted to 32bpp first, so by this point the line is 32bpp
+        uint32_t* xat = &((uint32_t*)dst)[hpos]; // NTS: 24bpp is converted to 32bpp first, so by this point the line is 32bpp
         for (Bitu m = cursorMemStart; m < cursorMemEnd; (m&1)?(m+=3):m++) {
             // for each byte of cursor data
             uint8_t bitsA = vga.mem.linear[m];
@@ -1111,18 +1113,15 @@ static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(Bitu vidstart, Bitu 
                 xat++;
             }
         }
-        return TempLine;
     }
 }
 
-/* VGA_Draw_Linear_Line_24_to_32_HWMouse plus the S3 Streams Processor secondary stream when it holds RGB data */
-static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse(Bitu vidstart, Bitu line) {
-    uint8_t *ret = VGA_Draw_Linear_Line_24_to_32_HWMouse_Base(vidstart, line);
+/* 24bpp line (as 32bpp) with the S3 Streams Processor secondary stream, then the hardware cursor on top.
+ * The cursor is overlaid on the Streams Processor output (ViRGE/VX datasheet, section 10.1.3), so an
+ * opaque overlay (compose mode 0, which XingMPEG uses on Windows 98) must not hide it. */
+static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse(Bitu vidstart, Bitu /*line*/) {
+    uint8_t *ret = VGA_Draw_Linear_Line_24_to_32(vidstart,0/*ignored*/); /* always returns TempLine */
     if (S3SSdraw.draw) {
-        if (ret != TempLine) {
-            memcpy(TempLine, ret, vga.draw.width*4);
-            ret = TempLine;
-        }
         if (S3_SecondaryStreamIsRGB())
             S3_XGA_SecondaryStreamRenderRGB(ret, 32u);
 #if !MACOSX_SDL1_WEIRD_RGBA /* the YUV code writes 0x00RRGGBB */
@@ -1130,6 +1129,7 @@ static uint8_t * VGA_Draw_Linear_Line_24_to_32_HWMouse(Bitu vidstart, Bitu line)
             S3_XGA_SecondaryStreamRenderYUVline(ret, 32u);
 #endif
     }
+    VGA_Draw_Linear_Line_24_to_32_HWCursor(vidstart, ret);
     return ret;
 }
 
@@ -2109,15 +2109,11 @@ static uint8_t * VGA_Draw_LIN16_Line_2x(Bitu vidstart, Bitu /*line*/) {
     return TempLine;
 }
 
-static uint8_t * VGA_Draw_LIN16_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) {
-    if (!svga.hardware_cursor_active || !svga.hardware_cursor_active())
-        return &vga.mem.linear[vidstart];
-
+/* Draw the hardware cursor into a 15/16bpp line (dst holds the line's pixels) */
+static void VGA_Draw_LIN16_HWCursor(Bitu vidstart, uint8_t *dst) {
     Bitu lineat = ((vidstart-(vga.config.real_start<<2)) >> 1) / vga.draw.width;
-    if ((vga.s3.hgc.posx >= vga.draw.width) ||
-        (lineat < vga.s3.hgc.originy) || 
-        (lineat > (vga.s3.hgc.originy + (63U-vga.s3.hgc.posy))) ) {
-        return &vga.mem.linear[vidstart];
+    if (!VGA_S3_HWCursorOnLine(lineat)) {
+        return;
     } else {
         unsigned int hpos;
 
@@ -2142,13 +2138,12 @@ static uint8_t * VGA_Draw_LIN16_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
             hpos = vga.s3.hgc.originx;
         }
 
-        memcpy(TempLine, &vga.mem.linear[ vidstart ], vga.draw.width*2);
         Bitu sourceStartBit = ((lineat - vga.s3.hgc.originy) + vga.s3.hgc.posy)*64 + vga.s3.hgc.posx; 
         Bitu cursorMemStart = ((sourceStartBit >> 2) & ~1ul) + (((uint32_t)vga.s3.hgc.startaddr) << 10ul);
         Bitu cursorStartBit = sourceStartBit & 0x7u;
         if (cursorMemStart & 0x2) cursorMemStart--;
         Bitu cursorMemEnd = cursorMemStart + (Bitu)((64 - vga.s3.hgc.posx) >> 2);
-        uint16_t* xat = &((uint16_t*)TempLine)[hpos];
+        uint16_t* xat = &((uint16_t*)dst)[hpos];
         for (Bitu m = cursorMemStart; m < cursorMemEnd; (m&1)?(m+=3):m++) {
             // for each byte of cursor data
             uint8_t bitsA = vga.mem.linear[m];
@@ -2182,7 +2177,6 @@ static uint8_t * VGA_Draw_LIN16_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
                 xat++;
             }
         }
-        return TempLine;
     }
 }
 
@@ -2248,40 +2242,33 @@ static void S3_XGA_SecondaryStreamRenderYUVline(void *linep, const unsigned int 
     }
 }
 
-/* VGA_Draw_LIN16_Line_HWMouse plus the S3 Streams Processor secondary stream (RGB or YUV) */
-static uint8_t * VGA_Draw_LIN16_Line_HWMouse(Bitu vidstart, Bitu line) {
-    uint8_t *ret = VGA_Draw_LIN16_Line_HWMouse_Base(vidstart, line);
-    if (S3SSdraw.draw) {
-        if (ret != TempLine) {
-            memcpy(TempLine, ret, vga.draw.width*2);
-            ret = TempLine;
-        }
-        if (S3_SecondaryStreamIsRGB())
-            S3_XGA_SecondaryStreamRenderRGB(ret, (vga.mode == M_LIN15) ? 15u : 16u);
-        else
-            S3_XGA_SecondaryStreamRenderYUVline(ret, (vga.mode == M_LIN15) ? 15u : 16u);
-    }
-    return ret;
-}
+/* 15/16bpp line with the S3 Streams Processor secondary stream (RGB or YUV), then the hardware cursor on
+ * top: the cursor is overlaid on the Streams Processor output (ViRGE/VX datasheet, section 10.1.3), so an
+ * opaque overlay (compose mode 0, which XingMPEG uses on Windows 98) must not hide it. */
+static uint8_t * VGA_Draw_LIN16_Line_HWMouse(Bitu vidstart, Bitu /*line*/) {
+    const Bitu lineat = ((vidstart-(vga.config.real_start<<2)) >> 1) / vga.draw.width;
+    const bool cursor = VGA_S3_HWCursorOnLine(lineat);
 
-static uint8_t * VGA_Draw_LIN32_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) {
-#if MACOSX_SDL1_WEIRD_RGBA /* Mac OS X Intel builds can use a weird RGBA order (alpha in the low 8 bits), see render.h */
-    Bitu offset = vidstart & vga.draw.linear_mask;
-    Bitu i;
-
-    for (i=0;i < vga.draw.width;i++)
-        ((uint32_t*)TempLine)[i] = guest_bgr_to_macosx_rgba((((uint32_t*)(vga.draw.linear_base+offset))[i]));
-
-    return TempLine;
-#else
-    if (!svga.hardware_cursor_active || !svga.hardware_cursor_active())
+    if (!S3SSdraw.draw && !cursor)
         return &vga.mem.linear[vidstart];
 
+    memcpy(TempLine, &vga.mem.linear[vidstart], vga.draw.width*2);
+    if (S3SSdraw.draw) {
+        if (S3_SecondaryStreamIsRGB())
+            S3_XGA_SecondaryStreamRenderRGB(TempLine, (vga.mode == M_LIN15) ? 15u : 16u);
+        else
+            S3_XGA_SecondaryStreamRenderYUVline(TempLine, (vga.mode == M_LIN15) ? 15u : 16u);
+    }
+    if (cursor) VGA_Draw_LIN16_HWCursor(vidstart, TempLine);
+    return TempLine;
+}
+
+#if !MACOSX_SDL1_WEIRD_RGBA
+/* Draw the hardware cursor into a 32bpp line (dst holds the line's pixels) */
+static void VGA_Draw_LIN32_HWCursor(Bitu vidstart, uint8_t *dst) {
     Bitu lineat = ((vidstart-(vga.config.real_start<<2)) >> 2) / vga.draw.width;
-    if ((vga.s3.hgc.posx >= vga.draw.width) ||
-        (lineat < vga.s3.hgc.originy) || 
-        (lineat > (vga.s3.hgc.originy + (63U-vga.s3.hgc.posy))) ) {
-        return &vga.mem.linear[ vidstart ];
+    if (!VGA_S3_HWCursorOnLine(lineat)) {
+        return;
     } else {
         unsigned int hpos;
 
@@ -2306,13 +2293,12 @@ static uint8_t * VGA_Draw_LIN32_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
             hpos = vga.s3.hgc.originx;
         }
 
-        memcpy(TempLine, &vga.mem.linear[ vidstart ], vga.draw.width*4);
         Bitu sourceStartBit = ((lineat - vga.s3.hgc.originy) + vga.s3.hgc.posy)*64 + vga.s3.hgc.posx; 
         Bitu cursorMemStart = ((sourceStartBit >> 2) & ~1ul) + (((uint32_t)vga.s3.hgc.startaddr) << 10ul);
         Bitu cursorStartBit = sourceStartBit & 0x7u;
         if (cursorMemStart & 0x2) cursorMemStart--;
         Bitu cursorMemEnd = cursorMemStart + (Bitu)((64 - vga.s3.hgc.posx) >> 2);
-        uint32_t* xat = &((uint32_t*)TempLine)[hpos];
+        uint32_t* xat = &((uint32_t*)dst)[hpos];
         for (Bitu m = cursorMemStart; m < cursorMemEnd; (m&1)?(m+=3):m++) {
             // for each byte of cursor data
             uint8_t bitsA = vga.mem.linear[m];
@@ -2342,27 +2328,42 @@ static uint8_t * VGA_Draw_LIN32_Line_HWMouse_Base(Bitu vidstart, Bitu /*line*/) 
                 xat++;
             }
         }
-        return TempLine;
     }
-#endif
 }
-
-/* VGA_Draw_LIN32_Line_HWMouse plus the S3 Streams Processor secondary stream when it holds RGB data */
-static uint8_t * VGA_Draw_LIN32_Line_HWMouse(Bitu vidstart, Bitu line) {
-    uint8_t *ret = VGA_Draw_LIN32_Line_HWMouse_Base(vidstart, line);
-    if (S3SSdraw.draw) {
-        if (ret != TempLine) {
-            memcpy(TempLine, ret, vga.draw.width*4);
-            ret = TempLine;
-        }
-        if (S3_SecondaryStreamIsRGB())
-            S3_XGA_SecondaryStreamRenderRGB(ret, 32u);
-#if !MACOSX_SDL1_WEIRD_RGBA /* the YUV code writes 0x00RRGGBB */
-        else
-            S3_XGA_SecondaryStreamRenderYUVline(ret, 32u);
 #endif
+
+/* 32bpp line with the S3 Streams Processor secondary stream, then the hardware cursor on top: the cursor
+ * is overlaid on the Streams Processor output (ViRGE/VX datasheet, section 10.1.3), so an opaque overlay
+ * (compose mode 0, which XingMPEG uses on Windows 98) must not hide it. */
+static uint8_t * VGA_Draw_LIN32_Line_HWMouse(Bitu vidstart, Bitu /*line*/) {
+#if MACOSX_SDL1_WEIRD_RGBA /* Mac OS X Intel builds can use a weird RGBA order (alpha in the low 8 bits), see render.h */
+    Bitu offset = vidstart & vga.draw.linear_mask;
+    Bitu i;
+
+    for (i=0;i < vga.draw.width;i++)
+        ((uint32_t*)TempLine)[i] = guest_bgr_to_macosx_rgba((((uint32_t*)(vga.draw.linear_base+offset))[i]));
+
+    /* the YUV code writes 0x00RRGGBB, and the hardware cursor isn't drawn in this format */
+    if (S3SSdraw.draw && S3_SecondaryStreamIsRGB())
+        S3_XGA_SecondaryStreamRenderRGB(TempLine, 32u);
+    return TempLine;
+#else
+    const Bitu lineat = ((vidstart-(vga.config.real_start<<2)) >> 2) / vga.draw.width;
+    const bool cursor = VGA_S3_HWCursorOnLine(lineat);
+
+    if (!S3SSdraw.draw && !cursor)
+        return &vga.mem.linear[vidstart];
+
+    memcpy(TempLine, &vga.mem.linear[vidstart], vga.draw.width*4);
+    if (S3SSdraw.draw) {
+        if (S3_SecondaryStreamIsRGB())
+            S3_XGA_SecondaryStreamRenderRGB(TempLine, 32u);
+        else
+            S3_XGA_SecondaryStreamRenderYUVline(TempLine, 32u);
     }
-    return ret;
+    if (cursor) VGA_Draw_LIN32_HWCursor(vidstart, TempLine);
+    return TempLine;
+#endif
 }
 
 static const uint32_t* VGA_Planar_Memwrap(Bitu vidstart) {

@@ -1,4 +1,10 @@
 Next version:
+  - [AI] S3 Trio64V+/ViRGE: in 15/16-bit, 24-bit and 32-bit color modes the
+    hardware cursor is drawn on top of the Streams Processor overlay, as in
+    256-color modes and the ViRGE/VX datasheet. Windows 98 XingMPEG uses an
+    opaque overlay (no color key) when the driver does not report color
+    keying as free, and the mouse cursor disappeared behind the video.
+    (joncampbell123)
   - [AI] S3 ViRGE: the MCLK PLL reads back 40MHz (SR10/SR11 = 43h/36h)
     instead of 50MHz. The S3 Windows 3.1 and Windows 98 drivers' overlay
     tables allow a 1.0x YUV overlay at 800x600 in 64K colors at 40MHz but
