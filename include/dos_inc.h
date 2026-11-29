@@ -458,8 +458,11 @@ static INLINE uint16_t DOS_PackDate(uint16_t year,uint16_t mon,uint16_t day) {
 #define DOSERR_NO_MORE_FILES 18
 #define DOSERR_WRITE_PROTECTED 19
 #define DOSERR_DRIVE_NOT_READY 21
+#define DOSERR_CTRLC 77 /* Internal console break indication */
 #define DOSERR_FILE_ALREADY_EXISTS 80
 
+/* ASCII control characters */
+#define ASCII_ETX 0x03 // End of Text (Ctrl+C)
 
 /* Remains some classes used to access certain things */
 #define sOffset(s,m) offsetof(s,m)
@@ -521,7 +524,7 @@ public:
 	void	SetCommandTail		(RealPt src);
 	void    StoreCommandTail    (void);
 	void    RestoreCommandTail  (void);
-	bool	SetNumFiles			(uint16_t fileNum);
+	uint16_t	SetNumFiles			(uint16_t fileNum);
 	uint16_t	FindEntryByHandle	(uint8_t handle);
 	uint16_t	GetSegment		(void) const			{ return seg; }
 			
@@ -694,7 +697,7 @@ public:
 	void	SetDirIDCluster(uint32_t entry)	{ sSave(sDTA,dirCluster,entry); };
 	uint16_t	GetDirID(void)				{ return (uint16_t)sGet(sDTA,dirID); };
 	uint32_t	GetDirIDCluster(void)		{ return sGet(sDTA,dirCluster); };
-    uint8_t   GetAttr(void)               { return (uint8_t)sGet(sDTA,sattr); }
+    uint8_t   GetAttr(void);
 private:
 	#ifdef _MSC_VER
 	#pragma pack(1)

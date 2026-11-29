@@ -40,6 +40,8 @@
 #include "ide.h"
 #include "bios_disk.h"
 #include "imagedisk_eltorito.h"
+#include "callback.h"
+#include "timer.h"
 
 #define DOS_FILESTART 4
 
@@ -55,6 +57,8 @@ extern bool log_fileio;
 extern bool enable_share_exe, enable_dbcs_tables;
 extern int dos_clipboard_device_access;
 extern const char *dos_clipboard_device_name;
+
+void DOS_AddDays(uint8_t days);
 
 #if defined(__APPLE__) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED < 101200
 
@@ -665,6 +669,11 @@ bool DOS_Rename(char const * const oldname,char const * const newname) {
 		DOS_SetError(DOSERR_ACCESS_DENIED);
 		return false;
 	}
+	// Target directory must exist
+	if (!PathExists(newname)) {
+		DOS_SetError(DOSERR_PATH_NOT_FOUND);
+		return false;
+	}
 
 #if defined (WIN32)
 	if (clip) {
@@ -805,17 +814,21 @@ bool DOS_FindNext(void) {
 
 
 bool DOS_ReadFile(uint16_t entry,uint8_t * data,uint16_t * amount,bool fcb) {
+
+//#if defined(WIN32) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
+#if defined(WIN32)
+#if !defined(OSFREE) && !defined(HX_DOS)
+    if(Network_IsActiveResource(entry))
+        return Network_ReadFile(entry, data, amount);
+#endif
+#endif
+
 	uint32_t handle = fcb?entry:RealHandle(entry);
 	if (handle>=DOS_FILES) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false;
 	}
-#if defined(WIN32) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
- #if !defined(OSFREE)
-    if(Network_IsActiveResource(entry))
-		return Network_ReadFile(entry,data,amount);
- #endif
-#endif
+
 	if (!Files[handle] || !Files[handle]->IsOpen()) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false;
@@ -839,17 +852,19 @@ bool DOS_ReadFile(uint16_t entry,uint8_t * data,uint16_t * amount,bool fcb) {
 bool DOS_WriteFile(uint16_t entry,const uint8_t * data,uint16_t * amount,bool fcb) {
 	if (dos_kernel_disabled) E_Exit("Attempt to write to DOS file handle while guest OS is running");
 
+#if defined(WIN32) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
+#if !defined(OSFREE)
+    if(Network_IsActiveResource(entry))
+        return Network_WriteFile(entry, data, amount);
+#endif
+#endif
+
 	uint32_t handle = fcb?entry:RealHandle(entry);
 	if (handle>=DOS_FILES) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false;
 	}
-#if defined(WIN32) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
- #if !defined(OSFREE)
-    if(Network_IsActiveResource(entry))
-		return Network_WriteFile(entry,data,amount);
- #endif
-#endif
+
 	if (!Files[handle] || !Files[handle]->IsOpen()) {
 		DOS_SetError(DOSERR_INVALID_HANDLE);
 		return false;
@@ -895,17 +910,23 @@ bool DOS_SeekFile(uint16_t entry,uint32_t * pos,uint32_t type,bool fcb) {
 }
 
 /* ert, 20100711: Locking extensions */
-bool DOS_LockFile(uint16_t entry,uint8_t mode,uint32_t pos,uint32_t size) {
-	uint32_t handle=RealHandle(entry);
-	if (handle>=DOS_FILES) {
-		DOS_SetError(DOSERR_INVALID_HANDLE);
-		return false;
-	}
-	if (!Files[handle] || !Files[handle]->IsOpen()) {
-		DOS_SetError(DOSERR_INVALID_HANDLE);
-		return false;
-	}
-	return Files[handle]->LockFile(mode,pos,size);
+bool DOS_LockFile(uint16_t entry, uint8_t mode, uint32_t pos, uint32_t size) {
+#if defined(WIN32) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
+# if !defined(OSFREE)
+    if(Network_IsActiveResource(entry))
+        return Network_LockFile(entry, mode, pos, size);
+# endif
+#endif
+    uint32_t handle = RealHandle(entry);
+    if(handle >= DOS_FILES) {
+        DOS_SetError(DOSERR_INVALID_HANDLE);
+        return false;
+    }
+    if(!Files[handle] || !Files[handle]->IsOpen()) {
+        DOS_SetError(DOSERR_INVALID_HANDLE);
+        return false;
+    }
+    return Files[handle]->LockFile(mode, pos, size);
 }
 
 bool DOS_CloseFile(uint16_t entry, bool fcb, uint8_t * refcnt) {
@@ -2002,14 +2023,24 @@ uint8_t DOS_FCBWrite(uint16_t seg,uint16_t offset,uint16_t recno) {
 	uint32_t size;uint16_t date,time;
 	fcb.GetSizeDateTime(size,date,time);
 	if (pos+towrite>size) size=pos+towrite;
-	//time doesn't keep track of endofday
-	date = DOS_PackDate(dos.date.year,dos.date.month,dos.date.day);
-	uint32_t ticks = mem_readd(BIOS_TIMER);
-	uint32_t seconds = (ticks*10u)/182u;
-	uint16_t hour = (uint16_t)(seconds/3600u);
-	uint16_t min = (uint16_t)((seconds % 3600u)/60u);
-	uint16_t sec = (uint16_t)(seconds % 60u);
-	time = DOS_PackTime(hour,min,sec);
+
+    reg_ax = 0; /* INT1Ah AX=0h Get System time */
+    CALLBACK_RunRealInt(0x1a);
+    if(reg_al) DOS_AddDays(reg_al); /* Consume midnight flag */
+
+    uint64_t ticks = ((uint64_t)reg_cx << 16) | reg_dx;
+    uint64_t biostime = (uint64_t)((100.0 / ((double)PIT_TICK_RATE / 65536.0)) * (double)ticks);
+
+    uint16_t hour, min, sec;
+    biostime /= 100;
+    sec = (uint16_t)(biostime % 60);
+    biostime /= 60;
+    min = (uint16_t)(biostime % 60);
+    biostime /= 60;
+    hour = (uint16_t)(biostime % 24);
+
+    date = DOS_PackDate(dos.date.year, dos.date.month, dos.date.day);
+    time = DOS_PackTime(hour,min,sec);
 	Files[fhandle]->time = time;
 	Files[fhandle]->date = date;
 	fcb.SetSizeDateTime(size,date,time);
@@ -2034,14 +2065,23 @@ uint8_t DOS_FCBIncreaseSize(uint16_t seg,uint16_t offset) {
 	uint32_t size;uint16_t date,time;
 	fcb.GetSizeDateTime(size,date,time);
 	if (pos+towrite>size) size=pos+towrite;
-	//time doesn't keep track of endofday
-	date = DOS_PackDate(dos.date.year,dos.date.month,dos.date.day);
-	uint32_t ticks = mem_readd(BIOS_TIMER);
-	uint32_t seconds = (ticks*10u)/182u;
-	uint16_t hour = (uint16_t)(seconds/3600u);
-	uint16_t min = (uint16_t)((seconds % 3600u)/60u);
-	uint16_t sec = (uint16_t)(seconds % 60u);
-	time = DOS_PackTime(hour,min,sec);
+
+    reg_ax = 0; /* INT1Ah AX=0h Get System time */
+    CALLBACK_RunRealInt(0x1a);
+    if(reg_al) DOS_AddDays(reg_al); /* Consume midnight flag */
+
+    uint64_t ticks = ((uint64_t)reg_cx << 16) | reg_dx;
+    uint64_t biostime = (uint64_t)((100.0 / ((double)PIT_TICK_RATE / 65536.0)) * (double)ticks);
+
+    uint16_t hour, min, sec;
+    biostime /= 100;
+    sec = (uint16_t)(biostime % 60);
+    biostime /= 60;
+    min = (uint16_t)(biostime % 60);
+    biostime /= 60;
+    hour = (uint16_t)(biostime % 24);
+
+    date = DOS_PackDate(dos.date.year, dos.date.month, dos.date.day);
 	Files[fhandle]->time = time;
 	Files[fhandle]->date = date;
 	fcb.SetSizeDateTime(size,date,time);
