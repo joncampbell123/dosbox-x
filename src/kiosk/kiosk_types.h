@@ -288,10 +288,22 @@ inline void Kiosk_ClearPendingGuestShutdown() {
 }
 
 // Kiosk host-program lock (INTEGRATED_DOS catalog launches).
-// The generated [autoexec] performs its own MOUNT/IMGMOUNT lines, then runs Z:\KIOSKLCK.COM
+// The generated [autoexec] performs its own MOUNT/IMGMOUNT lines, then runs Z:\SYSTEM\KIOSKLCK.COM
 // right before the game. From then on, Z:\ programs that can reach host files, settings,
 // ports or the network refuse to run, so an imported game's own .BAT cannot run
 // "Z:\MOUNT.COM H C:\" and escape the container. One-way: nothing unlocks it in-session.
+// Single source of truth for where the lock program lives: PROGRAMS_MakeFile() registers it
+// with these, and ConfigSynthesizer emits Kiosk_HostProgramLockCommand() built from them.
+constexpr const char* kKioskLockProgramName = "KIOSKLCK.COM";
+constexpr const char* kKioskLockProgramVfsDir = "/SYSTEM/";   // Z:\SYSTEM\ on the virtual drive
+inline std::string Kiosk_HostProgramLockCommand() {
+    std::string dir(kKioskLockProgramVfsDir);
+    for (size_t i = 0; i < dir.size(); ++i) {
+        if (dir[i] == '/') dir[i] = '\\';
+    }
+    return std::string("Z:") + dir + kKioskLockProgramName; // "Z:\\SYSTEM\\KIOSKLCK.COM"
+}
+
 inline std::atomic<bool>& Kiosk_HostProgramLockSlot() {
     static std::atomic<bool> locked(false);
     return locked;

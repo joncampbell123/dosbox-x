@@ -4569,6 +4569,7 @@ struct FatFaultInjectionGuard {
     ~FatFaultInjectionGuard() {
         KioskFileSectorDevice::SetCommitFaultInjection(-1);
         KioskFileSectorDevice::SetCommitInvalidateFault(false);
+        KioskFileSectorDevice::SetRollbackFaultInjection(-1);
     }
 };
 
@@ -5114,7 +5115,11 @@ TEST(KioskSynthesizerTest, GameLaunchLocksHostReachingZDrivePrograms) {
     const std::string conf = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, &item, {cd});
     const size_t mount_pos = conf.find("MOUNT C");
     const size_t cd_pos = conf.find("IMGMOUNT D");
-    const size_t lock_pos = conf.find("Z:\\KIOSKLCK.COM\n");
+    // The emitted command must be the exact registered location (Z:\SYSTEM\, not Z:\)
+    EXPECT_EQ("Z:\\SYSTEM\\KIOSKLCK.COM", Kiosk_HostProgramLockCommand());
+    EXPECT_STREQ("/SYSTEM/", kKioskLockProgramVfsDir);
+    EXPECT_EQ(std::string::npos, conf.find("Z:\\KIOSKLCK.COM"));
+    const size_t lock_pos = conf.find("Z:\\SYSTEM\\KIOSKLCK.COM\n");
     const size_t launch_pos = conf.find("C:\\GAME\\GAME.BAT");
     ASSERT_NE(std::string::npos, lock_pos);
     EXPECT_LT(mount_pos, lock_pos);
@@ -5284,12 +5289,27 @@ TEST(KioskFatVolumeTest, PowerTornSectorIsStillRolledBack) {
     ASSERT_TRUE(TestFileExists(journal));
     {
         // The first journaled sector (FAT 0, sector 0) was fully applied before the cut.
-        // Model a torn write: first half new bytes, second half still the original bytes.
+        // Tear it inside the changed bytes: keep the first changed byte new and put every
+        // later changed byte back to the original, so the sector is genuinely mixed.
+        const std::vector<uint8_t> applied = TestReadWholeFile(hdd);
+        std::vector<size_t> changed;
+        for (size_t b = 0; b < 512U; ++b) {
+            if (applied[kSynthFat16FatOffset + b] != original[kSynthFat16FatOffset + b]) changed.push_back(b);
+        }
+        ASSERT_GE(changed.size(), 2U); // A FAT16 EOC entry changes two bytes (0x0000 -> 0xFFFF)
         std::fstream f(hdd.c_str(), std::ios::in | std::ios::out | std::ios::binary);
-        f.seekp(static_cast<std::streamoff>(kSynthFat16FatOffset + 256U));
-        f.write(reinterpret_cast<const char*>(original.data() + kSynthFat16FatOffset + 256U), 256);
+        for (size_t k = 1; k < changed.size(); ++k) {
+            f.seekp(static_cast<std::streamoff>(kSynthFat16FatOffset + changed[k]));
+            f.put(static_cast<char>(original[kSynthFat16FatOffset + changed[k]]));
+        }
+        f.close();
+        const std::vector<uint8_t> torn = TestReadWholeFile(hdd);
+        const std::vector<uint8_t> torn_sector(torn.begin() + kSynthFat16FatOffset, torn.begin() + kSynthFat16FatOffset + 512U);
+        EXPECT_NE(std::vector<uint8_t>(original.begin() + kSynthFat16FatOffset, original.begin() + kSynthFat16FatOffset + 512U),
+                  torn_sector);
+        EXPECT_NE(std::vector<uint8_t>(applied.begin() + kSynthFat16FatOffset, applied.begin() + kSynthFat16FatOffset + 512U),
+                  torn_sector);
     }
-    ASSERT_NE(original, TestReadWholeFile(hdd));
     bool rolled_back = false;
     ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
     EXPECT_TRUE(rolled_back);
@@ -5339,8 +5359,11 @@ TEST(KioskFatVolumeTest, GuestPinIsRefusedWhileAJournalIsPending) {
 TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
     const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatalias.img";
     const size_t slash = hdd.find_last_of("\\/");
-    ASSERT_NE(std::string::npos, slash);
-    const std::string alias = hdd.substr(0, slash + 1) + "." + hdd.substr(slash, 1) + hdd.substr(slash + 1);
+    // A bare file name (no TEMP/TMP: current directory) gets a ".\" alias instead
+    const std::string alias = (slash == std::string::npos)
+        ? (".\\" + hdd)
+        : (hdd.substr(0, slash + 1) + "." + hdd.substr(slash, 1) + hdd.substr(slash + 1));
+    ASSERT_NE(hdd, alias);
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     EXPECT_EQ(KioskFileSectorDevice::JournalPathFor(hdd), KioskFileSectorDevice::JournalPathFor(alias));
     std::remove(KioskFileSectorDevice::JournalPathFor(hdd).c_str());
@@ -5432,6 +5455,31 @@ TEST(KioskFatVolumeTest, InaccessibleJournalOrImageKeepsTheJournal) {
     bool rolled_back = false;
     EXPECT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
     EXPECT_TRUE(rolled_back);
+    std::remove(hdd.c_str());
+}
+
+TEST(KioskFatVolumeTest, PowerCutDuringRollbackAfterFailedCommitPointRecovers) {
+    // The zeroed header may already be on disk when its fsync fails. The commit must restore a
+    // valid journal before undoing anything, so a power cut mid-rollback is still recoverable.
+    const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatrbcut.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    std::remove(journal.c_str());
+    std::remove((journal + ".bad").c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    const std::vector<uint8_t> original = TestReadWholeFile(hdd);
+    FatFaultInjectionGuard guard;
+    KioskFileSectorDevice::SetCommitInvalidateFault(true);
+    KioskFileSectorDevice::SetRollbackFaultInjection(1);
+    EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
+    ASSERT_TRUE(TestFileExists(journal)); // Restored to a valid undo record, not inert
+    EXPECT_NE(original, TestReadWholeFile(hdd)); // Half rolled back
+    bool rolled_back = false;
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
+    EXPECT_TRUE(rolled_back);
+    EXPECT_FALSE(TestFileExists(journal + ".bad"));
+    const std::vector<uint8_t> after = TestReadWholeFile(hdd);
+    EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
+                           after.begin()));
     std::remove(hdd.c_str());
 }
 

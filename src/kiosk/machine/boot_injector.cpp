@@ -255,6 +255,7 @@ bool BootInjector::EnsureOneTimeAutoexecHook(const std::string& hdd_or_autoexec_
         if (volume.OpenImageFile(hdd_or_autoexec_path, /*writable=*/false, &err) &&
             volume.FindPath("\\AUTOEXEC.BAT", hooked) && !hooked.is_directory &&
             volume.ReadFile(hooked, bytes, 1024U * 1024U) &&
+            bytes.size() == hooked.file_size && // Whole file read (>1 MiB is refused, as for raw images)
             HasAutoexecHook(std::string(bytes.begin(), bytes.end()))) {
             return true;
         }

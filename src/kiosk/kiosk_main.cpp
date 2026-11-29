@@ -38,7 +38,7 @@
 
 extern void Kiosk_PumpPreBootFrame(void);
 
-// Z:\KIOSKLCK.COM: emitted by ConfigSynthesizer right before an INTEGRATED_DOS catalog launch.
+// Z:\SYSTEM\KIOSKLCK.COM: emitted by ConfigSynthesizer right before an INTEGRATED_DOS catalog launch.
 // Engages the one-way host-program lock (see Kiosk_IsHostReachingProgram in kiosk_types.h).
 class KIOSKLCK : public Program {
 public:
@@ -55,7 +55,7 @@ static void KIOSKLCK_ProgramStart(Program** make) {
 }
 
 void Kiosk_RegisterDosPrograms(void) {
-    PROGRAMS_MakeFile("KIOSKLCK.COM", KIOSKLCK_ProgramStart, "/SYSTEM/");
+    PROGRAMS_MakeFile(kKioskLockProgramName, KIOSKLCK_ProgramStart, kKioskLockProgramVfsDir);
 }
 
 static const char* KioskStateName(KioskState state) {

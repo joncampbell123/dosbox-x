@@ -108,6 +108,8 @@ public:
     static void SetCommitFaultInjection(int sectors_applied_before_abort, bool simulate_power_cut = true);
     // Test hook: the next commit fails to invalidate its journal (the durable commit point).
     static void SetCommitInvalidateFault(bool fail_next_invalidation);
+    // Test hook: after a failed commit point, "lose power" after this many rollback writes.
+    static void SetRollbackFaultInjection(int writes_before_power_cut);
 
 private:
     std::FILE* m_file = nullptr;

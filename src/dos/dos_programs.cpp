@@ -10237,7 +10237,7 @@ void Add_VFiles(bool usecp) {
 #if defined(C_KIOSK)
 	{
 		void Kiosk_RegisterDosPrograms(void);
-		Kiosk_RegisterDosPrograms(); /* Z:\KIOSKLCK.COM (kiosk mode only) */
+		Kiosk_RegisterDosPrograms(); /* Z:\SYSTEM\KIOSKLCK.COM (kiosk mode only) */
 	}
 #endif
 #if !defined(OSFREE)

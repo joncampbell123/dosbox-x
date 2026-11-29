@@ -47,6 +47,7 @@ const uint64_t kMaxJournalBytes = 1ULL << 30;
 std::atomic<int> g_commit_fault_after(-1);
 std::atomic<bool> g_commit_fault_power_cut(true);
 std::atomic<bool> g_commit_fault_invalidate(false);
+std::atomic<int> g_rollback_fault_after(-1);
 
 uint16_t ReadLe16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
@@ -445,10 +446,15 @@ std::string CanonicalImagePath(const std::string& path) {
     wchar_t full[4096];
     const DWORD n = GetFullPathNameW(wide.c_str(), 4096, full, nullptr);
     if (n > 0 && n < 4096) wide.assign(full, n);
-    std::string out;
     for (size_t i = 0; i < wide.size(); ++i) {
-        AppendUtf8(out, static_cast<uint32_t>(wide[i] == L'/' ? L'\\' : wide[i]));
+        if (wide[i] == L'/') wide[i] = L'\\';
     }
+    if (wide.empty()) return std::string();
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
+                                          nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return path;
+    std::string out(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), &out[0], bytes, nullptr, nullptr);
     return out;
 #else
     char* resolved = realpath(path.c_str(), nullptr);
@@ -764,8 +770,9 @@ bool KioskWriteHostFileAtomically(const std::string& path, const std::string& co
         RemoveHostFile(tmp);
         return false;
     }
-    SyncParentDirectory(path);
-    return true;
+    // The new contents are in place, but a power cut could still bring the old entry back:
+    // report failure so the caller retries (the retry finds the hook and succeeds).
+    return SyncParentDirectory(path);
 }
 
 // ============================================================================
@@ -790,6 +797,10 @@ bool KioskFileSectorDevice::HasPendingJournal(const std::string& image_path) {
 
 void KioskFileSectorDevice::SetCommitInvalidateFault(bool fail_next_invalidation) {
     g_commit_fault_invalidate.store(fail_next_invalidation);
+}
+
+void KioskFileSectorDevice::SetRollbackFaultInjection(int writes_before_power_cut) {
+    g_rollback_fault_after.store(writes_before_power_cut);
 }
 
 void KioskFileSectorDevice::SetCommitFaultInjection(int sectors_applied_before_abort, bool simulate_power_cut) {
@@ -949,7 +960,14 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
     uint8_t anchor[kSector];
     if (anchor_lba >= m_sector_count || !ReadSectors(anchor_lba, 1, anchor)) return false;
 
-    // 1. Undo journal: original contents of every sector about to change
+    // 1. Undo journal: original and new contents of every sector about to change.
+    // Cap first, by entry count, so an oversized transaction never allocates or overflows.
+    const size_t max_entries = static_cast<size_t>(
+        (kMaxJournalBytes - kJournalHeaderSize - kJournalTrailerSize) / kJournalEntrySize);
+    if (sectors.size() > max_entries) {
+        LOG_MSG("KIOSK: FAT transaction too large to journal (%u sectors)", static_cast<unsigned>(sectors.size()));
+        return false;
+    }
     std::vector<uint8_t> journal;
     journal.reserve(kJournalHeaderSize + sectors.size() * kJournalEntrySize + kJournalTrailerSize);
     journal.insert(journal.end(), kJournalMagic, kJournalMagic + 8);
@@ -1015,29 +1033,43 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
         }
     }
     if (!committed) {
-        // Not acknowledged: undo the applied sectors from the in-memory journal (the on-disk
-        // header may already be zeroed and would no longer be trusted by recovery).
+        // Not acknowledged. The zeroed header may or may not have reached the disk, so first
+        // make the on-disk journal a valid undo record again (rewrite it whole + fsync); only
+        // then undo the applied sectors. A power cut at any point is then still recoverable.
         std::fflush(m_file);
+        m_failed = true;
+        bool journal_restored = false;
+        if (std::FILE* jf2 = OpenHostFile(jpath, "rb+")) {
+            journal_restored = SeekHostFile(jf2, 0) &&
+                               std::fwrite(journal.data(), 1, journal.size(), jf2) == journal.size() &&
+                               SyncHostFile(jf2);
+            std::fclose(jf2);
+        }
+        if (!journal_restored) {
+            // Do not touch the image without a trustworthy undo record; leave it for recovery.
+            LOG_MSG("KIOSK: FAT commit on %s failed and its journal could not be restored; image left for recovery",
+                    m_path.c_str());
+            return false;
+        }
         bool rolled_back = true;
+        int rollback_writes = 0;
         for (size_t i = 0; i < sectors.size() && rolled_back; ++i) {
+            const int cut = g_rollback_fault_after.load();
+            if (cut >= 0 && rollback_writes >= cut) {
+                g_rollback_fault_after.store(-1);
+                return false; // Simulated power cut mid-rollback: the restored journal remains
+            }
             const uint8_t* ent = journal.data() + kJournalHeaderSize + i * kJournalEntrySize;
-            rolled_back = WriteSectorsDirect(ReadLe64(ent), 1, ent + 8);
+            // Bypass the m_failed guard: this is the rollback itself
+            rolled_back = SeekHostFile(m_file, ReadLe64(ent) * kSector) && std::fwrite(ent + 8, 1, kSector, m_file) == kSector;
+            ++rollback_writes;
         }
         rolled_back = rolled_back && SyncHostFile(m_file);
-        m_failed = true;
         if (rolled_back) {
             RemoveHostFile(jpath);
             SyncParentDirectory(jpath);
         } else {
-            // Keep the undo log recoverable: rewrite it whole so the next open rolls back
-            bool rewritten = false;
-            if (std::FILE* jf2 = OpenHostFile(jpath, "rb+")) {
-                rewritten = SeekHostFile(jf2, 0) &&
-                            std::fwrite(journal.data(), 1, journal.size(), jf2) == journal.size() && SyncHostFile(jf2);
-                std::fclose(jf2);
-            }
-            LOG_MSG("KIOSK: FAT commit on %s failed; rollback pending at next open (journal %s)", m_path.c_str(),
-                    rewritten ? "rewritten" : "NOT rewritten");
+            LOG_MSG("KIOSK: FAT commit on %s failed; rollback pending at next open (journal kept)", m_path.c_str());
         }
         return false;
     }

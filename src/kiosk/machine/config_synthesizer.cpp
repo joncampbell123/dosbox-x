@@ -364,7 +364,7 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             } else {
                 // All kiosk mounts are done: from here on the game (and any .BAT it ships) can
                 // no longer run host-reaching Z:\ programs such as MOUNT or CONFIG.
-                ss << "Z:\\KIOSKLCK.COM\n";
+                ss << Kiosk_HostProgramLockCommand() << "\n"; // Same path PROGRAMS_MakeFile registers
                 ss << drive_letter << ":\n";
                 if (!work_dir.empty()) {
                     ss << "CD \\" << work_dir << "\n";
