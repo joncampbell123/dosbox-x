@@ -1,4 +1,10 @@
 Next version:
+  - [AI] S3 ViRGE/VX: CR36 and CR37 report the video memory as the VX
+    encodes it (CR36 bits 6-5 the size, 2 to 8MB, CR37 nothing reserved
+    off-screen), instead of the older S3 values that the VX reads as 2MB
+    with 4MB reserved. The Windows 3.1 S3VIRGE.DRV driver computed a
+    negative memory size from them and Windows exited to DOS when it
+    started. (joncampbell123)
   - [AI] DOS: an FCB random block write of no records (INT 21h AH=28h with
     CX=0), which sets the file size, stamps the file with the time of day
     from INT 1Ah as an FCB write does, instead of keeping its old time.
