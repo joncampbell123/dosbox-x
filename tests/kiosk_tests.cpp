@@ -5166,8 +5166,10 @@ TEST(KioskFatVolumeTest, ImageLocksAreKeyedByCanonicalPath) {
     const std::string hdd = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".fatcanon.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const size_t slash = hdd.find_last_of("\\/");
-    ASSERT_NE(std::string::npos, slash);
-    const std::string alias = hdd.substr(0, slash + 1) + "." + hdd.substr(slash, 1) + hdd.substr(slash + 1);
+    // A bare file name (no TEMP/TMP: current directory) gets a ".\" alias instead
+    const std::string alias = (slash == std::string::npos)
+        ? (".\\" + hdd)
+        : (hdd.substr(0, slash + 1) + "." + hdd.substr(slash, 1) + hdd.substr(slash + 1));
     ASSERT_NE(hdd, alias);
     {
         KioskFatVolume writer;
@@ -5481,6 +5483,25 @@ TEST(KioskFatVolumeTest, PowerCutDuringRollbackAfterFailedCommitPointRecovers) {
     EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
                            after.begin()));
     std::remove(hdd.c_str());
+}
+
+TEST(KioskFatVolumeTest, HostAutoexecRetryAfterFailedDirectorySyncSyncsAgain) {
+    const std::string path = BootInjector::GetInstance().GetDefaultDispatchImagePath() + ".host_retry.bat";
+    {
+        std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+        out << "@ECHO OFF\r\n";
+    }
+    // First attempt: the hooked file is renamed into place but the directory sync fails
+    KioskSetDirectorySyncFaultInjection(true);
+    EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
+    const std::vector<uint8_t> bytes = TestReadWholeFile(path);
+    ASSERT_NE(std::string::npos, std::string(bytes.begin(), bytes.end()).find("KIOSKGO.BAT"));
+    // A retry that finds the hook must still sync the directory before reporting success
+    KioskSetDirectorySyncFaultInjection(true);
+    EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
+    EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
+    KioskSetDirectorySyncFaultInjection(false);
+    std::remove(path.c_str());
 }
 
 #endif // defined(C_DEBUG) && defined(C_KIOSK)

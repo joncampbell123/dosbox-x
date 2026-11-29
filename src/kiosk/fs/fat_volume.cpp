@@ -48,6 +48,7 @@ std::atomic<int> g_commit_fault_after(-1);
 std::atomic<bool> g_commit_fault_power_cut(true);
 std::atomic<bool> g_commit_fault_invalidate(false);
 std::atomic<int> g_rollback_fault_after(-1);
+std::atomic<bool> g_dir_sync_fault(false);
 
 uint16_t ReadLe16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
@@ -324,6 +325,7 @@ bool SyncHostFile(std::FILE* f) {
 // Makes a journal create/delete durable (POSIX directory entry). Returns false if the
 // directory could not be synced. Windows has no directory fsync; NTFS journals the entry.
 bool SyncParentDirectory(const std::string& path) {
+    if (g_dir_sync_fault.exchange(false)) return false; // Test hook (fires once)
 #if !defined(_WIN32)
     const size_t slash = path.find_last_of('/');
     const std::string dir = (slash == std::string::npos) ? std::string(".") : path.substr(0, slash == 0 ? 1 : slash);
@@ -749,6 +751,14 @@ bool RecoverJournalLocked(const std::string& image_path, bool* out_rolled_back) 
 
 } // anonymous namespace
 
+bool KioskSyncHostDirectoryOf(const std::string& path) {
+    return SyncParentDirectory(path);
+}
+
+void KioskSetDirectorySyncFaultInjection(bool fail_next_sync) {
+    g_dir_sync_fault.store(fail_next_sync);
+}
+
 bool KioskWriteHostFileAtomically(const std::string& path, const std::string& contents) {
     const std::string tmp = path + ".kiosk-tmp";
     std::FILE* f = CreateHostFileExclusive(tmp, 0644);
@@ -954,6 +964,14 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
     if (!SyncHostFile(m_file)) return false;
     if (sectors.empty()) return true;
 
+    // Cap first, by entry count, so an oversized transaction never reads, allocates or overflows.
+    const size_t max_entries = static_cast<size_t>(
+        (kMaxJournalBytes - kJournalHeaderSize - kJournalTrailerSize) / kJournalEntrySize);
+    if (sectors.size() > max_entries) {
+        LOG_MSG("KIOSK: FAT transaction too large to journal (%u sectors)", static_cast<unsigned>(sectors.size()));
+        return false;
+    }
+
     // Anchor: the lowest sector this commit does not rewrite (binds the journal to the image)
     uint64_t anchor_lba = 0;
     while (sectors.count(anchor_lba) != 0) ++anchor_lba;
@@ -961,13 +979,6 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
     if (anchor_lba >= m_sector_count || !ReadSectors(anchor_lba, 1, anchor)) return false;
 
     // 1. Undo journal: original and new contents of every sector about to change.
-    // Cap first, by entry count, so an oversized transaction never allocates or overflows.
-    const size_t max_entries = static_cast<size_t>(
-        (kMaxJournalBytes - kJournalHeaderSize - kJournalTrailerSize) / kJournalEntrySize);
-    if (sectors.size() > max_entries) {
-        LOG_MSG("KIOSK: FAT transaction too large to journal (%u sectors)", static_cast<unsigned>(sectors.size()));
-        return false;
-    }
     std::vector<uint8_t> journal;
     journal.reserve(kJournalHeaderSize + sectors.size() * kJournalEntrySize + kJournalTrailerSize);
     journal.insert(journal.end(), kJournalMagic, kJournalMagic + 8);

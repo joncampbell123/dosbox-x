@@ -30,6 +30,10 @@ class imageDisk;
 // Replaces a host file via "<path>.kiosk-tmp" + fsync + rename, so a crash leaves either
 // the old or the new contents, never a truncated file.
 bool KioskWriteHostFileAtomically(const std::string& path, const std::string& contents);
+// fsyncs the directory containing `path` so a rename/create in it is durable (POSIX).
+bool KioskSyncHostDirectoryOf(const std::string& path);
+// Test hook: the next directory sync reports failure.
+void KioskSetDirectorySyncFaultInjection(bool fail_next_sync);
 
 // Directory entry as reported by KioskFatVolume (and FatReadOnlyVfs)
 struct FatDirEntry {

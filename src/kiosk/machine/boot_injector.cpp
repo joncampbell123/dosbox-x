@@ -235,7 +235,9 @@ bool BootInjector::EnsureOneTimeAutoexecHook(const std::string& hdd_or_autoexec_
                                   static_cast<uint8_t>(content[511]) == 0xAA;
         if (size >= 0 && size < 65536 && !has_boot_sig) {
             if (HasAutoexecHook(content)) {
-                return true;
+                // A previous attempt may have renamed the hooked file in place but failed to
+                // sync its directory: only report success once the entry is durable.
+                return KioskSyncHostDirectoryOf(hdd_or_autoexec_path);
             }
             const std::string updated = InjectAutoexecHookToString(content);
             return KioskWriteHostFileAtomically(hdd_or_autoexec_path, updated);
