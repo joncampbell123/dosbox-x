@@ -164,17 +164,36 @@ foreach ($file in $stagedFiles) {
         if ($LASTEXITCODE -eq 0 -and $null -ne $rawIndexContent) {
             $lines = $rawIndexContent -split "`r?`n"
             $lineNum = 0
-            foreach ($line in $lines) {
+            $logical = ''
+            $continuing = $false
+            $startNum = 0
+            # The trailing '' flushes a last line that ends in a backslash
+            foreach ($physical in (@($lines) + '')) {
                 $lineNum++
+                # Join backslash-continued lines into one logical line (as translation phase 2
+                # does), reported at the line where it starts
+                if (-not $continuing) { $startNum = $lineNum }
+                if ($physical -match '\\$') {
+                    $logical += $physical.Substring(0, $physical.Length - 1)
+                    $continuing = $true
+                    continue
+                }
+                $line = $logical + $physical
+                $logical = ''
+                $continuing = $false
+                if ($line -notmatch '^\s*(#|/\*)') { continue }  # Not a directive
+                # Comments may sit anywhere in a directive: '#/**/include /* x */ "a.h"'
+                $line = [regex]::Replace($line, '/\*.*?\*/', ' ')
+                $line = [regex]::Replace($line, '^(\s*#[^"<]*?)//.*$', '$1')
                 if ($line -match '^\s*#\s*include\s*["<]([^">]+)[">]') {
                     $inc = $Matches[1]
                     if ($inc -match '(^|[/\\])ui[/\\]') {
-                        $violations.Add("$file : Line $lineNum includes UI header '$inc'. Kiosk core must not depend on src/kiosk/ui/ (use kiosk_frontend.h).")
+                        $violations.Add("$file : Line $startNum includes UI header '$inc'. Kiosk core must not depend on src/kiosk/ui/ (use kiosk_frontend.h).")
                     }
                     # db, services, ingest, machine and fs sit below the manager: they take what
                     # they need (KioskContext members) as parameters instead of calling up into it.
                     if ($inc -match '(^|[/\\])kiosk_main\.h$' -and $file -notlike "src/kiosk/kiosk_main.*") {
-                        $violations.Add("$file : Line $lineNum includes '$inc'. Only src/kiosk/kiosk_main.* and ui/ may depend on KioskManager (pass KioskContext members instead).")
+                        $violations.Add("$file : Line $startNum includes '$inc'. Only src/kiosk/kiosk_main.* and ui/ may depend on KioskManager (pass KioskContext members instead).")
                     }
                 }
             }
