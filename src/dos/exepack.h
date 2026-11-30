@@ -34,5 +34,8 @@ typedef EXEPACKVARSv2 EXEPACKVARSv3;
 
 /* another variant seen in "Popcorn" */
 typedef EXEPACKVARSv2 EXEPACKVARSv4;
+
+/* another variant seen in "Adlib test" */
+typedef EXEPACKVARSv2 EXEPACKVARSv5;
 #pragma pack(pop)
 
