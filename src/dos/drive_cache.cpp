@@ -1000,10 +1000,21 @@ bool DOS_Drive_Cache::FindNext(uint16_t id, char* &result, char* &lresult) {
     }
     if (!SetResult(dirFindFirst[id], result, lresult, dirFindFirst[id]->nextEntry)) {
         // free slot
-        DeleteFileInfo(dirFindFirst[id]); dirFindFirst[id] = nullptr;
+        FindClose(id);
         return false;
     }
     return true;
+}
+
+void DOS_Drive_Cache::FindClose(uint16_t id)
+{
+    if(id >= MAX_OPENDIRS)
+        return;
+
+    if(dirFindFirst[id]) {
+        DeleteFileInfo(dirFindFirst[id]);
+        dirFindFirst[id] = nullptr;
+    }
 }
 
 void DOS_Drive_Cache::ClearFileInfo(CFileInfo *dir) {
