@@ -5,7 +5,9 @@
 #include "view_carousel.h"
 #include "imgui.h"
 #include <atomic>
+#include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct SDL_Window;
@@ -58,7 +60,12 @@ public:
     // Hub Navigation & Toast Feedback
     KioskHubTab GetActiveTab() const { return m_active_tab; }
     void SetActiveTab(KioskHubTab tab);
-    void ShowToast(const std::string& message, float duration_sec = 3.0f);
+    void ShowToast(const std::string& message, float duration_sec = 3.0f); // Replaces the current toast
+    // Shows message after the current toast instead of replacing it (background-job outcomes,
+    // which must not be lost). Up to kMaxQueuedToasts wait; the oldest is dropped beyond that.
+    void QueueToast(const std::string& message, float duration_sec = 3.0f);
+    // Advances the toast timer; when the current toast expires the next queued one shows
+    void TickToasts(float delta_sec);
     std::string GetActiveToastMessage() const { return (m_toast_timer > 0.0f) ? m_toast_message : ""; }
 
     // Zero-per-frame-SQLite catalog cache
@@ -108,6 +115,8 @@ private:
     // Toast notification state
     std::string m_toast_message;
     float m_toast_timer = 0.0f;
+    enum { kMaxQueuedToasts = 4 };
+    std::deque<std::pair<std::string, float> > m_toast_queue; // Main thread only
     uint32_t m_last_frame_ticks = 0;
 };
 

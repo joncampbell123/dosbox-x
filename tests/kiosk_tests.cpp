@@ -6104,4 +6104,129 @@ TEST(KioskLibraryServiceTest, ManagerShutdownDrainsQueuedJobsBeforeTheDbCloses) 
     EXPECT_FALSE(KioskDatabase::GetInstance().IsOpen());
 }
 
+TEST(KioskToastQueueTest, QueuedToastsWaitTheirTurnAndShowToastStillReplaces) {
+    KioskUI& ui = KioskUI::GetInstance();
+    ui.TickToasts(1000.0f); // Expire anything left by earlier tests
+    ui.TickToasts(1000.0f);
+    ui.TickToasts(1000.0f);
+    ui.TickToasts(1000.0f);
+    ui.TickToasts(1000.0f);
+    ASSERT_EQ("", ui.GetActiveToastMessage());
+
+    ui.QueueToast("first", 1.0f); // Nothing showing: shows at once
+    EXPECT_EQ("first", ui.GetActiveToastMessage());
+    ui.QueueToast("second", 2.0f);
+    EXPECT_EQ("first", ui.GetActiveToastMessage()); // Queued, not replacing
+    ui.TickToasts(0.5f);
+    EXPECT_EQ("first", ui.GetActiveToastMessage());
+    ui.TickToasts(0.6f);
+    EXPECT_EQ("second", ui.GetActiveToastMessage());
+    ui.TickToasts(2.1f);
+    EXPECT_EQ("", ui.GetActiveToastMessage());
+
+    // Bounded: with one toast showing, only the newest kMaxQueuedToasts (4) wait
+    ui.QueueToast("showing", 1.0f);
+    for (int i = 0; i < 6; ++i) {
+        ui.QueueToast("queued " + std::to_string(i), 1.0f);
+    }
+    std::vector<std::string> shown;
+    for (int i = 0; i < 8; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(1.1f);
+    }
+    const std::vector<std::string> expected = {"showing", "queued 2", "queued 3", "queued 4", "queued 5", "", "", ""};
+    EXPECT_EQ(expected, shown);
+
+    // Direct feedback still replaces the current toast immediately
+    ui.ShowToast("old", 5.0f);
+    ui.ShowToast("new", 5.0f);
+    EXPECT_EQ("new", ui.GetActiveToastMessage());
+    ui.TickToasts(10.0f);
+}
+
+TEST(KioskToastQueueTest, BackgroundJobResultsNeverReplaceEachOther) {
+    KioskJobWorker::GetInstance().Shutdown();
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    svc.Reset();
+    KioskUI& ui = KioskUI::GetInstance();
+    ViewCarousel& carousel = ViewCarousel::GetInstance();
+    for (int i = 0; i < 6; ++i) ui.TickToasts(1000.0f);
+    JobWorkerTestGuard guard;
+
+    MachineRecord diskless; // Scans fail fast: no HDD configured
+    diskless.id = "mach-toast-diskless";
+    diskless.display_name = "Diskless Rig";
+    diskless.archetype_id = KioskArchetypes::DX2_486;
+    diskless.archetype_tier = 4;
+    diskless.boot_mode = BootMode::REAL_HDD_BOOT;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(diskless));
+    IngestOptions missing;
+    missing.source_path = KioskHost::GetSessionDispatchImagePath() + ".toast_missing.zip";
+    std::remove(missing.source_path.c_str());
+
+    // 1. Both finish before the same poll: one toast carries both outcomes, and it waits
+    //    behind a toast that is already showing instead of replacing it
+    ASSERT_TRUE(svc.StartImport(missing));
+    ASSERT_TRUE(svc.StartMachineScan(diskless.id, diskless.display_name));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    ui.ShowToast("already showing", 1.0f);
+    carousel.PollBackgroundJobs();
+    EXPECT_EQ("already showing", ui.GetActiveToastMessage());
+    ui.TickToasts(1.1f);
+    const std::string combined = ui.GetActiveToastMessage();
+    EXPECT_EQ(0u, combined.find("Import failed: "));
+    EXPECT_NE(std::string::npos, combined.find("\nScan failed: the machine has no primary HDD image configured"));
+    for (int i = 0; i < 4; ++i) ui.TickToasts(1000.0f);
+
+    // 2. They finish a frame apart: the later result queues behind the earlier one
+    ASSERT_TRUE(svc.StartImport(missing));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    carousel.PollBackgroundJobs();
+    EXPECT_EQ(0u, ui.GetActiveToastMessage().find("Import failed: "));
+    ASSERT_TRUE(svc.StartMachineScan(diskless.id, diskless.display_name));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    carousel.PollBackgroundJobs();
+    EXPECT_EQ(0u, ui.GetActiveToastMessage().find("Import failed: ")); // Not replaced
+    ui.TickToasts(4.1f);
+    EXPECT_EQ("Scan failed: the machine has no primary HDD image configured", ui.GetActiveToastMessage());
+    for (int i = 0; i < 4; ++i) ui.TickToasts(1000.0f);
+
+    carousel.PollBackgroundJobs(); // Nothing left: no new toast
+    EXPECT_EQ("", ui.GetActiveToastMessage());
+    KioskDatabase::GetInstance().Close();
+}
+
+TEST(KioskCrawlerTest, ScanRefusesAMachineWhoseDiskChangedAfterTheRequest) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".expect_scan.img";
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
+    const size_t sep = hdd_path.find_last_of("/\\");
+    ASSERT_NE(std::string::npos, sep);
+    const std::string hdd_alias = hdd_path.substr(0, sep + 1) + "." + hdd_path[sep] + hdd_path.substr(sep + 1);
+
+    MachineRecord mach;
+    mach.id = "mach-expect-scan";
+    mach.display_name = "Expect Rig";
+    mach.archetype_id = KioskArchetypes::DX2_486;
+    mach.archetype_tier = 4;
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
+
+    // The guarded image no longer matches the machine's disk: nothing is read or cataloged
+    ImageCrawler::CrawlSummary summary;
+    EXPECT_FALSE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", summary, hdd_path + ".other.img"));
+    EXPECT_EQ("the machine's disk image changed after the scan was requested", summary.error_message);
+    EXPECT_EQ(0, summary.total_discovered);
+    EXPECT_TRUE(KioskDatabase::GetInstance().GetItemsForMachine(mach.id).empty());
+
+    // The same image under another spelling is accepted
+    EXPECT_TRUE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", summary, hdd_alias));
+    EXPECT_EQ(2, summary.newly_inserted);
+
+    std::remove(hdd_path.c_str());
+    KioskDatabase::GetInstance().Close();
+}
+
 #endif // defined(C_DEBUG) && defined(C_KIOSK)

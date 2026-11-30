@@ -131,7 +131,7 @@ void ViewCarousel::PollBackgroundJobs() {
     }
 
     if (!toast.empty()) {
-        ui.ShowToast(toast, toast_sec);
+        ui.QueueToast(toast, toast_sec); // After any toast already showing, never over it
     }
 }
 
@@ -1769,8 +1769,8 @@ void ViewCarousel::RenderImportArchiveModal() {
             }
         }
 
-        // Poll completion inside modal as well so modal closes cleanly on finish
-        PollBackgroundJobs();
+        // KioskUI::NewFrame() took any finished import before this frame's UI ran (the only
+        // place results are taken, so no completion message can be lost to a second poll)
         if (!m_show_import_modal) {
             ImGui::CloseCurrentPopup();
             ImGui::EndPopup();

@@ -297,6 +297,31 @@ void KioskUI::ShowToast(const std::string& message, float duration_sec) {
     m_toast_timer = (duration_sec > 0.0f) ? duration_sec : 2.5f;
 }
 
+void KioskUI::QueueToast(const std::string& message, float duration_sec) {
+    if (message.empty()) return;
+    if (m_toast_timer <= 0.0f || m_toast_message.empty()) {
+        ShowToast(message, duration_sec);
+        return;
+    }
+    m_toast_queue.push_back(std::make_pair(message, duration_sec));
+    while (m_toast_queue.size() > static_cast<size_t>(kMaxQueuedToasts)) {
+        m_toast_queue.pop_front();
+    }
+}
+
+void KioskUI::TickToasts(float delta_sec) {
+    if (m_toast_timer > 0.0f && !m_toast_message.empty()) {
+        m_toast_timer -= delta_sec;
+        if (m_toast_timer > 0.0f) return;
+    }
+    m_toast_timer = 0.0f;
+    m_toast_message.clear();
+    if (!m_toast_queue.empty()) {
+        ShowToast(m_toast_queue.front().first, m_toast_queue.front().second);
+        m_toast_queue.pop_front();
+    }
+}
+
 void KioskUI::RenderCrtBackdrop() {
     if (!m_context_initialized) return;
 
@@ -569,13 +594,8 @@ void KioskUI::RenderSettingsTab() {
 }
 
 void KioskUI::RenderToastOverlay(float delta_sec) {
+    TickToasts(delta_sec);
     if (m_toast_timer <= 0.0f || m_toast_message.empty()) return;
-    m_toast_timer -= delta_sec;
-    if (m_toast_timer <= 0.0f) {
-        m_toast_timer = 0.0f;
-        m_toast_message.clear();
-        return;
-    }
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 pos = vp ? ImVec2(vp->WorkPos.x + vp->WorkSize.x - 24.0f, vp->WorkPos.y + vp->WorkSize.y - 54.0f)

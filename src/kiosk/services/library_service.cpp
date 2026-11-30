@@ -87,12 +87,18 @@ bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const 
         res.machine_id = machine_id;
         res.machine_name = machine_name;
         try {
-            if (!image_path.empty() && KioskFileSectorDevice::IsPinnedForGuestSession(image_path)) {
+            if (image_path.empty()) {
+                // No disk when the scan was requested: nothing the launch guard protects, so
+                // never scan a path that appeared later
+                res.success = false;
+                res.summary.error_message = "the machine has no primary HDD image configured";
+            } else if (KioskFileSectorDevice::IsPinnedForGuestSession(image_path)) {
                 // A guest has this disk mounted: its writes would tear our reads
                 res.success = false;
                 res.summary.error_message = "the machine is running a session";
             } else {
-                res.success = ImageCrawler::ScanAndCatalogMachine(machine_id, "", res.summary);
+                // Scans exactly the image the launch guard and pin check above cover
+                res.success = ImageCrawler::ScanAndCatalogMachine(machine_id, "", res.summary, image_path);
             }
         } catch (const std::exception& e) {
             res.success = false;
