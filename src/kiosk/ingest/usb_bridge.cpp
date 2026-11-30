@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -416,7 +417,18 @@ void KioskUsbBridge::ScanWorkerLoop() {
     }
 }
 
+void KioskUsbBridge::SetScanPassHookForTest(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_scan_pass_hook = std::move(hook);
+}
+
 void KioskUsbBridge::RunScanPass(bool rescan_existing) {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        hook = m_scan_pass_hook;
+    }
+    if (hook) hook();
     if (m_os_polling_enabled.load() && !m_scan_cancel.load()) {
 #if defined(_WIN32)
         PollWindowsLogicalDrives();

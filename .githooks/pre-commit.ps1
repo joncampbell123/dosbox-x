@@ -15,11 +15,12 @@ if ($repoRoot -and (Test-Path $repoRoot)) {
 
 Write-Host "[pre-commit] Checking staged changes against Kiosk architectural constraints..." -ForegroundColor Cyan
 
-# 1. Get staged files (Added, Copied, Modified)
-$stagedFiles = @(git diff --cached --name-only --diff-filter=ACM)
+# 1. Get staged files (Added, Copied, Modified, Renamed: a rename's destination is new content
+#    in its new place, so every rule checks it, and a rename-only commit is never skipped)
+$stagedFiles = @(git diff --cached --name-only --diff-filter=ACMR)
 if ($stagedFiles.Count -eq 0) {
     # If commit was run with -a, check unstaged modified files as well
-    $stagedFiles = @(git diff --name-only --diff-filter=ACM)
+    $stagedFiles = @(git diff --name-only --diff-filter=ACMR)
 }
 
 if ($stagedFiles.Count -eq 0) {
@@ -153,8 +154,7 @@ if ($docFiles.Count -gt 0 -and (Test-Path "src/kiosk/kiosk_db.cpp")) {
 
 # 6. Rule 5: Layering. Kiosk core (everything under src/kiosk/ outside ui/) must not include
 # UI headers; it reaches the UI only through KioskFrontend / KioskNotices (kiosk_frontend.h).
-$layeringFiles = @($stagedFiles) + @(git diff --cached --name-only --diff-filter=R)
-foreach ($file in $layeringFiles) {
+foreach ($file in $stagedFiles) {
     if (($file -like "src/kiosk/*.cpp" -or $file -like "src/kiosk/*.h" -or
          $file -like "src/kiosk/**/*.cpp" -or $file -like "src/kiosk/**/*.h") -and
         $file -notlike "src/kiosk/ui/*") {

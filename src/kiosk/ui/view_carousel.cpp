@@ -100,27 +100,39 @@ ViewCarousel::~ViewCarousel() {
     // Background imports/scans belong to KioskJobWorker, which KioskManager::Shutdown() drains
 }
 
-void ViewCarousel::PollImportCompletion() {
-    IngestResult done_res;
-    if (!KioskLibraryService::GetInstance().TakeImportResult(done_res)) return;
-
+void ViewCarousel::PollBackgroundJobs() {
+    KioskLibraryService& svc = KioskLibraryService::GetInstance();
     KioskUI& ui = KioskUI::GetInstance();
-    if (done_res.success) {
-        ui.InvalidateCatalogCache();
-        ui.ShowToast("Imported '" + done_res.title + "' (" + done_res.archetype_id + ")");
-        m_import_path_buf[0] = '\0';
-        m_import_status_msg.clear();
-        m_show_import_modal = false;
-    } else {
-        m_import_status_msg = "Import failed: " + done_res.error_message;
-        ui.ShowToast("Import failed: " + done_res.error_message, 4.0f);
-    }
-}
+    // An import and the scan queued behind it can both finish before the next frame; the toast
+    // shows one message at a time, so report them together rather than letting one replace the other
+    std::string toast;
+    float toast_sec = 0.0f;
 
-void ViewCarousel::PollScanCompletion() {
-    MachineScanResult done;
-    if (!KioskLibraryService::GetInstance().TakeScanResult(done)) return;
-    KioskUI::GetInstance().ShowToast(KioskLibraryService::DescribeScanResult(done), 4.0f);
+    IngestResult done_res;
+    if (svc.TakeImportResult(done_res)) {
+        if (done_res.success) {
+            ui.InvalidateCatalogCache();
+            toast = "Imported '" + done_res.title + "' (" + done_res.archetype_id + ")";
+            toast_sec = 3.0f;
+            m_import_path_buf[0] = '\0';
+            m_import_status_msg.clear();
+            m_show_import_modal = false;
+        } else {
+            m_import_status_msg = "Import failed: " + done_res.error_message;
+            toast = m_import_status_msg;
+            toast_sec = 4.0f;
+        }
+    }
+
+    MachineScanResult scan;
+    if (svc.TakeScanResult(scan)) {
+        toast += (toast.empty() ? "" : "\n") + KioskLibraryService::DescribeScanResult(scan);
+        toast_sec = (toast_sec > 0.0f) ? 6.0f : 4.0f;
+    }
+
+    if (!toast.empty()) {
+        ui.ShowToast(toast, toast_sec);
+    }
 }
 
 std::string ViewCarousel::ScanButtonLabel(const std::string& machine_id, const std::string& idle_label) const {
@@ -1758,7 +1770,7 @@ void ViewCarousel::RenderImportArchiveModal() {
         }
 
         // Poll completion inside modal as well so modal closes cleanly on finish
-        PollImportCompletion();
+        PollBackgroundJobs();
         if (!m_show_import_modal) {
             ImGui::CloseCurrentPopup();
             ImGui::EndPopup();

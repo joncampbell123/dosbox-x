@@ -63,6 +63,12 @@ bool KioskLibraryService::TakeImportResult(IngestResult& out) {
 
 bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const std::string& machine_name) {
     if (machine_id.empty()) return false;
+    // Resolved now, on the requesting (main) thread, so launches can be checked against it
+    std::string image_path;
+    MachineRecord mach;
+    if (KioskDatabase::GetInstance().IsOpen() && KioskDatabase::GetInstance().GetMachine(machine_id, mach)) {
+        image_path = mach.primary_hdd_path;
+    }
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_scan_in_flight) return false;
@@ -70,8 +76,9 @@ bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const 
         m_scan_started = false;
         m_scan_ready = false;
         m_scan_machine_id = machine_id;
+        m_scan_image_path = image_path;
     }
-    const bool queued = KioskJobWorker::GetInstance().Submit("scan " + machine_id, [this, machine_id, machine_name]() {
+    const bool queued = KioskJobWorker::GetInstance().Submit("scan " + machine_id, [this, machine_id, machine_name, image_path]() {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_scan_started = true;
@@ -80,10 +87,7 @@ bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const 
         res.machine_id = machine_id;
         res.machine_name = machine_name;
         try {
-            MachineRecord mach;
-            if (KioskDatabase::GetInstance().IsOpen() && KioskDatabase::GetInstance().GetMachine(machine_id, mach) &&
-                !mach.primary_hdd_path.empty() &&
-                KioskFileSectorDevice::IsPinnedForGuestSession(mach.primary_hdd_path)) {
+            if (!image_path.empty() && KioskFileSectorDevice::IsPinnedForGuestSession(image_path)) {
                 // A guest has this disk mounted: its writes would tear our reads
                 res.success = false;
                 res.summary.error_message = "the machine is running a session";
@@ -105,6 +109,7 @@ bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const 
         std::lock_guard<std::mutex> lock(m_mutex);
         m_scan_in_flight = false;
         m_scan_machine_id.clear();
+        m_scan_image_path.clear();
     }
     return queued;
 }
@@ -124,6 +129,16 @@ std::string KioskLibraryService::GetScanningMachineId() const {
     return m_scan_in_flight ? m_scan_machine_id : std::string();
 }
 
+bool KioskLibraryService::IsScanTargetingImage(const std::string& image_path) const {
+    std::string scanning;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_scan_in_flight) return false;
+        scanning = m_scan_image_path;
+    }
+    return KioskFileSectorDevice::IsSameImage(scanning, image_path); // Resolves paths: outside the lock
+}
+
 bool KioskLibraryService::TakeScanResult(MachineScanResult& out) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_scan_ready) return false;
@@ -133,6 +148,7 @@ bool KioskLibraryService::TakeScanResult(MachineScanResult& out) {
     m_scan_in_flight = false;
     m_scan_started = false;
     m_scan_machine_id.clear();
+    m_scan_image_path.clear();
     return true;
 }
 
@@ -145,6 +161,7 @@ void KioskLibraryService::Reset() {
     m_scan_started = false;
     m_scan_ready = false;
     m_scan_machine_id.clear();
+    m_scan_image_path.clear();
     m_scan_result = MachineScanResult();
 }
 

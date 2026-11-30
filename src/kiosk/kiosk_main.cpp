@@ -716,7 +716,6 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
     if (!ctx.catalog_item_id.empty()) {
         if (db.GetItem(ctx.catalog_item_id, item)) {
             item_ptr = &item;
-            db.IncrementPlayCount(item.id);
         }
     }
 
@@ -763,12 +762,13 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         // mounts the image (the installer path below never opens it through the FAT layer).
         // Non-blocking: if an import is writing this image right now, refuse the launch.
         KioskFileSectorDevice::ReleaseGuestSessionPin(); // A previous launch in this process
-        // A software scan of this machine reads the image without excluding the guest pin, so
-        // never launch under one (no new scan can be requested while this runs on the main thread)
-        if (!machine.id.empty() && KioskLibraryService::GetInstance().GetScanningMachineId() == machine.id) {
+        // A software scan reads its image without excluding the guest pin, so never launch on an
+        // image a queued or running scan targets, whichever machine requested it (no new scan
+        // can be requested while this runs on the main thread)
+        if (KioskLibraryService::GetInstance().IsScanTargetingImage(machine.primary_hdd_path)) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch refused: a software scan of '%s' is in progress.",
-                    machine.display_name.c_str());
-            KioskNotices::Post("A software scan of this machine is running. Try again when it finishes.", 4.0f);
+                    machine.primary_hdd_path.c_str());
+            KioskNotices::Post("A software scan of this disk image is running. Try again when it finishes.", 4.0f);
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
             return false;
         }
@@ -865,6 +865,9 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
     }
 
     guest_pin.armed = false; // Launch succeeded: the pin stays until session teardown
+    if (item_ptr != nullptr) {
+        db.IncrementPlayCount(item_ptr->id); // Only launches that actually start count as played
+    }
     TryTransitionFrom(KioskState::STATE_SYNTHESIZE_LAUNCH, KioskState::STATE_EMULATION_RUNNING);
     LOG_MSG("KIOSK: Configuration synthesized (%u bytes); entering STATE_EMULATION_RUNNING.",
             static_cast<unsigned int>(out_synthesized_conf.size()));

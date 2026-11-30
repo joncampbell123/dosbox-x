@@ -121,6 +121,11 @@ void KioskJobWorker::Shutdown() {
     StopAndJoin(/*keep_must_finish_jobs=*/true);
 }
 
+bool KioskJobWorker::IsStopping() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_stop;
+}
+
 bool KioskJobWorker::IsIdle() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_queue.empty() && !m_running_job;

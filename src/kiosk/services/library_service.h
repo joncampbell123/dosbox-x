@@ -19,8 +19,9 @@ struct MachineScanResult {
 // the outcome. Catalog views refresh through KioskDatabase's change generation.
 //
 // A scan never reads an image a guest has mounted: the job refuses a guest-pinned HDD, and
-// KioskManager refuses to launch a machine whose scan is in flight (both run on the main
-// thread, so no scan can be requested in the middle of a launch).
+// KioskManager refuses to launch onto any image an in-flight scan targets, whichever machine
+// requested the scan (launches and scan requests both run on the main thread, so no scan can
+// be requested in the middle of a launch).
 class KioskLibraryService {
 public:
     static KioskLibraryService& GetInstance();
@@ -34,6 +35,9 @@ public:
     bool IsScanInFlight() const;
     bool IsScanRunning() const;                  // In flight and started (not waiting behind an import)
     std::string GetScanningMachineId() const;    // "" when no scan is in flight
+    // True while a queued or running scan targets image_path (same image identity as the FAT
+    // layer's lock: resolved path, case-folded on Windows)
+    bool IsScanTargetingImage(const std::string& image_path) const;
     bool TakeScanResult(MachineScanResult& out);
 
     // Forgets in-flight bookkeeping after KioskJobWorker::Shutdown() (dropped or untaken jobs)
@@ -55,6 +59,7 @@ private:
     bool m_scan_started = false;
     bool m_scan_ready = false;
     std::string m_scan_machine_id;
+    std::string m_scan_image_path;               // The machine's primary HDD when the scan was requested
     MachineScanResult m_scan_result;
 };
 

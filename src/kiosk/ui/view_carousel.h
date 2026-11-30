@@ -71,10 +71,10 @@ public:
     }
 
     void ResetTransientModals();
-    // Picks up finished background jobs (KioskLibraryService) and reports them. Called once per
-    // frame by KioskUI::NewFrame() (main thread), so results surface on any screen.
-    void PollImportCompletion();
-    void PollScanCompletion();
+    // Picks up finished background imports/scans (KioskLibraryService) and reports them in one
+    // toast. Called once per frame by KioskUI::NewFrame() (main thread), so results surface on
+    // any screen.
+    void PollBackgroundJobs();
     bool IsContextModalOpen() const { return m_show_context_modal; }
 
 private:

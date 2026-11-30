@@ -4669,9 +4669,13 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     remover.join();
     ASSERT_TRUE(removed);
     EXPECT_STREQ(img_d0.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str()); // Not ejected off-thread
+    EXPECT_GT(bridge.GetChangeRevision(), rev_before_removal);
+    // The eject itself must advance the revision again: an overlay that already saw the
+    // removal's revision refreshes its drive list only on that second bump
+    const uint64_t rev_before_eject = bridge.GetChangeRevision();
     bridge.PollEventsNonBlocking();
     EXPECT_TRUE(DriveManager::GetKioskActiveDiskPath(0).empty());
-    EXPECT_GT(bridge.GetChangeRevision(), rev_before_removal);
+    EXPECT_GT(bridge.GetChangeRevision(), rev_before_eject);
     ASSERT_TRUE(KioskNotices::TakeAll(notices));
     EXPECT_NE(std::string::npos, notices.back().message.find("RETRO_USB"));
     EXPECT_TRUE(bridge.GetActiveVolumes().empty());
@@ -5764,15 +5768,37 @@ TEST(KioskUsbBridgeTest, ScansReuseOnePersistentWorkerThread) {
         bridge.RescanNow();
         ASSERT_TRUE(bridge.WaitForScanIdle(5000));
     }
-    // A burst coalesces: one pass for the first request, at most one more for the rest
+    // A burst coalesces: while the first pass is held open, four more requests collapse into
+    // exactly one follow-up pass. The hook state is shared-owned and released on every exit.
+    struct PassGate {
+        std::atomic<bool> entered{false};
+        std::atomic<bool> release{false};
+    };
+    std::shared_ptr<PassGate> gate = std::make_shared<PassGate>();
+    bridge.SetScanPassHookForTest([gate]() {
+        gate->entered.store(true);
+        while (!gate->release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    struct HookCleanup {
+        std::shared_ptr<PassGate> gate;
+        ~HookCleanup() {
+            gate->release.store(true);
+            KioskUsbBridge::GetInstance().WaitForScanIdle(5000);
+            KioskUsbBridge::GetInstance().SetScanPassHookForTest(std::function<void()>());
+        }
+    } hook_cleanup{gate};
     const uint64_t passes_before_burst = bridge.GetScanPassCount();
-    for (int i = 0; i < 5; ++i) {
+    bridge.RescanNow();
+    for (int i = 0; i < 5000 && !gate->entered.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(gate->entered.load()); // The first pass is now running and held
+    for (int i = 0; i < 4; ++i) {
         bridge.RescanNow();
     }
+    gate->release.store(true);
     ASSERT_TRUE(bridge.WaitForScanIdle(5000));
-    const uint64_t burst_passes = bridge.GetScanPassCount() - passes_before_burst;
-    EXPECT_GE(burst_passes, 1u);
-    EXPECT_LE(burst_passes, 2u);
+    EXPECT_EQ(passes_before_burst + 2, bridge.GetScanPassCount());
     EXPECT_EQ(starts + 1, bridge.GetScanWorkerStartCount());
 
     // Shutdown joins the worker; the next scan after re-initialization starts a fresh one
@@ -5808,6 +5834,40 @@ TEST(KioskFrontendTest, NoticesFromWorkerThreadsAreQueuedAndBounded) {
 // Phase 9 step 3d-3: one background job worker; imports and scans off the UI thread
 // ----------------------------------------------------------------------------
 
+namespace {
+
+// Declare after the locals a test's jobs write to: on every exit (including a failed ASSERT)
+// it opens the test's gate, then joins the worker, so no job outlives those locals.
+struct JobWorkerTestGuard {
+    std::shared_ptr<std::atomic<bool> > gate;
+    ~JobWorkerTestGuard() {
+        if (gate) gate->store(true);
+        KioskJobWorker::GetInstance().Shutdown();
+    }
+};
+
+std::shared_ptr<std::atomic<bool> > MakeJobGate() {
+    return std::make_shared<std::atomic<bool> >(false);
+}
+
+std::function<void()> HoldUntilOpened(const std::shared_ptr<std::atomic<bool> >& gate) {
+    return [gate]() {
+        while (!gate->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+}
+
+// Polls cond every millisecond for up to timeout_ms; true once it holds
+template <typename Cond>
+bool WaitUntil(Cond cond, int timeout_ms) {
+    for (int i = 0; i < timeout_ms; ++i) {
+        if (cond()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return cond();
+}
+
+} // anonymous namespace
+
 TEST(KioskJobWorkerTest, RunsJobsInOrderOnOneThreadAndDrainsOnShutdown) {
     KioskJobWorker& worker = KioskJobWorker::GetInstance();
     worker.Shutdown(); // Start from a clean worker
@@ -5815,6 +5875,9 @@ TEST(KioskJobWorkerTest, RunsJobsInOrderOnOneThreadAndDrainsOnShutdown) {
     std::mutex order_mutex;
     std::vector<int> order;
     std::vector<std::thread::id> thread_ids;
+    bool after_throw = false;
+    std::shared_ptr<std::atomic<bool> > restart_ran = std::make_shared<std::atomic<bool> >(false);
+    JobWorkerTestGuard guard; // After the locals the jobs write to: joins the worker on any exit
     const std::thread::id main_id = std::this_thread::get_id();
     for (int i = 0; i < 6; ++i) {
         ASSERT_TRUE(worker.Submit("order " + std::to_string(i), [i, &order_mutex, &order, &thread_ids]() {
@@ -5826,7 +5889,6 @@ TEST(KioskJobWorkerTest, RunsJobsInOrderOnOneThreadAndDrainsOnShutdown) {
     }
     // A throwing job is logged and swallowed; the worker keeps going
     ASSERT_TRUE(worker.Submit("throws", []() { throw std::runtime_error("boom"); }));
-    bool after_throw = false;
     ASSERT_TRUE(worker.Submit("after throw", [&after_throw]() { after_throw = true; }));
 
     // Shutdown runs everything still queued before joining (imports are never abandoned)
@@ -5840,12 +5902,10 @@ TEST(KioskJobWorkerTest, RunsJobsInOrderOnOneThreadAndDrainsOnShutdown) {
     EXPECT_NE(main_id, thread_ids[0]);
     EXPECT_TRUE(after_throw);
 
-    // Submit after Shutdown starts a fresh worker
-    bool ran = false;
-    ASSERT_TRUE(worker.Submit("restart", [&ran]() { ran = true; }));
+    // Submit after Shutdown starts a fresh worker (shared-owned result: safe even on timeout)
+    ASSERT_TRUE(worker.Submit("restart", [restart_ran]() { restart_ran->store(true); }));
     ASSERT_TRUE(worker.WaitForIdle(5000));
-    EXPECT_TRUE(ran);
-    worker.Shutdown();
+    EXPECT_TRUE(restart_ran->load());
 }
 
 TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
@@ -5853,6 +5913,12 @@ TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
     ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
     const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".svc_scan.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
+    // The same image spelled differently ("<dir>/./<file>"): one image identity, two strings
+    const size_t sep = hdd_path.find_last_of("/\\");
+    ASSERT_NE(std::string::npos, sep);
+    const std::string hdd_alias = hdd_path.substr(0, sep + 1) + "." + hdd_path[sep] + hdd_path.substr(sep + 1);
+    ASSERT_NE(hdd_path, hdd_alias);
+    ASSERT_TRUE(KioskFileSectorDevice::IsSameImage(hdd_path, hdd_alias));
 
     MachineRecord mach;
     mach.id = "mach-svc-scan";
@@ -5862,32 +5928,41 @@ TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
     mach.boot_mode = BootMode::REAL_HDD_BOOT;
     mach.primary_hdd_path = hdd_path;
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
+    // A second machine booting the same image: the scan of the first must block its launch too
+    MachineRecord twin = mach;
+    twin.id = "mach-svc-scan-twin";
+    twin.display_name = "Twin Rig";
+    twin.primary_hdd_path = hdd_alias;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(twin));
+    CatalogItemRecord twin_item;
+    twin_item.id = "item-svc-scan-twin";
+    twin_item.machine_id = twin.id;
+    twin_item.title = "Twin Game";
+    twin_item.item_type = "GAME";
+    twin_item.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
+    twin_item.guest_working_dir = "C:\\GAME";
+    twin_item.guest_executable = "GAME.EXE";
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertCatalogItem(twin_item));
 
     KioskLibraryService& svc = KioskLibraryService::GetInstance();
     MachineScanResult stale;
     svc.TakeScanResult(stale); // Nothing pending from earlier tests
 
     // Hold the worker so the scan is observably queued; a second scan is refused meanwhile.
-    // The gate is shared-owned and released on scope exit, so a failed ASSERT cannot leave the
-    // worker spinning on a dead stack object.
-    std::shared_ptr<std::atomic<bool> > release = std::make_shared<std::atomic<bool> >(false);
-    struct GateRelease {
-        std::shared_ptr<std::atomic<bool> > flag;
-        ~GateRelease() { flag->store(true); }
-    } gate_release{release};
-    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("gate", [release]() {
-        while (!release->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }));
+    std::shared_ptr<std::atomic<bool> > gate = MakeJobGate();
+    JobWorkerTestGuard guard{gate}; // Opens the gate and joins the worker on any exit
+    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("gate", HoldUntilOpened(gate)));
     ASSERT_TRUE(svc.StartMachineScan(mach.id, mach.display_name));
     EXPECT_TRUE(svc.IsScanInFlight());
     EXPECT_FALSE(svc.IsScanRunning()); // Queued behind the gate
     EXPECT_EQ(mach.id, svc.GetScanningMachineId());
+    EXPECT_TRUE(svc.IsScanTargetingImage(hdd_alias));
     EXPECT_FALSE(svc.StartMachineScan(mach.id, mach.display_name));
     MachineScanResult early;
     EXPECT_FALSE(svc.TakeScanResult(early));
 
-    // While the scan is in flight, launching that machine is refused (the scan does not
-    // exclude the guest pin), and the user is told why
+    // While the scan is in flight, launching onto that image is refused (the scan does not
+    // exclude the guest pin), whichever machine boots it, and the user is told why
     KioskManager& mgr = KioskManager::GetInstance();
     mgr.SetKioskModeActive(true);
     ASSERT_TRUE(mgr.Initialize("", "")); // Keeps the open :memory: DB
@@ -5899,7 +5974,14 @@ TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
     EXPECT_EQ(KioskState::STATE_SHELL_INTERACTIVE, mgr.GetState());
     ASSERT_TRUE(KioskNotices::TakeAll(notices));
     EXPECT_NE(std::string::npos, notices.back().message.find("software scan"));
-    release->store(true);
+
+    ASSERT_TRUE(mgr.RequestLaunchItem(twin_item.id));
+    EXPECT_FALSE(mgr.SynthesizeAndPrepareLaunch(conf));
+    EXPECT_EQ(KioskState::STATE_SHELL_INTERACTIVE, mgr.GetState());
+    CatalogItemRecord twin_after;
+    ASSERT_TRUE(KioskDatabase::GetInstance().GetItem(twin_item.id, twin_after));
+    EXPECT_EQ(0, twin_after.play_count); // A refused launch is not counted as played
+    gate->store(true);
 
     ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
     MachineScanResult done;
@@ -5909,6 +5991,7 @@ TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
     EXPECT_EQ(2, done.summary.newly_inserted);
     EXPECT_EQ(0u, KioskLibraryService::DescribeScanResult(done).find("Scanned 'Service Scan Rig': +2 new titles"));
     EXPECT_FALSE(svc.IsScanInFlight());
+    EXPECT_FALSE(svc.IsScanTargetingImage(hdd_path));
     EXPECT_FALSE(svc.TakeScanResult(done)); // Reported exactly once
     EXPECT_EQ(2u, KioskDatabase::GetInstance().GetItemsForMachine(mach.id).size());
 
@@ -5923,8 +6006,9 @@ TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
     failed.summary.error_message = "no such machine";
     EXPECT_EQ("Scan failed: no such machine", KioskLibraryService::DescribeScanResult(failed));
 
-    // A guest-pinned image is never scanned (its writes would tear our reads)
-    ASSERT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd_path));
+    // A guest-pinned image is never scanned (its writes would tear our reads), even when the
+    // pin was taken through the other machine's spelling of the path
+    ASSERT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd_alias));
     ASSERT_TRUE(KioskFileSectorDevice::IsPinnedForGuestSession(hdd_path));
     ASSERT_TRUE(svc.StartMachineScan(mach.id, mach.display_name));
     ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
@@ -5941,23 +6025,24 @@ TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
 TEST(KioskJobWorkerTest, ShutdownDropsQueuedScansButFinishesImports) {
     KioskJobWorker& worker = KioskJobWorker::GetInstance();
     worker.Shutdown();
-    std::shared_ptr<std::atomic<bool> > release = std::make_shared<std::atomic<bool> >(false);
-    ASSERT_TRUE(worker.Submit("gate", [release]() {
-        while (!release->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }));
-    bool scan_ran = false;
-    bool import_ran = false;
-    ASSERT_TRUE(worker.Submit("scan", [&scan_ran]() { scan_ran = true; }, KioskJobWorker::JobKind::DROPPABLE));
-    ASSERT_TRUE(worker.Submit("import", [&import_ran]() { import_ran = true; }, KioskJobWorker::JobKind::MUST_FINISH));
+    std::shared_ptr<std::atomic<bool> > scan_ran = std::make_shared<std::atomic<bool> >(false);
+    std::shared_ptr<std::atomic<bool> > import_ran = std::make_shared<std::atomic<bool> >(false);
+    std::shared_ptr<std::atomic<bool> > gate = MakeJobGate();
+    JobWorkerTestGuard guard{gate};
+    ASSERT_TRUE(worker.Submit("gate", HoldUntilOpened(gate)));
+    ASSERT_TRUE(worker.Submit("scan", [scan_ran]() { scan_ran->store(true); }, KioskJobWorker::JobKind::DROPPABLE));
+    ASSERT_TRUE(worker.Submit("import", [import_ran]() { import_ran->store(true); }, KioskJobWorker::JobKind::MUST_FINISH));
     const uint64_t dropped_before = worker.GetDroppedJobCount();
-    std::thread releaser([release]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        release->store(true);
+    // Open the gate only once Shutdown() has dropped the queued scan (bounded, so a broken
+    // drop still releases the gate and fails the assertions instead of hanging)
+    std::thread releaser([gate, dropped_before]() {
+        WaitUntil([dropped_before]() { return KioskJobWorker::GetInstance().GetDroppedJobCount() > dropped_before; }, 10000);
+        gate->store(true);
     });
-    worker.Shutdown(); // The gate is already running: it finishes; the scan is dropped
+    worker.Shutdown(); // The gate keeps the worker busy until the scan is dropped
     releaser.join();
-    EXPECT_FALSE(scan_ran);
-    EXPECT_TRUE(import_ran);
+    EXPECT_FALSE(scan_ran->load());
+    EXPECT_TRUE(import_ran->load());
     EXPECT_EQ(dropped_before + 1, worker.GetDroppedJobCount());
 
     // The service forgets dropped work, so the buttons do not stay disabled
@@ -5970,6 +6055,7 @@ TEST(KioskLibraryServiceTest, ImportFailureIsReportedThroughTheService) {
     KioskLibraryService& svc = KioskLibraryService::GetInstance();
     IngestResult stale;
     svc.TakeImportResult(stale);
+    JobWorkerTestGuard guard;
 
     IngestOptions opts;
     opts.source_path = KioskHost::GetSessionDispatchImagePath() + ".missing_archive.zip";
@@ -5983,28 +6069,37 @@ TEST(KioskLibraryServiceTest, ImportFailureIsReportedThroughTheService) {
     EXPECT_FALSE(res.success);
     EXPECT_FALSE(res.error_message.empty());
     EXPECT_FALSE(svc.IsImportInFlight());
-    KioskJobWorker::GetInstance().Shutdown();
 }
 
 TEST(KioskLibraryServiceTest, ManagerShutdownDrainsQueuedJobsBeforeTheDbCloses) {
     KioskManager& mgr = KioskManager::GetInstance();
     mgr.SetKioskModeActive(true);
     ASSERT_TRUE(mgr.Initialize(":memory:", ""));
-    bool db_open_in_job = false;
-    std::atomic<bool> release{false};
-    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("gate", [&release]() {
-        while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    struct JobObservation {
+        std::atomic<bool> ran{false};
+        std::atomic<bool> db_open{false};
+        std::atomic<bool> during_shutdown{false};
+    };
+    std::shared_ptr<JobObservation> seen = std::make_shared<JobObservation>();
+    std::shared_ptr<std::atomic<bool> > gate = MakeJobGate();
+    JobWorkerTestGuard guard{gate};
+    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("gate", HoldUntilOpened(gate)));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("needs db", [seen]() {
+        seen->during_shutdown.store(KioskJobWorker::GetInstance().IsStopping());
+        seen->db_open.store(KioskDatabase::GetInstance().IsOpen());
+        seen->ran.store(true);
     }));
-    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("needs db", [&db_open_in_job]() {
-        db_open_in_job = KioskDatabase::GetInstance().IsOpen();
-    }));
-    std::thread releaser([&release]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        release.store(true);
+    // Hold the gate until the manager's Shutdown() has started draining, so "needs db" can
+    // only run inside that drain (bounded: a broken drain still releases the gate)
+    std::thread releaser([gate]() {
+        WaitUntil([]() { return KioskJobWorker::GetInstance().IsStopping(); }, 10000);
+        gate->store(true);
     });
     mgr.Shutdown(); // Blocks until both jobs ran, then closes the DB
     releaser.join();
-    EXPECT_TRUE(db_open_in_job);
+    EXPECT_TRUE(seen->ran.load());
+    EXPECT_TRUE(seen->during_shutdown.load());
+    EXPECT_TRUE(seen->db_open.load());
     EXPECT_TRUE(KioskJobWorker::GetInstance().IsIdle());
     EXPECT_FALSE(KioskDatabase::GetInstance().IsOpen());
 }

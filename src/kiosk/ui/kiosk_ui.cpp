@@ -213,8 +213,7 @@ void KioskUI::NewFrame() {
     if (KioskNotices::TakeAll(notices)) {
         ShowToast(notices.back().message, notices.back().duration_sec);
     }
-    ViewCarousel::GetInstance().PollImportCompletion(); // Finished background imports / scans
-    ViewCarousel::GetInstance().PollScanCompletion();
+    ViewCarousel::GetInstance().PollBackgroundJobs(); // Finished background imports / scans
     if (m_backend_initialized && m_window) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();

@@ -101,22 +101,12 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 **3d-3 (done): one background job worker; imports and scans leave the UI.**
 - `src/kiosk/services/job_worker.{h,cpp}`: `KioskJobWorker`, one lazily started thread running jobs in submission order. `Shutdown()` (from `KioskManager::Shutdown()`, before the DB closes) finishes MUST_FINISH jobs (imports) and drops queued DROPPABLE ones (scans); its static destructor only joins the running job.
 - `src/kiosk/services/library_service.{h,cpp}`: `KioskLibraryService` runs archive imports and machine software scans on the worker (one of each at a time). The carousel starts them and `KioskUI::NewFrame()` picks up results once per frame, so the UI thread never blocks on `ImageCrawler::ScanAndCatalogMachine` and `ViewCarousel` owns no threads.
-- A scan's shared lock does not exclude the guest pin, so the scan job refuses a guest-pinned image (`KioskFileSectorDevice::IsPinnedForGuestSession`) and `SynthesizeAndPrepareLaunch` refuses a machine whose scan is in flight.
-- Deferred: wrap a scan's catalog inserts in one transaction (atomic scan, fewer UI cache reloads); a cancel token for long imports at shutdown.
+- A scan's shared lock does not exclude the guest pin, so the scan job refuses a guest-pinned image (`KioskFileSectorDevice::IsPinnedForGuestSession`) and `SynthesizeAndPrepareLaunch` refuses any launch onto an image an in-flight scan targets (`KioskLibraryService::IsScanTargetingImage`, matched by image identity, so two machines sharing one HDD are covered). A catalog item's play count is incremented only once its launch has succeeded.
 
-**Still to do:**
-- Remaining core→UI dependencies in `KioskManager`:
-  - `KioskUI::InvalidateCatalogCache()` at Initialize and session return;
-  - toasts;
-  - `ViewCarousel::WaitForPendingImport()` in `Shutdown()`;
-  - the constructor that force-constructs 7 singletons.
-- Remaining USB bridge→UI dependencies: toasts, `RuntimeOverlay` drive eject, and `DiskCaddyView::InspectMediaFile` called on the worker thread.
-- Threading to fix:
-  - `KioskUsbBridge::PollEventsNonBlocking` starts a new `std::thread` every 500 ms;
-  - the import thread is owned by `ViewCarousel` (`view_carousel.cpp` ~1870);
-  - `ImageCrawler::ScanAndCatalogMachine` runs synchronously on the UI thread (`view_carousel.cpp` ~897, ~1408).
-- Target layering: `host → db → services (Launch / Media / Import, one job worker) → ui`, with a `KioskContext` that owns the subsystems in place of the 13 `GetInstance()` singletons. Introduce it incrementally.
+**Still to do** (the core→UI, USB-thread, import-thread and synchronous-scan items are done above):
+- Target layering: `host → db → services → ui`, with a `KioskContext` that owns the subsystems in place of the `GetInstance()` singletons. Introduce it incrementally.
 - Split `view_carousel.cpp` (~2.8k lines) and `archive_importer.cpp` (~2.9k lines: ZIP reader, JSON, ICO→PNG, process runner and pipeline) along the service lines.
+- Deferred from 3d-3 review: wrap a scan's catalog inserts in one transaction; a cancel token for long imports at shutdown.
 
 ### Step 4: upstream footprint
 - **Behaviour changes in kiosk builds even without `-kiosk-mode`:**

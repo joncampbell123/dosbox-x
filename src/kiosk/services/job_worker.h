@@ -41,6 +41,7 @@ public:
     // Diagnostics (tests)
     uint64_t GetCompletedJobCount() const { return m_completed.load(); }
     uint64_t GetDroppedJobCount() const { return m_dropped.load(); }
+    bool IsStopping() const;      // Shutdown() has begun and the worker is finishing up
 
 private:
     KioskJobWorker() = default;

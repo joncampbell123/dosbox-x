@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -48,6 +49,8 @@ public:
     bool WaitForScanIdle(uint32_t timeout_ms) const;
     uint64_t GetScanWorkerStartCount() const { return m_scan_worker_starts.load(); }
     uint64_t GetScanPassCount() const { return m_scan_passes.load(); }
+    // Test hook: runs on the worker at the start of every scan pass (empty to clear)
+    void SetScanPassHookForTest(std::function<void()> hook);
 
     // Safely ejects any active DOSBox-X drives pointing into mount_path, purges removable
     // media_pool rows, and requests OS dismount/sync.
@@ -119,6 +122,7 @@ private:
     mutable std::condition_variable m_scan_idle_cv;
     std::atomic<uint64_t> m_scan_worker_starts{0};
     std::atomic<uint64_t> m_scan_passes{0};
+    std::function<void()> m_scan_pass_hook; // Guarded by m_mutex (tests only)
     uint64_t m_removal_generation = 0;      // Guarded by m_mutex; bumped in OnVolumeRemoved()
     std::thread m_scan_thread;
     std::thread::id m_main_thread_id;

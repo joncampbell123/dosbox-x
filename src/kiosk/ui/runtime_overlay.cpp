@@ -545,13 +545,24 @@ void RuntimeOverlay::RenderActiveDriveSlots() {
         m_drive_status_usb_revision = usb_rev;
         const std::vector<RuntimeDriveSlotStatus> before = m_drive_statuses;
         RefreshDriveStatuses();
+        std::vector<std::string> ejected; // One removal can empty several drives (e.g. A: and D:)
         for (size_t i = 0; i < before.size(); ++i) {
             if (!before[i].is_mounted) continue;
             for (size_t j = 0; j < m_drive_statuses.size(); ++j) {
                 if (m_drive_statuses[j].drive_index == before[i].drive_index && !m_drive_statuses[j].is_mounted) {
-                    m_status_message = "Drive " + before[i].drive_letter + ": was ejected because its USB drive was removed.";
+                    ejected.push_back(before[i].drive_letter + ":");
                 }
             }
+        }
+        if (ejected.size() == 1) {
+            m_status_message = "Drive " + ejected[0] + " was ejected because its USB drive was removed.";
+        } else if (!ejected.empty()) {
+            std::string list;
+            for (size_t i = 0; i < ejected.size(); ++i) {
+                list += (i == 0) ? "" : (i + 1 == ejected.size() ? " and " : ", ");
+                list += ejected[i];
+            }
+            m_status_message = "Drives " + list + " were ejected because their USB drive was removed.";
         }
     }
     if (m_drive_statuses.empty()) {
