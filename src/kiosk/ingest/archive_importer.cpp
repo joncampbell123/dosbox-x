@@ -236,8 +236,27 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
     }
 
     // --- Stage 2: Optical & Floppy Media Normalizer ---
+    // Until the item is published, the media this import wrote into media_pool (files and
+    // catalog rows) belongs to it alone: any failure below removes it again.
+    struct MediaPoolGuard {
+        KioskDatabase& db;
+        std::vector<std::string> created_paths;
+        std::vector<std::string> registered_ids;
+        bool committed = false;
+        ~MediaPoolGuard() {
+            if (committed) return;
+            for (size_t i = 0; i < registered_ids.size(); ++i) {
+                db.DeleteMedia(registered_ids[i]);
+            }
+            for (size_t i = created_paths.size(); i-- > 0;) {
+                RemoveTreeRecursive(created_paths[i]);
+            }
+        }
+    } media_guard{db, {}, {}, false};
+
     std::vector<NormalizedMediaEntry> norm_media;
-    if (!NormalizeMediaInSandbox(sandbox_dir, item_slug, media_pool_dir, norm_media, result.error_message)) {
+    if (!NormalizeMediaInSandbox(sandbox_dir, item_slug, media_pool_dir, norm_media, result.error_message,
+                                 &media_guard.created_paths)) {
         return result;
     }
 
@@ -256,6 +275,7 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
             result.error_message = "Failed to register normalized media in catalog.db: " + mrec.file_path;
             return result;
         }
+        media_guard.registered_ids.push_back(mrec.id);
         ++result.media_registered_count;
     }
 
@@ -589,12 +609,10 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
     }
 
     // Helper to roll back deployed Mode A container & DB rows if final publication fails
+    // (media_guard removes the media rows and files)
     auto rollback_publication = [&](bool delete_item_row) {
         if (delete_item_row) {
             db.DeleteCatalogItem(item.id);
-        }
-        for (size_t i = 0; i < norm_media.size(); ++i) {
-            db.DeleteMedia(norm_media[i].media_pool_id);
         }
         if (options.deploy_mode == IngestDeployMode::APPLIANCE_CONTAINER && !item.host_container_dir.empty()) {
             RemoveTreeRecursive(item.host_container_dir);
@@ -617,6 +635,7 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
         ++result.caddy_bindings_count;
     }
 
+    media_guard.committed = true;
     result.success = true;
     result.catalog_item_id = item.id;
     result.machine_id = item.machine_id;

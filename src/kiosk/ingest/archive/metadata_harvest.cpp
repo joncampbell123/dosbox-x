@@ -60,41 +60,31 @@ bool ArchiveImporter::ParseGogInfoJson(const std::string& json_text, IngestMetad
     }
 
     // Parse playTasks array for primary game task
-    size_t pt_pos = json_text.find("\"playTasks\"");
-    if (pt_pos != std::string::npos) {
-        size_t arr_start = json_text.find('[', pt_pos);
-        size_t arr_end = (arr_start != std::string::npos) ? json_text.find(']', arr_start) : std::string::npos;
-        if (arr_start != std::string::npos && arr_end != std::string::npos) {
-            std::string arr = json_text.substr(arr_start + 1, arr_end - arr_start - 1);
-            size_t obj_pos = 0;
-            std::string fallback_path, fallback_args;
-            while ((obj_pos = arr.find('{', obj_pos)) != std::string::npos) {
-                size_t obj_end = arr.find('}', obj_pos);
-                if (obj_end == std::string::npos) break;
-                std::string obj = arr.substr(obj_pos, obj_end - obj_pos + 1);
-                obj_pos = obj_end + 1;
+    std::vector<std::string> tasks;
+    if (ExtractJsonObjectArrayField(json_text, "playTasks", tasks)) {
+        std::string fallback_path, fallback_args;
+        for (size_t t = 0; t < tasks.size(); ++t) {
+            const std::string& obj = tasks[t];
+            std::string tpath, targs, tcat;
+            bool is_primary = false;
+            ExtractJsonStringField(obj, "path", tpath);
+            ExtractJsonStringField(obj, "arguments", targs);
+            ExtractJsonStringField(obj, "category", tcat);
+            ExtractJsonBoolField(obj, "isPrimary", is_primary);
 
-                std::string tpath, targs, tcat;
-                bool is_primary = false;
-                ExtractJsonStringField(obj, "path", tpath);
-                ExtractJsonStringField(obj, "arguments", targs);
-                ExtractJsonStringField(obj, "category", tcat);
-                ExtractJsonBoolField(obj, "isPrimary", is_primary);
-
-                if (is_primary && !tpath.empty()) {
-                    out_meta.primary_play_task_path = tpath;
-                    out_meta.primary_play_task_args = targs;
-                    break;
-                }
-                if (fallback_path.empty() && ToLowerAscii(tcat) == "game" && !tpath.empty()) {
-                    fallback_path = tpath;
-                    fallback_args = targs;
-                }
+            if (is_primary && !tpath.empty()) {
+                out_meta.primary_play_task_path = tpath;
+                out_meta.primary_play_task_args = targs;
+                break;
             }
-            if (out_meta.primary_play_task_path.empty() && !fallback_path.empty()) {
-                out_meta.primary_play_task_path = fallback_path;
-                out_meta.primary_play_task_args = fallback_args;
+            if (fallback_path.empty() && ToLowerAscii(tcat) == "game" && !tpath.empty()) {
+                fallback_path = tpath;
+                fallback_args = targs;
             }
+        }
+        if (out_meta.primary_play_task_path.empty() && !fallback_path.empty()) {
+            out_meta.primary_play_task_path = fallback_path;
+            out_meta.primary_play_task_args = fallback_args;
         }
     }
 

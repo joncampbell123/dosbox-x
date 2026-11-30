@@ -55,6 +55,39 @@ bool IsAudioTrackExt(const std::string& path) {
            EndsWithLower(path, ".flac");
 }
 
+// Parses a trimmed CUE line of the form FILE "<path>" <TYPE> or FILE <path> <TYPE>. The quoted
+// form may omit the type (BINARY is assumed); the unquoted form needs it. False when the line
+// is not a FILE directive or has no operand.
+bool ParseCueFileDirective(const std::string& trimmed, std::string& out_ref, std::string& out_type) {
+    out_ref.clear();
+    out_type.clear();
+    if (!StartsWithLower(trimmed, "file ")) return false;
+    size_t first_q = trimmed.find('"');
+    if (first_q != std::string::npos) {
+        size_t second_q = trimmed.find('"', first_q + 1);
+        if (second_q != std::string::npos) {
+            out_ref = trimmed.substr(first_q + 1, second_q - first_q - 1);
+            out_type = Trim(trimmed.substr(second_q + 1));
+        }
+    } else {
+        std::vector<std::string> toks = ConfTranslator::TokenizeCommandLine(trimmed);
+        if (toks.size() >= 3) {
+            out_ref = toks[1];
+            out_type = toks[2];
+        }
+    }
+    if (out_ref.empty()) return false;
+    if (out_type.empty()) out_type = "BINARY";
+    return true;
+}
+
+// Removes what one media-normalization attempt created (files, then directories it made).
+void RemoveCreatedMedia(const std::vector<std::string>& created) {
+    for (size_t i = created.size(); i-- > 0;) {
+        RemoveTreeRecursive(created[i]);
+    }
+}
+
 } // anonymous namespace
 
 std::string ArchiveImporter::ExtractIso9660VolumeLabel(const std::string& image_path) {
@@ -99,7 +132,8 @@ bool ArchiveImporter::SanitizeCueSheet(
     const std::string& sandbox_root,
     const std::string& dest_bin_dir,
     std::vector<std::string>* out_copied_source_bins,
-    const std::string& fallback_primary_bin
+    const std::string& fallback_primary_bin,
+    std::vector<std::string>* out_created_files
 ) {
     out_rewritten_cue.clear();
     out_has_redbook_audio = false;
@@ -133,29 +167,12 @@ bool ArchiveImporter::SanitizeCueSheet(
 
         if (StartsWithLower(trimmed, "file ")) {
             saw_file = true;
-            // Parse FILE "<path>" <TYPE> or FILE <path> <TYPE>
             std::string ref_path;
             std::string file_type;
-            size_t first_q = trimmed.find('"');
-            if (first_q != std::string::npos) {
-                size_t second_q = trimmed.find('"', first_q + 1);
-                if (second_q != std::string::npos) {
-                    ref_path = trimmed.substr(first_q + 1, second_q - first_q - 1);
-                    file_type = Trim(trimmed.substr(second_q + 1));
-                }
-            } else {
-                std::vector<std::string> toks = ConfTranslator::TokenizeCommandLine(trimmed);
-                if (toks.size() >= 3) {
-                    ref_path = toks[1];
-                    file_type = toks[2];
-                }
-            }
-
-            if (ref_path.empty()) {
+            if (!ParseCueFileDirective(trimmed, ref_path, file_type)) {
                 oss << trimmed << "\n";
                 continue;
             }
-            if (file_type.empty()) file_type = "BINARY";
 
             if (IsAudioTrackExt(ref_path) || ToUpperAscii(file_type) == "MP3" || ToUpperAscii(file_type) == "WAVE" || ToUpperAscii(file_type) == "OGG") {
                 std::string resolved = FindFileCaseInsensitive(source_cue_dir, ref_path, contain_root);
@@ -192,8 +209,14 @@ bool ArchiveImporter::SanitizeCueSheet(
                     used_audio_names.insert(lower_audio);
                     audio_src_to_dest_name[audio_key] = lower_audio;
                     if (!dest_audio_dir.empty()) {
-                        MakeDirRecursive(dest_audio_dir);
-                        if (!CopyFileStream(resolved, JoinPath(dest_audio_dir, lower_audio))) {
+                        if (out_created_files && !IsDirectory(dest_audio_dir)) {
+                            if (MakeDirRecursive(dest_audio_dir)) out_created_files->push_back(dest_audio_dir);
+                        } else {
+                            MakeDirRecursive(dest_audio_dir);
+                        }
+                        const std::string dest_audio_file = JoinPath(dest_audio_dir, lower_audio);
+                        if (out_created_files) out_created_files->push_back(dest_audio_file);
+                        if (!CopyFileStream(resolved, dest_audio_file)) {
                             out_error = "Failed to copy audio track to media pool: " + resolved;
                             return false;
                         }
@@ -232,7 +255,9 @@ bool ArchiveImporter::SanitizeCueSheet(
                             out_error = "CUE references missing binary track: " + ref_path;
                             return false;
                         }
-                        if (!CopyFileStream(resolved_bin, JoinPath(dest_bin_dir, out_bin_name))) {
+                        const std::string dest_bin_file = JoinPath(dest_bin_dir, out_bin_name);
+                        if (out_created_files) out_created_files->push_back(dest_bin_file);
+                        if (!CopyFileStream(resolved_bin, dest_bin_file)) {
                             out_error = "Failed to copy CD binary track to media pool: " + resolved_bin;
                             return false;
                         }
@@ -262,11 +287,22 @@ bool ArchiveImporter::NormalizeMediaInSandbox(
     const std::string& item_slug,
     const std::string& media_pool_dir,
     std::vector<NormalizedMediaEntry>& out_entries,
-    std::string& out_error
+    std::string& out_error,
+    std::vector<std::string>* out_created_files
 ) {
     out_entries.clear();
     out_error.clear();
     MakeDirRecursive(media_pool_dir);
+
+    // Everything this attempt writes into media_pool. On failure it is all removed again (the
+    // sandbox sources are never touched); on success the caller takes ownership of the list.
+    std::vector<std::string> created;
+    auto fail = [&](const std::string& message) {
+        RemoveCreatedMedia(created);
+        out_entries.clear();
+        out_error = message;
+        return false;
+    };
 
     std::vector<std::string> all_files;
     WalkFilesRecursive(sandbox_dir, all_files);
@@ -294,16 +330,11 @@ bool ArchiveImporter::NormalizeMediaInSandbox(
         std::istringstream iss(cue_text);
         std::string line;
         while (std::getline(iss, line)) {
-            std::string tr = Trim(line);
-            if (StartsWithLower(tr, "file ") && ToUpperAscii(tr).find("BINARY") != std::string::npos) {
-                size_t q1 = tr.find('"');
-                size_t q2 = (q1 != std::string::npos) ? tr.find('"', q1 + 1) : std::string::npos;
-                if (q1 != std::string::npos && q2 != std::string::npos) {
-                    std::string ref = tr.substr(q1 + 1, q2 - q1 - 1);
-                    bin_src_path = FindFileCaseInsensitive(src_cue_dir, ref, sandbox_dir);
-                    if (bin_src_path.empty()) {
-                        bin_src_path = FindFileCaseInsensitive(sandbox_dir, BasenameOf(ref), sandbox_dir);
-                    }
+            std::string ref, type;
+            if (ParseCueFileDirective(Trim(line), ref, type) && ToUpperAscii(type) == "BINARY") {
+                bin_src_path = FindFileCaseInsensitive(src_cue_dir, ref, sandbox_dir);
+                if (bin_src_path.empty()) {
+                    bin_src_path = FindFileCaseInsensitive(sandbox_dir, BasenameOf(ref), sandbox_dir);
                 }
                 break;
             }
@@ -319,15 +350,26 @@ bool ArchiveImporter::NormalizeMediaInSandbox(
         ++cd_index;
         std::string disc_stem = item_slug + "_cd" + std::to_string(cd_index);
         // Avoid overwriting existing media_pool files across sequels or re-imports
-        if (PathExists(JoinPath(media_pool_dir, disc_stem + ".cue")) ||
-            PathExists(JoinPath(media_pool_dir, disc_stem + ".bin"))) {
+        // A stem is free only when none of the names a CUE disc can write exist (sheet, primary
+        // BIN, extra BIN tracks, audio dir), so a retry never adopts another attempt's leftovers
+        auto stem_in_use = [&](const std::string& stem) {
+            return PathExists(JoinPath(media_pool_dir, stem + ".cue")) ||
+                   PathExists(JoinPath(media_pool_dir, stem + ".bin")) ||
+                   PathExists(JoinPath(media_pool_dir, stem + "_t2.bin")) ||
+                   PathExists(JoinPath(media_pool_dir, stem + "_audio"));
+        };
+        if (stem_in_use(disc_stem)) {
+            bool allocated = false;
             for (int dup = 2; dup <= 999; ++dup) {
                 std::string cand = item_slug + "_" + std::to_string(dup) + "_cd" + std::to_string(cd_index);
-                if (!PathExists(JoinPath(media_pool_dir, cand + ".cue")) &&
-                    !PathExists(JoinPath(media_pool_dir, cand + ".bin"))) {
+                if (!stem_in_use(cand)) {
                     disc_stem = cand;
+                    allocated = true;
                     break;
                 }
+            }
+            if (!allocated) {
+                return fail("Could not allocate a unique media_pool path for CD image: " + cue_path);
             }
         }
         std::string bin_base = disc_stem + ".bin";
@@ -343,21 +385,21 @@ bool ArchiveImporter::NormalizeMediaInSandbox(
         std::vector<std::string> copied_bins;
         if (!SanitizeCueSheet(cue_text, src_cue_dir, bin_base, audio_subdir, dest_audio,
                               rewritten_cue, has_redbook, cue_err,
-                              sandbox_dir, media_pool_dir, &copied_bins, bin_src_path)) {
-            out_error = cue_err;
-            return false;
+                              sandbox_dir, media_pool_dir, &copied_bins, bin_src_path, &created)) {
+            return fail(cue_err);
         }
         // Fallback if CUE referenced a missing stem but we located bin_src_path via stem fallback
         if (copied_bins.empty()) {
             if (!CopyFileStream(bin_src_path, dest_bin)) {
-                out_error = "Failed to copy CD image to media pool: " + bin_src_path;
-                return false;
+                created.push_back(dest_bin); // May be partially written
+                return fail("Failed to copy CD image to media pool: " + bin_src_path);
             }
+            created.push_back(dest_bin);
             copied_bins.push_back(bin_src_path);
         }
+        created.push_back(dest_cue);
         if (!WriteBytesToFile(dest_cue, reinterpret_cast<const uint8_t*>(rewritten_cue.data()), rewritten_cue.size())) {
-            out_error = "Failed to write normalized CUE sheet: " + dest_cue;
-            return false;
+            return fail("Failed to write normalized CUE sheet: " + dest_cue);
         }
 
         consumed_files.insert(ToLowerAscii(NormalizeSlashes(cue_path)));
@@ -424,18 +466,23 @@ bool ArchiveImporter::NormalizeMediaInSandbox(
             ++cd_index;
             std::string iso_base = item_slug + "_cd" + std::to_string(cd_index) + ".iso";
             if (PathExists(JoinPath(media_pool_dir, iso_base))) {
+                bool allocated = false;
                 for (int dup = 2; dup <= 999; ++dup) {
                     std::string cand = item_slug + "_" + std::to_string(dup) + "_cd" + std::to_string(cd_index) + ".iso";
                     if (!PathExists(JoinPath(media_pool_dir, cand))) {
                         iso_base = cand;
+                        allocated = true;
                         break;
                     }
                 }
+                if (!allocated) {
+                    return fail("Could not allocate a unique media_pool path for ISO image: " + fp);
+                }
             }
             std::string dest_iso = JoinPath(media_pool_dir, iso_base);
+            created.push_back(dest_iso);
             if (!CopyFileStream(fp, dest_iso)) {
-                out_error = "Failed to copy ISO image to media pool: " + fp;
-                return false;
+                return fail("Failed to copy ISO image to media pool: " + fp);
             }
             RemoveFileQuiet(fp);
 
@@ -464,14 +511,13 @@ bool ArchiveImporter::NormalizeMediaInSandbox(
                     }
                 }
                 if (!allocated) {
-                    out_error = "Could not allocate a unique media_pool path for floppy image: " + fp;
-                    return false;
+                    return fail("Could not allocate a unique media_pool path for floppy image: " + fp);
                 }
             }
             std::string dest_flp = JoinPath(media_pool_dir, flp_base);
+            created.push_back(dest_flp);
             if (!CopyFileStream(fp, dest_flp)) {
-                out_error = "Failed to copy floppy image to media pool: " + fp;
-                return false;
+                return fail("Failed to copy floppy image to media pool: " + fp);
             }
             RemoveFileQuiet(fp);
 
@@ -485,6 +531,9 @@ bool ArchiveImporter::NormalizeMediaInSandbox(
         }
     }
 
+    if (out_created_files) {
+        out_created_files->insert(out_created_files->end(), created.begin(), created.end());
+    }
     return true;
 }
 

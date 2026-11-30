@@ -157,6 +157,15 @@ bool ArchiveImporter::ExtractZipArchive(
         return false;
     }
 
+    // The central directory is metadata: 50000 entries of typical size fit well inside 64 MiB.
+    // Reject larger spans before allocating, so a crafted EOCD cannot size the buffer to the archive.
+    static const uint32_t kMaxCentralDirectoryBytes = 64U * 1024U * 1024U;
+    if (cd_size > kMaxCentralDirectoryBytes) {
+        std::fclose(f);
+        out_error = "ZIP Central Directory exceeds the metadata size limit";
+        return false;
+    }
+
     std::vector<uint8_t> cd(cd_size);
 #if defined(_WIN32)
     _fseeki64(f, static_cast<int64_t>(cd_offset), SEEK_SET);
@@ -256,7 +265,7 @@ bool ArchiveImporter::ExtractZipArchive(
         for (size_t i = 0; i < entries.size(); ++i) {
             std::string rel = entries[i].safe_path;
             if (!strip_prefix.empty()) {
-                if (!StartsWithLower(rel, ToLowerAscii(strip_prefix))) { all_share_top = false; break; }
+                if (rel.compare(0, strip_prefix.size(), strip_prefix) != 0) { all_share_top = false; break; }
                 rel = rel.substr(strip_prefix.size());
                 if (rel.empty()) continue;
             }
@@ -264,11 +273,11 @@ bool ArchiveImporter::ExtractZipArchive(
             if (slash == std::string::npos) {
                 if (!entries[i].is_dir) { all_share_top = false; break; }
                 if (common_top.empty()) common_top = rel;
-                else if (ToLowerAscii(common_top) != ToLowerAscii(rel)) { all_share_top = false; break; }
+                else if (common_top != rel) { all_share_top = false; break; }
             } else {
                 std::string top = rel.substr(0, slash);
                 if (common_top.empty()) common_top = top;
-                else if (ToLowerAscii(common_top) != ToLowerAscii(top)) { all_share_top = false; break; }
+                else if (common_top != top) { all_share_top = false; break; }
             }
         }
         if (all_share_top && !common_top.empty()) {
@@ -297,7 +306,11 @@ bool ArchiveImporter::ExtractZipArchive(
 
         std::string out_path = JoinPath(dest_dir, rel);
         if (em.is_dir) {
-            MakeDirRecursive(out_path);
+            if (!MakeDirRecursive(out_path)) {
+                std::fclose(f);
+                out_error = "Failed to create extracted directory: " + out_path;
+                return false;
+            }
             continue;
         }
 

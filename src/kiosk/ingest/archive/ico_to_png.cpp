@@ -19,6 +19,8 @@
 #include <set>
 #include <sstream>
 
+#include <zlib.h>
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -37,6 +39,45 @@
 #endif
 
 using namespace kiosk_import;
+
+namespace {
+
+uint32_t ReadBe32(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+} // anonymous namespace
+
+// A PNG frame is published as-is only when its chunk stream is complete: signature, IHDR first
+// (13 bytes, non-zero size), at least one IDAT, every chunk inside the frame with a matching
+// CRC, and IEND last. A truncated or corrupt frame is rejected rather than cached as an icon.
+bool ArchiveImporter::IsCompletePngStream(const uint8_t* data, size_t size) {
+    static const uint8_t kPngSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    if (!data || size < 8 + 25 + 12 || std::memcmp(data, kPngSig, 8) != 0) return false;
+    size_t pos = 8;
+    bool first = true;
+    bool saw_idat = false;
+    while (pos + 12 <= size) {
+        const uint32_t len = ReadBe32(data + pos);
+        if (len > size - pos - 12) return false;
+        const uint8_t* type = data + pos + 4;
+        const uint32_t want_crc = ReadBe32(data + pos + 8 + len);
+        const uint32_t got_crc = static_cast<uint32_t>(crc32(crc32(0L, Z_NULL, 0), type, static_cast<uInt>(len + 4)));
+        if (want_crc != got_crc) return false;
+        if (first) {
+            if (std::memcmp(type, "IHDR", 4) != 0 || len != 13) return false;
+            if (ReadBe32(type + 4) == 0 || ReadBe32(type + 8) == 0) return false;
+            first = false;
+        } else if (std::memcmp(type, "IDAT", 4) == 0) {
+            saw_idat = true;
+        } else if (std::memcmp(type, "IEND", 4) == 0) {
+            return saw_idat && len == 0;
+        }
+        pos += 12 + static_cast<size_t>(len);
+    }
+    return false;
+}
 
 bool ArchiveImporter::ExtractIcoToPng(const std::string& ico_path, const std::string& out_png_path) {
     std::vector<uint8_t> data;
@@ -60,6 +101,11 @@ bool ArchiveImporter::ExtractIcoToPng(const std::string& ico_path, const std::st
         uint32_t sz = ReadLe32(ent + 8);
         uint32_t off = ReadLe32(ent + 12);
         if (sz == 0 || static_cast<uint64_t>(off) + sz > data.size()) continue;
+        static const uint8_t kFramePngSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+        const uint8_t* frame = data.data() + off;
+        if (sz >= 8 && std::memcmp(frame, kFramePngSig, 8) == 0 && !IsCompletePngStream(frame, sz)) {
+            continue; // Truncated/corrupt PNG frame: fall back to the next-best layer
+        }
         uint64_t score = static_cast<uint64_t>(w) * h * 100ULL + bpp;
         if (score > best_score) {
             best_score = score;
