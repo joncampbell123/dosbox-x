@@ -603,6 +603,12 @@ Bitu SVGA_S3_ReadCRTC( Bitu reg, Bitu iolen) {
         return (uint8_t)(vga.svga.bank_read & 0x7f);
     case 0x6b:  // BIOS scratchpad: LFB address
         return vga.s3.reg_6b;
+    case 0x6c:  /* BIOS flags (S3 BIOS scratch). ViRGE/DX and ViRGE/GX: the Windows 98 mini-VDD S3.VXD takes
+                 * an 8A0xh chip only with bit 0 set and CR6D 0 or 1 (0 = the ViRGE's path), otherwise the
+                 * display adapter fails to start (Device Manager code 24). Fixed, as an S3 BIOS leaves it. */
+        return (s3Card == S3_ViRGEDX || s3Card == S3_ViRGEGX) ? 0x01 : 0x00;
+    case 0x6d:  /* BIOS flags (S3 BIOS scratch), see CR6C */
+        return 0x00;
     case 0x6f:  /* ViRGE/DX and ViRGE/GX share PCI ID 8A01h: bit 0 is set on the GX (Linux s3fb tells them
                  * apart by it). Other bits are not emulated. */
         return (s3Card == S3_ViRGEGX) ? 0x01 : 0x00;
