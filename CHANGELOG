@@ -333,6 +333,8 @@ Next version:
   - [AI] Fixed RPC debugger agent to compile on Linux, added Linux support code.
     Add option to prompt or not prompt for a folder.
     (joncampbell123)
+  - Fixed code bug that only enabled EXEPACK handling for OSFREE builds.
+    EXEPACK handling works again. (joncampbell123)
   - Voodoo (OpenGL): Triangles and fast fills are now clipped to the clip
     rectangle. A screen smaller than the Voodoo mode (320x240 centred in a
     Voodoo Graphics 512x384 mode) was drawn across the whole mode.

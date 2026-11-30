@@ -33,20 +33,21 @@
 #include "cpu.h"
 #include "menu.h"
 #include "crc32.h"
-#if defined(OSFREE)
+#if !defined(OSFREE)
 #include "exepack.h"
 #include "exepackv1.h"
 #include "exepackv2.h"
 #include "exepackv3.h"
 #include "exepackv4.h"
+#include "exepackv5.h"
 #endif
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 extern bool xms_init;
 extern bool a20_off_if_loading_low;
 #endif
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 Bitu XMS_EnableA20(bool enable);
 Bitu XMS_GetEnabledA20(void);
 #endif
@@ -528,7 +529,7 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 		}
 	}
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 	/* is this executable EXEPACK compressed (v1 check)? */
 	/* NTS: The reason for the "versions" is that I anticipate finding variations of EXEPACK in the wild
 	 *      depending on when the EXE was made and which version of the Microsoft linker was used, etc.
@@ -658,6 +659,32 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 					pkvars.signature = 0x4252;
 
 					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 4) detected");
+				}
+			}
+			else if (head.initIP == sizeof(EXEPACKVARSv5) && memimagesize >= sizeof(EXEPACKv5) && memcmp(loadbuf,EXEPACKv5,sizeof(EXEPACKv5)) == 0) {
+				/* Variant seen in "Adlib test" */
+				if (exepack_handling == EXEPACK_NONE) {
+					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected, doing nothing");
+				}
+				else if (exepack_handling == EXEPACK_A20OFF) {
+					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected, switching off A20 gate");
+					XMS_EnableA20(false);
+				}
+				else {
+					MEM_BlockRead(RunningProgramLoadAddress+exepkstart-sizeof(EXEPACKVARSv5),&pkvars,sizeof(EXEPACKVARSv5));
+					pkvars.mem_start = (RunningProgramLoadAddress >> 4u);
+					MEM_BlockWrite(RunningProgramLoadAddress+exepkstart-sizeof(EXEPACKVARSv5),&pkvars,sizeof(EXEPACKVARSv5));
+					packed_len = exepkstart-sizeof(EXEPACKVARSv5);
+					exevarssz = sizeof(EXEPACKVARSv5);
+					exepacksz = sizeof(EXEPACKv5); /* EXEPACK code + "Packed File is Corrupt" */
+					relocofs = 0x127;
+					exepack = true;
+
+					/* the code below expects the v1 struct so convert in place. skip_len is missing so put it in place and move aside "RB" */
+					pkvars.skip_len = 1;
+					pkvars.signature = 0x4252;
+
+					LOG(LOG_DOSMISC,LOG_DEBUG)("EXEPACK (variant 5) detected");
 				}
 			}
 		}
@@ -923,7 +950,7 @@ bool DOS_Execute(const char* name, PhysPt block_pt, uint16_t flags) {
 		}
 	}
 
-#if defined(OSFREE)
+#if !defined(OSFREE)
 	if (a20_off_if_loading_low && pspseg < 0x1000 && xms_init && XMS_GetEnabledA20() && !(cpu.cr0 & CR0_PROTECTION)/*not protected/vm86 mode*/) {
 		LOG(LOG_EXEC,LOG_DEBUG)("Program is being loaded below 64KB, disabling A20 gate to try to avoid some common crashes");
 		XMS_EnableA20(false);
