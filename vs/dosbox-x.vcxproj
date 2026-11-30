@@ -1760,6 +1760,24 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\kiosk\ui\view_carousel.cpp">
       <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
     </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_data.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_file_picker.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_grid.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_jobs.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_media_tab.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_modals.cpp">
+      <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
+    </ClCompile>
     <ClCompile Include="..\src\kiosk\ui\view_wizard.cpp">
       <ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>
     </ClCompile>
@@ -1848,6 +1866,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\kiosk\ui\input_router.h" />
     <ClInclude Include="..\src\kiosk\ui\view_watchdog.h" />
     <ClInclude Include="..\src\kiosk\ui\view_carousel.h" />
+    <ClInclude Include="..\src\kiosk\ui\carousel\carousel_internal.h" />
     <ClInclude Include="..\src\kiosk\ui\view_wizard.h" />
     <ClInclude Include="..\src\kiosk\ui\view_disk_caddy.h" />
     <ClInclude Include="..\src\kiosk\ui\runtime_overlay.h" />

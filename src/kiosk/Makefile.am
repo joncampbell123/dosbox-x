@@ -8,6 +8,10 @@ libkiosk_a_SOURCES = kiosk_main.cpp kiosk_main.h kiosk_types.h kiosk_frontend.h 
                      ui/input_router.cpp ui/input_router.h \
                      ui/view_watchdog.cpp ui/view_watchdog.h \
                      ui/view_carousel.cpp ui/view_carousel.h \
+                     ui/carousel/carousel_internal.h \
+                     ui/carousel/carousel_jobs.cpp ui/carousel/carousel_data.cpp \
+                     ui/carousel/carousel_grid.cpp ui/carousel/carousel_media_tab.cpp \
+                     ui/carousel/carousel_modals.cpp ui/carousel/carousel_file_picker.cpp \
                      ui/view_wizard.cpp ui/view_wizard.h \
                      ui/view_disk_caddy.cpp ui/view_disk_caddy.h \
                      ui/runtime_overlay.cpp ui/runtime_overlay.h \
