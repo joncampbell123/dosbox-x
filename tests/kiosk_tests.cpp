@@ -3892,6 +3892,13 @@ TEST(KioskPhase7Test, CueSanitizerAndIsoNormalizer) {
     std::remove((pool_dir + "/homm2_cd1.cue").c_str());
     std::remove((pool_dir + "/homm2_cd1.bin").c_str());
     std::remove((pool_dir + "/homm2_cd2.iso").c_str());
+    // A previous run's audio dir marks the homm2_cd1 stem as taken: clear it as well
+    std::remove((pool_dir + "/homm2_cd1_audio/track02.ogg").c_str());
+#if defined(_WIN32)
+    _rmdir((pool_dir + "/homm2_cd1_audio").c_str());
+#else
+    rmdir((pool_dir + "/homm2_cd1_audio").c_str());
+#endif
 
     // Create mock .inst + .gog + audio track
     std::vector<TestZipFileSpec> specs;
@@ -4028,6 +4035,476 @@ TEST(KioskPhase7Test, GogMetadataJsonIcoAndCruftSanitizer) {
     }
     EXPECT_EQ(ArchiveImporter::DetectSourceFormat(fake_inno), IngestSourceFormat::GOG_INNOSETUP);
     std::remove(fake_inno.c_str());
+}
+
+// ----------------------------------------------------------------------------
+// Import hardening (PR #11 review): JSON scoping, ZIP wrapper/limits, ICO frames, CUE parsing,
+// media_pool cleanup and name exhaustion
+// ----------------------------------------------------------------------------
+
+namespace {
+
+bool HdFileExists(const std::string& path) {
+    std::ifstream f(path.c_str(), std::ios::binary);
+    return f.is_open();
+}
+
+std::string HdReadFile(const std::string& path) {
+    std::ifstream f(path.c_str(), std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+bool HdWriteFile(const std::string& path, const std::string& data) {
+    std::ofstream f(path.c_str(), std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) return false;
+    f << data;
+    return f.good();
+}
+
+} // anonymous namespace
+
+TEST(KioskImportHardeningTest, GogMetadataUsesRootFieldsAndStringAwarePlayTasks) {
+    // A nested "name" precedes the root one, and task arguments contain ']' and '}'
+    const std::string gog_json =
+        "\xEF\xBB\xBF{\n"
+        "  \"dependencies\": { \"name\": \"DOSBox runtime\" },\n"
+        "  \"name\": \"Indiana Jones\",\n"
+        "  \"gameId\": \"1207666283\",\n"
+        "  \"playTasks\": [\n"
+        "    { \"category\": \"game\", \"name\": \"Fallback\", \"path\": \"FALLBACK.EXE\" },\n"
+        "    { \"category\": \"game\", \"isPrimary\": true, \"path\": \"ATLANTIS.EXE\",\n"
+        "      \"arguments\": \"-label \\\"[demo]\\\" -cfg {x}\" }\n"
+        "  ]\n"
+        "}";
+    IngestMetadata meta;
+    ASSERT_TRUE(ArchiveImporter::ParseGogInfoJson(gog_json, meta));
+    EXPECT_EQ(meta.title, "Indiana Jones");
+    EXPECT_EQ(meta.gog_game_id, "1207666283");
+    EXPECT_EQ(meta.primary_play_task_path, "ATLANTIS.EXE");
+    EXPECT_EQ(meta.primary_play_task_args, "-label \"[demo]\" -cfg {x}");
+
+    // A name that exists only inside a nested object is not the game's title
+    IngestMetadata nested_only;
+    EXPECT_FALSE(ArchiveImporter::ParseGogInfoJson("{\"support\": {\"name\": \"Not The Game\"}}", nested_only));
+    EXPECT_TRUE(nested_only.title.empty());
+
+    // Without a primary task, the first "game" task is still the fallback
+    IngestMetadata fallback;
+    ASSERT_TRUE(ArchiveImporter::ParseGogInfoJson(
+        "{\"name\":\"X\",\"playTasks\":[{\"category\":\"tool\",\"path\":\"SETUP.EXE\"},"
+        "{\"category\":\"game\",\"path\":\"GAME.EXE\",\"arguments\":\"]\"}]}", fallback));
+    EXPECT_EQ(fallback.primary_play_task_path, "GAME.EXE");
+    EXPECT_EQ(fallback.primary_play_task_args, "]");
+}
+
+TEST(KioskImportHardeningTest, ZipWrapperStripRequiresSameCaseComponent) {
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_zipcase";
+    const std::string zip_path = base_tmp + ".zip";
+    const std::string out_dir = base_tmp + "_out";
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"Pack/RUN.EXE", StrToBytes("MZ_RUN"), false});
+    specs.push_back({"pack/DATA.TXT", StrToBytes("data"), false});
+    ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+
+    std::string err;
+    ASSERT_TRUE(ArchiveImporter::ExtractZipArchive(zip_path, out_dir, err)) << err;
+    // "Pack" and "pack" are different directories on a case-sensitive host: nothing is stripped
+    EXPECT_FALSE(HdFileExists(out_dir + "/RUN.EXE"));
+    EXPECT_TRUE(HdFileExists(out_dir + "/Pack/RUN.EXE"));
+    EXPECT_TRUE(HdFileExists(out_dir + "/pack/DATA.TXT"));
+
+    std::remove((out_dir + "/Pack/RUN.EXE").c_str());
+    std::remove((out_dir + "/pack/DATA.TXT").c_str());
+    std::remove(zip_path.c_str());
+}
+
+TEST(KioskImportHardeningTest, ZipRejectsOversizedCentralDirectoryBeforeAllocating) {
+    const std::string zip_path = KioskHost::GetSessionDispatchImagePath() + ".hd_zipcd.zip";
+    const uint32_t cd_size = 64U * 1024U * 1024U + 1U;
+    {
+        std::ofstream f(zip_path.c_str(), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(f.is_open());
+        f.seekp(static_cast<std::streamoff>(cd_size)); // Sparse where supported: no 64 MiB write
+        const uint8_t eocd[22] = {
+            0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0,
+            static_cast<uint8_t>(cd_size), static_cast<uint8_t>(cd_size >> 8),
+            static_cast<uint8_t>(cd_size >> 16), static_cast<uint8_t>(cd_size >> 24),
+            0, 0, 0, 0, 0, 0};
+        f.write(reinterpret_cast<const char*>(eocd), sizeof(eocd));
+        ASSERT_TRUE(f.good());
+    }
+    std::string err;
+    EXPECT_FALSE(ArchiveImporter::ExtractZipArchive(zip_path, zip_path + "_out", err));
+    EXPECT_NE(err.find("metadata size limit"), std::string::npos) << err;
+    std::remove(zip_path.c_str());
+}
+
+TEST(KioskImportHardeningTest, ZipReportsDirectoryEntryThatCannotBeCreated) {
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_zipdir";
+    const std::string zip_path = base_tmp + ".zip";
+    const std::string out_dir = base_tmp + "_out";
+    std::remove((out_dir + "/blocker").c_str());
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"blocker", StrToBytes("a file where a directory is expected"), false});
+    specs.push_back({"blocker/sub/", std::vector<uint8_t>(), false});
+    ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+
+    std::string err;
+    EXPECT_FALSE(ArchiveImporter::ExtractZipArchive(zip_path, out_dir, err));
+    EXPECT_NE(err.find("Failed to create extracted directory"), std::string::npos) << err;
+    std::remove((out_dir + "/blocker").c_str());
+    std::remove(zip_path.c_str());
+}
+
+TEST(KioskImportHardeningTest, PngStreamMustDecodeToTheIhdrSize) {
+    auto be32 = [](uint32_t v) {
+        std::string s(4, '\0');
+        s[0] = static_cast<char>(v >> 24); s[1] = static_cast<char>(v >> 16);
+        s[2] = static_cast<char>(v >> 8);  s[3] = static_cast<char>(v);
+        return s;
+    };
+    auto chunk = [&](const char* type, const std::string& body) {
+        std::string tb = std::string(type, 4) + body;
+        const uLong crc = crc32(crc32(0L, Z_NULL, 0), reinterpret_cast<const Bytef*>(tb.data()), static_cast<uInt>(tb.size()));
+        return be32(static_cast<uint32_t>(body.size())) + tb + be32(static_cast<uint32_t>(crc));
+    };
+    auto zip = [](const std::string& raw) {
+        uLongf out_len = compressBound(static_cast<uLong>(raw.size()));
+        std::string out(out_len, '\0');
+        EXPECT_EQ(compress(reinterpret_cast<Bytef*>(&out[0]), &out_len, reinterpret_cast<const Bytef*>(raw.data()),
+                           static_cast<uLong>(raw.size())), Z_OK);
+        out.resize(out_len);
+        return out;
+    };
+    auto check = [](const std::string& png, size_t* stream_size = nullptr) {
+        return ArchiveImporter::IsCompletePngStream(reinterpret_cast<const uint8_t*>(png.data()), png.size(), stream_size);
+    };
+    const std::string sig("\x89PNG\r\n\x1A\n", 8);
+    // 2x2 RGBA8, non-interlaced: 2 scanlines of (filter byte + 8 bytes)
+    const std::string ihdr = chunk("IHDR", be32(2) + be32(2) + std::string("\x08\x06\x00\x00\x00", 5));
+    const std::string raw = std::string(1, '\0') + std::string(8, '\x7F') + std::string(1, '\x01') + std::string(8, '\x10');
+    const std::string iend = chunk("IEND", "");
+
+    const std::string good = sig + ihdr + chunk("IDAT", zip(raw)) + iend;
+    size_t stream_size = 0;
+    EXPECT_TRUE(check(good, &stream_size));
+    EXPECT_EQ(stream_size, good.size());
+
+    // IDAT split across two consecutive chunks is still one stream
+    const std::string z = zip(raw);
+    EXPECT_TRUE(check(sig + ihdr + chunk("IDAT", z.substr(0, 3)) + chunk("IDAT", z.substr(3)) + iend));
+
+    // Empty IDAT (valid CRC), corrupt IDAT data, short image data and a bad filter byte are rejected
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", "") + iend));
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", std::string("\x78\x9C\xFF\xFF\xFF\xFF", 6)) + iend));
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", zip(raw.substr(0, 9))) + iend));
+    std::string bad_filter = raw;
+    bad_filter[9] = '\x05';
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", zip(bad_filter)) + iend));
+    // Non-consecutive IDAT chunks and an invalid depth/colour combination are rejected
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", z.substr(0, 3)) + chunk("tEXt", std::string("k\0v", 3)) + chunk("IDAT", z.substr(3)) + iend));
+    const std::string bad_ihdr = chunk("IHDR", be32(2) + be32(2) + std::string("\x03\x06\x00\x00\x00", 5));
+    EXPECT_FALSE(check(sig + bad_ihdr + chunk("IDAT", zip(raw)) + iend));
+
+    // Bytes after IEND are not part of the stream: accepted, but excluded from stream_size
+    stream_size = 0;
+    EXPECT_TRUE(check(good + "TRAILING", &stream_size));
+    EXPECT_EQ(stream_size, good.size());
+    // Bytes after the end of the zlib stream inside IDAT are ignored, as PNG decoders do
+    EXPECT_TRUE(check(sig + ihdr + chunk("IDAT", zip(raw) + "pad") + iend));
+    // A second IHDR is rejected
+    EXPECT_FALSE(check(sig + ihdr + ihdr + chunk("IDAT", zip(raw)) + iend));
+    // Unknown ancillary chunks (lowercase first letter) are skipped, before and after the image data
+    EXPECT_TRUE(check(sig + ihdr + chunk("zzZz", "x") + chunk("IDAT", zip(raw)) + chunk("abCd", "") + iend));
+    // Standard ancillary chunks (here gAMA) are accepted too
+    EXPECT_TRUE(check(sig + ihdr + chunk("gAMA", be32(45455)) + chunk("IDAT", zip(raw)) + iend));
+    // An unknown critical chunk (uppercase first letter) makes the PNG undecodable
+    EXPECT_FALSE(check(sig + ihdr + chunk("ABCD", "") + chunk("IDAT", zip(raw)) + iend));
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", zip(raw)) + chunk("XyZw", "x") + iend));
+    // Chunk types must be four ASCII letters
+    EXPECT_FALSE(check(sig + ihdr + chunk("ab1d", "") + chunk("IDAT", zip(raw)) + iend));
+
+    // Scanline layouts other than 8-bit RGBA. Raw data is all-zero rows with filter type 0.
+    auto hdr = [&](uint32_t w, uint32_t h, uint8_t depth, uint8_t color, uint8_t interlace) {
+        std::string body = be32(w) + be32(h);
+        body += static_cast<char>(depth);
+        body += static_cast<char>(color);
+        body += std::string(2, '\0');
+        body += static_cast<char>(interlace);
+        return chunk("IHDR", body);
+    };
+    auto png_of = [&](const std::string& ihdr_chunk, const std::string& extra, size_t raw_bytes) {
+        return sig + ihdr_chunk + extra + chunk("IDAT", zip(std::string(raw_bytes, '\0'))) + iend;
+    };
+    // Adam7 3x3 RGBA8: passes 1x1, -, -, 1x1, 2x1, 1x2, 3x1 -> 5 + 5 + 9 + 2*5 + 13 = 42 bytes
+    EXPECT_TRUE(check(png_of(hdr(3, 3, 8, 6, 1), "", 42)));
+    EXPECT_FALSE(check(png_of(hdr(3, 3, 8, 6, 1), "", 39)));  // the non-interlaced size
+    EXPECT_TRUE(check(png_of(hdr(3, 3, 8, 6, 0), "", 39)));   // 3 rows of 1 + 12
+    // 1-bit greyscale 3x1: one row of 1 + 1 bytes
+    EXPECT_TRUE(check(png_of(hdr(3, 1, 1, 0, 0), "", 2)));
+    EXPECT_FALSE(check(png_of(hdr(3, 1, 1, 0, 0), chunk("PLTE", std::string(6, '\x20')), 2))); // PLTE forbidden for grey
+    // 16-bit RGB 1x1: one row of 1 + 6 bytes
+    EXPECT_TRUE(check(png_of(hdr(1, 1, 16, 2, 0), "", 7)));
+    EXPECT_FALSE(check(png_of(hdr(1, 1, 16, 2, 0), "", 4)));
+    // 4-bit palette 2x1: one row of 1 + 1 bytes; PLTE is required, sized 1..16 entries, before IDAT
+    const std::string pal2 = chunk("PLTE", std::string(6, '\x40'));
+    EXPECT_TRUE(check(png_of(hdr(2, 1, 4, 3, 0), pal2, 2)));
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 4, 3, 0), "", 2)));
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 4, 3, 0), chunk("PLTE", std::string(17 * 3, '\x40')), 2)));
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 4, 3, 0), chunk("PLTE", std::string(5, '\x40')), 2)));
+    EXPECT_FALSE(check(sig + hdr(2, 1, 4, 3, 0) + chunk("IDAT", zip(std::string(2, '\0'))) + pal2 + iend));
+    // 256x256 RGBA8 inflates in several 64 KiB pieces; scanline 63 spans the first boundary
+    {
+        const size_t row = 1 + 256 * 4;
+        std::string big(row * 256, '\0');
+        EXPECT_TRUE(check(png_of(hdr(256, 256, 8, 6, 0), "", big.size())));
+        std::string bad_after_boundary = big;
+        bad_after_boundary[64 * row] = '\x05'; // first filter byte after the 65536-byte piece
+        EXPECT_FALSE(check(sig + hdr(256, 256, 8, 6, 0) + chunk("IDAT", zip(bad_after_boundary)) + iend));
+        EXPECT_FALSE(check(png_of(hdr(256, 256, 8, 6, 0), "", big.size() - 1)));
+        EXPECT_FALSE(check(png_of(hdr(256, 256, 8, 6, 0), "", big.size() + 1)));
+    }
+    // Invalid depth for palette images, and an image too large for an icon frame
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 16, 3, 0), pal2, 5)));
+    EXPECT_FALSE(check(png_of(hdr(65535, 65535, 8, 6, 0), "", 16)));
+}
+
+TEST(KioskImportHardeningTest, IcoEmbeddedPngMustBeComplete) {
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_ico";
+    const std::string src_png = base_tmp + "_src.png";
+    std::vector<uint8_t> rgba(4U * 4U * 4U, 0xFF);
+    ASSERT_TRUE(ImageCrawler::WriteRgbaPng(src_png, 4, 4, rgba));
+    const std::string png = HdReadFile(src_png);
+    ASSERT_GT(png.size(), 57U);
+    EXPECT_TRUE(ArchiveImporter::IsCompletePngStream(reinterpret_cast<const uint8_t*>(png.data()), png.size()));
+
+    auto build_ico = [](const std::string& frame) {
+        std::string ico;
+        const uint8_t hdr[6] = {0, 0, 1, 0, 1, 0};
+        ico.append(reinterpret_cast<const char*>(hdr), 6);
+        const uint32_t sz = static_cast<uint32_t>(frame.size());
+        const uint8_t ent[16] = {4, 4, 0, 0, 1, 0, 32, 0,
+                                 static_cast<uint8_t>(sz), static_cast<uint8_t>(sz >> 8),
+                                 static_cast<uint8_t>(sz >> 16), static_cast<uint8_t>(sz >> 24),
+                                 22, 0, 0, 0};
+        ico.append(reinterpret_cast<const char*>(ent), 16);
+        ico += frame;
+        return ico;
+    };
+
+    const std::string good_ico = base_tmp + "_good.ico";
+    const std::string good_out = base_tmp + "_good.png";
+    std::remove(good_out.c_str());
+    ASSERT_TRUE(HdWriteFile(good_ico, build_ico(png)));
+    EXPECT_TRUE(ArchiveImporter::ExtractIcoToPng(good_ico, good_out));
+    EXPECT_EQ(HdReadFile(good_out), png);
+
+    // Truncated frame (IEND cut off) and a corrupted chunk CRC are both rejected, nothing written
+    const std::string bad_out = base_tmp + "_bad.png";
+    std::string truncated = png.substr(0, png.size() - 12);
+    std::string corrupt = png;
+    corrupt[corrupt.size() - 20] = static_cast<char>(corrupt[corrupt.size() - 20] ^ 0x5A);
+    const std::string frames[2] = {truncated, corrupt};
+    for (int i = 0; i < 2; ++i) {
+        const std::string bad_ico = base_tmp + "_bad" + std::to_string(i) + ".ico";
+        std::remove(bad_out.c_str());
+        ASSERT_TRUE(HdWriteFile(bad_ico, build_ico(frames[i])));
+        EXPECT_FALSE(ArchiveImporter::ExtractIcoToPng(bad_ico, bad_out)) << "frame " << i;
+        EXPECT_FALSE(HdFileExists(bad_out)) << "frame " << i;
+        std::remove(bad_ico.c_str());
+    }
+
+    // A frame with bytes after IEND is published without them
+    {
+        const std::string padded_ico = base_tmp + "_padded.ico";
+        const std::string padded_out = base_tmp + "_padded.png";
+        std::remove(padded_out.c_str());
+        ASSERT_TRUE(HdWriteFile(padded_ico, build_ico(png + std::string(16, '\0'))));
+        EXPECT_TRUE(ArchiveImporter::ExtractIcoToPng(padded_ico, padded_out));
+        EXPECT_EQ(HdReadFile(padded_out), png);
+        std::remove(padded_ico.c_str());
+        std::remove(padded_out.c_str());
+    }
+
+    // A truncated 256px PNG layer next to a valid smaller DIB layer: the DIB layer is used
+    {
+        std::string ico;
+        const uint8_t hdr[6] = {0, 0, 1, 0, 2, 0};
+        ico.append(reinterpret_cast<const char*>(hdr), 6);
+        const uint32_t png_sz = static_cast<uint32_t>(truncated.size());
+        const uint32_t dib_sz = 40U + 2U * 2U * 4U + 2U * 4U; // header + 2x2 32bpp XOR + AND mask
+        const uint32_t png_off = 6U + 32U;
+        const uint32_t dib_off = png_off + png_sz;
+        const uint8_t ent_png[16] = {0, 0, 0, 0, 1, 0, 32, 0,
+                                     static_cast<uint8_t>(png_sz), static_cast<uint8_t>(png_sz >> 8),
+                                     static_cast<uint8_t>(png_sz >> 16), static_cast<uint8_t>(png_sz >> 24),
+                                     static_cast<uint8_t>(png_off), static_cast<uint8_t>(png_off >> 8), 0, 0};
+        const uint8_t ent_dib[16] = {2, 2, 0, 0, 1, 0, 32, 0,
+                                     static_cast<uint8_t>(dib_sz), 0, 0, 0,
+                                     static_cast<uint8_t>(dib_off), static_cast<uint8_t>(dib_off >> 8), 0, 0};
+        ico.append(reinterpret_cast<const char*>(ent_png), 16);
+        ico.append(reinterpret_cast<const char*>(ent_dib), 16);
+        ico += truncated;
+        std::string dib(dib_sz, '\0');
+        dib[0] = 40;            // biSize
+        dib[4] = 2;             // width
+        dib[8] = 4;             // height (XOR + AND)
+        dib[12] = 1;            // planes
+        dib[14] = 32;           // bpp
+        for (size_t px = 40; px < 40 + 16; ++px) dib[px] = static_cast<char>(0x80);
+        ico += dib;
+        const std::string mixed_ico = base_tmp + "_mixed.ico";
+        const std::string mixed_out = base_tmp + "_mixed.png";
+        std::remove(mixed_out.c_str());
+        ASSERT_TRUE(HdWriteFile(mixed_ico, ico));
+        EXPECT_TRUE(ArchiveImporter::ExtractIcoToPng(mixed_ico, mixed_out));
+        const std::string mixed_png = HdReadFile(mixed_out);
+        EXPECT_TRUE(ArchiveImporter::IsCompletePngStream(reinterpret_cast<const uint8_t*>(mixed_png.data()), mixed_png.size()));
+        std::remove(mixed_ico.c_str());
+        std::remove(mixed_out.c_str());
+    }
+
+    std::remove(src_png.c_str());
+    std::remove(good_ico.c_str());
+    std::remove(good_out.c_str());
+}
+
+TEST(KioskImportHardeningTest, CueFileDirectivesParsedTheSameInBothPasses) {
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_cue";
+    const std::string pool_dir = base_tmp + "_pool";
+    std::remove((pool_dir + "/unq_cd1.cue").c_str());
+    std::remove((pool_dir + "/unq_cd1.bin").c_str());
+    std::remove((pool_dir + "/wav_cd1.cue").c_str());
+    std::remove((pool_dir + "/wav_cd1.bin").c_str());
+
+    // 1. Unquoted FILE operand: launch.cue -> disc.bin (no launch.bin / launch.gog stem match)
+    {
+        const std::string sandbox = base_tmp + "_unq";
+        std::vector<TestZipFileSpec> specs;
+        specs.push_back({"launch.cue", StrToBytes("FILE disc.bin BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n"), false});
+        specs.push_back({"disc.bin", BuildSyntheticIso9660Bytes("UNQUOTED"), false});
+        const std::string zip_path = sandbox + ".zip";
+        ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+        std::string err;
+        ASSERT_TRUE(ArchiveImporter::ExtractZipArchive(zip_path, sandbox, err)) << err;
+        std::vector<NormalizedMediaEntry> entries;
+        ASSERT_TRUE(ArchiveImporter::NormalizeMediaInSandbox(sandbox, "unq", pool_dir, entries, err)) << err;
+        ASSERT_EQ(entries.size(), 1U);
+        EXPECT_EQ(entries[0].media_type, "CDROM_CUE");
+        EXPECT_EQ(entries[0].volume_label, "UNQUOTED");
+        std::remove(zip_path.c_str());
+    }
+
+    // 2. A WAVE track named like a binary never becomes the disc image
+    {
+        const std::string sandbox = base_tmp + "_wav";
+        std::vector<TestZipFileSpec> specs;
+        specs.push_back({"wav.cue", StrToBytes("FILE \"binary.wav\" WAVE\n  TRACK 01 AUDIO\n"
+                                               "FILE \"missing.bin\" BINARY\n  TRACK 02 MODE1/2048\n"), false});
+        specs.push_back({"binary.wav", StrToBytes("RIFF_mock_wave"), false});
+        const std::string zip_path = sandbox + ".zip";
+        ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+        std::string err;
+        ASSERT_TRUE(ArchiveImporter::ExtractZipArchive(zip_path, sandbox, err)) << err;
+        std::vector<NormalizedMediaEntry> entries;
+        ASSERT_TRUE(ArchiveImporter::NormalizeMediaInSandbox(sandbox, "wav", pool_dir, entries, err)) << err;
+        EXPECT_TRUE(entries.empty());
+        EXPECT_FALSE(HdFileExists(pool_dir + "/wav_cd1.bin"));
+        std::remove((sandbox + "/wav.cue").c_str());
+        std::remove((sandbox + "/binary.wav").c_str());
+        std::remove(zip_path.c_str());
+    }
+    std::remove((pool_dir + "/unq_cd1.cue").c_str());
+    std::remove((pool_dir + "/unq_cd1.bin").c_str());
+}
+
+TEST(KioskImportHardeningTest, MediaNormalizerCleansUpFailuresAndNeverOverwritesPoolMedia) {
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_media";
+    const std::string pool_dir = base_tmp + "_pool";
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(pool_dir));
+
+    // 1. Multi-track CUE whose second BIN is missing: track 1 was already copied, then removed
+    {
+        std::remove((pool_dir + "/multi_cd1.bin").c_str());
+        std::remove((pool_dir + "/multi_cd1.cue").c_str());
+        const std::string sandbox = base_tmp + "_multi";
+        std::vector<TestZipFileSpec> specs;
+        specs.push_back({"multi.cue", StrToBytes("FILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2048\n"
+                                                 "FILE \"t2.bin\" BINARY\n  TRACK 02 MODE1/2048\n"), false});
+        specs.push_back({"t1.bin", BuildSyntheticIso9660Bytes("MULTI"), false});
+        const std::string zip_path = sandbox + ".zip";
+        ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+        std::string err;
+        ASSERT_TRUE(ArchiveImporter::ExtractZipArchive(zip_path, sandbox, err)) << err;
+        std::vector<NormalizedMediaEntry> entries;
+        std::vector<std::string> created;
+        EXPECT_FALSE(ArchiveImporter::NormalizeMediaInSandbox(sandbox, "multi", pool_dir, entries, err, &created));
+        EXPECT_NE(err.find("missing binary track"), std::string::npos) << err;
+        EXPECT_TRUE(entries.empty());
+        EXPECT_TRUE(created.empty());
+        EXPECT_FALSE(HdFileExists(pool_dir + "/multi_cd1.bin"));
+        EXPECT_FALSE(HdFileExists(pool_dir + "/multi_cd1.cue"));
+        EXPECT_TRUE(HdFileExists(sandbox + "/t1.bin")); // Sources are never removed on failure
+        std::remove((sandbox + "/t1.bin").c_str());
+        std::remove((sandbox + "/multi.cue").c_str());
+        std::remove(zip_path.c_str());
+    }
+
+    // 2. Every candidate ISO name is taken: fail instead of truncating existing pool media
+    {
+        const std::string first = pool_dir + "/full_cd1.iso";
+        std::remove((pool_dir + "/full_1000_cd1.iso").c_str());
+        ASSERT_TRUE(HdWriteFile(first, "EXISTING_POOL_MEDIA"));
+        for (int dup = 2; dup <= 999; ++dup) {
+            ASSERT_TRUE(HdWriteFile(pool_dir + "/full_" + std::to_string(dup) + "_cd1.iso", "x"));
+        }
+        const std::string sandbox = base_tmp + "_full";
+        std::vector<TestZipFileSpec> specs;
+        specs.push_back({"DISC.ISO", BuildSyntheticIso9660Bytes("FULL"), false});
+        const std::string zip_path = sandbox + ".zip";
+        ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+        std::string err;
+        ASSERT_TRUE(ArchiveImporter::ExtractZipArchive(zip_path, sandbox, err)) << err;
+        std::vector<NormalizedMediaEntry> entries;
+        EXPECT_FALSE(ArchiveImporter::NormalizeMediaInSandbox(sandbox, "full", pool_dir, entries, err));
+        EXPECT_NE(err.find("Could not allocate"), std::string::npos) << err;
+        EXPECT_EQ(HdReadFile(first), "EXISTING_POOL_MEDIA");
+        std::remove(first.c_str());
+        for (int dup = 2; dup <= 999; ++dup) {
+            std::remove((pool_dir + "/full_" + std::to_string(dup) + "_cd1.iso").c_str());
+        }
+        std::remove((sandbox + "/DISC.ISO").c_str());
+        std::remove(zip_path.c_str());
+    }
+}
+
+TEST_F(KioskDatabaseFixture, ImportFailureAfterMediaStageRemovesPoolFilesAndRows) {
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_import";
+    const std::string zip_path = base_tmp + ".zip";
+    const std::string data_root = base_tmp + "_root";
+    const std::string slug = ArchiveImporter::MakeSlug("Disc Only", 8);
+    const std::string pool_iso = data_root + "/media_pool/" + slug + "_cd1.iso";
+    std::remove(pool_iso.c_str());
+
+    // Media normalizes and registers, then the import fails: there is no launchable executable
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"GAME/goggame-1.info", StrToBytes("{\"name\":\"Disc Only\",\"gameId\":\"1\"}"), false});
+    specs.push_back({"GAME/DISC.ISO", BuildSyntheticIso9660Bytes("DISC_ONLY"), false});
+    specs.push_back({"GAME/README.TXT", StrToBytes("no executable here"), false});
+    ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+
+    IngestOptions opts;
+    opts.source_path = zip_path;
+    opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
+    opts.kiosk_data_root = data_root;
+    IngestResult res = ArchiveImporter::ImportArchive(opts);
+    EXPECT_FALSE(res.success);
+    EXPECT_NE(res.error_message.find("No launchable executable"), std::string::npos) << res.error_message;
+    EXPECT_EQ(res.media_registered_count, 1);              // The media stage did run...
+    EXPECT_TRUE(KioskDatabase::GetInstance().GetAllMedia().empty()); // ...and was rolled back
+    EXPECT_FALSE(HdFileExists(pool_iso));
+
+    std::remove(zip_path.c_str());
 }
 
 TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {

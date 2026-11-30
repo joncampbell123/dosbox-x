@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (step 3d, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -36,14 +36,14 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3) | `feat/kiosk-phase-9-part3` |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5); `KioskContext` (3d-6) next | PR #10 (`fcce75432`), `feat/kiosk-phase-9-part4` |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -103,10 +103,47 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 - `src/kiosk/services/library_service.{h,cpp}`: `KioskLibraryService` runs archive imports and machine software scans on the worker (one of each at a time). The carousel starts them and `KioskUI::NewFrame()` picks up results once per frame, so the UI thread never blocks on `ImageCrawler::ScanAndCatalogMachine` and `ViewCarousel` owns no threads.
 - A scan's shared lock does not exclude the guest pin, so the scan job refuses a guest-pinned image (`KioskFileSectorDevice::IsPinnedForGuestSession`) and `SynthesizeAndPrepareLaunch` refuses any launch onto an image an in-flight scan targets (`KioskLibraryService::IsScanTargetingImage`, matched by image identity, so two machines sharing one HDD are covered). A catalog item's play count is incremented only once its launch has succeeded.
 
-**Still to do** (the core→UI, USB-thread, import-thread and synchronous-scan items are done above):
-- Target layering: `host → db → services → ui`, with a `KioskContext` that owns the subsystems in place of the `GetInstance()` singletons. Introduce it incrementally.
-- Split `view_carousel.cpp` (~2.8k lines) and `archive_importer.cpp` (~2.9k lines: ZIP reader, JSON, ICO→PNG, process runner and pipeline) along the service lines.
-- Deferred from 3d-3 review: wrap a scan's catalog inserts in one transaction; a cancel token for long imports at shutdown.
+**3d-4 (done): `archive_importer.cpp` split along its stages.** The ~2.9k-line file now keeps only the pipeline (`ImportArchive`, data root, slug, container machine, ~660 lines). The rest moved to `src/kiosk/ingest/archive/`:
+- `import_util.{h,cpp}`: string, path and file helpers, moved from an anonymous namespace into `namespace kiosk_import` (default arguments now live in the header);
+- `json_fields.{h,cpp}` (goggame-*.info fields) and `process_runner.{h,cpp}` (`RunProcessCaptured`, innoextract);
+- `zip_reader.cpp`, `source_unpack.cpp` (format detection, innoextract discovery, GOG unpack), `metadata_harvest.cpp`, `ico_to_png.cpp`, `media_normalizer.cpp` (ISO labels, CUE sheets, media pool) and `hdd_inject.cpp` (Mode B).
+
+Pure move: the function bodies are unchanged and `archive_importer.h` is untouched. The process-runner and data-root fixes remain in step 5.
+
+**3d-5 (done): `view_carousel.cpp` split along its seams.** `view_carousel.cpp` keeps the singleton, search filter, modal reset and `HandleAction` (~200 lines). The rest moved to `src/kiosk/ui/carousel/`:
+- `carousel_jobs.cpp`: `PollBackgroundJobs` and the scan button/toast;
+- `carousel_data.cpp`: the pure data helpers (filter/sort, drive compatibility, slot order, add-to-pool). The query cache itself lives in `KioskUI` (`GetCached*`);
+- `carousel_grid.cpp`: procedural box art and machine cases, the catalog carousel and the Games/Applications/Machines tabs;
+- `carousel_modals.cpp`: context actions, session caddy, delete confirmation and archive import;
+- `carousel_media_tab.cpp`: the Media Pool tab with its edit-media, group and rename-group modals;
+- `carousel_file_picker.cpp`: the in-kiosk file picker. `carousel_internal.h` shares `ToLowerCopy`.
+
+Pure move; `view_carousel.h` is unchanged. Verified live in an isolated data root: a ZIP import, a machine software scan and the file picker all work from the carousel.
+
+**PR #11 review: import hardening.** CodeRabbit found ten long-standing defects in the code 3d-4 moved. They are fixed in a separate commit, with 9 regression tests (`KioskImportHardeningTest.*`, `ImportFailureAfterMediaStageRemovesPoolFilesAndRows`):
+- **GOG metadata:** fields are read from the root JSON object only, and `playTasks` is parsed string-aware (`]` / `}` inside arguments no longer truncate it).
+- **ZIP:**
+  - the central directory is capped at 64 MiB before allocation;
+  - wrapper stripping compares path components exactly, so `Pack/` and `pack/` are no longer merged on POSIX;
+  - a directory entry that cannot be created is an error.
+- **ICO:** an embedded PNG layer is used only when it would decode (`ArchiveImporter::IsCompletePngStream`):
+  - chunk CRCs, IHDR parameters and PLTE rules are checked;
+  - the IDAT stream is inflated in 64 KiB pieces to exactly the size the IHDR implies (Adam7-aware, capped at 4 MiB), with a valid filter byte on every scanline;
+  - bytes after IEND are dropped;
+  - frames are validated once per offset, at most 16 per ICO, so a crafted directory cannot multiply the work.
+
+  Otherwise the next-best layer wins.
+- **CUE:** both passes parse `FILE` through one parser, so unquoted operands resolve. The primary-track pre-scan matches the `BINARY` type token, not the whole line.
+- **media_pool:**
+  - name-suffix exhaustion fails instead of overwriting existing pool media;
+  - a CUE stem counts as taken when its extra tracks or audio dir exist;
+  - everything a failed import wrote into `media_pool` (files and catalog rows) is removed, including failures after the media stage (`MediaPoolGuard` in `ImportArchive`).
+
+**Still to do:**
+- **3d-6:** target layering `host → db → services → ui`, with a `KioskContext` that owns the subsystems in place of the `GetInstance()` singletons. Introduce it incrementally (shape to be agreed first).
+- Deferred from 3d-3 review, moved to step 5:
+  - wrap a scan's catalog inserts in one transaction. `KioskDatabase` has no transaction API, and a transaction held across a scan on the worker would interleave with main-thread writes on the same connection. This belongs with the `busy_timeout` and transactional-publish work;
+  - a cancel token for long imports at shutdown. This overlaps the subprocess-runner rework.
 
 ### Step 4: upstream footprint
 - **Behaviour changes in kiosk builds even without `-kiosk-mode`:**
@@ -134,6 +171,7 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 
   `archive_importer` also re-implements `KioskHost`'s path helpers.
 - **DB robustness:**
+  - wrap a machine scan's catalog inserts in one transaction (deferred from 3d-3; needs a `KioskDatabase` transaction API that is safe against main-thread writes);
   - add `PRAGMA user_version` migrations (today there is a blind `ALTER TABLE` in `kiosk_db.cpp`);
   - set `busy_timeout`;
   - show a UI warning when the DB falls back to `:memory:`;

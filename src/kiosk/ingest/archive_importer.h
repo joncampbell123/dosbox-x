@@ -58,7 +58,7 @@ struct IngestResult {
     std::string archetype_id;
     std::string title;
     std::string deployed_path;                                 // Container dir (Mode A) or C:\GAMES\<SLUG> (Mode B)
-    int media_registered_count = 0;
+    int media_registered_count = 0;                            // Registered before any rollback (0 media remain on failure)
     int caddy_bindings_count = 0;
     int config_files_patched = 0;
 };
@@ -89,6 +89,10 @@ public:
     // Stage 1B & 1C: Metadata harvesting, icon conversion & wrapper cruft sanitization
     static bool ParseGogInfoJson(const std::string& json_text, IngestMetadata& out_meta);
     static bool ExtractIcoToPng(const std::string& ico_path, const std::string& out_png_path);
+    // True when data starts with a PNG that would decode: chunk CRCs, IHDR parameters, and an
+    // IDAT stream that inflates to exactly the IHDR size with valid filter bytes. out_stream_size
+    // receives the PNG length through IEND (trailing bytes excluded).
+    static bool IsCompletePngStream(const uint8_t* data, size_t size, size_t* out_stream_size = nullptr);
     static bool HarvestMetadata(
         const std::string& sandbox_dir,
         IngestMetadata& out_meta,
@@ -112,14 +116,17 @@ public:
         const std::string& sandbox_root = "",
         const std::string& dest_bin_dir = "",
         std::vector<std::string>* out_copied_source_bins = nullptr,
-        const std::string& fallback_primary_bin = ""
+        const std::string& fallback_primary_bin = "",
+        std::vector<std::string>* out_created_files = nullptr   // Destination files/dirs written
     );
     static bool NormalizeMediaInSandbox(
         const std::string& sandbox_dir,
         const std::string& item_slug,
         const std::string& media_pool_dir,
         std::vector<NormalizedMediaEntry>& out_entries,
-        std::string& out_error
+        std::string& out_error,
+        // On success, receives every media_pool file/dir written (on failure they are removed)
+        std::vector<std::string>* out_created_files = nullptr
     );
 
     // Stage 4B helpers: Mode B config path patching & userspace FAT16/FAT32 HDD injection

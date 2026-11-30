@@ -8,6 +8,10 @@ libkiosk_a_SOURCES = kiosk_main.cpp kiosk_main.h kiosk_types.h kiosk_frontend.h 
                      ui/input_router.cpp ui/input_router.h \
                      ui/view_watchdog.cpp ui/view_watchdog.h \
                      ui/view_carousel.cpp ui/view_carousel.h \
+                     ui/carousel/carousel_internal.h \
+                     ui/carousel/carousel_jobs.cpp ui/carousel/carousel_data.cpp \
+                     ui/carousel/carousel_grid.cpp ui/carousel/carousel_media_tab.cpp \
+                     ui/carousel/carousel_modals.cpp ui/carousel/carousel_file_picker.cpp \
                      ui/view_wizard.cpp ui/view_wizard.h \
                      ui/view_disk_caddy.cpp ui/view_disk_caddy.h \
                      ui/runtime_overlay.cpp ui/runtime_overlay.h \
@@ -21,5 +25,11 @@ libkiosk_a_SOURCES = kiosk_main.cpp kiosk_main.h kiosk_types.h kiosk_frontend.h 
                      ingest/archive_importer.cpp ingest/archive_importer.h \
                      ingest/usb_bridge.cpp ingest/usb_bridge.h \
                      ingest/media_inspector.cpp ingest/media_inspector.h \
+                     ingest/archive/import_util.cpp ingest/archive/import_util.h \
+                     ingest/archive/json_fields.cpp ingest/archive/json_fields.h \
+                     ingest/archive/process_runner.cpp ingest/archive/process_runner.h \
+                     ingest/archive/zip_reader.cpp ingest/archive/source_unpack.cpp \
+                     ingest/archive/metadata_harvest.cpp ingest/archive/ico_to_png.cpp \
+                     ingest/archive/media_normalizer.cpp ingest/archive/hdd_inject.cpp \
                      services/job_worker.cpp services/job_worker.h \
                      services/library_service.cpp services/library_service.h
