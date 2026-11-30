@@ -21,5 +21,11 @@ libkiosk_a_SOURCES = kiosk_main.cpp kiosk_main.h kiosk_types.h kiosk_frontend.h 
                      ingest/archive_importer.cpp ingest/archive_importer.h \
                      ingest/usb_bridge.cpp ingest/usb_bridge.h \
                      ingest/media_inspector.cpp ingest/media_inspector.h \
+                     ingest/archive/import_util.cpp ingest/archive/import_util.h \
+                     ingest/archive/json_fields.cpp ingest/archive/json_fields.h \
+                     ingest/archive/process_runner.cpp ingest/archive/process_runner.h \
+                     ingest/archive/zip_reader.cpp ingest/archive/source_unpack.cpp \
+                     ingest/archive/metadata_harvest.cpp ingest/archive/ico_to_png.cpp \
+                     ingest/archive/media_normalizer.cpp ingest/archive/hdd_inject.cpp \
                      services/job_worker.cpp services/job_worker.h \
                      services/library_service.cpp services/library_service.h
