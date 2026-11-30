@@ -1,4 +1,13 @@
 Next version:
+  - [AI] Paging: a word or dword write that crosses a page boundary checks
+    both pages before it writes anything, so a page fault on either page
+    leaves memory unchanged as on the CPU. Before, the bytes on the first
+    page were already written when the second page faulted, and the
+    restarted instruction worked on half updated data. Windows XP's loader
+    relocated a DLL with ADD [mem],reg across a copy-on-write page this way,
+    which broke Windows Product Activation's integrity check: the first
+    boot stayed at "Please wait..." instead of showing the Welcome screen.
+    (joncampbell123)
   - [AI] CPU: CMPXCHG sets all arithmetic flags (CF, PF, AF, SF, ZF, OF)
     as CMP of the accumulator with the destination does, not only ZF, in
     the normal, simple, full and dynamic_rec cores (dynamic_x86 already

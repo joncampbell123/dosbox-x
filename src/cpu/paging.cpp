@@ -1560,6 +1560,65 @@ public:
 
 static InitPageUserROHandler init_page_handler_userro;
 
+/* A write that crosses a page boundary must leave both pages unchanged when either page faults:
+ * the CPU translates both pages before it writes anything. The unaligned write functions
+ * (memory.cpp) write a byte at a time, so they call this for both pages first. Otherwise a fault
+ * on the second page (not present, or read-only such as copy-on-write) left the bytes on the
+ * first page written, and the restarted instruction worked on half updated data: Windows XP's
+ * loader applies the relocation fixups with ADD [mem],reg, and a fixup that crosses into a
+ * copy-on-write page got part of its delta twice.
+ *
+ * Nothing happens when the TLB already maps the page for writing, or maps it with a handler that
+ * does not fault on writes (the dirty bit foiler, devices). Otherwise the page tables are checked
+ * as InitPage does and the same page fault is raised (prepared, if prepare_only). Returns true
+ * when prepare_only and a page fault was prepared. */
+bool PAGING_CheckWritable(const LinearPt lin_addr,const bool prepare_only) {
+	if (!paging.enabled) return false;
+
+	for (;;) {
+		if (get_tlb_write(lin_addr) != nullptr) return false;
+
+		const PageHandler *wh = get_tlb_writehandler(lin_addr);
+		if (wh != &init_page_handler && wh != &init_page_handler_userro && wh != &exception_handler) return false;
+
+		const bool isUser = ((cpu.cpl & cpu.mpl) == 3);
+		const PhysPt dirEntryAddr = GetPageDirectoryEntryAddr(lin_addr);
+		X86PageEntry dir_entry, table_entry;
+		PhysPt entryAddr = dirEntryAddr;
+		Bitu faultcode = 2u | (isUser ? 4u : 0u); /* not present, writing */
+		bool fault = false;
+
+		dir_entry.load = phys_readd(dirEntryAddr);
+		if (!dir_entry.dirblock.p) {
+			fault = true;
+		}
+		else {
+			uint8_t result;
+
+			if (do_pse && dir_entry.dirblock.ps) { // 4MB PSE page
+				result = page_access_bits(dir_entry);
+			}
+			else {
+				entryAddr = GetPageTableEntryAddr(lin_addr, dir_entry);
+				table_entry.load = phys_readd(entryAddr);
+				if (!table_entry.block.p) fault = true;
+				else result = page_access_bits(dir_entry, table_entry);
+			}
+
+			if (!fault && fault_table[result | 8u | (isUser ? 4u : 0u) | (paging.wp ? 16u : 0u)]) {
+				faultcode |= 1u; /* protection violation */
+				fault = true;
+			}
+		}
+
+		if (!fault) return false;
+
+		PAGING_NewPageFault(lin_addr, entryAddr, prepare_only, faultcode);
+		if (prepare_only) return true;
+		/* the guest handled the page fault (recursive mode): check again */
+	}
+}
+
 bool PAGING_ForcePageInit(LinearPt lin_addr) {
 	PageHandler * const handler = get_tlb_readhandler((PhysPt)lin_addr);
 	if (handler==&init_page_handler) {

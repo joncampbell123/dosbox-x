@@ -460,6 +460,10 @@ bool mem_unalignedreadd_checked(const LinearPt address,uint32_t * const val);
 bool mem_unalignedwritew_checked(const LinearPt address,uint16_t const val);
 bool mem_unalignedwrited_checked(const LinearPt address,uint32_t const val);
 
+/* raise (or with prepare_only, prepare) the page fault a write to lin_addr would cause, without
+ * writing. For writes that cross a page boundary, see paging.cpp */
+bool PAGING_CheckWritable(const LinearPt lin_addr,const bool prepare_only);
+
 static INLINE HostPt get_tlb_read(const LinearPt address) {
 	return paging.tlb.read[address>>12];
 }

@@ -1404,12 +1404,22 @@ uint32_t mem_unalignedreadd(LinearPt address) {
 }
 
 
+/* A write that crosses a page boundary checks both pages before it writes any byte, so that a
+ * page fault leaves memory unchanged as on the CPU (see PAGING_CheckWritable). */
 void mem_unalignedwritew(LinearPt address,uint16_t val) {
+    if ((address & 0xfffu) == 0xfffu) {
+        PAGING_CheckWritable(address,false);
+        PAGING_CheckWritable((address & ~0xfffu) + 0x1000u,false);
+    }
     mem_writeb_inline(address,   (uint8_t)val);val>>=8u;
     mem_writeb_inline(address+1u,(uint8_t)val);
 }
 
 void mem_unalignedwrited(LinearPt address,uint32_t val) {
+    if ((address & 0xfffu) > 0xffcu) {
+        PAGING_CheckWritable(address,false);
+        PAGING_CheckWritable((address & ~0xfffu) + 0x1000u,false);
+    }
     mem_writeb_inline(address,   (uint8_t)val);val>>=8u;
     mem_writeb_inline(address+1u,(uint8_t)val);val>>=8u;
     mem_writeb_inline(address+2u,(uint8_t)val);val>>=8u;
@@ -1436,6 +1446,10 @@ bool mem_unalignedreadd_checked(LinearPt address, uint32_t * val) {
 }
 
 bool mem_unalignedwritew_checked(LinearPt address,uint16_t val) {
+    if ((address & 0xfffu) == 0xfffu) {
+        if (PAGING_CheckWritable(address,true)) return true;
+        if (PAGING_CheckWritable((address & ~0xfffu) + 0x1000u,true)) return true;
+    }
     if (mem_writeb_checked(address,(uint8_t)(val & 0xff))) return true;
     val>>=8;
     if (mem_writeb_checked(address+1,(uint8_t)(val & 0xff))) return true;
@@ -1443,6 +1457,10 @@ bool mem_unalignedwritew_checked(LinearPt address,uint16_t val) {
 }
 
 bool mem_unalignedwrited_checked(LinearPt address,uint32_t val) {
+    if ((address & 0xfffu) > 0xffcu) {
+        if (PAGING_CheckWritable(address,true)) return true;
+        if (PAGING_CheckWritable((address & ~0xfffu) + 0x1000u,true)) return true;
+    }
     if (mem_writeb_checked(address,(uint8_t)(val & 0xff))) return true;
     val>>=8;
     if (mem_writeb_checked(address+1,(uint8_t)(val & 0xff))) return true;
