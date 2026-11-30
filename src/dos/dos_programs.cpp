@@ -6531,7 +6531,12 @@ class IMGMOUNT : public Program {
 						if (res) {
 							temp_line = paths[0];
 							continue;
-						} else if ((!DOS_MakeName(DOS_QuotedWord(tmp).c_str(), fullname, &dummy) || strncmp(Drives[dummy]->GetInfo(), "local directory", 15)) && !qmount) {
+						} else if (!DOS_MakeName(DOS_QuotedWord(tmp).c_str(), fullname, &dummy)) {
+							/* the drive index is only written when the name is read, and a GUI
+							 * mount used to go on with it unwritten */
+							if (!qmount) WriteOut(MSG_Get(usedef?"PROGRAM_IMGMOUNT_DEFAULT_NOT_FOUND":"PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE"));
+							return false;
+						} else if (strncmp(Drives[dummy]->GetInfo(), "local directory", 15) && !qmount) {
 							WriteOut(MSG_Get(usedef?"PROGRAM_IMGMOUNT_DEFAULT_NOT_FOUND":"PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE"));
 							return false;
 						}
