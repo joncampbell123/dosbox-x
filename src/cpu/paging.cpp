@@ -482,10 +482,13 @@ private:
 			dir_entry.load = phys_readd(GetPageDirectoryEntryAddr(addr));
 			if (!dir_entry.dirblock.p) E_Exit("Undesired situation 1 in exception handler.");
 
-			if (do_pse && dir_entry.dirblock.ps) E_Exit("PSE and Exception not yet supported");//TODO
-
-			// page table entry
-			tableaddr = GetPageTableEntryAddr(addr, dir_entry);
+			if (do_pse && dir_entry.dirblock.ps) {
+				// 4MB PSE page: the entry to update/check is the page directory entry itself (see PAGING_NewPageFault)
+				tableaddr = GetPageDirectoryEntryAddr(addr);
+			} else {
+				// page table entry
+				tableaddr = GetPageTableEntryAddr(addr, dir_entry);
+			}
 			//Bitu d_index=(addr >> 12) >> 10;
 			//tableaddr=(paging.base.page<<12) | (d_index<<2);
 		} 
@@ -809,6 +812,18 @@ initpage_retry:
 
 			if (do_pse && dir_entry.dirblock.ps) { // 4MB PSE page
 				const uint8_t result = page_access_bits(dir_entry);
+
+				// Access rights check, as for 4KB pages below: raise the protection fault here, before
+				// the accessed/dirty bits are set (the CPU doesn't set them on a faulting access).
+				const uint8_t ft_index = result | (writing ? 8u : 0u) | (isUser ? 4u : 0u) | (paging.wp ? 16u : 0u);
+
+				if (GCC_UNLIKELY(fault_table[ft_index])) {
+					PAGING_NewPageFault(lin_addr, dirEntryAddr, prepare_only,
+						1u | (writing ? 2u : 0u) | (isUser ? 4u : 0u));
+
+					if (prepare_only) return true;
+					else goto initpage_retry; // unlikely to happen?
+				}
 
 				// save load to see if it changed later
 				const uint32_t dir_load = dir_entry.load;
