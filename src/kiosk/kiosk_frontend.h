@@ -8,6 +8,7 @@
 #include <vector>
 
 typedef union SDL_Event SDL_Event;
+struct KioskContext;
 
 // What the kiosk core (KioskManager) needs from its presentation layer. The UI provides the
 // implementation (KioskUI::GetFrontend) and sdlmain installs it with
@@ -18,7 +19,8 @@ class KioskFrontend {
 public:
     virtual ~KioskFrontend() {}
 
-    virtual bool InitializeHeadless() = 0;         // Context setup only (no window yet)
+    // Context setup only (no window yet). ctx is KioskManager's and outlives the frontend.
+    virtual bool InitializeHeadless(const KioskContext& ctx) = 0;
     virtual void Shutdown() = 0;                   // Background jobs have already finished
     virtual bool HasDisplay() const = 0;           // A window/GL backend is attached
     virtual std::string GetToolkitVersion() const = 0;

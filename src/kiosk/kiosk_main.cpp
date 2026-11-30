@@ -196,7 +196,7 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
 
     // 3. Initialize the UI context (headless phase; the window attaches later)
     if (m_frontend != nullptr) {
-        if (!m_frontend->InitializeHeadless()) {
+        if (!m_frontend->InitializeHeadless(m_ctx)) {
             LOG_MSG("KIOSK: Warning: UI headless initialization failed");
         }
         m_frontend->OnCatalogChanged();

@@ -11,6 +11,7 @@
 #include <vector>
 
 struct SDL_Window;
+struct KioskContext;
 class KioskFrontend;
 typedef union SDL_Event SDL_Event;
 
@@ -32,7 +33,12 @@ public:
     static KioskFrontend& GetFrontend();
 
     bool Initialize(SDL_Window* window = nullptr, void* gl_context = nullptr);
+    // Headless setup. The UI reaches the core subsystems through ctx (Phase 9 step 3d-6), which
+    // must outlive it; the no-argument form uses KioskManager's context.
+    bool InitializeContext(const KioskContext& ctx);
     bool InitializeContext();
+    // The core subsystems: the context given to InitializeContext(), or KioskManager's before that
+    const KioskContext& GetCoreContext() const;
     bool InitializeBackend(SDL_Window* window, void* gl_context);
     void ShutdownBackend();
     void Shutdown();
@@ -90,6 +96,7 @@ private:
     void RenderSettingsTab();
     void RenderToastOverlay(float delta_sec);
 
+    const KioskContext* m_core = nullptr;    // Set by InitializeContext(); not owned
     bool m_context_initialized = false;
     bool m_backend_initialized = false;
     std::atomic<uint64_t> m_cache_generation{1};
