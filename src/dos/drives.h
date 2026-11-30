@@ -62,6 +62,8 @@ public:
 	
 	static void SaveState( std::ostream& stream );
 	static void LoadState( std::istream& stream );
+
+    static void CloseSearches(uint16_t psp);
 	
 private:
 	static struct DriveInfo {
@@ -86,6 +88,7 @@ public:
 	bool FindFirst(const char * _dir,DOS_DTA & dta,bool fcb_findfirst=false) override;
 	bool FindNext(DOS_DTA & dta) override;
     void FindClose(uint16_t handle) override;
+    void CloseSearches(uint16_t psp) override;
 	bool SetFileAttr(const char * name,uint16_t attr) override;
 	bool GetFileAttr(const char * name,uint16_t * attr) override;
 	bool GetFileAttrEx(char* name, struct stat *status) override;

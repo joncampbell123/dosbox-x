@@ -2049,6 +2049,12 @@ void localDrive::FindClose(uint16_t handle)
     ldir[handle].clear();
 }
 
+/* Release directory searches owned by a process. */
+void localDrive::CloseSearches(uint16_t psp)
+{
+    dirCache.FindCloseByPSP(psp);
+}
+
 void localDrive::remove_special_file_from_disk(const char* dosname, const char* operation) {
 #if !defined (WIN32)
 	std::string newname = create_filename_of_special_operation(dosname, operation, true);
