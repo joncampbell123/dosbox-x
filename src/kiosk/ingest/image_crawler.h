@@ -124,10 +124,14 @@ public:
     );
 
     // Scans a registered machine's primary_hdd_path and persists deduplicated SCANNED items to KioskDatabase.
+    // expected_hdd_path (optional): the image the caller guarded (launch refusal, guest-pin check).
+    // When set, the scan fails instead of reading a different image if the machine's HDD path
+    // changed since the caller captured it.
     static bool ScanAndCatalogMachine(
         const std::string& machine_id,
         const std::string& icon_cache_dir,
-        CrawlSummary& out_summary
+        CrawlSummary& out_summary,
+        const std::string& expected_hdd_path = ""
     );
 
     // Heuristic filters (public for unit testing)

@@ -15,11 +15,12 @@ if ($repoRoot -and (Test-Path $repoRoot)) {
 
 Write-Host "[pre-commit] Checking staged changes against Kiosk architectural constraints..." -ForegroundColor Cyan
 
-# 1. Get staged files (Added, Copied, Modified)
-$stagedFiles = @(git diff --cached --name-only --diff-filter=ACM)
+# 1. Get staged files (Added, Copied, Modified, Renamed: a rename's destination is new content
+#    in its new place, so every rule checks it, and a rename-only commit is never skipped)
+$stagedFiles = @(git diff --cached --name-only --diff-filter=ACMR)
 if ($stagedFiles.Count -eq 0) {
     # If commit was run with -a, check unstaged modified files as well
-    $stagedFiles = @(git diff --name-only --diff-filter=ACM)
+    $stagedFiles = @(git diff --name-only --diff-filter=ACMR)
 }
 
 if ($stagedFiles.Count -eq 0) {
@@ -151,7 +152,30 @@ if ($docFiles.Count -gt 0 -and (Test-Path "src/kiosk/kiosk_db.cpp")) {
     }
 }
 
-# 6. Report results
+# 6. Rule 5: Layering. Kiosk core (everything under src/kiosk/ outside ui/) must not include
+# UI headers; it reaches the UI only through KioskFrontend / KioskNotices (kiosk_frontend.h).
+foreach ($file in $stagedFiles) {
+    if (($file -like "src/kiosk/*.cpp" -or $file -like "src/kiosk/*.h" -or
+         $file -like "src/kiosk/**/*.cpp" -or $file -like "src/kiosk/**/*.h") -and
+        $file -notlike "src/kiosk/ui/*") {
+        $rawIndexContent = git show ":$file" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $null -ne $rawIndexContent) {
+            $lines = $rawIndexContent -split "`r?`n"
+            $lineNum = 0
+            foreach ($line in $lines) {
+                $lineNum++
+                if ($line -match '^\s*#\s*include\s*["<]([^">]+)[">]') {
+                    $inc = $Matches[1]
+                    if ($inc -match '(^|[/\\])ui[/\\]') {
+                        $violations.Add("$file : Line $lineNum includes UI header '$inc'. Kiosk core must not depend on src/kiosk/ui/ (use kiosk_frontend.h).")
+                    }
+                }
+            }
+        }
+    }
+}
+
+# 7. Report results
 if ($violations.Count -gt 0) {
     Write-Host "[pre-commit] FAILED: Architectural constraint violations found:" -ForegroundColor Red
     foreach ($v in $violations) {

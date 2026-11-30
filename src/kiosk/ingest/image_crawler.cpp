@@ -1899,7 +1899,8 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
 bool ImageCrawler::ScanAndCatalogMachine(
     const std::string& machine_id,
     const std::string& icon_cache_dir,
-    CrawlSummary& out_summary
+    CrawlSummary& out_summary,
+    const std::string& expected_hdd_path
 ) {
     out_summary = CrawlSummary();
     KioskDatabase& db = KioskDatabase::GetInstance();
@@ -1915,6 +1916,10 @@ bool ImageCrawler::ScanAndCatalogMachine(
     }
     if (mach.primary_hdd_path.empty()) {
         out_summary.error_message = "Machine has no primary HDD image configured";
+        return false;
+    }
+    if (!expected_hdd_path.empty() && !KioskFileSectorDevice::IsSameImage(mach.primary_hdd_path, expected_hdd_path)) {
+        out_summary.error_message = "the machine's disk image changed after the scan was requested";
         return false;
     }
 

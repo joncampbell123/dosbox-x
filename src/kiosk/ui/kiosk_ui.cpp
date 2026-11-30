@@ -10,6 +10,7 @@
 #include "runtime_overlay.h"
 #include "../kiosk_main.h"
 #include "../kiosk_db.h"
+#include "../kiosk_frontend.h"
 #include "../kiosk_host.h"
 #include "logging.h"
 #include "imgui.h"
@@ -206,6 +207,13 @@ bool KioskUI::ProcessEvent(const SDL_Event* event) {
 
 void KioskUI::NewFrame() {
     if (!m_context_initialized) return;
+    // Notices posted by core services / worker threads; draining before this frame's UI code
+    // runs lets a toast raised during the frame win. One toast at a time: newest wins.
+    std::vector<KioskNotice> notices;
+    if (KioskNotices::TakeAll(notices)) {
+        ShowToast(notices.back().message, notices.back().duration_sec);
+    }
+    ViewCarousel::GetInstance().PollBackgroundJobs(); // Finished background imports / scans
     if (m_backend_initialized && m_window) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
@@ -287,6 +295,31 @@ void KioskUI::SetActiveTab(KioskHubTab tab) {
 void KioskUI::ShowToast(const std::string& message, float duration_sec) {
     m_toast_message = message;
     m_toast_timer = (duration_sec > 0.0f) ? duration_sec : 2.5f;
+}
+
+void KioskUI::QueueToast(const std::string& message, float duration_sec) {
+    if (message.empty()) return;
+    if (m_toast_timer <= 0.0f || m_toast_message.empty()) {
+        ShowToast(message, duration_sec);
+        return;
+    }
+    m_toast_queue.push_back(std::make_pair(message, duration_sec));
+    while (m_toast_queue.size() > static_cast<size_t>(kMaxQueuedToasts)) {
+        m_toast_queue.pop_front();
+    }
+}
+
+void KioskUI::TickToasts(float delta_sec) {
+    if (m_toast_timer > 0.0f && !m_toast_message.empty()) {
+        m_toast_timer -= delta_sec;
+        if (m_toast_timer > 0.0f) return;
+    }
+    m_toast_timer = 0.0f;
+    m_toast_message.clear();
+    if (!m_toast_queue.empty()) {
+        ShowToast(m_toast_queue.front().first, m_toast_queue.front().second);
+        m_toast_queue.pop_front();
+    }
 }
 
 void KioskUI::RenderCrtBackdrop() {
@@ -561,13 +594,8 @@ void KioskUI::RenderSettingsTab() {
 }
 
 void KioskUI::RenderToastOverlay(float delta_sec) {
+    TickToasts(delta_sec);
     if (m_toast_timer <= 0.0f || m_toast_message.empty()) return;
-    m_toast_timer -= delta_sec;
-    if (m_toast_timer <= 0.0f) {
-        m_toast_timer = 0.0f;
-        m_toast_message.clear();
-        return;
-    }
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 pos = vp ? ImVec2(vp->WorkPos.x + vp->WorkSize.x - 24.0f, vp->WorkPos.y + vp->WorkSize.y - 54.0f)
@@ -743,6 +771,39 @@ void KioskUI::CompositeActiveState() {
 
 std::string KioskUI::GetImGuiVersion() const {
     return IMGUI_VERSION;
+}
+
+namespace {
+
+// The UI side of the core's KioskFrontend port (installed by sdlmain)
+class KioskUiFrontend : public KioskFrontend {
+public:
+    bool InitializeHeadless() override {
+        KioskUI& ui = KioskUI::GetInstance();
+        return ui.IsInitialized() || ui.Initialize(nullptr, nullptr);
+    }
+    void Shutdown() override { KioskUI::GetInstance().Shutdown(); }
+    bool HasDisplay() const override { return KioskUI::GetInstance().IsBackendInitialized(); }
+    std::string GetToolkitVersion() const override { return "ImGui " + KioskUI::GetInstance().GetImGuiVersion(); }
+    void OnCatalogChanged() override { KioskUI::GetInstance().InvalidateCatalogCache(); }
+    void OnPreBootLoopBegin() override { KioskInputRouter::GetInstance().InitializeControllers(); }
+    void OnPreBootLoopEnd() override { KioskInputRouter::GetInstance().ShutdownControllers(); }
+    void OnInputDeviceEvent(const SDL_Event& event) override {
+        KioskInputRouter::GetInstance().ProcessSDLEvent(event, false);
+    }
+    void OnEnterRuntimeOverlay() override { RuntimeOverlay::GetInstance().OnEnterOverlay(); }
+};
+
+} // anonymous namespace
+
+KioskFrontend& KioskUI::GetFrontend() {
+    // Construct the UI singletons the adapter forwards to first, so they outlive it
+    (void)KioskUI::GetInstance();
+    (void)KioskInputRouter::GetInstance();
+    (void)ViewCarousel::GetInstance();
+    (void)RuntimeOverlay::GetInstance();
+    static KioskUiFrontend frontend;
+    return frontend;
 }
 
 #endif // defined(C_KIOSK)

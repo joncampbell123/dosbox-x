@@ -432,7 +432,7 @@ std::string ViewWizard::GenerateMachineUuid(const std::string& seed) {
     std::random_device rd;
     const uint64_t r1 = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
     const uint64_t r2 = (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
-    const uint64_t h = static_cast<uint64_t>(DiskCaddyView::ComputeStringCrc32(seed));
+    const uint64_t h = static_cast<uint64_t>(MediaInspector::ComputeStringCrc32(seed));
     const uint64_t hi = r1 ^ now_ns ^ (seq * 0x9E3779B97F4A7C15ULL);
     const uint64_t lo = r2 ^ (h << 32) ^ (seq * 0xBF58476D1CE4E5B9ULL);
 

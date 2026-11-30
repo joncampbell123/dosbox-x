@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (part 2, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (step 3d, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -35,15 +35,15 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **2** | One crash-safe FAT layer (`src/kiosk/fs/fat_volume.*`) replacing 3 FAT stacks (C2); per-image locks; guest-session HDD pin | ✅ Done | `316e3ac22`, `3d925d09a`, `e0177999f`, `14d9f1051`, `939ed52e1` (PR #8) |
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
-| **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | `feat/kiosk-phase-9-part2` |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | ⬜ Next | — |
+| **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3) | `feat/kiosk-phase-9-part3` |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -88,18 +88,25 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 - **Tests:** the synthesizer tests build `AutoexecInputs` directly. `AutoexecInputsDriveUsbMountsWithoutGlobalState` covers escaped USB bindings, the DOCUMENTS flag and path validation, the dispatch floppy and the installer boot. `SessionFilesShareOneRuntimeDirectory` covers the session paths.
 
 ### Step 3d: service layer and threading
-- Remaining core→UI dependencies in `KioskManager`:
-  - `KioskUI::InvalidateCatalogCache()` at Initialize and session return;
-  - toasts;
-  - `ViewCarousel::WaitForPendingImport()` in `Shutdown()`;
-  - the constructor that force-constructs 7 singletons.
-- Remaining USB bridge→UI dependencies: toasts, `RuntimeOverlay` drive eject, and `DiskCaddyView::InspectMediaFile` called on the worker thread.
-- Threading to fix:
-  - `KioskUsbBridge::PollEventsNonBlocking` starts a new `std::thread` every 500 ms;
-  - the import thread is owned by `ViewCarousel` (`view_carousel.cpp` ~1870);
-  - `ImageCrawler::ScanAndCatalogMachine` runs synchronously on the UI thread (`view_carousel.cpp` ~897, ~1408).
-- Target layering: `host → db → services (Launch / Media / Import, one job worker) → ui`, with a `KioskContext` that owns the subsystems in place of the 13 `GetInstance()` singletons. Introduce it incrementally.
+
+**3d-1 (done): the core no longer depends on the UI.**
+- `src/kiosk/kiosk_frontend.h` defines the port: `KioskFrontend` (headless init, shutdown, display check, catalog-changed, pre-boot loop begin/end, input-device hotplug, overlay entry) and `KioskNotices`, a thread-safe bounded toast queue that `KioskUI::NewFrame()` drains.
+- `sdlmain` installs `KioskUI::GetFrontend()` with `KioskManager::SetFrontend()` (core singleton first, so static teardown destroys the UI before the DB). Without a frontend the manager runs headless. `~KioskManager` detaches the frontend before its `Shutdown()`.
+- `kiosk_main.cpp` and `usb_bridge.cpp` include no `ui/` headers. The bridge posts toasts to `KioskNotices` (`KioskUI::ShowToast` is not thread-safe) and ejects drives backed by a removed volume through `DriveManager` directly. The runtime overlay refreshes its drive list, and explains the eject, when the bridge's change revision moves.
+- Media inspection moved from `ui/view_disk_caddy.cpp` to core `src/kiosk/ingest/media_inspector.{h,cpp}` (`MediaInspector`).
+- `.githooks/pre-commit.ps1` rejects `ui/` includes in core files.
+
+**3d-2 (done): one persistent USB scan worker.** `KioskUsbBridge` used to join and start a new `std::thread` on every 500 ms poll. One worker now starts on first dispatch and waits on a condition variable; `Shutdown()` joins it. A routine poll during a pass is dropped and a forced rescan is queued, as before. Thread-start failures and exceptions in a pass are logged instead of crashing the hub. Verified live: the relaunched hub held a constant thread count while polling.
+
+**3d-3 (done): one background job worker; imports and scans leave the UI.**
+- `src/kiosk/services/job_worker.{h,cpp}`: `KioskJobWorker`, one lazily started thread running jobs in submission order. `Shutdown()` (from `KioskManager::Shutdown()`, before the DB closes) finishes MUST_FINISH jobs (imports) and drops queued DROPPABLE ones (scans); its static destructor only joins the running job.
+- `src/kiosk/services/library_service.{h,cpp}`: `KioskLibraryService` runs archive imports and machine software scans on the worker (one of each at a time). The carousel starts them and `KioskUI::NewFrame()` picks up results once per frame, so the UI thread never blocks on `ImageCrawler::ScanAndCatalogMachine` and `ViewCarousel` owns no threads.
+- A scan's shared lock does not exclude the guest pin, so the scan job refuses a guest-pinned image (`KioskFileSectorDevice::IsPinnedForGuestSession`) and `SynthesizeAndPrepareLaunch` refuses any launch onto an image an in-flight scan targets (`KioskLibraryService::IsScanTargetingImage`, matched by image identity, so two machines sharing one HDD are covered). A catalog item's play count is incremented only once its launch has succeeded.
+
+**Still to do** (the core→UI, USB-thread, import-thread and synchronous-scan items are done above):
+- Target layering: `host → db → services → ui`, with a `KioskContext` that owns the subsystems in place of the `GetInstance()` singletons. Introduce it incrementally.
 - Split `view_carousel.cpp` (~2.8k lines) and `archive_importer.cpp` (~2.9k lines: ZIP reader, JSON, ICO→PNG, process runner and pipeline) along the service lines.
+- Deferred from 3d-3 review: wrap a scan's catalog inserts in one transaction; a cancel token for long imports at shutdown.
 
 ### Step 4: upstream footprint
 - **Behaviour changes in kiosk builds even without `-kiosk-mode`:**
@@ -150,6 +157,18 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 - Add Phase 5–8 retrospectives, ADRs for steps 2, 3 and 6, and extend the user guide past Phase 4.
 - `.vcxproj.filters` lists neither `src/kiosk/fs/` nor `src/kiosk/ingest/`.
 - `.agents/skills/github-pr-review` scripts fail under Windows PowerShell 5 (HTTP 400 JSON). Document `pwsh` or fix the scripts.
+
+### Backlog: functional bugs found during testing (outside the hardening refactor)
+Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs have merged.
+
+- **Software scan files every DOS program as a game** (found testing PR #10, 2026-11-30).
+  - *Cause:* the DOS tree walker in `ImageCrawler::ScanDiskImage` (`image_crawler.cpp` ~1867) sets `item_type = "GAME"` for every DOS binary without a `software_signatures` match; only Win16/Win32 binaries default to `APPLICATION`. The seeded signatures are the five `IGNORE_SYSTEM` extenders, so in practice WordPerfect, Lotus 1-2-3, Norton Commander, Turbo Pascal etc. all land under Games.
+  - Win9x `.LNK` discovery always says `APPLICATION` (even under a Start Menu "Games" folder); Win3.1 `.GRP` discovery says `GAME` only when the group title contains "GAME".
+  - A rescan never changes an existing item's `item_type` (duplicates are skipped), and there is no UI to change it, so a wrong guess is permanent today.
+  - *Proposed fix:*
+    1. Classify unsigned DOS candidates by a known-application executable list (`WP.EXE`, `123.EXE`, `NC.EXE`, `TURBO.EXE`, `QBASIC.EXE`, `DPAINT.EXE`, …), then by the nearest matching folder name walking up from the executable (`UTILS`, `APPS`, `TOOLS`, `WP51`, `LOTUS`, `NC` → application; `GAMES`, `SIERRA` → game); otherwise keep today's DOS→game / Windows→application default. Consider the `.LNK` Start Menu folder the same way.
+    2. Add "Move to Applications" / "Move to Games" to the catalog item context menu (`UpdateCatalogItem`); rescans already preserve it.
+    3. Tests: classification table (exe name, folder precedence, defaults) and the manual move surviving a rescan.
 
 ## 5. Known limitations and open risks
 

@@ -3,6 +3,7 @@
 #if defined(C_KIOSK)
 
 #include "view_carousel.h"
+#include "../services/library_service.h"
 #include "kiosk_ui.h"
 #include "view_disk_caddy.h"
 #include "../kiosk_main.h"
@@ -55,8 +56,8 @@ std::string ShortArchetypeTag(const std::string& archetype_id) {
 }
 
 std::string GenerateSimpleMediaUuid(const std::string& seed) {
-    const uint32_t h1 = DiskCaddyView::ComputeStringCrc32(seed);
-    const uint32_t h2 = DiskCaddyView::ComputeStringCrc32(seed + "_media_pool");
+    const uint32_t h1 = MediaInspector::ComputeStringCrc32(seed);
+    const uint32_t h2 = MediaInspector::ComputeStringCrc32(seed + "_media_pool");
     char buf[40];
     std::snprintf(buf, sizeof(buf), "med-%08x-%04x-4%03x-8%03x-%08x",
                   h1,
@@ -96,44 +97,64 @@ ViewCarousel& ViewCarousel::GetInstance() {
 }
 
 ViewCarousel::~ViewCarousel() {
-    WaitForPendingImport();
+    // Background imports/scans belong to KioskJobWorker, which KioskManager::Shutdown() drains
 }
 
-void ViewCarousel::WaitForPendingImport() {
-    if (m_import_worker.joinable()) {
-        m_import_worker.join();
-    }
-}
+void ViewCarousel::PollBackgroundJobs() {
+    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    KioskUI& ui = KioskUI::GetInstance();
+    // An import and the scan queued behind it can both finish before the next frame; the toast
+    // shows one message at a time, so report them together rather than letting one replace the other
+    std::string toast;
+    float toast_sec = 0.0f;
 
-void ViewCarousel::PollImportCompletion() {
-    if (m_import_in_progress.load()) return;
-
-    bool finished = false;
     IngestResult done_res;
-    {
-        std::lock_guard<std::mutex> lock(m_import_mutex);
-        if (m_import_result_ready) {
-            finished = true;
-            done_res = m_import_result;
-            m_import_result_ready = false;
+    if (svc.TakeImportResult(done_res)) {
+        if (done_res.success) {
+            ui.InvalidateCatalogCache();
+            toast = "Imported '" + done_res.title + "' (" + done_res.archetype_id + ")";
+            toast_sec = 3.0f;
+            m_import_path_buf[0] = '\0';
+            m_import_status_msg.clear();
+            m_show_import_modal = false;
+        } else {
+            m_import_status_msg = "Import failed: " + done_res.error_message;
+            toast = m_import_status_msg;
+            toast_sec = 4.0f;
         }
     }
-    if (!finished) return;
 
-    if (m_import_worker.joinable()) {
-        m_import_worker.join();
+    MachineScanResult scan;
+    if (svc.TakeScanResult(scan)) {
+        toast += (toast.empty() ? "" : "\n") + KioskLibraryService::DescribeScanResult(scan);
+        toast_sec = (toast_sec > 0.0f) ? 6.0f : 4.0f;
     }
-    KioskUI& ui = KioskUI::GetInstance();
-    if (done_res.success) {
-        ui.InvalidateCatalogCache();
-        ui.ShowToast("Imported '" + done_res.title + "' (" + done_res.archetype_id + ")");
-        m_import_path_buf[0] = '\0';
-        m_import_status_msg.clear();
-        m_show_import_modal = false;
-    } else {
-        m_import_status_msg = "Import failed: " + done_res.error_message;
-        ui.ShowToast("Import failed: " + done_res.error_message, 4.0f);
+
+    if (!toast.empty()) {
+        ui.QueueToast(toast, toast_sec); // After any toast already showing, never over it
     }
+}
+
+std::string ViewCarousel::ScanButtonLabel(const std::string& machine_id, const std::string& idle_label) const {
+    // idle_label carries a "###id" suffix; keeping it stable keeps gamepad nav focus while the text changes
+    const KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    if (svc.GetScanningMachineId() != machine_id) return idle_label;
+    const size_t id_pos = idle_label.find("###");
+    const std::string id = (id_pos == std::string::npos) ? std::string() : idle_label.substr(id_pos);
+    return (svc.IsScanRunning() ? "Scanning..." : "Queued...") + id;
+}
+
+void ViewCarousel::StartMachineScanWithToast(const std::string& machine_id, const std::string& machine_name) {
+    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    const bool behind_import = svc.IsImportInFlight();
+    if (!svc.StartMachineScan(machine_id, machine_name)) {
+        KioskUI::GetInstance().ShowToast("Could not start the scan.", 4.0f);
+        return;
+    }
+    KioskUI::GetInstance().ShowToast(behind_import
+                                         ? "Scan of '" + machine_name + "' queued behind the running import."
+                                         : "Scanning '" + machine_name + "' for software...",
+                                     3.0f);
 }
 
 void ViewCarousel::SetSearchFilter(const std::string& filter) {
@@ -346,7 +367,7 @@ void ViewCarousel::DrawProceduralBoxArtCard(
     bool is_focused
 ) {
     const KioskThemePalette& pal = KioskUI::GetInstance().GetThemePalette();
-    const uint32_t hash = DiskCaddyView::ComputeStringCrc32(item.id.empty() ? item.title : item.id);
+    const uint32_t hash = MediaInspector::ComputeStringCrc32(item.id.empty() ? item.title : item.id);
     const ImU32 cover_accent = BoxArtAccentColor(hash);
     const ImU32 border_col = is_focused
                                  ? ImGui::ColorConvertFloat4ToU32(pal.accent)
@@ -742,19 +763,16 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
 }
 
 void ViewCarousel::RenderGamesTab() {
-    PollImportCompletion();
     RenderCatalogCarousel("GAME", m_selected_game_idx, m_game_scroll_offset);
     RenderImportArchiveModal();
 }
 
 void ViewCarousel::RenderApplicationsTab() {
-    PollImportCompletion();
     RenderCatalogCarousel("APPLICATION", m_selected_app_idx, m_app_scroll_offset);
     RenderImportArchiveModal();
 }
 
 void ViewCarousel::RenderMachinesTab() {
-    PollImportCompletion();
     KioskUI& ui = KioskUI::GetInstance();
     const KioskThemePalette& pal = ui.GetThemePalette();
     const std::vector<MachineRecord>& machines = ui.GetCachedMachines();
@@ -892,51 +910,12 @@ void ViewCarousel::RenderMachinesTab() {
             }
             if (!mach.primary_hdd_path.empty()) {
                 wrap_mach(135.0f);
-                if (ImGui::Button("Scan Software", ImVec2(135.0f, 34.0f))) {
-                    ImageCrawler::CrawlSummary summary;
-                    if (ImageCrawler::ScanAndCatalogMachine(mach.id, "", summary)) {
-                        char toast_buf[192];
-                        if (summary.newly_inserted > 0) {
-                            std::snprintf(toast_buf, sizeof(toast_buf),
-                                          "Scanned '%s': +%d new title%s (%d icon%s)",
-                                          mach.display_name.c_str(),
-                                          summary.newly_inserted,
-                                          summary.newly_inserted == 1 ? "" : "s",
-                                          summary.icons_extracted,
-                                          summary.icons_extracted == 1 ? "" : "s");
-                        } else if (summary.skipped_duplicates > 0) {
-                            if (summary.failed_icon_updates > 0) {
-                                std::snprintf(toast_buf, sizeof(toast_buf),
-                                              "Scanned '%s': %d already cataloged (%d icon update%s failed)",
-                                              mach.display_name.c_str(),
-                                              summary.skipped_duplicates,
-                                              summary.failed_icon_updates,
-                                              summary.failed_icon_updates == 1 ? "" : "s");
-                            } else {
-                                std::snprintf(toast_buf, sizeof(toast_buf),
-                                              "Scanned '%s': all %d title%s already cataloged",
-                                              mach.display_name.c_str(),
-                                              summary.skipped_duplicates,
-                                              summary.skipped_duplicates == 1 ? "" : "s");
-                            }
-                        } else {
-                            std::snprintf(toast_buf, sizeof(toast_buf),
-                                          "Scanned '%s': no new software found",
-                                          mach.display_name.c_str());
-                        }
-                        ui.ShowToast(toast_buf, 4.0f);
-                    } else if (summary.newly_inserted > 0 && summary.failed_inserts > 0) {
-                        char toast_buf[192];
-                        std::snprintf(toast_buf, sizeof(toast_buf),
-                                      "Scanned '%s': +%d added, %d failed to save",
-                                      mach.display_name.c_str(),
-                                      summary.newly_inserted,
-                                      summary.failed_inserts);
-                        ui.ShowToast(toast_buf, 4.0f);
-                    } else {
-                        ui.ShowToast("Scan failed: " + summary.error_message, 4.0f);
-                    }
+                const bool scan_busy = KioskLibraryService::GetInstance().IsScanInFlight();
+                if (scan_busy) ImGui::BeginDisabled();
+                if (ImGui::Button(ScanButtonLabel(mach.id, "Scan Software###ScanSoftware").c_str(), ImVec2(135.0f, 34.0f))) {
+                    StartMachineScanWithToast(mach.id, mach.display_name);
                 }
+                if (scan_busy) ImGui::EndDisabled();
             }
             wrap_mach(145.0f);
             if (ImGui::Button("Session Caddy [C]", ImVec2(145.0f, 34.0f))) {
@@ -976,7 +955,6 @@ void ViewCarousel::RenderMachinesTab() {
 }
 
 void ViewCarousel::RenderMediaPoolTab() {
-    PollImportCompletion();
     KioskUI& ui = KioskUI::GetInstance();
     const KioskThemePalette& pal = ui.GetThemePalette();
     const std::vector<MediaPoolRecord>& media = ui.GetCachedMedia();
@@ -1272,7 +1250,7 @@ void ViewCarousel::RenderMediaPoolTab() {
                 ImGui::TableSetColumnIndex(3);
                 ImGui::TextUnformatted(rec.label_subtitle.c_str());
                 ImGui::TableSetColumnIndex(4);
-                ImGui::TextUnformatted(DiskCaddyView::HumanReadableMediaTypeBadge(rec.media_type).c_str());
+                ImGui::TextUnformatted(MediaInspector::HumanReadableMediaTypeBadge(rec.media_type).c_str());
                 ImGui::TableSetColumnIndex(5);
                 char edit_id[48];
                 std::snprintf(edit_id, sizeof(edit_id), "Edit##mp_ed_%u", static_cast<unsigned int>(i));
@@ -1403,39 +1381,15 @@ void ViewCarousel::RenderContextActionsModal() {
                 }
             }
         } else {
-            if (ImGui::Button("Scan Disk for Software", ImVec2(-1.0f, 32.0f))) {
-                ImageCrawler::CrawlSummary summary;
-                if (ImageCrawler::ScanAndCatalogMachine(m_context_modal_target_id, "", summary)) {
-                    char toast_buf[192];
-                    if (summary.newly_inserted > 0) {
-                        std::snprintf(toast_buf, sizeof(toast_buf),
-                                      "Scanned '%s': +%d new title%s (%d icon%s)",
-                                      m_context_modal_target_name.c_str(),
-                                      summary.newly_inserted,
-                                      summary.newly_inserted == 1 ? "" : "s",
-                                      summary.icons_extracted,
-                                      summary.icons_extracted == 1 ? "" : "s");
-                    } else {
-                        std::snprintf(toast_buf, sizeof(toast_buf),
-                                      "Scanned '%s': no new software found (%d already cataloged)",
-                                      m_context_modal_target_name.c_str(),
-                                      summary.skipped_duplicates);
-                    }
-                    ui.ShowToast(toast_buf, 4.0f);
-                } else if (summary.newly_inserted > 0 && summary.failed_inserts > 0) {
-                    char toast_buf[192];
-                    std::snprintf(toast_buf, sizeof(toast_buf),
-                                  "Scanned '%s': +%d added, %d failed to save",
-                                  m_context_modal_target_name.c_str(),
-                                  summary.newly_inserted,
-                                  summary.failed_inserts);
-                    ui.ShowToast(toast_buf, 4.0f);
-                } else {
-                    ui.ShowToast("Scan failed: " + summary.error_message, 4.0f);
-                }
+            const bool scan_busy = KioskLibraryService::GetInstance().IsScanInFlight();
+            if (scan_busy) ImGui::BeginDisabled();
+            if (ImGui::Button(ScanButtonLabel(m_context_modal_target_id, "Scan Disk for Software###ScanDisk").c_str(),
+                              ImVec2(-1.0f, 32.0f))) {
+                StartMachineScanWithToast(m_context_modal_target_id, m_context_modal_target_name);
                 m_show_context_modal = false;
                 ImGui::CloseCurrentPopup();
             }
+            if (scan_busy) ImGui::EndDisabled();
         }
 
         if (ImGui::Button("Session Media Caddy", ImVec2(-1.0f, 32.0f))) {
@@ -1815,22 +1769,17 @@ void ViewCarousel::RenderImportArchiveModal() {
             }
         }
 
-        // Poll completion inside modal as well so modal closes cleanly on finish
-        PollImportCompletion();
+        // KioskUI::NewFrame() took any finished import before this frame's UI ran (the only
+        // place results are taken, so no completion message can be lost to a second poll)
         if (!m_show_import_modal) {
             ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
             return;
         }
 
-        const bool importing_now = m_import_in_progress.load();
-        bool result_pending = false;
-        {
-            std::lock_guard<std::mutex> lock(m_import_mutex);
-            result_pending = m_import_result_ready;
-        }
+        const bool importing_now = KioskLibraryService::GetInstance().IsImportInFlight(); // Until its result is taken
 
-        if (importing_now || result_pending) {
+        if (importing_now) {
             ImGui::Spacing();
             ImGui::PushStyleColor(ImGuiCol_Text, pal.accent);
             ImGui::TextUnformatted("Importing archive in background... please wait.");
@@ -1846,12 +1795,11 @@ void ViewCarousel::RenderImportArchiveModal() {
         ImGui::Separator();
         ImGui::Spacing();
 
-        const bool can_import = !importing_now && !result_pending &&
+        const bool can_import = !importing_now &&
                                 (m_import_path_buf[0] != '\0') &&
                                 (m_import_deploy_mode == 0 || !hdd_machines.empty());
         if (!can_import) ImGui::BeginDisabled();
         if (ImGui::Button("Start Import", ImVec2(140.0f, 32.0f))) {
-            if (m_import_worker.joinable()) m_import_worker.join();
             IngestOptions opts;
             opts.source_path = m_import_path_buf;
             opts.item_type = m_import_item_type.empty() ? "GAME" : m_import_item_type;
@@ -1865,44 +1813,20 @@ void ViewCarousel::RenderImportArchiveModal() {
                 opts.target_machine_id = hdd_machines[static_cast<size_t>(m_import_target_machine_idx)].id;
             }
             m_import_status_msg.clear();
-            m_import_in_progress.store(true);
-            try {
-                m_import_worker = std::thread([this, opts]() {
-                    IngestResult res;
-                    try {
-                        res = ArchiveImporter::ImportArchive(opts);
-                    } catch (const std::exception& e) {
-                        res.success = false;
-                        res.error_message = std::string("Unexpected error during import: ") + e.what();
-                    } catch (...) {
-                        res.success = false;
-                        res.error_message = "Unknown exception during archive import";
-                    }
-                    {
-                        std::lock_guard<std::mutex> lock(m_import_mutex);
-                        m_import_result = res;
-                        m_import_result_ready = true;
-                    }
-                    m_import_in_progress.store(false);
-                });
-            } catch (const std::exception& e) {
-                m_import_in_progress.store(false);
-                m_import_status_msg = std::string("Failed to start import thread: ") + e.what();
-            } catch (...) {
-                m_import_in_progress.store(false);
-                m_import_status_msg = "Failed to start import thread";
+            if (!KioskLibraryService::GetInstance().StartImport(opts)) {
+                m_import_status_msg = "Could not start the import (the background worker is unavailable).";
             }
         }
         if (!can_import) ImGui::EndDisabled();
 
         ImGui::SameLine();
-        if (importing_now || result_pending) ImGui::BeginDisabled();
+        if (importing_now) ImGui::BeginDisabled();
         if (ImGui::Button("Cancel", ImVec2(100.0f, 32.0f))) {
             m_show_import_modal = false;
             m_show_file_picker = false;
             ImGui::CloseCurrentPopup();
         }
-        if (importing_now || result_pending) ImGui::EndDisabled();
+        if (importing_now) ImGui::EndDisabled();
 
         if (m_picker_target == FilePickerTarget::IMPORT_ARCHIVE) {
             RenderFilePickerModal();
@@ -2068,7 +1992,7 @@ ViewCarousel::MediaAddStatus ViewCarousel::AddMediaFileToPool(
     if (file_path.empty()) return MediaAddStatus::INVALID_OR_MISSING;
 
     InspectedMediaInfo info;
-    if (!DiskCaddyView::InspectMediaFile(file_path, info)) {
+    if (!MediaInspector::InspectMediaFile(file_path, info)) {
         return MediaAddStatus::INVALID_OR_MISSING;
     }
 

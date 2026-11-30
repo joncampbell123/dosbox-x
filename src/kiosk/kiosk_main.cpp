@@ -4,17 +4,15 @@
 
 #include "kiosk_main.h"
 #include "kiosk_db.h"
+#include "kiosk_frontend.h"
 #include "kiosk_host.h"
 #include "ingest/usb_bridge.h"
 #include "machine/archetypes.h"
 #include "machine/config_synthesizer.h"
 #include "machine/boot_injector.h"
 #include "fs/fat_volume.h"
-#include "ui/kiosk_ui.h"
-#include "ui/view_carousel.h"
-#include "ui/input_router.h"
-#include "ui/runtime_overlay.h"
-#include "ui/view_disk_caddy.h"
+#include "services/job_worker.h"
+#include "services/library_service.h"
 #include "control.h"
 #include "dosbox.h"
 #include "logging.h"
@@ -124,13 +122,11 @@ KioskManager::KioskManager()
       m_exit_requested(false),
       m_last_shutdown_reason(KioskShutdownReason::NONE),
       m_completed_sessions(0) {
-    // Ensure dependent singletons are constructed before KioskManager so their
-    // static lifetimes outlive KioskManager::~KioskManager() at process exit.
+    // Ensure the core singletons ~KioskManager() -> Shutdown() uses are constructed first, so
+    // their static lifetimes outlive this one at process exit.
     (void)KioskDatabase::GetInstance();
-    (void)KioskUI::GetInstance();
-    (void)KioskInputRouter::GetInstance();
-    (void)DiskCaddyView::GetInstance();
-    (void)RuntimeOverlay::GetInstance();
+    (void)KioskLibraryService::GetInstance(); // Jobs write into it: built before the worker,
+    (void)KioskJobWorker::GetInstance();      // so the worker is destroyed (joined) first
     (void)BootInjector::GetInstance();
     (void)KioskUsbBridge::GetInstance();
 }
@@ -141,6 +137,9 @@ KioskManager& KioskManager::GetInstance() {
 }
 
 KioskManager::~KioskManager() {
+    // Static teardown: the frontend's own statics may already be gone, so never call into it.
+    // The normal exit path (sdlmain) has already run Shutdown() with the frontend attached.
+    m_frontend = nullptr;
     Shutdown();
 }
 
@@ -188,13 +187,13 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
         loaded_cfg = KioskConfigRecord();
     }
 
-    // 3. Initialize Dear ImGui UI Context (headless phase)
-    if (!KioskUI::GetInstance().IsInitialized()) {
-        if (!KioskUI::GetInstance().Initialize(nullptr, nullptr)) {
-            LOG_MSG("KIOSK: Warning: ImGui headless initialization failed");
+    // 3. Initialize the UI context (headless phase; the window attaches later)
+    if (m_frontend != nullptr) {
+        if (!m_frontend->InitializeHeadless()) {
+            LOG_MSG("KIOSK: Warning: UI headless initialization failed");
         }
+        m_frontend->OnCatalogChanged();
     }
-    KioskUI::GetInstance().InvalidateCatalogCache();
 
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -213,9 +212,9 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
     m_completed_sessions.store(0);
     m_state.store(KioskState::STATE_KIOSK_BOOT); // Deliberate reset: (re)initialization starts the lifecycle
 
-    LOG_MSG("KIOSK: Subsystems initialized successfully (SQLite %s, ImGui %s).",
+    LOG_MSG("KIOSK: Subsystems initialized successfully (SQLite %s, UI %s).",
             KioskDatabase::GetInstance().GetSQLiteVersion().c_str(),
-            KioskUI::GetInstance().GetImGuiVersion().c_str());
+            m_frontend != nullptr ? m_frontend->GetToolkitVersion().c_str() : "headless");
 
     if (m_skip_countdown.load()) {
         TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
@@ -236,7 +235,7 @@ void KioskManager::RunMainLoop() {
 
     const bool headless_or_auto_exit =
         (control != nullptr && (control->opt_exit || control->opt_test || control->opt_nogui)) ||
-        !KioskUI::GetInstance().IsBackendInitialized();
+        m_frontend == nullptr || !m_frontend->HasDisplay();
 
     if (headless_or_auto_exit) {
         KioskState cur = m_state.load();
@@ -248,7 +247,7 @@ void KioskManager::RunMainLoop() {
             SynthesizeAndPrepareLaunch(conf);
         }
     } else {
-        KioskInputRouter::GetInstance().InitializeControllers();
+        m_frontend->OnPreBootLoopBegin();
         uint32_t last_ticks = SDL_GetTicks();
         while (!m_exit_requested.load()) {
             KioskState cur = m_state.load();
@@ -277,7 +276,7 @@ void KioskManager::RunMainLoop() {
             KioskHost::PingSystemdWatchdog();
             Kiosk_PumpPreBootFrame();
         }
-        KioskInputRouter::GetInstance().ShutdownControllers();
+        m_frontend->OnPreBootLoopEnd();
     }
 }
 
@@ -295,8 +294,11 @@ void KioskManager::Shutdown() {
         LOG_MSG("KIOSK: Shutting down Kiosk Subsystems...");
         KioskHost::NotifySystemdStopping();
         KioskUsbBridge::GetInstance().Shutdown();
-        ViewCarousel::GetInstance().WaitForPendingImport();
-        KioskUI::GetInstance().Shutdown();
+        KioskJobWorker::GetInstance().Shutdown(); // Finishes imports (drops queued scans) before the DB closes
+        KioskLibraryService::GetInstance().Reset();
+        if (m_frontend != nullptr) {
+            m_frontend->Shutdown();
+        }
         KioskDatabase::GetInstance().Close();
         m_state.store(KioskState::DISABLED); // Deliberate reset: subsystems are gone
         m_kiosk_active.store(false);
@@ -393,7 +395,9 @@ bool KioskManager::HandlePreBootInputEvent(const SDL_Event& event) {
 
     if (event.type == SDL_CONTROLLERDEVICEADDED || event.type == SDL_CONTROLLERDEVICEREMOVED ||
         event.type == SDL_JOYDEVICEADDED || event.type == SDL_JOYDEVICEREMOVED) {
-        KioskInputRouter::GetInstance().ProcessSDLEvent(event, false);
+        if (m_frontend != nullptr) {
+            m_frontend->OnInputDeviceEvent(event);
+        }
         return false;
     }
 
@@ -712,7 +716,6 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
     if (!ctx.catalog_item_id.empty()) {
         if (db.GetItem(ctx.catalog_item_id, item)) {
             item_ptr = &item;
-            db.IncrementPlayCount(item.id);
         }
     }
 
@@ -759,11 +762,21 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         // mounts the image (the installer path below never opens it through the FAT layer).
         // Non-blocking: if an import is writing this image right now, refuse the launch.
         KioskFileSectorDevice::ReleaseGuestSessionPin(); // A previous launch in this process
+        // A software scan reads its image without excluding the guest pin, so never launch on an
+        // image a queued or running scan targets, whichever machine requested it (no new scan
+        // can be requested while this runs on the main thread)
+        if (KioskLibraryService::GetInstance().IsScanTargetingImage(machine.primary_hdd_path)) {
+            LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch refused: a software scan of '%s' is in progress.",
+                    machine.primary_hdd_path.c_str());
+            KioskNotices::Post("A software scan of this disk image is running. Try again when it finishes.", 4.0f);
+            TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
+            return false;
+        }
         if (hdd_file_exists &&
             !KioskFileSectorDevice::RecoverPendingJournal(machine.primary_hdd_path, nullptr, /*wait_for_lock=*/false)) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: '%s' is busy or an interrupted write could not be rolled back.",
                     machine.primary_hdd_path.c_str());
-            KioskUI::GetInstance().ShowToast("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
+            KioskNotices::Post("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
             return false;
         }
@@ -812,7 +825,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         } else if (hdd_file_exists) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: '%s' is being written or has an interrupted write pending.",
                     machine.primary_hdd_path.c_str());
-            KioskUI::GetInstance().ShowToast("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
+            KioskNotices::Post("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
             if (!active_dispatch_path.empty()) {
                 BootInjector::GetInstance().CleanupDispatchVolume(active_dispatch_path);
             }
@@ -852,6 +865,9 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
     }
 
     guest_pin.armed = false; // Launch succeeded: the pin stays until session teardown
+    if (item_ptr != nullptr) {
+        db.IncrementPlayCount(item_ptr->id); // Only launches that actually start count as played
+    }
     TryTransitionFrom(KioskState::STATE_SYNTHESIZE_LAUNCH, KioskState::STATE_EMULATION_RUNNING);
     LOG_MSG("KIOSK: Configuration synthesized (%u bytes); entering STATE_EMULATION_RUNNING.",
             static_cast<unsigned int>(out_synthesized_conf.size()));
@@ -904,7 +920,9 @@ void KioskManager::EnterRuntimeOverlay() {
         return;
     }
     LOG_MSG("KIOSK: Entering STATE_RUNTIME_OVERLAY (Emulation paused).");
-    RuntimeOverlay::GetInstance().OnEnterOverlay();
+    if (m_frontend != nullptr) {
+        m_frontend->OnEnterRuntimeOverlay();
+    }
 }
 
 void KioskManager::ResumeEmulation() {
@@ -1021,7 +1039,9 @@ void KioskManager::OnGuestShutdown(KioskShutdownReason reason) {
         CleanupSessionArtifactsLocked();
         m_launch_ctx = LaunchContext();
     }
-    KioskUI::GetInstance().InvalidateCatalogCache();
+    if (m_frontend != nullptr) {
+        m_frontend->OnCatalogChanged(); // Play counts / os_installed may have changed
+    }
 }
 
 bool KioskManager::RelaunchIntoInteractiveShell(

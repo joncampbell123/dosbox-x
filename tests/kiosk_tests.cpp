@@ -23,6 +23,14 @@
 #include "ui/view_disk_caddy.h"
 #include "ui/runtime_overlay.h"
 #include "kiosk_main.h"
+#include "kiosk_frontend.h"
+#include "services/job_worker.h"
+#include "services/library_service.h"
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
 #include "../src/dos/drives.h"
 #include "bios_disk.h"
 #include "ide.h"
@@ -1806,21 +1814,21 @@ TEST(KioskDiskCaddyTest, MediaInspectorDetectsFloppyGeometriesAndFatVolumeLabel)
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(p1440, 1440u * 1024u, "DOOM2_DISK1", "MONKEY_DISK"));
 
     InspectedMediaInfo info360, info720, info1200, info1440;
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p360, info360));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p360, info360));
     EXPECT_STREQ("FLOPPY_525_360K", info360.media_type.c_str());
     EXPECT_STREQ("CHARCOAL_525", info360.physical_style.c_str());
     EXPECT_STREQ("ULTIMA_IV", info360.volume_label.c_str());
 
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p720, info720));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p720, info720));
     EXPECT_STREQ("FLOPPY_35_720K", info720.media_type.c_str());
     EXPECT_STREQ("MONKEY_DISK", info720.volume_label.c_str());
 
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p1200, info1200));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p1200, info1200));
     EXPECT_STREQ("FLOPPY_525_1200K", info1200.media_type.c_str());
     EXPECT_STREQ("CHARCOAL_525", info1200.physical_style.c_str());
     EXPECT_STREQ("WING_CMD1", info1200.volume_label.c_str());
 
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(p1440, info1440));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(p1440, info1440));
     EXPECT_STREQ("FLOPPY_35_1440K", info1440.media_type.c_str());
     EXPECT_STREQ("MONKEY_DISK", info1440.volume_label.c_str());
 
@@ -1866,14 +1874,14 @@ TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
     }
 
     InspectedMediaInfo iso_info;
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(iso_path, iso_info));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(iso_path, iso_info));
     EXPECT_STREQ("CDROM_ISO", iso_info.media_type.c_str());
     EXPECT_STREQ("JEWEL_CD", iso_info.physical_style.c_str());
     EXPECT_STREQ("SC2000_SE_CD", iso_info.volume_label.c_str());
     EXPECT_FALSE(iso_info.has_redbook_audio);
 
     InspectedMediaInfo cue_info;
-    ASSERT_TRUE(DiskCaddyView::InspectMediaFile(cue_path, cue_info));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(cue_path, cue_info));
     EXPECT_STREQ("CDROM_CUE", cue_info.media_type.c_str());
     EXPECT_STREQ("JEWEL_CD", cue_info.physical_style.c_str());
     EXPECT_STREQ("SC2000_SE_CD", cue_info.volume_label.c_str());
@@ -1890,11 +1898,11 @@ TEST(KioskDiskCaddyTest, DeterministicPhysicalStyleVarietyAndAngleJitter) {
 
     for (int i = 0; i < 32; ++i) {
         const std::string seed = "floppy_seed_" + std::to_string(i);
-        const std::string style1 = DiskCaddyView::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
-        const std::string style2 = DiskCaddyView::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
+        const std::string style1 = MediaInspector::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
+        const std::string style2 = MediaInspector::ResolvePhysicalStyle("FLOPPY_35_1440K", "", seed);
         EXPECT_EQ(style1, style2); // Deterministic across runs
 
-        const uint32_t crc_mod = DiskCaddyView::ComputeStringCrc32(seed) % 3u;
+        const uint32_t crc_mod = MediaInspector::ComputeStringCrc32(seed) % 3u;
         if (crc_mod == 0u) {
             EXPECT_STREQ("BEIGE_35", style1.c_str());
             saw_beige = true;
@@ -1919,9 +1927,9 @@ TEST(KioskDiskCaddyTest, DeterministicPhysicalStyleVarietyAndAngleJitter) {
 
     // 5.25" always resolves to CHARCOAL_525; CD-ROM respects GOLD_CD
     EXPECT_STREQ("CHARCOAL_525",
-                 DiskCaddyView::ResolvePhysicalStyle("FLOPPY_525_360K", "", "any").c_str());
+                 MediaInspector::ResolvePhysicalStyle("FLOPPY_525_360K", "", "any").c_str());
     EXPECT_STREQ("GOLD_CD",
-                 DiskCaddyView::ResolvePhysicalStyle("CDROM_ISO", "GOLD_CD", "any").c_str());
+                 MediaInspector::ResolvePhysicalStyle("CDROM_ISO", "GOLD_CD", "any").c_str());
 }
 
 TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100ms) {
@@ -4635,8 +4643,41 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     EXPECT_FALSE(ConfigSynthesizer::IsSafeAutoexecMountPath("/run/media/kiosk/USB%1/DOCUMENTS"));
     EXPECT_FALSE(ConfigSynthesizer::IsSafeAutoexecMountPath(std::string("/run/media/kiosk/USB") + static_cast<char>(0x1A) + "/DOCUMENTS"));
 
-    // 3. Remove simulated USB volume and verify DB purge preserves permanent media
-    ASSERT_TRUE(bridge.OnVolumeRemoved(usb_root));
+    // 3. Remove simulated USB volume and verify DB purge preserves permanent media. A guest
+    // drive backed by the volume is ejected through DriveManager (no UI involved) and the
+    // disconnect notice goes to the thread-safe KioskNotices queue.
+    // The removal runs on a worker thread, as live hotplug does: the eject is queued and only
+    // happens on the main thread's next PollEventsNonBlocking().
+    struct SwapCleanup {
+        ~SwapCleanup() {
+            if (!DriveManager::GetKioskActiveDiskPath(0).empty()) DriveManager::EjectDriveMedia(0, false);
+            for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
+                if (diskSwap[i] != NULL) {
+                    diskSwap[i]->Release();
+                    diskSwap[i] = NULL;
+                }
+            }
+        }
+    } swap_cleanup;
+    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, img_d0, false, false));
+    ASSERT_STREQ(img_d0.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str());
+    std::vector<KioskNotice> notices;
+    KioskNotices::TakeAll(notices); // Drop the mount notices
+    const uint64_t rev_before_removal = bridge.GetChangeRevision();
+    bool removed = false;
+    std::thread remover([&bridge, &usb_root, &removed]() { removed = bridge.OnVolumeRemoved(usb_root); });
+    remover.join();
+    ASSERT_TRUE(removed);
+    EXPECT_STREQ(img_d0.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str()); // Not ejected off-thread
+    EXPECT_GT(bridge.GetChangeRevision(), rev_before_removal);
+    // The eject itself must advance the revision again: an overlay that already saw the
+    // removal's revision refreshes its drive list only on that second bump
+    const uint64_t rev_before_eject = bridge.GetChangeRevision();
+    bridge.PollEventsNonBlocking();
+    EXPECT_TRUE(DriveManager::GetKioskActiveDiskPath(0).empty());
+    EXPECT_GT(bridge.GetChangeRevision(), rev_before_eject);
+    ASSERT_TRUE(KioskNotices::TakeAll(notices));
+    EXPECT_NE(std::string::npos, notices.back().message.find("RETRO_USB"));
     EXPECT_TRUE(bridge.GetActiveVolumes().empty());
     EXPECT_TRUE(bridge.GetDiscoveredArchives().empty());
     EXPECT_TRUE(KioskDatabase::GetInstance().GetRemovableUsbMedia().empty());
@@ -5634,6 +5675,558 @@ TEST(KioskFatVolumeTest, HostAutoexecRetryAfterFailedDirectorySyncSyncsAgain) {
     EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
     KioskSetDirectorySyncFaultInjection(false);
     std::remove(path.c_str());
+}
+
+// ----------------------------------------------------------------------------
+// Phase 9 step 3d: the core reaches the UI only through KioskFrontend / KioskNotices
+// ----------------------------------------------------------------------------
+
+namespace {
+
+class RecordingFrontend : public KioskFrontend {
+public:
+    int headless_inits = 0;
+    int shutdowns = 0;
+    int catalog_changes = 0;
+    int overlay_entries = 0;
+    int device_events = 0;
+
+    bool InitializeHeadless() override { ++headless_inits; return true; }
+    void Shutdown() override { ++shutdowns; }
+    bool HasDisplay() const override { return false; }
+    std::string GetToolkitVersion() const override { return "recording"; }
+    void OnCatalogChanged() override { ++catalog_changes; }
+    void OnPreBootLoopBegin() override {}
+    void OnPreBootLoopEnd() override {}
+    void OnInputDeviceEvent(const SDL_Event&) override { ++device_events; }
+    void OnEnterRuntimeOverlay() override { ++overlay_entries; }
+};
+
+struct ScopedFrontend {
+    KioskFrontend* previous;
+    explicit ScopedFrontend(KioskFrontend* f) : previous(KioskManager::GetInstance().GetFrontend()) {
+        KioskManager::GetInstance().SetFrontend(f);
+    }
+    ~ScopedFrontend() {
+        KioskManager::GetInstance().Shutdown(); // No-op when the test already shut down
+        KioskManager::GetInstance().SetFrontend(previous);
+    }
+};
+
+} // anonymous namespace
+
+TEST(KioskFrontendTest, ManagerDrivesTheUiThroughTheInstalledFrontend) {
+    RecordingFrontend fake;
+    ScopedFrontend scoped(&fake);
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true);
+    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
+    EXPECT_EQ(1, fake.headless_inits);
+    EXPECT_EQ(1, fake.catalog_changes);
+
+    SDL_Event hotplug;
+    std::memset(&hotplug, 0, sizeof(hotplug));
+    hotplug.type = SDL_CONTROLLERDEVICEADDED;
+    EXPECT_FALSE(mgr.HandlePreBootInputEvent(hotplug));
+    EXPECT_EQ(1, fake.device_events);
+
+    ASSERT_TRUE(mgr.RequestDefaultDosboxLaunch());
+    std::string conf;
+    ASSERT_TRUE(mgr.SynthesizeAndPrepareLaunch(conf));
+    mgr.EnterRuntimeOverlay();
+    EXPECT_EQ(1, fake.overlay_entries);
+    mgr.AbortSessionToShell(); // Session return: cached catalog views (play counts) are stale
+    EXPECT_EQ(2, fake.catalog_changes);
+
+    mgr.Shutdown();
+    EXPECT_EQ(1, fake.shutdowns);
+    mgr.Shutdown(); // Already shut down: the frontend is not called again
+    EXPECT_EQ(1, fake.shutdowns);
+}
+
+TEST(KioskFrontendTest, HeadlessManagerRunsWithoutAFrontend) {
+    ScopedFrontend scoped(nullptr);
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true);
+    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
+    ASSERT_TRUE(mgr.RequestDefaultDosboxLaunch());
+    std::string conf;
+    ASSERT_TRUE(mgr.SynthesizeAndPrepareLaunch(conf));
+    mgr.EnterRuntimeOverlay();
+    EXPECT_EQ(KioskState::STATE_RUNTIME_OVERLAY, mgr.GetState());
+    mgr.AbortSessionToShell();
+    EXPECT_EQ(KioskState::STATE_SHELL_INTERACTIVE, mgr.GetState());
+    mgr.Shutdown();
+}
+
+TEST(KioskUsbBridgeTest, ScansReuseOnePersistentWorkerThread) {
+    KioskUsbBridge& bridge = KioskUsbBridge::GetInstance();
+    ASSERT_TRUE(bridge.Initialize("", false)); // No host drive scans; rescans still run on the worker
+    const uint64_t starts = bridge.GetScanWorkerStartCount();
+
+    for (int i = 0; i < 5; ++i) {
+        bridge.RescanNow();
+        ASSERT_TRUE(bridge.WaitForScanIdle(5000));
+    }
+    // A burst coalesces: while the first pass is held open, four more requests collapse into
+    // exactly one follow-up pass. The hook state is shared-owned and released on every exit.
+    struct PassGate {
+        std::atomic<bool> entered{false};
+        std::atomic<bool> release{false};
+    };
+    std::shared_ptr<PassGate> gate = std::make_shared<PassGate>();
+    bridge.SetScanPassHookForTest([gate]() {
+        gate->entered.store(true);
+        while (!gate->release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    struct HookCleanup {
+        std::shared_ptr<PassGate> gate;
+        ~HookCleanup() {
+            gate->release.store(true);
+            KioskUsbBridge::GetInstance().WaitForScanIdle(5000);
+            KioskUsbBridge::GetInstance().SetScanPassHookForTest(std::function<void()>());
+        }
+    } hook_cleanup{gate};
+    const uint64_t passes_before_burst = bridge.GetScanPassCount();
+    bridge.RescanNow();
+    for (int i = 0; i < 5000 && !gate->entered.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(gate->entered.load()); // The first pass is now running and held
+    for (int i = 0; i < 4; ++i) {
+        bridge.RescanNow();
+    }
+    gate->release.store(true);
+    ASSERT_TRUE(bridge.WaitForScanIdle(5000));
+    EXPECT_EQ(passes_before_burst + 2, bridge.GetScanPassCount());
+    EXPECT_EQ(starts + 1, bridge.GetScanWorkerStartCount());
+
+    // Shutdown joins the worker; the next scan after re-initialization starts a fresh one
+    bridge.Shutdown();
+    ASSERT_TRUE(bridge.Initialize("", false));
+    bridge.RescanNow();
+    ASSERT_TRUE(bridge.WaitForScanIdle(5000));
+    EXPECT_EQ(starts + 2, bridge.GetScanWorkerStartCount());
+    bridge.Shutdown();
+    EXPECT_TRUE(bridge.WaitForScanIdle(0)); // Idle immediately after Shutdown()
+}
+
+TEST(KioskFrontendTest, NoticesFromWorkerThreadsAreQueuedAndBounded) {
+    std::vector<KioskNotice> drained;
+    KioskNotices::TakeAll(drained); // Start from an empty queue
+    std::thread worker([]() {
+        for (int i = 0; i < 40; ++i) {
+            KioskNotices::Post("notice " + std::to_string(i), 1.5f);
+        }
+        KioskNotices::Post("", 1.0f); // Empty messages are ignored
+    });
+    worker.join();
+    ASSERT_TRUE(KioskNotices::TakeAll(drained));
+    ASSERT_EQ(16u, drained.size()); // Only the newest are kept while nothing drains the queue
+    EXPECT_EQ("notice 24", drained.front().message);
+    EXPECT_EQ("notice 39", drained.back().message);
+    EXPECT_FLOAT_EQ(1.5f, drained.back().duration_sec);
+    EXPECT_FALSE(KioskNotices::TakeAll(drained));
+    EXPECT_TRUE(drained.empty());
+}
+
+// ----------------------------------------------------------------------------
+// Phase 9 step 3d-3: one background job worker; imports and scans off the UI thread
+// ----------------------------------------------------------------------------
+
+namespace {
+
+// Declare after the locals a test's jobs write to: on every exit (including a failed ASSERT)
+// it opens the test's gate, then joins the worker, so no job outlives those locals.
+struct JobWorkerTestGuard {
+    std::shared_ptr<std::atomic<bool> > gate;
+    ~JobWorkerTestGuard() {
+        if (gate) gate->store(true);
+        KioskJobWorker::GetInstance().Shutdown();
+    }
+};
+
+std::shared_ptr<std::atomic<bool> > MakeJobGate() {
+    return std::make_shared<std::atomic<bool> >(false);
+}
+
+std::function<void()> HoldUntilOpened(const std::shared_ptr<std::atomic<bool> >& gate) {
+    return [gate]() {
+        while (!gate->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+}
+
+// Polls cond every millisecond for up to timeout_ms; true once it holds
+template <typename Cond>
+bool WaitUntil(Cond cond, int timeout_ms) {
+    for (int i = 0; i < timeout_ms; ++i) {
+        if (cond()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return cond();
+}
+
+} // anonymous namespace
+
+TEST(KioskJobWorkerTest, RunsJobsInOrderOnOneThreadAndDrainsOnShutdown) {
+    KioskJobWorker& worker = KioskJobWorker::GetInstance();
+    worker.Shutdown(); // Start from a clean worker
+
+    std::mutex order_mutex;
+    std::vector<int> order;
+    std::vector<std::thread::id> thread_ids;
+    bool after_throw = false;
+    std::shared_ptr<std::atomic<bool> > restart_ran = std::make_shared<std::atomic<bool> >(false);
+    JobWorkerTestGuard guard; // After the locals the jobs write to: joins the worker on any exit
+    const std::thread::id main_id = std::this_thread::get_id();
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_TRUE(worker.Submit("order " + std::to_string(i), [i, &order_mutex, &order, &thread_ids]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::lock_guard<std::mutex> lock(order_mutex);
+            order.push_back(i);
+            thread_ids.push_back(std::this_thread::get_id());
+        }));
+    }
+    // A throwing job is logged and swallowed; the worker keeps going
+    ASSERT_TRUE(worker.Submit("throws", []() { throw std::runtime_error("boom"); }));
+    ASSERT_TRUE(worker.Submit("after throw", [&after_throw]() { after_throw = true; }));
+
+    // Shutdown runs everything still queued before joining (imports are never abandoned)
+    worker.Shutdown();
+    EXPECT_TRUE(worker.IsIdle());
+    ASSERT_EQ(6u, order.size());
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_EQ(i, order[static_cast<size_t>(i)]);
+        EXPECT_EQ(thread_ids[0], thread_ids[static_cast<size_t>(i)]);
+    }
+    EXPECT_NE(main_id, thread_ids[0]);
+    EXPECT_TRUE(after_throw);
+
+    // Submit after Shutdown starts a fresh worker (shared-owned result: safe even on timeout)
+    ASSERT_TRUE(worker.Submit("restart", [restart_ran]() { restart_ran->store(true); }));
+    ASSERT_TRUE(worker.WaitForIdle(5000));
+    EXPECT_TRUE(restart_ran->load());
+}
+
+TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
+    KioskJobWorker::GetInstance().Shutdown();
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".svc_scan.img";
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
+    // The same image spelled differently ("<dir>/./<file>"): one image identity, two strings
+    const size_t sep = hdd_path.find_last_of("/\\");
+    ASSERT_NE(std::string::npos, sep);
+    const std::string hdd_alias = hdd_path.substr(0, sep + 1) + "." + hdd_path[sep] + hdd_path.substr(sep + 1);
+    ASSERT_NE(hdd_path, hdd_alias);
+    ASSERT_TRUE(KioskFileSectorDevice::IsSameImage(hdd_path, hdd_alias));
+
+    MachineRecord mach;
+    mach.id = "mach-svc-scan";
+    mach.display_name = "Service Scan Rig";
+    mach.archetype_id = KioskArchetypes::DX2_486;
+    mach.archetype_tier = 4;
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
+    // A second machine booting the same image: the scan of the first must block its launch too
+    MachineRecord twin = mach;
+    twin.id = "mach-svc-scan-twin";
+    twin.display_name = "Twin Rig";
+    twin.primary_hdd_path = hdd_alias;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(twin));
+    CatalogItemRecord twin_item;
+    twin_item.id = "item-svc-scan-twin";
+    twin_item.machine_id = twin.id;
+    twin_item.title = "Twin Game";
+    twin_item.item_type = "GAME";
+    twin_item.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
+    twin_item.guest_working_dir = "C:\\GAME";
+    twin_item.guest_executable = "GAME.EXE";
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertCatalogItem(twin_item));
+
+    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    MachineScanResult stale;
+    svc.TakeScanResult(stale); // Nothing pending from earlier tests
+
+    // Hold the worker so the scan is observably queued; a second scan is refused meanwhile.
+    std::shared_ptr<std::atomic<bool> > gate = MakeJobGate();
+    JobWorkerTestGuard guard{gate}; // Opens the gate and joins the worker on any exit
+    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("gate", HoldUntilOpened(gate)));
+    ASSERT_TRUE(svc.StartMachineScan(mach.id, mach.display_name));
+    EXPECT_TRUE(svc.IsScanInFlight());
+    EXPECT_FALSE(svc.IsScanRunning()); // Queued behind the gate
+    EXPECT_EQ(mach.id, svc.GetScanningMachineId());
+    EXPECT_TRUE(svc.IsScanTargetingImage(hdd_alias));
+    EXPECT_FALSE(svc.StartMachineScan(mach.id, mach.display_name));
+    MachineScanResult early;
+    EXPECT_FALSE(svc.TakeScanResult(early));
+
+    // While the scan is in flight, launching onto that image is refused (the scan does not
+    // exclude the guest pin), whichever machine boots it, and the user is told why
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true);
+    ASSERT_TRUE(mgr.Initialize("", "")); // Keeps the open :memory: DB
+    ASSERT_TRUE(mgr.RequestLaunchMachine(mach.id));
+    std::vector<KioskNotice> notices;
+    KioskNotices::TakeAll(notices);
+    std::string conf;
+    EXPECT_FALSE(mgr.SynthesizeAndPrepareLaunch(conf));
+    EXPECT_EQ(KioskState::STATE_SHELL_INTERACTIVE, mgr.GetState());
+    ASSERT_TRUE(KioskNotices::TakeAll(notices));
+    EXPECT_NE(std::string::npos, notices.back().message.find("software scan"));
+
+    ASSERT_TRUE(mgr.RequestLaunchItem(twin_item.id));
+    EXPECT_FALSE(mgr.SynthesizeAndPrepareLaunch(conf));
+    EXPECT_EQ(KioskState::STATE_SHELL_INTERACTIVE, mgr.GetState());
+    CatalogItemRecord twin_after;
+    ASSERT_TRUE(KioskDatabase::GetInstance().GetItem(twin_item.id, twin_after));
+    EXPECT_EQ(0, twin_after.play_count); // A refused launch is not counted as played
+    gate->store(true);
+
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    MachineScanResult done;
+    ASSERT_TRUE(svc.TakeScanResult(done));
+    EXPECT_TRUE(done.success);
+    EXPECT_EQ(mach.id, done.machine_id);
+    EXPECT_EQ(2, done.summary.newly_inserted);
+    EXPECT_EQ(0u, KioskLibraryService::DescribeScanResult(done).find("Scanned 'Service Scan Rig': +2 new titles"));
+    EXPECT_FALSE(svc.IsScanInFlight());
+    EXPECT_FALSE(svc.IsScanTargetingImage(hdd_path));
+    EXPECT_FALSE(svc.TakeScanResult(done)); // Reported exactly once
+    EXPECT_EQ(2u, KioskDatabase::GetInstance().GetItemsForMachine(mach.id).size());
+
+    // A rescan finds the same titles; the description says so
+    ASSERT_TRUE(svc.StartMachineScan(mach.id, mach.display_name));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    ASSERT_TRUE(svc.TakeScanResult(done));
+    EXPECT_EQ("Scanned 'Service Scan Rig': all 2 titles already cataloged", KioskLibraryService::DescribeScanResult(done));
+
+    MachineScanResult failed;
+    failed.machine_name = "Broken";
+    failed.summary.error_message = "no such machine";
+    EXPECT_EQ("Scan failed: no such machine", KioskLibraryService::DescribeScanResult(failed));
+
+    // A guest-pinned image is never scanned (its writes would tear our reads), even when the
+    // pin was taken through the other machine's spelling of the path
+    ASSERT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd_alias));
+    ASSERT_TRUE(KioskFileSectorDevice::IsPinnedForGuestSession(hdd_path));
+    ASSERT_TRUE(svc.StartMachineScan(mach.id, mach.display_name));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    ASSERT_TRUE(svc.TakeScanResult(done));
+    EXPECT_FALSE(done.success);
+    EXPECT_EQ("Scan failed: the machine is running a session", KioskLibraryService::DescribeScanResult(done));
+    KioskFileSectorDevice::ReleaseGuestSessionPin();
+    EXPECT_FALSE(KioskFileSectorDevice::IsPinnedForGuestSession(hdd_path));
+
+    mgr.Shutdown(); // Drains the worker, resets the service, closes the DB
+    std::remove(hdd_path.c_str());
+}
+
+TEST(KioskJobWorkerTest, ShutdownDropsQueuedScansButFinishesImports) {
+    KioskJobWorker& worker = KioskJobWorker::GetInstance();
+    worker.Shutdown();
+    std::shared_ptr<std::atomic<bool> > scan_ran = std::make_shared<std::atomic<bool> >(false);
+    std::shared_ptr<std::atomic<bool> > import_ran = std::make_shared<std::atomic<bool> >(false);
+    std::shared_ptr<std::atomic<bool> > gate = MakeJobGate();
+    JobWorkerTestGuard guard{gate};
+    ASSERT_TRUE(worker.Submit("gate", HoldUntilOpened(gate)));
+    ASSERT_TRUE(worker.Submit("scan", [scan_ran]() { scan_ran->store(true); }, KioskJobWorker::JobKind::DROPPABLE));
+    ASSERT_TRUE(worker.Submit("import", [import_ran]() { import_ran->store(true); }, KioskJobWorker::JobKind::MUST_FINISH));
+    const uint64_t dropped_before = worker.GetDroppedJobCount();
+    // Open the gate only once Shutdown() has dropped the queued scan (bounded, so a broken
+    // drop still releases the gate and fails the assertions instead of hanging)
+    std::thread releaser([gate, dropped_before]() {
+        WaitUntil([dropped_before]() { return KioskJobWorker::GetInstance().GetDroppedJobCount() > dropped_before; }, 10000);
+        gate->store(true);
+    });
+    worker.Shutdown(); // The gate keeps the worker busy until the scan is dropped
+    releaser.join();
+    EXPECT_FALSE(scan_ran->load());
+    EXPECT_TRUE(import_ran->load());
+    EXPECT_EQ(dropped_before + 1, worker.GetDroppedJobCount());
+
+    // The service forgets dropped work, so the buttons do not stay disabled
+    KioskLibraryService::GetInstance().Reset();
+    EXPECT_FALSE(KioskLibraryService::GetInstance().IsScanInFlight());
+    EXPECT_FALSE(KioskLibraryService::GetInstance().IsImportInFlight());
+}
+
+TEST(KioskLibraryServiceTest, ImportFailureIsReportedThroughTheService) {
+    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    IngestResult stale;
+    svc.TakeImportResult(stale);
+    JobWorkerTestGuard guard;
+
+    IngestOptions opts;
+    opts.source_path = KioskHost::GetSessionDispatchImagePath() + ".missing_archive.zip";
+    std::remove(opts.source_path.c_str());
+    ASSERT_TRUE(svc.StartImport(opts));
+    EXPECT_TRUE(svc.IsImportInFlight());
+    EXPECT_FALSE(svc.StartImport(opts)); // One import at a time
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    IngestResult res;
+    ASSERT_TRUE(svc.TakeImportResult(res));
+    EXPECT_FALSE(res.success);
+    EXPECT_FALSE(res.error_message.empty());
+    EXPECT_FALSE(svc.IsImportInFlight());
+}
+
+TEST(KioskLibraryServiceTest, ManagerShutdownDrainsQueuedJobsBeforeTheDbCloses) {
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true);
+    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
+    struct JobObservation {
+        std::atomic<bool> ran{false};
+        std::atomic<bool> db_open{false};
+        std::atomic<bool> during_shutdown{false};
+    };
+    std::shared_ptr<JobObservation> seen = std::make_shared<JobObservation>();
+    std::shared_ptr<std::atomic<bool> > gate = MakeJobGate();
+    JobWorkerTestGuard guard{gate};
+    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("gate", HoldUntilOpened(gate)));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().Submit("needs db", [seen]() {
+        seen->during_shutdown.store(KioskJobWorker::GetInstance().IsStopping());
+        seen->db_open.store(KioskDatabase::GetInstance().IsOpen());
+        seen->ran.store(true);
+    }));
+    // Hold the gate until the manager's Shutdown() has started draining, so "needs db" can
+    // only run inside that drain (bounded: a broken drain still releases the gate)
+    std::thread releaser([gate]() {
+        WaitUntil([]() { return KioskJobWorker::GetInstance().IsStopping(); }, 10000);
+        gate->store(true);
+    });
+    mgr.Shutdown(); // Blocks until both jobs ran, then closes the DB
+    releaser.join();
+    EXPECT_TRUE(seen->ran.load());
+    EXPECT_TRUE(seen->during_shutdown.load());
+    EXPECT_TRUE(seen->db_open.load());
+    EXPECT_TRUE(KioskJobWorker::GetInstance().IsIdle());
+    EXPECT_FALSE(KioskDatabase::GetInstance().IsOpen());
+}
+
+TEST(KioskToastQueueTest, QueuedToastsWaitTheirTurnAndShowToastStillReplaces) {
+    KioskUI& ui = KioskUI::GetInstance();
+    ui.TickToasts(1000.0f); // Expire anything left by earlier tests
+    ui.TickToasts(1000.0f);
+    ui.TickToasts(1000.0f);
+    ui.TickToasts(1000.0f);
+    ui.TickToasts(1000.0f);
+    ASSERT_EQ("", ui.GetActiveToastMessage());
+
+    ui.QueueToast("first", 1.0f); // Nothing showing: shows at once
+    EXPECT_EQ("first", ui.GetActiveToastMessage());
+    ui.QueueToast("second", 2.0f);
+    EXPECT_EQ("first", ui.GetActiveToastMessage()); // Queued, not replacing
+    ui.TickToasts(0.5f);
+    EXPECT_EQ("first", ui.GetActiveToastMessage());
+    ui.TickToasts(0.6f);
+    EXPECT_EQ("second", ui.GetActiveToastMessage());
+    ui.TickToasts(2.1f);
+    EXPECT_EQ("", ui.GetActiveToastMessage());
+
+    // Bounded: with one toast showing, only the newest kMaxQueuedToasts (4) wait
+    ui.QueueToast("showing", 1.0f);
+    for (int i = 0; i < 6; ++i) {
+        ui.QueueToast("queued " + std::to_string(i), 1.0f);
+    }
+    std::vector<std::string> shown;
+    for (int i = 0; i < 8; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(1.1f);
+    }
+    const std::vector<std::string> expected = {"showing", "queued 2", "queued 3", "queued 4", "queued 5", "", "", ""};
+    EXPECT_EQ(expected, shown);
+
+    // Direct feedback still replaces the current toast immediately
+    ui.ShowToast("old", 5.0f);
+    ui.ShowToast("new", 5.0f);
+    EXPECT_EQ("new", ui.GetActiveToastMessage());
+    ui.TickToasts(10.0f);
+}
+
+TEST(KioskToastQueueTest, BackgroundJobResultsNeverReplaceEachOther) {
+    KioskJobWorker::GetInstance().Shutdown();
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    svc.Reset();
+    KioskUI& ui = KioskUI::GetInstance();
+    ViewCarousel& carousel = ViewCarousel::GetInstance();
+    for (int i = 0; i < 6; ++i) ui.TickToasts(1000.0f);
+    JobWorkerTestGuard guard;
+
+    MachineRecord diskless; // Scans fail fast: no HDD configured
+    diskless.id = "mach-toast-diskless";
+    diskless.display_name = "Diskless Rig";
+    diskless.archetype_id = KioskArchetypes::DX2_486;
+    diskless.archetype_tier = 4;
+    diskless.boot_mode = BootMode::REAL_HDD_BOOT;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(diskless));
+    IngestOptions missing;
+    missing.source_path = KioskHost::GetSessionDispatchImagePath() + ".toast_missing.zip";
+    std::remove(missing.source_path.c_str());
+
+    // 1. Both finish before the same poll: one toast carries both outcomes, and it waits
+    //    behind a toast that is already showing instead of replacing it
+    ASSERT_TRUE(svc.StartImport(missing));
+    ASSERT_TRUE(svc.StartMachineScan(diskless.id, diskless.display_name));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    ui.ShowToast("already showing", 1.0f);
+    carousel.PollBackgroundJobs();
+    EXPECT_EQ("already showing", ui.GetActiveToastMessage());
+    ui.TickToasts(1.1f);
+    const std::string combined = ui.GetActiveToastMessage();
+    EXPECT_EQ(0u, combined.find("Import failed: "));
+    EXPECT_NE(std::string::npos, combined.find("\nScan failed: the machine has no primary HDD image configured"));
+    for (int i = 0; i < 4; ++i) ui.TickToasts(1000.0f);
+
+    // 2. They finish a frame apart: the later result queues behind the earlier one
+    ASSERT_TRUE(svc.StartImport(missing));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    carousel.PollBackgroundJobs();
+    EXPECT_EQ(0u, ui.GetActiveToastMessage().find("Import failed: "));
+    ASSERT_TRUE(svc.StartMachineScan(diskless.id, diskless.display_name));
+    ASSERT_TRUE(KioskJobWorker::GetInstance().WaitForIdle(10000));
+    carousel.PollBackgroundJobs();
+    EXPECT_EQ(0u, ui.GetActiveToastMessage().find("Import failed: ")); // Not replaced
+    ui.TickToasts(4.1f);
+    EXPECT_EQ("Scan failed: the machine has no primary HDD image configured", ui.GetActiveToastMessage());
+    for (int i = 0; i < 4; ++i) ui.TickToasts(1000.0f);
+
+    carousel.PollBackgroundJobs(); // Nothing left: no new toast
+    EXPECT_EQ("", ui.GetActiveToastMessage());
+    KioskDatabase::GetInstance().Close();
+}
+
+TEST(KioskCrawlerTest, ScanRefusesAMachineWhoseDiskChangedAfterTheRequest) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".expect_scan.img";
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
+    const size_t sep = hdd_path.find_last_of("/\\");
+    ASSERT_NE(std::string::npos, sep);
+    const std::string hdd_alias = hdd_path.substr(0, sep + 1) + "." + hdd_path[sep] + hdd_path.substr(sep + 1);
+
+    MachineRecord mach;
+    mach.id = "mach-expect-scan";
+    mach.display_name = "Expect Rig";
+    mach.archetype_id = KioskArchetypes::DX2_486;
+    mach.archetype_tier = 4;
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
+
+    // The guarded image no longer matches the machine's disk: nothing is read or cataloged
+    ImageCrawler::CrawlSummary summary;
+    EXPECT_FALSE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", summary, hdd_path + ".other.img"));
+    EXPECT_EQ("the machine's disk image changed after the scan was requested", summary.error_message);
+    EXPECT_EQ(0, summary.total_discovered);
+    EXPECT_TRUE(KioskDatabase::GetInstance().GetItemsForMachine(mach.id).empty());
+
+    // The same image under another spelling is accepted
+    EXPECT_TRUE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", summary, hdd_alias));
+    EXPECT_EQ(2, summary.newly_inserted);
+
+    std::remove(hdd_path.c_str());
+    KioskDatabase::GetInstance().Close();
 }
 
 #endif // defined(C_DEBUG) && defined(C_KIOSK)
