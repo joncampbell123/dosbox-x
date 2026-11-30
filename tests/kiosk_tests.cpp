@@ -5870,6 +5870,19 @@ TEST_F(KioskDatabaseFixture, MutationsBumpChangeGenerationAndUiReloadsWithoutCal
     EXPECT_GT(db.GetChangeGeneration(), gen1);
 }
 
+// Phase 9 step 3d-6: the context is a view of the same subsystems GetInstance() returns, so
+// converted and unconverted call sites share one database, library service, worker, etc.
+TEST(KioskContextTest, ContextRefersToTheCoreSingletons) {
+    const KioskContext& ctx = KioskManager::GetInstance().GetContext();
+    EXPECT_EQ(&ctx.db, &KioskDatabase::GetInstance());
+    EXPECT_EQ(&ctx.library, &KioskLibraryService::GetInstance());
+    EXPECT_EQ(&ctx.jobs, &KioskJobWorker::GetInstance());
+    EXPECT_EQ(&ctx.boot_injector, &BootInjector::GetInstance());
+    EXPECT_EQ(&ctx.usb, &KioskUsbBridge::GetInstance());
+    // Stable across calls: callers may hold on to the reference
+    EXPECT_EQ(&ctx, &KioskManager::GetInstance().GetContext());
+}
+
 TEST(KioskLifecycleTableTest, OnlyListedTransitionsAreLegal) {
     typedef KioskState S;
     // Happy path

@@ -154,6 +154,8 @@ if ($docFiles.Count -gt 0 -and (Test-Path "src/kiosk/kiosk_db.cpp")) {
 
 # 6. Rule 5: Layering. Kiosk core (everything under src/kiosk/ outside ui/) must not include
 # UI headers; it reaches the UI only through KioskFrontend / KioskNotices (kiosk_frontend.h).
+# Nor may it include kiosk_main.h, except kiosk_main.* itself: db/services/ingest/machine/fs
+# sit below KioskManager and receive KioskContext members instead.
 foreach ($file in $stagedFiles) {
     if (($file -like "src/kiosk/*.cpp" -or $file -like "src/kiosk/*.h" -or
          $file -like "src/kiosk/**/*.cpp" -or $file -like "src/kiosk/**/*.h") -and
@@ -168,6 +170,11 @@ foreach ($file in $stagedFiles) {
                     $inc = $Matches[1]
                     if ($inc -match '(^|[/\\])ui[/\\]') {
                         $violations.Add("$file : Line $lineNum includes UI header '$inc'. Kiosk core must not depend on src/kiosk/ui/ (use kiosk_frontend.h).")
+                    }
+                    # db, services, ingest, machine and fs sit below the manager: they take what
+                    # they need (KioskContext members) as parameters instead of calling up into it.
+                    if ($inc -match '(^|[/\\])kiosk_main\.h$' -and $file -notlike "src/kiosk/kiosk_main.*") {
+                        $violations.Add("$file : Line $lineNum includes '$inc'. Only src/kiosk/kiosk_main.* and ui/ may depend on KioskManager (pass KioskContext members instead).")
                     }
                 }
             }

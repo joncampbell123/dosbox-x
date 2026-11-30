@@ -2,6 +2,7 @@
 #define DOSBOX_KIOSK_MAIN_H
 
 #include "kiosk_types.h"
+#include "kiosk_context.h"
 #include <string>
 #include <memory>
 #include <atomic>
@@ -19,6 +20,9 @@ public:
     // the main thread before Initialize(). The frontend must outlive the next Shutdown().
     void SetFrontend(KioskFrontend* frontend) { m_frontend = frontend; }
     KioskFrontend* GetFrontend() const { return m_frontend; }
+
+    // The core subsystems (see kiosk_context.h). Valid for the whole process lifetime.
+    const KioskContext& GetContext() const { return m_ctx; }
 
     bool Initialize(const std::string& db_path, const std::string& base_conf);
     void RunMainLoop();
@@ -111,6 +115,9 @@ private:
     void CleanupSessionArtifactsLocked();
     void UpdateParsedOverlayHotkeyLocked();
 
+    // First member: building it constructs the core singletons before KioskManager, so their
+    // static lifetimes outlive the ~KioskManager() -> Shutdown() that uses them.
+    const KioskContext m_ctx;
     KioskFrontend* m_frontend = nullptr; // Main thread only
     mutable std::mutex m_mutex;
     std::atomic<KioskState> m_state;

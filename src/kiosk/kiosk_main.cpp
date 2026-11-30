@@ -110,8 +110,21 @@ bool KioskManager::TryTransitionFrom(KioskState from, KioskState to) {
     return m_state.compare_exchange_strong(expected, to);
 }
 
+// Constructs the core singletons in dependency order, one statement each so the order does not
+// rest on braced-init-list evaluation order. Static teardown runs in reverse: jobs write into
+// the library service, so the worker is built after it and destroyed (joined) first.
+static KioskContext MakeCoreContext() {
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    KioskLibraryService& library = KioskLibraryService::GetInstance();
+    KioskJobWorker& jobs = KioskJobWorker::GetInstance();
+    BootInjector& boot_injector = BootInjector::GetInstance();
+    KioskUsbBridge& usb = KioskUsbBridge::GetInstance();
+    return KioskContext{db, library, jobs, boot_injector, usb};
+}
+
 KioskManager::KioskManager()
-    : m_state(KioskState::DISABLED),
+    : m_ctx(MakeCoreContext()),
+      m_state(KioskState::DISABLED),
       m_overlay_mod_scancode(SDL_SCANCODE_F12),
       m_overlay_key_sym(SDLK_d),
       m_overlay_chord_latched(false),
@@ -122,13 +135,7 @@ KioskManager::KioskManager()
       m_exit_requested(false),
       m_last_shutdown_reason(KioskShutdownReason::NONE),
       m_completed_sessions(0) {
-    // Ensure the core singletons ~KioskManager() -> Shutdown() uses are constructed first, so
-    // their static lifetimes outlive this one at process exit.
-    (void)KioskDatabase::GetInstance();
-    (void)KioskLibraryService::GetInstance(); // Jobs write into it: built before the worker,
-    (void)KioskJobWorker::GetInstance();      // so the worker is destroyed (joined) first
-    (void)BootInjector::GetInstance();
-    (void)KioskUsbBridge::GetInstance();
+    // m_ctx (initialized first) has already constructed the core singletons.
 }
 
 KioskManager& KioskManager::GetInstance() {
