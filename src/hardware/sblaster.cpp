@@ -452,7 +452,6 @@ struct SB_INFO {
 	bool no_filtering;
 	bool cms;
 	uint8_t sc400_cfg;
-	uint8_t time_constant;
 	uint8_t sc400_dsp_major,sc400_dsp_minor;
 	uint8_t sc400_jumper_status_1;
 	uint8_t sc400_jumper_status_2;
@@ -1508,9 +1507,15 @@ void SB_INFO::DSP_Reset(void) {
 	dsp.midi_read_interrupt = false;
 	dsp.midi_read_with_timestamps = false;
 
+	/* The rate after reset is about 22KHz. Command 14h and the other SB/SB Pro playback commands take
+	 * the rate from timeconst when freq_derived_from_tc is set, so reset timeconst too (211 = 22.2KHz,
+	 * the closest time constant to 22050Hz). Left at 0, a program that plays without sending command
+	 * 40h first got 3906Hz. Blood on the Floor (1997) probes for the SB IRQ and DMA channel with a
+	 * 102-byte command 14h block and no time constant, waits about 14ms, then halts DMA with D0h; at
+	 * 3906Hz the block wasn't done in time and the game said it needs a Sound Blaster. */
 	freq=22050;
 	freq_derived_from_tc=true;
-	time_constant=45;
+	timeconst=211;
 	dac.last_direct_dac=0x80;
 	dac.last=0;
 	e2.valadd=0xaa;

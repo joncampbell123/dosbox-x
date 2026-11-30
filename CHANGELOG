@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Sound Blaster: a DSP reset also resets the time constant used by the
+    SB/SB Pro playback commands (about 22KHz). It stayed 0, so a program
+    that played with command 14h before setting a rate got 3906Hz. Blood on
+    the Floor (1997) times such a block to find the IRQ and DMA channel and
+    said a Sound Blaster was required (issue #6839). (joncampbell123)
   - [AI] Added machine=svga_s3virgedx and machine=svga_s3virgegx, the S3
     ViRGE/DX (86C375) and ViRGE/GX (86C385). They are emulated like the
     ViRGE apart from their IDs: PCI ID 8A01h (CR2D/CR2E 8Ah/01h), CR6F
