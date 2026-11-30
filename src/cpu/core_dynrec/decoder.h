@@ -392,7 +392,12 @@ restart_prefix:
 			break;
 
 		// move a value from memory or a 16bit register into a segment register
-		case 0x8e:dyn_mov_seg_ev();break;
+		case 0x8e:
+			dyn_get_modrm();
+			// MOV CS and segment registers 6/7 raise #UD
+			if (GCC_UNLIKELY(decode.modrm.reg==DRC_SEG_CS || decode.modrm.reg>DRC_SEG_GS)) goto illegalopcode;
+			dyn_mov_seg_ev();
+			break;
 
 		// 'pop []'
 		case 0x8f:dyn_pop_ev();break;
