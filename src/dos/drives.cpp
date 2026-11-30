@@ -397,6 +397,15 @@ void DriveManager::ClearDrive(int drive) {
 	Drives[drive] = NULL;
 }
 
+void DriveManager::CloseSearches(uint16_t psp)
+{
+    /* Release directory searches owned by the terminating process. */
+    for(uint16_t i = 0; i < DOS_DRIVES; i++) {
+        if(Drives[i])
+            Drives[i]->CloseSearches(psp);
+    }
+}
+
 void DriveManager::InitializeDrive(int drive) {
 	currentDrive = drive;
 	DriveInfo& driveInfo = driveInfos[currentDrive];

@@ -967,11 +967,15 @@ bool DOS_Drive_Cache::FindFirst(char* path, uint16_t& id) {
             // Clear and reuse slot
             DeleteFileInfo(dirFindFirst[n]);
             dirFindFirst[n]=nullptr;
+            findOwner[n] = 0;
         }
 
     }
     dirFindFirst[dirFindFirstID] = new CFileInfo();
     dirFindFirst[dirFindFirstID]-> nextEntry    = 0;
+
+    /* Record the owner so searches can be released when the process terminates. */
+    findOwner[dirFindFirstID] = dos.psp();
 
     // Copy entries to use with FindNext
     for (Bitu i=0; i<dirSearch[dirID]->fileList.size(); i++) {
@@ -1000,10 +1004,32 @@ bool DOS_Drive_Cache::FindNext(uint16_t id, char* &result, char* &lresult) {
     }
     if (!SetResult(dirFindFirst[id], result, lresult, dirFindFirst[id]->nextEntry)) {
         // free slot
-        DeleteFileInfo(dirFindFirst[id]); dirFindFirst[id] = nullptr;
+        FindClose(id);
         return false;
     }
     return true;
+}
+
+void DOS_Drive_Cache::FindClose(uint16_t id)
+{
+    if(id >= MAX_OPENDIRS)
+        return;
+
+    if(dirFindFirst[id]) {
+        DeleteFileInfo(dirFindFirst[id]);
+        dirFindFirst[id] = nullptr;
+    }
+
+    findOwner[id] = 0;
+}
+
+void DOS_Drive_Cache::FindCloseByPSP(uint16_t psp)
+{
+    /* Release all directory searches owned by the terminating process. */
+    for(uint16_t i = 0; i < MAX_OPENDIRS; i++) {
+        if(findOwner[i] == psp)
+            FindClose(i);
+    }
 }
 
 void DOS_Drive_Cache::ClearFileInfo(CFileInfo *dir) {

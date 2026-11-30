@@ -109,8 +109,8 @@
 #define MAX_PATH PATH_MAX
 #endif
 
-uint16_t ldid[256];
-std::string ldir[256];
+//uint16_t ldid[256];
+//std::string ldir[256];
 static host_cnv_char_t cpcnv_temp[4096];
 static host_cnv_char_t cpcnv_ltemp[4096];
 host_cnv_char_t *CodePageGuestToHost(const char *s);
@@ -1877,6 +1877,13 @@ bool localDrive::FindFirst(const char * _dir,DOS_DTA & dta,bool fcb_findfirst) {
 		ldir[lfn_filefind_handle]=tempDir;
 	}
 
+    auto close_search = [&]() {
+        if(lfn_filefind_handle < LFN_FILEFIND_MAX)
+            FindClose(lfn_filefind_handle);
+        else
+            dirCache.FindClose(id);
+        };
+
 	uint8_t sAttr;
 	dta.GetSearchParams(sAttr,tempDir,false);
 
@@ -1884,7 +1891,8 @@ bool localDrive::FindFirst(const char * _dir,DOS_DTA & dta,bool fcb_findfirst) {
 		// cdroms behave a bit different than regular drives
 		if (sAttr == DOS_ATTR_VOLUME) {
 			dta.SetResult(dirCache.GetLabel(),dirCache.GetLabel(),0,0,0,0,DOS_ATTR_VOLUME);
-			return true;
+            close_search();
+            return true;
 		}
 	} else {
 		if (sAttr == DOS_ATTR_VOLUME) {
@@ -1892,17 +1900,20 @@ bool localDrive::FindFirst(const char * _dir,DOS_DTA & dta,bool fcb_findfirst) {
 //				LOG(LOG_DOSMISC,LOG_ERROR)("DRIVELABEL REQUESTED: none present, returned  NOLABEL");
 //				dta.SetResult("NO_LABEL",0,0,0,DOS_ATTR_VOLUME);
 //				return true;
-				DOS_SetError(DOSERR_NO_MORE_FILES);
+                close_search();
+                DOS_SetError(DOSERR_NO_MORE_FILES);
 				return false;
 			}
 			dta.SetResult(dirCache.GetLabel(),dirCache.GetLabel(),0,0,0,0,DOS_ATTR_VOLUME);
-			return true;
+            close_search();
+            return true;
 		} else if ((sAttr & DOS_ATTR_VOLUME) && (*_dir == 0) && !fcb_findfirst) { 
 			//should check for a valid leading directory instead of 0
 			//exists==true if the volume label matches the searchmask and the path is valid
 			if (WildFileCmp(dirCache.GetLabel(),tempDir)) {
 				dta.SetResult(dirCache.GetLabel(),dirCache.GetLabel(),0,0,0,0,DOS_ATTR_VOLUME);
-				return true;
+                close_search();
+                return true;
 			}
 		}
 	}
@@ -1927,8 +1938,7 @@ bool localDrive::FindNext(DOS_DTA & dta) {
 again:
 	if (!dirCache.FindNext(id,dir_ent,ldir_ent)) {
 		if (lfn_filefind_handle<LFN_FILEFIND_MAX) {
-			ldid[lfn_filefind_handle]=0;
-			ldir[lfn_filefind_handle]="";
+            FindClose(lfn_filefind_handle);
 		}
 		DOS_SetError(DOSERR_NO_MORE_FILES);
 		return false;
@@ -2023,6 +2033,26 @@ again:
 	}
 	dta.SetResult(find_name,lfind_name,find_size,find_hsize,find_date,find_time,find_attr);
 	return true;
+}
+
+void localDrive::FindClose(uint16_t handle)
+{
+    if(handle >= LFN_FILEFIND_MAX)
+        return;
+
+    uint16_t id = ldid[handle];
+
+    if(id < MAX_OPENDIRS)
+        dirCache.FindClose(id);
+
+    ldid[handle] = LFN_FILEFIND_NONE;
+    ldir[handle].clear();
+}
+
+/* Release directory searches owned by a process. */
+void localDrive::CloseSearches(uint16_t psp)
+{
+    dirCache.FindCloseByPSP(psp);
 }
 
 void localDrive::remove_special_file_from_disk(const char* dosname, const char* operation) {
@@ -2822,6 +2852,12 @@ localDrive::localDrive(const char * startdir,uint16_t _bytes_sector,uint8_t _sec
 	allocation.free_clusters=_free_clusters;
 	allocation.mediaid=_mediaid;
 	allocation.initfree=0;
+
+    for(unsigned int i = 0; i < LFN_FILEFIND_MAX + 1; i++) {
+        ldid[i] = LFN_FILEFIND_NONE;
+        ldir[i].clear();
+    }
+
     if (freesizecap==2) {
         uint16_t bytes_per_sector,total_clusters,free_clusters;
         uint8_t sectors_per_cluster;
