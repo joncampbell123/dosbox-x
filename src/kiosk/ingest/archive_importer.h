@@ -89,8 +89,10 @@ public:
     // Stage 1B & 1C: Metadata harvesting, icon conversion & wrapper cruft sanitization
     static bool ParseGogInfoJson(const std::string& json_text, IngestMetadata& out_meta);
     static bool ExtractIcoToPng(const std::string& ico_path, const std::string& out_png_path);
-    // True when data holds a complete PNG chunk stream (IHDR..IDAT..IEND, CRCs valid)
-    static bool IsCompletePngStream(const uint8_t* data, size_t size);
+    // True when data starts with a PNG that would decode: chunk CRCs, IHDR parameters, and an
+    // IDAT stream that inflates to exactly the IHDR size with valid filter bytes. out_stream_size
+    // receives the PNG length through IEND (trailing bytes excluded).
+    static bool IsCompletePngStream(const uint8_t* data, size_t size, size_t* out_stream_size = nullptr);
     static bool HarvestMetadata(
         const std::string& sandbox_dir,
         IngestMetadata& out_meta,

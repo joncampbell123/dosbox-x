@@ -4156,6 +4156,110 @@ TEST(KioskImportHardeningTest, ZipReportsDirectoryEntryThatCannotBeCreated) {
     std::remove(zip_path.c_str());
 }
 
+TEST(KioskImportHardeningTest, PngStreamMustDecodeToTheIhdrSize) {
+    auto be32 = [](uint32_t v) {
+        std::string s(4, '\0');
+        s[0] = static_cast<char>(v >> 24); s[1] = static_cast<char>(v >> 16);
+        s[2] = static_cast<char>(v >> 8);  s[3] = static_cast<char>(v);
+        return s;
+    };
+    auto chunk = [&](const char* type, const std::string& body) {
+        std::string tb = std::string(type, 4) + body;
+        const uLong crc = crc32(crc32(0L, Z_NULL, 0), reinterpret_cast<const Bytef*>(tb.data()), static_cast<uInt>(tb.size()));
+        return be32(static_cast<uint32_t>(body.size())) + tb + be32(static_cast<uint32_t>(crc));
+    };
+    auto zip = [](const std::string& raw) {
+        uLongf out_len = compressBound(static_cast<uLong>(raw.size()));
+        std::string out(out_len, '\0');
+        EXPECT_EQ(compress(reinterpret_cast<Bytef*>(&out[0]), &out_len, reinterpret_cast<const Bytef*>(raw.data()),
+                           static_cast<uLong>(raw.size())), Z_OK);
+        out.resize(out_len);
+        return out;
+    };
+    auto check = [](const std::string& png, size_t* stream_size = nullptr) {
+        return ArchiveImporter::IsCompletePngStream(reinterpret_cast<const uint8_t*>(png.data()), png.size(), stream_size);
+    };
+    const std::string sig("\x89PNG\r\n\x1A\n", 8);
+    // 2x2 RGBA8, non-interlaced: 2 scanlines of (filter byte + 8 bytes)
+    const std::string ihdr = chunk("IHDR", be32(2) + be32(2) + std::string("\x08\x06\x00\x00\x00", 5));
+    const std::string raw = std::string(1, '\0') + std::string(8, '\x7F') + std::string(1, '\x01') + std::string(8, '\x10');
+    const std::string iend = chunk("IEND", "");
+
+    const std::string good = sig + ihdr + chunk("IDAT", zip(raw)) + iend;
+    size_t stream_size = 0;
+    EXPECT_TRUE(check(good, &stream_size));
+    EXPECT_EQ(stream_size, good.size());
+
+    // IDAT split across two consecutive chunks is still one stream
+    const std::string z = zip(raw);
+    EXPECT_TRUE(check(sig + ihdr + chunk("IDAT", z.substr(0, 3)) + chunk("IDAT", z.substr(3)) + iend));
+
+    // Empty IDAT (valid CRC), corrupt IDAT data, short image data and a bad filter byte are rejected
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", "") + iend));
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", std::string("\x78\x9C\xFF\xFF\xFF\xFF", 6)) + iend));
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", zip(raw.substr(0, 9))) + iend));
+    std::string bad_filter = raw;
+    bad_filter[9] = '\x05';
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", zip(bad_filter)) + iend));
+    // Non-consecutive IDAT chunks and an invalid depth/colour combination are rejected
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", z.substr(0, 3)) + chunk("tEXt", std::string("k\0v", 3)) + chunk("IDAT", z.substr(3)) + iend));
+    const std::string bad_ihdr = chunk("IHDR", be32(2) + be32(2) + std::string("\x03\x06\x00\x00\x00", 5));
+    EXPECT_FALSE(check(sig + bad_ihdr + chunk("IDAT", zip(raw)) + iend));
+
+    // Bytes after IEND are not part of the stream: accepted, but excluded from stream_size
+    stream_size = 0;
+    EXPECT_TRUE(check(good + "TRAILING", &stream_size));
+    EXPECT_EQ(stream_size, good.size());
+    // Bytes after the end of the zlib stream inside IDAT are ignored, as PNG decoders do
+    EXPECT_TRUE(check(sig + ihdr + chunk("IDAT", zip(raw) + "pad") + iend));
+    // A second IHDR is rejected
+    EXPECT_FALSE(check(sig + ihdr + ihdr + chunk("IDAT", zip(raw)) + iend));
+
+    // Scanline layouts other than 8-bit RGBA. Raw data is all-zero rows with filter type 0.
+    auto hdr = [&](uint32_t w, uint32_t h, uint8_t depth, uint8_t color, uint8_t interlace) {
+        std::string body = be32(w) + be32(h);
+        body += static_cast<char>(depth);
+        body += static_cast<char>(color);
+        body += std::string(2, '\0');
+        body += static_cast<char>(interlace);
+        return chunk("IHDR", body);
+    };
+    auto png_of = [&](const std::string& ihdr_chunk, const std::string& extra, size_t raw_bytes) {
+        return sig + ihdr_chunk + extra + chunk("IDAT", zip(std::string(raw_bytes, '\0'))) + iend;
+    };
+    // Adam7 3x3 RGBA8: passes 1x1, -, -, 1x1, 2x1, 1x2, 3x1 -> 5 + 5 + 9 + 2*5 + 13 = 42 bytes
+    EXPECT_TRUE(check(png_of(hdr(3, 3, 8, 6, 1), "", 42)));
+    EXPECT_FALSE(check(png_of(hdr(3, 3, 8, 6, 1), "", 39)));  // the non-interlaced size
+    EXPECT_TRUE(check(png_of(hdr(3, 3, 8, 6, 0), "", 39)));   // 3 rows of 1 + 12
+    // 1-bit greyscale 3x1: one row of 1 + 1 bytes
+    EXPECT_TRUE(check(png_of(hdr(3, 1, 1, 0, 0), "", 2)));
+    EXPECT_FALSE(check(png_of(hdr(3, 1, 1, 0, 0), chunk("PLTE", std::string(6, '\x20')), 2))); // PLTE forbidden for grey
+    // 16-bit RGB 1x1: one row of 1 + 6 bytes
+    EXPECT_TRUE(check(png_of(hdr(1, 1, 16, 2, 0), "", 7)));
+    EXPECT_FALSE(check(png_of(hdr(1, 1, 16, 2, 0), "", 4)));
+    // 4-bit palette 2x1: one row of 1 + 1 bytes; PLTE is required, sized 1..16 entries, before IDAT
+    const std::string pal2 = chunk("PLTE", std::string(6, '\x40'));
+    EXPECT_TRUE(check(png_of(hdr(2, 1, 4, 3, 0), pal2, 2)));
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 4, 3, 0), "", 2)));
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 4, 3, 0), chunk("PLTE", std::string(17 * 3, '\x40')), 2)));
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 4, 3, 0), chunk("PLTE", std::string(5, '\x40')), 2)));
+    EXPECT_FALSE(check(sig + hdr(2, 1, 4, 3, 0) + chunk("IDAT", zip(std::string(2, '\0'))) + pal2 + iend));
+    // 256x256 RGBA8 inflates in several 64 KiB pieces; scanline 63 spans the first boundary
+    {
+        const size_t row = 1 + 256 * 4;
+        std::string big(row * 256, '\0');
+        EXPECT_TRUE(check(png_of(hdr(256, 256, 8, 6, 0), "", big.size())));
+        std::string bad_after_boundary = big;
+        bad_after_boundary[64 * row] = '\x05'; // first filter byte after the 65536-byte piece
+        EXPECT_FALSE(check(sig + hdr(256, 256, 8, 6, 0) + chunk("IDAT", zip(bad_after_boundary)) + iend));
+        EXPECT_FALSE(check(png_of(hdr(256, 256, 8, 6, 0), "", big.size() - 1)));
+        EXPECT_FALSE(check(png_of(hdr(256, 256, 8, 6, 0), "", big.size() + 1)));
+    }
+    // Invalid depth for palette images, and an image too large for an icon frame
+    EXPECT_FALSE(check(png_of(hdr(2, 1, 16, 3, 0), pal2, 5)));
+    EXPECT_FALSE(check(png_of(hdr(65535, 65535, 8, 6, 0), "", 16)));
+}
+
 TEST(KioskImportHardeningTest, IcoEmbeddedPngMustBeComplete) {
     const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_ico";
     const std::string src_png = base_tmp + "_src.png";
@@ -4199,6 +4303,18 @@ TEST(KioskImportHardeningTest, IcoEmbeddedPngMustBeComplete) {
         EXPECT_FALSE(ArchiveImporter::ExtractIcoToPng(bad_ico, bad_out)) << "frame " << i;
         EXPECT_FALSE(HdFileExists(bad_out)) << "frame " << i;
         std::remove(bad_ico.c_str());
+    }
+
+    // A frame with bytes after IEND is published without them
+    {
+        const std::string padded_ico = base_tmp + "_padded.ico";
+        const std::string padded_out = base_tmp + "_padded.png";
+        std::remove(padded_out.c_str());
+        ASSERT_TRUE(HdWriteFile(padded_ico, build_ico(png + std::string(16, '\0'))));
+        EXPECT_TRUE(ArchiveImporter::ExtractIcoToPng(padded_ico, padded_out));
+        EXPECT_EQ(HdReadFile(padded_out), png);
+        std::remove(padded_ico.c_str());
+        std::remove(padded_out.c_str());
     }
 
     // A truncated 256px PNG layer next to a valid smaller DIB layer: the DIB layer is used

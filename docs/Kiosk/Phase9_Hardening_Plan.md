@@ -43,7 +43,7 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **130** after the PR #11 import-hardening fixes (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -120,13 +120,19 @@ Pure move: the function bodies are unchanged and `archive_importer.h` is untouch
 
 Pure move; `view_carousel.h` is unchanged. Verified live in an isolated data root: a ZIP import, a machine software scan and the file picker all work from the carousel.
 
-**PR #11 review: import hardening.** CodeRabbit found ten long-standing defects in the code 3d-4 moved. They are fixed in a separate commit, with 8 regression tests (`KioskImportHardeningTest.*`, `ImportFailureAfterMediaStageRemovesPoolFilesAndRows`):
+**PR #11 review: import hardening.** CodeRabbit found ten long-standing defects in the code 3d-4 moved. They are fixed in a separate commit, with 9 regression tests (`KioskImportHardeningTest.*`, `ImportFailureAfterMediaStageRemovesPoolFilesAndRows`):
 - **GOG metadata:** fields are read from the root JSON object only, and `playTasks` is parsed string-aware (`]` / `}` inside arguments no longer truncate it).
 - **ZIP:**
   - the central directory is capped at 64 MiB before allocation;
   - wrapper stripping compares path components exactly, so `Pack/` and `pack/` are no longer merged on POSIX;
   - a directory entry that cannot be created is an error.
-- **ICO:** an embedded PNG layer is used only when its chunk stream is complete (`ArchiveImporter::IsCompletePngStream`). Otherwise the next-best layer wins.
+- **ICO:** an embedded PNG layer is used only when it would decode (`ArchiveImporter::IsCompletePngStream`):
+  - chunk CRCs, IHDR parameters and PLTE rules are checked;
+  - the IDAT stream is inflated in 64 KiB pieces to exactly the size the IHDR implies (Adam7-aware, capped at 4 MiB), with a valid filter byte on every scanline;
+  - bytes after IEND are dropped;
+  - frames are validated once per offset, at most 16 per ICO, so a crafted directory cannot multiply the work.
+
+  Otherwise the next-best layer wins.
 - **CUE:** both passes parse `FILE` through one parser, so unquoted operands resolve. The primary-track pre-scan matches the `BINARY` type token, not the whole line.
 - **media_pool:**
   - name-suffix exhaustion fails instead of overwriting existing pool media;
