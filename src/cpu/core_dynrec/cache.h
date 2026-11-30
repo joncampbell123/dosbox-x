@@ -662,7 +662,12 @@ static void cache_reset(void) {
 		link_blocks[1].cache.start=cache.pos;
 		link_blocks[1].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[1].cache.start);
 		dyn_return(BR_Link2,false);
-		cache.free_pages=nullptr;
+		/* release the free pages before making a new set, or every reset leaks CACHE_PAGES of them */
+		while (cache.free_pages) {
+			CodePageHandlerDynRec * npage=cache.free_pages->next;
+			delete cache.free_pages;
+			cache.free_pages=npage;
+		}
 		cache.last_page=nullptr;
 		cache.used_pages=nullptr;
 		/* Setup the code pages */
