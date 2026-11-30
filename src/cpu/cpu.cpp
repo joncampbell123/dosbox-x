@@ -5077,8 +5077,15 @@ bool CPU_RDMSR() {
 	if (!enable_msr) return false;
 
 	switch (reg_ecx) {
+		case 0x00000010: /* Time stamp counter, as RDTSC returns it (WRMSR 10h sets it) */
+			{
+				const int64_t tsc = CPU_RDTSC();
+				reg_edx = (uint32_t)((uint64_t)tsc >> 32ull);
+				reg_eax = (uint32_t)((uint64_t)tsc & 0xffffffffull);
+			}
+			return true;
 		case 0x00000017: /* Known in Linux kernel as MSR_IA32_PLATFORM_ID */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			/* NTS: Windows ME assumes this MSR is present if we report ourself as a Pentium III and will BSOD if this does not return a value */
 			/* FIXME: Where is this documented? */
 			// Taken from an actual Pentium III system
@@ -5091,18 +5098,22 @@ bool CPU_RDMSR() {
 			/* NTS: Windows ME assumes this MSR is present if we report ourself as a Pentium II or Pentium Pro,
 			 *      instead of, you know, using CPUID */
 			/* NTS: Apparently the Linux kernel also assumes this register is present. */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) goto not_present;
 			reg_edx = reg_eax = 0;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Faking Local APIC");
 			return true;
 		case 0x0000002a: /* MSR_IA32_EBL_CR_POWERON */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto not_present;
 			reg_edx = reg_eax = 0;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: MSR_IA32_EBL_CR_POWERON");
 			return true;
 		case 0x0000008b: /* Intel microcode revision... Windows ME insists on reading this at startup if Pentium II and stepping 3 */
 			/* NTS: Windows 98 will also read this register on boot up if emulating a Pentium Pro */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) return false;
+			/* NTS: On a Pentium it reads 0, see WRMSR 8Bh (Windows XP/Server 2003 update.sys) */
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) {
+				reg_edx = reg_eax = 0;
+				return true;
+			}
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Guest is reading Intel microcode revision");
 			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII) {
 				// Taken from an actual Pentium III system. Windows ME will try to update microcode if major version is too low, this value stops that.
@@ -5118,63 +5129,67 @@ bool CPU_RDMSR() {
 			}
 			return true;
 		case 0x000000ce: /* MSR_PLATFORM_INFO? */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Attempt to read MSR_PLATFORM_INFO");
 			reg_edx = reg_eax = 0;
 			return true;
 		case 0x00000119: /* MSR_IA32_BBL_CR_CTL */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto not_present;
 			reg_edx = reg_eax = 0;
 			if (!p3psn.enabled) reg_eax |= 0x200000;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: MSR_IA32_BBL_CR_CTL");
 			return true;
 		case 0x0000011e: /* MSR_IA32_BBL_CR_CTL3 */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto not_present;
 			reg_edx = reg_eax = 0;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: MSR_IA32_BBL_CR_CTL3");
 			return true;
 		case 0x00000140: /* IA32_MISC_ENABLE [https://www.geoffchappell.com/studies/windows/km/cpu/msr/misc_enable.htm] */
 			/* Linux kernel assumes this MSR is present if Pentium III and will crash otherwise */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			reg_edx = reg_eax = 0;
 			return true;
 		case 0x00000174: /* SYSENTER CS selector */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto not_present;
 			reg_edx = 0;
 			reg_eax = cpu_sep_cs;
 			return true;
 		case 0x00000175: /* SYSENTER ESP stack pointer */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto not_present;
 			reg_edx = 0;
 			reg_eax = cpu_sep_esp;
 			return true;
 		case 0x00000176: /* SYSENTER EIP instruction pointer */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto not_present;
 			reg_edx = 0;
 			reg_eax = cpu_sep_eip;
 			return true;
 		case 0x00000186: /* MSR_P6_EVNTSEL0? */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Attempt to read MSR_P6_EVNTSEL0");
 			reg_edx = reg_eax = 0;
 			return true;
 		case 0x00000187: /* MSR_P6_EVNTSEL1? */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Attempt to read MSR_P6_EVNTSEL1");
 			reg_edx = reg_eax = 0;
 			return true;
 		default:
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Unknown register 0x%08lx",(unsigned long)reg_ecx);
-			break;
+			goto undefined;
 	}
 
+not_present:
+	/* An MSR of a later CPU is not present on the CPU type emulated: it is undefined on this CPU */
+	UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Register 0x%08lx is not present on this CPU type",(unsigned long)reg_ecx);
+undefined:
 	if (ignore_undefined_msr) {
 		/* wing it and hope nobody notices */
 		reg_edx = reg_eax = 0;
 		return true;
 	}
 
-	return false; /* unknown reg, signal illegal opcode */
+	return false; /* undefined MSR: the caller raises #GP(0) */
 }
 
 bool CPU_WRMSR() {
@@ -5193,26 +5208,33 @@ bool CPU_WRMSR() {
 			 *      this register was 0x00000000 when it booted. Fortunately, Windows ME still
 			 *      runs properly if we silently ignore the write and leave it 0x00000000. */
 			/* NTS: Apparently the Linux kernel also assumes this register is present. */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Faking Local APIC");
 			if (reg_eax & 0x800) UNBLOCKED_LOG(LOG_CPU,LOG_WARN)("Guest OS is attempting to enable the Local APIC which we do not emulate yet");
 			return true;
 		case 0x00000079: /* Intel microcode update (EDX:EAX contains a virtual memory address of a microcode blob) */
 			/* NTS: Windows ME, if it sees a Pentium II stepping 3 or higher, will attempt to do a microcode update at startup. Why? */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Guest is attempting to update microcode (is that you Windows ME?) EDX:EAX=%08x:%08x",reg_edx,reg_eax);
 			return true;
 		case 0x0000008b: /* Intel microcode revision... why is Windows ME writing this register before reading it? */
 			/* NTS: Windows 98 will also write this register on boot up if emulating a Pentium Pro */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) return false;
+			/* NTS: The register came with the Pentium Pro, but the Windows XP/Server 2003 microcode update driver
+			 *      (update.sys, loaded on every install) writes 0 to it and reads it back on any GenuineIntel CPU,
+			 *      Pentium included, with no exception handler. These versions of Windows run on Pentium systems,
+			 *      so a Pentium must take the write without a fault: it is ignored there, and reads return 0. */
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) {
+				UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Ignoring write to MSR 8Bh (microcode revision) on a Pentium EDX:EAX=%08x:%08x",reg_edx,reg_eax);
+				return true;
+			}
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Attempt to write Intel microcode revision (is that you Windows ME?) EDX:EAX=%08x:%08x",reg_edx,reg_eax);
 			return true;
 		case 0x000000ce: /* MSR_PLATFORM_INFO? */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Attempt to write MSR_PLATFORM_INFO EDX:EAX=%08x:%08x",reg_edx,reg_eax);
 			return true;
 		case 0x00000119: /* MSR_IA32_BBL_CR_CTL */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto not_present;
 			if (p3psn.enabled && (reg_eax & 0x200000)) {
 				UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: MSR_IA32_BBL_CR_CTL guest is disabling Processor Serial Number");
 				p3psn.enabled = false;
@@ -5220,36 +5242,42 @@ bool CPU_WRMSR() {
 			return true;
 		case 0x00000140: /* IA32_MISC_ENABLE [https://www.geoffchappell.com/studies/windows/km/cpu/msr/misc_enable.htm] */
 			/* Linux kernel assumes this MSR is present if Pentium III and will crash otherwise */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: IA32_MISC_ENABLE %08x:%08x",reg_edx,reg_eax);
 			return true;
 		case 0x00000174: /* SYSENTER CS selector */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto not_present;
 			cpu_sep_cs = (uint16_t)(reg_eax & 0xFFFFu);
 			return true;
 		case 0x00000175: /* SYSENTER ESP stack pointer */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto not_present;
 			cpu_sep_esp = reg_eax;
 			return true;
 		case 0x00000176: /* SYSENTER EIP instruction pointer */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto not_present;
 			cpu_sep_eip = reg_eax;
 			return true;
 		case 0x00000186: /* MSR_P6_EVNTSEL0? */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Attempt to read MSR_P6_EVNTSEL0 EDX:EAX=%08x:%08x",reg_edx,reg_eax);
 			return true;
 		case 0x00000187: /* MSR_P6_EVNTSEL1? */
-			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) return false;
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Attempt to read MSR_P6_EVNTSEL1 EDX:EAX=%08x:%08x",reg_edx,reg_eax);
 			return true;
 		default:
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Unknown register 0x%08lx (write 0x%08lx:0x%08lx)",(unsigned long)reg_ecx,(unsigned long)reg_edx,(unsigned long)reg_eax);
-			break;
+			goto undefined;
 	}
 
+not_present:
+	/* An MSR of a later CPU is not present on the CPU type emulated: it is undefined on this CPU.
+	 * Windows XP/Server 2003 update.sys writes MSR 8Bh (IA32_BIOS_SIGN_ID) on any GenuineIntel CPU,
+	 * Pentium included, to read the microcode revision. */
+	UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Register 0x%08lx is not present on this CPU type (write 0x%08lx:0x%08lx)",(unsigned long)reg_ecx,(unsigned long)reg_edx,(unsigned long)reg_eax);
+undefined:
 	if (ignore_undefined_msr) return true; /* ignore */
-	return false; /* unknown reg, signal illegal opcode */
+	return false; /* undefined MSR: the caller raises #GP(0) */
 }
 
 /* NTS: Hopefully by implementing this Windows ME can stop randomly crashing when cputype=pentium */

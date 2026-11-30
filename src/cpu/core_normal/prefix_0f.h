@@ -255,7 +255,11 @@
 	CASE_0F_B(0x30)												/* WRMSR */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegal_opcode;
-			if (!CPU_WRMSR()) goto illegal_opcode;
+			/* #UD if the CPU has no MSRs ("enable msr" off), #GP(0) outside ring 0 (V86 mode included)
+			 * and for an MSR the CPU does not have */
+			if (!enable_msr) goto illegal_opcode;
+			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+			if (!CPU_WRMSR()) EXCEPTION(EXCEPTION_GP);
 		}
 		break;
 	CASE_0F_B(0x31)												/* RDTSC */
@@ -333,7 +337,11 @@
 	CASE_0F_B(0x32)												/* RDMSR */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegal_opcode;
-			if (!CPU_RDMSR()) goto illegal_opcode;
+			/* #UD if the CPU has no MSRs ("enable msr" off), #GP(0) outside ring 0 (V86 mode included)
+			 * and for an MSR the CPU does not have */
+			if (!enable_msr) goto illegal_opcode;
+			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+			if (!CPU_RDMSR()) EXCEPTION(EXCEPTION_GP);
 		}
 		break;
 #if CPU_CORE >= CPU_ARCHTYPE_386

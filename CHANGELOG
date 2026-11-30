@@ -1,4 +1,14 @@
 Next version:
+  - [AI] CPU: RDMSR/WRMSR of an MSR the CPU does not have raises a
+    General Protection fault instead of Invalid Opcode (Invalid Opcode is
+    left for "enable msr=false"), and so do RDMSR/WRMSR outside ring 0.
+    MSRs of later CPUs than the CPU type emulated are handled like
+    undefined MSRs ("ignore undefined msr"). On a Pentium, writes to MSR
+    8Bh (microcode revision) are ignored and reads return 0: the Windows
+    XP/Server 2003 microcode update driver UPDATE.SYS writes it on any
+    Intel CPU without an exception handler, and Windows Server 2003 with
+    cputype=pentium stopped with STOP 0x7E. RDMSR 10h returns the time
+    stamp counter. (joncampbell123)
   - [AI] DOS: the disk I/O delay ("hard drive data rate limit", "floppy
     drive data rate limit") follows the MS-DOS disk buffers (BUFFERS=), as
     MS-DOS caches disk data without SMARTDRV. Part of a sector is read or

@@ -3243,7 +3243,8 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool->Set_help("Allow SYSENTER/SYSEXIT instructions. This option is only meaningful when is cputype=pentium_ii or higher.\n");
 
     Pbool = secprop->Add_bool("ignore undefined msr",Property::Changeable::Always,false);
-    Pbool->Set_help("Ignore RDMSR/WRMSR on undefined registers. Normally the CPU will fire an Invalid Opcode exception in that case.\n"
+    Pbool->Set_help("Ignore RDMSR/WRMSR on undefined registers, including those of later CPUs than the CPU type emulated.\n"
+            "Normally the CPU will fire a General Protection fault in that case.\n"
             "This option is off by default, enable if using software or drivers that assumes the presence of\n"
             "certain MSR registers without checking. If you are using certain versions of the 3dfx Glide drivers for MS-DOS\n"
             "you will need to set this to TRUE as 3dfx appears to have coded GLIDE2X.OVL to assume the presence\n"
