@@ -483,56 +483,42 @@
 	CASE_0F_B(0xb0) 										/* cmpxchg Eb,Gb */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegal_opcode;
-			FillFlags();
+			/* the flags are those of CMP AL,dest (all arithmetic flags, not just ZF) */
 			GetRMrb;
 			if (rm >= 0xc0 ) {
 				GetEArb;
-				if (reg_al == *earb) {
-					*earb=*rmrb;
-					SETFLAGBIT(ZF,1);
-				} else {
-					reg_al = *earb;
-					SETFLAGBIT(ZF,0);
-				}
+				const uint8_t val = *earb;
+				lf_var1b=reg_al;lf_var2b=val;lf_resb=(uint8_t)(lf_var1b-lf_var2b);lflags.type=t_CMPb;
+				if (reg_al == val) *earb=*rmrb;
+				else reg_al = val;
 			} else {
    				GetEAa;
 				uint8_t val = LoadMb(eaa);
-				if (reg_al == val) { 
-					SaveMb(eaa,*rmrb);
-					SETFLAGBIT(ZF,1);
-				} else {
-					SaveMb(eaa,val);	// cmpxchg always issues a write
-					reg_al = val;
-					SETFLAGBIT(ZF,0);
-				}
+				if (reg_al == val) { SaveMb(eaa,*rmrb); }
+				else { SaveMb(eaa,val); }	// cmpxchg always issues a write
+				lf_var1b=reg_al;lf_var2b=val;lf_resb=(uint8_t)(lf_var1b-lf_var2b);lflags.type=t_CMPb;
+				if (reg_al != val) reg_al = val;
 			}
 			break;
 		}
 	CASE_0F_W(0xb1) 									/* cmpxchg Ew,Gw */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegal_opcode;
-			FillFlags();
+			/* the flags are those of CMP AX,dest (all arithmetic flags, not just ZF) */
 			GetRMrw;
 			if (rm >= 0xc0 ) {
 				GetEArw;
-				if(reg_ax == *earw) { 
-					*earw = *rmrw;
-					SETFLAGBIT(ZF,1);
-				} else {
-					reg_ax = *earw;
-					SETFLAGBIT(ZF,0);
-				}
+				const uint16_t val = *earw;
+				lf_var1w=reg_ax;lf_var2w=val;lf_resw=(uint16_t)(lf_var1w-lf_var2w);lflags.type=t_CMPw;
+				if (reg_ax == val) *earw = *rmrw;
+				else reg_ax = val;
 			} else {
    				GetEAa;
 				uint16_t val = LoadMw(eaa);
-				if(reg_ax == val) { 
-					SaveMw(eaa,*rmrw);
-					SETFLAGBIT(ZF,1);
-				} else {
-					SaveMw(eaa,val);	// cmpxchg always issues a write
-					reg_ax = val;
-					SETFLAGBIT(ZF,0);
-				}
+				if (reg_ax == val) { SaveMw(eaa,*rmrw); }
+				else { SaveMw(eaa,val); }	// cmpxchg always issues a write
+				lf_var1w=reg_ax;lf_var2w=val;lf_resw=(uint16_t)(lf_var1w-lf_var2w);lflags.type=t_CMPw;
+				if (reg_ax != val) reg_ax = val;
 			}
 			break;
 		}

@@ -292,28 +292,21 @@
 	CASE_0F_D(0xb1)												/* CMPXCHG Ed,Gd */
 		{	
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_486NEW) goto illegal_opcode;
-			FillFlags();
+			/* the flags are those of CMP EAX,dest (all arithmetic flags, not just ZF) */
 			GetRMrd;
 			if (rm >= 0xc0) {
 				GetEArd;
-				if (*eard==reg_eax) {
-					*eard=*rmrd;
-					SETFLAGBIT(ZF,1);
-				} else {
-					reg_eax=*eard;
-					SETFLAGBIT(ZF,0);
-				}
+				const uint32_t val = *eard;
+				lf_var1d=reg_eax;lf_var2d=val;lf_resd=lf_var1d-lf_var2d;lflags.type=t_CMPd;
+				if (val==reg_eax) *eard=*rmrd;
+				else reg_eax=val;
 			} else {
 				GetEAa;
 				uint32_t val=LoadMd(eaa);
-				if (val==reg_eax) {
-					SaveMd(eaa,*rmrd);
-					SETFLAGBIT(ZF,1);
-				} else {
-					SaveMd(eaa,val);	// cmpxchg always issues a write
-					reg_eax=val;
-					SETFLAGBIT(ZF,0);
-				}
+				if (val==reg_eax) { SaveMd(eaa,*rmrd); }
+				else { SaveMd(eaa,val); }	// cmpxchg always issues a write
+				lf_var1d=reg_eax;lf_var2d=val;lf_resd=lf_var1d-lf_var2d;lflags.type=t_CMPd;
+				if (val!=reg_eax) reg_eax=val;
 			}
 			break;
 		}

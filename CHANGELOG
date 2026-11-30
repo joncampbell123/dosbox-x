@@ -1,4 +1,8 @@
 Next version:
+  - [AI] CPU: CMPXCHG sets all arithmetic flags (CF, PF, AF, SF, ZF, OF)
+    as CMP of the accumulator with the destination does, not only ZF, in
+    the normal, simple, full and dynamic_rec cores (dynamic_x86 already
+    did for its word and dword forms). (joncampbell123)
   - [AI] CPU: RDMSR/WRMSR of an MSR the CPU does not have raises a
     General Protection fault instead of Invalid Opcode (Invalid Opcode is
     left for "enable msr=false"), and so do RDMSR/WRMSR outside ring 0.

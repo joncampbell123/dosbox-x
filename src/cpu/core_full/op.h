@@ -628,15 +628,17 @@ switch (inst.code.op) {
 		break;
 	case O_CMPXCHG:
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_486NEW) goto illegalopcode;
-		FillFlags();
-		if (inst_op1_d==reg_eax) {
-			inst_op1_d=reg_32(inst.rm_index);
-			if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
-			SETFLAGBIT(ZF,1);
-		} else {
-			if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
-			reg_eax=inst_op1_d;
-			SETFLAGBIT(ZF,0);
+		{
+			/* the flags are those of CMP EAX,dest (all arithmetic flags, not just ZF) */
+			const uint32_t dest=inst_op1_d;
+			if (dest==reg_eax) {
+				inst_op1_d=reg_32(inst.rm_index);
+				if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
+			} else {
+				if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
+			}
+			lf_var1d=reg_eax;lf_var2d=dest;lf_resd=lf_var1d-lf_var2d;lflags.type=t_CMPd;
+			if (dest!=reg_eax) reg_eax=dest;
 		}
 		break;
 	case O_FPU:
