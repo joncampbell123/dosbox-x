@@ -2986,7 +2986,8 @@ restart_prefix:
 		/* Mov seg,ev */
 		case 0x8e:
 			dyn_get_modrm();
-			if (GCC_UNLIKELY((SegNames)decode.modrm.reg==cs)) goto illegalopcode;
+			// MOV CS and segment registers 6/7 raise #UD
+			if (GCC_UNLIKELY((SegNames)decode.modrm.reg==cs || decode.modrm.reg>(unsigned int)gs)) goto illegalopcode;
 			dyn_mov_seg_ev();
 			break;
 		/* POP Ev */
