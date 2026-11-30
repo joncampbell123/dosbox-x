@@ -53,6 +53,7 @@ static bool dyn_helper_divw(uint16_t val) {
 static bool dyn_helper_idivw(int16_t val) {
 	if (!val) return CPU_PrepareException(0,0);
 	int32_t num=(((uint32_t)reg_dx)<<16)|reg_ax;
+	if (val==-1 && num==INT32_MIN) return CPU_PrepareException(0,0);	// the host's division would trap
 	int32_t quo=num/val;
 	int16_t rem=(int16_t)(num % val);
 	int16_t quo16s=(int16_t)quo;
@@ -77,6 +78,7 @@ static bool dyn_helper_divd(uint32_t val) {
 static bool dyn_helper_idivd(int32_t val) {
 	if (!val) return CPU_PrepareException(0,0);
 	int64_t num=(((uint64_t)reg_edx)<<32)|reg_eax;
+	if (val==-1 && num==INT64_MIN) return CPU_PrepareException(0,0);	// the host's division would trap
 	int64_t quo=num/val;
 	int32_t rem=(int32_t)(num % val);
 	int32_t quo32s=(int32_t)(quo&0xffffffff);

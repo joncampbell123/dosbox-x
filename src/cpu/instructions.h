@@ -745,6 +745,7 @@ extern bool enable_fpu;
 	Bits val=(int16_t)(load(op1));							\
 	if (val==0) EXCEPTION(0);									\
 	Bits num=(int32_t)(((unsigned int)reg_dx<<16u)|(unsigned int)reg_ax);					\
+	if (val==-1 && num==INT32_MIN) EXCEPTION(0);	/* the host's division would trap */	\
 	Bits quo=num/val;										\
 	int16_t rem=(int16_t)(num % val);							\
 	int16_t quo16s=(int16_t)(quo&0xffff);								\
@@ -766,6 +767,7 @@ extern bool enable_fpu;
 	Bits val=(int32_t)(load(op1));							\
 	if (val==0) EXCEPTION(0);									\
 	int64_t num=(int64_t)((((uint64_t)reg_edx)<<(uint64_t)32)|(uint64_t)reg_eax);				\
+	if (val==-1 && num==INT64_MIN) EXCEPTION(0);	/* the host's division would trap */	\
 	int64_t quo=num/val;										\
 	int32_t rem=(int32_t)(num % val);							\
 	int32_t quo32s=(int32_t)(quo&0xffffffff);					\
