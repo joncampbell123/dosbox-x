@@ -1,4 +1,14 @@
 Next version:
+  - [AI] DOS: the disk I/O delay ("hard drive data rate limit", "floppy
+    drive data rate limit") follows the MS-DOS disk buffers (BUFFERS=), as
+    MS-DOS caches disk data without SMARTDRV. Part of a sector is read or
+    written through a buffer and takes no disk time if the sector is
+    buffered, whole sectors are transferred directly, and dirty buffers are
+    written when reused, on close or commit and on disk reset. The new
+    [dos] setting "disk buffers" sets the number of buffers (-1, the
+    default, is 15, or 30 for DOS version 7 and later; 0 disables them).
+    Files created on a FAT drive image now also keep their name, as opened
+    files do. (joncampbell123)
   - [AI] Sound Blaster: a DSP reset also resets the time constant used by the
     SB/SB Pro playback commands (about 22KHz). It stayed 0, so a program
     that played with command 14h before setting a rate got 3906Hz. Blood on

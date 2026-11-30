@@ -609,7 +609,7 @@ void diskio_delay(Bits value/*bytes*/, int type = -1) {
     }
 }
 
-static void diskio_delay_drive(uint8_t drive, uint16_t delay) {
+static void diskio_delay_drive(uint8_t drive, Bits delay) {
 	if(drive < DOS_DRIVES) {
 		bool floppy = (drive < 2);
 		if(IS_PC98_ARCH) {
@@ -627,6 +627,166 @@ static void diskio_delay_handle(uint16_t reg_handle, uint16_t delay)
 	if(handle != 0xff && Files[handle]) {
 		diskio_delay_drive(Files[handle]->GetDrive(), delay);
 	}
+}
+
+/* MS-DOS disk buffers (CONFIG.SYS BUFFERS=), as MS-DOS caches disk data without SMARTDRV, for the disk I/O
+ * delay ("hard drive data rate limit", "floppy drive data rate limit"):
+ *
+ *   - A part of a sector is read or written through a buffer. A sector that is not in a buffer is read
+ *     into one first (that takes disk time), a write only marks the buffer dirty. The least recently used
+ *     buffer is reused, and written to disk first if it is dirty.
+ *   - Whole sectors are transferred between the disk and the caller's memory directly, each taking disk
+ *     time, unless the sector is in a buffer (a read then copies it from the buffer, a write updates it).
+ *   - Dirty buffers of a file are written when the file is closed or committed (INT 21h AH=3Eh, 68h, 6Ah),
+ *     and all of them on disk reset (AH=0Dh). Deleting, creating or truncating a file drops its buffers.
+ *
+ * The buffers are keyed by drive, file name and sector of the file instead of the disk sector. Devices,
+ * and files that cannot tell their position, take the time of the whole transfer as before. */
+int dos_disk_buffers = 15;
+
+struct DOS_DiskBuffer {
+	uint8_t drive = 0;
+	std::string file;
+	uint32_t sector = 0;
+	bool dirty = false;
+	uint64_t lru = 0;
+};
+
+static std::vector<DOS_DiskBuffer> dos_diskbuf;
+static uint64_t dos_diskbuf_clock = 0;
+static const uint32_t DOS_DISKBUF_SECTOR = 512;
+
+static bool DOS_DiskBuf_FileKey(uint8_t handle,uint8_t &drive,std::string &key) {
+	if (handle >= DOS_FILES || !Files[handle] || !Files[handle]->IsOpen()) return false;
+	if (Files[handle]->GetInformation() & DeviceInfoFlags::Device) return false;
+	drive = Files[handle]->GetDrive();
+	if (drive >= DOS_DRIVES) return false;
+	const char *name = Files[handle]->GetName();
+	if (name == NULL || *name == 0) return false;
+	key = name;
+	for (auto &c : key) c = (char)toupper((unsigned char)c);
+	return true;
+}
+
+static int DOS_DiskBuf_Find(uint8_t drive,const std::string &key,uint32_t sector) {
+	for (size_t i=0;i < dos_diskbuf.size();i++) {
+		if (dos_diskbuf[i].drive == drive && dos_diskbuf[i].sector == sector && dos_diskbuf[i].file == key)
+			return (int)i;
+	}
+	return -1;
+}
+
+/* get a buffer for the sector, returns the bytes of disk I/O it took */
+static Bits DOS_DiskBuf_Get(uint8_t drive,const std::string &key,uint32_t sector,bool read_from_disk,bool make_dirty) {
+	Bits cost = 0;
+	int i = DOS_DiskBuf_Find(drive,key,sector);
+
+	if (i < 0) {
+		if (dos_disk_buffers <= 0) /* no buffers: read-modify-write right away */
+			return (read_from_disk ? (Bits)DOS_DISKBUF_SECTOR : 0) + (make_dirty ? (Bits)DOS_DISKBUF_SECTOR : 0);
+
+		if (dos_diskbuf.size() < (size_t)dos_disk_buffers) {
+			dos_diskbuf.emplace_back();
+			i = (int)dos_diskbuf.size() - 1;
+		}
+		else {
+			i = 0;
+			for (size_t j=1;j < dos_diskbuf.size();j++) {
+				if (dos_diskbuf[j].lru < dos_diskbuf[(size_t)i].lru) i = (int)j;
+			}
+			if (dos_diskbuf[(size_t)i].dirty) cost += DOS_DISKBUF_SECTOR; /* write back the reused buffer */
+		}
+
+		DOS_DiskBuffer &b = dos_diskbuf[(size_t)i];
+		b.drive = drive;
+		b.file = key;
+		b.sector = sector;
+		b.dirty = false;
+		if (read_from_disk) cost += DOS_DISKBUF_SECTOR;
+	}
+
+	DOS_DiskBuffer &b = dos_diskbuf[(size_t)i];
+	b.lru = ++dos_diskbuf_clock;
+	if (make_dirty) b.dirty = true;
+	return cost;
+}
+
+/* write the dirty buffers of a file (or of all files if key is NULL), returns the bytes written */
+static Bits DOS_DiskBuf_Flush(uint8_t drive,const std::string *key) {
+	Bits cost = 0;
+	for (auto &b : dos_diskbuf) {
+		if (b.dirty && (key == NULL || (b.drive == drive && b.file == *key))) {
+			b.dirty = false;
+			cost += DOS_DISKBUF_SECTOR;
+		}
+	}
+	return cost;
+}
+
+/* drop the buffers of a file (deleted, created or truncated) */
+static void DOS_DiskBuf_Drop(uint8_t drive,const std::string &key) {
+	for (size_t i=0;i < dos_diskbuf.size();) {
+		if (dos_diskbuf[i].drive == drive && dos_diskbuf[i].file == key) dos_diskbuf.erase(dos_diskbuf.begin() + (std::ptrdiff_t)i);
+		else i++;
+	}
+}
+
+static void DOS_DiskBuf_DropHandle(uint16_t reg_handle) {
+	uint8_t drive; std::string key;
+	if (DOS_DiskBuf_FileKey(RealHandle(reg_handle),drive,key)) DOS_DiskBuf_Drop(drive,key);
+}
+
+static void DOS_DiskBuf_DropName(const char *name) {
+	char fullname[DOS_PATHLENGTH]; uint8_t drive;
+	if (!DOS_MakeName(name,fullname,&drive)) return;
+	std::string key = fullname;
+	for (auto &c : key) c = (char)toupper((unsigned char)c);
+	DOS_DiskBuf_Drop(drive,key);
+}
+
+/* disk I/O of a read or write of the file at pos (taken before the transfer) */
+static Bits DOS_DiskBuf_Transfer(uint8_t drive,const std::string &key,uint32_t pos,uint32_t len,bool writing,uint32_t filesize) {
+	Bits cost = 0;
+	while (len > 0) {
+		const uint32_t sector = pos / DOS_DISKBUF_SECTOR;
+		const uint32_t ofs = pos % DOS_DISKBUF_SECTOR;
+		uint32_t n = DOS_DISKBUF_SECTOR - ofs;
+		if (n > len) n = len;
+
+		if (n < DOS_DISKBUF_SECTOR) {
+			/* part of a sector: through a buffer. A write of a sector past the end of the file does not
+			 * need to read it first. */
+			const bool need_read = !writing || ((uint64_t)sector * DOS_DISKBUF_SECTOR) < filesize;
+			cost += DOS_DiskBuf_Get(drive,key,sector,need_read,writing);
+		}
+		else {
+			/* whole sector: directly, unless it is in a buffer */
+			const int i = DOS_DiskBuf_Find(drive,key,sector);
+			if (i >= 0) {
+				dos_diskbuf[(size_t)i].lru = ++dos_diskbuf_clock;
+				if (writing) { dos_diskbuf[(size_t)i].dirty = false; cost += DOS_DISKBUF_SECTOR; } /* written through */
+			}
+			else {
+				cost += DOS_DISKBUF_SECTOR;
+			}
+		}
+
+		pos += n;
+		len -= n;
+	}
+	return cost;
+}
+
+/* delay for a read or write of len bytes at pos on the file behind the handle */
+static void diskio_delay_transfer(uint16_t reg_handle, uint32_t pos, uint32_t len, bool writing, uint32_t filesize) {
+	const uint8_t handle = RealHandle(reg_handle);
+	uint8_t drive; std::string key;
+	if (pos == 0xffffffffu || !DOS_DiskBuf_FileKey(handle,drive,key)) {
+		diskio_delay_handle(reg_handle, (uint16_t)(len > 0xffffu ? 0xffffu : len));
+		return;
+	}
+	const Bits cost = DOS_DiskBuf_Transfer(drive,key,pos,len,writing,filesize);
+	if (cost > 0) diskio_delay_drive(drive, cost);
 }
 
 static inline void overhead() {
@@ -1502,7 +1662,11 @@ static Bitu DOS_21Handler(void) {
             //TODO Find out the values for when reg_al!=0
             //TODO Hope this doesn't do anything special
         case 0x0d:      /* Disk Reset */
-            //Sure let's reset a virtual disk
+            /* writes all dirty disk buffers */
+            {
+                Bits cost = DOS_DiskBuf_Flush(0,NULL);
+                if (cost > 0) diskio_delay(cost);
+            }
             break;  
         case 0x0e:      /* Select Default Drive */
             DOS_SetDefaultDrive(reg_dl);
@@ -2048,6 +2212,7 @@ static Bitu DOS_21Handler(void) {
             if (DOS_PathRefused(name1,0x3c,0)) break;
 			force_sfn = true;
             if (DOS_CreateFile(name1,reg_cx,&reg_ax)) {
+                DOS_DiskBuf_DropHandle(reg_ax);
                 diskio_delay_handle(reg_ax, 2048);
                 CALLBACK_SCF(false);
             } else {
@@ -2172,6 +2337,11 @@ static Bitu DOS_21Handler(void) {
             uint8_t drive = DOS_DRIVES;
             if(!is_network && handle != 0xff && handle < DOS_FILES && Files[handle])
                 drive = Files[handle]->GetDrive();
+            Bits flush_cost = 0;
+            if(!is_network) {
+                uint8_t bdrive; std::string bkey;
+                if (DOS_DiskBuf_FileKey(handle,bdrive,bkey)) flush_cost = DOS_DiskBuf_Flush(bdrive,&bkey);
+            }
 
             unmask_irq0 |= disk_io_unmask_irq0;
             if (DOS_CloseFile(reg_bx, false, &reg_al)) {
@@ -2179,7 +2349,7 @@ static Bitu DOS_21Handler(void) {
                 if (ttf.inUse&&reg_bx == WPvga512CHMhandle)
                     WPvga512CHMhandle = -1;
 #endif
-                if(!is_network) diskio_delay_drive(drive, 512);
+                if(!is_network) diskio_delay_drive(drive, 512 + flush_cost);
                 /* al destroyed with pre-close refcount from sft */
                 CALLBACK_SCF(false);
             } else {
@@ -2238,9 +2408,10 @@ static Bitu DOS_21Handler(void) {
                 }
                 else
                 {
+                    const uint32_t rpos = (!is_network) ? Files[handle]->GetSeekPos() : 0xffffffffu;
                     if((fRead = DOS_ReadFile(reg_bx, dos_copybuf, &toread))) {
                         MEM_BlockWrite(SegPhys(ds) + reg_dx, dos_copybuf, toread);
-                        if(!is_network) diskio_delay_handle(reg_bx, toread);
+                        if(!is_network) diskio_delay_transfer(reg_bx, rpos, toread, false, 0);
                     }
                 }
 
@@ -2331,8 +2502,21 @@ static Bitu DOS_21Handler(void) {
                         towrite = real_readw(dos.dcp, 18);
                     }
                     else {
+                        /* position and file size before the write, for the disk buffers */
+                        uint32_t wpos = 0xffffffffu, wsize = 0;
+                        if (!is_network && towrite != 0) {
+                            wpos = Files[handle]->GetSeekPos();
+                            if (wpos != 0xffffffffu) {
+                                uint32_t endpos = 0;
+                                if (Files[handle]->Seek(&endpos,DOS_SEEK_END)) wsize = endpos;
+                                uint32_t back = wpos;
+                                Files[handle]->Seek(&back,DOS_SEEK_SET);
+                            }
+                        }
+                        if (!is_network && towrite == 0) DOS_DiskBuf_DropHandle(reg_bx); /* truncate */
                         if((fWritten = DOS_WriteFile(reg_bx, dos_copybuf, &towrite))) {
-                            diskio_delay_handle(reg_bx, towrite);
+                            if (towrite != 0) diskio_delay_transfer(reg_bx, wpos, towrite, true, wsize);
+                            else diskio_delay_handle(reg_bx, 32);
                         }
                     }
                 }
@@ -2351,6 +2535,7 @@ static Bitu DOS_21Handler(void) {
             if (DOS_PathRefused(name1,0x41,0)) break;
 			force_sfn = true;
             if (DOS_UnlinkFile(name1)) {
+                DOS_DiskBuf_DropName(name1);
                 diskio_delay_drive((name1[1] == ':') ? toupper(name1[0]) - 'A' : DOS_GetDefaultDrive(), 1024);
                 CALLBACK_SCF(false);
             } else {
@@ -3214,6 +3399,13 @@ static Bitu DOS_21Handler(void) {
             }
         case 0x68:                  /* FFLUSH Commit file */
             case_0x68_fallthrough:
+            {
+                uint8_t bdrive; std::string bkey;
+                if (DOS_DiskBuf_FileKey(RealHandle(reg_bx),bdrive,bkey)) {
+                    Bits cost = DOS_DiskBuf_Flush(bdrive,&bkey);
+                    if (cost > 0) diskio_delay_drive(bdrive, cost);
+                }
+            }
             if(DOS_FlushFile(reg_bl)) {
                 reg_ah = 0x68;
                 CALLBACK_SCF(false);
@@ -3261,6 +3453,7 @@ static Bitu DOS_21Handler(void) {
             const bool device_new=!uselfn && reg_dx==0x10 && DOS_FindDevice(name1)!=DOS_DEVICES;
             if (DOS_OpenFileExtended(name1,reg_bx,reg_cx,device_new ? 0x11 : reg_dx,&reg_ax,&reg_cx)) {
                 if (device_new) reg_cx=2;
+                else if (reg_cx == 2 || reg_cx == 3) DOS_DiskBuf_DropHandle(reg_ax); /* created or replaced */
                 CALLBACK_SCF(false);
             } else {
                 if (!uselfn) DOS_PathCallFailed(name1,as_call,0);
@@ -4506,6 +4699,11 @@ public:
 		::extdev_write_limit = section->Get_int("ext dev write limit");
 #endif
 
+		::dos_disk_buffers = section->Get_int("disk buffers");
+		if (::dos_disk_buffers < 0) /* MS-DOS 5.0/6.x: 15 with more than 512KB of memory, MS-DOS 7.x (Windows 9x): 30 */
+			::dos_disk_buffers = (dos.version.major >= 7) ? 30 : 15;
+		if (::dos_disk_buffers > 99) ::dos_disk_buffers = 99;
+		dos_diskbuf.clear();
 		::disk_data_rate = section->Get_int("hard drive data rate limit");
 		::floppy_data_rate = section->Get_int("floppy drive data rate limit");
 		if (::disk_data_rate < 0) {

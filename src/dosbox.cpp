@@ -4885,6 +4885,14 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool->Set_help("If set, the DOS shell (COMMAND.COM) will flush the keyboard buffer before executing a command, and will flush the keyboard buffer again when the command returns.\n"
             "The purpose of this option is to prevent the program from immediately acting on the Enter key you pressed to run it.");
 
+    Pint = secprop->Add_int("disk buffers",Property::Changeable::WhenIdle,-1);
+    Pint->SetMinMax(-1,99);
+    Pint->Set_help("Number of DOS disk buffers (as BUFFERS= in CONFIG.SYS) for the disk I/O delay of the DOS emulation\n"
+                   "(\"hard drive data rate limit\", \"floppy drive data rate limit\"). As in MS-DOS without SMARTDRV,\n"
+                   "a read or write of part of a sector goes through a buffer and takes no disk time if the sector is\n"
+                   "buffered, whole sectors are transferred directly, and dirty buffers are written when reused, on\n"
+                   "close or commit and on disk reset. -1 (default) is 15, or 30 for DOS version 7 and later; 0 disables the buffers.");
+
     Pint = secprop->Add_int("hard drive data rate limit",Property::Changeable::WhenIdle,-1);
     Pint->Set_help("Slow down (limit) hard disk throughput. This setting controls the limit in bytes/second.\n"
                    "Set to 0 to disable the limit, or -1 (default) to use a reasonable limit.\n"
