@@ -637,7 +637,8 @@ void DOS_Shell::CMD_DELETE(char* args) {
     StripSpaces(args);
     if(!DOS_Canonicalize(args, full)) { WriteOut(MSG_Get("SHELL_ILLEGAL_PATH")); dos.dta(save_dta); return; }
     if(strlen(args) && args[strlen(args) - 1] != '\\') {
-        uint16_t fattr;
+        /* DOS_GetFileAttr answers for the clipboard device without storing an attribute */
+        uint16_t fattr = 0;
         if(strcmp(args, "*.*") && DOS_GetFileAttr(args, &fattr) && (fattr & DOS_ATTR_DIRECTORY))
             strcat(args, "\\");
     }
@@ -907,10 +908,13 @@ static bool doDeltree(DOS_Shell * shell, char * args, DOS_DTA dta, bool optY, bo
 	}
     while (!cfiles.empty()) {
         bool reset=false;
+        uint16_t fileattr = 0;
         pfull = std::string(cfiles.begin()->c_str());
-        if ((attr & DOS_ATTR_READ_ONLY)&&DOS_SetFileAttr(pfull.c_str(), attr & ~DOS_ATTR_READ_ONLY)) reset=true;
+        /* the file's own attribute: the one the search left is the last entry's */
+        const bool readonly = DOS_GetFileAttr(pfull.c_str(), &fileattr) && (fileattr & DOS_ATTR_READ_ONLY);
+        if (readonly && DOS_SetFileAttr(pfull.c_str(), fileattr & ~DOS_ATTR_READ_ONLY)) reset=true;
         if (!DOS_UnlinkFile(pfull.c_str())) {
-            if (reset) DOS_SetFileAttr(pfull.c_str(), attr);
+            if (reset) DOS_SetFileAttr(pfull.c_str(), fileattr);
             shell->WriteOut(MSG_Get("SHELL_CMD_DEL_ERROR"),pfull.c_str());
         }
         cfiles.erase(cfiles.begin());

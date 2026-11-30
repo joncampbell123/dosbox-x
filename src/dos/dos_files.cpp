@@ -906,6 +906,14 @@ bool DOS_Rename(char const * const oldname,char const * const newname) {
 		if (!failed&&Drives[drivenew]->FileUnlink(fullold)) return true;
 	} else
 #endif
+#if !defined (WIN32)
+	/* The clipboard device copies on a Windows build. There is no clipboard here to copy into, so
+	 * the call fails rather than renaming the file to a name the program reads as a device. */
+	if (clip) {
+		DOS_SetError(DOSERR_ACCESS_DENIED);
+		return false;
+	}
+#endif
 
 	if (Drives[drivenew]->Rename(fullold,fullnew)) return true;
 	/* Rename failed despite checks => no access */

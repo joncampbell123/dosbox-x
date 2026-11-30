@@ -6507,21 +6507,30 @@ class IMGMOUNT : public Program {
 				char tmp[CROSS_LEN];
 				bool useh = false, readonly = wpcolon&&commandLine.length()>1&&commandLine[0]==':';
 				safe_strncpy(tmp, readonly?commandLine.c_str()+1:commandLine.c_str(), CROSS_LEN);
-				pref_struct_stat test;
+				/* The directory test below reads the structure of the call that answered, and a
+				 * call that fails writes neither: `have_stat` says one did, `useh` says which. */
+				pref_struct_stat test = {};
+				bool have_stat = false;
 #if defined(WIN32)
-				ht_stat_t htest;
+				ht_stat_t htest = {};
 				const host_cnv_char_t* host_name = CodePageGuestToHost(tmp);
-				if (pref_stat(tmp, &test) && (host_name == NULL || ht_stat(host_name, &htest))) {
-					if (pref_stat(tmp, &test) && host_name != NULL) useh = true;
+				const bool host_ok = host_name != NULL && ht_stat(host_name, &htest) == 0;
+				const bool plain_ok = pref_stat(tmp, &test) == 0;
+				useh = host_ok && !plain_ok;
+				have_stat = plain_ok || host_ok;
+				if (!have_stat) {
 #else
-				pref_struct_stat htest;
-				if (pref_stat(tmp, &test)) {
+				pref_struct_stat htest = {};
+				const bool plain_ok = pref_stat(tmp, &test) == 0;
+				have_stat = plain_ok;
+				if (!plain_ok) {
 #endif
 					//See if it works if the ~ are written out
 					std::string homedir(commandLine);
 					Cross::ResolveHomedir(homedir);
 					if (!pref_stat(homedir.c_str(), &test)) {
 						commandLine = homedir;
+						have_stat = true;
 					}
 					else {
 						// convert dosbox-x filename to system filename
@@ -6531,7 +6540,12 @@ class IMGMOUNT : public Program {
 						if (res) {
 							temp_line = paths[0];
 							continue;
-						} else if ((!DOS_MakeName(DOS_QuotedWord(tmp).c_str(), fullname, &dummy) || strncmp(Drives[dummy]->GetInfo(), "local directory", 15)) && !qmount) {
+						} else if (!DOS_MakeName(DOS_QuotedWord(tmp).c_str(), fullname, &dummy)) {
+							/* the drive index is only written when the name is read, and a GUI
+							 * mount used to go on with it unwritten */
+							if (!qmount) WriteOut(MSG_Get(usedef?"PROGRAM_IMGMOUNT_DEFAULT_NOT_FOUND":"PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE"));
+							return false;
+						} else if (strncmp(Drives[dummy]->GetInfo(), "local directory", 15) && !qmount) {
 							WriteOut(MSG_Get(usedef?"PROGRAM_IMGMOUNT_DEFAULT_NOT_FOUND":"PROGRAM_IMGMOUNT_NON_LOCAL_DRIVE"));
 							return false;
 						}
@@ -6557,7 +6571,7 @@ class IMGMOUNT : public Program {
 						}
 					}
 				}
-				if (S_ISDIR(useh?htest.st_mode:test.st_mode)&&!usedef) {
+				if (have_stat && S_ISDIR(useh?htest.st_mode:test.st_mode)&&!usedef) {
 					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_MOUNT"));
 					return false;
 				}
