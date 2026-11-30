@@ -6,6 +6,8 @@
 #include <mutex>
 #include <string>
 
+class KioskDatabase;
+
 struct MachineScanResult {
     std::string machine_id;
     std::string machine_name;  // Display name captured when the scan was requested
@@ -22,6 +24,14 @@ struct MachineScanResult {
 // KioskManager refuses to launch onto any image an in-flight scan targets, whichever machine
 // requested the scan (launches and scan requests both run on the main thread, so no scan can
 // be requested in the middle of a launch).
+//
+// The catalog database is passed in (KioskContext, Phase 9 step 3d-6). The job worker is still
+// reached through KioskJobWorker::GetInstance(): the worker must be constructed after this
+// service so static teardown joins it first (its jobs write into this object), and taking it
+// as a constructor argument would build it first. Nothing in the types enforces that order;
+// KioskManager's MakeCoreContext() and first-use order do. It moves in when the context owns
+// both. Ingest code these jobs call (ImageCrawler, ArchiveImporter) still uses the database
+// singleton, which is the same object.
 class KioskLibraryService {
 public:
     static KioskLibraryService& GetInstance();
@@ -47,10 +57,11 @@ public:
     static std::string DescribeScanResult(const MachineScanResult& result);
 
 private:
-    KioskLibraryService() = default;
+    explicit KioskLibraryService(KioskDatabase& db) : m_db(db) {}
     KioskLibraryService(const KioskLibraryService&) = delete;
     KioskLibraryService& operator=(const KioskLibraryService&) = delete;
 
+    KioskDatabase& m_db;
     mutable std::mutex m_mutex;
     bool m_import_in_flight = false;
     bool m_import_ready = false;
