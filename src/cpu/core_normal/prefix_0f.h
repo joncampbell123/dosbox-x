@@ -161,6 +161,11 @@
 #if CPU_CORE >= CPU_ARCHTYPE_386
 	CASE_0F_B(0x19) CASE_0F_B(0x1A) CASE_0F_B(0x1B) CASE_0F_B(0x1C) CASE_0F_B(0x1D) CASE_0F_B(0x1E) CASE_0F_B(0x1F)         /* hinting NOPs */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegal_opcode;
+		{
+			/* NOP Ev: the ModRM byte and its SIB / displacement belong to the instruction (nothing is accessed) */
+			GetRM;
+			if (rm < 0xc0) {GetEAa;}
+		}
 		break;
 #endif
 	CASE_0F_B(0x20)												/* MOV Rd.CRx */

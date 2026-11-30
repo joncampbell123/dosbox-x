@@ -324,41 +324,13 @@
 	}
 	CASE_0F_MMX(0x18)
 	{
+		/* 0F 18 /0-/3 with a memory operand: PREFETCHNTA, PREFETCHT0, PREFETCHT1, PREFETCHT2 (Pentium III).
+		 * /4-/7 and the register forms are reserved NOPs, and before the Pentium III the whole opcode is a
+		 * hinting NOP. Either way nothing is done or accessed, but the ModRM operand (SIB, displacement)
+		 * is part of the instruction. */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegal_opcode;
-		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) break; /* hinting NOP */
-		{
-			GetRM;
-			const unsigned char reg = (rm >> 3) & 7;
-
-			switch (reg) {
-				case 0:
-					if (rm < 0xC0) /* 0F 18 /0 PREFETCHNTA <m> */
-						{ GetEAa; } // do nothing, but GetEAa is required to fully decode the instruction
-					else
-						goto illegal_opcode;
-					break;
-				case 1:
-					if (rm < 0xC0) /* 0F 18 /1 PREFETCH0 <m> */
-						{ GetEAa; } // do nothing, but GetEAa is required to fully decode the instruction
-					else
-						goto illegal_opcode;
-					break;
-				case 2:
-					if (rm < 0xC0) /* 0F 18 /2 PREFETCH1 <m> */
-						{ GetEAa; } // do nothing, but GetEAa is required to fully decode the instruction
-					else
-						goto illegal_opcode;
-					break;
-				case 3:
-					if (rm < 0xC0) /* 0F 18 /3 PREFETCH2 <m> */
-						{ GetEAa; } // do nothing, but GetEAa is required to fully decode the instruction
-					else
-						goto illegal_opcode;
-					break;
-				default:
-					goto illegal_opcode;
-			}
-		}
+		GetRM;
+		if (rm < 0xC0) { GetEAa; }
 		break;
 	}
 	CASE_0F_MMX(0x28)

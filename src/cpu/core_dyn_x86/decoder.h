@@ -2740,6 +2740,11 @@ restart_prefix:
 			/* hinting NOPs */
 			case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
+				dyn_get_modrm();	/* NOP Ev: decode the operand bytes, access nothing */
+				if (decode.modrm.mod<3) {
+					dyn_fill_ea(false);
+					gen_releasereg(DREG(EA));
+				}
 				break;
 			/* Short conditional jumps */
 			case 0x80:case 0x81:case 0x82:case 0x83:case 0x84:case 0x85:case 0x86:case 0x87:	

@@ -216,10 +216,10 @@ static OpCode OpCodeTable[1024]={
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 /* 0x118 - 0x11f */
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
 
 /* 0x120 - 0x127 */
 {L_MODRM	,O_M_Rd_CRx	,S_Ed	,0		},{L_MODRM	,O_M_Rd_DRx	,S_Ed	,0		},
@@ -572,10 +572,10 @@ static OpCode OpCodeTable[1024]={
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 /* 0x318 - 0x31f */
-{D_NOP			,0			,0		,0		},{D_NOP		,0			,0		,0		},
-{D_NOP			,0			,0		,0		},{D_NOP		,0			,0		,0		},
-{D_NOP			,0			,0		,0		},{D_NOP		,0			,0		,0		},
-{D_NOP			,0			,0		,0		},{D_NOP		,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
+{L_MODRM_P6	,0			,0		,0		},{L_MODRM_P6	,0			,0		,0		},
 
 /* 0x320 - 0x327 */
 {L_MODRM	,O_M_Rd_CRx	,S_Ed	,0		},{L_MODRM	,O_M_Rd_DRx	,S_Ed	,0		},

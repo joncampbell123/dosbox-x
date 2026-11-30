@@ -27,6 +27,11 @@ switch (inst.code.load) {
 	case L_MODRM_NVM:
 		if ((reg_flags & FLAG_VM) || !cpu.pmode) goto illegalopcode;
 		goto case_L_MODRM;
+	case L_MODRM_P6:
+		/* 0F 18-1F hint/reserved NOPs (and PREFETCHh): Pentium Pro and later, the ModRM operand
+		 * is decoded but nothing is accessed (the table entry has no load, op or save) */
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
+		goto case_L_MODRM;
 case_L_MODRM:
 	case L_MODRM:
 		if (inst.code.op == O_FPU && FPU_CoprocessorException()) EXCEPTION(EXCEPTION_NM);

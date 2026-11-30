@@ -239,6 +239,9 @@ restart_prefix:
 
 				// hinting NOPs
 				case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
+					dyn_get_modrm();	// NOP Ev: decode the operand bytes, access nothing
+					if (decode.modrm.mod<3) dyn_fill_ea(FC_ADDR,false);
 					break;
 
 				case 0x20:dyn_mov_from_crx();break;
