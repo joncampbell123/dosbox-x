@@ -4214,6 +4214,15 @@ TEST(KioskImportHardeningTest, PngStreamMustDecodeToTheIhdrSize) {
     EXPECT_TRUE(check(sig + ihdr + chunk("IDAT", zip(raw) + "pad") + iend));
     // A second IHDR is rejected
     EXPECT_FALSE(check(sig + ihdr + ihdr + chunk("IDAT", zip(raw)) + iend));
+    // Unknown ancillary chunks (lowercase first letter) are skipped, before and after the image data
+    EXPECT_TRUE(check(sig + ihdr + chunk("zzZz", "x") + chunk("IDAT", zip(raw)) + chunk("abCd", "") + iend));
+    // Standard ancillary chunks (here gAMA) are accepted too
+    EXPECT_TRUE(check(sig + ihdr + chunk("gAMA", be32(45455)) + chunk("IDAT", zip(raw)) + iend));
+    // An unknown critical chunk (uppercase first letter) makes the PNG undecodable
+    EXPECT_FALSE(check(sig + ihdr + chunk("ABCD", "") + chunk("IDAT", zip(raw)) + iend));
+    EXPECT_FALSE(check(sig + ihdr + chunk("IDAT", zip(raw)) + chunk("XyZw", "x") + iend));
+    // Chunk types must be four ASCII letters
+    EXPECT_FALSE(check(sig + ihdr + chunk("ab1d", "") + chunk("IDAT", zip(raw)) + iend));
 
     // Scanline layouts other than 8-bit RGBA. Raw data is all-zero rows with filter type 0.
     auto hdr = [&](uint32_t w, uint32_t h, uint8_t depth, uint8_t color, uint8_t interlace) {

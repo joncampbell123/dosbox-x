@@ -155,6 +155,7 @@ bool PngImageDataValid(const std::vector<uint8_t>& zdata, const std::vector<uint
 //   entries and no more than the bit depth can index;
 // - one contiguous run of IDAT chunks whose zlib stream inflates to exactly the size the IHDR
 //   implies, with a valid filter byte on every scanline;
+// - no critical chunk other than IHDR/PLTE/IDAT/IEND (unknown ancillary chunks are skipped);
 // - IEND. Bytes after IEND are not part of the stream (out_stream_size excludes them).
 bool ArchiveImporter::IsCompletePngStream(const uint8_t* data, size_t size, size_t* out_stream_size) {
     static const uint8_t kPngSig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
@@ -212,6 +213,15 @@ bool ArchiveImporter::IsCompletePngStream(const uint8_t* data, size_t size, size
                 if (!PngImageDataValid(zdata, rows, total)) return false;
                 if (out_stream_size) *out_stream_size = pos + 12;
                 return true;
+            } else {
+                // Chunk types are four ASCII letters. Bit 5 of the first byte clear (uppercase)
+                // marks a critical chunk, which a decoder must not skip; unknown ancillary
+                // chunks (lowercase first letter) are ignored, as decoders do.
+                for (int c = 0; c < 4; ++c) {
+                    const uint8_t ch = type[c];
+                    if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))) return false;
+                }
+                if ((type[0] & 0x20) == 0) return false; // Unknown critical chunk
             }
         }
         pos += 12 + static_cast<size_t>(len);
