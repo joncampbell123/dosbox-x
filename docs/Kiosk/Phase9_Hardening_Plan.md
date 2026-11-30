@@ -158,6 +158,18 @@ Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR 
 - `.vcxproj.filters` lists neither `src/kiosk/fs/` nor `src/kiosk/ingest/`.
 - `.agents/skills/github-pr-review` scripts fail under Windows PowerShell 5 (HTTP 400 JSON). Document `pwsh` or fix the scripts.
 
+### Backlog: functional bugs found during testing (outside the hardening refactor)
+Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs have merged.
+
+- **Software scan files every DOS program as a game** (found testing PR #10, 2026-11-30).
+  - *Cause:* the DOS tree walker in `ImageCrawler::ScanDiskImage` (`image_crawler.cpp` ~1867) sets `item_type = "GAME"` for every DOS binary without a `software_signatures` match; only Win16/Win32 binaries default to `APPLICATION`. The seeded signatures are the five `IGNORE_SYSTEM` extenders, so in practice WordPerfect, Lotus 1-2-3, Norton Commander, Turbo Pascal etc. all land under Games.
+  - Win9x `.LNK` discovery always says `APPLICATION` (even under a Start Menu "Games" folder); Win3.1 `.GRP` discovery says `GAME` only when the group title contains "GAME".
+  - A rescan never changes an existing item's `item_type` (duplicates are skipped), and there is no UI to change it, so a wrong guess is permanent today.
+  - *Proposed fix:*
+    1. Classify unsigned DOS candidates by a known-application executable list (`WP.EXE`, `123.EXE`, `NC.EXE`, `TURBO.EXE`, `QBASIC.EXE`, `DPAINT.EXE`, …), then by the nearest matching folder name walking up from the executable (`UTILS`, `APPS`, `TOOLS`, `WP51`, `LOTUS`, `NC` → application; `GAMES`, `SIERRA` → game); otherwise keep today's DOS→game / Windows→application default. Consider the `.LNK` Start Menu folder the same way.
+    2. Add "Move to Applications" / "Move to Games" to the catalog item context menu (`UpdateCatalogItem`); rescans already preserve it.
+    3. Tests: classification table (exe name, folder precedence, defaults) and the manual move surviving a rescan.
+
 ## 5. Known limitations and open risks
 
 - **Not verified on hardware:** a real guest using the dynamic CPU core (the case the deferred shutdown exists for), and the Buildroot appliance.
