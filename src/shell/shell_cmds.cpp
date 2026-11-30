@@ -637,7 +637,8 @@ void DOS_Shell::CMD_DELETE(char* args) {
     StripSpaces(args);
     if(!DOS_Canonicalize(args, full)) { WriteOut(MSG_Get("SHELL_ILLEGAL_PATH")); dos.dta(save_dta); return; }
     if(strlen(args) && args[strlen(args) - 1] != '\\') {
-        uint16_t fattr;
+        /* DOS_GetFileAttr answers for the clipboard device without storing an attribute */
+        uint16_t fattr = 0;
         if(strcmp(args, "*.*") && DOS_GetFileAttr(args, &fattr) && (fattr & DOS_ATTR_DIRECTORY))
             strcat(args, "\\");
     }
