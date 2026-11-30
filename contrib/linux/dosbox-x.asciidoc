@@ -155,6 +155,14 @@ VESA SVGA - S3 ViRGE - VBE 2.0 (experimental)
 +
 VESA SVGA - S3 ViRGE VX - VBE 2.0 (experimental)
 +
+* *svga_s3virgedx*
++
+VESA SVGA - S3 ViRGE/DX - VBE 2.0 (experimental)
++
+* *svga_s3virgegx*
++
+VESA SVGA - S3 ViRGE/GX - VBE 2.0 (experimental)
++
 * *vesa_oldvbe*
 +
 VESA SVGA - S3 Trio64 with VESA BIOS Extensions (VBE) 1.2

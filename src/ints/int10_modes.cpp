@@ -1414,7 +1414,7 @@ bool unmask_irq0_on_int10_setmode = true;
  * CR52=80h) give 60Hz at 640x480 and 800x600, 70Hz at 1024x768 and 85Hz at 1280x1024.
  * S3's Windows 3.1 DCI library chooses the video overlay's horizontal decimation by refresh rate. */
 static unsigned int S3_ModeRefreshHz(void) {
-	if (!(s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)) return 70;
+	if (!(S3_IsViRGE(s3Card))) return 70;
 
 	const uint8_t c41 = vga.s3.reg_41, c52 = vga.s3.reg_52;
 	const Bitu w = CurMode->swidth, h = CurMode->sheight;
@@ -2110,14 +2110,14 @@ bool INT10_SetVideoMode(uint16_t mode) {
 				break;
 			case M_LIN24:
 				/* ViRGE family: 1101b is 24-bit color (ViRGE/VX datasheet) */
-				if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)
+				if (S3_IsViRGE(s3Card))
 					misc_control_2=0xd0;
 				else
 					misc_control_2=0x70; /* FIXME: Is this right? I have no other reference than comments in vga_s3.cpp and s3freak's patch */
 				break;
 			case M_LIN32:
 				/* ViRGE family: no 32bpp display mode in hardware, 0111b is a DOSBox-X value (see VGA_DetermineMode_S3) */
-				if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)
+				if (S3_IsViRGE(s3Card))
 					misc_control_2=0x70;
 				else
 					misc_control_2=0xd0;
@@ -2529,7 +2529,7 @@ dac_text16:
 		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 24)&0xff));
 
 		/* Setup some remaining S3 registers */
-		if (!(s3Card == S3_ViRGE || s3Card == S3_ViRGEVX)) { /* ViRGE: refresh flags, kept (see S3_ModeRefreshHz) */
+		if (!(S3_IsViRGE(s3Card))) { /* ViRGE: refresh flags, kept (see S3_ModeRefreshHz) */
 			IO_Write(crtc_base,0x41); // BIOS scratchpad
 			IO_Write(crtc_base+1u,0x88);
 			IO_Write(crtc_base,0x52); // extended BIOS scratchpad

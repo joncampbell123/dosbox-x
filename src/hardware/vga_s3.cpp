@@ -385,7 +385,7 @@ void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
         /* S3 ViRGE (86C325) datasheet: bit 0 ENBL ENH (same as MM850C bit 0), bit 1 RST (software reset
          * of the S3d Engine, same as MM8504 bits 15-14 = 10b), bit 3 PCI DISC, bits 7-6 PCI/pixel bus controls.
          * The ViRGE/VX moved ENBL ENH and RST to CR63 and uses CR66 for SC/SE/ICLK control, which isn't emulated. */
-        if (s3Card == S3_ViRGE && ((val ^ vga.s3.reg_66) & 2u/*RST*/)) SD3_Reset(!!(val & 2u));
+        if (S3_IsViRGE325(s3Card) && ((val ^ vga.s3.reg_66) & 2u/*RST*/)) SD3_Reset(!!(val & 2u));
         vga.s3.reg_66 = (uint8_t)val;
         break;
     case 0x67:  /* Extended Miscellaneous Control 2 */
@@ -453,6 +453,9 @@ Bitu SVGA_S3_ReadCRTC( Bitu reg, Bitu iolen) {
                 return 0x88;
             case S3_ViRGE:
                 return 0x56;
+            case S3_ViRGEDX:
+            case S3_ViRGEGX:
+                return 0x8A;
             default:
                 break;
         };
@@ -485,6 +488,9 @@ Bitu SVGA_S3_ReadCRTC( Bitu reg, Bitu iolen) {
                 return 0x31;
             case S3_ViRGEVX:
                 return 0x3D;
+            case S3_ViRGEDX:
+            case S3_ViRGEGX:
+                return 0x01; // ViRGE/DX and ViRGE/GX, PCI ID 8A01h
             default:
                 break;
         };
@@ -597,6 +603,9 @@ Bitu SVGA_S3_ReadCRTC( Bitu reg, Bitu iolen) {
         return (uint8_t)(vga.svga.bank_read & 0x7f);
     case 0x6b:  // BIOS scratchpad: LFB address
         return vga.s3.reg_6b;
+    case 0x6f:  /* ViRGE/DX and ViRGE/GX share PCI ID 8A01h: bit 0 is set on the GX (Linux s3fb tells them
+                 * apart by it). Other bits are not emulated. */
+        return (s3Card == S3_ViRGEGX) ? 0x01 : 0x00;
     default:
         return 0x00;
     }
@@ -770,6 +779,7 @@ void SVGA_Setup_S3Trio(void) {
      * in a 1:1 window under both the Windows 3.1 (RFMK2V.DLL) and Windows 98 (S3V.DRV) drivers. At
      * 50MHz the 800x600 64K row asks for 1.5x, and the Windows 98 driver reports that as the minimum
      * DirectDraw overlay stretch, so XingMPEG doesn't use the overlay at 1:1.
+     * ViRGE/DX and ViRGE/GX: the ViRGE values, for lack of their own reference.
      * ViRGE/VX: the datasheet power-on default of 45MHz (M=99, N=2, R=3); with MCLK 0 XingMPEG drew
      * its 352-pixel video 132 pixels wide in 800x600 64K colors, with 45MHz it gets the full width.
      * MCLK = (M + 2) * 14.318MHz / ((N + 2) * 2^R).
@@ -777,7 +787,7 @@ void SVGA_Setup_S3Trio(void) {
      * The refresh rate also matters, see the S3 BIOS refresh flags CR41/CR52 below and in
      * INT10_SetVideoMode. (SYSTEM.INI [display] decimation=0 is no way around the tables: the
      * library then stops using the overlay.) */
-    if (s3Card == S3_ViRGE) {
+    if (S3_IsViRGE325(s3Card)) {
         vga.s3.mclk.n = 0x43 & 0x1f;    /* SR10 = 43h */
         vga.s3.mclk.r = 0x43 >> 5;
         vga.s3.mclk.m = 0x36;           /* SR11 = 36h */
@@ -792,7 +802,7 @@ void SVGA_Setup_S3Trio(void) {
     /* ViRGE family: the S3 BIOS refresh rate flags (CR52, CR41) as DOSBox-X's BIOS has always set them.
      * INT10_SetVideoMode reads them for the refresh rate and leaves them alone on these cards, the way
      * Windows 3.1 S3VIRGE.DRV (SYSTEM.INI REFRESH=) and S3 refresh utilities expect. */
-    if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) {
+    if (S3_IsViRGE(s3Card)) {
         vga.s3.reg_41 = 0x88;
         vga.s3.reg_52 = 0x80;
     }
@@ -862,13 +872,13 @@ void VGA_DetermineMode_S3(void) {
 		case 7:
 			/* ViRGE family: not a hardware value (the ViRGE has no 32bpp display mode). DOSBox-X's
 			 * own VESA BIOS uses it for its 32bpp modes, see INT10_SetVideoMode */
-			if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) VGA_SetMode(M_LIN32);
+			if (S3_IsViRGE(s3Card)) VGA_SetMode(M_LIN32);
 			else VGA_SetMode(M_LIN24);
 			break;
 		case 13:
 			/* ViRGE family: 1101b is 24-bit color (ViRGE/VX datasheet CR67 bits 7-4). The VESA BIOS
 			 * writes it for the 24bpp modes the Windows 3.1 S3VIRGE.DRV "16.7M" settings use. */
-			if (s3Card == S3_ViRGE || s3Card == S3_ViRGEVX) VGA_SetMode(M_LIN24);
+			if (S3_IsViRGE(s3Card)) VGA_SetMode(M_LIN24);
 			else VGA_SetMode(M_LIN32);
 			break;
 		case 15:VGA_SetMode(M_PACKED4);break;// hacked

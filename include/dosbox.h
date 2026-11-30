@@ -191,6 +191,8 @@ enum S3Card {
     // all cards beyond this point have S3D acceleration
 
     S3_ViRGE,                        // ViRGE [http://hackipedia.org/browse.cgi/Computer/Platform/PC%2c%20IBM%20compatible/Video/VGA/SVGA/S3%20Graphics%2c%20Ltd/S3%20ViRGE%20Integrated%203D%20Accelerator%20%281996%2d08%29%2epdf]
+    S3_ViRGEDX,                      // ViRGE/DX (86C375): PCI ID 8A01h, CR6F bit 0 = 0. Emulated like the ViRGE apart from its IDs.
+    S3_ViRGEGX,                      // ViRGE/GX (86C385): PCI ID 8A01h, CR6F bit 0 = 1. Emulated like the ViRGE apart from its IDs.
     S3_ViRGEVX                       // ViRGE VX [http://hackipedia.org/browse.cgi/Computer/Platform/PC%2c%20IBM%20compatible/Video/VGA/SVGA/S3%20Graphics%2c%20Ltd/S3%20ViRGE%E2%88%95VX%20Integrated%203D%20Accelerator%20(1996-06).pdf]
 };
 
@@ -211,6 +213,12 @@ extern Config*				control;
 extern SVGACards			svgaCard;
 extern ATICard				atiCard;
 extern S3Card				s3Card;
+
+/* The ViRGE family (all cards with S3D acceleration) */
+static inline bool S3_IsViRGE(S3Card c) { return c >= S3_ViRGE && c <= S3_ViRGEVX; }
+/* The ViRGE (86C325) and the chips emulated like it, the ViRGE/DX and ViRGE/GX. Not the ViRGE/VX,
+ * which has a different CR66, more color modes and memory sizes, and its own PCI ID. */
+static inline bool S3_IsViRGE325(S3Card c) { return c == S3_ViRGE || c == S3_ViRGEDX || c == S3_ViRGEGX; }
 extern HerculesCard			hercCard;
 extern MachineType			machine;
 extern bool             SDLNetInited, uselfn;

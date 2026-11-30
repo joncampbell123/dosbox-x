@@ -11441,6 +11441,8 @@ startfunction:
                             case S3_Trio64:     card = "S3 Trio64 SVGA"; break;
                             case S3_Trio64V:    card = "S3 Trio64V+ SVGA"; break;
                             case S3_ViRGE:      card = "S3 ViRGE SVGA"; break;
+                            case S3_ViRGEDX:    card = "S3 ViRGE/DX SVGA"; break;
+                            case S3_ViRGEGX:    card = "S3 ViRGE/GX SVGA"; break;
                             case S3_ViRGEVX:    card = "S3 ViRGE VX SVGA"; break;
                             case S3_Generic:    card = "S3"; break;
                         }

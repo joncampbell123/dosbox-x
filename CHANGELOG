@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Added machine=svga_s3virgedx and machine=svga_s3virgegx, the S3
+    ViRGE/DX (86C375) and ViRGE/GX (86C385). They are emulated like the
+    ViRGE apart from their IDs: PCI ID 8A01h (CR2D/CR2E 8Ah/01h), and CR6F
+    bit 0 set on the GX. (joncampbell123)
   - [AI] S3 Trio64V+/ViRGE: in 15/16-bit, 24-bit and 32-bit color modes the
     hardware cursor is drawn on top of the Streams Processor overlay, as in
     256-color modes and the ViRGE/VX datasheet. Windows 98 XingMPEG uses an

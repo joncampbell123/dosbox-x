@@ -58,6 +58,7 @@ _dosbox-x()
                mcga vgaonly svga_s3 svga_s386c928 svga_s3vision864
                svga_s3vision868 svga_s3vision964 svga_s3vision968 svga_s3trio32
                svga_s3trio64 svga_s3trio64v+ svga_s3virge svga_s3virgevx
+               svga_s3virgedx svga_s3virgegx
                svga_et3000 svga_et4000 svga_paradise vesa_nolfb
                vesa_oldvbe vesa_oldvbe10 pc98 pc9801 pc9821
              )
