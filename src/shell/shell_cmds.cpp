@@ -3998,6 +3998,12 @@ void DOS_Shell::CMD_ATTRIB(char *args){
 		else if (!strcasecmp(arg1, "-H")) subh=true;
 		else if (!strcasecmp(arg1, "-R")) subr=true;
 		else if (*arg1) {
+			/* A guest path this long cannot resolve, DOS_MakeName refusing beyond DOS_PATHLENGTH:
+			 * it is refused here rather than copied into a buffer that does not hold it. */
+			if (strlen(arg1) >= sizeof(sfull)) {
+				WriteOut(MSG_Get("SHELL_ILLEGAL_PATH"));
+				return;
+			}
 			strcpy(sfull, arg1);
 			if (uselfn&&strchr(sfull, '*')) {
 				char * find_last;
