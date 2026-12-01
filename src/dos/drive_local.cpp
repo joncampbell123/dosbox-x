@@ -110,8 +110,8 @@
 #define MAX_PATH PATH_MAX
 #endif
 
-uint16_t ldid[256];
-std::string ldir[256];
+//uint16_t ldid[256];
+//std::string ldir[256];
 static host_cnv_char_t cpcnv_temp[4096];
 static host_cnv_char_t cpcnv_ltemp[4096];
 host_cnv_char_t *CodePageGuestToHost(const char *s);
@@ -2977,6 +2977,12 @@ localDrive::localDrive(const char * startdir,uint16_t _bytes_sector,uint8_t _sec
 	allocation.free_clusters=_free_clusters;
 	allocation.mediaid=_mediaid;
 	allocation.initfree=0;
+
+    for(unsigned int i = 0; i < LFN_FILEFIND_MAX + 1; i++) {
+        ldid[i] = LFN_FILEFIND_NONE;
+        ldir[i].clear();
+    }
+
     if (freesizecap==2) {
         uint16_t bytes_per_sector,total_clusters,free_clusters;
         uint8_t sectors_per_cluster;

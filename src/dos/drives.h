@@ -36,6 +36,15 @@ bool LWildFileCmp(const char * file, const char * wild);
 bool VolumeLabelCmp(const char * label11, const char * pattern);
 void Set_Label(char const * const input, char * const output, bool cdrom);
 
+/* No LFN filefind in progress (SFN call). This index is out of range and meant to indicate no LFN call in progress. */
+#define LFN_FILEFIND_NONE           258
+/* FAT image handle */
+#define LFN_FILEFIND_IMG            256
+/* Internal handle */
+#define LFN_FILEFIND_INTERNAL       255
+/* Highest valid handle */
+#define LFN_FILEFIND_MAX            255
+
 class DriveManager {
 public:
 	static void AppendDisk(int drive, DOS_Drive* disk);
@@ -118,6 +127,8 @@ public:
 		unsigned long initfree;
 	} allocation;
 	int remote = -1;
+    uint16_t ldid[LFN_FILEFIND_MAX+1];
+    std::string ldir[LFN_FILEFIND_MAX+1];
 
 private:
 	const std::string special_prefix_local;
@@ -1369,15 +1380,6 @@ private:
 };
 
 int get_expanded_files(const std::string &path, std::vector<std::string> &paths, bool readonly);
-
-/* No LFN filefind in progress (SFN call). This index is out of range and meant to indicate no LFN call in progress. */
-#define LFN_FILEFIND_NONE           258
-/* FAT image handle */
-#define LFN_FILEFIND_IMG            256
-/* Internal handle */
-#define LFN_FILEFIND_INTERNAL       255
-/* Highest valid handle */
-#define LFN_FILEFIND_MAX            255
 
 #if defined(WIN32)
 // Windows: Use UTF-16 (wide char)
