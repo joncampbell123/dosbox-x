@@ -2,6 +2,7 @@ AM_CPPFLAGS = -I$(top_srcdir)/include -I$(top_srcdir)/src/kiosk -I$(top_srcdir)/
 
 noinst_LIBRARIES = libkiosk.a
 libkiosk_a_SOURCES = kiosk_main.cpp kiosk_main.h kiosk_types.h kiosk_frontend.h kiosk_context.h \
+                     kiosk_core.cpp kiosk_core.h \
                      kiosk_db.cpp kiosk_db.h \
                      kiosk_host.cpp kiosk_host.h \
                      ui/kiosk_ui.cpp ui/kiosk_ui.h \

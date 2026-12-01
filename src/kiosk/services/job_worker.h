@@ -44,6 +44,7 @@ public:
     bool IsStopping() const;      // Shutdown() has begun and the worker is finishing up
 
 private:
+    friend class KioskCore; // Owns the instances (kiosk_core.h)
     KioskJobWorker() = default;
     ~KioskJobWorker(); // Static teardown: only the running job finishes; queued jobs are discarded
     KioskJobWorker(const KioskJobWorker&) = delete;

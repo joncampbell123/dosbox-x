@@ -84,6 +84,7 @@ public:
     bool InsertSoftwareSignature(const SoftwareSignatureRecord& sig);
 
 private:
+    friend class KioskCore; // Owns the instances (kiosk_core.h)
     KioskDatabase() = default;
     ~KioskDatabase();
     KioskDatabase(const KioskDatabase&) = delete;

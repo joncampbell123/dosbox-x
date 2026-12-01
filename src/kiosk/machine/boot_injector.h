@@ -67,6 +67,7 @@ public:
     bool CleanupDispatchVolume(const std::string& image_path) const;
 
 private:
+    friend class KioskCore; // Owns the instances (kiosk_core.h)
     BootInjector() = default;
 };
 

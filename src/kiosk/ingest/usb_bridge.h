@@ -82,6 +82,7 @@ public:
     bool IsPathContainedInActiveRemovableMount(const std::string& file_path) const;
 
 private:
+    friend class KioskCore; // Owns the instances (kiosk_core.h)
     KioskUsbBridge();
     ~KioskUsbBridge();
     KioskUsbBridge(const KioskUsbBridge&) = delete;

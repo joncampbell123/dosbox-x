@@ -10,13 +10,9 @@ class KioskUsbBridge;
 // The kiosk's core subsystems, handed to code that needs them instead of each call site reaching
 // for its own GetInstance() (Phase 9 step 3d-6). Layering: host -> db -> services -> ui.
 //
-// For now this is a non-owning view: the subsystems are still the function-local singletons, and
-// KioskManager::GetContext() returns references to them. Members are listed in construction
-// order; static teardown runs in reverse, so the job worker is joined before the library service
-// and database it writes into are destroyed. That order holds when KioskManager is constructed
-// first (it builds the context before anything else); code that calls a subsystem's
-// GetInstance() earlier still picks its own order. A later step moves ownership into the context
-// itself, at which point the GetInstance() accessors go away.
+// This is a non-owning view. KioskCore (kiosk_core.h) owns the subsystems, decides their
+// construction and teardown order, and hands out this view; KioskCore::Get().Context() is the
+// process-wide one, which each subsystem's GetInstance() also reaches.
 //
 // A const KioskContext is not read-only access: the members are non-const references, and the
 // subsystems are used through them as normal.

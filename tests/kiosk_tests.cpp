@@ -23,6 +23,7 @@
 #include "ui/view_disk_caddy.h"
 #include "ui/runtime_overlay.h"
 #include "kiosk_main.h"
+#include "kiosk_core.h"
 #include "kiosk_frontend.h"
 #include "services/job_worker.h"
 #include "services/library_service.h"
@@ -5887,6 +5888,63 @@ TEST(KioskContextTest, ContextRefersToTheCoreSingletons) {
     EXPECT_TRUE(ui.InitializeContext(ctx));
     EXPECT_EQ(&ctx, &ui.GetCoreContext());
     if (!ui_was_initialized) ui.Shutdown();
+}
+
+TEST(KioskCoreTest, GetInstanceReachesTheProcessCore) {
+    const KioskContext& core = KioskCore::Get().Context();
+    EXPECT_EQ(&core.db, &KioskDatabase::GetInstance());
+    EXPECT_EQ(&core.library, &KioskLibraryService::GetInstance());
+    EXPECT_EQ(&core.jobs, &KioskJobWorker::GetInstance());
+    EXPECT_EQ(&core.boot_injector, &BootInjector::GetInstance());
+    EXPECT_EQ(&core.usb, &KioskUsbBridge::GetInstance());
+    EXPECT_EQ(&core.db, &KioskManager::GetInstance().GetContext().db);
+}
+
+TEST(KioskCoreTest, PrivateCoreHasItsOwnSubsystems) {
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    EXPECT_NE(&ctx.db, &KioskDatabase::GetInstance());
+    EXPECT_NE(&ctx.library, &KioskLibraryService::GetInstance());
+    EXPECT_NE(&ctx.jobs, &KioskJobWorker::GetInstance());
+    EXPECT_NE(&ctx.boot_injector, &BootInjector::GetInstance());
+    EXPECT_NE(&ctx.usb, &KioskUsbBridge::GetInstance());
+
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    MachineRecord m;
+    m.id = "mach-private-core";
+    m.display_name = "Private Core Machine";
+    m.archetype_id = KioskArchetypes::DX_386;
+    m.archetype_tier = 3;
+    ASSERT_TRUE(ctx.db.InsertMachine(m));
+    MachineRecord found;
+    EXPECT_TRUE(ctx.db.GetMachine(m.id, found));
+    // The process-wide catalog never sees it
+    KioskDatabase& global = KioskDatabase::GetInstance();
+    EXPECT_FALSE(global.IsOpen() && global.GetMachine(m.id, found));
+}
+
+// A smoke test of ~KioskCore()'s ordering: that the library is still alive when the job reads
+// it is only provable under a sanitizer (ASan/TSan) or with a destruction probe.
+TEST(KioskCoreTest, TeardownLetsTheRunningJobFinishAndDropsTheQueue) {
+    std::atomic<bool> started(false), finished(false), queued_ran(false);
+    std::atomic<bool> saw_library(false);
+    {
+        KioskCore core;
+        const KioskContext& ctx = core.Context();
+        ASSERT_TRUE(ctx.jobs.Submit("slow", [&]() {
+            started = true;
+            // Run until teardown has begun (and dropped the queued job), whatever the timing
+            while (!ctx.jobs.IsStopping()) std::this_thread::yield();
+            // Still alive: ~KioskCore() joins the worker before destroying any member
+            saw_library = !ctx.library.IsImportInFlight();
+            finished = true;
+        }));
+        while (!started) std::this_thread::yield();
+        ASSERT_TRUE(ctx.jobs.Submit("queued", [&]() { queued_ran = true; }));
+    }
+    EXPECT_TRUE(finished);
+    EXPECT_TRUE(saw_library);
+    EXPECT_FALSE(queued_ran);
 }
 
 TEST(KioskLifecycleTableTest, OnlyListedTransitionsAreLegal) {

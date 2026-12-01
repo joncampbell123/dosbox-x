@@ -215,11 +215,6 @@ KioskUsbBridge::~KioskUsbBridge() {
     Shutdown();
 }
 
-KioskUsbBridge& KioskUsbBridge::GetInstance() {
-    static KioskUsbBridge instance;
-    return instance;
-}
-
 std::string KioskUsbBridge::NormalizeMountPath(const std::string& path) {
     return KioskHost::NormalizeDirPath(path);
 }

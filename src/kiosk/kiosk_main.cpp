@@ -110,9 +110,8 @@ bool KioskManager::TryTransitionFrom(KioskState from, KioskState to) {
     return m_state.compare_exchange_strong(expected, to);
 }
 
-// Constructs the core singletons in dependency order, one statement each so the order does not
-// rest on braced-init-list evaluation order. Static teardown runs in reverse: jobs write into
-// the library service, so the worker is built after it and destroyed (joined) first.
+// The process-wide core's subsystems. The first GetInstance() builds KioskCore, which owns all
+// five and fixes their construction and teardown order.
 static KioskContext MakeCoreContext() {
     KioskDatabase& db = KioskDatabase::GetInstance();
     KioskLibraryService& library = KioskLibraryService::GetInstance();

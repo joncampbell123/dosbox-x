@@ -12,13 +12,6 @@
 #include <exception>
 #include <utility>
 
-KioskLibraryService& KioskLibraryService::GetInstance() {
-    // Constructing the database first means it outlives this service, and the worker its jobs
-    // run on, at static teardown
-    static KioskLibraryService instance(KioskDatabase::GetInstance());
-    return instance;
-}
-
 bool KioskLibraryService::StartImport(const IngestOptions& opts) {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
