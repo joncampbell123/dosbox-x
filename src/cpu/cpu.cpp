@@ -85,6 +85,19 @@ void CPU_SetSegV86Hidden(SegNames seg) {
 	Segs.expanddown[seg] = false;
 	Segs.ar[seg] = SEG_AR_V86;
 }
+
+/* A null selector in DS, ES, FS or GS (protected mode): loading it is allowed, but the CPU raises
+ * #GP(0) at any memory access through the register. With "segment limits" the limit checks of
+ * the cores do that: an expand-down segment with limit FFFFFFFFh admits no offset at all.
+ * Windows 3.1's KERNEL relies on the fault: Photoshop 4.0's PSUT16.DLL calls InitTask with ES=0,
+ * and InitTask reads the command line through ES. Without the fault InitTask returned 0, the
+ * C startup of PSUT16 exited the process during UTRegister, and Windows exited to DOS. */
+void CPU_SetSegNullHidden(SegNames seg) {
+	Segs.phys[seg] = 0;
+	Segs.limit[seg] = do_seg_limits ? 0xFFFFFFFFu : ((PhysPt)(~0UL));
+	Segs.expanddown[seg] = do_seg_limits;
+	Segs.ar[seg] = SEG_AR_UNUSABLE;
+}
 bool do_lds_wraparound = true;
 
 bool do_pse = false;
@@ -1679,10 +1692,10 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 						CPU_SetCPL(cs_dpl);
 						if (gate.Type() & 0x8) {	/* 32-bit Gate */
 							if (reg_flags & FLAG_VM) {
-								CPU_Push32(SegValue(gs));SegSet16(gs,0x0);Segs.ar[gs]=SEG_AR_UNUSABLE;
-								CPU_Push32(SegValue(fs));SegSet16(fs,0x0);Segs.ar[fs]=SEG_AR_UNUSABLE;
-								CPU_Push32(SegValue(ds));SegSet16(ds,0x0);Segs.ar[ds]=SEG_AR_UNUSABLE;
-								CPU_Push32(SegValue(es));SegSet16(es,0x0);Segs.ar[es]=SEG_AR_UNUSABLE;
+								CPU_Push32(SegValue(gs));SegSet16(gs,0x0);CPU_SetSegNullHidden(gs);
+								CPU_Push32(SegValue(fs));SegSet16(fs,0x0);CPU_SetSegNullHidden(fs);
+								CPU_Push32(SegValue(ds));SegSet16(ds,0x0);CPU_SetSegNullHidden(ds);
+								CPU_Push32(SegValue(es));SegSet16(es,0x0);CPU_SetSegNullHidden(es);
 							}
 							CPU_Push32(o_ss);
 							CPU_Push32(o_esp);
@@ -3313,6 +3326,13 @@ bool CPU_SetSegGeneral(SegNames seg,uint16_t value) {
 		 * not be possible otherwise. vm86: loads set them, the limit to 64KB */
 		if (reg_flags & FLAG_VM)
 			CPU_SetSegV86Hidden(seg);
+		else if (Segs.ar[seg] & SEG_AR_UNUSABLE) {
+			/* a segment register that held a null selector in protected mode is usable again
+			 * after a real mode load, with the limit and attributes it has after a reset */
+			Segs.limit[seg] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL));
+			Segs.expanddown[seg] = false;
+			Segs.ar[seg] = SEG_AR_REAL_DATA;
+		}
 
 		return false;
 	} else {
@@ -3363,8 +3383,7 @@ bool CPU_SetSegGeneral(SegNames seg,uint16_t value) {
 		} else {
 			if ((value & 0xfffc)==0) {
 				Segs.val[seg]=value;
-				Segs.phys[seg]=0;	// ??
-				Segs.ar[seg]=SEG_AR_UNUSABLE;
+				CPU_SetSegNullHidden(seg);
 				return false;
 			}
 			Descriptor desc;

@@ -1,4 +1,11 @@
 Next version:
+  - [AI] CPU: a memory access through a null selector in DS, ES, FS or GS
+    in protected mode raises a General Protection fault, as on the CPU
+    (with "segment limits", the default). Before, the access went to
+    linear address 0 and up. Fixes Adobe Photoshop 4.0 and 4.01 under
+    Windows 3.1 with Win32s: its PSUT16.DLL calls InitTask with ES=0, and
+    without the fault InitTask returned 0, Photoshop exited while loading,
+    and Windows exited to DOS. (joncampbell123)
   - [AI] Investigated: the April 1995 beta of WinDOOM (DOOM II for
     Windows, WINDOOM.EXE, a Win32s program) crashing Windows 3.1 when it
     is exited, through the Game menu's Exit or through DOOM's own Quit
