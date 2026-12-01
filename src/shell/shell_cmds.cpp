@@ -4013,6 +4013,11 @@ void DOS_Shell::CMD_ATTRIB(char *args){
 	args = ExpandDot(sfull,buffer, CROSS_LEN, false);
 	StripSpaces(args);
 	if (!drive_mounted(args)) {
+		/* The name the path was checked as: DOS_MakeName drops a path's quotes, and MS-DOS
+		 * prints that name with the quotes gone. */
+		char *last = args;
+		for (char *scan = args; *scan; scan++) if (*scan != '"') *last++ = *scan;
+		*last = 0;
 		WriteOut(MSG_Get("SHELL_ILLEGAL_PATH_NAME"), args);
 		return;
 	}
