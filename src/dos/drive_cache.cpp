@@ -380,13 +380,12 @@ bool DOS_Drive_Cache::AddEntry(const char* path, bool checkExists, bool isDir) {
         strcpy(dirpath,path);
         dirpath[pos-path+1] = 0;
         CFileInfo* dir = FindDirInfo(dirpath,expand);
-        {FILE*f=fopen("/tmp/dosbox-probe.txt","a"); if(f){fprintf(f,"AddEntry %s dirfound=%d\n",path,(int)(dir!=nullptr)); fclose(f);}}
         if (!dir) return false;
 
         strcpy(file,pos+1);
         // Check if file already exists, then don't add new entry...
         if (checkExists) {
-            if (GetLongName(dir,file)>=0) {FILE*f=fopen("/tmp/dosbox-probe.txt","a"); if(f){fprintf(f,"AddEntry exists %s\n",file); fclose(f);} return false; }
+            if (GetLongName(dir,file)>=0) return false;
         }
 
         char sfile[DOS_NAMELENGTH];
@@ -599,7 +598,6 @@ void DOS_Drive_Cache::DeleteEntry(const char* path, bool ignoreLastDir) {
 }
 
 void DOS_Drive_Cache::CacheOut(const char* path, bool ignoreLastDir) {
-    {FILE*f=fopen("/tmp/dosbox-probe.txt","a"); if(f){fprintf(f,"CacheOut %s ignore=%d\n",path,(int)ignoreLastDir); fclose(f);}}
     char expand[CROSS_LEN] = { 0 };
     CFileInfo* dir;
 
