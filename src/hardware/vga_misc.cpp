@@ -69,15 +69,24 @@ Bitu vga_read_p3da(Bitu port,Bitu iolen) {
 	vga.tandy.pcjr_flipflop=false;
 
 	// 3DAh (R):  Status Register
-	// bit   0  Horizontal or Vertical blanking
+	// bit   0  Display enable inactive (outside the active display, horizontally or vertically)
 	//       3  Vertical sync
+	//
+	// Bit 0 is the inverted display enable signal of the CRTC, not the blanking signal: it is set
+	// from the end of the active display in each line (horizontal display end) to the end of the
+	// line, which takes in the right border, the blanking, the retrace and the left border. In VGA
+	// mode 0Dh, for example, blanking ends two character clocks before the end of the line, and
+	// testing blanking made bit 0 read 0 there. Commander Keen 4-6 find the start of vertical
+	// blanking by reading 3DAh until the display ends and then several more times, all of which must
+	// still read 1: that short gap at the end of the last line made them miss it every frame, so
+	// they waited for their timeout and changed the start address and panning in mid-picture.
 
 	if (timeInFrame >= vga.draw.delay.vdend) {
-		retval |= 1; // vertical blanking
+		retval |= 1; // below the active display
 	} else {
 		const double timeInLine = fmod(timeInFrame,vga.draw.delay.htotal);
-		if (timeInLine >= vga.draw.delay.hblkstart && timeInLine <= vga.draw.delay.hblkend)
-			retval |= 1; // horizontal blanking
+		if (timeInLine >= vga.draw.delay.hdend)
+			retval |= 1; // after the active display in the line
 	}
 
 	if (timeInFrame >= vga.draw.delay.vrstart && timeInFrame <= vga.draw.delay.vrend)

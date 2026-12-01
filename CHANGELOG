@@ -1,4 +1,14 @@
 Next version:
+  - [AI] EGA/VGA: bit 0 of the input status register (port 3DAh) follows
+    the display enable signal: it is set from the end of the active display
+    in each line to the end of the line (border, blanking, retrace) and
+    below the active display, not only during horizontal blanking. In VGA
+    mode 0Dh blanking ends before the line does, so bit 0 read 0 at the end
+    of the last displayed line. Commander Keen 4-6 find the start of
+    vertical blanking by reading bit 0 several times in a row, missed it
+    every frame, waited for their timeout and changed the start address and
+    panning in mid-picture, so scrolling stuttered and flickered with
+    machine=vgaonly. (joncampbell123)
   - [AI] CPU: a memory access through a null selector in DS, ES, FS or GS
     in protected mode raises a General Protection fault, as on the CPU
     (with "segment limits", the default). Before, the access went to

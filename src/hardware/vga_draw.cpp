@@ -7878,6 +7878,9 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 
 	// Horizontal total (that's how long a line takes with whistles and bells)
 	vga.draw.delay.htotal = htotal*1000.0/clock; //in milliseconds
+	// End of the active display in the line (display enable goes inactive, see port 3DAh bit 0).
+	// The other machines set it above with their own clock.
+	if (IS_EGAVGA_ARCH) vga.draw.delay.hdend = hdend*1000.0/clock;
 	// Start and End of horizontal blanking
 	vga.draw.delay.hblkstart = hbstart*1000.0/clock; //in milliseconds
 	vga.draw.delay.hblkend = hbend*1000.0/clock; 
