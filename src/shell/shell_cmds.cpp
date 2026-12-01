@@ -4010,7 +4010,7 @@ void DOS_Shell::CMD_ATTRIB(char *args){
 				find_last=strrchr_dbcs(sfull,'\\');
 				if (find_last==NULL) find_last=sfull;
 				else find_last++;
-				if (sfull[strlen(sfull)-1]=='*'&&strchr(find_last, '.')==NULL) strcat(sfull, ".*");
+				if (sfull[strlen(sfull)-1]=='*'&&strchr(find_last, '.')==NULL&&strlen(sfull)+3<=sizeof(sfull)) strcat(sfull, ".*");
 			}
 		}
 	} while (*args);
