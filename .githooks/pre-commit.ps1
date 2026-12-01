@@ -162,22 +162,39 @@ foreach ($file in $stagedFiles) {
         $file -notlike "src/kiosk/ui/*") {
         $rawIndexContent = git show ":$file" 2>$null
         if ($LASTEXITCODE -eq 0 -and $null -ne $rawIndexContent) {
-            $text = (@($rawIndexContent) -join "`n") -replace "`r", ''
-            # Translation phases 2-3 over the whole file, so a directive can be split by a
-            # backslash continuation or by a comment spanning lines:
-            #   #include /* dependency
-            #   */ "../kiosk_main.h"
-            # Splices are removed, a /* */ comment becomes one space, a // comment is dropped, a raw
-            # string becomes "", and string and character literals are copied as they are (a "/*"
-            # in one is not a comment). Numbers are tokens so that a C++14 digit separator (1'000)
-            # is not read as the start of a character literal.
-            # $origLine[i] is the source line on which output line i starts, for reporting.
+            # Translation phases 2 and 3 over the whole file, in that order, so a directive can be
+            # split by a backslash continuation (even inside "/*") or by a comment spanning lines:
+            #   #include /* dependency          #include /\
+            #   */ "../kiosk_main.h"             * dependency */ "../kiosk_main.h"
+            # Phase 2: join each backslash-continued line onto the one before it. $spliceStart[k]
+            # is the source line on which spliced line k starts, for reporting.
+            $spliced = New-Object System.Collections.Generic.List[string]
+            $spliceStart = New-Object 'System.Collections.Generic.List[int]'
+            $pending = $null
+            $srcLine = 0
+            foreach ($physical in ((@($rawIndexContent) -join "`n") -replace "`r", '').Split("`n")) {
+                $srcLine++
+                if ($null -eq $pending) { $pending = ''; $spliceStart.Add($srcLine) }
+                if ($physical.EndsWith('\')) {
+                    $pending += $physical.Substring(0, $physical.Length - 1)
+                    continue
+                }
+                $spliced.Add($pending + $physical)
+                $pending = $null
+            }
+            if ($null -ne $pending) { $spliced.Add($pending) }  # Last line ends in a backslash
+            $text = $spliced -join "`n"
+            # Phase 3: a /* */ comment becomes one space, a // comment is dropped, a raw string
+            # becomes "", and string and character literals are copied as they are (a "/*" in one
+            # is not a comment). Numbers are tokens so that a C++14 digit separator (1'000) is not
+            # read as the start of a character literal.
+            # $origLine[i] is the source line on which output line i starts.
             $tokens = [regex]::Matches($text,
-                '\\\n|(?<!\w)(?:u8|[uUL])?R"([^()\\\s]{0,16})\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\\n])*"|(?<![\w.])\.?\d(?:[\w.]|''(?=\w))*|''(?:\\[\s\S]|[^''\\\n])*''|/\*[\s\S]*?(?:\*/|\z)|//(?:\\\n|[^\n])*')
+                '(?<!\w)(?:u8|[uUL])?R"([^()\\\s]{0,16})\([\s\S]*?\)\1"|"(?:\\.|[^"\\\n])*"|(?<![\w.])\.?\d(?:[\w.]|''(?=\w))*|''(?:\\.|[^''\\\n])*''|/\*[\s\S]*?(?:\*/|\z)|//[^\n]*')
             $sb = New-Object System.Text.StringBuilder
             $origLine = New-Object 'System.Collections.Generic.List[int]'
-            $origLine.Add(1)
-            $cur = 1
+            $origLine.Add($spliceStart[0])
+            $cur = 0  # Index into $spliced of the line being read
             $pos = 0
             foreach ($tok in (@($tokens) + $null)) {
                 # Copy the text before the token (or the rest of the file), keeping its newlines
@@ -187,7 +204,7 @@ foreach ($file in $stagedFiles) {
                 for ($g = 1; $g -lt $gap.Length; $g++) {
                     $cur++
                     [void]$sb.Append("`n").Append($gap[$g])
-                    $origLine.Add($cur)
+                    $origLine.Add($spliceStart[$cur])
                 }
                 if ($null -eq $tok) { break }
                 $v = $tok.Value
@@ -195,7 +212,7 @@ foreach ($file in $stagedFiles) {
                 if ($tok.Groups[1].Success) { [void]$sb.Append('""') }  # Raw string
                 elseif ($v.StartsWith('/*')) { [void]$sb.Append(' ') }
                 elseif ($v[0] -eq '"' -or $v[0] -eq "'" -or $v[0] -eq '.' -or [char]::IsDigit($v[0])) {
-                    [void]$sb.Append($v.Replace("\`n", ''))
+                    [void]$sb.Append($v)
                 }
                 $pos = $tok.Index + $tok.Length
             }
