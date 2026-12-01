@@ -1441,6 +1441,16 @@ static void dyn_pop(DynReg * dynreg,bool checked=true) {
 		}
 		dyn_check_bool_exception_al();
 		gen_mov_host(&core_dyn.readdata,dynreg,decode.big_op?4:2);
+	} else if (use_dynamic_core_with_paging) {
+		// Do not commit the helper's result to a guest register until
+		// the page-fault check has succeeded. A caught fault returns zero.
+		if (decode.big_op) {
+			dyn_call_function_pagefault_check((void *)&mem_readd,"%Rd%Drd",DREG(STACK),DREG(STACK));
+		} else {
+			dyn_call_function_pagefault_check((void *)&mem_readw,"%Rd%Drd",DREG(STACK),DREG(STACK));
+		}
+		gen_dop_word(DOP_MOV,decode.big_op,dynreg,DREG(STACK));
+		gen_releasereg(DREG(STACK));
 	} else {
 		if (decode.big_op) {
 			dyn_call_function_pagefault_check((void *)&mem_readd,"%Rd%Drd",dynreg,DREG(STACK));
