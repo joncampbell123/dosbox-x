@@ -115,9 +115,10 @@ private:
     void CleanupSessionArtifactsLocked();
     void UpdateParsedOverlayHotkeyLocked();
 
-    // First member: building it constructs the core singletons before KioskManager, so their
-    // static lifetimes outlive the ~KioskManager() -> Shutdown() that uses them.
-    const KioskContext m_ctx;
+    // The process-wide core's context. First member: binding it constructs KioskCore before
+    // KioskManager finishes constructing, so the core outlives the ~KioskManager() -> Shutdown()
+    // that uses it.
+    const KioskContext& m_ctx;
     KioskFrontend* m_frontend = nullptr; // Main thread only
     mutable std::mutex m_mutex;
     std::atomic<KioskState> m_state;

@@ -5897,7 +5897,8 @@ TEST(KioskCoreTest, GetInstanceReachesTheProcessCore) {
     EXPECT_EQ(&core.jobs, &KioskJobWorker::GetInstance());
     EXPECT_EQ(&core.boot_injector, &BootInjector::GetInstance());
     EXPECT_EQ(&core.usb, &KioskUsbBridge::GetInstance());
-    EXPECT_EQ(&core.db, &KioskManager::GetInstance().GetContext().db);
+    // KioskManager uses the process-wide core's context itself, not a copy
+    EXPECT_EQ(&core, &KioskManager::GetInstance().GetContext());
 }
 
 TEST(KioskCoreTest, PrivateCoreHasItsOwnSubsystems) {

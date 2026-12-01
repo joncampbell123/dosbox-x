@@ -97,8 +97,8 @@ bool KioskUI::InitializeContext() {
     return InitializeContext(KioskManager::GetInstance().GetContext());
 }
 
-// Not for static teardown: m_core points into KioskManager, and the fallback would re-enter
-// its destroyed singleton. Nothing reaches here then (~KioskManager detaches the frontend
+// Not for static teardown: m_core points into the process-wide KioskCore, and the fallback
+// would re-enter KioskManager's destroyed singleton. Nothing reaches here then (~KioskManager detaches the frontend
 // first, and ~KioskUI -> Shutdown() never asks for the context).
 const KioskContext& KioskUI::GetCoreContext() const {
     return m_core ? *m_core : KioskManager::GetInstance().GetContext();
