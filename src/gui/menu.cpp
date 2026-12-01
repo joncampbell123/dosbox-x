@@ -358,6 +358,7 @@ static const char *def_menu_video_frameskip[] =
 };
 
 /* video prevent capture menu ("VideoPreventCaptureMenu") */
+#if defined(WIN32) || defined(MACOSX)
 static const char *def_menu_video_preventcapture[] =
 {
     "prevcap_none",
@@ -365,6 +366,7 @@ static const char *def_menu_video_preventcapture[] =
     "prevcap_invisible",
     NULL
 };
+#endif
 
 /* video scaler menu ("VideoRatioMenu") */
 static const char *def_menu_video_ratio[] =
