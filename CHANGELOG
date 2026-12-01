@@ -1,4 +1,20 @@
 Next version:
+  - [AI] Investigated: the April 1995 beta of WinDOOM (DOOM II for
+    Windows, WINDOOM.EXE, a Win32s program) crashing Windows 3.1 when it
+    is exited, through the Game menu's Exit or through DOOM's own Quit
+    Game. This is not a DOSBox-X bug: it happens the same way on a real PC
+    with a Sound Blaster 16 and Win32s 1.30. The beta never stops or closes
+    its sound output when it exits (its routine that calls waveOutReset
+    and waveOutClose is never called). Windows 95 closes a program's open
+    wave devices when it ends, but Win32s on Windows 3.1 does not: it frees
+    the program's memory, including the 16-bit selectors of its wave buffer
+    headers, while the Sound Blaster driver keeps playing those buffers. At
+    the next block interrupt the driver calls Win32s's WINMM16.DLL callback
+    with a freed header, which causes either "General Protection Fault in
+    module WINMM16.DLL at 0001:00A0" or, when Windows has already reused the
+    selector, memory corruption that ends in a black text-mode screen.
+    Without a sound card (sbtype=none) no wave device is left playing and
+    the game exits normally. (joncampbell123)
   - [AI] Paging: a word or dword write that crosses a page boundary checks
     both pages before it writes anything, so a page fault on either page
     leaves memory unchanged as on the CPU. Before, the bytes on the first
