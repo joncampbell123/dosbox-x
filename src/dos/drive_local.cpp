@@ -2461,7 +2461,8 @@ bool localDrive::TestDir(const char * dir) {
     }
 
 	std::string temp_line=std::string(newdir);
-	if(temp_line.size() > 4 && temp_line[0]=='\\' && temp_line[1]=='\\' && temp_line[2]!='\\' && std::count(temp_line.begin()+3, temp_line.end(), '\\')==1) strcat(newdir,"\\");
+	// The separator and its terminator need the two bytes the host path cannot fill.
+	if(temp_line.size() > 4 && temp_line.size() < CROSS_LEN-1 && temp_line[0]=='\\' && temp_line[1]=='\\' && temp_line[2]!='\\' && std::count(temp_line.begin()+3, temp_line.end(), '\\')==1) strcat(newdir,"\\");
 
 	// Skip directory test, if "\"
 	size_t len = strlen(newdir);
