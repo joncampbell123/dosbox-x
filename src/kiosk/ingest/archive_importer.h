@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+class KioskDatabase;
+
 enum class IngestSourceFormat {
     UNKNOWN = 0,
     GOG_INNOSETUP,
@@ -65,8 +67,9 @@ struct IngestResult {
 
 class ArchiveImporter {
 public:
-    // End-to-end 4-stage ingestion pipeline (Unpack -> Normalize -> Translate -> Deploy & Catalog)
-    static IngestResult ImportArchive(const IngestOptions& options);
+    // End-to-end 4-stage ingestion pipeline (Unpack -> Normalize -> Translate -> Deploy & Catalog).
+    // Signature lookups, the container machine and the catalog item all use db.
+    static IngestResult ImportArchive(KioskDatabase& db, const IngestOptions& options);
 
     // Stage 1A: Format detection & unpacking
     static IngestSourceFormat DetectSourceFormat(
@@ -148,6 +151,7 @@ public:
     static std::string GetDefaultKioskDataRoot();
     static std::string MakeSlug(const std::string& raw_name, size_t max_len = 8);
     static std::string GetOrCreateContainerMachine(
+        KioskDatabase& db,
         const std::string& archetype_id,
         const std::string& custom_conf_overrides = ""
     );

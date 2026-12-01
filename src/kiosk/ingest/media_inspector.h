@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+class KioskUsbBridge;
+
 struct InspectedMediaInfo {
     std::string media_type = "FLOPPY_35_1440K";     // MediaType string
     std::string physical_style = "BEIGE_35";        // MediaPhysicalStyle string
@@ -32,8 +34,12 @@ public:
         const std::string& seed_id_or_path
     );
 
-    // Inspects file size, FAT12/16 BPB (0x2B) / root volume entry, ISO9660 PVD (0x8028), or CUE sheet
-    static bool InspectMediaFile(const std::string& file_path, InspectedMediaInfo& out_info);
+    // Inspects file size, FAT12/16 BPB (0x2B) / root volume entry, ISO9660 PVD (0x8028), or CUE sheet.
+    // A CUE sheet on one of usb's active volumes has its BIN's label read only when the sheet and
+    // every file it references resolve inside an active volume (no CUE-in-CUE). Known gap,
+    // predating Phase 9: KioskUsbBridge scans a new volume before marking it active, so its own
+    // mount scan reads the label of a BIN outside the volume.
+    static bool InspectMediaFile(const KioskUsbBridge& usb, const std::string& file_path, InspectedMediaInfo& out_info);
     static bool ExtractFatVolumeLabelFromBytes(const uint8_t* data, size_t size, std::string& out_label);
     static bool ExtractIso9660VolumeLabelFromFile(const std::string& file_path, std::string& out_label);
     static bool DetectCueSheetRedbookAudio(const std::string& cue_path, std::string& out_first_bin_path);

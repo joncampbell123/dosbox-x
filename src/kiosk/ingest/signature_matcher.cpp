@@ -343,6 +343,7 @@ bool SignatureMatcher::ComputeExecutableFingerprint(
 }
 
 bool SignatureMatcher::MatchSignature(
+    KioskDatabase& db,
     const std::string& exec_filename,
     const ExecutableFingerprint& fp,
     SoftwareSignatureRecord& out_sig
@@ -351,7 +352,7 @@ bool SignatureMatcher::MatchSignature(
         return false;
     }
     const std::string upper_name = ExtractUpperBasename(exec_filename);
-    return KioskDatabase::GetInstance().FindSoftwareSignature(upper_name, fp.header_crc32, out_sig);
+    return db.FindSoftwareSignature(upper_name, fp.header_crc32, out_sig);
 }
 
 void SignatureMatcher::ScrapeFallbackMetadata(

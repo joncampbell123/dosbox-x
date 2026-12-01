@@ -1423,6 +1423,7 @@ std::string ResolveRelativeGuestPath(const std::string& base_dir, const std::str
 }
 
 std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanDiskImage(
+    KioskDatabase& db,
     const std::string& hdd_img_path,
     const std::string& icon_cache_dir,
     const std::string& cache_namespace
@@ -1431,10 +1432,11 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanDiskImage(
     if (!vfs.OpenImageFile(hdd_img_path)) {
         return std::vector<CrawlResult>();
     }
-    return ScanMountedVfs(vfs, icon_cache_dir, cache_namespace, nullptr);
+    return ScanMountedVfs(db, vfs, icon_cache_dir, cache_namespace, nullptr);
 }
 
 std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
+    KioskDatabase& db,
     const FatReadOnlyVfs& vfs,
     const std::string& icon_cache_dir,
     const std::string& cache_namespace,
@@ -1559,7 +1561,7 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
                     if (SignatureMatcher::ComputeExecutableFingerprint(bin.data(), bin.size(), file_part, fp, target_fe.file_size)) {
                         cr.executable_crc32 = fp.header_crc32;
                         SoftwareSignatureRecord sig;
-                        if (SignatureMatcher::MatchSignature(file_part, fp, sig)) {
+                        if (SignatureMatcher::MatchSignature(db, file_part, fp, sig)) {
                             if (sig.item_type == "IGNORE_SYSTEM") continue;
                             cr.title = sig.detected_title;
                             cr.item_type = sig.item_type;
@@ -1658,7 +1660,7 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
                         if (fp_ok) {
                             cr.executable_crc32 = fp.header_crc32;
                             SoftwareSignatureRecord sig;
-                            if (SignatureMatcher::MatchSignature(file_part, fp, sig)) {
+                            if (SignatureMatcher::MatchSignature(db, file_part, fp, sig)) {
                                 if (sig.item_type == "IGNORE_SYSTEM") continue;
                                 cr.title = sig.detected_title;
                                 cr.item_type = sig.item_type;
@@ -1795,7 +1797,7 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
             }
 
             SoftwareSignatureRecord sig;
-            bool has_sig = SignatureMatcher::MatchSignature(fe.name, fp, sig);
+            bool has_sig = SignatureMatcher::MatchSignature(db, fe.name, fp, sig);
             bool is_ignore_sig = (has_sig && sig.item_type == "IGNORE_SYSTEM");
 
             if (node.is_root && !has_sig) {
@@ -1897,13 +1899,13 @@ std::vector<ImageCrawler::CrawlResult> ImageCrawler::ScanMountedVfs(
 }
 
 bool ImageCrawler::ScanAndCatalogMachine(
+    KioskDatabase& db,
     const std::string& machine_id,
     const std::string& icon_cache_dir,
     CrawlSummary& out_summary,
     const std::string& expected_hdd_path
 ) {
     out_summary = CrawlSummary();
-    KioskDatabase& db = KioskDatabase::GetInstance();
     if (!db.IsOpen() || machine_id.empty()) {
         out_summary.error_message = "Database not open or invalid machine ID";
         return false;
@@ -1931,7 +1933,7 @@ bool ImageCrawler::ScanAndCatalogMachine(
 
     const std::string cache_dir = icon_cache_dir.empty() ? GetDefaultIconCacheDir() : icon_cache_dir;
     std::string scan_error;
-    std::vector<CrawlResult> discovered = ScanMountedVfs(vfs, cache_dir, machine_id, &scan_error);
+    std::vector<CrawlResult> discovered = ScanMountedVfs(db, vfs, cache_dir, machine_id, &scan_error);
     if (!scan_error.empty()) {
         out_summary.error_message = scan_error;
         return false;

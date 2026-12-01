@@ -22,7 +22,7 @@ bool KioskLibraryService::StartImport(const IngestOptions& opts) {
     const bool queued = m_jobs.Submit("import", [this, opts]() {
         IngestResult res;
         try {
-            res = ArchiveImporter::ImportArchive(opts);
+            res = ArchiveImporter::ImportArchive(m_db, opts);
         } catch (const std::exception& e) {
             res.success = false;
             res.error_message = std::string("Unexpected error during import: ") + e.what();
@@ -93,7 +93,7 @@ bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const 
                 res.summary.error_message = "the machine is running a session";
             } else {
                 // Scans exactly the image the launch guard and pin check above cover
-                res.success = ImageCrawler::ScanAndCatalogMachine(machine_id, "", res.summary, image_path);
+                res.success = ImageCrawler::ScanAndCatalogMachine(m_db, machine_id, "", res.summary, image_path);
             }
         } catch (const std::exception& e) {
             res.success = false;

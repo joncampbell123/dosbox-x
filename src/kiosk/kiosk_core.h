@@ -16,21 +16,19 @@
 // are separate from Get()'s, with the shared dependencies listed below.
 //
 // Teardown: ~KioskCore() stops the USB scan thread and joins the job worker before any member is
-// destroyed, so a running job never outlives this core's library service and database. A private
-// core does not own the process-wide database that its ingest jobs write to (below).
+// destroyed, so a running job never outlives this core's library service and database (import
+// and scan jobs read and write only this core's database).
 // The members are then destroyed in reverse declaration order. KioskManager::Shutdown() remains
 // the normal exit path and drains the worker first; this destructor is the backstop for static
 // teardown and for private cores.
 //
 // Not yet isolated on a private core:
-//  - import and scan jobs (KioskLibraryService::StartImport() / StartMachineScan()) run ingest
-//    code (ArchiveImporter, ImageCrawler, SignatureMatcher) that uses
-//    KioskDatabase::GetInstance(), so they write to the process-wide database;
 //  - the USB bridge posts its toasts to KioskNotices and ejects guest drives through
 //    DriveManager, both process-wide;
-//  - the USB bridge inspects CUE sheets through MediaInspector::InspectMediaFile(), which checks
-//    the process-wide bridge's active volumes (KioskUsbBridge::GetInstance()) to decide whether
-//    to read the referenced BIN's volume label, so the stored label can depend on global state.
+//  - the UI views (carousel, wizard, watchdog, runtime overlay) still reach the process-wide
+//    database and USB bridge through GetInstance();
+//  - filesystem defaults (the kiosk data root when IngestOptions leaves it empty, the scan icon
+//    cache) and the FAT layer's guest-pin and image-lock registries are process-wide.
 class KioskCore {
 public:
     static KioskCore& Get();

@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+class KioskDatabase;
+
 class imageDisk;
 
 // Strictly read-only facade over the shared KioskFatVolume (src/kiosk/fs/fat_volume.h)
@@ -108,8 +110,10 @@ public:
         std::string error_message;
     };
 
-    // Scans a raw/VHD read-only disk image (partition -> VFAT walker -> Win3.1/Win9x/DOS discovery)
+    // Scans a raw/VHD read-only disk image (partition -> VFAT walker -> Win3.1/Win9x/DOS discovery).
+    // db supplies the software signatures; nothing is written to it.
     static std::vector<CrawlResult> ScanDiskImage(
+        KioskDatabase& db,
         const std::string& hdd_img_path,
         const std::string& icon_cache_dir = "",
         const std::string& cache_namespace = ""
@@ -117,17 +121,20 @@ public:
 
     // Scans an already-mounted FatReadOnlyVfs (used directly by unit tests)
     static std::vector<CrawlResult> ScanMountedVfs(
+        KioskDatabase& db,
         const FatReadOnlyVfs& vfs,
         const std::string& icon_cache_dir = "",
         const std::string& cache_namespace = "",
         std::string* out_error = nullptr
     );
 
-    // Scans a registered machine's primary_hdd_path and persists deduplicated SCANNED items to KioskDatabase.
+    // Scans a registered machine's primary_hdd_path (looked up in db) and persists deduplicated
+    // SCANNED items to db.
     // expected_hdd_path (optional): the image the caller guarded (launch refusal, guest-pin check).
     // When set, the scan fails instead of reading a different image if the machine's HDD path
     // changed since the caller captured it.
     static bool ScanAndCatalogMachine(
+        KioskDatabase& db,
         const std::string& machine_id,
         const std::string& icon_cache_dir,
         CrawlSummary& out_summary,

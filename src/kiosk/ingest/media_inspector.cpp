@@ -400,7 +400,7 @@ std::string MediaInspector::HumanReadableMediaTypeBadge(const std::string& media
     return "3.5\" 1.44MB HD";
 }
 
-bool MediaInspector::InspectMediaFile(const std::string& file_path, InspectedMediaInfo& out_info) {
+bool MediaInspector::InspectMediaFile(const KioskUsbBridge& usb, const std::string& file_path, InspectedMediaInfo& out_info) {
     out_info = InspectedMediaInfo();
     if (file_path.empty()) {
         return false;
@@ -429,10 +429,10 @@ bool MediaInspector::InspectMediaFile(const std::string& file_path, InspectedMed
         if (!first_bin_path.empty()) {
             // If this CUE sheet lives on a removable volume, ensure its referenced BIN is also contained
             bool allow_bin_read = true;
-            const std::vector<UsbVolumeInfo> vols = KioskUsbBridge::GetInstance().GetActiveVolumes();
+            const std::vector<UsbVolumeInfo> vols = usb.GetActiveVolumes();
             for (size_t vi = 0; vi < vols.size(); ++vi) {
                 if (KioskUsbBridge::PathStartsWithMount(file_path, vols[vi].mount_path)) {
-                    allow_bin_read = KioskUsbBridge::GetInstance().IsPathContainedInActiveRemovableMount(file_path);
+                    allow_bin_read = usb.IsPathContainedInActiveRemovableMount(file_path);
                     break;
                 }
             }

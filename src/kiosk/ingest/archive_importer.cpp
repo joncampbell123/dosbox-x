@@ -76,10 +76,9 @@ std::string ArchiveImporter::MakeSlug(const std::string& raw_name, size_t max_le
     if (slug.empty()) slug = "game";
     return slug;
 }
-IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
+IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptions& options) {
     IngestResult result;
 
-    KioskDatabase& db = KioskDatabase::GetInstance();
     if (!db.IsOpen()) {
         result.error_message = "Catalog database is not open; cannot persist imported game";
         return result;
@@ -343,7 +342,7 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
                         std::string parent_name = rel_dir.empty() ? BasenameOf(norm_game_root) : BasenameOf(rel_dir);
 
                         SoftwareSignatureRecord sig;
-                        bool has_sig = db.IsOpen() && SignatureMatcher::MatchSignature(base_upper, fp, sig);
+                        bool has_sig = db.IsOpen() && SignatureMatcher::MatchSignature(db, base_upper, fp, sig);
                         bool is_ignore_sig = has_sig && (sig.item_type == "IGNORE_SYSTEM");
                         int score = ImageCrawler::ScoreDosCandidate(
                             base_upper, parent_name, fp, false, has_sig, is_ignore_sig);
@@ -523,7 +522,7 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
         // Find or create an INTEGRATED_DOS machine template for this archetype
         std::string machine_id = options.target_machine_id;
         if (machine_id.empty() && db.IsOpen()) {
-            machine_id = GetOrCreateContainerMachine(archetype_id, override_delta);
+            machine_id = GetOrCreateContainerMachine(db, archetype_id, override_delta);
             if (machine_id.empty()) {
                 result.error_message = "Failed to create INTEGRATED_DOS template machine in catalog.db";
                 return result;
@@ -649,10 +648,10 @@ IngestResult ArchiveImporter::ImportArchive(const IngestOptions& options) {
 }
 
 std::string ArchiveImporter::GetOrCreateContainerMachine(
+    KioskDatabase& db,
     const std::string& archetype_id,
     const std::string& custom_conf_overrides
 ) {
-    KioskDatabase& db = KioskDatabase::GetInstance();
     if (!db.IsOpen()) return "";
 
     std::vector<MachineRecord> machines = db.GetAllMachines();
