@@ -23,6 +23,7 @@
 #include "ui/view_disk_caddy.h"
 #include "ui/runtime_overlay.h"
 #include "kiosk_main.h"
+#include "kiosk_core.h"
 #include "kiosk_frontend.h"
 #include "services/job_worker.h"
 #include "services/library_service.h"
@@ -5887,6 +5888,132 @@ TEST(KioskContextTest, ContextRefersToTheCoreSingletons) {
     EXPECT_TRUE(ui.InitializeContext(ctx));
     EXPECT_EQ(&ctx, &ui.GetCoreContext());
     if (!ui_was_initialized) ui.Shutdown();
+}
+
+TEST(KioskCoreTest, GetInstanceReachesTheProcessCore) {
+    const KioskContext& core = KioskCore::Get().Context();
+    EXPECT_EQ(&core.db, &KioskDatabase::GetInstance());
+    EXPECT_EQ(&core.library, &KioskLibraryService::GetInstance());
+    EXPECT_EQ(&core.jobs, &KioskJobWorker::GetInstance());
+    EXPECT_EQ(&core.boot_injector, &BootInjector::GetInstance());
+    EXPECT_EQ(&core.usb, &KioskUsbBridge::GetInstance());
+    // KioskManager uses the process-wide core's context itself, not a copy
+    EXPECT_EQ(&core, &KioskManager::GetInstance().GetContext());
+}
+
+TEST(KioskCoreTest, PrivateCoreHasItsOwnSubsystems) {
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    EXPECT_NE(&ctx.db, &KioskDatabase::GetInstance());
+    EXPECT_NE(&ctx.library, &KioskLibraryService::GetInstance());
+    EXPECT_NE(&ctx.jobs, &KioskJobWorker::GetInstance());
+    EXPECT_NE(&ctx.boot_injector, &BootInjector::GetInstance());
+    EXPECT_NE(&ctx.usb, &KioskUsbBridge::GetInstance());
+
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    MachineRecord m;
+    m.id = "mach-private-core";
+    m.display_name = "Private Core Machine";
+    m.archetype_id = KioskArchetypes::DX_386;
+    m.archetype_tier = 3;
+    ASSERT_TRUE(ctx.db.InsertMachine(m));
+    MachineRecord found;
+    EXPECT_TRUE(ctx.db.GetMachine(m.id, found));
+    // The process-wide catalog never sees it
+    KioskDatabase& global = KioskDatabase::GetInstance();
+    EXPECT_FALSE(global.IsOpen() && global.GetMachine(m.id, found));
+}
+
+// Scratch directory for KioskCoreTest files
+static std::string KioskCoreTestTempDir() {
+#if defined(_WIN32)
+    const char* tmp_env = std::getenv("TEMP");
+    return (tmp_env && tmp_env[0] != '\0') ? std::string(tmp_env) : ".";
+#else
+    return "/tmp";
+#endif
+}
+
+TEST(KioskCoreTest, PrivateCoreLibraryQueuesOnItsOwnWorker) {
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    KioskJobWorker& global_jobs = KioskJobWorker::GetInstance();
+    const uint64_t global_before = global_jobs.GetCompletedJobCount();
+
+    IngestOptions opts;
+    opts.source_path = KioskHost::JoinPath(KioskCoreTestTempDir(), "kiosk_core_no_such_archive.zip");
+    ASSERT_TRUE(ctx.library.StartImport(opts));
+    ASSERT_TRUE(ctx.jobs.WaitForIdle(10000));
+    EXPECT_EQ(ctx.jobs.GetCompletedJobCount(), 1u);
+    EXPECT_EQ(global_jobs.GetCompletedJobCount(), global_before);
+    IngestResult res;
+    ASSERT_TRUE(ctx.library.TakeImportResult(res));
+    EXPECT_FALSE(res.success); // Nothing to import (or the process-wide DB is closed)
+    EXPECT_FALSE(res.error_message.empty());
+}
+
+TEST(KioskCoreTest, PrivateCoreUsbBridgeRecordsMediaInItsOwnDatabase) {
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(ctx.usb.Initialize("", false));
+    const size_t global_usb_before = KioskDatabase::GetInstance().IsOpen()
+        ? KioskDatabase::GetInstance().GetRemovableUsbMedia().size() : 0;
+
+    const std::string usb_root = KioskHost::JoinPath(KioskCoreTestTempDir(), "dosbox_kiosk_core_usb_sim");
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
+    const std::string img = KioskHost::JoinPath(usb_root, "private_core.img");
+    struct Cleanup { // Also on an early ASSERT return
+        std::string dir, file;
+        ~Cleanup() {
+            std::remove(file.c_str());
+#if defined(_WIN32)
+            _rmdir(dir.c_str());
+#else
+            rmdir(dir.c_str());
+#endif
+            std::vector<KioskNotice> notices;
+            KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
+        }
+    } cleanup{usb_root, img};
+    {
+        std::vector<char> floppy_144(1474560, 0);
+        std::ofstream f(img.c_str(), std::ios::binary | std::ios::trunc);
+        f.write(floppy_144.data(), static_cast<std::streamsize>(floppy_144.size()));
+    }
+    ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "PRIVATE_USB", false));
+    EXPECT_EQ(ctx.db.GetRemovableUsbMedia().size(), 1u);
+    const size_t global_usb_after = KioskDatabase::GetInstance().IsOpen()
+        ? KioskDatabase::GetInstance().GetRemovableUsbMedia().size() : 0;
+    EXPECT_EQ(global_usb_after, global_usb_before);
+
+    EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
+    EXPECT_TRUE(ctx.db.GetRemovableUsbMedia().empty());
+}
+
+// A smoke test of ~KioskCore()'s ordering: that the library is still alive when the job reads
+// it is only provable under a sanitizer (ASan/TSan) or with a destruction probe.
+TEST(KioskCoreTest, TeardownLetsTheRunningJobFinishAndDropsTheQueue) {
+    std::atomic<bool> started(false), finished(false), queued_ran(false);
+    std::atomic<bool> saw_library(false);
+    {
+        KioskCore core;
+        const KioskContext& ctx = core.Context();
+        ASSERT_TRUE(ctx.jobs.Submit("slow", [&]() {
+            started = true;
+            // Run until teardown has begun (and dropped the queued job), whatever the timing
+            while (!ctx.jobs.IsStopping()) std::this_thread::yield();
+            // Still alive: ~KioskCore() joins the worker before destroying any member
+            saw_library = !ctx.library.IsImportInFlight();
+            finished = true;
+        }));
+        while (!started) std::this_thread::yield();
+        ASSERT_TRUE(ctx.jobs.Submit("queued", [&]() { queued_ran = true; }));
+    }
+    EXPECT_TRUE(finished);
+    EXPECT_TRUE(saw_library);
+    EXPECT_FALSE(queued_ran);
 }
 
 TEST(KioskLifecycleTableTest, OnlyListedTransitionsAreLegal) {

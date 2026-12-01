@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -36,14 +36,14 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6); context ownership next | PR #10 (`fcce75432`), PR #11 (`957651009`), `feat/kiosk-phase-9-part5` |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership) | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), `feat/kiosk-phase-9-part6` |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -144,10 +144,21 @@ Pure move; `view_carousel.h` is unchanged. Verified live in an isolated data roo
 - `KioskLibraryService` takes `KioskDatabase&` in its constructor. The job worker is still reached through `GetInstance()`: it must be constructed after the library so teardown joins it first, and taking it as a constructor argument would build it first.
 - `KioskFrontend::InitializeHeadless(const KioskContext&)`; `KioskUI` keeps the context (`GetCoreContext()`), and `kiosk_ui.cpp` loads the catalog cache and saves settings through it. Binding a different context invalidates the catalog cache.
 - `KioskManager`'s member functions use `m_ctx`; `MakeCoreContext()` is the only caller of those five `GetInstance()` accessors left in `kiosk_main.cpp`.
-- The pre-commit hook rejects `kiosk_main.h` includes from core code outside `kiosk_main.*` and `ui/`.
+- The pre-commit hook rejects `kiosk_main.h` includes from core code outside `kiosk_main.*` and `ui/`. PR #12 review hardened it: it tokenises the whole staged file (line splices first, then comments, string, raw-string and character literals, digit separators, the `%:` digraph) so a comment or continuation cannot hide an include. Macro-named includes and `#include_next` are out of its scope.
+
+The second stage below replaces `MakeCoreContext()` and the construction-order argument above.
+
+**3d-6 (done, ownership): `KioskCore` owns the core subsystems.**
+- `src/kiosk/kiosk_core.h/.cpp`: `KioskCore` holds the database, job worker, library service, boot injector and USB bridge by value and hands them out as `Context()`. `~KioskCore()` stops the USB scan thread and joins the job worker before any member is destroyed, so a running job never outlives the core's own library service and database, whatever order things were first used in. A private core does not own the process-wide database that its ingest jobs write to (see the limits below). `KioskManager::Shutdown()` is still the normal exit path; the destructor is the backstop for static teardown.
+- `KioskCore::Get()` is the process-wide core (a function-local static). The five `GetInstance()` accessors are defined in `kiosk_core.cpp` and forward to it, so unconverted callers are unchanged. No member constructor may call a `GetInstance()` (that would re-enter `Get()`'s static initialisation).
+- Injection: `KioskLibraryService(KioskDatabase&, KioskJobWorker&)` queues imports and scans on the worker it is given (the worker can now be built first, since the core joins it explicitly); `KioskUsbBridge(KioskDatabase&)` records media in the database it is given.
+- `KioskManager`'s first member is a reference to `KioskCore::Get().Context()`; `MakeCoreContext()` is gone, and there is one context per process.
+- Tests can build a private `KioskCore` and open its database on `:memory:`. Not yet isolated on a private core (listed in `kiosk_core.h`): ingest (`ArchiveImporter`, `ImageCrawler`, `SignatureMatcher`) uses the process-wide database, the USB bridge posts toasts to `KioskNotices` and ejects guest drives through `DriveManager`, and it inspects CUE sheets through `MediaInspector::InspectMediaFile()`, which checks the process-wide bridge's active volumes before reading the referenced BIN's volume label.
+- Tests: `KioskCoreTest` checks that `GetInstance()` and `KioskManager` reach the process-wide core, that a private core has its own subsystems and database, that its library queues on its own worker, that its USB bridge records media in its own database, and that teardown lets the running job finish and drops the queue. The last is a smoke test; that the library is alive while the job reads it is only provable under a sanitizer.
+- Live: hub catalog, Scan Software, imports of a Steam zip and a GOG installer, a Default DOSBox-X boot, and Exit Kiosk all work through the core. Both imports finished before the exit request was handled, so the mid-job exit ordering is covered by the unit test only.
 
 **Still to do:**
-- **3d-6, ownership:** the context owns the subsystems; its destructor joins the job worker before destroying the library service and database, and the worker then moves into `KioskLibraryService`'s constructor. The remaining UI views (carousel, wizard, watchdog, overlay: about 45 database calls), ingest (`ImageCrawler`, `ArchiveImporter`) and `ConfigSynthesizer` still use singletons and convert as they are touched.
+- The remaining UI views (carousel, wizard, watchdog, overlay: about 45 database calls), ingest (`ImageCrawler`, `ArchiveImporter`, `SignatureMatcher`) and `ConfigSynthesizer` still use `GetInstance()` and convert to the context as they are touched. Ingest needs a database passed down to `SignatureMatcher::MatchSignature`, four calls deep in the crawler, before a private core is fully isolated.
 - Deferred from 3d-3 review, moved to step 5:
   - wrap a scan's catalog inserts in one transaction. `KioskDatabase` has no transaction API, and a transaction held across a scan on the worker would interleave with main-thread writes on the same connection. This belongs with the `busy_timeout` and transactional-publish work;
   - a cancel token for long imports at shutdown. This overlaps the subprocess-runner rework.
@@ -201,7 +212,8 @@ Pure move; `view_carousel.h` is unchanged. Verified live in an isolated data roo
 - AGENTS.md §4 line landmarks are stale: `sdlmain.cpp` has grown to ~11.3k lines and its hooks have moved.
 - Add Phase 5–8 retrospectives, ADRs for steps 2, 3 and 6, and extend the user guide past Phase 4.
 - `.vcxproj.filters` lists neither `src/kiosk/fs/` nor `src/kiosk/ingest/`.
-- `.agents/skills/github-pr-review` scripts fail under Windows PowerShell 5 (HTTP 400 JSON). Document `pwsh` or fix the scripts.
+- `.agents/skills/github-pr-review` scripts fail under Windows PowerShell 5 (HTTP 400 JSON). Document `pwsh` or fix the scripts. `resolve-pr-threads.ps1` reads the reply text from `body`; any other key resolves the thread silently with no reply.
+- `.agents/skills/msbuild-runner/scripts/add-source.ps1` rewrites the whole `.vcxproj` (adds a BOM and normalises the file's mixed line endings, ~520 changed lines). New files were registered by hand in 3d-6; fix the script to insert lines byte-for-byte.
 
 ### Backlog: functional bugs found during testing (outside the hardening refactor)
 Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs have merged.

@@ -7,6 +7,7 @@
 #include <string>
 
 class KioskDatabase;
+class KioskJobWorker;
 
 struct MachineScanResult {
     std::string machine_id;
@@ -25,13 +26,11 @@ struct MachineScanResult {
 // requested the scan (launches and scan requests both run on the main thread, so no scan can
 // be requested in the middle of a launch).
 //
-// The catalog database is passed in (KioskContext, Phase 9 step 3d-6). The job worker is still
-// reached through KioskJobWorker::GetInstance(): the worker must be constructed after this
-// service so static teardown joins it first (its jobs write into this object), and taking it
-// as a constructor argument would build it first. Nothing in the types enforces that order;
-// KioskManager's MakeCoreContext() and first-use order do. It moves in when the context owns
-// both. Ingest code these jobs call (ImageCrawler, ArchiveImporter) still uses the database
-// singleton, which is the same object.
+// KioskCore owns this service and passes in the catalog database and the job worker (Phase 9
+// step 3d-6). The jobs write into this object, so the worker must be joined before this is
+// destroyed; ~KioskCore() does that explicitly. Ingest code the jobs call (ArchiveImporter,
+// ImageCrawler, SignatureMatcher) still uses KioskDatabase::GetInstance(), the process-wide
+// database.
 class KioskLibraryService {
 public:
     static KioskLibraryService& GetInstance();
@@ -57,11 +56,13 @@ public:
     static std::string DescribeScanResult(const MachineScanResult& result);
 
 private:
-    explicit KioskLibraryService(KioskDatabase& db) : m_db(db) {}
+    friend class KioskCore; // Owns the instances (kiosk_core.h)
+    KioskLibraryService(KioskDatabase& db, KioskJobWorker& jobs) : m_db(db), m_jobs(jobs) {}
     KioskLibraryService(const KioskLibraryService&) = delete;
     KioskLibraryService& operator=(const KioskLibraryService&) = delete;
 
     KioskDatabase& m_db;
+    KioskJobWorker& m_jobs;
     mutable std::mutex m_mutex;
     bool m_import_in_flight = false;
     bool m_import_ready = false;

@@ -158,11 +158,6 @@ bool WriteBinaryFileExclusive(const std::string& path, const std::vector<uint8_t
 
 } // anonymous namespace
 
-BootInjector& BootInjector::GetInstance() {
-    static BootInjector instance;
-    return instance;
-}
-
 const char* BootInjector::GetAutoexecHookMarker() {
     return "REM --- DOSBOX-X KIOSK DISPATCH HOOK (DO NOT REMOVE) ---";
 }

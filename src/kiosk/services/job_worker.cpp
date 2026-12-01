@@ -9,11 +9,6 @@
 #include <exception>
 #include <utility>
 
-KioskJobWorker& KioskJobWorker::GetInstance() {
-    static KioskJobWorker instance;
-    return instance;
-}
-
 KioskJobWorker::~KioskJobWorker() {
     // Static teardown (e.g. exit() without KioskManager::Shutdown()): other function-local
     // statics a queued job would touch may already be gone, so run nothing new.

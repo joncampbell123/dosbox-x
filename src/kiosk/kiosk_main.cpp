@@ -3,6 +3,7 @@
 #if defined(C_KIOSK)
 
 #include "kiosk_main.h"
+#include "kiosk_core.h"
 #include "kiosk_db.h"
 #include "kiosk_frontend.h"
 #include "kiosk_host.h"
@@ -110,20 +111,8 @@ bool KioskManager::TryTransitionFrom(KioskState from, KioskState to) {
     return m_state.compare_exchange_strong(expected, to);
 }
 
-// Constructs the core singletons in dependency order, one statement each so the order does not
-// rest on braced-init-list evaluation order. Static teardown runs in reverse: jobs write into
-// the library service, so the worker is built after it and destroyed (joined) first.
-static KioskContext MakeCoreContext() {
-    KioskDatabase& db = KioskDatabase::GetInstance();
-    KioskLibraryService& library = KioskLibraryService::GetInstance();
-    KioskJobWorker& jobs = KioskJobWorker::GetInstance();
-    BootInjector& boot_injector = BootInjector::GetInstance();
-    KioskUsbBridge& usb = KioskUsbBridge::GetInstance();
-    return KioskContext{db, library, jobs, boot_injector, usb};
-}
-
 KioskManager::KioskManager()
-    : m_ctx(MakeCoreContext()),
+    : m_ctx(KioskCore::Get().Context()),
       m_state(KioskState::DISABLED),
       m_overlay_mod_scancode(SDL_SCANCODE_F12),
       m_overlay_key_sym(SDLK_d),

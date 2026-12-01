@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+class KioskDatabase;
+
 struct UsbVolumeInfo {
     std::string mount_path;      // Normalized mount root (e.g. "E:\\" or "/run/media/kiosk/USB")
     std::string volume_label;    // Display label for UI & media_group ("USB: <label>")
@@ -82,7 +84,8 @@ public:
     bool IsPathContainedInActiveRemovableMount(const std::string& file_path) const;
 
 private:
-    KioskUsbBridge();
+    friend class KioskCore; // Owns the instances (kiosk_core.h)
+    explicit KioskUsbBridge(KioskDatabase& db); // Media records go to db
     ~KioskUsbBridge();
     KioskUsbBridge(const KioskUsbBridge&) = delete;
     KioskUsbBridge& operator=(const KioskUsbBridge&) = delete;
@@ -107,6 +110,7 @@ private:
     void DrainPendingMainThreadActions();
     void JoinScanThread();
 
+    KioskDatabase& m_db;
     mutable std::mutex m_mutex;
     std::atomic<bool> m_initialized;
     std::atomic<uint64_t> m_change_revision;

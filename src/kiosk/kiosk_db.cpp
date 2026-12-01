@@ -62,11 +62,6 @@ LaunchMechanism ColumnLaunchMechanism(sqlite3_stmt* stmt, int col) {
 
 } // anonymous namespace
 
-KioskDatabase& KioskDatabase::GetInstance() {
-    static KioskDatabase instance;
-    return instance;
-}
-
 KioskDatabase::~KioskDatabase() {
     Close();
 }
