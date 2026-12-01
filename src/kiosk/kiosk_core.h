@@ -12,11 +12,12 @@
 //
 // Get() is the process-wide core: a function-local static, built on the first call to Get() or
 // to any of the five subsystems' GetInstance() accessors, which forward to it. Tests can also
-// construct a private core of their own (open its database on ":memory:"); it shares nothing
-// with Get()'s.
+// construct a private core of their own (open its database on ":memory:"); its subsystem objects
+// are separate from Get()'s, with the shared dependencies listed below.
 //
 // Teardown: ~KioskCore() stops the USB scan thread and joins the job worker before any member is
-// destroyed, so a running job never outlives the library service and database it writes into.
+// destroyed, so a running job never outlives this core's library service and database. It does
+// not own the process-wide database that ingest code writes to (below).
 // The members are then destroyed in reverse declaration order. KioskManager::Shutdown() remains
 // the normal exit path and drains the worker first; this destructor is the backstop for static
 // teardown and for private cores.
@@ -26,7 +27,10 @@
 //    code (ArchiveImporter, ImageCrawler, SignatureMatcher) that uses
 //    KioskDatabase::GetInstance(), so they write to the process-wide database;
 //  - the USB bridge posts its toasts to KioskNotices and ejects guest drives through
-//    DriveManager, both process-wide.
+//    DriveManager, both process-wide;
+//  - the USB bridge inspects CUE sheets through MediaInspector::InspectMediaFile(), which checks
+//    the process-wide bridge's active volumes (KioskUsbBridge::GetInstance()) to decide whether
+//    to read the referenced BIN's volume label, so the stored label can depend on global state.
 class KioskCore {
 public:
     static KioskCore& Get();
