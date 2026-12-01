@@ -371,12 +371,17 @@ bool DOS_Drive_Cache::AddEntry(const char* path, bool checkExists, bool isDir) {
     // Get Last part...
     char expand [CROSS_LEN];
 
-    CFileInfo* dir = FindDirInfo(path,expand);
-    if (!dir) return false;
     const char* pos = strrchr_dbcs((char *)path,CROSS_FILESPLIT);
 
     if (pos) {
-        char file   [CROSS_LEN];
+        // Only the folder is looked up: a lookup of the whole path walks into the entry this adds,
+        // and the cache still holds it after the host deleted it, so the entry lands inside itself.
+        char dirpath[CROSS_LEN], file[CROSS_LEN];
+        strcpy(dirpath,path);
+        dirpath[pos-path+1] = 0;
+        CFileInfo* dir = FindDirInfo(dirpath,expand);
+        if (!dir) return false;
+
         strcpy(file,pos+1);
         // Check if file already exists, then don't add new entry...
         if (checkExists) {
@@ -386,8 +391,6 @@ bool DOS_Drive_Cache::AddEntry(const char* path, bool checkExists, bool isDir) {
         char sfile[DOS_NAMELENGTH];
         sfile[0]=0;
         CreateEntry(dir,file,sfile,isDir);
-        // FindDirInfo remembered the new directory's own path as its folder's.
-        if (isDir) save_dir = nullptr;
 
         Bits index = GetLongName(dir,file);
         if (index>=0) {
@@ -538,6 +541,8 @@ bool DOS_Drive_Cache::MoveEntry(const char* from, const char* to, bool isDir) {
         if (index>=0) {
             dir->fileList[(size_t)index]->fileList.swap(moved->fileList);
             dir->fileList[(size_t)index]->longNameList.swap(moved->longNameList);
+            // The flag describes the list, not the entry: it travels with what moved.
+            dir->fileList[(size_t)index]->longNameListSorted = moved->longNameListSorted;
         }
     }
     DeleteFileInfo(moved);
