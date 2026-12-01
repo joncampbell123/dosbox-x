@@ -5870,6 +5870,25 @@ TEST_F(KioskDatabaseFixture, MutationsBumpChangeGenerationAndUiReloadsWithoutCal
     EXPECT_GT(db.GetChangeGeneration(), gen1);
 }
 
+// Phase 9 step 3d-6: the context is a view of the same subsystems GetInstance() returns, so
+// converted and unconverted call sites share one database, library service, worker, etc.
+TEST(KioskContextTest, ContextRefersToTheCoreSingletons) {
+    const KioskContext& ctx = KioskManager::GetInstance().GetContext();
+    EXPECT_EQ(&ctx.db, &KioskDatabase::GetInstance());
+    EXPECT_EQ(&ctx.library, &KioskLibraryService::GetInstance());
+    EXPECT_EQ(&ctx.jobs, &KioskJobWorker::GetInstance());
+    EXPECT_EQ(&ctx.boot_injector, &BootInjector::GetInstance());
+    EXPECT_EQ(&ctx.usb, &KioskUsbBridge::GetInstance());
+    // Stable across calls: callers may hold on to the reference
+    EXPECT_EQ(&ctx, &KioskManager::GetInstance().GetContext());
+    // The UI uses the context it was initialized with
+    KioskUI& ui = KioskUI::GetInstance();
+    const bool ui_was_initialized = ui.IsInitialized(); // Leave the UI as this test found it
+    EXPECT_TRUE(ui.InitializeContext(ctx));
+    EXPECT_EQ(&ctx, &ui.GetCoreContext());
+    if (!ui_was_initialized) ui.Shutdown();
+}
+
 TEST(KioskLifecycleTableTest, OnlyListedTransitionsAreLegal) {
     typedef KioskState S;
     // Happy path
@@ -6167,8 +6186,13 @@ public:
     int catalog_changes = 0;
     int overlay_entries = 0;
     int device_events = 0;
+    const KioskContext* headless_ctx = nullptr;
 
-    bool InitializeHeadless() override { ++headless_inits; return true; }
+    bool InitializeHeadless(const KioskContext& ctx) override {
+        ++headless_inits;
+        headless_ctx = &ctx;
+        return true;
+    }
     void Shutdown() override { ++shutdowns; }
     bool HasDisplay() const override { return false; }
     std::string GetToolkitVersion() const override { return "recording"; }
@@ -6199,6 +6223,7 @@ TEST(KioskFrontendTest, ManagerDrivesTheUiThroughTheInstalledFrontend) {
     mgr.SetKioskModeActive(true);
     ASSERT_TRUE(mgr.Initialize(":memory:", ""));
     EXPECT_EQ(1, fake.headless_inits);
+    EXPECT_EQ(&mgr.GetContext(), fake.headless_ctx); // The UI gets the manager's subsystems
     EXPECT_EQ(1, fake.catalog_changes);
 
     SDL_Event hotplug;

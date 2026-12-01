@@ -13,7 +13,9 @@
 #include <utility>
 
 KioskLibraryService& KioskLibraryService::GetInstance() {
-    static KioskLibraryService instance;
+    // Constructing the database first means it outlives this service, and the worker its jobs
+    // run on, at static teardown
+    static KioskLibraryService instance(KioskDatabase::GetInstance());
     return instance;
 }
 
@@ -66,7 +68,7 @@ bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const 
     // Resolved now, on the requesting (main) thread, so launches can be checked against it
     std::string image_path;
     MachineRecord mach;
-    if (KioskDatabase::GetInstance().IsOpen() && KioskDatabase::GetInstance().GetMachine(machine_id, mach)) {
+    if (m_db.IsOpen() && m_db.GetMachine(machine_id, mach)) {
         image_path = mach.primary_hdd_path;
     }
     {

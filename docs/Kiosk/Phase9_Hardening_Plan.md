@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -36,14 +36,14 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5); `KioskContext` (3d-6) next | PR #10 (`fcce75432`), `feat/kiosk-phase-9-part4` |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6); context ownership next | PR #10 (`fcce75432`), PR #11 (`957651009`), `feat/kiosk-phase-9-part5` |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -139,8 +139,15 @@ Pure move; `view_carousel.h` is unchanged. Verified live in an isolated data roo
   - a CUE stem counts as taken when its extra tracks or audio dir exist;
   - everything a failed import wrote into `media_pool` (files and catalog rows) is removed, including failures after the media stage (`MediaPoolGuard` in `ImportArchive`).
 
+**3d-6 (done, first stage): `KioskContext` as a non-owning view.** Target layering is `host → db → services → ui`.
+- `src/kiosk/kiosk_context.h`: a struct of references to the database, library service, job worker, boot injector and USB bridge, listed in construction order. `KioskManager::GetContext()` returns it. It is `KioskManager`'s first member, and `MakeCoreContext()` builds the singletons one statement at a time in the order the constructor used to, so static teardown order is unchanged.
+- `KioskLibraryService` takes `KioskDatabase&` in its constructor. The job worker is still reached through `GetInstance()`: it must be constructed after the library so teardown joins it first, and taking it as a constructor argument would build it first.
+- `KioskFrontend::InitializeHeadless(const KioskContext&)`; `KioskUI` keeps the context (`GetCoreContext()`), and `kiosk_ui.cpp` loads the catalog cache and saves settings through it. Binding a different context invalidates the catalog cache.
+- `KioskManager`'s member functions use `m_ctx`; `MakeCoreContext()` is the only caller of those five `GetInstance()` accessors left in `kiosk_main.cpp`.
+- The pre-commit hook rejects `kiosk_main.h` includes from core code outside `kiosk_main.*` and `ui/`.
+
 **Still to do:**
-- **3d-6:** target layering `host → db → services → ui`, with a `KioskContext` that owns the subsystems in place of the `GetInstance()` singletons. Introduce it incrementally (shape to be agreed first).
+- **3d-6, ownership:** the context owns the subsystems; its destructor joins the job worker before destroying the library service and database, and the worker then moves into `KioskLibraryService`'s constructor. The remaining UI views (carousel, wizard, watchdog, overlay: about 45 database calls), ingest (`ImageCrawler`, `ArchiveImporter`) and `ConfigSynthesizer` still use singletons and convert as they are touched.
 - Deferred from 3d-3 review, moved to step 5:
   - wrap a scan's catalog inserts in one transaction. `KioskDatabase` has no transaction API, and a transaction held across a scan on the worker would interleave with main-thread writes on the same connection. This belongs with the `busy_timeout` and transactional-publish work;
   - a cancel token for long imports at shutdown. This overlaps the subprocess-runner rework.

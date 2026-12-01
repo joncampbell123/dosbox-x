@@ -9,6 +9,7 @@
 #include "view_wizard.h"
 #include "runtime_overlay.h"
 #include "../kiosk_main.h"
+#include "../kiosk_context.h"
 #include "../kiosk_db.h"
 #include "../kiosk_frontend.h"
 #include "../kiosk_host.h"
@@ -93,6 +94,22 @@ void KioskUI::ApplyTheme(const std::string& theme_name) {
 }
 
 bool KioskUI::InitializeContext() {
+    return InitializeContext(KioskManager::GetInstance().GetContext());
+}
+
+// Not for static teardown: m_core points into KioskManager, and the fallback would re-enter
+// its destroyed singleton. Nothing reaches here then (~KioskManager detaches the frontend
+// first, and ~KioskUI -> Shutdown() never asks for the context).
+const KioskContext& KioskUI::GetCoreContext() const {
+    return m_core ? *m_core : KioskManager::GetInstance().GetContext();
+}
+
+bool KioskUI::InitializeContext(const KioskContext& ctx) {
+    if (m_core != &ctx) {
+        // The catalog cache's staleness check cannot tell two databases apart
+        m_core = &ctx;
+        InvalidateCatalogCache();
+    }
     if (m_context_initialized) return true;
 
     IMGUI_CHECKVERSION();
@@ -253,7 +270,7 @@ void KioskUI::InvalidateSettingsDraft() {
 }
 
 void KioskUI::EnsureCatalogCacheLoaded() {
-    KioskDatabase& db = KioskDatabase::GetInstance();
+    KioskDatabase& db = GetCoreContext().db;
     // Both counters only grow, so their sum moves whenever either does: UI-local
     // invalidations and data-layer mutations (which no longer call into the UI).
     const uint64_t target_gen = m_cache_generation.load(std::memory_order_acquire) + db.GetChangeGeneration();
@@ -578,7 +595,7 @@ void KioskUI::RenderSettingsTab() {
         }
 
         if (target_valid) {
-            if (KioskDatabase::GetInstance().UpdateConfig(m_settings_draft)) {
+            if (GetCoreContext().db.UpdateConfig(m_settings_draft)) {
                 KioskManager::GetInstance().ReloadConfig();
                 InvalidateCatalogCache();
                 ShowToast("Kiosk settings saved.");
@@ -778,9 +795,9 @@ namespace {
 // The UI side of the core's KioskFrontend port (installed by sdlmain)
 class KioskUiFrontend : public KioskFrontend {
 public:
-    bool InitializeHeadless() override {
-        KioskUI& ui = KioskUI::GetInstance();
-        return ui.IsInitialized() || ui.Initialize(nullptr, nullptr);
+    bool InitializeHeadless(const KioskContext& ctx) override {
+        // Creates the ImGui context once; (re)binds the core context every time
+        return KioskUI::GetInstance().InitializeContext(ctx);
     }
     void Shutdown() override { KioskUI::GetInstance().Shutdown(); }
     bool HasDisplay() const override { return KioskUI::GetInstance().IsBackendInitialized(); }

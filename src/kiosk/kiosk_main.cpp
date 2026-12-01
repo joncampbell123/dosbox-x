@@ -110,8 +110,21 @@ bool KioskManager::TryTransitionFrom(KioskState from, KioskState to) {
     return m_state.compare_exchange_strong(expected, to);
 }
 
+// Constructs the core singletons in dependency order, one statement each so the order does not
+// rest on braced-init-list evaluation order. Static teardown runs in reverse: jobs write into
+// the library service, so the worker is built after it and destroyed (joined) first.
+static KioskContext MakeCoreContext() {
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    KioskLibraryService& library = KioskLibraryService::GetInstance();
+    KioskJobWorker& jobs = KioskJobWorker::GetInstance();
+    BootInjector& boot_injector = BootInjector::GetInstance();
+    KioskUsbBridge& usb = KioskUsbBridge::GetInstance();
+    return KioskContext{db, library, jobs, boot_injector, usb};
+}
+
 KioskManager::KioskManager()
-    : m_state(KioskState::DISABLED),
+    : m_ctx(MakeCoreContext()),
+      m_state(KioskState::DISABLED),
       m_overlay_mod_scancode(SDL_SCANCODE_F12),
       m_overlay_key_sym(SDLK_d),
       m_overlay_chord_latched(false),
@@ -122,13 +135,7 @@ KioskManager::KioskManager()
       m_exit_requested(false),
       m_last_shutdown_reason(KioskShutdownReason::NONE),
       m_completed_sessions(0) {
-    // Ensure the core singletons ~KioskManager() -> Shutdown() uses are constructed first, so
-    // their static lifetimes outlive this one at process exit.
-    (void)KioskDatabase::GetInstance();
-    (void)KioskLibraryService::GetInstance(); // Jobs write into it: built before the worker,
-    (void)KioskJobWorker::GetInstance();      // so the worker is destroyed (joined) first
-    (void)BootInjector::GetInstance();
-    (void)KioskUsbBridge::GetInstance();
+    // m_ctx (initialized first) has already constructed the core singletons.
 }
 
 KioskManager& KioskManager::GetInstance() {
@@ -145,7 +152,7 @@ KioskManager::~KioskManager() {
 
 void KioskManager::CleanupSessionArtifactsLocked() {
     if (!m_active_dispatch_image_path.empty()) {
-        BootInjector::GetInstance().CleanupDispatchVolume(m_active_dispatch_image_path);
+        m_ctx.boot_injector.CleanupDispatchVolume(m_active_dispatch_image_path);
         m_active_dispatch_image_path.clear();
     }
     if (!m_session_conf_path.empty()) {
@@ -163,33 +170,33 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
     KioskHost::EnsureDataDirectories();
 
     // 1. Initialize SQLite Catalog Database (preserve existing open DB if db_path is empty during tests)
-    if (!db_path.empty() || !KioskDatabase::GetInstance().IsOpen()) {
+    if (!db_path.empty() || !m_ctx.db.IsOpen()) {
         const std::string resolved_db = db_path.empty()
                                             ? KioskDatabase::GetDefaultDatabasePath()
                                             : db_path;
-        if (!KioskDatabase::GetInstance().Open(resolved_db)) {
+        if (!m_ctx.db.Open(resolved_db)) {
             LOG_MSG("KIOSK: Warning: Failed to open catalog DB '%s', falling back to in-memory database", resolved_db.c_str());
-            if (!KioskDatabase::GetInstance().Open(":memory:")) {
+            if (!m_ctx.db.Open(":memory:")) {
                 LOG_MSG("KIOSK: Error: Failed to open in-memory fallback catalog database");
             }
         }
     }
 
     // 1b. Purge any stale removable USB records from previous sessions and start USB bridge
-    KioskDatabase::GetInstance().PurgeStaleRemovableUsbMedia();
+    m_ctx.db.PurgeStaleRemovableUsbMedia();
     const bool enable_live_usb_poll = (control == nullptr || !control->opt_test);
-    KioskUsbBridge::GetInstance().Initialize("", enable_live_usb_poll);
+    m_ctx.usb.Initialize("", enable_live_usb_poll);
     KioskHost::NotifySystemdReady();
 
     // 2. Load global Kiosk configuration from catalog_db
     KioskConfigRecord loaded_cfg;
-    if (!KioskDatabase::GetInstance().GetConfig(loaded_cfg)) {
+    if (!m_ctx.db.GetConfig(loaded_cfg)) {
         loaded_cfg = KioskConfigRecord();
     }
 
     // 3. Initialize the UI context (headless phase; the window attaches later)
     if (m_frontend != nullptr) {
-        if (!m_frontend->InitializeHeadless()) {
+        if (!m_frontend->InitializeHeadless(m_ctx)) {
             LOG_MSG("KIOSK: Warning: UI headless initialization failed");
         }
         m_frontend->OnCatalogChanged();
@@ -213,7 +220,7 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
     m_state.store(KioskState::STATE_KIOSK_BOOT); // Deliberate reset: (re)initialization starts the lifecycle
 
     LOG_MSG("KIOSK: Subsystems initialized successfully (SQLite %s, UI %s).",
-            KioskDatabase::GetInstance().GetSQLiteVersion().c_str(),
+            m_ctx.db.GetSQLiteVersion().c_str(),
             m_frontend != nullptr ? m_frontend->GetToolkitVersion().c_str() : "headless");
 
     if (m_skip_countdown.load()) {
@@ -272,7 +279,7 @@ void KioskManager::RunMainLoop() {
                 UpdateWatchdog(delta_sec);
             }
 
-            KioskUsbBridge::GetInstance().PollEventsNonBlocking();
+            m_ctx.usb.PollEventsNonBlocking();
             KioskHost::PingSystemdWatchdog();
             Kiosk_PumpPreBootFrame();
         }
@@ -293,13 +300,13 @@ void KioskManager::Shutdown() {
     if (was_init) {
         LOG_MSG("KIOSK: Shutting down Kiosk Subsystems...");
         KioskHost::NotifySystemdStopping();
-        KioskUsbBridge::GetInstance().Shutdown();
-        KioskJobWorker::GetInstance().Shutdown(); // Finishes imports (drops queued scans) before the DB closes
-        KioskLibraryService::GetInstance().Reset();
+        m_ctx.usb.Shutdown();
+        m_ctx.jobs.Shutdown(); // Finishes imports (drops queued scans) before the DB closes
+        m_ctx.library.Reset();
         if (m_frontend != nullptr) {
             m_frontend->Shutdown();
         }
-        KioskDatabase::GetInstance().Close();
+        m_ctx.db.Close();
         m_state.store(KioskState::DISABLED); // Deliberate reset: subsystems are gone
         m_kiosk_active.store(false);
         m_skip_countdown.store(false);
@@ -313,7 +320,7 @@ KioskConfigRecord KioskManager::GetConfig() const {
 
 bool KioskManager::ReloadConfig() {
     KioskConfigRecord loaded_cfg;
-    if (!KioskDatabase::GetInstance().IsOpen() || !KioskDatabase::GetInstance().GetConfig(loaded_cfg)) {
+    if (!m_ctx.db.IsOpen() || !m_ctx.db.GetConfig(loaded_cfg)) {
         return false;
     }
     {
@@ -519,13 +526,13 @@ bool KioskManager::IsOverlayHotkeyEvent(const SDL_Event& event, const uint8_t* k
 
 LaunchContext KioskManager::ResolveDefaultBootContext() const {
     KioskConfigRecord cfg;
-    if (!KioskDatabase::GetInstance().IsOpen() || !KioskDatabase::GetInstance().GetConfig(cfg)) {
+    if (!m_ctx.db.IsOpen() || !m_ctx.db.GetConfig(cfg)) {
         std::lock_guard<std::mutex> lock(m_mutex);
         cfg = m_config;
     }
 
     LaunchContext ctx;
-    KioskDatabase& db = KioskDatabase::GetInstance();
+    KioskDatabase& db = m_ctx.db;
 
     if (cfg.default_boot_action == "SPECIFIC_MACHINE" && !cfg.default_target_uuid.empty()) {
         MachineRecord mach;
@@ -611,7 +618,7 @@ void KioskManager::SetLaunchContext(const LaunchContext& ctx) {
 
 bool KioskManager::RequestLaunchMachine(const std::string& machine_id, const std::string& custom_disk_path) {
     MachineRecord mach;
-    if (!KioskDatabase::GetInstance().GetMachine(machine_id, mach)) {
+    if (!m_ctx.db.GetMachine(machine_id, mach)) {
         LOG_MSG("KIOSK: RequestLaunchMachine failed: Machine '%s' not found.", machine_id.c_str());
         return false;
     }
@@ -633,13 +640,13 @@ bool KioskManager::RequestLaunchMachine(const std::string& machine_id, const std
 
 bool KioskManager::RequestLaunchItem(const std::string& item_id) {
     CatalogItemRecord item;
-    if (!KioskDatabase::GetInstance().GetItem(item_id, item)) {
+    if (!m_ctx.db.GetItem(item_id, item)) {
         LOG_MSG("KIOSK: RequestLaunchItem failed: Item '%s' not found.", item_id.c_str());
         return false;
     }
 
     MachineRecord mach;
-    bool has_mach = KioskDatabase::GetInstance().GetMachine(item.machine_id, mach);
+    bool has_mach = m_ctx.db.GetMachine(item.machine_id, mach);
 
     LaunchContext ctx;
     ctx.catalog_item_id = item.id;
@@ -691,7 +698,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         base_conf = m_base_conf_path;
     }
 
-    KioskDatabase& db = KioskDatabase::GetInstance();
+    KioskDatabase& db = m_ctx.db;
     MachineRecord machine;
     if (!ctx.machine_id.empty()) {
         if (!db.GetMachine(ctx.machine_id, machine)) {
@@ -765,7 +772,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         // A software scan reads its image without excluding the guest pin, so never launch on an
         // image a queued or running scan targets, whichever machine requested it (no new scan
         // can be requested while this runs on the main thread)
-        if (KioskLibraryService::GetInstance().IsScanTargetingImage(machine.primary_hdd_path)) {
+        if (m_ctx.library.IsScanTargetingImage(machine.primary_hdd_path)) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch refused: a software scan of '%s' is in progress.",
                     machine.primary_hdd_path.c_str());
             KioskNotices::Post("A software scan of this disk image is running. Try again when it finishes.", 4.0f);
@@ -784,7 +791,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         if (!machine.os_installed && item_ptr == nullptr && has_installer_media && hdd_file_exists) {
             boot_installer_media = true;
             LOG_MSG("KIOSK: Pending OS installation (!os_installed) with bound installer media; booting installer without AUTOEXEC hook.");
-        } else if (!hdd_file_exists || !BootInjector::GetInstance().EnsureOneTimeAutoexecHook(machine.primary_hdd_path)) {
+        } else if (!hdd_file_exists || !m_ctx.boot_injector.EnsureOneTimeAutoexecHook(machine.primary_hdd_path)) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: Unable to prepare primary HDD image '%s'.",
                     machine.primary_hdd_path.c_str());
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
@@ -799,7 +806,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
             }
             if (item_ptr != nullptr) {
                 // Mode A: Carousel Game/App Launch -> KIOSKGO.BAT + KIOSKEXT.COM
-                if (!BootInjector::GetInstance().BuildDispatchVolume(dispatch_path, machine, *item_ptr)) {
+                if (!m_ctx.boot_injector.BuildDispatchVolume(dispatch_path, machine, *item_ptr)) {
                     LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: Unable to build dispatch volume '%s'.",
                             dispatch_path.c_str());
                     TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
@@ -808,7 +815,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
                 active_dispatch_path = dispatch_path;
             } else {
                 // Mode B: Machine-Only Boot -> Idle floppy (KIOSKEXT.COM only, no KIOSKGO.BAT)
-                if (!BootInjector::GetInstance().BuildIdleDispatchVolume(dispatch_path)) {
+                if (!m_ctx.boot_injector.BuildIdleDispatchVolume(dispatch_path)) {
                     LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: Unable to build idle dispatch volume '%s'.",
                             dispatch_path.c_str());
                     TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
@@ -827,7 +834,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
                     machine.primary_hdd_path.c_str());
             KioskNotices::Post("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
             if (!active_dispatch_path.empty()) {
-                BootInjector::GetInstance().CleanupDispatchVolume(active_dispatch_path);
+                m_ctx.boot_injector.CleanupDispatchVolume(active_dispatch_path);
             }
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
             return false;
@@ -848,7 +855,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: Unable to write session configuration to '%s'.",
                     candidate_conf.c_str());
             if (!active_dispatch_path.empty()) {
-                BootInjector::GetInstance().CleanupDispatchVolume(active_dispatch_path);
+                m_ctx.boot_injector.CleanupDispatchVolume(active_dispatch_path);
             }
             KioskHost::RemoveSessionRuntimeDirIfEmpty();
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
@@ -892,8 +899,8 @@ std::string KioskManager::GetSessionConfPath() const {
 AutoexecInputs KioskManager::BuildAutoexecInputs(const std::vector<CaddyBindingRecord>& caddy) const {
     AutoexecInputs inputs;
     inputs.usb_containment_checked = true;
-    KioskDatabase& db = KioskDatabase::GetInstance();
-    const KioskUsbBridge& usb = KioskUsbBridge::GetInstance();
+    KioskDatabase& db = m_ctx.db;
+    const KioskUsbBridge& usb = m_ctx.usb;
     for (size_t i = 0; i < caddy.size(); ++i) {
         const CaddyBindingRecord& b = caddy[i];
         if (b.media_id.empty()) continue;
@@ -962,8 +969,8 @@ bool KioskManager::BuildInSessionRebootAutoexec(
     }
 
     MachineRecord machine;
-    if (!KioskDatabase::GetInstance().IsOpen() ||
-        !KioskDatabase::GetInstance().GetMachine(ctx.machine_id, machine)) {
+    if (!m_ctx.db.IsOpen() ||
+        !m_ctx.db.GetMachine(ctx.machine_id, machine)) {
         return false;
     }
 
@@ -999,7 +1006,7 @@ bool KioskManager::BuildInSessionRebootAutoexec(
             hdd.read(reinterpret_cast<char*>(mbr), 512);
             if (hdd.gcount() == 512 && mbr[510] == 0x55 && mbr[511] == 0xAA) {
                 machine.os_installed = true;
-                if (KioskDatabase::GetInstance().UpdateMachine(machine)) {
+                if (m_ctx.db.UpdateMachine(machine)) {
                     LOG_MSG("KIOSK: Detected bootable MBR on '%s' after installer media ejection; marked '%s' as os_installed=true.",
                             machine.primary_hdd_path.c_str(), machine.display_name.c_str());
                 }
