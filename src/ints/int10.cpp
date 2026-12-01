@@ -24,6 +24,7 @@
 #include "mem.h"
 #include "menu.h"
 #include "callback.h"
+#include "pic.h"
 #include "regs.h"
 #include "inout.h"
 #include "int10.h"
@@ -142,6 +143,14 @@ Bitu INT10_Handler(void) {
 		break;
 	case 0x05:								/* Set Active Page */
 		if ((reg_al & 0x80) && IS_TANDY_ARCH) {
+			if (machine==MCH_PCJR) {
+				/* The IBM PCjr BIOS waits for vertical retrace (3DAh bit 3) before it reads or
+				 * writes the CRT/CPU page register, so that a page flip takes effect between
+				 * frames. Programs that flip pages this way (The Train: Escape to Normandy)
+				 * rely on it. The Tandy 1000 BIOSes (01.02.00, 02.00) write 3DFh at once. */
+				const pic_tickindex_t start=PIC_FullIndex();
+				while (!(IO_ReadB(0x3da) & 8) && (PIC_FullIndex()-start) < 50) CALLBACK_Idle();
+			}
 			uint8_t crtcpu=real_readb(BIOSMEM_SEG, BIOSMEM_CRTCPU_PAGE);
 			switch (reg_al) {
 			case 0x80:

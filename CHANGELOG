@@ -1,4 +1,10 @@
 Next version:
+  - [AI] PCjr: INT 10h AH=05h AL=80h-83h (CRT/CPU page registers) waits for
+    vertical retrace before it reads or writes port 3DFh, as the IBM PCjr
+    BIOS does, so a page flip takes effect between frames. Programs that
+    flip pages this way, such as The Train: Escape to Normandy, no longer
+    tear on machine=pcjr. machine=tandy still writes 3DFh at once, as the
+    Tandy 1000 BIOS versions 01.02.00 and 02.00 do. (joncampbell123)
   - [AI] EGA/VGA: bit 0 of the input status register (port 3DAh) follows
     the display enable signal: it is set from the end of the active display
     in each line to the end of the line (border, blanking, retrace) and
