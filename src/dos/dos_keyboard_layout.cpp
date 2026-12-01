@@ -1190,7 +1190,7 @@ Bitu keyboard_layout::read_codepage_file(const char* codepage_file_name, int32_t
 		uint16_t size=DOS_GetMaximumFreeSize(0xA000/*whatever is available*/);
 		LOG(LOG_DOSMISC,LOG_DEBUG)("CPI/CPX: Maximum memory available: %lu bytes",(unsigned long)size << 4ul);
 
-		if ((size<<4ul) >= (size_of_cpxdata+0x1000/*4K stack*/)) {
+		if ((static_cast<uint32_t>(size) << 4u) >= (size_of_cpxdata+0x1000/*4K stack*/)) {
 			found_at_pos+=19;
 			// prepare for direct decompression
 			cpi_buf[found_at_pos]=0xcb;
@@ -1850,7 +1850,6 @@ public:
 			}
 		}
         if ((tocp || msgcodepage) && !IS_PC98_ARCH) {
-            uint16_t cpbak = dos.loaded_codepage;
             if((dos.loaded_codepage == 932 || tocp == 932) && (!strcmp(layoutname, "jp106") || !strcmp(layoutname, "jp"))) loaded_layout->read_keyboard_file(layoutname, 932);
             if(!strcmp(layoutname, "ko") || !strcmp(layoutname, "cn") || !strcmp(layoutname, "tw") || !strcmp(layoutname, "hk")) {
                 loaded_layout->read_keyboard_file("us", 437);

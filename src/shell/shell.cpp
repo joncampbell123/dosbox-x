@@ -1556,7 +1556,7 @@ bool DOS_Shell::CheckBatchBreak(void) {
         LOG_MSG("CheckBatchBreak: CON device not found, terminating batch file");
         return true;
     }
-    uint8_t c, lower_c;
+    uint8_t c, lower_c = char_no;
     uint16_t n = 1;
     while(!stdout_redirected) {
         WriteOut(prompt.c_str(), isDBCSCP());

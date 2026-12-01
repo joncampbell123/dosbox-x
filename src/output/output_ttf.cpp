@@ -262,7 +262,6 @@ bool setColors(const char *colorArray, int n) {
     if (IS_PC98_ARCH) return false;
     staycolors = strlen(colorArray) && *colorArray == '+';
     const char* nextRGB = colorArray + (staycolors?1:0);
-	uint8_t * altPtr = (uint8_t *)altBGR1;
 	int32_t rgbVal[4] = {-1,-1,-1,-1};
     for(int colNo = n > -1 ? n : 0; colNo < (n > -1 ? n + 1 : 16); colNo++) {
         if(sscanf(nextRGB, " ( %d , %d , %d)", &rgbVal[0], &rgbVal[1], &rgbVal[2]) == 3) {	// Decimal: (red,green,blue)

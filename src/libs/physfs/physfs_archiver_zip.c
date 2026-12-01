@@ -55,6 +55,9 @@ typedef enum
 /*
  * One ZIPentry is kept for each file in an open ZIP archive.
  */
+#if PHYSFS_HAVE_PRAGMA_VISIBILITY
+#pragma GCC visibility push(hidden)
+#endif
 typedef struct _ZIPentry
 {
     __PHYSFS_DirTreeEntry tree;         /* manages directory tree         */
@@ -71,6 +74,9 @@ typedef struct _ZIPentry
     PHYSFS_sint64 last_mod_time;        /* last file mod time             */
     PHYSFS_uint32 dos_mod_time;         /* original MS-DOS style mod time */
 } ZIPentry;
+#if PHYSFS_HAVE_PRAGMA_VISIBILITY
+#pragma GCC visibility pop
+#endif
 
 /*
  * One ZIPinfo is kept for each open ZIP archive.
@@ -1722,4 +1728,3 @@ const PHYSFS_Archiver __PHYSFS_Archiver_ZIP =
 #endif  /* defined PHYSFS_SUPPORTS_ZIP */
 
 /* end of physfs_archiver_zip.c ... */
-

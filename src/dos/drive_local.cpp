@@ -2518,7 +2518,7 @@ bool localDrive::AllocationInfo64(uint32_t* _bytes_sector, uint32_t* _sectors_cl
                     if(g1) *_total_clusters = allocation.total_clusters;
                     if(g2) *_free_clusters = allocation.free_clusters;
                     if(freesizecap == 2) {
-                        if(diff<0 && (-diff)>*_free_clusters)
+						if (diff < 0 && static_cast<uint64_t>(-diff) > *_free_clusters)
                             *_free_clusters = 0;
                         else
                             *_free_clusters += (uint16_t)diff;

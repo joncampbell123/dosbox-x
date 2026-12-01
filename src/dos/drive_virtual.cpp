@@ -548,8 +548,7 @@ bool Virtual_Drive::FileOpen(DOS_File** file, const char* name, uint32_t flags) 
                     // Fix: Instead of a simple pointer comparison loop, accurately reverse-lookup the index 
                     // in the global arrays (vfnames/vfsnames) that the scan object points to.
                     for(unsigned int i = 1; i < vfpos; i++) {
-                        if((vfsnames[i] == scan->name || vfnames[i] == scan->lname) &&
-                            (vfsnames[i] != nullptr)) {
+						if (vfsnames[i] == scan->name || vfnames[i] == scan->lname) {
 
                             // To be absolutely safe, verify that the parent of the VFILE_Block corresponding to 
                             // this array index [i] matches the current layer being searched to prevent any false positives.
@@ -788,8 +787,7 @@ bool Virtual_Drive::FileExists(const char* name) {
                     (!strcasecmp(scan->name, comp.c_str()) || !strcasecmp(scan->lname, comp.c_str()))) {
 
                     for(unsigned int i = 1; i < vfpos; i++) {
-                        if((vfsnames[i] == scan->name || vfnames[i] == scan->lname) &&
-                            (vfsnames[i] != nullptr)) {
+						if (vfsnames[i] == scan->name || vfnames[i] == scan->lname) {
 
                             const VFILE_Block* verify = first_file;
                             while(verify) {
@@ -1055,8 +1053,7 @@ bool Virtual_Drive::GetFileAttr(const char * name,uint16_t * attr) {
 
                     // Fix: Just like in FileOpen, strictly identify the correct index belonging to the proper hierarchy layer.
                     for(unsigned int i = 1; i < vfpos; i++) {
-                        if((vfsnames[i] == scan->name || vfnames[i] == scan->lname) &&
-                            (vfsnames[i] != nullptr)) {
+						if (vfsnames[i] == scan->name || vfnames[i] == scan->lname) {
 
                             const VFILE_Block* verify = first_file;
                             while(verify) {

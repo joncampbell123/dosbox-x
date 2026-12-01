@@ -663,7 +663,7 @@ void DBGUI_StartUp(void) {
 int debugPageCounter = 0;
 int debugPageStopAt = 0;
 
-#if C_DEBUG
+#if C_DEBUG && defined(C_DOSBOX_AGENT)
 static bool agent_output_capture_active = false;
 static std::string agent_output_capture;
 static int agent_saved_debug_page_counter = 0;

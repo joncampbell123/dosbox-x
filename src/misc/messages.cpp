@@ -360,10 +360,9 @@ void LoadMessageFile(const char* fname) {
     std::string linein, name, menu_name, mapper_name, string;
 
     morelen = inmsg = true;
-    bool res = true;
     bool loadlangcp = false;
     int cp = dos.loaded_codepage;
-    if(!dos.loaded_codepage) res = InitCodePage();
+    if(!dos.loaded_codepage) (void)InitCodePage();
 
     const size_t buffer_size = LINE_IN_MAXLEN + 1024;
     char* buffer = new char[buffer_size];

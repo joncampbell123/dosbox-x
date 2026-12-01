@@ -489,7 +489,7 @@ graphics_chars:
 					 *        although the video mode info it shows is understandably weird and wacky. */
 					/* TODO: Scan an actual parameter table, including one that includes the vendor specific INT 10h modes for SVGA, here */
 					LOG(LOG_INT10,LOG_DEBUG)("ATI VGA INT 12h Get Mode Table for mode 0x%2x",video_mode);
-					if ((video_mode >= 0 && video_mode <= 7) || (video_mode >= 13 && video_mode <= 19)) {//standard VGA for now!
+										if (video_mode <= 7 || (video_mode >= 13 && video_mode <= 19)) {//standard VGA for now!
 						SegSet16(es,0xABCD);
 						reg_bp = 0x1234;
 					}

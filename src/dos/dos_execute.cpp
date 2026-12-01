@@ -117,8 +117,7 @@ void DOS_Terminate(uint16_t pspseg,bool tsr,uint8_t exitcode) {
 	DOS_PSP curpsp(pspseg);
 	if (pspseg==curpsp.GetParent()) return;
 
-    if(!tsr)
-        DriveManager::CloseSearches(pspseg);
+    if(!tsr) DriveManager::CloseSearches(pspseg);
 
 	/* the UTF-8 modes of the AMIS providers end with the process */
 	DOS_UTF8_ProcessEnded(pspseg);
