@@ -19,7 +19,7 @@ bool KioskLibraryService::StartImport(const IngestOptions& opts) {
         m_import_in_flight = true;
         m_import_ready = false;
     }
-    const bool queued = KioskJobWorker::GetInstance().Submit("import", [this, opts]() {
+    const bool queued = m_jobs.Submit("import", [this, opts]() {
         IngestResult res;
         try {
             res = ArchiveImporter::ImportArchive(opts);
@@ -73,7 +73,7 @@ bool KioskLibraryService::StartMachineScan(const std::string& machine_id, const 
         m_scan_machine_id = machine_id;
         m_scan_image_path = image_path;
     }
-    const bool queued = KioskJobWorker::GetInstance().Submit("scan " + machine_id, [this, machine_id, machine_name, image_path]() {
+    const bool queued = m_jobs.Submit("scan " + machine_id, [this, machine_id, machine_name, image_path]() {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_scan_started = true;

@@ -198,8 +198,9 @@ bool DirectoryExists(const std::string& path) {
 
 } // anonymous namespace
 
-KioskUsbBridge::KioskUsbBridge()
-    : m_initialized(false),
+KioskUsbBridge::KioskUsbBridge(KioskDatabase& db)
+    : m_db(db),
+      m_initialized(false),
       m_change_revision(0),
       m_os_polling_enabled(true),
       m_scan_cancel(false),
@@ -756,8 +757,8 @@ void KioskUsbBridge::ScanVolumeRecursive(
 
         if (IsSupportedDiskImageExtension(entries[i].name)) {
             MediaPoolRecord existing;
-            if (KioskDatabase::GetInstance().IsOpen() &&
-                !KioskDatabase::GetInstance().GetMediaByPath(full_path, existing)) {
+            if (m_db.IsOpen() &&
+                !m_db.GetMediaByPath(full_path, existing)) {
                 InspectedMediaInfo info;
                 if (MediaInspector::InspectMediaFile(full_path, info)) {
                     MediaPoolRecord rec;
@@ -848,9 +849,9 @@ bool KioskUsbBridge::OnVolumeMounted(const std::string& mount_path,
             if (!still_tracked) {
                 return false; // Volume was removed while rescan was in flight; drop stale results
             }
-            if (KioskDatabase::GetInstance().IsOpen()) {
+            if (m_db.IsOpen()) {
                 for (size_t k = 0; k < candidate_media.size(); ++k) {
-                    if (KioskDatabase::GetInstance().InsertMedia(candidate_media[k])) {
+                    if (m_db.InsertMedia(candidate_media[k])) {
                         ++media_added;
                     }
                 }
@@ -869,9 +870,9 @@ bool KioskUsbBridge::OnVolumeMounted(const std::string& mount_path,
             m_discovered_archives.insert(m_discovered_archives.end(), archives.begin(), archives.end());
             published = true;
         } else {
-            if (KioskDatabase::GetInstance().IsOpen()) {
+            if (m_db.IsOpen()) {
                 for (size_t k = 0; k < candidate_media.size(); ++k) {
-                    if (KioskDatabase::GetInstance().InsertMedia(candidate_media[k])) {
+                    if (m_db.InsertMedia(candidate_media[k])) {
                         ++media_added;
                     }
                 }
@@ -990,8 +991,8 @@ bool KioskUsbBridge::OnVolumeRemoved(const std::string& mount_path) {
     }
 
     int deleted_rows = 0;
-    if (KioskDatabase::GetInstance().IsOpen()) {
-        deleted_rows = KioskDatabase::GetInstance().DeleteRemovableUsbMediaByPrefix(norm_path);
+    if (m_db.IsOpen()) {
+        deleted_rows = m_db.DeleteRemovableUsbMediaByPrefix(norm_path);
     }
 
     if (was_tracked || deleted_rows > 0) {

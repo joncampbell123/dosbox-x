@@ -12,7 +12,8 @@ KioskCore& KioskCore::Get() {
 // No member constructor may call any X::GetInstance(): for the process-wide core that re-enters
 // Get()'s static initialization, which deadlocks
 KioskCore::KioskCore()
-    : m_library(m_db),
+    : m_library(m_db, m_jobs),
+      m_usb(m_db),
       m_ctx{m_db, m_library, m_jobs, m_boot_injector, m_usb} {
 }
 

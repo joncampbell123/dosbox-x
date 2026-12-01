@@ -21,11 +21,12 @@
 // the normal exit path and drains the worker first; this destructor is the backstop for static
 // teardown and for private cores.
 //
-// Not yet isolated, so a private core must not use these:
-//  - KioskLibraryService::StartImport() / StartMachineScan() queue their jobs on the process-wide
-//    worker (KioskJobWorker::GetInstance()), which this core's destructor does not join;
-//  - those jobs run ingest code (ArchiveImporter, ImageCrawler, SignatureMatcher), and the USB
-//    bridge records media, through KioskDatabase::GetInstance(): the process-wide database.
+// Not yet isolated on a private core:
+//  - import and scan jobs (KioskLibraryService::StartImport() / StartMachineScan()) run ingest
+//    code (ArchiveImporter, ImageCrawler, SignatureMatcher) that uses
+//    KioskDatabase::GetInstance(), so they write to the process-wide database;
+//  - the USB bridge posts its toasts to KioskNotices and ejects guest drives through
+//    DriveManager, both process-wide.
 class KioskCore {
 public:
     static KioskCore& Get();

@@ -5923,6 +5923,74 @@ TEST(KioskCoreTest, PrivateCoreHasItsOwnSubsystems) {
     EXPECT_FALSE(global.IsOpen() && global.GetMachine(m.id, found));
 }
 
+// Scratch directory for KioskCoreTest files
+static std::string KioskCoreTestTempDir() {
+#if defined(_WIN32)
+    const char* tmp_env = std::getenv("TEMP");
+    return (tmp_env && tmp_env[0] != '\0') ? std::string(tmp_env) : ".";
+#else
+    return "/tmp";
+#endif
+}
+
+TEST(KioskCoreTest, PrivateCoreLibraryQueuesOnItsOwnWorker) {
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    KioskJobWorker& global_jobs = KioskJobWorker::GetInstance();
+    const uint64_t global_before = global_jobs.GetCompletedJobCount();
+
+    IngestOptions opts;
+    opts.source_path = KioskHost::JoinPath(KioskCoreTestTempDir(), "kiosk_core_no_such_archive.zip");
+    ASSERT_TRUE(ctx.library.StartImport(opts));
+    ASSERT_TRUE(ctx.jobs.WaitForIdle(10000));
+    EXPECT_EQ(ctx.jobs.GetCompletedJobCount(), 1u);
+    EXPECT_EQ(global_jobs.GetCompletedJobCount(), global_before);
+    IngestResult res;
+    ASSERT_TRUE(ctx.library.TakeImportResult(res));
+    EXPECT_FALSE(res.success); // Nothing to import (or the process-wide DB is closed)
+    EXPECT_FALSE(res.error_message.empty());
+}
+
+TEST(KioskCoreTest, PrivateCoreUsbBridgeRecordsMediaInItsOwnDatabase) {
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(ctx.usb.Initialize("", false));
+    const size_t global_usb_before = KioskDatabase::GetInstance().IsOpen()
+        ? KioskDatabase::GetInstance().GetRemovableUsbMedia().size() : 0;
+
+    const std::string usb_root = KioskHost::JoinPath(KioskCoreTestTempDir(), "dosbox_kiosk_core_usb_sim");
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
+    const std::string img = KioskHost::JoinPath(usb_root, "private_core.img");
+    struct Cleanup { // Also on an early ASSERT return
+        std::string dir, file;
+        ~Cleanup() {
+            std::remove(file.c_str());
+#if defined(_WIN32)
+            _rmdir(dir.c_str());
+#else
+            rmdir(dir.c_str());
+#endif
+            std::vector<KioskNotice> notices;
+            KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
+        }
+    } cleanup{usb_root, img};
+    {
+        std::vector<char> floppy_144(1474560, 0);
+        std::ofstream f(img.c_str(), std::ios::binary | std::ios::trunc);
+        f.write(floppy_144.data(), static_cast<std::streamsize>(floppy_144.size()));
+    }
+    ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "PRIVATE_USB", false));
+    EXPECT_EQ(ctx.db.GetRemovableUsbMedia().size(), 1u);
+    const size_t global_usb_after = KioskDatabase::GetInstance().IsOpen()
+        ? KioskDatabase::GetInstance().GetRemovableUsbMedia().size() : 0;
+    EXPECT_EQ(global_usb_after, global_usb_before);
+
+    EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
+    EXPECT_TRUE(ctx.db.GetRemovableUsbMedia().empty());
+}
+
 // A smoke test of ~KioskCore()'s ordering: that the library is still alive when the job reads
 // it is only provable under a sanitizer (ASan/TSan) or with a destruction probe.
 TEST(KioskCoreTest, TeardownLetsTheRunningJobFinishAndDropsTheQueue) {
