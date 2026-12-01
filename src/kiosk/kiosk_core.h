@@ -16,8 +16,8 @@
 // are separate from Get()'s, with the shared dependencies listed below.
 //
 // Teardown: ~KioskCore() stops the USB scan thread and joins the job worker before any member is
-// destroyed, so a running job never outlives this core's library service and database. It does
-// not own the process-wide database that ingest code writes to (below).
+// destroyed, so a running job never outlives this core's library service and database. A private
+// core does not own the process-wide database that its ingest jobs write to (below).
 // The members are then destroyed in reverse declaration order. KioskManager::Shutdown() remains
 // the normal exit path and drains the worker first; this destructor is the backstop for static
 // teardown and for private cores.
