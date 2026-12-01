@@ -140,7 +140,7 @@ SHELL_Cmd cmd_list[]={
 
 const char *GetCmdName(int i) {
     size_t n = sizeof(cmd_list)/sizeof(cmd_list[0])-1;
-    return i>n?NULL:cmd_list[i].name;
+    return i < 0 || static_cast<size_t>(i) >= n ? NULL : cmd_list[i].name;
 }
 
 extern int enablelfn, lfn_filefind_handle, file_access_tries, lastmsgcp;
@@ -1785,7 +1785,7 @@ static bool doDir(DOS_Shell * shell, char * args, DOS_DTA dta, char * numformat,
 					shell->WriteOut("\n");
 					if (optP) {
 						p_count+=m+1;
-						if (p_count%GetPauseCount()<m+1) {
+						if (p_count%GetPauseCount() < static_cast<Bitu>(m + 1)) {
 							shell->WriteOut(MSG_Get("SHELL_CMD_PAUSE"));
 							uint8_t c;uint16_t n=1;
 							DOS_ReadFile(STDIN,&c,&n);
@@ -3096,7 +3096,6 @@ void DOS_Shell::CMD_TYPE(char * args) {
 	bool lead = false;
 	int COLS = 80;
 	if (!IS_PC98_ARCH && outcon) COLS=real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS);
-	BIOS_NCOLS;
 	uint8_t page=outcon?real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE):0;
 nextfile:
 	word=StripArg(args);
