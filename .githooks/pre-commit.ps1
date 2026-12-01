@@ -162,30 +162,48 @@ foreach ($file in $stagedFiles) {
         $file -notlike "src/kiosk/ui/*") {
         $rawIndexContent = git show ":$file" 2>$null
         if ($LASTEXITCODE -eq 0 -and $null -ne $rawIndexContent) {
-            $lines = $rawIndexContent -split "`r?`n"
-            $lineNum = 0
-            $logical = ''
-            $continuing = $false
-            $startNum = 0
-            # The trailing '' flushes a last line that ends in a backslash
-            foreach ($physical in (@($lines) + '')) {
-                $lineNum++
-                # Join backslash-continued lines into one logical line (as translation phase 2
-                # does), reported at the line where it starts
-                if (-not $continuing) { $startNum = $lineNum }
-                if ($physical -match '\\$') {
-                    $logical += $physical.Substring(0, $physical.Length - 1)
-                    $continuing = $true
-                    continue
+            $text = (@($rawIndexContent) -join "`n") -replace "`r", ''
+            # Translation phases 2-3 over the whole file, so a directive can be split by a
+            # backslash continuation or by a comment spanning lines:
+            #   #include /* dependency
+            #   */ "../kiosk_main.h"
+            # Splices are removed, a /* */ comment becomes one space, a // comment is dropped, a raw
+            # string becomes "", and string and character literals are copied as they are (a "/*"
+            # in one is not a comment). Numbers are tokens so that a C++14 digit separator (1'000)
+            # is not read as the start of a character literal.
+            # $origLine[i] is the source line on which output line i starts, for reporting.
+            $tokens = [regex]::Matches($text,
+                '\\\n|(?<!\w)(?:u8|[uUL])?R"([^()\\\s]{0,16})\([\s\S]*?\)\1"|"(?:\\[\s\S]|[^"\\\n])*"|(?<![\w.])\.?\d(?:[\w.]|''(?=\w))*|''(?:\\[\s\S]|[^''\\\n])*''|/\*[\s\S]*?(?:\*/|\z)|//(?:\\\n|[^\n])*')
+            $sb = New-Object System.Text.StringBuilder
+            $origLine = New-Object 'System.Collections.Generic.List[int]'
+            $origLine.Add(1)
+            $cur = 1
+            $pos = 0
+            foreach ($tok in (@($tokens) + $null)) {
+                # Copy the text before the token (or the rest of the file), keeping its newlines
+                $end = if ($null -ne $tok) { $tok.Index } else { $text.Length }
+                $gap = $text.Substring($pos, $end - $pos).Split("`n")
+                [void]$sb.Append($gap[0])
+                for ($g = 1; $g -lt $gap.Length; $g++) {
+                    $cur++
+                    [void]$sb.Append("`n").Append($gap[$g])
+                    $origLine.Add($cur)
                 }
-                $line = $logical + $physical
-                $logical = ''
-                $continuing = $false
-                if ($line -notmatch '^\s*(#|/\*)') { continue }  # Not a directive
-                # Comments may sit anywhere in a directive: '#/**/include /* x */ "a.h"'
-                $line = [regex]::Replace($line, '/\*.*?\*/', ' ')
-                $line = [regex]::Replace($line, '^(\s*#[^"<]*?)//.*$', '$1')
-                if ($line -match '^\s*#\s*include\s*["<]([^">]+)[">]') {
+                if ($null -eq $tok) { break }
+                $v = $tok.Value
+                $cur += ($v.Length - $v.Replace("`n", '').Length)
+                if ($tok.Groups[1].Success) { [void]$sb.Append('""') }  # Raw string
+                elseif ($v.StartsWith('/*')) { [void]$sb.Append(' ') }
+                elseif ($v[0] -eq '"' -or $v[0] -eq "'" -or $v[0] -eq '.' -or [char]::IsDigit($v[0])) {
+                    [void]$sb.Append($v.Replace("\`n", ''))
+                }
+                $pos = $tok.Index + $tok.Length
+            }
+            $lines = $sb.ToString().Split("`n")
+            for ($i = 0; $i -lt $lines.Length; $i++) {
+                $line = $lines[$i]
+                $startNum = $origLine[$i]
+                if ($line -match '^\s*(?:#|%:)\s*include\s*["<]([^">]+)[">]') {  # %: is the digraph
                     $inc = $Matches[1]
                     if ($inc -match '(^|[/\\])ui[/\\]') {
                         $violations.Add("$file : Line $startNum includes UI header '$inc'. Kiosk core must not depend on src/kiosk/ui/ (use kiosk_frontend.h).")
