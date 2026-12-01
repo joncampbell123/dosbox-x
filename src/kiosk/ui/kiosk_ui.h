@@ -42,6 +42,9 @@ public:
     // GetInstance().GetCoreContext(): how the views (carousel, wizard, watchdog, runtime
     // overlay) reach the database, library service and USB bridge. Main thread only.
     static const KioskContext& Core();
+    // Writes cfg to this UI's core and has KioskManager reload it. False (nothing written) when
+    // the UI is on a core other than KioskManager's, which would never see the change.
+    bool SaveConfig(const KioskConfigRecord& cfg);
     bool InitializeBackend(SDL_Window* window, void* gl_context);
     void ShutdownBackend();
     void Shutdown();

@@ -6165,6 +6165,10 @@ TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
         }
     } restore{ui, ui.IsInitialized()};
     ui.EnsureCatalogCacheLoaded(); // Whatever the previous core had
+    // A wizard draft holding an id from the previous core's media pool
+    ViewWizard& wiz = ViewWizard::GetInstance();
+    wiz.Reset();
+    wiz.SetInstallerFloppyMediaId("media-from-the-previous-core");
     ASSERT_TRUE(ui.InitializeContext(ctx));
     EXPECT_EQ(&KioskUI::Core(), &ctx);
     EXPECT_EQ(&KioskUI::Core().library, &ctx.library);
@@ -6182,9 +6186,8 @@ TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
     ui.EnsureCatalogCacheLoaded();
     EXPECT_EQ(ui.GetCachedMedia().size(), 1u);
 
-    // Wizard: a new machine on an existing HDD image
-    ViewWizard& wiz = ViewWizard::GetInstance();
-    wiz.Reset();
+    // Wizard: a new machine on an existing HDD image. The switch dropped the old draft's
+    // installer id, which the private media pool does not have (the commit would fail otherwise).
     ASSERT_TRUE(wiz.SelectArchetype(KioskArchetypes::DX2_486));
     wiz.SetDisplayName("Private Core Rig");
     wiz.SetBootMode(BootMode::REAL_HDD_BOOT);
@@ -6195,6 +6198,17 @@ TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
     ASSERT_TRUE(wiz.CommitMachine(machine_id, err)) << err;
     MachineRecord found;
     EXPECT_TRUE(ctx.db.GetMachine(machine_id, found));
+
+    // KioskManager reads its config from its own core only, so a config write from a UI on
+    // another core is refused rather than landing where the manager never looks
+    KioskConfigRecord cfg;
+    ASSERT_TRUE(ctx.db.GetConfig(cfg));
+    const uint64_t private_config_gen = ctx.db.GetConfigGeneration();
+    cfg.default_boot_action = "SPECIFIC_MACHINE";
+    cfg.default_target_uuid = machine_id;
+    EXPECT_FALSE(ui.SaveConfig(cfg));
+    EXPECT_EQ(ctx.db.GetConfigGeneration(), private_config_gen);
+    EXPECT_NE(KioskManager::GetInstance().GetConfig().default_target_uuid, machine_id);
 
     // The process-wide catalog never sees either
     EXPECT_EQ(global.IsOpen() ? global.GetAllMedia().size() : 0, global_media_before);

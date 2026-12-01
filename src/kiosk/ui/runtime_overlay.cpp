@@ -127,7 +127,9 @@ void RuntimeOverlay::OnEnterOverlay() {
     const bool is_b_dispatch_reserved =
         ctx.is_real_hdd_boot && !dispatch_path.empty();
 
-    KioskDatabase& db = KioskUI::Core().db;
+    // The launch is KioskManager's, so its names come from the manager's core (KioskManager does
+    // not take a context yet)
+    KioskDatabase& db = KioskManager::GetInstance().GetContext().db;
     m_active_machine_name = "Default DOSBox-X Machine";
     m_active_item_title.clear();
 

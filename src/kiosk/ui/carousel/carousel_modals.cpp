@@ -152,10 +152,10 @@ void ViewCarousel::RenderContextActionsModal() {
             KioskConfigRecord cfg = ui.GetCachedConfig();
             cfg.default_boot_action = m_context_modal_is_item ? "SPECIFIC_ITEM" : "SPECIFIC_MACHINE";
             cfg.default_target_uuid = m_context_modal_target_id;
-            if (KioskUI::Core().db.UpdateConfig(cfg)) {
-                KioskManager::GetInstance().ReloadConfig();
-                ui.InvalidateCatalogCache();
+            if (ui.SaveConfig(cfg)) {
                 ui.ShowToast("Set '" + m_context_modal_target_name + "' as default auto-boot target");
+            } else {
+                ui.ShowToast("Could not save the default boot target.");
             }
             m_show_context_modal = false;
             ImGui::CloseCurrentPopup();

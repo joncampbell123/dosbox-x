@@ -31,11 +31,17 @@ ViewWatchdog& ViewWatchdog::GetInstance() {
     return instance;
 }
 
+// The preview describes what KioskManager will boot, so it reads the manager's core, not
+// KioskUI::Core(): KioskManager does not take a context yet and always uses KioskCore::Get()
+static KioskDatabase& BootTargetDatabase() {
+    return KioskManager::GetInstance().GetContext().db;
+}
+
 void ViewWatchdog::RefreshPreview() {
     const uint64_t target_gen = m_preview_generation.load(std::memory_order_acquire) +
-                                KioskUI::Core().db.GetChangeGeneration();
+                                BootTargetDatabase().GetChangeGeneration();
     KioskManager& mgr = KioskManager::GetInstance();
-    KioskDatabase& db = KioskUI::Core().db;
+    KioskDatabase& db = BootTargetDatabase();
     const KioskConfigRecord cfg = mgr.GetConfig();
     const LaunchContext ctx = mgr.ResolveDefaultBootContext();
 
@@ -87,7 +93,7 @@ void ViewWatchdog::RefreshPreview() {
 
 void ViewWatchdog::Render(float remaining_sec) {
     if (m_loaded_preview_generation != m_preview_generation.load(std::memory_order_acquire) +
-                                       KioskUI::Core().db.GetChangeGeneration()) {
+                                       BootTargetDatabase().GetChangeGeneration()) {
         RefreshPreview();
     }
 

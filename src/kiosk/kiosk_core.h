@@ -26,11 +26,10 @@
 //  - the USB bridge posts its toasts to KioskNotices and ejects guest drives through
 //    DriveManager, both process-wide;
 //  - the UI views reach the core KioskUI was initialized with (KioskUI::Core()), but they also
-//    call the process-wide KioskManager, which uses Get(). On a private core that splits some
-//    actions across two databases: "Set as Default Boot" writes the config to the private one and
-//    then has KioskManager reload from Get()'s; the watchdog and runtime overlay resolve the
-//    default boot target from Get()'s config and look it up in the private one. The runtime
-//    overlay's drive swaps go through the process-wide DriveManager;
+//    call the process-wide KioskManager, which uses Get(). What the manager owns stays on its
+//    core: KioskUI::SaveConfig() refuses a config write from a UI on another core, and the
+//    watchdog preview and the runtime overlay's launch names read the manager's database. The
+//    runtime overlay's drive swaps go through the process-wide DriveManager;
 //  - filesystem defaults (the kiosk data root when IngestOptions leaves it empty, the scan icon
 //    cache) and the FAT layer's guest-pin and image-lock registries are process-wide.
 class KioskCore {

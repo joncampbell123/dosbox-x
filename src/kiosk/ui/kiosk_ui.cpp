@@ -109,6 +109,17 @@ const KioskContext& KioskUI::Core() {
     return GetInstance().GetCoreContext();
 }
 
+bool KioskUI::SaveConfig(const KioskConfigRecord& cfg) {
+    KioskManager& mgr = KioskManager::GetInstance();
+    KioskDatabase& db = GetCoreContext().db;
+    // KioskManager reads its config from its own core only (it does not take a context yet)
+    if (&db != &mgr.GetContext().db) return false;
+    if (!db.UpdateConfig(cfg)) return false;
+    mgr.ReloadConfig();
+    InvalidateCatalogCache();
+    return true;
+}
+
 bool KioskUI::InitializeContext(const KioskContext& ctx) {
     if (m_core != &ctx) {
         // The staleness checks compare generation sums, which cannot tell two databases apart, so
@@ -120,6 +131,10 @@ bool KioskUI::InitializeContext(const KioskContext& ctx) {
         m_settings_draft_loaded = false;
         InvalidateCatalogCache();
         ViewWatchdog::GetInstance().ForgetPreview();
+        // Open modals and the wizard draft hold ids (targets, caddy bindings, OS, installer
+        // media) from the old core's database; none may be applied to the new one
+        ViewCarousel::GetInstance().ResetTransientModals();
+        ViewWizard::GetInstance().Reset();
     }
     if (m_context_initialized) return true;
 
@@ -606,9 +621,7 @@ void KioskUI::RenderSettingsTab() {
         }
 
         if (target_valid) {
-            if (GetCoreContext().db.UpdateConfig(m_settings_draft)) {
-                KioskManager::GetInstance().ReloadConfig();
-                InvalidateCatalogCache();
+            if (SaveConfig(m_settings_draft)) {
                 ShowToast("Kiosk settings saved.");
             } else {
                 ShowToast("Failed to save Kiosk settings.");

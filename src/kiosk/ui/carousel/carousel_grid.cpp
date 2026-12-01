@@ -438,10 +438,10 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
             KioskConfigRecord cfg = ui.GetCachedConfig();
             cfg.default_boot_action = "SPECIFIC_ITEM";
             cfg.default_target_uuid = focused.id;
-            if (KioskUI::Core().db.UpdateConfig(cfg)) {
-                KioskManager::GetInstance().ReloadConfig();
-                ui.InvalidateCatalogCache();
+            if (ui.SaveConfig(cfg)) {
                 ui.ShowToast("Set '" + focused.title + "' as default auto-boot target");
+            } else {
+                ui.ShowToast("Could not save the default boot target.");
             }
         }
         wrap_if_needed(90.0f);
@@ -629,10 +629,10 @@ void ViewCarousel::RenderMachinesTab() {
                 KioskConfigRecord cfg = ui.GetCachedConfig();
                 cfg.default_boot_action = "SPECIFIC_MACHINE";
                 cfg.default_target_uuid = mach.id;
-                if (KioskUI::Core().db.UpdateConfig(cfg)) {
-                    KioskManager::GetInstance().ReloadConfig();
-                    ui.InvalidateCatalogCache();
+                if (ui.SaveConfig(cfg)) {
                     ui.ShowToast("Set '" + mach.display_name + "' as default auto-boot machine");
+                } else {
+                    ui.ShowToast("Could not save the default boot machine.");
                 }
             }
             wrap_mach(90.0f);
