@@ -541,6 +541,8 @@ bool DOS_Drive_Cache::MoveEntry(const char* from, const char* to, bool isDir) {
         if (index>=0) {
             dir->fileList[(size_t)index]->fileList.swap(moved->fileList);
             dir->fileList[(size_t)index]->longNameList.swap(moved->longNameList);
+            // The flag describes the list, not the entry: it travels with what moved.
+            dir->fileList[(size_t)index]->longNameListSorted = moved->longNameListSorted;
         }
     }
     DeleteFileInfo(moved);
