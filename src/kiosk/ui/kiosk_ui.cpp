@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 
@@ -104,11 +105,21 @@ const KioskContext& KioskUI::GetCoreContext() const {
     return m_core ? *m_core : KioskManager::GetInstance().GetContext();
 }
 
+const KioskContext& KioskUI::Core() {
+    return GetInstance().GetCoreContext();
+}
+
 bool KioskUI::InitializeContext(const KioskContext& ctx) {
     if (m_core != &ctx) {
-        // The catalog cache's staleness check cannot tell two databases apart
+        // The staleness checks compare generation sums, which cannot tell two databases apart, so
+        // forget what was loaded from the old core: no sum is 0 (the local counters start at 1),
+        // and no config generation reaches UINT64_MAX
         m_core = &ctx;
+        m_loaded_generation = 0;
+        m_loaded_config_generation = UINT64_MAX;
+        m_settings_draft_loaded = false;
         InvalidateCatalogCache();
+        ViewWatchdog::GetInstance().ForgetPreview();
     }
     if (m_context_initialized) return true;
 

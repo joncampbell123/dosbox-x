@@ -33,9 +33,9 @@ ViewWatchdog& ViewWatchdog::GetInstance() {
 
 void ViewWatchdog::RefreshPreview() {
     const uint64_t target_gen = m_preview_generation.load(std::memory_order_acquire) +
-                                KioskDatabase::GetInstance().GetChangeGeneration();
+                                KioskUI::Core().db.GetChangeGeneration();
     KioskManager& mgr = KioskManager::GetInstance();
-    KioskDatabase& db = KioskDatabase::GetInstance();
+    KioskDatabase& db = KioskUI::Core().db;
     const KioskConfigRecord cfg = mgr.GetConfig();
     const LaunchContext ctx = mgr.ResolveDefaultBootContext();
 
@@ -87,7 +87,7 @@ void ViewWatchdog::RefreshPreview() {
 
 void ViewWatchdog::Render(float remaining_sec) {
     if (m_loaded_preview_generation != m_preview_generation.load(std::memory_order_acquire) +
-                                       KioskDatabase::GetInstance().GetChangeGeneration()) {
+                                       KioskUI::Core().db.GetChangeGeneration()) {
         RefreshPreview();
     }
 

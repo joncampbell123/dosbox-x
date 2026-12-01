@@ -6125,6 +6125,83 @@ TEST(KioskCoreTest, PrivateCoreUsbBridgeRecordsMediaInItsOwnDatabase) {
     EXPECT_TRUE(ctx.db.GetRemovableUsbMedia().empty());
 }
 
+// The views reach the core through KioskUI::Core(), so a UI initialized with a private core's
+// context writes the media pool and new machines into that core's database.
+TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
+    // Session-private paths. Declared before the core so the files outlive it.
+    const std::string img = KioskHost::GetSessionDispatchImagePath() + "_ui_core_floppy.img";
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + "_ui_core_hdd.img";
+    struct FileCleanup {
+        std::string a, b;
+        ~FileCleanup() { std::remove(a.c_str()); std::remove(b.c_str()); }
+    } files{img, hdd};
+    {
+        std::vector<char> floppy_144(1474560, 0);
+        std::ofstream f(img.c_str(), std::ios::binary | std::ios::trunc);
+        f.write(floppy_144.data(), static_cast<std::streamsize>(floppy_144.size()));
+        std::vector<char> mbr(512, 0);
+        mbr[510] = static_cast<char>(0x55);
+        mbr[511] = static_cast<char>(0xAA);
+        std::ofstream h(hdd.c_str(), std::ios::binary | std::ios::trunc);
+        h.write(mbr.data(), static_cast<std::streamsize>(mbr.size()));
+    }
+
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    KioskDatabase& global = KioskDatabase::GetInstance();
+    const size_t global_media_before = global.IsOpen() ? global.GetAllMedia().size() : 0;
+    const size_t global_machines_before = global.IsOpen() ? global.GetAllMachines().size() : 0;
+
+    KioskUI& ui = KioskUI::GetInstance();
+    // Declared after the core so the UI lets go of it before it is destroyed
+    struct UiRestore {
+        KioskUI& ui;
+        bool was_initialized;
+        ~UiRestore() {
+            ViewWizard::GetInstance().Reset();
+            ui.InitializeContext(KioskManager::GetInstance().GetContext());
+            if (!was_initialized) ui.Shutdown();
+        }
+    } restore{ui, ui.IsInitialized()};
+    ui.EnsureCatalogCacheLoaded(); // Whatever the previous core had
+    ASSERT_TRUE(ui.InitializeContext(ctx));
+    EXPECT_EQ(&KioskUI::Core(), &ctx);
+    EXPECT_EQ(&KioskUI::Core().library, &ctx.library);
+    EXPECT_EQ(&KioskUI::Core().usb, &ctx.usb);
+    // The catalog cache reloads from the new core's (empty) database
+    ui.EnsureCatalogCacheLoaded();
+    EXPECT_TRUE(ui.GetCachedMedia().empty());
+    EXPECT_TRUE(ui.GetCachedMachines().empty());
+
+    // Carousel: the media pool
+    std::vector<std::string> batch(1, img);
+    int already = 0, failed = 0;
+    EXPECT_EQ(ViewCarousel::AddMultipleMediaFilesToPool(batch, already, failed), 1);
+    EXPECT_EQ(ctx.db.GetAllMedia().size(), 1u);
+    ui.EnsureCatalogCacheLoaded();
+    EXPECT_EQ(ui.GetCachedMedia().size(), 1u);
+
+    // Wizard: a new machine on an existing HDD image
+    ViewWizard& wiz = ViewWizard::GetInstance();
+    wiz.Reset();
+    ASSERT_TRUE(wiz.SelectArchetype(KioskArchetypes::DX2_486));
+    wiz.SetDisplayName("Private Core Rig");
+    wiz.SetBootMode(BootMode::REAL_HDD_BOOT);
+    wiz.SetHddSizeMb(250);
+    wiz.SetPrimaryHddPath(hdd);
+    wiz.SetCreateBlankHddOnDisk(false);
+    std::string machine_id, err;
+    ASSERT_TRUE(wiz.CommitMachine(machine_id, err)) << err;
+    MachineRecord found;
+    EXPECT_TRUE(ctx.db.GetMachine(machine_id, found));
+
+    // The process-wide catalog never sees either
+    EXPECT_EQ(global.IsOpen() ? global.GetAllMedia().size() : 0, global_media_before);
+    EXPECT_EQ(global.IsOpen() ? global.GetAllMachines().size() : 0, global_machines_before);
+    EXPECT_FALSE(global.IsOpen() && global.GetMachine(machine_id, found));
+}
+
 // A smoke test of ~KioskCore()'s ordering: that the library is still alive when the job reads
 // it is only provable under a sanitizer (ASan/TSan) or with a destruction probe.
 TEST(KioskCoreTest, TeardownLetsTheRunningJobFinishAndDropsTheQueue) {

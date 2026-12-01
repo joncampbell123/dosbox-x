@@ -20,7 +20,7 @@
 #include <sstream>
 
 void ViewCarousel::PollBackgroundJobs() {
-    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    KioskLibraryService& svc = KioskUI::Core().library;
     KioskUI& ui = KioskUI::GetInstance();
     // An import and the scan queued behind it can both finish before the next frame; the toast
     // shows one message at a time, so report them together rather than letting one replace the other
@@ -56,7 +56,7 @@ void ViewCarousel::PollBackgroundJobs() {
 
 std::string ViewCarousel::ScanButtonLabel(const std::string& machine_id, const std::string& idle_label) const {
     // idle_label carries a "###id" suffix; keeping it stable keeps gamepad nav focus while the text changes
-    const KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    const KioskLibraryService& svc = KioskUI::Core().library;
     if (svc.GetScanningMachineId() != machine_id) return idle_label;
     const size_t id_pos = idle_label.find("###");
     const std::string id = (id_pos == std::string::npos) ? std::string() : idle_label.substr(id_pos);
@@ -64,7 +64,7 @@ std::string ViewCarousel::ScanButtonLabel(const std::string& machine_id, const s
 }
 
 void ViewCarousel::StartMachineScanWithToast(const std::string& machine_id, const std::string& machine_name) {
-    KioskLibraryService& svc = KioskLibraryService::GetInstance();
+    KioskLibraryService& svc = KioskUI::Core().library;
     const bool behind_import = svc.IsImportInFlight();
     if (!svc.StartMachineScan(machine_id, machine_name)) {
         KioskUI::GetInstance().ShowToast("Could not start the scan.", 4.0f);

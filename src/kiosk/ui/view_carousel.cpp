@@ -99,7 +99,7 @@ bool ViewCarousel::HandleAction(KioskHubTab active_tab, KioskInputAction action)
         if (action == KioskInputAction::ACTION_FAVORITE) {
             CatalogItemRecord updated = items[static_cast<size_t>(sel)];
             updated.is_favorite = !updated.is_favorite;
-            if (KioskDatabase::GetInstance().UpdateCatalogItem(updated)) {
+            if (KioskUI::Core().db.UpdateCatalogItem(updated)) {
                 ui.InvalidateCatalogCache();
                 ui.ShowToast(updated.is_favorite ? ("Added '" + updated.title + "' to Favorites")
                                                  : ("Removed '" + updated.title + "' from Favorites"));
@@ -112,7 +112,7 @@ bool ViewCarousel::HandleAction(KioskHubTab active_tab, KioskInputAction action)
             m_caddy_modal_is_item = true;
             m_caddy_modal_target_id = focused.id;
             m_caddy_modal_target_name = focused.title;
-            m_caddy_modal_bindings = KioskDatabase::GetInstance().GetCaddyBindingsForItem(focused.id);
+            m_caddy_modal_bindings = KioskUI::Core().db.GetCaddyBindingsForItem(focused.id);
             return true;
         }
         if (action == KioskInputAction::ACTION_CONTEXT_MENU) {
@@ -153,7 +153,7 @@ bool ViewCarousel::HandleAction(KioskHubTab active_tab, KioskInputAction action)
             m_caddy_modal_is_item = false;
             m_caddy_modal_target_id = mach.id;
             m_caddy_modal_target_name = mach.display_name;
-            m_caddy_modal_bindings = KioskDatabase::GetInstance().GetCaddyBindingsForMachine(mach.id);
+            m_caddy_modal_bindings = KioskUI::Core().db.GetCaddyBindingsForMachine(mach.id);
             return true;
         }
         if (action == KioskInputAction::ACTION_CONTEXT_MENU && m_selected_machine_idx > 0) {
