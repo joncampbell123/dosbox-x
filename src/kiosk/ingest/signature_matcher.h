@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <string>
 
+class KioskDatabase;
+
 enum class KioskExecFormat {
     UNKNOWN = 0,
     RAW_COM,
@@ -51,8 +53,9 @@ public:
         uint64_t true_file_size = 0
     );
 
-    // Tier 1: Query KioskDatabase::software_signatures by uppercase basename + header_crc32.
+    // Tier 1: Query db's software_signatures by uppercase basename + header_crc32.
     static bool MatchSignature(
+        KioskDatabase& db,
         const std::string& exec_filename,
         const ExecutableFingerprint& fp,
         SoftwareSignatureRecord& out_sig

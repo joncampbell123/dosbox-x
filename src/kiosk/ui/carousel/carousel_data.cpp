@@ -9,6 +9,7 @@
 #include "../view_disk_caddy.h"
 #include "../../kiosk_db.h"
 #include "../../ingest/media_inspector.h"
+#include "../../ingest/usb_bridge.h"
 #include "carousel_internal.h"
 #include "logging.h"
 #include "imgui.h"
@@ -127,7 +128,7 @@ ViewCarousel::MediaAddStatus ViewCarousel::AddMediaFileToPool(
     if (file_path.empty()) return MediaAddStatus::INVALID_OR_MISSING;
 
     InspectedMediaInfo info;
-    if (!MediaInspector::InspectMediaFile(file_path, info)) {
+    if (!MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), file_path, info)) {
         return MediaAddStatus::INVALID_OR_MISSING;
     }
 

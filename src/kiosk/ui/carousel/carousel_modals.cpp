@@ -113,7 +113,7 @@ void ViewCarousel::RenderContextActionsModal() {
                 ImGui::Text("Hardware Configuration:");
                 ImGui::SetNextItemWidth(-1.0f);
                 if (ImGui::Combo("##CtxChangeArchetype", &cur_arch_idx, kArchLabels, 5)) {
-                    std::string new_mach_id = ArchiveImporter::GetOrCreateContainerMachine(kArchIds[cur_arch_idx]);
+                    std::string new_mach_id = ArchiveImporter::GetOrCreateContainerMachine(KioskDatabase::GetInstance(), kArchIds[cur_arch_idx]);
                     if (!new_mach_id.empty()) {
                         CatalogItemRecord updated = *cur_item;
                         updated.machine_id = new_mach_id;

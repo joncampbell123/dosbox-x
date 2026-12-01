@@ -28,9 +28,8 @@ struct MachineScanResult {
 //
 // KioskCore owns this service and passes in the catalog database and the job worker (Phase 9
 // step 3d-6). The jobs write into this object, so the worker must be joined before this is
-// destroyed; ~KioskCore() does that explicitly. Ingest code the jobs call (ArchiveImporter,
-// ImageCrawler, SignatureMatcher) still uses KioskDatabase::GetInstance(), the process-wide
-// database.
+// destroyed; ~KioskCore() does that explicitly. The jobs pass this service's database to the
+// ingest code they call (ArchiveImporter, ImageCrawler, SignatureMatcher).
 class KioskLibraryService {
 public:
     static KioskLibraryService& GetInstance();

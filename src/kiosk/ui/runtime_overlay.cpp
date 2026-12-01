@@ -53,7 +53,7 @@ void EnrichMediaRecordFromInspector(MediaPoolRecord& media) {
     if (media.file_path.empty()) return;
 
     InspectedMediaInfo info;
-    if (MediaInspector::InspectMediaFile(media.file_path, info)) {
+    if (MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), media.file_path, info)) {
         if (media.media_type.empty()) {
             media.media_type = info.media_type;
         }

@@ -760,7 +760,7 @@ void KioskUsbBridge::ScanVolumeRecursive(
             if (m_db.IsOpen() &&
                 !m_db.GetMediaByPath(full_path, existing)) {
                 InspectedMediaInfo info;
-                if (MediaInspector::InspectMediaFile(full_path, info)) {
+                if (MediaInspector::InspectMediaFile(*this, full_path, info)) {
                     MediaPoolRecord rec;
                     rec.id = BuildUsbMediaId(full_path);
                     rec.file_path = full_path;

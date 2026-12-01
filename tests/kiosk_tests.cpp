@@ -14,6 +14,8 @@
 #include "ingest/image_crawler.h"
 #include "ingest/conf_translator.h"
 #include "ingest/archive_importer.h"
+#include "ingest/archive/import_util.h"
+#include "ingest/media_inspector.h"
 #include <zlib.h>
 #include "ui/kiosk_ui.h"
 #include "ui/input_router.h"
@@ -1815,21 +1817,21 @@ TEST(KioskDiskCaddyTest, MediaInspectorDetectsFloppyGeometriesAndFatVolumeLabel)
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(p1440, 1440u * 1024u, "DOOM2_DISK1", "MONKEY_DISK"));
 
     InspectedMediaInfo info360, info720, info1200, info1440;
-    ASSERT_TRUE(MediaInspector::InspectMediaFile(p360, info360));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), p360, info360));
     EXPECT_STREQ("FLOPPY_525_360K", info360.media_type.c_str());
     EXPECT_STREQ("CHARCOAL_525", info360.physical_style.c_str());
     EXPECT_STREQ("ULTIMA_IV", info360.volume_label.c_str());
 
-    ASSERT_TRUE(MediaInspector::InspectMediaFile(p720, info720));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), p720, info720));
     EXPECT_STREQ("FLOPPY_35_720K", info720.media_type.c_str());
     EXPECT_STREQ("MONKEY_DISK", info720.volume_label.c_str());
 
-    ASSERT_TRUE(MediaInspector::InspectMediaFile(p1200, info1200));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), p1200, info1200));
     EXPECT_STREQ("FLOPPY_525_1200K", info1200.media_type.c_str());
     EXPECT_STREQ("CHARCOAL_525", info1200.physical_style.c_str());
     EXPECT_STREQ("WING_CMD1", info1200.volume_label.c_str());
 
-    ASSERT_TRUE(MediaInspector::InspectMediaFile(p1440, info1440));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), p1440, info1440));
     EXPECT_STREQ("FLOPPY_35_1440K", info1440.media_type.c_str());
     EXPECT_STREQ("MONKEY_DISK", info1440.volume_label.c_str());
 
@@ -1875,14 +1877,14 @@ TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
     }
 
     InspectedMediaInfo iso_info;
-    ASSERT_TRUE(MediaInspector::InspectMediaFile(iso_path, iso_info));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), iso_path, iso_info));
     EXPECT_STREQ("CDROM_ISO", iso_info.media_type.c_str());
     EXPECT_STREQ("JEWEL_CD", iso_info.physical_style.c_str());
     EXPECT_STREQ("SC2000_SE_CD", iso_info.volume_label.c_str());
     EXPECT_FALSE(iso_info.has_redbook_audio);
 
     InspectedMediaInfo cue_info;
-    ASSERT_TRUE(MediaInspector::InspectMediaFile(cue_path, cue_info));
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), cue_path, cue_info));
     EXPECT_STREQ("CDROM_CUE", cue_info.media_type.c_str());
     EXPECT_STREQ("JEWEL_CD", cue_info.physical_style.c_str());
     EXPECT_STREQ("SC2000_SE_CD", cue_info.volume_label.c_str());
@@ -3150,7 +3152,7 @@ TEST(KioskCrawlerTest, Fat16MbrVfatLfnPruningAndScoring) {
     EXPECT_EQ(lfn_dir.short_name, "MYAPP");
 
     // Run full crawler on the synthetic image
-    std::vector<ImageCrawler::CrawlResult> found = ImageCrawler::ScanMountedVfs(vfs);
+    std::vector<ImageCrawler::CrawlResult> found = ImageCrawler::ScanMountedVfs(KioskDatabase::GetInstance(), vfs);
     ASSERT_EQ(found.size(), 2U);
 
     bool saw_doom = false;
@@ -3298,9 +3300,9 @@ TEST(KioskCrawlerTest, Dos4gwStubStrippingFingerprintAndSignatureMatch) {
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertSoftwareSignature(sig));
 
     SoftwareSignatureRecord matched;
-    EXPECT_TRUE(SignatureMatcher::MatchSignature("C:\\DOOM2\\game.exe", fp_a, matched));
+    EXPECT_TRUE(SignatureMatcher::MatchSignature(KioskDatabase::GetInstance(), "C:\\DOOM2\\game.exe", fp_a, matched));
     EXPECT_EQ(matched.detected_title, "DOOM II: Hell on Earth");
-    EXPECT_FALSE(SignatureMatcher::MatchSignature("C:\\DUKE3D\\game.exe", fp_b, matched));
+    EXPECT_FALSE(SignatureMatcher::MatchSignature(KioskDatabase::GetInstance(), "C:\\DUKE3D\\game.exe", fp_b, matched));
 
     KioskDatabase::GetInstance().Close();
 }
@@ -3529,14 +3531,14 @@ TEST(KioskCrawlerTest, ScanAndCatalogMachineDeduplicatesOnRescan) {
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
 
     ImageCrawler::CrawlSummary sum1;
-    ASSERT_TRUE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", sum1));
+    ASSERT_TRUE(ImageCrawler::ScanAndCatalogMachine(KioskDatabase::GetInstance(), mach.id, "", sum1));
     EXPECT_EQ(sum1.total_discovered, 2);
     EXPECT_EQ(sum1.newly_inserted, 2);
     EXPECT_EQ(sum1.skipped_duplicates, 0);
 
     // Second scan must be idempotent (0 new inserts, 2 skipped duplicates)
     ImageCrawler::CrawlSummary sum2;
-    ASSERT_TRUE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", sum2));
+    ASSERT_TRUE(ImageCrawler::ScanAndCatalogMachine(KioskDatabase::GetInstance(), mach.id, "", sum2));
     EXPECT_EQ(sum2.total_discovered, 2);
     EXPECT_EQ(sum2.newly_inserted, 0);
     EXPECT_EQ(sum2.skipped_duplicates, 2);
@@ -4498,7 +4500,7 @@ TEST_F(KioskDatabaseFixture, ImportFailureAfterMediaStageRemovesPoolFilesAndRows
     opts.source_path = zip_path;
     opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
     opts.kiosk_data_root = data_root;
-    IngestResult res = ArchiveImporter::ImportArchive(opts);
+    IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
     EXPECT_FALSE(res.success);
     EXPECT_NE(res.error_message.find("No launchable executable"), std::string::npos) << res.error_message;
     EXPECT_EQ(res.media_registered_count, 1);              // The media stage did run...
@@ -4531,7 +4533,7 @@ TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {
     opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
     opts.kiosk_data_root = data_root;
 
-    IngestResult res = ArchiveImporter::ImportArchive(opts);
+    IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
     ASSERT_TRUE(res.success) << res.error_message;
     EXPECT_EQ(res.title, "Eye of the Beholder");
     EXPECT_EQ(res.archetype_id, KioskArchetypes::DX_386);
@@ -4587,7 +4589,7 @@ TEST_F(KioskDatabaseFixture, Phase7ModeBFat16HddInjectionAndPathPatching) {
     opts.target_machine_id = mach.id;
     opts.kiosk_data_root = data_root;
 
-    IngestResult res = ArchiveImporter::ImportArchive(opts);
+    IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
     ASSERT_TRUE(res.success) << res.error_message;
     EXPECT_EQ(res.config_files_patched, 1);
 
@@ -4637,7 +4639,7 @@ TEST_F(KioskDatabaseFixture, Phase7SteamSubdirDosExecutableSkipsWin32WrapperAndH
     opts.archetype_override = KioskArchetypes::AT_286;
     opts.kiosk_data_root = data_root;
 
-    IngestResult res = ArchiveImporter::ImportArchive(opts);
+    IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
     ASSERT_TRUE(res.success) << res.error_message;
     EXPECT_EQ(res.archetype_id, KioskArchetypes::AT_286);
 
@@ -5934,23 +5936,154 @@ static std::string KioskCoreTestTempDir() {
 #endif
 }
 
-TEST(KioskCoreTest, PrivateCoreLibraryQueuesOnItsOwnWorker) {
+TEST(KioskCoreTest, PrivateCoreImportCatalogsIntoItsOwnDatabase) {
+    // Session-private paths. Declared before the core so the core (and its job) is gone first.
+    const std::string base = KioskHost::GetSessionDispatchImagePath() + ".core_import";
+    struct Cleanup { // Also on an early ASSERT return
+        std::string zip, root;
+        ~Cleanup() {
+            std::remove(zip.c_str());
+            kiosk_import::RemoveTreeRecursive(root);
+        }
+    } cleanup{base + ".zip", base + "_root"};
+
     KioskCore core;
     const KioskContext& ctx = core.Context();
     ASSERT_TRUE(ctx.db.Open(":memory:"));
     KioskJobWorker& global_jobs = KioskJobWorker::GetInstance();
     const uint64_t global_before = global_jobs.GetCompletedJobCount();
 
+    std::vector<uint8_t> fake_exe(128, 0x90);
+    fake_exe[0] = 'M'; fake_exe[1] = 'Z';
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"CORE/CORE.EXE", fake_exe, true});
+    specs.push_back({"CORE/goggame-1.info", StrToBytes("{\"name\":\"Private Core Game\",\"gameId\":\"1\"}"), false});
+    ASSERT_TRUE(WriteSyntheticZipArchive(cleanup.zip, specs));
+
     IngestOptions opts;
-    opts.source_path = KioskHost::JoinPath(KioskCoreTestTempDir(), "kiosk_core_no_such_archive.zip");
+    opts.source_path = cleanup.zip;
+    opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
+    opts.kiosk_data_root = cleanup.root;
     ASSERT_TRUE(ctx.library.StartImport(opts));
-    ASSERT_TRUE(ctx.jobs.WaitForIdle(10000));
+    ASSERT_TRUE(ctx.jobs.WaitForIdle(30000));
     EXPECT_EQ(ctx.jobs.GetCompletedJobCount(), 1u);
     EXPECT_EQ(global_jobs.GetCompletedJobCount(), global_before);
+
     IngestResult res;
     ASSERT_TRUE(ctx.library.TakeImportResult(res));
-    EXPECT_FALSE(res.success); // Nothing to import (or the process-wide DB is closed)
-    EXPECT_FALSE(res.error_message.empty());
+    ASSERT_TRUE(res.success) << res.error_message;
+    CatalogItemRecord item;
+    ASSERT_TRUE(ctx.db.GetItem(res.catalog_item_id, item));
+    EXPECT_EQ(item.guest_executable, "CORE.EXE");
+    MachineRecord container;
+    EXPECT_TRUE(ctx.db.GetMachine(item.machine_id, container)); // Container machine made here too
+    // The process-wide catalog never sees either
+    KioskDatabase& global = KioskDatabase::GetInstance();
+    CatalogItemRecord global_item;
+    EXPECT_FALSE(global.IsOpen() && global.GetItem(res.catalog_item_id, global_item));
+}
+
+TEST(KioskCoreTest, PrivateCoreScanCatalogsIntoItsOwnDatabase) {
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".core_scan.img";
+    struct Cleanup { // Declared before the core so the scan job is joined first
+        std::string file;
+        ~Cleanup() { std::remove(file.c_str()); }
+    } cleanup{hdd_path};
+
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
+
+    MachineRecord mach;
+    mach.id = "mach-private-core-scan";
+    mach.display_name = "Private Core Scan Rig";
+    mach.archetype_id = KioskArchetypes::DX2_486;
+    mach.archetype_tier = 4;
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    ASSERT_TRUE(ctx.db.InsertMachine(mach)); // Only in the private catalog
+
+    ASSERT_TRUE(ctx.library.StartMachineScan(mach.id, mach.display_name));
+    ASSERT_TRUE(ctx.jobs.WaitForIdle(30000));
+    MachineScanResult res;
+    ASSERT_TRUE(ctx.library.TakeScanResult(res));
+    ASSERT_TRUE(res.success) << res.summary.error_message;
+    EXPECT_EQ(res.summary.newly_inserted, 2);
+    EXPECT_EQ(ctx.db.GetItemsForMachine(mach.id).size(), 2u);
+    KioskDatabase& global = KioskDatabase::GetInstance();
+    EXPECT_TRUE(!global.IsOpen() || global.GetItemsForMachine(mach.id).empty());
+}
+
+TEST(KioskCoreTest, PrivateCoreSignaturesComeFromItsOwnDatabase) {
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+
+    ExecutableFingerprint fp;
+    fp.header_crc32 = "C0DEC0DE";
+    SoftwareSignatureRecord sig;
+    sig.exec_filename = "PRIVCORE.EXE";
+    sig.file_size_bytes = 1234;
+    sig.header_crc32 = fp.header_crc32;
+    sig.detected_title = "Private Core Signature";
+    sig.item_type = "GAME";
+    sig.recommended_archetype = KioskArchetypes::DX_386;
+    ASSERT_TRUE(ctx.db.InsertSoftwareSignature(sig));
+
+    SoftwareSignatureRecord matched;
+    EXPECT_TRUE(SignatureMatcher::MatchSignature(ctx.db, "C:\\PRIV\\privcore.exe", fp, matched));
+    EXPECT_EQ(matched.detected_title, "Private Core Signature");
+    EXPECT_FALSE(SignatureMatcher::MatchSignature(KioskDatabase::GetInstance(), "C:\\PRIV\\privcore.exe", fp, matched));
+}
+
+// A CUE sheet on one of the bridge's active volumes whose BIN lies outside every volume gets no
+// label; only the volumes of the bridge passed in count. (The bridge's own scan of a volume runs
+// before that volume is active, so the check does not cover it; not asserted here.)
+TEST(KioskCoreTest, PrivateCoreCueInspectionUsesItsOwnBridgeVolumes) {
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
+    const std::string usb_root = base + "_core_cue_usb";
+    const std::string cue_path = KioskHost::JoinPath(usb_root, "outside.cue");
+    const std::string bin_path = base + "_core_cue_outside.iso";
+    struct Cleanup { // Declared before the core, so it runs after the core is gone
+        std::string dir, cue, bin;
+        ~Cleanup() {
+            std::remove(cue.c_str());
+            std::remove(bin.c_str());
+            kiosk_import::RemoveTreeRecursive(dir);
+            std::vector<KioskNotice> notices;
+            KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
+        }
+    } cleanup{usb_root, cue_path, bin_path};
+
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(ctx.usb.Initialize("", false));
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
+    {
+        const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("OUTSIDE_CD");
+        std::ofstream f(bin_path.c_str(), std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+    }
+    {
+        std::ofstream f(cue_path.c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE \"" << bin_path << "\" BINARY\r\n"
+          << "  TRACK 01 MODE1/2048\r\n"
+          << "    INDEX 01 00:00:00\r\n";
+    }
+    ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "CUE_USB", false));
+
+    InspectedMediaInfo on_private;
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(ctx.usb, cue_path, on_private));
+    EXPECT_EQ(on_private.volume_label, ""); // BIN escapes the private bridge's volume
+
+    // The process-wide bridge has no volume there, so the BIN's label is read as for local media
+    InspectedMediaInfo on_global;
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), cue_path, on_global));
+    EXPECT_EQ(on_global.volume_label, "OUTSIDE_CD");
+
+    EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
 }
 
 TEST(KioskCoreTest, PrivateCoreUsbBridgeRecordsMediaInItsOwnDatabase) {
@@ -6845,13 +6978,13 @@ TEST(KioskCrawlerTest, ScanRefusesAMachineWhoseDiskChangedAfterTheRequest) {
 
     // The guarded image no longer matches the machine's disk: nothing is read or cataloged
     ImageCrawler::CrawlSummary summary;
-    EXPECT_FALSE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", summary, hdd_path + ".other.img"));
+    EXPECT_FALSE(ImageCrawler::ScanAndCatalogMachine(KioskDatabase::GetInstance(), mach.id, "", summary, hdd_path + ".other.img"));
     EXPECT_EQ("the machine's disk image changed after the scan was requested", summary.error_message);
     EXPECT_EQ(0, summary.total_discovered);
     EXPECT_TRUE(KioskDatabase::GetInstance().GetItemsForMachine(mach.id).empty());
 
     // The same image under another spelling is accepted
-    EXPECT_TRUE(ImageCrawler::ScanAndCatalogMachine(mach.id, "", summary, hdd_alias));
+    EXPECT_TRUE(ImageCrawler::ScanAndCatalogMachine(KioskDatabase::GetInstance(), mach.id, "", summary, hdd_alias));
     EXPECT_EQ(2, summary.newly_inserted);
 
     std::remove(hdd_path.c_str());
