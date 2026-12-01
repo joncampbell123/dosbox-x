@@ -64,7 +64,8 @@ void DOS_Mem_MCBdump(void) {
 
 		name = mcb.GetFileName();
 		LOG_MSG(" Type=0x%02x(%c) Seg=0x%04x size=0x%04x PSP=0x%04x name='%s'\n",
-			mcb.GetType(),c,
+			static_cast<unsigned int>(mcb.GetType()),
+            c,
 			final_mcb_segment+1,
 			mcb.GetSize(),
 			mcb.GetPSPSeg(),
@@ -75,7 +76,7 @@ void DOS_Mem_MCBdump(void) {
 	name = final_mcb.GetFileName();
 	c = (char)final_mcb.GetType(); if (c < 32) c = '.';
 	LOG_MSG("FINAL: Type=0x%02x(%c) Seg=0x%04x size=0x%04x PSP=0x%04x name='%s'\n",
-		final_mcb.GetType(),c,final_mcb_segment+1,final_mcb.GetSize(),final_mcb.GetPSPSeg(),name.c_str());
+		static_cast<unsigned int>(final_mcb.GetType()),c,final_mcb_segment+1,final_mcb.GetSize(),final_mcb.GetPSPSeg(),name.c_str());
 	LOG_MSG("End dump\n");
 }
 
@@ -699,7 +700,7 @@ void DOS_MemStartChange(uint16_t adjto) {
 		if (tdo > avl) tdo = avl;
 
 		LOG(LOG_MISC,LOG_DEBUG)("DOS_MemStartChange: mcb=%x type=%x size=%x avail=%x todo(to remove)=%x adjto=%x psp=%x",
-			sg,mcb.GetType(),mcb.GetSize(),avl,tdo,adjto,mcb.GetPSPSeg());
+			sg,static_cast<unsigned int>(mcb.GetType()),mcb.GetSize(),avl,tdo,adjto,mcb.GetPSPSeg());
 
 		/* operate only on free memory, never on memory owned by any process */
 		if (mcb.GetPSPSeg() != 0) break;
@@ -719,7 +720,7 @@ void DOS_MemStartChange(uint16_t adjto) {
 			if (mcb.isLastMCB()) break; /* do not remove the last block in the chain */
 
 			LOG(LOG_MISC,LOG_DEBUG)("DOS_MemStartChange: mcb=%x type=%x size is zero and still need to adjust, deleting MCB block",
-				sg,mcb.GetType());
+				sg,static_cast<unsigned int>(mcb.GetType()));
 
 			/* remove the block entirely, advance to next */
 			MEM_BlockWrite(PhysMake(sg,0),zeros,16);
