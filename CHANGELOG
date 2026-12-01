@@ -590,6 +590,8 @@ Next version:
   - CHOICE: Fixed error message to match genuine MS-DOS (maron2000)
   - Fixed Ctrl+C handling in INT 21h/AH=08h and termination status in AH=4Dh
     (zhro)
+  - Release directory search cache after it is not required (maron2000)
+  - Make background CPU cycle throttling configurable (zhro)
 
 2026.10.01:
   - Fixed DOS FCB operations trying to read/write from device_CON when performed
