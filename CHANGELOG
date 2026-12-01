@@ -1,4 +1,4 @@
-Next version:
+2026.12.01:
   - Fixed code bug that only enabled EXEPACK handling for OSFREE builds.
     EXEPACK handling works again. (joncampbell123)
   - Voodoo (OpenGL): Triangles and fast fills are now clipped to the clip
