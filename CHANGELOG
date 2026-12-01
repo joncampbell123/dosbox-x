@@ -1,4 +1,4 @@
-Next version:
+2026.12.01:
   - [AI] PCjr: INT 10h AH=05h AL=80h-83h (CRT/CPU page registers) waits for
     vertical retrace before it reads or writes port 3DFh, as the IBM PCjr
     BIOS does, so a page flip takes effect between frames. Programs that
