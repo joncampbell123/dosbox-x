@@ -15,7 +15,7 @@
     <category>Emulator</category>
   </categories>
   <releases>
-          <release version="@PACKAGE_VERSION@" date="2026-10-1"/>
+          <release version="@PACKAGE_VERSION@" date="2026-12-1"/>
   </releases>
   <screenshots>
 	  <screenshot type="default">
