@@ -371,23 +371,27 @@ bool DOS_Drive_Cache::AddEntry(const char* path, bool checkExists, bool isDir) {
     // Get Last part...
     char expand [CROSS_LEN];
 
-    CFileInfo* dir = FindDirInfo(path,expand);
-    if (!dir) return false;
     const char* pos = strrchr_dbcs((char *)path,CROSS_FILESPLIT);
 
     if (pos) {
-        char file   [CROSS_LEN];
+        // Only the folder is looked up: a lookup of the whole path walks into the entry this adds,
+        // and the cache still holds it after the host deleted it, so the entry lands inside itself.
+        char dirpath[CROSS_LEN], file[CROSS_LEN];
+        strcpy(dirpath,path);
+        dirpath[pos-path+1] = 0;
+        CFileInfo* dir = FindDirInfo(dirpath,expand);
+        {FILE*f=fopen("/tmp/dosbox-probe.txt","a"); if(f){fprintf(f,"AddEntry %s dirfound=%d\n",path,(int)(dir!=nullptr)); fclose(f);}}
+        if (!dir) return false;
+
         strcpy(file,pos+1);
         // Check if file already exists, then don't add new entry...
         if (checkExists) {
-            if (GetLongName(dir,file)>=0) return false;
+            if (GetLongName(dir,file)>=0) {FILE*f=fopen("/tmp/dosbox-probe.txt","a"); if(f){fprintf(f,"AddEntry exists %s\n",file); fclose(f);} return false; }
         }
 
         char sfile[DOS_NAMELENGTH];
         sfile[0]=0;
         CreateEntry(dir,file,sfile,isDir);
-        // FindDirInfo remembered the new directory's own path as its folder's.
-        if (isDir) save_dir = nullptr;
 
         Bits index = GetLongName(dir,file);
         if (index>=0) {
@@ -595,6 +599,7 @@ void DOS_Drive_Cache::DeleteEntry(const char* path, bool ignoreLastDir) {
 }
 
 void DOS_Drive_Cache::CacheOut(const char* path, bool ignoreLastDir) {
+    {FILE*f=fopen("/tmp/dosbox-probe.txt","a"); if(f){fprintf(f,"CacheOut %s ignore=%d\n",path,(int)ignoreLastDir); fclose(f);}}
     char expand[CROSS_LEN] = { 0 };
     CFileInfo* dir;
 
