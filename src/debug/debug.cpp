@@ -810,7 +810,9 @@ void CBreakpoint::SetValueFromMemory(void)
 {
 	// A protected-mode row's selector is resolved through the GDT, which only pmode has.
 	if (type == BKPNT_MEMORY_PROT && !cpu.pmode) return;
-	Bitu address = (type == BKPNT_MEMORY_LINEAR) ? offset : (Bitu)GetAddress(segment,offset);
+	const uint64_t address = (type == BKPNT_MEMORY_LINEAR) ? offset : GetAddress(segment,offset);
+	// An unresolved selector reaches the page handlers as 0xFFFFFFFF, which reads 0xFF.
+	if (address == mem_no_address) return;
 	uint8_t value = 0;
 	if (!mem_readb_checked((PhysPt)address,&value)) SetValue(value);
 }
@@ -1068,6 +1070,15 @@ CBreakpoint* CBreakpoint::ConsumeLastTriggered(void)
 }
 #endif // C_DOSBOX_AGENT
 
+/* A memory row's byte for the list, or ?? until a check has read the address. */
+static const char* MemValueText(CBreakpoint* bp)
+{
+	static char text[8];
+	if (!bp->HasValue()) return "??";
+	snprintf(text,sizeof text,"%02X",bp->GetValue());
+	return text;
+}
+
 void CBreakpoint::ShowList(void)
 {
 	// iterate list
@@ -1082,13 +1093,13 @@ void CBreakpoint::ShowList(void)
 			else if (bp->GetOther()==BPINT_ALL) DEBUG_ShowMsg("%02X. BPINT %02X AH=%02X\n",nr,bp->GetIntNr(),bp->GetValue());
 			else DEBUG_ShowMsg("%02X. BPINT %02X AH=%02X AL=%02X\n",nr,bp->GetIntNr(),bp->GetValue(),bp->GetOther());
 		} else if (bp->GetType()==BKPNT_MEMORY) {
-			DEBUG_ShowMsg("%02X. BPMEM %04X:%04X (%02X)\n",nr,bp->GetSegment(),bp->GetOffset(),bp->GetValue());
+			DEBUG_ShowMsg("%02X. BPMEM %04X:%04X (%s)\n",nr,bp->GetSegment(),bp->GetOffset(),MemValueText(bp));
 		} else if (bp->GetType()==BKPNT_MEMORY_PROT) {
-			DEBUG_ShowMsg("%02X. BPPM %04X:%08X (%02X)\n",nr,bp->GetSegment(),bp->GetOffset(),bp->GetValue());
+			DEBUG_ShowMsg("%02X. BPPM %04X:%08X (%s)\n",nr,bp->GetSegment(),bp->GetOffset(),MemValueText(bp));
 		} else if (bp->GetType()==BKPNT_MEMORY_LINEAR ) {
-			DEBUG_ShowMsg("%02X. BPLM %08X (%02X)\n",nr,bp->GetOffset(),bp->GetValue());
+			DEBUG_ShowMsg("%02X. BPLM %08X (%s)\n",nr,bp->GetOffset(),MemValueText(bp));
         } else if (bp->GetType()==BKPNT_MEMORY_FREEZE ) {
-	        DEBUG_ShowMsg("%02X. FM %08X (%02X)\n",nr,bp->GetOffset(),bp->GetValue());
+	        DEBUG_ShowMsg("%02X. FM %08X (%s)\n",nr,bp->GetOffset(),MemValueText(bp));
 		}
 		nr++;
 	}
@@ -3000,7 +3011,7 @@ bool ParseCommand(char* str) {
 			bp->SetType(BKPNT_MEMORY_FREEZE);
 			bp->SetValueFromMemory();
 		}
-		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %02X\n",seg,ofs,bp ? bp->GetValue() : 0);
+		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %s\n",seg,ofs,bp ? MemValueText(bp) : "??");
 		return true;
 	}
 
