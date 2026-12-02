@@ -652,7 +652,7 @@ public:
 	void					SetInt			(uint8_t _intNr, uint16_t ah, uint16_t al)	{ intNr = _intNr; ahValue = ah; alValue = al; type = BKPNT_INTERRUPT; };
 	void					SetOnce			(bool _once)				{ once = _once; };
 	void					SetType			(EBreakpoint _type)			{ type = _type; };
-	void					SetValue		(uint8_t value)				{ ahValue = value; };
+	void					SetValue		(uint8_t value)				{ ahValue = value; hasvalue = true; };
 	void					SetOther		(uint8_t other)				{ alValue = other; };	
 
 	bool					IsActive		(void)						{ return active; };
@@ -666,6 +666,8 @@ public:
 	uint8_t					GetIntNr		(void)						{ return intNr; };
 	uint16_t					GetValue		(void)						{ return ahValue; };
 	uint16_t					GetOther		(void)						{ return alValue; };
+	bool					HasValue		(void)						{ return hasvalue; };
+	void					SetValueFromMemory	(void);
 
 	// statics
 	static CBreakpoint*		AddBreakpoint		(uint16_t seg, uint32_t off, bool once);
@@ -704,6 +706,7 @@ private:
 	// Shared
 	bool		active;
 	bool		once;
+	bool		hasvalue;
 
 	static std::list<CBreakpoint*>	BPoints;
 	static CBreakpoint*	lastTriggered;
@@ -717,7 +720,7 @@ CBreakpoint::CBreakpoint(void):type(BKPNT_UNKNOWN),location(0),
 #if !C_HEAVY_DEBUG
 oldData(0xCC),
 #endif
-segment(0),offset(0),intNr(0),ahValue(0),alValue(0),active(false),once(false) { }
+segment(0),offset(0),intNr(0),ahValue(0),alValue(0),active(false),once(false),hasvalue(false) { }
 
 #if !C_HEAVY_DEBUG
 // Is the 0xCC at this address the INT3 prefix of a callback instruction (see callback.h)?
@@ -798,12 +801,18 @@ CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint32_t off)
 	bp->SetAddress		(seg,off);
 	bp->SetOnce			(false);
 	bp->SetType			(BKPNT_MEMORY);
-	// The byte the address holds is what the row lists and compares against.
-	uint8_t value = 0;
-	mem_readb_checked((PhysPt)GetAddress(seg,off), &value);
-	bp->SetValue		(value);
 	BPoints.push_front	(bp);
 	return bp;
+}
+
+/* The byte the row watches, read at the address its type reads, when that address answers. */
+void CBreakpoint::SetValueFromMemory(void)
+{
+	// A protected-mode row's selector is resolved through the GDT, which only pmode has.
+	if (type == BKPNT_MEMORY_PROT && !cpu.pmode) return;
+	Bitu address = (type == BKPNT_MEMORY_LINEAR) ? offset : (Bitu)GetAddress(segment,offset);
+	uint8_t value = 0;
+	if (!mem_readb_checked((PhysPt)address,&value)) SetValue(value);
 }
 
 void CBreakpoint::ActivateBreakpoints()
@@ -884,6 +893,11 @@ bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
 				else address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
 				uint8_t value=0;
 				if (mem_readb_checked((PhysPt)address,&value)) return false;
+				if (!bp->HasValue()) {
+					// The address answers now, so this check sets the byte the row compares against.
+					bp->SetValue(value);
+					return false;
+				}
 				if (bp->GetValue() != value) {
 					// Yup, memory value changed
                     if (bp->GetType()==BKPNT_MEMORY_FREEZE){
@@ -2917,7 +2931,8 @@ bool ParseCommand(char* str) {
 	if (command == "BPM") { // Add new breakpoint
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
 		uint32_t ofs = GetHexValue(found,found);
-		CBreakpoint::AddMemBreakpoint(seg,ofs);
+		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
+		if (bp) bp->SetValueFromMemory();
 		DEBUG_ShowMsg("DEBUG: Set memory breakpoint at %04X:%04X\n",seg,ofs);
 		return true;
 	}
@@ -2928,6 +2943,7 @@ bool ParseCommand(char* str) {
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
 		if (bp)	{
 			bp->SetType(BKPNT_MEMORY_PROT);
+			bp->SetValueFromMemory();
 			DEBUG_ShowMsg("DEBUG: Set prot-mode memory breakpoint at %04X:%08X\n",seg,ofs);
 		}
 		return true;
@@ -2936,7 +2952,10 @@ bool ParseCommand(char* str) {
 	if (command == "BPLM") { // Add new breakpoint
 		uint32_t ofs = GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(0,ofs);
-		if (bp) bp->SetType(BKPNT_MEMORY_LINEAR);
+		if (bp) {
+			bp->SetType(BKPNT_MEMORY_LINEAR);
+			bp->SetValueFromMemory();
+		}
 		DEBUG_ShowMsg("DEBUG: Set linear memory breakpoint at %08X\n",ofs);
 		return true;
 	}
