@@ -106,12 +106,8 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	used_save_info_dynrec++;
 
 	decode.cycles=0;
-	// A block is limited by its opcode count, but what it may emit is limited by the size of the
-	// cache block it was opened in (CACHE_MAXSIZE, or what the free blocks around it merged to).
-	// Opcodes that carry exception checks emit a stub each when the block closes, so a run of them
-	// can need more than that size. Stop while three of the largest opcodes seen in this block (the
-	// next one and the closing code) and the stubs owed, plus those one more opcode may add, all
-	// still fit. The reserve is an estimate from this block's own opcodes, not a proof.
+	// Stop while the largest opcodes seen and the stubs owed still fit the cache block; the
+	// reserve is an estimate from this block's own opcodes, not a proof.
 	bool started=false,sti_shadow=false;
 	Bitu sti_run=0;
 	// A run of STI grants an extra opcode each; cap it well inside the cache block, whose byte check
