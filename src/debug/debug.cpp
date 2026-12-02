@@ -2995,15 +2995,12 @@ bool ParseCommand(char* str) {
     if (command == "FM") { // Freeze memory value at address
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
 		uint32_t ofs = GetHexValue(found,found);
-        uint8_t value;
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
-        Bitu address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
-		mem_readb_checked((PhysPt)address,&value);
-        if (bp){ 
-            bp->SetType(BKPNT_MEMORY_FREEZE);
-            bp->SetValue(value);
-        }
-		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %02X\n",seg,ofs,value);
+		if (bp) {
+			bp->SetType(BKPNT_MEMORY_FREEZE);
+			bp->SetValueFromMemory();
+		}
+		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %02X\n",seg,ofs,bp ? bp->GetValue() : 0);
 		return true;
 	}
 
