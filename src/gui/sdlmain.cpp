@@ -7381,30 +7381,40 @@ extern bool log_keyboard_scan_codes;
 
 bool showconsole_init = false;
 
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+static bool console_allocated_here = false;
+
 #if C_DEBUG
 bool DEBUG_IsDebuggerConsoleVisible(void);
 #endif
 
-void DOSBox_ShowConsole() {
-#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+/* Nothing to do if the debugger took the console, or we already hold one. */
+static bool ConsoleWanted() {
+#if C_DEBUG
+    if (DEBUG_IsDebuggerConsoleVisible())
+        return false;
+#endif
+    return !showconsole_init;
+}
+
+/* Microsoft Windows: Allocate a console and begin spewing to it.
+   DOSBox-X is compiled on Windows platforms as a Win32 application, and therefore, no console. */
+/* FIXME: What about "file handles" 0/1/2 emulated by C library, for use with _open/_close/_lseek/etc? */
+static void ShowConsoleWindow(bool keep_valid_streams) {
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     COORD crd;
     HWND hwnd;
+    bool in_valid=false,out_valid=false,err_valid=false;
 
-#if C_DEBUG
-    /* if the debugger has already taken the console, do nothing */
-    if (DEBUG_IsDebuggerConsoleVisible())
-        return;
-#endif
+    if (keep_valid_streams) {
+        HANDLE h;
+        h=GetStdHandle(STD_INPUT_HANDLE); in_valid=h!=NULL&&h!=INVALID_HANDLE_VALUE;
+        h=GetStdHandle(STD_OUTPUT_HANDLE); out_valid=h!=NULL&&h!=INVALID_HANDLE_VALUE;
+        h=GetStdHandle(STD_ERROR_HANDLE); err_valid=h!=NULL&&h!=INVALID_HANDLE_VALUE;
+    }
 
-    /* if WE have already opened the console, do nothing */
-    if (showconsole_init)
-        return;
-
-    /* Microsoft Windows: Allocate a console and begin spewing to it.
-       DOSBox-X is compiled on Windows platforms as a Win32 application, and therefore, no console. */
-    /* FIXME: What about "file handles" 0/1/2 emulated by C library, for use with _open/_close/_lseek/etc? */
     AllocConsole();
+    console_allocated_here = true;
 
     GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi);
     crd = csbi.dwSize;
@@ -7414,17 +7424,38 @@ void DOSBox_ShowConsole() {
     hwnd = GetConsoleWindow();
     ShowWindow(hwnd, SW_MAXIMIZE);
 
-    freopen("CONIN$", "r", stdin);
-    freopen("CONOUT$", "w", stdout);
-    freopen("CONOUT$", "w", stderr);
+    if (!in_valid) freopen("CONIN$", "r", stdin);
+    if (!out_valid) freopen("CONOUT$", "w", stdout);
+    if (!err_valid) freopen("CONOUT$", "w", stderr);
 
     showconsole_init = true;
+}
+#endif
+
+void DOSBox_ShowConsole() {
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+    if (!ConsoleWanted()) return;
+    ShowConsoleWindow(false);
+#endif
+}
+
+/* Open a console only when the stream the command writes to has nowhere to go. */
+void DOSBox_ShowConsoleForOutput(bool message_is_stderr) {
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+    if (!ConsoleWanted()) return;
+    HANDLE channel = GetStdHandle(message_is_stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+    showconsole_init = true;
+    if (channel == NULL || channel == INVALID_HANDLE_VALUE) ShowConsoleWindow(true);
 #endif
 }
 
 void DOSBox_ConsolePauseWait() {
     char c;
 
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+    /* The pause is for our own console; a console or redirect the caller had outlives us. */
+    if (!console_allocated_here) return;
+#endif
     printf("Press ENTER key to continue\n");
     do {
         if (fread(&c, 1, 1, stdin) != 1) break;
@@ -7444,7 +7475,7 @@ bool DOSBOX_parse_argv() {
         std::transform(optname.begin(), optname.end(), optname.begin(), ::tolower);
 
         if (optname == "v" || optname == "ver" || optname == "version") {
-            DOSBox_ShowConsole();
+            DOSBox_ShowConsoleForOutput(true);
 
             fprintf(stderr,"\nDOSBox-X version %s %s, copyright 2011-%s The DOSBox-X Team.\n",VERSION,SDL_STRING,COPYRIGHT_END_YEAR);
             fprintf(stderr,"DOSBox-X project maintainer: joncampbell123 (The Great Codeholio)\n\n");
@@ -7456,10 +7487,10 @@ bool DOSBOX_parse_argv() {
             DOSBox_ConsolePauseWait();
 #endif
 
-            return 0;
+            exit(0);
         }
         else if (optname == "?" || optname == "h" || optname == "help") {
-            DOSBox_ShowConsole();
+            DOSBox_ShowConsoleForOutput(true);
 
             fprintf(stderr,"\nDOSBox-X version %s %s, copyright 2011-%s The DOSBox-X Team.\n",VERSION,SDL_STRING,COPYRIGHT_END_YEAR);
             fprintf(stderr,"DOSBox-X project maintainer: joncampbell123 (The Great Codeholio)\n\n");
@@ -7525,9 +7556,9 @@ bool DOSBOX_parse_argv() {
             DOSBox_ConsolePauseWait();
 #endif
 
-            return 0;
+            exit(0);
         } else if (optname == "helpdebug") {
-            DOSBox_ShowConsole();
+            DOSBox_ShowConsoleForOutput(true);
 
             fprintf(stderr,"\ndosbox-x [options]\n");
             fprintf(stderr,"\nDOSBox-X version %s %s, copyright 2011-%s The DOSBox-X Team.\n",VERSION,SDL_STRING,COPYRIGHT_END_YEAR);
@@ -7557,7 +7588,7 @@ bool DOSBOX_parse_argv() {
             DOSBox_ConsolePauseWait();
 #endif
 
-            return 0;
+            exit(0);
         }
         else if (optname == "o") {
             if (!control->cmdline->NextOptArgv(tmp)) return false;
@@ -7610,8 +7641,6 @@ bool DOSBOX_parse_argv() {
             putenv(const_cast<char*>("SDL_VIDEODRIVER=dummy"));
             control->opt_test = true;
             control->opt_nolog = true;
-            control->opt_noconsole = false;
-            control->opt_console = true;
             control->opt_nomenu = true;
             control->opt_fastlaunch = true;
         }
@@ -8527,6 +8556,8 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 
     if (control->opt_console)
         DOSBox_ShowConsole();
+    else if (control->opt_test && !control->opt_noconsole)
+        DOSBox_ShowConsoleForOutput(false);
 
     /* -- Handle some command line options */
     if (control->opt_resetconf)
