@@ -1138,8 +1138,10 @@ bool KioskUsbBridge::IsPathContainedInRemovableMountForInspection(const std::str
     return IsPathContainedInMounts(file_path, InspectionMountRoots());
 }
 
-bool KioskUsbBridge::IsPathContainedInMounts(const std::string& file_path,
-                                             const std::vector<std::string>& roots) const {
+bool KioskUsbBridge::ResolveFileInMounts(const std::string& file_path,
+                                         const std::vector<std::string>& roots,
+                                         std::string& out_resolved) const {
+    out_resolved.clear();
     if (file_path.empty()) return false;
     if (roots.empty()) return false;
 
@@ -1217,13 +1219,36 @@ bool KioskUsbBridge::IsPathContainedInMounts(const std::string& file_path,
         }
     }
     if (!self_contained) return false;
+    out_resolved = resolved_file;
+    return true;
+}
 
-    // For CUE sheets, validate every referenced FILE entry (matching DOSBox-X GetRealFileName resolution)
-    if (GetFileExtensionLower(resolved_file) == ".cue") {
+bool KioskUsbBridge::IsPathContainedInMounts(const std::string& file_path,
+                                             const std::vector<std::string>& roots) const {
+    std::string resolved_file;
+    if (!ResolveFileInMounts(file_path, roots, resolved_file)) return false;
+
+    // For CUE sheets, validate every referenced FILE entry (matching DOSBox-X GetRealFileName
+    // resolution). No recursion: a referenced file must itself be a contained non-CUE file, judged
+    // by the file it resolves to, so a link named .bin that leads back to a sheet is refused too.
+    // The loader parses whatever a .cue name leads to, so a .cue name linked to another file counts.
+    if (GetFileExtensionLower(file_path) == ".cue" || GetFileExtensionLower(resolved_file) == ".cue") {
+        // The sheet is opened at its target (the name may be a link, which the reader refuses), but
+        // DOSBox-X and the label reader join relative names to the folder of the name as given;
+        // when the two paths differ, names are checked beside both
         std::vector<std::string> raw_names;
         std::vector<std::string> resolved_refs;
-        if (!MediaInspector::ExtractCueReferencedFiles(resolved_file, raw_names, resolved_refs)) {
+        if (!MediaInspector::ExtractCueReferencedFiles(resolved_file, raw_names, resolved_refs, file_path)) {
             return false;
+        }
+        if (file_path != resolved_file) {
+            std::vector<std::string> target_raw;
+            std::vector<std::string> target_refs;
+            if (!MediaInspector::ExtractCueReferencedFiles(resolved_file, target_raw, target_refs)) {
+                return false;
+            }
+            raw_names.insert(raw_names.end(), target_raw.begin(), target_raw.end());
+            resolved_refs.insert(resolved_refs.end(), target_refs.begin(), target_refs.end());
         }
         for (size_t r = 0; r < raw_names.size(); ++r) {
             // A relative name can mean two files: DOSBox-X's loader tries it against the working
@@ -1238,11 +1263,13 @@ bool KioskUsbBridge::IsPathContainedInMounts(const std::string& file_path,
                 candidates.push_back(resolved_refs[r]);
             }
             for (size_t c = 0; c < candidates.size(); ++c) {
-                if (GetFileExtensionLower(candidates[c]) == ".cue") {
-                    return false; // Disallow recursive CUE-in-CUE references
-                }
-                if (!IsPathContainedInMounts(candidates[c], roots)) {
+                std::string resolved_ref;
+                if (!ResolveFileInMounts(candidates[c], roots, resolved_ref)) {
                     return false;
+                }
+                if (GetFileExtensionLower(candidates[c]) == ".cue" ||
+                    GetFileExtensionLower(resolved_ref) == ".cue") {
+                    return false; // Disallow CUE-in-CUE references, including through links
                 }
             }
         }

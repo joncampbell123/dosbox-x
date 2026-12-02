@@ -46,6 +46,10 @@
 #include <thread>
 #if defined(_WIN32)
 #include <direct.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #else
 #include <sys/stat.h>
 #include <unistd.h>
@@ -6205,6 +6209,190 @@ TEST(KioskCoreTest, UsbMountScanReadsTheLabelOfABinOnTheVolume) {
     ASSERT_NE(cue, nullptr);
     EXPECT_EQ(cue->volume_label, "INSIDE_CD");
 
+    EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
+}
+
+// DOSBox-X's CUE loader also accepts an unquoted FILE name (GetCueString), so the launch guard
+// must check those names too: an unquoted name that climbs out of the volume is refused, and an
+// unquoted name of a BIN on the volume still passes.
+TEST(KioskCoreTest, UsbCueContainmentChecksUnquotedFileNames) {
+    const std::string base = KioskHost::GetSessionDispatchImagePath() + "_cue_unquoted";
+    const std::string usb_root = KioskHost::JoinPath(base, "usb");
+    struct Cleanup { // Declared before the core, so it runs after the core is gone
+        std::string dir;
+        ~Cleanup() {
+            kiosk_import::RemoveTreeRecursive(dir);
+            std::vector<KioskNotice> notices;
+            KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
+        }
+    } cleanup{base};
+
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(ctx.usb.Initialize("", false));
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
+    const struct { std::string path, label; } isos[] = {
+        {KioskHost::JoinPath(base, "outside.bin"), "OUTSIDE_CD"},
+        {KioskHost::JoinPath(usb_root, "inside.bin"), "INSIDE_CD"},
+    };
+    for (size_t i = 0; i < 2; ++i) {
+        const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes(isos[i].label);
+        std::ofstream f(isos[i].path.c_str(), std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+    }
+    const std::string climb = KioskHost::JoinPath(usb_root, "climb.cue");
+    const std::string inside = KioskHost::JoinPath(usb_root, "inside.cue");
+    const std::string mixed = KioskHost::JoinPath(usb_root, "mixed.cue");
+    const std::string unclosed = KioskHost::JoinPath(usb_root, "unclosed.cue");
+    const std::string nul = KioskHost::JoinPath(usb_root, "nul.cue");
+    {
+        std::ofstream f(climb.c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE ../outside.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    {
+        std::ofstream f(inside.c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE inside.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    {
+        // GetCueString: a token that opens a quote but does not close it is re-read up to the
+        // next quote, so this names "../outside.bin"
+        std::ofstream f(mixed.c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE \"../outside.bin\"x BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    {
+        // No closing quote: the loader re-reads to the end of the line, and on POSIX keeps the
+        // '\r' of a CRLF line, so the name is "../outside.bin\r" there and "../outside.bin" on
+        // Windows (text mode); both are checked
+        std::ofstream f(unclosed.c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE \"../outside.bin\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    {
+        // A NUL ends what the loader parses of a line but not the line itself, so the FILE line
+        // after it is a line of its own
+        std::ofstream f(nul.c_str(), std::ios::binary | std::ios::trunc);
+        f << "REM";
+        f.put('\0');
+        f << "\nFILE ../outside.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "UNQ_USB", false));
+
+    std::vector<std::string> raw, resolved;
+    ASSERT_TRUE(MediaInspector::ExtractCueReferencedFiles(climb, raw, resolved));
+    ASSERT_FALSE(raw.empty());
+    EXPECT_EQ(raw[0], "../outside.bin");
+    ASSERT_TRUE(MediaInspector::ExtractCueReferencedFiles(mixed, raw, resolved));
+    ASSERT_FALSE(raw.empty());
+    EXPECT_EQ(raw[0], "../outside.bin");
+    ASSERT_TRUE(MediaInspector::ExtractCueReferencedFiles(unclosed, raw, resolved));
+    EXPECT_NE(std::find(raw.begin(), raw.end(), std::string("../outside.bin\r")), raw.end());
+    EXPECT_NE(std::find(raw.begin(), raw.end(), std::string("../outside.bin")), raw.end());
+    ASSERT_TRUE(MediaInspector::ExtractCueReferencedFiles(nul, raw, resolved));
+    EXPECT_NE(std::find(raw.begin(), raw.end(), std::string("../outside.bin")), raw.end());
+
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(climb));
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(mixed));
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(unclosed));
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(nul));
+    EXPECT_TRUE(ctx.usb.IsPathContainedInActiveRemovableMount(inside));
+
+    EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
+}
+
+// Creates a relative symbolic link; false where this account cannot (Windows without admin
+// rights or Developer Mode)
+static bool KioskTestMakeFileLink(const std::string& link, const char* target) {
+#if defined(_WIN32)
+    // Looked up at run time (the build targets a Windows version that predates it).
+    // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE (2) needs Developer Mode
+    typedef BOOLEAN (WINAPI *CreateSymbolicLinkWFn)(LPCWSTR, LPCWSTR, DWORD);
+    const CreateSymbolicLinkWFn create_link = reinterpret_cast<CreateSymbolicLinkWFn>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateSymbolicLinkW"));
+    if (!create_link) return false;
+    wchar_t wlink[4096];
+    wchar_t wtarget[512];
+    if (MultiByteToWideChar(CP_UTF8, 0, link.c_str(), -1, wlink, 4096) == 0 ||
+        MultiByteToWideChar(CP_UTF8, 0, target, -1, wtarget, 512) == 0) {
+        return false;
+    }
+    return create_link(wlink, wtarget, 0x2) != 0;
+#else
+    return symlink(target, link.c_str()) == 0;
+#endif
+}
+
+// Links must not change which files the CUE check looks at:
+// - a FILE entry whose name is a link back to the sheet is a CUE-in-CUE reference, refused
+//   instead of recursing until the stack runs out (the mount scan runs this check on insertion);
+// - a .cue name that links to a file with another extension is still parsed as a sheet by the
+//   loader, so its FILE entries are checked too;
+// - a sheet reached through a link has its relative names checked beside the name as given,
+//   where the loader looks, as well as beside the target.
+TEST(KioskCoreTest, UsbCueContainmentRefusesALinkBackToTheSheet) {
+    const std::string usb_root = KioskHost::GetSessionDispatchImagePath() + "_cue_loop_usb";
+    const std::string outside = usb_root + "_outside.bin";
+    struct Cleanup { // Declared before the core, so it runs after the core is gone
+        std::string dir, file;
+        ~Cleanup() {
+            kiosk_import::RemoveTreeRecursive(dir);
+            std::remove(file.c_str());
+            std::vector<KioskNotice> notices;
+            KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
+        }
+    } cleanup{usb_root, outside};
+
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
+    {
+        const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("OUTSIDE_CD");
+        std::ofstream f(outside.c_str(), std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+    }
+    const std::string cue = KioskHost::JoinPath(usb_root, "loop.cue");
+    const std::string game = KioskHost::JoinPath(usb_root, "game.cue");
+    {
+        std::ofstream f(cue.c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE \"loop.bin\" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    {
+        std::ofstream f(KioskHost::JoinPath(usb_root, "sheet.txt").c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE \"" << outside << "\" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    // a/linked.cue -> b/sheet2.txt ("FILE x.bin"): b/x.bin is on the volume, but the loader joins
+    // the name to a/, where x.bin is a link out of the volume
+    const std::string dir_a = KioskHost::JoinPath(usb_root, "a");
+    const std::string dir_b = KioskHost::JoinPath(usb_root, "b");
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(dir_a));
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(dir_b));
+    const std::string linked = KioskHost::JoinPath(dir_a, "linked.cue");
+    {
+        std::ofstream f(KioskHost::JoinPath(dir_b, "sheet2.txt").c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE x.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
+    }
+    {
+        const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("INSIDE_CD");
+        std::ofstream f(KioskHost::JoinPath(dir_b, "x.bin").c_str(), std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+    }
+#if defined(_WIN32)
+    const char* sheet2_target = "..\\b\\sheet2.txt";
+#else
+    const char* sheet2_target = "../b/sheet2.txt";
+#endif
+    if (!KioskTestMakeFileLink(KioskHost::JoinPath(usb_root, "loop.bin"), "loop.cue") ||
+        !KioskTestMakeFileLink(game, "sheet.txt") ||
+        !KioskTestMakeFileLink(linked, sheet2_target) ||
+        !KioskTestMakeFileLink(KioskHost::JoinPath(dir_a, "x.bin"), outside.c_str())) {
+        GTEST_SKIP() << "symbolic links unavailable";
+    }
+
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(ctx.usb.Initialize("", false));
+    ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "LOOP_USB", false)); // Returns at all
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(cue));
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(game));
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(linked));
     EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
 }
 

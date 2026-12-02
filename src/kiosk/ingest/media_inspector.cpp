@@ -297,12 +297,29 @@ bool ReadLogicalLine(FILE* fp, std::string& out_line) {
     return got_any;
 }
 
+// One line as DOSBox-X's CUE loader reads it (LoadCueSheet: std::getline into a 512-byte buffer,
+// split on '\n' only, so a '\r' before it is kept as on POSIX). Returns 1 for a line, 0 at end of
+// file, -1 for a line the loader would reject as too long.
+int ReadLoaderCueLine(FILE* fp, std::string& out_line) {
+    out_line.clear();
+    bool got_any = false;
+    int c;
+    while ((c = std::fgetc(fp)) != EOF) {
+        got_any = true;
+        if (c == '\n') return 1;
+        if (out_line.size() >= 511) return -1;
+        out_line.push_back(static_cast<char>(c));
+    }
+    return got_any ? 1 : 0;
+}
+
 } // anonymous namespace
 
 bool MediaInspector::ExtractCueReferencedFiles(
     const std::string& cue_path,
     std::vector<std::string>& out_raw_names,
-    std::vector<std::string>& out_resolved_paths
+    std::vector<std::string>& out_resolved_paths,
+    const std::string& names_relative_to
 ) {
     out_raw_names.clear();
     out_resolved_paths.clear();
@@ -311,8 +328,66 @@ bool MediaInspector::ExtractCueReferencedFiles(
     FILE* fp = OpenRegularFileReadOnly(cue_path);
     if (!fp) return false;
 
-    const std::string parent_dir = ExtractParentDirectory(cue_path);
+    // A sheet is a few hundred bytes; refuse a huge one rather than read it into memory
+    const long kMaxCueBytes = 1024L * 1024L;
+    if (std::fseek(fp, 0, SEEK_END) != 0 || std::ftell(fp) < 0 || std::ftell(fp) > kMaxCueBytes ||
+        std::fseek(fp, 0, SEEK_SET) != 0) {
+        std::fclose(fp);
+        return false;
+    }
+
+    std::vector<std::string> names;
     std::string line;
+
+    // 1. The name DOSBox-X's loader takes (LoadCueSheet and GetCueString): the line up to its first
+    //    NUL (what istringstream(buf) sees), FILE as its first token, then the next token, quoted
+    //    or not. A token that opens a quote without closing it is re-read up to the next quote.
+    int got;
+    while ((got = ReadLoaderCueLine(fp, line)) > 0) {
+        const size_t nul = line.find('\0');
+        if (nul != std::string::npos) line.resize(nul);
+        std::istringstream tokens(line);
+        std::string command;
+        tokens >> command;
+        if (ToUpperAscii(command) != "FILE") continue;
+        const std::streampos name_pos = tokens.tellg();
+        std::string name;
+        tokens >> name;
+        if (name.empty()) continue;
+        if (name[0] == '"') {
+            if (name.size() >= 2 && name[name.size() - 1] == '"') {
+                name = name.substr(1, name.size() - 2);
+            } else {
+                // GetCueString reads up to two quotes through 256-byte buffers; a longer segment
+                // would be cut short there, so refuse it rather than guess the name
+                const size_t start = (name_pos == std::streampos(-1)) ? line.size()
+                                                                      : static_cast<size_t>(name_pos);
+                const size_t open = line.find('"', start);
+                const size_t close = (open == std::string::npos) ? std::string::npos
+                                                                 : line.find('"', open + 1);
+                const size_t end = (close == std::string::npos) ? line.size() : close;
+                if (open == std::string::npos || open - start >= 255 || end - open - 1 >= 255) {
+                    got = -1;
+                    break;
+                }
+                name = line.substr(open + 1, end - open - 1);
+                // Read to the end of a CRLF line, the name keeps its '\r' on POSIX but not in
+                // Windows text mode: check both
+                if (!name.empty() && name[name.size() - 1] == '\r') {
+                    names.push_back(name.substr(0, name.size() - 1));
+                }
+            }
+        }
+        if (!name.empty()) names.push_back(name);
+    }
+    if (got < 0) {
+        std::fclose(fp);
+        return false;
+    }
+
+    // 2. The first quoted string after a FILE word anywhere on a line, read the way the label
+    //    reader (DetectCueSheetRedbookAudio) reads lines: every name it can open is checked too
+    std::rewind(fp);
     while (ReadLogicalLine(fp, line)) {
         std::string upper = ToUpperAscii(line);
         size_t file_pos = upper.find("FILE");
@@ -322,18 +397,24 @@ bool MediaInspector::ExtractCueReferencedFiles(
             if (q1 != std::string::npos) {
                 size_t q2 = line.find('"', q1 + 1);
                 if (q2 != std::string::npos && q2 > q1 + 1) {
-                    std::string raw = line.substr(q1 + 1, q2 - q1 - 1);
-                    out_raw_names.push_back(raw);
-                    if (raw.find(':') != std::string::npos || (!raw.empty() && (raw[0] == '/' || raw[0] == '\\'))) {
-                        out_resolved_paths.push_back(raw);
-                    } else {
-                        out_resolved_paths.push_back(parent_dir + raw);
-                    }
+                    names.push_back(line.substr(q1 + 1, q2 - q1 - 1));
                 }
             }
         }
     }
     std::fclose(fp);
+
+    const std::string parent_dir = ExtractParentDirectory(names_relative_to.empty() ? cue_path : names_relative_to);
+    for (size_t i = 0; i < names.size(); ++i) {
+        const std::string& raw = names[i];
+        if (std::find(out_raw_names.begin(), out_raw_names.end(), raw) != out_raw_names.end()) continue;
+        out_raw_names.push_back(raw);
+        if (raw.find(':') != std::string::npos || (!raw.empty() && (raw[0] == '/' || raw[0] == '\\'))) {
+            out_resolved_paths.push_back(raw);
+        } else {
+            out_resolved_paths.push_back(parent_dir + raw);
+        }
+    }
     return true;
 }
 

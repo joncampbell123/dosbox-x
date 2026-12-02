@@ -118,6 +118,10 @@ private:
     std::vector<std::string> ActiveMountRoots() const;
     std::vector<std::string> InspectionMountRoots() const;  // Active plus m_scanning_mounts
     bool IsPathContainedInMounts(const std::string& file_path, const std::vector<std::string>& roots) const;
+    // Resolves file_path to its final form (links followed) and reports whether it is a regular
+    // file inside one of roots; does not look into CUE sheets
+    bool ResolveFileInMounts(const std::string& file_path, const std::vector<std::string>& roots,
+                             std::string& out_resolved) const;
 
     KioskDatabase& m_db;
     mutable std::mutex m_mutex;

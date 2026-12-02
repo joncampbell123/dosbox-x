@@ -42,7 +42,10 @@ public:
     static bool ExtractFatVolumeLabelFromBytes(const uint8_t* data, size_t size, std::string& out_label);
     static bool ExtractIso9660VolumeLabelFromFile(const std::string& file_path, std::string& out_label);
     static bool DetectCueSheetRedbookAudio(const std::string& cue_path, std::string& out_first_bin_path);
-    static bool ExtractCueReferencedFiles(const std::string& cue_path, std::vector<std::string>& out_raw_names, std::vector<std::string>& out_resolved_paths);
+    // Relative names are joined to the folder of names_relative_to (cue_path when empty): a sheet
+    // reached through a link is opened at its target but read by DOSBox-X beside the link's name
+    static bool ExtractCueReferencedFiles(const std::string& cue_path, std::vector<std::string>& out_raw_names, std::vector<std::string>& out_resolved_paths,
+                                          const std::string& names_relative_to = std::string());
     static std::string HumanReadableMediaTypeBadge(const std::string& media_type);
 };
 
