@@ -616,8 +616,12 @@ static void * get_wrapped_call_function(const char* ops) {
 static void dh_fpu_mem_revert(uint8_t inst, uint8_t group);
 #endif
 
+// the largest stub dyn_fill_blocks has emitted, so the decoder reserves room for the owed ones
+static Bitu dyn_stub_bytes_max=64;
+
 static void dyn_fill_blocks(void) {
 	for (Bitu sct=0; sct<used_save_info; sct++) {
+		const uint8_t* const stub_start=cache.pos;
 		gen_fill_branch_long(save_info[sct].branch_pos);
 		switch (save_info[sct].type) {
 			case db_exception:
@@ -684,6 +688,8 @@ static void dyn_fill_blocks(void) {
 				break;
 #endif
 		}
+		const Bitu stub_bytes=(Bitu)(cache.pos-stub_start);
+		if (stub_bytes>dyn_stub_bytes_max) dyn_stub_bytes_max=stub_bytes;
 	}
 	used_save_info=0;
 }
@@ -2694,7 +2700,25 @@ static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bit
 #ifdef X86_DYNFPU_DH_ENABLED
 	bool fpu_used=false;
 #endif
+	// Stop while the largest opcodes seen and the stubs owed still fit the cache block; the
+	// reserve is an estimate from this block's own opcodes, not a proof.
+	bool started=false;
+	Bitu op_bytes_max=0,op_stubs_max=0,op_stubs=0;
+	const uint8_t* op_pos=nullptr;
 	while (max_opcodes--) {
+		// an opcode adds at most six saved entries (an x87 memory op with the exceptions unmasked)
+		if (used_save_info + 7 > 512) break;
+		if (started) {
+			const Bitu bytes=(Bitu)(cache.pos-op_pos);
+			if (bytes>op_bytes_max) op_bytes_max=bytes;
+			const Bitu stubs=used_save_info-op_stubs;
+			if (stubs>op_stubs_max) op_stubs_max=stubs;
+			const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
+			if (used+3*op_bytes_max+(used_save_info+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
+		}
+		op_pos=cache.pos;
+		op_stubs=used_save_info;
+		started=true;
 		if (decoder_pagefault.had_pagefault) goto illegalopcode;
 /* Init prefixes */
 		decode.big_addr=cpu.code.big;

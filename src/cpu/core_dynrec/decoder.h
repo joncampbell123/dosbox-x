@@ -106,7 +106,31 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	used_save_info_dynrec++;
 
 	decode.cycles=0;
+	// Stop while the largest opcodes seen and the stubs owed still fit the cache block; the
+	// reserve is an estimate from this block's own opcodes, not a proof.
+	bool started=false,sti_shadow=false;
+	Bitu sti_run=0;
+	// A run of STI grants an extra opcode each; cap it well inside the cache block, whose byte check
+	// is skipped while the shadow is pending, so the 33rd STI ends the block.
+	const Bitu sti_run_max=32;
+	Bitu op_bytes_max=0,op_stubs_max=0,op_stubs=0;
+	const uint8_t* op_pos=nullptr;
 	while (max_opcodes--) {
+		// an opcode adds at most three saved entries (an x87 escape's two checks and its irq)
+		if (used_save_info_dynrec + 4 > 512) break;
+		if (started) {
+			const Bitu bytes=(Bitu)(cache.pos-op_pos);
+			if (bytes>op_bytes_max) op_bytes_max=bytes;
+			const Bitu stubs=used_save_info_dynrec-op_stubs;
+			if (stubs>op_stubs_max) op_stubs_max=stubs;
+			const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
+			// the opcode after an STI is always decoded: the interrupt it enables waits for it
+			if (!sti_shadow && used+3*op_bytes_max+(used_save_info_dynrec+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
+		}
+		sti_shadow=false;
+		op_pos=cache.pos;
+		op_stubs=used_save_info_dynrec;
+		started=true;
 		// Init prefixes
 		decode.big_addr=cpu.code.big;
 		decode.big_op=cpu.code.big;
@@ -664,7 +688,17 @@ restart_prefix:
 		case 0xfb:		//STI
 			gen_call_function_raw(CPU_STI);
 			dyn_check_exception(FC_RETOP);
-			max_opcodes=1;		//Allow 1 extra opcode
+			// a run skips the byte check, so the first STI reserves the whole run's bytes
+			if (sti_run == 0) {
+				const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
+				const Bitu run=(sti_run_max+1)*((Bitu)(cache.pos-op_pos)+dyn_stub_bytes_max);
+				const Bitu tail=3*op_bytes_max+(op_stubs_max+4)*dyn_stub_bytes_max+128;
+				if (used+run+tail>=decode.block->cache.size) { dyn_set_eip_end(); goto core_close_block; }
+			}
+			// Allow 1 extra opcode so the interrupt waits for it; the cap ends a run.
+			if (sti_run < sti_run_max) max_opcodes=1;
+			sti_run++;
+			sti_shadow=true;
 			break;
 
 		case 0xfc:		//CLD
