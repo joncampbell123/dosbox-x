@@ -358,6 +358,7 @@ static const char *def_menu_video_frameskip[] =
 };
 
 /* video prevent capture menu ("VideoPreventCaptureMenu") */
+#if defined(WIN32) || defined(MACOSX)
 static const char *def_menu_video_preventcapture[] =
 {
     "prevcap_none",
@@ -365,6 +366,7 @@ static const char *def_menu_video_preventcapture[] =
     "prevcap_invisible",
     NULL
 };
+#endif
 
 /* video scaler menu ("VideoRatioMenu") */
 static const char *def_menu_video_ratio[] =
@@ -1945,7 +1947,7 @@ void ConstructMenu(void) {
 
     {
         const DOSBoxMenu::item_handle_t drvMenuID = mainMenu.get_item("DriveMenu").get_master_id();
-        char name[128],tmp[64];
+        char name[128];
 
         /* Additional menus for IDE-only device mounts */
         for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++) {

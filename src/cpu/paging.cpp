@@ -697,6 +697,7 @@ static INLINE bool InitPageCheckPresence_CheckOnly(PhysPt lin_addr,bool writing,
 	}
 
 	if (do_pse && table.dirblock.ps) { // 4MB PSE page
+		entry.load=0;
 	}
 	else {
 		Bitu entry_addr=(table.block.base<<12)+t_index*4;
@@ -1793,4 +1794,3 @@ void PageHandler_HostPtWriteD(PageHandler *p,PhysPt addr,uint32_t val) {
 		PageHandler_HostPtWriteB(p,addr+PhysPt(3u),(val>>24u)&0xFFu);
 	}
 }
-

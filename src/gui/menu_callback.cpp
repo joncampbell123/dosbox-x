@@ -523,7 +523,7 @@ bool drive_saveimg_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * cons
     if (lTheSaveFileName==NULL) return false;
 
     for (int i=0; i<MAX_DISK_IMAGES; i++)
-        if (imageDiskList[i] && imageDiskList[i]->ffdd && imageDiskList[i]->drvnum == drive) {
+        if (imageDiskList[i] && imageDiskList[i]->ffdd && imageDiskList[i]->drvnum == static_cast<unsigned int>(drive)) {
             if (!saveDiskImage(imageDiskList[i], lTheSaveFileName)) systemmessagebox(MSG_Get("ERROR"), MSG_Get("MENU_SAVE_IMAGE_FAILED"), "ok","error", 1);
             chdir(Temp_CurrentDir);
             return true;
@@ -2131,6 +2131,10 @@ void ApplyPreventCapMenu(void) {
 }
 
 bool preventcapture_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
+#if !defined(WIN32) && !defined(MACOSX)
+    (void)menu;
+    (void)menuitem;
+#endif
 #if defined(WIN32) || defined(MACOSX)
     (void)menu;//UNUSED
     const char *mname = menuitem->get_name().c_str();

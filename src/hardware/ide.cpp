@@ -9815,7 +9815,6 @@ void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
         IDEATAPICDROMDevice* cdrom = nullptr;
 		bool cdromchange = false;
 		bool do_hide = true;
-		bool empty = true;
 		std::string name;
 		char bname[128];
 
@@ -9827,7 +9826,6 @@ void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
 				if (cdrom) {
 					if (!cdrom->mscdex) {
 						do_hide = false;
-						empty = false;
 					}
 				}
 			}
@@ -9879,4 +9877,3 @@ void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
 		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
 	}
 }
-

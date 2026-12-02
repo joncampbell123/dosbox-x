@@ -660,7 +660,6 @@ bool Program::FirstEnv(const char * entry) {
 
 bool Program::EraseEnv(void) {
 	PhysPt env_base,env_fence;
-	size_t nsl = 0,el = 0,needs;
 
 	if (dos_kernel_disabled) {
 		LOG_MSG("BUG: Program::EraseEnv() called with DOS kernel disabled (such as OS boot).\n");
@@ -2422,7 +2421,6 @@ void CONFIG::Run(void) {
 							WriteOut("\n");
 							first_shell->SetEnv("CONFIG",(std::string(1, drive)+":\\"+std::string(dir)).c_str());
 						} else if (!strcasecmp(pvars[0].c_str(), "date")) {
-							uint32_t ticks=mem_readd(BIOS_TIMER);
 							uint8_t add=mem_readb(BIOS_24_HOURS_FLAG);
 							mem_writeb(BIOS_24_HOURS_FLAG,0); // reset the "flag"
 							if (add) DOS_AddDays(add);

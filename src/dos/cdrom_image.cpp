@@ -1802,7 +1802,6 @@ bool CDROM_Interface_Image::AddTrack(Track &curr, int &shift, int prestart, int 
 	if (curr.number <= 1) return false;
 	if (prev.number + 1 != curr.number) return false;
 	if (curr.start < prev.start + prev.length) return false;
-	if (curr.length < 0) return false;
 
 	tracks.push_back(curr);
 	return true;

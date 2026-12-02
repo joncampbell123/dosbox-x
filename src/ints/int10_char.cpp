@@ -1963,7 +1963,7 @@ static void DrawExtendAttribute(uint16_t col, uint16_t row, uint8_t attr, uint8_
 void INT10_WriteString(uint8_t row,uint8_t col,uint8_t flag,uint8_t attr,PhysPt string,uint16_t count,uint8_t page) {
     uint8_t cur_row=CURSOR_POS_ROW(page);
     uint8_t cur_col=CURSOR_POS_COL(page);
-    uint8_t ex_attr;
+    uint8_t ex_attr = 0;
     uint8_t dbcs_ex_attr = 0;
     uint8_t dbcs_attr = 0;
     

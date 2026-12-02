@@ -1871,8 +1871,6 @@ SDL_Window* GFX_SetSDLWindowMode(uint16_t width, uint16_t height, SCREEN_TYPES s
 
         lastType = screenType;
         if (sdl.window) {
-            const uint32_t fs_flags =
-                SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP;
             saved_flags = SDL_GetWindowFlags(sdl.window);
             if(!(saved_flags & SDL_WINDOW_FULLSCREEN)) {
                 SDL_GetWindowPosition(sdl.window, &saved_x, &saved_y);
@@ -3398,7 +3396,9 @@ void GFX_EndUpdate(const uint16_t *changedLines) {
     }
 #endif
 
+#if C_METAL_OUTPUT || C_DIRECT3D
 switch_type:
+#endif
     switch (sdl.desktop.type)
     {
         case SCREEN_SURFACE:
@@ -4640,8 +4640,8 @@ void GFX_HandleVideoResize(int width, int height) {
     else {
         UpdateWindowDimensions();
         if (window_was_maximized && !menu.maxwindow) {
-            userResizeWindowWidth = currentWindowWidth==sdl.surface->w?0:(unsigned int)currentWindowWidth;
-            userResizeWindowHeight = currentWindowHeight==sdl.surface->h?0:(unsigned int)currentWindowHeight;
+            userResizeWindowWidth = currentWindowWidth == static_cast<Bitu>(sdl.surface->w) ? 0 : static_cast<unsigned int>(currentWindowWidth);
+            userResizeWindowHeight = currentWindowHeight == static_cast<Bitu>(sdl.surface->h) ? 0 : static_cast<unsigned int>(currentWindowHeight);
         }
     }
 
@@ -9593,7 +9593,10 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
                 const char *session = getenv("XDG_SESSION_TYPE");
                 if (!session || strcmp(session, "wayland") != 0)
 #endif
-                putenv("SDL_VIDEODRIVER=x11"); // default to x11 (xwayland) on Linux
+                {
+                    static char default_sdl_videodriver[] = "SDL_VIDEODRIVER=x11";
+                    putenv(default_sdl_videodriver); // default to x11 (xwayland) on Linux
+                }
 #elif defined(WIN32)
                 /* hack: Encourage SDL to use windib if not otherwise specified */
 #if defined(C_SDL2)

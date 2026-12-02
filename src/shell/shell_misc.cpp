@@ -347,7 +347,7 @@ static uint16_t GetLastCount(char *line, uint16_t str_index)
 		} else {
 			if(isKanji2(line[pos])) {
 				bool found=false;
-				if (IS_PC98_ARCH && line[pos-1] == 0xFFFFFF86) {
+				if (IS_PC98_ARCH && static_cast<unsigned char>(line[pos-1]) == 0x86) {
                     for (auto it = pc98boxdrawmap.begin(); it != pc98boxdrawmap.end(); ++it)
                         if (it->second ==line[pos]) {
                             found=true;
@@ -375,7 +375,7 @@ static uint16_t GetRemoveCount(char *line, uint16_t str_index)
 		} else {
 			if(isKanji2(line[pos])) {
 				bool found=false;
-				if (IS_PC98_ARCH && line[pos-1] == 0xFFFFFF86) {
+				if (IS_PC98_ARCH && static_cast<unsigned char>(line[pos-1]) == 0x86) {
                     for (auto it = pc98boxdrawmap.begin(); it != pc98boxdrawmap.end(); ++it)
                         if (it->second ==line[pos]) {
                             found=true;

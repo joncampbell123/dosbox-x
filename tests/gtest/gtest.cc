@@ -53,6 +53,7 @@
 #include <ostream>  // NOLINT
 #include <sstream>
 #include <vector>
+#include <cwchar>
 
 #if GTEST_OS_LINUX
 
@@ -1736,7 +1737,7 @@ bool IsSubstringPred(const char* needle, const char* haystack) {
 bool IsSubstringPred(const wchar_t* needle, const wchar_t* haystack) {
   if (needle == nullptr || haystack == nullptr) return needle == haystack;
 
-  return wcsstr(haystack, needle) != nullptr;
+  return std::wcsstr(haystack, needle) != nullptr;
 }
 
 // StringType here can be either ::std::string or ::std::wstring.
