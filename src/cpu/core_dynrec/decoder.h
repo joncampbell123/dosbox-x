@@ -116,8 +116,8 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	Bitu op_bytes_max=0,op_stubs_max=0,op_stubs=0;
 	const uint8_t* op_pos=nullptr;
 	while (max_opcodes--) {
-		// the saved-entry table has 512 places; eight is above what any opcode owes
-		if (used_save_info_dynrec + 8 >= 512) break;
+		// an opcode adds at most three saved entries (an x87 escape's two checks and its irq)
+		if (used_save_info_dynrec + 4 > 512) break;
 		if (started) {
 			const Bitu bytes=(Bitu)(cache.pos-op_pos);
 			if (bytes>op_bytes_max) op_bytes_max=bytes;
@@ -692,7 +692,8 @@ restart_prefix:
 			if (sti_run == 0) {
 				const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
 				const Bitu run=(sti_run_max+1)*((Bitu)(cache.pos-op_pos)+dyn_stub_bytes_max);
-				if (used+run>decode.block->cache.size) { dyn_set_eip_end(); goto core_close_block; }
+				const Bitu tail=3*op_bytes_max+(op_stubs_max+4)*dyn_stub_bytes_max+128;
+				if (used+run+tail>=decode.block->cache.size) { dyn_set_eip_end(); goto core_close_block; }
 			}
 			// Allow 1 extra opcode so the interrupt waits for it; the cap ends a run.
 			if (sti_run < sti_run_max) max_opcodes=1;
