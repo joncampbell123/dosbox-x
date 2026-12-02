@@ -883,22 +883,22 @@ bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
 				// Watch Protected Mode Memoryonly in pmode
 				if (bp->GetType()==BKPNT_MEMORY_PROT) {
 					// Check if pmode is active
-					if (!cpu.pmode) return false;
+					if (!cpu.pmode) continue;
 					// Check if descriptor is valid
 					Descriptor desc;
-					if (!cpu.gdt.GetDescriptor(bp->GetSegment(),desc)) return false;
-					if (desc.GetLimit()==0) return false;
+					if (!cpu.gdt.GetDescriptor(bp->GetSegment(),desc)) continue;
+					if (desc.GetLimit()==0) continue;
 				}
 
 				Bitu address; 
 				if (bp->GetType()==BKPNT_MEMORY_LINEAR) address = bp->GetOffset();
 				else address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
 				uint8_t value=0;
-				if (mem_readb_checked((PhysPt)address,&value)) return false;
+				if (mem_readb_checked((PhysPt)address,&value)) continue;
 				if (!bp->HasValue()) {
 					// The address answers now, so this check sets the byte the row compares against.
 					bp->SetValue(value);
-					return false;
+					continue;
 				}
 				if (bp->GetValue() != value) {
 					// Yup, memory value changed
