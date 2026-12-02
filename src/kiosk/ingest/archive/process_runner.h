@@ -23,7 +23,8 @@ namespace kiosk_import {
 
 enum class ProcessStatus {
     EXITED = 0,    // Ran and exited; exit_code holds its status
-    START_FAILED,  // Never ran (missing program, exec failure, pipe/process creation failed)
+    START_FAILED,  // Never ran (missing program, exec failure, pipe/process creation failed),
+                   // or waiting on it failed and it was killed; output says which
     TIMED_OUT,     // Killed after timeout_ms
     CANCELLED      // should_cancel returned true, before the start or while it ran
 };

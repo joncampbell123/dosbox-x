@@ -354,6 +354,7 @@ ProcessResult RunProcessCaptured(
 
     bool pipe_open = true;
     bool wait_failed = false;
+    DWORD wait_error = 0;
     StopReason stop = StopReason::NONE;
     RunClock::time_point next_check = RunClock::now();
     for (;;) {
@@ -369,8 +370,9 @@ ProcessResult RunProcessCaptured(
             break;
         }
         if (wait == WAIT_FAILED) {
+            wait_error = GetLastError(); // Before the calls below overwrite it
             wait_failed = true;
-            stop = StopReason::CANCEL;
+            stop = StopReason::CANCEL;   // Only to stop the child; reported as a failure below
         } else if (RunClock::now() >= next_check) { // While output streams, check once per slice
             stop = CheckStop(options, start);
             next_check = RunClock::now() + std::chrono::milliseconds(kPollSliceMs);
@@ -384,8 +386,10 @@ ProcessResult RunProcessCaptured(
     CloseHandle(read_pipe);
 
     if (wait_failed) {
-        result.status = ProcessStatus::CANCELLED;
-        result.output = "Stopped: waiting on the process failed (error " + std::to_string(GetLastError()) + ")";
+        // A failure, not a cancel: the caller reports START_FAILED with this text
+        result.status = ProcessStatus::START_FAILED;
+        result.output = "Stopped " + exe_path + ": waiting on the process failed (error " +
+                        std::to_string(wait_error) + ")";
     } else if (stop != StopReason::NONE) {
         result.status = StatusFor(stop);
     } else {
@@ -480,11 +484,31 @@ ProcessResult RunProcessCaptured(
     }
     setpgid(pid, pid); // Also from this side, so the group exists before any kill below
 
+    // The status pipe closes when exec succeeds or carries errno when it fails. Wait for it in
+    // slices, checking the deadline and the token: loading the program can itself stall
     int child_errno = 0;
     ssize_t status_n = -1;
-    do {
-        status_n = read(status_pipe[0], &child_errno, sizeof(child_errno));
-    } while (status_n < 0 && errno == EINTR);
+    for (;;) {
+        struct pollfd spfd;
+        spfd.fd = status_pipe[0];
+        spfd.events = POLLIN;
+        spfd.revents = 0;
+        const int pr = poll(&spfd, 1, kPollSliceMs);
+        if (pr > 0 || (pr < 0 && errno != EINTR)) {
+            do {
+                status_n = read(status_pipe[0], &child_errno, sizeof(child_errno));
+            } while (status_n < 0 && errno == EINTR);
+            break;
+        }
+        const StopReason early_stop = CheckStop(options, start);
+        if (early_stop != StopReason::NONE) {
+            close(status_pipe[0]);
+            close(out_pipe[0]);
+            KillAndReap(pid);
+            result.status = StatusFor(early_stop);
+            return result;
+        }
+    }
     close(status_pipe[0]);
     if (status_n == static_cast<ssize_t>(sizeof(child_errno))) {
         close(out_pipe[0]);
@@ -525,6 +549,7 @@ ProcessResult RunProcessCaptured(
             // Reaped elsewhere (SIGCHLD ignored): it has exited, status unknown
             if (pipe_open) ReadAvailable(read_fd, result.output, options.max_output);
             result.status = ProcessStatus::EXITED;
+            kill(-pid, SIGKILL); // As above: nothing it started outlives it
             break;
         }
         stop = CheckStop(options, start);
