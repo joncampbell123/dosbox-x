@@ -964,6 +964,9 @@ void Init_VGABIOS() {
             else if (svgaCard == SVGA_ATI && (atiCard == ATI_VGAWonder || atiCard == ATI_EGAVGAWonder)) {
                 VGA_BIOS_rom = "VGA_Wonder_V3-1.02.bin"; // ATI VGA Wonder V3 BIOS. Ref: 86Box ROMs collection (video/ati18800)
             }
+            else if (svgaCard == SVGA_ATI && atiCard == ATI_VGAWonderXL) {
+                VGA_BIOS_rom = "ATI_VGAWonder_XL.bin"; // ATI VGA Wonder XL BIOS (64KB, paged). Ref: 86Box ROMs collection (video/ati28800)
+            }
         }
     }
 
@@ -1045,7 +1048,7 @@ void Init_VGABIOS() {
     else if (rom_sz != 0) {
         VGA_BIOS_Size = rom_sz;
         /* ATI 28800 cards show 32KB of a 64KB ROM, the rest is paged in 4KB at a time (vga_ati.cpp) */
-        if (svgaCard == SVGA_ATI && atiCard == ATI_VGAWonderPlus && rom_sz > 0x8000)
+        if (svgaCard == SVGA_ATI && (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24) && rom_sz > 0x8000)
             VGA_BIOS_Size = 0x8000;
     }
     else if (IS_VGA_ARCH) {

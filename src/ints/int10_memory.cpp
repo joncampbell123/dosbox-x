@@ -373,11 +373,13 @@ void INT10_SetupRomMemory(void) {
 							phys_writeb(rom_base+0x43,0x33); // '3' = 28800-2
 							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
 							break;
-						case ATI_VGAWonderXL: // ATI 28800-4 VGA WonderXL
-							phys_writeb(rom_base+0x43,0x34);
-							break;
-						case ATI_VGAWonderXL24: // ATI 28800-6 VGA Wonder
-							phys_writeb(rom_base+0x43,0x35);
+						case ATI_VGAWonderXL:   // ATI 28800-5 VGA Wonder XL
+						case ATI_VGAWonderXL24: // ATI 28800-6 VGA Wonder XL24
+							/* Both ATI VGA Wonder XL and XL24 BIOS images have '5' (28800-5) here, the
+							 * 28800-6 is told apart by the chip revision in extended register AAh */
+							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip
+							phys_writeb(rom_base+0x43,0x35); // '5' = 28800-5
+							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
 							break;
 						case ATI_Mach8: // ATI 38800-1
 							phys_writeb(rom_base+0x43,0x38); // FIXME: GUESS because '8' might make sense for Mach8, I dunno

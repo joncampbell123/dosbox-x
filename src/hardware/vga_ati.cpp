@@ -45,7 +45,12 @@
  * separate read and write banks. Interlace is BEh bit 1. The clock comes from the 18810 clock chip,
  * selected with B9h bit 1 and BEh bit 4 (see GetClock_ATI). B3h bit 6 is the 1024x768 16-color planar
  * mode 55h (16 pixels and two planar addresses per character clock). A 64KB ROM is paged into
- * C000:4000-7FFF in 4KB pages through A4h/A5h (see ATI_UpdateROMPages). */
+ * C000:4000-7FFF in 4KB pages through A4h/A5h (see ATI_UpdateROMPages).
+ *
+ * ATI VGA Wonder XL (28800-5) and XL24 (28800-6): up to 1MB, B0h bits 3-4 memory size (0: 256KB,
+ * 1: 1MB, 2: 512KB), chip revision in AAh bits 0-3, mode 64h (1024x768x256). The XL has a Sierra
+ * HiColor DAC (mode 72h, 640x480 32K colors). Not emulated: the XL24's DAC and its modes 73h/75h,
+ * the 28800-6 extended CRTC bits (ADh). */
 
 #include <assert.h>
 
@@ -99,6 +104,13 @@ static ATIState ati_state;
 
 /* ATI 28800 (VGA Wonder+ and later) instead of the 18800 */
 static bool ati28800 = false;
+
+/* Sierra SC11486-type HiColor DAC on the VGA Wonder XL (ROM byte 44h bit 7: 32K color DAC on board).
+ * Reading 3C6h four times makes the next access to 3C6h reach the command register; any access to
+ * 3C7h-3C9h ends that. Command bits 7-5: 100 15-bit color, two clocks per pixel. */
+static bool ati_sierra_dac = false;
+static uint8_t ati_dac_cmd = 0;
+static uint8_t ati_dac_cmdmode = 0;
 
 /* machine=svga_ati_egavgawonder without the ATI BIOS: EGA emulation, the extended registers only hold values */
 static bool ati_ega_only = false;
@@ -269,6 +281,16 @@ void VGA_DAC_UpdateColorPalette();
 
 void DetermineMode_ATI(void) {
 	static bool last_4color = false;
+
+	/* Sierra HiColor DAC (VGA Wonder XL): 15-bit color */
+	if (ati_sierra_dac && (ati_dac_cmd & 0x80u) && (vga.attr.mode_control & 1)) {
+		vga.config.compatible_chain4 = false;
+		extern bool vga_sierra_lock_565;
+		VGA_SetMode(((ati_dac_cmd & 0xC0u) == 0xC0u || vga_sierra_lock_565) ? M_LIN16 : M_LIN15);
+		VGA_SetupHandlers();
+		return;
+	}
+
 	/* the extended modes have no 256KB wrap and use linear (not chain-4 interleaved) memory */
 	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u) || ATI_WidePlanar());
 
@@ -367,6 +389,62 @@ static void ATI_UpdateROMPages(void) {
 }
 
 /*----------------------------------------------------------------------------------------------------*/
+/* Sierra HiColor DAC */
+
+void write_p3c6(Bitu port,Bitu val,Bitu iolen);
+void write_p3c7(Bitu port,Bitu val,Bitu iolen);
+void write_p3c8(Bitu port,Bitu val,Bitu iolen);
+void write_p3c9(Bitu port,Bitu val,Bitu iolen);
+Bitu read_p3c6(Bitu port,Bitu iolen);
+Bitu read_p3c7(Bitu port,Bitu iolen);
+Bitu read_p3c8(Bitu port,Bitu iolen);
+Bitu read_p3c9(Bitu port,Bitu iolen);
+
+static void write_p3c6_ati(Bitu port,Bitu val,Bitu iolen) {
+	if (ati_dac_cmdmode < 4) {
+		write_p3c6(port,val,iolen);
+	}
+	else {
+		const uint8_t cmd = (uint8_t)(val & 0xE0u);
+		ati_dac_cmdmode = 0;
+		if (cmd != ati_dac_cmd) {
+			ati_dac_cmd = cmd;
+			VGA_DetermineMode();
+			VGA_StartResize();
+		}
+	}
+}
+static Bitu read_p3c6_ati(Bitu port,Bitu iolen) {
+	if (ati_dac_cmdmode < 4) {
+		ati_dac_cmdmode++;
+		return read_p3c6(port,iolen);
+	}
+	return ati_dac_cmd;
+}
+static void write_p3c7_ati(Bitu port,Bitu val,Bitu iolen) { ati_dac_cmdmode = 0; write_p3c7(port,val,iolen); }
+static void write_p3c8_ati(Bitu port,Bitu val,Bitu iolen) { ati_dac_cmdmode = 0; write_p3c8(port,val,iolen); }
+static void write_p3c9_ati(Bitu port,Bitu val,Bitu iolen) { ati_dac_cmdmode = 0; write_p3c9(port,val,iolen); }
+static Bitu read_p3c7_ati(Bitu port,Bitu iolen) { ati_dac_cmdmode = 0; return read_p3c7(port,iolen); }
+static Bitu read_p3c8_ati(Bitu port,Bitu iolen) { ati_dac_cmdmode = 0; return read_p3c8(port,iolen); }
+static Bitu read_p3c9_ati(Bitu port,Bitu iolen) { ati_dac_cmdmode = 0; return read_p3c9(port,iolen); }
+
+static void SetupDAC_ATI(void) {
+	IO_RegisterWriteHandler(0x3c6,write_p3c6_ati,IO_MB);
+	IO_RegisterReadHandler(0x3c6,read_p3c6_ati,IO_MB);
+	IO_RegisterWriteHandler(0x3c7,write_p3c7_ati,IO_MB);
+	IO_RegisterReadHandler(0x3c7,read_p3c7_ati,IO_MB);
+	IO_RegisterWriteHandler(0x3c8,write_p3c8_ati,IO_MB);
+	IO_RegisterReadHandler(0x3c8,read_p3c8_ati,IO_MB);
+	IO_RegisterWriteHandler(0x3c9,write_p3c9_ati,IO_MB);
+	IO_RegisterReadHandler(0x3c9,read_p3c9_ati,IO_MB);
+}
+
+/* HiColor modes use two DAC clocks per pixel unless command bit 5 is set */
+bool ATI_HiColorHalfPixelRate(void) {
+	return svgaCard == SVGA_ATI && ati_sierra_dac && (ati_dac_cmd & 0x80u) && !(ati_dac_cmd & 0x20u);
+}
+
+/*----------------------------------------------------------------------------------------------------*/
 /* I/O */
 
 Bitu ATIExtIndex_Read(Bitu /*port*/, Bitu /*len*/) {
@@ -387,6 +465,10 @@ Bitu ATIExtData_Read(Bitu /*port*/, Bitu /*len*/) {
 
 	uint8_t r = ATIReg(idx);
 	if (idx == 0xB7) r = (r & ~0x08u) | (ati_state.eeprom.out ? 0x08u : 0x00u); /* bit 3: EEPROM data out */
+	if (idx == 0xAA) { /* bits 0-3: chip revision (28800-5 and later) */
+		if (atiCard == ATI_VGAWonderXL) r = (r & 0xF0u) | 0x05u;
+		else if (atiCard == ATI_VGAWonderXL24) r = (r & 0xF0u) | 0x06u;
+	}
 
 	return r;
 }
@@ -532,12 +614,18 @@ static const ATIModeSet ati28800_mode_regs[] = {
 	{ { 0x63, 100,42,14, 0x0000, 0x23, {0x01,0x0f,0x00,0x1a},
 	    {0x7f,0x63,0x65,0x9d,0x6b,0x9c,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2c,0x8e,0x2b,0x32,0x0f,0x32,0x34,0xe7,0xff},
 	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x21,0x00,0x00,0x00,0x08,0x04,0x00 }, 0x3b,0x20 },
+	{ { 0x64, 128,48,16, 0x0000, 0x2F, {0x01,0x0f,0x00,0x0a},
+	    {0x99,0x7f,0x81,0x8c,0x85,0x1b,0x32,0xfd,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0xff,0x40,0x0f,0x05,0x2d,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x20,0x40,0x00,0x00,0x08,0x05,0x00 }, 0x3b,0x32 },
 	{ { 0x65, 128,48,16, 0x0000, 0x2F, {0x01,0x0f,0x00,0x0a},
 	    {0x4a,0x3f,0x40,0x8c,0x43,0x0e,0x32,0xfd,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0xff,0x20,0x0f,0x05,0x2d,0xe3,0xff},
 	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x20,0x40,0x00,0x00,0x88,0x1c,0x00 }, 0x3b,0x32 },
 	{ { 0x67, 128,48,16, 0x0000, 0x2F, {0x01,0x0f,0x00,0x06},
 	    {0x4a,0x3f,0x40,0x8c,0x43,0x0e,0x32,0xfd,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0xff,0x20,0x0f,0x05,0x2d,0xe3,0xff},
 	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x00,0x40,0x00,0x00,0x08,0x08,0x00 }, 0x3b,0x32 },
+	{ { 0x72,  80,30,16, 0x0000, 0xE3, {0x01,0x0f,0x00,0x1a},
+	    {0xc3,0x9f,0xa2,0x86,0xa6,0x1d,0x0b,0x3e,0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0xea,0x8c,0xdf,0x50,0x00,0xe7,0x04,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x21,0x00,0x00,0x00,0x08,0x05,0x00 }, 0x3b,0x30 },
 	{ { 0x6A, 100,42,14, 0x0000, 0x23, {0x01,0x0f,0x00,0x16},
 	    {0x7f,0x63,0x65,0x9d,0x6b,0x9c,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2c,0x8e,0x2b,0x32,0x0f,0x32,0x34,0xe7,0xff},
 	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x01,0x00,0x00,0x00,0x08,0x00,0x00 }, 0x3b,0x20 },
@@ -545,7 +633,7 @@ static const ATIModeSet ati28800_mode_regs[] = {
 };
 
 /* all extended modes, in the order of the ROM mode tables */
-static const uint8_t ati_ext_modes[] = { 0x23,0x27,0x33,0x37,0x54,0x55,0x5B,0x61,0x62,0x63,0x65,0x67,0x6A };
+static const uint8_t ati_ext_modes[] = { 0x23,0x27,0x33,0x37,0x54,0x55,0x5B,0x61,0x62,0x63,0x64,0x65,0x67,0x6A,0x72 };
 
 static bool ATI_GetModeSet(Bitu mode,ATIModeSet &ms) {
 	if (ati28800) {
@@ -596,6 +684,15 @@ static bool ATI_GetModeSet(Bitu mode,ATIModeSet &ms) {
 	return true;
 }
 
+/* B0h memory size bits on the 28800: 28800-2 (VGA Wonder+) bit 4 = 512KB, 28800-4 and later (VGA Wonder XL)
+ * bits 3-4 = 0: 256KB, 1: 1MB, 2: 512KB */
+static uint8_t ATI_MemBits(void) {
+	if (!ati28800) return 0x00;
+	if (vga.mem.memsize >= (1024*1024)) return (atiCard == ATI_VGAWonderPlus) ? 0x10 : 0x08;
+	if (vga.mem.memsize >= (512*1024)) return 0x10;
+	return 0x00;
+}
+
 static void ATI_WriteExt(uint8_t idx,uint8_t val) {
 	IO_Write(0x1CE,idx);
 	IO_Write(0x1CF,val);
@@ -604,8 +701,8 @@ static void ATI_WriteExt(uint8_t idx,uint8_t val) {
 void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 	ATIModeSet ms;
 	const ATIModeRegs *m = ATI_GetModeSet(modeData->modeNo,ms) ? &ms.r : NULL;
-	/* 28800: B0h bit 4 is the memory size */
-	const uint8_t b0mem = (ati28800 && vga.mem.memsize >= (512*1024)) ? 0x10 : 0x00;
+	/* 28800: B0h bits 3-4 are the memory size */
+	const uint8_t b0mem = ATI_MemBits();
 
 	if (m != NULL) {
 		/* Program the mode the way the ATI BIOS does: its timings, clock and memory organization */
@@ -650,13 +747,20 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 		}
 	}
 
+	/* Sierra HiColor DAC: 15-bit color with two clocks per pixel in mode 72h (640x480 32K colors), off otherwise */
+	if (ati_sierra_dac) {
+		ati_dac_cmd = (modeData->modeNo == 0x72) ? 0x80 : 0x00;
+		ati_dac_cmdmode = 0;
+	}
+
 	VGA_DetermineMode();
 	VGA_SetupHandlers();
 	VGA_StartResize();
 }
 
 bool AcceptsMode_ATI(Bitu mode) {
-	if (!ati28800 && (mode == 0x55 || mode == 0x6A)) return false; /* 28800 modes */
+	if (!ati28800 && (mode == 0x55 || mode == 0x64 || mode == 0x6A)) return false; /* 28800 modes */
+	if (!ati_sierra_dac && mode == 0x72) return false; /* VGA Wonder XL with the HiColor DAC */
 	return VideoModeMemSize(mode) <= vga.mem.memsize;
 }
 
@@ -756,11 +860,16 @@ void SVGA_Setup_ATI_EGA(void) {
 
 void SVGA_Setup_ATI(void) {
 	ati_ega_only = false;
-	ati28800 = (atiCard == ATI_VGAWonderPlus);
-	if (vga.mem.memsize == 0)
-		vga.mem.memsize = 512*1024;
+	ati28800 = (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24);
 
-	if (vga.mem.memsize >= (512*1024))
+	/* 18800 and 28800-2: 256KB or 512KB. VGA Wonder XL (28800-5/6): up to 1MB */
+	const bool xl = (atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24);
+	if (vga.mem.memsize == 0)
+		vga.mem.memsize = xl ? (1024*1024) : (512*1024);
+
+	if (xl && vga.mem.memsize >= (1024*1024))
+		vga.mem.memsize = (1024*1024);
+	else if (vga.mem.memsize >= (512*1024))
 		vga.mem.memsize = (512*1024);
 	else
 		vga.mem.memsize = (256*1024);
@@ -777,7 +886,7 @@ void SVGA_Setup_ATI(void) {
 		ATIReg(0xA4) = 0x54; /* ROM pages: the first 32KB */
 		ATIReg(0xA5) = 0x76;
 	}
-	if (ati28800 && vga.mem.memsize >= (512*1024)) ATIReg(0xB0) = 0x10;
+	ATIReg(0xB0) = ATI_MemBits();
 	if (ati28800)
 		ATIReg(0xBB) = 0x05; /* multisync monitor (bit 4 is monitor type bit 4 on the 28800) */
 	else
@@ -789,6 +898,14 @@ void SVGA_Setup_ATI(void) {
 	svga.get_clock = &GetClock_ATI;
 	svga.set_clock = &SetClock_ATI;
 	svga.accepts_mode = &AcceptsMode_ATI;
+
+	extern bool vga_enable_3C6_ramdac;
+	/* The VGA Wonder XL BIOS programs the Sierra command register (80h for mode 72h). The XL24 BIOS does not
+	 * touch it, its 15/24-bit DAC is something else and is not emulated. */
+	ati_sierra_dac = (atiCard == ATI_VGAWonderXL) && vga_enable_3C6_ramdac;
+	ati_dac_cmd = 0;
+	ati_dac_cmdmode = 0;
+	if (ati_sierra_dac) svga.setup_dac = &SetupDAC_ATI;
 
 	vga.max_svga_width = 1024;
 	vga.max_svga_height = 768;

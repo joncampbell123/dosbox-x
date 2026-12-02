@@ -200,8 +200,8 @@ enum ATICard {
 	ATI_EGAVGAWonder,            // ATI 18800 EGA/VGA Wonder
 	ATI_VGAWonder,               // ATI 18800 VGA Wonder (V3)
 	ATI_VGAWonderPlus,           // ATI 28800-2 VGA Wonder+
-	ATI_VGAWonderXL,             // ATI 28800-4 VGA WonderXL
-	ATI_VGAWonderXL24,           // ATI 28800-6 VGA Wonder
+	ATI_VGAWonderXL,             // ATI 28800-5 VGA Wonder XL
+	ATI_VGAWonderXL24,           // ATI 28800-6 VGA Wonder XL24
 	ATI_Mach8,                   // ATI 38800-1
 	ATI_Mach32,                  // ATI 68800-3
 	ATI_Mach64                   // ATI 88800GX

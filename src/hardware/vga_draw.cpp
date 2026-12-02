@@ -7763,6 +7763,9 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 		 *        I am not able to test against the Windows drivers at this time. */
 		if ((svgaCard == SVGA_TsengET3K || svgaCard == SVGA_TsengET4K) && et4k_highcolor_half_pixel_rate())
 			clock /= 2;
+		/* ATI VGA Wonder XL with the Sierra HiColor DAC: two DAC clocks per pixel */
+		if (ATI_HiColorHalfPixelRate())
+			clock /= 2;
 
 		if (vga.dosboxig.svga && vga.dosboxig.width != 0 && vga.dosboxig.height != 0) {
 			htotal = hdend = hbend = hbstart = hrstart = hrend = vga.dosboxig.width;

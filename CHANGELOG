@@ -1,4 +1,14 @@
 Next version:
+  - [AI] ATI VGA Wonder XL (machine=svga_ati_vgawonderxl, 28800-5) and
+    XL24 (machine=svga_ati_vgawonderxl24, 28800-6): the 28800 emulation
+    of the VGA Wonder+ with up to 1MB of video memory (B0h bits 3-4), the
+    chip revision in AAh, ROM paging, and mode 64h (1024x768 256 colors).
+    The XL has a Sierra HiColor DAC (3C6h command register, "sierra
+    ramdac" option) and mode 72h (640x480 32K colors). With the ATI VGA
+    Wonder XL BIOS (ATI_VGAWonder_XL.bin, the default ROM file name) all
+    of its modes draw the same as with DOSBox-X's own VGA BIOS. Not
+    emulated: the XL24's 24-bit DAC and its modes 73h and 75h, and the
+    28800-6 extended CRTC bits. (joncampbell123)
   - [AI] ATI VGA Wonder+ (machine=svga_ati_vgawonderplus): ROM paging,
     so a 64KB 28800 BIOS such as the ATI VGA Wonder XL BIOS runs: only
     C000:0000-7FFF is decoded and A4h/A5h page 4KB of the ROM into each
