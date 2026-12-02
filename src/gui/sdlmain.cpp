@@ -7431,8 +7431,7 @@ void DOSBox_ShowConsole() {
 #endif
 }
 
-/* A command whose message goes to one stream: open a console only when that stream has nowhere to
-   go, which is a launch with no console and no redirection. A stream the caller gave is kept. */
+/* Open a console only when the stream the command writes to has nowhere to go. */
 void DOSBox_ShowConsoleForOutput(bool message_is_stderr) {
 #if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
     if (!ConsoleWanted()) return;
@@ -7446,8 +7445,7 @@ void DOSBox_ConsolePauseWait() {
     char c;
 
 #if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
-    /* The pause keeps our own console window open long enough to read the message. A console or a
-       redirect the caller already had outlives the process, so there is nothing to wait for. */
+    /* The pause is for our own console; a console or redirect the caller had outlives us. */
     if (!console_allocated_here) return;
 #endif
     printf("Press ENTER key to continue\n");
