@@ -82,6 +82,10 @@ void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen) {
 	if (vga.dosboxig.vga_reg_lockout)
 		return;
 
+	/* Tseng ET4000 6845 compatibility mode: indexes 0-8 are the 6845 registers R0-R8 */
+	if (svgaCard == SVGA_TsengET4K && ET4K_6845CrtcWrite(crtc(index),val))
+		return;
+
     (void)port;//UNUSED
 //	if((crtc(index)!=0xe)&&(crtc(index)!=0xf)) 
 //		LOG_MSG("CRTC w #%2x val %2x",crtc(index),val);
@@ -377,6 +381,7 @@ void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen) {
 		vga.tandy.line_shift = vga.tandy.line_mask ? 13u : 0u;
 		vga.tandy.addr_mask = ~0u;
 		vga.tandy.addr_mask &= ~(vga.tandy.line_mask << 13u);
+		if (svgaCard == SVGA_TsengET4K) ET4K_6845Refresh(); /* 6845 mode: the interleave goes with the mode register */
 
 		VGA_CheckAddrShift();
 		VGA_CheckScanLength();
@@ -431,6 +436,11 @@ Bitu vga_read_p3d5(Bitu port,Bitu iolen) {
 Bitu vga_read_p3d5x(Bitu port,Bitu iolen) {
     (void)iolen;//UNUSED
     (void)port;//UNUSED
+	{
+		Bitu v6845;
+		if (svgaCard == SVGA_TsengET4K && ET4K_6845CrtcRead(crtc(index),v6845))
+			return v6845;
+	}
 	switch(crtc(index)) {
 	case 0x00:	/* Horizontal Total Register */
 		return crtc(horizontal_total);

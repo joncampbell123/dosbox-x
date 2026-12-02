@@ -62,6 +62,106 @@ extern bool colorChanged, justChanged;
 extern bool ttf_dosv;
 void ttf_reset(void);
 #endif
+/* Tseng ET4000 6845 compatibility. With the BDA 0487h bit 4 set, the Tseng BIOS passes INT 10h on to INT 42h, the
+ * system BIOS's own CGA/MDA video functions at F000:F065 (the ET4000 V8.01X BIOS at C000:10C5h), which set the CGA
+ * and MDA modes on the ET4000 6845 compatibility registers (Tseng TVDIAG "Set CGA mode", "Set MDA mode": it sets up
+ * the ET4000, then the BDA bit and calls INT 10h function 00h). This is that system BIOS part, for DOSBox-X's own
+ * BIOS and, at F000:F065, for the Tseng ROM images: functions 00h, 01h and 0Bh here, 02h-0Fh and 13h the usual
+ * ones (the text and the CGA graphics modes are in CGA memory layout), the others are not in a CGA/MDA BIOS. The
+ * equipment word (0410h bits 4-5) selects CGA or MDA, as in the IBM BIOS. */
+static bool INT10_Tseng6845_BIOSActive(void) {
+	return IS_VGA_ARCH && svgaCard == SVGA_TsengET4K && (real_readb(BIOSMEM_SEG,BIOSMEM_VIDEO_CTL) & 0x10u);
+}
+
+static void INT10_Tseng6845_SetMode(uint8_t mode) {
+	/* the IBM PC/AT BIOS video parameter table (INT 1Dh): 40x25, 80x25, graphics, monochrome */
+	static const uint8_t params[4][16] = {
+		{ 0x38,0x28,0x2D,0x0A,0x1F,0x06,0x19,0x1C,0x02,0x07,0x06,0x07,0x00,0x00,0x00,0x00 },
+		{ 0x71,0x50,0x5A,0x0A,0x1F,0x06,0x19,0x1C,0x02,0x07,0x06,0x07,0x00,0x00,0x00,0x00 },
+		{ 0x38,0x28,0x2D,0x0A,0x7F,0x06,0x64,0x70,0x02,0x01,0x06,0x07,0x00,0x00,0x00,0x00 },
+		{ 0x61,0x50,0x52,0x0F,0x19,0x06,0x19,0x19,0x02,0x0D,0x0B,0x0C,0x00,0x00,0x00,0x00 } };
+	static const uint8_t modereg[8] = { 0x2C,0x28,0x2D,0x29,0x2A,0x2E,0x1E,0x29 };
+	const bool noclear = (mode & 0x80u) != 0;
+	const bool mono = (real_readw(BIOSMEM_SEG,BIOSMEM_INITIAL_MODE) & 0x30u) == 0x30u;
+	mode &= 0x7fu;
+	if (mono) mode = 7;
+	else if (mode > 6) mode = 3;
+
+	const uint16_t crtc = mono ? 0x3b4 : 0x3d4;
+	const uint8_t *p = params[mono ? 3 : ((mode >= 4) ? 2 : ((mode >= 2) ? 1 : 0))];
+
+	IO_Write(crtc+4u,modereg[mode] & 0x37u); /* video off */
+	for (unsigned int i=0;i < 16;i++) {
+		IO_Write(crtc,(uint8_t)i);
+		IO_Write(crtc+1u,p[i]);
+	}
+
+	if (!noclear) {
+		const uint16_t seg = mono ? 0xB000 : 0xB800;
+		const uint16_t fill = (mode >= 4 && mode <= 6) ? 0x0000 : 0x0720;
+		const unsigned int words = mono ? 0x800u : 0x2000u;
+		for (unsigned int i=0;i < words;i++) real_writew(seg,(uint16_t)(i*2u),fill);
+	}
+
+	const uint8_t cols = (mode == 0 || mode == 1 || mode == 4 || mode == 5) ? 40 : 80;
+	const uint8_t pal = (mode == 6) ? 0x3f : 0x30;
+	real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_MODE,mode);
+	real_writew(BIOSMEM_SEG,BIOSMEM_NB_COLS,cols);
+	real_writew(BIOSMEM_SEG,BIOSMEM_PAGE_SIZE,(mode >= 4 && mode <= 6) ? 0x4000 : ((cols == 40) ? 0x800 : 0x1000));
+	real_writew(BIOSMEM_SEG,BIOSMEM_CURRENT_START,0);
+	for (unsigned int i=0;i < 8;i++) real_writew(BIOSMEM_SEG,BIOSMEM_CURSOR_POS+i*2u,0);
+	real_writew(BIOSMEM_SEG,BIOSMEM_CURSOR_TYPE,(uint16_t)((p[10] << 8u) | p[11]));
+	real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE,0);
+	real_writew(BIOSMEM_SEG,BIOSMEM_CRTC_ADDRESS,crtc);
+	real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_MSR,modereg[mode]);
+	real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAL,pal);
+	real_writeb(BIOSMEM_SEG,BIOSMEM_NB_ROWS,24);
+	real_writeb(BIOSMEM_SEG,BIOSMEM_CHAR_HEIGHT,mono ? 14 : 8);
+
+	if (!mono) IO_Write(0x3d9,pal);
+	IO_Write(crtc+4u,modereg[mode]); /* video on */
+	INT10_SetCurMode();
+}
+
+/* true: done (or not a function of the CGA/MDA BIOS), false: the usual INT 10h function */
+static bool INT10_Tseng6845_Handler(void) {
+	if (!INT10_Tseng6845_BIOSActive()) return false;
+	switch (reg_ah) {
+		case 0x00:
+			INT10_Tseng6845_SetMode(reg_al);
+			return true;
+		case 0x01: { /* cursor shape: the 6845 values, no EGA/VGA cursor emulation */
+			const uint16_t crtc = real_readw(BIOSMEM_SEG,BIOSMEM_CRTC_ADDRESS);
+			real_writew(BIOSMEM_SEG,BIOSMEM_CURSOR_TYPE,reg_cx);
+			IO_Write(crtc,0x0a); IO_Write(crtc+1u,reg_ch);
+			IO_Write(crtc,0x0b); IO_Write(crtc+1u,reg_cl);
+			return true;
+		}
+		case 0x0B: { /* CGA color select register 3D9h */
+			uint8_t pal = real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAL);
+			if (reg_bh == 0) pal = (uint8_t)((pal & 0xe0u) | (reg_bl & 0x1fu));
+			else pal = (uint8_t)((pal & 0xdfu) | ((reg_bl & 1u) << 5u));
+			real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAL,pal);
+			if (real_readw(BIOSMEM_SEG,BIOSMEM_CRTC_ADDRESS) == 0x3d4) IO_Write(0x3d9,pal);
+			return true;
+		}
+		case 0x13:
+			return false;
+		default:
+			return reg_ah > 0x0f;
+	}
+}
+
+Bitu INT10_Handler(void);
+
+/* F000:F065 for the Tseng ROM images (INT 42h) */
+static Bitu INT10_Tseng6845_SystemBIOS(void) {
+	if (INT10_Tseng6845_Handler()) return CBRET_NONE;
+	if (INT10_Tseng6845_BIOSActive()) return INT10_Handler();
+	reg_ax = 0; /* as the dummy IBM BIOS stub */
+	return CBRET_NONE;
+}
+
 Bitu INT10_Handler(void) {
 	// NTS: We do have to check the "current video mode" from the BIOS data area every call.
 	//      Some OSes like Windows 95 rely on overwriting the "current video mode" byte in
@@ -71,6 +171,9 @@ Bitu INT10_Handler(void) {
 	if(IS_DOSV && DOSV_CheckCJKVideoMode() && reg_ah != 0x03) DOSV_OffCursor();
 	else if(J3_IsJapanese()) J3_OffCursor();
 	INT10_SetCurMode();
+
+	/* Tseng ET4000 6845 compatibility: the system BIOS CGA/MDA functions */
+	if (INT10_Tseng6845_Handler()) return CBRET_NONE;
 
 	switch (reg_ah) {
 	case 0x00:								/* Set VideoMode */
@@ -1893,6 +1996,14 @@ void INT10_Startup(Section *sec) {
 		PhysPt base = ROMBIOS_GetMemory(3,"IBM BIOS dummy INT 10h stub for VGA BIOS",/*align*/1,0xFF065); /* 0xF000:0xF065 */
 		phys_writew(base+0,0xC031);		// XOR AX,AX
 		phys_writeb(base+2,0xCF);		// IRET
+	}
+	/* The Tseng ET4000 BIOS points INT 42h at F000:F065 too, it passes INT 10h there for the CGA/MDA modes of the
+	 * 6845 compatibility mode (INT10_Tseng6845_Handler) */
+	else if (IS_VGA_ARCH && svgaCard == SVGA_TsengET4K && VGA_BIOS_use_rom) {
+		LOG(LOG_MISC,LOG_DEBUG)("Creating system BIOS CGA/MDA INT 10h for the Tseng VGA BIOS ROM image at F000:F065");
+		PhysPt base = ROMBIOS_GetMemory(5,"system BIOS CGA/MDA INT 10h for the Tseng VGA BIOS",/*align*/1,0xFF065); /* 0xF000:0xF065 */
+		const Bitu cb = CALLBACK_Allocate();
+		CALLBACK_Setup(cb,&INT10_Tseng6845_SystemBIOS,CB_IRET,base,"Tseng 6845 system BIOS INT 10h");
 	}
 
         /* NTS: Uh, this does seem bass-ackwards... INT 10h making the VGA BIOS appear. Can we refactor this a bit? */

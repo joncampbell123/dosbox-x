@@ -887,6 +887,18 @@ unsigned int ET3K_PackedAddressShift(void);
 bool ET3K_LinearCPU(void);
 bool ET3K_WidePlanar(void);
 bool ET3K_Interlaced(void);
+/* Tseng ET4000 6845 compatibility mode (vga_tseng.cpp) */
+bool ET4K_6845Active(void);
+bool ET4K_6845DoubleScan(void);
+uint8_t ET4K_6845ModeReg(void);
+uint8_t ET4K_6845ColorReg(void);
+Bitu ET4K_6845RowAdd(void);
+bool ET4K_6845HercPage2(void);
+bool ET4K_6845CrtcWrite(Bitu reg,Bitu val);
+bool ET4K_6845CrtcRead(Bitu reg,Bitu &val);
+void ET4K_6845Refresh(void);
+bool ET4K_6845GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hrstart,Bitu &hrend,
+	Bitu &vtotal,Bitu &vdend,Bitu &vbstart,Bitu &vbend,Bitu &vrstart,Bitu &vrend,Bitu &clock,Bitu &oscclock);
 
 /* SVGA chipsets that fetch 8 bytes per CRTC address in packed modes, or 16 pixels per character in planar modes */
 static inline unsigned int SVGA_PackedAddressShift(void) { return ATI_PackedAddressShift() + ET3K_PackedAddressShift(); }

@@ -1,4 +1,17 @@
 Next version:
+  - [AI] Tseng ET4000: 6845 compatibility mode (CRTC 34h bit 7, ET4000 data
+    book). CRTC indexes 0-8 are the 6845 registers, 3D8h/3B8h the CGA/MDA
+    mode register, 3D9h the CGA color select and 3DEh the AT&T mode
+    register (double scan); CGA text, 320x200 and 640x200 graphics, MDA
+    text and Hercules 720x348 graphics with the second page are shown from
+    the VGA memory as the data book sets it up. With BDA 0487h bit 4 set the
+    Tseng BIOS passes INT 10h to the system BIOS (INT 42h, F000:F065), which
+    now sets the CGA/MDA modes on these registers, for DOSBox-X's own BIOS
+    and for the Tseng ROM images, so the Tseng TVDIAG "Set CGA mode" and
+    "Set MDA mode" work. The board's translation ROM, which converts the
+    CGA/MDA/EGA timings for a VGA monitor, is not available: with CRTC 34h
+    bit 5 set the display runs at the VGA rates instead (TVDIAG "Set EGA
+    mode" with the Tseng BIOS: 640x350 70Hz).
   - [AI] Tseng ET3000/ET4000: DOSBox-X's own BIOS has the whole Tseng
     copyright and version string at C000:0062h like the Tseng BIOSes
     (ET4000 "04/07/93 V8.01X", ET3000 "02/23/89 V8.00X"), so Tseng

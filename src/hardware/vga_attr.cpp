@@ -115,8 +115,9 @@ void VGA_ATTR_SetPalette(uint8_t index, uint8_t val) {
 	vga.attr.palette[index] = val;
 
 	if (IS_VGA_ARCH) {
-		// apply the plane mask
-		val = vga.attr.palette[index & vga.attr.color_plane_enable];
+		// apply the plane mask (not in the Tseng ET4000 6845 compatibility mode: the setup values of the ET4000
+		// data book have 00h there, TVDIAG CGA/MDA modes)
+		val = vga.attr.palette[index & (ET4K_6845Active() ? 0x0Fu : vga.attr.color_plane_enable)];
 
 		// Tseng ET4000AX behavior (according to how COPPER.EXE treats the hardware)
 		// and according to real hardware:

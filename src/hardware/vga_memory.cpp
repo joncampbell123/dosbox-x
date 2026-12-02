@@ -2834,6 +2834,17 @@ void VGA_SetupHandlers(void) {
 					MEM_SetPageHandler( VGA_PAGE_B0, 16, &vgaph.empty );
 				break;
 			case 2:
+				if (svgaCard == SVGA_TsengET4K && ET4K_6845HercPage2()) {
+					/* Tseng ET4000 6845 compatibility mode, 3BFh bit 1: the second Hercules page at B8000h */
+					vgapages.base = VGA_PAGE_B0;
+					vgapages.mask = 0xffff & vga.mem.memmask;
+					MEM_SetPageHandler( VGA_PAGE_B0, 16, newHandler );
+					if (vga_fill_inactive_ram || runeten)
+						MEM_ResetPageHandler_RAM( VGA_PAGE_A0, 16 );
+					else
+						MEM_SetPageHandler( VGA_PAGE_A0, 16, &vgaph.empty );
+					break;
+				}
 				vgapages.base = VGA_PAGE_B0;
 				vgapages.mask = 0x7fff & vga.mem.memmask;
 				MEM_SetPageHandler( VGA_PAGE_B0, 8, newHandler );

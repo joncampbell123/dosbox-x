@@ -54,10 +54,15 @@ static void tseng_ext_locked_access(const char *what,Bitu reg) {
     LOG(LOG_VGAMISC,LOG_DEBUG)("Tseng: %s index %02Xh while the KEY is locked, ignored",what,(int)reg);
 }
 
+static void ET4K_6845ModeWrite(Bitu val);
+static void ET4K_6845HercWrite(uint8_t old);
+
 static void write_p3bf_tseng(Bitu port,Bitu val,Bitu iolen) {
     (void)port;
     (void)iolen;
+    const uint8_t old = tseng_p3bf;
     tseng_p3bf = (uint8_t)val;
+    ET4K_6845HercWrite(old);
 }
 
 static void write_p3x8_tseng(Bitu port,Bitu val,Bitu iolen) {
@@ -70,6 +75,9 @@ static void write_p3x8_tseng(Bitu port,Bitu val,Bitu iolen) {
     else if (val == 0x29) {
         tseng_key_unlocked = false;
     }
+    /* ET4000 6845 compatibility mode: the same port is the CGA/MDA display mode control register (the KEY
+     * values are mode values too: 29h is the 80x25 text mode value of both) */
+    ET4K_6845ModeWrite(val);
 }
 
 bool Tseng_KeyUnlocked(void) {
@@ -123,6 +131,225 @@ static SVGA_ET4K_DATA et4k = { 0,0,0,0,0,0,0,0,0,0, 0,0, 0,0,
 #define RESTORE_ET4K(port, index) \
     case 0x##index: \
         return et4k.store_##port##_##index;
+
+/* ET4000 6845 compatibility (CRTC 34h bit 7; ET4000 data book 2.2.5, 4.2.1 and table 4.3-5). The program loads the
+ * VGA registers with the setup values of table 4.3-5 (odd/even text layout at B8000h/B0000h, CRTC 17h A0h) and
+ * sets CRTC 34h bit 7. Then CRTC indexes 0-8 are the 6845 registers R0-R8, kept here apart from the VGA registers
+ * (R9-R15 are CRTC 09h-0Fh, which mean the same on the VGA), 3D8h/3B8h is the CGA/MDA display mode control
+ * register (CGA text, 320x200 4-color, 640x200 2-color; MDA text, Hercules 720x348 graphics with 3BFh bit 1 and
+ * the second page at B8000h), 3D9h the CGA color select register and 3DEh the AT&T mode control register (bit 0
+ * double scan, with CRTC 34h bits 6 and 7). With the BDA 0487h bit 4 set the Tseng BIOS passes INT 10h to the
+ * system BIOS (INT 42h), which sets the CGA/MDA modes on these registers (Tseng TVDIAG "Set CGA/MDA mode").
+ *
+ * Approximations: the board's translation ROM (CRTC 34h bits 4-5), which rewrites the 6845 values for a VGA
+ * monitor, is not available. With CRTC 34h bit 5 set the display runs at the VGA rates (31.5kHz, 70Hz) instead,
+ * without it at the 6845 timing (CGA 15.7kHz, MDA 18.4kHz). The display enable bit of the mode register, the AT&T
+ * font/page/underline bits, the NMI on mode register writes (Feature Control bit 7) and the MDA underline are
+ * not emulated. In EGA/VGA modes with the translation ROM enabled for writes, EGA timings (below 400 lines) run at
+ * the VGA rates too (ET4K_6845GetTiming). */
+static struct {
+    uint8_t reg[9];     /* 6845 R0-R8 */
+    uint8_t mode;       /* display mode control, 3D8h (color) or 3B8h (mono) */
+    uint8_t color;      /* color select, 3D9h */
+    uint8_t att;        /* AT&T mode control, 3DEh */
+} et4k6845 = { {0,0,0,0,0,0,0,0,0},0,0,0 };
+
+bool ET4K_6845Active(void) {
+    return svgaCard == SVGA_TsengET4K && (et4k.store_3d4_34 & 0x80u);
+}
+
+static inline bool et4k6845_mono(void) {
+    return !(vga.misc_output & 1u);
+}
+
+bool ET4K_6845DoubleScan(void) {
+    /* 3DEh bit 0 takes effect with CRTC 34h bits 6 and 7 set, in color mode */
+    return ET4K_6845Active() && (et4k.store_3d4_34 & 0x40u) && (et4k6845.att & 1u) && !et4k6845_mono();
+}
+
+uint8_t ET4K_6845ModeReg(void) {
+    return et4k6845.mode;
+}
+
+uint8_t ET4K_6845ColorReg(void) {
+    return et4k6845.color;
+}
+
+/* one character row of the 6845 is R1 characters of two bytes (the VGA renderers count in plane addresses, the
+ * same as CGA byte addresses here) */
+Bitu ET4K_6845RowAdd(void) {
+    return (Bitu)et4k6845.reg[1] * 2u;
+}
+
+/* Hercules second page at B8000h: memory map B0000h-BFFFFh */
+bool ET4K_6845HercPage2(void) {
+    return ET4K_6845Active() && et4k6845_mono() && (tseng_p3bf & 2u);
+}
+
+bool ET4K_6845CrtcWrite(Bitu reg,Bitu val) {
+    if (reg > 8u || !ET4K_6845Active()) return false;
+    if (et4k6845.reg[reg] != (uint8_t)val) {
+        et4k6845.reg[reg] = (uint8_t)val;
+        VGA_StartResize();
+    }
+    return true;
+}
+
+bool ET4K_6845CrtcRead(Bitu reg,Bitu &val) {
+    if (reg > 8u || !ET4K_6845Active()) return false;
+    val = et4k6845.reg[reg];
+    return true;
+}
+
+/* the display mode, and the row scan counter replacing address bit 13 (CGA graphics) and 14 (Hercules graphics),
+ * from the mode register instead of CRTC 17h */
+static bool ET4K_6845DetermineMode(void) {
+    if (!ET4K_6845Active()) return false;
+    const uint8_t m = et4k6845.mode;
+    VGAModes nm;
+    if (et4k6845_mono()) nm = (m & 0x02u) ? M_HERC_GFX : M_TEXT;
+    else nm = (m & 0x02u) ? ((m & 0x10u) ? M_CGA2 : M_CGA4) : M_TEXT;
+    vga.tandy.line_mask = (nm == M_HERC_GFX) ? 3u : ((nm == M_TEXT) ? 0u : 1u);
+    vga.tandy.line_shift = vga.tandy.line_mask ? 13u : 0u;
+    vga.tandy.addr_mask = ~0u & ~(vga.tandy.line_mask << 13u);
+    if (nm == M_TEXT && (((vga.attr.mode_control & 0x08u) != 0) != ((m & 0x20u) != 0)))
+        VGA_SetBlinking((m & 0x20u) ? 1 : 0);
+    VGA_SetMode(nm);
+    return true;
+}
+
+/* CRTC 17h written: keep the 6845 interleave */
+void ET4K_6845Refresh(void) {
+    ET4K_6845DetermineMode();
+}
+
+/* CRTC 34h bit 7 changed */
+static void ET4K_6845Switch(void) {
+    if (!ET4K_6845Active()) {
+        /* back to the VGA: the interleave of CRTC 17h */
+        vga.tandy.line_mask = (~vga.crtc.mode_control) & 3u;
+        vga.tandy.line_shift = vga.tandy.line_mask ? 13u : 0u;
+        vga.tandy.addr_mask = ~0u & ~(vga.tandy.line_mask << 13u);
+    }
+    for (uint8_t i=0;i < 0x10;i++) VGA_ATTR_SetPalette(i,vga.attr.palette[i]); /* color plane enable */
+    VGA_DetermineMode();
+    VGA_SetupHandlers();
+    VGA_CheckScanLength();
+    VGA_StartResize();
+}
+
+static void ET4K_6845ModeWrite(Bitu val) {
+    if (!ET4K_6845Active() || et4k6845.mode == (uint8_t)val) return;
+    const uint8_t old = et4k6845.mode;
+    et4k6845.mode = (uint8_t)val;
+    ET4K_6845DetermineMode();
+    if ((old ^ val) & 0x80u) VGA_SetupHandlers(); /* Hercules page select */
+    VGA_CheckScanLength();
+    VGA_StartResize();
+}
+
+static void ET4K_6845HercWrite(uint8_t old) {
+    if (ET4K_6845Active() && et4k6845_mono() && ((old ^ tseng_p3bf) & 2u)) VGA_SetupHandlers();
+}
+
+static void write_p3d9_et4k(Bitu port,Bitu val,Bitu iolen) {
+    (void)port;
+    (void)iolen;
+    if (ET4K_6845Active()) et4k6845.color = (uint8_t)val;
+}
+
+static void write_p3de_et4k(Bitu port,Bitu val,Bitu iolen) {
+    (void)port;
+    (void)iolen;
+    if (!ET4K_6845Active() || (vga.misc_output & 1u) == 0) return; /* a color mode register */
+    const uint8_t old = et4k6845.att;
+    et4k6845.att = (uint8_t)val;
+    if ((old ^ val) & 1u) VGA_StartResize();
+}
+
+/* the mode register reads back, bit 6 is 3BFh bit 1 */
+static Bitu read_p3x8_et4k(Bitu port,Bitu iolen) {
+    (void)iolen;
+    if (!ET4K_6845Active() || ((vga.misc_output & 1u) ? 0x3d8u : 0x3b8u) != port) return 0xff;
+    return (Bitu)((et4k6845.mode & 0xbfu) | ((tseng_p3bf & 2u) << 5u));
+}
+
+/* 6845 timing. R3 bits 0-3 is the horizontal sync width (0 = 16), the vertical sync is 16 lines. CGA: 14.318MHz,
+ * 8 dots per character in 80x25 text, else 16 (40x25 text, graphics: two bytes per character); MDA: 16.257MHz,
+ * 9 dots in text, 16 in Hercules graphics. The AT&T double scan doubles each scan line at twice the rate. With
+ * the translation ROM enabled for writes (CRTC 34h bit 5) the board drives a VGA monitor: approximated by the VGA
+ * rates (31.47kHz, 449 lines up to 400 displayed lines, 525 above) since the translation ROM is not available. */
+bool ET4K_6845GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hrstart,Bitu &hrend,
+    Bitu &vtotal,Bitu &vdend,Bitu &vbstart,Bitu &vbend,Bitu &vrstart,Bitu &vrend,Bitu &clock,Bitu &oscclock) {
+    if (svgaCard != SVGA_TsengET4K) return false;
+    if (!ET4K_6845Active()) {
+        /* EGA/VGA mode with the translation ROM enabled for writes (Tseng TVDIAG "Set EGA mode": CRTC 34h 21h, the
+         * Tseng BIOS then sets the EGA 350-line values for the translation ROM to convert for a VGA monitor):
+         * EGA frames (below 400 lines) at the VGA rates, blanking from the display end (the EGA blanking end
+         * register has fewer bits) */
+        if (!(et4k.store_3d4_34 & 0x20u) || vtotal >= 400u || htotal == 0u || clock == 0u) return false;
+        const Bitu div = (oscclock >= clock) ? (oscclock / clock) : 1u;
+        vtotal = 449u;
+        if (vdend > vtotal) vdend = vtotal;
+        vbstart = vdend;
+        vbend = vtotal;
+        vrstart = vdend + (vtotal - vdend) / 4u;
+        vrend = vrstart + 2u;
+        clock = 31469u * htotal;
+        oscclock = clock * div;
+        return true;
+    }
+    const uint8_t *r = et4k6845.reg;
+    const uint8_t m = et4k6845.mode;
+    const Bitu rows = (vga.crtc.maximum_scan_line & 0x1fu) + 1u;
+
+    htotal = (Bitu)r[0] + 1u;
+    hdend = r[1];
+    if (hdend > htotal) hdend = htotal;
+    hbstart = hdend;
+    hbend = htotal;
+    hrstart = r[2];
+    hrend = hrstart + ((r[3] & 0x0fu) ? (Bitu)(r[3] & 0x0fu) : 16u);
+
+    vtotal = ((Bitu)(r[4] & 0x7fu) + 1u) * rows + (r[5] & 0x1fu);
+    vdend = (Bitu)(r[6] & 0x7fu) * rows;
+    vrstart = (Bitu)(r[7] & 0x7fu) * rows;
+    if (vdend > vtotal) vdend = vtotal;
+    vrend = vrstart + 16u;
+    vbstart = vdend;
+    vbend = vtotal;
+
+    if (et4k6845_mono()) {
+        oscclock = 16257000;
+        clock = oscclock / ((m & 0x02u) ? 16u : 9u);
+    }
+    else {
+        oscclock = 14318180;
+        clock = oscclock / (((m & 0x03u) == 0x01u) ? 8u : 16u);
+    }
+
+    if (ET4K_6845DoubleScan()) {
+        vtotal *= 2u;   vdend *= 2u;
+        vbstart *= 2u;  vbend *= 2u;
+        vrstart *= 2u;  vrend *= 2u;
+        clock *= 2u;    oscclock *= 2u;
+    }
+
+    if (et4k.store_3d4_34 & 0x20u) {
+        const Bitu lines = (vdend > 400u) ? 525u : 449u;
+        if (vdend < lines) {
+            vtotal = lines;
+            vbstart = vdend;
+            vbend = vtotal;
+            vrstart = vdend + (lines - vdend) / 4u;
+            vrend = vrstart + 2u;
+        }
+        const Bitu div = oscclock / clock; /* dots per character */
+        clock = 31469u * htotal;
+        oscclock = clock * div;
+    }
+    return true;
+}
 
 // Tseng ET4K implementation
 /* Register values the Tseng Labs BIOSes program for their extended modes, read back from the ET4000 BIOS
@@ -363,8 +590,13 @@ void write_p3d5_et4k(Bitu reg,Bitu val,Bitu iolen) {
            6  Enable double scan in AT&T compatibility mode if set
            7  Enable 6845 compatibility if set
     */
-    // TODO: Bit 6 may have effect on emulation
-    STORE_ET4K(3d4, 34);
+    case 0x34: {
+        const Bitu old = et4k.store_3d4_34;
+        et4k.store_3d4_34 = val;
+        if ((old ^ val) & 0x80u) ET4K_6845Switch();
+        else if ((old ^ val) & 0x60u) VGA_StartResize(); /* AT&T double scan, translation (6845 timing) */
+        break;
+    }
 
     case 0x35:
     /*
@@ -722,6 +954,7 @@ void FinishSetMode_ET4K(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 }
 
 void DetermineMode_ET4K() {
+    if (ET4K_6845DetermineMode()) return;
     // Special case for HiColor DAC enabled modes
     if ((et4k.hicolorDACcommand & 0xc0) == 0x80) {
         VGA_SetMode(vga_sierra_lock_565 ? M_LIN16 : M_LIN15);
@@ -982,6 +1215,12 @@ void SVGA_Setup_TsengET4K(void) {
 
     IO_RegisterReadHandler(0x3cd,read_p3cd_et4k,IO_MB);
     IO_RegisterWriteHandler(0x3cd,write_p3cd_et4k,IO_MB);
+
+    /* 6845 compatibility registers */
+    IO_RegisterReadHandler(0x3b8,read_p3x8_et4k,IO_MB);
+    IO_RegisterReadHandler(0x3d8,read_p3x8_et4k,IO_MB);
+    IO_RegisterWriteHandler(0x3d9,write_p3d9_et4k,IO_MB);
+    IO_RegisterWriteHandler(0x3de,write_p3de_et4k,IO_MB);
 
     // Default to 1M of VRAM
     if (vga.mem.memsize == 0)
@@ -1427,6 +1666,9 @@ void POD_Save_VGA_Tseng( std::ostream& stream )
 	// - pure struct data
 	WRITE_POD( &et4k, et4k );
 	WRITE_POD( &et3k, et3k );
+	WRITE_POD( &et4k6845, et4k6845 );
+	WRITE_POD( &tseng_p3bf, tseng_p3bf );
+	WRITE_POD( &tseng_key_unlocked, tseng_key_unlocked );
 }
 
 
@@ -1438,4 +1680,7 @@ void POD_Load_VGA_Tseng( std::istream& stream )
 	// - pure struct data
 	READ_POD( &et4k, et4k );
 	READ_POD( &et3k, et3k );
+	READ_POD( &et4k6845, et4k6845 );
+	READ_POD( &tseng_p3bf, tseng_p3bf );
+	READ_POD( &tseng_key_unlocked, tseng_key_unlocked );
 }
