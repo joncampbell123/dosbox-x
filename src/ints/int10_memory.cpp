@@ -387,15 +387,17 @@ void INT10_SetupRomMemory(void) {
 						case ATI_EGAVGAWonder: // ATI 18800 EGA/VGA Wonder
 							phys_writeb(rom_base+0x43,0x31); // NTS: the 18800-1 uses code 0x32 according to WHATVGA
 							break;
+						/* byte 44h bit 3 set: no zero wait states, as in all the ATI BIOS images here (VINSTALL
+						 * otherwise offers "ROM/RAM Zero Wait State" settings the real boards do not have) */
 						case ATI_VGAWonder: // ATI 18800 VGA Wonder (V3)
 							phys_writeb(rom_base+0x42,0x01); // 16-bit board
 							phys_writeb(rom_base+0x43,0x31); // '1' = 18800 (V3), as the VGA Wonder V3 BIOS has it
-							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
+							phys_writeb(rom_base+0x44,0x49); // no 70Hz modes, no zero wait states, no 8514/A hardware on board
 							break;
 						case ATI_VGAWonderPlus: // ATI 28800-2 VGA Wonder+ (V6)
 							phys_writeb(rom_base+0x42,0x01); // 16-bit board
 							phys_writeb(rom_base+0x43,0x33); // '3' = 28800-2
-							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
+							phys_writeb(rom_base+0x44,0x49); // no 70Hz modes, no zero wait states, no 8514/A hardware on board
 							break;
 						case ATI_VGAWonderXL:   // ATI 28800-5 VGA Wonder XL
 						case ATI_VGAWonderXL24: // ATI 28800-6 VGA Wonder XL24
@@ -403,7 +405,7 @@ void INT10_SetupRomMemory(void) {
 							 * 28800-6 is told apart by the chip revision in extended register AAh */
 							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip
 							phys_writeb(rom_base+0x43,0x35); // '5' = 28800-5
-							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
+							phys_writeb(rom_base+0x44,0x49); // no 70Hz modes, no zero wait states, no 8514/A hardware on board
 							break;
 						case ATI_Mach8: // ATI Graphics Ultra: 28800-4 VGA + 38800-1 Mach8
 							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip
@@ -419,6 +421,26 @@ void INT10_SetupRomMemory(void) {
 						default:
 							break;
 					};
+					{
+						/* The BIOS sign-on string, pointed to by the word at offset 0Ch as in the ATI BIOSes
+						 * (they have it at 81h-83h). ATI's VINSTALL looks for the vendor and the product name
+						 * in it and treats the card as a plain "VGA/EGA" without it, with other setup fields
+						 * and monitors. The VGA Wonder and XL strings are those of the V3-1.02 and VGA Wonder
+						 * XL BIOS images; there is no Wonder+ or XL24 BIOS image here. VINSTALL 4.2 checks for
+						 * "wonder" and "vga" before "wonder+", so it shows a Wonder+ as VGAWONDER. */
+						const char *signon = NULL;
+						switch (atiCard) {
+							case ATI_VGAWonder:     signon = "\r\nATI VGA Wonder Bios, Version V3-1.02 \r\n"; break;
+							case ATI_VGAWonderPlus: signon = "\r\nATI VGAWONDER+, DOSBox-X BIOS \r\n"; break;
+							case ATI_VGAWonderXL:   signon = "\r\nATI VGAWONDER XL, BIOS P/N 11201122030\r\n"; break;
+							case ATI_VGAWonderXL24: signon = "\r\nATI VGAWONDER XL24, DOSBox-X BIOS \r\n"; break;
+							default: break;
+						}
+						if (signon != NULL) {
+							phys_writew(rom_base+0x0C, 0x0083);
+							phys_writes(rom_base+0x83, signon, (Bitu)strlen(signon)+1u/*NUL*/);
+						}
+					}
 					break;
 				case SVGA_None:
 					break;

@@ -101,6 +101,8 @@
  *          bits 7-6    XL BIOS: to 1CEh index BBh bits 6-7 (both set: 0). VINSTALL MV80: 0 white, 1 green
  *          bit 4       to BDA 0489h bit 4 (VGA: 400-line text; VINSTALL CV80 and MV80)
  *          bit 3       VINSTALL "I/O Access: 16 bits"
+ *          bit 2       VINSTALL "RAM Zero Wait State: Enabled" (shown for cards it does not know by name)
+ *          bit 1       VINSTALL "ROM Zero Wait State: Enabled" (likewise)
  *          VINSTALL: VGA CV80 0910h, VGA C80 0700h, VGA MV80 white 0B10h, green 0B50h, CGA 2000h,
  *          MDA 720x350 3000h.
  * word 3   ATI bus mouse: 0000h disabled. High byte 18h primary address (23Ch), 08h secondary (238h);

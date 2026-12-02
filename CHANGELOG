@@ -1,4 +1,11 @@
 Next version:
+  - [AI] ATI VGA Wonder: DOSBox-X's own BIOS has an ATI sign-on string,
+    pointed to by the word at C000:000Ch like in the ATI BIOSes, and sets
+    ROM byte 44h bit 3 (no zero wait states) like the ATI BIOS images.
+    ATI's VINSTALL takes the product name from that string, so it now
+    shows VGAWONDER, VGAWONDER XL or VGAWONDER XL24 with the setup fields
+    and monitor list of that card instead of a generic "VGA/EGA" card with
+    zero wait state settings.
   - [AI] ATI VGA Wonder: new [video] option "ati eeprom file" keeps the
     contents of the card's setup EEPROM in a file, so what ATI's VINSTALL
     (or VSETUP) saves stays across restarts. The default contents are now
