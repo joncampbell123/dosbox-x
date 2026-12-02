@@ -7400,10 +7400,18 @@ static bool ConsoleWanted() {
 /* Microsoft Windows: Allocate a console and begin spewing to it.
    DOSBox-X is compiled on Windows platforms as a Win32 application, and therefore, no console. */
 /* FIXME: What about "file handles" 0/1/2 emulated by C library, for use with _open/_close/_lseek/etc? */
-static void ShowConsoleWindow() {
+static void ShowConsoleWindow(bool keep_valid_streams) {
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     COORD crd;
     HWND hwnd;
+    bool in_valid=false,out_valid=false,err_valid=false;
+
+    if (keep_valid_streams) {
+        HANDLE h;
+        h=GetStdHandle(STD_INPUT_HANDLE); in_valid=h!=NULL&&h!=INVALID_HANDLE_VALUE;
+        h=GetStdHandle(STD_OUTPUT_HANDLE); out_valid=h!=NULL&&h!=INVALID_HANDLE_VALUE;
+        h=GetStdHandle(STD_ERROR_HANDLE); err_valid=h!=NULL&&h!=INVALID_HANDLE_VALUE;
+    }
 
     AllocConsole();
     console_allocated_here = true;
@@ -7416,9 +7424,9 @@ static void ShowConsoleWindow() {
     hwnd = GetConsoleWindow();
     ShowWindow(hwnd, SW_MAXIMIZE);
 
-    freopen("CONIN$", "r", stdin);
-    freopen("CONOUT$", "w", stdout);
-    freopen("CONOUT$", "w", stderr);
+    if (!in_valid) freopen("CONIN$", "r", stdin);
+    if (!out_valid) freopen("CONOUT$", "w", stdout);
+    if (!err_valid) freopen("CONOUT$", "w", stderr);
 
     showconsole_init = true;
 }
@@ -7427,7 +7435,7 @@ static void ShowConsoleWindow() {
 void DOSBox_ShowConsole() {
 #if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
     if (!ConsoleWanted()) return;
-    ShowConsoleWindow();
+    ShowConsoleWindow(false);
 #endif
 }
 
@@ -7437,7 +7445,7 @@ void DOSBox_ShowConsoleForOutput(bool message_is_stderr) {
     if (!ConsoleWanted()) return;
     HANDLE channel = GetStdHandle(message_is_stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
     showconsole_init = true;
-    if (channel == NULL || channel == INVALID_HANDLE_VALUE) ShowConsoleWindow();
+    if (channel == NULL || channel == INVALID_HANDLE_VALUE) ShowConsoleWindow(true);
 #endif
 }
 
@@ -7633,7 +7641,6 @@ bool DOSBOX_parse_argv() {
             putenv(const_cast<char*>("SDL_VIDEODRIVER=dummy"));
             control->opt_test = true;
             control->opt_nolog = true;
-            control->opt_noconsole = false;
             control->opt_nomenu = true;
             control->opt_fastlaunch = true;
         }
@@ -8549,7 +8556,7 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 
     if (control->opt_console)
         DOSBox_ShowConsole();
-    else if (control->opt_test)
+    else if (control->opt_test && !control->opt_noconsole)
         DOSBox_ShowConsoleForOutput(false);
 
     /* -- Handle some command line options */
