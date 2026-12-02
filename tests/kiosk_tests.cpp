@@ -15,6 +15,7 @@
 #include "ingest/conf_translator.h"
 #include "ingest/archive_importer.h"
 #include "ingest/archive/import_util.h"
+#include "ingest/archive/process_runner.h"
 #include "ingest/media_inspector.h"
 #include <zlib.h>
 #include "ui/kiosk_ui.h"
@@ -51,6 +52,7 @@
 #endif
 #include <windows.h>
 #else
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -4042,6 +4044,217 @@ TEST(KioskPhase7Test, GogMetadataJsonIcoAndCruftSanitizer) {
     }
     EXPECT_EQ(ArchiveImporter::DetectSourceFormat(fake_inno), IngestSourceFormat::GOG_INNOSETUP);
     std::remove(fake_inno.c_str());
+}
+
+// ----------------------------------------------------------------------------
+// Subprocess runner (Phase 9 part 11): output, start failure, timeout, cancel and inheritance.
+// The children are system programs; a shell is only the test's way to script one, the runner
+// itself never uses a shell.
+// ----------------------------------------------------------------------------
+struct KioskTestCommand {
+    std::string exe;
+    std::vector<std::string> args;
+};
+
+#if defined(_WIN32)
+static std::string KioskTestSystemExe(const char* name) {
+    char dir[MAX_PATH];
+    const UINT n = GetSystemDirectoryA(dir, MAX_PATH);
+    return std::string(dir, n) + "\\" + name;
+}
+#endif
+
+static KioskTestCommand KioskTestShell(const std::string& line) {
+#if defined(_WIN32)
+    return {KioskTestSystemExe("cmd.exe"), {"/d", "/c", line}};
+#else
+    return {"/bin/sh", {"-c", line}};
+#endif
+}
+
+// Runs for about 30 s unless killed
+static KioskTestCommand KioskTestLongChild() {
+#if defined(_WIN32)
+    return {KioskTestSystemExe("PING.EXE"), {"-n", "30", "127.0.0.1"}};
+#else
+    return {"/bin/sh", {"-c", "exec sleep 30"}};
+#endif
+}
+
+static long long KioskTestMsSince(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+}
+
+TEST(KioskProcessRunnerTest, CapturesOutputAndExitCode) {
+#if defined(_WIN32)
+    const KioskTestCommand c = KioskTestShell("echo hello& exit 3");
+#else
+    const KioskTestCommand c = KioskTestShell("echo hello; exit 3");
+#endif
+    const kiosk_import::ProcessResult r = kiosk_import::RunProcessCaptured(c.exe, c.args);
+    EXPECT_EQ(r.status, kiosk_import::ProcessStatus::EXITED);
+    EXPECT_EQ(r.exit_code, 3);
+    EXPECT_NE(r.output.find("hello"), std::string::npos) << r.output;
+
+    // Output past the cap is read and dropped; the child still runs to its exit
+    kiosk_import::ProcessOptions capped;
+    capped.max_output = 4;
+    const kiosk_import::ProcessResult r2 = kiosk_import::RunProcessCaptured(c.exe, c.args, capped);
+    EXPECT_EQ(r2.status, kiosk_import::ProcessStatus::EXITED);
+    EXPECT_EQ(r2.exit_code, 3);
+    EXPECT_EQ(r2.output, "hell");
+}
+
+TEST(KioskProcessRunnerTest, MissingProgramFailsToStart) {
+    const std::string missing = KioskHost::GetSessionDispatchImagePath() + ".no_such_program.exe";
+    const kiosk_import::ProcessResult r = kiosk_import::RunProcessCaptured(missing, {"--info"});
+    EXPECT_EQ(r.status, kiosk_import::ProcessStatus::START_FAILED);
+    EXPECT_NE(r.output.find(missing), std::string::npos) << r.output;
+}
+
+TEST(KioskProcessRunnerTest, TimeoutKillsTheChild) {
+    const KioskTestCommand c = KioskTestLongChild();
+    kiosk_import::ProcessOptions opts;
+    opts.timeout_ms = 300;
+    const auto t0 = std::chrono::steady_clock::now();
+    const kiosk_import::ProcessResult r = kiosk_import::RunProcessCaptured(c.exe, c.args, opts);
+    EXPECT_EQ(r.status, kiosk_import::ProcessStatus::TIMED_OUT);
+    EXPECT_LT(KioskTestMsSince(t0), 10000); // Not the child's 30 s
+}
+
+TEST(KioskProcessRunnerTest, CancelStopsTheChild) {
+    const KioskTestCommand c = KioskTestLongChild();
+    const auto t0 = std::chrono::steady_clock::now();
+    kiosk_import::ProcessOptions opts;
+    opts.should_cancel = [t0]() { return KioskTestMsSince(t0) >= 300; };
+    const kiosk_import::ProcessResult r = kiosk_import::RunProcessCaptured(c.exe, c.args, opts);
+    EXPECT_EQ(r.status, kiosk_import::ProcessStatus::CANCELLED);
+    EXPECT_LT(KioskTestMsSince(t0), 10000);
+
+    // Already cancelled: nothing is started (a missing program is not even looked up)
+    kiosk_import::ProcessOptions early;
+    early.should_cancel = []() { return true; };
+    const std::string missing = KioskHost::GetSessionDispatchImagePath() + ".no_such_program.exe";
+    EXPECT_EQ(kiosk_import::RunProcessCaptured(missing, {}, early).status, kiosk_import::ProcessStatus::CANCELLED);
+
+    // A throwing token counts as a cancel, so the child is never left running
+    kiosk_import::ProcessOptions throwing;
+    int calls = 0;
+    throwing.should_cancel = [&calls]() -> bool {
+        if (++calls > 1) throw std::runtime_error("token failed");
+        return false;
+    };
+    EXPECT_EQ(kiosk_import::RunProcessCaptured(c.exe, c.args, throwing).status, kiosk_import::ProcessStatus::CANCELLED);
+}
+
+// A process the child starts can hold the output pipe after the child exits; the run still ends
+// when the child does (and the job or process group kills the straggler)
+TEST(KioskProcessRunnerTest, GrandchildHoldingThePipeDoesNotStallTheRun) {
+#if defined(_WIN32)
+    const KioskTestCommand c = KioskTestShell("start /b " + KioskTestSystemExe("PING.EXE") + " -n 30 127.0.0.1& echo x");
+#else
+    const KioskTestCommand c = KioskTestShell("sleep 30 & echo x");
+#endif
+    const auto t0 = std::chrono::steady_clock::now();
+    const kiosk_import::ProcessResult r = kiosk_import::RunProcessCaptured(c.exe, c.args);
+    EXPECT_EQ(r.status, kiosk_import::ProcessStatus::EXITED);
+    EXPECT_EQ(r.exit_code, 0);
+    EXPECT_NE(r.output.find("x"), std::string::npos) << r.output;
+    EXPECT_LT(KioskTestMsSince(t0), 10000); // Not the grandchild's 30 s
+}
+
+// The child gets its output pipe and the null input only. Here the test holds the only other
+// write end of an inheritable pipe; once the child runs it closes it, and the pipe must break
+// at once. A child that inherited the write end keeps it open until it exits.
+TEST(KioskProcessRunnerTest, ChildInheritsNoOtherHandles) {
+    const KioskTestCommand c = KioskTestLongChild();
+    bool pipe_broke = false;
+    int calls = 0;
+    kiosk_import::ProcessOptions opts;
+#if defined(_WIN32)
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = nullptr;
+    sa.bInheritHandle = TRUE;
+    HANDLE read_end = nullptr;
+    HANDLE write_end = nullptr;
+    ASSERT_TRUE(CreatePipe(&read_end, &write_end, &sa, 0));
+    SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
+    opts.should_cancel = [&]() {
+        if (++calls == 1) return false; // The check before the start: the child is not running yet
+        if (write_end) {
+            CloseHandle(write_end);
+            write_end = nullptr;
+        }
+        DWORD avail = 0;
+        if (!PeekNamedPipe(read_end, nullptr, 0, nullptr, &avail, nullptr) &&
+            GetLastError() == ERROR_BROKEN_PIPE) {
+            pipe_broke = true;
+            return true;
+        }
+        return calls > 40; // ~2 s: the child holds the write end
+    };
+    const kiosk_import::ProcessResult r = kiosk_import::RunProcessCaptured(c.exe, c.args, opts);
+    if (write_end) CloseHandle(write_end);
+    CloseHandle(read_end);
+#else
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0); // Not close-on-exec: inheritable
+    int write_end = fds[1];
+    opts.should_cancel = [&]() {
+        if (++calls == 1) return false; // The check before the start: the child is not running yet
+        if (write_end >= 0) {
+            close(write_end);
+            write_end = -1;
+        }
+        struct pollfd pfd;
+        pfd.fd = fds[0];
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        char byte = 0;
+        if (poll(&pfd, 1, 0) > 0 && read(fds[0], &byte, 1) == 0) {
+            pipe_broke = true;
+            return true;
+        }
+        return calls > 40;
+    };
+    const kiosk_import::ProcessResult r = kiosk_import::RunProcessCaptured(c.exe, c.args, opts);
+    if (write_end >= 0) close(write_end);
+    close(fds[0]);
+#endif
+    EXPECT_EQ(r.status, kiosk_import::ProcessStatus::CANCELLED);
+    EXPECT_TRUE(pipe_broke) << "the child inherited a handle it was not given";
+}
+
+// A cancelled innoextract fails the import cleanly: no staging left behind, nothing catalogued
+TEST_F(KioskDatabaseFixture, CancelledGogImportLeavesNothingBehind) {
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p9_cancel";
+    const std::string installer = base_tmp + "_setup.exe";
+    const std::string data_root = base_tmp + "_root";
+    struct Cleanup {
+        std::string installer;
+        std::string root;
+        ~Cleanup() {
+            std::remove(installer.c_str());
+            kiosk_import::RemoveTreeRecursive(root);
+        }
+    } cleanup{installer, data_root};
+    {
+        std::ofstream f(installer.c_str(), std::ios::binary | std::ios::trunc);
+        f << "MZ" << std::string(128, '\0') << "Inno Setup Setup Data (5.6.2)";
+    }
+    IngestOptions opts;
+    opts.source_path = installer;
+    opts.kiosk_data_root = data_root;
+    opts.innoextract_binary = KioskTestLongChild().exe; // Any program: it is never started
+    opts.should_cancel = []() { return true; };
+    const IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
+    EXPECT_FALSE(res.success);
+    EXPECT_NE(res.error_message.find("cancelled"), std::string::npos) << res.error_message;
+    std::vector<kiosk_import::FsDirEntry> staged;
+    kiosk_import::ListDirEntries(data_root + "/ingest_staging", staged);
+    EXPECT_TRUE(staged.empty());
+    EXPECT_TRUE(KioskDatabase::GetInstance().GetAllCatalogItems().empty());
 }
 
 // ----------------------------------------------------------------------------
