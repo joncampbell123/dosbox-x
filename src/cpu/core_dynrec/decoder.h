@@ -692,7 +692,7 @@ restart_prefix:
 			if (sti_run == 0) {
 				const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
 				const Bitu run=(sti_run_max+1)*((Bitu)(cache.pos-op_pos)+dyn_stub_bytes_max);
-				if (used+run>decode.block->cache.size) goto finish_block;
+				if (used+run>decode.block->cache.size) { dyn_set_eip_end(); goto core_close_block; }
 			}
 			// Allow 1 extra opcode so the interrupt waits for it; the cap ends a run.
 			if (sti_run < sti_run_max) max_opcodes=1;
