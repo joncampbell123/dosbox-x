@@ -798,6 +798,10 @@ CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint32_t off)
 	bp->SetAddress		(seg,off);
 	bp->SetOnce			(false);
 	bp->SetType			(BKPNT_MEMORY);
+	// The byte the address holds is what the row lists and compares against.
+	uint8_t value = 0;
+	mem_readb_checked((PhysPt)GetAddress(seg,off), &value);
+	bp->SetValue		(value);
 	BPoints.push_front	(bp);
 	return bp;
 }
