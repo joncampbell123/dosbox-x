@@ -368,8 +368,10 @@ void INT10_SetupRomMemory(void) {
 							phys_writeb(rom_base+0x43,0x31); // '1' = 18800 (V3), as the VGA Wonder V3 BIOS has it
 							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
 							break;
-						case ATI_VGAWonderPlus: // ATI 28800-2 VGA Wonder+
-							phys_writeb(rom_base+0x43,0x33);
+						case ATI_VGAWonderPlus: // ATI 28800-2 VGA Wonder+ (V6)
+							phys_writeb(rom_base+0x42,0x01); // 16-bit board
+							phys_writeb(rom_base+0x43,0x33); // '3' = 28800-2
+							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
 							break;
 						case ATI_VGAWonderXL: // ATI 28800-4 VGA WonderXL
 							phys_writeb(rom_base+0x43,0x34);

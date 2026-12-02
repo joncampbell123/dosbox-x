@@ -37,7 +37,14 @@
  *   BBh  bits 0-3: monitor type, bit 5: 512KB of video memory (both written by the BIOS)
  *
  * Clocks (index = 3C2h bits 2-3 + B2h bit 6 as bit 2): 50.175, 56.644, ?, 44.9, 44.9, 50.175, ?, 36 MHz.
- * Standard VGA modes use clock 0 or 1 divided by 2. */
+ * Standard VGA modes use clock 0 or 1 divided by 2.
+ *
+ * ATI VGA Wonder+ (ATI 28800-2) differences: B0h bit 5 alone selects the extended 256-color mode (8 bytes
+ * per CRTC address), bits 1-2 are not 256-color bits, bit 4 is the memory size (512KB) and bit 6 display
+ * start bit 16, with bit 17 in A3h bit 4. B2h has a read bank in bits 5-7 and 0 when BEh bit 3 enables
+ * separate read and write banks. Interlace is BEh bit 1. The clock comes from the 18810 clock chip,
+ * selected with B9h bit 1 and BEh bit 4 (see GetClock_ATI). B3h bit 6 is the 1024x768 16-color planar
+ * mode (not emulated). */
 
 #include <assert.h>
 
@@ -87,6 +94,9 @@ struct ATIState {
 };
 
 static ATIState ati_state;
+
+/* ATI 28800 (VGA Wonder+ and later) instead of the 18800 */
+static bool ati28800 = false;
 
 /* machine=svga_ati_egavgawonder without the ATI BIOS: EGA emulation, the extended registers only hold values */
 static bool ati_ega_only = false;
@@ -195,9 +205,10 @@ static void ATI_EEPROM_Write(uint8_t val) {
 /*----------------------------------------------------------------------------------------------------*/
 /* Display */
 
-/* 256-color modes: B0h bits 1-2 (640x400, mode 61h) or bit 5 (ATI extended 256-color mode) */
+/* 256-color modes: B0h bit 5 (ATI extended 256-color mode), on the 18800 also bits 1-2 (640x400, mode 61h).
+ * On the 28800 bits 1-2 are the text mode memory organization and cursor start bit 16. */
 static inline bool ATI_256Color(void) {
-	return (ATIReg(0xB0) & 0x26u) != 0;
+	return (ATIReg(0xB0) & (ati28800 ? 0x20u : 0x26u)) != 0;
 }
 
 bool ATI_Packed4(void) { /* 16-color packed pixels, two per byte, mode 65h */
@@ -213,21 +224,35 @@ bool ATI_WideCharClock(void) {
 	return svgaCard == SVGA_ATI && (ATIReg(0xB6) & 0x18u) != 0;
 }
 
-/* In the 512KB modes the CRTC fetches 8 bytes per address instead of 4: the offset register and the start
- * address count in 8-byte units. Applies to the packed pixel modes (256-color and 65h). */
+/* 18800: in the 512KB modes (B0h bit 4) the CRTC fetches 8 bytes per address instead of 4, the offset
+ * register and the start address count in 8-byte units. 28800: the same in the extended 256-color mode
+ * (B0h bit 5), where B0h bit 4 is the memory size instead. Applies to the packed pixel modes
+ * (256-color and 65h). */
 unsigned int ATI_PackedAddressShift(void) {
 	if (svgaCard != SVGA_ATI) return 0;
-	return (ATIReg(0xB0) & 0x10u) ? 1u : 0u;
+	return (ATIReg(0xB0) & (ati28800 ? 0x20u : 0x10u)) ? 1u : 0u;
 }
 
 static void ATI_UpdateDisplayStart(void) {
-	/* B0h bits 6-7 are display start address bits 16-17 */
-	vga.config.display_start = (vga.config.display_start & 0xFFFFu) | ((Bitu)(ATIReg(0xB0) & 0xC0u) << 10u);
+	Bitu hi;
+	if (ati28800) /* B0h bit 6 is display start bit 16, A3h bit 4 bit 17 */
+		hi = ((Bitu)(ATIReg(0xB0) & 0x40u) << 10u) | ((Bitu)(ATIReg(0xA3) & 0x10u) << 13u);
+	else /* B0h bits 6-7 are display start address bits 16-17 */
+		hi = (Bitu)(ATIReg(0xB0) & 0xC0u) << 10u;
+	vga.config.display_start = (vga.config.display_start & 0xFFFFu) | hi;
 }
 
 static void ATI_UpdateBank(void) {
-	/* B2h bits 1-4: single 64KB bank for read and write */
-	vga.svga.bank_read = vga.svga.bank_write = (uint8_t)((ATIReg(0xB2) >> 1u) & 0x0Fu);
+	const uint8_t b2 = ATIReg(0xB2);
+	if (ati28800 && (ATIReg(0xBE) & 0x08u)) {
+		/* 28800 read/write bank mode: write bank in B2h bits 1-4, read bank in bits 5-7 and bit 0 */
+		vga.svga.bank_write = (uint8_t)((b2 >> 1u) & 0x0Fu);
+		vga.svga.bank_read = (uint8_t)(((b2 >> 5u) & 7u) | ((b2 & 1u) << 3u));
+	}
+	else {
+		/* B2h bits 1-4: single 64KB bank for read and write */
+		vga.svga.bank_read = vga.svga.bank_write = (uint8_t)((b2 >> 1u) & 0x0Fu);
+	}
 	vga.svga.bank_size = 0x10000;
 	VGA_SetupHandlers();
 }
@@ -274,9 +299,26 @@ static const uint32_t ati_clocks[8] = {
 	36000000
 };
 
+/* 28800 with the 18810 clock chip: index = 3C2h bits 2-3, B9h bit 1 as bit 2, BEh bit 4 inverted as bit 3.
+ * The WHATVGA notes list BEh bit 4 = 1 for the second half of the table, but the ATI VGA Wonder XL BIOS
+ * sets BEh bit 4 and B9h bit 1 for the standard VGA modes, which only come out at 25.175 and 28.322MHz
+ * (50.35 and 56.64MHz divided by 2) if the bit is inverted. */
+static const uint32_t ati_clocks_18810[16] = {
+	42954000, 48771000, 16657000, 36000000, 50350000, 56640000, 28322000, 44900000,
+	30240000, 32000000, 37500000, 39000000, 40000000, 56644000, 75000000, 65000000
+};
+
 Bitu GetClock_ATI(void) {
-	const unsigned int sel = ((vga.misc_output >> 2u) & 3u) | ((ATIReg(0xB2) & 0x40u) ? 4u : 0u);
-	return ati_clocks[sel] / (((ATIReg(0xB8) >> 6u) & 3u) + 1u);
+	Bitu clk;
+	if (ati28800) {
+		const unsigned int sel = ((vga.misc_output >> 2u) & 3u) | ((ATIReg(0xB9) & 0x02u) ? 4u : 0u) | ((ATIReg(0xBE) & 0x10u) ? 0u : 8u);
+		clk = ati_clocks_18810[sel];
+	}
+	else {
+		const unsigned int sel = ((vga.misc_output >> 2u) & 3u) | ((ATIReg(0xB2) & 0x40u) ? 4u : 0u);
+		clk = ati_clocks[sel];
+	}
+	return clk / (((ATIReg(0xB8) >> 6u) & 3u) + 1u);
 }
 
 /* 3C2h bit 4 with the internal EGA DIP switches enabled (B2h bit 5): the switch picked by the clock
@@ -340,7 +382,19 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 			break;
 		case 0xB2:
 			ATI_UpdateBank();
-			if ((old ^ val) & 0x41u) VGA_StartResize(); /* clock select, interlace */
+			if (!ati28800 && ((old ^ val) & 0x41u)) VGA_StartResize(); /* 18800 clock select, interlace */
+			break;
+		case 0xA3:
+			if (ati28800) ATI_UpdateDisplayStart();
+			break;
+		case 0xBE:
+			if (ati28800) {
+				ATI_UpdateBank();
+				if ((old ^ val) & 0x12u) VGA_StartResize(); /* clock select, interlace */
+			}
+			break;
+		case 0xB9:
+			if (ati28800 && ((old ^ val) & 0x02u)) VGA_StartResize(); /* clock select */
 			break;
 		case 0xB3:
 			ATI_EEPROM_Write((uint8_t)val);
@@ -416,13 +470,62 @@ static const ATIModeRegs *ATI_FindModeRegs(Bitu mode) {
 	return NULL;
 }
 
+/* A mode as programmed on this card: the 18800 values above, converted for the 28800 */
+struct ATIModeSet {
+	ATIModeRegs	r;
+	uint8_t		b9,be;
+};
+
+static bool ATI_GetModeSet(Bitu mode,ATIModeSet &ms) {
+	const ATIModeRegs *m = ATI_FindModeRegs(mode);
+	if (m == NULL) return false;
+
+	ms.r = *m;
+	ms.b9 = 0x38;
+	ms.be = 0x00;
+
+	if (ati28800) {
+		/* No VGA Wonder+ BIOS to take the values from. The 28800 is programmed like the 18800, except:
+		 * - clock: the same frequency from the 18810 clock chip (B9h bit 1, BEh bit 4) instead of the
+		 *   18800 clock select (B2h bit 6), with the same divider
+		 * - interlace: BEh bit 1 instead of B2h bit 0
+		 * - 256 colors: B0h bit 5 only, and the CRTC always fetches 8 bytes per address in that mode, so
+		 *   the 640x400 mode (18800: B0h bits 1-2, 4 bytes per address) needs half the offset
+		 * - B0h bit 4 is the memory size (512KB), set in FinishSetMode_ATI
+		 * - B3h bit 6 is the 1024x768 16-color planar mode on the 28800, not used here */
+		static const uint8_t clk18810[8] = {
+			4/*50.175->50.35*/, 5/*56.644->56.64*/, 4, 7/*44.9*/, 7/*44.9*/, 4/*50.175->50.35*/, 5, 3/*36*/
+		};
+		const unsigned int sel18 = ((m->misc >> 2u) & 3u) | ((m->b2 & 0x40u) ? 4u : 0u);
+		const unsigned int idx = clk18810[sel18];
+
+		ms.r.misc = (uint8_t)((m->misc & ~0x0Cu) | ((idx & 3u) << 2u));
+		ms.b9 = (uint8_t)(0x38u | ((idx & 4u) ? 0x02u : 0x00u));
+		ms.be = (uint8_t)(((idx & 8u) ? 0x00u : 0x10u) | ((m->b2 & 0x01u) ? 0x02u : 0x00u));
+		ms.r.b2 = 0x00;
+		ms.r.b3 = (uint8_t)(m->b3 & ~0x40u);
+		if (m->b0 & 0x26u) {
+			if (!(m->b0 & 0x10u)) ms.r.crtc[0x13] = (uint8_t)(m->crtc[0x13] >> 1u);
+			ms.r.b0 = 0x20;
+		}
+		else {
+			ms.r.b0 = 0x00;
+		}
+	}
+
+	return true;
+}
+
 static void ATI_WriteExt(uint8_t idx,uint8_t val) {
 	IO_Write(0x1CE,idx);
 	IO_Write(0x1CF,val);
 }
 
 void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
-	const ATIModeRegs *m = ATI_FindModeRegs(modeData->modeNo);
+	ATIModeSet ms;
+	const ATIModeRegs *m = ATI_GetModeSet(modeData->modeNo,ms) ? &ms.r : NULL;
+	/* 28800: B0h bit 4 is the memory size */
+	const uint8_t b0mem = (ati28800 && vga.mem.memsize >= (512*1024)) ? 0x10 : 0x00;
 
 	if (m != NULL) {
 		/* Program the mode the way the ATI BIOS does: its timings, clock and memory organization */
@@ -439,23 +542,32 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 		IO_Write(0x3C0,0x10); IO_Write(0x3C0,m->attr10);
 		IO_Write(0x3C0,0x20);
 
-		ATI_WriteExt(0xB0,m->b0);
+		ATI_WriteExt(0xB0,m->b0 | b0mem);
 		ATI_WriteExt(0xB1,m->b1);
 		ATI_WriteExt(0xB2,m->b2);
 		ATI_WriteExt(0xB3,m->b3);
 		ATI_WriteExt(0xB5,m->b5);
 		ATI_WriteExt(0xB6,m->b6);
 		ATI_WriteExt(0xB8,m->b8);
+		if (ati28800) {
+			ATI_WriteExt(0xB9,ms.b9);
+			ATI_WriteExt(0xBE,ms.be);
+		}
 	}
 	else {
-		/* standard VGA mode: the base clocks are 50.175/56.644MHz divided by 2 */
-		ATI_WriteExt(0xB0,0x00);
+		/* standard VGA mode: the base clocks are 50.175/56.644MHz (18800) or 50.35/56.64MHz (28800)
+		 * divided by 2 */
+		ATI_WriteExt(0xB0,b0mem);
 		ATI_WriteExt(0xB1,0x00);
 		ATI_WriteExt(0xB2,0x00);
 		ATI_WriteExt(0xB3,0x00);
 		ATI_WriteExt(0xB5,0x00);
 		ATI_WriteExt(0xB6,0x01);
 		ATI_WriteExt(0xB8,0x40);
+		if (ati28800) {
+			ATI_WriteExt(0xB9,0x3A);
+			ATI_WriteExt(0xBE,0x10);
+		}
 	}
 
 	VGA_DetermineMode();
@@ -476,7 +588,9 @@ Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase) {
 
 	ati_mode_tables = rbase;
 	for (size_t i=0;i < count;i++) {
-		const ATIModeRegs &m = ati_mode_regs[i];
+		ATIModeSet ms;
+		ATI_GetModeSet(ati_mode_regs[i].mode,ms);
+		const ATIModeRegs &m = ms.r;
 		const PhysPt t = base + (PhysPt)(i * 0x40u);
 		static const uint8_t palette16[16] = {0x00,0x01,0x02,0x03,0x04,0x05,0x14,0x07,0x38,0x39,0x3a,0x3b,0x3c,0x3d,0x3e,0x3f};
 
@@ -545,6 +659,7 @@ static void ATI_RegisterIO(void) {
  * register compatibility, EGA switch setting 9). They only hold values here. */
 void SVGA_Setup_ATI_EGA(void) {
 	ati_ega_only = true;
+	ati28800 = false;
 	ATI_InitState();
 	ATIReg(0xB1) = 0x03;
 	ATIReg(0xB2) = 0x60;
@@ -559,6 +674,7 @@ void SVGA_Setup_ATI_EGA(void) {
 
 void SVGA_Setup_ATI(void) {
 	ati_ega_only = false;
+	ati28800 = (atiCard == ATI_VGAWonderPlus);
 	if (vga.mem.memsize == 0)
 		vga.mem.memsize = 512*1024;
 
@@ -572,9 +688,14 @@ void SVGA_Setup_ATI(void) {
 	/* State after POST of the ATI BIOS, for DOSBox-X's own VGA BIOS */
 	ATIReg(0xB6) = 0x01;
 	ATIReg(0xB8) = 0x40;
-	ATIReg(0xB9) = 0x38;
+	ATIReg(0xB9) = ati28800 ? 0x3A : 0x38;
 	ATIReg(0xBA) = 0x0B;
-	ATIReg(0xBB) = 0x15 | ((vga.mem.memsize >= (512*1024)) ? 0x20 : 0x00); /* multisync monitor, memory size */
+	if (ati28800) ATIReg(0xBE) = 0x10;
+	if (ati28800 && vga.mem.memsize >= (512*1024)) ATIReg(0xB0) = 0x10;
+	if (ati28800)
+		ATIReg(0xBB) = 0x05; /* multisync monitor (bit 4 is monitor type bit 4 on the 28800) */
+	else
+		ATIReg(0xBB) = 0x15 | ((vga.mem.memsize >= (512*1024)) ? 0x20 : 0x00); /* multisync monitor, memory size */
 	ATIReg(0xBD) = 0x90;
 
 	svga.determine_mode = &DetermineMode_ATI;

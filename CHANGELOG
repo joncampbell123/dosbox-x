@@ -1,4 +1,15 @@
 Next version:
+  - [AI] ATI VGA Wonder+ (ATI 28800-2, machine=svga_ati_vgawonderplus)
+    emulation. Same as the VGA Wonder apart from the 28800 registers: the
+    extended 256-color mode is B0h bit 5 only (8 bytes per CRTC address),
+    B0h bit 4 is the memory size, display start bit 17 is A3h bit 4,
+    separate read and write banks (B2h, enabled by BEh bit 3), interlace
+    in BEh bit 1, and the 18810 clock chip (B9h bit 1, BEh bit 4). With
+    DOSBox-X's own VGA BIOS it has the same modes as the VGA Wonder, with
+    the VGA Wonder register values converted to the 28800 registers, as
+    there is no VGA Wonder+ BIOS image to take them from. WHATVGA finds an
+    ATI 28800-2 with 512KB and passes its read/write bank test.
+    (joncampbell123)
   - [AI] ATI VGA Wonder (ATI 18800, machine=svga_ati_vgawonder) SVGA
     emulation. The extended registers at 1CEh/1CFh (index 80h-BFh) now
     work: 64KB bank switching (B2h), the 256-color modes (B0h), the 512KB
