@@ -7383,40 +7383,28 @@ bool showconsole_init = false;
 
 #if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
 static bool console_allocated_here = false;
-#endif
 
 #if C_DEBUG
 bool DEBUG_IsDebuggerConsoleVisible(void);
 #endif
 
-void DOSBox_ShowConsole() {
-#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+/* Nothing to do if the debugger took the console, or we already hold one. */
+static bool ConsoleWanted() {
+#if C_DEBUG
+    if (DEBUG_IsDebuggerConsoleVisible())
+        return false;
+#endif
+    return !showconsole_init;
+}
+
+/* Microsoft Windows: Allocate a console and begin spewing to it.
+   DOSBox-X is compiled on Windows platforms as a Win32 application, and therefore, no console. */
+/* FIXME: What about "file handles" 0/1/2 emulated by C library, for use with _open/_close/_lseek/etc? */
+static void ShowConsoleWindow() {
     CONSOLE_SCREEN_BUFFER_INFO csbi;
     COORD crd;
     HWND hwnd;
 
-#if C_DEBUG
-    /* if the debugger has already taken the console, do nothing */
-    if (DEBUG_IsDebuggerConsoleVisible())
-        return;
-#endif
-
-    /* if WE have already opened the console, do nothing */
-    if (showconsole_init)
-        return;
-
-    /* Microsoft Windows: Allocate a console and begin spewing to it.
-       DOSBox-X is compiled on Windows platforms as a Win32 application, and therefore, no console. */
-    /* FIXME: What about "file handles" 0/1/2 emulated by C library, for use with _open/_close/_lseek/etc? */
-    /* A launch from a command line, or with its output redirected, already has somewhere to write.
-       Allocating a console would take it away, and the pause after -version or -tests would wait
-       for an Enter a script cannot send. Only a launch with no standard handles gets one. */
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if ((out != NULL && out != INVALID_HANDLE_VALUE) || (err != NULL && err != INVALID_HANDLE_VALUE)) {
-        showconsole_init = true;
-        return;
-    }
     AllocConsole();
     console_allocated_here = true;
 
@@ -7433,6 +7421,24 @@ void DOSBox_ShowConsole() {
     freopen("CONOUT$", "w", stderr);
 
     showconsole_init = true;
+}
+#endif
+
+void DOSBox_ShowConsole() {
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+    if (!ConsoleWanted()) return;
+    ShowConsoleWindow();
+#endif
+}
+
+/* A command whose message goes to one stream: open a console only when that stream has nowhere to
+   go, which is a launch with no console and no redirection. A stream the caller gave is kept. */
+void DOSBox_ShowConsoleForOutput(bool message_is_stderr) {
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+    if (!ConsoleWanted()) return;
+    HANDLE channel = GetStdHandle(message_is_stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+    showconsole_init = true;
+    if (channel == NULL || channel == INVALID_HANDLE_VALUE) ShowConsoleWindow();
 #endif
 }
 
@@ -7463,7 +7469,7 @@ bool DOSBOX_parse_argv() {
         std::transform(optname.begin(), optname.end(), optname.begin(), ::tolower);
 
         if (optname == "v" || optname == "ver" || optname == "version") {
-            DOSBox_ShowConsole();
+            DOSBox_ShowConsoleForOutput(true);
 
             fprintf(stderr,"\nDOSBox-X version %s %s, copyright 2011-%s The DOSBox-X Team.\n",VERSION,SDL_STRING,COPYRIGHT_END_YEAR);
             fprintf(stderr,"DOSBox-X project maintainer: joncampbell123 (The Great Codeholio)\n\n");
@@ -7478,7 +7484,7 @@ bool DOSBOX_parse_argv() {
             exit(0);
         }
         else if (optname == "?" || optname == "h" || optname == "help") {
-            DOSBox_ShowConsole();
+            DOSBox_ShowConsoleForOutput(true);
 
             fprintf(stderr,"\nDOSBox-X version %s %s, copyright 2011-%s The DOSBox-X Team.\n",VERSION,SDL_STRING,COPYRIGHT_END_YEAR);
             fprintf(stderr,"DOSBox-X project maintainer: joncampbell123 (The Great Codeholio)\n\n");
@@ -7546,7 +7552,7 @@ bool DOSBOX_parse_argv() {
 
             exit(0);
         } else if (optname == "helpdebug") {
-            DOSBox_ShowConsole();
+            DOSBox_ShowConsoleForOutput(true);
 
             fprintf(stderr,"\ndosbox-x [options]\n");
             fprintf(stderr,"\nDOSBox-X version %s %s, copyright 2011-%s The DOSBox-X Team.\n",VERSION,SDL_STRING,COPYRIGHT_END_YEAR);
@@ -7630,7 +7636,6 @@ bool DOSBOX_parse_argv() {
             control->opt_test = true;
             control->opt_nolog = true;
             control->opt_noconsole = false;
-            control->opt_console = true;
             control->opt_nomenu = true;
             control->opt_fastlaunch = true;
         }
@@ -8546,6 +8551,8 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 
     if (control->opt_console)
         DOSBox_ShowConsole();
+    else if (control->opt_test)
+        DOSBox_ShowConsoleForOutput(false);
 
     /* -- Handle some command line options */
     if (control->opt_resetconf)
