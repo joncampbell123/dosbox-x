@@ -73,3 +73,23 @@ design, to stay fast.
   MCLK = (M + 2) * 14.318MHz / ((N + 2) * 2^R), preferring the S3 BIOS
   values the drivers recognize (40h/1Ah and 41h/28h = 50MHz, 43h/36h =
   40MHz, 42h/41h = 60MHz).
+
+# Tseng ET4000 emulation
+
+- Write a DOS program that dumps the ET4000 board's translation ROM, to run on
+  a real ET4000 board that has one. Without the ROM, the 6845 compatibility
+  mode (CRTC 34h bit 7) and the EGA translation (CRTC 34h bit 5, Tseng TVDIAG
+  "Set EGA mode") are approximated with the VGA rates (`ET4K_6845GetTiming` in
+  `src/hardware/vga_tseng.cpp`); the dump would let the emulation translate
+  the CRTC and Misc Output values the way the board does. ET4000 data book
+  section 2.2.5: two 32KB ROMs (write and read), addressed by BDB(14:8) (CRTC
+  34h bit 7 complemented, Misc Output bit 2, CRTC index 0-1Fh; index 1Ah for
+  Misc Output) and the 8-bit value; BDB(15) is TS7 bit 7. Write ROM: write
+  each value with CRTC 34h bit 5 set (KEY unlocked), read it back with bits
+  4-5 clear. Read ROM: write the raw value with translation off, read it with
+  bit 4 set. Run all combinations of TS7 bit 7, CRTC 34h bit 7, Misc Output
+  bit 2 and EMCK (CRTC 34h bit 0, which selects the map in 6845 mode). Save
+  and restore the whole video state, and blank the screen while dumping, since
+  arbitrary timing values reach the CRTC. A board without a translation ROM
+  should read back the bus value or FFh, so the program should report which
+  one it found.
