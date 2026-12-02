@@ -11,7 +11,10 @@
 // close-on-exec are not closed. A timeout or a cancel kills it and anything it
 // started (its job on Windows, its process group on POSIX); so does its normal
 // exit for anything it left running. After a kill the call waits at most 5 s for
-// the child (a task stuck in uninterruptible I/O cannot be killed sooner).
+// the child (a task stuck in uninterruptible I/O cannot be killed sooner). On
+// POSIX, if something else in the process reaps the child (SIGCHLD ignored, a
+// waitpid(-1) elsewhere), its group is not signalled, because the id may have been
+// reused; anything it started is then left running.
 
 #include <cstddef>
 #include <cstdint>

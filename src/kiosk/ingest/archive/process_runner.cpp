@@ -233,12 +233,33 @@ int WaitChild(pid_t pid) {
     return (wr == pid && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
 }
 
+// Whether the child has exited, without reaping it. Until it is reaped the child (running or a
+// zombie) holds its pid, and so its process-group id: nothing else can be given either, so
+// kill(pid) and kill(-pid) reach only the child and what it started. Once it is reaped and its
+// group is empty, both ids can be reused. Returns 1 exited, 0 running, -1 no such child (reaped
+// by something else, e.g. SIGCHLD ignored or a waitpid(-1) elsewhere).
+const int kChildExited = 1;
+const int kChildGone = -1;
+int PeekChildExit(pid_t pid) {
+    for (;;) {
+        siginfo_t info;
+        std::memset(&info, 0, sizeof(info));
+        if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0) {
+            return info.si_pid == pid ? kChildExited : 0;
+        }
+        if (errno == ECHILD) return kChildGone;
+        if (errno != EINTR) return 0; // Unexpected: treat as running, the deadline still applies
+    }
+}
+
 // Kills the child's process group and reaps the child, waiting at most kKillWaitMs: SIGKILL
 // does not act on a task in uninterruptible sleep (a stalled USB stick), and a blocking
 // waitpid would bring back the shutdown hang this runner exists to prevent. A child that has
-// not died by then is left as a zombie.
+// not died by then is left as a zombie. A child already reaped by something else is not
+// signalled at all: its ids may belong to another process by now.
 const int kKillWaitMs = 5000;
 void KillAndReap(pid_t pid) {
+    if (PeekChildExit(pid) == kChildGone) return;
     kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     for (int waited = 0; waited < kKillWaitMs; waited += kPollSliceMs) {
@@ -534,22 +555,22 @@ ProcessResult RunProcessCaptured(
             poll(nullptr, 0, kPollSliceMs);
         }
 
-        int status = 0;
-        const pid_t wr = waitpid(pid, &status, WNOHANG);
-        if (wr == pid) {
+        const int exited = PeekChildExit(pid);
+        if (exited == kChildExited) {
             if (pipe_open) ReadAvailable(read_fd, result.output, options.max_output);
-            result.status = ProcessStatus::EXITED;
-            result.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-            // Anything it started and left running goes too, as the job does on Windows (the
-            // group id cannot be reused while members remain; ESRCH when there are none)
+            // Anything it started and left running goes too, as the job does on Windows. The
+            // group is signalled before the reap: the unreaped zombie keeps its id reserved
+            // (ESRCH when the group is empty). The reap then returns at once.
             kill(-pid, SIGKILL);
+            result.status = ProcessStatus::EXITED;
+            result.exit_code = WaitChild(pid);
             break;
         }
-        if (wr < 0 && errno == ECHILD) {
-            // Reaped elsewhere (SIGCHLD ignored): it has exited, status unknown
+        if (exited == kChildGone) {
+            // Reaped by something else: it has exited, status unknown. Its group is not
+            // signalled, since the id may already be reused; anything it started is left running.
             if (pipe_open) ReadAvailable(read_fd, result.output, options.max_output);
             result.status = ProcessStatus::EXITED;
-            kill(-pid, SIGKILL); // As above: nothing it started outlives it
             break;
         }
         stop = CheckStop(options, start);
