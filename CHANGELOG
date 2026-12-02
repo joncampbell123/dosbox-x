@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Tseng ET3000/ET4000: DOSBox-X's own BIOS has the whole Tseng
+    copyright and version string at C000:0062h like the Tseng BIOSes
+    (ET4000 "04/07/93 V8.01X", ET3000 "02/23/89 V8.00X"), so Tseng
+    TVDIAG shows the BIOS version and the translation ROM.
   - [AI] Tseng ET3000/ET4000, checked with the Tseng TVDIAG diagnostics:
     DOSBox-X's own BIOS draws text in the 1024x768 and 1280x1024 16-color
     modes and in the 256-color SVGA modes (through the 3CDh segment, as

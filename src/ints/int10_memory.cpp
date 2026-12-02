@@ -17,6 +17,8 @@
  */
 
 
+#include <string.h>
+
 #include "dosbox.h"
 #include "logging.h"
 #include "mem.h"
@@ -342,8 +344,14 @@ void INT10_SetupRomMemory(void) {
 				case SVGA_TsengET4K:
 				case SVGA_TsengET3K:
 					if(!VGA_BIOS_use_rom) {
-						// Tseng ROM signature
-						phys_writes(rom_base+0x0075, " Tseng ", 8);
+						/* Tseng ROM signature, at the same place as in the Tseng BIOSes. Tseng TVDIAG shows the 15 bytes
+						 * at C000:008Fh as the BIOS version, and "Translation ROM: Present" if C000:009Dh is 'X' (all
+						 * Tseng ET3000/ET4000 BIOS images here end the version with X). The ET4000 version is the one
+						 * the mode tables in vga_tseng.cpp come from, the ET3000 version is the ET3000 BIOS image. */
+						const char *sig = (svgaCard == SVGA_TsengET4K) ?
+							" * Copyright(c)1988 Tseng Laboratories, Inc. 04/07/93 V8.01X" :
+							" * Copyright(c)1988 Tseng Laboratories, Inc. 02/23/89 V8.00X";
+						phys_writes(rom_base+0x0062, sig, (Bitu)strlen(sig));
 					}
 					break;
 				case SVGA_ParadisePVGA1A:
