@@ -6726,6 +6726,7 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 					vga.draw.linear_mask = vga.mem.memmask;
 
 				vga.draw.address *= (Bitu)1u << (Bitu)vga.config.addr_shift; /* NTS: Remember the bizarre 4 x 4 mode most SVGA chipsets do */
+				if (ATI_WidePlanar()) vga.draw.address *= 2u; /* ATI 28800 mode 55h: two planar addresses per character */
 				break;
 			case M_VGA:
 				/* TODO: Various SVGA chipsets have a bit to enable/disable 256KB wrapping */
@@ -7303,6 +7304,7 @@ void VGA_CheckScanLength(void) {
 		case M_EGA:
 		case M_LIN4:
 			vga.draw.address_add=vga.config.scan_len*(8u<<(unsigned int)vga.config.addr_shift);
+			if (ATI_WidePlanar()) vga.draw.address_add *= 2u; /* ATI 28800 mode 55h: offset counts 4 bytes */
 			break;
 		case M_PACKED4:
 			vga.draw.address_add=vga.config.scan_len*(8u<<ATI_PackedAddressShift());
@@ -8282,6 +8284,14 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 					pix_per_char = 16;
 					VGA_DrawLine = VGA_Draw_ATI_4Color_Xlat32_Line;
 					VGA_DrawRawLine = NULL;
+					bpp = 32;
+				}
+				else if (ATI_WidePlanar()) {
+					/* ATI 28800 mode 55h: 16 pixels, two planar addresses, per character clock */
+					pix_per_char = 16;
+					vga.draw.blocks = width * 2u;
+					VGA_DrawLine = VGA_Draw_VGA_Planar_Xlat32_Line;
+					VGA_DrawRawLine = VGA_RawDraw_VGA_Planar_Xlat32_Line;
 					bpp = 32;
 				}
 				else if (IS_EGA_ARCH) {

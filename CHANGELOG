@@ -1,4 +1,15 @@
 Next version:
+  - [AI] ATI VGA Wonder+ (machine=svga_ati_vgawonderplus): ROM paging,
+    so a 64KB 28800 BIOS such as the ATI VGA Wonder XL BIOS runs: only
+    C000:0000-7FFF is decoded and A4h/A5h page 4KB of the ROM into each
+    of C000:4000-7FFF. With it the XL BIOS sets its extended modes, and
+    DOSBox-X's own VGA BIOS now uses the XL BIOS register values for the
+    graphics modes, adding mode 55h (1024x768 16-color planar, B3h bit 6)
+    and mode 6Ah (800x600 16-color). Modes 54h, 55h, 61h-63h, 65h, 67h
+    and 6Ah draw the same with both BIOSes. (joncampbell123)
+  - [AI] VGA: planar (unchained) memory writes go through the write bank,
+    not the read bank, for SVGA chipsets with separate read and write
+    banks. (joncampbell123)
   - [AI] ATI VGA Wonder+ (ATI 28800-2, machine=svga_ati_vgawonderplus)
     emulation. Same as the VGA Wonder apart from the 28800 registers: the
     extended 256-color mode is B0h bit 5 only (8 bytes per CRTC address),

@@ -587,6 +587,10 @@ public:
 	static INLINE PhysPt map(const PhysPt addr) {
 		return (PAGING_GetPhysicalAddress(addr)&vgapages.mask)+(PhysPt)vga.svga.bank_read_full; /* masking with vga.mem.memmask>>2 not necessary */
 	}
+	/* writes go through the write bank (SVGA chipsets with separate read and write banks, such as the ATI 28800) */
+	static INLINE PhysPt map_w(const PhysPt addr) {
+		return (PAGING_GetPhysicalAddress(addr)&vgapages.mask)+(PhysPt)vga.svga.bank_write_full;
+	}
 
 	static INLINE uint8_t readHandler8(PhysPt addr) {
 		return VGA_Generic_Read_Handler(addr, addr, vga.config.read_map_select);
@@ -611,7 +615,7 @@ public:
 		else if (sizeof(T) == 2) /* split 16-bit to two 8-bit */
 			{ do_write<uint8_t>(a,uint8_t(v)); do_write<uint8_t>(a+1,uint8_t(v >> (T)8u)); }
 		else
-			writeHandler8(map(a),v);
+			writeHandler8(map_w(a),v);
 	}
 
 	uint8_t readb(PhysPt addr) override {
@@ -646,6 +650,9 @@ public:
 	static INLINE PhysPt map(const PhysPt addr) {
 		return ((PAGING_GetPhysicalAddress(addr)&vgapages.mask)+(PhysPt)vga.svga.bank_read_full)&(vga.mem.memmask>>2u);
 	}
+	static INLINE PhysPt map_w(const PhysPt addr) {
+		return ((PAGING_GetPhysicalAddress(addr)&vgapages.mask)+(PhysPt)vga.svga.bank_write_full)&(vga.mem.memmask>>2u);
+	}
 
 	static INLINE void writeHandler8(PhysPt addr, uint8_t val) {
 		vga_vram_write_trigger_update_planar_mem(addr);
@@ -659,7 +666,7 @@ public:
 		else if (sizeof(T) == 2) /* split 16-bit to two 8-bit */
 			{ do_write<uint8_t>(a,uint8_t(v)); do_write<uint8_t>(a+1,uint8_t(v >> (T)8u)); }
 		else
-			writeHandler8(map(a),v);
+			writeHandler8(map_w(a),v);
 	}
 
 	void writeb(PhysPt addr, uint8_t val) override {

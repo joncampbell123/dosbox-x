@@ -878,6 +878,7 @@ bool VGA_DetermineMode_IsDCGA(void);
 bool ATI_Packed4(void);
 bool ATI_4Color(void);
 bool ATI_WideCharClock(void);
+bool ATI_WidePlanar(void);
 unsigned int ATI_PackedAddressShift(void);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);

@@ -44,7 +44,8 @@
  * start bit 16, with bit 17 in A3h bit 4. B2h has a read bank in bits 5-7 and 0 when BEh bit 3 enables
  * separate read and write banks. Interlace is BEh bit 1. The clock comes from the 18810 clock chip,
  * selected with B9h bit 1 and BEh bit 4 (see GetClock_ATI). B3h bit 6 is the 1024x768 16-color planar
- * mode (not emulated). */
+ * mode 55h (16 pixels and two planar addresses per character clock). A 64KB ROM is paged into
+ * C000:4000-7FFF in 4KB pages through A4h/A5h (see ATI_UpdateROMPages). */
 
 #include <assert.h>
 
@@ -59,6 +60,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <string>
+#include <vector>
 #include <stdio.h>
 
 /* 93C46 serial EEPROM (64 x 16 bits) on the VGA Wonder, wired to 1CEh index B3h bits 0-3 (data in, clock,
@@ -211,8 +213,14 @@ static inline bool ATI_256Color(void) {
 	return (ATIReg(0xB0) & (ati28800 ? 0x20u : 0x26u)) != 0;
 }
 
-bool ATI_Packed4(void) { /* 16-color packed pixels, two per byte, mode 65h */
-	return svgaCard == SVGA_ATI && (ATIReg(0xB6) & 0x10u) != 0;
+bool ATI_Packed4(void) { /* 16-color packed pixels, two per byte, mode 65h (B6h bit 4 with B0h bit 5) */
+	return svgaCard == SVGA_ATI && (ATIReg(0xB6) & 0x10u) != 0 && (ATIReg(0xB0) & 0x20u) != 0;
+}
+
+/* 28800 1024x768 16-color planar mode 55h: B3h bit 6, 16 pixels (two planar addresses) per character
+ * clock, the offset register counts 4 bytes instead of 2 */
+bool ATI_WidePlanar(void) {
+	return svgaCard == SVGA_ATI && ati28800 && (ATIReg(0xB3) & 0x40u) != 0;
 }
 
 bool ATI_4Color(void) { /* 1024x768 4-color planar mode 67h */
@@ -262,11 +270,13 @@ void VGA_DAC_UpdateColorPalette();
 void DetermineMode_ATI(void) {
 	static bool last_4color = false;
 	/* the extended modes have no 256KB wrap and use linear (not chain-4 interleaved) memory */
-	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u));
+	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u) || ATI_WidePlanar());
 
 	if (vga.attr.mode_control & 1) {
-		if (ATIReg(0xB6) & 0x10u)
+		if (ATI_Packed4())
 			VGA_SetMode(M_PACKED4);
+		else if (ATI_WidePlanar())
+			VGA_SetMode(M_LIN4);
 		else if (ATIReg(0xB6) & 0x08u)
 			VGA_SetMode(M_LIN4); /* drawn with the 4-color renderer, see ATI_4Color() */
 		else if (ATI_256Color())
@@ -335,6 +345,28 @@ void SetClock_ATI(Bitu /*which*/,Bitu /*target*/) {
 }
 
 /*----------------------------------------------------------------------------------------------------*/
+/* ROM paging (28800): with a 64KB ROM only C000:0000-7FFF is decoded. Registers A4h and A5h hold four 4-bit
+ * page numbers for the 4KB slots at C000:4000, 5000, 6000 and 7000 (A4h bits 0-3, 4-7, A5h bits 0-3,
+ * 4-7). The power-on value 54h/76h maps the first 32KB of the ROM. The ATI VGA Wonder XL BIOS pages its
+ * extended mode tables into slots 6 and 7 (each of its pages ends with its page and slot number). */
+
+static std::vector<uint8_t> ati_rom_image;
+
+void ATI_SetPagedROM(const unsigned char *rom,size_t size) {
+	ati_rom_image.assign(rom,rom+size);
+}
+
+static void ATI_UpdateROMPages(void) {
+	if (ati_rom_image.size() < 0x10000u) return;
+	const uint8_t pages[4] = {
+		(uint8_t)(ATIReg(0xA4) & 0xFu), (uint8_t)(ATIReg(0xA4) >> 4u),
+		(uint8_t)(ATIReg(0xA5) & 0xFu), (uint8_t)(ATIReg(0xA5) >> 4u)
+	};
+	for (unsigned int slot=0;slot < 4;slot++)
+		memcpy((char*)MemBase+0xC4000+(slot*0x1000u),&ati_rom_image[pages[slot]*0x1000u],0x1000u);
+}
+
+/*----------------------------------------------------------------------------------------------------*/
 /* I/O */
 
 Bitu ATIExtIndex_Read(Bitu /*port*/, Bitu /*len*/) {
@@ -387,6 +419,10 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 		case 0xA3:
 			if (ati28800) ATI_UpdateDisplayStart();
 			break;
+		case 0xA4:
+		case 0xA5:
+			if (ati28800 && old != val) ATI_UpdateROMPages();
+			break;
 		case 0xBE:
 			if (ati28800) {
 				ATI_UpdateBank();
@@ -398,6 +434,7 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 			break;
 		case 0xB3:
 			ATI_EEPROM_Write((uint8_t)val);
+			if (ati28800 && ((old ^ val) & 0x40u)) { VGA_DetermineMode(); VGA_StartResize(); }
 			break;
 		case 0xB6:
 			if ((old ^ val) & 0x18u) { VGA_DetermineMode(); VGA_StartResize(); }
@@ -476,7 +513,50 @@ struct ATIModeSet {
 	uint8_t		b9,be;
 };
 
+/* Register values of the ATI VGA Wonder XL BIOS (28800-5) for its graphics modes, the 28800 modes on this
+ * card. B0h without the XL memory size bits 3-4 (FinishSetMode_ATI sets the VGA Wonder+ memory size bit).
+ * The XL BIOS has no 132-column text modes for the multisync monitor, those come from the 18800 table. */
+static const ATIModeSet ati28800_mode_regs[] = {
+	{ { 0x54, 100,42,14, 0x0000, 0x23, {0x01,0x0f,0x00,0x16},
+	    {0x7f,0x63,0x65,0x9d,0x6b,0x9c,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2c,0x8e,0x2b,0x32,0x0f,0x32,0x34,0xe7,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x01,0x00,0x00,0x00,0x08,0x00,0x00 }, 0x3b,0x20 },
+	{ { 0x55, 128,48,16, 0x0000, 0x2F, {0x01,0x0f,0x00,0x06},
+	    {0x4a,0x3f,0x40,0x8c,0x43,0x0e,0x32,0xfd,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0xff,0x20,0x0f,0x05,0x2d,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x00,0x40,0x00,0x40,0x88,0x19,0x00 }, 0x3b,0x3a },
+	{ { 0x61,  80,25,16, 0x0000, 0x63, {0x01,0x0f,0x00,0x0a},
+	    {0x5f,0x4f,0x50,0x82,0x54,0x80,0xbf,0x1f,0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0x9c,0x8e,0x8f,0x28,0x1f,0x96,0xb9,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x20,0x00,0x00,0x00,0x08,0x04,0x40 }, 0x3b,0x30 },
+	{ { 0x62,  80,30,16, 0x0000, 0xE3, {0x01,0x0f,0x00,0x0a},
+	    {0x5f,0x4f,0x50,0x82,0x54,0x80,0x0b,0x3e,0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0xea,0x8c,0xdf,0x28,0x00,0xe7,0x04,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x20,0x00,0x00,0x00,0x08,0x04,0x40 }, 0x3b,0x30 },
+	{ { 0x63, 100,42,14, 0x0000, 0x23, {0x01,0x0f,0x00,0x1a},
+	    {0x7f,0x63,0x65,0x9d,0x6b,0x9c,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2c,0x8e,0x2b,0x32,0x0f,0x32,0x34,0xe7,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x21,0x00,0x00,0x00,0x08,0x04,0x00 }, 0x3b,0x20 },
+	{ { 0x65, 128,48,16, 0x0000, 0x2F, {0x01,0x0f,0x00,0x0a},
+	    {0x4a,0x3f,0x40,0x8c,0x43,0x0e,0x32,0xfd,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0xff,0x20,0x0f,0x05,0x2d,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x20,0x40,0x00,0x00,0x88,0x1c,0x00 }, 0x3b,0x32 },
+	{ { 0x67, 128,48,16, 0x0000, 0x2F, {0x01,0x0f,0x00,0x06},
+	    {0x4a,0x3f,0x40,0x8c,0x43,0x0e,0x32,0xfd,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0xff,0x20,0x0f,0x05,0x2d,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x00,0x40,0x00,0x00,0x08,0x08,0x00 }, 0x3b,0x32 },
+	{ { 0x6A, 100,42,14, 0x0000, 0x23, {0x01,0x0f,0x00,0x16},
+	    {0x7f,0x63,0x65,0x9d,0x6b,0x9c,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2c,0x8e,0x2b,0x32,0x0f,0x32,0x34,0xe7,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x01,0x00,0x00,0x00,0x08,0x00,0x00 }, 0x3b,0x20 },
+
+};
+
+/* all extended modes, in the order of the ROM mode tables */
+static const uint8_t ati_ext_modes[] = { 0x23,0x27,0x33,0x37,0x54,0x55,0x5B,0x61,0x62,0x63,0x65,0x67,0x6A };
+
 static bool ATI_GetModeSet(Bitu mode,ATIModeSet &ms) {
+	if (ati28800) {
+		for (size_t i=0;i < sizeof(ati28800_mode_regs)/sizeof(ati28800_mode_regs[0]);i++) {
+			if (ati28800_mode_regs[i].r.mode == mode) {
+				ms = ati28800_mode_regs[i];
+				return true;
+			}
+		}
+	}
+
 	const ATIModeRegs *m = ATI_FindModeRegs(mode);
 	if (m == NULL) return false;
 
@@ -485,7 +565,7 @@ static bool ATI_GetModeSet(Bitu mode,ATIModeSet &ms) {
 	ms.be = 0x00;
 
 	if (ati28800) {
-		/* No VGA Wonder+ BIOS to take the values from. The 28800 is programmed like the 18800, except:
+		/* 132-column and 80x30 text: the 28800 is programmed like the 18800, except:
 		 * - clock: the same frequency from the 18810 clock chip (B9h bit 1, BEh bit 4) instead of the
 		 *   18800 clock select (B2h bit 6), with the same divider
 		 * - interlace: BEh bit 1 instead of B2h bit 0
@@ -576,6 +656,7 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 }
 
 bool AcceptsMode_ATI(Bitu mode) {
+	if (!ati28800 && (mode == 0x55 || mode == 0x6A)) return false; /* 28800 modes */
 	return VideoModeMemSize(mode) <= vga.mem.memsize;
 }
 
@@ -584,12 +665,12 @@ bool AcceptsMode_ATI(Bitu mode) {
 static RealPt ati_mode_tables = 0;
 
 Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase) {
-	const size_t count = sizeof(ati_mode_regs)/sizeof(ati_mode_regs[0]);
+	const size_t count = sizeof(ati_ext_modes);
 
 	ati_mode_tables = rbase;
 	for (size_t i=0;i < count;i++) {
 		ATIModeSet ms;
-		ATI_GetModeSet(ati_mode_regs[i].mode,ms);
+		if (!ATI_GetModeSet(ati_ext_modes[i],ms)) continue; /* 28800 modes on the 18800 */
 		const ATIModeRegs &m = ms.r;
 		const PhysPt t = base + (PhysPt)(i * 0x40u);
 		static const uint8_t palette16[16] = {0x00,0x01,0x02,0x03,0x04,0x05,0x14,0x07,0x38,0x39,0x3a,0x3b,0x3c,0x3d,0x3e,0x3f};
@@ -605,7 +686,7 @@ Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase) {
 		static const uint8_t palettemono[16] = {0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x10,0x18,0x18,0x18,0x18,0x18,0x18,0x18};
 		const uint8_t *pal;
 		if (!(m.misc & 1u)) pal = palettemono;                                     /* 27h, 37h */
-		else if ((m.b0 & 0x26u) || (m.b6 & 0x18u)) pal = NULL;                     /* identity: 256-color, 65h, 67h */
+		else if ((m.b0 & (ati28800 ? 0x20u : 0x26u)) || (m.b6 & 0x18u) == 0x08u) pal = NULL; /* identity: 256-color, 65h, 67h */
 		else pal = palette16;
 		for (unsigned int j=0;j < 16;j++) phys_writeb(t+0x23+j,pal ? pal[j] : (uint8_t)j);
 		phys_writeb(t+0x33,m.attr10);
@@ -619,9 +700,10 @@ Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase) {
 }
 
 RealPt ATI_GetModeTable(Bitu mode) {
-	if (ati_mode_tables == 0) return 0;
-	for (size_t i=0;i < sizeof(ati_mode_regs)/sizeof(ati_mode_regs[0]);i++) {
-		if (ati_mode_regs[i].mode == mode)
+	ATIModeSet ms;
+	if (ati_mode_tables == 0 || !ATI_GetModeSet(mode,ms)) return 0;
+	for (size_t i=0;i < sizeof(ati_ext_modes);i++) {
+		if (ati_ext_modes[i] == mode)
 			return RealMake(RealSeg(ati_mode_tables),(uint16_t)(RealOff(ati_mode_tables) + i * 0x40u));
 	}
 	return 0;
@@ -690,7 +772,11 @@ void SVGA_Setup_ATI(void) {
 	ATIReg(0xB8) = 0x40;
 	ATIReg(0xB9) = ati28800 ? 0x3A : 0x38;
 	ATIReg(0xBA) = 0x0B;
-	if (ati28800) ATIReg(0xBE) = 0x10;
+	if (ati28800) {
+		ATIReg(0xBE) = 0x10;
+		ATIReg(0xA4) = 0x54; /* ROM pages: the first 32KB */
+		ATIReg(0xA5) = 0x76;
+	}
 	if (ati28800 && vga.mem.memsize >= (512*1024)) ATIReg(0xB0) = 0x10;
 	if (ati28800)
 		ATIReg(0xBB) = 0x05; /* multisync monitor (bit 4 is monitor type bit 4 on the 28800) */
