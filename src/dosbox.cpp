@@ -2879,6 +2879,13 @@ void DOSBOX_SetupConfigSections(void) {
             "games that got the command byte wrong (MFX Transgression 2) or any other demo that is\n"
             "not rendering highcolor 16bpp correctly.");
 
+    Pbool = secprop->Add_bool("tseng extension key",Property::Changeable::WhenIdle,true);
+    Pbool->Set_help("Tseng ET3000/ET4000: emulate the KEY that protects the extended registers. Writing 03h to\n"
+            "port 3BFh, then A0h to 3D8h (3B8h in monochrome modes) unlocks them, 29h to 3D8h locks them again.\n"
+            "The Tseng BIOS and DOSBox-X's own BIOS lock them after a mode set. Set to false for the older\n"
+            "DOSBox-X behavior where the extended registers are always accessible, for programs that\n"
+            "use them without unlocking them first.");
+
     Pbool = secprop->Add_bool("vga fill active memory",Property::Changeable::WhenIdle,false);
     Pbool->Set_help("If set, DOSBox-X will fill inactive video memory regions with RAM rather than mapping them as empty. This allows the ETen Chinese DOS system (e.g. ET16V and ET24VA) to run.");
 

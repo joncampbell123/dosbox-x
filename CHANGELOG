@@ -1,4 +1,16 @@
 Next version:
+  - [AI] Tseng ET3000 and ET4000: the KEY that protects the extended
+    registers is emulated. Writing 03h to port 3BFh and then A0h to 3D8h
+    (3B8h with a monochrome CRTC) unlocks them, 29h locks them again;
+    while locked, writes to ET4000 CRTC 31h, 32h, 34h-37h, 3Fh, TS 6, 7
+    and ATC 16h, 17h, and ET3000 CRTC 24h are ignored (reads still work,
+    the Tseng BIOSes read CRTC 37h and 24h while locked). As the Tseng
+    BIOSes do, DOSBox-X's own BIOS locks them after a mode set. The new
+    [video] option "tseng extension key=false" keeps them unlocked, as
+    before, for programs that use them without unlocking them first.
+    The ET4000 BIOSes no longer start in monochrome mode 7: monitor
+    sensing through the DAC comparator (3C2h bit 4) now works on the
+    Tseng cards too. (joncampbell123)
   - [AI] Tseng ET3000 and ET4000, checked against the Tseng ET3000 BIOS
     V8.00X and the ET4000 BIOSes V1.1, V1.21, V8.01X and V8.06X: the
     Tseng ET3000 BIOS now sets up the card for a VGA monitor (the feature

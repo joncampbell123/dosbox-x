@@ -35,11 +35,53 @@ extern bool vga_enable_3C6_ramdac;
 extern bool vga_sierra_lock_565;
 
 extern unsigned int vbe_window_granularity;
+extern bool tseng_extension_key;
+
+/* The Tseng KEY: the extended registers can be written only after 03h was written to 3BFh and then A0h to
+ * 3D8h (3B8h if the CRTC is at 3B4h). 29h written there locks them again. The Tseng BIOSes unlock them
+ * for a mode set and lock them at the end (ET4000 V8.01X: 1038h/1050h, ET3000 V8.00X: 6D9h). Protected:
+ * ET4000 CRTC 31h, 32h, 34h-37h, 3Fh, TS 6, 7, ATC 16h, 17h. ET3000 CRTC 24h (the only register the
+ * ET3000 BIOS unlocks for). Only writes are locked out: the BIOSes read CRTC 37h (ET4000) and 24h (ET3000)
+ * while locked. "tseng extension key=false" keeps them unlocked. */
+static uint8_t tseng_p3bf = 0;
+static bool tseng_key_unlocked = false;
+
+static inline bool tseng_ext_unlocked(void) {
+    return tseng_key_unlocked || !tseng_extension_key;
+}
+
+static void tseng_ext_locked_access(const char *what,Bitu reg) {
+    LOG(LOG_VGAMISC,LOG_DEBUG)("Tseng: %s index %02Xh while the KEY is locked, ignored",what,(int)reg);
+}
+
+static void write_p3bf_tseng(Bitu port,Bitu val,Bitu iolen) {
+    (void)port;
+    (void)iolen;
+    tseng_p3bf = (uint8_t)val;
+}
+
+static void write_p3x8_tseng(Bitu port,Bitu val,Bitu iolen) {
+    (void)iolen;
+    /* only the port of the current CRTC address (3D8h color, 3B8h mono) */
+    if (((vga.misc_output & 1) ? 0x3d8u : 0x3b8u) != port) return;
+    if (val == 0xa0) {
+        if (tseng_p3bf == 0x03) tseng_key_unlocked = true;
+    }
+    else if (val == 0x29) {
+        tseng_key_unlocked = false;
+    }
+}
+
+static void Tseng_RegisterKeyPorts(void) {
+    IO_RegisterWriteHandler(0x3bf,write_p3bf_tseng,IO_MB);
+    IO_RegisterWriteHandler(0x3b8,write_p3x8_tseng,IO_MB);
+    IO_RegisterWriteHandler(0x3d8,write_p3x8_tseng,IO_MB);
+    tseng_p3bf = 0;
+    tseng_key_unlocked = false;
+}
 
 // Tseng ET4K data
 typedef struct {
-    uint8_t extensionsEnabled;
-
 // Current DAC mode
     uint8_t hicolorDACcmdmode;
 // HiColor DAC control register. See comments below. Only bits 5-7 are emulated, close to SC11485 version.
@@ -66,7 +108,7 @@ typedef struct {
     Bitu biosMode;
 } SVGA_ET4K_DATA;
 
-static SVGA_ET4K_DATA et4k = { 1,0,0,0,0,0,0,0,0,0,0, 0,0, 0,0,
+static SVGA_ET4K_DATA et4k = { 0,0,0,0,0,0,0,0,0,0, 0,0, 0,0,
                              { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}, 0 };
 
 #define STORE_ET4K(port, index) \
@@ -239,8 +281,10 @@ static void Tseng_WriteModeRegs(Bitu crtc_base,const TsengModeRegs *m,const uint
 
 void write_p3d5_et4k(Bitu reg,Bitu val,Bitu iolen) {
     (void)iolen;//UNUSED
-    if(!et4k.extensionsEnabled && reg!=0x33)
+    if (!tseng_ext_unlocked() && reg!=0x33) {
+        tseng_ext_locked_access("CRTC write",reg);
         return;
+    }
 
     switch(reg) {
     /*
@@ -367,8 +411,6 @@ void write_p3d5_et4k(Bitu reg,Bitu val,Bitu iolen) {
 
 Bitu read_p3d5_et4k(Bitu reg,Bitu iolen) {
     (void)iolen;//UNUSED
-    if (!et4k.extensionsEnabled && reg!=0x33)
-        return 0x0;
     switch(reg) {
     RESTORE_ET4K(3d4, 31);
     RESTORE_ET4K(3d4, 32);
@@ -387,6 +429,10 @@ Bitu read_p3d5_et4k(Bitu reg,Bitu iolen) {
 
 void write_p3c5_et4k(Bitu reg,Bitu val,Bitu iolen) {
     (void)iolen;//UNUSED
+    if (!tseng_ext_unlocked()) {
+        tseng_ext_locked_access("TS write",reg);
+        return;
+    }
     switch(reg) {
     /*
     3C4h index  6  (R/W): TS State Control
@@ -441,6 +487,10 @@ Bitu read_p3cd_et4k(Bitu port,Bitu iolen) {
 
 void write_p3c0_et4k(Bitu reg,Bitu val,Bitu iolen) {
     (void)iolen;//UNUSED
+    if (!tseng_ext_unlocked()) {
+        tseng_ext_locked_access("ATC write",reg);
+        return;
+    }
     switch(reg) {
     /* 3c0 index 16h: ATC Miscellaneous
        bit 7: bypass the internal palette
@@ -517,6 +567,7 @@ static void set_clock_index_et4k(Bitu index) {
 }
 
 void FinishSetMode_ET4K(Bitu crtc_base, VGA_ModeExtraData* modeData) {
+    tseng_key_unlocked = true; // as the Tseng BIOS: unlock, set the mode, lock
     // Note that switching to a mode always puts the DAC in 15-bit color. An extra BIOS call is necessary to switch to 16-bit color.
     // We are also forcing the mode back to work exactly the way it did on the real hardware
     if (modeData->modeNo & 0x200u) {
@@ -595,6 +646,8 @@ void FinishSetMode_ET4K(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 //    vga.vmemwrap = vga.mem.memsize;
 
     VGA_SetupHandlers();
+
+    tseng_key_unlocked = false; // lock the extended registers, as the Tseng BIOS does
 }
 
 void DetermineMode_ET4K() {
@@ -791,6 +844,7 @@ void INT10Extensions_ET4K() {
 extern bool VGA_BIOS_use_rom;
 
 void SVGA_Setup_TsengET4K(void) {
+    Tseng_RegisterKeyPorts();
     svga.write_p3d5 = &write_p3d5_et4k;
     svga.read_p3d5 = &read_p3d5_et4k;
     svga.write_p3c5 = &write_p3c5_et4k;
@@ -882,6 +936,10 @@ static SVGA_ET3K_DATA et3k = { 0,0,0,0,0,0,0,0,0,0, 0,0, 0,0, {0,0,0,0,0,0,0,0},
 
 void write_p3d5_et3k(Bitu reg,Bitu val,Bitu iolen) {
     (void)iolen;//UNUSED
+    if (reg == 0x24 && !tseng_ext_unlocked()) {
+        tseng_ext_locked_access("CRTC write",reg);
+        return;
+    }
     switch(reg) {
     // 3d4 index 1bh-21h: Hardware zoom control registers
     // I am not sure if there was a piece of software that used these.
@@ -1101,6 +1159,7 @@ static void set_clock_index_et3k(Bitu index) {
 }
 
 void FinishSetMode_ET3K(Bitu crtc_base, VGA_ModeExtraData* modeData) {
+    tseng_key_unlocked = true; // as the Tseng BIOS: unlock, set the mode, lock
     et3k.biosMode = modeData->modeNo;
 
     IO_Write(0x3cd, 0x40); // both banks to 0, 64K bank size
@@ -1170,6 +1229,8 @@ void FinishSetMode_ET3K(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 //    vga.vmemwrap = vga.mem.memsize;
 
     VGA_SetupHandlers();
+
+    tseng_key_unlocked = false; // lock the extended registers, as the Tseng BIOS does
 }
 
 /* ET3000 high resolution 256-color mode (BIOS modes 2Dh, 2Eh, 30h): 256 colors (graphics controller mode
@@ -1220,6 +1281,7 @@ bool AcceptsMode_ET3K(Bitu mode) {
 }
 
 void SVGA_Setup_TsengET3K(void) {
+    Tseng_RegisterKeyPorts();
     svga.write_p3d5 = &write_p3d5_et3k;
     svga.read_p3d5 = &read_p3d5_et3k;
     svga.write_p3c5 = &write_p3c5_et3k;

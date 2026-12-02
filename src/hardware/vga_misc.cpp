@@ -201,13 +201,15 @@ static Bitu read_p3c2(Bitu port,Bitu iolen) {
 		retval = (svgaCard == SVGA_TsengET3K) ? 0x00 : 0x60;
 	}
 
-	if (IS_VGA_ARCH && svgaCard == SVGA_ATI) {
+	if (IS_VGA_ARCH && (svgaCard == SVGA_ATI || svgaCard == SVGA_TsengET4K || svgaCard == SVGA_TsengET3K)) {
 		extern bool ATI_SwitchSense(uint8_t &bit);
 		uint8_t bit = 0;
-		if (ATI_SwitchSense(bit)) {
+		if (svgaCard == SVGA_ATI && ATI_SwitchSense(bit)) {
 			retval |= bit;
 		}
 		else {
+			/* The Tseng ET4000 BIOSes sense the monitor the same way at POST and set up mode 7 for a
+			 * monochrome monitor if the bit does not behave as it does with a color monitor. */
 			/* The ATI VGA Wonder BIOS senses the monitor at POST from bit 4 with the DAC comparator, the
 			 * way the IBM VGA BIOS does: with the PEL mask at 0 the whole screen shows DAC entry 0. A color
 			 * analog monitor loads all three guns so the bit reads 1 while R, G and B are below the
@@ -215,7 +217,7 @@ static Bitu read_p3c2(Bitu port,Bitu iolen) {
 			 * the analog connector (machine=svga_ati_egavgawonder: EGA monitor on the 9-pin connector)
 			 * the outputs are not terminated and come out at about twice the level. */
 			const RGBEntry &c = vga.dac.rgb[0];
-			const unsigned int m = (atiCard == ATI_EGAVGAWonder) ? 2u : 1u;
+			const unsigned int m = (svgaCard == SVGA_ATI && atiCard == ATI_EGAVGAWonder) ? 2u : 1u;
 			if (c.red*m < 0x20u && c.green*m < 0x20u && c.blue*m < 0x20u) retval |= 0x10;
 		}
 	}
