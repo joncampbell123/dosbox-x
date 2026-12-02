@@ -95,14 +95,23 @@ void KioskUI::ApplyTheme(const std::string& theme_name) {
 }
 
 bool KioskUI::InitializeContext() {
-    return InitializeContext(KioskManager::GetInstance().GetContext());
+    // Keeps the manager already attached (Initialize / InitializeBackend call this)
+    return InitializeContext(m_manager ? *m_manager : KioskManager::GetInstance());
 }
 
-// Not for static teardown: m_core points into the process-wide KioskCore, and the fallback
-// would re-enter KioskManager's destroyed singleton. Nothing reaches here then (~KioskManager detaches the frontend
-// first, and ~KioskUI -> Shutdown() never asks for the context).
+// Not for static teardown: m_manager may be the process-wide manager, and the fallback would
+// re-enter its destroyed singleton. Nothing reaches here then (~KioskManager detaches the
+// frontend first, and ~KioskUI -> Shutdown() never asks for the manager).
+KioskManager& KioskUI::GetManager() const {
+    return m_manager ? *m_manager : KioskManager::GetInstance();
+}
+
 const KioskContext& KioskUI::GetCoreContext() const {
-    return m_core ? *m_core : KioskManager::GetInstance().GetContext();
+    return GetManager().GetContext();
+}
+
+KioskManager& KioskUI::Manager() {
+    return GetInstance().GetManager();
 }
 
 const KioskContext& KioskUI::Core() {
@@ -110,29 +119,27 @@ const KioskContext& KioskUI::Core() {
 }
 
 bool KioskUI::SaveConfig(const KioskConfigRecord& cfg) {
-    KioskManager& mgr = KioskManager::GetInstance();
-    KioskDatabase& db = GetCoreContext().db;
-    // KioskManager reads its config from its own core only (it does not take a context yet)
-    if (&db != &mgr.GetContext().db) return false;
-    if (!db.UpdateConfig(cfg)) return false;
+    KioskManager& mgr = GetManager();
+    if (!mgr.GetContext().db.UpdateConfig(cfg)) return false;
     mgr.ReloadConfig();
     InvalidateCatalogCache();
     return true;
 }
 
-bool KioskUI::InitializeContext(const KioskContext& ctx) {
-    if (m_core != &ctx) {
+bool KioskUI::InitializeContext(KioskManager& manager) {
+    if (m_manager != &manager) {
         // The staleness checks compare generation sums, which cannot tell two databases apart, so
-        // forget what was loaded from the old core: no sum is 0 (the local counters start at 1),
-        // and no config generation reaches UINT64_MAX
-        m_core = &ctx;
+        // forget what was loaded from the old manager's core: no sum is 0 (the local counters
+        // start at 1), and no config generation reaches UINT64_MAX
+        m_manager = &manager;
         m_loaded_generation = 0;
         m_loaded_config_generation = UINT64_MAX;
         m_settings_draft_loaded = false;
         InvalidateCatalogCache();
         ViewWatchdog::GetInstance().ForgetPreview();
         // Open modals and the wizard draft hold ids (targets, caddy bindings, OS, installer
-        // media) from the old core's database; none may be applied to the new one
+        // media) from the old core's database; none may be applied to the new one. (Two managers
+        // on one core also reset here: harmless, and only tests build a second manager.)
         ViewCarousel::GetInstance().ResetTransientModals();
         ViewWizard::GetInstance().Reset();
     }
@@ -201,6 +208,7 @@ void KioskUI::ShutdownBackend() {
 
 void KioskUI::Shutdown() {
     ShutdownBackend();
+    m_manager = nullptr; // The manager may go away now; the next attach resets the views
     if (m_context_initialized) {
         ImGui::DestroyContext();
         m_context_initialized = false;
@@ -222,7 +230,7 @@ bool KioskUI::ProcessEvent(const SDL_Event* event) {
         handled = ImGui_ImplSDL2_ProcessEvent(event);
     }
 
-    if (KioskManager::GetInstance().GetState() == KioskState::STATE_SHELL_INTERACTIVE) {
+    if (GetManager().GetState() == KioskState::STATE_SHELL_INTERACTIVE) {
         const bool want_text = m_context_initialized ? ImGui::GetIO().WantTextInput : false;
         const bool popup_or_active =
             m_context_initialized &&
@@ -309,14 +317,14 @@ void KioskUI::EnsureCatalogCacheLoaded() {
 
     if (db.IsOpen()) {
         if (!db.GetConfig(m_cached_config)) {
-            m_cached_config = KioskManager::GetInstance().GetConfig();
+            m_cached_config = GetManager().GetConfig();
         }
         m_cached_items = db.GetAllCatalogItems();
         m_cached_machines = db.GetAllMachines();
         m_cached_os_dists = db.GetAllOSDistributions();
         m_cached_media = db.GetAllMedia();
     } else {
-        m_cached_config = KioskManager::GetInstance().GetConfig();
+        m_cached_config = GetManager().GetConfig();
         m_cached_items.clear();
         m_cached_machines.clear();
         m_cached_os_dists.clear();
@@ -630,7 +638,7 @@ void KioskUI::RenderSettingsTab() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Exit Kiosk to Host OS", ImVec2(190.0f, 36.0f))) {
-        KioskManager::GetInstance().RequestApplianceExit();
+        GetManager().RequestApplianceExit();
     }
 }
 
@@ -723,7 +731,7 @@ void KioskUI::RenderInteractiveShell() {
             ImGui::SameLine(0.0f, 12.0f);
         }
         if (ImGui::Button("Quick DOS", ImVec2(95.0f, 30.0f))) {
-            KioskManager::GetInstance().RequestDefaultDosboxLaunch();
+            GetManager().RequestDefaultDosboxLaunch();
         }
 
         const bool is_fs = Kiosk_IsPreBootFullscreen();
@@ -769,7 +777,7 @@ void KioskUI::RenderInteractiveShell() {
                                        ImGui::GetWindowContentRegionMax().x - exit_btn_w));
         }
         if (ImGui::SmallButton("Exit Kiosk")) {
-            KioskManager::GetInstance().RequestApplianceExit();
+            GetManager().RequestApplianceExit();
         }
     }
     ImGui::End();
@@ -791,7 +799,7 @@ void KioskUI::RenderRuntimeOverlayPlaceholder() {
 void KioskUI::CompositeActiveState() {
     if (!m_context_initialized || !m_backend_initialized || !m_window) return;
 
-    KioskState state = KioskManager::GetInstance().GetState();
+    KioskState state = GetManager().GetState();
     if (state != KioskState::STATE_COUNTDOWN_IDLE &&
         state != KioskState::STATE_SHELL_INTERACTIVE &&
         state != KioskState::STATE_RUNTIME_OVERLAY) {
@@ -801,7 +809,7 @@ void KioskUI::CompositeActiveState() {
     UpdateImGuiNavFlagsForState(state);
     NewFrame();
     if (state == KioskState::STATE_COUNTDOWN_IDLE) {
-        RenderCountdownBanner(KioskManager::GetInstance().GetWatchdogRemainingSec());
+        RenderCountdownBanner(GetManager().GetWatchdogRemainingSec());
     } else if (state == KioskState::STATE_SHELL_INTERACTIVE) {
         RenderInteractiveShell();
     } else if (state == KioskState::STATE_RUNTIME_OVERLAY) {
@@ -819,9 +827,9 @@ namespace {
 // The UI side of the core's KioskFrontend port (installed by sdlmain)
 class KioskUiFrontend : public KioskFrontend {
 public:
-    bool InitializeHeadless(const KioskContext& ctx) override {
-        // Creates the ImGui context once; (re)binds the core context every time
-        return KioskUI::GetInstance().InitializeContext(ctx);
+    bool InitializeHeadless(KioskManager& manager) override {
+        // Creates the ImGui context once; (re)attaches the manager every time
+        return KioskUI::GetInstance().InitializeContext(manager);
     }
     void Shutdown() override { KioskUI::GetInstance().Shutdown(); }
     bool HasDisplay() const override { return KioskUI::GetInstance().IsBackendInitialized(); }

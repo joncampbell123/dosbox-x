@@ -13,6 +13,7 @@
 
 struct SDL_Window;
 class KioskFrontend;
+class KioskManager;
 typedef union SDL_Event SDL_Event;
 
 struct KioskThemePalette {
@@ -33,17 +34,22 @@ public:
     static KioskFrontend& GetFrontend();
 
     bool Initialize(SDL_Window* window = nullptr, void* gl_context = nullptr);
-    // Headless setup. The UI reaches the core subsystems through ctx (Phase 9 step 3d-6), which
-    // must outlive it; the no-argument form uses KioskManager's context.
-    bool InitializeContext(const KioskContext& ctx);
+    // Headless setup. The UI serves manager (launches, config, lifecycle) and reaches the core
+    // subsystems through manager's context. manager must stay alive until the UI is attached to
+    // another one or Shutdown() runs. The no-argument form keeps the manager already attached, or
+    // attaches KioskManager::GetInstance(). The host glue (sdlmain: exit and resume polling, the
+    // overlay hotkey) and KioskNotices still talk to the process-wide manager only.
+    bool InitializeContext(KioskManager& manager);
     bool InitializeContext();
-    // The core subsystems: the context given to InitializeContext(), or KioskManager's before that
+    // The manager given to InitializeContext(), or KioskManager::GetInstance() before that
+    KioskManager& GetManager() const;
+    // GetManager().GetContext(): the core subsystems
     const KioskContext& GetCoreContext() const;
-    // GetInstance().GetCoreContext(): how the views (carousel, wizard, watchdog, runtime
-    // overlay) reach the database, library service and USB bridge. Main thread only.
+    // GetInstance().GetManager() / GetCoreContext(): how the views (carousel, wizard, watchdog,
+    // runtime overlay) reach the manager, database, library service and USB bridge. Main thread only.
+    static KioskManager& Manager();
     static const KioskContext& Core();
-    // Writes cfg to this UI's core and has KioskManager reload it. False (nothing written) when
-    // the UI is on a core other than KioskManager's, which would never see the change.
+    // Writes cfg to the manager's core and has the manager reload it. False when the write fails.
     bool SaveConfig(const KioskConfigRecord& cfg);
     bool InitializeBackend(SDL_Window* window, void* gl_context);
     void ShutdownBackend();
@@ -102,7 +108,7 @@ private:
     void RenderSettingsTab();
     void RenderToastOverlay(float delta_sec);
 
-    const KioskContext* m_core = nullptr;    // Set by InitializeContext(); not owned
+    KioskManager* m_manager = nullptr;       // Set by InitializeContext(); not owned
     bool m_context_initialized = false;
     bool m_backend_initialized = false;
     std::atomic<uint64_t> m_cache_generation{1};

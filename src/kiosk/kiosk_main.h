@@ -14,14 +14,26 @@ class KioskFrontend;
 
 class KioskManager {
 public:
+    // The process-wide manager, on KioskCore::Get(). Host glue (sdlmain, BIOS traps, output)
+    // talks to this one.
     static KioskManager& GetInstance();
+    // A manager on another core (tests, tools); ctx must outlive it. Only the process-wide manager
+    // may call Initialize() and run sessions: systemd notifications, live USB polling, the session
+    // runtime directory and files, the guest-session HDD pin, DOSBox-X's globals and
+    // RelaunchIntoInteractiveShell() are process-wide. A second manager serves config, default
+    // boot resolution and launch requests on its own core. A UI attached to it (KioskUI::
+    // InitializeContext) must be moved or shut down before it is destroyed.
+    explicit KioskManager(const KioskContext& ctx);
+    ~KioskManager();
+    KioskManager(const KioskManager&) = delete;
+    KioskManager& operator=(const KioskManager&) = delete;
 
     // Installs the presentation layer (see kiosk_frontend.h); nullptr runs headless. Call on
     // the main thread before Initialize(). The frontend must outlive the next Shutdown().
     void SetFrontend(KioskFrontend* frontend) { m_frontend = frontend; }
     KioskFrontend* GetFrontend() const { return m_frontend; }
 
-    // The core subsystems (see kiosk_context.h). Valid for the whole process lifetime.
+    // The core subsystems (see kiosk_context.h) this manager was built on
     const KioskContext& GetContext() const { return m_ctx; }
 
     bool Initialize(const std::string& db_path, const std::string& base_conf);
@@ -102,22 +114,18 @@ public:
     int GetCompletedSessionCount() const { return m_completed_sessions.load(); }
 
 private:
-    KioskManager();
-    ~KioskManager();
-    KioskManager(const KioskManager&) = delete;
-    KioskManager& operator=(const KioskManager&) = delete;
-
     // Atomically moves to `to` if the current state allows it; logs and returns false otherwise.
     bool TryTransition(KioskState to);
     // Atomically moves from exactly `from` to `to` (compare-and-swap); false if the state differs.
     bool TryTransitionFrom(KioskState from, KioskState to);
 
-    void CleanupSessionArtifactsLocked();
+    // Removes this manager's dispatch volume and session .conf; then the shared session runtime
+    // directory if empty, when it had artifacts or remove_runtime_dir is set
+    void CleanupSessionArtifactsLocked(bool remove_runtime_dir = true);
     void UpdateParsedOverlayHotkeyLocked();
 
-    // The process-wide core's context. First member: binding it constructs KioskCore before
-    // KioskManager finishes constructing, so the core outlives the ~KioskManager() -> Shutdown()
-    // that uses it.
+    // The core's context. For GetInstance() the argument constructs KioskCore before the
+    // manager, so the core outlives the ~KioskManager() -> Shutdown() that uses it.
     const KioskContext& m_ctx;
     KioskFrontend* m_frontend = nullptr; // Main thread only
     mutable std::mutex m_mutex;
@@ -138,6 +146,9 @@ private:
     std::atomic<bool> m_exit_requested;
     std::atomic<KioskShutdownReason> m_last_shutdown_reason;
     std::atomic<int> m_completed_sessions;
+    // This manager took the process-wide guest-session HDD pin (SynthesizeAndPrepareLaunch) and
+    // has not released it; Shutdown() releases only a pin it holds
+    std::atomic<bool> m_holds_guest_pin{false};
 };
 
 #endif // DOSBOX_KIOSK_MAIN_H

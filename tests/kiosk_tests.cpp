@@ -5888,12 +5888,63 @@ TEST(KioskContextTest, ContextRefersToTheCoreSingletons) {
     EXPECT_EQ(&ctx.usb, &KioskUsbBridge::GetInstance());
     // Stable across calls: callers may hold on to the reference
     EXPECT_EQ(&ctx, &KioskManager::GetInstance().GetContext());
-    // The UI uses the context it was initialized with
+    // The UI uses the context of the manager it was attached to
     KioskUI& ui = KioskUI::GetInstance();
     const bool ui_was_initialized = ui.IsInitialized(); // Leave the UI as this test found it
-    EXPECT_TRUE(ui.InitializeContext(ctx));
+    EXPECT_TRUE(ui.InitializeContext(KioskManager::GetInstance()));
     EXPECT_EQ(&ctx, &ui.GetCoreContext());
+    EXPECT_EQ(&KioskManager::GetInstance(), &ui.GetManager());
     if (!ui_was_initialized) ui.Shutdown();
+}
+
+// A manager built on a private core reads its config and default boot target from that core
+// only, and tearing it down leaves the process-wide manager, core and guest-session pin alone
+TEST(KioskCoreTest, PrivateManagerUsesItsOwnCore) {
+    const std::string pinned_image = KioskHost::GetSessionDispatchImagePath() + "_private_mgr_pin.img";
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() {
+            KioskFileSectorDevice::ReleaseGuestSessionPin();
+            std::remove(path.c_str());
+        }
+    } cleanup{pinned_image};
+    {
+        std::ofstream f(pinned_image.c_str(), std::ios::binary | std::ios::trunc);
+        f << "image";
+    }
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    KioskDatabase& global_db = KioskManager::GetInstance().GetContext().db;
+    const uint64_t global_config_gen = global_db.IsOpen() ? global_db.GetConfigGeneration() : 0;
+    const KioskConfigRecord global_cfg = KioskManager::GetInstance().GetConfig();
+    // Stands in for the session the process-wide manager is running
+    ASSERT_TRUE(KioskFileSectorDevice::PinForGuestSession(pinned_image));
+    {
+        KioskManager manager(ctx);
+        EXPECT_EQ(&manager.GetContext(), &ctx);
+        EXPECT_NE(&manager.GetContext(), &KioskManager::GetInstance().GetContext());
+        EXPECT_EQ(manager.GetState(), KioskState::DISABLED);
+
+        MachineRecord m;
+        m.id = "private-manager-machine";
+        m.display_name = "Private Manager Rig";
+        m.archetype_id = KioskArchetypes::DX2_486;
+        ASSERT_TRUE(ctx.db.InsertMachine(m));
+        KioskConfigRecord cfg;
+        ASSERT_TRUE(ctx.db.GetConfig(cfg));
+        cfg.default_boot_action = "SPECIFIC_MACHINE";
+        cfg.default_target_uuid = m.id;
+        ASSERT_TRUE(ctx.db.UpdateConfig(cfg));
+
+        ASSERT_TRUE(manager.ReloadConfig());
+        EXPECT_EQ(manager.GetConfig().default_target_uuid, m.id);
+        EXPECT_EQ(manager.ResolveDefaultBootContext().machine_id, m.id);
+    } // ~KioskManager -> Shutdown(): never initialized and holds no pin
+    EXPECT_TRUE(ctx.db.IsOpen());                                       // Subsystems untouched
+    EXPECT_TRUE(KioskFileSectorDevice::IsPinnedForGuestSession(pinned_image)); // Not its pin
+    EXPECT_EQ(global_db.IsOpen() ? global_db.GetConfigGeneration() : 0, global_config_gen);
+    EXPECT_EQ(KioskManager::GetInstance().GetConfig().default_target_uuid, global_cfg.default_target_uuid);
 }
 
 TEST(KioskCoreTest, GetInstanceReachesTheProcessCore) {
@@ -6463,14 +6514,15 @@ TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
     const size_t global_media_before = global.IsOpen() ? global.GetAllMedia().size() : 0;
     const size_t global_machines_before = global.IsOpen() ? global.GetAllMachines().size() : 0;
 
+    KioskManager manager(ctx); // Never initialized: it runs no session
     KioskUI& ui = KioskUI::GetInstance();
-    // Declared after the core so the UI lets go of it before it is destroyed
+    // Declared after the core and manager so the UI lets go of them before they are destroyed
     struct UiRestore {
         KioskUI& ui;
         bool was_initialized;
         ~UiRestore() {
             ViewWizard::GetInstance().Reset();
-            ui.InitializeContext(KioskManager::GetInstance().GetContext());
+            ui.InitializeContext(KioskManager::GetInstance());
             if (!was_initialized) ui.Shutdown();
         }
     } restore{ui, ui.IsInitialized()};
@@ -6479,7 +6531,8 @@ TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
     ViewWizard& wiz = ViewWizard::GetInstance();
     wiz.Reset();
     wiz.SetInstallerFloppyMediaId("media-from-the-previous-core");
-    ASSERT_TRUE(ui.InitializeContext(ctx));
+    ASSERT_TRUE(ui.InitializeContext(manager));
+    EXPECT_EQ(&KioskUI::Manager(), &manager);
     EXPECT_EQ(&KioskUI::Core(), &ctx);
     EXPECT_EQ(&KioskUI::Core().library, &ctx.library);
     EXPECT_EQ(&KioskUI::Core().usb, &ctx.usb);
@@ -6509,16 +6562,25 @@ TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
     MachineRecord found;
     EXPECT_TRUE(ctx.db.GetMachine(machine_id, found));
 
-    // KioskManager reads its config from its own core only, so a config write from a UI on
-    // another core is refused rather than landing where the manager never looks
+    // Settings and "Set as Default Boot" write to the UI's manager, whose default boot target
+    // follows; the process-wide manager never sees the change
+    const KioskConfigRecord global_cfg_before = KioskManager::GetInstance().GetConfig();
     KioskConfigRecord cfg;
     ASSERT_TRUE(ctx.db.GetConfig(cfg));
     const uint64_t private_config_gen = ctx.db.GetConfigGeneration();
     cfg.default_boot_action = "SPECIFIC_MACHINE";
     cfg.default_target_uuid = machine_id;
-    EXPECT_FALSE(ui.SaveConfig(cfg));
-    EXPECT_EQ(ctx.db.GetConfigGeneration(), private_config_gen);
-    EXPECT_NE(KioskManager::GetInstance().GetConfig().default_target_uuid, machine_id);
+    EXPECT_TRUE(ui.SaveConfig(cfg));
+    EXPECT_GT(ctx.db.GetConfigGeneration(), private_config_gen);
+    EXPECT_EQ(manager.GetConfig().default_target_uuid, machine_id);
+    EXPECT_EQ(manager.ResolveDefaultBootContext().machine_id, machine_id);
+    ui.EnsureCatalogCacheLoaded();
+    EXPECT_EQ(ui.GetCachedConfig().default_target_uuid, machine_id); // Read from the manager's core
+    // The watchdog previews what the UI's manager will boot (it used to read the process-wide one)
+    ViewWatchdog::GetInstance().RefreshPreview();
+    EXPECT_EQ(ViewWatchdog::GetInstance().GetCachedPreview().title, "Private Core Rig");
+    EXPECT_EQ(KioskManager::GetInstance().GetConfig().default_target_uuid, global_cfg_before.default_target_uuid);
+    EXPECT_EQ(KioskManager::GetInstance().GetConfig().default_boot_action, global_cfg_before.default_boot_action);
 
     // The process-wide catalog never sees either
     EXPECT_EQ(global.IsOpen() ? global.GetAllMedia().size() : 0, global_media_before);
@@ -6848,10 +6910,12 @@ public:
     int overlay_entries = 0;
     int device_events = 0;
     const KioskContext* headless_ctx = nullptr;
+    KioskManager* headless_manager = nullptr;
 
-    bool InitializeHeadless(const KioskContext& ctx) override {
+    bool InitializeHeadless(KioskManager& manager) override {
         ++headless_inits;
-        headless_ctx = &ctx;
+        headless_manager = &manager;
+        headless_ctx = &manager.GetContext();
         return true;
     }
     void Shutdown() override { ++shutdowns; }
@@ -6885,6 +6949,7 @@ TEST(KioskFrontendTest, ManagerDrivesTheUiThroughTheInstalledFrontend) {
     ASSERT_TRUE(mgr.Initialize(":memory:", ""));
     EXPECT_EQ(1, fake.headless_inits);
     EXPECT_EQ(&mgr.GetContext(), fake.headless_ctx); // The UI gets the manager's subsystems
+    EXPECT_EQ(&mgr, fake.headless_manager);          // ... and serves that manager
     EXPECT_EQ(1, fake.catalog_changes);
 
     SDL_Event hotplug;

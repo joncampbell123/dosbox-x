@@ -75,7 +75,7 @@ bool ViewCarousel::HandleAction(KioskHubTab active_tab, KioskInputAction action)
         int& sel = (active_tab == KioskHubTab::GAMES) ? m_selected_game_idx : m_selected_app_idx;
         if (items.empty()) {
             if (action == KioskInputAction::ACTION_CONFIRM) {
-                KioskManager::GetInstance().RequestDefaultDosboxLaunch();
+                KioskUI::Manager().RequestDefaultDosboxLaunch();
                 return true;
             }
             return false;
@@ -93,7 +93,7 @@ bool ViewCarousel::HandleAction(KioskHubTab active_tab, KioskInputAction action)
             return true;
         }
         if (action == KioskInputAction::ACTION_CONFIRM) {
-            KioskManager::GetInstance().RequestLaunchItem(items[static_cast<size_t>(sel)].id);
+            KioskUI::Manager().RequestLaunchItem(items[static_cast<size_t>(sel)].id);
             return true;
         }
         if (action == KioskInputAction::ACTION_FAVORITE) {
@@ -140,10 +140,10 @@ bool ViewCarousel::HandleAction(KioskHubTab active_tab, KioskInputAction action)
         }
         if (action == KioskInputAction::ACTION_CONFIRM) {
             if (m_selected_machine_idx == 0) {
-                KioskManager::GetInstance().RequestDefaultDosboxLaunch();
+                KioskUI::Manager().RequestDefaultDosboxLaunch();
             } else {
                 const MachineRecord& mach = machines[static_cast<size_t>(m_selected_machine_idx - 1)];
-                KioskManager::GetInstance().RequestLaunchMachine(mach.id);
+                KioskUI::Manager().RequestLaunchMachine(mach.id);
             }
             return true;
         }
