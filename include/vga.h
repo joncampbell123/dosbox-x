@@ -880,8 +880,17 @@ bool ATI_4Color(void);
 bool ATI_WideCharClock(void);
 bool ATI_WidePlanar(void);
 bool ATI_HiColorHalfPixelRate(void);
-bool Mach8_DisplayActive(void);
 unsigned int ATI_PackedAddressShift(void);
+
+/* Tseng ET3000 (vga_tseng.cpp) */
+unsigned int ET3K_PackedAddressShift(void);
+bool ET3K_LinearCPU(void);
+bool ET3K_WidePlanar(void);
+
+/* SVGA chipsets that fetch 8 bytes per CRTC address in packed modes, or 16 pixels per character in planar modes */
+static inline unsigned int SVGA_PackedAddressShift(void) { return ATI_PackedAddressShift() + ET3K_PackedAddressShift(); }
+static inline bool SVGA_WidePlanar(void) { return ATI_WidePlanar() || ET3K_WidePlanar(); }
+bool Mach8_DisplayActive(void);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);
 

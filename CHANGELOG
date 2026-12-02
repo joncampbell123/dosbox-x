@@ -1,4 +1,19 @@
 Next version:
+  - [AI] Tseng ET3000 and ET4000, checked against the Tseng ET3000 BIOS
+    V8.00X and the ET4000 BIOSes V1.1, V1.21, V8.01X and V8.06X: the
+    Tseng ET3000 BIOS now sets up the card for a VGA monitor (the feature
+    connector bits in 3C2h read 0) instead of EGA/CGA timings. ET3000:
+    the 256-color 640x350/640x480 modes (ATC 16h bit 4, 8 bytes per CRTC
+    address, linear CPU access with chain 4 off) and the 1024x768
+    16-color mode (TS index 7 bit 6, two pixels per clock) work, and the
+    mode is decided from the registers so the Tseng BIOS's modes display
+    right. DOSBox-X's own BIOS programs the Tseng BIOS register values
+    (timings, clocks, extended registers) and has the text modes 21h
+    (132x60, ET4000), 26h (80x60) and 2Ah (100x40, ET4000) and the
+    ET4000 font heights in 22h-24h; the pictures match those of the
+    Tseng BIOSes. The ET4000 1024x768 and 1280x1024 modes keep their
+    non-interlaced timings (the Tseng BIOS defaults to 43Hz interlaced).
+    (joncampbell123)
   - [AI] ATI Mach8: Windows 3.1 runs with its IBM 8514/A driver (8514.DRV)
     at 1024x768 256 colors, with text, icons, menus and scroll bars drawn
     by the 8514/A engine. The engine now does, on the Mach8, what the

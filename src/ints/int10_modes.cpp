@@ -464,11 +464,15 @@ VideoModeBlock ModeList_VGA_Tseng[]={
 { 0x018  ,M_TEXT   ,1056 ,352, 132,44, 8, 8, 1 ,0xB0000 ,0x4000, 166, 428, 132, 352, 0, 0},
 { 0x019  ,M_TEXT   ,1056 ,350, 132,25, 8, 14,1 ,0xB0000 ,0x2000, 166, 428, 132, 350, 0, 0},
 { 0x01A  ,M_TEXT   ,1056 ,364, 132,28, 8, 13,1 ,0xB0000 ,0x2000, 192, 429, 132, 364, 0, 0},
+/* 21h-24h, 26h, 2Ah: values for the ET3000, Tseng_SetupModeList changes them for the ET4000 BIOS */
+{ 0x021  ,M_TEXT   ,1056 ,480, 132,60, 8, 8, 1 ,0xB8000 ,0x4000, 164, 508, 132, 480, 0, 0},/* ET4000 only */
 { 0x022  ,M_TEXT   ,1056 ,352, 132,44, 8, 8, 1 ,0xB8000 ,0x4000, 166, 428, 132, 352, 0, 0},
 { 0x023  ,M_TEXT   ,1056 ,350, 132,25, 8, 14,1 ,0xB8000 ,0x2000, 166, 428, 132, 350, 0, 0},
 { 0x024  ,M_TEXT   ,1056 ,364, 132,28, 8, 13,1 ,0xB8000 ,0x2000, 192, 429, 132, 364, 0, 0},
 { 0x025  ,M_LIN4   ,640 ,480 ,80 ,60 ,8 ,8  ,1 ,0xA0000 ,0xA000 ,100 ,525 ,80 ,480 , 0, 0},
+{ 0x026  ,M_TEXT   ,640 ,480 ,80 ,60 ,8 ,8  ,1 ,0xB8000 ,0x4000 ,100 ,525 ,80 ,480 , 0, 0},
 { 0x029  ,M_LIN4   ,800 ,600 ,100,37 ,8 ,16 ,1 ,0xA0000 ,0xA000, 128 ,663 ,100,600 , 0, 0},
+{ 0x02A  ,M_TEXT   ,800 ,600 ,100,40 ,8 ,15 ,1 ,0xB8000 ,0x2000 ,127 ,634 ,100,600 , 0, 0},/* ET4000 only */
 { 0x02D  ,M_LIN8   ,640 ,350 ,80 ,25 ,8 ,14 ,1 ,0xA0000 ,0x10000,100 ,449 ,80 ,350 , 0, 0},
 { 0x02E  ,M_LIN8   ,640 ,480 ,80 ,30 ,8 ,16 ,1 ,0xA0000 ,0x10000,100 ,525 ,80 ,480 , 0, 0},
 { 0x02F  ,M_LIN8   ,640 ,400 ,80 ,25 ,8 ,16 ,1 ,0xA0000 ,0x10000,100 ,449 ,80 ,400 , 0, 0},/* ET4000 only */
@@ -495,6 +499,25 @@ VideoModeBlock ModeList_VGA_Tseng[]={
 
 {0xFFFF  ,M_ERROR  ,0   ,0   ,0  ,0  ,0 ,0  ,0 ,0x00000 ,0x0000 ,0   ,0   ,0  ,0   ,0 , 0},
 };
+
+/* The ET4000 BIOS text modes 22h-24h use other font heights than the ET3000 BIOS, and 26h is 720 dots wide */
+static VideoModeBlock *Tseng_ModeList(void) {
+	static int setup_for = -1;
+	if (setup_for != (int)svgaCard) {
+		const bool et4k = (svgaCard == SVGA_TsengET4K);
+		setup_for = (int)svgaCard;
+		for (VideoModeBlock *b = ModeList_VGA_Tseng;b->mode != 0xffff;b++) {
+			switch (b->mode) {
+				case 0x22: b->sheight = et4k ? 396 : 352; b->cheight = et4k ? 9 : 8; b->vtotal = et4k ? 436 : 428; b->vdispend = b->sheight; break;
+				case 0x23: b->sheight = et4k ? 400 : 350; b->cheight = et4k ? 16 : 14; b->vtotal = et4k ? 436 : 428; b->vdispend = b->sheight; break;
+				case 0x24: b->sheight = et4k ? 392 : 364; b->cheight = et4k ? 14 : 13; b->vtotal = et4k ? 436 : 429; b->vdispend = b->sheight; break;
+				case 0x26: b->swidth = et4k ? 720 : 640; b->cwidth = et4k ? 9 : 8; break;
+				default: break;
+			}
+		}
+	}
+	return ModeList_VGA_Tseng;
+}
 
 VideoModeBlock ModeList_VGA_Paradise[]={
 /* mode  ,type     ,sw  ,sh  ,tw ,th ,cw,ch ,pt,pstart  ,plength,htot,vtot,hde,vde special flags */
@@ -916,7 +939,7 @@ bool INT10_SetCurMode(void) {
 			switch (svgaCard) {
 			case SVGA_TsengET4K:
 			case SVGA_TsengET3K:
-				mode_changed=SetCurMode(ModeList_VGA_Tseng,bios_mode);
+				mode_changed=SetCurMode(Tseng_ModeList(),bios_mode);
 				break;
 			case SVGA_ParadisePVGA1A:
 				mode_changed=SetCurMode(ModeList_VGA_Paradise,bios_mode);
@@ -1534,7 +1557,7 @@ bool INT10_SetVideoMode(uint16_t mode) {
 		VideoModeBlock *modelist;
 
 		if (svgaCard == SVGA_TsengET4K || svgaCard == SVGA_TsengET3K)
-			modelist = ModeList_VGA_Tseng;
+			modelist = Tseng_ModeList();
 		else if (svgaCard == SVGA_ParadisePVGA1A)
 			modelist = ModeList_VGA_Paradise;
 		else if (svgaCard == SVGA_ATI)
@@ -1684,7 +1707,7 @@ bool INT10_SetVideoMode(uint16_t mode) {
 		switch(svgaCard) {
 			case SVGA_TsengET4K:
 			case SVGA_TsengET3K:
-				if (!SetCurMode(ModeList_VGA_Tseng,mode)){
+				if (!SetCurMode(Tseng_ModeList(),mode)){
 					LOG(LOG_INT10,LOG_ERROR)("VGA:Trying to set illegal mode %X",mode);
 					return false;
 				}
@@ -2814,7 +2837,7 @@ Bitu VideoModeMemSize(Bitu mode) {
 	switch (svgaCard) {
 	case SVGA_TsengET4K:
 	case SVGA_TsengET3K:
-		modelist = ModeList_VGA_Tseng;
+		modelist = Tseng_ModeList();
 		break;
 	case SVGA_ParadisePVGA1A:
 		modelist = ModeList_VGA_Paradise;

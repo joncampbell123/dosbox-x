@@ -159,8 +159,22 @@ void INT10_ReloadFont(void) {
 		if (IS_EGA_ARCH && svgaCard == SVGA_None) map = 0x80;
 		INT10_LoadFont(Real2Phys(int10.rom.font_19), false, 256, 0, map, 19);
 		break;
+	case 9: /* Tseng ET4000 BIOS mode 22h (132x44): the 8x8 font with a blank ninth row */
+		if (svgaCard != SVGA_TsengET4K) goto font16; /* other 9-line modes: 8x16 as before */
+		INT10_LoadFont(Real2Phys(int10.rom.font_8_first),false,256,0,map,8);
+		IO_Write(0x3c4,0x02);IO_Write(0x3c5,0x04); // plane 2
+		IO_Write(0x3c4,0x04);IO_Write(0x3c5,0x07); // odd/even off
+		IO_Write(0x3ce,0x05);IO_Write(0x3cf,0x00);
+		IO_Write(0x3ce,0x06);IO_Write(0x3cf,0x04); // A0000-AFFFF
+		for (unsigned int i=0;i < 256;i++) mem_writeb(PhysMake(0xa000,(uint16_t)(i*32u+8u)),0);
+		IO_Write(0x3c4,0x02);IO_Write(0x3c5,0x03);
+		IO_Write(0x3c4,0x04);IO_Write(0x3c5,0x03);
+		IO_Write(0x3ce,0x05);IO_Write(0x3cf,0x10);
+		IO_Write(0x3ce,0x06);IO_Write(0x3cf,0x0e);
+		break;
 	case 16:
 	default:
+	font16:
 		if (IS_VGA_ARCH && svgaCard==SVGA_None) map=0x80;
 		INT10_LoadFont(Real2Phys(int10.rom.font_16),false,256,0,map,16);
 		break;

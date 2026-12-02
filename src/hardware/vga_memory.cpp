@@ -2777,6 +2777,10 @@ void VGA_SetupHandlers(void) {
 			break;
 	}
 
+	/* Tseng ET3000 high resolution 256-color mode: linear bytes with chain 4 off */
+	if (ET3K_LinearCPU())
+		newHandler = vga_memio_lfb_delay ? &vgaph.map_slow : &vgaph.map;
+
 	if (vga.dosboxig.svga && !(vga.mode == M_EGA || vga.mode == M_LIN4)/*non-planar modes only*/) {
 		newHandler = vga_memio_lfb_delay ? &vgaph.map_slow : &vgaph.map;
 	}

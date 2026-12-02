@@ -6741,7 +6741,7 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 					vga.draw.linear_mask = vga.mem.memmask;
 
 				vga.draw.address *= (Bitu)1u << (Bitu)vga.config.addr_shift; /* NTS: Remember the bizarre 4 x 4 mode most SVGA chipsets do */
-				if (ATI_WidePlanar()) vga.draw.address *= 2u; /* ATI 28800 mode 55h: two planar addresses per character */
+				if (SVGA_WidePlanar()) vga.draw.address *= 2u; /* ATI 28800 mode 55h: two planar addresses per character */
 				break;
 			case M_VGA:
 				/* TODO: Various SVGA chipsets have a bit to enable/disable 256KB wrapping */
@@ -6782,7 +6782,7 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 				vga.draw.byte_panning_shift = 4;
 				vga.draw.address += vga.draw.bytes_skip;
 				vga.draw.address *= vga.draw.byte_panning_shift;
-				vga.draw.address <<= ATI_PackedAddressShift(); /* ATI 18800 512KB modes: 8 bytes per address */
+				vga.draw.address <<= SVGA_PackedAddressShift(); /* ATI 18800 512KB modes: 8 bytes per address */
 				vga.draw.address += vga.draw.panning;
 
 				/* S3 Trio64V+/ViRGE: with the Streams Processor in full operation (CR67 bits 3-2 = 11b)
@@ -6800,7 +6800,7 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 				vga.draw.byte_panning_shift = 4u;
 				vga.draw.address += vga.draw.bytes_skip;
 				vga.draw.address *= vga.draw.byte_panning_shift;
-				vga.draw.address <<= ATI_PackedAddressShift(); /* ATI 18800 512KB modes: 8 bytes per address */
+				vga.draw.address <<= SVGA_PackedAddressShift(); /* ATI 18800 512KB modes: 8 bytes per address */
 				break;
 			case M_PC98:
 				vga.draw.linear_mask = 0xfff; // 1 page
@@ -7327,10 +7327,10 @@ void VGA_CheckScanLength(void) {
 		case M_EGA:
 		case M_LIN4:
 			vga.draw.address_add=vga.config.scan_len*(8u<<(unsigned int)vga.config.addr_shift);
-			if (ATI_WidePlanar()) vga.draw.address_add *= 2u; /* ATI 28800 mode 55h: offset counts 4 bytes */
+			if (SVGA_WidePlanar()) vga.draw.address_add *= 2u; /* ATI 28800 mode 55h: offset counts 4 bytes */
 			break;
 		case M_PACKED4:
-			vga.draw.address_add=vga.config.scan_len*(8u<<ATI_PackedAddressShift());
+			vga.draw.address_add=vga.config.scan_len*(8u<<SVGA_PackedAddressShift());
 			break;
 		case M_VGA:
 		case M_LIN8:
@@ -7378,12 +7378,12 @@ void VGA_CheckScanLength(void) {
 					// S3 Trio: Testing on a real S3 Virge PCI card shows that the
 					//          byte/word/dword bits have no effect on SVGA modes other
 					//          than the 16-color 800x600 SVGA mode.
-					vga.draw.address_add=vga.config.scan_len*(2u<<2u);
+					vga.draw.address_add=vga.config.scan_len*((2u<<2u)<<SVGA_PackedAddressShift()); /* ET3000 high res 256-color: 16 bytes */
 				}
 				else if (svgaCard == SVGA_ATI) {
 					// ATI 18800: the offset register counts 8 bytes (16 in the 512KB modes),
 					// the BIOS leaves the CRTC in byte mode for the extended 256-color modes.
-					vga.draw.address_add=vga.config.scan_len*(8u<<ATI_PackedAddressShift());
+					vga.draw.address_add=vga.config.scan_len*(8u<<SVGA_PackedAddressShift());
 				}
 				else {
 					// Other cards (?)
@@ -8329,7 +8329,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 					VGA_DrawRawLine = NULL;
 					bpp = 32;
 				}
-				else if (ATI_WidePlanar()) {
+				else if (SVGA_WidePlanar()) {
 					/* ATI 28800 mode 55h: 16 pixels, two planar addresses, per character clock */
 					pix_per_char = 16;
 					vga.draw.blocks = width * 2u;

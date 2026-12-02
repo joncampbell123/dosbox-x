@@ -194,7 +194,12 @@ static Bitu read_p3c2(Bitu port,Bitu iolen) {
 	uint8_t retval=0;
 
 	if (machine==MCH_EGA) retval = 0x0F;
-	else if (IS_VGA_ARCH) retval = 0x60;
+	else if (IS_VGA_ARCH) {
+		/* Bits 5-6: feature connector inputs. The ET4000 sets them both. The Tseng ET3000 BIOS reads them at POST:
+		 * with both set it uses the EGA switch setting (3C2h bit 4 with clock select 0-3) for an EGA/CGA monitor,
+		 * otherwise it sets the card up for a VGA monitor, which is what is emulated here. */
+		retval = (svgaCard == SVGA_TsengET3K) ? 0x00 : 0x60;
+	}
 
 	if (IS_VGA_ARCH && svgaCard == SVGA_ATI) {
 		extern bool ATI_SwitchSense(uint8_t &bit);
