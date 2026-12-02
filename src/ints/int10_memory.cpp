@@ -381,8 +381,10 @@ void INT10_SetupRomMemory(void) {
 							phys_writeb(rom_base+0x43,0x35); // '5' = 28800-5
 							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
 							break;
-						case ATI_Mach8: // ATI 38800-1
-							phys_writeb(rom_base+0x43,0x38); // FIXME: GUESS because '8' might make sense for Mach8, I dunno
+						case ATI_Mach8: // ATI Graphics Ultra: 28800-4 VGA + 38800-1 Mach8
+							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip
+							phys_writeb(rom_base+0x43,0x34); // '4' = 28800-4, as in the ATI Graphics Ultra BIOS
+							phys_writeb(rom_base+0x44,0x01); // bit 6 clear: 8514/A hardware (Mach8) on board
 							break;
 						case ATI_Mach32: // ATI 68800-3
 							phys_writeb(rom_base+0x43,0x61);

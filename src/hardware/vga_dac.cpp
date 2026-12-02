@@ -178,6 +178,10 @@ void VGA_DAC_UpdateColor( Bitu index ) {
             else
                 maskIndex = index;
         }
+        else if (vga.mode == M_LIN8 && Mach8_DisplayActive()) {
+            /* ATI Mach8 display: the 8514/A pixels go to the DAC without the VGA attribute controller */
+            maskIndex = index & vga.dac.pel_mask;
+        }
         else if (vga.mode == M_VGA || vga.mode == M_LIN8) {
             /* WARNING: This code assumes index < 256 */
             switch (VGA_AC_remap) {

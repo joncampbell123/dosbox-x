@@ -279,8 +279,18 @@ static void ATI_UpdateBank(void) {
 
 void VGA_DAC_UpdateColorPalette();
 
+bool Mach8_DisplayActive(void);
+
 void DetermineMode_ATI(void) {
 	static bool last_4color = false;
+
+	/* ATI Mach8 (Graphics Ultra): the monitor shows the Mach8, 8 bits per pixel from its own memory */
+	if (Mach8_DisplayActive()) {
+		vga.config.compatible_chain4 = false;
+		VGA_SetMode(M_LIN8);
+		VGA_SetupHandlers();
+		return;
+	}
 
 	/* Sierra HiColor DAC (VGA Wonder XL): 15-bit color */
 	if (ati_sierra_dac && (ati_dac_cmd & 0x80u) && (vga.attr.mode_control & 1)) {
@@ -851,7 +861,8 @@ void INT10_ATI28800_ModeList(bool is28800);
 
 void SVGA_Setup_ATI(void) {
 	ati_ega_only = false;
-	ati28800 = (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24);
+	/* the ATI Graphics Ultra (Mach8) has a 28800-4 for its VGA */
+	ati28800 = (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24 || atiCard == ATI_Mach8);
 
 	INT10_ATI28800_ModeList(ati28800);
 

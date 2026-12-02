@@ -388,6 +388,12 @@ const char* const mode_texts[M_MAX] = {
 //#define LOG(X,Y) LOG_MSG
 
 bool et4k_highcolor_half_pixel_rate();
+/* ATI Mach8 (vga_mach8.cpp): its own display while passthrough selects it */
+bool Mach8_DisplayActive(void);
+bool Mach8_GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hrstart,Bitu &hrend,
+	Bitu &vtotal,Bitu &vdend,Bitu &vbstart,Bitu &vbend,Bitu &vrstart,Bitu &vrend,Bitu &clock,Bitu &oscclock);
+bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch);
+
 
 double vga_fps = 70;
 double vga_mode_time_base = -1;
@@ -6703,7 +6709,16 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 
 	float draw_skip = 0.0;
 
-	if (vga.dosboxig.svga) {
+	uint8_t *m8base; Bitu m8mask,m8start,m8pitch;
+	if (Mach8_GetDisplayMemory(m8base,m8mask,m8start,m8pitch)) {
+		/* ATI Mach8 display: its own memory, no VGA split screen or panning */
+		vga.draw.linear_base = m8base;
+		vga.draw.linear_mask = m8mask;
+		vga.draw.address = m8start;
+		vga.draw.address_line = 0;
+		vga.draw.split_line = 0x10000;
+	}
+	else if (vga.dosboxig.svga) {
 		vga.draw.address = vga.dosboxig.display_offset;
 		vga.draw.linear_mask = vga.mem.memmask;
 		vga.draw.address_line = 0;
@@ -7295,6 +7310,14 @@ void VGA_ResetDebugOverrides(void) {
 }
 
 void VGA_CheckScanLength(void) {
+	{
+		uint8_t *m8base; Bitu m8mask,m8start,m8pitch;
+		if (Mach8_GetDisplayMemory(m8base,m8mask,m8start,m8pitch)) {
+			vga.draw.address_add = m8pitch;
+			return;
+		}
+	}
+
 	if (vga.dosboxig.svga) {
 		vga.draw.address_add=vga.dosboxig.bytes_per_scanline;
 		return;
@@ -7767,6 +7790,9 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 		if (ATI_HiColorHalfPixelRate())
 			clock /= 2;
 
+		/* ATI Mach8 display: the 8514/A CRT controller and clock instead of the VGA's */
+		Mach8_GetTiming(htotal,hdend,hbstart,hbend,hrstart,hrend,vtotal,vdend,vbstart,vbend,vrstart,vrend,clock,oscclock);
+
 		if (vga.dosboxig.svga && vga.dosboxig.width != 0 && vga.dosboxig.height != 0) {
 			htotal = hdend = hbend = hbstart = hrstart = hrend = vga.dosboxig.width;
 			vtotal = vdend = vbend = vbstart = vrstart = vrend = vga.dosboxig.height * (1 + vga.dosboxig.vscale);
@@ -8068,7 +8094,14 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 	Bitu width=hdend;
 	Bitu height=vdend;
 
-	if (vga.dosboxig.svga) {
+	if (Mach8_DisplayActive()) {
+		/* ATI Mach8 display: one line of memory per scan line */
+		VGA_CheckScanLength();
+		vga.draw.address_line_total = 1;
+		vga.draw.render_max = 1;
+		vga.draw.doublescan_effect = vga.draw.doublescan_set;
+	}
+	else if (vga.dosboxig.svga) {
 		vga.draw.address_add = vga.dosboxig.bytes_per_scanline;
 		vga.draw.address_line_total = 1 + vga.dosboxig.vscale;
 		vga.draw.render_max = 1;
@@ -8143,6 +8176,13 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 	}
 	vga.draw.linear_base = vga.mem.linear;
 	vga.draw.linear_mask = vga.mem.memmask;
+	{
+		uint8_t *m8base; Bitu m8mask,m8start,m8pitch;
+		if (Mach8_GetDisplayMemory(m8base,m8mask,m8start,m8pitch)) {
+			vga.draw.linear_base = m8base;
+			vga.draw.linear_mask = m8mask;
+		}
+	}
 
 	/* Some games and plenty of demoscene productions like to rely on
 	 * the fact that the standard VGA modes wrap around at 256KB even

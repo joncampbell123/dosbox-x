@@ -1,4 +1,17 @@
 Next version:
+  - [AI] ATI Mach8 (machine=svga_ati_mach8), first stage: an ATI Graphics
+    Ultra, the 28800-4 VGA with the Mach8 8514/A compatible accelerator
+    and 1MB of its own video memory. The 8514/A display registers, the
+    passthrough switch between the VGA and the 8514/A picture, the 8514/A
+    DAC ports and the 8514/A drawing engine (DOSBox-X's S3 engine, drawing
+    into the Mach8 memory) work, as do the Mach8 ATI mode CRT pitch, offset
+    and clock select. 8514/A programs that program the registers directly
+    show 640x480 and 1024x768 256-color pictures, with DOSBox-X's own BIOS
+    and with the ATI Graphics Ultra BIOS. Not done yet: the ATI extended
+    drawing engine, Windows drivers. See MACH8-TODO.md. (joncampbell123)
+  - [AI] S3 and Mach8: the 8514/A registers CUR_X, CUR_Y, the step
+    registers, ERR_TERM (all 16 bits) and MAJ_AXIS_PCNT read back, as on
+    the 8514/A. (joncampbell123)
   - [AI] ATI 28800 (VGA Wonder+, XL, XL24): DOSBox-X's own VGA BIOS uses
     the ATI VGA Wonder XL BIOS register values for all extended modes,
     including the text modes: 132x25 (23h, 27h) now has an 8x16 font and

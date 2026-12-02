@@ -880,6 +880,7 @@ bool ATI_4Color(void);
 bool ATI_WideCharClock(void);
 bool ATI_WidePlanar(void);
 bool ATI_HiColorHalfPixelRate(void);
+bool Mach8_DisplayActive(void);
 unsigned int ATI_PackedAddressShift(void);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);
