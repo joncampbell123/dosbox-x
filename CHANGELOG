@@ -1,4 +1,12 @@
 Next version:
+  - [AI] ATI VGA Wonder: video memory does not work while the memory
+    organization in ATI register B0h is larger than the installed memory
+    (28800-4 and later: bits 3-4, 1MB or 512KB; 18800 and 28800-2: bit 4,
+    512KB), reads return FFh and writes are lost. The ATI BIOS images size
+    the memory at POST by selecting the largest organization and testing a
+    pattern at A000:0000, so they now find 512KB (or 256KB) on a smaller
+    card instead of always 1MB (or 512KB), and the VGA Wonder XL BIOSes
+    no longer offer mode 64h (1024x768 256 colors) with 512KB.
   - [AI] ATI VGA Wonder XL24: emulate its 15/24-bit DAC and the 28800-6
     extended horizontal bits, from the XL24 BIOS (P/N 112-14318-102). The
     DAC command register is 3C6h while ATI register B3h bits 2-3 are set

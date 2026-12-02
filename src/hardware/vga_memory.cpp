@@ -2785,6 +2785,9 @@ void VGA_SetupHandlers(void) {
 		newHandler = vga_memio_lfb_delay ? &vgaph.map_slow : &vgaph.map;
 	}
 
+	/* ATI: memory organization (B0h) larger than the installed memory, the RAM does not work */
+	if (ATI_MemoryMisconfigured()) newHandler = &vgaph.empty;
+
 	// Workaround for ETen Chinese DOS system (e.g. ET24VA)
 	if ((dos.loaded_codepage == 936 || dos.loaded_codepage == 950 || dos.loaded_codepage == 951) && RunningProgram.size() > 3 && !strncmp(RunningProgram.c_str(), "ET", 2)) enveten = true;
 	runeten = !vga_fill_inactive_ram && enveten && (dos.loaded_codepage == 936 || dos.loaded_codepage == 950 || dos.loaded_codepage == 951) && ((RunningProgram.size() > 3 && !strncmp(RunningProgram.c_str(), "ET", 2)) || !TTF_using());

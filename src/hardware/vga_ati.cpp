@@ -326,6 +326,24 @@ static inline bool ATI_256Color(void) {
 	return (ATIReg(0xB0) & (ati28800 ? 0x20u : 0x26u)) != 0;
 }
 
+/* Memory organization in B0h larger than the installed video memory: the RAM is addressed wrongly and does
+ * not keep what is written, like on the real board. The ATI BIOS sizes the memory at POST this way: it selects
+ * the largest organization (28800-4 and later: B0h bits 3-4 = 01b 1MB, 10b 512KB; 18800 and 28800-2: bit 4,
+ * 512KB, which the 18800 BIOS mode tables also set for the 512KB modes), writes a 55h/AAh pattern to
+ * A000:0000 and reads it back, and takes the next smaller size if that fails. Without this the ATI BIOS
+ * images find 1MB (or 512KB) on any card and offer modes the memory cannot hold. Not done for the Mach8,
+ * whose VGA BIOS is not looked at here. */
+bool ATI_MemoryMisconfigured(void) {
+	if (svgaCard != SVGA_ATI || ati_ega_only || atiCard == ATI_Mach8) return false;
+	const uint8_t b0 = ATIReg(0xB0);
+	Bitu need;
+	if (ati28800 && atiCard != ATI_VGAWonderPlus)
+		need = (b0 & 0x08u) ? (1024u*1024u) : ((b0 & 0x10u) ? (512u*1024u) : (256u*1024u));
+	else
+		need = (b0 & 0x10u) ? (512u*1024u) : (256u*1024u);
+	return need > vga.mem.memsize;
+}
+
 bool ATI_Packed4(void) { /* 16-color packed pixels, two per byte, mode 65h (B6h bit 4 with B0h bit 5) */
 	return svgaCard == SVGA_ATI && (ATIReg(0xB6) & 0x10u) != 0 && (ATIReg(0xB0) & 0x20u) != 0;
 }
@@ -663,6 +681,7 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 		case 0xB0:
 			ATI_UpdateDisplayStart();
 			if ((old ^ val) & 0x3Fu) { VGA_DetermineMode(); VGA_StartResize(); }
+			if ((old ^ val) & 0x18u) VGA_SetupHandlers(); /* memory organization, see ATI_MemoryMisconfigured */
 			break;
 		case 0xB2:
 			ATI_UpdateBank();
