@@ -2,15 +2,12 @@
 
 #include <gtest/gtest.h>
 
-// Declared in include/debug.h and src/debug/debug_mcp.h; repeated here because this file is
-// compiled inside debug.cpp, which already includes both. AddBPINT3 activates every row, as
-// entering the debugger does.
+// Precedes debug.h, which declares the first two; AddBPINT3 has no header and
+// activates every row, as entering the debugger does.
 bool DEBUG_Breakpoint(void);
 bool DEBUG_ExecuteCommand(const char* command);
 void AddBPINT3(void);
 
-// The debugger's own commands and the per-instruction check the CPU calls: they are the only
-// way into a breakpoint row, and nothing else in the suite reaches them.
 TEST(DebuggerMemoryBreakpoint, TheArmedByteIsTheOneItCompares)
 {
 	ASSERT_TRUE(DEBUG_ExecuteCommand("SM 9000:0000 042")) << "the byte could not be written";
