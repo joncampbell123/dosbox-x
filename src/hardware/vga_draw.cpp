@@ -1023,6 +1023,20 @@ static inline uint32_t guest_bgr_to_macosx_rgba(const uint32_t x) {
 }
 #endif
 
+/* 24bpp in R, G, B byte order (ATI VGA Wonder XL24) */
+static uint8_t * VGA_Draw_Linear_Line_24RGB_to_32(Bitu vidstart, Bitu /*line*/) {
+    const Bitu offset = vidstart & vga.draw.linear_mask;
+    for (Bitu i=0;i < vga.draw.width;i++) {
+        const uint8_t *s = vga.draw.linear_base+offset+(i*3);
+#if MACOSX_SDL1_WEIRD_RGBA
+        ((uint32_t*)TempLine)[i] = guest_bgr_to_macosx_rgba((uint32_t)s[2] | ((uint32_t)s[1] << 8u) | ((uint32_t)s[0] << 16u)) | 0x000000FF;
+#else
+        ((uint32_t*)TempLine)[i] = (uint32_t)s[2] | ((uint32_t)s[1] << 8u) | ((uint32_t)s[0] << 16u) | 0xFF000000;
+#endif
+    }
+    return TempLine;
+}
+
 static uint8_t * VGA_Draw_Linear_Line_24_to_32(Bitu vidstart, Bitu /*line*/) {
     Bitu offset = vidstart & vga.draw.linear_mask;
     Bitu i;
@@ -7538,7 +7552,7 @@ void VGA_ActivateHardwareCursor(void) {
 				VGA_DrawLine=VGA_Draw_Xlat32_Linear_Line;
 				break;
 			case M_LIN24:
-				VGA_DrawLine=VGA_Draw_Linear_Line_24_to_32;
+				VGA_DrawLine=ATI_DAC24RGB() ? VGA_Draw_Linear_Line_24RGB_to_32 : VGA_Draw_Linear_Line_24_to_32;
 				break;
 #if MACOSX_SDL1_WEIRD_RGBA /* Mac OS X Intel builds can use a weird RGBA order (alpha in the low 8 bits), see render.h */
 			case M_LIN32:
@@ -7727,6 +7741,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 			hbend |= (vga.crtc.end_horizontal_retrace&0x80u) >> 2u;
 			hbstart |= (vga.s3.ex_hor_overflow & 0x4u) << 6u;
 			hrstart |= (vga.s3.ex_hor_overflow & 0x10u) << 4u;
+			ATI_ExtHorizontal(htotal,hbstart,hrstart); /* ATI 28800-6 index ADh */
 			hbend_mask = 0x3fu;
 
 			vtotal |= (vga.crtc.overflow & 0x20u) << 4u;
@@ -7851,9 +7866,11 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 		 *        I am not able to test against the Windows drivers at this time. */
 		if ((svgaCard == SVGA_TsengET3K || svgaCard == SVGA_TsengET4K) && et4k_highcolor_half_pixel_rate())
 			clock /= 2;
-		/* ATI VGA Wonder XL with the Sierra HiColor DAC: two DAC clocks per pixel */
-		if (ATI_HiColorHalfPixelRate())
-			clock /= 2;
+		/* ATI VGA Wonder XL/XL24 HiColor: two DAC clocks per pixel, the CRTC counts bytes (undoes the doubling
+		 * for 15/16-bit modes above). XL24 24-bit color: three bytes per pixel, the CRTC counts bytes as well, the
+		 * width is divided by three instead (see VGA_SetupDrawing). */
+		if (vga.mode == M_LIN15 || vga.mode == M_LIN16)
+			clock /= ATI_DACClocksPerPixel();
 
 		/* ATI Mach8 display: the 8514/A CRT controller and clock instead of the VGA's */
 		Mach8_GetTiming(htotal,hdend,hbstart,hbend,hrstart,hrend,vtotal,vdend,vbstart,vbend,vrstart,vrend,clock,oscclock);
@@ -8718,6 +8735,8 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 			}
 		}
 		width *= pix_per_char;
+		/* ATI VGA Wonder XL24 24-bit color: three DAC clocks (bytes) per pixel */
+		if (vga.mode == M_LIN24 && ATI_DACClocksPerPixel() == 3u) width /= 3u;
 	}
 	VGA_CheckScanLength();
 #if defined(USE_TTF)

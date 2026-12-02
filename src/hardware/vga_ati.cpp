@@ -49,8 +49,9 @@
  *
  * ATI VGA Wonder XL (28800-5) and XL24 (28800-6): up to 1MB, B0h bits 3-4 memory size (0: 256KB,
  * 1: 1MB, 2: 512KB), chip revision in AAh bits 0-3, mode 64h (1024x768x256). The XL has a Sierra
- * HiColor DAC (mode 72h, 640x480 32K colors). Not emulated: the XL24's DAC and its modes 73h/75h,
- * the 28800-6 extended CRTC bits (ADh). */
+ * HiColor DAC (mode 72h, 640x480 32K colors). The XL24 has its own DAC for 15-bit and 24-bit color (modes
+ * 72h, 73h 800x600 32K colors and 75h 640x480 16M colors, see ati_xl24_dac) and the 28800-6 extended
+ * horizontal bits in ADh. */
 
 #include <assert.h>
 
@@ -164,6 +165,17 @@ static bool ati28800 = false;
 static bool ati_sierra_dac = false;
 static uint8_t ati_dac_cmd = 0;
 static uint8_t ati_dac_cmdmode = 0;
+
+/* VGA Wonder XL24 (28800-6) DAC: its command register is 3C6h while 1CEh index B3h bits 2-3 are set (the XL24
+ * BIOS writes 0Ch to B3h, the command, then 00h to B3h). Command bits 7-5, as the XL24 BIOS uses them: 101
+ * 15-bit color (A0h, modes 72h and 73h), 111 24-bit color, three bytes per pixel in R, G, B order (F0h, mode
+ * 75h); 0xx 8-bit color (00h). 110 is taken as 16-bit (5:6:5) like the AT&T 20C49x, which the BIOS does
+ * not use. HiColor takes two DAC clocks per pixel and 24-bit color three. ROM byte 47h is 06h on the XL24,
+ * which the ATI Windows driver reads as a DAC with R, G, B byte order (04h: B, G, R). */
+static bool ati_xl24_dac = false;
+
+static inline bool ATI_XL24DACCommandAccess(void);
+static unsigned int ATI_DACDepth(void);
 
 /* machine=svga_ati_egavgawonder without the ATI BIOS: EGA emulation, the extended registers only hold values */
 static bool ati_ega_only = false;
@@ -381,11 +393,11 @@ void DetermineMode_ATI(void) {
 		return;
 	}
 
-	/* Sierra HiColor DAC (VGA Wonder XL): 15-bit color */
-	if (ati_sierra_dac && (ati_dac_cmd & 0x80u) && (vga.attr.mode_control & 1)) {
+	/* Sierra HiColor DAC (VGA Wonder XL): 15/16-bit color. XL24 DAC: 15/16-bit and 24-bit color */
+	if (ATI_DACDepth() != 8u && (vga.attr.mode_control & 1)) {
 		vga.config.compatible_chain4 = false;
-		extern bool vga_sierra_lock_565;
-		VGA_SetMode(((ati_dac_cmd & 0xC0u) == 0xC0u || vga_sierra_lock_565) ? M_LIN16 : M_LIN15);
+		const unsigned int depth = ATI_DACDepth();
+		VGA_SetMode(depth == 24u ? M_LIN24 : (depth == 16u ? M_LIN16 : M_LIN15));
 		VGA_SetupHandlers();
 		return;
 	}
@@ -500,6 +512,18 @@ Bitu read_p3c8(Bitu port,Bitu iolen);
 Bitu read_p3c9(Bitu port,Bitu iolen);
 
 static void write_p3c6_ati(Bitu port,Bitu val,Bitu iolen) {
+	if (ATI_XL24DACCommandAccess()) {
+		if ((uint8_t)val != ati_dac_cmd) {
+			ati_dac_cmd = (uint8_t)val;
+			VGA_DetermineMode();
+			VGA_StartResize();
+		}
+		return;
+	}
+	if (ati_xl24_dac) {
+		write_p3c6(port,val,iolen);
+		return;
+	}
 	if (ati_dac_cmdmode < 4) {
 		write_p3c6(port,val,iolen);
 	}
@@ -515,6 +539,8 @@ static void write_p3c6_ati(Bitu port,Bitu val,Bitu iolen) {
 	}
 }
 static Bitu read_p3c6_ati(Bitu port,Bitu iolen) {
+	if (ATI_XL24DACCommandAccess()) return ati_dac_cmd;
+	if (ati_xl24_dac) return read_p3c6(port,iolen);
 	if (ati_dac_cmdmode < 4) {
 		ati_dac_cmdmode++;
 		return read_p3c6(port,iolen);
@@ -539,9 +565,53 @@ static void SetupDAC_ATI(void) {
 	IO_RegisterReadHandler(0x3c9,read_p3c9_ati,IO_MB);
 }
 
-/* HiColor modes use two DAC clocks per pixel unless command bit 5 is set */
-bool ATI_HiColorHalfPixelRate(void) {
-	return svgaCard == SVGA_ATI && ati_sierra_dac && (ati_dac_cmd & 0x80u) && !(ati_dac_cmd & 0x20u);
+static inline bool ATI_XL24DACCommandAccess(void) {
+	return ati_xl24_dac && (ATIReg(0xB3) & 0x0Cu) == 0x0Cu;
+}
+
+/* bits per pixel the DAC takes from video memory in the graphics modes: 8, 15, 16 or 24 */
+static unsigned int ATI_DACDepth(void) {
+	if (ati_sierra_dac && (ati_dac_cmd & 0x80u)) {
+		extern bool vga_sierra_lock_565;
+		return ((ati_dac_cmd & 0xC0u) == 0xC0u || vga_sierra_lock_565) ? 16u : 15u;
+	}
+	if (ati_xl24_dac && (ati_dac_cmd & 0x80u)) {
+		switch ((ati_dac_cmd >> 5u) & 7u) {
+			case 7: return 24u;
+			case 6: return 16u;
+			default: return 15u;
+		}
+	}
+	return 8u;
+}
+
+/* DAC clocks per pixel: the Sierra HiColor modes take two unless command bit 5 is set, the XL24 DAC two in
+ * HiColor and three in 24-bit color */
+unsigned int ATI_DACClocksPerPixel(void) {
+	if (svgaCard != SVGA_ATI) return 1u;
+	if (ati_sierra_dac) return ((ati_dac_cmd & 0x80u) && !(ati_dac_cmd & 0x20u)) ? 2u : 1u;
+	if (ati_xl24_dac) {
+		const unsigned int depth = ATI_DACDepth();
+		return (depth == 24u) ? 3u : ((depth > 8u) ? 2u : 1u);
+	}
+	return 1u;
+}
+
+/* VGA Wonder XL24 24-bit color: R, G, B byte order in video memory */
+bool ATI_DAC24RGB(void) {
+	return svgaCard == SVGA_ATI && ati_xl24_dac && ATI_DACDepth() == 24u;
+}
+
+/* 28800-6 (VGA Wonder XL24) index ADh: with bit 3 set, bits 0-2 are bit 8 of the horizontal total, start
+ * blanking and horizontal retrace start (CRTC 00h, 02h, 04h). Modes 73h and 75h need more than 256 characters
+ * per line. */
+void ATI_ExtHorizontal(Bitu &htotal,Bitu &hbstart,Bitu &hrstart) {
+	if (svgaCard != SVGA_ATI || atiCard != ATI_VGAWonderXL24) return;
+	const uint8_t ad = ATIReg(0xAD);
+	if (!(ad & 0x08u)) return;
+	if (ad & 0x01u) htotal += 0x100u;
+	if (ad & 0x02u) hbstart += 0x100u;
+	if (ad & 0x04u) hrstart += 0x100u;
 }
 
 /*----------------------------------------------------------------------------------------------------*/
@@ -624,6 +694,9 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 		case 0xB1:
 		case 0xB8:
 			if (old != val) VGA_StartResize();
+			break;
+		case 0xAD:
+			if (atiCard == ATI_VGAWonderXL24 && ((old ^ val) & 0x0Fu)) VGA_StartResize();
 			break;
 		default:
 			break;
@@ -743,6 +816,14 @@ static const ATIModeSet ati28800_mode_regs[] = {
 	{ { 0x72,  80,30,16, 0x0000, 0xE3, {0x01,0x0f,0x00,0x1a},
 	    {0xc3,0x9f,0xa2,0x86,0xa6,0x1d,0x0b,0x3e,0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0xea,0x8c,0xdf,0x50,0x00,0xe7,0x04,0xe3,0xff},
 	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x21,0x00,0x00,0x00,0x08,0x05,0x00 }, 0x3b,0x30 },
+	/* VGA Wonder XL24 BIOS (P/N 112-14318-102): 800x600 32K colors and 640x480 16M colors, with index ADh = 49h
+	 * (horizontal total bit 8), see FinishSetMode_ATI */
+	{ { 0x73, 100,42,14, 0x0000, 0x2B, {0x01,0x0f,0x00,0x1a},
+	    {0x05,0xc7,0xc9,0x86,0xcf,0x02,0x37,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2d,0x8e,0x2b,0x64,0x0f,0x32,0x34,0xe7,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x21,0x00,0x00,0x00,0x08,0x05,0x00 }, 0x3b,0x20 },
+	{ { 0x75,  80,30,16, 0x0000, 0xEB, {0x01,0x0f,0x00,0x1a},
+	    {0x25,0xef,0xf5,0x83,0xf9,0x98,0x0b,0x3e,0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0xea,0x8c,0xdf,0x80,0x00,0xe7,0x04,0xe3,0xff},
+	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x21,0x00,0x00,0x00,0x08,0x05,0x00 }, 0x3b,0x20 },
 	{ { 0x6A, 100,42,14, 0x0000, 0x23, {0x01,0x0f,0x00,0x16},
 	    {0x7f,0x63,0x65,0x9d,0x6b,0x9c,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2c,0x8e,0x2b,0x32,0x0f,0x32,0x34,0xe7,0xff},
 	    {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x01,0x00,0x00,0x00,0x08,0x00,0x00 }, 0x3b,0x20 },
@@ -750,7 +831,7 @@ static const ATIModeSet ati28800_mode_regs[] = {
 };
 
 /* all extended modes, in the order of the ROM mode tables */
-static const uint8_t ati_ext_modes[] = { 0x23,0x27,0x33,0x37,0x54,0x55,0x5B,0x61,0x62,0x63,0x64,0x65,0x67,0x6A,0x72 };
+static const uint8_t ati_ext_modes[] = { 0x23,0x27,0x33,0x37,0x54,0x55,0x5B,0x61,0x62,0x63,0x64,0x65,0x67,0x6A,0x72,0x73,0x75 };
 
 static bool ATI_GetModeSet(Bitu mode,ATIModeSet &ms) {
 	if (ati28800) {
@@ -840,6 +921,15 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 		ati_dac_cmd = (modeData->modeNo == 0x72) ? 0x80 : 0x00;
 		ati_dac_cmdmode = 0;
 	}
+	/* XL24: the DAC command as the XL24 BIOS sets it, and index ADh (extended horizontal bits for 73h/75h)
+	 * and A6h bit 0 like that BIOS */
+	if (ati_xl24_dac) {
+		const Bitu mn = modeData->modeNo;
+		const bool ext = (mn == 0x73 || mn == 0x75);
+		ati_dac_cmd = (mn == 0x75) ? 0xF0 : ((mn == 0x72 || mn == 0x73) ? 0xA0 : 0x00);
+		ATI_WriteExt(0xAD,(uint8_t)((ATIReg(0xAD) & 0xF0u) | (ext ? 0x09u : 0x00u)));
+		ATI_WriteExt(0xA6,(uint8_t)((ATIReg(0xA6) & 0xFEu) | (ext ? 0x01u : 0x00u)));
+	}
 
 	VGA_DetermineMode();
 	VGA_SetupHandlers();
@@ -848,7 +938,8 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 
 bool AcceptsMode_ATI(Bitu mode) {
 	if (!ati28800 && (mode == 0x55 || mode == 0x64 || mode == 0x6A)) return false; /* 28800 modes */
-	if (!ati_sierra_dac && mode == 0x72) return false; /* VGA Wonder XL with the HiColor DAC */
+	if (!ati_sierra_dac && !ati_xl24_dac && mode == 0x72) return false; /* VGA Wonder XL/XL24 HiColor DAC */
+	if (!ati_xl24_dac && (mode == 0x73 || mode == 0x75)) return false; /* VGA Wonder XL24 DAC */
 	return VideoModeMemSize(mode) <= vga.mem.memsize;
 }
 
@@ -999,11 +1090,12 @@ void SVGA_Setup_ATI(void) {
 
 	extern bool vga_enable_3C6_ramdac;
 	/* The VGA Wonder XL BIOS programs the Sierra command register (80h for mode 72h). The XL24 BIOS does not
-	 * touch it, its 15/24-bit DAC is something else and is not emulated. */
+	 * use the Sierra access, its DAC has the command register behind index B3h bits 2-3 (see ati_xl24_dac). */
 	ati_sierra_dac = (atiCard == ATI_VGAWonderXL) && vga_enable_3C6_ramdac;
+	ati_xl24_dac = (atiCard == ATI_VGAWonderXL24) && vga_enable_3C6_ramdac;
 	ati_dac_cmd = 0;
 	ati_dac_cmdmode = 0;
-	if (ati_sierra_dac) svga.setup_dac = &SetupDAC_ATI;
+	if (ati_sierra_dac || ati_xl24_dac) svga.setup_dac = &SetupDAC_ATI;
 
 	vga.max_svga_width = 1024;
 	vga.max_svga_height = 768;

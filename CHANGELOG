@@ -1,4 +1,14 @@
 Next version:
+  - [AI] ATI VGA Wonder XL24: emulate its 15/24-bit DAC and the 28800-6
+    extended horizontal bits, from the XL24 BIOS (P/N 112-14318-102). The
+    DAC command register is 3C6h while ATI register B3h bits 2-3 are set
+    (A0h 15-bit, F0h 24-bit color with R, G, B byte order), and index ADh
+    holds bit 8 of the horizontal total, blanking and retrace start. The
+    own BIOS has modes 72h (640x480 32K), 73h (800x600 32K) and 75h
+    (640x480 16M colors) with the XL24 BIOS register values, and ROM byte
+    47h = 06h (DAC type), so the ATI Windows 3.1 16M color driver
+    (W31-75B.DRV) loads. The 24-bit mode runs at 59.92Hz like the XL24
+    BIOS sets it.
   - [AI] ATI VGA Wonder: DOSBox-X's own BIOS has an ATI sign-on string,
     pointed to by the word at C000:000Ch like in the ATI BIOSes, and sets
     ROM byte 44h bit 3 (no zero wait states) like the ATI BIOS images.

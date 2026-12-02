@@ -406,6 +406,9 @@ void INT10_SetupRomMemory(void) {
 							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip
 							phys_writeb(rom_base+0x43,0x35); // '5' = 28800-5
 							phys_writeb(rom_base+0x44,0x49); // no 70Hz modes, no zero wait states, no 8514/A hardware on board
+							/* XL24 BIOS (P/N 112-14318-102): DAC type 06h, which the ATI Windows driver takes for
+							 * a DAC with R, G, B byte order in 24-bit color (04h: B, G, R) */
+							if (atiCard == ATI_VGAWonderXL24) phys_writeb(rom_base+0x47,0x06);
 							break;
 						case ATI_Mach8: // ATI Graphics Ultra: 28800-4 VGA + 38800-1 Mach8
 							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip

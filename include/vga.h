@@ -879,7 +879,9 @@ bool ATI_Packed4(void);
 bool ATI_4Color(void);
 bool ATI_WideCharClock(void);
 bool ATI_WidePlanar(void);
-bool ATI_HiColorHalfPixelRate(void);
+unsigned int ATI_DACClocksPerPixel(void);
+bool ATI_DAC24RGB(void);
+void ATI_ExtHorizontal(Bitu &htotal,Bitu &hbstart,Bitu &hrstart);
 unsigned int ATI_PackedAddressShift(void);
 
 /* Tseng ET3000 (vga_tseng.cpp) */
