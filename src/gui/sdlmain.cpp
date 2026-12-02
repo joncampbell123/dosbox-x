@@ -7381,6 +7381,10 @@ extern bool log_keyboard_scan_codes;
 
 bool showconsole_init = false;
 
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+static bool console_allocated_here = false;
+#endif
+
 #if C_DEBUG
 bool DEBUG_IsDebuggerConsoleVisible(void);
 #endif
@@ -7404,7 +7408,17 @@ void DOSBox_ShowConsole() {
     /* Microsoft Windows: Allocate a console and begin spewing to it.
        DOSBox-X is compiled on Windows platforms as a Win32 application, and therefore, no console. */
     /* FIXME: What about "file handles" 0/1/2 emulated by C library, for use with _open/_close/_lseek/etc? */
+    /* A launch from a command line, or with its output redirected, already has somewhere to write.
+       Allocating a console would take it away, and the pause after -version or -tests would wait
+       for an Enter a script cannot send. Only a launch with no standard handles gets one. */
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    if ((out != NULL && out != INVALID_HANDLE_VALUE) || (err != NULL && err != INVALID_HANDLE_VALUE)) {
+        showconsole_init = true;
+        return;
+    }
     AllocConsole();
+    console_allocated_here = true;
 
     GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &csbi);
     crd = csbi.dwSize;
@@ -7425,6 +7439,11 @@ void DOSBox_ShowConsole() {
 void DOSBox_ConsolePauseWait() {
     char c;
 
+#if defined(WIN32) && !defined(HX_DOS) && !defined(_WIN32_WINDOWS)
+    /* The pause keeps our own console window open long enough to read the message. A console or a
+       redirect the caller already had outlives the process, so there is nothing to wait for. */
+    if (!console_allocated_here) return;
+#endif
     printf("Press ENTER key to continue\n");
     do {
         if (fread(&c, 1, 1, stdin) != 1) break;
