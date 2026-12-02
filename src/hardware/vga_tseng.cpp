@@ -877,14 +877,19 @@ bool INT10_SetVideoMode(uint16_t mode);
 void INT10Extensions_ET4K() {
     switch (reg_ax) {
     case 0x10F0: /* ET4000: SET HiColor GRAPHICS MODE */
-        if (INT10_SetVideoMode(0x200 | uint16_t(reg_bl))) {
+        /* The Tseng BIOS returns AX=0110h and leaves the current mode alone for a mode it can't set
+         * (1024x768 with 1MB) */
+        if (vga_enable_3C6_ramdac && AcceptsMode_ET4K(0x200 | uint16_t(reg_bl)) && INT10_SetVideoMode(0x200 | uint16_t(reg_bl)))
             reg_ax = 0x0010;
-        }
+        else
+            reg_ax = 0x0110;
         break;
     case 0x10F1: /* ET4000: GET DAC TYPE */
+        /* 02h: Sierra 15/16-bit HiColor DAC (Mark 2/3), as the ET4000 V8.0x BIOS reports. The emulated DAC
+         * has the 16-bit mode (command bits 7-5 = 111). */
         reg_ax = 0x0010;
         if (vga_enable_3C6_ramdac)
-            reg_bl = 0x01;
+            reg_bl = 0x02;
         else
             reg_bl = 0x00;
         break;
@@ -1088,6 +1093,7 @@ void write_p3d5_et3k(Bitu reg,Bitu val,Bitu iolen) {
           5-6  Reserved
           7  Vertical Interlace if set
     */
+        if ((et3k.store_3d4_25 ^ val) & 0x80) VGA_StartResize();
         et3k.store_3d4_25 = val;
         vga.config.line_compare = (vga.config.line_compare & 0x3ff) | ((val&0x10)<<6);
     // Abusing s3 ex_ver_overflow field. This is to be cleaned up later.
@@ -1345,6 +1351,12 @@ bool ET3K_LinearCPU(void) {
 
 /* ET3000 TS index 7 bit 6 in the 16-color planar modes (1024x768 mode 37h): two pixels per dot clock, so 16
  * pixels and two planar addresses per character clock (WHATVGA IDVGA.PAS doubles pixels and address units) */
+/* ET3000 CRTC 25h bit 7: interlace. The Tseng ET3000 BIOS programs the vertical timing per field (its interlaced
+ * 1024x768 mode 37h: 409 lines, 384 shown); the ET4000 is programmed for the whole frame (ET4000 data book). */
+bool ET3K_Interlaced(void) {
+    return svgaCard == SVGA_TsengET3K && (et3k.store_3d4_25 & 0x80);
+}
+
 bool ET3K_WidePlanar(void) {
     return svgaCard == SVGA_TsengET3K && (vga.attr.mode_control & 1) && !(vga.gfx.mode & 0x40) && (et3k.store_3c4_07 & 0x40);
 }

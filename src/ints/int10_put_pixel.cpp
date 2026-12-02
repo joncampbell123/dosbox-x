@@ -26,6 +26,21 @@
 static uint8_t cga_masks[4]={0x3f,0xcf,0xf3,0xfc};
 static uint8_t cga_masks2[8]={0x7f,0xbf,0xdf,0xef,0xf7,0xfb,0xfd,0xfe};
 
+/* Tseng ET3000/ET4000: select the 3CDh segment (read and write) for linear offset lin in the A0000h window and
+ * return the address in the window. 128KB window for the ET3000 in 128KB segment mode (3CDh bits 6-7 = 0). */
+static PhysPt Tseng_BankedAddress(uint32_t lin,uint8_t seg) {
+	const bool et3k = (svgaCard==SVGA_TsengET3K);
+	const unsigned int wshift = (et3k && (seg & 0xc0) == 0) ? 17u : 16u;
+	const unsigned int bank = (unsigned int)(lin >> wshift);
+	if (et3k) IO_Write(0x3cd,(uint8_t)((seg & 0xc0) | ((bank & 7u) << 3) | (bank & 7u)));
+	else IO_Write(0x3cd,(uint8_t)(((bank & 15u) << 4) | (bank & 15u)));
+	return 0xa0000u + (lin & ((1u << wshift) - 1u));
+}
+
+static inline bool Tseng_Card(void) {
+	return machine==MCH_VGA && (svgaCard==SVGA_TsengET4K || svgaCard==SVGA_TsengET3K);
+}
+
 void INT10_PutPixel(uint16_t x,uint16_t y,uint8_t page,uint8_t color) {
 	static bool putpixelwarned = false;
 
@@ -160,8 +175,27 @@ void INT10_PutPixel(uint16_t x,uint16_t y,uint8_t page,uint8_t color) {
 	}
 	break;
 	case M_LIN4:
-		if ((machine!=MCH_VGA) || (svgaCard!=SVGA_TsengET4K) ||
-				(CurMode->swidth>800)) {
+		if (Tseng_Card() && CurMode->swidth>800) {
+			/* The Tseng BIOSes draw text in 1024x768 and 1280x1024 too (Tseng TVDIAG): the plane is larger than
+			 * the 64KB window, select the segment in 3CDh (ET3000 in 128KB segment mode: 128KB window) */
+			const uint8_t seg = (uint8_t)IO_Read(0x3cd);
+			const uint32_t lin = (uint32_t)real_readw(BIOSMEM_SEG,BIOSMEM_PAGE_SIZE)*page +
+				(((uint32_t)y*real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8u+(uint32_t)x)>>3u);
+			const PhysPt off = Tseng_BankedAddress(lin,seg);
+			IO_Write(0x3c4,0x2);IO_Write(0x3c5,0xf);
+			IO_Write(0x3ce,0x8);IO_Write(0x3cf,(uint8_t)(128u>>(x&7u)));
+			IO_Write(0x3ce,0x0);IO_Write(0x3cf,color);
+			IO_Write(0x3ce,0x1);IO_Write(0x3cf,0xf);
+			if (color & 0x80) { IO_Write(0x3ce,0x3);IO_Write(0x3cf,0x18); }
+			mem_readb(off);
+			mem_writeb(off,0xff);
+			IO_Write(0x3ce,0x8);IO_Write(0x3cf,0xff);
+			IO_Write(0x3ce,0x1);IO_Write(0x3cf,0);
+			if (color & 0x80) { IO_Write(0x3ce,0x3);IO_Write(0x3cf,0x0); }
+			IO_Write(0x3cd,seg);
+			break;
+		}
+		if ((machine!=MCH_VGA) || (svgaCard!=SVGA_TsengET4K && svgaCard!=SVGA_TsengET3K)) {
 			// the ET4000 BIOS supports text output in 800x600 SVGA (Gateway 2)
 			// putpixel warning?
 			break;
@@ -201,6 +235,13 @@ void INT10_PutPixel(uint16_t x,uint16_t y,uint8_t page,uint8_t color) {
 		mem_writeb(PhysMake(0xa000,y*320u+x),color);
 		break;
 	case M_LIN8: {
+			if (Tseng_Card()) {
+				/* Tseng 256-color modes: banked through the A0000h window (Tseng BIOS text in 640x480-1024x768) */
+				const uint8_t seg = (uint8_t)IO_Read(0x3cd);
+				mem_writeb(Tseng_BankedAddress((uint32_t)y*real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8u+x,seg),color);
+				IO_Write(0x3cd,seg);
+				break;
+			}
 			if (CurMode->swidth!=(Bitu)real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8u)
 				LOG(LOG_INT10,LOG_ERROR)("PutPixel_VGA_w: %x!=%x",(int)CurMode->swidth,(int)real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8u);
 			PhysPt off=S3_LFB_BASE+y*(unsigned int)real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8u+x;
@@ -293,6 +334,12 @@ void INT10_GetPixel(uint16_t x,uint16_t y,uint8_t page,uint8_t * color) {
 		*color=mem_readb(PhysMake(0xa000,320*y+x));
 		break;
 	case M_LIN8: {
+			if (Tseng_Card()) {
+				const uint8_t seg = (uint8_t)IO_Read(0x3cd);
+				*color = mem_readb(Tseng_BankedAddress((uint32_t)y*real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8u+x,seg));
+				IO_Write(0x3cd,seg);
+				break;
+			}
 			if (CurMode->swidth!=(Bitu)real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8)
 				LOG(LOG_INT10,LOG_ERROR)("GetPixel_VGA_w: %x!=%x",(int)CurMode->swidth,(int)real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8);
 			PhysPt off=S3_LFB_BASE+(unsigned int)y*(unsigned int)real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS)*8u+(unsigned int)x;

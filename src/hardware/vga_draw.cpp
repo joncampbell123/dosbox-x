@@ -4015,7 +4015,7 @@ void VGA_Update_SplitLineCompare() {
          *
          * TODO: Pull out some S3 graphics cards and check split line behavior when line_compare == 0 */
         if (vga.config.line_compare==0) vga.draw.split_line=0;
-        if (vga.s3.reg_42 & 0x20) { // interlaced mode
+        if ((vga.s3.reg_42 & 0x20) || ET3K_Interlaced()) { // interlaced mode
             vga.draw.split_line *= 2;
         }
     }
@@ -7783,6 +7783,12 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 				vrstart *= 2;   vrend *= 2;
 				//clock /= 2;
 			}
+		}
+
+		if (ET3K_Interlaced()) {
+			vtotal *= 2;    vdend *= 2;
+			vbstart *= 2;   vbend *= 2;
+			vrstart *= 2;   vrend *= 2;
 		}
 
 		/* FIXME: This is based on correcting the hicolor mode for MFX/Transgression 2.

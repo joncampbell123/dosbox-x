@@ -1,4 +1,15 @@
 Next version:
+  - [AI] Tseng ET3000/ET4000, checked with the Tseng TVDIAG diagnostics:
+    DOSBox-X's own BIOS draws text in the 1024x768 and 1280x1024 16-color
+    modes and in the 256-color SVGA modes (through the 3CDh segment, as
+    the Tseng BIOS does; the labels of these screens were missing). INT
+    10h AX=10F1h reports the Sierra 15/16-bit DAC (02h) as the Tseng V8.0x
+    BIOS does, so programs use the 16-bit HiColor modes; AX=10F0h returns
+    AX=0110h for a mode it can't set and leaves the mode alone; the BIOS
+    data area keeps the 256-color mode number (2Eh, 30h) in the HiColor
+    modes instead of 96h/98h. ET3000: CRTC 25h bit 7 interlace (the Tseng
+    ET3000 BIOS's interlaced 1024x768 showed only the top half at twice the
+    refresh rate). (joncampbell123)
   - [AI] Tseng ET4000, checked against the ET4000 data book (1990) and the
     Tseng ET4000 VGA User's Guide: TS index 7 bit 6 divides the clock by
     two. The board's clock oscillators are the doubled set (50.35-89.8MHz)

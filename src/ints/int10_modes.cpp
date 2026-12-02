@@ -1038,6 +1038,9 @@ static void FinishSetMode(bool clearmem) {
 	}
 	/* Setup the BIOS */
 	if (CurMode->mode<128) real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_MODE,(uint8_t)CurMode->mode);
+	/* Tseng HiColor modes (INT 10h AX=10F0h): the Tseng BIOS keeps the 256-color mode number (2Eh for 22Eh) */
+	else if ((svgaCard == SVGA_TsengET4K || svgaCard == SVGA_TsengET3K) && (CurMode->mode & 0xff00) == 0x200)
+		real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_MODE,(uint8_t)(CurMode->mode & 0xff));
 	else real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_MODE,(uint8_t)(CurMode->mode-0x98));	//Looks like the s3 bios
 #if 0
 //#if defined(USE_TTF)
