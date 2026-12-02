@@ -120,6 +120,8 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	Bitu op_bytes_max=0,op_stubs_max=0,op_stubs=0;
 	const uint8_t* op_pos=nullptr;
 	while (max_opcodes--) {
+		// the saved-entry table has 512 places and an opcode can owe three
+		if (used_save_info_dynrec + 3 >= 512) break;
 		if (started) {
 			const Bitu bytes=(Bitu)(cache.pos-op_pos);
 			if (bytes>op_bytes_max) op_bytes_max=bytes;
