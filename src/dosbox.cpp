@@ -1089,6 +1089,22 @@ void Init_VGABIOS() {
         else {
             fread((char*)MemBase+0xC0000,rom_sz,1,rom_fp);
         }
+
+        /* Tseng ET4000: the clock oscillators of the board go with the BIOS (see ET4K_SetBoardClocks) */
+        if (svgaCard == SVGA_TsengET4K) {
+            extern void ET4K_SetBIOSVersion1(bool v1);
+            const char *rom = (const char*)MemBase+0xC0000;
+            const size_t len = (size_t)std::min<long>(rom_sz,(long)VGA_BIOS_Size);
+            static const char sig[] = "Tseng Laboratories, Inc. ";
+            bool v1 = false;
+            for (size_t i=0;i+sizeof(sig)-1+12 <= len;i++) {
+                if (memcmp(rom+i,sig,sizeof(sig)-1) == 0) { /* "... Inc. 02/12/91 V1.21X" */
+                    v1 = (rom[i+sizeof(sig)-1+9] == 'V' && rom[i+sizeof(sig)-1+10] == '1');
+                    break;
+                }
+            }
+            ET4K_SetBIOSVersion1(v1);
+        }
     }
     else {
         /* clear for VGA BIOS (FIXME: Why does Project Angel like our BIOS when we memset() here, but don't like it if we memset() in the INT 10 ROM setup routine?) */
@@ -2885,6 +2901,18 @@ void DOSBOX_SetupConfigSections(void) {
             "The Tseng BIOS and DOSBox-X's own BIOS lock them after a mode set. Set to false for the older\n"
             "DOSBox-X behavior where the extended registers are always accessible, for programs that\n"
             "use them without unlocking them first.");
+
+    Pstring = secprop->Add_string("tseng et4000 clocks",Property::Changeable::OnlyAtStart,"auto");
+    {
+        static const char* tseng_clocks_opts[] = { "auto", "standard", "doubled", 0 };
+        Pstring->Set_values(tseng_clocks_opts);
+    }
+    Pstring->Set_help("Clock oscillators of the emulated Tseng ET4000 board. TS index 7 bit 6 set divides the clock by two.\n"
+            "  doubled:  50.35, 56.644, 65, 72, 80, 89.8, 63, 75MHz, divided by two in most modes (boards for the\n"
+            "            Tseng V8.0x BIOS: 1280x1024 interlaced and the HiColor modes use the undivided clock).\n"
+            "  standard: 25.175, 28.322, 32.514, 36, 40, 44.9, 31.5, 37.5MHz (the Tseng VGA-4000 with its V1.x BIOS,\n"
+            "            which leaves bit 6 clear).\n"
+            "  auto:     standard with a Tseng V1.x VGA BIOS ROM image, doubled otherwise (DOSBox-X's own BIOS).");
 
     Pbool = secprop->Add_bool("vga fill active memory",Property::Changeable::WhenIdle,false);
     Pbool->Set_help("If set, DOSBox-X will fill inactive video memory regions with RAM rather than mapping them as empty. This allows the ETen Chinese DOS system (e.g. ET16V and ET24VA) to run.");

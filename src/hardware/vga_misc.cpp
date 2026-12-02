@@ -199,6 +199,11 @@ static Bitu read_p3c2(Bitu port,Bitu iolen) {
 		 * with both set it uses the EGA switch setting (3C2h bit 4 with clock select 0-3) for an EGA/CGA monitor,
 		 * otherwise it sets the card up for a VGA monitor, which is what is emulated here. */
 		retval = (svgaCard == SVGA_TsengET3K) ? 0x00 : 0x60;
+		/* ET4000 data book: bits 5 and 6 read only with the KEY set */
+		if (svgaCard == SVGA_TsengET4K) {
+			extern bool Tseng_KeyUnlocked(void);
+			if (!Tseng_KeyUnlocked()) retval = 0x00;
+		}
 	}
 
 	if (IS_VGA_ARCH && (svgaCard == SVGA_ATI || svgaCard == SVGA_TsengET4K || svgaCard == SVGA_TsengET3K)) {

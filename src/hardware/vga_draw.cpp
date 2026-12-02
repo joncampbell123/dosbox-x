@@ -7759,7 +7759,10 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 
 		/* Check for 8 or 9 character clock mode */
 		if (vga.seq.clocking_mode & 1 ) clock = oscclock/8; else clock = oscclock/9;
-		if (vga.mode==M_LIN15 || vga.mode==M_LIN16) clock *= 2;
+		if (vga.mode==M_LIN15 || vga.mode==M_LIN16) {
+			/* ET4000: one byte per dot clock, the Tseng BIOS doubles the clock instead (GetClock_ET4K) */
+			if (svgaCard != SVGA_TsengET4K) clock *= 2;
+		}
 		/* Check for pixel doubling, master clock/2 */
 		/* NTS: VGA 256-color mode has a dot clock NOT divided by two, because real hardware reveals
 		 *      that internally the card processes pixels 4 bits per cycle through a 8-bit shift

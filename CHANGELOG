@@ -1,4 +1,21 @@
 Next version:
+  - [AI] Tseng ET4000, checked against the ET4000 data book (1990) and the
+    Tseng ET4000 VGA User's Guide: TS index 7 bit 6 divides the clock by
+    two. The board's clock oscillators are the doubled set (50.35-89.8MHz)
+    the Tseng V8.0x BIOSes are made for, so the BIOS modes have the
+    documented timings: 800x600 56Hz (35.5kHz), 132 column text 70Hz,
+    1024x768 interlaced 43.5Hz (35.5kHz), 1280x1024 interlaced 43.5Hz
+    (48kHz, was half), and the HiColor modes (320x200 was 140Hz,
+    640x350 and 640x400 62.5Hz with DOSBox-X's own BIOS, which now
+    programs the Tseng BIOS HiColor register values). The Tseng VGA-4000
+    with its V1.x BIOS has the standard clocks (25.175-44.9MHz); new
+    [video] option "tseng et4000 clocks" (auto: by the VGA BIOS ROM
+    image, standard, doubled). The Sierra HiColor DAC command register is
+    one-shot: the ET4000 V8.06X BIOS no longer leaves every mode in 16-bit
+    HiColor. The KEY no longer protects CRTC 35h (CRTC 11h bit 7 does);
+    CRTC 34h bit 0 inverts clock select bit 0; the feature connector bits
+    of 3C2h read 0 while the KEY is locked. ET3000: standard clocks, clock
+    2 is 32.514MHz. (joncampbell123)
   - [AI] Tseng ET3000 and ET4000: the KEY that protects the extended
     registers is emulated. Writing 03h to port 3BFh and then A0h to 3D8h
     (3B8h with a monochrome CRTC) unlocks them, 29h locks them again;
