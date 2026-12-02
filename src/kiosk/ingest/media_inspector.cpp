@@ -4,6 +4,7 @@
 
 #include "media_inspector.h"
 #include "usb_bridge.h"
+#include "logging.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -427,13 +428,14 @@ bool MediaInspector::InspectMediaFile(const KioskUsbBridge& usb, const std::stri
         }
 
         if (!first_bin_path.empty()) {
-            // If this CUE sheet lives on a removable volume, ensure its referenced BIN is also contained
+            // If this CUE sheet lives on a removable volume (active, or being scanned at mount),
+            // ensure its referenced files are also contained
             bool allow_bin_read = true;
-            const std::vector<UsbVolumeInfo> vols = usb.GetActiveVolumes();
-            for (size_t vi = 0; vi < vols.size(); ++vi) {
-                if (KioskUsbBridge::PathStartsWithMount(file_path, vols[vi].mount_path)) {
-                    allow_bin_read = usb.IsPathContainedInActiveRemovableMount(file_path);
-                    break;
+            if (usb.IsOnRemovableMountForInspection(file_path)) {
+                allow_bin_read = usb.IsPathContainedInRemovableMountForInspection(file_path);
+                if (!allow_bin_read) {
+                    LOG_MSG("KIOSK: CUE sheet %s references files outside its removable volume; volume label not read.",
+                            file_path.c_str());
                 }
             }
             if (allow_bin_read) {

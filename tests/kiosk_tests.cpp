@@ -6037,9 +6037,9 @@ TEST(KioskCoreTest, PrivateCoreSignaturesComeFromItsOwnDatabase) {
     EXPECT_FALSE(SignatureMatcher::MatchSignature(KioskDatabase::GetInstance(), "C:\\PRIV\\privcore.exe", fp, matched));
 }
 
-// A CUE sheet on one of the bridge's active volumes whose BIN lies outside every volume gets no
-// label; only the volumes of the bridge passed in count. (The bridge's own scan of a volume runs
-// before that volume is active, so the check does not cover it; not asserted here.)
+// A CUE sheet on one of the bridge's volumes whose BIN lies outside every volume gets no label;
+// only the volumes of the bridge passed in count. The bridge's own mount scan, which runs before
+// the volume is active, applies the same rule (the volume is listed as scanning meanwhile).
 TEST(KioskCoreTest, PrivateCoreCueInspectionUsesItsOwnBridgeVolumes) {
     const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string usb_root = base + "_core_cue_usb";
@@ -6074,6 +6074,16 @@ TEST(KioskCoreTest, PrivateCoreCueInspectionUsesItsOwnBridgeVolumes) {
     }
     ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "CUE_USB", false));
 
+    // The mount scan inspects the sheet while the volume is still being scanned (not yet active)
+    // and applies the same rule: the record it inserted carries no label from outside the volume
+    const MediaPoolRecord* at_mount = nullptr;
+    const std::vector<MediaPoolRecord> usb_media = ctx.db.GetRemovableUsbMedia();
+    for (size_t i = 0; i < usb_media.size(); ++i) {
+        if (usb_media[i].media_type == "CDROM_CUE") at_mount = &usb_media[i];
+    }
+    ASSERT_NE(at_mount, nullptr);
+    EXPECT_EQ(at_mount->volume_label, "");
+
     InspectedMediaInfo on_private;
     ASSERT_TRUE(MediaInspector::InspectMediaFile(ctx.usb, cue_path, on_private));
     EXPECT_EQ(on_private.volume_label, ""); // BIN escapes the private bridge's volume
@@ -6082,6 +6092,51 @@ TEST(KioskCoreTest, PrivateCoreCueInspectionUsesItsOwnBridgeVolumes) {
     InspectedMediaInfo on_global;
     ASSERT_TRUE(MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), cue_path, on_global));
     EXPECT_EQ(on_global.volume_label, "OUTSIDE_CD");
+
+    EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
+    // Nothing is left marked as scanning: with the volume gone the sheet is local media again
+    InspectedMediaInfo after_removal;
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(ctx.usb, cue_path, after_removal));
+    EXPECT_EQ(after_removal.volume_label, "OUTSIDE_CD");
+}
+
+// The mount scan still reads the label when the sheet and its BIN are both on the volume
+TEST(KioskCoreTest, UsbMountScanReadsTheLabelOfABinOnTheVolume) {
+    const std::string usb_root = KioskHost::GetSessionDispatchImagePath() + "_cue_inside_usb";
+    struct Cleanup { // Declared before the core, so it runs after the core is gone
+        std::string dir;
+        ~Cleanup() {
+            kiosk_import::RemoveTreeRecursive(dir);
+            std::vector<KioskNotice> notices;
+            KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
+        }
+    } cleanup{usb_root};
+
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(ctx.usb.Initialize("", false));
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
+    {
+        const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("INSIDE_CD");
+        std::ofstream f(KioskHost::JoinPath(usb_root, "inside.bin").c_str(), std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+    }
+    {
+        std::ofstream f(KioskHost::JoinPath(usb_root, "inside.cue").c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE \"inside.bin\" BINARY\r\n"
+          << "  TRACK 01 MODE1/2048\r\n"
+          << "    INDEX 01 00:00:00\r\n";
+    }
+    ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "CUE_USB", false));
+
+    const MediaPoolRecord* cue = nullptr;
+    const std::vector<MediaPoolRecord> usb_media = ctx.db.GetRemovableUsbMedia();
+    for (size_t i = 0; i < usb_media.size(); ++i) {
+        if (usb_media[i].media_type == "CDROM_CUE") cue = &usb_media[i];
+    }
+    ASSERT_NE(cue, nullptr);
+    EXPECT_EQ(cue->volume_label, "INSIDE_CD");
 
     EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
 }
