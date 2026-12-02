@@ -35,15 +35,17 @@ public:
     );
 
     // Inspects file size, FAT12/16 BPB (0x2B) / root volume entry, ISO9660 PVD (0x8028), or CUE sheet.
-    // A CUE sheet on one of usb's active volumes has its BIN's label read only when the sheet and
-    // every file it references resolve inside an active volume (no CUE-in-CUE). Known gap,
-    // predating Phase 9: KioskUsbBridge scans a new volume before marking it active, so its own
-    // mount scan reads the label of a BIN outside the volume.
+    // A CUE sheet on one of usb's volumes (active, or still being scanned at mount) has its BIN's
+    // label read only when the sheet and every file it references resolve inside such a volume
+    // (no CUE-in-CUE).
     static bool InspectMediaFile(const KioskUsbBridge& usb, const std::string& file_path, InspectedMediaInfo& out_info);
     static bool ExtractFatVolumeLabelFromBytes(const uint8_t* data, size_t size, std::string& out_label);
     static bool ExtractIso9660VolumeLabelFromFile(const std::string& file_path, std::string& out_label);
     static bool DetectCueSheetRedbookAudio(const std::string& cue_path, std::string& out_first_bin_path);
-    static bool ExtractCueReferencedFiles(const std::string& cue_path, std::vector<std::string>& out_raw_names, std::vector<std::string>& out_resolved_paths);
+    // Relative names are joined to the folder of names_relative_to (cue_path when empty): a sheet
+    // reached through a link is opened at its target but read by DOSBox-X beside the link's name
+    static bool ExtractCueReferencedFiles(const std::string& cue_path, std::vector<std::string>& out_raw_names, std::vector<std::string>& out_resolved_paths,
+                                          const std::string& names_relative_to = std::string());
     static std::string HumanReadableMediaTypeBadge(const std::string& media_type);
 };
 

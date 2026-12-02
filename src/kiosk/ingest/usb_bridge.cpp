@@ -825,6 +825,24 @@ bool KioskUsbBridge::OnVolumeMounted(const std::string& mount_path,
     std::vector<MediaPoolRecord> candidate_media;
     std::vector<UsbArchiveCandidate> archives;
     std::string docs_dir;
+    // The volume is published only after the scan, so list it as scanning until this function
+    // returns (after the publish block below, which then holds m_active_volumes): a CUE sheet on it
+    // must keep its referenced files inside a removable volume, with no moment in neither list
+    // (IsPathContainedInRemovableMountForInspection)
+    struct ScanningMount {
+        KioskUsbBridge& bridge;
+        std::string root;
+        ScanningMount(KioskUsbBridge& b, const std::string& r) : bridge(b), root(r) {
+            std::lock_guard<std::mutex> lock(bridge.m_mutex);
+            bridge.m_scanning_mounts.push_back(root);
+        }
+        ~ScanningMount() {
+            std::lock_guard<std::mutex> lock(bridge.m_mutex);
+            std::vector<std::string>& v = bridge.m_scanning_mounts;
+            std::vector<std::string>::iterator it = std::find(v.begin(), v.end(), root);
+            if (it != v.end()) v.erase(it);
+        }
+    } scanning(*this, norm_path);
     // Scan top 3 directory levels (depths 0..3); live hotplug invokes this on the worker thread
     ScanVolumeRecursive(norm_path, norm_path, label, 0, 3, candidate_media, archives, docs_dir);
 
@@ -1085,10 +1103,47 @@ std::string KioskUsbBridge::GetPreferredUsbDocumentsDir() const {
     return "";
 }
 
+std::vector<std::string> KioskUsbBridge::ActiveMountRoots() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::string> roots;
+    for (size_t i = 0; i < m_active_volumes.size(); ++i) {
+        roots.push_back(m_active_volumes[i].mount_path);
+    }
+    return roots;
+}
+
+std::vector<std::string> KioskUsbBridge::InspectionMountRoots() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::string> roots;
+    for (size_t i = 0; i < m_active_volumes.size(); ++i) {
+        roots.push_back(m_active_volumes[i].mount_path);
+    }
+    roots.insert(roots.end(), m_scanning_mounts.begin(), m_scanning_mounts.end());
+    return roots;
+}
+
 bool KioskUsbBridge::IsPathContainedInActiveRemovableMount(const std::string& file_path) const {
+    return IsPathContainedInMounts(file_path, ActiveMountRoots());
+}
+
+bool KioskUsbBridge::IsOnRemovableMountForInspection(const std::string& file_path) const {
+    const std::vector<std::string> roots = InspectionMountRoots();
+    for (size_t i = 0; i < roots.size(); ++i) {
+        if (PathStartsWithMount(file_path, roots[i])) return true;
+    }
+    return false;
+}
+
+bool KioskUsbBridge::IsPathContainedInRemovableMountForInspection(const std::string& file_path) const {
+    return IsPathContainedInMounts(file_path, InspectionMountRoots());
+}
+
+bool KioskUsbBridge::ResolveFileInMounts(const std::string& file_path,
+                                         const std::vector<std::string>& roots,
+                                         std::string& out_resolved) const {
+    out_resolved.clear();
     if (file_path.empty()) return false;
-    std::vector<UsbVolumeInfo> vols = GetActiveVolumes();
-    if (vols.empty()) return false;
+    if (roots.empty()) return false;
 
     std::string resolved_file;
 #if defined(_WIN32)
@@ -1128,11 +1183,33 @@ bool KioskUsbBridge::IsPathContainedInActiveRemovableMount(const std::string& fi
 #endif
 
     bool self_contained = false;
-    for (size_t i = 0; i < vols.size(); ++i) {
-        std::string resolved_root = vols[i].mount_path;
-#if !defined(_WIN32)
+    for (size_t i = 0; i < roots.size(); ++i) {
+        std::string resolved_root = roots[i];
+#if defined(_WIN32)
+        // Same final-path form as the file (long names, junctions and SUBST drives resolved);
+        // the root is used as given when it cannot be resolved
+        if (pGetFinalPath) {
+            const std::wstring wroot = Utf8ToWideLocal(roots[i]);
+            HANDLE hr = wroot.empty() ? INVALID_HANDLE_VALUE
+                                      : CreateFileW(wroot.c_str(), FILE_READ_ATTRIBUTES,
+                                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (hr != INVALID_HANDLE_VALUE) {
+                wchar_t root_buf[MAX_PATH * 4];
+                const DWORD rn = pGetFinalPath(hr, root_buf, MAX_PATH * 4, 0 /* FILE_NAME_NORMALIZED */);
+                CloseHandle(hr);
+                if (rn > 0 && rn < MAX_PATH * 4) {
+                    std::wstring wfinal_root(root_buf, rn);
+                    if (wfinal_root.compare(0, 4, L"\\\\?\\") == 0) {
+                        wfinal_root = wfinal_root.substr(4);
+                    }
+                    resolved_root = WideToUtf8Local(wfinal_root);
+                }
+            }
+        }
+#else
         char root_buf[PATH_MAX];
-        if (realpath(vols[i].mount_path.c_str(), root_buf)) {
+        if (realpath(roots[i].c_str(), root_buf)) {
             resolved_root = root_buf;
         }
 #endif
@@ -1142,23 +1219,58 @@ bool KioskUsbBridge::IsPathContainedInActiveRemovableMount(const std::string& fi
         }
     }
     if (!self_contained) return false;
+    out_resolved = resolved_file;
+    return true;
+}
 
-    // For CUE sheets, validate every referenced FILE entry (matching DOSBox-X GetRealFileName resolution)
-    if (GetFileExtensionLower(resolved_file) == ".cue") {
+bool KioskUsbBridge::IsPathContainedInMounts(const std::string& file_path,
+                                             const std::vector<std::string>& roots) const {
+    std::string resolved_file;
+    if (!ResolveFileInMounts(file_path, roots, resolved_file)) return false;
+
+    // For CUE sheets, validate every referenced FILE entry (matching DOSBox-X GetRealFileName
+    // resolution). No recursion: a referenced file must itself be a contained non-CUE file, judged
+    // by the file it resolves to, so a link named .bin that leads back to a sheet is refused too.
+    // The loader parses whatever a .cue name leads to, so a .cue name linked to another file counts.
+    if (GetFileExtensionLower(file_path) == ".cue" || GetFileExtensionLower(resolved_file) == ".cue") {
+        // The sheet is opened at its target (the name may be a link, which the reader refuses), but
+        // DOSBox-X and the label reader join relative names to the folder of the name as given;
+        // when the two paths differ, names are checked beside both
         std::vector<std::string> raw_names;
         std::vector<std::string> resolved_refs;
-        if (!MediaInspector::ExtractCueReferencedFiles(resolved_file, raw_names, resolved_refs)) {
+        if (!MediaInspector::ExtractCueReferencedFiles(resolved_file, raw_names, resolved_refs, file_path)) {
             return false;
         }
-        for (size_t r = 0; r < raw_names.size(); ++r) {
-            // Reject any raw reference that is absolute or resolves outside an active removable mount
-            const std::string& raw = raw_names[r];
-            const std::string& candidate = KioskHost::FileExists(raw) ? raw : resolved_refs[r];
-            if (GetFileExtensionLower(candidate) == ".cue") {
-                return false; // Disallow recursive CUE-in-CUE references
-            }
-            if (!IsPathContainedInActiveRemovableMount(candidate)) {
+        if (file_path != resolved_file) {
+            std::vector<std::string> target_raw;
+            std::vector<std::string> target_refs;
+            if (!MediaInspector::ExtractCueReferencedFiles(resolved_file, target_raw, target_refs)) {
                 return false;
+            }
+            raw_names.insert(raw_names.end(), target_raw.begin(), target_raw.end());
+            resolved_refs.insert(resolved_refs.end(), target_refs.begin(), target_refs.end());
+        }
+        for (size_t r = 0; r < raw_names.size(); ++r) {
+            // A relative name can mean two files: DOSBox-X's loader tries it against the working
+            // directory first, while MediaInspector's label reader opens it beside the sheet. Every
+            // file it can mean must stay inside a root. A name that exists in neither place is
+            // checked beside the sheet, which then fails closed.
+            const std::string& raw = raw_names[r];
+            std::vector<std::string> candidates;
+            const bool raw_exists = KioskHost::FileExists(raw);
+            if (raw_exists) candidates.push_back(raw);
+            if (!raw_exists || (resolved_refs[r] != raw && KioskHost::FileExists(resolved_refs[r]))) {
+                candidates.push_back(resolved_refs[r]);
+            }
+            for (size_t c = 0; c < candidates.size(); ++c) {
+                std::string resolved_ref;
+                if (!ResolveFileInMounts(candidates[c], roots, resolved_ref)) {
+                    return false;
+                }
+                if (GetFileExtensionLower(candidates[c]) == ".cue" ||
+                    GetFileExtensionLower(resolved_ref) == ".cue") {
+                    return false; // Disallow CUE-in-CUE references, including through links
+                }
             }
         }
     }

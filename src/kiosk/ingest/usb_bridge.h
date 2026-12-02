@@ -83,6 +83,12 @@ public:
     // Validates that a removable-USB media path resolves (after symlinks) inside an active removable root
     bool IsPathContainedInActiveRemovableMount(const std::string& file_path) const;
 
+    // For MediaInspector: the same checks against the active volumes plus any volume that
+    // OnVolumeMounted() is still scanning (its media is inspected before the volume is published).
+    // The launch guard keeps the active-only check above.
+    bool IsOnRemovableMountForInspection(const std::string& file_path) const;
+    bool IsPathContainedInRemovableMountForInspection(const std::string& file_path) const;
+
 private:
     friend class KioskCore; // Owns the instances (kiosk_core.h)
     explicit KioskUsbBridge(KioskDatabase& db); // Media records go to db
@@ -109,6 +115,13 @@ private:
     void RunScanPass(bool rescan_existing);
     void DrainPendingMainThreadActions();
     void JoinScanThread();
+    std::vector<std::string> ActiveMountRoots() const;
+    std::vector<std::string> InspectionMountRoots() const;  // Active plus m_scanning_mounts
+    bool IsPathContainedInMounts(const std::string& file_path, const std::vector<std::string>& roots) const;
+    // Resolves file_path to its final form (links followed) and reports whether it is a regular
+    // file inside one of roots; does not look into CUE sheets
+    bool ResolveFileInMounts(const std::string& file_path, const std::vector<std::string>& roots,
+                             std::string& out_resolved) const;
 
     KioskDatabase& m_db;
     mutable std::mutex m_mutex;
@@ -150,6 +163,8 @@ private:
 
     std::vector<UsbVolumeInfo> m_active_volumes;
     std::vector<UsbArchiveCandidate> m_discovered_archives;
+    // Guarded by m_mutex: roots OnVolumeMounted() is scanning, one entry per scan in flight
+    std::vector<std::string> m_scanning_mounts;
 };
 
 #endif // DOSBOX_KIOSK_USB_BRIDGE_H
