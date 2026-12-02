@@ -574,6 +574,19 @@ VideoModeBlock ModeList_VGA_ATI[]={
 {0xFFFF  ,M_ERROR  ,0   ,0   ,0  ,0  ,0 ,0  ,0 ,0x00000 ,0x0000 ,0   ,0   ,0  ,0   ,0 , 0},
 };
 
+/* The ATI 28800 BIOS has the 132x25 text modes 23h/27h with an 8x16 font and 400 lines, the 18800 BIOS with
+ * an 8x14 font and 350 lines (vga_ati.cpp has the register values) */
+void INT10_ATI28800_ModeList(bool is28800) {
+	for (VideoModeBlock *m = ModeList_VGA_ATI; m->mode != 0xFFFF; m++) {
+		if (m->mode == 0x23 || m->mode == 0x27) {
+			m->sheight = m->vdispend = is28800 ? 400 : 350;
+			m->cheight = is28800 ? 16 : 14;
+			m->htotal = is28800 ? 159 : 163;
+			m->vtotal = is28800 ? 449 : 367;
+		}
+	}
+}
+
 VideoModeBlock ModeList_EGA_200[]={
 /* mode  ,type     ,sw  ,sh  ,tw ,th ,cw,ch ,pt,pstart  ,plength,htot,vtot,hde,vde special flags */
 { 0x000  ,M_TEXT   ,320 ,200 ,40 ,25 ,8 ,8  ,8 ,0xB8000 ,0x0800 ,61  ,262 ,40 ,200 ,_EGA_HALF_CLOCK, 0},

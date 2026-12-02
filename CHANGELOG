@@ -1,4 +1,12 @@
 Next version:
+  - [AI] ATI 28800 (VGA Wonder+, XL, XL24): DOSBox-X's own VGA BIOS uses
+    the ATI VGA Wonder XL BIOS register values for all extended modes,
+    including the text modes: 132x25 (23h, 27h) now has an 8x16 font and
+    400 lines at VGA timing on these cards, as with the XL BIOS. VGA
+    Wonder XL: fixed a black screen with the ATI XL BIOS, whose Sierra DAC
+    check left the PEL mask at 0 (DOSBox-X's own hidden DAC register
+    counter sent the PEL mask write that follows the command register
+    write to the wrong register). (joncampbell123)
   - [AI] ATI VGA Wonder XL (machine=svga_ati_vgawonderxl, 28800-5) and
     XL24 (machine=svga_ati_vgawonderxl24, 28800-6): the 28800 emulation
     of the VGA Wonder+ with up to 1MB of video memory (B0h bits 3-4), the
