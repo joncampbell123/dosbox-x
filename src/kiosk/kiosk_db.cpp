@@ -92,6 +92,31 @@ std::string KioskDatabase::GetDefaultDatabasePath() {
     return KioskHost::GetDefaultDatabasePath();
 }
 
+constexpr int KioskDatabase::kSchemaVersion;
+constexpr int KioskDatabase::kBusyTimeoutMs;
+
+int KioskDatabase::GetSchemaVersion() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_schema_version;
+}
+
+KioskDbFallback KioskDatabase::GetFallbackReason() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_fallback;
+}
+
+const char* KioskDatabase::DescribeFallback(KioskDbFallback reason) {
+    switch (reason) {
+    case KioskDbFallback::CANNOT_OPEN: return "file can't be opened";
+    case KioskDbFallback::READ_ONLY: return "file is read-only";
+    case KioskDbFallback::LOCKED: return "file is locked";
+    case KioskDbFallback::NEWER_VERSION: return "file is from a newer version";
+    case KioskDbFallback::SCHEMA_FAILED: return "file can't be read";
+    case KioskDbFallback::NONE: break;
+    }
+    return "no fallback";
+}
+
 bool KioskDatabase::Open(const std::string& db_path) {
     std::lock_guard<std::mutex> lock(m_mutex);
     return OpenInternal(db_path);
@@ -102,42 +127,65 @@ bool KioskDatabase::OpenInternal(const std::string& db_path) {
         CloseInternal();
     }
 
-    std::string path = db_path.empty() ? ":memory:" : db_path;
-    int rc = sqlite3_open(path.c_str(), &m_db);
-    if (rc != SQLITE_OK) {
-        LOG_MSG("KIOSK: Failed to open SQLite database '%s': %s", path.c_str(), sqlite3_errmsg(m_db));
-        CloseInternal();
-        if (path != ":memory:") {
-            LOG_MSG("KIOSK: Falling back to in-memory database (:memory:)");
-            return OpenInternal(":memory:");
-        }
-        return false;
-    }
-
-    // Enable foreign keys
-    ExecuteSqlInternal("PRAGMA foreign_keys = ON;");
-
-    // Enable WAL mode if opening a real file on disk (WAL is not applicable to :memory:)
-    if (path != ":memory:") {
-        ExecuteSqlInternal("PRAGMA journal_mode = WAL;");
-    }
-
-    LOG_MSG("KIOSK: Opened SQLite database '%s' (SQLite v%s)", path.c_str(), sqlite3_libversion());
-    m_active_path = path;
-
-    if (!InitializeSchema()) {
-        LOG_MSG("KIOSK: Failed to initialize schema in '%s'", path.c_str());
-        CloseInternal();
-        if (path != ":memory:") {
-            LOG_MSG("KIOSK: Falling back to in-memory database (:memory:) after schema failure");
-            return OpenInternal(":memory:");
-        }
-        return false;
+    const std::string path = db_path.empty() ? ":memory:" : db_path;
+    const KioskDbFallback failure = TryOpenInternal(path);
+    if (failure != KioskDbFallback::NONE) {
+        if (path == ":memory:") return false;
+        LOG_MSG("KIOSK: Falling back to in-memory database (:memory:): %s", DescribeFallback(failure));
+        if (TryOpenInternal(":memory:") != KioskDbFallback::NONE) return false;
+        m_fallback = failure;
     }
 
     SeedDefaultData();
     NotifyChanged(/*config_changed=*/true); // A different database: every cached view is stale
     return true;
+}
+
+namespace {
+
+// A failed statement's cause, as a fallback reason: a lock still held after the busy timeout
+// is LOCKED, anything else (not a database, I/O error) is SCHEMA_FAILED
+KioskDbFallback FailureFor(sqlite3* db) {
+    switch (sqlite3_errcode(db)) {
+    case SQLITE_BUSY:
+    case SQLITE_LOCKED: return KioskDbFallback::LOCKED;
+    case SQLITE_READONLY:
+    case SQLITE_PERM: return KioskDbFallback::READ_ONLY;
+    case SQLITE_CANTOPEN: return KioskDbFallback::CANNOT_OPEN;
+    default: return KioskDbFallback::SCHEMA_FAILED;
+    }
+}
+
+} // anonymous namespace
+
+// Opens path and brings its schema to kSchemaVersion. On failure nothing is left open.
+KioskDbFallback KioskDatabase::TryOpenInternal(const std::string& path) {
+    if (sqlite3_open(path.c_str(), &m_db) != SQLITE_OK) {
+        LOG_MSG("KIOSK: Failed to open SQLite database '%s': %s", path.c_str(), m_db ? sqlite3_errmsg(m_db) : "out of memory");
+        CloseInternal();
+        return KioskDbFallback::CANNOT_OPEN;
+    }
+
+    // Wait out a brief lock (a previous kiosk process still closing the file) instead of failing
+    sqlite3_busy_timeout(m_db, kBusyTimeoutMs);
+    ExecuteSqlInternal("PRAGMA foreign_keys = ON;");
+
+    const KioskDbFallback migrated = MigrateSchemaInternal();
+    if (migrated != KioskDbFallback::NONE) {
+        LOG_MSG("KIOSK: Cannot use the schema in '%s': %s", path.c_str(), DescribeFallback(migrated));
+        CloseInternal();
+        return migrated;
+    }
+
+    // WAL only once the file is known to be ours: switching the journal mode writes to it
+    // (and does not apply to :memory:)
+    if (path != ":memory:") {
+        ExecuteSqlInternal("PRAGMA journal_mode = WAL;");
+    }
+
+    LOG_MSG("KIOSK: Opened SQLite database '%s' (SQLite v%s, schema v%d)", path.c_str(), sqlite3_libversion(), m_schema_version);
+    m_active_path = path;
+    return KioskDbFallback::NONE;
 }
 
 void KioskDatabase::Close() {
@@ -152,16 +200,19 @@ void KioskDatabase::CloseInternal() {
         m_db = nullptr;
     }
     m_active_path.clear();
+    m_schema_version = 0;
+    m_fallback = KioskDbFallback::NONE;
 }
 
 std::string KioskDatabase::GetSQLiteVersion() const {
     return sqlite3_libversion();
 }
 
-bool KioskDatabase::InitializeSchema() {
-    if (!m_db) return false;
+namespace {
 
-    const char* schema_sql =
+// Schema version 1: the tables as they stood when versioning was added (Phase 9 part 12).
+// Files from before then read user_version 0 and differ only by media_pool.media_group.
+const char* const kBaselineSchemaSql =
         "-- 1. Kiosk Global Configuration\n"
         "CREATE TABLE IF NOT EXISTS kiosk_config (\n"
         "    id INTEGER PRIMARY KEY CHECK (id = 1),\n"
@@ -281,16 +332,80 @@ bool KioskDatabase::InitializeSchema() {
         "CREATE INDEX IF NOT EXISTS idx_caddy_machine ON caddy_bindings(machine_id, target_drive, slot_order);\n"
         "CREATE INDEX IF NOT EXISTS idx_media_usb ON media_pool(is_removable_usb);\n";
 
-    if (!ExecuteSqlInternal(schema_sql)) {
-        return false;
+} // anonymous namespace
+
+bool KioskDatabase::ReadUserVersionInternal(int& out_version) {
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA user_version;", -1, &stmt, nullptr) != SQLITE_OK) return false;
+    const bool ok = sqlite3_step(stmt) == SQLITE_ROW;
+    if (ok) out_version = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
+// Files from before versioning may lack media_pool.media_group; add it only when missing
+bool KioskDatabase::EnsureMediaGroupColumnInternal() {
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA table_info(media_pool);", -1, &stmt, nullptr) != SQLITE_OK) return false;
+    bool found = false;
+    int rc = SQLITE_ROW;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const unsigned char* name = sqlite3_column_text(stmt, 1);
+        if (name && std::strcmp(reinterpret_cast<const char*>(name), "media_group") == 0) found = true;
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) return false;
+    return found || ExecuteSqlInternal("ALTER TABLE media_pool ADD COLUMN media_group TEXT DEFAULT '';");
+}
+
+// Brings the schema to kSchemaVersion in one transaction, so a failure leaves the file as it
+// was (SQLite DDL is transactional). BEGIN IMMEDIATE also serialises two processes opening the
+// same file. A later schema change adds a step below, guarded by `version < N`, and raises
+// kSchemaVersion. A file already at v1 is not re-checked: a table dropped from it stays dropped.
+KioskDbFallback KioskDatabase::MigrateSchemaInternal() {
+    if (!m_db) return KioskDbFallback::SCHEMA_FAILED;
+
+    // Read first, outside a transaction: a current file needs no write lock, so it opens when it
+    // is read-only, and in WAL mode without waiting for another process's writer
+    int version = 0;
+    if (!ReadUserVersionInternal(version)) return FailureFor(m_db);
+    if (version > kSchemaVersion) {
+        LOG_MSG("KIOSK: Database schema v%d is newer than this build's v%d; leaving it untouched", version, kSchemaVersion);
+        return KioskDbFallback::NEWER_VERSION;
+    }
+    if (version == kSchemaVersion) {
+        m_schema_version = kSchemaVersion;
+        return KioskDbFallback::NONE;
     }
 
-    // Safe idempotent migration for pre-existing databases lacking media_group
-    char* mig_err = nullptr;
-    if (sqlite3_exec(m_db, "ALTER TABLE media_pool ADD COLUMN media_group TEXT DEFAULT '';", nullptr, nullptr, &mig_err) != SQLITE_OK) {
-        if (mig_err) sqlite3_free(mig_err);
+    if (!ExecuteSqlInternal("BEGIN IMMEDIATE;")) return FailureFor(m_db);
+
+    // Read again under the lock: another process may have migrated the file meanwhile
+    KioskDbFallback result = KioskDbFallback::NONE;
+    if (!ReadUserVersionInternal(version)) {
+        result = FailureFor(m_db);
+    } else if (version > kSchemaVersion) {
+        LOG_MSG("KIOSK: Database schema v%d is newer than this build's v%d; leaving it untouched", version, kSchemaVersion);
+        result = KioskDbFallback::NEWER_VERSION;
+    } else {
+        bool ok = true;
+        if (version < 1) {
+            ok = ExecuteSqlInternal(kBaselineSchemaSql) && EnsureMediaGroupColumnInternal();
+        }
+        if (ok && version != kSchemaVersion) {
+            const std::string set_version = "PRAGMA user_version = " + std::to_string(kSchemaVersion) + ";";
+            ok = ExecuteSqlInternal(set_version.c_str());
+        }
+        if (ok && !ExecuteSqlInternal("COMMIT;")) ok = false;
+        if (!ok) result = FailureFor(m_db);
     }
-    return true;
+
+    if (result != KioskDbFallback::NONE) {
+        if (!sqlite3_get_autocommit(m_db)) ExecuteSqlInternal("ROLLBACK;");
+        return result;
+    }
+    m_schema_version = kSchemaVersion;
+    return KioskDbFallback::NONE;
 }
 
 bool KioskDatabase::SeedDefaultData() {

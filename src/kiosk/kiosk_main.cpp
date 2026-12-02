@@ -174,6 +174,14 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
                 LOG_MSG("KIOSK: Error: Failed to open in-memory fallback catalog database");
             }
         }
+        // The library is empty and nothing will persist: say so rather than look like data loss.
+        // Kept short: a toast is one line and must fit the smallest (640 px) window.
+        if (m_ctx.db.IsFallbackInMemory()) {
+            KioskNotices::Post(std::string("Library unavailable: ") +
+                                   KioskDatabase::DescribeFallback(m_ctx.db.GetFallbackReason()) +
+                                   ". Changes won't be saved.",
+                               12.0f);
+        }
     }
 
     // 1b. Purge any stale removable USB records from previous sessions and start USB bridge

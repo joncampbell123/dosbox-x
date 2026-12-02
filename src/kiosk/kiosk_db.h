@@ -10,15 +10,41 @@
 
 struct sqlite3;
 
+// Why Open fell back to an in-memory database instead of the file it was given
+enum class KioskDbFallback {
+    NONE,           // The requested database is open (or ":memory:" was asked for)
+    CANNOT_OPEN,    // The file could not be opened or created
+    READ_ONLY,      // It needs migrating but cannot be written (a current read-only file opens)
+    LOCKED,         // Another connection still held it after the busy timeout
+    NEWER_VERSION,  // Its schema version is newer than this build knows; it is left untouched
+    SCHEMA_FAILED   // It could not be read or migrated (not a database, I/O error)
+};
+
 class KioskDatabase {
 public:
     static KioskDatabase& GetInstance();
 
+    // The schema version this build writes (PRAGMA user_version). Files from before versioning
+    // read 0 and are migrated on open; a file newer than this is never written to.
+    static constexpr int kSchemaVersion = 1;
+    // How long a statement waits for another connection's lock before failing. It applies to
+    // every statement, not only Open: a write blocked by another program (a previous kiosk
+    // process, the sqlite3 CLI) waits up to this long, holding this object's mutex, rather than
+    // failing at once and losing the change.
+    static constexpr int kBusyTimeoutMs = 5000;
+
+    // Opens db_path (":memory:" or empty for memory), creating or migrating its schema in one
+    // transaction. If the file cannot be used, opens ":memory:" instead and records why
+    // (GetFallbackReason); returns false only if even that fails.
     bool Open(const std::string& db_path);
     void Close();
     bool IsOpen() const;
     std::string GetActiveDatabasePath() const;
     static std::string GetDefaultDatabasePath();
+    int GetSchemaVersion() const; // 0 when closed
+    bool IsFallbackInMemory() const { return GetFallbackReason() != KioskDbFallback::NONE; }
+    KioskDbFallback GetFallbackReason() const;
+    static const char* DescribeFallback(KioskDbFallback reason); // Short user-facing phrase
 
     std::string GetSQLiteVersion() const;
 
@@ -27,8 +53,6 @@ public:
     // reload when it moves; the data layer never calls into them.
     uint64_t GetChangeGeneration() const { return m_change_generation.load(std::memory_order_acquire); }
     uint64_t GetConfigGeneration() const { return m_config_generation.load(std::memory_order_acquire); }
-    bool InitializeSchema();
-    bool SeedDefaultData();
 
     // 1. Kiosk Configuration
     bool GetConfig(KioskConfigRecord& out_config);
@@ -91,6 +115,11 @@ private:
     KioskDatabase& operator=(const KioskDatabase&) = delete;
 
     bool OpenInternal(const std::string& path);
+    KioskDbFallback TryOpenInternal(const std::string& path);
+    KioskDbFallback MigrateSchemaInternal();
+    bool ReadUserVersionInternal(int& out_version);
+    bool EnsureMediaGroupColumnInternal();
+    bool SeedDefaultData();
     bool ExecuteSqlInternal(const char* sql);
     void CloseInternal();
     void NotifyChanged(bool config_changed = false) {
@@ -103,6 +132,8 @@ private:
     mutable std::mutex m_mutex;
     sqlite3* m_db = nullptr;
     std::string m_active_path;
+    int m_schema_version = 0;
+    KioskDbFallback m_fallback = KioskDbFallback::NONE;
 };
 
 #endif // DOSBOX_KIOSK_DB_H
