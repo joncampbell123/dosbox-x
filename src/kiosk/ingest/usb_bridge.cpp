@@ -1226,14 +1226,24 @@ bool KioskUsbBridge::IsPathContainedInMounts(const std::string& file_path,
             return false;
         }
         for (size_t r = 0; r < raw_names.size(); ++r) {
-            // Reject any raw reference that is absolute or resolves outside an active removable mount
+            // A relative name can mean two files: DOSBox-X's loader tries it against the working
+            // directory first, while MediaInspector's label reader opens it beside the sheet. Every
+            // file it can mean must stay inside a root. A name that exists in neither place is
+            // checked beside the sheet, which then fails closed.
             const std::string& raw = raw_names[r];
-            const std::string& candidate = KioskHost::FileExists(raw) ? raw : resolved_refs[r];
-            if (GetFileExtensionLower(candidate) == ".cue") {
-                return false; // Disallow recursive CUE-in-CUE references
+            std::vector<std::string> candidates;
+            const bool raw_exists = KioskHost::FileExists(raw);
+            if (raw_exists) candidates.push_back(raw);
+            if (!raw_exists || (resolved_refs[r] != raw && KioskHost::FileExists(resolved_refs[r]))) {
+                candidates.push_back(resolved_refs[r]);
             }
-            if (!IsPathContainedInMounts(candidate, roots)) {
-                return false;
+            for (size_t c = 0; c < candidates.size(); ++c) {
+                if (GetFileExtensionLower(candidates[c]) == ".cue") {
+                    return false; // Disallow recursive CUE-in-CUE references
+                }
+                if (!IsPathContainedInMounts(candidates[c], roots)) {
+                    return false;
+                }
             }
         }
     }

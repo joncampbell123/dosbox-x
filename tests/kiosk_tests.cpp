@@ -6100,6 +6100,73 @@ TEST(KioskCoreTest, PrivateCoreCueInspectionUsesItsOwnBridgeVolumes) {
     EXPECT_EQ(after_removal.volume_label, "OUTSIDE_CD");
 }
 
+// A relative FILE name can mean two files: DOSBox-X's loader tries it against the working
+// directory first, the label reader against the sheet's directory. Both must stay on the volume.
+// Here the working-directory reading hits a decoy on the volume while the sheet-relative reading
+// (the one whose label would be read) climbs out of it.
+TEST(KioskCoreTest, UsbCueContainmentChecksEveryFileTheNameCanMean) {
+    const std::string base = KioskHost::GetSessionDispatchImagePath() + "_cue_cwd";
+    const std::string usb_root = KioskHost::JoinPath(base, "usb");
+    const std::string inner = KioskHost::JoinPath(usb_root, "inner");
+    const std::string cue_path = KioskHost::JoinPath(usb_root, "climb.cue");
+    char old_cwd[4096] = {0};
+#if defined(_WIN32)
+    ASSERT_NE(_getcwd(old_cwd, sizeof(old_cwd)), nullptr);
+#else
+    ASSERT_NE(getcwd(old_cwd, sizeof(old_cwd)), nullptr);
+#endif
+    struct Cleanup { // Declared before the core, so it runs after the core is gone
+        std::string dir, cwd;
+        ~Cleanup() {
+#if defined(_WIN32)
+            (void)_chdir(cwd.c_str());
+#else
+            (void)chdir(cwd.c_str());
+#endif
+            kiosk_import::RemoveTreeRecursive(dir);
+            std::vector<KioskNotice> notices;
+            KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
+        }
+    } cleanup{base, old_cwd};
+
+    KioskCore core;
+    const KioskContext& ctx = core.Context();
+    ASSERT_TRUE(ctx.db.Open(":memory:"));
+    ASSERT_TRUE(ctx.usb.Initialize("", false));
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(inner));
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(KioskHost::JoinPath(base, "X")));
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(KioskHost::JoinPath(usb_root, "X")));
+    const struct { std::string path, label; } isos[] = {
+        {KioskHost::JoinPath(KioskHost::JoinPath(base, "X"), "img.bin"), "OUTSIDE_CD"},    // usb/../X
+        {KioskHost::JoinPath(KioskHost::JoinPath(usb_root, "X"), "img.bin"), "DECOY_CD"},  // usb/inner/../X
+    };
+    for (size_t i = 0; i < 2; ++i) {
+        const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes(isos[i].label);
+        std::ofstream f(isos[i].path.c_str(), std::ios::binary | std::ios::trunc);
+        f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
+    }
+    {
+        std::ofstream f(cue_path.c_str(), std::ios::binary | std::ios::trunc);
+        f << "FILE \"../X/img.bin\" BINARY\r\n"
+          << "  TRACK 01 MODE1/2048\r\n"
+          << "    INDEX 01 00:00:00\r\n";
+    }
+    ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "CWD_USB", false));
+
+#if defined(_WIN32)
+    ASSERT_EQ(_chdir(inner.c_str()), 0);
+#else
+    ASSERT_EQ(chdir(inner.c_str()), 0);
+#endif
+    InspectedMediaInfo info;
+    ASSERT_TRUE(MediaInspector::InspectMediaFile(ctx.usb, cue_path, info));
+    EXPECT_EQ(info.volume_label, ""); // Not "OUTSIDE_CD"
+    // The launch guard applies the same rule
+    EXPECT_FALSE(ctx.usb.IsPathContainedInActiveRemovableMount(cue_path));
+
+    EXPECT_TRUE(ctx.usb.OnVolumeRemoved(usb_root));
+}
+
 // The mount scan still reads the label when the sheet and its BIN are both on the volume
 TEST(KioskCoreTest, UsbMountScanReadsTheLabelOfABinOnTheVolume) {
     const std::string usb_root = KioskHost::GetSessionDispatchImagePath() + "_cue_inside_usb";
