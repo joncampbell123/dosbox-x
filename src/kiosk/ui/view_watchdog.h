@@ -21,6 +21,9 @@ public:
     // Resolves the default boot target once from KioskManager/KioskDatabase (zero per-frame SQLite)
     void RefreshPreview();
     void InvalidatePreview() { m_preview_generation.fetch_add(1, std::memory_order_acq_rel); }
+    // Main thread: the next Render() rebuilds the preview whatever the generations (KioskUI calls
+    // this when it switches cores)
+    void ForgetPreview() { m_loaded_preview_generation = 0; }
 
     // Renders the full-screen STATE_COUNTDOWN_IDLE autoboot watchdog overlay
     void Render(float remaining_sec);

@@ -2,6 +2,7 @@
 #define DOSBOX_KIOSK_UI_H
 
 #include "../kiosk_types.h"
+#include "../kiosk_context.h"
 #include "view_carousel.h"
 #include "imgui.h"
 #include <atomic>
@@ -11,7 +12,6 @@
 #include <vector>
 
 struct SDL_Window;
-struct KioskContext;
 class KioskFrontend;
 typedef union SDL_Event SDL_Event;
 
@@ -39,6 +39,12 @@ public:
     bool InitializeContext();
     // The core subsystems: the context given to InitializeContext(), or KioskManager's before that
     const KioskContext& GetCoreContext() const;
+    // GetInstance().GetCoreContext(): how the views (carousel, wizard, watchdog, runtime
+    // overlay) reach the database, library service and USB bridge. Main thread only.
+    static const KioskContext& Core();
+    // Writes cfg to this UI's core and has KioskManager reload it. False (nothing written) when
+    // the UI is on a core other than KioskManager's, which would never see the change.
+    bool SaveConfig(const KioskConfigRecord& cfg);
     bool InitializeBackend(SDL_Window* window, void* gl_context);
     void ShutdownBackend();
     void Shutdown();

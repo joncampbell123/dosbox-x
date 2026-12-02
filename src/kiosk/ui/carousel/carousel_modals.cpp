@@ -64,9 +64,9 @@ void ViewCarousel::RenderContextActionsModal() {
         if (m_context_modal_is_item) {
             if (ImGui::Button("Toggle Favorite", ImVec2(-1.0f, 32.0f))) {
                 CatalogItemRecord rec;
-                if (KioskDatabase::GetInstance().GetItem(m_context_modal_target_id, rec)) {
+                if (KioskUI::Core().db.GetItem(m_context_modal_target_id, rec)) {
                     rec.is_favorite = !rec.is_favorite;
-                    if (KioskDatabase::GetInstance().UpdateCatalogItem(rec)) {
+                    if (KioskUI::Core().db.UpdateCatalogItem(rec)) {
                         ui.InvalidateCatalogCache();
                         ui.ShowToast(rec.is_favorite ? "Added to Favorites" : "Removed from Favorites");
                     }
@@ -113,11 +113,11 @@ void ViewCarousel::RenderContextActionsModal() {
                 ImGui::Text("Hardware Configuration:");
                 ImGui::SetNextItemWidth(-1.0f);
                 if (ImGui::Combo("##CtxChangeArchetype", &cur_arch_idx, kArchLabels, 5)) {
-                    std::string new_mach_id = ArchiveImporter::GetOrCreateContainerMachine(KioskDatabase::GetInstance(), kArchIds[cur_arch_idx]);
+                    std::string new_mach_id = ArchiveImporter::GetOrCreateContainerMachine(KioskUI::Core().db, kArchIds[cur_arch_idx]);
                     if (!new_mach_id.empty()) {
                         CatalogItemRecord updated = *cur_item;
                         updated.machine_id = new_mach_id;
-                        if (KioskDatabase::GetInstance().UpdateCatalogItem(updated)) {
+                        if (KioskUI::Core().db.UpdateCatalogItem(updated)) {
                             ui.InvalidateCatalogCache();
                             ui.ShowToast(std::string("Updated hardware to ") + kArchLabels[cur_arch_idx]);
                         }
@@ -125,7 +125,7 @@ void ViewCarousel::RenderContextActionsModal() {
                 }
             }
         } else {
-            const bool scan_busy = KioskLibraryService::GetInstance().IsScanInFlight();
+            const bool scan_busy = KioskUI::Core().library.IsScanInFlight();
             if (scan_busy) ImGui::BeginDisabled();
             if (ImGui::Button(ScanButtonLabel(m_context_modal_target_id, "Scan Disk for Software###ScanDisk").c_str(),
                               ImVec2(-1.0f, 32.0f))) {
@@ -144,18 +144,18 @@ void ViewCarousel::RenderContextActionsModal() {
             m_caddy_modal_target_id = m_context_modal_target_id;
             m_caddy_modal_target_name = m_context_modal_target_name;
             m_caddy_modal_bindings = m_context_modal_is_item
-                                         ? KioskDatabase::GetInstance().GetCaddyBindingsForItem(m_context_modal_target_id)
-                                         : KioskDatabase::GetInstance().GetCaddyBindingsForMachine(m_context_modal_target_id);
+                                         ? KioskUI::Core().db.GetCaddyBindingsForItem(m_context_modal_target_id)
+                                         : KioskUI::Core().db.GetCaddyBindingsForMachine(m_context_modal_target_id);
         }
 
         if (ImGui::Button("Set as Default Boot", ImVec2(-1.0f, 32.0f))) {
             KioskConfigRecord cfg = ui.GetCachedConfig();
             cfg.default_boot_action = m_context_modal_is_item ? "SPECIFIC_ITEM" : "SPECIFIC_MACHINE";
             cfg.default_target_uuid = m_context_modal_target_id;
-            if (KioskDatabase::GetInstance().UpdateConfig(cfg)) {
-                KioskManager::GetInstance().ReloadConfig();
-                ui.InvalidateCatalogCache();
+            if (ui.SaveConfig(cfg)) {
                 ui.ShowToast("Set '" + m_context_modal_target_name + "' as default auto-boot target");
+            } else {
+                ui.ShowToast("Could not save the default boot target.");
             }
             m_show_context_modal = false;
             ImGui::CloseCurrentPopup();
@@ -225,10 +225,10 @@ void ViewCarousel::RenderCaddyManagerModal() {
             char rm_btn[32];
             std::snprintf(rm_btn, sizeof(rm_btn), "Remove##cb_%d", b.id);
             if (ImGui::SmallButton(rm_btn)) {
-                if (KioskDatabase::GetInstance().DeleteCaddyBinding(b.id)) {
+                if (KioskUI::Core().db.DeleteCaddyBinding(b.id)) {
                     m_caddy_modal_bindings = m_caddy_modal_is_item
-                                                 ? KioskDatabase::GetInstance().GetCaddyBindingsForItem(m_caddy_modal_target_id)
-                                                 : KioskDatabase::GetInstance().GetCaddyBindingsForMachine(m_caddy_modal_target_id);
+                                                 ? KioskUI::Core().db.GetCaddyBindingsForItem(m_caddy_modal_target_id)
+                                                 : KioskUI::Core().db.GetCaddyBindingsForMachine(m_caddy_modal_target_id);
                     break;
                 }
             }
@@ -309,10 +309,10 @@ void ViewCarousel::RenderCaddyManagerModal() {
                     nb.media_id = chosen->id;
                     nb.target_drive = active_drive;
                     nb.slot_order = ComputeNextSlotOrder(m_caddy_modal_bindings, active_drive);
-                    if (KioskDatabase::GetInstance().AddCaddyBinding(nb)) {
+                    if (KioskUI::Core().db.AddCaddyBinding(nb)) {
                         m_caddy_modal_bindings = m_caddy_modal_is_item
-                                                     ? KioskDatabase::GetInstance().GetCaddyBindingsForItem(m_caddy_modal_target_id)
-                                                     : KioskDatabase::GetInstance().GetCaddyBindingsForMachine(m_caddy_modal_target_id);
+                                                     ? KioskUI::Core().db.GetCaddyBindingsForItem(m_caddy_modal_target_id)
+                                                     : KioskUI::Core().db.GetCaddyBindingsForMachine(m_caddy_modal_target_id);
                         KioskUI::GetInstance().ShowToast("Attached disk to Drive " + nb.target_drive + ":");
                     }
                 }
@@ -340,14 +340,14 @@ void ViewCarousel::RenderCaddyManagerModal() {
                         nb.media_id = same_group[g]->id;
                         nb.target_drive = active_drive;
                         nb.slot_order = ComputeNextSlotOrder(m_caddy_modal_bindings, active_drive);
-                        if (KioskDatabase::GetInstance().AddCaddyBinding(nb)) {
+                        if (KioskUI::Core().db.AddCaddyBinding(nb)) {
                             m_caddy_modal_bindings.push_back(nb);
                             ++attached;
                         }
                     }
                     m_caddy_modal_bindings = m_caddy_modal_is_item
-                                                 ? KioskDatabase::GetInstance().GetCaddyBindingsForItem(m_caddy_modal_target_id)
-                                                 : KioskDatabase::GetInstance().GetCaddyBindingsForMachine(m_caddy_modal_target_id);
+                                                 ? KioskUI::Core().db.GetCaddyBindingsForItem(m_caddy_modal_target_id)
+                                                 : KioskUI::Core().db.GetCaddyBindingsForMachine(m_caddy_modal_target_id);
                     if (attached > 0) {
                         char tbuf[128];
                         std::snprintf(tbuf, sizeof(tbuf), "Attached %d disk%s from '%s' to Drive %s:",
@@ -399,8 +399,8 @@ void ViewCarousel::RenderDeleteConfirmModal() {
 
         if (ImGui::Button("Confirm Remove", ImVec2(140.0f, 32.0f))) {
             bool ok = m_delete_modal_is_item
-                          ? KioskDatabase::GetInstance().DeleteCatalogItem(m_delete_modal_target_id)
-                          : KioskDatabase::GetInstance().DeleteMachine(m_delete_modal_target_id);
+                          ? KioskUI::Core().db.DeleteCatalogItem(m_delete_modal_target_id)
+                          : KioskUI::Core().db.DeleteMachine(m_delete_modal_target_id);
             if (ok) {
                 KioskUI::GetInstance().InvalidateCatalogCache();
                 KioskUI::GetInstance().ShowToast("Removed '" + m_delete_modal_target_name + "'");
@@ -521,7 +521,7 @@ void ViewCarousel::RenderImportArchiveModal() {
             return;
         }
 
-        const bool importing_now = KioskLibraryService::GetInstance().IsImportInFlight(); // Until its result is taken
+        const bool importing_now = KioskUI::Core().library.IsImportInFlight(); // Until its result is taken
 
         if (importing_now) {
             ImGui::Spacing();
@@ -557,7 +557,7 @@ void ViewCarousel::RenderImportArchiveModal() {
                 opts.target_machine_id = hdd_machines[static_cast<size_t>(m_import_target_machine_idx)].id;
             }
             m_import_status_msg.clear();
-            if (!KioskLibraryService::GetInstance().StartImport(opts)) {
+            if (!KioskUI::Core().library.StartImport(opts)) {
                 m_import_status_msg = "Could not start the import (the background worker is unavailable).";
             }
         }

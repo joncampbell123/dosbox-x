@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, merged via PR #14), `feat/kiosk-phase-9-part8` (3d-6 UI sweep, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -36,14 +36,14 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3a** | Data layer no longer calls the UI or USB bridge (change-generation counter) | ✅ Done | `839e8b91c` (PR #8) |
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
-| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership), ingest takes its database and USB bridge explicitly (3d-6 ingest isolation) | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), PR #13 (`fa60709ea`), `feat/kiosk-phase-9-part7` |
+| **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership), ingest takes its database and USB bridge explicitly (3d-6 ingest isolation), the views use the UI's core (3d-6 UI sweep) | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), PR #13 (`fa60709ea`), PR #14 (`e97cea83f`), `feat/kiosk-phase-9-part8` |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ⬜ Todo | — |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -165,9 +165,16 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
 - Live: Scan Software (`discovered=2, duplicates=2`) and a Steam-zip import, then Exit Kiosk, all clean.
 - Still not isolated on a private core: the USB bridge's toasts (`KioskNotices`) and guest drive ejects (`DriveManager`), the UI views, filesystem defaults (the data root when `IngestOptions` leaves it empty, the scan icon cache) and the FAT layer's guest-pin and image-lock registries. `ConfigSynthesizer` and `ArchetypeManager` hold no catalog state and stay singletons.
 
+**3d-6 (done, UI sweep): the views use the core the UI was given.**
+- `KioskUI::Core()` (`GetInstance().GetCoreContext()`) replaces the 60 `KioskDatabase` / `KioskUsbBridge` / `KioskLibraryService::GetInstance()` calls in the carousel (`view_carousel.cpp`, `carousel/*.cpp`), wizard, watchdog and runtime overlay; no file under `src/kiosk/ui/` calls those accessors any more. In the running app this is the same core as before: `KioskUI` is initialized with `KioskManager`'s context.
+- `kiosk_ui.h` includes `kiosk_context.h` (forward declarations only) so the views can use the context's members.
+- Test: `KioskCoreTest.ViewsUseTheCoreTheUiWasGiven` initializes the UI with a private core and checks that the carousel's media-pool add and the wizard's `CommitMachine` write only to that core's database, then points the UI back at the process-wide context.
+- Live: games carousel, media pool (edit and save a disk), Scan Software (`discovered=2, duplicates=2`), the New Machine wizard, then Exit Kiosk, all clean.
+- Switching the UI to another core drops the catalog cache, settings draft and watchdog preview outright. Their staleness checks compare generation sums, which can coincide across two databases. It also closes the carousel's modals and resets the wizard draft, so no id from the old database (delete target, caddy binding, OS, installer media) is applied to the new one (PR #15 review).
+- Still process-wide behind the views: `KioskManager` (config, launches, default boot context), which uses `KioskCore::Get()`. What it owns stays on its core: config writes (Settings, "Set as Default Boot") go through `KioskUI::SaveConfig()`, which refuses when the UI is on another core instead of writing where the manager never reads; the watchdog preview and the runtime overlay's launch names read the manager's database, matching what it boots. The runtime overlay's drive swaps use the process-wide `DriveManager`. The fix is for `KioskManager` to take a context (later step).
+
 **Still to do:**
 - USB mount scan: treat the volume being scanned as active for CUE containment (see the known gap above).
-- UI sweep (`feat/kiosk-phase-9-part8`): the carousel, wizard, watchdog and runtime overlay (about 45 database calls) still use `KioskDatabase::GetInstance()` / `KioskUsbBridge::GetInstance()`; move them to `KioskUI::GetCoreContext()`.
 - Deferred from 3d-3 review, moved to step 5:
   - wrap a scan's catalog inserts in one transaction. `KioskDatabase` has no transaction API, and a transaction held across a scan on the worker would interleave with main-thread writes on the same connection. This belongs with the `busy_timeout` and transactional-publish work;
   - a cancel token for long imports at shutdown. This overlaps the subprocess-runner rework.

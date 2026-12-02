@@ -3,6 +3,7 @@
 #if defined(C_KIOSK)
 
 #include "runtime_overlay.h"
+#include "kiosk_ui.h"
 #include "../kiosk_main.h"
 #include "../kiosk_db.h"
 #include "../ingest/usb_bridge.h"
@@ -53,7 +54,7 @@ void EnrichMediaRecordFromInspector(MediaPoolRecord& media) {
     if (media.file_path.empty()) return;
 
     InspectedMediaInfo info;
-    if (MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), media.file_path, info)) {
+    if (MediaInspector::InspectMediaFile(KioskUI::Core().usb, media.file_path, info)) {
         if (media.media_type.empty()) {
             media.media_type = info.media_type;
         }
@@ -126,7 +127,9 @@ void RuntimeOverlay::OnEnterOverlay() {
     const bool is_b_dispatch_reserved =
         ctx.is_real_hdd_boot && !dispatch_path.empty();
 
-    KioskDatabase& db = KioskDatabase::GetInstance();
+    // The launch is KioskManager's, so its names come from the manager's core (KioskManager does
+    // not take a context yet)
+    KioskDatabase& db = KioskManager::GetInstance().GetContext().db;
     m_active_machine_name = "Default DOSBox-X Machine";
     m_active_item_title.clear();
 
@@ -540,7 +543,7 @@ void RuntimeOverlay::RenderHeaderBar() {
 
 void RuntimeOverlay::RenderActiveDriveSlots() {
     // The USB bridge ejects drives backed by a removed volume on its own; pick that up here
-    const uint64_t usb_rev = KioskUsbBridge::GetInstance().GetChangeRevision();
+    const uint64_t usb_rev = KioskUI::Core().usb.GetChangeRevision();
     if (usb_rev != m_drive_status_usb_revision) {
         m_drive_status_usb_revision = usb_rev;
         const std::vector<RuntimeDriveSlotStatus> before = m_drive_statuses;
@@ -765,11 +768,11 @@ void RuntimeOverlay::RenderGlobalMediaPoolDrawer() {
         return;
     }
 
-    const uint64_t usb_rev = KioskUsbBridge::GetInstance().GetChangeRevision();
+    const uint64_t usb_rev = KioskUI::Core().usb.GetChangeRevision();
     if (usb_rev != m_usb_change_revision) {
         m_usb_change_revision = usb_rev;
-        if (KioskDatabase::GetInstance().IsOpen()) {
-            m_global_pool_cache = KioskDatabase::GetInstance().GetAllMedia();
+        if (KioskUI::Core().db.IsOpen()) {
+            m_global_pool_cache = KioskUI::Core().db.GetAllMedia();
         }
     }
 

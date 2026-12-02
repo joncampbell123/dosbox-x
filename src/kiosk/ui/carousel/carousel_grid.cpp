@@ -420,7 +420,7 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
         if (ImGui::Button(focused.is_favorite ? "Unfavorite [F]" : "Favorite [F]", ImVec2(130.0f, 34.0f))) {
             CatalogItemRecord updated = focused;
             updated.is_favorite = !updated.is_favorite;
-            if (KioskDatabase::GetInstance().UpdateCatalogItem(updated)) {
+            if (KioskUI::Core().db.UpdateCatalogItem(updated)) {
                 ui.InvalidateCatalogCache();
                 ui.ShowToast(updated.is_favorite ? "Added to Favorites" : "Removed from Favorites");
             }
@@ -431,17 +431,17 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
             m_caddy_modal_is_item = true;
             m_caddy_modal_target_id = focused.id;
             m_caddy_modal_target_name = focused.title;
-            m_caddy_modal_bindings = KioskDatabase::GetInstance().GetCaddyBindingsForItem(focused.id);
+            m_caddy_modal_bindings = KioskUI::Core().db.GetCaddyBindingsForItem(focused.id);
         }
         wrap_if_needed(155.0f);
         if (ImGui::Button("Set as Default Boot", ImVec2(155.0f, 34.0f))) {
             KioskConfigRecord cfg = ui.GetCachedConfig();
             cfg.default_boot_action = "SPECIFIC_ITEM";
             cfg.default_target_uuid = focused.id;
-            if (KioskDatabase::GetInstance().UpdateConfig(cfg)) {
-                KioskManager::GetInstance().ReloadConfig();
-                ui.InvalidateCatalogCache();
+            if (ui.SaveConfig(cfg)) {
                 ui.ShowToast("Set '" + focused.title + "' as default auto-boot target");
+            } else {
+                ui.ShowToast("Could not save the default boot target.");
             }
         }
         wrap_if_needed(90.0f);
@@ -609,7 +609,7 @@ void ViewCarousel::RenderMachinesTab() {
             }
             if (!mach.primary_hdd_path.empty()) {
                 wrap_mach(135.0f);
-                const bool scan_busy = KioskLibraryService::GetInstance().IsScanInFlight();
+                const bool scan_busy = KioskUI::Core().library.IsScanInFlight();
                 if (scan_busy) ImGui::BeginDisabled();
                 if (ImGui::Button(ScanButtonLabel(mach.id, "Scan Software###ScanSoftware").c_str(), ImVec2(135.0f, 34.0f))) {
                     StartMachineScanWithToast(mach.id, mach.display_name);
@@ -622,17 +622,17 @@ void ViewCarousel::RenderMachinesTab() {
                 m_caddy_modal_is_item = false;
                 m_caddy_modal_target_id = mach.id;
                 m_caddy_modal_target_name = mach.display_name;
-                m_caddy_modal_bindings = KioskDatabase::GetInstance().GetCaddyBindingsForMachine(mach.id);
+                m_caddy_modal_bindings = KioskUI::Core().db.GetCaddyBindingsForMachine(mach.id);
             }
             wrap_mach(155.0f);
             if (ImGui::Button("Set as Default Boot", ImVec2(155.0f, 34.0f))) {
                 KioskConfigRecord cfg = ui.GetCachedConfig();
                 cfg.default_boot_action = "SPECIFIC_MACHINE";
                 cfg.default_target_uuid = mach.id;
-                if (KioskDatabase::GetInstance().UpdateConfig(cfg)) {
-                    KioskManager::GetInstance().ReloadConfig();
-                    ui.InvalidateCatalogCache();
+                if (ui.SaveConfig(cfg)) {
                     ui.ShowToast("Set '" + mach.display_name + "' as default auto-boot machine");
+                } else {
+                    ui.ShowToast("Could not save the default boot machine.");
                 }
             }
             wrap_mach(90.0f);

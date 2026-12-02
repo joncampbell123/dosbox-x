@@ -142,8 +142,8 @@ bool ViewWizard::SetStep(WizardStep step) {
     if (step == WizardStep::STEP_REVIEW_CREATE) {
         if (!m_draft.os_id.empty()) {
             OSDistributionRecord os;
-            if (KioskDatabase::GetInstance().IsOpen() &&
-                KioskDatabase::GetInstance().GetOSDistribution(m_draft.os_id, os)) {
+            if (KioskUI::Core().db.IsOpen() &&
+                KioskUI::Core().db.GetOSDistribution(m_draft.os_id, os)) {
                 std::string reason;
                 if (!ArchetypeManager::GetInstance().ValidateMachineCompatibility(m_draft, os, reason)) {
                     m_last_error = reason;
@@ -189,10 +189,10 @@ bool ViewWizard::SelectArchetype(const std::string& archetype_id) {
     }
 
     // Clear previously chosen OS if no longer compatible with the new tier
-    if (!m_draft.os_id.empty() && KioskDatabase::GetInstance().IsOpen()) {
+    if (!m_draft.os_id.empty() && KioskUI::Core().db.IsOpen()) {
         OSDistributionRecord os;
         std::string reason;
-        if (KioskDatabase::GetInstance().GetOSDistribution(m_draft.os_id, os) &&
+        if (KioskUI::Core().db.GetOSDistribution(m_draft.os_id, os) &&
             !ArchetypeManager::GetInstance().ValidateMachineCompatibility(m_draft, os, reason)) {
             m_draft.os_id.clear();
         }
@@ -218,8 +218,8 @@ bool ViewWizard::SelectOSDistribution(const std::string& os_id, std::string& out
         return true;
     }
     OSDistributionRecord os;
-    if (!KioskDatabase::GetInstance().IsOpen() ||
-        !KioskDatabase::GetInstance().GetOSDistribution(os_id, os)) {
+    if (!KioskUI::Core().db.IsOpen() ||
+        !KioskUI::Core().db.GetOSDistribution(os_id, os)) {
         out_error = "OS distribution not found: " + os_id;
         m_last_error = out_error;
         return false;
@@ -463,7 +463,7 @@ bool ViewWizard::CommitMachine(std::string& out_machine_id, std::string& out_err
     }
     m_draft.archetype_tier = prof->tier;
 
-    KioskDatabase& db = KioskDatabase::GetInstance();
+    KioskDatabase& db = KioskUI::Core().db;
     if (!db.IsOpen()) {
         out_error = "Catalog database is not open.";
         m_last_error = out_error;

@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 
@@ -104,11 +105,36 @@ const KioskContext& KioskUI::GetCoreContext() const {
     return m_core ? *m_core : KioskManager::GetInstance().GetContext();
 }
 
+const KioskContext& KioskUI::Core() {
+    return GetInstance().GetCoreContext();
+}
+
+bool KioskUI::SaveConfig(const KioskConfigRecord& cfg) {
+    KioskManager& mgr = KioskManager::GetInstance();
+    KioskDatabase& db = GetCoreContext().db;
+    // KioskManager reads its config from its own core only (it does not take a context yet)
+    if (&db != &mgr.GetContext().db) return false;
+    if (!db.UpdateConfig(cfg)) return false;
+    mgr.ReloadConfig();
+    InvalidateCatalogCache();
+    return true;
+}
+
 bool KioskUI::InitializeContext(const KioskContext& ctx) {
     if (m_core != &ctx) {
-        // The catalog cache's staleness check cannot tell two databases apart
+        // The staleness checks compare generation sums, which cannot tell two databases apart, so
+        // forget what was loaded from the old core: no sum is 0 (the local counters start at 1),
+        // and no config generation reaches UINT64_MAX
         m_core = &ctx;
+        m_loaded_generation = 0;
+        m_loaded_config_generation = UINT64_MAX;
+        m_settings_draft_loaded = false;
         InvalidateCatalogCache();
+        ViewWatchdog::GetInstance().ForgetPreview();
+        // Open modals and the wizard draft hold ids (targets, caddy bindings, OS, installer
+        // media) from the old core's database; none may be applied to the new one
+        ViewCarousel::GetInstance().ResetTransientModals();
+        ViewWizard::GetInstance().Reset();
     }
     if (m_context_initialized) return true;
 
@@ -595,9 +621,7 @@ void KioskUI::RenderSettingsTab() {
         }
 
         if (target_valid) {
-            if (GetCoreContext().db.UpdateConfig(m_settings_draft)) {
-                KioskManager::GetInstance().ReloadConfig();
-                InvalidateCatalogCache();
+            if (SaveConfig(m_settings_draft)) {
                 ShowToast("Kiosk settings saved.");
             } else {
                 ShowToast("Failed to save Kiosk settings.");

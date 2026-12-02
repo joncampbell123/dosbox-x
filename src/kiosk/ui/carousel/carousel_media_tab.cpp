@@ -104,8 +104,8 @@ void ViewCarousel::RenderMediaPoolTab() {
     ImGui::Spacing();
 
     // Removable USB / Optical Drives strip (zero per-frame SQLite; cached by KioskUsbBridge)
-    const std::vector<UsbVolumeInfo> usb_volumes = KioskUsbBridge::GetInstance().GetActiveVolumes();
-    const std::vector<UsbArchiveCandidate> usb_archives = KioskUsbBridge::GetInstance().GetDiscoveredArchives();
+    const std::vector<UsbVolumeInfo> usb_volumes = KioskUI::Core().usb.GetActiveVolumes();
+    const std::vector<UsbArchiveCandidate> usb_archives = KioskUI::Core().usb.GetDiscoveredArchives();
     if (!usb_volumes.empty()) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.14f, 0.18f, 0.90f));
         const float strip_h = (std::min)(160.0f, 34.0f * static_cast<float>(usb_volumes.size()) + 38.0f);
@@ -114,7 +114,7 @@ void ViewCarousel::RenderMediaPoolTab() {
                            static_cast<unsigned int>(usb_volumes.size()));
         ImGui::SameLine();
         if (ImGui::SmallButton("Rescan Drives##UsbRescan")) {
-            KioskUsbBridge::GetInstance().RescanNow();
+            KioskUI::Core().usb.RescanNow();
             ui.InvalidateCatalogCache();
         }
         if (!usb_archives.empty()) {
@@ -141,7 +141,7 @@ void ViewCarousel::RenderMediaPoolTab() {
                         v.archive_count);
             ImGui::SameLine();
             if (ImGui::SmallButton("Safe Eject##UsbEject")) {
-                if (!KioskUsbBridge::GetInstance().SafeUnmountDevice(v.mount_path)) {
+                if (!KioskUI::Core().usb.SafeUnmountDevice(v.mount_path)) {
                     ui.ShowToast("Disconnected '" + v.volume_label + "' from Kiosk (OS dismount may require manual eject).", 4.0f);
                 }
                 ui.InvalidateCatalogCache();
@@ -271,7 +271,7 @@ void ViewCarousel::RenderMediaPoolTab() {
             if (ImGui::SmallButton("Assign Group##mp_bulk_apply")) {
                 std::vector<std::string> ids(m_media_pool_selected_ids.begin(), m_media_pool_selected_ids.end());
                 const std::string target_grp(m_bulk_group_buf);
-                if (KioskDatabase::GetInstance().AssignMediaGroupBatch(ids, target_grp)) {
+                if (KioskUI::Core().db.AssignMediaGroupBatch(ids, target_grp)) {
                     ui.InvalidateCatalogCache();
                     char tbuf[160];
                     std::snprintf(tbuf, sizeof(tbuf), "Assigned %u image%s to '%s'",
@@ -332,7 +332,7 @@ void ViewCarousel::RenderMediaPoolTab() {
                 char del_id[48];
                 std::snprintf(del_id, sizeof(del_id), "Remove##mp_%u", static_cast<unsigned int>(i));
                 if (ImGui::SmallButton(del_id)) {
-                    if (KioskDatabase::GetInstance().DeleteMedia(rec.id)) {
+                    if (KioskUI::Core().db.DeleteMedia(rec.id)) {
                         m_media_pool_selected_ids.erase(rec.id);
                         ui.InvalidateCatalogCache();
                         ui.ShowToast("Removed media from Global Pool");
@@ -420,7 +420,7 @@ void ViewCarousel::RenderEditMediaModal() {
             }
             updated.label_subtitle = m_edit_media_subtitle_buf;
             updated.is_write_protected = m_edit_media_wp;
-            if (KioskDatabase::GetInstance().UpdateMedia(updated)) {
+            if (KioskUI::Core().db.UpdateMedia(updated)) {
                 ui.InvalidateCatalogCache();
                 ui.ShowToast("Updated '" + DiskCaddyView::FormatMediaDisplayName(updated) + "'");
             }
@@ -429,7 +429,7 @@ void ViewCarousel::RenderEditMediaModal() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Remove from Pool", ImVec2(145.0f, 30.0f))) {
-            if (KioskDatabase::GetInstance().DeleteMedia(m_edit_media_rec.id)) {
+            if (KioskUI::Core().db.DeleteMedia(m_edit_media_rec.id)) {
                 ui.InvalidateCatalogCache();
                 ui.ShowToast("Removed '" + m_edit_media_rec.label_title + "' from Media Pool");
             }
@@ -566,7 +566,7 @@ void ViewCarousel::RenderRenameGroupModal() {
 
         if (ImGui::Button("Apply to Group", ImVec2(140.0f, 30.0f))) {
             const std::string new_name(m_rename_group_new_buf);
-            if (KioskDatabase::GetInstance().RenameMediaGroup(m_rename_group_old_name, new_name)) {
+            if (KioskUI::Core().db.RenameMediaGroup(m_rename_group_old_name, new_name)) {
                 ui.InvalidateCatalogCache();
                 ui.ShowToast("Updated group to '" + (new_name.empty() ? std::string("Ungrouped") : new_name) + "'");
             }

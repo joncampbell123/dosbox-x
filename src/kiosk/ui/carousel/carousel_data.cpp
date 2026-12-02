@@ -128,7 +128,7 @@ ViewCarousel::MediaAddStatus ViewCarousel::AddMediaFileToPool(
     if (file_path.empty()) return MediaAddStatus::INVALID_OR_MISSING;
 
     InspectedMediaInfo info;
-    if (!MediaInspector::InspectMediaFile(KioskUsbBridge::GetInstance(), file_path, info)) {
+    if (!MediaInspector::InspectMediaFile(KioskUI::Core().usb, file_path, info)) {
         return MediaAddStatus::INVALID_OR_MISSING;
     }
 
@@ -144,7 +144,7 @@ ViewCarousel::MediaAddStatus ViewCarousel::AddMediaFileToPool(
     rec.has_redbook_audio = info.has_redbook_audio;
     out_label = DiskCaddyView::FormatMediaDisplayName(rec);
 
-    if (!KioskDatabase::GetInstance().InsertMedia(rec)) {
+    if (!KioskUI::Core().db.InsertMedia(rec)) {
         return MediaAddStatus::ALREADY_EXISTS;
     }
     return MediaAddStatus::ADDED;
