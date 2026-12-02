@@ -926,7 +926,7 @@ void CDROM_Interface_Image::CDAudioCallBack(Bitu len)
 			// 1. Consume
 			// ==========
 			if (player.bufferPos - player.bufferConsumed >= requested) {
-				if (player.ctrlUsed) {
+				if (player.ctrlUsed && channels <= 2) {
 					int16_t* samples = (int16_t*)&player.buffer[player.bufferConsumed];
 					const Bitu frames = requested / bytes_per_request;
 					for (Bitu pos = 0; pos < frames; pos++) {
