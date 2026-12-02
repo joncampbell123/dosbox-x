@@ -19,10 +19,19 @@ bool KioskLibraryService::StartImport(const IngestOptions& opts) {
         m_import_in_flight = true;
         m_import_ready = false;
     }
-    const bool queued = m_jobs.Submit("import", [this, opts]() {
+    // innoextract is killed once shutdown begins, so a hung or long unpack cannot hold the exit
+    // (the import fails without publishing anything). The stages after it run to completion. An
+    // import still queued at shutdown runs with the token already set: a GOG installer fails at
+    // once with "cancelled", while a ZIP or folder import (no innoextract) still completes.
+    IngestOptions run_opts = opts;
+    const std::function<bool()> caller_cancel = opts.should_cancel;
+    run_opts.should_cancel = [this, caller_cancel]() {
+        return m_jobs.IsStopping() || (caller_cancel && caller_cancel());
+    };
+    const bool queued = m_jobs.Submit("import", [this, run_opts]() {
         IngestResult res;
         try {
-            res = ArchiveImporter::ImportArchive(m_db, opts);
+            res = ArchiveImporter::ImportArchive(m_db, run_opts);
         } catch (const std::exception& e) {
             res.success = false;
             res.error_message = std::string("Unexpected error during import: ") + e.what();

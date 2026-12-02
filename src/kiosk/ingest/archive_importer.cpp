@@ -113,14 +113,19 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     } sandbox_guard{sandbox_dir, preserved_save_dir, preserved_overlay_dir};
 
     // --- Stage 1A: Detect & Unpack ---
-    IngestSourceFormat fmt = DetectSourceFormat(options.source_path, options.innoextract_binary);
+    IngestSourceFormat fmt = DetectSourceFormat(options.source_path, options.innoextract_binary, options.should_cancel);
+    if (fmt == IngestSourceFormat::UNKNOWN && options.should_cancel && options.should_cancel()) {
+        result.error_message = "Import cancelled while detecting the archive format";
+        return result;
+    }
     if (fmt == IngestSourceFormat::UNKNOWN) {
         result.error_message = "Unsupported archive format (expected GOG Inno Setup .exe, Steam .zip, or unpacked folder): " + options.source_path;
         return result;
     }
 
     if (fmt == IngestSourceFormat::GOG_INNOSETUP) {
-        if (!ExtractGogInstaller(options.source_path, sandbox_dir, options.innoextract_binary, result.error_message)) {
+        if (!ExtractGogInstaller(options.source_path, sandbox_dir, options.innoextract_binary, result.error_message,
+                                 options.should_cancel)) {
             return result;
         }
     } else if (fmt == IngestSourceFormat::STEAM_ZIP) {

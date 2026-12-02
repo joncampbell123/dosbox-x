@@ -4,6 +4,7 @@
 #include "../kiosk_types.h"
 #include "conf_translator.h"
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,11 @@ struct IngestOptions {
     std::string kiosk_data_root;                               // Defaults to platform kiosk data dir
     std::string innoextract_binary;                            // Optional override; auto-discovered in PATH
     std::string item_type = "GAME";                            // "GAME" or "APPLICATION"
+    // Polled while innoextract runs; true kills it and fails the import (nothing is published:
+    // innoextract writes only to the staging sandbox). Empty = never cancelled. It is called on
+    // the thread running the import (the job worker for StartImport), so it must be thread-safe
+    // and anything it captures must outlive the import.
+    std::function<bool()> should_cancel;
 };
 
 struct IngestMetadata {
@@ -74,7 +80,8 @@ public:
     // Stage 1A: Format detection & unpacking
     static IngestSourceFormat DetectSourceFormat(
         const std::string& path,
-        const std::string& innoextract_override = ""
+        const std::string& innoextract_override = "",
+        const std::function<bool()>& should_cancel = std::function<bool()>()
     );
     static std::string FindInnoextractBinary(const std::string& override_path = "");
     static bool ExtractZipArchive(
@@ -86,7 +93,8 @@ public:
         const std::string& exe_path,
         const std::string& dest_dir,
         const std::string& innoextract_bin,
-        std::string& out_error
+        std::string& out_error,
+        const std::function<bool()>& should_cancel = std::function<bool()>()
     );
 
     // Stage 1B & 1C: Metadata harvesting, icon conversion & wrapper cruft sanitization

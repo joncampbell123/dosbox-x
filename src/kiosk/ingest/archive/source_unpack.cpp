@@ -38,6 +38,11 @@
 
 using namespace kiosk_import;
 
+namespace {
+const uint32_t kInnoInfoTimeoutMs = 30U * 1000U;           // --info reads the installer's header
+const uint32_t kInnoExtractTimeoutMs = 60U * 60U * 1000U;  // Generous for a GOG DOS installer
+} // anonymous namespace
+
 std::string ArchiveImporter::FindInnoextractBinary(const std::string& override_path) {
     if (!override_path.empty() && PathExists(override_path) && !IsDirectory(override_path)) {
         return override_path;
@@ -68,7 +73,8 @@ std::string ArchiveImporter::FindInnoextractBinary(const std::string& override_p
 
 IngestSourceFormat ArchiveImporter::DetectSourceFormat(
     const std::string& path,
-    const std::string& innoextract_override
+    const std::string& innoextract_override,
+    const std::function<bool()>& should_cancel
 ) {
     if (path.empty() || !PathExists(path)) return IngestSourceFormat::UNKNOWN;
     if (IsDirectory(path)) return IngestSourceFormat::UNPACKED_DIR;
@@ -125,9 +131,11 @@ IngestSourceFormat ArchiveImporter::DetectSourceFormat(
         // Fallback: ask innoextract --info if installed
         std::string bin = FindInnoextractBinary(innoextract_override);
         if (!bin.empty()) {
-            int rc = -1;
-            std::string out;
-            if (RunProcessCaptured(bin, {"--info", "--", path}, rc, out) && rc == 0) {
+            ProcessOptions run;
+            run.timeout_ms = kInnoInfoTimeoutMs;
+            run.should_cancel = should_cancel;
+            const ProcessResult info = RunProcessCaptured(bin, {"--info", "--", path}, run);
+            if (info.status == ProcessStatus::EXITED && info.exit_code == 0) {
                 return IngestSourceFormat::GOG_INNOSETUP;
             }
         }
@@ -142,7 +150,8 @@ bool ArchiveImporter::ExtractGogInstaller(
     const std::string& exe_path,
     const std::string& dest_dir,
     const std::string& innoextract_bin,
-    std::string& out_error
+    std::string& out_error,
+    const std::function<bool()>& should_cancel
 ) {
     out_error.clear();
     std::string bin = FindInnoextractBinary(innoextract_bin);
@@ -155,8 +164,6 @@ bool ArchiveImporter::ExtractGogInstaller(
         return false;
     }
 
-    int rc = -1;
-    std::string output;
     std::vector<std::string> args = {
         "--extract",
         "--lowercase",
@@ -168,11 +175,27 @@ bool ArchiveImporter::ExtractGogInstaller(
         "--",
         exe_path
     };
-    if (!RunProcessCaptured(bin, args, rc, output) || rc != 0) {
-        out_error = "innoextract failed (exit " + std::to_string(rc) + "): " + Trim(output);
+    ProcessOptions run;
+    run.timeout_ms = kInnoExtractTimeoutMs;
+    run.should_cancel = should_cancel;
+    const ProcessResult res = RunProcessCaptured(bin, args, run);
+    switch (res.status) {
+    case ProcessStatus::EXITED:
+        if (res.exit_code == 0) return true;
+        out_error = "innoextract failed (exit " + std::to_string(res.exit_code) + "): " + Trim(res.output);
+        return false;
+    case ProcessStatus::CANCELLED:
+        out_error = "Import cancelled while unpacking the GOG installer";
+        return false;
+    case ProcessStatus::TIMED_OUT:
+        out_error = "innoextract timed out after " + std::to_string(kInnoExtractTimeoutMs / 60000U) +
+                    " minutes unpacking the GOG installer";
+        return false;
+    case ProcessStatus::START_FAILED:
+    default:
+        out_error = "Failed to run innoextract: " + Trim(res.output);
         return false;
     }
-    return true;
 }
 
 #endif // defined(C_KIOSK)
