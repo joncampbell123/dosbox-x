@@ -1,5 +1,34 @@
 Next version:
-  - 
+  - [AI] ATI VGA Wonder (ATI 18800, machine=svga_ati_vgawonder) SVGA
+    emulation. The extended registers at 1CEh/1CFh (index 80h-BFh) now
+    work: 64KB bank switching (B2h), the 256-color modes (B0h), the 512KB
+    memory organization in which the CRTC fetches 8 bytes per address
+    (B0h bit 4), display start bits 16-17, the clock select and divider
+    (B2h, B8h), the 16-color packed pixel mode 65h and the 1024x768
+    4-color mode 67h (B6h), and the 93C46 EEPROM that holds the card's
+    setup (B3h/B7h). DOSBox-X's own VGA BIOS has the ATI modes 23h, 27h,
+    33h, 37h, 54h, 5Bh, 61h, 62h, 63h, 65h and 67h, set with the register
+    values of the ATI VGA Wonder V3-1.02 BIOS, and INT 10h AX=12xxh
+    BX=5506h returns a mode table (WHATVGA uses it to find out whether a
+    mode exists). The real ATI BIOS (vga bios use rom image=true,
+    VGA_Wonder_V3-1.02.bin) now starts and sets all of its modes: it needs
+    INT 42h at F000:F065h, monitor sensing through the DAC (3C2h bit 4) and
+    the EEPROM, which is set up for a multisync monitor. Mode 67h colors
+    follow the WHATVGA notes (fixed 4-color palettes) and are not checked
+    against real hardware. (joncampbell123)
+  - [AI] Added machine=svga_ati_egavgawonder: the ATI VGA Wonder with its
+    EEPROM set up for EGA emulation and an EGA monitor on the 9-pin
+    connector. With the ATI ROM BIOS the card comes up as an EGA (EGA
+    switch setting 9, 350-line text, no VGA modes) and the picture is the
+    6-bit TTL output as an EGA monitor shows it, in 64 colors or in 16
+    RGBI colors for 200-line modes. Without the ATI ROM BIOS this machine
+    type is EGA emulation (machine=ega) with the ATI ROM signature and the
+    ATI extended registers holding the values the ATI BIOS sets in EGA
+    mode. (joncampbell123)
+  - [AI] VGA: bit 2 of the CRTC mode control register (3D4h index 17h)
+    doubles the vertical timings and the line compare, as on real VGA
+    hardware. The ATI VGA Wonder BIOS uses it for its 800x600 modes.
+    (joncampbell123)
 
 2026.12.01:
   - [AI] PCjr: INT 10h AH=05h AL=80h-83h (CRT/CPU page registers) waits for

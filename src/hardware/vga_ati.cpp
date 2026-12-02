@@ -16,45 +16,284 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+/* ATI VGA Wonder (ATI 18800, "V3") SVGA emulation.
+ *
+ * References: "ATI Technologies Super VGA Chipsets" (WHATVGA v2.00 notes, 1995), the WHATVGA Pascal source
+ * (IDVGA.PAS, SUPERVGA.PAS), the ATI VGA Wonder Operation Manual (1988), and the register values the
+ * ATI VGA Wonder V3-1.02 BIOS programs for each of its video modes.
+ *
+ * Extended registers are at 1CEh (index) / 1CFh (data), index 80h-BFh. What the 18800 does with them:
+ *
+ *   B0h  bits 1-2: 256-color mode (640x400, mode 61h), bit 5: ATI extended 256-color mode, bit 4: the
+ *        CRTC fetches 8 bytes instead of 4 per address (the 512KB modes 62h, 63h and 65h), bits 6-7:
+ *        display start address bits 16-17
+ *   B1h  bit 6: vertical timings divided by 2 (used with interlace, modes 65h/67h)
+ *   B2h  bit 0: interlace, bits 1-4: 64KB bank (single bank, read and write), bit 6: clock select bit 2
+ *   B3h  bits 0-3: EEPROM interface (see ATIEEPROM), bit 6: 1 CRT access per CPU access (800x600 16-color)
+ *   B6h  bit 3: 1024x768 4-color mode (67h), bit 4: 16-color packed pixel mode (65h). Both make each
+ *        character clock 16 pixels wide.
+ *   B7h  bit 3: EEPROM data out
+ *   B8h  bits 6-7: video clock divider (1, 2, 3, 4)
+ *   BBh  bits 0-3: monitor type, bit 5: 512KB of video memory (both written by the BIOS)
+ *
+ * Clocks (index = 3C2h bits 2-3 + B2h bit 6 as bit 2): 50.175, 56.644, ?, 44.9, 44.9, 50.175, ?, 36 MHz.
+ * Standard VGA modes use clock 0 or 1 divided by 2. */
+
 #include <assert.h>
 
 #include "dosbox.h"
 #include "logging.h"
 #include "setup.h"
 #include "video.h"
-#include "pic.h"
 #include "vga.h"
 #include "inout.h"
-#include "programs.h"
-#include "support.h"
-#include "setup.h"
-#include "timer.h"
 #include "mem.h"
-#include "util_units.h"
-#include "control.h"
-#include "pc98_cg.h"
-#include "pc98_dac.h"
-#include "pc98_gdc.h"
-#include "pc98_gdc_const.h"
-#include "mixer.h"
-#include "menu.h"
-#include "mem.h"
-#include "render.h"
-#include "jfont.h"
-#include "bitop.h"
-#include "sdlmain.h"
 
 #include <string.h>
 #include <stdlib.h>
 #include <string>
 #include <stdio.h>
 
-struct ATIState {
-	uint8_t			index = 0;
-	uint8_t			input_status_register = 0; /* index 0xBB */
+/* 93C46 serial EEPROM (64 x 16 bits) on the VGA Wonder, wired to 1CEh index B3h bits 0-3 (data in, clock,
+ * interface enable, chip select) and index B7h bit 3 (data out). The V3 BIOS reads it at POST for its setup
+ * (VSETUP writes it), sending the 4-bit word number LSB first after two zero address bits, so BIOS word n
+ * is at EEPROM address bitreverse4(n). An erased EEPROM (all FFFFh) makes the BIOS pick a PS/2 color
+ * monitor, which does not offer the 800x600 and 1024x768 modes. BIOS word 1 bits 12-15 select the monitor
+ * type instead (5 = multisync), so the default contents are an erased EEPROM with word 1 = 5FFFh. */
+struct ATIEEPROM {
+	uint16_t		data[64];
+	uint16_t		shift;              /* command bits or data shifting in/out */
+	uint8_t			state;              /* EE_* */
+	uint8_t			bits;               /* bits received or remaining */
+	uint8_t			addr;
+	uint8_t			out;                /* DO pin */
+	uint8_t			write_enable;
+	uint8_t			last;               /* last B3h bits 0-3 seen */
 };
 
-ATIState ati_state;
+enum {
+	EE_IDLE=0,          /* waiting for the start bit */
+	EE_CMD,             /* shifting in opcode + address */
+	EE_READ,            /* shifting out data */
+	EE_WRITE,           /* shifting in data for WRITE */
+	EE_WRAL,            /* shifting in data for WRAL */
+	EE_DONE             /* command finished, wait for CS low */
+};
+
+struct ATIState {
+	uint8_t			index;
+	uint8_t			ext[0x40];          /* extended registers, index 80h-BFh */
+	ATIEEPROM		eeprom;
+};
+
+static ATIState ati_state;
+
+/* machine=svga_ati_egavgawonder without the ATI BIOS: EGA emulation, the extended registers only hold values */
+static bool ati_ega_only = false;
+
+static inline uint8_t &ATIReg(const unsigned int idx) {
+	return ati_state.ext[(idx - 0x80u) & 0x3Fu];
+}
+
+/*----------------------------------------------------------------------------------------------------*/
+/* EEPROM */
+
+static void ATI_EEPROM_Reset(void) {
+	ATIEEPROM &e = ati_state.eeprom;
+	e.state = EE_IDLE;
+	e.bits = 0;
+	e.shift = 0;
+	e.out = 1; /* ready */
+}
+
+static void ATI_EEPROM_Clock(unsigned int di) {
+	ATIEEPROM &e = ati_state.eeprom;
+
+	switch (e.state) {
+		case EE_IDLE:
+			if (di) { e.state = EE_CMD; e.bits = 0; e.shift = 0; }
+			break;
+		case EE_CMD:
+			e.shift = (uint16_t)((e.shift << 1u) | di);
+			if (++e.bits == 8) {
+				const unsigned int op = (e.shift >> 6u) & 3u;
+				e.addr = e.shift & 0x3Fu;
+				e.bits = 0;
+				e.shift = 0;
+				switch (op) {
+					case 2: /* READ: a dummy zero, then D15-D0 on the following rising edges */
+						e.state = EE_READ;
+						e.bits = 16;
+						e.shift = e.data[e.addr];
+						e.out = 0;
+						break;
+					case 1: /* WRITE */
+						e.state = EE_WRITE;
+						break;
+					case 3: /* ERASE */
+						if (e.write_enable) e.data[e.addr] = 0xFFFF;
+						e.state = EE_DONE;
+						e.out = 1;
+						break;
+					default:
+						switch (e.addr >> 4u) {
+							case 0: e.write_enable = 0; e.state = EE_DONE; break; /* EWDS */
+							case 1: e.state = EE_WRAL; break;                      /* WRAL */
+							case 2: /* ERAL */
+								if (e.write_enable) for (unsigned int i=0;i < 64;i++) e.data[i] = 0xFFFF;
+								e.state = EE_DONE;
+								break;
+							default: e.write_enable = 1; e.state = EE_DONE; break; /* EWEN */
+						}
+						e.out = 1;
+						break;
+				}
+			}
+			break;
+		case EE_READ:
+			if (e.bits == 0) { /* sequential read continues with the next word */
+				e.addr = (e.addr + 1u) & 0x3Fu;
+				e.shift = e.data[e.addr];
+				e.bits = 16;
+			}
+			e.out = (e.shift >> 15u) & 1u;
+			e.shift = (uint16_t)(e.shift << 1u);
+			e.bits--;
+			break;
+		case EE_WRITE:
+		case EE_WRAL:
+			e.shift = (uint16_t)((e.shift << 1u) | di);
+			if (++e.bits == 16) {
+				if (e.write_enable) {
+					if (e.state == EE_WRITE) e.data[e.addr] = e.shift;
+					else for (unsigned int i=0;i < 64;i++) e.data[i] = e.shift;
+				}
+				e.state = EE_DONE;
+				e.out = 1;
+			}
+			break;
+		default:
+			break;
+	}
+}
+
+/* index B3h bits 0-3 written */
+static void ATI_EEPROM_Write(uint8_t val) {
+	ATIEEPROM &e = ati_state.eeprom;
+	const uint8_t now = val & 0x0Fu;
+
+	if (!(now & 0x08u) || !(now & 0x04u)) { /* chip select or interface enable off */
+		if (e.last & 0x08u) ATI_EEPROM_Reset();
+	}
+	else if ((now & 0x02u) && !(e.last & 0x02u)) { /* rising clock edge */
+		ATI_EEPROM_Clock(now & 1u);
+	}
+
+	e.last = now;
+}
+
+/*----------------------------------------------------------------------------------------------------*/
+/* Display */
+
+/* 256-color modes: B0h bits 1-2 (640x400, mode 61h) or bit 5 (ATI extended 256-color mode) */
+static inline bool ATI_256Color(void) {
+	return (ATIReg(0xB0) & 0x26u) != 0;
+}
+
+bool ATI_Packed4(void) { /* 16-color packed pixels, two per byte, mode 65h */
+	return svgaCard == SVGA_ATI && (ATIReg(0xB6) & 0x10u) != 0;
+}
+
+bool ATI_4Color(void) { /* 1024x768 4-color planar mode 67h */
+	return svgaCard == SVGA_ATI && (ATIReg(0xB6) & 0x18u) == 0x08u;
+}
+
+/* 16 pixels per character clock in modes 65h and 67h */
+bool ATI_WideCharClock(void) {
+	return svgaCard == SVGA_ATI && (ATIReg(0xB6) & 0x18u) != 0;
+}
+
+/* In the 512KB modes the CRTC fetches 8 bytes per address instead of 4: the offset register and the start
+ * address count in 8-byte units. Applies to the packed pixel modes (256-color and 65h). */
+unsigned int ATI_PackedAddressShift(void) {
+	if (svgaCard != SVGA_ATI) return 0;
+	return (ATIReg(0xB0) & 0x10u) ? 1u : 0u;
+}
+
+static void ATI_UpdateDisplayStart(void) {
+	/* B0h bits 6-7 are display start address bits 16-17 */
+	vga.config.display_start = (vga.config.display_start & 0xFFFFu) | ((Bitu)(ATIReg(0xB0) & 0xC0u) << 10u);
+}
+
+static void ATI_UpdateBank(void) {
+	/* B2h bits 1-4: single 64KB bank for read and write */
+	vga.svga.bank_read = vga.svga.bank_write = (uint8_t)((ATIReg(0xB2) >> 1u) & 0x0Fu);
+	vga.svga.bank_size = 0x10000;
+	VGA_SetupHandlers();
+}
+
+void VGA_DAC_UpdateColorPalette();
+
+void DetermineMode_ATI(void) {
+	static bool last_4color = false;
+	/* the extended modes have no 256KB wrap and use linear (not chain-4 interleaved) memory */
+	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u));
+
+	if (vga.attr.mode_control & 1) {
+		if (ATIReg(0xB6) & 0x10u)
+			VGA_SetMode(M_PACKED4);
+		else if (ATIReg(0xB6) & 0x08u)
+			VGA_SetMode(M_LIN4); /* drawn with the 4-color renderer, see ATI_4Color() */
+		else if (ATI_256Color())
+			VGA_SetMode(M_LIN8);
+		else if (vga.gfx.mode & 0x40)
+			VGA_SetMode(M_VGA);
+		else if (VGA_DetermineMode_IsDCGA())
+			VGA_SetMode(M_DCGA);
+		else
+			VGA_SetMode(M_EGA);
+	}
+	else {
+		VGA_SetMode(M_TEXT);
+	}
+
+	/* mode 67h maps pixels straight to DAC entries (see VGA_DAC_UpdateColor) */
+	if (last_4color != ATI_4Color()) {
+		last_4color = ATI_4Color();
+		VGA_DAC_UpdateColorPalette();
+	}
+
+	VGA_SetupHandlers();
+}
+
+static const uint32_t ati_clocks[8] = {
+	50175000, 56644000,
+	50175000, /* not documented */
+	44900000, 44900000, 50175000,
+	56644000, /* not documented */
+	36000000
+};
+
+Bitu GetClock_ATI(void) {
+	const unsigned int sel = ((vga.misc_output >> 2u) & 3u) | ((ATIReg(0xB2) & 0x40u) ? 4u : 0u);
+	return ati_clocks[sel] / (((ATIReg(0xB8) >> 6u) & 3u) + 1u);
+}
+
+/* 3C2h bit 4 with the internal EGA DIP switches enabled (B2h bit 5): the switch picked by the clock
+ * select bits, from the switch settings in BDh bits 4-7, read inverted the way the EGA reads them */
+bool ATI_SwitchSense(uint8_t &bit) {
+	if (!(ATIReg(0xB2) & 0x20u)) return false;
+	const uint8_t setting = (uint8_t)~(ATIReg(0xBD) >> 4u);
+	bit = (setting & (1u << ((vga.misc_output >> 2u) & 3u))) ? 0x10 : 0x00;
+	return true;
+}
+
+void SetClock_ATI(Bitu /*which*/,Bitu /*target*/) {
+	/* fixed clock crystals */
+}
+
+/*----------------------------------------------------------------------------------------------------*/
+/* I/O */
 
 Bitu ATIExtIndex_Read(Bitu /*port*/, Bitu /*len*/) {
 	return ati_state.index;
@@ -64,31 +303,262 @@ void ATIExtIndex_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 	ati_state.index = (uint8_t)val;
 }
 
-Bitu ATIExtData_Read(Bitu port, Bitu /*len*/) {
-	switch (ati_state.index) {
-		case 0xBB: /* Input status register */
-			return ati_state.input_status_register;
+Bitu ATIExtData_Read(Bitu /*port*/, Bitu /*len*/) {
+	const uint8_t idx = ati_state.index;
+
+	if (idx < 0x80u || idx > 0xBFu) {
+		LOG(LOG_VGAMISC,LOG_NORMAL)("ATI: read from unknown extended register index %02x",idx);
+		return 0xFF;
+	}
+
+	uint8_t r = ATIReg(idx);
+	if (idx == 0xB7) r = (r & ~0x08u) | (ati_state.eeprom.out ? 0x08u : 0x00u); /* bit 3: EEPROM data out */
+
+	return r;
+}
+
+void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
+	const uint8_t idx = ati_state.index;
+
+	if (idx < 0x80u || idx > 0xBFu) {
+		LOG(LOG_VGAMISC,LOG_NORMAL)("ATI: write to unknown extended register index %02x val %02x",idx,(unsigned int)val);
+		return;
+	}
+
+	const uint8_t old = ATIReg(idx);
+	ATIReg(idx) = (uint8_t)val;
+
+	if (ati_ega_only) {
+		if (idx == 0xB3) ATI_EEPROM_Write((uint8_t)val);
+		return;
+	}
+
+	switch (idx) {
+		case 0xB0:
+			ATI_UpdateDisplayStart();
+			if ((old ^ val) & 0x3Fu) { VGA_DetermineMode(); VGA_StartResize(); }
+			break;
+		case 0xB2:
+			ATI_UpdateBank();
+			if ((old ^ val) & 0x41u) VGA_StartResize(); /* clock select, interlace */
+			break;
+		case 0xB3:
+			ATI_EEPROM_Write((uint8_t)val);
+			break;
+		case 0xB6:
+			if ((old ^ val) & 0x18u) { VGA_DetermineMode(); VGA_StartResize(); }
+			break;
+		case 0xB1:
+		case 0xB8:
+			if (old != val) VGA_StartResize();
+			break;
 		default:
 			break;
-	};
+	}
+}
 
-	LOG(LOG_MISC,LOG_DEBUG)("Unhandled ATI extended read port=%x index=%x",(unsigned int)port,ati_state.index);
+/*----------------------------------------------------------------------------------------------------*/
+/* INT 10h (DOSBox-X's own VGA BIOS) */
+
+/* Register values of the ATI VGA Wonder V3 BIOS for its extended modes (multisync monitor) */
+struct ATIModeRegs {
+	uint8_t		mode;
+	uint8_t		cols,rows,cheight;      /* BIOS data area */
+	uint16_t	buffer_size;
+	uint8_t		misc;
+	uint8_t		seq[4];                 /* 1-4 */
+	uint8_t		crtc[25];
+	uint8_t		gfx[9];
+	uint8_t		attr10;
+	uint8_t		b0,b1,b2,b3,b5,b6,b8;   /* ATI extended registers */
+};
+
+static const ATIModeRegs ati_mode_regs[] = {
+	{ 0x23, 132,25,14, 0x2000, 0xE7, {0x01,0x03,0x00,0x02},
+	  {0x9e,0x83,0x85,0x9b,0x91,0x02,0x6d,0x1f,0x00,0x4d,0x0b,0x0c,0x00,0x00,0x00,0x00,0x63,0x89,0x5f,0x42,0x1f,0x62,0x6c,0xa3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x10,0x0e,0x00,0xff}, 0x08, 0x00,0x00,0x00,0x00,0x00,0x01,0x40 },
+	{ 0x33, 132,44, 8, 0x4000, 0xE7, {0x01,0x03,0x00,0x02},
+	  {0x9e,0x83,0x85,0x9b,0x91,0x02,0x6d,0x1f,0x00,0x47,0x06,0x07,0x00,0x00,0x00,0x00,0x63,0x89,0x5f,0x42,0x1f,0x62,0x6c,0xa3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x10,0x0e,0x00,0xff}, 0x08, 0x00,0x00,0x00,0x00,0x00,0x01,0x40 },
+	{ 0x27, 132,25,14, 0x2000, 0xE6, {0x01,0x03,0x00,0x02},
+	  {0x9e,0x83,0x85,0x9b,0x91,0x02,0x6d,0x1f,0x00,0x4d,0x0b,0x0c,0x00,0x00,0x00,0x00,0x63,0x89,0x5f,0x42,0x1f,0x62,0x6c,0xa3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x10,0x0a,0x00,0xff}, 0x0A, 0x00,0x00,0x00,0x00,0x00,0x01,0x40 },
+	{ 0x37, 132,44, 8, 0x4000, 0xE6, {0x01,0x03,0x00,0x03},
+	  {0x9e,0x83,0x85,0x9b,0x91,0x02,0x6d,0x1f,0x00,0x47,0x06,0x07,0x00,0x00,0x00,0x00,0x63,0x89,0x5f,0x42,0x1f,0x62,0x6c,0xa3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x10,0x0a,0x00,0xff}, 0x0E, 0x00,0x00,0x00,0x00,0x00,0x01,0x40 },
+	{ 0x5B,  80,30,16, 0x2000, 0xE3, {0x01,0x03,0x00,0x02},
+	  {0x5f,0x4f,0x50,0x82,0x57,0x82,0x08,0x3e,0x00,0x4f,0x0d,0x0e,0x00,0x00,0x00,0x00,0xea,0x8f,0xdf,0x28,0x00,0xe7,0x04,0xa3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x10,0x0e,0x00,0xff}, 0x08, 0x00,0x00,0x00,0x00,0x00,0x01,0x40 },
+	{ 0x54, 100,42,14, 0xFA00, 0xEF, {0x01,0x0f,0x00,0x06},
+	  {0x7a,0x63,0x65,0x9d,0x69,0x92,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2d,0x8e,0x2c,0x32,0x0f,0x30,0x34,0xe7,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x00,0x00,0x40,0x40,0x00,0x01,0x00 },
+	{ 0x61,  80,25,16, 0x0000, 0x63, {0x01,0x0f,0x00,0x0a},
+	  {0x5f,0x4f,0x50,0x82,0x55,0x81,0xbf,0x1f,0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0x9c,0x8e,0x8f,0x50,0x1f,0x96,0xb9,0xe3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x26,0x00,0x00,0x00,0x00,0x01,0x40 },
+	{ 0x62,  80,30,16, 0x0000, 0xE3, {0x01,0x0f,0x00,0x0a},
+	  {0x5f,0x4f,0x50,0x82,0x55,0x81,0x0b,0x3e,0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0xea,0x8c,0xdf,0x28,0x00,0xe7,0x04,0xe3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x41, 0x30,0x00,0x00,0x00,0x00,0x01,0x40 },
+	{ 0x63, 100,42,14, 0x0000, 0xEF, {0x01,0x0f,0x00,0x0a},
+	  {0x7a,0x63,0x65,0x9d,0x69,0x92,0x38,0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x2d,0x8e,0x2c,0x32,0x0f,0x30,0x34,0xe7,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x41, 0x38,0x00,0x40,0x00,0x00,0x01,0x00 },
+	{ 0x65, 128,48,16, 0x0000, 0xEF, {0x01,0x0f,0x00,0x1a},
+	  {0x4a,0x3f,0x40,0x8c,0x44,0x00,0x32,0xff,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0x00,0x20,0x0f,0x05,0x2d,0xe3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x41, 0x30,0x40,0x01,0x00,0x80,0x19,0x00 },
+	{ 0x67, 128,48,16, 0x0000, 0xEF, {0x01,0x0f,0x00,0x06},
+	  {0x4a,0x3f,0x40,0x8c,0x44,0x00,0x32,0xff,0x00,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x06,0x8f,0x00,0x20,0x0f,0x05,0x2d,0xe3,0xff},
+	  {0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x0f,0xff}, 0x01, 0x00,0x40,0x01,0x00,0x00,0x09,0x00 },
+};
+
+static const ATIModeRegs *ATI_FindModeRegs(Bitu mode) {
+	for (size_t i=0;i < sizeof(ati_mode_regs)/sizeof(ati_mode_regs[0]);i++) {
+		if (ati_mode_regs[i].mode == mode) return &ati_mode_regs[i];
+	}
+	return NULL;
+}
+
+static void ATI_WriteExt(uint8_t idx,uint8_t val) {
+	IO_Write(0x1CE,idx);
+	IO_Write(0x1CF,val);
+}
+
+void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
+	const ATIModeRegs *m = ATI_FindModeRegs(modeData->modeNo);
+
+	if (m != NULL) {
+		/* Program the mode the way the ATI BIOS does: its timings, clock and memory organization */
+		IO_Write(0x3C4,0x00); IO_Write(0x3C5,0x01); /* synchronous reset */
+		IO_Write(0x3C2,m->misc);
+		for (unsigned int i=0;i < 4;i++) { IO_Write(0x3C4,i+1u); IO_Write(0x3C5,m->seq[i]); }
+		IO_Write(0x3C4,0x00); IO_Write(0x3C5,0x03);
+
+		IO_Write(crtc_base,0x11); IO_Write(crtc_base+1u,IO_Read(crtc_base+1u) & 0x7Fu); /* unlock */
+		for (unsigned int i=0;i < 25;i++) { IO_Write(crtc_base,i); IO_Write(crtc_base+1u,m->crtc[i]); }
+		for (unsigned int i=0;i < 9;i++) { IO_Write(0x3CE,i); IO_Write(0x3CF,m->gfx[i]); }
+
+		IO_Read(crtc_base+6u);
+		IO_Write(0x3C0,0x10); IO_Write(0x3C0,m->attr10);
+		IO_Write(0x3C0,0x20);
+
+		ATI_WriteExt(0xB0,m->b0);
+		ATI_WriteExt(0xB1,m->b1);
+		ATI_WriteExt(0xB2,m->b2);
+		ATI_WriteExt(0xB3,m->b3);
+		ATI_WriteExt(0xB5,m->b5);
+		ATI_WriteExt(0xB6,m->b6);
+		ATI_WriteExt(0xB8,m->b8);
+	}
+	else {
+		/* standard VGA mode: the base clocks are 50.175/56.644MHz divided by 2 */
+		ATI_WriteExt(0xB0,0x00);
+		ATI_WriteExt(0xB1,0x00);
+		ATI_WriteExt(0xB2,0x00);
+		ATI_WriteExt(0xB3,0x00);
+		ATI_WriteExt(0xB5,0x00);
+		ATI_WriteExt(0xB6,0x01);
+		ATI_WriteExt(0xB8,0x40);
+	}
+
+	VGA_DetermineMode();
+	VGA_SetupHandlers();
+	VGA_StartResize();
+}
+
+bool AcceptsMode_ATI(Bitu mode) {
+	return VideoModeMemSize(mode) <= vga.mem.memsize;
+}
+
+/* ROM copies of the extended mode parameter tables, in the format of the VGA video parameter table, returned
+ * by INT 10h AX=12xxh BX=5506h (get mode table) */
+static RealPt ati_mode_tables = 0;
+
+Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase) {
+	const size_t count = sizeof(ati_mode_regs)/sizeof(ati_mode_regs[0]);
+
+	ati_mode_tables = rbase;
+	for (size_t i=0;i < count;i++) {
+		const ATIModeRegs &m = ati_mode_regs[i];
+		const PhysPt t = base + (PhysPt)(i * 0x40u);
+		static const uint8_t palette16[16] = {0x00,0x01,0x02,0x03,0x04,0x05,0x14,0x07,0x38,0x39,0x3a,0x3b,0x3c,0x3d,0x3e,0x3f};
+
+		for (unsigned int j=0;j < 0x40;j++) phys_writeb(t+j,0);
+		phys_writeb(t+0x00,m.cols);
+		phys_writeb(t+0x01,(uint8_t)(m.rows-1u));
+		phys_writeb(t+0x02,m.cheight);
+		phys_writew(t+0x03,m.buffer_size);
+		for (unsigned int j=0;j < 4;j++) phys_writeb(t+0x05+j,m.seq[j]);
+		phys_writeb(t+0x09,m.misc);
+		for (unsigned int j=0;j < 25;j++) phys_writeb(t+0x0A+j,m.crtc[j]);
+		static const uint8_t palettemono[16] = {0x00,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x10,0x18,0x18,0x18,0x18,0x18,0x18,0x18};
+		const uint8_t *pal;
+		if (!(m.misc & 1u)) pal = palettemono;                                     /* 27h, 37h */
+		else if ((m.b0 & 0x26u) || (m.b6 & 0x18u)) pal = NULL;                     /* identity: 256-color, 65h, 67h */
+		else pal = palette16;
+		for (unsigned int j=0;j < 16;j++) phys_writeb(t+0x23+j,pal ? pal[j] : (uint8_t)j);
+		phys_writeb(t+0x33,m.attr10);
+		phys_writeb(t+0x34,0x00);
+		phys_writeb(t+0x35,0x0F);
+		phys_writeb(t+0x36,0x00);
+		for (unsigned int j=0;j < 9;j++) phys_writeb(t+0x37+j,m.gfx[j]);
+	}
+
+	return (Bitu)(count * 0x40u);
+}
+
+RealPt ATI_GetModeTable(Bitu mode) {
+	if (ati_mode_tables == 0) return 0;
+	for (size_t i=0;i < sizeof(ati_mode_regs)/sizeof(ati_mode_regs[0]);i++) {
+		if (ati_mode_regs[i].mode == mode)
+			return RealMake(RealSeg(ati_mode_tables),(uint16_t)(RealOff(ati_mode_tables) + i * 0x40u));
+	}
 	return 0;
 }
 
-void ATIExtData_Write(Bitu port, Bitu val, Bitu /*len*/) {
-	switch (ati_state.index) {
-		case 0xBB: /* Input status register */
-			ati_state.input_status_register = (uint8_t)val;
-			break;
-		default:
-			break;
-	};
+/*----------------------------------------------------------------------------------------------------*/
 
-	LOG(LOG_MISC,LOG_DEBUG)("Unhandled ATI extended write port=%x index=%x val=%x",(unsigned int)port,ati_state.index,(unsigned int)val);
+static void ATI_InitState(void) {
+	memset(&ati_state,0,sizeof(ati_state));
+
+	/* EEPROM: erased, apart from the setup words below */
+	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0xFFFF;
+	if (atiCard == ATI_EGAVGAWonder) {
+		/* EGA/VGA Wonder: set up for an EGA monitor. BIOS word 1 bits 8-11 = 0 select the
+		 * emulation setup in word 2: bits 12-15 = 0 EGA, bits 8-11 = EGA switch setting 9
+		 * (enhanced color display) */
+		ati_state.eeprom.data[8/*BIOS word 1*/] = 0x0000;
+		ati_state.eeprom.data[4/*BIOS word 2*/] = 0x0900;
+	}
+	else {
+		ati_state.eeprom.data[8/*BIOS word 1*/] = 0x5FFF;
+	}
+	ATI_EEPROM_Reset();
+}
+
+static void ATI_RegisterIO(void) {
+	IO_RegisterWriteHandler(0x1ce,&ATIExtIndex_Write,IO_MB);
+	IO_RegisterReadHandler(0x1ce,&ATIExtIndex_Read,IO_MB);
+	IO_RegisterWriteHandler(0x1cf,&ATIExtData_Write,IO_MB);
+	IO_RegisterReadHandler(0x1cf,&ATIExtData_Read,IO_MB);
+}
+
+/* machine=svga_ati_egavgawonder without the ATI ROM BIOS: DOSBox-X's EGA emulation, plus the extended
+ * registers with the values the ATI BIOS leaves in them in EGA emulation (EGA monitor, EGA I/O and
+ * register compatibility, EGA switch setting 9). They only hold values here. */
+void SVGA_Setup_ATI_EGA(void) {
+	ati_ega_only = true;
+	ATI_InitState();
+	ATIReg(0xB1) = 0x03;
+	ATIReg(0xB2) = 0x60;
+	ATIReg(0xB6) = 0x21;
+	ATIReg(0xB8) = 0x80;
+	ATIReg(0xB9) = 0x38;
+	ATIReg(0xBA) = 0x0F;
+	ATIReg(0xBB) = 0x10 | ((vga.mem.memsize >= (512*1024)) ? 0x20 : 0x00); /* EGA monitor, memory size */
+	ATIReg(0xBD) = 0x90;
+	ATI_RegisterIO();
 }
 
 void SVGA_Setup_ATI(void) {
+	ati_ega_only = false;
 	if (vga.mem.memsize == 0)
 		vga.mem.memsize = 512*1024;
 
@@ -97,14 +567,37 @@ void SVGA_Setup_ATI(void) {
 	else
 		vga.mem.memsize = (256*1024);
 
-	ati_state.input_status_register = 0x05/*multisync monitor*/;
+	ATI_InitState();
 
-	/* FIXME: ATI 188xx-specific */
-	if (vga.mem.memsize >= (512*1024)) ati_state.input_status_register |= 0x20; /* 512KB, not 256KB, of RAM */
+	/* State after POST of the ATI BIOS, for DOSBox-X's own VGA BIOS */
+	ATIReg(0xB6) = 0x01;
+	ATIReg(0xB8) = 0x40;
+	ATIReg(0xB9) = 0x38;
+	ATIReg(0xBA) = 0x0B;
+	ATIReg(0xBB) = 0x15 | ((vga.mem.memsize >= (512*1024)) ? 0x20 : 0x00); /* multisync monitor, memory size */
+	ATIReg(0xBD) = 0x90;
 
-	IO_RegisterWriteHandler(0x1ce,&ATIExtIndex_Write,IO_MB);
-	IO_RegisterReadHandler(0x1ce,&ATIExtIndex_Read,IO_MB);
-	IO_RegisterWriteHandler(0x1cf,&ATIExtData_Write,IO_MB);
-	IO_RegisterReadHandler(0x1cf,&ATIExtData_Read,IO_MB);
+	svga.determine_mode = &DetermineMode_ATI;
+	svga.set_video_mode = &FinishSetMode_ATI;
+	svga.get_clock = &GetClock_ATI;
+	svga.set_clock = &SetClock_ATI;
+	svga.accepts_mode = &AcceptsMode_ATI;
+
+	vga.max_svga_width = 1024;
+	vga.max_svga_height = 768;
+
+	ATI_RegisterIO();
 }
 
+// save state support
+void POD_Save_VGA_ATI( std::ostream& stream )
+{
+	if (svgaCard != SVGA_ATI && !ati_ega_only) return; /* only an ATI save state carries this, so other save states keep their layout */
+	WRITE_POD( &ati_state, ati_state );
+}
+
+void POD_Load_VGA_ATI( std::istream& stream )
+{
+	if (svgaCard != SVGA_ATI && !ati_ega_only) return;
+	READ_POD( &ati_state, ati_state );
+}

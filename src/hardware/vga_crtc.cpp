@@ -371,6 +371,7 @@ void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen) {
 		break;
 	case 0x17:	/* Mode Control Register */
 		if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+		if ((crtc(mode_control) ^ val) & 0x04u) VGA_StartResize(); /* bit 2 doubles the vertical timings */
 		crtc(mode_control)=(uint8_t)val;
 		vga.tandy.line_mask = (~val) & 3u;
 		vga.tandy.line_shift = vga.tandy.line_mask ? 13u : 0u;

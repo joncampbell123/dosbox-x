@@ -198,7 +198,7 @@ enum S3Card {
 
 enum ATICard {
 	ATI_EGAVGAWonder,            // ATI 18800 EGA/VGA Wonder
-	ATI_VGAWonder,               // ATI 28800-1 VGA Wonder
+	ATI_VGAWonder,               // ATI 18800 VGA Wonder (V3)
 	ATI_VGAWonderPlus,           // ATI 28800-2 VGA Wonder+
 	ATI_VGAWonderXL,             // ATI 28800-4 VGA WonderXL
 	ATI_VGAWonderXL24,           // ATI 28800-6 VGA Wonder

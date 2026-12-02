@@ -961,6 +961,9 @@ void Init_VGABIOS() {
             else if (svgaCard == SVGA_S3Trio) {
                 VGA_BIOS_rom = "TRIO64 (Ver. 1.5-07) [VGA] (S3 Incorporated).bin"; // Ref: PCem ROMs collection
             }
+            else if (svgaCard == SVGA_ATI && (atiCard == ATI_VGAWonder || atiCard == ATI_EGAVGAWonder)) {
+                VGA_BIOS_rom = "VGA_Wonder_V3-1.02.bin"; // ATI VGA Wonder V3 BIOS. Ref: 86Box ROMs collection (video/ati18800)
+            }
         }
     }
 
@@ -1258,7 +1261,18 @@ void DOSBOX_RealInit() {
     else if (mtype == "hercules_plus") { machine = MCH_HERC; hercCard = HERC_GraphicsCardPlus; }
     else if (mtype == "hercules_incolor") { machine = MCH_HERC; hercCard = HERC_InColor; }
     else if (mtype == "hercules_color") { machine = MCH_CGA; mono_cga = false; new_cga = true; } /* guess */
-    else if (mtype == "svga_ati_egavgawonder") { svgaCard = SVGA_ATI; atiCard = ATI_EGAVGAWonder; }
+    else if (mtype == "svga_ati_egavgawonder") {
+        /* ATI VGA Wonder with its EEPROM set up for EGA emulation and an EGA monitor. The ATI ROM BIOS
+         * (vga bios use rom image=true) sets the card up as an EGA itself. DOSBox-X's own VGA BIOS can't,
+         * so without the ROM this is EGA emulation (machine=ega) with the ATI ROM signature and extended
+         * registers. */
+        atiCard = ATI_EGAVGAWonder;
+        Section_prop *vs = static_cast<Section_prop *>(control->GetSection("video"));
+        if (vs != NULL && vs->Get_bool("vga bios use rom image"))
+            svgaCard = SVGA_ATI;
+        else
+            { machine = MCH_EGA; ega200 = false; }
+    }
     else if (mtype == "svga_ati_vgawonder") { svgaCard = SVGA_ATI; atiCard = ATI_VGAWonder; }
     else if (mtype == "svga_ati_vgawonderplus") { svgaCard = SVGA_ATI; atiCard = ATI_VGAWonderPlus; }
     else if (mtype == "svga_ati_vgawonderxl") { svgaCard = SVGA_ATI; atiCard = ATI_VGAWonderXL; }

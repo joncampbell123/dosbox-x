@@ -111,6 +111,14 @@ SVGA - Tseng Labs ET3000
 +
 SVGA - Tseng Labs ET4000
 +
+* *svga_ati_vgawonder*
++
+SVGA - ATI VGA Wonder (ATI 18800)
++
+* *svga_ati_egavgawonder*
++
+SVGA - ATI VGA Wonder (ATI 18800) set up for an EGA monitor, acting as an EGA (EGA emulation with the ATI ROM signature unless the ATI VGA Wonder ROM BIOS is used)
++
 * *svga_s3*
 +
 VESA SVGA - S3 Trio64 - VBE 2.0

@@ -853,6 +853,7 @@ extern SVGA_Driver svga;
 extern int enableCGASnow;
 
 void SVGA_Setup_S3Trio(void);
+void SVGA_Setup_ATI_EGA(void);
 void SVGA_Setup_TsengET4K(void);
 void SVGA_Setup_TsengET3K(void);
 void SVGA_Setup_ParadisePVGA1A(void);
@@ -872,6 +873,12 @@ void SetClock_S3(Bitu which,Bitu target);
 // Amount of video memory required for a mode, implemented in int10_modes.cpp
 Bitu VideoModeMemSize(Bitu mode);
 bool VGA_DetermineMode_IsDCGA(void);
+
+/* ATI VGA Wonder (vga_ati.cpp) */
+bool ATI_Packed4(void);
+bool ATI_4Color(void);
+bool ATI_WideCharClock(void);
+unsigned int ATI_PackedAddressShift(void);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);
 

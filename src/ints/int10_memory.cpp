@@ -286,6 +286,9 @@ void INT10_SetupRomMemory(void) {
 		// entry point
 		phys_writeb(rom_base+3+CALLBACK_WriteInstr(rom_base+3,VGA_ROM_BIOS_ENTRY_cb),0xCB); // Callback instruction, RETF
 
+		// machine=svga_ati_egavgawonder without the ATI ROM BIOS: EGA emulation with the ATI ROM signature
+		const bool ati_ega = (machine == MCH_EGA && atiCard == ATI_EGAVGAWonder);
+
 		// VGA BIOS copyright
 		if (IS_VGA_ARCH) {
 			if (svgaCard == SVGA_ATI)
@@ -293,8 +296,21 @@ void INT10_SetupRomMemory(void) {
 			else
 				phys_writes(rom_base+0x1e, "IBM compatible VGA BIOS", 24/*length of string+NUL*/);
 		}
+		else if (ati_ega) {
+			phys_writes(rom_base+0x1e, "IBM", 4/*length of string+NUL*/);
+		}
 		else {
 			phys_writes(rom_base+0x1e, "IBM compatible EGA BIOS", 24);
+		}
+
+		if (ati_ega) {
+			/* the ATI VGA Wonder V3 BIOS header, see the SVGA_ATI case below */
+			phys_writew(rom_base+0x10, 0x1CE);
+			phys_writes(rom_base+0x31, "761295520", 9);
+			phys_writes(rom_base+0x40, "31", 2);
+			phys_writeb(rom_base+0x42,0x01);
+			phys_writeb(rom_base+0x43,0x31);
+			phys_writeb(rom_base+0x44,0x41);
 		}
 
 		if (IS_VGA_ARCH) {
@@ -347,8 +363,10 @@ void INT10_SetupRomMemory(void) {
 						case ATI_EGAVGAWonder: // ATI 18800 EGA/VGA Wonder
 							phys_writeb(rom_base+0x43,0x31); // NTS: the 18800-1 uses code 0x32 according to WHATVGA
 							break;
-						case ATI_VGAWonder: // ATI 28800-1 VGA Wonder
-							phys_writeb(rom_base+0x43,0x32); // NTS: 28800-2 is 0x33, what is 28800-1?
+						case ATI_VGAWonder: // ATI 18800 VGA Wonder (V3)
+							phys_writeb(rom_base+0x42,0x01); // 16-bit board
+							phys_writeb(rom_base+0x43,0x31); // '1' = 18800 (V3), as the VGA Wonder V3 BIOS has it
+							phys_writeb(rom_base+0x44,0x41); // no 70Hz modes, no 8514/A hardware on board
 							break;
 						case ATI_VGAWonderPlus: // ATI 28800-2 VGA Wonder+
 							phys_writeb(rom_base+0x43,0x33);
@@ -493,6 +511,12 @@ void INT10_SetupRomMemory(void) {
 	if (IS_EGAVGA_ARCH) {
 		int10.rom.video_parameter_table=RealMake(0xC000,int10.rom.used);
 		int10.rom.used+=INT10_SetupVideoParameterTable(rom_base+int10.rom.used);
+
+		if (IS_VGA_ARCH && svgaCard == SVGA_ATI) {
+			/* ATI extended mode tables, for INT 10h AX=12xxh BX=5506h */
+			extern Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase);
+			int10.rom.used+=ATI_WriteModeTables(rom_base+int10.rom.used,RealMake(0xC000,int10.rom.used));
+		}
 
 		if (IS_VGA_ARCH) {
 			int10.rom.video_dcc_table=RealMake(0xC000,int10.rom.used);

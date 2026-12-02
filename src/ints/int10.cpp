@@ -483,24 +483,43 @@ graphics_chars:
 			if (reg_bl > 6) break;
 
 			switch (reg_bl) {
-				case 0x02: /*get status*/
-					reg_al = 0x08/*enhanced features enabled*/ | (2/*multisync monitor*/ << 5u);
-					break;
+				case 0x02: { /*get status*/
+					/* bits 7-5: monitor type from the ATI monitor type in extended register BBh */
+					IO_Write(0x1CE,0xBB);
+					const unsigned int t = IO_Read(0x1CF) & 0x0Fu;
+					unsigned int m;
+					switch (t) {
+						case 0: m = 6; break; /* EGA */
+						case 1: m = 0; break; /* PS/2 mono */
+						case 2: m = 5; break; /* TTL mono */
+						case 3: m = 1; break; /* PS/2 color */
+						case 4: m = 4; break; /* RGB */
+						default: m = 2; break; /* multisync and others */
+					}
+					reg_al = (uint8_t)(0x08/*enhanced features enabled*/ | (m << 5u));
+					} break;
 				case 0x06: { /*get mode table*/
-					unsigned char video_mode = reg_al;
-					/* entry: AL = video mode
-					 * exit:  If mode valid: ES:BP = pointer to parameter table (ATI mode table), ES:SI = pointer to parameter table supplement
-					 *        If mode invalid: ES and BP unchanged, SI unchanged
-					 *
-					 * Also DI == 0? [http://hackipedia.org/browse.cgi/Computer/Platform/PC%2c%20IBM%20compatible/Video/VGA/SVGA/ATI%2c%20Array%20Technology%20Inc/ATI%20Mach64%20BIOS%20Kit%20Technical%20Reference%20Manuals%20PN%20BIO%2dC012XX1%2d05%20%281994%29%20v5%2epdf] */
-					/* FIXME! Need to return pointers to REAL table data!
-					 *        This satisfies WHATVGA for now which only cares that this interrupt call signals the mode exists,
-					 *        although the video mode info it shows is understandably weird and wacky. */
-					/* TODO: Scan an actual parameter table, including one that includes the vendor specific INT 10h modes for SVGA, here */
+					/* entry: AL = video mode, BP = FFFFh, SI = 0
+					 * exit:  ES:BP = mode parameter table (VGA video parameter table format), BP = FFFFh if the mode
+					 *        does not exist. WHATVGA uses this call to find out whether a mode exists, standard VGA
+					 *        modes included, before setting it. */
+					const unsigned char video_mode = reg_al & 0x7Fu;
+					RealPt t = 0;
+					extern RealPt ATI_GetModeTable(Bitu mode);
+					extern RealPt INT10_GetVideoParameterTableEntry(Bitu mode);
+					extern bool INT10_ModeExists(Bitu mode);
+
 					LOG(LOG_INT10,LOG_DEBUG)("ATI VGA INT 12h Get Mode Table for mode 0x%2x",video_mode);
-					if ((video_mode >= 0 && video_mode <= 7) || (video_mode >= 13 && video_mode <= 19)) {//standard VGA for now!
-						SegSet16(es,0xABCD);
-						reg_bp = 0x1234;
+					if (INT10_ModeExists(video_mode)) {
+						t = ATI_GetModeTable(video_mode);
+						if (t == 0) t = INT10_GetVideoParameterTableEntry(video_mode);
+					}
+					if (t != 0) {
+						SegSet16(es,RealSeg(t));
+						reg_bp = RealOff(t);
+					}
+					else {
+						reg_bp = 0xFFFF;
 					}
 					} break;
 				case 0x00: /*disable enhanced features*/
@@ -512,6 +531,7 @@ graphics_chars:
 					LOG(LOG_INT10,LOG_DEBUG)("Unhandled ATI VGA INT 12h function: AX=%04x BX=%04x",reg_ax,reg_bx);
 					break;
 			}
+			break; /* not one of the standard AH=12h calls below */
 		}
 
 		switch (reg_bl) {
@@ -1865,7 +1885,8 @@ void INT10_Startup(Section *sec) {
 	/* If machine=vgaonly, make a dummy stub routine at 0xF000:0xF065 if the user is using the stock IBM VGA ROM BIOS.
 	 * It calls INT 42h for unknown functions. INT 42h is NOT the previous INT 10h handler but is a hardcoded address
 	 * specific to VGA-based IBM PCs of the time period. */
-	if (IS_VGA_ARCH && svgaCard == SVGA_None && VGA_BIOS_use_rom) {
+	/* The ATI VGA Wonder BIOS does the same (it points INT 42h at F000:F065 when it takes over INT 10h). */
+	if (IS_VGA_ARCH && (svgaCard == SVGA_None || svgaCard == SVGA_ATI) && VGA_BIOS_use_rom) {
 		LOG(LOG_MISC,LOG_DEBUG)("Creating dummy IBM BIOS INT 10h stub for VGA BIOS ROM image at F000:F065");
 		// TODO: This may have to identify the ROM image by file name in case other ROM images have other
 		//       specific requirements or hardcoded addresses.

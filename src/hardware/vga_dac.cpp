@@ -101,14 +101,42 @@ static inline uint8_t dacexpand(const uint8_t v,const uint8_t dacshl,const uint8
 			uint8_t((unsigned int)v >> (unsigned int)dacshr);
 }
 
+/* ATI EGA/VGA Wonder: the monitor is on the 9-pin TTL connector, which carries the 6-bit attribute
+ * controller output instead of the DAC. Like an EGA monitor, it reads those lines by the sync polarity:
+ * 64 colors (350 lines), RGBI with secondary green as intensity (200 lines), or monochrome.
+ * Same color model as VGA_ATTR_SetEGAMonitorPalette(), but DAC RAM is left alone (it is still there and
+ * readable on this card). */
+static void ATI_TTL_Color(Bitu src,uint8_t &r,uint8_t &g,uint8_t &b) {
+    const unsigned int i = (unsigned int)src & 0x3Fu;
+    if (!(vga.misc_output & 1)) { /* monochrome */
+        r = g = b = (uint8_t)(((i & 0x8)? 0x2a:0) + ((i & 0x10)? 0x15:0));
+    }
+    else if (vga.misc_output & 0x80) { /* 350 lines: 64 colors */
+        r = (uint8_t)(((i & 0x4)? 0x2a:0) + ((i & 0x20)? 0x15:0));
+        g = (uint8_t)(((i & 0x2)? 0x2a:0) + ((i & 0x10)? 0x15:0));
+        b = (uint8_t)(((i & 0x1)? 0x2a:0) + ((i & 0x8)? 0x15:0));
+    }
+    else { /* 200 lines: RGBI, brown instead of dark yellow */
+        r = (uint8_t)(((i & 0x4)? 0x2a:0) + ((i & 0x10)? 0x15:0));
+        b = (uint8_t)(((i & 0x1)? 0x2a:0) + ((i & 0x10)? 0x15:0));
+        if ((i & 0x17) == 0x6) g = 0x15;
+        else g = (uint8_t)(((i & 0x2)? 0x2a:0) + ((i & 0x10)? 0x15:0));
+    }
+}
+
 static void VGA_DAC_SendColor( Bitu index, Bitu src ) {
     const uint8_t dacshift = vga_8bit_dac ? 0u : 2u;
     const uint8_t dacshl = dacshift;
     const uint8_t dacshr = 8u - (dacshift * 2u); /* take 8 - dacshift bit field and shift right by dacshift i.e. 6 bit field shift right by 4 to fill lower bits. */
     const uint8_t dacmask = (0x100 >> dacshift) - 1u; /* 8-bit = 0xFF 6-bit = 0x3F */
-    const uint8_t red = dacexpand(vga.dac.rgb[src].red&dacmask,dacshl,dacshr);
-    const uint8_t green = dacexpand(vga.dac.rgb[src].green&dacmask,dacshl,dacshr);
-    const uint8_t blue = dacexpand(vga.dac.rgb[src].blue&dacmask,dacshl,dacshr);
+    uint8_t sr = vga.dac.rgb[src].red, sg = vga.dac.rgb[src].green, sb = vga.dac.rgb[src].blue;
+    if (IS_VGA_ARCH && svgaCard == SVGA_ATI && atiCard == ATI_EGAVGAWonder) {
+        ATI_TTL_Color(src,sr,sg,sb); /* 6-bit levels */
+        if (vga_8bit_dac) { sr = (uint8_t)(sr << 2u); sg = (uint8_t)(sg << 2u); sb = (uint8_t)(sb << 2u); }
+    }
+    const uint8_t red = dacexpand(sr&dacmask,dacshl,dacshr);
+    const uint8_t green = dacexpand(sg&dacmask,dacshl,dacshr);
+    const uint8_t blue = dacexpand(sb&dacmask,dacshl,dacshr);
 
     /* FIXME: CGA composite mode calls RENDER_SetPal itself, which conflicts with this code */
     if (vga.mode == M_CGA16)
@@ -172,6 +200,10 @@ void VGA_DAC_UpdateColor( Bitu index ) {
                     maskIndex &=  vga.dac.pel_mask;
                     break;
             }
+        }
+        else if (vga.mode == M_LIN4 && ATI_4Color()) {
+            /* ATI VGA Wonder mode 67h sends fixed DAC indexes, bypassing the attribute controller palette */
+            maskIndex = index & vga.dac.pel_mask;
         }
         else {
             maskIndex = vga.dac.combine[index&0xF] & vga.dac.pel_mask;

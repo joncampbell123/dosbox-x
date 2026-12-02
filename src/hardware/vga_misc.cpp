@@ -196,7 +196,25 @@ static Bitu read_p3c2(Bitu port,Bitu iolen) {
 	if (machine==MCH_EGA) retval = 0x0F;
 	else if (IS_VGA_ARCH) retval = 0x60;
 
-	if(IS_EGAVGA_ARCH) {
+	if (IS_VGA_ARCH && svgaCard == SVGA_ATI) {
+		extern bool ATI_SwitchSense(uint8_t &bit);
+		uint8_t bit = 0;
+		if (ATI_SwitchSense(bit)) {
+			retval |= bit;
+		}
+		else {
+			/* The ATI VGA Wonder BIOS senses the monitor at POST from bit 4 with the DAC comparator, the
+			 * way the IBM VGA BIOS does: with the PEL mask at 0 the whole screen shows DAC entry 0. A color
+			 * analog monitor loads all three guns so the bit reads 1 while R, G and B are below the
+			 * reference level (the BIOS tests 12h and 14h for "below", 2Dh for "above"). With nothing on
+			 * the analog connector (machine=svga_ati_egavgawonder: EGA monitor on the 9-pin connector)
+			 * the outputs are not terminated and come out at about twice the level. */
+			const RGBEntry &c = vga.dac.rgb[0];
+			const unsigned int m = (atiCard == ATI_EGAVGAWonder) ? 2u : 1u;
+			if (c.red*m < 0x20u && c.green*m < 0x20u && c.blue*m < 0x20u) retval |= 0x10;
+		}
+	}
+	else if(IS_EGAVGA_ARCH) {
 		uint8_t setting = ~((!IS_VGA_ARCH && ega200)?0x08:0x09)/*bits are inverted*/;
 		const uint8_t bit = (vga.misc_output>>2)&3;
 		if (setting & (1 << bit)) retval |= 0x10;

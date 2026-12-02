@@ -2017,6 +2017,7 @@ void SVGA_Setup_Driver(void) {
 			break;
 		default:
 			if (IS_JEGA_ARCH) SVGA_Setup_JEGA();
+			else if (machine == MCH_EGA && atiCard == ATI_EGAVGAWonder) SVGA_Setup_ATI_EGA();
 			break;
 	}
 }
@@ -2033,6 +2034,7 @@ extern void POD_Save_VGA_Memory( std::ostream & );
 extern void POD_Save_VGA_Paradise( std::ostream & );
 extern void POD_Save_VGA_Tseng( std::ostream & );
 extern void POD_Save_VGA_XGA( std::ostream & );
+extern void POD_Save_VGA_ATI( std::ostream & );
 extern void POD_Load_VGA_Draw( std::istream & );
 extern void POD_Load_VGA_Seq( std::istream & );
 extern void POD_Load_VGA_Attr( std::istream & );
@@ -2045,6 +2047,7 @@ extern void POD_Load_VGA_Memory( std::istream & );
 extern void POD_Load_VGA_Paradise( std::istream & );
 extern void POD_Load_VGA_Tseng( std::istream & );
 extern void POD_Load_VGA_XGA( std::istream & );
+extern void POD_Load_VGA_ATI( std::istream & );
 
 //save state support
 void *VGA_SetupDrawing_PIC_Event = (void*)((uintptr_t)VGA_SetupDrawing);
@@ -2173,6 +2176,7 @@ private:
 		POD_Save_VGA_Paradise(stream);
 		POD_Save_VGA_Tseng(stream);
 		POD_Save_VGA_XGA(stream);
+		POD_Save_VGA_ATI(stream); /* ATI save states only */
 	}
 
 	void setBytes(std::istream& stream) override
@@ -2284,6 +2288,7 @@ private:
 		POD_Load_VGA_Paradise(stream);
 		POD_Load_VGA_Tseng(stream);
 		POD_Load_VGA_XGA(stream);
+		POD_Load_VGA_ATI(stream); /* ATI save states only */
 
 		//********************************
 		//********************************
