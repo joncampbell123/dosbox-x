@@ -668,6 +668,7 @@ public:
 	uint16_t					GetOther		(void)						{ return alValue; };
 	bool					HasValue		(void)						{ return hasvalue; };
 	void					SetValueFromMemory	(void);
+	bool					WatchedAddress		(uint64_t& address) const;
 
 	// statics
 	static CBreakpoint*		AddBreakpoint		(uint16_t seg, uint32_t off, bool once);
@@ -805,14 +806,26 @@ CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint32_t off)
 	return bp;
 }
 
+/* The address this row reads, or false when it has none in the current CPU mode and tables. */
+bool CBreakpoint::WatchedAddress(uint64_t& address) const
+{
+	if (type == BKPNT_MEMORY_PROT) {
+		// The selector is resolved through the GDT, which only pmode has.
+		if (!cpu.pmode) return false;
+		Descriptor desc;
+		if (!cpu.gdt.GetDescriptor(segment,desc)) return false;
+		if (desc.GetLimit()==0) return false;
+	}
+	address = (type == BKPNT_MEMORY_LINEAR) ? offset : GetAddress(segment,offset);
+	// An unresolved selector reaches the page handlers as 0xFFFFFFFF, which reads 0xFF.
+	return address != mem_no_address;
+}
+
 /* The byte the row watches, read at the address its type reads, when that address answers. */
 void CBreakpoint::SetValueFromMemory(void)
 {
-	// A protected-mode row's selector is resolved through the GDT, which only pmode has.
-	if (type == BKPNT_MEMORY_PROT && !cpu.pmode) return;
-	const uint64_t address = (type == BKPNT_MEMORY_LINEAR) ? offset : GetAddress(segment,offset);
-	// An unresolved selector reaches the page handlers as 0xFFFFFFFF, which reads 0xFF.
-	if (address == mem_no_address) return;
+	uint64_t address;
+	if (!WatchedAddress(address)) return;
 	uint8_t value = 0;
 	if (!mem_readb_checked((PhysPt)address,&value)) SetValue(value);
 }
@@ -880,19 +893,8 @@ bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
 		// Memory breakpoint support
 		else if (bp->IsActive()) {
 			if ((bp->GetType()==BKPNT_MEMORY) || (bp->GetType()==BKPNT_MEMORY_PROT) || (bp->GetType()==BKPNT_MEMORY_LINEAR) || (bp->GetType()==BKPNT_MEMORY_FREEZE)) {
-				// Watch Protected Mode Memoryonly in pmode
-				if (bp->GetType()==BKPNT_MEMORY_PROT) {
-					// Check if pmode is active
-					if (!cpu.pmode) continue;
-					// Check if descriptor is valid
-					Descriptor desc;
-					if (!cpu.gdt.GetDescriptor(bp->GetSegment(),desc)) continue;
-					if (desc.GetLimit()==0) continue;
-				}
-
-				Bitu address; 
-				if (bp->GetType()==BKPNT_MEMORY_LINEAR) address = bp->GetOffset();
-				else address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
+				uint64_t address;
+				if (!bp->WatchedAddress(address)) continue;
 				uint8_t value=0;
 				if (mem_readb_checked((PhysPt)address,&value)) continue;
 				if (!bp->HasValue()) {
@@ -1232,12 +1234,6 @@ bool DEBUG_AgentCreateMemoryBreakpoint(uint16_t seg,
 #if C_HEAVY_DEBUG
 	if (handle == nullptr || (protected_mode && linear))
 		return false;
-	const uint64_t address = linear ? static_cast<uint64_t>(off) : GetAddress(seg,off);
-	if (address == mem_no_address)
-		return false;
-	uint8_t value = 0;
-	if (mem_readb_checked(static_cast<PhysPt>(address), &value))
-		return false;
 	CBreakpoint* breakpoint = CBreakpoint::AddMemBreakpoint(seg,off);
 	if (breakpoint == nullptr)
 		return false;
@@ -1245,6 +1241,13 @@ bool DEBUG_AgentCreateMemoryBreakpoint(uint16_t seg,
 		breakpoint->SetType(BKPNT_MEMORY_PROT);
 	else if (linear)
 		breakpoint->SetType(BKPNT_MEMORY_LINEAR);
+	uint64_t address = 0;
+	uint8_t value = 0;
+	if (!breakpoint->WatchedAddress(address) ||
+	    mem_readb_checked(static_cast<PhysPt>(address), &value)) {
+		CBreakpoint::DeleteBreakpoint(breakpoint);
+		return false;
+	}
 	breakpoint->SetValue(value);
 	*handle = reinterpret_cast<uintptr_t>(breakpoint);
 	return true;
