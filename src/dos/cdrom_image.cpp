@@ -930,8 +930,7 @@ void CDROM_Interface_Image::CDAudioCallBack(Bitu len)
 					int16_t* samples = (int16_t*)&player.buffer[player.bufferConsumed];
 					const Bitu frames = requested / bytes_per_request;
 					for (Bitu pos = 0; pos < frames; pos++) {
-						// read the frame before writing it: a swapped routing would otherwise
-						// read a channel this same pass has already overwritten
+						// read the frame first: a swapped routing would read a channel already overwritten
 						int16_t sample[2];
 						for (uint8_t i=0; i < channels; i++) {
 							const uint8_t source = (channels == 2) ? player.ctrlData.out[i] : 0;
