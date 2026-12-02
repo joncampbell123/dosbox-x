@@ -111,8 +111,8 @@ bool KioskManager::TryTransitionFrom(KioskState from, KioskState to) {
     return m_state.compare_exchange_strong(expected, to);
 }
 
-KioskManager::KioskManager()
-    : m_ctx(KioskCore::Get().Context()),
+KioskManager::KioskManager(const KioskContext& ctx)
+    : m_ctx(ctx),
       m_state(KioskState::DISABLED),
       m_overlay_mod_scancode(SDL_SCANCODE_F12),
       m_overlay_key_sym(SDLK_d),
@@ -124,11 +124,11 @@ KioskManager::KioskManager()
       m_exit_requested(false),
       m_last_shutdown_reason(KioskShutdownReason::NONE),
       m_completed_sessions(0) {
-    // m_ctx (initialized first) has already constructed the core singletons.
 }
 
 KioskManager& KioskManager::GetInstance() {
-    static KioskManager instance;
+    // KioskCore::Get() runs first, so the core is destroyed after the manager
+    static KioskManager instance(KioskCore::Get().Context());
     return instance;
 }
 
@@ -139,16 +139,21 @@ KioskManager::~KioskManager() {
     Shutdown();
 }
 
-void KioskManager::CleanupSessionArtifactsLocked() {
+void KioskManager::CleanupSessionArtifactsLocked(bool remove_runtime_dir) {
+    bool had_artifacts = false;
     if (!m_active_dispatch_image_path.empty()) {
         m_ctx.boot_injector.CleanupDispatchVolume(m_active_dispatch_image_path);
         m_active_dispatch_image_path.clear();
+        had_artifacts = true;
     }
     if (!m_session_conf_path.empty()) {
         std::remove(m_session_conf_path.c_str());
         m_session_conf_path.clear();
+        had_artifacts = true;
     }
-    KioskHost::RemoveSessionRuntimeDirIfEmpty();
+    if (remove_runtime_dir || had_artifacts) {
+        KioskHost::RemoveSessionRuntimeDirIfEmpty();
+    }
 }
 
 bool KioskManager::Initialize(const std::string& db_path, const std::string& base_conf) {
@@ -185,7 +190,7 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
 
     // 3. Initialize the UI context (headless phase; the window attaches later)
     if (m_frontend != nullptr) {
-        if (!m_frontend->InitializeHeadless(m_ctx)) {
+        if (!m_frontend->InitializeHeadless(*this)) {
             LOG_MSG("KIOSK: Warning: UI headless initialization failed");
         }
         m_frontend->OnCatalogChanged();
@@ -277,11 +282,16 @@ void KioskManager::RunMainLoop() {
 }
 
 void KioskManager::Shutdown() {
-    KioskFileSectorDevice::ReleaseGuestSessionPin(); // Guest no longer has the HDD mounted
+    // Guest no longer has the HDD mounted. The pin is process-wide, so release it only if this
+    // manager took it: tearing down another manager never drops the running session's pin.
+    if (m_holds_guest_pin.exchange(false)) {
+        KioskFileSectorDevice::ReleaseGuestSessionPin();
+    }
     bool was_init = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        CleanupSessionArtifactsLocked();
+        // A never-initialized manager has no business with the shared session runtime directory
+        CleanupSessionArtifactsLocked(m_initialized);
         was_init = m_initialized;
         m_initialized = false;
     }
@@ -668,11 +678,16 @@ bool KioskManager::RequestDefaultDosboxLaunch() {
 bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf) {
     // Releases the guest-session HDD pin on every failure path after it was taken
     struct GuestPinGuard {
+        std::atomic<bool>& held;
         bool armed = false;
+        explicit GuestPinGuard(std::atomic<bool>& h) : held(h) {}
         ~GuestPinGuard() {
-            if (armed) KioskFileSectorDevice::ReleaseGuestSessionPin();
+            if (armed) {
+                KioskFileSectorDevice::ReleaseGuestSessionPin();
+                held.store(false);
+            }
         }
-    } guest_pin;
+    } guest_pin(m_holds_guest_pin);
     if (m_state.load() != KioskState::STATE_SYNTHESIZE_LAUNCH) {
         LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch ignored: no launch was requested (state %s).",
                 KioskStateName(m_state.load()));
@@ -758,6 +773,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         // mounts the image (the installer path below never opens it through the FAT layer).
         // Non-blocking: if an import is writing this image right now, refuse the launch.
         KioskFileSectorDevice::ReleaseGuestSessionPin(); // A previous launch in this process
+        m_holds_guest_pin.store(false);
         // A software scan reads its image without excluding the guest pin, so never launch on an
         // image a queued or running scan targets, whichever machine requested it (no new scan
         // can be requested while this runs on the main thread)
@@ -818,6 +834,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         // has it mounted; the pin lasts until teardown / re-exec.
         if (hdd_file_exists && KioskFileSectorDevice::PinForGuestSession(machine.primary_hdd_path)) {
             guest_pin.armed = true; // Released by the guard on any failure below
+            m_holds_guest_pin.store(true);
         } else if (hdd_file_exists) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: '%s' is being written or has an interrupted write pending.",
                     machine.primary_hdd_path.c_str());

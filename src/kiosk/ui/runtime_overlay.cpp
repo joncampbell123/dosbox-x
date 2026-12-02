@@ -119,17 +119,15 @@ void RuntimeOverlay::OnEnterOverlay() {
     m_show_global_pool_drawer = false;
     m_status_message = "Select a diskette or CD-ROM to hot-swap, or press V / F2 / Gamepad Y to switch views.";
 
-    const KioskConfigRecord cfg = KioskManager::GetInstance().GetConfig();
+    const KioskConfigRecord cfg = KioskUI::Manager().GetConfig();
     m_view_mode = (cfg.default_caddy_view == "LIST") ? CaddyViewMode::LIST : CaddyViewMode::SKEUOMORPHIC;
 
-    const LaunchContext ctx = KioskManager::GetInstance().GetCurrentLaunchContext();
-    const std::string dispatch_path = KioskManager::GetInstance().GetActiveDispatchImagePath();
+    const LaunchContext ctx = KioskUI::Manager().GetCurrentLaunchContext();
+    const std::string dispatch_path = KioskUI::Manager().GetActiveDispatchImagePath();
     const bool is_b_dispatch_reserved =
         ctx.is_real_hdd_boot && !dispatch_path.empty();
 
-    // The launch is KioskManager's, so its names come from the manager's core (KioskManager does
-    // not take a context yet)
-    KioskDatabase& db = KioskManager::GetInstance().GetContext().db;
+    KioskDatabase& db = KioskUI::Core().db;
     m_active_machine_name = "Default DOSBox-X Machine";
     m_active_item_title.clear();
 
@@ -243,8 +241,8 @@ void RuntimeOverlay::OnEnterOverlay() {
 void RuntimeOverlay::RefreshDriveStatuses() {
     m_drive_statuses.clear();
 
-    const LaunchContext ctx = KioskManager::GetInstance().GetCurrentLaunchContext();
-    const std::string dispatch_path = KioskManager::GetInstance().GetActiveDispatchImagePath();
+    const LaunchContext ctx = KioskUI::Manager().GetCurrentLaunchContext();
+    const std::string dispatch_path = KioskUI::Manager().GetActiveDispatchImagePath();
     const bool is_b_dispatch_reserved =
         ctx.is_real_hdd_boot && !dispatch_path.empty();
 
@@ -327,8 +325,8 @@ bool RuntimeOverlay::PerformHotSwap(
     }
 
     std::string drv_letter = NormalizeDriveLetter(target_drive);
-    const LaunchContext ctx = KioskManager::GetInstance().GetCurrentLaunchContext();
-    const std::string dispatch_path = KioskManager::GetInstance().GetActiveDispatchImagePath();
+    const LaunchContext ctx = KioskUI::Manager().GetCurrentLaunchContext();
+    const std::string dispatch_path = KioskUI::Manager().GetActiveDispatchImagePath();
     if (drv_letter == "B" && ctx.is_real_hdd_boot && !dispatch_path.empty()) {
         LOG_MSG("KIOSK Overlay: Drive B: is reserved for ephemeral dispatch volume; routing hot-swap of '%s' to Drive A:.",
                 host_path.c_str());
@@ -461,7 +459,7 @@ void RuntimeOverlay::SendCtrlAltDelToGuest() {
     KEYBOARD_AddKey(KBD_leftalt, false);
     KEYBOARD_AddKey(KBD_leftctrl, false);
     m_status_message = "Sent Ctrl+Alt+Del to guest OS.";
-    KioskManager::GetInstance().ResumeEmulation();
+    KioskUI::Manager().ResumeEmulation();
 }
 
 bool RuntimeOverlay::HandleInputEvent(const SDL_Event& event) {
@@ -493,7 +491,7 @@ bool RuntimeOverlay::HandleInputEvent(const SDL_Event& event) {
             return true;
         }
         if (event.cbutton.button == SDL_CONTROLLER_BUTTON_B) {
-            KioskManager::GetInstance().ResumeEmulation();
+            KioskUI::Manager().ResumeEmulation();
             return true;
         }
         if (!m_session_caddy.empty()) {
@@ -855,7 +853,7 @@ void RuntimeOverlay::RenderFooterBar() {
     ImGui::Spacing();
 
     if (ImGui::Button("Resume Game [Esc / F12+D]", ImVec2(220.0f, 34.0f))) {
-        KioskManager::GetInstance().ResumeEmulation();
+        KioskUI::Manager().ResumeEmulation();
     }
     ImGui::SameLine();
     if (ImGui::Button("Send Ctrl+Alt+Del Reboot", ImVec2(210.0f, 34.0f))) {
@@ -863,7 +861,7 @@ void RuntimeOverlay::RenderFooterBar() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Quit to Kiosk Hub", ImVec2(190.0f, 34.0f))) {
-        KioskManager::GetInstance().AbortSessionToShell();
+        KioskUI::Manager().AbortSessionToShell();
     }
 }
 

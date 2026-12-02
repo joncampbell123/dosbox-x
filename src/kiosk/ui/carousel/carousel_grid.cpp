@@ -307,7 +307,7 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
             ImGui::Spacing();
             ImGui::Spacing();
             if (ImGui::Button("Boot Default DOSBox-X", ImVec2(210.0f, 36.0f))) {
-                KioskManager::GetInstance().RequestDefaultDosboxLaunch();
+                KioskUI::Manager().RequestDefaultDosboxLaunch();
             }
             ImGui::SameLine();
             if (ImGui::Button("Open New Machine Wizard", ImVec2(210.0f, 36.0f))) {
@@ -365,7 +365,7 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
             std::snprintf(btn_id, sizeof(btn_id), "##card_%s_%d", item_type.c_str(), i);
             if (ImGui::InvisibleButton(btn_id, ImVec2(card_w, card_h))) {
                 if (selected_idx == i) {
-                    KioskManager::GetInstance().RequestLaunchItem(item.id);
+                    KioskUI::Manager().RequestLaunchItem(item.id);
                 } else {
                     selected_idx = i;
                 }
@@ -414,7 +414,7 @@ void ViewCarousel::RenderCatalogCarousel(const std::string& item_type, int& sele
         };
 
         if (ImGui::Button("Launch Now [Enter/A]", ImVec2(175.0f, 34.0f))) {
-            KioskManager::GetInstance().RequestLaunchItem(focused.id);
+            KioskUI::Manager().RequestLaunchItem(focused.id);
         }
         wrap_if_needed(130.0f);
         if (ImGui::Button(focused.is_favorite ? "Unfavorite [F]" : "Favorite [F]", ImVec2(130.0f, 34.0f))) {
@@ -534,9 +534,9 @@ void ViewCarousel::RenderMachinesTab() {
             if (ImGui::InvisibleButton(btn_id, ImVec2(card_w, card_h))) {
                 if (m_selected_machine_idx == i) {
                     if (i == 0) {
-                        KioskManager::GetInstance().RequestDefaultDosboxLaunch();
+                        KioskUI::Manager().RequestDefaultDosboxLaunch();
                     } else {
-                        KioskManager::GetInstance().RequestLaunchMachine(mach.id);
+                        KioskUI::Manager().RequestLaunchMachine(mach.id);
                     }
                 } else {
                     m_selected_machine_idx = i;
@@ -563,7 +563,7 @@ void ViewCarousel::RenderMachinesTab() {
             ImGui::Separator();
             ImGui::Spacing();
             if (ImGui::Button("Boot Default DOSBox-X [Enter/A]", ImVec2(230.0f, 34.0f))) {
-                KioskManager::GetInstance().RequestDefaultDosboxLaunch();
+                KioskUI::Manager().RequestDefaultDosboxLaunch();
             }
             ImGui::SameLine();
             if (ImGui::Button("+ Create Custom Machine", ImVec2(200.0f, 34.0f))) {
@@ -605,7 +605,7 @@ void ViewCarousel::RenderMachinesTab() {
             };
 
             if (ImGui::Button("Boot Machine [Enter/A]", ImVec2(175.0f, 34.0f))) {
-                KioskManager::GetInstance().RequestLaunchMachine(mach.id);
+                KioskUI::Manager().RequestLaunchMachine(mach.id);
             }
             if (!mach.primary_hdd_path.empty()) {
                 wrap_mach(135.0f);

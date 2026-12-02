@@ -53,9 +53,9 @@ void ViewCarousel::RenderContextActionsModal() {
 
         if (ImGui::Button(m_context_modal_is_item ? "Launch Now" : "Boot Machine", ImVec2(-1.0f, 32.0f))) {
             if (m_context_modal_is_item) {
-                KioskManager::GetInstance().RequestLaunchItem(m_context_modal_target_id);
+                KioskUI::Manager().RequestLaunchItem(m_context_modal_target_id);
             } else {
-                KioskManager::GetInstance().RequestLaunchMachine(m_context_modal_target_id);
+                KioskUI::Manager().RequestLaunchMachine(m_context_modal_target_id);
             }
             m_show_context_modal = false;
             ImGui::CloseCurrentPopup();

@@ -936,7 +936,7 @@ void ViewWizard::RenderStep4ReviewCreate() {
             preview_draft.primary_hdd_path = "<auto_generated_hdd_c.img>";
         }
         const std::string preview = ConfigSynthesizer::GetInstance().SynthesizeConfig(
-            preview_draft, nullptr, {}, KioskManager::GetInstance().BuildAutoexecInputs({}));
+            preview_draft, nullptr, {}, KioskUI::Manager().BuildAutoexecInputs({}));
         ImGui::BeginChild("##WizConfPreview", ImVec2(-1.0f, 125.0f), true);
         ImGui::TextUnformatted(preview.c_str());
         ImGui::EndChild();
@@ -995,7 +995,7 @@ void ViewWizard::Render() {
             std::string new_id, err;
             if (CommitMachine(new_id, err)) {
                 Reset();
-                KioskManager::GetInstance().RequestLaunchMachine(new_id);
+                KioskUI::Manager().RequestLaunchMachine(new_id);
             }
         }
         ImGui::EndDisabled();

@@ -31,17 +31,11 @@ ViewWatchdog& ViewWatchdog::GetInstance() {
     return instance;
 }
 
-// The preview describes what KioskManager will boot, so it reads the manager's core, not
-// KioskUI::Core(): KioskManager does not take a context yet and always uses KioskCore::Get()
-static KioskDatabase& BootTargetDatabase() {
-    return KioskManager::GetInstance().GetContext().db;
-}
-
 void ViewWatchdog::RefreshPreview() {
     const uint64_t target_gen = m_preview_generation.load(std::memory_order_acquire) +
-                                BootTargetDatabase().GetChangeGeneration();
-    KioskManager& mgr = KioskManager::GetInstance();
-    KioskDatabase& db = BootTargetDatabase();
+                                KioskUI::Core().db.GetChangeGeneration();
+    KioskManager& mgr = KioskUI::Manager();
+    KioskDatabase& db = mgr.GetContext().db; // KioskUI::Core().db
     const KioskConfigRecord cfg = mgr.GetConfig();
     const LaunchContext ctx = mgr.ResolveDefaultBootContext();
 
@@ -93,7 +87,7 @@ void ViewWatchdog::RefreshPreview() {
 
 void ViewWatchdog::Render(float remaining_sec) {
     if (m_loaded_preview_generation != m_preview_generation.load(std::memory_order_acquire) +
-                                       BootTargetDatabase().GetChangeGeneration()) {
+                                       KioskUI::Core().db.GetChangeGeneration()) {
         RefreshPreview();
     }
 
@@ -202,15 +196,15 @@ void ViewWatchdog::Render(float remaining_sec) {
         // Direct action buttons
         const float btn_w = (ImGui::GetContentRegionAvail().x - 24.0f) / 3.0f;
         if (ImGui::Button("Boot Now", ImVec2(btn_w, 36.0f))) {
-            KioskManager::GetInstance().TriggerDefaultBootAction();
+            KioskUI::Manager().TriggerDefaultBootAction();
         }
         ImGui::SameLine(0.0f, 12.0f);
         if (ImGui::Button("Open Kiosk Menu", ImVec2(btn_w, 36.0f))) {
-            KioskManager::GetInstance().CancelWatchdog();
+            KioskUI::Manager().CancelWatchdog();
         }
         ImGui::SameLine(0.0f, 12.0f);
         if (ImGui::Button("Exit Kiosk", ImVec2(btn_w, 36.0f))) {
-            KioskManager::GetInstance().RequestApplianceExit();
+            KioskUI::Manager().RequestApplianceExit();
         }
     }
     ImGui::End();
