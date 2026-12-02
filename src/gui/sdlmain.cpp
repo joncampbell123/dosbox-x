@@ -7475,7 +7475,7 @@ bool DOSBOX_parse_argv() {
             DOSBox_ConsolePauseWait();
 #endif
 
-            return 0;
+            exit(0);
         }
         else if (optname == "?" || optname == "h" || optname == "help") {
             DOSBox_ShowConsole();
@@ -7544,7 +7544,7 @@ bool DOSBOX_parse_argv() {
             DOSBox_ConsolePauseWait();
 #endif
 
-            return 0;
+            exit(0);
         } else if (optname == "helpdebug") {
             DOSBox_ShowConsole();
 
@@ -7576,7 +7576,7 @@ bool DOSBOX_parse_argv() {
             DOSBox_ConsolePauseWait();
 #endif
 
-            return 0;
+            exit(0);
         }
         else if (optname == "o") {
             if (!control->cmdline->NextOptArgv(tmp)) return false;
