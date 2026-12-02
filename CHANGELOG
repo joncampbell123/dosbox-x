@@ -1,4 +1,14 @@
 Next version:
+  - [AI] ATI Mach8: Windows 3.1 runs with its IBM 8514/A driver (8514.DRV)
+    at 1024x768 256 colors, with text, icons, menus and scroll bars drawn
+    by the 8514/A engine. The engine now does, on the Mach8, what the
+    8514/A does and the S3 engine did not: read commands that return
+    pixels through PIX_TRANS (GP_STAT DATA READY), the write mask, the
+    read mask's plane order (bit n+1 selects plane n), across plane host
+    data on a 16-bit bus (4 pixels per byte), and pixel data with mix
+    select 2 when a mix source is CPU data. The VGA blanking its own
+    screen no longer blanks the 8514/A picture. The mouse pointer is not
+    drawn right yet. (joncampbell123)
   - [AI] ATI Mach8 (machine=svga_ati_mach8), first stage: an ATI Graphics
     Ultra, the 28800-4 VGA with the Mach8 8514/A compatible accelerator
     and 1MB of its own video memory. The 8514/A display registers, the

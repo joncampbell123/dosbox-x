@@ -4200,7 +4200,7 @@ again:
         }
 
         VGA_DAC_DeferredUpdateColorPalette();
-        if (GCC_UNLIKELY(vga.attr.disabled && !vga.dosboxig.svga)) {
+        if (GCC_UNLIKELY(vga.attr.disabled && !vga.dosboxig.svga && !Mach8_DisplayActive()/*the 8514/A picture does not go through the VGA*/)) {
             switch(machine) {
                 case MCH_PCJR:
                     // Displays the border color when screen is disabled
@@ -4396,7 +4396,7 @@ static void VGA_DrawEGASingleLine(Bitu /*blah*/) {
         vga.draw.render_step = 0;
 
     if (!skiprender) {
-        if (GCC_UNLIKELY(vga.attr.disabled && !vga.dosboxig.svga)) {
+        if (GCC_UNLIKELY(vga.attr.disabled && !vga.dosboxig.svga && !Mach8_DisplayActive()/*the 8514/A picture does not go through the VGA*/)) {
             memset(TempLine, 0, TempLineSize);
             RENDER_DrawLine(TempLine);
         } else {

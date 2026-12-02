@@ -28,10 +28,27 @@ rectangles, lines and a BitBlt.
 - [x] Tested: M8T 640x480 and 1024x768 with DOSBox-X's BIOS and the Graphics Ultra BIOS
       (identical), back to VGA text
 
-## Stage 2 — next
+## Stage 2 — in progress
 
-- [ ] Windows 3.1 with the IBM 8514 driver (8514.DRV), 640x480 and 1024x768: check drawing,
-      text, BitBlt with host data (PIX_TRANS E2E8h), pattern fills, cursor
+Windows 3.1 test: scratch copy of `~/emu/win31/WINDOWS` with 8514.DRV, VDD8514.386, VGADIB.3GR
+and the 8514 fonts expanded from `~/emu/win31/inst/win31/disk1-2` (msexpand), SYSTEM.INI
+display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
+
+- [x] Windows 3.1 8514.DRV at 1024x768: desktop, windows, menus, text, icons, scroll bars draw
+      correctly. Needed in the 8514 engine (Mach8 only, `xga_mem_base` set):
+  - [x] read commands (PCDATA, WRITE clear) return pixels through PIX_TRANS, GP_STAT bit 8
+        DATA READY (the driver reads back its off-screen memory test)
+  - [x] WRT_MASK applied (font cache: eight 1-bit glyph images in the eight planes)
+  - [x] RD_MASK bit n+1 selects plane n (bit 0: plane 7) for "source selects mix"
+  - [x] across plane host data on a 16-bit bus: 4 pixels per byte in bits 4-1, groups aligned
+        to X mod 4 (as in 86Box)
+  - [x] PIX_CNTL mix select 2 with a CPU data mix source: the data are pixels (icons)
+  - [x] the VGA blanking its screen does not blank the 8514/A picture
+- [ ] Mouse pointer: the driver uploads its 32x32 cursor image with CMD 41B1h (rectangle, 8-bit
+      bus, through plane, mix select 2, mixes "1"/"0", WRT_MASK 01h), one word per pixel (1024
+      words, low byte FFh, high byte FEh, FCh, F8h ... 00h repeating). Which bit selects the
+      mix is unknown; taking the low byte gives a black bar instead of the arrow.
+- [ ] 640x480 (8514s / 640x480 monitor), other Windows programs, a Windows session over time
 - [ ] ATI Graphics Ultra BIOS: what it does with the Mach8 at POST, INT 10h extensions for the
       Mach8 (if any), the EEPROM on the Mach8 side (7AEEh in 8-bit mode, ROM/EEPROM control)
 - [ ] 8514/A interrupts (SUBSYS_CNTL bits 8-11, vertical blank IRQ)
