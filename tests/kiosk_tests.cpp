@@ -5940,6 +5940,9 @@ TEST(KioskCoreTest, PrivateManagerUsesItsOwnCore) {
         ASSERT_TRUE(manager.ReloadConfig());
         EXPECT_EQ(manager.GetConfig().default_target_uuid, m.id);
         EXPECT_EQ(manager.ResolveDefaultBootContext().machine_id, m.id);
+        // Launch requests need an initialized manager; this one stays DISABLED
+        EXPECT_FALSE(manager.RequestLaunchMachine(m.id));
+        EXPECT_EQ(manager.GetState(), KioskState::DISABLED);
     } // ~KioskManager -> Shutdown(): never initialized and holds no pin
     EXPECT_TRUE(ctx.db.IsOpen());                                       // Subsystems untouched
     EXPECT_TRUE(KioskFileSectorDevice::IsPinnedForGuestSession(pinned_image)); // Not its pin

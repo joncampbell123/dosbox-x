@@ -20,9 +20,10 @@ public:
     // A manager on another core (tests, tools); ctx must outlive it. Only the process-wide manager
     // may call Initialize() and run sessions: systemd notifications, live USB polling, the session
     // runtime directory and files, the guest-session HDD pin, DOSBox-X's globals and
-    // RelaunchIntoInteractiveShell() are process-wide. A second manager serves config, default
-    // boot resolution and launch requests on its own core. A UI attached to it (KioskUI::
-    // InitializeContext) must be moved or shut down before it is destroyed.
+    // RelaunchIntoInteractiveShell() are process-wide. A second manager serves config and default
+    // boot resolution on its own core; it stays DISABLED, so it refuses launch requests (those
+    // need an initialized manager). A UI attached to it (KioskUI::InitializeContext) must be
+    // moved or shut down before it is destroyed.
     explicit KioskManager(const KioskContext& ctx);
     ~KioskManager();
     KioskManager(const KioskManager&) = delete;
