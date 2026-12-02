@@ -1,4 +1,17 @@
 Next version:
+  - [AI] ATI VGA Wonder: new [video] option "ati eeprom file" keeps the
+    contents of the card's setup EEPROM in a file, so what ATI's VINSTALL
+    (or VSETUP) saves stays across restarts. The default contents are now
+    what VINSTALL 4.2 saves itself for a "MULTISYNC" monitor, instead of an
+    erased EEPROM with only the monitor type set, which VINSTALL took for a
+    new, unconfigured card. The EEPROM layout (monitor type, power-up
+    mode, bus mouse, custom monitor timings) is documented in vga_ati.cpp,
+    and the EGA/VGA Wonder default now selects EGA emulation as intended
+    (word 2 bits 12-15 = 1; 0 is VGA emulation).
+  - [AI] ATI VGA Wonder: DOSBox-X's own BIOS has the space before the ATI
+    product ID (" 761295520" at C000:0030h) like every ATI BIOS. The ATI
+    VGAWONDER XL24 Windows 3.1 drivers look for it and, without it, said the
+    card did not have enough video memory for any driver.
   - [AI] Tseng ET4000: 6845 compatibility mode (CRTC 34h bit 7, ET4000 data
     book). CRTC indexes 0-8 are the 6845 registers, 3D8h/3B8h the CGA/MDA
     mode register, 3D9h the CGA color select and 3DEh the AT&T mode

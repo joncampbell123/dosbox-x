@@ -69,11 +69,62 @@
 #include <stdio.h>
 
 /* 93C46 serial EEPROM (64 x 16 bits) on the VGA Wonder, wired to 1CEh index B3h bits 0-3 (data in, clock,
- * interface enable, chip select) and index B7h bit 3 (data out). The V3 BIOS reads it at POST for its setup
- * (VSETUP writes it), sending the 4-bit word number LSB first after two zero address bits, so BIOS word n
- * is at EEPROM address bitreverse4(n). An erased EEPROM (all FFFFh) makes the BIOS pick a PS/2 color
- * monitor, which does not offer the 800x600 and 1024x768 modes. BIOS word 1 bits 12-15 select the monitor
- * type instead (5 = multisync), so the default contents are an erased EEPROM with word 1 = 5FFFh. */
+ * interface enable, chip select) and index B7h bit 3 (data out). The BIOS reads it at POST for its setup,
+ * ATI's VINSTALL (VSETUP on older disks) writes it. Both send the word number n (0-63) as the 6-bit address
+ * n5 n4 n0 n1 n2 n3, so BIOS word n is at EEPROM address (n & 30h) | bitreverse4(n & 0Fh).
+ *
+ * Contents, from the VGA Wonder XL (28800) BIOS, the VGA Wonder V3 (18800) BIOS, vga88.bin, and what
+ * VINSTALL 4.2 writes for each of its settings:
+ *
+ * word 0   0000h: not configured, the BIOS uses its built-in defaults instead of words 2 and 4. VINSTALL
+ *          writes small nonzero values here (seen 0001h-0010h, different from one save to the next); the
+ *          BIOS only checks for zero. An erased EEPROM (FFFFh) counts as configured.
+ * word 1   monitor
+ *          bits 15-12  monitor type bits 0-3, bit 4  monitor type bit 4 (28800). The 5-bit type goes to
+ *                      1CEh index BBh bits 0-4: 0 EGA, 1 PS/2 mono, 2 TTL mono, 3 PS/2 color, 4 RGB,
+ *                      5 multisync, 7 PS/2 8514, 8 Seiko 1430 / digital multisync, 9 NEC 2A, Ah Gateway
+ *                      CS860, Bh NEC 3D, Ch TVM 3M, Dh NEC XL, Eh TVM 2A, Fh TVM 3A, 10h-1Fh more (28800).
+ *                      The XL BIOS only takes 05 0D 0B 0A 15 1B 1D 13 1C 14 1A 1E 18 16 17 0C 09 0E 0F 07
+ *                      08 from here; any other value gives PS/2 color (or PS/2 mono when it senses one). The
+ *                      monitor type decides which extended modes the BIOS allows.
+ *          bits 11-8   nonzero: the XL BIOS skips the bus mouse setup (word 3), the V3 BIOS skips the
+ *                      power-up setup (word 2). VINSTALL writes 0.
+ *          bit 7       XL BIOS: 1CEh index BAh bits 0-2 = 1 if set, 0 if clear
+ *          bits 2-0    VINSTALL's monitor variant (its monitor number is type | bits 2-0 << 5, e.g. 53h
+ *                      AAMAZING CM-8426 = word 1 3012h); not used by the BIOS
+ *          VINSTALL: MULTISYNC 5000h, NEC XL/PLUS/4D/5D D000h, PS2 COLOR 3000h, PS2 MONO 1000h,
+ *          EGA 0000h, TTL MONO 2000h, RGB 4000h, DIGITAL MULTISYNC 8000h, PS2 8514 7000h.
+ * word 2   power-up video mode
+ *          bits 15-12  emulation: 0 VGA, 1 EGA, 2 CGA, 3 MDA 720x350 (Hercules), 4 MDA 640x400
+ *          bits 11-8   EGA switch setting, to BDA 0488h bits 0-3 (VINSTALL: VGA C80 7, VGA CV80 9, VGA
+ *                      MV80 Bh; CGA and MDA 0, the BIOS sets 9 or Bh itself)
+ *          bits 7-6    XL BIOS: to 1CEh index BBh bits 6-7 (both set: 0). VINSTALL MV80: 0 white, 1 green
+ *          bit 4       to BDA 0489h bit 4 (VGA: 400-line text; VINSTALL CV80 and MV80)
+ *          bit 3       VINSTALL "I/O Access: 16 bits"
+ *          VINSTALL: VGA CV80 0910h, VGA C80 0700h, VGA MV80 white 0B10h, green 0B50h, CGA 2000h,
+ *          MDA 720x350 3000h.
+ * word 3   ATI bus mouse: 0000h disabled. High byte 18h primary address (23Ch), 08h secondary (238h);
+ *          low byte 20h | (5 - IRQ) << 3 for IRQ 2-5 (IRQ 2 38h, 3 30h, 4 28h, 5 20h). The XL BIOS writes
+ *          the high byte, then the low byte | 20h, to ports 23Ch and 238h.
+ * word 4   bits 2-0    to 1CEh index BAh bits 0-2 (delay chain timing compensation) when the monitor type
+ *                      has none of bits 0, 3 and 4 set (EGA, TTL mono, RGB, ...)
+ *          VINSTALL leaves this word alone on an unconfigured card and later writes FEF8h-FEFBh, bits 2-0
+ *          varying between saves like word 0 (it measures the bus timing, which is also why it refuses
+ *          "ROM Configuration: 16 bits" here). The upper bits are not used by these BIOSes.
+ * words 5-26   custom monitor timings (VINSTALL "Custom Screen"), used by the XL BIOS after setting a mode
+ *          above 13h when the monitor type has one of bits 0, 3 and 4 set. Two blocks of 11 words, at
+ *          words 5 and 16. The first word of a block holds two 6-bit monitor types with the sync polarity
+ *          in bits 6-7 (high byte for the first entry, low byte for the second); each entry is the next 5
+ *          words:
+ *            +0, +1  four video mode numbers (high and low bytes) the timings apply to
+ *            +2      CRTC 00h (high byte), CRTC 06h (low byte)
+ *            +3      CRTC 04h, CRTC 05h
+ *            +4      CRTC 10h, CRTC 11h (written with bit 7 set)
+ *          the sync polarity goes to 3C2h bits 6-7.
+ * words 27-63  not used by these BIOSes; VINSTALL clears them to 0000h.
+ *
+ * VINSTALL takes word 1 = 5FFFh (with its unknown variant bits) for a new, unconfigured card, so the default
+ * contents are what it saves itself for a multisync monitor. */
 struct ATIEEPROM {
 	uint16_t		data[64];
 	uint16_t		shift;              /* command bits or data shifting in/out */
@@ -122,6 +173,38 @@ static inline uint8_t &ATIReg(const unsigned int idx) {
 /*----------------------------------------------------------------------------------------------------*/
 /* EEPROM */
 
+/* "ati eeprom file": the EEPROM contents, 64 little endian words in EEPROM address order. Loaded at startup,
+ * written again whenever a WRITE, WRAL, ERASE or ERAL changes them, so the setup VINSTALL or VSETUP saves
+ * stays like on the real card. */
+std::string ati_eeprom_file;
+
+static void ATI_EEPROM_Load(void) {
+	if (ati_eeprom_file.empty()) return;
+	FILE *fp = fopen(ati_eeprom_file.c_str(),"rb");
+	if (fp == NULL) return; /* not created yet: the defaults, saved on the first write */
+	unsigned char b[128];
+	const size_t r = fread(b,1,sizeof(b),fp);
+	fclose(fp);
+	if (r != sizeof(b)) {
+		LOG_MSG("ATI: EEPROM file %s is not 128 bytes, using the default contents",ati_eeprom_file.c_str());
+		return;
+	}
+	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = (uint16_t)(b[i*2u] | (b[i*2u+1u] << 8u));
+}
+
+static void ATI_EEPROM_Save(void) {
+	if (ati_eeprom_file.empty()) return;
+	unsigned char b[128];
+	for (unsigned int i=0;i < 64;i++) {
+		b[i*2u] = (unsigned char)(ati_state.eeprom.data[i] & 0xFFu);
+		b[i*2u+1u] = (unsigned char)(ati_state.eeprom.data[i] >> 8u);
+	}
+	FILE *fp = fopen(ati_eeprom_file.c_str(),"wb");
+	if (fp == NULL || fwrite(b,1,sizeof(b),fp) != sizeof(b))
+		LOG_MSG("ATI: cannot write the EEPROM file %s",ati_eeprom_file.c_str());
+	if (fp != NULL) fclose(fp);
+}
+
 static void ATI_EEPROM_Reset(void) {
 	ATIEEPROM &e = ati_state.eeprom;
 	e.state = EE_IDLE;
@@ -155,7 +238,7 @@ static void ATI_EEPROM_Clock(unsigned int di) {
 						e.state = EE_WRITE;
 						break;
 					case 3: /* ERASE */
-						if (e.write_enable) e.data[e.addr] = 0xFFFF;
+						if (e.write_enable) { e.data[e.addr] = 0xFFFF; ATI_EEPROM_Save(); }
 						e.state = EE_DONE;
 						e.out = 1;
 						break;
@@ -164,7 +247,10 @@ static void ATI_EEPROM_Clock(unsigned int di) {
 							case 0: e.write_enable = 0; e.state = EE_DONE; break; /* EWDS */
 							case 1: e.state = EE_WRAL; break;                      /* WRAL */
 							case 2: /* ERAL */
-								if (e.write_enable) for (unsigned int i=0;i < 64;i++) e.data[i] = 0xFFFF;
+								if (e.write_enable) {
+									for (unsigned int i=0;i < 64;i++) e.data[i] = 0xFFFF;
+									ATI_EEPROM_Save();
+								}
 								e.state = EE_DONE;
 								break;
 							default: e.write_enable = 1; e.state = EE_DONE; break; /* EWEN */
@@ -191,6 +277,7 @@ static void ATI_EEPROM_Clock(unsigned int di) {
 				if (e.write_enable) {
 					if (e.state == EE_WRITE) e.data[e.addr] = e.shift;
 					else for (unsigned int i=0;i < 64;i++) e.data[i] = e.shift;
+					ATI_EEPROM_Save();
 				}
 				e.state = EE_DONE;
 				e.out = 1;
@@ -820,15 +907,20 @@ static void ATI_InitState(void) {
 	/* EEPROM: erased, apart from the setup words below */
 	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0xFFFF;
 	if (atiCard == ATI_EGAVGAWonder) {
-		/* EGA/VGA Wonder: set up for an EGA monitor. BIOS word 1 bits 8-11 = 0 select the
-		 * emulation setup in word 2: bits 12-15 = 0 EGA, bits 8-11 = EGA switch setting 9
-		 * (enhanced color display) */
+		/* EGA/VGA Wonder: set up for an EGA monitor (word 1 monitor type 0) and EGA emulation (word 2
+		 * bits 12-15 = 1) with EGA switch setting 9, enhanced color display */
 		ati_state.eeprom.data[8/*BIOS word 1*/] = 0x0000;
-		ati_state.eeprom.data[4/*BIOS word 2*/] = 0x0900;
+		ati_state.eeprom.data[4/*BIOS word 2*/] = 0x1900;
 	}
 	else {
-		ati_state.eeprom.data[8/*BIOS word 1*/] = 0x5FFF;
+		/* what ATI's VINSTALL 4.2 saves for the "MULTISYNC" monitor, see the EEPROM layout above */
+		for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0x0000;
+		ati_state.eeprom.data[0/*BIOS word 0*/] = 0x0008;
+		ati_state.eeprom.data[8/*BIOS word 1*/] = 0x5000;
+		ati_state.eeprom.data[4/*BIOS word 2*/] = 0x0910;
+		ati_state.eeprom.data[2/*BIOS word 4*/] = 0xFEF8;
 	}
+	ATI_EEPROM_Load();
 	ATI_EEPROM_Reset();
 }
 

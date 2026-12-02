@@ -2914,6 +2914,11 @@ void DOSBOX_SetupConfigSections(void) {
             "            which leaves bit 6 clear).\n"
             "  auto:     standard with a Tseng V1.x VGA BIOS ROM image, doubled otherwise (DOSBox-X's own BIOS).");
 
+    Pstring = secprop->Add_path("ati eeprom file",Property::Changeable::OnlyAtStart,"");
+    Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes), so the\n"
+            "settings ATI's VINSTALL or VSETUP saves are kept, like on the real card. Created on the first write.\n"
+            "Empty (default): the EEPROM starts with built-in contents each time and changes are not kept.");
+
     Pbool = secprop->Add_bool("vga fill active memory",Property::Changeable::WhenIdle,false);
     Pbool->Set_help("If set, DOSBox-X will fill inactive video memory regions with RAM rather than mapping them as empty. This allows the ETen Chinese DOS system (e.g. ET16V and ET24VA) to run.");
 

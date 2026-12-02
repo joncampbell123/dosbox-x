@@ -322,7 +322,7 @@ void INT10_SetupRomMemory(void) {
 		if (ati_ega) {
 			/* the ATI VGA Wonder V3 BIOS header, see the SVGA_ATI case below */
 			phys_writew(rom_base+0x10, 0x1CE);
-			phys_writes(rom_base+0x31, "761295520", 9);
+			phys_writes(rom_base+0x30, " 761295520", 10);
 			phys_writes(rom_base+0x40, "31", 2);
 			phys_writeb(rom_base+0x42,0x01);
 			phys_writeb(rom_base+0x43,0x31);
@@ -379,7 +379,9 @@ void INT10_SetupRomMemory(void) {
 					 * See also the WHATVGA.EXE source code (written in Pascal) */
 					/* FIXME: There is a "atimach64vt2pci.bin" image where the signature at 0x31 is "3?" instead of "31" and byte 0x43 is 0x40 instead of 0x20. Why? */
 					phys_writew(rom_base+0x10, 0x1CE); /*ATI extended registers I/O base port*/
-					phys_writes(rom_base+0x31, "761295520", 9/*length of string*/); /* ATI product ID */
+					/* ATI product ID, with the space before it that every ATI BIOS has: the ATI Windows 3.1 drivers
+					 * (VGAWONDER XL24 disks) look for " 761295520" at offset 30h and see no video memory without it */
+					phys_writes(rom_base+0x30, " 761295520", 10/*length of string*/);
 					phys_writes(rom_base+0x40, "31", 2/*length of string*/); /* ATI Wonder/Mach series */
 					switch (atiCard) {
 						case ATI_EGAVGAWonder: // ATI 18800 EGA/VGA Wonder
