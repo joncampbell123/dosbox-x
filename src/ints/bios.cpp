@@ -5380,23 +5380,53 @@ static Bitu INT19_PC98_Handler(void) {
     return CBRET_NONE;
 }
 
-static Bitu INT1A_PC98_Handler(void) {
-    /* HACK: This makes the "test" program in DOSLIB work.
-     *       We'll remove this when we implement INT 1Ah */
-    if (reg_ax == 0x1000) {
-        CALLBACK_SCF(false);
-        reg_ax = 0;
-    }
+/* PC-98 printer BIOS, as in the PC-9821 BIOS ROM. The flags are left alone. Ready = port 42h bit 2 (BUSY#).
+ * The BIOS polls for a time that depends on the CPU speed before giving up; here a busy printer fails at once. */
+static bool PC98_Printer_Ready(void) {
+    return !!(IO_ReadB(0x42) & 0x04);
+}
 
-    LOG_MSG("PC-98 INT 1Ah unknown call AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X",
-        reg_ax,
-        reg_bx,
-        reg_cx,
-        reg_dx,
-        reg_si,
-        reg_di,
-        SegValue(ds),
-        SegValue(es));
+static bool PC98_Printer_Output(uint8_t c) {
+    if (!PC98_Printer_Ready()) return false;
+    IO_WriteB(0x40,c);      /* data */
+    IO_WriteB(0x46,0x0E);   /* strobe (port C bit 7) low */
+    IO_WriteB(0x46,0x0F);   /* strobe high */
+    return true;
+}
+
+static Bitu INT1A_PC98_Handler(void) {
+    if (reg_ah == 0x30) { /* output string: ES:BX = string, CX = length */
+        while (reg_cx != 0) {
+            if (!PC98_Printer_Output(mem_readb(SegPhys(es) + reg_bx))) {
+                reg_ah = 0x02; /* timeout: BX points at the character, CX = characters left including it */
+                return CBRET_NONE;
+            }
+            reg_bx++;
+            reg_cx--;
+        }
+        reg_ah = 0x00;
+    }
+    else if (!(reg_ah & 0x10)) { /* AH=00h-03h do nothing on this BIOS, AH=04h/05h return 02h */
+        reg_ah = (reg_ah == 0x04 || reg_ah == 0x05) ? 0x02 : 0x00;
+    }
+    else switch (reg_ah & 0x0F) {
+        case 0x00: /* initialize: AH=01h ready, 00h busy */
+            IO_WriteB(0x37,0x0D);
+            IO_WriteB(0x46,0x82);
+            IO_WriteB(0x46,0x0F);
+            IO_WriteB(0x37,0x0C);
+            reg_ah = PC98_Printer_Ready() ? 0x01 : 0x00;
+            break;
+        case 0x01: /* output AL: AH=01h done, 02h timeout */
+            reg_ah = PC98_Printer_Output(reg_al) ? 0x01 : 0x02;
+            break;
+        case 0x02: /* status: AH=01h ready, 00h busy */
+            reg_ah = PC98_Printer_Ready() ? 0x01 : 0x00;
+            break;
+        default:
+            reg_ah = 0x00;
+            break;
+    }
 
     return CBRET_NONE;
 }
