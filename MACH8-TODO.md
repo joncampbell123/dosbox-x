@@ -114,10 +114,11 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       Tested with a DOS program only, the expected values are from the guide. PIX_CNTL bit 2 without nibble
       mode (a byte per pixel) is an interpretation, not tested
 - [ ] CMD opcode 5 with host data or as a read; 8514/A blits that read (opcode 6), Bresenham line reads
-- [ ] ATI monochrome host data for blits to the left: the guide has the leftmost pixel in the most
-      significant bit (page 9-42), the emulation always starts with that bit
-- [ ] 16-bit ATI color reads with an odd width: the emulation reads one pixel more in each row, 86Box
-      goes on with the next row ("measured on a real card")
+- [x] ATI monochrome host data for blits to the left: the leftmost pixel is the most significant bit (guide
+      page 9-42). 86Box selects the bit order with LSB_FIRST instead. Tested with a DOS program only
+- [x] 16-bit ATI color reads with an odd width go on with the next row, the last word is padded with 0 (from
+      86Box, "measured on a real card"). MACHW3.DRV does not depend on it: its multi-row reads are multiples
+      of 4 pixels wide. Its single row reads with an odd width (file offset 74B5h) do not use the extra pixel
 - [ ] PIX_TRANS as background color while the engine is idle
 
 - [x] ATI extended engine (xxEEh): linedraw (FEEEh, 9AEEh, A2EEh), DEST_X_START/END (A6EEh,

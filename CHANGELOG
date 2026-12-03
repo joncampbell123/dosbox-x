@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ATI Mach8: 16-bit color reads with an odd width continue with the
+    next row, monochrome host data for blits to the left has the bit order
+    of ATI's register guide.
   - [AI] ATI Mach8: monochrome reads through PIX_TRANS (8514/A and ATI
     engine). 8514/A color reads return FFh outside of the scissors.
   - [AI] ATI Mach8: 8514/A short strokes (9EE8h) are drawn, and the current

@@ -501,7 +501,10 @@ static Bitu Mach8_DACRead(Bitu port,Bitu iolen) {
  *   hatches and vertical dashed lines with it).
  * - Host data through PIX_TRANS (E2E8h) is one stream of bits or pixels, rows do not start at a byte or word.
  *   16-bit transfers have the high byte first unless DP_CONFIG bit 12 is set. 16-bit reads return pairs of pixels,
- *   an odd row reads one pixel more.
+ *   also across rows, and the last word of an odd number of pixels has a 0 (from 86Box, vid_ati_mach8.c, which says it
+ *   was measured on a real card. RADICAL only reads rows of multiples of 4 pixels, or single rows).
+ * - Monochrome host data for a blit to the left: the leftmost pixel is the most significant bit, so each byte starts with
+ *   bit 0 (Mach32 guide, page 9-42).
  * - A monochrome blit source uses RD_MASK as is, not rotated as for the 8514/A commands. */
 
 static Mach8EngineRegs m8r;
@@ -755,10 +758,8 @@ static void Mach8_StartRead(void) {
 	const bool mono = (mach8.dp_config & 4u) != 0;
 	unsigned int nbits = 0;
 	uint8_t bits = 0;
-	size_t n;
 
 	for (;;) {
-		n = 0;
 		while (m8op.x != m8op.xend) {
 			const int px = m8op.xstep < 0 ? (m8op.x - 1) : m8op.x;
 			if (mono) {
@@ -775,17 +776,14 @@ static void Mach8_StartRead(void) {
 				m8op.y >= Mach8_Signed12(*m8r.scissor_y1) && m8op.y <= Mach8_Signed12(*m8r.scissor_y2))
 				xga_inside_scissor = true;
 			m8op.x += m8op.xstep;
-			n++;
 		}
-		if (!mono && w16 && (n & 1u))
-			m8_readback.push_back(Mach8_GetPixel(m8op.xstep < 0 ? (m8op.x - 1) : m8op.x,m8op.y));
 		if (m8op.ystep == 0) break;
 		m8op.y += m8op.ystep;
 		m8op.x = m8op.xstart;
 		if (m8op.y == m8op.yend) break;
 	}
 	if (nbits != 0) m8_readback.push_back(bits);
-	if (mono && w16 && (m8_readback.size() & 1u)) m8_readback.push_back(0);
+	if (w16 && (m8_readback.size() & 1u)) m8_readback.push_back(0);
 	Mach8_StoreCur(m8op.x,m8op.y);
 }
 
@@ -1054,7 +1052,15 @@ static Bitu Mach8_GPStatRead(Bitu port,Bitu len) {
 }
 
 static void Mach8_HostByte(uint8_t b) {
-	if (Mach8_MonoSrc() == 2u) { m8op.bits = (m8op.bits << 8u) | b; m8op.nbits += 8u; }
+	if (Mach8_MonoSrc() == 2u) {
+		if (!m8op.line && m8op.xstep < 0) { /* to the left: bit 0 first */
+			uint8_t r = 0;
+			for (unsigned int i=0;i < 8u;i++) if (b & (1u << i)) r |= (uint8_t)(0x80u >> i);
+			b = r;
+		}
+		m8op.bits = (m8op.bits << 8u) | b;
+		m8op.nbits += 8u;
+	}
 	else if (m8op.npix < sizeof(m8op.pix)) m8op.pix[m8op.npix++] = b;
 }
 
