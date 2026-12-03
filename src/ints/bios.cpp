@@ -10576,11 +10576,14 @@ private:
         if (call_irq_default == 0)
             call_irq_default = CALLBACK_Allocate();
         CALLBACK_Setup(call_irq_default, &Default_IRQ_Handler, CB_IRET, "irq default");
-        RealSetVec(0x0b, CALLBACK_RealPointer(call_irq_default)); // IRQ 3
-        RealSetVec(0x0c, CALLBACK_RealPointer(call_irq_default)); // IRQ 4
-        RealSetVec(0x0d, CALLBACK_RealPointer(call_irq_default)); // IRQ 5
-        RealSetVec(0x0f, CALLBACK_RealPointer(call_irq_default)); // IRQ 7
+        /* Not on PC-98: the handler uses the IBM PC PIC ports (20h/21h/A0h/A1h), which are the calendar and
+         * graphics GDC there, so the IRQ would never be acknowledged. The PC-98 vectors set up earlier already
+         * acknowledge on the PC-98 PIC, as the BIOS's own default handler does (PC-9821 BIOS ROM). */
         if (!IS_PC98_ARCH) {
+            RealSetVec(0x0b, CALLBACK_RealPointer(call_irq_default)); // IRQ 3
+            RealSetVec(0x0c, CALLBACK_RealPointer(call_irq_default)); // IRQ 4
+            RealSetVec(0x0d, CALLBACK_RealPointer(call_irq_default)); // IRQ 5
+            RealSetVec(0x0f, CALLBACK_RealPointer(call_irq_default)); // IRQ 7
             RealSetVec(0x72, CALLBACK_RealPointer(call_irq_default)); // IRQ 10
             RealSetVec(0x73, CALLBACK_RealPointer(call_irq_default)); // IRQ 11
         }
