@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98 BIOS: the key buffer goes by the key count at 0528h, 16 keys at most,
+    and the count is a byte.
   - [AI] PC-98 keyboard, checked against a PC-9821 BIOS ROM: CTRL takes precedence
     over GRPH, CTRL+VF1-VF5 give D2h-D6h and GRPH+VF1-VF5 nothing, COPY calls INT 05h,
     and some codes are corrected (CTRL+ESC, GRPH with the keypad, comma, period, slash,

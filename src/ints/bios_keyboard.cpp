@@ -426,9 +426,9 @@ bool BIOS_AddKeyToBuffer(uint16_t code) {
             }
         }
     }
-    /* Check for buffer Full */
-    //TODO Maybe beeeeeeep or something although that should happened when internal buffer is full
-    if (ttail==head) {
+    /* Check for buffer Full. The PC-98 BIOS goes by the key count at 0528h, 16 keys at most, and beeps
+     * (port 37h 06h, delay, 07h) unless 0500h bit 5 is set (PC-9821 BIOS ROM). The beep is not emulated. */
+    if (IS_PC98_ARCH ? (mem_readb(0x528) >= 0x10) : (ttail==head)) {
 #if defined(USE_TTF)
         if(IS_DOSV || ttf_dosv) {
 #else
@@ -444,9 +444,9 @@ bool BIOS_AddKeyToBuffer(uint16_t code) {
         mem_writew(0x526/*tail*/,ttail);
 
         /* PC-98 BIOSes also manage a key counter, which is required for
-         * some games and even the PC-98 version of MS-DOS to detect keyboard input */
-        unsigned char b = real_readw(0,0x528);
-        real_writew(0,0x528,b+1);
+         * some games and even the PC-98 version of MS-DOS to detect keyboard input.
+         * It is a byte: 0529h is the start of the key state bitmap. */
+        mem_writeb(0x528,mem_readb(0x528)+1);
     }
     else {
         real_writew(0x40,tail,code);
@@ -480,9 +480,11 @@ static bool get_key(uint16_t &code) {
         tail =mem_readw(0x526/*tail*/);
 
         /* PC-98 BIOSes also manage a key counter, which is required for
-         * some games and even the PC-98 version of MS-DOS to detect keyboard input */
-        unsigned char b = real_readw(0,0x528);
-        if (b != 0) real_writew(0,0x528,b-1);
+         * some games and even the PC-98 version of MS-DOS to detect keyboard input.
+         * The BIOS decides by the count whether a key is waiting (PC-9821 BIOS ROM). */
+        const unsigned char b = mem_readb(0x528);
+        if (b == 0) return false;
+        mem_writeb(0x528,b-1);
     }
     else {
         head =mem_readw(BIOS_KEYBOARD_BUFFER_HEAD);
@@ -525,13 +527,13 @@ static bool check_key(uint16_t &code) {
     if (IS_PC98_ARCH) {
         head =mem_readw(0x524/*head*/);
         tail =mem_readw(0x526/*tail*/);
+        if (mem_readb(0x528) == 0) return false; /* the BIOS goes by the key count */
     }
     else {
         head =mem_readw(BIOS_KEYBOARD_BUFFER_HEAD);
         tail =mem_readw(BIOS_KEYBOARD_BUFFER_TAIL);
+        if (head==tail) return false;
     }
-
-    if (head==tail) return false;
 
     if (IS_PC98_ARCH)
         code = real_readw(0x0,head);
