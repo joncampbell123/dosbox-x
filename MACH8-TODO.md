@@ -48,7 +48,10 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [x] Mouse pointer: the driver uploads its 32x32 masks with CMD 41B1h (single pixel mode, one
       word per pixel, the bit for X mod 4 of the low byte counts) and saves the screen under it
       with blits that have the RW bit clear (C0B2h), which draw all the same
-- [ ] 640x480 (8514s / 640x480 monitor), other Windows programs, a Windows session over time
+- [x] 8514.DRV has no 640x480 mode: it writes fixed 1024x768 timing and does not look at the monitor ID.
+      "8514s" in SETUP.INF is the same driver with dpi=96 (small fonts) instead of dpi=120
+- [ ] 8514.DRV runs with 16 colors if 42E8h bit 7 is clear (512KB): a test for the 4 bits per pixel modes
+- [ ] Other Windows programs, a Windows session over time
 - [ ] ATI Graphics Ultra BIOS: what it does with the Mach8 at POST, INT 10h extensions for the
       Mach8 (if any), the EEPROM on the Mach8 side (7AEEh in 8-bit mode, ROM/EEPROM control)
 - [x] 8514/A interrupts (SUBSYS_CNTL bits 8-11, SUBSYS_STAT bits 0-3) on IRQ 9: vertical blank, pixel
