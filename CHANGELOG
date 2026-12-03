@@ -1,4 +1,8 @@
 Next version:
+  - [AI] PC-98 keyboard, checked against a PC-9821 BIOS ROM: CTRL takes precedence
+    over GRPH, CTRL+VF1-VF5 give D2h-D6h and GRPH+VF1-VF5 nothing, COPY calls INT 05h,
+    and some codes are corrected (CTRL+ESC, GRPH with the keypad, comma, period, slash,
+    colon and keypad period, KANA+SHIFT+O, HOME on PC-9821 keyboards).
   - [AI] PC-98: save states keep the rest of the video state: both GDCs, the GRCG and
     EGC registers and shifter, the palettes, the mode flip-flops and CRTC registers,
     so a state loaded in a new session shows the graphics layer again.
