@@ -68,8 +68,10 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       8514.DRV. Also on the Trio64V+, so not Mach8 errors: garbage in the line above the status bar, wrong desktop colors
       after Alt+Tab from full screen. The top and bottom bevel of the WinDoom view are swapped with RADICAL: this follows
       the WinG profile in WIN.INI, the Trio64V+ with the profile of RADICAL draws the same picture. The other way round
-      (RADICAL with the profile of the Trio64V+, WinG does not choose it) WinDoom stopped with an error, seen once, not
-      looked into
+      (RADICAL with the profile of the Trio64V+, WinG does not choose it) WinDoom stops with "A severe system error",
+      every time. It needs both the first 16 letters of the S3 profile (ECHG...) and 1 as the 65th character; ECHG...0
+      and HG...1 run. Not known which WinG methods these are (WING.DLL has DVA, direct frame buffer access, which a
+      Mach8 does not have), so not shown whether real hardware would do the same
 - [x] The VGA Wonder modes after the change of the mode selection (eb1de93bd): 29 BIOS modes on 5 ATI machines, memory
       contents and picture the same as before
 - [ ] Windows for hours, other games in use
