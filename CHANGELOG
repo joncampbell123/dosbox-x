@@ -1,4 +1,7 @@
 Next version:
+  - [AI] S3: fixed host data for rectangles at 15/16bpp with a 16-bit bus and
+    DWORD writes, every second pixel was lost. Fixes ellipses filled with a
+    pattern brush with the Windows 3.1 drivers (86C928, Vision864, Trio64V+).
   - [AI] ATI Mach8: 8514/A short strokes and polygon boundary lines with
     host data, monochrome host data for lines in the 8514/A format,
     PIX_TRANS is the background color while there is no transfer.

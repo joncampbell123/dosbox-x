@@ -1420,7 +1420,17 @@ void XGA_DrawWait(Bitu val, Bitu len) {
 							break;
 						case 0x20 | M_LIN15: // 16 bit 
 						case 0x20 | M_LIN16: // 16 bit 
-							XGA_DrawWaitSub(mixmode, val);
+							XGA_DrawWaitSub(mixmode, val&0xffff);
+							/* A DWORD is two 16-bit transfers, also if the row ends between them. The Windows 3.1 drivers upload
+							 * 8x8 pattern brushes for ellipses this way (CMD 53B1h). */
+							if(len == 4) {
+								if((xga.waitcmd.cury<2048) && (xga.waitcmd.cury >= xga.waitcmd.y2)) {
+									xga.waitcmd.wait = false;
+									break;
+								}
+								xga.waitcmd.newline = false;
+								XGA_DrawWaitSub(mixmode, val>>16);
+							}
 							break;
 						case 0x40 | M_LIN15: // 32 bit 
 						case 0x40 | M_LIN16: // 32 bit 
