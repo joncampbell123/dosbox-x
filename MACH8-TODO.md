@@ -78,7 +78,9 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [x] 8514/A host pixels with mix select 0 (dropped before, the pixel size came from the VGA mode)
 - [x] Invalid I/O (SUBSYS_STAT bit 2 and interrupt): reading PIX_TRANS without DATA READY, or more than 16
       writes in the FIFO test. Cleared by the ack bit or an engine reset
-- [ ] After invalid I/O the real engine ignores FIFO writes and PIX_TRANS until that is cleared
+- [x] Invalid I/O locks the FIFO (guide page 8-15): engine register writes are ignored and PIX_TRANS reads give all
+      ones (a guess) until the ack bit or an engine reset. A real FIFO overrun can not happen here, only in the
+      FIFO test. RADICAL, 8514.DRV (GDI test) and the Graphics Ultra BIOS POST never cause it
 - [x] 8514/A short strokes (9EE8h, degrees), they were not drawn at all. Engine idle and inside scissors
       interrupts. CUR_X/CUR_Y after a vector line (CMD bit 3). Tested with a DOS program against the ATI
       strokes (C6EEh)

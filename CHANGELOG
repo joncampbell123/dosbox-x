@@ -1,4 +1,6 @@
 Next version:
+  - [AI] ATI Mach8: invalid I/O locks the command FIFO until the program clears
+    the status bit or resets the engine.
   - [AI] ATI Mach8: 8514/A color register writes are host data during a transfer,
     other engine register writes end it. An engine reset drops the rest. Host
     data rectangles drawn to the left or up now end.

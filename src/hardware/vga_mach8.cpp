@@ -279,6 +279,12 @@ static void Mach8_SetIRQStatus(const uint16_t bits) {
 	if (mach8.subsys_cntl & 0xF00u) Mach8_UpdateIRQ();
 }
 
+/* Invalid I/O locks the command FIFO: engine register writes are ignored and PIX_TRANS gives no data until the program
+ * clears the status bit or resets the engine with SUBSYS_CNTL (Mach32 guide, page 8-15) */
+static bool Mach8_FIFOLocked(void) {
+	return (mach8.subsys_stat_irq & 0x04u) != 0;
+}
+
 /* an engine operation is finished */
 static void Mach8_EngineDone(void) {
 	Mach8_SetIRQStatus((uint16_t)(0x08u | (xga_inside_scissor ? 0x02u : 0x00u)));
@@ -946,6 +952,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 		return;
 	}
 
+	if (Mach8_FIFOLocked()) return;
 	Mach8_EndHostData();
 
 	switch (port) {
@@ -1018,6 +1025,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 
 /* CUR_X, CUR_Y */
 static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 	mach8.scan_move = false;
@@ -1026,6 +1034,7 @@ static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
 }
 
 static void Mach8_MajCountWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	Mach8_EndHostData();
 	mach8.majcount = (uint16_t)(val & 0x1FFFu);
 	XGA_Write(port,val,len);
@@ -1043,17 +1052,20 @@ static void Mach8_8514Progress(const bool was_busy) {
 
 /* the 8514/A engine registers without a function of their own here */
 static void Mach8_RegWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 }
 
 static void Mach8_FrgdMixWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 	mach8.dp_compat = true;
 }
 
 static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	Mach8_EndHostData();
 	mach8.dp_compat = true;
 	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
@@ -1063,6 +1075,7 @@ static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 }
 
 static void Mach8_ShortStrokeWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	Mach8_EndHostData();
 	(void)port;
 	xga_inside_scissor = false;
@@ -1090,6 +1103,7 @@ static void Mach8_HostByte(uint8_t b) {
 }
 
 static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	if (!m8op.active) {
 		/* the 8514/A engine, the high byte port only exists for 16-bit accesses there */
 		if (port == 0xE2E8 || port == 0xE2EA) {
@@ -1133,12 +1147,14 @@ static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
 /* E6E8h: PIX_TRANS during a transfer, else the foreground color */
 static void Mach8_PixTransFgWrite(Bitu port,Bitu val,Bitu len) {
 	(void)port;
+	if (Mach8_FIFOLocked()) return;
 	if (m8op.active || XGA_HostDataPending()) Mach8_PixTransWrite(0xE2E8,val,len);
 	else if (len >= 2) XGA_Write(0xA6E8,val,len);
 }
 
 /* BKGD_COLOR, FRGD_COLOR: host data during an 8514/A transfer, as PIX_TRANS (Mach32 guide, page 8-14) */
 static void Mach8_ColorWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return;
 	if (!m8op.active && XGA_HostWritePending()) {
 		if (!(port & 1u)) Mach8_PixTransWrite(0xE2E8,val,len);
 	}
@@ -1153,11 +1169,11 @@ static uint8_t Mach8_ReadbackPixel(void) {
 }
 
 static Bitu Mach8_PixTransRead(Bitu port,Bitu len) {
+	if (Mach8_FIFOLocked()) return (len >= 4) ? 0xFFFFFFFFu : ((1u << (len * 8u)) - 1u); /* the value is a guess */
 	if (!Mach8_ReadPending()) {
 		if (port == 0xE2E8 || port == 0xE2EA) {
 			const bool busy = XGA_HostDataPending();
-			/* INVALID_IO: no pixels to read (DATA READY is clear). The real engine also ignores writes until the program
-			 * clears the status bit or resets the engine, that is not done here. */
+			/* INVALID_IO: no pixels to read (DATA READY is clear), locks the FIFO */
 			if (!(XGA_Read(0x9AE8,2) & 0x100u)) Mach8_SetIRQStatus(0x04u);
 			const Bitu r = XGA_Read(port,len);
 			Mach8_8514Progress(busy);
