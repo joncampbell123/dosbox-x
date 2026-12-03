@@ -703,10 +703,25 @@ AC_MSG_CHECKING(whether Vulkan support will be enabled)
 have_vulkan=no
 if test x$enable_vulkan = xyes; then
   if pkg-config --exists vulkan; then
-    have_vulkan=yes
-    VULKAN_CFLAGS=`pkg-config vulkan --cflags`
-    VULKAN_LIBS=`pkg-config vulkan --libs`
-  else
+    save_CPPFLAGS="$CPPFLAGS"
+    save_LIBS="$LIBS"
+    CPPFLAGS="$CPPFLAGS `pkg-config vulkan --cflags`"
+    LIBS="$LIBS `pkg-config vulkan --libs`"
+    AC_LINK_IFELSE(
+      [AC_LANG_PROGRAM([[
+        #include <vulkan/vulkan.h>
+      ]], [[
+        uint32_t count = 0;
+        return (int)vkEnumerateInstanceExtensionProperties(NULL, &count, NULL);
+      ]])],
+      [have_vulkan=yes
+       VULKAN_CFLAGS=`pkg-config vulkan --cflags`
+       VULKAN_LIBS=`pkg-config vulkan --libs`],
+      [AC_MSG_WARN([pkg-config finds Vulkan, but its headers or library do not link; Vulkan output stays off])])
+    CPPFLAGS="$save_CPPFLAGS"
+    LIBS="$save_LIBS"
+  fi
+  if test x$have_vulkan = xno; then
     save_LIBS="$LIBS"
     for vulkan_lib in vulkan vulkan-1 MoltenVK; do
       LIBS="$save_LIBS -l$vulkan_lib"
