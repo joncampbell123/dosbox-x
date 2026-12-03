@@ -91,6 +91,7 @@
 
 				case R_INSB:
 					do {
+						PAGING_PrepareWrite(di_base+di_index,1);
 						SaveMb(di_base+di_index,IO_ReadB(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -100,6 +101,7 @@
 				case R_INSW:
 					add_index<<=1;
 					do {
+						PAGING_PrepareWrite(di_base+di_index,2);
 						SaveMw(di_base+di_index,IO_ReadW(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -109,6 +111,7 @@
 				case R_INSD:
 					add_index<<=2;
 					do {
+						PAGING_PrepareWrite(di_base+di_index,4);
 						SaveMd(di_base+di_index,IO_ReadD(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;

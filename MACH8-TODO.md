@@ -5,7 +5,8 @@ The machine is an ATI Graphics Ultra: a 28800-4 VGA (`vga_ati.cpp`, 512KB) plus 
 monitor shows the VGA or the Mach8 ("passthrough"). The 8514/A drawing engine is the S3 8514
 compatible engine in `vga_xga.cpp`, pointed at the Mach8 memory.
 
-References: WHATVGA `8514A.TXT` (8514/A registers), "ATI Technologies Super VGA Chipsets"
+References: ATI "Programmer's Guide to the Mach32 Registers" (REG688000-15, `~/doc/ati/mach`, a scan without text,
+readable with tesseract; chapter 9 is the extended engine), WHATVGA `8514A.TXT` (8514/A registers), "ATI Technologies Super VGA Chipsets"
 (`~/doc/ati/vgawonder`, Mach8 xxEEh registers). ROMs: `~/src/pcbox-roms/video/mach8/BIOS.BIN`
 (ATI Graphics Ultra BIOS, 28800-4 VGA, 1992), `11301113140_*.BIN` (8514/Ultra, Mach8 only, 8KB).
 
@@ -44,22 +45,38 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
         to X mod 4 (as in 86Box)
   - [x] PIX_CNTL mix select 2 with a CPU data mix source: the data are pixels (icons)
   - [x] the VGA blanking its screen does not blank the 8514/A picture
-- [ ] Mouse pointer: the driver uploads its 32x32 cursor image with CMD 41B1h (rectangle, 8-bit
-      bus, through plane, mix select 2, mixes "1"/"0", WRT_MASK 01h), one word per pixel (1024
-      words, low byte FFh, high byte FEh, FCh, F8h ... 00h repeating). Which bit selects the
-      mix is unknown; taking the low byte gives a black bar instead of the arrow.
+- [x] Mouse pointer: the driver uploads its 32x32 masks with CMD 41B1h (single pixel mode, one
+      word per pixel, the bit for X mod 4 of the low byte counts) and saves the screen under it
+      with blits that have the RW bit clear (C0B2h), which draw all the same
 - [ ] 640x480 (8514s / 640x480 monitor), other Windows programs, a Windows session over time
 - [ ] ATI Graphics Ultra BIOS: what it does with the Mach8 at POST, INT 10h extensions for the
       Mach8 (if any), the EEPROM on the Mach8 side (7AEEh in 8-bit mode, ROM/EEPROM control)
 - [ ] 8514/A interrupts (SUBSYS_CNTL bits 8-11, vertical blank IRQ)
 
+- [x] 8514/A pattern registers (BEE8h functions 8 and 9, mix select 1), aligned to X mod 8 of the
+      screen: hatched brushes
+- [ ] MEM_CNTL (BEE8h function 5) and CMD opcode 4 (vertical nibble fill), both used a few times by
+      8514.DRV ("Unhandled" in the log)
+
 ## Stage 3
 
-- [ ] ATI extended engine (xxEEh): linedraw (FEEEh, 9AEEh, A2EEh), DEST_X_START/END (A6EEh,
+ATI's RADICAL driver for Windows 3.1 (MACHW3.DRV, 1994, `~/emu/win311/inst/ati/mach8`) runs at
+640x480, 800x600 and 1024x768. Checked with a GDI test (pens, hatches, pattern brushes, ROPs, DIBs,
+overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
+
+- [x] Detection: 96E8h read back at 96EEh, ROM address in 52EEh, far calls C000:0064h/0068h
+- [x] VGA DAC ports (3C6h-3C9h) ignored while the Mach8 is displayed
+- [x] Own BIOS is 32KB like the Graphics Ultra BIOS (MACHW3V.386 clears B8000h-C7FFFh)
+- [ ] Own BIOS: the 800x600 shadow set is VESA 56Hz timing (the Graphics Ultra BIOS did not load
+      one with its default EEPROM); the shadow sets are not loaded at POST
+- [ ] Polygon boundary lines and polygon fill mode (A2EEh bit 1, DP_CONFIG bit 1)
+- [ ] PIX_TRANS as background color while the engine is idle
+
+- [x] ATI extended engine (xxEEh): linedraw (FEEEh, 9AEEh, A2EEh), DEST_X_START/END (A6EEh,
       AAEEh, AEEEh), SRC_X_START (B2EEh), background/foreground function B6EEh/BAEEh, pattern
       data (82EEh/8EEEh), bounds accumulators, Bresenham count — as used by the ATI Windows
       Mach8 drivers
-- [ ] Shadow CRTC sets (46EEh/5AEEh)
+- [x] Shadow CRTC sets (46EEh/5AEEh)
 - [ ] 4 bits per pixel modes (512KB 8514 boards, MEM_CNTL), 8514/Ultra (Mach8 only, with another
       VGA in passthrough)
 - [ ] Save state test

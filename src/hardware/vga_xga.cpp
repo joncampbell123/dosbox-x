@@ -323,6 +323,16 @@ void XGAStatus::XGA_VirgeState::reggroup::set__lindrawcounty_017c(uint32_t val) 
 	lindrawcounty = val & 0x80003FFFu; /* bit [31], bits [10:0] */
 }
 
+/* Memory the 8514 compatible engine draws into: the VGA memory, or the ATI Mach8's own memory (vga_mach8.cpp) */
+static uint8_t *xga_mem_base = NULL;
+static uint32_t xga_mem_size = 0;
+
+/* 8514/A (ATI Mach8) monochrome pattern, PATTERN_L and PATTERN_H (BEE8h functions 8 and 9), bits 4-1 each. Pixel x uses
+ * pixel x mod 8 of it, the pattern is aligned to the screen: Windows 3.1's 8514.DRV writes the same pattern whatever X
+ * the spans of its hatched brushes start at. Stored with pixel 0 in bit 7. Not in XGAStatus, to keep the save state
+ * layout. */
+static uint8_t xga_mono_pattern = 0;
+
 void XGA_Write_Multifunc(Bitu val, Bitu len) {
     (void)len;//UNUSED
 	Bitu regselect = val >> 12ul;
@@ -343,6 +353,14 @@ void XGA_Write_Multifunc(Bitu val, Bitu len) {
 		case 4: // right
 			xga.scissors.x2 = (uint16_t)dataval;
 			break;
+		case 8: // 8514/A PATTERN_L, pixels 0-3
+			if (xga_mem_base == NULL) goto unhandled;
+			xga_mono_pattern = (uint8_t)((xga_mono_pattern & 0x0Fu) | ((dataval & 0x1Eu) << 3u));
+			break;
+		case 9: // 8514/A PATTERN_H, pixels 4-7
+			if (xga_mem_base == NULL) goto unhandled;
+			xga_mono_pattern = (uint8_t)((xga_mono_pattern & 0xF0u) | ((dataval & 0x1Eu) >> 1u));
+			break;
 		case 0xa: // data manip control
 			xga.pix_cntl = (uint16_t)dataval;
 			break;
@@ -356,6 +374,7 @@ void XGA_Write_Multifunc(Bitu val, Bitu len) {
 			xga.read_sel = (uint16_t)dataval;
 			break;
 		default:
+		unhandled:
 			LOG_MSG("XGA: Unhandled multifunction command %x", (int)regselect);
 			break;
 	}
@@ -382,13 +401,31 @@ Bitu XGA_Read_Multifunc() {
 /* ERR_TERM as written (not in XGAStatus, to keep the save state layout) */
 static uint16_t xga_errterm_raw = 0;
 
-/* Memory the 8514 compatible engine draws into: the VGA memory, or the ATI Mach8's own memory (vga_mach8.cpp) */
-static uint8_t *xga_mem_base = NULL;
-static uint32_t xga_mem_size = 0;
-
 void XGA_SetMemory(uint8_t *base,uint32_t size) {
 	xga_mem_base = base;
 	xga_mem_size = size;
+}
+
+void XGA_GetMach8EngineRegs(Mach8EngineRegs &r) {
+	r.curx = &xga.curx; r.cury = &xga.cury;
+	r.srcx = &xga.destx; r.srcy = &xga.desty;
+	r.forecolor = &xga.forecolor; r.backcolor = &xga.backcolor;
+	r.writemask = &xga.writemask; r.readmask = &xga.readmask;
+	r.color_compare = &xga.color_compare;
+	r.foremix = &xga.foremix; r.backmix = &xga.backmix;
+	r.scissor_x1 = &xga.scissors.x1; r.scissor_y1 = &xga.scissors.y1;
+	r.scissor_x2 = &xga.scissors.x2; r.scissor_y2 = &xga.scissors.y2;
+	r.errterm = &xga.ErrTerm;
+}
+
+/* Mix to use for a pixel if PIX_CNTL does not select CPU or video memory data. Mix select 1 (the pattern) becomes 0.
+ * Only on the Mach8, the S3 has no such registers as far as known. */
+static inline uint16_t XGA_PatternMix(Bitu &mixselect,const Bits x) {
+	if (mixselect == 1u && xga_mem_base != NULL) {
+		mixselect = 0;
+		if (!((xga_mono_pattern << (x & 7)) & 0x80)) return xga.backmix;
+	}
+	return xga.foremix;
 }
 
 static inline uint8_t *XGA_Mem(void) {
@@ -623,9 +660,10 @@ void XGA_DrawLineVector(Bitu val) {
 
 	for (i=0;i<=dx;i++) {
 		Bitu mixmode = (xga.pix_cntl >> 6) & 0x3;
+		const uint16_t usemix = XGA_PatternMix(mixmode,xat);
 		switch (mixmode) {
 			case 0x00: /* FOREMIX always used */
-				mixmode = xga.foremix;
+				mixmode = usemix;
 				switch((mixmode >> 5) & 0x03) {
 					case 0x00: /* Src is background color */
 						srcval = xga.backcolor;
@@ -746,10 +784,11 @@ void XGA_DrawLineBresenham(Bitu val) {
 
 	for (i=0;i<=run;i++) {
 		Bitu mixmode = (xga.pix_cntl >> 6) & 0x3;
+		const uint16_t usemix = XGA_PatternMix(mixmode,steep ? xat : yat);
 
 		switch (mixmode) {
 			case 0x00: /* FOREMIX always used */
-				mixmode = xga.foremix;
+				mixmode = usemix;
 				switch((mixmode >> 5) & 0x03) {
 					case 0x00: /* Src is background color */
 						srcval = xga.backcolor;
@@ -840,9 +879,10 @@ void XGA_DrawRectangle(Bitu val) {
 		srcx = xga.curx;
 		for(xat=0;xat<=xrun;xat++) {
 			Bitu mixmode = (xga.pix_cntl >> 6) & 0x3;
+			const uint16_t usemix = XGA_PatternMix(mixmode,srcx);
 			switch (mixmode) {
 				case 0x00: /* FOREMIX always used */
-					mixmode = xga.foremix;
+					mixmode = usemix;
 					switch((mixmode >> 5) & 0x03) {
 						case 0x00: /* Src is background color */
 							srcval = xga.backcolor;
@@ -1180,6 +1220,28 @@ void XGA_DrawWait(Bitu val, Bitu len) {
 						break;
 					}
 
+					/* ATI Mach8, single pixel mode (CMD bit 1 clear): one byte of host data for each pixel, of which only the
+					 * bit for the position of the pixel in its group of 4 counts, the same bits as above (Mach32
+					 * register guide, CMD and PIX_TRANS). 8-bit data use the low byte of the word only. Windows 3.1's
+					 * 8514.DRV uploads its mouse pointer this way. */
+					if (xga_mem_base != NULL && !(xga.curcommand & 0x2u)) {
+						const unsigned int n = (len >= 2 && (xga.curcommand & 0x200u)) ? 2u : 1u;
+						for (unsigned int b=0;b < n && xga.waitcmd.wait;b++) {
+							const unsigned int bytev = (unsigned int)((val >> (8u * b)) & 0xFFu);
+							xga.waitcmd.newline = false;
+							mixmode = ((bytev >> (4u - (xga.waitcmd.curx & 3u))) & 1u) ? xga.foremix : xga.backmix;
+							switch((mixmode >> 5) & 0x03) {
+								case 0x00: srcval = xga.backcolor; break;
+								case 0x01: srcval = xga.forecolor; break;
+								default: srcval = 0; break;
+							}
+							XGA_DrawWaitSub(mixmode, srcval);
+							if((xga.waitcmd.cury<2048) && (xga.waitcmd.cury >= xga.waitcmd.y2))
+								xga.waitcmd.wait = false;
+						}
+						break;
+					}
+
 					Bitu chunksize;
 					Bitu chunks;
 					switch(xga.waitcmd.buswidth&0x60) {
@@ -1288,6 +1350,9 @@ void XGA_BlitRect(Bitu val) {
 		case 0x03: /* Video memory determines mix */
 			//LOG_MSG("XGA: Srcdata: %x, Forecolor %x, Backcolor %x, Foremix: %x Backmix: %x", srcdata, xga.forecolor, xga.backcolor, xga.foremix, xga.backmix);
 			break;
+		case 0x01: /* 8514/A pattern registers determine mix used, see below */
+			if (xga_mem_base != NULL) break;
+			/* fall through */
 		default:
 			LOG_MSG("XGA: BlitRect: Unknown mix select register");
 			break;
@@ -1303,6 +1368,10 @@ void XGA_BlitRect(Bitu val) {
 			srcdata = XGA_GetPoint((Bitu)srcx, (Bitu)srcy);
 			dstdata = XGA_GetPoint((Bitu)tarx, (Bitu)tary);
 
+			if (mixselect == 0x1 && xga_mem_base != NULL) {
+				Bitu sel = mixselect;
+				mixmode = XGA_PatternMix(sel,tarx);
+			}
 			if(mixselect == 0x3) {
 				/* Explanation in XGA_DrawPattern */
 				if ((srcdata&XGA_ReadMask()) == XGA_ReadMask())
@@ -1544,6 +1613,9 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 #endif
 	xga.curcommand = val;
 	switch(cmd) {
+		case 0: /* 8514/A NOP */
+			xga.waitcmd.wait = false;
+			break;
 		case 1: /* Draw line */
 			/* Any new line command replaces the previous CPU-fed operation. */
 			xga.waitcmd.wait = false;		
@@ -1739,6 +1811,9 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 #if XGA_SHOW_COMMAND_TRACE == 1
 			LOG_MSG("XGA: Blit Rect");
 #endif
+			/* 8514/A (ATI Mach8): a blit draws whatever the RW and DRAW bits are (Mach32 register guide, CMD). Windows
+			 * 3.1's 8514.DRV saves and restores the screen under the mouse pointer with CMD C0B2h. */
+			if (xga_mem_base != NULL) xga.curcommand |= 0x11u;
 			XGA_BlitRect(val);
 			break;
 		case 7: /* Pattern fill */

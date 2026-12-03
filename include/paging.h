@@ -455,6 +455,7 @@ uint32_t mem_unalignedreadd(const LinearPt address);
 void mem_unalignedwritew(const LinearPt address,const uint16_t val);
 void mem_unalignedwrited(const LinearPt address,const uint32_t val);
 
+void PAGING_PrepareWrite(const LinearPt address,const unsigned int len); /* page fault check for INS, see paging.cpp */
 bool mem_unalignedreadw_checked(const LinearPt address,uint16_t * const val);
 bool mem_unalignedreadd_checked(const LinearPt address,uint32_t * const val);
 bool mem_unalignedwritew_checked(const LinearPt address,uint16_t const val);

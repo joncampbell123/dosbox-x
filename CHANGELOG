@@ -1,4 +1,22 @@
 Next version:
+  - [AI] ATI Mach8: Windows 3.1's IBM 8514/A driver (8514.DRV) has its mouse
+    pointer and hatched brushes. The 8514/A pattern registers (BEE8h
+    functions 8 and 9), monochrome host data in single pixel mode, and
+    blits with the RW bit clear work.
+  - [AI] ATI Mach8: ATI's RADICAL driver for Windows 3.1 (MACHW3.DRV) works,
+    at 640x480, 800x600 and 1024x768. It said "The installed video adapter
+    is neither ATI Mach32- nor ATI Mach8-based". New: the Bresenham Count
+    (96EEh) and Scratch Pad (52EEh, 56EEh) registers it detects the board
+    with, the CRT controller shadow sets and locks (5AEEh, 46EEh), and the
+    ATI extended drawing engine (blits, spans, lines, patterns, host data).
+    DOSBox-X's own BIOS has the Load Shadow Set and Set Mode functions at
+    C000:0064h and C000:0068h and is 32KB like the ATI Graphics Ultra BIOS.
+    VGA DAC writes have no effect while the Mach8 is displayed.
+  - [AI] CPU: INSB/INSW/INSD check the destination for a page fault before
+    they read the I/O port (normal and full core). If the write faulted, the
+    data read was lost and the port was read again, so REP INS into paged
+    out memory dropped one item per page (Windows 3.1 ATI Mach8 driver,
+    saving the screen under a window).
   - [AI] ATI VGA Wonder: video memory does not work while the memory
     organization in ATI register B0h is larger than the installed memory
     (28800-4 and later: bits 3-4, 1MB or 512KB; 18800 and 28800-2: bit 4,

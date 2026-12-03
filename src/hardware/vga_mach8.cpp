@@ -29,8 +29,9 @@
  * - 8514/A drawing engine 82E8h-E2E8h, with the S3 8514 compatible engine in vga_xga.cpp
  * - Mach8 ATI mode display (CLOCK_SEL 4AEEh, CRT pitch/offset 26EEh/2AEEh/2EEEh), graphics engine pitch/offset
  *   (76EEh, 6EEEh/72EEh), configuration status 12EEh/16EEh
- * Not yet: the ATI extended drawing engine (xxEEh: linedraw, DEST_X_START...), shadow CRTC sets, 4bpp modes.
- * See MACH8-TODO.md. */
+ * - CRTC shadow sets and their locks (5AEEh, 46EEh), as the ATI Graphics Ultra BIOS and the ATI drivers use them
+ * - ATI extended drawing engine (DP_CONFIG CEEEh, blits, spans, lines, patterns), see "ATI extended engine" below
+ * Not yet: 4bpp modes, polygon fill mode, 8514/A interrupts. See MACH8-TODO.md. */
 
 #include "dosbox.h"
 #include "logging.h"
@@ -42,11 +43,18 @@
 #include <string.h>
 #include <vector>
 
-struct Mach8State {
-	/* 8514/A CRTC (8514 mode and ATI mode share these) */
+/* one set of CRT controller registers: 0 the primary set, 1 and 2 the shadow sets for the 8514/A 640x480 and
+ * 1024x768 modes */
+struct Mach8CRTC {
 	uint16_t	h_total,h_disp,h_sync_strt,h_sync_wid;
 	uint16_t	v_total,v_disp,v_sync_strt,v_sync_wid;
 	uint16_t	disp_cntl;
+	uint16_t	clock_sel;          /* 4AEEh */
+	uint16_t	lock;               /* 46EEh */
+};
+
+struct Mach8State {
+	Mach8CRTC	set[3];
 	uint16_t	advfunc_cntl;
 	uint16_t	subsys_cntl;
 	uint16_t	subsys_stat_irq;    /* SUBSYS_STAT bits 0-3 */
@@ -55,12 +63,27 @@ struct Mach8State {
 
 	/* ATI */
 	bool		ati_mode;           /* CRT controller in ATI mode (4AEEh written last) */
-	uint16_t	clock_sel;          /* 4AEEh */
 	uint16_t	crt_pitch;          /* 26EEh, units of 8 pixels */
 	uint32_t	crt_offset;         /* 2AEEh/2EEEh, units of 4 bytes */
 	uint16_t	ge_pitch;           /* 76EEh, units of 8 pixels */
 	uint32_t	ge_offset;          /* 6EEEh/72EEh, units of 4 bytes */
-	uint16_t	shadow_ctl,shadow_set,max_waitstates,fifo_opt,ext_ge_config;
+	uint16_t	shadow_set,max_waitstates,fifo_opt,ext_ge_config;
+	uint16_t	scratch[2];         /* 52EEh, 56EEh */
+	uint16_t	majcount;           /* 96E8h as written, 13 bits, read back at 96EEh */
+
+	/* ATI extended engine */
+	uint16_t	dp_config;          /* CEEEh */
+	uint16_t	dest_x_start,dest_x_end,dest_y_end;
+	uint16_t	src_x_start,src_x_end,src_y_dir;
+	uint16_t	linedraw_index,linedraw_opt;
+	int16_t		line_x,line_y;      /* line end written through FEEEh */
+	int16_t		line_curx,line_cury; /* CUR_X/CUR_Y with the full range of FEEEh */
+	bool		scan_move;          /* next write to SCAN_TO_X only moves CUR_X */
+	uint16_t	patt_length,patt_index,patt_data_index;
+	uint8_t		patt_color[32];     /* pattern data 00h-0Fh */
+	uint8_t		patt_mono[16];      /* pattern data 10h-17h, only 10h-11h exist on the Mach8 */
+	uint16_t	dest_cmp_fn;
+	int16_t		bounds_left,bounds_top,bounds_right,bounds_bottom;
 };
 
 static Mach8State mach8;
@@ -81,7 +104,7 @@ bool Mach8_Present(void) {
 /* passthrough: the monitor shows the Mach8 */
 bool Mach8_DisplayActive(void) {
 	if (!mach8_present) return false;
-	if (mach8.ati_mode) return (mach8.clock_sel & 1u) != 0;
+	if (mach8.ati_mode) return (mach8.set[0].clock_sel & 1u) != 0;
 	return (mach8.advfunc_cntl & 1u) != 0;
 }
 
@@ -91,27 +114,47 @@ static const uint32_t mach8_clocks[16] = {
 	30240000, 32000000, 37500000, 39000000, 40000000, 56644000, 75000000, 65000000
 };
 
-static uint32_t Mach8_PixelClock(void) {
-	if (mach8.ati_mode) {
-		uint32_t c = mach8_clocks[(mach8.clock_sel >> 2u) & 15u];
-		if (mach8.clock_sel & 0x40u) c /= 2u;
+/* CRT registers in use: in 8514 mode the parts of the shadow set that are locked (46EEh bits 0-5, written while
+ * the set is selected with 5AEEh) replace what is written to the primary set, so that 8514/A programs run with the
+ * timing set up for the monitor. ADVFUNC_CNTL bit 2 selects shadow set 1 (640x480) or 2 (1024x768). */
+static Mach8CRTC Mach8_ActiveCRTC(void) {
+	Mach8CRTC c = mach8.set[0];
+	if (!mach8.ati_mode) {
+		const Mach8CRTC &s = mach8.set[(mach8.advfunc_cntl & 4u) ? 2 : 1];
+		if (s.lock & 0x01u) c.disp_cntl = (uint16_t)((c.disp_cntl & ~0x18u) | (s.disp_cntl & 0x18u)); /* double scan, interlace */
+		if (s.lock & 0x02u) c.disp_cntl = (uint16_t)((c.disp_cntl & ~0x06u) | (s.disp_cntl & 0x06u)); /* Y control */
+		if (s.lock & 0x04u) { c.h_total = s.h_total; c.h_sync_strt = s.h_sync_strt; c.h_sync_wid = s.h_sync_wid; }
+		if (s.lock & 0x08u) c.h_disp = s.h_disp;
+		if (s.lock & 0x10u) { c.v_total = s.v_total; c.v_sync_strt = s.v_sync_strt; c.v_sync_wid = s.v_sync_wid; }
+		if (s.lock & 0x20u) c.v_disp = s.v_disp;
+		c.clock_sel = s.clock_sel;
+		c.lock = s.lock;
+	}
+	return c;
+}
+
+static uint32_t Mach8_PixelClock(const Mach8CRTC &crtc) {
+	if (mach8.ati_mode || (crtc.lock & 0x04u)) {
+		uint32_t c = mach8_clocks[(crtc.clock_sel >> 2u) & 15u];
+		if (crtc.clock_sel & 0x40u) c /= 2u;
 		return c;
 	}
 	/* 8514/A: ADVFUNC_CNTL bit 2: 44.9MHz (1024x768 interlaced), else 25.175MHz (640x480) */
 	return (mach8.advfunc_cntl & 4u) ? 44900000u : 25175000u;
 }
 
-/* 8514/A vertical values: (scan modulo * base) + adjust + 1, scan modulo from DISP_CNTL */
-static unsigned int Mach8_VertValue(uint16_t reg) {
+/* 8514/A vertical values: (scan modulo * base) + adjust + 1, scan modulo from DISP_CNTL. Y_CONTROL 0 skips bits 1-2 of
+ * the line counter and 1 skips bit 2, so those bits of the register do not count (the ATI BIOS sets bit 2 in some). */
+static unsigned int Mach8_VertValue(const Mach8CRTC &c,uint16_t reg) {
 	static const unsigned int modulo[8] = { 2, 4, 6, 8, 4, 8, 12, 16 };
-	const unsigned int m = modulo[((mach8.disp_cntl >> 1u) & 3u) | ((mach8.disp_cntl & 8u) ? 4u : 0u)];
-	return (m * ((reg >> 3u) & 0x1FFu)) + (reg & 7u) + 1u;
+	const unsigned int m = modulo[((c.disp_cntl >> 1u) & 3u) | ((c.disp_cntl & 8u) ? 4u : 0u)];
+	const unsigned int yc = (c.disp_cntl >> 1u) & 3u;
+	return (m * ((reg >> 3u) & 0x1FFu)) + (reg & (yc == 0u ? 1u : (yc == 1u ? 3u : 7u))) + 1u;
 }
 
 /* Bytes per scan line of the display */
 static unsigned int Mach8_DisplayPitch(void) {
-	if (mach8.ati_mode) return (mach8.crt_pitch ? mach8.crt_pitch : 128u) * 8u;
-	return 1024u;
+	return (mach8.crt_pitch ? mach8.crt_pitch : 128u) * 8u; /* writing 4AE8h resets it to 1024 pixels */
 }
 
 /* Display timing for VGA_SetupDrawing, in character clocks (8 pixels) and scan lines */
@@ -119,24 +162,26 @@ bool Mach8_GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hr
 	Bitu &vtotal,Bitu &vdend,Bitu &vbstart,Bitu &vbend,Bitu &vrstart,Bitu &vrend,Bitu &clock,Bitu &oscclock) {
 	if (!Mach8_DisplayActive()) return false;
 
-	htotal = (mach8.h_total & 0x1FFu) + 1u;
-	hdend = (mach8.h_disp & 0xFFu) + 1u;
+	const Mach8CRTC c = Mach8_ActiveCRTC();
+
+	htotal = (c.h_total & 0x1FFu) + 1u;
+	hdend = (c.h_disp & 0xFFu) + 1u;
 	hbstart = hdend;
 	hbend = htotal;
-	hrstart = (mach8.h_sync_strt & 0xFFu) + 1u;
-	hrend = hrstart + (mach8.h_sync_wid & 0x1Fu);
+	hrstart = (c.h_sync_strt & 0xFFu) + 1u;
+	hrend = hrstart + (c.h_sync_wid & 0x1Fu);
 
-	vtotal = Mach8_VertValue(mach8.v_total);
-	vdend = Mach8_VertValue(mach8.v_disp);
-	vrstart = Mach8_VertValue(mach8.v_sync_strt);
-	vrend = vrstart + (mach8.v_sync_wid & 0x1Fu);
+	vtotal = Mach8_VertValue(c,c.v_total);
+	vdend = Mach8_VertValue(c,c.v_disp);
+	vrstart = Mach8_VertValue(c,c.v_sync_strt);
+	vrend = vrstart + (c.v_sync_wid & 0x1Fu);
 	vbstart = vdend;
 	vbend = vtotal;
 
 	if (htotal < hdend + 2u) htotal = hdend + 2u;
 	if (vtotal < vdend + 2u) vtotal = vdend + 2u;
 
-	oscclock = Mach8_PixelClock();
+	oscclock = Mach8_PixelClock(c);
 	clock = oscclock / 8u;
 	return true;
 }
@@ -146,7 +191,7 @@ bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch) {
 	if (!Mach8_DisplayActive()) return false;
 	base = mach8_mem.data();
 	mask = mach8_memsize - 1u;
-	start = mach8.ati_mode ? (mach8.crt_offset * 4u) : 0u;
+	start = mach8.crt_offset * 4u;
 	pitch = Mach8_DisplayPitch();
 	return true;
 }
@@ -170,6 +215,7 @@ static void Mach8_DisplayChanged(bool passthrough_changed) {
 /* 8514 mode is selected by writing 4AE8h or MEM_CNTL: CRT and engine pitch go back to 1024 */
 static void Mach8_ResetPitch(void) {
 	mach8.crt_pitch = 128;
+	mach8.crt_offset = 0;
 	mach8.ge_pitch = 128;
 	Mach8_UpdateEngine();
 }
@@ -181,22 +227,26 @@ static bool Mach8_InVBlank(void) {
 	return (vga_read_p3da(0x3da,1) & 8u) != 0;
 }
 
+static void Mach8_EngineReset(void);
+
 static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 	const bool was_active = Mach8_DisplayActive();
 	const uint16_t v = (uint16_t)val;
+	Mach8CRTC &crtc = mach8.set[mach8.shadow_set];
 	(void)len;
 
 	switch (port) {
-		case 0x02E8: mach8.h_total = v; break;
-		case 0x06E8: mach8.h_disp = v; break;
-		case 0x0AE8: mach8.h_sync_strt = v; break;
-		case 0x0EE8: mach8.h_sync_wid = v; break;
-		case 0x12E8: mach8.v_total = v; break;
-		case 0x16E8: mach8.v_disp = v; break;
-		case 0x1AE8: mach8.v_sync_strt = v; break;
-		case 0x1EE8: mach8.v_sync_wid = v; break;
-		case 0x22E8: mach8.disp_cntl = v; break;
-		case 0x42E8: /* SUBSYS_CNTL: bits 0-3 clear interrupt requests */
+		case 0x02E8: crtc.h_total = v; break;
+		case 0x06E8: crtc.h_disp = v; break;
+		case 0x0AE8: crtc.h_sync_strt = v; break;
+		case 0x0EE8: crtc.h_sync_wid = v; break;
+		case 0x12E8: crtc.v_total = v; break;
+		case 0x16E8: crtc.v_disp = v; break;
+		case 0x1AE8: crtc.v_sync_strt = v; break;
+		case 0x1EE8: crtc.v_sync_wid = v; break;
+		case 0x22E8: crtc.disp_cntl = v; break;
+		case 0x42E8: /* SUBSYS_CNTL: bits 0-3 clear interrupt requests, bits 12-15 engine reset/enable */
+			if ((v & 0xC000u) == 0x8000u || (v & 0x3000u) == 0x1000u) Mach8_EngineReset();
 			mach8.subsys_cntl = v;
 			mach8.subsys_stat_irq &= (uint16_t)~(v & 0xFu);
 			return;
@@ -206,9 +256,9 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			mach8.ati_mode = false;
 			Mach8_ResetPitch();
 			break;
-		case 0x4AEE: /* CLOCK_SEL: switches the CRT controller to ATI mode */
-			mach8.clock_sel = v;
-			mach8.ati_mode = true;
+		case 0x4AEE: /* CLOCK_SEL: switches the CRT controller to ATI mode, or is part of the selected shadow set */
+			crtc.clock_sel = v;
+			if (mach8.shadow_set == 0) mach8.ati_mode = true;
 			break;
 		case 0x26EE: mach8.crt_pitch = v & 0xFFu; break;
 		case 0x2AEE: mach8.crt_offset = (mach8.crt_offset & 0xF0000u) | v; break;
@@ -216,8 +266,10 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 		case 0x6EEE: mach8.ge_offset = (mach8.ge_offset & 0xF0000u) | v; Mach8_UpdateEngine(); return;
 		case 0x72EE: mach8.ge_offset = (mach8.ge_offset & 0x0FFFFu) | ((uint32_t)(v & 0xFu) << 16u); Mach8_UpdateEngine(); return;
 		case 0x76EE: mach8.ge_pitch = v & 0xFFu; Mach8_UpdateEngine(); return;
-		case 0x46EE: mach8.shadow_ctl = v; return;
-		case 0x5AEE: mach8.shadow_set = v; return;
+		case 0x46EE: crtc.lock = v & 0x3Fu; break;
+		case 0x5AEE: mach8.shadow_set = ((v & 3u) == 3u) ? 0u : (v & 3u); return;
+		case 0x52EE: mach8.scratch[0] = v; return;
+		case 0x56EE: mach8.scratch[1] = v; return;
 		case 0x6AEE: mach8.max_waitstates = v; return;
 		case 0x36EE: mach8.fifo_opt = v; return;
 		case 0x7AEE: mach8.ext_ge_config = v; return;
@@ -240,10 +292,23 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x42E8: { /* SUBSYS_STAT */
 			if (Mach8_InVBlank()) mach8.subsys_stat_irq |= 0x01u; /* VBLNKFLG */
 			mach8.subsys_stat_irq |= 0x08u; /* GPIDLE: the engine is always idle */
-			r = (mach8.subsys_stat_irq & 0x0Fu) | (2u << 4u)/*MONITORID: IBM 8514 color*/ | 0x80u/*8PLANE*/;
+			/* MONITORID: 2 IBM 8514 color, or the alias in 7AEEh bits 0-2 if bit 3 is set */
+			const unsigned int id = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u;
+			r = (mach8.subsys_stat_irq & 0x0Fu) | (id << 4u) | 0x80u/*8PLANE*/;
 			} break;
-		case 0x4AEE: r = mach8.clock_sel; break;
+		case 0x4AEE: r = mach8.set[0].clock_sel; break;
 		case 0x6AEE: r = mach8.max_waitstates; break;
+		case 0x36EE: r = mach8.fifo_opt; break;
+		case 0x52EE: r = mach8.scratch[0]; break;
+		case 0x56EE: r = mach8.scratch[1]; break;
+		case 0x62EE: r = 0x0000u; break; /* extended engine status: idle */
+		case 0x72EE: r = (uint16_t)mach8.bounds_left; break;
+		case 0x76EE: r = (uint16_t)mach8.bounds_top; break;
+		case 0x7AEE: r = (uint16_t)mach8.bounds_right; break;
+		case 0x7EEE: r = (uint16_t)mach8.bounds_bottom; break;
+		case 0x96EE: r = mach8.majcount; break;
+		case 0xA2EE: r = mach8.linedraw_opt; break;
+		case 0x82EE: r = mach8.patt_data_index; break;
 		case 0x12EE: /* CONFIG_STATUS_1 */
 			r = 0x01u/*clock chip*/ | 0x02u/*16-bit bus*/ | (1u << 5u)/*1MB*/ | 0x80u/*ROM enabled*/;
 			break;
@@ -270,12 +335,12 @@ static void Mach8_WriteHi(Bitu port,Bitu val,Bitu len) {
 	/* combine with the low byte last written: keep it simple, high byte only matters for a few registers */
 	Bitu lo;
 	switch (port - 1u) {
-		case 0x02E8: lo = mach8.h_total; break;
-		case 0x12E8: lo = mach8.v_total; break;
-		case 0x16E8: lo = mach8.v_disp; break;
-		case 0x1AE8: lo = mach8.v_sync_strt; break;
+		case 0x02E8: lo = mach8.set[mach8.shadow_set].h_total; break;
+		case 0x12E8: lo = mach8.set[mach8.shadow_set].v_total; break;
+		case 0x16E8: lo = mach8.set[mach8.shadow_set].v_disp; break;
+		case 0x1AE8: lo = mach8.set[mach8.shadow_set].v_sync_strt; break;
 		case 0x42E8: lo = mach8.subsys_cntl & ~0xFu; break;
-		case 0x4AEE: lo = mach8.clock_sel; break;
+		case 0x4AEE: lo = mach8.set[mach8.shadow_set].clock_sel; break;
 		case 0x2AEE: lo = mach8.crt_offset; break;
 		case 0x6EEE: lo = mach8.ge_offset; break;
 		default: lo = 0; break;
@@ -319,12 +384,557 @@ static Bitu Mach8_DACRead(Bitu port,Bitu iolen) {
 	return 0xFF;
 }
 
+/*----------------------------------------------------------------------------------------------------*/
+/* ATI extended engine
+ *
+ * From the ATI "Programmer's Guide to the Mach32 Registers" (REG688000-15), chapter 9, the WHATVGA notes, and what
+ * ATI's RADICAL driver for Windows 3.1 (MACHW3.DRV) expects:
+ * - DP_CONFIG (CEEEh) selects the color sources, the monochrome source that picks foreground or background, and
+ *   read or write. The mixes are the 8514/A ones (BAEEh/B6EEh write the mix bits of BAE8h/B6E8h).
+ * - Writing DEST_Y_END (AEEEh) starts a blit: the first row begins at CUR_X, the following rows at DEST_X_START,
+ *   each ends at DEST_X_END. SCAN_TO_X (CAEEh) draws one row from CUR_X to it. X ranges do not include the larger
+ *   coordinate: going left, the first pixel is the one left of the start. In Y the first row is drawn and
+ *   DEST_Y_END is not, up or down. Every second write to SCAN_TO_X only moves CUR_X (polygon scan conversion),
+ *   until CUR_X or CUR_Y is set (also through LINEDRAW).
+ * - Lines: LINEDRAW (FEEEh, 16-bit coordinates), BRES_COUNT (96EEh, Bresenham values from the 8514/A registers or
+ *   45 degree steps) and EXT_SHORT_STROKE (C6EEh). Clip exceptions are not needed, any line can be drawn here.
+ * - The blit source is a trajectory of its own, from SRC_X/SRC_Y (8EE8h/8AE8h) to SRC_X_END, then from SRC_X_START
+ *   on the next row in the direction of SRC_Y_DIR. (The driver copies a 32 pixel wide screen area to one long
+ *   off-screen row and back.)
+ * - Pattern: PATT_INDEX is the first pixel of each row, counting down when drawing to the left. PATT_LENGTH bit 14
+ *   moves the start by bits 8-12 pixels per row, backwards with bit 13 (not documented; the driver draws diagonal
+ *   hatches and vertical dashed lines with it).
+ * - Host data through PIX_TRANS (E2E8h) is one stream of bits or pixels, rows do not start at a byte or word.
+ *   16-bit transfers have the high byte first unless DP_CONFIG bit 12 is set. 16-bit reads return pairs of pixels,
+ *   an odd row reads one pixel more.
+ * - A monochrome blit source uses RD_MASK as is, not rotated as for the 8514/A commands. */
+
+static Mach8EngineRegs m8r;
+
+Bitu XGA_GetMixResult(Bitu mixmode, Bitu srcval, Bitu dstdata);
+void XGA_Write(Bitu port, Bitu val, Bitu len);
+Bitu XGA_Read(Bitu port, Bitu len);
+
+/* operation in progress, waiting for host data (or finished) */
+struct Mach8Op {
+	bool		active;             /* write operation waiting for host data */
+	bool		line;
+	int		x,y,xend,yend,xstart,xstep,ystep;
+	int		srcx,srcy;
+	unsigned int	patt_row;           /* pattern index of the first pixel in this row */
+	unsigned int	patt;
+	/* lines */
+	unsigned int	count;
+	int		err,e1,e2,majx,majy,diagx,diagy;
+	/* host data */
+	uint32_t	bits;               /* monochrome data, first pixel in bit (nbits-1) */
+	unsigned int	nbits;
+	uint8_t		pix[8];
+	unsigned int	npix;
+	uint8_t		lo;                 /* 16-bit transfer done as two byte writes */
+};
+
+static Mach8Op m8op;
+static std::vector<uint8_t> m8_readback;
+static size_t m8_readback_pos = 0;
+
+static bool Mach8_ReadPending(void) {
+	return m8_readback_pos < m8_readback.size();
+}
+
+static void Mach8_EngineReset(void) {
+	memset(&m8op,0,sizeof(m8op));
+	m8_readback.clear();
+	m8_readback_pos = 0;
+}
+
+static inline int Mach8_Signed12(uint16_t v) {
+	return (v & 0x800u) ? ((int)(v & 0xFFFu) - 0x1000) : (int)(v & 0xFFFu);
+}
+
+static inline bool Mach8_Address(int x,int y,uint32_t &addr) {
+	if (x < 0 || y < 0) return false;
+	const uint32_t a = ((uint32_t)y * (uint32_t)vga.s3.xga_screen_width) + (uint32_t)x + (mach8.ge_offset * 4u);
+	if (a >= mach8_memsize) return false;
+	addr = a;
+	return true;
+}
+
+static inline uint8_t Mach8_GetPixel(int x,int y) {
+	uint32_t a;
+	return Mach8_Address(x,y,a) ? mach8_mem[a] : 0;
+}
+
+static inline unsigned int Mach8_FgSrc(void) { return (mach8.dp_config >> 13u) & 7u; }
+static inline unsigned int Mach8_BgSrc(void) { return (mach8.dp_config >> 7u) & 3u; }
+static inline unsigned int Mach8_MonoSrc(void) { return (mach8.dp_config >> 5u) & 3u; }
+
+static inline bool Mach8_NeedsHostColor(void) {
+	return Mach8_FgSrc() == 2u || (Mach8_MonoSrc() != 0u && Mach8_BgSrc() == 2u);
+}
+
+static inline bool Mach8_NeedsSource(void) {
+	return Mach8_MonoSrc() == 3u || Mach8_FgSrc() == 3u || Mach8_BgSrc() == 3u;
+}
+
+static inline unsigned int Mach8_PatternPeriod(void) {
+	return (mach8.patt_length & 0x1Fu) + 1u;
+}
+
+/* one pixel of the drawing trajectory; returns false if host data is needed first */
+static bool Mach8_DrawPixel(int x,int y) {
+	const unsigned int mono = Mach8_MonoSrc();
+	const bool hostcolor = Mach8_NeedsHostColor();
+
+	if (mono == 2u && m8op.nbits == 0) return false;
+	if (hostcolor && m8op.npix == 0) return false;
+
+	uint8_t hostpix = 0,src = 0;
+	bool fg = true;
+
+	if (hostcolor) {
+		hostpix = m8op.pix[0];
+		m8op.npix--;
+		for (unsigned int i=0;i < m8op.npix;i++) m8op.pix[i] = m8op.pix[i+1u];
+	}
+	if (Mach8_NeedsSource()) {
+		const int s = Mach8_Signed12(mach8.src_x_start),e = Mach8_Signed12(mach8.src_x_end);
+		const int sstep = (e < s) ? -1 : 1;
+		src = Mach8_GetPixel(sstep < 0 ? (m8op.srcx - 1) : m8op.srcx,m8op.srcy);
+		m8op.srcx += sstep;
+		if (m8op.srcx == e) {
+			m8op.srcx = s;
+			m8op.srcy += (mach8.src_y_dir & 1u) ? 1 : -1;
+		}
+	}
+
+	const unsigned int pi = m8op.patt % Mach8_PatternPeriod();
+	switch (mono) {
+		case 0: break;
+		case 1: fg = ((mach8.patt_mono[(pi >> 3u) & 15u] << (pi & 7u)) & 0x80u) != 0; break;
+		case 2: m8op.nbits--; fg = ((m8op.bits >> m8op.nbits) & 1u) != 0; break;
+		case 3: fg = (src & *m8r.readmask & 0xFFu) != 0; break;
+	}
+	{ /* the pattern advances with the trajectory */
+		const unsigned int p = Mach8_PatternPeriod();
+		m8op.patt = (!m8op.line && m8op.xstep < 0) ? ((pi + p - 1u) % p) : ((pi + 1u) % p);
+	}
+
+	if (!(mach8.dp_config & 0x10u)) return true; /* DRAW off */
+	if (x < Mach8_Signed12(*m8r.scissor_x1) || x > Mach8_Signed12(*m8r.scissor_x2) ||
+		y < Mach8_Signed12(*m8r.scissor_y1) || y > Mach8_Signed12(*m8r.scissor_y2)) return true;
+
+	uint32_t a;
+	if (!Mach8_Address(x,y,a)) return true;
+
+	uint8_t c = 0;
+	switch (fg ? Mach8_FgSrc() : Mach8_BgSrc()) {
+		case 0: c = (uint8_t)*m8r.backcolor; break;
+		case 1: c = (uint8_t)*m8r.forecolor; break;
+		case 2: c = hostpix; break;
+		case 3: c = src; break;
+		case 5: c = mach8.patt_color[pi]; break;
+		default: break;
+	}
+
+	const uint8_t dst = mach8_mem[a];
+
+	if (mach8.dest_cmp_fn & 0x38u) { /* pixels for which the comparison is true are not updated */
+		const uint8_t cmp = (uint8_t)*m8r.color_compare;
+		bool t = false;
+		switch ((mach8.dest_cmp_fn >> 3u) & 7u) {
+			case 1: t = true; break;
+			case 2: t = dst >= cmp; break;
+			case 3: t = dst < cmp; break;
+			case 4: t = dst != cmp; break;
+			case 5: t = dst == cmp; break;
+			case 6: t = dst <= cmp; break;
+			case 7: t = dst > cmp; break;
+		}
+		if (t) return true;
+	}
+
+	const uint8_t r = (uint8_t)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0xFu,c,dst);
+	const uint8_t wm = (uint8_t)*m8r.writemask;
+	mach8_mem[a] = (uint8_t)((dst & ~wm) | (r & wm));
+	return true;
+}
+
+static void Mach8_StoreCur(int x,int y) {
+	mach8.line_curx = (int16_t)x;
+	mach8.line_cury = (int16_t)y;
+	*m8r.curx = (uint16_t)(x & 0xFFF);
+	*m8r.cury = (uint16_t)(y & 0xFFF);
+}
+
+static void Mach8_RowStart(void) {
+	/* PATT_LENGTH bit 14: next row starts further on in the pattern */
+	if (mach8.patt_length & 0x4000u) {
+		const unsigned int p = Mach8_PatternPeriod(),s = ((mach8.patt_length >> 8u) & 0x1Fu) % p;
+		m8op.patt_row = (m8op.patt_row + ((mach8.patt_length & 0x2000u) ? (p - s) : s)) % p;
+	}
+	m8op.patt = m8op.patt_row;
+}
+
+/* run the operation until it is finished or needs more host data */
+static void Mach8_Run(void) {
+	while (m8op.active) {
+		if (m8op.line) {
+			if (m8op.count == 0) {
+				m8op.active = false;
+				mach8.patt_index = (uint16_t)(m8op.patt & 0x1Fu);
+				break;
+			}
+			if (!Mach8_DrawPixel(m8op.x,m8op.y)) return;
+			m8op.count--;
+			if (m8op.err >= 0) { m8op.x += m8op.diagx; m8op.y += m8op.diagy; m8op.err += m8op.e2; }
+			else { m8op.x += m8op.majx; m8op.y += m8op.majy; m8op.err += m8op.e1; }
+			continue;
+		}
+
+		if (m8op.x != m8op.xend) {
+			if (!Mach8_DrawPixel(m8op.xstep < 0 ? (m8op.x - 1) : m8op.x,m8op.y)) return;
+			m8op.x += m8op.xstep;
+			if (m8op.x != m8op.xend) continue;
+		}
+		if (m8op.ystep == 0) { /* SCAN_TO_X */
+			m8op.active = false;
+			Mach8_StoreCur(m8op.x,m8op.y);
+			break;
+		}
+		m8op.y += m8op.ystep;
+		m8op.x = m8op.xstart;
+		Mach8_RowStart();
+		if (m8op.y == m8op.yend) {
+			m8op.active = false;
+			Mach8_StoreCur(m8op.x,m8op.y);
+		}
+	}
+	if (!m8op.active && Mach8_NeedsSource()) {
+		*m8r.srcx = (uint16_t)(m8op.srcx & 0xFFF);
+		*m8r.srcy = (uint16_t)(m8op.srcy & 0xFFF);
+	}
+}
+
+static void Mach8_BeginOp(bool line) {
+	XGA_Write(0x9AE8,0,2); /* NOP: an unfinished 8514/A host transfer ends here */
+	Mach8_EngineReset();
+	m8op.line = line;
+	m8op.srcx = Mach8_Signed12(*m8r.srcx);
+	m8op.srcy = Mach8_Signed12(*m8r.srcy);
+	m8op.patt_row = m8op.patt = mach8.patt_index & 0x1Fu;
+}
+
+/* DP_CONFIG bit 0 clear: the pixels go to the host */
+static void Mach8_StartRead(void) {
+	const bool w16 = (mach8.dp_config & 0x200u) != 0;
+	size_t n;
+
+	for (;;) {
+		n = 0;
+		while (m8op.x != m8op.xend) {
+			m8_readback.push_back(Mach8_GetPixel(m8op.xstep < 0 ? (m8op.x - 1) : m8op.x,m8op.y));
+			m8op.x += m8op.xstep;
+			n++;
+		}
+		if (w16 && (n & 1u))
+			m8_readback.push_back(Mach8_GetPixel(m8op.xstep < 0 ? (m8op.x - 1) : m8op.x,m8op.y));
+		if (m8op.ystep == 0) break;
+		m8op.y += m8op.ystep;
+		m8op.x = m8op.xstart;
+		if (m8op.y == m8op.yend) break;
+	}
+	Mach8_StoreCur(m8op.x,m8op.y);
+}
+
+static void Mach8_StartBlit(bool scan,uint16_t endval) {
+	Mach8_BeginOp(false);
+
+	if (scan) {
+		mach8.scan_move = !mach8.scan_move;
+		if (!mach8.scan_move) { /* second write: move only */
+			Mach8_StoreCur(Mach8_Signed12(endval),Mach8_Signed12(*m8r.cury));
+			return;
+		}
+	}
+	else {
+		mach8.scan_move = false;
+	}
+
+	m8op.x = Mach8_Signed12(*m8r.curx);
+	m8op.y = Mach8_Signed12(*m8r.cury);
+	if (scan) {
+		m8op.xend = m8op.xstart = Mach8_Signed12(endval);
+		m8op.xstep = (m8op.xend < m8op.x) ? -1 : 1;
+		m8op.ystep = 0;
+	}
+	else {
+		m8op.xstart = Mach8_Signed12(mach8.dest_x_start);
+		m8op.xend = Mach8_Signed12(mach8.dest_x_end);
+		m8op.xstep = (m8op.xend < m8op.xstart) ? -1 : 1;
+		m8op.yend = Mach8_Signed12(endval);
+		m8op.ystep = (m8op.yend < m8op.y) ? -1 : 1;
+		if (m8op.y == m8op.yend) return;
+		/* CUR_X outside of the row: nothing left of it, do not run away */
+		if ((m8op.xstep > 0) ? (m8op.x > m8op.xend) : (m8op.x < m8op.xend)) m8op.x = m8op.xend;
+	}
+
+	if (!(mach8.dp_config & 1u)) {
+		Mach8_StartRead();
+		return;
+	}
+	m8op.active = true;
+	Mach8_Run();
+}
+
+static void Mach8_StartLine(void) {
+	const int x1 = mach8.line_curx,y1 = mach8.line_cury;
+	const int x2 = mach8.line_x,y2 = mach8.line_y;
+	const int dx = (x2 < x1) ? (x1 - x2) : (x2 - x1),dy = (y2 < y1) ? (y1 - y2) : (y2 - y1);
+	const int sx = (x2 < x1) ? -1 : 1,sy = (y2 < y1) ? -1 : 1;
+	const bool ymajor = dy > dx;
+	const int maj = ymajor ? dy : dx,min = ymajor ? dx : dy;
+
+	Mach8_BeginOp(true);
+	m8op.x = x1; m8op.y = y1;
+	m8op.majx = ymajor ? 0 : sx; m8op.majy = ymajor ? sy : 0;
+	m8op.diagx = sx; m8op.diagy = sy;
+	m8op.e1 = 2 * min;
+	m8op.e2 = 2 * (min - maj);
+	m8op.err = (2 * min) - maj - ((x1 < x2) ? 1 : 0);
+	m8op.count = (unsigned int)maj + ((mach8.linedraw_opt & 0x04u) ? 0u : 1u);
+
+	if (x1 < mach8.bounds_left) mach8.bounds_left = (int16_t)x1;
+	if (x2 < mach8.bounds_left) mach8.bounds_left = (int16_t)x2;
+	if (x1 > mach8.bounds_right) mach8.bounds_right = (int16_t)x1;
+	if (x2 > mach8.bounds_right) mach8.bounds_right = (int16_t)x2;
+	if (y1 < mach8.bounds_top) mach8.bounds_top = (int16_t)y1;
+	if (y2 < mach8.bounds_top) mach8.bounds_top = (int16_t)y2;
+	if (y1 > mach8.bounds_bottom) mach8.bounds_bottom = (int16_t)y1;
+	if (y2 > mach8.bounds_bottom) mach8.bounds_bottom = (int16_t)y2;
+
+	m8op.active = true;
+	Mach8_Run();
+	Mach8_StoreCur(x2,y2);
+}
+
+/* 45 degree steps, counterclockwise from 0 = right */
+static const int8_t m8_degx[8] = { 1, 1, 0,-1,-1,-1, 0, 1 };
+static const int8_t m8_degy[8] = { 0,-1,-1,-1, 0, 1, 1, 1 };
+
+static void Mach8_StartVector(unsigned int dir,unsigned int length,bool draw) {
+	const int x = Mach8_Signed12(*m8r.curx),y = Mach8_Signed12(*m8r.cury);
+
+	if (draw) {
+		Mach8_BeginOp(true);
+		m8op.x = x; m8op.y = y;
+		m8op.majx = m8op.diagx = m8_degx[dir];
+		m8op.majy = m8op.diagy = m8_degy[dir];
+		m8op.count = length + ((mach8.linedraw_opt & 0x04u) ? 0u : 1u);
+		m8op.active = true;
+		Mach8_Run();
+	}
+	Mach8_StoreCur(x + (m8_degx[dir] * (int)length),y + (m8_degy[dir] * (int)length));
+}
+
+/* BRES_COUNT: line from the Bresenham values in ERR_TERM, 8AE8h (axial) and 8EE8h (diagonal) */
+static void Mach8_StartRawLine(unsigned int count) {
+	if (mach8.linedraw_opt & 0x08u) { /* DIR_TYPE: degrees */
+		Mach8_StartVector((mach8.linedraw_opt >> 5u) & 7u,count,true);
+		return;
+	}
+	const int sx = (mach8.linedraw_opt & 0x20u) ? 1 : -1,sy = (mach8.linedraw_opt & 0x80u) ? 1 : -1;
+	const bool ymajor = (mach8.linedraw_opt & 0x40u) != 0;
+	const int err = (*m8r.errterm & 0x2000u) ? ((int)(*m8r.errterm & 0x3FFFu) - 0x4000) : (int)(*m8r.errterm & 0x3FFFu);
+	const int ax = *m8r.srcy & 0x1FFF;
+	const int dg = (*m8r.srcx & 0x2000u) ? ((int)(*m8r.srcx & 0x3FFFu) - 0x4000) : (int)(*m8r.srcx & 0x3FFFu);
+
+	Mach8_BeginOp(true);
+	m8op.x = Mach8_Signed12(*m8r.curx); m8op.y = Mach8_Signed12(*m8r.cury);
+	m8op.majx = ymajor ? 0 : sx; m8op.majy = ymajor ? sy : 0;
+	m8op.diagx = sx; m8op.diagy = sy;
+	m8op.err = err; m8op.e1 = ax; m8op.e2 = dg;
+	m8op.count = count + ((mach8.linedraw_opt & 0x04u) ? 0u : 1u);
+	m8op.active = true;
+	Mach8_Run();
+	Mach8_StoreCur(m8op.x,m8op.y);
+}
+
+static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
+	const uint16_t v = (uint16_t)val;
+	(void)len;
+
+	switch (port) {
+		case 0x82EE: mach8.patt_data_index = v & 0x1Fu; break;
+		case 0x8EEE: {
+			const unsigned int i = mach8.patt_data_index & 0x1Fu;
+			if (i < 0x10u) {
+				mach8.patt_color[i*2u] = (uint8_t)v;
+				mach8.patt_color[i*2u+1u] = (uint8_t)(v >> 8u);
+			}
+			else if (i < 0x18u) {
+				mach8.patt_mono[(i-0x10u)*2u] = (uint8_t)v;
+				mach8.patt_mono[(i-0x10u)*2u+1u] = (uint8_t)(v >> 8u);
+			}
+			mach8.patt_data_index = (uint16_t)((i + 1u) & 0x1Fu);
+			} break;
+		case 0x96EE: mach8.majcount = v & 0x1FFFu; Mach8_StartRawLine(v & 0x7FFu); break;
+		case 0x9AEE: mach8.linedraw_index = v & 7u; break;
+		case 0xA2EE:
+			mach8.linedraw_opt = v;
+			if (v & 0x100u) {
+				mach8.bounds_left = mach8.bounds_top = 2047;
+				mach8.bounds_right = mach8.bounds_bottom = -2048;
+			}
+			if (v & 0x02u) LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: polygon line mode not emulated");
+			break;
+		case 0xA6EE: mach8.dest_x_start = v; break;
+		case 0xAAEE: mach8.dest_x_end = v; break;
+		case 0xAEEE: mach8.dest_y_end = v; Mach8_StartBlit(false,v); break;
+		case 0xB2EE: mach8.src_x_start = v; break;
+		case 0xBEEE: mach8.src_x_end = v; break;
+		case 0xC2EE: mach8.src_y_dir = v; break;
+		case 0xB6EE: *m8r.backmix = (uint16_t)((*m8r.backmix & ~0x1Fu) | (v & 0x1Fu)); break;
+		case 0xBAEE: *m8r.foremix = (uint16_t)((*m8r.foremix & ~0x1Fu) | (v & 0x1Fu)); break;
+		case 0xC6EE: { /* two vectors, the low byte first with LSB_FIRST */
+			const uint8_t a = (uint8_t)((mach8.dp_config & 0x1000u) ? v : (v >> 8u));
+			const uint8_t b = (uint8_t)((mach8.dp_config & 0x1000u) ? (v >> 8u) : v);
+			Mach8_StartVector((a >> 5u) & 7u,a & 0xFu,(a & 0x10u) != 0);
+			Mach8_StartVector((b >> 5u) & 7u,b & 0xFu,(b & 0x10u) != 0);
+			} break;
+		case 0xCAEE: Mach8_StartBlit(true,v); break;
+		case 0xCEEE:
+			mach8.dp_config = v;
+			if (v & 0x02u) LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: polygon fill mode not emulated, DP_CONFIG %04x",v);
+			break;
+		case 0xD2EE: mach8.patt_length = v; break;
+		case 0xD6EE: mach8.patt_index = v & 0x1Fu; break;
+		case 0xDAEE: *m8r.scissor_x1 = v & 0xFFFu; break;
+		case 0xDEEE: *m8r.scissor_y1 = v & 0xFFFu; break;
+		case 0xE2EE: *m8r.scissor_x2 = v & 0xFFFu; break;
+		case 0xE6EE: *m8r.scissor_y2 = v & 0xFFFu; break;
+		case 0xEEEE: mach8.dest_cmp_fn = v; break;
+		case 0xFEEE:
+			mach8.scan_move = false; /* sets CUR_X/CUR_Y as well, directly or as the end of a line */
+			switch (mach8.linedraw_index) {
+				case 0: case 4: Mach8_StoreCur((int16_t)v,mach8.line_cury); mach8.linedraw_index++; break;
+				case 1: Mach8_StoreCur(mach8.line_curx,(int16_t)v); mach8.linedraw_index = 2; break;
+				case 5: Mach8_StoreCur(mach8.line_curx,(int16_t)v); mach8.linedraw_index = 4; break;
+				case 2: mach8.line_x = (int16_t)v; mach8.linedraw_index = 3; break;
+				case 3: mach8.line_y = (int16_t)v; mach8.linedraw_index = 2; Mach8_StartLine(); break;
+				default: break;
+			}
+			break;
+		default:
+			LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: write to unhandled extended engine port %04x val %04x",(unsigned int)port,v);
+			break;
+	}
+}
+
+/* CUR_X, CUR_Y */
+static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
+	XGA_Write(port,val,len);
+	mach8.scan_move = false;
+	mach8.line_curx = (int16_t)Mach8_Signed12(*m8r.curx);
+	mach8.line_cury = (int16_t)Mach8_Signed12(*m8r.cury);
+}
+
+static void Mach8_MajCountWrite(Bitu port,Bitu val,Bitu len) {
+	mach8.majcount = (uint16_t)(val & 0x1FFFu);
+	XGA_Write(port,val,len);
+}
+
+static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
+	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
+	XGA_Write(port,val,len);
+}
+
+static Bitu Mach8_GPStatRead(Bitu port,Bitu len) {
+	const Bitu r = XGA_Read(0x9AE8,2) | (Mach8_ReadPending() ? 0x100u : 0u); /* DATA READY */
+	if (port & 1u) return (r >> 8u) & 0xFFu;
+	return (len == 1) ? (r & 0xFFu) : r;
+}
+
+static void Mach8_HostByte(uint8_t b) {
+	if (Mach8_MonoSrc() == 2u) { m8op.bits = (m8op.bits << 8u) | b; m8op.nbits += 8u; }
+	else if (m8op.npix < sizeof(m8op.pix)) m8op.pix[m8op.npix++] = b;
+}
+
+static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
+	if (!m8op.active) {
+		/* the 8514/A engine, the high byte port only exists for 16-bit accesses there */
+		if (port == 0xE2E8 || port == 0xE2EA) XGA_Write(port,val,len);
+		return;
+	}
+	if (len >= 4) {
+		Mach8_PixTransWrite(port,val & 0xFFFFu,2);
+		if (m8op.active) Mach8_PixTransWrite(port,(val >> 16u) & 0xFFFFu,2);
+		return;
+	}
+
+	const bool w16 = (mach8.dp_config & 0x200u) != 0;
+	if (!w16) {
+		Mach8_HostByte((uint8_t)val); /* 8-bit transfers, through either byte */
+	}
+	else {
+		if (len == 1) {
+			if (!(port & 1u)) { m8op.lo = (uint8_t)val; return; }
+			val = m8op.lo | ((val & 0xFFu) << 8u);
+		}
+		const uint8_t lo = (uint8_t)val,hi = (uint8_t)(val >> 8u);
+		if (mach8.dp_config & 0x1000u) { Mach8_HostByte(lo); Mach8_HostByte(hi); }
+		else { Mach8_HostByte(hi); Mach8_HostByte(lo); }
+	}
+	Mach8_Run();
+}
+
+static uint8_t Mach8_ReadbackPixel(void) {
+	return Mach8_ReadPending() ? m8_readback[m8_readback_pos++] : 0;
+}
+
+static Bitu Mach8_PixTransRead(Bitu port,Bitu len) {
+	if (!Mach8_ReadPending()) {
+		if (port == 0xE2E8 || port == 0xE2EA) return XGA_Read(port,len);
+		return 0xFF;
+	}
+	if (len >= 4) {
+		const Bitu a = Mach8_PixTransRead(port,2);
+		return a | (Mach8_PixTransRead(port,2) << 16u);
+	}
+	if (len == 1) return Mach8_ReadbackPixel();
+	if (!(mach8.dp_config & 0x200u)) { const Bitu p = Mach8_ReadbackPixel(); return p | (p << 8u); }
+	const Bitu a = Mach8_ReadbackPixel(),b = Mach8_ReadbackPixel();
+	return (mach8.dp_config & 0x1000u) ? (a | (b << 8u)) : ((a << 8u) | b);
+}
+
+/*----------------------------------------------------------------------------------------------------*/
+
+/* VGA DAC ports: no effect while the monitor shows the Mach8. ATI's RADICAL driver for Windows 3.1 loads its palette
+ * through 02ECh/02EDh and then runs the same loop on 3C8h/3C9h with a start index that is not one any more. The ATI
+ * BIOS switches passthrough back to the VGA before it loads the VGA palette. */
+static void Mach8_VGADACWrite(Bitu port,Bitu val,Bitu iolen) {
+	if (Mach8_DisplayActive()) return;
+	switch (port) {
+		case 0x3C6: write_p3c6(port,val,iolen); break;
+		case 0x3C7: write_p3c7(port,val,iolen); break;
+		case 0x3C8: write_p3c8(port,val,iolen); break;
+		case 0x3C9: write_p3c9(port,val,iolen); break;
+	}
+}
+
 static const uint16_t mach8_ports_w[] = {
 	0x02E8,0x06E8,0x0AE8,0x0EE8,0x12E8,0x16E8,0x1AE8,0x1EE8,0x22E8,0x42E8,0x46E8,0x4AE8,
-	0x4AEE,0x26EE,0x2AEE,0x2EEE,0x6EEE,0x72EE,0x76EE,0x46EE,0x5AEE,0x6AEE,0x36EE,0x7AEE
+	0x4AEE,0x26EE,0x2AEE,0x2EEE,0x6EEE,0x72EE,0x76EE,0x46EE,0x5AEE,0x6AEE,0x36EE,0x7AEE,
+	0x52EE,0x56EE
 };
 static const uint16_t mach8_ports_r[] = {
-	0x02E8,0x42E8,0x4AEE,0x6AEE,0x12EE,0x16EE,0x9AEE
+	0x02E8,0x42E8,0x4AEE,0x6AEE,0x12EE,0x16EE,0x9AEE,0x36EE,0x52EE,0x56EE,0x62EE,0x72EE,
+	0x76EE,0x7AEE,0x7EEE,0x96EE,0xA2EE,0x82EE
+};
+/* ATI extended engine registers: a 16-bit write starts the operation, byte writes are not used */
+static const uint16_t mach8_ports_ext[] = {
+	0x82EE,0x8EEE,0x96EE,0x9AEE,0xA2EE,0xA6EE,0xAAEE,0xAEEE,0xB2EE,0xB6EE,0xBAEE,0xBEEE,
+	0xC2EE,0xC6EE,0xCAEE,0xCEEE,0xD2EE,0xD6EE,0xDAEE,0xDEEE,0xE2EE,0xE6EE,0xEEEE,0xFEEE
 };
 
 void Mach8_Setup(void) {
@@ -349,7 +959,29 @@ void Mach8_Setup(void) {
 		IO_RegisterReadHandler(p,&Mach8_DACRead,IO_MB);
 	}
 
+	for (Bitu p=0x3C6;p <= 0x3C9;p++)
+		IO_RegisterWriteHandler(p,&Mach8_VGADACWrite,IO_MB);
+
 	XGA_Register8514EnginePorts();
+
+	mach8.bounds_left = mach8.bounds_top = 2047;
+	mach8.bounds_right = mach8.bounds_bottom = -2048;
+	XGA_GetMach8EngineRegs(m8r);
+	Mach8_EngineReset();
+	for (size_t i=0;i < sizeof(mach8_ports_ext)/sizeof(mach8_ports_ext[0]);i++)
+		IO_RegisterWriteHandler(mach8_ports_ext[i],&Mach8_ExtWrite,IO_MB | IO_MW);
+
+	/* 8514/A registers the two engines share: CMD/GP_STAT, MAJ_AXIS_PCNT and PIX_TRANS */
+	IO_RegisterWriteHandler(0x82E8,&Mach8_CurWrite,IO_MB | IO_MW);
+	IO_RegisterWriteHandler(0x86E8,&Mach8_CurWrite,IO_MB | IO_MW);
+	IO_RegisterWriteHandler(0x96E8,&Mach8_MajCountWrite,IO_MB | IO_MW);
+	IO_RegisterWriteHandler(0x9AE8,&Mach8_CmdWrite,IO_MB | IO_MW);
+	IO_RegisterReadHandler(0x9AE8,&Mach8_GPStatRead,IO_MB | IO_MW);
+	IO_RegisterReadHandler(0x9AE9,&Mach8_GPStatRead,IO_MB);
+	for (Bitu p=0xE2E8;p <= 0xE2EB;p++) {
+		IO_RegisterWriteHandler(p,&Mach8_PixTransWrite,IO_MB | IO_MW | IO_MD);
+		IO_RegisterReadHandler(p,&Mach8_PixTransRead,IO_MB | IO_MW | IO_MD);
+	}
 }
 
 // save state support

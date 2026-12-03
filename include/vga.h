@@ -907,6 +907,17 @@ bool ET4K_6845GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu 
 static inline unsigned int SVGA_PackedAddressShift(void) { return ATI_PackedAddressShift() + ET3K_PackedAddressShift(); }
 static inline bool SVGA_WidePlanar(void) { return ATI_WidePlanar() || ET3K_WidePlanar(); }
 bool Mach8_DisplayActive(void);
+
+/* 8514/A drawing engine registers in vga_xga.cpp that the ATI extended engine of the Mach8 (vga_mach8.cpp) shares */
+struct Mach8EngineRegs {
+	uint16_t *curx,*cury;       /* 86E8h, 82E8h */
+	uint16_t *srcx,*srcy;       /* 8EE8h, 8AE8h */
+	uint32_t *forecolor,*backcolor,*writemask,*readmask,*color_compare;
+	uint16_t *foremix,*backmix;
+	uint16_t *scissor_x1,*scissor_y1,*scissor_x2,*scissor_y2;
+	uint16_t *errterm;          /* 92E8h */
+};
+void XGA_GetMach8EngineRegs(Mach8EngineRegs &r);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);
 

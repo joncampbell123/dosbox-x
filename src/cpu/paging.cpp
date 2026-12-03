@@ -989,6 +989,20 @@ bool PAGING_MakePhysPage(PageNum &page) {
 
 static NewInitPageHandler init_page_handler;
 
+/* Raise the page fault a write of len (1-4) bytes to this address causes, if any, without writing. INS has to check
+ * its destination before it reads the I/O port: the data read would be lost if the write faults, and the port is
+ * read again when the instruction is restarted. */
+void PAGING_PrepareWrite(const LinearPt address,const unsigned int len) {
+	if (!paging.enabled) return;
+
+	const LinearPt last = address + len - 1u;
+	for (LinearPt a = address;;a = last) {
+		if (get_tlb_write(a) == 0 && (get_tlb_writehandler(a)->getFlags() & PFLAG_INIT))
+			init_page_handler.InitPage((PhysPt)a,true,false);
+		if ((a >> 12u) == (last >> 12u)) break;
+	}
+}
+
 /* Debug register data breakpoints (DR0-DR3, see CPU_Debug_Run in cpu.cpp).
  * The TLB entries of a page that holds an enabled data breakpoint point to
  * this handler instead of directly to memory. It reports the access and then
