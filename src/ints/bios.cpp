@@ -5492,11 +5492,19 @@ unsigned char pc98_dec2bcd(unsigned char c) {
     return ((c / 10u) << 4u) + (c % 10u);
 }
 
+/* INT 1Ch AH=01h sets the calendar. There is no calendar chip emulation, so keep the difference
+ * from the host clock in seconds and apply it when reading. */
+static long long pc98_calendar_offset = 0;
+
+static unsigned int pc98_bcd2dec(unsigned char c) {
+    return ((c >> 4u) * 10u) + (c & 0xFu);
+}
+
 static Bitu INT1C_PC98_Handler(void) {
     if (reg_ah == 0x00) { /* get time and date */
         time_t curtime;
         const struct tm *loctime;
-        curtime = time (NULL);
+        curtime = time (NULL) + (time_t)pc98_calendar_offset;
         loctime = localtime (&curtime);
 
         unsigned char tmp[6];
@@ -5512,6 +5520,25 @@ static Bitu INT1C_PC98_Handler(void) {
 
         for (unsigned int i=0;i < 6;i++)
             mem_writeb(mem+i,tmp[i]);
+    }
+    else if (reg_ah == 0x01) { /* set time and date */
+        /* ES:BX = 6 bytes as returned by AH=00h: year (BCD), month << 4 | weekday, day, hour, minute, second (BCD).
+         * The BIOS writes them to the calendar chip (PC-9821 BIOS ROM). Two-digit years below 80 are 20xx. */
+        const PhysPt mem = ((PhysPt)SegValue(es) << 4u) + reg_bx;
+        struct tm t = {};
+        const unsigned int year = pc98_bcd2dec(mem_readb(mem+0));
+
+        t.tm_year = (int)((year < 80u) ? (year + 100u) : year);
+        t.tm_mon  = (int)(mem_readb(mem+1) >> 4u) - 1;
+        t.tm_mday = (int)pc98_bcd2dec(mem_readb(mem+2));
+        t.tm_hour = (int)pc98_bcd2dec(mem_readb(mem+3));
+        t.tm_min  = (int)pc98_bcd2dec(mem_readb(mem+4));
+        t.tm_sec  = (int)pc98_bcd2dec(mem_readb(mem+5));
+        t.tm_isdst = -1;
+
+        const time_t set = mktime(&t);
+        if (set != (time_t)-1)
+            pc98_calendar_offset = (long long)set - (long long)time(NULL);
     }
     else if (reg_ah == 0x02) { /* set interval timer (single event) */
         /* es:bx = interrupt handler to execute

@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98 BIOS: INT 1Ch AH=01h sets the calendar (kept as an offset from the host
+    clock).
   - [AI] PC-98 BIOS: INT 1Ah printer BIOS (initialize, output, status, string output),
     as in a PC-9821 BIOS ROM.
   - [AI] PC-98 BIOS: INT 1Bh returns F0h for a missing data address mark, B0h for a
