@@ -6429,6 +6429,8 @@ void BIOS_KEYBOARD_SetLEDs(Bitu state) {
 }
 
 /* PC-98 IRQ 0 system timer */
+static RealPt BIOS_PC98_INT8_INT1C_STUB = 0;
+
 static Bitu INT8_PC98_Handler(void) {
     uint16_t counter = mem_readw(0x58A) - 1;
     mem_writew(0x58A,counter);
@@ -6456,8 +6458,18 @@ static Bitu INT8_PC98_Handler(void) {
     else {
         /* ack IRQ 0 */
         IO_WriteB(0x00,0x20);
-        /* make sure it continues ticking */
-        PC98_Interval_Timer_Continue();
+        /* make sure it continues ticking: the BIOS does this with INT 1Ch AH=03h through the interrupt
+         * vector, saving AX (PC-9821 BIOS ROM), so that a program hooking INT 1Ch sees the call. The
+         * callback's IRET goes to a ROM stub "PUSH AX / MOV AH,03h / INT 1Ch / POP AX / IRET", with
+         * interrupts enabled as the BIOS does. */
+        if (BIOS_PC98_INT8_INT1C_STUB != 0) {
+            CPU_Push16((uint16_t)(reg_flags | FLAG_IF));
+            CPU_Push16((uint16_t)RealSeg(BIOS_PC98_INT8_INT1C_STUB));
+            CPU_Push16((uint16_t)RealOff(BIOS_PC98_INT8_INT1C_STUB));
+        }
+        else {
+            PC98_Interval_Timer_Continue();
+        }
     }
 
     return CBRET_NONE;
@@ -12349,7 +12361,19 @@ public:
         /* INT 8 Clock IRQ Handler */
         call_irq0=CALLBACK_Allocate();
         if (IS_PC98_ARCH)
+        {
             CALLBACK_Setup(call_irq0,INT8_PC98_Handler,CB_IRET,Real2Phys(BIOS_DEFAULT_IRQ0_LOCATION),"IRQ 0 Clock");
+
+            static const unsigned char stub[] = { 0x50,0xB4,0x03,0xCD,0x1C,0x58,0xCF }; /* PUSH AX / MOV AH,03h / INT 1Ch / POP AX / IRET */
+            const Bitu p = ROMBIOS_GetMemory(sizeof(stub),"PC-98 INT 08h INT 1Ch AH=03h call",/*align*/1);
+            if (p != (~0u)) {
+                for (unsigned int i=0;i < sizeof(stub);i++) phys_writeb((PhysPt)p+i,stub[i]);
+                BIOS_PC98_INT8_INT1C_STUB = PhysToReal416((PhysPt)p);
+            }
+            else {
+                BIOS_PC98_INT8_INT1C_STUB = 0;
+            }
+        }
         else
             CALLBACK_Setup(call_irq0,INT8_Handler,CB_IRQ0,Real2Phys(BIOS_DEFAULT_IRQ0_LOCATION),"IRQ 0 Clock");
 
