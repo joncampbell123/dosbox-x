@@ -93,7 +93,12 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       bus), the same EEPROM as through 1CEh (an inference). The Graphics Ultra BIOS sends the word number
       straight and has its own layout, see vga_ati.cpp. Word 8 = 01h, 04h, 08h, 10h, 20h selects its 800x600
       timings, word 9 = 02h, 04h, 08h other 1024x768 ones (01h: the same as 0, interlaced)
-- [ ] EEPROM bits of 7AEEh in 8-bit mode (bits 0-2 and 7)
+- [x] EEPROM bits of 7AEEh in 8-bit mode (bits 0-2 and 7). The 8514/Ultra ROM (11301113140_ROM.BIN 1B65h) reads
+      12EEh bit 1 (BUS_16) and on an 8-bit bus drives the EEPROM through 7AEEh bit 0 data, 1 clock, 2 chip select,
+      7 select (84h/85h, 80h) instead of bits 12-15 (C000h/D000h, 8000h). New option "ati mach8 bus width" (16, 8):
+      12EEh bit 1, and the layout 7AEEh decodes. Test: M8EE8 (scratch) reads the same 64 words with each layout on
+      its bus, a word written with the 8-bit layout reads back with the 16-bit one; the other layout reads FFFFh.
+      The Graphics Ultra BIOS only lets a FIFO tag mismatch pass with BUS_16 clear. GDI tests: no pixel differences with 8.
 - [x] FIFO test (LOCAL_CNTL bit 4) keeps 8514/A registers as well. What is left in the FIFO runs when the test ends (an
       inference, as in 86Box), an engine reset empties it. The data read (1AEEh) takes an entry out, in 86Box the tag
       read (3AEEh) does, the BIOS reads tag, then data and works with both

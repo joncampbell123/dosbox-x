@@ -105,6 +105,7 @@ static const unsigned int mach8_memsize = 1024u*1024u;
  * driver (640x480 with 256 colors, writes 4AE8h = 3 and then 76EEh). The bank layout of 640x480 for 8514/A programs
  * (MEM_CNTL with Y_CONTROL = 0 and PLANE_SELECT) is not emulated. */
 bool mach8_512k = false;
+bool mach8_bus8 = false; /* "ati mach8 bus width" = 8 */
 uint8_t mach8_planes = 0xFF;
 
 /* the card's setup EEPROM (vga_ati.cpp) */
@@ -329,6 +330,12 @@ void Mach8_VSync(void) {
 
 static void Mach8_EngineReset(void);
 
+/* the EEPROM lines of an EXT_GE_CONFIG value in the 16-bit layout (bits 12-15) */
+static uint16_t Mach8_EEPROMLines(uint16_t v) {
+	if (!mach8_bus8) return v & 0xF000u;
+	return (uint16_t)(((v & 7u) << 12u) | ((v & 0x80u) << 8u));
+}
+
 static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 	const bool was_active = Mach8_DisplayActive();
 	const uint16_t v = (uint16_t)val;
@@ -382,10 +389,14 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			if (!(v & 0x10u)) Mach8_FIFORun();
 			return;
 		case 0x36EE: mach8.fifo_opt = v; return;
-		case 0x7AEE: /* EXT_GE_CONFIG */
-			if ((v | mach8.ext_ge_config) & 0xC000u) ATI_Mach8EEPROM_Write(v);
+		case 0x7AEE: { /* EXT_GE_CONFIG */
+			/* EEPROM lines: bits 12-15 (data out, clock, chip select, select) on a 16-bit bus, bits 0, 1, 2 and 7 on an
+			 * 8-bit bus. The 8514/Ultra ROM picks the layout from 12EEh bit 1. On an 8-bit bus bits 0-2 are also the
+			 * monitor alias (with bit 3), the EEPROM ignores them while bit 7 is clear. */
+			const uint16_t ee = Mach8_EEPROMLines(v),was = Mach8_EEPROMLines(mach8.ext_ge_config);
+			if ((ee | was) & 0xC000u) ATI_Mach8EEPROM_Write(ee);
 			mach8.ext_ge_config = v;
-			return;
+			} return;
 		default:
 			LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: write to unhandled port %04x val %04x",(unsigned int)port,(unsigned int)val);
 			return;
@@ -422,7 +433,7 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0xA2EE: r = mach8.linedraw_opt; break;
 		case 0x82EE: r = mach8.patt_data_index; break;
 		case 0x12EE: /* CONFIG_STATUS_1 */
-			r = 0x01u/*clock chip*/ | 0x02u/*16-bit bus*/ | (mach8_512k ? 0u : (1u << 5u))/*1MB*/ | 0x80u/*ROM enabled*/;
+			r = 0x01u/*clock chip*/ | (mach8_bus8 ? 0u : 0x02u)/*16-bit bus*/ | (mach8_512k ? 0u : (1u << 5u))/*1MB*/ | 0x80u/*ROM enabled*/;
 			break;
 		case 0x16EE: /* CONFIG_STATUS_2 */
 			r = 0x01u/*shares the clock with the VGA*/ | 0x08u/*write per bit*/;

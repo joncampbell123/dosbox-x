@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ATI Mach8: new option "ati mach8 bus width". With 8 the card reports an
+    8-bit bus and the setup EEPROM is reached through bits 0, 1, 2 and 7 of
+    7AEEh, as the 8514/Ultra ROM does it.
   - [AI] ATI Mach8: CPU access to the VGA memory follows the VGA registers while
     the Mach8 picture is shown. Fixes 320x200x256 DOS programs in Windows 3.1 that
     lost part of their screen after switching to Windows and back.

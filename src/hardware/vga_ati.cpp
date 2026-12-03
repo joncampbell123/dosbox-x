@@ -327,6 +327,7 @@ static void ATI_EEPROM_Write(uint8_t val) {
 }
 
 /* The Mach8 reaches the same EEPROM through 7AEEh bits 12-15 (data in, clock, chip select, select) and 62EEh bit 14.
+ * On an 8-bit bus ("ati mach8 bus width" = 8) they are 7AEEh bits 0, 1, 2 and 7; vga_mach8.cpp moves them to 12-15.
  * That the Graphics Ultra has one EEPROM for both is an inference: its BIOS reads the Mach8 setup through 1CEh. */
 void ATI_Mach8EEPROM_Write(uint16_t v) {
 	const uint8_t n = (uint8_t)(((v >> 12u) & 3u) | ((v & 0x8000u) ? 4u : 0u) | ((v & 0x4000u) ? 8u : 0u));

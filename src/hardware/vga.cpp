@@ -223,6 +223,7 @@ bool tseng_extension_key = true;
 std::string tseng_et4000_clocks = "auto";
 extern std::string ati_eeprom_file;
 extern bool mach8_512k;
+extern bool mach8_bus8;
 bool vga_fill_inactive_ram = false;
 bool enable_vga_resize_delay = false;
 bool vga_ignore_hdispend_change_if_smaller = false;
@@ -823,6 +824,7 @@ void VGA_Reset(Section*) {
 	tseng_et4000_clocks = section->Get_string("tseng et4000 clocks");
 	{
 		mach8_512k = std::string(section->Get_string("ati mach8 memory size")) == "512";
+		mach8_bus8 = std::string(section->Get_string("ati mach8 bus width")) == "8";
 		Prop_path *pp = section->Get_path("ati eeprom file");
 		ati_eeprom_file = (pp != NULL) ? pp->realpath : std::string();
 	}

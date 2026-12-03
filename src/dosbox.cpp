@@ -2923,6 +2923,13 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("machine=svga_ati_mach8: memory of the Mach8 itself in KB, the VGA on the card has its own (vmemsize).\n"
             "With 512 the 8514/A has 16 colors at 1024x768, with 1024 it has 256 colors.");
 
+    const char *mach8_buswidths[] = { "16", "8", nullptr };
+    Pstring = secprop->Add_string("ati mach8 bus width",Property::Changeable::OnlyAtStart,"16");
+    Pstring->Set_values(mach8_buswidths);
+    Pstring->Set_help("machine=svga_ati_mach8: the bus the Mach8 reports in CONFIG_STATUS_1 (12EEh bit 1). With 8 the setup\n"
+            "EEPROM is reached through bits 0, 1, 2 and 7 of 7AEEh instead of bits 12-15, as the 8514/Ultra ROM does it\n"
+            "on an 8-bit bus. I/O to the card works the same with both.");
+
     Pstring = secprop->Add_path("ati eeprom file",Property::Changeable::OnlyAtStart,"");
     Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes), so the\n"
             "settings ATI's VINSTALL or VSETUP saves are kept, like on the real card. Created on the first write.\n"
