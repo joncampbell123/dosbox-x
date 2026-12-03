@@ -4079,6 +4079,21 @@ static void PC98_INT18_DrawText(void)
 	}
 }
 
+/* INT 18h AH=10h: CSRFORM on the text GDC with the cursor hidden, the line count of the current text mode
+ * (053Bh), cursor lines 0 to the last, blink rate 12, blinking unless steady (PC-9821 BIOS ROM). Also clears
+ * 053Ch bit 6. */
+static void pc98_int18_cursor_form(bool steady) {
+    const unsigned char lr = mem_readb(0x53B) & 0x1Fu;
+
+    mem_writeb(0x53C,mem_readb(0x53C) & ~0x40u);
+    pc98_gdc[GDC_MASTER].force_fifo_complete();
+    IO_WriteB(0x62,0x4B);                               /* CSRFORM */
+    IO_WriteB(0x60,lr);                                 /* DC=0 (hidden), LR */
+    IO_WriteB(0x60,steady ? 0x20 : 0x00);               /* SC, CTOP=0 */
+    IO_WriteB(0x60,(unsigned char)((lr << 3u) | 3u));   /* CBOT=LR, BR[4:2]=3 */
+    pc98_gdc[GDC_MASTER].force_fifo_complete();
+}
+
 /* TODO: The text and graphics code that talks to the GDC will need to be converted
  *       to CPU I/O read and write calls. I think the reason Windows 3.1's 16-color
  *       driver is causing screen distortion when going fullscreen with COMMAND.COM,
@@ -4186,7 +4201,7 @@ static Bitu INT18_PC98_Handler(void) {
             mem_writew(0x5C8,0xFD80);
             break;
         case 0x04: /* Sense of key input state (キー入力状態のセンス) */
-            reg_ah = mem_readb(0x52A + (unsigned int)(reg_al & 0x0Fu));
+            reg_ah = mem_readb(0x52A + (unsigned int)reg_al); /* the BIOS does not limit AL (PC-9821 BIOS ROM) */
             /* Hack for "Shangrlia" by Elf: The game's regulation of animation speed seems to depend on
              * INT 18h AH=0x04 taking some amount of time. If we do not do this, animation will run way
              * too fast and everyone will be talking/moving at a million miles a second.
@@ -4244,15 +4259,16 @@ static Bitu INT18_PC98_Handler(void) {
             if (!(reg_al & 0xc) && pc98_gdc[GDC_MASTER].display_enable) ttf_switch_on(false);
 #endif
 
-            mem_writeb(0x53C,(mem_readb(0x53C) & 0xF0u) | (reg_al & 0x0Fu));
+            /* The BIOS rewrites the whole byte, with bit 7 (high resolution CRT) from port 33h bit 3 (PC-9821 BIOS ROM) */
+            mem_writeb(0x53C,(reg_al & 0x7Fu) | ((IO_ReadB(0x33) & 0x08u) ? 0x80u : 0x00u));
 
             pc98_cg_kanji_dot_access_mode = !!(reg_al & 8);
 
             pc98_update_text_lineheight_from_bda();
             pc98_update_text_layer_lineheight_from_bda();
 
-            /* Apparently, this BIOS call also hides the cursor */
-            PC98_show_cursor(0);
+            /* The BIOS finishes with INT 18h AH=10h AL=00h: cursor hidden, blinking, full cell */
+            pc98_int18_cursor_form(false);
             break;
         case 0x0B: /* get CRT mode */
             /* bit      off         on
@@ -4302,16 +4318,55 @@ static Bitu INT18_PC98_Handler(void) {
             pc98_gdc[GDC_MASTER].display_enable = false;
             break;
         case 0x0E: /* set text display area (DX=byte offset) */
-            pc98_gdc[GDC_MASTER].force_fifo_complete();
-            pc98_gdc[GDC_MASTER].param_ram[0] = (reg_dx >> 1) & 0xFF;
-            pc98_gdc[GDC_MASTER].param_ram[1] = (reg_dx >> 9) & 0xFF;
-            pc98_gdc[GDC_MASTER].param_ram[2] = (400 << 4) & 0xFF;
-            pc98_gdc[GDC_MASTER].param_ram[3] = (400 << 4) >> 8;
+            /* The BIOS keeps the start address in 0548h and the PRAM length word in 054Ah: 200 lines,
+             * 400 on a high resolution CRT (053Ch bit 7). It also clears 053Ch bit 6 (PC-9821 BIOS ROM). */
+            {
+                const uint16_t len = (mem_readb(0x53C) & 0x80u) ? (400u << 4u) : (200u << 4u);
+
+                mem_writew(0x548,reg_dx >> 1);
+                mem_writew(0x54A,len);
+                mem_writeb(0x53C,mem_readb(0x53C) & ~0x40u);
+
+                pc98_gdc[GDC_MASTER].force_fifo_complete();
+                pc98_gdc[GDC_MASTER].param_ram[0] = (reg_dx >> 1) & 0xFF;
+                pc98_gdc[GDC_MASTER].param_ram[1] = (reg_dx >> 9) & 0xFF;
+                pc98_gdc[GDC_MASTER].param_ram[2] = len & 0xFF;
+                pc98_gdc[GDC_MASTER].param_ram[3] = len >> 8;
+            }
+            break;
+        case 0x0F: /* set multiple text display areas */
+            /* BX:CX = table of DL entries, each a WORD start (byte offset) and a WORD row count.
+             * DH = first display area (0-3). The BIOS keeps the arguments in 053Dh, 053Eh, 0540h and 0547h
+             * and writes the GDC parameter RAM 4 bytes per area: start/2, then the height in lines << 4,
+             * 8 lines per row (10 in 20-line mode), doubled on a high resolution CRT (PC-9821 BIOS ROM). */
+            {
+                const unsigned char mode = mem_readb(0x53C);
+                PhysPt tbl = ((PhysPt)reg_bx << 4u) + reg_cx;
+
+                mem_writew(0x53E,reg_cx);
+                mem_writew(0x540,reg_bx);
+                mem_writeb(0x547,reg_dh);
+                mem_writeb(0x53D,reg_dl);
+                mem_writeb(0x53C,mode & ~0x40u);
+
+                pc98_gdc[GDC_MASTER].force_fifo_complete();
+                unsigned int p = ((unsigned int)reg_dh * 4u) & 0xFu;
+                for (unsigned int n=0;n < reg_dl;n++,tbl += 4) {
+                    const uint16_t start = mem_readw(tbl+0) >> 1u;
+                    const uint16_t rows = mem_readw(tbl+2);
+                    uint16_t len = (uint16_t)(rows * ((mode & 0x01u) ? 10u : 8u));
+                    if (mode & 0x80u) len <<= 1u;
+                    len = (uint16_t)(len << 4u);
+
+                    pc98_gdc[GDC_MASTER].param_ram[p] = start & 0xFF;  p = (p + 1u) & 0xFu;
+                    pc98_gdc[GDC_MASTER].param_ram[p] = start >> 8;    p = (p + 1u) & 0xFu;
+                    pc98_gdc[GDC_MASTER].param_ram[p] = len & 0xFF;    p = (p + 1u) & 0xFu;
+                    pc98_gdc[GDC_MASTER].param_ram[p] = len >> 8;      p = (p + 1u) & 0xFu;
+                }
+            }
             break;
         case 0x10: /* set cursor blink */
-            PC98_show_cursor(false); /* side effect: hides the cursor */
-            pc98_gdc[GDC_MASTER].force_fifo_complete();
-            pc98_gdc[GDC_MASTER].cursor_blink = !!(reg_al & 1);
+            pc98_int18_cursor_form(!!(reg_al & 1));
             break;
         case 0x11: /* show cursor */
             PC98_show_cursor(true);
@@ -4331,7 +4386,7 @@ static Bitu INT18_PC98_Handler(void) {
 
                 /* DX = code (must be 0x76xx or 0x7700)
                  * BX:CX = 34-byte region to write to */
-                if (reg_dh == 0x80u) { /* 8x16 ascii */
+                if (reg_dh & 0x80u) { /* 8x16 ascii (any DH >= 80h, PC-9821 BIOS ROM) */
                     i = ((unsigned int)reg_bx << 4u) + reg_cx + 2u;
                     mem_writew(i-2u,0x0102u);
                     for (r=0;r < 16u;r++) {
@@ -4342,7 +4397,7 @@ static Bitu INT18_PC98_Handler(void) {
                         mem_writeb(i+r,vga.draw.font[o]);
                     }
                 }
-                else if ((reg_dh & 0xFC) == 0x28) { /* 8x16 kanji */
+                else if (reg_dh >= 0x29 && reg_dh <= 0x2B) { /* 8x16 kanji (half-width rows 09h-0Bh; DH=28h is 16x16 in the PC-9821 BIOS ROM) */
                     i = ((unsigned int)reg_bx << 4u) + reg_cx + 2u;
                     mem_writew(i-2u,0x0102u);
                     for (r=0;r < 16u;r++) {
@@ -4386,6 +4441,9 @@ static Bitu INT18_PC98_Handler(void) {
                 }
             }
             break;
+        case 0x15: /* light pen position (not supported, the BIOS returns AH=01h) */
+            reg_ah = 0x01;
+            break;
         case 0x16: /* fill screen with chr + attr */
             {
                 /* DL = character
@@ -4411,7 +4469,9 @@ static Bitu INT18_PC98_Handler(void) {
         case 0x1A: /* load FONT RAM */
             {
                 /* DX = code (must be 0x76xx or 0x7700)
-                 * BX:CX = 34-byte region to read from */
+                 * BX:CX = 34-byte region to read from.
+                 * The BIOS first writes (DL << 8) | (DH - 20h) to the first WORD of the region (PC-9821 BIOS ROM) */
+                mem_writew(((PhysPt)reg_bx << 4u) + reg_cx,(uint16_t)((reg_dl << 8u) | ((reg_dh - 0x20u) & 0xFFu)));
                 if ((reg_dh & 0x7Eu) == 0x76u) {
                     unsigned int i = ((unsigned int)reg_bx << 4u) + reg_cx + 2u;
                     for (unsigned int r=0;r < 16u;r++) {

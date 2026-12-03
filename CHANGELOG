@@ -1,4 +1,10 @@
 Next version:
+  - [AI] PC-98 BIOS, checked against a PC-9821 BIOS ROM: INT 18h AH=10h no longer
+    inverts the cursor blink setting and sets the cursor form as the BIOS does. AH=0Ah
+    sets the whole mode byte and ends with the cursor hidden and blinking. AH=0Eh keeps
+    its values in 0548h/054Ah. New AH=0Fh (multiple text display areas) and AH=15h.
+    AH=14h reads codes with DH=28h as 16x16 and any DH from 80h as 8x16, AH=1Ah writes
+    the code word to the buffer, and AH=04h takes the whole of AL.
   - [AI] PC-98 BIOS: the shift keys update 053Ah, point 0522h at the translation
     table for the new shift state and keep CAPS and KANA in memory switch 6. The
     translation tables in ROM now hold the CAPS, KANA, GRPH and CTRL tables.
