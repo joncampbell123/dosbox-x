@@ -2111,10 +2111,17 @@ public:
     /* port B is input */
     uint8_t inPortB(void) const override {
         /* TODO: Improve this! */
-        return 0xF9; // taken from a PC-9821 Lt2
+        /* bits 7-5: RS-232C CI, CS, CD (active low) from the COM1 backend */
+        uint8_t PC98_RS232C_Port33Bits(void);
+        return 0x19 | PC98_RS232C_Port33Bits(); // otherwise taken from a PC-9821 Lt2
     }
     /* port C is output (both halves) */
     void outPortC(const uint8_t mask) override {
+        if (mask & 0x07) { /* RS-232C interrupt enables: RxRDY, TxEMPTY, TxRDY */
+            void PC98_RS232C_SetInterruptEnable(uint8_t bits);
+            PC98_RS232C_SetInterruptEnable(latchOutPortC & 0x07);
+        }
+
         if (mask & 0x80) /* Shutdown flag 0 */
             PC98_SHUT0 = !!(latchOutPortC & 0x80);
 

@@ -30,6 +30,7 @@
 #include "bios.h"					// SetComPorts(..)
 #include "callback.h"				// CALLBACK_Idle
 #include "control.h"
+#include "timer.h"				// PIT_TICK_RATE
 
 #include "serialport.h"
 #include "serialmouse.h"
@@ -1129,6 +1130,8 @@ CSerial::CSerial(Bitu id, CommandLine* cmd) {
 	std::string str;
 	uint16_t base = serial_defaultaddr[id];
 	if(cmd->FindStringBegin("base:",str,true)) base = (uint16_t)strtol(str.c_str(), NULL, 16);
+	/* PC-98: COM1 is the 8251 at ports 30h/32h (see PC98_RS232C below), not an 8250 */
+	if (IS_PC98_ARCH && id == 0) base = 0;
 	for (Bitu i=0; i<id; i++) if (base == serial_baseaddr[i]) base = 0;
 	serial_baseaddr[id] = base;
 	irq = serial_defaultirq[id];
@@ -1185,9 +1188,157 @@ CSerial::CSerial(Bitu id, CommandLine* cmd) {
 	breakErrors=0;
 	LOG_MSG("Serial%d: BASE %xh",(int)id+1,(int)base);
 	
-	for (Bitu i = 0; i <= 7; i++) {
-		WriteHandler[i].Install (i + base, SERIAL_Write, IO_MB);
-		ReadHandler[i].Install (i + base, SERIAL_Read, IO_MB);
+	if (base != 0) {
+		for (Bitu i = 0; i <= 7; i++) {
+			WriteHandler[i].Install (i + base, SERIAL_Write, IO_MB);
+			ReadHandler[i].Install (i + base, SERIAL_Read, IO_MB);
+		}
+	}
+}
+
+/* PC-98 RS-232C: an Intel 8251 USART at ports 30h (data) and 32h (mode/command, status), in front of the
+ * CSerial of COM1 and its backend. The 8251 registers are mapped onto the 8250 model of CSerial:
+ *
+ * - The baud rate clock is PIT channel 2 (ports 75h/77h), divided by the 8251 factor (x1/x16/x64).
+ * - The mode byte gives the character format; the command byte TxEN, DTR, RxE, SBRK, ER, RTS, IR.
+ * - The interrupt enables are in the system 8255 port C (port 35h) bits 0-2 (RxRDY, TxEMPTY, TxRDY),
+ *   the interrupt is IRQ 4.
+ * - CI, CS and CD are read on the system 8255 port B (port 33h) bits 7-5, active low. DSR is status bit 7.
+ *
+ * Only asynchronous mode is supported. Sync characters after a synchronous mode byte are skipped, which is
+ * how the usual 00h 00h 00h 40h reset sequence gets the 8251 back to expecting a mode byte. */
+static struct PC98_RS232C_8251 {
+	bool			expect_mode = true;
+	unsigned int		sync_left = 0;
+	uint8_t			mode = 0x4E;	/* async x16, 8 bits, no parity, 1 stop bit */
+	uint8_t			cmd = 0x00;
+	uint8_t			err = 0x00;	/* PE/OE/FE status bits, kept until an error reset */
+	uint8_t			irq_enable = 0x00; /* port 35h bits 0-2 */
+} pc98_rs232c;
+
+uint32_t PIT2_GetAssignedCounter(void);
+
+static void PC98_RS232C_ApplyLine(void) {
+	CSerial *s = serialports[0];
+	if (s == NULL || pc98_rs232c.expect_mode) return;
+
+	static const unsigned int factors[4] = { 1, 1, 16, 64 };
+	uint32_t count = PIT2_GetAssignedCounter();
+	if (count == 0) count = 0x10000;
+	const double baud = (double)PIT_TICK_RATE / count / factors[pc98_rs232c.mode & 3u];
+	double divf = 115200.0 / baud + 0.5;
+	if (divf < 1.0) divf = 1.0;
+	if (divf > 65535.0) divf = 65535.0;
+	const uint16_t div = (uint16_t)divf;
+
+	uint8_t lcr = (uint8_t)((pc98_rs232c.mode >> 2u) & 3u);		/* character length */
+	if (pc98_rs232c.mode & 0x10u) lcr |= 0x08u;			/* parity enable */
+	if (pc98_rs232c.mode & 0x20u) lcr |= 0x10u;			/* even parity */
+	if ((pc98_rs232c.mode >> 6u) >= 2u) lcr |= 0x04u;		/* 1.5 or 2 stop bits */
+	if (pc98_rs232c.cmd & 0x08u) lcr |= 0x40u;			/* send break */
+
+	s->Write_LCR(lcr | 0x80u);
+	s->Write_THR(div & 0xFFu);
+	s->Write_IER(div >> 8u);
+	s->Write_LCR(lcr);
+}
+
+static void PC98_RS232C_ApplyControl(void) {
+	CSerial *s = serialports[0];
+	if (s == NULL) return;
+
+	/* OP2 always on: it gates the IRQ in the 8250 model, the 8251 has the port 35h enables instead */
+	s->Write_MCR((uint8_t)(((pc98_rs232c.cmd & 0x02u) ? 0x01u : 0x00u) | ((pc98_rs232c.cmd & 0x20u) ? 0x02u : 0x00u) | 0x08u));
+
+	uint8_t ier = 0;
+	if ((pc98_rs232c.irq_enable & 0x01u) && (pc98_rs232c.cmd & 0x04u)) ier |= 0x01u; /* RxRDY */
+	if ((pc98_rs232c.irq_enable & 0x06u) && (pc98_rs232c.cmd & 0x01u)) ier |= 0x02u; /* TxRDY/TxEMPTY */
+	s->Write_IER(ier);
+}
+
+/* port 35h bits 0-2 changed (system 8255 port C) */
+void PC98_RS232C_SetInterruptEnable(uint8_t bits) {
+	pc98_rs232c.irq_enable = bits & 7u;
+	PC98_RS232C_ApplyControl();
+}
+
+/* PIT channel 2 was reprogrammed */
+void PC98_RS232C_BaudChanged(void) {
+	PC98_RS232C_ApplyLine();
+}
+
+/* port 33h bits 7-5: CI, CS, CD, active low */
+uint8_t PC98_RS232C_Port33Bits(void) {
+	CSerial *s = serialports[0];
+	if (s == NULL) return 0xE0;
+	return (uint8_t)((s->getRI() ? 0x00u : 0x80u) | (s->getCTS() ? 0x00u : 0x40u) | (s->getCD() ? 0x00u : 0x20u));
+}
+
+static Bitu PC98_RS232C_Read(Bitu port,Bitu /*iolen*/) {
+	CSerial *s = serialports[0];
+
+	if (port == 0x30) {
+		if (s == NULL) return 0xFF;
+		return s->Read_RHR();
+	}
+
+	/* status */
+	if (s == NULL) return 0x05; /* TxRDY, TxEMPTY */
+	const uint8_t lsr = (uint8_t)s->Read_LSR();
+	if (lsr & 0x04u) pc98_rs232c.err |= 0x08u; /* parity error */
+	if (lsr & 0x02u) pc98_rs232c.err |= 0x10u; /* overrun error */
+	if (lsr & 0x08u) pc98_rs232c.err |= 0x20u; /* framing error */
+	return	((lsr & 0x20u) ? 0x01u : 0x00u) |	/* TxRDY: transmit buffer empty */
+		((lsr & 0x01u) ? 0x02u : 0x00u) |	/* RxRDY */
+		((lsr & 0x40u) ? 0x04u : 0x00u) |	/* TxEMPTY */
+		pc98_rs232c.err |
+		((lsr & 0x10u) ? 0x40u : 0x00u) |	/* break detect */
+		(s->getDSR() ? 0x80u : 0x00u);
+}
+
+static void PC98_RS232C_Write(Bitu port,Bitu val,Bitu /*iolen*/) {
+	CSerial *s = serialports[0];
+
+	if (port == 0x30) {
+		if (s != NULL) s->Write_THR((uint8_t)val);
+		return;
+	}
+
+	if (pc98_rs232c.expect_mode) {
+		pc98_rs232c.mode = (uint8_t)val;
+		pc98_rs232c.expect_mode = false;
+		if ((val & 3u) == 0u) /* synchronous mode: one or two sync characters follow */
+			pc98_rs232c.sync_left = (val & 0x80u) ? 1u : 2u;
+		PC98_RS232C_ApplyLine();
+	}
+	else if (pc98_rs232c.sync_left != 0) {
+		pc98_rs232c.sync_left--;
+	}
+	else if (val & 0x40u) { /* internal reset: expect a mode byte next */
+		pc98_rs232c.expect_mode = true;
+		pc98_rs232c.cmd = 0;
+		pc98_rs232c.err = 0;
+		PC98_RS232C_ApplyControl();
+	}
+	else {
+		const bool brk_changed = ((pc98_rs232c.cmd ^ (uint8_t)val) & 0x08u) != 0;
+		if (val & 0x10u) pc98_rs232c.err = 0; /* error reset */
+		pc98_rs232c.cmd = (uint8_t)(val & 0xAFu);
+		PC98_RS232C_ApplyControl();
+		if (brk_changed) PC98_RS232C_ApplyLine();
+	}
+}
+
+static IO_ReadHandleObject PC98_RS232C_ReadHandler[2];
+static IO_WriteHandleObject PC98_RS232C_WriteHandler[2];
+
+static void PC98_RS232C_Install(void) {
+	pc98_rs232c = PC98_RS232C_8251();
+	for (unsigned int i=0;i < 2;i++) {
+		PC98_RS232C_ReadHandler[i].Uninstall();
+		PC98_RS232C_WriteHandler[i].Uninstall();
+		PC98_RS232C_ReadHandler[i].Install(0x30+(i*2),PC98_RS232C_Read,IO_MB);
+		PC98_RS232C_WriteHandler[i].Install(0x30+(i*2),PC98_RS232C_Write,IO_MB);
 	}
 }
 
@@ -1349,9 +1500,10 @@ public:
 	SERIALPORTS (Section * configuration):Module_base (configuration) {
 		Section_prop *section = static_cast <Section_prop*>(configuration);
 
-		// TODO: PC-98 does have serial ports, though differently.
-		//       COM1 is a 8251 UART, while COM2 and higher if they exist are 8250/16xxx UARTs
-		if (IS_PC98_ARCH) return;
+		// PC-98: COM1 is the 8251 at ports 30h/32h. COM2 and higher, on expansion boards with 8250/16xxx
+		//       UARTs at other ports, are not emulated.
+		if (IS_PC98_ARCH) PC98_RS232C_Install();
+		const uint8_t port_count = IS_PC98_ARCH ? 1 : 9;
 
 #if C_MODEM
 		const Prop_path *pbFilename = section->Get_path("phonebookfile");
@@ -1361,7 +1513,7 @@ public:
 #endif
 
 		char s_property[] = "serialx"; 
-		for(uint8_t i = 0; i < 9; i++) {
+		for(uint8_t i = 0; i < port_count; i++) {
 			// get the configuration property
 			s_property[6] = '1' + i;
 			Prop_multival* p = section->Get_multival(s_property);
@@ -1713,12 +1865,11 @@ void SERIAL_Init () {
 
 	AddExitFunction(AddExitFunctionFuncPair(SERIAL_Destroy),true);
 
-    if (!IS_PC98_ARCH) {
-        AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(SERIAL_OnPowerOn));
-        AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(SERIAL_OnReset));
-        AddVMEventFunction(VM_EVENT_DOS_EXIT_BEGIN,AddVMEventFunctionFuncPair(SERIAL_OnDOSKernelExit));
-        AddVMEventFunction(VM_EVENT_DOS_INIT_KERNEL_READY,AddVMEventFunctionFuncPair(SERIAL_OnDOSKernelInit));
-    }
+    /* PC-98 too: COM1 is the 8251 RS-232C there */
+    AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(SERIAL_OnPowerOn));
+    AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(SERIAL_OnReset));
+    AddVMEventFunction(VM_EVENT_DOS_EXIT_BEGIN,AddVMEventFunctionFuncPair(SERIAL_OnDOSKernelExit));
+    AddVMEventFunction(VM_EVENT_DOS_INIT_KERNEL_READY,AddVMEventFunctionFuncPair(SERIAL_OnDOSKernelInit));
 }
 
 // save state support

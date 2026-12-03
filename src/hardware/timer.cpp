@@ -446,6 +446,11 @@ uint32_t PIT0_GetAssignedCounter() {
     return (uint32_t)pit[0].cntr;
 }
 
+/* PC-98: PIT channel 2 is the RS-232C (8251) baud rate clock */
+uint32_t PIT2_GetAssignedCounter() {
+    return (uint32_t)pit[2].cntr;
+}
+
 static bool counter_output(Bitu counter) {
 	PIT_Block *p = &pit[counter];
     p->track_time(PIC_FullIndex());
@@ -696,9 +701,14 @@ static void write_latch(Bitu port,Bitu val,Bitu /*iolen*/) {
 				if (IS_PC98_ARCH)
 					PCSPEAKER_SetCounter(p->cntr,p->mode);
 				break;
-			case 0x02:			/* Timer hooked to PC-Speaker (IBM PC) */
-				if (!IS_PC98_ARCH)
+			case 0x02:			/* Timer hooked to PC-Speaker (IBM PC), RS-232C baud rate (NEC-PC98) */
+				if (!IS_PC98_ARCH) {
 					PCSPEAKER_SetCounter(p->cntr,p->mode);
+				}
+				else {
+					void PC98_RS232C_BaudChanged(void);
+					PC98_RS232C_BaudChanged();
+				}
 				break;
 			default:
 				LOG(LOG_PIT,LOG_ERROR)("PIT:Illegal timer selected for writing");
