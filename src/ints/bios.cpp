@@ -3913,6 +3913,16 @@ static const uint8_t pc98_katakana6x8_font[] = {
 
 unsigned char byte_reverse(unsigned char c);
 
+/* INT 18h AH=47h-49h draw in all planes in the colour from the UCW when CH bit 0 = 0 and CH bits 5-4 = 11
+ * (B, R and G: 8 colours), or CH bit 0 = 1 and CH bits 5-3 = 111 (B, R, G and I: 16 colours) (PC-9821 BIOS ROM) */
+static bool PC98_INT18_AllPlanes(void) {
+	return (reg_ch & 1) ? ((reg_ch & 0x38) == 0x38) : ((reg_ch & 0x30) == 0x30);
+}
+
+static unsigned int PC98_INT18_PlaneCount(void) {
+	return (reg_ch & 1) ? 4u : 3u;
+}
+
 static void PC98_INT18_DrawShape(void)
 {
 	PhysPt ucw;
@@ -3926,10 +3936,9 @@ static void PC98_INT18_DrawShape(void)
 	dir = mem_readb(ucw + 0x03);
 	x1 = mem_readw(ucw + 0x08);
 	y1 = mem_readw(ucw + 0x0a);
-	if((reg_ch & 0xc0) == 0x40) {
-		y1 += 200;
-	}
-	ead = (y1 * 40) + (x1 >> 4);
+	/* 640x200 in the second half of G-RAM: the BIOS adds 1F40h to the start address only, the
+	 * coordinates (and so the line direction and length) stay as given (PC-9821 BIOS ROM) */
+	ead = (y1 * 40) + (x1 >> 4) + (((reg_ch & 0xc0) == 0x40) ? 0x1f40 : 0);
 	dad = x1 % 16;
 	// line pattern
 	pc98_gdc[GDC_SLAVE].set_textw(((uint16_t)byte_reverse(mem_readb(ucw + 0x20)) << 8) | byte_reverse(mem_readb(ucw + 0x21)));
@@ -3939,10 +3948,10 @@ static void PC98_INT18_DrawShape(void)
 		d = mem_readw(ucw + 0x1c) - 1;
 		d2 = d >> 1;
 		dm = mem_readw(ucw + 0x1a);
-		if((reg_ch & 0x30) == 0x30) {
+		if(PC98_INT18_AllPlanes()) {
 			uint8_t plane = mem_readb(ucw + 0x00);
 			uint32_t offset = 0x4000;
-			for(uint8_t bit = 1 ; bit <= 4 ; bit <<= 1) {
+			for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
 				pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
 				pc98_gdc[GDC_SLAVE].set_vectw(0x20, dir, dc, d, d2, 0x3fff, dm);
 				pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);
@@ -3961,10 +3970,10 @@ static void PC98_INT18_DrawShape(void)
 		y2 = mem_readw(ucw + 0x18);
 		if(type == 0x01) {
 			// line
-			if((reg_ch & 0x30) == 0x30) {
+			if(PC98_INT18_AllPlanes()) {
 				uint8_t plane = mem_readb(ucw + 0x00);
 				uint32_t offset = 0x4000;
-				for(uint8_t bit = 1 ; bit <= 4 ; bit <<= 1) {
+				for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
 					pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
 					pc98_gdc[GDC_SLAVE].set_vectl(x1, y1, x2, y2);
 					pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);
@@ -4010,10 +4019,10 @@ static void PC98_INT18_DrawShape(void)
 				d = (d >> 1) & 0x3fff;
 				break;
 			}
-			if((reg_ch & 0x30) == 0x30) {
+			if(PC98_INT18_AllPlanes()) {
 				uint8_t plane = mem_readb(ucw + 0x00);
 				uint32_t offset = 0x4000;
-				for(uint8_t bit = 1 ; bit <= 4 ; bit <<= 1) {
+				for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
 					pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
 					pc98_gdc[GDC_SLAVE].set_vectw(0x40, dir, 3, d, d2, 0xffff, d);
 					pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);
@@ -4056,15 +4065,14 @@ static void PC98_INT18_DrawText(void)
 	dir = mem_readb(ucw + 0x03);
 	x1 = mem_readw(ucw + 0x08);
 	y1 = mem_readw(ucw + 0x0a);
-	if((reg_ch & 0xc0) == 0x40) {
-		y1 += 200;
-	}
-	ead = (y1 * 40) + (x1 >> 4);
+	/* 640x200 in the second half of G-RAM: the BIOS adds 1F40h to the start address only, the
+	 * coordinates (and so the line direction and length) stay as given (PC-9821 BIOS ROM) */
+	ead = (y1 * 40) + (x1 >> 4) + (((reg_ch & 0xc0) == 0x40) ? 0x1f40 : 0);
 	dad = x1 % 16;
-	if((reg_ch & 0x30) == 0x30) {
+	if(PC98_INT18_AllPlanes()) {
 		uint8_t plane = mem_readb(ucw + 0x00);
 		uint32_t offset = 0x4000;
-		for(uint8_t bit = 1 ; bit <= 4 ; bit <<= 1) {
+		for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
 			pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
 			pc98_gdc[GDC_SLAVE].set_vectw(0x10, dir, dc, d, 0, 0, 0);
 			pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);

@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98 BIOS: INT 18h AH=47h/48h/49h draw lines and boxes correctly in the
+    second G-RAM half and use only 3 planes in 8-color mode.
   - [AI] PC-98 BIOS: INT 18h AH=42h stores the display mode in 0597h in the encoding
     of AH=30h/31h; CH=40h and CH=80h were swapped.
   - [AI] PC-98 BIOS, checked against a PC-9821 BIOS ROM: INT 18h AH=10h no longer
