@@ -300,64 +300,57 @@ static scancode_tbl scan_to_scanascii_pc98[0x80] = {
     {   none,   none,   none,   none,   none,   none }  /* 7f      */
 };
 
+/* Key code for scan code sc in shift state st (bits as in 053Ah: 0 SHIFT, 1 CAPS, 2 KANA, 3 GRPH, 4 CTRL),
+ * following the PC-98 BIOS rules: CTRL over GRPH over KANA, CAPS only affects the letters. 0 = no key. */
+static uint16_t PC98_KeyForState(unsigned int sc,unsigned int st) {
+    const scancode_tbl &e = scan_to_scanascii_pc98[sc & 0x7Fu];
+
+    if (st & 0x10u) return e.control;
+    if (st & 0x08u) return e.alt;
+    if ((st & 0x05u) == 0x05u) return e.kana_shift;
+    if (st & 0x04u) return e.kana;
+    if ((sc >= 0x10 && sc <= 0x19) || (sc >= 0x1d && sc <= 0x25) || (sc >= 0x29 && sc <= 0x2f))
+        return ((st ^ (st >> 1u)) & 1u) ? e.shift : e.normal; /* SHIFT xor CAPS */
+    return (st & 1u) ? e.shift : e.normal;
+}
+
 void BIOSKEY_PC98_Write_Tables(void) {
-	unsigned int i;
 	Bitu o = Real2Phys(BIOS_PC98_KEYBOARD_TRANSLATION_LOCATION);
 
 	/* Assume this function will not be called unless BIOS_PC98_KEYBOARD_TRANSLATION_LOCATION points to ROM BIOS.
-	 * It's actually not exactly a 1:1 mapping, the empty range between 0x56-0x61 is skipped according to the
-	 * tables on real hardware. On real hardware the tables are noticeably 0x60 (not 0x80) bytes apart from each other.
-	 * Special processing is done for the shift state keys that do not involve the table. */
+	 * Ten tables 0x60 bytes apart, in the order of the offset table at FD80:0E28: shift states 0-7 (SHIFT, CAPS
+	 * and KANA combinations), then GRPH, then CTRL. Each table is indexed by the scan code, except that scan
+	 * codes 0x62-0x6B (F1-F10) are at 0x56-0x5F. The entries are the low byte of the key code (ASCII), but the
+	 * scan code (the high byte) for XFER, NFER, HOME/CLR and the function keys since those change it. 0xFF
+	 * means no key, which includes VF1-VF4 because the BIOS handles VF1-VF5 in code (PC-9821 BIOS ROM). */
+	static const unsigned char states[10] = { 0,1,2,3,4,5,6,7,0x08,0x10 };
+	for (unsigned int t=0;t < 10;t++,o += 0x60) {
+		for (unsigned int i=0;i < 0x60;i++) {
+			const unsigned int sc = (i < 0x56) ? i : (i + 0xC);
+			const uint16_t v = (sc >= 0x52 && sc <= 0x56) ? 0 : PC98_KeyForState(sc,states[t]);
+			unsigned char b;
 
-	/* [0] Normal */
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].normal);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].normal); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
+			if (v == 0)
+				b = 0xFF;
+			else if (sc == 0x35 || sc == 0x3E || sc == 0x51 || sc >= 0x62)
+				b = (unsigned char)(v >> 8u);
+			else
+				b = (unsigned char)(v & 0xFFu);
 
-	/* [1] Shift */
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].shift);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].shift); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
+			phys_writeb(o+i,b);
+		}
+	}
+}
 
-	/* [2] Caps */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].shift);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].shift); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
+/* Point 0522h at the translation table for the shift state in 053Ah, as the BIOS does on every shift key
+ * (PC-9821 BIOS ROM): GRPH or CTRL use the GRPH or CTRL table (CTRL wins), otherwise the state picks one of
+ * the first eight tables. */
+void PC98_BIOS_KeyboardSelectTable(void) {
+	const unsigned int st = mem_readb(0x53A);
+	unsigned int t = st & 7u;
 
-	/* [3] Shift+Caps */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].normal);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].normal); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
-
-	/* [4] Kana */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].normal);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].normal); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
-
-	/* [5] Kana+Shift */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].shift);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].shift); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
-
-	/* [6] Kana+Caps */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].shift);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].shift); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
-
-	/* [7] Kana+Shift+Caps */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].normal);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].normal); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
-
-	/* [8] Graph (Alt) */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].normal);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].normal); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
-
-	/* [9] Control */ //FIXME
-	for (i=0x00;i < 0x56;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i].shift);
-	for (i=0x62;i < 0x6C;i++) phys_writeb(o+i,scan_to_scanascii_pc98[i-0xC].shift); /* NTS: 0x62-0x0C = 0x56, 10 codes fill 0x56-0x5F. 0x60-0x56 = 0x0A (10). 0x60 bytes total */
-	o += 0x60;
+	if (st & 0x18u) t = (st & 0x10u) ? 9u : 8u;
+	mem_writew(0x522,(uint16_t)(Real2Phys(BIOS_PC98_KEYBOARD_TRANSLATION_LOCATION) - 0xFD800u + (t * 0x60u)));
 }
 
 std::queue <uint16_t>over_key_buffer;
@@ -964,7 +957,9 @@ static Bitu IRQ1_Handler_PC98(void) {
          *    bit[1] = CAPS engaged
          *    bit[0] = SHIFT is down
          */
-        uint8_t modflags = mem_readb(0x52A + 0xE);
+        /* The shift state byte 053Ah is kept by the BIOS on its own (see below), not copied from the bitmap,
+         * so a program that changes it (for example to clear KANA) is followed, as on a real BIOS */
+        uint8_t modflags = mem_readb(0x53A);
 
         bool shift = modflags & 0x01; //bit 0
         bool caps = modflags & 0x02;  //bit 1
@@ -987,9 +982,23 @@ static Bitu IRQ1_Handler_PC98(void) {
                 c &= ~b;
 
             mem_writeb(o,c);
+        }
 
-            /* mirror CTRL+GRAPH+KANA+CAPS+SHIFT at 0x53A which is returned by INT 18h AH=2 */
-            if (o == 0x538) mem_writeb(0x53A,c);
+        /* SHIFT, CAPS, KANA, GRPH and CTRL (70h-74h): the BIOS sets or clears the bit in the shift state byte
+         * 053Ah, points 0522h at the translation table for the new state and keeps CAPS and KANA in memory
+         * switch 6 bits 6-7 (PC-9821 BIOS ROM). CAPS and KANA are locking keys: make when locked, break when
+         * released. */
+        if (sc_8251 >= 0x70 && sc_8251 <= 0x74) {
+            const unsigned char bit = 1u << (sc_8251 - 0x70u);
+            if (pressed) modflags |= bit;
+            else modflags &= ~bit;
+            mem_writeb(0x53A,modflags);
+            PC98_BIOS_KeyboardSelectTable();
+            {
+                extern unsigned char pc98_mem_msw_m[8];
+                pc98_mem_msw_m[5/*MSW6*/] = (unsigned char)((pc98_mem_msw_m[5] & 0x3Fu) |
+                    ((modflags & 0x02u) ? 0x40u : 0x00u) | ((modflags & 0x04u) ? 0x80u : 0x00u));
+            }
         }
 
         /* NOTES:

@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98 BIOS: the shift keys update 053Ah, point 0522h at the translation
+    table for the new shift state and keep CAPS and KANA in memory switch 6. The
+    translation tables in ROM now hold the CAPS, KANA, GRPH and CTRL tables.
   - [AI] PC-98 BIOS: the key buffer goes by the key count at 0528h, 16 keys at most,
     and the count is a byte.
   - [AI] PC-98 keyboard, checked against a PC-9821 BIOS ROM: CTRL takes precedence
