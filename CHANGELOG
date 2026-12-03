@@ -1,4 +1,8 @@
 Next version:
+  - [AI] PC-98: PEGC 256-color plane mode (E0100h bit 0 = 1): the EGC-like access to
+    the 8 bit planes at A8000h-B7FFFh with ROP, colors, mask, pattern register and
+    shifter. The 256-color driver of Windows 3.1 for the PC-9821 (PEGCV8.DRV) now
+    draws correctly.
   - [AI] ATI Mach8 with 512KB: 640x480 with 256 colors for 8514/A programs, in two
     banks of 4 planes (MEM_CNTL PLANE_SELECT).
   - [AI] ATI Mach8: a CMD write (9AE8h) sets the line bits of LINEDRAW_OPT (A2EEh),

@@ -1017,6 +1017,9 @@ extern unsigned int vbe_window_size;
  *       and EGC functions as it would in 16-color mode, but draws bitmaps using the
  *       LFB. The picture is wrong EXCEPT when Windows icons and bitmaps are drawn.
  *
+ *       Now emulated (vga_memory.cpp, PEGC plane mode): the planes are the bits of the packed pixels, byte n of
+ *       the A8000h window is pixels 8n to 8n+7, so the LFB and the display stay as in packed mode.
+ *
  *       256-color packed mode will be retained as direct LFB mapping from the start of
  *       graphics RAM.
  *

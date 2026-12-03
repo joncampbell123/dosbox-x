@@ -204,9 +204,15 @@ bool pc98_pegc_linear_framebuffer_enabled(void) {
 }
 
 // TODO: This code may have to handle 16-bit MMIO reads
+void pc98_pegc_plane_reinit(void);
+uint8_t pc98_pegc_pattern_read(unsigned int reg);
+void pc98_pegc_pattern_write(unsigned int reg,uint8_t val);
+
 uint8_t pc98_pegc_mmio_read(unsigned int reg) {
 	if (reg >= 0x200)
 		return 0x00;
+	if (reg >= 0x120 && reg < 0x1A0) /* plane mode pattern register */
+		return pc98_pegc_pattern_read(reg);
 
 	return pc98_pegc_mmio[reg];
 }
@@ -233,17 +239,11 @@ void pc98_pegc_mmio_write(unsigned int reg,uint8_t val) {
 		case 0x007: // unknown (WORD size write seen by bank switched (battle skin) and LFB (DOOM, DOOM2) games)
 			// ignore
 			break;
-		case 0x100: // 256-color memory access  (0=packed  1=planar)
-			// WE DO NOT SUPPORT 256-planar MEMORY ACCESS AT THIS TIME!
-			// FUTURE SUPPORT IS PLANNED.
-			// ignore
+		case 0x100: // 256-color memory access  (0=packed  1=planar, see the PEGC plane mode code below)
 			if (enable_pc98_256color_planar) {
 				val &= 1;
-				if (val & 1) {
+				if (val & 1)
 					pc98_gdc_vramop |= (1 << VOPBIT_PEGC_PLANAR);
-					LOG_MSG("PC-98 PEGC warning: Guest application/OS attempted to enable "
-							"256-color planar mode, which is not yet fully functional");
-				}
 				else {
 					pc98_gdc_vramop &= ~(1 << VOPBIT_PEGC_PLANAR);
 				}
@@ -267,7 +267,42 @@ void pc98_pegc_mmio_write(unsigned int reg,uint8_t val) {
 			// FIXME: One PC-9821 laptop seems to allow bit 0 and bit 1 to be set.
 			//        What does bit 1 control?
 			break;
+		case 0x101: // upper halves of word writes to E0100h and E0102h (Windows 3.1's PEGCV8.DRV)
+		case 0x103:
+			break;
+		/* plane mode (E0100h bit 0 = 1), see the PEGC plane mode code below */
+		case 0x104: // access plane, bit = 1: plane not written
+		case 0x105:
+		case 0x10A: // bit 0: VRAM reads return "pixel equals color 1"
+		case 0x10B:
+		case 0x10C: // mask, bits 15-0 (31-0 with E010Eh for 32-bit access)
+		case 0x10D:
+		case 0x10E:
+		case 0x10F:
+		case 0x114: // color 1
+		case 0x115:
+		case 0x116:
+		case 0x117:
+		case 0x118: // color 2
+		case 0x119:
+		case 0x11A:
+		case 0x11B:
+			pc98_pegc_mmio[reg] = val;
+			break;
+		case 0x108: // mode and ROP
+		case 0x109:
+		case 0x110: // bit length - 1
+		case 0x111:
+		case 0x112: // shift when reading
+		case 0x113: // shift when writing
+			pc98_pegc_mmio[reg] = val;
+			pc98_pegc_plane_reinit();
+			break;
 		default:
+			if (reg >= 0x120 && reg < 0x1A0) {
+				pc98_pegc_pattern_write(reg,val);
+				break;
+			}
 			LOG_MSG("PC-98 PEGC warning: Unhandled write to %xh val %xh",reg+0xE0000u,val);
 			break;
 	}
@@ -1671,37 +1706,234 @@ class VGA_PC98_256MMIO_PageHandler : public PageHandler {
 		}
 };
 
-// A8000h-B7FFFh is 256-color planar (????)
-// I don't THINK the bank switching registers have any effect. Not sure.
-// However it makes sense to make it a 64KB region because 8 planes x 64KB = 512KB of RAM. Right?
-// By the way real PEGC hardware seems to prefer WORD (16-bit) sized read/write aligned on WORD boundaries.
-// In fact Windows 3.1's 256-color driver never uses byte-sized read/write in this planar mode.
+/* PC-9821 PEGC 256-color plane mode (E0100h bit 0 = 1): A8000h-B7FFFh (A8000h-AFFFFh in 2-screen mode) accesses the
+ * 8 bit planes of the 256-color VRAM in the way of the EGC. Byte n of the window holds pixels 8n to 8n+7 (bit 7 is the
+ * leftmost), pixel p is byte p of the packed VRAM that packed mode and the linear framebuffer show, its bits are the
+ * 8 planes. So the emulation works per pixel: the source, destination, pattern and colors are pixel bytes and plane n
+ * is bit n of each.
+ *
+ * Registers (satotomi, "Technical Talk: PEGC", 2017, and "PC-9821 Graphic function (PEGC)"):
+ *   E0104h       access plane, bit n = 1: plane n is not written (EGC 4A0h)
+ *   E0108h       bit 15: layout of the pattern register at E0120h (0: 8 planes, 1: a byte for each pixel)
+ *                bit 13: VRAM reads load the pattern register (bit 8 must be 0)
+ *                bit 12: 0: source bit 1 sets, 0 clears the access planes, 1: raster operation of bits 11-0
+ *                bits 11-10: third operand of the ROP: 00 pattern register, 01 color 2, 10 color 1,
+ *                            11 color 1 for the terms with S, color 2 for the terms with not S
+ *                bit 9: shift direction, 0 ascending, 1 descending (EGC 4ACh bit 12)
+ *                bit 8: source, 0: VRAM data read before (through the shifter), 1: CPU data
+ *                bits 7-0: ROP, minterms as the EGC (bit 7 S&D&P ... bit 0 ~S&~D&~P)
+ *   E010Ah       bit 0: VRAM reads return 1 for pixels equal to color 1 in the access planes
+ *   E010Ch       mask, bit = 0: pixel not written (EGC 4A8h), E010Eh the upper half for 32-bit access
+ *   E0110h       bit length - 1 of the shifter (EGC 4AEh)
+ *   E0112h/3h    shift when reading/writing, 5 bits (EGC 4ACh bits 3-0 and 7-4)
+ *   E0114h/8h    color 1 (EGC 4A6h), color 2 (EGC 4AAh)
+ *   E0120h-      pattern register, 32 pixels: E0120h+4n plane n (bit 15 of E0108h = 0) or E0120h+4n pixel n (= 1)
+ * The shifter is a stream of pixels like the EGC's: reads (or CPU data) go in, the first one after a register write
+ * skipping the read shift, writes take them out, the first one after the write shift. A write that finds too few
+ * pixels in it is not done ("PC-9821 Graphic function", E0112h). */
+static struct pc98_pegc_plane_state {
+	uint8_t         pattern[32] = {};
+	uint8_t         fifo[256] = {};
+	unsigned int    fifo_head = 0,fifo_count = 0;
+	unsigned int    remain = 16,src_skip = 0,dst_skip = 0;
+} pegcp;
+
+static inline unsigned int pegc_reg16(const unsigned int reg) {
+	return pc98_pegc_mmio[reg] | ((unsigned int)pc98_pegc_mmio[reg+1u] << 8u);
+}
+
+void pc98_pegc_plane_reinit(void) {
+	pegcp.fifo_head = pegcp.fifo_count = 0;
+	pegcp.remain = (pegc_reg16(0x110) & 0xFFFu) + 1u;
+	pegcp.src_skip = pc98_pegc_mmio[0x112] & 0x1Fu;
+	pegcp.dst_skip = pc98_pegc_mmio[0x113] & 0x1Fu;
+}
+
+uint8_t pc98_pegc_pattern_read(unsigned int reg) {
+	reg -= 0x120u;
+	if (pc98_pegc_mmio[0x109] & 0x80u) /* a byte for each pixel */
+		return ((reg & 3u) == 0u) ? pegcp.pattern[reg >> 2u] : 0u;
+
+	if (reg >= 0x20u) return 0;
+	const unsigned int plane = reg >> 2u,k = reg & 3u; /* byte k: pixels 8k to 8k+7, bit 7 the leftmost */
+	uint8_t r = 0;
+	for (unsigned int j=0;j < 8u;j++) r |= (uint8_t)(((pegcp.pattern[k*8u+j] >> plane) & 1u) << (7u - j));
+	return r;
+}
+
+void pc98_pegc_pattern_write(unsigned int reg,uint8_t val) {
+	reg -= 0x120u;
+	if (pc98_pegc_mmio[0x109] & 0x80u) {
+		if ((reg & 3u) == 0u) pegcp.pattern[reg >> 2u] = val;
+		return;
+	}
+
+	if (reg >= 0x20u) return;
+	const unsigned int plane = reg >> 2u,k = reg & 3u;
+	for (unsigned int j=0;j < 8u;j++) {
+		uint8_t &px = pegcp.pattern[k*8u+j];
+		px = (uint8_t)((px & ~(1u << plane)) | (((val >> (7u - j)) & 1u) << plane));
+	}
+}
+
+/* VRAM for plane mode: pixel 0 of the drawing screen */
+static inline uint8_t *pegc_plane_vram(void) {
+	unsigned int ofs = PC98_VRAM_GRAPHICS_OFFSET;
+	/* 2-screen mode (port 6Ah 68h): port A6h selects the second 256KB as the drawing screen */
+	if (!pc98_256kb_boundary && (pc98_gdc_vramop & (1 << VOPBIT_ACCESS))) ofs += PC98_VRAM_PAGEFLIP256_SIZE;
+	return vga.mem.linear + ofs;
+}
+
+static inline unsigned int pegc_plane_offset(const PhysPt addr) {
+	return (PAGING_GetPhysicalAddress(addr) - 0xA8000u) & (pc98_256kb_boundary ? 0xFFFFu : 0x7FFFu);
+}
+
+/* pixel i of an access (0 = leftmost) in a mask, data or pattern value laid out as VRAM: byte i/8, bit 7-(i%8) */
+static inline bool pegc_bit(const uint32_t v,const unsigned int i) {
+	return ((v >> ((i & ~7u) + (7u - (i & 7u)))) & 1u) != 0u;
+}
+
+static inline uint32_t pegc_setbit(const unsigned int i) {
+	return 1u << ((i & ~7u) + (7u - (i & 7u)));
+}
+
+static inline uint8_t pegc_rop(const unsigned int mode,const uint8_t s,const uint8_t d,const uint8_t pat) {
+	const uint8_t c1 = pc98_pegc_mmio[0x114],c2 = pc98_pegc_mmio[0x118];
+	uint8_t ph,pl; /* third operand of the terms with S and with not S */
+	switch ((mode >> 10u) & 3u) {
+		case 0:  ph = pl = pat; break;
+		case 1:  ph = pl = c2; break;
+		case 2:  ph = pl = c1; break;
+		default: ph = c1; pl = c2; break;
+	}
+	uint8_t r = 0;
+	if (mode & 0x80u) r |= (uint8_t)( s &  d &  ph);
+	if (mode & 0x40u) r |= (uint8_t)( s &  d & ~ph);
+	if (mode & 0x20u) r |= (uint8_t)( s & ~d &  ph);
+	if (mode & 0x10u) r |= (uint8_t)( s & ~d & ~ph);
+	if (mode & 0x08u) r |= (uint8_t)(~s &  d &  pl);
+	if (mode & 0x04u) r |= (uint8_t)(~s &  d & ~pl);
+	if (mode & 0x02u) r |= (uint8_t)(~s & ~d &  pl);
+	if (mode & 0x01u) r |= (uint8_t)(~s & ~d & ~pl);
+	return r;
+}
+
+/* the shifter: pixels in stream order, left to right or (descending) right to left */
+static inline void pegc_shift_in(const uint8_t *px,const unsigned int n,const bool desc) {
+	for (unsigned int k=0;k < n;k++) {
+		const uint8_t v = px[desc ? (n - 1u - k) : k];
+		if (pegcp.src_skip != 0u) { pegcp.src_skip--; continue; }
+		if (pegcp.fifo_count < sizeof(pegcp.fifo)) {
+			pegcp.fifo[(pegcp.fifo_head + pegcp.fifo_count) % sizeof(pegcp.fifo)] = v;
+			pegcp.fifo_count++;
+		}
+	}
+}
+
+/* fills src[] and valid[] (by pixel position) for a write of n pixels, false if nothing is written */
+static inline bool pegc_shift_out(uint8_t *src,bool *valid,const unsigned int n,const bool desc) {
+	for (unsigned int i=0;i < n;i++) valid[i] = false;
+	if (pegcp.dst_skip >= n) { pegcp.dst_skip -= n; return false; }
+
+	const unsigned int skip = pegcp.dst_skip;
+	unsigned int need = n - skip;
+	if (need > pegcp.remain) need = pegcp.remain;
+	if (pegcp.fifo_count < need) return false; /* not enough data yet: the write is not done */
+
+	for (unsigned int k=skip;k < skip+need;k++) {
+		const unsigned int i = desc ? (n - 1u - k) : k;
+		src[i] = pegcp.fifo[pegcp.fifo_head];
+		valid[i] = true;
+		pegcp.fifo_head = (pegcp.fifo_head + 1u) % sizeof(pegcp.fifo);
+		pegcp.fifo_count--;
+	}
+	pegcp.dst_skip = 0;
+	pegcp.remain -= need;
+	if (pegcp.remain == 0u) pc98_pegc_plane_reinit();
+	return true;
+}
+
+/* read of nbytes (1, 2 or 4) at window offset o */
+static uint32_t pegc_plane_read(const unsigned int o,const unsigned int nbytes) {
+	uint8_t * const vram = pegc_plane_vram();
+	const unsigned int mode = pegc_reg16(0x108),n = nbytes * 8u;
+	const uint8_t ap = (uint8_t)~pc98_pegc_mmio[0x104],c1 = pc98_pegc_mmio[0x114];
+	const unsigned int pbase = (nbytes == 1u) ? ((o & 1u) * 8u) : 0u; /* pattern position of the first pixel */
+	uint8_t px[32];
+	uint32_t r = 0;
+
+	for (unsigned int i=0;i < n;i++) {
+		px[i] = vram[(o * 8u + i) & 0x7FFFFu];
+		if (pc98_pegc_mmio[0x10A] & 1u) { /* compare with color 1 */
+			if (((px[i] ^ c1) & ap) == 0u) r |= pegc_setbit(i);
+		}
+		else if (px[i] & 1u) /* undefined on the real hardware, plane 0 here */
+			r |= pegc_setbit(i);
+	}
+
+	if (!(mode & 0x100u)) {
+		if (mode & 0x2000u)
+			for (unsigned int i=0;i < n;i++) pegcp.pattern[(pbase + i) & 31u] = px[i];
+		pegc_shift_in(px,n,(mode & 0x200u) != 0u);
+	}
+	return r;
+}
+
+/* write of nbytes (1, 2 or 4) at window offset o */
+static void pegc_plane_write(const unsigned int o,const uint32_t val,const unsigned int nbytes) {
+	uint8_t * const vram = pegc_plane_vram();
+	const unsigned int mode = pegc_reg16(0x108),n = nbytes * 8u;
+	const bool desc = (mode & 0x200u) != 0u;
+	const uint8_t ap = (uint8_t)~pc98_pegc_mmio[0x104];
+	const unsigned int pbase = (nbytes == 1u) ? ((o & 1u) * 8u) : 0u;
+	uint32_t mask = pc98_pegc_mmio[0x10C] | ((uint32_t)pc98_pegc_mmio[0x10D] << 8u) |
+		((uint32_t)pc98_pegc_mmio[0x10E] << 16u) | ((uint32_t)pc98_pegc_mmio[0x10F] << 24u);
+	if (nbytes == 1u) mask = (mask >> ((o & 1u) * 8u)) & 0xFFu;
+	else if (nbytes == 2u) mask &= 0xFFFFu;
+
+	uint8_t src[32];
+	bool valid[32];
+
+	if (mode & 0x100u) { /* CPU data, the same for all planes, through the shifter */
+		uint8_t px[32];
+		for (unsigned int i=0;i < n;i++) px[i] = pegc_bit(val,i) ? 0xFFu : 0x00u;
+		pegc_shift_in(px,n,desc);
+	}
+	if (!pegc_shift_out(src,valid,n,desc)) return;
+
+	vga_vram_write_trigger_update();
+	for (unsigned int i=0;i < n;i++) {
+		if (!valid[i] || !pegc_bit(mask,i)) continue;
+		uint8_t &d = vram[(o * 8u + i) & 0x7FFFFu];
+		const uint8_t r = (mode & 0x1000u) ? pegc_rop(mode,src[i],d,pegcp.pattern[(pbase + i) & 31u]) : src[i];
+		d = (uint8_t)((d & ~ap) | (r & ap));
+	}
+}
+
 class VGA_PC98_256Planar_PageHandler : public PageHandler {
 	public:
 		VGA_PC98_256Planar_PageHandler() : PageHandler(PFLAG_NOCODE) {}
 		uint8_t readb(PhysPt addr) override {
-			(void)addr;
-
-			// LOG_MSG("PEGC 256-color planar warning: Readb from %lxh",(unsigned long)addr);
-			return (uint8_t)(~0);
+			return (uint8_t)pegc_plane_read(pegc_plane_offset(addr),1);
 		}
 		void writeb(PhysPt addr,uint8_t val) override {
-			(void)addr;
-			(void)val;
-
-			// LOG_MSG("PEGC 256-color planar warning: Writeb to %lxh val %02xh",(unsigned long)addr,(unsigned int)val);
+			pegc_plane_write(pegc_plane_offset(addr),val,1);
 		}
 		uint16_t readw(PhysPt addr) override {
-			(void)addr;
-
-			// LOG_MSG("PEGC 256-color planar warning: Readw from %lxh",(unsigned long)addr);
-			return (uint16_t)(~0);
+			if (addr & 1u) return (uint16_t)(readb(addr) | (readb(addr+1u) << 8u));
+			return (uint16_t)pegc_plane_read(pegc_plane_offset(addr),2);
 		}
 		void writew(PhysPt addr,uint16_t val) override {
-			(void)addr;
-			(void)val;
-
-			// LOG_MSG("PEGC 256-color planar warning: Writew to %lxh val %04xh",(unsigned long)addr,(unsigned int)val);
+			if (addr & 1u) { writeb(addr,(uint8_t)val); writeb(addr+1u,(uint8_t)(val >> 8u)); return; }
+			pegc_plane_write(pegc_plane_offset(addr),val,2);
+		}
+		uint32_t readd(PhysPt addr) override {
+			if (addr & 3u) return (uint32_t)readw(addr) | ((uint32_t)readw(addr+2u) << 16u);
+			return pegc_plane_read(pegc_plane_offset(addr),4);
+		}
+		void writed(PhysPt addr,uint32_t val) override {
+			if (addr & 3u) { writew(addr,(uint16_t)val); writew(addr+2u,(uint16_t)(val >> 16u)); return; }
+			pegc_plane_write(pegc_plane_offset(addr),val,4);
 		}
 };
 
@@ -2647,7 +2879,7 @@ void VGA_SetupHandlers(void) {
 
 		if (pc98_gdc_vramop & (1 << VOPBIT_VGA)) {
 			if (pc98_gdc_vramop & (1 << VOPBIT_PEGC_PLANAR)) {
-				MEM_SetPageHandler(             VGA_PAGE_A0 + 0x08, 0x10, &vgaph.pc98_256planar );/* A8000-B7FFFh planar graphics (???) */
+				MEM_SetPageHandler(             VGA_PAGE_A0 + 0x08, 0x10, &vgaph.pc98_256planar );/* A8000-B7FFFh plane mode */
 				MEM_ResetPageHandler_Unmapped(  VGA_PAGE_A0 + 0x18, 0x08);                        /* B8000-BFFFFh graphics layer, not mapped */
 			}
 			else {
