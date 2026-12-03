@@ -1715,13 +1715,38 @@ bool XGA_HostDataPending(void) {
 	return xga.waitcmd.wait || XGA_ReadbackPending();
 }
 
+/* nibble being collected by a monochrome read, only used within XGA_StartReadback() */
+static bool xga_readback_group = false;
+static int xga_readback_gx = 0,xga_readback_gy = 0;
+
+/* Color reads return FFh outside of the scissors. Monochrome reads are not clipped: a pixel is 1 if all planes selected by
+ * RD_MASK are set, in bits 4-1 for X mod 4 = 0-3. In nibble mode (CMD bit 1) the pixels of a row within an aligned group of
+ * 4 share a byte. From the Mach32 guide (pages 8-22, 8-29, 8-47, 8-48). 86Box (vid_ati_mach8.c) has the reserved bit 0 set
+ * and takes every nibble mode read as monochrome, also done here. Without nibble mode PIX_CNTL bit 2 selects it, one byte
+ * for each pixel, that is only an interpretation of the guide. */
 static void XGA_ReadbackPoint(int x,int y) {
 	x &= 0xFFF;
 	y &= 0xFFF;
-	/* reads are not clipped, but a pixel inside the scissors sets INSIDE_SCISSOR as for drawing */
-	if (x >= (int)XGA_ScissorLow(xga.scissors.x1) && x <= xga.scissors.x2 && y >= (int)XGA_ScissorLow(xga.scissors.y1) && y <= xga.scissors.y2)
-		xga_inside_scissor = true;
-	xga_readback.push_back((uint8_t)XGA_GetPoint((Bitu)x,(Bitu)y));
+	/* a pixel inside the scissors sets INSIDE_SCISSOR as for drawing */
+	const bool inside = x >= (int)XGA_ScissorLow(xga.scissors.x1) && x <= xga.scissors.x2 &&
+		y >= (int)XGA_ScissorLow(xga.scissors.y1) && y <= xga.scissors.y2;
+	if (inside) xga_inside_scissor = true;
+
+	const bool nibble = (xga.curcommand & 2u) != 0;
+	if (!nibble && !(xga.pix_cntl & 4u)) {
+		xga_readback.push_back(inside ? (uint8_t)XGA_GetPoint((Bitu)x,(Bitu)y) : 0xFFu);
+		return;
+	}
+
+	const uint8_t mask = (uint8_t)XGA_ReadMask();
+	const bool set = ((uint8_t)XGA_GetPoint((Bitu)x,(Bitu)y) & mask) == mask;
+	if (!nibble || !xga_readback_group || xga_readback_gx != (x >> 2) || xga_readback_gy != y) {
+		xga_readback.push_back(0x01u);
+		xga_readback_group = true;
+		xga_readback_gx = x >> 2;
+		xga_readback_gy = y;
+	}
+	if (set) xga_readback.back() |= (uint8_t)(0x10u >> (x & 3));
 }
 
 static void XGA_StartReadback(Bitu val) {
@@ -1729,6 +1754,7 @@ static void XGA_StartReadback(Bitu val) {
 
 	xga_readback.clear();
 	xga_readback_pos = 0;
+	xga_readback_group = false;
 	xga_readback_16 = (val & 0x200u) != 0;
 	xga_readback_hifirst = xga_readback_16 && !(val & 0x1000u);
 

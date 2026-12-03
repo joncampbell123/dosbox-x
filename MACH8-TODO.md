@@ -83,7 +83,9 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       interrupts. CUR_X/CUR_Y after a vector line (CMD bit 3). Tested with a DOS program against the ATI
       strokes (C6EEh)
 - [ ] 8514/A short strokes in octant mode (CMD bit 3 clear) and with host data
-- [ ] Guide page 8-23: color host reads give FFh outside of the scissors, the emulation reads the pixels
+- [x] 8514/A color host reads give FFh outside of the scissors (guide page 8-22)
+- [ ] The same for reads with the ATI engine? The guide describes it for the 8514/A scissors only, 86Box does
+      not do it there
 
 - [x] 8514/A pattern registers (BEE8h functions 8 and 9, mix select 1), aligned to X mod 8 of the
       screen: hatched brushes
@@ -108,7 +110,14 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       1-2) and C (DP_CONFIG bit 1), from the Mach32 guide. Tested with a DOS program only: the example
       in the guide, a concave polygon with both engines. Which pixel of a row a boundary line draws is
       an inference (the last one, see XGA_Mach8PolyLine()). No Windows driver seen that uses them
-- [ ] CMD opcode 5 with host data or as a read; monochrome reads (PIX_CNTL bit 2, DP_CONFIG bit 2)
+- [x] Monochrome reads: 8514/A nibble mode (CMD bit 1; bit 0 of each byte set as in 86Box), DP_CONFIG bit 2.
+      Tested with a DOS program only, the expected values are from the guide. PIX_CNTL bit 2 without nibble
+      mode (a byte per pixel) is an interpretation, not tested
+- [ ] CMD opcode 5 with host data or as a read; 8514/A blits that read (opcode 6), Bresenham line reads
+- [ ] ATI monochrome host data for blits to the left: the guide has the leftmost pixel in the most
+      significant bit (page 9-42), the emulation always starts with that bit
+- [ ] 16-bit ATI color reads with an odd width: the emulation reads one pixel more in each row, 86Box
+      goes on with the next row ("measured on a real card")
 - [ ] PIX_TRANS as background color while the engine is idle
 
 - [x] ATI extended engine (xxEEh): linedraw (FEEEh, 9AEEh, A2EEh), DEST_X_START/END (A6EEh,

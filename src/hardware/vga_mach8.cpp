@@ -749,26 +749,43 @@ static void Mach8_BeginOp(bool line) {
 /* DP_CONFIG bit 0 clear: the pixels go to the host */
 static void Mach8_StartRead(void) {
 	const bool w16 = (mach8.dp_config & 0x200u) != 0;
+	/* READ_MODE: monochrome, a pixel is 1 if all planes selected by RD_MASK (not rotated) are set. 8 pixels per byte, the
+	 * next row follows without padding. The leftmost pixel is the most significant bit in both directions (Mach32 guide,
+	 * pages 8-47, 8-48 and 9-42). */
+	const bool mono = (mach8.dp_config & 4u) != 0;
+	unsigned int nbits = 0;
+	uint8_t bits = 0;
 	size_t n;
 
 	for (;;) {
 		n = 0;
 		while (m8op.x != m8op.xend) {
 			const int px = m8op.xstep < 0 ? (m8op.x - 1) : m8op.x;
-			m8_readback.push_back(Mach8_GetPixel(px,m8op.y));
+			if (mono) {
+				if (((Mach8_GetPixel(px,m8op.y) | ~*m8r.readmask) & 0xFFu) == 0xFFu)
+					bits |= (uint8_t)(m8op.xstep < 0 ? (1u << nbits) : (0x80u >> nbits));
+				if (++nbits == 8u) {
+					m8_readback.push_back(bits);
+					nbits = 0;
+					bits = 0;
+				}
+			}
+			else m8_readback.push_back(Mach8_GetPixel(px,m8op.y));
 			if (px >= Mach8_Signed12(*m8r.scissor_x1) && px <= Mach8_Signed12(*m8r.scissor_x2) &&
 				m8op.y >= Mach8_Signed12(*m8r.scissor_y1) && m8op.y <= Mach8_Signed12(*m8r.scissor_y2))
 				xga_inside_scissor = true;
 			m8op.x += m8op.xstep;
 			n++;
 		}
-		if (w16 && (n & 1u))
+		if (!mono && w16 && (n & 1u))
 			m8_readback.push_back(Mach8_GetPixel(m8op.xstep < 0 ? (m8op.x - 1) : m8op.x,m8op.y));
 		if (m8op.ystep == 0) break;
 		m8op.y += m8op.ystep;
 		m8op.x = m8op.xstart;
 		if (m8op.y == m8op.yend) break;
 	}
+	if (nbits != 0) m8_readback.push_back(bits);
+	if (mono && w16 && (m8_readback.size() & 1u)) m8_readback.push_back(0);
 	Mach8_StoreCur(m8op.x,m8op.y);
 }
 

@@ -1,4 +1,6 @@
 Next version:
+  - [AI] ATI Mach8: monochrome reads through PIX_TRANS (8514/A and ATI
+    engine). 8514/A color reads return FFh outside of the scissors.
   - [AI] ATI Mach8: 8514/A short strokes (9EE8h) are drawn, and the current
     position after a vector line is right. Invalid I/O status and interrupt.
   - [AI] ATI Mach8: the setup EEPROM can be read and written through the
