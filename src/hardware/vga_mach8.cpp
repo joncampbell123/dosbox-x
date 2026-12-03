@@ -285,6 +285,37 @@ static bool Mach8_FIFOLocked(void) {
 	return (mach8.subsys_stat_irq & 0x04u) != 0;
 }
 
+/* A write to the command FIFO, true if it is to be executed now. FIFO test (LOCAL_CNTL bit 4, the Graphics Ultra BIOS does
+ * it at POST): the writes stay in the FIFO and are read back with 3AEEh and 1AEEh. The tag has bits 10-14 of the port and
+ * bit 0 for an ATI register, as the BIOS expects them. Bit 1 is not part of it, here it is set for a byte write. */
+static bool Mach8_FIFOWrite(Bitu port,Bitu val,Bitu len) {
+	if (Mach8_FIFOLocked()) return false;
+	if (!(mach8.local_cntl & 0x10u)) return true;
+	if (port & 1u) return false; /* high bytes alone are not used */
+	if (mach8.fifo_count < 16u) {
+		mach8.fifo_tag[mach8.fifo_count] = (uint16_t)((port & 0x7C00u) | ((port & 4u) ? 1u : 0u) | (len == 1 ? 2u : 0u));
+		mach8.fifo_data[mach8.fifo_count] = (uint16_t)val;
+		mach8.fifo_count++;
+	}
+	else Mach8_SetIRQStatus(0x04u); /* INVALID_IO: FIFO overrun */
+	return false;
+}
+
+/* End of the FIFO test: the engine takes what is left in the FIFO. An inference, 86Box does the same. */
+static void Mach8_FIFORun(void) {
+	const unsigned int n = mach8.fifo_count;
+	uint16_t tag[16],data[16];
+
+	memcpy(tag,mach8.fifo_tag,sizeof(tag));
+	memcpy(data,mach8.fifo_data,sizeof(data));
+	mach8.fifo_count = 0;
+	for (unsigned int i=0;i < n;i++) {
+		const Bitu port = 0x8000u | (tag[i] & 0x7C00u) | ((tag[i] & 1u) ? 0xEEu : 0xE8u) | 0x200u;
+		if (tag[i] & 2u) IO_WriteB(port,(uint8_t)data[i]);
+		else IO_WriteW(port,data[i]);
+	}
+}
+
 /* an engine operation is finished */
 static void Mach8_EngineDone(void) {
 	Mach8_SetIRQStatus((uint16_t)(0x08u | (xga_inside_scissor ? 0x02u : 0x00u)));
@@ -318,6 +349,7 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			if ((v & 0xC000u) == 0x8000u) {
 				Mach8_EngineReset();
 				XGA_Mach8CancelHostData();
+				mach8.fifo_count = 0; /* "Engine & FIFO reset" */
 				mach8.subsys_stat_irq &= (uint16_t)~0x04u; /* the guide: a reset unlocks the FIFO after invalid I/O */
 			}
 			mach8.subsys_cntl = v;
@@ -347,7 +379,7 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 		case 0x6AEE: mach8.max_waitstates = v; return;
 		case 0x32EE: /* LOCAL_CNTL */
 			mach8.local_cntl = v;
-			if (!(v & 0x10u)) mach8.fifo_count = 0;
+			if (!(v & 0x10u)) Mach8_FIFORun();
 			return;
 		case 0x36EE: mach8.fifo_opt = v; return;
 		case 0x7AEE: /* EXT_GE_CONFIG */
@@ -397,7 +429,7 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 			break;
 		case 0x9AEE: r = (1u << mach8.fifo_count) - 1u; break; /* EXT_FIFO_STATUS: empty, except in the FIFO test */
 		case 0x32EE: r = mach8.local_cntl; break;
-		case 0x3AEE: r = mach8.fifo_count ? mach8.fifo_tag[0] : 0u; break; /* FIFO_TEST_TAG */
+		case 0x3AEE: r = mach8.fifo_count ? (mach8.fifo_tag[0] & ~2u) : 0u; break; /* FIFO_TEST_TAG */
 		case 0x1AEE: /* FIFO_TEST_DATA, takes the entry out */
 			r = 0;
 			if (mach8.fifo_count) {
@@ -937,22 +969,8 @@ static void Mach8_EndHostData(void) {
 
 static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 	const uint16_t v = (uint16_t)val;
-	(void)len;
 
-	/* FIFO test (the Graphics Ultra BIOS does it at POST): the writes stay in the FIFO and are read back with 3AEEh and
-	 * 1AEEh. The tag has bits 10-14 of the port and bit 0 for an ATI register, as the BIOS expects them. Only for the
-	 * ATI registers, 8514/A registers are still written. */
-	if (mach8.local_cntl & 0x10u) {
-		if (mach8.fifo_count < 16u) {
-			mach8.fifo_tag[mach8.fifo_count] = (uint16_t)((port & 0x7C00u) | 1u);
-			mach8.fifo_data[mach8.fifo_count] = v;
-			mach8.fifo_count++;
-		}
-		else Mach8_SetIRQStatus(0x04u); /* INVALID_IO: FIFO overrun */
-		return;
-	}
-
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	Mach8_EndHostData();
 
 	switch (port) {
@@ -1025,7 +1043,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 
 /* CUR_X, CUR_Y */
 static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 	mach8.scan_move = false;
@@ -1034,7 +1052,7 @@ static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
 }
 
 static void Mach8_MajCountWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	Mach8_EndHostData();
 	mach8.majcount = (uint16_t)(val & 0x1FFFu);
 	XGA_Write(port,val,len);
@@ -1052,20 +1070,20 @@ static void Mach8_8514Progress(const bool was_busy) {
 
 /* the 8514/A engine registers without a function of their own here */
 static void Mach8_RegWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 }
 
 static void Mach8_FrgdMixWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 	mach8.dp_compat = true;
 }
 
 static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	Mach8_EndHostData();
 	mach8.dp_compat = true;
 	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
@@ -1075,7 +1093,7 @@ static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 }
 
 static void Mach8_ShortStrokeWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	Mach8_EndHostData();
 	(void)port;
 	xga_inside_scissor = false;
@@ -1103,7 +1121,7 @@ static void Mach8_HostByte(uint8_t b) {
 }
 
 static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	if (!m8op.active) {
 		/* the 8514/A engine, the high byte port only exists for 16-bit accesses there */
 		if (port == 0xE2E8 || port == 0xE2EA) {
@@ -1146,15 +1164,14 @@ static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
 
 /* E6E8h: PIX_TRANS during a transfer, else the foreground color */
 static void Mach8_PixTransFgWrite(Bitu port,Bitu val,Bitu len) {
-	(void)port;
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	if (m8op.active || XGA_HostDataPending()) Mach8_PixTransWrite(0xE2E8,val,len);
 	else if (len >= 2) XGA_Write(0xA6E8,val,len);
 }
 
 /* BKGD_COLOR, FRGD_COLOR: host data during an 8514/A transfer, as PIX_TRANS (Mach32 guide, page 8-14) */
 static void Mach8_ColorWrite(Bitu port,Bitu val,Bitu len) {
-	if (Mach8_FIFOLocked()) return;
+	if (!Mach8_FIFOWrite(port,val,len)) return;
 	if (!m8op.active && XGA_HostWritePending()) {
 		if (!(port & 1u)) Mach8_PixTransWrite(0xE2E8,val,len);
 	}

@@ -1,4 +1,6 @@
 Next version:
+  - [AI] ATI Mach8: the FIFO test mode keeps 8514/A register writes as well and
+    runs what is left in the FIFO when it ends.
   - [AI] ATI Mach8: invalid I/O locks the command FIFO until the program clears
     the status bit or resets the engine.
   - [AI] ATI Mach8: 8514/A color register writes are host data during a transfer,

@@ -53,7 +53,12 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [x] 8514.DRV runs with 16 colors if 42E8h bit 7 is clear ("ati mach8 memory size=512"). Its host pixels
       for lines come with CMD 2319h (bit 12 clear): the high byte is the first pixel, with 256 colors it
       is 3319h (low byte first)
-- [ ] Other Windows programs, a Windows session over time
+- [x] Windows programs: 22 programs (Windows accessories, Entertainment Pack games, SimFarm, Word 2, VB 3, Photoshop 4,
+      WinDoom up to the WinG test, Wheel of Fortune...) started with RADICAL (640x480) and 8514.DRV (1024x768), the first
+      against the Trio64V+: no drawing error found, no invalid I/O. Not errors: both drivers load brighter dark colors
+      (8514.DRV: BFh, RealPalette in the DDK source, RADICAL: C0h). RADICAL draws Photoshop's disabled scroll arrows
+      dark red, color 1 is already in the host data
+- [ ] A Windows session over time, programs in use and not only started
 - [x] ATI Graphics Ultra BIOS at POST: loads shadow sets 1 and 2, then a FIFO test (32EEh bit 4: 16
       writes stay in the FIFO, 9AEEh = FFFFh, 3AEEh tag, 1AEEh data), LINEDRAW and CUR_X/CUR_Y, memory
       patterns 55h and AAh folded with OR and AND blits, RAM addressing (SCAN_TO_X without DP_CONFIG,
@@ -68,7 +73,10 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       straight and has its own layout, see vga_ati.cpp. Word 8 = 01h, 04h, 08h, 10h, 20h selects its 800x600
       timings, word 9 = 02h, 04h, 08h other 1024x768 ones (01h: the same as 0, interlaced)
 - [ ] EEPROM bits of 7AEEh in 8-bit mode (bits 0-2 and 7)
-- [ ] FIFO test only keeps ATI registers, 8514/A registers are still written. 86Box notes (measured there):
+- [x] FIFO test (LOCAL_CNTL bit 4) keeps 8514/A registers as well. What is left in the FIFO runs when the test ends (an
+      inference, as in 86Box), an engine reset empties it. The data read (1AEEh) takes an entry out, in 86Box the tag
+      read (3AEEh) does, the BIOS reads tag, then data and works with both
+- [ ] 86Box notes (measured there):
       CMD and LINEDRAW_OPT share the line bits (A2EEh bits 2, 3, 5-7), the one written last counts
 - [x] 8514/A interrupts (SUBSYS_CNTL bits 8-11, SUBSYS_STAT bits 0-3) on IRQ 9: vertical blank, pixel
       inside the scissors, engine idle. Tested with a small DOS program only. IRQ 9 is an assumption
