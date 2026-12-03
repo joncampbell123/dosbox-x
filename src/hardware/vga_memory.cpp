@@ -1731,12 +1731,13 @@ class VGA_PC98_256MMIO_PageHandler : public PageHandler {
  * The shifter is a stream of pixels like the EGC's: reads (or CPU data) go in, the first one after a register write
  * skipping the read shift, writes take them out, the first one after the write shift. A write that finds too few
  * pixels in it is not done ("PC-9821 Graphic function", E0112h). */
-static struct pc98_pegc_plane_state {
+struct pc98_pegc_plane_state {
 	uint8_t         pattern[32] = {};
 	uint8_t         fifo[256] = {};
 	unsigned int    fifo_head = 0,fifo_count = 0;
 	unsigned int    remain = 16,src_skip = 0,dst_skip = 0;
-} pegcp;
+};
+static pc98_pegc_plane_state pegcp;
 
 static inline unsigned int pegc_reg16(const unsigned int reg) {
 	return pc98_pegc_mmio[reg] | ((unsigned int)pc98_pegc_mmio[reg+1u] << 8u);
@@ -3358,4 +3359,33 @@ void POD_Load_VGA_Memory( std::istream& stream )
 
 	// - static classes
 	//READ_POD( &vgaph, vgaph );
+}
+
+/* PC-98 PEGC (PC-98 save states only): the memory mapped registers, the bank offsets and the plane mode pattern
+ * register and shifter. The planar flag in pc98_gdc_vramop follows E0100h after a load. A save state without this
+ * part (older ones) leaves the PEGC as it is. */
+void POD_Save_VGA_PEGC( std::ostream& stream )
+{
+	if (!IS_PC98_ARCH) return;
+	WRITE_POD( &pc98_pegc_mmio, pc98_pegc_mmio );
+	WRITE_POD( &pc98_pegc_banks, pc98_pegc_banks );
+	WRITE_POD( &pegcp, pegcp );
+}
+
+void POD_Load_VGA_PEGC( std::istream& stream )
+{
+	if (!IS_PC98_ARCH) return;
+	unsigned char mmio[sizeof(pc98_pegc_mmio)];
+	uint32_t banks[2];
+	pc98_pegc_plane_state p;
+	READ_POD( &mmio, mmio );
+	READ_POD( &banks, banks );
+	READ_POD( &p, p );
+	if (!stream) return;
+	memcpy(pc98_pegc_mmio,mmio,sizeof(mmio));
+	memcpy(pc98_pegc_banks,banks,sizeof(banks));
+	pegcp = p;
+	if (pc98_pegc_mmio[0x100] & 1u) pc98_gdc_vramop |= (1 << VOPBIT_PEGC_PLANAR);
+	else pc98_gdc_vramop &= ~(1 << VOPBIT_PEGC_PLANAR);
+	VGA_SetupHandlers();
 }

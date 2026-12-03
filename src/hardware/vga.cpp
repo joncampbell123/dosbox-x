@@ -2053,6 +2053,7 @@ extern void POD_Save_VGA_Tseng( std::ostream & );
 extern void POD_Save_VGA_XGA( std::ostream & );
 extern void POD_Save_VGA_ATI( std::ostream & );
 extern void POD_Save_VGA_Mach8( std::ostream & );
+extern void POD_Save_VGA_PEGC( std::ostream & );
 extern void POD_Load_VGA_Draw( std::istream & );
 extern void POD_Load_VGA_Seq( std::istream & );
 extern void POD_Load_VGA_Attr( std::istream & );
@@ -2067,6 +2068,7 @@ extern void POD_Load_VGA_Tseng( std::istream & );
 extern void POD_Load_VGA_XGA( std::istream & );
 extern void POD_Load_VGA_ATI( std::istream & );
 extern void POD_Load_VGA_Mach8( std::istream & );
+extern void POD_Load_VGA_PEGC( std::istream & );
 
 //save state support
 void *VGA_SetupDrawing_PIC_Event = (void*)((uintptr_t)VGA_SetupDrawing);
@@ -2197,6 +2199,7 @@ private:
 		POD_Save_VGA_XGA(stream);
 		POD_Save_VGA_ATI(stream); /* ATI save states only */
 		POD_Save_VGA_Mach8(stream); /* Mach8 save states only */
+		POD_Save_VGA_PEGC(stream); /* PC-98 save states only */
 	}
 
 	void setBytes(std::istream& stream) override
@@ -2310,6 +2313,7 @@ private:
 		POD_Load_VGA_XGA(stream);
 		POD_Load_VGA_ATI(stream); /* ATI save states only */
 		POD_Load_VGA_Mach8(stream); /* Mach8 save states only */
+		POD_Load_VGA_PEGC(stream); /* PC-98 save states only */
 
 		//********************************
 		//********************************

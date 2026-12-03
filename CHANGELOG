@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98: save states keep the PEGC registers, bank settings and the plane
+    mode pattern register and shifter.
   - [AI] PC-98: PEGC 256-color plane mode (E0100h bit 0 = 1): the EGC-like access to
     the 8 bit planes at A8000h-B7FFFh with ROP, colors, mask, pattern register and
     shifter. The 256-color driver of Windows 3.1 for the PC-9821 (PEGCV8.DRV) now
