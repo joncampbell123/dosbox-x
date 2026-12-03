@@ -93,3 +93,39 @@ design, to stay fast.
   arbitrary timing values reach the CRTC. A board without a translation ROM
   should read back the bus value or FFh, so the program should report which
   one it found.
+
+# PC-98 PEGC video memory tests
+
+The PEGC 256-color plane mode (E0100h bit 0 = 1, `vga_memory.cpp`) was written
+from the satotomi and "PC-9821 Graphic function" documents and checked with
+Windows 3.1's PEGCV8.DRV and small test programs in DOSBox-X only. Test
+programs that run on a real PC-9821 with the PEGC (and print or save what they
+read back) would settle these points; then run them under DOSBox-X and fix
+what differs.
+
+- 2-screen mode (port 6Ah 68h): plane window offsets 7D00h-7FFFh, past the
+  400 rows of a page. Do they reach the 6KB gap between the 256000-byte page
+  and the next 256KB, or wrap? Does B0000h-B7FFFh mirror A8000h-AFFFFh in
+  plane mode (DOSBox-X mirrors it)?
+- Packed bank windows (E0004h/E0006h) in 2-screen mode: are the banks
+  absolute in the 512KB, as DOSBox-X does, or relative to the A6h page?
+- Plane reads with E010Ah bit 0 clear (documented as undefined): what is
+  returned? DOSBox-X returns plane 0.
+- The shifter: a write is done only once the shifter holds the rest of the
+  access (Neko Project II's EGC rule, which PEGCV8.DRV needs for the menu
+  checkmark). Check the last write of a blit when the source is used up with
+  fewer pixels than an access, in both directions, with byte, word and dword
+  accesses, and a read shift larger and smaller than the write shift.
+- Dword and unaligned accesses in plane mode (DOSBox-X splits unaligned ones
+  into smaller aligned accesses), and descending mode (E0108h bit 9) with
+  dword accesses.
+- Reads that load the pattern register (E0108h bit 13) and the two pattern
+  register layouts (bit 15); reading E0120h onward back in both layouts.
+- The access plane mask E0104h together with the ROP and the compare reads.
+- Mixing plane writes with the linear framebuffer (F00000h and the
+  high alias) and with packed bank accesses in one program.
+- 16-color mode after the PEGC changes: a regression run of the EGC
+  (EGCN4.DRV in Windows 3.1, EGC test programs) to make sure nothing in the
+  shared mode handling changed.
+- Save states taken in the middle of a plane mode blit (shifter and pattern
+  state) and in 2-screen mode with A4h/A6h on page 1, loaded in a new session.
