@@ -3380,6 +3380,29 @@ struct Opts {
 Opts opts;
 char overlaydir[CROSS_LEN];
 void MSCDEX_SetCDInterface(int intNr, int forceCD);
+/* Devices in the DOS file table. The save state has savestate_device_first plus the index here in place of the file data,
+ * the order must not change. 0xff is an unused entry, 0xfe any of these devices in older save states. */
+static const char * const savestate_devices[] = {
+	"NUL", /* earth 2140 needs this */
+	"CON",
+	"LPT1",
+	"PRN",
+	"AUX",
+	"EMMXXXX0" /* raiden needs this */
+};
+static const uint8_t savestate_device_count = (uint8_t)(sizeof(savestate_devices) / sizeof(savestate_devices[0]));
+static const uint8_t savestate_device_first = 0xf0;
+
+static DOS_File *OpenSaveStateDevice( const char *name ) {
+	for( unsigned int i=0; i<DOS_DEVICES; i++ ) {
+		if( Devices[i] == NULL || !Devices[i]->IsName( name ) ) continue;
+		if( Devices[i]->GetInformation() & DeviceInfoFlags::ExternalDevice )
+			return new DOS_ExtDevice( *(DOS_ExtDevice*)Devices[i] );
+		return new DOS_Device( *Devices[i] );
+	}
+	return NULL;
+}
+
 void POD_Save_DOS_Files( std::ostream& stream )
 {
     char dinfo[256] = {0};
@@ -3466,19 +3489,15 @@ void POD_Save_DOS_Files( std::ostream& stream )
 			file_valid = 0;
 			if( !Files[lcv] || Files[lcv]->GetName() == NULL ) file_valid = 0xff;
 			else {
-				if( strcmp( Files[lcv]->GetName(), "NUL" ) == 0 ) file_valid = 0xfe;//earth 2140 needs this
-				if( strcmp( Files[lcv]->GetName(), "CON" ) == 0 ) file_valid = 0xfe;
-				if( strcmp( Files[lcv]->GetName(), "LPT1" ) == 0 ) file_valid = 0xfe;
-				if( strcmp( Files[lcv]->GetName(), "PRN" ) == 0 ) file_valid = 0xfe;
-				if( strcmp( Files[lcv]->GetName(), "AUX" ) == 0 ) file_valid = 0xfe;
-				if( strcmp( Files[lcv]->GetName(), "EMMXXXX0" ) == 0 ) file_valid = 0xfe;//raiden needs this
+				for( uint8_t i=0; i<savestate_device_count; i++ )
+					if( strcmp( Files[lcv]->GetName(), savestate_devices[i] ) == 0 ) file_valid = (uint8_t)(savestate_device_first + i);
 			}
 
 			// - reloc ptr
 			WRITE_POD( &file_valid, file_valid );
 			// system files
 			if( file_valid == 0xff ) continue;
-			if( file_valid == 0xfe ) {
+			if( file_valid >= savestate_device_first ) {
 				WRITE_POD( &Files[lcv]->refCtr, Files[lcv]->refCtr );
 				continue;
 			}
@@ -3745,24 +3764,29 @@ void POD_Load_DOS_Files( std::istream& stream )
 			// - reloc ptr
 			READ_POD( &file_valid, file_valid );
 			// ignore system files
-			if( file_valid == 0xfe ) {
-				READ_POD( &Files[lcv]->refCtr, Files[lcv]->refCtr );
+			if( file_valid == 0xfe || (file_valid >= savestate_device_first && file_valid < savestate_device_first + savestate_device_count) ) {
+				Bits refCtr = 0;
+				READ_POD( &refCtr, refCtr );
+
+				/* The program that had the device open may not be running here (Windows 3.1 loaded from
+				 * a DOS prompt): open it. 0xfe is from older save states, which do not tell which device it was. */
+				const char *devname = (file_valid == 0xfe) ? NULL : savestate_devices[file_valid - savestate_device_first];
+				if( devname != NULL && !(Files[lcv] && Files[lcv]->GetName() != NULL && strcmp( Files[lcv]->GetName(), devname ) == 0) )
+					Files[lcv] = OpenSaveStateDevice( devname );
+
+				if( Files[lcv] ) Files[lcv]->refCtr = refCtr;
+				else LOG_MSG("WARNING: Save-state restore could not open device %s for file handle %u",
+					devname != NULL ? devname : "(unknown, older save state)",(unsigned int)lcv);
 				continue;
 			}
 
 			// Detach any live pre-restore file object from this slot before loading
 			// the saved entry. Closing/deleting the current object here can crash
 			// during same-session restore for active protected-mode titles.
-			if( Files[lcv] && Files[lcv]->GetName() != NULL ) {
-				// invalid file state - abort
-				if( strcmp( Files[lcv]->GetName(), "NUL" ) == 0 ) break;
-				if( strcmp( Files[lcv]->GetName(), "CON" ) == 0 ) break;
-				if( strcmp( Files[lcv]->GetName(), "LPT1" ) == 0 ) break;
-				if( strcmp( Files[lcv]->GetName(), "PRN" ) == 0 ) break;
-				if( strcmp( Files[lcv]->GetName(), "AUX" ) == 0 ) break;
-				if( strcmp( Files[lcv]->GetName(), "EMMXXXX0" ) == 0 ) break;//raiden needs this
+			// That goes for devices too (EMMXXXX0 of a running Windows 3.1): stopping here would
+			// leave the rest of the table as it is and read what follows from the wrong place.
+			if( Files[lcv] && Files[lcv]->GetName() != NULL )
 				Files[lcv]=nullptr;
-			}
 
 			// ignore NULL file
 			if( file_valid == 0xff ) continue;
