@@ -1,4 +1,6 @@
 Next version:
+  - [AI] ATI Mach8: 8514/A short strokes (9EE8h) are drawn, and the current
+    position after a vector line is right. Invalid I/O status and interrupt.
   - [AI] ATI Mach8: the setup EEPROM can be read and written through the
     Mach8 (7AEEh, 62EEh). The default EEPROM contents have the layout of the
     Graphics Ultra BIOS. Own BIOS: 800x600 timing from the ATI BIOS. A byte

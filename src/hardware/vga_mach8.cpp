@@ -113,6 +113,7 @@ bool ATI_Mach8EEPROM_Read(void);
 
 /* the S3 8514 compatible drawing engine (vga_xga.cpp) */
 void XGA_Register8514EnginePorts(void);
+void XGA_Mach8ShortStroke(Bitu val,Bitu len);
 void XGA_SetMemory(uint8_t *base,uint32_t size);
 void VGA_DAC_UpdateColorPalette();
 
@@ -305,7 +306,10 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 		case 0x1EE8: crtc.v_sync_wid = v; break;
 		case 0x22E8: crtc.disp_cntl = v; break;
 		case 0x42E8: /* SUBSYS_CNTL: bits 0-3 clear interrupt requests, bits 8-11 enable them, bits 14-15 = 10b engine reset */
-			if ((v & 0xC000u) == 0x8000u) Mach8_EngineReset();
+			if ((v & 0xC000u) == 0x8000u) {
+				Mach8_EngineReset();
+				mach8.subsys_stat_irq &= (uint16_t)~0x04u; /* the guide: a reset unlocks the FIFO after invalid I/O */
+			}
 			mach8.subsys_cntl = v;
 			mach8.subsys_stat_irq &= (uint16_t)~(v & 0xFu);
 			Mach8_UpdateIRQ();
@@ -911,6 +915,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 			mach8.fifo_data[mach8.fifo_count] = v;
 			mach8.fifo_count++;
 		}
+		else Mach8_SetIRQStatus(0x04u); /* INVALID_IO: FIFO overrun */
 		return;
 	}
 
@@ -1018,6 +1023,13 @@ static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 	Mach8_8514Progress(true);
 }
 
+static void Mach8_ShortStrokeWrite(Bitu port,Bitu val,Bitu len) {
+	(void)port;
+	xga_inside_scissor = false;
+	XGA_Mach8ShortStroke(val,len);
+	Mach8_8514Progress(true);
+}
+
 static Bitu Mach8_GPStatRead(Bitu port,Bitu len) {
 	const Bitu r = XGA_Read(0x9AE8,2) | (Mach8_ReadPending() ? 0x100u : 0u); /* DATA READY */
 	if (port & 1u) return (r >> 8u) & 0xFFu;
@@ -1076,6 +1088,9 @@ static Bitu Mach8_PixTransRead(Bitu port,Bitu len) {
 	if (!Mach8_ReadPending()) {
 		if (port == 0xE2E8 || port == 0xE2EA) {
 			const bool busy = XGA_HostDataPending();
+			/* INVALID_IO: no pixels to read (DATA READY is clear). The real engine also ignores writes until the program
+			 * clears the status bit or resets the engine, that is not done here. */
+			if (!(XGA_Read(0x9AE8,2) & 0x100u)) Mach8_SetIRQStatus(0x04u);
 			const Bitu r = XGA_Read(port,len);
 			Mach8_8514Progress(busy);
 			return r;
@@ -1163,6 +1178,7 @@ void Mach8_Setup(void) {
 	IO_RegisterWriteHandler(0x96E8,&Mach8_MajCountWrite,IO_MB | IO_MW);
 	IO_RegisterWriteHandler(0x9AE8,&Mach8_CmdWrite,IO_MB | IO_MW);
 	IO_RegisterWriteHandler(0xBAE8,&Mach8_FrgdMixWrite,IO_MB | IO_MW);
+	IO_RegisterWriteHandler(0x9EE8,&Mach8_ShortStrokeWrite,IO_MB | IO_MW);
 	IO_RegisterReadHandler(0x9AE8,&Mach8_GPStatRead,IO_MB | IO_MW);
 	IO_RegisterReadHandler(0x9AE9,&Mach8_GPStatRead,IO_MB);
 	for (Bitu p=0xE2E8;p <= 0xE2EB;p++) {

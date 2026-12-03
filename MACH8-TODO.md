@@ -76,7 +76,14 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [x] Interrupts with host data, both engines: engine idle after the last PIX_TRANS write or read, inside
       scissors with the first pixel there (reads count too)
 - [x] 8514/A host pixels with mix select 0 (dropped before, the pixel size came from the VGA mode)
-- [ ] Invalid I/O interrupt; interrupts for short strokes (9EE8h)
+- [x] Invalid I/O (SUBSYS_STAT bit 2 and interrupt): reading PIX_TRANS without DATA READY, or more than 16
+      writes in the FIFO test. Cleared by the ack bit or an engine reset
+- [ ] After invalid I/O the real engine ignores FIFO writes and PIX_TRANS until that is cleared
+- [x] 8514/A short strokes (9EE8h, degrees), they were not drawn at all. Engine idle and inside scissors
+      interrupts. CUR_X/CUR_Y after a vector line (CMD bit 3). Tested with a DOS program against the ATI
+      strokes (C6EEh)
+- [ ] 8514/A short strokes in octant mode (CMD bit 3 clear) and with host data
+- [ ] Guide page 8-23: color host reads give FFh outside of the scissors, the emulation reads the pixels
 
 - [x] 8514/A pattern registers (BEE8h functions 8 and 9, mix select 1), aligned to X mod 8 of the
       screen: hatched brushes

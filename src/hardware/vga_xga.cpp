@@ -800,8 +800,49 @@ void XGA_DrawLineVector(Bitu val) {
 		yat += sy;
 	}
 
+	if (xga_mem_base != NULL) { /* ATI Mach8 (8514/A): the end of the line, LAST_PEL_OFF or not */
+		xga.curx = (uint16_t)(((Bits)xga.curx + (sx * (Bits)xga.MAPcount)) & 0xFFF);
+		xga.cury = (uint16_t)(((Bits)xga.cury + (sy * (Bits)xga.MAPcount)) & 0xFFF);
+		return;
+	}
+
 	xga.curx = (uint16_t)(xat-1);
 	xga.cury = (uint16_t)yat;
+}
+
+/* ATI Mach8 (8514/A): one short stroke vector (9EE8h), bits 0-3 length, bit 4 draw, bits 5-7 direction in steps of 45
+ * degrees. Not done: the octant mode (CMD bit 3 clear) and host data. */
+static void XGA_Mach8Stroke(const uint8_t v) {
+	static const int dirx[8] = { 1, 1, 0,-1,-1,-1, 0, 1 };
+	static const int diry[8] = { 0,-1,-1,-1, 0, 1, 1, 1 };
+	const int sx = dirx[v >> 5u],sy = diry[v >> 5u],len = v & 0xF;
+	int x = xga.curx,y = xga.cury;
+
+	if (v & 0x10u) {
+		const uint16_t cmd = (uint16_t)xga.curcommand;
+		const int n = len + ((cmd & 4u) ? 0 : 1);
+
+		xga.curcommand |= 0x10u; /* the bit in the vector replaces the DRAW bit of CMD */
+		for (int i=0;i < n;i++) {
+			const Bitu ax = (Bitu)((x + sx*i) & 0xFFF),ay = (Bitu)((y + sy*i) & 0xFFF);
+			Bitu mixselect = (xga.pix_cntl >> 6u) & 3u;
+			const uint16_t mix = XGA_PatternMix(mixselect,(Bits)ax);
+			const Bitu src = ((mix >> 5u) & 3u) == 1u ? xga.forecolor : xga.backcolor;
+			XGA_DrawPoint(ax,ay,XGA_GetMixResult(mix,src,XGA_GetPoint(ax,ay)));
+		}
+		xga.curcommand = cmd;
+	}
+	xga.curx = (uint16_t)((x + sx*len) & 0xFFF);
+	xga.cury = (uint16_t)((y + sy*len) & 0xFFF);
+}
+
+/* SHORT_STROKE: two vectors, the low byte first if CMD bit 12 is set */
+void XGA_Mach8ShortStroke(Bitu val,Bitu len) {
+	if (len < 2) { XGA_Mach8Stroke((uint8_t)val); return; }
+	const uint8_t lo = (uint8_t)val,hi = (uint8_t)(val >> 8u);
+	const bool lsb = (xga.curcommand & 0x1000u) != 0;
+	XGA_Mach8Stroke(lsb ? lo : hi);
+	XGA_Mach8Stroke(lsb ? hi : lo);
 }
 
 /* NTS: The Windows 3.1 driver does not use this XGA command for horizontal and vertical lines */
