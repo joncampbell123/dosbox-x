@@ -78,7 +78,11 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] Own BIOS is 32KB like the Graphics Ultra BIOS (MACHW3V.386 clears B8000h-C7FFFh)
 - [ ] Own BIOS: the 800x600 shadow set is VESA 56Hz timing (the Graphics Ultra BIOS did not load
       one with its default EEPROM); the shadow sets are not loaded at POST
-- [ ] Polygon boundary lines and polygon fill mode (A2EEh bit 1, DP_CONFIG bit 1)
+- [x] Polygon boundary lines (CMD opcode 5, A2EEh bit 1) and polygon fill types A and B (PIX_CNTL bits
+      1-2) and C (DP_CONFIG bit 1), from the Mach32 guide. Tested with a DOS program only: the example
+      in the guide, a concave polygon with both engines. Which pixel of a row a boundary line draws is
+      an inference (the last one, see XGA_Mach8PolyLine()). No Windows driver seen that uses them
+- [ ] CMD opcode 5 with host data or as a read; monochrome reads (PIX_CNTL bit 2, DP_CONFIG bit 2)
 - [ ] PIX_TRANS as background color while the engine is idle
 
 - [x] ATI extended engine (xxEEh): linedraw (FEEEh, 9AEEh, A2EEh), DEST_X_START/END (A6EEh,

@@ -1,4 +1,6 @@
 Next version:
+  - [AI] ATI Mach8: polygon boundary lines and polygon fill modes, in the
+    8514/A engine (types A and B) and the ATI engine (type C).
   - [AI] Save states: fixed a crash when loading a state in which a program
     has a DOS device open (Windows 3.1) while that program is not running.
     The state now tells which device it is and the device is opened again.

@@ -455,6 +455,10 @@ static inline uint32_t XGA_ReadMask(void) {
 
 bool xga_inside_scissor = false;
 
+/* 8514/A polygon fill state, cleared at the start of each row. Not in the save state: it only matters if the state is
+ * saved within a row of a polygon fill with host data. */
+static bool xga_poly_fill = false;
+
 void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 	/* 8514/A: also set with the DRAW bit off, programs find what is at the mouse pointer this way */
 	if (xga_mem_base != NULL && x >= xga.scissors.x1 && x <= xga.scissors.x2 && y >= xga.scissors.y1 && y <= xga.scissors.y2)
@@ -488,10 +492,30 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			 * 1-bit glyph images in the eight planes of its off-screen font cache. Not applied on the S3, where it
 			 * has not been checked against the drivers (the engine state starts with WRT_MASK = 0). */
 			if (xga_mem_base != NULL) {
+				uint8_t wm = (uint8_t)xga.writemask;
+
+				/* 8514/A polygon fill, PIX_CNTL bit 2, bit 1 selects type A or B (Mach32 register guide, tables on pages
+				 * 7-10 and 8-35): outline pixels in the destination toggle the fill state. Type A finds them with
+				 * RD_MASK, clears those planes and leaves out the right edge, type B finds them with WRT_MASK and
+				 * includes both edges. Only pixels inside the scissors get here, polygon boundary lines are clamped
+				 * to the left scissor for that. */
+				if (xga.pix_cntl & 4u) {
+					const uint8_t rm = (uint8_t)XGA_ReadMask(),dst = mem[memaddr];
+					const bool typeb = (xga.pix_cntl & 2u) != 0;
+					const bool outline = rm != 0 && (typeb ? ((dst & wm) == wm) : ((dst & rm) == rm));
+
+					if (outline) xga_poly_fill = !xga_poly_fill;
+					if (!typeb) {
+						mem[memaddr] = (uint8_t)(dst & ~(wm & rm));
+						wm &= (uint8_t)~rm;
+					}
+					if (!xga_poly_fill && !(typeb && outline)) break;
+				}
+
 				/* 8514/A destination color compare, PIX_CNTL bits 3-5, in the planes of WRT_MASK: pixels for which the
 				 * comparison is true are not updated */
 				if (xga.pix_cntl & 0x38u) {
-					const unsigned int dst = mem[memaddr] & xga.writemask & 0xFFu,cmp = xga.color_compare & xga.writemask & 0xFFu;
+					const unsigned int dst = mem[memaddr] & wm,cmp = xga.color_compare & wm;
 					bool t = false;
 					switch ((xga.pix_cntl >> 3u) & 7u) {
 						case 1: t = true; break;
@@ -505,7 +529,7 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 					}
 					if (t) break;
 				}
-				mem[memaddr] = (uint8_t)((mem[memaddr] & ~xga.writemask) | (c & xga.writemask));
+				mem[memaddr] = (uint8_t)((mem[memaddr] & ~wm) | (c & wm));
 			}
 			else
 				mem[memaddr] = (uint8_t)c;
@@ -909,6 +933,7 @@ void XGA_DrawRectangle(Bitu val) {
 
 	for(yat=0;yat<=xga.MIPcount;yat++) {
 		srcx = xga.curx;
+		xga_poly_fill = false;
 		for(xat=0;xat<=xrun;xat++) {
 			Bitu mixmode = (xga.pix_cntl >> 6) & 0x3;
 			const uint16_t usemix = XGA_PatternMix(mixmode,srcx);
@@ -1010,7 +1035,9 @@ void XGA_DrawWaitSub(Bitu mixmode, Bitu srcval) {
 	XGA_DrawPoint(xga.waitcmd.curx, xga.waitcmd.cury, destval);
 	xga.waitcmd.curx += xga.waitcmd.curdx;
 	xga.waitcmd.curx&=0x0fff;
+	const uint16_t row = xga.waitcmd.cury;
 	XGA_CheckX();
+	if (xga.waitcmd.cury != row) xga_poly_fill = false;
 }
 
 /* An S3 enhanced-engine parameter occupies 14 bits with bit 13 signed.
@@ -1414,6 +1441,7 @@ void XGA_BlitRect(Bitu val) {
 	for(yat=0;yat<=xga.MIPcount ;yat++) {
 		srcx = xga.curx;
 		tarx = xga.destx;
+		xga_poly_fill = false;
 
 		for(xat=0;xat<=xga.MAPcount;xat++) {
 			srcdata = XGA_GetPoint((Bitu)srcx, (Bitu)srcy);
@@ -1680,6 +1708,52 @@ static void XGA_Mach8VerticalFill(Bitu val,const bool nibble) {
 	}
 }
 
+/* 8514/A (ATI Mach8) DRAW_POLY_LINE: a line with only one pixel in each row, the last one of the row. The Mach32 register
+ * guide does not tell which one, but it wants "last pixel off" for polygons "so as to disable the last scan line", and
+ * that is only right with the last pixel. Horizontal lines draw nothing then, as the fill needs it. Pixels left of the
+ * scissors are drawn on the left scissor. CUR_X, CUR_Y move to the end of the line in any case. */
+static void XGA_Mach8PolyLine(Bitu val) {
+	static const int8_t dirx[8] = { 1, 1, 0,-1,-1,-1, 0, 1 };
+	static const int8_t diry[8] = { 0,-1,-1,-1, 0, 1, 1, 1 };
+	const unsigned int deg = (unsigned int)(val >> 5u) & 7u;
+	const bool ymajor = (val & 0x40u) != 0;
+	const int sx = (val & 0x20u) ? 1 : -1,sy = (val & 0x80u) ? 1 : -1;
+	const int axial = XGA_Signed14(xga.desty),diagonal = XGA_Signed14(xga.destx);
+	const int left = (xga.scissors.x1 & 0x800u) ? ((int)(xga.scissors.x1 & 0xFFFu) - 0x1000) : (int)(xga.scissors.x1 & 0xFFFu);
+	int x = (xga.curx & 0x800u) ? ((int)(xga.curx & 0xFFFu) - 0x1000) : (int)(xga.curx & 0xFFFu);
+	int y = (xga.cury & 0x800u) ? ((int)(xga.cury & 0xFFFu) - 0x1000) : (int)(xga.cury & 0xFFFu);
+	int err = XGA_Signed14(xga.ErrTerm);
+
+	xga.waitcmd.wait = false;
+	if ((val & 0x100u) || !(val & 1u)) {
+		LOG_MSG("XGA: 8514/A polygon line with host data not emulated, CMD %04x",(unsigned int)val);
+		return;
+	}
+
+	for (unsigned int i=0;i <= xga.MAPcount;i++) {
+		const bool last = (i == xga.MAPcount);
+		int nx = x,ny = y;
+
+		if (!last) {
+			if (val & 8u) { nx += dirx[deg]; ny += diry[deg]; }
+			else if (err >= 0) { nx += sx; ny += sy; err += diagonal; }
+			else { if (ymajor) ny += sy; else nx += sx; err += axial; }
+		}
+		if (last ? !(val & 4u) : (ny != y)) {
+			const int px = (x < left) ? left : x;
+			Bitu mixselect = (xga.pix_cntl >> 6u) & 3u;
+			const uint16_t mix = XGA_PatternMix(mixselect,px);
+			const Bitu src = ((mix >> 5u) & 3u) == 1u ? xga.forecolor : xga.backcolor;
+			const Bitu ax = (Bitu)(px & 0xFFF),ay = (Bitu)(y & 0xFFF);
+			XGA_DrawPoint(ax,ay,XGA_GetMixResult(mix,src,XGA_GetPoint(ax,ay)));
+		}
+		x = nx; y = ny;
+	}
+	xga.curx = (uint16_t)(x & 0xFFF);
+	xga.cury = (uint16_t)(y & 0xFFF);
+	if (!(val & 8u)) xga.ErrTerm = (uint16_t)(err & 0x3FFF);
+}
+
 void XGA_DrawCmd(Bitu val, Bitu len) {
     (void)len;//UNUSED
 	uint16_t cmd;
@@ -1697,6 +1771,7 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 		return;
 	}
 
+	xga_poly_fill = false;
 	cmd = (uint16_t)(val >> 13ul);
 	if (val & 0x800) cmd |= 0x8u; // S3 CMD bit 3
 #if XGA_SHOW_COMMAND_TRACE == 1
@@ -1905,6 +1980,10 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 		case 4: /* 8514/A: rectangle fill in columns 4 pixels wide */
 			if (xga_mem_base == NULL) goto unhandled;
 			XGA_Mach8VerticalFill(val,true);
+			break;
+		case 5: /* 8514/A: polygon boundary line */
+			if (xga_mem_base == NULL) goto unhandled;
+			XGA_Mach8PolyLine(val);
 			break;
 		case 6: /* BitBLT */
 #if XGA_SHOW_COMMAND_TRACE == 1

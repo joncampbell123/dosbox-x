@@ -461,6 +461,7 @@ struct Mach8Op {
 	uint8_t		pix[8];
 	unsigned int	npix;
 	uint8_t		lo;                 /* 16-bit transfer done as two byte writes */
+	bool		fill;               /* polygon fill state in this row */
 };
 
 static Mach8Op m8op;
@@ -502,8 +503,18 @@ static inline bool Mach8_NeedsHostColor(void) {
 	return Mach8_FgSrc() == 2u || (Mach8_MonoSrc() != 0u && Mach8_BgSrc() == 2u);
 }
 
+/* DP_CONFIG bit 1 (polygon fill type C): the blit source is the outline */
+static inline bool Mach8_PolyFill(void) {
+	return (mach8.dp_config & 2u) != 0 && !m8op.line;
+}
+
+/* LINEDRAW_OPT bit 1: one pixel in each row, see XGA_Mach8PolyLine() in vga_xga.cpp */
+static inline bool Mach8_PolyLine(void) {
+	return (mach8.linedraw_opt & 2u) != 0;
+}
+
 static inline bool Mach8_NeedsSource(void) {
-	return Mach8_MonoSrc() == 3u || Mach8_FgSrc() == 3u || Mach8_BgSrc() == 3u;
+	return Mach8_PolyFill() || Mach8_MonoSrc() == 3u || Mach8_FgSrc() == 3u || Mach8_BgSrc() == 3u;
 }
 
 static inline unsigned int Mach8_PatternPeriod(void) {
@@ -511,7 +522,7 @@ static inline unsigned int Mach8_PatternPeriod(void) {
 }
 
 /* one pixel of the drawing trajectory; returns false if host data is needed first */
-static bool Mach8_DrawPixel(int x,int y) {
+static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	const unsigned int mono = Mach8_MonoSrc();
 	const bool hostcolor = Mach8_NeedsHostColor();
 
@@ -535,6 +546,8 @@ static bool Mach8_DrawPixel(int x,int y) {
 			m8op.srcx = s;
 			m8op.srcy += (mach8.src_y_dir & 1u) ? 1 : -1;
 		}
+		/* outline pixels toggle the fill state, the left edge is filled and the right edge is not */
+		if (Mach8_PolyFill() && ((src | ~*m8r.readmask) & 0xFFu) == 0xFFu) m8op.fill = !m8op.fill;
 	}
 
 	const unsigned int pi = m8op.patt % Mach8_PatternPeriod();
@@ -549,10 +562,12 @@ static bool Mach8_DrawPixel(int x,int y) {
 		m8op.patt = (!m8op.line && m8op.xstep < 0) ? ((pi + p - 1u) % p) : ((pi + 1u) % p);
 	}
 
+	if (!plot) return true;
 	if (x < Mach8_Signed12(*m8r.scissor_x1) || x > Mach8_Signed12(*m8r.scissor_x2) ||
 		y < Mach8_Signed12(*m8r.scissor_y1) || y > Mach8_Signed12(*m8r.scissor_y2)) return true;
 	xga_inside_scissor = true;
 	if (!(mach8.dp_config & 0x10u)) return true; /* DRAW off */
+	if (Mach8_PolyFill() && !m8op.fill) return true;
 
 	uint32_t a;
 	if (!Mach8_Address(x,y,a)) return true;
@@ -598,6 +613,7 @@ static void Mach8_StoreCur(int x,int y) {
 }
 
 static void Mach8_RowStart(void) {
+	m8op.fill = false;
 	/* PATT_LENGTH bit 14: next row starts further on in the pattern */
 	if (mach8.patt_length & 0x4000u) {
 		const unsigned int p = Mach8_PatternPeriod(),s = ((mach8.patt_length >> 8u) & 0x1Fu) % p;
@@ -615,7 +631,14 @@ static void Mach8_Run(void) {
 				mach8.patt_index = (uint16_t)(m8op.patt & 0x1Fu);
 				break;
 			}
-			if (!Mach8_DrawPixel(m8op.x,m8op.y)) return;
+			int px = m8op.x;
+			bool plot = true;
+			if (Mach8_PolyLine()) {
+				const bool last = m8op.count == 1u && !(mach8.linedraw_opt & 0x04u);
+				plot = last || (m8op.err >= 0 ? m8op.diagy : m8op.majy) != 0;
+				if (px < Mach8_Signed12(*m8r.scissor_x1)) px = Mach8_Signed12(*m8r.scissor_x1);
+			}
+			if (!Mach8_DrawPixel(px,m8op.y,plot)) return;
 			m8op.count--;
 			if (m8op.err >= 0) { m8op.x += m8op.diagx; m8op.y += m8op.diagy; m8op.err += m8op.e2; }
 			else { m8op.x += m8op.majx; m8op.y += m8op.majy; m8op.err += m8op.e1; }
@@ -822,7 +845,6 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 				mach8.bounds_left = mach8.bounds_top = 2047;
 				mach8.bounds_right = mach8.bounds_bottom = -2048;
 			}
-			if (v & 0x02u) LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: polygon line mode not emulated");
 			break;
 		case 0xA6EE: mach8.dest_x_start = v; break;
 		case 0xAAEE: mach8.dest_x_end = v; break;
@@ -841,7 +863,6 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 		case 0xCAEE: Mach8_StartBlit(true,v); break;
 		case 0xCEEE:
 			mach8.dp_config = v;
-			if (v & 0x02u) LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: polygon fill mode not emulated, DP_CONFIG %04x",v);
 			break;
 		case 0xD2EE: mach8.patt_length = v; break;
 		case 0xD6EE: mach8.patt_index = v & 0x1Fu; break;
