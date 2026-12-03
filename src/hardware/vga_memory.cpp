@@ -1836,20 +1836,23 @@ static inline bool pegc_shift_out(uint8_t *src,bool *valid,const unsigned int n,
 	for (unsigned int i=0;i < n;i++) valid[i] = false;
 	if (pegcp.dst_skip >= n) { pegcp.dst_skip -= n; return false; }
 
-	const unsigned int skip = pegcp.dst_skip;
-	unsigned int need = n - skip;
-	if (need > pegcp.remain) need = pegcp.remain;
+	/* As with the EGC (Neko Project II), a write is done only once the shifter holds the pixels for the rest of
+	 * the access, from the write shift on, even where fewer are left of the length. The Windows 3.1 driver relies
+	 * on it: a blit whose read shift is larger than its write shift starts with a write that does nothing (the
+	 * checkmark in the menus). */
+	const unsigned int skip = pegcp.dst_skip,need = n - skip;
 	if (pegcp.fifo_count < need) return false; /* not enough data yet: the write is not done */
 
-	for (unsigned int k=skip;k < skip+need;k++) {
+	const unsigned int count = need < pegcp.remain ? need : pegcp.remain;
+	for (unsigned int k=skip;k < n;k++) {
 		const unsigned int i = desc ? (n - 1u - k) : k;
 		src[i] = pegcp.fifo[pegcp.fifo_head];
-		valid[i] = true;
+		valid[i] = (k - skip) < count;
 		pegcp.fifo_head = (pegcp.fifo_head + 1u) % sizeof(pegcp.fifo);
 		pegcp.fifo_count--;
 	}
 	pegcp.dst_skip = 0;
-	pegcp.remain -= need;
+	pegcp.remain -= count;
 	if (pegcp.remain == 0u) pc98_pegc_plane_reinit();
 	return true;
 }
