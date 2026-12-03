@@ -759,17 +759,7 @@ void DEBUG_ShowMsg(char const* format,...) {
 		return;
 	}
 
-    if (format==NULL || (log_dev_con == 2 && !logging_con) || control->opt_nolog) return;
-    in_debug_showmsg = true;
-
-    // in case of runaway error from the CPU core, user responsiveness can be helpful
-    CPU_CycleLeft += CPU_Cycles;
-    CPU_Cycles = 0;
-
-    if (!gfx_in_mapper && !in_debug_showmsg) {
-        void GFX_Events();
-        GFX_Events();
-    }
+    if (format==NULL) return;
 
     va_start(msg,format);
 	len = (size_t)vsnprintf(buf,sizeof(buf)-2u,format,msg); /* <- NTS: Did you know sprintf/vsnprintf returns number of chars written? */
@@ -778,6 +768,7 @@ void DEBUG_ShowMsg(char const* format,...) {
     /* remove newlines if present */
     while (len > 0 && buf[len-1] == '\n') buf[--len] = 0;
 
+    /* Capture before the logging gate: nolog silences the log, not the debugger's messages. */
 #if C_DEBUG
 # if defined(C_DOSBOX_AGENT)
     if (agent_output_capture_active) {
@@ -788,6 +779,18 @@ void DEBUG_ShowMsg(char const* format,...) {
 # endif
 	DEBUG_MCP_CaptureMessage(buf);
 #endif
+
+    if ((log_dev_con == 2 && !logging_con) || control->opt_nolog) return;
+    in_debug_showmsg = true;
+
+    // in case of runaway error from the CPU core, user responsiveness can be helpful
+    CPU_CycleLeft += CPU_Cycles;
+    CPU_Cycles = 0;
+
+    if (!gfx_in_mapper && !in_debug_showmsg) {
+        void GFX_Events();
+        GFX_Events();
+    }
 
 #if C_DEBUG
 	if (dbg.win_out != NULL)
