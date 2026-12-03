@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98 BIOS: INT 18h AH=42h stores the display mode in 0597h in the encoding
+    of AH=30h/31h; CH=40h and CH=80h were swapped.
   - [AI] PC-98 BIOS, checked against a PC-9821 BIOS ROM: INT 18h AH=10h no longer
     inverts the cursor blink setting and sets the cursor form as the BIOS does. AH=0Ah
     sets the whole mode byte and ends with the cursor hidden and blinking. AH=0Eh keeps

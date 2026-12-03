@@ -4772,7 +4772,7 @@ static Bitu INT18_PC98_Handler(void) {
                 pc98_gdc[GDC_SLAVE].param_ram[i] = 0x00;
 
             /* reset scroll area of graphics */
-            if ((reg_ch & 0xC0) == 0x40) { /* 640x200 G-RAM upper half */
+            if ((reg_ch & 0xC0) == 0x40) { /* 640x200, second half of G-RAM */
                 pc98_gdc[GDC_SLAVE].param_ram[0] = (200*40) & 0xFF;
                 pc98_gdc[GDC_SLAVE].param_ram[1] = (200*40) >> 8;
             }
@@ -4788,8 +4788,8 @@ static Bitu INT18_PC98_Handler(void) {
             // CH
             //   [7:6] = G-RAM setup
             //           00 = no graphics (?)
-            //           01 = 640x200 upper half
-            //           10 = 640x200 lower half
+            //           01 = 640x200, second half of G-RAM (start address 1F40h)
+            //           10 = 640x200, first half of G-RAM (start address 0)
             //           11 = 640x400
             //   [5:5] = CRT
             //           0 = color
@@ -4806,12 +4806,15 @@ static Bitu INT18_PC98_Handler(void) {
                 pc98_gdc[GDC_SLAVE].doublescan = ((reg_ch & 0xC0) == 0x40) || ((reg_ch & 0xC0) == 0x80);
                 pc98_gdc[GDC_SLAVE].row_height = pc98_gdc[GDC_SLAVE].doublescan ? 2 : 1;
 
-                /* update graphics mode bits */
+                /* update graphics mode bits, in the same encoding as INT 18h AH=30h/31h BH bits 5-4:
+                 * CH=80h -> 0, CH=40h -> 1, CH=C0h -> 2 (PC-9821 BIOS ROM; it also stores 3 for CH=00h,
+                 * which is not done here since it would select 480-line text) */
                 {
+                    static const unsigned char ch_to_mode[4] = { 3, 1, 0, 2 };
                     unsigned char b = mem_readb(0x597);
 
                     b &= ~3;
-                    b |= ((reg_ch >> 6) - 1) & 3;
+                    b |= ch_to_mode[(reg_ch >> 6) & 3];
 
                     mem_writeb(0x597,b);
                 }
