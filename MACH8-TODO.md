@@ -51,12 +51,19 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [ ] 640x480 (8514s / 640x480 monitor), other Windows programs, a Windows session over time
 - [ ] ATI Graphics Ultra BIOS: what it does with the Mach8 at POST, INT 10h extensions for the
       Mach8 (if any), the EEPROM on the Mach8 side (7AEEh in 8-bit mode, ROM/EEPROM control)
-- [ ] 8514/A interrupts (SUBSYS_CNTL bits 8-11, vertical blank IRQ)
+- [x] 8514/A interrupts (SUBSYS_CNTL bits 8-11, SUBSYS_STAT bits 0-3) on IRQ 9: vertical blank, pixel
+      inside the scissors, engine idle. Tested with a small DOS program only. IRQ 9 is an assumption
+      (IRQ 2 of the ISA bus)
+- [ ] Interrupts: engine idle / inside scissors at the end of an 8514/A command with host data (CMD bit
+      8), invalid I/O
 
 - [x] 8514/A pattern registers (BEE8h functions 8 and 9, mix select 1), aligned to X mod 8 of the
       screen: hatched brushes
-- [ ] MEM_CNTL (BEE8h function 5) and CMD opcode 4 (vertical nibble fill), both used a few times by
-      8514.DRV ("Unhandled" in the log)
+- [x] CMD opcode 4 (vertical nibble fill): the background of opaque text in 8514.DRV. Opcode 3
+      (vertical fill) shares the code, no program seen that uses it. Neither takes host data
+- [x] MEM_CNTL (BEE8h function 5): linear addressing only, others are logged
+- [x] Destination color compare (PIX_CNTL bits 3-5) in the 8514/A engine, from the Mach32 guide, NOT
+      tested: no program seen that uses it
 
 ## Stage 3
 

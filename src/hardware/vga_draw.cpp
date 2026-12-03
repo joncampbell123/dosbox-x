@@ -6392,6 +6392,7 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 
 	/* S3 ViRGE: vertical sync interrupt status (MM8504 bit 0), polled by S3D Toolkit page flips */
 	S3_ViRGE_VSync();
+	Mach8_VSync();
 
 	dbg_event_maxscan = false;
 	dbg_event_scanstep = false;

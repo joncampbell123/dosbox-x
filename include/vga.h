@@ -918,6 +918,8 @@ struct Mach8EngineRegs {
 	uint16_t *errterm;          /* 92E8h */
 };
 void XGA_GetMach8EngineRegs(Mach8EngineRegs &r);
+extern bool xga_inside_scissor; /* 8514/A: a pixel was inside the scissors (INSIDE_SCISSOR interrupt) */
+void Mach8_VSync(void);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);
 

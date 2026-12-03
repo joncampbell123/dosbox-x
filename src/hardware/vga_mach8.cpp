@@ -39,6 +39,7 @@
 #include "vga.h"
 #include "inout.h"
 #include "mem.h"
+#include "pic.h"
 
 #include <string.h>
 #include <vector>
@@ -220,11 +221,39 @@ static void Mach8_ResetPitch(void) {
 	Mach8_UpdateEngine();
 }
 
+/* BEE8h function 5, from vga_xga.cpp */
+void Mach8_MemCntlWritten(void) {
+	if (mach8_present) Mach8_ResetPitch();
+}
+
 /*----------------------------------------------------------------------------------------------------*/
 
 static bool Mach8_InVBlank(void) {
 	extern Bitu vga_read_p3da(Bitu port,Bitu iolen);
 	return (vga_read_p3da(0x3da,1) & 8u) != 0;
+}
+
+/* Interrupt request: SUBSYS_STAT bits 0-3 (vertical blank, pixel inside the scissors, invalid I/O, engine idle) that
+ * SUBSYS_CNTL bits 8-11 enable. IRQ 2 of the ISA bus, which is IRQ 9. */
+static void Mach8_UpdateIRQ(void) {
+	if (mach8.subsys_stat_irq & (mach8.subsys_cntl >> 8u) & 0xFu) PIC_ActivateIRQ(9);
+	else PIC_DeActivateIRQ(9);
+}
+
+static void Mach8_SetIRQStatus(const uint16_t bits) {
+	mach8.subsys_stat_irq |= bits;
+	if (mach8.subsys_cntl & 0xF00u) Mach8_UpdateIRQ();
+}
+
+/* an engine operation is finished */
+static void Mach8_EngineDone(void) {
+	Mach8_SetIRQStatus((uint16_t)(0x08u | (xga_inside_scissor ? 0x02u : 0x00u)));
+	xga_inside_scissor = false;
+}
+
+/* start of a frame, the end of the vertical blank */
+void Mach8_VSync(void) {
+	if (mach8_present) Mach8_SetIRQStatus(0x01u);
 }
 
 static void Mach8_EngineReset(void);
@@ -245,10 +274,11 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 		case 0x1AE8: crtc.v_sync_strt = v; break;
 		case 0x1EE8: crtc.v_sync_wid = v; break;
 		case 0x22E8: crtc.disp_cntl = v; break;
-		case 0x42E8: /* SUBSYS_CNTL: bits 0-3 clear interrupt requests, bits 12-15 engine reset/enable */
-			if ((v & 0xC000u) == 0x8000u || (v & 0x3000u) == 0x1000u) Mach8_EngineReset();
+		case 0x42E8: /* SUBSYS_CNTL: bits 0-3 clear interrupt requests, bits 8-11 enable them, bits 14-15 = 10b engine reset */
+			if ((v & 0xC000u) == 0x8000u) Mach8_EngineReset();
 			mach8.subsys_cntl = v;
 			mach8.subsys_stat_irq &= (uint16_t)~(v & 0xFu);
+			Mach8_UpdateIRQ();
 			return;
 		case 0x46E8: mach8.rom_page_sel = v; return;
 		case 0x4AE8: /* ADVFUNC_CNTL: switches the CRT controller to 8514 mode */
@@ -290,11 +320,10 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 			r = 0x01u | (Mach8_InVBlank() ? 0x02u : 0x00u) | (mach8.hortog ? 0x04u : 0x00u);
 			break;
 		case 0x42E8: { /* SUBSYS_STAT */
-			if (Mach8_InVBlank()) mach8.subsys_stat_irq |= 0x01u; /* VBLNKFLG */
-			mach8.subsys_stat_irq |= 0x08u; /* GPIDLE: the engine is always idle */
+			/* bit 3 is always read as set, the engine is always idle. The interrupt only comes when it becomes idle. */
 			/* MONITORID: 2 IBM 8514 color, or the alias in 7AEEh bits 0-2 if bit 3 is set */
 			const unsigned int id = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u;
-			r = (mach8.subsys_stat_irq & 0x0Fu) | (id << 4u) | 0x80u/*8PLANE*/;
+			r = (mach8.subsys_stat_irq & 0x0Fu) | 0x08u | (id << 4u) | 0x80u/*8PLANE*/;
 			} break;
 		case 0x4AEE: r = mach8.set[0].clock_sel; break;
 		case 0x6AEE: r = mach8.max_waitstates; break;
@@ -520,9 +549,10 @@ static bool Mach8_DrawPixel(int x,int y) {
 		m8op.patt = (!m8op.line && m8op.xstep < 0) ? ((pi + p - 1u) % p) : ((pi + 1u) % p);
 	}
 
-	if (!(mach8.dp_config & 0x10u)) return true; /* DRAW off */
 	if (x < Mach8_Signed12(*m8r.scissor_x1) || x > Mach8_Signed12(*m8r.scissor_x2) ||
 		y < Mach8_Signed12(*m8r.scissor_y1) || y > Mach8_Signed12(*m8r.scissor_y2)) return true;
+	xga_inside_scissor = true;
+	if (!(mach8.dp_config & 0x10u)) return true; /* DRAW off */
 
 	uint32_t a;
 	if (!Mach8_Address(x,y,a)) return true;
@@ -614,6 +644,7 @@ static void Mach8_Run(void) {
 		*m8r.srcx = (uint16_t)(m8op.srcx & 0xFFF);
 		*m8r.srcy = (uint16_t)(m8op.srcy & 0xFFF);
 	}
+	if (!m8op.active) Mach8_EngineDone();
 }
 
 static void Mach8_BeginOp(bool line) {
@@ -846,7 +877,9 @@ static void Mach8_MajCountWrite(Bitu port,Bitu val,Bitu len) {
 
 static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
+	xga_inside_scissor = false;
 	XGA_Write(port,val,len);
+	if (!(val & 0x100u)) Mach8_EngineDone();
 }
 
 static Bitu Mach8_GPStatRead(Bitu port,Bitu len) {

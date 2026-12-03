@@ -333,6 +333,8 @@ static uint32_t xga_mem_size = 0;
  * layout. */
 static uint8_t xga_mono_pattern = 0;
 
+void Mach8_MemCntlWritten(void); /* vga_mach8.cpp */
+
 void XGA_Write_Multifunc(Bitu val, Bitu len) {
     (void)len;//UNUSED
 	Bitu regselect = val >> 12ul;
@@ -352,6 +354,12 @@ void XGA_Write_Multifunc(Bitu val, Bitu len) {
 			break;
 		case 4: // right
 			xga.scissors.x2 = (uint16_t)dataval;
+			break;
+		case 5: // 8514/A MEM_CNTL: engine addressing. 5006h (GE_Y_CONTROL = 1) is linear, what is emulated
+			if (xga_mem_base == NULL) goto unhandled;
+			if ((dataval & 0x0Cu) != 0x04u)
+				LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: MEM_CNTL %03x, only linear addressing is emulated",(unsigned int)dataval);
+			Mach8_MemCntlWritten();
 			break;
 		case 8: // 8514/A PATTERN_L, pixels 0-3
 			if (xga_mem_base == NULL) goto unhandled;
@@ -445,7 +453,13 @@ static inline uint32_t XGA_ReadMask(void) {
 	return xga.readmask;
 }
 
+bool xga_inside_scissor = false;
+
 void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
+	/* 8514/A: also set with the DRAW bit off, programs find what is at the mouse pointer this way */
+	if (xga_mem_base != NULL && x >= xga.scissors.x1 && x <= xga.scissors.x2 && y >= xga.scissors.y1 && y <= xga.scissors.y2)
+		xga_inside_scissor = true;
+
 	if(!(xga.curcommand & 0x1)) return;
 	if(!(xga.curcommand & 0x10)) return;
 
@@ -473,8 +487,26 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			/* 8514/A (ATI Mach8): planes not set in WRT_MASK are not modified. Windows 3.1's 8514.DRV keeps eight
 			 * 1-bit glyph images in the eight planes of its off-screen font cache. Not applied on the S3, where it
 			 * has not been checked against the drivers (the engine state starts with WRT_MASK = 0). */
-			if (xga_mem_base != NULL)
+			if (xga_mem_base != NULL) {
+				/* 8514/A destination color compare, PIX_CNTL bits 3-5, in the planes of WRT_MASK: pixels for which the
+				 * comparison is true are not updated */
+				if (xga.pix_cntl & 0x38u) {
+					const unsigned int dst = mem[memaddr] & xga.writemask & 0xFFu,cmp = xga.color_compare & xga.writemask & 0xFFu;
+					bool t = false;
+					switch ((xga.pix_cntl >> 3u) & 7u) {
+						case 1: t = true; break;
+						case 2: t = dst >= cmp; break;
+						case 3: t = dst < cmp; break;
+						case 4: t = dst != cmp; break;
+						case 5: t = dst == cmp; break;
+						case 6: t = dst <= cmp; break;
+						case 7: t = dst > cmp; break;
+						default: break;
+					}
+					if (t) break;
+				}
 				mem[memaddr] = (uint8_t)((mem[memaddr] & ~xga.writemask) | (c & xga.writemask));
+			}
 			else
 				mem[memaddr] = (uint8_t)c;
 			break;
@@ -1589,6 +1621,33 @@ static Bitu XGA_ReadPixTrans(Bitu len) {
 	return XGA_ReadbackPixel();
 }
 
+/* 8514/A (ATI Mach8) FILL_RECT_VPIX and FILL_RECT_VNIB: rectangles filled in columns of one or four pixels. Without host
+ * data the result is that of the normal rectangle fill. "Last pixel off" drops the last pixel of each column in the
+ * first and has no effect in the second, which also ignores the DRAW bit and leaves CUR_X and CUR_Y unchanged.
+ * Windows 3.1's 8514.DRV fills the background of opaque text with FILL_RECT_VNIB. */
+static void XGA_Mach8VerticalFill(Bitu val,const bool nibble) {
+	const uint16_t x = xga.curx,y = xga.cury,rows = xga.MIPcount;
+
+	xga.waitcmd.wait = false;
+	if ((val & 0x100u) || !(val & 1u)) {
+		LOG_MSG("XGA: 8514/A vertical fill with host data not emulated, CMD %04x",(unsigned int)val);
+		return;
+	}
+	if (nibble) {
+		xga.curcommand |= 0x10u;
+	}
+	else if (val & 4u) {
+		if (rows == 0) return;
+		xga.MIPcount = rows - 1u;
+	}
+	XGA_DrawRectangle(val & ~(Bitu)4u);
+	xga.MIPcount = rows;
+	if (nibble) {
+		xga.curx = x;
+		xga.cury = y;
+	}
+}
+
 void XGA_DrawCmd(Bitu val, Bitu len) {
     (void)len;//UNUSED
 	uint16_t cmd;
@@ -1705,7 +1764,11 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 			
 			}
 			break;
-		case 3: /* Polygon fill (Trio64) */
+		case 3: /* Polygon fill (Trio64), 8514/A: rectangle fill in columns */
+			if (xga_mem_base != NULL) {
+				XGA_Mach8VerticalFill(val,false);
+				break;
+			}
 			if (s3Card == S3_Trio64) {
 #if XGA_SHOW_COMMAND_TRACE == 1
 				LOG_MSG("XGA: Polygon fill (Trio64)");
@@ -1807,6 +1870,10 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 				}
 			}
 			break;
+		case 4: /* 8514/A: rectangle fill in columns 4 pixels wide */
+			if (xga_mem_base == NULL) goto unhandled;
+			XGA_Mach8VerticalFill(val,true);
+			break;
 		case 6: /* BitBLT */
 #if XGA_SHOW_COMMAND_TRACE == 1
 			LOG_MSG("XGA: Blit Rect");
@@ -1815,6 +1882,10 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 			 * 3.1's 8514.DRV saves and restores the screen under the mouse pointer with CMD C0B2h. */
 			if (xga_mem_base != NULL) xga.curcommand |= 0x11u;
 			XGA_BlitRect(val);
+			if (xga_mem_base != NULL) { /* side effect: DEST_Y moves on by the height, the other registers stay */
+				const uint16_t h = (uint16_t)(xga.MIPcount + 1u);
+				xga.desty = (uint16_t)((xga.desty + ((val & 0x80u) ? h : (uint16_t)(0u - h))) & 0x3FFFu);
+			}
 			break;
 		case 7: /* Pattern fill */
 #if XGA_SHOW_COMMAND_TRACE == 1
@@ -1824,6 +1895,7 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 			XGA_DrawPattern(val);
 			break;
 		default:
+		unhandled:
 			LOG_MSG("XGA: Unhandled draw command %x", cmd);
 			break;
 	}

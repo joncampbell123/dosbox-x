@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ATI Mach8: 8514/A interrupts (vertical blank, pixel inside the
+    scissors, engine idle) on IRQ 9, vertical rectangle fills (8514.DRV
+    fills the background of opaque text with them), MEM_CNTL and the
+    destination color compare.
   - [AI] ATI Mach8: Windows 3.1's IBM 8514/A driver (8514.DRV) has its mouse
     pointer and hatched brushes. The 8514/A pattern registers (BEE8h
     functions 8 and 9), monochrome host data in single pixel mode, and
