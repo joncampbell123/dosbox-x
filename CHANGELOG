@@ -1,4 +1,10 @@
 Next version:
+  - [AI] PC-98: INT 1Bh floppy as in a PC-9821 BIOS ROM: the end of track (EOT) from the
+    BIOS parameter tables at 05F8h/05CCh (30h past it, multi-track continues on side 1),
+    8 tries for errors 40h and up unless AH bit 5, BX=0 means 64KB, DMA channel 3 for
+    the 640KB interface, sense drive status from the mode bytes (05h/07h for DA 1xh/7xh),
+    AH=03h sets the mode byte, table pointer and 055Ch, and the 04B0h table routes device
+    types to expansion ROMs.
   - [AI] PC-98: INT 19h RS-232C BIOS and IRQ 4 receive handler as in a PC-9821 BIOS
     ROM: receive ring in the caller's buffer, send and receive with timeouts, XON/XOFF,
     status and 8251 commands.

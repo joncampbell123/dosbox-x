@@ -2911,9 +2911,11 @@ uint8_t FLOPPY_PC98_BIOS_Access(FloppyPC98BiosRequest &rq) {
 	const bool writing = (rq.command == 0x05 || rq.command == 0x09);
 	uint8_t code = 0x00;
 	double t = PIC_FullIndex();
+	/* the DMA count is BX - 1, so BX=0 transfers 64KB */
+	const uint32_t bytes = rq.bytes != 0 ? rq.bytes : 0x10000u;
 
 	/* the transfer area may not cross a 64KB boundary (DMA) */
-	if (transfer && rq.bytes != 0 && ((rq.memaddr & 0xFFFFu) + rq.bytes) > 0x10000u)
+	if (transfer && ((rq.memaddr & 0xFFFFu) + bytes) > 0x10000u)
 		return 0x20;
 
 	/* the motor has to be on and the disk up to speed */
@@ -2973,11 +2975,12 @@ uint8_t FLOPPY_PC98_BIOS_Access(FloppyPC98BiosRequest &rq) {
 		else if (transfer) {
 			const unsigned int size = rq.n <= 7 ? (128u << rq.n) : 16384u;
 			std::vector<unsigned char> buf(size);
-			uint32_t remaining = rq.bytes;
+			uint32_t remaining = bytes;
 			uint32_t memaddr = rq.memaddr;
 			uint8_t r = rq.r,h = rq.h;
 			unsigned int diag_index = 0;
 			bool first = true;
+			bool switched = false;
 
 			/* read diagnostic starts at the index hole, with the first sector on the track */
 			if (rq.command == 0x02) t += M.L.time_to(m,t,0);
@@ -2992,8 +2995,8 @@ uint8_t FLOPPY_PC98_BIOS_Access(FloppyPC98BiosRequest &rq) {
 				}
 				else {
 					code = floppy_pc98_find(m,M,t,fm,false,rq.c,h,r,rq.n,k);
-					/* multi-track: the end of side 0 continues with sector 1 of side 1 */
-					if (code != 0x00 && rq.mt && hds == 0 && !first) {
+					/* multi-track without an EOT: the end of side 0 continues with sector 1 of side 1 */
+					if (code != 0x00 && rq.eot == 0 && rq.mt && hds == 0 && !first) {
 						hds = 1;
 						h ^= 1;
 						r = 1;
@@ -3019,39 +3022,57 @@ uint8_t FLOPPY_PC98_BIOS_Access(FloppyPC98BiosRequest &rq) {
 				const bool cm = (rq.command == 0x0C) ? !ts.deleted : ts.deleted;
 				if (cm && rq.command == 0x01) {
 					t += (ts.data_size + 2.0) * density * M.L.byte_ms;
-					r++;
-					continue;
-				}
-
-				if (writing) {
-					if (image->Is_Write_Protected()) { code = 0x70; break; }
-					for (uint32_t i=0;i < size;i++) buf[i] = i < now ? mem_readb(memaddr+i) : 0;
-					Int13Status err = image->Write_Track_Sector(m.track,hds,k,buf.data(),size);
-					if (err == Int13Status::WriteProtected) { code = 0x70; break; }
-					if (err != Int13Status::NoError) { code = 0xC0; break; }
 				}
 				else {
-					Int13Status err = image->Read_Track_Sector(m.track,hds,k,buf.data(),size);
-					if (err != Int13Status::NoError && err != Int13Status::DataError) { code = 0xC0; break; }
-					if (rq.command != 0x01) {
-						for (uint32_t i=0;i < now;i++) mem_writeb(memaddr+i,buf[i]);
+					if (writing) {
+						if (image->Is_Write_Protected()) { code = 0x70; break; }
+						for (uint32_t i=0;i < size;i++) buf[i] = i < now ? mem_readb(memaddr+i) : 0;
+						Int13Status err = image->Write_Track_Sector(m.track,hds,k,buf.data(),size);
+						if (err == Int13Status::WriteProtected) { code = 0x70; break; }
+						if (err != Int13Status::NoError) { code = 0xC0; break; }
 					}
-					/* CRC error in the data field: B0h (A0h is for the ID field) (PC-9821 BIOS ROM) */
-					if (err == Int13Status::DataError && rq.command != 0x02) { code = 0xB0; break; }
+					else {
+						Int13Status err = image->Read_Track_Sector(m.track,hds,k,buf.data(),size);
+						if (err != Int13Status::NoError && err != Int13Status::DataError) { code = 0xC0; break; }
+						if (rq.command != 0x01) {
+							for (uint32_t i=0;i < now;i++) mem_writeb(memaddr+i,buf[i]);
+						}
+						/* CRC error in the data field: B0h (A0h is for the ID field) (PC-9821 BIOS ROM) */
+						if (err == Int13Status::DataError && rq.command != 0x02) { code = 0xB0; break; }
+					}
+
+					t += (size + 2.0) * density * M.L.byte_ms;
+					memaddr += now;
+					remaining -= now;
+
+					if (ts.data_crc_error && rq.command != 0x02) { code = 0xB0; break; }
+					if (cm && rq.command != 0x02) { code = 0x10; break; }
 				}
 
-				t += (size + 2.0) * density * M.L.byte_ms;
-				memaddr += now;
-				remaining -= now;
-
-				if (ts.data_crc_error && rq.command != 0x02) { code = 0xB0; break; }
-				if (cm && rq.command != 0x02) { code = 0x10; break; }
+				/* The uPD765 ends the track at the sector numbered EOT (read diagnostic: after EOT
+				 * sectors). With bytes left, that is end of cylinder (30h), unless multi-track
+				 * started on side 0, which goes on with sector 1 of side 1 (and H flipped). */
+				const bool at_eot = rq.eot != 0 &&
+					(rq.command == 0x02 ? diag_index >= rq.eot : r == rq.eot);
 				r++;
+				if (at_eot && remaining > 0) {
+					if (rq.mt && hds == 0 && !switched && rq.command != 0x02) {
+						switched = true;
+						hds = 1;
+						h ^= 1;
+						r = 1;
+						floppy_track_map(image,m.track,hds,M);
+					}
+					else {
+						code = 0x30;
+						break;
+					}
+				}
 			}
 
 			/* the BIOS clears the DMA terminal count after a read (Arsys Star Cruiser) */
 			if (!writing && IS_PC98_ARCH) {
-				DmaChannel *dma = GetDMAChannel(2);
+				DmaChannel *dma = GetDMAChannel(rq.dma_channel);
 				if (dma) dma->tcount = false;
 			}
 		}

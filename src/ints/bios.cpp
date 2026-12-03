@@ -5212,6 +5212,66 @@ void FDC_WAIT_TIMER_HACK(void) {
     } while (v >= 0x60);
 }
 
+/* PC-98 floppy parameter tables. The BIOS takes the EOT (last sector number) and GPL (gap length) of the
+ * FDC commands from these, through far pointers at 05F8h (1MB interface table, DA 9xh and Fxh) and 05CCh
+ * (640KB table, DA 1xh and 7xh). Programs can point them at their own tables. Each table starts with four
+ * WORD offsets (one per drive, in the table's segment) of the parameter block, which has 8 bytes per sector
+ * length N: MFM EOT, GPL, sectors per track and GPL for format, then the same for FM (PC-9821 BIOS ROM).
+ * The values are those of the standard formats. */
+static Bitu pc98_fdc_param_tables = ~0u;
+
+static void PC98_FDC_WriteParamTables(void) {
+    struct fmt { uint8_t n,mfm,sectors,gpl,gpl_format; };
+    /* 2HD (1MB): 26x128 FM, 26x256, 15x512, 8x1024 MFM ... */
+    static const fmt f2hd[] = {
+        {0,0,26,0x07,0x1B}, {1,1,26,0x0E,0x36}, {1,0,15,0x0E,0x2A},
+        {2,1,15,0x1B,0x54}, {2,0, 8,0x1B,0x3A}, {3,1, 8,0x35,0x74} };
+    /* 2DD (640KB) */
+    static const fmt f2dd[] = {
+        {0,0,16,0x07,0x1B}, {1,1,16,0x0E,0x36}, {1,0, 9,0x0E,0x2A},
+        {2,1, 9,0x2A,0x50}, {2,0, 5,0x1B,0x3A}, {3,1, 5,0x35,0x74} };
+
+    if (pc98_fdc_param_tables == (~0u)) return;
+
+    for (unsigned int t=0;t < 2;t++) {
+        const Bitu base = pc98_fdc_param_tables + (t * 0x30);
+        const uint16_t block = (uint16_t)((t * 0x30u) + 8u); /* offset in the segment of the tables */
+        const fmt *f = t == 0 ? f2hd : f2dd;
+
+        for (unsigned int i=0;i < 8;i++) phys_writeb(base+i,(uint8_t)(block >> ((i & 1u) * 8u)));
+        for (unsigned int i=0;i < 0x28;i++) phys_writeb(base+8+i,0x00);
+        for (unsigned int i=0;i < 6;i++) {
+            const Bitu e = base + 8 + (f[i].n * 8u) + (f[i].mfm ? 0u : 4u);
+            phys_writeb(e+0,f[i].sectors);
+            phys_writeb(e+1,f[i].gpl);
+            phys_writeb(e+2,f[i].sectors);
+            phys_writeb(e+3,f[i].gpl_format);
+        }
+    }
+}
+
+/* the BIOS sets these at boot and on INT 1Bh AH=03h */
+static void PC98_FDC_SetParamTablePointer(bool f640) {
+    if (pc98_fdc_param_tables == (~0u)) return;
+    const uint16_t seg = (uint16_t)(pc98_fdc_param_tables >> 4u);
+    const uint16_t ptr = f640 ? 0x5CC : 0x5F8;
+    mem_writew(ptr+0,(uint16_t)(f640 ? 0x30u : 0x00u));
+    mem_writew(ptr+2,seg);
+}
+
+/* EOT for the FDC command: from the parameter table of the interface, by drive, N and MFM/FM.
+ * DA 3xh/Bxh (1.44MB) are not in this BIOS: no EOT. */
+static uint8_t PC98_FDC_TableEOT(void) {
+    if ((reg_al & 0x60) == 0x20) return 0;
+
+    const PhysPt ptr = (reg_al & 0x80) ? 0x5F8 : 0x5CC;
+    const uint16_t off = mem_readw(ptr+0),seg = mem_readw(ptr+2);
+    if ((off | seg) == 0) return 0;
+
+    const uint16_t block = real_readw(seg,(uint16_t)(off + ((reg_al & 3u) * 2u)));
+    return real_readb(seg,(uint16_t)(block + (reg_ch * 8u) + ((reg_ah & 0x40) ? 0u : 4u)));
+}
+
 /* INT 1Bh floppy access goes through the floppy drive emulation, which finds sectors by their
  * ID fields as the disk turns past the head and takes the time a real drive would, the same
  * way for the BIOS and for programs that use the FDC directly. */
@@ -5240,8 +5300,17 @@ static void PC98_BIOS_FDC_ACCESS(unsigned int drive,imageDisk *floppy) {
     rq.side1 = (reg_al & 0x04) != 0;
     rq.bytes = reg_bx;
     rq.memaddr = ((uint32_t)SegValue(es) << 4u) + reg_bp;
+    rq.eot = PC98_FDC_TableEOT();
+    rq.dma_channel = ((reg_al & 0x60) == 0x60) ? 3 : 2; /* 640KB interface: DMA channel 3 */
 
-    const uint8_t code = FLOPPY_PC98_BIOS_Access(rq);
+    /* errors 40h and up are retried, 8 tries in all, unless AH bit 5 is set (PC-9821 BIOS ROM) */
+    const FloppyPC98BiosRequest rq0 = rq;
+    uint8_t code;
+    unsigned int tries = 8;
+    do {
+        rq = rq0;
+        code = FLOPPY_PC98_BIOS_Access(rq);
+    } while (code >= 0x40 && !(reg_ah & 0x20) && --tries != 0);
 
     LOG(LOG_MISC,LOG_DEBUG)("INT 1Bh FD: AX=%04x C/H/R/N=%02x/%02x/%02x/%02x BX=%04x -> AH=%02x",
         reg_ax,rq.c,rq.h,rq.r,rq.n,reg_bx,code);
@@ -5277,10 +5346,27 @@ void PC98_BIOS_FDC_CALL(unsigned int flags) {
 
     /* what to do is in the lower 4 bits of AH */
     switch (reg_ah & 0x0F) {
-        /* TODO: 0x0E = ?? */
-        case 0x03: /* equipment flags update (?) */
-            // TODO: Update the disk equipment flags in BDA.
-            //       For now, make Alantia happy by returning success.
+        case 0x03: /* initialize */
+            /* AH=03h: the mode byte to FFh (all drives double sided, 80 cylinders), the parameter table
+             * pointer, and the drives found into the disk equipment word 055Ch: bits 0-3 for the 1MB
+             * interface, 055Dh bits 4-7 for the 640KB interface (PC-9821 BIOS ROM). DOSBox-X has no
+             * separate 640KB interface, so no drives are added for DA 7xh/Fxh.
+             * AH=83h (density setting of 2-mode drives) only returns success. */
+            if (!(reg_ah & 0x80)) {
+                if ((reg_al & 0x60) == 0x60) {
+                    mem_writeb(0x5CA,0xFF);
+                    mem_writeb(0x5CB,0x96);
+                    PC98_FDC_SetParamTablePointer(true);
+                }
+                else {
+                    mem_writeb(0x493,0xFF);
+                    PC98_FDC_SetParamTablePointer(false);
+                    for (unsigned int i=0;i < 2;i++) {
+                        if (GetINT13FloppyDrive(i) != NULL)
+                            mem_writeb(0x55C,mem_readb(0x55C) | (1u << i));
+                    }
+                }
+            }
             reg_ah = 0x00;
             CALLBACK_SCF(false);
             break;
@@ -5305,12 +5391,14 @@ void PC98_BIOS_FDC_CALL(unsigned int flags) {
             if (floppy != NULL && floppy->Is_Write_Protected())
                 status |= 0x10;
 
-            if (reg_al & 0x80) { /* high density */
+            if (reg_al & 0x80) { /* DA 9xh: bit 0 two-sided drive (FDC sense drive status) */
                 status |= 0x01;
             }
-            else { /* double density */
-                /* TODO: */
-                status |= 0x01;
+            else { /* DA 1xh/7xh: from the mode byte of the interface (PC-9821 BIOS ROM) */
+                const uint8_t mode = mem_readb(((reg_al & 0x60) == 0x60) ? 0x5CA : 0x493);
+                if (mode & (0x01u << drive)) status |= 0x01; /* double sided */
+                if (mode & (0x10u << drive)) status |= 0x04; /* 80 cylinders */
+                if ((reg_al & 0x40) && !(mem_readb(0x500) & 0x04)) status |= 0x02;
             }
 
             if ((reg_ax & 0x8F40) == 0x8400) {
@@ -5687,6 +5775,37 @@ static Bitu INT1A_PC98_Handler(void) {
 }
 
 static Bitu INT1B_PC98_Handler(void) {
+    /* Expansion ROMs take over device types through the table at 04B0h-04BFh, indexed by the high nibble of
+     * AL. A nonzero entry is the high byte of the segment, and the BIOS jumps to xx00:0018h with the caller's
+     * registers pushed (DS, SI, DI, ES, BP, DX, CX, BX, AX), BP = SP, DS = 0, AX = xx00h, BX = 04B0h and
+     * interrupts enabled. The handler restores the registers and returns with IRET (PC-9821 BIOS ROM). */
+    {
+        const uint8_t rom = mem_readb(0x4B0u + (reg_al >> 4u));
+
+        if (rom != 0) {
+            CPU_Push16(SegValue(ds));
+            CPU_Push16(reg_si);
+            CPU_Push16(reg_di);
+            CPU_Push16(SegValue(es));
+            CPU_Push16(reg_bp);
+            CPU_Push16(reg_dx);
+            CPU_Push16(reg_cx);
+            CPU_Push16(reg_bx);
+            CPU_Push16(reg_ax);
+            reg_bp = reg_sp;
+            SegSet16(ds,0);
+            reg_bx = 0x4B0;
+            reg_ax = (uint16_t)(rom << 8u);
+            mem_writew(0x4AC,0x0018);
+            mem_writew(0x4AE,reg_ax);
+            SETFLAGBIT(IF,true);
+            SETFLAGBIT(DF,false);
+            SegSet16(cs,reg_ax);
+            reg_eip = 0x0018;
+            return CBRET_NONE;
+        }
+    }
+
     /* As BIOS interfaces for disk I/O go, this is fairly unusual */
     switch (reg_al & 0xF0) {
         /* floppy disk access */
@@ -10352,6 +10471,11 @@ private:
              *      ref: https://jisho.org/search?utf8=%E2%9C%93&keyword=%E8%B6%85 */
             mem_writeb(0x501,0x20 | memsize_real_code);
 
+            /* floppy parameter tables (INT 1Bh) */
+            PC98_FDC_WriteParamTables();
+            PC98_FDC_SetParamTablePointer(false);
+            PC98_FDC_SetParamTablePointer(true);
+
             /* keyboard buffer */
             mem_writew(0x524/*tail*/,0x502);
             mem_writew(0x526/*tail*/,0x502);
@@ -12595,6 +12719,9 @@ public:
 		BIOS_PC98_KEYBOARD_TRANSLATION_LOCATION = PhysToReal416(ROMBIOS_GetMemory(0x60 * 10,"Keyboard translation tables",/*align*/1,0xFD800+0xA13));
 		if (ROMBIOS_GetMemory(0x2 * 10,"Keyboard translation shift tables",/*align*/1,0xFD800+0xE28) == (~0u)) E_Exit("Failed to allocate shift tables");//reserve it
 		BIOSKEY_PC98_Write_Tables();
+
+		/* floppy parameter tables (INT 1Bh), written at POST */
+		pc98_fdc_param_tables = ROMBIOS_GetMemory(2 * 0x30,"PC-98 floppy parameter tables",/*paragraph align*/16);
 	}
 
         /* pick locations */

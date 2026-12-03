@@ -52,8 +52,12 @@ struct FloppyPC98BiosRequest {
 	bool		seek = false;		/* AH bit 4: seek to cylinder CL first */
 	uint8_t		c = 0,h = 0,r = 0,n = 0;/* CL, DH, DL, CH */
 	bool		side1 = false;		/* AL bit 2: the physical side is the other one than DH says (DH is the H of the ID) */
-	uint32_t	bytes = 0;		/* BX */
+	uint32_t	bytes = 0;		/* BX (0 = 64KB) */
 	uint32_t	memaddr = 0;		/* ES:BP as a physical address */
+	uint8_t		eot = 0;		/* last sector number of the track (EOT of the FDC command, from the BIOS
+						 * parameter table), 0 if none: then the transfer goes on until a sector
+						 * is not found, and multi-track switches sides there */
+	unsigned char	dma_channel = 2;	/* 2 for the 1MB interface, 3 for the 640KB interface */
 };
 
 /* returns the INT 1Bh return code (AH), CF set unless 00h or 1xh. For read ID, the ID is returned in c,h,r,n. */

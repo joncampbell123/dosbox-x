@@ -145,12 +145,13 @@ noted.
   8251 settings are not reapplied when the SERIAL command replaces COM1,
   COM2 and up (8250/16550 expansion boards) are not emulated, and the 8251
   state is not in save states.
-- INT 1Bh: no end-of-track handling (30h past the EOT of the ROM's parameter
-  tables at 1AAF/1AD7; MT should switch sides at EOT), no retries (up to 8 for
-  codes 40h and up unless AH bit 5), BX=0 means 64KB, the 640KB interface
-  uses DMA channel 3 for terminal count, sense returns 05h/07h for 1x/7x with
-  the default mode bytes, and the 04B0h routing table for expansion ROMs is
-  ignored. AH=03h should set 055Ch/055Dh and the table pointers 05F8h/05CCh.
+- INT 1Bh floppy: end of track, retries, BX=0, DMA channel 3, sense, AH=03h
+  and the 04B0h routing table are done. Open: AH=83h (2-mode density
+  setting: 05CBh, 0485h, 0480h bit 4, ports BEh/94h) only returns 00h;
+  AH=03h does not reset the FDC or recalibrate; there is no separate 640KB
+  interface (DA 7xh/Fxh use the same drives, AH=03h adds none to 055Dh);
+  DA 3xh/Bxh (1.44MB, not in this ROM) have no parameter table, so no EOT;
+  the GPL values of the tables are not used by the floppy emulation.
 - Floppy mode bytes at boot: 0493h = 05CAh = FFh, 05CBh = 96h. BOOT writes
   05CAh = 0, which means 40-cylinder single-sided for 640KB drives.
 - INT 18h AH=42h: with 0597h bit 7 the ROM switches between 640x480 at
