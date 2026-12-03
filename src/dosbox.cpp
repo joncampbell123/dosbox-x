@@ -2917,6 +2917,12 @@ void DOSBOX_SetupConfigSections(void) {
             "            which leaves bit 6 clear).\n"
             "  auto:     standard with a Tseng V1.x VGA BIOS ROM image, doubled otherwise (DOSBox-X's own BIOS).");
 
+    const char *mach8_memsizes[] = { "512", "1024", nullptr };
+    Pstring = secprop->Add_string("ati mach8 memory size",Property::Changeable::OnlyAtStart,"1024");
+    Pstring->Set_values(mach8_memsizes);
+    Pstring->Set_help("machine=svga_ati_mach8: memory of the Mach8 itself in KB, the VGA on the card has its own (vmemsize).\n"
+            "With 512 the 8514/A has 16 colors at 1024x768, with 1024 it has 256 colors.");
+
     Pstring = secprop->Add_path("ati eeprom file",Property::Changeable::OnlyAtStart,"");
     Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes), so the\n"
             "settings ATI's VINSTALL or VSETUP saves are kept, like on the real card. Created on the first write.\n"

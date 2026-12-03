@@ -492,7 +492,7 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			 * 1-bit glyph images in the eight planes of its off-screen font cache. Not applied on the S3, where it
 			 * has not been checked against the drivers (the engine state starts with WRT_MASK = 0). */
 			if (xga_mem_base != NULL) {
-				uint8_t wm = (uint8_t)xga.writemask;
+				uint8_t wm = (uint8_t)xga.writemask & mach8_planes;
 
 				/* 8514/A polygon fill, PIX_CNTL bit 2, bit 1 selects type A or B (Mach32 register guide, tables on pages
 				 * 7-10 and 8-35): outline pixels in the destination toggle the fill state. Type A finds them with
@@ -1816,6 +1816,10 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 				    (((xga.pix_cntl & 0xc0u) == 0x80u) || (val & 2u)) &&
 				    (((xga.foremix & 0x60u) != 0x40u) ||
 				     ((xga.backmix & 0x60u) != 0x40u));
+				/* ATI Mach8 (8514/A), host pixels: CMD bit 12 clear draws the high byte first, as for rectangles. Windows
+				 * 3.1's 8514.DRV does that with 16 colors (CMD 2319h), with 256 colors it sets the bit (3319h). */
+				if (xga_mem_base != NULL && !(val & 2u) && ((xga.foremix & 0x60u) == 0x40u) && ((xga.backmix & 0x60u) == 0x40u))
+					xga.waitcmd.bswap16 = (val & 0x1200u) == 0x0200u;
 				xga.waitcmd.data = 0;
 				xga.waitcmd.datasize = 0;
 				if (!xga.waitcmd.line_remaining) xga.waitcmd.wait = false;

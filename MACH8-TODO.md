@@ -50,7 +50,9 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       with blits that have the RW bit clear (C0B2h), which draw all the same
 - [x] 8514.DRV has no 640x480 mode: it writes fixed 1024x768 timing and does not look at the monitor ID.
       "8514s" in SETUP.INF is the same driver with dpi=96 (small fonts) instead of dpi=120
-- [ ] 8514.DRV runs with 16 colors if 42E8h bit 7 is clear (512KB): a test for the 4 bits per pixel modes
+- [x] 8514.DRV runs with 16 colors if 42E8h bit 7 is clear ("ati mach8 memory size=512"). Its host pixels
+      for lines come with CMD 2319h (bit 12 clear): the high byte is the first pixel, with 256 colors it
+      is 3319h (low byte first)
 - [ ] Other Windows programs, a Windows session over time
 - [ ] ATI Graphics Ultra BIOS: what it does with the Mach8 at POST, INT 10h extensions for the
       Mach8 (if any), the EEPROM on the Mach8 side (7AEEh in 8-bit mode, ROM/EEPROM control)
@@ -93,8 +95,11 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       data (82EEh/8EEEh), bounds accumulators, Bresenham count — as used by the ATI Windows
       Mach8 drivers
 - [x] Shadow CRTC sets (46EEh/5AEEh)
-- [ ] 4 bits per pixel modes (512KB 8514 boards, MEM_CNTL), 8514/Ultra (Mach8 only, with another
-      VGA in passthrough)
+- [x] 512KB ("ati mach8 memory size=512"): 4 planes at 1024x768 in 8514 mode, otherwise 512KB with a byte
+      for each pixel (RADICAL, 640x480 with 256 colors in 8514 mode). That ADVFUNC_CNTL bit 2 tells the
+      two apart is an assumption. RADICAL refuses 1024x768 with 256 colors (not enough memory)
+- [ ] 512KB: the two 4-plane banks of 640x480 with 256 colors (Y_CONTROL = 0, MEM_CNTL PLANE_SELECT)
+- [ ] 8514/Ultra (Mach8 only, with another VGA in passthrough)
 - [x] Save state test: operations half done (extended engine host data and read, 8514/A read), the
       pattern registers and ERR_TERM survive a load in a new process. Windows 3.1 with RADICAL and
       8514.DRV: save and load in the same session. Loading a Windows session in a new process

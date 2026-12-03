@@ -922,6 +922,7 @@ struct Mach8EngineRegs {
 void XGA_GetMach8EngineRegs(Mach8EngineRegs &r);
 extern bool xga_inside_scissor; /* 8514/A: a pixel was inside the scissors (INSIDE_SCISSOR interrupt) */
 void Mach8_VSync(void);
+extern uint8_t mach8_planes; /* bit planes the Mach8 has, 0Fh with 512KB */
 bool XGA_HostDataPending(void); /* an 8514/A command waits for PIX_TRANS writes or reads */
 /* save state: 8514/A engine state outside of XGAStatus, and pixels waiting to be read through PIX_TRANS */
 void XGA_SaveMach8State(std::ostream &stream);

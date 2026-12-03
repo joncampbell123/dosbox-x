@@ -93,6 +93,14 @@ static bool mach8_present = false;
 
 static const unsigned int mach8_memsize = 1024u*1024u;
 
+/* "ati mach8 memory size": with 512KB, 1024x768 in 8514 mode (ADVFUNC_CNTL bit 2) has 4 bit planes, like 8514.DRV wants
+ * it (16 colors). The emulation still has a byte for each pixel, the high nibble stays zero. Otherwise it is 512KB with a
+ * byte for each pixel: the RADICAL driver runs at 640x480 with 256 colors in 8514 mode. That bit 2 tells the two apart
+ * is an assumption, they are the two 512KB modes of the 8514/A. The bank layout of 640x480 for 8514/A programs
+ * (MEM_CNTL with Y_CONTROL = 0 and PLANE_SELECT) is not emulated. */
+bool mach8_512k = false;
+uint8_t mach8_planes = 0xFF;
+
 /* the S3 8514 compatible drawing engine (vga_xga.cpp) */
 void XGA_Register8514EnginePorts(void);
 void XGA_SetMemory(uint8_t *base,uint32_t size);
@@ -187,11 +195,20 @@ bool Mach8_GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hr
 	return true;
 }
 
+static bool Mach8_FourPlanes(void) {
+	return mach8_512k && !mach8.ati_mode && (mach8.advfunc_cntl & 4u) != 0;
+}
+
+/* bytes in use in the emulation, one for each pixel */
+static uint32_t Mach8_MemSize(void) {
+	return (mach8_512k && !Mach8_FourPlanes()) ? (mach8_memsize / 2u) : mach8_memsize;
+}
+
 /* Memory and layout of the displayed image for the scanline renderer */
 bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch) {
 	if (!Mach8_DisplayActive()) return false;
 	base = mach8_mem.data();
-	mask = mach8_memsize - 1u;
+	mask = Mach8_MemSize() - 1u;
 	start = mach8.crt_offset * 4u;
 	pitch = Mach8_DisplayPitch();
 	return true;
@@ -199,8 +216,10 @@ bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch) {
 
 /* engine memory and pitch */
 static void Mach8_UpdateEngine(void) {
-	const uint32_t off = (mach8.ge_offset * 4u) & (mach8_memsize - 1u);
-	XGA_SetMemory(mach8_mem.data() + off,mach8_memsize - off);
+	const uint32_t size = Mach8_MemSize();
+	const uint32_t off = (mach8.ge_offset * 4u) & (size - 1u);
+	mach8_planes = Mach8_FourPlanes() ? 0x0Fu : 0xFFu;
+	XGA_SetMemory(mach8_mem.data() + off,size - off);
 	vga.s3.xga_screen_width = (mach8.ge_pitch ? mach8.ge_pitch : 128u) * 8u;
 	vga.s3.xga_color_mode = M_LIN8;
 }
@@ -288,7 +307,10 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			break;
 		case 0x4AEE: /* CLOCK_SEL: switches the CRT controller to ATI mode, or is part of the selected shadow set */
 			crtc.clock_sel = v;
-			if (mach8.shadow_set == 0) mach8.ati_mode = true;
+			if (mach8.shadow_set == 0) {
+				mach8.ati_mode = true;
+				Mach8_UpdateEngine();
+			}
 			break;
 		case 0x26EE: mach8.crt_pitch = v & 0xFFu; break;
 		case 0x2AEE: mach8.crt_offset = (mach8.crt_offset & 0xF0000u) | v; break;
@@ -323,7 +345,7 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 			/* bit 3 is always read as set, the engine is always idle. The interrupt only comes when it becomes idle. */
 			/* MONITORID: 2 IBM 8514 color, or the alias in 7AEEh bits 0-2 if bit 3 is set */
 			const unsigned int id = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u;
-			r = (mach8.subsys_stat_irq & 0x0Fu) | 0x08u | (id << 4u) | 0x80u/*8PLANE*/;
+			r = (mach8.subsys_stat_irq & 0x0Fu) | 0x08u | (id << 4u) | (mach8_512k ? 0x00u : 0x80u)/*8PLANE*/;
 			} break;
 		case 0x4AEE: r = mach8.set[0].clock_sel; break;
 		case 0x6AEE: r = mach8.max_waitstates; break;
@@ -339,7 +361,7 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0xA2EE: r = mach8.linedraw_opt; break;
 		case 0x82EE: r = mach8.patt_data_index; break;
 		case 0x12EE: /* CONFIG_STATUS_1 */
-			r = 0x01u/*clock chip*/ | 0x02u/*16-bit bus*/ | (1u << 5u)/*1MB*/ | 0x80u/*ROM enabled*/;
+			r = 0x01u/*clock chip*/ | 0x02u/*16-bit bus*/ | (mach8_512k ? 0u : (1u << 5u))/*1MB*/ | 0x80u/*ROM enabled*/;
 			break;
 		case 0x16EE: /* CONFIG_STATUS_2 */
 			r = 0x01u/*shares the clock with the VGA*/ | 0x08u/*write per bit*/;
@@ -485,7 +507,7 @@ static inline int Mach8_Signed12(uint16_t v) {
 static inline bool Mach8_Address(int x,int y,uint32_t &addr) {
 	if (x < 0 || y < 0) return false;
 	const uint32_t a = ((uint32_t)y * (uint32_t)vga.s3.xga_screen_width) + (uint32_t)x + (mach8.ge_offset * 4u);
-	if (a >= mach8_memsize) return false;
+	if (a >= Mach8_MemSize()) return false;
 	addr = a;
 	return true;
 }
@@ -600,7 +622,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	}
 
 	const uint8_t r = (uint8_t)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0xFu,c,dst);
-	const uint8_t wm = (uint8_t)*m8r.writemask;
+	const uint8_t wm = (uint8_t)*m8r.writemask & mach8_planes;
 	mach8_mem[a] = (uint8_t)((dst & ~wm) | (r & wm));
 	return true;
 }

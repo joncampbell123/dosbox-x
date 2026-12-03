@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ATI Mach8: new option "ati mach8 memory size" (512 or 1024KB). With
+    512KB the 8514/A has 16 colors at 1024x768. Fixed the order of host
+    pixels in lines, icons and scroll bar arrows of Windows 3.1's 8514.DRV
+    were garbled with 16 colors.
   - [AI] ATI Mach8: polygon boundary lines and polygon fill modes, in the
     8514/A engine (types A and B) and the ATI engine (type C).
   - [AI] Save states: fixed a crash when loading a state in which a program
