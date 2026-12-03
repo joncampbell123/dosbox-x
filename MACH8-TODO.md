@@ -102,8 +102,10 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [x] FIFO test (LOCAL_CNTL bit 4) keeps 8514/A registers as well. What is left in the FIFO runs when the test ends (an
       inference, as in 86Box), an engine reset empties it. The data read (1AEEh) takes an entry out, in 86Box the tag
       read (3AEEh) does, the BIOS reads tag, then data and works with both
-- [ ] 86Box notes (measured there):
-      CMD and LINEDRAW_OPT share the line bits (A2EEh bits 2, 3, 5-7), the one written last counts
+- [x] 86Box notes (measured there): CMD and LINEDRAW_OPT share the line bits (A2EEh bits 2, 3, 5-7), the one
+      written last counts; A2EEh reads back only 06EEh. Done, except for a NOP: RADICAL writes LINEDRAW_OPT 070Ch and
+      then CMD 0000h before each line, with the 86Box rule its lines got the end pixel GDI leaves out (124 pixels in
+      the GDI test, all where 8514.DRV has none). So CMD opcode 0 leaves LINEDRAW_OPT alone, an inference
 - [x] 8514/A interrupts (SUBSYS_CNTL bits 8-11, SUBSYS_STAT bits 0-3) on IRQ 9: vertical blank, pixel
       inside the scissors, engine idle. Tested with a small DOS program only. IRQ 9 is an assumption
       (IRQ 2 of the ISA bus)

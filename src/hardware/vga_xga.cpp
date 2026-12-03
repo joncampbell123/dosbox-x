@@ -345,6 +345,7 @@ static inline Bitu XGA_ScissorLow(uint16_t v) {
 static uint8_t xga_mono_pattern = 0;
 
 void Mach8_MemCntlWritten(void); /* vga_mach8.cpp */
+void Mach8_CmdWritten(uint16_t v); /* vga_mach8.cpp */
 
 void XGA_Write_Multifunc(Bitu val, Bitu len) {
     (void)len;//UNUSED
@@ -3737,6 +3738,8 @@ void XGA_Write(Bitu port, Bitu val, Bitu len) {
 			xga.MAPcount = val&0x0fff;
 			break;
 		case 0x9ae8:
+			if (svgaCard == SVGA_ATI) Mach8_CmdWritten((uint16_t)val);
+			/* fall through */
 		case 0x8118: // Trio64V+ packed MMIO
 			XGA_DrawCmd(val, len);
 			break;

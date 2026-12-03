@@ -257,6 +257,16 @@ static void Mach8_ResetPitch(void) {
 }
 
 /* BEE8h function 5, from vga_xga.cpp */
+/* CMD (9AE8h) and LINEDRAW_OPT (A2EEh) share the line bits: a CMD write sets LINEDRAW_OPT bits 7-5 (direction),
+ * 3 (DIR_TYPE) and 2 (LAST_PEL_OFF) from its own, the register written last counts (86Box, measured on a Graphics
+ * Ultra). An 8514/A command carries its bits each time, so only the Mach8 lines see the other way round.
+ * Not for a NOP (opcode 0): ATI's Windows driver (RADICAL) writes LINEDRAW_OPT 070Ch and then CMD 0000h before each
+ * line, with the NOP taking the bits its lines would get the last pixel GDI leaves out. An inference from that. */
+void Mach8_CmdWritten(uint16_t v) {
+	if (!Mach8_Present() || (v & 0xE000u) == 0u) return;
+	mach8.linedraw_opt = (uint16_t)((mach8.linedraw_opt & ~0xECu) | (v & 0xECu));
+}
+
 void Mach8_MemCntlWritten(void) {
 	if (mach8_present) Mach8_ResetPitch();
 }
@@ -430,7 +440,7 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x7AEE: r = (uint16_t)mach8.bounds_right; break;
 		case 0x7EEE: r = (uint16_t)mach8.bounds_bottom; break;
 		case 0x96EE: r = mach8.majcount; break;
-		case 0xA2EE: r = mach8.linedraw_opt; break;
+		case 0xA2EE: r = mach8.linedraw_opt & 0x06EEu; break; /* the Mach8 keeps only these bits, FFFFh reads 06EEh (86Box) */
 		case 0x82EE: r = mach8.patt_data_index; break;
 		case 0x12EE: /* CONFIG_STATUS_1 */
 			r = 0x01u/*clock chip*/ | (mach8_bus8 ? 0u : 0x02u)/*16-bit bus*/ | (mach8_512k ? 0u : (1u << 5u))/*1MB*/ | 0x80u/*ROM enabled*/;
