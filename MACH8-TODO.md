@@ -61,8 +61,13 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       signed, mixes 10h-1Fh (plane mask rules of the guide), the 8514/A data path for SCAN_TO_X when
       CMD or FRGD_MIX was written after DP_CONFIG (rule from 86Box, measured on a real card there),
       CRT readback B2EEh-D2EEh
-- [ ] ATI Graphics Ultra BIOS: INT 10h extensions for the Mach8 (if any), the EEPROM on the Mach8 side
-      (7AEEh in 8-bit mode, ROM/EEPROM control)
+- [x] ATI Graphics Ultra BIOS: INT 10h does not call the Mach8 functions (direct calls only from the far
+      entries 0064h/0068h and POST), but reads 56EEh/56EFh for the timing of modes 54h and 55h
+- [x] EEPROM through the Mach8: 7AEEh bits 12-15, 62EEh bit 14 (as the 8514/Ultra ROM uses it on a 16-bit
+      bus), the same EEPROM as through 1CEh (an inference). The Graphics Ultra BIOS sends the word number
+      straight and has its own layout, see vga_ati.cpp. Word 8 = 01h, 04h, 08h, 10h, 20h selects its 800x600
+      timings, word 9 = 02h, 04h, 08h other 1024x768 ones (01h: the same as 0, interlaced)
+- [ ] EEPROM bits of 7AEEh in 8-bit mode (bits 0-2 and 7)
 - [ ] FIFO test only keeps ATI registers, 8514/A registers are still written. 86Box notes (measured there):
       CMD and LINEDRAW_OPT share the line bits (A2EEh bits 2, 3, 5-7), the one written last counts
 - [x] 8514/A interrupts (SUBSYS_CNTL bits 8-11, SUBSYS_STAT bits 0-3) on IRQ 9: vertical blank, pixel
@@ -90,8 +95,8 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] Detection: 96E8h read back at 96EEh, ROM address in 52EEh, far calls C000:0064h/0068h
 - [x] VGA DAC ports (3C6h-3C9h) ignored while the Mach8 is displayed
 - [x] Own BIOS is 32KB like the Graphics Ultra BIOS (MACHW3V.386 clears B8000h-C7FFFh)
-- [ ] Own BIOS: the 800x600 shadow set is VESA 56Hz timing (the Graphics Ultra BIOS did not load
-      one with its default EEPROM). Sets 1 and 2 are loaded at POST like the ATI BIOS
+- [x] Own BIOS: the 800x600 shadow set is the one the Graphics Ultra BIOS loads with EEPROM word 8 = 04h
+      (36MHz). Sets 1 and 2 are loaded at POST like the ATI BIOS
 - [x] Polygon boundary lines (CMD opcode 5, A2EEh bit 1) and polygon fill types A and B (PIX_CNTL bits
       1-2) and C (DP_CONFIG bit 1), from the Mach32 guide. Tested with a DOS program only: the example
       in the guide, a concave polygon with both engines. Which pixel of a row a boundary line draws is

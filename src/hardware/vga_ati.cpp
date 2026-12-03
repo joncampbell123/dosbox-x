@@ -126,6 +126,15 @@
  *          the sync polarity goes to 3C2h bits 6-7.
  * words 27-63  not used by these BIOSes; VINSTALL clears them to 0000h.
  *
+ * The ATI Graphics Ultra BIOS (Mach8 + 28800, P/N 113-11504-002) sends the word number straight, as does the ROM of the
+ * 8514/Ultra through the Mach8 (7AEEh). Its layout differs from word 4 on:
+ * word 5   bit 15 and bit 14 select 1CEh/Mach8 wait state settings (6AEEh, 36EEh), bits 3-0 to 7AEEh (monitor alias)
+ * word 7   bits 2-0 to 1CEh index BAh bits 0-2
+ * word 8   low byte to 56EEh: 800x600 timing of the Mach8 (one bit for each, bit 7: from a block below)
+ * word 9   low byte to 56EFh: 1024x768 timing, likewise
+ * words 13 and up  custom timings, blocks of 11 words: +0 flags and sync polarity (bit 8 set: a Mach8 block), +1 and +2
+ *          the mode numbers, then CRTC values
+ *
  * VINSTALL takes word 1 = 5FFFh (with its unknown variant bits) for a new, unconfigured card, so the default
  * contents are what it saves itself for a multisync monitor. */
 struct ATIEEPROM {
@@ -315,6 +324,17 @@ static void ATI_EEPROM_Write(uint8_t val) {
 	}
 
 	e.last = now;
+}
+
+/* The Mach8 reaches the same EEPROM through 7AEEh bits 12-15 (data in, clock, chip select, select) and 62EEh bit 14.
+ * That the Graphics Ultra has one EEPROM for both is an inference: its BIOS reads the Mach8 setup through 1CEh. */
+void ATI_Mach8EEPROM_Write(uint16_t v) {
+	const uint8_t n = (uint8_t)(((v >> 12u) & 3u) | ((v & 0x8000u) ? 4u : 0u) | ((v & 0x4000u) ? 8u : 0u));
+	if ((n | ati_state.eeprom.last) & 0x0Cu) ATI_EEPROM_Write(n);
+}
+
+bool ATI_Mach8EEPROM_Read(void) {
+	return ati_state.eeprom.out != 0;
 }
 
 /*----------------------------------------------------------------------------------------------------*/
@@ -1023,6 +1043,13 @@ static void ATI_InitState(void) {
 		 * bits 12-15 = 1) with EGA switch setting 9, enhanced color display */
 		ati_state.eeprom.data[8/*BIOS word 1*/] = 0x0000;
 		ati_state.eeprom.data[4/*BIOS word 2*/] = 0x1900;
+	}
+	else if (atiCard == ATI_Mach8) {
+		/* the same setup in the Graphics Ultra's layout, the built-in timings for the Mach8 */
+		for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0x0000;
+		ati_state.eeprom.data[0] = 0x0008;
+		ati_state.eeprom.data[1] = 0x5000;
+		ati_state.eeprom.data[2] = 0x0910;
 	}
 	else {
 		/* what ATI's VINSTALL 4.2 saves for the "MULTISYNC" monitor, see the EEPROM layout above */

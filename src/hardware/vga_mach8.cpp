@@ -107,6 +107,10 @@ static const unsigned int mach8_memsize = 1024u*1024u;
 bool mach8_512k = false;
 uint8_t mach8_planes = 0xFF;
 
+/* the card's setup EEPROM (vga_ati.cpp) */
+void ATI_Mach8EEPROM_Write(uint16_t v);
+bool ATI_Mach8EEPROM_Read(void);
+
 /* the S3 8514 compatible drawing engine (vga_xga.cpp) */
 void XGA_Register8514EnginePorts(void);
 void XGA_SetMemory(uint8_t *base,uint32_t size);
@@ -332,7 +336,10 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			if (!(v & 0x10u)) mach8.fifo_count = 0;
 			return;
 		case 0x36EE: mach8.fifo_opt = v; return;
-		case 0x7AEE: mach8.ext_ge_config = v; return;
+		case 0x7AEE: /* EXT_GE_CONFIG */
+			if ((v | mach8.ext_ge_config) & 0xC000u) ATI_Mach8EEPROM_Write(v);
+			mach8.ext_ge_config = v;
+			return;
 		default:
 			LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: write to unhandled port %04x val %04x",(unsigned int)port,(unsigned int)val);
 			return;
@@ -360,7 +367,7 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x36EE: r = mach8.fifo_opt; break;
 		case 0x52EE: r = mach8.scratch[0]; break;
 		case 0x56EE: r = mach8.scratch[1]; break;
-		case 0x62EE: r = 0x0000u; break; /* extended engine status: idle */
+		case 0x62EE: r = ATI_Mach8EEPROM_Read() ? 0x4000u : 0u; break; /* extended engine status: idle, bit 14: EEPROM data */
 		case 0x72EE: r = (uint16_t)mach8.bounds_left; break;
 		case 0x76EE: r = (uint16_t)mach8.bounds_top; break;
 		case 0x7AEE: r = (uint16_t)mach8.bounds_right; break;
@@ -423,6 +430,10 @@ static void Mach8_WriteHi(Bitu port,Bitu val,Bitu len) {
 		case 0x4AEE: lo = mach8.set[mach8.shadow_set].clock_sel; break;
 		case 0x2AEE: lo = mach8.crt_offset; break;
 		case 0x6EEE: lo = mach8.ge_offset; break;
+		case 0x52EE: lo = mach8.scratch[0]; break;
+		case 0x56EE: lo = mach8.scratch[1]; break;
+		case 0x6AEE: lo = mach8.max_waitstates; break;
+		case 0x7AEE: lo = mach8.ext_ge_config; break;
 		default: lo = 0; break;
 	}
 	Mach8_Write(port - 1u,(lo & 0xFFu) | ((val & 0xFFu) << 8u),2);

@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ATI Mach8: the setup EEPROM can be read and written through the
+    Mach8 (7AEEh, 62EEh). The default EEPROM contents have the layout of the
+    Graphics Ultra BIOS. Own BIOS: 800x600 timing from the ATI BIOS. A byte
+    write to 56EFh no longer clears 56EEh.
   - [AI] ATI Mach8: the self-test of the Graphics Ultra BIOS passes. Added
     the FIFO test, the arithmetic mix functions, CRT register readback and
     negative top/left scissors. DOSBox-X's own BIOS loads the shadow sets
