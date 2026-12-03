@@ -152,8 +152,6 @@ noted.
   interface (DA 7xh/Fxh use the same drives, AH=03h adds none to 055Dh);
   DA 3xh/Bxh (1.44MB, not in this ROM) have no parameter table, so no EOT;
   the GPL values of the tables are not used by the floppy emulation.
-- Floppy mode bytes at boot: 0493h = 05CAh = FFh, 05CBh = 96h. BOOT writes
-  05CAh = 0, which means 40-cylinder single-sided for 640KB drives.
 - INT 18h AH=42h: with 0597h bit 7 the ROM switches between 640x480 at
   31kHz and 400 lines through AH=30h, which DOSBox-X does not. It keeps PRAM
   bytes 4-15 (DOSBox-X clears all 16 and sets LEN=3FFh), writes port 68h

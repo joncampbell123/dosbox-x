@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: the floppy mode bytes 0493h and 05CAh are FFh (all drives double sided,
+    80 cylinders for 640KB media) and 05CBh is 96h at boot, as in a PC-9821 BIOS ROM.
+    BOOT no longer sets 05CAh to 0 (40-cylinder single sided).
   - [AI] PC-98: INT 1Bh floppy as in a PC-9821 BIOS ROM: the end of track (EOT) from the
     BIOS parameter tables at 05F8h/05CCh (30h past it, multi-track continues on side 1),
     8 tries for errors 40h and up unless AH bit 5, BX=0 means 64KB, DMA channel 3 for

@@ -3514,12 +3514,6 @@ public:
                 uint8_t RDISK_EQUIP = 0; /* 488h (ref. PC-9800 Series Technical Data Book - BIOS 1992 page 233 */
                 /* bits [7:4] = 640KB FD drives 3:0
                  * bits [3:0] = 1MB FD drives 3:0 */
-                uint8_t F2HD_MODE = 0; /* 493h (ref. PC-9800 Series Technical Data Book - BIOS 1992 page 233 */
-                /* bits [7:4] = 640KB FD drives 3:0 ??
-                 * bits [3:0] = 1MB FD drives 3:0 ?? */
-                uint8_t F2DD_MODE = 0; /* 5CAh (ref. PC-9800 Series Technical Data Book - BIOS 1992 page 233 */
-                /* bits [7:4] = 640KB FD drives 3:0 ??
-                 * bits [3:0] = 1MB FD drives 3:0 ?? */
                 uint16_t disk_equip = 0, disk_equip_144 = 0;
                 uint8_t scsi_equip = 0;
 
@@ -3533,7 +3527,6 @@ public:
                     if (imageDiskList[i] != NULL) {
                         disk_equip |= (0x0111u << i); /* 320KB[15:12] 1MB[11:8] 640KB[7:4] unit[1:0] */
                         disk_equip_144 |= (1u << i);
-                        F2HD_MODE |= (0x11u << i);
                     }
                 }
 
@@ -3553,8 +3546,12 @@ public:
                 mem_writew(0x5AE,disk_equip_144);   /* disk equipment (drive 0 is present, 1.44MB) */
                 mem_writeb(0x482,scsi_equip);
                 mem_writeb(0x488,RDISK_EQUIP); /* RAM disk equip */
-                mem_writeb(0x493,F2HD_MODE);
-                mem_writeb(0x5CA,F2DD_MODE);
+                /* Floppy mode bytes, 493h for the 1MB interface, 5CAh for the 640KB interface: bits [7:4]
+                 * drives 3:0 80 cylinders, bits [3:0] drives 3:0 double sided, for 640KB media (INT 1Bh
+                 * DA 1xh/7xh). The BIOS sets all drives at boot, and 5CBh to 96h (PC-9821 BIOS ROM). */
+                mem_writeb(0x493,0xFF);
+                mem_writeb(0x5CA,0xFF);
+                mem_writeb(0x5CB,0x96);
 
                 if (drive >= 'C') {
                     /* hard drive */

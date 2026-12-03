@@ -10471,6 +10471,12 @@ private:
              *      ref: https://jisho.org/search?utf8=%E2%9C%93&keyword=%E8%B6%85 */
             mem_writeb(0x501,0x20 | memsize_real_code);
 
+            /* floppy mode bytes: all drives double sided, 80 cylinders for 640KB media (INT 1Bh DA 1xh/7xh),
+             * 05CBh = 96h, as the BIOS sets them at boot (PC-9821 BIOS ROM) */
+            mem_writeb(0x493,0xFF);
+            mem_writeb(0x5CA,0xFF);
+            mem_writeb(0x5CB,0x96);
+
             /* floppy parameter tables (INT 1Bh) */
             PC98_FDC_WriteParamTables();
             PC98_FDC_SetParamTablePointer(false);
