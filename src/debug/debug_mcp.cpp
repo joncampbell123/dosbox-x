@@ -700,6 +700,22 @@ void DEBUG_MCP_CaptureMessage(const char* message)
     g_capture_lines.emplace_back(message ? message : "");
 }
 
+void DEBUG_MCP_BeginCapture()
+{
+    BeginCapture();
+}
+
+std::string DEBUG_MCP_EndCapture()
+{
+    std::string text;
+    for (const std::string& line : EndCapture()) {
+        if (!text.empty())
+            text += '\n';
+        text += line;
+    }
+    return text;
+}
+
 #else
 
 void ControlServer_Start(uint16_t) {}
@@ -710,5 +726,7 @@ void ControlServer_SendEvent(const std::string&, const std::string&) {}
 void ControlServer_Poll() {}
 bool DEBUG_MCP_IsCapturingOutput() { return false; }
 void DEBUG_MCP_CaptureMessage(const char*) {}
+void DEBUG_MCP_BeginCapture() {}
+std::string DEBUG_MCP_EndCapture() { return std::string(); }
 
 #endif

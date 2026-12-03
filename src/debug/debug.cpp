@@ -652,7 +652,7 @@ public:
 	void					SetInt			(uint8_t _intNr, uint16_t ah, uint16_t al)	{ intNr = _intNr; ahValue = ah; alValue = al; type = BKPNT_INTERRUPT; };
 	void					SetOnce			(bool _once)				{ once = _once; };
 	void					SetType			(EBreakpoint _type)			{ type = _type; };
-	void					SetValue		(uint8_t value)				{ ahValue = value; };
+	void					SetValue		(uint8_t value)				{ ahValue = value; hasvalue = true; };
 	void					SetOther		(uint8_t other)				{ alValue = other; };	
 
 	bool					IsActive		(void)						{ return active; };
@@ -666,6 +666,9 @@ public:
 	uint8_t					GetIntNr		(void)						{ return intNr; };
 	uint16_t					GetValue		(void)						{ return ahValue; };
 	uint16_t					GetOther		(void)						{ return alValue; };
+	bool					HasValue		(void)						{ return hasvalue; };
+	void					SetValueFromMemory	(void);
+	bool					WatchedAddress		(uint64_t& address) const;
 
 	// statics
 	static CBreakpoint*		AddBreakpoint		(uint16_t seg, uint32_t off, bool once);
@@ -704,6 +707,7 @@ private:
 	// Shared
 	bool		active;
 	bool		once;
+	bool		hasvalue;
 
 	static std::list<CBreakpoint*>	BPoints;
 	static CBreakpoint*	lastTriggered;
@@ -717,7 +721,7 @@ CBreakpoint::CBreakpoint(void):type(BKPNT_UNKNOWN),location(0),
 #if !C_HEAVY_DEBUG
 oldData(0xCC),
 #endif
-segment(0),offset(0),intNr(0),ahValue(0),alValue(0),active(false),once(false) { }
+segment(0),offset(0),intNr(0),ahValue(0),alValue(0),active(false),once(false),hasvalue(false) { }
 
 #if !C_HEAVY_DEBUG
 // Is the 0xCC at this address the INT3 prefix of a callback instruction (see callback.h)?
@@ -802,6 +806,30 @@ CBreakpoint* CBreakpoint::AddMemBreakpoint(uint16_t seg, uint32_t off)
 	return bp;
 }
 
+/* The address this row reads, or false when it has none in the current CPU mode and tables. */
+bool CBreakpoint::WatchedAddress(uint64_t& address) const
+{
+	if (type == BKPNT_MEMORY_PROT) {
+		// The selector is resolved through the GDT, which only pmode has.
+		if (!cpu.pmode) return false;
+		Descriptor desc;
+		if (!cpu.gdt.GetDescriptor(segment,desc)) return false;
+		if (desc.GetLimit()==0) return false;
+	}
+	address = (type == BKPNT_MEMORY_LINEAR) ? offset : GetAddress(segment,offset);
+	// An unresolved selector reaches the page handlers as 0xFFFFFFFF, which reads 0xFF.
+	return address != mem_no_address;
+}
+
+/* The byte the row watches, read at the address its type reads, when that address answers. */
+void CBreakpoint::SetValueFromMemory(void)
+{
+	uint64_t address;
+	if (!WatchedAddress(address)) return;
+	uint8_t value = 0;
+	if (!mem_readb_checked((PhysPt)address,&value)) SetValue(value);
+}
+
 void CBreakpoint::ActivateBreakpoints()
 {
 	// activate all breakpoints
@@ -865,21 +893,15 @@ bool CBreakpoint::CheckBreakpoint(uint16_t seg, uint32_t off)
 		// Memory breakpoint support
 		else if (bp->IsActive()) {
 			if ((bp->GetType()==BKPNT_MEMORY) || (bp->GetType()==BKPNT_MEMORY_PROT) || (bp->GetType()==BKPNT_MEMORY_LINEAR) || (bp->GetType()==BKPNT_MEMORY_FREEZE)) {
-				// Watch Protected Mode Memoryonly in pmode
-				if (bp->GetType()==BKPNT_MEMORY_PROT) {
-					// Check if pmode is active
-					if (!cpu.pmode) return false;
-					// Check if descriptor is valid
-					Descriptor desc;
-					if (!cpu.gdt.GetDescriptor(bp->GetSegment(),desc)) return false;
-					if (desc.GetLimit()==0) return false;
-				}
-
-				Bitu address; 
-				if (bp->GetType()==BKPNT_MEMORY_LINEAR) address = bp->GetOffset();
-				else address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
+				uint64_t address;
+				if (!bp->WatchedAddress(address)) continue;
 				uint8_t value=0;
-				if (mem_readb_checked((PhysPt)address,&value)) return false;
+				if (mem_readb_checked((PhysPt)address,&value)) continue;
+				if (!bp->HasValue()) {
+					// The address answers now, so this check sets the byte the row compares against.
+					bp->SetValue(value);
+					continue;
+				}
 				if (bp->GetValue() != value) {
 					// Yup, memory value changed
                     if (bp->GetType()==BKPNT_MEMORY_FREEZE){
@@ -1050,6 +1072,15 @@ CBreakpoint* CBreakpoint::ConsumeLastTriggered(void)
 }
 #endif // C_DOSBOX_AGENT
 
+/* A memory row's byte for the list, or ?? until a check has read the address. */
+static const char* MemValueText(CBreakpoint* bp)
+{
+	static char text[8];
+	if (!bp->HasValue()) return "??";
+	snprintf(text,sizeof text,"%02X",bp->GetValue());
+	return text;
+}
+
 void CBreakpoint::ShowList(void)
 {
 	// iterate list
@@ -1064,13 +1095,13 @@ void CBreakpoint::ShowList(void)
 			else if (bp->GetOther()==BPINT_ALL) DEBUG_ShowMsg("%02X. BPINT %02X AH=%02X\n",nr,bp->GetIntNr(),bp->GetValue());
 			else DEBUG_ShowMsg("%02X. BPINT %02X AH=%02X AL=%02X\n",nr,bp->GetIntNr(),bp->GetValue(),bp->GetOther());
 		} else if (bp->GetType()==BKPNT_MEMORY) {
-			DEBUG_ShowMsg("%02X. BPMEM %04X:%04X (%02X)\n",nr,bp->GetSegment(),bp->GetOffset(),bp->GetValue());
+			DEBUG_ShowMsg("%02X. BPMEM %04X:%04X (%s)\n",nr,bp->GetSegment(),bp->GetOffset(),MemValueText(bp));
 		} else if (bp->GetType()==BKPNT_MEMORY_PROT) {
-			DEBUG_ShowMsg("%02X. BPPM %04X:%08X (%02X)\n",nr,bp->GetSegment(),bp->GetOffset(),bp->GetValue());
+			DEBUG_ShowMsg("%02X. BPPM %04X:%08X (%s)\n",nr,bp->GetSegment(),bp->GetOffset(),MemValueText(bp));
 		} else if (bp->GetType()==BKPNT_MEMORY_LINEAR ) {
-			DEBUG_ShowMsg("%02X. BPLM %08X (%02X)\n",nr,bp->GetOffset(),bp->GetValue());
+			DEBUG_ShowMsg("%02X. BPLM %08X (%s)\n",nr,bp->GetOffset(),MemValueText(bp));
         } else if (bp->GetType()==BKPNT_MEMORY_FREEZE ) {
-	        DEBUG_ShowMsg("%02X. FM %08X (%02X)\n",nr,bp->GetOffset(),bp->GetValue());
+	        DEBUG_ShowMsg("%02X. FM %08X (%s)\n",nr,bp->GetOffset(),MemValueText(bp));
 		}
 		nr++;
 	}
@@ -1203,12 +1234,6 @@ bool DEBUG_AgentCreateMemoryBreakpoint(uint16_t seg,
 #if C_HEAVY_DEBUG
 	if (handle == nullptr || (protected_mode && linear))
 		return false;
-	const uint64_t address = linear ? static_cast<uint64_t>(off) : GetAddress(seg,off);
-	if (address == mem_no_address)
-		return false;
-	uint8_t value = 0;
-	if (mem_readb_checked(static_cast<PhysPt>(address), &value))
-		return false;
 	CBreakpoint* breakpoint = CBreakpoint::AddMemBreakpoint(seg,off);
 	if (breakpoint == nullptr)
 		return false;
@@ -1216,6 +1241,13 @@ bool DEBUG_AgentCreateMemoryBreakpoint(uint16_t seg,
 		breakpoint->SetType(BKPNT_MEMORY_PROT);
 	else if (linear)
 		breakpoint->SetType(BKPNT_MEMORY_LINEAR);
+	uint64_t address = 0;
+	uint8_t value = 0;
+	if (!breakpoint->WatchedAddress(address) ||
+	    mem_readb_checked(static_cast<PhysPt>(address), &value)) {
+		CBreakpoint::DeleteBreakpoint(breakpoint);
+		return false;
+	}
 	breakpoint->SetValue(value);
 	*handle = reinterpret_cast<uintptr_t>(breakpoint);
 	return true;
@@ -2913,7 +2945,8 @@ bool ParseCommand(char* str) {
 	if (command == "BPM") { // Add new breakpoint
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
 		uint32_t ofs = GetHexValue(found,found);
-		CBreakpoint::AddMemBreakpoint(seg,ofs);
+		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
+		if (bp) bp->SetValueFromMemory();
 		DEBUG_ShowMsg("DEBUG: Set memory breakpoint at %04X:%04X\n",seg,ofs);
 		return true;
 	}
@@ -2924,6 +2957,7 @@ bool ParseCommand(char* str) {
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
 		if (bp)	{
 			bp->SetType(BKPNT_MEMORY_PROT);
+			bp->SetValueFromMemory();
 			DEBUG_ShowMsg("DEBUG: Set prot-mode memory breakpoint at %04X:%08X\n",seg,ofs);
 		}
 		return true;
@@ -2932,7 +2966,10 @@ bool ParseCommand(char* str) {
 	if (command == "BPLM") { // Add new breakpoint
 		uint32_t ofs = GetHexValue(found,found);
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(0,ofs);
-		if (bp) bp->SetType(BKPNT_MEMORY_LINEAR);
+		if (bp) {
+			bp->SetType(BKPNT_MEMORY_LINEAR);
+			bp->SetValueFromMemory();
+		}
 		DEBUG_ShowMsg("DEBUG: Set linear memory breakpoint at %08X\n",ofs);
 		return true;
 	}
@@ -2972,15 +3009,12 @@ bool ParseCommand(char* str) {
     if (command == "FM") { // Freeze memory value at address
 		uint16_t seg = (uint16_t)GetHexValue(found,found);found++; // skip ":"
 		uint32_t ofs = GetHexValue(found,found);
-        uint8_t value;
 		CBreakpoint* bp = CBreakpoint::AddMemBreakpoint(seg,ofs);
-        Bitu address = (Bitu)GetAddress(bp->GetSegment(),bp->GetOffset());
-		mem_readb_checked((PhysPt)address,&value);
-        if (bp){ 
-            bp->SetType(BKPNT_MEMORY_FREEZE);
-            bp->SetValue(value);
-        }
-		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %02X\n",seg,ofs,value);
+		if (bp) {
+			bp->SetType(BKPNT_MEMORY_FREEZE);
+			bp->SetValueFromMemory();
+		}
+		DEBUG_ShowMsg("DEBUG: Set memory freeze at %04X:%04X with value: %s\n",seg,ofs,bp ? MemValueText(bp) : "??");
 		return true;
 	}
 

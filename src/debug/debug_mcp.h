@@ -55,4 +55,9 @@ bool DEBUG_ExecuteCommand(const char* command);
 bool DEBUG_MCP_IsCapturingOutput();
 void DEBUG_MCP_CaptureMessage(const char* message);
 
+// Capture the debugger's messages from inside the emulator: Begin clears and starts, End
+// stops and returns them joined by newlines. A build without SDL_net returns nothing.
+void DEBUG_MCP_BeginCapture();
+std::string DEBUG_MCP_EndCapture();
+
 #endif //DOSBOX_X_DEBUG_MCP_H
