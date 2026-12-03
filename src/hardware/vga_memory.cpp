@@ -1583,19 +1583,36 @@ template <class AWT> static egc_quad &egc_ope(const PhysPt vramoff, const AWT va
 }
 
 unsigned char pc98_mem_msw_m[8] = {0};
+bool pc98_mem_msw_write_enable = false;
 
 void pc98_msw3_set_ramsize(const unsigned char b) {
     pc98_mem_msw_m[2/*MSW3*/] = b;
+}
+
+/* Memory switch values the BIOS writes when the battery backed values are lost (PC-9821 BIOS ROM, the same
+ * as Neko Project II's defaults). There is no battery backed storage here, so they are used at every boot.
+ * MSW3 is the conventional memory size code, MSW4 bit 3 the sound BIOS (set elsewhere), and the BIOS
+ * rewrites MSW8 bits 6-0 with the extended memory size (0401h) on every boot. */
+void pc98_msw_set_defaults(const unsigned char ramsize_code,const unsigned char ext_128kb) {
+    pc98_mem_msw_m[0/*MSW1*/] = 0x48;
+    pc98_mem_msw_m[1/*MSW2*/] = 0x05;
+    pc98_mem_msw_m[2/*MSW3*/] = ramsize_code;
+    pc98_mem_msw_m[3/*MSW4*/] &= 0x08;
+    pc98_mem_msw_m[4/*MSW5*/] = 0x01;
+    pc98_mem_msw_m[5/*MSW6*/] = 0x00;
+    pc98_mem_msw_m[6/*MSW7*/] = 0x00;
+    pc98_mem_msw_m[7/*MSW8*/] = ext_128kb & 0x7Fu;
+    pc98_mem_msw_write_enable = false;
 }
 
 unsigned char pc98_mem_msw(unsigned char which) {
     return pc98_mem_msw_m[which&7];
 }
 
+/* Writes are only stored while enabled by port 68h command 0Dh (0Ch disables them again) */
 void pc98_mem_msw_write(unsigned char which,unsigned char val) {
-    LOG_MSG("WARNING: PC-98 NVRAM write to 0x%x value 0x%x, not implemented yet",which,val);
-    // TODO: Add code to write NVRAM.
-    //       According to documentation writing is only enabled if a register is written elsewhere to allow it.
+    if (pc98_mem_msw_write_enable)
+        pc98_mem_msw_m[which&7] = val;
 }
 
 /* The NEC display is documented to have:
@@ -1612,7 +1629,9 @@ void pc98_mem_msw_write(unsigned char which,unsigned char val) {
  * SHIFT-JIS doublewide characters use the upper byte for non-ASCII. */
 
 /* A0000-A3FFF text character + attribute RAM */
-/* 
+/* Memory switches, only at these addresses: the bytes between them are ordinary attribute RAM
+ * (the BIOS POST uses A3FE0h as a message row counter, PC-9821 BIOS ROM).
+ *
  * 0xA3FE2      MSW1
  * 0xA3FE6      MSW2
  * 0xA3FEA      MSW3
@@ -1631,7 +1650,7 @@ class VGA_PC98_TEXT_PageHandler : public PageHandler {
 		uint8_t readb(PhysPt addr) override {
 			addr = PAGING_GetPhysicalAddress(addr) & 0x3FFFu;
 
-			if (addr >= 0x3FE0u)
+			if (addr >= 0x3FE0u && (addr & 3u) == 2u)
 				return pc98_mem_msw((addr >> 2u) & 7u);
 			else if ((addr & 0x2001u) == 0x2001u)
 				return (uint8_t)(~0u); /* Odd bytes of attribute RAM do not exist, apparently */
@@ -1642,7 +1661,7 @@ class VGA_PC98_TEXT_PageHandler : public PageHandler {
 			addr = PAGING_GetPhysicalAddress(addr) & 0x3FFFu;
 			vga_vram_write_trigger_update();
 
-			if (addr >= 0x3FE0u)
+			if (addr >= 0x3FE0u && (addr & 3u) == 2u)
 				return pc98_mem_msw_write((addr >> 2u) & 7u,(unsigned char)val);
 			else if ((addr & 0x2001u) == 0x2001u)
 				return;             /* Odd bytes of attribute RAM do not exist, apparently */

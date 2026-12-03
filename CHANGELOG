@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: the memory switches get the BIOS defaults, can be written after port
+    68h command 0Dh, and only A3FE2h+4n are switches (the bytes between them are
+    attribute RAM).
   - [AI] PC-98 BIOS: INT 08h continues the interval timer with INT 1Ch AH=03h through
     the interrupt vector, as the BIOS does, so a program hooking INT 1Ch sees it.
   - [AI] PC-98 BIOS: INT 1Ch AH=01h sets the calendar (kept as an offset from the host

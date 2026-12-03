@@ -295,6 +295,13 @@ void pc98_port68_command_write(unsigned char b) {
         case 0x0B: //                                   Dot (reads always valid, cannot display kanji)
             pc98_cg_kanji_dot_access_mode = !!(b&1);
             break;
+        case 0x0C: // memory switch write disable
+        case 0x0D: // memory switch write enable
+            {
+                extern bool pc98_mem_msw_write_enable;
+                pc98_mem_msw_write_enable = !!(b&1);
+            }
+            break;
         case 0x0E: // Display enable
         case 0x0F:
             if (vga_render_on_demand) VGA_RenderOnDemandUpTo();

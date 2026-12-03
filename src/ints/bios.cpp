@@ -9998,8 +9998,8 @@ private:
             else                                /* 128KB */
                 memsize_real_code = 0;
 
-            void pc98_msw3_set_ramsize(const unsigned char b);
-            pc98_msw3_set_ramsize(memsize_real_code);
+            void pc98_msw_set_defaults(const unsigned char ramsize_code,const unsigned char ext_128kb);
+            pc98_msw_set_defaults(memsize_real_code,mem_readb(0x401));
 
             /* CRT status */
             /* bit[7:6] = 00=conventional compatible  01=extended attr JEH  10=extended attr EGH
