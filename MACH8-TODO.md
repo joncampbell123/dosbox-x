@@ -63,7 +63,16 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       and 640x480x16 DOS programs with Alt+Tab, 8 rounds of opening and closing programs, leaving and restarting Windows.
       Found and fixed: doublescan=false left out every second line, and vga.mode = M_LIN8 of the Mach8 picture was also
       used for CPU access to the VGA memory behind it (VGA_CPUAccessMode()), so the VDD saved 320x200x256 screens wrongly
-- [ ] Windows for hours, games in use, WinG/WinDoom in the game
+- [x] WinG and WinDoom: the WinG display test finishes (it takes about 4-5 minutes with RADICAL, 1.5-2 with 8514.DRV and
+      the Trio64V+), then the demos, a short game and the 480x300, 640x400 and full screen views run with RADICAL and
+      8514.DRV. Also on the Trio64V+, so not Mach8 errors: garbage in the line above the status bar, wrong desktop colors
+      after Alt+Tab from full screen. The top and bottom bevel of the WinDoom view are swapped with RADICAL: this follows
+      the WinG profile in WIN.INI, the Trio64V+ with the profile of RADICAL draws the same picture. The other way round
+      (RADICAL with the profile of the Trio64V+, WinG does not choose it) WinDoom stopped with an error, seen once, not
+      looked into
+- [x] The VGA Wonder modes after the change of the mode selection (eb1de93bd): 29 BIOS modes on 5 ATI machines, memory
+      contents and picture the same as before
+- [ ] Windows for hours, other games in use
 - [x] ATI Graphics Ultra BIOS at POST: loads shadow sets 1 and 2, then a FIFO test (32EEh bit 4: 16
       writes stay in the FIFO, 9AEEh = FFFFh, 3AEEh tag, 1AEEh data), LINEDRAW and CUR_X/CUR_Y, memory
       patterns 55h and AAh folded with OR and AND blits, RAM addressing (SCAN_TO_X without DP_CONFIG,
