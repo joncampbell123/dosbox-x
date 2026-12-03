@@ -5,6 +5,8 @@ Next version:
     Loading a state while a device is open that the state does not have no
     longer skips the rest of the DOS file table. Older save states can still
     be loaded, states made now cannot be loaded by older versions.
+  - [AI] ATI Mach8: engine idle and inside scissors interrupts for commands
+    with host data. 8514/A host pixel transfers with mix select 0 are drawn.
   - [AI] ATI Mach8: save states include drawing operations in progress,
     pixels not read yet, the pattern registers and ERR_TERM. Mach8 save
     states made before this change are not compatible.

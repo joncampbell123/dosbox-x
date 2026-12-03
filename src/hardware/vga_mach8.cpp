@@ -650,6 +650,7 @@ static void Mach8_Run(void) {
 static void Mach8_BeginOp(bool line) {
 	XGA_Write(0x9AE8,0,2); /* NOP: an unfinished 8514/A host transfer ends here */
 	Mach8_EngineReset();
+	xga_inside_scissor = false;
 	m8op.line = line;
 	m8op.srcx = Mach8_Signed12(*m8r.srcx);
 	m8op.srcy = Mach8_Signed12(*m8r.srcy);
@@ -664,7 +665,11 @@ static void Mach8_StartRead(void) {
 	for (;;) {
 		n = 0;
 		while (m8op.x != m8op.xend) {
-			m8_readback.push_back(Mach8_GetPixel(m8op.xstep < 0 ? (m8op.x - 1) : m8op.x,m8op.y));
+			const int px = m8op.xstep < 0 ? (m8op.x - 1) : m8op.x;
+			m8_readback.push_back(Mach8_GetPixel(px,m8op.y));
+			if (px >= Mach8_Signed12(*m8r.scissor_x1) && px <= Mach8_Signed12(*m8r.scissor_x2) &&
+				m8op.y >= Mach8_Signed12(*m8r.scissor_y1) && m8op.y <= Mach8_Signed12(*m8r.scissor_y2))
+				xga_inside_scissor = true;
 			m8op.x += m8op.xstep;
 			n++;
 		}
@@ -875,11 +880,21 @@ static void Mach8_MajCountWrite(Bitu port,Bitu val,Bitu len) {
 	XGA_Write(port,val,len);
 }
 
+/* after an 8514/A command and each PIX_TRANS access: the engine is idle when no host data are missing any more. A pixel
+ * inside the scissors is reported at once. */
+static void Mach8_8514Progress(const bool was_busy) {
+	if (was_busy && !XGA_HostDataPending()) Mach8_EngineDone();
+	else if (xga_inside_scissor) {
+		Mach8_SetIRQStatus(0x02u);
+		xga_inside_scissor = false;
+	}
+}
+
 static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
 	xga_inside_scissor = false;
 	XGA_Write(port,val,len);
-	if (!(val & 0x100u)) Mach8_EngineDone();
+	Mach8_8514Progress(true);
 }
 
 static Bitu Mach8_GPStatRead(Bitu port,Bitu len) {
@@ -896,7 +911,11 @@ static void Mach8_HostByte(uint8_t b) {
 static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
 	if (!m8op.active) {
 		/* the 8514/A engine, the high byte port only exists for 16-bit accesses there */
-		if (port == 0xE2E8 || port == 0xE2EA) XGA_Write(port,val,len);
+		if (port == 0xE2E8 || port == 0xE2EA) {
+			const bool busy = XGA_HostDataPending();
+			XGA_Write(port,val,len);
+			Mach8_8514Progress(busy);
+		}
 		return;
 	}
 	if (len >= 4) {
@@ -919,15 +938,27 @@ static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
 		else { Mach8_HostByte(hi); Mach8_HostByte(lo); }
 	}
 	Mach8_Run();
+	if (m8op.active && xga_inside_scissor) {
+		Mach8_SetIRQStatus(0x02u);
+		xga_inside_scissor = false;
+	}
 }
 
 static uint8_t Mach8_ReadbackPixel(void) {
-	return Mach8_ReadPending() ? m8_readback[m8_readback_pos++] : 0;
+	if (!Mach8_ReadPending()) return 0;
+	const uint8_t p = m8_readback[m8_readback_pos++];
+	if (!Mach8_ReadPending()) Mach8_EngineDone();
+	return p;
 }
 
 static Bitu Mach8_PixTransRead(Bitu port,Bitu len) {
 	if (!Mach8_ReadPending()) {
-		if (port == 0xE2E8 || port == 0xE2EA) return XGA_Read(port,len);
+		if (port == 0xE2E8 || port == 0xE2EA) {
+			const bool busy = XGA_HostDataPending();
+			const Bitu r = XGA_Read(port,len);
+			Mach8_8514Progress(busy);
+			return r;
+		}
 		return 0xFF;
 	}
 	if (len >= 4) {

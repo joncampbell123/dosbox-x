@@ -54,8 +54,10 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [x] 8514/A interrupts (SUBSYS_CNTL bits 8-11, SUBSYS_STAT bits 0-3) on IRQ 9: vertical blank, pixel
       inside the scissors, engine idle. Tested with a small DOS program only. IRQ 9 is an assumption
       (IRQ 2 of the ISA bus)
-- [ ] Interrupts: engine idle / inside scissors at the end of an 8514/A command with host data (CMD bit
-      8), invalid I/O
+- [x] Interrupts with host data, both engines: engine idle after the last PIX_TRANS write or read, inside
+      scissors with the first pixel there (reads count too)
+- [x] 8514/A host pixels with mix select 0 (dropped before, the pixel size came from the VGA mode)
+- [ ] Invalid I/O interrupt; interrupts for short strokes (9EE8h)
 
 - [x] 8514/A pattern registers (BEE8h functions 8 and 9, mix select 1), aligned to X mod 8 of the
       screen: hatched brushes
@@ -89,5 +91,4 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] Save state test: operations half done (extended engine host data and read, 8514/A read), the
       pattern registers and ERR_TERM survive a load in a new process. Windows 3.1 with RADICAL and
       8514.DRV: save and load in the same session. Loading a Windows session in a new process
-      crashes in POD_Load_DOS_Files() (dos_files.cpp, Files[lcv] is NULL for a saved device
-      handle), DOS code, not the Mach8
+      works since the device handles are reopened (dos_files.cpp)

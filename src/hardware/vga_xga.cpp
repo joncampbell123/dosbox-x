@@ -1125,6 +1125,26 @@ static void XGA_DrawWaitLine(const Bitu val, const Bitu len) {
     }
 }
 
+/* ATI Mach8 (8514/A), rectangle: 8-bit pixels from the host, one or two for each write. Without a host source in FRGD_MIX
+ * the data only count the pixels. */
+static void XGA_Mach8HostPixels(Bitu val,Bitu len) {
+	const unsigned int n = (len >= 2 && (xga.waitcmd.buswidth & 0x60u)) ? 2u : 1u;
+	for (unsigned int b=0;b < n && xga.waitcmd.wait;b++) {
+		Bitu src = (val >> (8u * b)) & 0xFFu;
+		if (((xga.pix_cntl >> 6u) & 3u) == 0u) {
+			switch ((xga.foremix >> 5u) & 3u) {
+				case 0: src = xga.backcolor; break;
+				case 1: src = xga.forecolor; break;
+				default: break;
+			}
+		}
+		xga.waitcmd.newline = false;
+		XGA_DrawWaitSub(xga.foremix, src);
+		if((xga.waitcmd.cury<2048) && (xga.waitcmd.cury >= xga.waitcmd.y2))
+			xga.waitcmd.wait = false;
+	}
+}
+
 void XGA_DrawWait(Bitu val, Bitu len) {
 	if (s3Card >= S3_ViRGE) {
 		if (xga.virge.imgxferport != NULL && xga.virge.imgxferportfunc != NULL)
@@ -1146,6 +1166,11 @@ void XGA_DrawWait(Bitu val, Bitu len) {
 		case 2: /* Rectangle */
 			switch(mixmode) {
 				case 0x00: /* FOREMIX always used */
+					/* ATI Mach8: vga.mode (in buswidth) is the mode of the VGA, not of the 8514/A */
+					if (xga_mem_base != NULL) {
+						XGA_Mach8HostPixels(val,len);
+						break;
+					}
 					mixmode = xga.foremix;
 
 /*					switch((mixmode >> 5) & 0x03) {
@@ -1216,13 +1241,7 @@ void XGA_DrawWait(Bitu val, Bitu len) {
 				case 0x02: // Data from PIX_TRANS selects the mix
 					/* ATI Mach8 (8514/A): with a CPU data mix source the data are 8-bit pixels, not a mask */
 					if (xga_mem_base != NULL && (((xga.foremix >> 5) & 3) == 2 || ((xga.backmix >> 5) & 3) == 2)) {
-						const unsigned int n = (len >= 2 && (xga.waitcmd.buswidth & 0x60u)) ? 2u : 1u;
-						for (unsigned int b=0;b < n && xga.waitcmd.wait;b++) {
-							xga.waitcmd.newline = false;
-							XGA_DrawWaitSub(xga.foremix, (val >> (8u * b)) & 0xFFu);
-							if((xga.waitcmd.cury<2048) && (xga.waitcmd.cury >= xga.waitcmd.y2))
-								xga.waitcmd.wait = false;
-						}
+						XGA_Mach8HostPixels(val,len);
 						break;
 					}
 					/* ATI Mach8 (Graphics Ultra), across plane mode on a 16-bit bus: each byte holds one group of
@@ -1579,6 +1598,19 @@ static uint8_t XGA_ReadbackPixel(void) {
 	return XGA_ReadbackPending() ? xga_readback[xga_readback_pos++] : 0;
 }
 
+bool XGA_HostDataPending(void) {
+	return xga.waitcmd.wait || XGA_ReadbackPending();
+}
+
+static void XGA_ReadbackPoint(int x,int y) {
+	x &= 0xFFF;
+	y &= 0xFFF;
+	/* reads are not clipped, but a pixel inside the scissors sets INSIDE_SCISSOR as for drawing */
+	if (x >= xga.scissors.x1 && x <= xga.scissors.x2 && y >= xga.scissors.y1 && y <= xga.scissors.y2)
+		xga_inside_scissor = true;
+	xga_readback.push_back((uint8_t)XGA_GetPoint((Bitu)x,(Bitu)y));
+}
+
 static void XGA_StartReadback(Bitu val) {
 	const unsigned int type = (unsigned int)(val >> 13u) & 7u;
 
@@ -1596,7 +1628,7 @@ static void XGA_StartReadback(Bitu val) {
 		if (val & 4u) count--; /* last pixel off */
 		int x = xga.curx, y = xga.cury;
 		for (unsigned int i=0;i < count;i++) {
-			xga_readback.push_back((uint8_t)XGA_GetPoint((Bitu)(x & 0xFFF),(Bitu)(y & 0xFFF)));
+			XGA_ReadbackPoint(x,y);
 			x += dx[dir]; y += dy[dir];
 		}
 	}
@@ -1608,7 +1640,7 @@ static void XGA_StartReadback(Bitu val) {
 		for (unsigned int r=0;r <= xga.MIPcount;r++,y += stepy) {
 			int x = xga.curx;
 			for (unsigned int c=0;c <= xga.MAPcount;c++,x += stepx)
-				xga_readback.push_back((uint8_t)XGA_GetPoint((Bitu)(x & 0xFFF),(Bitu)(y & 0xFFF)));
+				XGA_ReadbackPoint(x,y);
 		}
 	}
 }
