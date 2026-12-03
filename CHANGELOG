@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ATI Mach8: the self-test of the Graphics Ultra BIOS passes. Added
+    the FIFO test, the arithmetic mix functions, CRT register readback and
+    negative top/left scissors. DOSBox-X's own BIOS loads the shadow sets
+    for 640x480 and 1024x768 at startup. Corrected when the 512KB card has
+    4 bit planes. Mach8 save states made before this are not compatible.
   - [AI] ATI Mach8: new option "ati mach8 memory size" (512 or 1024KB). With
     512KB the 8514/A has 16 colors at 1024x768. Fixed the order of host
     pixels in lines, icons and scroll bar arrows of Windows 3.1's 8514.DRV

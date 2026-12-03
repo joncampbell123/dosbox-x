@@ -913,6 +913,7 @@ bool Mach8_DisplayActive(void);
 /* 8514/A drawing engine registers in vga_xga.cpp that the ATI extended engine of the Mach8 (vga_mach8.cpp) shares */
 struct Mach8EngineRegs {
 	uint16_t *curx,*cury;       /* 86E8h, 82E8h */
+	uint16_t *pix_cntl;         /* BEE8h function 10 */
 	uint16_t *srcx,*srcy;       /* 8EE8h, 8AE8h */
 	uint32_t *forecolor,*backcolor,*writemask,*readmask,*color_compare;
 	uint16_t *foremix,*backmix;

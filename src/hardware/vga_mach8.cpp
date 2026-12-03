@@ -66,14 +66,19 @@ struct Mach8State {
 	bool		ati_mode;           /* CRT controller in ATI mode (4AEEh written last) */
 	uint16_t	crt_pitch;          /* 26EEh, units of 8 pixels */
 	uint32_t	crt_offset;         /* 2AEEh/2EEEh, units of 4 bytes */
+	bool		compat_layout;      /* 4AE8h or MEM_CNTL written after GE_PITCH */
 	uint16_t	ge_pitch;           /* 76EEh, units of 8 pixels */
 	uint32_t	ge_offset;          /* 6EEEh/72EEh, units of 4 bytes */
 	uint16_t	shadow_set,max_waitstates,fifo_opt,ext_ge_config;
 	uint16_t	scratch[2];         /* 52EEh, 56EEh */
+	uint16_t	local_cntl;         /* 32EEh, bit 4: FIFO test */
+	uint16_t	fifo_tag[16],fifo_data[16]; /* FIFO test: register writes kept, not executed */
+	uint16_t	fifo_count;
 	uint16_t	majcount;           /* 96E8h as written, 13 bits, read back at 96EEh */
 
 	/* ATI extended engine */
 	uint16_t	dp_config;          /* CEEEh */
+	bool		dp_compat;          /* CMD or FRGD_MIX written after DP_CONFIG */
 	uint16_t	dest_x_start,dest_x_end,dest_y_end;
 	uint16_t	src_x_start,src_x_end,src_y_dir;
 	uint16_t	linedraw_index,linedraw_opt;
@@ -93,10 +98,11 @@ static bool mach8_present = false;
 
 static const unsigned int mach8_memsize = 1024u*1024u;
 
-/* "ati mach8 memory size": with 512KB, 1024x768 in 8514 mode (ADVFUNC_CNTL bit 2) has 4 bit planes, like 8514.DRV wants
- * it (16 colors). The emulation still has a byte for each pixel, the high nibble stays zero. Otherwise it is 512KB with a
- * byte for each pixel: the RADICAL driver runs at 640x480 with 256 colors in 8514 mode. That bit 2 tells the two apart
- * is an assumption, they are the two 512KB modes of the 8514/A. The bank layout of 640x480 for 8514/A programs
+/* "ati mach8 memory size": with 512KB the 8514/A layout is 1024x1024 pixels with 4 bit planes. The emulation still has a
+ * byte for each pixel, the high nibble stays zero. After a write to GE_PITCH (76EEh) it is 512KB with a byte for each
+ * pixel, until 4AE8h or MEM_CNTL select the 8514/A layout again. That GE_PITCH makes the difference is an inference, it
+ * fits the Graphics Ultra BIOS (its POST tests 1024x1024 with 4 planes, 4AE8h = 2), 8514.DRV (16 colors) and the RADICAL
+ * driver (640x480 with 256 colors, writes 4AE8h = 3 and then 76EEh). The bank layout of 640x480 for 8514/A programs
  * (MEM_CNTL with Y_CONTROL = 0 and PLANE_SELECT) is not emulated. */
 bool mach8_512k = false;
 uint8_t mach8_planes = 0xFF;
@@ -196,7 +202,7 @@ bool Mach8_GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hr
 }
 
 static bool Mach8_FourPlanes(void) {
-	return mach8_512k && !mach8.ati_mode && (mach8.advfunc_cntl & 4u) != 0;
+	return mach8_512k && mach8.compat_layout;
 }
 
 /* bytes in use in the emulation, one for each pixel */
@@ -237,6 +243,7 @@ static void Mach8_ResetPitch(void) {
 	mach8.crt_pitch = 128;
 	mach8.crt_offset = 0;
 	mach8.ge_pitch = 128;
+	mach8.compat_layout = true;
 	Mach8_UpdateEngine();
 }
 
@@ -307,22 +314,23 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			break;
 		case 0x4AEE: /* CLOCK_SEL: switches the CRT controller to ATI mode, or is part of the selected shadow set */
 			crtc.clock_sel = v;
-			if (mach8.shadow_set == 0) {
-				mach8.ati_mode = true;
-				Mach8_UpdateEngine();
-			}
+			if (mach8.shadow_set == 0) mach8.ati_mode = true;
 			break;
 		case 0x26EE: mach8.crt_pitch = v & 0xFFu; break;
 		case 0x2AEE: mach8.crt_offset = (mach8.crt_offset & 0xF0000u) | v; break;
 		case 0x2EEE: mach8.crt_offset = (mach8.crt_offset & 0x0FFFFu) | ((uint32_t)(v & 0xFu) << 16u); break;
 		case 0x6EEE: mach8.ge_offset = (mach8.ge_offset & 0xF0000u) | v; Mach8_UpdateEngine(); return;
 		case 0x72EE: mach8.ge_offset = (mach8.ge_offset & 0x0FFFFu) | ((uint32_t)(v & 0xFu) << 16u); Mach8_UpdateEngine(); return;
-		case 0x76EE: mach8.ge_pitch = v & 0xFFu; Mach8_UpdateEngine(); return;
+		case 0x76EE: mach8.ge_pitch = v & 0xFFu; mach8.compat_layout = false; Mach8_UpdateEngine(); return;
 		case 0x46EE: crtc.lock = v & 0x3Fu; break;
 		case 0x5AEE: mach8.shadow_set = ((v & 3u) == 3u) ? 0u : (v & 3u); return;
 		case 0x52EE: mach8.scratch[0] = v; return;
 		case 0x56EE: mach8.scratch[1] = v; return;
 		case 0x6AEE: mach8.max_waitstates = v; return;
+		case 0x32EE: /* LOCAL_CNTL */
+			mach8.local_cntl = v;
+			if (!(v & 0x10u)) mach8.fifo_count = 0;
+			return;
 		case 0x36EE: mach8.fifo_opt = v; return;
 		case 0x7AEE: mach8.ext_ge_config = v; return;
 		default:
@@ -366,7 +374,28 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x16EE: /* CONFIG_STATUS_2 */
 			r = 0x01u/*shares the clock with the VGA*/ | 0x08u/*write per bit*/;
 			break;
-		case 0x9AEE: r = 0x0000u; break; /* EXT_FIFO_STATUS: empty */
+		case 0x9AEE: r = (1u << mach8.fifo_count) - 1u; break; /* EXT_FIFO_STATUS: empty, except in the FIFO test */
+		case 0x32EE: r = mach8.local_cntl; break;
+		case 0x3AEE: r = mach8.fifo_count ? mach8.fifo_tag[0] : 0u; break; /* FIFO_TEST_TAG */
+		case 0x1AEE: /* FIFO_TEST_DATA, takes the entry out */
+			r = 0;
+			if (mach8.fifo_count) {
+				r = mach8.fifo_data[0];
+				mach8.fifo_count--;
+				for (unsigned int i=0;i < mach8.fifo_count;i++) {
+					mach8.fifo_tag[i] = mach8.fifo_tag[i+1u];
+					mach8.fifo_data[i] = mach8.fifo_data[i+1u];
+				}
+			}
+			break;
+		/* CRT registers in use. The Graphics Ultra BIOS looks for H_DISP = 9Fh (1280) when it sets a mode. */
+		case 0xB2EE: { const Mach8CRTC c = Mach8_ActiveCRTC(); r = (c.h_disp & 0xFFu) | ((c.h_total & 0xFFu) << 8u); } break;
+		case 0xB6EE: r = Mach8_ActiveCRTC().h_sync_strt & 0xFFu; break;
+		case 0xBAEE: r = Mach8_ActiveCRTC().h_sync_wid & 0x3Fu; break;
+		case 0xC2EE: r = Mach8_ActiveCRTC().v_total & 0xFFFu; break;
+		case 0xC6EE: r = Mach8_ActiveCRTC().v_disp & 0xFFFu; break;
+		case 0xCAEE: r = Mach8_ActiveCRTC().v_sync_strt & 0xFFFu; break;
+		case 0xD2EE: r = Mach8_ActiveCRTC().v_sync_wid & 0x3Fu; break;
 		default:
 			LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: read from unhandled port %04x",(unsigned int)port);
 			r = 0xFFFFu;
@@ -621,7 +650,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		if (t) return true;
 	}
 
-	const uint8_t r = (uint8_t)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0xFu,c,dst);
+	const uint8_t r = (uint8_t)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0x1Fu,c,dst);
 	const uint8_t wm = (uint8_t)*m8r.writemask & mach8_planes;
 	mach8_mem[a] = (uint8_t)((dst & ~wm) | (r & wm));
 	return true;
@@ -729,6 +758,23 @@ static void Mach8_StartRead(void) {
 }
 
 static void Mach8_StartBlit(bool scan,uint16_t endval) {
+	/* SCAN_TO_X with the DRAW bit of DP_CONFIG clear: if CMD or FRGD_MIX was written after DP_CONFIG, the data path is that
+	 * of the 8514/A registers. The Graphics Ultra BIOS needs it for the memory addressing test at POST, it never sets
+	 * DP_CONFIG for that. The rule is from 86Box (vid_ati_mach8.c), which says it was measured on a real card. Not done
+	 * here if it needs host data. */
+	if (scan && mach8.dp_compat && !(mach8.dp_config & 0x10u)) {
+		const uint16_t fg = (*m8r.foremix >> 5u) & 3u,bg = (*m8r.backmix >> 5u) & 3u,mono = (*m8r.pix_cntl >> 6u) & 3u;
+
+		if (fg != 2u && bg != 2u && mono != 2u) {
+			const uint16_t dp = mach8.dp_config;
+
+			mach8.dp_config = (uint16_t)(0x0011u | (fg << 13u) | (bg << 7u) | (mono << 5u));
+			Mach8_StartBlit(true,endval);
+			mach8.dp_config = dp;
+			return;
+		}
+	}
+
 	Mach8_BeginOp(false);
 
 	if (scan) {
@@ -845,6 +891,18 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 	const uint16_t v = (uint16_t)val;
 	(void)len;
 
+	/* FIFO test (the Graphics Ultra BIOS does it at POST): the writes stay in the FIFO and are read back with 3AEEh and
+	 * 1AEEh. The tag has bits 10-14 of the port and bit 0 for an ATI register, as the BIOS expects them. Only for the
+	 * ATI registers, 8514/A registers are still written. */
+	if (mach8.local_cntl & 0x10u) {
+		if (mach8.fifo_count < 16u) {
+			mach8.fifo_tag[mach8.fifo_count] = (uint16_t)((port & 0x7C00u) | 1u);
+			mach8.fifo_data[mach8.fifo_count] = v;
+			mach8.fifo_count++;
+		}
+		return;
+	}
+
 	switch (port) {
 		case 0x82EE: mach8.patt_data_index = v & 0x1Fu; break;
 		case 0x8EEE: {
@@ -885,6 +943,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 		case 0xCAEE: Mach8_StartBlit(true,v); break;
 		case 0xCEEE:
 			mach8.dp_config = v;
+			mach8.dp_compat = false;
 			break;
 		case 0xD2EE: mach8.patt_length = v; break;
 		case 0xD6EE: mach8.patt_index = v & 0x1Fu; break;
@@ -892,6 +951,8 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 		case 0xDEEE: *m8r.scissor_y1 = v & 0xFFFu; break;
 		case 0xE2EE: *m8r.scissor_x2 = v & 0xFFFu; break;
 		case 0xE6EE: *m8r.scissor_y2 = v & 0xFFFu; break;
+		case 0x86EE: case 0x8AEE: case 0x92EE: case 0xEAEE:
+			break; /* no write registers in the Mach32 guide, the Graphics Ultra BIOS writes them in the FIFO test */
 		case 0xEEEE: mach8.dest_cmp_fn = v; break;
 		case 0xFEEE:
 			mach8.scan_move = false; /* sets CUR_X/CUR_Y as well, directly or as the end of a line */
@@ -933,7 +994,13 @@ static void Mach8_8514Progress(const bool was_busy) {
 	}
 }
 
+static void Mach8_FrgdMixWrite(Bitu port,Bitu val,Bitu len) {
+	XGA_Write(port,val,len);
+	mach8.dp_compat = true;
+}
+
 static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
+	mach8.dp_compat = true;
 	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
 	xga_inside_scissor = false;
 	XGA_Write(port,val,len);
@@ -1032,16 +1099,17 @@ static void Mach8_VGADACWrite(Bitu port,Bitu val,Bitu iolen) {
 static const uint16_t mach8_ports_w[] = {
 	0x02E8,0x06E8,0x0AE8,0x0EE8,0x12E8,0x16E8,0x1AE8,0x1EE8,0x22E8,0x42E8,0x46E8,0x4AE8,
 	0x4AEE,0x26EE,0x2AEE,0x2EEE,0x6EEE,0x72EE,0x76EE,0x46EE,0x5AEE,0x6AEE,0x36EE,0x7AEE,
-	0x52EE,0x56EE
+	0x52EE,0x56EE,0x32EE
 };
 static const uint16_t mach8_ports_r[] = {
 	0x02E8,0x42E8,0x4AEE,0x6AEE,0x12EE,0x16EE,0x9AEE,0x36EE,0x52EE,0x56EE,0x62EE,0x72EE,
-	0x76EE,0x7AEE,0x7EEE,0x96EE,0xA2EE,0x82EE
+	0x76EE,0x7AEE,0x7EEE,0x96EE,0xA2EE,0x82EE,0x32EE,0x3AEE,0x1AEE,0xB2EE,0xB6EE,0xBAEE,
+	0xC2EE,0xC6EE,0xCAEE,0xD2EE
 };
 /* ATI extended engine registers: a 16-bit write starts the operation, byte writes are not used */
 static const uint16_t mach8_ports_ext[] = {
-	0x82EE,0x8EEE,0x96EE,0x9AEE,0xA2EE,0xA6EE,0xAAEE,0xAEEE,0xB2EE,0xB6EE,0xBAEE,0xBEEE,
-	0xC2EE,0xC6EE,0xCAEE,0xCEEE,0xD2EE,0xD6EE,0xDAEE,0xDEEE,0xE2EE,0xE6EE,0xEEEE,0xFEEE
+	0x82EE,0x86EE,0x8AEE,0x8EEE,0x92EE,0x96EE,0x9AEE,0xA2EE,0xA6EE,0xAAEE,0xAEEE,0xB2EE,0xB6EE,0xBAEE,0xBEEE,
+	0xC2EE,0xC6EE,0xCAEE,0xCEEE,0xD2EE,0xD6EE,0xDAEE,0xDEEE,0xE2EE,0xE6EE,0xEAEE,0xEEEE,0xFEEE
 };
 
 void Mach8_Setup(void) {
@@ -1083,6 +1151,7 @@ void Mach8_Setup(void) {
 	IO_RegisterWriteHandler(0x86E8,&Mach8_CurWrite,IO_MB | IO_MW);
 	IO_RegisterWriteHandler(0x96E8,&Mach8_MajCountWrite,IO_MB | IO_MW);
 	IO_RegisterWriteHandler(0x9AE8,&Mach8_CmdWrite,IO_MB | IO_MW);
+	IO_RegisterWriteHandler(0xBAE8,&Mach8_FrgdMixWrite,IO_MB | IO_MW);
 	IO_RegisterReadHandler(0x9AE8,&Mach8_GPStatRead,IO_MB | IO_MW);
 	IO_RegisterReadHandler(0x9AE9,&Mach8_GPStatRead,IO_MB);
 	for (Bitu p=0xE2E8;p <= 0xE2EB;p++) {

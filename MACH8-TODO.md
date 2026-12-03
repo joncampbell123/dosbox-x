@@ -54,8 +54,17 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       for lines come with CMD 2319h (bit 12 clear): the high byte is the first pixel, with 256 colors it
       is 3319h (low byte first)
 - [ ] Other Windows programs, a Windows session over time
-- [ ] ATI Graphics Ultra BIOS: what it does with the Mach8 at POST, INT 10h extensions for the
-      Mach8 (if any), the EEPROM on the Mach8 side (7AEEh in 8-bit mode, ROM/EEPROM control)
+- [x] ATI Graphics Ultra BIOS at POST: loads shadow sets 1 and 2, then a FIFO test (32EEh bit 4: 16
+      writes stay in the FIFO, 9AEEh = FFFFh, 3AEEh tag, 1AEEh data), LINEDRAW and CUR_X/CUR_Y, memory
+      patterns 55h and AAh folded with OR and AND blits, RAM addressing (SCAN_TO_X without DP_CONFIG,
+      blits with mix 13h D+S). All pass with 1024KB and 512KB. It needed: top/left scissors with 11 bits
+      signed, mixes 10h-1Fh (plane mask rules of the guide), the 8514/A data path for SCAN_TO_X when
+      CMD or FRGD_MIX was written after DP_CONFIG (rule from 86Box, measured on a real card there),
+      CRT readback B2EEh-D2EEh
+- [ ] ATI Graphics Ultra BIOS: INT 10h extensions for the Mach8 (if any), the EEPROM on the Mach8 side
+      (7AEEh in 8-bit mode, ROM/EEPROM control)
+- [ ] FIFO test only keeps ATI registers, 8514/A registers are still written. 86Box notes (measured there):
+      CMD and LINEDRAW_OPT share the line bits (A2EEh bits 2, 3, 5-7), the one written last counts
 - [x] 8514/A interrupts (SUBSYS_CNTL bits 8-11, SUBSYS_STAT bits 0-3) on IRQ 9: vertical blank, pixel
       inside the scissors, engine idle. Tested with a small DOS program only. IRQ 9 is an assumption
       (IRQ 2 of the ISA bus)
@@ -82,7 +91,7 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] VGA DAC ports (3C6h-3C9h) ignored while the Mach8 is displayed
 - [x] Own BIOS is 32KB like the Graphics Ultra BIOS (MACHW3V.386 clears B8000h-C7FFFh)
 - [ ] Own BIOS: the 800x600 shadow set is VESA 56Hz timing (the Graphics Ultra BIOS did not load
-      one with its default EEPROM); the shadow sets are not loaded at POST
+      one with its default EEPROM). Sets 1 and 2 are loaded at POST like the ATI BIOS
 - [x] Polygon boundary lines (CMD opcode 5, A2EEh bit 1) and polygon fill types A and B (PIX_CNTL bits
       1-2) and C (DP_CONFIG bit 1), from the Mach32 guide. Tested with a DOS program only: the example
       in the guide, a concave polygon with both engines. Which pixel of a row a boundary line draws is
@@ -95,9 +104,10 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       data (82EEh/8EEEh), bounds accumulators, Bresenham count — as used by the ATI Windows
       Mach8 drivers
 - [x] Shadow CRTC sets (46EEh/5AEEh)
-- [x] 512KB ("ati mach8 memory size=512"): 4 planes at 1024x768 in 8514 mode, otherwise 512KB with a byte
-      for each pixel (RADICAL, 640x480 with 256 colors in 8514 mode). That ADVFUNC_CNTL bit 2 tells the
-      two apart is an assumption. RADICAL refuses 1024x768 with 256 colors (not enough memory)
+- [x] 512KB ("ati mach8 memory size=512"): 1024x1024 with 4 planes after 4AE8h or MEM_CNTL, 512KB with a
+      byte for each pixel after GE_PITCH (76EEh). An inference that fits the Graphics Ultra BIOS's POST,
+      8514.DRV (16 colors) and RADICAL (640x480 with 256 colors). RADICAL refuses 1024x768 with 256 colors
+      (not enough memory)
 - [ ] 512KB: the two 4-plane banks of 640x480 with 256 colors (Y_CONTROL = 0, MEM_CNTL PLANE_SELECT)
 - [ ] 8514/Ultra (Mach8 only, with another VGA in passthrough)
 - [x] Save state test: operations half done (extended engine host data and read, 8514/A read), the

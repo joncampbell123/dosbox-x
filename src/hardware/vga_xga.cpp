@@ -327,6 +327,17 @@ void XGAStatus::XGA_VirgeState::reggroup::set__lindrawcounty_017c(uint32_t val) 
 static uint8_t *xga_mem_base = NULL;
 static uint32_t xga_mem_size = 0;
 
+/* ATI Mach8 (8514/A): the top and left scissors (BEE8h functions 1 and 2) are 11 bits signed, -1024 to 1023, kept as 12
+ * bits signed like the ATI registers DAEEh and DEEEh. The Graphics Ultra BIOS sets them to -1024 (400h) at POST. */
+static uint16_t XGA_ScissorTopLeft(Bitu v) {
+	if (xga_mem_base == NULL) return (uint16_t)v;
+	return (uint16_t)((v & 0x400u) ? ((v & 0x7FFu) | 0x800u) : (v & 0x7FFu));
+}
+
+static inline Bitu XGA_ScissorLow(uint16_t v) {
+	return (xga_mem_base != NULL && (v & 0x800u)) ? 0u : v;
+}
+
 /* 8514/A (ATI Mach8) monochrome pattern, PATTERN_L and PATTERN_H (BEE8h functions 8 and 9), bits 4-1 each. Pixel x uses
  * pixel x mod 8 of it, the pattern is aligned to the screen: Windows 3.1's 8514.DRV writes the same pattern whatever X
  * the spans of its hatched brushes start at. Stored with pixel 0 in bit 7. Not in XGAStatus, to keep the save state
@@ -344,10 +355,10 @@ void XGA_Write_Multifunc(Bitu val, Bitu len) {
 			xga.MIPcount = (uint16_t)dataval;
 			break;
 		case 1: // top scissors
-			xga.scissors.y1 = (uint16_t)dataval;
+			xga.scissors.y1 = XGA_ScissorTopLeft(dataval);
 			break;
 		case 2: // left
-			xga.scissors.x1 = (uint16_t)dataval;
+			xga.scissors.x1 = XGA_ScissorTopLeft(dataval);
 			break;
 		case 3: // bottom
 			xga.scissors.y2 = (uint16_t)dataval;
@@ -421,6 +432,7 @@ void XGA_GetMach8EngineRegs(Mach8EngineRegs &r) {
 	r.writemask = &xga.writemask; r.readmask = &xga.readmask;
 	r.color_compare = &xga.color_compare;
 	r.foremix = &xga.foremix; r.backmix = &xga.backmix;
+	r.pix_cntl = &xga.pix_cntl;
 	r.scissor_x1 = &xga.scissors.x1; r.scissor_y1 = &xga.scissors.y1;
 	r.scissor_x2 = &xga.scissors.x2; r.scissor_y2 = &xga.scissors.y2;
 	r.errterm = &xga.ErrTerm;
@@ -461,15 +473,15 @@ static bool xga_poly_fill = false;
 
 void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 	/* 8514/A: also set with the DRAW bit off, programs find what is at the mouse pointer this way */
-	if (xga_mem_base != NULL && x >= xga.scissors.x1 && x <= xga.scissors.x2 && y >= xga.scissors.y1 && y <= xga.scissors.y2)
+	if (xga_mem_base != NULL && x >= XGA_ScissorLow(xga.scissors.x1) && x <= xga.scissors.x2 && y >= XGA_ScissorLow(xga.scissors.y1) && y <= xga.scissors.y2)
 		xga_inside_scissor = true;
 
 	if(!(xga.curcommand & 0x1)) return;
 	if(!(xga.curcommand & 0x10)) return;
 
-	if(x < xga.scissors.x1) return;
+	if(x < XGA_ScissorLow(xga.scissors.x1)) return;
 	if(x > xga.scissors.x2) return;
-	if(y < xga.scissors.y1) return;
+	if(y < XGA_ScissorLow(xga.scissors.y1)) return;
 	if(y > xga.scissors.y2) return;
 
 	uint32_t memaddr = (uint32_t)((y * XGA_SCREEN_WIDTH) + x);
@@ -595,8 +607,40 @@ Bitu XGA_GetPoint(Bitu x, Bitu y) {
 }
 
 
+/* ATI Mach8: arithmetic mix functions 10h-1Fh (Mach32 register guide pages 8-24, 8-25, 9-46 and 9-47). Planes that
+ * WRT_MASK protects do not take part, carries and borrows pass through them. The divisions by two shift the carry or
+ * borrow in. */
+static uint8_t XGA_Mach8ArithMix(const unsigned int fn,const uint8_t s,const uint8_t d) {
+	const unsigned int m = xga.writemask & mach8_planes,nm = m ^ 0xFFu;
+	const bool rev = (fn & 3u) == 2u; /* S-D */
+	unsigned int r,carry;
+
+	if (fn == 0x10u || fn == 0x14u) { /* MIN, MAX */
+		const bool less = (d & m) < (s & m);
+		return (less == (fn == 0x10u)) ? d : s;
+	}
+	if ((fn & 3u) == 3u) { /* D+S */
+		const unsigned int t = (d & m) + (s | nm);
+		carry = t >> 8u;
+		r = (t ^ nm) & 0xFFu;
+	}
+	else { /* D-S, S-D */
+		const unsigned int t = rev ? ((s & m) - (d & m)) : ((d & m) - (s & m));
+		carry = (t >> 8u) & 1u;
+		r = t & 0xFFu;
+	}
+	if (fn & 8u) { /* saturated */
+		if (carry) return ((fn & 3u) == 3u) ? 0xFFu : 0x00u;
+	}
+	if (fn & 4u) r = (r >> 1u) | (carry << 7u);
+	return (uint8_t)r;
+}
+
 Bitu XGA_GetMixResult(Bitu mixmode, Bitu srcval, Bitu dstdata) {
 	Bitu destval = 0;
+
+	if (xga_mem_base != NULL && (mixmode & 0x10u)) return XGA_Mach8ArithMix((unsigned int)mixmode & 0x1Fu,(uint8_t)srcval,(uint8_t)dstdata);
+
 	switch(mixmode &  0xf) {
 		case 0x00: /* not DST */
 			destval = ~dstdata;
@@ -1634,7 +1678,7 @@ static void XGA_ReadbackPoint(int x,int y) {
 	x &= 0xFFF;
 	y &= 0xFFF;
 	/* reads are not clipped, but a pixel inside the scissors sets INSIDE_SCISSOR as for drawing */
-	if (x >= xga.scissors.x1 && x <= xga.scissors.x2 && y >= xga.scissors.y1 && y <= xga.scissors.y2)
+	if (x >= (int)XGA_ScissorLow(xga.scissors.x1) && x <= xga.scissors.x2 && y >= (int)XGA_ScissorLow(xga.scissors.y1) && y <= xga.scissors.y2)
 		xga_inside_scissor = true;
 	xga_readback.push_back((uint8_t)XGA_GetPoint((Bitu)x,(Bitu)y));
 }

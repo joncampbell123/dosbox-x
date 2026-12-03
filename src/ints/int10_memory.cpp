@@ -242,6 +242,29 @@ static const uint8_t mach8_rom_code[] = {
 	0x3f,0x00,
 };
 
+/* ATI Mach8: registers as the Graphics Ultra BIOS leaves them after POST, with shadow sets 1 (640x480) and 2 (1024x768
+ * interlaced) loaded */
+static void INT10_Mach8_POST(void) {
+	static const uint16_t ports[11] = {0x02E8,0x06E8,0x0AE8,0x0EE8,0x12E8,0x16E8,0x1AE8,0x1EE8,0x22E8,0x4AEE,0x46EE};
+	const uint8_t *t = mach8_rom_code + sizeof(mach8_rom_code) - 66u;
+
+	IO_WriteW(0x42E8,0x900F); /* engine reset */
+	IO_WriteW(0x42E8,0x400F);
+	IO_WriteW(0x6AEE,0x00EA);
+	IO_WriteW(0x36EE,0x0001);
+	for (unsigned int s=1;s <= 2;s++) {
+		IO_WriteW(0x5AEE,(uint16_t)s);
+		IO_WriteW(0x46EE,0);
+		for (unsigned int i=0;i < 11u;i++,t += 2) IO_WriteW(ports[i],(uint16_t)(t[0] | (t[1] << 8u)));
+		IO_WriteW(0x5AEE,0);
+		IO_WriteW(0x46EE,0);
+	}
+	IO_WriteW(0x22E8,0x0060);
+	IO_WriteW(0x4AE8,0x0002);
+	IO_WriteW(0x7AEE,0x000A);
+	IO_WriteW(0x22E8,0x0020);
+}
+
 void INT10_SetupRomMemory(void) {
 	/* if no space allocated for video BIOS (such as machine=cga) then return immediately */
 	if (VGA_BIOS_Size == 0) {
@@ -604,6 +627,7 @@ void INT10_SetupRomMemory(void) {
 			if (atiCard == ATI_Mach8) {
 				const unsigned int code = (unsigned int)int10.rom.used;
 				for (size_t j=0;j < sizeof(mach8_rom_code);j++) phys_writeb(rom_base+int10.rom.used++,mach8_rom_code[j]);
+				INT10_Mach8_POST();
 				phys_writeb(rom_base+0x64,0xE9); phys_writew(rom_base+0x65,(uint16_t)(code+3u-0x67u)); /* Load Shadow Set */
 				phys_writeb(rom_base+0x68,0xE9); phys_writew(rom_base+0x69,(uint16_t)(code-0x6Bu));    /* Set Mode */
 				/* Query and the one after it only exist on the Mach32: STC, RETF as in the ATI BIOS */
