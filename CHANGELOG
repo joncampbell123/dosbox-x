@@ -1,4 +1,8 @@
 Next version:
+  - [AI] PC-98 BIOS: INT 1Bh returns F0h for a missing data address mark, B0h for a
+    CRC error in the data field, 60h with CF set for an empty drive and for drives 2-3,
+    40h for device types it does not handle, accepts AH=0Eh/8Eh and treats AL=1xh as
+    2DD media. AH=00h only seeks when AH bit 4 is set.
   - [AI] PC-98 BIOS: INT 18h AH=47h/48h/49h draw lines and boxes correctly in the
     second G-RAM half and use only 3 planes in 8-color mode.
   - [AI] PC-98 BIOS: INT 18h AH=42h stores the display mode in 0597h in the encoding

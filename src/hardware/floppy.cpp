@@ -2926,8 +2926,9 @@ uint8_t FLOPPY_PC98_BIOS_Access(FloppyPC98BiosRequest &rq) {
 	}
 	if (t < floppy_ready_at(m)) t = floppy_ready_at(m);
 
-	/* seek (recalibrate: to cylinder 0), then wait for the head to settle */
-	if (rq.seek || rq.command == 0x00 || rq.command == 0x07) {
+	/* seek (recalibrate: to cylinder 0), then wait for the head to settle.
+	 * Command 00h only seeks when AH bit 4 is set, like the others (PC-9821 BIOS ROM) */
+	if (rq.seek || rq.command == 0x07) {
 		const unsigned int target = rq.command == 0x07 ? 0u : MIN((unsigned int)rq.c,FLOPPY_MAX_TRACK);
 		if (m.track != target) {
 			const unsigned int steps = (unsigned int)abs((int)m.track - (int)target);
@@ -3010,7 +3011,8 @@ uint8_t FLOPPY_PC98_BIOS_Access(FloppyPC98BiosRequest &rq) {
 				t += (22.0 + 22.0 + 16.0) * density * M.L.byte_ms;
 				first = false;
 
-				if (ts.no_data) { code = 0xE0; break; }
+				/* no data address mark: F0h (E0h is for a missing ID address mark) (PC-9821 BIOS ROM) */
+				if (ts.no_data) { code = 0xF0; break; }
 
 				/* deleted data address mark: verify skips the sector, read data/read deleted data
 				 * stop after it with the control mark code, read diagnostic reads on */
@@ -3034,14 +3036,15 @@ uint8_t FLOPPY_PC98_BIOS_Access(FloppyPC98BiosRequest &rq) {
 					if (rq.command != 0x01) {
 						for (uint32_t i=0;i < now;i++) mem_writeb(memaddr+i,buf[i]);
 					}
-					if (err == Int13Status::DataError && rq.command != 0x02) { code = 0xA0; break; }
+					/* CRC error in the data field: B0h (A0h is for the ID field) (PC-9821 BIOS ROM) */
+					if (err == Int13Status::DataError && rq.command != 0x02) { code = 0xB0; break; }
 				}
 
 				t += (size + 2.0) * density * M.L.byte_ms;
 				memaddr += now;
 				remaining -= now;
 
-				if (ts.data_crc_error && rq.command != 0x02) { code = 0xA0; break; }
+				if (ts.data_crc_error && rq.command != 0x02) { code = 0xB0; break; }
 				if (cm && rq.command != 0x02) { code = 0x10; break; }
 				r++;
 			}

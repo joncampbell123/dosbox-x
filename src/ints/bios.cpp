@@ -5266,10 +5266,10 @@ void PC98_BIOS_FDC_CALL(unsigned int flags) {
 
     /* AL bits[1:0] = which floppy drive */
     if ((reg_al & 3) >= 2) {
-        /* This emulation only supports up to 2 floppy drives */
+        /* This emulation only supports up to 2 floppy drives: not ready, as the BIOS returns
+         * for a drive that is not there (PC-9821 BIOS ROM) */
         CALLBACK_SCF(true);
-        reg_ah = 0x00;
-        /* TODO? Error code? */
+        reg_ah = 0x60;
         return;
     }
 
@@ -5319,10 +5319,36 @@ void PC98_BIOS_FDC_CALL(unsigned int flags) {
                     status |= 4;    /* 1.44MB format, spindle speed for IBM PC format */
             }
 
-            if (floppy == NULL)
-                status |= 0xC0;
+            if (floppy == NULL) {
+                /* no disk: not ready (PC-9821 BIOS ROM) */
+                reg_ah = 0x60;
+                CALLBACK_SCF(true);
+                break;
+            }
 
             reg_ah = status;
+            CALLBACK_SCF(false);
+            break;
+        case 0x0E: /* set operation mode */
+            /* AH=0Eh: AL bits 3-0 into the low nibble of the mode byte of the interface,
+             * AH=8Eh: into the high nibble. 0493h for the 1MB interface (AL=1xh/9xh), 05CAh for the
+             * 640KB interface (AL=7xh/Fxh). Returns AH=00h (PC-9821 BIOS ROM) */
+            {
+                const PhysPt mb = ((reg_al & 0x60) == 0x60) ? 0x5CA : 0x493;
+                const unsigned char v = mem_readb(mb);
+
+                if (reg_ah & 0x80)
+                    mem_writeb(mb,(unsigned char)((v & 0x0Fu) | ((reg_al & 0x0Fu) << 4u)));
+                else
+                    mem_writeb(mb,(unsigned char)((v & 0xF0u) | (reg_al & 0x0Fu)));
+            }
+            reg_ah = 0x00;
+            CALLBACK_SCF(false);
+            break;
+        case 0x08: /* the BIOS returns success and does nothing for these */
+        case 0x0B:
+        case 0x0F:
+            reg_ah = 0x00;
             CALLBACK_SCF(false);
             break;
         default:
@@ -5389,6 +5415,7 @@ static Bitu INT1B_PC98_Handler(void) {
         case 0xB0:
             PC98_BIOS_FDC_CALL(PC98_FLOPPY_HIGHDENSITY|PC98_FLOPPY_2HEAD|PC98_FLOPPY_RPM_IBMPC);
             break;
+        case 0x10: /* 2DD media on the 1MB interface (PC-9821 BIOS ROM) */
         case 0x70: /* 720KB DD (??) */
         case 0xF0:
             PC98_BIOS_FDC_CALL(PC98_FLOPPY_2HEAD|PC98_FLOPPY_RPM_3MODE); // FIXME, correct??
@@ -5411,6 +5438,7 @@ static Bitu INT1B_PC98_Handler(void) {
                     reg_di,
                     SegValue(ds),
                     SegValue(es));
+            reg_ah = 0x40; /* the BIOS returns 40h for device types it does not handle (PC-9821 BIOS ROM) */
             CALLBACK_SCF(true);
             break;
     }
