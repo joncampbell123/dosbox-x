@@ -5366,16 +5366,271 @@ void PC98_BIOS_FDC_CALL(unsigned int flags) {
     }
 }
 
+/* PC-98 RS-232C BIOS (INT 19h) and its IRQ 4 handler (INT 0Ch), as in the PC-9821 BIOS ROM.
+ *
+ * The caller gives a buffer at init, and 0556h/0558h point at it (offset, segment). Its layout, which
+ * communication programs read directly:
+ *
+ *   +00h WORD   bit 7 of the low byte set by IRQ 4 on every received character
+ *   +02h BYTE   flags: bit 7 active, 6 buffer full, 5 overflow (character lost), 4 XON/XOFF on,
+ *                      3 XOFF has been sent
+ *   +03h BYTE   last 8251 command byte
+ *   +04h BYTE   send timeout, +05h BYTE receive timeout, in 0.5 s units
+ *   +06h WORD   XON threshold (count at or below it), +08h WORD XOFF threshold (count at or above it)
+ *   +0Ah WORD   ring start offset, +0Ch WORD ring end offset
+ *   +0Eh WORD   number of entries in the ring
+ *   +10h WORD   put offset (IRQ 4), +12h WORD get offset (AH=04h)
+ *   +14h        the ring: WORDs, low byte 8251 status, high byte data
+ *
+ * The flags are never changed: the caller gets its own CF back. */
+enum {
+    PC98_RS232C_FLAG_ACTIVE   = 0x80,
+    PC98_RS232C_FLAG_FULL     = 0x40,
+    PC98_RS232C_FLAG_OVERFLOW = 0x20,
+    PC98_RS232C_FLAG_XONXOFF  = 0x10,
+    PC98_RS232C_FLAG_XOFFSENT = 0x08
+};
+
+struct PC98_RS232C_Buffer {
+    uint16_t seg,off;
+
+    PC98_RS232C_Buffer() : seg(real_readw(0,0x558)), off(real_readw(0,0x556)) { }
+    bool valid(void) const { return (seg | off) != 0; }
+    PhysPt at(unsigned int o) const { return ((PhysPt)seg << 4u) + (uint16_t)(off + o); }
+    uint8_t rb(unsigned int o) const { return mem_readb(at(o)); }
+    uint16_t rw(unsigned int o) const { return mem_readw(at(o)); }
+    void wb(unsigned int o,uint8_t v) const { mem_writeb(at(o),v); }
+    void ww(unsigned int o,uint16_t v) const { mem_writew(at(o),v); }
+    /* ring pointers are offsets in the buffer's segment */
+    PhysPt ring(uint16_t ptr) const { return ((PhysPt)seg << 4u) + ptr; }
+};
+
+static void PC98_RS232C_IRQ4_Mask(bool mask) {
+    const uint8_t m = IO_ReadB(0x02);
+    IO_WriteB(0x02,mask ? (m | 0x10u) : (m & ~0x10u));
+}
+
+/* send XON/XOFF, toggling flag bit 3. Waits for TxRDY only when the caller can wait. */
+static void PC98_RS232C_SendFlow(const PC98_RS232C_Buffer &b,uint8_t c,bool can_wait) {
+    if (!(IO_ReadB(0x32) & 0x01)) {
+        if (!can_wait) return;
+        const double until = PIC_FullIndex() + (double)b.rb(0x04) * 500.0;
+        while (!(IO_ReadB(0x32) & 0x01)) {
+            if (PIC_FullIndex() >= until) return;
+            CALLBACK_Idle();
+        }
+    }
+    IO_WriteB(0x30,c);
+    b.wb(0x02,b.rb(0x02) ^ PC98_RS232C_FLAG_XOFFSENT);
+}
+
+/* IRQ 4 (INT 0Ch): put the received character in the ring */
+static Bitu PC98_RS232C_IRQ_Handler(void) {
+    const PC98_RS232C_Buffer b;
+    uint8_t data = IO_ReadB(0x30);
+    const uint8_t p33 = IO_ReadB(0x33);
+    const uint8_t status = (uint8_t)((IO_ReadB(0x32) & 0xFCu) | ((p33 & 0x40u) ? 0x02u : 0x00u) | ((p33 & 0x20u) ? 0x01u : 0x00u));
+
+    if (b.valid()) {
+        bool store = true;
+
+        if (status & 0x38u) /* parity, overrun or framing error: error reset */
+            IO_WriteB(0x32,b.rb(0x03) | 0x10u);
+
+        if ((mem_readb(0x5C1) & 0x01u) && (data == 0x7Fu || data == 0xFFu) && (mem_readb(0xA3FEA/*MSW3*/) & 0x80u))
+            data = 0x00;
+
+        if (mem_readb(0x55B) & 0x80u) { /* SI/SO handling */
+            if (data == 0x0E) { mem_writeb(0x55B,mem_readb(0x55B) | 0x10u); store = false; }
+            else if (data == 0x0F) { mem_writeb(0x55B,mem_readb(0x55B) & ~0x10u); store = false; }
+            else if (data > 0x1F) data = (uint8_t)((data & 0x7Fu) | ((mem_readb(0x55B) & 0x10u) ? 0x80u : 0x00u));
+        }
+
+        if (store) {
+            uint8_t flags = b.rb(0x02);
+
+            if (flags & PC98_RS232C_FLAG_FULL) {
+                flags |= PC98_RS232C_FLAG_OVERFLOW;
+                b.wb(0x02,flags);
+            }
+            else {
+                uint16_t put = b.rw(0x10);
+                mem_writew(b.ring(put),(uint16_t)(status | (data << 8u)));
+                put += 2;
+                if (put >= b.rw(0x0C)) put = b.rw(0x0A);
+                b.ww(0x10,put);
+                const uint16_t count = (uint16_t)(b.rw(0x0E) + 1u);
+                b.ww(0x0E,count);
+                if (put == b.rw(0x12)) flags |= PC98_RS232C_FLAG_FULL;
+                b.wb(0x02,flags);
+
+                if (count >= b.rw(0x08) && (flags & PC98_RS232C_FLAG_XONXOFF) && !(flags & PC98_RS232C_FLAG_XOFFSENT))
+                    PC98_RS232C_SendFlow(b,0x13/*XOFF*/,false);
+            }
+
+            b.wb(0x00,b.rb(0x00) | 0x80u);
+        }
+    }
+
+    IO_WriteB(0x00,0x20); /* EOI */
+    return CBRET_NONE;
+}
+
+/* common exit of AH=02h-06h: AH=00h, or 02h (and the overflow flag cleared) if a character was lost */
+static void PC98_RS232C_Exit(const PC98_RS232C_Buffer &b) {
+    const uint8_t flags = b.rb(0x02);
+
+    if (flags & PC98_RS232C_FLAG_OVERFLOW) {
+        b.wb(0x02,flags & ~PC98_RS232C_FLAG_OVERFLOW);
+        reg_ah = 0x02;
+    }
+    else {
+        reg_ah = 0x00;
+    }
+}
+
+/* wait with interrupts enabled until cond() or the timeout (0.5 s units) */
+template <class F> static bool PC98_RS232C_Wait(uint8_t timeout,F cond) {
+    const double until = PIC_FullIndex() + (double)timeout * 500.0;
+    while (!cond()) {
+        if (PIC_FullIndex() >= until) return false;
+        CALLBACK_Idle();
+    }
+    return true;
+}
+
 static Bitu INT19_PC98_Handler(void) {
-    LOG_MSG("PC-98 INT 19h unknown call AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X",
-        reg_ax,
-        reg_bx,
-        reg_cx,
-        reg_dx,
-        reg_si,
-        reg_di,
-        SegValue(ds),
-        SegValue(es));
+    if (reg_ah >= 0x07) {
+        reg_ah = 0x00;
+        return CBRET_NONE;
+    }
+
+    if (reg_ah <= 0x01) { /* initialize, AH=01h with XON/XOFF */
+        /* AL = baud rate code (75 << AL), CH = 8251 mode, CL = 8251 command, BH/BL = send/receive timeout,
+         * DX = ring size in bytes, ES:DI = buffer (DX + 14h bytes) */
+        IO_WriteB(0x35,IO_ReadB(0x35) & 0xF8u); /* RS-232C interrupts off */
+        PC98_RS232C_IRQ4_Mask(true);
+
+        /* PIT channel 2 divisor for x16: 2457600 or 1996800 (8MHz machines, 0501h bit 7) / 16 / 75 >> AL.
+         * Mode bit 0 asks for x64 (divisor / 4) where the divisor allows it. */
+        const bool clk8 = !!(mem_readb(0x501) & 0x80u);
+        unsigned int code = reg_al;
+        if (code >= 8) code = 4;
+        uint8_t mode = reg_ch | 0x02u;
+        if ((mode & 0x01u) && (code < 6 || (code == 6 && !clk8)))
+            code += 2; /* x64 */
+        else
+            mode &= ~0x01u; /* x16 */
+        const uint16_t div = (uint16_t)((clk8 ? 0x680u : 0x800u) >> code);
+
+        IO_WriteB(0x77,0xB6); /* counter 2, mode 3, binary */
+        IO_WriteB(0x75,div & 0xFFu);
+        IO_WriteB(0x75,div >> 8u);
+
+        /* 8251 reset sequence, then mode and command */
+        IO_WriteB(0x32,0x00);
+        IO_WriteB(0x32,0x00);
+        IO_WriteB(0x32,0x00);
+        IO_WriteB(0x32,0x40);
+        IO_WriteB(0x32,mode);
+        IO_WriteB(0x32,reg_cl);
+
+        real_writew(0,0x556,reg_di);
+        real_writew(0,0x558,SegValue(es));
+
+        const PC98_RS232C_Buffer b;
+        const uint16_t ring = (uint16_t)(reg_di + 0x14u);
+        uint8_t flags = (reg_ah == 0x01) ? PC98_RS232C_FLAG_XONXOFF : 0x00;
+
+        b.ww(0x00,0x0000);
+        b.wb(0x03,reg_cl);
+        b.wb(0x04,reg_bh ? reg_bh : 0x02);
+        b.wb(0x05,reg_bl ? reg_bl : 0x3C);
+        b.ww(0x06,reg_dx >> 3u);
+        b.ww(0x08,(uint16_t)((reg_dx >> 2u) + (reg_dx >> 3u)));
+        b.ww(0x0A,ring);
+        b.ww(0x0C,(uint16_t)(ring + reg_dx));
+        b.ww(0x0E,0x0000);
+        b.ww(0x10,ring);
+        b.ww(0x12,ring);
+
+        if (!(reg_cl & 0x40u)) {
+            flags |= PC98_RS232C_FLAG_ACTIVE;
+            if (reg_cl & 0x04u) { /* receive enabled: RxRDY interrupt on */
+                IO_WriteB(0x37,0x01);
+                PC98_RS232C_IRQ4_Mask(false);
+            }
+        }
+        b.wb(0x02,flags);
+
+        reg_ah = 0x00;
+        return CBRET_NONE;
+    }
+
+    const PC98_RS232C_Buffer b;
+    if (!b.valid() || !(b.rb(0x02) & PC98_RS232C_FLAG_ACTIVE)) {
+        reg_ah = 0x01; /* not initialized */
+        return CBRET_NONE;
+    }
+
+    switch (reg_ah) {
+        case 0x02: /* number of received characters in CX */
+            reg_cx = b.rw(0x0E);
+            PC98_RS232C_Exit(b);
+            break;
+        case 0x03: /* send AL */
+            if (!PC98_RS232C_Wait(b.rb(0x04),[]{ return !!(IO_ReadB(0x32) & 0x01); })) {
+                reg_ah = 0x03; /* timeout */
+                break;
+            }
+            IO_WriteB(0x30,reg_al);
+            PC98_RS232C_Exit(b);
+            break;
+        case 0x04: /* receive: CH = data, CL = status */
+            if (!PC98_RS232C_Wait(b.rb(0x05),[&b]{ return b.rw(0x0E) != 0; })) {
+                reg_ah = 0x03; /* timeout */
+                break;
+            }
+            {
+                uint16_t get = b.rw(0x12);
+                reg_cx = mem_readw(b.ring(get));
+                get += 2;
+                if (get >= b.rw(0x0C)) get = b.rw(0x0A);
+                b.ww(0x12,get);
+                b.wb(0x02,b.rb(0x02) & ~PC98_RS232C_FLAG_FULL);
+                const uint16_t count = (uint16_t)(b.rw(0x0E) - 1u);
+                b.ww(0x0E,count);
+                if (count <= b.rw(0x06) && (b.rb(0x02) & PC98_RS232C_FLAG_XOFFSENT)) {
+                    PC98_RS232C_SendFlow(b,0x11/*XON*/,true);
+                    reg_al = 0x11;
+                }
+            }
+            PC98_RS232C_Exit(b);
+            break;
+        case 0x05: /* write 8251 command AL */
+            IO_WriteB(0x32,reg_al);
+            b.wb(0x03,reg_al);
+            if (reg_al & 0x40u) { /* internal reset: inactive until initialized again */
+                b.wb(0x02,b.rb(0x02) & ~PC98_RS232C_FLAG_ACTIVE);
+                IO_WriteB(0x37,0x00);
+            }
+            else if (reg_al & 0x04u) { /* receive enabled */
+                IO_WriteB(0x37,0x01);
+                PC98_RS232C_IRQ4_Mask(false);
+            }
+            else {
+                IO_WriteB(0x37,0x00);
+                PC98_RS232C_IRQ4_Mask(true);
+            }
+            PC98_RS232C_Exit(b);
+            break;
+        case 0x06: /* status: CH = 8251 status, CL = AL = port 33h (CI, CS, CD) */
+            reg_ch = IO_ReadB(0x32);
+            reg_cl = IO_ReadB(0x33);
+            reg_al = reg_cl;
+            PC98_RS232C_Exit(b);
+            break;
+    }
 
     return CBRET_NONE;
 }
@@ -8510,6 +8765,7 @@ static const size_t callback_count = 20;
 static CALLBACK_HandlerObject callback[callback_count]; /* <- fixme: this is stupid. just declare one per interrupt. */
 static CALLBACK_HandlerObject cb_bios_post;
 static CALLBACK_HandlerObject callback_pc98_lio;
+static CALLBACK_HandlerObject callback_pc98_rs232c_irq;
 static CALLBACK_HandlerObject callback_pc98_avspcm;
 
 Bitu call_pnp_r = ~0UL;
@@ -10386,6 +10642,7 @@ private:
             INT10_EnterPC98(NULL); /* INT 10h */
 
             callback_pc98_lio.Uninstall();
+            callback_pc98_rs232c_irq.Uninstall();
 
             callback_pc98_avspcm.Uninstall();
 
@@ -10418,8 +10675,8 @@ private:
             callback[1].Install(&INT18_PC98_Handler,CB_INT16,"Int 18 keyboard and display");
             callback[1].Set_RealVec(0x18,/*reinstall*/true);
 
-            /* INT 19h *STUB* */
-            callback[2].Install(&INT19_PC98_Handler,CB_IRET,"Int 19 ???");
+            /* INT 19h RS-232C BIOS */
+            callback[2].Install(&INT19_PC98_Handler,CB_IRET,"Int 19 RS-232C");
             callback[2].Set_RealVec(0x19,/*reinstall*/true);
 
             /* INT 1Ah *STUB* */
@@ -10507,6 +10764,11 @@ private:
             // default handler for IRQ 2-7
             for (uint16_t ct=0x0A;ct <= 0x0F;ct++)
                 RealSetVec(ct,BIOS_DEFAULT_IRQ07_DEF_LOCATION);
+
+            // IRQ 4 (INT 0Ch): the RS-232C BIOS receive handler, as the BIOS sets it
+            callback_pc98_rs232c_irq.Uninstall();
+            callback_pc98_rs232c_irq.Install(&PC98_RS232C_IRQ_Handler,CB_IRET,"RS-232C IRQ 4");
+            callback_pc98_rs232c_irq.Set_RealVec(0x0C,/*reinstall*/true);
 
             // default handler for IRQ 8-15
             for (uint16_t ct=0;ct < 8;ct++)

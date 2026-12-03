@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: INT 19h RS-232C BIOS and IRQ 4 receive handler as in a PC-9821 BIOS
+    ROM: receive ring in the caller's buffer, send and receive with timeouts, XON/XOFF,
+    status and 8251 commands.
   - [AI] PC-98: RS-232C hardware. COM1 is the 8251 at ports 30h/32h with the baud rate
     from PIT channel 2, the interrupt enables in port 35h, CI/CS/CD in port 33h and
     IRQ 4, and works with the serial backends (serial1=).

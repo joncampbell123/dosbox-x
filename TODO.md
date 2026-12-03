@@ -138,12 +138,13 @@ printer, disk result codes, memory switches and the boot text mode now follow
 the ROM. These differences are still open. ROM addresses are FD80:xxxx unless
 noted.
 
-- INT 19h RS-232C BIOS (1596): not implemented. It needs an 8251 at ports
-  30h/32h with the baud rate from PIT channel 2, IRQ 4 enabled by port 35h
-  bits 0-2 and port 33h bits 5-7 (CI/CS/CD) from a serial backend. The ROM
-  keeps a header and a ring of (status, data) words in the caller's buffer,
-  which communication programs read directly, and does XON/XOFF in the
-  IRQ 4 handler (1833). The flags are never changed.
+- RS-232C: the 8251 at 30h/32h and INT 19h are done (COM1 with any serial
+  backend). Open: synchronous mode, the TxRDY/TxEMPTY interrupts follow the
+  8250 model (cleared by a THR write) rather than the 8251's level signals,
+  a busy TxRDY in the IRQ 4 handler drops XON/XOFF instead of waiting, the
+  8251 settings are not reapplied when the SERIAL command replaces COM1,
+  COM2 and up (8250/16550 expansion boards) are not emulated, and the 8251
+  state is not in save states.
 - INT 1Bh: no end-of-track handling (30h past the EOT of the ROM's parameter
   tables at 1AAF/1AD7; MT should switch sides at EOT), no retries (up to 8 for
   codes 40h and up unless AH bit 5), BX=0 means 64KB, the 640KB interface
