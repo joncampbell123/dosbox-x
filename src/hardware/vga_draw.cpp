@@ -8185,7 +8185,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 		VGA_CheckScanLength();
 		vga.draw.address_line_total = 1;
 		vga.draw.render_max = 1;
-		vga.draw.doublescan_effect = vga.draw.doublescan_set;
+		vga.draw.doublescan_effect = true; /* no doubled lines to leave out with doublescan=false */
 	}
 	else if (vga.dosboxig.svga) {
 		vga.draw.address_add = vga.dosboxig.bytes_per_scanline;
@@ -8288,7 +8288,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 	else if (IS_VGA_ARCH) {
 		/* NTS: S3 emulation ties "compatible chain4" to CRTC register 31 bit 3 which controls
 		 *      whether access to > 256KB of video RAM is enabled, which is why it's used here */
-		if (vga.config.compatible_chain4 || svgaCard == SVGA_None)
+		if ((vga.config.compatible_chain4 || svgaCard == SVGA_None) && !Mach8_DisplayActive()/*its own memory*/)
 			vga.draw.linear_mask &= 0x3FFFF;
 	}
 	else if (IS_EGA_ARCH) {

@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ATI Mach8: CPU access to the VGA memory follows the VGA registers while
+    the Mach8 picture is shown. Fixes 320x200x256 DOS programs in Windows 3.1 that
+    lost part of their screen after switching to Windows and back.
+  - [AI] ATI Mach8: fix every second line missing with doublescan=false.
   - [AI] ATI Mach8: the FIFO test mode keeps 8514/A register writes as well and
     runs what is left in the FIFO when it ends.
   - [AI] ATI Mach8: invalid I/O locks the command FIFO until the program clears

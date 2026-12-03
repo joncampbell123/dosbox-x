@@ -58,7 +58,12 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       against the Trio64V+: no drawing error found, no invalid I/O. Not errors: both drivers load brighter dark colors
       (8514.DRV: BFh, RealPalette in the DDK source, RADICAL: C0h). RADICAL draws Photoshop's disabled scroll arrows
       dark red, color 1 is already in the host data
-- [ ] A Windows session over time, programs in use and not only started
+- [x] Windows session with mouse and keyboard, RADICAL (640x480) against the Trio64V+, 8514.DRV (1024x768) looked at:
+      moving windows, menus, Notepad, Write, File Manager, Paintbrush, a DOS box full screen and in a window, 320x200x256
+      and 640x480x16 DOS programs with Alt+Tab, 8 rounds of opening and closing programs, leaving and restarting Windows.
+      Found and fixed: doublescan=false left out every second line, and vga.mode = M_LIN8 of the Mach8 picture was also
+      used for CPU access to the VGA memory behind it (VGA_CPUAccessMode()), so the VDD saved 320x200x256 screens wrongly
+- [ ] Windows for hours, games in use, WinG/WinDoom in the game
 - [x] ATI Graphics Ultra BIOS at POST: loads shadow sets 1 and 2, then a FIFO test (32EEh bit 4: 16
       writes stay in the FIFO, 9AEEh = FFFFh, 3AEEh tag, 1AEEh data), LINEDRAW and CUR_X/CUR_Y, memory
       patterns 55h and AAh folded with OR and AND blits, RAM addressing (SCAN_TO_X without DP_CONFIG,

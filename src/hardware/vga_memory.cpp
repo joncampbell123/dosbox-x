@@ -2545,6 +2545,7 @@ void MEM_ResetPageHandler_RAM(Bitu phys_page, Bitu pages);
 
 extern void DISP2_SetPageHandler(void);
 void VGA_SetupHandlers(void) {
+	const VGAModes mode = VGA_CPUAccessMode();
 	/* This code inherited from DOSBox SVN confuses bank size with bank granularity.
 	 * This code is enforcing bank granularity. Bank size concerns how much memory is
 	 * mapped to A0000-BFFFF. Most cards expose a window of 64KB. Most cards also have
@@ -2708,7 +2709,7 @@ void VGA_SetupHandlers(void) {
 	}
 
 	/* This should be vga only */
-	switch (vga.mode) {
+	switch (mode) {
 		case M_ERROR:
 		default:
 			return;
@@ -2753,7 +2754,7 @@ void VGA_SetupHandlers(void) {
 							newHandler = &vgaph.cvga_slow;
 					}
 				}
-				else if ((vga.complexity.flags != 0 || !memio_complexity_optimization) && (svgaCard == SVGA_TsengET3K || svgaCard == SVGA_TsengET4K) && vga.mode == M_VGA) {
+				else if ((vga.complexity.flags != 0 || !memio_complexity_optimization) && (svgaCard == SVGA_TsengET3K || svgaCard == SVGA_TsengET4K) && mode == M_VGA) {
 					/* NTS: Tseng ET4000AX emulation CLEARS the "compatible chain4" flag for 256-color mode which is why this extra check is needed */
 					newHandler = &vgaph.cvga_et4000_slow;
 				}
@@ -2766,7 +2767,7 @@ void VGA_SetupHandlers(void) {
 					newHandler = vga_memio_lfb_delay ? &vgaph.map_slow : &vgaph.map;
 				}
 			} else {
-				if (vga.complexity.flags == 0 && memio_complexity_optimization && (vga.mode == M_EGA || vga.mode == M_VGA))
+				if (vga.complexity.flags == 0 && memio_complexity_optimization && (mode == M_EGA || mode == M_VGA))
 					newHandler = &vgaph.uvga_fast;
 				else
 					newHandler = &vgaph.uvga;
@@ -2781,7 +2782,7 @@ void VGA_SetupHandlers(void) {
 	if (ET3K_LinearCPU())
 		newHandler = vga_memio_lfb_delay ? &vgaph.map_slow : &vgaph.map;
 
-	if (vga.dosboxig.svga && !(vga.mode == M_EGA || vga.mode == M_LIN4)/*non-planar modes only*/) {
+	if (vga.dosboxig.svga && !(mode == M_EGA || mode == M_LIN4)/*non-planar modes only*/) {
 		newHandler = vga_memio_lfb_delay ? &vgaph.map_slow : &vgaph.map;
 	}
 
@@ -2886,7 +2887,7 @@ void VGA_SetupHandlers(void) {
 	 *      If neither text nor CGA display mode and requested by the user through dosbox.conf, ignore odd/even mode. */
 	non_cga_ignore_oddeven_engage =
 		(vga.seq.memory_mode & 8/*Chain 4 enable*/) ||
-		(non_cga_ignore_oddeven && !(vga.mode == M_TEXT || vga.mode == M_CGA2 || vga.mode == M_CGA4));
+		(non_cga_ignore_oddeven && !(mode == M_TEXT || mode == M_CGA2 || mode == M_CGA4));
 
 range_done:
 #if C_DEBUG

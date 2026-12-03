@@ -420,12 +420,32 @@ void VGA_DAC_UpdateColorPalette();
 
 bool Mach8_DisplayActive(void);
 
+/* the mode that the VGA registers select, without the 15/16/24-bit modes of the DAC */
+static VGAModes ATI_RegisterMode(void) {
+	if (!(vga.attr.mode_control & 1)) return M_TEXT;
+	if (ATI_Packed4()) return M_PACKED4;
+	if (ATI_WidePlanar()) return M_LIN4;
+	if (ATIReg(0xB6) & 0x08u) return M_LIN4; /* drawn with the 4-color renderer, see ATI_4Color() */
+	if (ATI_256Color()) return M_LIN8;
+	if (vga.gfx.mode & 0x40) return M_VGA;
+	if (VGA_DetermineMode_IsDCGA()) return M_DCGA;
+	return M_EGA;
+}
+
+/* Mode for CPU access to the VGA memory. While the monitor shows the Mach8, vga.mode is the mode of that picture, but the
+ * VGA memory is still there behind it: Windows drivers save and restore the screen of a DOS program that way. */
+VGAModes VGA_CPUAccessMode(void) {
+	return Mach8_DisplayActive() ? ATI_RegisterMode() : vga.mode;
+}
+
 void DetermineMode_ATI(void) {
 	static bool last_4color = false;
 
+	/* the extended modes have no 256KB wrap and use linear (not chain-4 interleaved) memory */
+	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u) || ATI_WidePlanar());
+
 	/* ATI Mach8 (Graphics Ultra): the monitor shows the Mach8, 8 bits per pixel from its own memory */
 	if (Mach8_DisplayActive()) {
-		vga.config.compatible_chain4 = false;
 		VGA_SetMode(M_LIN8);
 		VGA_SetupHandlers();
 		return;
@@ -440,28 +460,7 @@ void DetermineMode_ATI(void) {
 		return;
 	}
 
-	/* the extended modes have no 256KB wrap and use linear (not chain-4 interleaved) memory */
-	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u) || ATI_WidePlanar());
-
-	if (vga.attr.mode_control & 1) {
-		if (ATI_Packed4())
-			VGA_SetMode(M_PACKED4);
-		else if (ATI_WidePlanar())
-			VGA_SetMode(M_LIN4);
-		else if (ATIReg(0xB6) & 0x08u)
-			VGA_SetMode(M_LIN4); /* drawn with the 4-color renderer, see ATI_4Color() */
-		else if (ATI_256Color())
-			VGA_SetMode(M_LIN8);
-		else if (vga.gfx.mode & 0x40)
-			VGA_SetMode(M_VGA);
-		else if (VGA_DetermineMode_IsDCGA())
-			VGA_SetMode(M_DCGA);
-		else
-			VGA_SetMode(M_EGA);
-	}
-	else {
-		VGA_SetMode(M_TEXT);
-	}
+	VGA_SetMode(ATI_RegisterMode());
 
 	/* mode 67h maps pixels straight to DAC entries (see VGA_DAC_UpdateColor) */
 	if (last_4color != ATI_4Color()) {
