@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ATI Mach8: 8514/A short strokes and polygon boundary lines with
+    host data, monochrome host data for lines in the 8514/A format,
+    PIX_TRANS is the background color while there is no transfer.
   - [AI] ATI Mach8: 8514/A lines step as in ATI's register guide and leave
     CUR_X, CUR_Y and ERR_TERM at the end of the line. Short strokes in
     octant mode, reads of Bresenham and polygon lines, blits that read.

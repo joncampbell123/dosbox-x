@@ -863,25 +863,6 @@ static void XGA_Mach8Line(const unsigned int octant,const unsigned int count,con
 	l.Store(degree);
 }
 
-/* ATI Mach8 (8514/A): one short stroke vector (9EE8h), bits 0-3 length, bit 4 draw, bits 5-7 direction or octant (see
- * above). Not done: host data. */
-static void XGA_Mach8Stroke(const uint8_t v) {
-	const uint16_t cmd = (uint16_t)xga.curcommand;
-
-	xga.curcommand |= 0x10u; /* the bit in the vector replaces the DRAW bit of CMD */
-	XGA_Mach8Line(v >> 5u,v & 0xFu,(v & 0x10u) != 0);
-	xga.curcommand = cmd;
-}
-
-/* SHORT_STROKE: two vectors, the low byte first if CMD bit 12 is set */
-void XGA_Mach8ShortStroke(Bitu val,Bitu len) {
-	if (len < 2) { XGA_Mach8Stroke((uint8_t)val); return; }
-	const uint8_t lo = (uint8_t)val,hi = (uint8_t)(val >> 8u);
-	const bool lsb = (xga.curcommand & 0x1000u) != 0;
-	XGA_Mach8Stroke(lsb ? lo : hi);
-	XGA_Mach8Stroke(lsb ? hi : lo);
-}
-
 /* NTS: The Windows 3.1 driver does not use this XGA command for horizontal and vertical lines */
 void XGA_DrawLineBresenham(Bitu val) {
 	Bits xat, yat;
@@ -1196,23 +1177,10 @@ static void XGA_DrawWaitLinePixel(const bool foreground, const Bitu cpu_pixel) {
         xga.curx = (uint16_t)x;
         xga.cury = (uint16_t)y;
         xga.waitcmd.wait = false;
-        if (xga_mem_base == NULL || !(xga.curcommand & 4u)) return;
-        /* ATI Mach8 (8514/A): the end of the line also if the last pixel is off */
+        return;
     }
 
     const Bitu c = xga.curcommand;
-    if (xga_mem_base != NULL) {
-        const bool degree = (c & 8u) != 0;
-        XGA_Mach8LinePos l;
-        l.x = (int)x; l.y = (int)y;
-        l.err = xga.waitcmd.line_error; l.axial = xga.waitcmd.line_axial; l.diagonal = xga.waitcmd.line_diagonal;
-        l.Step(degree,(unsigned int)(c >> 5u) & 7u);
-        xga.waitcmd.line_error = l.err;
-        xga.waitcmd.curx = (uint16_t)(l.x & 0x0fff);
-        xga.waitcmd.cury = (uint16_t)(l.y & 0x0fff);
-        if (!xga.waitcmd.wait) l.Store(degree);
-        return;
-    }
     int32_t nx = (int32_t)x;
     int32_t ny = (int32_t)y;
     if (c & 8u) { /* radial (vector) line */
@@ -1265,9 +1233,7 @@ static void XGA_DrawWaitLine(const Bitu val, const Bitu len) {
             const bool foreground = !!((val >> (bits - n - 1u)) & 1u);
             XGA_DrawWaitLinePixel(foreground, 0u);
         }
-    } else if (mixselect == 0u || (mixselect == 2u && xga_mem_base != NULL)) {
-        /* foreground mix; CPU may supply pixel color. ATI Mach8 (8514/A): with PIX_CNTL mix select 2 and a CPU data
-         * mix source the data are pixels as well (Windows 3.1's 8514.DRV draws icons this way). */
+    } else if (mixselect == 0u) { /* foreground mix; CPU may supply pixel color */
         for (unsigned int n = 0; n < bits / 8u && xga.waitcmd.wait; ++n) {
             const Bitu pixel = (val >> (8u * n)) & 0xffu;
             XGA_DrawWaitLinePixel(true, pixel);
@@ -1285,6 +1251,75 @@ static void XGA_DrawWaitLine(const Bitu val, const Bitu len) {
         }
         xga.waitcmd.wait = false;
     }
+}
+
+/* ATI Mach8 (8514/A), one pixel of a line with host data. A polygon boundary line (CMD opcode 5) takes data for the pixels
+ * it skips as well. */
+static void XGA_Mach8HostLinePixel(const bool foreground,const Bitu cpu_pixel) {
+	const Bitu c = xga.curcommand;
+	const bool degree = (c & 8u) != 0;
+	const bool last = (xga.waitcmd.line_remaining == 1u);
+	XGA_Mach8LinePos l;
+
+	l.x = XGA_Signed12(xga.waitcmd.curx); l.y = XGA_Signed12(xga.waitcmd.cury);
+	l.err = xga.waitcmd.line_error; l.axial = xga.waitcmd.line_axial; l.diagonal = xga.waitcmd.line_diagonal;
+	int x = l.x;
+	const int y = l.y;
+
+	if (!last || (c & 4u)) l.Step(degree,(unsigned int)(c >> 5u) & 7u);
+
+	bool plot = true;
+	if (((c >> 13u) & 7u) == 5u) {
+		const int left = XGA_Signed12(xga.scissors.x1);
+		plot = l.y != y || (last && !(c & 4u));
+		if (x < left) x = left;
+	}
+	if (plot) {
+		const Bitu ax = (Bitu)(x & 0xFFF),ay = (Bitu)(y & 0xFFF);
+		const Bitu mix = foreground ? xga.foremix : xga.backmix;
+		Bitu src = 0;
+		switch ((mix >> 5u) & 3u) {
+			case 0: src = xga.backcolor; break;
+			case 1: src = xga.forecolor; break;
+			case 2: src = cpu_pixel; break;
+			default: break;
+		}
+		XGA_DrawPoint(ax,ay,XGA_GetMixResult(mix,src,XGA_GetPoint(ax,ay)));
+	}
+
+	xga.waitcmd.line_error = l.err;
+	xga.waitcmd.curx = (uint16_t)(l.x & 0xFFF);
+	xga.waitcmd.cury = (uint16_t)(l.y & 0xFFF);
+	if (--xga.waitcmd.line_remaining == 0) {
+		xga.waitcmd.wait = false;
+		l.Store(degree);
+	}
+}
+
+/* Host data for a line. Pixels: one per byte. Monochrome (PIX_CNTL mix select 2 without a CPU data mix source): bits 4-1
+ * are the pixels with X mod 4 = 0-3, a byte for each group of 4 in a row (CMD bit 1, nibble mode) or for each pixel. */
+static void XGA_Mach8HostLine(const Bitu val,const Bitu len) {
+	const unsigned int n = (len >= 2 && (xga.curcommand & 0x200u)) ? 2u : 1u;
+	const unsigned int mixselect = (xga.pix_cntl >> 6u) & 3u;
+	const bool mono = mixselect == 2u && ((xga.foremix & 0x60u) != 0x40u || (xga.backmix & 0x60u) != 0x40u);
+
+	for (unsigned int b=0;b < n && xga.waitcmd.wait;b++) {
+		const Bitu byte = (val >> (8u * b)) & 0xFFu;
+
+		if (mono) {
+			const uint16_t y = xga.waitcmd.cury;
+			const unsigned int group = xga.waitcmd.curx >> 2u;
+			do {
+				XGA_Mach8HostLinePixel(((byte << (xga.waitcmd.curx & 3u)) & 0x10u) != 0,byte);
+			} while ((xga.curcommand & 2u) && xga.waitcmd.wait && xga.waitcmd.cury == y && (xga.waitcmd.curx >> 2u) == group);
+		}
+		else if (mixselect == 1u)
+			XGA_Mach8HostLinePixel(((xga_mono_pattern << (xga.waitcmd.curx & 7u)) & 0x80u) != 0,byte);
+		else if (mixselect == 3u)
+			XGA_Mach8HostLinePixel((XGA_GetPoint(xga.waitcmd.curx,xga.waitcmd.cury) & XGA_ReadMask()) == XGA_ReadMask(),byte);
+		else
+			XGA_Mach8HostLinePixel(true,byte);
+	}
 }
 
 /* ATI Mach8 (8514/A), rectangle: 8-bit pixels from the host, one or two for each write. Without a host source in FRGD_MIX
@@ -1323,7 +1358,8 @@ void XGA_DrawWait(Bitu val, Bitu len) {
 
 	switch(xga.waitcmd.cmd) {
 		case 1: /* CPU-fed line */
-			XGA_DrawWaitLine(val, len);
+			if (xga_mem_base != NULL) XGA_Mach8HostLine(val, len);
+			else XGA_DrawWaitLine(val, len);
 			break;		
 		case 2: /* Rectangle */
 			switch(mixmode) {
@@ -1901,11 +1937,6 @@ static void XGA_Mach8PolyLine(Bitu val) {
 	XGA_Mach8LinePos l;
 
 	xga.waitcmd.wait = false;
-	if ((val & 0x100u) || !(val & 1u)) {
-		LOG_MSG("XGA: 8514/A polygon line with host data not emulated, CMD %04x",(unsigned int)val);
-		return;
-	}
-
 	l.Load();
 	for (unsigned int i=0;i <= xga.MAPcount;i++) {
 		const bool last = (i == xga.MAPcount);
@@ -1915,6 +1946,63 @@ static void XGA_Mach8PolyLine(Bitu val) {
 		if (last ? !(val & 4u) : (l.y != y)) XGA_Mach8LinePixel((x < left) ? left : x,y);
 	}
 	l.Store(degree);
+}
+
+/* Line with host data: drawing begins as data is written to PIX_TRANS (E2E8h) */
+static void XGA_Mach8StartHostLine(Bitu val) {
+	xga.waitcmd.wait = true;
+	xga.waitcmd.newline = false;
+	xga.waitcmd.cmd = 1;
+	xga.waitcmd.curx = xga.curx;
+	xga.waitcmd.cury = xga.cury;
+	xga.waitcmd.line_remaining = (uint16_t)(xga.MAPcount + 1u - ((val & 4u) ? 1u : 0u));
+	xga.waitcmd.line_error = XGA_Signed14(xga.ErrTerm);
+	xga.waitcmd.line_axial = XGA_Signed14(xga.desty);
+	xga.waitcmd.line_diagonal = XGA_Signed14(xga.destx);
+	xga.waitcmd.buswidth = (Bitu)vga.mode | ((val & 0x200u) >> 4u);
+	/* CMD bit 12 clear: the high byte first. Windows 3.1's 8514.DRV does that with 16 colors (CMD 2319h), with 256 colors
+	 * it sets the bit (3319h). */
+	xga.waitcmd.bswap16 = (val & 0x1200u) == 0x0200u;
+	xga.waitcmd.data = 0;
+	xga.waitcmd.datasize = 0;
+	if (!xga.waitcmd.line_remaining) xga.waitcmd.wait = false;
+}
+
+void XGA_DrawCmd(Bitu val, Bitu len);
+
+/* ATI Mach8 (8514/A): one short stroke vector (9EE8h), bits 0-3 length, bit 4 draw, bits 5-7 direction or octant. With
+ * host data or as a read it is a line command with the length of the vector. Mach32 guide, page 8-31: the first vector of
+ * a pair "does not consume host data correctly" when writing and should be a NOP, here it is drawn without host data. */
+static void XGA_Mach8Stroke(const uint8_t v,const bool first) {
+	const uint16_t cmd = (uint16_t)xga.curcommand;
+	const bool draw = (v & 0x10u) != 0; /* replaces the DRAW bit of CMD */
+
+	if (draw && (cmd & 0x100u) && !((cmd & 1u) && first)) {
+		const std::vector<uint8_t> before(xga_readback); /* pixels of the first vector of a pair */
+		const uint16_t count = xga.MAPcount;
+
+		xga.MAPcount = v & 0xFu;
+		XGA_DrawCmd((cmd & 0x1F0Fu) | 0x2010u | (v & 0xE0u),2);
+		xga.MAPcount = count;
+		xga_readback.insert(xga_readback.begin(),before.begin(),before.end());
+	}
+	else {
+		xga.curcommand |= 0x10u;
+		XGA_Mach8Line(v >> 5u,v & 0xFu,draw);
+	}
+	xga.curcommand = (cmd & ~(Bitu)0xF0u) | 0x10u | (v & 0xE0u); /* a line with host data still needs the direction */
+}
+
+/* SHORT_STROKE: two vectors, the low byte first if CMD bit 12 is set */
+void XGA_Mach8ShortStroke(Bitu val,Bitu len) {
+	xga.waitcmd.wait = false;
+	xga_readback.clear();
+	xga_readback_pos = 0;
+	if (len < 2) { XGA_Mach8Stroke((uint8_t)val,false); return; }
+	const uint8_t lo = (uint8_t)val,hi = (uint8_t)(val >> 8u);
+	const bool lsb = (xga.curcommand & 0x1000u) != 0;
+	XGA_Mach8Stroke(lsb ? lo : hi,true);
+	XGA_Mach8Stroke(lsb ? hi : lo,false);
 }
 
 void XGA_DrawCmd(Bitu val, Bitu len) {
@@ -1962,6 +2050,8 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 #endif
 					XGA_DrawLineVector(val);
 				}
+			} else if (xga_mem_base != NULL) {
+				XGA_Mach8StartHostLine(val);
 			} else {
 				/* WAIT YES: drawing begins only as data is written to E2E8h. */
 				xga.waitcmd.wait = true;
@@ -1981,10 +2071,6 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 				    (((xga.pix_cntl & 0xc0u) == 0x80u) || (val & 2u)) &&
 				    (((xga.foremix & 0x60u) != 0x40u) ||
 				     ((xga.backmix & 0x60u) != 0x40u));
-				/* ATI Mach8 (8514/A), host pixels: CMD bit 12 clear draws the high byte first, as for rectangles. Windows
-				 * 3.1's 8514.DRV does that with 16 colors (CMD 2319h), with 256 colors it sets the bit (3319h). */
-				if (xga_mem_base != NULL && !(val & 2u) && ((xga.foremix & 0x60u) == 0x40u) && ((xga.backmix & 0x60u) == 0x40u))
-					xga.waitcmd.bswap16 = (val & 0x1200u) == 0x0200u;
 				xga.waitcmd.data = 0;
 				xga.waitcmd.datasize = 0;
 				if (!xga.waitcmd.line_remaining) xga.waitcmd.wait = false;
@@ -2152,7 +2238,8 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 			break;
 		case 5: /* 8514/A: polygon boundary line */
 			if (xga_mem_base == NULL) goto unhandled;
-			XGA_Mach8PolyLine(val);
+			if (val & 0x100u) XGA_Mach8StartHostLine(val);
+			else XGA_Mach8PolyLine(val);
 			break;
 		case 6: /* BitBLT */
 #if XGA_SHOW_COMMAND_TRACE == 1

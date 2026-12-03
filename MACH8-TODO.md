@@ -88,7 +88,8 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
       and ERR_TERM at the end of the line. 8514.DRV writes the error terms of the guide, that fits only 0 or
       more. Its slanted lines differ in a few pixels from before, and from the VGA Wonder driver (drawn by
       software)
-- [ ] 8514/A short strokes with host data
+- [x] 8514/A short strokes with host data and as reads. The guide says that the first vector of a pair does not
+      take host data correctly, it is drawn without them here
 - [x] 8514/A color host reads give FFh outside of the scissors (guide page 8-22)
 - [ ] The same for reads with the ATI engine? The guide describes it for the 8514/A scissors only, 86Box does
       not do it there
@@ -122,13 +123,17 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] Bresenham line reads, polygon boundary line reads (FFh for the skipped pixels), blits that read (opcode
       6, nibble mode: each byte is the AND of the pixels in a group of 4, as in 86Box). Tested with a DOS
       program only
-- [ ] CMD opcode 5 with host data
+- [x] CMD opcode 5 with host data (the skipped pixels take data as well). Monochrome host data for lines: bits
+      4-1 by X mod 4, with CMD bit 1 a byte for each group of 4 (it was the S3 format, 8 pixels per byte)
+- [ ] BKGD_COLOR and FRGD_COLOR writes are host data during a transfer, other engine registers end it and the
+      rest is drawn without host data (guide page 8-14)
 - [x] ATI monochrome host data for blits to the left: the leftmost pixel is the most significant bit (guide
       page 9-42). 86Box selects the bit order with LSB_FIRST instead. Tested with a DOS program only
 - [x] 16-bit ATI color reads with an odd width go on with the next row, the last word is padded with 0 (from
       86Box, "measured on a real card"). MACHW3.DRV does not depend on it: its multi-row reads are multiples
       of 4 pixels wide. Its single row reads with an odd width (file offset 74B5h) do not use the extra pixel
-- [ ] PIX_TRANS as background color while the engine is idle
+- [x] PIX_TRANS (words) as background color and E6E8h as foreground color while there is no transfer, also data
+      after the last pixel of one
 
 - [x] ATI extended engine (xxEEh): linedraw (FEEEh, 9AEEh, A2EEh), DEST_X_START/END (A6EEh,
       AAEEh, AEEEh), SRC_X_START (B2EEh), background/foreground function B6EEh/BAEEh, pattern

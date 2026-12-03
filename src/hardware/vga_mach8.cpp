@@ -1069,8 +1069,13 @@ static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
 		/* the 8514/A engine, the high byte port only exists for 16-bit accesses there */
 		if (port == 0xE2E8 || port == 0xE2EA) {
 			const bool busy = XGA_HostDataPending();
-			XGA_Write(port,val,len);
-			Mach8_8514Progress(busy);
+			if (busy) {
+				XGA_Write(port,val,len);
+				Mach8_8514Progress(busy);
+			}
+			/* no drawing command: PIX_TRANS is the background color (Mach32 guide, page 8-15), also for data after the
+			 * last pixel. 86Box only does this for words, bytes are ignored here as well. */
+			else if (len >= 2 && port == 0xE2E8) XGA_Write(0xA2E8,val & 0xFFFFu,2);
 		}
 		return;
 	}
@@ -1098,6 +1103,13 @@ static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {
 		Mach8_SetIRQStatus(0x02u);
 		xga_inside_scissor = false;
 	}
+}
+
+/* E6E8h: PIX_TRANS during a transfer, else the foreground color */
+static void Mach8_PixTransFgWrite(Bitu port,Bitu val,Bitu len) {
+	(void)port;
+	if (m8op.active || XGA_HostDataPending()) Mach8_PixTransWrite(0xE2E8,val,len);
+	else if (len >= 2) XGA_Write(0xA6E8,val,len);
 }
 
 static uint8_t Mach8_ReadbackPixel(void) {
@@ -1204,6 +1216,7 @@ void Mach8_Setup(void) {
 	IO_RegisterWriteHandler(0x9EE8,&Mach8_ShortStrokeWrite,IO_MB | IO_MW);
 	IO_RegisterReadHandler(0x9AE8,&Mach8_GPStatRead,IO_MB | IO_MW);
 	IO_RegisterReadHandler(0x9AE9,&Mach8_GPStatRead,IO_MB);
+	IO_RegisterWriteHandler(0xE6E8,&Mach8_PixTransFgWrite,IO_MW);
 	for (Bitu p=0xE2E8;p <= 0xE2EB;p++) {
 		IO_RegisterWriteHandler(p,&Mach8_PixTransWrite,IO_MB | IO_MW | IO_MD);
 		IO_RegisterReadHandler(p,&Mach8_PixTransRead,IO_MB | IO_MW | IO_MD);
