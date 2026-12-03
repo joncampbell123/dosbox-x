@@ -22,4 +22,18 @@ TEST(DebuggerMemoryBreakpoint, TheArmedByteIsTheOneItCompares)
 	EXPECT_TRUE(DEBUG_ExecuteCommand("BPDEL *")) << "the row could not be removed";
 }
 
+// A protected-mode row cannot be read in real mode; the row behind it still has to be checked.
+TEST(DebuggerMemoryBreakpoint, TheRowBehindOneThatCannotBeReadStillFires)
+{
+	ASSERT_TRUE(DEBUG_ExecuteCommand("SM 9000:0000 042")) << "the byte could not be written";
+	ASSERT_TRUE(DEBUG_ExecuteCommand("BPM 9000:0000")) << "the row could not be armed";
+	ASSERT_TRUE(DEBUG_ExecuteCommand("BPPM 0010:0000")) << "the protected-mode row could not be armed";
+	AddBPINT3();
+
+	ASSERT_TRUE(DEBUG_ExecuteCommand("SM 9000:0000 043"));
+	EXPECT_TRUE(DEBUG_Breakpoint()) << "a memory row behind a protected-mode row did not fire";
+
+	EXPECT_TRUE(DEBUG_ExecuteCommand("BPDEL *")) << "the rows could not be removed";
+}
+
 #endif
