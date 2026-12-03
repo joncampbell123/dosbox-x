@@ -1018,11 +1018,32 @@ void Mach8_Setup(void) {
 }
 
 // save state support
+/* the pixels not read yet */
+void Mach8_SaveReadback(std::ostream &stream,const std::vector<uint8_t> &v,size_t pos) {
+	const uint32_t n = (pos < v.size()) ? (uint32_t)(v.size() - pos) : 0u;
+	WRITE_POD( &n, n );
+	if (n != 0) stream.write(reinterpret_cast<const char*>(v.data() + pos),(std::streamsize)n);
+}
+
+void Mach8_LoadReadback(std::istream &stream,std::vector<uint8_t> &v,size_t &pos) {
+	uint32_t n = 0;
+	v.clear();
+	pos = 0;
+	READ_POD( &n, n );
+	if (!stream || n > 0x1000000u) return; /* 4096x4096, more than one operation can read */
+	v.resize(n);
+	if (n != 0) stream.read(reinterpret_cast<char*>(v.data()),(std::streamsize)n);
+	if (!stream) v.clear();
+}
+
 void POD_Save_VGA_Mach8( std::ostream& stream )
 {
 	if (!mach8_present) return; /* only a Mach8 save state carries this */
 	WRITE_POD( &mach8, mach8 );
 	stream.write(reinterpret_cast<const char*>(mach8_mem.data()),(std::streamsize)mach8_mem.size());
+	WRITE_POD( &m8op, m8op );
+	Mach8_SaveReadback(stream,m8_readback,m8_readback_pos);
+	XGA_SaveMach8State(stream);
 }
 
 void POD_Load_VGA_Mach8( std::istream& stream )
@@ -1030,5 +1051,9 @@ void POD_Load_VGA_Mach8( std::istream& stream )
 	if (!mach8_present) return;
 	READ_POD( &mach8, mach8 );
 	stream.read(reinterpret_cast<char*>(mach8_mem.data()),(std::streamsize)mach8_mem.size());
+	READ_POD( &m8op, m8op );
+	if (!stream) memset(&m8op,0,sizeof(m8op));
+	Mach8_LoadReadback(stream,m8_readback,m8_readback_pos);
+	XGA_LoadMach8State(stream);
 	Mach8_UpdateEngine();
 }

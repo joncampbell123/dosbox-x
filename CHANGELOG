@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ATI Mach8: save states include drawing operations in progress,
+    pixels not read yet, the pattern registers and ERR_TERM. Mach8 save
+    states made before this change are not compatible.
   - [AI] ATI Mach8: 8514/A interrupts (vertical blank, pixel inside the
     scissors, engine idle) on IRQ 9, vertical rectangle fills (8514.DRV
     fills the background of opaque text with them), MEM_CNTL and the

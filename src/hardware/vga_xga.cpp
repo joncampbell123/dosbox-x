@@ -3905,6 +3905,25 @@ void XGA_Register8514EnginePorts(void) {
 }
 
 // save state support
+/* Part of the Mach8 save state (vga_mach8.cpp), the layout for the other cards does not change */
+void XGA_SaveMach8State(std::ostream &stream) {
+	WRITE_POD( &xga_mono_pattern, xga_mono_pattern );
+	WRITE_POD( &xga_errterm_raw, xga_errterm_raw );
+	WRITE_POD( &xga_inside_scissor, xga_inside_scissor );
+	WRITE_POD( &xga_readback_16, xga_readback_16 );
+	WRITE_POD( &xga_readback_hifirst, xga_readback_hifirst );
+	Mach8_SaveReadback(stream,xga_readback,xga_readback_pos);
+}
+
+void XGA_LoadMach8State(std::istream &stream) {
+	READ_POD( &xga_mono_pattern, xga_mono_pattern );
+	READ_POD( &xga_errterm_raw, xga_errterm_raw );
+	READ_POD( &xga_inside_scissor, xga_inside_scissor );
+	READ_POD( &xga_readback_16, xga_readback_16 );
+	READ_POD( &xga_readback_hifirst, xga_readback_hifirst );
+	Mach8_LoadReadback(stream,xga_readback,xga_readback_pos);
+}
+
 void POD_Save_VGA_S3D( std::ostream& stream );
 void POD_Load_VGA_S3D( std::istream& stream );
 

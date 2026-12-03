@@ -23,6 +23,8 @@
 #include "pic.h"
 
 #include <math.h> /* for fabs */
+#include <iosfwd>
+#include <vector>
 
 uint32_t VGA_Win31PublishSubmit(uint32_t descriptor);
 void VGA_Win31PublishCancel(void);
@@ -920,6 +922,11 @@ struct Mach8EngineRegs {
 void XGA_GetMach8EngineRegs(Mach8EngineRegs &r);
 extern bool xga_inside_scissor; /* 8514/A: a pixel was inside the scissors (INSIDE_SCISSOR interrupt) */
 void Mach8_VSync(void);
+/* save state: 8514/A engine state outside of XGAStatus, and pixels waiting to be read through PIX_TRANS */
+void XGA_SaveMach8State(std::ostream &stream);
+void XGA_LoadMach8State(std::istream &stream);
+void Mach8_SaveReadback(std::ostream &stream,const std::vector<uint8_t> &v,size_t pos);
+void Mach8_LoadReadback(std::istream &stream,std::vector<uint8_t> &v,size_t &pos);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);
 

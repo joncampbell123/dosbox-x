@@ -86,4 +86,8 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] Shadow CRTC sets (46EEh/5AEEh)
 - [ ] 4 bits per pixel modes (512KB 8514 boards, MEM_CNTL), 8514/Ultra (Mach8 only, with another
       VGA in passthrough)
-- [ ] Save state test
+- [x] Save state test: operations half done (extended engine host data and read, 8514/A read), the
+      pattern registers and ERR_TERM survive a load in a new process. Windows 3.1 with RADICAL and
+      8514.DRV: save and load in the same session. Loading a Windows session in a new process
+      crashes in POD_Load_DOS_Files() (dos_files.cpp, Files[lcv] is NULL for a saved device
+      handle), DOS code, not the Mach8
