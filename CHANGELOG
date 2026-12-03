@@ -1,4 +1,6 @@
 Next version:
+  - [AI] ATI Mach8 with 512KB: 640x480 with 256 colors for 8514/A programs, in two
+    banks of 4 planes (MEM_CNTL PLANE_SELECT).
   - [AI] ATI Mach8: a CMD write (9AE8h) sets the line bits of LINEDRAW_OPT (A2EEh),
     which reads back only the bits the Mach8 keeps.
   - [AI] ATI Mach8: new option "ati mach8 bus width". With 8 the card reports an

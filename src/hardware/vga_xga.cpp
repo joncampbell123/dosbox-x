@@ -344,7 +344,7 @@ static inline Bitu XGA_ScissorLow(uint16_t v) {
  * layout. */
 static uint8_t xga_mono_pattern = 0;
 
-void Mach8_MemCntlWritten(void); /* vga_mach8.cpp */
+void Mach8_MemCntlWritten(uint16_t v); /* vga_mach8.cpp */
 void Mach8_CmdWritten(uint16_t v); /* vga_mach8.cpp */
 
 void XGA_Write_Multifunc(Bitu val, Bitu len) {
@@ -367,11 +367,11 @@ void XGA_Write_Multifunc(Bitu val, Bitu len) {
 		case 4: // right
 			xga.scissors.x2 = (uint16_t)dataval;
 			break;
-		case 5: // 8514/A MEM_CNTL: engine addressing. 5006h (GE_Y_CONTROL = 1) is linear, what is emulated
+		case 5: // 8514/A MEM_CNTL: engine addressing. GE_Y_CONTROL 1 is linear, 0 the 512KB 640x480x256 banks (vga_mach8.cpp)
 			if (xga_mem_base == NULL) goto unhandled;
-			if ((dataval & 0x0Cu) != 0x04u)
-				LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: MEM_CNTL %03x, only linear addressing is emulated",(unsigned int)dataval);
-			Mach8_MemCntlWritten();
+			if ((dataval & 0x0Cu) > 0x04u)
+				LOG(LOG_VGAMISC,LOG_NORMAL)("Mach8: MEM_CNTL %03x, reserved GE_Y_CONTROL",(unsigned int)dataval);
+			Mach8_MemCntlWritten((uint16_t)dataval);
 			break;
 		case 8: // 8514/A PATTERN_L, pixels 0-3
 			if (xga_mem_base == NULL) goto unhandled;
@@ -506,6 +506,7 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			 * has not been checked against the drivers (the engine state starts with WRT_MASK = 0). */
 			if (xga_mem_base != NULL) {
 				uint8_t wm = (uint8_t)xga.writemask & mach8_planes;
+				const unsigned int sh = mach8_bank_shift; /* 512KB SKIP1: the bank PLANE_SELECT picks */
 
 				/* 8514/A polygon fill, PIX_CNTL bit 2, bit 1 selects type A or B (Mach32 register guide, tables on pages
 				 * 7-10 and 8-35): outline pixels in the destination toggle the fill state. Type A finds them with
@@ -513,13 +514,13 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 				 * includes both edges. Only pixels inside the scissors get here, polygon boundary lines are clamped
 				 * to the left scissor for that. */
 				if (xga.pix_cntl & 4u) {
-					const uint8_t rm = (uint8_t)XGA_ReadMask(),dst = mem[memaddr];
+					const uint8_t rm = (uint8_t)XGA_ReadMask(),dst = (uint8_t)(mem[memaddr] >> sh);
 					const bool typeb = (xga.pix_cntl & 2u) != 0;
 					const bool outline = rm != 0 && (typeb ? ((dst & wm) == wm) : ((dst & rm) == rm));
 
 					if (outline) xga_poly_fill = !xga_poly_fill;
 					if (!typeb) {
-						mem[memaddr] = (uint8_t)(dst & ~(wm & rm));
+						mem[memaddr] = (uint8_t)(mem[memaddr] & ~((wm & rm) << sh));
 						wm &= (uint8_t)~rm;
 					}
 					if (!xga_poly_fill && !(typeb && outline)) break;
@@ -528,7 +529,7 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 				/* 8514/A destination color compare, PIX_CNTL bits 3-5, in the planes of WRT_MASK: pixels for which the
 				 * comparison is true are not updated */
 				if (xga.pix_cntl & 0x38u) {
-					const unsigned int dst = mem[memaddr] & wm,cmp = xga.color_compare & wm;
+					const unsigned int dst = (mem[memaddr] >> sh) & wm,cmp = xga.color_compare & wm;
 					bool t = false;
 					switch ((xga.pix_cntl >> 3u) & 7u) {
 						case 1: t = true; break;
@@ -542,7 +543,7 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 					}
 					if (t) break;
 				}
-				mem[memaddr] = (uint8_t)((mem[memaddr] & ~wm) | (c & wm));
+				mem[memaddr] = (uint8_t)((mem[memaddr] & ~(wm << sh)) | ((c & wm) << sh));
 			}
 			else
 				mem[memaddr] = (uint8_t)c;
@@ -592,6 +593,7 @@ Bitu XGA_GetPoint(Bitu x, Bitu y) {
 			return (mem[memaddr/2] >> (((memaddr&1)^1)*4)) & 0xF;
 		case M_LIN8:
 			if (GCC_UNLIKELY(memaddr >= memsize)) break;
+			if (xga_mem_base != NULL) return (mem[memaddr] >> mach8_bank_shift) & mach8_planes; /* Mach8: 4 planes on 512KB */
 			return mem[memaddr];
 		case M_LIN15:
 		case M_LIN16:

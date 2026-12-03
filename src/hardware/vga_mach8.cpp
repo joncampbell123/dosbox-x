@@ -67,6 +67,7 @@ struct Mach8State {
 	uint16_t	crt_pitch;          /* 26EEh, units of 8 pixels */
 	uint32_t	crt_offset;         /* 2AEEh/2EEEh, units of 4 bytes */
 	bool		compat_layout;      /* 4AE8h or MEM_CNTL written after GE_PITCH */
+	uint16_t	mem_cntl;           /* BEE8h index 5, bits 0-4 */
 	uint16_t	ge_pitch;           /* 76EEh, units of 8 pixels */
 	uint32_t	ge_offset;          /* 6EEEh/72EEh, units of 4 bytes */
 	uint16_t	shadow_set,max_waitstates,fifo_opt,ext_ge_config;
@@ -102,11 +103,18 @@ static const unsigned int mach8_memsize = 1024u*1024u;
  * byte for each pixel, the high nibble stays zero. After a write to GE_PITCH (76EEh) it is 512KB with a byte for each
  * pixel, until 4AE8h or MEM_CNTL select the 8514/A layout again. That GE_PITCH makes the difference is an inference, it
  * fits the Graphics Ultra BIOS (its POST tests 1024x1024 with 4 planes, 4AE8h = 2), 8514.DRV (16 colors) and the RADICAL
- * driver (640x480 with 256 colors, writes 4AE8h = 3 and then 76EEh). The bank layout of 640x480 for 8514/A programs
- * (MEM_CNTL with Y_CONTROL = 0 and PLANE_SELECT) is not emulated. */
+ * driver (640x480 with 256 colors, writes 4AE8h = 3 and then 76EEh).
+ *
+ * 640x480 with 256 colors for 8514/A programs on 512KB (SKIP1): MEM_CNTL GE_Y_CONTROL = 0 and DISP_CNTL Y_CONTROL = 0.
+ * The program writes Y as 2Y+(Y&1) to the engine (Mach32 register guide, MEM_CNTL), so display line Y is memory row
+ * 2Y+(Y&1). MEM_CNTL PLANE_SELECT picks planes 0-3 (bank 0) or 4-7 (bank 1) for engine reads and writes. Here bank 1 is
+ * the high nibble of the same byte, the engine sees the 4 planes of the selected bank as bits 0-3 (mach8_bank_shift).
+ * Where the real card keeps bank 1 is not known, programs only see it through PLANE_SELECT and the display. */
 bool mach8_512k = false;
 bool mach8_bus8 = false; /* "ati mach8 bus width" = 8 */
 uint8_t mach8_planes = 0xFF;
+uint8_t mach8_bank_shift = 0; /* 4: PLANE_SELECT = 1 in SKIP1 */
+static std::vector<uint8_t> mach8_skip1_view; /* the displayed rows of SKIP1 in display order, built at vertical sync */
 
 /* the card's setup EEPROM (vga_ati.cpp) */
 void ATI_Mach8EEPROM_Write(uint16_t v);
@@ -214,6 +222,18 @@ static bool Mach8_FourPlanes(void) {
 	return mach8_512k && mach8.compat_layout;
 }
 
+/* 512KB, 640x480 with 256 colors in two banks: engine side (MEM_CNTL GE_Y_CONTROL = 0) and display side (DISP_CNTL
+ * Y_CONTROL = 0). The display order follows the Y_CONTROL the program wrote, also while the shadow set locks it (46EEh
+ * bit 1) and the timing comes from there. The POST loads the locks of the 1MB Graphics Ultra; what a 512KB board loads is
+ * not known. On the real card one Y counter does both, this is a compromise so that 8514/A programs work. */
+static bool Mach8_Skip1Engine(void) {
+	return Mach8_FourPlanes() && (mach8.mem_cntl & 0x0Cu) == 0u;
+}
+
+static bool Mach8_Skip1Display(void) {
+	return Mach8_FourPlanes() && (mach8.set[0].disp_cntl & 0x06u) == 0u;
+}
+
 /* bytes in use in the emulation, one for each pixel */
 static uint32_t Mach8_MemSize(void) {
 	return (mach8_512k && !Mach8_FourPlanes()) ? (mach8_memsize / 2u) : mach8_memsize;
@@ -222,10 +242,16 @@ static uint32_t Mach8_MemSize(void) {
 /* Memory and layout of the displayed image for the scanline renderer */
 bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch) {
 	if (!Mach8_DisplayActive()) return false;
+	pitch = Mach8_DisplayPitch();
+	if (Mach8_Skip1Display() && !mach8_skip1_view.empty()) {
+		base = mach8_skip1_view.data();
+		mask = mach8_skip1_view.size() - 1u;
+		start = 0;
+		return true;
+	}
 	base = mach8_mem.data();
 	mask = Mach8_MemSize() - 1u;
 	start = mach8.crt_offset * 4u;
-	pitch = Mach8_DisplayPitch();
 	return true;
 }
 
@@ -234,6 +260,7 @@ static void Mach8_UpdateEngine(void) {
 	const uint32_t size = Mach8_MemSize();
 	const uint32_t off = (mach8.ge_offset * 4u) & (size - 1u);
 	mach8_planes = Mach8_FourPlanes() ? 0x0Fu : 0xFFu;
+	mach8_bank_shift = (Mach8_Skip1Engine() && (mach8.mem_cntl & 0x10u)) ? 4u : 0u;
 	XGA_SetMemory(mach8_mem.data() + off,size - off);
 	vga.s3.xga_screen_width = (mach8.ge_pitch ? mach8.ge_pitch : 128u) * 8u;
 	vga.s3.xga_color_mode = M_LIN8;
@@ -267,8 +294,22 @@ void Mach8_CmdWritten(uint16_t v) {
 	mach8.linedraw_opt = (uint16_t)((mach8.linedraw_opt & ~0xECu) | (v & 0xECu));
 }
 
-void Mach8_MemCntlWritten(void) {
-	if (mach8_present) Mach8_ResetPitch();
+void Mach8_MemCntlWritten(uint16_t v) {
+	if (!mach8_present) return;
+	mach8.mem_cntl = v & 0x1Fu;
+	Mach8_ResetPitch();
+}
+
+/* SKIP1: display line Y shows memory row 2Y+(Y&1), copied in display order for the scanline renderer */
+static void Mach8_BuildSkip1View(void) {
+	if (!Mach8_DisplayActive() || !Mach8_Skip1Display()) return;
+	const uint32_t pitch = Mach8_DisplayPitch(),start = mach8.crt_offset * 4u,mask = Mach8_MemSize() - 1u;
+	const uint32_t size = 512u * 1024u; /* 512 lines of up to 1024 bytes */
+	if (mach8_skip1_view.size() != size) mach8_skip1_view.assign(size,0);
+	for (uint32_t y=0;(y + 1u) * pitch <= size;y++) {
+		const uint32_t src = start + (2u * y + (y & 1u)) * pitch;
+		for (uint32_t x=0;x < pitch;x++) mach8_skip1_view[y * pitch + x] = mach8_mem[(src + x) & mask];
+	}
 }
 
 /*----------------------------------------------------------------------------------------------------*/
@@ -335,7 +376,9 @@ static void Mach8_EngineDone(void) {
 
 /* start of a frame, the end of the vertical blank */
 void Mach8_VSync(void) {
-	if (mach8_present) Mach8_SetIRQStatus(0x01u);
+	if (!mach8_present) return;
+	Mach8_SetIRQStatus(0x01u);
+	Mach8_BuildSkip1View();
 }
 
 static void Mach8_EngineReset(void);
@@ -624,7 +667,7 @@ static inline bool Mach8_Address(int x,int y,uint32_t &addr) {
 
 static inline uint8_t Mach8_GetPixel(int x,int y) {
 	uint32_t a;
-	return Mach8_Address(x,y,a) ? mach8_mem[a] : 0;
+	return Mach8_Address(x,y,a) ? (uint8_t)((mach8_mem[a] >> mach8_bank_shift) & mach8_planes) : 0;
 }
 
 static inline unsigned int Mach8_FgSrc(void) { return (mach8.dp_config >> 13u) & 7u; }
@@ -714,7 +757,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		default: break;
 	}
 
-	const uint8_t dst = mach8_mem[a];
+	const uint8_t dst = (uint8_t)((mach8_mem[a] >> mach8_bank_shift) & mach8_planes);
 
 	if (mach8.dest_cmp_fn & 0x38u) { /* pixels for which the comparison is true are not updated */
 		const uint8_t cmp = (uint8_t)*m8r.color_compare;
@@ -733,7 +776,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 
 	const uint8_t r = (uint8_t)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0x1Fu,c,dst);
 	const uint8_t wm = (uint8_t)*m8r.writemask & mach8_planes;
-	mach8_mem[a] = (uint8_t)((dst & ~wm) | (r & wm));
+	mach8_mem[a] = (uint8_t)((mach8_mem[a] & ~(wm << mach8_bank_shift)) | ((r & wm) << mach8_bank_shift));
 	return true;
 }
 

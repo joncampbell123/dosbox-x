@@ -184,7 +184,12 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       byte for each pixel after GE_PITCH (76EEh). An inference that fits the Graphics Ultra BIOS's POST,
       8514.DRV (16 colors) and RADICAL (640x480 with 256 colors). RADICAL refuses 1024x768 with 256 colors
       (not enough memory)
-- [ ] 512KB: the two 4-plane banks of 640x480 with 256 colors (Y_CONTROL = 0, MEM_CNTL PLANE_SELECT)
+- [x] 512KB: the two 4-plane banks of 640x480 with 256 colors (Y_CONTROL = 0, MEM_CNTL PLANE_SELECT). Engine Y is
+      2Y+(Y&1) (Mach32 register guide, MEM_CNTL), display line Y shows row 2Y+(Y&1). Bank 1 is kept as the high
+      nibble of the same byte, PLANE_SELECT picks the nibble for engine reads and writes. The display order follows
+      the Y_CONTROL the program wrote, as the POST locks Y control in shadow set 1 (46EEh = 3Fh, the 1MB Graphics
+      Ultra table; a 512KB board's is not known). Test M8SK1 (scratch): two banks, a blit in one, reads in both,
+      all 640x480 pixels right
 - [ ] 8514/Ultra (Mach8 only, with another VGA in passthrough)
 - [x] Save state test: operations half done (extended engine host data and read, 8514/A read), the
       pattern registers and ERR_TERM survive a load in a new process. Windows 3.1 with RADICAL and
