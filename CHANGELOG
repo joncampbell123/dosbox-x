@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: save states keep the rest of the video state: both GDCs, the GRCG and
+    EGC registers and shifter, the palettes, the mode flip-flops and CRTC registers,
+    so a state loaded in a new session shows the graphics layer again.
   - [AI] PC-98: PEGC plane mode writes wait until the shifter holds the rest of the
     access, as with the EGC. Fixes the black box in place of the menu checkmark in
     Windows 3.1 with the 256-color driver.

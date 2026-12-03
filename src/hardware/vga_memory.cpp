@@ -17,6 +17,8 @@
  */
 
 #include <cassert>
+#include <type_traits>
+#include <vector>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3391,4 +3393,89 @@ void POD_Load_VGA_PEGC( std::istream& stream )
 	if (pc98_pegc_mmio[0x100] & 1u) pc98_gdc_vramop |= (1 << VOPBIT_PEGC_PLANAR);
 	else pc98_gdc_vramop &= ~(1 << VOPBIT_PEGC_PLANAR);
 	VGA_SetupHandlers();
+}
+
+/* PC-98 video (PC-98 save states only): the two GDCs, the GRCG/EGC registers and EGC shifter, the palettes, the
+ * mode flip-flops and CRTC registers and the character generator access state. The VRAM, the font RAM (vga.draw)
+ * and the BIOS data area are saved elsewhere. The block is size prefixed: a save state without it, or with a
+ * different layout, leaves this state as it is. */
+extern bool gdc_clock_1, gdc_clock_2, egc_enable_enable, pc98_crt_mode, pc98_graphics_hide_odd_raster_200line;
+extern bool pc98_attr4_graphic, pc98_40col_text, pc98_31khz_mode, pc98_display_enable, pc98_monochrome_mode;
+extern bool pc98_cg_kanji_dot_access_mode, gdc_proc_delay_set;
+extern uint8_t GDC_display_plane_pending, a1_font_char_offset;
+extern uint16_t a1_font_load_addr, pc98_egc_raw_values[8];
+extern unsigned char sel_9a0, pc98_text_first_row_scanline_start, pc98_text_first_row_scanline_end;
+extern unsigned char pc98_text_row_scanline_blank_at, pc98_text_row_scroll_lines;
+extern unsigned char pc98_text_row_scroll_count_start, pc98_text_row_scroll_num_lines;
+extern uint8_t pc98_16col_analog_rgb_palette_index, pc98_pal_vga[256*3], pc98_pal_analog[256*3], pc98_pal_digital[8];
+void update_gdc_analog(void), pc98_update_palette(void), pc98_update_page_ptrs(void), ChooseRenderOnDemand(void);
+void GDC_ProcDelay(Bitu val), gdc_proc_schedule_delay(void);
+
+static_assert(std::is_trivially_copyable<PC98_GDC_state>::value, "PC98_GDC_state is saved as bytes");
+static_assert(std::is_trivially_copyable<pc98_egc_shifter>::value, "pc98_egc_shifter is saved as bytes");
+
+struct pc98_state_item { void *p; size_t n; };
+#define PC98ST(x) { (void*)&(x), sizeof(x) }
+static const pc98_state_item pc98_video_state[] = {
+	PC98ST(pc98_gdc), PC98ST(gdc_clock_1), PC98ST(gdc_clock_2), PC98ST(gdc_5mhz_mode),
+	PC98ST(pc98_256kb_boundary), PC98ST(GDC_vsync_interrupt), PC98ST(GDC_display_plane_wait_for_vsync),
+	PC98ST(GDC_display_plane_pending), PC98ST(GDC_display_plane), PC98ST(pc98_gdc_tile_counter),
+	PC98ST(pc98_gdc_modereg), PC98ST(pc98_gdc_vramop), PC98ST(pc98_gdc_tiles), PC98ST(egc_enable_enable), PC98ST(sel_9a0),
+	PC98ST(pc98_egc_raw_values), PC98ST(pc98_egc_access), PC98ST(pc98_egc_srcmask), PC98ST(pc98_egc_maskef),
+	PC98ST(pc98_egc_mask), PC98ST(pc98_egc_fgc), PC98ST(pc98_egc_lead_plane), PC98ST(pc98_egc_compare_lead),
+	PC98ST(pc98_egc_lightsource), PC98ST(pc98_egc_shiftinput), PC98ST(pc98_egc_regload), PC98ST(pc98_egc_rop),
+	PC98ST(pc98_egc_foreground_color), PC98ST(pc98_egc_background_color), PC98ST(pc98_egc_shift_descend),
+	PC98ST(pc98_egc_shift_destbit), PC98ST(pc98_egc_shift_srcbit), PC98ST(pc98_egc_shift_length),
+	PC98ST(pc98_egc_src), PC98ST(pc98_egc_bgcm), PC98ST(pc98_egc_fgcm), PC98ST(pc98_egc_data),
+	PC98ST(pc98_egc_last_vram), PC98ST(pc98_egc_shift),
+	PC98ST(pc98_text_palette), PC98ST(pc98_16col_analog_rgb_palette_index), PC98ST(pc98_pal_vga),
+	PC98ST(pc98_pal_analog), PC98ST(pc98_pal_digital),
+	PC98ST(pc98_crt_mode), PC98ST(pc98_graphics_hide_odd_raster_200line), PC98ST(pc98_attr4_graphic),
+	PC98ST(pc98_40col_text), PC98ST(gdc_analog), PC98ST(pc98_31khz_mode), PC98ST(pc98_display_enable),
+	PC98ST(pc98_monochrome_mode), PC98ST(pc98_text_first_row_scanline_start), PC98ST(pc98_text_first_row_scanline_end),
+	PC98ST(pc98_text_row_scanline_blank_at), PC98ST(pc98_text_row_scroll_lines),
+	PC98ST(pc98_text_row_scroll_count_start), PC98ST(pc98_text_row_scroll_num_lines),
+	PC98ST(pc98_cg_kanji_dot_access_mode), PC98ST(a1_font_load_addr), PC98ST(a1_font_char_offset)
+};
+#undef PC98ST
+
+void POD_Save_VGA_PC98( std::ostream& stream )
+{
+	if (!IS_PC98_ARCH) return;
+	uint32_t size = 0;
+	for (const auto &i : pc98_video_state) size += (uint32_t)i.n;
+	WRITE_POD( &size, size );
+	for (const auto &i : pc98_video_state) WRITE_POD_SIZE( i.p, i.n );
+}
+
+void POD_Load_VGA_PC98( std::istream& stream )
+{
+	if (!IS_PC98_ARCH) return;
+	uint32_t size = 0, want = 0;
+	for (const auto &i : pc98_video_state) want += (uint32_t)i.n;
+	READ_POD( &size, size );
+	if (!stream) return;
+	std::vector<char> buf(size);
+	if (size) stream.read(buf.data(),(std::streamsize)size);
+	if (!stream || size != want) {
+		LOG_MSG("PC-98 save state: video state missing or of another layout, not restored");
+		return;
+	}
+	size_t o = 0;
+	for (const auto &i : pc98_video_state) { memcpy(i.p,buf.data()+o,i.n); o += i.n; }
+
+	/* derived state: memory mapping, palette, page pointers, render mode, the GDC FIFO processing event */
+	update_gdc_analog();
+	pc98_update_palette();
+	pc98_update_page_ptrs();
+	VGA_SetupHandlers();
+	ChooseRenderOnDemand();
+	PIC_RemoveEvents(GDC_ProcDelay);
+	gdc_proc_delay_set = false;
+	for (unsigned int i=0;i < 2;i++) {
+		if (!pc98_gdc[i].fifo_empty()) {
+			gdc_proc_schedule_delay();
+			break;
+		}
+	}
 }
