@@ -129,3 +129,49 @@ what differs.
   shared mode handling changed.
 - Save states taken in the middle of a plane mode blit (shifter and pattern
   state) and in 2-screen mode with A4h/A6h on page 1, loaded in a new session.
+
+# PC-98 BIOS: what is left from the PC-9821 BIOS ROM decompilation
+
+The early 1990s PC-9821 BIOS.ROM and ITF.ROM in ~/emu/pc98a were decompiled
+(rea/Ghidra plus ndisasm listings). The keyboard, INT 18h text, calendar,
+printer, disk result codes, memory switches and the boot text mode now follow
+the ROM. These differences are still open. ROM addresses are FD80:xxxx unless
+noted.
+
+- INT 19h RS-232C BIOS (1596): not implemented. It needs an 8251 at ports
+  30h/32h with the baud rate from PIT channel 2, IRQ 4 enabled by port 35h
+  bits 0-2 and port 33h bits 5-7 (CI/CS/CD) from a serial backend. The ROM
+  keeps a header and a ring of (status, data) words in the caller's buffer,
+  which communication programs read directly, and does XON/XOFF in the
+  IRQ 4 handler (1833). The flags are never changed.
+- INT 1Bh: no end-of-track handling (30h past the EOT of the ROM's parameter
+  tables at 1AAF/1AD7; MT should switch sides at EOT), no retries (up to 8 for
+  codes 40h and up unless AH bit 5), BX=0 means 64KB, the 640KB interface
+  uses DMA channel 3 for terminal count, sense returns 05h/07h for 1x/7x with
+  the default mode bytes, and the 04B0h routing table for expansion ROMs is
+  ignored. AH=03h should set 055Ch/055Dh and the table pointers 05F8h/05CCh.
+- Floppy mode bytes at boot: 0493h = 05CAh = FFh, 05CBh = 96h. BOOT writes
+  05CAh = 0, which means 40-cylinder single-sided for 640KB drives.
+- INT 18h AH=42h: with 0597h bit 7 the ROM switches between 640x480 at
+  31kHz and 400 lines through AH=30h, which DOSBox-X does not. It keeps PRAM
+  bytes 4-15 (DOSBox-X clears all 16 and sets LEN=3FFh), writes port 68h
+  08h/09h (odd raster mask), stores 3 in 0597h for CH=00h, and on machines
+  that boot the GDC at 5MHz (054Dh bit 5) switches the GDC clock.
+- INT 18h AH=45h/46h (bit pattern write/read, pattern in ES) and AH=44h/4Ah
+  are missing. AH=43h should write ports A8h-AEh. AH=47h-49h should keep the
+  pattern cache 054Eh-0555h, the drawing mode in 054Dh bits 0-1 and the
+  GRCG shadow 0495h-0499h, and turn the GRCG off afterwards. The ROM tests
+  CH bit 6 alone for the second G-RAM half (also for CH=C0h); check that on
+  real hardware before changing it. Figure types: above 2 is an arc, 0 or
+  below a line. AH=4Dh: the ROM writes port 6Ah 07h, 20h/21h, 06h, 41h, only
+  in 640x400 mode, updates 054Dh bit 2 and does not hide the cursor.
+- The alternate INT 18h at F6A0 (0597h bit 7): AH=30h/31h, 30-row text and
+  the AH=0Ah/0Dh/0Fh/10h/14h variants. AH=30h should update 0459h bits 0
+  and 3.
+- Boot values: 0480h bit 6, 0484h (CPU class), 0486h (CPU reset DX), 0400h
+  bit 1, 0597h = 84h (DOSBox-X 86h), master PIC mask 7Dh and slave FFh at
+  hand-over, INT 08h/09h/18h-1Ch vectors in segment FD80.
+- Keyboard: a full buffer beeps (port 37h 06h, delay, 07h) unless 0500h
+  bit 5 is set.
+- Save states do not include the memory switches, their write enable or the
+  INT 1Ch AH=01h calendar offset.
