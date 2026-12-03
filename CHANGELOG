@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98 BIOS: the text mode at boot uses attribute bit 4 for simple graphics
+    (053Ch = 84h), as the BIOS sets it with INT 18h AH=0Ah AL=04h.
   - [AI] PC-98: the memory switches get the BIOS defaults, can be written after port
     68h command 0Dh, and only A3FE2h+4n are switches (the bytes between them are
     attribute RAM).

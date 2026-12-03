@@ -10113,7 +10113,13 @@ private:
              * bit[2:2] = Attribute mode (how to handle bit 4)      1=Simp. graphic 0=Vertical line
              * bit[1:1] = Number of columns                         1=40 cols       0=80 cols
              * bit[0:0] = Number of lines                           1=20/30 lines   0=25 lines */
-            mem_writeb(0x53C,(true/*TODO*/ ? 0x80/*high res*/ : 0x00/*standard*/));
+            /* The BIOS sets the text mode at boot with INT 18h AH=0Ah AL=04h: simple graphics attribute mode
+             * (PC-9821 BIOS ROM) */
+            mem_writeb(0x53C,(true/*TODO*/ ? 0x80/*high res*/ : 0x00/*standard*/) | 0x04/*simple graphics*/);
+            {
+                extern bool pc98_attr4_graphic;
+                pc98_attr4_graphic = true;
+            }
 
             /* BIOS raster location */
             mem_writew(0x54A,0x1900);
