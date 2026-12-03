@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ATI Mach8: 8514/A lines step as in ATI's register guide and leave
+    CUR_X, CUR_Y and ERR_TERM at the end of the line. Short strokes in
+    octant mode, reads of Bresenham and polygon lines, blits that read.
   - [AI] ATI Mach8: 16-bit color reads with an odd width continue with the
     next row, monochrome host data for blits to the left has the bit order
     of ATI's register guide.

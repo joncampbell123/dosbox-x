@@ -82,7 +82,13 @@ display.drv/fonts/386grabber/display changed; `win` on machine=svga_ati_mach8.
 - [x] 8514/A short strokes (9EE8h, degrees), they were not drawn at all. Engine idle and inside scissors
       interrupts. CUR_X/CUR_Y after a vector line (CMD bit 3). Tested with a DOS program against the ATI
       strokes (C6EEh)
-- [ ] 8514/A short strokes in octant mode (CMD bit 3 clear) and with host data
+- [x] 8514/A short strokes in octant mode (CMD bit 3 clear)
+- [x] 8514/A lines have one step function for draws, host data, reads, polygon lines and strokes: diagonal step
+      at error term 0 or more (the S3 code had > 0, host data lines compared with MAJ_AXIS_PCNT), CUR_X/CUR_Y
+      and ERR_TERM at the end of the line. 8514.DRV writes the error terms of the guide, that fits only 0 or
+      more. Its slanted lines differ in a few pixels from before, and from the VGA Wonder driver (drawn by
+      software)
+- [ ] 8514/A short strokes with host data
 - [x] 8514/A color host reads give FFh outside of the scissors (guide page 8-22)
 - [ ] The same for reads with the ATI engine? The guide describes it for the 8514/A scissors only, 86Box does
       not do it there
@@ -113,7 +119,10 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] Monochrome reads: 8514/A nibble mode (CMD bit 1; bit 0 of each byte set as in 86Box), DP_CONFIG bit 2.
       Tested with a DOS program only, the expected values are from the guide. PIX_CNTL bit 2 without nibble
       mode (a byte per pixel) is an interpretation, not tested
-- [ ] CMD opcode 5 with host data or as a read; 8514/A blits that read (opcode 6), Bresenham line reads
+- [x] Bresenham line reads, polygon boundary line reads (FFh for the skipped pixels), blits that read (opcode
+      6, nibble mode: each byte is the AND of the pixels in a group of 4, as in 86Box). Tested with a DOS
+      program only
+- [ ] CMD opcode 5 with host data
 - [x] ATI monochrome host data for blits to the left: the leftmost pixel is the most significant bit (guide
       page 9-42). 86Box selects the bit order with LSB_FIRST instead. Tested with a DOS program only
 - [x] 16-bit ATI color reads with an odd width go on with the next row, the last word is padded with 0 (from
