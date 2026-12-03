@@ -114,6 +114,9 @@ bool ATI_Mach8EEPROM_Read(void);
 /* the S3 8514 compatible drawing engine (vga_xga.cpp) */
 void XGA_Register8514EnginePorts(void);
 void XGA_Mach8ShortStroke(Bitu val,Bitu len);
+bool XGA_HostWritePending(void);
+void XGA_Mach8EndHostData(void);
+void XGA_Mach8CancelHostData(void);
 void XGA_SetMemory(uint8_t *base,uint32_t size);
 void VGA_DAC_UpdateColorPalette();
 
@@ -308,6 +311,7 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 		case 0x42E8: /* SUBSYS_CNTL: bits 0-3 clear interrupt requests, bits 8-11 enable them, bits 14-15 = 10b engine reset */
 			if ((v & 0xC000u) == 0x8000u) {
 				Mach8_EngineReset();
+				XGA_Mach8CancelHostData();
 				mach8.subsys_stat_irq &= (uint16_t)~0x04u; /* the guide: a reset unlocks the FIFO after invalid I/O */
 			}
 			mach8.subsys_cntl = v;
@@ -917,6 +921,14 @@ static void Mach8_StartRawLine(unsigned int count) {
 	Mach8_StoreCur(m8op.x,m8op.y);
 }
 
+/* an engine register write during an 8514/A host data transfer (not a read) ends it */
+static void Mach8_EndHostData(void) {
+	if (XGA_HostWritePending()) {
+		XGA_Mach8EndHostData();
+		Mach8_EngineDone();
+	}
+}
+
 static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 	const uint16_t v = (uint16_t)val;
 	(void)len;
@@ -933,6 +945,8 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 		else Mach8_SetIRQStatus(0x04u); /* INVALID_IO: FIFO overrun */
 		return;
 	}
+
+	Mach8_EndHostData();
 
 	switch (port) {
 		case 0x82EE: mach8.patt_data_index = v & 0x1Fu; break;
@@ -1004,6 +1018,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 
 /* CUR_X, CUR_Y */
 static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
+	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 	mach8.scan_move = false;
 	mach8.line_curx = (int16_t)Mach8_Signed12(*m8r.curx);
@@ -1011,6 +1026,7 @@ static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
 }
 
 static void Mach8_MajCountWrite(Bitu port,Bitu val,Bitu len) {
+	Mach8_EndHostData();
 	mach8.majcount = (uint16_t)(val & 0x1FFFu);
 	XGA_Write(port,val,len);
 }
@@ -1025,12 +1041,20 @@ static void Mach8_8514Progress(const bool was_busy) {
 	}
 }
 
+/* the 8514/A engine registers without a function of their own here */
+static void Mach8_RegWrite(Bitu port,Bitu val,Bitu len) {
+	Mach8_EndHostData();
+	XGA_Write(port,val,len);
+}
+
 static void Mach8_FrgdMixWrite(Bitu port,Bitu val,Bitu len) {
+	Mach8_EndHostData();
 	XGA_Write(port,val,len);
 	mach8.dp_compat = true;
 }
 
 static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
+	Mach8_EndHostData();
 	mach8.dp_compat = true;
 	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
 	xga_inside_scissor = false;
@@ -1039,6 +1063,7 @@ static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 }
 
 static void Mach8_ShortStrokeWrite(Bitu port,Bitu val,Bitu len) {
+	Mach8_EndHostData();
 	(void)port;
 	xga_inside_scissor = false;
 	XGA_Mach8ShortStroke(val,len);
@@ -1110,6 +1135,14 @@ static void Mach8_PixTransFgWrite(Bitu port,Bitu val,Bitu len) {
 	(void)port;
 	if (m8op.active || XGA_HostDataPending()) Mach8_PixTransWrite(0xE2E8,val,len);
 	else if (len >= 2) XGA_Write(0xA6E8,val,len);
+}
+
+/* BKGD_COLOR, FRGD_COLOR: host data during an 8514/A transfer, as PIX_TRANS (Mach32 guide, page 8-14) */
+static void Mach8_ColorWrite(Bitu port,Bitu val,Bitu len) {
+	if (!m8op.active && XGA_HostWritePending()) {
+		if (!(port & 1u)) Mach8_PixTransWrite(0xE2E8,val,len);
+	}
+	else XGA_Write(port,val,len);
 }
 
 static uint8_t Mach8_ReadbackPixel(void) {
@@ -1206,6 +1239,12 @@ void Mach8_Setup(void) {
 	Mach8_EngineReset();
 	for (size_t i=0;i < sizeof(mach8_ports_ext)/sizeof(mach8_ports_ext[0]);i++)
 		IO_RegisterWriteHandler(mach8_ports_ext[i],&Mach8_ExtWrite,IO_MB | IO_MW);
+
+	for (Bitu p=0x8AE8;p <= 0xBEE8;p += 0x400) {
+		if (p == 0xA2E8 || p == 0xA6E8) IO_RegisterWriteHandler(p,&Mach8_ColorWrite,IO_MB | IO_MW | IO_MD);
+		else IO_RegisterWriteHandler(p,&Mach8_RegWrite,IO_MB | IO_MW | IO_MD);
+	}
+	IO_RegisterWriteHandler(0xA6E9,&Mach8_ColorWrite,IO_MB);
 
 	/* 8514/A registers the two engines share: CMD/GP_STAT, MAJ_AXIS_PCNT and PIX_TRANS */
 	IO_RegisterWriteHandler(0x82E8,&Mach8_CurWrite,IO_MB | IO_MW);

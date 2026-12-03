@@ -125,8 +125,10 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       program only
 - [x] CMD opcode 5 with host data (the skipped pixels take data as well). Monochrome host data for lines: bits
       4-1 by X mod 4, with CMD bit 1 a byte for each group of 4 (it was the S3 format, 8 pixels per byte)
-- [ ] BKGD_COLOR and FRGD_COLOR writes are host data during a transfer, other engine registers end it and the
-      rest is drawn without host data (guide page 8-14)
+- [x] 8514/A host data: BKGD_COLOR and FRGD_COLOR writes are data during a transfer, other engine registers (8514/A
+      and ATI) end it and the rest is drawn without host data (guide page 8-14). The guide does not tell what a host
+      data source gives then, 0 is a guess. Reads and ATI engine transfers are not changed. An engine reset drops the
+      rest. Host rectangles to the left and up end properly now. Tested with a DOS program only
 - [x] ATI monochrome host data for blits to the left: the leftmost pixel is the most significant bit (guide
       page 9-42). 86Box selects the bit order with LSB_FIRST instead. Tested with a DOS program only
 - [x] 16-bit ATI color reads with an odd width go on with the next row, the last word is padded with 0 (from

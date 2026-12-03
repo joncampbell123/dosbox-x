@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ATI Mach8: 8514/A color register writes are host data during a transfer,
+    other engine register writes end it. An engine reset drops the rest. Host
+    data rectangles drawn to the left or up now end.
   - [AI] S3: fixed host data for rectangles at 15/16bpp with a 16-bit bus and
     DWORD writes, every second pixel was lost. Fixes ellipses filled with a
     pattern brush with the Windows 3.1 drivers (86C928, Vision864, Trio64V+).

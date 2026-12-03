@@ -1128,6 +1128,21 @@ bool XGA_CheckX(void) {
 	return newline;
 }
 
+/* ATI Mach8 (8514/A): end of a row and of the rectangle, in any direction. XGA_CheckX() only knows right and down. */
+static void XGA_Mach8HostNextPixel(void) {
+	const unsigned int col = (unsigned int)((xga.waitcmd.curdx == 1) ?
+		(xga.waitcmd.curx - xga.waitcmd.x1) : (xga.waitcmd.x1 - xga.waitcmd.curx)) & 0xFFFu;
+
+	if (col == ((xga.waitcmd.sizex + 1u) & 0xFFFu)) {
+		xga.waitcmd.curx = xga.waitcmd.x1;
+		xga.waitcmd.cury = (uint16_t)((xga.waitcmd.cury + xga.waitcmd.curdy) & 0xFFFu);
+		xga.waitcmd.newline = true;
+		const unsigned int row = (unsigned int)((xga.waitcmd.curdy == 1) ?
+			(xga.waitcmd.cury - xga.waitcmd.y1) : (xga.waitcmd.y1 - xga.waitcmd.cury)) & 0xFFFu;
+		if (row == (xga.waitcmd.sizey & 0xFFFu)) xga.waitcmd.wait = false;
+	}
+}
+
 void XGA_DrawWaitSub(Bitu mixmode, Bitu srcval) {
 	Bitu destval;
 	Bitu dstdata;
@@ -1139,7 +1154,8 @@ void XGA_DrawWaitSub(Bitu mixmode, Bitu srcval) {
 	xga.waitcmd.curx += xga.waitcmd.curdx;
 	xga.waitcmd.curx&=0x0fff;
 	const uint16_t row = xga.waitcmd.cury;
-	XGA_CheckX();
+	if (xga_mem_base != NULL) XGA_Mach8HostNextPixel();
+	else XGA_CheckX();
 	if (xga.waitcmd.cury != row) xga_poly_fill = false;
 }
 
@@ -1809,6 +1825,28 @@ static uint8_t XGA_ReadbackPixel(void) {
 
 bool XGA_HostDataPending(void) {
 	return xga.waitcmd.wait || XGA_ReadbackPending();
+}
+
+void XGA_Write(Bitu port, Bitu val, Bitu len);
+
+/* only writes, not reads */
+bool XGA_HostWritePending(void) {
+	return xga.waitcmd.wait;
+}
+
+/* ATI Mach8 (8514/A): a register write ends the host data of a drawing command, the rest is drawn as if CPU_WAIT (CMD bit
+ * 8) was clear (Mach32 guide, page 8-14). The guide does not tell what a host data source gives then, 0 is a guess. */
+void XGA_Mach8EndHostData(void) {
+	/* each write draws at least one pixel, the limit is only for safety */
+	for (unsigned int i=0;i < 0x1000000u && xga.waitcmd.wait;i++) XGA_Write(0xE2E8,0,2);
+	xga.waitcmd.wait = false;
+}
+
+/* engine reset: what is left of a transfer is neither drawn nor read */
+void XGA_Mach8CancelHostData(void) {
+	xga.waitcmd.wait = false;
+	xga_readback.clear();
+	xga_readback_pos = 0;
 }
 
 /* nibble being collected by a monochrome read, only used within XGA_StartReadback() */
