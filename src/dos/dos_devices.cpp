@@ -717,21 +717,32 @@ bool DOS_Device::Read(uint8_t * data,uint16_t * size) {
 	return Devices[devnum]->Read(data,size);
 }
 
+/* The kernel's own console column for cooked output (CARPOS in MS-DOS), used to expand TAB */
+static uint8_t dos_con_column = 0;
+
 bool DOS_Device::Write(const uint8_t * data,uint16_t * size) {
 	// Enables console capture with VZ editor resident and xscript
 	if(IS_PC98_ARCH && Devices[devnum]->IsName("CON")) {
 		uint16_t keep_ax = reg_ax;
-		/* in cooked mode the kernel expands TAB itself; the PC-98 CON driver only moves the cursor */
-		const bool expand_tab = !dos.direct_output && !(Devices[devnum]->GetInformation() & DeviceInfoFlags::Binary);
+		/* In cooked mode the kernel counts columns and expands TAB itself; the PC-98 CON driver only
+		 * moves the cursor. The count does not follow the cursor: bytes from 20h up except DEL add one
+		 * (escape sequence bytes too, but not ESC), CR resets it, BS takes one off. Direct output
+		 * (INT 21h AH=06h) and raw mode are not counted. */
+		const bool cooked = !dos.direct_output && !(Devices[devnum]->GetInformation() & DeviceInfoFlags::Binary);
 		for(uint16_t n = 0 ; n < *size ; n++) {
 			reg_al = *data++;
-			if (reg_al == '\t' && expand_tab) {
-				const uint8_t page = real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
-				do {
-					reg_al = ' ';
-					CALLBACK_RunRealInt(0x29);
-				} while (CURSOR_POS_COL(page) % 8u);
-				continue;
+			if (cooked) {
+				if (reg_al == '\t') {
+					do {
+						reg_al = ' ';
+						CALLBACK_RunRealInt(0x29);
+						dos_con_column++;
+					} while (dos_con_column & 7u);
+					continue;
+				}
+				else if (reg_al >= 0x20 && reg_al != 0x7F) dos_con_column++;
+				else if (reg_al == '\r') dos_con_column = 0;
+				else if (reg_al == 8 && dos_con_column != 0) dos_con_column--;
 			}
 			CALLBACK_RunRealInt(0x29);
 		}
