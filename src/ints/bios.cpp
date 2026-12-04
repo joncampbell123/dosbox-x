@@ -5864,6 +5864,84 @@ static void PC98_RS232C_SendFlow(const PC98_RS232C_Buffer &b,uint8_t c,bool can_
 }
 
 /* IRQ 4 (INT 0Ch): put the received character in the ring */
+/* PC-98 1MB FDC interrupt (IRQ 11, INT 13h), as in the PC-9821 BIOS ROM: after the EOI, SENSE INTERRUPT
+ * STATUS until the FDC answers 80h (unless a command result is already waiting, which is read instead).
+ * The result bytes of drive n go to 0564h + n*8 and set bit n of 055Eh (interrupt seen), except that a
+ * ready change (ST0 bits 7-6 = 11, a disk inserted or removed) is only stored while bit n of 055Eh is
+ * clear, and does not set it. Programs poll this area to see disk changes. */
+static bool pc98_fdc_wait(uint8_t mask,uint8_t want) {
+    for (unsigned int i=0;i < 64;i++) {
+        if ((IO_ReadB(0x90) & mask) == want) return true;
+    }
+    return false;
+}
+
+static bool pc98_fdc_next_result(uint8_t &b) {
+    uint8_t st = 0;
+    for (unsigned int i=0;i < 64;i++) {
+        st = IO_ReadB(0x90);
+        if (st & 0x80) break;
+    }
+    if ((st & 0xC0) != 0xC0) return false;
+    b = IO_ReadB(0x92);
+    return true;
+}
+
+static Bitu PC98_FDC1M_IRQ_Handler(void) {
+    /* EOI: slave first when the cascade (master IRQ 7) is in service, master when no slave IRQ is left */
+    IO_WriteB(0x00,0x0B);
+    if (IO_ReadB(0x00) & 0x80) {
+        IO_WriteB(0x08,0x20);
+        IO_WriteB(0x08,0x0B);
+        if (IO_ReadB(0x08) == 0) IO_WriteB(0x00,0x20);
+    }
+    else {
+        IO_WriteB(0x00,0x20);
+    }
+
+    for (unsigned int guard=0;guard < 16;guard++) {
+        uint8_t st0;
+
+        if (!(IO_ReadB(0x90) & 0x10)) {
+            if (!pc98_fdc_wait(0xD0,0x80)) break;
+            IO_WriteB(0x92,0x08); /* SENSE INTERRUPT STATUS */
+        }
+        if (!pc98_fdc_wait(0xD0,0xD0)) break;
+        st0 = IO_ReadB(0x92);
+        if (st0 == 0x80) break;
+
+        const unsigned int drive = st0 & 3u;
+        const uint8_t bit = (uint8_t)(1u << drive);
+        uint8_t b = st0;
+
+        if ((st0 & 0x80) && (mem_readb(0x55E) & bit)) {
+            while (pc98_fdc_next_result(b)) {} /* ready change while a command waits: dropped */
+            continue;
+        }
+
+        PhysPt di = 0x564 + drive * 8u;
+        do { mem_writeb(di++,b); } while (pc98_fdc_next_result(b));
+        if (!(st0 & 0x80)) mem_writeb(0x55E,mem_readb(0x55E) | bit);
+    }
+
+    /* 0480h bit 4: interrupts counted down in 0485h, then 05A4h bits 0-3 are set and port 94h gets 00h,
+     * else port 94h gets 0Dh, 0Ch */
+    if ((mem_readb(0x480) & 0x10) && mem_readb(0x485) != 0) {
+        const uint8_t c = mem_readb(0x485) - 1;
+        mem_writeb(0x485,c);
+        if (c == 0) {
+            mem_writeb(0x5A4,mem_readb(0x5A4) | 0x0F);
+            IO_WriteB(0x94,0x00);
+        }
+        else {
+            IO_WriteB(0x94,0x0D);
+            IO_WriteB(0x94,0x0C);
+        }
+    }
+
+    return CBRET_NONE;
+}
+
 static Bitu PC98_RS232C_IRQ_Handler(void) {
     const PC98_RS232C_Buffer b;
     uint8_t data = IO_ReadB(0x30);
@@ -9236,6 +9314,7 @@ static CALLBACK_HandlerObject callback[callback_count]; /* <- fixme: this is stu
 static CALLBACK_HandlerObject cb_bios_post;
 static CALLBACK_HandlerObject callback_pc98_lio;
 static CALLBACK_HandlerObject callback_pc98_rs232c_irq;
+static CALLBACK_HandlerObject callback_pc98_fdc1m_irq;
 static CALLBACK_HandlerObject callback_pc98_avspcm;
 
 Bitu call_pnp_r = ~0UL;
@@ -11254,6 +11333,11 @@ private:
             // default handler for IRQ 8-15
             for (uint16_t ct=0;ct < 8;ct++)
                 RealSetVec(ct+(IS_PC98_ARCH ? 0x10 : 0x70),BIOS_DEFAULT_IRQ815_DEF_LOCATION);
+
+            // IRQ 11 (INT 13h): the 1MB FDC interrupt handler, as the BIOS sets it
+            callback_pc98_fdc1m_irq.Uninstall();
+            callback_pc98_fdc1m_irq.Install(&PC98_FDC1M_IRQ_Handler,CB_IRET,"1MB FDC IRQ 11");
+            callback_pc98_fdc1m_irq.Set_RealVec(0x13,/*reinstall*/true);
 
             // LIO graphics interface (number of entry points, unknown WORD value and offset into the segment).
             // For more information see Chapter 6 of this PDF [https://ia801305.us.archive.org/8/items/PC9800TechnicalDataBookBIOS1992/PC-9800TechnicalDataBook_BIOS_1992_text.pdf]

@@ -1292,6 +1292,8 @@ int swapInDisksSpecificDrive = -1;
 //  0 = swap across A: only
 //  1 = swap across B: only
 
+void FDC_DiskSwapped(unsigned char drv);
+
 void swapInDisks(int drive) {
     bool allNull = true;
     int32_t diskcount = 0;
@@ -1330,6 +1332,7 @@ void swapInDisks(int drive) {
             imageDiskList[diskswapdrive]->Addref();
 
             imageDiskChange[diskswapdrive] = true;
+            FDC_DiskSwapped((unsigned char)diskswapdrive);
 
             diskcount++;
             diskswapdrive++;

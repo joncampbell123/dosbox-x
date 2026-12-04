@@ -14,6 +14,10 @@ Next version:
     256-colour mode only in 640x400 without hiding the cursor.
   - [AI] PC-98: the keyboard interrupt beeps when the key buffer is full,
     unless 0500h bit 5 is set, as in the BIOS ROM.
+  - [AI] PC-98: disk swaps in floppy drives 1 and 2 are seen by the FDC as the disk
+    taken out and, one second later, put in (ready change interrupts), and the BIOS
+    1MB FDC interrupt handler (INT 13h) stores the SENSE INTERRUPT STATUS results at
+    0564h as in the BIOS ROM. Games that poll 0564h for a disk change (MAD) work.
   - [AI] PC-98: the floppy mode bytes 0493h and 05CAh are FFh (all drives double sided,
     80 cylinders for 640KB media) and 05CBh is 96h at boot, as in a PC-9821 BIOS ROM.
     BOOT no longer sets 05CAh to 0 (40-cylinder single sided).

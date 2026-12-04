@@ -288,6 +288,7 @@ public:
 	bool select;
 public:
 	int		int13_disk;
+	bool		removed = false;	/* disk swap in progress: the drive is empty for a moment */
 public:
 	FloppyDevice(FloppyController *c);
 	void set_select(bool enable);	/* set selection on/off */
@@ -541,6 +542,30 @@ bool FDC_AssignINT13Disk(unsigned char drv) {
 	return true;
 }
 
+static void FDC_DiskInsertEvent(Bitu drv) {
+	FloppyController *fdc = floppycontroller[0];
+	if (fdc == NULL || drv >= 2 || fdc->device[drv] == NULL) return;
+	fdc->device[drv]->removed = false;
+	fdc->poll_ready();
+}
+
+/* A disk swap in floppy drive drv (0 or 1) of the primary controller. A real swap takes the disk out
+ * and puts the next one in, so the uPD765 (PC-98) sees the drive become not ready and then ready again,
+ * one ready change interrupt each (ST0 C8h+drive, then C0h+drive). PC-98 programs watch the BIOS copy
+ * of these results to see a disk change. The drive stays empty for one second of emulated time. */
+void FDC_DiskSwapped(unsigned char drv) {
+	if (drv >= 2) return;
+	FloppyController *fdc = floppycontroller[0];
+	if (fdc == NULL || fdc->chip != FDC_CHIP_UPD765) return;
+	FloppyDevice *dev = fdc->device[drv];
+	if (dev == NULL) return;
+
+	dev->removed = true;
+	fdc->poll_ready();
+	PIC_RemoveSpecificEvents(FDC_DiskInsertEvent,drv);
+	PIC_AddEvent(FDC_DiskInsertEvent,1000.0,drv);
+}
+
 bool FDC_UnassignINT13Disk(unsigned char drv) {
 	if (drv >= 2) return false;
 	FloppyController *fdc = floppycontroller[0];
@@ -646,6 +671,7 @@ void FloppyDevice::motor_step(int dir) {
  * active and a step pulse does not reset it, reads find no address mark, and on the uPD765 the drive
  * is not ready. */
 imageDisk *FloppyDevice::getImage() {
+	if (removed) return NULL;
 	if (int13_disk >= 0) {
 		imageDisk *image = GetINT13FloppyDrive((unsigned char)int13_disk);
 		if (image != NULL && image->class_id == imageDisk::ID_EMPTY_DRIVE) return NULL;

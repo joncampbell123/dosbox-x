@@ -171,6 +171,9 @@ noted.
 - Boot values: 0480h bit 6, 0484h (CPU class), 0486h (CPU reset DX), 0400h
   bit 1, 0597h = 84h (DOSBox-X 86h), master PIC mask 7Dh and slave FFh at
   hand-over, INT 08h/09h/18h-1Ch vectors in segment FD80.
+- Floppy disk change: only swap-list swaps (swap key, IMGSWAP) take the disk out
+  for one second; mounting another image with IMGMOUNT does not. The INT 1Bh
+  emulation does not use 055Eh/0564h or the FDC interrupt.
 - Keyboard: the full-buffer beep lasts a fixed 30 ms (the ROM uses a CPU
   speed dependent delay loop) and the program keeps running meanwhile.
 - Save states do not include the memory switches, their write enable or the
