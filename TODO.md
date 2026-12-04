@@ -256,8 +256,8 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
   shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
 - The CON driver (see PC98-DOS.md, "CON driver"):
-  - the prefix quirks are not emulated (`ESC [ >` with a final that does
-    not end the prefix leaves the sequence open in IO.SYS).
+  - quoted strings or `p` after a prefix are not emulated, and parameters
+    are bytes instead of words.
 - The DOS kernel's own TAB expansion for INT 21h AH=02h counts columns
   itself (real MS-DOS) instead of following the cursor (DOSBox-X).
 - The IO.SYS init code (entry 0060:44ECh) was only checked through the work

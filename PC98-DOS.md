@@ -228,7 +228,18 @@ character therefore lands one more line down.
 
 - Up to 20 decimal parameters are separated by `;`. A quoted string
   (`"` or `'`) stores its bytes as parameters (data keys, `p`).
-- `>`, `?` and `=` set a prefix (0060:012Ah = 1, 2, 3).
+- Any byte below `:` other than a quote is a digit of its low 4 bits
+  if those are 0-9 (a space is 0, `!` is 1). Others, control codes
+  included, are looked up as finals and do nothing.
+- `>`, `?` and `=` set a prefix (0060:012Ah = 1, 2, 3). The sequence
+  ends after a final only when 0060:012Ah is 0. Only `h`, `l`, `H`,
+  `f`, `L` and `> 3 n` clear it (without acting, except `h`/`l` and
+  `>3n` on high resolution machines). Every other final acts as without
+  the prefix (`n` still reports the position) and the sequence stays
+  open: more digits add to the last parameter, and the following text
+  is taken as finals, CR and LF included.
+- 0060:0128h counts the bytes; the sequence also ends when it wraps,
+  with the 254th byte after `[`.
 - Most finals act only on exactly one parameter: A, B, C, D, J, K, L, M,
   n, s, u, h, l. With more parameters they do nothing.
 
@@ -372,8 +383,8 @@ keeps the caller's AX when nothing happens.
 - `>3n` (no high resolution mode);
 - 0060:05D6h-05DBh, which lie inside DOSBox-X's DOS data: the spaced
   mode flag is kept internally;
-- the prefix quirks: after `>`, `?` or `=`, a final that does not end the
-  prefix leaves the sequence open in IO.SYS.
+- quoted strings or `p` after a prefix;
+- parameters, which DOSBox-X keeps in bytes (IO.SYS: words).
 
 A test COM file runs about 70 sequences and dumps text VRAM and the work
 area after each group. The screens match except for one case: a TAB
@@ -390,7 +401,11 @@ IO.SYS only moves the cursor. Cooked writes and AH=02h get spaces from
 the kernel. DOSBox-X sends CON writes through INT 29h on PC-98, so its
 kernel side expands TAB in cooked mode before that. A line feed test
 (80 characters, then LF followed by a character, CR, BS, wrap off, the
-bottom line and `ESC [ 6 n`) gives the same text VRAM and report. A third test switches the spaced mode with
+bottom line and `ESC [ 6 n`) gives the same text VRAM and report. A
+prefix test (finals after `>`, `?` and `=` that keep the sequence
+open, digits after a final, a space as 0, CR/LF and ESC swallowed, a
+position report inside, the ending finals) gives the same text VRAM,
+attributes and report. A third test switches the spaced mode with
 `ESC [ ? 3 h/l` and INT DCh CL=14h AX=10h/11h, and queries it with
 AX=8010h. It gives the same values (including AX=1 straight after
 `?3h`, from the BIOS's AH=31h answer) and the same 640x480 screen.
