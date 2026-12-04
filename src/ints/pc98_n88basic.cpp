@@ -4970,7 +4970,7 @@ static void main_loop(void) {
 		std::string line;
 		if (!con_input_line(line,false)) {
 			wb(W_AUTO,0);
-			con_newline_if_needed();
+			con_out("\r\n");	/* also at column 0: the ROM always goes to a new line */
 			ok = false;
 			continue;
 		}

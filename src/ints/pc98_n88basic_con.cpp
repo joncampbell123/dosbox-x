@@ -326,9 +326,10 @@ void idle(void) {
 	CALLBACK_Idle();
 }
 
+/* BEL: the buzzer for two waits of 0.1 s (the ROM's console driver, E800:C681) */
 void beep(void) {
 	IO_WriteB(0x37,0x06);
-	const double until = PIC_FullIndex() + 100.0;
+	const double until = (double)PIC_FullIndex() + 200.0;
 	while (PIC_FullIndex() < until) idle();
 	IO_WriteB(0x37,0x07);
 }
