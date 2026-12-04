@@ -378,6 +378,7 @@ static std::vector<uint8_t> crunch(const std::string &raw) {
 	/* leading spaces and LFs, a label */
 	{ unsigned int sp = 0; while (i < n && raw[i] == ' ') { sp++; i++; } put_spaces(o,sp); }
 	while (i < n && raw[i] == 0x0A) o.push_back(raw[i++]);
+	const size_t start = i;	/* a label may follow */
 
 	while (i < n) {
 		const uint8_t c = (uint8_t)up[i];
@@ -485,7 +486,7 @@ static std::vector<uint8_t> crunch(const std::string &raw) {
 		}
 		if (c == ':') { o.push_back(':'); state = 0; i++; continue; }
 		if (c == '?') { o.push_back(TK_PRINT); state = 0; i++; continue; }
-		if (c == '*' && i == 0) { o.push_back('*'); i++; continue; }
+		if (c == '*' && i == start) { o.push_back('*'); i++; continue; }
 
 		if (is_letter(c)) {
 			/* keywords */
