@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98: a line feed after the last column keeps the CON column-80 state,
+    and ESC [ 6 n reports column 81 there, as in MS-DOS IO.SYS.
   - [AI] PC-98: TAB reaching the CON driver (INT 21h AH=06h, INT 29h, raw mode)
     only moves the cursor like MS-DOS IO.SYS; cooked writes still expand it.
   - [AI] PC-98: CTRL+F9 slow scrolling: the CON device waits after each scroll up

@@ -206,7 +206,9 @@ The column can be 80 after a character in the last column (0060:011Ch).
 The next character goes to the next line, or is dropped when
 0060:0117h is set (`ESC [ ? 7 l`). Moves that change only the line
 (0Ah, 0Bh, `ESC [ A`, `ESC [ B`) keep this state. BS goes to column 79,
-`ESC [ C` does nothing, and `ESC [ D` counts back from 80.
+`ESC [ C` does nothing, and `ESC [ D` counts back from 80. `ESC [ 6 n`
+reports column 81. After 80 characters and a bare LF, the next
+character therefore lands one more line down.
 
 **After ESC**
 
@@ -370,7 +372,6 @@ keeps the caller's AX when nothing happens.
 - `>3n` (no high resolution mode);
 - 0060:05D6h-05DBh, which lie inside DOSBox-X's DOS data: the spaced
   mode flag is kept internally;
-- a line feed in column 80, which DOSBox-X ends the state for;
 - the prefix quirks: after `>`, `?` or `=`, a final that does not end the
   prefix leaves the sequence open in IO.SYS.
 
@@ -387,7 +388,9 @@ through INT 21h AH=06h, INT 29h, AH=40h in cooked and raw mode, and
 AH=02h. AH=06h, INT 29h and raw writes leave the `x` in place, as
 IO.SYS only moves the cursor. Cooked writes and AH=02h get spaces from
 the kernel. DOSBox-X sends CON writes through INT 29h on PC-98, so its
-kernel side expands TAB in cooked mode before that. A third test switches the spaced mode with
+kernel side expands TAB in cooked mode before that. A line feed test
+(80 characters, then LF followed by a character, CR, BS, wrap off, the
+bottom line and `ESC [ 6 n`) gives the same text VRAM and report. A third test switches the spaced mode with
 `ESC [ ? 3 h/l` and INT DCh CL=14h AX=10h/11h, and queries it with
 AX=8010h. It gives the same values (including AX=1 straight after
 `?3h`, from the BIOS's AH=31h answer) and the same 640x480 screen.
