@@ -7050,6 +7050,7 @@ extern uint8_t PC98_BIOS_LIO_GPUT1();
 extern uint8_t PC98_BIOS_LIO_GPUT2();
 extern uint8_t PC98_BIOS_LIO_GPOINT2();
 extern uint8_t PC98_BIOS_LIO_GROLL();
+void ResolvePath(std::string& in);
 
 // for more information see [https://ia801305.us.archive.org/8/items/PC9800TechnicalDataBookBIOS1992/PC-9800TechnicalDataBook_BIOS_1992_text.pdf]
 static Bitu PC98_BIOS_LIO(void) {
@@ -12975,8 +12976,48 @@ startfunction:
     CALLBACK_HandlerObject cb_pc98_rombasic; /* hardcoded entry point used by various PC-98 games that jump to N88 ROM BASIC */
     CALLBACK_HandlerObject cb_pc98_rombasic_int06; /* STOP key while the N88-BASIC emulation runs */
     CALLBACK_HandlerObject cb_ibm_basic; /* hardcoded entry point used by MS-DOS 1.x BASIC.COM and BASICA.COM to jump to IBM ROM BASIC (F600:4C79) */
+    /* "pc-98 n88 basic rom": copy the real N88-BASIC (E8000h-FD7FFh of a 96KB E8000h-FFFFFh ROM dump)
+     * over the entry stub and run it. Returns false (use the emulation) if not set or not usable. */
+    static bool pc98_load_real_n88basic(void) {
+        Section_prop *section = static_cast<Section_prop *>(control->GetSection("pc98"));
+        if (section == NULL) return false;
+        Prop_path *pathprop = section->Get_path("pc-98 n88 basic rom");
+        if (pathprop == NULL || pathprop->realpath.empty()) return false;
+
+        std::string path = pathprop->realpath;
+        ResolvePath(path);
+
+        const size_t rom_size = 0x18000,basic_size = 0x15800; /* E8000h-FFFFFh, E8000h-FD7FFh */
+        std::vector<uint8_t> rom(rom_size + 1);
+        FILE *fp = fopen(path.c_str(),"rb");
+        if (fp == NULL) {
+            LOG_MSG("PC-98: cannot open N88 BASIC ROM \"%s\", using the N88-BASIC emulation",path.c_str());
+            return false;
+        }
+        const size_t got = fread(rom.data(),1,rom.size(),fp);
+        fclose(fp);
+
+        static const char sig[] = "N-88 BASIC";
+        const bool has_basic = got == rom_size &&
+            std::search(rom.begin(),rom.begin() + 0x10000,sig,sig + sizeof(sig) - 1) != rom.begin() + 0x10000;
+        if (!has_basic) {
+            LOG_MSG("PC-98: \"%s\" is not a 96KB PC-98 ROM BIOS dump with N88-BASIC, using the N88-BASIC emulation",path.c_str());
+            return false;
+        }
+
+        for (size_t i=0;i < basic_size;i++)
+            phys_writeb((PhysPt)(0xE8000u + i),rom[i]);
+        return true;
+    }
     static Bitu cb_pc98_entry__func(void) {
-        /* booters that jump to N88 ROM BASIC (E800:0000 / E800:0002) get the emulation */
+        /* booters that jump to N88 ROM BASIC (E800:0000 / E800:0002) get the real ROM BASIC
+         * if configured, otherwise the emulation */
+        if (pc98_load_real_n88basic()) {
+            SegSet16(cs,0xE800);
+            reg_ip = 0x0002;
+            return CBRET_NONE;
+        }
+
         void PC98_N88BASIC_StartFromBooter(void);
         PC98_N88BASIC_StartFromBooter();
 

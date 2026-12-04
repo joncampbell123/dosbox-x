@@ -8,6 +8,9 @@ Next version:
     BASIC module. Written from an analysis of the ROM (notes in N88-BASIC.md) and
     compared screen by screen with the real ROM. The new DBXBASIC command on drive Z:
     starts it from DOS in PC-98 mode.
+  - [AI] PC-98: new dosbox.conf option "pc-98 n88 basic rom" in [pc98]: path of a 96KB
+    PC-98 ROM BIOS dump (E8000h-FFFFFh) whose N88-BASIC is run instead of the
+    emulation when a booter jumps to N88 ROM BASIC, e.g. to compare the two.
   - [AI] PC-98 BOOT: the disk equipment word (055Ch) no longer marks the floppy drives
     as hard disk units (bits 8-11). Booters that probe a hard disk for those bits
     (anotgen, gaiflame) hung in a loading loop.
