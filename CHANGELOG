@@ -1,4 +1,11 @@
 Next version:
+  - [AI] PC-98: INT DCh and the CON device follow MS-DOS 5.00A IO.SYS (notes in
+    PC98-DOS.md): new CL=09h, 0Ah, 0Bh, 0Eh, 11h-15h, 80h-82h functions, CL=0Fh
+    AX=2/3/8000h/8002h, the Ctrl+XFER/NFER key (CL=0Ch/0Dh AX=39h/3Ah), data
+    keys (CL=0Ch/0Dh AX=100h-102h and ESC [ ... p) typed by the CON device,
+    CL=10h AH=0Eh ignoring DL values other than 0 and 3, HOME/CLR and
+    SHIFT+HOME/CLR typing 1Ah/1Eh, and the product number, revision, extended
+    memory and RS-232C settings in the 0060h work area.
   - [AI] PC-98: N88-BASIC(86) emulation. Booter games that jump to N88 ROM BASIC
     (E800:0000/0002) get a built-in N88-BASIC instead of the "ROM BASIC not found"
     stub, including DISK BASIC when the booter loaded the module (0500h bit 6): the

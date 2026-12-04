@@ -1,0 +1,212 @@
+# PC-98 MS-DOS 5.00A: IO.SYS notes for the DOSBox-X DOS emulation
+
+Notes from a decompilation of NEC MS-DOS 5.00A (rea/Ghidra plus a memory
+dump of the real system booted in DOSBox-X). They back the PC-98 parts of
+the built-in DOS: INT DCh (`src/ints/bios.cpp`, `INTDC_PC98_Handler`), the
+CON device (`src/dos/dev_con.h`) and the IO.SYS work area at segment 0060h.
+No NEC or Microsoft code is copied.
+
+Reference disks (read only): `~/emu/pc98a/boot.dsk` (1.2 MB, 1024-byte
+sectors, files dated 1992-11-11) and `~/emu/pc98a/boot144.dsk` (1.44 MB,
+files dated 1994-07-07). Both are MS-DOS 5.00A. IO.SYS, MSDOS.SYS and
+COMMAND.COM differ between them. The product and revision numbers at
+0060:0020h/0022h are 0104h/04h on boot.dsk and 0105h/05h on boot144.dsk.
+
+Function names and the meaning of most variables follow "Undocumented
+9801, 9821 Volume 1" (INTDC.TXT, in `~/doc/pc98/Collections`). Where that
+text and the code disagree, the code wins.
+
+## Method
+
+- IO.SYS is a 64 KB image that loads at 0060:0000.
+- The resident part after boot is 0060:0000-51CFh. Its code matches the
+  file. Its data does not, because the init code fills it in.
+- The second half of IO.SYS is the DOS kernel. It is moved to segment
+  057Dh, so that file offset 6050h + x = 057D:x. MSDOS.SYS follows it at
+  057D:6400h (MSDOS.SYS offset 333h = 057D:6733h).
+- A dump of linear 0-1FFFFh, taken by a small COM file run from
+  AUTOEXEC.BAT after a real boot, gives the runtime layout:
+  - DOS kernel at 057Dh, first MCB at 139Ah, COMMAND.COM at 18F8h.
+  - NUL device header at linear 43A8h.
+- Ghidra only creates functions reachable from the entry point. A small
+  MZ wrapper (the image as segment 0 plus a stub that far-calls every
+  handler offset) makes it create the interrupt handlers too.
+
+## Interrupt entry points
+
+IO.SYS sets these vectors to small stubs at 0060:3600-374Fh:
+
+| INT | Stub |
+|---|---|
+| 05h | 0060:3683 |
+| 06h | 0060:3693 |
+| 1Ah | 0060:3700 |
+| 1Bh | 0060:3730 |
+| 29h | 0060:36A3 |
+| 31h | 0060:3605 |
+| DCh | 0060:36B3 |
+| 40h-FFh (except DCh) | 0060:3673 (stub) |
+
+The DOS vectors (20h, 21h, 25h-28h and others) point into 057Dh.
+
+Each stub:
+
+1. Tests 0060:014Eh.
+2. If it is set, calls 0060:3B30h, which compares two 16-byte areas and
+   calls a far hook on a match.
+3. Jumps through a far pointer table at 0060:01E8-0237h into the kernel
+   segment. For example, INT DCh goes to 057D:3126.
+
+## Device drivers
+
+The chain is NUL, CON, PRN, AUX, CLOCK, then the disk driver.
+
+- The headers are at 0060:3400h, 3412h, and so on.
+- They share one strategy routine (0060:3458h) and one interrupt routine.
+  The interrupt routine dispatches through a command table: a count byte,
+  then near pointers (CON: 0060:3301h).
+- CON supports these commands:
+  - read (4)
+  - non-destructive read (5)
+  - flush input (7)
+  - write (8, 9)
+  - flush output (10)
+
+## INT DCh
+
+The entry saves the caller's registers in the kernel data segment:
+
+| Offset | Register |
+|---|---|
+| 05DBh | AX |
+| 05E1h | DS |
+| 05E3h | DX |
+| 05E5h | BX |
+| 075B-0765h | the rest |
+
+CL=09h-15h and 80h-82h go through a 16-entry near table. Any other CL
+returns with no registers changed. Results are written back to the saved
+registers, so "AX=" below means the value the caller gets.
+
+| CL | Function in 5.00A | DOSBox-X |
+|---|---|---|
+| 09h | AX=0: 8 SCSI device types from 0060:1DBBh (FFh = none). AX=1, 10h, 11h: MO drive functions, FFFFh when there is no MO | AX=0 from 0000:0482h; MO: FFFFh |
+| 0Ah | Initialize RS-232C channel 0, only if RSDRV.SYS is installed (0060:1802h != 0) | nothing (no RSDRV) |
+| 0Bh | nothing | same |
+| 0Ch | Read programmable keys. AX=0, 1-38h, FFh: see below. AX=39h: Ctrl+XFER/NFER. AX=3Ah: Ctrl+XFER/NFER then Ctrl+F1-F10. AX=100h: data key buffer (202h bytes). AX=101h: free bytes in it | all |
+| 0Dh | Set the same keys. AX=100h replaces the data key buffer, 101h adds one record (AX=0 or FFFFh when full), 102h clears it. The function row is redrawn | all |
+| 0Eh | RS-232C. DL bits 7-4 = channel (above 20h: return; channels 1-2 without the extension board: AX=FFFFh), bits 3-0 = function: 0 receive length and 1 initialize through RSDRV.SYS, 6 parameters to BX, 7 board check (port B3h = FFh means no board) | 0 returns 0, 1 stores the parameters, 6 and 7 as real |
+| 0Fh | 0060:010Ch bit 0 (Ctrl+Fn to the application) by AX=0/1, bit 1 (Ctrl+XFER/NFER) by AX=2/3. AX=8000h/8002h return 1 if the bit is clear | all |
+| 10h | Console output. AH=00h-0Eh through a table of (argument setup, routine) pairs. AH=03h adds 2020h and swaps. Counts and patterns use DL only. AH=0Eh ORs DL with 30h and runs the ESC ) handler, so only DL=0 and 3 change the mode | all; AH=0Eh fixed to ignore other DL values |
+| 11h | Printer mode bits in 0060:1E57h: bit 0 (AX=0/1), bit 1 (10h/11h), bit 7 (20h/21h). AX=8000h/8010h/8020h return 1 if the bit is clear | all (kept in bios.cpp) |
+| 12h | AX = word 0060:0020h, DX = machine type from 0000:0458h, 0481h, 0487h, 0500h, 0501h | same computation |
+| 13h | 60h-byte drive list: +00h-0Fh from 0060:006Ch, +1Ah-4Dh attribute/DA-UA pairs for A:-Z: from 0060:2C86h, +4Eh 0060:0038h, +4Fh 0060:013Bh, +50h 0060:0136h | from DOSBox-X's 006Ch list, current drive at +50h |
+| 14h | PC-H98 extended attribute mode and 25-line spaced text (needs 0060:05DAh flags or 0000:045Ch bit 6; uses INT 18h AH=2Ah/2Bh/30h/31h) | nothing |
+| 15h | AX=0: AX = byte 0060:0022h | same |
+| 80h | AX<8000h clears 100h bytes at DS:DX. AX=0: partition counts and start sectors. AX=1: copy of 0060:0106-011Fh. AX=8000h/8001h/8002h: AL = 0060:19FBh/27D2h/1E50h, AH=0 | counts from the 006Ch list, no partitions; AX=1 as real; 800xh return 0 |
+| 81h | AX=0: AX = byte 0060:0031h (extended memory at boot). Otherwise allocate BX * 128 KB from the top: subtract from 0000:0401h, BX/DX = start/end in 64 KB units, or AX=1 and BX = what is free, or AX=FFFFh with no extended memory | same |
+| 82h | AX=0: AX = 0000:0401h (minus 2 in high-resolution mode), BX = 10h (14h high-resolution), DX = 0401h*2+10h. Otherwise AX=FFFFh | same |
+
+### Programmable key table
+
+IO.SYS keeps every key string with a length byte in front. The table
+uses 16-byte entries except where noted:
+
+| Address | Contents |
+|---|---|
+| 0060:2D2Eh | F1-F10, VF1-VF5, Shift+F1-F10, Shift+VF1-VF5 |
+| 0060:2F0Eh | 11 editor keys, 8-byte entries |
+| 0060:2F76h | Ctrl+XFER/NFER |
+| 0060:2F86h | Ctrl+F1-F10, Ctrl+VF1-VF5 |
+
+Reads copy the string without the length byte and add a terminating 0.
+Writes count up to 15 (5 for editor keys) non-zero bytes.
+
+The key numbers in AX 01h-29h map to the internal order through a byte
+table:
+
+| AX | Keys |
+|---|---|
+| 01-0Ah | F1-F10 |
+| 0B-14h | Shift+F1-F10 |
+| 15-1Fh | Editor keys |
+| 20-24h | VF1-VF5 |
+| 25-29h | Shift+VF1-VF5 |
+| 2A-33h | Ctrl+F1-F10 |
+| 34-38h | Ctrl+VF1-VF5 |
+| 39h | Ctrl+XFER/NFER |
+
+The editor keys are ROLL UP, ROLL DOWN, INS, DEL, the four arrows,
+HOME/CLR, HELP and Shift+HOME/CLR. The defaults are:
+
+| Key | Default |
+|---|---|
+| INS | ESC P |
+| DEL | ESC D |
+| Up | 0Bh |
+| Left | 08h |
+| Right | 0Ch |
+| Down | 0Ah |
+| HOME/CLR | 1Ah |
+| Shift+HOME/CLR | 1Eh |
+| ROLL UP, ROLL DOWN, HELP | nothing |
+
+DOSBox-X used to call the last entry "KEYPAD-" and left HOME/CLR empty.
+HOME/CLR now types 1Ah, as on the real system. The DOSBox-X shell turns
+it (and Shift+HOME/CLR, scan AEh) into its HOME key instead of echoing a
+clear screen. Real COMMAND.COM shows `^Z`.
+
+### Data keys
+
+A character key (00-7Eh, A0-DFh) can be made to type a string.
+
+- **Buffer:** 512 bytes at 0060:307Ah, with the record count at 3078h and
+  the bytes used at 3076h.
+- **Record layout:** length byte, 00h, key code, then the string.
+- **Adding a record:**
+  - A length below 3 does nothing.
+  - An existing record for the key is removed first.
+  - A length of exactly 3 only removes it.
+  - A record that does not fit returns FFFFh.
+- **Escape sequence:** `ESC [ ... p` assigns a key. The argument is a list
+  of decimal numbers and quoted strings separated by `;`. The first byte
+  is the key, the rest is the string.
+- **Console input:** a key with a non-zero character code, outside the
+  special input mode (0060:0106h) and outside kanji lead bytes in kanji
+  mode, is looked up in the buffer. If it is found, the key is consumed
+  and the string is copied to 0060:00C0h. 0060:0104h gets the pointer
+  and 0060:0103h the count; later reads drain them.
+
+DOSBox-X keeps the buffer in `bios.cpp` (the real offsets lie inside
+DOSBox-X's own DOS data) and expands keys in `device_CON::Read`.
+
+## Work area values set at boot (0060:xxxx)
+
+| Offset | Real 5.00A | DOSBox-X |
+|---|---|---|
+| 0020h | product number, 0104h | 0104h (DOS 5+), 0004h otherwise |
+| 0022h | internal revision, 04h | same |
+| 002Eh | DOS kernel segment | not set |
+| 0031h | extended memory at boot (0000:0401h) | same |
+| 0032h | text VRAM segment, A000h | A000h |
+| 0037h | copy of 0000:0501h (bit 3 = high resolution) | same |
+| 0038h, 013Bh | FFh when one floppy drive holds A: and B: | 00h |
+| 0068h, 0069h | RS-232C mode and speed, from memory switches 1 and 2 | same |
+| 006C-007Bh | DA/UA of drives A:-P: | DOSBox-X's fixed list |
+| 013Ch | display attribute word, E1h | E1h |
+
+## Comparison test
+
+A test COM file calls every INT DCh function above and writes the
+registers and buffers to a file. It was run under the real 5.00A, booted
+from a copy of boot.dsk, and under DOSBox-X's own DOS.
+
+Everything matches except values that depend on the setup:
+
+- the drive list (one real floppy drive against DOSBox-X's fixed C:/A:
+  list);
+- the cursor row in the CL=80h AX=1 copy;
+- 0000:0401h, which DOSBox-X's XMS sets to 0.
+
+Typing a data key (`ESC [ "z";"VER";13 p`, then `z`) gives the same
+result in both.

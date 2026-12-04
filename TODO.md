@@ -239,3 +239,28 @@ against the real ROM with DISK BASIC (Adventureland's module) loaded.
 - anotgen calibrates its text speed with TIME$, so it varies between runs
   on both builds.
 - A few ellipse dots (CIRCLE with an aspect ratio) differ.
+
+# PC-98 MS-DOS (IO.SYS) emulation: what is left
+
+Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
+
+- INT DCh CL=14h: the 25-line spaced text mode (AX=10h/11h/8010h) works on
+  PC-9821 machines in 5.00A (0000:045Ch bit 6, INT 18h AH=30h/31h). DOSBox-X
+  does nothing.
+- INT DCh CL=80h AX=0: partition counts and start sectors of hard disks are
+  left at zero; only the logical drive counts are filled in.
+- RSDRV.SYS is not emulated: INT DCh CL=0Ah does nothing, CL=0Eh functions
+  0 and 1 only return 0 / store the parameters.
+- The DA/UA list at 0060:006Ch is still the fixed A0h/90h list; it should
+  follow MOUNT/IMGMOUNT, and CL=13h attributes (bit 7 two logical drives on
+  one physical drive) and 0060:0038h/013Bh with it.
+- The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
+  shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
+- The CON driver: compare the escape sequence parser and the special input
+  mode (0060:0106h, Ctrl+F5 hexadecimal input) with IO.SYS; Ctrl+XFER/NFER
+  (key 39h) is stored but CON does not type it when 0060:010Ch bit 1 is set.
+- The IO.SYS init code (entry 0060:44ECh) was only checked through the work
+  area values it leaves; the rest of 0060:0000-01FFh is not set up.
+- The 1994 IO.SYS on boot144.dsk (product 0105h, revision 05h) has not been
+  compared function by function.
+- The INT entry hook at 0060:014Eh / 3B30h is not emulated.
