@@ -311,9 +311,17 @@ module versions).
   auto-run line (bytes 2-255 trimmed of trailing 20h/00h) is executed as a
   direct command when port 31h bit 1 is set (DOSBox-X reads 63h).
 - The program text starts where the module would put it: 1D00h + 90h +
-  drives * (14h + 100h) + (files + 1) * (28h + 100h).
-- Drives: drive n is unit n-1 of the boot drive's type, DA = (boot DA &
-  F0h) | (n-1); the number of drives comes from 0:055Ch. Sectors are read
+  drives * (14h + FAT buffer: 100h FDD, 600h HDD) + 18h * (runs of drives
+  of the same type) + (files + 1) * (28h + 100h). DOSBox-X reports a 1 MB
+  and a 640 KB unit (0:055Ch = 0011h) for one 2HD image, so there are two
+  runs; counting one gave 48 bytes too many "Bytes free".
+- Drives as the module numbers them (INT B4h): from 0:055Ch the 1 MB FDD
+  units (DA 90h+unit) first, then the 640 KB units (50h+unit), then HDDs
+  (80h+unit); with bit 1 of 0060:0505 only the 640 KB units. Drive n is
+  entry n-1, so with one 2HD image drive 2 is the 640 KB unit, which gives
+  "Disk offline" as on the real ROM. The ID sector is read from the boot
+  drive (0:0584h). Before a drive is used it is sensed (INT 1Bh AH=04h, 10
+  tries, then "Disk offline"), as the module's mount does. Sectors are read
   and written with INT 1Bh AH=56h/55h (256-byte sectors, 4 tries with a
   recalibrate). Errors: write protected 70h -> "Disk write protected",
   6xh -> "Disk offline", others "Disk I/O error".
@@ -2027,6 +2035,10 @@ of bits 0-3 -> [0502] (1 MB FDD units), bits 4-7 -> [0501] (640 KB FDD units), b
 **[0508]**: +0 drive number (1..), +1 DA (90h 1 MB FDD | 50h 640 KB FDD | 80h HDD, plus unit),
 +6 FAT buffer pointer, +8 pointer to the parameter template. FDD drives get a 256 B FAT buffer,
 HDDs a buffer sized from the template's cluster count (word FAT); for HDD it calls INT B1h AH=4.
+Then 48h bytes are zeroed and each drive table's +8 gets a pointer to an 18h-byte I/O parameter
+block: one block per run of consecutive drives of the same type (DA & F0h), plus one more, are
+taken from the free pointer (1000:0C62-0C95) [V; the 30h with a 1 MB and a 640 KB unit verified
+with the real ROM's [0508]/[050A]].
 Then **FCBs**: if [0504]==FFh it is set to [0503]; [0504]+1 FCBs of 28h bytes at **[050A]**
 (FCB 0 is the internal one used by LOAD/SAVE/FILES/...), followed by [0504]+1 256-byte buffers at
 **[0506]** (FCB+20h points at its buffer); FCB+0 = file number. Returns BP = new free pointer.

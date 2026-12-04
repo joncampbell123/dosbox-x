@@ -80,10 +80,27 @@ static const Geometry geo_2dd = { false,16,8,160, 18,1, 12,13,14 };
 /* the sector transfer buffer: the internal file control block area in front of the text */
 static const uint16_t SECBUF = W_TEXT;
 
+/* The module's drive list (INT B4h, 1000:0B3B): from DISK_EQUIP (0:055Ch), the 1 MB FDD units
+ * (bits 0-3, DA 90h+unit) first, then the 640 KB FDD units (bits 4-7, DA 50h+unit), then the
+ * HDD units (bits 8-11, DA 80h+unit). With bit 1 of 0060:0505 (set by the booter) only the
+ * 640 KB units are used. Drive n is entry n-1. */
+static std::vector<uint8_t> module_drives(void) {
+	uint16_t eq = mem_readw(0x55C);
+	if (rb(0x0505) & 0x02) eq &= 0x00F0;
+	static const uint8_t type[3] = { 0x90,0x50,0x80 };
+	std::vector<uint8_t> v;
+	for (unsigned int g=0;g < 3;g++)
+		for (unsigned int u=0;u < 4;u++)
+			if (eq & (1u << (g * 4 + u))) v.push_back((uint8_t)(type[g] | u));
+	return v;
+}
+
+/* drive 0: the boot drive (ID sector); without any drive in DISK_EQUIP only the boot drive */
 static uint8_t drive_da(int drive) {
 	const uint8_t boot = mem_readb(0x584);
-	if (drive <= 0) return boot;
-	return (uint8_t)((boot & 0xF0) | ((drive - 1) & 3));
+	const std::vector<uint8_t> v = module_drives();
+	if (drive <= 0 || v.empty()) return boot;
+	return v[(size_t)(drive - 1) % v.size()];
 }
 
 static const Geometry &drive_geo(uint8_t da) {
@@ -91,13 +108,8 @@ static const Geometry &drive_geo(uint8_t da) {
 }
 
 static int number_of_drives(void) {
-	/* floppy units of the boot drive's type, from DISK_EQUIP */
-	const uint16_t eq = mem_readw(0x55C);
-	const uint8_t da = drive_da(0);
-	const unsigned int bits = ((da & 0xF0) == 0x90) ? (eq & 0x0F) : ((eq >> 4) & 0x0F);
-	int n = 0;
-	for (unsigned int i=0;i < 4;i++) if (bits & (1u << i)) n++;
-	return n > 0 ? n : 1;
+	const size_t n = module_drives().size();
+	return n > 0 ? (int)n : 1;
 }
 
 /* one sector through INT 1Bh; write = false reads into data. 256 bytes are transferred; fm
@@ -134,6 +146,23 @@ static void sector_io(uint8_t da,unsigned int cyl,unsigned int head,unsigned int
 	throw BasicError(E_DISK_IO);
 }
 
+/* the module's mount (1000:0B13): INT 1Bh AH=04h (sense) up to 10 times; failing every time
+ * gives "Disk offline" */
+static void drive_sense(uint8_t da) {
+	const uint16_t sax = reg_ax,sbx = reg_bx,scx = reg_cx,sdx = reg_dx,sbp = reg_bp,ses = SegValue(es);
+	const uint32_t sfl = reg_flags;
+	bool ok = false;
+	for (unsigned int attempt=0;attempt < 10 && !ok;attempt++) {
+		reg_ah = 0x04;
+		reg_al = da;
+		CALLBACK_RunRealInt(0x1B);
+		ok = !(reg_flags & FLAG_CF);
+	}
+	reg_ax = sax; reg_bx = sbx; reg_cx = scx; reg_dx = sdx; reg_bp = sbp; SegSet16(es,ses);
+	reg_flags = sfl;
+	if (!ok) throw BasicError(E_DISK_OFFLINE);
+}
+
 struct Disk {
 	int		drive = 1;
 	uint8_t		da = 0x90;
@@ -146,6 +175,7 @@ struct Disk {
 		drive = d;
 		da = drive_da(d);
 		g = &drive_geo(da);
+		drive_sense(da);
 		uint8_t buf[256];
 		sector_io(da,g->dircyl,g->dirhead,g->fatsec,buf,false);
 		memcpy(fat,buf,256);
@@ -449,6 +479,24 @@ static void dos_save(const std::string &spec,const FileData &f) {
  * INT B0h AH=8 and the physical I/O at 1000:0A37) ---- */
 
 bool fs_sectors_available(void) { return st.disk; }
+
+/* bytes the module's INT B4h init takes at 0060:1D00 in front of the program text: the six
+ * drive parameter templates (90h), a 14h-byte drive table per drive, a FAT buffer per drive
+ * (FDD 100h; HDD 600h, from the 8000h template when INT B1h is the default IRET), an 18h-byte
+ * parameter block per run of drives of the same type plus one, then per file (and the
+ * internal file 0) a 28h-byte FCB and a 256-byte buffer */
+unsigned int fs_module_area(unsigned int files) {
+	std::vector<uint8_t> v = module_drives();
+	if (v.empty()) v.push_back(mem_readb(0x584));
+	unsigned int n = 0x90 + (unsigned int)v.size() * 0x14;
+	unsigned int blocks = 1;	/* runs of drives of one type */
+	for (size_t i=0;i < v.size();i++) {
+		n += ((v[i] & 0xF0) == 0x80) ? 0x600 : 0x100;
+		if (i > 0 && (v[i] & 0xF0) != (v[i - 1] & 0xF0)) blocks++;
+	}
+	n += blocks * 0x18;
+	return n + (files + 1) * (0x28 + 0x100);
+}
 
 /* selects and mounts the drive as the module does (INT B0h AH=9) before the other arguments
  * are read */

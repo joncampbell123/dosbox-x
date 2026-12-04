@@ -5386,13 +5386,8 @@ static void ask_files(bool ask,int preset = -1) {
 	const unsigned int files = rb(W_FILES);
 	uint16_t text = (uint16_t)(W_TEXT + (files + 1u) * FCB_SIZE);
 	if (st.disk) {
-		/* the DISK BASIC module's tables: drive parameter templates, a drive table and a FAT
-		 * buffer per drive, then 28h-byte FCBs and 256-byte buffers */
-		const uint16_t eq = mem_readw(0x55C);
-		unsigned int drives = 0;
-		for (unsigned int i=0;i < 12;i++) if (eq & (1u << i)) drives++;
-		if (drives == 0) drives = 1;
-		text = (uint16_t)(W_TEXT + 0x90 + drives * (0x14 + 0x100) + (files + 1u) * (0x28 + 0x100));
+		/* where the DISK BASIC module's tables end */
+		text = (uint16_t)(W_TEXT + fs_module_area(files));
 	}
 	for (uint16_t o=W_TEXT;o < text;o++) wb(o,0);
 	ww(W_TXTTAB,text);
