@@ -117,6 +117,8 @@ private:
         bool equcurp;       // ????? ESC = Y X      cursor pos    (not sure if PC-98 specific or general to DOS ANSI.SYS)
         bool pc98rab;       // PC-98 ESC [ > ...    (right angle bracket) I will rename this variable if MS-DOS ANSI.SYS also supports this sequence
         bool pc98rparen;    // PC-98 ESC ) ...
+        bool pc98lparen;    // PC-98 ESC ( ...      (one more character, ignored)
+        uint8_t pc98prefix; // PC-98 ESC [ prefix character '>', '?' or '='
 		bool enabled;
 		uint8_t attr;         // machine-specific
 		uint8_t data[NUMBER_ANSI_DATA];
@@ -150,8 +152,105 @@ private:
 
     // ESC E
     void ESC_E(void) {
-        Real_INT10_TeletypeOutputAttr('\n',ansi.attr,ansi.enabled);
+        if (IS_PC98_ARCH) { /* carriage return, then line feed */
+            uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+            Real_INT10_SetCursorPos(CURSOR_POS_ROW(page),0,page);
+            LineFeed();
+        }
+        else {
+            Real_INT10_TeletypeOutputAttr('\n',ansi.attr,ansi.enabled);
+        }
         ClearAnsi();
+    }
+
+    /* PC-98 control code 0Ch: cursor right, to the start of the next line (scrolling at the
+     * bottom of the scroll range) from the last column */
+    void PC98_CursorRight(void) {
+        uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+        uint8_t col=CURSOR_POS_COL(page);
+        uint8_t row=CURSOR_POS_ROW(page);
+
+        if (pc98_column_over || (col+1u) >= ansi.ncols) {
+            pc98_column_over = false;
+            Real_INT10_SetCursorPos(row,0,page);
+            LineFeed();
+        }
+        else {
+            Real_INT10_SetCursorPos(row,col+1,page);
+        }
+    }
+
+    /* PC-98 ESC [ ... m. Every parameter adds bits to a new attribute that starts out visible:
+     * 1 sets all color bits (white), 2 the bit 4 attribute, 4 underline, 5 blink, 7 reverse,
+     * 8 and 16 make the text secret. The colors 17-23, 30-37 and 40-47 replace the color bits,
+     * and so do 24-29, 38 and 39 (with no color); 40-47 also set reverse. 0 adds nothing.
+     * Without color bits the color of the erase attribute (0060:0114h) is used, except after
+     * 30 or 40 (black). Parameters from 48 on are ignored. */
+    void PC98_SGR(void) {
+        static const uint8_t alt_color[7] = { 1/*red*/, 4/*blue*/, 5/*magenta*/, 2/*green*/, 3/*yellow*/, 6/*cyan*/, 7/*white*/ };
+        uint8_t a = 0x01,mask = 0xFF;
+
+        for (unsigned int i=0;i <= ansi.numberofarg && i < NUMBER_ANSI_DATA;i++) {
+            const unsigned int v = ansi.data[i];
+            unsigned int color = 0;
+            uint8_t bits = 0;
+
+            if (v >= 48) continue;
+
+            if (v >= 17 && v <= 23) color = alt_color[v - 17];
+            else if (v >= 30 && v <= 37) color = v - 30;
+            else if (v >= 40 && v <= 47) color = v - 40;
+            /* ANSI color order (bit 0 red, 1 green, 2 blue) to PC-98 attribute bits (G R B) */
+            const uint8_t grb = ((color & 1) ? 0x40 : 0x00) | ((color & 2) ? 0x80 : 0x00) | ((color & 4) ? 0x20 : 0x00);
+
+            switch (v) {
+                case 1: bits = 0xE0; break;
+                case 2: bits = 0x10; break;
+                case 4: bits = 0x08; break;
+                case 5: bits = 0x02; break;
+                case 7: bits = 0x04; break;
+                case 8: case 16: a &= 0xFE; break;
+                default:
+                    if ((v >= 17 && v <= 23) || (v >= 30 && v <= 37)) bits = grb;
+                    else if (v >= 40 && v <= 47) bits = grb | 0x04;
+                    break;
+            }
+            if (v == 30 || v == 40) mask = 0x1F;
+            if (v > 16) a &= 0x1F;
+            a |= bits;
+        }
+        if ((a & 0xE0) == 0) a = (a | (real_readb(0x60,0x114) & 0xFE)) & mask;
+
+        ansi.attr = a;
+        real_writeb(0x60,0x11D,a);
+        real_writew(0x60,0x13C,a);
+    }
+
+    /* PC-98 ESC [ > 3 h (20 lines) and ESC [ > 3 l (25 lines). IO.SYS sets the line mode with
+     * INT 18h AH=0Bh/0Ah, shows or hides the cursor again as 0060:011Bh says (AH=11h/12h),
+     * clears the screen, redraws the function key row and homes the cursor. */
+    void PC98_SetConsoleLines(const bool twenty) {
+        uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+        const uint16_t oldax=reg_ax;
+
+        real_writeb(0x60,0x113,twenty ? 0x00 : 0x01);
+        reg_ah=0x0B;
+        CALLBACK_RunRealInt(0x18);
+        reg_al=(reg_al & 0x7E) | (twenty ? 0x01 : 0x00);
+        reg_ah=0x0A;
+        CALLBACK_RunRealInt(0x18);
+        reg_ah=(real_readb(0x60,0x11B) != 0) ? 0x11 : 0x12;
+        CALLBACK_RunRealInt(0x18);
+        reg_ax=oldax;
+
+        const uint8_t erase_attr = real_readb(0x60,0x114);
+        for (unsigned int i=0;i < 80u*25u;i++) {
+            mem_writew(0xA0000+(i*2u),0x0020);
+            mem_writeb(0xA2000+(i*2u),erase_attr);
+        }
+        update_pc98_function_row(pc98_function_row_mode,true);
+        ansi.nrows = real_readb(0x60,0x112)+1;
+        Real_INT10_SetCursorPos(0,0,page);
     }
 
     // ESC [ A
@@ -195,6 +294,10 @@ private:
 
         col=CURSOR_POS_COL(page);
         row=CURSOR_POS_ROW(page);
+        if (IS_PC98_ARCH && pc98_column_over) { /* past the last column (IO.SYS column 80): no change */
+            ClearAnsi();
+            return;
+        }
         if (!IS_PC98_ARCH)
             ansi.ncols = real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS);
         tempdata=(ansi.data[0]? ansi.data[0] : 1);
@@ -213,6 +316,10 @@ private:
 
         col=CURSOR_POS_COL(page);
         row=CURSOR_POS_ROW(page);
+        if (IS_PC98_ARCH && pc98_column_over) { /* past the last column: IO.SYS counts from column 80 */
+            pc98_column_over = false;
+            col = 80;
+        }
         tempdata=(ansi.data[0]? ansi.data[0] : 1);
         if(tempdata > col) {col = 0;}
         else { col -= tempdata;}
@@ -315,6 +422,7 @@ private:
         if(ansi.data[0] >= ansi.nrows) ansi.data[0] = (uint8_t)ansi.nrows - 1;
         if(ansi.data[1] >= ansi.ncols) ansi.data[1] = (uint8_t)ansi.ncols - 1;
         Real_INT10_SetCursorPos(ansi.data[0],ansi.data[1],page);
+        pc98_column_over = false;
 
         ClearAnsi();
     }
@@ -672,8 +780,15 @@ private:
 			break;
 		}
 		case 8:
-			if(cur_col>0)
+			if (IS_PC98_ARCH && pc98_column_over)
+				pc98_column_over = false; /* back from past the last column, where the cursor already is */
+			else if(cur_col>0)
 				cur_col--;
+			else if (IS_PC98_ARCH && cur_row > 0) { /* PC-98: to the last column of the line above */
+				BIOS_NCOLS;
+				cur_row--;
+				cur_col = (uint8_t)(ncols - 1);
+			}
 			break;
 		case '\r':
 			cur_col=0;
@@ -690,6 +805,8 @@ private:
 			break;
 		default:
 			//* Draw the actual Character
+            if (IS_PC98_ARCH && pc98_column_over && real_readb(0x60,0x117) != 0)
+                return; /* line wrap off (ESC [ ? 7 l): characters past the last column are dropped */
             if (IS_PC98_ARCH && (real_readb(0x60, 0x8A) == 1)) {
                 if (con_sjis.take(chr)) {
                     BIOS_NCOLS;
@@ -716,6 +833,18 @@ private:
                 }
             }
             else {
+                if (IS_PC98_ARCH && pc98_column_over) { /* past the last column: continue on the next line */
+                    BIOS_NROWS;BIOS_NCOLS;
+                    auto defattr = DefaultANSIAttr();
+                    pc98_column_over = false;
+                    cur_col=0;
+                    cur_row++;
+                    if(cur_row==nrows) {
+                        INT10_ScrollWindow(0,0,(uint8_t)(nrows-1),(uint8_t)(ncols-1),-1,defattr,0);
+                        cur_row--;
+                    }
+                    Real_INT10_SetCursorPos(cur_row,cur_col,page);
+                }
                 Real_WriteChar(cur_col,cur_row,page,chr,attr,useattr);
                 cur_col++;
             }
@@ -1217,11 +1346,27 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                 Real_INT10_SetCursorPos(0,0,page);
             } else if (data[count] == 0x1E && IS_PC98_ARCH) {
                 Real_INT10_SetCursorPos(0,0,page);
+            } else if (data[count] == 0x0B && IS_PC98_ARCH) { /* cursor up, no scrolling */
+                row = CURSOR_POS_ROW(page);
+                if (row > 0) Real_INT10_SetCursorPos(row-1,col,page);
+                count++;
+                continue;
+            } else if (data[count] == 0x0C && IS_PC98_ARCH) { /* cursor right */
+                PC98_CursorRight();
+                count++;
+                continue;
             } else { 
                 Output(data[count]);
                 count++;
                 continue;
             }
+        }
+
+        if(ansi.pc98lparen){
+            /* PC-98: ESC ( takes one more character and does nothing */
+            ClearAnsi();
+            count++;
+            continue;
         }
 
         if(ansi.pc98rparen){
@@ -1255,6 +1400,15 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     }
                     else {
                         LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unknown char %c after an esc",data[count]); /*prob () */
+                        ClearAnsi();
+                    }
+                    break;
+                case '(':/* PC-98: ignored, with the character after it */
+                    if (IS_PC98_ARCH) {
+                        ansi.pc98lparen = true;
+                    }
+                    else {
+                        LOG(LOG_IOCTL, LOG_NORMAL)("ANSI: unknown char %c after an esc", data[count]);
                         ClearAnsi();
                     }
                     break;
@@ -1348,38 +1502,65 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
             assert(IS_PC98_ARCH);
 
             switch(data[count]){
-                case 'h': /* SET   MODE (if code =7 enable linewrap) */
+                case 'h': /* SET   MODE */
                 case 'l': /* RESET MODE */
-                    switch (ansi.data[0]) {
-                        case 1: // show/hide function key row
-                            update_pc98_function_row(data[count] == 'l');
-                            ansi.nrows = real_readb(0x60,0x112)+1;
-                            break;
-                        case 3: // clear screen (doesn't matter if l or h)
-                            INT10_ScrollWindow(0,0,255,255,0,ansi.attr,page);
-                            Real_INT10_SetCursorPos(0,0,page);
-                            break;
-                        case 5: // show/hide cursor
-                            void PC98_show_cursor(bool show);
-                            PC98_show_cursor(data[count] == 'l');
-                            real_writeb(0x60,0x11B,data[count] == 'l' ? 0x01 : 0x00); /* cursor display state */
-                            break;
-                        default:
-                            LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled esc [ > %d %c",ansi.data[0],data[count]);
-                            break;
-                    };
+                    /* IO.SYS acts on one parameter only. ESC [ = ... h/l does nothing. */
+                    if (ansi.numberofarg != 0) {
+                    }
+                    else if (ansi.pc98prefix == '>') {
+                        switch (ansi.data[0]) {
+                            case 1: // show/hide function key row
+                                update_pc98_function_row(data[count] == 'l');
+                                ansi.nrows = real_readb(0x60,0x112)+1;
+                                break;
+                            case 3: // 20-line (h) or 25-line (l) mode
+                                PC98_SetConsoleLines(data[count] == 'h');
+                                break;
+                            case 5: // show/hide cursor
+                                void PC98_show_cursor(bool show);
+                                PC98_show_cursor(data[count] == 'l');
+                                real_writeb(0x60,0x11B,data[count] == 'l' ? 0x01 : 0x00); /* cursor display state */
+                                break;
+                            default:
+                                LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled esc [ > %d %c",ansi.data[0],data[count]);
+                                break;
+                        };
+                    }
+                    else if (ansi.pc98prefix == '?') {
+                        if (ansi.data[0] == 7) /* line wrap at the last column: on (h) or off (l) */
+                            real_writeb(0x60,0x117,data[count] == 'h' ? 0x00 : 0x01);
+                        else
+                            LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled esc [ ? %d %c",ansi.data[0],data[count]);
+                    }
 
                     ClearAnsi();
                     break;
                 default:
-                    LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled char %c in esc [ >",data[count]);
+                    LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled char %c in esc [ %c",data[count],ansi.pc98prefix);
                     ClearAnsi();
                     break;
             }
         }
         else {
+            if (IS_PC98_ARCH && ansi.numberofarg != 0) {
+                /* IO.SYS ignores these with more than one parameter */
+                switch (data[count]) {
+                    case 'A': case 'B': case 'C': case 'D': case 'J': case 'K':
+                    case 'L': case 'M': case 'n': case 's': case 'u':
+                        ClearAnsi();
+                        count++;
+                        continue;
+                    default:
+                        break;
+                }
+            }
             switch(data[count]){
                 case 'm':               /* SGR */
+                    if (IS_PC98_ARCH) {
+                        PC98_SGR();
+                        ClearAnsi();
+                        break;
+                    }
                     // NEC's ANSI driver always resets at the beginning
                     if(IS_PC98_ARCH) {
                         ansi.attr = DefaultANSIAttr();
@@ -1472,6 +1653,26 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     break;
                 case 'f':
                 case 'H':/* Cursor Pos*/
+                    if (IS_PC98_ARCH) {
+                        /* Two or more parameters: 0 and 1 both mean the first line or column, and
+                         * the position stops at the last line of the scroll range and the last
+                         * column. One parameter: 0 homes the cursor, other values do nothing. */
+                        if (ansi.numberofarg != 0) {
+                            const unsigned int maxrow = real_readb(0x60,0x112);
+                            const unsigned int maxcol = ansi.ncols - 1u;
+                            unsigned int r = (ansi.data[0] > 1) ? (ansi.data[0] - 1u) : 0u;
+                            unsigned int c = (ansi.data[1] > 1) ? (ansi.data[1] - 1u) : 0u;
+                            if (r > maxrow) r = maxrow;
+                            if (c > maxcol) c = maxcol;
+                            Real_INT10_SetCursorPos((uint8_t)r,(uint8_t)c,page);
+                            pc98_column_over = false;
+                        }
+                        else if (ansi.data[0] == 0) {
+                            Real_INT10_SetCursorPos(0,0,page);
+                        }
+                        ClearAnsi();
+                        break;
+                    }
                     if(!ansi.warned) { //Inform the debugger that ansi is used.
                         ansi.warned = true;
                         LOG(LOG_IOCTL,LOG_WARN)("ANSI SEQUENCES USED");
@@ -1510,10 +1711,33 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     ClearAnsi();
                     break;
                 case 'u': /* Restore Cursor Pos */
+                    if (IS_PC98_ARCH) {
+                        /* parameter 0 only; the attribute is restored too */
+                        if (ansi.data[0] == 0) {
+                            const uint16_t pos = real_readw(0x60,0x126); /* low byte: line, high byte: column */
+                            real_writew(0x60,0x13C,real_readw(0x60,0x140));
+                            ansi.attr = real_readb(0x60,0x12B);
+                            real_writeb(0x60,0x11D,ansi.attr);
+                            Real_INT10_SetCursorPos((uint8_t)(pos & 0xFF),(uint8_t)(pos >> 8),page);
+                            pc98_column_over = false;
+                        }
+                        ClearAnsi();
+                        break;
+                    }
                     Real_INT10_SetCursorPos(ansi.saverow,ansi.savecol,page);
                     ClearAnsi();
                     break;
                 case 's': /* SAVE CURSOR POS */
+                    if (IS_PC98_ARCH) {
+                        /* parameter 0 only; the attribute is saved too */
+                        if (ansi.data[0] == 0) {
+                            real_writew(0x60,0x126,(uint16_t)(CURSOR_POS_ROW(page) | (CURSOR_POS_COL(page) << 8)));
+                            real_writew(0x60,0x140,real_readw(0x60,0x13C));
+                            real_writeb(0x60,0x12B,real_readb(0x60,0x11D));
+                        }
+                        ClearAnsi();
+                        break;
+                    }
                     ansi.savecol=CURSOR_POS_COL(page);
                     ansi.saverow=CURSOR_POS_ROW(page);
                     ClearAnsi();
@@ -1528,11 +1752,14 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     ESC_BRACKET_M();
                     break;
                 case '>':/* proprietary NEC PC-98 MS-DOS codes (??) */
+                case '?':/* PC-98: ESC [ ? 7 h/l line wrap */
+                case '=':/* PC-98: accepted, ESC [ = ... h/l does nothing */
                     if (IS_PC98_ARCH) {
                         ansi.pc98rab = true;
+                        ansi.pc98prefix = data[count];
                     }
                     else {
-                        LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: ESC [ > not supported outside PC-98 mode");
+                        LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: ESC [ %c not supported outside PC-98 mode",data[count]);
                         ClearAnsi();
                     }
                     break;
@@ -1540,7 +1767,8 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     switch (ansi.data[0]) {
                         case 6: /* report active position */
                             dev_con_pos = 0;
-                            dev_con_max = sprintf((char*)dev_con_readbuf,"\x1B[%d;%dR",CURSOR_POS_ROW(page)+1,CURSOR_POS_COL(page)+1);
+                            /* PC-98 IO.SYS always reports two digits */
+                            dev_con_max = sprintf((char*)dev_con_readbuf,IS_PC98_ARCH ? "\x1B[%02d;%02dR" : "\x1B[%d;%dR",CURSOR_POS_ROW(page)+1,CURSOR_POS_COL(page)+1);
                             break;
                         default:
                             LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled Device Status Report code %d",ansi.data[0]);
@@ -1549,6 +1777,11 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     ClearAnsi();
                     break;
                 case 'l':/* (if code =7) disable linewrap */
+                    if (IS_PC98_ARCH) { /* without a prefix, IO.SYS does nothing */
+                        ClearAnsi();
+                        break;
+                    }
+                    /* fall through */
                 case 'p':/* reassign keys (needs strings) */
                     {
                         struct key_change key;
@@ -1734,6 +1967,8 @@ void device_CON::ClearAnsi(void){
 	for(uint8_t i=0; i<NUMBER_ANSI_DATA;i++) ansi.data[i]=0;
     ansi.pc98rparen = false;
     ansi.pc98rab=false;
+    ansi.pc98lparen = false;
+    ansi.pc98prefix = 0;
     ansi.equcurp=false;
     pc98_dkstr.clear();
     pc98_dkquote=0;

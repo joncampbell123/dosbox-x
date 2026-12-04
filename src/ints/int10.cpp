@@ -2056,6 +2056,7 @@ void INT10_Startup(Section *sec) {
         real_writeb(0x60,0x112,25 - 1 - 1); /* scroll range lower limit (usually 23 when function key row is visible) */
         real_writeb(0x60,0x113,1); /* normal 25 lines */
         real_writeb(0x60,0x114,0xE1); /* content erase attribute */
+        real_writeb(0x60,0x117,0x00); /* line wrap at the last column on (ESC [ ? 7 h) */
 
         real_writeb(0x60,0x119,0x20); /* content erase character */
 
@@ -2065,6 +2066,10 @@ void INT10_Startup(Section *sec) {
         real_writeb(0x60,0x11E,0x00); /* scroll range upper limit (usually 0) */
         real_writeb(0x60,0x11F,0x01); /* scrolling speed is normal */
         real_writew(0x60,0x13C,0x00E1); /* display attribute, word copy (INT DCh CL=10h AH=02h sets both) */
+        real_writew(0x60,0x13E,0x00E1); /* attribute IO.SYS clears with */
+        real_writew(0x60,0x126,0x0000); /* ESC [ s saved position (line, column) */
+        real_writeb(0x60,0x12B,0xE1); /* ESC [ s saved attribute */
+        real_writew(0x60,0x140,0x00E1); /* ESC [ s saved attribute, word copy */
 
         /* init text RAM */
         for (unsigned int i=0;i < 0x1FE0;i += 2) {
