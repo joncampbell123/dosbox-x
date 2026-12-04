@@ -61,6 +61,22 @@ uint16_t last_int16_code = 0;
 static size_t dev_con_pos=0,dev_con_max=0;
 static unsigned char dev_con_readbuf[64];
 static bool pc98_column_over;
+
+/* PC-98: after scrolling up, IO.SYS waits in a "nop; loop" loop of 0060:011Fh rounds: 1 normally,
+ * E000h with slow scrolling (Ctrl+F9, 0060:0118h). set_speed: the scroll-up routine sets 011Fh first;
+ * deleting lines (ESC [ M) uses the value left by the last scroll. The wait is counted as two
+ * instructions (cycles) per round at the current CPU speed. */
+static void PC98_ScrollDelay(const bool set_speed,const unsigned int times=1) {
+    if (!IS_PC98_ARCH) return;
+    if (set_speed) real_writew(0x60,0x11F,(real_readb(0x60,0x118) != 0) ? 0xE000 : 0x0001);
+
+    const unsigned int rounds = real_readw(0x60,0x11F);
+    if (rounds <= 1 || CPU_CycleMax <= 0) return;
+
+    const double ms = ((double)rounds * 2.0 * (double)times) / (double)CPU_CycleMax;
+    const double start = PIC_FullIndex();
+    while ((PIC_FullIndex() - start) < ms) CALLBACK_Idle();
+}
 extern bool CheckHat(uint8_t code);
 extern bool isDBCSCP();
 extern bool inshell;
@@ -637,6 +653,7 @@ private:
             ansi.nrows = IS_EGAVGA_ARCH ? (real_readb(BIOSMEM_SEG,BIOSMEM_NB_ROWS) + 1) : 25;
         }
         INT10_ScrollWindow(row,0,ansi.nrows-1,ansi.ncols-1,ansi.data[0]? -ansi.data[0] : -1,ansi.attr,0xFF);
+        PC98_ScrollDelay(false,ansi.data[0] ? ansi.data[0] : 1);
         ClearAnsi();
         Real_INT10_SetCursorPos(row, 0, page);
     }
@@ -792,7 +809,7 @@ private:
                     ClearAnsi();
                 }
                 else if (code == 0x9A) {// CTRL+F9   Toggle the scroll mode      HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
-                    /* IO.SYS scrolls slowly (smooth scrolling) when 0060:0118h is set; only the flag is kept here */
+                    /* slow scrolling when 0060:0118h is set (see PC98_ScrollDelay) */
                     real_writeb(0x60,0x118,real_readb(0x60,0x118) ^ 0x01);
                 }
                 break;
@@ -949,6 +966,7 @@ private:
 		if(cur_row==nrows) 
 		{
             INT10_ScrollWindow(0,0,(uint8_t)(nrows-1),(uint8_t)(ncols-1),-1,defattr,0);
+            PC98_ScrollDelay(true);
             cur_row--;
 		}
 
@@ -976,8 +994,10 @@ private:
 		//Reached the bottom?
 		if(cur_row==nrows) 
 		{
-            if (IS_PC98_ARCH)
+            if (IS_PC98_ARCH) {
 		        INT10_ScrollWindow(0,0,(uint8_t)(nrows-1),(uint8_t)(ncols-1),-1,defattr,0);
+		        PC98_ScrollDelay(true);
+            }
             else
                 Real_INT10_TeletypeOutput('\n',defattr);	//Scroll up
 
@@ -1065,6 +1085,7 @@ private:
                         cur_row++;
                         if(cur_row==nrows) {
                             INT10_ScrollWindow(0,0,(uint8_t)(nrows-1),(uint8_t)(ncols-1),-1,defattr,0);
+                            PC98_ScrollDelay(true);
                             cur_row--;
                         }
                         Real_INT10_SetCursorPos(cur_row,cur_col,page);
@@ -1086,6 +1107,7 @@ private:
                     cur_row++;
                     if(cur_row==nrows) {
                         INT10_ScrollWindow(0,0,(uint8_t)(nrows-1),(uint8_t)(ncols-1),-1,defattr,0);
+                        PC98_ScrollDelay(true);
                         cur_row--;
                     }
                     Real_INT10_SetCursorPos(cur_row,cur_col,page);
@@ -1556,6 +1578,7 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     WriteChar(col, row, page, ' ', ansi.attr, true);
                     if(nrows == row + 1) {
                         INT10_ScrollWindow(0, 0, (uint8_t)(nrows - 1), (uint8_t)(ncols - 1), -1, ansi.attr, page);
+                        PC98_ScrollDelay(true);
                         INT10_SetCursorPos(row, 0, page);
                     }
                     else INT10_SetCursorPos(row + 1, 0, page);
@@ -2250,6 +2273,7 @@ void device_CON::Output(uint8_t chr) {
  			BIOS_NCOLS;BIOS_NROWS;
 			if (nrows==row+1 && (chr=='\n' || (ncols==col+1 && chr!='\r' && chr!=8 && chr!=7))) {
 				INT10_ScrollWindow(0,0,(uint8_t)(nrows-1),(uint8_t)(ncols-1),-1,ansi.attr,page);
+				PC98_ScrollDelay(true);
 				INT10_SetCursorPos(row-1,col,page);
 			}
 		}
