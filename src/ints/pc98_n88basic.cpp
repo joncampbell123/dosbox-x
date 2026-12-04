@@ -4901,6 +4901,145 @@ static void stmt_list(bool printer) {
 	}
 }
 
+/* ---- EDIT ---- */
+
+/* bit 0800h of W_CONFLAGS: EDIT mode (DISK BASIC). CLR leaves it; the ROLL keys show the
+ * next or previous program line instead of scrolling. */
+enum : uint16_t { CF_EDITMODE = 0x0800 };
+static bool edit_shown = false;	/* EDIT showed a line: back to the input without "Ok" */
+
+static void stmt_edit(void) {
+	if (rb(0x06D7)) throw BasicError(E_ILLFUNC);	/* protected program */
+	uint16_t n = 0;	/* no argument: line 0 */
+	if (!at_end()) {
+		const uint8_t c = peek();
+		if (c == 0x0E || c == 0x0D || c == '.') n = parse_line_number();
+		else if (c == '*') n = line_num(parse_line_target());
+		/* other numbers (not &H/&O ones) and a minus sign: Illegal function call */
+		else if ((c >= 0x0F && c <= 0x1F) || c == OP_SUB) throw BasicError(E_ILLFUNC);
+		else throw BasicError(E_SYNTAX);
+		if (!at_end()) throw BasicError(E_ILLFUNC);
+	}
+	/* the screen is cleared before the line is looked up */
+	con_cls();
+	bool exact;
+	const uint16_t p = find_line(n,exact);
+	if (!exact) throw BasicError(E_UNDEF_LINE);
+	ww(W_EDITLINE,n);
+	ww((uint16_t)(W_EDITLINE + 2),n);
+	/* the line goes one row below the top, the cursor to its start */
+	uint16_t row = (uint16_t)rw(W_WTOP);
+	if (row != rw(W_WBOT)) row++;
+	ww(W_CSRY,row); ww(W_CSRX,0);
+	con_out(list_line(p));
+	ww(W_CSRY,row); ww(W_CSRX,0);
+	if (st.disk) ww(W_CONFLAGS,(uint16_t)(rw(W_CONFLAGS) | CF_EDITMODE));
+	/* the rest of the line (or the program) is abandoned */
+	edit_shown = true;
+	throw BasicError(0xFE);
+}
+
+/* the line number at the start of a screen row, as the DISK BASIC module reads it: digits,
+ * spaces skipped, up to the first other character or a 16-bit overflow */
+static uint16_t edit_row_number(unsigned int row) {
+	uint32_t v = 0,next = 0;
+	for (unsigned int col=0;col < rw(W_COLS);col++) {
+		const uint16_t c = con_cell(row,col);
+		if (c > 0xFF) break;
+		if (c == ' ') continue;
+		if (c < '0' || c > '9') break;
+		v = (uint32_t)(c - '0' + next) & 0xFFFF;
+		if (v * 10 > 0xFFFF) break;
+		next = v * 10;
+	}
+	return (uint16_t)v;
+}
+
+/* where line number n stands in the program: exact (then next = the line after it, 0 at the
+ * end) or not (next = the first line above n, 0 if none); prev = the line before */
+struct EditStep { bool exact = false; uint16_t prev = 0,next = 0; };
+
+static EditStep edit_step(uint16_t n) {
+	EditStep s;
+	for (uint16_t p=first_line();line_len(p) != 0;p = (uint16_t)(p + line_len(p))) {
+		if (n < line_num(p)) { s.next = p; return s; }
+		if (n == line_num(p)) {
+			const uint16_t q = (uint16_t)(p + line_len(p));
+			s.exact = true;
+			s.next = line_len(q) != 0 ? q : 0;
+			return s;
+		}
+		s.prev = p;
+	}
+	return s;
+}
+
+/* shows a program line at the cursor; the cursor stays at its start */
+static void edit_show(uint16_t p) {
+	const uint16_t y = rw(W_CSRY),x = rw(W_CSRX);
+	con_out(list_line(p) + "\r");
+	ww(W_CSRY,y); ww(W_CSRX,x);
+}
+
+/* the rows a listed line takes */
+static unsigned int edit_rows(uint16_t p) {
+	const std::string t = list_line(p);
+	unsigned int lf = 0;
+	for (char ch : t) if (ch == 0x0A) lf++;
+	return (unsigned int)(t.size() - lf) / rw(W_COLS) + 1 + lf;
+}
+
+/* ROLL UP / ROLL DOWN in EDIT mode (the DISK BASIC module's INT C7h). The line numbers at
+ * the starts of the logical lines on the screen say where the screen is in the program:
+ * ROLL UP adds the line after the last one below the text, ROLL DOWN scrolls down and adds
+ * the line before the first one at the top. Without such a line the screen just scrolls. */
+static void edit_roll(bool up) {
+	const unsigned int top = rw(W_WTOP),bot = rw(W_WBOT);
+	std::vector<uint16_t> nums;
+	for (unsigned int row=top;row <= bot;) {
+		const uint16_t c = con_cell(row,0);
+		if (c >= '1' && c <= '9') nums.push_back(edit_row_number(row));
+		row++;
+		while (row <= bot && (con_rowflags(row - 1) & 0x80)) row++;
+	}
+	EditStep s;
+	bool found = false;
+	if (up) {
+		for (size_t i=nums.size();i-- > 0 && !found;) { s = edit_step(nums[i]); found = s.exact; }
+		if (!found) s = edit_step(rw(W_EDITLINE));
+		if (s.next == 0) {
+			ww(W_EDITLINE,0xFFFF);
+			con_scroll_rows(true,1);
+			return;
+		}
+		ww(W_EDITLINE,line_num(s.next));
+		/* below the last row with text (or its continuation row) */
+		int r = (int)bot;
+		for (;r >= (int)top;r--) {
+			bool blank = true;
+			for (unsigned int col=0;col < rw(W_COLS) && blank;col++) blank = con_cell((unsigned int)r,col) == 0x20;
+			if (!blank) break;
+		}
+		const unsigned int row = r < (int)top ? top : ((con_rowflags((unsigned int)r) & 0x80) ? (unsigned int)r + 1 : (unsigned int)r);
+		const int need = (int)edit_rows(s.next),room = (int)bot - (int)row;
+		if (need > room) con_scroll_rows(true,(unsigned int)(need - room));	/* the cursor goes below the text */
+		else { ww(W_CSRY,(uint16_t)(row + 1)); ww(W_CSRX,0); }
+		edit_show(s.next);
+	}
+	else {
+		for (size_t i=0;i < nums.size() && !found;i++) { s = edit_step(nums[i]); found = s.exact; }
+		if (!found) s = edit_step(rw(W_EDITLINE));
+		if (s.prev == 0) {
+			ww(W_EDITLINE,0);
+			con_scroll_rows(false,1);
+			return;
+		}
+		ww(W_EDITLINE,line_num(s.prev));
+		con_scroll_rows(false,edit_rows(s.prev));
+		edit_show(s.prev);
+	}
+}
+
 /* ---- error reporting ---- */
 
 static void error_report(uint8_t code) {
@@ -5086,6 +5225,7 @@ static void exec_statement(void) {
 			new_program();
 			throw BasicError(0xFE);
 		case TK_RUN:
+			ww(W_CONFLAGS,(uint16_t)(rw(W_CONFLAGS) & ~CF_EDITMODE));
 			if (!at_end()) {
 				const uint8_t a = peek();
 				if (a == 0x0E || a == 0x0D || a == '*') {
@@ -5102,6 +5242,7 @@ static void exec_statement(void) {
 			goto_line_ptr(first_line());
 			break;
 		case TK_LIST: stmt_list(false); break;
+		case TK_EDIT: stmt_edit(); break;
 		case TK_LLIST: stmt_list(true); break;
 		case TK_DELETE: stmt_delete(); break;
 		case TK_AUTO: stmt_auto(); break;
@@ -5308,7 +5449,18 @@ static void main_loop(void) {
 			con_out(t);
 		}
 		std::string line;
-		if (!con_input_line(line,false)) {
+		con_edit_keys = (rw(W_CONFLAGS) & CF_EDITMODE) != 0;
+		const bool got = con_input_line(line,false);
+		con_edit_keys = false;
+		if (!got && con_edit_key != 0) {
+			/* EDIT mode: CLR (the screen is already clear) leaves it, ROLL pages */
+			if (con_edit_key == 0x0C) ww(W_CONFLAGS,(uint16_t)(rw(W_CONFLAGS) & ~CF_EDITMODE));
+			else edit_roll(con_edit_key == 0xF8);
+			con_edit_key = 0;
+			ok = false;
+			continue;
+		}
+		if (!got) {
 			wb(W_AUTO,0);
 			con_out("\r\n");	/* also at column 0: the ROM always goes to a new line */
 			ok = false;
@@ -5338,12 +5490,14 @@ static void main_loop(void) {
 			for (char &ch : up) if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
 			if (st.dos && up == "SYSTEM") throw BasicExit();
 		}
+		edit_shown = false;
 		try {
 			run_direct(line);
 		}
 		catch (BasicError &e) {
 			error_report(e.code);
 		}
+		if (edit_shown) { edit_shown = false; ok = false; }
 	}
 }
 

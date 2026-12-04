@@ -68,6 +68,7 @@ enum : uint16_t {
 	W_AUTONEXT	= 0x06DA,
 	W_AUTOINC	= 0x06DC,
 	W_DOTLINE	= 0x06DE,
+	W_EDITLINE	= 0x157A,	/* EDIT mode: the line number last shown */
 	W_ERL		= 0x06E0,
 	W_ERR		= 0x06E2,
 	W_CURLINE	= 0x06E4,	/* current line number, FFFFh = direct mode */
@@ -177,7 +178,14 @@ void con_set_cursor_hw(void);
 /* read a line with the screen editor. field = INPUT style (read from the start column).
  * Returns false when cancelled by STOP/Ctrl+C. */
 bool con_input_line(std::string &line,bool field);
-void con_roll(bool up);	/* the ROLL UP / ROLL DOWN keys */
+/* EDIT mode (DISK BASIC): with con_edit_keys set, CLR and the ROLL keys end the input with
+ * false and their code (0Ch, F8h, F9h) in con_edit_key */
+extern bool con_edit_keys;
+extern uint8_t con_edit_key;
+void con_roll(bool up);
+void con_scroll_rows(bool up,unsigned int n);
+uint16_t con_cell(unsigned int row,unsigned int col);
+uint8_t con_rowflags(unsigned int row);
 /* keyboard */
 void kb_pump(void);
 bool kb_get(uint8_t &c);	/* next byte of the BASIC key buffer, false if empty */

@@ -48,8 +48,8 @@ offsets unless a segment is given.
     of the DISK BASIC module.
   - Sound: BEEP (buzzer) and the PC-9801-26K BASIC extension (PLAY,
     VOICE, ON PLAY, STATUS PLAY), see "Sound board extension".
-  - Not yet: EDIT, printer, COM, CHAIN MERGE, FILES output format (a
-    guess).
+  - Not yet: printer, COM, CHAIN MERGE, FILES output format (a guess),
+    the HELP key's display of the last error line.
   - The booter games in the p1-disk set run: molemole, Adventureland,
     gamepack1, anotgen, gaiflame and uruma were compared screen by screen
     with the real ROM (see "Booter games").
@@ -473,6 +473,52 @@ after CLEAR (one less than at start-up). Games keep code and data above the
 top: anotgen `CLEAR ,&H7FFF` (map tiles at 8000:0000), gaiflame `CLEAR
 ,&H1E00` (machine code at 1E00:0000), uruma `CLEAR ,&H7F00,512,32`
 (flags at 7FFF:0000).
+
+### EDIT
+
+ROM E800:2ACE, with the DISK BASIC module's INT C7h for the ROLL keys. Compared with the real
+ROM (ROM BASIC and DISK BASIC): the argument forms, the screen, ROLL paging past both ends,
+CLR, RUN.
+
+- Protected program: Illegal function call. Argument: a line number, `.`, a label (Undefined
+  label first), or none (= line 0). Other numbers (`1.5`, 65530, which is not crunched as a
+  line number) and `-` give Illegal function call, `&H..` and anything else Syntax error.
+  After the argument only the end of the statement (`:` or end of line) is allowed, else
+  Illegal function call.
+- Then the screen is cleared (CLS through INT 89h) **before** the line is looked up, so
+  `EDIT 15` with no line 15 leaves a clear screen with "Undefined line number".
+- [157A] = [157C] = the line number. The line is listed at column 0 of the row below the window
+  top (the top row itself if the window has one row) and the cursor goes to its start. The
+  rest of the statement line is not executed and there is no "Ok" (jump to the direct-mode
+  input at 2C1); in a program, EDIT ends the program the same way.
+- With the DISK BASIC module present, EDIT mode starts: [448] bit 0800h. It ends with CLR
+  (which clears the screen as always), RUN (2931) or a restart. In ROM BASIC the ROLL keys
+  keep scrolling normally.
+- EDIT mode keys: CLR, ROLL UP and ROLL DOWN end the line input with an event ([44C] 2000h /
+  8000h / 4000h; the ROLL keys do not scroll themselves). The event handler at 151A (when
+  [449] bit 3) clears the bits; CLR leaves EDIT mode, a ROLL key calls INT C7h. Then back
+  to the input without "Ok".
+- INT C7h first collects the line numbers on the screen: every row from the window top to
+  the bottom that starts a logical line (rows that continue the previous one are skipped)
+  and has an ANK digit 1-9 in column 0; the number is read from the digits, skipping
+  spaces, up to the first other character or a 16-bit overflow.
+  - ROLL UP: from the last number backwards, the first one that is an existing line gives
+    the line after it; if none matches, the first line with a larger number than [157A]. No such line: [157A] = FFFFh and the window scrolls up one row (INT 8Bh).
+    Else [157A] = that line. The last row that is not all blanks (word 0020h) is found from
+    the bottom up; the new line goes to the next row (one more if that row continues). If
+    its rows (characters without LFs / columns + 1 + LFs) do not fit, INT 8Bh scrolls the
+    difference and the line goes where INT 8Bh leaves the cursor.
+  - ROLL DOWN: from the first number forward, the first existing line gives the line before
+    it (fallback: the last line with a smaller number than [157A]). None: [157A] = 0 and the window scrolls down one row. Else
+    [157A] = that line, INT 8Bh scrolls down by its row count and it is listed at the top.
+  - The listing ends with CR, the cursor goes back to the start of the new line.
+- INT 8Bh (C4E8), AL rows, AH bit 0 = down: down homes the cursor. Up: with AL above the
+  window height the cursor goes to the window top, else to column 0 below the logical line
+  of the last row with text at or above row (bottom - AL); a blank or [482] counts as empty
+  unless the attribute has bit 10h. If that is the bottom row the window scrolls once more
+  and the cursor stays on it. The plain ROLL UP key (C23D) does the same with one row.
+- Found on the way: a label after the line number and its space (`40 *b`) was not crunched
+  as a label by the emulation; it now is (the ROM's label search skips spaces).
 
 ### Booter games
 
@@ -1616,10 +1662,10 @@ INT 97h = KINPUT (at 04A6). They set a bit in [474] and run the common loop B4BE
 | 18 Ctrl+X | cursor to the end of the logical line (after the last non-blank) |
 | 1C/1D/1E/1F arrows | cursor right/left/up/down (right wraps to next row and scrolls at the bottom; up/down stop at the window); **every cursor key cancels insert mode** |
 | 0A Ctrl+J / LF | insert mode off: mark the row continued, go to next row (scroll); insert mode on: split the line (open a new row, BACC) |
-| 0C CLR (HOME/CLR scan 3Eh) | clear screen (C01F); in EDIT mode ([448]&0800h) instead ends input with [44C]|=2000h |
+| 0C CLR (HOME/CLR scan 3Eh) | clear screen (C01F); in EDIT mode ([448]&0800h) it then also ends input with [44C]|=2000h |
 | 0D RETURN | end input: copy the logical line (CCDB) |
-| F8 ROLL UP | scroll the window up one row (C291), cursor to column 0 below the logical line of the last row with text at or above the second-last window row (the window scrolls once more if that is the bottom row; no text: window top); in EDIT mode end input with [44C]|=8000h |
-| F9 ROLL DOWN | scroll down one row (CF93), cursor to top-left; in EDIT mode [44C]|=4000h |
+| F8 ROLL UP | scroll the window up one row (C291), cursor to column 0 below the logical line of the last row with text at or above the second-last window row (the window scrolls once more if that is the bottom row; no text: window top); in EDIT mode instead (no scroll) end input with [44C]|=8000h |
+| F9 ROLL DOWN | scroll down one row (CF93), cursor to top-left; in EDIT mode instead (no scroll) end input with [44C]|=4000h |
 | FA (scan B5h when [448]&80h) | toggle hex JIS-code entry: the next 4 hex digits (0-9 A-F a-f) form a JIS code; 2121h-7E7Eh inserts that kanji (two cells unless rows 09-0Bh), 00xx inserts an ANK char (20h-7Eh, A0h-DFh as 0Ah-row), anything else = error beep. Not available under KINPUT (474 bit 0040h) |
 | other < 20h | ignored; >= 20h inserted/overwritten at the cursor (B990 -> BB8A: insert shifts the logical line right, extending onto a new continued row and scrolling if needed; in overwrite mode writes and advances) |
 
@@ -2220,12 +2266,12 @@ INT 1Bh error codes 60h-7Fh/80h+ map to 3Dh/3Eh/40h.
 
 ##### 2.2 INT B4h - init, see 1.4. Only caller: E800:0FC2.
 
-##### 2.3 INT C7h (1200:0EF8) [V code, I purpose]
+##### 2.3 INT C7h (1200:0EF8) [V]
 
-Called from E800:1538 (editor key handling when [044D] has bit 6/7: roll keys). It scans text VRAM
-(ES=[1412]=A000h, per-row table at 0060:0314) for line numbers at the start of the screen rows and
-lists the next/previous program line to scroll the program on screen (ROLL UP/DOWN through the
-listing), using INT 89h/8Bh and the cursor variables [0436]/[0438]. Returns IRET.
+Called from E800:1538 (EDIT-mode ROLL key, AL = [044D]: bit 7 ROLL UP, else ROLL DOWN). Sets
+[449] bit 2 while it runs. See "EDIT" (above, in the implementation notes) for the algorithm:
+line numbers read from the rows that start logical lines, [157A] as the fallback, INT 8Bh to
+scroll, the line listed through INT C2h/89h at the cursor, the cursor restored to its start.
 
 ##### 2.4 INT D0h (1400:0008) [V code, I purpose]
 

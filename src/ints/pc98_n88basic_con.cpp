@@ -124,6 +124,16 @@ void con_roll(bool up) {
 	}
 }
 
+/* INT 8Bh: scrolls the window n rows, the cursor as for the ROLL keys */
+void con_scroll_rows(bool up,unsigned int n) {
+	for (unsigned int i=0;i < n;i++) { if (up) scroll_up(); else scroll_down(); }
+	if (!up || n > wbot() - wtop()) { ww(W_CSRY,(uint16_t)wtop()); ww(W_CSRX,0); }
+	else cursor_below_text(wbot() - n);
+}
+
+uint16_t con_cell(unsigned int row,unsigned int col) { return get_cell(row,col); }
+uint8_t con_rowflags(unsigned int row) { return rowflags(row); }
+
 void con_set_cursor_hw(void) {
 	const uint16_t off = (uint16_t)(cell(rw(W_CSRY),rw(W_CSRX)) - 0xA0000);
 	const uint16_t ax = reg_ax,dx = reg_dx;
@@ -554,7 +564,11 @@ static std::string read_back(unsigned int sy,unsigned int sx,unsigned int last) 
 	return out;
 }
 
+bool con_edit_keys = false;
+uint8_t con_edit_key = 0;
+
 bool con_input_line(std::string &line,bool field) {
+	con_edit_key = 0;
 	const unsigned int sy0 = rw(W_CSRY),sx0 = rw(W_CSRX);
 	bool insert = false;
 	if (field && sy0 > wtop()) setrowflags(sy0 - 1,(uint8_t)(rowflags(sy0 - 1) & 0x3F));
@@ -626,6 +640,7 @@ bool con_input_line(std::string &line,bool field) {
 			case 0x0C:
 				con_cls();
 				fy = wtop();
+				if (con_edit_keys) { con_edit_key = c; cursor_hide(); return false; }
 				break;
 			case 0x05:
 				erase_to_end(y,x);
@@ -667,6 +682,8 @@ bool con_input_line(std::string &line,bool field) {
 				beep();
 				break;
 			case 0xF8: case 0xF9:
+				/* EDIT mode: the ROLL keys page through the program instead */
+				if (con_edit_keys) { con_edit_key = c; cursor_hide(); return false; }
 				con_roll(c == 0xF8);
 				if (c == 0xF8 && fy > 0) fy--;
 				break;
