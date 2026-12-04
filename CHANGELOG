@@ -1,4 +1,12 @@
 Next version:
+  - [AI] PC-98: the CON device's escape sequences and control codes follow MS-DOS
+    5.00A IO.SYS: ESC [ m attribute rules, ESC [ H/f with one parameter, finals
+    ignored with more than one parameter, ESC [ s/u saving the attribute,
+    two-digit ESC [ 6 n reports, ESC [ ? 7 h/l line wrap, ESC [ > 3 h/l and
+    CTRL+F6 switching to 20/25 lines, ESC (, ESC E, 0Bh/0Ch cursor up/right,
+    BS to the line above and column 80 after the last column. CTRL+F5
+    hexadecimal input, CTRL+F9, and CTRL+XFER/NFER typing its key string when
+    INT DCh CL=0Fh AX=2 is set. The function key row is filled with spaces.
   - [AI] PC-98: INT DCh and the CON device follow MS-DOS 5.00A IO.SYS (notes in
     PC98-DOS.md): new CL=09h, 0Ah, 0Bh, 0Eh, 11h-15h, 80h-82h functions, CL=0Fh
     AX=2/3/8000h/8002h, the Ctrl+XFER/NFER key (CL=0Ch/0Dh AX=39h/3Ah), data

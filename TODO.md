@@ -256,9 +256,19 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   one physical drive) and 0060:0038h/013Bh with it.
 - The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
   shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
-- The CON driver: compare the escape sequence parser and the special input
-  mode (0060:0106h, Ctrl+F5 hexadecimal input) with IO.SYS; Ctrl+XFER/NFER
-  (key 39h) is stored but CON does not type it when 0060:010Ch bit 1 is set.
+- The CON driver (see PC98-DOS.md, "CON driver"):
+  - the kanji code input mode (Ctrl+XFER/NFER when 0060:010Ch bit 1 is
+    clear, 0060:0106h = FFh) is not emulated;
+  - `ESC [ ? 3 h/l`, `ESC [ ? 5 h/l` and `ESC [ > 3 n` are not emulated;
+  - the background colors used by `ESC [ 40-47 m` when 0060:05D6h bit 0
+    is clear are not emulated;
+  - slow scrolling (Ctrl+F9) only keeps the flag;
+  - 09h moves the cursor in IO.SYS but DOSBox-X writes spaces;
+  - a line feed in column 80 should keep that state;
+  - the prefix quirks are not emulated (`ESC [ >` with a final that does
+    not end the prefix leaves the sequence open in IO.SYS).
+- The DOS kernel's own TAB expansion for INT 21h AH=02h counts columns
+  itself (real MS-DOS) instead of following the cursor (DOSBox-X).
 - The IO.SYS init code (entry 0060:44ECh) was only checked through the work
   area values it leaves; the rest of 0060:0000-01FFh is not set up.
 - The INT entry hook at 0060:014Eh / 3B30h is not emulated.

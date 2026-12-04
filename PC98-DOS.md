@@ -180,6 +180,148 @@ A character key (00-7Eh, A0-DFh) can be made to type a string.
 DOSBox-X keeps the buffer in `bios.cpp` (the real offsets lie inside
 DOSBox-X's own DOS data) and expands keys in `device_CON::Read`.
 
+## CON driver
+
+The output code is at 057D:0A9Ch. 0060:0128h counts the bytes of the
+current escape sequence. Three tables of (character, handler) entries
+select the handler: control codes, the character after ESC, and the
+final character of `ESC [`.
+
+**Control codes**
+
+| Code | Action |
+|---|---|
+| 07h | beep (INT 18h AH=17h/18h) |
+| 08h | cursor left; from column 0 to column 79 of the line above |
+| 09h | to the next multiple of 8 columns; from column 72 on to the next line |
+| 0Ah | line feed, scrolling at the bottom of the scroll range |
+| 0Bh | cursor up, no scrolling |
+| 0Ch | cursor right; from column 79 to the next line |
+| 0Dh | carriage return |
+| 1Ah | clear the screen, home the cursor |
+| 1Bh | ESC |
+| 1Eh | home the cursor |
+
+The column can be 80 after a character in the last column (0060:011Ch).
+The next character goes to the next line, or is dropped when
+0060:0117h is set (`ESC [ ? 7 l`). Moves that change only the line
+(0Ah, 0Bh, `ESC [ A`, `ESC [ B`) keep this state. BS goes to column 79,
+`ESC [ C` does nothing, and `ESC [ D` counts back from 80.
+
+**After ESC**
+
+| Character | Action |
+|---|---|
+| `[` | parameters follow |
+| `=` | two bytes follow: line and column plus 20h |
+| `*` | clear the screen, home the cursor |
+| `(` | one more byte follows; it is ignored |
+| `)` | one more byte follows: `3` graph mode, `0` kanji mode |
+| `D` | line feed |
+| `E` | carriage return and line feed |
+| `M` | cursor up; scrolls down at the top line |
+| other | ends the sequence |
+
+**ESC [ parameters**
+
+- Up to 20 decimal parameters are separated by `;`. A quoted string
+  (`"` or `'`) stores its bytes as parameters (data keys, `p`).
+- `>`, `?` and `=` set a prefix (0060:012Ah = 1, 2, 3).
+- Most finals act only on exactly one parameter: A, B, C, D, J, K, L, M,
+  n, s, u, h, l. With more parameters they do nothing.
+
+| Final | Action |
+|---|---|
+| `A` `B` `C` `D` | move by n (0 = 1), stopping at the screen edge (B: at the scroll range) |
+| `H` `f` | two or more parameters: line;column, 0 and 1 both the first, clamped. One parameter: 0 homes the cursor, other values do nothing |
+| `J` | 0 to the end, 1 from the start, 2 the whole screen and home |
+| `K` | 0 to the end of the line, 1 from the start, 2 the whole line |
+| `L` `M` | insert or delete n lines, then a carriage return |
+| `m` | attribute, see below |
+| `n` | 6: report the position as `ESC [ ll ; cc R`, always two digits each |
+| `s` `u` | parameter 0 only: save or restore the position and the attribute (0060:0126h, 012Bh, 0140h) |
+| `p` | data key (see above) |
+| `h` `l` with `>` | 1 function key row off/on, 3 20/25 lines, 5 cursor off/on |
+| `h` `l` with `?` | 7 line wrap on/off (0060:0117h); 3 and 5 depend on 0060:05D8h/05D6h |
+| `h` `l` without a prefix or with `=` | nothing |
+| `>` 3 `n` | 25 lines on a high-resolution machine |
+
+**ESC [ ... m**
+
+Each `m` builds a new attribute that starts as 01h (visible):
+
+| Parameter | Bits |
+|---|---|
+| 0 | none (it does not reset the earlier parameters) |
+| 1 | all color bits (white) |
+| 2 | 10h |
+| 4 | 08h (underline) |
+| 5 | 02h (blink) |
+| 7 | 04h (reverse) |
+| 8, 16 | clear 01h (secret) |
+| 17-23 | color: red, blue, magenta, green, yellow, cyan, white |
+| 24-29, 38, 39 | color 0 |
+| 30-37 | color (ANSI order) |
+| 40-47 | color and reverse (when 0060:05D6h bit 0 is set) |
+| 48 and up | ignored |
+
+Every parameter above 16 first clears the color bits. Without color
+bits, the color of the erase attribute (0060:0114h) is used. After
+30 or 40 (black), only the low 5 bits are kept. The result goes to
+0060:011Dh and 013Ch.
+
+**20 and 25 lines (`ESC [ > 3 h/l`, Ctrl+F6)**
+
+0060:0113h is 0 for 20 lines. INT 18h AH=0Bh/0Ah changes bit 0 of the
+CRT mode, and AH=11h/12h restores the cursor display from 0060:011Bh.
+The screen is cleared, the function key row redrawn, and the cursor
+homed.
+
+**Input**
+
+- Keys with character code 0 are dispatched on the high nibble of the
+  scan code.
+- **Ctrl+F1-F10 (92h-9Bh):** with 0060:010Ch bit 0 set they type their
+  key strings. Otherwise:
+
+  | Key | Action |
+  |---|---|
+  | Ctrl+F4 | kanji/graph mode |
+  | Ctrl+F5 | hexadecimal input |
+  | Ctrl+F6 | 20/25 lines |
+  | Ctrl+F7 | function key row |
+  | Ctrl+F8 | clear the screen |
+  | Ctrl+F9 | slow scrolling (0060:0118h) |
+
+- **Ctrl+XFER/NFER (B5h/B1h):** with 0060:010Ch bit 1 set it types the
+  key 39h string (0060:2F76h). Otherwise it switches the kanji code
+  input mode on and off (0060:0106h = FFh, handler at 0958h). This needs
+  kanji mode and no kana lock, else it beeps.
+- **Hexadecimal input:** sets 0060:0106h to 1. The next two hexadecimal
+  digits (either case) type one byte. 0060:0106h counts the digits and
+  0060:0109h holds the first. Any other key beeps, ends the mode, and is
+  typed as is. Keys with character code 0 work as usual meanwhile.
+
+**DOSBox-X**
+
+`device_CON` follows all of this except:
+
+- the kanji code input mode;
+- `?3` and `?5`, and `>3n`;
+- the background colors used when 0060:05D6h bit 0 is clear;
+- slow scrolling, where only the flag is kept;
+- a line feed in column 80, which DOSBox-X ends the state for;
+- 09h, which DOSBox-X writes as spaces up to the next tab stop;
+- the prefix quirks: after `>`, `?` or `=`, a final that does not end the
+  prefix leaves the sequence open in IO.SYS.
+
+A test COM file runs about 70 sequences and dumps text VRAM and the work
+area after each group. The screens match except for one case: a TAB
+written with INT 21h AH=02h is expanded by the DOS kernel, from its own
+column count. Key codes put into the BIOS key buffer test the Ctrl+F5,
+F6 and F9 and Ctrl+XFER paths, and give the same bytes and work area
+values.
+
 ## Work area values set at boot (0060:xxxx)
 
 | Offset | Real 5.00A | DOSBox-X |
@@ -194,6 +336,9 @@ DOSBox-X's own DOS data) and expands keys in `device_CON::Read`.
 | 0068h, 0069h | RS-232C mode and speed, from memory switches 1 and 2 | same |
 | 006C-007Bh | DA/UA of drives A:-P: | DOSBox-X's fixed list |
 | 013Ch | display attribute word, E1h | E1h |
+| 013Eh | attribute used for clearing, E1h | E1h |
+| 0117h | line wrap off flag, 00h | 00h |
+| 012Bh, 0140h | `ESC [ s` saved attribute, E1h | E1h |
 
 ## The 1994 IO.SYS (boot144.dsk, "5.00A-H")
 
