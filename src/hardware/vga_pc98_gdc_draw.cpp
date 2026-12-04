@@ -172,6 +172,8 @@ void PC98_GDC_state::prepare(void) {
 
 void PC98_GDC_state::draw_dot(uint16_t x, uint16_t y) {
     uint32_t dpitch = pc98_gdc[GDC_SLAVE].display_pitch;
+    /* with the IM bit (5MHz GDC in 640x400) the memory pitch is half the pitch value, as in the scanout */
+    if (pc98_gdc[GDC_SLAVE].param_ram[3] & 0x40) dpitch >>= 1u;
     uint32_t addr;
     uint16_t dot;
     uint8_t bit;
