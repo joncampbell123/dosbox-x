@@ -337,6 +337,13 @@ imageDiskVFD::imageDiskVFD(FILE *imgFile, const char *imgName, uint32_t imgSizeK
                 }
             }
 
+            /* with a 128 bytes/sector boot track (26 x 128 FM on 2HD) the sectors/track and the
+             * heads are probed on track 1, where the sectors have the size found above */
+            uint8_t probe_track = 0;
+            ent = findSector(/*head*/0,/*track*/0,/*sector*/1,~0U);
+            if (ent != NULL && sector_size != 0 && ent->getSectorSize() != sector_size)
+                probe_track = 1;
+
             uint8_t i;
             if (sector_size != 0) {
                 i=0;
@@ -344,9 +351,9 @@ imageDiskVFD::imageDiskVFD(FILE *imgFile, const char *imgName, uint32_t imgSizeK
                     const diskGeo &diskent = DiskGeometryList[i];
 
                     if (diskent.bytespersect == sector_size) {
-                        ent = findSector(0,0,diskent.secttrack);
+                        ent = findSector(0,probe_track,diskent.secttrack);
                         if (ent != NULL) {
-                            LOG_MSG("VFD disk probe: %u/%u/%u exists",0,0,diskent.secttrack);
+                            LOG_MSG("VFD disk probe: %u/%u/%u exists",0,probe_track,diskent.secttrack);
                             if (sectors < diskent.secttrack)
                                 sectors = diskent.secttrack;
                         }
@@ -375,10 +382,28 @@ imageDiskVFD::imageDiskVFD(FILE *imgFile, const char *imgName, uint32_t imgSizeK
             }
 
             if (sector_size != 0 && sectors != 0 && cylinders != 0) {
-                ent = findSector(1,0,sectors);
+                ent = findSector(1,probe_track,sectors);
                 if (ent != NULL) {
-                    LOG_MSG("VFD disk probe: %u/%u/%u exists",1,0,sectors);
+                    LOG_MSG("VFD disk probe: %u/%u/%u exists",1,probe_track,sectors);
                     heads = 2;
+                }
+            }
+
+            /* formats not in the geometry list (N88-BASIC 2HD 26 x 256, 2DD 16 x 256): take the
+             * geometry from the sector table itself */
+            if (sector_size != 0 && sectors == 0) {
+                unsigned int maxsec = 0,maxtrack = 0;
+                bool head1 = false;
+                for (const auto &d : dents) {
+                    if (d.track == 0xFF || d.getSectorSize() != sector_size) continue;
+                    if (d.track == probe_track && d.head == 0 && d.sector > maxsec) maxsec = d.sector;
+                    if (d.track > maxtrack) maxtrack = d.track;
+                    if (d.head == 1) head1 = true;
+                }
+                if (maxsec != 0) {
+                    sectors = maxsec;
+                    cylinders = maxtrack + 1;
+                    heads = head1 ? 2 : 1;
                 }
             }
 
