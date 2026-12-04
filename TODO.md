@@ -261,6 +261,4 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   (key 39h) is stored but CON does not type it when 0060:010Ch bit 1 is set.
 - The IO.SYS init code (entry 0060:44ECh) was only checked through the work
   area values it leaves; the rest of 0060:0000-01FFh is not set up.
-- The 1994 IO.SYS on boot144.dsk (product 0105h, revision 05h) has not been
-  compared function by function.
 - The INT entry hook at 0060:014Eh / 3B30h is not emulated.

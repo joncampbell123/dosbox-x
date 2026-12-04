@@ -195,6 +195,75 @@ DOSBox-X's own DOS data) and expands keys in `device_CON::Read`.
 | 006C-007Bh | DA/UA of drives A:-P: | DOSBox-X's fixed list |
 | 013Ch | display attribute word, E1h | E1h |
 
+## The 1994 IO.SYS (boot144.dsk, "5.00A-H")
+
+The three system files have the same size as the 1992 ones and differ only
+in a few patched places. Most patches are jumps into zero padding.
+
+**Version and revision**
+
+- 0060:0020h/0022h are 0105h/05h (1992: 0104h/04h).
+- The sign-on in IO.SYS and in COMMAND.COM says "5.00A-H".
+
+**Init: stack**
+
+- The init entry sets SP to FFFEh instead of FFFFh.
+
+**Init: ROM check removed**
+
+- The 1992 init calls a routine at 5EB0h. It compares BIOS ROM strings
+  ("Copyright (C) 1983 by NEC Corporation" at E800:0DD8h/0DE2h, code
+  bytes at F520:018Eh and FD80:17C0h, and F000h/F400h:0000h) with copies
+  in IO.SYS.
+- In that build every outcome returns without doing anything.
+- 1994 replaces the call with NOPs and points the dead fall-through at
+  other code.
+
+**Init: text display on PC-9821**
+
+- 1992 starts the text display with INT 18h AH=0Ch.
+- 1994 first checks for a PC-9821 BIOS: normal mode, word F8E8:0000h =
+  2198h and F8E8:0005h bit 6 set. If found, it calls INT 18h AH=0Dh
+  (text display off) instead.
+
+**Init: large hard disk fixes**
+
+- The partition start computation was cylinder * heads + head, then
+  * sectors + sector. The second MUL dropped the high word of the first
+  product. It is now cylinder * (heads * sectors) + head * sectors +
+  sector, kept in 32 bits.
+- A `MOV BX,100h / DIV BX` now clears DX first.
+- A 32-bit by 16-bit `DIV` that could overflow is replaced by a 32-bit
+  division by repeated subtraction (0060:3CB8h).
+
+**Kernel: floppy DA/UA by media**
+
+- For drives with flag 10h at 0060:2CBBh (dual-mode floppy drives), the
+  floppy request path now picks the DA by the media descriptor and the
+  interface mode from port BEh bit 0. The unit from 2CBAh is ORed in and
+  the result stored in 0060:1771h.
+
+| BEh bit 0 | Media | DA |
+|---|---|---|
+| 1 | FBh, or F9h with 1440 sectors (720 KB) | 10h |
+| 1 | F0h (1.44 MB) | 30h |
+| 1 | others | 90h |
+| 0 | 01h, FEh, 02h, or F9h with 2400 sectors | F0h |
+| 0 | others | 70h |
+
+**MSDOS.SYS: Shift-JIS fix**
+
+- A loop that steps back over letters and digits (MSDOS.SYS offset
+  164Ch-1675h) now first checks whether the byte before is a Shift-JIS
+  lead byte. If so, it treats the pair as one character instead of
+  testing the trail byte on its own.
+
+**INT DCh**
+
+- The INT DCh test gives the same results as the 1992 IO.SYS except for
+  CL=12h and CL=15h (the product number and revision).
+- DOSBox-X keeps reporting the 1992 values (0104h/04h).
+
 ## Comparison test
 
 A test COM file calls every INT DCh function above and writes the
