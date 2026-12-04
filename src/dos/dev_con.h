@@ -50,6 +50,7 @@ uint16_t PC98_DataKeyAdd(const uint8_t *rec);
 void PC98_GetVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetShiftVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetCtrlFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
+void PC98_GetCtrlXferKeyEscape(size_t &len,unsigned char buf[16]);
 void PC98_GetCtrlVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 
 ShiftJISDecoder con_sjis;
@@ -528,30 +529,13 @@ private:
                     void pc98_toggle_char_mode(void);
                     pc98_toggle_char_mode();
                 }
+                else if (code == 0x96) {// CTRL+F5   Hexadecimal input           HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
+                    /* the next two hexadecimal digits typed become one input byte (see Read) */
+                    real_writeb(0x60,0x106,0x01);
+                }
                 else if (code == 0x97) {// CTRL+F6   Toggle 20/25-line text      HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
-                    /* toggle the bit and change the text layer */
-                    {
-                        uint8_t b = real_readb(0x60,0x113);
-                        real_writeb(0x60,0x113,b ^ 1);
-
-                        reg_ah = 0x0A; /* Set CRT mode */
-                        reg_al = b;
-                        CALLBACK_RunRealInt(0x18);
-
-                        reg_ah = 0x11; /* show cursor (Func 0x0A hides the cursor) */
-                        CALLBACK_RunRealInt(0x18);
-                    }
-
-                    /* clear the screen */
-                    {
-                        uint8_t page = real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
-
-                        /* it also redraws the function key row */
-                        update_pc98_function_row(pc98_function_row_mode,true);
-
-                        INT10_ScrollWindow(0,0,255,255,0,ansi.attr,page);
-                        Real_INT10_SetCursorPos(0,0,page);
-                    }
+                    /* the same as ESC [ > 3 h / l, the other way round from the current mode */
+                    PC98_SetConsoleLines((real_readb(0x60,0x113) & 0x01) != 0);
                 }
                 else if (code == 0x98) {// CTRL+F7   Toggle function key row     HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
                     void pc98_function_row_user_toggle(void);
@@ -566,6 +550,20 @@ private:
                     INT10_ScrollWindow(0,0,255,255,0,ansi.attr,page);
                     Real_INT10_SetCursorPos(0,0,page);
                     ClearAnsi();
+                }
+                else if (code == 0x9A) {// CTRL+F9   Toggle the scroll mode      HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
+                    /* IO.SYS scrolls slowly (smooth scrolling) when 0060:0118h is set; only the flag is kept here */
+                    real_writeb(0x60,0x118,real_readb(0x60,0x118) ^ 0x01);
+                }
+                break;
+
+            case 0xB1: // Control+NFER
+            case 0xB5: // Control+XFER
+                /* With INT DCh CL=0Fh AX=2 (0060:010Ch bit 1) the key types its string (INT DCh key 0039h).
+                 * Otherwise IO.SYS switches its kanji code input mode on and off, which is not emulated. */
+                if (real_readb(0x60,0x10C) & 0x02) {
+                    PC98_GetCtrlXferKeyEscape(/*&*/esclen,dev_con_readbuf); dev_con_pos=0; dev_con_max=esclen;
+                    return (dev_con_max != 0)?true:false;
                 }
                 break;
 
@@ -1158,6 +1156,34 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
                     reg_ax = oldax;
                     return false;
                 }
+                break;
+            }
+
+            if (IS_PC98_ARCH && (real_readb(0x60,0x106) == 0x01 || real_readb(0x60,0x106) == 0x02)) {
+                /* Ctrl+F5 hexadecimal input: 0060:0106h counts the digits, 0060:0109h holds the first.
+                 * Two digits type one byte. Any other key beeps, ends the mode and is typed as is. */
+                const uint8_t c = reg_al;
+                unsigned int digit;
+
+                if (c >= '0' && c <= '9') digit = c - '0';
+                else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10u;
+                else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10u;
+                else digit = 0x100;
+
+                if (digit == 0x100) {
+                    Real_INT10_TeletypeOutputAttr(7,ansi.attr,true);
+                    real_writeb(0x60,0x106,0x00);
+                }
+                else if (real_readb(0x60,0x106) == 0x01) {
+                    real_writeb(0x60,0x109,(uint8_t)(digit << 4u));
+                    real_writeb(0x60,0x106,0x02);
+                    continue;
+                }
+                else {
+                    reg_al = real_readb(0x60,0x109) | (uint8_t)digit;
+                    real_writeb(0x60,0x106,0x00);
+                }
+                data[count++]=reg_al;
                 break;
             }
 

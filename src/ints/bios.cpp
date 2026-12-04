@@ -3589,6 +3589,10 @@ void PC98_GetCtrlFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned 
     PC98_GetFuncKeyEscape(len,buf,i,pc98_func_key_ctrl);
 }
 
+void PC98_GetCtrlXferKeyEscape(size_t &len,unsigned char buf[16]) {
+    PC98_GetFuncKeyEscape(len,buf,1,&pc98_ctrl_xfer_key);
+}
+
 void PC98_GetVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i) {
     PC98_GetVFKeyEscape(len,buf,i,pc98_vfunc_key);
 }
