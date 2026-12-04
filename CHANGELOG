@@ -5,6 +5,10 @@ Next version:
   - [AI] VFD floppy images whose track 0 has a different sector size than the rest
     (N88-BASIC 2HD: 128 bytes on track 0, 256 elsewhere) get their geometry from
     track 1, or from the sector table when the format is not in the geometry list.
+  - [AI] PC-98 LIO: GSCREEN with display FFh keeps the current display settings, GROLL
+    (INT AEh) is implemented, GCIRCLE arcs are drawn per dot between the start and end
+    angles and filled as sectors, and the GVIEW border goes one dot outside the view,
+    as with the LIO in the ROM.
   - [AI] PC-98 GDC: drawing uses half the pitch when the slave GDC's IM bit is set
     (5MHz mode).
   - [AI] PC-98: INT 18h AH=42h as in a PC-9821 BIOS ROM: with INT 18h AH=30h/31h (0597h

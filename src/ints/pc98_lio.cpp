@@ -1,5 +1,7 @@
 // LIO drawing is implementation based on Neko Project II
 //
+#include <vector>
+
 #include "dosbox.h"
 #include "mem.h"
 #include "cpu.h"
@@ -9,6 +11,7 @@
 #include "pc98_gdc.h"
 #include "pc98_gdc_const.h"
 #include <string.h>
+#include <math.h>
 #include <queue>
 
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
@@ -484,11 +487,13 @@ uint8_t PC98_BIOS_LIO_GSCREEN() {
     }
     disp = real_readb(seg, off + 3);
     if(disp == 0xff) {
+        /* unchanged: keep the current plane and display bank (as the LIO in the BIOS ROM does) */
         if(screen_mode != lio_work.screen_mode) {
             lio_work.plane = 1;
             lio_work.disp = 0;
-            disp = 0;
         }
+        plane = lio_work.plane;
+        disp = lio_work.disp;
     } else {
         plane = disp & ((2 << color_bit) - 1);
         disp >>= (color_bit + 1);
@@ -562,7 +567,17 @@ uint8_t PC98_BIOS_LIO_GVIEW() {
     }
     palette = real_readb(seg, off + 9);
     if(palette != 0xff) {
-        lio_glineb(lio_work.view_x1, lio_work.view_y1, lio_work.view_x2, lio_work.view_y2, palette, 0xffff);
+        /* the border goes one dot outside the view (N88-BASIC ROM LIO), clipped to the screen */
+        const int sx1 = lio_draw.x1, sy1 = lio_draw.y1, sx2 = lio_draw.x2, sy2 = lio_draw.y2;
+        lio_draw.x1 = 0;
+        lio_draw.y1 = 0;
+        lio_draw.x2 = 639;
+        lio_draw.y2 = (lio_work.screen_mode < 2) ? 199 : 399;
+        lio_glineb(lio_work.view_x1 - 1, lio_work.view_y1 - 1, lio_work.view_x2 + 1, lio_work.view_y2 + 1, palette, 0xffff);
+        lio_draw.x1 = sx1;
+        lio_draw.y1 = sy1;
+        lio_draw.x2 = sx2;
+        lio_draw.y2 = sy2;
     }
     lio_write_parameter();
 
@@ -753,8 +768,29 @@ static void lio_set_tile(uint16_t seg, uint16_t off, int count) {
     }
 }
 
+/* arc limits for GCIRCLE: angles of the start and end points, counter-clockwise from the
+ * positive x axis with y pointing up */
+static bool lio_arc_on = false;
+static double lio_arc_start = 0, lio_arc_end = 0;
+static short lio_arc_cx = 0, lio_arc_cy = 0;
+
+static double lio_angle(int dx, int dy) {
+    double a = atan2((double)-dy, (double)dx);
+    if(a < 0) a += 2 * M_PI;
+    return a;
+}
+
+static bool lio_in_arc(int x, int y) {
+    if(!lio_arc_on) return true;
+    if(x == lio_arc_cx && y == lio_arc_cy) return true;
+    const double a = lio_angle(x - lio_arc_cx, y - lio_arc_cy);
+    if(lio_arc_start <= lio_arc_end) return a >= lio_arc_start && a <= lio_arc_end;
+    return a >= lio_arc_start || a <= lio_arc_end;
+}
+
 static void lio_circle_pset(short x, short y, uint8_t palette)
 {
+    if(!lio_in_arc(x, y)) return;
     if(x >= lio_draw.x1 && x <= lio_draw.x2 && y >= lio_draw.y1 && y <= lio_draw.y2) {
         lio_draw.paint_work[x + y * 640] = 1;
         lio_pset(x, y, palette);
@@ -803,32 +839,6 @@ static void lio_circle_fill(short cx, short cy, short my, short py, uint8_t flag
     }
 }
 
-static int lio_circle_dir(int cx, int cy, int sx, int sy)
-{
-    if(sy > cy) {
-        if(sx > cx) {
-            return 1;
-        } else if(sx < cx) {
-            return 3;
-        } else {
-            return 2;
-        }
-    } else if(sy < cy) {
-        if(sx > cx) {
-            return 7;
-        } else if(sx < cx) {
-            return 5;
-        } else {
-            return 6;
-        }
-    } else {
-        if(sx > cx) {
-            return 0;
-        }
-    }
-    return 4;
-}
-
 uint8_t PC98_BIOS_LIO_GCIRCLE() {
     uint16_t seg = SegValue(ds);
     uint16_t off = reg_bx;
@@ -858,21 +868,17 @@ uint8_t PC98_BIOS_LIO_GCIRCLE() {
     ex = real_readw(seg, off + 0x0e);
     ey = real_readw(seg, off + 0x10);
     memset(draw_flag, 1, sizeof(draw_flag));
-    if(flag & 0x1f) {
-        LOG_MSG("LIO GCIRCLE not support flags: %02x", flag);
-        if((flag & 5) == 5) {
-            int sdir, edir;
-            sdir = lio_circle_dir(cx, cy, sx, sy);
-            edir = lio_circle_dir(cx, cy, ex, ey);
-            if(sdir == edir && (flag & 0x10)) {
-                lio_pset(sx, sy, palette);
-                return LIO_SUCCESS;
-            }
-            while(sdir != edir) {
-                draw_flag[sdir++] = 0;
-                if(sdir >= 8) sdir = 0;
-            }
-        }
+    /* arcs: the caller passes the start and end points (1 = start given, 4 = end given,
+     * 10h = start and end are the same angle) */
+    lio_arc_on = (flag & 0x05) != 0;
+    lio_arc_cx = cx;
+    lio_arc_cy = cy;
+    lio_arc_start = (flag & 0x01) ? lio_angle(sx - cx, sy - cy) : 0;
+    lio_arc_end = (flag & 0x04) ? lio_angle(ex - cx, ey - cy) : 2 * M_PI;
+    if((flag & 0x05) == 0x05 && (flag & 0x10)) {
+        lio_arc_on = false;
+        lio_pset(sx, sy, palette);
+        return LIO_SUCCESS;
     }
     count = real_readb(seg, off + 0x12);
     if(lio_draw.paint_work == NULL) {
@@ -939,6 +945,22 @@ uint8_t PC98_BIOS_LIO_GCIRCLE() {
         lio_circle_fill(cx, cy, cy - ry, -1, flag, count);
         lio_circle_fill(cx, cy + 1, cy + ry, 1, flag, count);
     }
+    else if((flag & 0x60) && rx > 0 && ry > 0) {
+        /* filled sector */
+        for(int fy = cy - ry ; fy <= cy + ry ; fy++) {
+            for(int fx = cx - rx ; fx <= cx + rx ; fx++) {
+                const double ux = (double)(fx - cx) / rx, uy = (double)(fy - cy) / ry;
+                if(ux * ux + uy * uy > 1.0 || !lio_in_arc(fx, fy)) continue;
+                if(fx < lio_draw.x1 || fx > lio_draw.x2 || fy < lio_draw.y1 || fy > lio_draw.y2) continue;
+                if(flag & 0x40) {
+                    lio_pset(fx, fy, paint_tile[(fy % count) * 8 + fx % 8]);
+                } else {
+                    lio_pset(fx, fy, count);
+                }
+            }
+        }
+    }
+    lio_arc_on = false;
 
     paint_tile.clear();
     return LIO_SUCCESS;
@@ -1665,6 +1687,56 @@ uint8_t PC98_BIOS_LIO_GGET() {
         }
         gt.addr += 80;
     } while(--y2);
+    return LIO_SUCCESS;
+}
+
+/* GROLL: scroll the whole page (not limited to the view). +0 dy (positive moves the picture
+ * up), +2 dx in dots (whole bytes, positive moves the picture left), +4 = 1 to
+ * fill the uncovered area with the background colour (otherwise colour 0). */
+uint8_t PC98_BIOS_LIO_GROLL() {
+    uint16_t seg = SegValue(ds);
+    uint16_t off = reg_bx;
+
+    lio_updatedraw();
+
+    const short dy = (short)real_readw(seg, off);
+    const short dx = (short)real_readw(seg, off + 2);
+    const bool clear = real_readb(seg, off + 4) == 1;
+    const int lines = (lio_work.screen_mode < 2) ? 200 : 400;
+
+    if(dy >= lines || dy <= -lines || dx > 639 || dx < -639) {
+        return LIO_ILLEGALFUNC;
+    }
+    /* bytes to move, rounded toward zero; for dx < 0 the BIOS clears the columns rounded up
+     * (dx = -61 moves the picture right by 56 dots and clears the leftmost 64) */
+    const int bx = (dx < 0) ? -((-dx) >> 3) : (dx >> 3);
+    const int lclear = (dx < 0) ? (((-dx) + 7) >> 3) : 0;
+    const uint8_t colour = clear ? lio_work.back_color : 0;
+    PhysPt base = 0;
+    if(lio_draw.flag & LIODRAW_UPPER) {
+        base = 16000;
+    }
+
+    std::vector<uint8_t> page((size_t)lines * 80u);
+    for(uint8_t p = 0 ; p < lio_draw.planes ; p++) {
+        const PhysPt pa = lio_base[p] + base;
+        const uint8_t fill = (colour & (1u << p)) ? 0xff : 0x00;
+        MEM_BlockRead(pa, page.data(), page.size());
+        std::vector<uint8_t> out(page.size(), fill);
+        for(int y = 0 ; y < lines ; y++) {
+            const int sy = y + dy;
+            if(sy < 0 || sy >= lines) continue;
+            for(int x = 0 ; x < 80 ; x++) {
+                const int sx = x + bx;
+                if(sx < 0 || sx >= 80) continue;
+                out[(size_t)y * 80u + (size_t)x] = page[(size_t)sy * 80u + (size_t)sx];
+            }
+        }
+        for(int y = 0 ; y < lines ; y++) {
+            for(int x = 0 ; x < lclear ; x++) out[(size_t)y * 80u + (size_t)x] = fill;
+        }
+        MEM_BlockWrite(pa, out.data(), out.size());
+    }
     return LIO_SUCCESS;
 }
 

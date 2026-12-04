@@ -7046,6 +7046,7 @@ extern uint8_t PC98_BIOS_LIO_GCIRCLE();
 extern uint8_t PC98_BIOS_LIO_GPAINT1();
 extern uint8_t PC98_BIOS_LIO_GPAINT2();
 extern uint8_t PC98_BIOS_LIO_GGET();
+extern uint8_t PC98_BIOS_LIO_GROLL();
 extern uint8_t PC98_BIOS_LIO_GPUT1();
 extern uint8_t PC98_BIOS_LIO_GPUT2();
 extern uint8_t PC98_BIOS_LIO_GPOINT2();
@@ -7100,8 +7101,8 @@ static Bitu PC98_BIOS_LIO(void) {
             ret = PC98_BIOS_LIO_GPUT2();
             break;
         case 0xAE: // GROLL
-            call_name = "GROLL";
-            goto unknown;
+            ret = PC98_BIOS_LIO_GROLL();
+            break;
         case 0xAF: // GPOINT2
             ret = PC98_BIOS_LIO_GPOINT2();
             break;
