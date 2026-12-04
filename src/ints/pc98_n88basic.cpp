@@ -129,7 +129,7 @@ enum : uint8_t {
 	TK_LOAD = 0xB1, TK_SAVE = 0xD3, TK_MERGE = 0xB5, TK_CHAIN = 0x8B, TK_COMMON = 0x8A,
 	TK_BLOAD = 0x82, TK_BSAVE = 0x81, TK_KILL = 0xAA, TK_NAME = 0xB8, TK_FILES = 0xA0,
 	TK_OPEN = 0xBB, TK_FIELD = 0x9F, TK_LSET = 0xB2, TK_RSET = 0xCC, TK_WRITE = 0xE2,
-	TK_HELP = 0xA6, TK_COM = 0x8C,
+	TK_HELP = 0xA6, TK_COM = 0x8C, TK_DSKO = 0x97,
 	OP_GT = 0xF0, OP_EQ = 0xF1, OP_LT = 0xF2, OP_ADD = 0xF3, OP_SUB = 0xF4, OP_MUL = 0xF5,
 	OP_DIV = 0xF6, OP_POW = 0xF7, OP_AND = 0xF8, OP_OR = 0xF9, OP_XOR = 0xFA, OP_EQV = 0xFB,
 	OP_IMP = 0xFC, OP_MOD = 0xFD, OP_IDIV = 0xFE
@@ -145,7 +145,7 @@ enum : uint8_t {
 	FN_MKD = 0x31, FN_OCT = 0x33, FN_POS = 0x34, FN_PEEK = 0x35, FN_RIGHT = 0x36, FN_RND = 0x37,
 	FN_SGN = 0x39, FN_SQR = 0x3A, FN_SIN = 0x3B, FN_STR = 0x3C, FN_STRING = 0x3D, FN_SPACE = 0x3E,
 	FN_TAN = 0x3F, FN_VAL = 0x40, FN_FRE = 0x42, FN_VARPTR = 0x43, FN_INPUTS = 0x44,
-	FN_EOF = 0x21, FN_LOF = 0x2E, FN_LOC = 0x2B, FN_DSKF = 0x1D, FN_PEN = 0x03
+	FN_EOF = 0x21, FN_LOF = 0x2E, FN_LOC = 0x2B, FN_DSKF = 0x1D, FN_PEN = 0x03, FN_DSKI = 0x41
 };
 
 static const Keyword *find_token(uint8_t token,bool function) {
@@ -273,6 +273,7 @@ static void text_move(uint16_t dst,uint16_t src,uint16_t n) {
 }
 
 static void clear_vars(void);
+static void field0_forget(void);
 
 /* insert, replace or delete (empty tokens) line n */
 static void store_line(uint16_t n,const std::vector<uint8_t> &tokens) {
@@ -1059,6 +1060,7 @@ static void clear_vars(void) {
 	wb(W_INERR,0);
 	ww(W_ONERROR,0);
 	cont_ok = false;
+	field0_forget();
 	for (uint16_t o=W_TRAPS;o < W_TRAPS + 0x44;o += 4) { wb(o,0x80); wb((uint16_t)(o + 1),0); ww((uint16_t)(o + 2),0); }
 	/* RANDOMIZE with the start-up value */
 	ww(W_RNDSEED,0x2471);
@@ -1442,6 +1444,7 @@ static Value kanji_function(uint8_t fn);
 struct OpenFile;
 static Value file_function(uint8_t fn);
 static Value fn_dskf(void);
+static Value fn_dski(void);
 static OpenFile &open_file_number(int n);
 static std::string input_file_chars(OpenFile &f,unsigned int n);
 
@@ -1606,6 +1609,7 @@ static Value function(uint8_t fn) {
 			return kanji_function(fn);
 		case FN_EOF: case FN_LOF: case FN_LOC: return file_function(fn);
 		case FN_DSKF: return fn_dskf();
+		case FN_DSKI: return fn_dski();
 		case FN_VIEW: {
 			const int16_t n = to_int16(arg_num());
 			if (n < 0 || n > 3) throw BasicError(E_ILLFUNC);
@@ -3040,6 +3044,8 @@ static void stmt_clear(void) {
 	clear_vars();
 }
 
+static void set_var_in_place(const VarRef &r,const std::string &old,const std::string &v);
+
 static void stmt_mid_assign(void) {
 	expect('(');
 	VarRef r = var_ref();
@@ -3056,8 +3062,9 @@ static void stmt_mid_assign(void) {
 	if (p > s.size()) throw BasicError(E_ILLFUNC);
 	n = std::min<unsigned int>(n,(unsigned int)rep.size());
 	n = std::min<unsigned int>(n,(unsigned int)(s.size() - (p - 1)));
+	const std::string old = s;
 	s.replace(p - 1,n,rep.substr(0,n));
-	set_var(r,Value::Str(s));
+	set_var_in_place(r,old,s);	/* changes the string where it is, also in a FIELD buffer */
 }
 
 static void stmt_delete(void) {
@@ -3589,6 +3596,54 @@ struct OpenFile {
 };
 
 static OpenFile files_tab[16];
+
+/* file number 0: the sector buffer of DSKI$ and DSKO$. It is always there for FIELD #0, also
+ * in ROM BASIC; DSKI$ reads into it and DSKO$ writes it (the module's FCB at [050A]). */
+static OpenFile fcb0;
+
+static OpenFile &field0(void) {
+	if (!fcb0.open) {
+		fcb0.open = true;
+		fcb0.mode = 'R';
+		fcb0.reclen = 256;
+		fcb0.recbuf.assign(256,0x00);
+	}
+	return fcb0;
+}
+
+/* the variables go away with CLEAR, RUN and NEW; the buffer stays */
+static void field0_forget(void) { fcb0.fields.clear(); }
+
+/* In the ROM a FIELD variable's descriptor points into the buffer until the variable is
+ * assigned some other way (LET, INPUT ...). A variable that no longer holds the buffer's
+ * bytes is taken to be detached: GET and DSKI$ leave it alone, LSET/RSET only change it. */
+static bool field_attached(const OpenFile &f,const OpenFile::Field &fl,const std::string &value) {
+	return value.size() == fl.width && memcmp(value.data(),f.recbuf.data() + fl.at,fl.width) == 0;
+}
+
+/* LSET, RSET and the MID$ statement change a string where it is: a field variable still in its
+ * buffer changes the buffer (v has the length of old) */
+static void set_var_in_place(const VarRef &r,const std::string &old,const std::string &v) {
+	for (unsigned int i=0;i < 16;i++) {
+		OpenFile &f = (i == 0) ? fcb0 : files_tab[i];
+		if (!f.open) continue;
+		for (auto &fl : f.fields)
+			if (fl.ref.seg == r.seg && fl.ref.off == r.off && field_attached(f,fl,old))
+				memcpy(f.recbuf.data() + fl.at,v.data(),v.size());
+	}
+	set_var(r,Value::Str(v));
+}
+
+/* new buffer contents: the attached variables follow */
+static void field_reload(OpenFile &f,const uint8_t *data) {
+	std::vector<bool> attached;
+	for (auto &fl : f.fields) attached.push_back(field_attached(f,fl,get_var(fl.ref).s));
+	memcpy(f.recbuf.data(),data,f.reclen);
+	for (size_t i=0;i < f.fields.size();i++) {
+		const OpenFile::Field &fl = f.fields[i];
+		if (attached[i]) set_var(fl.ref,Value::Str(std::string((const char*)f.recbuf.data() + fl.at,fl.width)));
+	}
+}
 static OpenFile *out_file = nullptr;	/* PRINT # / WRITE # target */
 static bool common_seen = false;
 
@@ -4017,7 +4072,7 @@ static void stmt_open(void) {
 			while (len > 0 && d.data[len - 1] == 0x00) len--;
 			nf.data.assign(d.data.begin(),d.data.begin() + (long)len);
 		}
-		nf.recbuf.assign(reclen,0x20);
+		nf.recbuf.assign(reclen,0x00);	/* zero filled, as in the ROM */
 	}
 	if (mode == 'O' || mode == 'A') {
 		FileData empty;
@@ -4037,7 +4092,8 @@ static void stmt_close(void) {
 
 /* FIELD [#]n, w AS v$, ... */
 static void stmt_field(void) {
-	OpenFile &f = open_file_number(parse_file_number());
+	const int n = parse_file_number();
+	OpenFile &f = (n == 0) ? field0() : open_file_number(n);
 	if (f.mode != 'R') throw BasicError(E_BAD_FILENUM);
 	unsigned int at = 0;
 	while (accept(',')) {
@@ -4064,14 +4120,7 @@ static void stmt_lrset(bool right) {
 	if (v.size() > w) v.resize(w);
 	else if (right) v = std::string(w - v.size(),' ') + v;
 	else v.resize(w,' ');
-	set_var(r,Value::Str(v));
-	/* a field variable: the record buffer follows */
-	for (unsigned int i=1;i < 16;i++) {
-		for (auto &fl : files_tab[i].fields) {
-			if (fl.ref.seg == r.seg && fl.ref.off == r.off && files_tab[i].open)
-				memcpy(files_tab[i].recbuf.data() + fl.at,v.data(),std::min((size_t)fl.width,v.size()));
-		}
-	}
+	set_var_in_place(r,old,v);
 }
 
 /* GET/PUT [#]n[,record] */
@@ -4087,17 +4136,15 @@ static void stmt_getput(bool put) {
 	end_of_statement();
 	const size_t o = (size_t)(rec - 1) * f.reclen;
 	if (put) {
-		for (auto &fl : f.fields) {
-			const std::string s = get_var(fl.ref).s;
-			for (unsigned int k=0;k < fl.width;k++) f.recbuf[fl.at + k] = k < s.size() ? (uint8_t)s[k] : 0x20;
-		}
+		/* the buffer as it is: LSET, RSET and MID$ have put the field variables there */
 		if (f.data.size() < o + f.reclen) f.data.resize(o + f.reclen,0x00);
 		memcpy(f.data.data() + o,f.recbuf.data(),f.reclen);
 		f.dirty = true;
 	}
 	else {
-		for (unsigned int k=0;k < f.reclen;k++) f.recbuf[k] = (o + k < f.data.size()) ? f.data[o + k] : 0x00;
-		for (auto &fl : f.fields) set_var(fl.ref,Value::Str(std::string((const char*)f.recbuf.data() + fl.at,fl.width)));
+		std::vector<uint8_t> rec(f.reclen);
+		for (unsigned int k=0;k < f.reclen;k++) rec[k] = (o + k < f.data.size()) ? f.data[o + k] : 0x00;
+		field_reload(f,rec.data());
 	}
 	f.record = rec;
 }
@@ -4237,6 +4284,45 @@ static Value fn_dskf(void) {
 	unsigned int free_cl = 0;
 	fs_list(d,items,free_cl);
 	return Value::Int((int16_t)free_cl);
+}
+
+/* drive, surface, track, sector of DSKI$ and DSKO$ (module 1200:0E90): the drive is selected
+ * and mounted before the rest is read; surface and sector must fit in a byte */
+static void sector_args(int &drive,unsigned int &surface,unsigned int &track,unsigned int &sector) {
+	drive = eval_int();
+	fs_sector_drive(drive);
+	expect(',');
+	int v = eval_int();
+	if (v < 0 || v > 255) throw BasicError(E_ILLFUNC);
+	surface = (unsigned int)v;
+	expect(',');
+	track = (uint16_t)eval_int();
+	expect(',');
+	v = eval_int();
+	if (v < 0 || v > 255) throw BasicError(E_ILLFUNC);
+	sector = (unsigned int)v;
+}
+
+/* DSKI$(drive,surface,track,sector): the sector into the #0 buffer, its first 255 bytes */
+static Value fn_dski(void) {
+	if (!fs_sectors_available()) throw BasicError(E_FEATURE);
+	expect('(');
+	int drive; unsigned int surface,track,sector;
+	sector_args(drive,surface,track,sector);
+	OpenFile &f = field0();
+	uint8_t buf[256];
+	fs_sector_io(drive,surface,track,sector,buf,false);
+	field_reload(f,buf);
+	expect(')');
+	return Value::Str(std::string((const char*)buf,255));
+}
+
+/* DSKO$ drive,surface,track,sector: writes the #0 buffer (filled with FIELD #0 and LSET/RSET) */
+static void stmt_dsko(void) {
+	if (!fs_sectors_available()) throw BasicError(E_FEATURE);
+	int drive; unsigned int surface,track,sector;
+	sector_args(drive,surface,track,sector);
+	fs_sector_io(drive,surface,track,sector,field0().recbuf.data(),true);
 }
 
 static OpenFile *out_file_ptr(void) { return out_file; }
@@ -4944,6 +5030,7 @@ static void exec_statement(void) {
 		case TK_OPEN: stmt_open(); break;
 		case TK_CLOSE: stmt_close(); break;
 		case TK_FIELD: stmt_field(); break;
+		case TK_DSKO: stmt_dsko(); break;
 		case TK_LSET: stmt_lrset(false); break;
 		case TK_RSET: stmt_lrset(true); break;
 		case TK_WRITE: stmt_write(); break;

@@ -228,6 +228,9 @@ void fs_kill(const std::string &spec);
 void fs_rename(const std::string &from,const std::string &to);
 void fs_list(int drive,std::vector<DirItem> &out,unsigned int &free_clusters);
 int fs_drives(void);
+bool fs_sectors_available(void);	/* DSKI$/DSKO$: DISK BASIC only */
+void fs_sector_drive(int drive);
+void fs_sector_io(int drive,unsigned int surface,unsigned int track,unsigned int sector,uint8_t data[256],bool write);
 bool disk_id_sector(uint8_t data[256]);	/* the boot drive's ID sector (DISK BASIC) */
 
 /* ---- the sound board ROM's BASIC extension (pc98_n88basic_snd.cpp) ---- */

@@ -16,6 +16,10 @@ Next version:
     SOUND.ROM when it is loaded, otherwise a built-in voice is used. The register
     writes match the real ROM's. The BEL character now sounds the buzzer for 0.2 s
     as the ROM does.
+  - [AI] PC-98 N88-BASIC emulation: DSKI$ and DSKO$ (DISK BASIC raw sector read and
+    write through the file #0 buffer, FIELD #0). FIELD variables follow the record
+    buffer as in the ROM (LSET/RSET/MID$ change it, GET changes them, PUT writes the
+    buffer as it is), and random file buffers start zero filled.
   - [AI] PC-98: new dosbox.conf option "pc-98 n88 basic rom" in [pc98]: path of a 96KB
     PC-98 ROM BIOS dump (E8000h-FFFFFh) whose N88-BASIC is run instead of the
     emulation when a booter jumps to N88 ROM BASIC, e.g. to compare the two.

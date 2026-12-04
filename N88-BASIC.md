@@ -44,12 +44,12 @@ offsets unless a segment is given.
     PAINT, VIEW, WINDOW, ROLL, GET@/PUT@, POINT, COLOR=), DISK BASIC
     (ID sector, files count, auto-run line, LOAD/SAVE/MERGE/CHAIN/COMMON,
     BLOAD/BSAVE, KILL/NAME/FILES, sequential and random files, EOF/LOF/LOC/
-    DSKF), event traps (ON STOP/KEY/HELP/TIME$ GOSUB), the kanji functions
+    DSKF, DSKI$/DSKO$), event traps (ON STOP/KEY/HELP/TIME$ GOSUB), the kanji functions
     of the DISK BASIC module.
   - Sound: BEEP (buzzer) and the PC-9801-26K BASIC extension (PLAY,
     VOICE, ON PLAY, STATUS PLAY), see "Sound board extension".
-  - Not yet: EDIT, printer, COM, CHAIN MERGE, DSKI$/DSKO$, FILES output
-    format (a guess).
+  - Not yet: EDIT, printer, COM, CHAIN MERGE, FILES output format (a
+    guess).
   - The booter games in the p1-disk set run: molemole, Adventureland,
     gamepack1, anotgen, gaiflame and uruma were compared screen by screen
     with the real ROM (see "Booter games").
@@ -333,6 +333,27 @@ module versions).
   near the top of a segment).
 - DBXBASIC (from DOS) keeps programs as DOS files: tokenised programs with
   an FFh (FEh protected) prefix byte, BSAVE files with an FDh header.
+- Random files: the record buffer starts zero filled. A FIELD variable's
+  descriptor points into the buffer in the ROM, so LSET/RSET and the MID$
+  statement change the buffer, GET and DSKI$ change the variable, and a
+  plain assignment (LET, INPUT ...) detaches it; PUT writes the buffer as it
+  is. The emulation keeps variables and buffer apart and treats a field
+  variable as attached while it holds exactly the buffer's bytes.
+- DSKI$(drive,surface,track,sector) and DSKO$ drive,surface,track,sector
+  (module INT C6h DI=2Bh/2Ch, see Appendix C): the sector goes through the
+  256-byte buffer of file number 0, which FIELD #0 can map (also in ROM
+  BASIC, where DSKI$/DSKO$ themselves give "Feature not available").
+  DSKI$ returns the first 255 bytes. Order of the checks: drive (0 or above
+  the number of drives: "Bad drive number", then the drive is mounted),
+  surface and sector must be 0-255 ("Illegal function call"), then track >
+  76 (2D: 39), sector 0 or > 26 (2D: 16) or surface > 1 give "Bad
+  track/sector". DSKO$ without all four arguments or with parentheses is a
+  Syntax error. Track 0 surface 0 of a 2HD disk is read as FM 128-byte
+  sectors (N=0, two sectors for the 256 bytes), as the module does;
+  DOSBox-X's INT 1Bh fails that on the test images, also with the real
+  ROM ("Disk I/O error"). The module accepts DSKI$(drive,track,sector)
+  without the surface for a drive whose sense status says one-sided; the
+  emulated drives are always two-sided.
 
 ### Graphics
 
@@ -2094,8 +2115,8 @@ BASIC error code; does not return).
 | 28 | 0A2E | E800:45C5 | un-get one character on a disk file (dec FCB+22h; used by INPUT# look-ahead) |
 | 29 | 0D4C | ATTR$ (E800:4616) | ATTR$: 3-char string "R"/"E"/"P" or spaces from attribute bits 40h/20h/10h (of an open file, a file name, or drive) |
 | 2A | 0D95 | SET statement (E800:4622) | SET: parses "P" (10h) and "R" (40h) from a string, sets drive flags or file attribute via B0h AH=4 |
-| 2B | 0E6C | DSKI$ (E800:466A) | DSKI$(drive,track,sector): raw read, returns 255-byte string |
-| 2C | 0E87 | DSKO$ statement (E800:4676) | DSKO$: raw write of the FCB0 buffer |
+| 2B | 0E6C | DSKI$ (E800:466A) | DSKI$(drive,surface,track,sector): raw read into the file #0 buffer (FCB [050A], buffer at FCB+20h), returns its first 255 bytes [V]. The surface argument is left out (0) when drive table byte +4 bit 2 (two-sided, set by the mount from the sense status) is clear |
+| 2C | 0E87 | DSKO$ statement (E800:4676) | DSKO$ drive,surface,track,sector: raw write of the file #0 buffer [V] |
 | 2D | 0C9F | E800:0F4F (init) | read ID sector, AL = files count or FFh (1.5) |
 | 2E | 0D03 | E800:01FB, 0230 | copy auto-run line to [1406], CX = length (1.5) |
 | 2F | 0EF1 | E800:40EB, 41F5 (COM: open/out for channel != 1) | error 21h ("feature not available") - extra RS-232C channels not supported by this module |
@@ -2132,7 +2153,7 @@ error code (35h file not found, 3Dh/3Eh/40h/45h/47h ...). Jump table at 1000:003
 | 5 | 033D | kill (ROM KILL E800:6E7B) |
 | 6 | 038F | read next sector of the file |
 | 7 | 03BD | write sector of the file |
-| 8 | 04A8 | raw sector I/O through a parameter block (cmd byte = INT 1Bh command 05h/06h), range-checked against the drive template (error 47h) |
+| 8 | 04A8 | raw sector I/O through a parameter block (cmd byte = INT 1Bh command 05h/06h), range-checked against the drive template (error 47h): track <= +2, 1 <= sector <= +4, surface <= +6. Templates (18h bytes, key = DA & F0h, drive byte +4 & 4) at 1000:0CFE: 2HD two-sided 76/26/1, 2D two-sided 39/16/1, one-sided entries with surface 0 |
 | 9 | 04E7 | select drive AL and mount (read FAT) |
 | 10-16 | 0062 | AH=0, nothing |
 

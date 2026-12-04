@@ -100,17 +100,19 @@ static int number_of_drives(void) {
 	return n > 0 ? n : 1;
 }
 
-/* one sector through INT 1Bh; write = false reads into data */
-static void sector_io(uint8_t da,unsigned int cyl,unsigned int head,unsigned int sec,uint8_t *data,bool write) {
+/* one sector through INT 1Bh; write = false reads into data. 256 bytes are transferred; fm
+ * selects FM with 128-byte sectors (N=0), so two consecutive sectors are read or written. */
+static void sector_io(uint8_t da,unsigned int cyl,unsigned int head,unsigned int sec,uint8_t *data,bool write,bool fm = false) {
 	const uint16_t sax = reg_ax,sbx = reg_bx,scx = reg_cx,sdx = reg_dx,sbp = reg_bp,ses = SegValue(es);
 	const uint32_t sfl = reg_flags;
 	uint8_t err = 0;
 	if (write) MEM_BlockWrite(dsa(SECBUF),data,256);
 	for (unsigned int attempt=0;attempt < 4;attempt++) {
 		reg_ah = write ? 0x55 : 0x56;
+		if (fm) reg_ah &= 0xBF;	/* no MF bit */
 		reg_al = da;
 		reg_bx = 256;
-		reg_ch = 1;
+		reg_ch = fm ? 0 : 1;
 		reg_cl = (uint8_t)cyl;
 		reg_dh = (uint8_t)head;
 		reg_dl = (uint8_t)sec;
@@ -442,6 +444,29 @@ static void dos_save(const std::string &spec,const FileData &f) {
 
 /* ------------------------------------------------------------------------------------- */
 /* interface                                                                             */
+
+/* ---- DSKI$/DSKO$: one sector by drive, surface, track and sector (module INT C6h DI=2Bh/2Ch,
+ * INT B0h AH=8 and the physical I/O at 1000:0A37) ---- */
+
+bool fs_sectors_available(void) { return st.disk; }
+
+/* selects and mounts the drive as the module does (INT B0h AH=9) before the other arguments
+ * are read */
+void fs_sector_drive(int drive) {
+	if (drive < 1 || drive > number_of_drives()) throw BasicError(E_BAD_DRIVE);
+	Disk d;
+	d.open(drive);
+}
+
+void fs_sector_io(int drive,unsigned int surface,unsigned int track,unsigned int sector,uint8_t data[256],bool write) {
+	const uint8_t da = drive_da(drive);
+	/* the module's limits for a two-sided disk: 2HD 77 tracks of 26 sectors, 2D 40 of 16 */
+	const bool hd = (da & 0xF0) == 0x90;
+	if (track > (hd ? 76u : 39u) || sector == 0 || sector > (hd ? 26u : 16u) || surface > 1)
+		throw BasicError(E_BAD_TRACK);
+	/* track 0 surface 0 of a 2HD disk is FM with 128-byte sectors */
+	sector_io(da,track,surface,sector,data,write,hd && track == 0 && surface == 0);
+}
 
 bool fs_available(void) { return st.disk || st.dos; }
 
