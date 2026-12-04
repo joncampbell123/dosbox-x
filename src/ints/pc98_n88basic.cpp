@@ -752,6 +752,17 @@ static bool name_matches(uint16_t key,uint8_t type,const Name &nm) {
 
 static uint16_t padded(size_t n) { return (uint16_t)((n + 1) & ~(size_t)1); }
 
+/* array descriptor at d: type, name length, name (padded), word number of dimensions, the
+ * dimensions last one first, word data segment, word data size in bytes (E800:A5EF) */
+static uint16_t arr_dimp(uint16_t d) { return (uint16_t)(d + 2 + padded(vrb((uint16_t)(d + 1)))); }
+static uint16_t arr_ndims(uint16_t d) { return vr(arr_dimp(d)); }
+static uint16_t arr_dim(uint16_t d,unsigned int k) {	/* subscript k (0 = first) */
+	return vr((uint16_t)(arr_dimp(d) + 2 + 2 * (arr_ndims(d) - 1 - k)));
+}
+static uint16_t arr_seg(uint16_t d) { return vr((uint16_t)(arr_dimp(d) + 2 + 2 * arr_ndims(d))); }
+static uint16_t arr_bytes(uint16_t d) { return vr((uint16_t)(arr_dimp(d) + 4 + 2 * arr_ndims(d))); }
+static uint16_t arr_desc_size(uint16_t d) { return (uint16_t)(arr_dimp(d) - d + 2 + 2 * arr_ndims(d) + 4); }
+
 /* simple variable or FN entry (type | 40h); returns the VSEG offset of its key */
 static uint16_t find_simple(const Name &nm,uint8_t type,bool create) {
 	const unsigned int L = (unsigned int)(nm.letter - 'A');
@@ -802,9 +813,7 @@ static uint16_t find_array(const Name &nm) {
 	const uint16_t e = (uint16_t)(cbase + vr((uint16_t)(VH_CTAB + 2 * (L + 1))));
 	while (p < e) {
 		if (name_matches(p,nm.type,nm)) return p;
-		const uint16_t dimp = (uint16_t)(p + 2 + padded(vrb((uint16_t)(p + 1))));
-		const uint16_t nd = vr(dimp);
-		p = (uint16_t)(dimp + 2 + 2 * nd + 4);
+		p = (uint16_t)(p + arr_desc_size(p));
 	}
 	return 0;
 }
@@ -829,9 +838,9 @@ static uint16_t create_array(const Name &nm,const std::vector<uint16_t> &dims) {
 	for (size_t i=0;i < nm.rest.size();i++) vwb((uint16_t)(pos + 2 + i),(uint8_t)nm.rest[i]);
 	uint16_t q = (uint16_t)(pos + 2 + padded(nm.rest.size()));
 	vw(q,(uint16_t)dims.size()); q += 2;
-	for (uint16_t d : dims) { vw(q,d); q += 2; }
-	vw(q,(uint16_t)bytes);
-	vw((uint16_t)(q + 2),seg);
+	for (size_t k=dims.size();k > 0;k--) { vw(q,dims[k - 1]); q += 2; }
+	vw(q,seg);
+	vw((uint16_t)(q + 2),(uint16_t)bytes);
 	for (uint32_t i=0;i < (uint32_t)paras * 16u;i++) mem_writeb(((PhysPt)seg << 4) + i,0);
 	ww(W_ARRNEXT,(uint16_t)(seg + paras));
 	return pos;
@@ -857,19 +866,18 @@ static VarRef array_ref(const Name &nm) {
 		std::vector<uint16_t> dims(subs.size(),(uint16_t)(11 - base));
 		d = create_array(nm,dims);
 	}
-	uint16_t q = (uint16_t)(d + 2 + padded(nm.rest.size()));
-	const uint16_t nd = vr(q); q += 2;
+	const uint16_t nd = arr_ndims(d);
 	if (nd != subs.size()) throw BasicError(E_SUBSCRIPT);
 	uint32_t idx = 0,mul = 1;
 	for (unsigned int k=0;k < nd;k++) {
-		const uint16_t dim = vr((uint16_t)(q + 2 * k));
+		const uint16_t dim = arr_dim(d,k);
 		const int s = subs[k] - base;
 		if (s < 0 || s >= dim) throw BasicError(E_SUBSCRIPT);
 		idx += (uint32_t)s * mul;
 		mul *= dim;
 	}
 	VarRef r;
-	r.seg = vr((uint16_t)(q + 2 * nd + 2));
+	r.seg = arr_seg(d);
 	r.off = (uint16_t)(idx * type_size(nm.type));
 	r.type = nm.type;
 	return r;
@@ -987,12 +995,10 @@ static void for_each_string_desc(void (*fn)(PhysPt,void *),void *ctx) {
 	const uint16_t e = (uint16_t)(cbase + vr((uint16_t)(VH_CTAB + 52)));
 	while (p < e) {
 		const uint8_t t = vrb(p);
-		const uint16_t dimp = (uint16_t)(p + 2 + padded(vrb((uint16_t)(p + 1))));
-		const uint16_t nd = vr(dimp);
-		const uint16_t bytes = vr((uint16_t)(dimp + 2 + 2 * nd));
-		const uint16_t seg = vr((uint16_t)(dimp + 4 + 2 * nd));
+		const uint16_t bytes = arr_bytes(p);
+		const uint16_t seg = arr_seg(p);
 		if (t == T_STR) for (uint16_t i=0;i < bytes;i += 4) fn(((PhysPt)seg << 4) + i,ctx);
-		p = (uint16_t)(dimp + 2 + 2 * nd + 4);
+		p = (uint16_t)(p + arr_desc_size(p));
 	}
 }
 
@@ -2274,11 +2280,9 @@ static void stmt_erase(void) {
 		const uint16_t d = find_array(nm);
 		if (d == 0) throw BasicError(E_ILLFUNC);
 		const unsigned int L = (unsigned int)(nm.letter - 'A');
-		const uint16_t dimp = (uint16_t)(d + 2 + padded(nm.rest.size()));
-		const uint16_t nd = vr(dimp);
-		const uint16_t bytes = vr((uint16_t)(dimp + 2 + 2 * nd));
-		const uint16_t seg = vr((uint16_t)(dimp + 4 + 2 * nd));
-		const uint16_t size = (uint16_t)(2 + padded(nm.rest.size()) + 2 + 2 * nd + 4);
+		const uint16_t bytes = arr_bytes(d);
+		const uint16_t seg = arr_seg(d);
+		const uint16_t size = arr_desc_size(d);
 		const uint16_t paras = (uint16_t)((bytes + 15) >> 4);
 		/* compact the array segments above it */
 		const uint16_t next = rw(W_ARRNEXT);
@@ -2295,11 +2299,9 @@ static void stmt_erase(void) {
 		uint16_t p = (uint16_t)(cbase + vr(VH_CTAB));
 		const uint16_t e = (uint16_t)(cbase + vr((uint16_t)(VH_CTAB + 52)));
 		while (p < e) {
-			const uint16_t dp = (uint16_t)(p + 2 + padded(vrb((uint16_t)(p + 1))));
-			const uint16_t n2 = vr(dp);
-			const uint16_t sp = (uint16_t)(dp + 4 + 2 * n2);
+			const uint16_t sp = (uint16_t)(arr_dimp(p) + 2 + 2 * arr_ndims(p));
 			if (vr(sp) > seg) vw(sp,(uint16_t)(vr(sp) - paras));
-			p = (uint16_t)(dp + 2 + 2 * n2 + 4);
+			p = (uint16_t)(p + arr_desc_size(p));
 		}
 	} while (accept(','));
 }
@@ -3248,14 +3250,12 @@ static void array_area(uint16_t &seg,uint16_t &off,uint16_t &len) {
 	}
 	else {
 		if (d == 0) throw BasicError(E_ILLFUNC);
-		const uint16_t dimp = (uint16_t)(d + 2 + padded(nm.rest.size()));
-		seg = vr((uint16_t)(dimp + 4 + 2 * vr(dimp)));
+		seg = arr_seg(d);
 		off = 0;
 	}
 	if (d == 0) throw BasicError(E_ILLFUNC);
 	if (nm.type == T_STR) throw BasicError(E_TYPE);
-	const uint16_t dimp = (uint16_t)(d + 2 + padded(nm.rest.size()));
-	const uint16_t bytes = vr((uint16_t)(dimp + 2 + 2 * vr(dimp)));
+	const uint16_t bytes = arr_bytes(d);
 	len = (uint16_t)(bytes - off);
 }
 

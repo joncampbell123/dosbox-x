@@ -817,10 +817,12 @@ pointer. Built by A00D (scans lines whose first non-space byte is '*'); Duplicat
 ```
 +0 b type  +1 b len  +2 name chars padded to even
    w  number of dimensions n
-   w  dim[0..n-1] = (upper bound - OPTION BASE + 1), FIRST subscript first
-   w  data size in bytes
+   w  dim[n-1..0] = (upper bound - OPTION BASE + 1), LAST subscript first
    w  data segment (data at seg:0000, zero filled, size rounded up to paragraphs)
+   w  data size in bytes
 ```
+(Segment before size: E800:A602-A607; the sound ROM reads them in this order at
+CC00:10DF-10E8. Dimension order verified with DIM/ERASE/VARPTR comparisons.)
 Element size 2/4/4/8 (string elements are 4-byte descriptors). Offset = element index
 with the FIRST subscript varying fastest (column-major, as GW-BASIC):
 off = size*(s1 + d1*(s2 + d2*(s3 ...))) where s = subscript - OPTION BASE.
