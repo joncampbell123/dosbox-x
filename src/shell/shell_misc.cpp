@@ -528,7 +528,9 @@ void DOS_Shell::InputCommand(char * line) {
              * bit 0 = SHIFT */
             uint8_t shiftstate = mem_readb(0x52A + 0x0E);
 
-            /* NTS: PC-98 keyboards lack the US layout HOME / END keys, therefore there is no mapping here */
+            /* NTS: PC-98 keyboards lack the US layout HOME / END keys. HOME/CLR types 1Ah (clear screen) and
+             *      SHIFT+HOME/CLR types 1Eh (cursor home) through the CON editor key table; both move to the
+             *      start of the line here instead of echoing a screen control code. */
 
             /* NTS: Since left arrow and backspace map to the same byte value, PC-98 treats it the same at the DOS prompt.
              *      However the PC-98 version of DOSKEY seems to be able to differentiate the two anyway and let the left
@@ -554,6 +556,9 @@ void DOS_Shell::InputCommand(char * line) {
                 else {
                     cr = 0x08; /* backspace */
                 }
+            }
+            else if ((c == 0x1A && last_int16_code == 0x3E00) || (c == 0x1E && last_int16_code == 0xAE00)) {
+                cr = 0x4700;    /* IBM extended code HOME */
             }
             else if (c == 0x1B) { /* escape */
                 /* Either it really IS the ESC key, or an ANSI code */
