@@ -3856,7 +3856,8 @@ void pc98_update_text_lineheight_from_bda(void) {
     unsigned char c = mem_readb(0x53C);
     unsigned char lineheight;
 
-    if ((b597 & 0x3) == 0x3) {//WARNING: This could be wrong
+    /* 640x480 only with INT 18h AH=30h/31h (0597h bit 7): INT 18h AH=42h stores 3 for CH=00h without them too */
+    if ((b597 & 0x83) == 0x83) {//WARNING: This could be wrong
         if (c & 0x10)/*30-line mode (30x16 = 640x480)*/
             lineheight = 16;
         else if (c & 0x01)/*20-line mode (20x24 = 640x480)*/
@@ -4754,6 +4755,79 @@ static Bitu INT18_PC98_Handler(void) {
             }
             break;
         case 0x42: /* Display area setup (表示領域の設定) */
+            // CH
+            //   [7:6] = G-RAM setup
+            //           00 = 640x200, second half of G-RAM (start address 1F40h), or 640x480 (see below)
+            //           01 = 640x200, second half of G-RAM (start address 1F40h)
+            //           10 = 640x200, first half of G-RAM (start address 0)
+            //           11 = 640x400
+            //   [5:5] = CRT
+            //           0 = color
+            //           1 = monochrome
+            //   [4:4] = Display bank
+            //
+            // As in the PC-9821 BIOS ROM:
+            // - With INT 18h AH=30h/31h available (0597h bit 7), CH=00h switches to 640x480 at 31KHz through
+            //   AH=30h, and any other CH switches back from 640x480 through AH=30h (24KHz). The other modes take
+            //   the path below. (The ROM decides this from what AH=31h returns. Without AH=30h/31h the call
+            //   returns the caller's AL and BH, and AL bit 0 set would also take the AH=30h path, which does
+            //   nothing then. That is not emulated.)
+            // - Only the first display partition (PRAM bytes 0-3) is written.
+            // - The odd raster mask (port 68h 08h/09h) and the GDC cursor form (lines per row) follow the
+            //   line count in high resolution mode.
+            // - On machines that boot the GDC at 5MHz (054Dh bit 5), the GDC clock is switched to 5MHz for
+            //   640x400 and back to 2.5MHz for the 200-line modes, with the pitch to match.
+            if ((mem_readb(0x597) & 0x80) && enable_pc98_egc) {
+                const uint16_t sv_ax = reg_ax,sv_bx = reg_bx,sv_cx = reg_cx,sv_dx = reg_dx;
+                const uint8_t ch = reg_ch;
+
+                reg_ah = 0x31;
+                INT18_PC98_Handler();
+
+                uint8_t al = reg_al,bh = reg_bh;
+                const bool cur480 = (bh & 0x30) == 0x30;
+                bool via30 = false;
+
+                if ((ch & 0xC0) == 0) { /* to 640x480, 31KHz, 25 rows */
+                    via30 = true;
+                    if (!cur480) {
+                        bh &= 0xFC;
+                        if (!(al & 1)) { bh |= 0x01; al = 0x0C; }
+                    }
+                }
+                else if (cur480) { /* back from 640x480, 24KHz, 25 rows */
+                    via30 = true;
+                    bh = (bh & 0xFC) | 0x01;
+                    if (!(al & 1)) al = 0x08;
+                }
+                else if (al & 1) {
+                    via30 = true;
+                }
+
+                if (via30) {
+                    static const unsigned char ch_to_mode[4] = { 3, 1, 0, 2 };
+                    const unsigned char mode = ch_to_mode[(ch >> 6) & 3];
+
+                    reg_ah = 0x30;
+                    reg_al = al;
+                    reg_bh = (uint8_t)((bh & 0xCF) | (mode << 4));
+                    INT18_PC98_Handler();
+
+                    IO_WriteB(0x68, (ch & 0x20) ? 0x03 : 0x02);
+                    if (mode != 3) {
+                        GDC_display_plane = GDC_display_plane_pending = (ch & 0x10) ? 1 : 0;
+                        pc98_update_display_page_ptr();
+                    }
+
+                    reg_ax = sv_ax; reg_bx = sv_bx; reg_cx = sv_cx; reg_dx = sv_dx;
+                    prev_pc98_mode42 = ch;
+                    LOG_MSG("PC-98 INT 18 AH=42h CH=0x%02X (through AH=30h)",ch);
+                    break;
+                }
+
+                reg_ax = sv_ax; reg_bx = sv_bx; reg_cx = sv_cx; reg_dx = sv_dx;
+            }
+
             // HACK for Quarth: If the game has triggered vsync interrupt, wait for it.
             // Quarth's vsync interrupt will reprogram the display partitions back to what
             // it would have set for gameplay after this modeset and cause display problems
@@ -4775,68 +4849,53 @@ static Bitu INT18_PC98_Handler(void) {
             pc98_gdc[GDC_MASTER].force_fifo_complete();
             pc98_gdc[GDC_SLAVE].force_fifo_complete();
 
-            /* clear PRAM, graphics */
-            for (unsigned int i=0;i < 16;i++)
-                pc98_gdc[GDC_SLAVE].param_ram[i] = 0x00;
-
-            /* reset scroll area of graphics */
-            if ((reg_ch & 0xC0) == 0x40) { /* 640x200, second half of G-RAM */
-                pc98_gdc[GDC_SLAVE].param_ram[0] = (200*40) & 0xFF;
-                pc98_gdc[GDC_SLAVE].param_ram[1] = (200*40) >> 8;
-            }
-            else {
-                pc98_gdc[GDC_SLAVE].param_ram[0] = 0;
-                pc98_gdc[GDC_SLAVE].param_ram[1] = 0;
-            }
-
-            pc98_gdc[GDC_SLAVE].param_ram[2] = 0xF0;
-            pc98_gdc[GDC_SLAVE].param_ram[3] = 0x3F + (gdc_5mhz_according_to_bios()?0x40:0x00/*IM bit*/);
-            pc98_gdc[GDC_SLAVE].display_pitch = gdc_5mhz_according_to_bios() ? 80u : 40u;
-
-            // CH
-            //   [7:6] = G-RAM setup
-            //           00 = no graphics (?)
-            //           01 = 640x200, second half of G-RAM (start address 1F40h)
-            //           10 = 640x200, first half of G-RAM (start address 0)
-            //           11 = 640x400
-            //   [5:5] = CRT
-            //           0 = color
-            //           1 = monochrome
-            //   [4:4] = Display bank
-
-            // Color or monochrome mode
-            IO_WriteB(0x68, (reg_ch & 0x20) ? 0x03 : 0x02);
-
-            // FIXME: This is a guess. I have no idea as to actual behavior, yet.
-            //        This seems to help with clearing the text layer when games start the graphics.
-            //        This is ALSO how we will detect games that switch on the 200-line double-scan mode vs 400-line mode.
-            if ((reg_ch & 0xC0) != 0) {
-                pc98_gdc[GDC_SLAVE].doublescan = ((reg_ch & 0xC0) == 0x40) || ((reg_ch & 0xC0) == 0x80);
-                pc98_gdc[GDC_SLAVE].row_height = pc98_gdc[GDC_SLAVE].doublescan ? 2 : 1;
-
-                /* update graphics mode bits, in the same encoding as INT 18h AH=30h/31h BH bits 5-4:
-                 * CH=80h -> 0, CH=40h -> 1, CH=C0h -> 2 (PC-9821 BIOS ROM; it also stores 3 for CH=00h,
-                 * which is not done here since it would select 480-line text) */
-                {
-                    static const unsigned char ch_to_mode[4] = { 3, 1, 0, 2 };
-                    unsigned char b = mem_readb(0x597);
-
-                    b &= ~3;
-                    b |= ch_to_mode[(reg_ch >> 6) & 3];
-
-                    mem_writeb(0x597,b);
-                }
-            }
-            else {
-                pc98_gdc[GDC_SLAVE].doublescan = false;
-                pc98_gdc[GDC_SLAVE].row_height = 1;
-            }
-
             {
-                unsigned char b = mem_readb(0x54C/*MEMB_PRXCRT*/);
+                const unsigned char b54C = mem_readb(0x54C/*MEMB_PRXCRT*/);
+                unsigned char b54D = mem_readb(0x54D);
+                const bool hires = (b54C & 0x40) != 0;
+                const bool line400 = (reg_ch & 0xC0) == 0xC0;
+
+                /* GDC clock: 5MHz for 640x400, 2.5MHz otherwise, on machines that boot it at 5MHz */
+                if ((b54D & 0x20) && (line400 != ((b54D & 0x04) != 0))) {
+                    void pc98_port6A_command_write(unsigned char b);
+                    pc98_port6A_command_write(line400 ? 0x83 : 0x82);
+                    pc98_port6A_command_write(line400 ? 0x85 : 0x84);
+                    pc98_gdc[GDC_SLAVE].display_pitch = line400 ? 80u : 40u;
+
+                    b54D ^= 0x04;
+                    b54D |= (b54D & 0x10) >> 1;
+                    mem_writeb(0x54D,b54D);
+                }
+
+                // Display bank
+                GDC_display_plane = GDC_display_plane_pending = (reg_ch & 0x10) ? 1 : 0;
+                pc98_update_display_page_ptr();
+
+                // Color or monochrome mode
+                IO_WriteB(0x68, (reg_ch & 0x20) ? 0x03 : 0x02);
+
+                // Odd raster mask, and two rasters per line in the 200-line modes
+                IO_WriteB(0x68, (hires && !line400) ? 0x09 : 0x08);
+                if (hires) {
+                    pc98_gdc[GDC_SLAVE].doublescan = !line400;
+                    pc98_gdc[GDC_SLAVE].row_height = line400 ? 1 : 2;
+                }
+
+                /* first display partition: start address (second half of G-RAM for CH bit 7 clear) and
+                 * line count (400, or 200 in standard resolution), IM bit with the 5MHz clock */
+                const unsigned int sad = (reg_ch & 0x80) ? 0u : 0x1F40u;
+                pc98_gdc[GDC_SLAVE].param_ram[0] = (unsigned char)(sad & 0xFFu);
+                pc98_gdc[GDC_SLAVE].param_ram[1] = (unsigned char)(sad >> 8u);
+                pc98_gdc[GDC_SLAVE].param_ram[2] = hires ? 0x00 : 0x80;
+                pc98_gdc[GDC_SLAVE].param_ram[3] = (hires ? 0x19 : 0x0C) | ((b54D & 0x04) ? 0x40 : 0x00);
+
+                /* graphics mode bits, in the same encoding as INT 18h AH=30h/31h BH bits 5-4:
+                 * CH=80h -> 0, CH=40h -> 1, CH=C0h -> 2, CH=00h -> 3 */
+                static const unsigned char ch_to_mode[4] = { 3, 1, 0, 2 };
+                mem_writeb(0x597,(mem_readb(0x597) & ~3u) | ch_to_mode[(reg_ch >> 6) & 3]);
 
                 // Real hardware behavior: graphics selection updated by BIOS to reflect MEMB_PRXCRT state
-                pc98_gdc[GDC_SLAVE].display_enable = !!(b & 0x80);
+                pc98_gdc[GDC_SLAVE].display_enable = !!(b54C & 0x80);
 #if defined(USE_TTF)
                 if (pc98_gdc[GDC_SLAVE].display_enable)
                     ttf_switch_off(false);
@@ -4844,9 +4903,6 @@ static Bitu INT18_PC98_Handler(void) {
                     ttf_switch_on(false);
 #endif
             }
-
-            GDC_display_plane = GDC_display_plane_pending = (reg_ch & 0x10) ? 1 : 0;
-            pc98_update_display_page_ptr();
 
             prev_pc98_mode42 = reg_ch;
 

@@ -1,4 +1,10 @@
 Next version:
+  - [AI] PC-98: INT 18h AH=42h as in a PC-9821 BIOS ROM: with INT 18h AH=30h/31h (0597h
+    bit 7) CH=00h switches to 640x480 and other values back through AH=30h; only the
+    first display partition (PRAM 0-3, 400 or 200 lines) is written; the odd raster
+    mask (port 68h 08h/09h) and two rasters per line for the 200-line modes, CH=00h
+    included (0597h = 3); on machines that boot the GDC at 5MHz the GDC clock and pitch
+    follow 640x400 (5MHz) or 200 lines (2.5MHz).
   - [AI] PC-98: the floppy mode bytes 0493h and 05CAh are FFh (all drives double sided,
     80 cylinders for 640KB media) and 05CBh is 96h at boot, as in a PC-9821 BIOS ROM.
     BOOT no longer sets 05CAh to 0 (40-cylinder single sided).

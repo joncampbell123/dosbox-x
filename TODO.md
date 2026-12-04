@@ -152,11 +152,12 @@ noted.
   interface (DA 7xh/Fxh use the same drives, AH=03h adds none to 055Dh);
   DA 3xh/Bxh (1.44MB, not in this ROM) have no parameter table, so no EOT;
   the GPL values of the tables are not used by the floppy emulation.
-- INT 18h AH=42h: with 0597h bit 7 the ROM switches between 640x480 at
-  31kHz and 400 lines through AH=30h, which DOSBox-X does not. It keeps PRAM
-  bytes 4-15 (DOSBox-X clears all 16 and sets LEN=3FFh), writes port 68h
-  08h/09h (odd raster mask), stores 3 in 0597h for CH=00h, and on machines
-  that boot the GDC at 5MHz (054Dh bit 5) switches the GDC clock.
+- INT 18h AH=42h follows the ROM. Open: without AH=30h/31h (0597h bit 7
+  clear) the ROM's AH=31h call returns the caller's AL/BH, and AL bit 0 set
+  sends the call down the (then empty) AH=30h path; not emulated. The ROM's
+  GDC re-SYNC with the timing tables on the clock switch, ZOOM 0, the drawing
+  mode, TEXTW pattern and display restart are reduced to the clock, pitch
+  and 054Dh. Standard (15KHz, 054Ch bit 6 clear) resolution is not emulated.
 - INT 18h AH=45h/46h (bit pattern write/read, pattern in ES) and AH=44h/4Ah
   are missing. AH=43h should write ports A8h-AEh. AH=47h-49h should keep the
   pattern cache 054Eh-0555h, the drawing mode in 054Dh bits 0-1 and the
