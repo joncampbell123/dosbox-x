@@ -270,6 +270,17 @@ bits, the color of the erase attribute (0060:0114h) is used. After
 30 or 40 (black), only the low 5 bits are kept. The result goes to
 0060:011Dh and 013Ch.
 
+**Slow scrolling (Ctrl+F9)**
+
+The scroll-up routine (057D:1348h) sets 0060:011Fh to E000h when
+0060:0118h is set, else to 1. After scrolling it runs a `nop; loop`
+loop that many times. Deleting lines (`ESC [ M`) enters after that
+setting and uses the value left by the last scroll. Scrolling down has
+no delay. DOSBox-X waits for the same number of instructions at the
+current CPU speed. Timed under the same cycles setting, 900 scrolled
+lines take 11 s (real) and 10 s (DOSBox-X) with slow scrolling, 0 s
+without.
+
 **20 and 25 lines (`ESC [ > 3 h/l`, Ctrl+F6)**
 
 0060:0113h is 0 for 20 lines. INT 18h AH=0Bh/0Ah changes bit 0 of the
@@ -359,7 +370,6 @@ keeps the caller's AX when nothing happens.
 - `>3n` (no high resolution mode);
 - 0060:05D6h-05DBh, which lie inside DOSBox-X's DOS data: the spaced
   mode flag is kept internally;
-- slow scrolling, where only the flag is kept;
 - a line feed in column 80, which DOSBox-X ends the state for;
 - 09h, which DOSBox-X writes as spaces up to the next tab stop;
 - the prefix quirks: after `>`, `?` or `=`, a final that does not end the

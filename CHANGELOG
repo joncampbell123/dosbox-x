@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98: CTRL+F9 slow scrolling: the CON device waits after each scroll up
+    like MS-DOS 5.00A IO.SYS (0060:0118h/011Fh).
   - [AI] PC-98: the MS-DOS 25-line spaced text mode (640x480): ESC [ ? 3 h/l and
     INT DCh CL=14h AX=10h/11h/8010h, on machines with 0000:045Ch bit 6 set.
   - [AI] PC-98: the MS-DOS kanji code input mode. CTRL+XFER/NFER shows the
