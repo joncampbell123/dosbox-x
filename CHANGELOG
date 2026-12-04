@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98: cooked CON output expands TAB from the kernel's own column count
+    like MS-DOS (escape sequence bytes counted, CR resets, BS takes one off).
   - [AI] PC-98: CON ESC [ prefixes (>, ?, =) behave as in MS-DOS IO.SYS: other
     finals act and keep the sequence open until h, l, H, f, L or > 3 n; bytes
     below ":" count as digits of their low 4 bits.

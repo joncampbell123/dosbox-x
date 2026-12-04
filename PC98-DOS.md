@@ -387,9 +387,7 @@ keeps the caller's AX when nothing happens.
 - parameters, which DOSBox-X keeps in bytes (IO.SYS: words).
 
 A test COM file runs about 70 sequences and dumps text VRAM and the work
-area after each group. The screens match except for one case: a TAB
-written with INT 21h AH=02h is expanded by the DOS kernel, from its own
-column count. Key codes put into the BIOS key buffer test the Ctrl+F5,
+area after each group. The screens match. Key codes put into the BIOS key buffer test the Ctrl+F5,
 F6 and F9 and Ctrl+XFER paths, and give the same bytes and work area
 values. The same method tests the kanji code input mode: codes from
 both JIS rows and the half-width rows, wrong digits and codes, control
@@ -399,7 +397,14 @@ through INT 21h AH=06h, INT 29h, AH=40h in cooked and raw mode, and
 AH=02h. AH=06h, INT 29h and raw writes leave the `x` in place, as
 IO.SYS only moves the cursor. Cooked writes and AH=02h get spaces from
 the kernel. DOSBox-X sends CON writes through INT 29h on PC-98, so its
-kernel side expands TAB in cooked mode before that. A line feed test
+kernel side expands TAB in cooked mode before that.
+
+The kernel expands TAB from its own column count (CARPOS), not from the
+cursor. Bytes from 20h up except DEL add one, escape sequence bytes
+after ESC included (ESC itself and other control codes do not). CR sets
+it to 0, BS takes one off, LF leaves it. AH=06h, INT 29h and raw writes
+are not counted. A test with escape sequences, BS, DEL, control codes,
+LF and mixed AH=02h/06h/40h output gives the same text VRAM. A line feed test
 (80 characters, then LF followed by a character, CR, BS, wrap off, the
 bottom line and `ESC [ 6 n`) gives the same text VRAM and report. A
 prefix test (finals after `>`, `?` and `=` that keep the sequence

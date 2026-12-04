@@ -258,8 +258,8 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - The CON driver (see PC98-DOS.md, "CON driver"):
   - quoted strings or `p` after a prefix are not emulated, and parameters
     are bytes instead of words.
-- The DOS kernel's own TAB expansion for INT 21h AH=02h counts columns
-  itself (real MS-DOS) instead of following the cursor (DOSBox-X).
+- The kernel's TAB column count (CARPOS) is only kept for PC-98 CON
+  output; IBM PC mode still expands TAB from the cursor.
 - The IO.SYS init code (entry 0060:44ECh) was only checked through the work
   area values it leaves; the rest of 0060:0000-01FFh is not set up.
 - The INT entry hook at 0060:014Eh / 3B30h is not emulated.
