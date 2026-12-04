@@ -257,8 +257,6 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
   shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
 - The CON driver (see PC98-DOS.md, "CON driver"):
-  - the kanji code input mode (Ctrl+XFER/NFER when 0060:010Ch bit 1 is
-    clear, 0060:0106h = FFh) is not emulated;
   - `ESC [ ? 3 h/l`, `ESC [ ? 5 h/l` and `ESC [ > 3 n` are not emulated;
   - the background colors used by `ESC [ 40-47 m` when 0060:05D6h bit 0
     is clear are not emulated;

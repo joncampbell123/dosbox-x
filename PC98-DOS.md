@@ -297,6 +297,26 @@ homed.
   key 39h string (0060:2F76h). Otherwise it switches the kanji code
   input mode on and off (0060:0106h = FFh, handler at 0958h). This needs
   kanji mode and no kana lock, else it beeps.
+- **Kanji code input mode:**
+  - Display: the hidden text line at A000:1F00h is cleared (attribute
+    C1h) and gets the label "〔16進〕" from 0060:18B5h. INT 18h AH=0Fh
+    then shows two areas: the screen without its last line, and that
+    line at the bottom.
+  - Shifted screen: when the function key row is off and the cursor is
+    on the last line, the first area starts one line lower (offset A0h,
+    0060:00B9h = 2), so the cursor line stays visible.
+  - Restoring: leaving the mode sets the areas back to the whole screen.
+    The tables are at 0060:18F9h (normal resolution) and 18C9h (high
+    resolution).
+  - Digits: four hexadecimal digits are a JIS code. 0060:00B8h is
+    1 + the digits so far, and the first byte is kept at 0060:1929h. A
+    first byte of 00h types the half-width characters: 21h-7Eh from row
+    29h, A1h-DFh from row 2Ah (as 21h-5Fh); 7Fh-A0h are rejected.
+  - Result: the code is converted to Shift-JIS and typed, and the mode
+    ends.
+  - Errors: a wrong digit, or a code outside 21h-7Eh, beeps and starts
+    the code over. Control codes are typed as usual.
+  - Ctrl+F1-F10 functions are ignored while the mode is on.
 - **Hexadecimal input:** sets 0060:0106h to 1. The next two hexadecimal
   digits (either case) type one byte. 0060:0106h counts the digits and
   0060:0109h holds the first. Any other key beeps, ends the mode, and is
@@ -306,7 +326,6 @@ homed.
 
 `device_CON` follows all of this except:
 
-- the kanji code input mode;
 - `?3` and `?5`, and `>3n`;
 - the background colors used when 0060:05D6h bit 0 is clear;
 - slow scrolling, where only the flag is kept;
@@ -320,7 +339,10 @@ area after each group. The screens match except for one case: a TAB
 written with INT 21h AH=02h is expanded by the DOS kernel, from its own
 column count. Key codes put into the BIOS key buffer test the Ctrl+F5,
 F6 and F9 and Ctrl+XFER paths, and give the same bytes and work area
-values.
+values. The same method tests the kanji code input mode: codes from
+both JIS rows and the half-width rows, wrong digits and codes, control
+codes, Ctrl+F keys and graph mode. The label line and the shifted screen
+match in screenshots.
 
 ## Work area values set at boot (0060:xxxx)
 

@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: the MS-DOS kanji code input mode. CTRL+XFER/NFER shows the
+    hexadecimal input line at the bottom of the screen; four hex digits type the
+    JIS character (00xx for half-width characters) as Shift-JIS.
   - [AI] PC-98: the CON device's escape sequences and control codes follow MS-DOS
     5.00A IO.SYS: ESC [ m attribute rules, ESC [ H/f with one parameter, finals
     ignored with more than one parameter, ESC [ s/u saving the attribute,
