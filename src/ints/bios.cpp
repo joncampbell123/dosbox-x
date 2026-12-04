@@ -7046,10 +7046,10 @@ extern uint8_t PC98_BIOS_LIO_GCIRCLE();
 extern uint8_t PC98_BIOS_LIO_GPAINT1();
 extern uint8_t PC98_BIOS_LIO_GPAINT2();
 extern uint8_t PC98_BIOS_LIO_GGET();
-extern uint8_t PC98_BIOS_LIO_GROLL();
 extern uint8_t PC98_BIOS_LIO_GPUT1();
 extern uint8_t PC98_BIOS_LIO_GPUT2();
 extern uint8_t PC98_BIOS_LIO_GPOINT2();
+extern uint8_t PC98_BIOS_LIO_GROLL();
 
 // for more information see [https://ia801305.us.archive.org/8/items/PC9800TechnicalDataBookBIOS1992/PC-9800TechnicalDataBook_BIOS_1992_text.pdf]
 static Bitu PC98_BIOS_LIO(void) {
@@ -12973,9 +12973,13 @@ startfunction:
     CALLBACK_HandlerObject cb_bios_boot;
     CALLBACK_HandlerObject cb_bios_bootfail;
     CALLBACK_HandlerObject cb_pc98_rombasic; /* hardcoded entry point used by various PC-98 games that jump to N88 ROM BASIC */
+    CALLBACK_HandlerObject cb_pc98_rombasic_int06; /* STOP key while the N88-BASIC emulation runs */
     CALLBACK_HandlerObject cb_ibm_basic; /* hardcoded entry point used by MS-DOS 1.x BASIC.COM and BASICA.COM to jump to IBM ROM BASIC (F600:4C79) */
     static Bitu cb_pc98_entry__func(void) {
-        /* the purpose of this function is to say "N88 ROM BASIC NOT FOUND" */
+        /* booters that jump to N88 ROM BASIC (E800:0000 / E800:0002) get the emulation */
+        void PC98_N88BASIC_StartFromBooter(void);
+        PC98_N88BASIC_StartFromBooter();
+
         int x,y;
 
         x = y = 0;
@@ -13467,6 +13471,8 @@ public:
 
         if (IS_PC98_ARCH) {
 		cb_pc98_rombasic.Install(&cb_pc98_entry__func,CB_RETF,"N88 ROM BASIC");
+		Bitu PC98_N88BASIC_INT06(void);
+		cb_pc98_rombasic_int06.Install(&PC98_N88BASIC_INT06,CB_IRET,"N88 BASIC STOP key");
 	}
 	else {
 		/* IBM ROM BASIC resides at segment F600:0000 just below the 5150 ROM BIOS.
@@ -13544,6 +13550,20 @@ public:
 
                 phys_writeb(bo+0x00,0xEB);                             // JMP $-2
                 phys_writeb(bo+0x01,0xFE);
+
+                /* N88-BASIC emulation: a delay loop (LOOP $, RETF) that charges emulated time for
+                 * the statements the C++ interpreter runs */
+                {
+                    void PC98_N88BASIC_InstallStubs(uint16_t dseg,uint16_t doff,uint16_t i6seg,uint16_t i6off);
+                    const PhysPt dl = ROMBIOS_GetMemory(4,"N88 BASIC emulation delay loop",/*align*/1);
+                    const RealPt i6 = cb_pc98_rombasic_int06.Get_RealPointer();
+                    if (dl != 0) {
+                        phys_writeb(dl+0,0xFB);                           // STI
+                        phys_writeb(dl+1,0xE2); phys_writeb(dl+2,0xFE);   // LOOP $
+                        phys_writeb(dl+3,0xCB);                           // RETF
+                        PC98_N88BASIC_InstallStubs((uint16_t)(dl >> 4),(uint16_t)(dl & 0xF),RealSeg(i6),RealOff(i6));
+                    }
+                }
 
                 // On careful examination of BIOS.ROM, there's a JMP instruction at E800:0000 as well.
                 // I don't have any test cases that jump there, but add a JMP forward just in case.

@@ -8233,6 +8233,61 @@ void A20GATE_ProgramStart(Program * * make);
 void CGASNOW_ProgramStart(Program * * make);
 void PARALLEL_ProgramStart(Program * * make);
 void PC98UTIL_ProgramStart(Program * * make);
+
+bool PC98_N88BASIC_RunUnderDOS(uint16_t block,uint16_t paras,const std::string &program);
+
+/* DBXBASIC: the N88-BASIC(86) emulation as a DOS program (PC-98 mode only) */
+class DBXBASIC : public Program {
+public:
+    void Run(void) override {
+        if (cmd->FindExist("/?",false) || cmd->FindExist("-?",false)) {
+            WriteOut("Starts the emulated N88-BASIC(86) interpreter (PC-98 ROM BASIC).\n\n"
+                     "DBXBASIC [file]\n\n"
+                     "  file  an ASCII BASIC program to load and run\n\n"
+                     "Type SYSTEM to return to DOS.\n");
+            return;
+        }
+        std::string program;
+        std::string fname;
+        if (cmd->FindCommand(1,fname)) {
+            uint16_t handle;
+            if (!DOS_OpenFile(fname.c_str(),OPEN_READ,&handle)) {
+                WriteOut("File not found: %s\n",fname.c_str());
+                return;
+            }
+            uint8_t buf[512];
+            for (;;) {
+                uint16_t n = sizeof(buf);
+                if (!DOS_ReadFile(handle,buf,&n) || n == 0) break;
+                program.append((const char *)buf,n);
+                if (program.size() > 0x10000) break;
+            }
+            DOS_CloseFile(handle);
+        }
+        if (!IS_PC98_ARCH) {
+            WriteOut("DBXBASIC needs PC-98 mode.\n");
+            return;
+        }
+        /* data segment (64KB), variable segment, array area */
+        uint16_t blocks = 0xFFFF,seg = 0;
+        DOS_AllocateMemory(&seg,&blocks);	/* fails, returns the largest free block */
+        if (blocks < 0x2400) {
+            WriteOut("Not enough memory for DBXBASIC.\n");
+            return;
+        }
+        if (blocks > 0x6000) blocks = 0x6000;
+        if (!DOS_AllocateMemory(&seg,&blocks)) {
+            WriteOut("Not enough memory for DBXBASIC.\n");
+            return;
+        }
+        PC98_N88BASIC_RunUnderDOS(seg,blocks,program);
+        DOS_FreeMemory(seg);
+    }
+};
+
+static void DBXBASIC_ProgramStart(Program * * make) {
+    *make = new DBXBASIC;
+}
 void VESAMOED_ProgramStart(Program * * make);
 void VFRCRATE_ProgramStart(Program * * make);
 
@@ -10367,8 +10422,10 @@ void Add_VFiles(bool usecp) {
 	PROGRAMS_MakeFile("A20GATE.COM",A20GATE_ProgramStart,"/DEBUG/");
 #endif
 
-	if (IS_PC98_ARCH)
+	if (IS_PC98_ARCH) {
 		PROGRAMS_MakeFile("PC98UTIL.COM",PC98UTIL_ProgramStart,"/BIN/");
+		PROGRAMS_MakeFile("DBXBASIC.COM",DBXBASIC_ProgramStart,"/BIN/");
+	}
 
 #if !defined(OSFREE)
 	PROGRAMS_MakeFile("CAPMOUSE.COM", CAPMOUSE_ProgramStart,"/SYSTEM/");

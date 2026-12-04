@@ -1,4 +1,13 @@
 Next version:
+  - [AI] PC-98: N88-BASIC(86) emulation. Booter games that jump to N88 ROM BASIC
+    (E800:0000/0002) get a built-in N88-BASIC instead of the "ROM BASIC not found"
+    stub, including DISK BASIC when the booter loaded the module (0500h bit 6): the
+    ID sector's files count and auto-run line, the N88 disk file system (2HD and 2DD:
+    LOAD, SAVE, MERGE, CHAIN, BLOAD, BSAVE, KILL, NAME, FILES, sequential and random
+    files), graphics through the LIO, event traps and the kanji functions of the DISK
+    BASIC module. Written from an analysis of the ROM (notes in N88-BASIC.md) and
+    compared screen by screen with the real ROM. The new DBXBASIC command on drive Z:
+    starts it from DOS in PC-98 mode.
   - [AI] PC-98 BOOT: the disk equipment word (055Ch) no longer marks the floppy drives
     as hard disk units (bits 8-11). Booters that probe a hard disk for those bits
     (anotgen, gaiflame) hung in a loading loop.

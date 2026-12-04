@@ -1677,6 +1677,18 @@
     <ClCompile Include="..\src\ints\pc98_lio.cpp">
       <Filter>Sources\ints</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\ints\pc98_n88basic.cpp">
+      <Filter>Sources\ints</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\ints\pc98_n88basic_con.cpp">
+      <Filter>Sources\ints</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\ints\pc98_n88basic_num.cpp">
+      <Filter>Sources\ints</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\ints\pc98_n88basic_disk.cpp">
+      <Filter>Sources\ints</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\vga_pc98_gdc_draw.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
