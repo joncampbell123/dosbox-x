@@ -973,7 +973,7 @@ private:
 		Real_INT10_SetCursorPos(cur_row,cur_col,page);	
     }
 	
-	static void AdjustCursorPosition(uint8_t& cur_col,uint8_t& cur_row) {
+	static void AdjustCursorPosition(uint8_t& cur_col,uint8_t& cur_row,const bool keep_column_over=false) {
 		BIOS_NCOLS;BIOS_NROWS;
 		auto defattr = DefaultANSIAttr();
 		//Need a new line?
@@ -989,7 +989,7 @@ private:
 					cur_col--;
 				}
 			}
-        } else pc98_column_over = false;
+        } else if (!keep_column_over) pc98_column_over = false;
 		
 		//Reached the bottom?
 		if(cur_row==nrows) 
@@ -1012,6 +1012,7 @@ private:
 //		BIOS_NCOLS;BIOS_NROWS;
 		uint8_t cur_row=CURSOR_POS_ROW(page);
 		uint8_t cur_col=CURSOR_POS_COL(page);
+		bool keep_column_over=false;
 		switch (chr) 
 		{
 		case 7: {
@@ -1060,6 +1061,7 @@ private:
 			break;
 		case '\n':
 			cur_row++;
+			keep_column_over = IS_PC98_ARCH; /* IO.SYS only changes the row: past the last column stays so */
 			break;
 		case '\t':
 			do {
@@ -1117,7 +1119,7 @@ private:
             }
 		}
 		
-		AdjustCursorPosition(cur_col,cur_row);
+		AdjustCursorPosition(cur_col,cur_row,keep_column_over);
 		Real_INT10_SetCursorPos(cur_row,cur_col,page);	
 	}//void Real_INT10_TeletypeOutputAttr(uint8_t chr,uint8_t attr,bool useattr) 
 public:
@@ -2057,8 +2059,8 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     switch (ansi.data[0]) {
                         case 6: /* report active position */
                             dev_con_pos = 0;
-                            /* PC-98 IO.SYS always reports two digits */
-                            dev_con_max = sprintf((char*)dev_con_readbuf,IS_PC98_ARCH ? "\x1B[%02d;%02dR" : "\x1B[%d;%dR",CURSOR_POS_ROW(page)+1,CURSOR_POS_COL(page)+1);
+                            /* PC-98 IO.SYS always reports two digits, and column 81 past the last column */
+                            dev_con_max = sprintf((char*)dev_con_readbuf,IS_PC98_ARCH ? "\x1B[%02d;%02dR" : "\x1B[%d;%dR",CURSOR_POS_ROW(page)+1,CURSOR_POS_COL(page)+((IS_PC98_ARCH && pc98_column_over) ? 2 : 1));
                             break;
                         default:
                             LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled Device Status Report code %d",ansi.data[0]);
