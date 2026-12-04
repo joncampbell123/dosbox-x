@@ -193,7 +193,7 @@ final character of `ESC [`.
 |---|---|
 | 07h | beep (INT 18h AH=17h/18h) |
 | 08h | cursor left; from column 0 to column 79 of the line above |
-| 09h | to the next multiple of 8 columns; from column 72 on to the next line |
+| 09h | cursor only, to the next multiple of 8 columns; from column 72 on to column 0 of the next line (scrolling at the bottom) |
 | 0Ah | line feed, scrolling at the bottom of the scroll range |
 | 0Bh | cursor up, no scrolling |
 | 0Ch | cursor right; from column 79 to the next line |
@@ -371,7 +371,6 @@ keeps the caller's AX when nothing happens.
 - 0060:05D6h-05DBh, which lie inside DOSBox-X's DOS data: the spaced
   mode flag is kept internally;
 - a line feed in column 80, which DOSBox-X ends the state for;
-- 09h, which DOSBox-X writes as spaces up to the next tab stop;
 - the prefix quirks: after `>`, `?` or `=`, a final that does not end the
   prefix leaves the sequence open in IO.SYS.
 
@@ -383,7 +382,12 @@ F6 and F9 and Ctrl+XFER paths, and give the same bytes and work area
 values. The same method tests the kanji code input mode: codes from
 both JIS rows and the half-width rows, wrong digits and codes, control
 codes, Ctrl+F keys and graph mode. The label line and the shifted screen
-match in screenshots. A third test switches the spaced mode with
+match in screenshots. A TAB test writes 09h over a line of `x`
+through INT 21h AH=06h, INT 29h, AH=40h in cooked and raw mode, and
+AH=02h. AH=06h, INT 29h and raw writes leave the `x` in place, as
+IO.SYS only moves the cursor. Cooked writes and AH=02h get spaces from
+the kernel. DOSBox-X sends CON writes through INT 29h on PC-98, so its
+kernel side expands TAB in cooked mode before that. A third test switches the spaced mode with
 `ESC [ ? 3 h/l` and INT DCh CL=14h AX=10h/11h, and queries it with
 AX=8010h. It gives the same values (including AX=1 straight after
 `?3h`, from the BIOS's AH=31h answer) and the same 640x480 screen.

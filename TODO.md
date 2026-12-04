@@ -256,7 +256,6 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
   shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
 - The CON driver (see PC98-DOS.md, "CON driver"):
-  - 09h moves the cursor in IO.SYS but DOSBox-X writes spaces;
   - a line feed in column 80 should keep that state;
   - the prefix quirks are not emulated (`ESC [ >` with a final that does
     not end the prefix leaves the sequence open in IO.SYS).
