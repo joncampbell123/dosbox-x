@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98: the MS-DOS 25-line spaced text mode (640x480): ESC [ ? 3 h/l and
+    INT DCh CL=14h AX=10h/11h/8010h, on machines with 0000:045Ch bit 6 set.
   - [AI] PC-98: the MS-DOS kanji code input mode. CTRL+XFER/NFER shows the
     hexadecimal input line at the bottom of the screen; four hex digits type the
     JIS character (00xx for half-width characters) as Shift-JIS.

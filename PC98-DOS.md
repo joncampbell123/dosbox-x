@@ -242,7 +242,7 @@ The next character goes to the next line, or is dropped when
 | `s` `u` | parameter 0 only: save or restore the position and the attribute (0060:0126h, 012Bh, 0140h) |
 | `p` | data key (see above) |
 | `h` `l` with `>` | 1 function key row off/on, 3 20/25 lines, 5 cursor off/on |
-| `h` `l` with `?` | 7 line wrap on/off (0060:0117h); 3 and 5 depend on 0060:05D8h/05D6h |
+| `h` `l` with `?` | 7 line wrap on/off (0060:0117h); 3 the 25-line spaced text mode, 5 the PC-H98 extended attribute mode (see below) |
 | `h` `l` without a prefix or with `=` | nothing |
 | `>` 3 `n` | 25 lines on a high-resolution machine |
 
@@ -322,12 +322,43 @@ homed.
   0060:0109h holds the first. Any other key beeps, ends the mode, and is
   typed as is. Keys with character code 0 work as usual meanwhile.
 
+**25-line spaced text mode and PC-H98 attributes (`ESC [ ? 3/5 h/l`, INT DCh CL=14h)**
+
+INT DCh CL=14h takes AX=0/1 (extended attributes on/off), 10h/11h
+(spaced mode on/off), 8000h/8010h (query, 0 = on). The escapes use the
+same routines. Everything is skipped unless 0060:05DAh bits 6-7 or
+0000:045Ch bit 6 are set. The returned AX comes from 0060:05DBh, which
+keeps the caller's AX when nothing happens.
+
+- **Extended attributes (`?5`, AX=0/1/8000h):** need 0060:05DAh bit 7
+  (PC-H98). INT 18h AH=2Bh/2Ah bit 7 is changed, the screen cleared and
+  the attribute reset. 0060:05D6h is 0 when they are on; `ESC [ 40-47 m`
+  then sets a background color in the high attribute byte (0060:013Dh).
+  Without bit 7 nothing happens.
+- **Spaced mode (`?3`, AX=10h/11h/8010h):** with 0060:05DAh bit 6 clear
+  and 0000:045Ch bit 6 set (PC-9821), INT 18h AH=31h is read.
+  - On: when BH bits 4-5 are not yet 11b, IO.SYS goes to 25 normal lines
+    (as Ctrl+F6), then INT 18h AH=30h with BH=31h and AL bits 2-3 set
+    (640x480, 31 kHz).
+  - Off: when AL bit 2 or BH bits 1-4 are set, AH=30h with BH=01h and AL
+    bit 2 clear.
+  - Both: AH=0Ch, the cursor display from 0060:011Bh, clear screen and
+    attribute reset. AH=31h is checked again; if 640x480 did not stick,
+    25 normal lines are set up again.
+  - Flag: 0060:05D8h = 0 when on. `?3h` acts only when it is 1, `?3l`
+    only when it is 0.
+- **`>3n`:** high resolution only (0060:0037h bit 3): 25 lines again.
+
 **DOSBox-X**
 
 `device_CON` follows all of this except:
 
-- `?3` and `?5`, and `>3n`;
-- the background colors used when 0060:05D6h bit 0 is clear;
+- the PC-H98 extended attribute mode (`?5`, CL=14h AX=0/1/8000h), and
+  with it the background colors of `ESC [ 40-47 m`, which IO.SYS skips
+  on other machines just like DOSBox-X;
+- `>3n` (no high resolution mode);
+- 0060:05D6h-05DBh, which lie inside DOSBox-X's DOS data: the spaced
+  mode flag is kept internally;
 - slow scrolling, where only the flag is kept;
 - a line feed in column 80, which DOSBox-X ends the state for;
 - 09h, which DOSBox-X writes as spaces up to the next tab stop;
@@ -342,7 +373,10 @@ F6 and F9 and Ctrl+XFER paths, and give the same bytes and work area
 values. The same method tests the kanji code input mode: codes from
 both JIS rows and the half-width rows, wrong digits and codes, control
 codes, Ctrl+F keys and graph mode. The label line and the shifted screen
-match in screenshots.
+match in screenshots. A third test switches the spaced mode with
+`ESC [ ? 3 h/l` and INT DCh CL=14h AX=10h/11h, and queries it with
+AX=8010h. It gives the same values (including AX=1 straight after
+`?3h`, from the BIOS's AH=31h answer) and the same 640x480 screen.
 
 ## Work area values set at boot (0060:xxxx)
 

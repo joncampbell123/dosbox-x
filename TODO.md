@@ -244,9 +244,8 @@ against the real ROM with DISK BASIC (Adventureland's module) loaded.
 
 Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 
-- INT DCh CL=14h: the 25-line spaced text mode (AX=10h/11h/8010h) works on
-  PC-9821 machines in 5.00A (0000:045Ch bit 6, INT 18h AH=30h/31h). DOSBox-X
-  does nothing.
+- INT DCh CL=14h AX=0/1/8000h and `ESC [ ? 5 h/l`: the PC-H98 extended
+  attribute mode (INT 18h AH=2Ah/2Bh, background colors) is not emulated.
 - INT DCh CL=80h AX=0: partition counts and start sectors of hard disks are
   left at zero; only the logical drive counts are filled in.
 - RSDRV.SYS is not emulated: INT DCh CL=0Ah does nothing, CL=0Eh functions
@@ -257,9 +256,6 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 - The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
   shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
 - The CON driver (see PC98-DOS.md, "CON driver"):
-  - `ESC [ ? 3 h/l`, `ESC [ ? 5 h/l` and `ESC [ > 3 n` are not emulated;
-  - the background colors used by `ESC [ 40-47 m` when 0060:05D6h bit 0
-    is clear are not emulated;
   - slow scrolling (Ctrl+F9) only keeps the flag;
   - 09h moves the cursor in IO.SYS but DOSBox-X writes spaces;
   - a line feed in column 80 should keep that state;
