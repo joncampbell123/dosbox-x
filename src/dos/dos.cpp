@@ -5409,6 +5409,23 @@ public:
 			PC98_InitDefFuncRow();
 
 			real_writeb(0x60,0x113,0x01); /* 25-line mode */
+
+			/* IO.SYS work area values set at boot, as MS-DOS 5.00A leaves them */
+			if (dos.version.major >= 5) {
+				real_writew(0x60,0x20,0x0104);	/* product number (INT DCh CL=12h) */
+				real_writeb(0x60,0x22,0x04);	/* internal revision (INT DCh CL=15h) */
+			}
+			else {
+				real_writew(0x60,0x20,0x0004);	/* MS-DOS 3.3D */
+				real_writeb(0x60,0x22,0x00);
+			}
+			real_writew(0x60,0x32,0xA000);	/* text VRAM segment */
+			real_writeb(0x60,0x31,mem_readb(0x401));	/* extended memory at boot, 128KB units */
+			real_writeb(0x60,0x37,mem_readb(0x501));	/* copy of the BIOS machine flags */
+			real_writeb(0x60,0x38,0x00);	/* one logical drive per physical drive */
+			real_writeb(0x60,0x13B,0x00);
+			real_writeb(0x60,0x68,mem_readb(0xA3FE2));	/* RS-232C mode: memory switch 1 */
+			real_writeb(0x60,0x69,mem_readb(0xA3FE6));	/* RS-232C speed: memory switch 2 */
 		}
 		*appname=0;
 		*appargs=0;

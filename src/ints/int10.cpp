@@ -2064,6 +2064,7 @@ void INT10_Startup(Section *sec) {
         real_writeb(0x60,0x11D,0xE1); /* content display attribute */
         real_writeb(0x60,0x11E,0x00); /* scroll range upper limit (usually 0) */
         real_writeb(0x60,0x11F,0x01); /* scrolling speed is normal */
+        real_writew(0x60,0x13C,0x00E1); /* display attribute, word copy (INT DCh CL=10h AH=02h sets both) */
 
         /* init text RAM */
         for (unsigned int i=0;i < 0x1FE0;i += 2) {
