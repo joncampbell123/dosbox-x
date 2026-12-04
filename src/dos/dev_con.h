@@ -1601,6 +1601,22 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                 ansi.esc=true;
                 count++;
                 continue;
+            } else if(data[count] == '\t' && IS_PC98_ARCH) {
+                /* TAB that reaches the driver (the kernel expands it in cooked mode, see DOS_Device::Write): IO.SYS only moves the
+                 * cursor to the next multiple of 8. Past column 78 it moves right from column 79,
+                 * which goes to the next line and scrolls at the bottom. */
+                const unsigned int from = pc98_column_over ? 80u : col;
+                const unsigned int to = ((from + 8u) >> 3u) << 3u;
+                if (to >= 79u) {
+                    pc98_column_over = false;
+                    Real_INT10_SetCursorPos(CURSOR_POS_ROW(page),79,page);
+                    PC98_CursorRight();
+                }
+                else {
+                    Real_INT10_SetCursorPos(CURSOR_POS_ROW(page),(uint8_t)to,page);
+                }
+                count++;
+                continue;
             } else if(data[count] == '\t' && !dos.direct_output) {
                 /* expand tab if not direct output */
                 do {

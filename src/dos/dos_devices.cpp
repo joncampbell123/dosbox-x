@@ -721,8 +721,18 @@ bool DOS_Device::Write(const uint8_t * data,uint16_t * size) {
 	// Enables console capture with VZ editor resident and xscript
 	if(IS_PC98_ARCH && Devices[devnum]->IsName("CON")) {
 		uint16_t keep_ax = reg_ax;
+		/* in cooked mode the kernel expands TAB itself; the PC-98 CON driver only moves the cursor */
+		const bool expand_tab = !dos.direct_output && !(Devices[devnum]->GetInformation() & DeviceInfoFlags::Binary);
 		for(uint16_t n = 0 ; n < *size ; n++) {
 			reg_al = *data++;
+			if (reg_al == '\t' && expand_tab) {
+				const uint8_t page = real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+				do {
+					reg_al = ' ';
+					CALLBACK_RunRealInt(0x29);
+				} while (CURSOR_POS_COL(page) % 8u);
+				continue;
+			}
 			CALLBACK_RunRealInt(0x29);
 		}
 		reg_ax = keep_ax;
