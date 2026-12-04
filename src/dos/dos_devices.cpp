@@ -1041,6 +1041,11 @@ void INTDC_CL10h_AH03h(uint16_t raw) {
         DOS_CON->INTDC_CL10h_AH03h(raw);
 }
 
+void INTDC_CL14h(void) {
+    if (DOS_CON != NULL)
+        DOS_CON->INTDC_CL14h();
+}
+
 void INTDC_CL10h_AH04h(void) {
     if (DOS_CON != NULL)
         DOS_CON->INTDC_CL10h_AH04h();

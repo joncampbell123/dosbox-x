@@ -7309,7 +7309,12 @@ Table            [Programmable key setting data buffer structure]
                 mem_writeb(dst+0x50,DOS_GetDefaultDrive()); /* IO.SYS: last drive accessed (0060:0136h) */
             }
             goto done;
-        case 0x14: /* CL=0x14 PC-H98 extended attributes and 25-line spaced text mode: nothing on other machines */
+        case 0x14: /* CL=0x14 AX=0/1/8000h PC-H98 extended attributes (not emulated: nothing happens),
+                    * AX=10h/11h/8010h 25-line spaced text mode on 0000:045Ch bit 6 machines (see dev_con.h) */
+            {
+                void INTDC_CL14h(void);
+                INTDC_CL14h();
+            }
             goto done;
         case 0x15: /* CL=0x15 AX=0 internal revision number */
             if (reg_ax == 0x0000) reg_ax = real_readb(0x60,0x22);

@@ -287,6 +287,86 @@ private:
         PC98_SetTextDisplayAreas(0,2,areas,2);
     }
 
+    /* PC-98 25-line spaced text mode (640x480, ESC [ ? 3 h/l, INT DCh CL=14h AX=10h/11h). IO.SYS
+     * offers it when 0000:045Ch bit 6 is set (or 0060:05DAh bit 6 on machines with the PC-H98 attribute
+     * modes, not emulated). It keeps "off" in 0060:05D8h bit 0; that address is inside DOSBox-X's DOS
+     * data, so the flag lives here. */
+    static bool PC98_SpacedTextAvailable(void) {
+        return (mem_readb(0x45C) & 0x40) != 0;
+    }
+
+    static bool PC98_SpacedTextActive(void) { /* INT 18h AH=31h: BH bits 4-5 = 11b for 640x480 */
+        const uint16_t oldax=reg_ax,oldbx=reg_bx;
+        reg_ah=0x31;
+        CALLBACK_RunRealInt(0x18);
+        const bool r = (reg_bh & 0x30) == 0x30;
+        reg_ax=oldax; reg_bx=oldbx;
+        return r;
+    }
+
+    void PC98_SpacedTextMode(const bool on) {
+        const uint16_t oldax=reg_ax,oldbx=reg_bx;
+        uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+
+        reg_ah=0x31;
+        CALLBACK_RunRealInt(0x18);
+        if (on) {
+            if ((reg_bh & 0x30) == 0x30) { /* already on */
+                pc98_spaced_text_off = false;
+                reg_ax=oldax; reg_bx=oldbx;
+                return;
+            }
+            /* back to 25 normal lines first, then 640x480 at 31KHz */
+            const uint8_t al = reg_al;
+            PC98_SetConsoleLines(false);
+            reg_al=al | 0x0C;
+            reg_bh=0x31;
+        }
+        else {
+            if (!(reg_al & 0x04) && !(reg_bh & 0x1E)) { /* already off */
+                pc98_spaced_text_off = true;
+                reg_ax=oldax; reg_bx=oldbx;
+                return;
+            }
+            reg_al=reg_al & ~0x04u;
+            reg_bh=0x01;
+        }
+        reg_ah=0x30;
+        CALLBACK_RunRealInt(0x18);
+
+        /* text display on, the cursor as 0060:011Bh says, clear the screen and reset the attribute */
+        reg_ah=0x0C;
+        CALLBACK_RunRealInt(0x18);
+        if (real_readb(0x60,0x11B) == 0x01) {
+            reg_ah=0x11;
+            CALLBACK_RunRealInt(0x18);
+        }
+        reg_ax=oldax; reg_bx=oldbx;
+
+        update_pc98_function_row(pc98_function_row_mode,true);
+        INT10_ScrollWindow(0,0,255,255,0,ansi.attr,page);
+        Real_INT10_SetCursorPos(0,0,page);
+        ansi.attr = real_readb(0x60,0x114);
+        real_writeb(0x60,0x11D,ansi.attr);
+        real_writew(0x60,0x13C,real_readw(0x60,0x13E));
+
+        /* check the result; if the mode is not 640x480, IO.SYS sets up 25 normal lines again */
+        pc98_spaced_text_off = !PC98_SpacedTextActive();
+        if (pc98_spaced_text_off) PC98_SetConsoleLines(false);
+    }
+
+public:
+    bool pc98_spaced_text_off = true;
+
+    // INT DCh CL=14h AX=10h/11h/8010h
+    void INTDC_CL14h(void) {
+        if (!PC98_SpacedTextAvailable()) return;
+        if (reg_ax == 0x10) PC98_SpacedTextMode(true);
+        else if (reg_ax == 0x11) PC98_SpacedTextMode(false);
+        else if (reg_ax == 0x8010) reg_ax = PC98_SpacedTextActive() ? 0 : 1;
+    }
+private:
+
     void PC98_KanjiCodeModeOn(void) {
         /* the label: two blanks, then "[16 shin]" (hexadecimal) in JIS codes; 2921h-2B7Eh are half-width */
         static const uint16_t label[] = { 0x0000, 0x0000, 0x214C, 0x2931, 0x2936, 0x3F4A, 0x214D };
@@ -1697,8 +1777,11 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     else if (ansi.pc98prefix == '?') {
                         if (ansi.data[0] == 7) /* line wrap at the last column: on (h) or off (l) */
                             real_writeb(0x60,0x117,data[count] == 'h' ? 0x00 : 0x01);
-                        else
-                            LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled esc [ ? %d %c",ansi.data[0],data[count]);
+                        else if (ansi.data[0] == 3) { /* 25-line spaced text mode: on (h) or off (l) */
+                            if (PC98_SpacedTextAvailable() && pc98_spaced_text_off == (data[count] == 'h'))
+                                PC98_SpacedTextMode(data[count] == 'h');
+                        }
+                        /* ?5: PC-H98 extended attribute mode, which IO.SYS skips on other machines */
                     }
 
                     ClearAnsi();
