@@ -18,6 +18,10 @@ Next version:
     taken out and, one second later, put in (ready change interrupts), and the BIOS
     1MB FDC interrupt handler (INT 13h) stores the SENSE INTERRUPT STATUS results at
     0564h as in the BIOS ROM. Games that poll 0564h for a disk change (MAD) work.
+  - [AI] NFD floppy images: the PC-98 INT 1Bh emulation sees each track as recorded
+    (sector IDs, sizes, FM/MFM, deleted data, dump status) instead of a uniform
+    layout, so mixed formats such as the N88-BASIC 2HD disk (26x128 bytes on
+    track 0 side 0, 26x256 elsewhere) read correctly.
   - [AI] PC-98: the floppy mode bytes 0493h and 05CAh are FFh (all drives double sided,
     80 cylinders for 640KB media) and 05CBh is 96h at boot, as in a PC-9821 BIOS ROM.
     BOOT no longer sets 05CAh to 0 (40-cylinder single sided).

@@ -174,6 +174,9 @@ noted.
 - Floppy disk change: only swap-list swaps (swap key, IMGSWAP) take the disk out
   for one second; mounting another image with IMGMOUNT does not. The INT 1Bh
   emulation does not use 055Eh/0564h or the FDC interrupt.
+- NFD images: the write-protect flag (header +114h) is not used; three NFD games
+  in the p1-disk set (nfd-r1-image-1, unk6, unk1) crash DOSBox-X (signal 11) at
+  boot, before and after the per-track change.
 - Keyboard: the full-buffer beep lasts a fixed 30 ms (the ROM uses a CPU
   speed dependent delay loop) and the program keeps running meanwhile.
 - Save states do not include the memory switches, their write enable or the

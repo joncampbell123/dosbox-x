@@ -69,6 +69,82 @@ typedef struct {
 } NFDHDR_ENTRY;                 // =0x10
 #pragma pack(pop)
 
+static void setTrackInfo(imageDiskNFD::vfdentry &vent,const NFDHDR_ENTRY &e) {
+    vent.n = e.sec_len_pow2;
+    vent.fm = (e.flMFM == 0);
+    vent.deleted = (e.flDDAM != 0);
+    vent.status = e.byStatus;
+}
+
+const imageDiskNFD::vfdentry *imageDiskNFD::trackSector(uint32_t cylinder,uint32_t head,unsigned int index) const {
+    const uint32_t trackindex = cylinder * 2u + head;
+
+    for (const auto &ent : dents) {
+        if (ent.trackindex == trackindex) {
+            if (index == 0) return &ent;
+            index--;
+        }
+    }
+
+    return NULL;
+}
+
+/* The sectors of a physical track as the floppy controller finds them, in the order of the image */
+bool imageDiskNFD::Get_Track(uint32_t cylinder,uint32_t head,std::vector<imageDiskTrackSector> &list) {
+    const uint32_t trackindex = cylinder * 2u + head;
+
+    list.clear();
+    if (head > 1) return false;
+
+    for (const auto &ent : dents) {
+        if (ent.trackindex != trackindex) continue;
+
+        imageDiskTrackSector ts;
+        ts.c = ent.track;
+        ts.h = ent.head;
+        ts.r = ent.sector;
+        ts.n = ent.n;
+        ts.fm = ent.fm;
+        ts.deleted = ent.deleted;
+        ts.data_size = ent.sector_size;
+        /* the status is the PC-98 disk BIOS result the sector gave when the image was made */
+        switch (ent.status) {
+            case 0xA0: ts.id_crc_error = true; break;    /* ID CRC error */
+            case 0xB0: ts.data_crc_error = true; break;  /* data CRC error */
+            case 0xE0: ts.id_crc_error = true; break;    /* no address mark (no usable ID) */
+            case 0xF0: ts.no_data = true; break;         /* no data address mark */
+            default: break;
+        }
+        list.push_back(ts);
+    }
+
+    return !list.empty();
+}
+
+Int13Status imageDiskNFD::Read_Track_Sector(uint32_t cylinder,uint32_t head,unsigned int index,void *data,unsigned int size) {
+    const vfdentry *ent = trackSector(cylinder,head,index);
+    if (ent == NULL) return Int13Status::SectorNotFound;
+
+    /* the controller reads as many bytes as asked for, past what the image recorded there is nothing */
+    const unsigned int have = size < ent->sector_size ? size : ent->sector_size;
+    memset(data,0,size);
+    fseek(diskimg,(long)ent->data_offset,SEEK_SET);
+    if ((uint32_t)ftell(diskimg) != ent->data_offset) return Int13Status::SeekFailed;
+    if (have > 0 && fread(data,have,1,diskimg) != 1) return Int13Status::ControllerFailure;
+    return Int13Status::NoError;
+}
+
+Int13Status imageDiskNFD::Write_Track_Sector(uint32_t cylinder,uint32_t head,unsigned int index,const void *data,unsigned int size) {
+    const vfdentry *ent = trackSector(cylinder,head,index);
+    if (ent == NULL) return Int13Status::SectorNotFound;
+
+    const unsigned int have = size < ent->sector_size ? size : ent->sector_size;
+    fseek(diskimg,(long)ent->data_offset,SEEK_SET);
+    if ((uint32_t)ftell(diskimg) != ent->data_offset) return Int13Status::SeekFailed;
+    if (have > 0 && fwrite(data,have,1,diskimg) != 1) return Int13Status::ControllerFailure;
+    return Int13Status::NoError;
+}
+
 Int13Status imageDiskNFD::Read_Sector(uint32_t head,uint32_t cylinder,uint32_t sector,void * data,unsigned int req_sector_size) {
     const vfdentry *ent;
 
@@ -247,6 +323,8 @@ imageDiskNFD::imageDiskNFD(FILE *imgFile, const char *imgName, uint32_t imgSizeK
             vent.track = e.log_cyl;
             vent.head = e.log_head;
             vent.sector = e.log_rec;
+            vent.trackindex = (uint16_t)(i / 26u); /* 26 entries per physical track */
+            setTrackInfo(vent,e);
             dents.push_back(vent);
 
             data_offset += 128u << e.sec_len_pow2;
@@ -297,6 +375,8 @@ imageDiskNFD::imageDiskNFD(FILE *imgFile, const char *imgName, uint32_t imgSizeK
                 vent.track = e.log_cyl;
                 vent.head = e.log_head;
                 vent.sector = e.log_rec;
+                vent.trackindex = (uint16_t)ti;
+                setTrackInfo(vent,e);
                 dents.push_back(vent);
 
                 data_offset += 128u << e.sec_len_pow2;
