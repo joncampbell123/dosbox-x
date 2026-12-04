@@ -51,6 +51,7 @@ void PC98_GetVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int
 void PC98_GetShiftVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetCtrlFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetCtrlXferKeyEscape(size_t &len,unsigned char buf[16]);
+void PC98_SetTextDisplayAreas(const uint8_t first,const unsigned int count,const uint16_t *areas,const unsigned int n_areas);
 void PC98_GetCtrlVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 
 ShiftJISDecoder con_sjis;
@@ -110,6 +111,7 @@ private:
 	uint8_t pc98_dkquote = 0;           // quote character while inside a quoted string
 	unsigned int pc98_dknum = 0;
 	bool pc98_dknumvalid = false;
+	uint8_t pc98_kcode_first = 0;       // kanji code input mode: the first byte of the JIS code
 	bool lasthat;
 	struct ansi { /* should create a constructor, which would fill them with the appropriate values */
         bool installed;     // ANSI.SYS is installed (and therefore escapes are handled)
@@ -252,6 +254,160 @@ private:
         update_pc98_function_row(pc98_function_row_mode,true);
         ansi.nrows = real_readb(0x60,0x112)+1;
         Real_INT10_SetCursorPos(0,0,page);
+    }
+
+    /* PC-98 kanji code input mode (Ctrl+XFER/NFER, 0060:0106h = FFh). IO.SYS shows a label line
+     * from the hidden text VRAM line at A000:1F00h in place of the bottom line, using two display
+     * areas (INT 18h AH=0Fh), then takes four hexadecimal digits as a JIS code. 0060:00B8h counts
+     * the digits (1 = none yet), 0060:00B9h is 2 when the screen is shown one line higher. */
+    void PC98_KanjiCodeDisplay(const bool on) {
+        const bool hires = (real_readb(0x60,0x37) & 0x08) != 0;
+        const unsigned int lines25 = real_readb(0x60,0x113) & 1u;
+        uint16_t areas[4];
+
+        if (on) {
+            static const uint16_t rows_on[2][2] = { { 19, 24 }, { 24, 30 } }; /* [hires][25 lines] */
+            uint8_t page = real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+            uint8_t shift = 0;
+
+            /* without the function key row the bottom line would be covered: keep the cursor line visible */
+            if (real_readb(0x60,0x111) == 0 && CURSOR_POS_ROW(page) >= real_readb(0x60,0x112)) shift = 2;
+            real_writeb(0x60,0xB9,shift);
+            areas[0] = shift ? 0xA0 : 0x00;
+            areas[1] = rows_on[hires][lines25];
+        }
+        else {
+            static const uint16_t rows_off[2][2] = { { 25, 25 }, { 24, 30 } };
+            real_writeb(0x60,0xB9,0);
+            areas[0] = 0x00;
+            areas[1] = rows_off[hires][lines25];
+        }
+        areas[2] = on ? 0x1F00 : (lines25 ? 0x12C0 : 0x0F00);
+        areas[3] = 1;
+        PC98_SetTextDisplayAreas(0,2,areas,2);
+    }
+
+    void PC98_KanjiCodeModeOn(void) {
+        /* the label: two blanks, then "[16 shin]" (hexadecimal) in JIS codes; 2921h-2B7Eh are half-width */
+        static const uint16_t label[] = { 0x0000, 0x0000, 0x214C, 0x2931, 0x2936, 0x3F4A, 0x214D };
+        unsigned int cell = 0;
+
+        real_writeb(0x60,0x106,0xFF);
+        real_writew(0x60,0x10A,0x0958); /* IO.SYS input handler offset */
+        real_writeb(0x60,0xB8,0x01);
+        for (unsigned int i=0;i < 80;i++) {
+            mem_writew(0xA1F00+(i*2u),0x0020);
+            mem_writew(0xA3F00+(i*2u),0x00C1);
+        }
+        for (const uint16_t jis : label) {
+            const uint8_t lo = (uint8_t)((jis >> 8) - 0x20);
+            const uint8_t hi = (uint8_t)(jis & 0xFF);
+
+            if (jis == 0x0000) {
+                mem_writew(0xA1F00+(cell++*2u),0x0020);
+            }
+            else if (jis >= 0x2921 && jis <= 0x2B7E) {
+                mem_writew(0xA1F00+(cell++*2u),(uint16_t)(lo | (hi << 8)));
+            }
+            else { /* full width: left and right half */
+                mem_writew(0xA1F00+(cell++*2u),(uint16_t)(lo | (hi << 8)));
+                mem_writew(0xA1F00+(cell++*2u),(uint16_t)((lo | 0x80) | (hi << 8)));
+            }
+        }
+        PC98_KanjiCodeDisplay(true);
+    }
+
+    void PC98_KanjiCodeModeOff(void) {
+        real_writeb(0x60,0x106,0x00);
+        real_writeb(0x60,0xB8,0x01);
+        PC98_KanjiCodeDisplay(false);
+    }
+
+    /* PC-98 special input modes (0060:0106h): 01h/02h Ctrl+F5 hexadecimal input, FFh kanji code input.
+     * Returns -1 if the character is not handled here, 0 if it was consumed, 1 if it produced input in
+     * dev_con_readbuf. GetInformation() calls this too, so that it never reports a key that is consumed. */
+    int PC98_SpecialInputKey(const uint8_t c) {
+        const uint8_t mode = real_readb(0x60,0x106);
+        unsigned int digit;
+
+        if (c == 3) return -1; /* Ctrl+C is handled before these modes */
+        if (mode == 0xFF) {
+            if (c < 0x20) return -1; /* control codes are typed as usual */
+        }
+        else if (mode != 0x01 && mode != 0x02) {
+            return -1;
+        }
+
+        if (c >= '0' && c <= '9') digit = c - '0';
+        else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10u;
+        else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10u;
+        else digit = 0x100;
+
+        if (mode != 0xFF) {
+            /* hexadecimal input: 0060:0106h counts the digits, 0060:0109h holds the first.
+             * Two digits type one byte. Any other key beeps, ends the mode and is typed as is. */
+            if (digit == 0x100) {
+                Real_INT10_TeletypeOutputAttr(7,ansi.attr,true);
+                real_writeb(0x60,0x106,0x00);
+                dev_con_readbuf[0] = c;
+            }
+            else if (mode == 0x01) {
+                real_writeb(0x60,0x109,(uint8_t)(digit << 4u));
+                real_writeb(0x60,0x106,0x02);
+                return 0;
+            }
+            else {
+                dev_con_readbuf[0] = real_readb(0x60,0x109) | (uint8_t)digit;
+                real_writeb(0x60,0x106,0x00);
+            }
+            dev_con_pos = 0;
+            dev_con_max = 1;
+            return 1;
+        }
+
+        /* kanji code input: four hexadecimal digits give a JIS code, typed as Shift-JIS.
+         * A first byte of 00h selects the half-width characters (21h-DFh in rows 29h/2Ah).
+         * Wrong digits or codes beep and start over. 0060:00B8h is 1 + the digits so far. */
+        const uint8_t n = real_readb(0x60,0xB8);
+
+        if (digit == 0x100) {
+            Real_INT10_TeletypeOutputAttr(7,ansi.attr,true);
+            real_writeb(0x60,0xB8,0x01);
+            return 0;
+        }
+        if (n & 1) { /* first digit of a byte */
+            real_writeb(0x60,0x109,(uint8_t)(digit << 4u));
+            real_writeb(0x60,0xB8,n + 1);
+            return 0;
+        }
+
+        const uint8_t b = real_readb(0x60,0x109) | (uint8_t)digit;
+        if (n < 4) {
+            pc98_kcode_first = b;
+            real_writeb(0x60,0xB8,n + 1);
+            return 0;
+        }
+
+        uint8_t j1 = pc98_kcode_first,j2 = b;
+        if (j1 == 0x00) {
+            if (j2 < 0xA1) j1 = 0x29;
+            else if (j2 < 0xE0) { j1 = 0x2A; j2 -= 0x80; }
+            else j1 = 0xFF;
+        }
+        if (j1 < 0x21 || j1 > 0x7E || j2 < 0x21 || j2 > 0x7E) {
+            Real_INT10_TeletypeOutputAttr(7,ansi.attr,true);
+            real_writeb(0x60,0xB8,0x01);
+            return 0;
+        }
+
+        /* JIS to Shift-JIS */
+        dev_con_readbuf[0] = (uint8_t)(((j1 + 1u) >> 1u) + ((j1 <= 0x5E) ? 0x70u : 0xB0u));
+        if (j1 & 1) dev_con_readbuf[1] = (uint8_t)(j2 + ((j2 >= 0x60) ? 0x20u : 0x1Fu));
+        else dev_con_readbuf[1] = (uint8_t)(j2 + 0x7Eu);
+        dev_con_pos = 0;
+        dev_con_max = 2;
+        PC98_KanjiCodeModeOff();
+        return 1;
     }
 
     // ESC [ A
@@ -525,6 +681,9 @@ private:
                     PC98_GetCtrlFuncKeyEscape(/*&*/esclen,dev_con_readbuf,code+1u-0x92u); dev_con_pos=0; dev_con_max=esclen;
                     return (dev_con_max != 0)?true:false;
                 }
+                else if (real_readb(0x60,0x106) == 0xFF) {
+                    /* IO.SYS ignores these in the kanji code input mode */
+                }
                 else if (code == 0x95) {// CTRL+F4   Toggle kanji/graph mode     HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
                     void pc98_toggle_char_mode(void);
                     pc98_toggle_char_mode();
@@ -532,6 +691,7 @@ private:
                 else if (code == 0x96) {// CTRL+F5   Hexadecimal input           HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
                     /* the next two hexadecimal digits typed become one input byte (see Read) */
                     real_writeb(0x60,0x106,0x01);
+                    real_writew(0x60,0x10A,0x0714); /* IO.SYS input handler offset */
                 }
                 else if (code == 0x97) {// CTRL+F6   Toggle 20/25-line text      HANDLED INTERNALLY, NEVER RETURNED TO CONSOLE
                     /* the same as ESC [ > 3 h / l, the other way round from the current mode */
@@ -560,11 +720,18 @@ private:
             case 0xB1: // Control+NFER
             case 0xB5: // Control+XFER
                 /* With INT DCh CL=0Fh AX=2 (0060:010Ch bit 1) the key types its string (INT DCh key 0039h).
-                 * Otherwise IO.SYS switches its kanji code input mode on and off, which is not emulated. */
+                 * Otherwise it switches the kanji code input mode on and off; in graph mode or with
+                 * kana lock (0000:053Ah bit 2) it beeps instead. */
                 if (real_readb(0x60,0x10C) & 0x02) {
                     PC98_GetCtrlXferKeyEscape(/*&*/esclen,dev_con_readbuf); dev_con_pos=0; dev_con_max=esclen;
                     return (dev_con_max != 0)?true:false;
                 }
+                if (real_readb(0x60,0x8A) == 0 || (mem_readb(0x53A) & 0x04))
+                    Real_INT10_TeletypeOutputAttr(7,ansi.attr,true);
+                else if (real_readb(0x60,0x106) == 0xFF)
+                    PC98_KanjiCodeModeOff();
+                else
+                    PC98_KanjiCodeModeOn();
                 break;
 
             case 0xC2: // VF1
@@ -1159,33 +1326,8 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
                 break;
             }
 
-            if (IS_PC98_ARCH && (real_readb(0x60,0x106) == 0x01 || real_readb(0x60,0x106) == 0x02)) {
-                /* Ctrl+F5 hexadecimal input: 0060:0106h counts the digits, 0060:0109h holds the first.
-                 * Two digits type one byte. Any other key beeps, ends the mode and is typed as is. */
-                const uint8_t c = reg_al;
-                unsigned int digit;
-
-                if (c >= '0' && c <= '9') digit = c - '0';
-                else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10u;
-                else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10u;
-                else digit = 0x100;
-
-                if (digit == 0x100) {
-                    Real_INT10_TeletypeOutputAttr(7,ansi.attr,true);
-                    real_writeb(0x60,0x106,0x00);
-                }
-                else if (real_readb(0x60,0x106) == 0x01) {
-                    real_writeb(0x60,0x109,(uint8_t)(digit << 4u));
-                    real_writeb(0x60,0x106,0x02);
-                    continue;
-                }
-                else {
-                    reg_al = real_readb(0x60,0x109) | (uint8_t)digit;
-                    real_writeb(0x60,0x106,0x00);
-                }
-                data[count++]=reg_al;
-                break;
-            }
+            if (IS_PC98_ARCH && PC98_SpecialInputKey(reg_al) >= 0)
+                continue; /* consumed by the hexadecimal or kanji code input mode */
 
             if (IS_PC98_ARCH && !(real_readb(0x60,0x8A) != 0 && isKanji1(reg_al))) {
                 /* MS-DOS data key: the key types the string assigned to it (not Shift-JIS lead bytes in kanji mode) */
@@ -1921,6 +2063,12 @@ uint16_t device_CON::GetInformation(void) {
                  *        better emulates the actual platform. The purpose of this
                  *        hack is to allow our code to call into INT 16h without
                  *        setting up an INT 16h vector */
+                INT16_Handler_Wrap();
+            }
+            else if (IS_PC98_ARCH && real_readb(0x60,0x106) != 0 && PC98_SpecialInputKey(reg_al) >= 0) {
+                /* taken by the hexadecimal or kanji code input mode: consume it, report only what it typed */
+                ret = (dev_con_pos < dev_con_max) ? deviceWord : (deviceWord | DeviceInfoFlags::EofOnInput);
+                reg_ah=0x0;
                 INT16_Handler_Wrap();
             }
             else {
