@@ -171,7 +171,7 @@ noted.
 - Boot values: 0480h bit 6, 0484h (CPU class), 0486h (CPU reset DX), 0400h
   bit 1, 0597h = 84h (DOSBox-X 86h), master PIC mask 7Dh and slave FFh at
   hand-over, INT 08h/09h/18h-1Ch vectors in segment FD80.
-- Keyboard: a full buffer beeps (port 37h 06h, delay, 07h) unless 0500h
-  bit 5 is set.
+- Keyboard: the full-buffer beep lasts a fixed 30 ms (the ROM uses a CPU
+  speed dependent delay loop) and the program keeps running meanwhile.
 - Save states do not include the memory switches, their write enable or the
   INT 1Ch AH=01h calendar offset.

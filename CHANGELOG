@@ -12,6 +12,8 @@ Next version:
     cache 054Eh-0555h and drawing mode cache in 054Dh, figure types 0 and
     above 2, new AH=4Ah drawing mode (GDC SYNC first parameter), AH=4Dh
     256-colour mode only in 640x400 without hiding the cursor.
+  - [AI] PC-98: the keyboard interrupt beeps when the key buffer is full,
+    unless 0500h bit 5 is set, as in the BIOS ROM.
   - [AI] PC-98: the floppy mode bytes 0493h and 05CAh are FFh (all drives double sided,
     80 cylinders for 640KB media) and 05CBh is 96h at boot, as in a PC-9821 BIOS ROM.
     BOOT no longer sets 05CAh to 0 (40-cylinder single sided).

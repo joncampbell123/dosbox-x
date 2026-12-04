@@ -26,6 +26,7 @@
 #include "keyboard.h"
 #include "regs.h"
 #include "inout.h"
+#include "pic.h"
 #include "dos_inc.h"
 #include "SDL.h"
 #include "int10.h"
@@ -419,8 +420,8 @@ bool BIOS_AddKeyToBuffer(uint16_t code) {
             }
         }
     }
-    /* Check for buffer Full. The PC-98 BIOS goes by the key count at 0528h, 16 keys at most, and beeps
-     * (port 37h 06h, delay, 07h) unless 0500h bit 5 is set (PC-9821 BIOS ROM). The beep is not emulated. */
+    /* Check for buffer Full. The PC-98 BIOS goes by the key count at 0528h, 16 keys at most. The keyboard
+     * interrupt then beeps, see add_key(). */
     if (IS_PC98_ARCH ? (mem_readb(0x528) >= 0x10) : (ttail==head)) {
 #if defined(USE_TTF)
         if(IS_DOSV || ttf_dosv) {
@@ -449,8 +450,25 @@ bool BIOS_AddKeyToBuffer(uint16_t code) {
     return true;
 }
 
+static void pc98_keyboard_full_beep_off(Bitu /*val*/) {
+    IO_WriteB(0x37,0x07); /* port C bit 3 = 1: buzzer off */
+}
+
 static void add_key(uint16_t code) {
-    if (code!=0 || IS_PC98_ARCH) BIOS_AddKeyToBuffer(code);
+    if (IS_PC98_ARCH) {
+        /* PC-9821 BIOS ROM: when the buffer is full (16 keys) the keyboard interrupt beeps unless word
+         * 0500h bit 5 is set: port 37h 06h (buzzer on), a delay loop of 63FDh LOOPs (77FCh when 0480h
+         * bit 1 is set), port 37h 07h. Here the buzzer goes off from a timer event after a fixed 30 ms
+         * instead of the CPU-speed dependent loop, so the program keeps running meanwhile. */
+        if (!BIOS_AddKeyToBuffer(code) && mem_readb(0x528) >= 0x10 && !(mem_readw(0x500) & 0x20)) {
+            PIC_RemoveEvents(pc98_keyboard_full_beep_off);
+            IO_WriteB(0x37,0x06); /* port C bit 3 = 0: buzzer on */
+            PIC_AddEvent(pc98_keyboard_full_beep_off,30.0);
+        }
+    }
+    else if (code!=0) {
+        BIOS_AddKeyToBuffer(code);
+    }
 }
 
 static bool get_key(uint16_t &code) {
