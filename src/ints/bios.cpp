@@ -3958,6 +3958,31 @@ void pc98_update_text_layer_lineheight_from_bda(void) {
     vga.draw.cursor.eline = lineheight - 1;
 }
 
+/* INT 18h AH=0Fh without the table pointer: areas[] holds pairs of byte offset and row count.
+ * The BIOS keeps the first area and the count in 0547h and 053Dh. */
+void PC98_SetTextDisplayAreas(const uint8_t first,const unsigned int count,const uint16_t *areas,const unsigned int n_areas) {
+    const unsigned char mode = mem_readb(0x53C);
+
+    mem_writeb(0x547,first);
+    mem_writeb(0x53D,(uint8_t)count);
+    mem_writeb(0x53C,mode & ~0x40u);
+
+    pc98_gdc[GDC_MASTER].force_fifo_complete();
+    unsigned int p = ((unsigned int)first * 4u) & 0xFu;
+    for (unsigned int n=0;n < n_areas;n++) {
+        const uint16_t start = areas[n*2u+0u] >> 1u;
+        const uint16_t rows = areas[n*2u+1u];
+        uint16_t len = (uint16_t)(rows * ((mode & 0x01u) ? 10u : 8u));
+        if (mode & 0x80u) len <<= 1u;
+        len = (uint16_t)(len << 4u);
+
+        pc98_gdc[GDC_MASTER].param_ram[p] = start & 0xFF;  p = (p + 1u) & 0xFu;
+        pc98_gdc[GDC_MASTER].param_ram[p] = start >> 8;    p = (p + 1u) & 0xFu;
+        pc98_gdc[GDC_MASTER].param_ram[p] = len & 0xFF;    p = (p + 1u) & 0xFu;
+        pc98_gdc[GDC_MASTER].param_ram[p] = len >> 8;      p = (p + 1u) & 0xFu;
+    }
+}
+
 void pc98_update_text_lineheight_from_bda(void) {
     unsigned char b597 = mem_readb(0x597);
     unsigned char c = mem_readb(0x53C);
@@ -4737,29 +4762,18 @@ static Bitu INT18_PC98_Handler(void) {
              * and writes the GDC parameter RAM 4 bytes per area: start/2, then the height in lines << 4,
              * 8 lines per row (10 in 20-line mode), doubled on a high resolution CRT (PC-9821 BIOS ROM). */
             {
-                const unsigned char mode = mem_readb(0x53C);
                 PhysPt tbl = ((PhysPt)reg_bx << 4u) + reg_cx;
+                uint16_t areas[2*4];
+                const unsigned int count = (reg_dl < 4u) ? reg_dl : 4u;
+
+                for (unsigned int n=0;n < count;n++,tbl += 4) {
+                    areas[n*2u+0u] = mem_readw(tbl+0);
+                    areas[n*2u+1u] = mem_readw(tbl+2);
+                }
 
                 mem_writew(0x53E,reg_cx);
                 mem_writew(0x540,reg_bx);
-                mem_writeb(0x547,reg_dh);
-                mem_writeb(0x53D,reg_dl);
-                mem_writeb(0x53C,mode & ~0x40u);
-
-                pc98_gdc[GDC_MASTER].force_fifo_complete();
-                unsigned int p = ((unsigned int)reg_dh * 4u) & 0xFu;
-                for (unsigned int n=0;n < reg_dl;n++,tbl += 4) {
-                    const uint16_t start = mem_readw(tbl+0) >> 1u;
-                    const uint16_t rows = mem_readw(tbl+2);
-                    uint16_t len = (uint16_t)(rows * ((mode & 0x01u) ? 10u : 8u));
-                    if (mode & 0x80u) len <<= 1u;
-                    len = (uint16_t)(len << 4u);
-
-                    pc98_gdc[GDC_MASTER].param_ram[p] = start & 0xFF;  p = (p + 1u) & 0xFu;
-                    pc98_gdc[GDC_MASTER].param_ram[p] = start >> 8;    p = (p + 1u) & 0xFu;
-                    pc98_gdc[GDC_MASTER].param_ram[p] = len & 0xFF;    p = (p + 1u) & 0xFu;
-                    pc98_gdc[GDC_MASTER].param_ram[p] = len >> 8;      p = (p + 1u) & 0xFu;
-                }
+                PC98_SetTextDisplayAreas(reg_dh,(unsigned int)reg_dl,areas,count);
             }
             break;
         case 0x10: /* set cursor blink */
