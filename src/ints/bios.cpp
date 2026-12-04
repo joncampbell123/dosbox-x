@@ -3357,9 +3357,9 @@ const char pc98_editor_key_escapes_default[11][3] = {
     {0x08,0},               // LEFT ARROW               0x3B
     {0x0C,0},               // RIGHT ARROW              0x3C
     {0x0A,0},               // DOWN ARROW               0x3D
-    {0},                    // HOME/CLR                 0x3E
+    {0x1A,0},               // HOME/CLR                 0x3E
     {0},                    // HELP                     0x3F
-    {0}                     // KEYPAD -                 0x40
+    {0x1E,0}                // SHIFT+HOME/CLR           0xAE
 };
 
 // shortcuts offered by SHIFT F1-F10. You can bring this onscreen using CTRL+F7. This row shows '*' in col 2.
@@ -3503,6 +3503,7 @@ struct pc98_func_key_shortcut_def   pc98_vfunc_key_shortcut[5];         /* Shift
 struct pc98_func_key_shortcut_def   pc98_func_key_ctrl[10];             /* Control+F1 - Control-F10 */
 struct pc98_func_key_shortcut_def   pc98_vfunc_key_ctrl[5];             /* Control+VF1 - Control-VF5 */
 struct pc98_func_key_shortcut_def   pc98_editor_key_escapes[11];        /* Editor keys */
+struct pc98_func_key_shortcut_def   pc98_ctrl_xfer_key;                 /* Control+XFER/NFER (INT DCh key 0039h) */
 
 // FIXME: This is STUPID. Cleanup is needed in order to properly use std::min without causing grief.
 #ifdef _MSC_VER
@@ -3600,6 +3601,8 @@ void PC98_GetCtrlVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned
     PC98_GetVFKeyEscape(len,buf,i,pc98_vfunc_key_ctrl);
 }
 
+void PC98_DataKeyClear(void);
+
 void PC98_InitDefFuncRow(void) {
     for (unsigned int i=0;i < 10;i++) {
         pc98_func_key_shortcut_def &def = pc98_func_key[i];
@@ -3637,6 +3640,106 @@ void PC98_InitDefFuncRow(void) {
 
         def.set_shortcut("");
     }
+    pc98_ctrl_xfer_key.set_shortcut("");
+
+    PC98_DataKeyClear();
+}
+
+/* PC-98 MS-DOS "data keys": a character key (alphanumeric, symbol or kana) can be
+ * redefined to type a string instead (INT DCh CL=0Dh AX=0100h-0102h, ESC [ ... p).
+ * IO.SYS keeps a 512-byte buffer of variable length records, each laid out as
+ *
+ *   +0 BYTE  total length of the record (3 plus the string length)
+ *   +1 BYTE  0 (the high byte of the WORD length in the caller's buffer)
+ *   +2 BYTE  character code of the key
+ *   +3       the string to type
+ *
+ * followed by a zero byte. A word count of the records precedes the buffer
+ * when INT DCh CL=0Ch AX=0100h returns it, for 202h bytes in total. */
+static uint8_t pc98_datakey_buf[0x200];
+static uint16_t pc98_datakey_used = 0;      /* bytes of pc98_datakey_buf in use */
+static uint16_t pc98_datakey_count = 0;     /* number of records */
+
+void PC98_DataKeyClear(void) {
+    memset(pc98_datakey_buf,0,sizeof(pc98_datakey_buf));
+    pc98_datakey_used = 0;
+    pc98_datakey_count = 0;
+}
+
+/* INT DCh CL=0Ch AX=0100h: count word, then the 512-byte buffer */
+static void PC98_DataKeyRead(PhysPt dst) {
+    mem_writew(dst,pc98_datakey_count);
+    for (unsigned int i=0;i < 0x200;i++) mem_writeb(dst+2+i,pc98_datakey_buf[i]);
+}
+
+/* INT DCh CL=0Dh AX=0100h: replace the whole buffer from DS:DX+2, then count
+ * the records up to the first zero length byte (the count word is ignored) */
+static void PC98_DataKeyWrite(PhysPt src) {
+    unsigned int pos = 0,count = 0;
+
+    for (unsigned int i=0;i < 0x200;i++) pc98_datakey_buf[i] = mem_readb(src+2+i);
+    while (pos < 0x200 && pc98_datakey_buf[pos] != 0) {
+        pos += pc98_datakey_buf[pos];
+        count++;
+    }
+
+    pc98_datakey_used = (uint16_t)pos;
+    pc98_datakey_count = (uint16_t)count;
+    if (pos < 0x200) memset(pc98_datakey_buf+pos,0,0x200-pos);
+}
+
+/* INT DCh CL=0Dh AX=0101h and ESC [ ... p: add one record (rec[0] = length).
+ * An existing record for the same key is removed first. A record of 3 bytes or
+ * less only removes the key. Returns 0000h, or FFFFh if the buffer is full. */
+uint16_t PC98_DataKeyAdd(const uint8_t *rec) {
+    const unsigned int len = rec[0];
+
+    if (len < 3) return 0x0000;
+
+    unsigned int pos = 0;
+    for (unsigned int i=0;i < pc98_datakey_count && pos < pc98_datakey_used;i++) {
+        const unsigned int rl = pc98_datakey_buf[pos];
+
+        if (rl == 0) break;
+        if (pc98_datakey_buf[pos+1] == rec[1] && pc98_datakey_buf[pos+2] == rec[2]) {
+            const unsigned int end = std::min(pos+rl,(unsigned int)0x200);
+
+            memmove(pc98_datakey_buf+pos,pc98_datakey_buf+end,0x200-end);
+            memset(pc98_datakey_buf+0x200-(end-pos),0,end-pos);
+            pc98_datakey_count--;
+            pc98_datakey_used = (uint16_t)(pc98_datakey_used - rl);
+            break;
+        }
+        pos += rl;
+    }
+
+    if (len <= 3) return 0x0000;
+    if ((pc98_datakey_used + len) > 0x200) return 0xFFFF;
+
+    memcpy(pc98_datakey_buf+pc98_datakey_used,rec,len);
+    pc98_datakey_used = (uint16_t)(pc98_datakey_used + len);
+    pc98_datakey_count++;
+    return 0x0000;
+}
+
+/* CON input: if key code 'c' has a data key, copy its string to buf (at most max bytes) */
+bool PC98_DataKeyLookup(const uint8_t c,unsigned char *buf,size_t &len,const size_t max) {
+    unsigned int pos = 0;
+
+    for (unsigned int i=0;i < pc98_datakey_count && pos < pc98_datakey_used;i++) {
+        const unsigned int rl = pc98_datakey_buf[pos];
+
+        if (rl == 0) break;
+        if (pc98_datakey_buf[pos+2] == c) {
+            if (rl <= 3) return false;
+            len = std::min((size_t)(rl - 3),max);
+            for (size_t j=0;j < len;j++) buf[j] = pc98_datakey_buf[(pos+3+j)&0x1FF];
+            return true;
+        }
+        pos += rl;
+    }
+
+    return false;
 }
 
 void draw_pc98_function_row_elem(unsigned int o, unsigned int co, const struct pc98_func_key_shortcut_def& key) {
@@ -6537,7 +6640,7 @@ static const char *fneditkeys[11] = {
     "DOWNARROW",
     "HOMECLR",
     "HELP",
-    "KEYPAD-"
+    "SHIFT+HOMECLR"
 };
 
 void DEBUG_INTDC_FnKeyMapInfo(void) {
@@ -6566,6 +6669,7 @@ void DEBUG_INTDC_FnKeyMapInfo(void) {
 
         for (unsigned int i=0;i < 11;i++)
             DEBUG_ShowMsg("  %s: %s",fneditkeys[i],pc98_editor_key_escapes[i].debugToString().c_str());
+        DEBUG_ShowMsg("  Control+XFER/NFER: %s",pc98_ctrl_xfer_key.debugToString().c_str());
     }
 }
 
@@ -6578,11 +6682,67 @@ void DEBUG_INTDC_FnKeyMapInfo(void) {
  *          unless the function key row was left showing that at startup.
  */
 
+uint8_t DOS_GetDefaultDrive(void);
+
+/* IO.SYS printer mode flags for INT DCh CL=11h (0060:1E57h in MS-DOS 5.0) */
+static uint8_t pc98_dos_printer_mode = 0;
+
+/* INT DCh CL=12h machine type in DX, from the BIOS data area the same way IO.SYS does it */
+static uint16_t INTDC_MachineType(void) {
+    const uint8_t b458 = mem_readb(0x458);
+    const uint8_t b501 = mem_readb(0x501);
+    uint8_t dh,dl;
+
+    if (b458 & 0x80) { /* PC-H98 (NESA) */
+        dh = 0x10;
+        dl = 0x04;
+        if (b501 & 0x08) { /* high resolution */
+            dh++;
+            dl = 0x01;
+        }
+        if (mem_readb(0x487) == 0x04) dl++; /* i486 */
+    }
+    else {
+        const uint8_t t = (mem_readb(0x481) & 0x40) | (b501 & 0x30) | (mem_readb(0x500) & 0x01);
+
+        dh = 0x00;
+        if (b501 & 0x08) { /* high resolution: 0 = PC-98XA, 1 = other */
+            dh = 0x01;
+            dl = (t == 0x00) ? 0x00 : 0x01;
+        }
+        else if (t == 0x00) dl = 0x00;  /* PC-9801 */
+        else if (t == 0x20) dl = 0x01;  /* PC-9801E/F/M */
+        else if (t == 0x31) dl = 0x02;  /* PC-9801U */
+        else if (t == 0x21) dl = 0x03;
+        else dl = 0x04;
+    }
+
+    return (uint16_t)((dh << 8) | dl);
+}
+
 static Bitu INTDC_PC98_Handler(void) {
     if (dos_kernel_disabled) goto unknown;
 
     switch (reg_cl) {
         /* Tracking implementation according to [http://hackipedia.org/browse.cgi/Computer/Platform/PC%2c%20NEC%20PC%2d98/Collections/Undocumented%209801%2c%209821%20Volume%201%20English%20translation/INTDC%2eTXT] */
+        case 0x09: /* CL=0x09 SCSI devices */
+            if (reg_ax == 0x0000) { /* DS:DX = 8 bytes, SCSI ID 0-7 peripheral device type (FFh = none) */
+                /* IO.SYS fills its table at boot. Hard disks come from the BIOS bitmap at 0000:0482h. */
+                const PhysPt dst = (PhysPt)((SegValue(ds) << 4u) + reg_dx);
+                const uint8_t hd = mem_readb(0x482);
+
+                for (unsigned int id=0;id < 8;id++)
+                    mem_writeb(dst+id,(hd & (1u << id)) ? 0x00 : 0xFF);
+                goto done;
+            }
+            else if (reg_ax == 0x0001 || reg_ax == 0x0010 || reg_ax == 0x0011) { /* MO drive functions: no MO drive */
+                reg_ax = 0xFFFF;
+                goto done;
+            }
+            goto done; /* other values return unchanged */
+        case 0x0A: /* CL=0x0A Initialize RS-232C channel 0: does nothing unless RSDRV.SYS is installed (0060:1802h != 0) */
+        case 0x0B: /* CL=0x0B No function */
+            goto done;
         case 0x0C: /* CL=0x0C General entry point to read function key state */
 /*===================================================================================================
 Table            [List of key specification values and corresponding keys]
@@ -6796,6 +6956,28 @@ Table            [Programmable key setting data buffer structure]
  
                 goto done;
             }
+            else if (reg_ax == 0x39) { /* Read Control+XFER/NFER, DS:DX = data to store to */
+                Bitu ofs = (Bitu)(SegValue(ds) << 4ul) + (Bitu)reg_dx;
+                INTDC_STORE_FUNCDEC(ofs,pc98_ctrl_xfer_key);
+                goto done;
+            }
+            else if (reg_ax == 0x3A) { /* Read Control+XFER/NFER then Control+F1 - Control+F10, 16 bytes each */
+                Bitu ofs = (Bitu)(SegValue(ds) << 4ul) + (Bitu)reg_dx;
+                INTDC_STORE_FUNCDEC(ofs,pc98_ctrl_xfer_key);
+                for (unsigned int f=0;f < 10;f++) {
+                    ofs += 16;
+                    INTDC_STORE_FUNCDEC(ofs,pc98_func_key_ctrl[f]);
+                }
+                goto done;
+            }
+            else if (reg_ax == 0x100) { /* Read data key assignments, DS:DX = 202h byte buffer */
+                PC98_DataKeyRead((PhysPt)((SegValue(ds) << 4u) + reg_dx));
+                goto done;
+            }
+            else if (reg_ax == 0x101) { /* Free space in the data key buffer */
+                reg_ax = (uint16_t)(0x200 - pc98_datakey_used);
+                goto done;
+            }
             goto unknown;
         case 0x0D: /* CL=0x0D General entry point to set function key state */
             if (reg_ax == 0xFF) { /* Extended version of the API when AX == 0, DS:DX = data to set */
@@ -6878,6 +7060,38 @@ Table            [Programmable key setting data buffer structure]
                 update_pc98_function_row(pc98_function_row_mode,true);
                 goto done;
             }
+            else if (reg_ax == 0x39) { /* Write Control+XFER/NFER, DS:DX = data to set */
+                Bitu ofs = (Bitu)(SegValue(ds) << 4ul) + (Bitu)reg_dx;
+                INTDC_LOAD_FUNCDEC(pc98_ctrl_xfer_key,ofs);
+                update_pc98_function_row(pc98_function_row_mode,true);
+                goto done;
+            }
+            else if (reg_ax == 0x3A) { /* Write Control+XFER/NFER then Control+F1 - Control+F10, 16 bytes each */
+                Bitu ofs = (Bitu)(SegValue(ds) << 4ul) + (Bitu)reg_dx;
+                INTDC_LOAD_FUNCDEC(pc98_ctrl_xfer_key,ofs);
+                for (unsigned int f=0;f < 10;f++) {
+                    ofs += 16;
+                    INTDC_LOAD_FUNCDEC(pc98_func_key_ctrl[f],ofs);
+                }
+                update_pc98_function_row(pc98_function_row_mode,true);
+                goto done;
+            }
+            else if (reg_ax == 0x100) { /* Replace all data key assignments, DS:DX = 202h byte buffer */
+                PC98_DataKeyWrite((PhysPt)((SegValue(ds) << 4u) + reg_dx));
+                goto done;
+            }
+            else if (reg_ax == 0x101) { /* Add one data key assignment, DS:DX = record */
+                const PhysPt src = (PhysPt)((SegValue(ds) << 4u) + reg_dx);
+                uint8_t rec[256];
+
+                for (unsigned int i=0;i < 256;i++) rec[i] = mem_readb(src+i);
+                reg_ax = PC98_DataKeyAdd(rec);
+                goto done;
+            }
+            else if (reg_ax == 0x102) { /* Clear all data key assignments */
+                PC98_DataKeyClear();
+                goto done;
+            }
             else if (reg_ax == 0x00) { /* Write all state, DS:DX = data to set */
                 /* DS:DX contains
                  *       16*10 bytes, 16 bytes per entry for function keys F1-F10
@@ -6908,6 +7122,22 @@ Table            [Programmable key setting data buffer structure]
             }
             else if (reg_ax == 1) { /* enable Control+Fn shortcuts */
                 real_writeb(0x60,0x10C,real_readb(0x60,0x10C) & (~0x01));
+                goto done;
+            }
+            else if (reg_ax == 2) { /* Control+XFER/NFER goes to the application */
+                real_writeb(0x60,0x10C,real_readb(0x60,0x10C) | 0x02);
+                goto done;
+            }
+            else if (reg_ax == 3) { /* Control+XFER/NFER is handled by MS-DOS */
+                real_writeb(0x60,0x10C,real_readb(0x60,0x10C) & (~0x02));
+                goto done;
+            }
+            else if (reg_ax == 0x8000) { /* AX=1 if MS-DOS handles Control+Fn */
+                reg_ax = (real_readb(0x60,0x10C) & 0x01) ? 0 : 1;
+                goto done;
+            }
+            else if (reg_ax == 0x8002) { /* AX=1 if MS-DOS handles Control+XFER/NFER */
+                reg_ax = (real_readb(0x60,0x10C) & 0x02) ? 0 : 1;
                 goto done;
             }
             goto unknown;
@@ -6993,11 +7223,147 @@ Table            [Programmable key setting data buffer structure]
                 goto done;
             }
             else if (reg_ah == 0x0E) { /* CL=0x10 AH=0x0E DL=mode Change character mode */
+                /* IO.SYS turns DL into the ESC ) parameter (DL|30h): only 0 (kanji) and 3 (graph) change the mode */
                 void pc98_set_char_mode(bool mode);
-                pc98_set_char_mode(reg_dl == 0);
+                if (reg_dl == 0x00 || reg_dl == 0x03)
+                    pc98_set_char_mode(reg_dl == 0);
                 goto done;
             }
             goto unknown;
+        case 0x0E: /* CL=0x0E RS-232C, DL bits 7-4 = channel, bits 3-0 = function */
+            if (reg_dl >= 0x30) goto done;
+            if (reg_dl >= 0x10) { /* channels 1 and 2 need the RS-232C extension board (0060:17FAh), which is not emulated */
+                reg_ax = 0xFFFF;
+                goto done;
+            }
+            switch (reg_dl & 0x0F) {
+                case 0x00: /* receive buffer length: RSDRV.SYS function, no RSDRV here so nothing received */
+                    reg_ax = 0x0000;
+                    break;
+                case 0x01: /* set parameters BH = mode, BL = speed, then initialize through RSDRV.SYS */
+                    real_writeb(0x60,0x68,reg_bh);
+                    real_writeb(0x60,0x69,(real_readb(0x60,0x69) & 0xF0) | (reg_bl & 0x0F));
+                    reg_ax = 0x0000;
+                    break;
+                case 0x06: /* get parameters into BH, BL */
+                    reg_bh = real_readb(0x60,0x68);
+                    reg_bl = real_readb(0x60,0x69) & 0x0F;
+                    break;
+                case 0x07: /* is the RS-232C extension board installed? */
+                    reg_ax = (IO_ReadB(0xB3) == 0xFF) ? 0xFFFF : 0x0000;
+                    break;
+                default:
+                    break;
+            }
+            goto done;
+        case 0x11: /* CL=0x11 printer mode (0060:1E57h in IO.SYS) */
+            if (reg_ax & 0x8000) { /* AX=8000h/8010h/8020h: AX=1 if the bit is clear (the default) */
+                uint8_t bit;
+
+                if (reg_ax == 0x8000) bit = 0x01;       /* Kanji:ANK width 1.5:1 */
+                else if (reg_ax == 0x8010) bit = 0x02;  /* vertical kanji */
+                else if (reg_ax == 0x8020) bit = 0x80;  /* no CR/LF after an even Ctrl+P/N */
+                else goto done;
+                reg_ax = (pc98_dos_printer_mode & bit) ? 0 : 1;
+            }
+            else if (reg_ax == 0x00) pc98_dos_printer_mode |= 0x01;
+            else if (reg_ax == 0x01) pc98_dos_printer_mode &= ~0x01;
+            else if (reg_ax == 0x10) pc98_dos_printer_mode |= 0x02;
+            else if (reg_ax == 0x11) pc98_dos_printer_mode &= ~0x02;
+            else if (reg_ax == 0x20) pc98_dos_printer_mode |= 0x80;
+            else if (reg_ax == 0x21) pc98_dos_printer_mode &= ~0x80;
+            goto done;
+        case 0x12: /* CL=0x12 MS-DOS product number (AX) and machine type (DX) */
+            reg_ax = real_readw(0x60,0x20);
+            reg_dx = INTDC_MachineType();
+            goto done;
+        case 0x13: /* CL=0x13 DS:DX = 60h byte drive list */
+            {
+                const PhysPt dst = (PhysPt)((SegValue(ds) << 4u) + reg_dx);
+
+                for (unsigned int i=0;i < 0x60;i++) mem_writeb(dst+i,0);
+                /* +00h-0Fh: DA/UA of A: to P: (0060:006Ch) */
+                for (unsigned int i=0;i < 0x10;i++) mem_writeb(dst+i,real_readb(0x60,0x6C+i));
+                /* +1Ah-4Dh: attribute, DA/UA of A: to Z: */
+                for (unsigned int i=0;i < 0x10;i++) mem_writeb(dst+0x1B+(i*2),real_readb(0x60,0x6C+i));
+                mem_writeb(dst+0x4E,real_readb(0x60,0x38));
+                mem_writeb(dst+0x4F,real_readb(0x60,0x13B));
+                mem_writeb(dst+0x50,DOS_GetDefaultDrive()); /* IO.SYS: last drive accessed (0060:0136h) */
+            }
+            goto done;
+        case 0x14: /* CL=0x14 PC-H98 extended attributes and 25-line spaced text mode: nothing on other machines */
+            goto done;
+        case 0x15: /* CL=0x15 AX=0 internal revision number */
+            if (reg_ax == 0x0000) reg_ax = real_readb(0x60,0x22);
+            goto done;
+        case 0x80: /* CL=0x80 */
+            if (reg_ax < 0x8000) { /* DS:DX = 100h byte buffer */
+                const PhysPt dst = (PhysPt)((SegValue(ds) << 4u) + reg_dx);
+
+                for (unsigned int i=0;i < 0x100;i++) mem_writeb(dst+i,0);
+                if (reg_ax == 0x0000) {
+                    /* hard disk partition table: partitions are not tracked here, only the logical drive counts */
+                    for (unsigned int i=0;i < 0x10;i++) {
+                        const uint8_t daua = real_readb(0x60,0x6C+i) & 0xF0;
+                        if (daua == 0x90) mem_writeb(dst+0x0C,mem_readb(dst+0x0C)+1); /* 1MB FD */
+                        else if (daua == 0x70) mem_writeb(dst+0x0D,mem_readb(dst+0x0D)+1); /* 640KB FD */
+                        else if (daua == 0x80) mem_writeb(dst+0x0E,mem_readb(dst+0x0E)+1); /* SASI/IDE HD */
+                        else if (daua == 0xA0) mem_writeb(dst+0x0F,mem_readb(dst+0x0F)+1); /* SCSI HD */
+                    }
+                }
+                else if (reg_ax == 0x0001) { /* copy of the console work area 0060:0106h-011Fh */
+                    for (unsigned int i=0;i < 0x1A;i++) mem_writeb(dst+i,real_readb(0x60,0x106+i));
+                }
+            }
+            else if (reg_ax == 0x8000 || reg_ax == 0x8001 || reg_ax == 0x8002) {
+                /* BRANCH 4670 virtual drive, unknown flag, MS-DOS Japanese input FEP: none */
+                reg_ax = 0x0000;
+            }
+            goto done;
+        case 0x81: /* CL=0x81 protected (extended) memory */
+            if (reg_ax == 0x0000) { /* AX = installed extended memory at boot, 128KB units */
+                reg_ax = real_readb(0x60,0x31);
+            }
+            else if (real_readb(0x60,0x31) == 0) {
+                reg_ax = 0xFFFF;
+            }
+            else { /* allocate BX * 128KB from the top of extended memory */
+                const uint16_t avail = mem_readb(0x401);
+
+                if (reg_bx > avail) {
+                    reg_ax = 0x0001;
+                    reg_bx = avail;
+                }
+                else {
+                    mem_writeb(0x401,(uint8_t)(avail - reg_bx));
+                    reg_dx = (uint16_t)((avail * 2u) + 0x10u);
+                    reg_bx = (uint16_t)(reg_dx - (reg_bx * 2u));
+                    reg_ax = 0x0000;
+                }
+            }
+            goto done;
+        case 0x82: /* CL=0x82 AX=0 free extended memory: AX = 128KB units, BX = start, DX = end + 1 (64KB units) */
+            if (reg_ax == 0x0000) {
+                uint16_t avail = mem_readb(0x401);
+
+                reg_dx = (uint16_t)((avail * 2u) + 0x10u);
+                reg_bx = 0x10;
+                if (mem_readb(0x501) & 0x08) { /* high resolution mode: 100000h-13FFFFh is not available */
+                    reg_bx = 0x14;
+                    if (avail < 2) {
+                        avail = 0;
+                        reg_dx = 0x14;
+                    }
+                    else {
+                        avail -= 2;
+                    }
+                }
+                reg_ax = avail;
+            }
+            else {
+                reg_ax = 0xFFFF;
+            }
+            goto done;
         default: /* some compilers don't like not having a default case */
             goto unknown;
     }

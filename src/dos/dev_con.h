@@ -45,6 +45,8 @@ void update_pc98_function_row(unsigned char setting,bool force_redraw=false);
 void PC98_GetFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetShiftFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetEditorKeyEscape(size_t &len,unsigned char buf[16],const unsigned int scan);
+bool PC98_DataKeyLookup(const uint8_t c,unsigned char *buf,size_t &len,const size_t max);
+uint16_t PC98_DataKeyAdd(const uint8_t *rec);
 void PC98_GetVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetShiftVFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
 void PC98_GetCtrlFuncKeyEscape(size_t &len,unsigned char buf[16],const unsigned int i);
@@ -101,6 +103,12 @@ private:
 	void ClearAnsi(void);
 	void Output(uint8_t chr);
 	uint8_t readcache;
+	/* PC-98 ESC [ ... p data key assignment: the key code and string, built from
+	 * decimal numbers and quoted strings separated by ';' */
+	std::vector<uint8_t> pc98_dkstr;
+	uint8_t pc98_dkquote = 0;           // quote character while inside a quoted string
+	unsigned int pc98_dknum = 0;
+	bool pc98_dknumvalid = false;
 	bool lasthat;
 	struct ansi { /* should create a constructor, which would fill them with the appropriate values */
         bool installed;     // ANSI.SYS is installed (and therefore escapes are handled)
@@ -358,8 +366,10 @@ private:
             case 0x3D: // DOWN ARROW
             case 0x3E: // HOME/CLR
             case 0x3F: // HELP
-            case 0x40: // KEYPAD -
                 PC98_GetEditorKeyEscape(/*&*/esclen,dev_con_readbuf,code); dev_con_pos=0; dev_con_max=esclen;
+                return (dev_con_max != 0)?true:false;
+            case 0xAE: // SHIFT+HOME/CLR (last entry of the editor key table)
+                PC98_GetEditorKeyEscape(/*&*/esclen,dev_con_readbuf,0x40); dev_con_pos=0; dev_con_max=esclen;
                 return (dev_con_max != 0)?true:false;
             case 0x52: // VF1
             case 0x53: // VF2
@@ -1022,6 +1032,16 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
                 break;
             }
 
+            if (IS_PC98_ARCH && !(real_readb(0x60,0x8A) != 0 && isKanji1(reg_al))) {
+                /* MS-DOS data key: the key types the string assigned to it (not Shift-JIS lead bytes in kanji mode) */
+                size_t dklen = 0;
+                if (PC98_DataKeyLookup(reg_al,dev_con_readbuf,dklen,sizeof(dev_con_readbuf))) {
+                    dev_con_pos = 0;
+                    dev_con_max = dklen;
+                    continue;
+                }
+            }
+
             for(std::vector<key_change>::iterator key = key_map.begin() ; key != key_map.end() ; ++key) {
 				if(key->src == reg_al) {
 					reg_al = (uint8_t)key->dst;
@@ -1273,6 +1293,43 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
         /*ansi.esc and ansi.sci are true */
         if (!dos.internal_output) ansi.enabled=true;
         page = real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+        if (IS_PC98_ARCH && !ansi.equcurp && !ansi.pc98rab) {
+            const uint8_t c = data[count];
+
+            if (pc98_dkquote != 0) { /* inside a quoted string */
+                if (c == pc98_dkquote) pc98_dkquote = 0;
+                else if (pc98_dkstr.size() < 252) pc98_dkstr.push_back(c);
+                count++;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                pc98_dkquote = c;
+                count++;
+                continue;
+            }
+            if (isdigit(c)) {
+                pc98_dknum = (pc98_dknum * 10u) + (unsigned int)(c - '0');
+                pc98_dknumvalid = true;
+            }
+            else if (c == ';' || c == 'p') {
+                if (pc98_dknumvalid && pc98_dkstr.size() < 252) pc98_dkstr.push_back((uint8_t)pc98_dknum);
+                pc98_dknum = 0;
+                pc98_dknumvalid = false;
+            }
+            if (c == 'p') { /* assign the string to the key (first byte), or remove the key if there is no string */
+                if (!pc98_dkstr.empty()) {
+                    uint8_t rec[256] = {0};
+
+                    rec[0] = (uint8_t)(pc98_dkstr.size() + 2);
+                    rec[1] = 0;
+                    for (size_t i=0;i < pc98_dkstr.size();i++) rec[2+i] = pc98_dkstr[i];
+                    PC98_DataKeyAdd(rec);
+                }
+                ClearAnsi();
+                count++;
+                continue;
+            }
+        }
         if (ansi.equcurp) { /* proprietary ESC = Y X command */
             ansi.data[ansi.numberofarg++] = data[count];
             if (ansi.numberofarg >= 2) {
@@ -1678,6 +1735,10 @@ void device_CON::ClearAnsi(void){
     ansi.pc98rparen = false;
     ansi.pc98rab=false;
     ansi.equcurp=false;
+    pc98_dkstr.clear();
+    pc98_dkquote=0;
+    pc98_dknum=0;
+    pc98_dknumvalid=false;
 	ansi.esc=false;
 	ansi.sci=false;
 	ansi.numberofarg=0;
