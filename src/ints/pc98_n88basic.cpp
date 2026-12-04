@@ -235,8 +235,9 @@ static inline bool is_space(uint8_t b) { return b >= 0x01 && b <= 0x0A; }
 static inline bool is_letter(uint8_t b) { return b >= 'A' && b <= 'Z'; }
 
 static void skip_spaces(void) { while (is_space(rb(tp))) tp++; }
-static uint8_t peek(void) { skip_spaces(); return rb(tp); }
-static uint8_t getb(void) { skip_spaces(); return rb(tp++); }
+static uint16_t last_tok = 0;	/* the last token looked at (the HELP key's error position) */
+static uint8_t peek(void) { skip_spaces(); last_tok = tp; return rb(tp); }
+static uint8_t getb(void) { skip_spaces(); last_tok = tp; return rb(tp++); }
 static bool at_end(void) { const uint8_t b = peek(); return b == 0x00 || b == ':'; }
 static void expect(uint8_t b) { if (getb() != b) throw BasicError(E_SYNTAX); }
 static bool accept(uint8_t b) { if (peek() == b) { tp++; return true; } return false; }
@@ -546,16 +547,22 @@ static bool list_needs_space(uint16_t p) {
 	return (b >= 0x0B && b <= 0x1F) || is_letter(b) || (b >= 0x80 && b < 0xF0) || b == 0xFF;
 }
 
-static std::string list_line(uint16_t p) {
+/* mcol (if given): the column of the listing where the text at 'mark' starts. A line
+ * numbered 65535 (the direct-mode line) is listed without its number. */
+static std::string list_line(uint16_t p,uint16_t mark = 0,size_t *mcol = NULL) {
 	std::string out;
 	char buf[16];
-	snprintf(buf,sizeof(buf),"%u",line_num(p));
-	out = buf;
 	const uint16_t end = (uint16_t)(p + line_len(p) - 1);
 	uint16_t q = (uint16_t)(p + 4);
-	if (q < end && !(rb(q) >= 1 && rb(q) <= 9)) out += ' ';
+	if (line_num(p) != 0xFFFF) {
+		snprintf(buf,sizeof(buf),"%u",line_num(p));
+		out = buf;
+		if (q < end && !(rb(q) >= 1 && rb(q) <= 9)) out += ' ';
+	}
+	if (mcol) *mcol = std::string::npos;
 
 	while (q < end) {
+		if (mcol && *mcol == std::string::npos && q >= mark) *mcol = out.size();
 		const uint8_t b = rb(q);
 		if (b == 0x00) {	/* REM / ' */
 			for (q++;q < end;q++) out += (char)rb(q);
@@ -640,6 +647,7 @@ static std::string list_line(uint16_t p) {
 		out += (char)b;
 		q++;
 	}
+	if (mcol && *mcol == std::string::npos && mark >= q) *mcol = out.size();
 	return out;
 }
 
@@ -856,7 +864,10 @@ static VarRef array_ref(const Name &nm) {
 	const uint8_t close = (rb(tp) == '[') ? ']' : ')';
 	tp++;
 	std::vector<int> subs;
+	uint16_t sub_start;	/* the last subscript: where the ROM points for its errors */
 	do {
+		skip_spaces();
+		sub_start = tp;
 		subs.push_back(eval_int());
 	} while (accept(','));
 	if (getb() != close) throw BasicError(E_SYNTAX);
@@ -869,12 +880,12 @@ static VarRef array_ref(const Name &nm) {
 		d = create_array(nm,dims);
 	}
 	const uint16_t nd = arr_ndims(d);
-	if (nd != subs.size()) throw BasicError(E_SUBSCRIPT);
+	if (nd != subs.size()) { last_tok = sub_start; throw BasicError(E_SUBSCRIPT); }
 	uint32_t idx = 0,mul = 1;
 	for (unsigned int k=0;k < nd;k++) {
 		const uint16_t dim = arr_dim(d,k);
 		const int s = subs[k] - base;
-		if (s < 0 || s >= dim) throw BasicError(E_SUBSCRIPT);
+		if (s < 0 || s >= dim) { last_tok = sub_start; throw BasicError(E_SUBSCRIPT); }
 		idx += (uint32_t)s * mul;
 		mul *= dim;
 	}
@@ -5329,6 +5340,15 @@ static void execute(void) {
 			continue;
 		}
 		catch (BasicError &e) {
+			if (e.code != 0xFE) {
+				/* for the HELP key: the line and the token where it happened (a break: the
+				 * statement about to run) */
+				uint16_t pos = tp;
+				while (is_space(rb(pos))) pos++;
+				if (e.code != 0xFC && last_tok >= cur_line + 4 && last_tok < cur_line + line_len(cur_line)) pos = last_tok;
+				ww(W_ERRLINE,cur_line);
+				ww(W_ERRPOS,pos);
+			}
 			if (e.code >= 0xFC) {	/* END/NEW (FE), STOP (FD), break (FC), cancelled input (FF) */
 				const bool was_running = running;
 				running = false;
@@ -5377,13 +5397,57 @@ static void execute(void) {
 /* ------------------------------------------------------------------------------------- */
 /* direct mode                                                                            */
 
-static void run_direct(const std::string &raw) {
+/* every input line is crunched into W_KBUF (program lines too, with their number as a
+ * constant); the HELP key shows it when there was no error since */
+static void kbuf_store(const std::string &raw) {
 	std::vector<uint8_t> t = crunch(raw);
 	ww(W_KBUF,(uint16_t)(t.size() + 5));
 	ww((uint16_t)(W_KBUF + 2),0xFFFF);
 	for (size_t i=0;i < t.size();i++) wb((uint16_t)(W_KBUF + 4 + i),t[i]);
 	wb((uint16_t)(W_KBUF + 4 + t.size()),0);
 	ww((uint16_t)(W_KBUF + 5 + t.size()),0);
+	ww(W_ERRLINE,W_KBUF);
+	ww(W_ERRPOS,W_KBUF);
+}
+
+/* the HELP key in the direct-mode input: lists the line of the last error (or break) on
+ * the next row with the cursor on the error position, as EDIT does (EDIT mode in DISK
+ * BASIC); then the input line is shown instead */
+static bool help_display(void) {
+	if (rb(0x06D7)) { error_report(E_ILLFUNC); return false; }	/* protected program */
+	con_newline_if_needed();
+	const uint16_t p = rw(W_ERRLINE),pos = rw(W_ERRPOS);
+	bool valid = p == W_KBUF;
+	for (uint16_t q=first_line();!valid && line_len(q) != 0;q = (uint16_t)(q + line_len(q))) valid = q == p;
+	if (valid && line_len(p) != 0) {
+		size_t col;
+		con_out(list_line(p,pos,&col) + "\r\n");
+		/* back to the first row of the line just listed */
+		const unsigned int top = rw(W_WTOP);
+		unsigned int y = rw(W_CSRY);
+		if (y != top && --y != top) {
+			for (;;) {
+				y--;
+				if (!(con_rowflags(y) & 0x80)) { y++; break; }
+				if (y == top) break;
+			}
+		}
+		if (pos == p || col == std::string::npos) col = 0;
+		while (col >= rw(W_COLS)) { y++; col -= rw(W_COLS); }
+		ww(W_CSRY,(uint16_t)y); ww(W_CSRX,(uint16_t)col);
+		if (st.disk) {
+			ww(W_EDITLINE,line_num(p));
+			ww((uint16_t)(W_EDITLINE + 2),line_num(p));
+			ww(W_CONFLAGS,(uint16_t)(rw(W_CONFLAGS) | CF_EDITMODE));
+		}
+	}
+	ww(W_ERRLINE,W_KBUF);
+	ww(W_ERRPOS,W_KBUF);
+	return true;
+}
+
+static void run_direct(const std::string &raw) {
+	kbuf_store(raw);
 	/* direct-mode FOR/WHILE frames from an earlier line go */
 	for (uint16_t f=rw(W_CSTKPTR);rb(f) != 0;) {
 		if ((rb(f) == TK_FOR || rb(f) == TK_WHILE) && rw((uint16_t)(f + 4)) == W_KBUF) {
@@ -5450,8 +5514,14 @@ static void main_loop(void) {
 		}
 		std::string line;
 		con_edit_keys = (rw(W_CONFLAGS) & CF_EDITMODE) != 0;
+		con_help_keys = true;
 		const bool got = con_input_line(line,false);
-		con_edit_keys = false;
+		con_edit_keys = con_help_keys = false;
+		if (!got && con_edit_key == 0x01) {
+			con_edit_key = 0;
+			ok = !help_display();	/* "Ok" only after an error */
+			continue;
+		}
 		if (!got && con_edit_key != 0) {
 			/* EDIT mode: CLR (the screen is already clear) leaves it, ROLL pages */
 			if (con_edit_key == 0x0C) ww(W_CONFLAGS,(uint16_t)(rw(W_CONFLAGS) & ~CF_EDITMODE));
@@ -5481,6 +5551,7 @@ static void main_loop(void) {
 			while (k < line.size() && line[k] >= '0' && line[k] <= '9') k++;
 			if (k < line.size() && line[k] == '*' && line.find_first_not_of(' ',k + 1) == std::string::npos) { ok = false; continue; }
 			if (k < line.size() && line[k] == '*') line[k] = ' ';
+			try { kbuf_store(line); } catch (BasicError &) { }
 			ok = !edit_line(line.substr(s));
 			continue;
 		}

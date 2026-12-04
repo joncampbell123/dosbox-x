@@ -435,6 +435,9 @@ void kb_pump(void) {
 		const int c = translate_key(scan,ch);
 		if (c < 0) continue;
 		if (c == 0x03) { kb_flush(); raise_event(EV_STOP); continue; }
+		/* HELP: an event unless HELP OFF (then the key 01h); during the direct-mode input
+		 * always an event */
+		if (c == 0x01 && (con_help_keys || !(rb(0x072E) & 0x80))) { kb_flush(); raise_event(EV_HELP); continue; }
 		kb_store((uint8_t)c);
 	}
 	snd_after_kb_pump();
@@ -565,6 +568,7 @@ static std::string read_back(unsigned int sy,unsigned int sx,unsigned int last) 
 }
 
 bool con_edit_keys = false;
+bool con_help_keys = false;
 uint8_t con_edit_key = 0;
 
 bool con_input_line(std::string &line,bool field) {
@@ -581,6 +585,17 @@ bool con_input_line(std::string &line,bool field) {
 			if (rw(W_EVENTS) & EV_STOP) {
 				ww(W_EVENTS,(uint16_t)(rw(W_EVENTS) & ~EV_STOP));
 				cursor_hide();
+				return false;
+			}
+			if (con_help_keys && (rw(W_EVENTS) & EV_HELP)) {
+				/* the input ends as with RETURN (the line is not used) */
+				ww(W_EVENTS,(uint16_t)(rw(W_EVENTS) & ~EV_HELP));
+				const unsigned int last = logical_last(rw(W_CSRY));
+				cursor_hide();
+				ww(W_CSRY,(uint16_t)last); ww(W_CSRX,0);
+				setrowflags(last,(uint8_t)(rowflags(last) & 0x3F));
+				next_row();
+				con_edit_key = 0x01;
 				return false;
 			}
 			idle();

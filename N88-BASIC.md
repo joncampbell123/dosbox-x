@@ -48,8 +48,8 @@ offsets unless a segment is given.
     of the DISK BASIC module.
   - Sound: BEEP (buzzer) and the PC-9801-26K BASIC extension (PLAY,
     VOICE, ON PLAY, STATUS PLAY), see "Sound board extension".
-  - Not yet: printer, COM, CHAIN MERGE, FILES output format (a guess),
-    the HELP key's display of the last error line.
+  - Not yet: printer, COM, CHAIN MERGE, FILES output format (a
+    guess).
   - The booter games in the p1-disk set run: molemole, Adventureland,
     gamepack1, anotgen, gaiflame and uruma were compared screen by screen
     with the real ROM (see "Booter games").
@@ -520,6 +520,36 @@ CLR, RUN.
 - Found on the way: a label after the line number and its space (`40 *b`) was not crunched
   as a label by the emulation; it now is (the ROM's label search skips spaces).
 
+### HELP key (error line display)
+
+ROM 1628 -> 3BDD. Compared with the real ROM (syntax errors in program and direct lines,
+subscript errors, a long wrapped line, STOP, Break, ON HELP GOSUB with HELP ON/STOP/OFF, the
+DISK BASIC EDIT mode afterwards).
+
+- The direct-mode input (0438) sets [1428] = 2 and forces the HELP state in [44E] to ON for
+  the time of the input, so the HELP key is always an event there (elsewhere HELP OFF stores
+  the key code 01h instead, and HELP ON/STOP gives ON HELP GOSUB). The event ends the input
+  like RETURN (cursor to the row after the logical line; the line is not used) and the
+  handler sees [1428] = 2.
+- Every typed line, a program line too, is crunched into the input buffer [1408] (line
+  number FFFFh; a program line's number becomes a constant in the text) and sets
+  [0762] = [0764] = [1408] (0338). An error sets [0762] = the current line ([06EC]) and
+  [0764] = [06E8], the start of the last token read; Break and STOP do the same (176C). For
+  a Break that is the statement about to run, for STOP the end of the line; for a
+  subscript error the (last) subscript.
+- 3BDD: protected program -> Illegal function call. New line if the cursor is not at
+  column 0. If the line's link word is 0 nothing is shown. Else the line is listed (no line
+  number for FFFFh) with CR LF; the cursor goes to the first row of the listed line, at the
+  column of [0764] (column 0 when [0764] = [0762]), moving down a row per screen width. With
+  the DISK BASIC module EDIT mode starts with [157A] = [157C] = its line number. Then
+  [0762] = [0764] = [1408] again, and back to the input without "Ok". So a second HELP
+  shows the last typed line, cursor at column 0.
+- The emulation records the last token from its peek/getb helpers and the start of the
+  last subscript for subscript errors; other errors may point a token off from the ROM.
+- Testing needs the HELP key: with a US host layout DOSBox-X maps End to HELP only with
+  "pc-98 force ibm keyboard layout=false" (which also moves the symbol keys); the tests
+  used a mapper file binding key_help to End instead.
+
 ### Booter games
 
 All compared with the real ROM through `pc-98 n88 basic rom`:
@@ -709,7 +739,8 @@ the base words/letter tables.
 | 0756 | w | DATA line pointer (RESTORE) |
 | 0758 | w | DATA text pointer (0 = at start of line [0756]) |
 | 075A | w | DATA: start of current item (inferred, error reporting) |
-| 0762 | w | line pointer of last error/break (for EDIT / HELP-key display) |
+| 0762 | w | line pointer of the last error/break for the HELP-key display; [1408] (the input line) after each typed line and after the display |
+| 0764 | w | text pointer of that error ([06E8], the last token start) |
 | 0764 | w | text pointer of last error |
 | 0766 | b | OPTION BASE already executed |
 | 0A40 | b | hook enable bits: 1 -> far [0A42], 2 -> far [0A46], 4 -> far [0A4A] (string->number parser), 8 -> far [0A4E] (number->digits) |

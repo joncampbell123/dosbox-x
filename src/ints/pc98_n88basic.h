@@ -76,6 +76,8 @@ enum : uint16_t {
 	W_LINEPTR	= 0x06EC,	/* pointer to the current line */
 	W_CONTLINE	= 0x06F2,
 	W_ONERROR	= 0x0700,
+	W_ERRLINE	= 0x0762,	/* HELP key: line of the last error or break (W_KBUF: the input line) */
+	W_ERRPOS	= 0x0764,	/* HELP key: text position of the error in that line */
 	W_TRAPS		= 0x0702,
 	W_RNDSEED	= 0x0746,
 	W_RNDLAST	= 0x074C,
@@ -182,6 +184,9 @@ bool con_input_line(std::string &line,bool field);
  * false and their code (0Ch, F8h, F9h) in con_edit_key */
 extern bool con_edit_keys;
 extern uint8_t con_edit_key;
+/* direct-mode input: the HELP key always gives the HELP event, which ends the input like
+ * RETURN with con_edit_key = 01h */
+extern bool con_help_keys;
 void con_roll(bool up);
 void con_scroll_rows(bool up,unsigned int n);
 uint16_t con_cell(unsigned int row,unsigned int col);
