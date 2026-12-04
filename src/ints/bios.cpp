@@ -3827,10 +3827,10 @@ void update_pc98_function_row(unsigned char setting,bool force_redraw) {
          * Within each half, aligned to its side, is 5 x 7 regions.
          * 6 of the 7 are inverted. centered in the white block is the function key. */
         for (unsigned int i=0;i < 40;) {
-            mem_writew(0xA0000+((o+i)*2),0x0000);
+            mem_writew(0xA0000+((o+i)*2),0x0020); /* IO.SYS fills with spaces */
             mem_writeb(0xA2000+((o+i)*2),0xE1);
 
-            mem_writew(0xA0000+((o+(79-i))*2),0x0000);
+            mem_writew(0xA0000+((o+(79-i))*2),0x0020);
             mem_writeb(0xA2000+((o+(79-i))*2),0xE1);
 
             if (i >= 3 && i < 38)
@@ -3853,10 +3853,10 @@ void update_pc98_function_row(unsigned char setting,bool force_redraw) {
          * Within each half, aligned to its side, is 5 x 7 regions.
          * 6 of the 7 are inverted. centered in the white block is the function key. */
         for (unsigned int i=0;i < 40;) {
-            mem_writew(0xA0000+((o+i)*2),0x0000);
+            mem_writew(0xA0000+((o+i)*2),0x0020); /* IO.SYS fills with spaces */
             mem_writeb(0xA2000+((o+i)*2),0xE1);
 
-            mem_writew(0xA0000+((o+(79-i))*2),0x0000);
+            mem_writew(0xA0000+((o+(79-i))*2),0x0020);
             mem_writeb(0xA2000+((o+(79-i))*2),0xE1);
 
             if (i >= 3 && i < 38)
@@ -3870,7 +3870,7 @@ void update_pc98_function_row(unsigned char setting,bool force_redraw) {
     else {
         /* erase the function row */
         for (unsigned int i=0;i < 80;i++) {
-            mem_writew(0xA0000+((o+i)*2),0x0000);
+            mem_writew(0xA0000+((o+i)*2),0x0020); /* IO.SYS fills with spaces */
             mem_writeb(0xA2000+((o+i)*2),0xE1);
         }
     }
