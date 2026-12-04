@@ -3778,6 +3778,13 @@ static void install_program(const FileData &f) {
 	}
 }
 
+/* LOAD, RUN "f", CHAIN and BLOAD go through one ROM routine (E800:8CEC-8D2F) that sets the
+ * current line to FFFFh once the arguments are read: errors from the file access on, and to
+ * the end of the line, have no line number (ERL 65535; ON ERROR still works) */
+static void load_begin(void) {
+	ww(W_CURLINE,0xFFFF);
+}
+
 static void load_program_file(const std::string &spec,bool keep_vars) {
 	FileData f;
 	if (!fs_load(spec,f)) throw BasicError(E_FILE_NOT_FOUND);
@@ -3802,6 +3809,7 @@ static void stmt_load(bool run) {
 		keep_open = true;
 	}
 	end_of_statement();
+	load_begin();
 	if (!keep_open) close_all_files();
 	load_program_file(spec,false);
 	clear_vars();
@@ -3886,6 +3894,7 @@ static void stmt_chain(void) {
 	}
 	end_of_statement();
 	if (merge) throw BasicError(E_FEATURE);
+	load_begin();
 	const bool keep = all || common_seen;
 	load_program_file(spec,true);
 	/* variables stay (ALL or COMMON: COMMON is treated as ALL); the rest is reset */
@@ -3920,6 +3929,7 @@ static void stmt_bload(void) {
 		}
 	}
 	end_of_statement();
+	load_begin();
 	FileData f;
 	if (!fs_load(spec,f)) throw BasicError(E_FILE_NOT_FOUND);
 	if (f.data.size() < 4) throw BasicError(E_BAD_FILENAME);
@@ -5079,6 +5089,7 @@ static void exec_statement(void) {
 				const uint8_t a = peek();
 				if (a == 0x0E || a == 0x0D || a == '*') {
 					const uint16_t p = parse_line_target();
+					end_of_statement();
 					clear_vars();
 					goto_line_ptr(p);
 				}
@@ -5387,7 +5398,7 @@ static void ask_files(bool ask,int preset = -1) {
 	uint16_t text = (uint16_t)(W_TEXT + (files + 1u) * FCB_SIZE);
 	if (st.disk) {
 		/* where the DISK BASIC module's tables end */
-		text = (uint16_t)(W_TEXT + fs_module_area(files));
+		text = (uint16_t)(W_TEXT + fs_module_setup(files));
 	}
 	for (uint16_t o=W_TEXT;o < text;o++) wb(o,0);
 	ww(W_TXTTAB,text);

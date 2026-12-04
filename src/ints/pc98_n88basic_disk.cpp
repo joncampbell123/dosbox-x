@@ -65,6 +65,7 @@ static std::string name_text(const uint8_t name[9]) {
 
 struct Geometry {
 	bool		hd;		/* 2HD: 26 x 256 B, one cluster per track */
+	unsigned int	maxcyl;		/* last cylinder (DSKI$/DSKO$ limit) */
 	unsigned int	spt;		/* sectors per track */
 	unsigned int	spc;		/* sectors per cluster */
 	unsigned int	clusters;
@@ -74,41 +75,109 @@ struct Geometry {
 	unsigned int	fatsec;		/* first of the three FAT copies */
 };
 
-static const Geometry geo_2hd = { true, 26,26,154, 35,0, 22,23,24 };
-static const Geometry geo_2dd = { false,16,8,160, 18,1, 12,13,14 };
+/* from the module's drive parameter templates: 2HD (DA 90h), 2D 320 KB (DA 50h) and, in the
+ * newer modules only, 2DD 640 KB (DA 70h) */
+static const Geometry geo_2hd = { true, 76,26,26,154, 35,0, 22,23,24 };
+static const Geometry geo_2d  = { false,39,16,8,160, 18,1, 12,13,14 };
+static const Geometry geo_2dd = { false,79,16,16,160, 40,0, 12,13,14 };
 
 /* the sector transfer buffer: the internal file control block area in front of the text */
 static const uint16_t SECBUF = W_TEXT;
 
-/* The module's drive list (INT B4h, 1000:0B3B): from DISK_EQUIP (0:055Ch), the 1 MB FDD units
- * (bits 0-3, DA 90h+unit) first, then the 640 KB FDD units (bits 4-7, DA 50h+unit), then the
- * HDD units (bits 8-11, DA 80h+unit). With bit 1 of 0060:0505 (set by the booter) only the
- * 640 KB units are used. Drive n is entry n-1. */
-static std::vector<uint8_t> module_drives(void) {
-	uint16_t eq = mem_readw(0x55C);
-	if (rb(0x0505) & 0x02) eq &= 0x00F0;
-	static const uint8_t type[3] = { 0x90,0x50,0x80 };
-	std::vector<uint8_t> v;
-	for (unsigned int g=0;g < 3;g++)
+/* What the module's INT B4h init sets up: the drives (drive n is das[n-1]), the bytes of drive
+ * parameter templates it copies, and the unit counts it stores at 0060:0500-0502. */
+struct ModuleLayout {
+	std::vector<uint8_t>	das;
+	unsigned int		templates = 0;
+	uint8_t			units[3] = { 0,0,0 };	/* HDD, 640 KB FDD, 1 MB FDD */
+};
+
+static unsigned int popcount16(unsigned int x) { unsigned int n = 0; for (;x;x >>= 1) n += x & 1u; return n; }
+static uint8_t rol8(uint8_t x,unsigned int n) { n &= 7; return n ? (uint8_t)((x << n) | (x >> (8 - n))) : x; }
+static uint16_t rol16(uint16_t x,unsigned int n) { n &= 15; return n ? (uint16_t)((x << n) | (x >> (16 - n))) : x; }
+
+/* DISK BASIC modules with FFFFh at 1200:0002 (gamepack1, anotgen, uruma) have the newer init */
+static bool module_newer(void) { return mem_readw(0x12002) == 0xFFFF; }
+
+static ModuleLayout module_layout(void) {
+	ModuleLayout m;
+	const uint8_t eqlo = mem_readb(0x55C),eqhi = mem_readb(0x55D);
+	uint16_t mask;
+	uint8_t type[4];
+	if (!module_newer()) {
+		/* 1000:0B3B: 1 MB FDD units (DISK_EQUIP bits 0-3, DA 90h+unit), then 640 KB FDD units
+		 * (bits 4-7, DA 50h+unit), then HDD units (bits 8-11, DA 80h+unit); with bit 1 of
+		 * 0060:0505 (set by the booter) only the 640 KB units. All six templates are copied. */
+		mask = (uint16_t)(eqlo | (eqhi << 8));
+		if (rb(0x0505) & 0x02) mask &= 0x00F0;
+		m.templates = 0x90;
+		type[0] = 0x90; type[1] = 0x50; type[2] = 0x80; type[3] = 0x00;
+		m.units[2] = (uint8_t)popcount16(mask & 0x000Fu);
+		m.units[1] = (uint8_t)popcount16(mask & 0x00F0u);
+		m.units[0] = (uint8_t)popcount16(mask & 0x0F00u);
+	}
+	else {
+		/* anotgen's module, 1000:12CC: dual-mode drives. The unit mask comes from DISK_EQUIP
+		 * and 0:0494h (1 MB units in 640 KB mode) when 0:0500h bit 0 is set, only the templates
+		 * of the drive types present are copied, and the groups are arranged by rotate counts
+		 * and type bytes in the module header (1000:000Ch-0012h, e.g. 640 KB units as DA 70h). */
+		uint8_t al,ah;
+		if (mem_readb(0x500) & 0x01) {
+			al = (uint8_t)(eqlo | (mem_readb(0x494) >> 4) | (eqhi & 0xF0));
+			ah = (uint8_t)(eqhi << 4);
+			m.templates = 0x60;
+		}
+		else {
+			uint16_t eq = (uint16_t)(eqlo | (eqhi << 8));
+			if (rb(0x0505) & 0x02) eq &= 0xF0F0;
+			al = (uint8_t)((eq & 0x0F) | ((eq >> 8) & 0xF0));
+			ah = (uint8_t)((((eq >> 8) & 0x0F) << 4) | ((eq >> 4) & 0x0F));
+			if (al & 0x0F) m.templates += 0x30;
+			if (al & 0xF0) m.templates += 0x30;
+			if (ah & 0x0F) m.templates += 0x30;
+		}
+		if (ah & 0xF0) m.templates += (popcount16(ah & 0xF0u) & 1u) ? 0x18 : 0x30;	/* jpo */
+		mask = (uint16_t)(al | (ah << 8));
+		m.units[2] = (uint8_t)popcount16(mask & 0x000Fu);
+		m.units[1] = (uint8_t)popcount16(mask & 0x0FF0u);
+		m.units[0] = (uint8_t)popcount16(mask & 0xF000u);
+		const bool swap = (mem_readb(0x501) & 0x70) != 0;
+		uint16_t dx = mask;
+		if (swap) dx = (uint16_t)((dx & 0xFF00) | rol8((uint8_t)dx,4));
+		dx = rol16(dx,mem_readb(0x1000C));
+		dx = (uint16_t)((rol8((uint8_t)(dx >> 8),mem_readb(0x1000D)) << 8) | (dx & 0xFF));
+		dx = (uint16_t)((dx & 0xFF00) | rol8((uint8_t)dx,mem_readb(0x1000E)));
+		dx = rol16(dx,mem_readb(0x1000F));
+		mask = dx;
+		type[0] = mem_readb(swap ? 0x10011 : 0x10010);
+		type[1] = mem_readb(swap ? 0x10010 : 0x10011);
+		type[2] = mem_readb(0x10012);
+		type[3] = 0x80;
+	}
+	for (unsigned int g=0;g < 4;g++)
 		for (unsigned int u=0;u < 4;u++)
-			if (eq & (1u << (g * 4 + u))) v.push_back((uint8_t)(type[g] | u));
-	return v;
+			if (mask & (1u << (g * 4 + u))) m.das.push_back((uint8_t)(type[g] | u));
+	return m;
 }
 
 /* drive 0: the boot drive (ID sector); without any drive in DISK_EQUIP only the boot drive */
 static uint8_t drive_da(int drive) {
 	const uint8_t boot = mem_readb(0x584);
-	const std::vector<uint8_t> v = module_drives();
+	const std::vector<uint8_t> v = module_layout().das;
 	if (drive <= 0 || v.empty()) return boot;
 	return v[(size_t)(drive - 1) % v.size()];
 }
 
 static const Geometry &drive_geo(uint8_t da) {
-	return ((da & 0xF0) == 0x90) ? geo_2hd : geo_2dd;
+	switch (da & 0xF0) {
+		case 0x90: return geo_2hd;
+		case 0x70: return geo_2dd;
+		default: return geo_2d;
+	}
 }
 
 static int number_of_drives(void) {
-	const size_t n = module_drives().size();
+	const size_t n = module_layout().das.size();
 	return n > 0 ? (int)n : 1;
 }
 
@@ -175,10 +244,26 @@ struct Disk {
 		drive = d;
 		da = drive_da(d);
 		g = &drive_geo(da);
+		/* the module's mount (older 1000:0577, newer 1000:0740): sense, the ID sector, the
+		 * first FAT copy that can be read (none: "Bad allocation table"), and the directory
+		 * track's cluster must be marked FEh in it */
 		drive_sense(da);
 		uint8_t buf[256];
-		sector_io(da,g->dircyl,g->dirhead,g->fatsec,buf,false);
+		sector_io(da,g->dircyl,g->dirhead,g->idsec,buf,false);
+		bool have_fat = false;
+		for (unsigned int i=0;i < 3 && !have_fat;i++) {
+			try {
+				sector_io(da,g->dircyl,g->dirhead,g->fatsec + i,buf,false);
+				have_fat = true;
+			}
+			catch (BasicError &e) {
+				if (e.code == E_DISK_OFFLINE) throw;
+			}
+		}
+		if (!have_fat) throw BasicError(E_BAD_FAT);
 		memcpy(fat,buf,256);
+		const unsigned int dircl = (g->dircyl * 2 + g->dirhead) * (g->spt / g->spc);
+		if (fat[dircl] != 0xFE) throw BasicError(E_BAD_FAT);
 	}
 	void write_fat(void) {
 		for (unsigned int i=0;i < 3;i++) sector_io(da,g->dircyl,g->dirhead,g->fatsec + i,fat,true);
@@ -480,15 +565,19 @@ static void dos_save(const std::string &spec,const FileData &f) {
 
 bool fs_sectors_available(void) { return st.disk; }
 
-/* bytes the module's INT B4h init takes at 0060:1D00 in front of the program text: the six
- * drive parameter templates (90h), a 14h-byte drive table per drive, a FAT buffer per drive
- * (FDD 100h; HDD 600h, from the 8000h template when INT B1h is the default IRET), an 18h-byte
- * parameter block per run of drives of the same type plus one, then per file (and the
- * internal file 0) a 28h-byte FCB and a 256-byte buffer */
-unsigned int fs_module_area(unsigned int files) {
-	std::vector<uint8_t> v = module_drives();
+/* bytes the module's INT B4h init takes at 0060:1D00 in front of the program text: the drive
+ * parameter templates, a 14h-byte drive table per drive, a FAT buffer per drive (FDD 100h;
+ * HDD 600h, from the 8000h template when INT B1h is the default IRET [I for the newer module]),
+ * an 18h-byte parameter block per run of drives of the same type plus one, then per file (and
+ * the internal file 0) a 28h-byte FCB and a 256-byte buffer. Also stores the unit counts and
+ * the number of drives at 0060:0500-0503 as the module does. */
+unsigned int fs_module_setup(unsigned int files) {
+	const ModuleLayout m = module_layout();
+	std::vector<uint8_t> v = m.das;
+	for (unsigned int i=0;i < 3;i++) wb((uint16_t)(0x0500 + i),m.units[i]);
+	wb(0x0503,(uint8_t)v.size());
 	if (v.empty()) v.push_back(mem_readb(0x584));
-	unsigned int n = 0x90 + (unsigned int)v.size() * 0x14;
+	unsigned int n = m.templates + (unsigned int)v.size() * 0x14;
 	unsigned int blocks = 1;	/* runs of drives of one type */
 	for (size_t i=0;i < v.size();i++) {
 		n += ((v[i] & 0xF0) == 0x80) ? 0x600 : 0x100;
@@ -508,12 +597,12 @@ void fs_sector_drive(int drive) {
 
 void fs_sector_io(int drive,unsigned int surface,unsigned int track,unsigned int sector,uint8_t data[256],bool write) {
 	const uint8_t da = drive_da(drive);
-	/* the module's limits for a two-sided disk: 2HD 77 tracks of 26 sectors, 2D 40 of 16 */
-	const bool hd = (da & 0xF0) == 0x90;
-	if (track > (hd ? 76u : 39u) || sector == 0 || sector > (hd ? 26u : 16u) || surface > 1)
+	/* the limits of the module's template for a two-sided disk */
+	const Geometry &g = drive_geo(da);
+	if (track > g.maxcyl || sector == 0 || sector > g.spt || surface > 1)
 		throw BasicError(E_BAD_TRACK);
 	/* track 0 surface 0 of a 2HD disk is FM with 128-byte sectors */
-	sector_io(da,track,surface,sector,data,write,hd && track == 0 && surface == 0);
+	sector_io(da,track,surface,sector,data,write,g.hd && track == 0 && surface == 0);
 }
 
 bool fs_available(void) { return st.disk || st.dos; }

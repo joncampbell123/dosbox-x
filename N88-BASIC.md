@@ -310,18 +310,35 @@ module versions).
   prompt (only when byte 1 > 15), banner, copyright, bytes free, then the
   auto-run line (bytes 2-255 trimmed of trailing 20h/00h) is executed as a
   direct command when port 31h bit 1 is set (DOSBox-X reads 63h).
-- The program text starts where the module would put it: 1D00h + 90h +
-  drives * (14h + FAT buffer: 100h FDD, 600h HDD) + 18h * (runs of drives
-  of the same type) + (files + 1) * (28h + 100h). DOSBox-X reports a 1 MB
-  and a 640 KB unit (0:055Ch = 0011h) for one 2HD image, so there are two
-  runs; counting one gave 48 bytes too many "Bytes free".
-- Drives as the module numbers them (INT B4h): from 0:055Ch the 1 MB FDD
-  units (DA 90h+unit) first, then the 640 KB units (50h+unit), then HDDs
-  (80h+unit); with bit 1 of 0060:0505 only the 640 KB units. Drive n is
-  entry n-1, so with one 2HD image drive 2 is the 640 KB unit, which gives
-  "Disk offline" as on the real ROM. The ID sector is read from the boot
-  drive (0:0584h). Before a drive is used it is sensed (INT 1Bh AH=04h, 10
-  tries, then "Disk offline"), as the module's mount does. Sectors are read
+- The program text starts where the module would put it: 1D00h + the
+  drive parameter templates + drives * (14h + FAT buffer: 100h FDD, 600h
+  HDD) + 18h * (runs of drives of the same type) + (files + 1) * (28h +
+  100h). The older module (header word 0000h at 1200:0002, molemole,
+  Adventureland) copies all six templates (90h). The newer one (FFFFh:
+  gamepack1, anotgen, uruma) copies only those for the drive types
+  present (60h for a 1 MB and a 640 KB unit). DOSBox-X reports a 1 MB and
+  a 640 KB unit (0:055Ch = 0011h) for one 2HD image, so there are two runs
+  of drive types. The unit counts and the number of drives are stored at
+  0060:0500-0503 as the module does; the table pointers 0506h-050Eh are
+  not (the tables themselves are not built).
+- Drives as the module numbers them (INT B4h, Appendix C 1.4): older
+  module: from 0:055Ch the 1 MB FDD units (DA 90h+unit), then the 640 KB
+  units (50h+unit), then HDDs (80h+unit); with bit 1 of 0060:0505 only the
+  640 KB units. Newer module: dual-mode drives, the 640 KB units are DA
+  70h+unit on this machine (see 1.4). Drive n is entry n-1, so with one
+  2HD image drive 2 is the 640 KB unit. The ID sector is read from the
+  boot drive (0:0584h).
+- Mount, before each use of a drive (both modules): sense (INT 1Bh AH=04h,
+  10 tries, then "Disk offline"), read the ID sector, read the first FAT
+  copy that can be read (none: "Bad allocation table"), and the FAT entry
+  of the directory track's cluster must be FEh, otherwise "Bad allocation
+  table". DOSBox-X serves the 640 KB unit from the 2HD image, so a 2:
+  access with one disk reads cylinder 40 of it as a 2DD directory track
+  and fails with "Bad allocation table" (as anotgen without its second
+  disk does on the real ROM). Geometries: 2HD (90h) 77 cylinders x 26,
+  2D (50h) 40 x 16 with 8-sector clusters and the directory at C18 H1,
+  2DD (70h) 80 x 16 with one track per cluster, directory C40 H0, ID R13,
+  FAT R14-16. Sectors are read
   and written with INT 1Bh AH=56h/55h (256-byte sectors, 4 tries with a
   recalibrate). Errors: write protected 70h -> "Disk write protected",
   6xh -> "Disk offline", others "Disk I/O error".
@@ -341,6 +358,12 @@ module versions).
   near the top of a segment).
 - DBXBASIC (from DOS) keeps programs as DOS files: tokenised programs with
   an FFh (FEh protected) prefix byte, BSAVE files with an FDh header.
+- LOAD, RUN "f", CHAIN and BLOAD share a ROM routine (E800:8CEC-8D2F)
+  that sets the current line [06E4] to FFFFh once the arguments are read.
+  Their file errors, and any error later in the same line (even ERROR 5
+  after a successful BLOAD), are reported without "in <line>" and ERL is
+  65535; ON ERROR GOTO still catches them and RESUME NEXT continues. SAVE,
+  MERGE, BSAVE, OPEN, KILL, NAME, FILES and DSKO$ keep the line number.
 - Random files: the record buffer starts zero filled. A FIELD variable's
   descriptor points into the buffer in the ROM, so LSET/RSET and the MID$
   statement change the buffer, GET and DSKI$ change the variable, and a
@@ -2035,6 +2058,25 @@ of bits 0-3 -> [0502] (1 MB FDD units), bits 4-7 -> [0501] (640 KB FDD units), b
 **[0508]**: +0 drive number (1..), +1 DA (90h 1 MB FDD | 50h 640 KB FDD | 80h HDD, plus unit),
 +6 FAT buffer pointer, +8 pointer to the parameter template. FDD drives get a 256 B FAT buffer,
 HDDs a buffer sized from the template's cluster count (word FAT); for HDD it calls INT B1h AH=4.
+**Newer module** (gamepack1, anotgen, uruma; FFFFh at 1200:0002; init at 1000:12CC, eight
+templates at 1000:1859 including 7000h/7004h for 2DD 640 KB: 80 cylinders, 16 sectors, one
+track per cluster, 160 clusters, directory C40, ID R13, FAT R14) [V]:
+* Unit mask: when `[0:0500]` bit 0 is set, AL = `[055C] | [0494]>>4 | ([055D] & F0h)`, AH =
+  `[055D] << 4`, and the 9000h and 7000h template pairs (60h bytes) are copied. Otherwise AX =
+  055Ch (AND F0F0h with 0060:0505 bit 1) rearranged to AL = 1 MB units | 055D bits 4-7 << 4,
+  AH = 640 KB units | HDD units << 4, and a template pair is copied for each non-zero nibble of
+  AL low, AL high, AH low. HDD units (AH high nibble) add 18h or 30h (parity).
+* [0502] = units in bits 0-3, [0501] = bits 4-11, [0500] = bits 12-15, [0503] = all.
+* The mask is rotated: if `[0:0501] & 70h`, the low byte's nibbles are swapped; then by the
+  header bytes 1000:000C (word), 000D (high byte), 000E (low byte), 000F (word) (anotgen: 0, 0,
+  4, 0). Groups of 4 bits from bit 0 get DA type bytes from the header: 1000:0011 (90h) and
+  0010 (70h), in the other order when `[0:0501] & 70h` is clear, then 0012 (50h), then 80h.
+  With DOSBox-X's values (055Ch = 0011h, 0500h = 73h, 0501h = 24h) the drives are 90h and 70h.
+* Mount (1000:0740): sense, ID sector (and a read-ID command for DA 2xh/7xh), FAT copies, then
+  the FEh check at 1000:08FD (the older module has it at 1000:069F): the FAT entry of cluster
+  (max surface + 1) * clusters per track * directory cylinder (+2 for 5004h) must be FEh,
+  otherwise error 45h.
+
 Then 48h bytes are zeroed and each drive table's +8 gets a pointer to an 18h-byte I/O parameter
 block: one block per run of consecutive drives of the same type (DA & F0h), plus one more, are
 taken from the free pointer (1000:0C62-0C95) [V; the 30h with a 1 MB and a 640 KB unit verified
