@@ -158,14 +158,13 @@ noted.
   GDC re-SYNC with the timing tables on the clock switch, ZOOM 0, the drawing
   mode, TEXTW pattern and display restart are reduced to the clock, pitch
   and 054Dh. Standard (15KHz, 054Ch bit 6 clear) resolution is not emulated.
-- INT 18h AH=45h/46h (bit pattern write/read, pattern in ES) and AH=44h/4Ah
-  are missing. AH=43h should write ports A8h-AEh. AH=47h-49h should keep the
-  pattern cache 054Eh-0555h, the drawing mode in 054Dh bits 0-1 and the
-  GRCG shadow 0495h-0499h, and turn the GRCG off afterwards. The ROM tests
-  CH bit 6 alone for the second G-RAM half (also for CH=C0h); check that on
-  real hardware before changing it. Figure types: above 2 is an arc, 0 or
-  below a line. AH=4Dh: the ROM writes port 6Ah 07h, 20h/21h, 06h, 41h, only
-  in 640x400 mode, updates 054Dh bit 2 and does not hide the cursor.
+- INT 18h AH=43h-4Dh follow the ROM (tested against the ROM routines run in
+  DOSBox-X). Open: AH=4Ah does not wait for vertical sync first; AH=44h
+  writes port 6Ch, which DOSBox-X does not emulate (standard resolution
+  only). Like the ROM, AH=45h-49h take CH bit 6 alone for the second G-RAM
+  half, also for CH=C0h; confirm on real hardware. The LIO code
+  (pc98_lio.cpp) ORs the GDC command 22h/23h into 054Dh, which sets bit 5
+  (5MHz GDC), and does not update the pattern copy at 054Eh.
 - The alternate INT 18h at F6A0 (0597h bit 7): AH=30h/31h, 30-row text and
   the AH=0Ah/0Dh/0Fh/10h/14h variants. AH=30h should update 0459h bits 0
   and 3.

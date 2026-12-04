@@ -162,7 +162,8 @@ size_t PC98_GDC_state::fifo_can_read(void) {
     return (size_t)((unsigned int)fifo_write - (unsigned int)fifo_read);
 }
 
-void PC98_GDC_state::take_reset_sync_parameters(void) {
+/* SYNC/RESET P1 on its own: the PC-98 BIOS (INT 18h AH=4Ah) sends SYNC with only this parameter */
+void PC98_GDC_state::take_sync_p1(void) {
     /* P1 = param[0] = 0 0 C F I D G S
      *  CG = [1:0] = display mode
      *  IS = [1:0] = video framing
@@ -176,6 +177,10 @@ void PC98_GDC_state::take_reset_sync_parameters(void) {
     video_framing = /* IS = [1:0] */
         ((cmd_parm_tmp[0] & 0x08) ? 2 : 0) +
         ((cmd_parm_tmp[0] & 0x01) ? 1 : 0);
+}
+
+void PC98_GDC_state::take_reset_sync_parameters(void) {
+    take_sync_p1();
 
     /* P2 = param[1] = AW = active display words per line - 2. must be even number. */
     active_display_words_per_line = (uint16_t)cmd_parm_tmp[1] + 2u;
@@ -430,6 +435,7 @@ void PC98_GDC_state::idle_proc(void) {
             case GDC_CMD_SYNC:
                 if (proc_step < 8) {
                     cmd_parm_tmp[proc_step] = (uint8_t)val;
+                    if (proc_step == 0) take_sync_p1();
                     if ((++proc_step) == 8) {
                         take_reset_sync_parameters();
                     }

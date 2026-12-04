@@ -50,6 +50,7 @@ struct PC98_GDC_state {
     void take_cursor_char_setup(unsigned char bi);
     void take_cursor_pos(unsigned char bi);
     void take_reset_sync_parameters(void);
+    void take_sync_p1(void);
     void cursor_advance(void);
 
     void draw_reset(void);

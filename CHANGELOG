@@ -5,6 +5,13 @@ Next version:
     mask (port 68h 08h/09h) and two rasters per line for the 200-line modes, CH=00h
     included (0597h = 3); on machines that boot the GDC at 5MHz the GDC clock and pitch
     follow 640x400 (5MHz) or 200 lines (2.5MHz).
+  - [AI] PC-98: INT 18h AH=43h-4Dh graphics calls as in the BIOS ROM: AH=43h
+    palette through ports A8h-AEh, AH=44h border colour, new AH=45h/46h bit
+    pattern write/read, AH=47h-49h line, box, arc and 8x8 pattern through
+    GDC commands on ports A0h/A2h with the GRCG for all planes, the pattern
+    cache 054Eh-0555h and drawing mode cache in 054Dh, figure types 0 and
+    above 2, new AH=4Ah drawing mode (GDC SYNC first parameter), AH=4Dh
+    256-colour mode only in 640x400 without hiding the cursor.
   - [AI] PC-98: the floppy mode bytes 0493h and 05CAh are FFh (all drives double sided,
     80 cylinders for 640KB media) and 05CBh is 96h at boot, as in a PC-9821 BIOS ROM.
     BOOT no longer sets 05CAh to 0 (40-cylinder single sided).

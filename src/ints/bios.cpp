@@ -3914,178 +3914,459 @@ static const uint8_t pc98_katakana6x8_font[] = {
 
 unsigned char byte_reverse(unsigned char c);
 
-/* INT 18h AH=47h-49h draw in all planes in the colour from the UCW when CH bit 0 = 0 and CH bits 5-4 = 11
- * (B, R and G: 8 colours), or CH bit 0 = 1 and CH bits 5-3 = 111 (B, R, G and I: 16 colours) (PC-9821 BIOS ROM) */
-static bool PC98_INT18_AllPlanes(void) {
-	return (reg_ch & 1) ? ((reg_ch & 0x38) == 0x38) : ((reg_ch & 0x30) == 0x30);
+/* INT 18h AH=43h-4Dh graphics calls, as in the PC-9821 BIOS ROM. The caller's parameter block
+ * (UCW) is at DS:BX: 00h GBON_PTN, 01h GBBCC, 02h GBDOTU, 03h GBDSP, 04h-07h GBCPC, 08h GBSX1,
+ * 0Ah GBSY1, 0Ch GBLNG1, 0Eh GBWDPA, 10h-15h GBRBUF, 16h GBSX2, 18h GBSY2, 1Ah GBMDOT, 1Ch GBCIR,
+ * 1Eh GBLNG2, 20h-27h GBMDOTI, 28h GBDTYP, 29h GBFILL. AH=45h/46h use 2Ch-3Bh of the block as
+ * work area, and AH=46h takes the fourth plane's buffer pointer from 2Ah. Offsets wrap within
+ * the DS segment as on the CPU. */
+static inline uint8_t pc98_ucw_rb(uint16_t o) {
+    return real_readb(SegValue(ds),(uint16_t)(reg_bx + o));
 }
 
-static unsigned int PC98_INT18_PlaneCount(void) {
-	return (reg_ch & 1) ? 4u : 3u;
+static inline uint16_t pc98_ucw_rw(uint16_t o) {
+    return (uint16_t)(pc98_ucw_rb(o) | ((unsigned int)pc98_ucw_rb((uint16_t)(o + 1u)) << 8u));
 }
 
-static void PC98_INT18_DrawShape(void)
-{
-	PhysPt ucw;
-	uint8_t type, dir;
-	uint16_t x1, y1;
-	uint16_t ead, dad;
-	uint16_t dc, d, d2, dm;
-
-	ucw = SegPhys(ds) + reg_bx;
-	type = mem_readb(ucw + 0x28);
-	dir = mem_readb(ucw + 0x03);
-	x1 = mem_readw(ucw + 0x08);
-	y1 = mem_readw(ucw + 0x0a);
-	/* 640x200 in the second half of G-RAM: the BIOS adds 1F40h to the start address only, the
-	 * coordinates (and so the line direction and length) stay as given (PC-9821 BIOS ROM) */
-	ead = (y1 * 40) + (x1 >> 4) + (((reg_ch & 0xc0) == 0x40) ? 0x1f40 : 0);
-	dad = x1 % 16;
-	// line pattern
-	pc98_gdc[GDC_SLAVE].set_textw(((uint16_t)byte_reverse(mem_readb(ucw + 0x20)) << 8) | byte_reverse(mem_readb(ucw + 0x21)));
-	if(type == 0x04) {
-		// arc
-		dc = mem_readw(ucw + 0x0c);
-		d = mem_readw(ucw + 0x1c) - 1;
-		d2 = d >> 1;
-		dm = mem_readw(ucw + 0x1a);
-		if(PC98_INT18_AllPlanes()) {
-			uint8_t plane = mem_readb(ucw + 0x00);
-			uint32_t offset = 0x4000;
-			for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
-				pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
-				pc98_gdc[GDC_SLAVE].set_vectw(0x20, dir, dc, d, d2, 0x3fff, dm);
-				pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);
-				pc98_gdc[GDC_SLAVE].exec(0x6c);
-				offset += 0x4000;
-			}
-		} else {
-			pc98_gdc[GDC_SLAVE].set_mode(mem_readb(ucw + 0x02));
-			pc98_gdc[GDC_SLAVE].set_vectw(0x20, dir, dc, d, d2, 0x3fff, dm);
-			pc98_gdc[GDC_SLAVE].set_csrw(0x4000 + ((reg_ch & 0x30) << 10) + ead, dad);
-			pc98_gdc[GDC_SLAVE].exec(0x6c);
-		}
-	} else {
-		uint16_t x2, y2, temp;
-		x2 = mem_readw(ucw + 0x16);
-		y2 = mem_readw(ucw + 0x18);
-		if(type == 0x01) {
-			// line
-			if(PC98_INT18_AllPlanes()) {
-				uint8_t plane = mem_readb(ucw + 0x00);
-				uint32_t offset = 0x4000;
-				for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
-					pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
-					pc98_gdc[GDC_SLAVE].set_vectl(x1, y1, x2, y2);
-					pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);
-					pc98_gdc[GDC_SLAVE].exec(0x6c);
-					offset += 0x4000;
-				}
-			} else {
-				pc98_gdc[GDC_SLAVE].set_mode(mem_readb(ucw + 0x02));
-				pc98_gdc[GDC_SLAVE].set_vectl(x1, y1, x2, y2);
-				pc98_gdc[GDC_SLAVE].set_csrw(0x4000 + ((reg_ch & 0x30) << 10) + ead, dad);
-				pc98_gdc[GDC_SLAVE].exec(0x6c);
-			}
-		} else if(type == 0x02) {
-			// box
-			uint16_t dx, dy;
-			if(x1 > x2) {
-				temp = x2; x2 = x1; x1 = temp;
-			}
-			if(y1 > y2) {
-				temp = y2; y2 = y1; y1 = temp;
-			}
-			dx = x2 - x1;
-			dy = y2 - y1;
-			switch(dir & 3) {
-			case 0:
-				d = dy;
-				d2 = dx;
-				break;
-			case 1:
-				d2 = dx + dy;
-				d2 >>= 1;
-				d = dx - dy;
-				d = (d >> 1) & 0x3fff;
-				break;
-			case 2:
-				d = dx;
-				d2 = dy;
-				break;
-			case 3:
-				d2 = dx + dy;
-				d2 >>= 1;
-				d = dy - dx;
-				d = (d >> 1) & 0x3fff;
-				break;
-			}
-			if(PC98_INT18_AllPlanes()) {
-				uint8_t plane = mem_readb(ucw + 0x00);
-				uint32_t offset = 0x4000;
-				for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
-					pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
-					pc98_gdc[GDC_SLAVE].set_vectw(0x40, dir, 3, d, d2, 0xffff, d);
-					pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);
-					pc98_gdc[GDC_SLAVE].exec(0x6c);
-					offset += 0x4000;
-				}
-			} else {
-				pc98_gdc[GDC_SLAVE].set_mode(mem_readb(ucw + 0x02));
-				pc98_gdc[GDC_SLAVE].set_vectw(0x40, dir, 3, d, d2, 0xffff, d);
-				pc98_gdc[GDC_SLAVE].set_csrw(0x4000 + ((reg_ch & 0x30) << 10) + ead, dad);
-				pc98_gdc[GDC_SLAVE].exec(0x6c);
-			}
-		}
-	}
+static inline void pc98_ucw_wb(uint16_t o,uint8_t v) {
+    real_writeb(SegValue(ds),(uint16_t)(reg_bx + o),v);
 }
 
-static void PC98_INT18_DrawText(void)
-{
-	PhysPt ucw;
-	uint8_t dir;
-	uint8_t tile[8];
-    uint16_t len;
-	uint16_t x1, y1;
-	uint16_t ead, dad;
-	uint16_t dc, d;
+static inline void pc98_ucw_ww(uint16_t o,uint16_t v) {
+    pc98_ucw_wb(o,(uint8_t)v);
+    pc98_ucw_wb((uint16_t)(o + 1u),(uint8_t)(v >> 8u));
+}
 
-	ucw = SegPhys(ds) + reg_bx;
-	for(uint8_t i = 0 ; i < 8 ; i++) {
-		tile[i] = byte_reverse(mem_readb(ucw + 0x20 + i));
-	}
-	pc98_gdc[GDC_SLAVE].set_textw(tile, 8);
-	len = mem_readw(ucw + 0x0c);
-	if(len > 0) {
-		d = len;
-		dc = (mem_readw(ucw + 0x1e) - 1) & 0x3fff;
-	} else {
-		d = 8;
-		dc = 7;
-	}
-	dir = mem_readb(ucw + 0x03);
-	x1 = mem_readw(ucw + 0x08);
-	y1 = mem_readw(ucw + 0x0a);
-	/* 640x200 in the second half of G-RAM: the BIOS adds 1F40h to the start address only, the
-	 * coordinates (and so the line direction and length) stay as given (PC-9821 BIOS ROM) */
-	ead = (y1 * 40) + (x1 >> 4) + (((reg_ch & 0xc0) == 0x40) ? 0x1f40 : 0);
-	dad = x1 % 16;
-	if(PC98_INT18_AllPlanes()) {
-		uint8_t plane = mem_readb(ucw + 0x00);
-		uint32_t offset = 0x4000;
-		for(uint8_t bit = 1 ; bit < (1u << PC98_INT18_PlaneCount()) ; bit <<= 1) {
-			pc98_gdc[GDC_SLAVE].set_mode((plane & bit) ? 0x03 : 0x02);
-			pc98_gdc[GDC_SLAVE].set_vectw(0x10, dir, dc, d, 0, 0, 0);
-			pc98_gdc[GDC_SLAVE].set_csrw(offset + ead, dad);
-			pc98_gdc[GDC_SLAVE].exec(0x68);
-			offset += 0x4000;
-		}
-	} else {
-		pc98_gdc[GDC_SLAVE].set_mode(mem_readb(ucw + 0x02));
-		pc98_gdc[GDC_SLAVE].set_vectw(0x10, dir, dc, d, 0, 0, 0);
-		pc98_gdc[GDC_SLAVE].set_csrw(0x4000 + ((reg_ch & 0x30) << 10) + ead, dad);
-       	pc98_gdc[GDC_SLAVE].exec(0x68);
-	}
+/* AH=45h/46h: select the first plane from CH into the work area (34h = CH, 35h = plane counter,
+ * 36h = CH with the plane bits inverted) and return its segment.
+ *   CH bit 0 = 0: bits 5-4 00 = B, 01 = R, 10 = G, 11 = B, R and G.
+ *   CH bit 0 = 1: bits 5-3 000 = B, 001 = B, R, G and I, 01x = R, 100 = G, 101 = B, 110 = I,
+ *                 111 = B, R, G and I.
+ *   CH bit 6 = 1: second half (640x200 page 1, +3E8h paragraphs). */
+static uint16_t pc98_int18_pattern_first_plane(void) {
+    uint8_t ch = reg_ch;
+    bool done = false;
+
+    pc98_ucw_wb(0x34,ch);
+    pc98_ucw_wb(0x35,0);
+    if (ch & 1) {
+        const uint8_t cl = ch & 0x38;
+        ch ^= 0x39;
+        if (cl > 0x20) {
+            pc98_ucw_wb(0x36,ch);
+            if (cl == 0x30) pc98_ucw_wb(0x35,6);
+            done = true;
+        }
+    }
+    if (!done) {
+        ch ^= 0x30;
+        pc98_ucw_wb(0x36,ch);
+        if (ch & 0x30) pc98_ucw_wb(0x35,(uint8_t)((pc98_ucw_rb(0x34) & 0x30) >> 3));
+    }
+    pc98_ucw_wb(0x35,(uint8_t)(pc98_ucw_rb(0x35) + 2));
+    if (!(pc98_ucw_rb(0x34) & 0x40)) pc98_ucw_wb(0x35,(uint8_t)(pc98_ucw_rb(0x35) - 1));
+
+    const int8_t n = (int8_t)pc98_ucw_rb(0x35);
+    uint16_t seg = 0xA800;
+    if (n >= 3) {
+        seg += 0x800;
+        if (n >= 5) {
+            seg += 0x800;
+            if (n >= 7) seg += 0x2800;
+        }
+    }
+    if (pc98_ucw_rb(0x34) & 0x40) seg += 0x3E8;
+
+    pc98_ucw_ww(0x2C,(uint16_t)(0x50u * pc98_ucw_rw(0x0A) + (pc98_ucw_rw(0x08) >> 3u)));
+    pc98_ucw_ww(0x2E,pc98_ucw_rw(0x08) & 7u);
+    return seg;
+}
+
+/* AH=45h/46h: advance to the next plane. Returns false when done. The segment steps by 800h and
+ * skips from C000h to E000h (I). */
+static bool pc98_int18_pattern_next_plane(uint16_t &seg,bool &to_e000) {
+    if (pc98_ucw_rb(0x34) & 1) {
+        if (pc98_ucw_rb(0x36) & 0x39) return false;
+        pc98_ucw_wb(0x35,(uint8_t)(pc98_ucw_rb(0x35) + 2));
+        if ((int8_t)pc98_ucw_rb(0x35) >= 9) return false;
+    }
+    else {
+        if (pc98_ucw_rb(0x36) & 0x30) return false;
+        pc98_ucw_wb(0x35,(uint8_t)(pc98_ucw_rb(0x35) + 2));
+        if ((int8_t)pc98_ucw_rb(0x35) >= 7) return false;
+    }
+    seg += 0x800;
+    to_e000 = (seg >= 0xC000);
+    if (to_e000) seg += 0x2000;
+    return true;
+}
+
+/* AH=45h: write the bit pattern at ES:GBWDPA, GBLNG1 dots long, to (GBSX1,GBSY1) with the CPU.
+ * GBDOTU is the operation (0 = replace, 1 = complement, 2 = clear, 3 = set). When drawing in all
+ * planes (CH bit 0 = 0 and bits 5-4 = 11, or CH bit 0 = 1 and bit 3 = 1) the operation per plane
+ * is set or clear from GBON_PTN instead. A one dot pattern with clear or set does not use the
+ * pattern. */
+static void PC98_INT18_PatternWrite(void) {
+    pc98_gdc[GDC_SLAVE].force_fifo_complete();
+
+    uint16_t seg = pc98_int18_pattern_first_plane();
+    bool to_e000 = false;
+
+    do {
+        uint16_t di = pc98_ucw_rw(0x2C);
+
+        pc98_ucw_wb(0x37,pc98_ucw_rb(0x02));
+        const bool all_planes = (pc98_ucw_rb(0x34) & 1) ? !!(pc98_ucw_rb(0x34) & 0x08) : !(pc98_ucw_rb(0x36) & 0x30);
+        if (all_planes) {
+            const int8_t n = (int8_t)pc98_ucw_rb(0x35);
+            const uint8_t bit = (n < 3) ? 0x01 : (n < 5) ? 0x02 : (n < 7) ? 0x04 : 0x08;
+            pc98_ucw_wb(0x37,(pc98_ucw_rb(0x00) & bit) ? 3 : 2);
+        }
+
+        const PhysPt vbase = (PhysPt)seg << 4u;
+        const uint8_t shift = pc98_ucw_rb(0x2E) & 0x1Fu;
+
+        if (pc98_ucw_rw(0x0C) == 1 && (int8_t)pc98_ucw_rb(0x37) >= 2) {
+            const uint8_t m = (uint8_t)(0x80u >> shift);
+            const PhysPt a = vbase + di;
+            if (pc98_ucw_rb(0x37) == 2)
+                mem_writeb(a,mem_readb(a) & (uint8_t)~m);
+            else
+                mem_writeb(a,mem_readb(a) | m);
+        }
+        else {
+            uint16_t count = (uint16_t)((uint16_t)(pc98_ucw_rw(0x2E) + pc98_ucw_rw(0x0C) + 7u) >> 3u);
+            uint16_t bp = (uint16_t)(pc98_ucw_rw(0x0E) - 1u);
+
+            pc98_ucw_ww(0x38,pc98_ucw_rw(0x0C));
+            pc98_ucw_ww(0x3A,pc98_ucw_rw(0x2E));
+            do {
+                const unsigned int sb = pc98_ucw_rb(0x3A) & 0x1Fu;
+                uint8_t m = (uint8_t)((uint8_t)(0xFFu << sb) >> sb);
+                const uint16_t end = (uint16_t)(pc98_ucw_rw(0x3A) + pc98_ucw_rw(0x38));
+                if ((int16_t)end < 8) {
+                    const unsigned int cut = (uint8_t)(8u - (end & 0xFFu)) & 0x1Fu;
+                    m = (uint8_t)((uint8_t)(m >> cut) << cut);
+                }
+                pc98_ucw_wb(0x30,m);
+                pc98_ucw_wb(0x31,(uint8_t)~m);
+
+                const PhysPt a = vbase + di;
+                pc98_ucw_wb(0x32,mem_readb(a) & pc98_ucw_rb(0x31));
+
+                const uint16_t w = (uint16_t)((real_readb(SegValue(es),bp) << 8u) | real_readb(SegValue(es),(uint16_t)(bp + 1u)));
+                const uint8_t v = (uint8_t)(w >> shift);
+                const int8_t op = (int8_t)pc98_ucw_rb(0x37);
+                if (op < 1)
+                    mem_writeb(a,v);
+                else if (op == 1)
+                    mem_writeb(a,mem_readb(a) ^ v);
+                else if (op == 2)
+                    mem_writeb(a,mem_readb(a) & (uint8_t)~v);
+                else
+                    mem_writeb(a,mem_readb(a) | v);
+                mem_writeb(a,mem_readb(a) & pc98_ucw_rb(0x30));
+                mem_writeb(a,mem_readb(a) | pc98_ucw_rb(0x32));
+
+                bp++;
+                di++;
+                pc98_ucw_ww(0x38,(uint16_t)(pc98_ucw_rw(0x38) - (uint16_t)(8u - pc98_ucw_rw(0x3A))));
+                pc98_ucw_ww(0x3A,0);
+            } while (--count != 0);
+        }
+    } while (pc98_int18_pattern_next_plane(seg,to_e000));
+}
+
+/* AH=46h: read GBLNG1 dots at (GBSX1,GBSY1) into the buffers in ES: the first plane goes to the
+ * pointer at GBRBUF+0, the next ones to GBRBUF+2 and +4, and plane I (E000h) to the pointer at
+ * 2Ah. */
+static void PC98_INT18_PatternRead(void) {
+    pc98_gdc[GDC_SLAVE].force_fifo_complete();
+
+    uint16_t seg = pc98_int18_pattern_first_plane();
+    uint16_t si = 0x10;
+    bool to_e000 = false;
+
+    do {
+        const PhysPt vbase = (PhysPt)seg << 4u;
+        const uint8_t shift = pc98_ucw_rb(0x2E) & 0x1Fu;
+        uint16_t di = pc98_ucw_rw(0x2C);
+        uint16_t bp = pc98_ucw_rw(si);
+        uint16_t count = (uint16_t)((uint16_t)(pc98_ucw_rw(0x0C) + 7u) >> 3u);
+
+        do {
+            const uint16_t w = (uint16_t)(((unsigned int)mem_readb(vbase + di) << 8u) | mem_readb(vbase + (uint16_t)(di + 1u)));
+            real_writeb(SegValue(es),bp,(uint8_t)((uint16_t)(w << shift) >> 8u));
+            bp++;
+            di++;
+        } while (--count != 0);
+
+        if (!pc98_int18_pattern_next_plane(seg,to_e000)) break;
+        si = to_e000 ? 0x2A : (uint16_t)(si + 2u);
+    } while (1);
+}
+
+/* AH=47h (line, box), AH=48h (arc) and AH=49h (pattern, text=true): one drawing command to the
+ * graphics GDC. Drawing in all planes uses the GRCG in RMW mode with the tiles from GBON_PTN (the
+ * GRCG is turned off afterwards, 0495h-0499h keep a copy of its registers). The GDC drawing mode
+ * is only sent when it differs from 054Dh bits 1-0, the pattern only when it differs from the
+ * copy in 054Eh-0555h. GBDTYP: 1 = line from (GBSX1,GBSY1) to (GBSX2,GBSY2), 2 = box, above 2 =
+ * arc, 0 and below = line with the direction from GBDSP. */
+static void PC98_INT18_GDCDraw(const bool text) {
+    const uint8_t mode_ch = reg_ch;
+    bool send_pattern = false;
+
+    if (text) {
+        for (unsigned int i=0;i < 4;i++) {
+            const uint16_t w = pc98_ucw_rw((uint16_t)(0x20u + i * 2u));
+            if (w != mem_readw(0x54E + i * 2u)) {
+                mem_writew(0x54E + i * 2u,w);
+                send_pattern = true;
+            }
+        }
+    }
+    else {
+        const uint16_t w = pc98_ucw_rw(0x20);
+        if (w != mem_readw(0x54E)) {
+            mem_writew(0x54E,w);
+            send_pattern = true;
+        }
+    }
+
+    if (send_pattern) {
+        pc98_gdc[GDC_SLAVE].force_fifo_complete();
+        IO_WriteB(0xA2,0x78); /* TEXTW */
+        if (text) {
+            for (unsigned int i=0;i < 8;i++) IO_WriteB(0xA0,byte_reverse(pc98_ucw_rb((uint16_t)(0x20u + i))));
+        }
+        else {
+            IO_WriteB(0xA0,byte_reverse(pc98_ucw_rb(0x21)));
+            IO_WriteB(0xA0,byte_reverse(pc98_ucw_rb(0x20)));
+        }
+    }
+    if (text || !send_pattern) pc98_gdc[GDC_SLAVE].force_fifo_complete();
+
+    /* plane and drawing mode */
+    uint16_t ead = 0x4000;
+    uint8_t grcg_planes,mode;
+    bool all_planes;
+
+    if (!(mode_ch & 1)) {
+        grcg_planes = 0x07;
+        all_planes = (mode_ch & 0x30) == 0x30;
+    }
+    else {
+        grcg_planes = 0x0F;
+        all_planes = (mode_ch & 0x38) == 0x38;
+    }
+    if (all_planes) {
+        mode = 3;
+    }
+    else {
+        /* CH bit 0 = 1: bits 5-4 select the plane, bit 3 is ignored, 11 wraps to I */
+        ead = (uint16_t)(ead + 0x4000u * (unsigned int)((mode_ch & ((mode_ch & 1) ? 0x38 : 0x30)) >> 4u));
+        grcg_planes = 0;
+        mode = pc98_ucw_rb(0x02);
+    }
+
+    {
+        const uint8_t b54D = mem_readb(0x54D);
+        if ((b54D & 3) != mode) {
+            mem_writeb(0x54D,(b54D & 0xFC) | mode);
+            IO_WriteB(0xA2,0x20 | mode); /* drawing mode */
+        }
+    }
+
+    if (grcg_planes != 0) {
+        uint8_t ptn = pc98_ucw_rb(0x00);
+        const uint8_t grcg_mode = 0xCF ^ grcg_planes; /* RMW, the planes not drawn disabled */
+
+        IO_WriteB(0x7C,grcg_mode);
+        mem_writeb(0x495,grcg_mode);
+        for (unsigned int i=0;i < 4;i++) {
+            ptn = (uint8_t)((ptn >> 1u) | (ptn << 7u));
+            const uint8_t tile = (ptn & 0x80) ? 0xFF : 0x00;
+            IO_WriteB(0x7E,tile);
+            mem_writeb(0x496 + i,tile);
+        }
+    }
+
+    /* CSRW: start address and dot. CH bit 6 = second half (640x200 page 1). */
+    const uint16_t x1 = pc98_ucw_rw(0x08);
+    if (mode_ch & 0x40) ead = (uint16_t)(ead + 0x1F40u);
+    ead = (uint16_t)(ead + pc98_ucw_rw(0x0A) * 40u + (x1 >> 4u));
+    IO_WriteB(0xA2,0x49);
+    IO_WriteB(0xA0,(uint8_t)ead);
+    IO_WriteB(0xA0,(uint8_t)(ead >> 8u));
+    IO_WriteB(0xA0,(uint8_t)((x1 & 0x0Fu) << 4u));
+
+    /* VECTW */
+    const int8_t type = (int8_t)pc98_ucw_rb(0x28);
+    uint16_t bx = 0,cx = 0,di = 0,bp = 0;
+    uint8_t ope,dir;
+
+    if (text || type <= 2) {
+        bx = x1;
+        di = pc98_ucw_rw(0x0A);
+    }
+    else {
+        cx = pc98_ucw_rw(0x0C);
+        bp = pc98_ucw_rw(0x1C);
+    }
+
+    if (text) {
+        ope = 0x10;
+        bp = pc98_ucw_rw(0x0C);
+        cx = pc98_ucw_rw(0x1E);
+    }
+    else if (type > 2) {
+        ope = 0x20;
+        bx = pc98_ucw_rw(0x1A);
+    }
+    else {
+        ope = (type == 2) ? 0x40 : 0x08;
+        cx = pc98_ucw_rw(0x16);
+        bp = pc98_ucw_rw(0x18);
+    }
+
+    if (!text && type == 1) {
+        /* direction and lengths from the two end points */
+        dir = 0;
+        if ((int16_t)bx == (int16_t)cx) {
+            if ((int16_t)di >= (int16_t)bp) {
+                dir = 4;
+                std::swap(di,bp);
+            }
+            cx -= bx;
+            bp -= di;
+        }
+        else {
+            if ((int16_t)bx > (int16_t)cx) {
+                dir ^= 7;
+                std::swap(bx,cx);
+            }
+            if ((int16_t)di == (int16_t)bp) {
+                dir = (dir & 6) | 2;
+                cx -= bx;
+                bp -= di;
+            }
+            else {
+                if ((int16_t)di > (int16_t)bp) {
+                    dir ^= 3;
+                    std::swap(di,bp);
+                }
+                cx -= bx;
+                bp -= di;
+                if ((int16_t)cx == (int16_t)bp)
+                    dir |= 1;
+                else if ((int16_t)cx > (int16_t)bp)
+                    dir ^= 1;
+            }
+        }
+    }
+    else {
+        dir = pc98_ucw_rb(0x03);
+        if (!text && type <= 2) {
+            cx -= bx;
+            if ((int16_t)cx < 0) cx = (uint16_t)(0u - cx);
+            bp -= di;
+            if ((int16_t)bp < 0) bp = (uint16_t)(0u - bp);
+        }
+    }
+    ope |= dir;
+    IO_WriteB(0xA2,0x4C);
+
+    if (text) {
+        if (bp == 0) cx = 7;
+        else cx--;
+    }
+    else if (type < 2) {
+        /* DC = the longer side */
+        const uint8_t d = dir & 3;
+        if (((uint8_t)((d + 1) | d)) != 3) std::swap(cx,bp);
+    }
+    else if (type == 2) {
+        if (dir & 1) {
+            bx = (uint16_t)(bp + cx) >> 1u;
+            if (dir & 2) std::swap(cx,bp);
+            di = (uint16_t)(cx - bp) >> 1u;
+        }
+        else {
+            if (!(dir & 2)) std::swap(cx,bp);
+            di = cx;
+            bx = bp;
+        }
+    }
+    else {
+        bp--;
+    }
+
+    IO_WriteB(0xA0,ope);
+    {
+        const uint16_t dc = (!text && type == 2) ? 3 : (cx & 0x3FFFu);
+        IO_WriteB(0xA0,(uint8_t)dc);
+        IO_WriteB(0xA0,(uint8_t)((dc >> 8u) | ((mem_readb(0x54D) & 0x04) ? 0x40 : 0x00)));
+    }
+
+    bool params_done = false;
+    uint16_t v;
+
+    if (text) {
+        if (bp == 0) params_done = true;
+        v = bp;
+    }
+    else if (type < 2) {
+        bp = (uint16_t)(bp << 1u);
+        v = (uint16_t)(bp - cx);
+    }
+    else if (type == 2) {
+        v = di;
+    }
+    else {
+        v = bp;
+    }
+
+    if (!params_done) {
+        v &= 0x3FFF;
+        IO_WriteB(0xA0,(uint8_t)v); /* D */
+        IO_WriteB(0xA0,(uint8_t)(v >> 8u));
+
+        if (!text) {
+            if (type < 2) {
+                cx = (uint16_t)(cx << 1u);
+                v = (uint16_t)(bp - cx);
+            }
+            else if (type == 2) {
+                v = bx;
+            }
+            else {
+                v = (uint16_t)(bp << 1u);
+            }
+            v &= 0x3FFF;
+            IO_WriteB(0xA0,(uint8_t)v); /* D2 */
+            pc98_gdc[GDC_SLAVE].force_fifo_complete();
+            IO_WriteB(0xA0,(uint8_t)(v >> 8u));
+
+            v = (type == 1) ? (bp & 0x3FFFu) : 0x3FFFu;
+            IO_WriteB(0xA0,(uint8_t)v); /* D1 */
+            IO_WriteB(0xA0,(uint8_t)(v >> 8u));
+
+            if (type >= 2) {
+                v = ((type == 2) ? di : bx) & 0x3FFFu;
+                IO_WriteB(0xA0,(uint8_t)v); /* DM */
+                IO_WriteB(0xA0,(uint8_t)(v >> 8u));
+            }
+        }
+    }
+
+    IO_WriteB(0xA2,text ? 0x68 : 0x6C); /* TEXTE or VECTE */
+    IO_WriteB(0xA2,0x49); /* CSRW without parameters, then wait for the GDC */
+    pc98_gdc[GDC_SLAVE].force_fifo_complete();
+
+    if (grcg_planes != 0) {
+        mem_writeb(0x495,0);
+        IO_WriteB(0x7C,0);
+    }
 }
 
 /* INT 18h AH=10h: CSRFORM on the text GDC with the cursor hidden, the line count of the current text mode
@@ -4908,47 +5189,61 @@ static Bitu INT18_PC98_Handler(void) {
 
             LOG_MSG("PC-98 INT 18 AH=42h CH=0x%02X",reg_ch);
             break;
-        case 0x43:  // Palette register settings? Only works in digital mode? --leonier
-                    //
-                    // This is said to fix Thexder's GAME ARTS logo. --Jonathan C.
-                    //
-                    // TODO: Validate this against real PC-98 hardware and BIOS
+        case 0x43: /* Palette setup: the 8-colour digital palette from GBCPC (DS:BX+4..7),
+                    * written to ports A8h-AEh as the BIOS ROM does, also in 16-colour mode */
             {
-                unsigned int gbcpc = SegValue(ds)*0x10u + reg_bx;
-                for(unsigned int i=0;i<4;i++)
-                {
-                    unsigned char p=mem_readb(gbcpc+4u+i);
-                    pc98_set_digpal_entry(7u-2u*i, p&0xFu);
-                    pc98_set_digpal_entry(6u-2u*i, p>>4u);
+                const uint8_t p4 = pc98_ucw_rb(4),p5 = pc98_ucw_rb(5),p6 = pc98_ucw_rb(6),p7 = pc98_ucw_rb(7);
+                IO_WriteB(0xA8,(uint8_t)(((p6 & 0x0Fu) << 4u) | (p4 & 0x0Fu)));
+                IO_WriteB(0xAA,(uint8_t)(((p7 & 0x0Fu) << 4u) | (p5 & 0x0Fu)));
+                IO_WriteB(0xAC,(uint8_t)((p6 & 0xF0u) | (p4 >> 4u)));
+                IO_WriteB(0xAE,(uint8_t)((p7 & 0xF0u) | (p5 >> 4u)));
+            }
+            break;
+        case 0x44: /* Border colour: GBBCC (DS:BX+1) to port 6Ch, standard resolution only */
+            if (!(mem_readb(0x54C) & 0x40))
+                IO_WriteB(0x6C,pc98_ucw_rb(1));
+            break;
+        case 0x45: /* Bit pattern write */
+            PC98_INT18_PatternWrite();
+            break;
+        case 0x46: /* Bit pattern read */
+            PC98_INT18_PatternRead();
+            break;
+        case 0x47: /* Line, box */
+        case 0x48: /* Arc */
+            PC98_INT18_GDCDraw(false);
+            break;
+        case 0x49: /* Graphic character (8x8 pattern) */
+            PC98_INT18_GDCDraw(true);
+            break;
+        case 0x4A: /* Drawing mode: CH = first SYNC parameter of the graphics GDC, unless
+                    * 054Ch bit 0 is set. The ROM waits for vertical sync first. 054Dh bit 3 = !(CH bit 4). */
+            if (!(mem_readb(0x54C) & 0x01)) {
+                pc98_gdc[GDC_SLAVE].force_fifo_complete();
+                IO_WriteB(0xA2,(mem_readb(0x54C) & 0x80) ? 0x0F : 0x0E); /* SYNC, display on/off as 054Ch bit 7 */
+                if (reg_ch & 0x10)
+                    mem_writeb(0x54D,mem_readb(0x54D) & ~0x08);
+                else
+                    mem_writeb(0x54D,mem_readb(0x54D) | 0x08);
+                IO_WriteB(0xA0,reg_ch);
+            }
+            break;
+        case 0x4D: /* 256-colour mode (CH=0 off, 1 on), only in 640x400 (0597h bits 1-0 = 2). Port 6Ah commands
+                    * 07h, 20h/21h, 06h, 41h, 054Dh bit 7 = 256-colour, 054Dh bit 2 = GDC 5MHz (from 054Dh bit 5
+                    * when turned off, else set). The cursor is left alone. */
+            if ((mem_readb(0x597) & 3) == 2 && reg_ch <= 1) {
+                IO_WriteB(0x6A,0x07);
+                IO_WriteB(0x6A,reg_ch ? 0x21 : 0x20);
+                IO_WriteB(0x6A,0x06);
+                IO_WriteB(0x6A,0x41);
+                if (reg_ch == 0) {
+                    const uint8_t b = mem_readb(0x54D) & 0x7F;
+                    mem_writeb(0x54D,(b & 0x20) ? (b | 0x04) : (b & ~0x04));
+                    break;
                 }
-                LOG_MSG("PC-98 INT 18 AH=43h CX=0x%04X DS=0x%04X", reg_cx, SegValue(ds));
-                break;
+                mem_writeb(0x54D,mem_readb(0x54D) | 0x80);
             }
-        case 0x47:	// Line, Box
-        case 0x48:	// Arc
-            PC98_INT18_DrawShape();
-            break;
-        case 0x49:	// Text
-            PC98_INT18_DrawText();
-            break;
-        case 0x4D:  // 256-color enable
-            if (reg_ch == 1) {
-                void pc98_port6A_command_write(unsigned char b);
-                pc98_port6A_command_write(0x07);        // enable EGC
-                pc98_port6A_command_write(0x01);        // enable 16-color
-                pc98_port6A_command_write(0x21);        // enable 256-color
-                PC98_show_cursor(false);                // apparently hides the cursor?
-                mem_writeb(0x54D, mem_readb(0x54D) | 0x80);
-            }
-            else if (reg_ch == 0) {
-                void pc98_port6A_command_write(unsigned char b);
-                pc98_port6A_command_write(0x20);        // disable 256-color
-                PC98_show_cursor(false);                // apparently hides the cursor?
-                mem_writeb(0x54D, mem_readb(0x54D) & ~0x80);
-            }
-            else {
-                LOG_MSG("PC-98 INT 18h AH=4Dh unknown CH=%02xh",reg_ch);
-            }
+            mem_writeb(0x54D,mem_readb(0x54D) | 0x04);
             break;
         default:
             LOG_MSG("PC-98 INT 18h unknown call AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X",
