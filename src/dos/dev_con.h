@@ -138,6 +138,7 @@ private:
         bool pc98rparen;    // PC-98 ESC ) ...
         bool pc98lparen;    // PC-98 ESC ( ...      (one more character, ignored)
         uint8_t pc98prefix; // PC-98 ESC [ prefix character '>', '?' or '='
+        uint8_t pc98bytes;  // PC-98 bytes after ESC [ (IO.SYS 0060:0128h ends the sequence when it wraps)
 		bool enabled;
 		uint8_t attr;         // machine-specific
 		uint8_t data[NUMBER_ANSI_DATA];
@@ -1736,6 +1737,27 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
         /*ansi.esc and ansi.sci are true */
         if (!dos.internal_output) ansi.enabled=true;
         page = real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
+        if (IS_PC98_ARCH && !ansi.equcurp) ansi.pc98bytes++;
+
+        /* PC-98: after a prefix (>, ? or =) only h, l, H, f, L and > 3 n end the sequence. Any other
+         * final acts as without the prefix and IO.SYS keeps the sequence open with the same parameters. */
+        /* IO.SYS takes any byte below ':' (except quotes) as a digit of its low 4 bits, if those are 0-9 */
+        const bool pc98_digit = IS_PC98_ARCH && !ansi.equcurp && data[count] < 0x3A && (data[count] & 0x0F) <= 9 &&
+            data[count] != '"' && data[count] != '\'';
+        bool pc98_keep_open = false;
+        uint8_t keep_data[NUMBER_ANSI_DATA],keep_numberofarg = 0,keep_prefix = 0;
+        if (ansi.pc98rab) {
+            const uint8_t c = data[count];
+            if (!(pc98_digit || c == ';' || c == 'h' || c == 'l' || c == 'H' || c == 'f' || c == 'L' ||
+                  c == '>' || c == '?' || c == '=' || c == 'n')) {
+                pc98_keep_open = true;
+                memcpy(keep_data,ansi.data,sizeof(keep_data));
+                keep_numberofarg = ansi.numberofarg;
+                keep_prefix = ansi.pc98prefix;
+                ansi.pc98rab = false;
+                ansi.pc98prefix = 0;
+            }
+        }
         if (IS_PC98_ARCH && !ansi.equcurp && !ansi.pc98rab) {
             const uint8_t c = data[count];
 
@@ -1779,9 +1801,9 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                 ESC_EQU_cursor_pos(); /* clears ANSI state */
             }
         }
-        else if (isdigit(data[count])) {
+        else if (isdigit(data[count]) || pc98_digit) {
             assert(ansi.numberofarg < NUMBER_ANSI_DATA);
-            ansi.data[ansi.numberofarg]=10*ansi.data[ansi.numberofarg]+(data[count]-'0');
+            ansi.data[ansi.numberofarg]=10*ansi.data[ansi.numberofarg]+(data[count]&0x0F);
         }
         else if (data[count] == ';') {
             if ((ansi.numberofarg+1) < NUMBER_ANSI_DATA)
@@ -1791,6 +1813,22 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
             assert(IS_PC98_ARCH);
 
             switch(data[count]){
+                case '>': case '?': case '=': /* another prefix */
+                    ansi.pc98prefix = data[count];
+                    break;
+                case 'H': case 'f': case 'L': /* end the sequence without doing anything */
+                    ClearAnsi();
+                    break;
+                case 'n':
+                    if (ansi.pc98prefix == '>' && ansi.numberofarg == 0 && ansi.data[0] == 3) {
+                        /* 25 lines on a high resolution machine, which is not emulated: the sequence ends */
+                        ClearAnsi();
+                    }
+                    else if (ansi.numberofarg == 0 && ansi.data[0] == 6) { /* position report, sequence stays open */
+                        dev_con_pos = 0;
+                        dev_con_max = sprintf((char*)dev_con_readbuf,"\x1B[%02d;%02dR",CURSOR_POS_ROW(page)+1,CURSOR_POS_COL(page)+(pc98_column_over ? 2 : 1));
+                    }
+                    break;
                 case 'h': /* SET   MODE */
                 case 'l': /* RESET MODE */
                     /* IO.SYS acts on one parameter only. ESC [ = ... h/l does nothing. */
@@ -1828,25 +1866,24 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     ClearAnsi();
                     break;
                 default:
-                    LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled char %c in esc [ %c",data[count],ansi.pc98prefix);
-                    ClearAnsi();
                     break;
             }
         }
         else {
+            bool ignored = false;
             if (IS_PC98_ARCH && ansi.numberofarg != 0) {
                 /* IO.SYS ignores these with more than one parameter */
                 switch (data[count]) {
                     case 'A': case 'B': case 'C': case 'D': case 'J': case 'K':
                     case 'L': case 'M': case 'n': case 's': case 'u':
                         ClearAnsi();
-                        count++;
-                        continue;
+                        ignored = true;
+                        break;
                     default:
                         break;
                 }
             }
-            switch(data[count]){
+            if (!ignored) switch(data[count]){
                 case 'm':               /* SGR */
                     if (IS_PC98_ARCH) {
                         PC98_SGR();
@@ -2102,11 +2139,21 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     break;
                 case 'i':/* printer stuff */
                 default:
-                    LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled char %c in esc[",data[count]);
+                    if (!pc98_keep_open) LOG(LOG_IOCTL,LOG_NORMAL)("ANSI: unhandled char %c in esc[",data[count]);
                     ClearAnsi();
                     break;
             }
         }
+        if (pc98_keep_open) { /* the sequence stays open, the prefix and parameters as they were */
+            const uint8_t bytes = ansi.pc98bytes;
+            ClearAnsi();
+            ansi.esc = ansi.sci = ansi.pc98rab = true;
+            memcpy(ansi.data,keep_data,sizeof(keep_data));
+            ansi.numberofarg = keep_numberofarg;
+            ansi.pc98prefix = keep_prefix;
+            ansi.pc98bytes = bytes;
+        }
+        if (IS_PC98_ARCH && ansi.sci && !ansi.equcurp && ansi.pc98bytes >= 254) ClearAnsi();
         count++;
     }
     *size=count;
@@ -2267,6 +2314,7 @@ void device_CON::ClearAnsi(void){
     ansi.pc98rab=false;
     ansi.pc98lparen = false;
     ansi.pc98prefix = 0;
+    ansi.pc98bytes = 0;
     ansi.equcurp=false;
     pc98_dkstr.clear();
     pc98_dkquote=0;
