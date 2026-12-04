@@ -88,6 +88,42 @@ static void scroll_down(void) {
 	clear_row(wtop());
 }
 
+/* after scrolling up: the cursor goes to column 0 below the logical line of the last row
+ * with text at or above row 'from' (a blank, or a vertical-line attribute, counts as text);
+ * when that is the bottom row the window scrolls once more. No text: the window top. */
+static void cursor_below_text(unsigned int from) {
+	const unsigned int top = wtop(),bot = wbot();
+	unsigned int y = top;
+	for (int r=(int)from;r >= (int)top;r--) {
+		bool text = false;
+		for (unsigned int col=0;col < cols() && !text;col++) {
+			const uint16_t c = get_cell((unsigned int)r,col);
+			text = (c != 0x20 && c != rw(W_BLANK)) || (mem_readb(cell((unsigned int)r,col) + 0x2000) & 0x10);
+		}
+		if (!text) continue;
+		unsigned int e = (unsigned int)r;
+		while (e != lines() - 1 && (rowflags(e) & 0x80)) e++;
+		if (e == bot) { scroll_up(); y = bot; }
+		else y = e + 1;
+		break;
+	}
+	ww(W_CSRY,(uint16_t)y); ww(W_CSRX,0);
+}
+
+/* the ROLL UP / ROLL DOWN keys: one row. ROLL DOWN homes the cursor, ROLL UP puts it below
+ * the text. */
+void con_roll(bool up) {
+	if (up) {
+		scroll_up();
+		if (wtop() == wbot()) { ww(W_CSRY,(uint16_t)wtop()); ww(W_CSRX,0); }
+		else cursor_below_text(wbot() - 1);
+	}
+	else {
+		scroll_down();
+		ww(W_CSRY,(uint16_t)wtop()); ww(W_CSRX,0);
+	}
+}
+
 void con_set_cursor_hw(void) {
 	const uint16_t off = (uint16_t)(cell(rw(W_CSRY),rw(W_CSRX)) - 0xA0000);
 	const uint16_t ax = reg_ax,dx = reg_dx;
@@ -630,13 +666,9 @@ bool con_input_line(std::string &line,bool field) {
 			case 0x07:
 				beep();
 				break;
-			case 0xF8:
-				scroll_up();
-				if (fy > 0) fy--;
-				break;
-			case 0xF9:
-				scroll_down();
-				ww(W_CSRY,(uint16_t)wtop()); ww(W_CSRX,0);
+			case 0xF8: case 0xF9:
+				con_roll(c == 0xF8);
+				if (c == 0xF8 && fy > 0) fy--;
 				break;
 			default:
 				if (c < 0x20) break;

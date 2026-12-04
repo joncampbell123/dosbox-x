@@ -1618,7 +1618,7 @@ INT 97h = KINPUT (at 04A6). They set a bit in [474] and run the common loop B4BE
 | 0A Ctrl+J / LF | insert mode off: mark the row continued, go to next row (scroll); insert mode on: split the line (open a new row, BACC) |
 | 0C CLR (HOME/CLR scan 3Eh) | clear screen (C01F); in EDIT mode ([448]&0800h) instead ends input with [44C]|=2000h |
 | 0D RETURN | end input: copy the logical line (CCDB) |
-| F8 ROLL UP | scroll the window up one row (C291), cursor to the start of the last logical line; in EDIT mode end input with [44C]|=8000h |
+| F8 ROLL UP | scroll the window up one row (C291), cursor to column 0 below the logical line of the last row with text at or above the second-last window row (the window scrolls once more if that is the bottom row; no text: window top); in EDIT mode end input with [44C]|=8000h |
 | F9 ROLL DOWN | scroll down one row (CF93), cursor to top-left; in EDIT mode [44C]|=4000h |
 | FA (scan B5h when [448]&80h) | toggle hex JIS-code entry: the next 4 hex digits (0-9 A-F a-f) form a JIS code; 2121h-7E7Eh inserts that kanji (two cells unless rows 09-0Bh), 00xx inserts an ANK char (20h-7Eh, A0h-DFh as 0Ah-row), anything else = error beep. Not available under KINPUT (474 bit 0040h) |
 | other < 20h | ignored; >= 20h inserted/overwritten at the cursor (B990 -> BB8A: insert shifts the logical line right, extending onto a new continued row and scrolling if needed; in overwrite mode writes and advances) |

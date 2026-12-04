@@ -177,6 +177,7 @@ void con_set_cursor_hw(void);
 /* read a line with the screen editor. field = INPUT style (read from the start column).
  * Returns false when cancelled by STOP/Ctrl+C. */
 bool con_input_line(std::string &line,bool field);
+void con_roll(bool up);	/* the ROLL UP / ROLL DOWN keys */
 /* keyboard */
 void kb_pump(void);
 bool kb_get(uint8_t &c);	/* next byte of the BASIC key buffer, false if empty */
