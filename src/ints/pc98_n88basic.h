@@ -17,6 +17,7 @@
 #define DOSBOX_PC98_N88BASIC_H
 
 #include <stdint.h>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -228,6 +229,43 @@ void fs_rename(const std::string &from,const std::string &to);
 void fs_list(int drive,std::vector<DirItem> &out,unsigned int &free_clusters);
 int fs_drives(void);
 bool disk_id_sector(uint8_t data[256]);	/* the boot drive's ID sector (DISK BASIC) */
+
+/* ---- the sound board ROM's BASIC extension (pc98_n88basic_snd.cpp) ---- */
+
+/* "=name;" in MML: the value of the simple variable (type 0 = by its first letter) */
+typedef std::function<bool(const std::string &name,uint8_t type,Value &out)> MmlVarLookup;
+
+extern bool snd_error_raised;		/* the last BasicError came from the extension */
+bool snd_installed(void);
+bool snd_allocated(void);
+void snd_install(void);			/* the option ROM scan found the sound BIOS */
+void snd_shutdown(void);
+void snd_check_allocated(void);
+void snd_play_alloc(const std::vector<int> &args);
+void snd_play_switch(int what);		/* PLAY ON (0) / OFF (1) / STOP (2) */
+void snd_play_mode(int k);		/* PLAY #k */
+void snd_play_begin(const MmlVarLookup &lookup);
+void snd_play_arg(unsigned int ch,const std::string &mml);
+void snd_play_finish(void (*poll)(void));
+unsigned int snd_queued(int n);		/* STATUS PLAY(n): 1-6 channel, 0 largest, < 0 smallest */
+void snd_on_play(int n,int m,uint16_t line,bool off);
+uint16_t snd_statement_start(bool direct);	/* ON PLAY handler line to call, or 0 */
+void snd_engaged(void);
+void snd_error_hook(void);
+void snd_own_error(void);
+const char *snd_error_message(uint8_t code);
+void snd_clear(void);
+void snd_end(void);
+void snd_run(void);
+void snd_stop_stmt(void);
+void snd_cont(void);
+void snd_after_kb_pump(void);
+void snd_break(void);			/* the STOP key ended a waiting PLAY */
+void snd_voice_array(unsigned int n,uint16_t seg);
+void snd_voice_copy(unsigned int n,uint16_t seg);
+void snd_voice_lfo(unsigned int ch,unsigned int k,int v);
+void snd_voice_reg(uint8_t r,uint8_t v);
+void snd_voice_init(void);
 
 /* interpreter entry (pc98_n88basic.cpp) */
 void run(const std::string &program);	/* program: ASCII program to load and RUN, or empty */

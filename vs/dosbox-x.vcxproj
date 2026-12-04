@@ -1324,6 +1324,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\ints\pc98_n88basic.cpp" />
     <ClCompile Include="..\src\ints\pc98_n88basic_con.cpp" />
     <ClCompile Include="..\src\ints\pc98_n88basic_num.cpp" />
+    <ClCompile Include="..\src\ints\pc98_n88basic_snd.cpp" />
     <ClCompile Include="..\src\ints\pc98_n88basic_disk.cpp" />
     <ClCompile Include="..\src\libs\decoders\internal\ogg\bitwise.c" />
     <ClCompile Include="..\src\libs\decoders\internal\ogg\framing.c" />

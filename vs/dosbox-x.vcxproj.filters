@@ -1686,6 +1686,9 @@
     <ClCompile Include="..\src\ints\pc98_n88basic_num.cpp">
       <Filter>Sources\ints</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\ints\pc98_n88basic_snd.cpp">
+      <Filter>Sources\ints</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\ints\pc98_n88basic_disk.cpp">
       <Filter>Sources\ints</Filter>
     </ClCompile>

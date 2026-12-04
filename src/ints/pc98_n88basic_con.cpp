@@ -391,6 +391,7 @@ void kb_pump(void) {
 		if (c == 0x03) { kb_flush(); raise_event(EV_STOP); continue; }
 		kb_store((uint8_t)c);
 	}
+	snd_after_kb_pump();
 }
 
 bool kb_get(uint8_t &c) {

@@ -29,6 +29,9 @@ offsets unless a segment is given.
     to DOS).
   - `src/ints/pc98_n88basic_disk.cpp` - the N88 disk file system (DISK
     BASIC) and the DOS backend used by DBXBASIC.
+  - `src/ints/pc98_n88basic_snd.cpp` - the sound board ROM's BASIC
+    extension (PLAY, VOICE, ON PLAY, STATUS PLAY) and the sound BIOS player
+    it drives (see "Sound board extension" and Appendix D).
   - Done: line entry/edit/LIST, all number formats and PRINT rules, PRINT
     USING, variables/arrays/strings, DEF FN/SEG/USR, IF/ELSE, GOTO/GOSUB,
     FOR/NEXT, WHILE/WEND, ON GOTO/GOSUB, ON ERROR/RESUME/ERROR, READ/DATA,
@@ -43,8 +46,10 @@ offsets unless a segment is given.
     BLOAD/BSAVE, KILL/NAME/FILES, sequential and random files, EOF/LOF/LOC/
     DSKF), event traps (ON STOP/KEY/HELP/TIME$ GOSUB), the kanji functions
     of the DISK BASIC module.
-  - Not yet: sound (BEEP n only switches the buzzer; PLAY), EDIT, printer,
-    COM, CHAIN MERGE, FILES output format (a guess).
+  - Sound: BEEP (buzzer) and the PC-9801-26K BASIC extension (PLAY,
+    VOICE, ON PLAY, STATUS PLAY), see "Sound board extension".
+  - Not yet: EDIT, printer, COM, CHAIN MERGE, DSKI$/DSKO$, FILES output
+    format (a guess).
   - The booter games in the p1-disk set run: molemole, Adventureland,
     gamepack1, anotgen, gaiflame and uruma were compared screen by screen
     with the real ROM (see "Booter games").
@@ -443,6 +448,46 @@ All compared with the real ROM through `pc-98 n88 basic rom`:
 - The real DISK BASIC banner comes from the module: the anotgen/gaiflame
   module prints "version 3.0" and 599716 bytes free where the emulation
   prints "version 2.0" and 616100 (the v2.0 module's layout).
+
+### Sound board extension (PLAY, VOICE, ON PLAY)
+
+ROM BASIC itself only has BEEP. PLAY and VOICE come from the BASIC
+extension in the PC-9801-26K sound board ROM (CC00:0000, with the sound BIOS
+INT D2h at CEE0:0008); Appendix D describes it. The emulation reimplements
+both natively in `pc98_n88basic_snd.cpp`:
+
+- Installed when memory switch 4 bit 3 is set (`pc-98 sound bios=true`).
+  ROM BASIC's option-ROM scan runs only without an auto-run line. With an
+  auto-run line the newer DISK BASIC modules (FFFFh at 1200:0002, e.g.
+  gamepack1 1000:1F00, anotgen, uruma) do their own scan first; the older
+  module (molemole, Adventureland) does not, so PLAY is a Syntax error
+  there, as on the real machine. The 6B0h-byte work area moves the program
+  text up as the real init does (FRE(0) matches).
+- The player is the sound BIOS: per-channel byte-code queues, 192 ticks per
+  whole note from OPN timer A (tempo divider as the BIOS computes it), the
+  software LFO on timer B (8.35 ms), and the same register writes at ports
+  188h/18Ah. The timers are PIC events derived from the timer registers;
+  the chip's own timer IRQ enable bits are kept off.
+- Voices and the F-number/SSG period tables are read from SOUND.ROM when it
+  is mapped at CC000h (`pc-98 load sound bios rom file`), else computed
+  tables and a single built-in substitute voice are used.
+- Statements: PLAY ALLOC, PLAY [#k,] strings (MML with all commands and the
+  ROM's quirks), PLAY ON/OFF/STOP, ON PLAY(n,m) GOSUB, VOICE n,A% / COPY /
+  LFO / REG / INIT, and the function STATUS PLAY(n). Errors 132-134, the
+  error hook (stop + re-init on any error), CLEAR/END/RUN/STOP/CONT
+  interaction, the STOP-key pause.
+- Compared with the real ROM through OPN register logs: the register
+  writes are identical, including their timing (ms), apart from the order
+  of timer A and timer B work in the same few milliseconds (the real BIOS
+  spends CPU time between its timer restarts) and the resulting one-step
+  LFO phase offsets. Screens identical in the PLAY/VOICE/ON PLAY/error/
+  break tests; uruma and anotgen play their music the same way.
+- Behaviour found by these comparisons (details in Appendix D, section 8):
+  every stop on an error path or PLAY ALLOC re-initialises the chip; the
+  IRQ exit sends key-offs but no TL writes; VOICE n,A% reloads the FM
+  channels in the order 0,1,1; STATUS PLAY(n) is the reachable form of
+  PLAY(n); a break during PLAY's wait ends silently with no CONT; the
+  extension's own errors go to ON ERROR in direct mode as well.
 
 ## Detailed analysis
 
@@ -1729,7 +1774,8 @@ F990:2C00 dispatcher) and draws into VRAM itself (see DOSBox-X pc98_lio.cpp for 
 
 * `BEEP` (5036): no argument -> outputs character 07h (0.2 s buzzer, see 1.1). `BEEP n`: n=0 ->
   INT 8Ah AH=0 (buzzer off), n!=0 -> INT 8Ah AH=1 (buzzer on, stays on). INT 8Ah writes port 37h
-  (8255 port C bit 3: 06h = on, 07h = off). There is **no SOUND or PLAY** keyword in this ROM.
+  (8255 port C bit 3: 06h = on, 07h = off). There is **no SOUND or PLAY** keyword in this ROM;
+  PLAY/VOICE come from the sound board ROM's extension (Appendix D).
 * `MOTOR [n]` (5063): cassette motor flag [1546]; switching on -> INT 1Ah AX=0280h, switching off
   -> INT 1Ah AH=01h AL=00h; no argument toggles. The cassette device code at 3E00-3F90 also uses
   INT 1Ah with [1546] (PC-9801 CMT BIOS; meaning of the function numbers inferred).
@@ -2316,3 +2362,929 @@ files, not boot paths.
   code at 1000:0000 (but keep that memory reserved: [1410]=1600h) and use the boot drive's ID
   sector. Version differences between modules (4 seen) then do not matter. Games that call
   INT B0h/INT C6h directly from machine code were not seen but would need (a) [I].
+
+## Appendix D: Sound board ROM BASIC extension (PC-9801-26K)
+
+Source: `SOUND.ROM` (16 KB at CC00:0000). These notes describe how it behaves. They are
+for a native C++ reimplementation in DOSBox-X. They do not copy NEC code or tables.
+
+Notation:
+* `CC00:xxxx`: BASIC extension code (ROM file offset = xxxx).
+* `CEE0:xxxx`: sound BIOS (INT D2h), ROM file offset = xxxx + 2E00h. A disassembly with
+  `ndisasm -e 0x2e00 -o 0` gives CEE0 offsets directly.
+* `W` = the extension's work area offset in segment 0060h (`[0060:15E4]`). `W+n` is a byte
+  or word in that area.
+* Each claim gives its ROM offset. **[I]** marks an inference. Everything else was read
+  from the code.
+* "Error n" means the ROM BASIC error code. Sound errors are 132 (84h) "Sound buffer
+  overflow", 133 (85h) "Sound buffer not allocated" and 134 (86h) "Out of octave".
+
+The extension's init adds **6B0h** to [06A4] (CC00:0016).
+
+---------------------------------------------------------------------------------------------
+
+#### 0. Architecture overview
+
+* The BASIC part (CC00:0000-1D63) parses the statements and compiles MML strings into a
+  small byte-code (section 4.3). It hands the byte-code to the **sound BIOS** (INT D2h,
+  CEE0:0008). The BIOS keeps six ring buffers and plays them from the OPN timer interrupts.
+* Six channels: 0-2 = FM (YM2203 FM ch 1-3), 3-5 = SSG (tone A, B, C). PLAY's 1st-6th
+  string arguments map to channels 0-5. There is no rhythm channel (YM2203).
+* Ticks: OPN timer A, software-divided, gives **192 ticks per whole note**. The tempo is
+  "T = quarter notes per minute" (section 4.4). Timer B (fixed) clocks the software LFO.
+* Shared memory: the BIOS work area is the same memory as the BASIC work area. The BIOS is
+  initialised with ES = segment of `W` (CC00:00EB-00FA). The BIOS stores far pointer
+  `W-seg:0000` at **0000:05E0** (CEE0:01D8-01E4) and reloads DS from it on every call and
+  interrupt.
+* Unused bytes: CC00:2BC9-2DFF is not referenced. CC00:2C00 holds a partial stale copy of the
+  BIOS header and code, and before that are leftover bytes of an MZ loader **[I]**.
+
+#### 1. Initialisation (far call CC00:0000 from the ROM option scan)
+
+ROM BASIC's option-ROM scan (E800:0242) calls CC00:0000 when memory-switch bit 08h is set.
+The init code:
+
+1. `push es,ds,si,di,bp,bx`, then DS = SS (0060h).
+2. **If `[15E4]` is not 0**: skip steps 3-9 and run only step 10 (CC00:0008). It is a
+   re-entry guard: no memory is taken and no hooks are installed again **[I]**.
+3. `W = ([06A4] + 15) & FFF0h` -> `[15E4]` (paragraph-aligned old start of program text).
+   `[06A4] += 6B0h` and `[06A6] = [06A4]` (empty program). The program text area therefore
+   starts 6B0h bytes higher (CC00:0012-0026).
+4. `[1593] = 1`, `[159C]` = far CC00:015D (statement hook), `[15A0]` = far CC00:17AD
+   (function hook) (CC00:0029-0042).
+5. Extension chain table at 0060:0768 (CC00:0044-0072). It reads the memory switch with INT C4h
+   DI=4Eh, BX=EEh (E800:21D1), which is the same byte the option scan uses to select ROM slots.
+   * Bit 10h set (ROM at D000h present): DI = 1Eh.
+   * Else bit 20h set (ROM at D400h present): DI = 28h.
+   * Else: skip this step.
+
+   It then writes `[0768+DI]` = far 015D, `[076C+DI]` = far 17AD, `[0770+DI]` = byte 1. So
+   0768h holds 10-byte entries {far statement hook, far function hook, flag byte}. The sound
+   ROM fills entry 3 (0786h) or entry 4 (0790h). It chains to **entry 2** (statement hook
+   `[077C]`, function hook `[0780]`, enable word `[0784]`) (section 2.1). ROM BASIC itself
+   never reads 0768h-07FFh. The table is presumably for the extension ROMs at D000h/D400h,
+   which the option scan calls after CC00h **[I]**.
+6. Error hook: `[15C2]` = far CC00:18A7, `[15CA] = 1` (CC00:0077-0082).
+7. Sound BIOS vector: it reads the BIOS header at CEE0:0004/0006 (`D2h`, `0008h`) and sets
+   **INT D2h = CEE0:0008** (CC00:0087-00AA, one entry only).
+8. MML staging descriptor (section 4.2): `[W+314+4i] = 40h*i` for i = 0..5, and
+   `[W+3B0] = 40h` (CC00:00AC-00C9).
+9. (falls into step 10)
+10. `[W+346] = 0` (no buffers allocated), `cli`, then CC00:0123 (MML defaults, below) and
+    CC00:1788 (ON PLAY reset, section 3.5), `sti`, `retf` (CC00:00CF-00E6).
+
+Init does **not** touch the sound board. No OPN register is written, no interrupt vector
+except INT D2h is set, and the BIOS work area is not cleared. All of that happens at
+`PLAY ALLOC` (section 3.1).
+
+**MML defaults, CC00:0123** (called from init, PLAY ALLOC, the error paths, CLEAR and END):
+`[W+3A7]=FFh`, `[W+38C]=0`, `[W+349]=3Fh` (all channels MF), and for i = 0..5:
+`[W+372+i]=30h` (L4 = 48 ticks), `[W+378+i]=4` (O4), `[W+38E+i]=0` (no transpose),
+`[W+394+i]=0` (not inside {}). It does not reset `[W+380+i]` (voice numbers).
+
+##### 1.1 Work area layout (segment 0060h, base W, 6B0h bytes reserved)
+
+The BIOS part is written by the BIOS (DS = W-seg) unless noted.
+
+| Offset | Size | Meaning |
+|---|---|---|
+| 000-0BF | 6 x 20h | BIOS channel blocks, channel ch at `W+20h*ch` (table below) |
+| 0C0 | b | current tempo (BIOS) |
+| 0C1 | b | written by the LFO tick, never read |
+| 0C2 | w | LFO random seed (init 037Dh) |
+| 0C6, 0C8 | w | LFO scratch (65535/speed, phase) |
+| 0CC | b | pause flag (FFh = pause requested) |
+| 0CD | b | timer-A software divider n (section 4.4) |
+| 0CE | b | divider countdown |
+| 0CF | w | free-running LFO counter (+1 per timer-B tick) |
+| 0D1 | b | BIOS "current channel" |
+| 0D2 | b | PIC mask bit of the board IRQ; 08h means master PIC, else slave |
+| 0D3 | b | EOI command (20h) |
+| 0D4-0D6 | b | SSG volume register shadow (regs 08h-0Ah, every write via the shadowing path) |
+| 0E0+2ch | w | LFO accumulator, per channel |
+| 0F0+2ch | w | LFO step direction, per channel |
+| 100+34h*ch | 52 b | FM voice parameter store, ch 0-2 (section 5). The BIOS clears 100h-2FFh at INT D2h AH=0 |
+| 238 | b | copy of the reg 07h (mixer) value from the last SSG key-on |
+| 23A-2CC | b | shadow of OPN registers 20h-B2h (`[23A+reg-20h]`) |
+| 2D0 | w | LFO scratch |
+| 2D6 | b | voice-load format flag |
+| 2D8 | w | timer-A pass activity sum (0 = everything idle) |
+| 2DA | b | last OPN status (timer flags) |
+| 2DC | b | raw-read flag for parameter reads |
+| 300-30B | 6 w | BASIC: PLAY ALLOC sizes (after rounding up to even) |
+| 310 | w | BASIC: allocation base segment B; field +0 of the INT D2h AH=01 descriptor |
+| 314+4i | w | BASIC: staging offset of channel i (40h*i); descriptor field |
+| 316+4i | w | BASIC: staged byte count of channel i; descriptor field |
+| 334 | b | ON PLAY state: 80h = OFF, 40h = ON, 20h = STOP |
+| 335 | b | always 0 (high byte of the word pushed into the GOSUB frame, section 3.5) |
+| 336 | w | ON PLAY handler: line pointer, 0 = none |
+| 33E,340,342,344 | w | statement hook entry: saved [06E8], [06EA], SI, ES |
+| 346 | b | 1 = buffers allocated (sound active) |
+| 347 | b | PLAY ON delay counter (2 -> 1 -> trap enabled) |
+| 348 | b | 1 = trap event pending (it happened while STOP) |
+| 349 | b | MF/MB bits: bit i set = channel i "foreground" (PLAY waits). Init 3Fh |
+| 350+4i | w | channel i MML string-frame pointer (in the BASIC control stack) |
+| 352+4i | w | channel i frame base (copied to [0060:1A18] while compiling) |
+| 370 | w | 4 x current channel |
+| 372+i | b | default note length in ticks (L), init 30h |
+| 378+i | b | octave 1-9, init 4 |
+| 380+i | b | voice number from the last `@n` (0-81) |
+| 383,384 | b | VOICE LFO temporaries (parameter index, count). Overlap 380+3/380+4 |
+| 38C | b | number-parser "digit seen" flag |
+| 38E+i | b | transpose in semitones (-6..+5) from `_` |
+| 394+i | b | 1 = inside `{...}` |
+| 3A0+i | b | default length saved by `{`. **Overlaps 3A1/3A3/3A5** (see 4.2 `{`) |
+| 3A1 | b | ON PLAY(n) channel flags: bit n-1 is set by the BIOS callback |
+| 3A3 | w | array data segment (VOICE n,A% / VOICE COPY) |
+| 3A5 | w | array offset (always 0) |
+| 3A7 | b | VOICE n temporary (init FFh) |
+| 3B0 | w | MML string-frame size, 40h |
+| 3B2 | b | channel being compiled (0-5); also the VOICE LFO channel |
+| 3B3 | b | bit i = channel i has more MML to compile (next pass) |
+| 3B4 | w | staging segment for the current channel (B + 4*i) |
+| 3B6 | w | bytes staged for the current channel in this pass |
+| 3B8 | w | ON PLAY m |
+| 3BA | b | ON PLAY n (0, 1-6, or FFh for any negative n) |
+| 3F0,3F2 | w | saved INT 83h vector |
+| 400+6n | 6 b | voice table entry n = 0..81: w offset, w segment, w format (1 = ROM byte record, 0 = user word array). Ends at 5EBh |
+
+**BIOS channel block** (`W+20h*ch`, ch 0-5):
+
+| +off | Size | Meaning |
+|---|---|---|
+| 00 | w | ring buffer segment (= B + 20h, set by BASIC) |
+| 02 | w | ring start offset (sum of the sizes of lower channels, set by BASIC) |
+| 04 | w | ring size in bytes (0 = channel not allocated, set by BASIC) |
+| 06 | w | read index, 0..size-1 |
+| 08 | w | bytes queued |
+| 0A | w | callback threshold; bit 15 = enabled |
+| 0C | dw | callback far pointer |
+| 10 | b | current note number |
+| 11 | b | default length in ticks (init 30h) |
+| 12 | b | gate q, 0-7 (init 6) |
+| 13 | b | FFh while the channel has data or a sounding note, else 0 |
+| 14 | b | note state: 0 = fetch the next command; FFh = note keyed on; 7Fh = keyed off or rest |
+| 15 | b | tick counter inside the current note |
+| 16 | b | note length in ticks |
+| 17 | b | gate: tick count at which key-off happens |
+| 18 | b | LFO: bit 7 enabled; bits 0-1 phase (3 restart, 1 delay, 2 run) |
+| 19 | w | LFO phase counter or delay |
+| 1B | w | PM depth = p25*p35 |
+| 1D | w | base frequency register value (FM: block/fnum word; SSG: period) |
+| 1F | b | FFh = channel active (set when data is queued) |
+
+BIOS AH=0 loads +06..+1F from a ROM init table at CEE0:02E8 (CEE0:0202-0276):
++06/+08/+0A = 0, +10 = 0, +11 = 30h, +12 = 6, +13/+18/+14/+1F = 0. Fields +00..+04 are left
+as BASIC set them.
+
+##### 1.2 Hardware set-up (done at the first PLAY ALLOC, via INT D2h AH=0, CEE0:01D8)
+
+* **IRQ selection** (CEE0:0AEC). The BIOS writes reg 07h with bit 7 set and bit 6 clear (port
+  B output, port A input). It then reads reg 0Eh (SSG port A = board jumpers) and picks the
+  IRQ from bits 7 and 6:
+
+  | bit7 bit6 | INT vector | IRQ | PIC mask bit |
+  |---|---|---|---|
+  | 1 1 | 14h | IRQ12 (INT5) | slave 10h |
+  | 1 0 | 12h | IRQ10 (INT41) | slave 04h |
+  | 0 1 | 15h | IRQ13 (INT6) | slave 20h |
+  | 0 0 | 0Bh | IRQ3 (INT0) | master 08h |
+
+  The vector is set to **CEE0:067A**. `[D2]` = mask bit, `[D3]` = 20h.
+* The board IRQ is masked in the PIC (port 02h or 0Ah) during every INT D2h call and is
+  unmasked again at the end of the call (CEE0:0B4B / 0B67). Exception: INT D2h with AH not 0
+  before init returns without unmasking.
+* It clears W+100h..W+2FFh. Each channel is initialised from the table, keyed off, and FM
+  channels get TL=7Fh on all four operators (CEE0:0F08). `[F0+2ch] = 1`.
+* `[CC]=0`, `[C2]=037Dh`.
+* OPN registers 00h-B1h are written 0, except 2Dh-2Fh (prescaler, never written).
+* Reg 07h = BFh (all tones and noise off). Regs 08h, 09h, 0Ah = 08h (SSG volume 8 is the
+  default; it goes into the shadow at W+D4). Reg 0Bh = FFh, 0Ch = 00h, 0Dh = 01h. Regs 90h,
+  91h, 92h = 0.
+* Reg 27h = 33h (load and reset both timers). Tempo 120 is set (section 4.4). Reg 26h = E3h
+  (timer B), then the IRQ is unmasked.
+
+Ports: 188h = address/status, 18Ah = data (CEE0:11A0). The BIOS waits for status bit 7
+(busy) to clear before each access and does 3x `out 5Fh` as an I/O delay. SSG registers
+00h-20h are read from the chip. Registers above 20h are read from the shadow (CEE0:0D44).
+Every write through CEE0:0CFA updates the shadow. A write to reg 28h also stores the value in
+FM voice store byte +32h of channel (value & 3) (CEE0:0D2C). Key-on/off writes therefore
+overwrite parameter p49 (section 5) **[V]**.
+
+#### 2. Hook protocol
+
+##### 2.1 Statement hook CC00:015D (called at E800:140D, AL = first byte of the statement)
+
+On entry SI points after that byte and `[06E8]` points at it.
+
+**Recognition** (CC00:015D-01AC). The hook takes the statement if any of these holds:
+* `[W+346] = 1` (buffers allocated). Then **every** statement passes through, for the trap
+  check and the token handlers below.
+* AL = 88h (CLEAR) or BDh (ON).
+* The program-text bytes are `'P' 03 'L' 'A' 'Y'`. These are the ROM's variable-name form
+  (letter, length of the remaining characters, characters). PLAY is not a ROM token.
+* The bytes are `'V' 04 'O' 'I' 'C' 'E'`.
+
+Only the name bytes are compared. A following byte (for example a `$` suffix) is not checked.
+If none of these holds: when `[0784]` is not 0 it tail-calls `far [077C]` (the chained
+extension). Then it returns `retf` with CF clear (not handled).
+
+**Engaged path** (CC00:01AD):
+1. `push ds, di, ax`. Save [06E8], [06EA], SI, ES into W+33E..344. `[15CA] = 1`.
+2. If allocated: run the ON PLAY trap check (section 3.5), which may jump into the handler.
+3. If `[0784]` is not 0: `call far [077C]`. If that returns CF=1, the statement counts as
+   handled.
+4. Dispatch (CC00:028B-0347, jump table at CC00:034A):
+
+| Statement text | Handler |
+|---|---|
+| `P 03 LAY` | CC00:0362 PLAY (ON/OFF/STOP/ALLOC/strings) |
+| `V 04 OICE` | CC00:0757 VOICE |
+| token BDh ON | CC00:15A7 (only `ON PLAY(`, else back to the ROM) |
+| token 88h CLEAR | CC00:171D |
+| token 9Dh ERROR | CC00:1704 |
+| token D1h STOP | CC00:16DF |
+| token 9Ah END | CC00:171A |
+| token 87h CONT | CC00:16ED |
+| tokens C8h RUN, 8Bh CHAIN, B1h LOAD, B9h NEW | CC00:16FE |
+| anything else | not handled |
+
+**Return protocol:**
+* Handled (CC00:1905): pop ax, di, ds; CF=1; retf. The handler has left `[06E8]` at the end
+  of the statement (it calls CHRGET past the last element). ROM E800:1439 then requires 00h or
+  `:` there.
+* Not handled (CC00:190A): restore [06E8], [06EA], SI, ES from W+33E..344; pop; CF=0; retf.
+  The ROM then runs its own handler. CLEAR, ERROR (other codes), STOP, END, CONT, RUN, CHAIN,
+  LOAD and NEW always return this way after their side effect, so the ROM statement still runs.
+
+**Argument parsing** uses INT C4h:
+* DI=0Dh CHRGET (E800:1C1E). It returns AL = character or token. BL = class: 0 simple
+  variable, 2 array (name followed by `(`), 0Eh punctuation or end, 14h line pointer,
+  16h line number (DX), 12h label. For a keyword token BL = AL = the token.
+* DI=4Ah: FRMEVL + CINT into [141A].
+* DI=0Eh: FRMEVL. DI=0Ch: CINT.
+* DI=42h (E800:AF3E -> 6018): to 16-bit unsigned.
+* DI=38h (E800:1ED3): line number or label -> line pointer in BX. This rewrites a line number
+  in the program text into a pointer, as GOTO does.
+
+Errors are raised with DI=0 (AL=code), DI=1 Syntax, DI=2 Illegal function call, DI=3 Type
+mismatch. 7 (Out of memory), 16h (Missing operand) and 11h (Can't continue) go through DI=0
+(CC00:193F-1984).
+
+##### 2.2 Function hook CC00:17AD (called at E800:A8DE)
+
+1. If `[0784]` is not 0: `call far [0780]`. If it returns CF=1, `retf` (handled by the chain).
+2. The ROM passes BX = 4 x (FF-function index & 7Fh). The hook only accepts **BX = 13Ch**
+   (index 4Fh, which the ROM keyword table calls STATUS). It then calls CHRGET and requires
+   the next element to be the name `P 03 LAY`, followed by `(n)` (section 3.8).
+3. Otherwise: if `[15A0]` is still CC00:17AD (no later extension took the hook), error
+   **33 "Feature not available"**. Else `clc; retf`.
+
+The function returns an integer in FAC (`[1414]=2`, `[141A]`) and returns CF=1.
+
+In ROM BASIC, `PLAY(n)` inside an expression is lexed as the array element PLAY(n) (CHRGET
+class 2, auto-DIM, value 0). The function is written `STATUS PLAY(n)`: the tokeniser turns
+STATUS into FF CFh, the function hook then reads the name PLAY and `(n)` (verified with uruma,
+section 8).
+
+##### 2.3 Error hook CC00:18A7 (called from E800:3AE3 when [15CA] is not 0)
+
+**Every** ROM-raised error and warning, trapped by ON ERROR or not, does the following first:
+1. CC00:0101: if allocated, INT D2h AX=0200h (stop all sound, section 6).
+2. CC00:04B9: reset the voice table. If allocated, reload voice 0 into FM channels 0-2.
+3. CC00:0123: MML defaults.
+4. `[15CA] = 0`, then the error is re-raised through the ROM:
+   * DX = FFFFh (warning form, e.g. overflow during arithmetic): INT C4h DI=4 (E800:3AC0).
+     The ROM prints the warning and returns. The hook then rearranges the stack so that its
+     `retf` returns straight to the ROM routine that raised the warning (CC00:1948-195E).
+     Execution continues, but **the music has been stopped**.
+   * Otherwise: INT C4h DI=0 with the same AL. This is normal error processing: ON ERROR
+     trap or message, no return.
+
+`[15CA]` is set to 1 again at every engaged statement (CC00:01D1). While buffers are
+allocated that is every statement.
+
+**The extension's own errors 132-134** do not go through the ROM. CC00:1C4F is a copy of
+the ROM error routine:
+* It sets ERR=[06E2], ERL=[06E0] (and [06DE]), [06F8]/[0762]=[06EC], [06FA]=[06EE],
+  [06FC]=[06E6]=[06F0], [06FE]/[0764]=[06E8].
+* If ON ERROR is set (`[0700]` not 0) and not already in the handler (`[06D4]` toggled 0->1):
+  `[06E6]=[06F0]`, BX=[0700], INT C4h DI=1Bh (jump to the handler). **Sound is not stopped**
+  in this case.
+* Otherwise: CC00:0123, CC00:0101 (stop sound), CC00:04B9. Then the console and printer are
+  reset like the ROM does (CC00:1A7A, 1C45, INT C4h 41h). The message comes from the table at
+  CC00:1D1F ({code, length, text}: 84h "Sound buffer overflow", 85h "Sound buffer not
+  allocated", 86h "Out of octave"), plus `" in "` + line when ERL is not FFFFh, plus CR LF.
+  This goes to the console (INT C4h 3Ch), then BEL (07h), then INT C4h DI=1Eh (Ok loop).
+  There is no warning form.
+
+`ERROR 132`, `ERROR 133` and `ERROR 134` (only while allocated, CC00:1704) also take this path.
+Other ERROR codes go back to the ROM, which re-evaluates the expression.
+
+#### 3. Statements and functions
+
+Common rules:
+* Every VOICE form and every PLAY string form gives error 133 if `[W+346] = 0`.
+* PLAY ON/OFF/STOP/ALLOC and ON PLAY work without buffers.
+* Range errors give 5 (Illegal function call). Shape errors give 2 (Syntax error).
+
+##### 3.1 PLAY ALLOC s0[,s1[,s2[,s3[,s4[,s5]]]]] (CC00:03C7)
+
+`ALLOC` is the variable-name form `'A' 04 'LLOC'` (CC00:0378-038E).
+
+1. Zero W+300..30B. Up to 6 arguments:
+   * An argument is empty if the next raw byte is `,`, 00h, `:`, `#` or `;`, or a token other
+     than A1h (FN), BAh (NOT), DDh (USR) or F0h-FFh. An empty argument is 0 (CC00:19BE).
+   * Otherwise the argument is an expression, CINT'ed.
+   * Size_i = (v+1) & FFFEh (rounded up to even, CC00:03F4-03FB).
+   * A 7th argument gives Syntax error.
+2. Total T = sum of the sizes (16-bit, wraps). Paragraphs P = ((T+15) >> 4) + 20h. If
+   `[1404] + P > [1402]`, error 5 (CC00:0426-0435). The buffers live **between BASIC's memory
+   top [1404] and the physical top [1402]**, at segment `B = [1402] - P`. A program has to
+   lower [1404] first with `CLEAR` (memory-top argument) **[I]**. [1404] is not changed.
+3. If already allocated: CC00:0117 = MML defaults + INT D2h AX=0201h (stop, section 6).
+4. `[W+346] = 1`, `[W+310] = B`. Channel i: `seg = B+20h`, `start = sum of sizes of channels
+   < i`, `size = Size_i` (CC00:0456-0475). The first 20h paragraphs (B:0000-01FF) are the MML
+   staging area (6 x 40h bytes). A channel with size 0 is "not allocated": PLAY on it gives
+   error 133, and PLAY(n) / ON PLAY(n,...) on it give error 133.
+5. `[W+349] = 3Fh` (all MF).
+6. Hook INT 83h. If the INT 83h vector offset is not 18C4h, save the old vector at W+3F0 and
+   set it to CC00:18C4 (CC00:047B-04A3).
+7. MML defaults. INT D2h AH=0 with ES = W-seg (full BIOS and hardware init, section 1.2).
+8. Voice table reset CC00:04B9. For n = 0..81, entry n = {offset from the ROM pointer table
+   CC00:1D64[n], CS, 1}. Because it is allocated, INT D2h AH=16h loads voice 0 (ES:BX =
+   CC00:[1D64], DL=1) into FM channels 2, 1, 0.
+
+There are no default sizes. An omitted size is 0.
+
+##### 3.2 PLAY [#k,] [a$][,b$][,c$][,d$][,e$][,f$] (CC00:051E)
+
+* `PLAY` with nothing after it: Syntax error.
+* Optional `#k` (CC00:06A7). The bytes must be `#` followed by a one-digit constant byte
+  10h-12h (digits 0-2 are stored as 10h+d). Then a `,` is required, else Syntax error. A
+  digit outside 0-2 gives Illegal function call. Effect: an **immediate** write of
+  reg 27h = (current & 3Fh) | (k << 6), through INT D2h AH=11h. k=1 selects FM channel 3
+  special mode and k=2 selects CSM mode. Channel 3's per-operator F-numbers (A8h-AEh) are
+  never written by the BIOS **[I]**.
+* If not allocated: error 133.
+* Arguments: each one is empty (the next raw byte is `,`) or a string expression. A
+  non-string gives Type mismatch (CC00:1439). A string for a channel whose size is 0 gives
+  error 133 (CC00:06E7). A 7th argument gives Syntax error.
+
+**Compile and queue loop** (CC00:052C-069F):
+1. Reset: staged counts W+316+4i = 0, `[3B2]=0`, `[3B4]=B`, `[3B6]=0`. MML frame pointers
+   `[W+350+4i] = [W+352+4i] = [06E6] - 8i`.
+2. **First pass**: for each argument in channel order, evaluate it, push a string frame and
+   compile it (CC00:0ADB) until the string ends or **58 or more bytes** have been staged for
+   that channel in this pass (CC00:0B0E). In the second case bit i of `[W+3B3]` is set and
+   the channel's position is kept for the next pass.
+3. **Room check** (CC00:0A59). For each channel i:
+   * If `free = size - queued` is at least the staged count, continue.
+   * Else, if size < staged: error 132 "Sound buffer overflow".
+   * Else, if the channel is MF (bit i of `[W+349]`): busy-wait on this channel until room
+     appears. The wait polls no events and cannot be broken **[V]**.
+   * Else (MB): error 132.
+4. INT D2h AH=01h with ES:BX = W+310 (all six channels at once, BIOS CEE0:02F7). The BIOS
+   appends each channel's staged bytes to its ring (with wrap-around), marks the channel
+   active (+1F=FFh, +13=FFh), clears the pause flag, and enables the timer interrupts. Then
+   **`[W+3A1] = 0`**, which clears the ON PLAY(n) channel flags (CC00:05FB-0600).
+5. If any bit of `[W+3B3]` is set: reset the staging (as in step 1, but the string frames are
+   kept), re-copy each pending channel's current string and continue compiling it. Go to 3.
+6. Afterwards: if any channel is MF, loop (CC00:0687-069D):
+   * INT C5h DI=1: ROM event poll. The STOP key etc. can break out here.
+   * INT D2h AH=1Ah (resume; does nothing unless paused).
+   * Continue the loop while any **MF** channel has bytes queued (+08 not 0) or is busy
+     (+13 not 0).
+
+   So the default (all MF) **blocks until the music on every MF channel has finished**.
+   With MB the statement returns once everything is queued.
+
+Errors during compile happen after earlier passes were already queued, so partial music
+plays. Channel state (octave, L, transpose, MB/MF, BIOS tempo, volume, voice) persists from
+one PLAY to the next.
+
+##### 3.3 PLAY ON / PLAY OFF / PLAY STOP (CC00:0394-03C5)
+
+These are the ROM tokens BDh, BFh and D1h after PLAY.
+* `PLAY ON`: if state is not 40h and `[347]` is not 1, then `[347] = 2`. It takes effect at
+  the **second** following statement start (section 3.5). So `PLAY ON:RETURN` arms the trap
+  only after the RETURN.
+* `PLAY OFF`: `[347] = 0`, state = 80h.
+* `PLAY STOP`: if state = 40h, state = 20h.
+
+##### 3.4 ON PLAY(n,m) GOSUB target (CC00:15A7)
+
+Only taken when the text after ON is `P 03 LAY` and CHRGET returns class 2 (array form,
+`PLAY(`). Anything else goes to the ROM.
+
+* n: integer expression. 0-8 or negative is allowed. 9-32767 gives Illegal function call.
+  * n = 1..6: `[W+20h*(n-1)+4]` (size) must not be 0, else error 133. Then m must be at most
+    that size, else Illegal function call.
+  * n = 0 or negative: m must be at most at least one of the six words W+4, W+8, ..., W+18h
+    (the loop steps 4 instead of 20h). In practice m must be at most the size of channel 0
+    **[V, bug]**. Else Illegal function call.
+  * n = 7, 8 pass the range check but index past the channel blocks: the "size" read is
+    W+C4h/W+E4h, and the BIOS call writes over W+CAh..CFh / W+EAh.. (BIOS globals).
+    Behaviour is undefined **[V]**.
+* `,m`: integer 0..32767 (negative gives Illegal function call), then `)`. Else Syntax error.
+* `[3B8] = m`. All six BIOS callbacks are reset (INT D2h AH=1Dh: CC00:16B8, threshold 0,
+  disabled). `[3BA] = n` (FFh for negative). If n is 1..6: INT D2h AH=1Dh for channel n-1
+  with threshold m | 8000h and callback CC00:16B8.
+* The next token must be GOSUB (A4h), else Syntax error.
+  * `GOSUB 0` (line-number constant 0): state = 80h, handler `[336] = 0`.
+  * Otherwise, a line number or label goes to the line pointer `[336]` (INT C4h 38h).
+
+  ON PLAY does **not** change the ON/OFF state otherwise (initially OFF). PLAY ON is needed.
+
+##### 3.5 Trap semantics (statement hook, CC00:01E0-0279)
+
+These checks run at the start of every statement while allocated, after the ROM's own event
+poll:
+1. If `[347] = 1`: state = 40h (ON) and `[3A1] = 0`. Then `[347] >>= 1`.
+2. Skip the rest if state = 80h, or direct mode (`[06E4] = FFFFh`), or `[336] = 0`.
+3. If `[348] = 1` (pending): fire if state = 40h.
+4. Else evaluate the condition (CC00:1756). If true: fire if state = 40h, else (STOP) set
+   `[348] = 1`.
+
+Conditions:
+* **n = 1..6**: fire if bit n-1 of `[3A1]` is set. The BIOS calls the callback each time it
+  fetches a command byte (or several) for that channel and afterwards the channel's queued
+  byte count is at most m (CEE0:07AB-07DC). The callback sets bit n-1 (CC00:16B8). `[3A1]` is
+  cleared by every PLAY flush and by the enable step 1.
+* **n = 0**: fire if the **largest** queued byte count over the allocated channels is at
+  most m.
+* **n negative**: fire if the **smallest** queued byte count over the allocated channels is
+  at most m (initial value FFFFh).
+
+m counts **bytes of compiled MML** in the ring (section 4.3), not notes. A note is 2 bytes.
+
+**Fire** (CC00:022F):
+1. state = 80h (OFF), `[348] = 0`, `[3A1] = 0`.
+2. `[06E6] = [06F0]`, then push an 8-byte GOSUB frame (Out of memory if below [06AA]):
+   `A4h, 08h, word = W+334 contents (= 0080h), [06EE] (start of the interrupted statement),
+   [06EC] (its line)`.
+3. INT C4h DI=1Bh with BX = `[336]`: continue at the handler line.
+
+RETURN resumes at the start of the interrupted statement, which has not run yet. The frame's
+"trap entry" word is the value 0080h instead of an address. ROM RETURN therefore clears bit 0
+of byte 0060:0080 (scratch area, harmless) and re-arms nothing. **The handler has to execute
+PLAY ON** to receive the next event.
+
+**CC00:1788** (init, RUN, NEW, LOAD, CHAIN, END): state = 80h, `[335] = 0`, `[336] = 0`,
+`[3BA] = 0`, `[348] = 0`. The BIOS callbacks and `[3B8]` are not touched.
+
+##### 3.6 VOICE (CC00:0757)
+
+Error 133 if not allocated. The forms are told apart by the element after VOICE:
+
+* **VOICE n, A%** (CC00:07C4): n = integer 0..81, else Illegal function call. A `,` is
+  required. Then a **bare array name** (CHRGET class 0, written without parentheses) that
+  must already exist, else Syntax error. The array data must be at least 100 bytes, else
+  Illegal function call. The element type is not checked: the data is used as 16-bit words.
+  * Voice table entry n becomes {offset 0, array data segment, format 0}. This is **by
+    reference**: the BIOS reads the array whenever this voice is loaded later.
+  * Every FM channel 0-2 whose `[380+ch]` is n is reloaded at once (INT D2h AH=16h, DL=0).
+* **VOICE COPY n, A%** (COPY token 85h, CC00:087D): same parsing. It copies voice n's 50
+  parameters into the array as 50 words:
+  * From a ROM record: bytes sign-extended, except element 20 which is the word stored at
+    record bytes 20-21.
+  * From an array entry: a plain 50-word copy.
+* **VOICE LFO ch [,wave][,delay][,speed][,pm][,am][,pmmul]** (name `L 02 FO`, CC00:0912):
+  * ch is an integer 0..6, else Illegal function call. The BIOS channel is ch-1, so 1-6 are
+    meaningful. ch = 0 becomes channel FFh, an out-of-range write **[V]**.
+  * Up to six comma-separated optional values follow. An empty value (`,,`) skips that
+    parameter. VOICE LFO with no values at all gives error 22 "Missing operand". A
+    non-punctuation byte where a `,` is expected gives Syntax error.
+  * Ranges (else Illegal function call): wave 0-5, delay 0-255, speed 0-3FFFh, pm -128..127,
+    am -128..127, pmmul 0-15.
+  * Each given value is written **immediately** with INT D2h AH=18h to parameter p10, p15,
+    p20, p25, p30, p35 respectively. Each write also switches that channel's LFO on.
+* **VOICE REG r, v** (`R 02 EG`, CC00:08DD): r and v are integers 0..255 (unsigned check),
+  else Illegal function call. A `,` is required. Immediate OPN register write through
+  INT D2h AH=11h. For reg 27h only bits 7-6 come from v; bits 5-0 keep their current value.
+* **VOICE INIT** (`I 03 NIT`, CC00:07B0): `[3B3] = 0`, then the voice table reset with voice
+  0 reloaded into FM channels 0-2 (CC00:04B9).
+* `VOICE` alone gives Syntax error.
+
+##### 3.7 SOUND reg,val
+
+**Not implemented in this ROM.** The ROM has no 'S'/'OUND' match and SOUND is not a ROM BASIC
+keyword. On this ROM a SOUND statement is an implicit LET and gives Syntax error. Programs
+that use SOUND need another extension or disk BASIC **[I]**. The equivalent here is
+`VOICE REG r,v`.
+
+##### 3.8 PLAY(n) function (CC00:17E5, reachable as described in 2.2)
+
+* n = 1..6: bytes queued in channel n-1 (`+08`). Error 133 if the channel size is 0.
+* n = 0: the largest queued count over the allocated channels.
+* n negative: the smallest. For both, error 133 if nothing is allocated.
+* n = 7 or 8: Syntax error. 9..32767: Illegal function call.
+* A missing `)`: Syntax error.
+
+##### 3.9 Interaction with ROM statements (taken only while allocated, except CLEAR)
+
+| Statement | Extension action before the ROM runs it |
+|---|---|
+| CLEAR (any time) | Restores INT 83h if allocated; `[346] = 0`; MML defaults; voice table reset (no reload). **No BIOS stop call**: queued music keeps playing until the queue runs out, from a buffer the program no longer owns **[V]** (CC00:171D) |
+| END | ON PLAY reset (1788), then exactly like CLEAR |
+| RUN, NEW, LOAD, CHAIN | ON PLAY reset only. Allocation, queued music and voices stay |
+| STOP (bare, end of statement) | INT D2h AH=19h (pause), then the ROM STOP. `STOP ON/OFF` etc. go straight to the ROM |
+| CONT | If `[06F2]` is not 0: INT D2h AH=1Ah (resume), then the ROM CONT. Else the extension raises error 17 itself |
+| ERROR 132-134 | Extension error path (2.3). Other codes go to the ROM |
+| any error or warning | Stop all sound (2.3) |
+
+**INT 83h hook CC00:18C4** (installed by PLAY ALLOC):
+1. `cli`. Temporarily restore the original vector, `int 83h` (keyboard pump + collect events).
+2. If `[0060:044A]` bit 15 (STOP key pending) is set: INT D2h AH=19h (pause).
+3. Put CS:18C4 back, `sti`, `iret`.
+
+So a STOP-key break pauses the sound, and CONT resumes it.
+
+#### 4. MML
+
+##### 4.1 Lexical rules (CC00:113E, 14EE, 1168, 11D7)
+
+* The string is copied to 0060:0000 (up to 255 bytes, plus a terminating 0) and read from
+  there. Spaces are skipped everywhere. Lower case letters are upper-cased.
+* Command letters: `@`, A-Z, plus these symbols, which are mapped before dispatch: `_`
+  (transpose), `!` (LFO on), `*` (LFO off), `{` and `}` (braces), `>`, `<`. Any other byte
+  gives Syntax error. H, I, J, N, U and W are Syntax error. There is no `&`, `N`, `.` alone,
+  or `,`.
+* **Numbers, small form** (CC00:1168, used by most commands): decimal digits. Per digit,
+  `v = (v mod 256) * 10` as an 8-bit multiply. A result above 255 gives Illegal function call.
+  Then the digit is added to the low byte **without** a carry check. So 256..259 wrap to 0..3,
+  while 260 and above give an error. After the number, `;` characters are skipped.
+* **Numbers, large form** (CC00:11D7, used by M and the value of Z): 16-bit, overflow above
+  65535 gives Illegal function call.
+* **No digits**: if the next character is `=`, it reads `=name;` (CC00:1260):
+  * A name of up to 40 characters: letters, digits, `.`. `_ * ! { } > <` are also accepted
+    and stored in their mapped form, so such names never match.
+  * Then an optional `% # $` suffix, else the DEFtype table [06B6+letter-'A']. A `!` suffix
+    is impossible (mapped as above).
+  * Then `;` is mandatory (else Syntax error). The **simple** variable must exist (it is not
+    created), else Illegal function call. Its value is loaded into FAC and CINT'ed (16-bit
+    unsigned for the large form).
+
+  Otherwise the result is "no number" with CF set. What that does depends on the command.
+
+##### 4.2 Commands (dispatch table CC00:0B2C, index = mapped char - 40h)
+
+In this table "len" means: a length number 1-64 converted to ticks = **192 div n** (integer
+division). 0 or above 64 gives Illegal function call. With no number, len is the channel's
+default `[372+ch]`. This is followed by any number of `.` and `;`: each `.` adds `c >>= 1`,
+where c starts at the base length, so `.` adds len/2 and `..` adds another len/4. `;` is
+ignored. Then any number of `^n`, each adding 192 div n with its own dots (`^` with no number
+adds 0). **All sums are 8-bit and wrap modulo 256** (e.g. `C1.` = 288 -> 32).
+
+| Cmd | Syntax and range | Emits (section 4.3) | Notes |
+|---|---|---|---|
+| A-G | note `[+ # -]` [len] | note N, len | N = (octave-1)\*12 + {C0 D2 E4 F5 G7 A9 B11} + accidental (+1 for `+`/`#`, -1 for `-`; one only). **N above 96 or below 0** gives error 134 and resets the octave to 4. Then the transpose `[38E]` is added with no check (CC00:0C1A-0C69) |
+| R, P | rest [len] | 80h, len | |
+| K | K n, n = 0..96 | n, 00h | Note number n with BIOS default length (0 = channel default). No length suffix, no transpose. With no number: Syntax error |
+| L | L n [dots] | 83h, len | Sets `[372]` and the BIOS default. `L` with no number gives length 0 (a 0-tick note) **[V]** |
+| O | O n, 1..9 | none | `[378] = n`. 0 or above 9: Illegal function call. With no number: Syntax error |
+| > | | none | octave+1. Above 9: error 134 (octave reset to 4) |
+| < | | none | octave-1. Below 1: error 134 (octave reset to 4) |
+| T | T n, 32..255 | 84h, n | Global tempo (the BIOS timer is shared). With no number: Syntax error |
+| Q | Q n, 1..8 | 82h, n-1 | Gate (n/8 of the length). With no number: Syntax error |
+| V | V n, 0..15 | FM: 8Ah, n\*8. SSG: 81h, 08h+(ch-3), n | FM: carrier TL becomes 127-8n (section 5). SSG: fixed volume n (envelope mode off). With no number: Syntax error |
+| @V | @V n, 0..127 | FM: 8Ah, n. SSG: nothing | Fine FM volume, carrier TL = 127-n |
+| @W | @W [len] | 89h, len | Extend: keeps the current key state for len ticks, then key-off (BIOS AH=1Eh) |
+| @ | @n, n = 0..81 | 85h, fmt, off.lo, off.hi, seg.lo, seg.hi (from voice table entry n) | `[380+ch] = n`. The BIOS ignores it for SSG. With no number: Syntax error. Above 81: Illegal function call |
+| S | S n | SSG: 81h, 08h+(ch-3), 18h; then 81h, 0Dh, n | Envelope mode on and envelope shape n (0..15, else Illegal function call; no number = 0). FM: the number is read and ignored (no range check) |
+| M | MB / MF | none | MB clears and MF sets bit ch of `[349]` (background / foreground) |
+| M | M n, 1..65535 | SSG: 81h, 0Ch, n.hi; 81h, 0Bh, n.lo | Envelope period. 0 gives Illegal function call. A second number directly after it is read and discarded (CC00:0D35). FM: no output. `M` at the end of the string: Syntax error |
+| Y | Y r,v (0..255 each, `,` required) | 81h, r, v | Raw OPN register write at play time |
+| Z | Z i,v (i 0..49, v 0..3FFFh, `,` required) | 86h, i, v.lo, v.hi | Set voice parameter i of this channel at play time. **Also switches the LFO on** (BIOS AH=18h). Not limited to FM (section 5) |
+| X | `X=name$;` | none (pushes a string) | Plays the string variable `name$` as a substring. The `=name;` form is mandatory. Without it, CF is set and the current FAC (normally the PLAY argument string itself) is pushed **[V]**. A non-string gives Type mismatch. Each level takes 40h bytes of the BASIC control stack; below [06AA] gives Out of memory. When the substring ends, the outer string is re-copied and continued |
+| _ | `_x[+#-]`, x = A..G | none | Transpose = key of x relative to C, chosen in -6..+5: A -3, B -1, C 0, D +2, E +4, F +5, G -5. `+`/`#` add 1 (5 wraps to -6), `-` subtracts 1 (-6 wraps to 5). Applies to later A-G notes on this channel |
+| ! | | 87h | LFO on |
+| * | | 88h | LFO off |
+| { | `{...}`[len] | 83h, per-note | Scans ahead (without expanding X) for the matching `}`: missing or empty gives Syntax error. Total = len after the `}` (dots apply, `^` does not). count = number of A-G, R, P letters in between (CC00:1029). `_x` skips its letter. `@x` skips its next character and is not counted. The intended `@W` test is broken: `dec cx` overwrites ZF. If an `@x` pair ends exactly at the `}`, the count goes up by one and the scan carries on past the `}` (cx wraps), counting any later A-G/R/P letters in the string **[V]**. count 0 gives Syntax error. Total < count gives Illegal function call. per-note = total div count (remainder dropped). Saves `[372]` in `[3A0+ch]` and sets `[372]` = per-note. Nesting gives Syntax error |
+| } | `}`[len] | 83h, saved | Restores `[372]` from `[3A0+ch]`. Parses and discards the length. Without `{`: Syntax error |
+
+The `{` save byte `[3A0+ch]` overlaps `[3A1]` (ch 1), `[3A3]` (ch 3) and `[3A5]` (ch 5).
+For channel 1 the saved length is lost if a flush or an ON PLAY callback happens between `{`
+and `}`, because `[3A1]` is cleared or OR'ed **[V]**.
+
+##### 4.3 Compiled byte-code (stream per channel, BIOS interpreter CEE0:0059)
+
+| Byte(s) | BIOS function | Meaning |
+|---|---|---|
+| 00h-7Fh, len | 13h | Note number N (0 = O1 C), len ticks (0 = channel default +11) |
+| 80h, len | 13h | Rest |
+| 81h, r, v | 11h | OPN register write (reg 27h: only bits 7-6 from v) |
+| 82h, q | 12h | Gate q (stored only if at most 7) |
+| 83h, n | 14h | Channel default length +11 = n |
+| 84h, t | 15h | Tempo t |
+| 85h, f, ol, oh, sl, sh | 16h | Load voice from sh:sl:oh:ol, format f (0 = word array, else ROM bytes) |
+| 86h, i, vl, vh | 18h | Set voice parameter i = vh:vl, then LFO on |
+| 87h | 1Bh | LFO on |
+| 88h | 1Ch | LFO off |
+| 89h, len | 1Eh | Extend current note (@W) |
+| 8Ah, x | 1Fh | Set all carrier TL parameters to x (FM volume) |
+| 8Bh-FFh | none | Ignored (one byte) |
+
+A command cut short by an empty ring is dropped (CEE0:0134). Transposed notes outside 0..7Fh
+become command bytes. Values 81h-8Ah are then executed and 8Bh-FFh ignored, and the length
+byte is then read as the next command **[V]**.
+
+##### 4.4 Player (BIOS)
+
+**Interrupt** (CEE0:067A, OPN timer IRQ):
+1. Mask the board IRQ, `sti`. Disable the timer IRQ enables (reg 27h &= F3h). Read the
+   status (188h) & 3, reset those flags in reg 27h, re-enable both IRQ enables.
+2. If the timer A flag is set: tempo tick (CEE0:0701). Else, if the timer B flag is set: LFO
+   tick (CEE0:07F3). If both are set, only timer A is processed.
+3. Exit (CEE0:06C3):
+   * If paused (`[CC] = FFh`), or the last timer-A pass found everything idle (`[2D8] = 0`)
+     and this interrupt was not timer-B-only: disable the timer IRQ enables, reset both
+     flags, and key off all six channels (**auto-stop**). Timers keep counting; AH=01h
+     re-enables the IRQs.
+   * Unmask the IRQ. EOI: master `out 00h,20h`, or slave `out 08h,20h` and then, if the slave
+     ISR is 0, `out 00h,20h`.
+
+**Tempo / tick** (BIOS AH=15h -> CEE0:0410, 09A8):
+* Find the smallest n >= 1 with `8*floor(8685/(T*n)) < 1024`.
+* Timer A is loaded with `NA = 1024 - 8*floor(8685/(T*n))` (reg 24h = NA >> 2, reg 25h =
+  NA & 3).
+* `[CD] = n`. A tick is processed every n timer-A overflows (`[CE]` countdown).
+* Timer A period = 72*(1024-NA)/φM with φM = 3.9936 MHz (18.03 µs per count) **[I,
+  datasheet]**. So tick ≈ n*8*floor(8685/(T*n))*18.03 µs ≈ **1.2525/T s**.
+* With 192 ticks per whole note (48 per quarter), T is quarter notes per minute.
+* Samples:
+
+  | T | n | NA | tick |
+  |---|---|---|---|
+  | 120 | 1 | 448 | 10.38 ms |
+  | 255 | 1 | 752 | 4.90 ms |
+  | 32 | 3 | 304 | 38.94 ms |
+  | 64 | 2 | 488 | 19.33 ms |
+  | 150 | 1 | 568 | 8.22 ms |
+
+* The default after init is T = 120. Reg 27h bit 0 is cleared, the timer reprogrammed, then
+  bit 0 set. `[CE] = 0`.
+
+**Tempo tick** (CEE0:0701), for ch = 0..5:
+1. Channel not active (+1F not FFh): only accumulate activity.
+2. If +14 = 0 (needs a command): fetch and execute commands (CEE0:0059) until a note or
+   rest starts or the ring is empty. After each fetch, if the callback is enabled and
+   (threshold & 7FFFh) >= queued, far-call the callback with AX = channel. If the ring is
+   empty and nothing is sounding: +13 = 0.
+3. Sounding (+14 not 0):
+   * If counter +15 >= gate +17 and +14 is not 7Fh: +14 = 7Fh and key off.
+   * Then if counter < length +16: counter++.
+   * Else (note finished): +14 = 0, key off, LFO restart (+18 |= 3), counter = 0. If bytes
+     remain, fetch the next command **in the same tick**. Else +13 = 0 and +1F = 0.
+4. Activity `[2D8] += queued | +14`.
+
+A note of length L therefore occupies exactly L ticks. Consecutive notes join without a gap.
+Exception (CEE0:07DD-07F0): if a note's bytes were the **last bytes in the ring** when it was
+fetched, its counter is not advanced in the fetch tick. That note (and its gate) runs **L+1**
+ticks **[V]**. A channel whose ring runs dry after a non-note command stays "active"
+(+1F = FFh). Each later tick then tries an empty fetch and runs the callback check again.
+Key-off happens at tick `G = floor(L*(q+1)/8)` (8-bit L, q = gate 0-7, default 6 -> 7/8), or
+at the end of the note if G >= L. **G = 0 means key-off in the same tick as key-on.**
+
+**Note start** (BIOS AH=13h, CEE0:0439):
+1. Key off first. +10 = N. Length 0 means +11. +16 = length.
+2. Rest (N = 80h): +14 = 7Fh, counter 0, nothing else.
+3. FM (ch 0-2): block = N div 12, f = F-number table[N mod 12]. Write reg A4h+ch =
+   (f >> 8) | (block << 3), then A0h+ch = f & FFh. +1D = that word.
+4. SSG (ch 3-5): period = SSG table[N]. Write reg 2(ch-3) = low, 2(ch-3)+1 = high. +1D =
+   period.
+5. Gate +17 = (length*(q+1)) div 8. Counter = 0.
+6. Key on:
+   * FM: reg 28h = ((p5 & 0Fh) << 4) | ch. p5 is the voice's operator mask, normally 0Fh.
+   * SSG: clear the channel's tone-disable bit in reg 07h (store it at W+238), write reg
+     08h+(ch-3) = the shadowed volume (W+D4..D6), and re-write reg 0Dh with its current value
+     to retrigger the envelope.
+7. +14 = FFh, +18 |= 3 (LFO restart).
+
+**Key off** (CEE0:0EC8):
+* FM: reg 28h = ch (all operators off).
+* SSG: reg 08h+(ch-3) = 0 (raw write, the shadow keeps the set volume) and set the
+  tone-disable bit in reg 07h.
+
+**Volume mapping:**
+* FM `V n` makes the carriers' TL parameter 8n, so register TL = 127-8n (V15 -> 7, V0 -> 127).
+  `@V n` makes TL = 127-n. It is applied to every carrier of the current algorithm (CEE0:061F):
+  * ALG 0-3: op4.
+  * ALG 4: op4, op2.
+  * ALG 5-6: op4, op2, op3.
+  * ALG 7: all four.
+
+  The voice registers are rewritten at once. Modulator TL is unchanged. Loading a voice (`@`)
+  brings back the voice's own TLs.
+* SSG `V n`: register value n (no envelope). `S`: register value 18h (envelope).
+* Default SSG volume after init: 8.
+
+**Frequency tables** (read them from the ROM):
+* **FM F-number table**: CEE0:1164 = ROM file offset **3F64h**, 12 little-endian words for
+  C, C#, ..., B. Samples: C = 0269h, A = 040Eh, B = 048Dh.
+  * f = F*2^(block-1)*φM/(72*2^20). This gives O4 C (N=36, block 3) ≈ 130.6 Hz and
+    O4 A ≈ 219.6 Hz. The values are within 0.3% of `72*2^20*f/φM/2^(block-1)` **[I]**.
+* **SSG period table**: CEE0:1094 = ROM file offset **3E94h**, **104** words for N = 0..103.
+  * Entry N for N >= 12 is exactly floor(entry[N-12]/2) **[V]**.
+  * Entries 0-11 are close to `4 MHz/(64*f)` with C0 = 16.35 Hz, but not computed exactly
+    (e.g. N0 = 3821 = 0EEDh, N9 = 2272, N45 = 284, N57 = 142, N96 = 14).
+  * Tone = 3.9936 MHz/(64*period), so **O4 A ≈ 220 Hz**: FM and SSG agree.
+* FM N above 95 gives block 8. That ORs 40h into reg A4h **[V]**.
+* `K` and the A-G check allow N up to 96. A transpose can reach 101, which is still inside
+  the SSG table.
+
+**LFO** (timer B: NB = E3h -> 29*1152/φM ≈ 8.37 ms per tick **[I, datasheet]**; CEE0:07F3).
+Per channel each timer-B tick, only when +18 bit 7 is set, the channel is sounding
+(+14 not 0) and speed p20 is not 0 (otherwise restart state):
+* **Restart (3)**: p15 = 1: start now. p15 = 0: phase = the global counter `[CF]` and
+  accumulator = `[CF]`, run. Otherwise: delay counter = (p15-1)*4+1, low byte counted down
+  once per tick, then start.
+* **Start**: phase = 0. Accumulator = 7FFFh with direction -1 if wave = 4, else 0 with
+  direction +1.
+* **Run**: value v from the wave p10 (6 shapes):
+  * 0 sawtooth. Accumulator += speed*direction; on sign change it is negated.
+  * 1 square. Phase div (65535 div speed), bit 0: 0 -> +7FFFh, 1 -> -8000h.
+  * 2 triangle. Accumulator += speed*direction; on sign change the direction is reversed.
+  * 3 sample-and-hold random. Every (65535 div speed)\|1 ticks: seed = (seed*0383h) mod 7FFFh
+    (signed).
+  * 4 one-shot decay from 7FFFh to 0.
+  * 5 one-shot rise then fall to 0.
+* **PM**: if `+1B` (= p25*p35, 8-bit signed product) is not 0, the frequency register =
+  base + ((v*depth/32767)*base/32767), 16-bit, written like a note.
+  * For FM, "base" includes the block bits **[V]**.
+* **AM** (FM only): for each operator k, s = ((p(46+k) & 0Fh)*p30 div 15) taken as an
+  **unsigned** byte, then s = s*v/32767. TL register = TL + (s_lowbyte_signed*TL)/127, where
+  TL = 127 - p(26+k).
+* LFO on/off: `!`/`*`, BIOS 1Bh/1Ch, VOICE LFO, `Z`, and **every voice load** (AH=16h ends by
+  switching the LFO on). Voices with p20 = 0 (e.g. the default voice) therefore have no
+  audible LFO.
+
+##### 4.5 Pause and resume (BIOS AH=19h, 1Ah)
+
+* AH=19h only sets `[CC] = FFh`. The next timer interrupt stops the timers and keys off all
+  channels. The queue is kept.
+* AH=1Ah, if paused:
+  * `[CC] = 0`.
+  * Reg 28h is written three times with byte +33h of FM voice store 0 (normally 0, i.e. key
+    off for FM ch 1; the restore is buggy **[V]**).
+  * Reg 07h = W+238.
+  * Re-enable the timer IRQs.
+
+  Notes resume at the next tick, from where they were.
+
+#### 5. Voices
+
+**ROM voice data:**
+* Pointer table CC00:**1D64**: 82 words (voices 0-81), offsets in CS.
+* Records at CC00:**1E0A**-2BC8: 69 records of **51 bytes**. Voices 13-81 are records
+  0-68 in order.
+* Voices 0-12 are aliases of records:
+
+  | Voice | Record | Voice | Record | Voice | Record |
+  |---|---|---|---|---|---|
+  | 0 | 33 (= voice 46) | 5 | 19 (32) | 10 | 28 (41) |
+  | 1 | 9 (22) | 6 | 21 (34) | 11 | 33 (46) |
+  | 2 | 12 (25) | 7 | 23 (36) | 12 | 34 (47) |
+  | 3 | 15 (28) | 8 | 25 (38) | | |
+  | 4 | 17 (30) | 9 | 26 (39) | | |
+
+* **The default voice is voice 0** (record at CC00:249D). It is loaded into FM channels 0-2
+  by PLAY ALLOC, VOICE INIT and every error.
+
+**Parameter layout** (50 parameters p0..p49; BIOS CEE0:0F72):
+* Record byte = p for p <= 19; p20 is a word in bytes 20-21; byte = p+1 for p >= 21. In a
+  user array, element i = p_i (words; only the low byte is used except element 20).
+* The parameters form 10 rows of 5: {channel parameter, op1, op2, op3, op4}. op1-op4 are
+  algorithm operator numbers, at register offsets +0, +8, +4, +Ch.
+* "Inverted" means register = max - value, so larger values are faster or louder.
+
+| p | Meaning | Register |
+|---|---|---|
+| 0 | FB/ALG (raw) | B0h+ch = p0 |
+| 1-4 | AR, inverted 1Fh | 50h+off = (p31-34 << 6) \| (1Fh - AR) |
+| 5 | key-on operator mask (low 4 bits) | reg 28h at key-on |
+| 6-9 | DR, inverted 1Fh | 60h+off |
+| 10 | LFO wave 0-5 | |
+| 11-14 | SR, inverted 1Fh | 70h+off |
+| 15 | LFO delay | |
+| 16-19 | RR, inverted 0Fh | 80h+off = ((0Fh - SL) << 4) \| (0Fh - RR) |
+| 20 | LFO speed (word, 0 = no LFO) | |
+| 21-24 | SL, inverted 0Fh | (in 80h, above) |
+| 25 | PM depth (signed) | |
+| 26-29 | TL, inverted 7Fh | 40h+off = 7Fh - TL |
+| 30 | AM depth (signed) | |
+| 31-34 | KS (raw) | (in 50h, above) |
+| 35 | PM multiplier 0-15 | |
+| 36-39 | MUL (raw) | 30h+off = (DT << 4) \| MUL, 8-bit |
+| 40 | unused | |
+| 41-44 | DT (raw, signed) | (in 30h, above). DT -1 lands in register field 7 (= -3 on the chip) and -3 in field 5 (= -1): the BASIC values are written raw **[V]** |
+| 45 | unused | |
+| 46-49 | AMS per operator (low 4 bits, LFO AM only) | |
+
+Notes on this layout:
+* Every register value is computed with 8-bit arithmetic and no masking. An out-of-range
+  value spills into neighbouring bits.
+* Sample: voice 13 has p0 = 3Ch (FB 7, ALG 4), p5 = 0Fh, and p20 = 0.
+* The voice store byte +32h (p49, AMS of op4) is overwritten by every reg 28h write for that
+  channel (key-on value (mask << 4)|ch, key-off value ch). So op4's AMS is effectively ch
+  after the first note **[V]**.
+
+**Loading a voice** (BIOS AH=16h, CEE0:0509; ignored for ch >= 3):
+1. Copy 50 parameters into W+100h+34h*ch.
+2. Write all FM registers in the order B0h; 50h, 60h, 70h, 80h, 40h, 30h for op4, op3, op2,
+   op1 (each group in that order).
+3. Recompute PM depth and switch the LFO on.
+
+The voice table and its by-reference arrays are reset to the ROM voices by CC00:04B9
+(PLAY ALLOC, VOICE INIT, CLEAR, END, any error).
+
+#### 6. Synchronisation, stop paths, what ROM BASIC has to provide
+
+* **Sync:** all channels advance on the same tick. A PLAY statement queues all its channels in
+  one INT D2h AH=01h call, with the IRQ masked. Channels stay aligned only if their strings
+  have equal total length. An idle channel starts its new data at the next tick, while busy
+  channels continue their queues. Nothing realigns channels.
+* **Buffer full:** MF (default) busy-waits (no events). MB raises error 132. A chunk that can
+  never fit (ring smaller than the staged chunk) raises error 132 in both modes. The staged
+  chunk is at most about 63 bytes, so rings under about 64 bytes are risky.
+* **End of PLAY:** if any channel is MF, PLAY waits until every MF channel is empty and
+  silent, polling ROM events (INT C5h).
+* **Stop all (BIOS AH=02h, CEE0:0384)**, used by errors and by PLAY ALLOC re-allocation:
+  1. Disable the timer IRQs and reset the flags.
+  2. For each channel: read/queue 0, +13 = +1F = +14 = 0, FM TL = 7Fh, key off.
+  3. If the caller's **BL** is not 0, re-initialise as AH=0 does (clear W+100h-2FFh, channel
+     defaults, OPN register init, T120), without re-installing the vector. BASIC calls it
+     with AX = 0200h or 0201h and does not set BL, so whether this happens depends on
+     leftover register contents **[V]**.
+
+  BASIC always reloads voice 0 into FM ch 0-2 right afterwards (CC00:04B9 or 00AA/04AD).
+* **STOP key / STOP / CONT:** pause and resume (sections 3.9 and 4.5).
+* **CLEAR / END:** BASIC forgets the buffers. The music already queued keeps playing.
+* **RUN / NEW / LOAD / CHAIN:** only ON PLAY is reset. Music, allocation and voices continue.
+* **What the ROM BASIC emulation must provide:**
+  * The statement hook call at each statement start, with the trap check in it.
+  * The error hook before error processing and warnings.
+  * The function hook for PLAY(n).
+  * Event polling through INT 83h (for the STOP-key pause), INT C5h (for the PLAY wait).
+  * GOSUB frames compatible with RETURN.
+  * The variables [06E4], [06E6], [06EC], [06EE], [06F0], [06F2], [0700], [06D4], [1402],
+    [1404].
+
+  The 0768h trap/hook table is only a chain mechanism between extension ROMs. ROM BASIC does
+  nothing with it.
+
+#### 7. INT D2h function summary (as used by the BASIC part)
+
+The dispatcher is at CEE0:013D. AH=03h-0Fh and AH above 1Fh do nothing. All functions mask
+the board IRQ during the call. 10h and 17h return BX. The others preserve the registers.
+
+| AH | Inputs | Effect |
+|---|---|---|
+| 00 | ES = work segment | Full init (1.2), stores 0:05E0 |
+| 01 | ES:BX = {seg, 6 x {offset, count}} | Queue data, unpause, start the timers |
+| 02 | BL | Stop all; BL not 0 also re-inits |
+| 10 | AL = reg | BL = register value (chip for regs up to 20h, shadow above) |
+| 11 | AL = reg, BL = value | Write (27h: bits 7-6 only) |
+| 12 | AL = ch, BL = q | Gate (if at most 7) |
+| 13 | AL = ch, BH = note, BL = len | Start a note or rest immediately |
+| 14 | AL = ch, BL = len | Default length |
+| 15 | BL = tempo | Tempo |
+| 16 | AL = ch, ES:BX, DL = format | Load voice (+LFO on) |
+| 17 | AL = ch, BL = idx | BX = raw parameter |
+| 18 | AL = ch, BL = idx, DX = value | Set parameter, rewrite the voice, LFO on |
+| 19 | | Pause |
+| 1A | | Resume |
+| 1B / 1C | AL = ch | LFO on / off |
+| 1D | AL = ch, ES:BX = callback, DX = threshold \| 8000h | Queue callback |
+| 1E | AL = ch, BL = len | Extend the current note |
+| 1F | AL = ch, BL = level | Carrier TL = level |
+
+#### 8. Verified on the real ROM (OPN register logs and screens)
+
+These were found or confirmed by running the same programs on the real ROM BASIC with
+SOUND.ROM mapped (`pc-98 n88 basic rom` + `pc-98 sound bios=true`) and on the emulation,
+logging every write to ports 188h/18Ah.
+
+* **Stop with BL != 0 (section 6):** BASIC's error hook, its own-error path and PLAY ALLOC
+  (re-allocation) all reach INT D2h AH=02h with a non-zero BL, so the chip is initialised again
+  (CEE0:01F1: work area, channel defaults, register clear, T120) and then BASIC reloads voice 0.
+* **IRQ exit (CEE0:06C3):** the TL reset there (CEE0:0F08) uses the current-channel variable
+  `[D1]` instead of the loop counter. After the channel loops it is 6, so the auto-stop at the
+  end of the music writes only the key-offs (28h = 0/1/2 and the SSG volume/mixer writes).
+* **VOICE n,A% reload (CC00:07FE):** the loop keeps the channel in BX and the load helper at
+  0822 sets BX to the array offset (0). After a reload the loop continues with channel 1:
+  with all three FM channels on voice n the order is 0, 1, 1 and channel 2 keeps its voice.
+* **PLAY(n) function:** the tokeniser produces FF CFh (the function STATUS) followed by the name
+  PLAY for `STATUS PLAY(n)`, and that is what the function hook accepts (2.2). uruma waits for
+  the end of its music with `IF STATUS PLAY(0)<>0 THEN ...`. `PLAY(n)` alone stays an array.
+* **STOP key during PLAY's wait:** the event poll goes to E800:155E with `[1428]` = 0: no
+  "Break" message, back to "Ok", CONT gives "Can't continue". The music is stopped (BL = 0: no
+  re-init, no voice reload) and the allocation stays.
+* **The extension's own errors (132-134, CC00:1C88):** they go to the ON ERROR handler whenever
+  one is set and not active, also in direct mode (ERL = 65535).
+* **Installation with an auto-run line:** see "Sound board extension" in the main part: the
+  newer DISK BASIC modules contain their own copy of the option-ROM scan (gamepack1 module
+  1000:1F00: INT C6h DI=2Eh, then the CX != 0 case scans MSW4 bits 01/02/04/40/08/80/10/20
+  through far calls to C000h + n*200h).
+* Timing: T120 gives a tick of 10.368 ms (timer A NA from the tempo divider), timer B 8.352 ms;
+  a quarter note at T120 is 498 ms with the key-off at 7/8 (Q8 default 6).

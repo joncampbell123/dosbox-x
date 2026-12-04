@@ -8,6 +8,14 @@ Next version:
     BASIC module. Written from an analysis of the ROM (notes in N88-BASIC.md) and
     compared screen by screen with the real ROM. The new DBXBASIC command on drive Z:
     starts it from DOS in PC-98 mode.
+  - [AI] PC-98 N88-BASIC emulation: the PC-9801-26K sound board's BASIC extension
+    (PLAY ALLOC, PLAY with MML, PLAY ON/OFF/STOP, ON PLAY GOSUB, VOICE, VOICE COPY/
+    LFO/REG/INIT, STATUS PLAY) and the sound BIOS player behind it, driving the OPN
+    at 188h/18Ah. Active with "pc-98 sound bios=true", as on the real machine also
+    for DISK BASIC games whose module scans the option ROMs. Voices come from
+    SOUND.ROM when it is loaded, otherwise a built-in voice is used. The register
+    writes match the real ROM's. The BEL character now sounds the buzzer for 0.2 s
+    as the ROM does.
   - [AI] PC-98: new dosbox.conf option "pc-98 n88 basic rom" in [pc98]: path of a 96KB
     PC-98 ROM BIOS dump (E8000h-FFFFFh) whose N88-BASIC is run instead of the
     emulation when a booter jumps to N88 ROM BASIC, e.g. to compare the two.

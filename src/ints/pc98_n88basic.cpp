@@ -1135,6 +1135,7 @@ static void cs_pop(uint16_t frame) {
 
 static void warn_overflow(uint8_t code) {
 	if (rw(W_ONERROR) != 0 && !rb(W_INERR)) throw BasicError(code);
+	snd_error_hook();
 	ww(W_ERR,code);
 	ww(W_ERL,rw(W_CURLINE));
 	con_newline_if_needed();
@@ -1460,12 +1461,17 @@ static unsigned int function_cost(uint8_t fn) {
 	}
 }
 
+static int16_t snd_status_play(void);
+
 static Value function(uint8_t fn) {
 	cost(function_cost(fn));
 	auto arg_num = [](void) { expect('('); Value v = eval_num(); expect(')'); return v; };
 	auto arg_str = [](void) { expect('('); std::string s = eval_str(); expect(')'); return s; };
 
 	switch (fn) {
+		case 0x4F:	/* STATUS: only the sound extension's STATUS PLAY(n) (CC00:17AD) */
+			if (!snd_installed()) throw BasicError(E_FEATURE);
+			return Value::Int(snd_status_play());
 		case FN_ABS: { Value v = arg_num(); if (v.type == T_INT) return v.i == -32768 ? Value::Sng(32768.0L) : Value::Int((int16_t)std::abs(v.i)); v.f = fabsl(v.f); return v; }
 		case FN_SGN: { Value v = arg_num(); const long double x = v.num(); return Value::Int(x < 0 ? -1 : (x > 0 ? 1 : 0)); }
 		case FN_INT: { Value v = arg_num(); if (v.type == T_INT) return v; return make_float(floorl(v.f),v.type); }
@@ -1885,6 +1891,9 @@ template <class F> static bool scan_statements(uint16_t &line,uint16_t &pos,F fn
 static void stmt_print(bool printer);
 static void stmt_input(bool line_input);
 static void error_report(uint8_t code);
+static bool stmt_on_play(void);
+static bool snd_statement(void);
+static void snd_token(uint8_t c);
 static void stmt_list(bool printer);
 
 static void exec_statement(void);
@@ -2350,6 +2359,7 @@ static void stmt_def(void) {
 static bool stmt_on_trap(void);
 
 static void stmt_on(void) {
+	if (snd_installed() && stmt_on_play()) return;
 	if (stmt_on_trap()) return;
 	if (accept(TK_ERROR)) {
 		if (getb() != TK_GOTO) throw BasicError(E_SYNTAX);
@@ -2494,6 +2504,7 @@ static bool stop_key_trapped(void) {
 static void stmt_error(void) {
 	const int16_t n = eval_int();
 	if (n < 1 || n > 255) throw BasicError(E_ILLFUNC);
+	if (n >= 132 && n <= 134 && snd_allocated()) snd_error_raised = true;
 	throw BasicError((uint8_t)n);
 }
 
@@ -2698,6 +2709,219 @@ static void stmt_key(void) {
 	wb((uint16_t)(rec + 1),(uint8_t)s.size());
 	for (unsigned int i=0;i < 16;i++) wb((uint16_t)(rec + 2 + i),i < s.size() ? (uint8_t)s[i] : (uint8_t)' ');
 	con_draw_fkeys();
+}
+
+
+/* ---- the sound board ROM's BASIC extension: PLAY, VOICE, ON PLAY ---- */
+
+/* the program text at p holds the variable-name form of word ("PLAY" = 'P' 03h "LAY");
+ * a following type suffix is not looked at (as the ROM) */
+static bool name_is(uint16_t p,const char *word) {
+	const size_t n = strlen(word);
+	while (is_space(rb(p))) p++;
+	if (rb(p) != (uint8_t)word[0] || rb((uint16_t)(p + 1)) != n - 1) return false;
+	for (size_t i=1;i < n;i++) if (rb((uint16_t)(p + 1 + i)) != (uint8_t)word[i]) return false;
+	return true;
+}
+
+static uint16_t skip_name(uint16_t p) {
+	while (is_space(rb(p))) p++;
+	return (uint16_t)(p + 2 + rb((uint16_t)(p + 1)));
+}
+
+/* "=name;" in MML: an existing simple variable */
+static bool mml_lookup(const std::string &name,uint8_t type,Value &out) {
+	Name nm;
+	nm.letter = (uint8_t)name[0];
+	nm.rest = name.substr(1);
+	nm.type = type != 0 ? type : rb((uint16_t)(W_DEFTYPE + (nm.letter - 'A')));
+	const uint16_t key = find_simple(nm,nm.type,false);
+	if (key == 0) return false;
+	VarRef r;
+	r.seg = rw(W_VSEG);
+	r.off = (uint16_t)(key + 2 + padded(nm.rest.size()));
+	r.type = nm.type;
+	out = get_var(r);
+	return true;
+}
+
+/* events while PLAY waits for the music (INT C5h): the STOP key ends the program without a
+ * message and CONT is not possible (E800:155E with [1428] = 0); the music stops, the buffers
+ * and voices stay */
+static void play_poll(void) {
+	kb_pump();
+	if (stop_key_trapped()) return;
+	if (break_pending()) {
+		snd_break();
+		cont_ok = false;
+		throw BasicError(0xFE);
+	}
+}
+
+/* an argument of PLAY ALLOC is left out before these bytes (CC00:19BE) */
+static bool alloc_arg_empty(void) {
+	const uint8_t c = peek();
+	if (c == ',' || c == 0x00 || c == ':' || c == '#' || c == ';') return true;
+	if (c >= 0x80 && c != TK_FN && c != TK_NOT && c != TK_USR && c < 0xF0) return true;
+	return false;
+}
+
+static void stmt_play(void) {
+	snd_engaged();
+	tp = skip_name(tp);
+	if (at_end()) throw BasicError(E_SYNTAX);
+	if (accept(TK_ON)) { snd_play_switch(0); return; }
+	if (accept(TK_OFF)) { snd_play_switch(1); return; }
+	if (accept(TK_STOP)) { snd_play_switch(2); return; }
+	if (name_is(tp,"ALLOC")) {
+		tp = skip_name(tp);
+		std::vector<int> args;
+		for (;;) {
+			args.push_back(alloc_arg_empty() ? 0 : eval_int());
+			if (!accept(',')) break;
+			if (args.size() == 6) throw BasicError(E_SYNTAX);
+		}
+		snd_play_alloc(args);
+		return;
+	}
+	if (peek() == '#') {
+		/* PLAY #k: a one-digit constant 0-2 */
+		tp++;
+		const uint8_t d = getb();
+		if (d < 0x10 || d > 0x19) throw BasicError(E_SYNTAX);
+		if (d > 0x12) throw BasicError(E_ILLFUNC);
+		if (!accept(',')) throw BasicError(E_SYNTAX);
+		snd_play_mode(d - 0x10);
+	}
+	snd_play_begin(mml_lookup);
+	for (unsigned int ch=0;;ch++) {
+		if (ch == 6) throw BasicError(E_SYNTAX);
+		if (peek() != ',') {
+			const Value v = eval();
+			if (!v.is_str()) throw BasicError(E_TYPE);
+			snd_play_arg(ch,v.s);
+		}
+		if (!accept(',')) break;
+	}
+	snd_play_finish(play_poll);
+}
+
+/* VOICE n,A% / VOICE COPY n,A%: the array A% (named without parentheses) */
+static uint16_t voice_array_arg(void) {
+	expect(',');
+	if (!is_letter(peek())) throw BasicError(E_SYNTAX);
+	Name nm = parse_name();
+	if (peek() == '(' || peek() == '[') throw BasicError(E_SYNTAX);
+	const uint16_t d = find_array(nm);
+	if (d == 0) throw BasicError(E_SYNTAX);
+	if (arr_bytes(d) < 100) throw BasicError(E_ILLFUNC);
+	return arr_seg(d);
+}
+
+static void stmt_voice(void) {
+	snd_engaged();
+	tp = skip_name(tp);
+	snd_check_allocated();
+	if (at_end()) throw BasicError(E_SYNTAX);
+	if (accept(0x85)) {	/* COPY */
+		const int16_t n = eval_int();
+		if (n < 0 || n > 81) throw BasicError(E_ILLFUNC);
+		snd_voice_copy((unsigned int)n,voice_array_arg());
+		return;
+	}
+	if (name_is(tp,"LFO")) {
+		tp = skip_name(tp);
+		const int16_t ch = eval_int();
+		if (ch < 0 || ch > 6) throw BasicError(E_ILLFUNC);
+		static const int lo[6] = { 0,0,0,-128,-128,0 },hi[6] = { 5,255,0x3FFF,127,127,15 };
+		if (at_end()) throw BasicError(E_MISSING_OP);
+		for (unsigned int k=0;k < 6;k++) {
+			if (at_end()) break;
+			if (!accept(',')) throw BasicError(E_SYNTAX);
+			if (peek() == ',' || at_end()) continue;
+			const int16_t v = eval_int();
+			if (v < lo[k] || v > hi[k]) throw BasicError(E_ILLFUNC);
+			snd_voice_lfo((unsigned int)ch,k,v);
+		}
+		return;
+	}
+	if (name_is(tp,"REG")) {
+		tp = skip_name(tp);
+		const uint16_t r = (uint16_t)eval_int();
+		if (r > 255) throw BasicError(E_ILLFUNC);
+		expect(',');
+		const uint16_t v = (uint16_t)eval_int();
+		if (v > 255) throw BasicError(E_ILLFUNC);
+		snd_voice_reg((uint8_t)r,(uint8_t)v);
+		return;
+	}
+	if (name_is(tp,"INIT")) {
+		tp = skip_name(tp);
+		snd_voice_init();
+		return;
+	}
+	const int16_t n = eval_int();
+	if (n < 0 || n > 81) throw BasicError(E_ILLFUNC);
+	snd_voice_array((unsigned int)n,voice_array_arg());
+}
+
+/* STATUS PLAY(n) (CC00:17E5): bytes queued */
+static int16_t snd_status_play(void) {
+	if (!name_is(tp,"PLAY")) throw BasicError(E_SYNTAX);
+	tp = skip_name(tp);
+	expect('(');
+	const int16_t n = eval_int();
+	expect(')');
+	if (n == 7 || n == 8) throw BasicError(E_SYNTAX);
+	if (n > 8) throw BasicError(E_ILLFUNC);
+	return (int16_t)snd_queued(n);
+}
+
+/* a statement starting with a name: PLAY and VOICE belong to the extension */
+static bool snd_statement(void) {
+	if (name_is(tp,"PLAY")) { stmt_play(); return true; }
+	if (name_is(tp,"VOICE")) { stmt_voice(); return true; }
+	return false;
+}
+
+/* ON PLAY(n,m) GOSUB line (CC00:15A7) */
+static bool stmt_on_play(void) {
+	if (!name_is(tp,"PLAY")) return false;
+	uint16_t q = skip_name(tp);
+	while (is_space(rb(q))) q++;
+	if (rb(q) != '(') return false;
+	tp = (uint16_t)(q + 1);
+	const int16_t n = eval_int();
+	if (n > 8) throw BasicError(E_ILLFUNC);
+	expect(',');
+	const int16_t m = eval_int();
+	if (m < 0) throw BasicError(E_ILLFUNC);
+	expect(')');
+	if (getb() != TK_GOSUB) throw BasicError(E_SYNTAX);
+	const uint8_t c = peek();
+	if ((c == 0x0E && rw((uint16_t)(tp + 1)) == 0) || c == 0x10) {
+		tp += (c == 0x0E) ? 3 : 1;
+		snd_on_play(n,m,0,true);
+		return true;
+	}
+	snd_on_play(n,m,parse_line_target(),false);
+	return true;
+}
+
+/* ROM statements the extension acts on first (CC00:028B) */
+static void snd_token(uint8_t c) {
+	switch (c) {
+		case TK_ON: case TK_CLEAR: snd_engaged(); if (c == TK_CLEAR) snd_clear(); break;
+		case TK_END: snd_end(); break;
+		case TK_STOP: {
+			const uint8_t n = rb((uint16_t)(tp + 1));
+			if (n == 0 || n == ':') snd_stop_stmt();
+			break;
+		}
+		case TK_CONT: if (cont_ok) snd_cont(); break;
+		case TK_RUN: case TK_CHAIN: case TK_LOAD: case TK_NEW: snd_run(); break;
+		default: break;
+	}
 }
 
 static void stmt_beep(void) {
@@ -4583,8 +4807,15 @@ static void stmt_list(bool printer) {
 /* ---- error reporting ---- */
 
 static void error_report(uint8_t code) {
+	/* the sound extension: its own errors stop the sound here, any other error through
+	 * its error hook */
+	const bool own = snd_error_raised;
+	snd_error_raised = false;
+	const char *sm = NULL;
+	if (own) { snd_own_error(); sm = snd_error_message(code); }
+	else snd_error_hook();
 	con_newline_if_needed();
-	std::string m = error_message(code);
+	std::string m = sm != NULL ? sm : error_message(code);
 	if (running && rw(W_CURLINE) != 0xFFFF) {
 		char b[16];
 		snprintf(b,sizeof(b)," in %u",rw(W_CURLINE));
@@ -4612,9 +4843,11 @@ static void exec_statement(void) {
 				tp = save;
 			}
 		}
+		if (snd_installed() && snd_statement()) return;
 		do_let();
 		return;
 	}
+	if (snd_installed()) snd_token(c);
 	tp++;
 	switch (c) {
 		case '*':	/* a label at the start of a line */
@@ -4840,6 +5073,10 @@ static void execute(void) {
 						throw BasicError(0xFC);
 					}
 				}
+				if (snd_allocated()) {
+					const uint16_t h = snd_statement_start(!running);
+					if (h != 0) stmt_gosub_to(h,0x0080);	/* the ROM's frame has 0080h as the trap entry */
+				}
 				stmt_start = tp;
 				stmt_cstk = rw(W_CSTKPTR);
 				exec_statement();
@@ -4875,7 +5112,11 @@ static void execute(void) {
 			ww(W_ERL,running ? rw(W_CURLINE) : 0xFFFF);
 			if (running) ww(W_DOTLINE,rw(W_CURLINE));
 			err_line = cur_line; err_stmt = stmt_start; err_cstk = stmt_cstk;
-			if (rw(W_ONERROR) != 0 && !rb(W_INERR) && running) {
+			if (!snd_error_raised) snd_error_hook();
+			/* the sound extension's own errors go to ON ERROR in direct mode too */
+			if (rw(W_ONERROR) != 0 && !rb(W_INERR) && (running || snd_error_raised)) {
+				snd_error_raised = false;
+				running = true;
 				wb(W_INERR,1);
 				ww(W_CSTKPTR,stmt_cstk);
 				const uint16_t p = rw(W_ONERROR);
@@ -5074,6 +5315,7 @@ static void ask_files(bool ask,int preset = -1) {
 }
 
 void run(const std::string &program) {
+	snd_shutdown();
 	con_init(true);
 	new_program();
 
@@ -5091,11 +5333,21 @@ void run(const std::string &program) {
 	gfx_init();
 	sign_on();
 	mem_writeb(0x5C0,IO_ReadB(0x31));
+	std::string autorun;
 	if (have_id && (mem_readb(0x5C0) & 2)) {
-		std::string line((const char*)id + 2,254);
-		while (!line.empty() && (line.back() == ' ' || line.back() == 0)) line.pop_back();
-		const size_t z = line.find('\0');
-		if (z != std::string::npos) line.resize(z);
+		autorun.assign((const char*)id + 2,254);
+		while (!autorun.empty() && (autorun.back() == ' ' || autorun.back() == 0)) autorun.pop_back();
+		const size_t z = autorun.find('\0');
+		if (z != std::string::npos) autorun.resize(z);
+	}
+	/* the option ROM scan (memory switch 4 bit 3 = the sound board's ROM with its BASIC
+	 * extension). The ROM does it only without an auto-run line (E800:0242); with one, the
+	 * newer DISK BASIC modules (FFFFh at 1200:0002, as tested at E800:01D7) do their own scan
+	 * before the line runs (e.g. gamepack1's module at 1000:1F00), the older ones do not */
+	const bool module_scan = st.disk && mem_readw(0x12002) == 0xFFFF;
+	if ((autorun.empty() || module_scan) && (mem_readb(0xA3FEE) & 0x08)) snd_install();
+	{
+		const std::string &line = autorun;
 		if (!line.empty()) {
 			try {
 				run_direct(line);
