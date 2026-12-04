@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98 BOOT: the disk equipment word (055Ch) no longer marks the floppy drives
+    as hard disk units (bits 8-11). Booters that probe a hard disk for those bits
+    (anotgen, gaiflame) hung in a loading loop.
   - [AI] PC-98: INT 18h AH=42h as in a PC-9821 BIOS ROM: with INT 18h AH=30h/31h (0597h
     bit 7) CH=00h switches to 640x480 and other values back through AH=30h; only the
     first display partition (PRAM 0-3, 400 or 200 lines) is written; the odd raster

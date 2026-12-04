@@ -3525,7 +3525,10 @@ public:
 
                 for (i=0;i < 2;i++) {
                     if (imageDiskList[i] != NULL) {
-                        disk_equip |= (0x0111u << i); /* 320KB[15:12] 1MB[11:8] 640KB[7:4] unit[1:0] */
+                        /* 1MB FD units [3:0], 640KB FD units [7:4]. Bits [11:8] are the hard disk units
+                         * (SASI/IDE, DA 80h-83h): N88-BASIC's DISK BASIC counts them as hard disks, and booters
+                         * (anotgen, gaiflame) probe a hard disk for every bit set there */
+                        disk_equip |= (0x0011u << i);
                         disk_equip_144 |= (1u << i);
                     }
                 }
