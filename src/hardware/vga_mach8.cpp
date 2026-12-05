@@ -31,12 +31,13 @@
  *   (76EEh, 6EEEh/72EEh), configuration status 12EEh/16EEh
  * - CRTC shadow sets and their locks (5AEEh, 46EEh), as the ATI Graphics Ultra BIOS and the ATI drivers use them
  * - ATI extended drawing engine (DP_CONFIG CEEEh, blits, spans, lines, patterns), see "ATI extended engine" below
- * Not yet: 4bpp modes, polygon fill mode, 8514/A interrupts. See MACH8-TODO.md.
+ * See MACH8-TODO.md.
  *
  * ATI Mach32 (ATI 68800-3, machine=svga_ati_mach32) is done here as well: the same engine, but one memory for the VGA and
  * the accelerator (the VGA memory, 1-4MB), the Mach32 configuration registers, the linear memory aperture (MEM_CFG
- * 5EEEh), the hardware cursor, the ATI68875 DAC registers and the ROM BIOS services 64h-70h. 8, 16 and 24 bpp: the
- * engine draws 16-bit pixels in 16 bpp, 24 bpp is drawn as 8 bpp by the driver.
+ * 5EEEh), the hardware cursor, the ATI68875 DAC registers and the ROM BIOS services 64h-70h. 4, 8, 16 and 24 bpp: the
+ * engine draws two pixels per byte in 4 bpp (in the order of Mach32_Packed4Byte) and 16-bit pixels in 16 bpp, 24 bpp is
+ * drawn as 8 bpp by the driver.
  * Reference: "ATI Programmer's Guide to the Mach32 Registers" (REG688000-15). See MACH32-TODO.md. */
 
 #include "dosbox.h"
@@ -137,6 +138,7 @@ bool mach8_bus8 = false; /* "ati mach8 bus width" = 8 */
 uint8_t mach8_planes = 0xFF;
 uint8_t mach8_bank_shift = 0; /* 4: PLANE_SELECT = 1 in SKIP1 */
 uint8_t mach8_pixel_bytes = 1; /* bytes per pixel the engine draws: 2 in the Mach32's 16 bpp modes */
+bool mach8_packed4 = false; /* the Mach32 engine draws 4 bpp, two pixels per byte (Mach32_Packed4Byte) */
 /* Mach32 MEM_BNDRY with MEM_BNDRY_ENA: the accelerator does not write below the boundary, host address of the boundary in
  * the memory (0 = anywhere), and the VGA not at or above it (byte offset in the memory, ~0 = anywhere) */
 uintptr_t mach32_accel_write_low = 0;
@@ -217,10 +219,9 @@ static unsigned int Mach8_VertValue(const Mach8CRTC &c,uint16_t reg) {
 	return (m * ((reg >> 3u) & 0x1FFu)) + (reg & (yc == 0u ? 1u : (yc == 1u ? 3u : 7u))) + 1u;
 }
 
-/* Mach32 display pixel depth from EXT_GE_CONFIG bits 4-5: 4, 8, 16 or 24 bpp. The 4 bpp modes are not done, they are
- * shown as 8 bpp. */
+/* Mach32 display pixel depth from EXT_GE_CONFIG bits 4-5: 4, 8, 16 or 24 bpp */
 static unsigned int Mach32_DisplayDepth(void) {
-	static const unsigned int depth[4] = { 8, 8, 16, 24 };
+	static const unsigned int depth[4] = { 4, 8, 16, 24 };
 	return mach32 ? depth[(mach8.ext_ge_config >> 4u) & 3u] : 8u;
 }
 
@@ -233,6 +234,11 @@ static unsigned int Mach32_DisplayBytes(void) {
 	}
 }
 
+/* For vga_draw.cpp: the Mach32 shows 4 bpp, two pixels per byte (Mach32_Packed4Byte) */
+bool Mach32_Packed4Display(void) {
+	return Mach8_DisplayActive() && Mach32_DisplayDepth() == 4u;
+}
+
 /* For vga_draw.cpp and vga_ati.cpp: the Mach32 shows 16 or 24 bpp. EXT_GE_CONFIG has the format. */
 bool Mach32_HighColorDisplay(uint16_t &ext_ge_config) {
 	ext_ge_config = mach8.ext_ge_config;
@@ -241,7 +247,8 @@ bool Mach32_HighColorDisplay(uint16_t &ext_ge_config) {
 
 /* Bytes per scan line of the display. CRT_PITCH counts 8 pixels in every depth. */
 static unsigned int Mach8_DisplayPitch(void) {
-	return (mach8.crt_pitch ? mach8.crt_pitch : 128u) * 8u * Mach32_DisplayBytes(); /* writing 4AE8h resets it to 1024 pixels */
+	const unsigned int pixels = (mach8.crt_pitch ? mach8.crt_pitch : 128u) * 8u; /* writing 4AE8h resets it to 1024 pixels */
+	return (Mach32_DisplayDepth() == 4u) ? (pixels / 2u) : (pixels * Mach32_DisplayBytes());
 }
 
 /* Display timing for VGA_SetupDrawing, in character clocks (8 pixels) and scan lines */
@@ -317,6 +324,11 @@ static unsigned int Mach32_EngineBytes(void) {
 	return (mach32 && ((mach8.ext_ge_config >> 4u) & 3u) == 2u) ? 2u : 1u;
 }
 
+/* Mach32 engine in 4 bpp (EXT_GE_CONFIG bits 4-5 = 0): two pixels per byte */
+static bool Mach32_EnginePacked4(void) {
+	return mach32 && ((mach8.ext_ge_config >> 4u) & 3u) == 0u;
+}
+
 /* MEM_BNDRY (Mach32 register guide page 9-74): bits 0-3 the boundary in 256KB pages, bit 4 enables it. Writes of the
  * VGA through the 64KB window at or above it and writes of the accelerator below it are dropped, the aperture can write
  * anywhere. */
@@ -337,13 +349,14 @@ static void Mach32_UpdateBoundary(void) {
 static void Mach8_UpdateEngine(void) {
 	const uint32_t size = Mach8_MemSize();
 	const uint32_t off = (mach8.ge_offset * 4u) & (size - 1u);
-	mach8_planes = Mach8_FourPlanes() ? 0x0Fu : 0xFFu;
+	mach8_packed4 = Mach32_EnginePacked4();
+	mach8_planes = (Mach8_FourPlanes() || mach8_packed4) ? 0x0Fu : 0xFFu;
 	mach8_bank_shift = (Mach8_Skip1Engine() && (mach8.mem_cntl & 0x10u)) ? 4u : 0u;
 	XGA_SetMemory(Mach8_Mem() + off,size - off);
 	vga.s3.xga_screen_width = (mach8.ge_pitch ? mach8.ge_pitch : 128u) * 8u; /* in pixels */
 	mach8_pixel_bytes = (uint8_t)Mach32_EngineBytes();
 	Mach32_UpdateBoundary();
-	vga.s3.xga_color_mode = (mach8_pixel_bytes == 2u) ? M_LIN16 : M_LIN8;
+	vga.s3.xga_color_mode = (mach8_pixel_bytes == 2u) ? M_LIN16 : (mach8_packed4 ? M_LIN4 : M_LIN8);
 }
 
 /* Mach32 16 bpp destination compare (DEST_CMP_FN bits 6-8 blue, 9-11 green, 12-14 red, Mach32 register guide page 9-50):
@@ -678,6 +691,10 @@ void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width,uint32_t (*rgb)(u
 			case 1: line[x] = col[1]; break;
 			case 3:
 				if (direct) line[x] ^= inv;
+				else if (Mach32_DisplayDepth() == 4u) { /* the palette index of the 4 bpp pixel, inverted */
+					const unsigned int b = vga.draw.linear_base[(vidstart + Mach32_Packed4Byte(x)) & vga.draw.linear_mask];
+					line[x] = vga.dac.xlat32[(((x & 1u) ? (b >> 4u) : b) & 0x0Fu) ^ 0x0Fu];
+				}
 				else line[x] = vga.dac.xlat32[vga.draw.linear_base[(vidstart + x * Mach32_DisplayBytes()) & vga.draw.linear_mask] ^ 0xFFu];
 				break;
 			default: break;
@@ -939,10 +956,20 @@ static inline int Mach8_Signed12(uint16_t v) {
 	return (v & 0x800u) ? ((int)(v & 0xFFFu) - 0x1000) : (int)(v & 0xFFFu);
 }
 
-/* byte address of a pixel; the GE offset counts 4 bytes in every depth */
-static inline bool Mach8_Address(int x,int y,uint32_t &addr) {
+/* byte address of a pixel and the shift of its bits in that byte (the 512KB banks, or the nibble in 4 bpp); the GE
+ * offset counts 4 bytes in every depth */
+static inline bool Mach8_Address(int x,int y,uint32_t &addr,unsigned int &sh) {
 	if (x < 0 || y < 0) return false;
-	const uint32_t a = (((uint32_t)y * (uint32_t)vga.s3.xga_screen_width) + (uint32_t)x) * mach8_pixel_bytes + (mach8.ge_offset * 4u);
+	const uint32_t p = ((uint32_t)y * (uint32_t)vga.s3.xga_screen_width) + (uint32_t)x;
+	uint32_t a;
+	if (mach8_packed4) {
+		a = Mach32_Packed4Byte(p) + (mach8.ge_offset * 4u);
+		sh = (p & 1u) ? 4u : 0u;
+	}
+	else {
+		a = p * mach8_pixel_bytes + (mach8.ge_offset * 4u);
+		sh = mach8_bank_shift;
+	}
 	if (a + mach8_pixel_bytes > Mach8_MemSize()) return false;
 	addr = a;
 	return true;
@@ -953,15 +980,16 @@ static inline unsigned int Mach8_PixMask(void) {
 	return (mach8_pixel_bytes == 2u) ? 0xFFFFu : mach8_planes;
 }
 
-static inline unsigned int Mach8_ReadPixel(uint32_t a) {
+static inline unsigned int Mach8_ReadPixel(uint32_t a,unsigned int sh) {
 	const uint8_t *mem = Mach8_Mem();
 	if (mach8_pixel_bytes == 2u) return mem[a] | ((unsigned int)mem[a+1u] << 8u);
-	return (mem[a] >> mach8_bank_shift) & mach8_planes;
+	return (mem[a] >> sh) & mach8_planes;
 }
 
 static inline unsigned int Mach8_GetPixel(int x,int y) {
 	uint32_t a;
-	return Mach8_Address(x,y,a) ? Mach8_ReadPixel(a) : 0u;
+	unsigned int sh;
+	return Mach8_Address(x,y,a,sh) ? Mach8_ReadPixel(a,sh) : 0u;
 }
 
 static inline unsigned int Mach8_FgSrc(void) { return (mach8.dp_config >> 13u) & 7u; }
@@ -1040,7 +1068,8 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	if (Mach8_PolyFill() && !m8op.fill) return true;
 
 	uint32_t a;
-	if (!Mach8_Address(x,y,a)) return true;
+	unsigned int sh;
+	if (!Mach8_Address(x,y,a,sh)) return true;
 
 	unsigned int c = 0;
 	switch (fg ? Mach8_FgSrc() : Mach8_BgSrc()) {
@@ -1058,7 +1087,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 
 	uint8_t *mem = Mach8_Mem();
 	if ((uintptr_t)(mem + a) < mach32_accel_write_low) return true; /* Mach32: below the memory boundary */
-	const unsigned int dst = Mach8_ReadPixel(a);
+	const unsigned int dst = Mach8_ReadPixel(a,sh);
 	const unsigned int wm = *m8r.writemask & pm;
 
 	if (mach8_pixel_bytes == 2u) {
@@ -1085,7 +1114,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		mem[a] = (uint8_t)v;
 		mem[a+1u] = (uint8_t)(v >> 8u);
 	}
-	else mem[a] = (uint8_t)((mem[a] & ~(wm << mach8_bank_shift)) | ((r & wm) << mach8_bank_shift));
+	else mem[a] = (uint8_t)((mem[a] & ~(wm << sh)) | ((r & wm) << sh));
 	return true;
 }
 
@@ -1638,7 +1667,7 @@ static const Mach32Mode mach32_modes[4] = {
 	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8 },
 };
 
-/* the deepest mode the Query offers: 8, 16 and 24 bpp are done (4 bpp is not) */
+/* the deepest mode the Query offers; a mode that fits only in 4 bpp is offered with depth 4 */
 static const unsigned int mach32_max_emulated_depth = 24;
 
 static std::vector<uint16_t> m32_out; /* register writes for the ROM code: port, value, ... */
@@ -1692,7 +1721,6 @@ static bool Mach32_LoadShadowSet(uint8_t al,uint8_t ah,uint16_t bx) {
 	static const unsigned int depths[4] = { 4, 8, 16, 24 };
 	const unsigned int depth = depths[width];
 	const unsigned int bytes_x4 = (depth == 24u) ? ((ah & 0x40u) ? 16u : 12u) : depth / 2u;
-	if (depth < 8u) return false; /* 4 bpp not done */
 
 	const Mach32Mode *m1 = &mach32_modes[0],*m2 = &mach32_modes[2];
 	unsigned int set = 0;
@@ -1751,7 +1779,7 @@ static const unsigned int mach32_query_header = 0x19,mach32_query_modesize = 0x2
 
 static unsigned int Mach32_QueryModes(void) {
 	unsigned int n = 0;
-	for (const Mach32Mode &m : mach32_modes) if (Mach32_ModeFits(m,4u)) n++;
+	for (const Mach32Mode &m : mach32_modes) if (Mach32_ModeFits(m,2u)) n++; /* the modes that fit in 4 bpp */
 	return n;
 }
 
@@ -1789,12 +1817,12 @@ static bool Mach32_Query(void) {
 			q[0x18] = 0xCF;
 			unsigned int o = mach32_query_header;
 			for (const Mach32Mode &m : mach32_modes) {
-				if (!Mach32_ModeFits(m,4u)) continue;
+				if (!Mach32_ModeFits(m,2u)) continue;
 				q[o+0x00] = (uint8_t)m.width; q[o+0x01] = (uint8_t)(m.width >> 8u);
 				q[o+0x02] = (uint8_t)m.height; q[o+0x03] = (uint8_t)(m.height >> 8u);
 				unsigned int d = m.max_depth;
 				if (d > mach32_max_emulated_depth) d = mach32_max_emulated_depth;
-				while (d > 8u && !Mach32_ModeFits(m,d == 24u ? 12u : d / 2u)) d = (d == 24u) ? 16u : 8u;
+				while (d > 4u && !Mach32_ModeFits(m,d == 24u ? 12u : d / 2u)) d = (d == 24u) ? 16u : (d / 2u);
 				q[o+0x04] = (uint8_t)d;
 				q[o+0x0A] = m.clock_sel;
 				q[o+0x0C] = m.h_total;

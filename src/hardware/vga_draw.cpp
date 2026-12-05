@@ -1318,6 +1318,21 @@ static uint32_t Mach32_OutputRGB(uint8_t r,uint8_t g,uint8_t b) {
 #endif
 }
 
+/* Mach32 4 bpp: two pixels per byte in the order of Mach32_Packed4Byte, through the palette */
+bool Mach32_Packed4Display(void);
+
+static uint8_t * VGA_Draw_Mach32_LIN4_Line(Bitu vidstart, Bitu /*line*/) {
+    uint32_t *out = (uint32_t*)TempLine;
+    const uint8_t *mem = vga.draw.linear_base;
+    const Bitu mask = vga.draw.linear_mask;
+    for (Bitu i=0;i < vga.draw.width;i++) {
+        const uint8_t b = mem[(vidstart + Mach32_Packed4Byte((uint32_t)i)) & mask];
+        out[i] = vga.dac.xlat32[(i & 1u) ? (b >> 4u) : (b & 0x0Fu)];
+    }
+    Mach32_DrawCursor(out, vidstart, vga.draw.width, Mach32_OutputRGB);
+    return TempLine;
+}
+
 static uint8_t * VGA_Draw_Mach32_LIN8_Line(Bitu vidstart, Bitu line) {
     uint8_t *r = VGA_Draw_Xlat32_Linear_Line(vidstart, line);
     Mach32_DrawCursor((uint32_t*)r, vidstart, vga.draw.width, Mach32_OutputRGB);
@@ -7574,7 +7589,8 @@ void VGA_ActivateHardwareCursor(void) {
 
 	/* ATI Mach8/Mach32 display: line functions with the Mach32 formats and cursor */
 	if (Mach8_DisplayActive()) {
-		VGA_DrawLine = (vga.mode == M_LIN32) ? VGA_Draw_Mach32_HighColor_Line : VGA_Draw_Mach32_LIN8_Line;
+		if (vga.mode == M_LIN32) VGA_DrawLine = VGA_Draw_Mach32_HighColor_Line;
+		else VGA_DrawLine = Mach32_Packed4Display() ? VGA_Draw_Mach32_LIN4_Line : VGA_Draw_Mach32_LIN8_Line;
 		return;
 	}
 
@@ -9186,6 +9202,7 @@ void POD_Save_VGA_Draw( std::ostream& stream )
 	else if( VGA_DrawLine == VGA_Draw_3270_2BPP_Line ) drawline_idx = 19;
 	else if( VGA_DrawLine == VGA_Draw_Mach32_LIN8_Line ) drawline_idx = 20;
 	else if( VGA_DrawLine == VGA_Draw_Mach32_HighColor_Line ) drawline_idx = 21;
+	else if( VGA_DrawLine == VGA_Draw_Mach32_LIN4_Line ) drawline_idx = 22;
 
 	//**********************************************
 	//**********************************************
@@ -9339,5 +9356,6 @@ void POD_Load_VGA_Draw( std::istream& stream )
 		case 19: VGA_DrawLine = VGA_Draw_3270_2BPP_Line; break;
 		case 20: VGA_DrawLine = VGA_Draw_Mach32_LIN8_Line; break;
 		case 21: VGA_DrawLine = VGA_Draw_Mach32_HighColor_Line; break;
+		case 22: VGA_DrawLine = VGA_Draw_Mach32_LIN4_Line; break;
 	}
 }

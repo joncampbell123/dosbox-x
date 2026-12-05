@@ -930,6 +930,12 @@ extern uint8_t mach8_bank_shift; /* 4 while the engine works on bank 1 of the 51
 extern uintptr_t mach32_accel_write_low; /* Mach32 MEM_BNDRY: the accelerator writes from this host address up (0: anywhere) */
 extern uint32_t mach32_vga_write_limit; /* Mach32 MEM_BNDRY: the VGA writes below this memory offset (~0: anywhere) */
 extern uint8_t mach8_pixel_bytes; /* bytes per pixel the Mach8/Mach32 engine draws: 1, or 2 in 16 bpp */
+extern bool mach8_packed4; /* the Mach32 engine draws 4 bpp, two pixels per byte */
+/* Mach32 4 bpp: byte offset of pixel p as the CPU sees the memory. Each dword holds 8 pixels, bytes 0-3 pixels 0-1, 4-5,
+ * 2-3, 6-7, the even pixel in bits 0-3 (as 86Box's Mach32 aperture; the glyph cache 31MACH.DRV writes agrees). */
+static inline uint32_t Mach32_Packed4Byte(uint32_t p) {
+	return ((p >> 3u) << 2u) | ((0x3120u >> (((p >> 1u) & 3u) * 4u)) & 3u);
+}
 bool Mach32_Compare16(unsigned int dst,unsigned int cmp,unsigned int wm); /* 16 bpp destination compare, true: no write */
 bool XGA_HostDataPending(void); /* an 8514/A command waits for PIX_TRANS writes or reads */
 /* save state: 8514/A engine state outside of XGAStatus, and pixels waiting to be read through PIX_TRANS */

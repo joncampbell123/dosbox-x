@@ -463,6 +463,8 @@ static inline uint32_t XGA_MemSize(void) {
 static inline uint32_t XGA_ReadMask(void) {
 	if (xga_mem_base != NULL && XGA_COLOR_MODE == M_LIN8)
 		return ((xga.readmask & 0xFEu) >> 1u) | ((xga.readmask & 0x01u) << 7u);
+	if (xga_mem_base != NULL && XGA_COLOR_MODE == M_LIN4) /* the Mach32's 4 bpp: the same rotation on 4 planes */
+		return ((xga.readmask & 0x0Eu) >> 1u) | ((xga.readmask & 0x01u) << 3u);
 	return xga.readmask;
 }
 
@@ -472,11 +474,12 @@ bool xga_inside_scissor = false;
  * saved within a row of a polygon fill with host data. */
 static bool xga_poly_fill = false;
 
-/* ATI Mach8/Mach32 pixel write at byte address a: 8 bpp (planes, the 512KB banks) or the Mach32's 16 bpp */
-static void XGA_Mach8Point(uint8_t * const mem,const uint32_t a,const Bitu c) {
+/* ATI Mach8/Mach32 pixel write at byte address a: 8 bpp (planes, the 512KB banks), the Mach32's 16 bpp, or its 4 bpp with
+ * the pixel at bit shift sh4 (0 for the even pixel of a byte, 4 for the odd one) */
+static void XGA_Mach8Point(uint8_t * const mem,const uint32_t a,const Bitu c,const unsigned int sh4=0) {
 	const bool w16 = mach8_pixel_bytes == 2u;
 	if ((uintptr_t)(mem + a) < mach32_accel_write_low) return; /* Mach32: below the memory boundary (MEM_BNDRY) */
-	const unsigned int sh = w16 ? 0u : mach8_bank_shift; /* 512KB SKIP1: the bank PLANE_SELECT picks */
+	const unsigned int sh = w16 ? 0u : (mach8_packed4 ? sh4 : mach8_bank_shift); /* 512KB SKIP1: the bank PLANE_SELECT picks */
 	const unsigned int pm = w16 ? 0xFFFFu : mach8_planes;
 	unsigned int wm = (unsigned int)xga.writemask & pm;
 	unsigned int cur = w16 ? (mem[a] | ((unsigned int)mem[a+1u] << 8u)) : mem[a];
@@ -556,7 +559,8 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			{
 				uint8_t shf = ((memaddr^1u)&1u)*4u;
 				if (GCC_UNLIKELY((memaddr/2) >= memsize)) break;
-				mem[memaddr/2] = (mem[memaddr/2] & (0xF0 >> shf)) + ((c&0xF) << shf);
+				if (xga_mem_base != NULL) XGA_Mach8Point(mem,Mach32_Packed4Byte(memaddr),c,shf ^ 4u); /* Mach32 4 bpp */
+				else mem[memaddr/2] = (mem[memaddr/2] & (0xF0 >> shf)) + ((c&0xF) << shf);
 			}
 			break;
 		case M_LIN8:
@@ -611,6 +615,7 @@ Bitu XGA_GetPoint(Bitu x, Bitu y) {
 	switch(XGA_COLOR_MODE) {
 		case M_LIN4:
 			if (GCC_UNLIKELY((memaddr/2) >= memsize)) break;
+			if (xga_mem_base != NULL) return (mem[Mach32_Packed4Byte(memaddr)] >> ((memaddr&1)*4)) & 0xF; /* Mach32 4 bpp */
 			return (mem[memaddr/2] >> (((memaddr&1)^1)*4)) & 0xF;
 		case M_LIN8:
 			if (GCC_UNLIKELY(memaddr >= memsize)) break;
