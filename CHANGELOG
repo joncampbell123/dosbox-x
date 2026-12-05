@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ATI Mach32: 16 bpp (555, 565, 655, 664) and 24 bpp (3 or 4 bytes, RGB
+    or BGR) modes: display, hardware cursor, BIOS mode set (C000:0064h) and
+    Query, and the drawing engine with 16-bit pixels. ATI's Windows 3.1 driver
+    runs in 16 bpp up to 1024x768 and 24 bpp up to 800x600.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

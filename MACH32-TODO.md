@@ -53,16 +53,31 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
 
 ## Stage 2: 16 and 24 bpp
 
-- [ ] Display: EXT_GE_CONFIG pixel width (and the -6's separate display width, not on the -3),
-      16 bpp formats 555/565/655/664, 24 bpp in 3 or 4 bytes, RGB/BGR. M_LIN15/16/24/32 from
-      DetermineMode_ATI while the accelerator is shown; the cursor in those modes (CURSOR_COLOR_0/1 =
-      blue, EXT_CURSOR_COLOR_0/1 = green, red)
-- [ ] Drawing engine with 16-bit pixels (vga_mach8.cpp extended engine and the 8514/A engine in
-      vga_xga.cpp, which keeps one byte per pixel for the Mach8): colors, masks, DP_CONFIG DATA_WIDTH
-      and LSB_FIRST, the three compare functions of DEST_CMP_FN. 24 bpp drawing: the driver draws with
-      8 bpp at 3 times the width (to check)
-- [ ] Then the Query DAC support byte (18h) and the mode tables' maximum depth: now 10h (a reserved bit,
-      so that the driver does not take 16 and 24 bpp from the DAC type) and 8
+- [x] Display: EXT_GE_CONFIG pixel width, 16 bpp formats 555/565/655/664, 24 bpp in 3 or 4 bytes,
+      RGB/BGR. While the accelerator shows 16 or 24 bpp, vga.mode is M_LIN32 and a line function of
+      its own (vga_draw.cpp) converts every format to the 32 bpp output; CRT_PITCH counts 8 pixels in
+      every depth (an assumption, the guide does not say for 24 bpp). The cursor in those modes:
+      CURSOR_COLOR_0/1 blue, EXT_CURSOR_COLOR_0/1 green and red, "invert" inverts R, G and B.
+      BIOS 64h sets 16 and 24 bpp (EXT_GE_CONFIG, 8-bit DAC), 4 bpp still fails. Test: M32HC
+      (scratch, Open Watcom): sets 640x480 in each format through 64h/68h/70h, draws R/G/B/gray ramps
+      through the aperture (INT 15h AH=87h) and a cursor with the four pixel values; all eight
+      formats checked pixel by pixel. The -6's separate display width (bit 11) is not on the -3.
+- [x] Drawing engine with 16-bit pixels: EXT_GE_CONFIG 16 bpp makes the engine draw 2 bytes per
+      pixel (mach8_pixel_bytes; the 8514/A engine in vga_xga.cpp runs as M_LIN16 then, the GE offset
+      still counts 4 bytes, the pitch 8 pixels). 16-bit colors and masks, host color data one pixel
+      per word (DP_CONFIG LSB_FIRST: low byte first, else high byte first), color reads 2 bytes per
+      pixel, polygon fill and monochrome sources on all 16 planes, logical mixes only, and the three
+      compare functions of DEST_CMP_FN on R, G, B (in both engines). Not checked against hardware:
+      the byte order without LSB_FIRST, the color pattern as 16 two-byte pixels, the 8514/A PIX_CNTL
+      compare being replaced by DEST_CMP_FN in 16 bpp. The 8514/A read command stays 8 bpp only.
+- [x] 24 bpp drawing: checked, 31MACH.DRV draws 24 bpp with the engine at 8 bpp (it stays there,
+      EXT_GE_CONFIG 24 bpp does not change the engine)
+- [x] Query: DAC support byte (18h) CFh (all 16 bpp formats, 24 bpp in 3 and 4 bytes), mode table
+      depths up to 24 (as appendix D allows for the mode and as the memory fits). Tested in Windows
+      3.1 (SYSTEM.INI [display] bpp=16 or 24, Five6Five=0 for 555, the driver's default is 565):
+      640x480, 800x600, 1024x768 in 16 bpp (555 and 565), 640x480 and 800x600 in 24 bpp; Program
+      Manager, Paintbrush (filled rectangle, ellipse, line), full-screen MS-DOS prompt and back.
+      Program Manager warns about memory for icons at 16 bpp with this many groups (GDI heap).
 
 ## Later
 
