@@ -7350,13 +7350,11 @@ Table            [Programmable key setting data buffer structure]
                         }
                         mem_writeb(dst+0x04+id,(uint8_t)count);
                     }
-                    /* +0Ch-0Fh: logical drives on 1MB FD, 640KB FD, SASI/IDE HD and SCSI HD */
+                    /* +0Ch-0Eh: logical drives on 1MB FD, 640KB FD and SASI/IDE HD, from the
+                     * counts made at boot (0060:00ACh-00AEh), +0Fh: SCSI HD */
+                    for (unsigned int i=0;i < 3;i++) mem_writeb(dst+0x0C+i,real_readb(0x60,0xAC+i));
                     for (unsigned int i=0;i < 0x10;i++) {
-                        const uint8_t daua = real_readb(0x60,0x6C+i) & 0xF0;
-                        if (daua == 0x90) mem_writeb(dst+0x0C,mem_readb(dst+0x0C)+1); /* 1MB FD */
-                        else if (daua == 0x70) mem_writeb(dst+0x0D,mem_readb(dst+0x0D)+1); /* 640KB FD */
-                        else if (daua == 0x80) mem_writeb(dst+0x0E,mem_readb(dst+0x0E)+1); /* SASI/IDE HD */
-                        else if (daua == 0xA0) mem_writeb(dst+0x0F,mem_readb(dst+0x0F)+1); /* SCSI HD */
+                        if ((real_readb(0x60,0x6C+i) & 0xF0) == 0xA0) mem_writeb(dst+0x0F,mem_readb(dst+0x0F)+1);
                     }
                 }
                 else if (reg_ax == 0x0001) { /* copy of the console work area 0060:0106h-011Fh */

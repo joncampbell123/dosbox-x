@@ -5494,8 +5494,23 @@ public:
 			real_writeb(0x60,0x37,mem_readb(0x501));	/* copy of the BIOS machine flags */
 			real_writeb(0x60,0x38,0x00);	/* one logical drive per physical drive */
 			real_writeb(0x60,0x13B,0x00);
-			real_writeb(0x60,0x68,mem_readb(0xA3FE2));	/* RS-232C mode: memory switch 1 */
-			real_writeb(0x60,0x69,mem_readb(0xA3FE6));	/* RS-232C speed: memory switch 2 */
+			real_writeb(0x60,0x36,mem_readb(0x500));	/* copy of the BIOS machine flags (0:0500h) */
+			/* copies of the memory switches: 1-4 at 0068h-006Bh, 5-7 at 008Dh-008Fh
+			 * (0068h/0069h are the RS-232C mode and speed) */
+			for (unsigned int i=0;i < 4;i++) real_writeb(0x60,0x68+i,mem_readb(0xA3FE2+(i*4u)));
+			for (unsigned int i=0;i < 3;i++) real_writeb(0x60,0x8D+i,mem_readb(0xA3FF2+(i*4u)));
+			/* logical drives on 1MB FD, 640KB FD and SASI/IDE HD, counted from the DA/UA list
+			 * (INT DCh CL=80h returns them at +0Ch-0Eh) */
+			{
+				uint8_t count[3] = {0,0,0};
+				for (unsigned int i=0;i < 0x10;i++) {
+					const uint8_t da = real_readb(0x60,0x6C+i) & 0xF0;
+					if (da == 0x90) count[0]++;
+					else if (da == 0x70) count[1]++;
+					else if (da == 0x80) count[2]++;
+				}
+				for (unsigned int i=0;i < 3;i++) real_writeb(0x60,0xAC+i,count[i]);
+			}
 		}
 		*appname=0;
 		*appargs=0;
