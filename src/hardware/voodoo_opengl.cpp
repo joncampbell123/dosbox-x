@@ -1391,8 +1391,7 @@ void voodoo_ogl_draw_triangle(poly_extra_data *extra) {
 		glDisable(GL_STENCIL_TEST);
 	}
 
-    if (scissored)
-        glDisable(GL_SCISSOR_TEST);
+	if (scissored) glDisable(GL_SCISSOR_TEST);
 
 	if (!extra->info->shader_ready) {
 		glDisable (GL_TEXTURE_2D);

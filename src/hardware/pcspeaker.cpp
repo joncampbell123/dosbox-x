@@ -697,7 +697,7 @@ static void PCSPEAKER_CallBack(Bitu len) {
         }
 
         LOG(LOG_MISC,LOG_DEBUG)("PC speaker queue render, %u entries left, %u rendered",(unsigned int)spkr.used,(unsigned int)pos);
-        LOG(LOG_MISC,LOG_DEBUG)("Next entry waits for index %.3f, stopped at %.3f",spkr.entries[0].index,sample_base);
+	LOG(LOG_MISC,LOG_DEBUG)("Next entry waits for index %.3Lf, stopped at %.3Lf",spkr.entries[0].index,sample_base);
 	}
 }
 class PCSPEAKER:public Module_base {
