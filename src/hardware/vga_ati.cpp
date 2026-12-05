@@ -420,6 +420,7 @@ static void ATI_UpdateBank(void) {
 void VGA_DAC_UpdateColorPalette();
 
 bool Mach8_DisplayActive(void);
+bool Mach32_HighColorDisplay(uint16_t &ext_ge_config);
 
 /* the mode that the VGA registers select, without the 15/16/24-bit modes of the DAC */
 static VGAModes ATI_RegisterMode(void) {
@@ -445,9 +446,11 @@ void DetermineMode_ATI(void) {
 	/* the extended modes have no 256KB wrap and use linear (not chain-4 interleaved) memory */
 	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u) || ATI_WidePlanar());
 
-	/* ATI Mach8 (Graphics Ultra): the monitor shows the Mach8, 8 bits per pixel from its own memory */
+	/* ATI Mach8 (Graphics Ultra): the monitor shows the Mach8, 8 bits per pixel from its own memory. The Mach32 also
+	 * shows 16 and 24 bpp, drawn as M_LIN32 by a line function of its own that knows the formats (vga_draw.cpp). */
 	if (Mach8_DisplayActive()) {
-		VGA_SetMode(M_LIN8);
+		uint16_t ext_ge_config;
+		VGA_SetMode(Mach32_HighColorDisplay(ext_ge_config) ? M_LIN32 : M_LIN8);
 		VGA_SetupHandlers();
 		return;
 	}

@@ -211,9 +211,31 @@ static unsigned int Mach8_VertValue(const Mach8CRTC &c,uint16_t reg) {
 	return (m * ((reg >> 3u) & 0x1FFu)) + (reg & (yc == 0u ? 1u : (yc == 1u ? 3u : 7u))) + 1u;
 }
 
-/* Bytes per scan line of the display */
+/* Mach32 display pixel depth from EXT_GE_CONFIG bits 4-5: 4, 8, 16 or 24 bpp. The 4 bpp modes are not done, they are
+ * shown as 8 bpp. */
+static unsigned int Mach32_DisplayDepth(void) {
+	static const unsigned int depth[4] = { 8, 8, 16, 24 };
+	return mach32 ? depth[(mach8.ext_ge_config >> 4u) & 3u] : 8u;
+}
+
+/* bytes per pixel of the display: 24 bpp in 3 bytes, or 4 with EXT_GE_CONFIG bit 9 */
+static unsigned int Mach32_DisplayBytes(void) {
+	switch (Mach32_DisplayDepth()) {
+		case 16: return 2;
+		case 24: return (mach8.ext_ge_config & 0x0200u) ? 4u : 3u;
+		default: return 1;
+	}
+}
+
+/* For vga_draw.cpp and vga_ati.cpp: the Mach32 shows 16 or 24 bpp. EXT_GE_CONFIG has the format. */
+bool Mach32_HighColorDisplay(uint16_t &ext_ge_config) {
+	ext_ge_config = mach8.ext_ge_config;
+	return Mach8_DisplayActive() && Mach32_DisplayDepth() >= 16u;
+}
+
+/* Bytes per scan line of the display. CRT_PITCH counts 8 pixels in every depth. */
 static unsigned int Mach8_DisplayPitch(void) {
-	return (mach8.crt_pitch ? mach8.crt_pitch : 128u) * 8u; /* writing 4AE8h resets it to 1024 pixels */
+	return (mach8.crt_pitch ? mach8.crt_pitch : 128u) * 8u * Mach32_DisplayBytes(); /* writing 4AE8h resets it to 1024 pixels */
 }
 
 /* Display timing for VGA_SetupDrawing, in character clocks (8 pixels) and scan lines */
@@ -555,8 +577,10 @@ bool Mach32_CursorActive(void) {
 	return mach32 && (Mach32Reg(0x0EEE) & 0x8000u) != 0;
 }
 
-/* the cursor over one displayed line of 8 bpp pixels (already through the palette); vidstart is where the line starts */
-void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width) {
+/* the cursor over one displayed line (already in the colors of the output, rgb makes such a color); vidstart is where the
+ * line starts. 4/8 bpp: CURSOR_COLOR_0/1 are palette entries, inverting inverts the pixel's palette index. 16/24 bpp:
+ * CURSOR_COLOR_0/1 are the blue part of the colors, EXT_CURSOR_COLOR_0/1 the green (bits 0-7) and red (8-15). */
+void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width,uint32_t (*rgb)(uint8_t r,uint8_t g,uint8_t b)) {
 	if (!Mach32_CursorActive()) return;
 	const uint32_t pitch = Mach8_DisplayPitch(),mask = Mach8_MemSize() - 1u;
 	const uint32_t y = (uint32_t)(((vidstart - mach8.crt_offset * 4u) & mask) / pitch);
@@ -568,14 +592,29 @@ void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width) {
 	const uint32_t addr = ((((uint32_t)(Mach32Reg(0x0EEE) & 0xFu) << 16u) | Mach32Reg(0x0AEE)) * 4u) + cy * 16u;
 	const uint8_t *mem = Mach8_Mem();
 	const uint8_t c0 = (uint8_t)Mach32Reg(0x1AEE),c1 = (uint8_t)(Mach32Reg(0x1AEE) >> 8u);
+	const bool direct = Mach32_DisplayDepth() >= 16u;
+	uint32_t col[2],inv = 0;
+	if (direct) {
+		const uint16_t e0 = Mach32Reg(0x3AEE),e1 = Mach32Reg(0x3EEE);
+		col[0] = rgb((uint8_t)(e0 >> 8u),(uint8_t)e0,c0);
+		col[1] = rgb((uint8_t)(e1 >> 8u),(uint8_t)e1,c1);
+		inv = rgb(0xFF,0xFF,0xFF) ^ rgb(0,0,0);
+	}
+	else {
+		col[0] = vga.dac.xlat32[c0];
+		col[1] = vga.dac.xlat32[c1];
+	}
 	for (unsigned int cx=hoff;cx < 64u;cx++) {
 		const Bitu x = px + cx - hoff;
 		if (x >= width) break;
 		const unsigned int p = (mem[(addr + cx / 4u) & mask] >> ((cx & 3u) * 2u)) & 3u;
 		switch (p) {
-			case 0: line[x] = vga.dac.xlat32[c0]; break;
-			case 1: line[x] = vga.dac.xlat32[c1]; break;
-			case 3: line[x] = vga.dac.xlat32[vga.draw.linear_base[(vidstart + x) & vga.draw.linear_mask] ^ 0xFFu]; break;
+			case 0: line[x] = col[0]; break;
+			case 1: line[x] = col[1]; break;
+			case 3:
+				if (direct) line[x] ^= inv;
+				else line[x] = vga.dac.xlat32[vga.draw.linear_base[(vidstart + x * Mach32_DisplayBytes()) & vga.draw.linear_mask] ^ 0xFFu];
+				break;
 			default: break;
 		}
 	}
@@ -1546,7 +1585,7 @@ static bool Mach32_LoadShadowSet(uint8_t al,uint8_t ah,uint16_t bx) {
 	static const unsigned int depths[4] = { 4, 8, 16, 24 };
 	const unsigned int depth = depths[width];
 	const unsigned int bytes_x4 = (depth == 24u) ? ((ah & 0x40u) ? 16u : 12u) : depth / 2u;
-	if (depth < 8u || depth > mach32_max_emulated_depth) return false;
+	if (depth < 8u) return false; /* 4 bpp not done */
 
 	const Mach32Mode *m1 = &mach32_modes[0],*m2 = &mach32_modes[2];
 	unsigned int set = 0;

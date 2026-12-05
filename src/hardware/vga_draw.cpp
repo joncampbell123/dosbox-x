@@ -1305,14 +1305,62 @@ static uint8_t * VGA_Draw_Xlat32_Linear_Line(Bitu vidstart, Bitu /*line*/) {
     return TempLine;
 }
 
-/* ATI Mach32 display in 8 bpp, with its hardware cursor */
-bool Mach32_CursorActive(void);
-void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width);
+/* ATI Mach32 display, with its hardware cursor */
+bool Mach32_HighColorDisplay(uint16_t &ext_ge_config);
+void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width,uint32_t (*rgb)(uint8_t r,uint8_t g,uint8_t b));
+
+/* a color of the 32 bpp output */
+static uint32_t Mach32_OutputRGB(uint8_t r,uint8_t g,uint8_t b) {
+#if MACOSX_SDL1_WEIRD_RGBA /* Mac OS X Intel builds can use a weird RGBA order (alpha in the low 8 bits), see render.h */
+    return guest_bgr_to_macosx_rgba((uint32_t)b | ((uint32_t)g << 8u) | ((uint32_t)r << 16u)) | 0x000000FFu;
+#else
+    return (uint32_t)b | ((uint32_t)g << 8u) | ((uint32_t)r << 16u) | 0xFF000000u;
+#endif
+}
 
 static uint8_t * VGA_Draw_Mach32_LIN8_Line(Bitu vidstart, Bitu line) {
     uint8_t *r = VGA_Draw_Xlat32_Linear_Line(vidstart, line);
-    Mach32_DrawCursor((uint32_t*)r, vidstart, vga.draw.width);
+    Mach32_DrawCursor((uint32_t*)r, vidstart, vga.draw.width, Mach32_OutputRGB);
     return r;
+}
+
+/* 16 and 24 bpp (Mach32 register guide, EXT_GE_CONFIG): 16 bpp fields by bits 6-7, 555 (R 14-10, G 9-5, B 4-0), 565, 655
+ * and 664 (R 15-10, G 9-4, B 3-0); 24 bpp in 3 bytes (bit 9 clear) with R in bits 23-16 or, BGR (bit 10), B there, or in
+ * 4 bytes with R in bits 31-24 (one byte unused at the bottom) or, BGR, B in 23-16 (unused byte at the top). Pixels are
+ * little endian in memory. Fields of fewer than 8 bits are scaled up with their high bits repeated. */
+static inline uint8_t Mach32_Expand(unsigned int v,unsigned int bits) {
+    v <<= 8u - bits;
+    return (uint8_t)(v | (v >> bits));
+}
+
+static uint8_t * VGA_Draw_Mach32_HighColor_Line(Bitu vidstart, Bitu /*line*/) {
+    uint32_t *out = (uint32_t*)TempLine;
+    uint16_t cfg = 0;
+    Mach32_HighColorDisplay(cfg);
+    const uint8_t *mem = vga.draw.linear_base;
+    const Bitu mask = vga.draw.linear_mask;
+    if (((cfg >> 4u) & 3u) == 2u) {
+        static const uint8_t fields[4][3] = { {5,5,5}, {5,6,5}, {6,5,5}, {6,6,4} }; /* R, G, B widths */
+        const uint8_t *f = fields[(cfg >> 6u) & 3u];
+        const unsigned int bs = 0,gs = f[2],rs = f[2] + f[1];
+        for (Bitu i=0;i < vga.draw.width;i++) {
+            const unsigned int p = mem[(vidstart + i*2u) & mask] | ((unsigned int)mem[(vidstart + i*2u + 1u) & mask] << 8u);
+            out[i] = Mach32_OutputRGB(Mach32_Expand((p >> rs) & ((1u << f[0]) - 1u),f[0]),
+                Mach32_Expand((p >> gs) & ((1u << f[1]) - 1u),f[1]),Mach32_Expand((p >> bs) & ((1u << f[2]) - 1u),f[2]));
+        }
+    }
+    else {
+        const bool four = (cfg & 0x0200u) != 0,bgr = (cfg & 0x0400u) != 0;
+        const Bitu n = four ? 4u : 3u;
+        /* byte offsets of R, G, B within the pixel */
+        const unsigned int ro = four ? (bgr ? 0u : 3u) : (bgr ? 0u : 2u),go = four ? (bgr ? 1u : 2u) : 1u,bo = four ? (bgr ? 2u : 1u) : (bgr ? 2u : 0u);
+        for (Bitu i=0;i < vga.draw.width;i++) {
+            const Bitu a = vidstart + i*n;
+            out[i] = Mach32_OutputRGB(mem[(a + ro) & mask],mem[(a + go) & mask],mem[(a + bo) & mask]);
+        }
+    }
+    Mach32_DrawCursor(out, vidstart, vga.draw.width, Mach32_OutputRGB);
+    return TempLine;
 }
 
 template <const unsigned int card,typename templine_type_t> static inline templine_type_t EGA_Planar_Common_Block_xlat(const uint8_t t) {
@@ -7524,6 +7572,12 @@ void VGA_CheckScanLength(void) {
 void VGA_ActivateHardwareCursor(void) {
 	bool hwcursor_active=false;
 
+	/* ATI Mach8/Mach32 display: line functions with the Mach32 formats and cursor */
+	if (Mach8_DisplayActive()) {
+		VGA_DrawLine = (vga.mode == M_LIN32) ? VGA_Draw_Mach32_HighColor_Line : VGA_Draw_Mach32_LIN8_Line;
+		return;
+	}
+
 	if (svga.hardware_cursor_active) {
 		if (svga.hardware_cursor_active()) hwcursor_active=true;
 	}
@@ -7560,7 +7614,7 @@ void VGA_ActivateHardwareCursor(void) {
 	} else {
 		switch(vga.mode) {
 			case M_LIN8:
-				VGA_DrawLine=Mach8_DisplayActive() ? VGA_Draw_Mach32_LIN8_Line : VGA_Draw_Xlat32_Linear_Line;
+				VGA_DrawLine=VGA_Draw_Xlat32_Linear_Line;
 				break;
 			case M_LIN24:
 				VGA_DrawLine=ATI_DAC24RGB() ? VGA_Draw_Linear_Line_24RGB_to_32 : VGA_Draw_Linear_Line_24_to_32;
@@ -9131,6 +9185,7 @@ void POD_Save_VGA_Draw( std::ostream& stream )
 	else if( VGA_DrawLine == VGA_Draw_3270_1BPP_Line ) drawline_idx = 18;
 	else if( VGA_DrawLine == VGA_Draw_3270_2BPP_Line ) drawline_idx = 19;
 	else if( VGA_DrawLine == VGA_Draw_Mach32_LIN8_Line ) drawline_idx = 20;
+	else if( VGA_DrawLine == VGA_Draw_Mach32_HighColor_Line ) drawline_idx = 21;
 
 	//**********************************************
 	//**********************************************
@@ -9283,5 +9338,6 @@ void POD_Load_VGA_Draw( std::istream& stream )
 		case 18: VGA_DrawLine = VGA_Draw_3270_1BPP_Line; break;
 		case 19: VGA_DrawLine = VGA_Draw_3270_2BPP_Line; break;
 		case 20: VGA_DrawLine = VGA_Draw_Mach32_LIN8_Line; break;
+		case 21: VGA_DrawLine = VGA_Draw_Mach32_HighColor_Line; break;
 	}
 }
