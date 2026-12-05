@@ -671,6 +671,26 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			return;
 	}
 
+	/* A write to a shadow set (SHADOW_SET 1 or 2) updates the primary set too, as in 86Box, which has one set of live
+	 * registers. ATI's Mach32 BIOS needs it: its Load Shadow Set (64h) writes only to the shadow set and its Set Mode
+	 * (68h) ends in ATI mode (it writes CLOCK_SEL back after programming the DAC), which shows the primary set. */
+	if (mach8.shadow_set != 0) {
+		Mach8CRTC &p = mach8.set[0];
+		switch (port) {
+			case 0x02E8: p.h_total = crtc.h_total; break;
+			case 0x06E8: p.h_disp = crtc.h_disp; break;
+			case 0x0AE8: p.h_sync_strt = crtc.h_sync_strt; break;
+			case 0x0EE8: p.h_sync_wid = crtc.h_sync_wid; break;
+			case 0x12E8: p.v_total = crtc.v_total; break;
+			case 0x16E8: p.v_disp = crtc.v_disp; break;
+			case 0x1AE8: p.v_sync_strt = crtc.v_sync_strt; break;
+			case 0x1EE8: p.v_sync_wid = crtc.v_sync_wid; break;
+			case 0x22E8: p.disp_cntl = crtc.disp_cntl; break;
+			case 0x4AEE: p.clock_sel = crtc.clock_sel; break;
+			default: break;
+		}
+	}
+
 	Mach8_DisplayChanged(was_active != Mach8_DisplayActive());
 }
 
@@ -757,6 +777,9 @@ static void Mach32_Write(Bitu port,Bitu val,Bitu len) {
 			const uint16_t old = o;
 			if (len == 1) o = (port & 1u) ? (uint16_t)((o & 0x00FFu) | ((val & 0xFFu) << 8u)) : (uint16_t)((o & 0xFF00u) | (val & 0xFFu));
 			else o = (uint16_t)val;
+			if (mach8.shadow_set != 0) /* the primary set too, see Mach8_Write() */
+				((pp == 0x02EE) ? mach8.set[0].oscan_c8b : ((pp == 0x06EE) ? mach8.set[0].oscan_gr :
+					((pp == 0x62EE) ? mach8.set[0].oscan_h : mach8.set[0].oscan_v))) = o;
 			if (o != old && (pp == 0x62EE || pp == 0x66EE) && Mach8_DisplayActive()) VGA_StartResize(); /* the border size */
 			} break;
 		default: /* cursor: held for reading and for the display */
@@ -881,7 +904,10 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 			const unsigned int id = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u;
 			r = (mach8.subsys_stat_irq & 0x0Fu) | 0x08u | (id << 4u) | (mach8_512k ? 0x00u : 0x80u)/*8PLANE*/;
 			} break;
-		case 0x4AEE: r = mach8.set[0].clock_sel; break;
+		/* CLOCK_SEL: bit 0 reads as the pass-through bit of the mode in use (ADVFUNC_CNTL bit 0 in 8514 mode), as in
+		 * 86Box. The Mach32 BIOS saves 4AEEh before it programs the DAC and only switches to 8514 for that and back to
+		 * the VGA afterwards if bit 0 is clear, so its Set Mode service (68h) relies on it. */
+		case 0x4AEE: r = (mach8.set[0].clock_sel & ~1u) | (Mach8_DisplayActive() ? 1u : 0u); break;
 		case 0x6AEE: r = mach8.max_waitstates; break;
 		case 0x36EE: r = mach8.fifo_opt; break;
 		case 0x52EE: r = mach8.scratch[0]; break;
