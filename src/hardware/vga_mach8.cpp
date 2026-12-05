@@ -2000,8 +2000,10 @@ Bitu Mach32_WriteROM(PhysPt rom_base,Bitu used) {
 }
 
 /* Registers as the ATI BIOS leaves them after POST: ROM at C000h (SCRATCH_PAD_0), the memory size, no memory boundary,
- * both shadow sets loaded, the VGA displayed, and the linear aperture placed above the memory but not enabled (the
- * driver enables it with service 70h). The 4MB aperture is on a 4MB boundary, ISA reaches up to 127MB. */
+ * both shadow sets loaded, the VGA displayed, and the linear aperture placed but not enabled (the driver enables it with
+ * service 70h). From the EEPROM as ATI's BIOS: the monitor alias (word 5 bits 0-3 to EXT_GE_CONFIG) and the aperture
+ * (word 6: location in MB, size for service 70h). A location below the top of the memory (or 0) is not used, the
+ * aperture goes on the first 4MB boundary above it then; ISA reaches up to 127MB. */
 void Mach32_POST(void) {
 	if (!mach32) return;
 	IO_WriteW(0x42E8,0x900F); /* engine reset */
@@ -2010,11 +2012,16 @@ void Mach32_POST(void) {
 	IO_WriteW(0x56EE,0x0000);
 	IO_WriteW(0x36EE,(uint16_t)(0x0021u | (Mach32_MemSizeCode() << 2u))); /* wait states, 16-bit I/O, memory size */
 	IO_WriteW(0x42EE,0x0000);
-	IO_WriteW(0x7AEE,0x001A); /* 8 bpp, monitor alias 2 */
-	Bitu mb = ((MEM_TotalPages() * 4096u) + (4u << 20u) - 1u) >> 22u << 2u;
-	if (mb < 4u) mb = 4u;
-	if (mb > 124u) mb = 124u;
-	mach8.aperture_cfg = 2;
+	IO_WriteW(0x7AEE,(uint16_t)(0x0010u | (ATI_EEPROM_GetWord(5) & 0x000Fu))); /* 8 bpp, monitor alias */
+	const uint16_t ap = ATI_EEPROM_GetWord(6);
+	const Bitu ram_mb = ((MEM_TotalPages() * 4096u) + (1u << 20u) - 1u) >> 20u;
+	Bitu mb = (ap >> 4u) & 0x7Fu;
+	if (mb == 0u || mb < ram_mb) {
+		mb = ((MEM_TotalPages() * 4096u) + (4u << 20u) - 1u) >> 22u << 2u;
+		if (mb < 4u) mb = 4u;
+		if (mb > 124u) mb = 124u;
+	}
+	mach8.aperture_cfg = ((ap & 0xFu) < 3u) ? (uint8_t)(ap & 0xFu) : 0u; /* 0: none, the driver uses its own then */
 	IO_WriteW(0x5EEE,(uint16_t)(mb << 8u));
 	m32_out.clear();
 	Mach32_LoadShadowSet(0,0,0);

@@ -137,8 +137,27 @@
  *
  * VINSTALL takes word 1 = 5FFFh (with its unknown variant bits) for a new, unconfigured card, so the default
  * contents are what it saves itself for a multisync monitor. */
+/* The Mach32 (68800) has a 128-word EEPROM (a 93C56) with 8-bit addresses, sent straight by its BIOS both through
+ * MISC_CNTL 7EEEh and through 1CEh index B3h (the read command is 1, 10, then the word number in 8 bits). Its layout is
+ * appendix C of the Mach32 register guide, as ATI's Mach32 BIOS (Mach32_ISA.BIN) uses it:
+ * word 0   write counter; 0000h: the VGA BIOS takes its built-in defaults instead of word 2
+ * word 1   bus mouse (as word 3 of the VGA Wonder)
+ * word 2   power-up video mode, as word 2 of the VGA Wonder (bits 15-12 emulation, 11-8 switches, 7-6 to BBh, bit 4
+ *          400-line text, bit 3 16-bit VGA I/O, bits 2-1 zero wait states, bit 0 16-bit ROM)
+ * word 3   bit 15 scrolling fix, bit 14 Korean BIOS, bits 3-0 table revision
+ * word 4   custom monitor indices
+ * word 5   bits 15-14 host data width (0 auto, 1 16-bit, 2 8-bit, 3 8-bit host data), 13-8 monitor code, 6-4 VGA
+ *          boundary, 3 ALIAS_ENA, 2-0 monitor alias; the BIOS writes bits 3-0 | 10h to EXT_GE_CONFIG at POST
+ * word 6   bits 15-4 aperture location in MB (to MEM_CFG bits 8-14 at POST), bits 3-0 aperture size (0 none, 1 1MB, 2
+ *          4MB) for service 70h AH=3
+ * words 7-0Bh  640x480, 800x600, 1024x768, 1280x1024, alternate: high byte offset of a CRT table in words, bit 7 use
+ *          it, low bits the refresh rates allowed
+ * words 0Dh-75h  seven CRT parameter tables of 15 words (+0 flags, bit 8 8514 parameters, +1 and +2 the mode numbers
+ *          for VGA tables, then CRT values and the overscan)
+ * word 7Eh bit 14 VGA enabled, bits 13-11 memory size and 10-8 DAC type (as the Query bytes 0Bh and 0Ch)
+ * word 7Fh checksum (how it is formed is not given; the BIOS does not read it) */
 struct ATIEEPROM {
-	uint16_t		data[64];
+	uint16_t		data[128];          /* 64 words used, 128 on the Mach32 */
 	uint16_t		shift;              /* command bits or data shifting in/out */
 	uint8_t			state;              /* EE_* */
 	uint8_t			bits;               /* bits received or remaining */
@@ -200,34 +219,44 @@ static inline uint8_t &ATIReg(const unsigned int idx) {
 /*----------------------------------------------------------------------------------------------------*/
 /* EEPROM */
 
-/* "ati eeprom file": the EEPROM contents, 64 little endian words in EEPROM address order. Loaded at startup,
- * written again whenever a WRITE, WRAL, ERASE or ERAL changes them, so the setup VINSTALL or VSETUP saves
+/* "ati eeprom file": the EEPROM contents, 64 little endian words in EEPROM address order (128 on the Mach32). Loaded
+ * at startup, written again whenever a WRITE, WRAL, ERASE or ERAL changes them, so the setup VINSTALL or VSETUP saves
  * stays like on the real card. */
 std::string ati_eeprom_file;
+
+static unsigned int ATI_EEPROM_Words(void) {
+	return (atiCard == ATI_Mach32) ? 128u : 64u;
+}
+
+static unsigned int ATI_EEPROM_AddrBits(void) {
+	return (atiCard == ATI_Mach32) ? 8u : 6u;
+}
 
 static void ATI_EEPROM_Load(void) {
 	if (ati_eeprom_file.empty()) return;
 	FILE *fp = fopen(ati_eeprom_file.c_str(),"rb");
 	if (fp == NULL) return; /* not created yet: the defaults, saved on the first write */
-	unsigned char b[128];
-	const size_t r = fread(b,1,sizeof(b),fp);
+	const unsigned int n = ATI_EEPROM_Words();
+	unsigned char b[256];
+	const size_t r = fread(b,1,n*2u,fp);
 	fclose(fp);
-	if (r != sizeof(b)) {
-		LOG_MSG("ATI: EEPROM file %s is not 128 bytes, using the default contents",ati_eeprom_file.c_str());
+	if (r != n*2u) {
+		LOG_MSG("ATI: EEPROM file %s is not %u bytes, using the default contents",ati_eeprom_file.c_str(),n*2u);
 		return;
 	}
-	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = (uint16_t)(b[i*2u] | (b[i*2u+1u] << 8u));
+	for (unsigned int i=0;i < n;i++) ati_state.eeprom.data[i] = (uint16_t)(b[i*2u] | (b[i*2u+1u] << 8u));
 }
 
 static void ATI_EEPROM_Save(void) {
 	if (ati_eeprom_file.empty()) return;
-	unsigned char b[128];
-	for (unsigned int i=0;i < 64;i++) {
+	const unsigned int n = ATI_EEPROM_Words();
+	unsigned char b[256];
+	for (unsigned int i=0;i < n;i++) {
 		b[i*2u] = (unsigned char)(ati_state.eeprom.data[i] & 0xFFu);
 		b[i*2u+1u] = (unsigned char)(ati_state.eeprom.data[i] >> 8u);
 	}
 	FILE *fp = fopen(ati_eeprom_file.c_str(),"wb");
-	if (fp == NULL || fwrite(b,1,sizeof(b),fp) != sizeof(b))
+	if (fp == NULL || fwrite(b,1,n*2u,fp) != n*2u)
 		LOG_MSG("ATI: cannot write the EEPROM file %s",ati_eeprom_file.c_str());
 	if (fp != NULL) fclose(fp);
 }
@@ -242,6 +271,7 @@ static void ATI_EEPROM_Reset(void) {
 
 static void ATI_EEPROM_Clock(unsigned int di) {
 	ATIEEPROM &e = ati_state.eeprom;
+	const unsigned int abits = ATI_EEPROM_AddrBits(),words = ATI_EEPROM_Words();
 
 	switch (e.state) {
 		case EE_IDLE:
@@ -249,9 +279,10 @@ static void ATI_EEPROM_Clock(unsigned int di) {
 			break;
 		case EE_CMD:
 			e.shift = (uint16_t)((e.shift << 1u) | di);
-			if (++e.bits == 8) {
-				const unsigned int op = (e.shift >> 6u) & 3u;
-				e.addr = e.shift & 0x3Fu;
+			if (++e.bits == 2u + abits) { /* opcode and address */
+				const unsigned int op = (e.shift >> abits) & 3u;
+				const unsigned int a = e.shift & ((1u << abits) - 1u);
+				e.addr = (uint8_t)(a & (words - 1u)); /* the 93C56 ignores address bit 7 */
 				e.bits = 0;
 				e.shift = 0;
 				switch (op) {
@@ -270,12 +301,12 @@ static void ATI_EEPROM_Clock(unsigned int di) {
 						e.out = 1;
 						break;
 					default:
-						switch (e.addr >> 4u) {
+						switch (a >> (abits - 2u)) {
 							case 0: e.write_enable = 0; e.state = EE_DONE; break; /* EWDS */
 							case 1: e.state = EE_WRAL; break;                      /* WRAL */
 							case 2: /* ERAL */
 								if (e.write_enable) {
-									for (unsigned int i=0;i < 64;i++) e.data[i] = 0xFFFF;
+									for (unsigned int i=0;i < words;i++) e.data[i] = 0xFFFF;
 									ATI_EEPROM_Save();
 								}
 								e.state = EE_DONE;
@@ -289,7 +320,7 @@ static void ATI_EEPROM_Clock(unsigned int di) {
 			break;
 		case EE_READ:
 			if (e.bits == 0) { /* sequential read continues with the next word */
-				e.addr = (e.addr + 1u) & 0x3Fu;
+				e.addr = (uint8_t)((e.addr + 1u) & (words - 1u));
 				e.shift = e.data[e.addr];
 				e.bits = 16;
 			}
@@ -303,7 +334,7 @@ static void ATI_EEPROM_Clock(unsigned int di) {
 			if (++e.bits == 16) {
 				if (e.write_enable) {
 					if (e.state == EE_WRITE) e.data[e.addr] = e.shift;
-					else for (unsigned int i=0;i < 64;i++) e.data[i] = e.shift;
+					else for (unsigned int i=0;i < words;i++) e.data[i] = e.shift;
 					ATI_EEPROM_Save();
 				}
 				e.state = EE_DONE;
@@ -1073,7 +1104,7 @@ static void ATI_InitState(void) {
 	ati_state.ext_offset = 2;
 
 	/* EEPROM: erased, apart from the setup words below */
-	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0xFFFF;
+	for (unsigned int i=0;i < 128;i++) ati_state.eeprom.data[i] = 0xFFFF;
 	if (atiCard == ATI_EGAVGAWonder) {
 		/* EGA/VGA Wonder: set up for an EGA monitor (word 1 monitor type 0) and EGA emulation (word 2
 		 * bits 12-15 = 1) with EGA switch setting 9, enhanced color display */
@@ -1086,6 +1117,24 @@ static void ATI_InitState(void) {
 		ati_state.eeprom.data[0] = 0x0008;
 		ati_state.eeprom.data[1] = 0x5000;
 		ati_state.eeprom.data[2] = 0x0910;
+	}
+	else if (atiCard == ATI_Mach32) {
+		/* the Mach32 layout (see above), set up as DOSBox-X's own Mach32 POST does: VGA color with 8x16 text, monitor
+		 * alias 2, a 4MB aperture on the first 4MB boundary above the memory, the built-in CRT timings */
+		uint16_t *d = ati_state.eeprom.data;
+		for (unsigned int i=0;i < 128;i++) d[i] = 0x0000;
+		Bitu mb = ((MEM_TotalPages() * 4096u) + (4u << 20u) - 1u) >> 22u << 2u;
+		if (mb < 4u) mb = 4u;
+		if (mb > 124u) mb = 124u;
+		const Bitu mem = vga.mem.memsize;
+		const uint16_t memcode = (mem >= (4u << 20u)) ? 4u : ((mem >= (2u << 20u)) ? 3u : ((mem >= (1u << 20u)) ? 2u : 1u));
+		d[0x00] = 0x0001;                       /* written once: configured */
+		d[0x02] = 0x0910;                       /* VGA color, 400-line text */
+		d[0x05] = 0x000A;                       /* ALIAS_ENA, monitor alias 2 */
+		d[0x06] = (uint16_t)((mb << 4u) | 2u);  /* aperture location, 4MB */
+		d[0x08] = 0x0008;                       /* 800x600 60Hz */
+		d[0x09] = 0x0002;                       /* 1024x768 60Hz */
+		d[0x7E] = (uint16_t)(0x4000u | (memcode << 11u) | (2u << 8u)); /* VGA enabled, memory size, ATI68875 */
 	}
 	else {
 		/* what ATI's VINSTALL 4.2 saves for the "MULTISYNC" monitor, see the EEPROM layout above */
@@ -1101,11 +1150,11 @@ static void ATI_InitState(void) {
 
 /* EEPROM words for the Mach32 BIOS service 70h AH=2 (vga_mach8.cpp) */
 uint16_t ATI_EEPROM_GetWord(unsigned int addr) {
-	return ati_state.eeprom.data[addr & 63u];
+	return ati_state.eeprom.data[addr & (ATI_EEPROM_Words() - 1u)];
 }
 
 void ATI_EEPROM_SetWord(unsigned int addr,uint16_t v) {
-	ati_state.eeprom.data[addr & 63u] = v;
+	ati_state.eeprom.data[addr & (ATI_EEPROM_Words() - 1u)] = v;
 	ATI_EEPROM_Save();
 }
 

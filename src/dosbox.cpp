@@ -2939,8 +2939,9 @@ void DOSBOX_SetupConfigSections(void) {
             "on an 8-bit bus. I/O to the card works the same with both.");
 
     Pstring = secprop->Add_path("ati eeprom file",Property::Changeable::OnlyAtStart,"");
-    Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes), so the\n"
-            "settings ATI's VINSTALL or VSETUP saves are kept, like on the real card. Created on the first write.\n"
+    Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes; on the\n"
+            "Mach32 a 93C56, 256 bytes), so the settings ATI's VINSTALL or VSETUP saves are kept, like on the real card.\n"
+            "Created on the first write.\n"
             "Empty (default): the EEPROM starts with built-in contents each time and changes are not kept.");
 
     Pbool = secprop->Add_bool("vga fill active memory",Property::Changeable::WhenIdle,false);
