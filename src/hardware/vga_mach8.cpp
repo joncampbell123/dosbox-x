@@ -2288,7 +2288,12 @@ void Mach32_POST(void) {
 	IO_WriteW(0x42E8,0x400F);
 	IO_WriteW(0x52EE,0x0000);
 	IO_WriteW(0x56EE,0x0000);
-	IO_WriteW(0x36EE,(uint16_t)(0x0021u | (Mach32_MemSizeCode() << 2u) | /* wait states, 16-bit I/O, memory size */
+	/* MISC_OPTIONS: wait states, the delay latch (bit 7, as ATI's BIOS), the memory size, and the EEPROM's host data
+	 * transfer width (word 5 bits 14-15) as ATI's BIOS (Mach32_ISA.BIN) sets it: 0 (auto) and 1 (16 bit) 16-bit 8514 I/O
+	 * (bit 5), 2 (8 bit) also HOST_8_ENA (bit 1), 3 ("8 bit host data/16 bit other") neither. */
+	const unsigned int host_width = (ATI_EEPROM_GetWord(5) >> 14u) & 3u;
+	IO_WriteW(0x36EE,(uint16_t)(0x0081u | (host_width != 3u ? 0x0020u : 0u) | (host_width == 2u ? 0x0002u : 0u) |
+		(Mach32_MemSizeCode() << 2u) |
 		((mach32_chip6 && vga.mem.memsize >= (2u << 20u)) ? 0x0800u : 0u))); /* 68800-6: 64-bit draw (needs 2MB); no block
 										     * write, it needs memory type 5 or 6 */
 	if (mach32_chip6) IO_WriteW(0x32EE,(uint16_t)(mach8.local_cntl | 0x0020u)); /* memory mapped registers on */
