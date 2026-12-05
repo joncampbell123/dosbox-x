@@ -1047,8 +1047,9 @@ void Init_VGABIOS() {
         VGA_BIOS_Size = (VGA_BIOS_Size_override + 0x7FFU) & (~0xFFFU);
     else if (rom_sz != 0) {
         VGA_BIOS_Size = rom_sz;
-        /* ATI 28800 cards show 32KB of a 64KB ROM, the rest is paged in 4KB at a time (vga_ati.cpp) */
-        if (svgaCard == SVGA_ATI && (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24) && rom_sz > 0x8000)
+        /* ATI 28800 cards and the Mach32 show 32KB of a 64KB ROM, the rest is paged in 4KB at a time (vga_ati.cpp) */
+        if (svgaCard == SVGA_ATI && (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24 ||
+            atiCard == ATI_Mach32) && rom_sz > 0x8000)
             VGA_BIOS_Size = 0x8000;
     }
     else if (IS_VGA_ARCH) {
