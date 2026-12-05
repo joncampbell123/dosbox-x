@@ -937,6 +937,8 @@ static inline uint32_t Mach32_Packed4Byte(uint32_t p) {
 	return ((p >> 3u) << 2u) | ((0x3120u >> (((p >> 1u) & 3u) * 4u)) & 3u);
 }
 bool Mach32_Compare16(unsigned int dst,unsigned int cmp,unsigned int wm); /* 16 bpp destination compare, true: no write */
+extern bool mach32_chip6; /* "ati mach32 chip" = 68800-6 */
+unsigned int Mach32_Average16(unsigned int s,unsigned int d); /* 68800-6 mix 17h (S+D)/2 in 16 bpp */
 bool XGA_HostDataPending(void); /* an 8514/A command waits for PIX_TRANS writes or reads */
 /* save state: 8514/A engine state outside of XGAStatus, and pixels waiting to be read through PIX_TRANS */
 void XGA_SaveMach8State(std::ostream &stream);

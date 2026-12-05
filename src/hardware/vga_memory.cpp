@@ -2417,6 +2417,39 @@ public:
 	}
 };
 
+uint32_t Mach32_MMIORead(uint32_t off,unsigned int len); /* vga_mach8.cpp */
+void Mach32_MMIOWrite(uint32_t off,uint32_t val,unsigned int len);
+bool Mach32_MMIOEnabled(void);
+
+/* ATI 68800-6: the last page of the aperture with the memory mapped registers in its last 200h bytes, the rest of it is
+ * memory as in the other pages (VGA_LFB_Handler) */
+class VGA_Mach32MMIO_Handler : public PageHandler {
+public:
+	VGA_Mach32MMIO_Handler() : PageHandler(PFLAG_NOCODE) {}
+	static inline uint8_t *Mem(PhysPt phys) {
+		const uint32_t page = (uint32_t)((phys >> 12u) - vga.lfb.page);
+		return &vga.mem.linear[((page * 4096u) + (phys & 0xFFFu)) & vga.mem.memmask];
+	}
+	template <class T> static inline T Read(PhysPt addr) {
+		const PhysPt phys = PAGING_GetPhysicalAddress(addr);
+		if ((phys & 0xFFFu) >= 0xE00u) return (T)Mach32_MMIORead(phys & 0x1FFu,sizeof(T));
+		T v = 0;
+		for (unsigned int i=0;i < sizeof(T);i++) v |= (T)((T)*Mem(phys + i) << (i * 8u));
+		return v;
+	}
+	template <class T> static inline void Write(PhysPt addr,T val) {
+		const PhysPt phys = PAGING_GetPhysicalAddress(addr);
+		if ((phys & 0xFFFu) >= 0xE00u) { Mach32_MMIOWrite(phys & 0x1FFu,(uint32_t)val,sizeof(T)); return; }
+		for (unsigned int i=0;i < sizeof(T);i++) *Mem(phys + i) = (uint8_t)(val >> (i * 8u));
+	}
+	uint8_t readb(PhysPt addr) override { return Read<uint8_t>(addr); }
+	uint16_t readw(PhysPt addr) override { return Read<uint16_t>(addr); }
+	uint32_t readd(PhysPt addr) override { return Read<uint32_t>(addr); }
+	void writeb(PhysPt addr,uint8_t val) override { Write<uint8_t>(addr,val); }
+	void writew(PhysPt addr,uint16_t val) override { Write<uint16_t>(addr,val); }
+	void writed(PhysPt addr,uint32_t val) override { Write<uint32_t>(addr,val); }
+};
+
 class VGA_TANDY_PageHandler : public PageHandler { // with slow adapter
 public:
 	VGA_TANDY_PageHandler() : PageHandler(PFLAG_READABLE|PFLAG_WRITEABLE) {}
@@ -2801,6 +2834,7 @@ static struct vg {
 	VGA_LFB_Handler					lfb;
 	VGA_SlowLFBHandler<VGA_LFB_Handler>		lfb_slow;
 	VGA_MMIO_Handler				mmio;
+	VGA_Mach32MMIO_Handler				mach32_mmio;
 	VGA_AMS_Handler					ams;
 	VGA_PC98_PageHandler				pc98;
 	VGA_PC98_TEXT_PageHandler			pc98_text;
@@ -3265,7 +3299,7 @@ void VGA_StartUpdateLFB(void) {
 			vga.lfb.page = (unsigned int)((base - offset) >> 12u);
 			vga.lfb.addr = (unsigned int)base;
 			vga.lfb.handler = vga_memio_lfb_delay ? &vgaph.lfb_slow : &vgaph.lfb;
-			MEM_SetLFB(base >> 12u,size >> 12u,vga.lfb.handler,NULL);
+			MEM_SetLFB(base >> 12u,size >> 12u,vga.lfb.handler,Mach32_MMIOEnabled() ? &vgaph.mach32_mmio : NULL);
 		}
 		else {
 			vga.lfb.handler = NULL;

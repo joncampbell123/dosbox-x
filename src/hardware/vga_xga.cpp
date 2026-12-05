@@ -668,8 +668,12 @@ static uint8_t XGA_Mach8ArithMix(const unsigned int fn,const uint8_t s,const uin
 Bitu XGA_GetMixResult(Bitu mixmode, Bitu srcval, Bitu dstdata) {
 	Bitu destval = 0;
 
-	/* the arithmetic functions are for 4 and 8 bpp, the Mach32 has only the 16 logical ones in 16 bpp */
-	if (xga_mem_base != NULL && (mixmode & 0x10u) && mach8_pixel_bytes == 1u) return XGA_Mach8ArithMix((unsigned int)mixmode & 0x1Fu,(uint8_t)srcval,(uint8_t)dstdata);
+	/* the arithmetic functions are for 4 and 8 bpp, the Mach32 has only the 16 logical ones in 16 bpp (and (S+D)/2 on the
+	 * 68800-6) */
+	if (xga_mem_base != NULL && (mixmode & 0x10u)) {
+		if (mach8_pixel_bytes == 1u) return XGA_Mach8ArithMix((unsigned int)mixmode & 0x1Fu,(uint8_t)srcval,(uint8_t)dstdata);
+		if (mach32_chip6 && (mixmode & 0x1Fu) == 0x17u) return Mach32_Average16((unsigned int)srcval,(unsigned int)dstdata);
+	}
 
 	switch(mixmode &  0xf) {
 		case 0x00: /* not DST */

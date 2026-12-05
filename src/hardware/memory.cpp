@@ -725,10 +725,11 @@ PageHandler* lfb_memio_cb(MEM_CalloutObject &co,Bitu phys_page) {
     (void)co;//UNUSED
     if (memory.lfb.start_page == 0 || memory.lfb.pages == 0)
         return NULL;
-    if (phys_page >= memory.lfb.start_page && phys_page < memory.lfb.end_page)
-        return memory.lfb.handler;
+    /* MMIO first: the ATI Mach32 has it in the last page of the LFB */
     if (phys_page >= memory.lfb_mmio.start_page && phys_page < memory.lfb_mmio.end_page)
         return memory.lfb_mmio.handler;
+    if (phys_page >= memory.lfb.start_page && phys_page < memory.lfb.end_page)
+        return memory.lfb.handler;
 
     return NULL;
 }
@@ -807,6 +808,12 @@ void MEM_SetLFB(Bitu page, Bitu pages, PageHandler *handler, PageHandler *mmioha
             memory.lfb_mmio.start_page=page+(0x01000000/4096);
             memory.lfb_mmio.end_page=page+(0x01000000/4096)+16;
             memory.lfb_mmio.pages=16;
+        }
+        else if (svgaCard == SVGA_ATI) {
+            /* ATI Mach32 (68800-6): the registers are in the last 200h bytes of the aperture */
+            memory.lfb_mmio.start_page=page+pages-1;
+            memory.lfb_mmio.end_page=page+pages;
+            memory.lfb_mmio.pages=1;
         }
         else {
             /* 8MB BAR, MMIO at +16MB */

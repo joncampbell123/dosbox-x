@@ -2938,6 +2938,14 @@ void DOSBOX_SetupConfigSections(void) {
             "EEPROM is reached through bits 0, 1, 2 and 7 of 7AEEh instead of bits 12-15, as the 8514/Ultra ROM does it\n"
             "on an 8-bit bus. I/O to the card works the same with both.");
 
+    const char *mach32_chips[] = { "68800-3", "68800-6", nullptr };
+    Pstring = secprop->Add_string("ati mach32 chip",Property::Changeable::OnlyAtStart,"68800-3");
+    Pstring->Set_values(mach32_chips);
+    Pstring->Set_help("machine=svga_ati_mach32: the Mach32 chip. 68800-6 adds CHIP_ID (FAEEh), the registers mapped into the\n"
+            "memory aperture (LOCAL_CNTL bit 5, DOSBox-X's BIOS turns it on), separate drawing and display pixel sizes,\n"
+            "separate blit source pitch and offset, DEST_COLOR_CMP_MASK, the 8x8 mono pattern and (S+D)/2 in 16 bpp.\n"
+            "The card stays on the ISA bus.");
+
     Pstring = secprop->Add_path("ati eeprom file",Property::Changeable::OnlyAtStart,"");
     Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes; on the\n"
             "Mach32 a 93C56, 256 bytes), so the settings ATI's VINSTALL or VSETUP saves are kept, like on the real card.\n"

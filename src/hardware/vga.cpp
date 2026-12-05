@@ -825,6 +825,7 @@ void VGA_Reset(Section*) {
 	{
 		mach8_512k = std::string(section->Get_string("ati mach8 memory size")) == "512";
 		mach8_bus8 = std::string(section->Get_string("ati mach8 bus width")) == "8";
+		mach32_chip6 = std::string(section->Get_string("ati mach32 chip")) == "68800-6";
 		Prop_path *pp = section->Get_path("ati eeprom file");
 		ati_eeprom_file = (pp != NULL) ? pp->realpath : std::string();
 	}
