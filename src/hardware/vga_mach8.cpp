@@ -141,6 +141,11 @@ static inline unsigned int Mach32_DACType(void) {
 	return mach32_pci ? 5u : 2u;
 }
 
+/* CHIP_ID (FAEEh): 0 on the 68800-3, 22F7h ("XX" revision 2) on the 68800-6, 0017h ("AX") on the PCI card */
+static inline uint16_t Mach32_ChipID(void) {
+	return mach32_pci ? 0x0017u : (mach32_chip6 ? 0x22F7u : 0u);
+}
+
 /* Video memory of the accelerator. The Mach32 has one memory for the VGA and the accelerator, the same bytes the VGA
  * emulation keeps (in the extended 256-color modes the VGA addresses them linearly as well). The Mach8 has its own. */
 static inline uint8_t *Mach8_Mem(void) {
@@ -918,7 +923,7 @@ static bool Mach32_Read(Bitu port,Bitu &r) {
 		/* CHIP_ID: the 68800-3 has none and reads 0. The 68800-6 has "XX" in bits 0-9 and the revision in bits 12-15,
 		 * 22F7h as 86Box has it for the ISA card. ATI's ROM takes 0 as 02F7h and reports bits 12-15 as the ASIC
 		 * revision. */
-		case 0xFAEE: r = mach32_pci ? 0x0017u/*"AX"*/ : (mach32_chip6 ? 0x22F7u : 0u); return true;
+		case 0xFAEE: r = Mach32_ChipID(); return true;
 		case 0xF2EE: r = mach8.cmp_mask; return true; /* 68800-6 DEST_COLOR_CMP_MASK */
 		default: return false;
 	}
@@ -2007,9 +2012,14 @@ static unsigned int Mach32_QueryModes(void) {
 	return n;
 }
 
-/* ASIC revision of the Query services: ATI's ROM takes CHIP_ID bits 12-15 (0 on the 68800-3) */
+/* ASIC revision of the Query services, from CHIP_ID as ATI's ROM computes it (ISA and PCI ROMs alike): CHIP_ID (02F7h if
+ * 0) shifted right by 2, then ((AL & F8h) - B0h) & F0h, ORed with AH >> 2. The 68800-3 gives 0, the 68800-6 (22F7h) 2,
+ * the 68800AX (0017h) 50h. 31MACH.DRV takes 2 and up as a 68800-6 (1280x1024 in 16 colors without interlace). */
 static uint8_t Mach32_ASICRevision(void) {
-	return (mach32_chip6 && !mach32_pci) ? 2u : 0u;
+	unsigned int id = Mach32_ChipID();
+	if (id == 0u) id = 0x02F7u;
+	id >>= 2u;
+	return (uint8_t)(((((id & 0xF8u) - 0xB0u) & 0xF0u) | ((id >> 8u) >> 2u)) & 0xFFu);
 }
 
 static uint16_t Mach32_ApertureMB(void) {
