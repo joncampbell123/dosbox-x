@@ -58,7 +58,7 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       its own (vga_draw.cpp) converts every format to the 32 bpp output; CRT_PITCH counts 8 pixels in
       every depth (an assumption, the guide does not say for 24 bpp). The cursor in those modes:
       CURSOR_COLOR_0/1 blue, EXT_CURSOR_COLOR_0/1 green and red, "invert" inverts R, G and B.
-      BIOS 64h sets 16 and 24 bpp (EXT_GE_CONFIG, 8-bit DAC), 4 bpp still fails. Test: M32HC
+      BIOS 64h sets 4, 16 and 24 bpp (EXT_GE_CONFIG, 8-bit DAC for 16/24). Test: M32HC
       (scratch, Open Watcom): sets 640x480 in each format through 64h/68h/70h, draws R/G/B/gray ramps
       through the aperture (INT 15h AH=87h) and a cursor with the four pixel values; all eight
       formats checked pixel by pixel. The -6's separate display width (bit 11) is not on the -3.
@@ -101,7 +101,19 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       so ADh bit 2 is 2MB there (not checked against hardware). Test M32VGA (scratch): pages 0, 16,
       63 and dual paging through the aperture, the port moved to 1E0h and offset 1, 12/12 pass;
       screenshot with the start at bit 18. Not done: BDh bit 2 (128KB pages).
-- [ ] 4 bpp accelerator modes (also missing on the Mach8)
+- [x] 4 bpp accelerator modes (EXT_GE_CONFIG pixel width 0): display (vga_draw.cpp line function,
+      CRT_PITCH still counts 8 pixels), both engines (mach8_packed4: 4-bit colors and masks, the
+      8514/A engine as M_LIN4, its RD_MASK rotation within 4 bits; not checked against hardware),
+      the cursor's invert on the palette index, BIOS 64h, Query lists the
+      modes that fit in 4 bpp (1280x1024 with depth 4 on 1MB). Pixel order as the CPU sees the
+      memory (Mach32_Packed4Byte): each dword holds 8 pixels, bytes 0-3 pixels 0-1, 4-5, 2-3, 6-7,
+      the even pixel in bits 0-3. Found from the glyph cache 31MACH.DRV writes through the aperture
+      (it decodes only in that order), the same order as 86Box's Mach32 aperture code. The hardware
+      cursor bitmap needs no change (checked with HWCursor4bpp=1). Tested in Windows 3.1 at 16
+      colors: 640x480 (also 1MB), 1024x768 (also 1MB), Paintbrush, full-screen MS-DOS prompt and
+      back. 1280x1024 with 16 colors: 31MACH.DRV stops with "Error MACHW3-99" (no description),
+      also with ATI's BIOS (Mach32_ISA.BIN), not looked into. The Mach8's 16 colors are the 8514/A
+      planes (MACH8-TODO.md), it has no packed 4 bpp.
 - [ ] Overscan (HORZ/VERT_OVERSCAN, OVERSCAN_COLOR)
 - [ ] The Mach32 EEPROM layout (appendix C, 128 words; the emulation has the 28800's 64)
 - [ ] ATI68800-6/AX features (memory mapped registers, CHIP_ID, block write) if a machine type for it

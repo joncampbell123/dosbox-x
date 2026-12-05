@@ -9,6 +9,8 @@ Next version:
   - [AI] ATI Mach32 VGA: 6-bit pages (AEh) for all 4MB, display start and
     cursor address bits up to 19 (ADh), and the extended registers can be moved
     through graphics controller indexes 50h/51h.
+  - [AI] ATI Mach32: 4 bpp (16 color) accelerator modes, display and drawing
+    engine, BIOS service 64h and the Query.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
