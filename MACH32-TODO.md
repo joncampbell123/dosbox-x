@@ -204,3 +204,25 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       DAC support byte EFh (we give CFh), flags byte 05h 80h (PCLK/2) at 640x480, CLOCK_SEL high
       byte set, and memory size 03h (2MB) with vmemsize=4 where we give 04h (4MB; the panel reads
       0 = 256K .. 4 = 4M, as the guide).
+- [ ] PCI version of the Mach32 (68800AX, "ATI Graphics Ultra Pro PCI (mach32)"), so that Windows 95
+      sees the emulation as that card and sets it up through Plug and Play, faster than its legacy
+      detection, when the PCI bus and PCI VGA are enabled ("enable pci bus", "pci vga"). Windows 95's
+      MSDISP.INF (WIN95 CABs on ~/emu/win95/"Windows 95.iso") lists PCI\VEN_1002&DEV_4158 with the
+      same [ATI32] install section (atim32.drv, ati.vxd) as the ISA card (*PNP090A) and the EISA one
+      (*ATI4402). Today only the S3 and the DOSBox Integrated Graphics register a PCI VGA device
+      (pci_bus.cpp, PCI_AddSVGAS3_Device / PCI_AddSVGADOSBoxIG_Device), the Mach32 is always ISA.
+      To do:
+      - a PCI VGA device for machine=svga_ati_mach32 (maybe an option, e.g. "ati mach32 bus = isa |
+        pci", or follow "pci vga"). 86Box (mach8.c, mach32_pci_read/write) as a reference: vendor
+        1002h, device 4158h, class 030000h (VGA), command register (I/O, memory), BAR 0 the memory
+        aperture (its address in bits 31-22 for 4MB), expansion ROM BAR (30h), interrupt pin A.
+      - the aperture placed by the PCI BAR (MEM_CFG / the BIOS on ISA), with the PCI LFB alignment
+        rules of vga.cpp (S3_LFB_BASE) in mind; the 86Box PCI card also has a PCI control register
+        at 22EEh (bit 7 maps the registers into the aperture, as LOCAL_CNTL bit 5 on the 68800-6).
+      - CONFIG_STATUS_1 bus type and Query byte 0Eh for PCI (the guide lists 7 as reserved; check
+        what ATI's PCI BIOS reports), the ATI68860 DAC that 86Box ties to the PCI card, and whether
+        the PCI chip has the 68800-6 features (CHIP_ID).
+      - ATI's PCI BIOS: pcbox-roms/video/mach32/MACH32PCI.BIN and intelopt_00000.rom (86Box's PCI
+        ROM path), 32KB each: check that they run (PCI BIOS calls, the PCI data structure "PCIR").
+      - Test: Windows 95 (~/emu/win95) finds "ATI Graphics Ultra Pro PCI (mach32)" without the Add
+        New Hardware detection, and 31MACH.DRV / Windows 3.1 still work with the PCI card.
