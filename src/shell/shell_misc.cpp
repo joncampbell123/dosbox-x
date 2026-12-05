@@ -313,6 +313,7 @@ bool DOS_Shell::BuildCompletions(char * line, uint16_t str_len) {
 
 extern bool isKanji1(uint8_t chr), isKanji2(uint8_t chr);
 extern bool CheckHat(uint8_t code);
+extern bool pc98_shell_line_echo;
 
 static uint16_t GetWideCount(char *line, uint16_t str_index)
 {
@@ -490,6 +491,7 @@ void DOS_Shell::InputCommand(char * line) {
 	}
 
     inshell = true;
+    pc98_shell_line_echo = true;
     input_eof = false;
 	line[0] = '\0';
 
@@ -535,11 +537,14 @@ void DOS_Shell::InputCommand(char * line) {
             /* NTS: Since left arrow and backspace map to the same byte value, PC-98 treats it the same at the DOS prompt.
              *      However the PC-98 version of DOSKEY seems to be able to differentiate the two anyway and let the left
              *      arrow move the cursor back (perhaps it's calling INT 18h directly then?) */
-                 if (c == 0x0B)
+            /* The cursor keys come with character code 0 from the BIOS (the CON editor key table supplies
+             * 0Bh/0Ch); CTRL+K and CTRL+L type those codes directly and are echoed as ^K and ^L. */
+            const bool typed_ctrl = (last_int16_code & 0xFFu) == c;
+                 if (c == 0x0B && !typed_ctrl)
                 cr = 0x4800;    /* IBM extended code up arrow */
             else if (c == 0x0A)
                 cr = 0x5000;    /* IBM extended code down arrow */
-                 else if (c == 0x0C) {
+                 else if (c == 0x0C && !typed_ctrl) {
                      if (shiftstate & 0x10/*CTRL*/)
                          cr = 0x7400;    /* IBM extended code CTRL + right arrow */
                      else
@@ -1345,6 +1350,7 @@ void DOS_Shell::InputCommand(char * line) {
     }
 
     inshell = false;
+    pc98_shell_line_echo = false;
 	if (!str_len) return;
 	str_len++;
 

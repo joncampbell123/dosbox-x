@@ -717,6 +717,9 @@ bool DOS_Device::Read(uint8_t * data,uint16_t * size) {
 	return Devices[devnum]->Read(data,size);
 }
 
+extern bool CheckHat(uint8_t code);
+extern bool pc98_shell_line_echo;
+
 /* The kernel's own console column for cooked output (CARPOS in MS-DOS), used to expand TAB */
 static uint8_t dos_con_column = 0;
 
@@ -739,6 +742,13 @@ bool DOS_Device::Write(const uint8_t * data,uint16_t * size) {
 						dos_con_column++;
 					} while (dos_con_column & 7u);
 					continue;
+				}
+				else if (pc98_shell_line_echo && CheckHat(reg_al)) { /* shell line input: ^ and a character */
+					const uint8_t ch = reg_al;
+					reg_al = '^';
+					CALLBACK_RunRealInt(0x29);
+					reg_al = (uint8_t)(ch + 0x40u);
+					dos_con_column += 2;
 				}
 				else if (reg_al >= 0x20 && reg_al != 0x7F) dos_con_column++;
 				else if (reg_al == '\r') dos_con_column = 0;

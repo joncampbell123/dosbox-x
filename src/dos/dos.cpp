@@ -380,8 +380,25 @@ static bool hat_flag[] = {
 	true,  false, false, false, true,  true,  true,  true,  true
 };
 
+/* PC-98 MS-DOS echoes these control codes as ^ and a character in line input (INT 21h AH=0Ah, COMMAND.COM).
+ * Not: ^C, ^F (ignored), BS, TAB, LF, CR, ^N/^P/^S (printer echo, pause), ^U/^W/^X (line editing), ESC. */
+static bool CheckHatPC98(uint8_t code) {
+	switch (code) {
+		case 0x01: case 0x02: case 0x04: case 0x05: case 0x07: case 0x0B: case 0x0C: case 0x0F:
+		case 0x11: case 0x12: case 0x14: case 0x16: case 0x19: case 0x1A:
+		case 0x1C: case 0x1D: case 0x1E: case 0x1F:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/* set while the DOSBox-X shell edits a command line: the PC-98 CON output then shows control codes as ^X */
+bool pc98_shell_line_echo = false;
+
 bool CheckHat(uint8_t code)
 {
+	if (IS_PC98_ARCH) return CheckHatPC98(code);
 #if defined(USE_TTF)
 	if(IS_JEGA_ARCH || IS_DOSV || ttf_dosv) {
 #else
@@ -1526,8 +1543,54 @@ static Bitu DOS_21Handler(void) {
                     DOS_ReadFile(STDIN,&c,&n);
                     if (n == 0)				// End of file
                         E_Exit("DOS:0x0a:Redirected input reached EOF");
-                    if (c == 10)			// Line feed
+                    if (c == 10) {			// Line feed: not stored; PC-98 MS-DOS goes to a new line
+                        if (IS_PC98_ARCH) {
+                            c = 13; DOS_WriteFile(STDOUT,&c,&n);
+                            c = 10; DOS_WriteFile(STDOUT,&c,&n);
+                        }
                         continue;
+                    }
+                    if (IS_PC98_ARCH) {
+                        /* PC-98 MS-DOS line editing: ^F is ignored, DEL deletes like BS, ESC starts a
+                         * two-byte template command (not emulated, both bytes are dropped), ^U and ^W
+                         * erase the line, ^X cancels it with "\" and a new line */
+                        if (c == 0x06) continue;
+                        if (c == 0x7F) c = 8;
+                        if (c == 0x1B) {
+                            DOS_ReadFile(STDIN,&c,&n);
+                            continue;
+                        }
+                        if (c == 0x15 || c == 0x17 || c == 0x18) {
+                            if (c == 0x18) {
+                                uint8_t page = real_readb(BIOSMEM_SEG, BIOSMEM_CURRENT_PAGE);
+                                const uint8_t endcol = CURSOR_POS_COL(page);
+                                unsigned int width = 0;
+                                for (uint8_t pos = 0;pos < read;pos++) {
+                                    const uint8_t b = mem_readb(data + pos + 2);
+                                    width += (b == '\t') ? tab_width[pos] : (CheckHat(b) ? 2u : 1u);
+                                }
+                                const unsigned int startcol = (endcol >= width) ? (endcol - width) : 0;
+                                c = '\\'; DOS_WriteFile(STDOUT,&c,&n);
+                                c = 13;   DOS_WriteFile(STDOUT,&c,&n);
+                                c = 10;   DOS_WriteFile(STDOUT,&c,&n);
+                                for (unsigned int i=0;i < startcol;i++) { c = ' '; DOS_WriteFile(STDOUT,&c,&n); }
+                            }
+                            else {
+                                while (read != 0) {
+                                    const uint8_t b = mem_readb(data + read + 1);
+                                    unsigned int w = (b == '\t') ? tab_width[read - 1] : (CheckHat(b) ? 2u : 1u);
+                                    while (w-- > 0) {
+                                        c = 8;   DOS_WriteFile(STDOUT,&c,&n);
+                                        c = ' '; DOS_WriteFile(STDOUT,&c,&n);
+                                        c = 8;   DOS_WriteFile(STDOUT,&c,&n);
+                                    }
+                                    read--;
+                                }
+                            }
+                            read = 0;
+                            continue;
+                        }
+                    }
                     if (c == 8) {           // Backspace
                         if (read) { //Something to backspace.
                             if (mem_readb(data + read + 1) == '\t') {
@@ -1550,9 +1613,9 @@ static Bitu DOS_21Handler(void) {
                                         flag = 1;
                                     }
 #if defined(USE_TTF)
-                                    if(IS_JEGA_ARCH || IS_DOSV || ttf_dosv) {
+                                    if(IS_JEGA_ARCH || IS_DOSV || ttf_dosv || IS_PC98_ARCH) {
 #else
-                                    if(IS_JEGA_ARCH || IS_DOSV) {
+                                    if(IS_JEGA_ARCH || IS_DOSV || IS_PC98_ARCH) {
 #endif
                                         if(CheckHat(c)) {
                                             flag = 2;
@@ -1613,7 +1676,14 @@ static Bitu DOS_21Handler(void) {
                         // Save the expanded width; after echoing, the cursor is at a tab stop.
                         tab_width[read] = (uint8_t)(8 - (CURSOR_POS_COL(page) & 7));
                     }
-                    DOS_WriteFile(STDOUT,&c,&n);
+                    if (IS_PC98_ARCH && CheckHat(c)) { /* echoed as ^ and a character */
+                        uint8_t hat = '^';
+                        DOS_WriteFile(STDOUT,&hat,&n);
+                        hat = (uint8_t)(c + 0x40u);
+                        DOS_WriteFile(STDOUT,&hat,&n);
+                    }
+                    else
+                        DOS_WriteFile(STDOUT,&c,&n);
                     mem_writeb(data+read+2,c);
                     if (c==13) 
                         break;
