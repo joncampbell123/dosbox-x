@@ -1884,41 +1884,46 @@ struct Mach32Mode {
 	uint16_t	width,height;
 	uint8_t		h_total,h_disp,h_sync_strt,h_sync_wid;
 	uint16_t	v_total,v_disp,v_sync_strt;
-	uint8_t		v_sync_wid,disp_cntl,clock_sel;
+	uint8_t		v_sync_wid,disp_cntl;
+	uint16_t	clock_sel;          /* bits 11-8 VFIFO_DEPTH, as ATI's BIOS (Query bytes 0Ah-0Bh) */
 	uint8_t		max_depth;          /* with the ATI68875 */
 	uint8_t		max_depth_68860;    /* with the ATI68860: 1024x768 in 24 bpp, as ATI's PCI BIOS lists it */
 };
 
 static const Mach32Mode mach32_modes[4] = {
-	{  640, 480, 0x63,0x4F,0x52,0x2C, 0x418,0x3BF,0x3D6, 0x22,0x23,0x50, 24, 24 },
-	{  800, 600, 0x83,0x63,0x68,0x10, 0x4E3,0x4AB,0x4B3, 0x04,0x23,0x30, 24, 24 },
-	{ 1024, 768, 0xA7,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x3C, 16, 24 },
-	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8,  8 },
+	{  640, 480, 0x63,0x4F,0x52,0x2C, 0x418,0x3BF,0x3D6, 0x22,0x23,0x0250, 24, 24 },
+	{  800, 600, 0x83,0x63,0x68,0x10, 0x4E3,0x4AB,0x4B3, 0x04,0x23,0x0330, 24, 24 },
+	{ 1024, 768, 0xA7,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x053C, 16, 24 },
+	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x0628,  8,  8 },
 };
 
 uint16_t ATI_EEPROM_GetWord(unsigned int addr); /* vga_ati.cpp */
 
 /* The other timings of the guide's appendix D that the EEPROM can select (words 07h-0Ah, Mach32_Mode), by resolution and
- * enable bit. Their maximum depths are those of the resolution's default mode. */
+ * enable bit. Their maximum depths are those of the resolution's default mode. CLOCK_SEL bits 11-8 (VFIFO_DEPTH, used
+ * with DRAM) are not in appendix D; they are the values ATI's BIOS gives in the Query for the same timings, which grow
+ * with the dot clock (2 up to 32MHz, 3 up to 45MHz, 4 at 50MHz, 5 at 65MHz, 6 at 75MHz). ATI's BIOS never offers
+ * 1280x1024, its 6 here is the one of the nearest clock. */
 struct Mach32Timing {
 	uint8_t		res,bit;
 	uint8_t		h_total,h_disp,h_sync_strt,h_sync_wid;
 	uint16_t	v_total,v_disp,v_sync_strt;
-	uint8_t		v_sync_wid,disp_cntl,clock_sel;
+	uint8_t		v_sync_wid,disp_cntl;
+	uint16_t	clock_sel;
 };
 
 static const Mach32Timing mach32_timings[] = {
-	{ 0,0, 0x69,0x4F,0x52,0x25, 0x40B,0x3BF,0x3D0, 0x23,0x23,0x24 }, /* D-3  640x480 72Hz */
-	{ 1,0, 0x84,0x63,0x6D,0x10, 0x580,0x4AB,0x4C2, 0x0C,0x33,0x0C }, /* D-6  800x600 95Hz interlaced */
-	{ 1,1, 0x84,0x63,0x6E,0x10, 0x580,0x4AB,0x4C2, 0x2C,0x33,0x7C }, /* D-5  800x600 89Hz interlaced */
-	{ 1,2, 0x7F,0x63,0x66,0x09, 0x4E0,0x4AB,0x4B0, 0x02,0x23,0x0C }, /* D-7  800x600 56Hz */
-	{ 1,4, 0x7D,0x63,0x64,0x12, 0x4F3,0x4AB,0x4C0, 0x2C,0x23,0x1C }, /* D-9  800x600 70Hz */
-	{ 1,5, 0x82,0x63,0x6A,0x0F, 0x531,0x4AB,0x4F8, 0x06,0x23,0x10 }, /* D-10 800x600 72Hz */
-	{ 2,0, 0x9D,0x7F,0x81,0x16, 0x668,0x5FF,0x600, 0x08,0x33,0x1C }, /* D-12 1024x768 87Hz interlaced */
-	{ 2,2, 0xA5,0x7F,0x83,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x38 }, /* D-15 1024x768 70Hz */
-	{ 2,3, 0xA0,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x38 }, /* D-16 1024x768 72Hz */
-	{ 3,0, 0xC7,0x9F,0xA9,0x0A, 0x8F8,0x7FF,0x861, 0x0A,0x33,0x2C }, /* D-18 1280x1024 87Hz interlaced */
-	{ 3,1, 0xC7,0x9F,0xA9,0x0A, 0x838,0x7FF,0x811, 0x0A,0x33,0x2C }, /* D-19 1280x1024 95Hz interlaced */
+	{ 0,0, 0x69,0x4F,0x52,0x25, 0x40B,0x3BF,0x3D0, 0x23,0x23,0x0224 }, /* D-3  640x480 72Hz */
+	{ 1,0, 0x84,0x63,0x6D,0x10, 0x580,0x4AB,0x4C2, 0x0C,0x33,0x030C }, /* D-6  800x600 95Hz interlaced */
+	{ 1,1, 0x84,0x63,0x6E,0x10, 0x580,0x4AB,0x4C2, 0x2C,0x33,0x027C }, /* D-5  800x600 89Hz interlaced */
+	{ 1,2, 0x7F,0x63,0x66,0x09, 0x4E0,0x4AB,0x4B0, 0x02,0x23,0x030C }, /* D-7  800x600 56Hz */
+	{ 1,4, 0x7D,0x63,0x64,0x12, 0x4F3,0x4AB,0x4C0, 0x2C,0x23,0x031C }, /* D-9  800x600 70Hz */
+	{ 1,5, 0x82,0x63,0x6A,0x0F, 0x531,0x4AB,0x4F8, 0x06,0x23,0x0410 }, /* D-10 800x600 72Hz */
+	{ 2,0, 0x9D,0x7F,0x81,0x16, 0x668,0x5FF,0x600, 0x08,0x33,0x031C }, /* D-12 1024x768 87Hz interlaced */
+	{ 2,2, 0xA5,0x7F,0x83,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x0638 }, /* D-15 1024x768 70Hz */
+	{ 2,3, 0xA0,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x0638 }, /* D-16 1024x768 72Hz */
+	{ 3,0, 0xC7,0x9F,0xA9,0x0A, 0x8F8,0x7FF,0x861, 0x0A,0x33,0x062C }, /* D-18 1280x1024 87Hz interlaced */
+	{ 3,1, 0xC7,0x9F,0xA9,0x0A, 0x838,0x7FF,0x811, 0x0A,0x33,0x062C }, /* D-19 1280x1024 95Hz interlaced */
 };
 
 /* Mode i (0 640x480, 1 800x600, 2 1024x768, 3 1280x1024) as DOSBox-X's BIOS sets it up, from the EEPROM as ATI's BIOS
@@ -1957,7 +1962,7 @@ static const Mach32Mode &Mach32_Mode(unsigned int i) {
 			m.v_disp = ATI_EEPROM_GetWord(o + 6u);
 			m.v_sync_strt = ATI_EEPROM_GetWord(o + 7u);
 			m.v_sync_wid = (uint8_t)(vd >> 8u); m.disp_cntl = (uint8_t)vd;
-			m.clock_sel = (uint8_t)ATI_EEPROM_GetWord(o + 9u);
+			m.clock_sel = ATI_EEPROM_GetWord(o + 9u); /* with its VFIFO_DEPTH, as ATI's BIOS */
 			m.max_depth = m.max_depth_68860 = depth[(f >> 9u) & 7u];
 			return m;
 		}
@@ -2021,7 +2026,26 @@ static void Mach32_OutShadowSet(unsigned int n,const Mach32Mode &m) {
  * mode (00h 800x600, 10h 1280x1024, 20h 640x480, 40h 1024x768; 80h, the alternate mode, is not there). AH = 0 8 bpp,
  * else bit 0 set, bits 1-2 pixel width (4, 8, 16, 24 bpp), 3-4 the 16 bpp format, 6 24 bpp in 4 bytes, 7 BGR. BX = pitch:
  * 0 1024, 1 the width rounded up to 128 pixels, 2 1536, 3 not changed. */
+/* The pixel format of each shadow set (1, 2) for the Query (bytes 11h, 13h), and bits 4-5 of bytes 10h, 12h, as ATI's BIOS
+ * reports them (it keeps them in extended registers 82h, 83h): AH bit 0 clear 8 bpp (03h) and bits 4-5 clear, else the
+ * format of AH with only the bits of its pixel width (4 bpp 00h; 8 bpp 03h; 16 bpp 05h and the 16 bpp format; 24 bpp
+ * 07h, 4 bytes and BGR) and bits 4-5 set. */
+static uint8_t mach32_shadow_fmt[3],mach32_shadow_flags[3];
+
+static void Mach32_SetShadowFormat(unsigned int set,uint8_t ah) {
+	uint8_t f = 0x03u,fl = 0x00u;
+	if (ah & 1u) {
+		static const uint8_t base[4] = { 0x00, 0x03, 0x05, 0x07 },keep[4] = { 0x00, 0x00, 0x18, 0xC0 };
+		const unsigned int w = (ah >> 1u) & 3u;
+		f = (uint8_t)(base[w] | (ah & keep[w]));
+		fl = 0x30u;
+	}
+	mach32_shadow_fmt[set] = f;
+	mach32_shadow_flags[set] = fl;
+}
+
 static bool Mach32_LoadShadowSet(uint8_t al,uint8_t ah,uint16_t bx) {
+	if (al == 0) ah = 0; /* ATI's BIOS: AL = 0 always 8 bpp (Mach32_ISA.BIN 5432h) */
 	unsigned int width = 1u; /* 8 bpp */
 	uint16_t cfg = 0;
 	if (ah != 0) {
@@ -2050,8 +2074,8 @@ static bool Mach32_LoadShadowSet(uint8_t al,uint8_t ah,uint16_t bx) {
 		else m2 = m;
 	}
 
-	if (set != 2u) Mach32_OutShadowSet(1,*m1);
-	if (set != 1u) Mach32_OutShadowSet(2,*m2);
+	if (set != 2u) { Mach32_OutShadowSet(1,*m1); Mach32_SetShadowFormat(1,ah); }
+	if (set != 1u) { Mach32_OutShadowSet(2,*m2); Mach32_SetShadowFormat(2,ah); }
 
 	const Mach32Mode &pm = (set == 1u) ? *m1 : *m2;
 	unsigned int pitch = 0;
@@ -2085,7 +2109,9 @@ static bool Mach32_SetMode(uint8_t al) {
 	return true;
 }
 
-static const unsigned int mach32_query_header = 0x19,mach32_query_modesize = 0x20;
+/* The guide's appendix B has 19h bytes of header and 20h for each mode; ATI's BIOS (ISA and PCI) gives 28h and 22h, the
+ * rest zero. Programs take the offset and size from bytes 4-6. */
+static const unsigned int mach32_query_header = 0x28,mach32_query_modesize = 0x22;
 
 static unsigned int Mach32_QueryModes(void) {
 	unsigned int n = 0;
@@ -2131,11 +2157,19 @@ static bool Mach32_Query(void) {
 			q[0x0D] = 1; /* 256Kx4 VRAM */
 			q[0x0E] = mach32_pci ? 7u : 0u; /* PCI or 16-bit ISA */
 			q[0x0F] = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u; /* monitor */
+			/* shadow set 1 and 2 status, as ATI's BIOS: bits 0-3 the resolution from the set's H_DISP (1 640, 2 800,
+			 * 3 1024, 4 1280, else 5), bits 4-5 and the next byte the pixel format of the last Load Shadow Set */
+			for (unsigned int s=1;s <= 2u;s++) {
+				const unsigned int hd = mach8.set[s].h_disp & 0xFFu;
+				const uint8_t r = (hd == 0x4Fu) ? 1u : (hd == 0x63u) ? 2u : (hd == 0x7Fu) ? 3u : (hd == 0x9Fu) ? 4u : 5u;
+				q[0x10 + (s - 1u) * 2u] = (uint8_t)(r | mach32_shadow_flags[s]);
+				q[0x11 + (s - 1u) * 2u] = mach32_shadow_fmt[s];
+			}
 			q[0x14] = (uint8_t)Mach32_ApertureMB(); q[0x15] = (uint8_t)(Mach32_ApertureMB() >> 8u);
 			q[0x16] = mach8.aperture_cfg;
-			/* DAC support: bits 0-3 the 16 bpp formats (555, 565, 655, 664), 6-7 24 bpp (3 and 4 bytes). The ATI68875 and
-			 * the ATI68860 do them all. */
-			q[0x18] = 0xCF;
+			/* DAC support: bits 0-3 the 16 bpp formats (664, 655, 565, 555), 5 32 bpp, 6 BGR, 7 RGB. ATI's BIOS takes it
+			 * from a table by DAC type: EFh for the ATI68875, 00h for the ATI68860 (also the PCI BIOS). */
+			q[0x18] = (Mach32_DACType() == 5u) ? 0x00u : 0xEFu;
 			unsigned int o = mach32_query_header;
 			for (unsigned int mi=0;mi < 4u;mi++) {
 				const Mach32Mode &m = Mach32_Mode(mi);
@@ -2148,7 +2182,8 @@ static bool Mach32_Query(void) {
 				/* maximum pixel depth coded as in the EEPROM's CRT parameters (0 = 8 bpp, 1 = 16, 2 = 24), as ATI's ROM
 				 * writes it. ATI's FlexDesk Control Panel reads it so (any other value as 8 bpp). */
 				q[o+0x04] = (d >= 24u) ? 2u : ((d >= 16u) ? 1u : 0u);
-				q[o+0x0A] = m.clock_sel;
+				if (((m.clock_sel >> 6u) & 3u) == 1u) q[o+0x05] = 0x80u; /* PCLK divided by 2 (CLOCK_SEL bits 6-7) */
+				q[o+0x0A] = (uint8_t)m.clock_sel; q[o+0x0B] = (uint8_t)(m.clock_sel >> 8u);
 				q[o+0x0C] = m.h_total;
 				q[o+0x0D] = m.h_disp;
 				q[o+0x0E] = m.h_sync_strt;
