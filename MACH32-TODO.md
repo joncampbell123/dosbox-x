@@ -169,10 +169,26 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       Found on the way: the engine keeps WRT_MASK (and the other XGA_SetDualReg registers) in the
       width of the depth at the time of the write, a mask written in 8 bpp loses its high byte in
       16 bpp; the guide has them as 16-bit registers.
-- [ ] ATI's Mach32 BIOS (Mach32_ISA.BIN with "vga bios use rom image") never runs its POST: its
-      header says 48h blocks (36KB) and the file's checksum is 0 over 0-8FFFh, but DOSBox-X maps
-      32KB, so the POST's checksum over C000:0000-8FFF fails and C000:0003 is not called. The
-      accelerator stays unset (ROM page 9 is not paged in at C000:6000, so the services at 64h-70h
-      return at once with CF set; MEM_CFG 0, no aperture). The card most likely shows page 8 at
-      C000:8000-8FFF (each 4KB page has its number at +FFEh, page 8 there too). To check: map
-      36KB, then redo the EEPROM and 68800-6 tests with ATI's BIOS.
+- [x] ATI's Mach32 BIOS (Mach32_ISA.BIN with "vga bios use rom image") runs now. Three things kept it
+      from working:
+      1. Its header says 48h blocks (36KB) and the file's checksum is 0 over 0-8FFFh, but DOSBox-X
+         mapped 32KB, so the POST's checksum over C000:0000-8FFF failed and C000:0003 was never
+         called (ROM page 9 not paged in at C000:6000, so the services returned at once with CF set;
+         MEM_CFG 0). The paged ATI ROMs now show as much as the header says, at least 32KB: the
+         Mach32 BIOS shows the 4KB at 8000h at C000:8000-8FFF (that page also ends with its number,
+         8). The other 64KB ATI ROMs in pcbox-roms say 32KB, unchanged.
+      2. Its DAC code (also run by Set Mode, 68h) reads CLOCK_SEL 4AEEh, switches to 8514 for the
+         DAC access only if bit 0 is clear and back to the VGA afterwards. Bit 0 of the read is now
+         the pass-through bit of the mode in use (ADVFUNC_CNTL bit 0 in 8514 mode), as in 86Box;
+         before it was the stored CLOCK_SEL, and Set Mode ended in VGA pass-through.
+      3. Load Shadow Set (64h) writes only to the shadow set, and Set Mode ends in ATI mode (it
+         writes the saved CLOCK_SEL back), which shows the primary set. CRT register writes with
+         SHADOW_SET 1 or 2 now update the primary set too (not the lock register), as 86Box's single
+         set of live registers does; this fits the guide's "the primary registers are still updated
+         when locked".
+      Tests with ATI's BIOS: M32EE all pass, and an edited EEPROM (word 6 = 0202h) puts the
+      aperture at 32MB with both BIOSes; M6 passes on both chips (ATI's BIOS, written for the -3,
+      leaves LOCAL_CNTL bit 5 off on the -6, the test turns it on); M7 (scratch: 64h, 68h to 640x480,
+      an engine fill) gives the same picture with both BIOSes. Windows 3.11 with 31MACH.DRV at
+      640x480x8: Program Manager and a Paintbrush drawing pixel-identical with both BIOSes. The
+      Mach8 with its own BIOS and with the Graphics Ultra ROM (mach8/BIOS.BIN) shows M7 right.

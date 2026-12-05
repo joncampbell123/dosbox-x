@@ -19,6 +19,10 @@ Next version:
     registers mapped into the memory aperture, separate drawing and display pixel
     sizes and blit source pitch/offset, the destination color compare mask, the
     8x8 mono pattern and (S+D)/2 in 16 bpp.
+  - [AI] ATI Mach32: ATI's Mach32 BIOS ROM image works: its 36KB are shown (the
+    POST checked the checksum over them and did not call it), CLOCK_SEL reads
+    back the pass-through of the mode in use, and writes to a CRT shadow set
+    update the primary set too.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
