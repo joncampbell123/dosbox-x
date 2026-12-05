@@ -28,16 +28,25 @@
 
 static bool index9warned=false;
 
+/* the index as written, for SVGA chips with registers at 10h and above (svga.gfx_index8); not in the save state */
+static uint8_t gfx_index8 = 0;
+
 static void write_p3ce(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 	gfx(index)=val & 0x0f;
+	gfx_index8=(uint8_t)val;
 }
 
 static Bitu read_p3ce(Bitu /*port*/,Bitu /*iolen*/) {
+	if (svga.gfx_index8) return gfx_index8;
 	return gfx(index);
 }
 
 static void write_p3cf(Bitu /*port*/,Bitu val,Bitu iolen) {
 	unsigned int cmplx = 0;
+	if (svga.gfx_index8 && gfx_index8 >= 0x10u) {
+		if (svga.write_p3cf) svga.write_p3cf(gfx_index8, val, iolen);
+		return;
+	}
 
 	if (vga.dosboxig.vga_reg_lockout)
 		return;
@@ -218,6 +227,8 @@ static void write_p3cf(Bitu /*port*/,Bitu val,Bitu iolen) {
 }
 
 static Bitu read_p3cf(Bitu port,Bitu iolen) {
+	if (svga.gfx_index8 && gfx_index8 >= 0x10u)
+		return svga.read_p3cf ? svga.read_p3cf(gfx_index8, iolen) : 0xFFu;
 	switch (gfx(index)) {
 		case 0:	/* Set/Reset Register */
 			return gfx(set_reset);

@@ -849,6 +849,7 @@ struct SVGA_Driver {
 	tAcceptsMode accepts_mode;
 	tSetupDAC setup_dac;
 	tINT10Extensions int10_extensions;
+	bool gfx_index8; /* graphics controller indexes 10h-FFh go to write_p3cf/read_p3cf instead of aliasing 0-0Fh */
 };
 
 extern SVGA_Driver svga;
