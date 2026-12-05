@@ -35,9 +35,9 @@
  *
  * ATI Mach32 (ATI 68800-3, machine=svga_ati_mach32) is done here as well: the same engine, but one memory for the VGA and
  * the accelerator (the VGA memory, 1-4MB), the Mach32 configuration registers, the linear memory aperture (MEM_CFG
- * 5EEEh), the hardware cursor, the ATI68875 DAC registers and the ROM BIOS services 64h-70h. 4, 8, 16 and 24 bpp: the
- * engine draws two pixels per byte in 4 bpp (in the order of Mach32_Packed4Byte) and 16-bit pixels in 16 bpp, 24 bpp is
- * drawn as 8 bpp by the driver.
+ * 5EEEh), the hardware cursor, the ATI68875 / ATI68860 DAC registers and the ROM BIOS services 64h-70h. 4, 8, 16 and
+ * 24 bpp: the engine draws two pixels per byte in 4 bpp (in the order of Mach32_Packed4Byte) and 16-bit pixels in 16 bpp,
+ * 24 bpp is drawn as 8 bpp by the driver.
  * Reference: "ATI Programmer's Guide to the Mach32 Registers" (REG688000-15). See MACH32-TODO.md. */
 
 #include "dosbox.h"
@@ -132,6 +132,14 @@ bool mach32_chip6 = false;
  * CHIP_ID "AX", the PCI configuration space (pci_bus.cpp), the 4MB aperture at the base in BAR 0 (MEM_CFG reads it back
  * in bits 15:4, writes there have no effect), bus type 7 (PCI) in CONFIG_STATUS_1 and the Query, and PCI_CNTL (22EEh). */
 static bool mach32_pci = false;
+
+/* The DAC type of CONFIG_STATUS_1 bits 9-11: 2 the ATI68875 of the ISA card, 5 the ATI68860 of the PCI card (as 86Box; it
+ * needs the 68800AX). ATI's BIOS tests for 4MB of memory only with the ATI68860. Both are programmed through EXT_GE_CONFIG
+ * bits 12-13 (RS3:2) and 14 (8-bit DAC); the display takes the pixel format from EXT_GE_CONFIG, which the drivers also
+ * write after the DAC's own mode register (the ATI68860's GMR, guide appendix F). */
+static inline unsigned int Mach32_DACType(void) {
+	return mach32_pci ? 5u : 2u;
+}
 
 /* Video memory of the accelerator. The Mach32 has one memory for the VGA and the accelerator, the same bytes the VGA
  * emulation keeps (in the extended 256-color modes the VGA addresses them linearly as well). The Mach8 has its own. */
@@ -885,9 +893,9 @@ static uint16_t Mach32_ScanLine(void) {
 /* Mach32 readings that differ from the Mach8, true if port is one of them */
 static bool Mach32_Read(Bitu port,Bitu &r) {
 	switch (port) {
-		case 0x12EE: /* CONFIG_STATUS_1: VGA enabled, 16-bit ISA, 256Kx4 VRAM (512-bit serial transfer), DAC type 2
-			      * (ATI68875/TLC34075) */
-			r = (1u << 4u) | (2u << 9u) | (mach32_pci ? (7u << 1u) : 0u); /* PCI: bus type 7 */
+		case 0x12EE: /* CONFIG_STATUS_1: VGA enabled, 16-bit ISA, 256Kx4 VRAM (512-bit serial transfer), the DAC type
+			      * (Mach32_DACType) */
+			r = (1u << 4u) | (Mach32_DACType() << 9u) | (mach32_pci ? (7u << 1u) : 0u); /* PCI: bus type 7 */
 			return true;
 		case 0x16EE: r = 0x0404u | (mach32_pci ? 0x2000u : 0u); return true; /* CONFIG_STATUS_2: the ROM at C000h; PCI: bit 13
 											  * as 86Box */
@@ -1044,9 +1052,9 @@ Bitu read_p3c7(Bitu port,Bitu iolen);
 Bitu read_p3c8(Bitu port,Bitu iolen);
 Bitu read_p3c9(Bitu port,Bitu iolen);
 
-/* Mach32 with the ATI68875: EXT_GE_CONFIG bits 12-13 (RS3:2) select the DAC's other registers (control, clock select,
- * multiplexing), bit 14 the 8 bits per color of 16 and 24 bpp (the guide, appendix F). They are kept, the display takes
- * the format from EXT_GE_CONFIG. */
+/* Mach32 with the ATI68875 or ATI68860: EXT_GE_CONFIG bits 12-13 (RS3:2) select the DAC's other registers (control,
+ * clock select, multiplexing; the ATI68860's GMR), bit 14 the 8 bits per color of 16 and 24 bpp (the guide, appendix
+ * F). They are kept, the display takes the format from EXT_GE_CONFIG. */
 static inline unsigned int Mach32_DACExt(void) {
 	return mach32 ? ((mach8.ext_ge_config >> 12u) & 3u) : 0u;
 }
@@ -1873,13 +1881,14 @@ struct Mach32Mode {
 	uint16_t	v_total,v_disp,v_sync_strt;
 	uint8_t		v_sync_wid,disp_cntl,clock_sel;
 	uint8_t		max_depth;          /* with the ATI68875 */
+	uint8_t		max_depth_68860;    /* with the ATI68860: 1024x768 in 24 bpp, as ATI's PCI BIOS lists it */
 };
 
 static const Mach32Mode mach32_modes[4] = {
-	{  640, 480, 0x63,0x4F,0x52,0x2C, 0x418,0x3BF,0x3D6, 0x22,0x23,0x50, 24 },
-	{  800, 600, 0x83,0x63,0x68,0x10, 0x4E3,0x4AB,0x4B3, 0x04,0x23,0x30, 24 },
-	{ 1024, 768, 0xA7,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x3C, 16 },
-	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8 },
+	{  640, 480, 0x63,0x4F,0x52,0x2C, 0x418,0x3BF,0x3D6, 0x22,0x23,0x50, 24, 24 },
+	{  800, 600, 0x83,0x63,0x68,0x10, 0x4E3,0x4AB,0x4B3, 0x04,0x23,0x30, 24, 24 },
+	{ 1024, 768, 0xA7,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x3C, 16, 24 },
+	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8,  8 },
 };
 
 /* the deepest mode the Query offers; a mode that fits only in 4 bpp is offered with depth 4 */
@@ -1950,7 +1959,7 @@ static bool Mach32_LoadShadowSet(uint8_t al,uint8_t ah,uint16_t bx) {
 			case 0x40: m = &mach32_modes[2]; break;
 			default: return false;
 		}
-		if (depth > m->max_depth || !Mach32_ModeFits(*m,bytes_x4)) return false;
+		if (depth > ((Mach32_DACType() == 5u) ? m->max_depth_68860 : m->max_depth) || !Mach32_ModeFits(*m,bytes_x4)) return false;
 		if (set == 1u) m1 = m;
 		else m2 = m;
 	}
@@ -2027,21 +2036,21 @@ static bool Mach32_Query(void) {
 			q[0x09] = 1; /* VGA enabled */
 			q[0x0A] = (b & 0x10u) ? (uint8_t)(b & 0xFu) : 0u; /* VGA boundary */
 			q[0x0B] = (uint8_t)(((mach8.fifo_opt >> 2u) & 3u) + 1u); /* memory size, from MEM_SIZE_ALIAS */
-			q[0x0C] = 2; /* DAC type: ATI68875 */
+			q[0x0C] = (uint8_t)Mach32_DACType();
 			q[0x0D] = 1; /* 256Kx4 VRAM */
 			q[0x0E] = mach32_pci ? 7u : 0u; /* PCI or 16-bit ISA */
 			q[0x0F] = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u; /* monitor */
 			q[0x14] = (uint8_t)Mach32_ApertureMB(); q[0x15] = (uint8_t)(Mach32_ApertureMB() >> 8u);
 			q[0x16] = mach8.aperture_cfg;
-			/* DAC support: bits 0-3 the 16 bpp formats (555, 565, 655, 664), 6-7 24 bpp (3 and 4 bytes). The ATI68875 does
-			 * them all. */
+			/* DAC support: bits 0-3 the 16 bpp formats (555, 565, 655, 664), 6-7 24 bpp (3 and 4 bytes). The ATI68875 and
+			 * the ATI68860 do them all. */
 			q[0x18] = 0xCF;
 			unsigned int o = mach32_query_header;
 			for (const Mach32Mode &m : mach32_modes) {
 				if (!Mach32_ModeFits(m,2u)) continue;
 				q[o+0x00] = (uint8_t)m.width; q[o+0x01] = (uint8_t)(m.width >> 8u);
 				q[o+0x02] = (uint8_t)m.height; q[o+0x03] = (uint8_t)(m.height >> 8u);
-				unsigned int d = m.max_depth;
+				unsigned int d = (Mach32_DACType() == 5u) ? m.max_depth_68860 : m.max_depth;
 				if (d > mach32_max_emulated_depth) d = mach32_max_emulated_depth;
 				while (d > 4u && !Mach32_ModeFits(m,d == 24u ? 12u : d / 2u)) d = (d == 24u) ? 16u : (d / 2u);
 				/* maximum pixel depth coded as in the EEPROM's CRT parameters (0 = 8 bpp, 1 = 16, 2 = 24), as ATI's ROM
@@ -2067,7 +2076,7 @@ static bool Mach32_Query(void) {
 			reg_ah = mach8.aperture_cfg;
 			reg_bx = Mach32_ApertureMB();
 			reg_cl = 0; /* no mouse port */
-			reg_ch = 2; /* ATI68875 */
+			reg_ch = (uint8_t)Mach32_DACType();
 			return true;
 		default:
 			return false;

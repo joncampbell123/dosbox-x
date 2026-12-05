@@ -1140,7 +1140,11 @@ static void ATI_InitState(void) {
 		d[0x06] = (uint16_t)((mb << 4u) | 2u);  /* aperture location, 4MB */
 		d[0x08] = 0x0008;                       /* 800x600 60Hz */
 		d[0x09] = 0x0002;                       /* 1024x768 60Hz */
-		d[0x7E] = (uint16_t)(0x4000u | (memcode << 11u) | (2u << 8u)); /* VGA enabled, memory size, ATI68875 */
+		/* VGA enabled, memory size, DAC type: the ATI68860 on the PCI card (the PCI bus and PCI VGA on, as
+		 * PCI_AddSVGAMach32_Device decides later), the ATI68875 on the ISA card */
+		extern bool pcibus_enable,enable_pci_vga;
+		const uint16_t dac = (pcibus_enable && enable_pci_vga) ? 5u : 2u;
+		d[0x7E] = (uint16_t)(0x4000u | (memcode << 11u) | (dac << 8u));
 	}
 	else {
 		/* what ATI's VINSTALL 4.2 saves for the "MULTISYNC" monitor, see the EEPROM layout above */
