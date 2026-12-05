@@ -95,6 +95,9 @@ bool PCI_IsInitialized();
 
 void PCI_AddSVGAS3_Device(void);
 void PCI_RemoveSVGAS3_Device(void);
+bool PCI_AddSVGAMach32_Device(void);
+uint32_t PCI_Mach32ApertureBase(void);
+bool PCI_Mach32MemoryEnabled(void);
 
 void PCI_AddSVGADOSBoxIG_Device(void);
 void PCI_RemoveSVGADOSBoxIG_Device(void);

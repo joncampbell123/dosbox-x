@@ -2955,7 +2955,9 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("machine=svga_ati_mach32: the Mach32 chip. 68800-6 adds CHIP_ID (FAEEh), the registers mapped into the\n"
             "memory aperture (LOCAL_CNTL bit 5, DOSBox-X's BIOS turns it on), separate drawing and display pixel sizes,\n"
             "separate blit source pitch and offset, DEST_COLOR_CMP_MASK, the 8x8 mono pattern and (S+D)/2 in 16 bpp.\n"
-            "The card stays on the ISA bus.");
+            "With enable pci bus=true and pci vga=true the Mach32 is the PCI card (68800AX, ATI Graphics Ultra Pro PCI,\n"
+            "PCI device 1002:4158): a 68800-6 with the 4MB aperture at its PCI base address, and this setting is ignored.\n"
+            "Otherwise the card is on the ISA bus.");
 
     Pstring = secprop->Add_path("ati eeprom file",Property::Changeable::OnlyAtStart,"");
     Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes; on the\n"

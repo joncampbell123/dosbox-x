@@ -49,6 +49,7 @@
 #include "pic.h"
 #include "regs.h"
 #include "callback.h"
+#include "pci_bus.h"
 
 #include <algorithm>
 #include <string.h>
@@ -126,6 +127,11 @@ static bool mach32 = false; /* ATI Mach32: memory shared with the VGA, see Mach8
  * and offset (SHADOW_SET bits 8-9), DEST_COLOR_CMP_MASK, the 8x8 mono pattern (PATT_LENGTH bit 7) and (S+D)/2 in 16 bpp.
  * Block write, 64-bit fills and split transfers change only the speed, MISC_OPTIONS bits 10-11 are kept. */
 bool mach32_chip6 = false;
+
+/* ATI Mach32 PCI (68800AX, "ATI Graphics Ultra Pro PCI (mach32)"), with "enable pci bus" and "pci vga": a 68800-6 with
+ * CHIP_ID "AX", the PCI configuration space (pci_bus.cpp), the 4MB aperture at the base in BAR 0 (MEM_CFG reads it back
+ * in bits 15:4, writes there have no effect), bus type 7 (PCI) in CONFIG_STATUS_1 and the Query, and PCI_CNTL (22EEh). */
+static bool mach32_pci = false;
 
 /* Video memory of the accelerator. The Mach32 has one memory for the VGA and the accelerator, the same bytes the VGA
  * emulation keeps (in the extended 256-color modes the VGA addresses them linearly as well). The Mach8 has its own. */
@@ -711,6 +717,12 @@ bool Mach32_Aperture(Bitu &base,Bitu &size,Bitu &offset) {
 	if (!mach32) return false;
 	const uint16_t cfg = Mach32Reg(0x5EEE);
 	if ((cfg & 3u) == 0u || (cfg & 3u) == 3u) return false;
+	if (mach32_pci) { /* 4MB at the BAR, while the memory space is on */
+		base = PCI_Mach32MemoryEnabled() ? (Bitu)PCI_Mach32ApertureBase() : 0u;
+		size = 4u << 20u;
+		offset = 0;
+		return base != 0;
+	}
 	base = (Bitu)((cfg >> 8u) & 0x7Fu) << 20u;
 	if (base == 0) return false;
 	size = ((cfg & 3u) == 1u) ? (1u << 20u) : (4u << 20u);
@@ -723,6 +735,18 @@ bool Mach32_Aperture(Bitu &base,Bitu &size,Bitu &offset) {
  * 02E8h + n * 400h, of the second 100h bytes port 02EEh + n * 400h; byte 1 of a dword is the odd port (02EFh). The
  * guide gives the place as offset FFE00h, which is the end of a 1MB aperture, and as the top of the 4MB aperture in its
  * figure; 86Box takes the end of the aperture in both sizes, as here. */
+/* PCI (pci_bus.cpp): the BAR or the command register changed, and where the aperture starts before that: the first 4MB
+ * boundary above the system memory, as the POST places it on ISA */
+void Mach32_PCIConfigChanged(void) {
+	VGA_StartUpdateLFB();
+}
+
+uint32_t Mach32_PCIInitialBase(void) {
+	Bitu mb = ((MEM_TotalPages() * 4096u) + (4u << 20u) - 1u) >> 22u << 2u;
+	if (mb < 4u) mb = 4u;
+	return (uint32_t)(mb << 20u);
+}
+
 bool Mach32_MMIOEnabled(void) {
 	return mach32_chip6 && (mach8.local_cntl & 0x20u) != 0;
 }
@@ -863,9 +887,11 @@ static bool Mach32_Read(Bitu port,Bitu &r) {
 	switch (port) {
 		case 0x12EE: /* CONFIG_STATUS_1: VGA enabled, 16-bit ISA, 256Kx4 VRAM (512-bit serial transfer), DAC type 2
 			      * (ATI68875/TLC34075) */
-			r = (1u << 4u) | (2u << 9u);
+			r = (1u << 4u) | (2u << 9u) | (mach32_pci ? (7u << 1u) : 0u); /* PCI: bus type 7 */
 			return true;
-		case 0x16EE: r = 0x0404u; return true; /* CONFIG_STATUS_2: 16-bit ISA, the ROM at C000h */
+		case 0x16EE: r = 0x0404u | (mach32_pci ? 0x2000u : 0u); return true; /* CONFIG_STATUS_2: the ROM at C000h; PCI: bit 13
+											  * as 86Box */
+		case 0x22EE: r = Mach32Reg(0x22EE) & 0xFFu; return true; /* PCI_CNTL (PCI only, see Mach8_Setup) */
 		case 0x42E8: { /* SUBSYS_STAT: as the Mach8, MEM_SIZE is 512K only with 512KB for the accelerator */
 			const unsigned int id = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u;
 			const uint16_t b = Mach32Reg(0x42EE);
@@ -873,7 +899,9 @@ static bool Mach32_Read(Bitu port,Bitu &r) {
 			r = (mach8.subsys_stat_irq & 0x0Fu) | 0x08u | (id << 4u) | (k512 ? 0x00u : 0x80u);
 			} return true;
 		case 0x42EE: r = Mach32Reg(0x42EE) & 0x1Fu; return true; /* MEM_BNDRY */
-		case 0x5EEE: r = Mach32Reg(0x5EEE); return true; /* MEM_CFG */
+		case 0x5EEE: /* MEM_CFG; PCI: the aperture base in bits 15:4 */
+			r = mach32_pci ? (uint16_t)((Mach32Reg(0x5EEE) & 0x000Fu) | ((PCI_Mach32ApertureBase() >> 20u) << 4u)) : Mach32Reg(0x5EEE);
+			return true;
 		case 0x8EEE: r = mach8.ext_ge_config & 0x77FFu; return true; /* R_EXT_GE_CONFIG */
 		case 0x92EE: r = Mach32Reg(0x7EEE) & 0x0FF0u; return true; /* R_MISC_CNTL */
 		case 0xCEEE: r = Mach32_ScanLine(); return true; /* VERT_LINE_CNTR */
@@ -882,7 +910,7 @@ static bool Mach32_Read(Bitu port,Bitu &r) {
 		/* CHIP_ID: the 68800-3 has none and reads 0. The 68800-6 has "XX" in bits 0-9 and the revision in bits 12-15,
 		 * 22F7h as 86Box has it for the ISA card. ATI's ROM takes 0 as 02F7h and reports bits 12-15 as the ASIC
 		 * revision. */
-		case 0xFAEE: r = mach32_chip6 ? 0x22F7u : 0u; return true;
+		case 0xFAEE: r = mach32_pci ? 0x0017u/*"AX"*/ : (mach32_chip6 ? 0x22F7u : 0u); return true;
 		case 0xF2EE: r = mach8.cmp_mask; return true; /* 68800-6 DEST_COLOR_CMP_MASK */
 		default: return false;
 	}
@@ -1955,11 +1983,12 @@ static unsigned int Mach32_QueryModes(void) {
 
 /* ASIC revision of the Query services: ATI's ROM takes CHIP_ID bits 12-15 (0 on the 68800-3) */
 static uint8_t Mach32_ASICRevision(void) {
-	return mach32_chip6 ? 2u : 0u;
+	return (mach32_chip6 && !mach32_pci) ? 2u : 0u;
 }
 
-static uint8_t Mach32_ApertureMB(void) {
-	return (uint8_t)((Mach32Reg(0x5EEE) >> 8u) & 0x7Fu);
+static uint16_t Mach32_ApertureMB(void) {
+	if (mach32_pci) return (uint16_t)(PCI_Mach32ApertureBase() >> 20u);
+	return (uint16_t)((Mach32Reg(0x5EEE) >> 8u) & 0x7Fu);
 }
 
 /* 6Ch Query: AL = 0 size in AX, 1 the structure at ES:BX, 2 a summary in registers */
@@ -1983,9 +2012,9 @@ static bool Mach32_Query(void) {
 			q[0x0B] = (uint8_t)(((mach8.fifo_opt >> 2u) & 3u) + 1u); /* memory size, from MEM_SIZE_ALIAS */
 			q[0x0C] = 2; /* DAC type: ATI68875 */
 			q[0x0D] = 1; /* 256Kx4 VRAM */
-			q[0x0E] = 0; /* 16-bit ISA */
+			q[0x0E] = mach32_pci ? 7u : 0u; /* PCI or 16-bit ISA */
 			q[0x0F] = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u; /* monitor */
-			q[0x14] = Mach32_ApertureMB();
+			q[0x14] = (uint8_t)Mach32_ApertureMB(); q[0x15] = (uint8_t)(Mach32_ApertureMB() >> 8u);
 			q[0x16] = mach8.aperture_cfg;
 			/* DAC support: bits 0-3 the 16 bpp formats (555, 565, 655, 664), 6-7 24 bpp (3 and 4 bytes). The ATI68875 does
 			 * them all. */
@@ -2152,6 +2181,10 @@ void Mach32_POST(void) {
 		if (mb > 124u) mb = 124u;
 	}
 	mach8.aperture_cfg = ((ap & 0xFu) < 3u) ? (uint8_t)(ap & 0xFu) : 0u; /* 0: none, the driver uses its own then */
+	if (mach32_pci) { /* PCI: the aperture is at the BAR and 4MB */
+		mach8.aperture_cfg = 2;
+		mb = 0;
+	}
 	IO_WriteW(0x5EEE,(uint16_t)(mb << 8u));
 	m32_out.clear();
 	Mach32_LoadShadowSet(0,0,0);
@@ -2190,6 +2223,13 @@ void Mach8_Setup(void) {
 	if (!mach32) mach32_chip6 = false;
 	if (!mach8_present) return;
 
+	/* ATI Mach32 PCI with "enable pci bus" and "pci vga": the 68800AX, a 68800-6 on the PCI bus */
+	mach32_pci = mach32 && PCI_AddSVGAMach32_Device();
+	if (mach32_pci) {
+		mach32_chip6 = true;
+		LOG(LOG_VGA,LOG_NORMAL)("ATI Mach32 on the PCI bus (68800AX, PCI device 1002:4158)");
+	}
+
 	memset(&mach8,0,sizeof(mach8));
 	if (mach32) {
 		mach8_mem.clear();
@@ -2213,6 +2253,10 @@ void Mach8_Setup(void) {
 			IO_RegisterReadHandler(mach32_ports_r[i],&Mach8_Read,IO_MB | IO_MW);
 			IO_RegisterReadHandler(mach32_ports_r[i]+1u,&Mach8_ReadHi,IO_MB);
 		}
+	}
+	if (mach32_pci) { /* PCI_CNTL reads back */
+		IO_RegisterReadHandler(0x22EE,&Mach8_Read,IO_MB | IO_MW);
+		IO_RegisterReadHandler(0x22EF,&Mach8_ReadHi,IO_MB);
 	}
 	for (Bitu p=0x2EA;p <= 0x2ED;p++) {
 		IO_RegisterWriteHandler(p,&Mach8_DACWrite,IO_MB);

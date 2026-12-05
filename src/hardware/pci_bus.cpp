@@ -244,6 +244,42 @@ public:
 };
 
 
+/* ATI Mach32 PCI (68800AX, "ATI Graphics Ultra Pro PCI (mach32)" in Windows 95's MSDISP.INF). Mach32 register guide p.22-23:
+ * device ID 4158h, command bits 0 (I/O), 1 (memory) and 5 (palette snoop), class 03h subclass 00h, the memory aperture
+ * base at 10h. The aperture is 4MB on PCI (MEM_CFG bits 1:0 0 or 2), so BAR 0 is 4MB aligned. vga_mach8.cpp takes the
+ * aperture from here; a write to the command register or the BAR moves or hides it. */
+void Mach32_PCIConfigChanged(void); /* vga_mach8.cpp */
+uint32_t Mach32_PCIInitialBase(void);
+
+class PCI_Mach32Device:public PCI_Device {
+public:
+	PCI_Mach32Device():PCI_Device(0x1002,0x4158) {
+		config[0x08] = 0x00;	// revision
+		config[0x09] = 0x00;	// interface
+		config[0x0a] = 0x00;	// subclass type (vga compatible)
+		config[0x0b] = 0x03;	// class type (display controller)
+		config[0x0e] = 0x00;	// header type (other)
+		config[0x3c] = 0xff;	// no irq
+		config[0x04] = 0x03;	// command register (ports and memory space enabled)
+		config[0x06] = 0x80;	// status register (fast back-to-back, medium timing)
+		config[0x07] = 0x02;
+		host_writew(config_writemask+0x04,0x0023);	/* allow changing mem/io enable and VGA palette snoop */
+		host_writed(config_writemask+0x10,0xFFC00000);	/* BAR0: memory aperture, 4MB aligned */
+		host_writed(config+0x10,Mach32_PCIInitialBase() & 0xFFC00000u);
+	}
+	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
+		PCI_Device::config_write(regnum,iolen,value);
+		if (regnum < 0x14 && regnum + iolen > 0x04) Mach32_PCIConfigChanged();
+	}
+	uint32_t ApertureBase(void) {
+		return host_readd(config+0x10) & 0xFFC00000u;
+	}
+	bool MemoryEnabled(void) {
+		return (config[0x04] & 0x02u) != 0;
+	}
+};
+
+
 class PCI_SSTDevice:public PCI_Device {
 private:
 	static const uint16_t vendor=0x121a;	// 3dfx
@@ -505,6 +541,30 @@ void PCI_AddSVGAS3_Device(void) {
 
 		RegisterPCIDevice(S3_PCI);
 	}
+}
+
+static PCI_Mach32Device *Mach32_PCI=NULL;
+
+/* ATI Mach32 as a PCI card: true if it is one */
+bool PCI_AddSVGAMach32_Device(void) {
+	if (!pcibus_enable || !enable_pci_vga) return false;
+
+	if (Mach32_PCI == NULL) {
+		if ((Mach32_PCI=new PCI_Mach32Device()) == NULL)
+			return false;
+
+		RegisterPCIDevice(Mach32_PCI);
+	}
+	return true;
+}
+
+/* the aperture base in BAR 0, and whether the memory space is on */
+uint32_t PCI_Mach32ApertureBase(void) {
+	return (Mach32_PCI != NULL) ? Mach32_PCI->ApertureBase() : 0u;
+}
+
+bool PCI_Mach32MemoryEnabled(void) {
+	return Mach32_PCI != NULL && Mach32_PCI->MemoryEnabled();
 }
 
 void PCI_RemoveSVGAS3_Device(void) {
