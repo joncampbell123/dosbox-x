@@ -6,6 +6,9 @@ Next version:
   - [AI] ATI Mach32: the memory boundary (MEM_BNDRY): with it enabled, the VGA
     does not write at or above it and the accelerator not below it. The
     memory aperture writes anywhere.
+  - [AI] ATI Mach32 VGA: 6-bit pages (AEh) for all 4MB, display start and
+    cursor address bits up to 19 (ADh), and the extended registers can be moved
+    through graphics controller indexes 50h/51h.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

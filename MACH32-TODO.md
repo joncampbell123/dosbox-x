@@ -90,8 +90,17 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       256KB (also a word write), 13h and 12h with boundary 0, 8514/A and extended rectangle fills
       through the 640x480 accelerator mode with GE_OFFSET 0, checked through the aperture, aperture
       writes below the boundary; 15/15 pass.
-- [ ] VGA side: 6-bit banks through ATI2E (AEh) for the whole 4MB, ADh display start bits 18-19,
-      the other chapter 6 differences from the 28800 (B6h, B0h, programmable 1CEh through 3CEh 50h/51h)
+- [x] VGA side (vga_ati.cpp): 6-bit pages, AEh bits 0-1 write page bits 4-5, bits 2-3 read page
+      bits 4-5 with dual paging (BEh bit 3); ADh bits 2-3 display start bits 18-19; text cursor
+      address bits 16-19 (B0h bit 2, A3h bit 3, ADh bits 0-1); the extended register port and index
+      offset through 3CEh 50h/51h (svga.gfx_index8 passes graphics controller indexes 10h and up to
+      the ATI code, other cards still alias them to 0-0Fh). B6h and B0h: no change needed, ATI's
+      Mach32 BIOS (Mach32_ISA.BIN) writes the same extended register values as the 28800 code uses
+      in every mode (M32REGS dump of 23h-75h, 12h, 13h, 03h: identical to DOSBox-X's own BIOS).
+      The start address counts 8 bytes in the extended 256-color modes (B0h bit 5) as on the 28800,
+      so ADh bit 2 is 2MB there (not checked against hardware). Test M32VGA (scratch): pages 0, 16,
+      63 and dual paging through the aperture, the port moved to 1E0h and offset 1, 12/12 pass;
+      screenshot with the start at bit 18. Not done: BDh bit 2 (128KB pages).
 - [ ] 4 bpp accelerator modes (also missing on the Mach8)
 - [ ] Overscan (HORZ/VERT_OVERSCAN, OVERSCAN_COLOR)
 - [ ] The Mach32 EEPROM layout (appendix C, 128 words; the emulation has the 28800's 64)
