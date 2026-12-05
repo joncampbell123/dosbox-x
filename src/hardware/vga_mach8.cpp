@@ -1896,16 +1896,85 @@ static const Mach32Mode mach32_modes[4] = {
 	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8,  8 },
 };
 
-/* 1280x1024 87Hz interlaced (the guide, table D-18; DISP_CNTL bit 4), the 1280x1024 of the 68800-3. 31MACH.DRV refuses a
- * non-interlaced 1280x1024 in 16 colors below ASIC revision 2 ("Error MACHW3-99"). The display shows both fields as one
- * frame (1149 lines at 50kHz, 43.5Hz). */
-static const Mach32Mode mach32_mode_1280i =
-	{ 1280,1024, 0xC7,0x9F,0xA9,0x0A, 0x8F8,0x7FF,0x861, 0x0A,0x33,0x2C,  8,  8 };
+uint16_t ATI_EEPROM_GetWord(unsigned int addr); /* vga_ati.cpp */
 
-/* mode i of mach32_modes (0 640x480, 1 800x600, 2 1024x768, 3 1280x1024) for this chip */
+/* The other timings of the guide's appendix D that the EEPROM can select (words 07h-0Ah, Mach32_Mode), by resolution and
+ * enable bit. Their maximum depths are those of the resolution's default mode. */
+struct Mach32Timing {
+	uint8_t		res,bit;
+	uint8_t		h_total,h_disp,h_sync_strt,h_sync_wid;
+	uint16_t	v_total,v_disp,v_sync_strt;
+	uint8_t		v_sync_wid,disp_cntl,clock_sel;
+};
+
+static const Mach32Timing mach32_timings[] = {
+	{ 0,0, 0x69,0x4F,0x52,0x25, 0x40B,0x3BF,0x3D0, 0x23,0x23,0x24 }, /* D-3  640x480 72Hz */
+	{ 1,0, 0x84,0x63,0x6D,0x10, 0x580,0x4AB,0x4C2, 0x0C,0x33,0x0C }, /* D-6  800x600 95Hz interlaced */
+	{ 1,1, 0x84,0x63,0x6E,0x10, 0x580,0x4AB,0x4C2, 0x2C,0x33,0x7C }, /* D-5  800x600 89Hz interlaced */
+	{ 1,2, 0x7F,0x63,0x66,0x09, 0x4E0,0x4AB,0x4B0, 0x02,0x23,0x0C }, /* D-7  800x600 56Hz */
+	{ 1,4, 0x7D,0x63,0x64,0x12, 0x4F3,0x4AB,0x4C0, 0x2C,0x23,0x1C }, /* D-9  800x600 70Hz */
+	{ 1,5, 0x82,0x63,0x6A,0x0F, 0x531,0x4AB,0x4F8, 0x06,0x23,0x10 }, /* D-10 800x600 72Hz */
+	{ 2,0, 0x9D,0x7F,0x81,0x16, 0x668,0x5FF,0x600, 0x08,0x33,0x1C }, /* D-12 1024x768 87Hz interlaced */
+	{ 2,2, 0xA5,0x7F,0x83,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x38 }, /* D-15 1024x768 70Hz */
+	{ 2,3, 0xA0,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x38 }, /* D-16 1024x768 72Hz */
+	{ 3,0, 0xC7,0x9F,0xA9,0x0A, 0x8F8,0x7FF,0x861, 0x0A,0x33,0x2C }, /* D-18 1280x1024 87Hz interlaced */
+	{ 3,1, 0xC7,0x9F,0xA9,0x0A, 0x838,0x7FF,0x811, 0x0A,0x33,0x2C }, /* D-19 1280x1024 95Hz interlaced */
+};
+
+/* Mode i (0 640x480, 1 800x600, 2 1024x768, 3 1280x1024) as DOSBox-X's BIOS sets it up, from the EEPROM as ATI's BIOS
+ * does (the guide, appendix C):
+ * - words 07h-0Ah, one for each resolution: USE_STORED_PARMS (bit 1 for 640x480, else bit 7) takes a CRT parameter
+ *   table (words 0Dh, 1Ch, ... 67h). As ATI's BIOS (Mach32_ISA.BIN 58CEh/597Fh) the table is found by its words 1-2,
+ *   which hold the VGA mode numbers it is for (12h 640x480, 6Ah 800x600, 55h 1024x768; the guide calls them reserved
+ *   for 8514 tables), not by the offset in bits 15-8. A table with PARM_TYPE 1 (8514 parameters) and CRTC_USAGE 1 gives
+ *   the CRT registers (words 3-9) and the maximum pixel depth (word 0 bits 11-9: 0 = 8 bpp, 1 = 16, 2 = 24). ATI's BIOS
+ *   has no mode number for 1280x1024 and leaves a mode out when no table is found, we keep it with the enable bits.
+ * - else the highest enable bit picks a timing of appendix D: 640x480 bit 0 72Hz; 800x600 bits 0-5 95Hz interlaced,
+ *   89Hz interlaced, 56, 60, 70, 72Hz; 1024x768 bits 0-3 87Hz interlaced, 60, 70, 72Hz (bit 4, 66Hz, is "not active");
+ *   1280x1024 bits 0-1 87Hz and 95Hz interlaced.
+ * - none: 60Hz (mach32_modes), 1280x1024 on the 68800-3 87Hz interlaced: 31MACH.DRV refuses a non-interlaced 1280x1024
+ *   in 16 colors below ASIC revision 2 ("Error MACHW3-99").
+ * ATI's BIOS converts timings of its own (in VGA form), its sync positions differ from appendix D by a character or a
+ * line in some modes. Interlaced modes are shown with both fields as one frame. */
 static const Mach32Mode &Mach32_Mode(unsigned int i) {
-	if (i == 3u && !mach32_chip6) return mach32_mode_1280i;
-	return mach32_modes[i];
+	static Mach32Mode cur[4];
+	Mach32Mode &m = cur[i];
+	m = mach32_modes[i];
+	const uint16_t w = ATI_EEPROM_GetWord(7u + i);
+	static const uint8_t vga_mode[4] = { 0x12, 0x6A, 0x55, 0x00 };
+	const unsigned int stored = (i == 0u) ? 0x02u : 0x80u;
+	for (unsigned int o=0x0Du;o <= 0x67u && (w & stored) && vga_mode[i] != 0u;o += 0x0Fu) {
+		const uint16_t f = ATI_EEPROM_GetWord(o),n1 = ATI_EEPROM_GetWord(o + 1u),n2 = ATI_EEPROM_GetWord(o + 2u);
+		const unsigned int c = vga_mode[i];
+		if (!((n1 >> 8u) == c || (n1 & 0xFFu) == c || (n2 >> 8u) == c || (n2 & 0xFFu) == c)) continue;
+		if (!(f & 0x0100u)) continue; /* VGA parameters: for the VGA mode, not the accelerator */
+		if ((f & 0x0040u) && ((f >> 9u) & 7u) <= 2u) {
+			static const uint8_t depth[3] = { 8, 16, 24 };
+			const uint16_t h = ATI_EEPROM_GetWord(o + 3u),hs = ATI_EEPROM_GetWord(o + 4u),vd = ATI_EEPROM_GetWord(o + 8u);
+			m.h_total = (uint8_t)(h >> 8u); m.h_disp = (uint8_t)h;
+			m.h_sync_strt = (uint8_t)(hs >> 8u); m.h_sync_wid = (uint8_t)hs;
+			m.v_total = ATI_EEPROM_GetWord(o + 5u);
+			m.v_disp = ATI_EEPROM_GetWord(o + 6u);
+			m.v_sync_strt = ATI_EEPROM_GetWord(o + 7u);
+			m.v_sync_wid = (uint8_t)(vd >> 8u); m.disp_cntl = (uint8_t)vd;
+			m.clock_sel = (uint8_t)ATI_EEPROM_GetWord(o + 9u);
+			m.max_depth = m.max_depth_68860 = depth[(f >> 9u) & 7u];
+			return m;
+		}
+	}
+	static const unsigned int rate_bits[4] = { 0x01u, 0x3Fu, 0x0Fu, 0x03u }; /* 1024x768 bit 4 (66Hz) is "not active" */
+	const unsigned int bits = w & rate_bits[i];
+	int hb = -1; /* the highest enable bit; the 60Hz bits (800x600 bit 3, 1024x768 bit 1) have no entry: mach32_modes */
+	for (int b=5;b >= 0 && hb < 0;b--) if (bits & (1u << (unsigned int)b)) hb = b;
+	if (hb < 0 && i == 3u && !mach32_chip6) hb = 0;
+	const Mach32Timing *best = NULL;
+	for (const Mach32Timing &t : mach32_timings) if (t.res == i && (int)t.bit == hb) best = &t;
+	if (best != NULL) {
+		m.h_total = best->h_total; m.h_disp = best->h_disp; m.h_sync_strt = best->h_sync_strt; m.h_sync_wid = best->h_sync_wid;
+		m.v_total = best->v_total; m.v_disp = best->v_disp; m.v_sync_strt = best->v_sync_strt;
+		m.v_sync_wid = best->v_sync_wid; m.disp_cntl = best->disp_cntl; m.clock_sel = best->clock_sel;
+	}
+	return m;
 }
 
 /* the deepest mode the Query offers; a mode that fits only in 4 bpp is offered with depth 4 */
@@ -2106,7 +2175,6 @@ static bool Mach32_Query(void) {
 	}
 }
 
-uint16_t ATI_EEPROM_GetWord(unsigned int addr); /* vga_ati.cpp */
 void ATI_EEPROM_SetWord(unsigned int addr,uint16_t v);
 
 /* 70h accelerator services: AH = 0 reset (both shadow sets loaded, VGA), 1 default DAC colors, 2 EEPROM (AL = 0 read the
