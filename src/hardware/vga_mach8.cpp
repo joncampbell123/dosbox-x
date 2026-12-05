@@ -135,6 +135,7 @@ bool mach8_512k = false;
 bool mach8_bus8 = false; /* "ati mach8 bus width" = 8 */
 uint8_t mach8_planes = 0xFF;
 uint8_t mach8_bank_shift = 0; /* 4: PLANE_SELECT = 1 in SKIP1 */
+uint8_t mach8_pixel_bytes = 1; /* bytes per pixel the engine draws: 2 in the Mach32's 16 bpp modes */
 static std::vector<uint8_t> mach8_skip1_view; /* the displayed rows of SKIP1 in display order, built at vertical sync */
 
 /* the card's setup EEPROM (vga_ati.cpp) */
@@ -305,6 +306,12 @@ bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch) {
 	return true;
 }
 
+/* Mach32 drawing engine: EXT_GE_CONFIG bits 4-5 as for the display. 16 bpp is drawn in 16-bit pixels. The guide has no
+ * 24 bpp drawing mode, the engine stays at 8 bpp then (drivers draw 24 bpp as 8 bpp at 3 times the width). */
+static unsigned int Mach32_EngineBytes(void) {
+	return (mach32 && ((mach8.ext_ge_config >> 4u) & 3u) == 2u) ? 2u : 1u;
+}
+
 /* engine memory and pitch */
 static void Mach8_UpdateEngine(void) {
 	const uint32_t size = Mach8_MemSize();
@@ -312,8 +319,35 @@ static void Mach8_UpdateEngine(void) {
 	mach8_planes = Mach8_FourPlanes() ? 0x0Fu : 0xFFu;
 	mach8_bank_shift = (Mach8_Skip1Engine() && (mach8.mem_cntl & 0x10u)) ? 4u : 0u;
 	XGA_SetMemory(Mach8_Mem() + off,size - off);
-	vga.s3.xga_screen_width = (mach8.ge_pitch ? mach8.ge_pitch : 128u) * 8u;
-	vga.s3.xga_color_mode = M_LIN8;
+	vga.s3.xga_screen_width = (mach8.ge_pitch ? mach8.ge_pitch : 128u) * 8u; /* in pixels */
+	mach8_pixel_bytes = (uint8_t)Mach32_EngineBytes();
+	vga.s3.xga_color_mode = (mach8_pixel_bytes == 2u) ? M_LIN16 : M_LIN8;
+}
+
+/* Mach32 16 bpp destination compare (DEST_CMP_FN bits 6-8 blue, 9-11 green, 12-14 red, Mach32 register guide page 9-50):
+ * the three relations on the fields of the pixel in the format of EXT_GE_CONFIG bits 6-7, in the bits of the write mask.
+ * True (all three hold): the pixel is not written. */
+bool Mach32_Compare16(unsigned int dst,unsigned int cmp,unsigned int wm) {
+	static const uint8_t fields[4][3] = { {5,5,5}, {5,6,5}, {6,5,5}, {6,6,4} }; /* R, G, B widths */
+	const uint8_t *f = fields[(mach8.ext_ge_config >> 6u) & 3u];
+	const unsigned int shift[3] = { 0u, f[2], (unsigned int)f[2] + f[1] },width[3] = { f[2], f[1], f[0] }; /* B, G, R */
+	for (unsigned int ch=0;ch < 3u;ch++) {
+		const unsigned int m = (((1u << width[ch]) - 1u) << shift[ch]) & wm;
+		const unsigned int d = (dst & m) >> shift[ch],c = (cmp & m) >> shift[ch];
+		bool t = false;
+		switch ((mach8.dest_cmp_fn >> (6u + ch * 3u)) & 7u) {
+			case 1: t = true; break;
+			case 2: t = d >= c; break;
+			case 3: t = d < c; break;
+			case 4: t = d != c; break;
+			case 5: t = d == c; break;
+			case 6: t = d <= c; break;
+			case 7: t = d > c; break;
+			default: break;
+		}
+		if (!t) return false;
+	}
+	return true;
 }
 
 static void Mach8_DisplayChanged(bool passthrough_changed) {
@@ -499,7 +533,10 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			if (mach32) { /* pixel width and DAC lines, the EEPROM is on MISC_CNTL */
 				const bool depth = ((v ^ mach8.ext_ge_config) & 0x07F0u) != 0;
 				mach8.ext_ge_config = v;
-				if (depth) Mach8_DisplayChanged(true);
+				if (depth) {
+					Mach8_UpdateEngine();
+					Mach8_DisplayChanged(true);
+				}
 				return;
 			}
 			const uint16_t ee = Mach8_EEPROMLines(v),was = Mach8_EEPROMLines(mach8.ext_ge_config);
@@ -848,8 +885,10 @@ struct Mach8Op {
 	/* host data */
 	uint32_t	bits;               /* monochrome data, first pixel in bit (nbits-1) */
 	unsigned int	nbits;
-	uint8_t		pix[8];
+	uint16_t	pix[8];             /* color pixels */
 	unsigned int	npix;
+	uint8_t		half;               /* 16 bpp: first byte of a pixel */
+	bool		have_half;
 	uint8_t		lo;                 /* 16-bit transfer done as two byte writes */
 	bool		fill;               /* polygon fill state in this row */
 };
@@ -872,17 +911,29 @@ static inline int Mach8_Signed12(uint16_t v) {
 	return (v & 0x800u) ? ((int)(v & 0xFFFu) - 0x1000) : (int)(v & 0xFFFu);
 }
 
+/* byte address of a pixel; the GE offset counts 4 bytes in every depth */
 static inline bool Mach8_Address(int x,int y,uint32_t &addr) {
 	if (x < 0 || y < 0) return false;
-	const uint32_t a = ((uint32_t)y * (uint32_t)vga.s3.xga_screen_width) + (uint32_t)x + (mach8.ge_offset * 4u);
-	if (a >= Mach8_MemSize()) return false;
+	const uint32_t a = (((uint32_t)y * (uint32_t)vga.s3.xga_screen_width) + (uint32_t)x) * mach8_pixel_bytes + (mach8.ge_offset * 4u);
+	if (a + mach8_pixel_bytes > Mach8_MemSize()) return false;
 	addr = a;
 	return true;
 }
 
-static inline uint8_t Mach8_GetPixel(int x,int y) {
+/* bits of a pixel: 8 (4 with 512KB) or 16 */
+static inline unsigned int Mach8_PixMask(void) {
+	return (mach8_pixel_bytes == 2u) ? 0xFFFFu : mach8_planes;
+}
+
+static inline unsigned int Mach8_ReadPixel(uint32_t a) {
+	const uint8_t *mem = Mach8_Mem();
+	if (mach8_pixel_bytes == 2u) return mem[a] | ((unsigned int)mem[a+1u] << 8u);
+	return (mem[a] >> mach8_bank_shift) & mach8_planes;
+}
+
+static inline unsigned int Mach8_GetPixel(int x,int y) {
 	uint32_t a;
-	return Mach8_Address(x,y,a) ? (uint8_t)((Mach8_Mem()[a] >> mach8_bank_shift) & mach8_planes) : 0;
+	return Mach8_Address(x,y,a) ? Mach8_ReadPixel(a) : 0u;
 }
 
 static inline unsigned int Mach8_FgSrc(void) { return (mach8.dp_config >> 13u) & 7u; }
@@ -919,7 +970,8 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	if (mono == 2u && m8op.nbits == 0) return false;
 	if (hostcolor && m8op.npix == 0) return false;
 
-	uint8_t hostpix = 0,src = 0;
+	unsigned int hostpix = 0,src = 0;
+	const unsigned int pm = Mach8_PixMask();
 	bool fg = true;
 
 	if (hostcolor) {
@@ -937,7 +989,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 			m8op.srcy += (mach8.src_y_dir & 1u) ? 1 : -1;
 		}
 		/* outline pixels toggle the fill state, the left edge is filled and the right edge is not */
-		if (Mach8_PolyFill() && ((src | ~*m8r.readmask) & 0xFFu) == 0xFFu) m8op.fill = !m8op.fill;
+		if (Mach8_PolyFill() && ((src | ~*m8r.readmask) & pm) == pm) m8op.fill = !m8op.fill;
 	}
 
 	const unsigned int pi = m8op.patt % Mach8_PatternPeriod();
@@ -945,7 +997,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		case 0: break;
 		case 1: fg = ((mach8.patt_mono[(pi >> 3u) & 15u] << (pi & 7u)) & 0x80u) != 0; break;
 		case 2: m8op.nbits--; fg = ((m8op.bits >> m8op.nbits) & 1u) != 0; break;
-		case 3: fg = (src & *m8r.readmask & 0xFFu) != 0; break;
+		case 3: fg = (src & *m8r.readmask & pm) != 0; break;
 	}
 	{ /* the pattern advances with the trajectory */
 		const unsigned int p = Mach8_PatternPeriod();
@@ -962,20 +1014,28 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	uint32_t a;
 	if (!Mach8_Address(x,y,a)) return true;
 
-	uint8_t c = 0;
+	unsigned int c = 0;
 	switch (fg ? Mach8_FgSrc() : Mach8_BgSrc()) {
-		case 0: c = (uint8_t)*m8r.backcolor; break;
-		case 1: c = (uint8_t)*m8r.forecolor; break;
+		case 0: c = *m8r.backcolor; break;
+		case 1: c = *m8r.forecolor; break;
 		case 2: c = hostpix; break;
 		case 3: c = src; break;
-		case 5: c = mach8.patt_color[pi]; break;
+		case 5: /* 16 bpp: 16 pixels of two bytes (an assumption, the guide only says 32 bytes) */
+			if (mach8_pixel_bytes == 2u) c = mach8.patt_color[(pi*2u) & 31u] | ((unsigned int)mach8.patt_color[(pi*2u+1u) & 31u] << 8u);
+			else c = mach8.patt_color[pi];
+			break;
 		default: break;
 	}
+	c &= pm;
 
 	uint8_t *mem = Mach8_Mem();
-	const uint8_t dst = (uint8_t)((mem[a] >> mach8_bank_shift) & mach8_planes);
+	const unsigned int dst = Mach8_ReadPixel(a);
+	const unsigned int wm = *m8r.writemask & pm;
 
-	if (mach8.dest_cmp_fn & 0x38u) { /* pixels for which the comparison is true are not updated */
+	if (mach8_pixel_bytes == 2u) {
+		if (Mach32_Compare16(dst,*m8r.color_compare,wm)) return true;
+	}
+	else if (mach8.dest_cmp_fn & 0x38u) { /* pixels for which the comparison is true are not updated */
 		const uint8_t cmp = (uint8_t)*m8r.color_compare;
 		bool t = false;
 		switch ((mach8.dest_cmp_fn >> 3u) & 7u) {
@@ -990,9 +1050,13 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		if (t) return true;
 	}
 
-	const uint8_t r = (uint8_t)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0x1Fu,c,dst);
-	const uint8_t wm = (uint8_t)*m8r.writemask & mach8_planes;
-	mem[a] = (uint8_t)((mem[a] & ~(wm << mach8_bank_shift)) | ((r & wm) << mach8_bank_shift));
+	const unsigned int r = (unsigned int)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0x1Fu,c,dst);
+	if (mach8_pixel_bytes == 2u) {
+		const unsigned int v = (dst & ~wm) | (r & wm);
+		mem[a] = (uint8_t)v;
+		mem[a+1u] = (uint8_t)(v >> 8u);
+	}
+	else mem[a] = (uint8_t)((mem[a] & ~(wm << mach8_bank_shift)) | ((r & wm) << mach8_bank_shift));
 	return true;
 }
 
@@ -1085,7 +1149,7 @@ static void Mach8_StartRead(void) {
 		while (m8op.x != m8op.xend) {
 			const int px = m8op.xstep < 0 ? (m8op.x - 1) : m8op.x;
 			if (mono) {
-				if (((Mach8_GetPixel(px,m8op.y) | ~*m8r.readmask) & 0xFFu) == 0xFFu)
+				if (((Mach8_GetPixel(px,m8op.y) | ~*m8r.readmask) & Mach8_PixMask()) == Mach8_PixMask())
 					bits |= (uint8_t)(m8op.xstep < 0 ? (1u << nbits) : (0x80u >> nbits));
 				if (++nbits == 8u) {
 					m8_readback.push_back(bits);
@@ -1093,7 +1157,11 @@ static void Mach8_StartRead(void) {
 					bits = 0;
 				}
 			}
-			else m8_readback.push_back(Mach8_GetPixel(px,m8op.y));
+			else {
+				const unsigned int p = Mach8_GetPixel(px,m8op.y);
+				m8_readback.push_back((uint8_t)p);
+				if (mach8_pixel_bytes == 2u) m8_readback.push_back((uint8_t)(p >> 8u)); /* 16 bpp: low byte first */
+			}
 			if (px >= Mach8_Signed12(*m8r.scissor_x1) && px <= Mach8_Signed12(*m8r.scissor_x2) &&
 				m8op.y >= Mach8_Signed12(*m8r.scissor_y1) && m8op.y <= Mach8_Signed12(*m8r.scissor_y2))
 				xga_inside_scissor = true;
@@ -1397,7 +1465,17 @@ static void Mach8_HostByte(uint8_t b) {
 		m8op.bits = (m8op.bits << 8u) | b;
 		m8op.nbits += 8u;
 	}
-	else if (m8op.npix < sizeof(m8op.pix)) m8op.pix[m8op.npix++] = b;
+	else if (mach8_pixel_bytes == 2u) { /* 16 bpp: two bytes, low byte first, for a pixel */
+		if (!m8op.have_half) {
+			m8op.half = b;
+			m8op.have_half = true;
+		}
+		else {
+			m8op.have_half = false;
+			if (m8op.npix < 8u) m8op.pix[m8op.npix++] = (uint16_t)(m8op.half | (b << 8u));
+		}
+	}
+	else if (m8op.npix < 8u) m8op.pix[m8op.npix++] = b;
 }
 
 static void Mach8_PixTransWrite(Bitu port,Bitu val,Bitu len) {

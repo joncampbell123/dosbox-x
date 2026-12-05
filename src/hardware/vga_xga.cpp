@@ -472,6 +472,65 @@ bool xga_inside_scissor = false;
  * saved within a row of a polygon fill with host data. */
 static bool xga_poly_fill = false;
 
+/* ATI Mach8/Mach32 pixel write at byte address a: 8 bpp (planes, the 512KB banks) or the Mach32's 16 bpp */
+static void XGA_Mach8Point(uint8_t * const mem,const uint32_t a,const Bitu c) {
+	const bool w16 = mach8_pixel_bytes == 2u;
+	const unsigned int sh = w16 ? 0u : mach8_bank_shift; /* 512KB SKIP1: the bank PLANE_SELECT picks */
+	const unsigned int pm = w16 ? 0xFFFFu : mach8_planes;
+	unsigned int wm = (unsigned int)xga.writemask & pm;
+	unsigned int cur = w16 ? (mem[a] | ((unsigned int)mem[a+1u] << 8u)) : mem[a];
+
+	/* 8514/A polygon fill, PIX_CNTL bit 2, bit 1 selects type A or B (Mach32 register guide, tables on pages 7-10 and
+	 * 8-35): outline pixels in the destination toggle the fill state. Type A finds them with RD_MASK, clears those planes
+	 * and leaves out the right edge, type B finds them with WRT_MASK and includes both edges. Only pixels inside the
+	 * scissors get here, polygon boundary lines are clamped to the left scissor for that. 16 bpp: all 16 planes. */
+	if (xga.pix_cntl & 4u) {
+		const unsigned int all = w16 ? 0xFFFFu : 0xFFu;
+		const unsigned int rm = (unsigned int)XGA_ReadMask() & all,dst = (cur >> sh) & all;
+		const bool typeb = (xga.pix_cntl & 2u) != 0;
+		const bool outline = rm != 0 && (typeb ? ((dst & wm) == wm) : ((dst & rm) == rm));
+
+		if (outline) xga_poly_fill = !xga_poly_fill;
+		if (!typeb) {
+			cur &= ~((wm & rm) << sh);
+			wm &= ~rm;
+		}
+		if (!xga_poly_fill && !(typeb && outline)) {
+			if (w16) { mem[a] = (uint8_t)cur; mem[a+1u] = (uint8_t)(cur >> 8u); }
+			else mem[a] = (uint8_t)cur;
+			return;
+		}
+	}
+
+	/* destination color compare: pixels for which the comparison is true are not updated. 8514/A PIX_CNTL bits 3-5 in the
+	 * planes of WRT_MASK; Mach32 16 bpp: the three compare functions of DEST_CMP_FN for red, green and blue. */
+	const unsigned int dst = (cur >> sh) & pm;
+	if (w16) {
+		if (Mach32_Compare16(dst,(unsigned int)xga.color_compare,wm)) return;
+	}
+	else if (xga.pix_cntl & 0x38u) {
+		const unsigned int d = dst & wm,cmp = xga.color_compare & wm;
+		bool t = false;
+		switch ((xga.pix_cntl >> 3u) & 7u) {
+			case 1: t = true; break;
+			case 2: t = d >= cmp; break;
+			case 3: t = d < cmp; break;
+			case 4: t = d != cmp; break;
+			case 5: t = d == cmp; break;
+			case 6: t = d <= cmp; break;
+			case 7: t = d > cmp; break;
+			default: break;
+		}
+		if (t) {
+			mem[a] = (uint8_t)cur;
+			return;
+		}
+	}
+	cur = (cur & ~(wm << sh)) | (((unsigned int)c & wm) << sh);
+	mem[a] = (uint8_t)cur;
+	if (w16) mem[a+1u] = (uint8_t)(cur >> 8u);
+}
+
 void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 	/* 8514/A: also set with the DRAW bit off, programs find what is at the mouse pointer this way */
 	if (xga_mem_base != NULL && x >= XGA_ScissorLow(xga.scissors.x1) && x <= xga.scissors.x2 && y >= XGA_ScissorLow(xga.scissors.y1) && y <= xga.scissors.y2)
@@ -504,47 +563,7 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			/* 8514/A (ATI Mach8): planes not set in WRT_MASK are not modified. Windows 3.1's 8514.DRV keeps eight
 			 * 1-bit glyph images in the eight planes of its off-screen font cache. Not applied on the S3, where it
 			 * has not been checked against the drivers (the engine state starts with WRT_MASK = 0). */
-			if (xga_mem_base != NULL) {
-				uint8_t wm = (uint8_t)xga.writemask & mach8_planes;
-				const unsigned int sh = mach8_bank_shift; /* 512KB SKIP1: the bank PLANE_SELECT picks */
-
-				/* 8514/A polygon fill, PIX_CNTL bit 2, bit 1 selects type A or B (Mach32 register guide, tables on pages
-				 * 7-10 and 8-35): outline pixels in the destination toggle the fill state. Type A finds them with
-				 * RD_MASK, clears those planes and leaves out the right edge, type B finds them with WRT_MASK and
-				 * includes both edges. Only pixels inside the scissors get here, polygon boundary lines are clamped
-				 * to the left scissor for that. */
-				if (xga.pix_cntl & 4u) {
-					const uint8_t rm = (uint8_t)XGA_ReadMask(),dst = (uint8_t)(mem[memaddr] >> sh);
-					const bool typeb = (xga.pix_cntl & 2u) != 0;
-					const bool outline = rm != 0 && (typeb ? ((dst & wm) == wm) : ((dst & rm) == rm));
-
-					if (outline) xga_poly_fill = !xga_poly_fill;
-					if (!typeb) {
-						mem[memaddr] = (uint8_t)(mem[memaddr] & ~((wm & rm) << sh));
-						wm &= (uint8_t)~rm;
-					}
-					if (!xga_poly_fill && !(typeb && outline)) break;
-				}
-
-				/* 8514/A destination color compare, PIX_CNTL bits 3-5, in the planes of WRT_MASK: pixels for which the
-				 * comparison is true are not updated */
-				if (xga.pix_cntl & 0x38u) {
-					const unsigned int dst = (mem[memaddr] >> sh) & wm,cmp = xga.color_compare & wm;
-					bool t = false;
-					switch ((xga.pix_cntl >> 3u) & 7u) {
-						case 1: t = true; break;
-						case 2: t = dst >= cmp; break;
-						case 3: t = dst < cmp; break;
-						case 4: t = dst != cmp; break;
-						case 5: t = dst == cmp; break;
-						case 6: t = dst <= cmp; break;
-						case 7: t = dst > cmp; break;
-						default: break;
-					}
-					if (t) break;
-				}
-				mem[memaddr] = (uint8_t)((mem[memaddr] & ~(wm << sh)) | ((c & wm) << sh));
-			}
+			if (xga_mem_base != NULL) XGA_Mach8Point(mem,memaddr,c);
 			else
 				mem[memaddr] = (uint8_t)c;
 			break;
@@ -554,7 +573,8 @@ void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {
 			break;
 		case M_LIN16:
 			if (GCC_UNLIKELY(memaddr*2 >= memsize)) break;
-			((uint16_t*)(mem))[memaddr] = (uint16_t)(c&0xffff);
+			if (xga_mem_base != NULL) XGA_Mach8Point(mem,memaddr*2u,c); /* Mach32 16 bpp */
+			else ((uint16_t*)(mem))[memaddr] = (uint16_t)(c&0xffff);
 			break;
 		case M_LIN32:
 			if (GCC_UNLIKELY(memaddr*4 >= memsize)) break;
@@ -642,7 +662,8 @@ static uint8_t XGA_Mach8ArithMix(const unsigned int fn,const uint8_t s,const uin
 Bitu XGA_GetMixResult(Bitu mixmode, Bitu srcval, Bitu dstdata) {
 	Bitu destval = 0;
 
-	if (xga_mem_base != NULL && (mixmode & 0x10u)) return XGA_Mach8ArithMix((unsigned int)mixmode & 0x1Fu,(uint8_t)srcval,(uint8_t)dstdata);
+	/* the arithmetic functions are for 4 and 8 bpp, the Mach32 has only the 16 logical ones in 16 bpp */
+	if (xga_mem_base != NULL && (mixmode & 0x10u) && mach8_pixel_bytes == 1u) return XGA_Mach8ArithMix((unsigned int)mixmode & 0x1Fu,(uint8_t)srcval,(uint8_t)dstdata);
 
 	switch(mixmode &  0xf) {
 		case 0x00: /* not DST */
@@ -1315,15 +1336,16 @@ static void XGA_Mach8HostLinePixel(const bool foreground,const Bitu cpu_pixel) {
 	}
 }
 
-/* Host data for a line. Pixels: one per byte. Monochrome (PIX_CNTL mix select 2 without a CPU data mix source): bits 4-1
+/* Host data for a line. Pixels: one per byte, Mach32 16 bpp: one per word. Monochrome (PIX_CNTL mix select 2 without a CPU data mix source): bits 4-1
  * are the pixels with X mod 4 = 0-3, a byte for each group of 4 in a row (CMD bit 1, nibble mode) or for each pixel. */
 static void XGA_Mach8HostLine(const Bitu val,const Bitu len) {
-	const unsigned int n = (len >= 2 && (xga.curcommand & 0x200u)) ? 2u : 1u;
 	const unsigned int mixselect = (xga.pix_cntl >> 6u) & 3u;
 	const bool mono = mixselect == 2u && ((xga.foremix & 0x60u) != 0x40u || (xga.backmix & 0x60u) != 0x40u);
+	const bool w16 = mach8_pixel_bytes == 2u && !mono;
+	const unsigned int n = w16 ? ((len >= 4) ? 2u : 1u) : ((len >= 2 && (xga.curcommand & 0x200u)) ? 2u : 1u);
 
 	for (unsigned int b=0;b < n && xga.waitcmd.wait;b++) {
-		const Bitu byte = (val >> (8u * b)) & 0xFFu;
+		const Bitu byte = w16 ? ((val >> (16u * b)) & 0xFFFFu) : ((val >> (8u * b)) & 0xFFu);
 
 		if (mono) {
 			const uint16_t y = xga.waitcmd.cury;
@@ -1341,12 +1363,13 @@ static void XGA_Mach8HostLine(const Bitu val,const Bitu len) {
 	}
 }
 
-/* ATI Mach8 (8514/A), rectangle: 8-bit pixels from the host, one or two for each write. Without a host source in FRGD_MIX
- * the data only count the pixels. */
+/* ATI Mach8 (8514/A), rectangle: 8-bit pixels from the host, one or two for each write, Mach32 16 bpp: a 16-bit pixel for
+ * each word. Without a host source in FRGD_MIX the data only count the pixels. */
 static void XGA_Mach8HostPixels(Bitu val,Bitu len) {
-	const unsigned int n = (len >= 2 && (xga.waitcmd.buswidth & 0x60u)) ? 2u : 1u;
+	const bool w16 = mach8_pixel_bytes == 2u;
+	const unsigned int n = w16 ? ((len >= 4) ? 2u : 1u) : ((len >= 2 && (xga.waitcmd.buswidth & 0x60u)) ? 2u : 1u);
 	for (unsigned int b=0;b < n && xga.waitcmd.wait;b++) {
-		Bitu src = (val >> (8u * b)) & 0xFFu;
+		Bitu src = w16 ? ((val >> (16u * b)) & 0xFFFFu) : ((val >> (8u * b)) & 0xFFu);
 		if (((xga.pix_cntl >> 6u) & 3u) == 0u) {
 			switch ((xga.foremix >> 5u) & 3u) {
 				case 0: src = xga.backcolor; break;
