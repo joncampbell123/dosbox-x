@@ -7325,7 +7325,32 @@ Table            [Programmable key setting data buffer structure]
 
                 for (unsigned int i=0;i < 0x100;i++) mem_writeb(dst+i,0);
                 if (reg_ax == 0x0000) {
-                    /* hard disk partition table: partitions are not tracked here, only the logical drive counts */
+                    /* +04h-0Ah: MS-DOS partitions per SCSI ID 0-6, +50h: their start sectors (4 per ID, dwords).
+                     * IO.SYS takes the partitions with system byte 81h, 91h or A1h from the IPL1 table and
+                     * converts the start C/H/S with the drive geometry into 256-byte units. DOSBox-X's
+                     * BIOS presents hard disk images 2 and up as SCSI IDs 0 and up. The SASI/IDE fields
+                     * (+00h-03h, +10h-4Fh) stay zero. */
+                    for (unsigned int id=0;id < 7 && (id+2u) < MAX_DISK_IMAGES;id++) {
+                        imageDisk *disk = imageDiskList[id+2u];
+                        std::vector<_PC98RawPartition> parts;
+
+                        if (disk == NULL || !disk->hardDrive) continue;
+                        if (disk->heads == 0 || disk->sectors == 0 || disk->getSectSize() < 256u) continue;
+                        if (PartitionIdentifyType(disk) != "IPL1" || !PartitionLoadIPL1(parts,disk)) continue;
+
+                        unsigned int count = 0;
+                        for (const auto &pe : parts) {
+                            if (pe.sid != 0x81 && pe.sid != 0x91 && pe.sid != 0xA1) continue;
+                            if (count < 4u) {
+                                const uint32_t start = (((uint32_t)pe.cyl * disk->heads + pe.head) * disk->sectors + pe.sector) *
+                                    (disk->getSectSize() / 256u);
+                                mem_writed(dst+0x50+(id*0x10)+(count*4u),start);
+                            }
+                            count++;
+                        }
+                        mem_writeb(dst+0x04+id,(uint8_t)count);
+                    }
+                    /* +0Ch-0Fh: logical drives on 1MB FD, 640KB FD, SASI/IDE HD and SCSI HD */
                     for (unsigned int i=0;i < 0x10;i++) {
                         const uint8_t daua = real_readb(0x60,0x6C+i) & 0xF0;
                         if (daua == 0x90) mem_writeb(dst+0x0C,mem_readb(dst+0x0C)+1); /* 1MB FD */
