@@ -1896,6 +1896,18 @@ static const Mach32Mode mach32_modes[4] = {
 	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8,  8 },
 };
 
+/* 1280x1024 87Hz interlaced (the guide, table D-18; DISP_CNTL bit 4), the 1280x1024 of the 68800-3. 31MACH.DRV refuses a
+ * non-interlaced 1280x1024 in 16 colors below ASIC revision 2 ("Error MACHW3-99"). The display shows both fields as one
+ * frame (1149 lines at 50kHz, 43.5Hz). */
+static const Mach32Mode mach32_mode_1280i =
+	{ 1280,1024, 0xC7,0x9F,0xA9,0x0A, 0x8F8,0x7FF,0x861, 0x0A,0x33,0x2C,  8,  8 };
+
+/* mode i of mach32_modes (0 640x480, 1 800x600, 2 1024x768, 3 1280x1024) for this chip */
+static const Mach32Mode &Mach32_Mode(unsigned int i) {
+	if (i == 3u && !mach32_chip6) return mach32_mode_1280i;
+	return mach32_modes[i];
+}
+
 /* the deepest mode the Query offers; a mode that fits only in 4 bpp is offered with depth 4 */
 static const unsigned int mach32_max_emulated_depth = 24;
 
@@ -1951,17 +1963,17 @@ static bool Mach32_LoadShadowSet(uint8_t al,uint8_t ah,uint16_t bx) {
 	const unsigned int depth = depths[width];
 	const unsigned int bytes_x4 = (depth == 24u) ? ((ah & 0x40u) ? 16u : 12u) : depth / 2u;
 
-	const Mach32Mode *m1 = &mach32_modes[0],*m2 = &mach32_modes[2];
+	const Mach32Mode *m1 = &Mach32_Mode(0),*m2 = &Mach32_Mode(2);
 	unsigned int set = 0;
 	if (al != 0) {
 		set = al & 0xFu;
 		if (set < 1u || set > 2u) return false;
 		const Mach32Mode *m;
 		switch (al & 0xF0u) {
-			case 0x00: m = &mach32_modes[1]; break;
-			case 0x10: m = &mach32_modes[3]; break;
-			case 0x20: m = &mach32_modes[0]; break;
-			case 0x40: m = &mach32_modes[2]; break;
+			case 0x00: m = &Mach32_Mode(1); break;
+			case 0x10: m = &Mach32_Mode(3); break;
+			case 0x20: m = &Mach32_Mode(0); break;
+			case 0x40: m = &Mach32_Mode(2); break;
 			default: return false;
 		}
 		if (depth > ((Mach32_DACType() == 5u) ? m->max_depth_68860 : m->max_depth) || !Mach32_ModeFits(*m,bytes_x4)) return false;
@@ -2008,7 +2020,7 @@ static const unsigned int mach32_query_header = 0x19,mach32_query_modesize = 0x2
 
 static unsigned int Mach32_QueryModes(void) {
 	unsigned int n = 0;
-	for (const Mach32Mode &m : mach32_modes) if (Mach32_ModeFits(m,2u)) n++; /* the modes that fit in 4 bpp */
+	for (unsigned int i=0;i < 4u;i++) if (Mach32_ModeFits(Mach32_Mode(i),2u)) n++; /* the modes that fit in 4 bpp */
 	return n;
 }
 
@@ -2056,7 +2068,8 @@ static bool Mach32_Query(void) {
 			 * the ATI68860 do them all. */
 			q[0x18] = 0xCF;
 			unsigned int o = mach32_query_header;
-			for (const Mach32Mode &m : mach32_modes) {
+			for (unsigned int mi=0;mi < 4u;mi++) {
+				const Mach32Mode &m = Mach32_Mode(mi);
 				if (!Mach32_ModeFits(m,2u)) continue;
 				q[o+0x00] = (uint8_t)m.width; q[o+0x01] = (uint8_t)(m.width >> 8u);
 				q[o+0x02] = (uint8_t)m.height; q[o+0x03] = (uint8_t)(m.height >> 8u);
