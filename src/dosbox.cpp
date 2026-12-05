@@ -1047,10 +1047,21 @@ void Init_VGABIOS() {
         VGA_BIOS_Size = (VGA_BIOS_Size_override + 0x7FFU) & (~0xFFFU);
     else if (rom_sz != 0) {
         VGA_BIOS_Size = rom_sz;
-        /* ATI 28800 cards and the Mach32 show 32KB of a 64KB ROM, the rest is paged in 4KB at a time (vga_ati.cpp) */
+        /* ATI 28800 cards and the Mach32 show 32KB of a 64KB ROM, the rest is paged in 4KB at a time (vga_ati.cpp). The
+         * Mach32 BIOS (Mach32_ISA.BIN) says 36KB in its header and its checksum is over 36KB: C000:8000-8FFF shows the
+         * 4KB at 8000h (which ends with its page number 8 like the paged ones). The system BIOS checks the checksum
+         * over the header's size before it calls the ROM, so as much as the header says is shown. */
         if (svgaCard == SVGA_ATI && (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24 ||
-            atiCard == ATI_Mach32) && rom_sz > 0x8000)
-            VGA_BIOS_Size = 0x8000;
+            atiCard == ATI_Mach32) && rom_sz > 0x8000) {
+            unsigned char hdr[3] = {0,0,0};
+            Bitu sz = 0x8000;
+            fseek(rom_fp,0,SEEK_SET);
+            if (fread(hdr,3,1,rom_fp) == 1 && hdr[0] == 0x55 && hdr[1] == 0xAA) {
+                const Bitu hsz = ((Bitu)hdr[2] * 512u + 0xFFFu) & ~(Bitu)0xFFFu;
+                if (hsz > sz && hsz < (Bitu)rom_sz) sz = hsz;
+            }
+            VGA_BIOS_Size = sz;
+        }
     }
     else if (IS_VGA_ARCH) {
         if (svgaCard == SVGA_S3Trio)
