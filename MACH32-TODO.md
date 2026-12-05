@@ -144,7 +144,7 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       file created with 256 bytes and, edited (word 6 = 0202h), the aperture at 32MB. All with
       DOSBox-X's BIOS only: the runs meant for Mach32_ISA.BIN lacked "vga bios use rom image", and
       with it ATI's BIOS never initializes (see the item below), so its EEPROM use is untested. Not done: the
-      host data width (word 5 bits 14-15) and the CRT tables in the own BIOS.
+      host data width (word 5 bits 14-15); the CRT tables are used now, see the EEPROM timing item.
 - [x] ATI68800-6 as "ati mach32 chip = 68800-6" (default 68800-3), still on the ISA bus (no PCI, no
       AX registers). CHIP_ID FAEEh 22F7h ("XX", revision 2, the value 86Box has for the ISA card;
       the -3 reads 0); ATI's BIOS turns bits 12-15 into the ASIC revision of the Query services, the
@@ -274,3 +274,24 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       frame, 1149 lines at 50kHz (logged as 43.52Hz, the frame rate; 87Hz fields). Tested: Windows 3.1 on
       the ISA 68800-3 at 1280x1024 in 16 colors (no more MACHW3-99) and 256 colors, Paintbrush; Query
       entries on the -3 (interlaced), -6 and PCI (not); M6 on -3/-6, M7 picture identical.
+- [x] EEPROM timings in DOSBox-X's own BIOS (Mach32_Mode, Query and Load Shadow Set), as ATI's BIOS uses them
+      (the guide, appendix C; ATI's code read in Mach32_ISA.BIN at 58CEh and 597Fh):
+      - words 07h-0Ah (640x480, 800x600, 1024x768, 1280x1024): the highest enable bit picks a timing of
+        appendix D (640x480 72Hz; 800x600 95/89Hz interlaced, 56, 60, 70, 72Hz; 1024x768 87Hz interlaced,
+        60, 70, 72Hz; 1280x1024 87/95Hz interlaced). No bit: 60Hz, 1280x1024 as before (interlaced on the
+        68800-3). The values are the guide's tables D-2 to D-19 (read from the page images; mach32_timings).
+      - USE_STORED_PARMS (bit 1 for 640x480, bit 7 for the others) takes a stored CRT parameter table. ATI's
+        BIOS finds it by words 1-2 of the seven tables (0Dh, 1Ch, ... 67h), which hold the VGA mode numbers
+        it is for: 12h 640x480, 6Ah 800x600, 55h 1024x768 (the guide calls them reserved for 8514 tables);
+        the offset in bits 15-8 is not used. It needs PARM_TYPE 1 (8514 parameters) and CRTC_USAGE 1, and
+        gives words 3-9 (CRT registers) and the maximum depth (word 0 bits 11-9). No mode number for
+        1280x1024 in ATI's BIOS (it never lists that mode), so none here.
+      - Compared with ATI's BIOS through edited "ati eeprom file"s (M9 Query dump): stored tables for all
+        three resolutions give the same CRT values and depths; the enable bits give the same timings except
+        for sync positions a character or a line apart (ATI's BIOS converts timings of its own, kept in VGA
+        form). Left as they are: ATI's BIOS lists a second entry (640x480 60Hz after another 640x480; the
+        enable-bit timing after a stored table), drops a resolution whose USE_STORED_PARMS finds no table or
+        whose only enable bit is 1024x768 66Hz ("not active"); we keep one entry per resolution (drivers take
+        the first) and fall back to the enable bits or 60Hz.
+      - Windows 3.1: 800x600x16 at 72.14Hz (50.35MHz), 1024x768x8 87Hz interlaced (44.9MHz, both fields as
+        one 43.27Hz frame), Paintbrush. Default EEPROM: the Query unchanged; EE, M6, M7 pass.
