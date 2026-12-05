@@ -926,6 +926,8 @@ extern bool xga_inside_scissor; /* 8514/A: a pixel was inside the scissors (INSI
 void Mach8_VSync(void);
 extern uint8_t mach8_planes; /* bit planes the Mach8 has, 0Fh with 512KB */
 extern uint8_t mach8_bank_shift; /* 4 while the engine works on bank 1 of the 512KB 640x480x256 layout */
+extern uintptr_t mach32_accel_write_low; /* Mach32 MEM_BNDRY: the accelerator writes from this host address up (0: anywhere) */
+extern uint32_t mach32_vga_write_limit; /* Mach32 MEM_BNDRY: the VGA writes below this memory offset (~0: anywhere) */
 extern uint8_t mach8_pixel_bytes; /* bytes per pixel the Mach8/Mach32 engine draws: 1, or 2 in 16 bpp */
 bool Mach32_Compare16(unsigned int dst,unsigned int cmp,unsigned int wm); /* 16 bpp destination compare, true: no write */
 bool XGA_HostDataPending(void); /* an 8514/A command waits for PIX_TRANS writes or reads */

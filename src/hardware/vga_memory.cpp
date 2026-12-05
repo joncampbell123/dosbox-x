@@ -2723,7 +2723,61 @@ public:
 	}
 };
 
+/* ATI Mach32 memory boundary (MEM_BNDRY, vga_mach8.cpp): the VGA does not write at or above it through the 64KB window.
+ * Put in front of the VGA's handler only while the boundary is enabled, so the handlers of all other cards stay as they
+ * are. The boundary is in 256KB pages, an access is checked by its first byte. */
+class VGA_Mach32Boundary_Handler : public PageHandler {
+public:
+	enum Kind { LINEAR, CHAINED, PLANAR };
+	PageHandler *inner = NULL;
+	Kind kind = LINEAR;
+	VGA_Mach32Boundary_Handler() : PageHandler(PFLAG_NOCODE) {}
+	/* where in the memory the handler writes */
+	bool allowed(PhysPt addr) const {
+		/* the chained handlers write through the read bank (their map()) */
+		const uint32_t a = (uint32_t)((PAGING_GetPhysicalAddress(addr) & vgapages.mask) +
+			(PhysPt)(kind == CHAINED ? vga.svga.bank_read_full : vga.svga.bank_write_full));
+		uint32_t m;
+		switch (kind) {
+			case CHAINED: m = ((a & ~3u) << 2u) + (a & 3u); break; /* chain 4 to planar, VGA_ChainedVGA_Handler */
+			case PLANAR: m = (a << 2u); break; /* 4 planes for each address */
+			default: m = a; break;
+		}
+		return (m & vga.mem.memmask) < mach32_vga_write_limit;
+	}
+	/* LINEAR: VGA_Map_Handler only has host pointers, the bytes are accessed here as it maps them */
+	static uint32_t lin(PhysPt addr,Bitu bank) {
+		return (uint32_t)(((PAGING_GetPhysicalAddress(addr) & vgapages.mask) + (PhysPt)bank) & vga.mem.memmask);
+	}
+	uint8_t readb(PhysPt addr) override {
+		if (kind == LINEAR) return vga.mem.linear[lin(addr,vga.svga.bank_read_full)];
+		return inner->readb(addr);
+	}
+	uint16_t readw(PhysPt addr) override {
+		if (kind == LINEAR) return PageHandler::readw(addr);
+		return inner->readw(addr);
+	}
+	uint32_t readd(PhysPt addr) override {
+		if (kind == LINEAR) return PageHandler::readd(addr);
+		return inner->readd(addr);
+	}
+	void writeb(PhysPt addr,uint8_t val) override {
+		if (!allowed(addr)) return;
+		if (kind == LINEAR) vga.mem.linear[lin(addr,vga.svga.bank_write_full)] = val;
+		else inner->writeb(addr,val);
+	}
+	void writew(PhysPt addr,uint16_t val) override {
+		if (kind == LINEAR) PageHandler::writew(addr,val);
+		else if (allowed(addr)) inner->writew(addr,val);
+	}
+	void writed(PhysPt addr,uint32_t val) override {
+		if (kind == LINEAR) PageHandler::writed(addr,val);
+		else if (allowed(addr)) inner->writed(addr,val);
+	}
+};
+
 static struct vg {
+	VGA_Mach32Boundary_Handler			mach32_bndry;
 	VGA_PC98_LFB_Handler				map_lfb_pc98;
 	VGA_SlowLFBHandler<VGA_PC98_LFB_Handler>	map_lfb_pc98_slow;
 	VGA_Map_Handler					map;
@@ -3045,6 +3099,21 @@ void VGA_SetupHandlers(void) {
 
 	/* ATI: memory organization (B0h) larger than the installed memory, the RAM does not work */
 	if (ATI_MemoryMisconfigured()) newHandler = &vgaph.empty;
+
+	/* ATI Mach32: memory boundary, VGA writes at or above it are dropped */
+	if (svgaCard == SVGA_ATI && mach32_vga_write_limit != ~(uint32_t)0) {
+		VGA_Mach32Boundary_Handler::Kind k = VGA_Mach32Boundary_Handler::LINEAR;
+		bool wrap = true;
+		if (newHandler == &vgaph.map || newHandler == &vgaph.map_slow) k = VGA_Mach32Boundary_Handler::LINEAR;
+		else if (newHandler == &vgaph.cvga || newHandler == &vgaph.cvga_slow) k = VGA_Mach32Boundary_Handler::CHAINED;
+		else if (newHandler == &vgaph.uvga || newHandler == &vgaph.uvga_fast) k = VGA_Mach32Boundary_Handler::PLANAR;
+		else wrap = false;
+		if (wrap) {
+			vgaph.mach32_bndry.inner = newHandler;
+			vgaph.mach32_bndry.kind = k;
+			newHandler = &vgaph.mach32_bndry;
+		}
+	}
 
 	// Workaround for ETen Chinese DOS system (e.g. ET24VA)
 	if ((dos.loaded_codepage == 936 || dos.loaded_codepage == 950 || dos.loaded_codepage == 951) && RunningProgram.size() > 3 && !strncmp(RunningProgram.c_str(), "ET", 2)) enveten = true;

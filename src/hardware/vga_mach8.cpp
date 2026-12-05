@@ -137,6 +137,10 @@ bool mach8_bus8 = false; /* "ati mach8 bus width" = 8 */
 uint8_t mach8_planes = 0xFF;
 uint8_t mach8_bank_shift = 0; /* 4: PLANE_SELECT = 1 in SKIP1 */
 uint8_t mach8_pixel_bytes = 1; /* bytes per pixel the engine draws: 2 in the Mach32's 16 bpp modes */
+/* Mach32 MEM_BNDRY with MEM_BNDRY_ENA: the accelerator does not write below the boundary, host address of the boundary in
+ * the memory (0 = anywhere), and the VGA not at or above it (byte offset in the memory, ~0 = anywhere) */
+uintptr_t mach32_accel_write_low = 0;
+uint32_t mach32_vga_write_limit = ~(uint32_t)0;
 static std::vector<uint8_t> mach8_skip1_view; /* the displayed rows of SKIP1 in display order, built at vertical sync */
 
 /* the card's setup EEPROM (vga_ati.cpp) */
@@ -313,6 +317,22 @@ static unsigned int Mach32_EngineBytes(void) {
 	return (mach32 && ((mach8.ext_ge_config >> 4u) & 3u) == 2u) ? 2u : 1u;
 }
 
+/* MEM_BNDRY (Mach32 register guide page 9-74): bits 0-3 the boundary in 256KB pages, bit 4 enables it. Writes of the
+ * VGA through the 64KB window at or above it and writes of the accelerator below it are dropped, the aperture can write
+ * anywhere. */
+static void Mach32_UpdateBoundary(void) {
+	const uint16_t b = mach32 ? mach8.m32w[0x42EEu >> 10u] : 0u; /* MEM_BNDRY */
+	if (b & 0x10u) {
+		const uint32_t bytes = (uint32_t)(b & 0xFu) << 18u;
+		mach32_accel_write_low = (uintptr_t)(vga.mem.linear + bytes);
+		mach32_vga_write_limit = bytes;
+	}
+	else {
+		mach32_accel_write_low = 0;
+		mach32_vga_write_limit = ~(uint32_t)0;
+	}
+}
+
 /* engine memory and pitch */
 static void Mach8_UpdateEngine(void) {
 	const uint32_t size = Mach8_MemSize();
@@ -322,6 +342,7 @@ static void Mach8_UpdateEngine(void) {
 	XGA_SetMemory(Mach8_Mem() + off,size - off);
 	vga.s3.xga_screen_width = (mach8.ge_pitch ? mach8.ge_pitch : 128u) * 8u; /* in pixels */
 	mach8_pixel_bytes = (uint8_t)Mach32_EngineBytes();
+	Mach32_UpdateBoundary();
 	vga.s3.xga_color_mode = (mach8_pixel_bytes == 2u) ? M_LIN16 : M_LIN8;
 }
 
@@ -594,7 +615,13 @@ static void Mach32_Write(Bitu port,Bitu val,Bitu len) {
 			      * EXT_GE_CONFIG bits 12-15, which the EEPROM code in vga_ati.cpp takes. */
 			if ((r | was) & 0x000Cu) ATI_Mach8EEPROM_Write((uint16_t)((r & 0xFu) << 12u));
 			break;
-		default: /* cursor, overscan, MEM_BNDRY: held for reading and for the display */
+		case 0x42EE: /* MEM_BNDRY */
+			if ((r ^ was) & 0x1Fu) {
+				Mach32_UpdateBoundary();
+				VGA_SetupHandlers(); /* the VGA's memory handler checks it */
+			}
+			break;
+		default: /* cursor, overscan: held for reading and for the display */
 			break;
 	}
 }
@@ -1030,6 +1057,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	c &= pm;
 
 	uint8_t *mem = Mach8_Mem();
+	if ((uintptr_t)(mem + a) < mach32_accel_write_low) return true; /* Mach32: below the memory boundary */
 	const unsigned int dst = Mach8_ReadPixel(a);
 	const unsigned int wm = *m8r.writemask & pm;
 
@@ -2056,5 +2084,8 @@ void POD_Load_VGA_Mach8( std::istream& stream )
 	Mach8_LoadReadback(stream,m8_readback,m8_readback_pos);
 	XGA_LoadMach8State(stream);
 	Mach8_UpdateEngine();
-	if (mach32) VGA_StartUpdateLFB();
+	if (mach32) {
+		VGA_StartUpdateLFB();
+		VGA_SetupHandlers(); /* the memory boundary */
+	}
 }

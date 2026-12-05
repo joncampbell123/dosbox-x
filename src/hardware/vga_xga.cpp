@@ -475,6 +475,7 @@ static bool xga_poly_fill = false;
 /* ATI Mach8/Mach32 pixel write at byte address a: 8 bpp (planes, the 512KB banks) or the Mach32's 16 bpp */
 static void XGA_Mach8Point(uint8_t * const mem,const uint32_t a,const Bitu c) {
 	const bool w16 = mach8_pixel_bytes == 2u;
+	if ((uintptr_t)(mem + a) < mach32_accel_write_low) return; /* Mach32: below the memory boundary (MEM_BNDRY) */
 	const unsigned int sh = w16 ? 0u : mach8_bank_shift; /* 512KB SKIP1: the bank PLANE_SELECT picks */
 	const unsigned int pm = w16 ? 0xFFFFu : mach8_planes;
 	unsigned int wm = (unsigned int)xga.writemask & pm;
