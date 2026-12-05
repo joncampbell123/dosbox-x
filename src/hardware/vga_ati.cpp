@@ -1063,6 +1063,16 @@ static void ATI_InitState(void) {
 	ATI_EEPROM_Reset();
 }
 
+/* EEPROM words for the Mach32 BIOS service 70h AH=2 (vga_mach8.cpp) */
+uint16_t ATI_EEPROM_GetWord(unsigned int addr) {
+	return ati_state.eeprom.data[addr & 63u];
+}
+
+void ATI_EEPROM_SetWord(unsigned int addr,uint16_t v) {
+	ati_state.eeprom.data[addr & 63u] = v;
+	ATI_EEPROM_Save();
+}
+
 static void ATI_RegisterIO(void) {
 	IO_RegisterWriteHandler(0x1ce,&ATIExtIndex_Write,IO_MB);
 	IO_RegisterReadHandler(0x1ce,&ATIExtIndex_Read,IO_MB);
@@ -1093,7 +1103,8 @@ void INT10_ATI28800_ModeList(bool is28800);
 void SVGA_Setup_ATI(void) {
 	ati_ega_only = false;
 	/* the ATI Graphics Ultra (Mach8) has a 28800-4 for its VGA */
-	ati28800 = (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24 || atiCard == ATI_Mach8);
+	ati28800 = (atiCard == ATI_VGAWonderPlus || atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24 || atiCard == ATI_Mach8 ||
+		atiCard == ATI_Mach32/*its VGA is 28800 compatible*/);
 
 	INT10_ATI28800_ModeList(ati28800);
 
@@ -1102,7 +1113,13 @@ void SVGA_Setup_ATI(void) {
 	if (vga.mem.memsize == 0)
 		vga.mem.memsize = xl ? (1024*1024) : (512*1024);
 
-	if (xl && vga.mem.memsize >= (1024*1024))
+	if (atiCard == ATI_Mach32) {
+		/* Mach32: 1MB to 4MB shared by the VGA and the accelerator, 1MB if not set */
+		if (vga.mem.memsize >= (4096*1024)) vga.mem.memsize = (4096*1024);
+		else if (vga.mem.memsize >= (2048*1024)) vga.mem.memsize = (2048*1024);
+		else vga.mem.memsize = (1024*1024);
+	}
+	else if (xl && vga.mem.memsize >= (1024*1024))
 		vga.mem.memsize = (1024*1024);
 	else if (vga.mem.memsize >= (512*1024))
 		vga.mem.memsize = (512*1024);

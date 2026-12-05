@@ -1305,6 +1305,16 @@ static uint8_t * VGA_Draw_Xlat32_Linear_Line(Bitu vidstart, Bitu /*line*/) {
     return TempLine;
 }
 
+/* ATI Mach32 display in 8 bpp, with its hardware cursor */
+bool Mach32_CursorActive(void);
+void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width);
+
+static uint8_t * VGA_Draw_Mach32_LIN8_Line(Bitu vidstart, Bitu line) {
+    uint8_t *r = VGA_Draw_Xlat32_Linear_Line(vidstart, line);
+    Mach32_DrawCursor((uint32_t*)r, vidstart, vga.draw.width);
+    return r;
+}
+
 template <const unsigned int card,typename templine_type_t> static inline templine_type_t EGA_Planar_Common_Block_xlat(const uint8_t t) {
     if (card == MCH_VGA)
         return vga.dac.xlat32[t];
@@ -7550,7 +7560,7 @@ void VGA_ActivateHardwareCursor(void) {
 	} else {
 		switch(vga.mode) {
 			case M_LIN8:
-				VGA_DrawLine=VGA_Draw_Xlat32_Linear_Line;
+				VGA_DrawLine=Mach8_DisplayActive() ? VGA_Draw_Mach32_LIN8_Line : VGA_Draw_Xlat32_Linear_Line;
 				break;
 			case M_LIN24:
 				VGA_DrawLine=ATI_DAC24RGB() ? VGA_Draw_Linear_Line_24RGB_to_32 : VGA_Draw_Linear_Line_24_to_32;
@@ -9120,6 +9130,7 @@ void POD_Save_VGA_Draw( std::ostream& stream )
 	else if( VGA_DrawLine == VGA_TEXT_Xlat32_Draw_Line ) drawline_idx = 17;
 	else if( VGA_DrawLine == VGA_Draw_3270_1BPP_Line ) drawline_idx = 18;
 	else if( VGA_DrawLine == VGA_Draw_3270_2BPP_Line ) drawline_idx = 19;
+	else if( VGA_DrawLine == VGA_Draw_Mach32_LIN8_Line ) drawline_idx = 20;
 
 	//**********************************************
 	//**********************************************
@@ -9271,5 +9282,6 @@ void POD_Load_VGA_Draw( std::istream& stream )
 		case 17: VGA_DrawLine = VGA_TEXT_Xlat32_Draw_Line; break;
 		case 18: VGA_DrawLine = VGA_Draw_3270_1BPP_Line; break;
 		case 19: VGA_DrawLine = VGA_Draw_3270_2BPP_Line; break;
+		case 20: VGA_DrawLine = VGA_Draw_Mach32_LIN8_Line; break;
 	}
 }

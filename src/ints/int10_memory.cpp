@@ -468,7 +468,9 @@ void INT10_SetupRomMemory(void) {
 							phys_writeb(rom_base+0x44,0x01); // bit 6 clear: 8514/A hardware (Mach8) on board
 							break;
 						case ATI_Mach32: // ATI 68800-3
-							phys_writeb(rom_base+0x43,0x61);
+							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip
+							phys_writeb(rom_base+0x43,0x61); // 'a', as in the 1992 Mach32 BIOS
+							phys_writeb(rom_base+0x44,0x01); // bit 6 clear: 8514/A hardware (the Mach32 accelerator) on board
 							break;
 						case ATI_Mach64: // ATI 88800GX
 							phys_writeb(rom_base+0x43,0x20); // confirmed by PCem rom image mach64g/bios.bin
@@ -633,6 +635,13 @@ void INT10_SetupRomMemory(void) {
 				/* Query and the one after it only exist on the Mach32: STC, RETF as in the ATI BIOS */
 				phys_writew(rom_base+0x6C,0xCBF9);
 				phys_writew(rom_base+0x70,0xCBF9);
+			}
+			else if (atiCard == ATI_Mach32) {
+				/* the accelerator services at 64h, 68h, 6Ch and 70h (vga_mach8.cpp) */
+				extern Bitu Mach32_WriteROM(PhysPt rom_base,Bitu used);
+				extern void Mach32_POST(void);
+				int10.rom.used += Mach32_WriteROM(rom_base,int10.rom.used);
+				Mach32_POST();
 			}
 		}
 

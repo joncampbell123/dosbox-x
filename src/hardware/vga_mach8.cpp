@@ -31,7 +31,12 @@
  *   (76EEh, 6EEEh/72EEh), configuration status 12EEh/16EEh
  * - CRTC shadow sets and their locks (5AEEh, 46EEh), as the ATI Graphics Ultra BIOS and the ATI drivers use them
  * - ATI extended drawing engine (DP_CONFIG CEEEh, blits, spans, lines, patterns), see "ATI extended engine" below
- * Not yet: 4bpp modes, polygon fill mode, 8514/A interrupts. See MACH8-TODO.md. */
+ * Not yet: 4bpp modes, polygon fill mode, 8514/A interrupts. See MACH8-TODO.md.
+ *
+ * ATI Mach32 (ATI 68800-3, machine=svga_ati_mach32) is done here as well: the same engine, but one memory for the VGA and
+ * the accelerator (the VGA memory, 1-4MB), the Mach32 configuration registers, the linear memory aperture (MEM_CFG
+ * 5EEEh), the hardware cursor, the ATI68875 DAC registers and the ROM BIOS services 64h-70h. 8 bpp only so far.
+ * Reference: "ATI Programmer's Guide to the Mach32 Registers" (REG688000-15). See MACH32-TODO.md. */
 
 #include "dosbox.h"
 #include "logging.h"
@@ -40,7 +45,10 @@
 #include "inout.h"
 #include "mem.h"
 #include "pic.h"
+#include "regs.h"
+#include "callback.h"
 
+#include <algorithm>
 #include <string.h>
 #include <vector>
 
@@ -91,11 +99,24 @@ struct Mach8State {
 	uint8_t		patt_mono[16];      /* pattern data 10h-17h, only 10h-11h exist on the Mach8 */
 	uint16_t	dest_cmp_fn;
 	int16_t		bounds_left,bounds_top,bounds_right,bounds_bottom;
+
+	/* Mach32 (36EEh MISC_OPTIONS is kept in fifo_opt) */
+	uint16_t	m32w[64];           /* registers written at xxEEh, by port bits 10-15, see Mach32_Write() */
+	uint8_t		dac_ext[16];        /* DAC registers selected with EXT_GE_CONFIG bits 12-13 (RS3:2) */
+	uint8_t		aperture_cfg;       /* memory aperture that the setup chose: 1 = 1MB, 2 = 4MB */
 };
 
 static Mach8State mach8;
 static std::vector<uint8_t> mach8_mem;
 static bool mach8_present = false;
+static Mach8EngineRegs m8r; /* registers of the 8514 engine in vga_xga.cpp */
+static bool mach32 = false; /* ATI Mach32: memory shared with the VGA, see Mach8_Mem() */
+
+/* Video memory of the accelerator. The Mach32 has one memory for the VGA and the accelerator, the same bytes the VGA
+ * emulation keeps (in the extended 256-color modes the VGA addresses them linearly as well). The Mach8 has its own. */
+static inline uint8_t *Mach8_Mem(void) {
+	return mach32 ? vga.mem.linear : mach8_mem.data();
+}
 
 static const unsigned int mach8_memsize = 1024u*1024u;
 
@@ -146,6 +167,12 @@ static const uint32_t mach8_clocks[16] = {
 	30240000, 32000000, 37500000, 39000000, 40000000, 56644000, 75000000, 65000000
 };
 
+/* 18811-1 clock chip of the Mach32 (Mach32 register guide, appendix E). Index 6 is the external clock input. */
+static const uint32_t mach32_clocks[16] = {
+	100000000,126000000, 92400000, 36000000, 50350000, 56640000, 25175000, 44900000,
+	135000000, 32000000,110000000, 80000000, 39910000, 44900000, 75000000, 65000000
+}; /* index 6: the external clock input, an assumed 25.175MHz */
+
 /* CRT registers in use: in 8514 mode the parts of the shadow set that are locked (46EEh bits 0-5, written while
  * the set is selected with 5AEEh) replace what is written to the primary set, so that 8514/A programs run with the
  * timing set up for the monitor. ADVFUNC_CNTL bit 2 selects shadow set 1 (640x480) or 2 (1024x768). */
@@ -167,7 +194,7 @@ static Mach8CRTC Mach8_ActiveCRTC(void) {
 
 static uint32_t Mach8_PixelClock(const Mach8CRTC &crtc) {
 	if (mach8.ati_mode || (crtc.lock & 0x04u)) {
-		uint32_t c = mach8_clocks[(crtc.clock_sel >> 2u) & 15u];
+		uint32_t c = (mach32 ? mach32_clocks : mach8_clocks)[(crtc.clock_sel >> 2u) & 15u];
 		if (crtc.clock_sel & 0x40u) c /= 2u;
 		return c;
 	}
@@ -236,6 +263,7 @@ static bool Mach8_Skip1Display(void) {
 
 /* bytes in use in the emulation, one for each pixel */
 static uint32_t Mach8_MemSize(void) {
+	if (mach32) return (uint32_t)vga.mem.memsize;
 	return (mach8_512k && !Mach8_FourPlanes()) ? (mach8_memsize / 2u) : mach8_memsize;
 }
 
@@ -249,7 +277,7 @@ bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch) {
 		start = 0;
 		return true;
 	}
-	base = mach8_mem.data();
+	base = Mach8_Mem();
 	mask = Mach8_MemSize() - 1u;
 	start = mach8.crt_offset * 4u;
 	return true;
@@ -261,7 +289,7 @@ static void Mach8_UpdateEngine(void) {
 	const uint32_t off = (mach8.ge_offset * 4u) & (size - 1u);
 	mach8_planes = Mach8_FourPlanes() ? 0x0Fu : 0xFFu;
 	mach8_bank_shift = (Mach8_Skip1Engine() && (mach8.mem_cntl & 0x10u)) ? 4u : 0u;
-	XGA_SetMemory(mach8_mem.data() + off,size - off);
+	XGA_SetMemory(Mach8_Mem() + off,size - off);
 	vga.s3.xga_screen_width = (mach8.ge_pitch ? mach8.ge_pitch : 128u) * 8u;
 	vga.s3.xga_color_mode = M_LIN8;
 }
@@ -297,7 +325,7 @@ void Mach8_CmdWritten(uint16_t v) {
 void Mach8_MemCntlWritten(uint16_t v) {
 	if (!mach8_present) return;
 	mach8.mem_cntl = v & 0x1Fu;
-	Mach8_ResetPitch();
+	if (!mach32) Mach8_ResetPitch();
 }
 
 /* SKIP1: display line Y shows memory row 2Y+(Y&1), copied in display order for the scanline renderer */
@@ -308,7 +336,7 @@ static void Mach8_BuildSkip1View(void) {
 	if (mach8_skip1_view.size() != size) mach8_skip1_view.assign(size,0);
 	for (uint32_t y=0;(y + 1u) * pitch <= size;y++) {
 		const uint32_t src = start + (2u * y + (y & 1u)) * pitch;
-		for (uint32_t x=0;x < pitch;x++) mach8_skip1_view[y * pitch + x] = mach8_mem[(src + x) & mask];
+		for (uint32_t x=0;x < pitch;x++) mach8_skip1_view[y * pitch + x] = Mach8_Mem()[(src + x) & mask];
 	}
 }
 
@@ -420,7 +448,7 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 		case 0x4AE8: /* ADVFUNC_CNTL: switches the CRT controller to 8514 mode */
 			mach8.advfunc_cntl = v;
 			mach8.ati_mode = false;
-			Mach8_ResetPitch();
+			if (!mach32) Mach8_ResetPitch(); /* "only mach8 will reset CRT_PITCH, GE_PITCH, CRT_OFFSET and GE_OFFSET" */
 			break;
 		case 0x4AEE: /* CLOCK_SEL: switches the CRT controller to ATI mode, or is part of the selected shadow set */
 			crtc.clock_sel = v;
@@ -446,6 +474,12 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 			/* EEPROM lines: bits 12-15 (data out, clock, chip select, select) on a 16-bit bus, bits 0, 1, 2 and 7 on an
 			 * 8-bit bus. The 8514/Ultra ROM picks the layout from 12EEh bit 1. On an 8-bit bus bits 0-2 are also the
 			 * monitor alias (with bit 3), the EEPROM ignores them while bit 7 is clear. */
+			if (mach32) { /* pixel width and DAC lines, the EEPROM is on MISC_CNTL */
+				const bool depth = ((v ^ mach8.ext_ge_config) & 0x07F0u) != 0;
+				mach8.ext_ge_config = v;
+				if (depth) Mach8_DisplayChanged(true);
+				return;
+			}
 			const uint16_t ee = Mach8_EEPROMLines(v),was = Mach8_EEPROMLines(mach8.ext_ge_config);
 			if ((ee | was) & 0xC000u) ATI_Mach8EEPROM_Write(ee);
 			mach8.ext_ge_config = v;
@@ -458,8 +492,133 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 	Mach8_DisplayChanged(was_active != Mach8_DisplayActive());
 }
 
+/*----------------------------------------------------------------------------------------------------*/
+/* Mach32 registers (Mach32 register guide, chapter 9) */
+
+static inline uint16_t &Mach32Reg(Bitu port) {
+	return mach8.m32w[(port >> 10u) & 63u];
+}
+
+static uint16_t Mach32_MemSizeCode(void) { /* MISC_OPTIONS MEM_SIZE_ALIAS: 0 = 512KB, 1 = 1MB, 2 = 2MB, 3 = 4MB */
+	const Bitu m = vga.mem.memsize;
+	return (uint16_t)(m >= (4u << 20u) ? 3u : (m >= (2u << 20u) ? 2u : (m >= (1u << 20u) ? 1u : 0u)));
+}
+
+/* the linear memory aperture (MEM_CFG 5EEEh), for vga_memory.cpp: false while it is off */
+bool Mach32_Aperture(Bitu &base,Bitu &size,Bitu &offset) {
+	if (!mach32) return false;
+	const uint16_t cfg = Mach32Reg(0x5EEE);
+	if ((cfg & 3u) == 0u || (cfg & 3u) == 3u) return false;
+	base = (Bitu)((cfg >> 8u) & 0x7Fu) << 20u;
+	if (base == 0) return false;
+	size = ((cfg & 3u) == 1u) ? (1u << 20u) : (4u << 20u);
+	offset = ((cfg & 3u) == 1u) ? ((Bitu)((cfg >> 2u) & 3u) << 20u) : 0u; /* 1MB aperture: page of the memory */
+	return true;
+}
+
+void VGA_StartUpdateLFB(void);
+
+/* Mach32 registers at xxEEh that only it has: the values are kept by port, a byte write changes its half. The high bytes
+ * 02EFh, 06EFh, 1AEFh and 1EEFh are registers of their own, written as the high half of the word. */
+static void Mach32_Write(Bitu port,Bitu val,Bitu len) {
+	uint16_t &r = Mach32Reg(port);
+	const uint16_t was = r;
+	if (len == 1) r = (port & 1u) ? (uint16_t)((r & 0x00FFu) | ((val & 0xFFu) << 8u)) : (uint16_t)((r & 0xFF00u) | (val & 0xFFu));
+	else r = (uint16_t)val;
+
+	switch (port & ~(Bitu)1u) {
+		case 0x5EEE: /* MEM_CFG: the aperture */
+			if (r != was) VGA_StartUpdateLFB();
+			break;
+		case 0x7EEE: /* MISC_CNTL: bits 0-3 EEPROM data out, clock, chip select, select. In the layout of the Mach8's
+			      * EXT_GE_CONFIG bits 12-15, which the EEPROM code in vga_ati.cpp takes. */
+			if ((r | was) & 0x000Cu) ATI_Mach8EEPROM_Write((uint16_t)((r & 0xFu) << 12u));
+			break;
+		default: /* cursor, overscan, MEM_BNDRY: held for reading and for the display */
+			break;
+	}
+}
+
+static void Mach32_WriteHi(Bitu port,Bitu val,Bitu len) {
+	(void)len;
+	Mach32_Write(port,val,1);
+}
+
+/* Hardware cursor (Mach32 register guide, 9-77): 64x64 pixels with 2 bits each in video memory, 16 bytes a row, pixel 0 in
+ * bits 0-1 of each 16-bit word. 0 = CURSOR_COLOR_0, 1 = CURSOR_COLOR_1, 2 = transparent, 3 = the screen inverted. The
+ * offset (0AEEh, 0EEEh bits 0-3) counts 4 bytes as the display offset does; enabled by 0EEEh bit 15. HORZ/VERT_CURSOR_POSN
+ * (12EEh, 16EEh) place the visible upper left corner, in pixels and lines (the guide says 8 pixels for 12EEh, which does
+ * not fit the 11 bits). HORZ_CURSOR_OFFSET (1EEEh) is the first column of the 64 shown there, VERT_CURSOR_OFFSET (1EEFh)
+ * the number of rows left out at the bottom, the rows shown begin at the cursor offset: ATI's Windows driver keeps a 32x32
+ * cursor in rows 0-31 and columns 32-63 with both set to 32. */
+bool Mach32_CursorActive(void) {
+	return mach32 && (Mach32Reg(0x0EEE) & 0x8000u) != 0;
+}
+
+/* the cursor over one displayed line of 8 bpp pixels (already through the palette); vidstart is where the line starts */
+void Mach32_DrawCursor(uint32_t *line,Bitu vidstart,Bitu width) {
+	if (!Mach32_CursorActive()) return;
+	const uint32_t pitch = Mach8_DisplayPitch(),mask = Mach8_MemSize() - 1u;
+	const uint32_t y = (uint32_t)(((vidstart - mach8.crt_offset * 4u) & mask) / pitch);
+	const unsigned int px = Mach32Reg(0x12EE) & 0x7FFu,py = Mach32Reg(0x16EE) & 0xFFFu;
+	const unsigned int hoff = Mach32Reg(0x1EEE) & 0x3Fu,voff = (Mach32Reg(0x1EEE) >> 8u) & 0x3Fu;
+	if (y < py) return;
+	const unsigned int cy = y - py;
+	if (cy >= 64u - voff) return;
+	const uint32_t addr = ((((uint32_t)(Mach32Reg(0x0EEE) & 0xFu) << 16u) | Mach32Reg(0x0AEE)) * 4u) + cy * 16u;
+	const uint8_t *mem = Mach8_Mem();
+	const uint8_t c0 = (uint8_t)Mach32Reg(0x1AEE),c1 = (uint8_t)(Mach32Reg(0x1AEE) >> 8u);
+	for (unsigned int cx=hoff;cx < 64u;cx++) {
+		const Bitu x = px + cx - hoff;
+		if (x >= width) break;
+		const unsigned int p = (mem[(addr + cx / 4u) & mask] >> ((cx & 3u) * 2u)) & 3u;
+		switch (p) {
+			case 0: line[x] = vga.dac.xlat32[c0]; break;
+			case 1: line[x] = vga.dac.xlat32[c1]; break;
+			case 3: line[x] = vga.dac.xlat32[vga.draw.linear_base[(vidstart + x) & vga.draw.linear_mask] ^ 0xFFu]; break;
+			default: break;
+		}
+	}
+}
+
+/* current scan line, for VERT_LINE_CNTR */
+static uint16_t Mach32_ScanLine(void) {
+	if (vga.draw.delay.htotal <= 0) return 0;
+	const double t = PIC_FullIndex() - vga.draw.delay.framestart;
+	const long line = (long)(t / vga.draw.delay.htotal);
+	return (uint16_t)((line < 0 ? 0 : line) & 0x7FFu);
+}
+
+/* Mach32 readings that differ from the Mach8, true if port is one of them */
+static bool Mach32_Read(Bitu port,Bitu &r) {
+	switch (port) {
+		case 0x12EE: /* CONFIG_STATUS_1: VGA enabled, 16-bit ISA, 256Kx4 VRAM (512-bit serial transfer), DAC type 2
+			      * (ATI68875/TLC34075) */
+			r = (1u << 4u) | (2u << 9u);
+			return true;
+		case 0x16EE: r = 0x0404u; return true; /* CONFIG_STATUS_2: 16-bit ISA, the ROM at C000h */
+		case 0x42E8: { /* SUBSYS_STAT: as the Mach8, MEM_SIZE is 512K only with 512KB for the accelerator */
+			const unsigned int id = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u;
+			const uint16_t b = Mach32Reg(0x42EE);
+			const bool k512 = vga.mem.memsize < (1u << 20u) || ((b & 0x10u) && vga.mem.memsize - ((b & 0xFu) << 18u) <= (512u << 10u));
+			r = (mach8.subsys_stat_irq & 0x0Fu) | 0x08u | (id << 4u) | (k512 ? 0x00u : 0x80u);
+			} return true;
+		case 0x42EE: r = Mach32Reg(0x42EE) & 0x1Fu; return true; /* MEM_BNDRY */
+		case 0x5EEE: r = Mach32Reg(0x5EEE); return true; /* MEM_CFG */
+		case 0x8EEE: r = mach8.ext_ge_config & 0x77FFu; return true; /* R_EXT_GE_CONFIG */
+		case 0x92EE: r = Mach32Reg(0x7EEE) & 0x0FF0u; return true; /* R_MISC_CNTL */
+		case 0xCEEE: r = Mach32_ScanLine(); return true; /* VERT_LINE_CNTR */
+		case 0xDAEE: r = *m8r.srcx & 0x7FFu; return true; /* R_SRC_X */
+		case 0xDEEE: r = *m8r.srcy & 0x7FFu; return true; /* R_SRC_Y */
+		case 0xFAEE: r = 0; return true; /* CHIP_ID: the 68800-3 has none, its ROM takes 0 for that chip */
+		default: return false;
+	}
+}
+
 static Bitu Mach8_Read(Bitu port,Bitu len) {
 	Bitu r;
+
+	if (mach32 && Mach32_Read(port,r)) return (len == 1) ? (r & 0xFFu) : r;
 
 	switch (port) {
 		case 0x02E8: /* DISP_STAT: bit 0 SENSE (color monitor attached), bit 1 vertical blank, bit 2 HORTOG */
@@ -564,7 +723,23 @@ Bitu read_p3c7(Bitu port,Bitu iolen);
 Bitu read_p3c8(Bitu port,Bitu iolen);
 Bitu read_p3c9(Bitu port,Bitu iolen);
 
+/* Mach32 with the ATI68875: EXT_GE_CONFIG bits 12-13 (RS3:2) select the DAC's other registers (control, clock select,
+ * multiplexing), bit 14 the 8 bits per color of 16 and 24 bpp (the guide, appendix F). They are kept, the display takes
+ * the format from EXT_GE_CONFIG. */
+static inline unsigned int Mach32_DACExt(void) {
+	return mach32 ? ((mach8.ext_ge_config >> 12u) & 3u) : 0u;
+}
+
+static inline bool Mach32_DAC8(void) {
+	return mach32 && (mach8.ext_ge_config & 0x4000u) != 0;
+}
+
 static void Mach8_DACWrite(Bitu port,Bitu val,Bitu iolen) {
+	if (Mach32_DACExt() != 0u) {
+		mach8.dac_ext[(Mach32_DACExt() << 2u) | ((port - 0x2EAu + 2u) & 3u)] = (uint8_t)val;
+		return;
+	}
+	if (port == 0x2ED && Mach32_DAC8()) val = (val & 0xFFu) >> 2u;
 	switch (port) {
 		case 0x2EA: write_p3c6(0x3C6,val & 0xFFu,1); break;
 		case 0x2EB: write_p3c7(0x3C7,val & 0xFFu,1); break;
@@ -576,6 +751,8 @@ static void Mach8_DACWrite(Bitu port,Bitu val,Bitu iolen) {
 
 static Bitu Mach8_DACRead(Bitu port,Bitu iolen) {
 	(void)iolen;
+	if (Mach32_DACExt() != 0u) return mach8.dac_ext[(Mach32_DACExt() << 2u) | ((port - 0x2EAu + 2u) & 3u)];
+	if (port == 0x2ED && Mach32_DAC8()) return (read_p3c9(0x3C9,1) << 2u) & 0xFFu;
 	switch (port) {
 		case 0x2EA: return read_p3c6(0x3C6,1);
 		case 0x2EB: return read_p3c7(0x3C7,1);
@@ -613,7 +790,6 @@ static Bitu Mach8_DACRead(Bitu port,Bitu iolen) {
  *   bit 0 (Mach32 guide, page 9-42).
  * - A monochrome blit source uses RD_MASK as is, not rotated as for the 8514/A commands. */
 
-static Mach8EngineRegs m8r;
 
 Bitu XGA_GetMixResult(Bitu mixmode, Bitu srcval, Bitu dstdata);
 void XGA_Write(Bitu port, Bitu val, Bitu len);
@@ -667,7 +843,7 @@ static inline bool Mach8_Address(int x,int y,uint32_t &addr) {
 
 static inline uint8_t Mach8_GetPixel(int x,int y) {
 	uint32_t a;
-	return Mach8_Address(x,y,a) ? (uint8_t)((mach8_mem[a] >> mach8_bank_shift) & mach8_planes) : 0;
+	return Mach8_Address(x,y,a) ? (uint8_t)((Mach8_Mem()[a] >> mach8_bank_shift) & mach8_planes) : 0;
 }
 
 static inline unsigned int Mach8_FgSrc(void) { return (mach8.dp_config >> 13u) & 7u; }
@@ -757,7 +933,8 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		default: break;
 	}
 
-	const uint8_t dst = (uint8_t)((mach8_mem[a] >> mach8_bank_shift) & mach8_planes);
+	uint8_t *mem = Mach8_Mem();
+	const uint8_t dst = (uint8_t)((mem[a] >> mach8_bank_shift) & mach8_planes);
 
 	if (mach8.dest_cmp_fn & 0x38u) { /* pixels for which the comparison is true are not updated */
 		const uint8_t cmp = (uint8_t)*m8r.color_compare;
@@ -776,7 +953,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 
 	const uint8_t r = (uint8_t)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0x1Fu,c,dst);
 	const uint8_t wm = (uint8_t)*m8r.writemask & mach8_planes;
-	mach8_mem[a] = (uint8_t)((mach8_mem[a] & ~(wm << mach8_bank_shift)) | ((r & wm) << mach8_bank_shift));
+	mem[a] = (uint8_t)((mem[a] & ~(wm << mach8_bank_shift)) | ((r & wm) << mach8_bank_shift));
 	return true;
 }
 
@@ -1287,6 +1464,341 @@ static void Mach8_VGADACWrite(Bitu port,Bitu val,Bitu iolen) {
 	}
 }
 
+/*----------------------------------------------------------------------------------------------------*/
+/* Mach32 ROM BIOS services (Mach32 register guide, appendix B), far calls to the ROM at offsets 64h, 68h, 6Ch and 70h.
+ * ATI's Windows 3.1 driver (31MACH.DRV) calls them from 16-bit protected mode with a code selector for the ROM and
+ * ES:BX in its data segment. The ROM code (int10_memory.cpp) runs a callback that works out the register writes, which
+ * the ROM code then does itself with OUT so that a virtual display driver sees them:
+ *
+ *   push bp / push dx / sub sp,200h / mov bp,sp / callback / ...
+ *
+ * The callback leaves at SS:BP the number of writes, a word that is not zero for an error (carry set on return) and
+ * the pairs of port and value. Registers the service returns are set by the callback. */
+
+/* CRT parameters of the modes (appendix D: 640x480 60Hz, 800x600 60Hz, 1024x768 60Hz, 1280x1024 60Hz), with the
+ * clocks of the 18811-1 */
+struct Mach32Mode {
+	uint16_t	width,height;
+	uint8_t		h_total,h_disp,h_sync_strt,h_sync_wid;
+	uint16_t	v_total,v_disp,v_sync_strt;
+	uint8_t		v_sync_wid,disp_cntl,clock_sel;
+	uint8_t		max_depth;          /* with the ATI68875 */
+};
+
+static const Mach32Mode mach32_modes[4] = {
+	{  640, 480, 0x63,0x4F,0x52,0x2C, 0x418,0x3BF,0x3D6, 0x22,0x23,0x50, 24 },
+	{  800, 600, 0x83,0x63,0x68,0x10, 0x4E3,0x4AB,0x4B3, 0x04,0x23,0x30, 24 },
+	{ 1024, 768, 0xA7,0x7F,0x82,0x31, 0x649,0x5FF,0x602, 0x26,0x23,0x3C, 16 },
+	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8 },
+};
+
+/* pixel depths the display and the drawing engine can do here: 8 bpp */
+static const unsigned int mach32_max_emulated_depth = 8;
+
+static std::vector<uint16_t> m32_out; /* register writes for the ROM code: port, value, ... */
+
+static void Mach32_Out(uint16_t port,uint16_t val) {
+	m32_out.push_back(port);
+	m32_out.push_back(val);
+}
+
+/* bytes of memory for the accelerator, above the VGA's part if MEM_BNDRY sets one */
+static uint32_t Mach32_AccelMemory(void) {
+	const uint16_t b = Mach32Reg(0x42EE);
+	const uint32_t vga_part = (b & 0x10u) ? ((uint32_t)(b & 0xFu) << 18u) : 0u;
+	return (vga.mem.memsize > vga_part) ? (uint32_t)(vga.mem.memsize - vga_part) : 0u;
+}
+
+static bool Mach32_ModeFits(const Mach32Mode &m,unsigned int bytes_x4) {
+	return ((uint32_t)m.width * m.height * bytes_x4) / 4u <= Mach32_AccelMemory();
+}
+
+/* the CRT registers of a mode into shadow set n, locked for 8514 mode */
+static void Mach32_OutShadowSet(unsigned int n,const Mach32Mode &m) {
+	Mach32_Out(0x5AEE,(uint16_t)n);
+	Mach32_Out(0x46EE,0);
+	Mach32_Out(0x02E8,m.h_total);
+	Mach32_Out(0x06E8,m.h_disp);
+	Mach32_Out(0x0AE8,m.h_sync_strt);
+	Mach32_Out(0x0EE8,m.h_sync_wid);
+	Mach32_Out(0x12E8,m.v_total);
+	Mach32_Out(0x16E8,m.v_disp);
+	Mach32_Out(0x1AE8,m.v_sync_strt);
+	Mach32_Out(0x1EE8,m.v_sync_wid);
+	Mach32_Out(0x22E8,m.disp_cntl);
+	Mach32_Out(0x4AEE,m.clock_sel);
+	Mach32_Out(0x46EE,0x3F);
+	Mach32_Out(0x5AEE,0);
+	Mach32_Out(0x46EE,0);
+}
+
+/* 64h Load Shadow Set: AL = 0 640x480 into set 1 and 1024x768 into set 2, else bits 0-3 the set (1, 2) and bits 4-7 the
+ * mode (00h 800x600, 10h 1280x1024, 20h 640x480, 40h 1024x768; 80h, the alternate mode, is not there). AH = 0 8 bpp,
+ * else bit 0 set, bits 1-2 pixel width (4, 8, 16, 24 bpp), 3-4 the 16 bpp format, 6 24 bpp in 4 bytes, 7 BGR. BX = pitch:
+ * 0 1024, 1 the width rounded up to 128 pixels, 2 1536, 3 not changed. */
+static bool Mach32_LoadShadowSet(uint8_t al,uint8_t ah,uint16_t bx) {
+	unsigned int width = 1u; /* 8 bpp */
+	uint16_t cfg = 0;
+	if (ah != 0) {
+		width = (ah >> 1u) & 3u;
+		cfg = (uint16_t)((((ah >> 3u) & 3u) << 6u) | (((ah >> 6u) & 1u) << 9u) | (((ah >> 7u) & 1u) << 10u));
+	}
+	static const unsigned int depths[4] = { 4, 8, 16, 24 };
+	const unsigned int depth = depths[width];
+	const unsigned int bytes_x4 = (depth == 24u) ? ((ah & 0x40u) ? 16u : 12u) : depth / 2u;
+	if (depth < 8u || depth > mach32_max_emulated_depth) return false;
+
+	const Mach32Mode *m1 = &mach32_modes[0],*m2 = &mach32_modes[2];
+	unsigned int set = 0;
+	if (al != 0) {
+		set = al & 0xFu;
+		if (set < 1u || set > 2u) return false;
+		const Mach32Mode *m;
+		switch (al & 0xF0u) {
+			case 0x00: m = &mach32_modes[1]; break;
+			case 0x10: m = &mach32_modes[3]; break;
+			case 0x20: m = &mach32_modes[0]; break;
+			case 0x40: m = &mach32_modes[2]; break;
+			default: return false;
+		}
+		if (depth > m->max_depth || !Mach32_ModeFits(*m,bytes_x4)) return false;
+		if (set == 1u) m1 = m;
+		else m2 = m;
+	}
+
+	if (set != 2u) Mach32_OutShadowSet(1,*m1);
+	if (set != 1u) Mach32_OutShadowSet(2,*m2);
+
+	const Mach32Mode &pm = (set == 1u) ? *m1 : *m2;
+	unsigned int pitch = 0;
+	switch (bx) {
+		case 0: pitch = 1024; break;
+		case 1: pitch = (pm.width + 127u) & ~127u; break;
+		case 2: pitch = 1536; break;
+		default: break;
+	}
+	if (pitch != 0) {
+		Mach32_Out(0x26EE,(uint16_t)(pitch / 8u));
+		Mach32_Out(0x76EE,(uint16_t)(pitch / 8u));
+	}
+	/* pixel width and format, the monitor alias stays. 8 bits per color for 16 and 24 bpp (appendix F). */
+	cfg |= (uint16_t)((mach8.ext_ge_config & 0x000Fu) | (width << 4u) | (depth >= 16u ? 0x4000u : 0u));
+	Mach32_Out(0x7AEE,cfg);
+	return true;
+}
+
+/* 68h Set Mode: AL = 0 VGA, 1 shadow set 1, 2 shadow set 2. The display and drawing start at the memory boundary. */
+static bool Mach32_SetMode(uint8_t al) {
+	if (al > 2u) return false;
+	const uint16_t bndry = Mach32Reg(0x42EE) & 0xFu; /* 256KB = 10000h units of 4 bytes */
+	Mach32_Out(0x22E8,0x60);
+	Mach32_Out(0x4AE8,(uint16_t)(al == 0 ? 2u : (al == 1 ? 3u : 7u)));
+	Mach32_Out(0x2EEE,bndry);
+	Mach32_Out(0x72EE,bndry);
+	Mach32_Out(0x2AEE,0);
+	Mach32_Out(0x6EEE,0);
+	Mach32_Out(0x22E8,0x20);
+	return true;
+}
+
+static const unsigned int mach32_query_header = 0x19,mach32_query_modesize = 0x20;
+
+static unsigned int Mach32_QueryModes(void) {
+	unsigned int n = 0;
+	for (const Mach32Mode &m : mach32_modes) if (Mach32_ModeFits(m,4u)) n++;
+	return n;
+}
+
+static uint8_t Mach32_ApertureMB(void) {
+	return (uint8_t)((Mach32Reg(0x5EEE) >> 8u) & 0x7Fu);
+}
+
+/* 6Ch Query: AL = 0 size in AX, 1 the structure at ES:BX, 2 a summary in registers */
+static bool Mach32_Query(void) {
+	const unsigned int size = mach32_query_header + Mach32_QueryModes() * mach32_query_modesize;
+	switch (reg_al) {
+		case 0:
+			reg_ax = (uint16_t)size;
+			return true;
+		case 1: {
+			std::vector<uint8_t> q(size,0);
+			const uint16_t b = Mach32Reg(0x42EE);
+			q[0x00] = (uint8_t)size; q[0x01] = (uint8_t)(size >> 8u);
+			q[0x03] = (uint8_t)Mach32_QueryModes();
+			q[0x04] = mach32_query_header;
+			q[0x06] = mach32_query_modesize;
+			q[0x07] = 0; /* ASIC revision: 68800-3 */
+			q[0x08] = (mach8.fifo_opt >> 1u) & 1u; /* host data in 8 bits (MISC_OPTIONS bit 1) */
+			q[0x09] = 1; /* VGA enabled */
+			q[0x0A] = (b & 0x10u) ? (uint8_t)(b & 0xFu) : 0u; /* VGA boundary */
+			q[0x0B] = (uint8_t)(((mach8.fifo_opt >> 2u) & 3u) + 1u); /* memory size, from MEM_SIZE_ALIAS */
+			q[0x0C] = 2; /* DAC type: ATI68875 */
+			q[0x0D] = 1; /* 256Kx4 VRAM */
+			q[0x0E] = 0; /* 16-bit ISA */
+			q[0x0F] = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u; /* monitor */
+			q[0x14] = Mach32_ApertureMB();
+			q[0x16] = mach8.aperture_cfg;
+			/* DAC support: bits 0-3 the 16 bpp formats, 6-7 24 bpp. None yet. The driver takes a 0 here as "from the DAC
+			 * type", so a reserved bit (4) stands for no 16 or 24 bpp. */
+			q[0x18] = 0x10;
+			unsigned int o = mach32_query_header;
+			for (const Mach32Mode &m : mach32_modes) {
+				if (!Mach32_ModeFits(m,4u)) continue;
+				q[o+0x00] = (uint8_t)m.width; q[o+0x01] = (uint8_t)(m.width >> 8u);
+				q[o+0x02] = (uint8_t)m.height; q[o+0x03] = (uint8_t)(m.height >> 8u);
+				unsigned int d = m.max_depth;
+				if (d > mach32_max_emulated_depth) d = mach32_max_emulated_depth;
+				while (d > 8u && !Mach32_ModeFits(m,d == 24u ? 12u : d / 2u)) d = (d == 24u) ? 16u : 8u;
+				q[o+0x04] = (uint8_t)d;
+				q[o+0x0A] = m.clock_sel;
+				q[o+0x0C] = m.h_total;
+				q[o+0x0D] = m.h_disp;
+				q[o+0x0E] = m.h_sync_strt;
+				q[o+0x0F] = m.disp_cntl;
+				q[o+0x10] = m.h_sync_wid;
+				q[o+0x11] = m.v_sync_wid;
+				q[o+0x12] = (uint8_t)m.v_total; q[o+0x13] = (uint8_t)(m.v_total >> 8u);
+				q[o+0x14] = (uint8_t)m.v_disp; q[o+0x15] = (uint8_t)(m.v_disp >> 8u);
+				q[o+0x16] = (uint8_t)m.v_sync_strt; q[o+0x17] = (uint8_t)(m.v_sync_strt >> 8u);
+				o += mach32_query_modesize;
+			}
+			const PhysPt dst = SegPhys(es) + reg_bx;
+			for (unsigned int i=0;i < size;i++) mem_writeb(dst + i,q[i]);
+			} return true;
+		case 2:
+			reg_al = 0; /* ASIC revision */
+			reg_ah = mach8.aperture_cfg;
+			reg_bx = Mach32_ApertureMB();
+			reg_cl = 0; /* no mouse port */
+			reg_ch = 2; /* ATI68875 */
+			return true;
+		default:
+			return false;
+	}
+}
+
+uint16_t ATI_EEPROM_GetWord(unsigned int addr); /* vga_ati.cpp */
+void ATI_EEPROM_SetWord(unsigned int addr,uint16_t v);
+
+/* 70h accelerator services: AH = 0 reset (both shadow sets loaded, VGA), 1 default DAC colors, 2 EEPROM (AL = 0 read the
+ * word BX into AX, 1 write DX to it), 3 memory aperture (AL = 0 off, else the size the setup chose: as the ATI BIOS) */
+static bool Mach32_Services(void) {
+	switch (reg_ah) {
+		case 0:
+			return Mach32_LoadShadowSet(0,0,0) && Mach32_SetMode(0);
+		case 1:
+			return true;
+		case 2:
+			if (reg_al == 0) { reg_ax = ATI_EEPROM_GetWord(reg_bx); return true; }
+			if (reg_al == 1) { ATI_EEPROM_SetWord(reg_bx,reg_dx); return true; }
+			return false;
+		case 3:
+			Mach32_Out(0x5EEE,(uint16_t)((Mach32Reg(0x5EEE) & 0xFFF0u) | (reg_al != 0 ? mach8.aperture_cfg : 0u)));
+			return true;
+		default:
+			return false;
+	}
+}
+
+static Bitu Mach32_ROMCall(unsigned int entry) {
+	bool ok = false;
+	const uint16_t ax = reg_ax,bx = reg_bx;
+	m32_out.clear();
+	switch (entry) {
+		case 0x64: ok = Mach32_LoadShadowSet((uint8_t)ax,(uint8_t)(ax >> 8u),bx); break;
+		case 0x68: ok = Mach32_SetMode((uint8_t)ax); break;
+		case 0x6C: ok = Mach32_Query(); break;
+		case 0x70: ok = Mach32_Services(); break;
+	}
+	if (!ok) m32_out.clear();
+	const size_t max = (0x200u - 4u) / 4u;
+	const size_t n = std::min(m32_out.size() / 2u,max);
+	const PhysPt base = SegPhys(ss) + reg_bp;
+	mem_writew(base,(uint16_t)n);
+	mem_writew(base + 2u,ok ? 0u : 1u);
+	for (size_t i=0;i < n * 2u;i++) mem_writew(base + 4u + (PhysPt)(i * 2u),m32_out[i]);
+	return CBRET_NONE;
+}
+
+static Bitu Mach32_CB64(void) { return Mach32_ROMCall(0x64); }
+static Bitu Mach32_CB68(void) { return Mach32_ROMCall(0x68); }
+static Bitu Mach32_CB6C(void) { return Mach32_ROMCall(0x6C); }
+static Bitu Mach32_CB70(void) { return Mach32_ROMCall(0x70); }
+
+/* The ROM code of the four services at rom_base+used, and the jumps to it at 64h, 68h, 6Ch, 70h. Returns the bytes used. */
+Bitu Mach32_WriteROM(PhysPt rom_base,Bitu used) {
+	static Bitu cb[4] = { 0, 0, 0, 0 };
+	static CallBack_Handler const handlers[4] = { Mach32_CB64, Mach32_CB68, Mach32_CB6C, Mach32_CB70 };
+	static const char *const names[4] = { "Mach32 Load Shadow Set", "Mach32 Set Mode", "Mach32 Query", "Mach32 Services" };
+	static const uint8_t head[] = {
+		0x55,                   /* push bp */
+		0x52,                   /* push dx */
+		0x81,0xEC,0x00,0x02,    /* sub sp,200h */
+		0x89,0xE5               /* mov bp,sp */
+	};
+	static const uint8_t tail[] = {
+		0x50,                   /* push ax */
+		0x51,                   /* push cx */
+		0x8B,0x4E,0x00,         /* mov cx,[bp+0] */
+		0xE3,0x0C,              /* jcxz done */
+		0x8B,0x56,0x04,         /* next: mov dx,[bp+4] */
+		0x8B,0x46,0x06,         /* mov ax,[bp+6] */
+		0xEF,                   /* out dx,ax */
+		0x83,0xC5,0x04,         /* add bp,4 */
+		0xE2,0xF4,              /* loop next */
+		0x59,                   /* done: pop cx */
+		0x58,                   /* pop ax */
+		0x89,0xE5,              /* mov bp,sp */
+		0x80,0x7E,0x02,0x00,    /* cmp byte [bp+2],0 */
+		0x8D,0xA6,0x00,0x02,    /* lea sp,[bp+200h] */
+		0x5A,                   /* pop dx */
+		0x5D,                   /* pop bp */
+		0x74,0x02,              /* jz ok */
+		0xF9,                   /* stc */
+		0xCB,                   /* retf */
+		0xF8,                   /* ok: clc */
+		0xCB                    /* retf */
+	};
+	const Bitu start = used;
+	for (unsigned int i=0;i < 4;i++) {
+		if (cb[i] == 0) {
+			cb[i] = CALLBACK_Allocate();
+			CALLBACK_Setup(cb[i],handlers[i],CB_RETF,names[i]);
+		}
+		const Bitu entry = 0x64u + i * 4u;
+		phys_writeb(rom_base + (PhysPt)entry,0xE9);
+		phys_writew(rom_base + (PhysPt)entry + 1u,(uint16_t)(used - (entry + 3u)));
+		for (size_t j=0;j < sizeof(head);j++) phys_writeb(rom_base + (PhysPt)used++,head[j]);
+		used += CALLBACK_WriteInstr(rom_base + (PhysPt)used,cb[i]);
+		for (size_t j=0;j < sizeof(tail);j++) phys_writeb(rom_base + (PhysPt)used++,tail[j]);
+	}
+	return used - start;
+}
+
+/* Registers as the ATI BIOS leaves them after POST: ROM at C000h (SCRATCH_PAD_0), the memory size, no memory boundary,
+ * both shadow sets loaded, the VGA displayed, and the linear aperture placed above the memory but not enabled (the
+ * driver enables it with service 70h). The 4MB aperture is on a 4MB boundary, ISA reaches up to 127MB. */
+void Mach32_POST(void) {
+	if (!mach32) return;
+	IO_WriteW(0x42E8,0x900F); /* engine reset */
+	IO_WriteW(0x42E8,0x400F);
+	IO_WriteW(0x52EE,0x0000);
+	IO_WriteW(0x56EE,0x0000);
+	IO_WriteW(0x36EE,(uint16_t)(0x0021u | (Mach32_MemSizeCode() << 2u))); /* wait states, 16-bit I/O, memory size */
+	IO_WriteW(0x42EE,0x0000);
+	IO_WriteW(0x7AEE,0x001A); /* 8 bpp, monitor alias 2 */
+	Bitu mb = ((MEM_TotalPages() * 4096u) + (4u << 20u) - 1u) >> 22u << 2u;
+	if (mb < 4u) mb = 4u;
+	if (mb > 124u) mb = 124u;
+	mach8.aperture_cfg = 2;
+	IO_WriteW(0x5EEE,(uint16_t)(mb << 8u));
+	m32_out.clear();
+	Mach32_LoadShadowSet(0,0,0);
+	Mach32_SetMode(0);
+	for (size_t i=0;i + 1u < m32_out.size();i += 2u) IO_WriteW(m32_out[i],m32_out[i+1u]);
+	m32_out.clear();
+}
+
 static const uint16_t mach8_ports_w[] = {
 	0x02E8,0x06E8,0x0AE8,0x0EE8,0x12E8,0x16E8,0x1AE8,0x1EE8,0x22E8,0x42E8,0x46E8,0x4AE8,
 	0x4AEE,0x26EE,0x2AEE,0x2EEE,0x6EEE,0x72EE,0x76EE,0x46EE,0x5AEE,0x6AEE,0x36EE,0x7AEE,
@@ -1303,12 +1815,26 @@ static const uint16_t mach8_ports_ext[] = {
 	0xC2EE,0xC6EE,0xCAEE,0xCEEE,0xD2EE,0xD6EE,0xDAEE,0xDEEE,0xE2EE,0xE6EE,0xEAEE,0xEEEE,0xFEEE
 };
 
+/* Mach32 registers that the Mach8 does not have */
+static const uint16_t mach32_ports_w[] = {
+	0x02EE,0x06EE,0x0AEE,0x0EEE,0x12EE,0x16EE,0x1AEE,0x1EEE,0x22EE,0x3AEE,0x3EEE,0x42EE,0x5EEE,0x62EE,0x66EE,0x7EEE
+};
+static const uint16_t mach32_ports_r[] = {
+	0x42EE,0x5EEE,0x8EEE,0x92EE,0xCEEE,0xDAEE,0xDEEE,0xFAEE
+};
+
 void Mach8_Setup(void) {
-	mach8_present = (svgaCard == SVGA_ATI && atiCard == ATI_Mach8);
+	mach8_present = (svgaCard == SVGA_ATI && (atiCard == ATI_Mach8 || atiCard == ATI_Mach32));
+	mach32 = mach8_present && atiCard == ATI_Mach32;
 	if (!mach8_present) return;
 
 	memset(&mach8,0,sizeof(mach8));
-	mach8_mem.assign(mach8_memsize,0);
+	if (mach32) {
+		mach8_mem.clear();
+		mach8_512k = false; /* settings of the Mach8 */
+		mach8_bus8 = false;
+	}
+	else mach8_mem.assign(mach8_memsize,0);
 	mach8.max_waitstates = 0x00FC; /* hardware reset value */
 	Mach8_ResetPitch();
 
@@ -1319,6 +1845,12 @@ void Mach8_Setup(void) {
 	for (size_t i=0;i < sizeof(mach8_ports_r)/sizeof(mach8_ports_r[0]);i++) {
 		IO_RegisterReadHandler(mach8_ports_r[i],&Mach8_Read,IO_MB | IO_MW);
 		IO_RegisterReadHandler(mach8_ports_r[i]+1u,&Mach8_ReadHi,IO_MB);
+	}
+	if (mach32) {
+		for (size_t i=0;i < sizeof(mach32_ports_r)/sizeof(mach32_ports_r[0]);i++) {
+			IO_RegisterReadHandler(mach32_ports_r[i],&Mach8_Read,IO_MB | IO_MW);
+			IO_RegisterReadHandler(mach32_ports_r[i]+1u,&Mach8_ReadHi,IO_MB);
+		}
 	}
 	for (Bitu p=0x2EA;p <= 0x2ED;p++) {
 		IO_RegisterWriteHandler(p,&Mach8_DACWrite,IO_MB);
@@ -1357,6 +1889,13 @@ void Mach8_Setup(void) {
 		IO_RegisterWriteHandler(p,&Mach8_PixTransWrite,IO_MB | IO_MW | IO_MD);
 		IO_RegisterReadHandler(p,&Mach8_PixTransRead,IO_MB | IO_MW | IO_MD);
 	}
+
+	if (mach32) {
+		for (size_t i=0;i < sizeof(mach32_ports_w)/sizeof(mach32_ports_w[0]);i++) {
+			IO_RegisterWriteHandler(mach32_ports_w[i],&Mach32_Write,IO_MB | IO_MW);
+			IO_RegisterWriteHandler(mach32_ports_w[i]+1u,&Mach32_WriteHi,IO_MB);
+		}
+	}
 }
 
 // save state support
@@ -1382,7 +1921,8 @@ void POD_Save_VGA_Mach8( std::ostream& stream )
 {
 	if (!mach8_present) return; /* only a Mach8 save state carries this */
 	WRITE_POD( &mach8, mach8 );
-	stream.write(reinterpret_cast<const char*>(mach8_mem.data()),(std::streamsize)mach8_mem.size());
+	/* the Mach32's memory is the VGA memory, which the VGA saves */
+	if (!mach8_mem.empty()) stream.write(reinterpret_cast<const char*>(mach8_mem.data()),(std::streamsize)mach8_mem.size());
 	WRITE_POD( &m8op, m8op );
 	Mach8_SaveReadback(stream,m8_readback,m8_readback_pos);
 	XGA_SaveMach8State(stream);
@@ -1392,10 +1932,11 @@ void POD_Load_VGA_Mach8( std::istream& stream )
 {
 	if (!mach8_present) return;
 	READ_POD( &mach8, mach8 );
-	stream.read(reinterpret_cast<char*>(mach8_mem.data()),(std::streamsize)mach8_mem.size());
+	if (!mach8_mem.empty()) stream.read(reinterpret_cast<char*>(mach8_mem.data()),(std::streamsize)mach8_mem.size());
 	READ_POD( &m8op, m8op );
 	if (!stream) memset(&m8op,0,sizeof(m8op));
 	Mach8_LoadReadback(stream,m8_readback,m8_readback_pos);
 	XGA_LoadMach8State(stream);
 	Mach8_UpdateEngine();
+	if (mach32) VGA_StartUpdateLFB();
 }

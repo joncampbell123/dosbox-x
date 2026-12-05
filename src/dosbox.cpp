@@ -1054,7 +1054,7 @@ void Init_VGABIOS() {
     else if (IS_VGA_ARCH) {
         if (svgaCard == SVGA_S3Trio)
             VGA_BIOS_Size = 0x4000;
-        else if (svgaCard == SVGA_ATI && atiCard == ATI_Mach8)
+        else if (svgaCard == SVGA_ATI && (atiCard == ATI_Mach8 || atiCard == ATI_Mach32))
             VGA_BIOS_Size = 0x8000; /* 32KB like the ATI Graphics Ultra BIOS. The virtual display driver of ATI's RADICAL
                                      * driver (MACHW3V.386) clears 64KB from B8000h, to C7FFFh, which must not be UMBs */
         else

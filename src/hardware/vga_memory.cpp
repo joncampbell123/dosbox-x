@@ -3185,7 +3185,26 @@ void VGA_ChainedShadowStore(const VGA_ChainedShadowMap &m,const uint8_t *shadow,
 	vga.draw.must_complete_frame = true;
 }
 
+bool Mach32_Aperture(Bitu &base,Bitu &size,Bitu &offset); /* vga_mach8.cpp */
+
 void VGA_StartUpdateLFB(void) {
+	if (svgaCard == SVGA_ATI) {
+		/* ATI Mach32: the memory aperture (MEM_CFG), 1MB showing one page of the memory or 4MB. The page handler subtracts
+		 * vga.lfb.page, which is moved back by the page so that the aperture starts there. */
+		Bitu base,size,offset;
+		if (Mach32_Aperture(base,size,offset)) {
+			vga.lfb.page = (unsigned int)((base - offset) >> 12u);
+			vga.lfb.addr = (unsigned int)base;
+			vga.lfb.handler = vga_memio_lfb_delay ? &vgaph.lfb_slow : &vgaph.lfb;
+			MEM_SetLFB(base >> 12u,size >> 12u,vga.lfb.handler,NULL);
+		}
+		else {
+			vga.lfb.handler = NULL;
+			MEM_SetLFB(0,0,NULL,NULL);
+		}
+		PAGING_ClearTLB();
+		return;
+	}
 	if (svgaCard == SVGA_DOSBoxIG) {
 		/* TODO: Perhaps the DOSBox Integrated Device could have an MMIO region */
 		vga.lfb.page = (unsigned int)(S3_LFB_BASE >> 12ul);
