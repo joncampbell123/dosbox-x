@@ -137,6 +137,7 @@ std::string Find_SoundFont(const std::string& sf /* Should not include path sepa
                 break;
             }
         }
+        if(!result.empty()) break;
     }
     return result;
 }
