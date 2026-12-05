@@ -464,7 +464,14 @@ The kernel expands TAB from its own column count (CARPOS), not from the
 cursor. Bytes from 20h up except DEL add one, escape sequence bytes
 after ESC included (ESC itself and other control codes do not). CR sets
 it to 0, BS takes one off, LF leaves it. AH=06h, INT 29h and raw writes
-are not counted. A test with escape sequences, BS, DEL, control codes,
+are not counted. IBM PC MS-DOS 5.0 (the install disk 1, with and without
+ANSI.SYS) has the same kernel rule: cooked AH=02h, 09h and 40h output
+expands TAB from CARPOS even after INT 10h moved the cursor, while INT
+29h, raw writes and AH=06h show the TAB as a character (09h in text
+VRAM). DOSBox-X now does this on the IBM PC too (DOS/V and JEGA keep
+their own TAB handling), and AH=0Ah takes the width of an echoed TAB
+from CARPOS; an IBM test of 12 cases and a line input test with TAB and
+BS give the same text VRAM as MS-DOS 5.0. A test with escape sequences, BS, DEL, control codes,
 LF and mixed AH=02h/06h/40h output gives the same text VRAM. A line feed test
 (80 characters, then LF followed by a character, CR, BS, wrap off, the
 bottom line and `ESC [ 6 n`) gives the same text VRAM and report. A

@@ -1,4 +1,7 @@
 Next version:
+  - [AI] IBM PC: cooked CON output expands TAB from the DOS kernel's column count
+    like MS-DOS (not from the cursor), and TAB through INT 29h, raw mode or
+    INT 21h AH=06h is shown as a character, as MS-DOS 5.0 does.
   - [AI] PC-98: CON escape sequence parameters follow MS-DOS 5.00A IO.SYS: 16-bit
     values, up to 20 parameters, quoted strings as parameters for every final,
     and ESC [ ... p data keys built from the parameters up to the first zero.
