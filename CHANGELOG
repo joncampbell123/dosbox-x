@@ -1,4 +1,9 @@
 Next version:
+  - [AI] S3 Trio64V+ and ViRGE streams processor: the YUV secondary stream now
+    clamps the overlay to the width of the display, as the RGB secondary stream
+    already did. A window programmed to start near the right edge of the screen
+    and to be wider than the rest of the line (MM81F8h and MM81FCh) wrote past
+    the end of the scan line buffer in 256-color modes.
   - [AI] ATI Mach32: 16 bpp (555, 565, 655, 664) and 24 bpp (3 or 4 bytes, RGB
     or BGR) modes: display, hardware cursor, BIOS mode set (C000:0064h) and
     Query, and the drawing engine with 16-bit pixels. ATI's Windows 3.1 driver
