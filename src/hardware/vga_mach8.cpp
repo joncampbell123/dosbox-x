@@ -35,7 +35,8 @@
  *
  * ATI Mach32 (ATI 68800-3, machine=svga_ati_mach32) is done here as well: the same engine, but one memory for the VGA and
  * the accelerator (the VGA memory, 1-4MB), the Mach32 configuration registers, the linear memory aperture (MEM_CFG
- * 5EEEh), the hardware cursor, the ATI68875 DAC registers and the ROM BIOS services 64h-70h. 8 bpp only so far.
+ * 5EEEh), the hardware cursor, the ATI68875 DAC registers and the ROM BIOS services 64h-70h. 8, 16 and 24 bpp: the
+ * engine draws 16-bit pixels in 16 bpp, 24 bpp is drawn as 8 bpp by the driver.
  * Reference: "ATI Programmer's Guide to the Mach32 Registers" (REG688000-15). See MACH32-TODO.md. */
 
 #include "dosbox.h"
@@ -1609,8 +1610,8 @@ static const Mach32Mode mach32_modes[4] = {
 	{ 1280,1024, 0xD6,0x9F,0xA9,0x2E, 0x852,0x7FF,0x800, 0x25,0x23,0x28,  8 },
 };
 
-/* pixel depths the display and the drawing engine can do here: 8 bpp */
-static const unsigned int mach32_max_emulated_depth = 8;
+/* the deepest mode the Query offers: 8, 16 and 24 bpp are done (4 bpp is not) */
+static const unsigned int mach32_max_emulated_depth = 24;
 
 static std::vector<uint16_t> m32_out; /* register writes for the ROM code: port, value, ... */
 
@@ -1755,9 +1756,9 @@ static bool Mach32_Query(void) {
 			q[0x0F] = (mach8.ext_ge_config & 0x08u) ? (mach8.ext_ge_config & 7u) : 2u; /* monitor */
 			q[0x14] = Mach32_ApertureMB();
 			q[0x16] = mach8.aperture_cfg;
-			/* DAC support: bits 0-3 the 16 bpp formats, 6-7 24 bpp. None yet. The driver takes a 0 here as "from the DAC
-			 * type", so a reserved bit (4) stands for no 16 or 24 bpp. */
-			q[0x18] = 0x10;
+			/* DAC support: bits 0-3 the 16 bpp formats (555, 565, 655, 664), 6-7 24 bpp (3 and 4 bytes). The ATI68875 does
+			 * them all. */
+			q[0x18] = 0xCF;
 			unsigned int o = mach32_query_header;
 			for (const Mach32Mode &m : mach32_modes) {
 				if (!Mach32_ModeFits(m,4u)) continue;
