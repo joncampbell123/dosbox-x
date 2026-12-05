@@ -204,8 +204,13 @@ A character key (00-7Eh, A0-DFh) can be made to type a string.
   - A length of exactly 3 only removes it.
   - A record that does not fit returns FFFFh.
 - **Escape sequence:** `ESC [ ... p` assigns a key. The argument is a list
-  of decimal numbers and quoted strings separated by `;`. The first byte
-  is the key, the rest is the string.
+  of decimal numbers and quoted strings separated by `;` (see "ESC [
+  parameters"). The handler ignores the parameter count: it takes the
+  parameters up to the first zero word after the first one, and their low
+  bytes. The first byte is the key, the rest is the string. A first byte
+  of 0 makes a record with the second byte at +1 and 00h as the key code
+  (`ESC [ 0 ; 59 ; "dir" p` gives `06 3B 00 64 69 72`). So `ESC [ 65 ; 0 ;
+  66 p` only removes key 65, and a `;` inside the quotes ends the string.
 - **Console input:** a key with a non-zero character code, outside the
   special input mode (0060:0106h) and outside kanji lead bytes in kanji
   mode, is looked up in the buffer. If it is found, the key is consumed
@@ -261,8 +266,21 @@ character therefore lands one more line down.
 
 **ESC [ parameters**
 
-- Up to 20 decimal parameters are separated by `;`. A quoted string
-  (`"` or `'`) stores its bytes as parameters (data keys, `p`).
+- The parameters are 20 words at 0060:2852h, cleared at ESC. `;` moves
+  to the next one; the 20th `;` ends the sequence (its text is then
+  printed). Digits make 16-bit values (`ESC [ 257 A` goes to the top
+  line, `ESC [ 286 m` is ignored, 65547 is 11).
+- A quote (`"` or `'`) XORs 0060:012Ah with FFh. Without a prefix that
+  starts or ends a quoted string. Each byte inside it, control codes
+  and finals included, goes as the low byte into the next parameter, and
+  a `;` inside it moves on without storing (a zero parameter). Whenever
+  the XOR leaves 012Ah non-zero (a string starts, or any quote after a
+  prefix) the pointer first steps back one parameter, so `ESC [ "ab" p`
+  gives the parameters 61h, 62h, and `ESC [ 5 "<01h>" A` replaces the 5
+  with 1. Quoted bytes work with every final (`ESC [ "<1Fh>" m` is red).
+  After a prefix the quote leaves 012Ah at the prefix XOR FFh, which
+  matches no prefix: `ESC [ > 5 " h` does nothing. A quote right after
+  `[` points below the buffer, and digits then go outside it.
 - Any byte below `:` other than a quote is a digit of its low 4 bits
   if those are 0-9 (a space is 0, `!` is 1). Others, control codes
   included, are looked up as finals and do nothing.
@@ -418,8 +436,16 @@ keeps the caller's AX when nothing happens.
 - `>3n` (no high resolution mode);
 - 0060:05D6h-05DBh, which lie inside DOSBox-X's DOS data: the spaced
   mode flag is kept internally;
-- quoted strings or `p` after a prefix;
-- parameters, which DOSBox-X keeps in bytes (IO.SYS: words).
+- digits while the pointer is below the first parameter (after a quote
+  right after `[`): IO.SYS writes them in front of its buffer, DOSBox-X
+  drops them.
+- `L`/`M` counts above the screen height are cut to it (not compared
+  with IO.SYS).
+
+A second test (PQ.COM, 21 sequences) checks words, the 20-parameter
+limit, quoted bytes with `A`, `m` and `p`, a quote after a prefix, and
+the data key records; the cursor, the attribute and the data key buffer
+match the real IO.SYS.
 
 A test COM file runs about 70 sequences and dumps text VRAM and the work
 area after each group. The screens match. Key codes put into the BIOS key buffer test the Ctrl+F5,

@@ -253,8 +253,5 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   one physical drive) and 0060:0038h/013Bh with it, and the drive counts
   (0060:00AC-00AEh, CL=80h +0Ch-0Fh). The CL=80h partition data already comes from the
   images.
-- The CON driver (see PC98-DOS.md, "CON driver"):
-  - quoted strings or `p` after a prefix are not emulated, and parameters
-    are bytes instead of words.
 - The kernel's TAB column count (CARPOS) is only kept for PC-98 CON
   output; IBM PC mode still expands TAB from the cursor.

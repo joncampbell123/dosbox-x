@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: CON escape sequence parameters follow MS-DOS 5.00A IO.SYS: 16-bit
+    values, up to 20 parameters, quoted strings as parameters for every final,
+    and ESC [ ... p data keys built from the parameters up to the first zero.
   - [AI] PC-98: INT 21h AH=0Ah carries out the MS-DOS template commands of the
     function keys (C1, CU, CA, S1, SU, VOID, NWL, INS, REP, ^Z) like MS-DOS 5.00A,
     and the IO.SYS work area gets the memory switch copies (0060:006Ah-006Bh,
