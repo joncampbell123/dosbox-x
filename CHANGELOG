@@ -1,4 +1,8 @@
 Next version:
+  - [AI] PC-98: INT 21h AH=0Ah carries out the MS-DOS template commands of the
+    function keys (C1, CU, CA, S1, SU, VOID, NWL, INS, REP, ^Z) like MS-DOS 5.00A,
+    and the IO.SYS work area gets the memory switch copies (0060:006Ah-006Bh,
+    008Dh-008Fh), the 0:0500h copy (0036h) and the drive counts (00ACh-00AEh).
   - [AI] PC-98: line input shows control codes as ^X like MS-DOS: INT 21h AH=0Ah
     (with ^F, DEL, ^U/^W, ^X, ESC and LF as in the kernel) and the DOSBox-X shell
     (CTRL+K/L typed as characters, the cursor keys still edit).

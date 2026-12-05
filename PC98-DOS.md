@@ -57,6 +57,21 @@ Each stub:
 3. Jumps through a far pointer table at 0060:01E8-0237h into the kernel
    segment. For example, INT DCh goes to 057D:3126.
 
+The hook in step 2 is an A20 guard for DOS=HIGH. The DOS=HIGH code sets
+014Eh to FFh, 014Fh to the XMS driver entry (HIMEM.SYS) and 0147h to the
+kernel's HMA offset. 3B30h compares the 16 bytes at FFFF:0090h with
+0000:0080h (the far pointers at 0060:3B28h/3B2Ch); when they are equal,
+A20 is off and it calls XMS function 05h (local enable A20) before the
+kernel runs from the HMA. With HIMEM.SYS and DOS=HIGH the real boot
+leaves 014Eh = FFh, 014Fh = 0582:00EDh; without them 014Eh is 0.
+Some interrupt paths inside IO.SYS (CON, the block driver) test the
+flag too.
+
+DOSBox-X's kernel is native code and never runs from the HMA, so it has
+no use for the guard and leaves 014Eh at 0. Its 0060h segment ends at
+0060:047Fh (the DOS tables start at 00A8:0000h), so the pointers at
+0060:3B28h are not there either.
+
 ## Device drivers
 
 The chain is NUL, CON, PRN, AUX, CLOCK, then the disk driver.
@@ -450,17 +465,44 @@ the COMMAND.COM prompt:
 | 0Eh, 10h | printer echo on/off (as ^P); 13h pauses |
 | 15h, 17h | erase the line |
 | 18h | cancel the line: `¥`, new line, back to the start column |
-| 1Bh | starts a two-byte template command; ESC and the next byte are not stored |
+| 1Bh | starts a two-byte template command (below); ESC and the letter are not stored |
 
 The cursor keys reach the kernel through the CON editor key table (up
 0Bh, right 0Ch, ...), so COMMAND.COM echoes them as `^K`, `^L` (a, up,
 right, b at the prompt gives `a^K^Lb`).
 
+### Template commands
+
+The buffer contents are the template when the byte after them (at
++2 + count) is CR. The function keys send the commands; their names
+are the ones shown in the function key row. Measured with the template
+`abcdef`:
+
+| Keys | Name | Effect |
+|---|---|---|
+| ESC S (F1) | C1 | copy one template character |
+| ESC T x (F2) | CU | copy up to the next x after the template position; nothing if there is none |
+| ESC U (F3) | CA | copy the rest of the template |
+| ESC V (F4) | S1 | skip one template character |
+| ESC W x (F5) | SU | skip up to the next x after the template position; nothing if there is none |
+| ESC E (F6) | VOID | cancel the line like ^X; the template stays |
+| ESC J (F7) | NWL | the line so far becomes the template: `@`, new line, back to the start column |
+| ESC P (INS key, F8) | INS | insert mode on/off: typed characters do not move the template position |
+| ESC Q (F9) | REP | insert mode off |
+| ESC Z (F10) | ^Z | store 1Ah, echoed `^Z` |
+| ESC R | | store 1Bh, echoed `^[` |
+| ESC and any other letter (ESC D from the DEL key too) | | nothing |
+
+A typed or copied character moves the template position by one (not in
+insert mode), BS moves it back, and ^X, ^U and ^W reset it. Examples:
+C1 C1 X gives `abX`, CU d gives `abc`, SU d CA gives `def`, INS X REP Y
+CA gives `XYbcdef`, QR NWL CA gives `QR`.
+
 **DOSBox-X**
 
-INT 21h AH=0Ah does the same on PC-98, except that the template
-commands after ESC are dropped instead of carried out, and ^N is not
-emulated. The DOSBox-X shell echoes the same codes as `^X` while it
+INT 21h AH=0Ah does the same on PC-98, template commands included (39
+key sequences give the same buffers as the real kernel, and the same
+screen lines). ^N is not emulated. The DOSBox-X shell echoes the same codes as `^X` while it
 edits a line, but keeps its own editing: the cursor keys (character code
 0 from the BIOS) move and recall history, while CTRL+K and CTRL+L type
 ^K and ^L. ^U, ^W, ^X and ESC keep their shell meaning. The test gives
@@ -475,15 +517,29 @@ before and after BS.
 | 0022h | internal revision, 04h | same |
 | 002Eh | DOS kernel segment | not set |
 | 0031h | extended memory at boot (0000:0401h) | same |
-| 0032h | text VRAM segment, A000h | A000h |
-| 0037h | copy of 0000:0501h (bit 3 = high resolution) | same |
+| 0032h | text VRAM segment, A000h (E000h in high resolution) | A000h |
+| 0036h, 0037h | copy of the word at 0000:0500h (0501h bit 3 = high resolution) | same |
 | 0038h, 013Bh | FFh when one floppy drive holds A: and B: | 00h |
-| 0068h, 0069h | RS-232C mode and speed, from memory switches 1 and 2 | same |
+| 0046-0049h | INT 1Eh vector before IO.SYS hooks it | not set (DOSBox-X does not hook INT 1Eh) |
+| 0068-006Bh | memory switches 1-4 (0068h/0069h are the RS-232C mode and speed) | same |
+| 008D-008Fh | memory switches 5-7 | same |
+| 00AC-00AEh | logical drives on 1MB FD, 640KB FD, SASI/IDE HD (CL=80h +0Ch-0Eh) | counted from DOSBox-X's list |
 | 006C-007Bh | DA/UA of drives A:-P: | DOSBox-X's fixed list |
 | 013Ch | display attribute word, E1h | E1h |
 | 013Eh | attribute used for clearing, E1h | E1h |
 | 0117h | line wrap off flag, 00h | 00h |
 | 012Bh, 0140h | `ESC [ s` saved attribute, E1h | E1h |
+| 014Eh-0152h | DOS=HIGH A20 guard (see "Interrupt entry points") | 0 |
+
+The rest of 0060:0000-01FFh that differs between a real boot and
+DOSBox-X is IO.SYS's own code and state: jumps at 0000h and 0025h, the
+segment of the relocated part at 0023h/004Eh (0436h), the kernel
+segment at 002Eh (057Dh), near pointers to its entry stubs (0080-0087h),
+dispatch indexes for its device routines (0055h-0063h, 007C-007Fh),
+leftovers of the escape sequence parser (0129-0135h), the DOS=HIGH HMA
+offset at 0147h and the far pointer table into the kernel at
+0160-01FFh. None of them mean anything without the real IO.SYS code, so
+DOSBox-X does not set them.
 
 ## The 1994 IO.SYS (boot144.dsk, "5.00A-H")
 

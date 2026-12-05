@@ -250,16 +250,11 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   0 and 1 only return 0 / store the parameters.
 - The DA/UA list at 0060:006Ch is still the fixed A0h/90h list; it should
   follow MOUNT/IMGMOUNT, and CL=13h attributes (bit 7 two logical drives on
-  one physical drive) and 0060:0038h/013Bh with it, and the CL=80h drive
-  counts (+0Ch-0Fh). The CL=80h partition data already comes from the
+  one physical drive) and 0060:0038h/013Bh with it, and the drive counts
+  (0060:00AC-00AEh, CL=80h +0Ch-0Fh). The CL=80h partition data already comes from the
   images.
-- INT 21h AH=0Ah on PC-98: the template commands after ESC (and the ESC
-  sequences of the function keys) are dropped, not carried out.
 - The CON driver (see PC98-DOS.md, "CON driver"):
   - quoted strings or `p` after a prefix are not emulated, and parameters
     are bytes instead of words.
 - The kernel's TAB column count (CARPOS) is only kept for PC-98 CON
   output; IBM PC mode still expands TAB from the cursor.
-- The IO.SYS init code (entry 0060:44ECh) was only checked through the work
-  area values it leaves; the rest of 0060:0000-01FFh is not set up.
-- The INT entry hook at 0060:014Eh / 3B30h is not emulated.
