@@ -1318,25 +1318,56 @@ static uint32_t Mach32_OutputRGB(uint8_t r,uint8_t g,uint8_t b) {
 #endif
 }
 
-/* Mach32 4 bpp: two pixels per byte in the order of Mach32_Packed4Byte, through the palette */
-bool Mach32_Packed4Display(void);
+/* Mach32 overscan border (vga_mach8.cpp), the line within the frame is vga.draw.lines_done */
+bool Mach32_GetOverscan(unsigned int &left,unsigned int &right,unsigned int &top,unsigned int &bottom,
+    uint32_t (*rgb)(uint8_t r,uint8_t g,uint8_t b),uint32_t &color);
 
-static uint8_t * VGA_Draw_Mach32_LIN4_Line(Bitu vidstart, Bitu /*line*/) {
+/* a Mach32 scan line: the pixels, the hardware cursor, and the overscan border around them */
+static uint8_t * VGA_Draw_Mach32_Line(Bitu vidstart, void (*pixels)(uint32_t *out,Bitu vidstart,Bitu width)) {
     uint32_t *out = (uint32_t*)TempLine;
-    const uint8_t *mem = vga.draw.linear_base;
-    const Bitu mask = vga.draw.linear_mask;
-    for (Bitu i=0;i < vga.draw.width;i++) {
-        const uint8_t b = mem[(vidstart + Mach32_Packed4Byte((uint32_t)i)) & mask];
-        out[i] = vga.dac.xlat32[(i & 1u) ? (b >> 4u) : (b & 0x0Fu)];
+    Bitu width = vga.draw.width;
+    unsigned int left = 0,right = 0,top = 0,bottom = 0;
+    uint32_t color = 0;
+    if (Mach32_GetOverscan(left,right,top,bottom,Mach32_OutputRGB,color)) {
+        const Bitu y = vga.draw.lines_done;
+        if (y < top || y + bottom >= vga.draw.lines_total || left + right >= width) {
+            for (Bitu i=0;i < width;i++) out[i] = color;
+            return TempLine;
+        }
+        for (Bitu i=0;i < left;i++) out[i] = color;
+        for (Bitu i=width-right;i < width;i++) out[i] = color;
+        out += left;
+        width -= left + right;
     }
-    Mach32_DrawCursor(out, vidstart, vga.draw.width, Mach32_OutputRGB);
+    pixels(out, vidstart, width);
+    Mach32_DrawCursor(out, vidstart, width, Mach32_OutputRGB);
     return TempLine;
 }
 
-static uint8_t * VGA_Draw_Mach32_LIN8_Line(Bitu vidstart, Bitu line) {
-    uint8_t *r = VGA_Draw_Xlat32_Linear_Line(vidstart, line);
-    Mach32_DrawCursor((uint32_t*)r, vidstart, vga.draw.width, Mach32_OutputRGB);
-    return r;
+/* Mach32 4 bpp: two pixels per byte in the order of Mach32_Packed4Byte, through the palette */
+bool Mach32_Packed4Display(void);
+
+static void Mach32_LIN4_Pixels(uint32_t *out,Bitu vidstart,Bitu width) {
+    const uint8_t *mem = vga.draw.linear_base;
+    const Bitu mask = vga.draw.linear_mask;
+    for (Bitu i=0;i < width;i++) {
+        const uint8_t b = mem[(vidstart + Mach32_Packed4Byte((uint32_t)i)) & mask];
+        out[i] = vga.dac.xlat32[(i & 1u) ? (b >> 4u) : (b & 0x0Fu)];
+    }
+}
+
+static uint8_t * VGA_Draw_Mach32_LIN4_Line(Bitu vidstart, Bitu /*line*/) {
+    return VGA_Draw_Mach32_Line(vidstart, Mach32_LIN4_Pixels);
+}
+
+static void Mach32_LIN8_Pixels(uint32_t *out,Bitu vidstart,Bitu width) {
+    const uint8_t *mem = vga.draw.linear_base;
+    const Bitu mask = vga.draw.linear_mask;
+    for (Bitu i=0;i < width;i++) out[i] = vga.dac.xlat32[mem[(vidstart + i) & mask]];
+}
+
+static uint8_t * VGA_Draw_Mach32_LIN8_Line(Bitu vidstart, Bitu /*line*/) {
+    return VGA_Draw_Mach32_Line(vidstart, Mach32_LIN8_Pixels);
 }
 
 /* 16 and 24 bpp (Mach32 register guide, EXT_GE_CONFIG): 16 bpp fields by bits 6-7, 555 (R 14-10, G 9-5, B 4-0), 565, 655
@@ -1348,8 +1379,7 @@ static inline uint8_t Mach32_Expand(unsigned int v,unsigned int bits) {
     return (uint8_t)(v | (v >> bits));
 }
 
-static uint8_t * VGA_Draw_Mach32_HighColor_Line(Bitu vidstart, Bitu /*line*/) {
-    uint32_t *out = (uint32_t*)TempLine;
+static void Mach32_HighColor_Pixels(uint32_t *out,Bitu vidstart,Bitu width) {
     uint16_t cfg = 0;
     Mach32_HighColorDisplay(cfg);
     const uint8_t *mem = vga.draw.linear_base;
@@ -1358,7 +1388,7 @@ static uint8_t * VGA_Draw_Mach32_HighColor_Line(Bitu vidstart, Bitu /*line*/) {
         static const uint8_t fields[4][3] = { {5,5,5}, {5,6,5}, {6,5,5}, {6,6,4} }; /* R, G, B widths */
         const uint8_t *f = fields[(cfg >> 6u) & 3u];
         const unsigned int bs = 0,gs = f[2],rs = f[2] + f[1];
-        for (Bitu i=0;i < vga.draw.width;i++) {
+        for (Bitu i=0;i < width;i++) {
             const unsigned int p = mem[(vidstart + i*2u) & mask] | ((unsigned int)mem[(vidstart + i*2u + 1u) & mask] << 8u);
             out[i] = Mach32_OutputRGB(Mach32_Expand((p >> rs) & ((1u << f[0]) - 1u),f[0]),
                 Mach32_Expand((p >> gs) & ((1u << f[1]) - 1u),f[1]),Mach32_Expand((p >> bs) & ((1u << f[2]) - 1u),f[2]));
@@ -1369,13 +1399,15 @@ static uint8_t * VGA_Draw_Mach32_HighColor_Line(Bitu vidstart, Bitu /*line*/) {
         const Bitu n = four ? 4u : 3u;
         /* byte offsets of R, G, B within the pixel */
         const unsigned int ro = four ? (bgr ? 0u : 3u) : (bgr ? 0u : 2u),go = four ? (bgr ? 1u : 2u) : 1u,bo = four ? (bgr ? 2u : 1u) : (bgr ? 2u : 0u);
-        for (Bitu i=0;i < vga.draw.width;i++) {
+        for (Bitu i=0;i < width;i++) {
             const Bitu a = vidstart + i*n;
             out[i] = Mach32_OutputRGB(mem[(a + ro) & mask],mem[(a + go) & mask],mem[(a + bo) & mask]);
         }
     }
-    Mach32_DrawCursor(out, vidstart, vga.draw.width, Mach32_OutputRGB);
-    return TempLine;
+}
+
+static uint8_t * VGA_Draw_Mach32_HighColor_Line(Bitu vidstart, Bitu /*line*/) {
+    return VGA_Draw_Mach32_Line(vidstart, Mach32_HighColor_Pixels);
 }
 
 template <const unsigned int card,typename templine_type_t> static inline templine_type_t EGA_Planar_Common_Block_xlat(const uint8_t t) {

@@ -62,6 +62,8 @@ struct Mach8CRTC {
 	uint16_t	disp_cntl;
 	uint16_t	clock_sel;          /* 4AEEh */
 	uint16_t	lock;               /* 46EEh */
+	uint16_t	oscan_h,oscan_v;    /* Mach32 HORZ_OVERSCAN 62EEh, VERT_OVERSCAN 66EEh */
+	uint16_t	oscan_c8b,oscan_gr; /* Mach32 02EEh OVERSCAN_COLOR_8 + OVERSCAN_BLUE_24, 06EEh GREEN_24 + RED_24 */
 };
 
 struct Mach8State {
@@ -194,6 +196,7 @@ static Mach8CRTC Mach8_ActiveCRTC(void) {
 		if (s.lock & 0x08u) c.h_disp = s.h_disp;
 		if (s.lock & 0x10u) { c.v_total = s.v_total; c.v_sync_strt = s.v_sync_strt; c.v_sync_wid = s.v_sync_wid; }
 		if (s.lock & 0x20u) c.v_disp = s.v_disp;
+		if (s.lock & 0x40u) { c.oscan_h = s.oscan_h; c.oscan_v = s.oscan_v; c.oscan_c8b = s.oscan_c8b; c.oscan_gr = s.oscan_gr; }
 		c.clock_sel = s.clock_sel;
 		c.lock = s.lock;
 	}
@@ -252,6 +255,12 @@ static unsigned int Mach8_DisplayPitch(void) {
 }
 
 /* Display timing for VGA_SetupDrawing, in character clocks (8 pixels) and scan lines */
+/* Mach32 overscan border of the current timing (Mach8_GetTiming): left/right in pixels, top/bottom in lines */
+struct Mach32Overscan {
+	unsigned int left = 0,right = 0,top = 0,bottom = 0;
+};
+static Mach32Overscan mach32_oscan;
+
 bool Mach8_GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hrstart,Bitu &hrend,
 	Bitu &vtotal,Bitu &vdend,Bitu &vbstart,Bitu &vbend,Bitu &vrstart,Bitu &vrend,Bitu &clock,Bitu &oscclock) {
 	if (!Mach8_DisplayActive()) return false;
@@ -271,6 +280,24 @@ bool Mach8_GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hr
 	vrend = vrstart + (c.v_sync_wid & 0x1Fu);
 	vbstart = vdend;
 	vbend = vtotal;
+
+	/* Mach32 overscan: the border is shown in the blanking time, as much of it as there is */
+	mach32_oscan = Mach32Overscan();
+	if (mach32) {
+		unsigned int l = (c.oscan_h & 0xFu) * 8u,r = ((c.oscan_h >> 4u) & 0xFu) * 8u;
+		unsigned int t = c.oscan_v & 0xFFu,b = (c.oscan_v >> 8u) & 0xFFu;
+		const unsigned int hroom = (htotal > hdend) ? (unsigned int)(htotal - hdend) * 8u : 0u;
+		const unsigned int vroom = (vtotal > vdend) ? (unsigned int)(vtotal - vdend) : 0u;
+		if (l > hroom) l = hroom;
+		if (r > hroom - l) r = hroom - l;
+		if (t > vroom) t = vroom;
+		if (b > vroom - t) b = vroom - t;
+		mach32_oscan.left = l; mach32_oscan.right = r; mach32_oscan.top = t; mach32_oscan.bottom = b;
+		hdend += (l + r) / 8u;
+		vdend += t + b;
+		hbstart = hdend;
+		vbstart = vdend;
+	}
 
 	if (htotal < hdend + 2u) htotal = hdend + 2u;
 	if (vtotal < vdend + 2u) vtotal = vdend + 2u;
@@ -314,7 +341,21 @@ bool Mach8_GetDisplayMemory(uint8_t* &base,Bitu &mask,Bitu &start,Bitu &pitch) {
 	}
 	base = Mach8_Mem();
 	mask = Mach8_MemSize() - 1u;
-	start = mach8.crt_offset * 4u;
+	start = (mach8.crt_offset * 4u - mach32_oscan.top * pitch) & mask; /* the top border lines come first */
+	return true;
+}
+
+/* For vga_draw.cpp: the Mach32 overscan border, false if there is none. Left/right in pixels, top/bottom in lines,
+ * color: OVERSCAN_COLOR_8 (palette index) in 4/8 bpp, OVERSCAN_RED/GREEN/BLUE_24 in 16/24 bpp. */
+bool Mach32_GetOverscan(unsigned int &left,unsigned int &right,unsigned int &top,unsigned int &bottom,
+	uint32_t (*rgb)(uint8_t r,uint8_t g,uint8_t b),uint32_t &color) {
+	if (!mach32 || !Mach8_DisplayActive()) return false;
+	const Mach32Overscan &o = mach32_oscan;
+	if ((o.left | o.right | o.top | o.bottom) == 0u) return false;
+	left = o.left; right = o.right; top = o.top; bottom = o.bottom;
+	const Mach8CRTC c = Mach8_ActiveCRTC();
+	if (Mach32_DisplayDepth() >= 16u) color = rgb((uint8_t)(c.oscan_gr >> 8u),(uint8_t)c.oscan_gr,(uint8_t)(c.oscan_c8b >> 8u));
+	else color = vga.dac.xlat32[c.oscan_c8b & 0xFFu];
 	return true;
 }
 
@@ -551,7 +592,7 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 		case 0x6EEE: mach8.ge_offset = (mach8.ge_offset & 0xF0000u) | v; Mach8_UpdateEngine(); return;
 		case 0x72EE: mach8.ge_offset = (mach8.ge_offset & 0x0FFFFu) | ((uint32_t)(v & 0xFu) << 16u); Mach8_UpdateEngine(); return;
 		case 0x76EE: mach8.ge_pitch = v & 0xFFu; mach8.compat_layout = false; Mach8_UpdateEngine(); return;
-		case 0x46EE: crtc.lock = v & 0x3Fu; break;
+		case 0x46EE: crtc.lock = v & (mach32 ? 0x7Fu : 0x3Fu); break; /* bit 6 LOCK_OVERSCAN: Mach32 only */
 		case 0x5AEE: mach8.shadow_set = ((v & 3u) == 3u) ? 0u : (v & 3u); return;
 		case 0x52EE: mach8.scratch[0] = v; return;
 		case 0x56EE: mach8.scratch[1] = v; return;
@@ -634,7 +675,16 @@ static void Mach32_Write(Bitu port,Bitu val,Bitu len) {
 				VGA_SetupHandlers(); /* the VGA's memory handler checks it */
 			}
 			break;
-		default: /* cursor, overscan: held for reading and for the display */
+		case 0x02EE: case 0x06EE: case 0x62EE: case 0x66EE: { /* overscan, in the shadow set SHADOW_SET selects */
+			Mach8CRTC &crtc = mach8.set[mach8.shadow_set];
+			const Bitu pp = port & ~(Bitu)1u;
+			uint16_t &o = (pp == 0x02EE) ? crtc.oscan_c8b : ((pp == 0x06EE) ? crtc.oscan_gr : ((pp == 0x62EE) ? crtc.oscan_h : crtc.oscan_v));
+			const uint16_t old = o;
+			if (len == 1) o = (port & 1u) ? (uint16_t)((o & 0x00FFu) | ((val & 0xFFu) << 8u)) : (uint16_t)((o & 0xFF00u) | (val & 0xFFu));
+			else o = (uint16_t)val;
+			if (o != old && (pp == 0x62EE || pp == 0x66EE) && Mach8_DisplayActive()) VGA_StartResize(); /* the border size */
+			} break;
+		default: /* cursor: held for reading and for the display */
 			break;
 	}
 }
