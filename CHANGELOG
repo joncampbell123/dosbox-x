@@ -29,6 +29,12 @@ Next version:
   - [AI] ATI Mach32: 16 and 24 bpp accelerator modes are logged as M_LIN15 (555),
     M_LIN16 (565, 655, 664), M_LIN24 or M_LIN32 (3 or 4 bytes), instead of
     M_LIN32 for all of them.
+  - [AI] ATI Mach32: with "enable pci bus" and "pci vga" on, the card is the
+    PCI Mach32 (68800AX, PCI device 1002:4158) with the aperture at its BAR,
+    and Windows 95 sets it up through Plug and Play as "ATI Graphics Ultra Pro
+    PCI (mach32)". The BIOS services at C000:0064h-0070h no longer use 512
+    bytes of the caller's stack, which corrupted memory when Windows 95's
+    ATI.VXD set a mode (restart, display settings change).
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
