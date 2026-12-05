@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PC-98: INT DCh CL=80h AX=0 returns the MS-DOS partition counts and start
+    sectors of mounted hard disk images, as MS-DOS 5.00A IO.SYS does.
   - [AI] PC-98: cooked CON output expands TAB from the kernel's own column count
     like MS-DOS (escape sequence bytes counted, CR resets, BS takes one off).
   - [AI] PC-98: CON ESC [ prefixes (>, ?, =) behave as in MS-DOS IO.SYS: other

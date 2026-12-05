@@ -246,13 +246,13 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 
 - INT DCh CL=14h AX=0/1/8000h and `ESC [ ? 5 h/l`: the PC-H98 extended
   attribute mode (INT 18h AH=2Ah/2Bh, background colors) is not emulated.
-- INT DCh CL=80h AX=0: partition counts and start sectors of hard disks are
-  left at zero; only the logical drive counts are filled in.
 - RSDRV.SYS is not emulated: INT DCh CL=0Ah does nothing, CL=0Eh functions
   0 and 1 only return 0 / store the parameters.
 - The DA/UA list at 0060:006Ch is still the fixed A0h/90h list; it should
   follow MOUNT/IMGMOUNT, and CL=13h attributes (bit 7 two logical drives on
-  one physical drive) and 0060:0038h/013Bh with it.
+  one physical drive) and 0060:0038h/013Bh with it, and the CL=80h drive
+  counts (+0Ch-0Fh). The CL=80h partition data already comes from the
+  images.
 - The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
   shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
 - The CON driver (see PC98-DOS.md, "CON driver"):

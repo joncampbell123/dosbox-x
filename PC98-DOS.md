@@ -103,9 +103,29 @@ registers, so "AX=" below means the value the caller gets.
 | 13h | 60h-byte drive list: +00h-0Fh from 0060:006Ch, +1Ah-4Dh attribute/DA-UA pairs for A:-Z: from 0060:2C86h, +4Eh 0060:0038h, +4Fh 0060:013Bh, +50h 0060:0136h | from DOSBox-X's 006Ch list, current drive at +50h |
 | 14h | PC-H98 extended attribute mode and 25-line spaced text (needs 0060:05DAh flags or 0000:045Ch bit 6; uses INT 18h AH=2Ah/2Bh/30h/31h) | nothing |
 | 15h | AX=0: AX = byte 0060:0022h | same |
-| 80h | AX<8000h clears 100h bytes at DS:DX. AX=0: partition counts and start sectors. AX=1: copy of 0060:0106-011Fh. AX=8000h/8001h/8002h: AL = 0060:19FBh/27D2h/1E50h, AH=0 | counts from the 006Ch list, no partitions; AX=1 as real; 800xh return 0 |
+| 80h | AX<8000h clears 100h bytes at DS:DX. AX=0: partition counts and start sectors (below). AX=1: copy of 0060:0106-011Fh. AX=8000h/8001h/8002h: AL = 0060:19FBh/27D2h/1E50h, AH=0 | AX=0: SCSI partitions from the IPL1 tables of hard disk images, drive counts from the 006Ch list; AX=1 as real; 800xh return 0 |
 | 81h | AX=0: AX = byte 0060:0031h (extended memory at boot). Otherwise allocate BX * 128 KB from the top: subtract from 0000:0401h, BX/DX = start/end in 64 KB units, or AX=1 and BX = what is free, or AX=FFFFh with no extended memory | same |
 | 82h | AX=0: AX = 0000:0401h (minus 2 in high-resolution mode), BX = 10h (14h high-resolution), DX = 0401h*2+10h. Otherwise AX=FFFFh | same |
+
+CL=80h AX=0 copies these work areas (057D:3958h):
+
+| Offset | From | Contents |
+|---|---|---|
+| +00h-03h | 0060:2B48h | MS-DOS partitions on SASI/IDE units 0-3 |
+| +04h-0Ah | 0060:1B50h | MS-DOS partitions on SCSI IDs 0-6 |
+| +0Ch-0Fh | 0060:00ACh-00AEh, 1DA9h | logical drives on 1MB FD, 640KB FD, SASI/IDE, SCSI |
+| +10h-4Fh | 0060:2A88h | SASI/IDE start sectors, 4 dwords per unit |
+| +50h-CFh | 0060:1A50h | SCSI start sectors, 4 dwords per ID |
+
+The init code (057D:5C2Ch) takes the IPL1 entries with system byte 81h,
+91h or A1h and converts their C/H/S with the INT 1Bh AH=84h geometry
+into sectors. The stored start is in 256-byte units: a partition at
+cylinder 1 of an 8-head 17-sector 512-byte disk gives 110h. The end
+sectors go to 0060:1AD0h (not copied). DOSBox-X's BIOS shows hard disk
+images 2 and up as SCSI IDs 0 and up, and DOSBox-X fills +04h and +50h
+the same way from those images. Tested with one and two images against
+the real IO.SYS; only +0Fh differs with two disks (from the fixed DA/UA
+list).
 
 ### Programmable key table
 
