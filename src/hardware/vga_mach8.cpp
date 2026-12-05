@@ -992,21 +992,38 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 /* byte accesses to the high half of a 16-bit register */
 static void Mach8_WriteHi(Bitu port,Bitu val,Bitu len) {
 	(void)len;
-	/* combine with the low byte last written: keep it simple, high byte only matters for a few registers */
+	/* a byte write to the odd port changes the high byte only: combine it with the register's low byte (ATI's Mach32 PCI
+	 * BIOS writes F0h to 36EFh, which must keep the memory size in MISC_OPTIONS bits 2-3) */
+	const Mach8CRTC &crtc = mach8.set[mach8.shadow_set];
 	Bitu lo;
 	switch (port - 1u) {
-		case 0x02E8: lo = mach8.set[mach8.shadow_set].h_total; break;
-		case 0x12E8: lo = mach8.set[mach8.shadow_set].v_total; break;
-		case 0x16E8: lo = mach8.set[mach8.shadow_set].v_disp; break;
-		case 0x1AE8: lo = mach8.set[mach8.shadow_set].v_sync_strt; break;
+		case 0x02E8: lo = crtc.h_total; break;
+		case 0x06E8: lo = crtc.h_disp; break;
+		case 0x0AE8: lo = crtc.h_sync_strt; break;
+		case 0x0EE8: lo = crtc.h_sync_wid; break;
+		case 0x12E8: lo = crtc.v_total; break;
+		case 0x16E8: lo = crtc.v_disp; break;
+		case 0x1AE8: lo = crtc.v_sync_strt; break;
+		case 0x1EE8: lo = crtc.v_sync_wid; break;
+		case 0x22E8: lo = crtc.disp_cntl; break;
 		case 0x42E8: lo = mach8.subsys_cntl & ~0xFu; break;
-		case 0x4AEE: lo = mach8.set[mach8.shadow_set].clock_sel; break;
+		case 0x46E8: lo = mach8.rom_page_sel; break;
+		case 0x4AE8: lo = mach8.advfunc_cntl; break;
+		case 0x4AEE: lo = crtc.clock_sel; break;
+		case 0x26EE: lo = mach8.crt_pitch; break;
 		case 0x2AEE: lo = mach8.crt_offset; break;
+		case 0x2EEE: lo = mach8.crt_offset >> 16u; break;
 		case 0x6EEE: lo = mach8.ge_offset; break;
+		case 0x72EE: lo = mach8.ge_offset >> 16u; break;
+		case 0x76EE: lo = mach8.ge_pitch; break;
+		case 0x46EE: lo = crtc.lock; break;
+		case 0x5AEE: lo = mach8.shadow_set; break;
 		case 0x52EE: lo = mach8.scratch[0]; break;
 		case 0x56EE: lo = mach8.scratch[1]; break;
 		case 0x6AEE: lo = mach8.max_waitstates; break;
+		case 0x36EE: lo = mach8.fifo_opt; break;
 		case 0x7AEE: lo = mach8.ext_ge_config; break;
+		case 0x32EE: lo = mach8.local_cntl; break;
 		default: lo = 0; break;
 	}
 	Mach8_Write(port - 1u,(lo & 0xFFu) | ((val & 0xFFu) << 8u),2);
