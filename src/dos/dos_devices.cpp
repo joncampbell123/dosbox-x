@@ -18,6 +18,8 @@
 
 
 #include <string.h>
+#include <algorithm>
+#include <vector>
 
 #include "control.h"
 #include "dosbox.h"
@@ -723,6 +725,10 @@ extern bool pc98_shell_line_echo;
 /* The kernel's own console column for cooked output (CARPOS in MS-DOS), used to expand TAB */
 static uint8_t dos_con_column = 0;
 
+uint8_t DOS_ConColumn(void) {
+	return dos_con_column;
+}
+
 bool DOS_Device::Write(const uint8_t * data,uint16_t * size) {
 	// Enables console capture with VZ editor resident and xscript
 	if(IS_PC98_ARCH && Devices[devnum]->IsName("CON")) {
@@ -757,6 +763,35 @@ bool DOS_Device::Write(const uint8_t * data,uint16_t * size) {
 			CALLBACK_RunRealInt(0x29);
 		}
 		reg_ax = keep_ax;
+		return true;
+	}
+	if (Devices[devnum]->IsName("CON") && !dos.direct_output &&
+		!(Devices[devnum]->GetInformation() & DeviceInfoFlags::Binary)) {
+		/* Cooked CON output: the kernel expands TAB from its own column count (CARPOS) with the same
+		 * rules as above; the console driver gets spaces. */
+		std::vector<uint8_t> out;
+		out.reserve(*size);
+		for (uint16_t n = 0 ; n < *size ; n++) {
+			const uint8_t c = data[n];
+			if (c == '\t') {
+				do {
+					out.push_back(' ');
+					dos_con_column++;
+				} while (dos_con_column & 7u);
+				continue;
+			}
+			else if (c >= 0x20 && c != 0x7F) dos_con_column++;
+			else if (c == '\r') dos_con_column = 0;
+			else if (c == 8 && dos_con_column != 0) dos_con_column--;
+			out.push_back(c);
+		}
+		size_t done = 0;
+		while (done < out.size()) {
+			uint16_t chunk = (uint16_t)std::min<size_t>(out.size() - done,0xFFFFu);
+			if (!Devices[devnum]->Write(out.data() + done,&chunk)) return false;
+			if (chunk == 0) break;
+			done += chunk;
+		}
 		return true;
 	}
 	return Devices[devnum]->Write(data,size);

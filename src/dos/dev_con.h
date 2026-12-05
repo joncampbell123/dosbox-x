@@ -1627,8 +1627,14 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                 }
                 count++;
                 continue;
-            } else if(data[count] == '\t' && !dos.direct_output) {
-                /* expand tab if not direct output */
+            } else if(data[count] == '\t' && !dos.direct_output && (IS_DOSV || IS_JEGA_ARCH
+#if defined(USE_TTF)
+                || ttf_dosv
+#endif
+                )) {
+                /* expand tab if not direct output. On the IBM PC the kernel expands TAB in cooked mode
+                 * (see DOS_Device::Write) and the console driver shows a TAB that reaches it (INT 29h,
+                 * raw mode, INT 21h AH=06h) as a character, like MS-DOS 5.0 with or without ANSI.SYS. */
                 do {
                     Output(' ');
                     col=CURSOR_POS_COL(page);

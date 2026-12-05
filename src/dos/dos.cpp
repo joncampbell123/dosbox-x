@@ -393,6 +393,9 @@ static bool CheckHatPC98(uint8_t code) {
 	}
 }
 
+/* the kernel's console column (CARPOS), kept by DOS_Device::Write */
+uint8_t DOS_ConColumn(void);
+
 /* set while the DOSBox-X shell edits a command line: the PC-98 CON output then shows control codes as ^X */
 bool pc98_shell_line_echo = false;
 
@@ -1553,8 +1556,7 @@ static Bitu DOS_21Handler(void) {
                 /* echo and store one character copied from the template */
                 auto CopyChar = [&](uint8_t ch) {
                     if (ch == '\t') {
-                        uint8_t page = real_readb(BIOSMEM_SEG, BIOSMEM_CURRENT_PAGE);
-                        tab_width[read] = (uint8_t)(8 - (CURSOR_POS_COL(page) & 7));
+                        tab_width[read] = (uint8_t)(8 - (DOS_ConColumn() & 7));
                     }
                     if (LineHat(ch)) {
                         uint8_t hat = '^';
@@ -1752,9 +1754,8 @@ static Bitu DOS_21Handler(void) {
                         continue;
                     }
                     if (c == '\t') {
-                        uint8_t page = real_readb(BIOSMEM_SEG, BIOSMEM_CURRENT_PAGE);
-                        // Save the expanded width; after echoing, the cursor is at a tab stop.
-                        tab_width[read] = (uint8_t)(8 - (CURSOR_POS_COL(page) & 7));
+                        // Save the expanded width: the kernel expands TAB from its column count (CARPOS).
+                        tab_width[read] = (uint8_t)(8 - (DOS_ConColumn() & 7));
                     }
                     if (IS_PC98_ARCH && LineHat(c)) { /* echoed as ^ and a character */
                         uint8_t hat = '^';
