@@ -2080,6 +2080,13 @@ static bool Mach32_Services(void) {
 	}
 }
 
+/* Where the ROM code (Mach32_WriteROM) finds the result of a service: a word with the number of port writes, a word that is
+ * not 0 for an error (carry), then the port and value of each write. In the ROM image, which the ROM code reads through CS:
+ * only a few bytes of the caller's stack are used, as in ATI's BIOS (Windows 95's ATI.VXD calls Set Mode in V86 mode with
+ * less than 40h bytes of stack). */
+static PhysPt mach32_rom_result = 0;
+static const size_t mach32_rom_result_max = 127; /* port writes */
+
 static Bitu Mach32_ROMCall(unsigned int entry) {
 	bool ok = false;
 	const uint16_t ax = reg_ax,bx = reg_bx;
@@ -2091,12 +2098,11 @@ static Bitu Mach32_ROMCall(unsigned int entry) {
 		case 0x70: ok = Mach32_Services(); break;
 	}
 	if (!ok) m32_out.clear();
-	const size_t max = (0x200u - 4u) / 4u;
-	const size_t n = std::min(m32_out.size() / 2u,max);
-	const PhysPt base = SegPhys(ss) + reg_bp;
-	mem_writew(base,(uint16_t)n);
-	mem_writew(base + 2u,ok ? 0u : 1u);
-	for (size_t i=0;i < n * 2u;i++) mem_writew(base + 4u + (PhysPt)(i * 2u),m32_out[i]);
+	const size_t n = std::min(m32_out.size() / 2u,mach32_rom_result_max);
+	const PhysPt base = mach32_rom_result;
+	phys_writew(base,(uint16_t)n);
+	phys_writew(base + 2u,ok ? 0u : 1u);
+	for (size_t i=0;i < n * 2u;i++) phys_writew(base + 4u + (PhysPt)(i * 2u),m32_out[i]);
 	return CBRET_NONE;
 }
 
@@ -2110,36 +2116,12 @@ Bitu Mach32_WriteROM(PhysPt rom_base,Bitu used) {
 	static Bitu cb[4] = { 0, 0, 0, 0 };
 	static CallBack_Handler const handlers[4] = { Mach32_CB64, Mach32_CB68, Mach32_CB6C, Mach32_CB70 };
 	static const char *const names[4] = { "Mach32 Load Shadow Set", "Mach32 Set Mode", "Mach32 Query", "Mach32 Services" };
-	static const uint8_t head[] = {
-		0x55,                   /* push bp */
-		0x52,                   /* push dx */
-		0x81,0xEC,0x00,0x02,    /* sub sp,200h */
-		0x89,0xE5               /* mov bp,sp */
-	};
-	static const uint8_t tail[] = {
-		0x50,                   /* push ax */
-		0x51,                   /* push cx */
-		0x8B,0x4E,0x00,         /* mov cx,[bp+0] */
-		0xE3,0x0C,              /* jcxz done */
-		0x8B,0x56,0x04,         /* next: mov dx,[bp+4] */
-		0x8B,0x46,0x06,         /* mov ax,[bp+6] */
-		0xEF,                   /* out dx,ax */
-		0x83,0xC5,0x04,         /* add bp,4 */
-		0xE2,0xF4,              /* loop next */
-		0x59,                   /* done: pop cx */
-		0x58,                   /* pop ax */
-		0x89,0xE5,              /* mov bp,sp */
-		0x80,0x7E,0x02,0x00,    /* cmp byte [bp+2],0 */
-		0x8D,0xA6,0x00,0x02,    /* lea sp,[bp+200h] */
-		0x5A,                   /* pop dx */
-		0x5D,                   /* pop bp */
-		0x74,0x02,              /* jz ok */
-		0xF9,                   /* stc */
-		0xCB,                   /* retf */
-		0xF8,                   /* ok: clc */
-		0xCB                    /* retf */
-	};
+	/* each service: the callback, then the port writes it left in the result (mach32_rom_result, offset r in the ROM)
+	 * done by the CPU so that a V86 monitor sees them, carry from its error word. AX, CX, DX and SI are kept. */
 	const Bitu start = used;
+	const Bitu r = used;
+	mach32_rom_result = rom_base + (PhysPt)r;
+	for (size_t j=0;j < 4u + mach32_rom_result_max * 4u;j++) phys_writeb(rom_base + (PhysPt)used++,0);
 	for (unsigned int i=0;i < 4;i++) {
 		if (cb[i] == 0) {
 			cb[i] = CALLBACK_Allocate();
@@ -2148,8 +2130,31 @@ Bitu Mach32_WriteROM(PhysPt rom_base,Bitu used) {
 		const Bitu entry = 0x64u + i * 4u;
 		phys_writeb(rom_base + (PhysPt)entry,0xE9);
 		phys_writew(rom_base + (PhysPt)entry + 1u,(uint16_t)(used - (entry + 3u)));
-		for (size_t j=0;j < sizeof(head);j++) phys_writeb(rom_base + (PhysPt)used++,head[j]);
 		used += CALLBACK_WriteInstr(rom_base + (PhysPt)used,cb[i]);
+		const uint8_t tail[] = {
+			0x52,                                   /* push dx */
+			0x50,                                   /* push ax */
+			0x51,                                   /* push cx */
+			0x56,                                   /* push si */
+			0xBE,(uint8_t)r,(uint8_t)(r >> 8u),     /* mov si,r */
+			0x2E,0x8B,0x0C,                         /* mov cx,cs:[si] */
+			0xE3,0x0E,                              /* jcxz done */
+			0x2E,0x8B,0x54,0x04,                    /* next: mov dx,cs:[si+4] */
+			0x2E,0x8B,0x44,0x06,                    /* mov ax,cs:[si+6] */
+			0xEF,                                   /* out dx,ax */
+			0x83,0xC6,0x04,                         /* add si,4 */
+			0xE2,0xF2,                              /* loop next */
+			0x2E,0x80,0x3E,(uint8_t)(r + 2u),(uint8_t)((r + 2u) >> 8u),0x00, /* done: cmp byte cs:[r+2],0 */
+			0x5E,                                   /* pop si */
+			0x59,                                   /* pop cx */
+			0x58,                                   /* pop ax */
+			0x5A,                                   /* pop dx */
+			0x74,0x02,                              /* jz ok */
+			0xF9,                                   /* stc */
+			0xCB,                                   /* retf */
+			0xF8,                                   /* ok: clc */
+			0xCB                                    /* retf */
+		};
 		for (size_t j=0;j < sizeof(tail);j++) phys_writeb(rom_base + (PhysPt)used++,tail[j]);
 	}
 	return used - start;
