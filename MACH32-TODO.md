@@ -113,8 +113,8 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       (it decodes only in that order), the same order as 86Box's Mach32 aperture code. The hardware
       cursor bitmap needs no change (checked with HWCursor4bpp=1). Tested in Windows 3.1 at 16
       colors: 640x480 (also 1MB), 1024x768 (also 1MB), Paintbrush, full-screen MS-DOS prompt and
-      back. 1280x1024 with 16 colors: 31MACH.DRV stops with "Error MACHW3-99" (no description),
-      also with ATI's BIOS (Mach32_ISA.BIN), not looked into. The Mach8's 16 colors are the 8514/A
+      back. 1280x1024 with 16 colors: 31MACH.DRV stops with "Error MACHW3-99" on the 68800-3, see
+      the item on the ASIC revision below. The Mach8's 16 colors are the 8514/A
       planes (MACH8-TODO.md), it has no packed 4 bpp.
 - [x] Overscan (HORZ/VERT_OVERSCAN, OVERSCAN_COLOR): the four registers are in the CRTC sets (the
       guide: all overscan registers are in the 640x480 and 1024x768 shadow sets), writes go to the
@@ -253,3 +253,17 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
         M_LIN24) after a restart with the ATI68860.
       - Not done: the ATI68860's own registers (GMR, OUTPUT_CLK_SEL, MUX control) are not used for the
         display; a driver that sets GMR without the matching EXT_GE_CONFIG would show the wrong format.
+- [x] ASIC revision of the Query (byte 07h, service 70h AL=2 AL) from CHIP_ID as ATI's ROMs compute it
+      (Mach32_ASICRevision, the same routine in Mach32_ISA.BIN and MACH32PCI.BIN at 5949h): CHIP_ID (02F7h
+      if 0) shifted right by 2, ((AL & F8h) - B0h) & F0h, ORed with AH >> 2. The 68800-3 gives 0, the
+      68800-6 2, the PCI 68800AX (0017h) 50h, which ATI's PCI BIOS reports; we gave 0 on PCI.
+      31MACH.DRV and error MACHW3-99: with a 4 bpp desktop at 1280x1024 the driver requires the Query's
+      1280x1024 mode to be interlaced (mode table byte 0Fh = DISP_CNTL bit 4), unless its byte E9h is set:
+      by a revision of 2 and up (a 68800-6 or later) or by a SYSTEM.INI key (not looked up). Our 1280x1024
+      is not interlaced, so the PCI card stopped there with revision 0. Tested: Windows 3.1 at 1280x1024
+      in 16 colors on the PCI card and on the ISA 68800-6 (Paintbrush); the ISA 68800-3 still gets error
+      99, as the driver intends for it. Windows 95 and Windows 3.1 at 800x600x16 on the PCI card as before;
+      M6 (revision 50h on PCI, 2 / 0 on ISA) and the Query dump.
+      Not done: an interlaced 1280x1024 for the 68800-3 (needs DISP_CNTL interlace in the display, see the
+      overscan item). The 4 bpp accelerator mode is still logged as M_LIN8: M_LIN4 is planar VGA memory in
+      DOSBox-X, its memory handlers do not fit the Mach32's packed 4 bpp.
