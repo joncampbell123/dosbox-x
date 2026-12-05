@@ -122,6 +122,14 @@ std::string Find_SoundFont(const std::string& sf /* Should not include path sepa
 
     for(size_t d = 0; d < sizeof(directories) / sizeof(directories[0]); d++) {
         for(size_t i = 0; i < sizeof(soundfonts) / sizeof(soundfonts[0]); i++) {
+            if(soundfonts[i][0] == '\0') {
+                // Prevent calling fopen() on a directory
+                // (std::string(directories[d]) + "" still evaluates to that
+                // directory itself); on Linux, calling fopen() on a directory
+                // may be successful and thus would let the directory be
+                // returned as the found soundfont
+                continue;
+            }
             const std::string path = std::string(directories[d]) + soundfonts[i];
             if(FILE* file = fopen(path.c_str(), "r")) {
                 fclose(file);
@@ -129,6 +137,7 @@ std::string Find_SoundFont(const std::string& sf /* Should not include path sepa
                 break;
             }
         }
+        if(!result.empty()) break;
     }
     return result;
 }
