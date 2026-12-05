@@ -3159,6 +3159,11 @@ void VGA_SetupHandlers(void) {
 		MEM_SetPageHandler( VGA_PAGE_A0, 16, newHandler );
 		MEM_SetPageHandler( VGA_PAGE_B0, 16, &vgaph.empty ); // NTS: Windows 3.1 may have debug output functions that write to a second MDA display
 	}
+	else if (ATI_128KWindow() && ((vga.gfx.miscellaneous >> 2) & 3) <= 1) { /* ATI BDh bit 2: 128KB at A0000h */
+		vgapages.base = VGA_PAGE_A0;
+		vgapages.mask = 0x1ffff & vga.mem.memmask;
+		MEM_SetPageHandler( VGA_PAGE_A0, 32, newHandler );
+	}
 	else {
 		switch ((vga.gfx.miscellaneous >> 2) & 3) {
 			case 0:

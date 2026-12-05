@@ -880,6 +880,7 @@ bool VGA_DetermineMode_IsDCGA(void);
 /* ATI VGA Wonder (vga_ati.cpp) */
 bool ATI_Packed4(void);
 bool ATI_MemoryMisconfigured(void);
+bool ATI_128KWindow(void);
 VGAModes VGA_CPUAccessMode(void);
 bool ATI_4Color(void);
 bool ATI_WideCharClock(void);

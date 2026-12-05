@@ -444,6 +444,14 @@ static void ATI_UpdateDisplayStart(void) {
 			((Bitu)(ATIReg(0xA3) & 0x08u) << 14u) | ((Bitu)(ATIReg(0xAD) & 0x03u) << 18u);
 }
 
+/* BDh bit 2 (28800-5 and later: the VGA Wonder XL and the Mach32): the CPU window is A0000h-BFFFFh, 128KB, and the
+ * page numbers of B2h (and the Mach32's AEh) count 128KB (the guide, ATI3D and ATI32). For VGA_SetupHandlers. */
+bool ATI_128KWindow(void) {
+	if (svgaCard != SVGA_ATI || ati_ega_only) return false;
+	if (!(atiCard == ATI_VGAWonderXL || atiCard == ATI_VGAWonderXL24 || atiCard == ATI_Mach32)) return false;
+	return (ATIReg(0xBD) & 0x04u) != 0;
+}
+
 static void ATI_UpdateBank(void) {
 	const uint8_t b2 = ATIReg(0xB2);
 	if (ati28800 && (ATIReg(0xBE) & 0x08u)) {
@@ -463,7 +471,7 @@ static void ATI_UpdateBank(void) {
 		if (ATIReg(0xBE) & 0x08u) vga.svga.bank_read = (uint8_t)(vga.svga.bank_read | ((ae & 0x0Cu) << 2u));
 		else vga.svga.bank_read = vga.svga.bank_write;
 	}
-	vga.svga.bank_size = 0x10000;
+	vga.svga.bank_size = ATI_128KWindow() ? 0x20000 : 0x10000;
 	VGA_SetupHandlers();
 }
 
@@ -792,6 +800,9 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 			break;
 		case 0xB9:
 			if (ati28800 && ((old ^ val) & 0x02u)) VGA_StartResize(); /* clock select */
+			break;
+		case 0xBD:
+			if ((old ^ val) & 0x04u) ATI_UpdateBank(); /* 128KB window */
 			break;
 		case 0xB3:
 			ATI_EEPROM_Write((uint8_t)val);
