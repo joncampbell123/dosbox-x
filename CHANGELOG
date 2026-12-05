@@ -15,6 +15,10 @@ Next version:
     overscan colors), also from the shadow sets with LOCK_OVERSCAN.
   - [AI] ATI Mach32: the setup EEPROM has 128 words in the Mach32 layout, the
     BIOS takes the monitor alias and the aperture from it as ATI's does.
+  - [AI] ATI Mach32: "ati mach32 chip = 68800-6" emulates the later chip: CHIP_ID,
+    registers mapped into the memory aperture, separate drawing and display pixel
+    sizes and blit source pitch/offset, the destination color compare mask, the
+    8x8 mono pattern and (S+D)/2 in 16 bpp.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

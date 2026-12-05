@@ -141,7 +141,38 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       default words, address bit 7, a write with ATI's bit sequence and one with service 70h; the
       file created with 256 bytes and, edited (word 6 = 0202h), the aperture at 32MB. All with
       DOSBox-X's BIOS only: the runs meant for Mach32_ISA.BIN lacked "vga bios use rom image", and
-      with it ATI's BIOS never initializes, so its EEPROM use is untested. Not done: the
+      with it ATI's BIOS never initializes (see the item below), so its EEPROM use is untested. Not done: the
       host data width (word 5 bits 14-15) and the CRT tables in the own BIOS.
-- [ ] ATI68800-6/AX features (memory mapped registers, CHIP_ID, block write) if a machine type for it
-      is wanted
+- [x] ATI68800-6 as "ati mach32 chip = 68800-6" (default 68800-3), still on the ISA bus (no PCI, no
+      AX registers). CHIP_ID FAEEh 22F7h ("XX", revision 2, the value 86Box has for the ISA card;
+      the -3 reads 0); ATI's BIOS turns bits 12-15 into the ASIC revision of the Query services, the
+      own BIOS reports 2 (0 on the -3). Memory mapped registers with LOCAL_CNTL bit 5, which the own
+      POST sets: the last 200h bytes of the aperture (1MB and 4MB; the guide's FFE00h is the end of
+      the 1MB aperture, its figure has them at the top of 4MB, 86Box uses the aperture end for both),
+      a dword per register in the low 16 bits, xxE8h ports in the first 100h bytes, xxEEh in the
+      second, byte 1 the odd port; the rest of that page stays memory. EXT_GE_CONFIG bits 11/15 write
+      the display or the drawing pixel size (both if neither); R_EXT_GE_CONFIG shows the display one.
+      SHADOW_SET bits 8-9 send GE_OFFSET/GE_PITCH writes to the destination (1) or the blit source
+      (2) registers, the ATI engine reads blit sources with those (the 8514/A commands do not).
+      DEST_COLOR_CMP_MASK F2EEh (R/W, loaded by WRT_MASK writes) picks the compared bits; the 8 bpp
+      compare now uses only the compared bits on both chips (the -3 the write mask, as the guide says;
+      before it compared all 8). 8x8 mono pattern (PATT_LENGTH bit 7, bit 15 with MISC_OPTIONS bit
+      10): row n in the low byte of pattern register 10h+n, bit 7 the leftmost, aligned to the
+      screen as in 86Box. Mix 17h (S+D)/2 in 16 bpp on R, G and B in the EXT_GE_CONFIG 16 bpp format.
+      Own POST: MISC_OPTIONS bit 11 (64-bit draw) with 2MB or more; block write (bit 10) stays off as
+      it needs memory type 5 or 6. Block write, 64-bit fill and split transfer only change speed.
+      Test M6 (scratch, unreal mode): CHIP_ID, LOCAL_CNTL, Query revision, MMIO dword/word/byte reads
+      and writes of xxE8h and xxEEh registers in the 4MB and 1MB aperture, memory below them, MMIO
+      off, separate pixel sizes, (S+D)/2 in 565, the 8x8 pattern, the compare mask, a far blit: all
+      pass on both chips with DOSBox-X's BIOS, and the -3 results stay as before. Not done: the AX
+      (PCI, PCI_CNTL, APERTURE_BASE/CNTL), CONFIG_STATUS_1/2 differences, 512KB packed modes.
+      Found on the way: the engine keeps WRT_MASK (and the other XGA_SetDualReg registers) in the
+      width of the depth at the time of the write, a mask written in 8 bpp loses its high byte in
+      16 bpp; the guide has them as 16-bit registers.
+- [ ] ATI's Mach32 BIOS (Mach32_ISA.BIN with "vga bios use rom image") never runs its POST: its
+      header says 48h blocks (36KB) and the file's checksum is 0 over 0-8FFFh, but DOSBox-X maps
+      32KB, so the POST's checksum over C000:0000-8FFF fails and C000:0003 is not called. The
+      accelerator stays unset (ROM page 9 is not paged in at C000:6000, so the services at 64h-70h
+      return at once with CF set; MEM_CFG 0, no aperture). The card most likely shows page 8 at
+      C000:8000-8FFF (each 4KB page has its number at +FFEh, page 8 there too). To check: map
+      36KB, then redo the EEPROM and 68800-6 tests with ATI's BIOS.
