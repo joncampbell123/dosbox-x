@@ -47,6 +47,11 @@ Next version:
   - [AI] ATI Mach32: DOSBox-X's own BIOS takes the refresh rates from the EEPROM
     (words 07h-0Ah: the guide's timings, or a stored CRT parameter table found
     by its VGA mode number as ATI's BIOS does).
+  - [AI] ATI Mach32: the POST sets MISC_OPTIONS from the EEPROM's host data
+    transfer width as ATI's BIOS does (8-bit host data, 16-bit 8514 I/O).
+  - [AI] ATI Mach32: the Query of DOSBox-X's own BIOS has the layout of ATI's
+    BIOS (header and mode table sizes, shadow set status, DAC support byte,
+    PCLK/2 flag and FIFO depth).
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

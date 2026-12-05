@@ -74,7 +74,7 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       compare being replaced by DEST_CMP_FN in 16 bpp. The 8514/A read command stays 8 bpp only.
 - [x] 24 bpp drawing: checked, 31MACH.DRV draws 24 bpp with the engine at 8 bpp (it stays there,
       EXT_GE_CONFIG 24 bpp does not change the engine)
-- [x] Query: DAC support byte (18h) CFh (all 16 bpp formats, 24 bpp in 3 and 4 bytes), mode table
+- [x] Query: DAC support byte (18h, now as ATI's BIOS: see the Query layout item), mode table
       depths up to 24 (as appendix D allows for the mode and as the memory fits). Tested in Windows
       3.1 (SYSTEM.INI [display] bpp=16 or 24, Five6Five=0 for 555, the driver's default is 565):
       640x480, 800x600, 1024x768 in 16 bpp (555 and 565), 640x480 and 800x600 in 24 bpp; Program
@@ -144,7 +144,7 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       file created with 256 bytes and, edited (word 6 = 0202h), the aperture at 32MB. All with
       DOSBox-X's BIOS only: the runs meant for Mach32_ISA.BIN lacked "vga bios use rom image", and
       with it ATI's BIOS never initializes (see the item below), so its EEPROM use is untested. Not done: the
-      host data width (word 5 bits 14-15); the CRT tables are used now, see the EEPROM timing item.
+      host data width and the CRT tables are used now, see the items at the end.
 - [x] ATI68800-6 as "ati mach32 chip = 68800-6" (default 68800-3), still on the ISA bus (no PCI, no
       AX registers). CHIP_ID FAEEh 22F7h ("XX", revision 2, the value 86Box has for the ISA card;
       the -3 reads 0); ATI's BIOS turns bits 12-15 into the ASIC revision of the Query services, the
@@ -200,10 +200,9 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       (MXXPANEL.EXE 3.54) reads it so and takes any other value as 8 bpp, so it greyed out 65K and
       16.7M colors. Now coded (4 bpp only modes as 0). Test: the panel offers 65K and 16.7M at
       640x480, and Windows 3.11 runs with it at 1024x768x16 (16.7M greyed there) and 640x480x24.
-      Other differences of ATI's Query left as they are: header 28h and mode tables 22h bytes,
-      DAC support byte EFh (we give CFh), flags byte 05h 80h (PCLK/2) at 640x480, CLOCK_SEL high
-      byte set, and memory size 03h (2MB) with vmemsize=4 where we give 04h (4MB; the panel reads
-      0 = 256K .. 4 = 4M, as the guide).
+      Other differences of ATI's Query: memory size 03h (2MB) with vmemsize=4 where we give 04h
+      (4MB; the panel reads 0 = 256K .. 4 = 4M, as the guide). The layout is ATI's now, see the
+      Query layout item at the end.
 - [x] PCI version of the Mach32 (68800AX, "ATI Graphics Ultra Pro PCI (mach32)"). With "enable pci bus"
       and "pci vga" on, Mach8_Setup registers a PCI device (pci_bus.cpp, PCI_AddSVGAMach32_Device) and the
       card becomes the PCI one; "ati mach32 chip" is ignored then (the 68800AX has the 68800-6 features).
@@ -295,3 +294,35 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
         the first) and fall back to the enable bits or 60Hz.
       - Windows 3.1: 800x600x16 at 72.14Hz (50.35MHz), 1024x768x8 87Hz interlaced (44.9MHz, both fields as
         one 43.27Hz frame), Paintbrush. Default EEPROM: the Query unchanged; EE, M6, M7 pass.
+- [x] EEPROM host data transfer width (word 5 bits 14-15) in DOSBox-X's POST, as ATI's BIOS sets MISC_OPTIONS
+      (read back after Mach32_ISA.BIN's POST for each value): 0 (auto) and 1 (16 bit) 16_BIT_IO (bit 5); 2 (8
+      bit) also HOST_8_ENA (bit 1), which the Query reports in byte 08h; 3 ("8 bit host data/16 bit other" in
+      the guide) neither bit. Bit 7 (DLY_LATCH_ENA, memory timing only) is set as ATI's BIOS does. MISC_OPTIONS
+      now reads as after ATI's POST except the memory size (ATI's BIOS finds 2MB with the ATI68875). Windows
+      3.1 with value 2: the screens (Program Manager, Paintbrush with a menu open) pixel-identical to value 0.
+      Found on the way: the scratch scripts' REALROM path (m7.sh, ee.sh, run2.sh) wrote ${ROMIMG...}
+      literally since the PCI ROM tests, so those runs used DOSBox-X's BIOS. Repeated with ATI's ROMs loaded:
+      EE passes and the M7 picture is identical with MACH32PCI.BIN and intelopt_00000.rom; 31MACH.DRV at
+      1024x768x24 still stops with MACHW3-600 under MACH32PCI.BIN. The M9 Query dumps were not affected.
+- [x] Query layout as ATI's BIOS (Mach32_ISA.BIN and MACH32PCI.BIN, the fill code at 9343h of the ISA ROM):
+      - header 28h bytes and mode tables 22h (the guide: 19h and 20h), the rest zero.
+      - bytes 10h-13h, shadow set 1 and 2 status: bits 0-3 the resolution from the set's H_DISP (1 640,
+        2 800, 3 1024, 4 1280, else 5); bits 4-5 and the next byte the pixel format of the last Load
+        Shadow Set (ATI keeps it in extended registers 82h/83h): AH bit 0 clear 8 bpp (03h), else 3 in
+        bits 4-5 and AH with only the bits of its pixel width (00h 4 bpp, 03h 8 bpp, 05h + the 16 bpp
+        format, 07h + 4 bytes/BGR). Checked with M10 (34 Load Shadow Set cases, each followed by the
+        Query) against both of ATI's BIOSes: the same bytes except the two cases that load 1280x1024,
+        which ATI's BIOS refuses (carry set; it has already stored the format then, 33h 03h).
+      - Load Shadow Set with AL = 0 ignores AH (8 bpp), as ATI's code (5432h: xor ah,ah).
+      - byte 18h, DAC support: bits 0-3 the 16 bpp formats (664, 655, 565, 555), 5 32 bpp, 6 BGR, 7 RGB
+        (the earlier reading of bits 6-7 as 24 bpp in 3 and 4 bytes was wrong). From ATI's table by
+        DAC type: EFh for the ATI68875, 00h for the ATI68860 (ATI's PCI BIOS gives 00h too).
+      - mode table byte 05h bit 7 (PCLK/2) when CLOCK_SEL bits 6-7 are 1, and CLOCK_SEL bits 11-8
+        (VFIFO_DEPTH) in byte 0Bh: not in appendix D, so ATI's values for the same timings (dumped for
+        every EEPROM enable bit: 2 up to 32MHz, 3 up to 45MHz, 4 at 50MHz, 5 at 65MHz, 6 at 75MHz;
+        1280x1024, which ATI's BIOS never offers, 6). A stored CRT table gives its own word 9 whole
+        (ATI's BIOS ignores word 2, VFIFO_24/VFIFO_16). Load Shadow Set writes CLOCK_SEL with it.
+      - Result: the whole Query the same as ATI's BIOS (ISA and PCI) except the memory size byte with
+        the ISA BIOS, the 1280x1024 entry and the sync positions noted for the EEPROM timings.
+        Windows 3.1 800x600x16 on the PCI and the ISA card: screens pixel-identical to before; EE, M6,
+        M7 pass.
