@@ -102,7 +102,7 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       The start address counts 8 bytes in the extended 256-color modes (B0h bit 5) as on the 28800,
       so ADh bit 2 is 2MB there (not checked against hardware). Test M32VGA (scratch): pages 0, 16,
       63 and dual paging through the aperture, the port moved to 1E0h and offset 1, 12/12 pass;
-      screenshot with the start at bit 18. Not done: BDh bit 2 (128KB pages).
+      screenshot with the start at bit 18. BDh bit 2 (128KB pages): see the item at the end.
 - [x] 4 bpp accelerator modes (EXT_GE_CONFIG pixel width 0): display (vga_draw.cpp line function,
       CRT_PITCH still counts 8 pixels), both engines (mach8_packed4: 4-bit colors and masks, the
       8514/A engine as M_LIN4, its RD_MASK rotation within 4 bits; not checked against hardware),
@@ -326,3 +326,11 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
         the ISA BIOS, the 1280x1024 entry and the sync positions noted for the EEPROM timings.
         Windows 3.1 800x600x16 on the PCI and the ISA card: screens pixel-identical to before; EE, M6,
         M7 pass.
+- [x] VGA: BDh bit 2, 128KB CPU addressing (the guide, ATI3D and ATI32; WHATVGA: 28800-5 and later), on the
+      Mach32 and the VGA Wonder XL/XL24: the window is A0000h-BFFFFh and the B2h page numbers (and AEh bits
+      on the Mach32) count 128KB (ATI_128KWindow, vga_ati.cpp; VGA_SetupHandlers). Taken for the memory maps
+      0 and 1 of GR06 (A0000h, 128KB or 64KB); B0000h/B8000h text maps stay as they are. The 28800-4 cards
+      (VGA Wonder Plus, the Mach8's VGA) ignore the bit. Not checked against hardware. Test M11 (scratch):
+      mode 62h, BDh bit 2, pages 0-3 written at A000h and B000h, read back in 128KB mode and through the
+      eight 64KB pages: passes on the Mach32 (PCI and ISA) and the VGA Wonder XL; the VGA Wonder Plus keeps
+      64KB pages. EE, M7 and Windows 3.1 unchanged.

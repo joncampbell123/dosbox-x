@@ -52,6 +52,8 @@ Next version:
   - [AI] ATI Mach32: the Query of DOSBox-X's own BIOS has the layout of ATI's
     BIOS (header and mode table sizes, shadow set status, DAC support byte,
     PCLK/2 flag and FIFO depth).
+  - [AI] ATI VGA Wonder XL and Mach32: extended register BDh bit 2 gives the
+    128KB CPU window at A0000h-BFFFFh with 128KB pages.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
