@@ -1,0 +1,76 @@
+# ATI Mach32 (ATI 68800-3) emulation
+
+machine=svga_ati_mach32. Code: src/hardware/vga_mach8.cpp (shared with the Mach8, `mach32` flag),
+the ROM services there too, written into the VGA BIOS by src/ints/int10_memory.cpp, the aperture in
+vga_memory.cpp (VGA_StartUpdateLFB), the cursor line function in vga_draw.cpp.
+
+Reference: "ATI Programmer's Guide to the Mach32 Registers" (REG688000-15, 1993),
+`~/doc/ati/mach/ATI Programmer's Guide to the Mach32 Registers ... v1.5.pdf`.
+Real BIOS images for comparison: `~/src/pcbox-roms/video/mach32/` (Mach32_ISA.BIN 1993, 64KB, paged;
+"ATi Mach32 Graphics Pro ISA.BIN" 1992, 32KB).
+
+Windows test: `~/emu/win311` (read only, run through `mount -t overlay`): Windows 3.1 with ATI's
+Mach32 driver 31MACH.DRV (1995) + MACHW3V.386 + RADICAL8.DLL, SYSTEM.INI [DISPLAY] x_resolution,
+y_resolution, CRTXSIZE, CRTYSIZE, bpp.
+
+## How the driver finds the card (31MACH.DRV)
+
+1. 52EEh (SCRATCH_PAD_0) bits 0-6: the ROM segment, C000h + n*80h.
+2. Coprocessor test: 42E8h = 900Fh, 500Fh, then 8EE8h (SRC_X) = 5555h/AAAAh must read back at DAEEh
+   (R_SRC_X) as 0555h/02AAh. Else the Mach8 test (96E8h read back at 96EEh). Neither: error MACHW3-16.
+3. ROM: AA55h at offset 0 (error 18). 12EEh bit 0 = 0, or 52EEh bit 7 (error 19).
+4. C000:006Ch Query AL=1 into its data segment, from 16-bit protected mode (error 30 on carry). VGA
+   boundary 0-4 (error 23), memory size code 0-4 (error 24), aperture address (MB) and configuration
+   (0 = the VxD's "virtual aperture", else linear), DAC support byte (0 = from the DAC type).
+5. 70h AX=03FFh aperture on (error 29), 64h with the mode (error 28), 68h AX=1 (error 25).
+
+## Stage 1: 8 bpp Windows (done)
+
+- [x] Accelerator for machine=svga_ati_mach32, the Mach8 engine and display code with the VGA memory
+      (vga.mem.linear, vmemsize 1/2/4MB, 1MB if not set). The VGA side is the 28800 code.
+- [x] Mach32 registers: CONFIG_STATUS_1/2 (Mach32 layout: 16-bit ISA, VRAM, DAC type 2 ATI68875),
+      MISC_OPTIONS (memory size), MEM_BNDRY, MEM_CFG, R_EXT_GE_CONFIG, MISC_CNTL/R_MISC_CNTL (EEPROM
+      lines), R_SRC_X/R_SRC_Y, VERT_LINE_CNTR, CHIP_ID (0, the 68800-3 has none), SUBSYS_STAT MEM_SIZE.
+      Cursor, overscan and the other write-only registers are kept.
+- [x] ADVFUNC_CNTL and MEM_CNTL do not reset pitch and offset (the guide: "only mach8 will reset")
+- [x] 18811-1 clock table (appendix E)
+- [x] Linear aperture: MEM_CFG bits 0-1 (1MB with page bits 2-3, or 4MB), bits 8-14 location in MB.
+      POST puts it on the first 4MB boundary above the RAM (at most 124MB), not enabled; service 70h
+      AH=3 enables it with the size the setup chose (4MB).
+- [x] ROM services 64h/68h/6Ch/70h: x86 code that calls a callback for the register writes and then
+      does them with OUT (so that a VxD sees them), works in protected mode. CRT values from
+      appendix D (60Hz modes). Query: header 19h bytes, mode tables 20h bytes, as appendix B.
+- [x] ATI68875 registers behind EXT_GE_CONFIG bits 12-13, 8-bit DAC (bit 14) for 2EDh
+- [x] Hardware cursor in 8 bpp. Found with the driver: the offset counts 4 bytes, HORZ_CURSOR_POSN is
+      in pixels (the guide says 8 pixels), HORZ_CURSOR_OFFSET skips columns at the left but
+      VERT_CURSOR_OFFSET leaves out rows at the bottom (the driver's 32x32 cursor is in rows 0-31,
+      columns 32-63 with both set to 32)
+- [x] 32KB BIOS (like the Mach8, MACHW3V.386 clears up to C7FFFh); ROM header 42h = 11h, 44h bit 6 clear
+- [x] ATI's Mach32 BIOS as "vga bios rom image": the 64KB image is paged like the 28800's
+- [x] Tested: Windows 3.1 at 640x480, 800x600, 1024x768, 1280x1024 (Program Manager, Paintbrush,
+      full-screen MS-DOS prompt and back), also with Mach32_ISA.BIN. machine=svga_ati_mach8 with
+      MACHW3.DRV still runs.
+
+## Stage 2: 16 and 24 bpp
+
+- [ ] Display: EXT_GE_CONFIG pixel width (and the -6's separate display width, not on the -3),
+      16 bpp formats 555/565/655/664, 24 bpp in 3 or 4 bytes, RGB/BGR. M_LIN15/16/24/32 from
+      DetermineMode_ATI while the accelerator is shown; the cursor in those modes (CURSOR_COLOR_0/1 =
+      blue, EXT_CURSOR_COLOR_0/1 = green, red)
+- [ ] Drawing engine with 16-bit pixels (vga_mach8.cpp extended engine and the 8514/A engine in
+      vga_xga.cpp, which keeps one byte per pixel for the Mach8): colors, masks, DP_CONFIG DATA_WIDTH
+      and LSB_FIRST, the three compare functions of DEST_CMP_FN. 24 bpp drawing: the driver draws with
+      8 bpp at 3 times the width (to check)
+- [ ] Then the Query DAC support byte (18h) and the mode tables' maximum depth: now 10h (a reserved bit,
+      so that the driver does not take 16 and 24 bpp from the DAC type) and 8
+
+## Later
+
+- [ ] MEM_BNDRY write protection (VGA below, accelerator above the boundary; not for the aperture)
+- [ ] VGA side: 6-bit banks through ATI2E (AEh) for the whole 4MB, ADh display start bits 18-19,
+      the other chapter 6 differences from the 28800 (B6h, B0h, programmable 1CEh through 3CEh 50h/51h)
+- [ ] 4 bpp accelerator modes (also missing on the Mach8)
+- [ ] Overscan (HORZ/VERT_OVERSCAN, OVERSCAN_COLOR)
+- [ ] The Mach32 EEPROM layout (appendix C, 128 words; the emulation has the 28800's 64)
+- [ ] ATI68800-6/AX features (memory mapped registers, CHIP_ID, block write) if a machine type for it
+      is wanted

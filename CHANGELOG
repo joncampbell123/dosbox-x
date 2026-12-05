@@ -1,4 +1,13 @@
 Next version:
+  - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
+    compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
+    and the accelerator. Mach32 configuration registers, linear memory aperture
+    (MEM_CFG), hardware cursor, ATI68875 DAC registers, and the ROM BIOS services
+    at C000:0064h-0070h (Load Shadow Set, Set Mode, Query, accelerator services),
+    usable from protected mode. ATI's Windows 3.1 Mach32 driver (31MACH.DRV) runs
+    at 640x480 to 1280x1024 with 256 colors, also with ATI's Mach32 BIOS as
+    "vga bios rom image" (its 64KB ROM is paged like the 28800's). 16 and 24 bpp
+    are not done yet.
   - [AI] IBM PC: cooked CON output expands TAB from the DOS kernel's column count
     like MS-DOS (not from the cursor), and TAB through INT 29h, raw mode or
     INT 21h AH=06h is shown as a character, as MS-DOS 5.0 does.
