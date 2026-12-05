@@ -264,6 +264,13 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       in 16 colors on the PCI card and on the ISA 68800-6 (Paintbrush); the ISA 68800-3 still gets error
       99, as the driver intends for it. Windows 95 and Windows 3.1 at 800x600x16 on the PCI card as before;
       M6 (revision 50h on PCI, 2 / 0 on ISA) and the Query dump.
-      Not done: an interlaced 1280x1024 for the 68800-3 (needs DISP_CNTL interlace in the display, see the
-      overscan item). The 4 bpp accelerator mode is still logged as M_LIN8: M_LIN4 is planar VGA memory in
+      The 68800-3 now has an interlaced 1280x1024, see the next item. The 4 bpp accelerator mode is still logged as M_LIN8: M_LIN4 is planar VGA memory in
       DOSBox-X, its memory handlers do not fit the Mach32's packed 4 bpp.
+- [x] 1280x1024 87Hz interlaced for the 68800-3 in DOSBox-X's own BIOS (Query, Load Shadow Set): the
+      guide's table D-18 (H_TOTAL C7h, H_DISP 9Fh, H_SYNC_STRT A9h, H_SYNC_WID 0Ah, V_TOTAL 8F8h, V_DISP
+      7FFh, V_SYNC_STRT 861h, V_SYNC_WID 0Ah, DISP_CNTL 33h, CLOCK_SEL 2Ch = 80MHz), Mach32_Mode(3). The
+      68800-6 and the PCI card keep the 60Hz non-interlaced mode. The display needed no change: the
+      vertical registers count the lines of the frame (V_DISP gives 1024), it shows both fields as one
+      frame, 1149 lines at 50kHz (logged as 43.52Hz, the frame rate; 87Hz fields). Tested: Windows 3.1 on
+      the ISA 68800-3 at 1280x1024 in 16 colors (no more MACHW3-99) and 256 colors, Paintbrush; Query
+      entries on the -3 (interlaced), -6 and PCI (not); M6 on -3/-6, M7 picture identical.
