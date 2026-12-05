@@ -1538,6 +1538,35 @@ static Bitu DOS_21Handler(void) {
                 std::array<uint8_t, 256> tab_width = {};
                 if (!free) break;
                 free--;
+                /* PC-98: a stored ESC (template command ESC R) is shown as ^[ like the other control codes */
+                auto LineHat = [](uint8_t b) { return CheckHat(b) || (IS_PC98_ARCH && b == 0x1B); };
+                /* PC-98 MS-DOS template editing: the buffer contents are the template when the byte
+                 * after them is CR. tpos is the template position, insert is the INS mode. */
+                std::array<uint8_t, 256> tmpl = {};
+                unsigned int tlen = 0, tpos = 0;
+                bool insert = false;
+                if (IS_PC98_ARCH) {
+                    tlen = mem_readb(data+1);
+                    if (tlen > free || mem_readb(data+2+tlen) != 13) tlen = 0;
+                    for (unsigned int i=0;i < tlen;i++) tmpl[i] = mem_readb(data+2+i);
+                }
+                /* echo and store one character copied from the template */
+                auto CopyChar = [&](uint8_t ch) {
+                    if (ch == '\t') {
+                        uint8_t page = real_readb(BIOSMEM_SEG, BIOSMEM_CURRENT_PAGE);
+                        tab_width[read] = (uint8_t)(8 - (CURSOR_POS_COL(page) & 7));
+                    }
+                    if (LineHat(ch)) {
+                        uint8_t hat = '^';
+                        DOS_WriteFile(STDOUT,&hat,&n);
+                        hat = (uint8_t)(ch + 0x40u);
+                        DOS_WriteFile(STDOUT,&hat,&n);
+                    }
+                    else
+                        DOS_WriteFile(STDOUT,&ch,&n);
+                    mem_writeb(data+read+2,ch);
+                    read++;
+                };
                 for(;;) {
                     if (!DOS_BreakTest()) return CBRET_NONE;
                     DOS_ReadFile(STDIN,&c,&n);
@@ -1551,26 +1580,76 @@ static Bitu DOS_21Handler(void) {
                         continue;
                     }
                     if (IS_PC98_ARCH) {
-                        /* PC-98 MS-DOS line editing: ^F is ignored, DEL deletes like BS, ESC starts a
-                         * two-byte template command (not emulated, both bytes are dropped), ^U and ^W
-                         * erase the line, ^X cancels it with "\" and a new line */
+                        /* PC-98 MS-DOS line editing: ^F is ignored, DEL deletes like BS, ^U and ^W
+                         * erase the line, ^X cancels it with "\" and a new line. ESC and a letter are
+                         * template commands; the function keys send them (F1 = ESC S and so on). */
                         if (c == 0x06) continue;
                         if (c == 0x7F) c = 8;
+                        bool new_template = false;
                         if (c == 0x1B) {
-                            DOS_ReadFile(STDIN,&c,&n);
-                            continue;
+                            uint8_t cmd = 0, ch = 0;
+                            DOS_ReadFile(STDIN,&cmd,&n);
+                            if (cmd == 'S') { /* copy one character */
+                                if (tpos < tlen && read < free) CopyChar(tmpl[tpos++]);
+                                continue;
+                            }
+                            else if (cmd == 'U') { /* copy the rest */
+                                while (tpos < tlen && read < free) CopyChar(tmpl[tpos++]);
+                                continue;
+                            }
+                            else if (cmd == 'T' || cmd == 'W') { /* copy or skip up to a character */
+                                DOS_ReadFile(STDIN,&ch,&n);
+                                unsigned int j = tpos + 1;
+                                while (j < tlen && tmpl[j] != ch) j++;
+                                if (j < tlen) {
+                                    if (cmd == 'W') tpos = j;
+                                    else while (tpos < j && read < free) CopyChar(tmpl[tpos++]);
+                                }
+                                continue;
+                            }
+                            else if (cmd == 'V') { /* skip one character */
+                                if (tpos < tlen) tpos++;
+                                continue;
+                            }
+                            else if (cmd == 'P') { /* INS: insert mode on/off */
+                                insert = !insert;
+                                continue;
+                            }
+                            else if (cmd == 'Q') { /* REP: insert mode off */
+                                insert = false;
+                                continue;
+                            }
+                            else if (cmd == 'Z') { /* ^Z, stored like a typed character */
+                                c = 0x1A;
+                            }
+                            else if (cmd == 'R') { /* ESC itself, stored like a typed character */
+                                c = 0x1B;
+                            }
+                            else if (cmd == 'E') { /* VOID: cancel the line like ^X */
+                                c = 0x18;
+                            }
+                            else if (cmd == 'J') { /* NWL: the line so far becomes the template */
+                                tlen = read;
+                                for (unsigned int i=0;i < tlen;i++) tmpl[i] = mem_readb(data+2+i);
+                                new_template = true;
+                                c = 0x18;
+                            }
+                            else {
+                                continue; /* other letters do nothing */
+                            }
                         }
                         if (c == 0x15 || c == 0x17 || c == 0x18) {
+                            tpos = 0;
                             if (c == 0x18) {
                                 uint8_t page = real_readb(BIOSMEM_SEG, BIOSMEM_CURRENT_PAGE);
                                 const uint8_t endcol = CURSOR_POS_COL(page);
                                 unsigned int width = 0;
                                 for (uint8_t pos = 0;pos < read;pos++) {
                                     const uint8_t b = mem_readb(data + pos + 2);
-                                    width += (b == '\t') ? tab_width[pos] : (CheckHat(b) ? 2u : 1u);
+                                    width += (b == '\t') ? tab_width[pos] : (LineHat(b) ? 2u : 1u);
                                 }
                                 const unsigned int startcol = (endcol >= width) ? (endcol - width) : 0;
-                                c = '\\'; DOS_WriteFile(STDOUT,&c,&n);
+                                c = new_template ? '@' : '\\'; DOS_WriteFile(STDOUT,&c,&n);
                                 c = 13;   DOS_WriteFile(STDOUT,&c,&n);
                                 c = 10;   DOS_WriteFile(STDOUT,&c,&n);
                                 for (unsigned int i=0;i < startcol;i++) { c = ' '; DOS_WriteFile(STDOUT,&c,&n); }
@@ -1578,7 +1657,7 @@ static Bitu DOS_21Handler(void) {
                             else {
                                 while (read != 0) {
                                     const uint8_t b = mem_readb(data + read + 1);
-                                    unsigned int w = (b == '\t') ? tab_width[read - 1] : (CheckHat(b) ? 2u : 1u);
+                                    unsigned int w = (b == '\t') ? tab_width[read - 1] : (LineHat(b) ? 2u : 1u);
                                     while (w-- > 0) {
                                         c = 8;   DOS_WriteFile(STDOUT,&c,&n);
                                         c = ' '; DOS_WriteFile(STDOUT,&c,&n);
@@ -1592,6 +1671,7 @@ static Bitu DOS_21Handler(void) {
                         }
                     }
                     if (c == 8) {           // Backspace
+                        if (read && tpos) tpos--;
                         if (read) { //Something to backspace.
                             if (mem_readb(data + read + 1) == '\t') {
                                 for (auto width = tab_width[read - 1]; width > 0; width--) {
@@ -1617,7 +1697,7 @@ static Bitu DOS_21Handler(void) {
 #else
                                     if(IS_JEGA_ARCH || IS_DOSV || IS_PC98_ARCH) {
 #endif
-                                        if(CheckHat(c)) {
+                                        if(LineHat(c)) {
                                             flag = 2;
                                         }
                                     }
@@ -1676,7 +1756,7 @@ static Bitu DOS_21Handler(void) {
                         // Save the expanded width; after echoing, the cursor is at a tab stop.
                         tab_width[read] = (uint8_t)(8 - (CURSOR_POS_COL(page) & 7));
                     }
-                    if (IS_PC98_ARCH && CheckHat(c)) { /* echoed as ^ and a character */
+                    if (IS_PC98_ARCH && LineHat(c)) { /* echoed as ^ and a character */
                         uint8_t hat = '^';
                         DOS_WriteFile(STDOUT,&hat,&n);
                         hat = (uint8_t)(c + 0x40u);
@@ -1688,6 +1768,7 @@ static Bitu DOS_21Handler(void) {
                     if (c==13) 
                         break;
                     read++;
+                    if (!insert && tpos < tlen) tpos++;
                 }
                 mem_writeb(data+1,read);
                 break;
