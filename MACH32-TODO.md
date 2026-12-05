@@ -81,7 +81,15 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
 
 ## Later
 
-- [ ] MEM_BNDRY write protection (VGA below, accelerator above the boundary; not for the aperture)
+- [x] MEM_BNDRY write protection (VGA below, accelerator above the boundary; not for the aperture).
+      Accelerator: both engines drop pixel writes below the boundary (mach32_accel_write_low). VGA:
+      while the boundary is enabled, VGA_SetupHandlers puts VGA_Mach32Boundary_Handler in front of
+      the VGA's handler (map, chained or planar, to know where a write lands in the memory); other
+      cards and the Mach32 without a boundary keep their handlers. Reads are not limited. An access
+      is checked by its first byte. Test: M32BN (scratch, Open Watcom): mode 62h banks below/above
+      256KB (also a word write), 13h and 12h with boundary 0, 8514/A and extended rectangle fills
+      through the 640x480 accelerator mode with GE_OFFSET 0, checked through the aperture, aperture
+      writes below the boundary; 15/15 pass.
 - [ ] VGA side: 6-bit banks through ATI2E (AEh) for the whole 4MB, ADh display start bits 18-19,
       the other chapter 6 differences from the 28800 (B6h, B0h, programmable 1CEh through 3CEh 50h/51h)
 - [ ] 4 bpp accelerator modes (also missing on the Mach8)
