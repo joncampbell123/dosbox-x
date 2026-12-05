@@ -161,6 +161,10 @@ struct ATIState {
 	uint8_t			index;
 	uint8_t			ext[0x40];          /* extended registers, index 80h-BFh */
 	ATIEEPROM		eeprom;
+	/* Mach32: I/O address of the extended registers and the index offset (bits 6-7 of the index), set through 3CEh
+	 * indexes 50h and 51h. 1CEh and 2 (index 80h-BFh) on the other cards. */
+	uint16_t		ext_port;
+	uint8_t			ext_offset;
 };
 
 static ATIState ati_state;
@@ -399,7 +403,14 @@ static void ATI_UpdateDisplayStart(void) {
 		hi = ((Bitu)(ATIReg(0xB0) & 0x40u) << 10u) | ((Bitu)(ATIReg(0xA3) & 0x10u) << 13u);
 	else /* B0h bits 6-7 are display start address bits 16-17 */
 		hi = (Bitu)(ATIReg(0xB0) & 0xC0u) << 10u;
+	if (atiCard == ATI_Mach32) /* ADh bits 2-3: bits 18-19 (Mach32 register guide, ATI2D) */
+		hi |= (Bitu)(ATIReg(0xAD) & 0x0Cu) << 16u;
 	vga.config.display_start = (vga.config.display_start & 0xFFFFu) | hi;
+
+	/* Mach32: the cursor address bits 16-19, B0h bit 2, A3h bit 3, ADh bits 0-1 */
+	if (atiCard == ATI_Mach32)
+		vga.config.cursor_start = (vga.config.cursor_start & 0xFFFFu) | ((Bitu)(ATIReg(0xB0) & 0x04u) << 14u) |
+			((Bitu)(ATIReg(0xA3) & 0x08u) << 14u) | ((Bitu)(ATIReg(0xAD) & 0x03u) << 18u);
 }
 
 static void ATI_UpdateBank(void) {
@@ -412,6 +423,14 @@ static void ATI_UpdateBank(void) {
 	else {
 		/* B2h bits 1-4: single 64KB bank for read and write */
 		vga.svga.bank_read = vga.svga.bank_write = (uint8_t)((b2 >> 1u) & 0x0Fu);
+	}
+	/* Mach32: 6-bit pages for its 4MB, AEh bits 0-1 are write page bits 4-5 and bits 2-3 read page bits 4-5 (with
+	 * single paging, BEh bit 3 clear, the write page is used for both) */
+	if (atiCard == ATI_Mach32) {
+		const uint8_t ae = ATIReg(0xAE);
+		vga.svga.bank_write = (uint8_t)(vga.svga.bank_write | ((ae & 0x03u) << 4u));
+		if (ATIReg(0xBE) & 0x08u) vga.svga.bank_read = (uint8_t)(vga.svga.bank_read | ((ae & 0x0Cu) << 2u));
+		else vga.svga.bank_read = vga.svga.bank_write;
 	}
 	vga.svga.bank_size = 0x10000;
 	VGA_SetupHandlers();
@@ -666,8 +685,16 @@ void ATIExtIndex_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 	ati_state.index = (uint8_t)val;
 }
 
+/* the register an index selects: bits 0-5 the register, bits 6-7 the index offset, which is 2 (80h-BFh) except on a
+ * Mach32 that was set up otherwise. Anything else gives 00h, outside of the registers. */
+static uint8_t ATI_ExtIndex(void) {
+	const uint8_t i = ati_state.index;
+	if ((i >> 6u) != (ati_state.ext_offset & 3u)) return 0x00;
+	return (uint8_t)(0x80u | (i & 0x3Fu));
+}
+
 Bitu ATIExtData_Read(Bitu /*port*/, Bitu /*len*/) {
-	const uint8_t idx = ati_state.index;
+	const uint8_t idx = ATI_ExtIndex();
 
 	if (idx < 0x80u || idx > 0xBFu) {
 		LOG(LOG_VGAMISC,LOG_NORMAL)("ATI: read from unknown extended register index %02x",idx);
@@ -685,7 +712,7 @@ Bitu ATIExtData_Read(Bitu /*port*/, Bitu /*len*/) {
 }
 
 void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
-	const uint8_t idx = ati_state.index;
+	const uint8_t idx = ATI_ExtIndex();
 
 	if (idx < 0x80u || idx > 0xBFu) {
 		LOG(LOG_VGAMISC,LOG_NORMAL)("ATI: write to unknown extended register index %02x val %02x",idx,(unsigned int)val);
@@ -713,6 +740,9 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 		case 0xA3:
 			if (ati28800) ATI_UpdateDisplayStart();
 			break;
+		case 0xAE: /* Mach32: page bits 4-5 */
+			if (atiCard == ATI_Mach32) ATI_UpdateBank();
+			break;
 		case 0xA4:
 		case 0xA5:
 			if (ati28800 && old != val) ATI_UpdateROMPages();
@@ -739,6 +769,7 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 			break;
 		case 0xAD:
 			if (atiCard == ATI_VGAWonderXL24 && ((old ^ val) & 0x0Fu)) VGA_StartResize();
+			if (atiCard == ATI_Mach32) ATI_UpdateDisplayStart(); /* start and cursor address bits 18-19 */
 			break;
 		default:
 			break;
@@ -1038,6 +1069,8 @@ RealPt ATI_GetModeTable(Bitu mode) {
 
 static void ATI_InitState(void) {
 	memset(&ati_state,0,sizeof(ati_state));
+	ati_state.ext_port = 0x1CE;
+	ati_state.ext_offset = 2;
 
 	/* EEPROM: erased, apart from the setup words below */
 	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0xFFFF;
@@ -1076,11 +1109,43 @@ void ATI_EEPROM_SetWord(unsigned int addr,uint16_t v) {
 	ATI_EEPROM_Save();
 }
 
+static uint16_t ati_io_port = 0; /* where the handlers are */
+
 static void ATI_RegisterIO(void) {
-	IO_RegisterWriteHandler(0x1ce,&ATIExtIndex_Write,IO_MB);
-	IO_RegisterReadHandler(0x1ce,&ATIExtIndex_Read,IO_MB);
-	IO_RegisterWriteHandler(0x1cf,&ATIExtData_Write,IO_MB);
-	IO_RegisterReadHandler(0x1cf,&ATIExtData_Read,IO_MB);
+	if (ati_io_port != 0) {
+		IO_FreeWriteHandler(ati_io_port,IO_MB,2);
+		IO_FreeReadHandler(ati_io_port,IO_MB,2);
+	}
+	ati_io_port = ati_state.ext_port;
+	IO_RegisterWriteHandler(ati_io_port,&ATIExtIndex_Write,IO_MB);
+	IO_RegisterReadHandler(ati_io_port,&ATIExtIndex_Read,IO_MB);
+	IO_RegisterWriteHandler(ati_io_port+1u,&ATIExtData_Write,IO_MB);
+	IO_RegisterReadHandler(ati_io_port+1u,&ATIExtData_Read,IO_MB);
+}
+
+/* Mach32: 3CEh index 50h (I/O address bits 0-7) and 51h (bits 8-11 in bits 0-3, the index offset in bits 6-7) move
+ * the extended registers (Mach32 register guide, chapter 6). Write only. The ATI BIOS writes CEh and 81h at POST,
+ * which is where they are after a reset here. */
+static uint8_t ati_gc50 = 0xCE,ati_gc51 = 0x81;
+
+static void ATI_GfxWrite(Bitu reg,Bitu val,Bitu /*iolen*/) {
+	if (reg == 0x50u) ati_gc50 = (uint8_t)val;
+	else if (reg == 0x51u) ati_gc51 = (uint8_t)val;
+	else {
+		LOG(LOG_VGAMISC,LOG_NORMAL)("ATI: write to unknown graphics controller index %02x val %02x",(unsigned int)reg,(unsigned int)val);
+		return;
+	}
+	const uint16_t port = (uint16_t)(ati_gc50 | ((ati_gc51 & 0x0Fu) << 8u));
+	ati_state.ext_offset = (uint8_t)(ati_gc51 >> 6u);
+	if (port != ati_state.ext_port && (port & 1u) == 0 && port != 0) { /* an even address, the data port follows */
+		ati_state.ext_port = port;
+		ATI_RegisterIO();
+	}
+}
+
+static Bitu ATI_GfxRead(Bitu reg,Bitu /*iolen*/) {
+	LOG(LOG_VGAMISC,LOG_NORMAL)("ATI: read from unknown graphics controller index %02x",(unsigned int)reg);
+	return 0xFF;
 }
 
 /* machine=svga_ati_egavgawonder without the ATI ROM BIOS: DOSBox-X's EGA emulation, plus the extended
@@ -1153,6 +1218,11 @@ void SVGA_Setup_ATI(void) {
 	svga.get_clock = &GetClock_ATI;
 	svga.set_clock = &SetClock_ATI;
 	svga.accepts_mode = &AcceptsMode_ATI;
+	if (atiCard == ATI_Mach32) {
+		svga.write_p3cf = &ATI_GfxWrite;
+		svga.read_p3cf = &ATI_GfxRead;
+		svga.gfx_index8 = true; /* 50h and 51h */
+	}
 
 	extern bool vga_enable_3C6_ramdac;
 	/* The VGA Wonder XL BIOS programs the Sierra command register (80h for mode 72h). The XL24 BIOS does not
@@ -1180,4 +1250,7 @@ void POD_Load_VGA_ATI( std::istream& stream )
 {
 	if (svgaCard != SVGA_ATI && !ati_ega_only) return;
 	READ_POD( &ati_state, ati_state );
+	if (ati_state.ext_port != ati_io_port) ATI_RegisterIO();
+	ati_gc50 = (uint8_t)ati_state.ext_port;
+	ati_gc51 = (uint8_t)(((ati_state.ext_port >> 8u) & 0x0Fu) | ((ati_state.ext_offset & 3u) << 6u));
 }
