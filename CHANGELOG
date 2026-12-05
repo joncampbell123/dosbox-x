@@ -35,6 +35,10 @@ Next version:
     PCI (mach32)". The BIOS services at C000:0064h-0070h no longer use 512
     bytes of the caller's stack, which corrupted memory when Windows 95's
     ATI.VXD set a mode (restart, display settings change).
+  - [AI] ATI Mach32: the PCI card has the ATI68860 DAC, so ATI's BIOS finds 4MB
+    and offers 1024x768 in 24 bpp. ATI's PCI BIOS ROMs run. Byte writes to the
+    high byte of accelerator registers no longer clear the low byte (ATI's
+    BIOS lost the memory size in MISC_OPTIONS).
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

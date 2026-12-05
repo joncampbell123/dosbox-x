@@ -222,6 +222,34 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       - Tested: Windows 95 (~/emu/win95, copy) finds the card by itself and installs atim32.drv /
         ati.vxd; after removing the Standard VGA entry the ATI driver runs (M_LIN8), restarts cleanly,
         changes to 800x600 without a restart, and High Color (16 bit) after a restart (M_LIN15). DOS
-        tests M7, M9, EE pass. Not tested: Windows 3.1's 31MACH.DRV with the PCI card (the win311
-        install no longer has it), ATI's PCI BIOS ROMs (MACH32PCI.BIN, intelopt_00000.rom), and the
-        ATI68860 DAC that 86Box ties to the PCI card.
+        tests M7, M9, EE pass. The open points of this item are done in the next one.
+- [x] The PCI card's open points: 31MACH.DRV, ATI's PCI BIOS ROMs and the ATI68860.
+      - Windows 3.1 with 31MACH.DRV on the PCI card: 800x600x16 (the win311 SYSTEM.INI), 1024x768x16,
+        800x600x24; Paintbrush, full-screen MS-DOS prompt and back. 1024x768x24 stops with "Error
+        MACHW3-600" with DOSBox-X's BIOS and with ATI's PCI BIOS alike: the driver does not offer it.
+      - ATI's PCI BIOS (MACH32PCI.BIN 1993/10/13, intelopt_00000.rom 1994/3/17, both 32KB, PCIR for
+        1002:4158, class 030000h) runs as "vga bios rom image": its Query reports bus type 7 (byte 0Eh),
+        the aperture at the BAR (14h-15h) and aperture configuration 2, as the emulation chose them.
+      - Fixed: a byte write to the odd port of a Mach8/Mach32 register (Mach8_WriteHi) took 0 as the
+        low byte for most registers. intelopt writes F0h to 36EFh after its memory probe, which cleared
+        the memory size in MISC_OPTIONS bits 2-3: its Query reported 512KB. Mach8_WriteHi now keeps the
+        low byte of every register written there (8514/A CRTC, ROM_PAGE_SEL, ADVFUNC_CNTL, CRT pitch and
+        offset, GE offset and pitch, the lock, SHADOW_SET, MISC_OPTIONS, LOCAL_CNTL).
+      - ATI68860 (DAC type 5): ATI's PCI BIOS (read in MACH32PCI.BIN at 78B2h) sizes the memory with
+        64KB pattern tests at the top of 4MB, 2MB, 1MB, and tries 4MB only if CONFIG_STATUS_1 bits 9-11
+        (the DAC type; the guide p. 9-65 has MEM_TYPE in bits 4-6) read 5, the ATI68860, which needs the
+        68800AX. So with the ATI68875 its Query says 2MB on a 4MB card (Mach32_ISA.BIN too). The PCI
+        card now has the ATI68860 as in 86Box (Mach32_DACType): CONFIG_STATUS_1, Query byte 0Ch, service
+        70h AL=2 CH, EEPROM word 7Eh. The ISA card keeps the ATI68875. Programming (guide appendix F):
+        RS3:2 through EXT_GE_CONFIG bits 12-13 as with the ATI68875, the Graphics Mode Register GMR
+        (20h-23h for 555/565/655/664, 40h/41h 24 bpp RGB/BGR, 60h/61h 32 bpp), then EXT_GE_CONFIG with
+        the same format, which the display follows; the DAC's registers are kept, not interpreted.
+        DOSBox-X's own BIOS offers 1024x768 in 24 bpp with the ATI68860, as ATI's PCI BIOS does
+        (max_depth_68860). Now both PCI BIOSes report 4MB and 1024x768 up to 24 bpp.
+      - Tests: M9 Query with the own BIOS and both PCI ROMs (4MB, DAC 5), Mach32_ISA.BIN on ISA
+        unchanged (2MB, DAC 2); M32EE (word 7Eh against the DAC type of CONFIG_STATUS_1) on PCI with the
+        own BIOS and MACH32PCI.BIN and on ISA; M6 on PCI (the AX's CHIP_ID 0017h, revision 0, the
+        memory mapped registers at the BAR) and on ISA (-3 and -6); M7. Windows 95: True Color (24 bit,
+        M_LIN24) after a restart with the ATI68860.
+      - Not done: the ATI68860's own registers (GMR, OUTPUT_CLK_SEL, MUX control) are not used for the
+        display; a driver that sets GMR without the matching EXT_GE_CONFIG would show the wrong format.
