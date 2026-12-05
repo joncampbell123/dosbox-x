@@ -7621,7 +7621,8 @@ void VGA_ActivateHardwareCursor(void) {
 
 	/* ATI Mach8/Mach32 display: line functions with the Mach32 formats and cursor */
 	if (Mach8_DisplayActive()) {
-		if (vga.mode == M_LIN32) VGA_DrawLine = VGA_Draw_Mach32_HighColor_Line;
+		if (vga.mode == M_LIN15 || vga.mode == M_LIN16 || vga.mode == M_LIN24 || vga.mode == M_LIN32)
+			VGA_DrawLine = VGA_Draw_Mach32_HighColor_Line;
 		else VGA_DrawLine = Mach32_Packed4Display() ? VGA_Draw_Mach32_LIN4_Line : VGA_Draw_Mach32_LIN8_Line;
 		return;
 	}
@@ -8379,6 +8380,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 			bpp = 8;
 			break;
 	}
+	if (Mach8_DisplayActive() && bpp != 8) bpp = 32; /* the Mach32 line function draws 15/16/24 bpp into 32 bpp */
 	vga.draw.linear_base = vga.mem.linear;
 	vga.draw.linear_mask = vga.mem.memmask;
 	{
@@ -8516,7 +8518,8 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 				break;
 			case M_LIN15:
 			case M_LIN16:
-				pix_per_char = 4; // 15/16 bpp modes double the horizontal values
+				/* 15/16 bpp modes double the horizontal values, not the Mach32's (8 pixels in every depth) */
+				if (!Mach8_DisplayActive()) pix_per_char = 4;
 				VGA_ActivateHardwareCursor();
 				break;
 			case M_PACKED4:

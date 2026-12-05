@@ -497,10 +497,16 @@ void DetermineMode_ATI(void) {
 	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u) || ATI_WidePlanar());
 
 	/* ATI Mach8 (Graphics Ultra): the monitor shows the Mach8, 8 bits per pixel from its own memory. The Mach32 also
-	 * shows 16 and 24 bpp, drawn as M_LIN32 by a line function of its own that knows the formats (vga_draw.cpp). */
+	 * shows 16 bpp (M_LIN15 for 555, M_LIN16 for 565, 655 and 664) and 24 bpp (M_LIN24 in 3 bytes, M_LIN32 in 4), all
+	 * drawn into 32 bpp by a line function of its own that knows the formats (vga_draw.cpp). */
 	if (Mach8_DisplayActive()) {
-		uint16_t ext_ge_config;
-		VGA_SetMode(Mach32_HighColorDisplay(ext_ge_config) ? M_LIN32 : M_LIN8);
+		uint16_t cfg;
+		VGAModes mode = M_LIN8;
+		if (Mach32_HighColorDisplay(cfg)) {
+			if (((cfg >> 4u) & 3u) == 2u) mode = (((cfg >> 6u) & 3u) == 0u) ? M_LIN15 : M_LIN16;
+			else mode = (cfg & 0x0200u) ? M_LIN32 : M_LIN24;
+		}
+		VGA_SetMode(mode);
 		VGA_SetupHandlers();
 		return;
 	}
