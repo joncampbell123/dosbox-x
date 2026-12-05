@@ -28,7 +28,7 @@
 #include "shiftjis.h"
 #include "callback.h"
 
-#define NUMBER_ANSI_DATA 10
+#define NUMBER_ANSI_DATA 21 /* PC-98 IO.SYS: 20 parameters (IBM PC: 10), plus one for the 20th ";" */
 
 extern bool inshell;
 extern bool DOS_BreakFlag;
@@ -121,12 +121,6 @@ private:
 	void ClearAnsi(void);
 	void Output(uint8_t chr);
 	uint8_t readcache;
-	/* PC-98 ESC [ ... p data key assignment: the key code and string, built from
-	 * decimal numbers and quoted strings separated by ';' */
-	std::vector<uint8_t> pc98_dkstr;
-	uint8_t pc98_dkquote = 0;           // quote character while inside a quoted string
-	unsigned int pc98_dknum = 0;
-	bool pc98_dknumvalid = false;
 	uint8_t pc98_kcode_first = 0;       // kanji code input mode: the first byte of the JIS code
 	bool lasthat;
 	struct ansi { /* should create a constructor, which would fill them with the appropriate values */
@@ -139,9 +133,11 @@ private:
         bool pc98lparen;    // PC-98 ESC ( ...      (one more character, ignored)
         uint8_t pc98prefix; // PC-98 ESC [ prefix character '>', '?' or '='
         uint8_t pc98bytes;  // PC-98 bytes after ESC [ (IO.SYS 0060:0128h ends the sequence when it wraps)
+        bool pc98quote;     // PC-98 inside a quoted string (IO.SYS 0060:012Ah = FFh)
+        uint8_t pc98under;  // PC-98 parameter slots the IO.SYS pointer is below the first one (after quotes)
 		bool enabled;
 		uint8_t attr;         // machine-specific
-		uint8_t data[NUMBER_ANSI_DATA];
+		uint16_t data[NUMBER_ANSI_DATA]; // words on PC-98 like IO.SYS, bytes on IBM PC
 		uint8_t numberofarg;
 		uint16_t nrows;
 		uint16_t ncols;
@@ -210,7 +206,8 @@ private:
         static const uint8_t alt_color[7] = { 1/*red*/, 4/*blue*/, 5/*magenta*/, 2/*green*/, 3/*yellow*/, 6/*cyan*/, 7/*white*/ };
         uint8_t a = 0x01,mask = 0xFF;
 
-        for (unsigned int i=0;i <= ansi.numberofarg && i < NUMBER_ANSI_DATA;i++) {
+        /* no parameters at all when the IO.SYS pointer is below the first slot (after a quote) */
+        for (unsigned int i=0;ansi.pc98under == 0 && i <= ansi.numberofarg && i < NUMBER_ANSI_DATA;i++) {
             const unsigned int v = ansi.data[i];
             unsigned int color = 0;
             uint8_t bits = 0;
@@ -510,7 +507,7 @@ private:
     // ESC [ A
     void ESC_BRACKET_A(void) {
         uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
-        uint8_t tempdata;
+        unsigned int tempdata;
         uint8_t col,row;
 
         col=CURSOR_POS_COL(page) ;
@@ -525,7 +522,7 @@ private:
     // ESC [ B
     void ESC_BRACKET_B(void) {
         uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
-        uint8_t tempdata;
+        unsigned int tempdata;
         uint8_t col,row;
 
         col=CURSOR_POS_COL(page) ;
@@ -543,7 +540,7 @@ private:
     // ESC [ C
     void ESC_BRACKET_C(void) {
         uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
-        uint8_t tempdata;
+        unsigned int tempdata;
         uint8_t col,row;
 
         col=CURSOR_POS_COL(page);
@@ -565,7 +562,7 @@ private:
     // ESC [ D
     void ESC_BRACKET_D(void) {
         uint8_t page=real_readb(BIOSMEM_SEG,BIOSMEM_CURRENT_PAGE);
-        uint8_t tempdata;
+        unsigned int tempdata;
         uint8_t col,row;
 
         col=CURSOR_POS_COL(page);
@@ -640,7 +637,12 @@ private:
             ansi.ncols = real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS);
             ansi.nrows = IS_EGAVGA_ARCH ? (real_readb(BIOSMEM_SEG,BIOSMEM_NB_ROWS) + 1) : 25;
         }
-        INT10_ScrollWindow(row,0,ansi.nrows-1,ansi.ncols-1,ansi.data[0]? ansi.data[0] : 1,ansi.attr,0xFF);
+        if (IS_PC98_ARCH) { /* the count is a word: more lines than the screen has clear the rest */
+            const unsigned int lines = std::min<unsigned int>(ansi.data[0] ? ansi.data[0] : 1u,ansi.nrows);
+            INT10_ScrollWindow(row,0,ansi.nrows-1,ansi.ncols-1,(int8_t)lines,ansi.attr,0xFF);
+        }
+        else
+            INT10_ScrollWindow(row,0,ansi.nrows-1,ansi.ncols-1,ansi.data[0]? ansi.data[0] : 1,ansi.attr,0xFF);
         ClearAnsi();
         Real_INT10_SetCursorPos(row, 0, page);
     }
@@ -653,8 +655,13 @@ private:
             ansi.ncols = real_readw(BIOSMEM_SEG,BIOSMEM_NB_COLS);
             ansi.nrows = IS_EGAVGA_ARCH ? (real_readb(BIOSMEM_SEG,BIOSMEM_NB_ROWS) + 1) : 25;
         }
-        INT10_ScrollWindow(row,0,ansi.nrows-1,ansi.ncols-1,ansi.data[0]? -ansi.data[0] : -1,ansi.attr,0xFF);
-        PC98_ScrollDelay(false,ansi.data[0] ? ansi.data[0] : 1);
+        if (IS_PC98_ARCH) { /* the count is a word: more lines than the screen has clear the rest */
+            const unsigned int lines = std::min<unsigned int>(ansi.data[0] ? ansi.data[0] : 1u,ansi.nrows);
+            INT10_ScrollWindow(row,0,ansi.nrows-1,ansi.ncols-1,-(int8_t)lines,ansi.attr,0xFF);
+            PC98_ScrollDelay(false,lines);
+        }
+        else
+            INT10_ScrollWindow(row,0,ansi.nrows-1,ansi.ncols-1,ansi.data[0]? -ansi.data[0] : -1,ansi.attr,0xFF);
         ClearAnsi();
         Real_INT10_SetCursorPos(row, 0, page);
     }
@@ -1745,57 +1752,61 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
         const bool pc98_digit = IS_PC98_ARCH && !ansi.equcurp && data[count] < 0x3A && (data[count] & 0x0F) <= 9 &&
             data[count] != '"' && data[count] != '\'';
         bool pc98_keep_open = false;
-        uint8_t keep_data[NUMBER_ANSI_DATA],keep_numberofarg = 0,keep_prefix = 0;
+        uint16_t keep_data[NUMBER_ANSI_DATA];
+        uint8_t keep_numberofarg = 0,keep_prefix = 0,keep_under = 0;
         if (ansi.pc98rab) {
             const uint8_t c = data[count];
-            if (!(pc98_digit || c == ';' || c == 'h' || c == 'l' || c == 'H' || c == 'f' || c == 'L' ||
-                  c == '>' || c == '?' || c == '=' || c == 'n')) {
+            if (!(pc98_digit || c == ';' || c == '"' || c == '\'' || c == 'h' || c == 'l' || c == 'H' || c == 'f' ||
+                  c == 'L' || c == '>' || c == '?' || c == '=' || c == 'n')) {
                 pc98_keep_open = true;
                 memcpy(keep_data,ansi.data,sizeof(keep_data));
                 keep_numberofarg = ansi.numberofarg;
                 keep_prefix = ansi.pc98prefix;
+                keep_under = ansi.pc98under;
                 ansi.pc98rab = false;
                 ansi.pc98prefix = 0;
             }
         }
-        if (IS_PC98_ARCH && !ansi.equcurp && !ansi.pc98rab) {
+        /* PC-98 IO.SYS parameters: up to 20 words, ';' moves to the next one and the sequence ends
+         * with the 20th ';'. A quote toggles 0060:012Ah with FFh: without a prefix that starts or
+         * ends a quoted string, whose bytes (';' included, which leaves a zero) each go into the
+         * next parameter. Whenever the toggle leaves 012Ah non-zero (a quoted string starts, or
+         * any quote after a prefix), the pointer first steps back one parameter. */
+        bool pc98_param = false;
+        if (IS_PC98_ARCH && !ansi.equcurp) {
             const uint8_t c = data[count];
 
-            if (pc98_dkquote != 0) { /* inside a quoted string */
-                if (c == pc98_dkquote) pc98_dkquote = 0;
-                else if (pc98_dkstr.size() < 252) pc98_dkstr.push_back(c);
-                count++;
-                continue;
-            }
-            if (c == '"' || c == '\'') {
-                pc98_dkquote = c;
-                count++;
-                continue;
-            }
-            if (isdigit(c)) {
-                pc98_dknum = (pc98_dknum * 10u) + (unsigned int)(c - '0');
-                pc98_dknumvalid = true;
-            }
-            else if (c == ';' || c == 'p') {
-                if (pc98_dknumvalid && pc98_dkstr.size() < 252) pc98_dkstr.push_back((uint8_t)pc98_dknum);
-                pc98_dknum = 0;
-                pc98_dknumvalid = false;
-            }
-            if (c == 'p') { /* assign the string to the key (first byte), or remove the key if there is no string */
-                if (!pc98_dkstr.empty()) {
-                    uint8_t rec[256] = {0};
-
-                    rec[0] = (uint8_t)(pc98_dkstr.size() + 2);
-                    rec[1] = 0;
-                    for (size_t i=0;i < pc98_dkstr.size();i++) rec[2+i] = pc98_dkstr[i];
-                    PC98_DataKeyAdd(rec);
+            if (c == ';' || c == '"' || c == '\'' || ansi.pc98quote) {
+                pc98_param = true;
+                if (c == '"' || c == '\'') {
+                    bool step_back;
+                    if (ansi.pc98rab) { /* 012Ah becomes the prefix XOR FFh: no prefix matches any more */
+                        ansi.pc98prefix ^= 0x80;
+                        step_back = true;
+                    }
+                    else {
+                        ansi.pc98quote = !ansi.pc98quote;
+                        step_back = ansi.pc98quote;
+                    }
+                    if (step_back) {
+                        if (ansi.pc98under == 0 && ansi.numberofarg > 0) ansi.numberofarg--;
+                        else if (ansi.pc98under < 0xFF) ansi.pc98under++;
+                    }
                 }
-                ClearAnsi();
-                count++;
-                continue;
+                else { /* ';', or a byte of a quoted string */
+                    if (ansi.pc98under != 0) ansi.pc98under--;
+                    else ansi.numberofarg++;
+                    if (ansi.pc98under == 0 && ansi.numberofarg >= 20) /* more than 20 parameters */
+                        ClearAnsi();
+                    else if (c != ';' && ansi.pc98under == 0) /* IO.SYS stores the low byte only */
+                        ansi.data[ansi.numberofarg] = (uint16_t)((ansi.data[ansi.numberofarg] & 0xFF00u) | c);
+                }
             }
         }
-        if (ansi.equcurp) { /* proprietary ESC = Y X command */
+        if (pc98_param) {
+            /* done above */
+        }
+        else if (ansi.equcurp) { /* proprietary ESC = Y X command */
             ansi.data[ansi.numberofarg++] = data[count];
             if (ansi.numberofarg >= 2) {
                 ESC_EQU_cursor_pos(); /* clears ANSI state */
@@ -1803,10 +1814,15 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
         }
         else if (isdigit(data[count]) || pc98_digit) {
             assert(ansi.numberofarg < NUMBER_ANSI_DATA);
-            ansi.data[ansi.numberofarg]=10*ansi.data[ansi.numberofarg]+(data[count]&0x0F);
+            if (IS_PC98_ARCH) { /* a word; below the first parameter IO.SYS writes outside its buffer */
+                if (ansi.pc98under == 0)
+                    ansi.data[ansi.numberofarg] = (uint16_t)(10u*ansi.data[ansi.numberofarg]+(data[count]&0x0Fu));
+            }
+            else
+                ansi.data[ansi.numberofarg] = (uint8_t)(10u*ansi.data[ansi.numberofarg]+(data[count]&0x0Fu));
         }
-        else if (data[count] == ';') {
-            if ((ansi.numberofarg+1) < NUMBER_ANSI_DATA)
+        else if (data[count] == ';') { /* IBM PC (PC-98 is handled above): 10 parameters */
+            if ((ansi.numberofarg+1) < 10)
                 ansi.numberofarg++;
         }
         else if (ansi.pc98rab) {
@@ -1824,7 +1840,7 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                         /* 25 lines on a high resolution machine, which is not emulated: the sequence ends */
                         ClearAnsi();
                     }
-                    else if (ansi.numberofarg == 0 && ansi.data[0] == 6) { /* position report, sequence stays open */
+                    else if (ansi.numberofarg == 0 && ansi.pc98under == 0 && ansi.data[0] == 6) { /* position report, sequence stays open */
                         dev_con_pos = 0;
                         dev_con_max = sprintf((char*)dev_con_readbuf,"\x1B[%02d;%02dR",CURSOR_POS_ROW(page)+1,CURSOR_POS_COL(page)+(pc98_column_over ? 2 : 1));
                     }
@@ -1832,7 +1848,7 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                 case 'h': /* SET   MODE */
                 case 'l': /* RESET MODE */
                     /* IO.SYS acts on one parameter only. ESC [ = ... h/l does nothing. */
-                    if (ansi.numberofarg != 0) {
+                    if (ansi.numberofarg != 0 || ansi.pc98under != 0) {
                     }
                     else if (ansi.pc98prefix == '>') {
                         switch (ansi.data[0]) {
@@ -1871,8 +1887,8 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
         }
         else {
             bool ignored = false;
-            if (IS_PC98_ARCH && ansi.numberofarg != 0) {
-                /* IO.SYS ignores these with more than one parameter */
+            if (IS_PC98_ARCH && (ansi.numberofarg != 0 || ansi.pc98under != 0)) {
+                /* IO.SYS ignores these without exactly one parameter */
                 switch (data[count]) {
                     case 'A': case 'B': case 'C': case 'D': case 'J': case 'K':
                     case 'L': case 'M': case 'n': case 's': case 'u':
@@ -1986,7 +2002,10 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                         /* Two or more parameters: 0 and 1 both mean the first line or column, and
                          * the position stops at the last line of the scroll range and the last
                          * column. One parameter: 0 homes the cursor, other values do nothing. */
-                        if (ansi.numberofarg != 0) {
+                        if (ansi.pc98under != 0) {
+                            /* no parameters: nothing */
+                        }
+                        else if (ansi.numberofarg != 0) {
                             const unsigned int maxrow = real_readb(0x60,0x112);
                             const unsigned int maxcol = ansi.ncols - 1u;
                             unsigned int r = (ansi.data[0] > 1) ? (ansi.data[0] - 1u) : 0u;
@@ -2112,6 +2131,27 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
                     }
                     /* fall through */
                 case 'p':/* reassign keys (needs strings) */
+                    if (IS_PC98_ARCH) {
+                        /* data key: IO.SYS ignores the parameter count. The parameters up to the first
+                         * zero word after the first one give the bytes (low bytes of the words). A first
+                         * byte (key code) of 0 makes the second byte the other key byte of the record. */
+                        uint8_t b[NUMBER_ANSI_DATA],rec[NUMBER_ANSI_DATA+2];
+                        unsigned int nb = 1;
+
+                        while (nb < 20 && ansi.data[nb] != 0) nb++;
+                        for (unsigned int j=0;j < nb;j++) b[j] = (uint8_t)ansi.data[j];
+                        if (b[0] != 0) {
+                            rec[0] = (uint8_t)(nb + 2u); rec[1] = 0x00; rec[2] = b[0];
+                            for (unsigned int j=1;j < nb;j++) rec[2+j] = b[j];
+                        }
+                        else {
+                            rec[0] = (uint8_t)(nb + 1u); rec[1] = (nb > 1) ? b[1] : 0x00; rec[2] = 0x00;
+                            for (unsigned int j=2;j < nb;j++) rec[1+j] = b[j];
+                        }
+                        PC98_DataKeyAdd(rec);
+                        ClearAnsi();
+                        break;
+                    }
                     {
                         struct key_change key;
                         i = 0;
@@ -2151,6 +2191,7 @@ bool device_CON::Write(const uint8_t * data,uint16_t * size) {
             memcpy(ansi.data,keep_data,sizeof(keep_data));
             ansi.numberofarg = keep_numberofarg;
             ansi.pc98prefix = keep_prefix;
+            ansi.pc98under = keep_under;
             ansi.pc98bytes = bytes;
         }
         if (IS_PC98_ARCH && ansi.sci && !ansi.equcurp && ansi.pc98bytes >= 254) ClearAnsi();
@@ -2316,10 +2357,8 @@ void device_CON::ClearAnsi(void){
     ansi.pc98prefix = 0;
     ansi.pc98bytes = 0;
     ansi.equcurp=false;
-    pc98_dkstr.clear();
-    pc98_dkquote=0;
-    pc98_dknum=0;
-    pc98_dknumvalid=false;
+    ansi.pc98quote=false;
+    ansi.pc98under=0;
 	ansi.esc=false;
 	ansi.sci=false;
 	ansi.numberofarg=0;
