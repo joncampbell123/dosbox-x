@@ -26,6 +26,9 @@ Next version:
   - [AI] ATI Mach32: the Query's mode tables give the maximum pixel depth coded
     as ATI's BIOS does (0 = 8 bpp, 1 = 16, 2 = 24), so ATI's FlexDesk Control
     Panel offers 65K and 16.7M colors.
+  - [AI] ATI Mach32: 16 and 24 bpp accelerator modes are logged as M_LIN15 (555),
+    M_LIN16 (565, 655, 664), M_LIN24 or M_LIN32 (3 or 4 bytes), instead of
+    M_LIN32 for all of them.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

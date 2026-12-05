@@ -54,8 +54,10 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
 ## Stage 2: 16 and 24 bpp
 
 - [x] Display: EXT_GE_CONFIG pixel width, 16 bpp formats 555/565/655/664, 24 bpp in 3 or 4 bytes,
-      RGB/BGR. While the accelerator shows 16 or 24 bpp, vga.mode is M_LIN32 and a line function of
-      its own (vga_draw.cpp) converts every format to the 32 bpp output; CRT_PITCH counts 8 pixels in
+      RGB/BGR. While the accelerator shows 16 or 24 bpp, vga.mode is M_LIN15 (555), M_LIN16 (565, 655,
+      664), M_LIN24 (3 bytes) or M_LIN32 (4 bytes), as the log and the debug overlay show it (it was
+      M_LIN32 for all, so 65K colors logged as 32 bpp), and a line function of its own (vga_draw.cpp)
+      converts every format to the 32 bpp output; CRT_PITCH counts 8 pixels in
       every depth (an assumption, the guide does not say for 24 bpp). The cursor in those modes:
       CURSOR_COLOR_0/1 blue, EXT_CURSOR_COLOR_0/1 green and red, "invert" inverts R, G and B.
       BIOS 64h sets 4, 16 and 24 bpp (EXT_GE_CONFIG, 8-bit DAC for 16/24). Test: M32HC
