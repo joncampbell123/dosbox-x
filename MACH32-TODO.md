@@ -114,7 +114,19 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       back. 1280x1024 with 16 colors: 31MACH.DRV stops with "Error MACHW3-99" (no description),
       also with ATI's BIOS (Mach32_ISA.BIN), not looked into. The Mach8's 16 colors are the 8514/A
       planes (MACH8-TODO.md), it has no packed 4 bpp.
-- [ ] Overscan (HORZ/VERT_OVERSCAN, OVERSCAN_COLOR)
+- [x] Overscan (HORZ/VERT_OVERSCAN, OVERSCAN_COLOR): the four registers are in the CRTC sets (the
+      guide: all overscan registers are in the 640x480 and 1024x768 shadow sets), writes go to the
+      set SHADOW_SET selects, 8514 mode takes the shadow set's with LOCK_OVERSCAN (46EEh bit 6, only
+      the Mach32 keeps it). The frame gets the border around the display (left/right characters of
+      8 pixels, top/bottom lines), at most as much as the blanking time has (Mach8_GetTiming); the
+      Mach32 line functions (vga_draw.cpp, one routine for 4/8/16/24 bpp) draw it in
+      OVERSCAN_COLOR_8 through the palette in 4/8 bpp, OVERSCAN_RED/GREEN/BLUE_24 in 16/24 bpp.
+      Not done: H_SYNC_DELAY, OSCAN_INV, double scan/interlace line counts. Tested with 31MACH.DRV's
+      SYSTEM.INI [display] keys OVERSCAN_FLAG=1, OVERSCAN_LEFT/RIGHT/TOP/BOTTOM, OVERSCAN_COLOR8
+      (8 bpp) and OVERSCAN_RED24/GREEN24/BLUE24 (16 bpp): the driver writes the primary set in ATI
+      mode, the border is where and in the color set. Test M32OS (scratch): shadow set 1 with a
+      border in 8514 mode, gone with LOCK_OVERSCAN cleared. Without overscan the pictures are
+      unchanged (Paintbrush at 4, 8, 16 bpp and the Mach8 identical to before).
 - [ ] The Mach32 EEPROM layout (appendix C, 128 words; the emulation has the 28800's 64)
 - [ ] ATI68800-6/AX features (memory mapped registers, CHIP_ID, block write) if a machine type for it
       is wanted
