@@ -13,6 +13,8 @@ Next version:
     engine, BIOS service 64h and the Query.
   - [AI] ATI Mach32: overscan border (HORZ_OVERSCAN, VERT_OVERSCAN and the
     overscan colors), also from the shadow sets with LOCK_OVERSCAN.
+  - [AI] ATI Mach32: the setup EEPROM has 128 words in the Mach32 layout, the
+    BIOS takes the monitor alias and the aperture from it as ATI's does.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

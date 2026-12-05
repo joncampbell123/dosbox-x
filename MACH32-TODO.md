@@ -127,6 +127,21 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       mode, the border is where and in the color set. Test M32OS (scratch): shadow set 1 with a
       border in 8514 mode, gone with LOCK_OVERSCAN cleared. Without overscan the pictures are
       unchanged (Paintbrush at 4, 8, 16 bpp and the Mach8 identical to before).
-- [ ] The Mach32 EEPROM layout (appendix C, 128 words; the emulation has the 28800's 64)
+- [x] The Mach32 EEPROM (appendix C): 128 words with 8-bit addresses (a 93C56, address bit 7
+      ignored), sent straight by ATI's Mach32 BIOS through MISC_CNTL and through 1CEh B3h (read
+      command 1, 10, the word number; writes EWEN, ERASE, WRITE, EWDS). Default contents in the
+      appendix C layout as DOSBox-X's own POST sets the card up: word 0 0001h, word 2 0910h (VGA
+      color, 400-line text), word 5 000Ah (ALIAS_ENA, monitor alias 2), word 6 the 4MB aperture on
+      the first 4MB boundary above the memory, words 8/9 800x600 and 1024x768 at 60Hz, word 7Eh VGA
+      enabled, memory size, DAC type 2. The checksum (7Fh) stays 0, the guide does not say how it is
+      formed and the BIOS does not read it. Own POST: EXT_GE_CONFIG monitor alias from word 5, the
+      aperture location and size from word 6 (a location of 0 or below the memory top: the first
+      4MB boundary above it), as ATI's BIOS does. "ati eeprom file" is 256 bytes on the Mach32.
+      Test M32EE (scratch): all 128 words the same through MISC_CNTL, B3h/B7h and service 70h,
+      default words, address bit 7, a write with ATI's bit sequence and one with service 70h; the
+      file created with 256 bytes and, edited (word 6 = 0202h), the aperture at 32MB. All with
+      DOSBox-X's BIOS only: the runs meant for Mach32_ISA.BIN lacked "vga bios use rom image", and
+      with it ATI's BIOS never initializes, so its EEPROM use is untested. Not done: the
+      host data width (word 5 bits 14-15) and the CRT tables in the own BIOS.
 - [ ] ATI68800-6/AX features (memory mapped registers, CHIP_ID, block write) if a machine type for it
       is wanted
