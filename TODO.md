@@ -253,8 +253,8 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   one physical drive) and 0060:0038h/013Bh with it, and the CL=80h drive
   counts (+0Ch-0Fh). The CL=80h partition data already comes from the
   images.
-- The DOSBox-X shell echoes control characters raw on PC-98; COMMAND.COM
-  shows them as ^X (seen with HOME/CLR, now mapped to the shell's HOME key).
+- INT 21h AH=0Ah on PC-98: the template commands after ESC (and the ESC
+  sequences of the function keys) are dropped, not carried out.
 - The CON driver (see PC98-DOS.md, "CON driver"):
   - quoted strings or `p` after a prefix are not emulated, and parameters
     are bytes instead of words.

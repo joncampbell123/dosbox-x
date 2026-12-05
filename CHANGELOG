@@ -1,4 +1,7 @@
 Next version:
+  - [AI] PC-98: line input shows control codes as ^X like MS-DOS: INT 21h AH=0Ah
+    (with ^F, DEL, ^U/^W, ^X, ESC and LF as in the kernel) and the DOSBox-X shell
+    (CTRL+K/L typed as characters, the cursor keys still edit).
   - [AI] PC-98: INT DCh CL=80h AX=0 returns the MS-DOS partition counts and start
     sectors of mounted hard disk images, as MS-DOS 5.00A IO.SYS does.
   - [AI] PC-98: cooked CON output expands TAB from the kernel's own column count

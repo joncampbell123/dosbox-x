@@ -435,6 +435,38 @@ attributes and report. A third test switches the spaced mode with
 AX=8010h. It gives the same values (including AX=1 straight after
 `?3h`, from the BIOS's AH=31h answer) and the same 640x480 screen.
 
+## Line input (INT 21h AH=0Ah, COMMAND.COM)
+
+Tested by stuffing keys into the BIOS buffer before INT 21h AH=0Ah and at
+the COMMAND.COM prompt:
+
+| Code | Kernel line input |
+|---|---|
+| 01h, 02h, 04h, 05h, 07h, 0Bh, 0Ch, 0Fh, 11h, 12h, 14h, 16h, 19h, 1Ah, 1Ch-1Fh | stored, echoed as `^` and the code + 40h (1Ch shows as `^¥`) |
+| 06h | ignored |
+| 08h, 7Fh | delete the last character (two columns for a `^X` one) |
+| 09h | stored, expanded on screen |
+| 0Ah | not stored, new line on screen |
+| 0Eh, 10h | printer echo on/off (as ^P); 13h pauses |
+| 15h, 17h | erase the line |
+| 18h | cancel the line: `¥`, new line, back to the start column |
+| 1Bh | starts a two-byte template command; ESC and the next byte are not stored |
+
+The cursor keys reach the kernel through the CON editor key table (up
+0Bh, right 0Ch, ...), so COMMAND.COM echoes them as `^K`, `^L` (a, up,
+right, b at the prompt gives `a^K^Lb`).
+
+**DOSBox-X**
+
+INT 21h AH=0Ah does the same on PC-98, except that the template
+commands after ESC are dropped instead of carried out, and ^N is not
+emulated. The DOSBox-X shell echoes the same codes as `^X` while it
+edits a line, but keeps its own editing: the cursor keys (character code
+0 from the BIOS) move and recall history, while CTRL+K and CTRL+L type
+^K and ^L. ^U, ^W, ^X and ESC keep their shell meaning. The test gives
+the same AH=0Ah buffers and screen lines, and the same prompt line
+before and after BS.
+
 ## Work area values set at boot (0060:xxxx)
 
 | Offset | Real 5.00A | DOSBox-X |
