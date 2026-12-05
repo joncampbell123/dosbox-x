@@ -1998,7 +1998,9 @@ static bool Mach32_Query(void) {
 				unsigned int d = m.max_depth;
 				if (d > mach32_max_emulated_depth) d = mach32_max_emulated_depth;
 				while (d > 4u && !Mach32_ModeFits(m,d == 24u ? 12u : d / 2u)) d = (d == 24u) ? 16u : (d / 2u);
-				q[o+0x04] = (uint8_t)d;
+				/* maximum pixel depth coded as in the EEPROM's CRT parameters (0 = 8 bpp, 1 = 16, 2 = 24), as ATI's ROM
+				 * writes it. ATI's FlexDesk Control Panel reads it so (any other value as 8 bpp). */
+				q[o+0x04] = (d >= 24u) ? 2u : ((d >= 16u) ? 1u : 0u);
 				q[o+0x0A] = m.clock_sel;
 				q[o+0x0C] = m.h_total;
 				q[o+0x0D] = m.h_disp;
