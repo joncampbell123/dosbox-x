@@ -23,6 +23,9 @@ Next version:
     POST checked the checksum over them and did not call it), CLOCK_SEL reads
     back the pass-through of the mode in use, and writes to a CRT shadow set
     update the primary set too.
+  - [AI] ATI Mach32: the Query's mode tables give the maximum pixel depth coded
+    as ATI's BIOS does (0 = 8 bpp, 1 = 16, 2 = 24), so ATI's FlexDesk Control
+    Panel offers 65K and 16.7M colors.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

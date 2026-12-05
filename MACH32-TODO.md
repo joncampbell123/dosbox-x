@@ -192,3 +192,13 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       an engine fill) gives the same picture with both BIOSes. Windows 3.11 with 31MACH.DRV at
       640x480x8: Program Manager and a Paintbrush drawing pixel-identical with both BIOSes. The
       Mach8 with its own BIOS and with the Graphics Ultra ROM (mach8/BIOS.BIN) shows M7 right.
+- [x] Query mode tables: byte 04h (maximum pixel depth) was the depth in bits (8, 16, 24); ATI's
+      BIOS writes it coded as the EEPROM's CRT parameters, 0 = 8 bpp, 1 = 16, 2 = 24 (dumped with
+      Mach32_ISA.BIN: 640x480 02, 800x600 02, 1024x768 01). ATI's FlexDesk Control Panel
+      (MXXPANEL.EXE 3.54) reads it so and takes any other value as 8 bpp, so it greyed out 65K and
+      16.7M colors. Now coded (4 bpp only modes as 0). Test: the panel offers 65K and 16.7M at
+      640x480, and Windows 3.11 runs with it at 1024x768x16 (16.7M greyed there) and 640x480x24.
+      Other differences of ATI's Query left as they are: header 28h and mode tables 22h bytes,
+      DAC support byte EFh (we give CFh), flags byte 05h 80h (PCLK/2) at 640x480, CLOCK_SEL high
+      byte set, and memory size 03h (2MB) with vmemsize=4 where we give 04h (4MB; the panel reads
+      0 = 256K .. 4 = 4M, as the guide).
