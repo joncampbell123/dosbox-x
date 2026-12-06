@@ -241,7 +241,7 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
           of one (X mod 8, Y mod 8) class of the 1024x1024 area: a wrong pixel shows in its class with its value.
           Scratch T1.COM shows the drawing before the fold (palette 3-3-2, value = R | G<<3 | B<<6, tools/pix.py
           reads it), tools/fold.py sums a screenshot and prints the difference to the signature (checked against the
-          emulator's own fold, T4.COM). 45 of the 64 classes match now (none before). Done for this sequence:
+          emulator's own fold, T4.COM). 51 of the 64 classes match now (none before). Done for this sequence:
           - From 86Box's notes: foreground sources 4, 6 and 7 (Mach8_ExtraSrc), the 92EEh source compare, the
             DEST_CMP_FN bit 6 nibble test (entries 377/379), PATT_INDEX cleared by the engine reset, color reads FFh
             outside the scissors, and in a blit (DEST_Y_END) the foreground source of FRGD_MIX when FRGD_MIX or CMD
@@ -257,6 +257,9 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
             485-554 send 6 bytes for 3x3 rectangles), 33 to 38 classes.
           - An 8514/A blit with host data (CMD C3F5h, entries 559-561) fills the destination rectangle from PIX_TRANS;
             the later blits copy that square (38 to 45 classes).
+          - FILL_RECT_VNIB with host data (entries 531-554: 3x3 rectangles, 6 bytes each) takes data for the first two
+            columns of each nibble, the third and fourth repeat them: an inference from the signature, which has the
+            first column again in the third (45 to 51 classes). Its column order (down each column) fits too.
           Checked by hand and right as far as the guide goes: the degree lines of entries 0-38, the 32 mix functions
           of entries 118-272 (each 8514/A blit moves DESTY one row down, rows 101h-120h hold the 32 results).
           tools/stairsim.py tries other rules for the nibble mode blits at the end: a plain copy fits best.

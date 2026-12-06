@@ -2,7 +2,9 @@ Next version:
   - [AI] ATI Mach8/Mach32: 8514/A short strokes with host data, LAST_PEL_OFF with
     host data rectangles, 8514/A blits with host data and the 13-bit BRES_COUNT
     terms; the Mach8 leaves SRC_X/SRC_Y as written. ATI's TEST.COM Test Sequence
-    1 signature is closer (45 of 64 classes).
+    1 signature is closer (51 of 64 classes).
+  - [AI] ATI Mach8: FILL_RECT_VNIB with host data repeats the first two columns of
+    each nibble in the third and fourth.
   - [AI] ATI Mach8/Mach32: the 8514/A Bresenham registers ERR_TERM,
     DESTX_DIASTP and DESTY_AXSTP have 13 bits (sign in bit 12).
   - [AI] ATI Mach8: the DEST_CMP_FN nibble test, color reads outside the
