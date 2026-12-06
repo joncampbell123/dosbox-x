@@ -352,8 +352,15 @@ void KioskUI::SetActiveTab(KioskHubTab tab) {
 }
 
 void KioskUI::ShowToast(const std::string& message, float duration_sec) {
+    // Direct feedback supersedes whatever an interruption was holding back as well
+    m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    ShowToastInternal(message, duration_sec);
+}
+
+void KioskUI::ShowToastInternal(const std::string& message, float duration_sec) {
     m_toast_message = message;
     m_toast_timer = (duration_sec > 0.0f) ? duration_sec : 2.5f;
+    m_toast_is_interrupt = false;
 }
 
 void KioskUI::QueueToast(const std::string& message, float duration_sec) {
@@ -363,7 +370,7 @@ void KioskUI::QueueToast(const std::string& message, float duration_sec) {
         return;
     }
     // A repeat of what is showing or already next in line adds nothing
-    if (message == m_toast_message ||
+    if (message == m_toast_message || message == m_suspended_toast.first ||
         (!m_toast_queue.empty() && m_toast_queue.back().first == message)) {
         return;
     }
@@ -375,11 +382,22 @@ void KioskUI::QueueToast(const std::string& message, float duration_sec) {
 
 void KioskUI::InterruptToast(const std::string& message, float duration_sec) {
     if (message.empty()) return;
-    if (m_toast_timer > 0.0f && !m_toast_message.empty() && m_toast_message != message) {
-        // The interrupted toast resumes with the time it had left (not counted against the cap)
-        m_toast_queue.push_front(std::make_pair(m_toast_message, m_toast_timer));
+    // The toast this replaces resumes afterwards with the time it had left. It is held in its own
+    // slot, outside the queue and its trimming. Only an ordinary toast is held: a refusal
+    // replacing another refusal drops it (the newer answer supersedes it), and while one toast
+    // is held, later interruptions keep it rather than replacing it.
+    if (m_toast_timer > 0.0f && !m_toast_message.empty() && !m_toast_is_interrupt &&
+        m_toast_message != message && m_suspended_toast.first.empty()) {
+        m_suspended_toast = std::make_pair(m_toast_message, m_toast_timer);
     }
-    ShowToast(message, duration_sec);
+    // A copy already waiting would show again, stale, after this one
+    for (std::deque<std::pair<std::string, float> >::iterator it = m_toast_queue.begin();
+         it != m_toast_queue.end();) {
+        it = (it->first == message) ? m_toast_queue.erase(it) : it + 1;
+    }
+    if (m_suspended_toast.first == message) m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    ShowToastInternal(message, duration_sec);
+    m_toast_is_interrupt = true;
 }
 
 void KioskUI::TickToasts(float delta_sec) {
@@ -389,8 +407,13 @@ void KioskUI::TickToasts(float delta_sec) {
     }
     m_toast_timer = 0.0f;
     m_toast_message.clear();
-    if (!m_toast_queue.empty()) {
-        ShowToast(m_toast_queue.front().first, m_toast_queue.front().second);
+    m_toast_is_interrupt = false;
+    if (!m_suspended_toast.first.empty()) {
+        // An interrupted toast resumes before anything that queued after it
+        ShowToastInternal(m_suspended_toast.first, m_suspended_toast.second);
+        m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    } else if (!m_toast_queue.empty()) {
+        ShowToastInternal(m_toast_queue.front().first, m_toast_queue.front().second);
         m_toast_queue.pop_front();
     }
 }

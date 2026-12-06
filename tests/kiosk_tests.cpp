@@ -7827,6 +7827,45 @@ TEST(KioskToastQueueTest, StartupNoticesQueueAndShowDuringCountdown) {
     ui.TickToasts(3.1f);
     EXPECT_EQ("", ui.GetActiveToastMessage()); // No second copy of the refusal
 
+    // Refusals A, B, A over a favourites toast: the last A shows, then favourites resumes once;
+    // neither refusal comes back stale
+    const std::string scan = "A software scan of this disk image is running. Try again when it finishes.";
+    ui.ShowToast("Added to Favorites", 3.0f);
+    ui.QueueToast(refusal, 4.0f); // A copy already waiting in the ordinary queue
+    ui.InterruptToast(refusal, 4.0f);
+    ui.InterruptToast(scan, 4.0f);
+    ui.InterruptToast(refusal, 4.0f);
+    std::vector<std::string> shown;
+    for (int i = 0; i < 4; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(4.1f);
+    }
+    EXPECT_EQ((std::vector<std::string>{refusal, "Added to Favorites", "", ""}), shown);
+
+    // The interrupted toast resumes even when ordinary notices fill the queue behind it
+    ui.ShowToast("Added to Favorites", 3.0f);
+    for (int i = 0; i < 4; ++i) ui.QueueToast("usb " + std::to_string(i), 1.0f);
+    ui.InterruptToast(refusal, 4.0f);
+    ui.QueueToast("usb 4", 1.0f); // Trims the oldest ordinary notice, not the interrupted one
+    shown.clear();
+    for (int i = 0; i < 7; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(4.1f);
+    }
+    EXPECT_EQ((std::vector<std::string>{refusal, "Added to Favorites", "usb 1", "usb 2", "usb 3", "usb 4", ""}), shown);
+
+    // Direct feedback that replaces an interruption supersedes the toast it was holding back:
+    // "Added" must not return after "Removed"
+    ui.ShowToast("Added to Favorites", 3.0f);
+    ui.InterruptToast(refusal, 4.0f);
+    ui.ShowToast("Removed from Favorites", 3.0f);
+    shown.clear();
+    for (int i = 0; i < 3; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(4.1f);
+    }
+    EXPECT_EQ((std::vector<std::string>{"Removed from Favorites", "", ""}), shown);
+
     KioskManager::GetInstance().Shutdown();
     KioskDatabase::GetInstance().Close();
 }

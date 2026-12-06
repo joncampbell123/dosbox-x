@@ -109,6 +109,7 @@ private:
     void ProcessPendingInputActions();
     void RenderSettingsTab();
     void RenderToastOverlay(float delta_sec);
+    void ShowToastInternal(const std::string& message, float duration_sec); // Keeps a held toast
     float AdvanceFrameClock(); // Seconds since the last shell or countdown frame (toast timing)
 
     KioskManager* m_manager = nullptr;       // Set by InitializeContext(); not owned
@@ -139,6 +140,8 @@ private:
     float m_toast_timer = 0.0f;
     enum { kMaxQueuedToasts = 4 };
     std::deque<std::pair<std::string, float> > m_toast_queue; // Main thread only
+    bool m_toast_is_interrupt = false;                         // The current toast came from InterruptToast
+    std::pair<std::string, float> m_suspended_toast;           // Interrupted toast + time left; empty = none
     uint32_t m_last_frame_ticks = 0;
 };
 
