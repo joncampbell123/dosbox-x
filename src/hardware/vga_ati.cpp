@@ -62,6 +62,7 @@
 #include "vga.h"
 #include "inout.h"
 #include "mem.h"
+#include "../ints/int10.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -996,6 +997,19 @@ static const uint8_t ati_mach32_72hz_crtc[][2] = {
 	{0x00,0x65},{0x03,0x88},{0x04,0x55},{0x05,0x9a},{0x06,0x06},{0x10,0xe8},{0x11,0x8b},{0x16,0x01}
 };
 
+/* Mach32 8-dot text modes (CGA emulation), ATI's Mach32 PCI BIOS video parameter table entries 9, 0Ah and 8 */
+struct ATICGAText {
+	uint8_t		misc,seq1;
+	uint8_t		crtc[25];
+	uint8_t		attr10;
+};
+
+static const ATICGAText ati_cga_text[3] = {
+	{ 0x63, 0x09, {0x2d,0x27,0x28,0x90,0x2b,0xa0,0xbf,0x1f,0x00,0x4f,0x0d,0x0e,0x00,0x00,0x00,0x00,0x9c,0x8e,0x8f,0x14,0x1f,0x96,0xb9,0xa3,0xff}, 0x08 },
+	{ 0x63, 0x01, {0x60,0x4f,0x50,0x82,0x56,0x82,0xbf,0x1f,0x00,0x4f,0x0d,0x0e,0x00,0x00,0x00,0x00,0x9c,0x8e,0x8f,0x28,0x1f,0x96,0xb9,0xa3,0xff}, 0x08 },
+	{ 0x62, 0x01, {0x5f,0x4f,0x50,0x82,0x55,0x81,0xbf,0x1f,0x00,0x4f,0x0d,0x0e,0x00,0x00,0x00,0x00,0x9c,0x8e,0x8f,0x28,0x0f,0x96,0xb9,0xa3,0xff}, 0x0a }
+};
+
 static bool ATI_Mach32_72Hz(Bitu mode) {
 	return atiCard == ATI_Mach32 && (ATIReg(0xBA) & 0x01u) && (mode == 0x11 || mode == 0x12 || mode == 0x62);
 }
@@ -1057,7 +1071,7 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 		/* standard VGA mode: the base clocks are 50.175/56.644MHz (18800) or 50.35/56.64MHz (28800)
 		 * divided by 2 */
 		ATI_WriteExt(0xB0,b0mem);
-		ATI_WriteExt(0xB1,0x00);
+		ATI_WriteExt(0xB1,(atiCard == ATI_Mach32) ? (uint8_t)(ATIReg(0xB1) & 0x05u) : 0x00); /* ATI's BIOS keeps bits 0 and 2 */
 		ATI_WriteExt(0xB2,0x00);
 		ATI_WriteExt(0xB3,0x00);
 		ATI_WriteExt(0xB5,0x00);
@@ -1067,6 +1081,27 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 			ATI_WriteExt(0xB9,0x3A);
 			ATI_WriteExt(0xBE,(atiCard == ATI_Mach32) ? 0x00 : 0x10);
 		}
+	}
+
+	/* Mach32: B1h bit 2 selects 8-dot text modes (ATI's INSTALL current mode "CGA": 04h, "MDA 640x400": 05h), as ATI's
+	 * Mach32 BIOS takes its video parameter table entries 9 (modes 0/1), 0Ah (2/3) and 8 (7) then: 400 lines, the 25MHz
+	 * clock, no line graphics. Its table lookup (1085h) checks bit 0 first for modes 0-3 (EGA emulation) and bit 2 first
+	 * for mode 7 (10E2h), and ignores the 200/350/400 line choice there. */
+	const uint8_t b1emu = (uint8_t)(ATIReg(0xB1) & 0x05u);
+	if (atiCard == ATI_Mach32 && CurMode->cheight == 16 &&
+		((modeData->modeNo <= 3 && b1emu == 0x04u) || (modeData->modeNo == 7 && (b1emu & 0x04u)))) {
+		const ATICGAText &c = ati_cga_text[modeData->modeNo == 7 ? 2 : (modeData->modeNo >> 1u)];
+		IO_Write(0x3C4,0x00); IO_Write(0x3C5,0x01); /* synchronous reset */
+		IO_Write(0x3C2,c.misc);
+		IO_Write(0x3C4,0x01); IO_Write(0x3C5,c.seq1);
+		modeData->seq1 = c.seq1;
+		IO_Write(0x3C4,0x00); IO_Write(0x3C5,0x03);
+		IO_Write(crtc_base,0x11); IO_Write(crtc_base+1u,IO_Read(crtc_base+1u) & 0x7Fu); /* unlock */
+		for (unsigned int i=0;i < 25;i++) { IO_Write(crtc_base,i); IO_Write(crtc_base+1u,c.crtc[i]); }
+		IO_Read(crtc_base+6u);
+		IO_Write(0x3C0,0x10); IO_Write(0x3C0,c.attr10);
+		IO_Write(0x3C0,0x13); IO_Write(0x3C0,0x00);
+		IO_Write(0x3C0,0x20);
 	}
 
 	/* Mach32: 640x480 at 72Hz instead of 60Hz, as ATI's Mach32 BIOS sets modes 11h, 12h and 62h with BAh bit 0 */
