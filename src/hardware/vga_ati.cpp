@@ -507,6 +507,12 @@ void DetermineMode_ATI(void) {
 
 	/* the extended modes have no 256KB wrap and use linear (not chain-4 interleaved) memory */
 	vga.config.compatible_chain4 = !(ATI_256Color() || (ATIReg(0xB6) & 0x18u) || ATI_WidePlanar());
+	/* Mach32: B6h bit 0 (ATI36, "CRTC display address counter enable") lets the CRTC count above 64KB. ATI's BIOS sets it
+	 * in every mode; its mode 55h (1024x768 16 colors) is a plain planar mode of 128 bytes a line, 96KB a plane, and Word
+	 * 5.5's driver from ATI draws the lower part through bank 1. Only in the 16-color planar modes: compatible_chain4
+	 * also selects the mode 13h memory layout. */
+	if (atiCard == ATI_Mach32 && (ATIReg(0xB6) & 0x01u) && ATI_RegisterMode() == M_EGA)
+		vga.config.compatible_chain4 = false;
 
 	/* ATI Mach8 (Graphics Ultra): the monitor shows the Mach8, 8 bits per pixel from its own memory. The Mach32 also
 	 * shows 16 bpp (M_LIN15 for 555, M_LIN16 for 565, 655 and 664) and 24 bpp (M_LIN24 in 3 bytes, M_LIN32 in 4), all
@@ -823,7 +829,7 @@ void ATIExtData_Write(Bitu /*port*/, Bitu val, Bitu /*len*/) {
 			if (ati28800 && ((old ^ val) & 0x40u)) { VGA_DetermineMode(); VGA_StartResize(); }
 			break;
 		case 0xB6:
-			if ((old ^ val) & 0x18u) { VGA_DetermineMode(); VGA_StartResize(); }
+			if ((old ^ val) & ((atiCard == ATI_Mach32) ? 0x19u : 0x18u)) { VGA_DetermineMode(); VGA_StartResize(); }
 			break;
 		case 0xB1:
 		case 0xB8:
