@@ -1986,11 +1986,22 @@ void S3_XGA_SecondaryStreamRender(uint32_t* temp2) {
     }
     if (S3SSdraw.draw) {
         if (S3SSdraw.currentline >= S3SSdraw.starty && S3SSdraw.currentline < S3SSdraw.endy) {
+            /* The window start and size registers are programmed independently of the CRTC, so the
+             * window can start off the right edge of the display and can be wider than the display.
+             * temp2 only holds the pixels of one line, so clamp the run to it the way the RGB path
+             * does. count == 0 draws nothing but still advances the vertical DDA below. */
+            const unsigned int width = (unsigned int)vga.draw.width;
+            const unsigned int endx = (S3SSdraw.endx > width) ? width : S3SSdraw.endx;
+            const int count = (S3SSdraw.startx < endx) ? (int)(endx - S3SSdraw.startx) : 0;
+
             // FIXME: This assumes YUY2 16-240 range (MPEG-style), check format code.
             if (S3SSdraw.cscan_load)
-                S3_XGA_YUY2HProc(S3SSdraw.cscan->yuv,S3SSdraw.vmem_addr,S3SSdraw.endx - S3SSdraw.startx);
+                S3_XGA_YUY2HProc(S3SSdraw.cscan->yuv,S3SSdraw.vmem_addr,count);
 
-            if (vga.s3.streams.evf) { /* vertical interpolation (S3 ViRGE and higher only) */
+            if (count == 0) {
+                /* the window is entirely off the right edge: nothing to draw on this line */
+            }
+            else if (vga.s3.streams.evf) { /* vertical interpolation (S3 ViRGE and higher only) */
                 int a = 0;
                 int adiv;
 
@@ -2001,15 +2012,15 @@ void S3_XGA_SecondaryStreamRender(uint32_t* temp2) {
                 if (a > 255) a = 255;
 
                 if (vga.s3.streams.blendctl_composemode == 5/*color key on primary stream, secondary overlay on primary*/)
-                    S3_XGA_RenderYUY2MPEGcolorkeyEVF(temp2+S3SSdraw.startx,S3SSdraw.pscan->yuv,S3SSdraw.cscan->yuv,S3SSdraw.endx - S3SSdraw.startx,a);
+                    S3_XGA_RenderYUY2MPEGcolorkeyEVF(temp2+S3SSdraw.startx,S3SSdraw.pscan->yuv,S3SSdraw.cscan->yuv,count,a);
                 else if (vga.s3.streams.blendctl_composemode == 0/*opaque secondary on primary*/)
-                    S3_XGA_RenderYUY2MPEGEVF(temp2+S3SSdraw.startx,S3SSdraw.pscan->yuv,S3SSdraw.cscan->yuv,S3SSdraw.endx - S3SSdraw.startx,a);
+                    S3_XGA_RenderYUY2MPEGEVF(temp2+S3SSdraw.startx,S3SSdraw.pscan->yuv,S3SSdraw.cscan->yuv,count,a);
             }
             else {
                 if (vga.s3.streams.blendctl_composemode == 5/*color key on primary stream, secondary overlay on primary*/)
-                    S3_XGA_RenderYUY2MPEGcolorkey(temp2+S3SSdraw.startx,S3SSdraw.cscan->yuv,S3SSdraw.endx - S3SSdraw.startx);
+                    S3_XGA_RenderYUY2MPEGcolorkey(temp2+S3SSdraw.startx,S3SSdraw.cscan->yuv,count);
                 else if (vga.s3.streams.blendctl_composemode == 0/*opaque secondary on primary*/)
-                    S3_XGA_RenderYUY2MPEG(temp2+S3SSdraw.startx,S3SSdraw.cscan->yuv,S3SSdraw.endx - S3SSdraw.startx);
+                    S3_XGA_RenderYUY2MPEG(temp2+S3SSdraw.startx,S3SSdraw.cscan->yuv,count);
             }
 
             /* it's not clear from the datasheet, but I think what the card is doing is a
