@@ -17,6 +17,7 @@
  */
 
 #include <assert.h>
+#include <vector>
 
 #include "dosbox.h"
 #include "control.h"
@@ -414,7 +415,41 @@ Bitu INT10_Handler(void) {
 		break;
 	case 0x11:								/* Character generator functions */
 		if (machine==MCH_MCGA) {
-			if (!(reg_al == 0x24 || reg_al == 0x30))
+			/* as the PS/2 Model 30 BIOS (F000:31DF): AL=00h-04h and 10h-14h (the same, no rows recalculated) put a
+			 * font into a font block of video memory, AL=01h (8x14) puts the 8x16 font there, AL=03h loads the
+			 * character generator from the blocks */
+			if (reg_al < 0x20) {
+				switch (reg_al) {
+					case 0x00: case 0x10: {
+						/* the character codes wrap at 256: only the last 256 characters stay */
+						const Bitu skip = (reg_cx > 256u) ? (reg_cx - 256u) : 0u,count = reg_cx - skip;
+						std::vector<uint8_t> font((size_t)count * reg_bh);
+						for (size_t i=0;i < font.size();i++)
+							font[i] = mem_readb((PhysPt)(SegPhys(es) + ((reg_bp + (skip * reg_bh) + i) & 0xFFFFu)));
+						INT10_MCGA_FontToRAM(font.data(),count,reg_dx + skip,reg_bl,reg_bh);
+						break;
+					}
+					case 0x01: case 0x11: case 0x04: case 0x14:
+						INT10_MCGA_FontToRAM(int10_font_16_mcga,256,0,reg_bl,16);
+						break;
+					case 0x02: case 0x12:
+						INT10_MCGA_FontToRAM(int10_font_08,256,0,reg_bl,8);
+						break;
+					case 0x03: { /* BL bits 1-0: block for characters 0-255, bits 3-2 for 256-511 (F000:3320) */
+						const Bitu a = reg_bl & 3u,b = (reg_bl >> 2u) & 3u;
+						INT10_MCGA_FontLoad(a,0);
+						if (a != b) {
+							INT10_MCGA_FontLoad(b,1);
+							IO_WriteB(0x3D4,0x12); IO_WriteB(0x3D5,IO_ReadB(0x3D5) | 0x10u); /* 512 characters */
+						}
+						break;
+					}
+					default:
+						break;
+				}
+				break;
+			}
+			if (reg_al > 0x24 && reg_al != 0x30)
 				break;
 		}
 		else {
@@ -471,6 +506,11 @@ Bitu INT10_Handler(void) {
 			real_writew(BIOSMEM_SEG,BIOSMEM_CHAR_HEIGHT,reg_cx);
 			goto graphics_chars;
 		case 0x22:			/* Rom 8x14 set */
+			if (machine == MCH_MCGA) { /* no 8x14 font: the 8x16 font */
+				RealSetVec(0x43,int10.rom.font_16);
+				real_writew(BIOSMEM_SEG,BIOSMEM_CHAR_HEIGHT,16);
+				goto graphics_chars;
+			}
 			RealSetVec(0x43,int10.rom.font_14);
 			real_writew(BIOSMEM_SEG,BIOSMEM_CHAR_HEIGHT,14);
 			goto graphics_chars;
@@ -479,7 +519,7 @@ Bitu INT10_Handler(void) {
 			real_writew(BIOSMEM_SEG,BIOSMEM_CHAR_HEIGHT,8);
 			goto graphics_chars;
 		case 0x24:			/* Rom 8x16 set */
-			if (!IS_VGA_ARCH) break;
+			if (!IS_VGA_ARCH && machine != MCH_MCGA) break;
 			RealSetVec(0x43,int10.rom.font_16);
 			real_writew(BIOSMEM_SEG,BIOSMEM_CHAR_HEIGHT,16);
 			goto graphics_chars;

@@ -231,6 +231,8 @@ void INT10_GetPixel(uint16_t x,uint16_t y,uint8_t page,uint8_t * color);
 
 /* Font Stuff */
 void INT10_LoadFont(PhysPt font,bool reload,uint16_t count,Bitu offset,Bitu map,uint8_t height);
+void INT10_MCGA_FontToRAM(const uint8_t *font,Bitu count,Bitu offset,Bitu block,Bitu height);
+void INT10_MCGA_FontLoad(Bitu block,Bitu half);
 void INT10_ReloadFont(void);
 
 /* Palette Group */

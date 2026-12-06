@@ -1398,6 +1398,14 @@ bool INT10_SetVideoMode_OTHER(uint16_t mode,bool clearmem) {
 					mcga_mode |= 0x80;
 
 				IO_WriteW(crtc_base,0x10 | mcga_mode << 8);
+
+				/* text modes: the ROM font into font block 0, then into the character generator (the PS/2 Model 30
+				 * BIOS: 8x16, 8x8 with a 200-line monitor) */
+				if (CurMode->type == M_TEXT) {
+					if (mcga200) INT10_MCGA_FontToRAM(int10_font_08,256,0,0,8);
+					else INT10_MCGA_FontToRAM(int10_font_16_mcga,256,0,0,16);
+					INT10_MCGA_FontLoad(0,0);
+				}
 			}
 			break;
 		case MCH_TANDY:

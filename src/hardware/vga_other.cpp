@@ -54,7 +54,33 @@ void UpdateCGAFromSaveState(void) {
 
 extern bool mcga200;
 static unsigned char mcga_crtc_dat_org = 0x00;
-static uint8_t mcga_crtc_11 = 0x00,mcga_crtc_12 = 0x00; /* CRTC 11h/12h */
+static uint8_t mcga_crtc_11 = 0x00,mcga_crtc_12 = 0x00,mcga_crtc_13 = 0x00,mcga_crtc_14 = 0x00; /* CRTC 11h-14h */
+
+/* MCGA character generator. The font is in character RAM on the chip, two halves of 256 characters (vga.draw.font and
+ * vga.draw.font + 256*32 here), not in video memory, and the hardware loads it from video memory: CRTC 13h is the
+ * address of the image in 512-byte units, CRTC 12h bit 7 starts the load into the half in bit 5, and the hardware
+ * clears bit 7 when it is done. The image is a 256-character text row for each scan line l at 13h * 200h + l * 200h,
+ * the character code in the even byte and the pattern for scan line l of that character in the odd byte. That is what
+ * the PS/2 Model 30 BIOS writes (F000:2E64) and how it starts the load (F000:2EEA: 12h bits 7-6 = 11b, 13h = block
+ * << 4 for the 8KB blocks at A0000h-A6000h, 14h = FFh); the BIOS polls bit 7, here the load is done at once. 16 scan
+ * lines are loaded. Bit 4 enables 512 characters, attribute bit 3 selects the half (as on the EGA/VGA). What CRTC 14h
+ * and bit 6 do is not known. */
+static void MCGA_UpdateFontTables(void) {
+    vga.draw.font_tables[0] = vga.draw.font;
+    vga.draw.font_tables[1] = (mcga_crtc_12 & 0x10u) ? &vga.draw.font[256u*32u] : vga.draw.font;
+}
+
+static void MCGA_LoadCharacterGenerator(void) {
+    uint8_t * const dst = &vga.draw.font[(mcga_crtc_12 & 0x20u) ? (256u*32u) : 0u];
+    const unsigned int base = (unsigned int)mcga_crtc_13 << 9u;
+
+    for (unsigned int l=0;l < 16u;l++) {
+        for (unsigned int c=0;c < 256u;c++) {
+            const unsigned int a = (base + (l * 0x200u) + (c * 2u)) & 0xFFFEu;
+            dst[(vga.tandy.mem_base[a] * 32u) + l] = vga.tandy.mem_base[a + 1u];
+        }
+    }
+}
 
 static void write_crtc_index_other(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 	vga.other.index=(uint8_t)(val & 0x1f);
@@ -354,7 +380,16 @@ static void write_crtc_data_mcga(Bitu port,Bitu val,Bitu iolen) {
                 }
                 break;
             case 0x11: mcga_crtc_11 = (uint8_t)val; break;
-            case 0x12: mcga_crtc_12 = (uint8_t)val; break; /* character generator load: bit 7, done at once (not emulated) */
+            case 0x12: /* character generator: bit 7 load, bit 5 half, bit 4 512 characters */
+                mcga_crtc_12 = (uint8_t)val;
+                if (mcga_crtc_12 & 0x80u) {
+                    MCGA_LoadCharacterGenerator();
+                    mcga_crtc_12 &= 0x7Fu;
+                }
+                MCGA_UpdateFontTables();
+                break;
+            case 0x13: mcga_crtc_13 = (uint8_t)val; break; /* character generator: image address / 200h */
+            case 0x14: mcga_crtc_14 = (uint8_t)val; break;
             default:
                 LOG(LOG_VGAMISC,LOG_NORMAL)("MC6845:MCGA Write %X to illegal index %x",(int)val,(int)vga.other.index);
                 break;
@@ -374,10 +409,14 @@ static Bitu read_crtc_data_mcga(Bitu port,Bitu iolen) {
                 return mcga_crtc_11;
             case 0x12:
                 /* the PS/2 Model 30 BIOS sets 11h bit 7 and reads the monitor ID lines in bits 1-0: 2 for the
-                 * 400-line color monitor, 0 for a 200-line one (machine=mcga200). Bit 7, the character generator
-                 * load, reads 0 (done). */
+                 * 400-line color monitor, 0 for a 200-line one (machine=mcga200). Bit 7 (character generator
+                 * load) is 0, the load is done at once. */
                 if (mcga_crtc_11 & 0x80u) return (mcga_crtc_12 & 0x7Cu) | (mcga200 ? 0x00u : 0x02u);
                 return mcga_crtc_12 & 0x7Fu;
+            case 0x13:
+                return mcga_crtc_13;
+            case 0x14:
+                return mcga_crtc_14;
             default:
 		        LOG(LOG_VGAMISC,LOG_NORMAL)("MC6845:MCGA Read from illegal index %x",vga.other.index);
                 break;

@@ -58,6 +58,43 @@ static uint16_t map_offset[8]={
 	0x2000,0x6000,0xa000,0xe000
 };
 
+/* MCGA, as the PS/2 Model 30 BIOS: a font into font block 'block' of video memory (F000:2E64), 8KB at A000h + 200h *
+ * block, in the form the character generator loads (see vga_other.cpp): for character c and scan line l, offset
+ * l * 200h + 2c holds c and the pattern. 14-line fonts get their last line twice more. AH=11h AL=00h-04h only do this,
+ * AL=03h then loads the character generator. */
+void INT10_MCGA_FontToRAM(const uint8_t *font,Bitu count,Bitu offset,Bitu block,Bitu height) {
+	const uint16_t seg = (uint16_t)(0xA000u + (block * 0x200u));
+	uint16_t di = (uint16_t)((offset & 0xFFu) * 2u);
+	uint8_t c = (uint8_t)offset;
+
+	for (Bitu i=0;i < count;i++,c++,di += 2u,font += height) {
+		uint16_t d = di;
+		uint8_t pattern = 0;
+		for (Bitu l=0;l < height;l++,d += 0x200u) {
+			pattern = font[l];
+			real_writeb(seg,d,c);
+			real_writeb(seg,(uint16_t)(d + 1u),pattern);
+		}
+		if (height == 14) {
+			for (unsigned int l=0;l < 2;l++,d += 0x200u) {
+				real_writeb(seg,d,c);
+				real_writeb(seg,(uint16_t)(d + 1u),pattern);
+			}
+		}
+	}
+}
+
+/* MCGA: the character generator loads half 'half' (0 or 1) from font block 'block' (F000:2EEA). Clears 512-character
+ * mode; blocks above 3 load nothing. */
+void INT10_MCGA_FontLoad(Bitu block,Bitu half) {
+	IO_WriteB(0x3D4,0x12); IO_WriteB(0x3D5,IO_ReadB(0x3D5) & 0x7Fu);
+	if (block > 3u) return;
+	IO_WriteB(0x3D4,0x13); IO_WriteB(0x3D5,(uint8_t)(block << 4u));
+	IO_WriteB(0x3D4,0x14); IO_WriteB(0x3D5,0xFF);
+	IO_WriteB(0x3D4,0x12); IO_WriteB(0x3D5,(uint8_t)((IO_ReadB(0x3D5) & 0xCFu) | 0xC0u | ((half & 1u) << 5u)));
+	for (unsigned int i=0;i < 0x10000u && (IO_ReadB(0x3D5) & 0x80u);i++);
+}
+
 void INT10_LoadFont(PhysPt font,bool reload,uint16_t count,Bitu offset,Bitu map,uint8_t height) {
     unsigned char m64k;
 
