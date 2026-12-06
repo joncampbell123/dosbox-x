@@ -357,3 +357,36 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
         with the default EEPROM, the other two with word 6 = 0: screens pixel-identical). The 32KB ISA build
         lists 640x480 three times (72Hz twice, then 60Hz): it reads the same EEPROM words as Mach32_ISA.BIN
         (traced) and lists them so also with erased (FFFFh) CRT tables, so it is that BIOS's own list.
+- [x] ATI's Mach32 DOS tools (the user's ~/emu/dostest/box/ati-mach32: C-INFO, TEST, INSTALL, SCRN_ADJ, VVESA, VGRAF,
+      DPMS; UTILITY.LZH unpacked), run on DOSBox-X's BIOS and on ATI's (MACH32PCI.BIN, Mach32_ISA.BIN):
+      - C-INFO: "BIOS Rev 0.0 (  )" came from ROM bytes 4Ch-4Dh (revision) and the date at 50h, now 1.4 and
+        ATI's dates (PCI 1993/10/13, ISA 1993/10/14). "VGA ROM Configuration set to 8 bits" is ROM byte 42h bit 0,
+        clear in ATI's PCI BIOS (patched into MACH32PCI.BIN it shows the line), so clear on the PCI card. Now the
+        same as ATI's BIOSes on both buses except our 1280x1024 entry (ATI's BIOS lists none, noted above).
+      - TEST.EXE "V=030Hz" for 640x480: its own formula, clock / (H_TOTAL * V_TOTAL) with the raw 8514 V_TOTAL
+        (418h), the same with ATI's BIOS (code at A29h/B5Dh of the EXE).
+      - TEST Component/Other tests, failures and causes (TEST writes ERRORLOG.ATI with the failing value):
+        ROM checksum: the BIOS services keep their port write list in the ROM image (Mach32_ROMCall), now the
+        checksum byte is corrected after each call. DAC: 2EBh (and 3C7h) read back only bit 0 (the guide, page
+        5-14: 1 after a write to 3C7h, 0 after 3C8h); TEST wants 0 after writes, 1 after reads. EEPROM ("BIOS
+        Services EEPROM Test"): the low byte of the sum of all 128 words must be 0, word 7Fh of the default
+        EEPROM is now the 16-bit complement (how INSTALL forms it is not known; failed with ATI's BIOS too).
+        Read/Writable Registers: TEST's tables (EXE data 1D92h-1E2Fh) give the read-back widths, CUR_X/CUR_Y 11
+        bits, ERR_TERM 16, MAX_WAITSTATES 9 bits (16 on the PCI card), PATT_DATA_INDEX 6 bits on the 68800-3
+        (5 on the -6 and PCI), R_MISC_CNTL FF0h, R_SRC_X/Y 11 bits. All four now pass on PCI and ISA (-3, -6);
+        FIFO Integrity, Passthrough, Screen Memory Integrity, Aperture (Random) passed before.
+      - Read commands in 4 and 16 bpp (TEST's "Data not ready": GE_STAT DATA_READY never set): XGA_StartReadback
+        only ran in 8 bpp. 4 bpp gives one pixel in each byte (as host data writes), 16 bpp one in each word.
+      - FILL_RECT_VPIX/VNIB with host data were not drawn: now one pixel each down the columns (an assumption;
+        TEST writes BKGD_COLOR after them, which ends the host data).
+      - TEST's screens (8 bpp main screen, 4 bpp) pixel-identical before and after, PCI and ISA; EE and M6 (-3, -6)
+        pass.
+- [ ] TEST.EXE draw engine tests: "Draw sequence failure" in 4, 8 and 16 bpp DrawOps and "Data not ready" in the
+      EngineStateRegisters tests. The DrawOps tests draw lines, short strokes, polygon lines, rectangles, blits
+      with arithmetic mixes, then fold 1024x1024 into an 8x8 block with D+S blits (mix 13h) and compare it (8 bpp:
+      read 2CE9h, ATI wants FDD1h), so one wrong pixel anywhere fails; without a real card's result the operation
+      cannot be found. EngineStateRegisters: after two CMD 0000h (NOP) TEST waits for DATA_READY and reads
+      PIX_TRANS; what the Mach32 gives there is not in the guide. Also seen: blits with a PIX_TRANS mix source and
+      no host data ("DrawPattern: Wants data from PIX_TRANS register", 0 used). During the sequences the picture is
+      640x240 (not looked at). Not tested yet: INSTALL, SCRN_ADJ, VVESA/VESATEST, VGRAF, DPMS, TEST Draw Speed,
+      Aperture (Sequential), Status.

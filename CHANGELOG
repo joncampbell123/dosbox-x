@@ -56,6 +56,15 @@ Next version:
     128KB CPU window at A0000h-BFFFFh with 128KB pages.
   - [AI] ATI Mach32: MISC_OPTIONS powers on with the installed memory size, so
     ATI's 1992 Graphics Pro BIOS and the 32KB ISA BIOS no longer find 512KB.
+  - [AI] ATI Mach32: DOSBox-X's BIOS has ATI's BIOS revision (1.4) and date,
+    the PCI card's ROM configuration byte as ATI's PCI BIOS, and keeps its ROM
+    checksum when the BIOS services run. The default EEPROM has a checksum.
+    ATI's TEST.EXE passes the ROM checksum, DAC, EEPROM and register tests.
+  - [AI] ATI Mach32: CUR_X/CUR_Y read back 11 bits, MAX_WAITSTATES 9 bits on
+    the ISA card, PATT_DATA_INDEX 6 bits on the 68800-3, the DAC state (3C7h,
+    2EBh) only bit 0.
+  - [AI] ATI Mach32: 8514/A read commands (pixels to the CPU through PIX_TRANS)
+    also in 4 and 16 bpp, and host data for the vertical rectangle fills.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
@@ -148,6 +157,18 @@ Next version:
     line of the last error or break with the cursor on the error position (EDIT mode in
     DISK BASIC), otherwise the last typed line, as the ROM does. In a program HELP now
     raises the HELP event, so ON HELP GOSUB works.
+  - [AI] PC-98 N88-BASIC emulation: the printer. LPRINT, LLIST and LFILES print
+    through INT 1Ah AH=30h with the ROM's WIDTH LPRINT and LPOS rules, LPOS works,
+    and a CR LF goes to the printer before "Ok" when a line was left open.
+  - [AI] PC-98 N88-BASIC emulation: COPY, MON, MOTOR, COM ON/OFF/STOP, TERM, MAP
+    and KINPUT, compared with the ROM. KINPUT shows the full-width "?" prompt and
+    takes kanji as 4-digit hex JIS codes like the ROM's editor; the screen editor's
+    hex JIS-code entry and its 00xx read-back of half-width JIS characters were added
+    with it. FPOS gives "File not open" for a closed file.
+  - [AI] PC-98 N88-BASIC emulation: FILES prints the ROM's format (16-character
+    entries with the attribute mark and the clusters used, no free space line), CHAIN
+    MERGE works, and CHAIN and DELETE parse their arguments and line ranges as the ROM
+    does (the last line of a range must exist; DELETE returns to "Ok").
   - [AI] PC-98: new dosbox.conf option "pc-98 n88 basic rom" in [pc98]: path of a 96KB
     PC-98 ROM BIOS dump (E8000h-FFFFFh) whose N88-BASIC is run instead of the
     emulation when a booter jumps to N88 ROM BASIC, e.g. to compare the two.

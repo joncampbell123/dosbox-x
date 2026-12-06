@@ -48,8 +48,11 @@ offsets unless a segment is given.
     of the DISK BASIC module.
   - Sound: BEEP (buzzer) and the PC-9801-26K BASIC extension (PLAY,
     VOICE, ON PLAY, STATUS PLAY), see "Sound board extension".
-  - Not yet: printer, COM, CHAIN MERGE, FILES output format (a
-    guess).
+  - Devices: LPRINT/LLIST/LFILES/LPOS/WIDTH LPRINT through INT 1Ah
+    AH=30h, COPY (checks only), MOTOR, MON, COM ON/OFF/STOP, TERM (checks
+    only), KINPUT with hex JIS-code entry, MAP.
+  - Not yet: the RS-232C device (OPEN "COM:", TERM's terminal mode), the
+    hard copy of COPY, FPOS of an open file (see TODO.md).
   - The booter games in the p1-disk set run: molemole, Adventureland,
     gamepack1, anotgen, gaiflame and uruma were compared screen by screen
     with the real ROM (see "Booter games").
@@ -124,6 +127,47 @@ at the DISK BASIC prompt with that disk's module loaded.
   following CLS turns the whole screen white (same on the real ROM). The
   blanks around the function-key labels use ([47Fh]&E0h)|1, not the clear
   attribute.
+- Printer (E800:657E): [153Ah] WIDTH LPRINT starts as 255 (no line
+  wrap), [1542h] LPOS. CR sets LPOS to 0, codes below 0Dh leave it, others
+  add 1; past the width a CR LF goes out first and LPOS becomes 1.
+  `WIDTH LPRINT 0` stores 256. Before "Ok", COPY and MON a CR LF is sent if
+  LPOS is not 0 (E800:3DB8), so `LPRINT "a";` in direct mode leaves LPOS 0.
+- MON prints "Feature not available" through INT CFh and is not an error
+  (ON ERROR does not see it; `MON 1` then gives Syntax error). MOTOR
+  toggles [1546h] without an argument. COM ON/OFF/STOP sets all three COM
+  trap entries (073Ah, 073Eh, 0742h). COPY takes 1-5 (79C1h with CX=1 is a
+  lower bound), 0 or 6 is an illegal function call.
+- TERM "spec" (E800:7074): "File already open" while a COM file is open,
+  Type mismatch for a number, Missing operand without an argument. The spec
+  may start with "COM:" or "COM1:" ("COM2:"/"COM3:" Feature not available,
+  other devices Bad file name), then up to 9 option characters (72E2h,
+  7310h): parity N/E/O, data bits 8/7, stop bits 1/2/3, X/S/B as N or the
+  letter, two of C/L, I/P, a space for the default; anything else is an
+  illegal function call. A valid spec starts the terminal mode (not
+  emulated: Feature not available).
+- MAP(v,n) (E800:47C3): n must be 0-3. n=0/1: CINT((v - window x1/y1) *
+  scale), n=2/3: v / scale + window x1/y1, each step in single precision
+  (the window [14EEh..] and the scales [1502h], [1506h] are singles);
+  without WINDOW CINT(v) or v. The view origin is not added.
+- FPOS(n) of a closed file is "File not open"; for a disk file the ROM
+  (46DDh) returns the physical sector of the position, for device 3 LPOS.
+- KINPUT var$ (E800:96FF): a space if the cursor column is odd, the prompt
+  ESC K 2129h 2121h ESC H (full-width "？" and space), then the variable
+  (a prompt string is a Syntax error, a numeric variable a Type mismatch,
+  both before any input), then INT 97h. INT 97h starts the editor with hex
+  JIS-code entry on (474h bit 2) and FAh beeps, so typed characters only
+  form JIS codes: 4 hex digits insert a character, other printable keys
+  give the error beep (B65Eh) and reset the count, editing keys work only
+  with no digits pending, RETURN always ends the input.
+- The editor's read-back (INT C1h, F45Ah) keeps the 1-cell ANK rows in
+  kanji mode: a row 09h cell is 00h,code and a row 0Ah cell (20h-5Fh) is
+  00h,code+80h inside ESC K ... ESC H (KINPUT "0041" gives 1B 4B 00 41 1B
+  48). Plain ANK cells (00xxh) are single bytes.
+- DELETE (E800:24D4, shared with CHAIN ... DELETE): a, a-b or -b, then only
+  the end of the line (`:` and nothing after it is accepted, another
+  statement is a Syntax error). The last line must exist ("Undefined line
+  number"), the first need not; start > end, nothing or `a-` are illegal
+  function calls. DELETE returns to the command level ("Ok") afterwards.
 
 ### Execution speed
 
@@ -364,6 +408,20 @@ module versions).
   after a successful BLOAD), are reported without "in <line>" and ERL is
   65535; ON ERROR GOTO still catches them and RESUME NEXT continues. SAVE,
   MERGE, BSAVE, OPEN, KILL, NAME, FILES and DSKO$ keep the line number.
+- FILES [drive] / LFILES (E800:6F10, 6F08): drive 1 if left out, 0 is an
+  illegal function call. Each entry is exactly 16 characters: the 6 name
+  characters, a mark in place of the dot (attribute bit 0 `*`, else bit 7
+  `.`, else a space), the 3 extension characters, a space, the clusters
+  used (sectors / sectors per cluster rounded up, at least 1, halved
+  divisor for template type 9000h) and blanks. An entry that does not fit
+  in the width (screen columns or WIDTH LPRINT) starts a new line; a CR LF
+  ends the list if the column is not 0. There is no free space line.
+- CHAIN [MERGE] "f"[,line][,ALL][,DELETE range] (E800:985E): parts are
+  left out, not left empty (`"f",,ALL` and `"f",100,,DELETE` are syntax
+  errors, `"f",` is Missing operand). DELETE is accepted without MERGE too,
+  and the range is deleted before the file is read. CHAIN MERGE adds the
+  lines of an ASCII file to the program; without ALL the variables are
+  cleared; it starts at the line or at the first line.
 - Random files: the record buffer starts zero filled. A FIELD variable's
   descriptor points into the buffer in the ROM, so LSET/RSET and the MID$
   statement change the buffer, GET and DSKI$ change the variable, and a
@@ -406,6 +464,13 @@ which found these LIO differences (fixed):
   clipped to the screen, not to the new view.
 - GDC drawing (vga_pc98_gdc_draw.cpp): with the IM bit of the slave GDC set
   (5 MHz mode) the drawing pitch is halved.
+
+Still different: GCIRCLE dots. The ROM (F990:08C8, drawing from 0D4Ah)
+splits the ellipse into quadrant arcs and steps a midpoint algorithm on
+8-byte values (helpers F990:3508 add, 351F multiply, 355F/3584 shift,
+35AA subtract); DOSBox-X uses a scaled Bresenham circle, so a few
+symmetric dots per circle are one pixel off (e.g. 8 points of
+`CIRCLE (320,200),r`, also with WINDOW).
 
 ### Event traps
 
@@ -1917,7 +1982,7 @@ F990:2C00 dispatcher) and draws into VRAM itself (see DOSBox-X pc98_lio.cpp for 
   TIME$ returns "HH:MM:SS". Assignment needs an 8-character string with digits and `/` or `:`;
   checks: month <= 12, day <= 31 (BCD compare), hour <= 23, minute/second <= 59; the weekday nibble
   and the date (for TIME$) are kept from the current clock. `TIME$ ON|OFF|STOP` -> trap 0732.
-* `COPY [n]` (7442): n 0-5 (default 3) adjusted (+1 if bit2; +1 in 20-line mode when bit1 and
+* `COPY [n]` (7442): n 1-5 (default 3; 0 and 6 are illegal function calls) adjusted (+1 if bit2; +1 in 20-line mode when bit1 and
   bit0|bit2) -> INT C0h (FD20:0008, hard copy to the printer with ESC sequences).
 * `LPRINT` / `LLIST`: per character (657E): column [1542], CR resets it; past WIDTH LPRINT (unless
   255) a CR LF (E800:0C08) is sent first; output through INT 1Ah AH=30h (ES:BX string, CX length),

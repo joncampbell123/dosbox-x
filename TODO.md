@@ -190,37 +190,33 @@ against the real ROM with DISK BASIC (Adventureland's module) loaded.
 
 ## Statements and functions not emulated
 
-- Printer: LPRINT and LLIST output is dropped, LPOS is not checked, LFILES
-  gives Syntax error (ROM: "Ok"). Output should go through INT 1Ah AH=30h
-  (or a DOSBox-X printer), with the width [153A] and LPOS [1542].
-- COPY (screen hard copy, ROM FD20:0008 through INT C0h) gives Syntax error
-  (ROM: "Ok"). The COPY key (INT 05h) is not handled either.
-- RS-232C: COM ON/OFF/STOP and ON COM GOSUB give Syntax error (ROM: "Ok"),
-  OPEN "COM:", TERM (ROM: Missing operand without arguments) and the COM
-  trap entries 073A-0745 are missing.
-- MOTOR (cassette; ROM: "Ok") gives Syntax error; the cassette device
-  (INT 1Ah) is not emulated.
-- MON gives Syntax error; the ROM prints "Feature not available" through
-  F758 (check).
-- KINPUT gives Syntax error; the ROM shows a "?" prompt for kanji input.
-- FPOS(n) gives "Feature not available" (ROM: "File not open" for a closed
-  file; the DISK BASIC module implements it).
-- MAP(x,y) gives "Feature not available" (ROM: returns a value, 1 for
-  MAP(1,0)).
+- RS-232C: OPEN "COM:" and the terminal mode of TERM (the spec is checked
+  like the ROM, then "Feature not available"). The ROM uses INT 19h at
+  40FD, 4228, D508, DFFE, F508 (not analysed).
+- COPY checks its argument but does no hard copy (ROM: INT C0h, FD20:0008,
+  to the printer with ESC sequences). The COPY key (INT 05h) is not handled.
+- MOTOR keeps the flag and calls INT 1Ah; the cassette device is not
+  emulated.
+- FPOS(n) of an open file gives "Feature not available" (ROM 46DD: the
+  physical sector of the position, [FCB+1A] * sectors per cluster +
+  [FCB+1C]); the disk layer reads whole files and has no FCB positions.
 - Not yet compared with the ROM: DRAW (the ROM's own handler is an INT C6h
   error, but the ROM waited on it with the module loaded), the GP-IB
   statements (CMD, ISET, IRESET, POLL, RBYTE, WBYTE, SRQ) and IEEE, SEARCH,
   KEXT$, KPLOAD.
-- CHAIN MERGE gives "Feature not available".
-- The FILES output format is a guess; compare it with the ROM (names per
-  row, the attribute marks, free space).
+- The hex JIS-code entry key in normal input (FAh, scan B5h when [448h] bit
+  7 is set) was implemented from the ROM code but not compared; only KINPUT,
+  where hex entry is always on, was.
+- FILES on a 2D (320 KB) disk: the ROM halves the sectors-per-cluster
+  divisor for template type 9000h; the unit of [FCB+18h] there was not
+  checked, so the cluster counts may be off on 2D disks.
 
 ## Behaviour to check or finish
 
 - PRINT USING: only the format parser was read in the ROM; rounding and
   `%` overflow output are not traced.
-- WINDOW transform (482C/4843): the exact scaling and whether y is flipped
-  are not traced.
+- WINDOW: MAP and the drawing statements match the ROM (no y flip, single
+  precision scaling); the CIRCLE dots differ, see below.
 - HELP key: the error position comes from the emulation's last token read
   (the subscript for subscript errors). Errors other than the ones compared
   (syntax, subscript, STOP, Break) may point a token away from the ROM's
@@ -238,7 +234,10 @@ against the real ROM with DISK BASIC (Adventureland's module) loaded.
   (b_gp, b_uru in the regression set).
 - anotgen calibrates its text speed with TIME$, so it varies between runs
   on both builds.
-- A few ellipse dots (CIRCLE with an aspect ratio) differ.
+- A few circle and ellipse dots differ (8 symmetric dots per circle also
+  without an aspect ratio): DOSBox-X's LIO GCIRCLE uses a scaled Bresenham
+  circle, the ROM a midpoint algorithm on 8-byte values per quadrant arc
+  (F990:08C8, loop from 0D4Ah; see N88-BASIC.md "Graphics").
 
 # PC-98 MS-DOS (IO.SYS) emulation: what is left
 
