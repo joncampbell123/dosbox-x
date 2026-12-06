@@ -232,22 +232,24 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
         puts it after a reboot are not done.
       - ATI's TEST.COM ("Extended Test Sequence 1.46V1", INSTALL's Run Diagnostics; also on machine=svga_ati_mach8, which
         skips the ROM test as it has a VGA). Passes now: ROM Integrity (8514/Ultra), Register Integrity, FIFO, RAMDAC,
-        Video RAM. Still failing on both cards:
+        Video RAM, Test Sequence 2. Still failing on both cards:
         - "Test Sequence 1 / 14216 27DB 0016 RAM Post Examination Failure": a signature test. It plays a table of 1230
           port writes (COM address 29A4h: lines, blits, patterns, short strokes, LINEDRAW, scissors, host data, the
-          extended engine), folds the screen with seven halving blits (76D2h) and compares one 8x8 read-back (PIX_TRANS,
-          32 words) with the data at 2964h. A mismatch only says that something differs. A copy of TEST.COM with the
-          call to 76D2h at 3D0Bh replaced by a call to a stub that loads a palette encoding each pixel value (and sets
-          02EAh to FFh, the RAMDAC test leaves it at 0) and hangs shows the drawing (scratch T1.COM); each feature then
-          has to be checked on its own. No reference emulator here (no 86Box).
-        - "Test Sequence 2 / 14204 0602 0004 Graphics Subsystem Failure0F": 71 pairs of a port-write table and a check
-          (port, value, mask), listed at COM address 5A31h, after the setup tables 1860h, 086Fh, 0852h, 0878h. TEST.COM
-          stops at the first pair that fails and prints its number. Pair 1 (a row written with SCAN_TO_X and read back
-          through a LINEDRAW line with DP_CONFIG bit 0 clear) passes since lines read to the host. The scratch program
-          PAIRS.EXE plays all pairs from TEST.COM and logs every failed check; run it after TEST.COM (and its test
-          patterns), as TEST.COM's earlier steps leave the setup it needs (tools/pairdump.py in the scratch area decodes
-          a pair). 70 of 71 pass now, with what 86Box has from a real Graphics Ultra (vid_ati_mach8.c, its notes name
-          these TEST.COM checks):
+          extended engine; scratch tools/seq1dump.py lists them), folds the screen with seven halving blits (76D2h) and
+          compares one 8x8 read-back (8514/A rectangle read 43F0h at 0,0: 32 words, the first pixel in the high byte)
+          with the data at 2964h. The fold mix is 13h (S+D), so each of the 64 bytes is the sum mod 256 of all pixels
+          of one (X mod 8, Y mod 8) class of the 1024x1024 area: a wrong pixel shows in its class with its value.
+          Scratch T1.COM shows the drawing before the fold (palette 3-3-2, value = R | G<<3 | B<<6, tools/pix.py
+          reads it), tools/fold.py sums a screenshot and prints the difference to the signature (checked against the
+          emulator's own fold, T4.COM). For Test Sequence 1 every class still differs, so it does not point at one
+          pixel. Done from 86Box's notes for this sequence: foreground sources 4, 6 and 7 (Mach8_ExtraSrc), the 92EEh
+          source compare; entries 738/750 (source 6) give what 86Box's rule gives.
+        - Test Sequence 2 (71 pairs of a port-write table and a check (port, value, mask), listed at COM address 5A31h,
+          after the setup tables 1860h, 086Fh, 0852h, 0878h; then the table 5A10h, the fold and the data at 50ACh)
+          passes. The scratch program PAIRS.EXE plays all pairs from TEST.COM and logs every failed check, run after
+          TEST.COM; tools/pairdump.py decodes a pair; T6.COM (the stub in place of the fold at 5BBDh, with the 8514/A
+          display switched on) shows the drawing for tools/fold.py. From 86Box (vid_ati_mach8.c, measured on a real
+          Graphics Ultra, its notes name these TEST.COM checks):
           - BOUNDS grow with every LINEDRAW point (start, end, index 5), a coordinate outside the device space
             -512..1535 counting as 2047 or -2048.
           - LINEDRAW pre-clip (Mach8 only, Mach8_ClipPoint): CLIP_MODE (LINEDRAW_OPT bits 9-10) rejects lines beyond one
@@ -256,11 +258,14 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
             EXT_GE_STATUS: bits 0-3 CLIP_OVERRUN, 8 CLIP_INSIDE, 9-12 CLIP_FLAGS (outcodes of the last point: 8 above,
             4 below, 2 left, 1 right), 15 POINTS_OUTSIDE.
           - A line advances the pattern by its length: not after its end point.
-          Still failing: pair 0Fh, an 8x4 host data rectangle (43F1h) and then an 8514/A bitblt with the read bit clear
-          (C3F0h, source 8,206h, destination 0,206h, FRGD_MIX 67h) that should give 0000h 1010h 2020h 3030h at PIX_TRANS
-          (0 here). 86Box's notes do not cover it.
-        - 86Box's vid_ati_mach8.c also has notes "measured on a real card" for many Test Sequence 1 operations (112-149
-          and others): the way to go through Test Sequence 1.
+          - A DP_CONFIG write sets the 8514/A foreground source (FRGD_MIX bits 5-6) from its own, source 0-3.
+          - With the 8514/A pitch the engine wraps X modulo 1024 and the address at the end of the memory (pairs 16h
+            and 17h draw at (555h,2AAh) and (2AAh,555h), the signature has them at (155h,2AAh) and (2AAh,155h)).
+          An inference for pair 0Fh: a DP_CONFIG write without its polygon bit also clears the 8514/A polygon fill
+          (PIX_CNTL bit 2), else its host data rectangle (CMD 43F1h, PIX_CNTL still A004h from pair 02h) is not drawn.
+        - Test Sequence 1's last part (entries 1144-1229) copies a host data rectangle with 8514/A blits in nibble
+          mode (C0F3h) to destinations X 90h-93h, a test of nibble alignment: here a plain copy (the guide: nibble mode
+          without host data only makes it faster).
         - The text in the test patterns is garbled.
       - "Passthrough is not connected" (8-INFO 2.70): it loads VGA DAC colors with 4AE8h = 6 and compares DISP_STAT bit 0
         (SENSE) after the VGA retrace, reading 1 while R, G and B are all 20 or less (of 63). The index it loads is 6 at

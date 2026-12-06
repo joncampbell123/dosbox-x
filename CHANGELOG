@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ATI Mach8: the Graphics Ultra's undocumented foreground sources 4,
+    6 and 7 and the source compare of 92EEh, DP_CONFIG also selects the
+    8514/A foreground source, X and the memory address wrap with the
+    8514/A pitch (as 86Box has them from a real card). ATI's TEST.COM
+    passes Test Sequence 2.
   - [AI] ATI Mach8: LINEDRAW clip exceptions and the clip status in
     EXT_GE_STATUS, BOUNDS from every LINEDRAW point clamped to the device
     space, the pattern of a line advanced by its length (as 86Box has them
