@@ -241,13 +241,22 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
           of one (X mod 8, Y mod 8) class of the 1024x1024 area: a wrong pixel shows in its class with its value.
           Scratch T1.COM shows the drawing before the fold (palette 3-3-2, value = R | G<<3 | B<<6, tools/pix.py
           reads it), tools/fold.py sums a screenshot and prints the difference to the signature (checked against the
-          emulator's own fold, T4.COM). 24 of the 64 classes match now (none before). Done for this sequence:
+          emulator's own fold, T4.COM). 45 of the 64 classes match now (none before). Done for this sequence:
           - From 86Box's notes: foreground sources 4, 6 and 7 (Mach8_ExtraSrc), the 92EEh source compare, the
             DEST_CMP_FN bit 6 nibble test (entries 377/379), PATT_INDEX cleared by the engine reset, color reads FFh
             outside the scissors, and in a blit (DEST_Y_END) the foreground source of FRGD_MIX when FRGD_MIX or CMD
             was written after DP_CONFIG (entries 352-385: the largest step, 4 to 24 classes).
           - ERR_TERM, DESTX_DIASTP and DESTY_AXSTP have 13 bits on the ATI chips, bit 12 the sign (guide pages 8-39,
-            8-52, 8-53); entries 39-117 write 1FFEh for -2 (0 to 4 classes).
+            8-52, 8-53); entries 39-117 write 1FFEh for -2 (0 to 4 classes). The same for the BRES_COUNT terms.
+          - Short strokes with host data (entries 624-627, from 86Box): the first drawing vector of a word takes its
+            colour from the word's low byte; a stroke left waiting for its data is completed by the next register
+            write, with that write's low byte (24 to 28 classes).
+          - The Mach8 does not move SRC_X/SRC_Y on (the Mach32 reads back the current source position, R_SRC_X), from
+            86Box (28 to 33 classes).
+          - LAST_PEL_OFF drops the last pixel of each row of a host data rectangle too (guide page 8-32; entries
+            485-554 send 6 bytes for 3x3 rectangles), 33 to 38 classes.
+          - An 8514/A blit with host data (CMD C3F5h, entries 559-561) fills the destination rectangle from PIX_TRANS;
+            the later blits copy that square (38 to 45 classes).
           Checked by hand and right as far as the guide goes: the degree lines of entries 0-38, the 32 mix functions
           of entries 118-272 (each 8514/A blit moves DESTY one row down, rows 101h-120h hold the 32 results).
           tools/stairsim.py tries other rules for the nibble mode blits at the end: a plain copy fits best.
