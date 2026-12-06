@@ -388,5 +388,26 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       cannot be found. EngineStateRegisters: after two CMD 0000h (NOP) TEST waits for DATA_READY and reads
       PIX_TRANS; what the Mach32 gives there is not in the guide. Also seen: blits with a PIX_TRANS mix source and
       no host data ("DrawPattern: Wants data from PIX_TRANS register", 0 used). During the sequences the picture is
-      640x240 (not looked at). Not tested yet: INSTALL, SCRN_ADJ, VVESA/VESATEST, VGRAF, DPMS, TEST Draw Speed,
-      Aperture (Sequential), Status.
+      640x240 (not looked at). Not tested yet: TEST Draw Speed, Aperture (Sequential), Status.
+- [x] The other tools of the set (compared with ATI's MACH32PCI.BIN where it runs):
+      - VVESA 2.22 + VESATEST 1.4: the same mode list as with ATI's ISA BIOS. ATI's PCI BIOS lacks 108h (80x60
+        text): VVESA lists it when BIOS byte 484h is 3Bh after its 8x8 font load (code at 6F3h), so that is ATI's PCI
+        BIOS, not the emulation.
+      - VGRAF 1.04: drew nothing in any mode. It waits for EXT_GE_STATUS (62EEh) to read 0 (code at 3436h in the
+        EXE); bit 14 (EE_DATA_IN) read the EEPROM DO pin as 1 while the EEPROM was not selected. Now 0 unless it is
+        selected (a 93C46 drives DO only with CS high). Then 16 bpp showed only the low byte of each pixel: VGRAF
+        sets WRT_MASK to FFFFh in 8 bpp and draws in 16 bpp later, and the colors and masks were cut to the depth
+        at the time of the write. They are 16-bit registers in every depth now (pixel writes still use the
+        depth's planes). Targa 24 bpp (raw and RLE, through the aperture), colormapped (8 bpp) and 16 bpp 565
+        (CMD 5371h, a word per pixel): the same pictures as with ATI's BIOS.
+      - DPMS 1.2: standby (V_DISP 0, one line) made VGA_SetupDrawing take a 333-line "upper lines blanked" skip
+        from a 1-line display, the height wrapped around and the emulator used up the host memory (12 GB in
+        seconds, a crash in MakeAspectTable); the skip is now limited to the display (generic VGA code, any guest
+        could do this). Suspend and off set V_SYNC_STRT to FFFh, past V_TOTAL: no vertical retrace, and the wake
+        code waits for one in 3DAh before it restores the timing, so the screen never came back. Now a retrace at
+        the end of the frame when the accelerator's sync is outside it (that the card's VGA status keeps showing
+        retrace is an inference from DPMS). Standby, suspend and off wake on a key with both BIOSes.
+      - INSTALL 2.4: menus, power-up configuration saved to the EEPROM (NEC 4D): INSTALL makes the 16-bit sum of
+        all 128 words 0, the formula used for the default EEPROM. VGA color mode tests: differences to ATI's BIOS
+        only in the glyphs (ATI's own fonts) and where the scrolling tests were when the screenshot was taken.
+        SCRN_ADJ only runs from INSTALL (not reached: the monitor menu's Custom entry, not tried).

@@ -65,6 +65,11 @@ Next version:
     2EBh) only bit 0.
   - [AI] ATI Mach32: 8514/A read commands (pixels to the CPU through PIX_TRANS)
     also in 4 and 16 bpp, and host data for the vertical rectangle fills.
+  - [AI] ATI Mach32: EXT_GE_STATUS reads 0 when idle (the EEPROM data bit
+    only while the EEPROM is selected), and the 8514/A colors and masks keep
+    16 bits in every depth. ATI's VGRAF shows Targa pictures in all modes.
+  - [AI] ATI Mach32: ATI's DPMS screen saver: standby no longer makes the
+    emulator use up the host memory, and suspend and off wake up again.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
