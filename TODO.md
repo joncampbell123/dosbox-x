@@ -271,4 +271,6 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   known, only `sbtype=sb16tandy` answers the port; `sb16`, `sb16vibra` and `awe32` leave it unanswered (FFh).
   Also open on the Tandy card: what bits 0, 3, 6 and 7 mean (bit 6 is always set here, an inference so that IRQ 2
   and 7 pass the presence check), whether the register follows the IRQ/DMA set through mixer registers 80h/81h (it
-  does here) or only the jumpers, and how the card reports IRQ 9 or DMA 0/7. Not yet run through Tandy's SETUP.EXE.
+  does here) or only the jumpers, and how the card reports IRQ 9 or DMA 0/7. Tandy's SETUP.EXE with sbtype=sb16tandy
+  at IRQ 5, DMA 1, HDMA 5 writes `Tandydma=1`, `TandyHdma=5`, `audio=sb16snd.drv,220,5,405` and `[sndblst.drv]
+  int=5, dma=1, hdma=5` (with sbtype=sb16 it reads FFh and writes IRQ 10, DMA 3, HDMA 6 whatever the card's settings).

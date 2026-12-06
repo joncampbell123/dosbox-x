@@ -197,29 +197,45 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       8514/Ultra, 3C6h-3C9h for the VGA, both can be read and written while the other picture is shown). While the
       8514/Ultra is shown, VGA_DetermineMode sets M_LIN8 and keeps the VGA's mode for CPU access to the VGA memory. The
       EEPROM is on the Mach8 (7AEEh, 62EEh), "ati eeprom file" keeps it.
+      - EEPROM (vga_ati.cpp ATI_8514Ultra_EEPROMInit): what INSTALL 4.00 saves with its factory defaults (Shift-F7, F10),
+        read back from "ati eeprom file". INSTALL (unpacked from EXEPACK, 041D:0244) reads words 0-1Eh and 31h-33h: words
+        0 and 1 are four entries of an enable bit and a 7-bit ROM location in 2KB steps (bits 15/14-8, 7/6-0), and with
+        none enabled the card is "new, or unconfigured" (041D:0CC7: the welcome screen, no diagnostics). INSTALL saves
+        the ROM's location n in word 1 as 8000h | (n+1) << 8 | 80h | n, which is what ATI's ROM writes to 52EEh; word 1
+        follows the ROM here. Word 2: monitor 9 ("70Hz Non-interlaced 1024x768") in bits 8-13, bits 14-15, 3, 0-2. Words
+        3-1Fh: that monitor's CRT timings, 20h-2Dh its name.
       - ROM (int10_memory.cpp): 4KB with 55AAh, 01h "761295520" "40" at 30h as ATI's ROM, Load Shadow Set and Set Mode at
         64h/68h (the Graphics Ultra code), in the VGA BIOS space so that it is not a UMB: C600h with DOSBox-X's VGA BIOS
         (32KB then, as for the Graphics Ultra), after a VGA BIOS image otherwise. The POST loads both shadow sets. 52EEh =
         80h + the ROM's 2KB block: ATI's RADICAL driver looks for " 761295520" in the ROM and, as ATI's ROM has 01h there,
         wants bit 7, or it stops with "MACHW3-21: The ATI Mach8 (8514 Ultra) ROM BIOS cannot be accessed". ATI's ROM writes
         the next block with bit 15 to the high byte while it pages code in (46E8h), so 52EEh is the ROM address on the
-        8514/Ultra (inference).
+        8514/Ultra (inference). ATI's TEST.COM checks the ROM with a CRC-16 (polynomial 8005h, initial 0, each word from
+        bit 15) that must end at 0 over the first 2KB (words 0-3FFh) and over the window at 800h (words 400h-7FEh, for
+        each page selected with 46E8h): check words at 7FEh and FFCh, then the byte sum at FFFh.
       - CONFIG_STATUS_1: EEPROM_ENA and ROM_LOCATION (bits 9-15), CONFIG_STATUS_2 without SHARE_CLOCK.
       - Tested: U8T (scratch: detection, 52EEh and ROM, both DACs written and read with either picture shown, 640x480
         drawing, back to VGA text) on all four VGAs, pictures identical. Windows 3.1 8514.DRV (1024x768) and RADICAL
         (MACHW3.DRV, 640x480): desktops pixel-identical to machine=svga_ati_mach8, a full-screen DOS prompt and back as
         well (the DOS text differs only in a few glyphs of the two BIOS fonts). ATI's 8514-ULTRA INSTALL 4.00
         (`~/emu/dostest/box/ati-mach8-ultra`, which refuses the Graphics Ultra): main menu, system information (16-bit
-        (E)ISA, 1MB VRAM, "ROM found at C6000h", "EEPROM is enabled"). Save state: saved with U8T's picture shown, then
+        (E)ISA, 1MB VRAM, "ROM found at C6000h", "EEPROM is enabled", the power-up configuration from the EEPROM),
+        Set Power-Up Configuration (ROM address C600:0000) and F10 (takes some 10 s: write, read back and compare per
+        word; the saved EEPROM is the same as the defaults), Run Diagnostics (TEST.COM, see below). Save state: saved with U8T's picture shown, then
         both DACs and the picture overwritten, loaded: picture pixel-identical, both DACs read back as saved
         (hostkey=ctrlalt, saveremark=false; the Ctrl+Alt+S also reaches the program, so it must not end on that key,
         or the shell has gone on when the state is loaded).
 - [ ] 8514/Ultra: left to do
-      - INSTALL takes the card for new or unconfigured and does not run its diagnostics: what it wants in the EEPROM is
-        not known (the Graphics Ultra defaults are used). Saving a configuration fails with "There seems to be problem
-        with this ROM location": INSTALL chooses the ROM address (C880h by default, 2KB steps) and checks it, its map
-        shows "adapter RAM" from C800h on even with umb=false. The ROM would have to move to where 52EEh / the EEPROM
-        put it.
+      - ROM relocation: INSTALL lets the user choose the ROM address (2KB steps) and saves it in EEPROM word 1; the ROM
+        stays at its place here. Choosing another address, its check ("There seems to be problem with this ROM
+        location", its map shows "adapter RAM" from C800h on even with umb=false) and moving the ROM where the EEPROM
+        puts it after a reboot are not done.
+      - ATI's TEST.COM ("Extended Test Sequence 1.46V1", INSTALL's Run Diagnostics; also on machine=svga_ati_mach8, which
+        skips the ROM test as it has a VGA) draws its test patterns at 640x480, 800x600 and 1024x768 but reports, on both
+        cards: "Testing Register Integrity82EE000A / 14204 0602 0004 Graphics Subsystem Failure", "RAMDAC Integrity /
+        14205 1727 0005 RAMDAC Failure", "Test Sequence 1 / 14216 27DB 0016 RAM Post Examination Failure", "Test Sequence
+        2 / 14214 07EF 0014 Data Not Ready Failure / 14204 0602 0004 Graphics Subsystem Failure01". The text in the test
+        patterns is garbled. Each failure is a Mach8 emulation gap to look into (TEST.COM is a .COM, not packed).
       - "Passthrough is not connected" (8-INFO 2.70): it loads VGA DAC colors with 4AE8h = 6 and compares DISP_STAT bit 0
         (SENSE) after the VGA retrace, reading 1 while R, G and B are all 20 or less (of 63). The index it loads is 6 at
         first and then the last SENSE bit, so on the real card the comparator cannot simply see the screen background.
