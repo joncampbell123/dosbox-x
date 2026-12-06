@@ -109,6 +109,11 @@ struct Mach8State {
 	uint8_t		patt_mono[16];      /* pattern data 10h-17h, only 10h-11h exist on the Mach8 */
 	uint16_t	dest_cmp_fn;
 	int16_t		bounds_left,bounds_top,bounds_right,bounds_bottom;
+	/* Mach8 LINEDRAW pre-clip (see Mach8_ClipPoint) */
+	int16_t		clip_x,clip_y;      /* the point the engine is at */
+	uint8_t		clip_flags;         /* outcodes of the last point, 1 = outside: 8 above, 4 below, 2 left, 1 right */
+	uint8_t		clip_overrun;       /* CLIP_OVERRUN, 4 bits */
+	bool		clip_inside,clip_points_out,clip_exception;
 
 	/* Mach32 (36EEh MISC_OPTIONS is kept in fifo_opt) */
 	uint16_t	m32w[64];           /* registers written at xxEEh, by port bits 10-15, see Mach32_Write() */
@@ -1005,8 +1010,12 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x36EE: r = mach8.fifo_opt; break;
 		case 0x52EE: r = mach8.scratch[0]; break;
 		case 0x56EE: r = mach8.scratch[1]; break;
-		case 0x62EE: /* extended engine status: bit 13 GE_ACTIVE, bit 14 EEPROM data */
-			r = (ATI_Mach8EEPROM_Read() ? 0x4000u : 0u) | (Mach8_EngineBusy() ? 0x2000u : 0u);
+		case 0x62EE: /* EXT_GE_STATUS: bits 0-3 CLIP_OVERRUN, 8 CLIP_INSIDE, 9-12 CLIP_FLAGS, 13 GE_ACTIVE, 14 EE_DATA_IN,
+			      * 15 POINTS_OUTSIDE (the bit numbers are 86Box's, the guide's OCR lost them) */
+			r = (ATI_Mach8EEPROM_Read() ? 0x4000u : 0u) | (Mach8_EngineBusy() ? 0x2000u : 0u) | (mach8.clip_overrun & 0x0Fu);
+			if (!mach32)
+				r |= (mach8.clip_points_out ? 0x8000u : 0u) | ((unsigned int)(mach8.clip_flags & 0x0Fu) << 9u) |
+					(mach8.clip_inside ? 0x0100u : 0u);
 			break;
 		case 0x72EE: r = (uint16_t)mach8.bounds_left; break;
 		case 0x76EE: r = (uint16_t)mach8.bounds_top; break;
@@ -1346,7 +1355,9 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		case 2: m8op.nbits--; fg = ((m8op.bits >> m8op.nbits) & 1u) != 0; break;
 		case 3: fg = (src & *m8r.readmask & pm) != 0; break;
 	}
-	{ /* the pattern advances with the trajectory */
+	/* the pattern advances with the trajectory. A line advances it by its length, not after its end point (ATI's TEST.COM
+	 * Test Sequence 2 pairs 1Ah-1Fh; 86Box) */
+	if (!(m8op.line && m8op.count == 1u && !(mach8.linedraw_opt & 0x04u))) {
 		const unsigned int p = Mach8_PatternPeriod();
 		m8op.patt = (!m8op.line && m8op.xstep < 0) ? ((pi + p - 1u) % p) : ((pi + 1u) % p);
 	}
@@ -1633,14 +1644,6 @@ static void Mach8_StartLine(void) {
 	m8op.err = (2 * min) - maj - ((x1 < x2) ? 1 : 0);
 	m8op.count = (unsigned int)maj + ((mach8.linedraw_opt & 0x04u) ? 0u : 1u);
 
-	if (x1 < mach8.bounds_left) mach8.bounds_left = (int16_t)x1;
-	if (x2 < mach8.bounds_left) mach8.bounds_left = (int16_t)x2;
-	if (x1 > mach8.bounds_right) mach8.bounds_right = (int16_t)x1;
-	if (x2 > mach8.bounds_right) mach8.bounds_right = (int16_t)x2;
-	if (y1 < mach8.bounds_top) mach8.bounds_top = (int16_t)y1;
-	if (y2 < mach8.bounds_top) mach8.bounds_top = (int16_t)y2;
-	if (y1 > mach8.bounds_bottom) mach8.bounds_bottom = (int16_t)y1;
-	if (y2 > mach8.bounds_bottom) mach8.bounds_bottom = (int16_t)y2;
 
 	m8op.active = true;
 	Mach8_Run();
@@ -1695,6 +1698,81 @@ static void Mach8_EndHostData(void) {
 		XGA_Mach8EndHostData();
 		Mach8_EngineDone();
 	}
+}
+
+/* BOUNDS (72EEh-7EEEh): every point written through LINEDRAW, a coordinate outside the device space -512..1535 counts as
+ * 2047 beyond it or -2048 before it (ATI's TEST.COM 1.46V1, Test Sequence 2 pairs 11h-17h; 86Box, measured on a real
+ * card) */
+static void Mach8_BoundsPoint(int x,int y) {
+	x = (x > 1535) ? 2047 : ((x < -512) ? -2048 : x);
+	y = (y > 1535) ? 2047 : ((y < -512) ? -2048 : y);
+	if (x < mach8.bounds_left) mach8.bounds_left = (int16_t)x;
+	if (x > mach8.bounds_right) mach8.bounds_right = (int16_t)x;
+	if (y < mach8.bounds_top) mach8.bounds_top = (int16_t)y;
+	if (y > mach8.bounds_bottom) mach8.bounds_bottom = (int16_t)y;
+}
+
+/* Mach8 LINEDRAW pre-clip (Mach32 guide page 7-10, pages 9-29 to 9-34; the details as 86Box has them, fitted there to ATI's
+ * TEST.COM Test Sequence 2 on a real Graphics Ultra). CLIP_MODE is LINEDRAW_OPT bits 9-10: 0 none, 1 lines (a line with
+ * both ends beyond the same scissor edge is rejected: not drawn, a move), 2 polygon boundaries (as 1, but not for the left
+ * edge, those are clamped to the scissor), 3 nothing rejected. A line with an end outside the device space -512..1535 that is not rejected
+ * is a clip exception: it and all following line ends are not drawn and counted in CLIP_OVERRUN, until a start point.
+ * In CLIP_MODE 0 such a line is dropped. Returns true when the line is not to be drawn. The Mach32 is not done this way
+ * (86Box: it counts differently), there it only keeps the point. */
+static uint8_t Mach8_ClipOutcode(int x,int y) {
+	uint8_t c = 0;
+	if (y < Mach8_Signed12(*m8r.scissor_y1)) c |= 8u;
+	if (y > Mach8_Signed12(*m8r.scissor_y2)) c |= 4u;
+	if (x < Mach8_Signed12(*m8r.scissor_x1)) c |= 2u;
+	if (x > Mach8_Signed12(*m8r.scissor_x2)) c |= 1u;
+	return c;
+}
+
+static bool Mach8_ClipPoint(unsigned int idx,int x,int y) {
+	if (mach32) return false;
+	const auto in_dev = [](int px,int py) { return px >= -512 && px <= 1535 && py >= -512 && py <= 1535; };
+	const unsigned int mode = (mach8.linedraw_opt >> 9u) & 3u;
+	const uint8_t rej = (mode == 2u) ? 0x0Du : ((mode == 1u) ? 0x0Fu : 0x00u); /* edges that reject */
+	const uint8_t ca = Mach8_ClipOutcode(mach8.clip_x,mach8.clip_y),cb = Mach8_ClipOutcode(x,y);
+	const bool a_in = in_dev(mach8.clip_x,mach8.clip_y),b_in = in_dev(x,y);
+
+	mach8.clip_flags = cb;
+	if (idx != 3u) { /* start point (index 1) or a point that only moves (index 5) */
+		mach8.clip_points_out = !b_in;
+		mach8.clip_overrun = 0;
+		mach8.clip_exception = false;
+		if (idx == 5u || mode == 0u || (cb & rej) != 0u) mach8.clip_inside = false;
+		mach8.clip_x = (int16_t)x;
+		mach8.clip_y = (int16_t)y;
+		return true;
+	}
+
+	if (!b_in) mach8.clip_points_out = true;
+	if (mach8.clip_exception) {
+		mach8.clip_overrun = (uint8_t)((mach8.clip_overrun + 1u) & 0x0Fu);
+		return true;
+	}
+	if (mode == 0u) {
+		mach8.clip_inside = false;
+		if (!a_in || !b_in) return true;
+	}
+	else if ((ca & cb & rej) != 0u) {
+		mach8.clip_inside = false;
+		mach8.clip_x = (int16_t)x;
+		mach8.clip_y = (int16_t)y;
+		return true;
+	}
+	else if (a_in && b_in) {
+		mach8.clip_inside = !(ca & cb & ((mode == 2u) ? 0x0Du : 0x0Fu)); /* CLIP_MODE 3: all edges, nothing rejected */
+	}
+	else {
+		mach8.clip_exception = true;
+		mach8.clip_overrun = 1;
+		return true;
+	}
+	mach8.clip_x = (int16_t)x;
+	mach8.clip_y = (int16_t)y;
+	return false;
 }
 
 static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
@@ -1760,10 +1838,22 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 			mach8.scan_move = false; /* sets CUR_X/CUR_Y as well, directly or as the end of a line */
 			switch (mach8.linedraw_index) {
 				case 0: case 4: Mach8_StoreCur((int16_t)v,mach8.line_cury); mach8.linedraw_index++; break;
-				case 1: Mach8_StoreCur(mach8.line_curx,(int16_t)v); mach8.linedraw_index = 2; break;
-				case 5: Mach8_StoreCur(mach8.line_curx,(int16_t)v); mach8.linedraw_index = 4; break;
+				case 1: case 5:
+					Mach8_StoreCur(mach8.line_curx,(int16_t)v);
+					Mach8_BoundsPoint(mach8.line_curx,(int16_t)v);
+					Mach8_ClipPoint(mach8.linedraw_index,mach8.line_curx,(int16_t)v);
+					mach8.linedraw_index = (mach8.linedraw_index == 1) ? 2 : 4;
+					break;
 				case 2: mach8.line_x = (int16_t)v; mach8.linedraw_index = 3; break;
-				case 3: mach8.line_y = (int16_t)v; mach8.linedraw_index = 2; Mach8_StartLine(); break;
+				case 3:
+					mach8.line_y = (int16_t)v;
+					mach8.linedraw_index = 2;
+					Mach8_BoundsPoint(mach8.line_x,mach8.line_y);
+					if (Mach8_ClipPoint(3,mach8.line_x,mach8.line_y)) /* not drawn: CUR where the engine is, the end */
+						Mach8_StoreCur(mach8.clip_x,mach8.clip_y);    /* after a rejected line, else the start */
+					else
+						Mach8_StartLine();
+					break;
 				default: break;
 			}
 			break;
