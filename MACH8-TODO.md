@@ -210,7 +210,10 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
         (MACHW3.DRV, 640x480): desktops pixel-identical to machine=svga_ati_mach8, a full-screen DOS prompt and back as
         well (the DOS text differs only in a few glyphs of the two BIOS fonts). ATI's 8514-ULTRA INSTALL 4.00
         (`~/emu/dostest/box/ati-mach8-ultra`, which refuses the Graphics Ultra): main menu, system information (16-bit
-        (E)ISA, 1MB VRAM, "ROM found at C6000h", "EEPROM is enabled").
+        (E)ISA, 1MB VRAM, "ROM found at C6000h", "EEPROM is enabled"). Save state: saved with U8T's picture shown, then
+        both DACs and the picture overwritten, loaded: picture pixel-identical, both DACs read back as saved
+        (hostkey=ctrlalt, saveremark=false; the Ctrl+Alt+S also reaches the program, so it must not end on that key,
+        or the shell has gone on when the state is loaded).
 - [ ] 8514/Ultra: left to do
       - INSTALL takes the card for new or unconfigured and does not run its diagnostics: what it wants in the EEPROM is
         not known (the Graphics Ultra defaults are used). Saving a configuration fails with "There seems to be problem
@@ -225,7 +228,6 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
         IRQT, scratch); 8-INFO's wait before it looks runs only when two flags it sets elsewhere are set, not followed.
       - ATI's ROM image (11301113140_ROM.BIN: 2KB window plus a 2KB page at 800h selected with 46E8h) is not used.
       - With an ATI VGA Wonder (the usual partner) the EEPROM and DAC code would have to tell the two cards apart.
-      - Save states with the 8514/Ultra not tried.
 - [x] Save state test: operations half done (extended engine host data and read, 8514/A read), the
       pattern registers and ERR_TERM survive a load in a new process. Windows 3.1 with RADICAL and
       8514.DRV: save and load in the same session. Loading a Windows session in a new process
