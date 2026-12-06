@@ -72,6 +72,46 @@ extern void bochs_port_8900_write(Bitu port, Bitu val, Bitu iolen);
 
 namespace {
 
+// Test-side file access for UTF-8 paths. Scratch files live next to the session dispatch image
+// in %TEMP%, which sits under the user profile and may hold non-ASCII letters; the narrow
+// streams and CRT calls would read those paths in the ANSI code page. MSVC's streams take a
+// wide path; elsewhere the bytes are opened as given.
+#if defined(_MSC_VER)
+std::wstring KioskTestNativePath(const std::string& path) { return KioskHost::ToWide(path); }
+#else
+std::string KioskTestNativePath(const std::string& path) { return path; }
+#endif
+
+class KioskTestIfstream : public std::ifstream {
+public:
+    explicit KioskTestIfstream(const std::string& path, std::ios::openmode mode = std::ios::in)
+        : std::ifstream(KioskTestNativePath(path).c_str(), mode) {}
+};
+
+class KioskTestOfstream : public std::ofstream {
+public:
+    explicit KioskTestOfstream(const std::string& path, std::ios::openmode mode = std::ios::out)
+        : std::ofstream(KioskTestNativePath(path).c_str(), mode) {}
+};
+
+class KioskTestFstream : public std::fstream {
+public:
+    KioskTestFstream(const std::string& path, std::ios::openmode mode)
+        : std::fstream(KioskTestNativePath(path).c_str(), mode) {}
+};
+
+int KioskTestRemove(const std::string& path) { return KioskHost::RemoveFile(path) ? 0 : -1; }
+
+#if defined(_WIN32)
+int KioskTestMkdir(const std::string& path) { return _wmkdir(KioskHost::ToWide(path).c_str()); }
+int KioskTestRmdir(const std::string& path) { return _wrmdir(KioskHost::ToWide(path).c_str()); }
+int KioskTestChdir(const std::string& path) { return _wchdir(KioskHost::ToWide(path).c_str()); }
+#endif
+
+} // namespace
+
+namespace {
+
 class KioskDatabaseFixture : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -132,7 +172,7 @@ struct KioskTestDbFile {
     }
     void Remove() const {
         const char* suffixes[] = {"", "-wal", "-shm", "-journal"};
-        for (const char* s : suffixes) std::remove((path + s).c_str());
+        for (const char* s : suffixes) KioskTestRemove((path + s).c_str());
     }
 };
 
@@ -242,7 +282,7 @@ struct KioskTestReadOnlyFile {
     ~KioskTestReadOnlyFile() { Set(false); }
     void Set(bool read_only) const {
 #if defined(_WIN32)
-        _chmod(path.c_str(), read_only ? _S_IREAD : (_S_IREAD | _S_IWRITE));
+        _wchmod(KioskHost::ToWide(path).c_str(), read_only ? _S_IREAD : (_S_IREAD | _S_IWRITE));
 #else
         chmod(path.c_str(), read_only ? 0444 : 0644);
 #endif
@@ -1252,7 +1292,7 @@ TEST(KioskBootInjectorTest, OneTimeAutoexecHookIdempotency) {
 
     const std::string temp_hdd_path = KioskHost::GetSessionDispatchImagePath() + ".autoexec_test.img";
     {
-        std::ofstream ofs(temp_hdd_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream ofs(temp_hdd_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(ofs.is_open());
         ofs.write(reinterpret_cast<const char*>(disk_img.data()), static_cast<std::streamsize>(disk_img.size()));
     }
@@ -1263,7 +1303,7 @@ TEST(KioskBootInjectorTest, OneTimeAutoexecHookIdempotency) {
     // Read image back and verify AUTOEXEC.BAT contains the hook
     std::vector<uint8_t> modified_img;
     {
-        std::ifstream ifs(temp_hdd_path.c_str(), std::ios::binary);
+        KioskTestIfstream ifs(temp_hdd_path.c_str(), std::ios::binary);
         ASSERT_TRUE(ifs.is_open());
         modified_img.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     }
@@ -1275,7 +1315,7 @@ TEST(KioskBootInjectorTest, OneTimeAutoexecHookIdempotency) {
     // Second call is a no-op and produces identical AUTOEXEC.BAT content
     EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(temp_hdd_path));
     {
-        std::ifstream ifs(temp_hdd_path.c_str(), std::ios::binary);
+        KioskTestIfstream ifs(temp_hdd_path.c_str(), std::ios::binary);
         ASSERT_TRUE(ifs.is_open());
         modified_img.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     }
@@ -1284,7 +1324,7 @@ TEST(KioskBootInjectorTest, OneTimeAutoexecHookIdempotency) {
     std::string content_second(autoexec_after_second.begin(), autoexec_after_second.end());
     EXPECT_EQ(content_first, content_second);
 
-    std::remove(temp_hdd_path.c_str());
+    KioskTestRemove(temp_hdd_path.c_str());
 }
 
 TEST(KioskBootInjectorTest, SynthesizeKioskGoBatForDosAndWin9x) {
@@ -1356,7 +1396,7 @@ TEST(KioskBootInjectorTest, Fat12DispatchImageSynthesisAndFileReadback) {
 
     std::vector<uint8_t> image_bytes;
     {
-        std::ifstream ifs(img_path.c_str(), std::ios::binary);
+        KioskTestIfstream ifs(img_path.c_str(), std::ios::binary);
         ASSERT_TRUE(ifs.is_open());
         image_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     }
@@ -1401,7 +1441,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchMountsDispatchOnFloppyBAndPrese
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(hdd_files, hdd_img));
     const std::string temp_hdd = KioskHost::GetSessionDispatchImagePath() + ".mode_a_hdd.img";
     {
-        std::ofstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(hdd_img.data()), static_cast<std::streamsize>(hdd_img.size()));
     }
 
@@ -1451,14 +1491,14 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchMountsDispatchOnFloppyBAndPrese
     size_t pos_d = conf.find("IMGMOUNT D \"C:\\kiosk\\game_cd.iso\" -t iso -fs iso -ide 2m");
     size_t pos_boot = conf.find("BOOT -l c");
     EXPECT_NE(std::string::npos, pos_b);
-    EXPECT_NE(std::string::npos, conf.find("kiosk_dispatch.img\" -t floppy -fs none"));
+    EXPECT_NE(std::string::npos, conf.find(KioskHost::GetEmulatorPath(KioskHost::GetSessionDispatchImagePath()) + "\" -t floppy -fs none"));
     EXPECT_NE(std::string::npos, pos_d);
     EXPECT_NE(std::string::npos, pos_boot);
     EXPECT_LT(pos_b, pos_boot);
     EXPECT_LT(pos_d, pos_boot);
 
     mgr.Shutdown();
-    std::remove(temp_hdd.c_str());
+    KioskTestRemove(temp_hdd.c_str());
 }
 
 TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithoutKioskGoBat) {
@@ -1473,7 +1513,7 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(hdd_files, hdd_img));
     const std::string temp_hdd = KioskHost::GetSessionDispatchImagePath() + ".mode_b_hdd.img";
     {
-        std::ofstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(hdd_img.data()), static_cast<std::streamsize>(hdd_img.size()));
     }
 
@@ -1493,14 +1533,14 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
 
     // Verify Floppy B mounts kiosk_dispatch.img
     EXPECT_NE(std::string::npos, conf.find("IMGMOUNT 1 \""));
-    EXPECT_NE(std::string::npos, conf.find("kiosk_dispatch.img\" -t floppy -fs none"));
+    EXPECT_NE(std::string::npos, conf.find(KioskHost::GetEmulatorPath(KioskHost::GetSessionDispatchImagePath()) + "\" -t floppy -fs none"));
 
     const std::string dispatch_path = mgr.GetActiveDispatchImagePath();
     ASSERT_FALSE(dispatch_path.empty());
 
     std::vector<uint8_t> image_bytes;
     {
-        std::ifstream ifs(dispatch_path.c_str(), std::ios::binary);
+        KioskTestIfstream ifs(dispatch_path.c_str(), std::ios::binary);
         ASSERT_TRUE(ifs.is_open());
         image_bytes.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     }
@@ -1530,7 +1570,7 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
     EXPECT_EQ(KioskState::STATE_SHELL_INTERACTIVE, mgr.GetState());
 
     mgr.Shutdown();
-    std::remove(temp_hdd.c_str());
+    KioskTestRemove(temp_hdd.c_str());
 }
 
 TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQueuesDriveBCaddyOnDriveA) {
@@ -1544,7 +1584,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQue
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(hdd_files, hdd_img));
     const std::string temp_hdd = KioskHost::GetSessionDispatchImagePath() + ".conflict_hdd.img";
     {
-        std::ofstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream ofs(temp_hdd.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(hdd_img.data()), static_cast<std::streamsize>(hdd_img.size()));
     }
 
@@ -1608,7 +1648,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQue
 
     EXPECT_NE(std::string::npos, conf_item.find("IMGMOUNT 0 \"C:\\kiosk\\disk1.img\" \"C:\\kiosk\\disk2_on_b.img\" -t floppy -fs none"));
     EXPECT_NE(std::string::npos, conf_item.find("IMGMOUNT 1 \""));
-    EXPECT_NE(std::string::npos, conf_item.find("kiosk_dispatch.img\" -t floppy -fs none"));
+    EXPECT_NE(std::string::npos, conf_item.find(KioskHost::GetEmulatorPath(KioskHost::GetSessionDispatchImagePath()) + "\" -t floppy -fs none"));
     EXPECT_EQ(std::string::npos, conf_item.find("IMGMOUNT 1 \"C:\\kiosk\\disk2_on_b.img\""));
 
     // Mode B (Machine-Only Boot): An explicit machine B: caddy binding is honored on IMGMOUNT 1
@@ -1627,7 +1667,7 @@ TEST(KioskBootInjectorTest, RealHddCarouselLaunchReservesDriveBForDispatchAndQue
     EXPECT_NE(std::string::npos, conf_mach.find("IMGMOUNT 1 \"C:\\kiosk\\disk2_on_b.img\" -t floppy -fs none"));
 
     mgr.Shutdown();
-    std::remove(temp_hdd.c_str());
+    KioskTestRemove(temp_hdd.c_str());
 }
 
 TEST(KioskBootInjectorTest, HostAutoexecPreservesExistingCommandsAndRejectsCorruptImage) {
@@ -1635,7 +1675,7 @@ TEST(KioskBootInjectorTest, HostAutoexecPreservesExistingCommandsAndRejectsCorru
     const std::string host_autoexec_path = KioskHost::GetSessionDispatchImagePath() + ".host_autoexec.bat";
     const std::string initial_commands = "@ECHO OFF\r\nSET BLASTER=A220 I7 D1 H5 T6\r\nLH C:\\DOS\\SMARTDRV.EXE\r\n";
     {
-        std::ofstream out(host_autoexec_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(host_autoexec_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
         out.write(initial_commands.data(), static_cast<std::streamsize>(initial_commands.size()));
     }
@@ -1644,14 +1684,14 @@ TEST(KioskBootInjectorTest, HostAutoexecPreservesExistingCommandsAndRejectsCorru
 
     std::string result_content;
     {
-        std::ifstream in(host_autoexec_path.c_str(), std::ios::binary);
+        KioskTestIfstream in(host_autoexec_path.c_str(), std::ios::binary);
         ASSERT_TRUE(in.is_open());
         result_content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     }
     EXPECT_EQ(0U, result_content.find(initial_commands));
     EXPECT_NE(std::string::npos, result_content.find("IF EXIST B:\\KIOSKGO.BAT CALL B:\\KIOSKGO.BAT\r\n"));
     EXPECT_EQ(std::string::npos, result_content.find('\0'));
-    std::remove(host_autoexec_path.c_str());
+    KioskTestRemove(host_autoexec_path.c_str());
 
     // 2. Verify hook is inserted BEFORE a trailing WIN / C:\WINDOWS\WIN.COM startup line
     const std::string win_autoexec = "@ECHO OFF\r\nPATH C:\\WINDOWS;C:\\DOS\r\nC:\\WINDOWS\\WIN.COM\r\n";
@@ -1666,7 +1706,7 @@ TEST(KioskBootInjectorTest, HostAutoexecPreservesExistingCommandsAndRejectsCorru
     const std::string bad_img_path = KioskHost::GetSessionDispatchImagePath() + ".bad_raw.img";
     std::vector<char> raw_pattern(4096, 'X');
     {
-        std::ofstream out(bad_img_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(bad_img_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
         out.write(raw_pattern.data(), static_cast<std::streamsize>(raw_pattern.size()));
     }
@@ -1675,12 +1715,12 @@ TEST(KioskBootInjectorTest, HostAutoexecPreservesExistingCommandsAndRejectsCorru
 
     std::vector<char> after_bytes;
     {
-        std::ifstream in(bad_img_path.c_str(), std::ios::binary);
+        KioskTestIfstream in(bad_img_path.c_str(), std::ios::binary);
         ASSERT_TRUE(in.is_open());
         after_bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     }
     EXPECT_EQ(raw_pattern, after_bytes);
-    std::remove(bad_img_path.c_str());
+    KioskTestRemove(bad_img_path.c_str());
 }
 
 TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndClusterGrowth) {
@@ -1773,7 +1813,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
 
     const std::string temp_fat16_path = KioskHost::GetSessionDispatchImagePath() + ".mbr_fat16_test.img";
     {
-        std::ofstream out(temp_fat16_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(temp_fat16_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
         out.write(reinterpret_cast<const char*>(fat16_img.data()), static_cast<std::streamsize>(fat16_img.size()));
     }
@@ -1783,7 +1823,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
     // Read modified FAT16 image back and verify 2-cluster chain (Cluster 2 -> Cluster 3 -> 0xFFFF) in both FATs
     std::vector<uint8_t> mod_fat16;
     {
-        std::ifstream in(temp_fat16_path.c_str(), std::ios::binary);
+        KioskTestIfstream in(temp_fat16_path.c_str(), std::ios::binary);
         ASSERT_TRUE(in.is_open());
         mod_fat16.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     }
@@ -1805,7 +1845,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
 
     // Verify idempotency on second call
     EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(temp_fat16_path));
-    std::remove(temp_fat16_path.c_str());
+    KioskTestRemove(temp_fat16_path.c_str());
 
     // ------------------------------------------------------------------------
     // Part 2: MBR-Partitioned FAT32 Image with Missing AUTOEXEC.BAT Creation
@@ -1859,7 +1899,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
 
     const std::string temp_fat32_path = KioskHost::GetSessionDispatchImagePath() + ".mbr_fat32_test.img";
     {
-        std::ofstream out(temp_fat32_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(temp_fat32_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.is_open());
         out.write(reinterpret_cast<const char*>(fat32_img.data()), static_cast<std::streamsize>(fat32_img.size()));
     }
@@ -1869,7 +1909,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
 
     std::vector<uint8_t> mod_fat32;
     {
-        std::ifstream in(temp_fat32_path.c_str(), std::ios::binary);
+        KioskTestIfstream in(temp_fat32_path.c_str(), std::ios::binary);
         ASSERT_TRUE(in.is_open());
         mod_fat32.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     }
@@ -1889,7 +1929,7 @@ TEST(KioskBootInjectorTest, MbrPartitionedFat16AndFat32AutoexecHookCreationAndCl
 
     // Second call is idempotent
     EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(temp_fat32_path));
-    std::remove(temp_fat32_path.c_str());
+    KioskTestRemove(temp_fat32_path.c_str());
 }
 
 TEST(KioskBootInjectorTest, WindowsLaunchMechanismsSynthesis) {
@@ -1995,7 +2035,7 @@ bool WriteRawFloppyFileWithVolumeLabel(
         img[root_ofs + 11] = 0x08; // ATTR_VOLUME_ID
     }
 
-    FILE* fp = std::fopen(path.c_str(), "wb");
+    FILE* fp = KioskHost::OpenFile(path.c_str(), "wb");
     if (!fp) return false;
     const size_t written = std::fwrite(img.data(), 1, img.size(), fp);
     std::fclose(fp);
@@ -2035,10 +2075,10 @@ TEST(KioskDiskCaddyTest, MediaInspectorDetectsFloppyGeometriesAndFatVolumeLabel)
     EXPECT_STREQ("FLOPPY_35_1440K", info1440.media_type.c_str());
     EXPECT_STREQ("MONKEY_DISK", info1440.volume_label.c_str());
 
-    std::remove(p360.c_str());
-    std::remove(p720.c_str());
-    std::remove(p1200.c_str());
-    std::remove(p1440.c_str());
+    KioskTestRemove(p360.c_str());
+    KioskTestRemove(p720.c_str());
+    KioskTestRemove(p1200.c_str());
+    KioskTestRemove(p1440.c_str());
 }
 
 TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
@@ -2060,14 +2100,14 @@ TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
     std::memcpy(&iso_bytes[17u * 2048u + 1], "CD001", 5);
 
     {
-        FILE* fp = std::fopen(iso_path.c_str(), "wb");
+        FILE* fp = KioskHost::OpenFile(iso_path.c_str(), "wb");
         ASSERT_NE(nullptr, fp);
         ASSERT_EQ(iso_bytes.size(), std::fwrite(iso_bytes.data(), 1, iso_bytes.size(), fp));
         std::fclose(fp);
     }
 
     {
-        std::ofstream cue_ofs(cue_path.c_str(), std::ios::binary);
+        KioskTestOfstream cue_ofs(cue_path.c_str(), std::ios::binary);
         ASSERT_TRUE(cue_ofs.is_open());
         cue_ofs << "FILE \"" << iso_path << "\" BINARY\r\n"
                 << "  TRACK 01 MODE1/2048\r\n"
@@ -2090,8 +2130,8 @@ TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
     EXPECT_STREQ("SC2000_SE_CD", cue_info.volume_label.c_str());
     EXPECT_TRUE(cue_info.has_redbook_audio);
 
-    std::remove(cue_path.c_str());
-    std::remove(iso_path.c_str());
+    KioskTestRemove(cue_path.c_str());
+    KioskTestRemove(iso_path.c_str());
 }
 
 TEST(KioskDiskCaddyTest, DeterministicPhysicalStyleVarietyAndAngleJitter) {
@@ -2146,8 +2186,8 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(diskb_path, 1440u * 1024u, "DISK_BEE"));
 
     // Mount initial floppies in Drive A: (0) and Drive B: (1)
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, disk1_path, false, false));
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(1, diskb_path, false, false));
+    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk1_path), false, false));
+    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(1, KioskHost::GetEmulatorPath(diskb_path), false, false));
 
     // Close door after initial mount by advancing 110ms
     AdvanceEmulatedPicTimeMs(110);
@@ -2161,9 +2201,9 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
     EXPECT_EQ(0u, FDC_DebugReadDIR(1) & 0x80u);
 
     // Hot-swap Disk 2 into Drive A: with write_protected = true
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, disk2_path, false, true));
+    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk2_path), false, true));
     ASSERT_NE(nullptr, imageDiskList[0]);
-    EXPECT_STREQ(disk2_path.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str());
+    EXPECT_EQ(KioskHost::GetEmulatorPath(disk2_path), DriveManager::GetKioskActiveDiskPath(0));
 
     // Verify 100ms virtual door-open state & 0x3F7 bit 7 (0x80 DSKCHG) high on Drive A:,
     // while Drive B: remains untouched!
@@ -2196,9 +2236,9 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
             diskSwap[i] = NULL;
         }
     }
-    std::remove(disk1_path.c_str());
-    std::remove(disk2_path.c_str());
-    std::remove(diskb_path.c_str());
+    KioskTestRemove(disk1_path.c_str());
+    KioskTestRemove(disk2_path.c_str());
+    KioskTestRemove(diskb_path.c_str());
 }
 
 TEST(KioskRuntimeSwapTest, AtapiCdRomHotSwapTriggersUnitAttentionAsc28) {
@@ -2321,7 +2361,7 @@ TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
 
     // Perform hot-swap of Caddy Slot 1 (Disk 2, write-protected)
     ASSERT_TRUE(ovl.PerformHotSwapCaddySlot(1));
-    EXPECT_STREQ(disk2_path.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str());
+    EXPECT_EQ(KioskHost::GetEmulatorPath(disk2_path), DriveManager::GetKioskActiveDiskPath(0));
     EXPECT_TRUE(FDC_IsWriteProtected(0));
 
     // Resume emulation
@@ -2335,8 +2375,8 @@ TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
             diskSwap[i] = NULL;
         }
     }
-    std::remove(disk1_path.c_str());
-    std::remove(disk2_path.c_str());
+    KioskTestRemove(disk1_path.c_str());
+    KioskTestRemove(disk2_path.c_str());
 }
 
 TEST(KioskRuntimeSwapTest, OverlayHotkeyChordLatchesUntilKeyRelease) {
@@ -2392,7 +2432,7 @@ TEST(KioskRuntimeSwapTest, LogicalWriteProtectDecoupledFromHostReadOnly) {
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk_path, 1440u * 1024u, "WP_TEST"));
 
     // Mount writable host image initially with logical write protection enabled
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, disk_path, false, /*write_protected=*/true));
+    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk_path), false, /*write_protected=*/true));
     ASSERT_NE(nullptr, imageDiskList[0]);
     EXPECT_TRUE(FDC_IsWriteProtected(0));
     EXPECT_TRUE(imageDiskList[0]->kiosk_write_protected);
@@ -2420,7 +2460,7 @@ TEST(KioskRuntimeSwapTest, LogicalWriteProtectDecoupledFromHostReadOnly) {
             diskSwap[i] = NULL;
         }
     }
-    std::remove(disk_path.c_str());
+    KioskTestRemove(disk_path.c_str());
 }
 
 TEST(KioskRuntimeSwapTest, AtapiReadOnlyLookupDoesNotMutateAssignedDriveIndex) {
@@ -2650,7 +2690,7 @@ TEST(KioskWizardTest, EnforcesArchetypeOsTierCompatibilityAndCreatesMachine) {
     }
 #endif
     const std::string temp_hdd = temp_dir + "kiosk_test_wizard_win98.img";
-    std::remove(temp_hdd.c_str());
+    KioskTestRemove(temp_hdd.c_str());
 
     wiz.SetDisplayName("My Win98 Voodoo Rig");
     wiz.SetBootMode(BootMode::REAL_HDD_BOOT);
@@ -2698,7 +2738,7 @@ TEST(KioskWizardTest, EnforcesArchetypeOsTierCompatibilityAndCreatesMachine) {
 
     KioskManager::GetInstance().Shutdown();
     KioskDatabase::GetInstance().Close();
-    std::remove(temp_hdd.c_str());
+    KioskTestRemove(temp_hdd.c_str());
 }
 
 TEST(KioskWizardTest, ImportedHddPreservesNativeGeometryAndRejectsInvalidBindings) {
@@ -2713,7 +2753,7 @@ TEST(KioskWizardTest, ImportedHddPreservesNativeGeometryAndRejectsInvalidBinding
 #endif
     const std::string existing_hdd = temp_dir + "kiosk_test_imported_hdd.img";
     {
-        std::ofstream ofs(existing_hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream ofs(existing_hdd.c_str(), std::ios::binary | std::ios::trunc);
         std::vector<uint8_t> stub(512, 0);
         stub[510] = 0x55;
         stub[511] = 0xAA;
@@ -2813,7 +2853,7 @@ TEST(KioskWizardTest, ImportedHddPreservesNativeGeometryAndRejectsInvalidBinding
     KioskManager::GetInstance().Shutdown();
 
     KioskDatabase::GetInstance().Close();
-    std::remove(existing_hdd.c_str());
+    KioskTestRemove(existing_hdd.c_str());
 }
 
 TEST(KioskInputRouterTest, ClearsHeldStickOnDisconnectAndSuppressesConfirmWhenFocused) {
@@ -2939,12 +2979,12 @@ TEST(KioskWizardTest, ValidatesChsOverrideCreatesParentDirsAndHandlesFormattedPe
 #endif
     const std::string nested_dir = temp_dir + "kiosk_test_nested_dir";
     const std::string nested_hdd = nested_dir + "/nested_blank.img";
-    std::remove(nested_hdd.c_str());
+    KioskTestRemove(nested_hdd.c_str());
 
     std::string created_chs;
     EXPECT_EQ(ViewWizard::CreateBlankHddImageEx(nested_hdd, 20, created_chs), HddCreateStatus::OK);
     EXPECT_EQ(ViewWizard::CreateBlankHddImageEx(nested_hdd, 20, created_chs), HddCreateStatus::ALREADY_EXISTS);
-    std::remove(nested_hdd.c_str());
+    KioskTestRemove(nested_hdd.c_str());
 
     // 3. Formatted FAT HDD with !os_installed + bound installer media must still boot installer (#17)
     ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
@@ -2952,7 +2992,7 @@ TEST(KioskWizardTest, ValidatesChsOverrideCreatesParentDirsAndHandlesFormattedPe
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory({}, fat_img));
     const std::string fmt_hdd = temp_dir + "kiosk_test_formatted_pending.img";
     {
-        std::ofstream ofs(fmt_hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream ofs(fmt_hdd.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(fat_img.data()), static_cast<std::streamsize>(fat_img.size()));
     }
 
@@ -2984,7 +3024,7 @@ TEST(KioskWizardTest, ValidatesChsOverrideCreatesParentDirsAndHandlesFormattedPe
     EXPECT_EQ(std::string::npos, conf.find("BOOT -l c"));
     KioskManager::GetInstance().Shutdown();
     KioskDatabase::GetInstance().Close();
-    std::remove(fmt_hdd.c_str());
+    KioskTestRemove(fmt_hdd.c_str());
 }
 
 TEST(KioskCarouselTest, ValidatesDriveMediaCompatibilityAndComputesMaxSlotOrder) {
@@ -3186,7 +3226,7 @@ std::vector<uint8_t> BuildSynthetic8bppIconDib(int w, int h) {
 }
 
 bool VerifyPngHeaderAndDimensions(const std::string& png_path, uint32_t expected_w, uint32_t expected_h) {
-    std::FILE* f = std::fopen(png_path.c_str(), "rb");
+    std::FILE* f = KioskHost::OpenFile(png_path.c_str(), "rb");
     if (!f) return false;
     uint8_t hdr[24];
     size_t n = std::fread(hdr, 1, sizeof(hdr), f);
@@ -3293,7 +3333,7 @@ bool WriteSyntheticFat16HddImage(const std::string& out_path) {
     set_fat16(9, 0xFFFF);
     clus_ptr(9)[0] = 'M'; clus_ptr(9)[1] = 'Z';
 
-    std::FILE* f = std::fopen(out_path.c_str(), "wb");
+    std::FILE* f = KioskHost::OpenFile(out_path.c_str(), "wb");
     if (!f) return false;
     size_t written = std::fwrite(img.data(), 1, img.size(), f);
     std::fclose(f);
@@ -3311,7 +3351,7 @@ TEST(KioskCrawlerTest, Fat12SuperfloppyAndReadOnlyVfs) {
     dfe.data.assign(bat.begin(), bat.end());
     std::vector<uint8_t> fat12_bytes;
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory({dfe}, fat12_bytes));
-    std::FILE* f = std::fopen(img_path.c_str(), "wb");
+    std::FILE* f = KioskHost::OpenFile(img_path.c_str(), "wb");
     ASSERT_NE(f, nullptr);
     ASSERT_EQ(std::fwrite(fat12_bytes.data(), 1, fat12_bytes.size(), f), fat12_bytes.size());
     std::fclose(f);
@@ -3331,7 +3371,7 @@ TEST(KioskCrawlerTest, Fat12SuperfloppyAndReadOnlyVfs) {
     EXPECT_NE(text.find("HELLO FAT12"), std::string::npos);
 
     vfs.Close();
-    std::remove(img_path.c_str());
+    KioskTestRemove(img_path.c_str());
 }
 
 TEST(KioskCrawlerTest, Fat16MbrVfatLfnPruningAndScoring) {
@@ -3375,7 +3415,7 @@ TEST(KioskCrawlerTest, Fat16MbrVfatLfnPruningAndScoring) {
     EXPECT_TRUE(saw_bat);
 
     vfs.Close();
-    std::remove(hdd_path.c_str());
+    KioskTestRemove(hdd_path.c_str());
     KioskDatabase::GetInstance().Close();
 }
 
@@ -3429,7 +3469,7 @@ TEST(KioskCrawlerTest, Fat32MbrClusterChainAndCycleProtection) {
     std::memset(img.data() + (data_lba + 1) * 512U, 'A', 512);
     std::memset(img.data() + (data_lba + 2) * 512U, 'B', 512);
 
-    std::FILE* f = std::fopen(img_path.c_str(), "wb");
+    std::FILE* f = KioskHost::OpenFile(img_path.c_str(), "wb");
     ASSERT_NE(f, nullptr);
     ASSERT_EQ(std::fwrite(img.data(), 1, img.size(), f), img.size());
     std::fclose(f);
@@ -3455,7 +3495,7 @@ TEST(KioskCrawlerTest, Fat32MbrClusterChainAndCycleProtection) {
     EXPECT_EQ(loop_data.size(), 1024U);
 
     vfs.Close();
-    std::remove(img_path.c_str());
+    KioskTestRemove(img_path.c_str());
 }
 
 TEST(KioskCrawlerTest, Dos4gwStubStrippingFingerprintAndSignatureMatch) {
@@ -3559,7 +3599,7 @@ TEST(KioskCrawlerTest, Win31GrpParserAndEmbeddedIcon) {
     const std::string out_png = KioskHost::GetSessionDispatchImagePath() + ".grp.png";
     ASSERT_TRUE(ImageCrawler::WriteRgbaPng(out_png, 16, 16, items[0].embedded_rgba));
     EXPECT_TRUE(VerifyPngHeaderAndDimensions(out_png, 16, 16));
-    std::remove(out_png.c_str());
+    KioskTestRemove(out_png.c_str());
 }
 
 TEST(KioskCrawlerTest, Win9xLnkParserAnsiAndUnicode) {
@@ -3668,7 +3708,7 @@ TEST(KioskCrawlerTest, NeAndPeIconExtractionSelectsBestVariant) {
     const std::string ne_png = KioskHost::GetSessionDispatchImagePath() + ".ne.png";
     ASSERT_TRUE(ImageCrawler::ExtractPeNeIcon(ne.data(), ne.size(), ne_png));
     EXPECT_TRUE(VerifyPngHeaderAndDimensions(ne_png, 32, 32));
-    std::remove(ne_png.c_str());
+    KioskTestRemove(ne_png.c_str());
 
     // --- 2. Synthetic 32-bit PE executable with .rsrc section containing RT_ICON (32x32 8bpp) ---
     std::vector<uint8_t> pe(8192, 0);
@@ -3713,7 +3753,7 @@ TEST(KioskCrawlerTest, NeAndPeIconExtractionSelectsBestVariant) {
     const std::string pe_png = KioskHost::GetSessionDispatchImagePath() + ".pe.png";
     ASSERT_TRUE(ImageCrawler::ExtractPeNeIcon(pe.data(), pe.size(), pe_png));
     EXPECT_TRUE(VerifyPngHeaderAndDimensions(pe_png, 32, 32));
-    std::remove(pe_png.c_str());
+    KioskTestRemove(pe_png.c_str());
 }
 
 TEST(KioskCrawlerTest, ScanAndCatalogMachineDeduplicatesOnRescan) {
@@ -3746,7 +3786,7 @@ TEST(KioskCrawlerTest, ScanAndCatalogMachineDeduplicatesOnRescan) {
     std::vector<CatalogItemRecord> items = KioskDatabase::GetInstance().GetItemsForMachine(mach.id);
     EXPECT_EQ(items.size(), 2U);
 
-    std::remove(hdd_path.c_str());
+    KioskTestRemove(hdd_path.c_str());
     KioskDatabase::GetInstance().Close();
 }
 
@@ -3757,9 +3797,9 @@ TEST(KioskDatabasePersistenceTest, DefaultPathAndMachinePersistsAcrossReopen) {
     EXPECT_NE(def_path.find("catalog.db"), std::string::npos);
 
     const std::string temp_db = KioskHost::GetSessionDispatchImagePath() + ".persist_test.db";
-    std::remove(temp_db.c_str());
-    std::remove((temp_db + "-wal").c_str());
-    std::remove((temp_db + "-shm").c_str());
+    KioskTestRemove(temp_db.c_str());
+    KioskTestRemove((temp_db + "-wal").c_str());
+    KioskTestRemove((temp_db + "-shm").c_str());
 
     ASSERT_TRUE(KioskDatabase::GetInstance().Open(temp_db));
     EXPECT_EQ(KioskDatabase::GetInstance().GetActiveDatabasePath(), temp_db);
@@ -3781,9 +3821,9 @@ TEST(KioskDatabasePersistenceTest, DefaultPathAndMachinePersistsAcrossReopen) {
     EXPECT_EQ(loaded.archetype_id, KioskArchetypes::DX_386);
     KioskDatabase::GetInstance().Close();
 
-    std::remove(temp_db.c_str());
-    std::remove((temp_db + "-wal").c_str());
-    std::remove((temp_db + "-shm").c_str());
+    KioskTestRemove(temp_db.c_str());
+    KioskTestRemove((temp_db + "-wal").c_str());
+    KioskTestRemove((temp_db + "-shm").c_str());
 }
 
 TEST(KioskCrawlerTest, Fat32ActiveFatAndSectorSizeGuard) {
@@ -3835,7 +3875,7 @@ TEST(KioskCrawlerTest, Fat32ActiveFatAndSectorSizeGuard) {
     std::memset(img.data() + (data_lba + 1) * 512U, 'X', 512);
     std::memset(img.data() + (data_lba + 2) * 512U, 'Y', 512);
 
-    std::FILE* f = std::fopen(img_path.c_str(), "wb");
+    std::FILE* f = KioskHost::OpenFile(img_path.c_str(), "wb");
     ASSERT_NE(f, nullptr);
     ASSERT_EQ(std::fwrite(img.data(), 1, img.size(), f), img.size());
     std::fclose(f);
@@ -3851,7 +3891,7 @@ TEST(KioskCrawlerTest, Fat32ActiveFatAndSectorSizeGuard) {
     EXPECT_EQ(data[512], 'Y');
 
     vfs.Close();
-    std::remove(img_path.c_str());
+    KioskTestRemove(img_path.c_str());
 }
 
 TEST(KioskCrawlerTest, Round2DriveGuardMbrBoundsAndTruncatedLeWindow) {
@@ -3864,7 +3904,7 @@ TEST(KioskCrawlerTest, Round2DriveGuardMbrBoundsAndTruncatedLeWindow) {
     EXPECT_TRUE(vfs.FindPath("C:\\DOOM2\\DOOM2.EXE", fe));
     EXPECT_FALSE(vfs.FindPath("D:\\DOOM2\\DOOM2.EXE", fe));
     vfs.Close();
-    std::remove(hdd_path.c_str());
+    KioskTestRemove(hdd_path.c_str());
 
     // 2. Truncated LE payload window (size < true_file_size and < 4096 bytes available after LE) must return false
     std::vector<uint8_t> trunc_le(4096, 0x90);
@@ -3995,7 +4035,7 @@ bool WriteSyntheticZipArchive(const std::string& zip_path, const std::vector<Tes
     push32(cd_off);
     push16(0);
 
-    std::ofstream ofs(zip_path.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
+    KioskTestOfstream ofs(zip_path.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) return false;
     ofs.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
     return ofs.good();
@@ -4092,13 +4132,13 @@ TEST(KioskPhase7Test, CueSanitizerAndIsoNormalizer) {
     const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p7_cue";
     const std::string src_dir = base_tmp + "_src";
     const std::string pool_dir = base_tmp + "_pool";
-    std::remove((pool_dir + "/homm2_cd1.cue").c_str());
-    std::remove((pool_dir + "/homm2_cd1.bin").c_str());
-    std::remove((pool_dir + "/homm2_cd2.iso").c_str());
+    KioskTestRemove((pool_dir + "/homm2_cd1.cue").c_str());
+    KioskTestRemove((pool_dir + "/homm2_cd1.bin").c_str());
+    KioskTestRemove((pool_dir + "/homm2_cd2.iso").c_str());
     // A previous run's audio dir marks the homm2_cd1 stem as taken: clear it as well
-    std::remove((pool_dir + "/homm2_cd1_audio/track02.ogg").c_str());
+    KioskTestRemove((pool_dir + "/homm2_cd1_audio/track02.ogg").c_str());
 #if defined(_WIN32)
-    _rmdir((pool_dir + "/homm2_cd1_audio").c_str());
+    KioskTestRmdir(pool_dir + "/homm2_cd1_audio");
 #else
     rmdir((pool_dir + "/homm2_cd1_audio").c_str());
 #endif
@@ -4131,7 +4171,7 @@ TEST(KioskPhase7Test, CueSanitizerAndIsoNormalizer) {
     EXPECT_EQ(entries[0].volume_label, "HOMM2_CD1");
 
     // Verify rewritten CUE sheet uses lowercase relative POSIX paths
-    std::ifstream cf(entries[0].normalized_pool_path.c_str());
+    KioskTestIfstream cf(entries[0].normalized_pool_path.c_str());
     ASSERT_TRUE(cf.is_open());
     std::stringstream cbuf;
     cbuf << cf.rdbuf();
@@ -4144,7 +4184,7 @@ TEST(KioskPhase7Test, CueSanitizerAndIsoNormalizer) {
     EXPECT_FALSE(entries[1].has_redbook_audio);
     EXPECT_EQ(entries[1].volume_label, "STANDALONE_DISC");
 
-    std::remove(zip_path.c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 TEST(KioskPhase7Test, ZipExtractorDeflateZipSlipAndSteamBackupGuard) {
@@ -4161,23 +4201,23 @@ TEST(KioskPhase7Test, ZipExtractorDeflateZipSlipAndSteamBackupGuard) {
 
     std::string err;
     const std::string out_dir = base_tmp + "_out_v2";
-    std::remove((out_dir + "/GAME.EXE").c_str());
-    std::remove((out_dir + "/steam_appid.txt").c_str());
+    KioskTestRemove((out_dir + "/GAME.EXE").c_str());
+    KioskTestRemove((out_dir + "/steam_appid.txt").c_str());
     ASSERT_TRUE(ArchiveImporter::ExtractZipArchive(good_zip, out_dir, err)) << err;
     {
-        std::ifstream f((out_dir + "/GAME.EXE").c_str(), std::ios::binary);
+        KioskTestIfstream f((out_dir + "/GAME.EXE").c_str(), std::ios::binary);
         ASSERT_TRUE(f.is_open());
         std::string actual((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         EXPECT_EQ(actual, expected_exe);
     }
     {
-        std::ifstream f((out_dir + "/steam_appid.txt").c_str(), std::ios::binary);
+        KioskTestIfstream f((out_dir + "/steam_appid.txt").c_str(), std::ios::binary);
         ASSERT_TRUE(f.is_open());
         std::string actual((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         EXPECT_EQ(actual, expected_appid);
     }
-    std::remove((out_dir + "/GAME.EXE").c_str());
-    std::remove((out_dir + "/steam_appid.txt").c_str());
+    KioskTestRemove((out_dir + "/GAME.EXE").c_str());
+    KioskTestRemove((out_dir + "/steam_appid.txt").c_str());
 
     // 2. Zip-Slip rejection (both standard ".." and Win32-normalized ".. " trailing space)
     const std::string slip_zip = base_tmp + "_slip.zip";
@@ -4193,7 +4233,7 @@ TEST(KioskPhase7Test, ZipExtractorDeflateZipSlipAndSteamBackupGuard) {
     ASSERT_TRUE(WriteSyntheticZipArchive(win_slip_zip, win_slip_specs));
     EXPECT_FALSE(ArchiveImporter::ExtractZipArchive(win_slip_zip, out_dir + "_winslip", err));
     EXPECT_NE(err.find("Zip-Slip"), std::string::npos);
-    std::remove(win_slip_zip.c_str());
+    KioskTestRemove(win_slip_zip.c_str());
 
     // 3. Steam encrypted backup (.csd + sku.sis) detection
     const std::string csd_zip = base_tmp + "_csd.zip";
@@ -4204,9 +4244,9 @@ TEST(KioskPhase7Test, ZipExtractorDeflateZipSlipAndSteamBackupGuard) {
     EXPECT_FALSE(ArchiveImporter::ExtractZipArchive(csd_zip, out_dir + "_csd", err));
     EXPECT_NE(err.find("encrypted backup"), std::string::npos);
 
-    std::remove(good_zip.c_str());
-    std::remove(slip_zip.c_str());
-    std::remove(csd_zip.c_str());
+    KioskTestRemove(good_zip.c_str());
+    KioskTestRemove(slip_zip.c_str());
+    KioskTestRemove(csd_zip.c_str());
 }
 
 TEST(KioskPhase7Test, GogMetadataJsonIcoAndCruftSanitizer) {
@@ -4233,11 +4273,11 @@ TEST(KioskPhase7Test, GogMetadataJsonIcoAndCruftSanitizer) {
     // Verify Inno Setup PE marker detection
     const std::string fake_inno = KioskHost::GetSessionDispatchImagePath() + ".p7_inno.exe";
     {
-        std::ofstream f(fake_inno.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(fake_inno.c_str(), std::ios::binary | std::ios::trunc);
         f << "MZ" << std::string(128, '\0') << "Inno Setup Setup Data (5.6.2)";
     }
     EXPECT_EQ(ArchiveImporter::DetectSourceFormat(fake_inno), IngestSourceFormat::GOG_INNOSETUP);
-    std::remove(fake_inno.c_str());
+    KioskTestRemove(fake_inno.c_str());
 }
 
 // ----------------------------------------------------------------------------
@@ -4429,12 +4469,12 @@ TEST_F(KioskDatabaseFixture, CancelledGogImportLeavesNothingBehind) {
         std::string installer;
         std::string root;
         ~Cleanup() {
-            std::remove(installer.c_str());
+            KioskTestRemove(installer.c_str());
             kiosk_import::RemoveTreeRecursive(root);
         }
     } cleanup{installer, data_root};
     {
-        std::ofstream f(installer.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(installer.c_str(), std::ios::binary | std::ios::trunc);
         f << "MZ" << std::string(128, '\0') << "Inno Setup Setup Data (5.6.2)";
     }
     IngestOptions opts;
@@ -4459,17 +4499,17 @@ TEST_F(KioskDatabaseFixture, CancelledGogImportLeavesNothingBehind) {
 namespace {
 
 bool HdFileExists(const std::string& path) {
-    std::ifstream f(path.c_str(), std::ios::binary);
+    KioskTestIfstream f(path.c_str(), std::ios::binary);
     return f.is_open();
 }
 
 std::string HdReadFile(const std::string& path) {
-    std::ifstream f(path.c_str(), std::ios::binary);
+    KioskTestIfstream f(path.c_str(), std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 
 bool HdWriteFile(const std::string& path, const std::string& data) {
-    std::ofstream f(path.c_str(), std::ios::binary | std::ios::trunc);
+    KioskTestOfstream f(path.c_str(), std::ios::binary | std::ios::trunc);
     if (!f.is_open()) return false;
     f << data;
     return f.good();
@@ -4527,16 +4567,16 @@ TEST(KioskImportHardeningTest, ZipWrapperStripRequiresSameCaseComponent) {
     EXPECT_TRUE(HdFileExists(out_dir + "/Pack/RUN.EXE"));
     EXPECT_TRUE(HdFileExists(out_dir + "/pack/DATA.TXT"));
 
-    std::remove((out_dir + "/Pack/RUN.EXE").c_str());
-    std::remove((out_dir + "/pack/DATA.TXT").c_str());
-    std::remove(zip_path.c_str());
+    KioskTestRemove((out_dir + "/Pack/RUN.EXE").c_str());
+    KioskTestRemove((out_dir + "/pack/DATA.TXT").c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 TEST(KioskImportHardeningTest, ZipRejectsOversizedCentralDirectoryBeforeAllocating) {
     const std::string zip_path = KioskHost::GetSessionDispatchImagePath() + ".hd_zipcd.zip";
     const uint32_t cd_size = 64U * 1024U * 1024U + 1U;
     {
-        std::ofstream f(zip_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(zip_path.c_str(), std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(f.is_open());
         f.seekp(static_cast<std::streamoff>(cd_size)); // Sparse where supported: no 64 MiB write
         const uint8_t eocd[22] = {
@@ -4550,14 +4590,14 @@ TEST(KioskImportHardeningTest, ZipRejectsOversizedCentralDirectoryBeforeAllocati
     std::string err;
     EXPECT_FALSE(ArchiveImporter::ExtractZipArchive(zip_path, zip_path + "_out", err));
     EXPECT_NE(err.find("metadata size limit"), std::string::npos) << err;
-    std::remove(zip_path.c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 TEST(KioskImportHardeningTest, ZipReportsDirectoryEntryThatCannotBeCreated) {
     const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_zipdir";
     const std::string zip_path = base_tmp + ".zip";
     const std::string out_dir = base_tmp + "_out";
-    std::remove((out_dir + "/blocker").c_str());
+    KioskTestRemove((out_dir + "/blocker").c_str());
     std::vector<TestZipFileSpec> specs;
     specs.push_back({"blocker", StrToBytes("a file where a directory is expected"), false});
     specs.push_back({"blocker/sub/", std::vector<uint8_t>(), false});
@@ -4566,8 +4606,8 @@ TEST(KioskImportHardeningTest, ZipReportsDirectoryEntryThatCannotBeCreated) {
     std::string err;
     EXPECT_FALSE(ArchiveImporter::ExtractZipArchive(zip_path, out_dir, err));
     EXPECT_NE(err.find("Failed to create extracted directory"), std::string::npos) << err;
-    std::remove((out_dir + "/blocker").c_str());
-    std::remove(zip_path.c_str());
+    KioskTestRemove((out_dir + "/blocker").c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 TEST(KioskImportHardeningTest, PngStreamMustDecodeToTheIhdrSize) {
@@ -4708,7 +4748,7 @@ TEST(KioskImportHardeningTest, IcoEmbeddedPngMustBeComplete) {
 
     const std::string good_ico = base_tmp + "_good.ico";
     const std::string good_out = base_tmp + "_good.png";
-    std::remove(good_out.c_str());
+    KioskTestRemove(good_out.c_str());
     ASSERT_TRUE(HdWriteFile(good_ico, build_ico(png)));
     EXPECT_TRUE(ArchiveImporter::ExtractIcoToPng(good_ico, good_out));
     EXPECT_EQ(HdReadFile(good_out), png);
@@ -4721,23 +4761,23 @@ TEST(KioskImportHardeningTest, IcoEmbeddedPngMustBeComplete) {
     const std::string frames[2] = {truncated, corrupt};
     for (int i = 0; i < 2; ++i) {
         const std::string bad_ico = base_tmp + "_bad" + std::to_string(i) + ".ico";
-        std::remove(bad_out.c_str());
+        KioskTestRemove(bad_out.c_str());
         ASSERT_TRUE(HdWriteFile(bad_ico, build_ico(frames[i])));
         EXPECT_FALSE(ArchiveImporter::ExtractIcoToPng(bad_ico, bad_out)) << "frame " << i;
         EXPECT_FALSE(HdFileExists(bad_out)) << "frame " << i;
-        std::remove(bad_ico.c_str());
+        KioskTestRemove(bad_ico.c_str());
     }
 
     // A frame with bytes after IEND is published without them
     {
         const std::string padded_ico = base_tmp + "_padded.ico";
         const std::string padded_out = base_tmp + "_padded.png";
-        std::remove(padded_out.c_str());
+        KioskTestRemove(padded_out.c_str());
         ASSERT_TRUE(HdWriteFile(padded_ico, build_ico(png + std::string(16, '\0'))));
         EXPECT_TRUE(ArchiveImporter::ExtractIcoToPng(padded_ico, padded_out));
         EXPECT_EQ(HdReadFile(padded_out), png);
-        std::remove(padded_ico.c_str());
-        std::remove(padded_out.c_str());
+        KioskTestRemove(padded_ico.c_str());
+        KioskTestRemove(padded_out.c_str());
     }
 
     // A truncated 256px PNG layer next to a valid smaller DIB layer: the DIB layer is used
@@ -4769,27 +4809,27 @@ TEST(KioskImportHardeningTest, IcoEmbeddedPngMustBeComplete) {
         ico += dib;
         const std::string mixed_ico = base_tmp + "_mixed.ico";
         const std::string mixed_out = base_tmp + "_mixed.png";
-        std::remove(mixed_out.c_str());
+        KioskTestRemove(mixed_out.c_str());
         ASSERT_TRUE(HdWriteFile(mixed_ico, ico));
         EXPECT_TRUE(ArchiveImporter::ExtractIcoToPng(mixed_ico, mixed_out));
         const std::string mixed_png = HdReadFile(mixed_out);
         EXPECT_TRUE(ArchiveImporter::IsCompletePngStream(reinterpret_cast<const uint8_t*>(mixed_png.data()), mixed_png.size()));
-        std::remove(mixed_ico.c_str());
-        std::remove(mixed_out.c_str());
+        KioskTestRemove(mixed_ico.c_str());
+        KioskTestRemove(mixed_out.c_str());
     }
 
-    std::remove(src_png.c_str());
-    std::remove(good_ico.c_str());
-    std::remove(good_out.c_str());
+    KioskTestRemove(src_png.c_str());
+    KioskTestRemove(good_ico.c_str());
+    KioskTestRemove(good_out.c_str());
 }
 
 TEST(KioskImportHardeningTest, CueFileDirectivesParsedTheSameInBothPasses) {
     const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".hd_cue";
     const std::string pool_dir = base_tmp + "_pool";
-    std::remove((pool_dir + "/unq_cd1.cue").c_str());
-    std::remove((pool_dir + "/unq_cd1.bin").c_str());
-    std::remove((pool_dir + "/wav_cd1.cue").c_str());
-    std::remove((pool_dir + "/wav_cd1.bin").c_str());
+    KioskTestRemove((pool_dir + "/unq_cd1.cue").c_str());
+    KioskTestRemove((pool_dir + "/unq_cd1.bin").c_str());
+    KioskTestRemove((pool_dir + "/wav_cd1.cue").c_str());
+    KioskTestRemove((pool_dir + "/wav_cd1.bin").c_str());
 
     // 1. Unquoted FILE operand: launch.cue -> disc.bin (no launch.bin / launch.gog stem match)
     {
@@ -4806,7 +4846,7 @@ TEST(KioskImportHardeningTest, CueFileDirectivesParsedTheSameInBothPasses) {
         ASSERT_EQ(entries.size(), 1U);
         EXPECT_EQ(entries[0].media_type, "CDROM_CUE");
         EXPECT_EQ(entries[0].volume_label, "UNQUOTED");
-        std::remove(zip_path.c_str());
+        KioskTestRemove(zip_path.c_str());
     }
 
     // 2. A WAVE track named like a binary never becomes the disc image
@@ -4824,12 +4864,12 @@ TEST(KioskImportHardeningTest, CueFileDirectivesParsedTheSameInBothPasses) {
         ASSERT_TRUE(ArchiveImporter::NormalizeMediaInSandbox(sandbox, "wav", pool_dir, entries, err)) << err;
         EXPECT_TRUE(entries.empty());
         EXPECT_FALSE(HdFileExists(pool_dir + "/wav_cd1.bin"));
-        std::remove((sandbox + "/wav.cue").c_str());
-        std::remove((sandbox + "/binary.wav").c_str());
-        std::remove(zip_path.c_str());
+        KioskTestRemove((sandbox + "/wav.cue").c_str());
+        KioskTestRemove((sandbox + "/binary.wav").c_str());
+        KioskTestRemove(zip_path.c_str());
     }
-    std::remove((pool_dir + "/unq_cd1.cue").c_str());
-    std::remove((pool_dir + "/unq_cd1.bin").c_str());
+    KioskTestRemove((pool_dir + "/unq_cd1.cue").c_str());
+    KioskTestRemove((pool_dir + "/unq_cd1.bin").c_str());
 }
 
 TEST(KioskImportHardeningTest, MediaNormalizerCleansUpFailuresAndNeverOverwritesPoolMedia) {
@@ -4839,8 +4879,8 @@ TEST(KioskImportHardeningTest, MediaNormalizerCleansUpFailuresAndNeverOverwrites
 
     // 1. Multi-track CUE whose second BIN is missing: track 1 was already copied, then removed
     {
-        std::remove((pool_dir + "/multi_cd1.bin").c_str());
-        std::remove((pool_dir + "/multi_cd1.cue").c_str());
+        KioskTestRemove((pool_dir + "/multi_cd1.bin").c_str());
+        KioskTestRemove((pool_dir + "/multi_cd1.cue").c_str());
         const std::string sandbox = base_tmp + "_multi";
         std::vector<TestZipFileSpec> specs;
         specs.push_back({"multi.cue", StrToBytes("FILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2048\n"
@@ -4859,15 +4899,15 @@ TEST(KioskImportHardeningTest, MediaNormalizerCleansUpFailuresAndNeverOverwrites
         EXPECT_FALSE(HdFileExists(pool_dir + "/multi_cd1.bin"));
         EXPECT_FALSE(HdFileExists(pool_dir + "/multi_cd1.cue"));
         EXPECT_TRUE(HdFileExists(sandbox + "/t1.bin")); // Sources are never removed on failure
-        std::remove((sandbox + "/t1.bin").c_str());
-        std::remove((sandbox + "/multi.cue").c_str());
-        std::remove(zip_path.c_str());
+        KioskTestRemove((sandbox + "/t1.bin").c_str());
+        KioskTestRemove((sandbox + "/multi.cue").c_str());
+        KioskTestRemove(zip_path.c_str());
     }
 
     // 2. Every candidate ISO name is taken: fail instead of truncating existing pool media
     {
         const std::string first = pool_dir + "/full_cd1.iso";
-        std::remove((pool_dir + "/full_1000_cd1.iso").c_str());
+        KioskTestRemove((pool_dir + "/full_1000_cd1.iso").c_str());
         ASSERT_TRUE(HdWriteFile(first, "EXISTING_POOL_MEDIA"));
         for (int dup = 2; dup <= 999; ++dup) {
             ASSERT_TRUE(HdWriteFile(pool_dir + "/full_" + std::to_string(dup) + "_cd1.iso", "x"));
@@ -4883,12 +4923,12 @@ TEST(KioskImportHardeningTest, MediaNormalizerCleansUpFailuresAndNeverOverwrites
         EXPECT_FALSE(ArchiveImporter::NormalizeMediaInSandbox(sandbox, "full", pool_dir, entries, err));
         EXPECT_NE(err.find("Could not allocate"), std::string::npos) << err;
         EXPECT_EQ(HdReadFile(first), "EXISTING_POOL_MEDIA");
-        std::remove(first.c_str());
+        KioskTestRemove(first.c_str());
         for (int dup = 2; dup <= 999; ++dup) {
-            std::remove((pool_dir + "/full_" + std::to_string(dup) + "_cd1.iso").c_str());
+            KioskTestRemove((pool_dir + "/full_" + std::to_string(dup) + "_cd1.iso").c_str());
         }
-        std::remove((sandbox + "/DISC.ISO").c_str());
-        std::remove(zip_path.c_str());
+        KioskTestRemove((sandbox + "/DISC.ISO").c_str());
+        KioskTestRemove(zip_path.c_str());
     }
 }
 
@@ -4898,7 +4938,7 @@ TEST_F(KioskDatabaseFixture, ImportFailureAfterMediaStageRemovesPoolFilesAndRows
     const std::string data_root = base_tmp + "_root";
     const std::string slug = ArchiveImporter::MakeSlug("Disc Only", 8);
     const std::string pool_iso = data_root + "/media_pool/" + slug + "_cd1.iso";
-    std::remove(pool_iso.c_str());
+    KioskTestRemove(pool_iso.c_str());
 
     // Media normalizes and registers, then the import fails: there is no launchable executable
     std::vector<TestZipFileSpec> specs;
@@ -4918,7 +4958,7 @@ TEST_F(KioskDatabaseFixture, ImportFailureAfterMediaStageRemovesPoolFilesAndRows
     EXPECT_TRUE(KioskDatabase::GetInstance().GetAllMedia().empty()); // ...and was rolled back
     EXPECT_FALSE(HdFileExists(pool_iso));
 
-    std::remove(zip_path.c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {
@@ -4959,12 +4999,12 @@ TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {
     EXPECT_FALSE(item.host_container_dir.empty());
 
     // Verify wrapper cruft was stripped from deployed container
-    std::ifstream cruft_check((item.host_container_dir + "/SDL.dll").c_str());
+    KioskTestIfstream cruft_check((item.host_container_dir + "/SDL.dll").c_str());
     EXPECT_FALSE(cruft_check.is_open());
-    std::ifstream game_check((item.host_container_dir + "/EOB.EXE").c_str());
+    KioskTestIfstream game_check((item.host_container_dir + "/EOB.EXE").c_str());
     EXPECT_TRUE(game_check.is_open());
 
-    std::remove(zip_path.c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 // ----------------------------------------------------------------------------
@@ -5036,7 +5076,7 @@ TEST_F(KioskDatabaseFixture, DataRootImportsGoUnderTheHostDataRoot) {
     opts.source_path = zip_path;
     opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER; // kiosk_data_root left empty
     const IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
-    std::remove(zip_path.c_str());
+    KioskTestRemove(zip_path.c_str());
     struct DeployCleanup { // On POSIX the root may be /var/lib/dosbox-kiosk, outside env.dir
         std::string dir;
         ~DeployCleanup() { if (!dir.empty()) kiosk_import::RemoveTreeRecursive(dir); }
@@ -5150,7 +5190,7 @@ TEST(KioskHostPathTest, Utf8FileHelpersAndEmulatorPaths) {
     for (size_t i = 0; i < emu.size(); ++i) {
         ASSERT_LT(static_cast<unsigned char>(emu[i]), 0x80) << emu;
     }
-    std::FILE* narrow = std::fopen(emu.c_str(), "rb"); // As DOSBox-X opens it
+    std::FILE* narrow = KioskHost::OpenFile(emu.c_str(), "rb"); // As DOSBox-X opens it
     ASSERT_TRUE(narrow != nullptr) << emu;
     char buf[16] = {0};
     EXPECT_EQ(10u, std::fread(buf, 1, sizeof(buf), narrow));
@@ -5241,8 +5281,8 @@ TEST_F(KioskDatabaseFixture, Phase7ModeBFat16HddInjectionAndPathPatching) {
     EXPECT_NE(cfg_text.find("cdrom=D:\\"), std::string::npos);
     vfs.Close();
 
-    std::remove(hdd_path.c_str());
-    std::remove(zip_path.c_str());
+    KioskTestRemove(hdd_path.c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 TEST_F(KioskDatabaseFixture, Phase7SteamSubdirDosExecutableSkipsWin32WrapperAndHonorsArchetypeOverride) {
@@ -5282,10 +5322,10 @@ TEST_F(KioskDatabaseFixture, Phase7SteamSubdirDosExecutableSkipsWin32WrapperAndH
     EXPECT_EQ(item.guest_executable, "ATLANTIS.EXE");
 
     // Verify testapp.exe was stripped
-    std::ifstream testapp_check((item.host_container_dir + "/testapp.exe").c_str());
+    KioskTestIfstream testapp_check((item.host_container_dir + "/testapp.exe").c_str());
     EXPECT_FALSE(testapp_check.is_open());
 
-    std::remove(zip_path.c_str());
+    KioskTestRemove(zip_path.c_str());
 }
 
 TEST(KioskFilePickerTest, MatchesImportAndMediaPoolExtensions) {
@@ -5330,9 +5370,9 @@ TEST(KioskFilePickerTest, MediaPoolBatchAddAndLastDirectoryPersistence) {
     const std::string missing = temp_dir + sep + "kiosk_batch_missing_999.img";
     {
         std::vector<uint8_t> zeros(1474560u, 0);
-        std::ofstream f1(img1.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f1(img1.c_str(), std::ios::binary | std::ios::trunc);
         f1.write(reinterpret_cast<const char*>(zeros.data()), static_cast<std::streamsize>(zeros.size()));
-        std::ofstream f2(img2.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f2(img2.c_str(), std::ios::binary | std::ios::trunc);
         f2.write(reinterpret_cast<const char*>(zeros.data()), static_cast<std::streamsize>(zeros.size()));
     }
 
@@ -5368,8 +5408,8 @@ TEST(KioskFilePickerTest, MediaPoolBatchAddAndLastDirectoryPersistence) {
     EXPECT_EQ(vc.GetCurrentPickerDir(), temp_dir);
     vc.ResetTransientModals();
 
-    std::remove(img1.c_str());
-    std::remove(img2.c_str());
+    KioskTestRemove(img1.c_str());
+    KioskTestRemove(img2.c_str());
     KioskDatabase::GetInstance().Close();
 }
 
@@ -5410,7 +5450,7 @@ TEST(KioskRebootTest, InSessionRebootRespectsEjectedInstallerFloppyAndMarksOsIns
         std::vector<uint8_t> mbr(512, 0);
         mbr[510] = 0x55;
         mbr[511] = 0xAA;
-        std::ofstream ofs(hdd_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream ofs(hdd_path.c_str(), std::ios::binary | std::ios::trunc);
         ofs.write(reinterpret_cast<const char*>(mbr.data()), 512);
     }
 
@@ -5468,7 +5508,7 @@ TEST(KioskRebootTest, InSessionRebootRespectsEjectedInstallerFloppyAndMarksOsIns
 
     mgr.Shutdown();
     KioskDatabase::GetInstance().Close();
-    std::remove(hdd_path.c_str());
+    KioskTestRemove(hdd_path.c_str());
 }
 
 TEST(KioskMediaGroupTest, DerivesGroupPersistsAndFormatsDisplayName) {
@@ -5560,17 +5600,17 @@ TEST(KioskPhase8Test, HostDataRootAndSubdirectoryCreation) {
     const std::string probe1 = KioskHost::JoinPath(KioskHost::GetConfigDir(root), "probe.tmp");
     const std::string probe2 = KioskHost::JoinPath(KioskHost::GetIconCacheDir(root), "probe.tmp");
     {
-        std::ofstream f1(probe1.c_str(), std::ios::binary);
+        KioskTestOfstream f1(probe1.c_str(), std::ios::binary);
         ASSERT_TRUE(f1.is_open());
         f1 << "ok";
     }
     {
-        std::ofstream f2(probe2.c_str(), std::ios::binary);
+        KioskTestOfstream f2(probe2.c_str(), std::ios::binary);
         ASSERT_TRUE(f2.is_open());
         f2 << "ok";
     }
-    std::remove(probe1.c_str());
-    std::remove(probe2.c_str());
+    KioskTestRemove(probe1.c_str());
+    KioskTestRemove(probe2.c_str());
 }
 
 TEST(KioskPhase8Test, HostProfileDetectionAndSystemdNoOp) {
@@ -5647,7 +5687,7 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     const std::string gog_d2 = KioskHost::JoinPath(d2, "setup_eob_1.0.exe");
 
     auto write_bytes = [](const std::string& p, const uint8_t* data, size_t sz) {
-        std::ofstream f(p.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(p.c_str(), std::ios::binary | std::ios::trunc);
         if (f.is_open() && sz > 0) {
             f.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(sz));
         }
@@ -5699,7 +5739,7 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     EXPECT_EQ(usb_inputs.usb_documents_dir, docs);
     const std::string synth_with_usb = ConfigSynthesizer::GetInstance().SynthesizeConfig(m, nullptr, {}, usb_inputs);
     EXPECT_NE(synth_with_usb.find(KioskHost::GetDefaultMapperPath()), std::string::npos);
-    EXPECT_NE(synth_with_usb.find("MOUNT E \"" + docs + "\""), std::string::npos);
+    EXPECT_NE(synth_with_usb.find("MOUNT E \"" + KioskHost::GetEmulatorPath(docs) + "\""), std::string::npos);
 
     // When an optical E: binding already exists, USB DOCUMENTS must NOT shadow E:
     CaddyBindingRecord cd_e;
@@ -5772,8 +5812,8 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
             }
         }
     } swap_cleanup;
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, img_d0, false, false));
-    ASSERT_STREQ(img_d0.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str());
+    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(img_d0), false, false));
+    ASSERT_EQ(KioskHost::GetEmulatorPath(img_d0), DriveManager::GetKioskActiveDiskPath(0));
     std::vector<KioskNotice> notices;
     KioskNotices::TakeAll(notices); // Drop the mount notices
     const uint64_t rev_before_removal = bridge.GetChangeRevision();
@@ -5781,7 +5821,7 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     std::thread remover([&bridge, &usb_root, &removed]() { removed = bridge.OnVolumeRemoved(usb_root); });
     remover.join();
     ASSERT_TRUE(removed);
-    EXPECT_STREQ(img_d0.c_str(), DriveManager::GetKioskActiveDiskPath(0).c_str()); // Not ejected off-thread
+    EXPECT_EQ(KioskHost::GetEmulatorPath(img_d0), DriveManager::GetKioskActiveDiskPath(0)); // Not ejected off-thread
     EXPECT_GT(bridge.GetChangeRevision(), rev_before_removal);
     // The eject itself must advance the revision again: an overlay that already saw the
     // removal's revision refreshes its drive list only on that second bump
@@ -5813,11 +5853,11 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     ASSERT_TRUE(KioskDatabase::GetInstance().GetMedia(perm.id, perm_check));
 
     // Clean up temporary files
-    std::remove(img_d0.c_str());
-    std::remove(img_d3.c_str());
-    std::remove(img_d4.c_str());
-    std::remove(zip_d1.c_str());
-    std::remove(gog_d2.c_str());
+    KioskTestRemove(img_d0.c_str());
+    KioskTestRemove(img_d3.c_str());
+    KioskTestRemove(img_d4.c_str());
+    KioskTestRemove(zip_d1.c_str());
+    KioskTestRemove(gog_d2.c_str());
     bridge.Shutdown();
     KioskDatabase::GetInstance().Close();
 }
@@ -5829,12 +5869,12 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
 namespace {
 
 std::vector<uint8_t> TestReadWholeFile(const std::string& path) {
-    std::ifstream in(path.c_str(), std::ios::binary);
+    KioskTestIfstream in(path.c_str(), std::ios::binary);
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
 bool TestFileExists(const std::string& path) {
-    std::ifstream in(path.c_str(), std::ios::binary);
+    KioskTestIfstream in(path.c_str(), std::ios::binary);
     return in.is_open();
 }
 
@@ -5870,7 +5910,7 @@ uint16_t TestReadFat12Raw(const std::vector<uint8_t>& img, uint32_t cluster) {
 TEST(KioskFatVolumeTest, InterruptedCommitRollsBackToExactOriginalImage) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatjournal.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
+    KioskTestRemove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
     FatFaultInjectionGuard guard;
@@ -5906,13 +5946,13 @@ TEST(KioskFatVolumeTest, InterruptedCommitRollsBackToExactOriginalImage) {
     ASSERT_TRUE(vfs.ReadFile(e, content));
     EXPECT_EQ(BootInjector::GetAutoexecHookBlock(), std::string(content.begin(), content.end()));
     vfs.Close();
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, ReadOnlyOpenRefusesPendingJournalAndTornJournalIsDiscarded) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatjournal2.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
+    KioskTestRemove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
 
@@ -5938,7 +5978,7 @@ TEST(KioskFatVolumeTest, ReadOnlyOpenRefusesPendingJournalAndTornJournalIsDiscar
     // A truncated journal (crash while writing it) never touches the image
     const std::vector<uint8_t> before_torn = TestReadWholeFile(hdd);
     {
-        std::ofstream torn(journal.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream torn(journal.c_str(), std::ios::binary | std::ios::trunc);
         torn << "KSKJRNL1 truncated";
     }
     bool rolled_back = true;
@@ -5948,7 +5988,7 @@ TEST(KioskFatVolumeTest, ReadOnlyOpenRefusesPendingJournalAndTornJournalIsDiscar
     EXPECT_EQ(before_torn, TestReadWholeFile(hdd));
     EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
                            before_torn.begin()));
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, DiscardedTransactionLeavesMetadataUntouched) {
@@ -5976,7 +6016,7 @@ TEST(KioskFatVolumeTest, DiscardedTransactionLeavesMetadataUntouched) {
     FatDirEntry e;
     EXPECT_FALSE(vfs.FindPath("C:\\GAMES", e));
     vfs.Close();
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, Fat16WriterRoundTripsLfnDirectoryGrowthAndMirroredFats) {
@@ -6043,7 +6083,7 @@ TEST(KioskFatVolumeTest, Fat16WriterRoundTripsLfnDirectoryGrowthAndMirroredFats)
     ASSERT_TRUE(vfs.ReadFile(exe, exe_bytes));
     EXPECT_EQ(TestPatternBytes(3000, 99), exe_bytes);
     vfs.Close();
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, Fat12EntriesStraddlingSectorBoundaryRoundTrip) {
@@ -6132,7 +6172,7 @@ TEST(KioskFatVolumeTest, PartitionSelectionPrefersActiveFatEntry) {
     const std::string tmp = KioskHost::GetSessionDispatchImagePath() + ".fatsel.img";
     ASSERT_TRUE(WriteSyntheticFat16HddImage(tmp));
     single = TestReadWholeFile(tmp);
-    std::remove(tmp.c_str());
+    KioskTestRemove(tmp.c_str());
 
     const uint32_t second_lba = 63U + part_secs;
     std::vector<uint8_t> img(static_cast<size_t>(second_lba + part_secs) * 512U, 0);
@@ -6161,7 +6201,7 @@ TEST(KioskFatVolumeTest, PartitionSelectionPrefersActiveFatEntry) {
 TEST(KioskFatVolumeTest, HostAutoexecRewriteReplacesViaTempFile) {
     const std::string path = KioskHost::GetSessionDispatchImagePath() + ".host_autoexec.bat";
     {
-        std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(path.c_str(), std::ios::binary | std::ios::trunc);
         out << "@ECHO OFF\r\nPATH C:\\DOS\r\n";
     }
     ASSERT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
@@ -6170,14 +6210,14 @@ TEST(KioskFatVolumeTest, HostAutoexecRewriteReplacesViaTempFile) {
     const std::string text(bytes.begin(), bytes.end());
     EXPECT_EQ(0U, text.find("@ECHO OFF\r\nPATH C:\\DOS\r\n"));
     EXPECT_NE(std::string::npos, text.find("IF EXIST B:\\KIOSKGO.BAT CALL B:\\KIOSKGO.BAT"));
-    std::remove(path.c_str());
+    KioskTestRemove(path.c_str());
 }
 
 TEST(KioskFatVolumeTest, StaleJournalForReplacedImageIsQuarantinedNotApplied) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatstale.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
-    std::remove((journal + ".bad").c_str());
+    KioskTestRemove(journal.c_str());
+    KioskTestRemove((journal + ".bad").c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     FatFaultInjectionGuard guard;
     KioskFileSectorDevice::SetCommitFaultInjection(1);
@@ -6188,7 +6228,7 @@ TEST(KioskFatVolumeTest, StaleJournalForReplacedImageIsQuarantinedNotApplied) {
     std::vector<uint8_t> replacement = TestReadWholeFile(hdd);
     std::fill(replacement.begin(), replacement.end(), static_cast<uint8_t>(0x5A));
     {
-        std::ofstream out(hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(hdd.c_str(), std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(replacement.data()), static_cast<std::streamsize>(replacement.size()));
     }
     bool rolled_back = true;
@@ -6199,13 +6239,13 @@ TEST(KioskFatVolumeTest, StaleJournalForReplacedImageIsQuarantinedNotApplied) {
     EXPECT_EQ(replacement, TestReadWholeFile(hdd)); // Not a single sector overwritten
 
     // A size change is rejected the same way
-    std::remove((journal + ".bad").c_str());
+    KioskTestRemove((journal + ".bad").c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     KioskFileSectorDevice::SetCommitFaultInjection(1);
     EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
     ASSERT_TRUE(TestFileExists(journal));
     {
-        std::ofstream grow(hdd.c_str(), std::ios::binary | std::ios::app);
+        KioskTestOfstream grow(hdd.c_str(), std::ios::binary | std::ios::app);
         const std::vector<uint8_t> pad(4096, 0);
         grow.write(reinterpret_cast<const char*>(pad.data()), static_cast<std::streamsize>(pad.size()));
     }
@@ -6214,21 +6254,21 @@ TEST(KioskFatVolumeTest, StaleJournalForReplacedImageIsQuarantinedNotApplied) {
     EXPECT_TRUE(TestFileExists(journal + ".bad"));
 
     // Creating a fresh image quarantines any leftover journal up front
-    std::remove((journal + ".bad").c_str());
+    KioskTestRemove((journal + ".bad").c_str());
     {
-        std::ofstream j(journal.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream j(journal.c_str(), std::ios::binary | std::ios::trunc);
         j << "leftover";
     }
     KioskFileSectorDevice::QuarantinePendingJournal(hdd);
     EXPECT_FALSE(TestFileExists(journal));
-    std::remove((journal + ".bad").c_str());
-    std::remove(hdd.c_str());
+    KioskTestRemove((journal + ".bad").c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, FailedCommitRollsBackImmediatelyAndRefusesRetry) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatretry.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
+    KioskTestRemove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
     FatFaultInjectionGuard guard;
@@ -6247,7 +6287,7 @@ TEST(KioskFatVolumeTest, FailedCommitRollsBackImmediatelyAndRefusesRetry) {
     const std::vector<uint8_t> after = TestReadWholeFile(hdd);
     EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
                            after.begin()));
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, WritersHoldAnExclusivePerImageLock) {
@@ -6287,7 +6327,7 @@ TEST(KioskFatVolumeTest, WritersHoldAnExclusivePerImageLock) {
     EXPECT_TRUE(probe_from_other_thread(false));
     KioskFileSectorDevice::ReleaseGuestSessionPin();
     EXPECT_TRUE(probe_from_other_thread(true));
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, Fat32WithMirroringDisabledWritesOnlyTheActiveFat) {
@@ -6347,11 +6387,11 @@ TEST(KioskFatVolumeTest, OddSizedImageStillRollsBack) {
     // Image size not a multiple of 512 (trailing partial sector) must not defeat recovery
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatodd.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
-    std::remove((journal + ".bad").c_str());
+    KioskTestRemove(journal.c_str());
+    KioskTestRemove((journal + ".bad").c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     {
-        std::ofstream tail(hdd.c_str(), std::ios::binary | std::ios::app);
+        KioskTestOfstream tail(hdd.c_str(), std::ios::binary | std::ios::app);
         tail << "odd-tail";
     }
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
@@ -6367,7 +6407,7 @@ TEST(KioskFatVolumeTest, OddSizedImageStillRollsBack) {
     ASSERT_EQ(original.size(), after.size());
     EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
                            after.begin()));
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskSynthesizerTest, GameLaunchLocksHostReachingZDrivePrograms) {
@@ -6468,7 +6508,7 @@ TEST(KioskFatVolumeTest, ImageLocksAreKeyedByCanonicalPath) {
         t.join();
         EXPECT_TRUE(busy_via_alias); // "dir/./img" contends with "dir/img"
     }
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST_F(KioskDatabaseFixture, MutationsBumpChangeGenerationAndUiReloadsWithoutCallbacks) {
@@ -6534,11 +6574,11 @@ TEST(KioskCoreTest, PrivateManagerUsesItsOwnCore) {
         std::string path;
         ~Cleanup() {
             KioskFileSectorDevice::ReleaseGuestSessionPin();
-            std::remove(path.c_str());
+            KioskTestRemove(path.c_str());
         }
     } cleanup{pinned_image};
     {
-        std::ofstream f(pinned_image.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(pinned_image.c_str(), std::ios::binary | std::ios::trunc);
         f << "image";
     }
     KioskCore core;
@@ -6629,7 +6669,7 @@ TEST(KioskCoreTest, PrivateCoreImportCatalogsIntoItsOwnDatabase) {
     struct Cleanup { // Also on an early ASSERT return
         std::string zip, root;
         ~Cleanup() {
-            std::remove(zip.c_str());
+            KioskTestRemove(zip.c_str());
             kiosk_import::RemoveTreeRecursive(root);
         }
     } cleanup{base + ".zip", base + "_root"};
@@ -6674,7 +6714,7 @@ TEST(KioskCoreTest, PrivateCoreScanCatalogsIntoItsOwnDatabase) {
     const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".core_scan.img";
     struct Cleanup { // Declared before the core so the scan job is joined first
         std::string file;
-        ~Cleanup() { std::remove(file.c_str()); }
+        ~Cleanup() { KioskTestRemove(file.c_str()); }
     } cleanup{hdd_path};
 
     KioskCore core;
@@ -6735,8 +6775,8 @@ TEST(KioskCoreTest, PrivateCoreCueInspectionUsesItsOwnBridgeVolumes) {
     struct Cleanup { // Declared before the core, so it runs after the core is gone
         std::string dir, cue, bin;
         ~Cleanup() {
-            std::remove(cue.c_str());
-            std::remove(bin.c_str());
+            KioskTestRemove(cue.c_str());
+            KioskTestRemove(bin.c_str());
             kiosk_import::RemoveTreeRecursive(dir);
             std::vector<KioskNotice> notices;
             KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
@@ -6750,11 +6790,11 @@ TEST(KioskCoreTest, PrivateCoreCueInspectionUsesItsOwnBridgeVolumes) {
     ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
     {
         const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("OUTSIDE_CD");
-        std::ofstream f(bin_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(bin_path.c_str(), std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
     }
     {
-        std::ofstream f(cue_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(cue_path.c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE \"" << bin_path << "\" BINARY\r\n"
           << "  TRACK 01 MODE1/2048\r\n"
           << "    INDEX 01 00:00:00\r\n";
@@ -6829,11 +6869,11 @@ TEST(KioskCoreTest, UsbCueContainmentChecksEveryFileTheNameCanMean) {
     };
     for (size_t i = 0; i < 2; ++i) {
         const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes(isos[i].label);
-        std::ofstream f(isos[i].path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(isos[i].path.c_str(), std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
     }
     {
-        std::ofstream f(cue_path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(cue_path.c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE \"../X/img.bin\" BINARY\r\n"
           << "  TRACK 01 MODE1/2048\r\n"
           << "    INDEX 01 00:00:00\r\n";
@@ -6841,7 +6881,7 @@ TEST(KioskCoreTest, UsbCueContainmentChecksEveryFileTheNameCanMean) {
     ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "CWD_USB", false));
 
 #if defined(_WIN32)
-    ASSERT_EQ(_chdir(inner.c_str()), 0);
+    ASSERT_EQ(KioskTestChdir(inner), 0);
 #else
     ASSERT_EQ(chdir(inner.c_str()), 0);
 #endif
@@ -6873,11 +6913,11 @@ TEST(KioskCoreTest, UsbMountScanReadsTheLabelOfABinOnTheVolume) {
     ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
     {
         const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("INSIDE_CD");
-        std::ofstream f(KioskHost::JoinPath(usb_root, "inside.bin").c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(KioskHost::JoinPath(usb_root, "inside.bin").c_str(), std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
     }
     {
-        std::ofstream f(KioskHost::JoinPath(usb_root, "inside.cue").c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(KioskHost::JoinPath(usb_root, "inside.cue").c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE \"inside.bin\" BINARY\r\n"
           << "  TRACK 01 MODE1/2048\r\n"
           << "    INDEX 01 00:00:00\r\n";
@@ -6921,7 +6961,7 @@ TEST(KioskCoreTest, UsbCueContainmentChecksUnquotedFileNames) {
     };
     for (size_t i = 0; i < 2; ++i) {
         const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes(isos[i].label);
-        std::ofstream f(isos[i].path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(isos[i].path.c_str(), std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
     }
     const std::string climb = KioskHost::JoinPath(usb_root, "climb.cue");
@@ -6930,30 +6970,30 @@ TEST(KioskCoreTest, UsbCueContainmentChecksUnquotedFileNames) {
     const std::string unclosed = KioskHost::JoinPath(usb_root, "unclosed.cue");
     const std::string nul = KioskHost::JoinPath(usb_root, "nul.cue");
     {
-        std::ofstream f(climb.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(climb.c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE ../outside.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
     }
     {
-        std::ofstream f(inside.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(inside.c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE inside.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
     }
     {
         // GetCueString: a token that opens a quote but does not close it is re-read up to the
         // next quote, so this names "../outside.bin"
-        std::ofstream f(mixed.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(mixed.c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE \"../outside.bin\"x BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
     }
     {
         // No closing quote: the loader re-reads to the end of the line, and on POSIX keeps the
         // '\r' of a CRLF line, so the name is "../outside.bin\r" there and "../outside.bin" on
         // Windows (text mode); both are checked
-        std::ofstream f(unclosed.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(unclosed.c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE \"../outside.bin\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
     }
     {
         // A NUL ends what the loader parses of a line but not the line itself, so the FILE line
         // after it is a line of its own
-        std::ofstream f(nul.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(nul.c_str(), std::ios::binary | std::ios::trunc);
         f << "REM";
         f.put('\0');
         f << "\nFILE ../outside.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
@@ -7018,7 +7058,7 @@ TEST(KioskCoreTest, UsbCueContainmentRefusesALinkBackToTheSheet) {
         std::string dir, file;
         ~Cleanup() {
             kiosk_import::RemoveTreeRecursive(dir);
-            std::remove(file.c_str());
+            KioskTestRemove(file.c_str());
             std::vector<KioskNotice> notices;
             KioskNotices::TakeAll(notices); // The bridge's mount toasts are process-wide
         }
@@ -7027,17 +7067,17 @@ TEST(KioskCoreTest, UsbCueContainmentRefusesALinkBackToTheSheet) {
     ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(usb_root));
     {
         const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("OUTSIDE_CD");
-        std::ofstream f(outside.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(outside.c_str(), std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
     }
     const std::string cue = KioskHost::JoinPath(usb_root, "loop.cue");
     const std::string game = KioskHost::JoinPath(usb_root, "game.cue");
     {
-        std::ofstream f(cue.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(cue.c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE \"loop.bin\" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
     }
     {
-        std::ofstream f(KioskHost::JoinPath(usb_root, "sheet.txt").c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(KioskHost::JoinPath(usb_root, "sheet.txt").c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE \"" << outside << "\" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
     }
     // a/linked.cue -> b/sheet2.txt ("FILE x.bin"): b/x.bin is on the volume, but the loader joins
@@ -7048,12 +7088,12 @@ TEST(KioskCoreTest, UsbCueContainmentRefusesALinkBackToTheSheet) {
     ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(dir_b));
     const std::string linked = KioskHost::JoinPath(dir_a, "linked.cue");
     {
-        std::ofstream f(KioskHost::JoinPath(dir_b, "sheet2.txt").c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(KioskHost::JoinPath(dir_b, "sheet2.txt").c_str(), std::ios::binary | std::ios::trunc);
         f << "FILE x.bin BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n";
     }
     {
         const std::vector<uint8_t> iso = BuildSyntheticIso9660Bytes("INSIDE_CD");
-        std::ofstream f(KioskHost::JoinPath(dir_b, "x.bin").c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(KioskHost::JoinPath(dir_b, "x.bin").c_str(), std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(iso.data()), static_cast<std::streamsize>(iso.size()));
     }
 #if defined(_WIN32)
@@ -7093,9 +7133,9 @@ TEST(KioskCoreTest, PrivateCoreUsbBridgeRecordsMediaInItsOwnDatabase) {
     struct Cleanup { // Also on an early ASSERT return
         std::string dir, file;
         ~Cleanup() {
-            std::remove(file.c_str());
+            KioskTestRemove(file.c_str());
 #if defined(_WIN32)
-            _rmdir(dir.c_str());
+            KioskTestRmdir(dir);
 #else
             rmdir(dir.c_str());
 #endif
@@ -7105,7 +7145,7 @@ TEST(KioskCoreTest, PrivateCoreUsbBridgeRecordsMediaInItsOwnDatabase) {
     } cleanup{usb_root, img};
     {
         std::vector<char> floppy_144(1474560, 0);
-        std::ofstream f(img.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(img.c_str(), std::ios::binary | std::ios::trunc);
         f.write(floppy_144.data(), static_cast<std::streamsize>(floppy_144.size()));
     }
     ASSERT_TRUE(ctx.usb.OnVolumeMounted(usb_root, "PRIVATE_USB", false));
@@ -7126,16 +7166,16 @@ TEST(KioskCoreTest, ViewsUseTheCoreTheUiWasGiven) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + "_ui_core_hdd.img";
     struct FileCleanup {
         std::string a, b;
-        ~FileCleanup() { std::remove(a.c_str()); std::remove(b.c_str()); }
+        ~FileCleanup() { KioskTestRemove(a.c_str()); KioskTestRemove(b.c_str()); }
     } files{img, hdd};
     {
         std::vector<char> floppy_144(1474560, 0);
-        std::ofstream f(img.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream f(img.c_str(), std::ios::binary | std::ios::trunc);
         f.write(floppy_144.data(), static_cast<std::streamsize>(floppy_144.size()));
         std::vector<char> mbr(512, 0);
         mbr[510] = static_cast<char>(0x55);
         mbr[511] = static_cast<char>(0xAA);
-        std::ofstream h(hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream h(hdd.c_str(), std::ios::binary | std::ios::trunc);
         h.write(mbr.data(), static_cast<std::streamsize>(mbr.size()));
     }
 
@@ -7305,8 +7345,8 @@ TEST(KioskFatVolumeTest, PowerTornSectorIsStillRolledBack) {
     // A power cut can leave a journaled sector holding neither the original nor the new bytes.
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fattorn.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
-    std::remove((journal + ".bad").c_str());
+    KioskTestRemove(journal.c_str());
+    KioskTestRemove((journal + ".bad").c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
     FatFaultInjectionGuard guard;
@@ -7323,7 +7363,7 @@ TEST(KioskFatVolumeTest, PowerTornSectorIsStillRolledBack) {
             if (applied[kSynthFat16FatOffset + b] != original[kSynthFat16FatOffset + b]) changed.push_back(b);
         }
         ASSERT_GE(changed.size(), 2U); // A FAT16 EOC entry changes two bytes (0x0000 -> 0xFFFF)
-        std::fstream f(hdd.c_str(), std::ios::in | std::ios::out | std::ios::binary);
+        KioskTestFstream f(hdd, std::ios::in | std::ios::out | std::ios::binary);
         for (size_t k = 1; k < changed.size(); ++k) {
             f.seekp(static_cast<std::streamoff>(kSynthFat16FatOffset + changed[k]));
             f.put(static_cast<char>(original[kSynthFat16FatOffset + changed[k]]));
@@ -7343,13 +7383,13 @@ TEST(KioskFatVolumeTest, PowerTornSectorIsStillRolledBack) {
     const std::vector<uint8_t> after = TestReadWholeFile(hdd);
     EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
                            after.begin()));
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, CommitIsOnlyAcknowledgedAfterDurableCommitPoint) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatcp.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
+    KioskTestRemove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
     FatFaultInjectionGuard guard;
@@ -7363,13 +7403,13 @@ TEST(KioskFatVolumeTest, CommitIsOnlyAcknowledgedAfterDurableCommitPoint) {
     EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
                            after.begin()));
     EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd)); // Clean retry works
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, GuestPinIsRefusedWhileAJournalIsPending) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatpin.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
+    KioskTestRemove(journal.c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     FatFaultInjectionGuard guard;
     KioskFileSectorDevice::SetCommitFaultInjection(0);
@@ -7379,7 +7419,7 @@ TEST(KioskFatVolumeTest, GuestPinIsRefusedWhileAJournalIsPending) {
     ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
     EXPECT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd));
     KioskFileSectorDevice::ReleaseGuestSessionPin();
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
@@ -7392,7 +7432,7 @@ TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
     ASSERT_NE(hdd, alias);
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     EXPECT_EQ(KioskFileSectorDevice::JournalPathFor(hdd), KioskFileSectorDevice::JournalPathFor(alias));
-    std::remove(KioskFileSectorDevice::JournalPathFor(hdd).c_str());
+    KioskTestRemove(KioskFileSectorDevice::JournalPathFor(hdd).c_str());
     FatFaultInjectionGuard guard;
     KioskFileSectorDevice::SetCommitFaultInjection(1);
     EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(alias)); // Interrupted via the alias
@@ -7401,14 +7441,14 @@ TEST(KioskFatVolumeTest, AliasPathsShareOneJournalIdentity) {
     EXPECT_FALSE(vfs.OpenImageFile(hdd)); // A reader via the other spelling still refuses the torn image
     ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
     EXPECT_FALSE(KioskFileSectorDevice::HasPendingJournal(alias));
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, ReplacementImageWithSameSizeAndAnchorIsNotRolledBack) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatrepl.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
-    std::remove((journal + ".bad").c_str());
+    KioskTestRemove(journal.c_str());
+    KioskTestRemove((journal + ".bad").c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     FatFaultInjectionGuard guard;
     KioskFileSectorDevice::SetCommitFaultInjection(1);
@@ -7420,7 +7460,7 @@ TEST(KioskFatVolumeTest, ReplacementImageWithSameSizeAndAnchorIsNotRolledBack) {
     std::fill(replacement.begin() + kSynthFat16FatOffset,
               replacement.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes, static_cast<uint8_t>(0x5A));
     {
-        std::ofstream out(hdd.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(hdd.c_str(), std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(replacement.data()), static_cast<std::streamsize>(replacement.size()));
     }
     bool rolled_back = true;
@@ -7428,21 +7468,21 @@ TEST(KioskFatVolumeTest, ReplacementImageWithSameSizeAndAnchorIsNotRolledBack) {
     EXPECT_FALSE(rolled_back);
     EXPECT_TRUE(TestFileExists(journal + ".bad"));
     EXPECT_EQ(replacement, TestReadWholeFile(hdd)); // Not a single byte written
-    std::remove((journal + ".bad").c_str());
-    std::remove(hdd.c_str());
+    KioskTestRemove((journal + ".bad").c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 namespace {
 bool TestMakeDir(const std::string& p) {
 #if defined(_WIN32)
-    return _mkdir(p.c_str()) == 0;
+    return KioskTestMkdir(p) == 0;
 #else
     return mkdir(p.c_str(), 0700) == 0;
 #endif
 }
 bool TestRemoveDir(const std::string& p) {
 #if defined(_WIN32)
-    return _rmdir(p.c_str()) == 0;
+    return KioskTestRmdir(p) == 0;
 #else
     return rmdir(p.c_str()) == 0;
 #endif
@@ -7452,7 +7492,7 @@ bool TestRemoveDir(const std::string& p) {
 TEST(KioskFatVolumeTest, InaccessibleJournalOrImageKeepsTheJournal) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatinacc.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
+    KioskTestRemove(journal.c_str());
 
     // 1. A journal path that exists but cannot be opened as a file is an I/O error, not "absent"
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
@@ -7470,18 +7510,18 @@ TEST(KioskFatVolumeTest, InaccessibleJournalOrImageKeepsTheJournal) {
     EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
     ASSERT_TRUE(TestFileExists(journal));
     const std::string parked = hdd + ".parked";
-    std::remove(parked.c_str());
-    ASSERT_EQ(0, std::rename(hdd.c_str(), parked.c_str()));
+    KioskTestRemove(parked.c_str());
+    ASSERT_TRUE(KioskHost::RenameFile(hdd, parked));
     ASSERT_TRUE(TestMakeDir(hdd)); // Present, but not openable as an image
     EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
     EXPECT_TRUE(TestFileExists(journal));
     EXPECT_FALSE(TestFileExists(journal + ".bad"));
     ASSERT_TRUE(TestRemoveDir(hdd));
-    ASSERT_EQ(0, std::rename(parked.c_str(), hdd.c_str()));
+    ASSERT_TRUE(KioskHost::RenameFile(parked, hdd));
     bool rolled_back = false;
     EXPECT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
     EXPECT_TRUE(rolled_back);
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, PowerCutDuringRollbackAfterFailedCommitPointRecovers) {
@@ -7489,8 +7529,8 @@ TEST(KioskFatVolumeTest, PowerCutDuringRollbackAfterFailedCommitPointRecovers) {
     // valid journal before undoing anything, so a power cut mid-rollback is still recoverable.
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".fatrbcut.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
-    std::remove(journal.c_str());
-    std::remove((journal + ".bad").c_str());
+    KioskTestRemove(journal.c_str());
+    KioskTestRemove((journal + ".bad").c_str());
     ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
     const std::vector<uint8_t> original = TestReadWholeFile(hdd);
     FatFaultInjectionGuard guard;
@@ -7506,13 +7546,13 @@ TEST(KioskFatVolumeTest, PowerCutDuringRollbackAfterFailedCommitPointRecovers) {
     const std::vector<uint8_t> after = TestReadWholeFile(hdd);
     EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
                            after.begin()));
-    std::remove(hdd.c_str());
+    KioskTestRemove(hdd.c_str());
 }
 
 TEST(KioskFatVolumeTest, HostAutoexecRetryAfterFailedDirectorySyncSyncsAgain) {
     const std::string path = KioskHost::GetSessionDispatchImagePath() + ".host_retry.bat";
     {
-        std::ofstream out(path.c_str(), std::ios::binary | std::ios::trunc);
+        KioskTestOfstream out(path.c_str(), std::ios::binary | std::ios::trunc);
         out << "@ECHO OFF\r\n";
     }
     // First attempt: the hooked file is renamed into place but the directory sync fails
@@ -7525,7 +7565,7 @@ TEST(KioskFatVolumeTest, HostAutoexecRetryAfterFailedDirectorySyncSyncsAgain) {
     EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
     EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
     KioskSetDirectorySyncFaultInjection(false);
-    std::remove(path.c_str());
+    KioskTestRemove(path.c_str());
 }
 
 // ----------------------------------------------------------------------------
@@ -7879,7 +7919,7 @@ TEST(KioskLibraryServiceTest, MachineScanRunsOnTheJobWorkerAndReportsOnce) {
     EXPECT_FALSE(KioskFileSectorDevice::IsPinnedForGuestSession(hdd_path));
 
     mgr.Shutdown(); // Drains the worker, resets the service, closes the DB
-    std::remove(hdd_path.c_str());
+    KioskTestRemove(hdd_path.c_str());
 }
 
 TEST(KioskJobWorkerTest, ShutdownDropsQueuedScansButFinishesImports) {
@@ -7919,7 +7959,7 @@ TEST(KioskLibraryServiceTest, ImportFailureIsReportedThroughTheService) {
 
     IngestOptions opts;
     opts.source_path = KioskHost::GetSessionDispatchImagePath() + ".missing_archive.zip";
-    std::remove(opts.source_path.c_str());
+    KioskTestRemove(opts.source_path.c_str());
     ASSERT_TRUE(svc.StartImport(opts));
     EXPECT_TRUE(svc.IsImportInFlight());
     EXPECT_FALSE(svc.StartImport(opts)); // One import at a time
@@ -8111,7 +8151,7 @@ TEST(KioskToastQueueTest, BackgroundJobResultsNeverReplaceEachOther) {
     ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(diskless));
     IngestOptions missing;
     missing.source_path = KioskHost::GetSessionDispatchImagePath() + ".toast_missing.zip";
-    std::remove(missing.source_path.c_str());
+    KioskTestRemove(missing.source_path.c_str());
 
     // 1. Both finish before the same poll: one toast carries both outcomes, and it waits
     //    behind a toast that is already showing instead of replacing it
@@ -8173,7 +8213,7 @@ TEST(KioskCrawlerTest, ScanRefusesAMachineWhoseDiskChangedAfterTheRequest) {
     EXPECT_TRUE(ImageCrawler::ScanAndCatalogMachine(KioskDatabase::GetInstance(), mach.id, "", summary, hdd_alias));
     EXPECT_EQ(2, summary.newly_inserted);
 
-    std::remove(hdd_path.c_str());
+    KioskTestRemove(hdd_path.c_str());
     KioskDatabase::GetInstance().Close();
 }
 

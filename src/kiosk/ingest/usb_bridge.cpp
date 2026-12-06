@@ -943,12 +943,14 @@ void KioskUsbBridge::EjectActiveDrivesUnderMount(const std::string& mount_path) 
     // checks the runtime overlay applies). The runtime overlay notices the eject through
     // GetChangeRevision() and refreshes its drive list.
     static const int kSwappableDrives[] = { 0, 1, 3, 4 };
-    // DriveManager reports paths in the form they were mounted with (KioskHost::GetEmulatorPath)
+    // DriveManager reports paths in the form they were mounted with (KioskHost::GetEmulatorPath),
+    // so compare the mount and the dispatch floppy in that form too
     const std::string dispatch_path = KioskHost::GetEmulatorPath(KioskHost::GetSessionDispatchImagePath());
+    const std::string mount_emu_path = KioskHost::GetEmulatorPath(mount_path);
     for (size_t i = 0; i < sizeof(kSwappableDrives) / sizeof(kSwappableDrives[0]); ++i) {
         const int drv = kSwappableDrives[i];
         const std::string active = DriveManager::GetKioskActiveDiskPath(drv);
-        if (active.empty() || !PathStartsWithMount(active, mount_path)) continue;
+        if (active.empty() || !PathStartsWithMount(active, mount_emu_path)) continue;
         if (drv == 1 && !dispatch_path.empty() && KioskHost::PathIsWithin(active, dispatch_path)) {
             continue; // The B: dispatch floppy is reserved for the session (its dir may be removable)
         }

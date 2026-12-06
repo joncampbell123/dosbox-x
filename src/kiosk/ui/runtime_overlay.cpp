@@ -348,7 +348,8 @@ bool RuntimeOverlay::PerformHotSwap(
     const bool final_wp = is_cdrom ? true : write_protected;
 
     // DOSBox-X opens the image itself: hand it a path its file code can open
-    if (!DriveManager::AppendAndSwapDisk(drive_idx, KioskHost::GetEmulatorPath(host_path), is_cdrom, final_wp)) {
+    const std::string emu_path = KioskHost::GetEmulatorPath(host_path);
+    if (!DriveManager::AppendAndSwapDisk(drive_idx, emu_path, is_cdrom, final_wp)) {
         m_status_message = "Failed to mount '" + BasenameFromPath(host_path) + "' into Drive " + drv_letter + ":.";
         return false;
     }
@@ -359,6 +360,8 @@ bool RuntimeOverlay::PerformHotSwap(
         if (m_session_caddy[i].binding.target_drive == drv_letter &&
             PathsMatchNormalized(m_session_caddy[i].media.file_path, host_path)) {
             m_session_caddy[i].media.is_write_protected = final_wp;
+            // DriveManager now reports emu_path; the entry's copy may predate the file
+            m_session_caddy[i].emulator_path = emu_path;
             found_in_caddy = true;
             break;
         }

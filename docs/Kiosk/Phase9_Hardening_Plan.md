@@ -255,6 +255,10 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
     - Tests: a real rename check, a folder named exactly `Jöns`, the forward-slash form, and cleanup of files that land in `/var/lib/dosbox-kiosk` on POSIX.
     - The reviewer suspected a profile folder named exactly `Jöns` would get no ASCII short name. On this NTFS volume it gets `JNS~1` (`Über` gets `BER~1`, `JoséGarcia` gets `JOSGAR~1`). Only letters outside the OEM code page, such as the `ā` in `Dāce`, get none; that case is logged, and DOSBox-X still can't open it.
     - Known cost: the wizard's expanded config preview re-synthesizes every frame, which on a non-ASCII profile now makes a few `GetShortPathNameW` calls per frame.
+  - PR #20 review (CodeRabbit):
+    - The test suite now passes with `TEMP` itself under a non-ASCII folder (164/164, run directly against the binary; gtest's XML writer is narrow, so the tester's report lands in an ASCII folder). Test scratch files are opened through `KioskTestIfstream`/`KioskTestOfstream`/`KioskTestFstream` (wide paths under MSVC) and removed or renamed through `KioskHost`, with `_w*` directory calls. Tests that drive `DriveManager` directly, or check the synthesized config, use the emulator form the kiosk itself hands DOSBox-X.
+    - That run found a production gap: `EjectActiveDrivesUnderMount` compared DOSBox-X's short path against the long USB mount path, so a mount folder with a non-ASCII name never ejected. Windows USB mounts are normally ASCII drive roots. It now compares in the emulator form.
+    - The overlay's hot swap refreshes a matched caddy entry's `emulator_path`, which may have been computed before the file existed.
   - Live (sandbox, `LOCALAPPDATA` and `TEMP` both under `Jöns` folders):
     - the catalog, the imported container, its icon and a new wizard HDD all landed under the real `Jöns` root, with no stray folders;
     - the import picked `START.EXE`, as from an ASCII root;
