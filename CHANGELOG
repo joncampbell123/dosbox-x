@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ATI Mach8/Mach32: 86EEh reads 0 and the Mach8 reads 0 at 42EEh, ATI's
+    Adapter Interface (HDILOAD 2.3) hung or drew outside the picture. DEMOAI
+    is now the same as with ATI's BIOS. (joncampbell123)
   - [AI] ATI Mach32: 16 bpp (555, 565, 655, 664) and 24 bpp (3 or 4 bytes, RGB
     or BGR) modes: display, hardware cursor, BIOS mode set (C000:0064h) and
     Query, and the drawing engine with 16-bit pixels. ATI's Windows 3.1 driver

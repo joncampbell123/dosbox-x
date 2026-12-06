@@ -455,5 +455,18 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       1024x768x4: pixel-identical to ATI's ISA BIOS; 1024x768x8, 800x600x16, 640x480x24: pixel-identical to ATI's
       PCI BIOS (ATI's ISA BIOS on this PCI setup quits Windows there, the aperture setting noted above).
       1280x1024x8 works with ours (ATI's BIOS has no such mode).
-- [ ] Not tried: the application drivers (Lotus INST123 only runs from INSTALL's "Install Device Drivers", ACAD,
-      Word 5.5, MicroStation, OS/2 PM, HDI/AI, Video for Windows TIMEWARP) and the CRYSTAL fonts.
+- [x] Lotus 1-2-3 2.4 (~/emu/dostest/box/lotus123-24-1992, a copy) with ATI's driver: INSTALL "Install Device
+      Drivers", Lotus 1-2-3, A: = disk2, "version 2.01, 2.1 & 2.2", C:\123 copies LOTUS23B/33B/37B.DRV; then
+      Lotus INSTALL Change Selected Equipment, Add New Drivers to the Library (from a drive root), Modify the
+      Current Driver Set, Text Display LOTUS33B.DRV 132x44, save 123.SET. 1-2-3 (Wysiwyg add-in moved away, else
+      it runs in 640x480 graphics, also the same as with ATI's BIOS) shows 1056x352 132x44 text with both BIOSes,
+      differences only in the clock, the mouse cursor and the glyphs.
+- [x] Adapter Interface (disk3 HDIPCDOS AI.LZH): HDILOAD 2.3 and DEMOAI 1.10 640/800/1024 (palette charts,
+      Return switches palettes) pixel-identical with ATI's BIOS, on the Mach8 as well. HDILOAD writes engine
+      registers and repeats that until 86EEh reads 0 (was FFFFh, not readable: a hang), so 86EEh reads 0. On
+      the Mach8 it reads 42EEh (MEM_BNDRY, Mach32 only) and writes bits 3:0 to CRT_OFFSET_HI/GE_OFFSET_HI (both
+      are on the Mach8 too, the guide), FFFFh put the picture at 768K: the Mach8 reads 0 there (86Box: its
+      MEM_BNDRY latch). 1280 needs more memory than the 1MB modes here, not tried.
+- [ ] Not tried: the other application drivers (ACAD, 3D Studio, AutoShade, Symphony, Word, MicroStation, OS/2
+      PM, WordPerfect, HDI, Video for Windows TIMEWARP; the programs are not here except Word 5.5, which needs
+      installing) and the CRYSTAL fonts.
