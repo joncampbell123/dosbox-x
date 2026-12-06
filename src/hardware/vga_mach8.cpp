@@ -1002,6 +1002,11 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x96EE: r = mach8.majcount; break;
 		case 0xA2EE: r = mach8.linedraw_opt & 0x06EEu; break; /* the Mach8 keeps only these bits, FFFFh reads 06EEh (86Box) */
 		case 0x82EE: r = mach8.patt_data_index; break;
+		case 0x86EE: r = 0; break; /* no register in the Mach32 guide; ATI's HDILOAD (Adapter Interface) writes engine
+					    * registers and repeats that until 86EEh reads 0, so the card reads 0 there */
+		case 0x42EE: r = 0; break; /* Mach8 (the Mach32 reads MEM_BNDRY above): HDILOAD reads 42EEh on both chips and
+					    * writes its bits 3:0 to CRT_OFFSET_HI and GE_OFFSET_HI, so a Mach8 reads 0 there
+					    * (86Box returns its MEM_BNDRY latch, 0 on the Mach8) */
 		case 0x12EE: /* CONFIG_STATUS_1 */
 			r = 0x01u/*clock chip*/ | (mach8_bus8 ? 0u : 0x02u)/*16-bit bus*/ | (mach8_512k ? 0u : (1u << 5u))/*1MB*/ | 0x80u/*ROM enabled*/;
 			break;
@@ -2419,7 +2424,7 @@ static const uint16_t mach8_ports_w[] = {
 };
 static const uint16_t mach8_ports_r[] = {
 	0x02E8,0x42E8,0x4AEE,0x6AEE,0x12EE,0x16EE,0x9AEE,0x36EE,0x52EE,0x56EE,0x62EE,0x72EE,
-	0x76EE,0x7AEE,0x7EEE,0x96EE,0xA2EE,0x82EE,0x32EE,0x3AEE,0x1AEE,0xB2EE,0xB6EE,0xBAEE,
+	0x76EE,0x7AEE,0x7EEE,0x96EE,0xA2EE,0x82EE,0x86EE,0x32EE,0x3AEE,0x1AEE,0xB2EE,0xB6EE,0xBAEE,
 	0xC2EE,0xC6EE,0xCAEE,0xD2EE
 };
 /* ATI extended engine registers: a 16-bit write starts the operation, byte writes are not used */
@@ -2471,6 +2476,10 @@ void Mach8_Setup(void) {
 	for (size_t i=0;i < sizeof(mach8_ports_r)/sizeof(mach8_ports_r[0]);i++) {
 		IO_RegisterReadHandler(mach8_ports_r[i],&Mach8_Read,IO_MB | IO_MW);
 		IO_RegisterReadHandler(mach8_ports_r[i]+1u,&Mach8_ReadHi,IO_MB);
+	}
+	if (!mach32) {
+		IO_RegisterReadHandler(0x42EE,&Mach8_Read,IO_MB | IO_MW);
+		IO_RegisterReadHandler(0x42EF,&Mach8_ReadHi,IO_MB);
 	}
 	if (mach32) {
 		for (size_t i=0;i < sizeof(mach32_ports_r)/sizeof(mach32_ports_r[0]);i++) {
