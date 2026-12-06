@@ -4,6 +4,7 @@
 
 #include "media_inspector.h"
 #include "usb_bridge.h"
+#include "../kiosk_host.h"
 #include "logging.h"
 #include <algorithm>
 #include <cctype>
@@ -42,7 +43,7 @@ FILE* OpenRegularFileReadOnly(const std::string& path) {
     }
     return fp;
 #else
-    return std::fopen(path.c_str(), "rb");
+    return KioskHost::OpenFile(path, "rb"); // UTF-8 path (a media pool under a non-ASCII profile)
 #endif
 }
 

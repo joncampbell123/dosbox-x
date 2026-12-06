@@ -6,6 +6,7 @@
 #include "archetypes.h"
 #include "../kiosk_host.h"
 #include "logging.h"
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <map>
@@ -80,18 +81,26 @@ static bool IsDecimalToken(const std::string& s) {
     return true;
 }
 
+// A host path as DOSBox-X's MOUNT/IMGMOUNT can open it: they read host paths through the ANSI
+// or DOS code page, never UTF-8, so a non-ASCII path goes out in its 8.3 short form
+static std::string EmuPath(const std::string& path) {
+    return KioskHost::GetEmulatorPath(path);
+}
+
 // Emits a quoted host path, or a REM marker when the path cannot be emitted safely.
 static bool EmitQuotedHostPath(std::ostringstream& ss, const std::string& path) {
     if (!ConfigSynthesizer::IsSafeAutoexecMountPath(path)) {
         LOG_MSG("KIOSK: Rejected unsafe host path for [autoexec] mount (length %u)", static_cast<unsigned>(path.size()));
         return false;
     }
-    ss << " \"" << path << "\"";
+    ss << " \"" << EmuPath(path) << "\"";
     return true;
 }
 
 std::string ConfigSynthesizer::GetDefaultBaseConfig() const {
-    const std::string mapper_path = KioskHost::GetDefaultMapperPath();
+    // DOSBox-X opens the mapper file itself: its (existing) folder goes out in emulator form
+    const std::string mapper_path =
+        KioskHost::JoinPath(EmuPath(KioskHost::GetConfigDir()), "kiosk_mapper.map");
     return
         "# --- DOSBox-X Kiosk Appliance Base Configuration ---\n"
         "[sdl]\n"
@@ -211,24 +220,24 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             ss << "# Floppy Drive A: Session Caddy\n"
                << "IMGMOUNT 0";
             for (const auto& b : floppy_a_queue) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t floppy -fs none\n";
         }
 
         if (reserve_b_for_dispatch) {
             ss << "# Ephemeral Kiosk Dispatch Floppy (Drive B:)\n"
-               << "IMGMOUNT 1 \"" << safe_dispatch_path << "\" -t floppy -fs none\n";
+               << "IMGMOUNT 1 \"" << EmuPath(safe_dispatch_path) << "\" -t floppy -fs none\n";
         } else if (drive_bindings.find("B") != drive_bindings.end() && !drive_bindings["B"].empty()) {
             ss << "# Floppy Drive B: Session Caddy\n"
                << "IMGMOUNT 1";
             for (const auto& b : drive_bindings["B"]) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t floppy -fs none\n";
         } else if (!safe_dispatch_path.empty()) {
             ss << "# Ephemeral Kiosk Dispatch Floppy (Drive B:)\n"
-               << "IMGMOUNT 1 \"" << safe_dispatch_path << "\" -t floppy -fs none\n";
+               << "IMGMOUNT 1 \"" << EmuPath(safe_dispatch_path) << "\" -t floppy -fs none\n";
         }
 
         // 3. Mount optical caddy (Drive D on Secondary IDE Master, Drive E on Secondary IDE Slave)
@@ -236,7 +245,7 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             ss << "# Optical Drive D: on Secondary IDE Master\n"
                << "IMGMOUNT D";
             for (const auto& b : drive_bindings["D"]) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t iso -fs iso -ide 2m\n";
         }
@@ -245,7 +254,7 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             ss << "# Optical Drive E: on Secondary IDE Slave\n"
                << "IMGMOUNT E";
             for (const auto& b : drive_bindings["E"]) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t iso -fs iso -ide 2s\n";
         }
@@ -293,7 +302,7 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             ss << "# Floppy Drive A: Session Caddy\n"
                << "IMGMOUNT A";
             for (const auto& b : drive_bindings["A"]) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t floppy\n";
         }
@@ -302,7 +311,7 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             ss << "# Floppy Drive B: Session Caddy\n"
                << "IMGMOUNT B";
             for (const auto& b : drive_bindings["B"]) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t floppy\n";
         }
@@ -312,7 +321,7 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             ss << "# Mount optical media to D:\n"
                << "IMGMOUNT D";
             for (const auto& b : drive_bindings["D"]) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t iso\n";
         }
@@ -321,12 +330,12 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             ss << "# Mount auxiliary optical media to E:\n"
                << "IMGMOUNT E";
             for (const auto& b : drive_bindings["E"]) {
-                ss << " \"" << b.resolved_file_path << "\"";
+                ss << " \"" << EmuPath(b.resolved_file_path) << "\"";
             }
             ss << " -t iso\n";
         } else if (inputs.auto_mount_usb_docs && IsSafeAutoexecMountPath(inputs.usb_documents_dir)) {
             ss << "# Auto-mount removable USB DOCUMENTS folder as E:\n"
-               << "MOUNT E \"" << inputs.usb_documents_dir << "\"\n";
+               << "MOUNT E \"" << EmuPath(inputs.usb_documents_dir) << "\"\n";
         }
 
         // 4. Dispatch executable
@@ -400,11 +409,13 @@ std::string ConfigSynthesizer::SynthesizeConfig(
     // 1. Layer 1: Base Kiosk Configuration
     std::string base_conf;
     if (!base_conf_path.empty()) {
-        std::ifstream f(base_conf_path.c_str());
-        if (f.is_open()) {
-            std::stringstream buf;
-            buf << f.rdbuf();
-            base_conf = buf.str();
+        // UTF-8 path (the data root); text mode, as the stream read was
+        std::FILE* f = KioskHost::OpenFile(base_conf_path, "r");
+        if (f != nullptr) {
+            char buf[4096];
+            size_t n = 0;
+            while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) base_conf.append(buf, n);
+            std::fclose(f);
         }
     }
     if (base_conf.empty()) {
@@ -431,17 +442,15 @@ std::string ConfigSynthesizer::SynthesizeConfig(
 }
 
 bool ConfigSynthesizer::WriteConfigFile(const std::string& config_content, const std::string& target_path) const {
-    std::ofstream out(target_path.c_str(), std::ios::out | std::ios::trunc);
-    if (!out.is_open()) {
+    // UTF-8 path (%TEMP% under the user profile); text mode, as the stream write was
+    std::FILE* out = KioskHost::OpenFile(target_path, "w");
+    if (out == nullptr) {
         return false;
     }
-    out << config_content;
-    if (!out.good()) {
-        out.close();
-        return false;
-    }
-    out.close();
-    return !out.fail();
+    const bool wrote = config_content.empty() ||
+                       std::fwrite(config_content.data(), 1, config_content.size(), out) == config_content.size();
+    const bool closed = (std::fclose(out) == 0);
+    return wrote && closed;
 }
 
 #endif // defined(C_KIOSK)

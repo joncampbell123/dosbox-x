@@ -3,6 +3,7 @@
 
 #include <string>
 #include <cstdint>
+#include <cstdio>
 
 enum class KioskHostProfile {
     DESKTOP_BIG_PICTURE = 0,
@@ -32,7 +33,7 @@ public:
     static std::string GetDefaultMapperPath(const std::string& root_override = "");
 
     // Ephemeral per-session files (dispatch floppy, synthesized session conf).
-    // Windows: %TEMP% (fallback %TMP%, then the working directory).
+    // Windows: %TEMP% (fallback %TMP%, then the working directory), as UTF-8.
     // POSIX: $XDG_RUNTIME_DIR, else a private 0700 /tmp/dosbox-kiosk-<euid>-<pid> directory
     // (an existing one must be a real directory owned by us with no group/other access).
     // Under the shared $XDG_RUNTIME_DIR the file names carry the PID, so concurrent instances
@@ -50,6 +51,28 @@ public:
     // Returns true ONLY when the OS confirms the path does not exist (returns false on EACCES / permission errors)
     static bool IsFileConfirmedMissing(const std::string& file_path);
     static std::string JoinPath(const std::string& base, const std::string& child);
+
+    // Host file access for the UTF-8 paths the kiosk uses everywhere (the data root under a
+    // user profile with non-ASCII letters). On Windows these use the wide APIs: the narrow CRT
+    // and *A calls read the ANSI code page and would open a different, mangled path.
+    static std::FILE* OpenFile(const std::string& path, const char* mode);
+    static bool RemoveFile(const std::string& path);
+    static bool RenameFile(const std::string& from, const std::string& to); // As std::rename
+    static bool MoveFileReplacing(const std::string& from, const std::string& to); // Overwrites "to"
+    // Creates path for binary writing, failing (errno EEXIST) if it already exists
+    static std::FILE* CreateNewFile(const std::string& path);
+#if defined(_WIN32)
+    static std::wstring ToWide(const std::string& utf8_path); // Invalid bytes become U+FFFD
+#endif
+    static bool ReadFileToString(const std::string& path, std::string& out, size_t max_bytes = 64u << 20);
+    static bool WriteStringToFile(const std::string& path, const std::string& data);
+
+    // The form of an existing host path that DOSBox-X's own file code can open. DOSBox-X reads
+    // host paths in MOUNT/IMGMOUNT and its config files through the ANSI code page or the DOS
+    // code page, never UTF-8, so on Windows a non-ASCII path becomes its 8.3 short form (all
+    // ASCII). ASCII paths, paths that do not exist yet, volumes without short names and other
+    // platforms return the path unchanged.
+    static std::string GetEmulatorPath(const std::string& path);
 
     // Strips trailing separators (keeps "/" and Windows drive roots such as "E:\\").
     static std::string NormalizeDirPath(const std::string& path);

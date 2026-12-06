@@ -56,6 +56,9 @@ public:
     const MachineRecord& GetDraftMachine() const { return m_draft; }
     const std::string& GetLastError() const { return m_last_error; }
 
+    // Where a new machine's HDD image goes: the host data root's machines folder
+    std::string GenerateDefaultHddPath(const std::string& machine_name, const std::string& machine_id) const;
+
 private:
     ViewWizard();
 
@@ -65,7 +68,6 @@ private:
     void RenderStep3OsStorage();
     void RenderStep4ReviewCreate();
 
-    std::string GenerateDefaultHddPath(const std::string& machine_name, const std::string& machine_id) const;
     static std::string GenerateMachineUuid(const std::string& seed);
 
     WizardStep m_step = WizardStep::STEP_ARCHETYPE;

@@ -3,6 +3,7 @@
 #if defined(C_KIOSK)
 
 #include "fat_volume.h"
+#include "../kiosk_host.h"
 #include "bios_disk.h"
 #include "logging.h"
 
@@ -1276,7 +1277,9 @@ bool KioskFatVolume::OpenImageFile(const std::string& path, bool writable, std::
             return false;
         }
         imageDisk* vhd = nullptr;
-        if (imageDiskVHD::Open(path.c_str(), /*readOnly=*/true, &vhd) != imageDiskVHD::OPEN_SUCCESS || !vhd) {
+        // Upstream VHD code opens the file with the narrow fopen: give it the ASCII form
+        const std::string vhd_path = KioskHost::GetEmulatorPath(path);
+        if (imageDiskVHD::Open(vhd_path.c_str(), /*readOnly=*/true, &vhd) != imageDiskVHD::OPEN_SUCCESS || !vhd) {
             if (out_error) *out_error = "Failed to open VHD image: " + path;
             return false;
         }

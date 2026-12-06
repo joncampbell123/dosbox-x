@@ -26,6 +26,9 @@ struct RuntimeCaddyEntry {
     CaddyBindingRecord binding;
     MediaPoolRecord media;
     bool is_from_global_pool = false;
+    // media.file_path as DOSBox-X reports it once mounted (KioskHost::GetEmulatorPath: the 8.3
+    // form of a non-ASCII Windows path), worked out once so render frames compare strings only
+    std::string emulator_path;
 };
 
 class RuntimeOverlay {

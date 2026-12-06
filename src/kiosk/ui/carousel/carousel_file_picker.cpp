@@ -82,8 +82,11 @@ std::string PickerGetCwd() {
 
 std::string PickerGetHomeDir() {
 #if defined(_WIN32)
-    const char* up = std::getenv("USERPROFILE");
-    if (up && *up) return std::string(up);
+    const wchar_t* up = _wgetenv(L"USERPROFILE"); // Wide: the narrow value is in the ANSI code page
+    if (up && *up) {
+        const std::string utf8 = PickerWideToUtf8(up);
+        if (!utf8.empty()) return utf8;
+    }
     return PickerGetCwd();
 #else
     const char* home = std::getenv("HOME");

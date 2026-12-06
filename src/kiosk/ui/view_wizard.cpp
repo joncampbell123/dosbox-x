@@ -7,6 +7,7 @@
 #include "view_disk_caddy.h"
 #include "../kiosk_main.h"
 #include "../kiosk_db.h"
+#include "../kiosk_host.h"
 #include "../machine/archetypes.h"
 #include "../machine/config_synthesizer.h"
 #include "../fs/fat_volume.h"
@@ -42,40 +43,7 @@ namespace {
 
 bool EnsureDirectoryRecursive(const std::string& dir_path) {
     if (dir_path.empty()) return true;
-#if defined(_WIN32)
-    DWORD attrs = GetFileAttributesA(dir_path.c_str());
-    if (attrs != INVALID_FILE_ATTRIBUTES) {
-        return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    }
-    size_t slash = dir_path.find_last_of("\\/");
-    if (slash != std::string::npos && slash > 0) {
-        // Do not recurse into bare drive root like "C:"
-        if (!(slash == 2 && dir_path[1] == ':')) {
-            if (!EnsureDirectoryRecursive(dir_path.substr(0, slash))) {
-                return false;
-            }
-        }
-    }
-    if (CreateDirectoryA(dir_path.c_str(), NULL) != 0) {
-        return true;
-    }
-    return GetLastError() == ERROR_ALREADY_EXISTS;
-#else
-    struct stat st;
-    if (::stat(dir_path.c_str(), &st) == 0) {
-        return S_ISDIR(st.st_mode);
-    }
-    size_t slash = dir_path.find_last_of('/');
-    if (slash != std::string::npos && slash > 0) {
-        if (!EnsureDirectoryRecursive(dir_path.substr(0, slash))) {
-            return false;
-        }
-    }
-    if (::mkdir(dir_path.c_str(), 0755) == 0) {
-        return true;
-    }
-    return errno == EEXIST;
-#endif
+    return KioskHost::EnsureDirectoryRecursive(dir_path); // UTF-8 path (wide APIs on Windows)
 }
 
 bool EnsureParentDirectoryExists(const std::string& file_path) {
@@ -338,8 +306,11 @@ HddCreateStatus ViewWizard::CreateBlankHddImageEx(const std::string& file_path, 
 
 #if defined(_WIN32)
     // Atomic exclusive creation (CREATE_NEW) guarantees we never truncate an existing disk image
-    HANDLE hFile = CreateFileA(
-        file_path.c_str(),
+    // UTF-8 path: the data root may sit under a user profile with non-ASCII letters
+    const std::wstring wpath = KioskHost::ToWide(file_path);
+    if (wpath.empty()) return HddCreateStatus::IO_ERROR;
+    HANDLE hFile = CreateFileW(
+        wpath.c_str(),
         GENERIC_WRITE,
         0,
         NULL,
@@ -358,7 +329,7 @@ HddCreateStatus ViewWizard::CreateBlankHddImageEx(const std::string& file_path, 
     bool ok = (SetFilePointerEx(hFile, li, NULL, FILE_BEGIN) != 0) && (SetEndOfFile(hFile) != 0);
     CloseHandle(hFile);
     if (!ok) {
-        std::remove(file_path.c_str());
+        KioskHost::RemoveFile(file_path);
         return HddCreateStatus::IO_ERROR;
     }
     KioskFileSectorDevice::QuarantinePendingJournal(file_path); // Belonged to a deleted image
@@ -392,35 +363,7 @@ std::string ViewWizard::GenerateDefaultHddPath(const std::string& machine_name, 
         suffix = suffix.substr(0, 13);
     }
     const std::string filename = slug + "_" + SanitizeFilenameSlug(suffix) + "_hdd_c.img";
-#if defined(_WIN32)
-    const char* data_dir = std::getenv("LOCALAPPDATA");
-    if (!data_dir || !*data_dir) data_dir = std::getenv("TEMP");
-    if (data_dir && *data_dir) {
-        std::string base(data_dir);
-        if (base.back() != '\\' && base.back() != '/') base += '\\';
-        return base + "DOSBox-Kiosk\\machines\\" + filename;
-    }
-    return filename;
-#else
-    // Prefer appliance directory if writable; otherwise fall back to XDG/HOME user data dir or /tmp
-    if (::access("/var/lib/dosbox-kiosk/machines", W_OK) == 0 ||
-        ::access("/var/lib/dosbox-kiosk", W_OK) == 0) {
-        return "/var/lib/dosbox-kiosk/machines/" + filename;
-    }
-    const char* xdg = std::getenv("XDG_DATA_HOME");
-    if (xdg && *xdg) {
-        std::string base(xdg);
-        if (base.back() != '/') base += '/';
-        return base + "dosbox-kiosk/machines/" + filename;
-    }
-    const char* home = std::getenv("HOME");
-    if (home && *home) {
-        std::string base(home);
-        if (base.back() != '/') base += '/';
-        return base + ".local/share/dosbox-kiosk/machines/" + filename;
-    }
-    return "/tmp/dosbox-kiosk-machines/" + filename;
-#endif
+    return KioskHost::JoinPath(KioskHost::GetMachinesDir(), filename);
 }
 
 std::string ViewWizard::GenerateMachineUuid(const std::string& seed) {
@@ -543,8 +486,9 @@ bool ViewWizard::CommitMachine(std::string& out_machine_id, std::string& out_err
                 m_last_error = out_error;
                 return false;
             }
-            std::ifstream existing_probe(m_draft.primary_hdd_path.c_str(), std::ios::binary);
-            if (!existing_probe.is_open()) {
+            std::FILE* existing_probe = KioskHost::OpenFile(m_draft.primary_hdd_path, "rb");
+            if (existing_probe != nullptr) std::fclose(existing_probe);
+            if (existing_probe == nullptr) {
                 out_error = "Existing HDD image file not found: " + m_draft.primary_hdd_path;
                 m_last_error = out_error;
                 return false;
@@ -581,7 +525,7 @@ bool ViewWizard::CommitMachine(std::string& out_machine_id, std::string& out_err
 
     if (!db.InsertMachineWithBindings(m_draft, requested_bindings)) {
         if (created_new_hdd_file) {
-            std::remove(m_draft.primary_hdd_path.c_str());
+            KioskHost::RemoveFile(m_draft.primary_hdd_path);
         }
         out_error = "Failed to save machine and installer bindings atomically to catalog database.";
         m_last_error = out_error;

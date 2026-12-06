@@ -4,6 +4,7 @@
 
 #include "image_crawler.h"
 #include "../kiosk_db.h"
+#include "../kiosk_host.h"
 #include "bios_disk.h"
 #include "logging.h"
 
@@ -140,26 +141,7 @@ std::string Utf16LeToUtf8(const std::vector<uint16_t>& units) {
 bool EnsureParentDirsExist(const std::string& file_path) {
     size_t pos = file_path.find_last_of("\\/");
     if (pos == std::string::npos || pos == 0) return true;
-    std::string dir = file_path.substr(0, pos);
-    std::string cur;
-    for (size_t i = 0; i < dir.size(); ++i) {
-        char c = dir[i];
-        cur.push_back(c);
-        if ((c == '\\' || c == '/') && cur.size() > 1) {
-            if (cur.size() == 3 && cur[1] == ':') continue;
-#if defined(_WIN32)
-            _mkdir(cur.c_str());
-#else
-            mkdir(cur.c_str(), 0755);
-#endif
-        }
-    }
-#if defined(_WIN32)
-    _mkdir(dir.c_str());
-#else
-    mkdir(dir.c_str(), 0755);
-#endif
-    return true;
+    return KioskHost::EnsureDirectoryRecursive(file_path.substr(0, pos)); // UTF-8 aware
 }
 
 std::string JoinHostPath(const std::string& dir, const std::string& leaf) {
@@ -421,44 +403,19 @@ bool WriteRawBytesToFile(const std::string& path, const uint8_t* data, size_t si
     snprintf(suffix, sizeof(suffix), ".tmp.%lu.%llu", pid, static_cast<unsigned long long>(seq));
     const std::string tmp_path = path + suffix;
 
-    std::FILE* f = nullptr;
-#if defined(_WIN32)
-    int fd = _open(tmp_path.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
-    if (fd < 0) return false;
-    f = _fdopen(fd, "wb");
-    if (!f) {
-        _close(fd);
-        std::remove(tmp_path.c_str());
-        return false;
-    }
-#else
-    int fd = ::open(tmp_path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
-    if (fd < 0) return false;
-    f = fdopen(fd, "wb");
-    if (!f) {
-        ::close(fd);
-        std::remove(tmp_path.c_str());
-        return false;
-    }
-#endif
+    std::FILE* f = KioskHost::CreateNewFile(tmp_path); // Exclusive; UTF-8 path
+    if (!f) return false;
 
     const size_t written = std::fwrite(data, 1, size, f);
     const bool closed_ok = (std::fclose(f) == 0);
     if (written != size || !closed_ok) {
-        std::remove(tmp_path.c_str());
+        KioskHost::RemoveFile(tmp_path);
         return false;
     }
-#if defined(_WIN32)
-    if (!MoveFileExA(tmp_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        std::remove(tmp_path.c_str());
+    if (!KioskHost::MoveFileReplacing(tmp_path, path)) {
+        KioskHost::RemoveFile(tmp_path);
         return false;
     }
-#else
-    if (std::rename(tmp_path.c_str(), path.c_str()) != 0) {
-        std::remove(tmp_path.c_str());
-        return false;
-    }
-#endif
     return true;
 }
 
@@ -1347,27 +1304,7 @@ bool ImageCrawler::ParseWin9xLnkBuffer(
 }
 
 std::string ImageCrawler::GetDefaultIconCacheDir() {
-#if defined(_WIN32)
-    const char* local_app = std::getenv("LOCALAPPDATA");
-    if (local_app && local_app[0] != '\0') {
-        return std::string(local_app) + "\\DOSBox-Kiosk\\cache\\icons";
-    }
-    const char* tmp = std::getenv("TEMP");
-    if (tmp && tmp[0] != '\0') {
-        return std::string(tmp) + "\\dosbox-kiosk-icons";
-    }
-    return ".\\kiosk_icons";
-#else
-    const char* xdg = std::getenv("XDG_CACHE_HOME");
-    if (xdg && xdg[0] != '\0') {
-        return std::string(xdg) + "/dosbox-kiosk/icons";
-    }
-    const char* home = std::getenv("HOME");
-    if (home && home[0] != '\0') {
-        return std::string(home) + "/.cache/dosbox-kiosk/icons";
-    }
-    return "/tmp/dosbox-kiosk-icons";
-#endif
+    return KioskHost::GetIconCacheDir(); // Under the data root, created by EnsureDataDirectories
 }
 
 std::string ResolveRelativeGuestPath(const std::string& base_dir, const std::string& raw_target) {

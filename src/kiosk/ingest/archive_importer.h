@@ -27,7 +27,7 @@ struct IngestOptions {
     IngestDeployMode deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
     std::string target_machine_id;                             // Required for HDD_INJECT; optional for Mode A
     std::string archetype_override;                            // Optional Mode A override (e.g. ARCH_AT_286); empty = Auto-Detect
-    std::string kiosk_data_root;                               // Defaults to platform kiosk data dir
+    std::string kiosk_data_root;                               // Defaults to KioskHost::GetDataRootDir()
     std::string innoextract_binary;                            // Optional override; auto-discovered in PATH
     std::string item_type = "GAME";                            // "GAME" or "APPLICATION"
     // Polled while innoextract runs; true kills it and fails the import (nothing is published:
@@ -156,7 +156,6 @@ public:
     );
 
     // Utility helpers
-    static std::string GetDefaultKioskDataRoot();
     static std::string MakeSlug(const std::string& raw_name, size_t max_len = 8);
     static std::string GetOrCreateContainerMachine(
         KioskDatabase& db,
