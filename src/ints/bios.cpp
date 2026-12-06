@@ -108,6 +108,7 @@ void VGA_FreeBiosLogo(void);
 void VGA_ShowBIOSLogo(void);
 
 extern bool ega200;
+extern bool mcga200;
 
 unsigned char ACPI_ENABLE_CMD = 0xA1;
 unsigned char ACPI_DISABLE_CMD = 0xA0;
@@ -12629,6 +12630,12 @@ startfunction:
                 inpng_size = dosbox224x224_png_len;
                 inpng = dosbox224x224_png;
                 rowheight = 16;
+            }
+            else if (machine == MCH_MCGA && mcga200) {
+                if (logo) user_filename = std::string(logo) + "224x93.png";
+                filename = "dosbox224x93.png";
+                inpng_size = dosbox224x93_png_len;
+                inpng = dosbox224x93_png;
             }
             else if (IS_PC98_ARCH || machine == MCH_MCGA) {
                 if (logo) user_filename = std::string(logo) + "224x186.png";

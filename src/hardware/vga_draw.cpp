@@ -197,6 +197,7 @@ static constexpr unsigned int MCH_RAW_SNAPSHOT = 0xFFFF;
 
 bool ega200 = false;
 bool mcga_double_scan = false;
+bool mcga200 = false; /* machine=mcga200: the MCGA with a 200-line monitor (BIOS monitor ID 0) */
 bool dbg_event_maxscan = false;
 bool dbg_event_scanstep = false;
 bool dbg_event_hretrace = false;
@@ -8085,7 +8086,10 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 				oscclock = clock * 8;
 				break;
 			case MCH_MCGA:
-				clock = 25175000 / 2 / 8;//FIXME: Guess. Verify
+				/* mcga200: CGA-like 200-line timing (the monitor runs at 60Hz). The dot clock is a guess,
+				 * 14.318MHz as the CGA: 896 dots a line (CRTC 00h = 37h), 16kHz, 262 lines, 61Hz. */
+				if (mcga200) clock = 14318180 / 8;
+				else clock = 25175000 / 2 / 8;//FIXME: Guess. Verify
 				if (!(vga.tandy.mode_control & 1)) clock /= 2;
 				oscclock = clock * 2 * 8;
 				break;
@@ -8868,7 +8872,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 		height *= 2;
 		mcga_double_scan = true;
 	}
-	else if (machine == MCH_MCGA && vga.mode == M_TANDY_TEXT) { // MCGA text mode
+	else if (machine == MCH_MCGA && vga.mode == M_TANDY_TEXT && !mcga200) { // MCGA text mode, 400 lines (8x16 font)
 		height *= 2;
 		mcga_double_scan = true;
 		vga.draw.address_line_total *= 2;

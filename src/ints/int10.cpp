@@ -41,6 +41,7 @@ extern bool enable_vga_8bit_dac;
 extern bool vga_8bit_dac;
 extern bool wpExtChar;
 extern bool ega200;
+extern bool mcga200;
 extern int wpType;
 
 uint16_t GetTextSeg();
@@ -1446,6 +1447,10 @@ static void INT10_Seg40Init(void) {
 #endif
 	if (IS_EGAVGA_ARCH) {
 		real_writeb(BIOSMEM_SEG,BIOSMEM_MODESET_CTL,0x51); // why is display switching enabled (bit 6) ?
+	}
+	else if (machine == MCH_MCGA) {
+		/* the PS/2 Model 30 BIOS: bit 4 = 400-line monitor (monitor ID 2), 00h for a 200-line one */
+		real_writeb(BIOSMEM_SEG,BIOSMEM_MODESET_CTL,mcga200 ? 0x00 : 0x10);
 	}
 	// Set the default MSR
 	real_writeb(BIOSMEM_SEG,BIOSMEM_CURRENT_MSR,0x09);

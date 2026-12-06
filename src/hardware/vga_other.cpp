@@ -52,7 +52,9 @@ void UpdateCGAFromSaveState(void) {
     }
 }
 
+extern bool mcga200;
 static unsigned char mcga_crtc_dat_org = 0x00;
+static uint8_t mcga_crtc_11 = 0x00,mcga_crtc_12 = 0x00; /* CRTC 11h/12h */
 
 static void write_crtc_index_other(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 	vga.other.index=(uint8_t)(val & 0x1f);
@@ -351,6 +353,8 @@ static void write_crtc_data_mcga(Bitu port,Bitu val,Bitu iolen) {
                         VGA_StartResize();
                 }
                 break;
+            case 0x11: mcga_crtc_11 = (uint8_t)val; break;
+            case 0x12: mcga_crtc_12 = (uint8_t)val; break; /* character generator load: bit 7, done at once (not emulated) */
             default:
                 LOG(LOG_VGAMISC,LOG_NORMAL)("MC6845:MCGA Write %X to illegal index %x",(int)val,(int)vga.other.index);
                 break;
@@ -366,6 +370,14 @@ static Bitu read_crtc_data_mcga(Bitu port,Bitu iolen) {
         switch (vga.other.index) {
             case 0x10: /* MCGA Mode Control */
                 return vga.other.mcga_mode_control | mcga_crtc_dat_org;
+            case 0x11:
+                return mcga_crtc_11;
+            case 0x12:
+                /* the PS/2 Model 30 BIOS sets 11h bit 7 and reads the monitor ID lines in bits 1-0: 2 for the
+                 * 400-line color monitor, 0 for a 200-line one (machine=mcga200). Bit 7, the character generator
+                 * load, reads 0 (done). */
+                if (mcga_crtc_11 & 0x80u) return (mcga_crtc_12 & 0x7Cu) | (mcga200 ? 0x00u : 0x02u);
+                return mcga_crtc_12 & 0x7Fu;
             default:
 		        LOG(LOG_VGAMISC,LOG_NORMAL)("MC6845:MCGA Read from illegal index %x",vga.other.index);
                 break;
@@ -1339,7 +1351,11 @@ void VGA_SetupOther(void) {
 		for (Bitu i=0;i<256;i++)	memcpy(&vga.draw.font[i*32],&int10_font_08[i*8],8);
 		vga.draw.font_tables[0]=vga.draw.font_tables[1]=vga.draw.font;
 	}
-    if (machine==MCH_MCGA) { // MCGA uses a 8x16 font, through double-scanning as if 8x8 CGA text mode
+    if (machine==MCH_MCGA && mcga200) { // MCGA with a 200-line monitor: the BIOS loads the 8x8 font
+        for (Bitu i=0;i<256;i++)	memcpy(&vga.draw.font[i*32],&int10_font_08[i*8],8);
+        vga.draw.font_tables[0]=vga.draw.font_tables[1]=vga.draw.font;
+    }
+    else if (machine==MCH_MCGA) { // MCGA uses a 8x16 font, through double-scanning as if 8x8 CGA text mode
         for (Bitu i=0;i<256;i++)	memcpy(&vga.draw.font[i*32],&int10_font_16[i*16],16);
         vga.draw.font_tables[0]=vga.draw.font_tables[1]=vga.draw.font;
     }

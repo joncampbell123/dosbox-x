@@ -73,10 +73,13 @@ struct Dynamic_Functionality {
 } GCC_ATTRIBUTE(packed);
 #pragma pack()
 
+extern bool mcga200;
+
 void INT10_DisplayCombinationCode(uint16_t * dcc,bool set) {
     // FIXME
     if (machine == MCH_MCGA) {
-        *dcc = 0x0C; // MCGA color analogue display
+        /* the PS/2 Model 30 BIOS: monitor ID 2 (400-line color) 0Ch, ID 0 (200-line, machine=mcga200) 0Ah */
+        *dcc = mcga200 ? 0x0A : 0x0C;
         return;
     }
 

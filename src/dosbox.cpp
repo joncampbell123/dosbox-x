@@ -911,6 +911,7 @@ void Null_Init(Section *sec) {
 extern uint8_t cga_comp;
 extern bool new_cga;
 extern bool ega200;
+extern bool mcga200;
 
 bool dpi_aware_enable = true;
 
@@ -1290,6 +1291,7 @@ void DOSBOX_RealInit() {
     s3Card = S3_Generic;
     machine = MCH_VGA;
     jp_ega = false;
+    mcga200 = false;
     int10.vesa_vbe3 = false;
     int10.vesa_nolfb = false;
     int10.vesa_oldvbe = false;
@@ -1300,6 +1302,7 @@ void DOSBOX_RealInit() {
     else if (mtype == "cga_composite") { machine = MCH_CGA; mono_cga = false; cga_comp = 1; new_cga = false; }
     else if (mtype == "cga_composite2"){ machine = MCH_CGA; mono_cga = false; cga_comp = 1; new_cga = true; }
     else if (mtype == "mcga")          { machine = MCH_MCGA; }
+    else if (mtype == "mcga200")       { machine = MCH_MCGA; mcga200 = true; }
     else if (mtype == "tandy")         { machine = MCH_TANDY; }
     else if (mtype == "pcjr")          { machine = MCH_PCJR; }
     else if (mtype == "pcjr_composite") { machine = MCH_PCJR; cga_comp = 1; new_cga = false; }
@@ -1620,6 +1623,7 @@ void DOSBOX_SetupConfigSections(void) {
         "ega200",
         "jega",
         "mcga",
+        "mcga200",
         "vgaonly",
        	"svga_s3",
         "svga_s386c928",

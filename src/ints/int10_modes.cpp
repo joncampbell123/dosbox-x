@@ -66,6 +66,7 @@ extern bool allow_vesa_tty;
 extern bool vga_8bit_dac;
 extern bool blinking;
 extern bool ega200;
+extern bool mcga200;
 extern bool finish_prepare;
 bool toOutput(const char* what);
 static std::string conf_output;
@@ -722,6 +723,23 @@ VideoModeBlock ModeList_MCGA[]={
 { 0x013  ,M_VGA    ,320 ,200 ,40 ,25 ,8 ,8  ,1 ,0xA0000 ,0x2000 ,49  ,108 ,40 ,100 ,0, 0}, // note 1
 {0xFFFF  ,M_ERROR  ,0   ,0   ,0  ,0  ,0 ,0  ,0 ,0x00000 ,0x0000 ,0   ,0   ,0  ,0   ,0, 0},
 };
+/* MCGA with a 200-line monitor (machine=mcga200; the IBM PS/2 Model 30 BIOS senses monitor ID 0 and uses its
+ * 200-line parameter table, 8x8 text font, char height 8). Mode 11h needs a 400-line monitor and is rejected.
+ * The BIOS programs the vertical registers in scan lines (displayed C7h, 200 lines); this emulation takes them
+ * in character rows as the CGA, so the CGA's vertical values: 262 lines, 200 displayed, about 60Hz. */
+VideoModeBlock ModeList_MCGA_200[]={
+/* mode  ,type     ,sw  ,sh  ,tw ,th ,cw,ch ,pt,pstart  ,plength,htot,vtot,hde,vde ,special flags */
+{ 0x000  ,M_TEXT   ,320 ,200 ,40 ,25 ,8 ,8  ,8 ,0xB8000 ,0x0800 ,55  ,31  ,40 ,25  ,0, 0},
+{ 0x001  ,M_TEXT   ,320 ,200 ,40 ,25 ,8 ,8  ,8 ,0xB8000 ,0x0800 ,55  ,31  ,40 ,25  ,0, 0},
+{ 0x002  ,M_TEXT   ,640 ,200 ,80 ,25 ,8 ,8  ,8 ,0xB8000 ,0x1000 ,55  ,31  ,40 ,25  ,0, 0},
+{ 0x003  ,M_TEXT   ,640 ,200 ,80 ,25 ,8 ,8  ,8 ,0xB8000 ,0x1000 ,55  ,31  ,40 ,25  ,0, 0},
+{ 0x004  ,M_CGA4   ,320 ,200 ,40 ,25 ,8 ,8  ,1 ,0xB8000 ,0x4000 ,55  ,127 ,40 ,100 ,0, 0},
+{ 0x005  ,M_CGA4   ,320 ,200 ,40 ,25 ,8 ,8  ,1 ,0xB8000 ,0x4000 ,55  ,127 ,40 ,100 ,0, 0},
+{ 0x006  ,M_CGA2   ,640 ,200 ,80 ,25 ,8 ,8  ,1 ,0xB8000 ,0x4000 ,55  ,127 ,40 ,100 ,0, 0},
+{ 0x013  ,M_VGA    ,320 ,200 ,40 ,25 ,8 ,8  ,1 ,0xA0000 ,0x2000 ,55  ,127 ,40 ,100 ,0, 0},
+{0xFFFF  ,M_ERROR  ,0   ,0   ,0  ,0  ,0 ,0  ,0 ,0x00000 ,0x0000 ,0   ,0   ,0  ,0   ,0, 0},
+};
+
 // note 1: CGA-like 200-line vertical timing is programmed into the registers, and then the
 //         hardware doubles them again. The max scanline row is zero in these modes, so
 //         doubling twice is the only way it could work.
@@ -926,7 +944,7 @@ bool INT10_SetCurMode(void) {
 			if (bios_mode<7 || bios_mode==0x30 || bios_mode==0x31) mode_changed=SetCurMode(ModeList_OTHER,bios_mode);
 			break;
 		case MCH_MCGA:
-			mode_changed=SetCurMode(ModeList_MCGA,bios_mode);
+			mode_changed=SetCurMode(mcga200?ModeList_MCGA_200:ModeList_MCGA,bios_mode);
 			break;
 		case TANDY_ARCH_CASE:
 			if (bios_mode!=7 && bios_mode<=0xa) mode_changed=SetCurMode(ModeList_OTHER,bios_mode);
@@ -1163,7 +1181,7 @@ bool INT10_SetVideoMode_OTHER(uint16_t mode,bool clearmem) {
 			}
 			break;
 		case MCH_MCGA:
-			if (!SetCurMode(ModeList_MCGA,mode)) {
+			if (!SetCurMode(mcga200?ModeList_MCGA_200:ModeList_MCGA,mode)) {
 				LOG(LOG_INT10,LOG_ERROR)("Trying to set illegal mode %X",mode);
 				return false;
 			}
