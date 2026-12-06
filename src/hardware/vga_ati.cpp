@@ -987,6 +987,25 @@ static bool ATI_GetModeSet(Bitu mode,ATIModeSet &ms) {
 	return true;
 }
 
+/* Mach32: ATI's BIOS copies EEPROM word 7 bits 0-2 (the 640x480 refresh rates) to BAh bits 0-2 at POST, and with BAh
+ * bit 0 set it programs modes 11h, 12h and 62h at 72Hz: its mode table (INT 10h AX=12xxh BX=5506h) has these CRTC
+ * values, 3C2h clock 1 and sequencer 4 bits 6-7 set (Mach32 PCI BIOS, tables at the video parameter table + A00h, A40h
+ * and A80h). ATI's INSTALL sets BAh bit 0 itself for the "72 Hz" choice before it runs SCRN_ADJ, which takes the CRTC
+ * values from the mode table. What BAh bits 1-2 select is not known. */
+static const uint8_t ati_mach32_72hz_crtc[][2] = {
+	{0x00,0x65},{0x03,0x88},{0x04,0x55},{0x05,0x9a},{0x06,0x06},{0x10,0xe8},{0x11,0x8b},{0x16,0x01}
+};
+
+static bool ATI_Mach32_72Hz(Bitu mode) {
+	return atiCard == ATI_Mach32 && (ATIReg(0xBA) & 0x01u) && (mode == 0x11 || mode == 0x12 || mode == 0x62);
+}
+
+uint16_t ATI_EEPROM_GetWord(unsigned int addr);
+
+void ATI_Mach32_POST(void) {
+	ATIReg(0xBA) = (uint8_t)((ATIReg(0xBA) & 0xF8u) | (ATI_EEPROM_GetWord(7) & 0x07u));
+}
+
 /* B0h memory size bits on the 28800: 28800-2 (VGA Wonder+) bit 4 = 512KB, 28800-4 and later (VGA Wonder XL)
  * bits 3-4 = 0: 256KB, 1: 1MB, 2: 512KB */
 static uint8_t ATI_MemBits(void) {
@@ -1050,6 +1069,21 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 		}
 	}
 
+	/* Mach32: 640x480 at 72Hz instead of 60Hz, as ATI's Mach32 BIOS sets modes 11h, 12h and 62h with BAh bit 0 */
+	if (ATI_Mach32_72Hz(modeData->modeNo)) {
+		IO_Write(0x3C4,0x00); IO_Write(0x3C5,0x01); /* synchronous reset */
+		IO_Write(0x3C2,(uint8_t)((IO_Read(0x3CC) & ~0x0Cu) | 0x04u));
+		IO_Write(0x3C4,0x00); IO_Write(0x3C5,0x03);
+		IO_Write(crtc_base,0x11); IO_Write(crtc_base+1u,IO_Read(crtc_base+1u) & 0x7Fu); /* unlock */
+		for (size_t i=0;i < sizeof(ati_mach32_72hz_crtc)/sizeof(ati_mach32_72hz_crtc[0]);i++) {
+			IO_Write(crtc_base,ati_mach32_72hz_crtc[i][0]);
+			IO_Write(crtc_base+1u,ati_mach32_72hz_crtc[i][1]);
+		}
+		ATI_WriteExt(0xB8,(uint8_t)(ATIReg(0xB8) & 0x3Fu)); /* clock divider 1 */
+		ATI_WriteExt(0xB9,(uint8_t)(ATIReg(0xB9) & ~0x02u));
+		ATI_WriteExt(0xBE,(uint8_t)(ATIReg(0xBE) | 0x10u)); /* 18811-1 clock 9: 32MHz */
+	}
+
 	/* Sierra HiColor DAC: 15-bit color with two clocks per pixel in mode 72h (640x480 32K colors), off otherwise */
 	if (ati_sierra_dac) {
 		ati_dac_cmd = (modeData->modeNo == 0x72) ? 0x80 : 0x00;
@@ -1081,7 +1115,7 @@ bool AcceptsMode_ATI(Bitu mode) {
  * by INT 10h AX=12xxh BX=5506h (get mode table) */
 static RealPt ati_mode_tables = 0;
 
-Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase) {
+Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase,RealPt vpt) {
 	const size_t count = sizeof(ati_ext_modes);
 
 	ati_mode_tables = rbase;
@@ -1113,11 +1147,33 @@ Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase) {
 		for (unsigned int j=0;j < 9;j++) phys_writeb(t+0x37+j,m.gfx[j]);
 	}
 
-	return (Bitu)(count * 0x40u);
+	if (atiCard != ATI_Mach32) return (Bitu)(count * 0x40u);
+
+	/* Mach32: the 72Hz tables of modes 11h, 12h and 62h (see ATI_Mach32_72Hz) */
+	static const uint8_t modes72[3] = { 0x11,0x12,0x62 };
+	for (size_t i=0;i < 3;i++) {
+		const PhysPt t = base + (PhysPt)((count + i) * 0x40u);
+		PhysPt src = 0;
+		if (modes72[i] == 0x62) {
+			for (size_t j=0;j < count;j++) if (ati_ext_modes[j] == 0x62) src = base + (PhysPt)(j * 0x40u);
+		}
+		else if (vpt != 0) {
+			src = Real2Phys(vpt) + (PhysPt)((modes72[i] - 0x11u + 0x1Au) * 0x40u); /* VGA parameter table entries 1Ah, 1Bh */
+		}
+		for (unsigned int j=0;j < 0x40;j++) phys_writeb(t+j,src ? phys_readb(src+j) : 0);
+		phys_writeb(t+0x08,(uint8_t)(phys_readb(t+0x08) | 0xC0u));
+		phys_writeb(t+0x09,(uint8_t)((phys_readb(t+0x09) & ~0x0Cu) | 0x04u));
+		for (size_t j=0;j < sizeof(ati_mach32_72hz_crtc)/sizeof(ati_mach32_72hz_crtc[0]);j++)
+			phys_writeb(t+0x0A+ati_mach32_72hz_crtc[j][0],ati_mach32_72hz_crtc[j][1]);
+	}
+	return (Bitu)((count + 3u) * 0x40u);
 }
 
 RealPt ATI_GetModeTable(Bitu mode) {
 	ATIModeSet ms;
+	if (ati_mode_tables != 0 && ATI_Mach32_72Hz(mode))
+		return RealMake(RealSeg(ati_mode_tables),(uint16_t)(RealOff(ati_mode_tables) +
+			(sizeof(ati_ext_modes) + (mode == 0x11 ? 0u : (mode == 0x12 ? 1u : 2u))) * 0x40u));
 	if (ati_mode_tables == 0 || !ATI_GetModeSet(mode,ms)) return 0;
 	for (size_t i=0;i < sizeof(ati_ext_modes);i++) {
 		if (ati_ext_modes[i] == mode)

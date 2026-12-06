@@ -630,8 +630,8 @@ void INT10_SetupRomMemory(void) {
 
 		if (IS_VGA_ARCH && svgaCard == SVGA_ATI) {
 			/* ATI extended mode tables, for INT 10h AX=12xxh BX=5506h */
-			extern Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase);
-			int10.rom.used+=ATI_WriteModeTables(rom_base+int10.rom.used,RealMake(0xC000,int10.rom.used));
+			extern Bitu ATI_WriteModeTables(PhysPt base,RealPt rbase,RealPt vpt);
+			int10.rom.used+=ATI_WriteModeTables(rom_base+int10.rom.used,RealMake(0xC000,int10.rom.used),int10.rom.video_parameter_table);
 
 			if (atiCard == ATI_Mach8) {
 				const unsigned int code = (unsigned int)int10.rom.used;

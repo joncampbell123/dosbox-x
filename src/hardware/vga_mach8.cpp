@@ -2374,6 +2374,8 @@ Bitu Mach32_WriteROM(PhysPt rom_base,Bitu used) {
  * aperture goes on the first 4MB boundary above it then; ISA reaches up to 127MB. */
 void Mach32_POST(void) {
 	if (!mach32) return;
+	extern void ATI_Mach32_POST(void);
+	ATI_Mach32_POST();
 	IO_WriteW(0x42E8,0x900F); /* engine reset */
 	IO_WriteW(0x42E8,0x400F);
 	IO_WriteW(0x52EE,0x0000);
