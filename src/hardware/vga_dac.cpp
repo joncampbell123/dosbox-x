@@ -304,6 +304,9 @@ Bitu read_p3c7(Bitu port,Bitu iolen) {
     (void)iolen;//UNUSED
     (void)port;//UNUSED
     vga.dac.hidac_counter=0;
+    /* ATI Mach32: only bit 0 reads back, 1 after a write to 3C7h (the Mach32 register guide, DAC_R_INDEX; ATI's TEST.EXE
+     * checks it through the 8514/A port 2EBh) */
+    if (svgaCard == SVGA_ATI && atiCard == ATI_Mach32) return (vga.dac.state==DAC_READ) ? 0x1 : 0x0;
     if (vga.dac.state==DAC_READ) return 0x3;
     else return 0x0;
 }

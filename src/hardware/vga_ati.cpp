@@ -155,7 +155,8 @@
  * words 0Dh-75h  seven CRT parameter tables of 15 words (+0 flags, bit 8 8514 parameters, +1 and +2 the mode numbers
  *          for VGA tables, then CRT values and the overscan)
  * word 7Eh bit 14 VGA enabled, bits 13-11 memory size and 10-8 DAC type (as the Query bytes 0Bh and 0Ch)
- * word 7Fh checksum (how it is formed is not given; the BIOS does not read it) */
+ * word 7Fh checksum (how it is formed is not given; the BIOS does not read it): ATI's TEST.EXE checks that the low byte
+ *          of the sum of all 128 words is 0 */
 struct ATIEEPROM {
 	uint16_t		data[128];          /* 64 words used, 128 on the Mach32 */
 	uint16_t		shift;              /* command bits or data shifting in/out */
@@ -1156,6 +1157,11 @@ static void ATI_InitState(void) {
 		extern bool pcibus_enable,enable_pci_vga;
 		const uint16_t dac = (pcibus_enable && enable_pci_vga) ? 5u : 2u;
 		d[0x7E] = (uint16_t)(0x4000u | (memcode << 11u) | (dac << 8u));
+		/* checksum: ATI's TEST.EXE ("BIOS Services EEPROM Test") adds up all 128 words and wants a low byte of 0.
+		 * Here the 16-bit sum is 0, how ATI's INSTALL forms it is not known. */
+		uint16_t sum = 0;
+		for (unsigned int i=0;i < 0x7Fu;i++) sum = (uint16_t)(sum + d[i]);
+		d[0x7F] = (uint16_t)(0u - sum);
 	}
 	else {
 		/* what ATI's VINSTALL 4.2 saves for the "MULTISYNC" monitor, see the EEPROM layout above */

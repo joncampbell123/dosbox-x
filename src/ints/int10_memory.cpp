@@ -468,9 +468,16 @@ void INT10_SetupRomMemory(void) {
 							phys_writeb(rom_base+0x44,0x01); // bit 6 clear: 8514/A hardware (Mach8) on board
 							break;
 						case ATI_Mach32: // ATI 68800-3
-							phys_writeb(rom_base+0x42,0x11); // 16-bit board, clock chip
+							/* bit 0 is clear in ATI's PCI BIOS (MACH32PCI.BIN), set in the ISA BIOSes: ATI's
+							 * C-INFO shows "VGA ROM Configuration set to 8 bits" with it */
+							phys_writeb(rom_base+0x42,Mach32_IsPCI() ? 0x10 : 0x11); // clock chip (, 16-bit board)
 							phys_writeb(rom_base+0x43,0x61); // 'a', as in the 1992 Mach32 BIOS
 							phys_writeb(rom_base+0x44,0x01); // bit 6 clear: 8514/A hardware (the Mach32 accelerator) on board
+							/* BIOS revision 1.4 and the build date, which C-INFO shows ("BIOS Rev 1.4 ( 1993/10/14 )"),
+							 * as in ATI's 1993 ISA and PCI BIOSes, whose services DOSBox-X's BIOS follows */
+							phys_writeb(rom_base+0x4C,0x01);
+							phys_writeb(rom_base+0x4D,0x04);
+							phys_writes(rom_base+0x50,Mach32_IsPCI() ? "1993/10/13 14:47" : "1993/10/14 13:48",16);
 							break;
 						case ATI_Mach64: // ATI 88800GX
 							phys_writeb(rom_base+0x43,0x20); // confirmed by PCem rom image mach64g/bios.bin

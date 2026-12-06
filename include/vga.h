@@ -881,6 +881,7 @@ bool VGA_DetermineMode_IsDCGA(void);
 bool ATI_Packed4(void);
 bool ATI_MemoryMisconfigured(void);
 bool ATI_128KWindow(void);
+bool Mach32_IsPCI(void); /* the Mach32 is the PCI card (68800AX) */
 VGAModes VGA_CPUAccessMode(void);
 bool ATI_4Color(void);
 bool ATI_WideCharClock(void);
@@ -946,6 +947,8 @@ void XGA_SaveMach8State(std::ostream &stream);
 void XGA_LoadMach8State(std::istream &stream);
 void Mach8_SaveReadback(std::ostream &stream,const std::vector<uint8_t> &v,size_t pos);
 void Mach8_LoadReadback(std::istream &stream,std::vector<uint8_t> &v,size_t &pos);
+void Mach8_SaveReadback(std::ostream &stream,const std::vector<uint16_t> &v,size_t pos);
+void Mach8_LoadReadback(std::istream &stream,std::vector<uint16_t> &v,size_t &pos);
 void VGA_DetermineMode_StandardVGA(void);
 void VGA_DetermineMode_S3(void);
 

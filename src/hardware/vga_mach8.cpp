@@ -51,6 +51,8 @@
 #include "callback.h"
 #include "pci_bus.h"
 
+extern Bitu VGA_BIOS_Size;
+
 #include <algorithm>
 #include <string.h>
 #include <vector>
@@ -132,6 +134,10 @@ bool mach32_chip6 = false;
  * CHIP_ID "AX", the PCI configuration space (pci_bus.cpp), the 4MB aperture at the base in BAR 0 (MEM_CFG reads it back
  * in bits 15:4, writes there have no effect), bus type 7 (PCI) in CONFIG_STATUS_1 and the Query, and PCI_CNTL (22EEh). */
 static bool mach32_pci = false;
+
+bool Mach32_IsPCI(void) {
+	return mach32_pci;
+}
 
 /* The DAC type of CONFIG_STATUS_1 bits 9-11: 2 the ATI68875 of the ISA card, 5 the ATI68860 of the PCI card (as 86Box; it
  * needs the 68800AX). ATI's BIOS tests for 4MB of memory only with the ATI68860. Both are programmed through EXT_GE_CONFIG
@@ -917,6 +923,8 @@ static bool Mach32_Read(Bitu port,Bitu &r) {
 			return true;
 		case 0x8EEE: r = mach8.ext_ge_config & 0x77FFu; return true; /* R_EXT_GE_CONFIG */
 		case 0x92EE: r = Mach32Reg(0x7EEE) & 0x0FF0u; return true; /* R_MISC_CNTL */
+		/* MAX_WAITSTATES: 9 bits on the ISA cards, all 16 on the PCI card, as ATI's TEST.EXE expects them */
+		case 0x6AEE: r = mach32_pci ? mach8.max_waitstates : (mach8.max_waitstates & 0x1FFu); return true;
 		case 0xCEEE: r = Mach32_ScanLine(); return true; /* VERT_LINE_CNTR */
 		case 0xDAEE: r = *m8r.srcx & 0x7FFu; return true; /* R_SRC_X */
 		case 0xDEEE: r = *m8r.srcy & 0x7FFu; return true; /* R_SRC_Y */
@@ -1606,7 +1614,8 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 	Mach8_EndHostData();
 
 	switch (port) {
-		case 0x82EE: mach8.patt_data_index = v & 0x1Fu; break;
+		/* PATT_DATA_INDEX: 6 bits read back on the 68800-3, 5 on the 68800-6 and the PCI card (ATI's TEST.EXE) */
+		case 0x82EE: mach8.patt_data_index = v & ((mach32 && !mach32_chip6) ? 0x3Fu : 0x1Fu); break;
 		case 0x8EEE: {
 			const unsigned int i = mach8.patt_data_index & 0x1Fu;
 			if (i < 0x10u) {
@@ -1617,7 +1626,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 				mach8.patt_mono[(i-0x10u)*2u] = (uint8_t)v;
 				mach8.patt_mono[(i-0x10u)*2u+1u] = (uint8_t)(v >> 8u);
 			}
-			mach8.patt_data_index = (uint16_t)((i + 1u) & 0x1Fu);
+			mach8.patt_data_index = (uint16_t)((mach8.patt_data_index & 0x20u) | ((i + 1u) & 0x1Fu));
 			} break;
 		case 0x96EE: mach8.majcount = v & 0x1FFFu; Mach8_StartRawLine(v & 0x7FFu); break;
 		case 0x9AEE: mach8.linedraw_index = v & 7u; break;
@@ -2238,6 +2247,14 @@ static bool Mach32_Services(void) {
  * less than 40h bytes of stack). */
 static PhysPt mach32_rom_result = 0;
 static const size_t mach32_rom_result_max = 127; /* port writes */
+static PhysPt mach32_rom_checksum = 0; /* the checksum byte of the ROM image, the last one */
+
+/* sum of the bytes of the result */
+static uint8_t Mach32_ROMResultSum(void) {
+	uint8_t s = 0;
+	for (size_t i=0;i < 4u + mach32_rom_result_max * 4u;i++) s += phys_readb(mach32_rom_result + (PhysPt)i);
+	return s;
+}
 
 static Bitu Mach32_ROMCall(unsigned int entry) {
 	bool ok = false;
@@ -2252,9 +2269,12 @@ static Bitu Mach32_ROMCall(unsigned int entry) {
 	if (!ok) m32_out.clear();
 	const size_t n = std::min(m32_out.size() / 2u,mach32_rom_result_max);
 	const PhysPt base = mach32_rom_result;
+	const uint8_t before = Mach32_ROMResultSum();
 	phys_writew(base,(uint16_t)n);
 	phys_writew(base + 2u,ok ? 0u : 1u);
 	for (size_t i=0;i < n * 2u;i++) phys_writew(base + 4u + (PhysPt)(i * 2u),m32_out[i]);
+	/* the ROM checksum stays right (ATI's TEST.EXE checks it, "BIOS checksum error") */
+	phys_writeb(mach32_rom_checksum,(uint8_t)(phys_readb(mach32_rom_checksum) + before - Mach32_ROMResultSum()));
 	return CBRET_NONE;
 }
 
@@ -2273,6 +2293,7 @@ Bitu Mach32_WriteROM(PhysPt rom_base,Bitu used) {
 	const Bitu start = used;
 	const Bitu r = used;
 	mach32_rom_result = rom_base + (PhysPt)r;
+	mach32_rom_checksum = rom_base + (PhysPt)VGA_BIOS_Size - 1u;
 	for (size_t j=0;j < 4u + mach32_rom_result_max * 4u;j++) phys_writeb(rom_base + (PhysPt)used++,0);
 	for (unsigned int i=0;i < 4;i++) {
 		if (cb[i] == 0) {
@@ -2493,6 +2514,24 @@ void Mach8_LoadReadback(std::istream &stream,std::vector<uint8_t> &v,size_t &pos
 	if (!stream || n > 0x1000000u) return; /* 4096x4096, more than one operation can read */
 	v.resize(n);
 	if (n != 0) stream.read(reinterpret_cast<char*>(v.data()),(std::streamsize)n);
+	if (!stream) v.clear();
+}
+
+/* the same for the 8514/A read commands of vga_xga.cpp, which keep 16-bit pixels for the Mach32's 16 bpp */
+void Mach8_SaveReadback(std::ostream &stream,const std::vector<uint16_t> &v,size_t pos) {
+	const uint32_t n = (pos < v.size()) ? (uint32_t)(v.size() - pos) : 0u;
+	WRITE_POD( &n, n );
+	for (size_t i=pos;i < v.size();i++) WRITE_POD( &v[i], v[i] );
+}
+
+void Mach8_LoadReadback(std::istream &stream,std::vector<uint16_t> &v,size_t &pos) {
+	uint32_t n = 0;
+	v.clear();
+	pos = 0;
+	READ_POD( &n, n );
+	if (!stream || n > 0x1000000u) return;
+	v.resize(n);
+	for (uint32_t i=0;i < n;i++) READ_POD( &v[i], v[i] );
 	if (!stream) v.clear();
 }
 
