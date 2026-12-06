@@ -166,8 +166,9 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       Test M6 (scratch, unreal mode): CHIP_ID, LOCAL_CNTL, Query revision, MMIO dword/word/byte reads
       and writes of xxE8h and xxEEh registers in the 4MB and 1MB aperture, memory below them, MMIO
       off, separate pixel sizes, (S+D)/2 in 565, the 8x8 pattern, the compare mask, a far blit: all
-      pass on both chips with DOSBox-X's BIOS, and the -3 results stay as before. Not done: the AX
-      (PCI, PCI_CNTL, APERTURE_BASE/CNTL), CONFIG_STATUS_1/2 differences, 512KB packed modes.
+      pass on both chips with DOSBox-X's BIOS, and the -3 results stay as before. The AX (PCI,
+      PCI_CNTL, CONFIG_STATUS_1/2) came with the PCI item below; the aperture there follows the BAR
+      (MEM_CFG). Not done: 512KB packed modes.
       Found on the way: the engine keeps WRT_MASK (and the other XGA_SetDualReg registers) in the
       width of the depth at the time of the write, a mask written in 8 bpp loses its high byte in
       16 bpp; the guide has them as 16-bit registers.
@@ -250,8 +251,12 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
         own BIOS and MACH32PCI.BIN and on ISA; M6 on PCI (the AX's CHIP_ID 0017h, revision 0, the
         memory mapped registers at the BAR) and on ISA (-3 and -6); M7. Windows 95: True Color (24 bit,
         M_LIN24) after a restart with the ATI68860.
-      - Not done: the ATI68860's own registers (GMR, OUTPUT_CLK_SEL, MUX control) are not used for the
-        display; a driver that sets GMR without the matching EXT_GE_CONFIG would show the wrong format.
+      - The ATI68860's own registers (GMR, OUTPUT_CLK_SEL, MUX control; appendix F: GMR at 2ECh with
+        EXT_GE_CONFIG RS3:2 = 3, 20h-23h the 16 bpp formats, 40h/41h 24 bpp, 60h/61h 32 bpp) are kept but
+        not used for the display, which takes the format from EXT_GE_CONFIG. Checked (2026-12-05, a
+        temporary trace of the DAC register writes): ATI's PCI BIOS (POST, Query), 31MACH.DRV at 800x600x16
+        under ATI's PCI BIOS (EXT_GE_CONFIG 006Ah) and Windows 95's ATI driver switching to True Color
+        (403Ah) never select the DAC registers, so taking the format from GMR would break them all. Left so.
 - [x] ASIC revision of the Query (byte 07h, service 70h AL=2 AL) from CHIP_ID as ATI's ROMs compute it
       (Mach32_ASICRevision, the same routine in Mach32_ISA.BIN and MACH32PCI.BIN at 5949h): CHIP_ID (02F7h
       if 0) shifted right by 2, ((AL & F8h) - B0h) & F0h, ORed with AH >> 2. The 68800-3 gives 0, the
@@ -334,3 +339,20 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       mode 62h, BDh bit 2, pages 0-3 written at A000h and B000h, read back in 128KB mode and through the
       eight 64KB pages: passes on the Mach32 (PCI and ISA) and the VGA Wonder XL; the VGA Wonder Plus keeps
       64KB pages. EE, M7 and Windows 3.1 unchanged.
+- [x] The other Mach32 BIOS images in pcbox-roms/video/mach32, on the ISA card ("vga bios rom image"):
+      "ATi Mach32 Graphics Pro ISA.BIN" (1992-09-21), MACH32ISA.VBI (a separate 32KB build of the 1993-10-14
+      ISA BIOS, without the paged upper half of Mach32_ISA.BIN) and MACH32VLB.VBI (1992-09-07, "LOCAL BUS ATI
+      ULTRA PRO"). The first two never write MISC_OPTIONS (only read it, 36EEh) and report its MEM_SIZE_ALIAS
+      in the Query: with the power-on value 0 they took the card for 512KB (Query byte 0Bh 01h, 640x480 in 16 bpp
+      at most). MISC_OPTIONS now powers on with wait states (the guide: "enabled on power up") and the installed
+      memory size (Mach8_Setup); they find 4MB and offer the depths of the later BIOS. The VLB BIOS probes and
+      writes it itself.
+      - Aperture with these two: they never set MEM_CFG's address (bits 15-8; the 1993 BIOS takes it from EEPROM
+        word 6), but service 70h AH=3 (not in the guide; AL=0 off, else the low byte from EEPROM word 6 bits
+        0-3) enables it. 31MACH.DRV calls it, MEM_CFG becomes 0002h (4MB at address 0), the aperture stays off
+        (an ISA aperture at 0 would sit under the system memory) and the driver draws into RAM: garbage, the
+        hourglass stays. As on a card with an EEPROM written for a later BIOS; with word 6 = 0 (aperture off)
+        the driver uses the VGA window and Windows 3.1 800x600x16 is pixel-identical to DOSBox-X's BIOS. Left so.
+      - Tested: M9 Query (all three), M7 (the same picture under all three), Windows 3.1 800x600x16 (the VLB BIOS
+        with the default EEPROM, the other two with word 6 = 0: screens pixel-identical). The 32KB ISA build
+        lists 640x480 three times (72Hz twice, then 60Hz) with the default EEPROM; not looked into.

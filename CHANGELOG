@@ -54,6 +54,8 @@ Next version:
     PCLK/2 flag and FIFO depth).
   - [AI] ATI VGA Wonder XL and Mach32: extended register BDh bit 2 gives the
     128KB CPU window at A0000h-BFFFFh with 128KB pages.
+  - [AI] ATI Mach32: MISC_OPTIONS powers on with the installed memory size, so
+    ATI's 1992 Graphics Pro BIOS and the 32KB ISA BIOS no longer find 512KB.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
