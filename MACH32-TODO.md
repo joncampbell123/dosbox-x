@@ -425,4 +425,17 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       - INSTALL 2.4: menus, power-up configuration saved to the EEPROM (NEC 4D): INSTALL makes the 16-bit sum of
         all 128 words 0, the formula used for the default EEPROM. VGA color mode tests: differences to ATI's BIOS
         only in the glyphs (ATI's own fonts) and where the scrolling tests were when the screenshot was taken.
-        SCRN_ADJ only runs from INSTALL (not reached: the monitor menu's Custom entry, not tried).
+        SCRN_ADJ only runs from INSTALL (Monitor Type, Custom ..., a resolution, a refresh rate).
+      - SCRN_ADJ: the 640x480 72Hz entry said "48 Hz 640x480 Screen Adjustment" (ATI's PCI BIOS: 72 Hz).
+        INSTALL writes 1CEh index BAh = 01h itself before it runs SCRN_ADJ; SCRN_ADJ gets the CRTC values and 3C2h
+        from INT 10h AX=1212h BX=5506h, writes them, and works out the rate from them. ATI's Mach32 BIOS returns
+        and sets a 72Hz table for modes 11h, 12h and 62h when BAh bit 0 is set (code at 11ECh, tables at the
+        parameter table + A00h/A40h/A80h; POST copies EEPROM word 7 bits 0-2 to BAh bits 0-2, code at 270h). Our
+        BIOS does the same now; BAh bits 0-2 come from EEPROM word 7 (0 by default, 60Hz as before). What BAh bits
+        1-2 select is not known (the PCI BIOS tests bit 1 in other places).
+      - The Mach32's VGA clock: ATI's BIOS sets BEh = 00h for the standard modes and BEh = 10h, B9h bit 1 clear
+        for 72Hz, which gives 28.32MHz and 32MHz from the Mach32's 18811-1 table only with BEh bit 4 not inverted
+        (the 18810 decode of the 28800 gave 48.77MHz and 110Hz for ATI's 72Hz mode). The Mach32 now decodes it so
+        and our mode sets write BEh bit 4 flipped there: all our extended modes keep their clock (40MHz is
+        39.91MHz on the 18811-1). The 75 Hz entry is an accelerator mode, the same as with ATI's BIOS.
+      - Regression: TEST screens, M6 (-6, ISA -3), EE, VGRAF and Windows 3.1 unchanged.

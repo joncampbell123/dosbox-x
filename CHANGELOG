@@ -74,6 +74,11 @@ Next version:
     estimated drawing time after each operation; ATI's TEST.EXE Draw Speed
     divided by zero and quit. On the 68800-6 and the PCI card DISP_CNTL
     Y_CONTROL 0 counts as 1 (no "min mode"), TEST showed 240 of 480 lines.
+  - [AI] ATI Mach32: the VGA clock is decoded for the 18811-1 clock chip
+    (extended register BEh bit 4 not inverted), and 640x480 modes 11h, 12h
+    and 62h run at 72Hz when extended register BAh bit 0 is set (loaded from
+    EEPROM word 7 at POST), as with ATI's BIOS. ATI's SCRN_ADJ showed its
+    72Hz mode as 48 Hz.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
