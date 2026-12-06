@@ -670,6 +670,7 @@ static void Mach8_Write(Bitu port,Bitu val,Bitu len) {
 				Mach8_EngineReset();
 				XGA_Mach8CancelHostData();
 				mach8.fifo_count = 0; /* "Engine & FIFO reset" */
+				if (!mach32) mach8.patt_index = 0; /* Graphics Ultra (86Box, measured on a real card), not LINEDRAW_OPT */
 				mach8.subsys_stat_irq &= (uint16_t)~0x04u; /* the guide: a reset unlocks the FIFO after invalid I/O */
 			}
 			mach8.subsys_cntl = v;
@@ -1226,6 +1227,7 @@ struct Mach8Op {
 	uint8_t		lo;                 /* 16-bit transfer done as two byte writes */
 	bool		fill;               /* polygon fill state in this row */
 	unsigned int	rowpix;             /* pixels done in this row */
+	bool		fg8514;             /* the foreground source is that of FRGD_MIX (Mach8_StartBlit) */
 };
 
 static Mach8Op m8op;
@@ -1290,7 +1292,9 @@ static inline unsigned int Mach8_GetPixel(int x,int y,const bool src=false) {
 	return Mach8_Address(x,y,a,sh,src) ? Mach8_ReadPixel(a,sh) : 0u;
 }
 
-static inline unsigned int Mach8_FgSrc(void) { return (mach8.dp_config >> 13u) & 7u; }
+static inline unsigned int Mach8_FgSrc(void) {
+	return m8op.fg8514 ? ((*m8r.foremix >> 5u) & 3u) : ((mach8.dp_config >> 13u) & 7u);
+}
 static inline unsigned int Mach8_BgSrc(void) { return (mach8.dp_config >> 7u) & 3u; }
 static inline unsigned int Mach8_MonoSrc(void) { return (mach8.dp_config >> 5u) & 3u; }
 
@@ -1455,6 +1459,14 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	if (mach8_pixel_bytes == 2u) {
 		if (Mach32_Compare16(dst,*m8r.color_compare,cm)) return true;
 	}
+	else if (!mach32 && (mach8.dest_cmp_fn & 0x40u)) {
+		/* Graphics Ultra, DEST_CMP_FN bit 6: not a color compare. Bit 4 picks the nibble of the destination (0 high,
+		 * 1 low), the test is "that nibble is 0 or Fh", bit 3 the pixels written: 0 those, 1 the others. Bit 5 is
+		 * ignored. (86Box, measured on a real card; ATI's TEST.COM Test Sequence 1 uses 40h and 48h.) */
+		const unsigned int nib = (mach8.dest_cmp_fn & 0x10u) ? (dst & 0xFu) : ((dst >> 4u) & 0xFu);
+		const bool edge = nib == 0u || nib == 0xFu;
+		if (edge == ((mach8.dest_cmp_fn & 0x08u) != 0)) return true;
+	}
 	else if (mach8.dest_cmp_fn & 0x38u) { /* pixels for which the comparison is true are not updated */
 		const unsigned int d = dst & cm,cmp = *m8r.color_compare & cm;
 		bool t = false;
@@ -1598,7 +1610,10 @@ static void Mach8_ReadOut(int px,int py,bool lsb_first,unsigned int &nbits,uint8
 		}
 	}
 	else {
-		const unsigned int p = Mach8_GetPixel(px,py);
+		/* the Graphics Ultra reads a pixel outside the scissors as FFh (86Box, measured on a real card) */
+		const bool outside = !mach32 && (px < Mach8_Signed12(*m8r.scissor_x1) || px > Mach8_Signed12(*m8r.scissor_x2) ||
+			py < Mach8_Signed12(*m8r.scissor_y1) || py > Mach8_Signed12(*m8r.scissor_y2));
+		const unsigned int p = outside ? 0xFFu : Mach8_GetPixel(px,py);
 		m8_readback.push_back((uint8_t)p);
 		if (mach8_pixel_bytes == 2u) m8_readback.push_back((uint8_t)(p >> 8u)); /* 16 bpp: low byte first */
 	}
@@ -1649,6 +1664,10 @@ static void Mach8_StartBlit(bool scan,uint16_t endval) {
 	}
 
 	Mach8_BeginOp(false);
+	/* Graphics Ultra: in a blit (DEST_Y_END) the foreground source is that of FRGD_MIX if FRGD_MIX or CMD was written
+	 * after DP_CONFIG, the background and monochrome sources stay with DP_CONFIG (86Box, measured on a real card; ATI's
+	 * ULTRA.DRV writes FRGD_MIX after DP_CONFIG and still feeds host data) */
+	if (!scan && !mach32 && mach8.dp_compat) m8op.fg8514 = true;
 
 	if (scan) {
 		mach8.scan_move = !mach8.scan_move;

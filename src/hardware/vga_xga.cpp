@@ -845,6 +845,13 @@ void XGA_DrawLineVector(Bitu val) {
 
 static int32_t XGA_Signed14(const uint16_t value);
 
+/* ATI Mach8/Mach32: ERR_TERM, DESTX_DIASTP and DESTY_AXSTP have 13 bits, bit 12 is the sign (Mach32 guide, pages 8-39,
+ * 8-52, 8-53: bits 15-13 reserved, -4096..4096). ATI's TEST.COM writes 1FFEh to them for -2. */
+static inline int32_t XGA_Mach8Signed13(const uint16_t value) {
+	const uint32_t v = value & 0x1FFFu;
+	return (v & 0x1000u) ? (int32_t)(v | 0xFFFFE000u) : (int32_t)v;
+}
+
 static inline int XGA_Signed12(const uint16_t v) {
 	return (v & 0x800u) ? ((int)(v & 0xFFFu) - 0x1000) : (int)(v & 0xFFFu);
 }
@@ -858,7 +865,7 @@ struct XGA_Mach8LinePos {
 
 	void Load(void) {
 		x = XGA_Signed12(xga.curx); y = XGA_Signed12(xga.cury);
-		err = XGA_Signed14(xga.ErrTerm); axial = XGA_Signed14(xga.desty); diagonal = XGA_Signed14(xga.destx);
+		err = XGA_Mach8Signed13(xga.ErrTerm); axial = XGA_Mach8Signed13(xga.desty); diagonal = XGA_Mach8Signed13(xga.destx);
 	}
 	void Store(const bool degree) const {
 		xga.curx = (uint16_t)(x & 0xFFF);
@@ -2098,9 +2105,9 @@ static void XGA_Mach8StartHostLine(Bitu val) {
 	xga.waitcmd.curx = xga.curx;
 	xga.waitcmd.cury = xga.cury;
 	xga.waitcmd.line_remaining = (uint16_t)(xga.MAPcount + 1u - ((val & 4u) ? 1u : 0u));
-	xga.waitcmd.line_error = XGA_Signed14(xga.ErrTerm);
-	xga.waitcmd.line_axial = XGA_Signed14(xga.desty);
-	xga.waitcmd.line_diagonal = XGA_Signed14(xga.destx);
+	xga.waitcmd.line_error = XGA_Mach8Signed13(xga.ErrTerm);
+	xga.waitcmd.line_axial = XGA_Mach8Signed13(xga.desty);
+	xga.waitcmd.line_diagonal = XGA_Mach8Signed13(xga.destx);
 	xga.waitcmd.buswidth = (Bitu)vga.mode | ((val & 0x200u) >> 4u);
 	/* CMD bit 12 clear: the high byte first. Windows 3.1's 8514.DRV does that with 16 colors (CMD 2319h), with 256 colors
 	 * it sets the bit (3319h). */
