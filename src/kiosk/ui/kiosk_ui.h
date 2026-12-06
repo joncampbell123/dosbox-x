@@ -82,6 +82,8 @@ public:
     // Shows message after the current toast instead of replacing it (background-job outcomes,
     // which must not be lost). Up to kMaxQueuedToasts wait; the oldest is dropped beyond that.
     void QueueToast(const std::string& message, float duration_sec = 3.0f);
+    // Shows message now; the toast it replaces resumes after it with the time it had left
+    void InterruptToast(const std::string& message, float duration_sec = 3.0f);
     // Advances the toast timer; when the current toast expires the next queued one shows
     void TickToasts(float delta_sec);
     std::string GetActiveToastMessage() const { return (m_toast_timer > 0.0f) ? m_toast_message : ""; }
@@ -107,6 +109,7 @@ private:
     void ProcessPendingInputActions();
     void RenderSettingsTab();
     void RenderToastOverlay(float delta_sec);
+    float AdvanceFrameClock(); // Seconds since the last shell or countdown frame (toast timing)
 
     KioskManager* m_manager = nullptr;       // Set by InitializeContext(); not owned
     bool m_context_initialized = false;

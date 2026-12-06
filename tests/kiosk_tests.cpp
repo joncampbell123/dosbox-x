@@ -19,6 +19,7 @@
 #include "ingest/media_inspector.h"
 #include <zlib.h>
 #include "ui/kiosk_ui.h"
+#include "imgui_internal.h" // ImGui::FindWindowByName: is the toast window drawn this frame?
 #include "ui/input_router.h"
 #include "ui/view_watchdog.h"
 #include "ui/view_carousel.h"
@@ -7779,6 +7780,55 @@ TEST(KioskToastQueueTest, QueuedToastsWaitTheirTurnAndShowToastStillReplaces) {
     ui.ShowToast("new", 5.0f);
     EXPECT_EQ("new", ui.GetActiveToastMessage());
     ui.TickToasts(10.0f);
+}
+
+// A startup notice (the in-memory fallback warning) must survive a later notice posted before
+// the first frame (a USB scan result), and must be drawn on the countdown screen, which is all
+// an unattended start shows before it boots.
+TEST(KioskToastQueueTest, StartupNoticesQueueAndShowDuringCountdown) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskManager::GetInstance().Initialize("", "");
+    KioskUI& ui = KioskUI::GetInstance();
+    ASSERT_TRUE(ui.InitializeContext());
+    std::vector<KioskNotice> drained;
+    KioskNotices::TakeAll(drained);
+    for (int i = 0; i < 6; ++i) ui.TickToasts(1000.0f); // Expire anything left by earlier tests
+    ASSERT_EQ("", ui.GetActiveToastMessage());
+
+    KioskNotices::Post("Library unavailable: file is locked. Changes won't be saved.", 12.0f);
+    KioskNotices::Post("Mounted USB drive E:", 3.5f);
+    ui.NewFrame();
+    EXPECT_EQ("Library unavailable: file is locked. Changes won't be saved.", ui.GetActiveToastMessage());
+    ui.RenderCountdownBanner(12.5f);
+    ImGuiWindow* toast = ImGui::FindWindowByName("##KioskToast");
+    EXPECT_TRUE(toast != nullptr && toast->Active); // Drawn on the countdown screen
+    ui.RenderFrame();
+
+    ui.TickToasts(12.1f);
+    EXPECT_EQ("Mounted USB drive E:", ui.GetActiveToastMessage()); // Then the later notice
+    ui.TickToasts(10.0f);
+    EXPECT_EQ("", ui.GetActiveToastMessage());
+
+    // A refused launch (PostNow) answers the press at once; the toast it interrupted resumes
+    // after it, and pressing again does not stack copies
+    ui.ShowToast("Added to Favorites", 3.0f);
+    const std::string refusal = "Disk image is busy (an import may be running). Try again shortly.";
+    KioskNotices::PostNow(refusal, 4.0f);
+    ui.NewFrame();
+    ui.RenderFrame();
+    EXPECT_EQ(refusal, ui.GetActiveToastMessage());
+    KioskNotices::PostNow(refusal, 4.0f);
+    KioskNotices::Post(refusal, 4.0f);
+    ui.NewFrame();
+    ui.RenderFrame();
+    EXPECT_EQ(refusal, ui.GetActiveToastMessage());
+    ui.TickToasts(4.1f);
+    EXPECT_EQ("Added to Favorites", ui.GetActiveToastMessage());
+    ui.TickToasts(3.1f);
+    EXPECT_EQ("", ui.GetActiveToastMessage()); // No second copy of the refusal
+
+    KioskManager::GetInstance().Shutdown();
+    KioskDatabase::GetInstance().Close();
 }
 
 TEST(KioskToastQueueTest, BackgroundJobResultsNeverReplaceEachOther) {

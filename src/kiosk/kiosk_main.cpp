@@ -788,7 +788,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         if (m_ctx.library.IsScanTargetingImage(machine.primary_hdd_path)) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch refused: a software scan of '%s' is in progress.",
                     machine.primary_hdd_path.c_str());
-            KioskNotices::Post("A software scan of this disk image is running. Try again when it finishes.", 4.0f);
+            KioskNotices::PostNow("A software scan of this disk image is running. Try again when it finishes.", 4.0f);
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
             return false;
         }
@@ -796,7 +796,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
             !KioskFileSectorDevice::RecoverPendingJournal(machine.primary_hdd_path, nullptr, /*wait_for_lock=*/false)) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: '%s' is busy or an interrupted write could not be rolled back.",
                     machine.primary_hdd_path.c_str());
-            KioskNotices::Post("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
+            KioskNotices::PostNow("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
             return false;
         }
@@ -846,7 +846,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         } else if (hdd_file_exists) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: '%s' is being written or has an interrupted write pending.",
                     machine.primary_hdd_path.c_str());
-            KioskNotices::Post("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
+            KioskNotices::PostNow("Disk image is busy (an import may be running). Try again shortly.", 4.0f);
             if (!active_dispatch_path.empty()) {
                 m_ctx.boot_injector.CleanupDispatchVolume(active_dispatch_path);
             }
