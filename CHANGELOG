@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ATI 8514/Ultra: "ati 8514 ultra=true" adds the Mach8 on a board of
+    its own, with its own memory, DAC and EEPROM, next to the VGA of
+    machine=vgaonly, svga_et3000, svga_et4000 or svga_paradise. Its ROM with
+    the Graphics Ultra services goes after the VGA BIOS. ATI's RADICAL and
+    Windows' 8514/A drivers run on it, ATI's 8514-ULTRA INSTALL finds it.
   - [AI] MCGA: the character generator loads its font from video memory
     (CRTC 12h-13h), with 512 characters (CRTC 12h bit 4), and INT 10h AH=11h
     does it as the PS/2 Model 30 BIOS: AL=00h-04h put a font into a font

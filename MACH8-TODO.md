@@ -191,7 +191,41 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
       the Y_CONTROL the program wrote, as the POST locks Y control in shadow set 1 (46EEh = 3Fh, the 1MB Graphics
       Ultra table; a 512KB board's is not known). Test M8SK1 (scratch): two banks, a blit in one, reads in both,
       all 640x480 pixels right
-- [ ] 8514/Ultra (Mach8 only, with another VGA in passthrough)
+- [x] 8514/Ultra (Mach8 only, with another VGA in passthrough): `ati 8514 ultra = true` with machine=vgaonly,
+      svga_et3000, svga_et4000 or svga_paradise. The same Mach8 with its own memory and its own DAC: vga.dac holds the
+      DAC the monitor shows, the other one waits in vga_mach8.cpp and is swapped in for port access (02EAh-02EDh for the
+      8514/Ultra, 3C6h-3C9h for the VGA, both can be read and written while the other picture is shown). While the
+      8514/Ultra is shown, VGA_DetermineMode sets M_LIN8 and keeps the VGA's mode for CPU access to the VGA memory. The
+      EEPROM is on the Mach8 (7AEEh, 62EEh), "ati eeprom file" keeps it.
+      - ROM (int10_memory.cpp): 4KB with 55AAh, 01h "761295520" "40" at 30h as ATI's ROM, Load Shadow Set and Set Mode at
+        64h/68h (the Graphics Ultra code), in the VGA BIOS space so that it is not a UMB: C600h with DOSBox-X's VGA BIOS
+        (32KB then, as for the Graphics Ultra), after a VGA BIOS image otherwise. The POST loads both shadow sets. 52EEh =
+        80h + the ROM's 2KB block: ATI's RADICAL driver looks for " 761295520" in the ROM and, as ATI's ROM has 01h there,
+        wants bit 7, or it stops with "MACHW3-21: The ATI Mach8 (8514 Ultra) ROM BIOS cannot be accessed". ATI's ROM writes
+        the next block with bit 15 to the high byte while it pages code in (46E8h), so 52EEh is the ROM address on the
+        8514/Ultra (inference).
+      - CONFIG_STATUS_1: EEPROM_ENA and ROM_LOCATION (bits 9-15), CONFIG_STATUS_2 without SHARE_CLOCK.
+      - Tested: U8T (scratch: detection, 52EEh and ROM, both DACs written and read with either picture shown, 640x480
+        drawing, back to VGA text) on all four VGAs, pictures identical. Windows 3.1 8514.DRV (1024x768) and RADICAL
+        (MACHW3.DRV, 640x480): desktops pixel-identical to machine=svga_ati_mach8, a full-screen DOS prompt and back as
+        well (the DOS text differs only in a few glyphs of the two BIOS fonts). ATI's 8514-ULTRA INSTALL 4.00
+        (`~/emu/dostest/box/ati-mach8-ultra`, which refuses the Graphics Ultra): main menu, system information (16-bit
+        (E)ISA, 1MB VRAM, "ROM found at C6000h", "EEPROM is enabled").
+- [ ] 8514/Ultra: left to do
+      - INSTALL takes the card for new or unconfigured and does not run its diagnostics: what it wants in the EEPROM is
+        not known (the Graphics Ultra defaults are used). Saving a configuration fails with "There seems to be problem
+        with this ROM location": INSTALL chooses the ROM address (C880h by default, 2KB steps) and checks it, its map
+        shows "adapter RAM" from C800h on even with umb=false. The ROM would have to move to where 52EEh / the EEPROM
+        put it.
+      - "Passthrough is not connected" (8-INFO 2.70): it loads VGA DAC colors with 4AE8h = 6 and compares DISP_STAT bit 0
+        (SENSE) after the VGA retrace, reading 1 while R, G and B are all 20 or less (of 63). The index it loads is 6 at
+        first and then the last SENSE bit, so on the real card the comparator cannot simply see the screen background.
+        SENSE stays 1 here.
+      - "IRQ jumper is not set" (8-INFO): the vertical blank, engine idle and invalid I/O interrupts reach IRQ 9 (test
+        IRQT, scratch); 8-INFO's wait before it looks runs only when two flags it sets elsewhere are set, not followed.
+      - ATI's ROM image (11301113140_ROM.BIN: 2KB window plus a 2KB page at 800h selected with 46E8h) is not used.
+      - With an ATI VGA Wonder (the usual partner) the EEPROM and DAC code would have to tell the two cards apart.
+      - Save states with the 8514/Ultra not tried.
 - [x] Save state test: operations half done (extended engine host data and read, 8514/A read), the
       pattern registers and ERR_TERM survive a load in a new process. Windows 3.1 with RADICAL and
       8514.DRV: save and load in the same session. Loading a Windows session in a new process
