@@ -1015,6 +1015,7 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x96EE: r = mach8.majcount; break;
 		case 0xA2EE: r = mach8.linedraw_opt & 0x06EEu; break; /* the Mach8 keeps only these bits, FFFFh reads 06EEh (86Box) */
 		case 0x82EE: r = mach8.patt_data_index; break;
+		case 0xD6EE: r = mach8.patt_index & 0x1Fu; break; /* PATT_INDEX (ATI's TEST.COM register test) */
 		case 0x86EE: r = 0; break; /* no register in the Mach32 guide; ATI's HDILOAD (Adapter Interface) writes engine
 					    * registers and repeats that until 86EEh reads 0, so the card reads 0 there */
 		case 0x42EE: r = 0; break; /* Mach8 (the Mach32 reads MEM_BNDRY above): HDILOAD reads 42EEh on both chips and
@@ -1154,7 +1155,7 @@ static Bitu Mach8_DACRead(Bitu port,Bitu iolen) {
 	if (port == 0x2ED && Mach32_DAC8()) return (read_p3c9(0x3C9,1) << 2u) & 0xFFu;
 	switch (port) {
 		case 0x2EA: return read_p3c6(0x3C6,1);
-		case 0x2EB: return read_p3c7(0x3C7,1);
+		case 0x2EB: return read_p3c7(0x3C7,1) & 1u; /* only bit 0, 1 after a write to 2EBh, on the Mach8 too (ATI's TEST.COM) */
 		case 0x2EC: return read_p3c8(0x3C8,1);
 		case 0x2ED: return read_p3c9(0x3C9,1);
 	}
@@ -1428,7 +1429,34 @@ static void Mach8_RowStart(void) {
 }
 
 /* run the operation until it is finished or needs more host data */
+static void Mach8_ReadOut(int px,int py,bool lsb_first,unsigned int &nbits,uint8_t &bits);
+static void Mach8_ReadEnd(unsigned int nbits,uint8_t bits);
+
+/* a line with DP_CONFIG bit 0 clear: its pixels go to the host, in the order drawn (ATI's TEST.COM, Test Sequence 2, reads
+ * back a row it has written through LINEDRAW) */
+static void Mach8_RunLineRead(void) {
+	unsigned int nbits = 0;
+	uint8_t bits = 0;
+
+	while (m8op.count != 0) {
+		int px = m8op.x;
+		bool plot = true;
+		if (Mach8_PolyLine()) {
+			const bool last = m8op.count == 1u && !(mach8.linedraw_opt & 0x04u);
+			plot = last || (m8op.err >= 0 ? m8op.diagy : m8op.majy) != 0;
+			if (px < Mach8_Signed12(*m8r.scissor_x1)) px = Mach8_Signed12(*m8r.scissor_x1);
+		}
+		if (plot) Mach8_ReadOut(px,m8op.y,m8op.majx < 0,nbits,bits);
+		m8op.count--;
+		if (m8op.err >= 0) { m8op.x += m8op.diagx; m8op.y += m8op.diagy; m8op.err += m8op.e2; }
+		else { m8op.x += m8op.majx; m8op.y += m8op.majy; m8op.err += m8op.e1; }
+	}
+	Mach8_ReadEnd(nbits,bits);
+	m8op.active = false;
+}
+
 static void Mach8_Run(void) {
+	if (m8op.active && m8op.line && !(mach8.dp_config & 1u)) Mach8_RunLineRead();
 	while (m8op.active) {
 		if (m8op.line) {
 			if (m8op.count == 0) {
@@ -1485,36 +1513,41 @@ static void Mach8_BeginOp(bool line) {
 	m8op.patt_row = m8op.patt = mach8.patt_index & 0x1Fu;
 }
 
-/* DP_CONFIG bit 0 clear: the pixels go to the host */
+/* DP_CONFIG bit 0 clear: the pixels go to the host. READ_MODE (bit 2): monochrome, a pixel is 1 if all planes selected by
+ * RD_MASK (not rotated) are set. 8 pixels per byte, the next row follows without padding. The leftmost pixel is the most
+ * significant bit in both directions (Mach32 guide, pages 8-47, 8-48 and 9-42). */
+static void Mach8_ReadOut(int px,int py,bool lsb_first,unsigned int &nbits,uint8_t &bits) {
+	if (mach8.dp_config & 4u) {
+		if (((Mach8_GetPixel(px,py) | ~*m8r.readmask) & Mach8_PixMask()) == Mach8_PixMask())
+			bits |= (uint8_t)(lsb_first ? (1u << nbits) : (0x80u >> nbits));
+		if (++nbits == 8u) {
+			m8_readback.push_back(bits);
+			nbits = 0;
+			bits = 0;
+		}
+	}
+	else {
+		const unsigned int p = Mach8_GetPixel(px,py);
+		m8_readback.push_back((uint8_t)p);
+		if (mach8_pixel_bytes == 2u) m8_readback.push_back((uint8_t)(p >> 8u)); /* 16 bpp: low byte first */
+	}
+	if (px >= Mach8_Signed12(*m8r.scissor_x1) && px <= Mach8_Signed12(*m8r.scissor_x2) &&
+		py >= Mach8_Signed12(*m8r.scissor_y1) && py <= Mach8_Signed12(*m8r.scissor_y2))
+		xga_inside_scissor = true;
+}
+
+static void Mach8_ReadEnd(unsigned int nbits,uint8_t bits) {
+	if (nbits != 0) m8_readback.push_back(bits);
+	if ((mach8.dp_config & 0x200u) && (m8_readback.size() & 1u)) m8_readback.push_back(0); /* 16-bit transfers */
+}
+
 static void Mach8_StartRead(void) {
-	const bool w16 = (mach8.dp_config & 0x200u) != 0;
-	/* READ_MODE: monochrome, a pixel is 1 if all planes selected by RD_MASK (not rotated) are set. 8 pixels per byte, the
-	 * next row follows without padding. The leftmost pixel is the most significant bit in both directions (Mach32 guide,
-	 * pages 8-47, 8-48 and 9-42). */
-	const bool mono = (mach8.dp_config & 4u) != 0;
 	unsigned int nbits = 0;
 	uint8_t bits = 0;
 
 	for (;;) {
 		while (m8op.x != m8op.xend) {
-			const int px = m8op.xstep < 0 ? (m8op.x - 1) : m8op.x;
-			if (mono) {
-				if (((Mach8_GetPixel(px,m8op.y) | ~*m8r.readmask) & Mach8_PixMask()) == Mach8_PixMask())
-					bits |= (uint8_t)(m8op.xstep < 0 ? (1u << nbits) : (0x80u >> nbits));
-				if (++nbits == 8u) {
-					m8_readback.push_back(bits);
-					nbits = 0;
-					bits = 0;
-				}
-			}
-			else {
-				const unsigned int p = Mach8_GetPixel(px,m8op.y);
-				m8_readback.push_back((uint8_t)p);
-				if (mach8_pixel_bytes == 2u) m8_readback.push_back((uint8_t)(p >> 8u)); /* 16 bpp: low byte first */
-			}
-			if (px >= Mach8_Signed12(*m8r.scissor_x1) && px <= Mach8_Signed12(*m8r.scissor_x2) &&
-				m8op.y >= Mach8_Signed12(*m8r.scissor_y1) && m8op.y <= Mach8_Signed12(*m8r.scissor_y2))
-				xga_inside_scissor = true;
+			Mach8_ReadOut(m8op.xstep < 0 ? (m8op.x - 1) : m8op.x,m8op.y,m8op.xstep < 0,nbits,bits);
 			m8op.x += m8op.xstep;
 		}
 		if (m8op.ystep == 0) break;
@@ -1522,8 +1555,7 @@ static void Mach8_StartRead(void) {
 		m8op.x = m8op.xstart;
 		if (m8op.y == m8op.yend) break;
 	}
-	if (nbits != 0) m8_readback.push_back(bits);
-	if (w16 && (m8_readback.size() & 1u)) m8_readback.push_back(0);
+	Mach8_ReadEnd(nbits,bits);
 	Mach8_StoreCur(m8op.x,m8op.y);
 }
 
@@ -1672,8 +1704,9 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 	Mach8_EndHostData();
 
 	switch (port) {
-		/* PATT_DATA_INDEX: 6 bits read back on the 68800-3, 5 on the 68800-6 and the PCI card (ATI's TEST.EXE) */
-		case 0x82EE: mach8.patt_data_index = v & ((mach32 && !mach32_chip6) ? 0x3Fu : 0x1Fu); break;
+		/* PATT_DATA_INDEX: 6 bits read back on the Mach8 (ATI's TEST.COM 1.46V1 for the 8514/Ultra and Graphics Ultra) and
+		 * the 68800-3, 5 on the 68800-6 and the PCI card (ATI's TEST.EXE) */
+		case 0x82EE: mach8.patt_data_index = v & (mach32_chip6 ? 0x1Fu : 0x3Fu); break;
 		case 0x8EEE: {
 			const unsigned int i = mach8.patt_data_index & 0x1Fu;
 			if (i < 0x10u) {
@@ -1970,7 +2003,7 @@ static void Mach8_UltraDACAccess(bool ultra,Bitu port,Bitu val,bool write,Bitu &
 	else {
 		switch (port & 3u) {
 			case 2: r = read_p3c6(0x3C6,1); break;
-			case 3: r = read_p3c7(0x3C7,1); break;
+			case 3: r = read_p3c7(0x3C7,1) & (ultra ? 1u : 3u); break; /* 02EBh: only bit 0 (ATI's TEST.COM) */
 			case 0: r = read_p3c8(0x3C8,1); break;
 			case 1: r = read_p3c9(0x3C9,1); break;
 		}
@@ -2517,7 +2550,7 @@ static const uint16_t mach8_ports_w[] = {
 static const uint16_t mach8_ports_r[] = {
 	0x02E8,0x42E8,0x4AEE,0x6AEE,0x12EE,0x16EE,0x9AEE,0x36EE,0x52EE,0x56EE,0x62EE,0x72EE,
 	0x76EE,0x7AEE,0x7EEE,0x96EE,0xA2EE,0x82EE,0x86EE,0x32EE,0x3AEE,0x1AEE,0xB2EE,0xB6EE,0xBAEE,
-	0xC2EE,0xC6EE,0xCAEE,0xD2EE
+	0xC2EE,0xC6EE,0xCAEE,0xD2EE,0xD6EE
 };
 /* ATI extended engine registers: a 16-bit write starts the operation, byte writes are not used */
 static const uint16_t mach8_ports_ext[] = {
