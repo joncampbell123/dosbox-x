@@ -241,7 +241,7 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
           of one (X mod 8, Y mod 8) class of the 1024x1024 area: a wrong pixel shows in its class with its value.
           Scratch T1.COM shows the drawing before the fold (palette 3-3-2, value = R | G<<3 | B<<6, tools/pix.py
           reads it), tools/fold.py sums a screenshot and prints the difference to the signature (checked against the
-          emulator's own fold, T4.COM). 51 of the 64 classes match now (none before). Done for this sequence:
+          emulator's own fold, T4.COM). 53 of the 64 classes match now (none before). Done for this sequence:
           - From 86Box's notes: foreground sources 4, 6 and 7 (Mach8_ExtraSrc), the 92EEh source compare, the
             DEST_CMP_FN bit 6 nibble test (entries 377/379), PATT_INDEX cleared by the engine reset, color reads FFh
             outside the scissors, and in a blit (DEST_Y_END) the foreground source of FRGD_MIX when FRGD_MIX or CMD
@@ -260,6 +260,13 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
           - FILL_RECT_VNIB with host data (entries 531-554: 3x3 rectangles, 6 bytes each) takes data for the first two
             columns of each nibble, the third and fourth repeat them: an inference from the signature, which has the
             first column again in the third (45 to 51 classes). Its column order (down each column) fits too.
+          - SCAN_TO_X takes the FRGD_MIX foreground source too when FRGD_MIX was written after DP_CONFIG, also with
+            DRAW set in DP_CONFIG (entry 607: DP_CONFIG 6211h, FRGD_MIX 27h; 86Box only does this with DRAW clear),
+            51 to 53 classes.
+          Left: classes (6,0)+5 (7,0)+5 (7,1)+6 (6,2)+6 (6,5)-18h (0,6)+3 (2,6)+2 (6,6)+4 (0,7)+3 (1,7)+2 (7,7)+4
+          (x mod 8, y mod 8, expected minus ours). Small values in pairs of neighbouring classes. Ruled out with
+          scratch tools/blitsim.py: other source/destination conventions for the extended blits of entries 762-898
+          (every variant breaks many classes). The nibble mode copies of entries 1144-1229 only give steps of 11h.
           Checked by hand and right as far as the guide goes: the degree lines of entries 0-38, the 32 mix functions
           of entries 118-272 (each 8514/A blit moves DESTY one row down, rows 101h-120h hold the 32 results).
           tools/stairsim.py tries other rules for the nibble mode blits at the end: a plain copy fits best.
