@@ -226,7 +226,8 @@ static const uint32_t mach8_clocks[16] = {
 };
 
 /* 18811-1 clock chip of the Mach32 (Mach32 register guide, appendix E). Index 6 is the external clock input. */
-static const uint32_t mach32_clocks[16] = {
+extern const uint32_t mach32_clocks[16];
+const uint32_t mach32_clocks[16] = {
 	100000000,126000000, 92400000, 36000000, 50350000, 56640000, 25175000, 44900000,
 	135000000, 32000000,110000000, 80000000, 39910000, 44900000, 75000000, 65000000
 }; /* index 6: the external clock input, an assumed 25.175MHz */

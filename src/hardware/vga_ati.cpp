@@ -559,9 +559,19 @@ static const uint32_t ati_clocks_18810[16] = {
 	30240000, 32000000, 37500000, 39000000, 40000000, 56644000, 75000000, 65000000
 };
 
+/* 18811-1 clock chip of the Mach32 (vga_mach8.cpp). Its VGA takes index = 3C2h bits 2-3, B9h bit 1 as bit 2 and BEh
+ * bit 4 as bit 3, not inverted as on the 28800 with the 18810: ATI's Mach32 BIOS sets BEh = 00h and B9h bit 1 for the
+ * standard VGA modes (56.64MHz / 2 = 28.32MHz for 720 pixels) and BEh = 10h, B9h bit 1 clear, 3C2h clock 1 and B8h
+ * divider 1 for 640x480 at 72Hz (32MHz, the clock the register guide gives for the 72Hz 8514 mode). */
+extern const uint32_t mach32_clocks[16];
+
 Bitu GetClock_ATI(void) {
 	Bitu clk;
-	if (ati28800) {
+	if (atiCard == ATI_Mach32) {
+		const unsigned int sel = ((vga.misc_output >> 2u) & 3u) | ((ATIReg(0xB9) & 0x02u) ? 4u : 0u) | ((ATIReg(0xBE) & 0x10u) ? 8u : 0u);
+		clk = mach32_clocks[sel];
+	}
+	else if (ati28800) {
 		const unsigned int sel = ((vga.misc_output >> 2u) & 3u) | ((ATIReg(0xB9) & 0x02u) ? 4u : 0u) | ((ATIReg(0xBE) & 0x10u) ? 0u : 8u);
 		clk = ati_clocks_18810[sel];
 	}
@@ -1021,7 +1031,7 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 		ATI_WriteExt(0xB8,m->b8);
 		if (ati28800) {
 			ATI_WriteExt(0xB9,ms.b9);
-			ATI_WriteExt(0xBE,ms.be);
+			ATI_WriteExt(0xBE,(atiCard == ATI_Mach32) ? (uint8_t)(ms.be ^ 0x10u) : ms.be); /* the same clock, see GetClock_ATI */
 		}
 	}
 	else {
@@ -1036,7 +1046,7 @@ void FinishSetMode_ATI(Bitu crtc_base, VGA_ModeExtraData* modeData) {
 		ATI_WriteExt(0xB8,0x40);
 		if (ati28800) {
 			ATI_WriteExt(0xB9,0x3A);
-			ATI_WriteExt(0xBE,0x10);
+			ATI_WriteExt(0xBE,(atiCard == ATI_Mach32) ? 0x00 : 0x10);
 		}
 	}
 
@@ -1280,7 +1290,7 @@ void SVGA_Setup_ATI(void) {
 	ATIReg(0xB9) = ati28800 ? 0x3A : 0x38;
 	ATIReg(0xBA) = 0x0B;
 	if (ati28800) {
-		ATIReg(0xBE) = 0x10;
+		ATIReg(0xBE) = (atiCard == ATI_Mach32) ? 0x00 : 0x10; /* clock select bit, see GetClock_ATI */
 		ATIReg(0xA4) = 0x54; /* ROM pages: the first 32KB */
 		ATIReg(0xA5) = 0x76;
 	}
