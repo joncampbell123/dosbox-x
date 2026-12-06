@@ -355,4 +355,5 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
         the driver uses the VGA window and Windows 3.1 800x600x16 is pixel-identical to DOSBox-X's BIOS. Left so.
       - Tested: M9 Query (all three), M7 (the same picture under all three), Windows 3.1 800x600x16 (the VLB BIOS
         with the default EEPROM, the other two with word 6 = 0: screens pixel-identical). The 32KB ISA build
-        lists 640x480 three times (72Hz twice, then 60Hz) with the default EEPROM; not looked into.
+        lists 640x480 three times (72Hz twice, then 60Hz): it reads the same EEPROM words as Mach32_ISA.BIN
+        (traced) and lists them so also with erased (FFFFh) CRT tables, so it is that BIOS's own list.
