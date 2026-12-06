@@ -19,6 +19,7 @@
 #include "ingest/media_inspector.h"
 #include <zlib.h>
 #include "ui/kiosk_ui.h"
+#include "imgui_internal.h" // ImGui::FindWindowByName: is the toast window drawn this frame?
 #include "ui/input_router.h"
 #include "ui/view_watchdog.h"
 #include "ui/view_carousel.h"
@@ -47,6 +48,8 @@
 #include <thread>
 #if defined(_WIN32)
 #include <direct.h>
+#include <io.h>
+#include <sys/stat.h>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -112,6 +115,197 @@ TEST_F(KioskDatabaseFixture, InaccessiblePathFallsBackToMemory) {
     KioskConfigRecord config;
     ASSERT_TRUE(KioskDatabase::GetInstance().GetConfig(config));
     EXPECT_EQ(1, config.id);
+}
+
+// ----------------------------------------------------------------------------
+// Schema versions, lock waits and the in-memory fallback (Phase 9 part 12)
+// ----------------------------------------------------------------------------
+struct KioskTestDbFile {
+    std::string path;
+    explicit KioskTestDbFile(const char* tag)
+        : path(KioskHost::GetSessionDispatchImagePath() + ".p12_" + tag + ".db") {
+        Remove();
+    }
+    ~KioskTestDbFile() {
+        KioskDatabase::GetInstance().Close();
+        Remove();
+    }
+    void Remove() const {
+        const char* suffixes[] = {"", "-wal", "-shm", "-journal"};
+        for (const char* s : suffixes) std::remove((path + s).c_str());
+    }
+};
+
+// Runs SQL on a connection of its own; false on any error
+static bool KioskTestRawExec(const std::string& path, const char* sql) {
+    sqlite3* db = nullptr;
+    const bool ok = sqlite3_open(path.c_str(), &db) == SQLITE_OK &&
+                    sqlite3_exec(db, sql, nullptr, nullptr, nullptr) == SQLITE_OK;
+    sqlite3_close(db);
+    return ok;
+}
+
+static int KioskTestRawUserVersion(const std::string& path) {
+    sqlite3* db = nullptr;
+    sqlite3_stmt* st = nullptr;
+    int version = -1;
+    if (sqlite3_open(path.c_str(), &db) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        version = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return version;
+}
+
+TEST(KioskSchemaTest, FreshFileGetsCurrentVersion) {
+    KioskTestDbFile f("fresh");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_EQ(db.GetActiveDatabasePath(), f.path);
+    EXPECT_FALSE(db.IsFallbackInMemory());
+    EXPECT_EQ(db.GetSchemaVersion(), KioskDatabase::kSchemaVersion);
+    db.Close();
+    EXPECT_EQ(KioskTestRawUserVersion(f.path), KioskDatabase::kSchemaVersion);
+}
+
+// A file from before schema versions: user_version 0 and a media_pool without media_group
+TEST(KioskSchemaTest, LegacyFileIsMigrated) {
+    KioskTestDbFile f("legacy");
+    ASSERT_TRUE(KioskTestRawExec(f.path,
+        "CREATE TABLE media_pool (id TEXT PRIMARY KEY, file_path TEXT NOT NULL UNIQUE, file_sha1 TEXT,"
+        " media_type TEXT NOT NULL, physical_style TEXT NOT NULL DEFAULT 'BEIGE_35', volume_label TEXT,"
+        " label_title TEXT NOT NULL, label_subtitle TEXT,"
+        " label_font_style TEXT NOT NULL DEFAULT 'DOT_MATRIX',"
+        " has_redbook_audio BOOLEAN NOT NULL DEFAULT 0, is_write_protected BOOLEAN NOT NULL DEFAULT 0,"
+        " is_removable_usb BOOLEAN NOT NULL DEFAULT 0, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+        "INSERT INTO media_pool (id, file_path, media_type, label_title)"
+        " VALUES ('m1', '/media/disk1.img', 'FLOPPY_35_1440K', 'Disk 1');"));
+    ASSERT_EQ(KioskTestRawUserVersion(f.path), 0);
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_FALSE(db.IsFallbackInMemory());
+    EXPECT_EQ(db.GetSchemaVersion(), KioskDatabase::kSchemaVersion);
+    MediaPoolRecord m;
+    ASSERT_TRUE(db.GetMedia("m1", m)); // The old row survives
+    EXPECT_EQ(m.label_title, "Disk 1");
+    ASSERT_TRUE(db.AssignMediaGroupBatch({"m1"}, "Set A")); // The added column works
+    ASSERT_TRUE(db.GetMedia("m1", m));
+    EXPECT_EQ(m.media_group, "Set A");
+    KioskConfigRecord config;
+    EXPECT_TRUE(db.GetConfig(config)); // The missing tables were created and seeded
+}
+
+// A file from a newer build is never written to: the kiosk runs on memory instead
+TEST(KioskSchemaTest, NewerFileIsLeftAlone) {
+    KioskTestDbFile f("newer");
+    ASSERT_TRUE(KioskTestRawExec(f.path, "CREATE TABLE future_only (x INTEGER); PRAGMA user_version = 99;"));
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_TRUE(db.IsFallbackInMemory());
+    EXPECT_EQ(db.GetFallbackReason(), KioskDbFallback::NEWER_VERSION);
+    EXPECT_EQ(db.GetActiveDatabasePath(), ":memory:");
+    db.Close();
+    EXPECT_EQ(KioskTestRawUserVersion(f.path), 99);
+    EXPECT_FALSE(KioskTestRawExec(f.path, "SELECT 1 FROM kiosk_config;")); // Nothing was created
+}
+
+// Another connection holds the file briefly (a previous kiosk process still closing it): the
+// open waits for it rather than falling back to an empty in-memory library
+TEST(KioskSchemaTest, LockedFileWaitsInsteadOfFallingBack) {
+    KioskTestDbFile f("locked");
+    ASSERT_TRUE(KioskTestRawExec(f.path, "CREATE TABLE lock_probe (x INTEGER);"));
+    sqlite3* holder = nullptr;
+    const int open_rc = sqlite3_open(f.path.c_str(), &holder);
+    std::unique_ptr<sqlite3, int (*)(sqlite3*)> holder_guard(holder, sqlite3_close); // Closed on any exit
+    ASSERT_EQ(open_rc, SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(holder, "BEGIN EXCLUSIVE;", nullptr, nullptr, nullptr), SQLITE_OK);
+    std::thread releaser([holder]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        sqlite3_exec(holder, "COMMIT;", nullptr, nullptr, nullptr);
+    });
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    const bool opened = db.Open(f.path);
+    releaser.join();
+    holder_guard.reset();
+    ASSERT_TRUE(opened);
+    EXPECT_EQ(db.GetActiveDatabasePath(), f.path) << "fell back while the file was briefly locked";
+    EXPECT_FALSE(db.IsFallbackInMemory());
+}
+
+// Makes a file read-only, and writable again on scope exit so the cleanup can delete it
+struct KioskTestReadOnlyFile {
+    std::string path;
+    explicit KioskTestReadOnlyFile(const std::string& p) : path(p) { Set(true); }
+    ~KioskTestReadOnlyFile() { Set(false); }
+    void Set(bool read_only) const {
+#if defined(_WIN32)
+        _chmod(path.c_str(), read_only ? _S_IREAD : (_S_IREAD | _S_IWRITE));
+#else
+        chmod(path.c_str(), read_only ? 0444 : 0644);
+#endif
+    }
+};
+
+// A current file needs no write to open, so a read-only catalog still shows its library. One
+// that would need migrating cannot be, and falls back saying it is read-only.
+TEST(KioskSchemaTest, ReadOnlyFileOpensWhenCurrent) {
+    KioskTestDbFile f("readonly");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    MachineRecord mach;
+    mach.id = "mach-readonly-01";
+    mach.display_name = "Read-only 386DX";
+    mach.archetype_id = KioskArchetypes::DX_386;
+    mach.archetype_tier = 3;
+    mach.boot_mode = BootMode::INTEGRATED_DOS;
+    ASSERT_TRUE(db.InsertMachine(mach));
+    db.Close();
+    {
+        KioskTestReadOnlyFile ro(f.path);
+        ASSERT_TRUE(db.Open(f.path));
+        EXPECT_FALSE(db.IsFallbackInMemory()) << KioskDatabase::DescribeFallback(db.GetFallbackReason());
+        MachineRecord loaded;
+        EXPECT_TRUE(db.GetMachine("mach-readonly-01", loaded));
+        db.Close();
+    }
+
+    KioskTestDbFile old("readonly_v0");
+    ASSERT_TRUE(KioskTestRawExec(old.path, "CREATE TABLE lock_probe (x INTEGER);"));
+    {
+        KioskTestReadOnlyFile ro(old.path);
+        ASSERT_TRUE(db.Open(old.path));
+        EXPECT_EQ(db.GetFallbackReason(), KioskDbFallback::READ_ONLY);
+        db.Close();
+    }
+    EXPECT_EQ(KioskTestRawUserVersion(old.path), 0);
+}
+
+TEST(KioskSchemaTest, FallbackIsFlaggedAndAnnounced) {
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(":memory:"));
+    EXPECT_FALSE(db.IsFallbackInMemory()); // Asked for memory: not a fallback
+    EXPECT_EQ(db.GetFallbackReason(), KioskDbFallback::NONE);
+
+    std::vector<KioskNotice> notices;
+    KioskNotices::TakeAll(notices);
+    KioskManager& mgr = KioskManager::GetInstance();
+    struct ShutdownGuard {
+        KioskManager& mgr;
+        ~ShutdownGuard() { mgr.Shutdown(); }
+    } shutdown_guard{mgr};
+    ASSERT_TRUE(mgr.Initialize("/invalid_nonexistent_root_dir_9999/catalog.db", ""));
+    EXPECT_TRUE(db.IsFallbackInMemory());
+    EXPECT_EQ(db.GetFallbackReason(), KioskDbFallback::CANNOT_OPEN);
+    KioskNotices::TakeAll(notices);
+    bool announced = false;
+    for (const KioskNotice& n : notices) {
+        if (n.message.find("won't be saved") != std::string::npos) announced = true;
+    }
+    EXPECT_TRUE(announced);
+    KioskDatabase::GetInstance().Close();
 }
 
 TEST_F(KioskDatabaseFixture, SeedDistributions) {
@@ -7586,6 +7780,94 @@ TEST(KioskToastQueueTest, QueuedToastsWaitTheirTurnAndShowToastStillReplaces) {
     ui.ShowToast("new", 5.0f);
     EXPECT_EQ("new", ui.GetActiveToastMessage());
     ui.TickToasts(10.0f);
+}
+
+// A startup notice (the in-memory fallback warning) must survive a later notice posted before
+// the first frame (a USB scan result), and must be drawn on the countdown screen, which is all
+// an unattended start shows before it boots.
+TEST(KioskToastQueueTest, StartupNoticesQueueAndShowDuringCountdown) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskManager::GetInstance().Initialize("", "");
+    KioskUI& ui = KioskUI::GetInstance();
+    ASSERT_TRUE(ui.InitializeContext());
+    std::vector<KioskNotice> drained;
+    KioskNotices::TakeAll(drained);
+    for (int i = 0; i < 6; ++i) ui.TickToasts(1000.0f); // Expire anything left by earlier tests
+    ASSERT_EQ("", ui.GetActiveToastMessage());
+
+    KioskNotices::Post("Library unavailable: file is locked. Changes won't be saved.", 12.0f);
+    KioskNotices::Post("Mounted USB drive E:", 3.5f);
+    ui.NewFrame();
+    EXPECT_EQ("Library unavailable: file is locked. Changes won't be saved.", ui.GetActiveToastMessage());
+    ui.RenderCountdownBanner(12.5f);
+    ImGuiWindow* toast = ImGui::FindWindowByName("##KioskToast");
+    EXPECT_TRUE(toast != nullptr && toast->Active); // Drawn on the countdown screen
+    ui.RenderFrame();
+
+    ui.TickToasts(12.1f);
+    EXPECT_EQ("Mounted USB drive E:", ui.GetActiveToastMessage()); // Then the later notice
+    ui.TickToasts(10.0f);
+    EXPECT_EQ("", ui.GetActiveToastMessage());
+
+    // A refused launch (PostNow) answers the press at once; the toast it interrupted resumes
+    // after it, and pressing again does not stack copies
+    ui.ShowToast("Added to Favorites", 3.0f);
+    const std::string refusal = "Disk image is busy (an import may be running). Try again shortly.";
+    KioskNotices::PostNow(refusal, 4.0f);
+    ui.NewFrame();
+    ui.RenderFrame();
+    EXPECT_EQ(refusal, ui.GetActiveToastMessage());
+    KioskNotices::PostNow(refusal, 4.0f);
+    KioskNotices::Post(refusal, 4.0f);
+    ui.NewFrame();
+    ui.RenderFrame();
+    EXPECT_EQ(refusal, ui.GetActiveToastMessage());
+    ui.TickToasts(4.1f);
+    EXPECT_EQ("Added to Favorites", ui.GetActiveToastMessage());
+    ui.TickToasts(3.1f);
+    EXPECT_EQ("", ui.GetActiveToastMessage()); // No second copy of the refusal
+
+    // Refusals A, B, A over a favourites toast: the last A shows, then favourites resumes once;
+    // neither refusal comes back stale
+    const std::string scan = "A software scan of this disk image is running. Try again when it finishes.";
+    ui.ShowToast("Added to Favorites", 3.0f);
+    ui.QueueToast(refusal, 4.0f); // A copy already waiting in the ordinary queue
+    ui.InterruptToast(refusal, 4.0f);
+    ui.InterruptToast(scan, 4.0f);
+    ui.InterruptToast(refusal, 4.0f);
+    std::vector<std::string> shown;
+    for (int i = 0; i < 4; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(4.1f);
+    }
+    EXPECT_EQ((std::vector<std::string>{refusal, "Added to Favorites", "", ""}), shown);
+
+    // The interrupted toast resumes even when ordinary notices fill the queue behind it
+    ui.ShowToast("Added to Favorites", 3.0f);
+    for (int i = 0; i < 4; ++i) ui.QueueToast("usb " + std::to_string(i), 1.0f);
+    ui.InterruptToast(refusal, 4.0f);
+    ui.QueueToast("usb 4", 1.0f); // Trims the oldest ordinary notice, not the interrupted one
+    shown.clear();
+    for (int i = 0; i < 7; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(4.1f);
+    }
+    EXPECT_EQ((std::vector<std::string>{refusal, "Added to Favorites", "usb 1", "usb 2", "usb 3", "usb 4", ""}), shown);
+
+    // Direct feedback that replaces an interruption supersedes the toast it was holding back:
+    // "Added" must not return after "Removed"
+    ui.ShowToast("Added to Favorites", 3.0f);
+    ui.InterruptToast(refusal, 4.0f);
+    ui.ShowToast("Removed from Favorites", 3.0f);
+    shown.clear();
+    for (int i = 0; i < 3; ++i) {
+        shown.push_back(ui.GetActiveToastMessage());
+        ui.TickToasts(4.1f);
+    }
+    EXPECT_EQ((std::vector<std::string>{"Removed from Favorites", "", ""}), shown);
+
+    KioskManager::GetInstance().Shutdown();
+    KioskDatabase::GetInstance().Close();
 }
 
 TEST(KioskToastQueueTest, BackgroundJobResultsNeverReplaceEachOther) {

@@ -37,6 +37,7 @@ public:
 struct KioskNotice {
     std::string message;
     float duration_sec = 3.0f;
+    bool interrupt = false; // Shown at once, ahead of the current toast (PostNow)
 };
 
 // Thread-safe queue of user-facing notices (toasts). Core services and worker threads post;
@@ -44,15 +45,14 @@ struct KioskNotice {
 // guest session) only the newest notices are kept.
 class KioskNotices {
 public:
+    // Shown after whatever toast is on screen (informational: USB scans, startup warnings)
     static void Post(const std::string& message, float duration_sec = 3.0f) {
-        if (message.empty()) return;
-        State& s = GetState();
-        std::lock_guard<std::mutex> lock(s.mutex);
-        KioskNotice n;
-        n.message = message;
-        n.duration_sec = duration_sec;
-        s.queue.push_back(n);
-        while (s.queue.size() > kMaxQueued) s.queue.pop_front();
+        Push(message, duration_sec, false);
+    }
+    // Shown at once, the current toast resuming after it: the direct answer to something the
+    // user just did (a refused launch), which must not wait behind an older toast
+    static void PostNow(const std::string& message, float duration_sec = 3.0f) {
+        Push(message, duration_sec, true);
     }
 
     // Moves every queued notice into out (oldest first); returns false when there were none
@@ -67,6 +67,18 @@ public:
     }
 
 private:
+    static void Push(const std::string& message, float duration_sec, bool interrupt) {
+        if (message.empty()) return;
+        State& s = GetState();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        KioskNotice n;
+        n.message = message;
+        n.duration_sec = duration_sec;
+        n.interrupt = interrupt;
+        s.queue.push_back(n);
+        while (s.queue.size() > kMaxQueued) s.queue.pop_front();
+    }
+
     enum { kMaxQueued = 16 };
     struct State {
         std::mutex mutex;

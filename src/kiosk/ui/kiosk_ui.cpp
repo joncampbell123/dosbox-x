@@ -258,11 +258,19 @@ bool KioskUI::ProcessEvent(const SDL_Event* event) {
 
 void KioskUI::NewFrame() {
     if (!m_context_initialized) return;
-    // Notices posted by core services / worker threads; draining before this frame's UI code
-    // runs lets a toast raised during the frame win. One toast at a time: newest wins.
+    // Notices posted by core services / worker threads, drained before this frame's UI code runs.
+    // Post()ed ones queue rather than replace each other, so a startup warning (the library fell
+    // back to memory) is not lost to a notice posted just after it, such as the first USB scan's.
+    // PostNow()ed ones (a refused launch) show at once and the interrupted toast resumes after.
     std::vector<KioskNotice> notices;
     if (KioskNotices::TakeAll(notices)) {
-        ShowToast(notices.back().message, notices.back().duration_sec);
+        for (size_t i = 0; i < notices.size(); ++i) {
+            if (notices[i].interrupt) {
+                InterruptToast(notices[i].message, notices[i].duration_sec);
+            } else {
+                QueueToast(notices[i].message, notices[i].duration_sec);
+            }
+        }
     }
     ViewCarousel::GetInstance().PollBackgroundJobs(); // Finished background imports / scans
     if (m_backend_initialized && m_window) {
@@ -344,8 +352,15 @@ void KioskUI::SetActiveTab(KioskHubTab tab) {
 }
 
 void KioskUI::ShowToast(const std::string& message, float duration_sec) {
+    // Direct feedback supersedes whatever an interruption was holding back as well
+    m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    ShowToastInternal(message, duration_sec);
+}
+
+void KioskUI::ShowToastInternal(const std::string& message, float duration_sec) {
     m_toast_message = message;
     m_toast_timer = (duration_sec > 0.0f) ? duration_sec : 2.5f;
+    m_toast_is_interrupt = false;
 }
 
 void KioskUI::QueueToast(const std::string& message, float duration_sec) {
@@ -354,10 +369,35 @@ void KioskUI::QueueToast(const std::string& message, float duration_sec) {
         ShowToast(message, duration_sec);
         return;
     }
+    // A repeat of what is showing or already next in line adds nothing
+    if (message == m_toast_message || message == m_suspended_toast.first ||
+        (!m_toast_queue.empty() && m_toast_queue.back().first == message)) {
+        return;
+    }
     m_toast_queue.push_back(std::make_pair(message, duration_sec));
     while (m_toast_queue.size() > static_cast<size_t>(kMaxQueuedToasts)) {
         m_toast_queue.pop_front();
     }
+}
+
+void KioskUI::InterruptToast(const std::string& message, float duration_sec) {
+    if (message.empty()) return;
+    // The toast this replaces resumes afterwards with the time it had left. It is held in its own
+    // slot, outside the queue and its trimming. Only an ordinary toast is held: a refusal
+    // replacing another refusal drops it (the newer answer supersedes it), and while one toast
+    // is held, later interruptions keep it rather than replacing it.
+    if (m_toast_timer > 0.0f && !m_toast_message.empty() && !m_toast_is_interrupt &&
+        m_toast_message != message && m_suspended_toast.first.empty()) {
+        m_suspended_toast = std::make_pair(m_toast_message, m_toast_timer);
+    }
+    // A copy already waiting would show again, stale, after this one
+    for (std::deque<std::pair<std::string, float> >::iterator it = m_toast_queue.begin();
+         it != m_toast_queue.end();) {
+        it = (it->first == message) ? m_toast_queue.erase(it) : it + 1;
+    }
+    if (m_suspended_toast.first == message) m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    ShowToastInternal(message, duration_sec);
+    m_toast_is_interrupt = true;
 }
 
 void KioskUI::TickToasts(float delta_sec) {
@@ -367,8 +407,13 @@ void KioskUI::TickToasts(float delta_sec) {
     }
     m_toast_timer = 0.0f;
     m_toast_message.clear();
-    if (!m_toast_queue.empty()) {
-        ShowToast(m_toast_queue.front().first, m_toast_queue.front().second);
+    m_toast_is_interrupt = false;
+    if (!m_suspended_toast.first.empty()) {
+        // An interrupted toast resumes before anything that queued after it
+        ShowToastInternal(m_suspended_toast.first, m_suspended_toast.second);
+        m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    } else if (!m_toast_queue.empty()) {
+        ShowToastInternal(m_toast_queue.front().first, m_toast_queue.front().second);
         m_toast_queue.pop_front();
     }
 }
@@ -442,6 +487,19 @@ void KioskUI::RenderCountdownBanner(float remaining_sec) {
     EnsureCatalogCacheLoaded();
     RenderCrtBackdrop();
     ViewWatchdog::GetInstance().Render(remaining_sec);
+    // An unattended start shows only this screen before it boots, so notices must show here too
+    RenderToastOverlay(AdvanceFrameClock());
+}
+
+float KioskUI::AdvanceFrameClock() {
+    const uint32_t now_ticks = SDL_GetTicks();
+    const float delta_sec = (m_last_frame_ticks > 0 && now_ticks >= m_last_frame_ticks)
+                                ? static_cast<float>(now_ticks - m_last_frame_ticks) / 1000.0f
+                                : 0.016f;
+    m_last_frame_ticks = now_ticks;
+    // Capped so the first frame after a gap (a game ran) does not expire a toast posted during
+    // that gap; above 4 fps toasts keep their stated duration.
+    return (std::min)(delta_sec, 0.25f);
 }
 
 void KioskUI::ProcessPendingInputActions() {
@@ -677,12 +735,7 @@ void KioskUI::RenderInteractiveShell() {
     EnsureCatalogCacheLoaded();
     ProcessPendingInputActions();
     RenderCrtBackdrop();
-
-    const uint32_t now_ticks = SDL_GetTicks();
-    const float delta_sec = (m_last_frame_ticks > 0 && now_ticks >= m_last_frame_ticks)
-                                ? static_cast<float>(now_ticks - m_last_frame_ticks) / 1000.0f
-                                : 0.016f;
-    m_last_frame_ticks = now_ticks;
+    const float delta_sec = AdvanceFrameClock();
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 vp_pos = vp ? vp->WorkPos : ImVec2(0.0f, 0.0f);
