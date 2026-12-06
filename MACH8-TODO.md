@@ -231,11 +231,29 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
         location", its map shows "adapter RAM" from C800h on even with umb=false) and moving the ROM where the EEPROM
         puts it after a reboot are not done.
       - ATI's TEST.COM ("Extended Test Sequence 1.46V1", INSTALL's Run Diagnostics; also on machine=svga_ati_mach8, which
-        skips the ROM test as it has a VGA) draws its test patterns at 640x480, 800x600 and 1024x768 but reports, on both
-        cards: "Testing Register Integrity82EE000A / 14204 0602 0004 Graphics Subsystem Failure", "RAMDAC Integrity /
-        14205 1727 0005 RAMDAC Failure", "Test Sequence 1 / 14216 27DB 0016 RAM Post Examination Failure", "Test Sequence
-        2 / 14214 07EF 0014 Data Not Ready Failure / 14204 0602 0004 Graphics Subsystem Failure01". The text in the test
-        patterns is garbled. Each failure is a Mach8 emulation gap to look into (TEST.COM is a .COM, not packed).
+        skips the ROM test as it has a VGA). Passes now: ROM Integrity (8514/Ultra), Register Integrity, FIFO, RAMDAC,
+        Video RAM. Still failing on both cards:
+        - "Test Sequence 1 / 14216 27DB 0016 RAM Post Examination Failure": a signature test. It plays a table of 1230
+          port writes (COM address 29A4h: lines, blits, patterns, short strokes, LINEDRAW, scissors, host data, the
+          extended engine), folds the screen with seven halving blits (76D2h) and compares one 8x8 read-back (PIX_TRANS,
+          32 words) with the data at 2964h. A mismatch only says that something differs. A copy of TEST.COM with the
+          call to 76D2h at 3D0Bh replaced by a call to a stub that loads a palette encoding each pixel value (and sets
+          02EAh to FFh, the RAMDAC test leaves it at 0) and hangs shows the drawing (scratch T1.COM); each feature then
+          has to be checked on its own. No reference emulator here (no 86Box).
+        - "Test Sequence 2 / 14204 0602 0004 Graphics Subsystem Failure0F": 71 pairs of a port-write table and a check
+          (port, value, mask), listed at COM address 5A31h, after the setup tables 1860h, 086Fh, 0852h, 0878h. TEST.COM
+          stops at the first pair that fails and prints its number. Pair 1 (a row written with SCAN_TO_X and read back
+          through a LINEDRAW line with DP_CONFIG bit 0 clear) passes since lines read to the host. The scratch program
+          PAIRS.EXE plays all pairs from TEST.COM and logs every failed check; run it after TEST.COM (and its test
+          patterns), as TEST.COM's earlier steps leave the setup it needs. Failing on the Graphics Ultra:
+          - 0Fh: host data read back as 0 (E2E8h, 1010h 2020h 3030h expected).
+          - 11h-15h: the bounds registers 72EEh-7EEEh (F800h / 07FFh expected after a reset, FC00h/FD00h/0700h/0800h
+            here, and wrong after drawing in 15h).
+          - 1Ah-47h: almost all on 62EEh read (mask BF8Fh: values like 1000h, 9000h, 0400h, 0100h, 8501h, 8102h-8109h):
+            the clip exception status of lines, which is not emulated ("Clip exceptions are not needed" in
+            vga_mach8.cpp's notes). Also PATT_INDEX (D6EEh) after lines (1Ah-1Fh) and CUR_X/CUR_Y 0602h expected where
+            05FFh is left (1Ch, 1Fh, 22h, 36h, 38h, 39h): the end of a clipped line.
+        - The text in the test patterns is garbled.
       - "Passthrough is not connected" (8-INFO 2.70): it loads VGA DAC colors with 4AE8h = 6 and compares DISP_STAT bit 0
         (SENSE) after the VGA retrace, reading 1 while R, G and B are all 20 or less (of 63). The index it loads is 6 at
         first and then the last SENSE bit, so on the real card the comparator cannot simply see the screen background.

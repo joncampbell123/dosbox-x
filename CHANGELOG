@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ATI Mach8: PATT_DATA_INDEX reads back 6 bits, PATT_INDEX (D6EEh)
+    reads back, the 8514 DAC port 2EBh returns only bit 0, and lines drawn
+    with DP_CONFIG in read mode send their pixels to the host, as ATI's
+    TEST.COM for the Mach8 cards expects.
   - [AI] Sound Blaster: "sbtype=sb16tandy" is the Sound Blaster 16 made for
     Tandy, which reports its IRQ and DMA channels at base+404h (624h), as
     Tandy's Windows 3.0 Multimedia Extensions setup reads them. The other
