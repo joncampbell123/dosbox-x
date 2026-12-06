@@ -91,6 +91,10 @@ bool KioskDatabase::TxLostInternal() const {
         LOG_MSG("KIOSK: Database write refused: the enclosing transaction was rolled back");
         return true;
     }
+    if (m_tx_depth > 0 && m_tx_poisoned) {
+        LOG_MSG("KIOSK: Database write refused: the enclosing transaction can only roll back");
+        return true;
+    }
     return false;
 }
 
@@ -105,7 +109,10 @@ int KioskDatabase::BeginInternal() {
         // IMMEDIATE takes the write lock now, inside the busy timeout, rather than failing
         // with SQLITE_BUSY on the first write
         if (!ExecuteSqlInternal("BEGIN IMMEDIATE;")) return 0;
+        m_tx_poisoned = false;
+        m_tx_config_written = false;
     } else {
+        if (m_tx_poisoned) return 0; // The transaction can only roll back now
         const std::string sp = "SAVEPOINT kiosk_tx_" + std::to_string(m_tx_depth + 1) + ";";
         if (!ExecuteSqlInternal(sp.c_str())) return 0;
     }
@@ -127,6 +134,13 @@ bool KioskDatabase::EndInternal(int depth, uint64_t epoch, bool commit) {
         return false;
     }
     if (depth == 1) {
+        if (m_tx_poisoned) {
+            // An inner level could not be undone (its ROLLBACK TO failed), so its writes are
+            // still in here: the whole transaction rolls back instead of committing them
+            LOG_MSG("KIOSK: Transaction not committed: an inner level could not be rolled back");
+            commit = false;
+        }
+        m_tx_poisoned = false;
         if (commit && ExecuteSqlInternal("COMMIT;")) return true;
         if (InTransactionInternal()) ExecuteSqlInternal("ROLLBACK;");
         if (InTransactionInternal()) {
@@ -135,9 +149,16 @@ bool KioskDatabase::EndInternal(int depth, uint64_t epoch, bool commit) {
         return false;
     }
     const std::string name = "kiosk_tx_" + std::to_string(depth);
+    // In a poisoned transaction nothing commits: report this level as not committed (it is
+    // rolled back with the outer one)
+    if (m_tx_poisoned) commit = false;
     if (commit && ExecuteSqlInternal(("RELEASE " + name + ";").c_str())) return true;
-    // ROLLBACK TO keeps the savepoint open; RELEASE then closes it (its changes already undone)
-    ExecuteSqlInternal(("ROLLBACK TO " + name + ";").c_str());
+    // ROLLBACK TO keeps the savepoint open; RELEASE then closes it (its changes already undone).
+    // If ROLLBACK TO fails, RELEASE would merge this level's writes into the enclosing one:
+    // the enclosing transaction is marked so that it can only roll back.
+    if (!ExecuteSqlInternal(("ROLLBACK TO " + name + ";").c_str())) {
+        m_tx_poisoned = true;
+    }
     ExecuteSqlInternal(("RELEASE " + name + ";").c_str());
     return false;
 }
@@ -150,14 +171,17 @@ KioskDatabase::Transaction::Transaction(KioskDatabase& db)
 
 KioskDatabase::Transaction::~Transaction() {
     if (!m_done && m_depth > 0) {
+        const bool config_written = m_db.m_tx_config_written;
         m_db.EndInternal(m_depth, m_epoch, /*commit=*/false);
-        // Calls inside it announced changes that are now undone (config included)
-        m_db.NotifyChanged(/*config_changed=*/true);
+        // Calls inside it announced changes that are now undone. The config generation moves
+        // only if kiosk_config was among them: it resets the UI's unsaved settings draft.
+        m_db.NotifyChanged(config_written);
     }
 }
 
 bool KioskDatabase::Transaction::IsActive() const {
-    return !m_done && m_depth > 0 && m_epoch == m_db.m_epoch && m_db.InTransactionInternal();
+    return !m_done && m_depth > 0 && m_epoch == m_db.m_epoch && m_db.InTransactionInternal() &&
+           !m_db.m_tx_poisoned;
 }
 
 bool KioskDatabase::Transaction::Commit() {
@@ -169,14 +193,25 @@ bool KioskDatabase::Transaction::Commit() {
         return false;
     }
     m_done = true;
+    const bool config_written = m_db.m_tx_config_written;
     const bool ok = m_db.EndInternal(m_depth, m_epoch, /*commit=*/true);
-    m_db.NotifyChanged(/*config_changed=*/true); // Either way, readers see the outcome now
+    // Either way, readers see the outcome now. UpdateConfig inside it already moved the config
+    // generation; a rollback of that write moves it again.
+    m_db.NotifyChanged(/*config_changed=*/config_written && !ok);
+    // The transaction is over (committed or rolled back): let other threads in now, not at
+    // destruction, so the caller may wait on a thread that reads the database
+    m_lock.unlock();
     return ok;
 }
 
 bool KioskDatabase::IsOpen() const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_db != nullptr;
+}
+
+bool KioskDatabase::IsWritable() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_db != nullptr && sqlite3_db_readonly(m_db, "main") == 0;
 }
 
 std::string KioskDatabase::GetActiveDatabasePath() const {
@@ -296,6 +331,8 @@ void KioskDatabase::CloseInternal() {
         m_db = nullptr;
     }
     m_tx_depth = 0;
+    m_tx_poisoned = false;
+    m_tx_config_written = false;
     ++m_epoch;
     m_active_path.clear();
     m_schema_version = 0;
@@ -607,6 +644,7 @@ bool KioskDatabase::UpdateConfig(const KioskConfigRecord& config) {
     int rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     if (rc == SQLITE_DONE) {
+        if (m_tx_depth > 0) m_tx_config_written = true; // A rollback must announce it again
         NotifyChanged(/*config_changed=*/true);
         return true;
     }

@@ -8411,9 +8411,12 @@ TEST(KioskDbTransactionTest, AnAutomaticRollbackIsReported) {
         // A plain write would commit on its own and outlive the caller's failure path
         EXPECT_FALSE(db.InsertMachine(KioskTxTestMachine("tx-stray")));
         EXPECT_FALSE(tx.Commit());
+        // Commit() ended it: a write now is a transaction of its own, and is kept
+        EXPECT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-after-failed-commit")));
     }
     EXPECT_FALSE(db.GetMachine("tx-before-poison", found));
     EXPECT_FALSE(db.GetMachine("tx-stray", found));
+    EXPECT_TRUE(db.GetMachine("tx-after-failed-commit", found));
     // The connection is usable again
     {
         KioskDatabase::Transaction tx(db);
@@ -8422,6 +8425,106 @@ TEST(KioskDbTransactionTest, AnAutomaticRollbackIsReported) {
         EXPECT_TRUE(tx.Commit());
     }
     EXPECT_TRUE(db.GetMachine("tx-after-poison", found));
+}
+
+// A transaction that wrote catalog rows only leaves the config generation alone: it resets the
+// UI's unsaved settings draft. Undoing a config write moves it.
+TEST(KioskDbTransactionTest, OnlyConfigWritesMoveTheConfigGeneration) {
+    KioskCore core;
+    KioskDatabase& db = core.Context().db;
+    ASSERT_TRUE(db.Open(":memory:"));
+    const uint64_t config_gen = db.GetConfigGeneration();
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-catalog-only")));
+        EXPECT_TRUE(tx.Commit());
+    }
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-catalog-rolled-back")));
+    }
+    EXPECT_EQ(db.GetConfigGeneration(), config_gen);
+
+    KioskConfigRecord cfg;
+    ASSERT_TRUE(db.GetConfig(cfg));
+    const std::string saved_theme = cfg.theme_name;
+    uint64_t during = 0;
+    {
+        KioskDatabase::Transaction tx(db);
+        cfg.theme_name = "tx_theme";
+        ASSERT_TRUE(db.UpdateConfig(cfg));
+        during = db.GetConfigGeneration();
+        EXPECT_GT(during, config_gen);
+    } // Rolled back: the config readers saw is gone again
+    EXPECT_GT(db.GetConfigGeneration(), during);
+    ASSERT_TRUE(db.GetConfig(cfg));
+    EXPECT_EQ(cfg.theme_name, saved_theme);
+}
+
+// Commit() releases the lock: the caller may then wait for a thread that reads the database
+TEST(KioskDbTransactionTest, CommitReleasesTheLock) {
+    KioskCore core;
+    KioskDatabase& db = core.Context().db;
+    ASSERT_TRUE(db.Open(":memory:"));
+    std::unique_ptr<KioskDatabase::Transaction> tx(new KioskDatabase::Transaction(db));
+    ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-commit-unlock")));
+    ASSERT_TRUE(tx->Commit());
+    std::atomic<bool> read_done{false};
+    std::thread reader([&db, &read_done]() {
+        MachineRecord m;
+        db.GetMachine("tx-commit-unlock", m);
+        read_done = true;
+    });
+    for (int i = 0; i < 200 && !read_done.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(read_done.load()) << "a reader waited for a committed transaction's object";
+    tx.reset(); // Lets the reader finish either way, so the join cannot hang
+    reader.join();
+}
+
+// A read-only catalog is refused before anything is deployed (Mode B's guest-disk write is not
+// undone if publication then fails)
+TEST(KioskDbTransactionTest, ImportStopsOnAReadOnlyCatalogBeforeDeploying) {
+#if !defined(_WIN32)
+    if (geteuid() == 0) {
+        GTEST_SKIP() << "root ignores file permissions: the catalog opens writable";
+    }
+#endif
+    KioskTestDbFile f("p14_readonly");
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p14_ro_import";
+    struct Cleanup {
+        std::string zip, root;
+        ~Cleanup() {
+            KioskTestRemove(zip.c_str());
+            kiosk_import::RemoveTreeRecursive(root);
+        }
+    } cleanup{base_tmp + ".zip", base_tmp + "_root"};
+    std::vector<uint8_t> fake_exe(128, 0x90);
+    fake_exe[0] = 'M'; fake_exe[1] = 'Z';
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"ROG/ROG.EXE", fake_exe, true});
+    ASSERT_TRUE(WriteSyntheticZipArchive(cleanup.zip, specs));
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path)); // Current schema, then made read-only
+    EXPECT_TRUE(db.IsWritable());
+    db.Close();
+    KioskTestReadOnlyFile read_only(f.path);
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_FALSE(db.IsFallbackInMemory());
+    EXPECT_FALSE(db.IsWritable());
+
+    IngestOptions opts;
+    opts.source_path = cleanup.zip;
+    opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
+    opts.kiosk_data_root = cleanup.root;
+    IngestResult res = ArchiveImporter::ImportArchive(db, opts);
+    EXPECT_FALSE(res.success);
+    EXPECT_NE(res.error_message.find("read-only"), std::string::npos) << res.error_message;
+    EXPECT_TRUE(res.deployed_path.empty()); // Nothing was unpacked or deployed
+    EXPECT_FALSE(kiosk_import::IsDirectory(cleanup.root + "/media_pool"));
+    db.Close(); // Before the read-only guard makes the file writable again
 }
 
 static int KioskTestRawCount(const std::string& path, const char* sql) {

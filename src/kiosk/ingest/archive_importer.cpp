@@ -96,6 +96,21 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         }
     } sandbox_guard{sandbox_dir, preserved_save_dir, preserved_overlay_dir};
 
+    // Stage 4 can do work that is not undone if publication then fails (Mode B writes into the
+    // guest disk). Refuse a catalog that would refuse the publication before any of it, and,
+    // for Mode B, one that is a temporary in-memory fallback (the game would be on the disk but
+    // its catalog entry gone at exit).
+    if (!db.IsWritable()) {
+        result.error_message = "catalog.db is read-only or not open; nothing was imported";
+        return result;
+    }
+    if (options.deploy_mode != IngestDeployMode::APPLIANCE_CONTAINER && db.IsFallbackInMemory()) {
+        result.error_message = std::string("catalog.db could not be used (") +
+                               KioskDatabase::DescribeFallback(db.GetFallbackReason()) +
+                               "); a disk import would not be kept, so nothing was imported";
+        return result;
+    }
+
     // --- Stage 1A: Detect & Unpack ---
     IngestSourceFormat fmt = DetectSourceFormat(options.source_path, options.innoextract_binary, options.should_cancel);
     if (fmt == IngestSourceFormat::UNKNOWN && options.should_cancel && options.should_cancel()) {
@@ -227,16 +242,32 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     // Until the item is published, the media files this import wrote into media_pool belong to
     // it alone: any failure below removes them again. Their catalog rows are written only with
     // the item itself (Stage 5), so the library never lists media from an unfinished import.
+    // A file the catalog lists by the time of the cleanup is kept, though: something else
+    // registered it meanwhile (the in-kiosk file picker can add any file to the media pool,
+    // ViewCarousel::AddMediaFileToPool), and deleting it would leave that row pointing at nothing.
     struct MediaPoolGuard {
+        KioskDatabase& db;
         std::vector<std::string> created_paths;
         bool committed = false;
         ~MediaPoolGuard() {
-            if (committed) return;
+            if (committed || created_paths.empty()) return;
+            // A disc is several files (a CUE, its BINs, an audio folder) and a row names only one
+            // of them: if the catalog lists any created file, keep them all
+            const std::vector<MediaPoolRecord> listed = db.GetAllMedia();
+            for (size_t i = 0; i < created_paths.size(); ++i) {
+                for (size_t m = 0; m < listed.size(); ++m) {
+                    if (KioskHost::PathIsWithin(listed[m].file_path, created_paths[i])) {
+                        LOG_MSG("KIOSK: Import cleanup keeps its media files: the catalog now lists '%s'",
+                                listed[m].file_path.c_str());
+                        return;
+                    }
+                }
+            }
             for (size_t i = created_paths.size(); i-- > 0;) {
                 RemoveTreeRecursive(created_paths[i]);
             }
         }
-    } media_guard{{}, false};
+    } media_guard{db, {}, false};
 
     std::vector<NormalizedMediaEntry> norm_media;
     if (!NormalizeMediaInSandbox(sandbox_dir, item_slug, media_pool_dir, norm_media, result.error_message,
@@ -266,6 +297,7 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         }
         media_rows.push_back(mrec);
     }
+
 
     // --- Stage 3: Inspect Payloads for Win9x PE / DOS Extenders & Score Primary Executable ---
     bool saw_win9x_pe = false;

@@ -2021,7 +2021,8 @@ bool ImageCrawler::ScanAndCatalogMachine(
         }
     }
 
-    if (tx_failed || (tx && !tx->Commit())) {
+    const bool scan_not_saved = tx_failed || (tx && !tx->Commit());
+    if (scan_not_saved) {
         // Nothing from this scan was saved: every title it would have added counts as failed
         out_summary.failed_inserts = out_summary.total_discovered - out_summary.skipped_duplicates;
         out_summary.newly_inserted = 0;
@@ -2029,9 +2030,6 @@ bool ImageCrawler::ScanAndCatalogMachine(
         out_summary.icons_extracted = 0;
         LOG_MSG("KIOSK: Scan of machine '%s' was not saved: the catalog transaction failed",
                 mach.display_name.c_str());
-        if (out_summary.failed_inserts == 0 && out_summary.failed_icon_updates == 0) {
-            out_summary.failed_inserts = 1; // Still report it: the scan's results are not in the catalog
-        }
     }
     tx.reset(); // Release the database lock before logging
 
@@ -2044,6 +2042,11 @@ bool ImageCrawler::ScanAndCatalogMachine(
             out_summary.failed_inserts,
             out_summary.icons_extracted);
 
+    if (scan_not_saved) {
+        // Whatever it had pending (titles, icon backfills, or both), none of it was saved
+        out_summary.error_message = "The scan's results could not be saved to the catalog (the database is busy, read-only or failed)";
+        return false;
+    }
     if (out_summary.failed_inserts > 0) {
         char err_buf[128];
         snprintf(err_buf, sizeof(err_buf), "Failed to save %d of %d discovered title(s)",
