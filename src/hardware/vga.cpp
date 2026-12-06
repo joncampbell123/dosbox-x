@@ -222,6 +222,7 @@ bool vga_sierra_lock_565 = false;
 bool tseng_extension_key = true;
 std::string tseng_et4000_clocks = "auto";
 extern std::string ati_eeprom_file;
+extern bool ati_8514ultra;
 extern bool mach8_512k;
 extern bool mach8_bus8;
 bool vga_fill_inactive_ram = false;
@@ -371,6 +372,12 @@ enum VGAModes VGA_DOSBoxIG_FmtToVGA(void) {
 	return M_ERROR;
 }
 
+/* ATI 8514/Ultra next to the VGA: while the monitor shows it, the mode the VGA registers select, for CPU access to the VGA
+ * memory (VGA_CPUAccessMode) */
+VGAModes vga_mode_behind_8514 = M_TEXT;
+
+bool Mach8_DisplayActive(void);
+
 void VGA_DetermineMode(void) {
 	if (vga.dosboxig.svga)
 		VGA_SetMode(VGA_DOSBoxIG_FmtToVGA());
@@ -378,6 +385,14 @@ void VGA_DetermineMode(void) {
 		svga.determine_mode();
 	else
 		VGA_DetermineMode_StandardVGA();
+
+	/* ATI 8514/Ultra: the picture is its own, 8 bits per pixel from its memory (vga_mach8.cpp). The VGA's mode is kept
+	 * for CPU access, the VGA memory is still there behind it. */
+	if (ati_8514ultra && Mach8_DisplayActive()) {
+		vga_mode_behind_8514 = vga.mode;
+		VGA_SetMode(M_LIN8);
+		VGA_SetupHandlers();
+	}
 }
 
 void VGA_StartResize(Bitu delay /*=50*/) {

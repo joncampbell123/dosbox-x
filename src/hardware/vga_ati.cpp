@@ -499,7 +499,9 @@ static VGAModes ATI_RegisterMode(void) {
 /* Mode for CPU access to the VGA memory. While the monitor shows the Mach8, vga.mode is the mode of that picture, but the
  * VGA memory is still there behind it: Windows drivers save and restore the screen of a DOS program that way. */
 VGAModes VGA_CPUAccessMode(void) {
-	return Mach8_DisplayActive() ? ATI_RegisterMode() : vga.mode;
+	extern VGAModes vga_mode_behind_8514;
+	if (!Mach8_DisplayActive()) return vga.mode;
+	return (svgaCard == SVGA_ATI) ? ATI_RegisterMode() : vga_mode_behind_8514/*the 8514/Ultra, vga.cpp*/;
 }
 
 void DetermineMode_ATI(void) {
@@ -1225,6 +1227,24 @@ RealPt ATI_GetModeTable(Bitu mode) {
 
 /*----------------------------------------------------------------------------------------------------*/
 
+/* the same setup as VINSTALL's in the Graphics Ultra's layout, the built-in timings for the Mach8 */
+static void ATI_EEPROM_Mach8Defaults(void) {
+	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0x0000;
+	ati_state.eeprom.data[0] = 0x0008;
+	ati_state.eeprom.data[1] = 0x5000;
+	ati_state.eeprom.data[2] = 0x0910;
+}
+
+/* ATI 8514/Ultra next to a VGA from another maker: the EEPROM is on the 8514/Ultra, reached through 7AEEh and 62EEh only.
+ * The Graphics Ultra's defaults; what ATI's INSTALL for the 8514/Ultra puts there is not known. */
+void ATI_8514Ultra_EEPROMInit(void) {
+	memset(&ati_state.eeprom,0,sizeof(ati_state.eeprom));
+	for (unsigned int i=0;i < 128;i++) ati_state.eeprom.data[i] = 0xFFFF;
+	ATI_EEPROM_Mach8Defaults();
+	ATI_EEPROM_Load();
+	ATI_EEPROM_Reset();
+}
+
 static void ATI_InitState(void) {
 	memset(&ati_state,0,sizeof(ati_state));
 	ati_state.ext_port = 0x1CE;
@@ -1239,11 +1259,7 @@ static void ATI_InitState(void) {
 		ati_state.eeprom.data[4/*BIOS word 2*/] = 0x1900;
 	}
 	else if (atiCard == ATI_Mach8) {
-		/* the same setup in the Graphics Ultra's layout, the built-in timings for the Mach8 */
-		for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0x0000;
-		ati_state.eeprom.data[0] = 0x0008;
-		ati_state.eeprom.data[1] = 0x5000;
-		ati_state.eeprom.data[2] = 0x0910;
+		ATI_EEPROM_Mach8Defaults();
 	}
 	else if (atiCard == ATI_Mach32) {
 		/* the Mach32 layout (see above), set up as DOSBox-X's own Mach32 POST does: VGA color with 8x16 text, monitor

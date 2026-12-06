@@ -304,6 +304,8 @@ Bitu                VGA_BIOS_Size_override = 0;
 Bitu                VGA_BIOS_SEG = 0xC000;
 Bitu                VGA_BIOS_SEG_END = 0xC800;
 Bitu                VGA_BIOS_Size = 0x8000;
+bool                ati_8514ultra = false;       // "ati 8514 ultra": an ATI 8514/Ultra next to the VGA (vga_mach8.cpp)
+Bitu                ati_8514ultra_rom = 0;       // offset of its ROM from C0000h
 bool                VGA_BIOS_use_rom = false; // load VGA BIOS from a ROM file rather than make our own
 std::string         VGA_BIOS_rom;
 
@@ -954,6 +956,17 @@ void Init_VGABIOS() {
     VGA_BIOS_use_rom = video_section->Get_bool("vga bios use rom image");
     VGA_BIOS_rom = video_section->Get_string("vga bios rom image");
 
+    /* ATI 8514/Ultra: the Mach8 alone on a board of its own, next to a VGA from another maker */
+    ati_8514ultra = false;
+    ati_8514ultra_rom = 0;
+    if (video_section->Get_bool("ati 8514 ultra")) {
+        if (machine == MCH_VGA && (svgaCard == SVGA_None || svgaCard == SVGA_TsengET3K || svgaCard == SVGA_TsengET4K ||
+            svgaCard == SVGA_ParadisePVGA1A))
+            ati_8514ultra = true;
+        else
+            LOG_MSG("ATI 8514/Ultra: needs machine=vgaonly, svga_et3000, svga_et4000 or svga_paradise, not added");
+    }
+
     if (VGA_BIOS_rom.empty()) {
         if (IS_VGA_ARCH) {
             if (svgaCard == SVGA_TsengET4K) {
@@ -1089,6 +1102,20 @@ void Init_VGABIOS() {
         else
             VGA_BIOS_Size = 0;
     }
+    /* The 8514/Ultra ROM (4KB, int10_memory.cpp) goes into the space of the VGA BIOS, so that it is not taken for UMBs or the
+     * DOS private area. With DOSBox-X's own VGA BIOS: 32KB as on the Graphics Ultra (ATI's Windows driver needs B8000h-C7FFFh
+     * free of UMBs, see above), the ROM 8KB below the end. With a VGA BIOS image: right after it. */
+    if (ati_8514ultra) {
+        if (rom_sz == 0) {
+            if (VGA_BIOS_Size < 0x8000) VGA_BIOS_Size = 0x8000;
+            ati_8514ultra_rom = (VGA_BIOS_Size - 0x2000) & ~(Bitu)0x7FF;
+        }
+        else {
+            ati_8514ultra_rom = (VGA_BIOS_Size + 0xFFF) & ~(Bitu)0xFFF;
+            VGA_BIOS_Size = ati_8514ultra_rom + 0x1000;
+        }
+    }
+
     VGA_BIOS_SEG = 0xC000;
     VGA_BIOS_SEG_END = (VGA_BIOS_SEG + (VGA_BIOS_Size >> 4));
 
@@ -2943,15 +2970,22 @@ void DOSBOX_SetupConfigSections(void) {
     const char *mach8_memsizes[] = { "512", "1024", nullptr };
     Pstring = secprop->Add_string("ati mach8 memory size",Property::Changeable::OnlyAtStart,"1024");
     Pstring->Set_values(mach8_memsizes);
-    Pstring->Set_help("machine=svga_ati_mach8: memory of the Mach8 itself in KB, the VGA on the card has its own (vmemsize).\n"
+    Pstring->Set_help("machine=svga_ati_mach8 and the ATI 8514/Ultra: memory of the Mach8 itself in KB, the VGA on the card has its own (vmemsize).\n"
             "With 512 the 8514/A has 16 colors at 1024x768, with 1024 it has 256 colors.");
 
     const char *mach8_buswidths[] = { "16", "8", nullptr };
     Pstring = secprop->Add_string("ati mach8 bus width",Property::Changeable::OnlyAtStart,"16");
     Pstring->Set_values(mach8_buswidths);
-    Pstring->Set_help("machine=svga_ati_mach8: the bus the Mach8 reports in CONFIG_STATUS_1 (12EEh bit 1). With 8 the setup\n"
+    Pstring->Set_help("machine=svga_ati_mach8 and the ATI 8514/Ultra: the bus the Mach8 reports in CONFIG_STATUS_1 (12EEh bit 1). With 8 the setup\n"
             "EEPROM is reached through bits 0, 1, 2 and 7 of 7AEEh instead of bits 12-15, as the 8514/Ultra ROM does it\n"
             "on an 8-bit bus. I/O to the card works the same with both.");
+
+    Pbool = secprop->Add_bool("ati 8514 ultra",Property::Changeable::OnlyAtStart,false);
+    Pbool->Set_help("Add an ATI 8514/Ultra: the Mach8 8514/A compatible accelerator on a board of its own, with its own memory and\n"
+            "DAC, next to the VGA of machine=vgaonly, svga_et3000, svga_et4000 or svga_paradise. The monitor shows the VGA\n"
+            "through the passthrough cable or the 8514/Ultra. Its ROM (Load Shadow Set and Set Mode, as on the Graphics Ultra)\n"
+            "is placed after the VGA BIOS, SCRATCH_PAD_0 (52EEh) tells programs where. \"ati mach8 memory size\",\n"
+            "\"ati mach8 bus width\" and \"ati eeprom file\" apply to it.");
 
     const char *mach32_chips[] = { "68800-3", "68800-6", nullptr };
     Pstring = secprop->Add_string("ati mach32 chip",Property::Changeable::OnlyAtStart,"68800-3");
@@ -2965,7 +2999,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_path("ati eeprom file",Property::Changeable::OnlyAtStart,"");
     Pstring->Set_help("ATI VGA Wonder: file that holds the contents of the card's setup EEPROM (93C46, 128 bytes; on the\n"
-            "Mach32 a 93C56, 256 bytes), so the settings ATI's VINSTALL or VSETUP saves are kept, like on the real card.\n"
+            "Mach32 a 93C56, 256 bytes; also the one of the 8514/Ultra), so the settings ATI's VINSTALL or VSETUP saves are kept, like on the real card.\n"
             "Created on the first write.\n"
             "Empty (default): the EEPROM starts with built-in contents each time and changes are not kept.");
 

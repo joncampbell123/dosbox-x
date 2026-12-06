@@ -123,6 +123,15 @@ static std::vector<uint8_t> mach8_mem;
 static bool mach8_present = false;
 static Mach8EngineRegs m8r; /* registers of the 8514 engine in vga_xga.cpp */
 static bool mach32 = false; /* ATI Mach32: memory shared with the VGA, see Mach8_Mem() */
+extern bool ati_8514ultra; /* "ati 8514 ultra": the Mach8 on a board of its own, next to another VGA (dosbox.cpp) */
+
+/* ATI 8514/Ultra: the DAC that the monitor does not show (Mach8_UltraSwapDAC) */
+struct Mach8UltraDAC {
+	uint8_t pel_mask,pel_index,state,write_index,read_index;
+	RGBEntry rgb[256];
+};
+static Mach8UltraDAC mach8_ultra_dac;
+static bool mach8_ultra_dac_shown = false; /* vga.dac is the 8514/Ultra's */
 
 /* "ati mach32 chip" = 68800-6: the later Mach32 chip, Mach32 register guide appendix G. CHIP_ID, memory mapped registers
  * (LOCAL_CNTL bit 5), separate drawing and display pixel sizes (EXT_GE_CONFIG bits 11 and 15), separate blit source pitch
@@ -207,6 +216,7 @@ void XGA_Mach8EndHostData(void);
 void XGA_Mach8CancelHostData(void);
 void XGA_SetMemory(uint8_t *base,uint32_t size);
 void VGA_DAC_UpdateColorPalette();
+void VGA_DAC_UpdateColor(Bitu index);
 
 bool Mach8_Present(void) {
 	return mach8_present;
@@ -499,8 +509,11 @@ bool Mach32_Compare16(unsigned int dst,unsigned int cmp,unsigned int wm) {
 	return true;
 }
 
+static void Mach8_UltraSyncDAC(void);
+
 static void Mach8_DisplayChanged(bool passthrough_changed) {
 	if (passthrough_changed) {
+		Mach8_UltraSyncDAC();
 		VGA_DetermineMode();
 		VGA_DAC_UpdateColorPalette(); /* the 8514 bypasses the VGA attribute controller */
 	}
@@ -1009,9 +1022,15 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 					    * (86Box returns its MEM_BNDRY latch, 0 on the Mach8) */
 		case 0x12EE: /* CONFIG_STATUS_1 */
 			r = 0x01u/*clock chip*/ | (mach8_bus8 ? 0u : 0x02u)/*16-bit bus*/ | (mach8_512k ? 0u : (1u << 5u))/*1MB*/ | 0x80u/*ROM enabled*/;
+			/* 8514/Ultra: EEPROM_ENA (its own EEPROM, ATI's INSTALL for it reports "EEPROM is disabled" without it) and
+			 * ROM_LOCATION, the ROM in 2KB steps from C000h (WHATVGA) */
+			if (ati_8514ultra) {
+				extern Bitu ati_8514ultra_rom;
+				r |= 0x08u | (uint16_t)(((ati_8514ultra_rom >> 11u) & 0x7Fu) << 9u);
+			}
 			break;
-		case 0x16EE: /* CONFIG_STATUS_2 */
-			r = 0x01u/*shares the clock with the VGA*/ | 0x08u/*write per bit*/;
+		case 0x16EE: /* CONFIG_STATUS_2: SHARE_CLOCK (the clock of the VGA on the Graphics Ultra), write per bit */
+			r = (ati_8514ultra ? 0x00u : 0x01u) | 0x08u;
 			break;
 		case 0x9AEE: r = (1u << mach8.fifo_count) - 1u; break; /* EXT_FIFO_STATUS: empty, except in the FIFO test */
 		case 0x32EE: r = mach8.local_cntl; break;
@@ -1915,6 +1934,79 @@ static void Mach8_VGADACWrite(Bitu port,Bitu val,Bitu iolen) {
 	}
 }
 
+/* ATI 8514/Ultra next to another VGA: two DACs, the VGA's (3C6h-3C9h) and its own (02EAh-02EDh), and the monitor shows one
+ * of them. vga.dac holds the one shown, so that the VGA DAC code makes the colors of the picture; the other one waits in
+ * mach8_ultra_dac. Port access to the DAC not shown swaps it in for the access, and the color it sent to the picture is
+ * made again from the one shown. */
+static void Mach8_UltraSwapDAC(void) {
+	std::swap(vga.dac.pel_mask,mach8_ultra_dac.pel_mask);
+	std::swap(vga.dac.pel_index,mach8_ultra_dac.pel_index);
+	std::swap(vga.dac.state,mach8_ultra_dac.state);
+	std::swap(vga.dac.write_index,mach8_ultra_dac.write_index);
+	std::swap(vga.dac.read_index,mach8_ultra_dac.read_index);
+	for (unsigned int i=0;i < 256u;i++) std::swap(vga.dac.rgb[i],mach8_ultra_dac.rgb[i]);
+}
+
+/* the display switched (passthrough): the DAC of the picture into vga.dac */
+static void Mach8_UltraSyncDAC(void) {
+	if (!ati_8514ultra || Mach8_DisplayActive() == mach8_ultra_dac_shown) return;
+	Mach8_UltraSwapDAC();
+	mach8_ultra_dac_shown = !mach8_ultra_dac_shown;
+	VGA_DAC_UpdateColorPalette();
+}
+
+static void Mach8_UltraDACAccess(bool ultra,Bitu port,Bitu val,bool write,Bitu &r) {
+	const bool swap = ultra != mach8_ultra_dac_shown;
+	if (swap) Mach8_UltraSwapDAC();
+	const uint8_t idx = vga.dac.write_index;
+	if (write) {
+		switch (port & 3u) {
+			case 2: write_p3c6(0x3C6,val,1); break;
+			case 3: write_p3c7(0x3C7,val,1); break;
+			case 0: write_p3c8(0x3C8,val,1); break;
+			case 1: write_p3c9(0x3C9,val,1); break;
+		}
+	}
+	else {
+		switch (port & 3u) {
+			case 2: r = read_p3c6(0x3C6,1); break;
+			case 3: r = read_p3c7(0x3C7,1); break;
+			case 0: r = read_p3c8(0x3C8,1); break;
+			case 1: r = read_p3c9(0x3C9,1); break;
+		}
+	}
+	if (swap) {
+		Mach8_UltraSwapDAC();
+		if (write && (port & 3u) == 1u) VGA_DAC_UpdateColor(idx);
+	}
+}
+
+static void Mach8_UltraDACWrite(Bitu port,Bitu val,Bitu iolen) {
+	(void)iolen;
+	Bitu r = 0;
+	Mach8_UltraDACAccess(true,port,val & 0xFFu,true,r);
+}
+
+static Bitu Mach8_UltraDACRead(Bitu port,Bitu iolen) {
+	(void)iolen;
+	Bitu r = 0xFF;
+	Mach8_UltraDACAccess(true,port,0,false,r);
+	return r;
+}
+
+static void Mach8_UltraVGADACWrite(Bitu port,Bitu val,Bitu iolen) {
+	(void)iolen;
+	Bitu r = 0;
+	Mach8_UltraDACAccess(false,port,val & 0xFFu,true,r);
+}
+
+static Bitu Mach8_UltraVGADACRead(Bitu port,Bitu iolen) {
+	(void)iolen;
+	Bitu r = 0xFF;
+	Mach8_UltraDACAccess(false,port,0,false,r);
+	return r;
+}
+
 /*----------------------------------------------------------------------------------------------------*/
 /* Mach32 ROM BIOS services (Mach32 register guide, appendix B), far calls to the ROM at offsets 64h, 68h, 6Ch and 70h.
  * ATI's Windows 3.1 driver (31MACH.DRV) calls them from 16-bit protected mode with a code selector for the ROM and
@@ -2442,8 +2534,8 @@ static const uint16_t mach32_ports_r[] = {
 };
 
 void Mach8_Setup(void) {
-	mach8_present = (svgaCard == SVGA_ATI && (atiCard == ATI_Mach8 || atiCard == ATI_Mach32));
-	mach32 = mach8_present && atiCard == ATI_Mach32;
+	mach8_present = (svgaCard == SVGA_ATI && (atiCard == ATI_Mach8 || atiCard == ATI_Mach32)) || ati_8514ultra;
+	mach32 = svgaCard == SVGA_ATI && atiCard == ATI_Mach32;
 	if (!mach32) mach32_chip6 = false;
 	if (!mach8_present) return;
 
@@ -2491,13 +2583,31 @@ void Mach8_Setup(void) {
 		IO_RegisterReadHandler(0x22EE,&Mach8_Read,IO_MB | IO_MW);
 		IO_RegisterReadHandler(0x22EF,&Mach8_ReadHi,IO_MB);
 	}
-	for (Bitu p=0x2EA;p <= 0x2ED;p++) {
-		IO_RegisterWriteHandler(p,&Mach8_DACWrite,IO_MB);
-		IO_RegisterReadHandler(p,&Mach8_DACRead,IO_MB);
+	if (ati_8514ultra) {
+		/* its own DAC (see Mach8_UltraSwapDAC) and EEPROM */
+		memset(&mach8_ultra_dac,0,sizeof(mach8_ultra_dac));
+		mach8_ultra_dac.pel_mask = 0xFF;
+		mach8_ultra_dac_shown = false;
+		for (Bitu p=0x2EA;p <= 0x2ED;p++) {
+			IO_RegisterWriteHandler(p,&Mach8_UltraDACWrite,IO_MB);
+			IO_RegisterReadHandler(p,&Mach8_UltraDACRead,IO_MB);
+		}
+		for (Bitu p=0x3C6;p <= 0x3C9;p++) {
+			IO_RegisterWriteHandler(p,&Mach8_UltraVGADACWrite,IO_MB);
+			IO_RegisterReadHandler(p,&Mach8_UltraVGADACRead,IO_MB);
+		}
+		extern void ATI_8514Ultra_EEPROMInit(void);
+		ATI_8514Ultra_EEPROMInit();
 	}
+	else {
+		for (Bitu p=0x2EA;p <= 0x2ED;p++) {
+			IO_RegisterWriteHandler(p,&Mach8_DACWrite,IO_MB);
+			IO_RegisterReadHandler(p,&Mach8_DACRead,IO_MB);
+		}
 
-	for (Bitu p=0x3C6;p <= 0x3C9;p++)
-		IO_RegisterWriteHandler(p,&Mach8_VGADACWrite,IO_MB);
+		for (Bitu p=0x3C6;p <= 0x3C9;p++)
+			IO_RegisterWriteHandler(p,&Mach8_VGADACWrite,IO_MB);
+	}
 
 	XGA_Register8514EnginePorts();
 
@@ -2589,6 +2699,10 @@ void POD_Save_VGA_Mach8( std::ostream& stream )
 	WRITE_POD( &m8op, m8op );
 	Mach8_SaveReadback(stream,m8_readback,m8_readback_pos);
 	XGA_SaveMach8State(stream);
+	if (ati_8514ultra) {
+		WRITE_POD( &mach8_ultra_dac, mach8_ultra_dac );
+		WRITE_POD( &mach8_ultra_dac_shown, mach8_ultra_dac_shown );
+	}
 }
 
 void POD_Load_VGA_Mach8( std::istream& stream )
@@ -2600,6 +2714,10 @@ void POD_Load_VGA_Mach8( std::istream& stream )
 	if (!stream) memset(&m8op,0,sizeof(m8op));
 	Mach8_LoadReadback(stream,m8_readback,m8_readback_pos);
 	XGA_LoadMach8State(stream);
+	if (ati_8514ultra) {
+		READ_POD( &mach8_ultra_dac, mach8_ultra_dac );
+		READ_POD( &mach8_ultra_dac_shown, mach8_ultra_dac_shown );
+	}
 	Mach8_UpdateEngine();
 	if (mach32) {
 		VGA_StartUpdateLFB();

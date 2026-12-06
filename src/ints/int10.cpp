@@ -2051,6 +2051,12 @@ void INT10_Startup(Section *sec) {
 		CALLBACK_Setup(cb,&INT10_Tseng6845_SystemBIOS,CB_IRET,base,"Tseng 6845 system BIOS INT 10h");
 	}
 
+        /* ATI 8514/Ultra: its ROM in the space after the VGA BIOS, and its POST (int10_memory.cpp) */
+        {
+            extern void INT10_8514Ultra_ROM(void);
+            INT10_8514Ultra_ROM();
+        }
+
         /* NTS: Uh, this does seem bass-ackwards... INT 10h making the VGA BIOS appear. Can we refactor this a bit? */
         if (VGA_BIOS_Size > 0) {
             LOG(LOG_MISC,LOG_DEBUG)("VGA BIOS occupies segment 0x%04x-0x%04x",(int)VGA_BIOS_SEG,(int)VGA_BIOS_SEG_END-1);

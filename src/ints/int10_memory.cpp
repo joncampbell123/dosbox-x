@@ -302,6 +302,45 @@ static void INT10_Mach8_POST(void) {
 	IO_WriteW(0x22E8,0x0020);
 }
 
+/* ATI 8514/Ultra ("ati 8514 ultra"): its own ROM, 4KB at C0000h + ati_8514ultra_rom (dosbox.cpp places it), with the ROM
+ * services at 64h and 68h of the Graphics Ultra (above). ATI's ROM (P/N 113-01113-140, 1991) has 01h, "761295520" and "40"
+ * at 30h-41h and the same entries; it pages more code in at offset 800h with port 46E8h, which is not needed here.
+ * The POST is done here: the registers as above, and 52EEh (ROM_ADDR_1 on the Mach8) bits 0-6 = where the ROM is, segment
+ * C000h + n * 80h (the Mach32 register guide, BIOS interface), with bit 7 set. ATI's RADICAL driver (MACHW3.DRV) looks
+ * for " 761295520" in the first 60h bytes of that ROM; without it (an 8514/Ultra, whose ROM has the 01h) it wants bit 7,
+ * or it stops with "MACHW3-21: The ATI Mach8 (8514 Ultra) ROM BIOS cannot be accessed". ATI's ROM writes the next 2KB
+ * block with bit 15 to the high byte while it pages code in, when bit 7 is set. So bit 7 means the ROM of the board,
+ * bits 8-15 the paged window; an inference from the two programs. */
+void INT10_8514Ultra_ROM(void) {
+	extern bool ati_8514ultra;
+	extern Bitu ati_8514ultra_rom;
+	if (!ati_8514ultra || ati_8514ultra_rom == 0) return;
+	if (!VGA_BIOS_use_rom && int10.rom.used > ati_8514ultra_rom)
+		E_Exit("8514/Ultra ROM: the VGA BIOS uses %u bytes, more than %u",(unsigned int)int10.rom.used,(unsigned int)ati_8514ultra_rom);
+
+	const PhysPt base = (PhysPt)(0xC0000u + ati_8514ultra_rom);
+	const unsigned int code = 0x80u;
+	for (unsigned int i=0;i < 0x1000u;i++) phys_writeb(base+i,0x00);
+	phys_writeb(base+0x00,0x55);
+	phys_writeb(base+0x01,0xAA);
+	phys_writeb(base+0x02,0x1000u / 512u);
+	phys_writeb(base+0x03,0xCB); /* init: RETF */
+	phys_writeb(base+0x30,0x01);
+	phys_writes(base+0x31,"761295520",9);
+	phys_writes(base+0x40,"40",2);
+	for (size_t j=0;j < sizeof(mach8_rom_code);j++) phys_writeb(base+code+(PhysPt)j,mach8_rom_code[j]);
+	phys_writeb(base+0x64,0xE9); phys_writew(base+0x65,(uint16_t)(code+3u-0x67u)); /* Load Shadow Set */
+	phys_writeb(base+0x68,0xE9); phys_writew(base+0x69,(uint16_t)(code-0x6Bu));    /* Set Mode */
+	phys_writew(base+0x6C,0xCBF9); /* STC, RETF as in ATI's ROM */
+	phys_writew(base+0x70,0xCBF9);
+	uint8_t sum = 0;
+	for (unsigned int i=0;i < 0xFFFu;i++) sum = (uint8_t)(sum + phys_readb(base+i));
+	phys_writeb(base+0xFFF,(uint8_t)(0x100u - sum));
+
+	INT10_Mach8_POST();
+	IO_WriteW(0x52EE,(uint16_t)(0x80u | (ati_8514ultra_rom >> 11u)));
+}
+
 void INT10_SetupRomMemory(void) {
 	/* if no space allocated for video BIOS (such as machine=cga) then return immediately */
 	if (VGA_BIOS_Size == 0) {

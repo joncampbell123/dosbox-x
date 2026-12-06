@@ -346,6 +346,7 @@ static uint8_t xga_mono_pattern = 0;
 
 void Mach8_MemCntlWritten(uint16_t v); /* vga_mach8.cpp */
 void Mach8_CmdWritten(uint16_t v); /* vga_mach8.cpp */
+bool Mach8_Present(void); /* vga_mach8.cpp */
 
 void XGA_Write_Multifunc(Bitu val, Bitu len) {
     (void)len;//UNUSED
@@ -2157,7 +2158,7 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 
 	/* 8514/A read commands (8bpp, Mach32 4 and 16 bpp): pixels to the CPU. The S3 has them as well. */
 	if ((val & 0x100u) && !(val & 1u) && (((val >> 13u) & 7u) == 1u || ((val >> 13u) & 7u) == 2u || ((val >> 13u) & 7u) == 5u) &&
-		XGA_ReadbackDepth() && svgaCard == SVGA_ATI/*only tested with the Mach8 so far*/) {
+		XGA_ReadbackDepth() && Mach8_Present()/*only tested with the Mach8 so far*/) {
 		xga.curcommand = val;
 		xga.waitcmd.wait = false;
 		XGA_StartReadback(val);
@@ -3837,7 +3838,7 @@ void XGA_Write(Bitu port, Bitu val, Bitu len) {
 			xga.MAPcount = val&0x0fff;
 			break;
 		case 0x9ae8:
-			if (svgaCard == SVGA_ATI) Mach8_CmdWritten((uint16_t)val);
+			if (Mach8_Present()) Mach8_CmdWritten((uint16_t)val);
 			/* fall through */
 		case 0x8118: // Trio64V+ packed MMIO
 			XGA_DrawCmd(val, len);
@@ -4320,8 +4321,9 @@ void VGA_SetupXGA(void) {
 	xga_mem_base = NULL;
 	xga_mem_size = 0;
 
-	/* ATI Mach8: 8514/A compatible, with its own memory */
-	if (svgaCard == SVGA_ATI) {
+	/* ATI Mach8: 8514/A compatible, with its own memory. The 8514/Ultra is one next to a VGA from another maker. */
+	extern bool ati_8514ultra;
+	if (svgaCard == SVGA_ATI || ati_8514ultra) {
 		extern void Mach8_Setup(void);
 		xga.writemask = xga.readmask = 0xFF;
 		Mach8_Setup();
