@@ -1666,10 +1666,12 @@ static void Mach8_StartBlit(bool scan,uint16_t endval) {
 	}
 
 	Mach8_BeginOp(false);
-	/* Graphics Ultra: in a blit (DEST_Y_END) the foreground source is that of FRGD_MIX if FRGD_MIX or CMD was written
-	 * after DP_CONFIG, the background and monochrome sources stay with DP_CONFIG (86Box, measured on a real card; ATI's
-	 * ULTRA.DRV writes FRGD_MIX after DP_CONFIG and still feeds host data) */
-	if (!scan && !mach32 && mach8.dp_compat) m8op.fg8514 = true;
+	/* Graphics Ultra: in a blit (DEST_Y_END) or SCAN_TO_X the foreground source is that of FRGD_MIX if FRGD_MIX or CMD
+	 * was written after DP_CONFIG, the background and monochrome sources stay with DP_CONFIG (86Box, measured on a real
+	 * card; ATI's ULTRA.DRV writes FRGD_MIX after DP_CONFIG and still feeds host data). For SCAN_TO_X with DRAW set in
+	 * DP_CONFIG this is from ATI's TEST.COM Test Sequence 1: entry 607 (DP_CONFIG 6211h, then FRGD_MIX 27h) paints
+	 * FRGD_COLOR, its signature has A5h there under the line of entry 616. */
+	if (!mach32 && mach8.dp_compat) m8op.fg8514 = true;
 
 	if (scan) {
 		mach8.scan_move = !mach8.scan_move;
