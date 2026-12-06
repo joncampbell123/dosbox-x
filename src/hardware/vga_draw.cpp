@@ -8220,6 +8220,9 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 					vdend = vbstart;
 				}
 			}
+			/* A skip that covers the whole display wrapped vdend around: a picture of 4 billion lines that
+			 * exhausted the host memory. ATI's DPMS.COM gives the Mach32 one line (V_DISP 0) for standby. */
+			if (vblank_skip >= vdend) vblank_skip = (vdend > 0u) ? (vdend - 1u) : 0u;
 			vdend -= vblank_skip;
 		}
 	}
