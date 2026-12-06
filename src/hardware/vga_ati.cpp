@@ -155,8 +155,8 @@
  * words 0Dh-75h  seven CRT parameter tables of 15 words (+0 flags, bit 8 8514 parameters, +1 and +2 the mode numbers
  *          for VGA tables, then CRT values and the overscan)
  * word 7Eh bit 14 VGA enabled, bits 13-11 memory size and 10-8 DAC type (as the Query bytes 0Bh and 0Ch)
- * word 7Fh checksum (how it is formed is not given; the BIOS does not read it): ATI's TEST.EXE checks that the low byte
- *          of the sum of all 128 words is 0 */
+ * word 7Fh checksum (the BIOS does not read it): ATI's INSTALL makes the 16-bit sum of all 128 words 0, ATI's TEST.EXE
+ *          checks the low byte of that sum */
 struct ATIEEPROM {
 	uint16_t		data[128];          /* 64 words used, 128 on the Mach32 */
 	uint16_t		shift;              /* command bits or data shifting in/out */
@@ -370,8 +370,10 @@ void ATI_Mach8EEPROM_Write(uint16_t v) {
 	if ((n | ati_state.eeprom.last) & 0x0Cu) ATI_EEPROM_Write(n);
 }
 
+/* 62EEh bit 14 (EE_DATA_IN). The EEPROM's DO pin is driven only while the chip is selected: with the interface off
+ * the bit reads 0. ATI's VGRAF waits for the whole EXT_GE_STATUS to read 0 before it draws. */
 bool ATI_Mach8EEPROM_Read(void) {
-	return ati_state.eeprom.out != 0;
+	return (ati_state.eeprom.last & 0x0Cu) == 0x0Cu && ati_state.eeprom.out != 0;
 }
 
 /*----------------------------------------------------------------------------------------------------*/
@@ -1157,8 +1159,8 @@ static void ATI_InitState(void) {
 		extern bool pcibus_enable,enable_pci_vga;
 		const uint16_t dac = (pcibus_enable && enable_pci_vga) ? 5u : 2u;
 		d[0x7E] = (uint16_t)(0x4000u | (memcode << 11u) | (dac << 8u));
-		/* checksum: ATI's TEST.EXE ("BIOS Services EEPROM Test") adds up all 128 words and wants a low byte of 0.
-		 * Here the 16-bit sum is 0, how ATI's INSTALL forms it is not known. */
+		/* checksum: the 16-bit sum of all 128 words is 0, as ATI's INSTALL 2.4 writes it. ATI's TEST.EXE ("BIOS
+		 * Services EEPROM Test") checks the low byte. */
 		uint16_t sum = 0;
 		for (unsigned int i=0;i < 0x7Fu;i++) sum = (uint16_t)(sum + d[i]);
 		d[0x7F] = (uint16_t)(0u - sum);

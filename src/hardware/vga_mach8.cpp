@@ -338,6 +338,14 @@ bool Mach8_GetTiming(Bitu &htotal,Bitu &hdend,Bitu &hbstart,Bitu &hbend,Bitu &hr
 	if (htotal < hdend + 2u) htotal = hdend + 2u;
 	if (vtotal < vdend + 2u) vtotal = vdend + 2u;
 
+	/* V_SYNC_STRT past V_TOTAL: no vertical sync (DPMS "off", ATI's DPMS.COM sets it to FFFh). DPMS waits for the
+	 * vertical retrace in 3DAh before it restores the timing, so the card still shows one there (that the VGA CRTC keeps
+	 * running behind the accelerator is an inference). Here a retrace at the end of the frame. */
+	if (vrstart >= vtotal) {
+		vrstart = vtotal - 1u;
+		vrend = vtotal;
+	}
+
 	oscclock = Mach8_PixelClock(c);
 	clock = oscclock / 8u;
 	return true;

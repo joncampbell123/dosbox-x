@@ -2410,6 +2410,12 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 }
 
 void XGA_SetDualReg(uint32_t& reg, Bitu val) {
+	/* ATI Mach8/Mach32: the colors and masks are 16-bit registers in every depth, the pixel writes use the planes of
+	 * the depth. ATI's VGRAF sets WRT_MASK to FFFFh in 8 bpp and draws in 16 bpp afterwards. */
+	if (xga_mem_base != NULL) {
+		reg = (uint16_t)val;
+		return;
+	}
 	switch(XGA_COLOR_MODE) {
 	case M_LIN4:
 		reg = (uint8_t)(val&0xf); break;
