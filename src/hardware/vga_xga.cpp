@@ -533,6 +533,7 @@ static void XGA_Mach8Point(uint8_t * const mem,const uint32_t a,const Bitu c,con
 	cur = (cur & ~(wm << sh)) | (((unsigned int)c & wm) << sh);
 	mem[a] = (uint8_t)cur;
 	if (w16) mem[a+1u] = (uint8_t)(cur >> 8u);
+	mach8_pixels_written++;
 }
 
 void XGA_DrawPoint(Bitu x, Bitu y, Bitu c) {

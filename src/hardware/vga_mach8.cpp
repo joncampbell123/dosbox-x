@@ -176,6 +176,18 @@ bool mach8_bus8 = false; /* "ati mach8 bus width" = 8 */
 uint8_t mach8_planes = 0xFF;
 uint8_t mach8_bank_shift = 0; /* 4: PLANE_SELECT = 1 in SKIP1 */
 uint8_t mach8_pixel_bytes = 1; /* bytes per pixel the engine draws: 2 in the Mach32's 16 bpp modes */
+uint32_t mach8_pixels_written = 0;
+
+/* Drawing time. The engine draws at once here, but GE_STAT GE_BUSY (bit 9) and EXT_GE_STATUS GE_ACTIVE (bit 13) stay set
+ * after an operation for as long as its pixel writes would take. ATI's TEST.EXE "Draw Speed" times a rectangle fill with
+ * the PIT until GE_BUSY clears and divides by that time: with an engine that is never busy it divided by zero and quit.
+ * The rate is an estimate, not measured on a card: 20ns for each byte written (50 Mpixels/s in 8 bpp). */
+static const double mach8_ns_per_byte = 20.0;
+static double mach8_busy_until = 0; /* PIC_FullIndex() time */
+
+static bool Mach8_EngineBusy(void) {
+	return PIC_FullIndex() < mach8_busy_until;
+}
 bool mach8_packed4 = false; /* the Mach32 engine draws 4 bpp, two pixels per byte (Mach32_Packed4Byte) */
 /* Mach32 MEM_BNDRY with MEM_BNDRY_ENA: the accelerator does not write below the boundary, host address of the boundary in
  * the memory (0 = anywhere), and the VGA not at or above it (byte offset in the memory, ~0 = anywhere) */
@@ -253,8 +265,12 @@ static uint32_t Mach8_PixelClock(const Mach8CRTC &crtc) {
  * the line counter and 1 skips bit 2, so those bits of the register do not count (the ATI BIOS sets bit 2 in some). */
 static unsigned int Mach8_VertValue(const Mach8CRTC &c,uint16_t reg) {
 	static const unsigned int modulo[8] = { 2, 4, 6, 8, 4, 8, 12, 16 };
-	const unsigned int m = modulo[((c.disp_cntl >> 1u) & 3u) | ((c.disp_cntl & 8u) ? 4u : 0u)];
-	const unsigned int yc = (c.disp_cntl >> 1u) & 3u;
+	unsigned int yc = (c.disp_cntl >> 1u) & 3u;
+	/* Y_CONTROL 0 (SKIP_1_2) is "only used in min mode" (V_DISP in the Mach32 register guide), and the 68800-6 does not
+	 * support min mode (MEM_CNTL): there it counts as 1 (SKIP_2). ATI's TEST.EXE writes DISP_CNTL 20h and 60h (display
+	 * enable and reset) and then CLOCK_SEL, which shows the primary set: 240 of the 480 lines before. */
+	if (yc == 0u && mach32_chip6) yc = 1u;
+	const unsigned int m = modulo[yc | ((c.disp_cntl & 8u) ? 4u : 0u)];
 	return (m * ((reg >> 3u) & 0x1FFu)) + (reg & (yc == 0u ? 1u : (yc == 1u ? 3u : 7u))) + 1u;
 }
 
@@ -587,6 +603,12 @@ static void Mach8_FIFORun(void) {
 
 /* an engine operation is finished */
 static void Mach8_EngineDone(void) {
+	if (mach8_pixels_written != 0) {
+		const double now = PIC_FullIndex();
+		const double start = (mach8_busy_until > now) ? mach8_busy_until : now;
+		mach8_busy_until = start + ((double)mach8_pixels_written * mach8_pixel_bytes * mach8_ns_per_byte) / 1000000.0;
+		mach8_pixels_written = 0;
+	}
 	Mach8_SetIRQStatus((uint16_t)(0x08u | (xga_inside_scissor ? 0x02u : 0x00u)));
 	xga_inside_scissor = false;
 }
@@ -969,7 +991,9 @@ static Bitu Mach8_Read(Bitu port,Bitu len) {
 		case 0x36EE: r = mach8.fifo_opt; break;
 		case 0x52EE: r = mach8.scratch[0]; break;
 		case 0x56EE: r = mach8.scratch[1]; break;
-		case 0x62EE: r = ATI_Mach8EEPROM_Read() ? 0x4000u : 0u; break; /* extended engine status: idle, bit 14: EEPROM data */
+		case 0x62EE: /* extended engine status: bit 13 GE_ACTIVE, bit 14 EEPROM data */
+			r = (ATI_Mach8EEPROM_Read() ? 0x4000u : 0u) | (Mach8_EngineBusy() ? 0x2000u : 0u);
+			break;
 		case 0x72EE: r = (uint16_t)mach8.bounds_left; break;
 		case 0x76EE: r = (uint16_t)mach8.bounds_top; break;
 		case 0x7AEE: r = (uint16_t)mach8.bounds_right; break;
@@ -1351,6 +1375,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	}
 
 	const unsigned int r = (unsigned int)XGA_GetMixResult((fg ? *m8r.foremix : *m8r.backmix) & 0x1Fu,c,dst);
+	mach8_pixels_written++;
 	if (mach8_pixel_bytes == 2u) {
 		const unsigned int v = (dst & ~wm) | (r & wm);
 		mem[a] = (uint8_t)v;
@@ -1753,7 +1778,7 @@ static void Mach8_ShortStrokeWrite(Bitu port,Bitu val,Bitu len) {
 }
 
 static Bitu Mach8_GPStatRead(Bitu port,Bitu len) {
-	const Bitu r = XGA_Read(0x9AE8,2) | (Mach8_ReadPending() ? 0x100u : 0u); /* DATA READY */
+	const Bitu r = XGA_Read(0x9AE8,2) | (Mach8_ReadPending() ? 0x100u : 0u) /* DATA READY */ | (Mach8_EngineBusy() ? 0x200u : 0u);
 	if (port & 1u) return (r >> 8u) & 0xFFu;
 	return (len == 1) ? (r & 0xFFu) : r;
 }
