@@ -817,6 +817,7 @@ typedef struct {
 	Bitu modeNo;
 	Bitu htotal;
 	Bitu vtotal;
+	int seq1;	/* set by the SVGA mode set (-1: no change): sequencer register 1 to use when the screen goes on */
 } VGA_ModeExtraData;
 
 // Vector function prototypes

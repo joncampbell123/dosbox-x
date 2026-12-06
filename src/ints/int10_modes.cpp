@@ -2725,7 +2725,9 @@ dac_text16:
 		modeData.modeNo = CurMode->mode;
 		modeData.htotal = CurMode->htotal;
 		modeData.vtotal = CurMode->vtotal;
+		modeData.seq1 = -1;
 		svga.set_video_mode(crtc_base, &modeData);
+		if (modeData.seq1 >= 0) seq_data[1] = (uint8_t)modeData.seq1;
 	}
 
 	if(IS_J3100) {
