@@ -8487,6 +8487,7 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 				}
 				else if (machine == MCH_MCGA) {
 					pix_per_char = 8;
+					vga.draw.blocks = width * 2u; /* 320 bytes a line (address_add = blocks*4), was left from the previous mode */
 					VGA_DrawLine = VGA_Draw_Xlat32_Linear_Line;
 					VGA_DrawRawLine = VGA_RawDraw_Xlat32_Linear_Line;
 					vga.tandy.draw_base = vga.mem.linear;
