@@ -2400,6 +2400,11 @@ void Mach8_Setup(void) {
 	}
 	else mach8_mem.assign(mach8_memsize,0);
 	mach8.max_waitstates = 0x00FC; /* hardware reset value */
+	/* Mach32 MISC_OPTIONS at power on: wait states on (the guide, 9-12) and MEM_SIZE_ALIAS the installed memory. The
+	 * 1992 Graphics Pro BIOS and the 32KB ISA BIOS (MACH32ISA.VBI) never write it and report this size in the Query;
+	 * with 0 they took the card for 512KB and offered 640x480 in 16 bpp at most, the others in 8 bpp. ATI's later BIOSes
+	 * and DOSBox-X's probe and write it themselves. */
+	if (mach32) mach8.fifo_opt = (uint16_t)(0x0001u | (Mach32_MemSizeCode() << 2u));
 	Mach8_ResetPitch();
 
 	for (size_t i=0;i < sizeof(mach8_ports_w)/sizeof(mach8_ports_w[0]);i++) {
