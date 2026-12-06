@@ -10044,9 +10044,9 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
                     return 0;
                 }
                 const std::string session_conf = KioskManager::GetInstance().GetSessionConfPath();
-                if (!session_conf.empty()) {
-                    control->ParseConfigFile(session_conf.c_str());
-                }
+                const bool session_conf_loaded =
+                    !session_conf.empty() && control->ParseConfigFile(session_conf.c_str());
+                KioskManager::GetInstance().OnSessionConfigLoaded(session_conf_loaded);
             }
 #endif
         }

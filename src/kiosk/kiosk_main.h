@@ -82,6 +82,10 @@ public:
     std::string GetLastSynthesizedConfig() const;
     std::string GetActiveDispatchImagePath() const;
     std::string GetSessionConfPath() const; // In the form DOSBox-X opens (KioskHost::GetEmulatorPath)
+    // DOSBox-X has tried to load the session .conf (the last step before the machine starts).
+    // A catalog item's play count goes up here, once per launch, and only when it loaded: a
+    // launch whose config DOSBox-X could not read never ran the item.
+    void OnSessionConfigLoaded(bool loaded);
     // Gathers the host facts ConfigSynthesizer needs (USB containment per caddy binding,
     // USB DOCUMENTS auto-mount) so the synthesizer itself stays free of global lookups.
     AutoexecInputs BuildAutoexecInputs(const std::vector<CaddyBindingRecord>& caddy) const;
@@ -140,6 +144,7 @@ private:
     std::string m_last_synthesized_conf;
     std::string m_active_dispatch_image_path;
     std::string m_session_conf_path;
+    std::string m_pending_play_item_id; // Counted by OnSessionConfigLoaded
     float m_watchdog_timer = 30.0f;
     bool m_initialized = false;
     std::atomic<bool> m_kiosk_active;

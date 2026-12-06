@@ -78,13 +78,109 @@ bool KioskDatabase::ExecuteSqlInternal(const char* sql) {
     return true;
 }
 
+bool KioskDatabase::InTransactionInternal() const {
+    return m_db != nullptr && sqlite3_get_autocommit(m_db) == 0;
+}
+
+bool KioskDatabase::TxLostInternal() const {
+    // A level is still open here, but SQLite has rolled the transaction back (a full disk, an
+    // I/O error, a RAISE(ROLLBACK)). A write now would commit on its own, outside the
+    // transaction its caller is in, and survive the caller's failure path. Refused until the
+    // level ends; reads still run.
+    if (m_tx_depth > 0 && !InTransactionInternal()) {
+        LOG_MSG("KIOSK: Database write refused: the enclosing transaction was rolled back");
+        return true;
+    }
+    return false;
+}
+
+int KioskDatabase::BeginInternal() {
+    if (!m_db) return 0;
+    if (m_tx_depth > 0 && !InTransactionInternal()) {
+        // SQLite rolled the outer transaction back after an error: its savepoints are gone, and
+        // a new level would run outside it. Refuse until the outer one ends.
+        return 0;
+    }
+    if (m_tx_depth == 0) {
+        // IMMEDIATE takes the write lock now, inside the busy timeout, rather than failing
+        // with SQLITE_BUSY on the first write
+        if (!ExecuteSqlInternal("BEGIN IMMEDIATE;")) return 0;
+    } else {
+        const std::string sp = "SAVEPOINT kiosk_tx_" + std::to_string(m_tx_depth + 1) + ";";
+        if (!ExecuteSqlInternal(sp.c_str())) return 0;
+    }
+    return ++m_tx_depth;
+}
+
+bool KioskDatabase::EndInternal(int depth, uint64_t epoch, bool commit) {
+    if (depth <= 0 || epoch != m_epoch) return false; // Its connection was closed: nothing to end
+    if (depth != m_tx_depth) {
+        // Ending an outer level while an inner one is still open: refused, so the caller can
+        // still end it once the inner one is gone (Transaction keeps it pending)
+        LOG_MSG("KIOSK: Transaction level %d ended while level %d is still open; ignored", depth, m_tx_depth);
+        return false;
+    }
+    --m_tx_depth;
+    if (!InTransactionInternal()) {
+        // SQLite already rolled the whole transaction back (a full disk, an I/O error, a
+        // RAISE(ROLLBACK)): nothing is left to commit or undo at this level
+        return false;
+    }
+    if (depth == 1) {
+        if (commit && ExecuteSqlInternal("COMMIT;")) return true;
+        if (InTransactionInternal()) ExecuteSqlInternal("ROLLBACK;");
+        if (InTransactionInternal()) {
+            LOG_MSG("KIOSK: ROLLBACK failed; the connection is still inside a transaction");
+        }
+        return false;
+    }
+    const std::string name = "kiosk_tx_" + std::to_string(depth);
+    if (commit && ExecuteSqlInternal(("RELEASE " + name + ";").c_str())) return true;
+    // ROLLBACK TO keeps the savepoint open; RELEASE then closes it (its changes already undone)
+    ExecuteSqlInternal(("ROLLBACK TO " + name + ";").c_str());
+    ExecuteSqlInternal(("RELEASE " + name + ";").c_str());
+    return false;
+}
+
+KioskDatabase::Transaction::Transaction(KioskDatabase& db)
+    : m_db(db), m_lock(db.m_mutex) {
+    m_epoch = m_db.m_epoch;
+    m_depth = m_db.BeginInternal();
+}
+
+KioskDatabase::Transaction::~Transaction() {
+    if (!m_done && m_depth > 0) {
+        m_db.EndInternal(m_depth, m_epoch, /*commit=*/false);
+        // Calls inside it announced changes that are now undone (config included)
+        m_db.NotifyChanged(/*config_changed=*/true);
+    }
+}
+
+bool KioskDatabase::Transaction::IsActive() const {
+    return !m_done && m_depth > 0 && m_epoch == m_db.m_epoch && m_db.InTransactionInternal();
+}
+
+bool KioskDatabase::Transaction::Commit() {
+    if (m_done || m_depth <= 0) return false;
+    if (m_epoch == m_db.m_epoch && m_depth != m_db.m_tx_depth) {
+        // An inner transaction is still open. Leave this one pending: its destructor rolls it
+        // back, so the connection is never left inside a transaction nobody will end.
+        LOG_MSG("KIOSK: Transaction::Commit called while an inner transaction is open; not committed");
+        return false;
+    }
+    m_done = true;
+    const bool ok = m_db.EndInternal(m_depth, m_epoch, /*commit=*/true);
+    m_db.NotifyChanged(/*config_changed=*/true); // Either way, readers see the outcome now
+    return ok;
+}
+
 bool KioskDatabase::IsOpen() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_db != nullptr;
 }
 
 std::string KioskDatabase::GetActiveDatabasePath() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_active_path;
 }
 
@@ -96,12 +192,12 @@ constexpr int KioskDatabase::kSchemaVersion;
 constexpr int KioskDatabase::kBusyTimeoutMs;
 
 int KioskDatabase::GetSchemaVersion() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_schema_version;
 }
 
 KioskDbFallback KioskDatabase::GetFallbackReason() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_fallback;
 }
 
@@ -118,7 +214,7 @@ const char* KioskDatabase::DescribeFallback(KioskDbFallback reason) {
 }
 
 bool KioskDatabase::Open(const std::string& db_path) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return OpenInternal(db_path);
 }
 
@@ -190,15 +286,17 @@ KioskDbFallback KioskDatabase::TryOpenInternal(const std::string& path) {
 
 void KioskDatabase::Close() {
     NotifyChanged(/*config_changed=*/true);
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     CloseInternal();
 }
 
 void KioskDatabase::CloseInternal() {
     if (m_db) {
-        sqlite3_close_v2(m_db);
+        sqlite3_close_v2(m_db); // Rolls back a transaction still open on it
         m_db = nullptr;
     }
+    m_tx_depth = 0;
+    ++m_epoch;
     m_active_path.clear();
     m_schema_version = 0;
     m_fallback = KioskDbFallback::NONE;
@@ -463,7 +561,7 @@ bool KioskDatabase::SeedDefaultData() {
 // ----------------------------------------------------------------------------
 
 bool KioskDatabase::GetConfig(KioskConfigRecord& out_config) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db) return false;
 
     const char* sql = "SELECT id, boot_timeout_sec, default_boot_action, default_target_uuid, "
@@ -489,8 +587,8 @@ bool KioskDatabase::GetConfig(KioskConfigRecord& out_config) {
 }
 
 bool KioskDatabase::UpdateConfig(const KioskConfigRecord& config) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal()) return false;
 
     const char* sql = "INSERT OR REPLACE INTO kiosk_config (id, boot_timeout_sec, default_boot_action, "
                       "default_target_uuid, overlay_hotkey, default_caddy_view, auto_mount_usb_docs, theme_name) "
@@ -520,7 +618,7 @@ bool KioskDatabase::UpdateConfig(const KioskConfigRecord& config) {
 // ----------------------------------------------------------------------------
 
 std::vector<MachineRecord> KioskDatabase::GetAllMachines() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<MachineRecord> list;
     if (!m_db) return list;
 
@@ -551,7 +649,7 @@ std::vector<MachineRecord> KioskDatabase::GetAllMachines() {
 }
 
 bool KioskDatabase::GetMachine(const std::string& id, MachineRecord& out_machine) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || id.empty()) return false;
 
     const char* sql = "SELECT id, display_name, archetype_id, archetype_tier, os_id, "
@@ -582,8 +680,8 @@ bool KioskDatabase::GetMachine(const std::string& id, MachineRecord& out_machine
 }
 
 bool KioskDatabase::InsertMachine(const MachineRecord& machine) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || machine.id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || machine.id.empty()) return false;
 
     const char* sql = "INSERT INTO machines (id, display_name, archetype_id, archetype_tier, os_id, "
                       "os_installed, boot_mode, primary_hdd_path, primary_hdd_chs, custom_conf_overrides) "
@@ -612,10 +710,12 @@ bool KioskDatabase::InsertMachineWithBindings(
     const MachineRecord& machine,
     const std::vector<CaddyBindingRecord>& bindings
 ) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || machine.id.empty()) return false;
 
-    if (!ExecuteSqlInternal("BEGIN IMMEDIATE;")) {
+    const uint64_t epoch = m_epoch;
+    const int depth = BeginInternal(); // A savepoint when called inside a Transaction
+    if (depth == 0) {
         return false;
     }
 
@@ -666,22 +766,16 @@ bool KioskDatabase::InsertMachineWithBindings(
         }
     }
 
-    if (ok) {
-        if (!ExecuteSqlInternal("COMMIT;")) {
-            ExecuteSqlInternal("ROLLBACK;");
-            return false;
-        }
+    if (EndInternal(depth, epoch, ok)) {
         NotifyChanged();
         return true;
     }
-
-    ExecuteSqlInternal("ROLLBACK;");
     return false;
 }
 
 bool KioskDatabase::UpdateMachine(const MachineRecord& machine) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || machine.id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || machine.id.empty()) return false;
 
     const char* sql = "UPDATE machines SET display_name = ?, archetype_id = ?, archetype_tier = ?, "
                       "os_id = ?, os_installed = ?, boot_mode = ?, primary_hdd_path = ?, primary_hdd_chs = ?, "
@@ -708,8 +802,8 @@ bool KioskDatabase::UpdateMachine(const MachineRecord& machine) {
 }
 
 bool KioskDatabase::DeleteMachine(const std::string& id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || id.empty()) return false;
 
     const char* sql = "DELETE FROM machines WHERE id = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -728,7 +822,7 @@ bool KioskDatabase::DeleteMachine(const std::string& id) {
 // ----------------------------------------------------------------------------
 
 std::vector<CatalogItemRecord> KioskDatabase::GetAllCatalogItems() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<CatalogItemRecord> list;
     if (!m_db) return list;
 
@@ -768,7 +862,7 @@ std::vector<CatalogItemRecord> KioskDatabase::GetAllCatalogItems() {
 }
 
 std::vector<CatalogItemRecord> KioskDatabase::GetItemsByType(const std::string& item_type) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<CatalogItemRecord> list;
     if (!m_db) return list;
 
@@ -810,7 +904,7 @@ std::vector<CatalogItemRecord> KioskDatabase::GetItemsByType(const std::string& 
 }
 
 bool KioskDatabase::GetItem(const std::string& id, CatalogItemRecord& out_item) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || id.empty()) return false;
 
     const char* sql = "SELECT id, machine_id, item_type, title, developer, release_year, "
@@ -850,7 +944,7 @@ bool KioskDatabase::GetItem(const std::string& id, CatalogItemRecord& out_item) 
 }
 
 bool KioskDatabase::GetItemsForMachine(const std::string& machine_id, std::vector<CatalogItemRecord>& out_items) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     out_items.clear();
     if (!m_db || machine_id.empty()) return false;
 
@@ -902,8 +996,8 @@ std::vector<CatalogItemRecord> KioskDatabase::GetItemsForMachine(const std::stri
 }
 
 bool KioskDatabase::InsertCatalogItem(const CatalogItemRecord& item) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || item.id.empty() || item.machine_id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || item.id.empty() || item.machine_id.empty()) return false;
 
     const char* sql = "INSERT INTO catalog_items (id, machine_id, item_type, title, developer, release_year, "
                       "source_origin, launch_mechanism, host_container_dir, guest_working_dir, guest_executable, "
@@ -938,8 +1032,8 @@ bool KioskDatabase::InsertCatalogItem(const CatalogItemRecord& item) {
 }
 
 bool KioskDatabase::UpdateCatalogItem(const CatalogItemRecord& item) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || item.id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || item.id.empty()) return false;
 
     const char* sql = "UPDATE catalog_items SET machine_id = ?, item_type = ?, title = ?, developer = ?, "
                       "release_year = ?, source_origin = ?, launch_mechanism = ?, host_container_dir = ?, "
@@ -976,8 +1070,8 @@ bool KioskDatabase::UpdateCatalogItem(const CatalogItemRecord& item) {
 }
 
 bool KioskDatabase::DeleteCatalogItem(const std::string& id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || id.empty()) return false;
 
     const char* sql = "DELETE FROM catalog_items WHERE id = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -992,8 +1086,8 @@ bool KioskDatabase::DeleteCatalogItem(const std::string& id) {
 
 
 bool KioskDatabase::IncrementPlayCount(const std::string& id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || id.empty()) return false;
 
     const char* sql = "UPDATE catalog_items SET play_count = play_count + 1, last_launched_at = CURRENT_TIMESTAMP WHERE id = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -1012,7 +1106,7 @@ bool KioskDatabase::IncrementPlayCount(const std::string& id) {
 // ----------------------------------------------------------------------------
 
 std::vector<MediaPoolRecord> KioskDatabase::GetAllMedia() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<MediaPoolRecord> list;
     if (!m_db) return list;
 
@@ -1046,7 +1140,7 @@ std::vector<MediaPoolRecord> KioskDatabase::GetAllMedia() {
 }
 
 bool KioskDatabase::GetMedia(const std::string& id, MediaPoolRecord& out_media) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || id.empty()) return false;
 
     const char* sql = "SELECT id, file_path, file_sha1, media_type, physical_style, "
@@ -1080,7 +1174,7 @@ bool KioskDatabase::GetMedia(const std::string& id, MediaPoolRecord& out_media) 
 }
 
 bool KioskDatabase::GetMediaByPath(const std::string& file_path, MediaPoolRecord& out_media) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || file_path.empty()) return false;
 
     const char* sql = "SELECT id, file_path, file_sha1, media_type, physical_style, "
@@ -1114,8 +1208,8 @@ bool KioskDatabase::GetMediaByPath(const std::string& file_path, MediaPoolRecord
 }
 
 bool KioskDatabase::InsertMedia(const MediaPoolRecord& media) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || media.id.empty() || media.file_path.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || media.id.empty() || media.file_path.empty()) return false;
 
     const char* sql = "INSERT INTO media_pool (id, file_path, file_sha1, media_type, physical_style, "
                       "volume_label, label_title, label_subtitle, label_font_style, has_redbook_audio, "
@@ -1144,8 +1238,8 @@ bool KioskDatabase::InsertMedia(const MediaPoolRecord& media) {
 }
 
 bool KioskDatabase::UpdateMedia(const MediaPoolRecord& media) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || media.id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || media.id.empty()) return false;
 
     const char* sql = "UPDATE media_pool SET file_path = ?, file_sha1 = ?, media_type = ?, "
                       "physical_style = ?, volume_label = ?, label_title = ?, label_subtitle = ?, "
@@ -1175,8 +1269,8 @@ bool KioskDatabase::UpdateMedia(const MediaPoolRecord& media) {
 }
 
 bool KioskDatabase::DeleteMedia(const std::string& id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || id.empty()) return false;
 
     const char* sql = "DELETE FROM media_pool WHERE id = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -1191,8 +1285,8 @@ bool KioskDatabase::DeleteMedia(const std::string& id) {
 
 
 bool KioskDatabase::RenameMediaGroup(const std::string& old_group, const std::string& new_group) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal()) return false;
 
     const char* sql = "UPDATE media_pool SET media_group = ? WHERE COALESCE(media_group, '') = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -1210,14 +1304,16 @@ bool KioskDatabase::RenameMediaGroup(const std::string& old_group, const std::st
 }
 
 bool KioskDatabase::AssignMediaGroupBatch(const std::vector<std::string>& media_ids, const std::string& new_group) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || media_ids.empty()) return false;
 
-    if (!ExecuteSqlInternal("BEGIN TRANSACTION;")) return false;
+    const uint64_t epoch = m_epoch;
+    const int depth = BeginInternal();
+    if (depth == 0) return false;
     const char* sql = "UPDATE media_pool SET media_group = ? WHERE id = ?;";
     sqlite3_stmt* stmt = nullptr;
     if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        ExecuteSqlInternal("ROLLBACK;");
+        EndInternal(depth, epoch, false);
         return false;
     }
 
@@ -1234,16 +1330,15 @@ bool KioskDatabase::AssignMediaGroupBatch(const std::vector<std::string>& media_
     }
     sqlite3_finalize(stmt);
 
-    if (all_ok && ExecuteSqlInternal("COMMIT;")) {
+    if (EndInternal(depth, epoch, all_ok)) {
         NotifyChanged();
         return true;
     }
-    ExecuteSqlInternal("ROLLBACK;");
     return false;
 }
 
 std::vector<MediaPoolRecord> KioskDatabase::GetRemovableUsbMedia() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<MediaPoolRecord> list;
     if (!m_db) return list;
 
@@ -1279,7 +1374,7 @@ std::vector<MediaPoolRecord> KioskDatabase::GetRemovableUsbMedia() {
 int KioskDatabase::DeleteRemovableUsbMediaByPrefix(const std::string& mount_prefix) {
     int deleted = 0;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
         if (!m_db || mount_prefix.empty()) return 0;
 
         std::vector<std::string> ids_to_delete;
@@ -1297,7 +1392,9 @@ int KioskDatabase::DeleteRemovableUsbMediaByPrefix(const std::string& mount_pref
         }
 
         if (!ids_to_delete.empty()) {
-            if (!ExecuteSqlInternal("BEGIN IMMEDIATE;")) {
+            const uint64_t epoch = m_epoch;
+            const int depth = BeginInternal();
+            if (depth == 0) {
                 return 0;
             }
             bool ok = true;
@@ -1319,12 +1416,7 @@ int KioskDatabase::DeleteRemovableUsbMediaByPrefix(const std::string& mount_pref
                 }
                 sqlite3_finalize(del);
             }
-            if (ok && ExecuteSqlInternal("COMMIT;")) {
-                deleted = pending_deleted;
-            } else {
-                ExecuteSqlInternal("ROLLBACK;");
-                deleted = 0;
-            }
+            deleted = EndInternal(depth, epoch, ok) ? pending_deleted : 0;
         }
     }
     if (deleted > 0) {
@@ -1337,7 +1429,7 @@ int KioskDatabase::PurgeStaleRemovableUsbMedia() {
     // 1. Snapshot removable USB rows under mutex
     std::vector<std::pair<std::string, std::string> > candidates;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
         if (!m_db) return 0;
 
         const char* sel_sql = "SELECT id, file_path FROM media_pool WHERE is_removable_usb = 1;";
@@ -1365,10 +1457,12 @@ int KioskDatabase::PurgeStaleRemovableUsbMedia() {
     // 3. Batch-delete stale rows in a single transaction, revalidating is_removable_usb and file_path
     int deleted = 0;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<std::recursive_mutex> lock(m_mutex);
         if (!m_db) return 0;
 
-        if (!ExecuteSqlInternal("BEGIN IMMEDIATE;")) {
+        const uint64_t epoch = m_epoch;
+        const int depth = BeginInternal();
+        if (depth == 0) {
             return 0;
         }
         bool ok = true;
@@ -1391,12 +1485,7 @@ int KioskDatabase::PurgeStaleRemovableUsbMedia() {
             }
             sqlite3_finalize(del);
         }
-        if (ok && ExecuteSqlInternal("COMMIT;")) {
-            deleted = pending_deleted;
-        } else {
-            ExecuteSqlInternal("ROLLBACK;");
-            deleted = 0;
-        }
+        deleted = EndInternal(depth, epoch, ok) ? pending_deleted : 0;
     }
     if (deleted > 0) {
         NotifyChanged();
@@ -1409,7 +1498,7 @@ int KioskDatabase::PurgeStaleRemovableUsbMedia() {
 // ----------------------------------------------------------------------------
 
 std::vector<CaddyBindingRecord> KioskDatabase::GetCaddyBindingsForMachine(const std::string& machine_id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<CaddyBindingRecord> list;
     if (!m_db || machine_id.empty()) return list;
 
@@ -1439,7 +1528,7 @@ std::vector<CaddyBindingRecord> KioskDatabase::GetCaddyBindingsForMachine(const 
 }
 
 std::vector<CaddyBindingRecord> KioskDatabase::GetCaddyBindingsForItem(const std::string& item_id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<CaddyBindingRecord> list;
     if (!m_db || item_id.empty()) return list;
 
@@ -1469,8 +1558,8 @@ std::vector<CaddyBindingRecord> KioskDatabase::GetCaddyBindingsForItem(const std
 }
 
 bool KioskDatabase::AddCaddyBinding(const CaddyBindingRecord& binding) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || binding.media_id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || binding.media_id.empty()) return false;
     if (binding.machine_id.empty() && binding.catalog_item_id.empty()) return false;
 
     const char* sql = "INSERT INTO caddy_bindings (machine_id, catalog_item_id, media_id, target_drive, slot_order) "
@@ -1491,8 +1580,8 @@ bool KioskDatabase::AddCaddyBinding(const CaddyBindingRecord& binding) {
 }
 
 bool KioskDatabase::DeleteCaddyBinding(int id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || id <= 0) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || id <= 0) return false;
 
     const char* sql = "DELETE FROM caddy_bindings WHERE id = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -1506,8 +1595,8 @@ bool KioskDatabase::DeleteCaddyBinding(int id) {
 }
 
 bool KioskDatabase::ClearCaddyBindingsForMachine(const std::string& machine_id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || machine_id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || machine_id.empty()) return false;
 
     const char* sql = "DELETE FROM caddy_bindings WHERE machine_id = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -1521,8 +1610,8 @@ bool KioskDatabase::ClearCaddyBindingsForMachine(const std::string& machine_id) 
 }
 
 bool KioskDatabase::ClearCaddyBindingsForItem(const std::string& item_id) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || item_id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || item_id.empty()) return false;
 
     const char* sql = "DELETE FROM caddy_bindings WHERE catalog_item_id = ?;";
     sqlite3_stmt* stmt = nullptr;
@@ -1540,7 +1629,7 @@ bool KioskDatabase::ClearCaddyBindingsForItem(const std::string& item_id) {
 // ----------------------------------------------------------------------------
 
 std::vector<OSDistributionRecord> KioskDatabase::GetAllOSDistributions() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     std::vector<OSDistributionRecord> list;
     if (!m_db) return list;
 
@@ -1569,7 +1658,7 @@ std::vector<OSDistributionRecord> KioskDatabase::GetAllOSDistributions() {
 }
 
 bool KioskDatabase::GetOSDistribution(const std::string& id, OSDistributionRecord& out_os) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || id.empty()) return false;
 
     const char* sql = "SELECT id, display_name, os_family, min_archetype_tier, recommended_hdd_mb, "
@@ -1598,8 +1687,8 @@ bool KioskDatabase::GetOSDistribution(const std::string& id, OSDistributionRecor
 }
 
 bool KioskDatabase::InsertOSDistribution(const OSDistributionRecord& os) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || os.id.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || os.id.empty()) return false;
 
     const char* sql = "INSERT INTO os_distributions (id, display_name, os_family, min_archetype_tier, "
                       "recommended_hdd_mb, filesystem_type, install_strategy, boot_floppy_media_id, "
@@ -1629,7 +1718,7 @@ bool KioskDatabase::InsertOSDistribution(const OSDistributionRecord& os) {
 // ----------------------------------------------------------------------------
 
 bool KioskDatabase::FindSoftwareSignature(const std::string& exec_filename, const std::string& header_crc32, SoftwareSignatureRecord& out_sig) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
     if (!m_db || exec_filename.empty() || header_crc32.empty()) return false;
 
     const char* sql = "SELECT exec_filename, file_size_bytes, header_crc32, detected_title, "
@@ -1656,8 +1745,8 @@ bool KioskDatabase::FindSoftwareSignature(const std::string& exec_filename, cons
 }
 
 bool KioskDatabase::InsertSoftwareSignature(const SoftwareSignatureRecord& sig) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_db || sig.exec_filename.empty() || sig.header_crc32.empty()) return false;
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || sig.exec_filename.empty() || sig.header_crc32.empty()) return false;
 
     const char* sql = "INSERT OR REPLACE INTO software_signatures (exec_filename, file_size_bytes, "
                       "header_crc32, detected_title, item_type, recommended_archetype) "

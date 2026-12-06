@@ -224,23 +224,19 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     }
 
     // --- Stage 2: Optical & Floppy Media Normalizer ---
-    // Until the item is published, the media this import wrote into media_pool (files and
-    // catalog rows) belongs to it alone: any failure below removes it again.
+    // Until the item is published, the media files this import wrote into media_pool belong to
+    // it alone: any failure below removes them again. Their catalog rows are written only with
+    // the item itself (Stage 5), so the library never lists media from an unfinished import.
     struct MediaPoolGuard {
-        KioskDatabase& db;
         std::vector<std::string> created_paths;
-        std::vector<std::string> registered_ids;
         bool committed = false;
         ~MediaPoolGuard() {
             if (committed) return;
-            for (size_t i = 0; i < registered_ids.size(); ++i) {
-                db.DeleteMedia(registered_ids[i]);
-            }
             for (size_t i = created_paths.size(); i-- > 0;) {
                 RemoveTreeRecursive(created_paths[i]);
             }
         }
-    } media_guard{db, {}, {}, false};
+    } media_guard{{}, false};
 
     std::vector<NormalizedMediaEntry> norm_media;
     if (!NormalizeMediaInSandbox(sandbox_dir, item_slug, media_pool_dir, norm_media, result.error_message,
@@ -248,7 +244,8 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         return result;
     }
 
-    // Register normalized media in KioskDatabase::media_pool
+    // The media_pool rows for the normalized media, inserted at publication
+    std::vector<MediaPoolRecord> media_rows;
     for (size_t i = 0; i < norm_media.size(); ++i) {
         MediaPoolRecord mrec;
         mrec.id = norm_media[i].media_pool_id;
@@ -259,12 +256,15 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         mrec.label_title = meta.title;
         mrec.label_subtitle = "Disc " + std::to_string(i + 1);
         mrec.has_redbook_audio = norm_media[i].has_redbook_audio;
-        if (!db.InsertMedia(mrec)) {
-            result.error_message = "Failed to register normalized media in catalog.db: " + mrec.file_path;
+        // Refuse a clash with an existing row now, before Stage 4 writes anything into a guest
+        // disk (Mode B is not undone if publication fails). The pool picks names by which files
+        // exist, so a stale row whose file is gone can still hold this path.
+        MediaPoolRecord clash;
+        if (db.GetMediaByPath(mrec.file_path, clash) || db.GetMedia(mrec.id, clash)) {
+            result.error_message = "Failed to register normalized media in catalog.db (already listed): " + mrec.file_path;
             return result;
         }
-        media_guard.registered_ids.push_back(mrec.id);
-        ++result.media_registered_count;
+        media_rows.push_back(mrec);
     }
 
     // --- Stage 3: Inspect Payloads for Win9x PE / DOS Extenders & Score Primary Executable ---
@@ -508,17 +508,8 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
             return result;
         }
 
-        // Find or create an INTEGRATED_DOS machine template for this archetype
-        std::string machine_id = options.target_machine_id;
-        if (machine_id.empty() && db.IsOpen()) {
-            machine_id = GetOrCreateContainerMachine(db, archetype_id, override_delta);
-            if (machine_id.empty()) {
-                result.error_message = "Failed to create INTEGRATED_DOS template machine in catalog.db";
-                return result;
-            }
-        }
-
-        item.machine_id = machine_id;
+        // The INTEGRATED_DOS machine template is found or created at publication (Stage 5)
+        item.machine_id = options.target_machine_id;
         item.launch_mechanism = LaunchMechanism::INTEGRATED_AUTOEXEC;
         item.host_container_dir = container_path;
         item.guest_working_dir = guest_work_dir;
@@ -596,32 +587,59 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         result.deployed_path = actual_guest_dir;
     }
 
-    // Helper to roll back deployed Mode A container & DB rows if final publication fails
-    // (media_guard removes the media rows and files)
-    auto rollback_publication = [&](bool delete_item_row) {
-        if (delete_item_row) {
-            db.DeleteCatalogItem(item.id);
-        }
-        if (options.deploy_mode == IngestDeployMode::APPLIANCE_CONTAINER && !item.host_container_dir.empty()) {
-            RemoveTreeRecursive(item.host_container_dir);
-        }
-    };
+    // --- Stage 5: Publication ---
+    // One transaction: the container machine (when one is created), the media rows, the item
+    // and its caddy bindings appear together or not at all. A failure leaves no orphan rows,
+    // and the UI never lists a half-published import. Everything slow (file copies, the HDD
+    // injection) is done above, so the database lock is held only for these inserts.
+    {
+        // Undoes the files deployed above if publication fails (the transaction undoes the rows;
+        // media_guard removes the media files)
+        struct ContainerGuard {
+            std::string dir;
+            bool committed = false;
+            ~ContainerGuard() {
+                if (!committed && !dir.empty()) RemoveTreeRecursive(dir);
+            }
+        } container_guard{options.deploy_mode == IngestDeployMode::APPLIANCE_CONTAINER ? item.host_container_dir : "", false};
 
-    // Persist CatalogItemRecord and CaddyBindingRecords
-    if (!db.InsertCatalogItem(item)) {
-        rollback_publication(false);
-        result.error_message = "Failed to insert imported CatalogItemRecord into catalog.db";
-        return result;
-    }
-    for (size_t i = 0; i < caddy_bindings.size(); ++i) {
-        caddy_bindings[i].machine_id.clear();
-        if (!db.AddCaddyBinding(caddy_bindings[i])) {
-            rollback_publication(true);
-            result.error_message = "Failed to persist caddy binding for imported item";
+        KioskDatabase::Transaction tx(db);
+        if (!tx.IsActive()) {
+            result.error_message = "Could not publish the import: catalog.db is busy or not open";
             return result;
         }
-        ++result.caddy_bindings_count;
+        if (options.deploy_mode == IngestDeployMode::APPLIANCE_CONTAINER && item.machine_id.empty()) {
+            item.machine_id = GetOrCreateContainerMachine(db, archetype_id, override_delta);
+            if (item.machine_id.empty()) {
+                result.error_message = "Failed to create INTEGRATED_DOS template machine in catalog.db";
+                return result;
+            }
+        }
+        for (size_t i = 0; i < media_rows.size(); ++i) {
+            if (!db.InsertMedia(media_rows[i])) {
+                result.error_message = "Failed to register normalized media in catalog.db: " + media_rows[i].file_path;
+                return result;
+            }
+        }
+        if (!db.InsertCatalogItem(item)) {
+            result.error_message = "Failed to insert imported CatalogItemRecord into catalog.db";
+            return result;
+        }
+        for (size_t i = 0; i < caddy_bindings.size(); ++i) {
+            caddy_bindings[i].machine_id.clear();
+            if (!db.AddCaddyBinding(caddy_bindings[i])) {
+                result.error_message = "Failed to persist caddy binding for imported item";
+                return result;
+            }
+        }
+        if (!tx.Commit()) {
+            result.error_message = "Failed to commit the imported item to catalog.db";
+            return result;
+        }
+        container_guard.committed = true;
     }
+    result.media_registered_count = static_cast<int>(media_rows.size());
+    result.caddy_bindings_count = static_cast<int>(caddy_bindings.size());
 
     media_guard.committed = true;
     result.success = true;

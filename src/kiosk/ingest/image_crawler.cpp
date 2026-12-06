@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <unordered_set>
@@ -1921,15 +1922,37 @@ bool ImageCrawler::ScanAndCatalogMachine(
         return -1;
     };
 
+    // Resolve every discovery's FAT cluster first: these are disk-image reads, and the catalog
+    // writes below run inside a transaction that holds the database lock
+    std::vector<uint32_t> discovered_clusters(discovered.size(), 0);
+    for (size_t i = 0; i < discovered.size(); ++i) {
+        FatDirEntry cr_fe;
+        if (vfs.FindPath(resolve_item_target_path(discovered[i].working_dir, discovered[i].executable), cr_fe) &&
+            !cr_fe.is_directory && cr_fe.first_cluster >= 2) {
+            discovered_clusters[i] = cr_fe.first_cluster;
+        }
+    }
+
+    // One transaction for the scan's writes: the library shows all of its new titles at once
+    // (never half a scan), a scan cut short by a crash or a full disk leaves nothing behind,
+    // and the file is synced once instead of once per title. A single title that fails (a
+    // constraint) is counted and skipped; the rest still commit together. It begins at the
+    // first write, so a rescan that finds nothing new never takes the write lock.
+    std::unique_ptr<KioskDatabase::Transaction> tx;
+    bool tx_failed = false; // Could not begin, or SQLite rolled it back
+    auto begin_tx = [&]() -> bool {
+        if (!tx) {
+            tx.reset(new KioskDatabase::Transaction(db));
+            if (!tx->IsActive()) tx_failed = true;
+        }
+        return !tx_failed;
+    };
+    int committed_icon_updates = 0;
+
     for (size_t i = 0; i < discovered.size(); ++i) {
         const CrawlResult& cr = discovered[i];
         std::string key = ToUpperAscii(NormalizeGuestDir(cr.working_dir) + "\\" + cr.executable);
-        uint32_t cr_cluster = 0;
-        FatDirEntry cr_fe;
-        if (vfs.FindPath(resolve_item_target_path(cr.working_dir, cr.executable), cr_fe) &&
-            !cr_fe.is_directory && cr_fe.first_cluster >= 2) {
-            cr_cluster = cr_fe.first_cluster;
-        }
+        const uint32_t cr_cluster = discovered_clusters[i];
 
         int exist_idx = find_existing_idx(key, cr_cluster);
         if (exist_idx >= 0) {
@@ -1937,11 +1960,27 @@ bool ImageCrawler::ScanAndCatalogMachine(
             // Backfill icon_cache_path if this SCANNED item previously lacked an icon
             CatalogItemRecord& ex = existing[static_cast<size_t>(exist_idx)];
             if (ex.source_origin == "SCANNED" && ex.icon_cache_path.empty() && !cr.icon_output_path.empty()) {
-                ex.icon_cache_path = cr.icon_output_path;
-                if (db.UpdateCatalogItem(ex)) {
+                if (!begin_tx()) break;
+                // Re-read the row inside the transaction and change only its icon: the snapshot
+                // above predates the scan, and the user may have changed the item since
+                // (favourite, play count, title)
+                CatalogItemRecord fresh;
+                bool updated = false;
+                if (db.GetItem(ex.id, fresh)) {
+                    if (!fresh.icon_cache_path.empty()) {
+                        ex.icon_cache_path = fresh.icon_cache_path; // Someone already set one
+                        continue;
+                    }
+                    fresh.icon_cache_path = cr.icon_output_path;
+                    updated = db.UpdateCatalogItem(fresh);
+                }
+                if (updated) {
+                    ex.icon_cache_path = cr.icon_output_path;
                     out_summary.icons_extracted++;
+                    committed_icon_updates++;
                 } else {
                     out_summary.failed_icon_updates++;
+                    if (!tx->IsActive()) { tx_failed = true; break; }
                 }
             }
             continue;
@@ -1963,6 +2002,7 @@ bool ImageCrawler::ScanAndCatalogMachine(
         rec.icon_cache_path = cr.icon_output_path;
         rec.executable_crc32 = cr.executable_crc32;
 
+        if (!begin_tx()) break;
         if (db.InsertCatalogItem(rec)) {
             out_summary.newly_inserted++;
             if (!rec.icon_cache_path.empty()) {
@@ -1975,8 +2015,25 @@ bool ImageCrawler::ScanAndCatalogMachine(
             }
         } else {
             out_summary.failed_inserts++;
+            // SQLite rolls the whole transaction back after some errors (a full disk, an I/O
+            // error). Stop there (the database refuses further writes until it ends anyway).
+            if (!tx->IsActive()) { tx_failed = true; break; }
         }
     }
+
+    if (tx_failed || (tx && !tx->Commit())) {
+        // Nothing from this scan was saved: every title it would have added counts as failed
+        out_summary.failed_inserts = out_summary.total_discovered - out_summary.skipped_duplicates;
+        out_summary.newly_inserted = 0;
+        out_summary.failed_icon_updates += committed_icon_updates;
+        out_summary.icons_extracted = 0;
+        LOG_MSG("KIOSK: Scan of machine '%s' was not saved: the catalog transaction failed",
+                mach.display_name.c_str());
+        if (out_summary.failed_inserts == 0 && out_summary.failed_icon_updates == 0) {
+            out_summary.failed_inserts = 1; // Still report it: the scan's results are not in the catalog
+        }
+    }
+    tx.reset(); // Release the database lock before logging
 
     LOG_MSG("KIOSK: Scanned machine '%s' (%s): discovered=%d, inserted=%d, duplicates=%d, failed=%d, icons=%d",
             mach.display_name.c_str(),
