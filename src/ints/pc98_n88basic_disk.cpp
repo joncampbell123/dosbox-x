@@ -313,6 +313,17 @@ struct Disk {
 			n = f;
 		}
 	}
+	/* the sectors a file uses: full clusters, the last one as its FAT entry C0h+n says */
+	unsigned int chain_sectors(unsigned int start) const {
+		unsigned int n = start,guard = 0,total = 0;
+		while (n < g->clusters && ++guard <= 256) {
+			const uint8_t f = fat[n];
+			if (f >= 0xC0) { total += (f <= 0xDF) ? std::min(f - 0xC0u,g->spc) : 0u; break; }
+			total += g->spc;
+			n = f;
+		}
+		return total;
+	}
 	void free_chain(unsigned int start) {
 		unsigned int n = start,guard = 0;
 		while (n < g->clusters && ++guard <= 256) {
@@ -463,6 +474,8 @@ static void disk_list(int drive,std::vector<DirItem> &out,unsigned int &free_cl)
 			it.name = name_text(p);
 			memcpy(it.raw,p,9);
 			it.attr = p[9];
+			it.sectors = d.chain_sectors(p[10]);
+			it.spc = d.g->spc;
 			out.push_back(it);
 		}
 	}

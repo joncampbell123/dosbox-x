@@ -552,14 +552,20 @@ static std::string read_back(unsigned int sy,unsigned int sx,unsigned int last) 
 			const uint16_t w = get_cell(r,c);
 			const uint8_t lo = (uint8_t)w,hi = (uint8_t)(w >> 8);
 			const uint8_t at = mem_readb(cell(r,c) + 0x2000);
-			if (hi == 0 || lo == 0x09 || lo == 0x0A) {
+			if (hi == 0) {
 				if (kanji) { out += "\x1BH"; kanji = false; }
-				if (hi == 0) out += (char)((at & 0x10) ? 0x20 : lo);
-				else out += (char)(lo == 0x09 ? hi : hi + 0x80);
+				out += (char)((at & 0x10) ? 0x20 : lo);
 				continue;
 			}
 			if (w & 0x8000) continue;	/* right half */
 			if (!kanji) { out += "\x1BK"; kanji = true; }
+			/* INT C1h (E800:F45A): the 1-cell ANK rows stay in kanji mode as 00xx pairs, row 09h as
+			 * is and row 0Ah (20h-5Fh) as the kana byte */
+			if (lo == 0x09 || (lo == 0x0A && hi >= 0x20 && hi <= 0x5F)) {
+				out += (char)0;
+				out += (char)(lo == 0x09 ? hi : hi + 0x80);
+				continue;
+			}
 			out += (char)(lo + 0x20);
 			out += (char)(hi & 0x7F);
 		}
@@ -569,7 +575,29 @@ static std::string read_back(unsigned int sy,unsigned int sx,unsigned int last) 
 
 bool con_edit_keys = false;
 bool con_help_keys = false;
+bool con_kinput = false;
 uint8_t con_edit_key = 0;
+
+/* the editor's error beep (E800:B65E): two short buzzer pulses from busy-wait loops */
+static void error_beep(void) {
+	for (unsigned int i=0;i < 2;i++) {
+		IO_WriteB(0x37,0x06);
+		double until = (double)PIC_FullIndex() + 6.0;
+		while (PIC_FullIndex() < until) idle();
+		IO_WriteB(0x37,0x07);
+		until = (double)PIC_FullIndex() + 6.0;
+		while (PIC_FullIndex() < until) idle();
+	}
+}
+
+/* the editing and terminating keys of the editor's tables (F320:066A, F320:069D) */
+static bool editor_key(uint8_t c) {
+	static const uint8_t keys[] = {
+		0x02,0x04,0x05,0x06,0x07,0x08,0x09,0x0B,0x12,0x15,0x18,0x7F,0x1C,0x1D,0x1E,0x1F,0x0E,
+		0x0A,0x0C,0x0D,0xFA,0xF8,0xF9
+	};
+	return memchr(keys,c,sizeof(keys)) != nullptr;
+}
 
 bool con_input_line(std::string &line,bool field) {
 	con_edit_key = 0;
@@ -577,6 +605,31 @@ bool con_input_line(std::string &line,bool field) {
 	bool insert = false;
 	if (field && sy0 > wtop()) setrowflags(sy0 - 1,(uint8_t)(rowflags(sy0 - 1) & 0x3F));
 	unsigned int fy = sy0;	/* row of the input field start; follows scrolling */
+	/* hex JIS-code entry (E800:B683): 4 hex digits give a JIS code; the count is [490] */
+	bool hex = con_kinput;
+	unsigned int hexn = 0,hexv = 0;
+
+	/* puts cell words at the cursor, inserting or overwriting */
+	auto put_words = [&](const uint16_t *w,unsigned int n,bool ins) {
+		for (unsigned int i=0;i < n;i++) {
+			if (!ins) {
+				const unsigned int oy = rw(W_CSRY);
+				write_char(w[i]);
+				if (rw(W_CSRY) == oy && rw(W_CSRX) == 0 && fy > 0 && oy == wbot()) fy--;
+				continue;
+			}
+			unsigned int y = rw(W_CSRY);
+			insert_cell(y,rw(W_CSRX),w[i]);
+			y = rw(W_CSRY);
+			unsigned int x = rw(W_CSRX) + 1;
+			if (x >= cols()) {
+				x = 0;
+				if (y >= wbot()) { scroll_up(); if (fy > 0) fy--; }
+				else y++;
+			}
+			ww(W_CSRX,(uint16_t)x); ww(W_CSRY,(uint16_t)y);
+		}
+	};
 
 	for (;;) {
 		con_set_cursor_hw();
@@ -599,6 +652,37 @@ bool con_input_line(std::string &line,bool field) {
 				return false;
 			}
 			idle();
+		}
+		if (c == 0xFA) {	/* switch hex entry; not under KINPUT or with digits pending */
+			if (con_kinput || hexn != 0) { hexn = 0; error_beep(); }
+			else hex = !hex;
+			continue;
+		}
+		if (hex && editor_key(c) && c != 0x0D && hexn != 0) { hexn = 0; error_beep(); continue; }
+		if (hex && !editor_key(c)) {
+			unsigned int d;
+			if (c >= '0' && c <= '9') d = c - '0';
+			else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+			else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+			else { hexn = 0; error_beep(); continue; }
+			hexv = ((hexv << 4) | d) & 0xFFFF;
+			if (++hexn < 4) continue;
+			hexn = 0;
+			const unsigned int j1 = hexv >> 8,j2 = hexv & 0xFF;
+			uint16_t w[2];
+			unsigned int n = 1;
+			if (j1 == 0) {
+				if (j2 >= 0x20 && j2 <= 0x7E) w[0] = (uint16_t)(0x09 | (j2 << 8));
+				else if (j2 >= 0xA1 && j2 <= 0xDF) w[0] = (uint16_t)(0x0A | ((j2 - 0x80) << 8));
+				else { error_beep(); continue; }
+			}
+			else if (j1 > 0x20 && j1 < 0x7F && j2 > 0x20 && j2 < 0x7F) {
+				w[0] = (uint16_t)((j1 - 0x20) | (j2 << 8));
+				if (j1 < 0x29 || j1 > 0x2B) { w[1] = (uint16_t)(w[0] | 0x8000); n = 2; }	/* full width */
+			}
+			else { error_beep(); continue; }
+			put_words(w,n,insert);
+			continue;
 		}
 		unsigned int x = rw(W_CSRX),y = rw(W_CSRY);
 		switch (c) {

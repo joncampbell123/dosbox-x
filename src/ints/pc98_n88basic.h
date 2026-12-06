@@ -187,6 +187,8 @@ extern uint8_t con_edit_key;
 /* direct-mode input: the HELP key always gives the HELP event, which ends the input like
  * RETURN with con_edit_key = 01h */
 extern bool con_help_keys;
+/* KINPUT (INT 97h): hex JIS-code entry is on for the whole input and the FA key cannot switch it off */
+extern bool con_kinput;
 void con_roll(bool up);
 void con_scroll_rows(bool up,unsigned int n);
 uint16_t con_cell(unsigned int row,unsigned int col);
@@ -233,6 +235,8 @@ struct DirItem {
 	std::string	name;		/* "name.ext" without padding */
 	uint8_t		raw[9];
 	uint8_t		attr = 0;
+	unsigned int	sectors = 0;	/* sectors used, from the FAT chain */
+	unsigned int	spc = 1;	/* sectors per cluster of the drive */
 };
 
 bool fs_available(void);

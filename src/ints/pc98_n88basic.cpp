@@ -109,6 +109,15 @@ static const struct { uint8_t token; char c; } operators[] = {
 	{ 0xF0,'>' }, { 0xF1,'=' }, { 0xF2,'<' }
 };
 
+/* printer and cassette work area */
+enum : uint16_t {
+	W_LWIDTH = 0x153A,	/* WIDTH LPRINT, FFh = no CR LF */
+	W_LWIDTH2 = 0x153C,
+	W_LPOS = 0x1542,	/* LPOS */
+	W_MOTOR = 0x1546,	/* cassette motor on */
+	W_LPTBUF = 0x1602	/* the byte being sent */
+};
+
 /* tokens */
 enum : uint8_t {
 	TK_AUTO = 0x80, TK_BEEP = 0x83, TK_CONSOLE = 0x84, TK_CLOSE = 0x86, TK_CONT = 0x87,
@@ -129,7 +138,8 @@ enum : uint8_t {
 	TK_LOAD = 0xB1, TK_SAVE = 0xD3, TK_MERGE = 0xB5, TK_CHAIN = 0x8B, TK_COMMON = 0x8A,
 	TK_BLOAD = 0x82, TK_BSAVE = 0x81, TK_KILL = 0xAA, TK_NAME = 0xB8, TK_FILES = 0xA0,
 	TK_OPEN = 0xBB, TK_FIELD = 0x9F, TK_LSET = 0xB2, TK_RSET = 0xCC, TK_WRITE = 0xE2,
-	TK_HELP = 0xA6, TK_COM = 0x8C, TK_DSKO = 0x97,
+	TK_HELP = 0xA6, TK_COM = 0x8C, TK_DSKO = 0x97, TK_LFILES = 0xB3, TK_COPY = 0x85, TK_MON = 0xB6,
+	TK_MOTOR = 0xB4, TK_TERM = 0xDB, TK_KINPUT = 0xE6,
 	OP_GT = 0xF0, OP_EQ = 0xF1, OP_LT = 0xF2, OP_ADD = 0xF3, OP_SUB = 0xF4, OP_MUL = 0xF5,
 	OP_DIV = 0xF6, OP_POW = 0xF7, OP_AND = 0xF8, OP_OR = 0xF9, OP_XOR = 0xFA, OP_EQV = 0xFB,
 	OP_IMP = 0xFC, OP_MOD = 0xFD, OP_IDIV = 0xFE
@@ -142,10 +152,11 @@ enum : uint8_t {
 	FN_CVS = 0x19, FN_CVD = 0x1A, FN_COS = 0x1B, FN_CHR = 0x1C, FN_ERL = 0x1E, FN_ERR = 0x1F,
 	FN_EXP = 0x20, FN_FIX = 0x22, FN_HEX = 0x24, FN_INSTR = 0x25, FN_INT = 0x26, FN_INP = 0x27,
 	FN_INKEY = 0x28, FN_LOG = 0x2A, FN_LEN = 0x2C, FN_LEFT = 0x2D, FN_MKI = 0x2F, FN_MKS = 0x30,
-	FN_MKD = 0x31, FN_OCT = 0x33, FN_POS = 0x34, FN_PEEK = 0x35, FN_RIGHT = 0x36, FN_RND = 0x37,
+	FN_MKD = 0x31, FN_OCT = 0x33, FN_POS = 0x34, FN_LPOS = 0x29, FN_PEEK = 0x35, FN_RIGHT = 0x36, FN_RND = 0x37,
 	FN_SGN = 0x39, FN_SQR = 0x3A, FN_SIN = 0x3B, FN_STR = 0x3C, FN_STRING = 0x3D, FN_SPACE = 0x3E,
 	FN_TAN = 0x3F, FN_VAL = 0x40, FN_FRE = 0x42, FN_VARPTR = 0x43, FN_INPUTS = 0x44,
-	FN_EOF = 0x21, FN_LOF = 0x2E, FN_LOC = 0x2B, FN_DSKF = 0x1D, FN_PEN = 0x03, FN_DSKI = 0x41
+	FN_EOF = 0x21, FN_LOF = 0x2E, FN_LOC = 0x2B, FN_DSKF = 0x1D, FN_PEN = 0x03, FN_DSKI = 0x41,
+	FN_FPOS = 0x23, FN_MAP = 0x32
 };
 
 static const Keyword *find_token(uint8_t token,bool function) {
@@ -1455,6 +1466,7 @@ static Value fn_point(void);
 static Value kanji_function(uint8_t fn);
 struct OpenFile;
 static Value file_function(uint8_t fn);
+static Value fn_map(void);
 static Value fn_dskf(void);
 static Value fn_dski(void);
 static OpenFile &open_file_number(int n);
@@ -1619,7 +1631,8 @@ static Value function(uint8_t fn) {
 		case FN_POINT: return fn_point();
 		case 0x45: case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C: case 0x4D:
 			return kanji_function(fn);
-		case FN_EOF: case FN_LOF: case FN_LOC: return file_function(fn);
+		case FN_EOF: case FN_LOF: case FN_LOC: case FN_FPOS: return file_function(fn);
+		case FN_MAP: return fn_map();
 		case FN_DSKF: return fn_dskf();
 		case FN_DSKI: return fn_dski();
 		case FN_VIEW: {
@@ -1628,6 +1641,7 @@ static Value function(uint8_t fn) {
 			return Value::Int((int16_t)rw((uint16_t)(0x062E + 2 * n)));
 		}
 		case FN_POS: arg_num(); return Value::Int((int16_t)rw(W_CSRX));
+		case FN_LPOS: arg_num(); return Value::Int((int16_t)rw(W_LPOS));
 		case FN_ERR: return Value::Int((int16_t)rw(W_ERR));
 		case FN_ERL: return Value::Sng((long double)rw(W_ERL));
 		case FN_FRE: {
@@ -2671,7 +2685,7 @@ static void stmt_console(void) {
 }
 
 static void stmt_width(void) {
-	if (accept(TK_LPRINT)) { eval_byte(); return; }
+	if (accept(TK_LPRINT)) { const uint8_t w = eval_byte(); ww(W_LWIDTH,w ? w : 0x100); return; }	/* 0 = 256 */
 	int c = rw(W_COLS),l = rw(W_LINES);
 	if (!at_end() && peek() != ',') c = eval_byte();
 	if (accept(',')) l = eval_byte();
@@ -3079,21 +3093,56 @@ static void stmt_mid_assign(void) {
 	set_var_in_place(r,old,s);	/* changes the string where it is, also in a FIELD buffer */
 }
 
-static void stmt_delete(void) {
-	uint16_t a = 0,b = 0xFFFF;
-	if (peek() != OP_SUB) a = parse_line_number();
-	if (accept(OP_SUB)) { if (!at_end()) b = parse_line_number(); }
-	else b = a;
+/* the range of DELETE and CHAIN ... DELETE (E800:24D4): a, a-b or -b, and then only the end of the
+ * line (a ":" may come before it, another statement may not); nothing or "a-" is an illegal function
+ * call */
+static void parse_line_range(uint16_t &a,uint16_t &b) {
+	auto line_end = [](void) -> bool {
+		if (peek() != ':') return rb(tp) == 0x00;
+		const uint16_t s = tp++;
+		const bool e = peek() == 0x00;
+		tp = s;
+		return e;
+	};
+	a = 0;
+	if (line_end()) throw BasicError(E_ILLFUNC);
+	if (!accept(OP_SUB)) {
+		a = parse_line_number();
+		if (!accept(OP_SUB)) b = a;
+		else if (line_end()) throw BasicError(E_ILLFUNC);
+		else if (peek() == OP_SUB) throw BasicError(E_SYNTAX);
+		else b = parse_line_number();
+	}
+	else {
+		if (line_end()) throw BasicError(E_ILLFUNC);
+		if (peek() == OP_SUB) throw BasicError(E_SYNTAX);
+		b = parse_line_number();
+	}
+	if (!line_end()) throw BasicError(E_SYNTAX);
+}
+
+/* the last line must exist ("Undefined line number"), the first one need not */
+static void delete_lines(uint16_t a,uint16_t b) {
 	bool exact;
+	find_line(b,exact);
+	if (!exact) throw BasicError(E_UNDEF_LINE);
+	if (a > b) throw BasicError(E_ILLFUNC);
 	uint16_t p = find_line(a,exact);
-	if (a == b && !exact) throw BasicError(E_ILLFUNC);
 	while (line_len(p) != 0 && line_num(p) <= b) {
 		const uint16_t len = line_len(p);
 		const uint16_t end = rw(W_TXTEND);
 		text_move(p,(uint16_t)(p + len),(uint16_t)(end + 2 - (p + len)));
 		ww(W_TXTEND,(uint16_t)(end - len));
 	}
+}
+
+static void stmt_delete(void) {
+	uint16_t a,b;
+	parse_line_range(a,b);
+	end_of_statement();
+	delete_lines(a,b);
 	clear_vars();
+	throw BasicError(0xFE);	/* back to the command level (E800:2533) */
 }
 
 /* RENUM [new][,[old][,inc]] */
@@ -3169,10 +3218,59 @@ static OpenFile *out_file_ptr(void);
 static void file_out(OpenFile *f,const std::string &s);
 static bool edit_line(const std::string &raw);
 
+/* ---- printer (E800:657E) ---- */
+
+/* INT 1Ah AH=30h with ES:BX = DS:off, CX = n bytes; while the BIOS reports a busy printer (AH not 0 or
+ * 3Eh) it is called again for the rest, with the STOP key checked in between */
+static void lpt_send(uint16_t off,uint16_t n) {
+	const uint16_t oes = SegValue(es),obx = reg_bx,ocx = reg_cx,oax = reg_ax;
+	uint16_t bx = off,cx = n;
+	for (;;) {
+		SegSet16(es,st.ds);
+		reg_bx = bx; reg_cx = cx;
+		reg_ah = 0x30;
+		CALLBACK_RunRealInt(0x1A);
+		const uint8_t r = reg_ah;
+		bx = reg_bx; cx = reg_cx;
+		SegSet16(es,oes); reg_bx = obx; reg_cx = ocx; reg_ax = oax;
+		if (r == 0x00 || r == 0x3E) return;
+		kb_pump();
+		if (!stop_key_trapped() && break_pending()) { cont_ok = false; throw BasicError(0xFC); }
+		idle();
+	}
+}
+
+/* one character: CR sets LPOS to 0, control characters leave it, others count; past WIDTH LPRINT a
+ * CR LF goes first (not with 255) and LPOS starts again at 1 */
+static void lpt_char(uint8_t c) {
+	wb(W_LPTBUF,c);
+	unsigned int col = (c == 0x0D) ? 0u : (unsigned int)rw(W_LPOS) + (c > 0x0D ? 1u : 0u);
+	if (col > rw(W_LWIDTH)) {
+		if (rw(W_LWIDTH) != 0xFF) {
+			wb(W_LPTBUF,0x0D); lpt_send(W_LPTBUF,1);
+			wb(W_LPTBUF,0x0A); lpt_send(W_LPTBUF,1);
+			wb(W_LPTBUF,c);
+		}
+		col = 1;
+	}
+	ww(W_LPOS,(uint16_t)col);
+	lpt_send(W_LPTBUF,1);
+}
+
+/* E800:3DB8: a CR LF to the printer if LPOS is not 0 (before "Ok", COPY, MON) */
+static void lpt_endline(void) {
+	if (rw(W_LPOS) == 0) return;
+	lpt_char(0x0D);
+	lpt_char(0x0A);
+}
+
 static void print_out(const std::string &s,bool printer) {
 	cost(C_CHAR_OUT * (unsigned int)s.size());
 	if (OpenFile *f = out_file_ptr()) { file_out(f,s); return; }
-	if (printer) return;	/* printer output: later */
+	if (printer) {
+		for (const char ch : s) lpt_char((uint8_t)ch);
+		return;
+	}
 	const unsigned int sc = con_scrolls;
 	con_out(s);
 	cost(C_SCROLL * (con_scrolls - sc));
@@ -3463,6 +3561,28 @@ static void stmt_window(void) {
 	window_on = true;
 }
 
+/* MAP(v,n) (E800:47C3): n 0/1 the WINDOW x/y in view coordinates, CINT((v - w1) * scale); n 2/3 back,
+ * v / scale + w1 as a single. The view origin is not added. Without WINDOW, CINT(v) or CSNG(v). */
+static Value fn_map(void) {
+	expect('(');
+	const Value v = Value::Sng(eval_num().num());
+	expect(',');
+	const int16_t n = eval_int();
+	if (n < 0 || n > 3) throw BasicError(E_ILLFUNC);
+	expect(')');
+	/* every step in single precision, as the ROM keeps the window and the scale factors as singles */
+	auto sng = [](long double f) -> long double { return Value::Sng(f).num(); };
+	const long double x = v.num();
+	if (n < 2) {
+		if (!window_on) return Value::Int(to_int16(v));
+		const long double s = sng((n == 0) ? scale_x() : scale_y());
+		return Value::Int(to_int16(Value::Sng(sng(x - sng(win[n])) * s)));
+	}
+	if (!window_on) return v;
+	const long double s = sng((n == 2) ? scale_x() : scale_y());
+	return Value::Sng(sng(x / s) + sng(win[n - 2]));
+}
+
 static void stmt_roll(void) {
 	int dy = 0,dx = 0;
 	uint8_t clr = 0;
@@ -3732,6 +3852,8 @@ static std::string program_ascii(void) {
 }
 
 /* puts a loaded program in memory (variables are not touched) */
+static void install_ascii(const FileData &f);
+
 static void install_program(const FileData &f) {
 	ww(rw(W_TXTTAB),0);
 	ww(W_TXTEND,rw(W_TXTTAB));
@@ -3759,7 +3881,11 @@ static void install_program(const FileData &f) {
 		ww(W_TXTEND,(uint16_t)(base + p));
 		return;
 	}
-	/* ASCII */
+	install_ascii(f);
+}
+
+/* ASCII program lines into the program in memory, replacing lines with the same number */
+static void install_ascii(const FileData &f) {
 	const size_t n = text_length(f.data);
 	size_t pos = 0;
 	while (pos < n) {
@@ -3887,28 +4013,42 @@ static void stmt_merge(void) {
 	throw BasicError(0xFE);
 }
 
-/* CHAIN [MERGE] "f"[,[line][,ALL][,DELETE range]] */
+/* CHAIN [MERGE] "f"[,line][,ALL][,DELETE range] */
 static void stmt_chain(void) {
 	const bool merge = accept(0xB5);
 	const std::string spec = eval_str();
-	bool have_line = false,all = false;
-	uint16_t start = 0;
-	if (accept(',')) {
-		if (!at_end() && peek() != ',') { start = eval_addr(); have_line = true; }
+	bool have_line = false,all = false,del = false;
+	uint16_t start = 0,da = 0,db = 0;
+	/* E800:985E: the parts are left out, not left empty: "f",,ALL is not accepted */
+	auto all_delete = [&](void) -> bool {
+		if (accept(TK_DELETE)) { del = true; return true; }
+		if (!accept_word("ALL")) return false;
+		all = true;
 		if (accept(',')) {
-			if (accept_word("ALL")) all = true;
-			if (accept(',')) {
-				/* DELETE a-b: only with MERGE */
-				if (!accept(TK_DELETE)) throw BasicError(E_SYNTAX);
-				while (!at_end()) tp++;
-			}
+			if (!accept(TK_DELETE)) throw BasicError(E_SYNTAX);
+			del = true;
 		}
+		return true;
+	};
+	if (accept(',') && !all_delete()) {
+		start = eval_addr();
+		have_line = true;
+		if (accept(',') && !all_delete()) throw BasicError(E_SYNTAX);
 	}
+	if (del) parse_line_range(da,db);
 	end_of_statement();
-	if (merge) throw BasicError(E_FEATURE);
 	load_begin();
 	const bool keep = all || common_seen;
-	load_program_file(spec,true);
+	if (del) delete_lines(da,db);	/* before the file is read, also without MERGE */
+	if (merge) {
+		/* CHAIN MERGE: an ASCII file is merged into the program */
+		FileData f;
+		if (!fs_load(spec,f)) throw BasicError(E_FILE_NOT_FOUND);
+		if (f.attr & 0x81) throw BasicError(E_BAD_FILENAME);
+		install_ascii(f);
+		ww(W_DOTLINE,0);
+	}
+	else load_program_file(spec,true);
 	/* variables stay (ALL or COMMON: COMMON is treated as ALL); the rest is reset */
 	reset_control_stack();
 	ww(W_DATALINE,first_line());
@@ -4002,28 +4142,89 @@ static void stmt_name(void) {
 	fs_rename(a,b);
 }
 
-/* FILES [drive] */
-static void stmt_files(void) {
-	int drive = 0;
-	if (!at_end()) drive = eval_int();
+/* FILES [drive], LFILES (the same list to the printer) (E800:6F10): drive 1 if left out. Each entry
+ * is 16 characters: the name, a mark (attribute bit 0 "*", else bit 7 ".", else a space) in place of
+ * the dot, the extension, a space, the clusters used (at least 1) and blanks; it starts a new line
+ * if it does not fit in the width. A CR LF ends the list if the column is not 0; no free space. */
+static void stmt_files(bool printer) {
+	int drive = 1;
+	if (!at_end()) {
+		drive = eval_byte();
+		if (drive < 1) throw BasicError(E_ILLFUNC);
+	}
 	end_of_statement();
 	std::vector<DirItem> items;
 	unsigned int free_cl = 0;
 	fs_list(drive,items,free_cl);
-	const unsigned int width = rw(W_COLS);
+	const unsigned int width = printer ? (unsigned int)rw(W_LWIDTH) : (unsigned int)rw(W_COLS);
+	auto col = [printer](void) -> unsigned int { return printer ? (unsigned int)rw(W_LPOS) : (unsigned int)rw(W_CSRX); };
 	for (const DirItem &it : items) {
 		std::string n((const char*)it.raw,6);
-		n += '.';
+		n += (it.attr & 0x01) ? '*' : ((it.attr & 0x80) ? '.' : ' ');
 		n += std::string((const char*)it.raw + 6,3);
-		n += (it.attr & 0x80) ? '+' : ((it.attr & 0x01) ? '*' : ' ');
-		n += "  ";
-		if (rw(W_CSRX) + n.size() > width) print_out("\r\n",false);
-		print_out(n,false);
+		const unsigned int spc = it.spc ? it.spc : 1;
+		const unsigned int cl = it.sectors ? (it.sectors + spc - 1) / spc : 1;
+		n += ' ' + std::to_string(cl) + "    ";
+		n.resize(16);
+		if (col() + 16 > width) print_out("\r\n",printer);
+		print_out(n,printer);
+		if (break_pending()) break;
 	}
-	if (rw(W_CSRX) != 0) print_out("\r\n",false);
-	char t[32];
-	snprintf(t,sizeof(t),"%u Clusters free\r\n",free_cl);
-	print_out(t,false);
+	if (col() != 0) print_out("\r\n",printer);
+}
+
+/* COPY [n] (E800:7442): n 1-5, 3 if left out; the hard copy (INT C0h) is not done */
+static void stmt_copy(void) {
+	lpt_endline();
+	if (!at_end()) {
+		const uint8_t n = eval_byte();
+		if (n < 1 || n > 5) throw BasicError(E_ILLFUNC);
+	}
+	end_of_statement();
+}
+
+/* MON (E800:2ABD): INT CFh prints "Feature not available" and returns, no error */
+static void stmt_mon(void) {
+	lpt_endline();
+	con_out("Feature not available\r\n");
+	end_of_statement();
+}
+
+/* MOTOR [n] (E800:5063): the cassette motor flag [1546]; no argument toggles it, else on for n <> 0.
+ * On: INT 1Ah AX=0280h, off: INT 1Ah AX=0100h (the cassette is not emulated) */
+static void stmt_motor(void) {
+	bool on = !rb(W_MOTOR);
+	if (!at_end()) {
+		on = eval_num().num() != 0;
+		end_of_statement();
+	}
+	if (on == (rb(W_MOTOR) != 0)) return;
+	wb(W_MOTOR,on ? 1 : 0);
+	const uint16_t oax = reg_ax;
+	reg_ax = on ? 0x0280 : 0x0100;
+	CALLBACK_RunRealInt(0x1A);
+	reg_ax = oax;
+}
+
+/* TERM "spec" (E800:7074): "File already open" while COM is open, then the spec is checked as the ROM
+ * does: an optional "COM:" or "COM1:" (COM2/COM3 "Feature not available", other devices "Bad file
+ * name"), then up to 9 option characters (parity N/E/O, data bits 8/7, stop bits 1/2/3, X S B as N or
+ * the letter, two of L/C, P/I; a space keeps the default). The terminal mode itself is not emulated. */
+static void stmt_term(void) {
+	if (rb(0x154C) || rb(0x1590)) throw BasicError(E_FILE_OPEN);
+	std::string s = eval_str();
+	for (char &ch : s) ch = (char)toupper((unsigned char)ch);
+	const size_t colon = s.find(':');
+	if (colon != std::string::npos) {
+		const std::string dev = s.substr(0,colon);
+		if (dev == "COM2" || dev == "COM3") throw BasicError(E_FEATURE);
+		if (dev != "COM" && dev != "COM1") throw BasicError(E_BAD_FILENAME);
+		s.erase(0,colon + 1);
+	}
+	static const char *const opts[9] = { "NEO","87","123","NX","NS","NB","CL","CL","IP" };
+	for (size_t i=0;i < 9 && i < s.size();i++)
+		if (s[i] != ' ' && strchr(opts[i],s[i]) == nullptr) throw BasicError(E_ILLFUNC);
+	throw BasicError(E_FEATURE);
 }
 
 /* ---- file numbers ---- */
@@ -4275,6 +4476,8 @@ static Value file_function(uint8_t fn) {
 	expect(')');
 	OpenFile &f = open_file_number(n);
 	switch (fn) {
+		case 0x23:	/* FPOS: the physical sector of the position, not emulated */
+			throw BasicError(E_FEATURE);
 		case 0x21:	/* EOF */
 			if (f.mode == 'R') return Value::Int((f.record * f.reclen >= f.data.size()) ? -1 : 0);
 			if (f.mode != 'I') throw BasicError(E_BAD_FILENUM);
@@ -4773,7 +4976,8 @@ static void print_using(bool printer) {
 
 static void stmt_print(bool printer) {
 	cost(C_PRINT);
-	const unsigned int width = out_width();
+	const unsigned int width = printer ? (unsigned int)rw(W_LWIDTH) : out_width();
+	auto out_col = [printer](void) -> unsigned int { return printer ? (unsigned int)rw(W_LPOS) : n88::out_col(); };
 	const unsigned int zone_last = (width / 14) * 14 - (width % 14 == 0 ? 14 : 0);
 	bool newline = true;
 	for (;;) {
@@ -4891,6 +5095,22 @@ static void stmt_input(bool line_input) {
 		for (auto &a : assigns) set_var(a.first,a.second);
 		return;
 	}
+}
+
+/* KINPUT var$ (E800:96FF): a space first on an odd column, the prompt full-width "？" and space, then
+ * the string variable (no prompt string) and the INT 97h editor, where only hex JIS-code entry types */
+static void stmt_kinput(void) {
+	if (rw(W_CSRX) & 1) con_out(" ");
+	con_out("\x1BK!)!!\x1BH");
+	VarRef r = var_ref();
+	if (r.type != T_STR) throw BasicError(E_TYPE);
+	end_of_statement();
+	std::string line;
+	con_kinput = true;
+	const bool got = con_input_line(line,true);
+	con_kinput = false;
+	if (!got) throw BasicError(0xFF);	/* break */
+	set_var(r,Value::Str(line));
 }
 
 /* ---- LIST ---- */
@@ -5187,7 +5407,18 @@ static void exec_statement(void) {
 		case TK_BSAVE: stmt_bsave(); break;
 		case TK_KILL: stmt_kill(); break;
 		case TK_NAME: stmt_name(); break;
-		case TK_FILES: stmt_files(); break;
+		case TK_FILES: stmt_files(false); break;
+		case TK_LFILES: stmt_files(true); break;
+		case TK_COPY: stmt_copy(); break;
+		case TK_MON: stmt_mon(); break;
+		case TK_MOTOR: stmt_motor(); break;
+		case TK_TERM: stmt_term(); break;
+		case TK_KINPUT: stmt_kinput(); break;
+		case TK_COM: {	/* COM ON|OFF|STOP: all three COM traps (E800:257A) */
+			const uint16_t at = tp;
+			for (unsigned int i=0;i < 3;i++) { tp = at; trap_switch((uint16_t)(TRAP_COM + 4 * i)); }
+			break;
+		}
 		case TK_OPEN: stmt_open(); break;
 		case TK_CLOSE: stmt_close(); break;
 		case TK_FIELD: stmt_field(); break;
@@ -5500,6 +5731,7 @@ static void main_loop(void) {
 	bool ok = true;
 	for (;;) {
 		if (ok) {
+			try { lpt_endline(); } catch (BasicError &) { }	/* E800:02B7 */
 			con_newline_if_needed();
 			con_out("Ok \r\n");
 		}
@@ -5650,6 +5882,7 @@ void run(const std::string &program) {
 	}
 	ask_files(program.empty(),have_id ? id[1] : -1);
 	gfx_init();
+	ww(W_LWIDTH,0xFF); ww(W_LWIDTH2,0xFF); ww(W_LPOS,0); wb(W_MOTOR,0);
 	sign_on();
 	mem_writeb(0x5C0,IO_ReadB(0x31));
 	std::string autorun;
