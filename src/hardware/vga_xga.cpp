@@ -1162,8 +1162,27 @@ bool XGA_CheckX(void) {
 	return newline;
 }
 
+/* ATI Mach8: the host data of FILL_RECT_VPIX/VNIB go down the columns (XGA_Mach8VerticalFill) */
+static bool xga_host_vertical = false;
+
 /* ATI Mach8 (8514/A): end of a row and of the rectangle, in any direction. XGA_CheckX() only knows right and down. */
 static void XGA_Mach8HostNextPixel(void) {
+	if (xga_host_vertical) {
+		xga.waitcmd.curx = (uint16_t)((xga.waitcmd.curx - xga.waitcmd.curdx) & 0xFFFu);
+		xga.waitcmd.cury = (uint16_t)((xga.waitcmd.cury + xga.waitcmd.curdy) & 0xFFFu);
+		const unsigned int row = (unsigned int)((xga.waitcmd.curdy == 1) ?
+			(xga.waitcmd.cury - xga.waitcmd.y1) : (xga.waitcmd.y1 - xga.waitcmd.cury)) & 0xFFFu;
+		if (row == (xga.waitcmd.sizey & 0xFFFu)) {
+			xga.waitcmd.cury = xga.waitcmd.y1;
+			xga.waitcmd.curx = (uint16_t)((xga.waitcmd.curx + xga.waitcmd.curdx) & 0xFFFu);
+			xga.waitcmd.newline = true;
+			const unsigned int col = (unsigned int)((xga.waitcmd.curdx == 1) ?
+				(xga.waitcmd.curx - xga.waitcmd.x1) : (xga.waitcmd.x1 - xga.waitcmd.curx)) & 0xFFFu;
+			if (col == ((xga.waitcmd.sizex + 1u) & 0xFFFu)) xga.waitcmd.wait = false;
+		}
+		return;
+	}
+
 	const unsigned int col = (unsigned int)((xga.waitcmd.curdx == 1) ?
 		(xga.waitcmd.curx - xga.waitcmd.x1) : (xga.waitcmd.x1 - xga.waitcmd.curx)) & 0xFFFu;
 
@@ -1846,16 +1865,23 @@ void XGA_DrawPattern(Bitu val) {
 /* 8514/A "read" commands (PCDATA set, WRITE clear): the pixels go to the CPU through PIX_TRANS (E2E8h).
  * Windows 3.1's 8514.DRV reads back off-screen memory this way and waits for DATA READY (GP_STAT bit 8).
  * Not in XGAStatus so the save state layout stays the same. */
-static std::vector<uint8_t> xga_readback;
+static std::vector<uint16_t> xga_readback;
 static size_t xga_readback_pos = 0;
 static bool xga_readback_16 = false;      /* 16-bit bus: two pixels per read */
 static bool xga_readback_hifirst = false; /* 16-bit bus without BYTE SWAP: first pixel in the high byte */
+static bool xga_readback_pix16 = false;   /* Mach32 16 bpp color read: one 16-bit pixel per read */
+
+/* engine depths with read commands: 8 bpp, and the Mach32's 4 bpp (one pixel in each byte, as host data writes have
+ * it) and 16 bpp (one pixel in each word) */
+static bool XGA_ReadbackDepth(void) {
+	return XGA_COLOR_MODE == M_LIN8 || (xga_mem_base != NULL && (XGA_COLOR_MODE == M_LIN4 || XGA_COLOR_MODE == M_LIN16));
+}
 
 static bool XGA_ReadbackPending(void) {
 	return xga_readback_pos < xga_readback.size();
 }
 
-static uint8_t XGA_ReadbackPixel(void) {
+static uint16_t XGA_ReadbackPixel(void) {
 	return XGA_ReadbackPending() ? xga_readback[xga_readback_pos++] : 0;
 }
 
@@ -1904,7 +1930,7 @@ static void XGA_ReadbackPoint(int x,int y) {
 
 	const bool nibble = (xga.curcommand & 2u) != 0;
 	if (!nibble && !(xga.pix_cntl & 4u)) {
-		xga_readback.push_back(inside ? (uint8_t)XGA_GetPoint((Bitu)x,(Bitu)y) : 0xFFu);
+		xga_readback.push_back(inside ? (uint16_t)XGA_GetPoint((Bitu)x,(Bitu)y) : 0xFFFFu);
 		return;
 	}
 
@@ -1927,6 +1953,7 @@ static void XGA_StartReadback(Bitu val) {
 	xga_readback_group = false;
 	xga_readback_16 = (val & 0x200u) != 0;
 	xga_readback_hifirst = xga_readback_16 && !(val & 0x1000u);
+	xga_readback_pix16 = XGA_COLOR_MODE == M_LIN16 && type != 6u/*blits read nibbles*/ && !(val & 2u) && !(xga.pix_cntl & 4u);
 
 	if (type == 1 || type == 5) {
 		/* Line. Polygon boundary line (5): one pixel in each row, see XGA_Mach8PolyLine(), color reads return FFh for
@@ -1945,7 +1972,7 @@ static void XGA_StartReadback(Bitu val) {
 
 			if (type == 1) XGA_ReadbackPoint(x,y);
 			else if (last || l.y != y) XGA_ReadbackPoint((x < left) ? left : x,y);
-			else if (!(val & 2u) && !(xga.pix_cntl & 4u)) xga_readback.push_back(0xFFu);
+			else if (!(val & 2u) && !(xga.pix_cntl & 4u)) xga_readback.push_back(0xFFFFu);
 		}
 		l.Store(degree);
 	}
@@ -1977,11 +2004,12 @@ static void XGA_StartReadback(Bitu val) {
 }
 
 static Bitu XGA_ReadPixTrans(Bitu len) {
+	if (xga_readback_pix16) return XGA_ReadbackPixel();
 	if (xga_readback_16 && len >= 2) {
-		const unsigned int a = XGA_ReadbackPixel(), b = XGA_ReadbackPixel();
+		const unsigned int a = XGA_ReadbackPixel() & 0xFFu, b = XGA_ReadbackPixel() & 0xFFu;
 		return xga_readback_hifirst ? ((a << 8u) | b) : (a | (b << 8u));
 	}
-	return XGA_ReadbackPixel();
+	return XGA_ReadbackPixel() & 0xFFu;
 }
 
 /* 8514/A (ATI Mach8) FILL_RECT_VPIX and FILL_RECT_VNIB: rectangles filled in columns of one or four pixels. Without host
@@ -1992,8 +2020,33 @@ static void XGA_Mach8VerticalFill(Bitu val,const bool nibble) {
 	const uint16_t x = xga.curx,y = xga.cury,rows = xga.MIPcount;
 
 	xga.waitcmd.wait = false;
-	if ((val & 0x100u) || !(val & 1u)) {
-		LOG_MSG("XGA: 8514/A vertical fill with host data not emulated, CMD %04x",(unsigned int)val);
+	if (!(val & 1u)) {
+		LOG_MSG("XGA: 8514/A vertical fill as a read not emulated, CMD %04x",(unsigned int)val);
+		return;
+	}
+	if (val & 0x100u) {
+		/* host data: one pixel each, down each column and then on to the next one, the same data formats as the
+		 * normal rectangle fill. ATI's TEST.EXE ends these with a register write (XGA_Mach8EndHostData()). The
+		 * column order of FILL_RECT_VNIB is a guess, as for FILL_RECT_VPIX. */
+		const unsigned int h = rows + 1u - ((!nibble && (val & 4u)) ? 1u : 0u);
+		if (h == 0) return;
+		if (nibble) xga.curcommand |= 0x10u;
+		xga_host_vertical = true;
+		xga.waitcmd.wait = true;
+		xga.waitcmd.newline = true;
+		xga.waitcmd.cmd = 2;
+		xga.waitcmd.curx = xga.waitcmd.x1 = x;
+		xga.waitcmd.cury = xga.waitcmd.y1 = y;
+		xga.waitcmd.curdx = (val & 0x20u) ? 1 : uint16_t(~0u);
+		xga.waitcmd.curdy = (val & 0x80u) ? 1 : uint16_t(~0u);
+		xga.waitcmd.sizex = xga.MAPcount;
+		xga.waitcmd.sizey = (uint16_t)h;
+		xga.waitcmd.x2 = (uint16_t)((x + xga.MAPcount) & 0x0FFFu);
+		xga.waitcmd.y2 = 0xFFFFu; /* the rows end in XGA_Mach8HostNextPixel() */
+		xga.waitcmd.buswidth = (Bitu)vga.mode | (Bitu)((val & 0x200u) >> 4u);
+		xga.waitcmd.bswap16 = (val & 0x1200u) == 0x0200u;
+		xga.waitcmd.data = 0;
+		xga.waitcmd.datasize = 0;
 		return;
 	}
 	if (nibble) {
@@ -2062,7 +2115,7 @@ static void XGA_Mach8Stroke(const uint8_t v,const bool first) {
 	const bool draw = (v & 0x10u) != 0; /* replaces the DRAW bit of CMD */
 
 	if (draw && (cmd & 0x100u) && !((cmd & 1u) && first)) {
-		const std::vector<uint8_t> before(xga_readback); /* pixels of the first vector of a pair */
+		const std::vector<uint16_t> before(xga_readback); /* pixels of the first vector of a pair */
 		const uint16_t count = xga.MAPcount;
 
 		xga.MAPcount = v & 0xFu;
@@ -2096,10 +2149,11 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 	/* any new command ends a read that was not finished */
 	xga_readback.clear();
 	xga_readback_pos = 0;
+	xga_host_vertical = false;
 
-	/* 8514/A read commands (8bpp only): pixels to the CPU. The S3 has them as well. */
+	/* 8514/A read commands (8bpp, Mach32 4 and 16 bpp): pixels to the CPU. The S3 has them as well. */
 	if ((val & 0x100u) && !(val & 1u) && (((val >> 13u) & 7u) == 1u || ((val >> 13u) & 7u) == 2u || ((val >> 13u) & 7u) == 5u) &&
-		XGA_COLOR_MODE == M_LIN8 && svgaCard == SVGA_ATI/*only tested with the Mach8 so far*/) {
+		XGA_ReadbackDepth() && svgaCard == SVGA_ATI/*only tested with the Mach8 so far*/) {
 		xga.curcommand = val;
 		xga.waitcmd.wait = false;
 		XGA_StartReadback(val);
@@ -2332,7 +2386,7 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 			/* 8514/A (ATI Mach8): a blit draws whatever the RW and DRAW bits are (Mach32 register guide, CMD). Windows
 			 * 3.1's 8514.DRV saves and restores the screen under the mouse pointer with CMD C0B2h. */
 			if (xga_mem_base != NULL) {
-				if ((val & 0x101u) == 0x100u && XGA_COLOR_MODE == M_LIN8) XGA_StartReadback(val);
+				if ((val & 0x101u) == 0x100u && XGA_ReadbackDepth()) XGA_StartReadback(val);
 				xga.curcommand |= 0x11u;
 			}
 			XGA_BlitRect(val);
@@ -4195,10 +4249,11 @@ Bitu XGA_Read(Bitu port, Bitu len) {
 		case 0xe2e8:
 			if (XGA_ReadbackPending()) return XGA_ReadPixTrans(len);
 			break;
+		/* ATI Mach8/Mach32: 11 bits read back, as on the 8514/A (ATI's TEST.EXE checks it) */
 		case 0x82e8:
-			return xga.cury;
+			return (xga_mem_base != NULL) ? (xga.cury & 0x7FFu) : xga.cury;
 		case 0x86e8:
-			return xga.curx;
+			return (xga_mem_base != NULL) ? (xga.curx & 0x7FFu) : xga.curx;
 		case 0x8ae8:
 			return xga.desty;
 		case 0x8ee8:
@@ -4368,6 +4423,8 @@ void XGA_SaveMach8State(std::ostream &stream) {
 	WRITE_POD( &xga_inside_scissor, xga_inside_scissor );
 	WRITE_POD( &xga_readback_16, xga_readback_16 );
 	WRITE_POD( &xga_readback_hifirst, xga_readback_hifirst );
+	WRITE_POD( &xga_readback_pix16, xga_readback_pix16 );
+	WRITE_POD( &xga_host_vertical, xga_host_vertical );
 	Mach8_SaveReadback(stream,xga_readback,xga_readback_pos);
 }
 
@@ -4377,6 +4434,8 @@ void XGA_LoadMach8State(std::istream &stream) {
 	READ_POD( &xga_inside_scissor, xga_inside_scissor );
 	READ_POD( &xga_readback_16, xga_readback_16 );
 	READ_POD( &xga_readback_hifirst, xga_readback_hifirst );
+	READ_POD( &xga_readback_pix16, xga_readback_pix16 );
+	READ_POD( &xga_host_vertical, xga_host_vertical );
 	Mach8_LoadReadback(stream,xga_readback,xga_readback_pos);
 }
 
