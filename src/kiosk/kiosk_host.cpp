@@ -20,9 +20,13 @@
 #include <windows.h>
 #include <direct.h>
 #include <cwchar>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <cerrno>
 #endif
@@ -247,6 +251,145 @@ bool KioskHost::IsFileConfirmedMissing(const std::string& file_path) {
 #endif
 }
 
+std::FILE* KioskHost::OpenFile(const std::string& path, const char* mode) {
+    if (path.empty() || mode == nullptr) return nullptr;
+#if defined(_WIN32)
+    const std::wstring wpath = Utf8ToWide(path);
+    if (wpath.empty()) return nullptr;
+    const std::wstring wmode(mode, mode + std::strlen(mode));
+    return _wfopen(wpath.c_str(), wmode.c_str());
+#else
+    return std::fopen(path.c_str(), mode);
+#endif
+}
+
+bool KioskHost::RemoveFile(const std::string& path) {
+    if (path.empty()) return false;
+#if defined(_WIN32)
+    const std::wstring wpath = Utf8ToWide(path);
+    return !wpath.empty() && _wremove(wpath.c_str()) == 0;
+#else
+    return std::remove(path.c_str()) == 0;
+#endif
+}
+
+bool KioskHost::RenameFile(const std::string& from, const std::string& to) {
+    if (from.empty() || to.empty()) return false;
+#if defined(_WIN32)
+    const std::wstring wfrom = Utf8ToWide(from);
+    const std::wstring wto = Utf8ToWide(to);
+    return !wfrom.empty() && !wto.empty() && _wrename(wfrom.c_str(), wto.c_str()) == 0;
+#else
+    return std::rename(from.c_str(), to.c_str()) == 0;
+#endif
+}
+
+bool KioskHost::MoveFileReplacing(const std::string& from, const std::string& to) {
+    if (from.empty() || to.empty()) return false;
+#if defined(_WIN32)
+    const std::wstring wfrom = Utf8ToWide(from);
+    const std::wstring wto = Utf8ToWide(to);
+    return !wfrom.empty() && !wto.empty() &&
+           MoveFileExW(wfrom.c_str(), wto.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    return std::rename(from.c_str(), to.c_str()) == 0; // POSIX rename replaces atomically
+#endif
+}
+
+std::FILE* KioskHost::CreateNewFile(const std::string& path) {
+    if (path.empty()) return nullptr;
+#if defined(_WIN32)
+    const std::wstring wpath = Utf8ToWide(path);
+    if (wpath.empty()) return nullptr;
+    const int fd = _wopen(wpath.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd < 0) return nullptr;
+    std::FILE* f = _fdopen(fd, "wb");
+    if (f == nullptr) {
+        _close(fd);
+        _wremove(wpath.c_str());
+    }
+    return f;
+#else
+    const int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (fd < 0) return nullptr;
+    std::FILE* f = ::fdopen(fd, "wb");
+    if (f == nullptr) {
+        ::close(fd);
+        ::unlink(path.c_str());
+    }
+    return f;
+#endif
+}
+
+#if defined(_WIN32)
+std::wstring KioskHost::ToWide(const std::string& utf8_path) {
+    return Utf8ToWide(utf8_path);
+}
+#endif
+
+bool KioskHost::ReadFileToString(const std::string& path, std::string& out, size_t max_bytes) {
+    out.clear();
+    std::FILE* f = OpenFile(path, "rb");
+    if (f == nullptr) return false;
+    char buf[65536];
+    bool ok = true;
+    for (;;) {
+        const size_t n = std::fread(buf, 1, sizeof(buf), f);
+        if (n > 0) {
+            if (out.size() + n > max_bytes) { ok = false; break; }
+            out.append(buf, n);
+        }
+        if (n < sizeof(buf)) {
+            ok = (std::ferror(f) == 0);
+            break;
+        }
+    }
+    std::fclose(f);
+    if (!ok) out.clear();
+    return ok;
+}
+
+bool KioskHost::WriteStringToFile(const std::string& path, const std::string& data) {
+    std::FILE* f = OpenFile(path, "wb");
+    if (f == nullptr) return false;
+    const bool wrote = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    const bool closed = (std::fclose(f) == 0);
+    return wrote && closed;
+}
+
+std::string KioskHost::GetEmulatorPath(const std::string& path) {
+#if defined(_WIN32)
+    bool ascii = true;
+    for (size_t i = 0; i < path.size(); ++i) {
+        if (static_cast<unsigned char>(path[i]) >= 0x80) { ascii = false; break; }
+    }
+    if (ascii) return path; // The common case: no file system call
+    const std::wstring wpath = Utf8ToWide(path);
+    if (wpath.empty()) return path;
+    const DWORD needed = GetShortPathNameW(wpath.c_str(), nullptr, 0);
+    if (needed == 0) return path; // Missing path or no access
+    std::wstring shortp(static_cast<size_t>(needed), L'\0');
+    const DWORD len = GetShortPathNameW(wpath.c_str(), &shortp[0], needed);
+    if (len == 0 || len >= needed) return path;
+    shortp.resize(len);
+    for (size_t i = 0; i < shortp.size(); ++i) {
+        if (shortp[i] >= 0x80) {
+            // A component has no ASCII short name (8.3 names disabled on the volume, or letters
+            // outside the OEM code page): DOSBox-X will not be able to open this path
+            static std::atomic<bool> warned(false);
+            if (!warned.exchange(true)) {
+                LOG_MSG("KIOSK: No ASCII short form for '%s'; DOSBox-X cannot open it (enable 8.3 names or use an ASCII folder)",
+                        path.c_str());
+            }
+            return path;
+        }
+    }
+    return WideToUtf8(shortp);
+#else
+    return path; // DOSBox-X opens POSIX paths as the bytes given (UTF-8)
+#endif
+}
+
 std::string KioskHost::GetDataRootDir() {
 #if defined(_WIN32)
     const wchar_t* local_app = _wgetenv(L"LOCALAPPDATA");
@@ -367,11 +510,16 @@ std::string SessionFileName(const char* stem, const char* ext) {
 
 std::string KioskHost::GetSessionRuntimeDir() {
 #if defined(_WIN32)
-    const char* temp_dir = std::getenv("TEMP");
+    // Wide, as UTF-8: the narrow variable is in the ANSI code page (see GetDataRootDir)
+    const wchar_t* temp_dir = _wgetenv(L"TEMP");
     if (!temp_dir || !*temp_dir) {
-        temp_dir = std::getenv("TMP");
+        temp_dir = _wgetenv(L"TMP");
     }
-    return (temp_dir && *temp_dir) ? std::string(temp_dir) : std::string(".");
+    if (temp_dir && *temp_dir) {
+        const std::string utf8 = WideToUtf8(temp_dir);
+        if (!utf8.empty()) return utf8;
+    }
+    return ".";
 #else
     if (UsesSharedXdgRuntimeDir()) {
         return std::getenv("XDG_RUNTIME_DIR");

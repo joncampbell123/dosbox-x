@@ -8,6 +8,7 @@
 #include "../fs/fat_volume.h"
 #include "signature_matcher.h"
 #include "../kiosk_db.h"
+#include "../kiosk_host.h"
 #include "../machine/archetypes.h"
 #include "logging.h"
 
@@ -45,25 +46,6 @@ using namespace kiosk_import;
 // Public ArchiveImporter Implementation
 // ============================================================================
 
-std::string ArchiveImporter::GetDefaultKioskDataRoot() {
-#if defined(_WIN32)
-    const char* local_app = std::getenv("LOCALAPPDATA");
-    if (local_app && *local_app) {
-        return JoinPath(local_app, "DOSBox-Kiosk");
-    }
-    return ".";
-#else
-    if (IsDirectory("/var/lib/dosbox-kiosk") && access("/var/lib/dosbox-kiosk", W_OK) == 0) {
-        return "/var/lib/dosbox-kiosk";
-    }
-    const char* home = std::getenv("HOME");
-    if (home && *home) {
-        return JoinPath(home, ".local/share/dosbox-kiosk");
-    }
-    return ".";
-#endif
-}
-
 std::string ArchiveImporter::MakeSlug(const std::string& raw_name, size_t max_len) {
     std::string slug;
     for (size_t i = 0; i < raw_name.size(); ++i) {
@@ -89,9 +71,11 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         return result;
     }
 
-    const std::string data_root = options.kiosk_data_root.empty()
-                                    ? GetDefaultKioskDataRoot()
-                                    : NormalizeSlashes(options.kiosk_data_root);
+    // The same root as the catalog and EnsureDataDirectories (UTF-8 on Windows), in the
+    // forward-slash form the importer stores in catalog rows
+    const std::string data_root = NormalizeSlashes(options.kiosk_data_root.empty()
+                                                       ? KioskHost::GetDataRootDir()
+                                                       : options.kiosk_data_root);
     const std::string job_uuid = GenerateUniqueId("job", options.source_path);
     const std::string sandbox_dir = JoinPath(JoinPath(data_root, "ingest_staging"), job_uuid);
     const std::string preserved_save_dir = sandbox_dir + "_save";

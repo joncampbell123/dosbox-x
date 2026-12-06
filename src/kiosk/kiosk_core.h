@@ -31,7 +31,8 @@
 //    watchdog preview and the runtime overlay's launch names read the manager's database. The
 //    runtime overlay's drive swaps go through the process-wide DriveManager;
 //  - filesystem defaults (the kiosk data root when IngestOptions leaves it empty, the scan icon
-//    cache) and the FAT layer's guest-pin and image-lock registries are process-wide.
+//    cache, a new machine's HDD path; all from KioskHost::GetDataRootDir()) and the FAT layer's
+//    guest-pin and image-lock registries are process-wide.
 class KioskCore {
 public:
     static KioskCore& Get();

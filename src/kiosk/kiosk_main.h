@@ -81,7 +81,7 @@ public:
     bool SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf);
     std::string GetLastSynthesizedConfig() const;
     std::string GetActiveDispatchImagePath() const;
-    std::string GetSessionConfPath() const;
+    std::string GetSessionConfPath() const; // In the form DOSBox-X opens (KioskHost::GetEmulatorPath)
     // Gathers the host facts ConfigSynthesizer needs (USB containment per caddy binding,
     // USB DOCUMENTS auto-mount) so the synthesizer itself stays free of global lookups.
     AutoexecInputs BuildAutoexecInputs(const std::vector<CaddyBindingRecord>& caddy) const;

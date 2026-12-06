@@ -123,7 +123,7 @@ bool IsWinStartupCommandLine(const std::string& raw_line) {
 }
 
 bool WriteBinaryFileExclusive(const std::string& path, const std::vector<uint8_t>& bytes) {
-    std::remove(path.c_str());
+    KioskHost::RemoveFile(path);
 #if !defined(_WIN32)
     int flags = O_WRONLY | O_CREAT | O_EXCL;
 #ifdef O_NOFOLLOW
@@ -146,13 +146,8 @@ bool WriteBinaryFileExclusive(const std::string& path, const std::vector<uint8_t
     int rc = ::close(fd);
     return (rc == 0);
 #else
-    std::ofstream out(path.c_str(), std::ios::out | std::ios::trunc | std::ios::binary);
-    if (!out.is_open()) {
-        return false;
-    }
-    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    out.close();
-    return !out.fail();
+    // UTF-8 path: %TEMP% sits under a user profile that may hold non-ASCII letters
+    return KioskHost::WriteStringToFile(path, std::string(bytes.begin(), bytes.end()));
 #endif
 }
 
@@ -215,21 +210,17 @@ bool BootInjector::EnsureOneTimeAutoexecHook(const std::string& hdd_or_autoexec_
 
     // Mode 1: plain host-side AUTOEXEC.BAT (explicit .BAT extension, < 64 KB, no 0x55AA boot signature)
     if (HasBatchFileExtension(hdd_or_autoexec_path)) {
-        std::ifstream in(hdd_or_autoexec_path.c_str(), std::ios::in | std::ios::binary | std::ios::ate);
-        if (!in.is_open()) return false;
-        const std::streamoff size = in.tellg();
-        // Size check first: a disk image that merely ends in .BAT must never be slurped whole
+        std::FILE* probe = KioskHost::OpenFile(hdd_or_autoexec_path, "rb"); // UTF-8 path
+        if (probe == nullptr) return false;
+        std::fclose(probe);
+        // Capped read: a disk image that merely ends in .BAT is never slurped whole. A file of
+        // 64 KB or more is not a plain AUTOEXEC.BAT and falls through to the FAT image path.
         std::string content;
-        if (size >= 0 && size < 65536) {
-            in.seekg(0, std::ios::beg);
-            content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            if (in.bad()) return false;
-        }
-        in.close();
+        const bool small = KioskHost::ReadFileToString(hdd_or_autoexec_path, content, 65535);
         const bool has_boot_sig = content.size() >= 512 &&
                                   static_cast<uint8_t>(content[510]) == 0x55 &&
                                   static_cast<uint8_t>(content[511]) == 0xAA;
-        if (size >= 0 && size < 65536 && !has_boot_sig) {
+        if (small && !has_boot_sig) {
             if (HasAutoexecHook(content)) {
                 // A previous attempt may have renamed the hooked file in place but failed to
                 // sync its directory: only report success once the entry is durable.
@@ -549,7 +540,7 @@ bool BootInjector::BuildIdleDispatchVolume(
 
 bool BootInjector::CleanupDispatchVolume(const std::string& image_path) const {
     if (image_path.empty()) return false;
-    bool removed = (std::remove(image_path.c_str()) == 0);
+    bool removed = KioskHost::RemoveFile(image_path);
     KioskHost::RemoveSessionRuntimeDirIfEmpty();
     return removed;
 }

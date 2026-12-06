@@ -6,6 +6,7 @@
 #include "kiosk_ui.h"
 #include "../kiosk_main.h"
 #include "../kiosk_db.h"
+#include "../kiosk_host.h"
 #include "../ingest/usb_bridge.h"
 #include "../../dos/drives.h"
 #include "bios_disk.h"
@@ -48,6 +49,11 @@ bool PathsMatchNormalized(const std::string& a, const std::string& b) {
         if (ca != cb) return false;
     }
     return true;
+}
+
+// Fills in the form DOSBox-X reports this entry's path in (see RuntimeCaddyEntry)
+void SetEmulatorPath(RuntimeCaddyEntry& entry) {
+    entry.emulator_path = KioskHost::GetEmulatorPath(entry.media.file_path);
 }
 
 void EnrichMediaRecordFromInspector(MediaPoolRecord& media) {
@@ -182,6 +188,7 @@ void RuntimeOverlay::OnEnterOverlay() {
             }
 
             EnrichMediaRecordFromInspector(entry.media);
+            SetEmulatorPath(entry);
             m_session_caddy.push_back(entry);
         }
 
@@ -192,7 +199,9 @@ void RuntimeOverlay::OnEnterOverlay() {
     }
 
     // Also synthesize caddy entries for any disks currently mounted in DriveManager (A:, B:, D:, E:)
-    // that were not already listed in SQLite session_caddy
+    // that were not already listed in SQLite session_caddy. DriveManager reports paths in the
+    // form they were mounted with (KioskHost::GetEmulatorPath), so compare in that form.
+    const std::string dispatch_emu_path = KioskHost::GetEmulatorPath(dispatch_path);
     const int check_drives[4] = { 0, 1, 3, 4 };
     for (int d = 0; d < 4; ++d) {
         const int drv_idx = check_drives[d];
@@ -202,13 +211,13 @@ void RuntimeOverlay::OnEnterOverlay() {
         for (size_t p = 0; p < mounted_paths.size(); ++p) {
             const std::string& mpath = mounted_paths[p];
             if (mpath.empty()) continue;
-            if (!dispatch_path.empty() && PathsMatchNormalized(mpath, dispatch_path)) {
+            if (!dispatch_path.empty() && PathsMatchNormalized(mpath, dispatch_emu_path)) {
                 continue; // Hide internal ephemeral dispatch volume from user disk shelf
             }
 
             bool already_listed = false;
             for (size_t c = 0; c < m_session_caddy.size(); ++c) {
-                if (PathsMatchNormalized(m_session_caddy[c].media.file_path, mpath) &&
+                if (PathsMatchNormalized(m_session_caddy[c].emulator_path, mpath) &&
                     m_session_caddy[c].binding.target_drive == drv_letter) {
                     already_listed = true;
                     break;
@@ -225,6 +234,7 @@ void RuntimeOverlay::OnEnterOverlay() {
                     synth.media.media_type = "CDROM_ISO";
                 }
                 EnrichMediaRecordFromInspector(synth.media);
+                SetEmulatorPath(synth);
                 m_session_caddy.push_back(synth);
             }
         }
@@ -291,7 +301,7 @@ void RuntimeOverlay::RefreshDriveStatuses() {
         } else if (st.is_mounted) {
             // Find matching caddy record for friendly label/badge
             for (size_t c = 0; c < m_session_caddy.size(); ++c) {
-                if (PathsMatchNormalized(m_session_caddy[c].media.file_path, st.active_file_path)) {
+                if (PathsMatchNormalized(m_session_caddy[c].emulator_path, st.active_file_path)) {
                     st.active_label = DiskCaddyView::FormatMediaDisplayName(m_session_caddy[c].media);
                     st.media_type_badge = MediaInspector::HumanReadableMediaTypeBadge(
                         m_session_caddy[c].media.media_type
@@ -337,7 +347,8 @@ bool RuntimeOverlay::PerformHotSwap(
     const bool is_cdrom = (drive_idx >= 2);
     const bool final_wp = is_cdrom ? true : write_protected;
 
-    if (!DriveManager::AppendAndSwapDisk(drive_idx, host_path, is_cdrom, final_wp)) {
+    // DOSBox-X opens the image itself: hand it a path its file code can open
+    if (!DriveManager::AppendAndSwapDisk(drive_idx, KioskHost::GetEmulatorPath(host_path), is_cdrom, final_wp)) {
         m_status_message = "Failed to mount '" + BasenameFromPath(host_path) + "' into Drive " + drv_letter + ":.";
         return false;
     }
@@ -362,6 +373,7 @@ bool RuntimeOverlay::PerformHotSwap(
         added.media.physical_style.clear();
         added.is_from_global_pool = true;
         EnrichMediaRecordFromInspector(added.media);
+        SetEmulatorPath(added);
         m_session_caddy.push_back(added);
     }
 
@@ -427,7 +439,7 @@ bool RuntimeOverlay::ToggleDriveWriteProtect(const std::string& target_drive) {
 
     const std::string active_path = DriveManager::GetKioskActiveDiskPath(drive_idx);
     for (size_t i = 0; i < m_session_caddy.size(); ++i) {
-        if (PathsMatchNormalized(m_session_caddy[i].media.file_path, active_path)) {
+        if (PathsMatchNormalized(m_session_caddy[i].emulator_path, active_path)) {
             m_session_caddy[i].media.is_write_protected = new_wp;
         }
     }
@@ -660,7 +672,7 @@ void RuntimeOverlay::RenderSkeuomorphicShelf() {
         for (size_t d = 0; d < m_drive_statuses.size(); ++d) {
             if (m_drive_statuses[d].drive_letter == entry.binding.target_drive &&
                 m_drive_statuses[d].is_mounted &&
-                PathsMatchNormalized(m_drive_statuses[d].active_file_path, entry.media.file_path)) {
+                PathsMatchNormalized(m_drive_statuses[d].active_file_path, entry.emulator_path)) {
                 is_active_in_drive = true;
                 break;
             }
@@ -718,7 +730,7 @@ void RuntimeOverlay::RenderCompactListView() {
             for (size_t d = 0; d < m_drive_statuses.size(); ++d) {
                 if (m_drive_statuses[d].drive_letter == entry.binding.target_drive &&
                     m_drive_statuses[d].is_mounted &&
-                    PathsMatchNormalized(m_drive_statuses[d].active_file_path, entry.media.file_path)) {
+                    PathsMatchNormalized(m_drive_statuses[d].active_file_path, entry.emulator_path)) {
                     is_active_in_drive = true;
                     break;
                 }

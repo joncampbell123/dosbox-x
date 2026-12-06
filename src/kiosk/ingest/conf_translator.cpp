@@ -3,6 +3,7 @@
 #if defined(C_KIOSK)
 
 #include "conf_translator.h"
+#include "../kiosk_host.h"
 
 #include <algorithm>
 #include <cctype>
@@ -622,11 +623,9 @@ bool ConfTranslator::ParseAndMergeConfFiles(
 
     bool parsed_any = false;
     for (size_t i = 0; i < ordered.size(); ++i) {
-        std::ifstream f(ordered[i].c_str(), std::ios::in | std::ios::binary);
-        if (!f.is_open()) continue;
-        std::ostringstream ss;
-        ss << f.rdbuf();
-        if (ParseConfString(ss.str(), ExtractDirname(ordered[i]), out_result)) {
+        std::string text; // UTF-8 path: the data root may hold non-ASCII letters
+        if (!KioskHost::ReadFileToString(ordered[i], text)) continue;
+        if (ParseConfString(text, ExtractDirname(ordered[i]), out_result)) {
             parsed_any = true;
         }
     }

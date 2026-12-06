@@ -147,7 +147,7 @@ void KioskManager::CleanupSessionArtifactsLocked(bool remove_runtime_dir) {
         had_artifacts = true;
     }
     if (!m_session_conf_path.empty()) {
-        std::remove(m_session_conf_path.c_str());
+        KioskHost::RemoveFile(m_session_conf_path);
         m_session_conf_path.clear();
         had_artifacts = true;
     }
@@ -773,8 +773,7 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         // but-incomplete HDDs so interrupted installs can always resume).
         bool hdd_file_exists = false;
         if (!machine.primary_hdd_path.empty()) {
-            std::ifstream hdd_probe(machine.primary_hdd_path.c_str(), std::ios::binary);
-            hdd_file_exists = hdd_probe.is_open();
+            hdd_file_exists = KioskHost::FileExists(machine.primary_hdd_path); // UTF-8 path
         }
 
         // Roll back any kiosk FAT write interrupted by a crash or power cut before DOSBox-X
@@ -906,8 +905,14 @@ std::string KioskManager::GetActiveDispatchImagePath() const {
 }
 
 std::string KioskManager::GetSessionConfPath() const {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    return m_session_conf_path;
+    std::string path;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        path = m_session_conf_path;
+    }
+    // DOSBox-X parses this file itself, so hand it a path its file code can open (a file
+    // system call on a non-ASCII path: made outside the lock)
+    return KioskHost::GetEmulatorPath(path);
 }
 
 AutoexecInputs KioskManager::BuildAutoexecInputs(const std::vector<CaddyBindingRecord>& caddy) const {
@@ -989,9 +994,11 @@ bool KioskManager::BuildInSessionRebootAutoexec(
     }
 
     std::vector<CaddyBindingRecord> live_caddy;
+    // DriveManager reports paths in the form they were mounted with (KioskHost::GetEmulatorPath)
+    const std::string dispatch_emu_path = KioskHost::GetEmulatorPath(dispatch_path);
     auto push_live = [&](const char* drv, const std::string& path) {
         if (path.empty()) return;
-        if (std::string(drv) == "B" && !dispatch_path.empty() && path == dispatch_path) return;
+        if (std::string(drv) == "B" && !dispatch_path.empty() && path == dispatch_emu_path) return;
         CaddyBindingRecord b;
         b.machine_id = machine.id;
         b.target_drive = drv;
@@ -1014,11 +1021,12 @@ bool KioskManager::BuildInSessionRebootAutoexec(
     // kiosk FAT writer off this HDD since it was mounted, so no kiosk write can be pending.
 
     if (!boot_installer && !machine.os_installed && !machine.primary_hdd_path.empty()) {
-        std::ifstream hdd(machine.primary_hdd_path.c_str(), std::ios::binary);
-        if (hdd.is_open()) {
+        std::FILE* hdd = KioskHost::OpenFile(machine.primary_hdd_path, "rb"); // UTF-8 path
+        if (hdd != nullptr) {
             unsigned char mbr[512] = {0};
-            hdd.read(reinterpret_cast<char*>(mbr), 512);
-            if (hdd.gcount() == 512 && mbr[510] == 0x55 && mbr[511] == 0xAA) {
+            const size_t got = std::fread(mbr, 1, sizeof(mbr), hdd);
+            std::fclose(hdd);
+            if (got == 512 && mbr[510] == 0x55 && mbr[511] == 0xAA) {
                 machine.os_installed = true;
                 if (m_ctx.db.UpdateMachine(machine)) {
                     LOG_MSG("KIOSK: Detected bootable MBR on '%s' after installer media ejection; marked '%s' as os_installed=true.",

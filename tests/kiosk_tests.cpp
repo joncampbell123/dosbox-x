@@ -4967,6 +4967,228 @@ TEST_F(KioskDatabaseFixture, Phase7ModeAApplianceContainerEndToEnd) {
     std::remove(zip_path.c_str());
 }
 
+// ----------------------------------------------------------------------------
+// Phase 9 part 13: every default data path comes from KioskHost::GetDataRootDir()
+// ----------------------------------------------------------------------------
+
+namespace {
+
+// Points the data root at a fresh folder with a non-ASCII name (a profile such as C:\Users\Jöns),
+// restoring the environment and removing the folder afterwards
+struct KioskTestDataRootEnv {
+    std::string dir; // UTF-8
+#if defined(_WIN32)
+    bool had_old = false;
+    std::wstring old;
+#else
+    bool had_old = false;
+    std::string old;
+#endif
+    KioskTestDataRootEnv() {
+        dir = KioskHost::GetSessionDispatchImagePath() + ".p13_J\xC3\xB6ns";
+        kiosk_import::RemoveTreeRecursive(dir);
+#if defined(_WIN32)
+        const wchar_t* cur = _wgetenv(L"LOCALAPPDATA");
+        had_old = (cur != nullptr);
+        if (cur) old = cur;
+        _wputenv_s(L"LOCALAPPDATA", kiosk_import::Utf8ToWide(dir).c_str());
+#else
+        const char* cur = std::getenv("XDG_DATA_HOME");
+        had_old = (cur != nullptr);
+        if (cur) old = cur;
+        setenv("XDG_DATA_HOME", dir.c_str(), 1);
+#endif
+    }
+    ~KioskTestDataRootEnv() {
+#if defined(_WIN32)
+        _wputenv_s(L"LOCALAPPDATA", had_old ? old.c_str() : L""); // "" removes it
+#else
+        if (had_old) setenv("XDG_DATA_HOME", old.c_str(), 1); else unsetenv("XDG_DATA_HOME");
+#endif
+        kiosk_import::RemoveTreeRecursive(dir);
+    }
+};
+
+bool KioskTestStartsWith(const std::string& s, const std::string& prefix) {
+    return s.compare(0, prefix.size(), prefix) == 0;
+}
+
+} // namespace
+
+TEST_F(KioskDatabaseFixture, DataRootImportsGoUnderTheHostDataRoot) {
+    KioskTestDataRootEnv env;
+    const std::string root = kiosk_import::NormalizeSlashes(KioskHost::GetDataRootDir());
+#if defined(_WIN32)
+    ASSERT_NE(std::string::npos, root.find("J\xC3\xB6ns")) << root; // The host reads it as UTF-8
+#endif
+    const std::string zip_path = KioskHost::GetSessionDispatchImagePath() + ".p13_import.zip";
+    std::vector<uint8_t> fake_exe(128, 0x90);
+    fake_exe[0] = 'M'; fake_exe[1] = 'Z';
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"ROOT/ROOT.EXE", fake_exe, true});
+    specs.push_back({"ROOT/PLAYME.EXE", fake_exe, true});
+    specs.push_back({"ROOT/goggame-13.info", StrToBytes("{\"name\":\"Root Test\",\"gameId\":\"13\"}"), false});
+    // Only this conf says to run PLAYME.EXE: an unread conf leaves the guess to the heuristics
+    specs.push_back({"ROOT/dosbox_root.conf", StrToBytes("[autoexec]\nmount C \".\"\nc:\nplayme.exe\nexit\n"), false});
+    ASSERT_TRUE(WriteSyntheticZipArchive(zip_path, specs));
+
+    IngestOptions opts;
+    opts.source_path = zip_path;
+    opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER; // kiosk_data_root left empty
+    const IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
+    std::remove(zip_path.c_str());
+    struct DeployCleanup { // On POSIX the root may be /var/lib/dosbox-kiosk, outside env.dir
+        std::string dir;
+        ~DeployCleanup() { if (!dir.empty()) kiosk_import::RemoveTreeRecursive(dir); }
+    } deploy_cleanup{res.deployed_path};
+    ASSERT_TRUE(res.success) << res.error_message;
+    EXPECT_TRUE(KioskTestStartsWith(kiosk_import::NormalizeSlashes(res.deployed_path), root))
+        << res.deployed_path << " is not under " << root;
+    EXPECT_TRUE(kiosk_import::IsDirectory(res.deployed_path)) << res.deployed_path;
+    CatalogItemRecord item;
+    ASSERT_TRUE(KioskDatabase::GetInstance().GetItem(res.catalog_item_id, item));
+    EXPECT_EQ("PLAYME.EXE", item.guest_executable); // The conf was read from the non-ASCII root
+}
+
+TEST(KioskDataRootTest, ScanIconsAndNewHddsGoUnderTheHostDataRoot) {
+    KioskTestDataRootEnv env;
+    EXPECT_EQ(KioskHost::GetIconCacheDir(), ImageCrawler::GetDefaultIconCacheDir());
+    const std::string hdd = ViewWizard::GetInstance().GenerateDefaultHddPath("Doom Rig", "mach-1234");
+    EXPECT_TRUE(KioskTestStartsWith(hdd, KioskHost::JoinPath(KioskHost::GetMachinesDir(), "")))
+        << hdd << " is not under " << KioskHost::GetMachinesDir();
+
+    // The wizard creates the image at that UTF-8 path, not at a code-page-mangled one. On POSIX
+    // a writable /var/lib/dosbox-kiosk outranks XDG_DATA_HOME, so remove it explicitly.
+    struct HddCleanup {
+        std::string path;
+        ~HddCleanup() { KioskHost::RemoveFile(path); }
+    } hdd_cleanup{hdd};
+    KioskHost::RemoveFile(hdd);
+    std::string chs;
+    ASSERT_EQ(HddCreateStatus::OK, ViewWizard::CreateBlankHddImageEx(hdd, 1, chs));
+    EXPECT_TRUE(KioskHost::FileExists(hdd)) << hdd;
+    EXPECT_EQ(HddCreateStatus::ALREADY_EXISTS, ViewWizard::CreateBlankHddImageEx(hdd, 1, chs));
+}
+
+// A FAT disk image that merely ends in .BAT (64 KB or more) is hooked as a disk image (Mode 2),
+// not refused as an oversized AUTOEXEC.BAT
+TEST(KioskHostPathTest, LargeBatNamedImageIsHookedAsADiskImage) {
+    std::vector<DispatchFileEntry> seed_files;
+    DispatchFileEntry autoexec_entry;
+    autoexec_entry.filename_8_3 = "AUTOEXEC.BAT";
+    const std::string seed = "@ECHO OFF\r\n";
+    autoexec_entry.data.assign(seed.begin(), seed.end());
+    seed_files.push_back(autoexec_entry);
+    std::vector<uint8_t> disk_img;
+    ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(seed_files, disk_img));
+    ASSERT_GE(disk_img.size(), 65536u);
+
+    const std::string path = KioskHost::GetSessionDispatchImagePath() + ".p13_image.bat";
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() { KioskHost::RemoveFile(path); }
+    } cleanup{path};
+    ASSERT_TRUE(KioskHost::WriteStringToFile(path, std::string(disk_img.begin(), disk_img.end())));
+    EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(path));
+
+    std::string after;
+    ASSERT_TRUE(KioskHost::ReadFileToString(path, after));
+    std::vector<uint8_t> img(after.begin(), after.end());
+    std::vector<uint8_t> autoexec;
+    ASSERT_TRUE(BootInjector::GetInstance().ReadFileFromFat12Image(img, "AUTOEXEC.BAT", autoexec));
+    EXPECT_NE(std::string::npos, std::string(autoexec.begin(), autoexec.end()).find("KIOSKGO.BAT"));
+}
+
+// The UTF-8 file helpers, and the form of a path handed to DOSBox-X (which opens host paths
+// through the ANSI or DOS code page): run in a folder with a non-ASCII name
+TEST(KioskHostPathTest, Utf8FileHelpersAndEmulatorPaths) {
+    const std::string dir = KioskHost::GetSessionDispatchImagePath() + ".p13_files_J\xC3\xB6ns";
+    struct Cleanup {
+        std::string dir;
+        ~Cleanup() { kiosk_import::RemoveTreeRecursive(dir); }
+    } cleanup{dir};
+    kiosk_import::RemoveTreeRecursive(dir);
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(dir));
+    const std::string a = KioskHost::JoinPath(dir, "a.txt");
+    const std::string b = KioskHost::JoinPath(dir, "b.txt");
+
+    ASSERT_TRUE(KioskHost::WriteStringToFile(a, "first"));
+    std::string text;
+    ASSERT_TRUE(KioskHost::ReadFileToString(a, text));
+    EXPECT_EQ("first", text);
+    EXPECT_FALSE(KioskHost::ReadFileToString(a, text, 3)); // Over the cap: fails, nothing kept
+    EXPECT_TRUE(text.empty());
+
+    std::FILE* f = KioskHost::CreateNewFile(b);
+    ASSERT_TRUE(f != nullptr);
+    std::fputs("second", f);
+    std::fclose(f);
+    EXPECT_TRUE(KioskHost::CreateNewFile(b) == nullptr); // Exclusive
+    const std::string c = KioskHost::JoinPath(dir, "c.txt");
+    ASSERT_TRUE(KioskHost::RenameFile(a, c));
+    EXPECT_FALSE(KioskHost::FileExists(a));
+    ASSERT_TRUE(KioskHost::ReadFileToString(c, text));
+    EXPECT_EQ("first", text);
+    EXPECT_TRUE(KioskHost::RemoveFile(c));
+    ASSERT_TRUE(KioskHost::WriteStringToFile(a, "third"));
+    ASSERT_TRUE(KioskHost::MoveFileReplacing(a, b)); // Replaces an existing target
+    ASSERT_TRUE(KioskHost::ReadFileToString(b, text));
+    EXPECT_EQ("third", text);
+    EXPECT_FALSE(KioskHost::FileExists(a));
+    EXPECT_TRUE(KioskHost::RemoveFile(b));
+    EXPECT_FALSE(KioskHost::FileExists(b));
+
+    // ASCII and missing paths pass through unchanged
+    EXPECT_EQ("C:\\games\\abs", KioskHost::GetEmulatorPath("C:\\games\\abs"));
+    EXPECT_EQ(b, KioskHost::GetEmulatorPath(b));
+#if defined(_WIN32)
+    ASSERT_TRUE(KioskHost::WriteStringToFile(b, "for dosbox"));
+    const std::string emu = KioskHost::GetEmulatorPath(b);
+    if (emu == b) {
+        GTEST_SKIP() << "8.3 short names are disabled on this volume";
+    }
+    for (size_t i = 0; i < emu.size(); ++i) {
+        ASSERT_LT(static_cast<unsigned char>(emu[i]), 0x80) << emu;
+    }
+    std::FILE* narrow = std::fopen(emu.c_str(), "rb"); // As DOSBox-X opens it
+    ASSERT_TRUE(narrow != nullptr) << emu;
+    char buf[16] = {0};
+    EXPECT_EQ(10u, std::fread(buf, 1, sizeof(buf), narrow));
+    std::fclose(narrow);
+    EXPECT_EQ(std::string("for dosbox"), std::string(buf, 10));
+
+    // A folder named exactly like a profile ("Jöns" is already 8 characters or fewer) and the
+    // forward-slash form imported games are stored in
+    const std::string profile = KioskHost::JoinPath(dir, "J\xC3\xB6ns");
+    ASSERT_TRUE(KioskHost::EnsureDirectoryRecursive(profile));
+    std::string profile_fwd = profile;
+    std::replace(profile_fwd.begin(), profile_fwd.end(), '\\', '/');
+    for (const std::string& form : {profile, profile_fwd}) {
+        const std::string emu_dir = KioskHost::GetEmulatorPath(form);
+        for (size_t i = 0; i < emu_dir.size(); ++i) {
+            ASSERT_LT(static_cast<unsigned char>(emu_dir[i]), 0x80) << form << " -> " << emu_dir;
+        }
+        DWORD attrs = GetFileAttributesA(emu_dir.c_str()); // As DOSBox-X's MOUNT checks it
+        EXPECT_TRUE(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) << emu_dir;
+    }
+
+    // The synthesizer mounts a non-ASCII container in that form
+    MachineRecord m;
+    m.id = "mach-p13";
+    m.archetype_id = KioskArchetypes::DX_386;
+    m.boot_mode = BootMode::INTEGRATED_DOS;
+    CatalogItemRecord item;
+    item.id = "game-p13";
+    item.host_container_dir = dir;
+    item.guest_working_dir = "C:\\";
+    item.guest_executable = "GAME.EXE";
+    const std::string conf = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, &item, {});
+    EXPECT_NE(std::string::npos, conf.find("MOUNT C \"" + KioskHost::GetEmulatorPath(dir) + "\""))
+        << conf;
+    EXPECT_EQ(std::string::npos, conf.find("J\xC3\xB6ns")) << conf;
+#endif
+}
+
 TEST_F(KioskDatabaseFixture, Phase7ModeBFat16HddInjectionAndPathPatching) {
     const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p7_modeb";
     const std::string hdd_path = base_tmp + "_hdd.img";
