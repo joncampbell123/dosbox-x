@@ -1,4 +1,14 @@
 Next version:
+  - [AI] MCGA: the character generator loads its font from video memory
+    (CRTC 12h-13h), with 512 characters (CRTC 12h bit 4), and INT 10h AH=11h
+    does it as the PS/2 Model 30 BIOS: AL=00h-04h put a font into a font
+    block, AL=03h loads the character generator, AL=20h-24h set the graphics
+    font. The text modes load the MCGA ROM font. Programs that load their own
+    text mode font now show it.
+  - [AI] ATI Mach32 VGA: B6h bit 0 (CRTC display address counter enable) lets
+    the 16-color planar modes go past 64KB a plane, for the picture and the
+    CPU pages. Mode 55h (1024x768 16 colors) of ATI's BIOS needs 96KB a plane:
+    the lower part showed the top again (Word 5.5 with ATI's driver).
   - [AI] ATI Mach8/Mach32: the 8514/A polygon fill uses RD_MASK as is, not
     rotated as for "source selects mix". ATI's Windows driver (MACH.DRV 2.4)
     draws its anti-aliased CRYSTAL fonts with it; the text was missing.

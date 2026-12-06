@@ -475,6 +475,16 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       values, and subtracts them from the screen (7011h, mix 18h, WRT_MASK F0h). The 8514 polygon fill used the
       rotated RD_MASK of "source selects mix" (bit n+1 = plane n) and found no outline: it now uses RD_MASK as
       is. Anti-aliased text in 800x600, the same as with ATI's BIOS (pixel-identical).
-- [ ] Not tried: the other application drivers (ACAD, 3D Studio, AutoShade, Symphony, Word, MicroStation, OS/2
-      PM, WordPerfect, HDI, Video for Windows TIMEWARP; the programs are not here except Word 5.5, which needs
-      installing).
+- [x] Word 5.5 and WordPerfect 5.1 (disk3 WORD: WORDRVRS.LZH has WRD5-54B.DRV and WRD5-55B.DRV for Word, copied
+      over SCREEN.VID, and WP5-54B.VRS for WordPerfect's View Document). Word in 800x600 (37 lines) and
+      1024x768, WordPerfect "ATI VGA Extended Mode" 1024x768: the same with ATI's BIOS, apart from its ROM font. With
+      ATI's BIOS, Word in 1024x768 showed the top of the screen again in the lower part: its mode 55h is a plain
+      planar mode (CRTC 01h = 7Fh, offset 40h, 768 lines), 96KB a plane, with B6h bit 0 (ATI36 "CRTC display
+      address counter enable", the guide), where our own BIOS uses the 28800's B3h bit 6 (two planar addresses a
+      character clock). That bit now clears compatible_chain4 in the 16-color planar modes on the Mach32: no 256KB
+      wrap for the picture or the CPU pages. ATI's BIOS sets it in the standard VGA modes as well, so those do not
+      wrap at 256KB on the Mach32 either.
+      - WordPerfect's own 8514/A driver (8514A.VRS, with HDILOAD from AI.LZH): View Document the same with both
+        BIOSes, and on the Mach8.
+- [ ] Not tried: the other application drivers (ACAD, 3D Studio, AutoShade, Symphony, MicroStation, OS/2 PM, HDI,
+      Video for Windows TIMEWARP; the programs are not here).
