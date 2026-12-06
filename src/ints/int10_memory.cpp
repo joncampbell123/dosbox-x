@@ -333,6 +333,21 @@ void INT10_8514Ultra_ROM(void) {
 	phys_writeb(base+0x68,0xE9); phys_writew(base+0x69,(uint16_t)(code-0x6Bu));    /* Set Mode */
 	phys_writew(base+0x6C,0xCBF9); /* STC, RETF as in ATI's ROM */
 	phys_writew(base+0x70,0xCBF9);
+	/* ATI's TEST.COM ("Extended Test Sequence 1.46V1", run by INSTALL's diagnostics) checks the ROM with a CRC-16
+	 * (polynomial 8005h, initial 0, each word from its bit 15) that must end at 0: over words 0-3FEh, the first 2KB up to
+	 * 7FDh, and with each page of the window at 800h selected through 46E8h over words 400h-7FDh, up to FFBh. The CRC goes
+	 * in the word after each range, so that the range including it comes to 0 (one window here, the same on every page). */
+	const auto rom_crc = [base](unsigned int from,unsigned int to) {
+		uint16_t crc = 0;
+		for (unsigned int a=from;a < to;a += 2u) {
+			uint16_t w = phys_readw(base+a);
+			for (unsigned int b=0;b < 16u;b++,w <<= 1u)
+				crc = (uint16_t)(((crc ^ w) & 0x8000u) ? ((crc << 1u) ^ 0x8005u) : (crc << 1u));
+		}
+		return crc;
+	};
+	phys_writew(base+0x7FE,rom_crc(0x000,0x7FE));
+	phys_writew(base+0xFFC,rom_crc(0x800,0xFFC));
 	uint8_t sum = 0;
 	for (unsigned int i=0;i < 0xFFFu;i++) sum = (uint8_t)(sum + phys_readb(base+i));
 	phys_writeb(base+0xFFF,(uint8_t)(0x100u - sum));

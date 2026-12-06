@@ -1236,11 +1236,30 @@ static void ATI_EEPROM_Mach8Defaults(void) {
 }
 
 /* ATI 8514/Ultra next to a VGA from another maker: the EEPROM is on the 8514/Ultra, reached through 7AEEh and 62EEh only.
- * The Graphics Ultra's defaults; what ATI's INSTALL for the 8514/Ultra puts there is not known. */
+ * The contents are what ATI's INSTALL 4.00 for the 8514/Ultra saves with its factory defaults (Shift-F7, F10) for the ROM at
+ * C600h, read back from "ati eeprom file". INSTALL reads words 0-1Eh and 31h-33h (041D:0244):
+ *   words 0 and 1: four entries of an enable bit and a 7-bit ROM location in 2KB steps from C000h (bits 15/14-8, 7/6-0).
+ *     INSTALL takes the card for new or unconfigured when none is enabled (041D:0CC7) and saves the ROM's location n in
+ *     word 1 as 8000h | (n+1) << 8 | 80h | n, the value ATI's ROM writes to 52EEh. Word 1 follows the ROM here.
+ *   word 2: bits 14-15, bits 8-13 the monitor (9 = "70Hz Non-interlaced 1024x768"), bit 3, bits 0-2.
+ *   words 3-1Fh: the monitor's CRT timings, words 20h-2Dh its name (two characters per word, the second in the low byte). */
+static const uint16_t ati_8514ultra_eeprom[46] = {
+	0x0000, 0x8D8C, 0x090A, 0x1E18, 0x0E14, 0x3F3F, 0x2323, 0x0822,
+	0x0601, 0x03D6, 0x05FF, 0x03BF, 0x0643, 0x0418, 0x162C, 0x8352,
+	0x7F4F, 0xA663, 0xD1CF, 0x001E, 0x0004, 0x003F, 0x0023, 0x0006,
+	0x04F8, 0x04AB, 0x0537, 0x000F, 0x006A, 0x0063, 0x0082, 0x0218,
+	0x3730, 0x487A, 0x204E, 0x6F6E, 0x2D69, 0x6E74, 0x6572, 0x6C61,
+	0x6365, 0x6420, 0x3130, 0x3234, 0x7837, 0x3638
+};
+
 void ATI_8514Ultra_EEPROMInit(void) {
+	extern Bitu ati_8514ultra_rom;
+	const uint16_t n = (uint16_t)((ati_8514ultra_rom >> 11u) & 0x7Fu);
 	memset(&ati_state.eeprom,0,sizeof(ati_state.eeprom));
 	for (unsigned int i=0;i < 128;i++) ati_state.eeprom.data[i] = 0xFFFF;
-	ATI_EEPROM_Mach8Defaults();
+	for (unsigned int i=0;i < 64;i++) ati_state.eeprom.data[i] = 0x0000;
+	for (unsigned int i=0;i < 46;i++) ati_state.eeprom.data[i] = ati_8514ultra_eeprom[i];
+	ati_state.eeprom.data[1] = (uint16_t)(0x8080u | ((n + 1u) << 8u) | n);
 	ATI_EEPROM_Load();
 	ATI_EEPROM_Reset();
 }
