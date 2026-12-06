@@ -387,8 +387,23 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       read 2CE9h, ATI wants FDD1h), so one wrong pixel anywhere fails; without a real card's result the operation
       cannot be found. EngineStateRegisters: after two CMD 0000h (NOP) TEST waits for DATA_READY and reads
       PIX_TRANS; what the Mach32 gives there is not in the guide. Also seen: blits with a PIX_TRANS mix source and
-      no host data ("DrawPattern: Wants data from PIX_TRANS register", 0 used). During the sequences the picture is
-      640x240 (not looked at). Not tested yet: TEST Draw Speed, Aperture (Sequential), Status.
+      no host data ("DrawPattern: Wants data from PIX_TRANS register", 0 used). The 640x240 picture seen during the
+      sequences was the DISP_CNTL Y_CONTROL problem below.
+- [x] TEST.EXE Status (About, Configuration, Installed Modes): the same as with ATI's PCI BIOS (only 1280x1024 is
+      greyed out there, ATI's BIOS has no such mode). Aperture (Sequential): passes.
+- [x] TEST.EXE Draw Speed quit to DOS with a dark palette (the prompt invisible until MODE CO80). It times CMD 42F3h
+      (a rectangle fill) 16 times with PIT counter 0 from the command until GE_STAT GE_BUSY clears (code at 43D5h,
+      idle wait at 1900h) and divides by the sum of the times/16 (7B48h): 0 with an engine that is never busy, a
+      divide error, its INT 0 handler exits. Now GE_BUSY (and EXT_GE_STATUS GE_ACTIVE) stay set after an operation
+      for 20ns per byte written (an estimate, 50 Mpixels/s in 8 bpp; no card to measure): "Average engine speed:
+      24.93 Mpels/sec". What a real Mach32 gives here is not known.
+      - The picture was 640x240: TEST sets 640x480 in shadow set 1, writes DISP_CNTL 20h/60h (enable/reset, Y_CONTROL
+        0) and then CLOCK_SEL, which (the guide) switches to ATI mode and the primary set. Y_CONTROL 0 is SKIP_1_2,
+        "only used in min mode" (V_DISP), and the 68800-6 does not support min mode (MEM_CNTL): on the -6 and the PCI
+        card it now counts as SKIP_2. The 68800-3 keeps SKIP_1_2 (TEST on an ISA -3 still shows 240 lines; whether
+        a -3 with more than 512KB counts SKIP_1_2 is not known).
+      - Regression: TEST screens, M6 (-6, ISA -3), EE, VGRAF and Windows 3.1 800x600 (pixel-identical to the
+        build before) unchanged.
 - [x] The other tools of the set (compared with ATI's MACH32PCI.BIN where it runs):
       - VVESA 2.22 + VESATEST 1.4: the same mode list as with ATI's ISA BIOS. ATI's PCI BIOS lacks 108h (80x60
         text): VVESA lists it when BIOS byte 484h is 3Bh after its 8x8 font load (code at 6F3h), so that is ATI's PCI

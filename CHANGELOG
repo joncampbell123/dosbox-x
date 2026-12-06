@@ -70,6 +70,10 @@ Next version:
     16 bits in every depth. ATI's VGRAF shows Targa pictures in all modes.
   - [AI] ATI Mach32: ATI's DPMS screen saver: standby no longer makes the
     emulator use up the host memory, and suspend and off wake up again.
+  - [AI] ATI Mach32: the drawing engine reports busy (GE_BUSY) for an
+    estimated drawing time after each operation; ATI's TEST.EXE Draw Speed
+    divided by zero and quit. On the 68800-6 and the PCI card DISP_CNTL
+    Y_CONTROL 0 counts as 1 (no "min mode"), TEST showed 240 of 480 lines.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture
