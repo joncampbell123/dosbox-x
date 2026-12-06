@@ -79,6 +79,9 @@ Next version:
     and 62h run at 72Hz when extended register BAh bit 0 is set (loaded from
     EEPROM word 7 at POST), as with ATI's BIOS. ATI's SCRN_ADJ showed its
     72Hz mode as 48 Hz.
+  - [AI] ATI Mach32: extended register B1h bit 2 (ATI INSTALL's CGA and
+    MDA 640x400 emulation) gives 8-dot 640x400 text modes, as ATI's BIOS
+    sets them, and the BIOS mode set keeps B1h bits 0 and 2.
   - [AI] ATI Mach32 (machine=svga_ati_mach32): the accelerator, with the 8514/A
     compatible engine of the Mach8 and one memory (vmemsize, 1-4MB) for the VGA
     and the accelerator. Mach32 configuration registers, linear memory aperture

@@ -439,3 +439,21 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
         and our mode sets write BEh bit 4 flipped there: all our extended modes keep their clock (40MHz is
         39.91MHz on the 18811-1). The 75 Hz entry is an accelerator mode, the same as with ATI's BIOS.
       - Regression: TEST screens, M6 (-6, ISA -3), EE, VGRAF and Windows 3.1 unchanged.
+      - INSTALL "Set Current Video Mode/Configuration" (EGA color/mono, CGA, Mono Text 720x350, MDA 720x348, MDA
+        640x400, 132x25, 132x44, 80x50; then DIR in DOS): CGA and MDA 640x400 gave 720x400 text (ATI's BIOS:
+        640x400). INSTALL writes 1CEh index B1h = 04h (CGA) or 05h (MDA 640x400) and sets the mode; ATI's mode set
+        keeps B1h bits 0 and 2 (it ANDs B1h with 05h, code at 1671h) and its table lookup takes parameter table
+        entries 9, 0Ah (modes 0/1, 2/3) and 8 (mode 7) with bit 2: 8-dot characters, 25MHz, 400 lines, no line
+        graphics. Bit 0 comes first for modes 0-3 (EGA emulation, entries 0-3 by the EGA switches), bit 2 first for
+        mode 7. Our BIOS does this now on the Mach32 (8x16 font only, i.e. 400-line text, the common case; ATI's
+        BIOS ignores the 200/350/400 line choice there). The SVGA mode hook can now return the sequencer 1 value
+        for the end of the mode set (VGA_ModeExtraData::seq1), the generic code wrote the 9-dot value back. All
+        nine entries give ATI's screen sizes; what B1h bits 0/2 do in the hardware itself is not known.
+- [x] The box's Windows 3.1 driver MACH.DRV 2.4 (Sep 1994, disk2 WINDOWS MACHS.LZH, with MACH.386/MACHVDD.386; the
+      win311 image has the later 31MACH.DRV): installed in a separate overlay (SYSTEM.INI display.drv=mach.drv,
+      WIN.INI [Mach] ScreenSize/DesktopSize/PixelDepth). Paintbrush with strokes in 640x480x8, 800x600x8,
+      1024x768x4: pixel-identical to ATI's ISA BIOS; 1024x768x8, 800x600x16, 640x480x24: pixel-identical to ATI's
+      PCI BIOS (ATI's ISA BIOS on this PCI setup quits Windows there, the aperture setting noted above).
+      1280x1024x8 works with ours (ATI's BIOS has no such mode).
+- [ ] Not tried: the application drivers (Lotus INST123 only runs from INSTALL's "Install Device Drivers", ACAD,
+      Word 5.5, MicroStation, OS/2 PM, HDI/AI, Video for Windows TIMEWARP) and the CRYSTAL fonts.
