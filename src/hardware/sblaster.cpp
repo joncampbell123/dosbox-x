@@ -433,6 +433,7 @@ struct SB_INFO {
 	bool speaker;
 	bool midi;
 	bool vibra;
+	bool tandy; /* sbtype=sb16tandy: the Sound Blaster 16 made for Tandy, with its configuration register at base+404h */
 	bool awe32;
 	bool emit_blaster_var;
 	bool sbpro_stereo_bit_strict_mode; /* if set, stereo bit in mixer can only be set if emulating a Pro. if clear, SB16 can too */
@@ -3957,6 +3958,35 @@ template <const size_t ci> static void write_sb(Bitu port,Bitu val,Bitu iolen) {
 	sb[ci].write_sb(port,val,iolen);
 }
 
+/* sbtype=sb16tandy: the read-only configuration register at base+404h (624h at base 220h) of the Sound Blaster 16 that
+ * Creative made for Tandy. Tandy's setup on the Windows 3.0 Multimedia Extensions CD (SETUP.EXE, 1992-03-26) reads the
+ * card's IRQ and DMA channels from it (decomp-001 "Microsoft Windows/3.0-media-edition/Knowledge.md" section 5):
+ *   bits 5-4: IRQ, 00 = 2 (9), 10h = 5, 20h = 7, 30h = 10
+ *   bit 2:    16-bit DMA, 6 if set, otherwise 5
+ *   bit 1:    8-bit DMA, 3 if set, otherwise 1
+ * The setup takes the card for present when bit 6 or bit 4 is set. Bit 6 is always set here, so that IRQ 2 and 7 (bit 4
+ * clear) are accepted too: an inference, as are bits 0, 3 and 7 = 0. Whether other SB16 cards have this register is not
+ * known (TODO.md). */
+template <const size_t ci> static Bitu read_sb_tandy_config(Bitu port,Bitu iolen) {
+	(void)port;
+	(void)iolen;
+	Bitu r = 0x40;
+	switch (sb[ci].hw.irq) {
+		case 5:  r |= 0x10; break;
+		case 7:  r |= 0x20; break;
+		case 10: r |= 0x30; break;
+		default: break; /* 2 and 9 */
+	}
+	if (sb[ci].hw.dma16 == 6) r |= 0x04;
+	if (sb[ci].hw.dma8 == 3) r |= 0x02;
+	return r;
+}
+
+static const IO_ReadHandler * const read_sb_tandy_configs[MAX_CARDS] = {
+	read_sb_tandy_config<0>,
+	read_sb_tandy_config<1>
+};
+
 static const MIXER_Handler SBLASTER_CallBacks[MAX_CARDS] = {
 	SBLASTER_CallBack<0>,
 	SBLASTER_CallBack<1>
@@ -3978,6 +4008,7 @@ class SBLASTER: public Module_base {
 		IO_ReadHandleObject ReadHandler[0x10];
 		IO_WriteHandleObject WriteHandler[0x10];
 		IO_ReadHandleObject EmuReadHandler[3];
+		IO_ReadHandleObject TandyConfigReadHandler; /* sbtype=sb16tandy: base+404h */
 		IO_WriteHandleObject EmuWriteHandler[3];
 #if !defined(OSFREE)
 		AutoexecObject autoexecline;
@@ -3990,6 +4021,7 @@ class SBLASTER: public Module_base {
 		/* Support Functions */
 		void Find_Type_And_Opl(Section_prop* config,SB_TYPES& type, OPL_Mode& opl_mode) const {
 			sb[ci].vibra = false;
+			sb[ci].tandy = false;
 			sb[ci].awe32 = false;
 			sb[ci].ess_type = ESS_NONE;
 			sb[ci].reveal_sc_type = RSC_NONE;
@@ -4008,6 +4040,7 @@ class SBLASTER: public Module_base {
 			else if (!strcasecmp(sbtype,"sbpro1")) type=SBT_PRO1;
 			else if (!strcasecmp(sbtype,"sbpro2")) type=SBT_PRO2;
 			else if (!strcasecmp(sbtype,"sb16vibra")) type=SBT_16;
+			else if (!strcasecmp(sbtype,"sb16tandy")) { type=SBT_16; sb[ci].tandy=true; }
 			else if (!strcasecmp(sbtype,"sb16")) type=SBT_16;
 			else if (!strcasecmp(sbtype,"awe32")) { type=SBT_16; sb[ci].awe32=true; }
 			else if (!strcasecmp(sbtype,"gb")) type=SBT_GB;
@@ -4129,6 +4162,8 @@ class SBLASTER: public Module_base {
 				ReadHandler[i].Install(sb[ci].hw.base+(IS_PC98_ARCH ? ((i+0x20u) << 8u) : i),read_sbs[ci],IO_MB);
 				WriteHandler[i].Install(sb[ci].hw.base+(IS_PC98_ARCH ? ((i+0x20u) << 8u) : i),write_sbs[ci],IO_MB);
 			}
+			if (sb[ci].tandy && sb[ci].type == SBT_16 && !IS_PC98_ARCH)
+				TandyConfigReadHandler.Install(sb[ci].hw.base+0x404u,read_sb_tandy_configs[ci],IO_MB);
 		}
 	public:
 		/* The PAS Plus/16 driver turns the Sound Blaster emulation on and off and moves its
