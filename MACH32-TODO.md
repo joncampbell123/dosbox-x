@@ -467,6 +467,14 @@ y_resolution, CRTXSIZE, CRTYSIZE, bpp.
       the Mach8 it reads 42EEh (MEM_BNDRY, Mach32 only) and writes bits 3:0 to CRT_OFFSET_HI/GE_OFFSET_HI (both
       are on the Mach8 too, the guide), FFFFh put the picture at 768K: the Mach8 reads 0 there (86Box: its
       MEM_BNDRY latch). 1280 needs more memory than the 1MB modes here, not tried.
+- [x] CRYSTAL fonts: INSTALL "Install CRYSTAL Fonts" unpacks GSFONTS.LZH into C:\GSFONTS (and offers a
+      SET GSFONTS= in AUTOEXEC.BAT); WIN.INI [Mach] CrystalFonts=on (8 bpp). Text was missing with both BIOSes.
+      MACH.DRV draws each glyph 4x oversampled: outline into plane 3 (8514 engine, WRT_MASK 08h, mix NOT D),
+      polygon fill type A with RD_MASK 08h and WRT_MASK 84h, then the extended engine sums 4 columns at a time
+      from plane 2 (DP_CONFIG 2271h, RD_MASK 04h, mix 07h then 1Bh with color 11h) into off-screen coverage
+      values, and subtracts them from the screen (7011h, mix 18h, WRT_MASK F0h). The 8514 polygon fill used the
+      rotated RD_MASK of "source selects mix" (bit n+1 = plane n) and found no outline: it now uses RD_MASK as
+      is. Anti-aliased text in 800x600, the same as with ATI's BIOS (pixel-identical).
 - [ ] Not tried: the other application drivers (ACAD, 3D Studio, AutoShade, Symphony, Word, MicroStation, OS/2
       PM, WordPerfect, HDI, Video for Windows TIMEWARP; the programs are not here except Word 5.5, which needs
-      installing) and the CRYSTAL fonts.
+      installing).

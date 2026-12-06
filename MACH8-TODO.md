@@ -154,7 +154,8 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
 - [x] Polygon boundary lines (CMD opcode 5, A2EEh bit 1) and polygon fill types A and B (PIX_CNTL bits
       1-2) and C (DP_CONFIG bit 1), from the Mach32 guide. Tested with a DOS program only: the example
       in the guide, a concave polygon with both engines. Which pixel of a row a boundary line draws is
-      an inference (the last one, see XGA_Mach8PolyLine()). No Windows driver seen that uses them
+      an inference (the last one, see XGA_Mach8PolyLine()). ATI's MACH.DRV 2.4 uses type A for its CRYSTAL
+      fonts, with RD_MASK as is (not rotated as for "source selects mix"), see MACH32-TODO.md
 - [x] Monochrome reads: 8514/A nibble mode (CMD bit 1; bit 0 of each byte set as in 86Box), DP_CONFIG bit 2.
       Tested with a DOS program only, the expected values are from the guide. PIX_CNTL bit 2 without nibble
       mode (a byte per pixel) is an interpretation, not tested

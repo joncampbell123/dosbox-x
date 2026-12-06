@@ -1,4 +1,15 @@
 Next version:
+  - [AI] ATI Mach8/Mach32: the 8514/A polygon fill uses RD_MASK as is, not
+    rotated as for "source selects mix". ATI's Windows driver (MACH.DRV 2.4)
+    draws its anti-aliased CRYSTAL fonts with it; the text was missing.
+  - [AI] machine=mcga200: the MCGA with a 200-line monitor (as the PS/2 Model
+    30 BIOS with monitor ID 0): CGA-like 200-line timing at about 60Hz, 8x8
+    text font without the double scanning, mode 11h rejected, display
+    combination code 0Ah and BIOS data 40:89h = 00h. machine=mcga stays the
+    400-line (VGA monitor) MCGA, now with 40:89h = 10h. Both answer the
+    monitor ID in CRTC 12h bits 1-0 when CRTC 11h bit 7 is set.
+  - [AI] MCGA: 320x200 256-color mode showed the first scan line on every
+    line (the line length was left from the previous mode).
   - [AI] ATI Mach8/Mach32: 86EEh reads 0 and the Mach8 reads 0 at 42EEh, ATI's
     Adapter Interface (HDILOAD 2.3) hung or drew outside the picture. DEMOAI
     is now the same as with ATI's BIOS. (joncampbell123)

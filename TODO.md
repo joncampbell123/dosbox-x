@@ -252,3 +252,18 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   one physical drive) and 0060:0038h/013Bh with it, and the drive counts
   (0060:00AC-00AEh, CL=80h +0Ch-0Fh). The CL=80h partition data already comes from the
   images.
+
+# MCGA emulation
+
+- Character generator (font) loading. The MCGA has no plane-2 font as the
+  EGA/VGA: the font lives in on-chip character RAM, and the hardware loads it
+  by switching the character generator to write the character RAM from video
+  memory instead of reading it for the display. The PS/2 Model 30 BIOS
+  (F000:2EEA) puts the font image at A000h + 2000h * block, interleaved (for
+  char c, scan line l, offset l*200h + 2c holds the bytes c and the pattern),
+  then CRTC 12h &= 7Fh, CRTC 13h = block << 4, CRTC 14h = FFh, CRTC 12h =
+  (old & CFh) | C0h | (half << 5), and polls CRTC 12h bit 7 until the
+  hardware clears it. AX=1103h with two different blocks loads the second
+  one into half 1 and sets CRTC 12h bit 4 (512 characters). DOSBox-X keeps a
+  fixed font instead (8x16, or 8x8 with machine=mcga200), CRTC 12h only reads
+  back with bit 7 clear, and INT 10h AH=11h only has AL=24h/30h for the MCGA.
