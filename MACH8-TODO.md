@@ -245,14 +245,22 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
           stops at the first pair that fails and prints its number. Pair 1 (a row written with SCAN_TO_X and read back
           through a LINEDRAW line with DP_CONFIG bit 0 clear) passes since lines read to the host. The scratch program
           PAIRS.EXE plays all pairs from TEST.COM and logs every failed check; run it after TEST.COM (and its test
-          patterns), as TEST.COM's earlier steps leave the setup it needs. Failing on the Graphics Ultra:
-          - 0Fh: host data read back as 0 (E2E8h, 1010h 2020h 3030h expected).
-          - 11h-15h: the bounds registers 72EEh-7EEEh (F800h / 07FFh expected after a reset, FC00h/FD00h/0700h/0800h
-            here, and wrong after drawing in 15h).
-          - 1Ah-47h: almost all on 62EEh read (mask BF8Fh: values like 1000h, 9000h, 0400h, 0100h, 8501h, 8102h-8109h):
-            the clip exception status of lines, which is not emulated ("Clip exceptions are not needed" in
-            vga_mach8.cpp's notes). Also PATT_INDEX (D6EEh) after lines (1Ah-1Fh) and CUR_X/CUR_Y 0602h expected where
-            05FFh is left (1Ch, 1Fh, 22h, 36h, 38h, 39h): the end of a clipped line.
+          patterns), as TEST.COM's earlier steps leave the setup it needs (tools/pairdump.py in the scratch area decodes
+          a pair). 70 of 71 pass now, with what 86Box has from a real Graphics Ultra (vid_ati_mach8.c, its notes name
+          these TEST.COM checks):
+          - BOUNDS grow with every LINEDRAW point (start, end, index 5), a coordinate outside the device space
+            -512..1535 counting as 2047 or -2048.
+          - LINEDRAW pre-clip (Mach8 only, Mach8_ClipPoint): CLIP_MODE (LINEDRAW_OPT bits 9-10) rejects lines beyond one
+            scissor edge (a move: CUR goes to the end), a line with an end outside the device space is a clip exception
+            (not drawn, CUR stays, the following line ends are counted in CLIP_OVERRUN until a start point).
+            EXT_GE_STATUS: bits 0-3 CLIP_OVERRUN, 8 CLIP_INSIDE, 9-12 CLIP_FLAGS (outcodes of the last point: 8 above,
+            4 below, 2 left, 1 right), 15 POINTS_OUTSIDE.
+          - A line advances the pattern by its length: not after its end point.
+          Still failing: pair 0Fh, an 8x4 host data rectangle (43F1h) and then an 8514/A bitblt with the read bit clear
+          (C3F0h, source 8,206h, destination 0,206h, FRGD_MIX 67h) that should give 0000h 1010h 2020h 3030h at PIX_TRANS
+          (0 here). 86Box's notes do not cover it.
+        - 86Box's vid_ati_mach8.c also has notes "measured on a real card" for many Test Sequence 1 operations (112-149
+          and others): the way to go through Test Sequence 1.
         - The text in the test patterns is garbled.
       - "Passthrough is not connected" (8-INFO 2.70): it loads VGA DAC colors with 4AE8h = 6 and compares DISP_STAT bit 0
         (SENSE) after the VGA retrace, reading 1 while R, G and B are all 20 or less (of 63). The index it loads is 6 at

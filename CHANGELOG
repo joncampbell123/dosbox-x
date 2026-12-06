@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ATI Mach8: LINEDRAW clip exceptions and the clip status in
+    EXT_GE_STATUS, BOUNDS from every LINEDRAW point clamped to the device
+    space, the pattern of a line advanced by its length (as 86Box has them
+    from a real Graphics Ultra; ATI's TEST.COM Test Sequence 2).
   - [AI] ATI Mach8: PATT_DATA_INDEX reads back 6 bits, PATT_INDEX (D6EEh)
     reads back, the 8514 DAC port 2EBh returns only bit 0, and lines drawn
     with DP_CONFIG in read mode send their pixels to the host, as ATI's
