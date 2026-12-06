@@ -1,4 +1,10 @@
 Next version:
+  - [AI] ATI Mach8/Mach32: the 8514/A Bresenham registers ERR_TERM,
+    DESTX_DIASTP and DESTY_AXSTP have 13 bits (sign in bit 12).
+  - [AI] ATI Mach8: the DEST_CMP_FN nibble test, color reads outside the
+    scissors return FFh, the engine reset clears PATT_INDEX, blits take the
+    foreground source of FRGD_MIX when it was written after DP_CONFIG (as
+    86Box has them from a real Graphics Ultra; ATI's TEST.COM).
   - [AI] ATI Mach8: the Graphics Ultra's undocumented foreground sources 4,
     6 and 7 and the source compare of 92EEh, DP_CONFIG also selects the
     8514/A foreground source, X and the memory address wrap with the

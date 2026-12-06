@@ -241,9 +241,16 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
           of one (X mod 8, Y mod 8) class of the 1024x1024 area: a wrong pixel shows in its class with its value.
           Scratch T1.COM shows the drawing before the fold (palette 3-3-2, value = R | G<<3 | B<<6, tools/pix.py
           reads it), tools/fold.py sums a screenshot and prints the difference to the signature (checked against the
-          emulator's own fold, T4.COM). For Test Sequence 1 every class still differs, so it does not point at one
-          pixel. Done from 86Box's notes for this sequence: foreground sources 4, 6 and 7 (Mach8_ExtraSrc), the 92EEh
-          source compare; entries 738/750 (source 6) give what 86Box's rule gives.
+          emulator's own fold, T4.COM). 24 of the 64 classes match now (none before). Done for this sequence:
+          - From 86Box's notes: foreground sources 4, 6 and 7 (Mach8_ExtraSrc), the 92EEh source compare, the
+            DEST_CMP_FN bit 6 nibble test (entries 377/379), PATT_INDEX cleared by the engine reset, color reads FFh
+            outside the scissors, and in a blit (DEST_Y_END) the foreground source of FRGD_MIX when FRGD_MIX or CMD
+            was written after DP_CONFIG (entries 352-385: the largest step, 4 to 24 classes).
+          - ERR_TERM, DESTX_DIASTP and DESTY_AXSTP have 13 bits on the ATI chips, bit 12 the sign (guide pages 8-39,
+            8-52, 8-53); entries 39-117 write 1FFEh for -2 (0 to 4 classes).
+          Checked by hand and right as far as the guide goes: the degree lines of entries 0-38, the 32 mix functions
+          of entries 118-272 (each 8514/A blit moves DESTY one row down, rows 101h-120h hold the 32 results).
+          tools/stairsim.py tries other rules for the nibble mode blits at the end: a plain copy fits best.
         - Test Sequence 2 (71 pairs of a port-write table and a check (port, value, mask), listed at COM address 5A31h,
           after the setup tables 1860h, 086Fh, 0852h, 0878h; then the table 5A10h, the fold and the data at 50ACh)
           passes. The scratch program PAIRS.EXE plays all pairs from TEST.COM and logs every failed check, run after
@@ -264,8 +271,8 @@ overlapping blits, text, clipping) against the VGA Wonder 256-color driver.
           An inference for pair 0Fh: a DP_CONFIG write without its polygon bit also clears the 8514/A polygon fill
           (PIX_CNTL bit 2), else its host data rectangle (CMD 43F1h, PIX_CNTL still A004h from pair 02h) is not drawn.
         - Test Sequence 1's last part (entries 1144-1229) copies a host data rectangle with 8514/A blits in nibble
-          mode (C0F3h) to destinations X 90h-93h, a test of nibble alignment: here a plain copy (the guide: nibble mode
-          without host data only makes it faster).
+          mode (C0F3h) to destinations X 90h-93h: a plain copy (the guide: nibble mode without host data only makes it
+          faster), which also fits the signature best of the rules tried.
         - The text in the test patterns is garbled.
       - "Passthrough is not connected" (8-INFO 2.70): it loads VGA DAC colors with 4AE8h = 6 and compares DISP_STAT bit 0
         (SENSE) after the VGA retrace, reading 1 while R, G and B are all 20 or less (of 63). The index it loads is 6 at
