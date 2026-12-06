@@ -38,12 +38,12 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
 | **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership), ingest takes its database and USB bridge explicitly (3d-6 ingest isolation), the views use the UI's core (3d-6 UI sweep), the USB mount scan applies CUE containment, `KioskManager` takes a context | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), PR #13 (`fa60709ea`), PR #14 (`e97cea83f`), PR #15 (`b7fab5ea0`), PR #16 (`a764f4cb7`), PR #17 (`5859d3ed8`) |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
-| **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | 🟡 In progress: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback | `feat/kiosk-phase-9-part12` |
+| **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | 🟡 In progress: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths | `feat/kiosk-phase-9-part13` |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -217,13 +217,51 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
 - Strip the CRLF/whitespace-only hunks in `bios.cpp`, `bios_disk.cpp` and the `sdlmain.cpp` re-indents.
 
 ### Step 5: platform and DB
-- **Data root:** resolved in five places. Route all of them through `KioskHost`:
-  - `archive_importer.cpp` `GetDefaultKioskDataRoot` (narrow getenv, no XDG);
-  - the `image_crawler.cpp` icon cache;
-  - the `view_wizard.cpp` TEMP fallback;
+- ~~**Data root:** resolved in five places. Route all of them through `KioskHost`~~ (done, `feat/kiosk-phase-9-part13`, below):
+  - ~~`archive_importer.cpp` `GetDefaultKioskDataRoot` (narrow getenv, no XDG)~~;
+  - ~~the `image_crawler.cpp` icon cache~~;
+  - ~~the `view_wizard.cpp` TEMP fallback~~;
   - ~~the two dispatch-dir copies~~ (merged into `KioskHost::GetSessionRuntimeDir()` in step 3c).
 
-  `archive_importer` also re-implements `KioskHost`'s path helpers.
+  ~~`archive_importer` also re-implements `KioskHost`'s path helpers.~~ Kept on purpose: `import_util`'s `JoinPath`/`MakeDirRecursive`/`Utf8ToWide` write forward slashes on Windows, the form stored in imported games' catalog rows, and its `Utf8ToWide` falls back to the code page. Merging them would change stored paths.
+- **One data root, UTF-8 host paths** (done, `feat/kiosk-phase-9-part13`; `kiosk_host.*`, the ingest stages, `boot_injector`, `config_synthesizer`, `kiosk_main`, `view_wizard`, `runtime_overlay`, the file picker):
+  - The bug: three places resolved the data folder themselves, and differently from `KioskHost::GetDataRootDir()`, which the catalog uses. The importer and the scan icon cache used the narrow `getenv`, which on Windows returns the ANSI code page. The importer ignored `XDG_DATA_HOME` and `APPDATA`, the icon cache fell back to `%TEMP%` or `~/.cache`, and the wizard's HDD to `%TEMP%` or `/tmp`. All three now use `KioskHost` (`GetDataRootDir`, `GetIconCacheDir`, `GetMachinesDir`). The importer keeps its forward-slash form (`NormalizeSlashes`).
+  - Live with `LOCALAPPDATA` = `...\appdata_Jöns` this showed a wider problem. The paths were now right (UTF-8), but about 15 kiosk file calls used narrow or `*A` APIs, which read a UTF-8 path as ANSI and silently opened a mangled one:
+    - the GOG `.conf` read, so the import picked `EOB.EXE` instead of `START.EXE`;
+    - the icon writes;
+    - the wizard's HDD creation, which put the image in a stray `JÃ¶ns` folder;
+    - the HDD probes, the dispatch floppy and the session conf;
+    - the file picker's start folder.
+
+    DOSBox-X itself opens host paths in `MOUNT`/`IMGMOUNT` and its config files through the ANSI or DOS code page, never UTF-8. So the imported game exited at once from the `Jöns` root while the same import booted from an ASCII one.
+  - Fix:
+    - `KioskHost` gains UTF-8 file helpers (`OpenFile`, `RemoveFile`, `RenameFile`, `MoveFileReplacing`, `CreateNewFile`, `ReadFileToString`, `WriteStringToFile`; wide APIs on Windows) and the sites above use them. `GetSessionRuntimeDir` and the file picker read `TEMP`/`USERPROFILE` with `_wgetenv`.
+    - Every path handed to DOSBox-X goes through `KioskHost::GetEmulatorPath`, which gives the 8.3 short form (all ASCII) of a non-ASCII Windows path. That covers the synthesizer's `MOUNT`/`IMGMOUNT` lines and the mapper file, the session conf given to `ParseConfigFile`, and the overlay's disk swaps.
+    - DOSBox-X then reports mounted paths in that form, so each overlay caddy entry stores its `emulator_path` once, and the render loop compares strings only.
+    - ASCII paths, missing paths, volumes with 8.3 names disabled and POSIX pass through unchanged.
+  - Not moved: catalog rows keep absolute paths, so icons already in `~/.cache` and HDDs already in `%TEMP%` keep working; only new files go to the root.
+  - Tests:
+    - `KioskDatabaseFixture.DataRootImportsGoUnderTheHostDataRoot`: `LOCALAPPDATA` is pointed at a non-ASCII folder; the import must land under the host root and take the launch target from the game's conf (`PLAYME.EXE`).
+    - `KioskDataRootTest.ScanIconsAndNewHddsGoUnderTheHostDataRoot`: the icon cache and the wizard's HDD path come from the host root, and the image is created at that UTF-8 path.
+    - `KioskHostPathTest.Utf8FileHelpersAndEmulatorPaths`: the helpers round-trip in a non-ASCII folder; the emulator form is all ASCII and opens through narrow `fopen`, as DOSBox-X opens it; the synthesizer mounts a non-ASCII container in that form.
+    - `KioskHostPathTest.LargeBatNamedImageIsHookedAsADiskImage`: a FAT image named `*.bat` (64 KB or more) is hooked as a disk image.
+    - The first two failed before the fix (the paths held `\xF6`, ANSI, where `KioskHost` has `\xC3\xB6`).
+  - Review fixes (code-reviewer):
+    - `boot_injector` again lets a `.bat` of 64 KB or more fall through to the FAT image path; the first version of the capped read refused it.
+    - VHD images opened through upstream `fopen_lock` (narrow) now get the emulator form.
+    - The B: dispatch-floppy filters in `BuildInSessionRebootAutoexec` and the USB eject compare against the emulator form DriveManager reports.
+    - `GetSessionConfPath` converts outside its lock.
+    - `GetEmulatorPath` logs once when a path has no ASCII short form.
+    - Tests: a real rename check, a folder named exactly `Jöns`, the forward-slash form, and cleanup of files that land in `/var/lib/dosbox-kiosk` on POSIX.
+    - The reviewer suspected a profile folder named exactly `Jöns` would get no ASCII short name. On this NTFS volume it gets `JNS~1` (`Über` gets `BER~1`, `JoséGarcia` gets `JOSGAR~1`). Only letters outside the OEM code page, such as the `ā` in `Dāce`, get none; that case is logged, and DOSBox-X still can't open it.
+    - Known cost: the wizard's expanded config preview re-synthesizes every frame, which on a non-ASCII profile now makes a few `GetShortPathNameW` calls per frame.
+  - Live (sandbox, `LOCALAPPDATA` and `TEMP` both under `Jöns` folders):
+    - the catalog, the imported container, its icon and a new wizard HDD all landed under the real `Jöns` root, with no stray folders;
+    - the import picked `START.EXE`, as from an ASCII root;
+    - the game booted to its menu with `C:` mounted through its 8.3 path, and the session conf was read from the non-ASCII `TEMP`;
+    - Exit Kiosk shut down cleanly.
+
+    Not tested live: `IMGMOUNT` of a non-ASCII HDD. The new HDD was blank, so the launch was refused before DOSBox-X ran ("no usable FAT volume"); it uses the same emitted form as the `MOUNT C` that booted. Also not tested: the POSIX build, and a volume with 8.3 names disabled, where non-ASCII paths still can't reach DOSBox-X.
 - **DB robustness:**
   - wrap a machine scan's catalog inserts in one transaction (deferred from 3d-3; needs a `KioskDatabase` transaction API that is safe against main-thread writes);
   - ~~add `PRAGMA user_version` migrations~~, ~~set `busy_timeout`~~, ~~show a UI warning when the DB falls back to `:memory:`~~ (done, `feat/kiosk-phase-9-part12`, below);
