@@ -886,11 +886,17 @@ struct XGA_Mach8LinePos {
 	}
 };
 
+/* host data byte for the pixels of a line drawn without waiting for it (first short stroke of a pair), -1: none */
+static int xga_line_hostbyte = -1;
+/* a short stroke is waiting for host data (see XGA_Mach8EndHostData()) */
+static bool xga_stroke_wait = false;
+
 static void XGA_Mach8LinePixel(const int x,const int y) {
 	const Bitu ax = (Bitu)(x & 0xFFF),ay = (Bitu)(y & 0xFFF);
 	Bitu mixselect = (xga.pix_cntl >> 6u) & 3u;
 	const uint16_t mix = XGA_PatternMix(mixselect,(Bits)x);
-	const Bitu src = ((mix >> 5u) & 3u) == 1u ? xga.forecolor : xga.backcolor;
+	const unsigned int sel = (mix >> 5u) & 3u;
+	const Bitu src = (sel == 2u && xga_line_hostbyte >= 0) ? (Bitu)xga_line_hostbyte : (sel == 1u ? xga.forecolor : xga.backcolor);
 	XGA_DrawPoint(ax,ay,XGA_GetMixResult(mix,src,XGA_GetPoint(ax,ay)));
 }
 
@@ -1909,16 +1915,22 @@ bool XGA_HostWritePending(void) {
 }
 
 /* ATI Mach8 (8514/A): a register write ends the host data of a drawing command, the rest is drawn as if CPU_WAIT (CMD bit
- * 8) was clear (Mach32 guide, page 8-14). The guide does not tell what a host data source gives then, 0 is a guess. */
-void XGA_Mach8EndHostData(void) {
+ * 8) was clear (Mach32 guide, page 8-14). The guide does not tell what a host data source gives then, 0 is a guess. A short
+ * stroke waiting for host data takes the low byte of that write for all its remaining pixels, and the write still goes to
+ * its register (86Box, measured on a Graphics Ultra; ATI's TEST.COM Test Sequence 1, entries 624-627: CUR_X = 5678h gives
+ * three pixels of 78h). */
+void XGA_Mach8EndHostData(const uint8_t byte) {
+	const unsigned int d = xga_stroke_wait ? (byte | ((unsigned int)byte << 8u)) : 0u;
 	/* each write draws at least one pixel, the limit is only for safety */
-	for (unsigned int i=0;i < 0x1000000u && xga.waitcmd.wait;i++) XGA_Write(0xE2E8,0,2);
+	for (unsigned int i=0;i < 0x1000000u && xga.waitcmd.wait;i++) XGA_Write(0xE2E8,d,2);
 	xga.waitcmd.wait = false;
+	xga_stroke_wait = false;
 }
 
 /* engine reset: what is left of a transfer is neither drawn nor read */
 void XGA_Mach8CancelHostData(void) {
 	xga.waitcmd.wait = false;
+	xga_stroke_wait = false;
 	xga_readback.clear();
 	xga_readback_pos = 0;
 }
@@ -2121,8 +2133,9 @@ void XGA_DrawCmd(Bitu val, Bitu len);
 
 /* ATI Mach8 (8514/A): one short stroke vector (9EE8h), bits 0-3 length, bit 4 draw, bits 5-7 direction or octant. With
  * host data or as a read it is a line command with the length of the vector. Mach32 guide, page 8-31: the first vector of
- * a pair "does not consume host data correctly" when writing and should be a NOP, here it is drawn without host data. */
-static void XGA_Mach8Stroke(const uint8_t v,const bool first) {
+ * a pair "does not consume host data correctly" when writing and should be a NOP. It is drawn without waiting, its pixels
+ * take hostbyte, the low byte of the SHORT_STROKE word, as host data (86Box, measured on a Graphics Ultra). */
+static void XGA_Mach8Stroke(const uint8_t v,const bool first,const uint8_t hostbyte=0) {
 	const uint16_t cmd = (uint16_t)xga.curcommand;
 	const bool draw = (v & 0x10u) != 0; /* replaces the DRAW bit of CMD */
 
@@ -2134,10 +2147,13 @@ static void XGA_Mach8Stroke(const uint8_t v,const bool first) {
 		XGA_DrawCmd((cmd & 0x1F0Fu) | 0x2010u | (v & 0xE0u),2);
 		xga.MAPcount = count;
 		xga_readback.insert(xga_readback.begin(),before.begin(),before.end());
+		if ((cmd & 1u) && xga.waitcmd.wait) xga_stroke_wait = true;
 	}
 	else {
 		xga.curcommand |= 0x10u;
+		if (draw && (cmd & 0x101u) == 0x101u && first) xga_line_hostbyte = hostbyte;
 		XGA_Mach8Line(v >> 5u,v & 0xFu,draw);
+		xga_line_hostbyte = -1;
 	}
 	xga.curcommand = (cmd & ~(Bitu)0xF0u) | 0x10u | (v & 0xE0u); /* a line with host data still needs the direction */
 }
@@ -2150,8 +2166,41 @@ void XGA_Mach8ShortStroke(Bitu val,Bitu len) {
 	if (len < 2) { XGA_Mach8Stroke((uint8_t)val,false); return; }
 	const uint8_t lo = (uint8_t)val,hi = (uint8_t)(val >> 8u);
 	const bool lsb = (xga.curcommand & 0x1000u) != 0;
-	XGA_Mach8Stroke(lsb ? lo : hi,true);
+	XGA_Mach8Stroke(lsb ? lo : hi,true,lo);
 	XGA_Mach8Stroke(lsb ? hi : lo,false);
+}
+
+/* a rectangle filled with host data at (x,y), width + 1 pixels wide */
+static void XGA_StartHostRect(Bitu val,const uint16_t x,const uint16_t y,const uint16_t width) {
+	xga.waitcmd.newline = true;
+	xga.waitcmd.wait = true;
+	xga.waitcmd.curx = x;
+	xga.waitcmd.cury = y;
+
+	/* Windows will always use 101b (+X +Y) to draw left to right, top to bottom.
+	 * Apparently there is an MS-DOS CAD program out there that wants to draw
+	 * (+X -Y) left to right, bottom to top. */
+	xga.waitcmd.curdx = ((val>>5)&1) ? 1 : uint16_t(~0u)/*equiv -1*/;
+	xga.waitcmd.curdy = ((val>>7)&1) ? 1 : uint16_t(~0u)/*equiv -1*/;
+
+	xga.waitcmd.x1 = x;
+	xga.waitcmd.y1 = y;
+	xga.waitcmd.x2 = (uint16_t)((x + width)&0x0fff);
+	xga.waitcmd.y2 = (uint16_t)((y + xga.MIPcount + 1)&0x0fff);
+	xga.waitcmd.sizex = width;
+	xga.waitcmd.sizey = xga.MIPcount + 1;
+	xga.waitcmd.cmd = 2;
+	if (s3Card >= S3_Vision864) /* this is when bit 10 became part of bit 9 to allow BUS SIZE == 32 (2-bit value == binary 10 == decimal 2) */
+		xga.waitcmd.buswidth = (Bitu)vga.mode | (Bitu)((val&0x600u) >> 4u);
+	else /* S3 86C928 datasheet lists bit 10 as reserved, therefore BUS WIDTH can only be 8 or 16 */
+		xga.waitcmd.buswidth = (Bitu)vga.mode | (Bitu)((val&0x200u) >> 4u);
+	xga.waitcmd.data = 0;
+	xga.waitcmd.datasize = 0;
+
+	if (s3Card < S3_ViRGE) /* NTS: ViRGE datasheets do not mention port 9AE8H except in passing, maybe it was dropped? FIXME: How does this work with BUS SIZE == 32? */
+		xga.waitcmd.bswap16 = (val&0x1200u) == 0x0200u; // BYTE SWP(12):  0=High byte first (big endian)  1=Low byte first (little endian)  and BUS SIZE  1=16-bit  0-8-bit
+	else
+		xga.waitcmd.bswap16 = false; // we're little endian, dammit!
 }
 
 void XGA_DrawCmd(Bitu val, Bitu len) {
@@ -2162,6 +2211,7 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 	xga_readback.clear();
 	xga_readback_pos = 0;
 	xga_host_vertical = false;
+	xga_stroke_wait = false;
 
 	/* 8514/A read commands (8bpp, Mach32 4 and 16 bpp): pixels to the CPU. The S3 has them as well. */
 	if ((val & 0x100u) && !(val & 1u) && (((val >> 13u) & 7u) == 1u || ((val >> 13u) & 7u) == 2u || ((val >> 13u) & 7u) == 5u) &&
@@ -2236,37 +2286,14 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 				XGA_DrawRectangle(val);
 
 			} else {
-				
-				xga.waitcmd.newline = true;
-				xga.waitcmd.wait = true;
-				xga.waitcmd.curx = xga.curx;
-				xga.waitcmd.cury = xga.cury;
-
-				/* Windows will always use 101b (+X +Y) to draw left to right, top to bottom.
-				 * Apparently there is an MS-DOS CAD program out there that wants to draw
-				 * (+X -Y) left to right, bottom to top. */
-				xga.waitcmd.curdx = ((val>>5)&1) ? 1 : uint16_t(~0u)/*equiv -1*/;
-				xga.waitcmd.curdy = ((val>>7)&1) ? 1 : uint16_t(~0u)/*equiv -1*/;
-
-				xga.waitcmd.x1 = xga.curx;
-				xga.waitcmd.y1 = xga.cury;
-				xga.waitcmd.x2 = (uint16_t)((xga.curx + xga.MAPcount)&0x0fff);
-				xga.waitcmd.y2 = (uint16_t)((xga.cury + xga.MIPcount + 1)&0x0fff);
-				xga.waitcmd.sizex = xga.MAPcount;
-				xga.waitcmd.sizey = xga.MIPcount + 1;
-				xga.waitcmd.cmd = 2;
-				if (s3Card >= S3_Vision864) /* this is when bit 10 became part of bit 9 to allow BUS SIZE == 32 (2-bit value == binary 10 == decimal 2) */
-					xga.waitcmd.buswidth = (Bitu)vga.mode | (Bitu)((val&0x600u) >> 4u);
-				else /* S3 86C928 datasheet lists bit 10 as reserved, therefore BUS WIDTH can only be 8 or 16 */
-					xga.waitcmd.buswidth = (Bitu)vga.mode | (Bitu)((val&0x200u) >> 4u);
-				xga.waitcmd.data = 0;
-				xga.waitcmd.datasize = 0;
-
-				if (s3Card < S3_ViRGE) /* NTS: ViRGE datasheets do not mention port 9AE8H except in passing, maybe it was dropped? FIXME: How does this work with BUS SIZE == 32? */
-					xga.waitcmd.bswap16 = (val&0x1200u) == 0x0200u; // BYTE SWP(12):  0=High byte first (big endian)  1=Low byte first (little endian)  and BUS SIZE  1=16-bit  0-8-bit
-				else
-					xga.waitcmd.bswap16 = false; // we're little endian, dammit!
-
+				/* ATI Mach8/Mach32: LAST_PEL_OFF drops the last pixel of each row with host data as well (Mach32 guide,
+				 * page 8-32; ATI's TEST.COM Test Sequence 1 sends 6 bytes for 3x3 rectangles with it set) */
+				uint16_t width = xga.MAPcount;
+				if (xga_mem_base != NULL && (val & 4u)) {
+					if (width == 0u) { xga.waitcmd.wait = false; break; }
+					width--;
+				}
+				XGA_StartHostRect(val,xga.curx,xga.cury,width);
 #if XGA_SHOW_COMMAND_TRACE == 1
 				LOG_MSG("XGA: Draw wait rect, w/h(%3d/%3d), x/y1(%3d/%3d), x/y2(%3d/%3d), %4x",
 					xga.MAPcount+1, xga.MIPcount+1,xga.curx,xga.cury,
@@ -2401,7 +2428,13 @@ void XGA_DrawCmd(Bitu val, Bitu len) {
 				if ((val & 0x101u) == 0x100u && XGA_ReadbackDepth()) XGA_StartReadback(val);
 				xga.curcommand |= 0x11u;
 			}
-			XGA_BlitRect(val);
+			if (xga_mem_base != NULL && (val & 0x101u) == 0x101u) {
+				/* write with host data: the pixels come from PIX_TRANS, drawn at the destination as a rectangle with
+				 * host data (LAST_PEL_OFF has no effect on blits). ATI's TEST.COM Test Sequence 1, entries 559-561 (CMD
+				 * C3F5h, FRGD_MIX 47h); its later blits copy that square. */
+				XGA_StartHostRect(val,xga.destx & 0xFFFu,xga.desty & 0xFFFu,xga.MAPcount);
+			}
+			else XGA_BlitRect(val);
 			if (xga_mem_base != NULL) { /* side effect: DEST_Y moves on by the height, the other registers stay */
 				const uint16_t h = (uint16_t)(xga.MIPcount + 1u);
 				xga.desty = (uint16_t)((xga.desty + ((val & 0x80u) ? h : (uint16_t)(0u - h))) & 0x3FFFu);

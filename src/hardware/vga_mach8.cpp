@@ -218,7 +218,7 @@ bool ATI_Mach8EEPROM_Read(void);
 void XGA_Register8514EnginePorts(void);
 void XGA_Mach8ShortStroke(Bitu val,Bitu len);
 bool XGA_HostWritePending(void);
-void XGA_Mach8EndHostData(void);
+void XGA_Mach8EndHostData(const uint8_t byte);
 void XGA_Mach8CancelHostData(void);
 void XGA_SetMemory(uint8_t *base,uint32_t size);
 void VGA_DAC_UpdateColorPalette();
@@ -1579,7 +1579,9 @@ static void Mach8_Run(void) {
 			Mach8_StoreCur(m8op.x,m8op.y);
 		}
 	}
-	if (!m8op.active && Mach8_NeedsSource()) {
+	/* Mach32: SRC_X/SRC_Y read back as the current source position (R_SRC_X, R_SRC_Y, guide page 9-60). The Mach8
+	 * leaves them as written (86Box), which brings ATI's TEST.COM Test Sequence 1 signature five classes closer. */
+	if (!m8op.active && Mach8_NeedsSource() && mach32) {
 		*m8r.srcx = (uint16_t)(m8op.srcx & 0xFFF);
 		*m8r.srcy = (uint16_t)(m8op.srcy & 0xFFF);
 	}
@@ -1756,9 +1758,11 @@ static void Mach8_StartRawLine(unsigned int count) {
 	}
 	const int sx = (mach8.linedraw_opt & 0x20u) ? 1 : -1,sy = (mach8.linedraw_opt & 0x80u) ? 1 : -1;
 	const bool ymajor = (mach8.linedraw_opt & 0x40u) != 0;
-	const int err = (*m8r.errterm & 0x2000u) ? ((int)(*m8r.errterm & 0x3FFFu) - 0x4000) : (int)(*m8r.errterm & 0x3FFFu);
-	const int ax = *m8r.srcy & 0x1FFF;
-	const int dg = (*m8r.srcx & 0x2000u) ? ((int)(*m8r.srcx & 0x3FFFu) - 0x4000) : (int)(*m8r.srcx & 0x3FFFu);
+	/* 13 bits, bit 12 the sign (Mach32 guide pages 8-39, 8-52, 8-53), as XGA_Mach8Signed13() */
+	const auto s13 = [](uint16_t r) { return (r & 0x1000u) ? ((int)(r & 0x1FFFu) - 0x2000) : (int)(r & 0x1FFFu); };
+	const int err = s13(*m8r.errterm);
+	const int ax = s13(*m8r.srcy);
+	const int dg = s13(*m8r.srcx);
 
 	Mach8_BeginOp(true);
 	m8op.x = Mach8_Signed12(*m8r.curx); m8op.y = Mach8_Signed12(*m8r.cury);
@@ -1772,9 +1776,10 @@ static void Mach8_StartRawLine(unsigned int count) {
 }
 
 /* an engine register write during an 8514/A host data transfer (not a read) ends it */
-static void Mach8_EndHostData(void) {
+/* val: the register write that ends the host data, see XGA_Mach8EndHostData() */
+static void Mach8_EndHostData(const Bitu val) {
 	if (XGA_HostWritePending()) {
-		XGA_Mach8EndHostData();
+		XGA_Mach8EndHostData((uint8_t)val);
 		Mach8_EngineDone();
 	}
 }
@@ -1858,7 +1863,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 	const uint16_t v = (uint16_t)val;
 
 	if (!Mach8_FIFOWrite(port,val,len)) return;
-	Mach8_EndHostData();
+	Mach8_EndHostData(val);
 
 	switch (port) {
 		/* PATT_DATA_INDEX: 6 bits read back on the Mach8 (ATI's TEST.COM 1.46V1 for the 8514/Ultra and Graphics Ultra) and
@@ -1958,7 +1963,7 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 /* CUR_X, CUR_Y */
 static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
 	if (!Mach8_FIFOWrite(port,val,len)) return;
-	Mach8_EndHostData();
+	Mach8_EndHostData(val);
 	XGA_Write(port,val,len);
 	mach8.scan_move = false;
 	mach8.line_curx = (int16_t)Mach8_Signed12(*m8r.curx);
@@ -1967,7 +1972,7 @@ static void Mach8_CurWrite(Bitu port,Bitu val,Bitu len) {
 
 static void Mach8_MajCountWrite(Bitu port,Bitu val,Bitu len) {
 	if (!Mach8_FIFOWrite(port,val,len)) return;
-	Mach8_EndHostData();
+	Mach8_EndHostData(val);
 	mach8.majcount = (uint16_t)(val & 0x1FFFu);
 	XGA_Write(port,val,len);
 }
@@ -1985,7 +1990,7 @@ static void Mach8_8514Progress(const bool was_busy) {
 /* the 8514/A engine registers without a function of their own here */
 static void Mach8_RegWrite(Bitu port,Bitu val,Bitu len) {
 	if (!Mach8_FIFOWrite(port,val,len)) return;
-	Mach8_EndHostData();
+	Mach8_EndHostData(val);
 	if (port == 0xAAE8) /* 68800-6: WRT_MASK loads DEST_COLOR_CMP_MASK too */
 		mach8.cmp_mask = (len == 1) ? (uint16_t)((mach8.cmp_mask & 0xFF00u) | (val & 0xFFu)) : (uint16_t)val;
 	XGA_Write(port,val,len);
@@ -1993,14 +1998,14 @@ static void Mach8_RegWrite(Bitu port,Bitu val,Bitu len) {
 
 static void Mach8_FrgdMixWrite(Bitu port,Bitu val,Bitu len) {
 	if (!Mach8_FIFOWrite(port,val,len)) return;
-	Mach8_EndHostData();
+	Mach8_EndHostData(val);
 	XGA_Write(port,val,len);
 	mach8.dp_compat = true;
 }
 
 static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 	if (!Mach8_FIFOWrite(port,val,len)) return;
-	Mach8_EndHostData();
+	Mach8_EndHostData(val);
 	mach8.dp_compat = true;
 	Mach8_EngineReset(); /* an 8514/A command ends an extended engine transfer */
 	xga_inside_scissor = false;
@@ -2010,7 +2015,7 @@ static void Mach8_CmdWrite(Bitu port,Bitu val,Bitu len) {
 
 static void Mach8_ShortStrokeWrite(Bitu port,Bitu val,Bitu len) {
 	if (!Mach8_FIFOWrite(port,val,len)) return;
-	Mach8_EndHostData();
+	Mach8_EndHostData(val);
 	(void)port;
 	xga_inside_scissor = false;
 	XGA_Mach8ShortStroke(val,len);
