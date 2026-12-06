@@ -1214,7 +1214,12 @@ static void XGA_Mach8HostNextPixel(void) {
 	}
 }
 
-void XGA_DrawWaitSub(Bitu mixmode, Bitu srcval) {
+/* ATI Mach8 FILL_RECT_VNIB with host data: mix and source of each pixel of the first two columns of a nibble, see
+ * XGA_DrawWaitSub() */
+static std::vector<uint16_t> xga_vnib_cols;
+static bool xga_host_vnib = false; /* the host data rectangle is FILL_RECT_VNIB */
+
+static void XGA_DrawWaitPixel(Bitu mixmode, Bitu srcval) {
 	Bitu destval;
 	Bitu dstdata;
 	dstdata = XGA_GetPoint(xga.waitcmd.curx, xga.waitcmd.cury);
@@ -1228,6 +1233,29 @@ void XGA_DrawWaitSub(Bitu mixmode, Bitu srcval) {
 	if (xga_mem_base != NULL) XGA_Mach8HostNextPixel();
 	else XGA_CheckX();
 	if (xga.waitcmd.cury != row) xga_poly_fill = false;
+}
+
+/* host data column of the rectangle, 0 = the first one */
+static unsigned int XGA_Mach8HostColumn(void) {
+	return (unsigned int)((xga.waitcmd.curdx == 1) ?
+		(xga.waitcmd.curx - xga.waitcmd.x1) : (xga.waitcmd.x1 - xga.waitcmd.curx)) & 0xFFFu;
+}
+
+void XGA_DrawWaitSub(Bitu mixmode, Bitu srcval) {
+	/* ATI Mach8 FILL_RECT_VNIB (nibble mode) with host data: only the first two columns of each nibble take host data,
+	 * the third and fourth repeat them. ATI's TEST.COM Test Sequence 1 (entries 531-554) fills 3x3 rectangles with 6
+	 * bytes, and its signature has the first column again in the third. */
+	const bool vnib = xga_mem_base != NULL && xga_host_vertical && xga_host_vnib;
+	if (vnib && (XGA_Mach8HostColumn() & 3u) < 2u) {
+		xga_vnib_cols.push_back((uint16_t)mixmode);
+		xga_vnib_cols.push_back((uint16_t)srcval);
+	}
+	XGA_DrawWaitPixel(mixmode,srcval);
+	if (vnib && xga.waitcmd.wait && (XGA_Mach8HostColumn() & 3u) == 2u && xga.waitcmd.cury == xga.waitcmd.y1) {
+		for (size_t i=0;i + 1u < xga_vnib_cols.size() && xga.waitcmd.wait;i += 2u)
+			XGA_DrawWaitPixel(xga_vnib_cols[i],xga_vnib_cols[i + 1u]);
+		xga_vnib_cols.clear();
+	}
 }
 
 /* An S3 enhanced-engine parameter occupies 14 bits with bit 13 signed.
@@ -2051,11 +2079,14 @@ static void XGA_Mach8VerticalFill(Bitu val,const bool nibble) {
 	if (val & 0x100u) {
 		/* host data: one pixel each, down each column and then on to the next one, the same data formats as the
 		 * normal rectangle fill. ATI's TEST.EXE ends these with a register write (XGA_Mach8EndHostData()). The
-		 * column order of FILL_RECT_VNIB is a guess, as for FILL_RECT_VPIX. */
+		 * column order fits ATI's TEST.COM Test Sequence 1 signature for FILL_RECT_VNIB, for FILL_RECT_VPIX it is a
+		 * guess. FILL_RECT_VNIB takes data for two columns of each nibble only (XGA_DrawWaitSub()). */
 		const unsigned int h = rows + 1u - ((!nibble && (val & 4u)) ? 1u : 0u);
 		if (h == 0) return;
 		if (nibble) xga.curcommand |= 0x10u;
 		xga_host_vertical = true;
+		xga_host_vnib = nibble;
+		xga_vnib_cols.clear();
 		xga.waitcmd.wait = true;
 		xga.waitcmd.newline = true;
 		xga.waitcmd.cmd = 2;
@@ -4477,7 +4508,11 @@ void XGA_SaveMach8State(std::ostream &stream) {
 	WRITE_POD( &xga_readback_hifirst, xga_readback_hifirst );
 	WRITE_POD( &xga_readback_pix16, xga_readback_pix16 );
 	WRITE_POD( &xga_host_vertical, xga_host_vertical );
+	WRITE_POD( &xga_stroke_wait, xga_stroke_wait );
+	WRITE_POD( &xga_line_hostbyte, xga_line_hostbyte );
+	WRITE_POD( &xga_host_vnib, xga_host_vnib );
 	Mach8_SaveReadback(stream,xga_readback,xga_readback_pos);
+	Mach8_SaveReadback(stream,xga_vnib_cols,0);
 }
 
 void XGA_LoadMach8State(std::istream &stream) {
@@ -4488,7 +4523,11 @@ void XGA_LoadMach8State(std::istream &stream) {
 	READ_POD( &xga_readback_hifirst, xga_readback_hifirst );
 	READ_POD( &xga_readback_pix16, xga_readback_pix16 );
 	READ_POD( &xga_host_vertical, xga_host_vertical );
+	READ_POD( &xga_stroke_wait, xga_stroke_wait );
+	READ_POD( &xga_line_hostbyte, xga_line_hostbyte );
+	READ_POD( &xga_host_vnib, xga_host_vnib );
 	Mach8_LoadReadback(stream,xga_readback,xga_readback_pos);
+	{ size_t pos = 0; Mach8_LoadReadback(stream,xga_vnib_cols,pos); }
 }
 
 void POD_Save_VGA_S3D( std::ostream& stream );
