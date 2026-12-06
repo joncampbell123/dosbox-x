@@ -490,7 +490,10 @@ static void XGA_Mach8Point(uint8_t * const mem,const uint32_t a,const Bitu c,con
 	 * scissors get here, polygon boundary lines are clamped to the left scissor for that. 16 bpp: all 16 planes. */
 	if (xga.pix_cntl & 4u) {
 		const unsigned int all = w16 ? 0xFFFFu : 0xFFu;
-		const unsigned int rm = (unsigned int)XGA_ReadMask() & all,dst = (cur >> sh) & all;
+		/* RD_MASK as is, not rotated as for "source selects mix": ATI's MACH.DRV 2.4 (Crystal Fonts) draws a glyph
+		 * outline with WRT_MASK = 08h, fills it with RD_MASK = 08h and WRT_MASK = 84h, then reads the result with
+		 * the extended engine and RD_MASK = 04h */
+		const unsigned int rm = (unsigned int)xga.readmask & all,dst = (cur >> sh) & all;
 		const bool typeb = (xga.pix_cntl & 2u) != 0;
 		const bool outline = rm != 0 && (typeb ? ((dst & wm) == wm) : ((dst & rm) == rm));
 
