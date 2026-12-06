@@ -114,6 +114,7 @@ struct Mach8State {
 	uint8_t		clip_flags;         /* outcodes of the last point, 1 = outside: 8 above, 4 below, 2 left, 1 right */
 	uint8_t		clip_overrun;       /* CLIP_OVERRUN, 4 bits */
 	bool		clip_inside,clip_points_out,clip_exception;
+	uint16_t	src_cmp_fn,src_cmp_color; /* Mach8 92EEh, EAEEh: source compare (see Mach8_DrawPixel) */
 
 	/* Mach32 (36EEh MISC_OPTIONS is kept in fifo_opt) */
 	uint16_t	m32w[64];           /* registers written at xxEEh, by port bits 10-15, see Mach32_Write() */
@@ -1224,6 +1225,7 @@ struct Mach8Op {
 	bool		have_half;
 	uint8_t		lo;                 /* 16-bit transfer done as two byte writes */
 	bool		fill;               /* polygon fill state in this row */
+	unsigned int	rowpix;             /* pixels done in this row */
 };
 
 static Mach8Op m8op;
@@ -1248,6 +1250,11 @@ static inline int Mach8_Signed12(uint16_t v) {
  * offset counts 4 bytes in every depth. src: the blit source, which has its own pitch and offset on the 68800-6. */
 static inline bool Mach8_Address(int x,int y,uint32_t &addr,unsigned int &sh,const bool src=false) {
 	if (x < 0 || y < 0) return false;
+	/* Graphics Ultra with the 8514/A pitch (ADVFUNC_CNTL written after GE_PITCH): X wraps modulo 1024, and the address
+	 * at the end of the memory (86Box, measured on a real card; ATI's TEST.COM Test Sequence 2, the points (555h,2AAh)
+	 * and (2AAh,555h) of pairs 16h and 17h end up at (155h,2AAh) and (2AAh,155h) in its signature) */
+	const bool wrap = !mach32 && !mach8_packed4;
+	if (wrap && mach8.compat_layout) x &= 0x3FF;
 	const uint32_t width = src ? (mach8.src_pitch ? mach8.src_pitch : 128u) * 8u : (uint32_t)vga.s3.xga_screen_width;
 	const uint32_t off = (src ? mach8.src_offset : mach8.ge_offset) * 4u;
 	const uint32_t p = ((uint32_t)y * width) + (uint32_t)x;
@@ -1260,6 +1267,7 @@ static inline bool Mach8_Address(int x,int y,uint32_t &addr,unsigned int &sh,con
 		a = p * mach8_pixel_bytes + off;
 		sh = mach8_bank_shift;
 	}
+	if (wrap) a &= Mach8_MemSize() - 1u;
 	if (a + mach8_pixel_bytes > Mach8_MemSize()) return false;
 	addr = a;
 	return true;
@@ -1286,8 +1294,26 @@ static inline unsigned int Mach8_FgSrc(void) { return (mach8.dp_config >> 13u) &
 static inline unsigned int Mach8_BgSrc(void) { return (mach8.dp_config >> 7u) & 3u; }
 static inline unsigned int Mach8_MonoSrc(void) { return (mach8.dp_config >> 5u) & 3u; }
 
+/* Graphics Ultra foreground sources that the Mach32 guide does not list (86Box, measured on a real card, ATI's TEST.COM
+ * Test Sequence 1), 8 bpp only:
+ * - 4: destination pixel k of a row is 11h times the number of source pixels 4k..4k+3 of that row that have all RD_MASK
+ *   bits set; beyond a quarter of the source width, each of those reads as (k mod 16) * 11h. Always the foreground.
+ * - 6: host data like source 2, each byte picks a color pattern byte (Mach8_Src6Byte).
+ * - 7: as 6, with the blit source pixel in place of the host data. */
+static inline bool Mach8_ExtraSrc(unsigned int sel) {
+	return !mach32 && mach8_pixel_bytes == 1u && (sel == 4u || sel == 6u || sel == 7u);
+}
+
+/* DP_CONFIG bit 11 clear: ((byte & 7) << 2) | (x & 1), whatever PATT_INDEX and PATT_LENGTH say; set: byte >> 2 (86Box says
+ * that this is not right in every case on the card) */
+static inline unsigned int Mach8_Src6Byte(unsigned int b,int x) {
+	if (mach8.dp_config & 0x800u) return mach8.patt_color[(b >> 2u) & 0x1Fu];
+	return mach8.patt_color[((b & 7u) << 2u) | ((unsigned int)x & 1u)];
+}
+
 static inline bool Mach8_NeedsHostColor(void) {
-	return Mach8_FgSrc() == 2u || (Mach8_MonoSrc() != 0u && Mach8_BgSrc() == 2u);
+	return Mach8_FgSrc() == 2u || (Mach8_MonoSrc() != 0u && Mach8_BgSrc() == 2u) ||
+		(Mach8_FgSrc() == 6u && Mach8_ExtraSrc(6u));
 }
 
 /* DP_CONFIG bit 1 (polygon fill type C): the blit source is the outline */
@@ -1301,7 +1327,8 @@ static inline bool Mach8_PolyLine(void) {
 }
 
 static inline bool Mach8_NeedsSource(void) {
-	return Mach8_PolyFill() || Mach8_MonoSrc() == 3u || Mach8_FgSrc() == 3u || Mach8_BgSrc() == 3u;
+	return Mach8_PolyFill() || Mach8_MonoSrc() == 3u || Mach8_FgSrc() == 3u || Mach8_BgSrc() == 3u ||
+		((Mach8_FgSrc() == 4u || Mach8_FgSrc() == 7u) && Mach8_ExtraSrc(Mach8_FgSrc()));
 }
 
 /* 68800-6: 8x8 mono pattern (PATT_LENGTH bit 7, or bit 15 for block writes with MISC_OPTIONS bit 10) */
@@ -1321,8 +1348,9 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 	if (mono == 2u && m8op.nbits == 0) return false;
 	if (hostcolor && m8op.npix == 0) return false;
 
-	unsigned int hostpix = 0,src = 0;
+	unsigned int hostpix = 0,src = 0,src4 = 0;
 	const unsigned int pm = Mach8_PixMask();
+	const unsigned int k = m8op.rowpix++;
 	bool fg = true;
 
 	if (hostcolor) {
@@ -1334,6 +1362,14 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		const int s = Mach8_Signed12(mach8.src_x_start),e = Mach8_Signed12(mach8.src_x_end);
 		const int sstep = (e < s) ? -1 : 1;
 		src = Mach8_GetPixel(sstep < 0 ? (m8op.srcx - 1) : m8op.srcx,m8op.srcy,true);
+		if (Mach8_FgSrc() == 4u && Mach8_ExtraSrc(4u)) {
+			const int row = m8op.srcx - (int)k * sstep,w = (e < s) ? (s - e) : (e - s);
+			const unsigned int rm = *m8r.readmask & pm;
+			for (unsigned int j=0;j < 4u;j++) {
+				const unsigned int px = ((int)k < (w >> 2)) ? Mach8_GetPixel(row + (int)(k * 4u + j),m8op.srcy,true) : ((k & 15u) * 0x11u);
+				if ((px & rm) == rm) src4 += 0x11u;
+			}
+		}
 		m8op.srcx += sstep;
 		if (m8op.srcx == e) {
 			m8op.srcx = s;
@@ -1355,6 +1391,7 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 		case 2: m8op.nbits--; fg = ((m8op.bits >> m8op.nbits) & 1u) != 0; break;
 		case 3: fg = (src & *m8r.readmask & pm) != 0; break;
 	}
+	if (Mach8_FgSrc() == 4u && Mach8_ExtraSrc(4u)) fg = true;
 	/* the pattern advances with the trajectory. A line advances it by its length, not after its end point (ATI's TEST.COM
 	 * Test Sequence 2 pairs 1Ah-1Fh; 86Box) */
 	if (!(m8op.line && m8op.count == 1u && !(mach8.linedraw_opt & 0x04u))) {
@@ -1383,7 +1420,29 @@ static bool Mach8_DrawPixel(int x,int y,const bool plot=true) {
 			if (mach8_pixel_bytes == 2u) c = mach8.patt_color[(pi*2u) & 31u] | ((unsigned int)mach8.patt_color[(pi*2u+1u) & 31u] << 8u);
 			else c = mach8.patt_color[pi];
 			break;
+		case 4: if (Mach8_ExtraSrc(4u)) c = src4; break;
+		case 6: if (Mach8_ExtraSrc(6u)) c = Mach8_Src6Byte(hostpix,x); break;
+		case 7: if (Mach8_ExtraSrc(7u)) c = Mach8_Src6Byte(src,x); break;
 		default: break;
+	}
+	/* Graphics Ultra 92EEh bits 3-5: a compare function as in DEST_CMP_FN, of this pixel against EAEEh. Where it is true the
+	 * pixel is drawn as a background one (86Box, measured on a real card; TEST.COM Test Sequence 1). */
+	if (!mach32 && fg && (mach8.src_cmp_fn & 0x38u)) {
+		const unsigned int sc = mach8.src_cmp_color & pm;
+		bool t = false;
+		switch ((mach8.src_cmp_fn >> 3u) & 7u) {
+			case 1: t = true; break;
+			case 2: t = (c & pm) >= sc; break;
+			case 3: t = (c & pm) < sc; break;
+			case 4: t = (c & pm) != sc; break;
+			case 5: t = (c & pm) == sc; break;
+			case 6: t = (c & pm) <= sc; break;
+			case 7: t = (c & pm) > sc; break;
+		}
+		if (t) {
+			fg = false;
+			if (Mach8_BgSrc() == 0u) c = *m8r.backcolor;
+		}
 	}
 	c &= pm;
 
@@ -1431,6 +1490,7 @@ static void Mach8_StoreCur(int x,int y) {
 
 static void Mach8_RowStart(void) {
 	m8op.fill = false;
+	m8op.rowpix = 0;
 	/* PATT_LENGTH bit 14: next row starts further on in the pattern */
 	if (mach8.patt_length & 0x4000u) {
 		const unsigned int p = Mach8_PatternPeriod(),s = ((mach8.patt_length >> 8u) & 0x1Fu) % p;
@@ -1824,6 +1884,17 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 		case 0xCEEE:
 			mach8.dp_config = v;
 			mach8.dp_compat = false;
+			/* Graphics Ultra: the foreground source 0-3 (6 counts as 2) also becomes that of the 8514/A FRGD_MIX, so
+			 * for 8514/A commands the register written last chooses it (86Box, measured on a real card; ATI's
+			 * TEST.COM: a host data rectangle with CMD 43F1h after DP_CONFIG 4211h). Background and monochrome
+			 * sources not measured. Without its own polygon fill (bit 1) it also ends the 8514/A polygon fill of
+			 * PIX_CNTL bit 2: an inference, TEST.COM Test Sequence 2 pair 0Fh draws that rectangle with PIX_CNTL
+			 * still at A004h from pair 02h, into an empty area. */
+			if (!mach32) {
+				const unsigned int fs = ((v >> 13u) & 7u) == 6u ? 2u : ((v >> 13u) & 7u);
+				if (fs <= 3u) *m8r.foremix = (uint16_t)((*m8r.foremix & ~0x60u) | (fs << 5u));
+				if (!(v & 2u)) *m8r.pix_cntl = (uint16_t)(*m8r.pix_cntl & ~4u);
+			}
 			break;
 		case 0xD2EE: mach8.patt_length = v; break;
 		case 0xD6EE: mach8.patt_index = v & 0x1Fu; break;
@@ -1831,7 +1902,9 @@ static void Mach8_ExtWrite(Bitu port,Bitu val,Bitu len) {
 		case 0xDEEE: *m8r.scissor_y1 = v & 0xFFFu; break;
 		case 0xE2EE: *m8r.scissor_x2 = v & 0xFFFu; break;
 		case 0xE6EE: *m8r.scissor_y2 = v & 0xFFFu; break;
-		case 0x86EE: case 0x8AEE: case 0x92EE: case 0xEAEE:
+		case 0x92EE: mach8.src_cmp_fn = v; break;    /* not in the Mach32 guide, see Mach8_DrawPixel() */
+		case 0xEAEE: mach8.src_cmp_color = v; break;
+		case 0x86EE: case 0x8AEE:
 			break; /* no write registers in the Mach32 guide, the Graphics Ultra BIOS writes them in the FIFO test */
 		case 0xEEEE: mach8.dest_cmp_fn = v; break;
 		case 0xFEEE:
