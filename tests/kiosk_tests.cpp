@@ -55,7 +55,9 @@
 #endif
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -236,6 +238,30 @@ TEST(KioskSchemaTest, LegacyFileIsMigrated) {
     EXPECT_EQ(m.media_group, "Set A");
     KioskConfigRecord config;
     EXPECT_TRUE(db.GetConfig(config)); // The missing tables were created and seeded
+    EXPECT_EQ(db.GetCatalogId().size(), 32u); // v2: the catalog got its identity
+}
+
+// v1 (Phase 9 part 12) -> v2 (part 15) adds kiosk_meta with a catalog id and keeps the data
+TEST(KioskSchemaTest, V1FileGainsACatalogId) {
+    KioskTestDbFile f("v1_to_v2");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    MachineRecord mach;
+    mach.id = "mach-v1";
+    mach.display_name = "v1 rig";
+    mach.archetype_id = KioskArchetypes::DX_386;
+    mach.archetype_tier = 3;
+    mach.boot_mode = BootMode::INTEGRATED_DOS;
+    ASSERT_TRUE(db.InsertMachine(mach));
+    db.Close();
+    // Make it look like a file a v1 build wrote
+    ASSERT_TRUE(KioskTestRawExec(f.path, "DROP TABLE kiosk_meta; PRAGMA user_version = 1;"));
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_FALSE(db.IsFallbackInMemory());
+    EXPECT_EQ(KioskTestRawUserVersion(f.path), KioskDatabase::kSchemaVersion);
+    EXPECT_EQ(db.GetCatalogId().size(), 32u);
+    MachineRecord loaded;
+    EXPECT_TRUE(db.GetMachine("mach-v1", loaded));
 }
 
 // A file from a newer build is never written to: the kiosk runs on memory instead
@@ -8815,9 +8841,17 @@ TEST(KioskModeBPublicationTest, PreparedCommitIsVisibleOnlyAfterFinalizeAndHolds
         // No other write while prepared
         EXPECT_FALSE(vol.IsWritable());
         EXPECT_FALSE(vol.AddFile(dir, "MORE.DAT", std::vector<uint8_t>(10, 1), false, err));
-        // The launch path cannot recover, pin or boot the image in between
-        EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd, nullptr, /*wait_for_lock=*/false));
-        EXPECT_FALSE(KioskFileSectorDevice::PinForGuestSession(hdd));
+        // The launch path (another thread: this one owns the image lock) cannot recover, pin or
+        // boot the image in between
+        bool recovered = true, pinned = true;
+        std::thread launcher([&]() {
+            recovered = KioskFileSectorDevice::RecoverPendingJournal(hdd, nullptr, /*wait_for_lock=*/false);
+            pinned = KioskFileSectorDevice::PinForGuestSession(hdd);
+            if (pinned) KioskFileSectorDevice::ReleaseGuestSessionPin();
+        });
+        launcher.join();
+        EXPECT_FALSE(recovered);
+        EXPECT_FALSE(pinned);
         ASSERT_TRUE(vol.FinalizeCommit(&err)) << err;
         EXPECT_FALSE(TestFileExists(journal));
     }
@@ -8856,6 +8890,128 @@ TEST(KioskModeBPublicationTest, PreparedCommitIsVisibleOnlyAfterFinalizeAndHolds
     const std::vector<uint8_t> settled = TestReadWholeFile(hdd);
     EXPECT_TRUE(std::equal(before.begin(), before.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes, settled.begin()));
     KioskTestRemove(hdd.c_str());
+}
+
+namespace {
+// What another kiosk process holds: the image's cross-process lock, on a handle of its own
+struct P15ForeignImageLock {
+#if defined(_WIN32)
+    HANDLE h = INVALID_HANDLE_VALUE;
+    bool Lock(const std::string& image, bool exclusive) {
+        h = CreateFileW(kiosk_import::Utf8ToWide(image + ".kiosk-lock").c_str(), GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        OVERLAPPED ov;
+        std::memset(&ov, 0, sizeof(ov));
+        return LockFileEx(h, LOCKFILE_FAIL_IMMEDIATELY | (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0), 0, 1, 0, &ov) != 0;
+    }
+    ~P15ForeignImageLock() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+#else
+    int fd = -1;
+    bool Lock(const std::string& image, bool exclusive) {
+        fd = open((image + ".kiosk-lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        return fd >= 0 && flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0;
+    }
+    ~P15ForeignImageLock() { if (fd >= 0) close(fd); }
+#endif
+};
+
+// How DOSBox-X mounts a writable image (fopen_lock with lockmount): no sharing on Windows,
+// flock(LOCK_EX) on POSIX. True if that mount would get the image writable.
+bool P15DosboxCanMountWritable(const std::string& image) {
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(kiosk_import::Utf8ToWide(image).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const bool locked = LockFile(h, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF) != 0;
+    if (locked) UnlockFile(h, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF);
+    CloseHandle(h);
+    return locked;
+#else
+    const int fd = open(image.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool locked = flock(fd, LOCK_EX | LOCK_NB) == 0;
+    close(fd);
+    return locked;
+#endif
+}
+} // namespace
+
+TEST(KioskModeBPublicationTest, ImageLockSpansProcessesButNotTheGuestMount) {
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_oslock.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    KioskTestRemove(journal.c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    const std::string canonical_lock = KioskFileSectorDevice::JournalPathFor(hdd); // Same folder and spelling
+    const std::string image = canonical_lock.substr(0, canonical_lock.size() - std::string(".kiosk-journal").size());
+    struct Cleanup {
+        std::string hdd, image;
+        ~Cleanup() {
+            KioskFileSectorDevice::ReleaseGuestSessionPin();
+            KioskTestRemove(hdd.c_str());
+            KioskHost::RemoveFile(image + ".kiosk-lock");
+        }
+    } cleanup{hdd, image};
+
+    {
+        // Another process writes (or recovers) the image: nothing here may touch or boot it
+        P15ForeignImageLock writer;
+        ASSERT_TRUE(writer.Lock(image, /*exclusive=*/true));
+        EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd, nullptr, /*wait_for_lock=*/false));
+        EXPECT_FALSE(KioskFileSectorDevice::PinForGuestSession(hdd));
+        KioskFatVolume reader;
+        EXPECT_FALSE(reader.OpenImageFile(hdd, /*writable=*/false));
+    }
+    {
+        // Another process only reads it (or has it pinned for its guest): readers and pins share
+        P15ForeignImageLock reader_elsewhere;
+        ASSERT_TRUE(reader_elsewhere.Lock(image, /*exclusive=*/false));
+        KioskFatVolume reader;
+        EXPECT_TRUE(reader.OpenImageFile(hdd, /*writable=*/false));
+        reader.Close();
+        EXPECT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd));
+        KioskFileSectorDevice::ReleaseGuestSessionPin();
+    }
+    // This process pins the image for its guest: other processes cannot write it, but DOSBox-X's
+    // own exclusive mount (lockmount) must still get it writable
+    ASSERT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd));
+    {
+        P15ForeignImageLock writer;
+        EXPECT_FALSE(writer.Lock(image, /*exclusive=*/true));
+    }
+    EXPECT_TRUE(P15DosboxCanMountWritable(hdd)) << "the pin must not hold the image file itself";
+    KioskFileSectorDevice::ReleaseGuestSessionPin();
+    {
+        P15ForeignImageLock writer;
+        EXPECT_TRUE(writer.Lock(image, /*exclusive=*/true));
+    }
+    // A writer here holds it across processes until it closes
+    {
+        KioskFatVolume vol;
+        ASSERT_TRUE(vol.OpenImageFile(hdd, /*writable=*/true));
+        P15ForeignImageLock other;
+        EXPECT_FALSE(other.Lock(image, /*exclusive=*/false));
+    }
+    // A sidecar that exists but cannot be opened is busy, never silently unlocked
+#if defined(_WIN32)
+    {
+        HANDLE unshared = CreateFileW(kiosk_import::Utf8ToWide(image + ".kiosk-lock").c_str(),
+                                      GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ASSERT_NE(unshared, INVALID_HANDLE_VALUE);
+        EXPECT_FALSE(KioskFileSectorDevice::PinForGuestSession(hdd));
+        EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd, nullptr, /*wait_for_lock=*/false));
+        CloseHandle(unshared);
+    }
+#else
+    if (geteuid() != 0) { // root ignores file modes
+        ASSERT_EQ(chmod((image + ".kiosk-lock").c_str(), 0), 0);
+        EXPECT_FALSE(KioskFileSectorDevice::PinForGuestSession(hdd));
+        ASSERT_EQ(chmod((image + ".kiosk-lock").c_str(), 0644), 0);
+    }
+#endif
+    EXPECT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd));
+    KioskFileSectorDevice::ReleaseGuestSessionPin();
 }
 
 TEST(KioskModeBPublicationTest, MemoryDeviceTwoPhaseCommitAppliesAtFinalize) {
@@ -8910,11 +9066,42 @@ TEST(KioskModeBPublicationTest, CrashBetweenPhasesIsSettledByTheOwnerResolver) {
     P15PrepareThenCrash(hdd);
     ASSERT_TRUE(TestFileExists(journal));
     P15SetResolver(KioskJournalOwnerState::COMMITTED);
+#if defined(_WIN32)
+    {
+        // A journal that cannot be removed (held open without delete sharing) is not settled
+        KioskTestIfstream holder(journal.c_str(), std::ios::binary);
+        ASSERT_TRUE(holder.is_open());
+        EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+        EXPECT_TRUE(TestFileExists(journal));
+    }
+#endif
     rolled_back = true;
     ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
     EXPECT_FALSE(rolled_back);
     EXPECT_FALSE(TestFileExists(journal));
     EXPECT_TRUE(P15HasGame(hdd));
+
+    // Owner committed, but the image no longer holds what was committed (changed outside the
+    // kiosk): the journal is set aside, never silently accepted
+    KioskTestRemove((journal + ".bad").c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd)); // Fresh image: GAME.EXE is already on this one
+    P15PrepareThenCrash(hdd);
+    ASSERT_TRUE(TestFileExists(journal));
+    {
+        const std::vector<uint8_t> j = TestReadWholeFile(journal);
+        const size_t header = 32U + 2U + (j[32] | (j[33] << 8));
+        uint64_t lba = 0;
+        for (int b = 7; b >= 0; --b) lba = (lba << 8) | j[header + static_cast<size_t>(b)];
+        // Put the sector's original contents back, as an outside writer might
+        KioskTestFstream img(hdd.c_str(), std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(img.is_open());
+        img.seekp(static_cast<std::streamoff>(lba * 512U));
+        img.write(reinterpret_cast<const char*>(j.data() + header + 8U), 512);
+    }
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    EXPECT_FALSE(TestFileExists(journal));
+    EXPECT_TRUE(TestFileExists(journal + ".bad"));
+    KioskTestRemove((journal + ".bad").c_str());
     KioskTestRemove(hdd.c_str());
 }
 
@@ -9005,22 +9192,56 @@ TEST(KioskModeBPublicationTest, CatalogResolverAnswersFromCatalogDbOnly) {
     item.guest_executable = "RES.EXE";
     ASSERT_TRUE(db.InsertCatalogItem(item));
 
-    EXPECT_EQ(KioskCatalogJournalOwnerTag("item-p15-res"), "catalog_item:item-p15-res");
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-p15-res")),
-              KioskJournalOwnerState::COMMITTED);
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-never-published")),
-              KioskJournalOwnerState::NOT_COMMITTED);
+    // Each catalog has its own random id, kept across reopening (schema v2, kiosk_meta)
+    const std::string catalog_id = db.GetCatalogId();
+    ASSERT_EQ(catalog_id.size(), 32u);
+    db.Close();
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_EQ(db.GetCatalogId(), catalog_id);
+    {
+        KioskTestDbFile other("p15_resolver_other");
+        KioskDatabase& db2 = KioskDatabase::GetInstance();
+        db2.Close();
+        ASSERT_TRUE(db2.Open(other.path));
+        EXPECT_NE(db2.GetCatalogId(), catalog_id);
+        db2.Close();
+    }
+    ASSERT_TRUE(db.Open(f.path));
+
+    const std::string committed = KioskCatalogJournalOwnerTag("item-p15-res", catalog_id);
+    const std::string absent = KioskCatalogJournalOwnerTag("item-never-published", catalog_id);
+    EXPECT_EQ(committed, "catalog_item:item-p15-res|catalog:" + catalog_id);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::COMMITTED);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::NOT_COMMITTED);
     EXPECT_EQ(KioskCatalogJournalOwnerState(db, "other:item-p15-res"), KioskJournalOwnerState::UNKNOWN);
     EXPECT_EQ(KioskCatalogJournalOwnerState(db, "catalog_item:"), KioskJournalOwnerState::UNKNOWN);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, "catalog_item:item-p15-res"), KioskJournalOwnerState::UNKNOWN);
+    // Another catalog (another -kiosk-db, a new empty catalog.db) did not publish it: its
+    // missing row proves nothing
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-never-published",
+                                                                            "0123456789abcdef0123456789abcdef")),
+              KioskJournalOwnerState::UNKNOWN);
+    // Uncommitted rows are not an answer (e.g. a ROLLBACK that failed left a transaction open)
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(tx.IsActive());
+        CatalogItemRecord pending = item;
+        pending.id = "item-never-published";
+        ASSERT_TRUE(db.InsertCatalogItem(pending));
+        EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::UNKNOWN);
+        EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::UNKNOWN);
+    }
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::NOT_COMMITTED);
+    // Deleting the machine deletes its items: the catalog no longer lists the import, and says so
+    ASSERT_TRUE(db.DeleteMachine(m.id));
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::NOT_COMMITTED);
 
     // A temporary in-memory catalog cannot know what catalog.db holds
     ASSERT_TRUE(db.Open("/invalid_nonexistent_root_dir_9999/catalog.db"));
     ASSERT_TRUE(db.IsFallbackInMemory());
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-never-published")),
-              KioskJournalOwnerState::UNKNOWN);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::UNKNOWN);
     db.Close();
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-p15-res")),
-              KioskJournalOwnerState::UNKNOWN);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::UNKNOWN);
 }
 
 TEST(KioskModeBPublicationTest, FailedCommitPointAfterPublishIsRolledForward) {

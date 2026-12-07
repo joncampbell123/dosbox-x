@@ -16,6 +16,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <sstream>
+#include <thread>
 #include <unordered_set>
 
 #if defined(_WIN32)
@@ -27,6 +28,7 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -516,6 +518,128 @@ std::shared_ptr<std::shared_timed_mutex> AcquireImageMutex(const std::string& pa
 
 const std::chrono::seconds kImageLockTimeout(30);
 
+bool HostFileExists(const std::string& path); // Below
+
+// Cross-process half of the per-image lock. The registry above only serialises threads of
+// this process; another kiosk process (a second instance, a session hand-off) must not write,
+// recover or boot an image this one is writing either. Taken after the in-process lock:
+// shared for readers and the guest pin, exclusive for writers and recovery.
+// It locks a sidecar file, "<image>.kiosk-lock", never the image itself: DOSBox-X mounts a
+// writable image through fopen_lock (lockmount), which on Windows opens it with no sharing
+// and locks every byte, and on POSIX takes flock(LOCK_EX). Any kiosk handle or lock on the
+// image during a guest session would make that mount fall back to read-only or fail. The
+// sidecar is never deleted (deleting it would race other lockers). Not inherited by child
+// processes. If the sidecar cannot be created (a read-only folder, where nothing can be
+// written or journaled anyway) the lock is skipped.
+class ImageOsLock {
+public:
+    ImageOsLock() = default;
+    ~ImageOsLock() { Release(); }
+    ImageOsLock(const ImageOsLock&) = delete;
+    ImageOsLock& operator=(const ImageOsLock&) = delete;
+
+    // Non-blocking unless `wait`, which retries until kImageLockTimeout
+    bool Acquire(const std::string& image_path, bool exclusive, bool wait) {
+        Release();
+        const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + kImageLockTimeout;
+        for (;;) {
+            const int r = TryOnce(image_path, exclusive);
+            if (r != 0) return r > 0;
+            if (!wait || std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+
+    void Release() {
+#if defined(_WIN32)
+        if (m_h != INVALID_HANDLE_VALUE) {
+            OVERLAPPED ov;
+            std::memset(&ov, 0, sizeof(ov));
+            UnlockFileEx(m_h, 0, 1, 0, &ov);
+            CloseHandle(m_h);
+            m_h = INVALID_HANDLE_VALUE;
+        }
+#else
+        if (m_fd >= 0) {
+            flock(m_fd, LOCK_UN);
+            close(m_fd);
+            m_fd = -1;
+        }
+#endif
+    }
+
+private:
+    // 1 = held (or nothing to lock), 0 = another holder has it
+    int TryOnce(const std::string& image_path, bool exclusive) {
+        const std::string canonical = CanonicalImagePath(image_path);
+        if (!HostFileExists(canonical)) return 1; // No image: nothing to protect, leave no sidecar
+        const std::string lock_path = canonical + ".kiosk-lock";
+#if defined(_WIN32)
+        // No FILE_SHARE_DELETE: a held sidecar cannot be deleted and recreated under its holder.
+        // Not following a reparse point: a planted link cannot redirect the create.
+        const std::wstring wide = Utf8ToWide(lock_path);
+        HANDLE h = CreateFileW(wide.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            const DWORD create_err = GetLastError();
+            // An existing sidecar we may only read still locks (LockFileEx needs read access)
+            h = CreateFileW(wide.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (h == INVALID_HANDLE_VALUE) {
+                // Skipped only where nothing can be created (a read-only folder or medium, where
+                // no journal or write can happen either); any other failure (a sharing violation,
+                // a sidecar being deleted) counts as busy rather than unlocked
+                const bool unwritable_folder = (create_err == ERROR_ACCESS_DENIED || create_err == ERROR_WRITE_PROTECT) &&
+                                               !HostFileExists(lock_path);
+                if (unwritable_folder) return 1;
+                LOG_MSG("KIOSK: Cannot open image lock %s (error %lu); treating the image as busy", lock_path.c_str(),
+                        static_cast<unsigned long>(create_err));
+                return 0;
+            }
+        }
+        OVERLAPPED ov;
+        std::memset(&ov, 0, sizeof(ov));
+        const DWORD flags = LOCKFILE_FAIL_IMMEDIATELY | (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0);
+        if (!LockFileEx(h, flags, 0, 1, 0, &ov)) {
+            CloseHandle(h);
+            return 0;
+        }
+        m_h = h;
+        return 1;
+#else
+        // O_NOFOLLOW: a planted symlink cannot redirect the create
+        int fd = open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+        if (fd < 0) {
+            const int create_err = errno;
+            // An existing sidecar we may only read still locks (flock works on read-only fds)
+            fd = open(lock_path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (fd < 0) {
+                // Skipped only where nothing can be created (a read-only folder or medium, where
+                // no journal or write can happen either); anything else counts as busy
+                const bool unwritable_folder = create_err == EROFS ||
+                                               (create_err == EACCES && !HostFileExists(lock_path));
+                if (unwritable_folder) return 1;
+                LOG_MSG("KIOSK: Cannot open image lock %s (errno %d); treating the image as busy", lock_path.c_str(),
+                        create_err);
+                return 0;
+            }
+        }
+        if (flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+            close(fd);
+            return 0;
+        }
+        m_fd = fd;
+        return 1;
+#endif
+    }
+
+#if defined(_WIN32)
+    HANDLE m_h = INVALID_HANDLE_VALUE;
+#else
+    int m_fd = -1;
+#endif
+};
+
 // Creates a brand-new file, refusing to follow a planted symlink or reuse an existing inode.
 std::FILE* CreateHostFileExclusive(const std::string& path, int posix_mode) {
     RemoveHostFile(path);
@@ -584,6 +708,20 @@ void QuarantineJournalFile(const std::string& jpath, const char* reason) {
     if (!moved) RemoveHostFile(jpath);
     SyncParentDirectory(jpath);
     LOG_MSG("KIOSK: FAT journal %s not applied (%s); moved to .bad", jpath.c_str(), reason);
+}
+
+// Removes a journal whose outcome is settled. True only once it is really gone: a journal that
+// stays makes every later commit refuse to start (it never overwrites one).
+bool RetireJournalFile(const std::string& jpath) {
+    if (!RemoveHostFile(jpath) && HostFileExists(jpath)) {
+        QuarantineJournalFile(jpath, "settled, but could not be removed");
+    }
+    SyncParentDirectory(jpath);
+    if (HostFileExists(jpath)) {
+        LOG_MSG("KIOSK: FAT journal %s is settled but could not be removed; retried at the next open", jpath.c_str());
+        return false;
+    }
+    return true;
 }
 
 // Journal v5 layout:
@@ -707,30 +845,11 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
         QuarantineJournalFile(jpath, "journal belongs to a different image");
         return true;
     }
-    if (!owner_tag.empty()) {
-        // A two-phase commit whose owner (e.g. a catalog row) decides its fate
-        const KioskJournalOwnerState owner = ResolveJournalOwner(owner_tag);
-        if (owner == KioskJournalOwnerState::UNKNOWN) {
-            std::fclose(img);
-            LOG_MSG("KIOSK: FAT journal %s (%s) kept: cannot tell yet whether its owner committed",
-                    jpath.c_str(), owner_tag.c_str());
-            return false;
-        }
-        if (owner == KioskJournalOwnerState::COMMITTED) {
-            // Roll forward: the image already holds the new contents (fsync'd before the owner
-            // committed), so only the journal goes
-            std::fclose(img);
-            if (!RemoveHostFile(jpath)) QuarantineJournalFile(jpath, "committed and not removable");
-            SyncParentDirectory(jpath);
-            LOG_MSG("KIOSK: Completed interrupted FAT commit on %s (%s committed)", image_path.c_str(),
-                    owner_tag.c_str());
-            return true;
-        }
-    }
-
-    // Same image: restore every journaled original (torn or fully written alike), but only if
-    // each sector is a byte-wise mix of the journaled original and new contents.
+    // Same image. Check every journaled sector before deciding: each must be a byte-wise mix of
+    // the journaled original and new contents (true for untouched, fully written and torn
+    // sectors alike); anything else means the image changed outside the kiosk.
     std::vector<uint32_t> to_restore;
+    bool all_new = true;
     for (uint32_t i = 0; i < count; ++i) {
         const uint8_t* ent = journal.data() + header_size + static_cast<size_t>(i) * kJournalEntrySize;
         const uint64_t lba = ReadLe64(ent);
@@ -745,6 +864,7 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
         }
         const uint8_t* orig = ent + 8;
         const uint8_t* fresh = ent + 8 + kSector;
+        if (std::memcmp(current, fresh, kSector) != 0) all_new = false;
         if (std::memcmp(current, orig, kSector) == 0) continue;
         for (uint32_t b = 0; b < kSector; ++b) {
             if (current[b] != orig[b] && current[b] != fresh[b]) {
@@ -754,6 +874,33 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
             }
         }
         to_restore.push_back(i);
+    }
+
+    if (!owner_tag.empty()) {
+        // A two-phase commit whose owner (e.g. a catalog row) decides its fate
+        const KioskJournalOwnerState owner = ResolveJournalOwner(owner_tag);
+        if (owner == KioskJournalOwnerState::UNKNOWN) {
+            std::fclose(img);
+            LOG_MSG("KIOSK: FAT journal %s (%s) kept: cannot tell yet whether its owner committed",
+                    jpath.c_str(), owner_tag.c_str());
+            return false;
+        }
+        if (owner == KioskJournalOwnerState::COMMITTED) {
+            std::fclose(img);
+            // The prepare fsync'd every new sector before the owner committed, so the image must
+            // hold exactly the journaled new contents
+            if (!all_new) {
+                // Changed outside the kiosk since: set the journal aside for inspection, as for a
+                // rollback whose sectors do not match (the image is then used as it is)
+                QuarantineJournalFile(jpath, "owner committed, but the image does not hold the committed contents");
+                return true;
+            }
+            // Roll forward: only the journal goes
+            if (!RetireJournalFile(jpath)) return false; // Retried at the next open
+            LOG_MSG("KIOSK: Completed interrupted FAT commit on %s (%s committed)", image_path.c_str(),
+                    owner_tag.c_str());
+            return true;
+        }
     }
 
     bool ok = true;
@@ -767,8 +914,9 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
         LOG_MSG("KIOSK: Rolling back interrupted FAT write on %s failed", image_path.c_str());
         return false; // Journal kept: the next attempt resumes safely
     }
-    RemoveHostFile(jpath);
-    SyncParentDirectory(jpath);
+    // A journal that stays would block every later commit: not done until it is gone (a retry
+    // finds the originals in place and only retires it)
+    if (!RetireJournalFile(jpath)) return false;
     LOG_MSG("KIOSK: Rolled back interrupted FAT write on %s (%u of %u sectors)", image_path.c_str(),
             static_cast<unsigned>(to_restore.size()), count);
     if (out_rolled_back) *out_rolled_back = true;
@@ -876,7 +1024,14 @@ bool KioskFileSectorDevice::RecoverPendingJournal(const std::string& image_path,
         LOG_MSG("KIOSK: Disk image %s is busy (another kiosk operation holds it)", image_path.c_str());
         return false;
     }
+    ImageOsLock os_lock;
+    if (!os_lock.Acquire(image_path, /*exclusive=*/true, wait_for_lock)) {
+        mtx->unlock();
+        LOG_MSG("KIOSK: Disk image %s is busy (another kiosk process holds it)", image_path.c_str());
+        return false;
+    }
     const bool ok = RecoverJournalLocked(image_path, out_rolled_back);
+    os_lock.Release();
     mtx->unlock();
     return ok;
 }
@@ -887,31 +1042,48 @@ void KioskFileSectorDevice::QuarantinePendingJournal(const std::string& image_pa
         LOG_MSG("KIOSK: Could not lock %s to quarantine a stale FAT journal (busy)", image_path.c_str());
         return;
     }
+    ImageOsLock os_lock;
+    if (!os_lock.Acquire(image_path, /*exclusive=*/true, /*wait=*/true)) {
+        mtx->unlock();
+        LOG_MSG("KIOSK: Could not lock %s to quarantine a stale FAT journal (another kiosk process holds it)",
+                image_path.c_str());
+        return;
+    }
     const std::vector<std::string> journals = CandidateJournalPaths(image_path);
     for (size_t i = 0; i < journals.size(); ++i) {
         if (HostFileExists(journals[i])) QuarantineJournalFile(journals[i], "image was recreated");
     }
+    os_lock.Release();
     mtx->unlock();
 }
 
 namespace {
 std::mutex g_guest_pin_mutex;
 std::shared_ptr<std::shared_timed_mutex> g_guest_pin;
+std::unique_ptr<ImageOsLock> g_guest_pin_os; // Its cross-process half
 } // anonymous namespace
 
 bool KioskFileSectorDevice::PinForGuestSession(const std::string& image_path) {
     ReleaseGuestSessionPin();
     std::shared_ptr<std::shared_timed_mutex> mtx = AcquireImageMutex(image_path);
     if (!mtx->try_lock_shared()) return false;
+    std::unique_ptr<ImageOsLock> os_lock(new ImageOsLock());
+    if (!os_lock->Acquire(image_path, /*exclusive=*/false, /*wait=*/false)) {
+        mtx->unlock_shared();
+        LOG_MSG("KIOSK: Refusing guest session on %s: another kiosk process is writing it", image_path.c_str());
+        return false;
+    }
     // Checked under the shared lock: no writer can create a journal while we hold it, so a
     // guest never mounts an image that still has an interrupted write pending.
     if (HasPendingJournal(image_path)) {
+        os_lock.reset();
         mtx->unlock_shared();
         LOG_MSG("KIOSK: Refusing guest session on %s: interrupted write pending rollback", image_path.c_str());
         return false;
     }
     std::lock_guard<std::mutex> guard(g_guest_pin_mutex);
     g_guest_pin = mtx;
+    g_guest_pin_os = std::move(os_lock);
     return true;
 }
 
@@ -928,6 +1100,7 @@ bool KioskFileSectorDevice::IsPinnedForGuestSession(const std::string& image_pat
 
 void KioskFileSectorDevice::ReleaseGuestSessionPin() {
     std::lock_guard<std::mutex> guard(g_guest_pin_mutex);
+    g_guest_pin_os.reset(); // Cross-process half first: taken last, released first
     if (g_guest_pin) {
         g_guest_pin->unlock_shared();
         g_guest_pin.reset();
@@ -949,6 +1122,16 @@ bool KioskFileSectorDevice::Open(const std::string& path, bool writable, std::st
         return false;
     }
     m_lock_exclusive = writable;
+    {
+        // Cross-process half, held until Close(): writers wait like the in-process lock does
+        std::shared_ptr<ImageOsLock> os_lock = std::make_shared<ImageOsLock>();
+        if (!os_lock->Acquire(path, writable, /*wait=*/writable)) {
+            if (out_error) *out_error = "Disk image is busy (another kiosk process holds it): " + path;
+            Close();
+            return false;
+        }
+        m_os_lock = os_lock;
+    }
     const std::string canonical = CanonicalImagePath(path);
 
     if (writable) {
@@ -989,6 +1172,7 @@ void KioskFileSectorDevice::Close() {
         std::fclose(m_file);
         m_file = nullptr;
     }
+    m_os_lock.reset(); // Cross-process half first: taken last, released first
     if (m_image_mutex) {
         if (m_lock_exclusive) m_image_mutex->unlock();
         else m_image_mutex->unlock_shared();
@@ -1218,8 +1402,8 @@ bool KioskFileSectorDevice::RestoreJournalAndRollBack(const std::vector<uint8_t>
     }
     rolled_back = rolled_back && SyncHostFile(m_file);
     if (rolled_back) {
-        RemoveHostFile(jpath);
-        SyncParentDirectory(jpath);
+        // Not settled while the journal stays: it would block the next commit
+        rolled_back = RetireJournalFile(jpath);
     } else {
         LOG_MSG("KIOSK: FAT commit on %s failed; rollback pending at next open (journal kept)", m_path.c_str());
     }
@@ -2311,9 +2495,10 @@ bool KioskFatVolume::AddFileFromHost(uint32_t parent_dir, const std::string& nam
                                    return true;
                                },
                                allow_lfn, out_error);
-        // A file that grew while being copied would be stored truncated: refuse it
-        if (ok && std::fgetc(src) != EOF) {
-            out_error = "File changed while being copied to the HDD image: " + host_path;
+        // A file that grew while being copied would be stored truncated: refuse it. The probe
+        // must hit a clean end of file; a read error there is a failure too.
+        if (ok && (std::fgetc(src) != EOF || std::ferror(src))) {
+            out_error = "File changed or could not be read while being copied to the HDD image: " + host_path;
             ok = false;
             m_poisoned = true; // Its directory entry is staged; the caller must discard
         }

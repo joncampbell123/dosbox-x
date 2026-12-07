@@ -26,7 +26,7 @@ public:
 
     // The schema version this build writes (PRAGMA user_version). Files from before versioning
     // read 0 and are migrated on open; a file newer than this is never written to.
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2;
     // How long a statement waits for another connection's lock before failing. It applies to
     // every statement, not only Open: a write blocked by another program (a previous kiosk
     // process, the sqlite3 CLI) waits up to this long, holding this object's mutex, rather than
@@ -87,6 +87,10 @@ public:
     std::string GetActiveDatabasePath() const;
     static std::string GetDefaultDatabasePath();
     int GetSchemaVersion() const; // 0 when closed
+    // Random identity of this catalog, created with its schema (kiosk_meta, v2). Empty when
+    // closed or unreadable. A Mode B journal names it, so only the catalog that published an
+    // import can settle it (see KioskCatalogJournalOwnerState).
+    std::string GetCatalogId() const;
     bool IsFallbackInMemory() const { return GetFallbackReason() != KioskDbFallback::NONE; }
     KioskDbFallback GetFallbackReason() const;
     static const char* DescribeFallback(KioskDbFallback reason); // Short user-facing phrase
@@ -115,7 +119,8 @@ public:
     std::vector<CatalogItemRecord> GetAllCatalogItems();
     std::vector<CatalogItemRecord> GetItemsByType(const std::string& item_type);
     bool GetItem(const std::string& id, CatalogItemRecord& out_item);
-    // Unlike GetItem, tells "no such item" (true, out_exists false) from a failed lookup (false)
+    // Unlike GetItem, tells "no such item" (true, out_exists false) from a failed lookup (false).
+    // Committed state only: fails while this connection is inside a transaction.
     bool CatalogItemExists(const std::string& id, bool& out_exists);
     std::vector<CatalogItemRecord> GetItemsForMachine(const std::string& machine_id);
     bool GetItemsForMachine(const std::string& machine_id, std::vector<CatalogItemRecord>& out_items);
@@ -174,6 +179,7 @@ private:
     int BeginInternal();
     bool EndInternal(int depth, uint64_t epoch, bool commit);
     bool InTransactionInternal() const;
+    bool CommittedRowExists(const char* sql, const std::string& id, bool& out_exists);
     bool TxLostInternal() const; // Inside a level SQLite rolled back, or a poisoned one: writes refused
     void CloseInternal();
     void NotifyChanged(bool config_changed = false) {
@@ -192,6 +198,7 @@ private:
     bool m_tx_config_written = false; // UpdateConfig ran inside the open transaction
     std::string m_active_path;
     int m_schema_version = 0;
+    std::string m_catalog_id;
     KioskDbFallback m_fallback = KioskDbFallback::NONE;
 };
 

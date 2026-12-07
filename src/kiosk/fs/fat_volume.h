@@ -70,8 +70,12 @@ public:
     virtual bool WriteSectorsDirect(uint64_t lba, uint32_t count, const uint8_t* in) = 0;
     // Durably replaces every sector in the map, all-or-nothing across crashes.
     virtual bool CommitSectorsAtomically(const SectorMap& sectors) = 0;
-    // Called after a failed commit; the device must not be written through again.
-    virtual void AbandonAfterFailedCommit() {}
+    // Called after a failed commit (or an abandoned prepared one); the device must not be
+    // written through again. The default drops a prepared-but-unapplied commit.
+    virtual void AbandonAfterFailedCommit() {
+        m_default_prepared.clear();
+        m_default_has_prepared = false;
+    }
 
     // Two-phase form of CommitSectorsAtomically. After a successful Prepare the device holds
     // the change until FinalizePrepared() (the commit point) or AbortPrepared() (roll back).
@@ -96,7 +100,10 @@ public:
     KioskFileSectorDevice(const KioskFileSectorDevice&) = delete;
     KioskFileSectorDevice& operator=(const KioskFileSectorDevice&) = delete;
 
-    // Holds a per-image lock until Close(): shared for read-only, exclusive for writable.
+    // Holds a per-image lock until Close(): shared for read-only, exclusive for writable. The
+    // lock spans processes (an OS file lock next to the in-process one), so another kiosk
+    // process cannot write, recover or boot the image meanwhile; the guest pin and journal
+    // recovery take it too.
     // Writable opens roll back an interrupted commit first; read-only opens never write
     // and fail while a journal is pending.
     bool Open(const std::string& path, bool writable, std::string* out_error = nullptr);
@@ -174,6 +181,7 @@ private:
     std::vector<uint8_t> m_prepared_journal; // Empty when the prepared commit has no sectors
     bool m_lock_exclusive = false;
     std::shared_ptr<std::shared_timed_mutex> m_image_mutex;
+    std::shared_ptr<void> m_os_lock; // Cross-process half of the image lock (fat_volume.cpp)
 };
 
 // Read-only (or writable) view over an in-memory raw image

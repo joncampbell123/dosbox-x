@@ -110,6 +110,11 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
                                "); a disk import would not be kept, so nothing was imported";
         return result;
     }
+    if (options.deploy_mode != IngestDeployMode::APPLIANCE_CONTAINER && db.GetCatalogId().empty()) {
+        // Its journal must name this catalog, or a crash mid-import could never be settled
+        result.error_message = "catalog.db has no catalog id; a disk import could not be recovered, so nothing was imported";
+        return result;
+    }
 
     // --- Stage 1A: Detect & Unpack ---
     IngestSourceFormat fmt = DetectSourceFormat(options.source_path, options.innoextract_binary, options.should_cancel);
@@ -641,7 +646,7 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     // durable before FinalizeCommit (PRAGMA synchronous = FULL, set in KioskDatabase::Open).
     if (hdd_writer.IsMounted()) {
         std::string prep_err;
-        if (!hdd_writer.PrepareCommit(KioskCatalogJournalOwnerTag(item.id), &prep_err)) {
+        if (!hdd_writer.PrepareCommit(KioskCatalogJournalOwnerTag(item.id, db.GetCatalogId()), &prep_err)) {
             result.error_message = prep_err.empty() ? "Failed to write the game to the HDD image" : prep_err;
             return result;
         }
@@ -700,7 +705,7 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         if (!published) {
             // A failed COMMIT may still have reached the file (an I/O error after its commit
             // point), so roll the disk back only when the catalog confirms the item is absent
-            const KioskJournalOwnerState owner = KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag(item.id));
+            const KioskJournalOwnerState owner = KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag(item.id, db.GetCatalogId()));
             if (owner == KioskJournalOwnerState::COMMITTED) {
                 LOG_MSG("KIOSK: Import of '%s' reported a failed commit, but catalog.db has it; keeping it",
                         item.title.c_str());
@@ -712,6 +717,10 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
                 // Cannot tell: leave the journal for recovery, which asks again before the image
                 // is used (the launch is refused until then)
                 hdd_writer.AbandonPreparedCommit();
+                // The catalog may list this import's media too: never delete files a committed
+                // publication may still need (if it did not commit, they stay as unlisted
+                // files in the media pool)
+                media_guard.committed = true;
                 result.error_message += "; the HDD image is settled when catalog.db can be read";
             }
         }
@@ -745,10 +754,11 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
 
 namespace {
 const char kCatalogItemTagPrefix[] = "catalog_item:";
+const char kCatalogIdTagSep[] = "|catalog:";
 }
 
-std::string KioskCatalogJournalOwnerTag(const std::string& item_id) {
-    return kCatalogItemTagPrefix + item_id;
+std::string KioskCatalogJournalOwnerTag(const std::string& item_id, const std::string& catalog_id) {
+    return kCatalogItemTagPrefix + item_id + kCatalogIdTagSep + catalog_id;
 }
 
 KioskJournalOwnerState KioskCatalogJournalOwnerState(KioskDatabase& db, const std::string& owner_tag) {
@@ -756,10 +766,20 @@ KioskJournalOwnerState KioskCatalogJournalOwnerState(KioskDatabase& db, const st
     if (owner_tag.size() <= prefix_len || owner_tag.compare(0, prefix_len, kCatalogItemTagPrefix) != 0) {
         return KioskJournalOwnerState::UNKNOWN; // Not ours
     }
+    const size_t sep = owner_tag.find(kCatalogIdTagSep, prefix_len);
+    if (sep == std::string::npos) return KioskJournalOwnerState::UNKNOWN;
+    const std::string item_id = owner_tag.substr(prefix_len, sep - prefix_len);
+    const std::string catalog_id = owner_tag.substr(sep + sizeof(kCatalogIdTagSep) - 1U);
+    if (item_id.empty() || catalog_id.empty()) return KioskJournalOwnerState::UNKNOWN;
     // A temporary in-memory catalog cannot know what catalog.db holds
     if (!db.IsOpen() || db.IsFallbackInMemory()) return KioskJournalOwnerState::UNKNOWN;
+    // Only the catalog that published can answer: a different one (another -kiosk-db, a new
+    // empty catalog.db) lacks the row because it never had it, not because the publication
+    // failed. Deleting the item's machine deletes the item too (cascade), which then reads
+    // as not committed, as the catalog says.
+    if (db.GetCatalogId() != catalog_id) return KioskJournalOwnerState::UNKNOWN;
     bool exists = false;
-    if (!db.CatalogItemExists(owner_tag.substr(prefix_len), exists)) return KioskJournalOwnerState::UNKNOWN;
+    if (!db.CatalogItemExists(item_id, exists)) return KioskJournalOwnerState::UNKNOWN;
     return exists ? KioskJournalOwnerState::COMMITTED : KioskJournalOwnerState::NOT_COMMITTED;
 }
 

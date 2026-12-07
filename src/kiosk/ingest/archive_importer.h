@@ -168,11 +168,13 @@ public:
     );
 };
 
-// Owner tag of a Mode B injection's prepared FAT commit: "catalog_item:<id>"
-std::string KioskCatalogJournalOwnerTag(const std::string& item_id);
+// Owner tag of a Mode B injection's prepared FAT commit: "catalog_item:<id>|catalog:<id>", the
+// second id being KioskDatabase::GetCatalogId() of the catalog that publishes it.
+std::string KioskCatalogJournalOwnerTag(const std::string& item_id, const std::string& catalog_id);
 // The journal owner resolver for those tags (see KioskFileSectorDevice::SetJournalOwnerResolver):
-// COMMITTED when catalog.db has the item, NOT_COMMITTED when it does not, UNKNOWN for other
-// tags, a failed lookup, or a catalog that is closed or a temporary in-memory fallback.
+// COMMITTED when this catalog has the item, NOT_COMMITTED when it does not, UNKNOWN for other
+// tags, a failed lookup, another catalog (a different catalog id), or one that is closed or a
+// temporary in-memory fallback.
 KioskJournalOwnerState KioskCatalogJournalOwnerState(KioskDatabase& db, const std::string& owner_tag);
 
 #endif // DOSBOX_KIOSK_ARCHIVE_IMPORTER_H
