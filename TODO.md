@@ -605,3 +605,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   wavetable file DEFAULT.ECW. APTEST.EXE and APMIXER.EXE can exercise the
   card. The TSR needs EMM386: set emm=emm386 and "emm386 startup
   active=true" in the configuration.
+- Windows 95 drivers (Vogons driver library): ~/emu/win95/ref/pci_1370.exe
+  (InstallShield package; 7z lists and extracts it) and EAPCIDOS.zip (the
+  same DOS drivers as above), packed for the Windows 95 guest as
+  ~/emu/win95/es1370.iso. Its eapci95.inf (1997-05-22) matches
+  PCI\VEN_1274&DEV_5000 ("ENSONIQ AudioPCI", the ES1370) and
+  PCI\VEN_5145&DEV_3031 (an earlier "Concert PCI board" ID), and adds a
+  VIRTUAL\SSC-Legacy device for the Soundscape/Sound Blaster emulation
+  (eapci.vxd, eapci95.drv). Use VEN_1274&DEV_5000 for the ES1370.
+- Windows 98 and 98 SE (~/emu/win98, both CDs' CAB INF files checked) have
+  no driver for the card: install the Windows 95 driver there too.
