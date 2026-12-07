@@ -1,4 +1,7 @@
 Next version:
+  - [AI] sbtype=awe64: the AWE32 emulation with DSP version 4.16, and with ISA
+    Plug & Play the AWE64's IDs: CTL009D "Creative SB AWE64 PnP" with Audio
+    (CTL0042), WaveTable (CTL0022) and Game (CTL7005).
   - [AI] sbtype=awe32 is an ISA Plug & Play card like sb16vibra: CTL0039
     "Creative SB AWE32 PnP" with Audio (CTL0031), WaveTable (CTL0021, the
     EMU8000 at 620h/A20h/E20h, only when its ROM is loaded) and Game (CTL7002)
