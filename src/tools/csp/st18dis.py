@@ -80,7 +80,7 @@ def alu(w, l, r, dst):
     code = b(w, 21, 17)
     return '%s(%s,%s)->%s' % (ALU.get(code, 'ALU?%02x' % code), l, r, dst)
 
-def dis(w):
+def dis_text(w):
     if w >> 30 == 0:  # OPIN
         l = LSRC_IN[b(w, 26, 24)]; r = RSRC[b(w, 28, 27)]
         dst = DST4[b(w, 16, 15)]
@@ -139,6 +139,17 @@ def dis(w):
     if w >> 26 == 0b011010:  # ST18932: second INI ("rini"), writes control register bits 25-22 (guessed)
         return 'RINI r%d=#%06x' % (b(w, 25, 22), w & 0x3FFFFF)
     return 'UNKNOWN top6=%02x' % (w >> 26)
+
+def dis(w):
+    """dis_text(), plus EXTRA=bits where the text does not describe every bit (st18asm.py XORs them back in),
+    so that any disassembly assembles to the same words"""
+    t = dis_text(w)
+    import st18asm
+    try:
+        r = st18asm.encode(t) ^ w
+    except st18asm.AsmError:
+        return '.word %08x ; %s' % (w, t)
+    return t + (' EXTRA=%x' % r if r else '')
 
 if __name__ == '__main__':
     args = sys.argv[1:]

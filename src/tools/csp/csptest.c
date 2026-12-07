@@ -7,8 +7,12 @@
  * homebrew program needs: the byte stream for 01h is the chunk as stored (obfuscated code, 16-bit byte sum,
  * program ID), and the program must write AAAAh to ERAM 808h at start-up to be accepted.
  *
+ * With one file (a program of your own, e.g. examples/swap.s assembled with st18asm.py) it checks the download,
+ * that a mailbox word comes back (the example echoes it) and plays the same audio; listen to or capture the
+ * output to check what the program did (swap.s: left 441 Hz at half level, right 1 kHz).
+ *
  * Build (Open Watcom): wcl -bt=dos -ml -fpi csptest.c
- * Run: csptest init.bin main.bin */
+ * Run: csptest init.bin main.bin, or csptest prog.csp */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,14 +76,19 @@ int main(int argc,char **argv) {
 	unsigned seg,s; unsigned long phys,start; unsigned i; int st;
 	int minl=32767,maxl=-32768,minr=32767,maxr=-32768;
 	lg = fopen("CSPTEST.LOG","w");
-	if (argc < 3) { fprintf(lg,"usage: csptest init.bin main.bin\n"); return 1; }
+	if (argc < 2) { fprintf(lg,"usage: csptest init.bin main.bin | csptest prog.csp\n"); return 1; }
 	check("DSP reset",dsp_reset(),1);
-	st = download(argv[1]); check("init download status",st,0);
-	st = download(argv[2]); check("main download status",st,0);
+	st = download(argv[1]); check("first download status",st,0);
+	if (argc > 2) { st = download(argv[2]); check("second download status",st,0); }
 	check("03h after download",rd80(),0x55);
-	mail(0x34,0x00); check("ack 0034",rd80(),0x00);
-	mail(0x12,0x09); check("ack 0912 (X[09] = 1234h)",rd80(),0x09);
-	check("read back X[09]",readvar(0xD2,0x09),0x1234);
+	if (argc > 2) {
+		mail(0x34,0x00); check("ack 0034",rd80(),0x00);
+		mail(0x12,0x09); check("ack 0912 (X[09] = 1234h)",rd80(),0x09);
+		check("read back X[09]",readvar(0xD2,0x09),0x1234);
+	}
+	else {
+		mail(0x34,0x12); check("mailbox echo 1234h, low byte",rd80(),0x34);
+	}
 
 	/* 16-bit stereo buffer, 4 bytes per frame, must not cross a 128 KB boundary */
 	if (_dos_allocmem(0x3000,&seg) != 0) { fprintf(lg,"no memory\n"); return 1; }
@@ -115,10 +124,12 @@ int main(int argc,char **argv) {
 		t = ticks(); while (ticks() - t < 3);
 	}
 	inp(BASE+0xF);                          /* ack 16-bit IRQ */
+	if (argc > 2) {
 	check("VU left min",readvar(0xD2,0x13) ,(long)(unsigned)minl);
 	check("VU left max",readvar(0xD2,0x14) ,(long)(unsigned)maxl);
 	check("VU right min",readvar(0xD2,0x16),(long)(unsigned)minr);
 	check("VU right max",readvar(0xD2,0x17),(long)(unsigned)maxr);
+	}
 	_dos_freemem(seg);
 	fprintf(lg,"%s, %d failures\n",fails ? "FAILED" : "PASSED",fails);
 	fclose(lg);
