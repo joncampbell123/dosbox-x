@@ -199,6 +199,10 @@ public:
 	void setCD(bool value);
 	void setCTS(bool value);
 
+	// MSR delta bits (dCTS 01h, dDSR 02h, dRI 04h, dCD 08h) whose changes raise the modem status
+	// interrupt. All by default; the PC-98 RS-232C port 34h enables CD, DSR and CTS separately.
+	uint8_t msr_irq_mask = 0x0F;
+
 	// From serial port to peripheral
 	// set output lines
 	virtual void setRTSDTR(bool rts, bool dtr)=0;

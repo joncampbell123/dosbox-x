@@ -3,8 +3,9 @@
 
 PC-98 RS-232C test: runs sertest.c in DOSBox-X with machine=pc98 and serial1=modem against a TCP server
 started here on 127.0.0.1. The program programs the 8251 at ports 30h/32h itself, sends AT, dials the
-server with ATDT, receives the server's line and sends its own. Passes if the program logs PASSED and the
-server received HELLO-FROM-PC98.
+server with ATDT, receives the server's line and sends its own, then does the same in FIFO mode (ports
+130h-138h), checks V-FAST mode (port 13Ah) and the port 34h CD change interrupt when the server hangs up.
+Passes if the program logs PASSED and the server received HELLO-FROM-PC98, FIFO-PC98 and BYE.
 
 --dosbox  the DOSBox-X binary (default: src/dosbox-x of this tree)
 --exe     a built SERTEST.EXE; without it sertest.c is built with Open Watcom's wcl (WATCOM set, wcl on
@@ -36,7 +37,14 @@ def build(work):
         sys.exit('build failed:\n' + r.stdout + r.stderr)
 
 def server(sock, result):
-    """accept one call, send FROM-HOST, collect what the PC-98 sends"""
+    """accept one call, exchange lines with the PC-98, hang up after its BYE"""
+    got = b''
+    def wait_for(text):
+        nonlocal got
+        while text not in got:
+            d = c.recv(100)
+            if not d: break
+            got += d
     try:
         sock.settimeout(90)
         c, _ = sock.accept()
@@ -44,15 +52,17 @@ def server(sock, result):
         time.sleep(1.5)                     # after the modem's CONNECT
         c.sendall(b'FROM-HOST\r\n')
         c.settimeout(10)
-        got = b''
-        while b'PC98' not in got:
-            d = c.recv(100)
-            if not d: break
-            got += d
+        wait_for(b'HELLO-FROM-PC98')
+        time.sleep(0.5)                     # the program switches to FIFO mode
+        c.sendall(b'FIFO-HOST\r\n')
+        wait_for(b'FIFO-PC98')
+        wait_for(b'BYE')
+        time.sleep(0.5)
         result['received'] = got
         c.close()
     except (socket.timeout, OSError) as e:
         result['error'] = str(e)
+        result['received'] = got
 
 def limit_memory():
     try:
@@ -101,7 +111,7 @@ def main():
         got = result.get('received', b'')
         print('server side: %s, received %r%s' % ('called' if result.get('connected') else 'no call', got,
                                                 ', ' + result['error'] if 'error' in result else ''))
-        ok = log.rstrip().endswith('PASSED') and b'HELLO-FROM-PC98' in got
+        ok = log.rstrip().endswith('PASSED') and all(t in got for t in (b'HELLO-FROM-PC98\r\n', b'FIFO-PC98\r\n', b'BYE'))
         print('PASSED' if ok else 'FAILED')
         if not ok and not args.keep:
             out = open(os.path.join(work, 'dosbox.log'), errors='replace').read() if \

@@ -7,6 +7,12 @@
  *   the server sends       FROM-HOST
  *   the program sends      HELLO-FROM-PC98
  *
+ * Then the extensions of later PC-9821 models:
+ *   FIFO mode (ports 130h-138h): 136h bit 6 toggles, FIFO-HOST received and FIFO-PC98 sent through 130h
+ *   V-FAST mode (port 13Ah): written and read back
+ *   port 34h: CD reads on in bit 2; with signal change interrupts on for CD (A0h), the program sends BYE,
+ *   the server hangs up, and IRQ 4 (INT 0Ch) must come with CD off
+ *
  * Writes SERTEST.LOG (PASSED or FAILED on the last line). pc98sertest.py runs it with a server and checks
  * both sides.
  *
@@ -22,6 +28,14 @@
 #include <dos.h>
 
 static FILE *lg;
+static volatile unsigned irq_count;
+static volatile unsigned char irq_port34;
+
+static void __interrupt __far irq4(void) {
+	irq_port34 = (unsigned char)inp(0x34);	/* acknowledges the signal change interrupt */
+	irq_count++;
+	outp(0x00,0x20);			/* EOI to the master 8259 */
+}
 
 /* hundredths of a second since midnight (PC-98 DOS may count whole seconds only) */
 static long now(void) {
@@ -51,17 +65,32 @@ static int tx(const char *s) {
 	return 1;
 }
 
-/* receive for up to s seconds, or until the text contains want */
-static void rx(char *buf,int max,int s,const char *want) {
+/* transmit through the FIFO (130h, line status 132h bit 1 TxRDY) */
+static int tx_fifo(const char *s) {
+	while (*s) {
+		long t = now();
+		while (!(inp(0x132) & 0x02))
+			if (since(t) > 300) { fprintf(lg,"FIFO TxRDY timeout\n"); return 0; }
+		outp(0x130,*s++);
+	}
+	return 1;
+}
+
+/* receive for up to s seconds, or until the text contains want; through the 8251 or the FIFO */
+static void rx_port(char *buf,int max,int s,const char *want,int fifo) {
 	int n = 0; long t = now();
 	buf[0] = 0;
 	while (since(t) < s * 100L) {
-		if (inp(0x32) & 0x02) {			/* RxRDY */
-			int c = inp(0x30);
+		if (fifo ? (inp(0x132) & 0x04) : (inp(0x32) & 0x02)) {	/* RxRDY */
+			int c = inp(fifo ? 0x130 : 0x30);
 			if (n < max - 1) { buf[n++] = (char)c; buf[n] = 0; }
 			if (want && strstr(buf,want)) break;
 		}
 	}
+}
+
+static void rx(char *buf,int max,int s,const char *want) {
+	rx_port(buf,max,s,want,0);
 }
 
 static void show(const char *what,const char *b) {
@@ -108,7 +137,59 @@ int main(int argc,char **argv) {
 	if (!strstr(buf,"FROM-HOST")) ok = 0;
 
 	if (!tx("HELLO-FROM-PC98\r\n")) ok = 0;
-	wait_s(2);					/* let the modem send it before the program ends */
+	{
+		/* wait for TxEMPTY: resetting the transmit FIFO below discards anything not sent yet */
+		long t = now();
+		while (!(inp(0x32) & 0x04) && since(t) < 300);
+	}
+
+	/* FIFO mode */
+	{
+		const int a = inp(0x136) & 0x40, b = inp(0x136) & 0x40;
+		fprintf(lg,"port 136h bit 6 %s\n",(a != b) ? "toggles (FIFO present)" : "does not toggle");
+		if (a == b) ok = 0;
+	}
+	outp(0x138,0x07);				/* FIFO mode, reset both FIFOs */
+	fprintf(lg,"FIFO mode: 138h %02x, 132h %02x, 134h %02x\n",inp(0x138),inp(0x132),inp(0x134));
+	if (!(inp(0x138) & 1)) ok = 0;
+	rx_port(buf,sizeof(buf),5,"FIFO-HOST",1); show("from the server (FIFO)",buf);
+	if (!strstr(buf,"FIFO-HOST")) ok = 0;
+	if (!tx_fifo("FIFO-PC98\r\n")) ok = 0;
+	{
+		long t = now();
+		while (!(inp(0x132) & 0x01) && since(t) < 300);	/* TxEMPTY */
+	}
+	outp(0x138,0x00);				/* back to the 8251 */
+
+	/* V-FAST mode: 115200 bps, read back, then back to PIT channel 2 */
+	outp(0x13A,0x81);
+	fprintf(lg,"port 13Ah %02x after writing 81h\n",inp(0x13A));
+	if (inp(0x13A) != 0x81) ok = 0;
+	outp(0x13A,0x00);
+
+	/* port 34h: CD state, then a CD change interrupt when the server hangs up */
+	fprintf(lg,"port 34h %02x (bit 2 = CD)\n",inp(0x34));
+	if (!(inp(0x34) & 0x04)) ok = 0;
+	{
+		void (__interrupt __far *old)(void) = _dos_getvect(0x0C);
+		const int mask = inp(0x02);
+		long t;
+		_disable();
+		_dos_setvect(0x0C,irq4);
+		outp(0x34,0xA0);			/* signal change interrupts, CD */
+		outp(0x02,mask & ~0x10);		/* unmask IRQ 4 */
+		_enable();
+		if (!tx("BYE\r\n")) ok = 0;
+		t = now();
+		while (irq_count == 0 && since(t) < 800);
+		_disable();
+		outp(0x34,0x00);
+		outp(0x02,mask);
+		_dos_setvect(0x0C,old);
+		_enable();
+		fprintf(lg,"IRQ 4 count %u, port 34h in the handler %02x\n",irq_count,irq_port34);
+		if (irq_count == 0 || (irq_port34 & 0x04)) ok = 0;
+	}
 
 	fprintf(lg,"%s\n",ok ? "PASSED" : "FAILED");
 	fclose(lg);
