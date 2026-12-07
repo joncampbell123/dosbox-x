@@ -1864,8 +1864,8 @@ void SB_INFO::ASP_DownloadByte(uint8_t val) {
 			ASP_dl_count = 0;
 			ASP_dl_sum = 0;
 			ASP_dl_phase = 3;
-			CSP_SetMode(0x8A);      /* the DSP writes the code through register 83h in memory mode */
-			sb16asp_ram_contents_index = 0;
+			CSP_SetMode(0x8C);      /* as the DSP ROM: memory mode from index 0, then write with increment */
+			CSP_SetMode(0x8A);
 			break;
 		case 3: {
 			const unsigned int code = ASP_dl_length >= 4u ? ASP_dl_length - 4u : 0u;
@@ -1910,6 +1910,9 @@ static ST18932_Bus *SB_CSP_Bus(size_t ci);
 void SB_INFO::CSP_SetMode(uint8_t m) {
 	const bool run = (m == 0x70);
 	ASP_mode = m;
+	/* memory access mode with bit 2 set: the DSP ROM sets 8Ch, then 8Ah before writing a program through
+	 * register 83h, so 8Ch starts the RAM index at 0 */
+	if ((m & 0x8C) == 0x8C) sb16asp_ram_contents_index = 0;
 	if (run && !csp_running) {
 		for (unsigned int i=0;i < 512;i++)
 			csp.prog[i] = (uint32_t)csp_deobfuscate(sb16asp_ram_contents[i*4u]) |

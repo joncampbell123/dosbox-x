@@ -11,8 +11,12 @@
  * that a mailbox word comes back (the example echoes it) and plays the same audio; listen to or capture the
  * output to check what the program did (swap.s: left 441 Hz at half level, right 1 kHz).
  *
+ * With -r the program is written through the ASP registers instead of 01h, as the DSP ROM does it: 0Eh 82h 8Ch,
+ * 8Ah (memory mode, index 0, increment on write), the code bytes to 83h (read back and compared through 0Fh 83h
+ * with mode 89h), then 82h 00h, 70h (run); the program's AAh is read through 0Fh 80h.
+ *
  * Build (Open Watcom): wcl -bt=dos -ml -fpi csptest.c
- * Run: csptest init.bin main.bin, or csptest prog.csp */
+ * Run: csptest init.bin main.bin, csptest prog.csp, or csptest -r prog.csp */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +63,26 @@ static int download(const char *fn) {
 	return dsp_read();
 }
 
+static void setreg(unsigned char r,unsigned char v) { dsp_write(0x0E); dsp_write(r); dsp_write(v); }
+static int getreg(unsigned char r) { dsp_write(0x0F); dsp_write(r); return dsp_read(); }
+
+/* load through registers 82h/83h; returns the value read from 80h after starting the program */
+static int regload(const char *fn) {
+	static unsigned char buf[4096];
+	FILE *f = fopen(fn,"rb"); unsigned n,i,bad = 0;
+	if (!f) { fprintf(lg,"cannot open %s\n",fn); fails++; return -1; }
+	n = fread(buf,1,sizeof(buf),f); fclose(f);
+	if (n < 4) return -1;
+	n -= 4;                                 /* checksum and program ID are for 01h only */
+	setreg(0x82,0x8C); setreg(0x82,0x8A);
+	for (i=0;i < n;i++) setreg(0x83,buf[i]);
+	setreg(0x82,0x8C); setreg(0x82,0x89);   /* read back with increment on read */
+	for (i=0;i < n;i++) if (getreg(0x83) != buf[i]) bad++;
+	check("register load read-back mismatches",bad,0);
+	setreg(0x82,0x00); setreg(0x82,0x70);
+	return getreg(0x80);
+}
+
 static void mail(unsigned char data,unsigned char cmd) { dsp_write(0x05); dsp_write(data); dsp_write(cmd); }
 static int rd80(void) { dsp_write(0x03); return dsp_read(); }
 
@@ -78,9 +102,16 @@ int main(int argc,char **argv) {
 	lg = fopen("CSPTEST.LOG","w");
 	if (argc < 2) { fprintf(lg,"usage: csptest init.bin main.bin | csptest prog.csp\n"); return 1; }
 	check("DSP reset",dsp_reset(),1);
-	st = download(argv[1]); check("first download status",st,0);
-	if (argc > 2) { st = download(argv[2]); check("second download status",st,0); }
-	check("03h after download",rd80(),0x55);
+	if (!strcmp(argv[1],"-r")) {
+		if (argc < 3) return 1;
+		check("register load: 80h after start",regload(argv[2]),0xAA);
+		argv++; argc--;
+	}
+	else {
+		st = download(argv[1]); check("first download status",st,0);
+		if (argc > 2) { st = download(argv[2]); check("second download status",st,0); }
+		check("03h after download",rd80(),0x55);
+	}
 	if (argc > 2) {
 		mail(0x34,0x00); check("ack 0034",rd80(),0x00);
 		mail(0x12,0x09); check("ack 0912 (X[09] = 1234h)",rd80(),0x09);
