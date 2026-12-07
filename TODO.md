@@ -292,15 +292,18 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   change). Also check what 01h, 03h and the download status bytes return on the real chip, what codec parameters
   81h, E0h, 00h, 01h and the pause parameter 80h (FFh pause, 00h run) do, CSP recording (encoding, not emulated:
   recording DMA stays PCM), and what a non-ASP SB16 does with 01h and 03h (unanswered here when the ASP is off).
-- What the microcode is: not 8051 code. The 8051-family chip on the card is the DSP (CT1741, mask ROM firmware,
-  internal RAM through DSP commands F9h/FAh). The CSP (CT1748) is a separate Creative DSP reached through the DSP
-  chip (commands 01h, 03h, 04h, 05h, 0Eh, 0Fh), with an undocumented instruction set. Microcode files are RIFF form
+- What the microcode is: not 8051 code. The 8051-family chip on the card is the DSP (mask ROM firmware, internal
+  RAM through DSP commands F9h/FAh). The ASP/CSP is a separate chip reached through the DSP (commands 01h, 03h,
+  04h, 05h, 0Eh, 0Fh). According to Wikipedia (Sound Blaster 16, citing a 1993 comp.sys.ibm.pc.soundcard post and
+  the icequake.net "Notes on programming Creative Sound Blaster series ISA cards") it is an SGS-Thomson ST18932 DSP
+  core with 16K of program RAM and 8K of data RAM. If SGS-Thomson's ST18932 documentation can be found, the
+  microcode can be disassembled. Microcode files are RIFF form
   `CSP `: `iver` (version), `LIST func` (`desc` function descriptor, `effc` effect code, `iver`), `LIST code`
   (`init` and/or `main`, the raw program sent after 01h and the length bytes) and `LIST INFO`. Windows 95
   WFM0200A.CSP (Creative ADPCM, 03 Mar 94) has a 2008-byte `main` (502 32-bit words; byte patterns repeat at 4 and
-  8 bytes, so fixed-width instructions, possibly 32-bit; not decoded). Linux `sb16_csp.c` loads the same layout, and
+  8 bytes, so fixed-width instructions, possibly 32-bit, not checked against the ST18932; not decoded). Linux `sb16_csp.c` loads the same layout, and
   linux-firmware ships `sb16/mulaw_main.csp`, `alaw_main.csp` and `ima_adpcm_{init,playback,capture}.csp`.
-  Emulating codecs therefore means either reverse engineering the CT1748 instruction set or recognising the
+  Emulating codecs therefore means either emulating the ST18932 core or recognising the
   downloaded microcode (e.g. by checksum or the `desc`/`effc` chunk) and running a native codec in its place.
 
 ## Sound Blaster ISA Plug & Play
