@@ -1548,6 +1548,7 @@ static void PC98_RS232C_101_Board_Write(Bitu /*port*/,Bitu /*val*/,Bitu /*iolen*
 
 static IO_ReadHandleObject PC98_RS232C_ReadHandler[20];
 static bool pc98_rs232c_b8_installed = false;
+static bool pc98_rs232c_board_installed[2] = { false, false };
 static IO_WriteHandleObject PC98_RS232C_WriteHandler[20];
 
 static void PC98_RS232C_InstallPort(unsigned int &n,Bitu port,IO_ReadHandler rd,IO_WriteHandler wr) {
@@ -1560,6 +1561,7 @@ static void PC98_RS232C_InstallPort(unsigned int &n,Bitu port,IO_ReadHandler rd,
 static void PC98_RS232C_Install(void) {
 	for (unsigned int i=0;i < 3;i++) pc98_rs232c[i] = PC98_RS232C_8251();
 	pc98_rs232c_b8_installed = false;
+	pc98_rs232c_board_installed[0] = pc98_rs232c_board_installed[1] = false;
 	for (unsigned int i=0;i < 20;i++) {
 		PC98_RS232C_ReadHandler[i].Uninstall();
 		PC98_RS232C_WriteHandler[i].Uninstall();
@@ -1584,6 +1586,7 @@ static void PC98_RS232C_InstallBoard(unsigned int ch,CommandLine *cmd) {
 	if (s == NULL) return;
 
 	Bitu rate = 9600;
+	u.rate = 9600;
 	if (CSerial::getBituSubstring("rate:",&rate,cmd) && rate >= 50 && rate <= 115200) u.rate = (uint32_t)rate;
 
 	unsigned int code = 0;
@@ -1596,6 +1599,8 @@ static void PC98_RS232C_InstallBoard(unsigned int ch,CommandLine *cmd) {
 	}
 	u.irq_code = (uint8_t)code; /* INT0 reads 00b */
 
+	if (pc98_rs232c_board_installed[ch-1]) return; /* the SERIAL command replaced the port */
+	pc98_rs232c_board_installed[ch-1] = true;
 	unsigned int n = 9 + (ch-1)*5;
 	const Bitu ctl = (ch == 1) ? 0xB0 : 0xB2, data = (ch == 1) ? 0xB1 : 0xB9;
 	PC98_RS232C_InstallPort(n,ctl,PC98_RS232C_Board_Read,PC98_RS232C_Board_Write);
@@ -1611,6 +1616,18 @@ static void PC98_RS232C_InstallBoard(unsigned int ch,CommandLine *cmd) {
 			PC98_RS232C_InstallPort(b,0xB8,PC98_RS232C_101_Board_Read,PC98_RS232C_101_Board_Write);
 		}
 	}
+	PC98_RS232C_ApplyControl(ch);
+}
+
+/* the SERIAL command created a new CSerial for a PC-98 port: give it the 8251 state of the channel (and
+ * for COM2/COM3 the board's jumper settings from the new parameters, installing the board's ports if the
+ * channel was disabled at startup) */
+static void PC98_RS232C_PortReplaced(unsigned int ch,CommandLine *cmd) {
+	CSerial *s = serialports[ch];
+	if (s == NULL) return;
+	if (ch != 0) PC98_RS232C_InstallBoard(ch,cmd);
+	if (pc98_rs232c[ch].fifo_ctl & 1u) s->Write_FCR(0x01);
+	PC98_RS232C_ApplyLine(ch);
 	PC98_RS232C_ApplyControl(ch);
 }
 
@@ -1974,6 +1991,11 @@ void SERIAL::Run()
 			WriteOut(MSG_Get("PROGRAM_PORT_INVALID_NUMBER"));
 			return;
 		}
+		// PC-98: COM1, and COM2/COM3 with an RS-232C extension board
+		if (IS_PC98_ARCH && port > ((pc98_rs232c_board != PC98_RS232C_BOARD_NONE) ? 3 : 1)) {
+			WriteOut("COM%d does not exist: PC-98 mode has COM1, and COM2/COM3 with \"pc-98 rs-232c board\".\n",port);
+			return;
+		}
 		// Which mode do they want?
 		int mode = -1;
 		cmd->FindCommand(2, temp_line);
@@ -2075,6 +2097,7 @@ void SERIAL::Run()
 			serialports[port-1]->serialType = (SerialTypesE)mode;
 			serialports[port-1]->commandLineString = commandLineString;
 			serialports[port-1]->baud_multiplier = baud_multiplier;
+			if (IS_PC98_ARCH) PC98_RS232C_PortReplaced((unsigned int)(port-1),&cmd);
 		}
 		showPort(port-1);
 		return;
