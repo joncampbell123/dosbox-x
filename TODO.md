@@ -610,8 +610,9 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     UART mode acknowledged, a MIDI note plays on the wavetable) and an OPL
     note (played by the wavetable synthesizer). Not yet: recording, games
     (with core=auto/dynamic), APTEST.EXE/APMIXER.EXE.
-  - The PCI command register's SERR# enable (bit 8) is not checked; HIB,
-    JFAST and the IRQ (instead of SERR#) routing of legacy events are not
+  - ES1370: the PCI command register's SERR# enable (bit 8) is not checked
+    (the ES1370 has SERR_DISABLE; the ES1371/ES1373 use bit 8). HIB, JFAST
+    and the IRQ (instead of SERR#) routing of legacy events are not
     emulated.
   - The AK4531 codec registers are stored but its mixer (master, voice,
     FM, CD, line, mic volumes and mutes, record source) is not applied.
@@ -627,8 +628,26 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - A PCI interrupt router ($PIR table, PIIX PIRQ registers) instead of the
     fixed IRQ.
   - Try Ensoniq's Windows 95 driver (es1370.iso).
-  - ES1371/ES1373 (AC'97, sample rate converter, the legacy register as
-    documented).
+- ES1371/ES1373 done (afdcd5180, [audiopci] type=es1371/es1373): PCI
+  1274h:1371h rev 02h/04h, subsystem 1274h/1371h (ES1373: writable with
+  config 40h = EAh), PM capability at DCh, the ES1371 control/status
+  layouts, the sample rate converter RAM (10h) with DAC rates VF * 3000 /
+  32768, ADC rate 48000 * N * 32768 / VF and the playback volumes, output
+  at 48 kHz (linear interpolation, the chip has an FIR filter), the AC'97
+  codec (14h) as an AK4540 with master/PCM out volume and mute applied,
+  the ES1373 SRC bypass bits and 1Ch channel status. Tested with aptest
+  (rates set as Linux's es1371 driver does) and apcitest.py --savestate
+  (save/load mid-playback, all three types). Open:
+  - No ES1371/ES1373 driver tested yet: Windows 98 SE's built-in Creative
+    AudioPCI (ES1371/ES1373) driver, if it is there, and Creative's DOS
+    driver (not in ~/emu).
+  - The SRC's TRUNC_START/accumulator words (the converter's internal
+    state) are not updated in the RAM; AC'97 register reads other than the
+    kept values (e.g. 3D, tone, other mixer inputs) have no effect on the
+    output; the S/PDIF output, GPIO interrupts, power state interrupts
+    (PDLEV vs PMCSR), SYNC_RES/warm reset and the ES1373 RECEN_B are not
+    emulated. The record volume (6Ch/6Dh) is not applied (the ADC records
+    silence).
 - It is not a Sound Blaster card and must not become one of the sbtype
   options. Its Sound Blaster, OPL-FM and MPU-401 compatibility under DOS is
   done by Ensoniq's TSR: the chip's legacy subsystem traps accesses to the
