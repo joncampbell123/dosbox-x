@@ -3443,24 +3443,43 @@ static const unsigned char ViBRA_sysdev[] = {
 };
 #endif
 
-class ViBRA_PnP : public ISAPnPDevice {
+/* Plug & Play Sound Blaster 16: sbtype=sb16vibra (Creative ViBRA16C) and sbtype=awe32 (Sound Blaster AWE32 PnP).
+ * Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the AWE32 the EMU8000 ("WaveTable") if it is active, then
+ * the game port (first card only). */
+class SB16_PnP : public ISAPnPDevice {
 	public:
 		size_t ci = 0;
-		ViBRA_PnP(const size_t n_ci) : ISAPnPDevice() {
+		bool awe32 = false;
+		int ld_wavetable = -1;  /* logical device number of the EMU8000, -1 if none */
+		int ld_game = -1;       /* logical device number of the game port, -1 if none */
+		SB16_PnP(const size_t n_ci,const bool n_awe32,const bool wavetable) : ISAPnPDevice() {
+			ci = n_ci;
+			awe32 = n_awe32;
 			resource_ident = 0;
-			host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x7,0x0)); /* CTL0070: ViBRA C */
+			if (awe32)
+				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x3,0x9)); /* CTL0039: Sound Blaster AWE32 PnP */
+			else
+				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x7,0x0)); /* CTL0070: ViBRA C */
 			host_writed(ident+4,0xFFFFFFFFUL);
 			checksum_ident();
 
-			ci = n_ci;
-			alloc(256 - 9/*ident*/); // Real ViBRA hardware acts as if PNP data is read from a 256-byte ROM
+			// Real ViBRA hardware acts as if PNP data is read from a 256-byte ROM. The AWE32's extra logical device
+			// does not fit in that, so it gets 512 bytes (not measured on a real card).
+			alloc((awe32 ? 512 : 256) - 9/*ident*/);
 
-			// this template taken from a real Creative ViBRA16C card
+			// this template taken from a real Creative ViBRA16C card. The AWE32 PnP has the same Audio resources
+			// under its own device ID (CTL0031, which Windows 95 and Linux know as the AWE32 audio device), then
+			// the EMU8000 and the game port.
 			begin_write_res();
 			write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
-			write_Identifier_String("Creative ViBRA16C PnP");
-
-			write_Logical_Device_ID('C','T','L',0x0,0x0,0x0,0x1); // CTL0001
+			if (awe32) {
+				write_Identifier_String("Creative SB AWE32 PnP");
+				write_Logical_Device_ID('C','T','L',0x0,0x0,0x3,0x1); // CTL0031
+			}
+			else {
+				write_Identifier_String("Creative ViBRA16C PnP");
+				write_Logical_Device_ID('C','T','L',0x0,0x0,0x0,0x1); // CTL0001
+			}
 			write_Identifier_String("Audio");
 
 			write_Dependent_Function_Start(ISAPnPDevice::DependentFunctionConfig::PreferredDependentConfiguration);
@@ -3580,9 +3599,24 @@ class ViBRA_PnP : public ISAPnPDevice {
 
 			write_End_Dependent_Functions();
 
+			int ld = 1;
+			if (awe32 && wavetable) {
+				// EMU8000: three 4-port ranges, base, base+400h, base+800h. DOSBox-X keeps it at 620h.
+				ld_wavetable = ld++;
+				write_Logical_Device_ID('C','T','L',0x0,0x0,0x2,0x1); // CTL0021
+				write_Identifier_String("WaveTable");
+				write_IO_Port(/*min*/emu8k_base,/*max*/emu8k_base,/*count*/0x04,/*align*/0x01);
+				write_IO_Port(/*min*/emu8k_base+0x400,/*max*/emu8k_base+0x400,/*count*/0x04,/*align*/0x01);
+				write_IO_Port(/*min*/emu8k_base+0x800,/*max*/emu8k_base+0x800,/*count*/0x04,/*align*/0x01);
+			}
+
 			if (ci == 0) {
 				// NTS: DOSBox-X as coded now always has a joystick port at 0x201 even if no joystick
-				write_Logical_Device_ID('C','T','L',0x7,0x0,0x0,0x1); // CTL7001
+				ld_game = ld++;
+				if (awe32)
+					write_Logical_Device_ID('C','T','L',0x7,0x0,0x0,0x2); // CTL7002
+				else
+					write_Logical_Device_ID('C','T','L',0x7,0x0,0x0,0x1); // CTL7001
 				write_Compatible_Device_ID('P','N','P',0xB,0x0,0x2,0xF); // PNPB02F
 				write_Identifier_String("Game");
 				write_IO_Port(/*min*/0x200,/*max*/0x200,/*count*/0x08);
@@ -3619,7 +3653,20 @@ class ViBRA_PnP : public ISAPnPDevice {
 
 				}
 			}
-			else if (logical_device == 1) {
+			else if ((int)logical_device == ld_wavetable) {
+				switch (addr) {
+					case 0x60: case 0x61:   /* I/O [0] EMU8000 */
+						ret = (uint8_t)(emu8k_base >> ((addr & 1) ? 0 : 8));
+						break;
+					case 0x62: case 0x63:   /* I/O [1] EMU8000 + 400h */
+						ret = (uint8_t)((emu8k_base + 0x400) >> ((addr & 1) ? 0 : 8));
+						break;
+					case 0x64: case 0x65:   /* I/O [2] EMU8000 + 800h */
+						ret = (uint8_t)((emu8k_base + 0x800) >> ((addr & 1) ? 0 : 8));
+						break;
+				}
+			}
+			else if ((int)logical_device == ld_game) {
 				switch (addr) {
 					case 0x60: case 0x61:   /* I/O [0] gameport */
 						ret = 0x200 >> ((addr & 1) ? 0 : 8);
@@ -3668,7 +3715,10 @@ class ViBRA_PnP : public ISAPnPDevice {
 
 				}
 			}
-			else if (logical_device == 1) {
+			else if ((int)logical_device == ld_wavetable) {
+				/* TODO: moving the EMU8000 (I/O [0-2] at 60h-65h) */
+			}
+			else if ((int)logical_device == ld_game) {
 				switch (addr) {
 					case 0x60: case 0x61:   /* I/O [0] gameport */
 						/* TODO: on-the-fly changing */
@@ -4090,10 +4140,10 @@ class SBLASTER: public Module_base {
 				}
 			}
 
-			/* SB16 Vibra cards are Plug & Play */
+			/* SB16 Vibra cards are Plug & Play. So is the AWE32, registered after the EMU8000 setup (see Init). */
 			if (!IS_PC98_ARCH) {
 				if (!strcasecmp(sbtype,"sb16vibra")) {
-					ISA_PNP_devreg(new ViBRA_PnP(ci));
+					ISA_PNP_devreg(new SB16_PnP(ci,false,false));
 					sb[ci].vibra = true;
 				}
 			}
@@ -4429,6 +4479,8 @@ class SBLASTER: public Module_base {
 
 			sb[ci].chan=MixerChan.Install(SBLASTER_CallBacks[ci],22050,sbMixerChanNames[ci]);
 
+			/* the AWE32 PnP is a Plug & Play card even if the EMU8000 cannot be used below, then without it */
+			const bool awe32_pnp = sb[ci].awe32 && !IS_PC98_ARCH;
 			if (sb[ci].awe32 && (ci != 0 || IS_PC98_ARCH)) {
 				LOG_MSG("AWE32: EMU8000 is available on the first IBM-PC Sound Blaster only");
 				sb[ci].awe32 = false;
@@ -4453,6 +4505,7 @@ class SBLASTER: public Module_base {
 					LOG_MSG("AWE32: EMU8000 on port %03Xh RAM %d KB", (unsigned)emu8k_base, memsize);
 				}
 			}
+			if (awe32_pnp) ISA_PNP_devreg(new SB16_PnP(ci,true,sb[ci].awe32));
 			sb[ci].dac.dac_pt = sb[ci].dac.dac_t = 0;
 			sb[ci].dsp.state=DSP_S_NORMAL;
 			sb[ci].dsp.out.lastval=0xaa;
