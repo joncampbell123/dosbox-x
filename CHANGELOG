@@ -1,4 +1,8 @@
 Next version:
+  - [AI] CS4231 (GUS MAX, WSS): the AUX1/AUX2 input registers are gain, 00h
+    = +12 dB to 1Fh = -34.5 dB in 1.5 dB steps, applied as amplitude. The
+    reset value 08h (0 dB) used to play 24 dB too quietly, so GF1 output on the
+    GUS MAX was almost silent.
   - [AI] GUS rev 3.7 and later (gustype=classic37, max, interwave): port 2XF
     as the InterWave Register Control and Status Read registers. Bit 7 makes
     reads of 2XE raise the Sound Blaster emulation interrupt (2XF bit 7 when

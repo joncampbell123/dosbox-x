@@ -112,13 +112,10 @@ void CS4231::SetAux(unsigned slot, CS4231AuxDest dest) {
 float CS4231::AuxVol(uint8_t r) {
 	if (r & CS4231_MUTE)
 		return 0.0f;
-	double att = 0.0;
-	if (r & 0x01) att -= 1.5;
-	if (r & 0x02) att -= 3.0;
-	if (r & 0x04) att -= 6.0;
-	if (r & 0x08) att -= 12.0;
-	if (r & 0x10) att -= 24.0;
-	return (float)pow(10.0, att / 10.0);
+	/* bits 4-0 are gain, not attenuation: 00h is +12 dB, 08h (the reset value) 0 dB and 1Fh -34.5 dB,
+	 * in 1.5 dB steps (InterWave Programmer's Guide, CLAX1I/CLAX2I, which keep the CS4231 layout) */
+	const double gain = 12.0 - 1.5 * (double)(r & 0x1F);
+	return (float)pow(10.0, gain / 20.0);
 }
 
 void CS4231::UpdateMixerShim(unsigned index) {
