@@ -280,15 +280,26 @@ bool KioskMediaBridge::AppendAndSwapDisk(int drive, const std::string& host_path
     if (!is_cdrom) {
         if (drive >= 2) return false;
 
-        // An ejected image's slot is reused: put the shelf back before looking for it. If the
-        // insert then fails, the drive is still empty, so the shelf goes back too.
+        // An ejected image's slot is reused: put the shelf back before looking for it. A failed
+        // insert puts back exactly what was there before, so an image the guest mounted on the
+        // drive since the eject stays mounted and the ejected ones stay on the shelf. Nothing
+        // else changes between the unshelve and a failure return: fail_insert is only valid
+        // before the first write below (AppendDisk, imageDiskList, diskSwap).
+        const size_t chain_before = disks.size();
+        const uint32_t current_before = current_disk;
+        const EjectedFloppyShelf shelf_before = shelves[drive];
+        imageDisk* swaps_before[MAX_SWAPPABLE_DISKS];
+        for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) swaps_before[i] = diskSwap[i];
+        const int32_t swap_position_before = swapPosition;
+        const int swap_drive_before = swapInDisksSpecificDrive;
         UnshelveFloppy(drive, disks, current_disk);
-        const bool was_ejected = kiosk_drive_ejected[drive];
         auto fail_insert = [&]() {
-            if (was_ejected) {
-                ShelveChain(drive, disks, current_disk);
-                ShelveSwapList(drive);
-            }
+            disks.resize(chain_before);
+            current_disk = current_before;
+            for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) diskSwap[i] = swaps_before[i];
+            swapPosition = swap_position_before;
+            swapInDisksSpecificDrive = swap_drive_before;
+            shelves[drive] = shelf_before; // The references moved back with the entries
             return false;
         };
 

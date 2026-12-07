@@ -2776,6 +2776,13 @@ TEST(KioskMediaBridgeTest, IntegratedDosChainIsShelvedAndRestoredOnReinsert) {
     EXPECT_EQ(emu1, listed[1]);
     EXPECT_EQ(emu2, listed[2]);
 
+    // A failed insert leaves the guest's replacement mounted and the ejected two on the shelf
+    EXPECT_FALSE(KioskMediaBridge::AppendAndSwapDisk(0, base + "_chain_missing.img", false, false));
+    EXPECT_EQ(fd3, Drives[0]);
+    EXPECT_EQ(1, DriveManager::GetDisksSize(0));
+    EXPECT_EQ(listed, KioskMediaBridge::GetDrivePaths(0));
+    EXPECT_EQ(0, KioskMediaBridge::GetCurrentSlot(0));
+
     KioskMediaBridge::EjectDriveMedia(0, false);
     KioskMediaBridge::DiscardEjectedMedia();
     KioskTestRemove(disk1_path.c_str());

@@ -276,6 +276,7 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
     - Upstream's reverse swap scanned below `diskSwap[0]` once the eject emptied the list (bounded, above).
     - The USB removal test discards the shelf in its cleanup.
     - The new assertions failed on the first commit and pass now; 195/195.
+  - PR #24 second CodeRabbit pass, fixed: shelving the whole chain on a failed insert also took an image the guest IMGMOUNTed after the eject, unmounting it. A failed insert now restores the exact state from before the unshelve (chain, current slot, swap list, shelf). `IntegratedDosChainIsShelvedAndRestoredOnReinsert` inserts a missing image after the IMGMOUNT and expects the guest's image still in `Drives[0]`; it failed before the fix.
   - Tests:
     - `KioskMediaBridgeTest.EjectedFloppyStaysOutThroughUpstreamSwap`: raw images through A:, eject, upstream's swap action, re-insert. It failed before the shelf (the swap put a disk back in `Drives[0]`).
     - `KioskMediaBridgeTest.ShelvedChainDiskIsNotLeftLiveAfterGuestBoot`: an IMGMOUNTed A: with the kernel disabled. It failed before the review fix (`Drives[0]` still set).
