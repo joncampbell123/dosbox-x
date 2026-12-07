@@ -36,6 +36,9 @@
 #include "bios_disk.h"
 #include "../src/dos/cdrom.h"
 #include "bios.h"
+#if defined(C_KIOSK)
+#include "kiosk/kiosk_types.h"
+#endif
 
 #if defined(_MSC_VER)
 # pragma warning(disable:4244) /* const fmath::local::uint64_t to double possible loss of data */
@@ -438,7 +441,7 @@ static void IDE_ATAPI_CDInsertion(Bitu pk/*which IDE device*/) {
 			atapi->loading_mode = LOAD_DISC_LOADING;
 			LOG_MSG("ATAPI CD-ROM: insert CD to loading\n");
 #if defined(C_KIOSK)
-			if (atapi->has_changed) {
+			if (Kiosk_IsModeActive() && atapi->has_changed) {
 				atapi->set_sense(/*SK=*/0x02,/*ASC=*/0x04,/*ASCQ=*/0x01);
 			}
 #endif
@@ -472,7 +475,7 @@ static void IDE_ATAPI_SpinUpComplete(Bitu pk/*which IDE device*/) {
 			atapi->loading_mode = LOAD_DISC_READIED;
 			LOG_MSG("ATAPI CD-ROM: spinup complete\n");
 #if defined(C_KIOSK)
-			if (atapi->has_changed) {
+			if (Kiosk_IsModeActive() && atapi->has_changed) {
 				atapi->set_sense(/*SK=*/0x06,/*ASC=*/0x28,/*ASCQ=*/0x00);
 			}
 #endif
@@ -532,14 +535,15 @@ bool IDEATAPICDROMDevice::common_spinup_response(bool trigger,bool wait) {
 		case LOAD_DISC_READIED:
 			loading_mode = LOAD_READY;
 			if (has_changed) {
-				if (trigger) has_changed = false;
 #if defined(C_KIOSK)
-				has_changed = false;
-				set_sense(/*SK=*/0x06,/*ASC=*/0x28,/*ASCQ=*/0x00); /* UNIT ATTENTION: Not ready to ready transition, medium may have changed */
-#else
+				if (Kiosk_IsModeActive()) {
+					has_changed = false;
+					set_sense(/*SK=*/0x06,/*ASC=*/0x28,/*ASCQ=*/0x00); /* UNIT ATTENTION: Not ready to ready transition, medium may have changed */
+					return false;
+				}
+#endif
 				if (trigger) has_changed = false;
 				set_sense(/*SK=*/0x02,/*ASC=*/0x28,/*ASCQ=*/0x00); /* Medium is ready (has changed) */
-#endif
 				return false;
 			}
 			break;

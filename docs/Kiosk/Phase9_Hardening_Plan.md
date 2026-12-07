@@ -37,13 +37,13 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
 | **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership), ingest takes its database and USB bridge explicitly (3d-6 ingest isolation), the views use the UI's core (3d-6 UI sweep), the USB mount scan applies CUE containment, `KioskManager` takes a context | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), PR #13 (`fa60709ea`), PR #14 (`e97cea83f`), PR #15 (`b7fab5ea0`), PR #16 (`a764f4cb7`), PR #17 (`5859d3ed8`) |
-| **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
-| **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ✅ Done once part 15 merges: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count; PR #21 `4228f6595`), Mode B two-phase publication and streamed injection | `feat/kiosk-phase-9-part15` |
+| **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | 🟡 In progress: kiosk behaviour in upstream files gated on `-kiosk-mode`, unguarded edits gated, whitespace hunks stripped (part 16); media manager move next (part 17) | `feat/kiosk-phase-9-part16` |
+| **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ✅ Done: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count; PR #21 `4228f6595`), Mode B two-phase publication and streamed injection (PR #22 `c9aea1455`) | PR #18–#22 |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -200,21 +200,48 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
   - ~~a cancel token for long imports at shutdown~~ (done with the subprocess runner in step 5: innoextract is killed once shutdown begins).
 
 ### Step 4: upstream footprint
-- **Behaviour changes in kiosk builds even without `-kiosk-mode`:**
-  - FDC DSKCHG is cleared per drive (`src/hardware/floppy.cpp`, six sites);
-  - the DIR register's bit 7 changes when no disk is present;
-  - IDE `common_spinup_response` returns UNIT ATTENTION (`src/hardware/ide.cpp` ~536).
-
-  Gate these at runtime on kiosk mode.
-- **Unguarded changes:**
-  - the `GFX_OpenGLRedrawScreen` → `OUTPUT_OPENGL_RedrawScreen` refactor (`src/output/output_opengl.cpp`);
-  - `glUseProgram`/`glBindTexture` in EndUpdate;
-  - `set_motor` in `FDC_AssignINT13Disk`;
-  - `drives.cpp` `UpdateDPB(drive)`, a genuine upstream bug fix to offer upstream.
-- **Move the media manager out of upstream files:** ~440 lines in `src/dos/drives.cpp` and ~210 in `src/hardware/ide.cpp` go to `src/kiosk/emu_bridge/`, leaving accessor hooks behind. Also:
+- ~~**Behaviour changes in kiosk builds even without `-kiosk-mode`:**~~ (gated, `feat/kiosk-phase-9-part16`, below)
+  - ~~FDC DSKCHG is cleared per drive (`src/hardware/floppy.cpp`, six sites);~~
+  - ~~the DIR register's bit 7 changes when no disk is present;~~
+  - ~~IDE `common_spinup_response` returns UNIT ATTENTION (`src/hardware/ide.cpp` ~536).~~
+- ~~**Unguarded changes:**~~ (part 16)
+  - ~~the `GFX_OpenGLRedrawScreen` → `OUTPUT_OPENGL_RedrawScreen` refactor (`src/output/output_opengl.cpp`);~~
+  - ~~`glUseProgram`/`glBindTexture` in EndUpdate;~~
+  - ~~`set_motor` in `FDC_AssignINT13Disk`;~~
+  - `drives.cpp` `UpdateDPB(drive)`, a genuine upstream bug fix to offer upstream (kept unconditional, with a comment).
+- **Move the media manager out of upstream files** (part 17): ~440 lines in `src/dos/drives.cpp` and ~210 in `src/hardware/ide.cpp` go to `src/kiosk/emu_bridge/`, leaving accessor hooks behind. Also:
   - fix stale `driveInfos` entries after an eject;
   - allow overlay entry only at instruction-slice boundaries.
-- Strip the CRLF/whitespace-only hunks in `bios.cpp`, `bios_disk.cpp` and the `sdlmain.cpp` re-indents.
+- ~~Strip the CRLF/whitespace-only hunks in `bios.cpp`, `bios_disk.cpp` and the `sdlmain.cpp` re-indents.~~ (part 16)
+- **Runtime gates, unguarded edits, whitespace** (done, `feat/kiosk-phase-9-part16`; `kiosk_types.h`, `kiosk_main.*`, `floppy.cpp`, `ide.cpp`, `sdlmain.cpp`, `output_opengl.*`, `drives.cpp`, `bios.cpp`, `bios_disk.cpp`):
+  - The gate: `Kiosk_IsModeActive()`, a header-only atomic in `kiosk_types.h` beside the host-program lock. `KioskManager::SetKioskModeActive` sets it (from `-kiosk-mode` in `sdlmain.cpp`), and `Shutdown` clears it. Only the process-wide manager writes it, so tearing down another manager can't turn it off mid-session. Upstream files include only `kiosk_types.h`.
+  - Review (code-reviewer): Write Data's write-protect path was not gated (a non-kiosk guest writing a Teledisk image got the kiosk error codes); the DIR helper's first version also counted hard-disk slots of `imageDiskList` as floppies; the door and write-protect state now reads false outside kiosk mode; only the process-wide manager drives the gate; exact ATAPI assertions. Not changed: `KioskUI::ShutdownBackend()` calls in the GL context paths have no mode gate (it does nothing when no backend was initialised).
+  - `floppy.cpp`:
+    - The six DSKCHG clears keep upstream's line byte for byte, with a kiosk-mode-only branch in front (`if (Kiosk_IsModeActive()) FDC_KioskClearDiskChange(devidx); else`). This also removed the three misindented `#if` blocks.
+    - DIR bit 7 comes from `FDC_KioskDirDiskChanged`, which the port and the test accessor `FDC_DebugReadDIR` share. Outside kiosk mode it is upstream's per-controller latch. In kiosk mode it is per drive, and an open door or an empty drive reads as changed. A drive is empty when the FDC device has no image; the accessor, with no controller, uses the floppy slots of `imageDiskList`.
+    - The extra `update_ST3()` in Sense Drive Status and `set_motor` in `FDC_AssignINT13Disk` are gated.
+    - The virtual door and write protect are kiosk-mode only: `FDC_IsDoorOpen` and `FDC_IsWriteProtected` read false outside it, and Write Data's write-protect handling (ST0 0x40, ST1 NW) is gated too. Upstream reports a refused write as a plain failure, and some upstream images (Teledisk) always refuse.
+  - `ide.cpp`: the sense codes in the insertion and spin-up events and the UNIT ATTENTION in `common_spinup_response` are gated. Outside kiosk mode the code is upstream's again; the kiosk edit had also duplicated `if (trigger) has_changed = false;`.
+  - OpenGL:
+    - `GFX_OpenGLRedrawScreen` has upstream's body back and calls the shader-aware `OUTPUT_OPENGL_RedrawScreen` (now under `C_KIOSK`) only in kiosk mode.
+    - The `glUseProgram`/`glBindTexture` GL-state restore in `OUTPUT_OPENGL_EndUpdate` is gated.
+  - Whitespace: a script aligned each file with `997f616e0` ignoring whitespace and CR, and restored upstream's bytes on matching lines: 10 lines in `bios.cpp` and 1 in `bios_disk.cpp` (upstream's mixed CRLF), 5 re-indented lines in `sdlmain.cpp`. Every upstream file's raw diff now equals its `-w --ignore-cr-at-eol` diff.
+  - Remaining footprint in upstream files (lines added / removed against `997f616e0`):
+    - `drives.cpp` 444/1 and `ide.cpp` 217/0: the media manager, part 17;
+    - `sdlmain.cpp` 411/0: kiosk wiring, already runtime-gated;
+    - `floppy.cpp` 170/3: the kiosk FDC API, the gates, and the door-aware command conditions;
+    - `bios.cpp` 74/0: traps, gated on `IsKioskModeActive()`;
+    - `output_opengl.cpp` 77/0;
+    - small hooks in `dosbox.cpp`, `programs.cpp`, `dos_programs.cpp`, `drive_fat.cpp`, `bios_disk.cpp`, `imagedisk_*`, and in the headers `bios_disk.h`, `control.h`, `ide.h`, `drives.h`, `output_opengl.h`.
+  - Tests:
+    - `KioskUpstreamGateTest.*`: the gate follows the manager; with the mode off, DIR bit 7 follows the DSKCHG latch and ignores an open door; with the mode off, the ATAPI tray cycle leaves upstream's sense (no BECOMING READY, no UNIT ATTENTION), and with the mode on it gives the kiosk sequence.
+    - The two behaviour tests failed before the gates.
+    - The kiosk FDC and ATAPI swap tests run under `KioskTestModeGuard`. Port 3F7h itself can't be tested: in the test machine there is no floppy controller and the IDE controller answers it, hence the shared helper.
+    - 191/191.
+  - Live:
+    - without `-kiosk-mode`, DOSBox-X started and exited cleanly with no kiosk activity;
+    - in kiosk mode (sandbox), the Doom Rig booted from its HDD into MS-DOS and Eye of the Beholder.
+    - Not tested live: the overlay's GL redraw (F12+D from SendKeys does not reach the emulator once the guest runs).
 
 ### Step 5: platform and DB
 - ~~**Data root:** resolved in five places. Route all of them through `KioskHost`~~ (done, `feat/kiosk-phase-9-part13`, below):

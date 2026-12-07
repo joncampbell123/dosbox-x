@@ -3328,7 +3328,28 @@ bool GFX_StartUpdate(uint8_t* &pixels,Bitu &pitch)
 void GFX_OpenGLRedrawScreen(void) {
 #if C_OPENGL
     if (OpenGL_using()) {
-        OUTPUT_OPENGL_RedrawScreen();
+#if defined(C_KIOSK)
+        /* Kiosk mode: shader-aware redraw that also restores the GL state the UI overlay changes */
+        if (Kiosk_IsModeActive()) {
+            OUTPUT_OPENGL_RedrawScreen();
+            return;
+        }
+#endif
+        if (sdl_opengl.clear_countdown > 0) {
+            sdl_opengl.clear_countdown--;
+            glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+
+        if (sdl_opengl.pixel_buffer_object) {
+            glUnmapBufferARB(GL_PIXEL_UNPACK_BUFFER_EXT);
+            glBindTexture(GL_TEXTURE_2D, sdl_opengl.texture);
+            glBindBufferARB(GL_PIXEL_UNPACK_BUFFER_EXT, 0);
+            glCallList(sdl_opengl.displaylist);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, sdl_opengl.texture);
+            glCallList(sdl_opengl.displaylist);
+        }
     }
 #endif
 }
@@ -4836,7 +4857,7 @@ static void HandleMouseMotion(SDL_MouseMotionEvent * motion) {
             GFX_OpenGLRedrawScreen();
             GFX_DrawSDLMenu(mainMenu,mainMenu.display_list);
 # if defined(C_SDL2)
-        SDL_GL_SwapWindow(sdl.window);
+            SDL_GL_SwapWindow(sdl.window);
 # else
             SDL_GL_SwapBuffers();
 # endif
@@ -4856,7 +4877,7 @@ static void HandleMouseMotion(SDL_MouseMotionEvent * motion) {
             GFX_OpenGLRedrawScreen();
             GFX_DrawSDLMenu(mainMenu,mainMenu.display_list);
 # if defined(C_SDL2)
-        SDL_GL_SwapWindow(sdl.window);
+            SDL_GL_SwapWindow(sdl.window);
 # else
             SDL_GL_SwapBuffers();
 # endif
@@ -5088,7 +5109,7 @@ static void HandleMouseButton(SDL_MouseButtonEvent * button, SDL_MouseMotionEven
                     }
 
 # if defined(C_SDL2)
-                SDL_GL_SwapWindow(sdl.window);
+                    SDL_GL_SwapWindow(sdl.window);
 # else
                     SDL_GL_SwapBuffers();
 # endif
@@ -5414,7 +5435,7 @@ static void HandleMouseButton(SDL_MouseButtonEvent * button, SDL_MouseMotionEven
 #if C_OPENGL
                         if (OpenGL_using()) {
 # if defined(C_SDL2)
-                        SDL_GL_SwapWindow(sdl.window);
+                            SDL_GL_SwapWindow(sdl.window);
 # else
                             SDL_GL_SwapBuffers();
 # endif
@@ -5465,7 +5486,7 @@ static void HandleMouseButton(SDL_MouseButtonEvent * button, SDL_MouseMotionEven
                     GFX_DrawSDLMenu(mainMenu,mainMenu.display_list);
 
 # if defined(C_SDL2)
-                SDL_GL_SwapWindow(sdl.window);
+                    SDL_GL_SwapWindow(sdl.window);
 # else
                     SDL_GL_SwapBuffers();
 # endif

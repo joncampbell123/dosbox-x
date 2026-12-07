@@ -178,6 +178,14 @@ struct KioskTestDbFile {
     }
 };
 
+// Sets the runtime kiosk-mode gate (Kiosk_IsModeActive) for one test and restores it afterwards.
+// Kiosk behaviour in upstream files (FDC, ATAPI, GL) runs only while it is set.
+struct KioskTestModeGuard {
+    bool previous;
+    explicit KioskTestModeGuard(bool active) : previous(Kiosk_IsModeActive()) { Kiosk_SetModeActive(active); }
+    ~KioskTestModeGuard() { Kiosk_SetModeActive(previous); }
+};
+
 // Runs SQL on a connection of its own; false on any error
 static bool KioskTestRawExec(const std::string& path, const char* sql) {
     sqlite3* db = nullptr;
@@ -2254,6 +2262,7 @@ TEST(KioskDiskCaddyTest, DeterministicPhysicalStyleVarietyAndAngleJitter) {
 }
 
 TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100ms) {
+    KioskTestModeGuard kiosk_mode(true); // The kiosk FDC behaviour runs only in kiosk mode
     const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string disk1_path = base + "_swap_disk1.img";
     const std::string disk2_path = base + "_swap_disk2.img";
@@ -2320,6 +2329,7 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
 }
 
 TEST(KioskRuntimeSwapTest, AtapiCdRomHotSwapTriggersUnitAttentionAsc28) {
+    KioskTestModeGuard kiosk_mode(true); // The kiosk ATAPI behaviour runs only in kiosk mode
     // 1. Immediate transition (0.0ms) -> LOAD_DISC_READIED with SK=0x06 (UNIT ATTENTION), ASC=0x28, ASCQ=0x00
     ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3 /* Drive D: */, 0.0));
     uint8_t sk = 0, asc = 0, ascq = 0;
@@ -2352,6 +2362,7 @@ TEST(KioskRuntimeSwapTest, AtapiCdRomHotSwapTriggersUnitAttentionAsc28) {
 }
 
 TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
+    KioskTestModeGuard kiosk_mode(true); // Kiosk write protect exists only in kiosk mode
     const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string disk1_path = base + "_ovl_disk1.img";
     const std::string disk2_path = base + "_ovl_disk2.img";
@@ -2506,6 +2517,7 @@ TEST(KioskRuntimeSwapTest, OverlayHotkeyChordLatchesUntilKeyRelease) {
 }
 
 TEST(KioskRuntimeSwapTest, LogicalWriteProtectDecoupledFromHostReadOnly) {
+    KioskTestModeGuard kiosk_mode(true); // Kiosk write protect exists only in kiosk mode
     const std::string disk_path = KioskHost::GetSessionDispatchImagePath() + "_wp_toggle_test.img";
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk_path, 1440u * 1024u, "WP_TEST"));
 
@@ -9547,6 +9559,73 @@ TEST(KioskModeBPublicationTest, InjectionStreamsFilesLargerThan256MB) {
     }
     EXPECT_EQ(back[100], 0);
     EXPECT_EQ(back[static_cast<size_t>(big_size - 2ULL)], 0);
+}
+
+// ----------------------------------------------------------------------------
+// Kiosk behaviour in upstream files is gated on -kiosk-mode (Phase 9 part 16)
+// ----------------------------------------------------------------------------
+TEST(KioskUpstreamGateTest, ModeSlotFollowsKioskManager) {
+    KioskTestModeGuard restore(false);
+    KioskManager& mgr = KioskManager::GetInstance();
+    const bool was_active = mgr.IsKioskModeActive();
+    mgr.SetKioskModeActive(true);
+    EXPECT_TRUE(Kiosk_IsModeActive());
+    mgr.SetKioskModeActive(false);
+    EXPECT_FALSE(Kiosk_IsModeActive());
+    mgr.SetKioskModeActive(was_active);
+}
+
+TEST(KioskUpstreamGateTest, FdcDirRegisterMatchesUpstreamOutsideKioskMode) {
+    // FDC_DebugReadDIR computes bit 7 with the code port 3F7h runs (in this test machine the
+    // port itself is answered by the IDE controller)
+    KioskTestModeGuard restore(false);
+    // A virtual door held open on A: (what a kiosk eject leaves) with DSKCHG already cleared
+    FDC_NotifyDiskEject(0);
+    imageDiskChange[0] = false;
+    struct CloseDoor {
+        ~CloseDoor() {
+            FDC_NotifyDiskSwap(0, 0.0, false); // Door closed, no event pending (no disk is mounted)
+            imageDiskChange[0] = false;
+        }
+    } close_door;
+
+    Kiosk_SetModeActive(false);
+    EXPECT_EQ(0x78u, FDC_DebugReadDIR(0)) << "outside kiosk mode bit 7 follows upstream (the DSKCHG latch only)";
+    imageDiskChange[0] = true;
+    EXPECT_EQ(0xF8u, FDC_DebugReadDIR(0));
+    imageDiskChange[0] = false;
+    Kiosk_SetModeActive(true);
+    EXPECT_EQ(0xF8u, FDC_DebugReadDIR(0)) << "kiosk mode reports the open door as a disk change";
+}
+
+TEST(KioskUpstreamGateTest, AtapiMediaChangeKeepsUpstreamSenseOutsideKioskMode) {
+    uint8_t sk = 0, asc = 0, ascq = 0;
+    int loading_mode = -1;
+    {
+        // Outside kiosk mode the insertion and spin-up events leave the sense data alone,
+        // as upstream does (the kiosk API call itself still sets NOT READY / NO MEDIUM)
+        KioskTestModeGuard off(false);
+        ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3 /* Drive D: */, 250.0));
+        AdvanceEmulatedPicTimeMs(135); // Past the insertion event (130 ms)
+        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        EXPECT_EQ(0x02u, sk);
+        EXPECT_EQ(0x3Au, asc) << "upstream keeps MEDIUM NOT PRESENT until a command asks";
+        AdvanceEmulatedPicTimeMs(135); // Past spin-up complete
+        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        EXPECT_EQ(0x02u, sk) << "no UNIT ATTENTION outside kiosk mode";
+        EXPECT_EQ(0x3Au, asc);
+    }
+    {
+        KioskTestModeGuard on(true);
+        ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3, 250.0));
+        AdvanceEmulatedPicTimeMs(135);
+        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        EXPECT_EQ(0x04u, asc); // BECOMING READY
+        AdvanceEmulatedPicTimeMs(135);
+        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        EXPECT_EQ(0x06u, sk); // UNIT ATTENTION
+        EXPECT_EQ(0x28u, asc);
+    }
 }
 
 #endif // defined(C_DEBUG) && defined(C_KIOSK)

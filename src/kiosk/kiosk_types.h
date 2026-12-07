@@ -346,6 +346,16 @@ inline std::string Kiosk_HostProgramLockCommand() {
     return std::string("Z:") + dir + kKioskLockProgramName; // "Z:\\SYSTEM\\KIOSKLCK.COM"
 }
 
+// True while the kiosk runs (-kiosk-mode), set by KioskManager::SetKioskModeActive. Upstream
+// DOSBox-X files gate their kiosk behaviour changes on it, so a kiosk build started without
+// -kiosk-mode behaves like upstream. Header-only, so those files need no kiosk_main.h.
+inline std::atomic<bool>& Kiosk_ModeActiveSlot() {
+    static std::atomic<bool> active(false);
+    return active;
+}
+inline bool Kiosk_IsModeActive() { return Kiosk_ModeActiveSlot().load(std::memory_order_relaxed); }
+inline void Kiosk_SetModeActive(bool active) { Kiosk_ModeActiveSlot().store(active); }
+
 inline std::atomic<bool>& Kiosk_HostProgramLockSlot() {
     static std::atomic<bool> locked(false);
     return locked;
