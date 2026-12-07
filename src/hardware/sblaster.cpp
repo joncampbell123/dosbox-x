@@ -543,7 +543,8 @@ struct SB_INFO {
 	/* ASP microcode download (DSP command 01h): 0 = none, 1 = expecting length low byte, 2 = length high byte, 3 = code */
 	unsigned int ASP_dl_phase = 0;
 	unsigned int ASP_dl_length = 0;
-	std::vector<uint8_t> ASP_dl_code;
+	unsigned int ASP_dl_count = 0;
+	uint32_t ASP_dl_crc = 0;        /* running CRC-32 of the microcode (not stored: save states write SB_INFO as raw bytes) */
 	bool ASP_dl_check55 = false;    /* next 03h after a download returns 55h */
 	void ASP_DownloadByte(uint8_t val);
 	/* Microcode is not executed. Known microcode is recognised by its CRC-32 and replaced by a native implementation. */
@@ -1889,23 +1890,20 @@ void SB_INFO::ASP_DownloadByte(uint8_t val) {
 			break;
 		case 2:
 			ASP_dl_length += ((unsigned int)val << 8u) + 1u;
-			ASP_dl_code.clear();
+			ASP_dl_count = 0;
+			ASP_dl_crc = 0xFFFFFFFFu;
 			ASP_dl_phase = 3;
 			break;
 		case 3:
-			ASP_dl_code.push_back(val);
-			if (ASP_dl_code.size() >= ASP_dl_length) {
-				uint32_t crc = 0xFFFFFFFFu;
-				for (const uint8_t b : ASP_dl_code) {
-					crc ^= b;
-					for (unsigned int i=0;i < 8;i++) crc = (crc >> 1u) ^ (0xEDB88320u & (0u - (crc & 1u)));
-				}
-				crc = ~crc;
+			ASP_dl_crc ^= val;
+			for (unsigned int i=0;i < 8;i++) ASP_dl_crc = (ASP_dl_crc >> 1u) ^ (0xEDB88320u & (0u - (ASP_dl_crc & 1u)));
+			if (++ASP_dl_count >= ASP_dl_length) {
+				const uint32_t crc = ~ASP_dl_crc;
 				/* 0x0cdf3019: "main" of WFM0200A.CSP (Creative ADPCM, Windows 95 SB16 driver, 03 Mar 94).
 				 * Anything else is refused with a non-zero status, and the driver decodes in software. */
 				ASP_program = (crc == 0x0cdf3019u) ? ASP_PROG_CTADPCM4 : ASP_PROG_NONE;
 				LOG(LOG_SB,LOG_NORMAL)("SB16 ASP microcode download: %u bytes, CRC32 %08x, %s",
-					(unsigned int)ASP_dl_code.size(),(unsigned int)crc,
+					ASP_dl_count,(unsigned int)crc,
 					ASP_program == ASP_PROG_CTADPCM4 ? "Creative ADPCM decoder" : "unknown, refused");
 				ASP_dl_phase = 0;
 				ASP_dl_check55 = (ASP_program != ASP_PROG_NONE);
@@ -3497,6 +3495,8 @@ void SB_INFO::write_sb(Bitu port,Bitu val,Bitu /*iolen*/) {
 }
 
 static SB_INFO sb[MAX_CARDS];
+/* POD_Save_Sblaster() and POD_Load_Sblaster() write and read sb[] as raw bytes */
+static_assert(std::is_trivially_copyable<SB_INFO>::value,"SB_INFO must stay plain data for save states");
 
 static void adlib_gusforward(Bitu port,Bitu val,Bitu /*iolen*/) {
 	GUS_AdLibWrite(port,(uint8_t)val);
