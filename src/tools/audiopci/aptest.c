@@ -1,0 +1,179 @@
+/* APTEST: Ensoniq AudioPCI (ES1370) test under DOS, for DOSBox-X's [audiopci] type=es1370.
+ *
+ *   - PCI BIOS (INT 1Ah B101h, B102h) finds vendor 1274h device 5000h; BAR0 and the interrupt line are
+ *     read through configuration mechanism #1 (CF8h/CFCh)
+ *   - power-on register values: control 00000001h, legacy status (18h) low word F801h
+ *   - DAC2 plays a looping 16 bit stereo buffer at 22050 Hz (PCLKDIV 62): left 93 and right 46 sine
+ *     cycles per 2048 sample frames (about 1001 and 495 Hz), with an interrupt every 1024 frames
+ *   - the ADC records 8 bit mono at the same rate into a buffer filled with 55h, with an interrupt every
+ *     2048 frames; it must become 80h (silence)
+ *   - with the DOSBox-X integration device (port 28h) the playback is captured to a WAV file, which
+ *     apcitest.py checks
+ *
+ * Writes APTEST.LOG (PASSED or FAILED on the last line).
+ *
+ * Build (Open Watcom): wcl -bt=dos -ml -3 aptest.c (386 instructions for the 32 bit I/O)
+ * Run: aptest */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <conio.h>
+#include <dos.h>
+#include <malloc.h>
+
+#define FRAMES		2048u
+#define ADC_BYTES	4096u
+
+/* 32 bit port I/O, which the 16 bit C library does not have */
+unsigned long inpd(unsigned port);
+#pragma aux inpd = "in eax,dx" "mov edx,eax" "shr edx,16" parm [dx] value [dx ax] modify exact [ax dx]
+void outpd(unsigned port,unsigned long v);
+#pragma aux outpd = "shl ecx,16" "mov cx,ax" "mov eax,ecx" "out dx,eax" parm [dx] [cx ax] modify exact [ax cx]
+
+static FILE *lg;
+static unsigned base;
+static volatile unsigned dac2_irqs, adc_irqs, other_irqs;
+static volatile unsigned long last_status;
+
+static unsigned long cfg_read(unsigned bus,unsigned devfn,unsigned reg) {
+	outpd(0xCF8,0x80000000UL | ((unsigned long)bus << 16) | ((unsigned long)devfn << 8) | (reg & 0xFC));
+	return inpd(0xCFC);
+}
+
+static long now(void) {
+	struct dostime_t t;
+	_dos_gettime(&t);
+	return (((long)t.hour * 60L + t.minute) * 60L + t.second) * 100L + t.hsecond;
+}
+
+static long since(long start) {
+	long d = now() - start;
+	if (d < 0) d += 24L * 60L * 60L * 100L;
+	return d;
+}
+
+static unsigned long phys(void far *p) {
+	return ((unsigned long)FP_SEG(p) << 4) + FP_OFF(p);
+}
+
+/* DOSBox-X integration device: write a register */
+static void ig_write(unsigned long reg,unsigned long val) {
+	int i;
+	outp(0x2A,0x00);			/* reset latch */
+	for (i = 0; i < 4; i++) outp(0x28,(unsigned)(reg >> (i * 8)) & 0xFF);
+	for (i = 0; i < 4; i++) outp(0x29,(unsigned)(val >> (i * 8)) & 0xFF);
+}
+
+static void capture_wave_toggle(void) {
+	ig_write(0x00C54010UL,4);
+}
+
+static int irq_line;
+
+static void __interrupt __far apci_irq(void) {
+	unsigned long st = inpd(base + 0x04);
+	unsigned long sc = inpd(base + 0x20);
+	last_status = st;
+	if (st & 0x02) { dac2_irqs++; outpd(base + 0x20,sc & ~0x200UL); outpd(base + 0x20,sc); }
+	if (st & 0x01) { adc_irqs++; outpd(base + 0x20,sc & ~0x400UL); outpd(base + 0x20,sc); }
+	if (!(st & 0x03)) other_irqs++;
+	if (irq_line >= 8) outp(0xA0,0x20);
+	outp(0x20,0x20);
+}
+
+int main(void) {
+	union REGS r;
+	unsigned bus, devfn, i;
+	unsigned long v, bar;
+	int ok = 1;
+	short far *dac;
+	unsigned char far *adc;
+	void (__interrupt __far *old)(void);
+	int vec, mask_port, mask_bit, m1, m2;
+	unsigned long cnt2, cnta, fr2, fra;
+	long t;
+
+	lg = fopen("APTEST.LOG","w");
+	if (lg == NULL) return 2;
+
+	r.x.ax = 0xB101; int86(0x1A,&r,&r);
+	if (r.x.cflag || r.h.ah != 0) { fprintf(lg,"no PCI BIOS\nFAILED\n"); fclose(lg); return 1; }
+	r.x.ax = 0xB102; r.x.cx = 0x5000; r.x.dx = 0x1274; r.x.si = 0; int86(0x1A,&r,&r);
+	if (r.x.cflag || r.h.ah != 0) { fprintf(lg,"PCI BIOS: no 1274h:5000h (AH=%02xh)\nFAILED\n",r.h.ah); fclose(lg); return 1; }
+	bus = r.h.bh; devfn = r.h.bl;
+	v = cfg_read(bus,devfn,0x08);
+	bar = cfg_read(bus,devfn,0x10);
+	irq_line = (int)(cfg_read(bus,devfn,0x3C) & 0xFF);
+	fprintf(lg,"ES1370 at bus %u device %u: class %08lxh, BAR0 %08lxh, IRQ %d, subsystem %08lxh\n",
+		bus,devfn >> 3,v,bar,irq_line,cfg_read(bus,devfn,0x2C));
+	if ((v >> 8) != 0x040100UL || !(bar & 1) || irq_line < 3 || irq_line > 15) ok = 0;
+	base = (unsigned)(bar & 0xFFC0);
+
+	v = inpd(base + 0x00);
+	fprintf(lg,"control %08lxh, status %08lxh, legacy %08lxh\n",v,inpd(base + 0x04),inpd(base + 0x18));
+	if (v != 1UL || (inpd(base + 0x18) & 0xFFFFUL) != 0xF801UL) ok = 0;
+
+	/* buffers: DAC2 8 KB, ADC 4 KB, not crossing anything that matters (bus master, any address) */
+	dac = (short far *)_fmalloc(FRAMES * 4u);
+	adc = (unsigned char far *)_fmalloc(ADC_BYTES);
+	if (dac == NULL || adc == NULL) { fprintf(lg,"out of memory\nFAILED\n"); fclose(lg); return 1; }
+	for (i = 0; i < FRAMES; i++) {
+		dac[i * 2u + 0u] = (short)(12000.0 * sin(2.0 * 3.14159265358979 * 93.0 * i / FRAMES));
+		dac[i * 2u + 1u] = (short)(12000.0 * sin(2.0 * 3.14159265358979 * 46.0 * i / FRAMES));
+	}
+	_fmemset(adc,0x55,ADC_BYTES);
+
+	/* interrupt */
+	vec = irq_line < 8 ? 0x08 + irq_line : 0x70 + irq_line - 8;
+	mask_port = irq_line < 8 ? 0x21 : 0xA1;
+	mask_bit = 1 << (irq_line & 7);
+	old = _dos_getvect(vec);
+	m1 = inp(0x21); m2 = inp(0xA1);
+	_disable();
+	_dos_setvect(vec,apci_irq);
+	outp(mask_port,inp(mask_port) & ~mask_bit);
+	if (irq_line >= 8) outp(0x21,inp(0x21) & ~0x04);
+	_enable();
+
+	/* DAC2 frame: page 0Ch, 38h address, 3Ch size in longwords - 1 (count 0) */
+	outpd(base + 0x0C,0x0C);
+	outpd(base + 0x38,phys(dac));
+	outpd(base + 0x3C,(FRAMES * 4UL / 4UL) - 1UL);
+	/* ADC frame: page 0Dh, 30h address, 34h size */
+	outpd(base + 0x0C,0x0D);
+	outpd(base + 0x30,phys(adc));
+	outpd(base + 0x34,(ADC_BYTES / 4UL) - 1UL);
+	outpd(base + 0x28,FRAMES / 2u - 1u);	/* DAC2: interrupt every 1024 frames */
+	outpd(base + 0x2C,ADC_BYTES - 1u);	/* ADC: every 4096 frames (8 bit mono), the whole buffer */
+	/* serial control: DAC2 16 bit stereo (bits 3-2 = 11), ADC 8 bit mono (bits 5-4 = 00), interrupt enables */
+	outpd(base + 0x20,0x0000060CUL);
+
+	capture_wave_toggle();
+	/* control: PCLKDIV 62 (1411200 / 64 = 22050 Hz), DAC2_EN, ADC_EN, CDC_EN, SERR_DISABLE */
+	outpd(base + 0x00,(62UL << 16) | 0x20UL | 0x10UL | 0x02UL | 0x01UL);
+	t = now();
+	while (since(t) < 300);
+	cnt2 = inpd(base + 0x28); cnta = inpd(base + 0x2C);
+	outpd(base + 0x0C,0x0C); fr2 = inpd(base + 0x3C);
+	outpd(base + 0x0C,0x0D); fra = inpd(base + 0x34);
+	outpd(base + 0x00,0x00000001UL);	/* stop */
+	capture_wave_toggle();
+
+	_disable();
+	outp(0x21,m1); outp(0xA1,m2);
+	_dos_setvect(vec,old);
+	_enable();
+
+	fprintf(lg,"3 s: DAC2 interrupts %u, ADC interrupts %u, other %u, last status %08lxh\n",dac2_irqs,adc_irqs,other_irqs,last_status);
+	fprintf(lg,"DAC2 sample count %08lxh frame %08lxh, ADC sample count %08lxh frame %08lxh\n",cnt2,fr2,cnta,fra);
+	/* 22050 Hz: 64.6 DAC2 interrupts and 16.2 ADC interrupts in 3 s (DOS time has 55 ms steps) */
+	if (dac2_irqs < 55 || dac2_irqs > 75) ok = 0;
+	if (adc_irqs < 13 || adc_irqs > 19) ok = 0;
+	for (i = 0; i < ADC_BYTES; i++) if (adc[i] != 0x80) break;
+	fprintf(lg,"ADC buffer: %u of %u bytes are 80h\n",i,ADC_BYTES);
+	if (i != ADC_BYTES) ok = 0;
+	fprintf(lg,"%s\n",ok ? "PASSED" : "FAILED");
+	fclose(lg);
+	return ok ? 0 : 1;
+}
