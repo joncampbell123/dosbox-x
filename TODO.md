@@ -278,13 +278,20 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 ## Sound Blaster 16 ASP/CSP
 
 - `enable asp=true` covers detection (version, mode register, registers, the 2 KB RAM through register 83h), the
-  codec parameter read back (05h a b, then 03h returns b) and a refused microcode download (01h answers FFh). The
-  Windows 95 Creative driver (SB16.VXD, CSPMAN.DLL 4.00) then falls back to software decoding of Creative ADPCM.
-  Windows 3.1 CSPMAN 3.52 never uses the chip (it only enables the CSP when GetVersion reports Windows 95).
-- Possible next step: accept the download and emulate the codecs the driver downloads (WFM0200A-WFM0203A.CSP,
-  Creative ADPCM 4/3/2-bit), using the 03h = 55h check after a download (SB16.VXD at 81A4h in its code object).
-  Check first on a real SB16 ASP card what 01h, 03h and the download status bytes return, and what a non-ASP SB16
-  does with 01h and 03h (here they stay unanswered when the ASP is disabled).
+  codec parameter read back (05h a b, then 03h returns b), and microcode downloads (01h, status 0, length - 1 low
+  and high byte, code, final status; then 03h returns 55h; SB16.VXD at 81A4h in its code object). Microcode is
+  recognised by CRC-32: only the `main` of Windows 95 WFM0200A.CSP (Creative ADPCM, 0cdf3019) is accepted, and
+  while the mode register is 70h (run) 16-bit DMA playback is decoded natively (4 nibbles per word, high nibble
+  first, stereo L = high nibble; decoder identical to the software codec WFM0200.ACV, verified sample for sample).
+  Other microcode (WFM0201A, Fast Speech 8/10 WFM0202A/WFM0203A) gets a non-zero final status, and the Windows 95
+  driver decodes in software. Windows 3.1 CSPMAN 3.52 never uses the chip (it only enables the CSP when GetVersion
+  reports Windows 95).
+- Open, needs a real SB16 ASP card: the Windows 95 driver pads the end of a Creative ADPCM stream in the DMA buffer
+  with 00h bytes. With the software codec's decoder nibble 0 is +step/8, so the padding ramps the output up and
+  gives a DC thump when the stream ends. The real CSP may decode differently (a predictor leak, or nibble 0 = no
+  change). Also check what 01h, 03h and the download status bytes return on the real chip, what codec parameters
+  81h, E0h, 00h, 01h and the pause parameter 80h (FFh pause, 00h run) do, CSP recording (encoding, not emulated:
+  recording DMA stays PCM), and what a non-ASP SB16 does with 01h and 03h (unanswered here when the ASP is off).
 - What the microcode is: not 8051 code. The 8051-family chip on the card is the DSP (CT1741, mask ROM firmware,
   internal RAM through DSP commands F9h/FAh). The CSP (CT1748) is a separate Creative DSP reached through the DSP
   chip (commands 01h, 03h, 04h, 05h, 0Eh, 0Fh), with an undocumented instruction set. Microcode files are RIFF form
