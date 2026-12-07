@@ -144,16 +144,20 @@ noted.
   a busy TxRDY in the IRQ 4 handler drops XON/XOFF instead of waiting, the
   8251 settings are not reapplied when the SERIAL command replaces COM1,
   and the 8251 state is not in save states.
-- RS-232C COM2 and COM3: the PC-9861K extension board is done (8251s at
-  B1h/B3h and B9h/BBh, control ports B0h/B2h, present when "pc-98
-  pc-9861k" is set and serial2/serial3 are not disabled; rate:<bps> and
-  irq:<n> are the board's jumpers).
+- RS-232C COM2 and COM3: the PC-9861K and PC-9801-101 extension boards are
+  done ("pc-98 rs-232c board" in [pc98], default none; 8251s at B1h/B3h
+  and B9h/BBh, control ports B0h/B2h; rate:<bps> and irq:<n> in the
+  serial2/serial3 parameters are the jumpers). The PC-9801-101 adds the
+  FIFO registers 0-5 behind B4h/B5h and B6h/B7h and port B8h.
   Guesses to check on a real board: B0h/B2h bits 2-0 are enables (the notes
   call them masks), CI/CS/CD there are active low as on port 33h, and
-  channel 3's "INT4" is INT41 (IRQ 10). Open:
-  - PC-9801-101 additions: per-channel FIFO and speed registers behind
-    B4h/B5h and B6h/B7h, shared interrupt mode and DIP switches at B8h,
-    the Plug and Play EEPROM at BAh.
+  channel 3's "INT4" is INT41 (IRQ 10). PC-9801-101: registers 0-4 work like
+  COM1's 130h-138h; the speed register (5) rate applies without the 8251
+  clock factor and only from 0011b up (below that the rate jumper applies);
+  B8h reads DIP switch 2-2 on and 2-1 off. Open:
+  - PC-9801-101 shared interrupt mode (DIP switch 2-1, B8h bits 1-0), the
+    synchronous modes of register 5 bits 5-4, registers 6-7, and the Plug
+    and Play EEPROM at BAh (B8h bit 4 DO reads 1).
   - The built-in "2nd CCU" of later PC-9821 models, a 16550 (also used for
     the infrared interface). io_rs.txt does not give its ports or IRQ.
   - DOS INT DCh CL=0Eh for channels 1-2 goes through RSDRV.SYS's extension
