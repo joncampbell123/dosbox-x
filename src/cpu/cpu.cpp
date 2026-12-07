@@ -1915,7 +1915,9 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 					throw;
 				}
 			}
-			if (n_flags & FLAG_VM) E_Exit("IRET from pmode to v86 with CPL!=0");
+			/* VM in the popped flags returns to virtual 8086 mode only at CPL 0. At any other CPL
+			 * this is an ordinary protected mode return, which does not load VM (Intel SDM, IRET).
+			 * MEGA-EM runs the VCPI server's code at ring 1 and lands here. */
 		} else {
 			n_eip=mem_readw(SegPhys(ss) + (reg_esp & cpu.stack.mask));
 			tempesp=(reg_esp&cpu.stack.notmask)|((reg_esp+2)&cpu.stack.mask);

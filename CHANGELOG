@@ -1,4 +1,8 @@
 Next version:
+  - [AI] CPU: a 32-bit IRET in protected mode with VM set in the popped flags
+    at CPL 1-3 is an ordinary protected mode return, as on a real CPU, instead
+    of ending the emulator with "IRET from pmode to v86 with CPL!=0" (MEGA-EM
+    with ems=emm386).
   - [AI] CS4231 (GUS MAX, WSS): the AUX1/AUX2 input registers reset to 88h
     (muted, 0 dB) instead of 80h, so a driver that only clears the mute bit
     gets 0 dB, not +12 dB.
