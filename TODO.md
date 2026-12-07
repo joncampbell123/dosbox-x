@@ -144,24 +144,19 @@ noted.
   a busy TxRDY in the IRQ 4 handler drops XON/XOFF instead of waiting, the
   8251 settings are not reapplied when the SERIAL command replaces COM1,
   and the 8251 state is not in save states.
-- RS-232C COM2 and up. ~/doc/pc98/io_rs.txt (Kodaka/Kono's undocumented
-  I/O notes, 1994-1997) shows two kinds of second port:
-  - PC-9861K (and PC-9801-101) extension board: two more 8251s, so the
-    existing 8251 code with other ports. Channel 2 data B1h, status/mode/
-    command B3h, control B0h (read: CI/CS/CD bits 7-5, or the interrupt
-    level IR1/IR2 in bits 1-0: INT0 factory, INT1-INT3; write: TxRDY/TxEMP/
-    RxRDY masks in bits 2-0). Channel 3 data B9h, status BBh, control B2h
-    (INT5 factory, INT0/INT4/INT6). The PC-9861K baud rate is a jumper on
-    the board, not the PIT. The PC-9801-101 adds per-channel FIFO registers
-    behind index/data pairs B4h/B5h and B6h/B7h (register 05h: 75-115200
-    bps codes, valid with DIP SW 2-2 on), shared-interrupt flags and DIP
-    switches at B8h, a Plug and Play EEPROM at BAh. DOS INT DCh CL=0Eh
-    function 7 reads port B3h for the board (PC98-DOS.md).
-  - Built-in "2nd CCU" on later PC-9821 models: a 16550 equivalent, i.e.
-    the IBM PC UART that serialport.cpp already emulates. Models without a
-    second port still have it for the infrared interface. io_rs.txt does
-    not give its I/O ports or IRQ; find them before creating it.
-  serialport.cpp creates only COM1 in PC-98 mode (port_count is 1).
+- RS-232C COM2 and COM3: the PC-9861K extension board is done (8251s at
+  B1h/B3h and B9h/BBh, control ports B0h/B2h, present unless serial2/
+  serial3 are disabled; rate:<bps> and irq:<n> are the board's jumpers).
+  Guesses to check on a real board: B0h/B2h bits 2-0 are enables (the notes
+  call them masks), CI/CS/CD there are active low as on port 33h, and
+  channel 3's "INT4" is INT41 (IRQ 10). Open:
+  - PC-9801-101 additions: per-channel FIFO and speed registers behind
+    B4h/B5h and B6h/B7h, shared interrupt mode and DIP switches at B8h,
+    the Plug and Play EEPROM at BAh.
+  - The built-in "2nd CCU" of later PC-9821 models, a 16550 (also used for
+    the infrared interface). io_rs.txt does not give its ports or IRQ.
+  - DOS INT DCh CL=0Eh for channels 1-2 goes through RSDRV.SYS's extension
+    board support (0060:17FAh) and still returns FFFFh.
 - RS-232C primary port extensions (io_rs.txt): port 34h, FIFO mode
   (130h-138h) and V-FAST mode (13Ah) are done, always present. Guesses to
   check on a real PC-9821: reading port 34h acknowledges the signal change
