@@ -20,6 +20,20 @@ count and the r register number, which are decimal; 0x and a trailing h are acce
 Labels and constants can stand wherever the disassembler prints a number: branch targets, [addr], #immediates.
 EXTRA=N, which the disassembler adds when the text does not describe every bit of a word, is XORed into the word.
 
+Shorthands (lowercase, operands separated by commas), each one instruction in the syntax above:
+  ld A|F, X[a]          OPDI TRAA(L,R)->A|F L=X[a] R=[X0] Z=D        (X, Y or E; also sets Z and SR)
+  ldi A|F, #v           OPIM TRAB(L,R)->A|F L=T R=#v                 (also loads M = T, N = v)
+  st R, X[a]            SVR R [a] mid=0 ->X                          (R: A B D F STA X0 X1 Y0 Y1 E0 E1 C0 C1)
+  add|sub|and|or|xor A|F, X[a]
+                        OPDI op(L,A)->A|F L=X[a] R=[X0] Z=D          (A op memory; sub is A - memory)
+  ptr P, #v             INI P=#v MODE=REAL SAT                       (X0 X1 E0 E1 C0 C1 Y0 Y1)
+  jmp t / call t / ret  B ALWAYS t / BSR ALWAYS t / B ALWAYS 0000 via RAS
+  jif C, t / jifnot C, t
+                        B C t / B NOT C t                            (C: SR CR Z OVF MOVF SI CI BE3-BE6 BS0-BS2 RDYOIN)
+  rti                   BC ALWAYS NONE RTI
+  idle                  B ALWAYS <its own address> (the idle loop; also a handler's "wait here")
+  nop                   .word 0
+
 Writing a program for the DOSBox-X emulation (src/hardware/sb16_csp.cpp, sblaster.cpp): words 0-5 are the reset
 and interrupt vectors (2 ADC sample tick, 3 playback sample tick, 4 mailbox command, 5 host read of the mailbox),
 normally branches; the start-up code must write AAAAh to ERAM 808h (SVR ... [808]) or the DSP rejects the
@@ -101,8 +115,54 @@ def mem(tok, table, syms):
         raise AsmError('bad memory operand %r' % tok)
     return look(table, m.group(1), 'address space'), num(m.group(2), syms)
 
+SH_ALU = {'add': 'ADD', 'sub': 'SUBR', 'and': 'AND', 'or': 'OR', 'xor': 'XOR'}
+
+def shorthand(op, rest, pc):
+    """translate a lowercase shorthand to the canonical syntax, or return None"""
+    a = [x.strip() for x in rest.split(',')] if rest.strip() else []
+    def nargs(n):
+        if len(a) != n: raise AsmError('%s takes %d operand%s' % (op, n, 's' if n != 1 else ''))
+    def acc(x):
+        if x not in ('A', 'F'): raise AsmError('%s: destination must be A or F' % op)
+        return x
+    def memop(x):
+        m = re.match(r'^([XYE])\[([^\]]+)\]$', x)
+        if not m: raise AsmError('%s: memory operand must be X[a], Y[a] or E[a]' % op)
+        return m.group(1), m.group(2)
+    if op in ('ld',) or op in SH_ALU:
+        nargs(2); d = acc(a[0]); sp, ad = memop(a[1])
+        alu = 'TRAA(L,R)' if op == 'ld' else '%s(L,A)' % SH_ALU[op]
+        return 'OPDI %s->%s L=%s[%s] R=[X0] Z=D' % (alu, d, sp, ad)
+    if op == 'ldi':
+        nargs(2); d = acc(a[0])
+        if not a[1].startswith('#'): raise AsmError('ldi needs #value')
+        return 'OPIM TRAB(L,R)->%s L=T R=%s' % (d, a[1])
+    if op == 'st':
+        nargs(2); sp, ad = memop(a[1])
+        return 'SVR %s [%s] mid=0 ->%s' % (a[0], ad, sp)
+    if op == 'ptr':
+        nargs(2)
+        if not a[1].startswith('#'): raise AsmError('ptr needs #value')
+        return 'INI %s=%s MODE=REAL SAT' % (a[0], a[1])
+    if op in ('jmp', 'call'):
+        nargs(1); return '%s ALWAYS %s' % ('B' if op == 'jmp' else 'BSR', a[0])
+    if op in ('jif', 'jifnot'):
+        nargs(2); return 'B %s%s %s' % ('NOT ' if op == 'jifnot' else '', a[0].upper(), a[1])
+    if op == 'ret': nargs(0); return 'B ALWAYS 0000 via RAS'
+    if op == 'rti': nargs(0); return 'BC ALWAYS NONE RTI'
+    if op == 'idle': nargs(0); return 'B ALWAYS %x' % pc
+    return None
+
 def encode(text, syms=None, pc=0):
     syms = syms or {}
+    op, _, rest = text.strip().partition(' ')
+    if op == 'nop':
+        if rest.strip(): raise AsmError('nop takes no operands')
+        return 0
+    if op.islower():
+        canon = shorthand(op, rest, pc)
+        if canon is None: raise AsmError('unknown instruction %r' % op)
+        text = canon
     toks = text.split()
     extra = 0
     if toks and toks[-1].startswith('EXTRA='):
