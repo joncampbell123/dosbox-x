@@ -3459,15 +3459,16 @@ static const unsigned char ViBRA_sysdev[] = {
 };
 #endif
 
-/* Plug & Play Sound Blaster 16: sbtype=sb16vibra (Creative ViBRA16C), sbtype=sb16pnp (Sound Blaster 16 PnP),
+/* Plug & Play Sound Blaster 16: sbtype=sb16vibra (Creative ViBRA16C), sbtype=sb16vibra16s (Creative ViBRA16S),
+ * sbtype=sb16pnp (Sound Blaster 16 PnP),
  * sbtype=awe32 (Sound Blaster AWE32 PnP),
  * sbtype=sb32 (Sound Blaster 32 PnP), sbtype=awe64 (Sound Blaster AWE64 PnP) and sbtype=awe64gold (Sound Blaster AWE64
  * Gold PnP). Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the EMU8000 cards the EMU8000 ("WaveTable") if
- * it is active, then the game port (first card only). The SB16 PnP, AWE32, SB32 and AWE64 (Gold) IDs are from driver ID
- * lists (Linux sb16 and ns558, Windows 95), not from real cards. */
+ * it is active, then the game port (first card only). The ViBRA16S, SB16 PnP, AWE32, SB32 and AWE64 (Gold) IDs are from
+ * driver ID lists (Linux sb16 and ns558, Windows 95), not from real cards. */
 class SB16_PnP : public ISAPnPDevice {
 	public:
-		enum Model { ViBRA16C, SB16PnP, AWE32, SB32, AWE64, AWE64Gold };
+		enum Model { ViBRA16C, ViBRA16S, SB16PnP, AWE32, SB32, AWE64, AWE64Gold };
 		size_t ci = 0;
 		Model model = ViBRA16C;
 		int ld_wavetable = -1;  /* logical device number of the EMU8000, -1 if none */
@@ -3475,7 +3476,7 @@ class SB16_PnP : public ISAPnPDevice {
 		SB16_PnP(const size_t n_ci,const Model n_model,const bool wavetable) : ISAPnPDevice() {
 			ci = n_ci;
 			model = n_model;
-			const bool awe32 = model != ViBRA16C && model != SB16PnP; /* AWE32, SB32, AWE64 or AWE64 Gold: has an EMU8000 */
+			const bool awe32 = model != ViBRA16C && model != ViBRA16S && model != SB16PnP; /* has an EMU8000 */
 			resource_ident = 0;
 			if (model == AWE64Gold)
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x9,0xE)); /* CTL009E: Sound Blaster AWE64 Gold PnP */
@@ -3485,6 +3486,8 @@ class SB16_PnP : public ISAPnPDevice {
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x9,0xF)); /* CTL009F: Sound Blaster 32 PnP */
 			else if (model == SB16PnP)
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x2,0x4)); /* CTL0024: Sound Blaster 16 PnP */
+			else if (model == ViBRA16S)
+				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x5,0x1)); /* CTL0051: ViBRA S */
 			else if (model == AWE32)
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x3,0x9)); /* CTL0039: Sound Blaster AWE32 PnP */
 			else
@@ -3498,7 +3501,8 @@ class SB16_PnP : public ISAPnPDevice {
 
 			// this template taken from a real Creative ViBRA16C card. The SB16, AWE32, SB32, AWE64 and AWE64 Gold PnP
 			// have the same Audio resources under their own device IDs (SB16 and AWE32 CTL0031, SB32 CTL0041, AWE64
-			// CTL0042, AWE64 Gold CTL0044), then the EMU8000 (not on the SB16) and the game port.
+			// CTL0042, AWE64 Gold CTL0044), then the EMU8000 (not on the SB16) and the game port. The ViBRA16S is
+			// taken to be the ViBRA16C under its own card ID and name.
 			begin_write_res();
 			write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
 			if (model == AWE64Gold) {
@@ -3520,6 +3524,10 @@ class SB16_PnP : public ISAPnPDevice {
 			else if (model == AWE32) {
 				write_Identifier_String("Creative SB AWE32 PnP");
 				write_Logical_Device_ID('C','T','L',0x0,0x0,0x3,0x1); // CTL0031
+			}
+			else if (model == ViBRA16S) {
+				write_Identifier_String("Creative ViBRA16S PnP");
+				write_Logical_Device_ID('C','T','L',0x0,0x0,0x0,0x1); // CTL0001
 			}
 			else {
 				write_Identifier_String("Creative ViBRA16C PnP");
@@ -4146,6 +4154,7 @@ class SBLASTER: public Module_base {
 			else if (!strcasecmp(sbtype,"sbpro1")) type=SBT_PRO1;
 			else if (!strcasecmp(sbtype,"sbpro2")) type=SBT_PRO2;
 			else if (!strcasecmp(sbtype,"sb16vibra")) type=SBT_16;
+			else if (!strcasecmp(sbtype,"sb16vibra16s")) type=SBT_16;
 			else if (!strcasecmp(sbtype,"sb16tandy")) { type=SBT_16; sb[ci].tandy=true; }
 			else if (!strcasecmp(sbtype,"sb16")) type=SBT_16;
 			else if (!strcasecmp(sbtype,"sb16pnp")) { type=SBT_16; sb[ci].sb16pnp=true; }
@@ -4205,6 +4214,10 @@ class SBLASTER: public Module_base {
 			if (!IS_PC98_ARCH) {
 				if (!strcasecmp(sbtype,"sb16vibra")) {
 					ISA_PNP_devreg(new SB16_PnP(ci,SB16_PnP::ViBRA16C,false));
+					sb[ci].vibra = true;
+				}
+				else if (!strcasecmp(sbtype,"sb16vibra16s")) {
+					ISA_PNP_devreg(new SB16_PnP(ci,SB16_PnP::ViBRA16S,false));
 					sb[ci].vibra = true;
 				}
 				else if (sb[ci].sb16pnp) {
