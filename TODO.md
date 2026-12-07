@@ -501,8 +501,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       examples/swap.s (channel swap, mailbox echo) runs from DOS under DOSBox-X via csptest.c, loaded through
       01h or through registers 82h/83h (csptest -r; mode 8Ch now resets the RAM index, as the DSP ROM's
       8Ch, 8Ah sequence needs). src/tools/csp/README.md documents the host interface, the program's view
-      and every instruction form as modelled. Next for homebrew: friendlier mnemonics than the
-      data-sheet-field syntax, and real-hardware checks of the guessed parts (P scaling, unsigned immediate
+      and every instruction form as modelled. st18asm.py also takes lowercase shorthands (ld, ldi, st, add,
+      ptr, jmp, call, ret, jif, rti, idle, ...), one instruction each (examples/swap2.s). Next for homebrew:
+      more shorthands if people ask (pointer-indexed moves, multiply-accumulate, loops), and real-hardware
+      checks of the guessed parts (P scaling, unsigned immediate
       N, SVR mid, RINI, vector 5 on host reads, 8-bit DMA). Short transfers: CheckDMAEnd's END_DMA_Event
       (timed with dma.rate) ends in GenerateDMASound, which returns while the CSP owns the DMA, so the IRQ
       comes only from the program reading the last word (no early or double IRQ). Speed: WFM0001A with
