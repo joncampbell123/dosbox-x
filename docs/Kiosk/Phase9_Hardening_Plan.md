@@ -37,13 +37,13 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
 | **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership), ingest takes its database and USB bridge explicitly (3d-6 ingest isolation), the views use the UI's core (3d-6 UI sweep), the USB mount scan applies CUE containment, `KioskManager` takes a context | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), PR #13 (`fa60709ea`), PR #14 (`e97cea83f`), PR #15 (`b7fab5ea0`), PR #16 (`a764f4cb7`), PR #17 (`5859d3ed8`) |
-| **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | 🟡 In progress: kiosk behaviour in upstream files gated on `-kiosk-mode`, unguarded edits gated, whitespace hunks stripped (part 16); media manager move next (part 17) | `feat/kiosk-phase-9-part16` |
+| **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ✅ Done: kiosk behaviour in upstream files gated on `-kiosk-mode`, unguarded edits gated, whitespace hunks stripped (part 16, PR #23 `a1d231c11`); media manager moved to `src/kiosk/emu_bridge/`, ejected floppies shelved, overlay opened only between CPU slices (part 17) | PR #23, `feat/kiosk-phase-9-part17` |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ✅ Done: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count; PR #21 `4228f6595`), Mode B two-phase publication and streamed injection (PR #22 `c9aea1455`) | PR #18–#22 |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -209,9 +209,13 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
   - ~~`glUseProgram`/`glBindTexture` in EndUpdate;~~
   - ~~`set_motor` in `FDC_AssignINT13Disk`;~~
   - `drives.cpp` `UpdateDPB(drive)`, a genuine upstream bug fix to offer upstream (kept unconditional, with a comment).
-- **Move the media manager out of upstream files** (part 17): ~440 lines in `src/dos/drives.cpp` and ~210 in `src/hardware/ide.cpp` go to `src/kiosk/emu_bridge/`, leaving accessor hooks behind. Also:
-  - fix stale `driveInfos` entries after an eject;
-  - allow overlay entry only at instruction-slice boundaries.
+- **Offer upstream** (fixes the kiosk makes in kiosk mode only, which upstream may want):
+  - `UpdateDPB(drive)` in `DriveManager::CycleDisks` (above; the one kept unconditional);
+  - the motor sync in `FDC_AssignINT13Disk`: a disk attached while the drive's DOR motor bit is on stays `motor=false` until the guest toggles it (PR #23 review);
+  - the shader-aware `OUTPUT_OPENGL_RedrawScreen`: with a GLSL shader, upstream's `GFX_OpenGLRedrawScreen` calls an empty display list, so the SDL menu redraw shows no guest image (PR #23 review).
+- ~~**Move the media manager out of upstream files**~~ (done, part 17, below): ~~~440 lines in `src/dos/drives.cpp` and ~210 in `src/hardware/ide.cpp` go to `src/kiosk/emu_bridge/`, leaving accessor hooks behind.~~ Also:
+  - ~~fix stale `driveInfos` entries after an eject;~~
+  - ~~allow overlay entry only at instruction-slice boundaries.~~
 - ~~Strip the CRLF/whitespace-only hunks in `bios.cpp`, `bios_disk.cpp` and the `sdlmain.cpp` re-indents.~~ (part 16)
 - **Runtime gates, unguarded edits, whitespace** (done, `feat/kiosk-phase-9-part16`; `kiosk_types.h`, `kiosk_main.*`, `floppy.cpp`, `ide.cpp`, `sdlmain.cpp`, `output_opengl.*`, `drives.cpp`, `bios.cpp`, `bios_disk.cpp`):
   - The gate: `Kiosk_IsModeActive()`, a header-only atomic in `kiosk_types.h` beside the host-program lock. `KioskManager::SetKioskModeActive` sets it (from `-kiosk-mode` in `sdlmain.cpp`), and `Shutdown` clears it. Only the process-wide manager writes it, so tearing down another manager can't turn it off mid-session. Upstream files include only `kiosk_types.h`.
@@ -242,6 +246,40 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
     - without `-kiosk-mode`, DOSBox-X started and exited cleanly with no kiosk activity;
     - in kiosk mode (sandbox), the Doom Rig booted from its HDD into MS-DOS and Eye of the Beholder.
     - Not tested live: the overlay's GL redraw (F12+D from SendKeys does not reach the emulator once the guest runs).
+- **Media manager move, ejected floppies, overlay entry** (done, `feat/kiosk-phase-9-part17`; `src/kiosk/emu_bridge/kiosk_media_bridge.*`, `drives.*`, `ide.*`, `dosbox.cpp`, `sdlmain.cpp`, `kiosk_types.h`, the callers):
+  - The move: `KioskMediaBridge` (all static) owns hot-swap, eject, write protect and the slot/path queries for A:/B: and the CD-ROM drives.
+    - It reaches `DriveManager`'s private swap chain through one `friend class KioskMediaBridge;` in `drives.h`. The seven kiosk statics left `DriveManager`.
+    - `ide.cpp` keeps only device-level hooks, because `IDEController` and `IDEATAPICDROMDevice` are local to it: `IDE_KioskFindATAPI` (find, claim or create the device), `IDE_KioskSetMedia`, `IDE_KioskStartTray` (the tray block Mount and Notify used to duplicate), `IDE_KioskRemoveMedia`, `IDE_KioskGetSense`. The MSCDEX lookups, the "empty" interface, `MSCDEX_ReplaceDrive`, the DOS-side sync and the logging moved to the bridge.
+    - The moved bodies are unchanged, including the CD-ROM reference counting (code-reviewer compared them with `master`).
+    - Callers: `runtime_overlay.cpp`, `usb_bridge.cpp`, `sdlmain.cpp` (in-session reboot), tests.
+  - Ejected floppies are shelved.
+    - Before: an eject nulled `Drives[]` and `imageDiskList[]` but left the disks in `DriveManager`'s chain and `diskSwap[]`. Upstream's swap-disk action (`swapInNextDisk` → `CycleAllDisks` + `swapInDisks`) or IMGMOUNT's `InitializeDrive` could put an ejected disk back, with `imageDiskList` still empty, the FDC door unchanged and the kiosk reporting the drive as empty (so the USB-removal eject and the in-session reboot ignored it).
+    - Now the eject moves the chain and the drive's swap-list entries onto a per-drive shelf, keeping their references. They are not deleted: open DOS files point at the drive objects. Upstream code sees an empty drive.
+    - Inserting unshelves first, so re-inserting an ejected image reuses its slot as before; a raw (non-FAT) insert shelves the chain again. The overlay's slot count, current slot and path list read the shelf, so the caddy looks the same.
+    - The shelf lives as long as the session process. An in-session reboot of a booted guest discards it (the DOS kernel shut down at BOOT, so no DOS file points at it). The reboot's autoexec already leaves ejected media out.
+    - CD-ROM eject is unchanged: the drive keeps its `isoDrive` on the "empty" interface.
+  - The overlay opens only between CPU slices.
+    - Before: F12+D ran the modal overlay loop inline in `GFX_Events`, which the debugger loop also calls with the CPU suspended mid-slice.
+    - Now the hotkey posts `Kiosk_RequestRuntimeOverlay()` (header-only atomic in `kiosk_types.h`) and leaves the rest of the SDL queue for the overlay. `normal_loop()`'s existing kiosk line calls `Kiosk_ServiceSliceBoundary()`: it runs the registered runner (`Kiosk_RunRuntimeOverlayLoop`, registered at `-kiosk-mode`), then raises a pending guest shutdown. Quit to Kiosk Hub therefore unwinds at the same boundary, so the abort path no longer zeroes `CPU_Cycles`.
+    - The request is cleared with the pending shutdown at each boot and in the shutdown handler.
+  - Footprint (lines added / removed against `997f616e0`): `drives.cpp` 444/1 → 3/1 (the `UpdateDPB` fix), `drives.h` 13 → 6, `ide.cpp` 217 → 136 (hooks plus the part 16 gates), `ide.h` 8 → 12, `dosbox.cpp` 8 (unchanged), `sdlmain.cpp` 411 → 418. Raw and `-w --ignore-cr-at-eol` diffs are still equal.
+  - Review (code-reviewer):
+    - Critical, fixed: with a booted guest (`dos_kernel_disabled`) the eject left `Drives[A]` pointing at the shelved disk. A guest reboot's `DOS_SetupFiles` → `UnmountDrive` would then free it as an unmanaged drive, leaving the shelf dangling. Shelving now detaches `Drives[]` from the chain.
+    - Fixed: `GetCurrentSlot` read the emptied swap list instead of the shelf; the raw-insert path re-shelves the chain; the bridge source is wrapped in `C_KIOSK` like its siblings.
+    - Not changed (as on `master`): after an eject the swap list stays bound to the drive (`swapInDisksSpecificDrive`), so the other floppy drive's raw inserts don't join it. The Autotools link of `libkiosk.a` against the new upstream symbols is untested on Linux.
+  - Tests:
+    - `KioskMediaBridgeTest.EjectedFloppyStaysOutThroughUpstreamSwap`: raw images through A:, eject, upstream's swap action, re-insert. It failed before the shelf (the swap put a disk back in `Drives[0]`).
+    - `KioskMediaBridgeTest.ShelvedChainDiskIsNotLeftLiveAfterGuestBoot`: an IMGMOUNTed A: with the kernel disabled. It failed before the review fix (`Drives[0]` still set).
+    - `KioskMediaBridgeTest.IntegratedDosChainIsShelvedAndRestoredOnReinsert`: the integrated-DOS chain is shelved, survives upstream's swap, and is restored by re-inserting the first image.
+    - `KioskSliceBoundaryTest.OverlayRequestRunsOnceAtTheBoundary`: a request runs the runner once, only at the boundary; an abort posted by the runner unwinds right after; with no runner the request is dropped.
+    - 195/195.
+  - Live (sandbox Doom Rig, Eye of the Beholder; before the review fixes):
+    - F12+D opened the overlay through the posted request;
+    - MS-DOS Disk1 inserted into A:, ejected (the caddy still listed it), re-inserted;
+    - Esc and F12+D resumed the guest into the EOB menu;
+    - Quit to Kiosk Hub ended the session and relaunched the kiosk.
+    - The relaunch stopped at DOSBox-X's "select folder" dialog. That predates this change: `RelaunchIntoInteractiveShell` doesn't pass `-fastlaunch`, and the sandbox has no `dosbox-x.conf`.
+    - Without `-kiosk-mode`, DOSBox-X started and exited cleanly.
 
 ### Step 5: platform and DB
 - ~~**Data root:** resolved in five places. Route all of them through `KioskHost`~~ (done, `feat/kiosk-phase-9-part13`, below):
