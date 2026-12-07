@@ -32,9 +32,19 @@
  *   0Ch memory page (bits 3-0) for the 16 bytes at 30h-3Fh.
  *   10h codec write: AK4531 register (bits 15-8) and value (bits 7-0). The values are kept; the AK4531
  *       mixer is not applied to the output yet.
- *   18h-1Fh legacy: not in the ES1370 document. Kept as in the ES1371 document (18h control in the upper
- *       word, status in the lower word with bits 15-11 reading 1 and bit 0 = 1 for no interrupt), but
- *       nothing is captured yet.
+ *   18h-1Fh legacy: not in the ES1370 document, emulated as the ES1371 document describes 18h, which is
+ *       how Ensoniq's DOS driver (APINIT 2.37) programs the ES1370 (it writes 2Fh to 1Ah and 48h to 1Bh:
+ *       Soundscape base 330h, codec 530h, Sound Blaster 220h, AdLib and master DMA captures, HIB).
+ *       Upper word: JFAST, HIB, VSB, VMPU, VCDC, FIRQ and the capture enables of the Soundscape base
+ *       (320h-357h by VMPU), codec (530h/E80h/F40h by VCDC), Sound Blaster (220h/240h by VSB), AdLib
+ *       (388h-38Bh), master/slave PIC (20h-21h, A0h-A1h) and master/slave DMA controller (00h-0Fh,
+ *       C0h-DFh). An access by the CPU to a captured port goes to whatever is there as usual (an empty
+ *       port reads FFh), and the chip latches the event number (bits 10-8), address bits 4-0 (7-3) and
+ *       read/write (bit 2) and clears INT# (bit 0), then asserts SERR#, which is the NMI, unless
+ *       SERR_DISABLE (control bit 0) is set. The NMI comes after the I/O instruction: the driver's NMI
+ *       handler emulates the access (for a read, by changing the saved AL). Bits 15-11 read 1. A write
+ *       to the low byte sets INT# back to 1. While INT# is 0 no other event is latched. FIRQ forces the
+ *       interrupt. JFAST and HIB are kept only.
  *   20h serial interface control: loop/stop mode, pause, interrupt enables (clearing one clears its
  *       interrupt), P1_SCT_RLD, P2_DAC_SEN, the formats (8/16 bit, mono/stereo), P2_ST_INC/P2_END_INC
  *       (not used).
@@ -64,6 +74,7 @@
 #include "paging.h"
 #include "pci_bus.h"
 #include "logging.h"
+#include "cpu.h"
 
 void MIDI_RawOutByte(uint8_t data);
 Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
@@ -117,7 +128,9 @@ public:
 	uint8_t		mem_page = 0;
 	uint8_t		codec_reg[256] = {};
 	uint16_t	codec_last = 0;
-	uint32_t	legacy = 0;
+	uint32_t	legacy = 0;		/* 18h upper word: control */
+	uint16_t	legacy_event = 0;	/* 18h bits 10-2 of the latched event */
+	bool		legacy_int = false;	/* an event is latched (INT#, bit 0, reads 0) */
 	uint32_t	sctrl = 0;
 	uint16_t	samp_ct[3] = { 0, 0, 0 };
 	uint8_t		mem[256] = {};		/* 16 pages of 16 bytes */
@@ -155,6 +168,8 @@ public:
 	void render(unsigned int c,Bitu len);
 	void record(Bitu len);
 	void uart_update(void);
+	void legacy_update(void);
+	void legacy_capture(Bitu port,bool write);
 };
 
 static uint32_t mem_rd32(const uint8_t *p) {
@@ -337,7 +352,7 @@ uint8_t AudioPCI::readb(unsigned int off) {
 		case 0x10: case 0x11:
 			return (uint8_t)(codec_last >> ((off & 1u) * 8u));
 		case 0x18: case 0x19: case 0x1A: case 0x1B: {
-			const uint32_t v = (legacy & 0xFFFF0000u) | 0xF801u;
+			const uint32_t v = (legacy & 0xFFFF0000u) | 0xF800u | legacy_event | (legacy_int ? 0u : 1u);
 			return (uint8_t)(v >> ((off & 3u) * 8u));
 		}
 		case 0x20: case 0x21: case 0x22: case 0x23:
@@ -381,7 +396,8 @@ void AudioPCI::writeb(unsigned int off,uint8_t v) {
 			break;
 		}
 		case 0x18:
-			break; /* bit 0: a write resets the legacy interrupt flag (nothing is captured yet) */
+			legacy_int = false; /* a write resets the legacy interrupt flag */
+			break;
 		case 0x1A: case 0x1B: {
 			const unsigned int sh = (off & 3u) * 8u;
 			legacy = (legacy & ~(0xFFu << sh)) | ((uint32_t)v << sh);
@@ -419,6 +435,7 @@ void AudioPCI::commit(unsigned int off,unsigned int len,uint32_t old_ctrl,uint32
 		uart_update();
 	}
 	if (off <= 0x09 && end > 0x09) uart_update();
+	if (off < 0x1C && end > 0x1A) legacy_update();
 	if (off <= 0x11 && end > 0x11) {
 		/* the codec takes the register and value when the address byte is written */
 		codec_reg[codec_last >> 8u] = (uint8_t)codec_last;
@@ -440,6 +457,42 @@ void AudioPCI::commit(unsigned int off,unsigned int len,uint32_t old_ctrl,uint32
 			if (lo < fo + 4u && hi > fo) load_position(c);
 		}
 	}
+}
+
+/* the legacy event capture watches the ports of other devices */
+static void AudioPCI_Snoop(Bitu port,Bitu iolen,bool write) {
+	(void)iolen;
+	if (audiopci != NULL) audiopci->legacy_capture(port,write);
+}
+
+void AudioPCI::legacy_update(void) {
+	io_snoop_handler = ((legacy & 0x00FF0000u) != 0) ? AudioPCI_Snoop : NULL;
+	if (legacy & (1u << 24u)) { /* FIRQ: force the interrupt */
+		legacy_int = true;
+		if (!(ctrl & 1u)) CPU_Raise_NMI();
+	}
+}
+
+void AudioPCI::legacy_capture(Bitu port,bool write) {
+	unsigned int ev;
+	static const uint16_t vmpu[4] = { 0x320, 0x330, 0x340, 0x350 };
+	static const uint16_t vcdc[4] = { 0x530, 0x000, 0xE80, 0xF40 };
+	const uint16_t sb = (legacy & (1u << 29u)) ? 0x240 : 0x220;
+	if ((legacy & (1u << 16u)) && port >= vmpu[(legacy >> 27u) & 3u] && port < vmpu[(legacy >> 27u) & 3u] + 8u) ev = 0;
+	else if ((legacy & (1u << 17u)) && vcdc[(legacy >> 25u) & 3u] != 0 && port >= vcdc[(legacy >> 25u) & 3u] &&
+		port < vcdc[(legacy >> 25u) & 3u] + 8u) ev = 1;
+	else if ((legacy & (1u << 18u)) && port >= sb && port < sb + 0x10u) ev = 2;
+	else if ((legacy & (1u << 19u)) && port >= 0x388 && port <= 0x38B) ev = 3;
+	else if ((legacy & (1u << 20u)) && (port == 0x20 || port == 0x21)) ev = 4;
+	else if ((legacy & (1u << 21u)) && port <= 0x0F) ev = 5;
+	else if ((legacy & (1u << 22u)) && (port == 0xA0 || port == 0xA1)) ev = 6;
+	else if ((legacy & (1u << 23u)) && port >= 0xC0 && port <= 0xDF) ev = 7;
+	else return;
+
+	if (legacy_int) return; /* the previous event has not been acknowledged */
+	legacy_event = (uint16_t)((ev << 8u) | ((port & 0x1Fu) << 3u) | (write ? 0x04u : 0x00u));
+	legacy_int = true;
+	if (!(ctrl & 1u)) CPU_Raise_NMI(); /* SERR# */
 }
 
 static Bitu AudioPCI_Read(Bitu port,Bitu iolen) {
@@ -472,6 +525,9 @@ void AudioPCI::reset(void) {
 	uart_ctrl = uart_test = mem_page = 0;
 	codec_last = 0;
 	legacy = 0;
+	legacy_event = 0;
+	legacy_int = false;
+	legacy_update();
 	sctrl = 0;
 	for (unsigned int c=0;c < 3;c++) {
 		samp_ct[c] = 0;
@@ -495,6 +551,7 @@ AudioPCI::AudioPCI(uint16_t iobase,unsigned int irq_) : base(iobase), irq(irq_) 
 }
 
 AudioPCI::~AudioPCI() {
+	io_snoop_handler = NULL;
 	if (irq_raised) PIC_DeActivateIRQ(irq);
 	rh.Uninstall();
 	wh.Uninstall();

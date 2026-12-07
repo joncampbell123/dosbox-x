@@ -490,6 +490,8 @@ void log_io(Bitu width, bool write, Bitu port, Bitu val) {
 #endif
 
 
+IO_SnoopHandler io_snoop_handler = NULL;
+
 void IO_WriteB(Bitu port,uint8_t val) {
 	log_io(0, true, port, val);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,1)))) {
@@ -498,6 +500,7 @@ void IO_WriteB(Bitu port,uint8_t val) {
 	else {
 		IO_USEC_write_delay(0);
 		io_writehandlers[0][port](port,val,1);
+		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,true);
 	}
 }
 
@@ -509,6 +512,7 @@ void IO_WriteW(Bitu port,uint16_t val) {
 	else {
 		IO_USEC_write_delay(1);
 		io_writehandlers[1][port](port,val,2);
+		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,true);
 	}
 }
 
@@ -520,6 +524,7 @@ void IO_WriteD(Bitu port,uint32_t val) {
 	else {
 		IO_USEC_write_delay(2);
 		io_writehandlers[2][port](port,val,4);
+		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,true);
 	}
 }
 
@@ -531,6 +536,7 @@ uint8_t IO_ReadB(Bitu port) {
 	else {
 		IO_USEC_read_delay(0);
 		retval = (uint8_t)io_readhandlers[0][port](port,1);
+		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,false);
 	}
 	log_io(0, false, port, retval);
 	return retval;
@@ -544,6 +550,7 @@ uint16_t IO_ReadW(Bitu port) {
 	else {
 		IO_USEC_read_delay(1);
 		retval = (uint16_t)io_readhandlers[1][port](port,2);
+		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,false);
 	}
 	log_io(1, false, port, retval);
 	return retval;
@@ -557,6 +564,7 @@ uint32_t IO_ReadD(Bitu port) {
 	else {
 		IO_USEC_read_delay(2);
 		retval = (uint32_t)io_readhandlers[2][port](port,4);
+		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,false);
 	}
 	log_io(2, false, port, retval);
 	return retval;
@@ -569,23 +577,27 @@ void IO_WriteB_Checked(Bitu port,uint8_t val) {
 	log_io(0, true, port, val);
 	IO_USEC_write_delay(0);
 	io_writehandlers[0][port](port,val,1);
+	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,true);
 }
 
 void IO_WriteW_Checked(Bitu port,uint16_t val) {
 	log_io(1, true, port, val);
 	IO_USEC_write_delay(1);
 	io_writehandlers[1][port](port,val,2);
+	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,true);
 }
 
 void IO_WriteD_Checked(Bitu port,uint32_t val) {
 	log_io(2, true, port, val);
 	IO_USEC_write_delay(2);
 	io_writehandlers[2][port](port,val,4);
+	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,true);
 }
 
 uint8_t IO_ReadB_Checked(Bitu port) {
 	IO_USEC_read_delay(0);
 	const uint8_t retval = (uint8_t)io_readhandlers[0][port](port,1);
+	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,false);
 	log_io(0, false, port, retval);
 	return retval;
 }
@@ -593,6 +605,7 @@ uint8_t IO_ReadB_Checked(Bitu port) {
 uint16_t IO_ReadW_Checked(Bitu port) {
 	IO_USEC_read_delay(1);
 	const uint16_t retval = (uint16_t)io_readhandlers[1][port](port,2);
+	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,false);
 	log_io(1, false, port, retval);
 	return retval;
 }
@@ -600,6 +613,7 @@ uint16_t IO_ReadW_Checked(Bitu port) {
 uint32_t IO_ReadD_Checked(Bitu port) {
 	IO_USEC_read_delay(2);
 	const uint32_t retval = (uint32_t)io_readhandlers[2][port](port,4);
+	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,false);
 	log_io(2, false, port, retval);
 	return retval;
 }

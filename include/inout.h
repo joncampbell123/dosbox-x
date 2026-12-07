@@ -51,6 +51,12 @@ void IO_FreeWriteHandler(Bitu port,Bitu mask,Bitu range=1);
 
 void IO_InvalidateCachedHandler(Bitu port,Bitu range=1);
 
+/* I/O snoop: called after every CPU port access (not the ones a virtual 8086 mode monitor traps) while
+ * set, with the port, the access size and whether it was a write. For devices that watch I/O to ports
+ * that belong to others (the Ensoniq AudioPCI legacy event capture). */
+typedef void (*IO_SnoopHandler)(Bitu port,Bitu iolen,bool write);
+extern IO_SnoopHandler io_snoop_handler;
+
 void IO_WriteB(Bitu port,uint8_t val);
 void IO_WriteW(Bitu port,uint16_t val);
 void IO_WriteD(Bitu port,uint32_t val);

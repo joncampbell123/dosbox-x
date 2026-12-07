@@ -483,6 +483,21 @@ static void dyn_check_irqrequest(void) {
 	used_save_info++;
 }
 
+/* end the block after an IN or OUT instruction that raised an NMI (CPU_Raise_NMI()), so the NMI
+ * comes before the next instruction, as on the normal core (the Ensoniq AudioPCI legacy event
+ * capture: its NMI handler reads the registers of the I/O instruction) */
+static void dyn_check_nmirequest(void) {
+	gen_test_host_byte(&CPU_NMI_pending, 1);
+	save_info[used_save_info].branch_pos=gen_create_branch_long(BR_NZ);
+	dyn_savestate(&save_info[used_save_info].state);
+	if (!decode.cycles) decode.cycles++;
+	save_info[used_save_info].cycles=decode.cycles;
+	save_info[used_save_info].eip_change=decode.code-decode.code_start;
+	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
+	save_info[used_save_info].type=normal;
+	used_save_info++;
+}
+
 static void dyn_fpu_post_instruction(uint16_t opcode) {
 	gen_call_function((void *)&FPU_NumericExceptionWithContext, "%Id%Id",
 	                  decode.op_start - decode.code_start, opcode);
@@ -3343,6 +3358,7 @@ restart_prefix:
 			dyn_call_function_pagefault_check((void*)&dyn_io_readB,"%Id",decode_fetchb());
 			dyn_check_bool_exception_al();
 			gen_mov_host(&core_dyn.readdata,DREG(EAX),1);
+			dyn_check_nmirequest();
 			break;
 		case 0xe5:
 			if (!decode.big_op) {
@@ -3352,11 +3368,13 @@ restart_prefix:
 			}
 			dyn_check_bool_exception_al();
 			gen_mov_host(&core_dyn.readdata,DREG(EAX),decode.big_op?4:2);
+			dyn_check_nmirequest();
 			break;
 		//OUT imm,AL
 		case 0xe6:
 			dyn_call_function_pagefault_check((void*)&dyn_io_writeB,"%Id%Dl",decode_fetchb(),DREG(EAX));
 			dyn_check_bool_exception_al();
+			dyn_check_nmirequest();
 			break;
 		case 0xe7:
 			if (!decode.big_op) {
@@ -3365,6 +3383,7 @@ restart_prefix:
 				dyn_call_function_pagefault_check((void*)&dyn_io_writeD,"%Id%Dd",decode_fetchb(),DREG(EAX));
 			}
 			dyn_check_bool_exception_al();
+			dyn_check_nmirequest();
 			break;
 		case 0xe8:		/* CALL Ivx */
 			dyn_call_near_imm();
@@ -3383,6 +3402,7 @@ restart_prefix:
 			dyn_call_function_pagefault_check((void*)&dyn_io_readB,"%Dw",DREG(EDX));
 			dyn_check_bool_exception_al();
 			gen_mov_host(&core_dyn.readdata,DREG(EAX),1);
+			dyn_check_nmirequest();
 			break;
 		case 0xed:
 			dyn_save_vmware_relevant_regs();
@@ -3393,11 +3413,13 @@ restart_prefix:
 			}
 			dyn_check_bool_exception_al();
 			gen_mov_host(&core_dyn.readdata,DREG(EAX),decode.big_op?4:2);
+			dyn_check_nmirequest();
 			break;
 		/* OUT DX,AL/AX */
 		case 0xee:
 			dyn_call_function_pagefault_check((void*)&dyn_io_writeB,"%Dw%Dl",DREG(EDX),DREG(EAX));
 			dyn_check_bool_exception_al();
+			dyn_check_nmirequest();
 			break;
 		case 0xef:
 			if (!decode.big_op) {
@@ -3406,6 +3428,7 @@ restart_prefix:
 				dyn_call_function_pagefault_check((void*)&dyn_io_writeD,"%Dw%Dd",DREG(EDX),DREG(EAX));
 			}
 			dyn_check_bool_exception_al();
+			dyn_check_nmirequest();
 			break;
 		case 0xf0:		//LOCK
 			if (CPU_ArchitectureType >= CPU_ARCHTYPE_80186 &&

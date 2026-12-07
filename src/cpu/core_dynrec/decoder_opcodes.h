@@ -1318,7 +1318,7 @@ static void dyn_string(StringOps op) {
 		// those string operations are allowed for premature termination
 		// when not enough cycles left
 		if (!decode.big_addr) gen_extend_word(false,FC_RETOP);
-		save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,true);
+		save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,false);
 		save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 		save_info_dynrec[used_save_info_dynrec].type=string_break;
 		used_save_info_dynrec++;
@@ -1326,10 +1326,30 @@ static void dyn_string(StringOps op) {
 }
 
 
+static bool DynNMIPending()
+{
+	return CPU_NMI_pending;
+}
+
+/* end the block after an IN or OUT instruction that raised an NMI (CPU_Raise_NMI()), so the NMI
+ * comes before the next instruction, as on the normal core (the Ensoniq AudioPCI legacy event
+ * capture: its NMI handler reads the registers of the I/O instruction) */
+static void dyn_check_nmirequest(void) {
+	gen_call_function_raw(DynNMIPending);
+	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,false);
+	if (!decode.cycles) decode.cycles++;
+	save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
+	save_info_dynrec[used_save_info_dynrec].eip_change=decode.code-decode.code_start;
+	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
+	save_info_dynrec[used_save_info_dynrec].type=normal;
+	used_save_info_dynrec++;
+}
+
 static void dyn_read_port_byte_direct(uint8_t port) {
 	gen_mov_dword_to_reg_imm(FC_OP1,port);
 	gen_call_function_raw(dynrec_io_readB);
 	dyn_check_exception(FC_RETOP);
+	dyn_check_nmirequest();
 }
 
 static void dyn_read_port_word_direct(uint8_t port) {
@@ -1339,12 +1359,14 @@ static void dyn_read_port_word_direct(uint8_t port) {
     else
         gen_call_function_raw(dynrec_io_readW);
     dyn_check_exception(FC_RETOP);
+    dyn_check_nmirequest();
 }
 
 static void dyn_write_port_byte_direct(uint8_t port) {
 	gen_mov_dword_to_reg_imm(FC_OP1,port);
 	gen_call_function_raw(dynrec_io_writeB);
 	dyn_check_exception(FC_RETOP);
+	dyn_check_nmirequest();
 }
 
 static void dyn_write_port_word_direct(uint8_t port) {
@@ -1354,6 +1376,7 @@ static void dyn_write_port_word_direct(uint8_t port) {
     else
         gen_call_function_raw(dynrec_io_writeW);
     dyn_check_exception(FC_RETOP);
+    dyn_check_nmirequest();
 }
 
 
@@ -1362,6 +1385,7 @@ static void dyn_read_port_byte(void) {
 	gen_extend_word(false,FC_OP1);
 	gen_call_function_raw(dynrec_io_readB);
 	dyn_check_exception(FC_RETOP);
+	dyn_check_nmirequest();
 }
 
 static void dyn_read_port_word(void) {
@@ -1372,6 +1396,7 @@ static void dyn_read_port_word(void) {
     else
         gen_call_function_raw(dynrec_io_readW);
     dyn_check_exception(FC_RETOP);
+    dyn_check_nmirequest();
 }
 
 static void dyn_write_port_byte(void) {
@@ -1379,6 +1404,7 @@ static void dyn_write_port_byte(void) {
 	gen_extend_word(false,FC_OP1);
 	gen_call_function_raw(dynrec_io_writeB);
 	dyn_check_exception(FC_RETOP);
+	dyn_check_nmirequest();
 }
 
 static void dyn_write_port_word(void) {
@@ -1389,6 +1415,7 @@ static void dyn_write_port_word(void) {
     else
         gen_call_function_raw(dynrec_io_writeW);
     dyn_check_exception(FC_RETOP);
+    dyn_check_nmirequest();
 }
 
 

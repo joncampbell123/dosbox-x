@@ -301,6 +301,11 @@ Bits CPU_Core_Dynrec_Run(void) {
 				if (!nc_retcode) {
 					CPU_Cycles=old_cycles-1;
 					CPU_CycleLeft-=old_cycles;
+					/* the instruction raised an NMI (an I/O access the Ensoniq AudioPCI captures): take it now */
+					if (GCC_UNLIKELY(CPU_NMI_pending)) {
+						CPU_Check_NMI();
+						return CBRET_NONE;
+					}
 					continue;
 				}
 				return nc_retcode;

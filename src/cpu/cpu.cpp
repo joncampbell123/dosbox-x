@@ -652,11 +652,14 @@ extern Bitu PIC_IRQCheck;
 
 void CPU_Check_NMI() {
 	if (!CPU_NMI_active && CPU_NMI_gate && CPU_NMI_pending) {
-        /* STOP THE CPU CORE.
+        /* STOP THE CPU CORE, after the instruction that is running now (the core counts it down
+         * before it runs it, as for PIC events), so the NMI comes right after the instruction that
+         * caused it. A device that raises SERR# on an I/O access (the Ensoniq AudioPCI legacy event
+         * capture) depends on this: its NMI handler reads the registers of the I/O instruction.
          * reg_eip is not valid until the CPU core has left the runtime loop. */
-        if (CPU_Cycles > 1) {
+        if (CPU_Cycles > 0) {
             CPU_CycleLeft += CPU_Cycles;
-            CPU_Cycles = 1;
+            CPU_Cycles = 0;
         }
 
         PIC_IRQCheck = true;

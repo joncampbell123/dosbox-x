@@ -347,8 +347,16 @@ Next version:
     is in save states, including FIFO, V-FAST and port 34h modes.
   - [AI] Ensoniq AudioPCI ES1370 PCI sound card, [audiopci] type=es1370 (needs the PCI
     bus): PCI 1274h:5000h with its I/O registers, DAC1/DAC2 bus master playback, ADC
-    (records silence), interrupts and MIDI out. Not a Sound Blaster type; the legacy
-    (Sound Blaster/OPL/MPU-401) trapping for Ensoniq's DOS drivers is not done yet.
+    (records silence), interrupts and MIDI out. Not a Sound Blaster type.
+  - [AI] AudioPCI: the legacy event capture (register 18h) of the Sound Blaster,
+    AdLib, Soundscape, codec, PIC and DMA controller ports, with an NMI (SERR#).
+    Ensoniq's DOS driver (APINIT 2.37, with ems=emm386) loads, and its Sound
+    Blaster emulation works: DSP reset and version, AdLib detection, and DMA
+    playback ending with IRQ 5.
+  - [AI] CPU: an NMI raised by an instruction comes right after it, before the
+    next one. The normal core ran one more instruction first. The dynamic cores now
+    end the block after an IN/OUT that raised an NMI, and take the NMI after an
+    instruction they hand to the normal core.
   - [AI] PC-98: stray IRQ 3, 4, 5 and 7 are acknowledged on the PC-98 PIC. The IBM PC
     default handler, which used the calendar and graphics GDC ports, is no longer put
     on those vectors.
