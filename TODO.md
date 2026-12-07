@@ -451,7 +451,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       - Guess: SVR2 source r8 is T. The 00LL path stores it with 6600000c and it must be the mailbox word
         for writes to work (X write test); T is not a source in the first SVR bank.
       Open: the volume and FIR scale (does the multiplier really not shift, or do RINI r0/r2 set a fractional
-      mode? WFM0001A writes r0=21D9FFh r2=0EF0FFh); CSPMAN's parameter values would tell.
+      mode? WFM0001A writes r0=21D9FFh r2=0EF0FFh). CSPMAN.DLL only forwards (count, value, address bytes)
+      lists from its callers (CSPSETCONTROLPARAM, CISASETEFFECTPARAM) to the VxD, and nothing in the Win
+      3.1 or Win95 driver sets calls them (SB16SND.DRV imports only the WDV* wave functions); the values
+      would come from a separate Creative effects applet, not in this corpus.
       Untested: stereo playback, FastSpeech 8/10 (0202A/0203A).
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
