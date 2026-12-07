@@ -4538,6 +4538,10 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->Set_values(dmawss);
     Pint->Set_help("The initial DMA channel of the Windows Sound System interface");
     Pint->SetBasic(true);
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->Set_help("Audio source for the codec's line and microphone inputs when the guest records with the Windows Sound System. Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+    Pstring->SetBasic(true);
 
     secprop = control->AddSection_prop("audiopci",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");

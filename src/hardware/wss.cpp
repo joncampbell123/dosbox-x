@@ -106,6 +106,13 @@ WSS::WSS(Section *configuration):Module_base(configuration) {
 	codec.SetIRQ(irq);
 	codec.SetPlaybackDMA(dma);
 	codec.SetCaptureDMA(dma);
+	{
+		const char *s = section->Get_string("recording source");
+		if (!strcmp(s,"hiss")) codec.SetRecordingSource(CS4231_REC_HISS);
+		else if (!strcmp(s,"1khz tone")) codec.SetRecordingSource(CS4231_REC_1KHZ_TONE);
+		else if (!strcmp(s,"microphone")) codec.SetRecordingSource(CS4231_REC_MICROPHONE);
+		else codec.SetRecordingSource(CS4231_REC_SILENCE);
+	}
 	codec.SetMixerShim(section->Get_bool("wssmixer"));
 	codec.SetAux(0, CS4231_AUX_CD);
 	config = 0;

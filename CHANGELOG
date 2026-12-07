@@ -1,4 +1,6 @@
 Next version:
+  - [AI] Windows Sound System: new [wss] "recording source" setting (silence,
+    hiss, 1khz tone, microphone) for the codec's line and microphone inputs.
   - [AI] CS4231 capture: CD audio (image and Windows IOCTL CD players) feeds the
     codec AUX input it is wired to (AUX2 on the GUS MAX, AUX1 on WSS), so the
     post-mix and AUX1 sources record CD audio.
