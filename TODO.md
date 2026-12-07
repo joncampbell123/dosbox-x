@@ -504,14 +504,14 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       and every instruction form as modelled. Next for homebrew: friendlier mnemonics than the
       data-sheet-field syntax, and real-hardware checks of the guessed parts (P scaling, unsigned immediate
       N, SVR mid, RINI, vector 5 on host reads, 8-bit DMA). Short transfers: CheckDMAEnd's END_DMA_Event
-      (timed with dma.rate) ends in GenerateDMASound, which returns while the CSP owns the DMA, so the IRQ comes only from the program reading the last word
-      (no early or double IRQ). Speed: WFM0001A with QSound on takes ~207 instructions per frame; the C++ core
+      (timed with dma.rate) ends in GenerateDMASound, which returns while the CSP owns the DMA, so the IRQ
+      comes only from the program reading the last word (no early or double IRQ). Speed: WFM0001A with QSound on takes ~207 instructions per frame; the C++ core
       runs 44100 frames (9M instructions) in 0.2 s, so 44.1 kHz QSound costs at most ~20% of a host core.
-- Save states: after a load during CSP playback (Windows 95), the SB16 halts with "DMA ended when previous IRQ
-  had not yet been acked" a few seconds later and the player times out. The same happened with the old native
-  decoder (2026-12-06, run pe), so it is a SB16/IRQ save-state problem, not the CSP; the CSP output is correct
-  across the save and load until the halt. Earlier: one of four tests gave a wrong level after the load, not
-  reproduced.
+- Save states during CSP playback (Windows 95, 2026-12-07): the CSP output is correct across a save and load.
+  The "DMA ended when previous IRQ had not yet been acked" halt seen after a load is a test artifact: CT20S.WAV
+  is 20 s and the test player gives up after 15 s (position 82734 = 15 s x 5512 bytes/s, same without any
+  save/load); the driver stops acking IRQs when Windows shuts down. Earlier: one of four tests gave a wrong
+  level after the load, not reproduced.
 
 ## Sound Blaster ISA Plug & Play
 
