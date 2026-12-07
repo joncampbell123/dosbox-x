@@ -483,8 +483,15 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       (sblaster.cpp CSP_MailRead; inferred: vector 4 acks with the command byte and leaves the value in
       E[1FEh], vector 5 sends it). Still to test: recording (no Windows test program yet; st18test covers it
       on the core), stereo ADPCM, A-law/mu-law and IMA through the driver, QSound, 8-bit DMA (how the CSP
-      sees 8-bit DMA data is a guess: two bytes per word), and a homebrew program loaded through registers
-      82h/83h. dma.rate for IRQ timing assumes one DMA word per
+      sees 8-bit DMA data is a guess: two bytes per word), and a program loaded through registers 82h/83h
+      instead of 01h.
+  C6. Homebrew tools (2026-12-06): src/tools/csp/st18asm.py assembles st18dis.py's syntax (plus labels,
+      constants, .org/.word/.id) into the 01h byte stream; st18dis.py appends EXTRA= for bits its text omits,
+      so disassemblies round trip (all 17 Creative chunks byte for byte, 200000 random words).
+      examples/swap.s (channel swap, mailbox echo) runs from DOS under DOSBox-X via csptest.c. Next for
+      homebrew: friendlier mnemonics than the data-sheet-field syntax, documenting the instruction set as
+      modelled (st18sim.py) for programmers, and real-hardware checks of the guessed parts (P scaling,
+      unsigned immediate N, SVR mid, RINI, 8-bit DMA). dma.rate for IRQ timing assumes one DMA word per
       frame, which is wrong for ADPCM (one word per four mono frames); only short single-cycle transfers use
       it.
 - Save states: after a load during CSP playback (Windows 95), the SB16 halts with "DMA ended when previous IRQ
