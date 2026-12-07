@@ -355,6 +355,11 @@ Next version:
     playback ending with IRQ 5.
   - [AI] AudioPCI: save states (an optional component: the PCI command register and
     BAR0, the chip registers and the channel positions).
+  - [AI] AudioPCI: ES1371 (AudioPCI 97) and ES1373, [audiopci] type=es1371 and
+    es1373: PCI 1274h:1371h (revision 02h and 04h), the sample rate converter
+    (DAC and ADC rates, volumes) with the output at 48 kHz, an AC'97 codec (AK4540)
+    with master and PCM out volumes, the ES1373 subsystem ID write enable, S/PDIF
+    channel status register and SRC bypass. Save states include the new state.
   - [AI] CPU: an NMI raised by an instruction comes right after it, before the
     next one. The normal core ran one more instruction first. The dynamic cores now
     end the block after an IN/OUT that raised an NMI, and take the NMI after an

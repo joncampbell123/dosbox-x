@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--driver DIR] [--keep]
+"""apcitest.py [--dosbox PATH] [--exe APTEST.EXE] [--type TYPE] [--driver DIR] [--savestate] [--keep]
 
-Ensoniq AudioPCI (ES1370) test: runs aptest.c in DOSBox-X with [audiopci] type=es1370 and the integration
-device on. The program finds the card through the PCI BIOS, checks the power-on registers, plays a 16 bit
+Ensoniq AudioPCI test: runs aptest.c in DOSBox-X with [audiopci] type=es1370 (or es1371, es1373) and the
+integration device on. The program finds the card through the PCI BIOS, checks the power-on registers, plays a 16 bit
 stereo buffer on DAC2 at 22050 Hz with interrupts, records on the ADC, and captures the playback to a WAV
 file. Passes if the program logs PASSED and the WAV has about 1001 Hz on the left and 495 Hz on the right.
 
@@ -17,10 +17,15 @@ must end with IRQ 5, auto-init DMA, and the MPU-401 reset and UART mode. Passes 
 --driver  directory with APINIT.COM, APLOAD.EXE, AUDIOPCI.BIN, SNDSCAPE.INI and DEFAULT.ECW (the Ensoniq
           AudioPCI DOS drivers, not part of DOSBox-X); it is copied and SNDSCAPE.INI is changed to use the
           copy
+--type    the [audiopci] type: es1370 (default), es1371 or es1373 (the plain test; Ensoniq's DOS driver of
+          --driver is for the ES1370)
+--savestate  save a state 1 s into the playback (through the debugger's control channel, mcp_server),
+          let it run 1 s more, then load the state and run on: the program must still pass, with the
+          interrupts after the load coming at the restored rates. Needs a DOSBox-X built with the debugger.
 --keep    keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if the test passes."""
-import argparse, glob, os, shutil, subprocess, sys, tempfile, wave
+import argparse, glob, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time, wave, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
@@ -59,13 +64,74 @@ def tone(samples, rate, seconds=None):
     zc = sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0))
     return zc / 2.0 / (len(seg) / rate)
 
+class Control:
+    """the debugger control channel: DOSBox-X connects to us; requests are "REQ <id> BREAK|EXEC <command>",
+    answers "BEGIN <id> OK|ERR", lines, then "END <id>"."""
+    def __init__(self):
+        self.srv = socket.socket()
+        self.srv.bind(('127.0.0.1', 0))
+        self.srv.listen(1)
+        self.port = self.srv.getsockname()[1]
+        self.conn, self.buf, self.n = None, b'', 0
+
+    def accept(self, timeout):
+        self.srv.settimeout(timeout)
+        self.conn, _ = self.srv.accept()
+        self.conn.settimeout(30)
+
+    def req(self, what):
+        self.n += 1
+        self.conn.sendall(('REQ %d %s\n' % (self.n, what)).encode())
+        lines = []
+        while True:
+            while b'\n' not in self.buf:
+                d = self.conn.recv(4096)
+                if not d: raise IOError('control connection closed')
+                self.buf += d
+            l, self.buf = self.buf.split(b'\n', 1)
+            l = l.decode(errors='replace').rstrip('\r')
+            if l == 'END %d' % self.n: break
+            if not l.startswith('BEGIN ') and not l.startswith('EVENT'): lines.append(l)
+            elif l.startswith('BEGIN %d ' % self.n): ok = l.endswith(' OK')
+        return ok, lines
+
+def savestate_test(ctl, cap, work, result):
+    """save 1 s into the playback (the WAV capture starts with it), run 1 s, load, run on"""
+    try:
+        ctl.accept(60)
+        t0 = time.time()
+        while not glob.glob(os.path.join(cap, '*.wav')):
+            if time.time() - t0 > 60: raise IOError('playback did not start')
+            time.sleep(0.05)
+        time.sleep(1.0)
+        sav = os.path.join(work, 'mid.sav')
+        steps = [('BREAK', 0), ('EXEC SAVESTATE ' + sav, 0), ('EXEC RUN', 1.0),
+                 ('BREAK', 0), ('EXEC LOADSTATE ' + sav, 0), ('EXEC RUN', 0)]
+        for what, wait in steps:
+            ok, lines = ctl.req(what)
+            result.append('%s: %s %s' % (what.replace(work + os.sep, ''), 'OK' if ok else 'ERR', ' / '.join(lines)))
+            if not ok: raise IOError(what + ' failed')
+            if what == 'BREAK': time.sleep(0.2)
+            time.sleep(wait)
+        # the card as saved: version, present, PCI command, BAR0, line, control
+        with zipfile.ZipFile(sav) as z:
+            b = z.read('AudioPCI')
+        v, present, cmd, bar0, line, ctrl = struct.unpack_from('<BBHIBI', b)
+        result.append('saved state: version %d, PCI command %04xh, BAR0 %08xh, control %08xh' % (v, cmd, bar0, ctrl))
+        result.append('ok' if present and (ctrl & 0x30) == 0x30 else 'not saved during the playback')
+    except Exception as e:
+        result.append('error: %s' % e)
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[1])
     ap.add_argument('--dosbox', default=os.path.join(ROOT, 'src', 'dosbox-x'))
     ap.add_argument('--exe')
     ap.add_argument('--driver')
+    ap.add_argument('--type', default='es1370', choices=['es1370', 'es1371', 'es1373'])
+    ap.add_argument('--savestate', action='store_true')
     ap.add_argument('--keep', action='store_true')
     args = ap.parse_args()
+    if args.savestate and args.driver: sys.exit('--savestate is for the plain test, not --driver')
     if not os.path.exists(args.dosbox):
         sys.exit('no DOSBox-X binary at %s (--dosbox)' % args.dosbox)
     if args.driver:
@@ -95,17 +161,27 @@ def main():
         cap = os.path.join(work, 'capture')
         os.mkdir(cap)
         conf = os.path.join(work, 'test.conf')
+        ctl, ss_result, ss_thread, extra = None, [], None, ''
+        if args.savestate:
+            ctl = Control()
+            extra = 'mcp_server=%d\ndebugger headless=true\n' % ctl.port
+            ss_thread = threading.Thread(target=savestate_test, args=(ctl, cap, work, ss_result), daemon=True)
+            ss_thread.start()
         with open(conf, 'w') as f:
             f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=svga_s3\nmemsize=16\nenable pci bus=true\n'
-                    'captures=%s\n[cpu]\ncycles=max\nintegration device=true\n[mixer]\nrate=44100\n%s'
-                    '[audiopci]\ntype=es1370\n[autoexec]\nmount c "%s"\nc:\n%sexit\n'
-                    % (os.path.join(work, 'dosbox.log'), cap, dos, work, run))
+                    '%scaptures=%s\n[cpu]\ncycles=max\nintegration device=true\n[mixer]\nrate=44100\n%s'
+                    '[audiopci]\ntype=%s\n[autoexec]\nmount c "%s"\nc:\n%sexit\n'
+                    % (os.path.join(work, 'dosbox.log'), extra, cap, dos, args.type, work, run))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.out'), 'w') as out:
             subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60',
                             '-conf', conf], env=env, stdout=out, stderr=subprocess.STDOUT, timeout=120,
                            preexec_fn=limit_memory if os.name == 'posix' else None)
 
+        if ss_thread is not None:
+            ss_thread.join(5)
+            print('Save state:')
+            print(''.join('  ' + l + '\n' for l in ss_result) or '  (nothing done)')
         if args.driver:
             t = os.path.join(work, 'APINIT.TXT')
             print('APINIT:')
@@ -117,6 +193,7 @@ def main():
         print('DOS side (%s):' % name)
         print(''.join('  ' + l + '\n' for l in log.splitlines()) or '  (no log)')
         ok = log.rstrip().endswith('PASSED')
+        if args.savestate and (not ss_result or ss_result[-1] != 'ok'): ok = False
 
         wavs = glob.glob(os.path.join(cap, '*.wav'))
         if not wavs:

@@ -4537,13 +4537,15 @@ void DOSBOX_SetupConfigSections(void) {
     secprop = control->AddSection_prop("audiopci",&Null_Init,true);
     Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
     {
-        const char* audiopcitypes[] = { "none", "es1370", nullptr };
+        const char* audiopcitypes[] = { "none", "es1370", "es1371", "es1373", nullptr };
         Pstring->Set_values(audiopcitypes);
     }
     Pstring->Set_help("Ensoniq AudioPCI PCI sound card (needs the PCI bus). It is not a Sound Blaster: under DOS, Ensoniq's\n"
                       "drivers provide Sound Blaster compatibility in software. Applies at the next power-on.\n"
                       "  none: no AudioPCI.\n"
-                      "  es1370: Ensoniq AudioPCI ES1370 (PCI 1274h:5000h).");
+                      "  es1370: Ensoniq AudioPCI ES1370 (PCI 1274h:5000h), AK4531 codec.\n"
+                      "  es1371: Ensoniq AudioPCI 97 ES1371 (PCI 1274h:1371h revision 02h), AC'97 codec, output at 48 kHz.\n"
+                      "  es1373: Ensoniq ES1373 (PCI 1274h:1371h revision 04h), as the ES1371 with S/PDIF out.");
     Phex = secprop->Add_hex("iobase",Property::Changeable::WhenIdle,0xE000);
     Phex->Set_help("I/O base of the card's 64 bytes of registers (PCI BAR0), as a BIOS would assign it.");
     Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,11);

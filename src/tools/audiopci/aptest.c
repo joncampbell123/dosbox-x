@@ -1,8 +1,13 @@
-/* APTEST: Ensoniq AudioPCI (ES1370) test under DOS, for DOSBox-X's [audiopci] type=es1370.
+/* APTEST: Ensoniq AudioPCI test under DOS, for DOSBox-X's [audiopci] type=es1370, es1371 and es1373.
  *
- *   - PCI BIOS (INT 1Ah B101h, B102h) finds vendor 1274h device 5000h; BAR0 and the interrupt line are
- *     read through configuration mechanism #1 (CF8h/CFCh)
- *   - power-on register values: control 00000001h, legacy status (18h) low word F801h
+ *   - PCI BIOS (INT 1Ah B101h, B102h) finds vendor 1274h device 5000h (ES1370) or 1371h (ES1371,
+ *     revision 02h; ES1373, revision 04h); BAR0 and the interrupt line are read through configuration
+ *     mechanism #1 (CF8h/CFCh)
+ *   - power-on register values: control 00000001h (ES1371/ES1373: FC0F0000h, status 7FFFFEC0h or
+ *     7F080EC0h), legacy status (18h) low word F801h
+ *   - ES1371/ES1373: the sample rate converter is set up as Linux's es1371 driver does (RAM cleared,
+ *     DAC2 and ADC rates 22050 Hz, unity volumes), and through the AC'97 codec the master and PCM out
+ *     volumes are set to 0 dB; the codec's vendor ID (7Ch) must read 414Bh
  *   - DAC2 plays a looping 16 bit stereo buffer at 22050 Hz (PCLKDIV 62): left 93 and right 46 sine
  *     cycles per 2048 sample frames (about 1001 and 495 Hz), with an interrupt every 1024 frames
  *   - the ADC records 8 bit mono at the same rate into a buffer filled with 55h, with an interrupt every
@@ -70,6 +75,66 @@ static void capture_wave_toggle(void) {
 }
 
 static int irq_line;
+static int ac97;	/* ES1371/ES1373 */
+
+/* ES1371 sample rate converter RAM */
+static void src_wait(void) {
+	unsigned i;
+	for (i = 0; i < 10000u; i++) if (!(inpd(base + 0x10) & 0x00800000UL)) break;
+}
+
+static unsigned src_read(unsigned reg) {
+	unsigned long keep;
+	src_wait();
+	keep = inpd(base + 0x10) & 0x00780000UL;	/* SRC_DISABLE, DIS_P1/P2/REC */
+	outpd(base + 0x10,keep | ((unsigned long)reg << 25));
+	src_wait();
+	return (unsigned)(inpd(base + 0x10) & 0xFFFFUL);
+}
+
+static void src_write(unsigned reg,unsigned val) {
+	unsigned long keep;
+	src_wait();
+	keep = inpd(base + 0x10) & 0x00780000UL;
+	outpd(base + 0x10,keep | ((unsigned long)reg << 25) | 0x01000000UL | val);
+}
+
+/* AC'97 codec through 14h */
+static void codec_write(unsigned reg,unsigned val) {
+	unsigned i;
+	for (i = 0; i < 10000u; i++) if (!(inpd(base + 0x14) & 0x40000000UL)) break;
+	outpd(base + 0x14,((unsigned long)reg << 16) | val);
+}
+
+static unsigned codec_read(unsigned reg) {
+	unsigned i;
+	unsigned long v = 0;
+	for (i = 0; i < 10000u; i++) if (!(inpd(base + 0x14) & 0x40000000UL)) break;
+	outpd(base + 0x14,0x00800000UL | ((unsigned long)reg << 16));
+	for (i = 0; i < 10000u; i++) if ((v = inpd(base + 0x14)) & 0x80000000UL) break;
+	return (v & 0x80000000UL) ? (unsigned)(v & 0xFFFFUL) : 0xFFFFu;
+}
+
+/* rates as Linux's es1371 driver programs them */
+static void src_dac_rate(unsigned reg,unsigned long rate) {
+	unsigned long freq = ((rate << 15) + 1500UL) / 3000UL;
+	src_write(reg + 1u,(src_read(reg + 1u) & 0x00FFu) | (unsigned)((freq >> 5) & 0xFC00UL));
+	src_write(reg + 3u,(unsigned)(freq & 0x7FFFUL));
+}
+
+static void src_adc_rate(unsigned long rate) {
+	unsigned n = (unsigned)(rate / 3000UL), truncm;
+	unsigned long freq;
+	if ((1u << n) & ((1u << 15) | (1u << 13) | (1u << 11) | (1u << 9))) n--;
+	truncm = (21u * n - 1u) | 1u;
+	freq = ((48000UL << 15) / rate) * n;
+	if (truncm > 119u) truncm = 119u;
+	src_write(0x78,0x8000u | (((119u - truncm) >> 1) << 9) | (n << 4));
+	src_write(0x79,(src_read(0x79) & 0x00FFu) | (unsigned)((freq >> 5) & 0xFC00UL));
+	src_write(0x7B,(unsigned)(freq & 0x7FFFUL));
+	src_write(0x6C,n << 8);
+	src_write(0x6D,n << 8);
+}
 
 static void __interrupt __far apci_irq(void) {
 	unsigned long st = inpd(base + 0x04);
@@ -100,19 +165,50 @@ int main(void) {
 	r.x.ax = 0xB101; int86(0x1A,&r,&r);
 	if (r.x.cflag || r.h.ah != 0) { fprintf(lg,"no PCI BIOS\nFAILED\n"); fclose(lg); return 1; }
 	r.x.ax = 0xB102; r.x.cx = 0x5000; r.x.dx = 0x1274; r.x.si = 0; int86(0x1A,&r,&r);
-	if (r.x.cflag || r.h.ah != 0) { fprintf(lg,"PCI BIOS: no 1274h:5000h (AH=%02xh)\nFAILED\n",r.h.ah); fclose(lg); return 1; }
+	if (r.x.cflag || r.h.ah != 0) {
+		r.x.ax = 0xB102; r.x.cx = 0x1371; r.x.dx = 0x1274; r.x.si = 0; int86(0x1A,&r,&r);
+		ac97 = 1;
+	}
+	if (r.x.cflag || r.h.ah != 0) { fprintf(lg,"PCI BIOS: no 1274h:5000h or 1274h:1371h (AH=%02xh)\nFAILED\n",r.h.ah); fclose(lg); return 1; }
 	bus = r.h.bh; devfn = r.h.bl;
 	v = cfg_read(bus,devfn,0x08);
 	bar = cfg_read(bus,devfn,0x10);
 	irq_line = (int)(cfg_read(bus,devfn,0x3C) & 0xFF);
-	fprintf(lg,"ES1370 at bus %u device %u: class %08lxh, BAR0 %08lxh, IRQ %d, subsystem %08lxh\n",
+	fprintf(lg,"%s at bus %u device %u: class/revision %08lxh, BAR0 %08lxh, IRQ %d, subsystem %08lxh\n",
+		!ac97 ? "ES1370" : (v & 0xFF) >= 4 ? "ES1373" : "ES1371",
 		bus,devfn >> 3,v,bar,irq_line,cfg_read(bus,devfn,0x2C));
 	if ((v >> 8) != 0x040100UL || !(bar & 1) || irq_line < 3 || irq_line > 15) ok = 0;
 	base = (unsigned)(bar & 0xFFC0);
 
 	v = inpd(base + 0x00);
 	fprintf(lg,"control %08lxh, status %08lxh, legacy %08lxh\n",v,inpd(base + 0x04),inpd(base + 0x18));
-	if (v != 1UL || (inpd(base + 0x18) & 0xFFFFUL) != 0xF801UL) ok = 0;
+	if ((inpd(base + 0x18) & 0xFFFFUL) != 0xF801UL) ok = 0;
+	if (!ac97 && v != 1UL) ok = 0;
+	if (ac97) {
+		unsigned reg;
+		unsigned long st = inpd(base + 0x04);
+		if (v != 0xFC0F0000UL || (st != 0x7FFFFEC0UL && st != 0x7F080EC0UL)) ok = 0;
+		/* sample rate converter: disabled while the RAM is set up */
+		src_wait();
+		outpd(base + 0x10,0x00400000UL);
+		for (reg = 0; reg < 0x80u; reg++) src_write(reg,0);
+		src_write(0x70,16u << 4); src_write(0x71,16u << 10);	/* DAC1 N, VF.I as Linux */
+		src_write(0x74,16u << 4); src_write(0x75,16u << 10);
+		src_write(0x7C,1u << 12); src_write(0x7D,1u << 12);	/* unity volumes */
+		src_write(0x7E,1u << 12); src_write(0x7F,1u << 12);
+		src_adc_rate(22050UL);
+		src_dac_rate(0x70,22050UL);
+		src_dac_rate(0x74,22050UL);
+		src_wait();
+		outpd(base + 0x10,0x00000000UL);
+		fprintf(lg,"SRC DAC2 VF.I/VF.F %04xh %04xh\n",src_read(0x75),src_read(0x77));
+		codec_write(0x00,0);				/* codec reset */
+		codec_write(0x02,0x0000);			/* master 0 dB */
+		codec_write(0x18,0x0808);			/* PCM out 0 dB */
+		fprintf(lg,"AC'97: vendor %04xh %04xh, master %04xh, PCM out %04xh, power %04xh\n",
+			codec_read(0x7C),codec_read(0x7E),codec_read(0x02),codec_read(0x18),codec_read(0x26));
+		if (codec_read(0x7C) != 0x414Bu || codec_read(0x18) != 0x0808u) ok = 0;
+	}
 
 	/* buffers: DAC2 8 KB, ADC 4 KB, not crossing anything that matters (bus master, any address) */
 	dac = (short far *)_fmalloc(FRAMES * 4u);
@@ -150,14 +246,16 @@ int main(void) {
 	outpd(base + 0x20,0x0000060CUL);
 
 	capture_wave_toggle();
-	/* control: PCLKDIV 62 (1411200 / 64 = 22050 Hz), DAC2_EN, ADC_EN, CDC_EN, SERR_DISABLE */
-	outpd(base + 0x00,(62UL << 16) | 0x20UL | 0x10UL | 0x02UL | 0x01UL);
+	/* control: PCLKDIV 62 (1411200 / 64 = 22050 Hz), DAC2_EN, ADC_EN, CDC_EN, SERR_DISABLE; ES1371/ES1373
+	 * (rates from the SRC): DAC2_EN, ADC_EN */
+	if (ac97) outpd(base + 0x00,0x00000030UL);
+	else outpd(base + 0x00,(62UL << 16) | 0x20UL | 0x10UL | 0x02UL | 0x01UL);
 	t = now();
 	while (since(t) < 300);
 	cnt2 = inpd(base + 0x28); cnta = inpd(base + 0x2C);
 	outpd(base + 0x0C,0x0C); fr2 = inpd(base + 0x3C);
 	outpd(base + 0x0C,0x0D); fra = inpd(base + 0x34);
-	outpd(base + 0x00,0x00000001UL);	/* stop */
+	outpd(base + 0x00,ac97 ? 0x00000000UL : 0x00000001UL);	/* stop */
 	capture_wave_toggle();
 
 	_disable();
