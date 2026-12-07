@@ -48,7 +48,12 @@ public:
     static bool IsLegalTransition(KioskState from, KioskState to);
 
     bool IsKioskModeActive() const { return m_kiosk_active.load(); }
-    void SetKioskModeActive(bool active) { m_kiosk_active.store(active); }
+    void SetKioskModeActive(bool active) {
+        m_kiosk_active.store(active);
+        // The gate upstream files read (kiosk_types.h) is process-wide: only the process-wide
+        // manager drives it, so tearing down another manager never turns it off mid-session
+        if (this == &GetInstance()) Kiosk_SetModeActive(active);
+    }
 
     bool IsSkipCountdown() const { return m_skip_countdown.load(); }
     void SetSkipCountdown(bool skip) { m_skip_countdown.store(skip); }

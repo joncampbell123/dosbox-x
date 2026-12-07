@@ -326,7 +326,7 @@ void KioskManager::Shutdown() {
         KioskFileSectorDevice::SetJournalOwnerResolver(nullptr); // Its catalog is closing
         m_ctx.db.Close();
         m_state.store(KioskState::DISABLED); // Deliberate reset: subsystems are gone
-        m_kiosk_active.store(false);
+        SetKioskModeActive(false);
         m_skip_countdown.store(false);
     }
 }

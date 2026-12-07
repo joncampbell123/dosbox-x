@@ -476,6 +476,8 @@ void DriveManager::CycleDisks(int drive, bool notify, bool rev, unsigned int pos
 		// copy working directory, acquire system resources and finally switch to next drive
 		strcpy(newDisk->curdir, oldDisk->curdir);
 		newDisk->Activate();
+		/* Upstream bug fix (offer upstream): the new disk's DPB belongs to this drive, not to
+		 * currentDrive. Unconditional by design: it is a fix, not a kiosk behaviour change. */
 		if (!dos_kernel_disabled) newDisk->UpdateDPB(drive);
 		Drives[drive] = newDisk;
 		if (notify) LOG_MSG("Drive %c: disk %d of %d now active", 'A'+drive, currentDisk+1, numDisks);

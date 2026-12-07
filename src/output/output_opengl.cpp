@@ -1147,8 +1147,13 @@ void OUTPUT_OPENGL_EndUpdate(const uint16_t *changedLines)
 
         CheckManagement();
         if (sdl_opengl.program_object) {
-            glUseProgram(sdl_opengl.program_object);
-            glBindTexture(GL_TEXTURE_2D, sdl_opengl.texture);
+#if defined(C_KIOSK)
+            if (Kiosk_IsModeActive()) {
+                /* The UI overlay may have left another program and texture bound */
+                glUseProgram(sdl_opengl.program_object);
+                glBindTexture(GL_TEXTURE_2D, sdl_opengl.texture);
+            }
+#endif
             glUniform1i(sdl_opengl.ruby.frame_count, sdl_opengl.actual_frame_count++);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         } else
@@ -1191,6 +1196,9 @@ void OUTPUT_OPENGL_EndUpdate(const uint16_t *changedLines)
     }
 }
 
+#if defined(C_KIOSK)
+// Kiosk mode's redraw (GFX_OpenGLRedrawScreen): shader-aware, and it restores the GL state the
+// UI overlay changes
 void OUTPUT_OPENGL_RedrawScreen()
 {
     if (sdl.desktop.type != SCREEN_OPENGL || !sdl_opengl.inited) return;
@@ -1244,6 +1252,7 @@ void OUTPUT_OPENGL_RedrawScreen()
         glCallList(sdl_opengl.displaylist);
     }
 }
+#endif // defined(C_KIOSK)
 
 void OUTPUT_OPENGL_Shutdown()
 {

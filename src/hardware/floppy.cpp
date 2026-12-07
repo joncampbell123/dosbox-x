@@ -29,6 +29,9 @@
 #include "callback.h"
 #include "bios_disk.h"
 #include "bios.h"
+#if defined(C_KIOSK)
+#include "kiosk/kiosk_types.h"
+#endif
 
 #ifdef _MSC_VER
 # define MIN(a,b) ((a) < (b) ? (a) : (b))
@@ -183,7 +186,9 @@ bool FDC_AssignINT13Disk(unsigned char drv) {
 	if (dev == NULL) return false;
 	dev->int13_disk = drv;
 	dev->set_select(fdc->drive_selected() == drv);
-	dev->set_motor(fdc->drive_motor_on(drv));
+#if defined(C_KIOSK)
+	if (Kiosk_IsModeActive()) dev->set_motor(fdc->drive_motor_on(drv)); /* a hot-swapped disk joins a spinning drive */
+#endif
 
 	if (IS_PC98_ARCH) {
 		// HACK: Enable motor by default, until motor enable port 0xBE is implemented
@@ -213,6 +218,12 @@ bool FDC_UnassignINT13Disk(unsigned char drv) {
 #if defined(C_KIOSK)
 static bool fdc_kiosk_door_open[4] = {false, false, false, false};
 static bool fdc_kiosk_write_protect[4] = {false, false, false, false};
+
+// Kiosk mode clears DSKCHG per drive, and not while its virtual door is held open. Outside
+// kiosk mode the upstream line (per controller, //FIXME) runs unchanged.
+static void FDC_KioskClearDiskChange(int devidx) {
+	if (devidx >= 0 && devidx < MAX_DISK_IMAGES && !FDC_IsDoorOpen(devidx)) imageDiskChange[devidx] = false;
+}
 
 static void FDC_KioskCloseDoorEvent(Bitu drive_idx) {
 	if (drive_idx < 4) {
@@ -263,8 +274,10 @@ void FDC_NotifyDiskEject(int drive_idx) {
 	LOG_MSG("KIOSK FDC: Drive %c: media ejected (door open, DSKCHG=1).", 'A' + drive_idx);
 }
 
+// The virtual door and write protect exist only in kiosk mode: outside it they read false, so
+// the FDC's command handling stays upstream's even if the kiosk API was called
 bool FDC_IsDoorOpen(int drive_idx) {
-	if (drive_idx < 0 || drive_idx >= 4) return false;
+	if (drive_idx < 0 || drive_idx >= 4 || !Kiosk_IsModeActive()) return false;
 	return fdc_kiosk_door_open[drive_idx];
 }
 
@@ -280,22 +293,29 @@ void FDC_SetWriteProtected(int drive_idx, bool write_protected) {
 }
 
 bool FDC_IsWriteProtected(int drive_idx) {
-	if (drive_idx < 0 || drive_idx >= 4) return false;
+	if (drive_idx < 0 || drive_idx >= 4 || !Kiosk_IsModeActive()) return false;
 	if (drive_idx < MAX_DISK_IMAGES && imageDiskList[drive_idx] != NULL) {
 		return fdc_kiosk_write_protect[drive_idx] || imageDiskList[drive_idx]->kiosk_write_protected;
 	}
 	return fdc_kiosk_write_protect[drive_idx];
 }
 
+// DIR bit 7 (disk change) as port 3F7h reports it for drive devidx. Kiosk mode: per drive, and
+// an open door or an empty drive reads as changed. Otherwise upstream's per-controller latch.
+static bool FDC_KioskDirDiskChanged(FloppyController* fdc, int devidx) {
+	if (Kiosk_IsModeActive()) {
+		/* The FDC device's image; without a controller (the accessor only), the floppy slots */
+		const bool has_img = (fdc != NULL) ? (fdc->device[devidx] != NULL && fdc->device[devidx]->getImage() != NULL)
+		                                   : (devidx < 2 && imageDiskList[devidx] != NULL);
+		return (devidx < MAX_DISK_IMAGES && imageDiskChange[devidx]) || FDC_IsDoorOpen(devidx) || !has_img;
+	}
+	const unsigned int iface = (fdc != NULL) ? fdc->interface_index : 0u; /* the port always has a controller */
+	return iface < MAX_DISK_IMAGES && imageDiskChange[iface];
+}
+
 uint8_t FDC_DebugReadDIR(int drive_idx) {
 	if (drive_idx < 0 || drive_idx >= 4) return 0xF8;
-	uint8_t b = 0x78;
-	const bool changed = (drive_idx < MAX_DISK_IMAGES && imageDiskChange[drive_idx]);
-	const bool no_disk = (drive_idx < MAX_DISK_IMAGES && imageDiskList[drive_idx] == NULL);
-	if (changed || fdc_kiosk_door_open[drive_idx] || no_disk) {
-		b |= 0x80;
-	}
-	return b;
+	return static_cast<uint8_t>(0x78 | (FDC_KioskDirDiskChanged(floppycontroller[0], drive_idx) ? 0x80 : 0));
 }
 #endif
 static void fdc_baseio98_w(Bitu port,Bitu val,Bitu iolen);
@@ -393,10 +413,12 @@ void FloppyController::ProcessReadID(void) {
 	if (dev != NULL) image = dev->getImage();
 
 #if defined(C_KIOSK)
-	if (devidx >= 0 && devidx < MAX_DISK_IMAGES && !FDC_IsDoorOpen(devidx)) imageDiskChange[devidx] = false;
-	const bool door_closed = !FDC_IsDoorOpen(devidx);
-#else
+	if (Kiosk_IsModeActive()) FDC_KioskClearDiskChange(devidx); else
+#endif
 	if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
+#if defined(C_KIOSK)
+	const bool door_closed = !FDC_IsDoorOpen(devidx); /* only the kiosk API opens a door */
+#else
 	const bool door_closed = true;
 #endif
 	if (door_closed && dev != NULL && dev->motor && dev->select && image != NULL && (in_cmd[0]&0x40)/*MFM=1*/ &&
@@ -911,7 +933,7 @@ void FloppyController::on_fdc_in_command() {
 			reset_res();
 			prepare_res_phase(1);
 #if defined(C_KIOSK)
-			update_ST3();
+			if (Kiosk_IsModeActive()) update_ST3(); /* current write-protect and door state */
 #endif
 			out_res[0] = ST[3];
 			ST[0] = 0x00 | devidx;
@@ -933,10 +955,9 @@ void FloppyController::on_fdc_in_command() {
 			/* must have a device present. must have an image. device motor and select must be enabled.
 			 * current physical cylinder position must be within range of the image. request must have MFM bit set. */
 #if defined(C_KIOSK)
-			if (devidx >= 0 && devidx < MAX_DISK_IMAGES && !FDC_IsDoorOpen(devidx)) imageDiskChange[devidx] = false;
-#else
-			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
+			if (Kiosk_IsModeActive()) FDC_KioskClearDiskChange(devidx); else
 #endif
+			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 			dma = GetDMAChannel(DMA);
 			if (
 #if defined(C_KIOSK)
@@ -1000,7 +1021,7 @@ void FloppyController::on_fdc_in_command() {
 					}
 
 #if defined(C_KIOSK)
-					if (FDC_IsWriteProtected(devidx) || image->kiosk_write_protected) {
+					if (Kiosk_IsModeActive() && (FDC_IsWriteProtected(devidx) || image->kiosk_write_protected)) {
 						ST[0] = (ST[0] & 0x1F) | 0x40;
 						ST[1] = (1 << 1)/*not writeable (WP)*/;
 						ST[2] = 0;
@@ -1010,7 +1031,7 @@ void FloppyController::on_fdc_in_command() {
 					/* write sector */
 					Int13Status err = image->Write_Sector(in_cmd[3]/*head*/,in_cmd[2]/*cylinder*/,in_cmd[4]/*sector*/,sector,sector_size_bytes);
 #if defined(C_KIOSK)
-					if (err == Int13Status::WriteProtected) {
+					if (Kiosk_IsModeActive() && err == Int13Status::WriteProtected) { /* upstream: a plain failure */
 						ST[0] = (ST[0] & 0x1F) | 0x40;
 						ST[1] = (1 << 1)/*not writeable (WP)*/;
 						ST[2] = 0;
@@ -1081,10 +1102,9 @@ void FloppyController::on_fdc_in_command() {
 			 * limited in order to support games such as Star Cruiser that look for intentionally out of range
 			 * sector numbers. */
 #if defined(C_KIOSK)
-			if (devidx >= 0 && devidx < MAX_DISK_IMAGES && !FDC_IsDoorOpen(devidx)) imageDiskChange[devidx] = false;
-#else
-			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
+			if (Kiosk_IsModeActive()) FDC_KioskClearDiskChange(devidx); else
 #endif
+			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 			dma = GetDMAChannel(DMA);
 			if (
 #if defined(C_KIOSK)
@@ -1204,11 +1224,10 @@ void FloppyController::on_fdc_in_command() {
 			break;
 		case 0x07: /* Calibrate drive */
 			ST[0] = devidx;
-		#if defined(C_KIOSK)
-	if (devidx >= 0 && devidx < MAX_DISK_IMAGES && !FDC_IsDoorOpen(devidx)) imageDiskChange[devidx] = false;
-#else
-	if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
+#if defined(C_KIOSK)
+			if (Kiosk_IsModeActive()) FDC_KioskClearDiskChange(devidx); else
 #endif
+			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 			if (instant_mode) {
 				/* move head to track 0 */
 				current_cylinder[devidx] = 0;
@@ -1306,11 +1325,10 @@ void FloppyController::on_fdc_in_command() {
 			 */
 			/* the raw images used by DOSBox cannot represent "deleted sectors", so always fail */
 			reset_res();
-		#if defined(C_KIOSK)
-	if (devidx >= 0 && devidx < MAX_DISK_IMAGES && !FDC_IsDoorOpen(devidx)) imageDiskChange[devidx] = false;
-#else
-	if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
+#if defined(C_KIOSK)
+			if (Kiosk_IsModeActive()) FDC_KioskClearDiskChange(devidx); else
 #endif
+			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 			ST[0] = (ST[0] & 0x1F) | 0x80;
 			ST[1] = (1 << 0)/*missing address mark*/ | (1 << 2)/*no data*/;
 			ST[2] = (1 << 0)/*missing data address mark*/;
@@ -1348,11 +1366,10 @@ void FloppyController::on_fdc_in_command() {
 			break;
 		case 0x0F: /* Seek Head */
 			ST[0] = 0x00 | drive_selected();
-		#if defined(C_KIOSK)
-	if (devidx >= 0 && devidx < MAX_DISK_IMAGES && !FDC_IsDoorOpen(devidx)) imageDiskChange[devidx] = false;
-#else
-	if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
+#if defined(C_KIOSK)
+			if (Kiosk_IsModeActive()) FDC_KioskClearDiskChange(devidx); else
 #endif
+			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 			if (instant_mode) {
 				/* move head to whatever track was wanted */
 				current_cylinder[devidx] = in_cmd[2]; /* from 3rd byte of command */
@@ -1751,13 +1768,7 @@ static Bitu fdc_baseio_r(Bitu port,Bitu iolen) {
 			/* WARNING: The meaning of this bit changes whether PC/AT, PS/2, or other modes.
 			 *          Depending on which, it's either inverted, or not. Imagine model-specific Opposite Day */
 #if defined(C_KIOSK)
-			{
-				const int devidx = fdc->drive_selected() & 3;
-				const bool has_img = (fdc->device[devidx] != NULL && fdc->device[devidx]->getImage() != NULL);
-				if ((devidx < MAX_DISK_IMAGES && imageDiskChange[devidx]) || FDC_IsDoorOpen(devidx) || !has_img) {
-					b |= 0x80;
-				}
-			}
+			if (FDC_KioskDirDiskChanged(fdc, fdc->drive_selected() & 3)) b |= 0x80; /* upstream's line outside kiosk mode */
 #else
 			if (fdc->interface_index < MAX_DISK_IMAGES && imageDiskChange[fdc->interface_index]) b |= 0x80;
 #endif
