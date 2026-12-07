@@ -89,6 +89,7 @@
 #include "shell.h"
 #include "hardopl.h"
 #include "emu8k.h"
+#include "sb16_csp.h"
 using namespace std;
 
 #ifdef WIN32
@@ -544,15 +545,29 @@ struct SB_INFO {
 	unsigned int ASP_dl_phase = 0;
 	unsigned int ASP_dl_length = 0;
 	unsigned int ASP_dl_count = 0;
-	uint32_t ASP_dl_crc = 0;        /* running CRC-32 of the microcode (not stored: save states write SB_INFO as raw bytes) */
+	uint16_t ASP_dl_sum = 0;        /* 16-bit sum of the code bytes */
+	uint8_t ASP_dl_tail[4] = {0};   /* checksum (2 bytes) and program ID (2 bytes) after the code */
 	bool ASP_dl_check55 = false;    /* next 03h after a download returns 55h */
 	void ASP_DownloadByte(uint8_t val);
-	/* Microcode is not executed. Known microcode is recognised by its CRC-32 and replaced by a native implementation. */
-	enum ASP_Program { ASP_PROG_NONE, ASP_PROG_CTADPCM4 } ASP_program = ASP_PROG_NONE;
-	bool dma_csp_adpcm4 = false;    /* current 16-bit playback goes through the CSP Creative ADPCM decoder */
-	int ASP_adpcm_pred[2] = {0,0};
-	unsigned int ASP_adpcm_step[2] = {0x1FF,0x1FF};
-	int16_t ASP_DecodeCTADPCM4(const unsigned int ch,const uint8_t nibble);
+	/* The CSP (ST18932 core, src/hardware/sb16_csp.cpp) runs the program in the 2 KB program RAM behind register
+	 * 83h while the mode register is 70h. Its state is plain data, saved with the rest of SB_INFO. */
+	ST18932_State csp;
+	bool csp_running = false;
+	uint16_t csp_mail_in = 0;       /* ERAM 808h as the CSP reads it: 81h (command) high, 80h (data) low */
+	uint16_t csp_mail_out = 0;      /* last word the CSP wrote to 808h; register 80h reads its low byte */
+	uint8_t csp_reg80 = 0;          /* data byte written to register 80h, sent with the next 81h write */
+	int16_t csp_dac[2] = {0,0};     /* last words written to ERAM 804h/805h */
+	uint16_t csp_adc[2] = {0,0};    /* ADC input read at ERAM 806h/807h */
+	bool csp_overrun_logged = false;
+	void CSP_SetMode(uint8_t m);
+	void CSP_Mail(uint8_t data,uint8_t command);
+	void CSP_Run(int vector,unsigned long budget);
+	bool CSP_DMAActive(void) const;
+	void CSP_Generate(Bitu frames);
+	uint16_t CSP_ReadIO(uint16_t addr);
+	void CSP_WriteIO(uint16_t addr,uint16_t val);
+	uint16_t CSP_DMARead(void);
+	void CSP_DMAWrite(uint16_t val);
 	unsigned char ESSregs[0x20] = {0}; /* 0xA0-0xBF */
 	MixerChannel * chan;
 	unsigned int gen_input_ofs = 0;
@@ -945,6 +960,9 @@ void SB_INFO::GenerateDMASound(Bitu size) {
 
 	if (dma_dac_mode) return;
 
+	/* the CSP program reads and writes the DMA data itself (CSP_Generate) */
+	if (CSP_DMAActive()) return;
+
 	last_dma_callback = PIC_FullIndex();
 
 	if(dma.autoinit) {
@@ -1103,22 +1121,6 @@ void SB_INFO::GenerateDMASound(Bitu size) {
 				break;
 			case DSP_DMA_16:
 			case DSP_DMA_16_ALIASED:
-				if (dma_csp_adpcm4) { /* only set for DSP_DMA_16 */
-					int16_t *out = (int16_t*)MixTemp;
-					const uint8_t *in = (const uint8_t*)dma.buf.b16; /* guest byte order (little endian) */
-					read=dma.chan->Read(size,(uint8_t *)dma.buf.b16);
-					for (i=0;i < read;i++) {
-						const uint8_t lo = in[i*2u];
-						const uint8_t hi = in[i*2u+1u];
-						out[done++]=ASP_DecodeCTADPCM4(0,lo >> 4u);
-						out[done++]=ASP_DecodeCTADPCM4(dma.stereo ? 1 : 0,lo & 0xFu);
-						out[done++]=ASP_DecodeCTADPCM4(0,hi >> 4u);
-						out[done++]=ASP_DecodeCTADPCM4(dma.stereo ? 1 : 0,hi & 0xFu);
-					}
-					if (dma.stereo) chan->AddSamples_s16(done>>1,out);
-					else chan->AddSamples_m16(done,out);
-					break;
-				}
 				if (dma.stereo) {
 					/* In DSP_DMA_16_ALIASED mode temporarily divide by 2 to get number of 16-bit
 					   samples, because 8-bit DMA Read returns byte size, while in DSP_DMA_16 mode
@@ -1283,17 +1285,12 @@ void SB_INFO::DSP_DoDMATransfer(DMA_MODES new_mode,Bitu freq,bool stereo,bool do
 			LOG(LOG_SB,LOG_ERROR)("DSP:Illegal transfer mode %d",new_mode);
 			return;
 	}
-	/* SB16 ASP/CSP running (mode register 70h) with the Creative ADPCM microcode: each 16-bit DMA word carries
-	 * four 4-bit samples (two stereo frames), high nibble first, left channel in the high nibble. */
-	dma_csp_adpcm4 = enable_asp && this->type == SBT_16 && new_mode == DSP_DMA_16 && !dma.recording &&
-		ASP_program == ASP_PROG_CTADPCM4 && ASP_mode == 0x70;
-	if (dma_csp_adpcm4) {
-		type="16-bits CSP Creative ADPCM";
-		dma.mul=(1 << SB_SH)/4;
-		if (!dontInitLeft) {
-			ASP_adpcm_pred[0] = ASP_adpcm_pred[1] = 0;
-			ASP_adpcm_step[0] = ASP_adpcm_step[1] = 0x1FF;
-		}
+	/* SB16 ASP/CSP running (mode register 70h): the program takes the DMA data itself, one sample tick per frame
+	 * (CSP_Generate). How many DMA words a frame takes depends on the program; dma.rate (used for IRQ timing
+	 * of short transfers) assumes one. */
+	if (csp_running && enable_asp && this->type == SBT_16) {
+		type="CSP program";
+		dma.mul=(1 << SB_SH);
 	}
 	if (dma.stereo) dma.mul*=2;
 	dma.rate=(dma_dac_srcrate*dma.mul) >> SB_SH;
@@ -1535,8 +1532,7 @@ void SB_INFO::DSP_Reset(void) {
 	dma.autoinit=false;
 	dma.mode=dma.mode_assigned=DSP_DMA_NONE;
 	dma.remain_size=0;
-	dma_csp_adpcm4=false;
-	ASP_dl_phase=0; /* a reset aborts a microcode download; loaded microcode stays (the Windows 95 driver relies on it) */
+	ASP_dl_phase=0; /* a reset aborts a microcode download; the CSP keeps running (the Windows 95 driver relies on it) */
 	if (dma.chan) dma.chan->Clear_Request();
 
 	/* reset must clear the DSP command E2h and E5h DMA handlers */
@@ -1855,33 +1851,6 @@ bool SB_INFO::DSP_busy_cycle() {
 	return false;
 }
 
-/* Creative ADPCM 4-bit decoder, as in the Windows 95 software codec WFM0200.ACV (CtAdpcmAppToDma). Bit 3 of the
- * nibble is the sign, bits 2-0 the magnitude. The predictor has no leak. The output matches that codec exactly. */
-int16_t SB_INFO::ASP_DecodeCTADPCM4(const unsigned int ch,const uint8_t nibble) {
-	static const unsigned int adapt[8] = { 230, 230, 230, 230, 307, 409, 512, 614 };
-	const unsigned int step = ASP_adpcm_step[ch];
-	int diff = 0;
-
-	if (nibble & 4) diff += (int)step;
-	if (nibble & 2) diff += (int)(step >> 1u);
-	if (nibble & 1) diff += (int)(step >> 2u);
-	diff += (int)(step >> 3u);
-	if (diff > 0x7FFF) diff = 0x7FFF;
-	if (nibble & 8) diff = -diff;
-
-	int pred = ASP_adpcm_pred[ch] + diff;
-	if (pred > 32767) pred = 32767;
-	else if (pred < -32768) pred = -32768;
-	ASP_adpcm_pred[ch] = pred;
-
-	const unsigned int p = step * adapt[nibble & 7];
-	if (p >= 0x800000u) ASP_adpcm_step[ch] = 0x7FFF;
-	else if (p < 0x20000u) ASP_adpcm_step[ch] = 0x1FF;
-	else ASP_adpcm_step[ch] = p >> 8u;
-
-	return (int16_t)pred;
-}
-
 void SB_INFO::ASP_DownloadByte(uint8_t val) {
 	switch (ASP_dl_phase) {
 		case 1:
@@ -1889,31 +1858,183 @@ void SB_INFO::ASP_DownloadByte(uint8_t val) {
 			ASP_dl_phase = 2;
 			break;
 		case 2:
+			/* length - 1: the code, then a 16-bit checksum and the 16-bit program ID */
 			ASP_dl_length += ((unsigned int)val << 8u) + 1u;
 			ASP_dl_count = 0;
-			ASP_dl_crc = 0xFFFFFFFFu;
+			ASP_dl_sum = 0;
 			ASP_dl_phase = 3;
+			CSP_SetMode(0x8A);      /* the DSP writes the code through register 83h in memory mode */
+			sb16asp_ram_contents_index = 0;
 			break;
-		case 3:
-			ASP_dl_crc ^= val;
-			for (unsigned int i=0;i < 8;i++) ASP_dl_crc = (ASP_dl_crc >> 1u) ^ (0xEDB88320u & (0u - (ASP_dl_crc & 1u)));
+		case 3: {
+			const unsigned int code = ASP_dl_length >= 4u ? ASP_dl_length - 4u : 0u;
+			if (ASP_dl_count < code) {
+				sb16asp_write_current_RAM_byte(val);
+				sb16asp_next_RAM_byte();
+				ASP_dl_sum += val;
+			}
+			else ASP_dl_tail[ASP_dl_count - code] = val;
 			if (++ASP_dl_count >= ASP_dl_length) {
-				const uint32_t crc = ~ASP_dl_crc;
-				/* 0x0cdf3019: "main" of WFM0200A.CSP (Creative ADPCM, Windows 95 SB16 driver, 03 Mar 94).
-				 * Anything else is refused with a non-zero status, and the driver decodes in software. */
-				ASP_program = (crc == 0x0cdf3019u) ? ASP_PROG_CTADPCM4 : ASP_PROG_NONE;
-				LOG(LOG_SB,LOG_NORMAL)("SB16 ASP microcode download: %u bytes, CRC32 %08x, %s",
-					ASP_dl_count,(unsigned int)crc,
-					ASP_program == ASP_PROG_CTADPCM4 ? "Creative ADPCM decoder" : "unknown, refused");
+				/* the DSP then starts the program (mode 00h, 70h) and checks that it wrote AAh (to 808h) */
+				const uint16_t chk = (uint16_t)(ASP_dl_tail[0] | (ASP_dl_tail[1] << 8u));
+				CSP_SetMode(0x00);
+				CSP_SetMode(0x70);
+				const bool ok = chk == ASP_dl_sum && csp_running && (csp_mail_out & 0xFFu) == 0xAAu;
+				LOG(LOG_SB,LOG_NORMAL)("SB16 CSP program download: %u code bytes, checksum %04x (%s), program ID %02x%02x, %s",
+					code,chk,chk == ASP_dl_sum ? "ok" : "bad",ASP_dl_tail[3],ASP_dl_tail[2],
+					ok ? "running" : "no AAh from the program, stopped");
+				if (!ok) CSP_SetMode(0x00);
 				ASP_dl_phase = 0;
-				ASP_dl_check55 = (ASP_program != ASP_PROG_NONE);
+				ASP_dl_check55 = ok;
 				DSP_FlushData();
-				DSP_AddData(ASP_program != ASP_PROG_NONE ? 0x00 : 0xFF);
+				DSP_AddData(ok ? 0x00 : 0xFF);
 			}
 			break;
+		}
 		default:
 			ASP_dl_phase = 0;
 			break;
+	}
+}
+
+static inline uint8_t csp_deobfuscate(const uint8_t x) {	/* Creative's byte permutation, its own inverse */
+	return (uint8_t)(((x & 0xA0u) >> 5u) | ((x & 0x50u) >> 3u) | ((x & 0x0Au) << 3u) | ((x & 0x05u) << 5u));
+}
+
+static ST18932_Bus *SB_CSP_Bus(size_t ci);
+
+/* Mode register 82h: 70h runs the program RAM. Starting it loads the 512 words from the RAM bytes (as written,
+ * obfuscated), restarts the core with the data RAM kept (Creative's init programs prepare it for main) and runs
+ * the program's start-up code to its idle loop. */
+void SB_INFO::CSP_SetMode(uint8_t m) {
+	const bool run = (m == 0x70);
+	ASP_mode = m;
+	if (run && !csp_running) {
+		for (unsigned int i=0;i < 512;i++)
+			csp.prog[i] = (uint32_t)csp_deobfuscate(sb16asp_ram_contents[i*4u]) |
+				((uint32_t)csp_deobfuscate(sb16asp_ram_contents[i*4u+1u]) << 8u) |
+				((uint32_t)csp_deobfuscate(sb16asp_ram_contents[i*4u+2u]) << 16u) |
+				((uint32_t)csp_deobfuscate(sb16asp_ram_contents[i*4u+3u]) << 24u);
+		ST18932 core(csp,SB_CSP_Bus(card_index));
+		core.Restart();
+		csp_running = true;
+		csp_mail_out = 0;
+		csp_overrun_logged = false;
+		CSP_Run(-1,1000000);
+	}
+	else if (!run && csp_running) {
+		csp_running = false;
+	}
+}
+
+/* run until the idle loop (a branch to itself with an empty stack) or the instruction budget runs out; a
+ * program still busy continues on the next call */
+void SB_INFO::CSP_Run(int vector,unsigned long budget) {
+	ST18932 core(csp,SB_CSP_Bus(card_index));
+	if (vector >= 0) core.Interrupt((unsigned int)vector);
+	for (unsigned long n=0;n < budget;n++) {
+		core.Step();
+		if (core.AtIdle()) return;
+	}
+	if (!csp_overrun_logged) {
+		csp_overrun_logged = true;
+		LOG(LOG_SB,LOG_WARN)("SB16 CSP program still busy after %lu instructions, PC %03x",budget,csp.pc);
+	}
+}
+
+/* host mailbox: DSP 05h data command, or register 80h then 81h; the CSP gets the word on vector 4 */
+void SB_INFO::CSP_Mail(uint8_t data,uint8_t command) {
+	csp_mail_in = (uint16_t)((command << 8u) | data);
+	if (csp_running) CSP_Run(4,4096);
+}
+
+bool SB_INFO::CSP_DMAActive(void) const {
+	return csp_running && enable_asp && type == SBT_16 && dma.mode != DSP_DMA_NONE && dma.chan != NULL;
+}
+
+/* the CSP takes playback DMA data itself when it reads ERAM 800h/801h: one word, or two bytes on 8-bit DMA */
+uint16_t SB_INFO::CSP_DMARead(void) {
+	uint8_t b[2] = {0,0};
+	if (mode != MODE_DMA || dma.recording || dma.chan == NULL || dma.chan->masked) return 0;
+	if (dma.mode == DSP_DMA_16) {
+		if (dma.left == 0 || dma.chan->Read(1,b) == 0) return 0;
+		if (--dma.left == 0) SB_OnEndOfDMA();
+	}
+	else {
+		for (unsigned int i=0;i < 2;i++) {
+			if (mode != MODE_DMA || dma.left == 0 || dma.chan->Read(1,&b[i]) == 0) break;
+			if (--dma.left == 0) SB_OnEndOfDMA();
+		}
+	}
+	return (uint16_t)(b[0] | (b[1] << 8u));
+}
+
+void SB_INFO::CSP_DMAWrite(uint16_t val) {
+	uint8_t b[2] = {(uint8_t)val,(uint8_t)(val >> 8u)};
+	if (mode != MODE_DMA || !dma.recording || dma.chan == NULL || dma.chan->masked) return;
+	if (dma.mode == DSP_DMA_16) {
+		if (dma.left == 0 || dma.chan->Write(1,b) == 0) return;
+		if (--dma.left == 0) SB_OnEndOfDMA();
+	}
+	else {
+		for (unsigned int i=0;i < 2;i++) {
+			if (mode != MODE_DMA || dma.left == 0 || dma.chan->Write(1,&b[i]) == 0) break;
+			if (--dma.left == 0) SB_OnEndOfDMA();
+		}
+	}
+}
+
+/* ERAM 800h-808h as Creative's programs use them */
+uint16_t SB_INFO::CSP_ReadIO(uint16_t addr) {
+	switch (addr) {
+		case 0x800: case 0x801: return CSP_DMARead();
+		case 0x806: return csp_adc[0];
+		case 0x807: return csp_adc[1];
+		case 0x808: return csp_mail_in;
+	}
+	return 0;
+}
+
+void SB_INFO::CSP_WriteIO(uint16_t addr,uint16_t val) {
+	switch (addr) {
+		case 0x802: CSP_DMAWrite(val); break;                   /* recording output */
+		case 0x803: if (dma.stereo) CSP_DMAWrite(val); break;   /* second word of a stereo pair (IMA) */
+		case 0x804: csp_dac[0] = (int16_t)val; break;
+		case 0x805: csp_dac[1] = (int16_t)val; break;
+		case 0x808: csp_mail_out = val; break;
+	}
+}
+
+/* one sample tick per output frame: vector 3 (playback) or vector 2 with the ADC input (recording) */
+void SB_INFO::CSP_Generate(Bitu frames) {
+	int16_t *out = (int16_t*)MixTemp;
+	const bool rec = dma.recording;
+	while (frames > 0) {
+		Bitu n = frames > 1024 ? 1024 : frames;
+		for (Bitu f=0;f < n;f++) {
+			if (rec) {
+				uint16_t in[2] = {0,0};
+				if (dma.mode == DSP_DMA_16) {
+					gen_input(dma.stereo ? 2 : 1,(unsigned char*)in);
+					for (unsigned int i=0;i < 2;i++) in[i] ^= dma.sign ? 0x0000 : 0x8000;
+				}
+				else {
+					uint8_t b8[2] = {0x80,0x80};
+					gen_input(dma.stereo ? 2 : 1,b8);
+					for (unsigned int i=0;i < 2;i++) in[i] = (uint16_t)((b8[i] ^ (dma.sign ? 0x00 : 0x80)) << 8u);
+				}
+				csp_adc[0] = in[0];
+				csp_adc[1] = dma.stereo ? in[1] : in[0];
+				CSP_Run(2,4096);
+			}
+			else {
+				CSP_Run(3,4096);
+			}
+			out[f*2u] = (rec && !listen_to_recording_source) ? 0 : csp_dac[0];
+			out[f*2u+1u] = (rec && !listen_to_recording_source) ? 0 : csp_dac[1];
+		}
+		chan->AddSamples_s16(n,out);
+		frames -= n;
 	}
 }
 
@@ -2106,11 +2227,10 @@ void SB_INFO::DSP_DoCommand(void) {
 	//  LOG_MSG("DSP Command %X",dsp.cmd);
 	switch (dsp.cmd) {
 		case 0x01:  /* SB16 ASP microcode download */
-			/* The host waits for a status byte, 0 = ready, then sends the length minus 1 (low, high byte) and the
-			 * microcode, and reads a second status byte (Linux sb16_csp.c, Windows 95 SB16.VXD). The bytes are taken
-			 * by ASP_DownloadByte(). Microcode cannot run here: known microcode is accepted and emulated natively,
-			 * anything else gets a non-zero final status and the driver falls back to software. Without any answer
-			 * the Windows 95 driver hung in waveOutOpen. */
+			/* The host waits for a status byte, 0 = ready, then sends the length minus 1 (low, high byte), the
+			 * program, its checksum and program ID, and reads a second status byte (Linux sb16_csp.c, Windows 95
+			 * SB16.VXD, DSP 4.13 ROM). The bytes are taken by ASP_DownloadByte(), which starts the program. Without
+			 * any answer the Windows 95 driver hung in waveOutOpen. */
 			if (type == SBT_16 && enable_asp) {
 				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP microcode download started");
 				DSP_FlushData();
@@ -2123,8 +2243,8 @@ void SB_INFO::DSP_DoCommand(void) {
 			break;
 		case 0x04:
 			if (type == SBT_16) {
-				/* SB16 ASP set mode register */
-				ASP_mode = dsp.in.data[0];
+				/* SB16 ASP set mode register (82h); 70h runs the CSP program */
+				CSP_SetMode(dsp.in.data[0]);
 
 				// bit 7: if set, enables bit 3 and memory access.
 				// bit 3: if set, and bit 7 is set, register 0x83 can be used to read/write ASP internal memory. if clear, register 0x83 contains chip version ID
@@ -2143,17 +2263,18 @@ void SB_INFO::DSP_DoCommand(void) {
 				else DSP_AddData(0xff);         //Everything enabled
 			}
 			break;
-		case 0x05:  /* SB16 ASP set codec parameter */
-			LOG(LOG_SB,LOG_NORMAL)("DSP Unhandled SB16ASP command %X (set codec parameter) value=0x%02x parameter=0x%02x",
-					dsp.cmd,dsp.in.data[0],dsp.in.data[1]);
+		case 0x05:  /* SB16 ASP set codec parameter: register 80h = value, 81h = parameter, i.e. a CSP mailbox word */
+			LOG(LOG_SB,LOG_DEBUG)("SB16 CSP mailbox %02x%02x",dsp.in.data[1],dsp.in.data[0]);
 			ASP_codec_readback = dsp.in.data[1];
+			if (type == SBT_16 && enable_asp) CSP_Mail(dsp.in.data[0],dsp.in.data[1]);
 			break;
 		case 0x03:  /* SB16 ASP read back codec parameter */
-			/* The Windows 95 SB16.VXD sends 05h a b, then 03h, and expects to read b back from the data port
-			 * (it reads 22Ah after a delay, without polling 22Eh). After an accepted microcode download it sends
-			 * 03h and expects 55h. */
+			/* Reads register 80h. The Windows 95 SB16.VXD sends 05h a b, then 03h, and expects to read b back from
+			 * the data port (it reads 22Ah after a delay, without polling 22Eh): Creative's programs answer every
+			 * mailbox command with the command byte in the low byte of 808h. Without a running program b is
+			 * returned. After an accepted program download it sends 03h and expects 55h. */
 			if (type == SBT_16 && enable_asp) {
-				const uint8_t r = ASP_dl_check55 ? 0x55 : ASP_codec_readback;
+				const uint8_t r = ASP_dl_check55 ? 0x55 : csp_running ? (uint8_t)csp_mail_out : ASP_codec_readback;
 				ASP_dl_check55 = false;
 				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP 03h read back 0x%02x",r);
 				DSP_FlushData();
@@ -2187,6 +2308,9 @@ void SB_INFO::DSP_DoCommand(void) {
 				if (enable_asp) {
 					ASP_regs[dsp.in.data[0]] = dsp.in.data[1];
 
+					if (dsp.in.data[0] == 0x80) csp_reg80 = dsp.in.data[1];
+					else if (dsp.in.data[0] == 0x81) CSP_Mail(csp_reg80,dsp.in.data[1]);
+					else if (dsp.in.data[0] == 0x82) CSP_SetMode(dsp.in.data[1]);
 					if (dsp.in.data[0] == 0x83) {
 						if ((ASP_mode&0x88) == 0x88) { // bit 3 and bit 7 must be set
 							// memory access mode
@@ -2237,6 +2361,9 @@ void SB_INFO::DSP_DoCommand(void) {
 						// chip version ID
 						ASP_regs[0x83] = 0x10;
 					}
+				}
+				else if (enable_asp && csp_running && (dsp.in.data[0] == 0x80 || dsp.in.data[0] == 0x81)) {
+					ASP_regs[dsp.in.data[0]] = (uint8_t)(csp_mail_out >> (dsp.in.data[0] == 0x81 ? 8u : 0u));
 				}
 				else {
 					LOG(LOG_SB,LOG_DEBUG)("SB16 ASP get register reg=0x%02x, returning 0x%02x",dsp.in.data[0],ASP_regs[dsp.in.data[0]]);
@@ -3495,6 +3622,25 @@ void SB_INFO::write_sb(Bitu port,Bitu val,Bitu /*iolen*/) {
 }
 
 static SB_INFO sb[MAX_CARDS];
+
+/* the card side of the CSP core: ERAM 800h-FFFh and the external conditions */
+class SB_CSP_BusImpl : public ST18932_Bus {
+public:
+	size_t ci = 0;
+	uint16_t ReadIO(uint16_t addr) override { return sb[ci].CSP_ReadIO(addr); }
+	void WriteIO(uint16_t addr,uint16_t val) override { sb[ci].CSP_WriteIO(addr,val); }
+	/* BE3/BE5 (data ready, waited on at start-up) and BE6 (Fast Speech init) read set, BS0/BS1 clear (IMA gates
+	 * its output on BS0); the rest clear. What drives them on the card is not known. */
+	bool ExtCond(unsigned int code) override { return code == 4 || code == 3 || code == 1; }
+};
+
+static SB_CSP_BusImpl sb_csp_bus[MAX_CARDS];
+
+static ST18932_Bus *SB_CSP_Bus(size_t ci) {
+	assert(ci < MAX_CARDS);
+	sb_csp_bus[ci].ci = ci;
+	return &sb_csp_bus[ci];
+}
 /* POD_Save_Sblaster() and POD_Load_Sblaster() write and read sb[] as raw bytes */
 static_assert(std::is_trivially_copyable<SB_INFO>::value,"SB_INFO must stay plain data for save states");
 
@@ -3549,6 +3695,10 @@ static void SBLASTER_CallBack(const size_t ci,Bitu len) {
 			}
 			break;
 		case MODE_DMA:
+			if (sb[ci].CSP_DMAActive()) {
+				sb[ci].CSP_Generate(len);
+				break;
+			}
 			len*=sb[ci].dma.mul;
 			if (len&SB_SH_MASK) len+=1 << SB_SH;
 			len>>=SB_SH;
@@ -4483,6 +4633,8 @@ class SBLASTER: public Module_base {
 			sb[ci].sb_update_recording_source_settings();
 
 			sb[ci].ASP_mode = 0x00;
+			memset(&sb[ci].csp,0,sizeof(sb[ci].csp));
+			sb[ci].csp_running = false;
 			sb[ci].goldplay=section->Get_bool("goldplay");
 			sb[ci].min_dma_user=section->Get_int("mindma");
 			sb[ci].goldplay_stereo=section->Get_bool("goldplay stereo");
@@ -4943,7 +5095,7 @@ ASP>
 			sb[ci].sb16_8051_mem[0x37] = 0x38;
 
 			if (sb[ci].enable_asp)
-				LOG(LOG_SB,LOG_WARN)("ASP emulation at this stage is extremely limited and only covers DSP command responses.");
+				LOG(LOG_SB,LOG_NORMAL)("SB16 ASP/CSP enabled: downloaded programs run on an emulated ST18932 core (experimental).");
 
 			/* Soundblaster midi interface */
 			if (!MIDI_Available()) sb[ci].midi = false;
