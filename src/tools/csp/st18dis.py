@@ -42,7 +42,7 @@ ALU = {0b00010: 'ADD', 0b00011: 'ADDC', 0b00001: 'ADDS', 0b01010: 'ADDX', 0b0111
        0b11001: 'LSLB', 0b00111: 'LSR', 0b11010: 'LSRB', 0b00000: 'NOP', 0b01101: 'OR', 0b10001: 'RCE',
        0b10000: 'RCER', 0b10010: 'RCR', 0b10111: 'ROR', 0b00101: 'SBC', 0b01000: 'SBCR', 0b11100: 'SET',
        0b00100: 'SUB', 0b00110: 'SUBR', 0b10100: 'TRAA', 0b10101: 'TRAB', 0b01100: 'XOR', 0b11101: 'SUBS',
-       0b11110: 'SGN', 0b11111: 'NORM'}   # ST18932 codes, names ours: SGN = R negated if SR (OPIM: L +/- R)
+       0b11110: 'SGN', 0b11111: 'NORM'}   # ST18932 codes, names ours: SGN = R negated if SR
 DST4 = ['D', 'F', 'A', 'B']
 ZSRC_IN = ['D', 'F', 'A', 'B', 'T', 'CCR', 'Z?6', 'Z?7']
 PINC = ['', '+1', '+K?', '-1']

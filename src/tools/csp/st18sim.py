@@ -35,7 +35,7 @@ class CSP:
         self.A = self.B = self.D = 0          # 32-bit
         self.T = self.M = self.N = 0          # 16-bit
         self.P = 0
-        self.mn_new = False
+        self.n_imm = False                    # N loaded from an OPIM immediate (multiplied unsigned)
         self.ppipe = [0]
         self.F = []
         self.X = [0] * 256; self.Y = [0] * 256; self.E = [0] * 512
@@ -105,9 +105,8 @@ class CSP:
         elif code == 0b00101: res, carry, ovf = add(l, (~r) & M32, c)
         elif code == 0b01000: res, carry, ovf = add((~l) & M32, r, c)
         elif code == 0b11101: res, carry, ovf = add(r, (~((s32(l) >> 4) & M32)) & M32, 1)
-        elif code == 0b11110:                                   # ST18932: L + R, or L - R if SR is set
-            neg = fl['SR']
-            res, carry, ovf = add(l, (~r) & M32, 1) if neg else add(l, r, 0)
+        elif code == 0b11110:                                   # ST18932 (ours: SGN): R, or -R if SR is set
+            res, carry, ovf = add(0, (~r) & M32, 1) if fl['SR'] else add(0, r, 0)
         elif code == 0b01110: res = l & r
         elif code == 0b01101: res = l | r
         elif code == 0b01100: res = l ^ r
@@ -131,8 +130,9 @@ class CSP:
         elif code == 0: return None
         else:
             self.note('ALU %02x' % code); return None
-        if self.sat and ovf:
-            res = 0x80000000 if s32(l) < 0 else 0x7FFFFFFF
+        if self.sat and ovf:                                    # true sign: L for a shift, else not the wrapped sign
+            neg = s32(l) < 0 if code == 0b01011 else not res >> 31
+            res = 0x80000000 if neg else 0x7FFFFFFF
         if self.mode == 1: res &= 0xFFFF0000             # MODE=REAL keeps 16 bits
         fl['Z'] = int(res == 0); fl['SR'] = res >> 31
         if carry is not None: fl['CR'] = carry
@@ -178,9 +178,9 @@ class CSP:
         w = self.prog[pc & 0x1FF]
         self.pc = (pc + 1) & 0xFFFF
         self.cycles += 1
-        if not self.mn_new: self.ppipe.append(0)        # product valid only right after an M/N load
-        else: self.ppipe.append(s16(self.M) * s16(self.N))
-        self.mn_new = False
+        # ST18930 sheet: M and N load while P takes the previous product, so P = M*N two instructions after a
+        # load, and it stays until M or N changes
+        self.ppipe.append(s16(self.M) * (self.N if self.n_imm else s16(self.N)))
         self.P = self.ppipe.pop(0) & M32
         if w >> 30 == 0: self.op_in(w)
         elif w >> 29 == 0b010: self.op_di(w)
@@ -218,7 +218,6 @@ class CSP:
         dst = ['D', 'F', 'A', 'B'][b(w, 16, 15)]
         left = self.P if w >> 23 & 1 else l << 16
         right = ({'A': self.A, 'B': self.B}.get(dst, self.A) if w >> 22 & 1 else r << 16)
-        if b(w, 21, 17) == 0b11110: left = 0               # 1Eh in OPIN/OPDI: conditional negate of R
         res = self.alu(b(w, 21, 17), left, right)
         used = set()
         if lptr: used.add(lptr)
@@ -228,8 +227,8 @@ class CSP:
             n = [None, None, 'Y0', 'Y1', 'E0', 'E1', 'X0', 'X1'][zd]
             self.wr(n[0], self.ptr[n], zval); used.add(n)
         if w >> 29 & 1: self.T = l
-        if w >> 11 & 1: self.M = l; self.mn_new = True
-        if w >> 10 & 1: self.N = r; self.mn_new = True
+        if w >> 11 & 1: self.M = l
+        if w >> 10 & 1: self.N = r; self.n_imm = False
         if res is not None: self.store(res, dst)
         if not (w >> 22 & 1) or (w >> 10 & 1): used.add(rptr)
         self.postmods(w, used, True)
@@ -253,7 +252,7 @@ class CSP:
         zval = self.hi(self.fifo_pop()) if w >> 23 & 1 else self.hi(self.D)
         dsta = w >> 16 & 1
         right = self.A if w >> 22 & 1 else r << 16
-        res = self.alu(b(w, 21, 17), 0 if b(w, 21, 17) == 0b11110 else l << 16, right)
+        res = self.alu(b(w, 21, 17), l << 16, right)
         zd = dis.ZDST_DI[b(w, 3, 0)]
         if zd:
             if zd.startswith('['): n = zd[1:3]; self.wr(n[0], self.ptr[n], zval)
@@ -266,6 +265,10 @@ class CSP:
         dsta = w >> 16 & 1
         left = self.P if w >> 23 & 1 else l << 16
         right = self.A if w >> 22 & 1 else b(w, 15, 0) << 16
+        # guess: OPIM loads the multiplier with L and the (unsigned) immediate. WFM0200A's decoder needs it:
+        # 717dfff0 (SGN L=[X1] R=A #fff0) then ADD(P,A) gives pred*(1-2^-12) + d, a leaky predictor; the
+        # same word in its encoder is followed by ADD([X1],A), so SGN cannot add L
+        self.M = l; self.N = b(w, 15, 0); self.n_imm = True
         res = self.alu(b(w, 21, 17), left, right)
         if res is not None: self.store(res, 'A' if dsta else 'F')
 

@@ -2,24 +2,28 @@
 """st18test.py <prog.csp> [file.wav | -rand SEED | -all | -rec] [-n SAMPLES]: run one of Creative's programs in
 st18sim and compare the DAC output (ERAM 804h/805h) with a reference decoder chosen by the program ID:
   0200h Creative ADPCM 4-bit (WFM0200A.CSP), reference = the Windows 95 driver's software decoder (WFM0200.ACV)
+        with the CSP's predictor leak, pred*(1-2^-12) + d
   0006h A-law (WFM0006A.CSP), 0007h mu-law (WFM0007A.CSP), reference = G.711
   IMA ADPCM (WFM0011A.CSP, format tag 0011h in the desc chunk): recording only, see -rec
 Input is the data chunk of a .wav, random bytes (for ADPCM they drive clipping and both step limits) or, with -all,
-every byte value twice. -rec tests recording instead (A-law and mu-law only): every 16-bit sample value goes in
-through ERAM 806h/807h on vector 2 and the codes written to 802h (two per word, first in the low byte) are compared
-with G.711 applied to |x| (the programs take the magnitude first, so a few negative values differ from Sun's g711.c).
+every byte value twice. -rec tests recording instead. Creative ADPCM: a generated signal with full-scale square
+waves goes in through 806h on vector 2 and the 802h words (four codes, first in the high nibble of the low byte)
+are compared with the driver's encoder (WFM0200.ACV, with the CSP's overflow rule). A-law and mu-law: every
+16-bit sample value goes in through ERAM 806h/807h on vector 2 and the codes written to 802h (two per word, first
+in the low byte) are compared with G.711 applied to |x| (the programs take the magnitude first, so a few negative
+values differ from Sun's g711.c).
 IMA (-rec, optionally -mono): the init chunk runs first, mailbox 81h (data 0 stereo, 1 mono) and 80h start
 recording, the program skips 100 samples and then writes Microsoft IMA ADPCM blocks; the reference encodes
 generated test signals the same way (the header index is the index after coding the header sample, then the
 predictor is reset to it).
 Prints the first mismatch; exits 1 on a mismatch."""
-import os, sys, struct, random
+import math, os, sys, struct, random
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import st18sim, st18dis
 
 STEPMUL = [230, 230, 230, 230, 307, 409, 512, 614]
 
-def ref_decode(nibbles, pred=0, step=0x1FF):
+def ref_decode(nibbles, pred=0, step=0x1FF, leak=True):
     out = []
     for n in nibbles:
         d = 0
@@ -28,10 +32,30 @@ def ref_decode(nibbles, pred=0, step=0x1FF):
         if d < 0x7FFF and n & 1: d = min(d + (step >> 2), 0x7FFF)
         if d < 0x7FFF: d = min(d + (step >> 3), 0x7FFF)
         if n & 8: d = -d
-        pred = max(-32768, min(32767, pred + d))
+        if leak: pred = max(-32768, min(32767, (pred * 0xFFF0 + (d << 16)) >> 16))   # CSP: pred*(1-2^-12) + d
+        else: pred = max(-32768, min(32767, pred + d))
         p = step * STEPMUL[n & 7]
         step = 0x7FFF if p >= 0x800000 else 0x1FF if p < 0x20000 else (p >> 8) & 0xFFFF
         out.append(pred)
+    return out
+
+def ref_encode(samples, pred=0, step=0x1FF):
+    """Creative ADPCM 4-bit encoder as WFM0200A runs it: the Windows 95 driver's encoder (WFM0200.ACV 2:1C18),
+    except that a difference beyond 16 bits saturates and takes the normal path (the driver emits code 7/F
+    and moves its predictor by 1.75 steps there, which its own decoder does not follow), and no leak."""
+    out = []
+    for x in samples:
+        diff = max(-32767, min(32767, x - pred)); s = step; n = 0
+        if diff < 0: diff = -diff; n = 8
+        d = 0
+        for bit in (4, 2, 1):
+            if diff >= s: n |= bit; diff -= s; d += s
+            s >>= 1
+        d = min(d + s, 0x7FFF)
+        pred = max(-32768, min(32767, pred - d if n & 8 else pred + d))
+        p = step * STEPMUL[n & 7]
+        step = 0x7FFF if p >= 0x800000 else 0x1FF if p < 0x20000 else (p >> 8) & 0xFFFF
+        out.append(n)
     return out
 
 def alaw(a):
@@ -140,6 +164,12 @@ def main():
     if rec and pid in (6, 7):
         xs = list(range(-32768, 32768))[:n]; n = len(xs) - len(xs) % 2
         ref = [(lin2alaw if pid == 6 else lin2ulaw)(x) for x in xs[:n]]
+    elif rec and pid == 0x0200:
+        rnd = random.Random(3); n = (n or 20000) & ~3
+        xs = [int(12000 * math.sin(i / 9.0) + 6000 * math.sin(i / 2.3)) + rnd.randrange(-300, 300) for i in range(n)]
+        for i in range(n // 3, n // 3 + 400): xs[i] = 32767 if i & 32 else -32768   # saturation, difference overflow
+        nib = ref_encode(xs)
+        ref = [nib[i] << 4 | nib[i + 1] for i in range(0, n, 2)]   # word = (n0 n1) (n2 n3), low byte first
     elif pid == 0x0200 and not rec:
         ref = ref_decode([x for b in data for x in (b >> 4, b & 15)]); n = min(n or len(ref), len(words) * 4 - 8)
     elif pid in (6, 7) and not rec:
@@ -167,10 +197,10 @@ def main():
         for x in xs[:n]:
             io.adc = x; run(2)                       # one ADC interrupt per input sample
         bad = next((i for i, (x, y) in enumerate(zip(io.rec, ref)) if x != y), None)
-        print('%d samples recorded, %d codes, first mismatch: %s, unknown: %s' % (n, len(io.rec), bad, c.unknown))
+        print('%d samples recorded, %d bytes, first mismatch: %s, unknown: %s' % (n, len(io.rec), bad, c.unknown))
         if bad is not None:
             print('input %d: sim %02x ref %02x' % (xs[bad], io.rec[bad], ref[bad]))
-        return 0 if bad is None and len(io.rec) == n else 1
+        return 0 if bad is None and len(io.rec) == len(ref) else 1
     for _ in range(n): run(3)                        # one sample tick per output sample
 
     left = [v for a, v in io.out if a == 0x804]
