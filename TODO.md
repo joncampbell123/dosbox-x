@@ -144,13 +144,34 @@ noted.
   a busy TxRDY in the IRQ 4 handler drops XON/XOFF instead of waiting, the
   8251 settings are not reapplied when the SERIAL command replaces COM1,
   and the 8251 state is not in save states.
-- RS-232C COM2: emulate it in PC-98 mode. It is said to use the same UART
-  as the IBM PC (8250/16550) but at different I/O ports. Find the ports, the
-  IRQ and the baud clock from documentation or a real machine first, then
-  create COM2 with the existing 8250 code at those ports (serialport.cpp
-  creates only COM1 in PC-98 mode: port_count is 1). Check how DOS and the
-  BIOS detect it (DOS INT DCh CL=0Eh function 7 reads port B3h for the
-  extension board, see PC98-DOS.md).
+- RS-232C COM2 and up. ~/doc/pc98/io_rs.txt (Kodaka/Kono's undocumented
+  I/O notes, 1994-1997) shows two kinds of second port:
+  - PC-9861K (and PC-9801-101) extension board: two more 8251s, so the
+    existing 8251 code with other ports. Channel 2 data B1h, status/mode/
+    command B3h, control B0h (read: CI/CS/CD bits 7-5, or the interrupt
+    level IR1/IR2 in bits 1-0: INT0 factory, INT1-INT3; write: TxRDY/TxEMP/
+    RxRDY masks in bits 2-0). Channel 3 data B9h, status BBh, control B2h
+    (INT5 factory, INT0/INT4/INT6). The PC-9861K baud rate is a jumper on
+    the board, not the PIT. The PC-9801-101 adds per-channel FIFO registers
+    behind index/data pairs B4h/B5h and B6h/B7h (register 05h: 75-115200
+    bps codes, valid with DIP SW 2-2 on), shared-interrupt flags and DIP
+    switches at B8h, a Plug and Play EEPROM at BAh. DOS INT DCh CL=0Eh
+    function 7 reads port B3h for the board (PC98-DOS.md).
+  - Built-in "2nd CCU" on later PC-9821 models: a 16550 equivalent, i.e.
+    the IBM PC UART that serialport.cpp already emulates. Models without a
+    second port still have it for the infrared interface. io_rs.txt does
+    not give its I/O ports or IRQ; find them before creating it.
+  serialport.cpp creates only COM1 in PC-98 mode (port_count is 1).
+- RS-232C primary port extensions in io_rs.txt, none emulated: port 34h
+  (PC-9821Af and later: CD/DSR/CTS change interrupts, a mode that replaces
+  the TxRDY/TxEMP/RxRDY interrupts), FIFO mode at 130h-138h (16-byte FIFO,
+  16550-like LSR/MSR/IIR/FCR with PC-98 bit layouts; 136h bit 6 toggles on
+  each read as the FIFO presence check), V-FAST mode at 13Ah (bit 7 on:
+  the 2nd CCU clock gives 9600-115200 bps from bits 3-0 instead of PIT
+  channel 2), and port 434h (bit 6 clock divided by 4, with conflicting
+  polarity notes; bit 0 disconnects the port). The 8251 clock of 9.8304
+  MHz on PC-9801P/NX/C, PC-9821Af/Ne and later only matters for rates
+  above 9600 bps, which DOSBox-X already allows.
 - INT 1Bh floppy: end of track, retries, BX=0, DMA channel 3, sense, AH=03h
   and the 04B0h routing table are done. Open: AH=83h (2-mode density
   setting: 05CBh, 0485h, 0480h bit 4, ports BEh/94h) only returns 00h;
