@@ -412,8 +412,21 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
         ("COMPLEMENT A" next to 10110, with A = L as in ADDS = B + A/16). IMA needs ~accumulator (R) from
         10110; FastSpeech's OPDI 11000 L=X[016] only makes sense as ~L. Disassembled as COMR/COML.
       Still unknown: SVR bits 21-16 = 10h (written at the start and end of every handler), r0/r2 and r8.
+      The DOS WO/WI programs are the same code as the Windows ones (WO/WI0006 = WFM0006A, WO/WI0007 =
+      WFM0007A, WO/WI0200 = WFM0200A, main and init identical), so they pass the same tests. Distinct programs
+      in the corpus: WFM0001A, 0006A, 0007A, 0011A, 0200A, 0201A (Win95), 0202A/0203A (same init).
+      Open contradiction, Creative ADPCM recording (WFM0200A vector 2, encoder at 0CBh): OPIM 717dfff0
+      (SGN L=[X1] R=A) is in both the decoder (197h) and the encoder (0ECh). The decoder then does
+      ADD(P,A) L=[X1] (199h; P reads 0, see above) and only works if SGN adds L (pred +/- d); the encoder
+      then does ADD(L=[X1],A) (0EEh) and only works if SGN does not (otherwise pred doubles each sample and
+      saturates; seen in the model). The OPIN/OPDI uses (abs idiom, mu-law L=[Y0]) all need L ignored, and
+      the multiply-accumulate loops in 0202A (ADD(P,A) with L=T and L=[X0]) show bit 23 really selects P.
+      The encoder alone has 63c00000 between the two (SVR from source 15, undefined on the ST18930, no
+      destination). So either 63c00000 does something to A or [X1], or P at 199h is not 0 but the predictor.
+      No exact reference for this encoder yet (the Win95 driver's software encoder in WFM0200.ACV would be
+      one).
       Untested: stereo playback, FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h, "Q Sound, Fading, VU
-      (for PCM)", has an init chunk), and the WO/WI DOS programs.
+      (for PCM)", has an init chunk).
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
