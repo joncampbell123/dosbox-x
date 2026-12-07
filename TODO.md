@@ -290,6 +290,9 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   (AWE64: CTL009D, CTL00C1, CTL00C3, ...; AWE64 Gold: CTL009E, CTL00B2).
   sbtype=awe64gold uses CTL009E, Audio CTL0044, WaveTable CTL0023 and the
   AWE64's game port ID CTL7005 (a guess); dump a Gold too if one is at hand.
+  sbtype=sb16pnp uses CTL0024 (CTL0024-CTL002C were all SB16 PnP cards),
+  Audio CTL0031, Game CTL7001 and DSP 4.13 (not measured), with the ViBRA's
+  256-byte resource area; dump a real SB16 PnP too if one is at hand.
   sbtype=sb32
   uses CTL009F, Audio CTL0041, WaveTable CTL0021 and the AWE32's game port ID
   CTL7002 (a guess).

@@ -1,4 +1,7 @@
 Next version:
+  - [AI] sbtype=sb16pnp: the Sound Blaster 16 PnP, a Sound Blaster 16 with DSP
+    version 4.13 and, with ISA Plug & Play, CTL0024 "Creative SB16 PnP" with
+    Audio (CTL0031) and Game (CTL7001).
   - [AI] sbtype=awe64gold: as awe64, with ISA Plug & Play the AWE64 Gold's IDs:
     CTL009E "Creative SB AWE64 Gold PnP" with Audio (CTL0044), WaveTable
     (CTL0023) and Game (CTL7005). [emu8k] memsize accepts 4096 (the Gold's
