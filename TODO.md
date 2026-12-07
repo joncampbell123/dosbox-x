@@ -583,11 +583,37 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 
 User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
-- Emulate the Ensoniq AudioPCI (ES1370, and later the ES1371/ES1373
-  "AudioPCI 97") as a PCI sound card: PCI configuration space, the bus
-  master DMA playback/record channels, the codec mixer (ES1370: AK4531;
-  ES1371/ES1373: AC'97 with sample rate converter), the UART (MIDI) and
-  the interrupt.
+- Stage 1 done (src/hardware/audiopci.cpp, [audiopci] type=es1370, test
+  src/tools/audiopci/apcitest.py): the ES1370's PCI configuration space
+  (1274h:5000h, class 040100h, subsystem 4942h/4C4Ch, I/O BAR0 at iobase,
+  INTA# straight to the configured IRQ in 3Ch), the control/status, UART,
+  memory page, codec write and serial interface registers, the frame
+  registers in the internal memory pages 0Ch/0Dh, DAC1 (WTSRSEL rate) and
+  DAC2 (1411200 / (PCLKDIV + 2) Hz) bus master playback in 8/16 bit
+  mono/stereo with loop/stop mode, pause, sample counters and interrupts,
+  the ADC recording silence at the DAC2 rate, and MIDI out. Open:
+  - The legacy block (18h-1Fh): event capture of the Sound Blaster, AdLib,
+    Soundscape base, codec, PIC and DMA controller ports with IRQ or SERR#
+    (NMI), the captured address/event/direction in the status word, FIRQ.
+    The ES1370 document does not describe it; 18h is kept as the ES1371
+    document describes it, without capturing. Ensoniq's DOS TSR (APINIT/
+    AUDIOPCI.BIN, with EMM386) needs this to provide Sound Blaster/OPL/MPU
+    compatibility; disassemble AUDIOPCI.BIN to see what it relies on.
+  - The AK4531 codec registers are stored but its mixer (master, voice,
+    FM, CD, line, mic volumes and mutes, record source) is not applied.
+    The AK4531 datasheet is not in ~/doc/ensonigaudiopci.
+  - MIDI in (UART receive, RXRDY/RXINT, the UART FIFO pages 0Eh/0Fh),
+    the joystick enable, XCTL0/XCTL1, MPEG/I2S input (M_CB, M_SBB),
+    DAC_SYNC, P2_ST_INC/P2_END_INC, the CCB (PCI abort) interrupt, the 64
+    byte cache prefetch timing (samples are read when the mixer needs
+    them), CSTAT/CBUSY/CWRIP (never busy), and save states.
+  - The interrupt is raised as the mixer produces samples (about 1 ms
+    granularity), not per sample.
+  - A PCI interrupt router ($PIR table, PIIX PIRQ registers) instead of the
+    fixed IRQ.
+  - Try Ensoniq's Windows 95 driver (es1370.iso) and the DOS drivers.
+  - ES1371/ES1373 (AC'97, sample rate converter, the legacy register as
+    documented).
 - It is not a Sound Blaster card and must not become one of the sbtype
   options. Its Sound Blaster, OPL-FM and MPU-401 compatibility under DOS is
   done by Ensoniq's TSR: the chip's legacy subsystem traps accesses to the
