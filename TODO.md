@@ -724,7 +724,22 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   real SBOS is that quiet (LOADSBOS -vf sets the FM volume). The CONFIG.WL6
   in ~/emu has all sound off (offsets 1CEh-1D3h: sound, music, digitized
   mode); the test copy set them.
-- Not checked: other programs under SBOS, recording. The WSS CD
+- Recording under SBOS works since 1cf9d4ea0 (GF1 sampling emulated,
+  [gus] "recording source"). SBOS records through the GF1 ADC: DSP 24h
+  ends in 49h=A1h (start, IRQ, MSB invert) with 48h from the time
+  constant, capped at B3h (about 13 kHz, the DSP 1.xx recording limit;
+  48h=2Dh = 13136 Hz). Direct ADC (20h) uses 48h=0Ch and 49h=81h with a
+  one byte DMA. Tested with TEST.EXE (DSP 1.xx, Record): the 1 kHz tone
+  comes back at 999.8 Hz relative to 13136 Hz, silence is all 80h. DSP 4.xx
+  record commands (41h, CEh) are not emulated by SBOS. TEST.EXE's
+  open_wav_unique_name() in hw/sndsb/test.c leaves its loop on the first
+  Record press after start-up without opening a file (the break after
+  *p = '0'); a second press records.
+- Not checked: GUS MAX recording through the CS4231, save states while
+  sampling (the sampling PIC event is not saved, like the DRAM DMA event),
+  SBOS 1.xx playback speed in real time (TEST.EXE showed 1.39 s played
+  after about 4 s of host time in a headless run; not measured).
+- Not checked: other programs under SBOS. The WSS CD
   audio level is right after c3f1c4460 and 7a81f2467 (AUX1 08h = unity,
   1.5 dB steps, tested with a CD image and an MSCDEX play program).
 - MEGA-EM 2.07 (C:\ULTRASND\MEGAEM.EXE, needs an EMS manager) does not
