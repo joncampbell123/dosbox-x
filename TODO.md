@@ -481,8 +481,12 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       writes X[09h] and reads it back through the mailbox, plays 16-bit stereo DMA through the program and
       reads its VU min/max: all exact. The two-step read needs vector 5 on each host read of register 80h
       (sblaster.cpp CSP_MailRead; inferred: vector 4 acks with the command byte and leaves the value in
-      E[1FEh], vector 5 sends it). Still to test: recording (no Windows test program yet; st18test covers it
-      on the core), stereo ADPCM, A-law/mu-law and IMA through the driver, QSound, 8-bit DMA (how the CSP
+      E[1FEh], vector 5 sends it). Recording: the Windows 95 SB16 driver offers no CSP recording (waveInOpen
+      returns WAVERR_BADFORMAT for Creative ADPCM and mu-law, with no CSP traffic), and no Creative DOS
+      recording tool is in the corpus (DRV\CSP.SYS + CTWDSK.DRV would need a client). csptest -rec
+      WI0200.CSP records 2 s of 16-bit mono DMA through the program: with recording source=1khz tone all
+      22048 codes match st18test.ref_encode of the generated input (which is 500 Hz: gen_1khz_tone uses
+      sin(pi*1000*n/rate), a pre-existing bug). Still to test: stereo ADPCM, A-law/mu-law and IMA through the driver, QSound, 8-bit DMA (how the CSP
       sees 8-bit DMA data is a guess: two bytes per word), and a program loaded through registers 82h/83h
       instead of 01h.
   C6. Homebrew tools (2026-12-06): src/tools/csp/st18asm.py assembles st18dis.py's syntax (plus labels,
