@@ -8,6 +8,7 @@
 #include "../kiosk_frontend.h"
 #include "../kiosk_host.h"
 #include "../../dos/drives.h"
+#include "../emu_bridge/kiosk_media_bridge.h"
 #include "bios_disk.h"
 #include "ide.h"
 #include "logging.h"
@@ -949,7 +950,7 @@ void KioskUsbBridge::EjectActiveDrivesUnderMount(const std::string& mount_path) 
     const std::string mount_emu_path = KioskHost::GetEmulatorPath(mount_path);
     for (size_t i = 0; i < sizeof(kSwappableDrives) / sizeof(kSwappableDrives[0]); ++i) {
         const int drv = kSwappableDrives[i];
-        const std::string active = DriveManager::GetKioskActiveDiskPath(drv);
+        const std::string active = KioskMediaBridge::GetActiveDiskPath(drv);
         if (active.empty() || !PathStartsWithMount(active, mount_emu_path)) continue;
         if (drv == 1 && !dispatch_path.empty() && KioskHost::PathIsWithin(active, dispatch_path)) {
             continue; // The B: dispatch floppy is reserved for the session (its dir may be removable)
@@ -957,7 +958,7 @@ void KioskUsbBridge::EjectActiveDrivesUnderMount(const std::string& mount_path) 
         if (drv >= 2) {
             uint8_t sk = 0, asc = 0, ascq = 0;
             int load_mode = 0;
-            if (Kiosk_IDE_GetATAPISense(static_cast<unsigned char>(drv), sk, asc, ascq, load_mode) &&
+            if (KioskMediaBridge::GetATAPISense(static_cast<unsigned char>(drv), sk, asc, ascq, load_mode) &&
                 load_mode == 0 /* LOAD_NO_DISC */) {
                 continue; // Already ejected
             }
@@ -966,7 +967,7 @@ void KioskUsbBridge::EjectActiveDrivesUnderMount(const std::string& mount_path) 
         }
         LOG_MSG("KIOSK USB: Ejecting Drive %c: backed by removed volume '%s'",
                 static_cast<char>('A' + drv), mount_path.c_str());
-        DriveManager::EjectDriveMedia(drv, /*is_cdrom=*/drv >= 2);
+        KioskMediaBridge::EjectDriveMedia(drv, /*is_cdrom=*/drv >= 2);
     }
     m_change_revision.fetch_add(1);
 }

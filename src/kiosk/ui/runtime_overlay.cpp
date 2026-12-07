@@ -9,6 +9,7 @@
 #include "../kiosk_host.h"
 #include "../ingest/usb_bridge.h"
 #include "../../dos/drives.h"
+#include "../emu_bridge/kiosk_media_bridge.h"
 #include "bios_disk.h"
 #include "ide.h"
 #include "mixer.h"
@@ -206,7 +207,7 @@ void RuntimeOverlay::OnEnterOverlay() {
     for (int d = 0; d < 4; ++d) {
         const int drv_idx = check_drives[d];
         const std::string drv_letter(1, static_cast<char>('A' + drv_idx));
-        const std::vector<std::string> mounted_paths = DriveManager::GetKioskDrivePaths(drv_idx);
+        const std::vector<std::string> mounted_paths = KioskMediaBridge::GetDrivePaths(drv_idx);
 
         for (size_t p = 0; p < mounted_paths.size(); ++p) {
             const std::string& mpath = mounted_paths[p];
@@ -256,7 +257,7 @@ void RuntimeOverlay::RefreshDriveStatuses() {
     const bool is_b_dispatch_reserved =
         ctx.is_real_hdd_boot && !dispatch_path.empty();
 
-    bool include_drive_e = (DriveManager::GetKioskSlotCount(4) > 0);
+    bool include_drive_e = (KioskMediaBridge::GetSlotCount(4) > 0);
     for (size_t i = 0; i < m_session_caddy.size(); ++i) {
         if (m_session_caddy[i].binding.target_drive == "E") {
             include_drive_e = true;
@@ -279,14 +280,14 @@ void RuntimeOverlay::RefreshDriveStatuses() {
         st.drive_letter = std::string(1, static_cast<char>('A' + drv));
         st.is_optical = (drv >= 2);
         st.is_dispatch_reserved = (drv == 1 && is_b_dispatch_reserved);
-        st.active_file_path = DriveManager::GetKioskActiveDiskPath(drv);
-        st.current_slot_index = DriveManager::GetKioskCurrentSlot(drv);
-        st.total_slots = DriveManager::GetKioskSlotCount(drv);
+        st.active_file_path = KioskMediaBridge::GetActiveDiskPath(drv);
+        st.current_slot_index = KioskMediaBridge::GetCurrentSlot(drv);
+        st.total_slots = KioskMediaBridge::GetSlotCount(drv);
 
         if (st.is_optical) {
             uint8_t sk = 0, asc = 0, ascq = 0;
             int load_mode = 0;
-            const bool has_atapi = Kiosk_IDE_GetATAPISense(static_cast<unsigned char>(drv), sk, asc, ascq, load_mode);
+            const bool has_atapi = KioskMediaBridge::GetATAPISense(static_cast<unsigned char>(drv), sk, asc, ascq, load_mode);
             const bool ejected = has_atapi && (load_mode == 0 /* LOAD_NO_DISC */);
             st.is_mounted = !st.active_file_path.empty() && !ejected;
             st.is_write_protected = true;
@@ -349,7 +350,7 @@ bool RuntimeOverlay::PerformHotSwap(
 
     // DOSBox-X opens the image itself: hand it a path its file code can open
     const std::string emu_path = KioskHost::GetEmulatorPath(host_path);
-    if (!DriveManager::AppendAndSwapDisk(drive_idx, emu_path, is_cdrom, final_wp)) {
+    if (!KioskMediaBridge::AppendAndSwapDisk(drive_idx, emu_path, is_cdrom, final_wp)) {
         m_status_message = "Failed to mount '" + BasenameFromPath(host_path) + "' into Drive " + drv_letter + ":.";
         return false;
     }
@@ -411,7 +412,7 @@ bool RuntimeOverlay::EjectDrive(const std::string& target_drive) {
     }
 
     const bool is_cdrom = (drive_idx >= 2);
-    if (!DriveManager::EjectDriveMedia(drive_idx, is_cdrom)) {
+    if (!KioskMediaBridge::EjectDriveMedia(drive_idx, is_cdrom)) {
         return false;
     }
 
@@ -434,13 +435,13 @@ bool RuntimeOverlay::ToggleDriveWriteProtect(const std::string& target_drive) {
     }
 
     const bool new_wp = !FDC_IsWriteProtected(drive_idx);
-    if (!DriveManager::SetKioskFloppyWriteProtect(drive_idx, new_wp)) {
+    if (!KioskMediaBridge::SetFloppyWriteProtect(drive_idx, new_wp)) {
         RefreshDriveStatuses();
         m_status_message = "Drive " + drv_letter + ": Host image is read-only; Write Protection remains ENABLED.";
         return false;
     }
 
-    const std::string active_path = DriveManager::GetKioskActiveDiskPath(drive_idx);
+    const std::string active_path = KioskMediaBridge::GetActiveDiskPath(drive_idx);
     for (size_t i = 0; i < m_session_caddy.size(); ++i) {
         if (PathsMatchNormalized(m_session_caddy[i].emulator_path, active_path)) {
             m_session_caddy[i].media.is_write_protected = new_wp;

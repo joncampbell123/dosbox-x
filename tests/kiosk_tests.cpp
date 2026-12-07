@@ -37,6 +37,7 @@
 #include <mutex>
 #include <stdexcept>
 #include "../src/dos/drives.h"
+#include "emu_bridge/kiosk_media_bridge.h"
 #include "bios_disk.h"
 #include "ide.h"
 #include "pic.h"
@@ -2273,8 +2274,8 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(diskb_path, 1440u * 1024u, "DISK_BEE"));
 
     // Mount initial floppies in Drive A: (0) and Drive B: (1)
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk1_path), false, false));
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(1, KioskHost::GetEmulatorPath(diskb_path), false, false));
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk1_path), false, false));
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(1, KioskHost::GetEmulatorPath(diskb_path), false, false));
 
     // Close door after initial mount by advancing 110ms
     AdvanceEmulatedPicTimeMs(110);
@@ -2288,9 +2289,9 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
     EXPECT_EQ(0u, FDC_DebugReadDIR(1) & 0x80u);
 
     // Hot-swap Disk 2 into Drive A: with write_protected = true
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk2_path), false, true));
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk2_path), false, true));
     ASSERT_NE(nullptr, imageDiskList[0]);
-    EXPECT_EQ(KioskHost::GetEmulatorPath(disk2_path), DriveManager::GetKioskActiveDiskPath(0));
+    EXPECT_EQ(KioskHost::GetEmulatorPath(disk2_path), KioskMediaBridge::GetActiveDiskPath(0));
 
     // Verify 100ms virtual door-open state & 0x3F7 bit 7 (0x80 DSKCHG) high on Drive A:,
     // while Drive B: remains untouched!
@@ -2315,8 +2316,9 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
     EXPECT_NE(0u, FDC_DebugReadDIR(0) & 0x80u);
 
     // Clean up test floppy mounts
-    DriveManager::EjectDriveMedia(0, false);
-    DriveManager::EjectDriveMedia(1, false);
+    KioskMediaBridge::EjectDriveMedia(0, false);
+    KioskMediaBridge::EjectDriveMedia(1, false);
+    KioskMediaBridge::DiscardEjectedMedia();
     for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
         if (diskSwap[i] != NULL) {
             diskSwap[i]->Release();
@@ -2331,10 +2333,10 @@ TEST(KioskRuntimeSwapTest, FloppyHotSwapTogglesFdc0x3F7DskChgAndHoldsDoorOpen100
 TEST(KioskRuntimeSwapTest, AtapiCdRomHotSwapTriggersUnitAttentionAsc28) {
     KioskTestModeGuard kiosk_mode(true); // The kiosk ATAPI behaviour runs only in kiosk mode
     // 1. Immediate transition (0.0ms) -> LOAD_DISC_READIED with SK=0x06 (UNIT ATTENTION), ASC=0x28, ASCQ=0x00
-    ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3 /* Drive D: */, 0.0));
+    ASSERT_TRUE(KioskMediaBridge::NotifyATAPIMediaChange(3 /* Drive D: */, 0.0));
     uint8_t sk = 0, asc = 0, ascq = 0;
     int loading_mode = -1;
-    ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+    ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
     EXPECT_EQ(0x06u, sk);
     EXPECT_EQ(0x28u, asc);
     EXPECT_EQ(0x00u, ascq);
@@ -2343,19 +2345,19 @@ TEST(KioskRuntimeSwapTest, AtapiCdRomHotSwapTriggersUnitAttentionAsc28) {
     //    t=0ms:    LOAD_INSERT_CD (SK=0x02 NOT READY, ASC=0x3A MEDIUM NOT PRESENT)
     //    t=130ms:  LOAD_DISC_LOADING (SK=0x02 NOT READY, ASC=0x04, ASCQ=0x01 BECOMING READY)
     //    t=260ms:  LOAD_DISC_READIED (SK=0x06 UNIT ATTENTION, ASC=0x28, ASCQ=0x00 MEDIUM MAY HAVE CHANGED)
-    ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3 /* Drive D: */, 250.0));
-    ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+    ASSERT_TRUE(KioskMediaBridge::NotifyATAPIMediaChange(3 /* Drive D: */, 250.0));
+    ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
     EXPECT_EQ(0x02u, sk);
     EXPECT_EQ(0x3Au, asc);
 
     AdvanceEmulatedPicTimeMs(135);
-    ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+    ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
     EXPECT_EQ(0x02u, sk);
     EXPECT_EQ(0x04u, asc);
     EXPECT_EQ(0x01u, ascq);
 
     AdvanceEmulatedPicTimeMs(135);
-    ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+    ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
     EXPECT_EQ(0x06u, sk);
     EXPECT_EQ(0x28u, asc);
     EXPECT_EQ(0x00u, ascq);
@@ -2450,14 +2452,15 @@ TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
 
     // Perform hot-swap of Caddy Slot 1 (Disk 2, write-protected)
     ASSERT_TRUE(ovl.PerformHotSwapCaddySlot(1));
-    EXPECT_EQ(KioskHost::GetEmulatorPath(disk2_path), DriveManager::GetKioskActiveDiskPath(0));
+    EXPECT_EQ(KioskHost::GetEmulatorPath(disk2_path), KioskMediaBridge::GetActiveDiskPath(0));
     EXPECT_TRUE(FDC_IsWriteProtected(0));
 
     // Resume emulation
     km.ResumeEmulation();
     EXPECT_EQ(KioskState::STATE_EMULATION_RUNNING, km.GetState());
 
-    DriveManager::EjectDriveMedia(0, false);
+    KioskMediaBridge::EjectDriveMedia(0, false);
+    KioskMediaBridge::DiscardEjectedMedia();
     for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
         if (diskSwap[i] != NULL) {
             diskSwap[i]->Release();
@@ -2522,28 +2525,29 @@ TEST(KioskRuntimeSwapTest, LogicalWriteProtectDecoupledFromHostReadOnly) {
     ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk_path, 1440u * 1024u, "WP_TEST"));
 
     // Mount writable host image initially with logical write protection enabled
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk_path), false, /*write_protected=*/true));
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(disk_path), false, /*write_protected=*/true));
     ASSERT_NE(nullptr, imageDiskList[0]);
     EXPECT_TRUE(FDC_IsWriteProtected(0));
     EXPECT_TRUE(imageDiskList[0]->kiosk_write_protected);
     EXPECT_FALSE(imageDiskList[0]->kiosk_host_readonly);
 
     // Logical WP can be disabled because host stream is writable
-    EXPECT_TRUE(DriveManager::SetKioskFloppyWriteProtect(0, false));
+    EXPECT_TRUE(KioskMediaBridge::SetFloppyWriteProtect(0, false));
     EXPECT_FALSE(FDC_IsWriteProtected(0));
     EXPECT_FALSE(imageDiskList[0]->kiosk_write_protected);
 
     // Simulate a physically read-only host file: unlocking WP must fail and retain protection
     imageDiskList[0]->kiosk_host_readonly = true;
-    EXPECT_TRUE(DriveManager::SetKioskFloppyWriteProtect(0, true));
-    EXPECT_FALSE(DriveManager::SetKioskFloppyWriteProtect(0, false));
+    EXPECT_TRUE(KioskMediaBridge::SetFloppyWriteProtect(0, true));
+    EXPECT_FALSE(KioskMediaBridge::SetFloppyWriteProtect(0, false));
     EXPECT_TRUE(FDC_IsWriteProtected(0));
     EXPECT_TRUE(imageDiskList[0]->kiosk_write_protected);
 
     // Eject and verify active path clears while ejected
-    EXPECT_TRUE(DriveManager::EjectDriveMedia(0, false));
-    EXPECT_TRUE(DriveManager::GetKioskActiveDiskPath(0).empty());
+    EXPECT_TRUE(KioskMediaBridge::EjectDriveMedia(0, false));
+    EXPECT_TRUE(KioskMediaBridge::GetActiveDiskPath(0).empty());
 
+    KioskMediaBridge::DiscardEjectedMedia();
     for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
         if (diskSwap[i] != NULL) {
             diskSwap[i]->Release();
@@ -2553,18 +2557,202 @@ TEST(KioskRuntimeSwapTest, LogicalWriteProtectDecoupledFromHostReadOnly) {
     KioskTestRemove(disk_path.c_str());
 }
 
+// The overlay hotkey only posts a request; Normal_Loop opens the overlay at its next slice
+// boundary (Kiosk_ServiceSliceBoundary), never from a nested GFX_Events caller such as the
+// debugger. An abort chosen in the overlay unwinds at that same boundary.
+namespace {
+int g_overlay_runs = 0;
+bool g_overlay_aborts = false;
+void KioskTestOverlayRunner() {
+    ++g_overlay_runs;
+    if (g_overlay_aborts) Kiosk_PostGuestShutdown(KioskShutdownReason::USER_OVERLAY_ABORT);
+}
+}
+
+TEST(KioskSliceBoundaryTest, OverlayRequestRunsOnceAtTheBoundary) {
+    Kiosk_ClearRuntimeOverlayRequest();
+    Kiosk_ClearPendingGuestShutdown();
+    Kiosk_SetRuntimeOverlayRunner(&KioskTestOverlayRunner);
+    g_overlay_runs = 0;
+    g_overlay_aborts = false;
+
+    Kiosk_ServiceSliceBoundary(); // Nothing requested
+    EXPECT_EQ(0, g_overlay_runs);
+
+    Kiosk_RequestRuntimeOverlay();
+    Kiosk_RequestRuntimeOverlay(); // A second press before the boundary is the same request
+    EXPECT_EQ(0, g_overlay_runs);  // Posting never runs it inline
+    Kiosk_ServiceSliceBoundary();
+    EXPECT_EQ(1, g_overlay_runs);
+    Kiosk_ServiceSliceBoundary();
+    EXPECT_EQ(1, g_overlay_runs);
+
+    // Quit to the menu from the overlay: the session unwinds right after it closes
+    g_overlay_aborts = true;
+    Kiosk_RequestRuntimeOverlay();
+    bool unwound = false;
+    try {
+        Kiosk_ServiceSliceBoundary();
+    } catch (const KioskGuestShutdownException& e) {
+        unwound = (e.reason == KioskShutdownReason::USER_OVERLAY_ABORT);
+    }
+    EXPECT_TRUE(unwound);
+    EXPECT_EQ(2, g_overlay_runs);
+    EXPECT_EQ(KioskShutdownReason::NONE, Kiosk_GetPendingGuestShutdown());
+
+    Kiosk_SetRuntimeOverlayRunner(nullptr);
+    Kiosk_RequestRuntimeOverlay();
+    Kiosk_ServiceSliceBoundary(); // No runner (headless): the request is dropped
+    EXPECT_EQ(2, g_overlay_runs);
+}
+
+void swapInNextDisk(bool pressed); // Upstream's "swap disk" mapper action (bios_disk.cpp)
+
+// An ejected floppy must stay out: upstream's disk-swap action (and IMGMOUNT's InitializeDrive)
+// walks the DriveManager chain and the swap list, so an eject that leaves the disk there lets
+// upstream put it back while the kiosk still reports the drive as empty.
+TEST(KioskMediaBridgeTest, EjectedFloppyStaysOutThroughUpstreamSwap) {
+    KioskTestModeGuard kiosk_mode(true);
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
+    const std::string disk1_path = base + "_shelf_disk1.img";
+    const std::string disk2_path = base + "_shelf_disk2.img";
+    ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk1_path, 1440u * 1024u, "SHELF_ONE"));
+    ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk2_path, 1440u * 1024u, "SHELF_TWO"));
+    const std::string emu1 = KioskHost::GetEmulatorPath(disk1_path);
+    const std::string emu2 = KioskHost::GetEmulatorPath(disk2_path);
+
+    // Two disks through A:, so upstream's swap has somewhere to go
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, emu1, false, false));
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, emu2, false, false));
+    ASSERT_EQ(emu2, KioskMediaBridge::GetActiveDiskPath(0));
+    const int slots_before = KioskMediaBridge::GetSlotCount(0);
+
+    ASSERT_TRUE(KioskMediaBridge::EjectDriveMedia(0, false));
+    EXPECT_EQ(nullptr, imageDiskList[0]);
+    EXPECT_EQ(nullptr, Drives[0]);
+
+    // Upstream's swap action must find nothing to put back on A:
+    swapInNextDisk(true);
+    EXPECT_EQ(nullptr, imageDiskList[0]);
+    EXPECT_EQ(nullptr, Drives[0]);
+    EXPECT_TRUE(KioskMediaBridge::GetActiveDiskPath(0).empty());
+    // The overlay's caddy still lists both images
+    EXPECT_EQ(slots_before, KioskMediaBridge::GetSlotCount(0));
+    EXPECT_EQ(2u, KioskMediaBridge::GetDrivePaths(0).size());
+
+    // Re-inserting an ejected image reuses it
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, emu1, false, false));
+    EXPECT_EQ(emu1, KioskMediaBridge::GetActiveDiskPath(0));
+    EXPECT_NE(nullptr, imageDiskList[0]);
+
+    KioskMediaBridge::EjectDriveMedia(0, false);
+    KioskMediaBridge::DiscardEjectedMedia();
+    for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
+        if (diskSwap[i] != NULL) {
+            diskSwap[i]->Release();
+            diskSwap[i] = NULL;
+        }
+    }
+    KioskTestRemove(disk1_path.c_str());
+    KioskTestRemove(disk2_path.c_str());
+}
+
+// After BOOT (DOS kernel disabled) an IMGMOUNTed A: stays in DriveManager's chain and in
+// Drives[]. Ejecting it must not leave Drives[] pointing at the shelved disk: a guest reboot runs
+// DriveManager::UnmountDrive on every live Drives[] entry, which frees an unmanaged drive.
+TEST(KioskMediaBridgeTest, ShelvedChainDiskIsNotLeftLiveAfterGuestBoot) {
+    KioskTestModeGuard kiosk_mode(true);
+    struct KernelDisabledGuard {
+        bool saved = dos_kernel_disabled;
+        KernelDisabledGuard() { dos_kernel_disabled = true; } // As after BOOT
+        ~KernelDisabledGuard() { dos_kernel_disabled = saved; }
+    } booted;
+    const std::string disk_path = KioskHost::GetSessionDispatchImagePath() + "_shelf_chain.img";
+    ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk_path, 1440u * 1024u, "SHELF_CHN"));
+    const std::string emu = KioskHost::GetEmulatorPath(disk_path);
+
+    std::vector<std::string> opts;
+    fatDrive* fd = new fatDrive(emu.c_str(), 0, 0, 0, 0, opts);
+    ASSERT_TRUE(fd->created_successfully);
+    DriveManager::AppendDisk(0, fd); // What IMGMOUNT A: did before BOOT
+    Drives[0] = fd;
+    imageDiskList[0] = fd->loadedDisk;
+    imageDiskList[0]->Addref();
+    ASSERT_EQ(1, DriveManager::GetDisksSize(0));
+
+    ASSERT_TRUE(KioskMediaBridge::EjectDriveMedia(0, false));
+    EXPECT_EQ(0, DriveManager::GetDisksSize(0)); // Shelved: upstream's swap can't reach it
+    EXPECT_EQ(nullptr, Drives[0]);               // ...and nothing live points at it
+    EXPECT_EQ(1, KioskMediaBridge::GetSlotCount(0));
+    EXPECT_EQ(1u, KioskMediaBridge::GetDrivePaths(0).size());
+
+    // A guest reboot drops the previous boot's ejected media
+    if (Drives[0] != NULL) Drives[0] = NULL; // (would have been freed by the reboot's UnmountDrive)
+    KioskMediaBridge::DiscardEjectedMedia();
+    EXPECT_EQ(0, KioskMediaBridge::GetSlotCount(0));
+    EXPECT_TRUE(KioskMediaBridge::GetDrivePaths(0).empty());
+    KioskTestRemove(disk_path.c_str());
+}
+
+// Integrated DOS: an IMGMOUNTed A: plus a kiosk hot-swap make a two-disk DriveManager chain. The
+// eject shelves the chain, upstream's swap action finds nothing, and re-inserting the first image
+// brings the chain back and cycles to it.
+TEST(KioskMediaBridgeTest, IntegratedDosChainIsShelvedAndRestoredOnReinsert) {
+    KioskTestModeGuard kiosk_mode(true);
+    ASSERT_FALSE(dos_kernel_disabled); // The test machine runs the integrated DOS kernel
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
+    const std::string disk1_path = base + "_chain_disk1.img";
+    const std::string disk2_path = base + "_chain_disk2.img";
+    ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk1_path, 1440u * 1024u, "CHAIN_ONE"));
+    ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk2_path, 1440u * 1024u, "CHAIN_TWO"));
+    const std::string emu1 = KioskHost::GetEmulatorPath(disk1_path);
+    const std::string emu2 = KioskHost::GetEmulatorPath(disk2_path);
+
+    std::vector<std::string> opts;
+    fatDrive* fd = new fatDrive(emu1.c_str(), 0, 0, 0, 0, opts); // What IMGMOUNT A: does
+    ASSERT_TRUE(fd->created_successfully);
+    DriveManager::AppendDisk(0, fd);
+    DriveManager::InitializeDrive(0);
+    ASSERT_EQ(fd, Drives[0]);
+
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, emu2, false, false)); // Joins the chain
+    ASSERT_EQ(2, DriveManager::GetDisksSize(0));
+    EXPECT_EQ(1, KioskMediaBridge::GetCurrentSlot(0));
+    EXPECT_EQ(emu2, KioskMediaBridge::GetActiveDiskPath(0));
+
+    ASSERT_TRUE(KioskMediaBridge::EjectDriveMedia(0, false));
+    EXPECT_EQ(0, DriveManager::GetDisksSize(0));
+    EXPECT_EQ(nullptr, Drives[0]);
+    swapInNextDisk(true);
+    EXPECT_EQ(nullptr, Drives[0]);
+    EXPECT_EQ(nullptr, imageDiskList[0]);
+    EXPECT_EQ(2, KioskMediaBridge::GetSlotCount(0));
+    EXPECT_EQ(1, KioskMediaBridge::GetCurrentSlot(0));
+
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, emu1, false, false));
+    EXPECT_EQ(2, DriveManager::GetDisksSize(0));
+    EXPECT_EQ(0, KioskMediaBridge::GetCurrentSlot(0));
+    EXPECT_EQ(fd, Drives[0]);
+    EXPECT_EQ(emu1, KioskMediaBridge::GetActiveDiskPath(0));
+
+    KioskMediaBridge::EjectDriveMedia(0, false);
+    KioskMediaBridge::DiscardEjectedMedia();
+    KioskTestRemove(disk1_path.c_str());
+    KioskTestRemove(disk2_path.c_str());
+}
+
 TEST(KioskRuntimeSwapTest, AtapiReadOnlyLookupDoesNotMutateAssignedDriveIndex) {
-    ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3 /* Drive D: */, 0.0));
+    ASSERT_TRUE(KioskMediaBridge::NotifyATAPIMediaChange(3 /* Drive D: */, 0.0));
 
     uint8_t sk = 0, asc = 0, ascq = 0;
     int loading_mode = -1;
-    ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+    ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
 
     // Read-only sense lookup for unmounted Drive E: must return false without hijacking D:
-    EXPECT_FALSE(Kiosk_IDE_GetATAPISense(4 /* Drive E: */, sk, asc, ascq, loading_mode));
+    EXPECT_FALSE(KioskMediaBridge::GetATAPISense(4 /* Drive E: */, sk, asc, ascq, loading_mode));
 
     // Drive D: must remain intact and queryable
-    EXPECT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+    EXPECT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
 }
 
 // ============================================================================
@@ -5894,7 +6082,7 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     // happens on the main thread's next PollEventsNonBlocking().
     struct SwapCleanup {
         ~SwapCleanup() {
-            if (!DriveManager::GetKioskActiveDiskPath(0).empty()) DriveManager::EjectDriveMedia(0, false);
+            if (!KioskMediaBridge::GetActiveDiskPath(0).empty()) KioskMediaBridge::EjectDriveMedia(0, false);
             for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
                 if (diskSwap[i] != NULL) {
                     diskSwap[i]->Release();
@@ -5903,8 +6091,8 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
             }
         }
     } swap_cleanup;
-    ASSERT_TRUE(DriveManager::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(img_d0), false, false));
-    ASSERT_EQ(KioskHost::GetEmulatorPath(img_d0), DriveManager::GetKioskActiveDiskPath(0));
+    ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(img_d0), false, false));
+    ASSERT_EQ(KioskHost::GetEmulatorPath(img_d0), KioskMediaBridge::GetActiveDiskPath(0));
     std::vector<KioskNotice> notices;
     KioskNotices::TakeAll(notices); // Drop the mount notices
     const uint64_t rev_before_removal = bridge.GetChangeRevision();
@@ -5912,13 +6100,13 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     std::thread remover([&bridge, &usb_root, &removed]() { removed = bridge.OnVolumeRemoved(usb_root); });
     remover.join();
     ASSERT_TRUE(removed);
-    EXPECT_EQ(KioskHost::GetEmulatorPath(img_d0), DriveManager::GetKioskActiveDiskPath(0)); // Not ejected off-thread
+    EXPECT_EQ(KioskHost::GetEmulatorPath(img_d0), KioskMediaBridge::GetActiveDiskPath(0)); // Not ejected off-thread
     EXPECT_GT(bridge.GetChangeRevision(), rev_before_removal);
     // The eject itself must advance the revision again: an overlay that already saw the
     // removal's revision refreshes its drive list only on that second bump
     const uint64_t rev_before_eject = bridge.GetChangeRevision();
     bridge.PollEventsNonBlocking();
-    EXPECT_TRUE(DriveManager::GetKioskActiveDiskPath(0).empty());
+    EXPECT_TRUE(KioskMediaBridge::GetActiveDiskPath(0).empty());
     EXPECT_GT(bridge.GetChangeRevision(), rev_before_eject);
     ASSERT_TRUE(KioskNotices::TakeAll(notices));
     EXPECT_NE(std::string::npos, notices.back().message.find("RETRO_USB"));
@@ -9605,24 +9793,24 @@ TEST(KioskUpstreamGateTest, AtapiMediaChangeKeepsUpstreamSenseOutsideKioskMode) 
         // Outside kiosk mode the insertion and spin-up events leave the sense data alone,
         // as upstream does (the kiosk API call itself still sets NOT READY / NO MEDIUM)
         KioskTestModeGuard off(false);
-        ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3 /* Drive D: */, 250.0));
+        ASSERT_TRUE(KioskMediaBridge::NotifyATAPIMediaChange(3 /* Drive D: */, 250.0));
         AdvanceEmulatedPicTimeMs(135); // Past the insertion event (130 ms)
-        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
         EXPECT_EQ(0x02u, sk);
         EXPECT_EQ(0x3Au, asc) << "upstream keeps MEDIUM NOT PRESENT until a command asks";
         AdvanceEmulatedPicTimeMs(135); // Past spin-up complete
-        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
         EXPECT_EQ(0x02u, sk) << "no UNIT ATTENTION outside kiosk mode";
         EXPECT_EQ(0x3Au, asc);
     }
     {
         KioskTestModeGuard on(true);
-        ASSERT_TRUE(Kiosk_IDE_NotifyATAPIMediaChange(3, 250.0));
+        ASSERT_TRUE(KioskMediaBridge::NotifyATAPIMediaChange(3, 250.0));
         AdvanceEmulatedPicTimeMs(135);
-        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
         EXPECT_EQ(0x04u, asc); // BECOMING READY
         AdvanceEmulatedPicTimeMs(135);
-        ASSERT_TRUE(Kiosk_IDE_GetATAPISense(3, sk, asc, ascq, loading_mode));
+        ASSERT_TRUE(KioskMediaBridge::GetATAPISense(3, sk, asc, ascq, loading_mode));
         EXPECT_EQ(0x06u, sk); // UNIT ATTENTION
         EXPECT_EQ(0x28u, asc);
     }

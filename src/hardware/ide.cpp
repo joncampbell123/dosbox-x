@@ -3016,36 +3016,38 @@ bool IDE_CDROM_Eject(int index,bool slave) {
 }
 
 #if defined(C_KIOSK)
+/* Kiosk media bridge hooks: the device-level steps that need this file's IDE types. The policy
+ * (MSCDEX, the DOS drive, logging) lives in src/kiosk/emu_bridge/kiosk_media_bridge.cpp. */
 void IDE_Secondary_Init(Section *sec);
-static IDEATAPICDROMDevice* Kiosk_IDE_FindOrCreateATAPI(unsigned char drive_index, unsigned int& out_pk, bool create_if_missing) {
+static IDEATAPICDROMDevice* IDE_KioskDevice(const IDE_KioskATAPI& h) {
+	return (IDEATAPICDROMDevice*)h.dev;
+}
+
+bool IDE_KioskFindATAPI(unsigned char drive_index, bool create, IDE_KioskATAPI& out) {
 	for (unsigned int ide = 0; ide < MAX_IDE_CONTROLLERS; ++ide) {
 		IDEController* c = idecontroller[ide];
 		if (!c) continue;
 		for (unsigned int ms = 0; ms < 2; ++ms) {
 			IDEDevice* dev = c->device[ms];
-			if (dev && dev->type == IDE_TYPE_CDROM) {
-				IDEATAPICDROMDevice* atapi = (IDEATAPICDROMDevice*)dev;
-				if (atapi->drive_index == drive_index) {
-					out_pk = IDEEventPack(c->interface_index, ms).get();
-					return atapi;
-				}
+			if (dev && dev->type == IDE_TYPE_CDROM && ((IDEATAPICDROMDevice*)dev)->drive_index == drive_index) {
+				out.dev = dev;
+				out.pk = IDEEventPack(c->interface_index, ms).get();
+				return true;
 			}
 		}
 	}
-	if (!create_if_missing) return NULL;
+	if (!create) return false;
 
 	for (unsigned int ide = 0; ide < MAX_IDE_CONTROLLERS; ++ide) {
 		IDEController* c = idecontroller[ide];
 		if (!c) continue;
 		for (unsigned int ms = 0; ms < 2; ++ms) {
 			IDEDevice* dev = c->device[ms];
-			if (dev && dev->type == IDE_TYPE_CDROM) {
-				IDEATAPICDROMDevice* atapi = (IDEATAPICDROMDevice*)dev;
-				if (atapi->drive_index == 0xFFu) {
-					atapi->drive_index = drive_index;
-					out_pk = IDEEventPack(c->interface_index, ms).get();
-					return atapi;
-				}
+			if (dev && dev->type == IDE_TYPE_CDROM && ((IDEATAPICDROMDevice*)dev)->drive_index == 0xFFu) {
+				((IDEATAPICDROMDevice*)dev)->drive_index = drive_index;
+				out.dev = dev;
+				out.pk = IDEEventPack(c->interface_index, ms).get();
+				return true;
 			}
 		}
 	}
@@ -3058,10 +3060,10 @@ static IDEATAPICDROMDevice* Kiosk_IDE_FindOrCreateATAPI(unsigned char drive_inde
 			ctrl = idecontroller[1];
 		}
 	}
-	if (ctrl == NULL) return NULL;
+	if (ctrl == NULL) return false;
 
 	unsigned int slot = (ctrl->device[0] == NULL) ? 0u : ((ctrl->device[1] == NULL) ? 1u : 0u);
-	if (ctrl->device[slot] != NULL) return NULL;
+	if (ctrl->device[slot] != NULL) return false;
 
 	CDROM_Interface* cdrom = NULL;
 	bool has_mscdex = GetMSCDEXDrive(drive_index, &cdrom);
@@ -3074,41 +3076,27 @@ static IDEATAPICDROMDevice* Kiosk_IDE_FindOrCreateATAPI(unsigned char drive_inde
 	atapi->mscdex = has_mscdex;
 	if (cdrom != NULL) cdrom->Release();
 	ctrl->device[slot] = (IDEDevice*)atapi;
-	out_pk = IDEEventPack(ctrl->interface_index, slot).get();
-	return atapi;
+	out.dev = atapi;
+	out.pk = IDEEventPack(ctrl->interface_index, slot).get();
+	return true;
 }
 
-bool Kiosk_IDE_MountATAPIMedia(unsigned char drive_index, const char* host_path, double tray_delay_ms) {
-	unsigned int pk = 0;
-	IDEATAPICDROMDevice* atapi = Kiosk_IDE_FindOrCreateATAPI(drive_index, pk, true);
-	if (!atapi) return false;
+void IDE_KioskSetMedia(const IDE_KioskATAPI& h, CDROM_Interface* cdrom, bool mscdex) {
+	IDEATAPICDROMDevice* atapi = IDE_KioskDevice(h);
+	if (atapi->cdrom) atapi->cdrom->Release();
+	atapi->cdrom = cdrom;
+	atapi->mscdex = mscdex;
+}
 
-	CDROM_Interface* new_cdrom = NULL;
-	if (GetMSCDEXDrive(drive_index, &new_cdrom) && new_cdrom != NULL &&
-	    new_cdrom->class_id != CDROM_Interface::ID_FAKE) {
-		if (atapi->cdrom) atapi->cdrom->Release();
-		atapi->cdrom = new_cdrom;
-		atapi->mscdex = true;
-	} else {
-		if (new_cdrom != NULL) {
-			new_cdrom->Release();
-			new_cdrom = NULL;
-		}
-		if (host_path != NULL && *host_path != '\0') {
-			if (CDROM_AllocateInterface(host_path, -1, 0xFFFF, &new_cdrom) == 0 && new_cdrom != NULL) {
-				if (atapi->cdrom) atapi->cdrom->Release();
-				atapi->cdrom = new_cdrom;
-				atapi->mscdex = false;
-			} else {
-				return false;
-			}
-		}
-	}
+static void IDE_KioskCancelTrayEvents(const IDE_KioskATAPI& h) {
+	PIC_RemoveSpecificEvents(IDE_ATAPI_SpinDown, h.pk);
+	PIC_RemoveSpecificEvents(IDE_ATAPI_SpinUpComplete, h.pk);
+	PIC_RemoveSpecificEvents(IDE_ATAPI_CDInsertion, h.pk);
+}
 
-	PIC_RemoveSpecificEvents(IDE_ATAPI_SpinDown, pk);
-	PIC_RemoveSpecificEvents(IDE_ATAPI_SpinUpComplete, pk);
-	PIC_RemoveSpecificEvents(IDE_ATAPI_CDInsertion, pk);
-
+void IDE_KioskStartTray(const IDE_KioskATAPI& h, double tray_delay_ms) {
+	IDEATAPICDROMDevice* atapi = IDE_KioskDevice(h);
+	IDE_KioskCancelTrayEvents(h);
 	atapi->has_changed = true;
 	if (tray_delay_ms <= 0.0) {
 		atapi->loading_mode = LOAD_DISC_READIED;
@@ -3118,97 +3106,28 @@ bool Kiosk_IDE_MountATAPIMedia(unsigned char drive_index, const char* host_path,
 		atapi->set_sense(/*SK=*/0x02, /*ASC=*/0x3A, /*ASCQ=*/0x00);
 		atapi->cd_insertion_time = tray_delay_ms * 0.5;
 		atapi->spinup_time = tray_delay_ms * 0.5;
-		PIC_AddEvent(IDE_ATAPI_CDInsertion, (float)atapi->cd_insertion_time, pk);
+		PIC_AddEvent(IDE_ATAPI_CDInsertion, (float)atapi->cd_insertion_time, h.pk);
 	}
-	LOG_MSG("KIOSK IDE: Mounted ATAPI media '%s' on Drive %c: (delay=%.1fms)",
-		host_path ? host_path : "", 'A' + drive_index, tray_delay_ms);
-	return true;
 }
 
-bool Kiosk_IDE_NotifyATAPIMediaChange(unsigned char drive_index, double tray_delay_ms) {
-	unsigned int pk = 0;
-	IDEATAPICDROMDevice* atapi = Kiosk_IDE_FindOrCreateATAPI(drive_index, pk, true);
-	if (!atapi) return false;
-
-	CDROM_Interface* cdrom = NULL;
-	if (GetMSCDEXDrive(drive_index, &cdrom) && cdrom != NULL) {
+void IDE_KioskRemoveMedia(const IDE_KioskATAPI& h, CDROM_Interface* empty_cdrom) {
+	IDEATAPICDROMDevice* atapi = IDE_KioskDevice(h);
+	IDE_KioskCancelTrayEvents(h);
+	if (empty_cdrom != NULL) {
 		if (atapi->cdrom) atapi->cdrom->Release();
-		atapi->cdrom = cdrom; /* GetMSCDEXDrive already called Addref() */
-		atapi->mscdex = true;
+		atapi->cdrom = empty_cdrom;
 	}
-
-	PIC_RemoveSpecificEvents(IDE_ATAPI_SpinDown, pk);
-	PIC_RemoveSpecificEvents(IDE_ATAPI_SpinUpComplete, pk);
-	PIC_RemoveSpecificEvents(IDE_ATAPI_CDInsertion, pk);
-
+	atapi->loading_mode = LOAD_NO_DISC;
 	atapi->has_changed = true;
-	if (tray_delay_ms <= 0.0) {
-		atapi->loading_mode = LOAD_DISC_READIED;
-		atapi->set_sense(/*SK=*/0x06, /*ASC=*/0x28, /*ASCQ=*/0x00);
-	} else {
-		atapi->loading_mode = LOAD_INSERT_CD;
-		atapi->set_sense(/*SK=*/0x02, /*ASC=*/0x3A, /*ASCQ=*/0x00);
-		atapi->cd_insertion_time = tray_delay_ms * 0.5;
-		atapi->spinup_time = tray_delay_ms * 0.5;
-		PIC_AddEvent(IDE_ATAPI_CDInsertion, (float)atapi->cd_insertion_time, pk);
-	}
-	LOG_MSG("KIOSK IDE: Scheduled ATAPI media change on Drive %c: (delay=%.1fms)", 'A' + drive_index, tray_delay_ms);
-	return true;
+	atapi->set_sense(/*SK=*/0x02, /*ASC=*/0x3A, /*ASCQ=*/0x00);
 }
 
-extern bool MSCDEX_HasDrive(char driveLetter);
-extern uint8_t MSCDEX_GetSubUnit(char driveLetter);
-extern void MSCDEX_ReplaceDrive(CDROM_Interface* cdrom, uint8_t subUnit);
-extern void Kiosk_DOS_SyncEjectedCDROM(unsigned char drive_index);
-
-bool Kiosk_IDE_EjectATAPIMedia(unsigned char drive_index) {
-	unsigned int pk = 0;
-	IDEATAPICDROMDevice* atapi = Kiosk_IDE_FindOrCreateATAPI(drive_index, pk, false);
-	const char drv_letter = (char)('A' + drive_index);
-	const bool has_mscdex = MSCDEX_HasDrive(drv_letter);
-	if (!atapi && !has_mscdex) return false;
-
-	CDROM_Interface* empty_cd = NULL;
-	const bool got_empty = (!CDROM_AllocateInterface("empty", true, 0xFFFF, &empty_cd) && empty_cd != NULL);
-
-	if (atapi) {
-		PIC_RemoveSpecificEvents(IDE_ATAPI_SpinDown, pk);
-		PIC_RemoveSpecificEvents(IDE_ATAPI_SpinUpComplete, pk);
-		PIC_RemoveSpecificEvents(IDE_ATAPI_CDInsertion, pk);
-
-		if (got_empty) {
-			if (atapi->cdrom) atapi->cdrom->Release();
-			atapi->cdrom = empty_cd;
-		}
-		atapi->loading_mode = LOAD_NO_DISC;
-		atapi->has_changed = true;
-		atapi->set_sense(/*SK=*/0x02, /*ASC=*/0x3A, /*ASCQ=*/0x00);
-	}
-
-	if (has_mscdex && got_empty) {
-		const uint8_t subUnit = MSCDEX_GetSubUnit(drv_letter);
-		MSCDEX_ReplaceDrive(empty_cd, subUnit);
-		Kiosk_DOS_SyncEjectedCDROM(drive_index);
-		if (!atapi) {
-			empty_cd->Release();
-		}
-	} else if (!atapi && got_empty) {
-		empty_cd->Release();
-	}
-
-	LOG_MSG("KIOSK IDE: Ejected ATAPI CD-ROM media on Drive %c:", drv_letter);
-	return true;
-}
-
-bool Kiosk_IDE_GetATAPISense(unsigned char drive_index, uint8_t& out_sk, uint8_t& out_asc, uint8_t& out_ascq, int& out_loading_mode) {
-	unsigned int pk = 0;
-	IDEATAPICDROMDevice* atapi = Kiosk_IDE_FindOrCreateATAPI(drive_index, pk, false);
-	if (!atapi) return false;
+void IDE_KioskGetSense(const IDE_KioskATAPI& h, uint8_t& out_sk, uint8_t& out_asc, uint8_t& out_ascq, int& out_loading_mode) {
+	IDEATAPICDROMDevice* atapi = IDE_KioskDevice(h);
 	out_sk = atapi->sense[2] & 0x0F;
 	out_asc = atapi->sense[12];
 	out_ascq = atapi->sense[13];
 	out_loading_mode = atapi->loading_mode;
-	return true;
 }
 #endif
 

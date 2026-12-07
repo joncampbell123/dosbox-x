@@ -142,6 +142,7 @@ char* revert_escape_newlines(const char* aMessage);
 #include "kiosk/ingest/usb_bridge.h"
 #include "kiosk/ui/kiosk_ui.h"
 #include "kiosk/ui/runtime_overlay.h"
+#include "kiosk/emu_bridge/kiosk_media_bridge.h"
 #endif
 #include "menudef.h"
 #include "pic.h"
@@ -5955,7 +5956,10 @@ bool gfx_in_mapper = false;
 extern SDL_AudioDeviceID SDL2_AudioDevice;
 void CPU_Reset_AutoAdjust(void);
 
+/* The runtime overlay's modal loop. Runs only between CPU slices: GFX_Events() posts the hotkey
+ * and normal_loop() calls this through Kiosk_ServiceSliceBoundary() (kiosk_types.h). */
 static void Kiosk_RunRuntimeOverlayLoop(void) {
+    if (KioskManager::GetInstance().GetState() != KioskState::STATE_EMULATION_RUNNING) return;
     KioskManager::GetInstance().EnterRuntimeOverlay();
     MAPPER_ReleaseAllKeys();
 
@@ -6021,11 +6025,8 @@ static void Kiosk_RunRuntimeOverlayLoop(void) {
     CPU_Reset_AutoAdjust();
 
     if (aborting) {
-        /* GFX_Events() is also reached from callback idle loops and the debugger;
-         * defer the unwind to normal_loop() instead of throwing from here. */
+        /* Kiosk_ServiceSliceBoundary() raises it as soon as this returns */
         Kiosk_PostGuestShutdown(KioskShutdownReason::USER_OVERLAY_ABORT);
-        CPU_CycleLeft += CPU_Cycles;
-        CPU_Cycles = 0;
         return;
     }
 
@@ -6125,11 +6126,10 @@ void GFX_Events() {
             KioskState kstate = KioskManager::GetInstance().GetState();
             if (is_overlay_hotkey) {
                 if (kstate == KioskState::STATE_EMULATION_RUNNING) {
-                    Kiosk_RunRuntimeOverlayLoop();
-                    if (Kiosk_GetPendingGuestShutdown() != KioskShutdownReason::NONE) {
-                        return; /* session is ending; normal_loop() unwinds it */
-                    }
-                    continue;
+                    /* normal_loop() opens the overlay between CPU slices; the events after the
+                     * hotkey stay queued for the overlay loop */
+                    Kiosk_RequestRuntimeOverlay();
+                    break;
                 } else if (kstate == KioskState::STATE_RUNTIME_OVERLAY) {
                     KioskManager::GetInstance().ResumeEmulation();
                     continue;
@@ -8779,6 +8779,9 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         saved_kiosk_db = effective_kiosk_db;
         saved_kiosk_conf = control->opt_kiosk_conf;
         KioskManager::GetInstance().SetKioskModeActive(true);
+#if defined(C_SDL2)
+        Kiosk_SetRuntimeOverlayRunner(&Kiosk_RunRuntimeOverlayLoop); /* opened by normal_loop() */
+#endif
         KioskManager::GetInstance().SetSkipCountdown(control->opt_kiosk_skip_countdown);
         if (KioskManager::GetInstance().Initialize(effective_kiosk_db, control->opt_kiosk_conf)) {
             fprintf(stderr, "KIOSK: Subsystems initialized successfully (SQLite %s, ImGui %s).\n",
@@ -10603,6 +10606,7 @@ fresh_boot:
 #endif
 #if defined(C_KIOSK)
             Kiosk_ClearPendingGuestShutdown(); /* never carry a request into a new boot */
+            Kiosk_ClearRuntimeOverlayRequest();
 #endif
             DOSBOX_RunMachine();
 #if defined(C_KIOSK)
@@ -10615,6 +10619,7 @@ fresh_boot:
 #if defined(C_KIOSK)
         } catch (const KioskGuestShutdownException& e) {
             Kiosk_ClearPendingGuestShutdown(); /* teardown may re-enter the CPU loop */
+            Kiosk_ClearRuntimeOverlayRequest();
             LOG_MSG("KIOSK: Caught guest shutdown exception (%s)", KioskShutdownReasonToString(e.reason));
             KioskManager::GetInstance().OnGuestShutdown(e.reason);
             run_machine = false;
@@ -10911,10 +10916,10 @@ fresh_boot:
 
 #if defined(C_KIOSK)
             if (KioskManager::GetInstance().IsKioskModeActive()) {
-                const std::string live_a = DriveManager::GetKioskActiveDiskPath(0);
-                const std::string live_b = DriveManager::GetKioskActiveDiskPath(1);
-                const std::string live_d = DriveManager::GetKioskActiveDiskPath(3);
-                const std::string live_e = DriveManager::GetKioskActiveDiskPath(4);
+                const std::string live_a = KioskMediaBridge::GetActiveDiskPath(0);
+                const std::string live_b = KioskMediaBridge::GetActiveDiskPath(1);
+                const std::string live_d = KioskMediaBridge::GetActiveDiskPath(3);
+                const std::string live_e = KioskMediaBridge::GetActiveDiskPath(4);
                 std::string reboot_autoexec;
                 if (KioskManager::GetInstance().BuildInSessionRebootAutoexec(
                         reboot_autoexec, live_a, live_b, live_d, live_e)) {
@@ -10925,6 +10930,8 @@ fresh_boot:
                                 live_a.c_str(), live_d.c_str());
                     }
                 }
+                /* The reboot drops ejected floppies; a booted guest's DOS kernel has no files on them */
+                if (dos_kernel_disabled) KioskMediaBridge::DiscardEjectedMedia();
             }
 #endif
 
