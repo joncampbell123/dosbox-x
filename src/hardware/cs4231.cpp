@@ -104,6 +104,7 @@ CS4231::CS4231() {
 	dac_chan = NULL;
 	pic_slot = -1;
 	rec_source = CS4231_REC_SILENCE;
+	memset(loop, 0, sizeof(loop));
 	cap_hiss_rand = 1;
 	cap_tone_angle = 0;
 	Reset();
@@ -210,6 +211,47 @@ void CS4231::SetCaptureDMA(uint8_t ch) {
 
 void CS4231::SetRecordingSource(CS4231RecSource src) {
 	rec_source = src;
+}
+
+/* Loopback: whoever produces the audio on an input (the GF1 on AUX1 of a GUS MAX) or the codec's own
+ * DAC hands its samples here at its own rate; capture reads them back at the codec rate. The read
+ * side runs about 10 ms behind the write side to absorb the different block timing. */
+void CS4231::LoopbackInput(CS4231LoopTap tap, const int16_t *stereo, Bitu frames, Bitu rate) {
+	if ((unsigned)tap >= CS4231_LOOP_TAPS || rate == 0) return;
+	LoopRing &lr = loop[tap];
+	if (lr.rate != (double)rate) {
+		lr.rate = (double)rate;
+		LoopResync(tap);
+	}
+	for (Bitu i = 0; i < frames; i++) {
+		const unsigned p = (unsigned)(lr.w & CS4231_LOOP_MASK);
+		lr.buf[p * 2] = stereo[i * 2];
+		lr.buf[p * 2 + 1] = stereo[i * 2 + 1];
+		lr.w++;
+	}
+	/* the reader fell too far behind (capture off, or the reader starved): skip ahead */
+	if ((double)lr.w - lr.r > (double)(CS4231_LOOP_FRAMES / 2))
+		LoopResync(tap);
+}
+
+void CS4231::LoopResync(unsigned tap) {
+	LoopRing &lr = loop[tap];
+	lr.r = (double)lr.w - lr.rate * 0.010;
+	if (lr.r < 0) lr.r = 0;
+}
+
+void CS4231::LoopRead(unsigned tap, int &l, int &r) {
+	LoopRing &lr = loop[tap];
+	l = r = 0;
+	if (lr.rate <= 0) return;
+	/* underrun: nothing new from the producer (it stopped); hold the position, record silence */
+	if (lr.r + 1.0 >= (double)lr.w) return;
+	const uint32_t i0 = (uint32_t)lr.r;
+	const double f = lr.r - (double)i0;
+	const unsigned p0 = (unsigned)(i0 & CS4231_LOOP_MASK), p1 = (unsigned)((i0 + 1u) & CS4231_LOOP_MASK);
+	l = (int)((double)lr.buf[p0 * 2] * (1.0 - f) + (double)lr.buf[p1 * 2] * f);
+	r = (int)((double)lr.buf[p0 * 2 + 1] * (1.0 - f) + (double)lr.buf[p1 * 2 + 1] * f);
+	lr.r += lr.rate / (double)freq;
 }
 
 void CS4231::UpdateFreq() {
@@ -505,6 +547,7 @@ void CS4231::UpdateCapture() {
 		cap_active = true;
 		cap_frac = 0;
 		cap_ff = 0;
+		for (unsigned t = 0; t < CS4231_LOOP_TAPS; t++) LoopResync(t);
 		if (regs[CS4231_MISCINFO] & CS4231_MODE2)
 			cap_count = regs[CS4231_RECCNTL] | (regs[CS4231_RECCNTM] << 8);
 		else
@@ -570,9 +613,10 @@ uint8_t CS4231::EncodeAlaw(int16_t s) {
 	return (uint8_t)(a ^ mask);
 }
 
-/* One input frame: line in, AUX1 or microphone carry the recording source, with the I0/I1 gain
- * (+1.5 dB steps) and the +20 dB microphone boost. AUX1 is the GF1 on a GUS MAX and the post-mix
- * loopback is the DAC output; neither is wired to the capture path yet, so they record silence. */
+/* One input frame for the ADC, per I0/I1: line in and microphone carry the recording source, AUX1 is
+ * what the AUX1 producer (the GF1 on a GUS MAX) sends, and the post-mix source is the output mixer: the
+ * DAC after I6/I7, AUX1/AUX2 after I2-I5 and line in after I18/I19 (the volumes playback uses; the mono
+ * input is not emulated). Then the I0/I1 gain (+1.5 dB steps) and the +20 dB microphone boost. */
 void CS4231::CaptureInput(int &l, int &r) {
 	int v[2] = { 0, 0 };
 	if (rec_source == CS4231_REC_1KHZ_TONE) {
@@ -593,10 +637,24 @@ void CS4231::CaptureInput(int &l, int &r) {
 		v[0] = m[0]; v[1] = m[1];
 	}
 #endif
+	int dac[2], aux1[2], aux2[2];
+	LoopRead(CS4231_LOOP_DAC, dac[0], dac[1]);
+	LoopRead(CS4231_LOOP_AUX1, aux1[0], aux1[1]);
+	LoopRead(CS4231_LOOP_AUX2, aux2[0], aux2[1]);
 	for (int c = 0; c < 2; c++) {
 		const uint8_t in = regs[CS4231_LINPUT + c];
 		const unsigned src = (in >> 6) & 3; /* 0 line, 1 AUX1, 2 microphone, 3 post-mix DAC */
-		if (src == 1 || src == 3) { v[c] = 0; continue; }
+		if (src == 1) v[c] = aux1[c];
+		else if (src == 3) {
+			double m = 0;
+			const uint8_t o = regs[CS4231_LOUTPUT + c];
+			if (enable && !(o & CS4231_MUTE))
+				m += (double)dac[c] * (double)cs4231_vols_7bits[o & wave_vol_mask] / 65536.0;
+			m += (double)aux1[c] * AuxVol(regs[CS4231_AUX1L + c]);
+			m += (double)aux2[c] * AuxVol(regs[CS4231_AUX2L + c]);
+			m += (double)v[c] * AuxVol(regs[CS4231_LLINEIN + c]); /* line mix: same gain/mute layout as AUX */
+			v[c] = (int)m;
+		}
 		double g = 1.5 * (double)(in & CS4231_GAIN);
 		if (src == 2 && (in & CS4231_MGE)) g += 20.0;
 		double x = (double)v[c] * pow(10.0, g / 20.0);
@@ -929,4 +987,5 @@ void CS4231::Generate(int16_t *stereo, Bitu frames) {
 			stereo[i * 2 + 1] = out_r;
 		}
 	}
+	LoopbackInput(CS4231_LOOP_DAC, stereo, frames, (Bitu)freq);
 }

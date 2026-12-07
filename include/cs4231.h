@@ -34,6 +34,16 @@ enum CS4231AuxDest {
 	CS4231_AUX_GUS
 };
 
+/* Loopback taps for capture: the codec's DAC and the AUX1/AUX2 inputs */
+enum CS4231LoopTap {
+	CS4231_LOOP_DAC = 0,
+	CS4231_LOOP_AUX1,
+	CS4231_LOOP_AUX2,
+	CS4231_LOOP_TAPS
+};
+#define CS4231_LOOP_FRAMES (1u << 13)
+#define CS4231_LOOP_MASK (CS4231_LOOP_FRAMES - 1u)
+
 #define CS4231_BUFFERS (1u << 11)
 #define CS4231_BUFMASK (CS4231_BUFFERS - 1u)
 #define CS4231_MAXDMAREADBYTES (1u << 9)
@@ -159,6 +169,7 @@ public:
 	void SetPlaybackDMA(uint8_t ch);
 	void SetCaptureDMA(uint8_t ch);
 	void SetRecordingSource(CS4231RecSource src);
+	void LoopbackInput(CS4231LoopTap tap, const int16_t *stereo, Bitu frames, Bitu rate);
 	void SetMixerShim(bool on);
 	void SetAux(unsigned slot, CS4231AuxDest dest);
 	void SetDacChannel(MixerChannel *ch);
@@ -196,6 +207,16 @@ private:
 	void CaptureInput(int &l, int &r);
 	static uint8_t EncodeMulaw(int16_t s);
 	static uint8_t EncodeAlaw(int16_t s);
+	void LoopRead(unsigned tap, int &l, int &r);
+	void LoopResync(unsigned tap);
+
+	struct LoopRing {
+		int16_t buf[CS4231_LOOP_FRAMES * 2];
+		uint32_t w;	/* frames written, wraps */
+		double r;	/* read position in frames, relative to w's numbering */
+		double rate;
+	};
+	LoopRing loop[CS4231_LOOP_TAPS];
 
 	uint8_t index;
 	uint8_t trd, mce;

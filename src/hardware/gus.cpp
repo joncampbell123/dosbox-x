@@ -2419,6 +2419,18 @@ static void GUS_CallBack(Bitu len) {
 	}
 
 	gus_chan->AddSamples_s32(len, buffer[0]);
+
+	/* On a GUS MAX the GF1 output is the codec's AUX1 input, which the codec can record */
+	if (gus_max_present) {
+		int16_t tap[MIXER_BUFSIZE][2];
+		for (Bitu i = 0; i < len; i++) {
+			tap[i][0] = (int16_t)buffer[i][0];
+			tap[i][1] = (int16_t)buffer[i][1];
+		}
+		gus_max_codec.LoopbackInput(CS4231_LOOP_AUX1, tap[0], len,
+			myGUS.fixed_sample_rate_output ? (Bitu)GUS_RATE : (Bitu)myGUS.basefreq);
+	}
+
 	CheckVoiceIrq();
 }
 
