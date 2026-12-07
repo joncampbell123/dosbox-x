@@ -278,7 +278,7 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 ## Sound Blaster ISA Plug & Play
 
 - Dump the ISA PnP data of a real Sound Blaster AWE32 PnP and AWE64 card (the
-  user has both; doslib-ai `hw/isapnp` DUMP.EXE in a DOS machine, which writes
+  user has both; a Sound Blaster 32 PnP too if one turns up; doslib-ai `hw/isapnp` DUMP.EXE in a DOS machine, which writes
   PNPISAEN.TXT and PNPISAnn.BIN/.TXT). The resource data of sbtype=awe32 and
   sbtype=awe64 (`SB16_PnP` in `src/hardware/sblaster.cpp`) comes from driver
   ID lists, not real cards: card IDs CTL0039 / CTL009D, Audio CTL0031 /
@@ -287,9 +287,11 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   resource area. Match the IDs, identifier strings, dependent functions,
   logical devices (some AWE32s also have IDE or StereoEnhance) and the
   resource area size to the dumps. Creative used several card IDs for each
-  (AWE64: CTL009D, CTL00C1, CTL00C3, ...; the Gold has its own).
+  (AWE64: CTL009D, CTL00C1, CTL00C3, ...; the Gold has its own). sbtype=sb32
+  uses CTL009F, Audio CTL0041, WaveTable CTL0021 and the AWE32's game port ID
+  CTL7002 (a guess).
 - Also check on the real cards: the DSP version (sbtype=awe32 reports 4.12,
-  awe64 4.16) and the AWE64's on-board RAM (the emu8k memsize default is
+  awe64 4.16, sb32 4.13 (not measured)) and the AWE64's on-board RAM (the emu8k memsize default is
   512 KB).
 - While the cards are in the machine, check whether mixer registers 80h/81h
   (IRQ/DMA select) can still be written on them, as they can here for
