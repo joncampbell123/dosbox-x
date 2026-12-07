@@ -354,7 +354,7 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       instruction for a CSTA mode register; likely one of the 68xxxxxx forms), `rts`, ADDS/SUBS shifting by a
       BSC register instead of the fixed 4, `lsr 16 x a` on 32-bit accumulators, `opdi st d lcr`. No bit
       encodings, and no meaning for ALU code 1Eh.
-      Python model of the core (src/tools/csp/st18sim.py; test st18test_adpcm.py, 2026-12-06) runs WFM0200A's
+      Python model of the core (src/tools/csp/st18sim.py; test st18test.py, 2026-12-06) runs WFM0200A's
       Creative ADPCM 4-bit playback bit-exact against the Win95 driver's software decoder: all 22042 samples of a test file plus random
       streams that clip and hit both step limits. Semantics this needed, all from that one program:
       - ALU is 32 bits; 16-bit memory, immediate and T operands enter bits 31-16; Z-bus and stores take bits
@@ -369,10 +369,25 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
         with TRA of the input word just before, so the nibble sign is bit 15).
       - LSLB sets CR from bit 24 (last bit out), LSRB from bit 7; the step-limit check branches on it.
       - BRC source code 1 is A (only code used in the corpus, always after loading the target into A).
-      - ERAM 801h is read (and discarded) after each 800h DMA read; a read of 801h must not consume input.
-      Mono playback writes the same sample to 804h and 805h. Still unknown: the 64/66/68xxxxxx opcodes and
-      SVR bits 21-16 (the program runs correctly treating them as no-ops), and stereo, recording and the other
-      programs (A-law, mu-law, IMA, the encoder at 0CBh) are untested.
+      - An R-bus memory operand is only read when the ALU code uses R (or R->N loads it): the programs often
+        name ERAM 800h/801h as an unused R operand, and a real read of 800h would consume a DMA word.
+      Mono playback writes the same sample to 804h and 805h.
+      mu-law playback (WFM0007A) then matches G.711 for every byte value with no further changes. A-law
+      (WFM0006A) needed more, and matches G.711 except for the 32 exponent-0 codes (half the right value):
+      - The FIFO is read oldest-first and each Z-bus/SVR read removes the entry (data sheet: an entry written
+        at N is readable at N+2 in REAL mode).
+      - SVR with bits 21-16 = 2 writes a 5-bit shift count; a shift instruction with low bit 3 set (disassembled
+        "low4=8") shifts by that count instead of its own field.
+      - INI LCD: J bit 7 is bit 4 of the loop length (A-law's loop is 22 instructions).
+      - ALU 1Eh in OPIN and OPDI ignores L: R, negated if SR is set. Four programs use it as absolute value
+        (SUBR; B NOT SR; 1Eh). Only the OPIM form (ADPCM) adds L.
+      The exponent-0 fix must come from 684054c0, executed right after A = exponent: the result needs
+      max(exponent, 1) there. 6840xxxx looks like a sub-op in bits 9-6 (3: A-law 684054c0/684044c0/68403cc0;
+      2: 68406880/68408080 before the ADDS loops in WFM0201A; 1: 68400040) with a 6-bit value in bits 15-10.
+      The A-law encoder (record path, vector 2, 0ADh) uses 68403cc0, 684044c0, 64c00001 and ALU code 1Fh
+      (probably normalise / exponent detect) and has a G.711 oracle: running it is the next step. Still
+      unknown: 64/65/66/68xxxxxx, SVR bits 21-16 = 10h (written at the start and end of every handler);
+      untested: stereo, recording, IMA (WFM0011A), FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h).
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
