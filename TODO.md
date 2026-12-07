@@ -682,3 +682,42 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   (eapci.vxd, eapci95.drv). Use VEN_1274&DEV_5000 for the ES1370.
 - Windows 98 and 98 SE (~/emu/win98, both CDs' CAB INF files checked) have
   no driver for the card: install the Windows 95 driver there too.
+
+# Gravis Ultrasound SBOS
+
+- Shared IRQ: the emulator's autoexec sets ULTRASND=base,dma,dma,irq,irq,
+  the GF1 and MIDI IRQs the same. SBOS (C:\ULTRASND in ~/emu/win311, v3.82,
+  resident at CC01h in the tests) then uses "call mode" ([0F1Fh] = the IRQ):
+  it calls the program's Sound Blaster IRQ handler itself, with
+  pushf/call far [1302h] (CC01:3AF1, CC01:4954) from inside its own GF1 IRQ
+  handler (entry CC01:1843). Two problems follow, both SBOS behaviour that
+  a real card with the same ULTRASND would show too:
+  - [1302h] is filled only when SBOS sees, on an NMI (check at CC01:3318),
+    that the IVT entry of its Sound Blaster IRQ no longer points to
+    CC01:1843. It starts as 0. The doslib SNDSB test program
+    (hw/sndsb/test.c, sbpirqc1.c sndsb_probe_irq_common1) probes the IRQ
+    when BLASTER is not set: it hooks IRQ 3, 5, 7 one at a time and sends
+    DSP command F2h. On IRQ 3 SBOS calls through the empty [1302h]:
+    0000:0000, then INT 6 (#UD) over and over. Setting BLASTER avoids it.
+  - When the program's handler chains to the old vector (test.c sb_irq
+    does unless /nochain), it calls CC01:1843 again. That entry saves SS:SP
+    in fixed words ([cs:24Ah]/[cs:24Ch]) and switches to its own stack, so
+    it is not re-entrant: playback hangs at about 1.3 s.
+  Options: default the MIDI IRQ to a different line in the generated
+  ULTRASND (SBOS then raises the Sound Blaster IRQ with the DMA latch Extra
+  Interrupt, adf3b27c8, which works), and/or the doslib changes: hook all
+  candidate IRQs before sending F2h (or take the IRQ from ULTRASND when
+  BLASTER is missing), and do not chain to SBOS's own handler.
+- Done: DMA latch Extra Interrupt (adf3b27c8), 2XF Register Control bits 7
+  and 5 and the Status Read register (71d68a86c, SBOS answers DSP version
+  2.1 on classic37/max/interwave as on a real GUS MAX; on the classic board
+  it answers one byte per E1h, 5 or 1 in turn), CS4231 AUX gain (c3f1c4460,
+  the GUS MAX GF1 output was 24 dB too quiet). The copyright command E3h
+  is not handled by SBOS: reads return the last byte it answered (01h after
+  E1h on classic37, as test.c notes for a real GUS MAX).
+- Not checked: other programs under SBOS (games), MEGA-EM, recording, the
+  WSS CD audio level after c3f1c4460.
+- Documentation: ~/doc/gus (InterWave Programmer's Guide, the IW data
+  sheet, UltraSound Lowlevel ToolKit 2.22). TEST.EXE drives through its
+  menus with keys put into the BIOS keyboard buffer from the debugger;
+  "DX-CAPTURE /A" records the output.
