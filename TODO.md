@@ -578,3 +578,30 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   PNPISA01.BIN is byte-identical to sbtype=sb16vibra's (checked 2026-12-06).
   The TXT decode in that archive comes from an older DUMP.EXE that misreads
   the IRQ descriptors (tag 22h has no information byte, so high-true edge).
+
+# Ensoniq AudioPCI emulation
+
+User request: https://github.com/joncampbell123/dosbox-x/issues/6838
+
+- Emulate the Ensoniq AudioPCI (ES1370, and later the ES1371/ES1373
+  "AudioPCI 97") as a PCI sound card: PCI configuration space, the bus
+  master DMA playback/record channels, the codec mixer (ES1370: AK4531;
+  ES1371/ES1373: AC'97 with sample rate converter), the UART (MIDI) and
+  the interrupt.
+- It is not a Sound Blaster card and must not become one of the sbtype
+  options. Its Sound Blaster, OPL-FM and MPU-401 compatibility under DOS is
+  done by Ensoniq's TSR: the chip's legacy subsystem traps accesses to the
+  Sound Blaster registers and signals them with an IRQ or SERR (NMI) on the
+  PCI bus, and the TSR emulates the card in software, also for the legacy
+  DMA. Emulate the trapping hardware, not the Sound Blaster.
+- A separate setting (or [audiopci] section) to enable it, independent of
+  [sblaster], so both can be present or either one alone.
+- Documentation: ~/doc/ensonigaudiopci (ES1370 preliminary spec
+  1997-01-17, ES1371 spec 1997-10-01, ES1373 preliminary spec).
+- DOS drivers for testing: ~/emu/win311/ES1370 (read only; copy them).
+  AUTOEXEC.BAT sets SNDSCAPE= and BLASTER=A220 I5 D1 T2 and runs
+  APINIT.COM, which loads AUDIOPCI.BIN; SNDSCAPE.INI configures the
+  Soundscape-compatible ports (330h, 534h, SB 220h, IRQ 5, DMA 1) and the
+  wavetable file DEFAULT.ECW. APTEST.EXE and APMIXER.EXE can exercise the
+  card. The TSR needs EMM386: set emm=emm386 and "emm386 startup
+  active=true" in the configuration.
