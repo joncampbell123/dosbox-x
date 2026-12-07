@@ -1,4 +1,8 @@
 Next version:
+  - [AI] sbtype=awe64gold: as awe64, with ISA Plug & Play the AWE64 Gold's IDs:
+    CTL009E "Creative SB AWE64 Gold PnP" with Audio (CTL0044), WaveTable
+    (CTL0023) and Game (CTL7005). [emu8k] memsize accepts 4096 (the Gold's
+    4 MB).
   - [AI] sbtype=sb32: the AWE32 emulation with DSP version 4.13, and with ISA
     Plug & Play the Sound Blaster 32's IDs: CTL009F "Creative SB32 PnP" with
     Audio (CTL0041), WaveTable (CTL0021) and Game (CTL7002).

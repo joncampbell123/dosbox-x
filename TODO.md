@@ -287,7 +287,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   resource area. Match the IDs, identifier strings, dependent functions,
   logical devices (some AWE32s also have IDE or StereoEnhance) and the
   resource area size to the dumps. Creative used several card IDs for each
-  (AWE64: CTL009D, CTL00C1, CTL00C3, ...; the Gold has its own). sbtype=sb32
+  (AWE64: CTL009D, CTL00C1, CTL00C3, ...; AWE64 Gold: CTL009E, CTL00B2).
+  sbtype=awe64gold uses CTL009E, Audio CTL0044, WaveTable CTL0023 and the
+  AWE64's game port ID CTL7005 (a guess); dump a Gold too if one is at hand.
+  sbtype=sb32
   uses CTL009F, Audio CTL0041, WaveTable CTL0021 and the AWE32's game port ID
   CTL7002 (a guess).
 - Also check on the real cards: the DSP version (sbtype=awe32 reports 4.12,
