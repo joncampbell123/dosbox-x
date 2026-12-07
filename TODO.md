@@ -141,9 +141,8 @@ noted.
 - RS-232C: the 8251 at 30h/32h and INT 19h are done (COM1 with any serial
   backend). Open: synchronous mode, the TxRDY/TxEMPTY interrupts follow the
   8250 model (cleared by a THR write) rather than the 8251's level signals,
-  a busy TxRDY in the IRQ 4 handler drops XON/XOFF instead of waiting, the
-  8251 settings are not reapplied when the SERIAL command replaces COM1,
-  and the 8251 state is not in save states.
+  a busy TxRDY in the IRQ 4 handler drops XON/XOFF instead of waiting, and
+  the 8251 state is not in save states.
 - RS-232C COM2 and COM3: the PC-9861K and PC-9801-101 extension boards are
   done ("pc-98 rs-232c board" in [pc98], default none; 8251s at B1h/B3h
   and B9h/BBh, control ports B0h/B2h; rate:<bps> and irq:<n> in the
