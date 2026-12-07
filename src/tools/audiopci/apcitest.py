@@ -8,8 +8,8 @@ file. Passes if the program logs PASSED and the WAV has about 1001 Hz on the lef
 
 With --driver, runs Ensoniq's DOS driver (APINIT.COM 2.37 with AUDIOPCI.BIN, from a copy of DIR) under
 DOSBox-X's EMM386 instead, then sbtest.c, which uses the Sound Blaster the driver emulates through the
-legacy event capture (NMI): DSP reset and version, AdLib timer detection and an 8 bit DMA playback that
-must end with IRQ 5. Passes if SBTEST.LOG ends with PASSED and the WAV has a 440 Hz tone for about 2 s.
+legacy event capture (NMI): DSP reset and version, AdLib timer detection, an 8 bit DMA playback that
+must end with IRQ 5, auto-init DMA, and the MPU-401 reset and UART mode. Passes if SBTEST.LOG ends with PASSED and the WAV has a 440 Hz tone for about 2 s.
 
 --dosbox  the DOSBox-X binary (default: src/dosbox-x of this tree)
 --exe     a built APTEST.EXE; without it aptest.c is built with Open Watcom's wcl (WATCOM set, wcl on
