@@ -54,6 +54,21 @@ void ST18932::Reset(void) {
 	memcpy(s.prog,prog,sizeof(prog));
 }
 
+void ST18932::Restart(void) {	/* a new program: data RAM stays (Creative's init programs prepare it for main) */
+	s.A = s.B = s.D = s.P = s.P_next = 0;
+	s.T = s.M = s.N = 0;
+	s.N_imm = 0;
+	memset(s.F,0,sizeof(s.F));
+	s.F_count = 0;
+	memset(s.ptr,0,sizeof(s.ptr));
+	memset(s.flags,0,sizeof(s.flags));
+	s.stack_count = 0;
+	s.loop_active = 0;
+	s.sat = s.mode = s.S = 0;
+	s.circ_x = s.circ_y = 0;
+	s.pc = 0;
+}
+
 uint16_t ST18932::Read(char space,uint16_t addr) {
 	switch (space) {
 		case 'X': return s.X[addr & 0xFFu];

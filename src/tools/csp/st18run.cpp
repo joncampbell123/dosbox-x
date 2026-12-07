@@ -63,7 +63,9 @@ static void state_line(const ST18932 &c) {
 
 int main(void) {
 	Bus bus;
-	ST18932 c(&bus);
+	static ST18932_State st;
+	ST18932 c(st,&bus);
+	c.Reset();
 	bool trace = false;
 	char line[65536];
 	while (fgets(line,sizeof(line),stdin)) {

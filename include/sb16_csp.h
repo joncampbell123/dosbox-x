@@ -73,13 +73,15 @@ struct ST18932_State {
 	uint64_t cycles;
 };
 
+/* Executes on a state kept elsewhere (the SB16 keeps it in its save-state data); cheap to construct */
 class ST18932 {
 public:
-	ST18932_State s;
+	ST18932_State &s;
 	ST18932_Bus *bus;
 
-	ST18932(ST18932_Bus *b = 0) : bus(b) { Reset(); }
+	ST18932(ST18932_State &st,ST18932_Bus *b) : s(st), bus(b) {}
 	void Reset(void);			/* clears registers and data RAM, keeps the program */
+	void Restart(void);			/* registers only: PC 0, stack, loop, FIFO, flags; data RAM and program stay */
 	void Step(void);			/* one instruction */
 	void Interrupt(unsigned int vector);	/* push the PC, continue at the vector */
 	bool AtIdle(void) const;		/* at a branch to itself with nothing on the stack (the programs' idle loop) */
