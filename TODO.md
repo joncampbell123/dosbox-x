@@ -285,6 +285,16 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   Creative ADPCM 4/3/2-bit), using the 03h = 55h check after a download (SB16.VXD at 81A4h in its code object).
   Check first on a real SB16 ASP card what 01h, 03h and the download status bytes return, and what a non-ASP SB16
   does with 01h and 03h (here they stay unanswered when the ASP is disabled).
+- What the microcode is: not 8051 code. The 8051-family chip on the card is the DSP (CT1741, mask ROM firmware,
+  internal RAM through DSP commands F9h/FAh). The CSP (CT1748) is a separate Creative DSP reached through the DSP
+  chip (commands 01h, 03h, 04h, 05h, 0Eh, 0Fh), with an undocumented instruction set. Microcode files are RIFF form
+  `CSP `: `iver` (version), `LIST func` (`desc` function descriptor, `effc` effect code, `iver`), `LIST code`
+  (`init` and/or `main`, the raw program sent after 01h and the length bytes) and `LIST INFO`. Windows 95
+  WFM0200A.CSP (Creative ADPCM, 03 Mar 94) has a 2008-byte `main` (502 32-bit words; byte patterns repeat at 4 and
+  8 bytes, so fixed-width instructions, possibly 32-bit; not decoded). Linux `sb16_csp.c` loads the same layout, and
+  linux-firmware ships `sb16/mulaw_main.csp`, `alaw_main.csp` and `ima_adpcm_{init,playback,capture}.csp`.
+  Emulating codecs therefore means either reverse engineering the CT1748 instruction set or recognising the
+  downloaded microcode (e.g. by checksum or the `desc`/`effc` chunk) and running a native codec in its place.
 
 ## Sound Blaster ISA Plug & Play
 
