@@ -317,6 +317,21 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   C1. Disassembler: src/tools/csp/st18dis.py (done). An assembler later for homebrew tests.
   C2. Work out the ST18932 extensions (64/66/68xxxxxx) and the I/O map: ERAM 800h-808h, BE3-BE6, BS0-BS2, RIN/ROUT,
       the DSP side (0Eh/0Fh registers, 04h mode, 05h parameters, 03h), from the programs and the drivers.
+      DSP side, done from the decrypted DSP 4.13 ROM (doslib-ai hw/sndsb/roms/ct1741/mame, 8051, Ghidra): the
+      CT1748 is 8052 external data (MOVX) registers 80h-83h, and only the 0xh command group touches them:
+      0Eh r v = MOVX write any register r, 0Fh r = MOVX read; 04h v writes 82h (mode), 08h reads 82h; 05h a b
+      writes 80h = a then 81h = b; 03h reads 80h; 02h x writes 80h = x, 81h = F2h and polls until 80h reads F2h;
+      0Bh n / 0Ch n do the same handshake with C0h/C1h, then n+1 (a, b) pairs written to 80h/81h (0Bh) or two
+      bytes read from 80h per item (0Ch); 06h/07h increment/decrement a lock counter (IRAM 2Bh), 0Ah reads it, 09h
+      returns the program ID. 01h (download): ignored while the lock counter is non-zero, else status 00h; 80h =
+      00h, 81h = 00h; length L (low, high); 82h = 8Ch, 8Ah; L-3 code bytes to 83h with a 16-bit byte sum; 2 checksum
+      bytes; 82h = 00h, 70h (run); status 00h if the checksum matches and 80h reads AAh (the program writes AAAAh
+      to ERAM 808h at startup), else FFh; then 2 program ID bytes. So writing 81h presumably delivers 80h:81h to
+      ERAM 808h and raises the CSP's mailbox interrupt (vector 4 in Creative's programs), and the CSP's writes to
+      808h are read back through 80h. Program side so far: vectors 0 (reset), 1 (unused, loops), 2 (reads ERAM
+      806h/807h: ADC input?), 3 (jumps through a table after E0 = 800h: playback DMA data?), 4 (mailbox command
+      dispatch on the high byte: E0h, D0h-D7h, 80h pause/run, 81h, AAh). The current emulation's 2 KB "RAM" behind
+      register 83h is the 512-word program RAM.
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
