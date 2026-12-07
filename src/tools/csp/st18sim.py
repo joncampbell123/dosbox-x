@@ -8,6 +8,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import st18dis as dis
 
 M32 = 0xFFFFFFFF
+# ALU codes that do not use the R input: an R memory operand is then not read (matters for ERAM 800h/801h)
+L_ONLY = {0b00000, 0b11011, 0b00111, 0b01011, 0b01111, 0b11001, 0b11010, 0b10111, 0b10110, 0b10100, 0b10011,
+          0b11100, 0b01001}
 
 def s16(v):
     v &= 0xFFFF
@@ -42,6 +45,7 @@ class CSP:
         self.lc = None
         self.sat = False
         self.mode = 0
+        self.S = 0
         self.cycles = 0
         self.unknown = {}
         self.ext_cond = {}
@@ -94,7 +98,7 @@ class CSP:
         elif code == 0b00101: res, carry, ovf = add(l, (~r) & M32, c)
         elif code == 0b01000: res, carry, ovf = add((~l) & M32, r, c)
         elif code == 0b11101: res, carry, ovf = add(r, (~((s32(l) >> 4) & M32)) & M32, 1)
-        elif code == 0b11110:                                   # ST18932: add or subtract by the sign flag
+        elif code == 0b11110:                                   # ST18932: L + R, or L - R if SR is set
             neg = fl['SR']
             res, carry, ovf = add(l, (~r) & M32, 1) if neg else add(l, r, 0)
         elif code == 0b01110: res = l & r
@@ -144,11 +148,15 @@ class CSP:
             self.F.append(res)
             if len(self.F) > 4: self.F.pop(0)
 
+    def fifo_pop(self):                                 # FIFO reads take the oldest entry
+        return self.F.pop(0) if self.F else 0
+
     def fifo(self):
         return self.F[0] if self.F else 0
 
     def zbus(self, sel):
-        return [self.hi(self.D), self.hi(self.fifo()), self.hi(self.A), self.hi(self.B), self.T, self.ccr(), 0, 0][sel]
+        if sel == 1: return self.hi(self.fifo_pop())
+        return [self.hi(self.D), 0, self.hi(self.A), self.hi(self.B), self.T, self.ccr(), 0, 0][sel]
 
     def ccr(self):
         f = self.fl
@@ -184,18 +192,20 @@ class CSP:
         n = ['X0', 'X1', 'Y0', None, None, 'E1', 'C0', 'C1'][code]
         return self.rd(n[0], self.ptr[n]), n
 
-    def rsrc(self, code):
+    def rsrc(self, code, need=True):
         n = ['X0', 'E0', 'Y0', 'Y1'][code]
-        return self.rd(n[0], self.ptr[n]), n
+        return (self.rd(n[0], self.ptr[n]) if need else 0), n
 
     def op_in(self, w):
         zval = self.zbus(b(w, 14, 12))
         if w & 1: self.T = zval                       # Z->T before the ALU
         l, lptr = self.lsrc(b(w, 26, 24))
-        r, rptr = self.rsrc(b(w, 28, 27))
+        need = bool(w >> 10 & 1) or not (w >> 22 & 1) and b(w, 21, 17) not in L_ONLY
+        r, rptr = self.rsrc(b(w, 28, 27), need)
         dst = ['D', 'F', 'A', 'B'][b(w, 16, 15)]
         left = self.P if w >> 23 & 1 else l << 16
         right = ({'A': self.A, 'B': self.B}.get(dst, self.A) if w >> 22 & 1 else r << 16)
+        if b(w, 21, 17) == 0b11110: left = 0               # 1Eh in OPIN/OPDI: conditional negate of R
         res = self.alu(b(w, 21, 17), left, right)
         used = set()
         if lptr: used.add(lptr)
@@ -226,11 +236,11 @@ class CSP:
         if sp in 'XYEC' and len(sp) == 1: l = self.rd(sp, addr)
         elif sp == 'T': l = self.T
         else: self.note('OPDI ' + sp); l = 0
-        r, rptr = self.rsrc(b(w, 28, 27))
-        zval = self.hi(self.fifo()) if w >> 23 & 1 else self.hi(self.D)
+        r, rptr = self.rsrc(b(w, 28, 27), not (w >> 22 & 1) and b(w, 21, 17) not in L_ONLY)
+        zval = self.hi(self.fifo_pop()) if w >> 23 & 1 else self.hi(self.D)
         dsta = w >> 16 & 1
         right = self.A if w >> 22 & 1 else r << 16
-        res = self.alu(b(w, 21, 17), l << 16, right)
+        res = self.alu(b(w, 21, 17), 0 if b(w, 21, 17) == 0b11110 else l << 16, right)
         zd = dis.ZDST_DI[b(w, 3, 0)]
         if zd:
             if zd.startswith('['): n = zd[1:3]; self.wr(n[0], self.ptr[n], zval)
@@ -252,7 +262,7 @@ class CSP:
         elif sp in ('X', 'Y', 'E', 'C'): v = self.rd(sp, addr) << 16
         elif sp == 'T': v = self.T << 16
         else: self.note('shift ' + sp); v = 0
-        n = b(w, 20, 17); op = b(w, 22, 21)
+        n = self.S if w & 8 else b(w, 20, 17); op = b(w, 22, 21)   # low bit 3: count from the shift register
         if op == 0: res = (s32(v) >> n) & M32
         elif op == 1: res = (v << n) & M32
         elif op == 2: res = v >> n
@@ -262,10 +272,11 @@ class CSP:
 
     def op_svr(self, w):
         src = dis.SVR_ZSRC[b(w, 25, 22)]
-        if b(w, 21, 16): self.note('SVR mid=%02x' % b(w, 21, 16))
-        regs = {'A': self.hi(self.A), 'B': self.hi(self.B), 'D': self.hi(self.D), 'F': self.hi(self.fifo()),
-                'STA': self.ccr()}
-        val = self.ptr[src] if src in self.ptr else regs.get(src, 0)
+        regs = {'A': self.hi(self.A), 'B': self.hi(self.B), 'D': self.hi(self.D), 'STA': self.ccr()}
+        val = self.ptr[src] if src in self.ptr else self.hi(self.fifo_pop()) if src == 'F' else regs.get(src, 0)
+        mid = b(w, 21, 16)
+        if mid == 2: self.S = val & 0x1F                    # shift count register
+        elif mid: self.note('SVR mid=%02x' % mid)
         zd = dis.SVR_ZDST[b(w, 3, 1)]
         if zd in ('X', 'Y', 'E'): self.wr(zd, b(w, 15, 4), val)
         elif zd: self.note('SVR to ' + zd)
@@ -303,7 +314,8 @@ class CSP:
         if kd in self.ptr: self.ptr[kd] = k
         elif kd == 'LCI-LCR':
             d = j & 7 if jd == 'LCD' else 0
-            self.lc = {'start': self.pc + d, 'len': ((k >> 8) & 0xF) + 1, 'rep': k & 0xFF}
+            hib = (j >> 7 & 1) << 4 if jd == 'LCD' else 0     # J bit 7 = LCI bit 4 (loops up to 32)
+            self.lc = {'start': self.pc + d, 'len': (hib | (k >> 8 & 0xF)) + 1, 'rep': k & 0xFF}
         elif kd != 'NONE': self.note('INI K ' + kd)
 
     def interrupt(self, vector):

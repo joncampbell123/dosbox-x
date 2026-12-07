@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""st18test_adpcm.py <WFM0200A.CSP> [file.wav | -rand SEED] [-n SAMPLES]: run Creative's Creative ADPCM 4-bit
-playback program in st18sim and compare the DAC output (ERAM 804h/805h) with the software decoder of the Windows 95
-driver (WFM0200.ACV). Input is the data chunk of a Creative ADPCM .wav or random bytes that drive clipping and both
-step limits. Prints the first mismatch; exits 1 on a mismatch."""
+"""st18test.py <prog.csp> [file.wav | -rand SEED | -all] [-n SAMPLES]: run one of Creative's playback programs in
+st18sim and compare the DAC output (ERAM 804h/805h) with a reference decoder chosen by the program ID:
+  0200h Creative ADPCM 4-bit (WFM0200A.CSP), reference = the Windows 95 driver's software decoder (WFM0200.ACV)
+  0006h A-law (WFM0006A.CSP), 0007h mu-law (WFM0007A.CSP), reference = G.711
+Input is the data chunk of a .wav, random bytes (for ADPCM they drive clipping and both step limits) or, with -all,
+every byte value twice. Prints the first mismatch; exits 1 on a mismatch."""
 import os, sys, struct, random
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import st18sim, st18dis
@@ -24,15 +26,23 @@ def ref_decode(nibbles, pred=0, step=0x1FF):
         out.append(pred)
     return out
 
+def alaw(a):
+    a ^= 0x55; t = (a & 15) << 4; e = (a & 0x70) >> 4
+    t = t + 8 if e == 0 else (t + 0x108) << (e - 1)
+    return t if a & 0x80 else -t
+
+def ulaw(u):
+    u = ~u & 0xFF; t = (((u & 15) << 3) + 0x84) << ((u & 0x70) >> 4)
+    return 0x84 - t if u & 0x80 else t - 0x84
+
 class IO:
     def __init__(self, words):
-        self.words = words; self.pos = 0; self.last = 0; self.mail = 0; self.out = []
+        self.words = words; self.pos = 0; self.mail = 0; self.out = []
     def read(self, a):
         if a == 0x808: return self.mail
         if a == 0x800:                       # DMA input word
-            self.last = self.words[self.pos % len(self.words)]; self.pos += 1
-            return self.last
-        if a == 0x801: return self.last      # read after each 800h read; must not consume input
+            self.pos += 1
+            return self.words[(self.pos - 1) % len(self.words)]
         return 0
     def write(self, a, v):
         if a in (0x804, 0x805): self.out.append((a, st18sim.s16(v)))
@@ -42,7 +52,9 @@ def main():
     n = None
     if '-n' in args:
         i = args.index('-n'); n = int(args[i + 1]); del args[i:i + 2]
-    if '-rand' in args:
+    if '-all' in args:
+        args.remove('-all'); data = bytes(range(256)) * 2
+    elif '-rand' in args:
         i = args.index('-rand'); rnd = random.Random(int(args[i + 1])); del args[i:i + 2]
         data = bytes(rnd.choice([0x77, 0x77, 0xFF, 0x7F, 0x00, 0x88, rnd.randrange(256)]) for _ in range(6000))
     elif len(args) > 1:
@@ -51,19 +63,24 @@ def main():
     else:
         print(__doc__); return 2
     words = [data[i] | data[i + 1] << 8 for i in range(0, len(data) - 1, 2)]
-    ref = ref_decode([x for b in data for x in (b >> 4, b & 15)])
-    n = min(n or len(ref), len(words) * 4 - 8)
-
-    prog, _, _, _ = st18dis.load(args[0])
+    prog, _, _, pid = st18dis.load(args[0])
+    if pid == 0x0200:
+        ref = ref_decode([x for b in data for x in (b >> 4, b & 15)]); n = min(n or len(ref), len(words) * 4 - 8)
+    elif pid in (6, 7):
+        ref = [(alaw if pid == 6 else ulaw)(b) for b in data]; n = min(n or len(ref), len(words) * 2 - 4)
+    else:
+        raise SystemExit('no reference decoder for program ID %04x' % pid)
     io = IO(words)
     c = st18sim.CSP(prog, io)
     c.ext_cond = {'BE3': lambda: True, 'BE5': lambda: True, 'BS0': lambda: False, 'BS1': lambda: False}
 
-    def run(vec=None):                       # run until back in the idle loop at 038h
+    idle = [None]
+    def run(vec=None):                       # run until back in the idle loop (a branch to itself)
         if vec is not None: c.interrupt(vec)
         for _ in range(5000):
             c.step()
-            if c.pc == 0x38 and not c.stack: return
+            if idle[0] is None and c.prog[c.pc] == 0x88000000 | c.pc << 6: idle[0] = c.pc
+            if c.pc == idle[0] and not c.stack: return
         raise SystemExit('no return to the idle loop, pc %03x' % c.pc)
 
     run()
