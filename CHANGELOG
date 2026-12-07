@@ -339,6 +339,8 @@ Next version:
     B4h/B5h and B6h/B7h, and the DIP switch port B8h.
   - [AI] PC-98: the SERIAL command keeps the 8251 settings of a port it replaces, takes
     new rate:/irq: jumpers for COM2/COM3, and refuses ports that do not exist.
+  - [AI] PC-98 BIOS: the RS-232C IRQ 4 handler waits for TxRDY (up to the send timeout,
+    with interrupts enabled) to send XOFF, as the ROM does, instead of dropping it.
   - [AI] PC-98: stray IRQ 3, 4, 5 and 7 are acknowledged on the PC-98 PIC. The IBM PC
     default handler, which used the calendar and graphics GDC ports, is no longer put
     on those vectors.

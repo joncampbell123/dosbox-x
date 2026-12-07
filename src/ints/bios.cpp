@@ -5971,10 +5971,11 @@ static void PC98_RS232C_IRQ4_Mask(bool mask) {
     IO_WriteB(0x02,mask ? (m | 0x10u) : (m & ~0x10u));
 }
 
-/* send XON/XOFF, toggling flag bit 3. Waits for TxRDY only when the caller can wait. */
-static void PC98_RS232C_SendFlow(const PC98_RS232C_Buffer &b,uint8_t c,bool can_wait) {
+/* send XON/XOFF, toggling flag bit 3, as FD80:1934 does: with interrupts enabled (also when called from
+ * IRQ 4, before its EOI), wait for TxRDY for up to the send timeout (+04h); on a timeout nothing is sent
+ * and the flag is left alone. */
+static void PC98_RS232C_SendFlow(const PC98_RS232C_Buffer &b,uint8_t c) {
     if (!(IO_ReadB(0x32) & 0x01)) {
-        if (!can_wait) return;
         const double until = PIC_FullIndex() + (double)b.rb(0x04) * 500.0;
         while (!(IO_ReadB(0x32) & 0x01)) {
             if (PIC_FullIndex() >= until) return;
@@ -6104,7 +6105,7 @@ static Bitu PC98_RS232C_IRQ_Handler(void) {
                 b.wb(0x02,flags);
 
                 if (count >= b.rw(0x08) && (flags & PC98_RS232C_FLAG_XONXOFF) && !(flags & PC98_RS232C_FLAG_XOFFSENT))
-                    PC98_RS232C_SendFlow(b,0x13/*XOFF*/,false);
+                    PC98_RS232C_SendFlow(b,0x13/*XOFF*/);
             }
 
             b.wb(0x00,b.rb(0x00) | 0x80u);
@@ -6240,7 +6241,7 @@ static Bitu INT19_PC98_Handler(void) {
                 const uint16_t count = (uint16_t)(b.rw(0x0E) - 1u);
                 b.ww(0x0E,count);
                 if (count <= b.rw(0x06) && (b.rb(0x02) & PC98_RS232C_FLAG_XOFFSENT)) {
-                    PC98_RS232C_SendFlow(b,0x11/*XON*/,true);
+                    PC98_RS232C_SendFlow(b,0x11/*XON*/);
                     reg_al = 0x11;
                 }
             }
