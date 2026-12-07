@@ -822,7 +822,10 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 	}
 
 	for (CompEntry::const_iterator i = components.begin(); i != components.end(); ++i) {
-		if ((err=unzLocateFile(zf,i->first.c_str(),1/*case sensitive*/)) != UNZ_OK) { load_err=true; goto done; }
+		if ((err=unzLocateFile(zf,i->first.c_str(),1/*case sensitive*/)) != UNZ_OK) {
+			if (i->second.comp.optional()) continue; /* saved before the component existed */
+			load_err=true; goto done;
+		}
 		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
 		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
 		zip_istreambuf zis(zf); std::istream ss(&zis);

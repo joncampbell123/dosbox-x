@@ -400,6 +400,9 @@ public:
         virtual ~Component() noexcept = default;
         virtual void getBytes(std::ostream& stream) = 0;
         virtual void setBytes(std::istream& stream) = 0;
+        /* an optional component may be missing from a state (one saved before it existed): it is then
+         * not loaded and keeps its current state, instead of the load failing */
+        virtual bool optional() const { return false; }
     };
 
     void registerComponent(const std::string& uniqueName, Component& comp); //comp must have global lifetime!
