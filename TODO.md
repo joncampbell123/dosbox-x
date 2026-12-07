@@ -332,6 +332,28 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       806h/807h: ADC input?), 3 (jumps through a table after E0 = 800h: playback DMA data?), 4 (mailbox command
       dispatch on the high byte: E0h, D0h-D7h, 80h pause/run, 81h, AAh). The current emulation's 2 KB "RAM" behind
       register 83h is the 512-word program RAM.
+      Program side (WFM0200A, with a scratch Python simulator of the ST18930 semantics): the init reproduces the
+      step table in XRAM 1Bh-24h (pointer at 1Ah) and writes AAAAh to ERAM 808h, then waits for BE3, reads ERAM
+      800h/801h, waits for BE5, executes 68830000 (probably interrupt enable) and loops; everything else runs in
+      interrupts. Vector 4 (mailbox): reads 808h, commands below 80h store the data byte as a parameter, others
+      dispatch (81h sets the stream format and installs the playback handler, X[0Fh] = 181h), and replies through
+      808h. Vector 3 (sample tick): E0 = 800h, jumps through X[0Fh] (idle: level meter at 1D1h). Vector 2: stores
+      ERAM 806h/807h (ADC input) in X[2]/X[5] and jumps through X[0Eh] (the encoder at 0CBh when recording).
+      Output: X[14h]/X[15h] to ERAM 804h/805h (DAC left/right), with SVR ... mid=10 (an ST18932 extension, maybe a
+      DMA request) and X[16h] toggled. Playback reads DMA words from 800h/801h. The decoder (181h) tests bits 14-12
+      of the input word against step, step/2, step/4. Unknown and needed next: ALU code 1Eh (not in the ST18930
+      table; applies the sign: prediction +/- difference), the P (multiplier) to ALU scaling, INI J dest EF, the
+      SVR bits 21-16, and the 64/66/68xxxxxx opcodes; also which of the BE/BS conditions are the sample clock.
+      ST18933 data sheet (~/doc/ST18933.pdf, 30 scanned pages; OCR with tesseract) refers to a separate
+      "ST18932-CORE & EMULATION CHIP SPECIFICATION" (not found) for the core, but lists its features: 60 ns
+      cycle, 16x16=32 signed and unsigned multiplier, 32-bit barrel shifter and ALU, four 32-bit accumulators
+      (the examples name a, b and d), 4-level 32-bit FIFO, 2-level stack, 8 external interrupt sources, loops up
+      to 256 x 32 instructions, pointers E0, E1, C0, C1, C2, 192 + 128 words XRAM/YRAM, 8K linear E/C space. Its
+      peripherals drive the core's BE2/BE3 (edge) and BS1-BS3 (level) inputs as "branch/interrupt signals". The
+      assembler examples (appendix 5) show ST18932-only syntax: `rini csta cpr|nocpr|form|noform` (a second init
+      instruction for a CSTA mode register; likely one of the 68xxxxxx forms), `rts`, ADDS/SUBS shifting by a
+      BSC register instead of the fixed 4, `lsr 16 x a` on 32-bit accumulators, `opdi st d lcr`. No bit
+      encodings, and no meaning for ALU code 1Eh.
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
