@@ -761,8 +761,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   cd19ed73b (AUX2 on a MAX, AUX1 on WSS): a 1 kHz -20 dBFS track records at
   1000.5 Hz, peak 3276, through WSS post-mix and AUX1 and GUS MAX post-mix
   (AUX2 muted: 0). The Windows IOCTL CD player has the same hook, not
-  built or tested here. Not done: the mono input, a [wss] recording
-  source setting, save states while capturing.
+  built or tested here. [wss] has a "recording source" setting since 39a718f94
+  (line in tested with the tone and hiss). Not done: the mono input (not
+  wired on these boards as far as known), save states while capturing or
+  sampling (PIC events and loopback rings are not saved).
   Test helpers (Win16 Sound Recorder driver, MCI player, DOS capture test)
   were in the session scratchpad.
 - Not checked: save states while sampling (the sampling PIC event is not
