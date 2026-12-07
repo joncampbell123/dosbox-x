@@ -67,10 +67,11 @@ def zpart(w, table):
     if w & 1: s.append('Z->T')
     return s
 
-def ptrs(w, ace=True):
+def ptrs(w, full=True):
+    """post-modification fields: CE (bits 9-8), Y (7-6), X (5-4); branches only have X"""
     s = []
-    if ace and b(w, 9, 8): s.append('CE' + PINC[b(w, 9, 8)])
-    if b(w, 7, 6): s.append('Y' + PINC[b(w, 7, 6)])
+    if full and b(w, 9, 8): s.append('CE' + PINC[b(w, 9, 8)])
+    if full and b(w, 7, 6): s.append('Y' + PINC[b(w, 7, 6)])
     if b(w, 5, 4): s.append('X' + PINC[b(w, 5, 4)])
     return s
 
