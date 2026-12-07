@@ -292,28 +292,42 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   change). Also check what 01h, 03h and the download status bytes return on the real chip, what codec parameters
   81h, E0h, 00h, 01h and the pause parameter 80h (FFh pause, 00h run) do, CSP recording (encoding, not emulated:
   recording DMA stays PCM), and what a non-ASP SB16 does with 01h and 03h (unanswered here when the ASP is off).
-- What the microcode is: not 8051 code. The 8051-family chip on the card is the DSP (mask ROM firmware, internal
-  RAM through DSP commands F9h/FAh). The ASP/CSP is a separate chip reached through the DSP (commands 01h, 03h,
-  04h, 05h, 0Eh, 0Fh). According to Wikipedia (Sound Blaster 16, citing a 1993 comp.sys.ibm.pc.soundcard post and
-  the icequake.net "Notes on programming Creative Sound Blaster series ISA cards") it is an SGS-Thomson ST18932 DSP
-  core with 16K of program RAM and 8K of data RAM. No ST18932 documentation found yet. The closest is the
-  ST18930/31 data sheet (December 1988, 66 pages, instruction set in section 5) in the bitsavers "1989 SGS Modem
-  Databook and Applications" (components/sgs/_dataBooks, databook page 553; 1995 Modem ICs book: ST18933 only).
-  ST18930: 32-bit instruction words, classes by top bits (00 OPIN, 010 OPDI, 01110 OPIM, 01111 shifts, 011000 SVR,
-  100 BRI, 1010 BRC, 11 INI), 16-bit immediates in bits 15-0, 12-bit K constants in bits 11-0. The WFM0200A `main`
-  does not fit that encoding in any byte order (invalid classes, BRI targets outside the 502 words), so the
-  ST18932 encoding differs at least in the opcode map. Read as little-endian 32-bit words it shows pairs like
-  8B71xxxx followed by 82xxxxC2, which look like 16-bit immediates in the low half. Microcode files are RIFF form
-  `CSP `: `iver` (version), `LIST func` (`desc` function descriptor, `effc` effect code, `iver`), `LIST code`
-  (`init` and/or `main`, the raw program sent after 01h and the length bytes) and `LIST INFO`. Windows 95
-  WFM0200A.CSP (Creative ADPCM, 03 Mar 94) has a 2008-byte `main` (502 32-bit words; byte patterns repeat at 4 and
-  8 bytes, so fixed-width instructions, probably 32-bit; not decoded). The step adaptation factors of the software
-  codec (230, 307, 409, 512, 614 / 256) do not occur in it as constants at any bit position, scaled by 1-128 or
-  not, so the CSP computes the step differently (shifts and adds, or another table), which also leaves open
-  whether its output matches the software codec (see the padding question above). Linux `sb16_csp.c` loads the same layout, and
-  linux-firmware ships `sb16/mulaw_main.csp`, `alaw_main.csp` and `ima_adpcm_{init,playback,capture}.csp`.
-  Emulating codecs therefore means either emulating the ST18932 core or recognising the
-  downloaded microcode (e.g. by checksum or the `desc`/`effc` chunk) and running a native codec in its place.
+- What the microcode is: ST18932 machine code, not 8051 code (the 8051-family chip is the DSP, with mask ROM
+  firmware). The ASP/CSP (CT1748A) is an SGS-Thomson ST18932 core reached through the DSP (commands 01h, 03h, 04h,
+  05h, 0Eh, 0Fh). Source: mkarcher, VOGONS "Tests/Info welcome: Reverse engineering the SB16 ASP/CSP" (t=86739,
+  March 2022; read through web.archive.org 20230430172030). The ST18932 is mostly binary compatible with the
+  ST18930, whose data sheet (December 1988, instruction set in section 5) is in the bitsavers "1989 SGS Modem
+  Databook and Applications" (components/sgs/_dataBooks, databook page 553). Program space 512 32-bit words,
+  ERAM 512 16-bit words, XRAM 192 and YRAM 128 words (an ST advertisement: four 512x8 program RAMs and a 512x16
+  data RAM). The CSP throttles playback DMA to 50% (A-law/mu-law) or 25% (ADPCM) of the PCM rate.
+- Program format: Creative obfuscates every byte with the bit permutation (x&A0h)>>5 | (x&50h)>>3 | (x&0Ah)<<3 |
+  (x&05h)<<5 (its own inverse). A program is little-endian 32-bit instruction words, then a 16-bit checksum (sum
+  of the obfuscated bytes) and a 16-bit program ID that the DSP keeps in its RAM. DOS WOxxxx.CSP (playback) and
+  WIxxxx.CSP (recording) are plain programs; Windows WFMxxxxA.CSP are RIFF `CSP ` files (`iver`, `LIST func` with
+  `desc`/`effc`, `LIST code` with `init` and/or `main`, `LIST INFO`); `init` programs set up the data RAM before
+  `main` replaces them. Corpus: ~/emu/win31wfw/SB16/CSP (WO/WI0006 A-law, 0007 mu-law, 0200 Creative ADPCM;
+  WFM0001A QSound/PCM, 0006A, 0007A, 0011A IMA ADPCM, 0200A, 0202A/0203A Fast Speech 8/10), Windows 95 WFM0201A,
+  linux-firmware sb16/*.csp. The disassembler src/tools/csp/st18dis.py decodes all 19 programs:
+  checksums match, every branch target is inside the program. Unknown are only the ST18932 extension opcodes
+  64xxxxxx/66xxxxxx (top bits 011001) and 68xxxxxx (011010), 2 to 28 per program. The software codec's step table
+  (E6h, 133h, 199h, 200h, 266h, 1FFh, 7FFFh) is in WFM0200A at words 018h-028h, so the CSP decodes Creative ADPCM
+  with the same algorithm. I/O is memory mapped in ERAM at 800h-808h; programs wait on BE3/BE5 and test BS0/BS1.
+- Goal: emulate the CSP itself, running whatever program the guest downloads (Creative's and homebrew), instead
+  of recognising microcode by CRC. Stages:
+  C1. Disassembler: src/tools/csp/st18dis.py (done). An assembler later for homebrew tests.
+  C2. Work out the ST18932 extensions (64/66/68xxxxxx) and the I/O map: ERAM 800h-808h, BE3-BE6, BS0-BS2, RIN/ROUT,
+      the DSP side (0Eh/0Fh registers, 04h mode, 05h parameters, 03h), from the programs and the drivers.
+  C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
+      (80 ns cycle).
+  C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
+      recording, the DSP command interface.
+  C5. Verify: Creative ADPCM against the native decoder (sample exact), A-law/mu-law against the standard tables,
+      IMA ADPCM, QSound, recording, under DOS (PLAY.EXE/RECORD.EXE) and Windows 95. Then drop the CRC-32 special
+      case.
+- Save states: one of four save/load tests during CSP Creative ADPCM playback (Windows 95) gave a wrong level and
+  distortion after the load (rms 12200 instead of 5370, as if the decoder step were off); three runs with the
+  decoder state and DMA position logged at save and load restored them exactly and played cleanly. Not
+  reproduced. PCM playback across save/load is clean.
 
 ## Sound Blaster ISA Plug & Play
 
