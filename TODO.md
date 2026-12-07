@@ -492,9 +492,9 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       each with its own predictor; with [mixer] rate=11025 and disable filtering=true the capture equals
       st18sim's output x mixer gain 0.501 (49 rms over the first 0.18 s; the error then grows with time, a
       slow clock drift between the SB channel and the mixer, so no longer stretch is sample exact). Still to
-      test: IMA and A-law/mu-law playback (no driver uses them; DOS WO0006/WO0007 via csptest), QSound, 8-bit DMA (how the CSP
-      sees 8-bit DMA data is a guess: two bytes per word), and a program loaded through registers 82h/83h
-      instead of 01h.
+      test: IMA and A-law/mu-law playback (no driver uses them; DOS WO0006/WO0007 via csptest), QSound,
+      8-bit DMA (how the CSP sees 8-bit DMA data is a guess: two bytes per word). Loading through registers
+      82h/83h: see C6.
   C6. Homebrew tools (2026-12-06): src/tools/csp/st18asm.py assembles st18dis.py's syntax (plus labels,
       constants, .org/.word/.id) into the 01h byte stream; st18dis.py appends EXTRA= for bits its text omits,
       so disassemblies round trip (all 17 Creative chunks byte for byte, 200000 random words).
@@ -505,8 +505,9 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       data-sheet-field syntax, and real-hardware checks of the guessed parts (P scaling, unsigned immediate
       N, SVR mid, RINI, vector 5 on host reads, 8-bit DMA). Short transfers: CheckDMAEnd's END_DMA_Event
       (timed with dma.rate) ends in GenerateDMASound, which returns while the CSP owns the DMA, so the IRQ
-      comes only from the program reading the last word (no early or double IRQ). Speed: WFM0001A with QSound on takes ~207 instructions per frame; the C++ core
-      runs 44100 frames (9M instructions) in 0.2 s, so 44.1 kHz QSound costs at most ~20% of a host core.
+      comes only from the program reading the last word (no early or double IRQ). Speed: WFM0001A with
+      QSound on takes ~207 instructions per frame; the C++ core runs 44100 frames (9M instructions) in 0.2 s,
+      so 44.1 kHz QSound costs at most ~20% of a host core.
 - Save states during CSP playback (Windows 95, 2026-12-07): the CSP output is correct across a save and load.
   The "DMA ended when previous IRQ had not yet been acked" halt seen after a load is a test artifact: CT20S.WAV
   is 20 s and the test player gives up after 15 s (position 82734 = 15 s x 5512 bytes/s, same without any
