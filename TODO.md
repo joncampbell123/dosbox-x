@@ -606,9 +606,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   delivers the virtual Sound Blaster IRQ by capturing the PICs and
   waiting for a nonspecific EOI (AL=20h to port 20h) with no ISR bit set,
   then builds an interrupt frame on the V86 stack. Open:
-  - Test more through the TSR: the MPU-401/Soundscape port (330h),
-    OPL music through the wavetable synthesizer, auto-init and 16 bit DMA,
-    recording, games (with core=auto/dynamic), APTEST.EXE/APMIXER.EXE.
+  - Tested through the TSR as well: auto-init DMA, the MPU-401 (reset and
+    UART mode acknowledged, a MIDI note plays on the wavetable) and an OPL
+    note (played by the wavetable synthesizer). Not yet: recording, games
+    (with core=auto/dynamic), APTEST.EXE/APMIXER.EXE.
   - The PCI command register's SERR# enable (bit 8) is not checked; HIB,
     JFAST and the IRQ (instead of SERR#) routing of legacy events are not
     emulated.
