@@ -41,7 +41,8 @@ ALU = {0b00010: 'ADD', 0b00011: 'ADDC', 0b00001: 'ADDS', 0b01010: 'ADDX', 0b0111
        0b01111: 'ASR', 0b10011: 'CLR', 0b10110: 'COMA', 0b11000: 'COMB', 0b01001: 'LCCR', 0b11011: 'LSL',
        0b11001: 'LSLB', 0b00111: 'LSR', 0b11010: 'LSRB', 0b00000: 'NOP', 0b01101: 'OR', 0b10001: 'RCE',
        0b10000: 'RCER', 0b10010: 'RCR', 0b10111: 'ROR', 0b00101: 'SBC', 0b01000: 'SBCR', 0b11100: 'SET',
-       0b00100: 'SUB', 0b00110: 'SUBR', 0b10100: 'TRAA', 0b10101: 'TRAB', 0b01100: 'XOR', 0b11101: 'SUBS'}
+       0b00100: 'SUB', 0b00110: 'SUBR', 0b10100: 'TRAA', 0b10101: 'TRAB', 0b01100: 'XOR', 0b11101: 'SUBS',
+       0b11110: 'SGN', 0b11111: 'NORM'}   # ST18932 codes, names ours: SGN = R negated if SR (OPIM: L +/- R)
 DST4 = ['D', 'F', 'A', 'B']
 ZSRC_IN = ['D', 'F', 'A', 'B', 'T', 'CCR', 'Z?6', 'Z?7']
 PINC = ['', '+1', '+K?', '-1']
@@ -118,7 +119,7 @@ def dis(w):
     if w >> 28 == 0b1010:  # BRC
         c = b(w, 26, 23)
         s = ['BC%s' % ('SR' if w >> 22 & 1 else ''), ('' if w >> 27 & 1 else 'NOT ') + COND[c],
-             ['NONE', 'F', 'A', 'B', 'T', 'S5', 'S6', 'S7'][b(w, 15, 13)]]
+             ['NONE', 'F', 'A', 'B', 'T', 'S5', 'S6', 'S7'][b(w, 14, 12)]]
         if w >> 19 & 1: s.append('RTI')
         return ' '.join(s + ptrs(w, False) + zpart(w, ZDST_BR))
     if w >> 30 == 0b11:  # INI
@@ -129,6 +130,14 @@ def dis(w):
         if w >> 21 & 1: s.append('SAT')
         if w >> 20 & 1: s.append('ADOF')
         return ' '.join(s)
+    if w >> 26 == 0b011001:  # ST18932: SVR-like transfer from a second register bank (layout guessed)
+        s = ['SVR2', 'r%d' % b(w, 25, 22), '[%03x]' % b(w, 15, 4), 'mid=%x' % b(w, 21, 16)]
+        zd = SVR_ZDST[b(w, 3, 1)]
+        if zd: s.append('->' + zd)
+        if w & 1: s.append('Z->T')
+        return ' '.join(s)
+    if w >> 26 == 0b011010:  # ST18932: second INI ("rini"), writes control register bits 25-22 (guessed)
+        return 'RINI r%d=#%06x' % (b(w, 25, 22), w & 0x3FFFFF)
     return 'UNKNOWN top6=%02x' % (w >> 26)
 
 if __name__ == '__main__':

@@ -46,6 +46,7 @@ class CSP:
         self.sat = False
         self.mode = 0
         self.S = 0
+        self.creg = {}
         self.cycles = 0
         self.unknown = {}
         self.ext_cond = {}
@@ -117,6 +118,10 @@ class CSP:
         elif code == 0b11001: res = (l << 8) & M32; carry = (l >> 24) & 1
         elif code == 0b11010: res = l >> 8; carry = (l >> 7) & 1
         elif code == 0b10111: res = (l >> 1) | ((l & 1) << 31); carry = l & 1
+        elif code == 0b11111:                                   # ST18932 (guess): normalise count of L
+            v = s32(l); n = 0
+            while n < 31 and ((v >> 30) & 1) == ((v >> 31) & 1): v = (v << 1) & M32; v = s32(v); n += 1
+            res = min(n, 15) << 16
         elif code == 0: return None
         else:
             self.note('ALU %02x' % code); return None
@@ -176,6 +181,8 @@ class CSP:
         elif w >> 27 == 0b01110: self.op_im(w)
         elif w >> 27 == 0b01111: self.op_shift(w)
         elif w >> 26 == 0b011000: self.op_svr(w)
+        elif w >> 26 == 0b011001: self.op_svr2(w)
+        elif w >> 26 == 0b011010: self.op_rini(w)
         elif w >> 29 == 0b100: self.op_bri(w)
         elif w >> 28 == 0b1010: self.op_brc(w)
         elif w >> 30 == 0b11: self.op_ini(w)
@@ -270,12 +277,33 @@ class CSP:
         self.fl['Z'] = int(res == 0); self.fl['SR'] = res >> 31
         self.store(res, 'A' if w >> 16 & 1 else 'F')
 
+    def set_shift(self, val):
+        val &= 0x1F
+        lim = self.creg.get(1, 0)
+        if lim & 0xC0 == 0xC0: val = min(val, lim >> 11 & 0x1F)   # guess: rini 1 mode 3 = shift count limit
+        self.S = val
+
+    def op_svr2(self, w):                                 # guess: SVR form with a second register bank
+        src = b(w, 25, 22)
+        if src == 3: val = self.S
+        else: self.note('SVR2 src %d' % src); val = 0
+        if b(w, 21, 16): self.note('SVR2 mid=%02x' % b(w, 21, 16))
+        zd = dis.SVR_ZDST[b(w, 3, 1)]
+        if zd in ('X', 'Y', 'E'): self.wr(zd, b(w, 15, 4), val)
+        elif zd: self.note('SVR2 to ' + zd)
+        if w & 1: self.T = val
+
+    def op_rini(self, w):                                 # guess: second INI, writes control register bits 25-22
+        r = b(w, 25, 22)
+        self.creg[r] = w & 0x3FFFFF
+        if r != 1: self.note('rini %d' % r)
+
     def op_svr(self, w):
         src = dis.SVR_ZSRC[b(w, 25, 22)]
         regs = {'A': self.hi(self.A), 'B': self.hi(self.B), 'D': self.hi(self.D), 'STA': self.ccr()}
         val = self.ptr[src] if src in self.ptr else self.hi(self.fifo_pop()) if src == 'F' else regs.get(src, 0)
         mid = b(w, 21, 16)
-        if mid == 2: self.S = val & 0x1F                    # shift count register
+        if mid == 2: self.set_shift(val)
         elif mid: self.note('SVR mid=%02x' % mid)
         zd = dis.SVR_ZDST[b(w, 3, 1)]
         if zd in ('X', 'Y', 'E'): self.wr(zd, b(w, 15, 4), val)
@@ -296,8 +324,9 @@ class CSP:
         if not self.taken(w): return
         if w >> 19 & 1:
             self.pc = self.stack.pop() if self.stack else 0; return
-        src = b(w, 15, 13)
-        tgt = {1: self.hi(self.A), 2: self.hi(self.A), 3: self.hi(self.B), 4: self.T}.get(src)
+        src = b(w, 14, 12)
+        tgt = {2: self.hi(self.A), 3: self.hi(self.B), 4: self.T}.get(src)
+        if src == 1: tgt = self.hi(self.fifo_pop())
         if tgt is None: self.note('BRC src %d' % src); return
         if w >> 22 & 1: self.stack.append(self.pc)
         self.pc = tgt & 0x1FF
