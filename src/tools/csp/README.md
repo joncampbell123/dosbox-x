@@ -24,6 +24,7 @@ check on a real card. Evidence and history are in `TODO.md` ("Sound Blaster 16 A
 | `st18run.cpp` | Scenario runner for the C++ core (used by `st18cmp.py`) |
 | `csptest.c` | DOS test: download, mailbox and DMA playback through a program (Open Watcom) |
 | `examples/swap.s` | Minimal program: channel swap, mailbox echo |
+| `examples/swap2.s` | The same program written with the shorthands |
 
 Typical cycle:
 
@@ -258,6 +259,27 @@ for 800h/801h, where every read consumes a DMA word.
 The real core has two stack levels. The emulator keeps 16 entries, dropping the oldest
 beyond that.
 
+### Shorthands
+
+`st18asm.py` also accepts lowercase shorthands with comma-separated operands. Each
+one stands for exactly one instruction above, so the disassembler shows the full form.
+
+| Shorthand | Instruction |
+|---|---|
+| `ld A\|F, X[a]` | `OPDI TRAA(L,R)->A\|F L=X[a] R=[X0] Z=D` (X, Y or E) |
+| `ldi A\|F, #v` | `OPIM TRAB(L,R)->A\|F L=T R=#v` (also loads M = T, N = v) |
+| `st R, X[a]` | `SVR R [a] mid=0 ->X` (R: `A B D F STA` or a pointer) |
+| `add\|sub\|and\|or\|xor A\|F, X[a]` | `OPDI op(L,A)->A\|F L=X[a] R=[X0] Z=D` (A op memory; `sub` is A − memory, `SUBR`) |
+| `ptr P, #v` | `INI P=#v MODE=REAL SAT` |
+| `jmp t`, `call t`, `ret` | `B ALWAYS t`, `BSR ALWAYS t`, `B ALWAYS 0000 via RAS` |
+| `jif C, t`, `jifnot C, t` | `B C t`, `B NOT C t` |
+| `rti` | `BC ALWAYS NONE RTI` |
+| `idle` | `B ALWAYS` to its own address: the idle loop |
+| `nop` | `.word 0` |
+
+Anything else (pointer-indexed loads and stores, the multiplier, loops, shifts) uses
+the full syntax. The two forms can be mixed freely.
+
 ## Example
 
 `examples/swap.s`, the whole program:
@@ -285,6 +307,9 @@ mail:   OPDI TRAA(L,R)->A L=E[808] R=[X0] Z=D
         SVR A [808] mid=0 ->E                     ; echo
         BC ALWAYS NONE RTI
 ```
+
+`examples/swap2.s` is the same program with the shorthands (`jmp start`, `ptr E1, #808`,
+`ld A, E[800]`, `st A, E[805]`, `rti`, `idle`).
 
 Creative's programs, disassembled with `st18dis.py`, are the best examples of
 everything else: the multiplier, loops, the FIFO, circular buffers. `st18test.py`
