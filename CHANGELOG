@@ -343,6 +343,8 @@ Next version:
     with interrupts enabled) to send XOFF, as the ROM does, instead of dropping it.
   - [AI] Save states: a component can be optional, so states saved before it
     existed still load (it keeps its current state).
+  - [AI] PC-98: the RS-232C 8251 state (COM1, and COM2/COM3 of the extension board)
+    is in save states, including FIFO, V-FAST and port 34h modes.
   - [AI] PC-98: stray IRQ 3, 4, 5 and 7 are acknowledged on the PC-98 PIC. The IBM PC
     default handler, which used the calendar and graphics GDC ports, is no longer put
     on those vectors.

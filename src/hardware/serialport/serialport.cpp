@@ -1619,6 +1619,52 @@ static void PC98_RS232C_InstallBoard(unsigned int ch,CommandLine *cmd) {
 	PC98_RS232C_ApplyControl(ch);
 }
 
+/* save states: the 8251 state of the three channels, applied to the serial ports on load. The rate and
+ * interrupt level jumpers are configuration and are kept. The serial ports themselves (CSerial and the
+ * backends) are not in save states. Optional, so states from before it still load (the 8251 state is then
+ * left as it is). Loaded after IntTimer10 (components load in name order), which COM1's rate needs. */
+namespace {
+class SerializePC98RS232C : public SerializeGlobalPOD {
+public:
+	SerializePC98RS232C() : SerializeGlobalPOD("PC98_RS232C") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+		const uint8_t v = version;
+		WRITE_POD(&v,v);
+		WRITE_POD(&pc98_rs232c,pc98_rs232c);
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+		uint8_t v = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("PC-98 RS-232C: save state version %u not supported, 8251 state not loaded",(unsigned int)v);
+			return;
+		}
+		PC98_RS232C_8251 saved[3];
+		READ_POD(&saved,saved);
+		for (unsigned int ch=0;ch < 3;ch++) {
+			const uint32_t rate = pc98_rs232c[ch].rate;
+			const uint8_t irq_code = pc98_rs232c[ch].irq_code;
+			pc98_rs232c[ch] = saved[ch];
+			pc98_rs232c[ch].rate = rate;
+			pc98_rs232c[ch].irq_code = irq_code;
+			if (!IS_PC98_ARCH || serialports[ch] == NULL) continue;
+			serialports[ch]->Write_FCR((uint8_t)(pc98_rs232c[ch].fifo_ctl & 1u));
+			PC98_RS232C_ApplyLine(ch);
+			PC98_RS232C_ApplyControl(ch);
+		}
+	}
+} dummy_pc98_rs232c;
+}
+
 /* the SERIAL command created a new CSerial for a PC-98 port: give it the 8251 state of the channel (and
  * for COM2/COM3 the board's jumper settings from the new parameters, installing the board's ports if the
  * channel was disabled at startup) */
