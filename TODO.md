@@ -503,9 +503,10 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       8Ch, 8Ah sequence needs). src/tools/csp/README.md documents the host interface, the program's view
       and every instruction form as modelled. Next for homebrew: friendlier mnemonics than the
       data-sheet-field syntax, and real-hardware checks of the guessed parts (P scaling, unsigned immediate
-      N, SVR mid, RINI, vector 5 on host reads, 8-bit DMA). dma.rate for IRQ timing assumes one DMA word per
-      frame, which is wrong for ADPCM (one word per four mono frames); only short single-cycle transfers use
-      it.
+      N, SVR mid, RINI, vector 5 on host reads, 8-bit DMA). Short transfers: CheckDMAEnd's END_DMA_Event
+      (timed with dma.rate) ends in GenerateDMASound, which returns while the CSP owns the DMA, so the IRQ comes only from the program reading the last word
+      (no early or double IRQ). Speed: WFM0001A with QSound on takes ~207 instructions per frame; the C++ core
+      runs 44100 frames (9M instructions) in 0.2 s, so 44.1 kHz QSound costs at most ~20% of a host core.
 - Save states: after a load during CSP playback (Windows 95), the SB16 halts with "DMA ended when previous IRQ
   had not yet been acked" a few seconds later and the player times out. The same happened with the old native
   decoder (2026-12-06, run pe), so it is a SB16/IRQ save-state problem, not the CSP; the CSP output is correct
