@@ -882,12 +882,11 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         m_last_synthesized_conf = out_synthesized_conf;
         m_active_dispatch_image_path = active_dispatch_path;
         m_session_conf_path = session_conf_path;
+        // Counted once DOSBox-X has loaded the session config (OnSessionConfigLoaded)
+        m_pending_play_item_id = (item_ptr != nullptr) ? item_ptr->id : std::string();
     }
 
     guest_pin.armed = false; // Launch succeeded: the pin stays until session teardown
-    if (item_ptr != nullptr) {
-        db.IncrementPlayCount(item_ptr->id); // Only launches that actually start count as played
-    }
     TryTransitionFrom(KioskState::STATE_SYNTHESIZE_LAUNCH, KioskState::STATE_EMULATION_RUNNING);
     LOG_MSG("KIOSK: Configuration synthesized (%u bytes); entering STATE_EMULATION_RUNNING.",
             static_cast<unsigned int>(out_synthesized_conf.size()));
@@ -913,6 +912,23 @@ std::string KioskManager::GetSessionConfPath() const {
     // DOSBox-X parses this file itself, so hand it a path its file code can open (a file
     // system call on a non-ASCII path: made outside the lock)
     return KioskHost::GetEmulatorPath(path);
+}
+
+void KioskManager::OnSessionConfigLoaded(bool loaded) {
+    std::string item_id;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        item_id.swap(m_pending_play_item_id); // Once per launch, loaded or not
+    }
+    if (item_id.empty()) return;
+    if (!loaded) {
+        LOG_MSG("KIOSK: DOSBox-X could not load the session config; '%s' is not counted as played.",
+                item_id.c_str());
+        return;
+    }
+    if (m_ctx.db.IsOpen()) {
+        m_ctx.db.IncrementPlayCount(item_id);
+    }
 }
 
 AutoexecInputs KioskManager::BuildAutoexecInputs(const std::vector<CaddyBindingRecord>& caddy) const {

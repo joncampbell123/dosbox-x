@@ -1068,10 +1068,50 @@ TEST_F(KioskLifecycleTest, SynthesizeLaunchAndTelemetryUpdate) {
     EXPECT_NE(std::string::npos, synthesized_conf.find("WOLF3D.EXE"));
     EXPECT_NE(std::string::npos, synthesized_conf.find("EXIT"));
 
-    // Verify play_count was incremented
+    // Not played yet: DOSBox-X has not loaded the session config
     CatalogItemRecord updated;
     ASSERT_TRUE(db.GetItem("item-synth-1", updated));
+    EXPECT_EQ(0, updated.play_count);
+
+    // It loads: counted once, however often it is reported
+    mgr.OnSessionConfigLoaded(true);
+    mgr.OnSessionConfigLoaded(true);
+    ASSERT_TRUE(db.GetItem("item-synth-1", updated));
     EXPECT_EQ(1, updated.play_count);
+}
+
+// A launch whose session config DOSBox-X could not read never ran the item
+TEST_F(KioskLifecycleTest, PlayCountSkipsALaunchWhoseConfigFailedToLoad) {
+    auto& db = KioskDatabase::GetInstance();
+    auto& mgr = KioskManager::GetInstance();
+
+    MachineRecord m;
+    m.id = "mach-synth-p14";
+    m.display_name = "386 Test Rig";
+    m.archetype_id = KioskArchetypes::DX_386;
+    m.archetype_tier = 3;
+    m.boot_mode = BootMode::INTEGRATED_DOS;
+    ASSERT_TRUE(db.InsertMachine(m));
+    CatalogItemRecord item;
+    item.id = "item-synth-p14";
+    item.machine_id = m.id;
+    item.item_type = "GAME";
+    item.title = "Commander Keen";
+    item.host_container_dir = "C:\\games\\keen";
+    item.guest_working_dir = "\\KEEN";
+    item.guest_executable = "KEEN1.EXE";
+    item.return_on_exit = true;
+    ASSERT_TRUE(db.InsertCatalogItem(item));
+
+    mgr.CancelWatchdog();
+    ASSERT_TRUE(mgr.RequestLaunchItem(item.id));
+    std::string conf;
+    ASSERT_TRUE(mgr.SynthesizeAndPrepareLaunch(conf));
+    mgr.OnSessionConfigLoaded(false);
+    mgr.OnSessionConfigLoaded(true); // The failed launch is over: nothing left to count
+    CatalogItemRecord after;
+    ASSERT_TRUE(db.GetItem(item.id, after));
+    EXPECT_EQ(0, after.play_count);
 }
 
 TEST_F(KioskLifecycleTest, RuntimeOverlayStateTransitions) {
@@ -4954,9 +4994,10 @@ TEST_F(KioskDatabaseFixture, ImportFailureAfterMediaStageRemovesPoolFilesAndRows
     IngestResult res = ArchiveImporter::ImportArchive(KioskDatabase::GetInstance(), opts);
     EXPECT_FALSE(res.success);
     EXPECT_NE(res.error_message.find("No launchable executable"), std::string::npos) << res.error_message;
-    EXPECT_EQ(res.media_registered_count, 1);              // The media stage did run...
-    EXPECT_TRUE(KioskDatabase::GetInstance().GetAllMedia().empty()); // ...and was rolled back
-    EXPECT_FALSE(HdFileExists(pool_iso));
+    // The media stage ran (it wrote the pool file), but its rows wait for publication
+    EXPECT_EQ(res.media_registered_count, 0);
+    EXPECT_TRUE(KioskDatabase::GetInstance().GetAllMedia().empty());
+    EXPECT_FALSE(HdFileExists(pool_iso)); // And the file was removed again
 
     KioskTestRemove(zip_path.c_str());
 }
@@ -8215,6 +8256,407 @@ TEST(KioskCrawlerTest, ScanRefusesAMachineWhoseDiskChangedAfterTheRequest) {
 
     KioskTestRemove(hdd_path.c_str());
     KioskDatabase::GetInstance().Close();
+}
+
+// ----------------------------------------------------------------------------
+// Database transactions: scans, import publication (Phase 9 part 14)
+// ----------------------------------------------------------------------------
+static MachineRecord KioskTxTestMachine(const std::string& id) {
+    MachineRecord m;
+    m.id = id;
+    m.display_name = "Tx Rig " + id;
+    m.archetype_id = KioskArchetypes::DX_386;
+    m.archetype_tier = 3;
+    return m;
+}
+
+TEST(KioskDbTransactionTest, RollbackUndoesItsWritesAndCommitKeepsThem) {
+    KioskCore core;
+    KioskDatabase& db = core.Context().db;
+    ASSERT_TRUE(db.Open(":memory:"));
+    MachineRecord found;
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(tx.IsActive());
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-rolled-back")));
+        EXPECT_TRUE(db.GetMachine("tx-rolled-back", found)); // Visible inside it
+    } // Not committed
+    EXPECT_FALSE(db.GetMachine("tx-rolled-back", found));
+
+    const uint64_t gen_before = db.GetChangeGeneration();
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-kept-1")));
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-kept-2")));
+        EXPECT_TRUE(tx.Commit());
+        EXPECT_FALSE(tx.IsActive());
+        EXPECT_FALSE(tx.Commit()); // Only once
+    }
+    EXPECT_TRUE(db.GetMachine("tx-kept-1", found));
+    EXPECT_TRUE(db.GetMachine("tx-kept-2", found));
+    EXPECT_GT(db.GetChangeGeneration(), gen_before);
+    // No transaction is left open: a plain write after it commits on its own
+    ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-after")));
+    {
+        KioskDatabase::Transaction tx(db);
+        EXPECT_TRUE(tx.IsActive());
+    }
+    EXPECT_TRUE(db.GetMachine("tx-after", found));
+}
+
+// Methods with transactions of their own still work inside one, as savepoints; an inner
+// Transaction rolls back only its part
+TEST(KioskDbTransactionTest, NestedTransactionsBecomeSavepoints) {
+    KioskCore core;
+    KioskDatabase& db = core.Context().db;
+    ASSERT_TRUE(db.Open(":memory:"));
+    MediaPoolRecord media;
+    media.id = "tx-media";
+    media.file_path = "/media/tx.img";
+    media.media_type = "FLOPPY_35_1440K";
+    media.label_title = "Tx Disk";
+    ASSERT_TRUE(db.InsertMedia(media));
+
+    MachineRecord found;
+    {
+        KioskDatabase::Transaction outer(db);
+        ASSERT_TRUE(outer.IsActive());
+        CaddyBindingRecord b;
+        b.media_id = media.id;
+        b.target_drive = "A";
+        b.slot_order = 1;
+        EXPECT_TRUE(db.InsertMachineWithBindings(KioskTxTestMachine("tx-with-bindings"), {b}));
+        EXPECT_TRUE(db.AssignMediaGroupBatch({media.id}, "Tx Group"));
+        {
+            KioskDatabase::Transaction inner(db);
+            ASSERT_TRUE(inner.IsActive());
+            ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-inner-dropped")));
+        } // The inner part alone is undone
+        {
+            KioskDatabase::Transaction inner(db);
+            ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-inner-kept")));
+            EXPECT_TRUE(inner.Commit());
+        }
+        EXPECT_TRUE(outer.IsActive());
+        EXPECT_TRUE(outer.Commit());
+    }
+    EXPECT_TRUE(db.GetMachine("tx-with-bindings", found));
+    EXPECT_EQ(db.GetCaddyBindingsForMachine("tx-with-bindings").size(), 1u);
+    MediaPoolRecord m2;
+    ASSERT_TRUE(db.GetMedia(media.id, m2));
+    EXPECT_EQ(m2.media_group, "Tx Group");
+    EXPECT_FALSE(db.GetMachine("tx-inner-dropped", found));
+    EXPECT_TRUE(db.GetMachine("tx-inner-kept", found));
+
+    // A rolled-back outer transaction takes its committed savepoints with it
+    {
+        KioskDatabase::Transaction outer(db);
+        {
+            KioskDatabase::Transaction inner(db);
+            ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-inner-then-outer-dropped")));
+            EXPECT_TRUE(inner.Commit());
+        }
+    }
+    EXPECT_FALSE(db.GetMachine("tx-inner-then-outer-dropped", found));
+}
+
+// The connection is shared: another thread's write waits for an open transaction instead of
+// joining it, and is not rolled back with it
+TEST(KioskDbTransactionTest, OtherThreadsWaitForAnOpenTransaction) {
+    KioskCore core;
+    KioskDatabase& db = core.Context().db;
+    ASSERT_TRUE(db.Open(":memory:"));
+    std::atomic<bool> other_done{false};
+    std::atomic<bool> other_ok{false};
+    std::thread other;
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(tx.IsActive());
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-owner")));
+        other = std::thread([&db, &other_done, &other_ok]() {
+            other_ok = db.InsertMachine(KioskTxTestMachine("tx-other-thread"));
+            other_done = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        EXPECT_FALSE(other_done.load()) << "another thread wrote while the transaction was open";
+    } // Rolled back
+    other.join();
+    EXPECT_TRUE(other_ok.load());
+    MachineRecord found;
+    EXPECT_TRUE(db.GetMachine("tx-other-thread", found)); // Its own write, kept
+    EXPECT_FALSE(db.GetMachine("tx-owner", found));
+}
+
+// SQLite can roll the whole transaction back by itself (a full disk, an I/O error, here a
+// RAISE(ROLLBACK) trigger). The transaction reports it and later writes are refused, rather
+// than landing outside it one by one.
+TEST(KioskDbTransactionTest, AnAutomaticRollbackIsReported) {
+    KioskTestDbFile f("p14_autorollback");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_FALSE(db.IsFallbackInMemory());
+    ASSERT_TRUE(KioskTestRawExec(f.path,
+        "CREATE TRIGGER p14_rollback BEFORE INSERT ON machines WHEN NEW.id = 'tx-poison'"
+        " BEGIN SELECT RAISE(ROLLBACK, 'test rollback'); END;"));
+    MachineRecord found;
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-before-poison")));
+        EXPECT_FALSE(db.InsertMachine(KioskTxTestMachine("tx-poison")));
+        EXPECT_FALSE(tx.IsActive());
+        {
+            KioskDatabase::Transaction inner(db); // Would run outside the lost transaction
+            EXPECT_FALSE(inner.IsActive());
+        }
+        // A plain write would commit on its own and outlive the caller's failure path
+        EXPECT_FALSE(db.InsertMachine(KioskTxTestMachine("tx-stray")));
+        EXPECT_FALSE(tx.Commit());
+        // Commit() ended it: a write now is a transaction of its own, and is kept
+        EXPECT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-after-failed-commit")));
+    }
+    EXPECT_FALSE(db.GetMachine("tx-before-poison", found));
+    EXPECT_FALSE(db.GetMachine("tx-stray", found));
+    EXPECT_TRUE(db.GetMachine("tx-after-failed-commit", found));
+    // The connection is usable again
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(tx.IsActive());
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-after-poison")));
+        EXPECT_TRUE(tx.Commit());
+    }
+    EXPECT_TRUE(db.GetMachine("tx-after-poison", found));
+}
+
+// A transaction that wrote catalog rows only leaves the config generation alone: it resets the
+// UI's unsaved settings draft. Undoing a config write moves it.
+TEST(KioskDbTransactionTest, OnlyConfigWritesMoveTheConfigGeneration) {
+    KioskCore core;
+    KioskDatabase& db = core.Context().db;
+    ASSERT_TRUE(db.Open(":memory:"));
+    const uint64_t config_gen = db.GetConfigGeneration();
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-catalog-only")));
+        EXPECT_TRUE(tx.Commit());
+    }
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-catalog-rolled-back")));
+    }
+    EXPECT_EQ(db.GetConfigGeneration(), config_gen);
+
+    KioskConfigRecord cfg;
+    ASSERT_TRUE(db.GetConfig(cfg));
+    const std::string saved_theme = cfg.theme_name;
+    uint64_t during = 0;
+    {
+        KioskDatabase::Transaction tx(db);
+        cfg.theme_name = "tx_theme";
+        ASSERT_TRUE(db.UpdateConfig(cfg));
+        during = db.GetConfigGeneration();
+        EXPECT_GT(during, config_gen);
+    } // Rolled back: the config readers saw is gone again
+    EXPECT_GT(db.GetConfigGeneration(), during);
+    ASSERT_TRUE(db.GetConfig(cfg));
+    EXPECT_EQ(cfg.theme_name, saved_theme);
+}
+
+// Commit() releases the lock: the caller may then wait for a thread that reads the database
+TEST(KioskDbTransactionTest, CommitReleasesTheLock) {
+    KioskCore core;
+    KioskDatabase& db = core.Context().db;
+    ASSERT_TRUE(db.Open(":memory:"));
+    std::unique_ptr<KioskDatabase::Transaction> tx(new KioskDatabase::Transaction(db));
+    ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-commit-unlock")));
+    ASSERT_TRUE(tx->Commit());
+    std::atomic<bool> read_done{false};
+    std::thread reader([&db, &read_done]() {
+        MachineRecord m;
+        db.GetMachine("tx-commit-unlock", m);
+        read_done = true;
+    });
+    for (int i = 0; i < 200 && !read_done.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(read_done.load()) << "a reader waited for a committed transaction's object";
+    tx.reset(); // Lets the reader finish either way, so the join cannot hang
+    reader.join();
+}
+
+// A read-only catalog is refused before anything is deployed (Mode B's guest-disk write is not
+// undone if publication then fails)
+TEST(KioskDbTransactionTest, ImportStopsOnAReadOnlyCatalogBeforeDeploying) {
+#if !defined(_WIN32)
+    if (geteuid() == 0) {
+        GTEST_SKIP() << "root ignores file permissions: the catalog opens writable";
+    }
+#endif
+    KioskTestDbFile f("p14_readonly");
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p14_ro_import";
+    struct Cleanup {
+        std::string zip, root;
+        ~Cleanup() {
+            KioskTestRemove(zip.c_str());
+            kiosk_import::RemoveTreeRecursive(root);
+        }
+    } cleanup{base_tmp + ".zip", base_tmp + "_root"};
+    std::vector<uint8_t> fake_exe(128, 0x90);
+    fake_exe[0] = 'M'; fake_exe[1] = 'Z';
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"ROG/ROG.EXE", fake_exe, true});
+    ASSERT_TRUE(WriteSyntheticZipArchive(cleanup.zip, specs));
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path)); // Current schema, then made read-only
+    EXPECT_TRUE(db.IsWritable());
+    db.Close();
+    KioskTestReadOnlyFile read_only(f.path);
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_FALSE(db.IsFallbackInMemory());
+    EXPECT_FALSE(db.IsWritable());
+
+    IngestOptions opts;
+    opts.source_path = cleanup.zip;
+    opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
+    opts.kiosk_data_root = cleanup.root;
+    IngestResult res = ArchiveImporter::ImportArchive(db, opts);
+    EXPECT_FALSE(res.success);
+    EXPECT_NE(res.error_message.find("read-only"), std::string::npos) << res.error_message;
+    EXPECT_TRUE(res.deployed_path.empty()); // Nothing was unpacked or deployed
+    EXPECT_FALSE(kiosk_import::IsDirectory(cleanup.root + "/media_pool"));
+    db.Close(); // Before the read-only guard makes the file writable again
+}
+
+static int KioskTestRawCount(const std::string& path, const char* sql) {
+    sqlite3* raw = nullptr;
+    sqlite3_stmt* st = nullptr;
+    int n = -1;
+    if (sqlite3_open(path.c_str(), &raw) == SQLITE_OK &&
+        sqlite3_prepare_v2(raw, sql, -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+        n = sqlite3_column_int(st, 0);
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(raw);
+    return n;
+}
+
+// Committing the outer transaction while an inner one is still open is refused, and the outer
+// one is rolled back when it goes: the connection is never left inside a transaction nobody
+// ends (later plain writes would join it and never reach the file)
+TEST(KioskDbTransactionTest, OuterCommitWhileInnerOpenIsRefused) {
+    KioskTestDbFile f("p14_order");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_FALSE(db.IsFallbackInMemory());
+    {
+        std::unique_ptr<KioskDatabase::Transaction> outer(new KioskDatabase::Transaction(db));
+        ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-order-outer")));
+        {
+            KioskDatabase::Transaction inner(db);
+            ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-order-inner")));
+            EXPECT_FALSE(outer->Commit());
+            EXPECT_TRUE(outer->IsActive());
+        }
+    }
+    MachineRecord found;
+    EXPECT_FALSE(db.GetMachine("tx-order-outer", found));
+    EXPECT_FALSE(db.GetMachine("tx-order-inner", found));
+    // A plain write now reaches the file: another connection sees it
+    ASSERT_TRUE(db.InsertMachine(KioskTxTestMachine("tx-order-after")));
+    EXPECT_EQ(KioskTestRawCount(f.path, "SELECT COUNT(*) FROM machines WHERE id = 'tx-order-after';"), 1);
+}
+
+// A scan's titles are saved together: when the second insert takes the transaction down, the
+// first is not left behind on its own
+TEST(KioskDbTransactionTest, ScanSavesItsTitlesTogetherOrNotAtAll) {
+    KioskTestDbFile f("p14_scan");
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".p14_scan.img";
+    struct Cleanup {
+        std::string file;
+        ~Cleanup() { KioskTestRemove(file.c_str()); }
+    } cleanup{hdd_path};
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_FALSE(db.IsFallbackInMemory());
+    MachineRecord mach = KioskTxTestMachine("mach-p14-scan");
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    ASSERT_TRUE(db.InsertMachine(mach));
+    // The second catalog insert rolls back the transaction it runs in
+    ASSERT_TRUE(KioskTestRawExec(f.path,
+        "CREATE TABLE p14_count (n INTEGER); INSERT INTO p14_count VALUES (0);"
+        "CREATE TRIGGER p14_second BEFORE INSERT ON catalog_items BEGIN"
+        " UPDATE p14_count SET n = n + 1;"
+        " SELECT RAISE(ROLLBACK, 'second insert') WHERE (SELECT n FROM p14_count) >= 2; END;"));
+
+    ImageCrawler::CrawlSummary summary;
+    EXPECT_FALSE(ImageCrawler::ScanAndCatalogMachine(db, mach.id, "", summary));
+    EXPECT_EQ(summary.total_discovered, 2);
+    EXPECT_EQ(summary.newly_inserted, 0);
+    EXPECT_EQ(summary.failed_inserts, 2);
+    EXPECT_TRUE(db.GetItemsForMachine(mach.id).empty()) << "a partial scan was saved";
+
+    // Without the trigger the same scan saves both
+    ASSERT_TRUE(KioskTestRawExec(f.path, "DROP TRIGGER p14_second;"));
+    ASSERT_TRUE(ImageCrawler::ScanAndCatalogMachine(db, mach.id, "", summary)) << summary.error_message;
+    EXPECT_EQ(summary.newly_inserted, 2);
+    EXPECT_EQ(db.GetItemsForMachine(mach.id).size(), 2u);
+}
+
+// An import whose publication fails leaves nothing behind: no item, no media rows, no new
+// container machine, no deployed container folder
+TEST(KioskDbTransactionTest, ImportPublishesItsRowsTogetherOrNotAtAll) {
+    KioskTestDbFile f("p14_import");
+    const std::string base_tmp = KioskHost::GetSessionDispatchImagePath() + ".p14_import";
+    struct Cleanup {
+        std::string zip, root;
+        ~Cleanup() {
+            KioskTestRemove(zip.c_str());
+            kiosk_import::RemoveTreeRecursive(root);
+        }
+    } cleanup{base_tmp + ".zip", base_tmp + "_root"};
+
+    std::vector<uint8_t> fake_exe(128, 0x90);
+    fake_exe[0] = 'M'; fake_exe[1] = 'Z';
+    std::vector<TestZipFileSpec> specs;
+    specs.push_back({"TXG/TXG.EXE", fake_exe, true});
+    specs.push_back({"TXG/goggame-14.info", StrToBytes("{\"name\":\"Transaction Game\",\"gameId\":\"14\"}"), false});
+    specs.push_back({"TXG/DISC.GOG", BuildSyntheticIso9660Bytes("TXG_CD1"), false});
+    ASSERT_TRUE(WriteSyntheticZipArchive(cleanup.zip, specs));
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_FALSE(db.IsFallbackInMemory());
+    const size_t machines_before = db.GetAllMachines().size();
+    // The last step of publication, the disc's caddy binding, fails
+    ASSERT_TRUE(KioskTestRawExec(f.path,
+        "CREATE TRIGGER p14_binding BEFORE INSERT ON caddy_bindings"
+        " BEGIN SELECT RAISE(ABORT, 'binding refused'); END;"));
+
+    IngestOptions opts;
+    opts.source_path = cleanup.zip;
+    opts.deploy_mode = IngestDeployMode::APPLIANCE_CONTAINER;
+    opts.kiosk_data_root = cleanup.root;
+    IngestResult res = ArchiveImporter::ImportArchive(db, opts);
+    EXPECT_FALSE(res.success);
+    EXPECT_NE(res.error_message.find("caddy binding"), std::string::npos) << res.error_message;
+    EXPECT_TRUE(db.GetAllCatalogItems().empty());
+    EXPECT_TRUE(db.GetAllMedia().empty());
+    EXPECT_EQ(db.GetAllMachines().size(), machines_before) << "the container machine was left behind";
+    ASSERT_FALSE(res.deployed_path.empty());
+    EXPECT_FALSE(kiosk_import::IsDirectory(res.deployed_path)) << "the container folder was left behind";
+
+    // Once bindings can be written, the same import publishes all of it
+    ASSERT_TRUE(KioskTestRawExec(f.path, "DROP TRIGGER p14_binding;"));
+    res = ArchiveImporter::ImportArchive(db, opts);
+    ASSERT_TRUE(res.success) << res.error_message;
+    EXPECT_EQ(res.media_registered_count, 1);
+    EXPECT_EQ(res.caddy_bindings_count, 1);
+    EXPECT_EQ(db.GetAllMedia().size(), 1u);
+    EXPECT_EQ(db.GetAllMachines().size(), machines_before + 1);
+    EXPECT_EQ(db.GetCaddyBindingsForItem(res.catalog_item_id).size(), 1u);
 }
 
 #endif // defined(C_DEBUG) && defined(C_KIOSK)

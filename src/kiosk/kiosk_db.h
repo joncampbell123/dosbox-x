@@ -33,12 +33,57 @@ public:
     // failing at once and losing the change.
     static constexpr int kBusyTimeoutMs = 5000;
 
+    // Several calls on this database that land together or not at all.
+    //
+    // The object holds the database lock from construction until Commit() or destruction.
+    // The connection is shared, so this is what keeps other threads out: their calls wait for
+    // the transaction to end. They can never join it, and are never rolled back with it. Calls
+    // made inside it on the same thread run as usual, including methods that open their own
+    // transaction (they become savepoints within this one).
+    //
+    // Keep the body to database calls: no file or disk-image I/O, and no waiting on another
+    // thread (it may be waiting for this lock). Lock order is KioskUsbBridge -> KioskDatabase
+    // (the bridge writes media rows under its own mutex), so a body must never call into the
+    // bridge. The UI thread waits on this lock for the body's length; keep it short.
+    // A transaction opened inside another becomes a savepoint, and rolls back only its own
+    // part. End them innermost first: an outer Commit() while an inner one is open is refused.
+    // If SQLite rolls the whole transaction back after an error, IsActive() turns false and
+    // every write on this database is refused until the transaction ends: Commit() (which then
+    // returns false) or destruction. Once it has ended, a write is a new transaction of its own.
+    class Transaction {
+    public:
+        explicit Transaction(KioskDatabase& db);
+        ~Transaction(); // Rolls back unless Commit() succeeded
+        // False if it could not begin (database closed, file locked past the busy timeout),
+        // SQLite has already rolled it back after an error (a full disk, an I/O error), or an
+        // inner level could not be undone (it can then only roll back)
+        bool IsActive() const;
+        // Makes its changes permanent. False if they could not be: they are rolled back. Either
+        // way a transaction that began is over and its lock released. Refused (false, still
+        // open) while an inner transaction is open; one that never began keeps the lock until
+        // destruction.
+        bool Commit();
+
+    private:
+        Transaction(const Transaction&) = delete;
+        Transaction& operator=(const Transaction&) = delete;
+        KioskDatabase& m_db;
+        std::unique_lock<std::recursive_mutex> m_lock;
+        int m_depth = 0;          // 1 for the outermost transaction; 0 if it did not begin
+        uint64_t m_epoch = 0;     // The connection it began on (a Close or Open ends it)
+        bool m_done = false;
+    };
+
     // Opens db_path (":memory:" or empty for memory), creating or migrating its schema in one
     // transaction. If the file cannot be used, opens ":memory:" instead and records why
     // (GetFallbackReason); returns false only if even that fails.
     bool Open(const std::string& db_path);
     void Close();
     bool IsOpen() const;
+    // Open and not opened read-only (a current file opens read-only when it cannot be written).
+    // Best effort: a read-only folder, a lock held past the busy timeout or a full disk still
+    // read as writable. An in-memory fallback is writable too (see IsFallbackInMemory).
+    bool IsWritable() const;
     std::string GetActiveDatabasePath() const;
     static std::string GetDefaultDatabasePath();
     int GetSchemaVersion() const; // 0 when closed
@@ -121,6 +166,13 @@ private:
     bool EnsureMediaGroupColumnInternal();
     bool SeedDefaultData();
     bool ExecuteSqlInternal(const char* sql);
+    // Transactions that nest: the outermost is BEGIN IMMEDIATE, an inner one a SAVEPOINT.
+    // BeginInternal returns the new depth (0 on failure); EndInternal commits or rolls back
+    // that level and is a no-op if the connection it began on was closed meanwhile.
+    int BeginInternal();
+    bool EndInternal(int depth, uint64_t epoch, bool commit);
+    bool InTransactionInternal() const;
+    bool TxLostInternal() const; // Inside a level SQLite rolled back, or a poisoned one: writes refused
     void CloseInternal();
     void NotifyChanged(bool config_changed = false) {
         m_change_generation.fetch_add(1, std::memory_order_acq_rel);
@@ -129,8 +181,13 @@ private:
 
     std::atomic<uint64_t> m_change_generation{1};
     std::atomic<uint64_t> m_config_generation{1};
-    mutable std::mutex m_mutex;
+    // Recursive so a Transaction can hold it while the calls inside it take it again
+    mutable std::recursive_mutex m_mutex;
     sqlite3* m_db = nullptr;
+    int m_tx_depth = 0;      // Open transaction levels (Transaction plus internal ones)
+    uint64_t m_epoch = 0;    // Bumped by CloseInternal: a transaction never outlives its connection
+    bool m_tx_poisoned = false;       // An inner level's ROLLBACK TO failed: the outer one must roll back
+    bool m_tx_config_written = false; // UpdateConfig ran inside the open transaction
     std::string m_active_path;
     int m_schema_version = 0;
     KioskDbFallback m_fallback = KioskDbFallback::NONE;
