@@ -15,8 +15,12 @@
  * 8Ah (memory mode, index 0, increment on write), the code bytes to 83h (read back and compared through 0Fh 83h
  * with mode 89h), then 82h 00h, 70h (run); the program's AAh is read through 0Fh 80h.
  *
+ * With -rec, a Creative ADPCM recording program (WI0200.CSP) is downloaded and set up with the Windows driver's
+ * mailbox words (8111h E003h 00FFh 01FFh), two seconds of 16-bit mono DMA input at 11025 Hz go through it, and
+ * the encoded bytes are written to REC.BIN (four 4-bit codes per DMA word) for checking on the host.
+ *
  * Build (Open Watcom): wcl -bt=dos -ml -fpi csptest.c
- * Run: csptest init.bin main.bin, csptest prog.csp, or csptest -r prog.csp */
+ * Run: csptest init.bin main.bin, csptest prog.csp, csptest -r prog.csp, or csptest -rec WI0200.CSP */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,6 +99,51 @@ static long readvar(unsigned char cmd,unsigned char idx) {
 	return (long)(((unsigned)hi << 8) | (unsigned)lo);
 }
 
+static unsigned dma_wait(void) {                 /* until DMA channel 5 has counted down */
+	unsigned long t = ticks(); unsigned c;
+	do { outp(0xD8,0); c = inp(0xC6); c |= inp(0xC6) << 8; } while (c != 0xFFFF && ticks() - t < 90);
+	t = ticks(); while (ticks() - t < 3);
+	return c;
+}
+
+static void dma5(unsigned long start,unsigned words,unsigned char mode) {
+	unsigned s = words - 1u;
+	outp(0xD4,0x05); outp(0xD8,0); outp(0xD6,mode);
+	outp(0xC4,(unsigned char)(start >> 1)); outp(0xC4,(unsigned char)(start >> 9));
+	outp(0x8B,(unsigned char)((start >> 16) & 0xFE));
+	outp(0xC6,(unsigned char)s); outp(0xC6,(unsigned char)(s >> 8));
+	outp(0xD4,0x01);
+}
+
+#define REC_WORDS 5512u                         /* 2 s of 4-bit mono at 11025 Hz */
+static int record(const char *fn) {
+	unsigned seg,i; unsigned long start; int st; FILE *f;
+	static const unsigned setup[4] = { 0x8111,0xE003,0x00FF,0x01FF };
+	st = download(fn); check("download status",st,0);
+	check("03h after download",rd80(),0x55);
+	for (i=0;i < 4;i++) { mail((unsigned char)setup[i],(unsigned char)(setup[i] >> 8)); check("setup word ack",rd80(),setup[i] >> 8); }
+	if (_dos_allocmem(0x2000,&seg) != 0) { fprintf(lg,"no memory\n"); return 1; }
+	start = (unsigned long)seg << 4;
+	if ((start >> 17) != ((start + REC_WORDS*2ul - 1) >> 17)) start = ((start >> 17) + 1) << 17;
+	outp(0x21,inp(0x21) | 0x20);
+	dma5(start,REC_WORDS,0x45);                 /* single, write to memory, channel 5 */
+	dsp_write(0x42); dsp_write(11025u >> 8); dsp_write(11025u & 0xFF);
+	dsp_write(0xB8); dsp_write(0x10);           /* 16-bit single cycle input, mono signed */
+	dsp_write((unsigned char)(REC_WORDS-1u)); dsp_write((unsigned char)((REC_WORDS-1u) >> 8));
+	check("DMA finished",(long)dma_wait(),0xFFFF);
+	inp(BASE+0xF);
+	f = fopen("REC.BIN","wb");
+	for (i=0;i < REC_WORDS*2u;i++) {
+		unsigned long a = start + i;
+		fputc(*(unsigned char far *)MK_FP((unsigned)(a >> 4),(unsigned)(a & 15)),f);
+	}
+	fclose(f);
+	_dos_freemem(seg);
+	fprintf(lg,"%s, %d failures\n",fails ? "FAILED" : "PASSED",fails);
+	fclose(lg);
+	return fails ? 1 : 0;
+}
+
 #define FRAMES 22050u
 int main(int argc,char **argv) {
 	unsigned seg,s; unsigned long phys,start; unsigned i; int st;
@@ -102,6 +151,7 @@ int main(int argc,char **argv) {
 	lg = fopen("CSPTEST.LOG","w");
 	if (argc < 2) { fprintf(lg,"usage: csptest init.bin main.bin | csptest prog.csp\n"); return 1; }
 	check("DSP reset",dsp_reset(),1);
+	if (!strcmp(argv[1],"-rec") && argc > 2) return record(argv[2]);
 	if (!strcmp(argv[1],"-r")) {
 		if (argc < 3) return 1;
 		check("register load: 80h after start",regload(argv[2]),0xAA);
