@@ -7251,7 +7251,7 @@ Table            [Programmable key setting data buffer structure]
             goto unknown;
         case 0x0E: /* CL=0x0E RS-232C, DL bits 7-4 = channel, bits 3-0 = function */
             if (reg_dl >= 0x30) goto done;
-            if (reg_dl >= 0x10) { /* channels 1 and 2 need the RS-232C extension board (0060:17FAh), which is not emulated */
+            if (reg_dl >= 0x10) { /* channels 1 and 2 go through RSDRV.SYS's extension board support (0060:17FAh), not emulated */
                 reg_ax = 0xFFFF;
                 goto done;
             }

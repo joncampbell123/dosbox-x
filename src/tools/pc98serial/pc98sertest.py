@@ -5,7 +5,9 @@ PC-98 RS-232C test: runs sertest.c in DOSBox-X with machine=pc98 and serial1=mod
 started here on 127.0.0.1. The program programs the 8251 at ports 30h/32h itself, sends AT, dials the
 server with ATDT, receives the server's line and sends its own, then does the same in FIFO mode (ports
 130h-138h), checks V-FAST mode (port 13Ah) and the port 34h CD change interrupt when the server hangs up.
-Passes if the program logs PASSED and the server received HELLO-FROM-PC98, FIFO-PC98 and BYE.
+Then COM2 and COM3 of the PC-9861K extension board (serial2/serial3=modem) each dial their own server:
+interrupt level jumper, receive through the RxRDY interrupt (IRQ 3, IRQ 12), send HELLO-FROM-COM2/3.
+Passes if every program run logs PASSED and the servers received what was sent.
 
 --dosbox  the DOSBox-X binary (default: src/dosbox-x of this tree)
 --exe     a built SERTEST.EXE; without it sertest.c is built with Open Watcom's wcl (WATCOM set, wcl on
@@ -35,6 +37,31 @@ def build(work):
                        capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(os.path.join(work, 'sertest.exe')):
         sys.exit('build failed:\n' + r.stdout + r.stderr)
+
+def board_server(sock, result, hello):
+    """COM2/COM3: accept one call, send FROM-HOST, wait for the HELLO line, hang up"""
+    got = b''
+    try:
+        sock.settimeout(90)
+        c, _ = sock.accept()
+        result['connected'] = True
+        time.sleep(1.5)
+        c.sendall(b'FROM-HOST\r\n')
+        c.settimeout(10)
+        while hello not in got:
+            d = c.recv(100)
+            if not d: break
+            got += d
+        c.close()
+    except (socket.timeout, OSError) as e:
+        result['error'] = str(e)
+    result['received'] = got
+
+def listen():
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(('127.0.0.1', 0)); sock.listen(1)
+    return sock
 
 def server(sock, result):
     """accept one call, exchange lines with the PC-98, hang up after its BYE"""
@@ -85,24 +112,33 @@ def main():
         if args.exe: shutil.copy(args.exe, os.path.join(work, 'sertest.exe'))
         else: build(work)
 
-        sock = socket.socket()
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(('127.0.0.1', 0)); sock.listen(1)
+        sock = listen()
         port = sock.getsockname()[1]
         result = {}
         th = threading.Thread(target=server, args=(sock, result), daemon=True); th.start()
+        boards = []
+        for ch in (2, 3):
+            bsock = listen()
+            bres = {}
+            bth = threading.Thread(target=board_server, args=(bsock, bres, b'HELLO-FROM-COM%d\r\n' % ch), daemon=True)
+            bth.start()
+            boards.append((ch, bsock, bres, bth))
 
         conf = os.path.join(work, 'test.conf')
         with open(conf, 'w') as f:
             f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=pc98\nmemsize=16\n[cpu]\ncycles=max\n'
-                    '[serial]\nserial1=modem\n[autoexec]\nmount c "%s"\nc:\nsertest %d\nexit\n'
-                    % (os.path.join(work, 'dosbox.log'), work, port))
+                    '[serial]\nserial1=modem\nserial2=modem\nserial3=modem\n'
+                    '[autoexec]\nmount c "%s"\nc:\nsertest %d\nsertest %d 2\nsertest %d 3\nexit\n'
+                    % (os.path.join(work, 'dosbox.log'), work, port,
+                       boards[0][1].getsockname()[1], boards[1][1].getsockname()[1]))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.out'), 'w') as out:
             subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60',
                             '-conf', conf], env=env, stdout=out, stderr=subprocess.STDOUT, timeout=120,
                            preexec_fn=limit_memory if os.name == 'posix' else None)
         th.join(15); sock.close()
+        for _, bsock, _, bth in boards:
+            bth.join(15); bsock.close()
 
         logf = os.path.join(work, 'SERTEST.LOG')
         log = open(logf, errors='replace').read() if os.path.exists(logf) else ''
@@ -112,6 +148,15 @@ def main():
         print('server side: %s, received %r%s' % ('called' if result.get('connected') else 'no call', got,
                                                 ', ' + result['error'] if 'error' in result else ''))
         ok = log.rstrip().endswith('PASSED') and all(t in got for t in (b'HELLO-FROM-PC98\r\n', b'FIFO-PC98\r\n', b'BYE'))
+        for ch, _, bres, _ in boards:
+            blogf = os.path.join(work, 'SERTEST%d.LOG' % ch)
+            blog = open(blogf, errors='replace').read() if os.path.exists(blogf) else ''
+            print('COM%d (SERTEST%d.LOG):' % (ch, ch))
+            print(''.join('  ' + l + '\n' for l in blog.splitlines()) or '  (no log)')
+            bgot = bres.get('received', b'')
+            print('COM%d server side: %s, received %r%s' % (ch, 'called' if bres.get('connected') else 'no call', bgot,
+                                                         ', ' + bres['error'] if 'error' in bres else ''))
+            ok = ok and blog.rstrip().endswith('PASSED') and (b'HELLO-FROM-COM%d\r\n' % ch) in bgot
         print('PASSED' if ok else 'FAILED')
         if not ok and not args.keep:
             out = open(os.path.join(work, 'dosbox.log'), errors='replace').read() if \
