@@ -37,6 +37,7 @@
 
 #include "cdrom.h"
 #include "logging.h"
+void CS4231_FeedAuxSource(int src, const int16_t *samples, Bitu frames, unsigned channels, bool swap, Bitu rate); /* cs4231.cpp */
 
 // for a more sophisticated implementation of the mci cdda functionality
 // see the SDL sources, which the mci_ functions are based on
@@ -570,6 +571,7 @@ void CDROM_Interface_Ioctl::dx_CDAudioCallBack(Bitu len) {
 		}
 	}
 	player.channel->AddSamples_s16(len/4,(int16_t *)player.buffer);
+	CS4231_FeedAuxSource(1/*CS4231_AUX_CD*/,(const int16_t *)player.buffer,len/4,2,false,44100);
 	memmove(player.buffer, &player.buffer[len], player.bufLen - len);
 	player.bufLen -= len;
 }

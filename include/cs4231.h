@@ -161,6 +161,11 @@ enum CS4231LoopTap {
 #define CS4231_MOM (1 << 6)
 #define CS4231_MIM (1 << 7)
 
+/* A sound source wired to a codec AUX input (CS4231AuxDest) hands its output here: every codec with that
+ * source on AUX1 or AUX2 gets it for capture (loopback). 16-bit samples, 1 or 2 channels, byte-swapped
+ * if swap is set. */
+void CS4231_FeedAuxSource(int src, const int16_t *samples, Bitu frames, unsigned channels, bool swap, Bitu rate);
+
 class CS4231 {
 public:
 	CS4231();
@@ -200,6 +205,7 @@ private:
 	friend void CS4231_CalibrateEnd(Bitu val);
 	friend void CS4231_TimerTick(Bitu val);
 	friend void CS4231_CaptureTick(Bitu val);
+	friend void CS4231_FeedAuxSource(int src, const int16_t *samples, Bitu frames, unsigned channels, bool swap, Bitu rate);
 
 	void UpdateCapture();
 	void CaptureTick();

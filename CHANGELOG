@@ -1,4 +1,7 @@
 Next version:
+  - [AI] CS4231 capture: CD audio (image and Windows IOCTL CD players) feeds the
+    codec AUX input it is wired to (AUX2 on the GUS MAX, AUX1 on WSS), so the
+    post-mix and AUX1 sources record CD audio.
   - [AI] CS4231 capture: the post-mix source records the output mixer (the
     codec DAC after I6/I7, AUX1/AUX2 after I2-I5, line in after I18/I19) and
     the AUX1 source records AUX1. On a GUS MAX the GF1 feeds AUX1, so

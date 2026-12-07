@@ -68,6 +68,32 @@ void CS4231_CaptureTick(Bitu val) {
 
 static const double CS4231_CAPTURE_INTERVAL = 1.0; /* ms */
 
+void CS4231_FeedAuxSource(int src, const int16_t *samples, Bitu frames, unsigned channels, bool swap, Bitu rate) {
+	if (src == CS4231_AUX_NONE || channels < 1 || channels > 2 || !samples) return;
+	for (unsigned s = 0; s < 4; s++) {
+		CS4231 *c = cs4231_slots[s];
+		if (!c) continue;
+		for (unsigned a = 0; a < 2; a++) {
+			if ((int)c->aux_dest[a] != src) continue;
+			int16_t tmp[512 * 2];
+			Bitu done = 0;
+			while (done < frames) {
+				Bitu n = frames - done;
+				if (n > 512) n = 512;
+				for (Bitu i = 0; i < n; i++) {
+					for (unsigned ch = 0; ch < 2; ch++) {
+						uint16_t v = (uint16_t)samples[(done + i) * channels + (channels == 2 ? ch : 0)];
+						if (swap) v = (uint16_t)((v >> 8) | (v << 8));
+						tmp[i * 2 + ch] = (int16_t)v;
+					}
+				}
+				c->LoopbackInput(a == 0 ? CS4231_LOOP_AUX1 : CS4231_LOOP_AUX2, tmp, n, rate);
+				done += n;
+			}
+		}
+	}
+}
+
 static void cs4231_init_vols(void) {
 	uint8_t c;
 	double attenuation;

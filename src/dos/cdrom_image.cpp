@@ -48,6 +48,7 @@
 #include "drives.h"
 #include "logging.h"
 #include "support.h"
+void CS4231_FeedAuxSource(int src, const int16_t *samples, Bitu frames, unsigned channels, bool swap, Bitu rate); /* cs4231.cpp */
 #include "setup.h"
 
 #if (defined( __MINGW32__) && !defined(__MINGW64__ )) || defined(LINUX)
@@ -947,6 +948,10 @@ void CDROM_Interface_Image::CDAudioCallBack(Bitu len)
 				}
 				// uses either the stereo or mono and native or nonnative AddSamples call assigned during construction
 				(player.channel->*player.addSamples)(requested / bytes_per_request, (int16_t*)(player.buffer + player.bufferConsumed) );
+				/* a CS4231 (GUS MAX, WSS) with CD audio on an AUX input can record it */
+				CS4231_FeedAuxSource(1/*CS4231_AUX_CD*/, (const int16_t*)(player.buffer + player.bufferConsumed), requested / bytes_per_request,
+					channels, player.addSamples == &MixerChannel::AddSamples_s16_nonnative || player.addSamples == &MixerChannel::AddSamples_m16_nonnative,
+					(Bitu)player.trackFile->getRate());
 				player.bufferConsumed += requested;
 
 				player.playbackRemaining -= requested;
