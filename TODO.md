@@ -296,12 +296,21 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   RAM through DSP commands F9h/FAh). The ASP/CSP is a separate chip reached through the DSP (commands 01h, 03h,
   04h, 05h, 0Eh, 0Fh). According to Wikipedia (Sound Blaster 16, citing a 1993 comp.sys.ibm.pc.soundcard post and
   the icequake.net "Notes on programming Creative Sound Blaster series ISA cards") it is an SGS-Thomson ST18932 DSP
-  core with 16K of program RAM and 8K of data RAM. If SGS-Thomson's ST18932 documentation can be found, the
-  microcode can be disassembled. Microcode files are RIFF form
+  core with 16K of program RAM and 8K of data RAM. No ST18932 documentation found yet. The closest is the
+  ST18930/31 data sheet (December 1988, 66 pages, instruction set in section 5) in the bitsavers "1989 SGS Modem
+  Databook and Applications" (components/sgs/_dataBooks, databook page 553; 1995 Modem ICs book: ST18933 only).
+  ST18930: 32-bit instruction words, classes by top bits (00 OPIN, 010 OPDI, 01110 OPIM, 01111 shifts, 011000 SVR,
+  100 BRI, 1010 BRC, 11 INI), 16-bit immediates in bits 15-0, 12-bit K constants in bits 11-0. The WFM0200A `main`
+  does not fit that encoding in any byte order (invalid classes, BRI targets outside the 502 words), so the
+  ST18932 encoding differs at least in the opcode map. Read as little-endian 32-bit words it shows pairs like
+  8B71xxxx followed by 82xxxxC2, which look like 16-bit immediates in the low half. Microcode files are RIFF form
   `CSP `: `iver` (version), `LIST func` (`desc` function descriptor, `effc` effect code, `iver`), `LIST code`
   (`init` and/or `main`, the raw program sent after 01h and the length bytes) and `LIST INFO`. Windows 95
   WFM0200A.CSP (Creative ADPCM, 03 Mar 94) has a 2008-byte `main` (502 32-bit words; byte patterns repeat at 4 and
-  8 bytes, so fixed-width instructions, possibly 32-bit, not checked against the ST18932; not decoded). Linux `sb16_csp.c` loads the same layout, and
+  8 bytes, so fixed-width instructions, probably 32-bit; not decoded). The step adaptation factors of the software
+  codec (230, 307, 409, 512, 614 / 256) do not occur in it as constants at any bit position, scaled by 1-128 or
+  not, so the CSP computes the step differently (shifts and adds, or another table), which also leaves open
+  whether its output matches the software codec (see the padding question above). Linux `sb16_csp.c` loads the same layout, and
   linux-firmware ships `sb16/mulaw_main.csp`, `alaw_main.csp` and `ima_adpcm_{init,playback,capture}.csp`.
   Emulating codecs therefore means either emulating the ST18932 core or recognising the
   downloaded microcode (e.g. by checksum or the `desc`/`effc` chunk) and running a native codec in its place.
