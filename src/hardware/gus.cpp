@@ -151,6 +151,8 @@ struct GFGus {
 	uint8_t sb2xc;		// written at 2XC/2XD, read at 2XC
 	uint8_t sb2xe;		// written and read at 2XE
 	bool nmiEnable;		// IRQ latch bit 7: captures raise an NMI instead of the GF1 IRQ
+	uint8_t irqExtra;	// IRQ latch channel 2 field while the channels are combined: the line DMA latch bit 7 drives
+	bool extraIRQ;		// DMA latch bit 7 ("Extra Interrupt"), as last written
 
 	bool irqenabled;
 	bool ChangeIRQDMA;
@@ -689,6 +691,7 @@ static void GUSReset(void) {
 		adlib_commandreg = 85;
 		myGUS.IRQStatus = 0;
 		myGUS.emuStatus = 0;
+		myGUS.extraIRQ = false;
 		myGUS.RampIRQ = 0;
 		myGUS.WaveIRQ = 0;
 		myGUS.IRQChan = 0;
@@ -1648,6 +1651,12 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 		}
 	}
 
+	/* the 2XB latches are written only while every write since the 2X0 write went to 2XB: SBOS writes
+	 * 2X0, then the DMA latch twice (41h, C1h), and counts on both reaching the latch. Writes to other
+	 * devices in between, which the real lockout also sees, are not seen here. */
+	if ((port - GUS_BASE) != 0x200 && (port - GUS_BASE) != 0x20b)
+		myGUS.ChangeIRQDMA = false;
+
 	switch(port - GUS_BASE) {
 		case 0x200:
 			myGUS.gRegControl = 0;
@@ -1705,7 +1714,6 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 			break;
 		case 0x20b:
 			if (!myGUS.ChangeIRQDMA) break;
-			myGUS.ChangeIRQDMA=false;
 
 			if (myGUS.gRegControl == 6) {
 				/* Jumper register:
@@ -1749,12 +1757,18 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 					//     Combine both IRQs using channel 1 (bit 6)
 					//     Reserved (bit 7) <- undocumented: Sound Blaster/AdLib captures raise an NMI (SBOS, MEGA-EM)
 					//
+					//     InterWave Programmer's Guide, UICI: bit 7 "AdLib-Sound Blaster to NMI", bit 6 "Combine
+					//     Interrupt Channels". With bit 6 set, the channel 2 field still names a line: the one
+					//     the DMA latch's Extra Interrupt bit drives (see below).
+					//
 					//     "If both channels are sharing an IRQ, channel 2's IRQ must be set to 0 and turn on bit 6. A
 					//      bus conflict will occur if both latches are programmed with the same IRQ #."
 					if (irqtable[val & 0x7] != 0)
 						myGUS.irq1 = irqtable[val & 0x7];
 
 					myGUS.nmiEnable = (val & 0x80) != 0;
+
+					myGUS.irqExtra = (val & 0x40) ? irqtable[(val >> 3) & 0x7] : 0;
 
 					if (val & 0x40) // "Combine both IRQs"
 						myGUS.irq2 = myGUS.irq1;
@@ -1788,13 +1802,29 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 					//       6=?
 					//       7=?
 					//     Combine both DMA channels using channel 1 (bit 6)
-					//     Reserved (bit 7)
+					//     Reserved (bit 7) <- InterWave Programmer's Guide, UDCI bit 7 "Extra Interrupt": "When
+					//         both interrupt sources are combined through the Combine Interrupt Channels field of
+					//         the Interrupt Control register (UICI[6]), setting this bit High drives the IRQ line
+					//         selected by the Channel 2 IRQ Selection field". SBOS raises the emulated Sound
+					//         Blaster IRQ this way (DMA latch writes 41h/C1h) when it is not the GF1 IRQ.
 					//
 					//     "If both channels are sharing an DMA, channel 2's DMA must be set to 0 and turn on bit 6. A
 					//      bus conflict will occur if both latches are programmed with the same DMA #."
 
 					// NTS: This emulation does not use the second DMA channel... yet... which is why we do not bother
 					//      unregistering and reregistering the second DMA channel.
+
+					/* the Extra Interrupt: SBOS sometimes sets it and clears it again a few instructions later,
+					 * with interrupts disabled, so the rising edge is taken as a request the PIC keeps (lowering
+					 * the line would take the request back before the CPU could see it) */
+					{
+						const bool extra = (val & 0x80) != 0;
+						if (extra && !myGUS.extraIRQ && myGUS.irqExtra != 0) {
+							PIC_DeActivateIRQ(myGUS.irqExtra);
+							PIC_ActivateIRQ(myGUS.irqExtra);
+						}
+						myGUS.extraIRQ = extra;
+					}
 
 					GetDMAChannel(myGUS.dma1)->Register_Callback(nullptr); // FIXME: On DMA conflict this could mean kicking other devices off!
 

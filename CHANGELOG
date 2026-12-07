@@ -1,4 +1,11 @@
 Next version:
+  - [AI] GUS: bit 7 of the DMA latch (2XB) raises the IRQ in the IRQ latch's
+    channel 2 field when bit 6 combines the channels (InterWave UDCI[7]
+    "Extra Interrupt"). SBOS uses it to raise the emulated Sound Blaster IRQ
+    when that is not the GF1 IRQ (for example ULTRASND=240,3,3,5,7). After a
+    2X0 write, consecutive 2XB writes all reach the latch; SBOS writes the DMA
+    latch twice in a row. Sound Blaster playback through SBOS used to stop
+    after the first block.
   - [AI] SB16 ASP (enable asp=true): the CSP runs downloaded programs on an
     emulated SGS-Thomson ST18932 DSP core: program download (DSP command
     01h), the mode register, the mailbox (05h/03h, registers 80h/81h) and
