@@ -1,4 +1,8 @@
 Next version:
+  - [AI] CS4231 codec (GUS MAX, WSS): emulate capture by DMA: CEN, the I28
+    (mode 2) or I8 (mode 1) format incl. u-law/A-law/16-bit, the I30/I31 capture
+    count and the CI interrupt, SDC, and the I0/I1 input select and gain. The
+    GUS MAX records on its first DMA channel from the [gus] "recording source".
   - [AI] Gravis Ultrasound: emulate GF1 sampling (registers 48h/49h): 8-bit
     mono/stereo samples at the programmed rate through the record DMA channel,
     MSB invert and the terminal count IRQ, so recording through SBOS works. New

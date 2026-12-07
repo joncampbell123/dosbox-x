@@ -27,6 +27,9 @@
 #include "pic.h"
 #include "logging.h"
 #include "mixer.h"
+#if defined(_MSC_VER) || defined(__MINGW64__)
+#include "mic_input_win32.h"
+#endif
 
 static int cs4231_vols_7bits[128];
 static bool cs4231_vols_ready = false;
@@ -57,6 +60,13 @@ void CS4231_TimerTick(Bitu val) {
 	if (val < 4 && cs4231_slots[val])
 		cs4231_slots[val]->TimerTick();
 }
+
+void CS4231_CaptureTick(Bitu val) {
+	if (val < 4 && cs4231_slots[val])
+		cs4231_slots[val]->CaptureTick();
+}
+
+static const double CS4231_CAPTURE_INTERVAL = 1.0; /* ms */
 
 static void cs4231_init_vols(void) {
 	uint8_t c;
@@ -93,6 +103,9 @@ CS4231::CS4231() {
 	aux_dest[0] = aux_dest[1] = CS4231_AUX_NONE;
 	dac_chan = NULL;
 	pic_slot = -1;
+	rec_source = CS4231_REC_SILENCE;
+	cap_hiss_rand = 1;
+	cap_tone_angle = 0;
 	Reset();
 }
 
@@ -176,6 +189,7 @@ CS4231::~CS4231() {
 	if (pic_slot >= 0) {
 		PIC_RemoveSpecificEvents(CS4231_CalibrateEnd, (Bitu)pic_slot);
 		PIC_RemoveSpecificEvents(CS4231_TimerTick, (Bitu)pic_slot);
+		PIC_RemoveSpecificEvents(CS4231_CaptureTick, (Bitu)pic_slot);
 		cs4231_slots[pic_slot] = NULL;
 		pic_slot = -1;
 	}
@@ -187,6 +201,15 @@ void CS4231::SetIRQ(uint8_t newirq) {
 
 void CS4231::SetPlaybackDMA(uint8_t ch) {
 	dma = ch;
+}
+
+void CS4231::SetCaptureDMA(uint8_t ch) {
+	cap_dma = ch;
+	cap_ff = 0;
+}
+
+void CS4231::SetRecordingSource(CS4231RecSource src) {
+	rec_source = src;
 }
 
 void CS4231::UpdateFreq() {
@@ -228,6 +251,12 @@ void CS4231::Reset() {
 	irq = 7;
 	dma = 3;
 	dma_ff = 0;
+	cap_dma = 3;
+	cap_ff = 0;
+	cap_lo = 0;
+	cap_active = false;
+	cap_count = 0;
+	cap_frac = 0;
 	dma_data = 0;
 	regs[CS4231_AUX1L] = regs[CS4231_AUX1R] = CS4231_MUTE | 0x08; /* muted, 0 dB */
 	regs[CS4231_AUX2L] = regs[CS4231_AUX2R] = CS4231_MUTE | 0x08;
@@ -260,6 +289,7 @@ void CS4231::Reset() {
 	if (pic_slot >= 0) {
 		PIC_RemoveSpecificEvents(CS4231_CalibrateEnd, (Bitu)pic_slot);
 		PIC_RemoveSpecificEvents(CS4231_TimerTick, (Bitu)pic_slot);
+		PIC_RemoveSpecificEvents(CS4231_CaptureTick, (Bitu)pic_slot);
 	}
 	UpdateFreq();
 	/* Clear DRQ, or else Windows 95 will give up on the WSS hardware after playing one sound */
@@ -464,6 +494,170 @@ bool CS4231::ReadDmaByte(uint8_t &b) {
 	return true;
 }
 
+/* Capture: the ADC records the input selected by I0/I1 at the I8 rate (the CS4231 has one sample rate for
+ * playback and capture) in the I28 format (mode 2) or the I8 format (mode 1) and sends it to the capture DMA
+ * channel. The capture count is I30/I31 in mode 2 and the playback base count I14/I15 in mode 1; when it runs
+ * out, CI is set in I24 and the interrupt is raised. With SDC set both directions share the playback DMA
+ * channel and playback wins. PIO capture (CPIO) is not emulated. */
+void CS4231::UpdateCapture() {
+	const bool want = (regs[CS4231_INTERFACE] & (CS4231_CEN | CS4231_CPIO)) == CS4231_CEN;
+	if (want && !cap_active) {
+		cap_active = true;
+		cap_frac = 0;
+		cap_ff = 0;
+		if (regs[CS4231_MISCINFO] & CS4231_MODE2)
+			cap_count = regs[CS4231_RECCNTL] | (regs[CS4231_RECCNTM] << 8);
+		else
+			cap_count = regs[CS4231_PLAYCNTL] | (regs[CS4231_PLAYCNTM] << 8);
+		if (pic_slot >= 0) {
+			PIC_RemoveSpecificEvents(CS4231_CaptureTick, (Bitu)pic_slot);
+			PIC_AddEvent(CS4231_CaptureTick, CS4231_CAPTURE_INTERVAL, (Bitu)pic_slot);
+		}
+		LOG(LOG_MISC,LOG_NORMAL)("CS4231: capture at %d Hz, format %02Xh, DMA %u",freq,
+			(unsigned)(((regs[CS4231_MISCINFO] & CS4231_MODE2) ? regs[CS4231_RECFMT] : regs[CS4231_PLAYFMT]) & fmt_mask),
+			(unsigned)((regs[CS4231_INTERFACE] & CS4231_SDC) ? dma : cap_dma));
+	}
+	else if (!want && cap_active) {
+		cap_active = false;
+		if (pic_slot >= 0)
+			PIC_RemoveSpecificEvents(CS4231_CaptureTick, (Bitu)pic_slot);
+		DmaChannel *ch = GetDMAChannel((regs[CS4231_INTERFACE] & CS4231_SDC) ? dma : cap_dma);
+		if (ch) ch->Clear_Request();
+	}
+}
+
+bool CS4231::WriteDmaByte(uint8_t b) {
+	const uint8_t ch_no = (regs[CS4231_INTERFACE] & CS4231_SDC) ? dma : cap_dma;
+	DmaChannel *ch = GetDMAChannel(ch_no);
+	if (!ch || ch->masked) return false;
+	if (ch_no >= 4) {
+		if (!cap_ff) {
+			cap_lo = b;
+			cap_ff = 1;
+			return true;
+		}
+		uint8_t word[2] = { cap_lo, b };
+		if (ch->Write(1, word) == 0) return false;
+		cap_ff = 0;
+		return true;
+	}
+	return ch->Write(1, &b) != 0;
+}
+
+uint8_t CS4231::EncodeMulaw(int16_t s) {
+	int v = s;
+	const uint8_t sign = (v < 0) ? 0x80 : 0x00;
+	if (v < 0) v = -v;
+	if (v > 32635) v = 32635;
+	v += 0x84;
+	int exp = 7;
+	for (int mask = 0x4000; !(v & mask) && exp > 0; exp--, mask >>= 1);
+	const int mant = (v >> (exp + 3)) & 0x0f;
+	return (uint8_t)~(sign | (exp << 4) | mant);
+}
+
+uint8_t CS4231::EncodeAlaw(int16_t s) {
+	static const int seg_end[8] = { 0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF };
+	int v = s >> 3;
+	uint8_t mask;
+	if (v >= 0) mask = 0xD5;
+	else { mask = 0x55; v = -v - 1; }
+	int seg = 0;
+	while (seg < 8 && v > seg_end[seg]) seg++;
+	if (seg >= 8) return (uint8_t)(0x7F ^ mask);
+	int a = seg << 4;
+	a |= (seg < 2) ? ((v >> 1) & 0x0f) : ((v >> seg) & 0x0f);
+	return (uint8_t)(a ^ mask);
+}
+
+/* One input frame: line in, AUX1 or microphone carry the recording source, with the I0/I1 gain
+ * (+1.5 dB steps) and the +20 dB microphone boost. AUX1 is the GF1 on a GUS MAX and the post-mix
+ * loopback is the DAC output; neither is wired to the capture path yet, so they record silence. */
+void CS4231::CaptureInput(int &l, int &r) {
+	int v[2] = { 0, 0 };
+	if (rec_source == CS4231_REC_1KHZ_TONE) {
+		v[0] = v[1] = (int)floor(sin(cap_tone_angle * 2.0 * M_PI * 1000.0 / (double)freq) * 8192.0 + 0.5);
+		cap_tone_angle += 1.0;
+		if (cap_tone_angle >= (double)freq) cap_tone_angle -= (double)freq;
+	}
+	else if (rec_source == CS4231_REC_HISS) {
+		for (int c = 0; c < 2; c++) {
+			cap_hiss_rand = cap_hiss_rand * 1103515245u + 12345u;
+			v[c] = (int)((cap_hiss_rand >> 16) & 0x3ff) - 0x200;
+		}
+	}
+#if defined(_MSC_VER) || defined(__MINGW64__)
+	else if (rec_source == CS4231_REC_MICROPHONE) {
+		int16_t m[2] = { 0, 0 };
+		MIC_GenerateInput((uint8_t*)m, sizeof(m), (uint32_t)freq, true, true);
+		v[0] = m[0]; v[1] = m[1];
+	}
+#endif
+	for (int c = 0; c < 2; c++) {
+		const uint8_t in = regs[CS4231_LINPUT + c];
+		const unsigned src = (in >> 6) & 3; /* 0 line, 1 AUX1, 2 microphone, 3 post-mix DAC */
+		if (src == 1 || src == 3) { v[c] = 0; continue; }
+		double g = 1.5 * (double)(in & CS4231_GAIN);
+		if (src == 2 && (in & CS4231_MGE)) g += 20.0;
+		double x = (double)v[c] * pow(10.0, g / 20.0);
+		if (x > 32767.0) x = 32767.0;
+		else if (x < -32768.0) x = -32768.0;
+		v[c] = (int)x;
+	}
+	l = v[0]; r = v[1];
+}
+
+void CS4231::CaptureTick() {
+	if (!cap_active) return;
+	if (pic_slot >= 0)
+		PIC_AddEvent(CS4231_CaptureTick, CS4231_CAPTURE_INTERVAL, (Bitu)pic_slot);
+
+	/* single DMA channel mode: playback has it */
+	if ((regs[CS4231_INTERFACE] & CS4231_SDC) && enable) return;
+
+	cap_frac += (double)freq * CS4231_CAPTURE_INTERVAL / 1000.0;
+	unsigned frames = (unsigned)cap_frac;
+	cap_frac -= frames;
+	if (frames > 1024) frames = 1024;
+
+	const uint8_t fmt = (uint8_t)(((regs[CS4231_MISCINFO] & CS4231_MODE2) ? regs[CS4231_RECFMT] : regs[CS4231_PLAYFMT]) & fmt_mask);
+	const bool stereo = (fmt & CS4231_STEREO) != 0;
+
+	while (frames-- > 0) {
+		int l, r;
+		CaptureInput(l, r);
+		if (!stereo) l = (l + r) / 2; /* mono: both inputs mixed */
+		uint8_t b[4];
+		unsigned n = 0;
+		const int ch_samples[2] = { l, r };
+		for (unsigned c = 0; c < (stereo ? 2u : 1u); c++) {
+			const int16_t s = (int16_t)ch_samples[c];
+			switch (fmt & CS4231_FMT) {
+				case CS4231_FMT_U8:     b[n++] = (uint8_t)((s >> 8) + 0x80); break;
+				case CS4231_FMT_ULAW:   b[n++] = EncodeMulaw(s); break;
+				case CS4231_FMT_ALAW:   b[n++] = EncodeAlaw(s); break;
+				case CS4231_FMT_S16LE:  b[n++] = (uint8_t)(s & 0xff); b[n++] = (uint8_t)((s >> 8) & 0xff); break;
+				case CS4231_FMT_S16BE:  b[n++] = (uint8_t)((s >> 8) & 0xff); b[n++] = (uint8_t)(s & 0xff); break;
+				default:                b[n++] = 0; break; /* ADPCM capture not emulated: records zero nibbles */
+			}
+		}
+		bool ok = true;
+		for (unsigned i = 0; i < n && ok; i++) ok = WriteDmaByte(b[i]);
+		if (!ok) break; /* DMA masked or done: the rest of this period overruns */
+
+		if (--cap_count < 0) {
+			if (regs[CS4231_MISCINFO] & CS4231_MODE2)
+				cap_count = regs[CS4231_RECCNTL] | (regs[CS4231_RECCNTM] << 8);
+			else
+				cap_count = regs[CS4231_PLAYCNTL] | (regs[CS4231_PLAYCNTM] << 8);
+			regs[CS4231_IRQSTAT] |= CS4231_CI;
+			status |= CS4231_INT;
+			if (regs[CS4231_PINCTRL] & CS4231_IEN)
+				PIC_ActivateIRQ(irq);
+		}
+	}
+}
+
 uint8_t CS4231::ReadPort(uint8_t offset) {
 	uint8_t ret = 0xff;
 	switch (offset & 3) {
@@ -534,6 +728,7 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 						if (ch) ch->Clear_Request();
 					}
 					regs[CS4231_INTERFACE] = val;
+					UpdateCapture();
 					break;
 				case CS4231_PINCTRL:
 					regs[CS4231_PINCTRL] = val;

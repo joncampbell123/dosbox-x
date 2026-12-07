@@ -19,6 +19,14 @@
 
 class MixerChannel;
 
+/* What the capture path records from line in and microphone ([gus]/[wss] "recording source") */
+enum CS4231RecSource {
+	CS4231_REC_SILENCE = 0,
+	CS4231_REC_HISS,
+	CS4231_REC_1KHZ_TONE,
+	CS4231_REC_MICROPHONE
+};
+
 enum CS4231AuxDest {
 	CS4231_AUX_NONE = 0,
 	CS4231_AUX_CD,
@@ -149,6 +157,8 @@ public:
 	void Reset();
 	void SetIRQ(uint8_t irq);
 	void SetPlaybackDMA(uint8_t ch);
+	void SetCaptureDMA(uint8_t ch);
+	void SetRecordingSource(CS4231RecSource src);
 	void SetMixerShim(bool on);
 	void SetAux(unsigned slot, CS4231AuxDest dest);
 	void SetDacChannel(MixerChannel *ch);
@@ -178,6 +188,14 @@ private:
 
 	friend void CS4231_CalibrateEnd(Bitu val);
 	friend void CS4231_TimerTick(Bitu val);
+	friend void CS4231_CaptureTick(Bitu val);
+
+	void UpdateCapture();
+	void CaptureTick();
+	bool WriteDmaByte(uint8_t b);
+	void CaptureInput(int &l, int &r);
+	static uint8_t EncodeMulaw(int16_t s);
+	static uint8_t EncodeAlaw(int16_t s);
 
 	uint8_t index;
 	uint8_t trd, mce;
@@ -202,6 +220,15 @@ private:
 	CS4231AuxDest aux_dest[2];
 	MixerChannel *dac_chan;
 	int pic_slot;
+	uint8_t cap_dma;
+	uint8_t cap_ff;
+	uint8_t cap_lo;
+	bool cap_active;
+	int cap_count;
+	double cap_frac;
+	double cap_tone_angle;
+	uint32_t cap_hiss_rand;
+	CS4231RecSource rec_source;
 	unsigned BytesPerPeriod() const;
 };
 

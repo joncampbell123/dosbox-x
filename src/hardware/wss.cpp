@@ -50,6 +50,7 @@ static void wss_write(Bitu port, Bitu val, Bitu iolen) {
 	if (off < 4) {
 		wss_inst->config = (uint8_t)val;
 		wss_inst->codec.SetPlaybackDMA((uint8_t)wss_dma[val & 3]);
+		wss_inst->codec.SetCaptureDMA((uint8_t)wss_dma[val & 3]);
 		wss_inst->codec.SetIRQ((uint8_t)wss_irq[(val >> 3) & 7]);
 		LOG(LOG_MISC,LOG_NORMAL)("WSS: %03Xh in DMA=%u IRQ=%u", (unsigned)port,
 			(unsigned)wss_dma[val & 3], (unsigned)wss_irq[(val >> 3) & 7]);
@@ -104,6 +105,7 @@ WSS::WSS(Section *configuration):Module_base(configuration) {
 	codec.Reset();
 	codec.SetIRQ(irq);
 	codec.SetPlaybackDMA(dma);
+	codec.SetCaptureDMA(dma);
 	codec.SetMixerShim(section->Get_bool("wssmixer"));
 	codec.SetAux(0, CS4231_AUX_CD);
 	config = 0;

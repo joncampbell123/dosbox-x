@@ -1877,8 +1877,11 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 
 					LOG(LOG_MISC,LOG_DEBUG)("GUS DMA reprogrammed: DMA1 %d, DMA2 %d",(int)myGUS.dma1,(int)myGUS.dma2);
 
-					if (gus_max_present)
+					if (gus_max_present) {
+						/* as the Linux gusmax driver wires it: the codec plays on DMA 2 and records on DMA 1 */
 						gus_max_codec.SetPlaybackDMA(myGUS.dma2);
+						gus_max_codec.SetCaptureDMA(myGUS.dma1);
+					}
 
 					// NTS: The Windows 3.1 Gravis Ultrasound drivers will program the same DMA channel into both without setting the "combining" bit,
 					//      even though their own SDK says not to, when Windows starts up. But it then immediately reprograms it normally, so no bus
@@ -2765,6 +2768,8 @@ class GUS:public Module_base{
 				gus_max_codec.Reset();
 				gus_max_codec.SetIRQ(myGUS.irq1);
 				gus_max_codec.SetPlaybackDMA(myGUS.dma2);
+				gus_max_codec.SetCaptureDMA(myGUS.dma1);
+				gus_max_codec.SetRecordingSource((CS4231RecSource)gus_recording_source);
 				gus_max_codec.SetMixerShim(section->Get_bool("gusmixer"));
 				gus_max_last_rate = gus_max_codec.SampleRate();
 				gus_max_present = true;
