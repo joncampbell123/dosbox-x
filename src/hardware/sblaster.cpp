@@ -539,6 +539,7 @@ struct SB_INFO {
 	bool listen_to_recording_source = false;
 	uint8_t ASP_regs[256];
 	uint8_t ASP_mode = 0x00;
+	uint8_t ASP_codec_readback = 0x00; /* second byte of the last 05h command, read back by 03h */
 	unsigned char ESSregs[0x20] = {0}; /* 0xA0-0xBF */
 	MixerChannel * chan;
 	unsigned int gen_input_ofs = 0;
@@ -1994,6 +1995,20 @@ void SB_INFO::DSP_DoCommand(void) {
 
 	//  LOG_MSG("DSP Command %X",dsp.cmd);
 	switch (dsp.cmd) {
+		case 0x01:  /* SB16 ASP microcode download */
+			/* The host waits for a status byte, 0 = ready, then sends the length minus 1 (low, high byte) and the
+			 * microcode (Linux sb16_csp.c). Microcode cannot run here, so refuse it: a non-zero status makes the
+			 * driver give up the download instead of waiting for an answer that never comes (the Windows 95 SB16
+			 * driver hung in waveOutOpen for Creative ADPCM). */
+			if (type == SBT_16 && enable_asp) {
+				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP microcode download refused (not emulated)");
+				DSP_FlushData();
+				DSP_AddData(0xFF);
+			}
+			else {
+				LOG(LOG_SB,LOG_ERROR)("DSP:Unhandled (undocumented) command %2X",dsp.cmd);
+			}
+			break;
 		case 0x04:
 			if (type == SBT_16) {
 				/* SB16 ASP set mode register */
@@ -2019,6 +2034,20 @@ void SB_INFO::DSP_DoCommand(void) {
 		case 0x05:  /* SB16 ASP set codec parameter */
 			LOG(LOG_SB,LOG_NORMAL)("DSP Unhandled SB16ASP command %X (set codec parameter) value=0x%02x parameter=0x%02x",
 					dsp.cmd,dsp.in.data[0],dsp.in.data[1]);
+			ASP_codec_readback = dsp.in.data[1];
+			break;
+		case 0x03:  /* SB16 ASP read back codec parameter */
+			/* The Windows 95 SB16.VXD sends 05h a b, then 03h, and expects to read b back from the data port
+			 * (it reads 22Ah after a delay, without polling 22Eh). After a microcode download it also uses 03h
+			 * and expects 55h, but downloads are refused (see 01h). */
+			if (type == SBT_16 && enable_asp) {
+				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP codec parameter read back 0x%02x",ASP_codec_readback);
+				DSP_FlushData();
+				DSP_AddData(ASP_codec_readback);
+			}
+			else {
+				LOG(LOG_SB,LOG_ERROR)("DSP:Unhandled (undocumented) command %2X",dsp.cmd);
+			}
 			break;
 		case 0x08:  /* SB16 ASP get version */
 			if (type == SBT_16) {
