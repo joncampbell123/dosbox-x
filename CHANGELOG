@@ -1,10 +1,10 @@
 Next version:
-  - [AI] SB16 ASP (enable asp=true): microcode downloads (DSP command 01h)
-    and the 03h codec parameter read back, as the Windows 95 SB16 driver
-    uses them. The Creative ADPCM microcode (WFM0200A.CSP) is recognised and
-    emulated natively, so the CSP decodes Creative ADPCM playback (mono and
-    stereo); other microcode is refused and the driver decodes in software.
-    The driver used to hang in waveOutOpen.
+  - [AI] SB16 ASP (enable asp=true): the CSP runs downloaded programs on an
+    emulated SGS-Thomson ST18932 DSP core: program download (DSP command
+    01h), the mode register, the mailbox (05h/03h, registers 80h/81h) and
+    playback/recording DMA through the program. The Windows 95 SB16 driver
+    plays Creative ADPCM through Creative's own CSP program. The driver used
+    to hang in waveOutOpen. Homebrew CSP programs can be loaded the same way.
   - [AI] sbtype=sb16vibra16s: the Creative ViBRA16S, emulated as sb16vibra with,
     under ISA Plug & Play, CTL0051 "Creative ViBRA16S PnP" (Audio CTL0001,
     Game CTL7001).

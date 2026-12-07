@@ -464,15 +464,29 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       0011A, 0001A (QSound and volume on), and 1M instructions of 0201A/0202A/0203A. Change both models
       together and rerun st18cmp.py. Still to decide in C4: the clock (80 ns cycle; the programs only need to
       finish a handler per sample tick).
-  C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
-      recording, the DSP command interface.
-  C5. Verify: Creative ADPCM against the native decoder (sample exact), A-law/mu-law against the standard tables,
-      IMA ADPCM, QSound, recording, under DOS (PLAY.EXE/RECORD.EXE) and Windows 95. Then drop the CRC-32 special
-      case.
-- Save states: one of four save/load tests during CSP Creative ADPCM playback (Windows 95) gave a wrong level and
-  distortion after the load (rms 12200 instead of 5370, as if the decoder step were off); three runs with the
-  decoder state and DMA position logged at save and load restored them exactly and played cleanly. Not
-  reproduced. PCM playback across save/load is clean.
+  C4. Done (2026-12-06): sblaster.cpp runs downloaded programs on the core; the CRC-32 match and native decoder
+      are gone. 01h writes the code into the program RAM, checks the 16-bit byte sum, starts the program (mode
+      70h) and answers 00h only if it wrote AAh to 808h. Mode 70h (04h or 0Eh 82h) loads the 512 words from the
+      RAM bytes, Restart()s the core (data RAM kept) and runs to the idle loop. 05h a b and 0Eh 80h/81h put
+      (b<<8)|a in 808h and run vector 4; 03h and 0Fh 80h/81h read the program's last 808h word. During DMA the
+      mixer callback runs one tick per frame (CSP_Generate): vector 3, the program pulling DMA words at
+      800h/801h (two bytes per word on 8-bit DMA, IRQ at the end of the block) and writing 804h/805h; or vector
+      2 for recording with the ADC from gen_input, 802h (803h if stereo) written to DMA. ExtCond: BE3, BE5, BE6
+      set, the rest clear. Budget 4096 instructions per tick, 1M at start-up, a warning once if exceeded. The
+      clock is not modelled.
+  C5. Verified: Windows 95 SB16.VXD downloads WFM0200A, the mailbox handshake matches (8111 -> 55h, then each
+      command byte echoed), and Creative ADPCM playback matches the reference decode (1 kHz test file,
+      correlation 0.998 after the mixer's resampling, gain 0.485 = mixer voice volume), also across a save
+      and load. Still to test: recording (no Windows test program yet; st18test covers it on the core),
+      stereo, A-law/mu-law and IMA through the driver, QSound/WFM0001A, a DOS program using the CSP, and a
+      homebrew program loaded through registers 82h/83h. dma.rate for IRQ timing assumes one DMA word per
+      frame, which is wrong for ADPCM (one word per four mono frames); only short single-cycle transfers use
+      it.
+- Save states: after a load during CSP playback (Windows 95), the SB16 halts with "DMA ended when previous IRQ
+  had not yet been acked" a few seconds later and the player times out. The same happened with the old native
+  decoder (2026-12-06, run pe), so it is a SB16/IRQ save-state problem, not the CSP; the CSP output is correct
+  across the save and load until the halt. Earlier: one of four tests gave a wrong level after the load, not
+  reproduced.
 
 ## Sound Blaster ISA Plug & Play
 
