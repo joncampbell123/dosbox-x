@@ -12,10 +12,18 @@
 //    devices first write the original sectors to an fsync'd "<image>.kiosk-journal" undo
 //    log, apply the new sectors, then delete the log. Opening an image with a leftover
 //    log rolls it back, so the image is always either fully old or fully new.
+//
+// Two-phase commit (Mode B import): PrepareCommit() writes the journal and applies the
+// sectors but leaves the journal valid, so the image still rolls back after a crash.
+// FinalizeCommit() is the commit point; AbortPreparedCommit() rolls back. A prepared commit
+// carries an owner tag (e.g. "catalog_item:<id>"). If the process dies between the owner's
+// own commit (the catalog row) and FinalizeCommit(), recovery asks the registered owner
+// resolver whether the owner committed: if it did, the journal is discarded (rolled forward).
 
 #include "../kiosk_types.h"
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -62,9 +70,28 @@ public:
     virtual bool WriteSectorsDirect(uint64_t lba, uint32_t count, const uint8_t* in) = 0;
     // Durably replaces every sector in the map, all-or-nothing across crashes.
     virtual bool CommitSectorsAtomically(const SectorMap& sectors) = 0;
-    // Called after a failed commit; the device must not be written through again.
-    virtual void AbandonAfterFailedCommit() {}
+    // Called after a failed commit (or an abandoned prepared one); the device must not be
+    // written through again. The default drops a prepared-but-unapplied commit.
+    virtual void AbandonAfterFailedCommit() {
+        m_default_prepared.clear();
+        m_default_has_prepared = false;
+    }
+
+    // Two-phase form of CommitSectorsAtomically. After a successful Prepare the device holds
+    // the change until FinalizePrepared() (the commit point) or AbortPrepared() (roll back).
+    // This default keeps the sectors and applies them at Finalize; file devices override it
+    // so the change is durable, and crash-recoverable, from Prepare on.
+    virtual bool PrepareSectorsAtomically(const SectorMap& sectors, const std::string& owner_tag);
+    virtual bool FinalizePrepared();
+    virtual bool AbortPrepared();
+
+private:
+    SectorMap m_default_prepared;
+    bool m_default_has_prepared = false;
 };
+
+// Answer of the journal owner resolver (see SetJournalOwnerResolver)
+enum class KioskJournalOwnerState { COMMITTED, NOT_COMMITTED, UNKNOWN };
 
 class KioskFileSectorDevice : public KioskSectorDevice {
 public:
@@ -73,7 +100,10 @@ public:
     KioskFileSectorDevice(const KioskFileSectorDevice&) = delete;
     KioskFileSectorDevice& operator=(const KioskFileSectorDevice&) = delete;
 
-    // Holds a per-image lock until Close(): shared for read-only, exclusive for writable.
+    // Holds a per-image lock until Close(): shared for read-only, exclusive for writable. The
+    // lock spans processes (an OS file lock next to the in-process one), so another kiosk
+    // process cannot write, recover or boot the image meanwhile; the guest pin and journal
+    // recovery take it too.
     // Writable opens roll back an interrupted commit first; read-only opens never write
     // and fail while a journal is pending.
     bool Open(const std::string& path, bool writable, std::string* out_error = nullptr);
@@ -85,6 +115,20 @@ public:
     bool WriteSectorsDirect(uint64_t lba, uint32_t count, const uint8_t* in) override;
     bool CommitSectorsAtomically(const SectorMap& sectors) override;
     void AbandonAfterFailedCommit() override;
+    // Prepare: journal (tagged with owner_tag, may be empty) + apply + fsync; the journal stays
+    // valid. Finalize: the commit point. If Finalize fails on a tagged commit the journal is
+    // made valid again but NOT rolled back: the owner may already have committed, so recovery
+    // asks the resolver. Abort: roll back now (or at the next open if that fails).
+    bool PrepareSectorsAtomically(const SectorMap& sectors, const std::string& owner_tag) override;
+    bool FinalizePrepared() override;
+    bool AbortPrepared() override;
+
+    // Recovery of a journal whose owner tag is set asks this resolver (called with the image's
+    // exclusive lock held: lock order image -> catalog database). COMMITTED discards the
+    // journal and keeps the new contents; NOT_COMMITTED rolls back; UNKNOWN, or no resolver,
+    // keeps the journal and reports the image as not recoverable yet. Untagged journals always
+    // roll back. Pass an empty function to clear.
+    static void SetJournalOwnerResolver(std::function<KioskJournalOwnerState(const std::string&)> resolver);
 
     // Journal of the canonical image path (symlinks resolved / full path), shared with the lock
     static std::string JournalPathFor(const std::string& image_path);
@@ -122,14 +166,22 @@ public:
     static void SetRollbackFaultInjection(int writes_before_power_cut);
 
 private:
+    // Rewrites the journal whole (a valid undo record again), then restores every original
+    // sector. False if either step failed; the journal is then left for recovery.
+    bool RestoreJournalAndRollBack(const std::vector<uint8_t>& journal);
+
     std::FILE* m_file = nullptr;
     std::string m_path;
     uint64_t m_sector_count = 0;
     uint64_t m_file_bytes = 0;
     bool m_writable = false;
     bool m_failed = false;
+    bool m_prepared = false;               // A prepared commit awaits Finalize/Abort
+    std::string m_prepared_tag;
+    std::vector<uint8_t> m_prepared_journal; // Empty when the prepared commit has no sectors
     bool m_lock_exclusive = false;
     std::shared_ptr<std::shared_timed_mutex> m_image_mutex;
+    std::shared_ptr<void> m_os_lock; // Cross-process half of the image lock (fat_volume.cpp)
 };
 
 // Read-only (or writable) view over an in-memory raw image
@@ -203,7 +255,8 @@ public:
     void Close();  // Discards uncommitted changes
 
     bool IsMounted() const { return m_mounted; }
-    bool IsWritable() const { return m_mounted && m_writable; }
+    // False while a commit is prepared: no writes until it is finalized or aborted
+    bool IsWritable() const { return m_mounted && m_writable && !m_commit_prepared; }
     FilesystemType GetFilesystemType() const { return m_fs_type; }
     uint32_t GetPartitionLbaStart() const { return m_part_lba; }
     uint32_t GetBytesPerSector() const { return 512U; }
@@ -232,6 +285,10 @@ public:
     // (Not named CreateFile: that is a Win32 macro and would rename the symbol per-TU.)
     bool AddFile(uint32_t parent_dir, const std::string& name, const std::vector<uint8_t>& data,
                  bool allow_lfn, std::string& out_error);
+    // Same, streaming a host file (UTF-8 path) one cluster at a time: memory use is one
+    // cluster whatever the file size. Files of 4 GB or more are refused (FAT limit).
+    bool AddFileFromHost(uint32_t parent_dir, const std::string& name, const std::string& host_path,
+                         bool allow_lfn, std::string& out_error);
     // Rewrites an existing file's contents in place (reusing its cluster chain) or creates it.
     bool WriteFileReplacing(uint32_t parent_dir, const std::string& name, const std::vector<uint8_t>& data,
                             std::string& out_error);
@@ -239,6 +296,21 @@ public:
     bool HasPendingChanges() const { return !m_dirty.empty(); }
     bool Commit(std::string* out_error = nullptr);
     void DiscardChanges();
+
+    // Two-phase commit (see the top of this file). After PrepareCommit() no other write call
+    // is accepted; FinalizeCommit() or AbortPreparedCommit() ends it, and Close() or the
+    // destructor aborts it. A failed Prepare or Abort unmounts the volume, as a failed Commit
+    // does; so does Abort itself (the staged state no longer matches the disk).
+    // FinalizeCommit() failing on a tagged commit means "committed, recovery pending": the
+    // image is left for the owner resolver to roll forward.
+    bool PrepareCommit(const std::string& owner_tag, std::string* out_error = nullptr);
+    bool FinalizeCommit(std::string* out_error = nullptr);
+    bool AbortPreparedCommit();
+    // Unmounts without finalizing or aborting: a file device keeps its valid journal, which the
+    // next open or recovery settles through the owner resolver. For an owner whose own commit
+    // may or may not have happened (Close() would roll back an item that was published).
+    void AbandonPreparedCommit();
+    bool HasPreparedCommit() const { return m_commit_prepared; }
 
 private:
     bool ParseBootSector(uint32_t part_lba, uint32_t max_part_sectors, bool require_within_device);
@@ -272,6 +344,11 @@ private:
     bool CreateSubdirectory(uint32_t parent_dir, const std::string& name, bool allow_lfn,
                             uint32_t& out_cluster, std::string& out_error);
     bool StageFsInfoUpdate();
+    void UnmountAfterFailedCommit();
+    // Fills `len` bytes at file offset `off` (called in order, one cluster at a time)
+    typedef std::function<bool(uint8_t* out, uint64_t off, size_t len)> ChunkReader;
+    bool AddFileFromReader(uint32_t parent_dir, const std::string& name, uint64_t size,
+                           const ChunkReader& read_chunk, bool allow_lfn, std::string& out_error);
 
     std::unique_ptr<KioskSectorDevice> m_owned_device;
     KioskSectorDevice* m_device = nullptr;
@@ -301,6 +378,7 @@ private:
     std::set<uint32_t> m_freed_clusters;   // Freed since mount: never reused before commit
     int64_t m_free_cluster_delta = 0;
     bool m_poisoned = false;            // A FAT update half-staged: only DiscardChanges() is safe
+    bool m_commit_prepared = false;     // PrepareCommit() succeeded; Finalize/Abort pending
     uint32_t m_alloc_hint = 2;
 };
 

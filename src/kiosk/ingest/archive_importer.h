@@ -9,6 +9,8 @@
 #include <vector>
 
 class KioskDatabase;
+class KioskFatVolume;
+enum class KioskJournalOwnerState; // fs/fat_volume.h
 
 enum class IngestSourceFormat {
     UNKNOWN = 0,
@@ -146,13 +148,15 @@ public:
         const std::string& guest_install_dir,
         std::string* out_error = nullptr
     );
-    static bool InjectDirectoryIntoFatImage(
-        const std::string& hdd_img_path,
+    // Stages every file of host_source_dir under guest_dest_dir on a writable volume without
+    // committing it (the caller prepares/finalizes the commit around catalog publication).
+    // Files are streamed a cluster at a time. On failure the caller must discard the volume.
+    static bool StageDirectoryIntoFatVolume(
+        KioskFatVolume& writer,
         const std::string& host_source_dir,
         const std::string& guest_dest_dir,
         bool allow_vfat_lfn,
-        std::string& out_error,
-        std::string* out_actual_guest_dir = nullptr
+        std::string& out_error
     );
 
     // Utility helpers
@@ -163,5 +167,14 @@ public:
         const std::string& custom_conf_overrides = ""
     );
 };
+
+// Owner tag of a Mode B injection's prepared FAT commit: "catalog_item:<id>|catalog:<id>", the
+// second id being KioskDatabase::GetCatalogId() of the catalog that publishes it.
+std::string KioskCatalogJournalOwnerTag(const std::string& item_id, const std::string& catalog_id);
+// The journal owner resolver for those tags (see KioskFileSectorDevice::SetJournalOwnerResolver):
+// COMMITTED when this catalog has the item, NOT_COMMITTED when it does not, UNKNOWN for other
+// tags, a failed lookup, another catalog (a different catalog id), or one that is closed or a
+// temporary in-memory fallback.
+KioskJournalOwnerState KioskCatalogJournalOwnerState(KioskDatabase& db, const std::string& owner_tag);
 
 #endif // DOSBOX_KIOSK_ARCHIVE_IMPORTER_H

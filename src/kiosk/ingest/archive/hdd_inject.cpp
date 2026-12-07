@@ -112,16 +112,18 @@ int ArchiveImporter::PatchGameConfigPaths(
     return patched_count;
 }
 
-bool ArchiveImporter::InjectDirectoryIntoFatImage(
-    const std::string& hdd_img_path,
+bool ArchiveImporter::StageDirectoryIntoFatVolume(
+    KioskFatVolume& writer,
     const std::string& host_source_dir,
     const std::string& guest_dest_dir,
     bool allow_vfat_lfn,
-    std::string& out_error,
-    std::string* out_actual_guest_dir
+    std::string& out_error
 ) {
     out_error.clear();
-    if (out_actual_guest_dir) *out_actual_guest_dir = guest_dest_dir;
+    if (!writer.IsWritable()) {
+        out_error = "HDD image is not open for writing";
+        return false;
+    }
     if (!IsDirectory(host_source_dir)) {
         out_error = "Source directory does not exist: " + host_source_dir;
         return false;
@@ -137,12 +139,8 @@ bool ArchiveImporter::InjectDirectoryIntoFatImage(
     // Add 15% safety margin + 64KB metadata overhead
     uint64_t required_bytes = total_bytes + (total_bytes * 15ULL) / 100ULL + 65536ULL;
 
-    // Shared journaled FAT layer: nothing reaches the image unless every file is staged and
-    // Commit() succeeds; any early return discards the whole injection.
-    KioskFatVolume writer;
-    if (!writer.OpenImageFile(hdd_img_path, /*writable=*/true, &out_error)) {
-        return false;
-    }
+    // Shared journaled FAT layer: nothing is referenced on the image until the caller commits;
+    // a failure here leaves the caller to discard the whole injection.
     if (writer.GetFilesystemType() == FilesystemType::FAT12) {
         out_error = "Mode B HDD injection requires a FAT16 or FAT32 partition";
         return false;
@@ -158,7 +156,6 @@ bool ArchiveImporter::InjectDirectoryIntoFatImage(
 
     // Honor allow_vfat_lfn on both FAT16 (Win95) and FAT32 (Win95 OSR2 / Win98)
     const bool use_lfn = allow_vfat_lfn;
-    if (out_actual_guest_dir) *out_actual_guest_dir = guest_dest_dir;
 
     uint32_t root_dest_cluster = 0;
     if (!writer.EnsureDirectoryPath(guest_dest_dir, use_lfn, root_dest_cluster, out_error)) {
@@ -209,17 +206,12 @@ bool ArchiveImporter::InjectDirectoryIntoFatImage(
             }
         }
 
-        std::vector<uint8_t> bytes;
-        if (!ReadFileToBytes(all_files[i], bytes, 256U * 1024U * 1024U)) {
-            out_error = "Failed to read file for HDD injection: " + all_files[i];
-            return false;
-        }
-        if (!writer.AddFile(target_cl, fname, bytes, use_lfn, out_error)) {
+        // Streamed a cluster at a time: no size cap, memory use independent of the file size
+        if (!writer.AddFileFromHost(target_cl, fname, all_files[i], use_lfn, out_error)) {
             return false;
         }
     }
-
-    return writer.Commit(&out_error);
+    return true;
 }
 
 #endif // defined(C_KIOSK)

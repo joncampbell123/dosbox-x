@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -226,6 +227,11 @@ std::string KioskDatabase::GetDefaultDatabasePath() {
 constexpr int KioskDatabase::kSchemaVersion;
 constexpr int KioskDatabase::kBusyTimeoutMs;
 
+std::string KioskDatabase::GetCatalogId() const {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_catalog_id;
+}
+
 int KioskDatabase::GetSchemaVersion() const {
     std::lock_guard<std::recursive_mutex> lock(m_mutex);
     return m_schema_version;
@@ -307,11 +313,26 @@ KioskDbFallback KioskDatabase::TryOpenInternal(const std::string& path) {
         CloseInternal();
         return migrated;
     }
+    {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(m_db, "SELECT value FROM kiosk_meta WHERE key = 'catalog_id';", -1, &st, nullptr) == SQLITE_OK &&
+            sqlite3_step(st) == SQLITE_ROW) {
+            const unsigned char* v = sqlite3_column_text(st, 0);
+            m_catalog_id = v ? reinterpret_cast<const char*>(v) : "";
+        }
+        sqlite3_finalize(st);
+    }
 
     // WAL only once the file is known to be ours: switching the journal mode writes to it
     // (and does not apply to :memory:)
     if (path != ":memory:") {
         ExecuteSqlInternal("PRAGMA journal_mode = WAL;");
+        // Every commit durable before it returns. The Mode B import's two-phase commit with the
+        // guest disk depends on it: the disk's FAT commit is finalized only after the catalog
+        // commit returns. EXTRA, not FULL: if the WAL switch above failed (another connection
+        // held the file), the file stays in DELETE mode, where only EXTRA syncs the directory
+        // after the rollback journal is unlinked. In WAL mode EXTRA behaves as FULL.
+        ExecuteSqlInternal("PRAGMA synchronous = EXTRA;");
     }
 
     LOG_MSG("KIOSK: Opened SQLite database '%s' (SQLite v%s, schema v%d)", path.c_str(), sqlite3_libversion(), m_schema_version);
@@ -336,6 +357,7 @@ void KioskDatabase::CloseInternal() {
     ++m_epoch;
     m_active_path.clear();
     m_schema_version = 0;
+    m_catalog_id.clear();
     m_fallback = KioskDbFallback::NONE;
 }
 
@@ -496,7 +518,21 @@ bool KioskDatabase::EnsureMediaGroupColumnInternal() {
 // Brings the schema to kSchemaVersion in one transaction, so a failure leaves the file as it
 // was (SQLite DDL is transactional). BEGIN IMMEDIATE also serialises two processes opening the
 // same file. A later schema change adds a step below, guarded by `version < N`, and raises
-// kSchemaVersion. A file already at v1 is not re-checked: a table dropped from it stays dropped.
+// kSchemaVersion. A file already current is not re-checked: a table dropped from it stays dropped.
+// v2: kiosk_meta with a random catalog_id (the identity a Mode B journal names).
+// v3: kiosk_publications, the receipts that settle a Mode B journal (see GetPublicationState).
+namespace {
+// 128 random bits as hex (hex only, so it is safe to splice into the migration SQL)
+std::string NewCatalogId() {
+    std::random_device rd;
+    std::mt19937_64 gen((static_cast<uint64_t>(rd()) << 32) ^ rd());
+    char buf[33];
+    std::snprintf(buf, sizeof(buf), "%016llx%016llx", static_cast<unsigned long long>(gen()),
+                  static_cast<unsigned long long>(gen()));
+    return std::string(buf);
+}
+} // namespace
+
 KioskDbFallback KioskDatabase::MigrateSchemaInternal() {
     if (!m_db) return KioskDbFallback::SCHEMA_FAILED;
 
@@ -526,6 +562,20 @@ KioskDbFallback KioskDatabase::MigrateSchemaInternal() {
         bool ok = true;
         if (version < 1) {
             ok = ExecuteSqlInternal(kBaselineSchemaSql) && EnsureMediaGroupColumnInternal();
+        }
+        if (ok && version < 2) {
+            const std::string meta_sql =
+                "CREATE TABLE IF NOT EXISTS kiosk_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                "INSERT OR IGNORE INTO kiosk_meta (key, value) VALUES ('catalog_id', '" + NewCatalogId() + "');";
+            ok = ExecuteSqlInternal(meta_sql.c_str());
+        }
+        if (ok && version < 3) {
+            // No foreign keys: a receipt outlives the item and machine it published
+            ok = ExecuteSqlInternal(
+                "CREATE TABLE IF NOT EXISTS kiosk_publications ("
+                " tag TEXT PRIMARY KEY,"
+                " state TEXT NOT NULL CHECK (state IN ('PENDING', 'PUBLISHED')),"
+                " created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);");
         }
         if (ok && version != kSchemaVersion) {
             const std::string set_version = "PRAGMA user_version = " + std::to_string(kSchemaVersion) + ";";
@@ -684,6 +734,64 @@ std::vector<MachineRecord> KioskDatabase::GetAllMachines() {
     }
     sqlite3_finalize(stmt);
     return list;
+}
+
+bool KioskDatabase::RecordPublicationIntent(const std::string& tag) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    // Must be committed (durable) when this returns, before the disk commit is prepared: inside
+    // an outer transaction it would not be, and a crash would leave a journal no receipt names
+    if (!m_db || TxLostInternal() || tag.empty() || m_tx_depth > 0 || !sqlite3_get_autocommit(m_db)) return false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "INSERT INTO kiosk_publications (tag, state) VALUES (?, 'PENDING');", -1, &stmt,
+                           nullptr) != SQLITE_OK) {
+        return false;
+    }
+    const bool bound = sqlite3_bind_text(stmt, 1, tag.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK;
+    const int rc = bound ? sqlite3_step(stmt) : SQLITE_MISUSE;
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE;
+}
+
+bool KioskDatabase::MarkPublicationPublished(const std::string& tag) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_db || TxLostInternal() || tag.empty()) return false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "UPDATE kiosk_publications SET state = 'PUBLISHED' WHERE tag = ? AND state = 'PENDING';",
+                           -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    const bool bound = sqlite3_bind_text(stmt, 1, tag.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK;
+    const int rc = bound ? sqlite3_step(stmt) : SQLITE_MISUSE;
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE && sqlite3_changes(m_db) == 1;
+}
+
+// For callers that act on the answer outside the database (the Mode B disk commit). Fails,
+// rather than answering, while the connection is inside a transaction: its uncommitted rows are
+// not an answer (e.g. a ROLLBACK that failed left one open). A failed bind is a failure too: an
+// unbound tag would match nothing and read as "no receipt".
+bool KioskDatabase::GetPublicationState(const std::string& tag, PublicationState& out_state) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    out_state = PublicationState::NONE;
+    if (!m_db || tag.empty() || m_tx_depth > 0 || !sqlite3_get_autocommit(m_db)) return false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT state FROM kiosk_publications WHERE tag = ?;", -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    if (sqlite3_bind_text(stmt, 1, tag.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    const int rc = sqlite3_step(stmt);
+    bool ok = rc == SQLITE_DONE;
+    if (rc == SQLITE_ROW) {
+        const unsigned char* v = sqlite3_column_text(stmt, 0);
+        const std::string state = v ? reinterpret_cast<const char*>(v) : "";
+        if (state == "PUBLISHED") { out_state = PublicationState::PUBLISHED; ok = true; }
+        else if (state == "PENDING") { out_state = PublicationState::PENDING; ok = true; }
+    }
+    sqlite3_finalize(stmt);
+    return ok;
 }
 
 bool KioskDatabase::GetMachine(const std::string& id, MachineRecord& out_machine) {

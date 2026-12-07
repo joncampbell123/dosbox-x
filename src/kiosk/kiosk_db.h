@@ -26,7 +26,7 @@ public:
 
     // The schema version this build writes (PRAGMA user_version). Files from before versioning
     // read 0 and are migrated on open; a file newer than this is never written to.
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 3;
     // How long a statement waits for another connection's lock before failing. It applies to
     // every statement, not only Open: a write blocked by another program (a previous kiosk
     // process, the sqlite3 CLI) waits up to this long, holding this object's mutex, rather than
@@ -87,6 +87,10 @@ public:
     std::string GetActiveDatabasePath() const;
     static std::string GetDefaultDatabasePath();
     int GetSchemaVersion() const; // 0 when closed
+    // Random identity of this catalog, created with its schema (kiosk_meta, v2). Empty when
+    // closed or unreadable. A Mode B journal names it, so only the catalog that published an
+    // import can settle it (see KioskCatalogJournalOwnerState).
+    std::string GetCatalogId() const;
     bool IsFallbackInMemory() const { return GetFallbackReason() != KioskDbFallback::NONE; }
     KioskDbFallback GetFallbackReason() const;
     static const char* DescribeFallback(KioskDbFallback reason); // Short user-facing phrase
@@ -115,6 +119,16 @@ public:
     std::vector<CatalogItemRecord> GetAllCatalogItems();
     std::vector<CatalogItemRecord> GetItemsByType(const std::string& item_type);
     bool GetItem(const std::string& id, CatalogItemRecord& out_item);
+    // Publication receipts (schema v3, kiosk_publications): the durable record of a Mode B
+    // import's two-phase commit, keyed by its journal owner tag and independent of item and
+    // machine rows. RecordPublicationIntent commits a PENDING receipt on its own, before the
+    // disk commit is prepared; MarkPublicationPublished flips it inside the publishing
+    // transaction. A catalog copy older than the import has no receipt at all.
+    enum class PublicationState { NONE, PENDING, PUBLISHED };
+    bool RecordPublicationIntent(const std::string& tag);
+    bool MarkPublicationPublished(const std::string& tag);
+    // Committed state only: fails (false) inside a transaction, or on any lookup error
+    bool GetPublicationState(const std::string& tag, PublicationState& out_state);
     std::vector<CatalogItemRecord> GetItemsForMachine(const std::string& machine_id);
     bool GetItemsForMachine(const std::string& machine_id, std::vector<CatalogItemRecord>& out_items);
     bool InsertCatalogItem(const CatalogItemRecord& item);
@@ -190,6 +204,7 @@ private:
     bool m_tx_config_written = false; // UpdateConfig ran inside the open transaction
     std::string m_active_path;
     int m_schema_version = 0;
+    std::string m_catalog_id;
     KioskDbFallback m_fallback = KioskDbFallback::NONE;
 };
 

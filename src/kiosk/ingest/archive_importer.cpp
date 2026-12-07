@@ -110,6 +110,11 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
                                "); a disk import would not be kept, so nothing was imported";
         return result;
     }
+    if (options.deploy_mode != IngestDeployMode::APPLIANCE_CONTAINER && db.GetCatalogId().empty()) {
+        // Its journal must name this catalog, or a crash mid-import could never be settled
+        result.error_message = "catalog.db has no catalog id; a disk import could not be recovered, so nothing was imported";
+        return result;
+    }
 
     // --- Stage 1A: Detect & Unpack ---
     IngestSourceFormat fmt = DetectSourceFormat(options.source_path, options.innoextract_binary, options.should_cancel);
@@ -532,6 +537,13 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     item.icon_cache_path = icon_png_path;
     item.executable_crc32 = fallback_exe_crc;
 
+    // Mode B: the guest image, held open (and exclusively locked) from the free-folder probe
+    // until publication finalizes or aborts the injection. While it is held no launch, guest
+    // pin, scan or journal recovery can touch the image. Declared before the Stage 5
+    // transaction, so on an early return the transaction is rolled back (releasing the
+    // database) before this aborts the prepared FAT commit (disk I/O).
+    KioskFatVolume hdd_writer;
+
     if (options.deploy_mode == IngestDeployMode::APPLIANCE_CONTAINER) {
         // Mode A: Appliance Container (INTEGRATED_DOS)
         std::string container_path = JoinPath(containers_dir, item_id);
@@ -566,11 +578,11 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         std::string base_slug = ToUpperAscii(item_slug);
         std::string guest_install_dir = "C:\\GAMES\\" + base_slug;
         {
-            KioskFatVolume probe;
+            KioskFatVolume& probe = hdd_writer;
             std::string probe_err;
             // Writable (recovery-capable) open: a retry after an interrupted write rolls the
-            // image back here instead of being refused forever. Nothing is staged, so the
-            // probe never commits. Still refused if the image is busy or recovery fails.
+            // image back (or forward) here instead of being refused forever. Still refused if
+            // the image is busy or recovery is not possible yet.
             if (!probe.OpenImageFile(target_mach.primary_hdd_path, /*writable=*/true, &probe_err)) {
                 // Never fall back to the default folder blindly: it may belong to another game
                 result.error_message = probe_err.empty() ? "Cannot inspect target HDD image" : probe_err;
@@ -603,8 +615,9 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         }
 
         bool allow_lfn = (target_mach.archetype_tier >= 5) || has_win9x_pe;
-        std::string actual_guest_dir;
-        if (!InjectDirectoryIntoFatImage(target_mach.primary_hdd_path, game_root, guest_install_dir, allow_lfn, result.error_message, &actual_guest_dir)) {
+        const std::string actual_guest_dir = guest_install_dir;
+        result.deployed_path = actual_guest_dir;
+        if (!StageDirectoryIntoFatVolume(hdd_writer, game_root, guest_install_dir, allow_lfn, result.error_message)) {
             return result;
         }
 
@@ -624,7 +637,30 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     // and its caddy bindings appear together or not at all. A failure leaves no orphan rows,
     // and the UI never lists a half-published import. Everything slow (file copies, the HDD
     // injection) is done above, so the database lock is held only for these inserts.
-    {
+    //
+    // Mode B is a two-phase commit with the guest image. A PENDING publication receipt is
+    // committed first; then the injection is prepared (journaled and applied, still undoable);
+    // the publishing transaction marks the receipt PUBLISHED; then the injection is finalized.
+    // If publication fails it is rolled back only once the catalog confirms it did not commit.
+    // A crash in between is settled by journal recovery, which asks the catalog the same
+    // question (KioskCatalogJournalOwnerState: the receipt decides). The 2PC relies on
+    // catalog.db commits being durable before FinalizeCommit (PRAGMA synchronous = EXTRA, set
+    // in KioskDatabase::Open).
+    const std::string hdd_owner_tag = KioskCatalogJournalOwnerTag(item.id, db.GetCatalogId());
+    if (hdd_writer.IsMounted()) {
+        if (!db.RecordPublicationIntent(hdd_owner_tag)) {
+            // Nothing is on the disk yet: the staged injection is discarded with the volume
+            result.error_message = "Could not record the import in catalog.db; nothing was written to the HDD image";
+            return result;
+        }
+        std::string prep_err;
+        if (!hdd_writer.PrepareCommit(hdd_owner_tag, &prep_err)) {
+            result.error_message = prep_err.empty() ? "Failed to write the game to the HDD image" : prep_err;
+            return result;
+        }
+    }
+    // Database calls only: the transaction (and its lock) has ended when this returns
+    auto publish = [&]() -> bool {
         // Undoes the files deployed above if publication fails (the transaction undoes the rows;
         // media_guard removes the media files)
         struct ContainerGuard {
@@ -638,38 +674,81 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
         KioskDatabase::Transaction tx(db);
         if (!tx.IsActive()) {
             result.error_message = "Could not publish the import: catalog.db is busy or not open";
-            return result;
+            return false;
         }
         if (options.deploy_mode == IngestDeployMode::APPLIANCE_CONTAINER && item.machine_id.empty()) {
             item.machine_id = GetOrCreateContainerMachine(db, archetype_id, override_delta);
             if (item.machine_id.empty()) {
                 result.error_message = "Failed to create INTEGRATED_DOS template machine in catalog.db";
-                return result;
+                return false;
             }
         }
         for (size_t i = 0; i < media_rows.size(); ++i) {
             if (!db.InsertMedia(media_rows[i])) {
                 result.error_message = "Failed to register normalized media in catalog.db: " + media_rows[i].file_path;
-                return result;
+                return false;
             }
         }
         if (!db.InsertCatalogItem(item)) {
             result.error_message = "Failed to insert imported CatalogItemRecord into catalog.db";
-            return result;
+            return false;
         }
         for (size_t i = 0; i < caddy_bindings.size(); ++i) {
             caddy_bindings[i].machine_id.clear();
             if (!db.AddCaddyBinding(caddy_bindings[i])) {
                 result.error_message = "Failed to persist caddy binding for imported item";
-                return result;
+                return false;
             }
+        }
+        if (hdd_writer.HasPreparedCommit() && !db.MarkPublicationPublished(hdd_owner_tag)) {
+            result.error_message = "Failed to record the HDD publication in catalog.db";
+            return false;
         }
         if (!tx.Commit()) {
             result.error_message = "Failed to commit the imported item to catalog.db";
-            return result;
+            return false;
         }
         container_guard.committed = true;
+        return true;
+    };
+    bool published = publish();
+
+    if (hdd_writer.HasPreparedCommit()) {
+        if (!published) {
+            // A failed COMMIT may still have reached the file (an I/O error after its commit
+            // point), so roll the disk back only when the catalog confirms it did not commit
+            // (its receipt is still PENDING)
+            const KioskJournalOwnerState owner = KioskCatalogJournalOwnerState(db, hdd_owner_tag);
+            if (owner == KioskJournalOwnerState::COMMITTED) {
+                LOG_MSG("KIOSK: Import of '%s' reported a failed commit, but catalog.db has it; keeping it",
+                        item.title.c_str());
+                result.error_message.clear();
+                published = true;
+            } else if (owner == KioskJournalOwnerState::NOT_COMMITTED) {
+                hdd_writer.AbortPreparedCommit();
+            } else {
+                // Cannot tell: leave the journal for recovery, which asks again before the image
+                // is used (the launch is refused until then)
+                hdd_writer.AbandonPreparedCommit();
+                // The catalog may list this import's media too: never delete files a committed
+                // publication may still need (if it did not commit, they stay as unlisted
+                // files in the media pool)
+                media_guard.committed = true;
+                result.error_message += "; the HDD image is settled when catalog.db can be read";
+            }
+        }
+        if (published) {
+            std::string fin_err;
+            if (!hdd_writer.FinalizeCommit(&fin_err)) {
+                // The item is published; the image keeps the new files and its journal, which the
+                // next open of the image settles (rolls forward: the item exists)
+                LOG_MSG("KIOSK: Import of '%s' published; HDD commit completes at the next open of %s (%s)",
+                        item.title.c_str(), result.deployed_path.c_str(), fin_err.c_str());
+            }
+        }
     }
+    hdd_writer.Close();
+    if (!published) return result;
     result.media_registered_count = static_cast<int>(media_rows.size());
     result.caddy_bindings_count = static_cast<int>(caddy_bindings.size());
 
@@ -684,6 +763,42 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
             result.deployed_path.c_str(),
             result.archetype_id.c_str());
     return result;
+}
+
+namespace {
+const char kCatalogItemTagPrefix[] = "catalog_item:";
+const char kCatalogIdTagSep[] = "|catalog:";
+}
+
+std::string KioskCatalogJournalOwnerTag(const std::string& item_id, const std::string& catalog_id) {
+    return kCatalogItemTagPrefix + item_id + kCatalogIdTagSep + catalog_id;
+}
+
+KioskJournalOwnerState KioskCatalogJournalOwnerState(KioskDatabase& db, const std::string& owner_tag) {
+    const size_t prefix_len = sizeof(kCatalogItemTagPrefix) - 1U;
+    if (owner_tag.size() <= prefix_len || owner_tag.compare(0, prefix_len, kCatalogItemTagPrefix) != 0) {
+        return KioskJournalOwnerState::UNKNOWN; // Not ours
+    }
+    const size_t sep = owner_tag.find(kCatalogIdTagSep, prefix_len);
+    if (sep == std::string::npos) return KioskJournalOwnerState::UNKNOWN;
+    const std::string item_id = owner_tag.substr(prefix_len, sep - prefix_len);
+    const std::string catalog_id = owner_tag.substr(sep + sizeof(kCatalogIdTagSep) - 1U);
+    if (item_id.empty() || catalog_id.empty()) return KioskJournalOwnerState::UNKNOWN;
+    // A temporary in-memory catalog cannot know what catalog.db holds
+    if (!db.IsOpen() || db.IsFallbackInMemory()) return KioskJournalOwnerState::UNKNOWN;
+    // Only the catalog that published can answer: a different one (another -kiosk-db, a new
+    // empty catalog.db) never had the import
+    if (db.GetCatalogId() != catalog_id) return KioskJournalOwnerState::UNKNOWN;
+    // The receipt decides, not the item row: the item (or its machine) may have been deleted
+    // since, and a copy of this catalog older than the import has no receipt at all. Its
+    // missing row proves nothing, so it must not roll back an import a newer copy lists.
+    KioskDatabase::PublicationState receipt = KioskDatabase::PublicationState::NONE;
+    if (!db.GetPublicationState(owner_tag, receipt)) return KioskJournalOwnerState::UNKNOWN;
+    switch (receipt) {
+        case KioskDatabase::PublicationState::PUBLISHED: return KioskJournalOwnerState::COMMITTED;
+        case KioskDatabase::PublicationState::PENDING: return KioskJournalOwnerState::NOT_COMMITTED;
+        default: return KioskJournalOwnerState::UNKNOWN;
+    }
 }
 
 std::string ArchiveImporter::GetOrCreateContainerMachine(
