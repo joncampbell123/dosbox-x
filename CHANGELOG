@@ -1,4 +1,7 @@
 Next version:
+  - [AI] sbtype=sb16vibra16s: the Creative ViBRA16S, emulated as sb16vibra with,
+    under ISA Plug & Play, CTL0051 "Creative ViBRA16S PnP" (Audio CTL0001,
+    Game CTL7001).
   - [AI] sbtype=sb16pnp: the Sound Blaster 16 PnP, a Sound Blaster 16 with DSP
     version 4.13 and, with ISA Plug & Play, CTL0024 "Creative SB16 PnP" with
     Audio (CTL0031) and Game (CTL7001).
