@@ -456,8 +456,14 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       3.1 or Win95 driver sets calls them (SB16SND.DRV imports only the WDV* wave functions); the values
       would come from a separate Creative effects applet, not in this corpus.
       Untested: stereo playback, FastSpeech 8/10 (0202A/0203A).
-  C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
-      (80 ns cycle).
+  C3. ST18932 interpreter: src/hardware/sb16_csp.cpp + include/sb16_csp.h (2026-12-06), a port of st18sim.py with
+      all state in ST18932_State (plain data, for save states) and the card side behind ST18932_Bus (ERAM
+      800h-FFFh, external conditions). Built into DOSBox-X but not used yet. src/tools/csp/st18cmp.py builds
+      st18run.cpp against it and compares state and I/O after every instruction with the Python model on
+      every program (init, setup mail, 300 ticks of random DMA/ADC): identical for WFM0200A, 0006A, 0007A,
+      0011A, 0001A (QSound and volume on), and 1M instructions of 0201A/0202A/0203A. Change both models
+      together and rerun st18cmp.py. Still to decide in C4: the clock (80 ns cycle; the programs only need to
+      finish a handler per sample tick).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
       recording, the DSP command interface.
   C5. Verify: Creative ADPCM against the native decoder (sample exact), A-law/mu-law against the standard tables,
