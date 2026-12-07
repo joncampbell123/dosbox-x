@@ -35,6 +35,9 @@
 #include "cpu.h"
 #include "cs4231.h"
 #include "gusmax.h"
+#if defined(_MSC_VER) || defined(__MINGW64__)
+#include "mic_input_win32.h"
+#endif
 using namespace std;
 
 #if defined(_MSC_VER)
@@ -114,7 +117,9 @@ struct GFGus {
 	uint16_t dmaAddr;
 	uint8_t dmaAddrOffset; /* bits 0-3 of the addr */
 	uint8_t TimerControl;
-	uint8_t SampControl;
+	uint8_t SampControl;	// 49h sampling control (bit 6, TC pending, kept in sampTC)
+	uint8_t SampFreq;	// 48h sampling frequency: rate = 9878400 / (16 * (SampFreq + 2))
+	bool sampTC;		// sampling DMA terminal count IRQ pending (49h read bit 6)
 	uint8_t mixControl;
 	uint8_t ActiveChannels;
 	uint8_t ActiveChannelsUser; /* what the guest wrote */
@@ -651,6 +656,8 @@ static void GUS_DMA_Callback(DmaChannel * chan,DMAEvent event);
 void GUS_StopDMA();
 void GUS_StartDMA();
 void GUS_Update_DMA_Event_transfer();
+static void GUS_StopSampling();
+static void GUS_StartSampling();
 
 static void GUSReset(void) {
 	unsigned char p_GUS_reset_reg = myGUS.GUS_reset_reg;
@@ -717,6 +724,8 @@ static void GUSReset(void) {
 		myGUS.mixControl = 0x0b;	// latches enabled by default LINEs disabled
 		myGUS.TimerControl = 0x00;
 		myGUS.SampControl = 0x00;
+		myGUS.sampTC = false;
+		GUS_StopSampling();
 		myGUS.ActiveChannels = 14;
 		myGUS.ActiveChannelsUser = 14;
 		myGUS.ActiveMask=0xffffffffU >> (32-myGUS.ActiveChannels);
@@ -779,6 +788,10 @@ static uint8_t GUS_EffectiveIRQStatus(void) {
 	/* DMA */
 	if (myGUS.DMAControl & 0x20/*DMA IRQ Enable*/)
 		ret |= (myGUS.IRQStatus & 0x80/*DMA TC IRQ*/);
+
+	/* Sampling DMA terminal count, enabled by 49h bit 5. It shares bit 7 of 2X6 with the DRAM DMA */
+	if ((myGUS.SampControl & 0x20) && myGUS.sampTC)
+		ret |= 0x80;
 
 	/* Timer 1 & 2 */
 	ret |= (myGUS.IRQStatus/*Timer 1&2 IRQ*/ & myGUS.TimerControl/*Timer 1&2 IRQ Enable*/ & 0x0C);
@@ -928,7 +941,7 @@ static uint16_t ExecuteReadRegister(void) {
 			tmpreg = myGUS.DMAControl & 0xbf;
 			tmpreg |= (myGUS.DMAControl & 0x100) >> 2; /* Bit 6 on read is the DMA terminal count IRQ status */
 			myGUS.DMAControl&=0xff; /* clear TC IRQ status */
-			myGUS.IRQStatus&=0x7f;
+			if (!myGUS.sampTC) myGUS.IRQStatus&=0x7f;
 			GUS_CheckIRQ();
 			return (uint16_t)(tmpreg << 8);
 		case 0x42:  // Dma address register
@@ -936,9 +949,11 @@ static uint16_t ExecuteReadRegister(void) {
 		case 0x45:  // Timer control register.  Identical in operation to Adlib's timer
 			return (uint16_t)(myGUS.TimerControl << 8);
 			break;
-		case 0x49:  // Dma sample register
-			tmpreg = myGUS.DMAControl & 0xbf;
-			tmpreg |= (myGUS.DMAControl & 0x100) >> 2; /* Bit 6 on read is the DMA terminal count IRQ status */
+		case 0x49:  // Sampling control register - read acknowledges the sampling DMA IRQ
+			tmpreg = (myGUS.SampControl & 0xbf) | (myGUS.sampTC ? 0x40 : 0x00); /* Bit 6 on read is the sampling terminal count IRQ status */
+			myGUS.sampTC = false;
+			if (!(myGUS.DMAControl & 0x100)) myGUS.IRQStatus&=0x7f;
+			GUS_CheckIRQ();
 			return (uint16_t)(tmpreg << 8);
 		case 0x4c:  // GUS reset register
 			tmpreg = (myGUS.GUS_reset_reg & ~0x4) | (myGUS.irqenabled ? 0x4 : 0x0);
@@ -1190,10 +1205,16 @@ static void ExecuteGlobRegister(void) {
 			myGUS.timers[1].value = (uint8_t)(myGUS.gRegData>>8);
 			myGUS.timers[1].delay = (0x100 - myGUS.timers[1].value) * 0.320f;
 			break;
+		case 0x48:  // Sampling frequency
+			myGUS.SampFreq = (uint8_t)(myGUS.gRegData>>8);
+			break;
 		case 0x49:  // DMA sampling control register
-			myGUS.SampControl = (uint8_t)(myGUS.gRegData>>8);
+			myGUS.SampControl = (uint8_t)(myGUS.gRegData>>8) & 0xbf;
 			if (myGUS.DMAControl & 1) GUS_StartDMA();
 			else GUS_StopDMA();
+			if (myGUS.SampControl & 1) GUS_StartSampling();
+			else GUS_StopSampling();
+			GUS_CheckIRQ();
 			break;
 		case 0x4c:  // GUS reset register
 			GUSReset();
@@ -2200,6 +2221,114 @@ void GUS_StartDMA() {
 	}
 }
 
+/* GF1 sampling (49h bit 0): the ADC sends 8-bit samples, mono or left/right pairs, at the 48h rate through the
+ * record DMA channel (the second DMA channel of the DMA latch). The samples are two's complement unless 49h bit 7
+ * inverts the MSB. There is no line in, so the input is what "recording source" in [gus] says. */
+enum { GUS_REC_SILENCE=0, GUS_REC_HISS, GUS_REC_1KHZ_TONE, GUS_REC_MICROPHONE };
+static unsigned int gus_recording_source = GUS_REC_SILENCE;
+static bool GUS_Sampling_Active = false;
+static double gus_samp_frac = 0;
+static double gus_tone_angle = 0;
+static uint32_t gus_hiss_rand = 1;
+static const double GUS_Sampling_Event_interval = 1.0; /* ms */
+
+static double GUS_SamplingRate(void) {
+	return 9878400.0 / (16.0 * ((double)myGUS.SampFreq + 2.0));
+}
+
+static void GUS_GenerateInput(uint8_t *buf,unsigned int bytes,bool stereo) {
+	const double rate = GUS_SamplingRate();
+	const uint8_t flip = (myGUS.SampControl & 0x80) ? 0x80 : 0x00;
+
+	switch (gus_recording_source) {
+		case GUS_REC_HISS:
+			for (unsigned int i=0;i < bytes;i++) {
+				gus_hiss_rand = gus_hiss_rand * 1103515245u + 12345u;
+				buf[i] = (uint8_t)((int)((gus_hiss_rand >> 16) & 3) - 2);
+			}
+			break;
+		case GUS_REC_1KHZ_TONE:
+			for (unsigned int i=0;i < bytes;) {
+				const uint8_t v = (uint8_t)(int8_t)floor(sin(gus_tone_angle * 2.0 * M_PI * 1000.0 / rate) * 64.0 + 0.5);
+				gus_tone_angle += 1.0;
+				if (gus_tone_angle >= rate) gus_tone_angle -= rate; /* whole number of 1 kHz cycles per second */
+				buf[i++] = v;
+				if (stereo && i < bytes) buf[i++] = v;
+			}
+			break;
+#if defined(_MSC_VER) || defined(__MINGW64__)
+		case GUS_REC_MICROPHONE:
+			MIC_GenerateInput(buf,bytes,(uint32_t)rate,stereo,false); /* 8-bit unsigned */
+			for (unsigned int i=0;i < bytes;i++) buf[i] ^= 0x80;
+			break;
+#endif
+		default:
+			memset(buf,0,bytes);
+			break;
+	}
+
+	if (flip) {
+		for (unsigned int i=0;i < bytes;i++) buf[i] ^= flip;
+	}
+}
+
+static void GUS_Sampling_Event(Bitu val) {
+	(void)val;//UNUSED
+	DmaChannel *chan = GetDMAChannel(myGUS.dma2);
+	if (chan == NULL || !(myGUS.SampControl & 1)) {
+		GUS_Sampling_Active = false;
+		return;
+	}
+
+	PIC_AddEvent(GUS_Sampling_Event,GUS_Sampling_Event_interval);
+
+	/* The ADC keeps sampling, but nothing goes out until the DMA channel is unmasked */
+	if (chan->masked) {
+		gus_samp_frac = 0;
+		return;
+	}
+
+	const bool stereo = (myGUS.SampControl & 2) != 0;
+	const unsigned int unit = chan->DMA16 + 1u; /* a 16-bit channel carries two samples per transfer */
+	gus_samp_frac += GUS_SamplingRate() * (stereo ? 2.0 : 1.0) * GUS_Sampling_Event_interval / 1000.0;
+
+	uint8_t buf[1024];
+	unsigned int bytes = (unsigned int)gus_samp_frac;
+	if (bytes > sizeof(buf)) bytes = sizeof(buf);
+	bytes -= bytes % unit;
+	if (bytes == 0) return;
+	gus_samp_frac -= bytes;
+
+	GUS_GenerateInput(buf,bytes,stereo);
+
+	const bool saved_tcount = chan->tcount;
+	chan->tcount = false;
+	chan->Write(bytes / unit,buf);
+	if (chan->tcount) {
+		myGUS.sampTC = true;
+		myGUS.IRQStatus |= 0x80;
+		GUS_CheckIRQ();
+	}
+	else {
+		chan->tcount = saved_tcount;
+	}
+}
+
+static void GUS_StartSampling() {
+	if (!GUS_Sampling_Active) {
+		GUS_Sampling_Active = true;
+		gus_samp_frac = 0;
+		LOG(LOG_MISC,LOG_NORMAL)("GUS: sampling %s at %.0f Hz, DMA %u",
+			(myGUS.SampControl & 2) ? "stereo" : "mono",GUS_SamplingRate(),(unsigned)myGUS.dma2);
+		PIC_AddEvent(GUS_Sampling_Event,GUS_Sampling_Event_interval);
+	}
+}
+
+static void GUS_StopSampling() {
+	PIC_RemoveEvents(GUS_Sampling_Event);
+	GUS_Sampling_Active = false;
+}
+
 static void GUS_DMA_Callback(DmaChannel * chan,DMAEvent event) {
 	(void)chan;//UNUSED
 	if (event == DMA_UNMASKED) {
@@ -2398,6 +2527,14 @@ class GUS:public Module_base{
 			if(!IS_EGAVGA_ARCH) return;
 			Section_prop * section=static_cast<Section_prop *>(configuration);
 			if(!section->Get_bool("gus")||control->opt_silent) return;
+
+			{
+				const char *s = section->Get_string("recording source");
+				if (!strcmp(s,"hiss")) gus_recording_source = GUS_REC_HISS;
+				else if (!strcmp(s,"1khz tone")) gus_recording_source = GUS_REC_1KHZ_TONE;
+				else if (!strcmp(s,"microphone")) gus_recording_source = GUS_REC_MICROPHONE;
+				else gus_recording_source = GUS_REC_SILENCE;
+			}
 
 			gus_enable = true;
 			memset(&myGUS,0,sizeof(myGUS));

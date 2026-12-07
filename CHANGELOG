@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Gravis Ultrasound: emulate GF1 sampling (registers 48h/49h): 8-bit
+    mono/stereo samples at the programmed rate through the record DMA channel,
+    MSB invert and the terminal count IRQ, so recording through SBOS works. New
+    [gus] "recording source" setting: silence, hiss, 1khz tone, microphone.
   - [AI] CPU: a 32-bit IRET in protected mode with VM set in the popped flags
     at CPL 1-3 is an ordinary protected mode return, as on a real CPU, instead
     of ending the emulator with "IRET from pmode to v86 with CPL!=0" (MEGA-EM

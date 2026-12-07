@@ -4475,6 +4475,11 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->Set_help("The DMA channel of the Gravis Ultrasound.");
     Pint->SetBasic(true);
 
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->Set_help("Audio source for the GF1 sampling input when the guest records with the Gravis Ultrasound (including SBOS). Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+    Pstring->SetBasic(true);
+
     Pstring = secprop->Add_string("irq hack",Property::Changeable::WhenIdle,"none");
     Pstring->Set_help("Specify a hack related to the Gravis Ultrasound IRQ to avoid crashes in a handful of games and demos.\n"
             "    none                   Emulate IRQs normally\n"
