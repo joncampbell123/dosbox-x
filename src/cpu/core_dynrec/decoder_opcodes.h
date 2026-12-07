@@ -1318,7 +1318,7 @@ static void dyn_string(StringOps op) {
 		// those string operations are allowed for premature termination
 		// when not enough cycles left
 		if (!decode.big_addr) gen_extend_word(false,FC_RETOP);
-		save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,false);
+		save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,true);
 		save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 		save_info_dynrec[used_save_info_dynrec].type=string_break;
 		used_save_info_dynrec++;
