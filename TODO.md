@@ -627,7 +627,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     granularity), not per sample.
   - A PCI interrupt router ($PIR table, PIIX PIRQ registers) instead of the
     fixed IRQ.
-  - Try Ensoniq's Windows 95 driver (es1370.iso).
+  - Windows 95 driver tested (57beace7b, src/tools/audiopci/w95test.py
+    --image ~/emu/win95/hdd --package ~/emu/win95/ref/pci_1370.exe): it
+    installs without questions, lists AudioPCI Wave Out, MIDI Synth, MIDI
+    Out and a mixer, and the wave (440/880 Hz, 2 s) and MIDI synth plays.
+    Each restart after Windows installs new hardware hangs at "Please wait
+    while your computer shuts down" (the configuration is saved by then;
+    the runner boots again). Not looked into: the hang, the Soundscape/Sound
+    Blaster emulation in DOS boxes, recording, ENSMIX32.
 - ES1371/ES1373 done (afdcd5180, [audiopci] type=es1371/es1373): PCI
   1274h:1371h rev 02h/04h, subsystem 1274h/1371h (ES1373: writable with
   config 40h = EAh), PM capability at DCh, the ES1371 control/status
