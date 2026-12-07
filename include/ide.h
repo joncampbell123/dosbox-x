@@ -29,10 +29,14 @@ bool IDE_is_CDROM(const std::string &opts);
 
 #if defined(C_KIOSK)
 #include <cstdint>
-bool Kiosk_IDE_MountATAPIMedia(unsigned char drive_index, const char* host_path, double tray_delay_ms = 250.0);
-bool Kiosk_IDE_NotifyATAPIMediaChange(unsigned char drive_index, double tray_delay_ms = 250.0);
-bool Kiosk_IDE_EjectATAPIMedia(unsigned char drive_index);
-bool Kiosk_IDE_GetATAPISense(unsigned char drive_index, uint8_t& out_sk, uint8_t& out_asc, uint8_t& out_ascq, int& out_loading_mode);
+/* Device-level hooks for the kiosk media bridge (src/kiosk/emu_bridge) */
+class CDROM_Interface;
+struct IDE_KioskATAPI { void* dev = nullptr; unsigned int pk = 0; };
+bool IDE_KioskFindATAPI(unsigned char drive_index, bool create, IDE_KioskATAPI& out);
+void IDE_KioskSetMedia(const IDE_KioskATAPI& h, CDROM_Interface* cdrom, bool mscdex);
+void IDE_KioskStartTray(const IDE_KioskATAPI& h, double tray_delay_ms);
+void IDE_KioskRemoveMedia(const IDE_KioskATAPI& h, CDROM_Interface* empty_cdrom);
+void IDE_KioskGetSense(const IDE_KioskATAPI& h, uint8_t& out_sk, uint8_t& out_asc, uint8_t& out_ascq, int& out_loading_mode);
 #endif
 
 #endif

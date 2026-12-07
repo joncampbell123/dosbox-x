@@ -393,6 +393,36 @@ inline void Kiosk_RaisePendingGuestShutdown() {
     }
 }
 
+// Deferred runtime-overlay request (F12+D). GFX_Events() is also reached from the debugger loop
+// with the CPU suspended mid-slice, so the hotkey only posts a request; normal_loop() opens the
+// overlay between CPU slices through Kiosk_ServiceSliceBoundary(). The runner is the host's modal
+// overlay loop (sdlmain.cpp); none is set when running headless. In C_DEBUG builds a request
+// posted while the debugger owns the loop opens once the debugger returns control.
+typedef void (*KioskOverlayRunner)();
+inline std::atomic<bool>& Kiosk_RuntimeOverlayRequestSlot() {
+    static std::atomic<bool> requested(false);
+    return requested;
+}
+inline std::atomic<KioskOverlayRunner>& Kiosk_RuntimeOverlayRunnerSlot() {
+    static std::atomic<KioskOverlayRunner> runner(nullptr);
+    return runner;
+}
+inline void Kiosk_SetRuntimeOverlayRunner(KioskOverlayRunner runner) { Kiosk_RuntimeOverlayRunnerSlot().store(runner); }
+inline void Kiosk_RequestRuntimeOverlay() { Kiosk_RuntimeOverlayRequestSlot().store(true); }
+inline void Kiosk_ClearRuntimeOverlayRequest() { Kiosk_RuntimeOverlayRequestSlot().store(false); }
+
+// normal_loop()'s kiosk hook, run between CPU slices: raises a pending guest shutdown, opens a
+// requested overlay, then raises an abort chosen in it
+inline void Kiosk_ServiceSliceBoundary() {
+    Kiosk_RaisePendingGuestShutdown(); // A shutdown already posted wins over opening the overlay
+    std::atomic<bool>& requested = Kiosk_RuntimeOverlayRequestSlot();
+    if (requested.load(std::memory_order_relaxed) && requested.exchange(false)) {
+        const KioskOverlayRunner runner = Kiosk_RuntimeOverlayRunnerSlot().load();
+        if (runner != nullptr) runner();
+    }
+    Kiosk_RaisePendingGuestShutdown();
+}
+
 inline const char* KioskShutdownReasonToString(KioskShutdownReason reason) {
     switch (reason) {
         case KioskShutdownReason::APM_POWER_OFF:      return "APM_POWER_OFF";

@@ -476,9 +476,9 @@ static Bitu Normal_Loop(void) {
             dosbox_agent::AGENT_BridgePump();
 #endif
 #if defined(C_KIOSK)
-            /* Raise guest shutdown requests posted from JIT-reachable I/O handlers
-             * or nested UI loops here, where the stack is safe to unwind. */
-            Kiosk_RaisePendingGuestShutdown();
+            /* Between CPU slices: open a requested runtime overlay, then raise guest shutdown
+             * requests posted from JIT-reachable I/O handlers or UI loops (safe to unwind here). */
+            Kiosk_ServiceSliceBoundary();
 #endif
             if (PIC_RunQueue()) {
                 /* now is the time to check for the NMI (Non-maskable interrupt) */
