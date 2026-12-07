@@ -757,8 +757,12 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   0.98; the driver sets AUX1 to +12 dB) and a WAV played on the codec at
   the same time (440.00 Hz, steady level for 5.5 s; the driver allows full
   duplex). Idle GF1 output carries a small DC offset (-59 after the +12 dB),
-  also in the emulator output. Not done: an AUX2 tap (CD audio), the mono
-  input, a [wss] recording source setting, save states while capturing.
+  also in the emulator output. CD audio feeds the codec AUX input since
+  cd19ed73b (AUX2 on a MAX, AUX1 on WSS): a 1 kHz -20 dBFS track records at
+  1000.5 Hz, peak 3276, through WSS post-mix and AUX1 and GUS MAX post-mix
+  (AUX2 muted: 0). The Windows IOCTL CD player has the same hook, not
+  built or tested here. Not done: the mono input, a [wss] recording
+  source setting, save states while capturing.
   Test helpers (Win16 Sound Recorder driver, MCI player, DOS capture test)
   were in the session scratchpad.
 - Not checked: save states while sampling (the sampling PIC event is not
