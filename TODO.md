@@ -355,18 +355,21 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       BSC register instead of the fixed 4, `lsr 16 x a` on 32-bit accumulators, `opdi st d lcr`. No bit
       encodings, and no meaning for ALU code 1Eh.
       Python model of the core (src/tools/csp/st18sim.py; test st18test.py, 2026-12-06) runs WFM0200A's
-      Creative ADPCM 4-bit playback bit-exact against the Win95 driver's software decoder: all 22042 samples of a test file plus random
+      Creative ADPCM 4-bit playback bit-exact against the Win95 driver's software decoder plus a predictor
+      leak (see the multiplier below): all 22042 samples of a test file plus random
       streams that clip and hit both step limits. Semantics this needed, all from that one program:
       - ALU is 32 bits; 16-bit memory, immediate and T operands enter bits 31-16; Z-bus and stores take bits
         31-16; P (16x16 signed product) enters unshifted, so LSLB P puts p>>8 in the high half.
       - In MODE=REAL (INI bits 23-22 = 1) ALU results keep only bits 31-16 (otherwise negative steps were one
         low from the dropped fraction bits).
-      - P is valid only for the instruction two after the one that loaded M/N; otherwise it reads 0 (the
-        program adds P to A after every sample, which only works if it is 0 there).
+      - P = M*N two instructions after M or N is loaded, and it keeps that value (ST18930 sheet: "the result
+        of a previous multiplication is written in the P register during the same cycle"; 0202A reads P four
+        instructions after its load). I first had P valid for one instruction only; that was fitted to the
+        ACV decoder and is replaced by the OPIM rule below.
       - Z->T happens before the ALU reads T (ADD T,B with Z=A Z->T adds A).
       - The OPDI/OPIM accumulator operand is A even when the result goes to F (compare-into-F idiom).
-      - ALU code 1Eh: L + R if SR is clear, L - R if set (SR from the previous ALU result; the program sets it
-        with TRA of the input word just before, so the nibble sign is bit 15).
+      - ALU code 1Eh: R, negated if SR is set; L is ignored in every form (SR from the previous ALU result;
+        the ADPCM decoder sets it with TRA of the input word just before, so the nibble sign is bit 15).
       - LSLB sets CR from bit 24 (last bit out), LSRB from bit 7; the step-limit check branches on it.
       - BRC source code 1 is A (only code used in the corpus, always after loading the target into A).
       - An R-bus memory operand is only read when the ALU code uses R (or R->N loads it): the programs often
@@ -381,8 +384,7 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       - SVR with bits 21-16 = 2 writes a 5-bit shift count; a shift instruction with low bit 3 set (disassembled
         "low4=8") shifts by that count instead of its own field.
       - INI LCD: J bit 7 is bit 4 of the loop length (A-law's loop is 22 instructions).
-      - ALU 1Eh in OPIN and OPDI ignores L: R, negated if SR is set. Four programs use it as absolute value
-        (SUBR; B NOT SR; 1Eh). Only the OPIM form (ADPCM) adds L.
+      - Four programs use ALU 1Eh as absolute value (SUBR; B NOT SR; 1Eh).
       - BRC branch source is bits 14-12 as in the ST18930 sheet (NONE F A B T); I had read bits 15-13.
       Guesses that fit A-law exactly but rest on few uses (disassembled as SVR2/RINI/NORM):
       - Top-6 19h (64-67xxxxxx) is an SVR-style transfer from a second register bank (source bits 25-22,
@@ -415,16 +417,22 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       The DOS WO/WI programs are the same code as the Windows ones (WO/WI0006 = WFM0006A, WO/WI0007 =
       WFM0007A, WO/WI0200 = WFM0200A, main and init identical), so they pass the same tests. Distinct programs
       in the corpus: WFM0001A, 0006A, 0007A, 0011A, 0200A, 0201A (Win95), 0202A/0203A (same init).
-      Open contradiction, Creative ADPCM recording (WFM0200A vector 2, encoder at 0CBh): OPIM 717dfff0
-      (SGN L=[X1] R=A) is in both the decoder (197h) and the encoder (0ECh). The decoder then does
-      ADD(P,A) L=[X1] (199h; P reads 0, see above) and only works if SGN adds L (pred +/- d); the encoder
-      then does ADD(L=[X1],A) (0EEh) and only works if SGN does not (otherwise pred doubles each sample and
-      saturates; seen in the model). The OPIN/OPDI uses (abs idiom, mu-law L=[Y0]) all need L ignored, and
-      the multiply-accumulate loops in 0202A (ADD(P,A) with L=T and L=[X0]) show bit 23 really selects P.
-      The encoder alone has 63c00000 between the two (SVR from source 15, undefined on the ST18930, no
-      destination). So either 63c00000 does something to A or [X1], or P at 199h is not 0 but the predictor.
-      No exact reference for this encoder yet (the Win95 driver's software encoder in WFM0200.ACV would be
-      one).
+      Creative ADPCM recording (WFM0200A vector 2, encoder at 0CBh) matches the Win95 driver's software
+      encoder (WFM0200.ACV 2:1C18) over 60000 samples incl. full-scale square waves (st18test.py -rec), except
+      where the driver's 16-bit difference overflows: it emits 7/F and moves its predictor by 1.75 steps
+      (its own decoder moves 1.875), while the CSP saturates the difference and codes it normally. Each 802h
+      word holds four codes, first in the high nibble of the low byte; 803h gets the same word. It needed:
+      - Guess: OPIM loads the multiplier, M = L and N = its immediate taken unsigned. 717dfff0 (SGN L=[X1]
+        R=A #fff0) is in the decoder (197h) and the encoder (0ECh). The decoder follows it with ADD(P,A)
+        (199h), the encoder with ADD([X1],A) (0EEh); both must give pred +/- d, which only works if SGN
+        ignores L and P = pred*FFF0h. So the CSP decoder has a leak, pred*(1-2^-12) + d (pred 63 then
+        code 7: 125 where the ACV gives 126), and the playback reference now includes it. Unsigned N is
+        what makes FFF0h = 1-2^-12; R->N loads stay signed (untested by these programs). 0202A's OPIM NOP
+        L=[Y0] #4000 followed two instructions later by ADD(P,#4000) fits the same rule.
+      - Saturation on overflow follows the true sign of the result (for R - L that is R's sign); the model had
+        taken L's sign, which turned a large positive difference negative.
+      - 63c00000 (SVR source 15, no destination) is a NOP: it pads before RTIs, before branches (three in a
+        row in 0202A) and between multiplier loads and P reads.
       Untested: stereo playback, FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h, "Q Sound, Fading, VU
       (for PCM)", has an init chunk).
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
