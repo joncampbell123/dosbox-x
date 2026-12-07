@@ -433,8 +433,26 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
         taken L's sign, which turned a large positive difference negative.
       - 63c00000 (SVR source 15, no destination) is a NOP: it pads before RTIs, before branches (three in a
         row in 0202A) and between multiplier loads and P reads.
-      Untested: stereo playback, FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h, "Q Sound, Fading, VU
-      (for PCM)", has an init chunk).
+      WFM0001A (program ID 1234h, "PCM wave effects for playback", driven through CSPMAN.DLL's
+      CSPSETCONTROLPARAM/CSPGETVULEVEL) runs after its init chunk; st18test.py checks pass-through, VU and
+      the mailbox protocol:
+      - Vector 3: two DMA words (800h, 801h) and the two ADC words in; by default the DMA pair goes to
+        804h/805h unchanged (matches). X[6] negative: the four inputs are multiplied by X[7..0Ah]
+        (volume; with the unshifted-product rule 7FFFh gives x0.5, unconfirmed). X[18h] negative: ADC added.
+        X[1] negative: QSound, two 46-tap FIRs (coefficients ERAM 084h-11Bh) per channel. Vector 2 copies
+        the ADC to 802h/803h; X[0Ch..17h] = last/min/max per channel for ADC and output (VU, matches).
+        When BE3 is clear, X[2..5] (if bit 13 is clear after LSL 2) point at four words copied into
+        coefficient slots in ERAM 11Ch-12Bh (fading; not traced further).
+      - Mailbox (vector 4; answers on vector 5, which sends E[1FEh]): 00LL latches LL in X[0], then AAHH
+        (AA 01-7Fh) writes X[AA + E[1FFh]] = HHLL; D0xx reads X[xx + E[1FFh]] and clears it (VU peak
+        reset), D000 shifts the answer down a byte; D2xx/D4xx/D6xx-D7xx read X/Y/ERAM; E000-E003 store
+        17h/0/5/0Ah at E[1FFh] (bank offsets for the above), 80xx/81xx start/stop as in the other programs,
+        AAxx only acknowledges.
+      - Guess: SVR2 source r8 is T. The 00LL path stores it with 6600000c and it must be the mailbox word
+        for writes to work (X write test); T is not a source in the first SVR bank.
+      Open: the volume and FIR scale (does the multiplier really not shift, or do RINI r0/r2 set a fractional
+      mode? WFM0001A writes r0=21D9FFh r2=0EF0FFh); CSPMAN's parameter values would tell.
+      Untested: stereo playback, FastSpeech 8/10 (0202A/0203A).
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
