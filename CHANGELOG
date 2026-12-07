@@ -1,4 +1,7 @@
 Next version:
+  - [AI] CS4231 (GUS MAX, WSS): the AUX1/AUX2 input registers reset to 88h
+    (muted, 0 dB) instead of 80h, so a driver that only clears the mute bit
+    gets 0 dB, not +12 dB.
   - [AI] CS4231 (GUS MAX, WSS): the AUX1/AUX2 input registers are gain, 00h
     = +12 dB to 1Fh = -34.5 dB in 1.5 dB steps, applied as amplitude. The
     reset value 08h (0 dB) used to play 24 dB too quietly, so GF1 output on the

@@ -229,8 +229,8 @@ void CS4231::Reset() {
 	dma = 3;
 	dma_ff = 0;
 	dma_data = 0;
-	regs[CS4231_AUX1L] = regs[CS4231_AUX1R] = CS4231_MUTE;
-	regs[CS4231_AUX2L] = regs[CS4231_AUX2R] = CS4231_MUTE;
+	regs[CS4231_AUX1L] = regs[CS4231_AUX1R] = CS4231_MUTE | 0x08; /* muted, 0 dB */
+	regs[CS4231_AUX2L] = regs[CS4231_AUX2R] = CS4231_MUTE | 0x08;
 	regs[CS4231_LOUTPUT] = regs[CS4231_ROUTPUT] = CS4231_MUTE;
 	regs[CS4231_INTERFACE] = CS4231_CAL0;
 	regs[CS4231_MISCINFO] = CS4231_RES | 0x0a;
