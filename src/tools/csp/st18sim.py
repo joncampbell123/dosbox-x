@@ -295,6 +295,7 @@ class CSP:
     def op_svr2(self, w):                                 # guess: SVR form with a second register bank
         src = b(w, 25, 22)
         if src == 3: val = self.S
+        elif src == 8: val = self.T                   # guess: WFM0001A stores the mailbox word (in T) this way
         else: self.note('SVR2 src %d' % src); val = 0
         if b(w, 21, 16): self.note('SVR2 mid=%02x' % b(w, 21, 16))
         zd = dis.SVR_ZDST[b(w, 3, 1)]

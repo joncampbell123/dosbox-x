@@ -5,6 +5,8 @@ st18sim and compare the DAC output (ERAM 804h/805h) with a reference decoder cho
         with the CSP's predictor leak, pred*(1-2^-12) + d
   0006h A-law (WFM0006A.CSP), 0007h mu-law (WFM0007A.CSP), reference = G.711
   IMA ADPCM (WFM0011A.CSP, format tag 0011h in the desc chunk): recording only, see -rec
+  1234h PCM effects (WFM0001A.CSP): no arguments; tests PCM pass-through, the VU minimum/maximum, mailbox
+        reads (D2xx X, D4xx Y, answer through vector 5) and writes (00LL then AAHH: X[AA] = HHLL)
 Input is the data chunk of a .wav, random bytes (for ADPCM they drive clipping and both step limits) or, with -all,
 every byte value twice. -rec tests recording instead. Creative ADPCM: a generated signal with full-scale square
 waves goes in through 806h on vector 2 and the 802h words (four codes, first in the high nibble of the low byte)
@@ -122,9 +124,10 @@ class IO:
     def __init__(self, words):
         self.words = words; self.pos = 0; self.mail = 0; self.out = []; self.adc = 0; self.rec = []
         self.rec803 = False                  # IMA stereo: 803h carries the second word of each pair
+        self.mout = []                       # words written to the mailbox
     def read(self, a):
         if a == 0x808: return self.mail
-        if a == 0x800:                       # DMA input word
+        if a in (0x800, 0x801):              # DMA input word (WFM0001A reads a pair through 800h, 801h)
             self.pos += 1
             return self.words[(self.pos - 1) % len(self.words)]
         if a == 0x806: return self.adc & 0xFFFF            # ADC input left
@@ -132,6 +135,7 @@ class IO:
         return 0
     def write(self, a, v):
         if a in (0x804, 0x805): self.out.append((a, st18sim.s16(v)))
+        elif a == 0x808: self.mout.append(v)
         elif a == 0x802 or a == 0x803 and self.rec803: self.rec += [v & 0xFF, v >> 8]   # record output
 
 def main():
@@ -152,6 +156,8 @@ def main():
     elif len(args) > 1:
         w = open(args[1], 'rb').read()
         k = w.index(b'data'); data = w[k + 8:k + 8 + struct.unpack_from('<I', w, k + 4)[0]]
+    elif args and os.path.exists(args[0]) and st18dis.load(args[0])[3] == 0x1234:
+        data = b'\0\0'                       # PCM effects test needs no input
     else:
         print(__doc__); return 2
     words = [data[i] | data[i + 1] << 8 for i in range(0, len(data) - 1, 2)]
@@ -159,6 +165,8 @@ def main():
     raw = open(args[0], 'rb').read()
     chunks = st18dis.riff_chunks(raw) if raw[:4] == b'RIFF' else {}
     tag = struct.unpack_from('<H', chunks['desc'], 2)[0] if 'desc' in chunks else None
+    if pid == 0x1234:
+        return pcm_fx(args[0], prog, chunks)
     if rec and tag == 0x11:
         return ima_rec(args[0], prog, chunks, mono, n or 12000)
     if rec and pid in (6, 7):
@@ -210,6 +218,39 @@ def main():
     if bad is not None:
         print('sim', left[max(0, bad - 4):bad + 4]); print('ref', ref[max(0, bad - 4):bad + 4])
     return 0 if bad is None and left == right and len(left) == n else 1
+
+def pcm_fx(path, prog, chunks):
+    rnd = random.Random(1); n = 400
+    words = [rnd.randrange(65536) for _ in range(2 * n)]
+    io = IO(words)
+    c = st18sim.CSP(prog, io)
+    c.ext_cond = {'BE3': lambda: True, 'BE5': lambda: True, 'BS0': lambda: False, 'BS1': lambda: False}
+    def run(vec=None):
+        if vec is not None: c.interrupt(vec)
+        for _ in range(20000):
+            c.step()
+            if c.prog[c.pc] == 0x88000000 | c.pc << 6 and not c.stack: return
+        raise SystemExit('no return to the idle loop, pc %03x' % c.pc)
+    ip, _, _, _ = st18dis.load(path, 'init')
+    c.prog = ip + [0] * (512 - len(ip)); run()
+    c.prog = prog + [0] * (512 - len(prog)); c.pc = 0; c.stack = []; run()
+    def mail(word):                          # command on vector 4, answer word on vector 5
+        io.mail = word; run(4); io.mout = []; run(5); return io.mout[-1] if io.mout else None
+    io.pos = 0
+    for _ in range(n): run(3)                # sample tick: two DMA words in, two DAC words out
+    errs = []
+    if [v for _, v in io.out] != [st18sim.s16(v) for v in words]: errs.append('pass-through')
+    s16 = st18sim.s16
+    for ch in (0, 1):
+        xs = [s16(v) for v in words[ch::2]]
+        for k, want in enumerate((xs[-1], min(xs), max(xs))):
+            got = mail(0xD212 + 3 * ch + k)
+            if got != want & 0xFFFF: errs.append('VU X[%02x] %s want %04x' % (0x12 + 3 * ch + k, got, want & 0xFFFF))
+    if mail(0xD401) != words[2 * n - 1]: errs.append('Y[1] read')
+    mail(0x0034); mail(0x0912)               # X[09] = 1234h
+    if mail(0xD209) != 0x1234: errs.append('X write')
+    print('PCM effects: %d samples, errors: %s, unknown: %s' % (n, errs or 'none', c.unknown))
+    return 1 if errs else 0
 
 def ima_rec(path, prog, chunks, mono, n):
     import math
