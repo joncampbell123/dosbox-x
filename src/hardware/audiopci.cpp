@@ -594,11 +594,15 @@ public:
 	}
 };
 
+/* the card's PCI device, for save states (the PCI bus deletes it at power-on) */
+static PCI_AudioPCI_Device *audiopci_pci = NULL;
+
 static void AudioPCI_Destroy(void) {
 	if (audiopci != NULL) {
 		delete audiopci;
 		audiopci = NULL;
 	}
+	audiopci_pci = NULL;
 }
 
 /* power-on: the PCI bus emulation has just been reset and has deleted its devices, the card goes back on
@@ -623,6 +627,7 @@ static void AudioPCI_OnPowerOn(Section *sec) {
 		delete pci;
 		return;
 	}
+	audiopci_pci = pci;
 	audiopci = new AudioPCI(iobase,irq);
 	LOG_MSG("AudioPCI: Ensoniq ES1370 at I/O %04Xh IRQ %u",iobase,irq);
 }
@@ -642,4 +647,133 @@ void AUDIOPCI_Init() {
 	AddExitFunction(AddExitFunctionFuncPair(AudioPCI_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(AudioPCI_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(AudioPCI_OnReset));
+}
+
+/* save states: an optional component, so states saved without it still load. It keeps the PCI command
+ * register and BAR0, the chip registers and the channel positions; the IRQ line level is in the PIC's
+ * state. A state saved with the card loads only into a machine that has the card, and the other way
+ * round the card keeps its state. */
+namespace {
+class SerializeAudioPCI : public SerializeGlobalPOD {
+public:
+	SerializeAudioPCI() : SerializeGlobalPOD("AudioPCI") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	struct Channel {
+		uint8_t		running;
+		uint32_t	byte_pos;
+		uint16_t	curr_samp_ct;
+		int16_t		last[2];
+	};
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+		const uint8_t v = version;
+		WRITE_POD(&v,v);
+		const uint8_t present = (audiopci != NULL && audiopci_pci != NULL) ? 1 : 0;
+		WRITE_POD(&present,present);
+		if (!present) return;
+		AudioPCI &a = *audiopci;
+		const uint16_t command = host_readw(audiopci_pci->config+0x04);
+		const uint32_t bar0 = host_readd(audiopci_pci->config+0x10);
+		const uint8_t line = audiopci_pci->config[0x3C];
+		WRITE_POD(&command,command);
+		WRITE_POD(&bar0,bar0);
+		WRITE_POD(&line,line);
+		WRITE_POD(&a.ctrl,a.ctrl);
+		WRITE_POD(&a.status,a.status);
+		WRITE_POD(&a.uart_ctrl,a.uart_ctrl);
+		WRITE_POD(&a.uart_test,a.uart_test);
+		WRITE_POD(&a.mem_page,a.mem_page);
+		WRITE_POD(&a.codec_reg,a.codec_reg);
+		WRITE_POD(&a.codec_last,a.codec_last);
+		WRITE_POD(&a.legacy,a.legacy);
+		WRITE_POD(&a.legacy_event,a.legacy_event);
+		const uint8_t lint = a.legacy_int ? 1 : 0;
+		WRITE_POD(&lint,lint);
+		WRITE_POD(&a.sctrl,a.sctrl);
+		WRITE_POD(&a.samp_ct,a.samp_ct);
+		WRITE_POD(&a.mem,a.mem);
+		const uint8_t raised = a.irq_raised ? 1 : 0;
+		WRITE_POD(&raised,raised);
+		for (unsigned int c=0;c < 3;c++) {
+			Channel h;
+			h.running = a.ch[c].running ? 1 : 0;
+			h.byte_pos = a.ch[c].byte_pos;
+			h.curr_samp_ct = a.ch[c].curr_samp_ct;
+			h.last[0] = a.ch[c].last[0];
+			h.last[1] = a.ch[c].last[1];
+			WRITE_POD(&h.running,h.running);
+			WRITE_POD(&h.byte_pos,h.byte_pos);
+			WRITE_POD(&h.curr_samp_ct,h.curr_samp_ct);
+			WRITE_POD(&h.last,h.last);
+		}
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+		uint8_t v = 0, present = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("AudioPCI: save state version %u not supported, card state not loaded",(unsigned int)v);
+			return;
+		}
+		READ_POD(&present,present);
+		if (!present) return;
+		if (audiopci == NULL || audiopci_pci == NULL) {
+			LOG_MSG("AudioPCI: the save state has the card but this machine does not, card state not loaded");
+			return;
+		}
+		AudioPCI &a = *audiopci;
+		uint16_t command = 0;
+		uint32_t bar0 = 0;
+		uint8_t line = 0, lint = 0, raised = 0;
+		READ_POD(&command,command);
+		READ_POD(&bar0,bar0);
+		READ_POD(&line,line);
+		READ_POD(&a.ctrl,a.ctrl);
+		READ_POD(&a.status,a.status);
+		READ_POD(&a.uart_ctrl,a.uart_ctrl);
+		READ_POD(&a.uart_test,a.uart_test);
+		READ_POD(&a.mem_page,a.mem_page);
+		READ_POD(&a.codec_reg,a.codec_reg);
+		READ_POD(&a.codec_last,a.codec_last);
+		READ_POD(&a.legacy,a.legacy);
+		READ_POD(&a.legacy_event,a.legacy_event);
+		READ_POD(&lint,lint);
+		READ_POD(&a.sctrl,a.sctrl);
+		READ_POD(&a.samp_ct,a.samp_ct);
+		READ_POD(&a.mem,a.mem);
+		READ_POD(&raised,raised);
+		for (unsigned int c=0;c < 3;c++) {
+			Channel h;
+			READ_POD(&h.running,h.running);
+			READ_POD(&h.byte_pos,h.byte_pos);
+			READ_POD(&h.curr_samp_ct,h.curr_samp_ct);
+			READ_POD(&h.last,h.last);
+			a.ch[c].running = h.running != 0;
+			a.ch[c].byte_pos = h.byte_pos;
+			a.ch[c].curr_samp_ct = h.curr_samp_ct;
+			a.ch[c].last[0] = h.last[0];
+			a.ch[c].last[1] = h.last[1];
+		}
+		a.legacy_int = lint != 0;
+		a.irq_raised = raised != 0; /* the PIC state has the line level */
+
+		host_writew(audiopci_pci->config+0x04,command);
+		host_writed(audiopci_pci->config+0x10,bar0);
+		audiopci_pci->config[0x3C] = line;
+		a.base = (uint16_t)(bar0 & 0xFFC0u);
+		a.io_enabled = (command & 0x01u) != 0;
+		a.bm_enabled = (command & 0x04u) != 0;
+		a.install_io();
+		a.update_rates();
+		/* the snoop hook only: FIRQ, if set, was taken before the state was saved */
+		io_snoop_handler = ((a.legacy & 0x00FF0000u) != 0) ? AudioPCI_Snoop : NULL;
+	}
+} dummy_audiopci;
 }

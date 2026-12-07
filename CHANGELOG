@@ -353,6 +353,8 @@ Next version:
     Ensoniq's DOS driver (APINIT 2.37, with ems=emm386) loads, and its Sound
     Blaster emulation works: DSP reset and version, AdLib detection, and DMA
     playback ending with IRQ 5.
+  - [AI] AudioPCI: save states (an optional component: the PCI command register and
+    BAR0, the chip registers and the channel positions).
   - [AI] CPU: an NMI raised by an instruction comes right after it, before the
     next one. The normal core ran one more instruction first. The dynamic cores now
     end the block after an IN/OUT that raised an NMI, and take the NMI after an
