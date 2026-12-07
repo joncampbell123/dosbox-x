@@ -741,9 +741,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   dropout (10 ms RMS never below 82% of the median) at 433.6 Hz, which is
   time constant D2h (21739 Hz). The slow counter seen before was the
   headless run lagging host time.
-- The CS4231 of the GUS MAX has no capture path at all (no CEN in I9,
-  capture DMA, I28 capture format, I30/I31 capture count or CI status), so
-  WSS/Windows recording on a MAX gets nothing. Not needed by SBOS.
+- CS4231 capture by DMA since 5775ec382 (GUS MAX and WSS). DOS test
+  (own program, polls I24): 1 kHz tone in U8, S16LE stereo, u-law, A-law
+  and S16BE all decode to 1000.5 Hz; WSS records silence (no recording
+  source setting for [wss] yet). Windows 3.11 (scratch copy of win311,
+  ULTRASND.DRV with codec_base=34C codec_int=5, ULTRASND=240,1,3,5,5):
+  Sound Recorder records 22050 Hz 16-bit mono through the codec. The
+  driver takes the waveIn source from C:\ULTRASND\ULTRAMIX.INI
+  [Recording Source] Wave= (MIXED default, LINE, MIC; MIXER.EXE's radio
+  buttons set Voice=). With Wave=LINE: steady 1000.00 Hz at 8192 peak for
+  3.5 s. With MIXED (I0/I1=C0h, post-mix loopback) it records silence:
+  the loopback and AUX1 (the GF1 on a MAX) are not wired to capture.
 - Not checked: save states while sampling (the sampling PIC event is not
   saved, like the DRAM DMA event).
 - Not checked: other programs under SBOS. The WSS CD
