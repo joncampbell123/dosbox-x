@@ -576,6 +576,9 @@
     <ClCompile Include="..\src\hardware\wss.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\audiopci.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\voodoo.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>

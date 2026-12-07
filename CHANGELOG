@@ -345,6 +345,10 @@ Next version:
     existed still load (it keeps its current state).
   - [AI] PC-98: the RS-232C 8251 state (COM1, and COM2/COM3 of the extension board)
     is in save states, including FIFO, V-FAST and port 34h modes.
+  - [AI] Ensoniq AudioPCI ES1370 PCI sound card, [audiopci] type=es1370 (needs the PCI
+    bus): PCI 1274h:5000h with its I/O registers, DAC1/DAC2 bus master playback, ADC
+    (records silence), interrupts and MIDI out. Not a Sound Blaster type; the legacy
+    (Sound Blaster/OPL/MPU-401) trapping for Ensoniq's DOS drivers is not done yet.
   - [AI] PC-98: stray IRQ 3, 4, 5 and 7 are acknowledged on the PC-98 PIC. The IBM PC
     default handler, which used the calendar and graphics GDC ports, is no longer put
     on those vectors.
