@@ -3,10 +3,15 @@
 st18sim and compare the DAC output (ERAM 804h/805h) with a reference decoder chosen by the program ID:
   0200h Creative ADPCM 4-bit (WFM0200A.CSP), reference = the Windows 95 driver's software decoder (WFM0200.ACV)
   0006h A-law (WFM0006A.CSP), 0007h mu-law (WFM0007A.CSP), reference = G.711
+  IMA ADPCM (WFM0011A.CSP, format tag 0011h in the desc chunk): recording only, see -rec
 Input is the data chunk of a .wav, random bytes (for ADPCM they drive clipping and both step limits) or, with -all,
 every byte value twice. -rec tests recording instead (A-law and mu-law only): every 16-bit sample value goes in
 through ERAM 806h/807h on vector 2 and the codes written to 802h (two per word, first in the low byte) are compared
 with G.711 applied to |x| (the programs take the magnitude first, so a few negative values differ from Sun's g711.c).
+IMA (-rec, optionally -mono): the init chunk runs first, mailbox 81h (data 0 stereo, 1 mono) and 80h start
+recording, the program skips 100 samples and then writes Microsoft IMA ADPCM blocks; the reference encodes
+generated test signals the same way (the header index is the index after coding the header sample, then the
+predictor is reset to it).
 Prints the first mismatch; exits 1 on a mismatch."""
 import os, sys, struct, random
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -52,25 +57,66 @@ def lin2ulaw(x):
         if m <= top: return ((e << 4) | (m >> (e + 1) & 15)) ^ mask
     return 0x7F ^ mask
 
+IMA_STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88,
+            97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+            724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660,
+            4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+            18500, 20350, 22385, 24623, 27086, 29794, 32767]
+
+def ima_code(x, st):
+    """Encode one sample; st = [predictor, index], updated in place."""
+    pred, index = st
+    step = IMA_STEP[index]; diff = x - pred; code = 0
+    if diff < 0: code = 8; diff = -diff
+    vd = step >> 3
+    for bit in (4, 2, 1):
+        if diff >= step: code |= bit; diff -= step; vd += step
+        step >>= 1
+    pred = pred - vd if code & 8 else pred + vd
+    st[0] = max(-32768, min(32767, pred))
+    st[1] = max(0, min(88, index + (-1, -1, -1, -1, 2, 4, 6, 8)[code & 7]))
+    return code
+
+def ima_blocks(chans, start, align):
+    """Microsoft IMA ADPCM blocks of `align` bytes from sample `start` on, as the CSP program writes them."""
+    nch = len(chans); nb = (align - 4 * nch) * 2 // nch + 1
+    st = [[0, 0] for _ in chans]; out = bytearray(); pos = start
+    while pos + nb <= len(chans[0]):
+        codes = []
+        for ch, src in enumerate(chans):
+            ima_code(src[pos], st[ch]); st[ch][0] = src[pos]
+            out += (src[pos] & 0xFFFF).to_bytes(2, 'little') + bytes([st[ch][1], 0])
+            codes.append([ima_code(x, st[ch]) for x in src[pos + 1:pos + nb]])
+        for k in range(0, nb - 1, 8):
+            for ch in range(nch):
+                cs = codes[ch][k:k + 8]
+                out += bytes(cs[j] | cs[j + 1] << 4 for j in range(0, 8, 2))
+        pos += nb
+    return out
+
 class IO:
     def __init__(self, words):
         self.words = words; self.pos = 0; self.mail = 0; self.out = []; self.adc = 0; self.rec = []
+        self.rec803 = False                  # IMA stereo: 803h carries the second word of each pair
     def read(self, a):
         if a == 0x808: return self.mail
         if a == 0x800:                       # DMA input word
             self.pos += 1
             return self.words[(self.pos - 1) % len(self.words)]
-        if a in (0x806, 0x807): return self.adc & 0xFFFF   # ADC input (left, right)
+        if a == 0x806: return self.adc & 0xFFFF            # ADC input left
+        if a == 0x807: return getattr(self, 'adc_r', self.adc) & 0xFFFF
         return 0
     def write(self, a, v):
         if a in (0x804, 0x805): self.out.append((a, st18sim.s16(v)))
-        elif a == 0x802: self.rec += [v & 0xFF, v >> 8]
+        elif a == 0x802 or a == 0x803 and self.rec803: self.rec += [v & 0xFF, v >> 8]   # record output
 
 def main():
     args = sys.argv[1:]
     n = None
     if '-n' in args:
         i = args.index('-n'); n = int(args[i + 1]); del args[i:i + 2]
+    mono = '-mono' in args
+    if mono: args.remove('-mono')
     rec = '-rec' in args
     if rec:
         args.remove('-rec'); data = b'\0\0'
@@ -86,6 +132,11 @@ def main():
         print(__doc__); return 2
     words = [data[i] | data[i + 1] << 8 for i in range(0, len(data) - 1, 2)]
     prog, _, _, pid = st18dis.load(args[0])
+    raw = open(args[0], 'rb').read()
+    chunks = st18dis.riff_chunks(raw) if raw[:4] == b'RIFF' else {}
+    tag = struct.unpack_from('<H', chunks['desc'], 2)[0] if 'desc' in chunks else None
+    if rec and tag == 0x11:
+        return ima_rec(args[0], prog, chunks, mono, n or 12000)
     if rec and pid in (6, 7):
         xs = list(range(-32768, 32768))[:n]; n = len(xs) - len(xs) % 2
         ref = [(lin2alaw if pid == 6 else lin2ulaw)(x) for x in xs[:n]]
@@ -129,6 +180,45 @@ def main():
     if bad is not None:
         print('sim', left[max(0, bad - 4):bad + 4]); print('ref', ref[max(0, bad - 4):bad + 4])
     return 0 if bad is None and left == right and len(left) == n else 1
+
+def ima_rec(path, prog, chunks, mono, n):
+    import math
+    rnd = random.Random(5)
+    L = [int(9000 * math.sin(i / 7.0) + rnd.randrange(-500, 500)) for i in range(n)]
+    R = [int(15000 * math.sin(i / 3.1) * math.sin(i / 300.0)) for i in range(n)]
+    io = IO([0]); io.rec803 = not mono
+    c = st18sim.CSP(prog, io)
+    c.ext_cond = {'BE3': lambda: True, 'BE5': lambda: True, 'BS0': lambda: False, 'BS1': lambda: False}
+    def run(vec=None):
+        if vec is not None: c.interrupt(vec)
+        for _ in range(20000):
+            c.step()
+            if c.prog[c.pc] == 0x88000000 | c.pc << 6 and not c.stack: return c.pc
+        raise SystemExit('no return to the idle loop, pc %03x' % c.pc)
+    if 'init' in chunks:                     # init program first; data RAM stays for the main program
+        ip, _, _, _ = st18dis.load(path, 'init')
+        c.prog = ip + [0] * (512 - len(ip)); run()
+        c.prog = prog + [0] * (512 - len(prog)); c.pc = 0; c.stack = []
+    run()
+    for word in (0x8101 if mono else 0x8100, 0x8000):   # configure (stereo/mono), start recording
+        io.mail = word; run(4)
+    first = None
+    for i in range(n):
+        io.adc = L[i]; io.adc_r = L[i] if mono else R[i]
+        k = len(io.rec); run(2)
+        if first is None and len(io.rec) > k: first = i
+    best = None
+    for align in (256, 512, 1024, 2048):
+        ref = ima_blocks([L] if mono else [L, R], first, align)
+        m = min(len(ref), len(io.rec))
+        bad = next((k for k in range(m) if ref[k] != io.rec[k]), None)
+        if '-v' in sys.argv: print('  block %d: first mismatch %s' % (align, bad))
+        score = m + 1 if bad is None else bad
+        if best is None or score > best[3]: best = (align, bad, m, score)
+    align, bad, m, _ = best
+    print('IMA %s: output from sample %s, %d bytes, block %d: compared %d, first mismatch: %s, unknown: %s'
+          % ('mono' if mono else 'stereo', first, len(io.rec), align, m, bad, c.unknown))
+    return 0 if bad is None and m >= 2 * align else 1
 
 if __name__ == '__main__':
     sys.exit(main())

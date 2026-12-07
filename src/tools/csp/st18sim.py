@@ -9,7 +9,7 @@ import st18dis as dis
 
 M32 = 0xFFFFFFFF
 # ALU codes that do not use the R input: an R memory operand is then not read (matters for ERAM 800h/801h)
-L_ONLY = {0b00000, 0b11011, 0b00111, 0b01011, 0b01111, 0b11001, 0b11010, 0b10111, 0b10110, 0b10100, 0b10011,
+L_ONLY = {0b00000, 0b11011, 0b00111, 0b01011, 0b01111, 0b11001, 0b11010, 0b10111, 0b11000, 0b10100, 0b10011,
           0b11100, 0b01001}
 
 def s16(v):
@@ -47,6 +47,7 @@ class CSP:
         self.mode = 0
         self.S = 0
         self.creg = {}
+        self.circ = {}; self.xlo = self.ylo = 0
         self.cycles = 0
         self.unknown = {}
         self.ext_cond = {}
@@ -79,7 +80,12 @@ class CSP:
         return (v >> 16) & 0xFFFF
 
     def postmod(self, name, code):
-        if code == 1: self.ptr[name] = (self.ptr[name] + 1) & 0xFFF
+        circ = self.circ.get(name[0]) if name in ('X0', 'Y0') else None
+        if circ and code in (1, 3):                     # circular mode: X0 (Y0) cycles between INI X0 and X1
+            lo, hi = circ[0], self.ptr[name[0] + '1']
+            v = self.ptr[name]
+            self.ptr[name] = (lo if v == hi else v + 1) if code == 1 else (hi if v == lo else v - 1)
+        elif code == 1: self.ptr[name] = (self.ptr[name] + 1) & 0xFFF
         elif code == 3: self.ptr[name] = (self.ptr[name] - 1) & 0xFFF
         elif code == 2: self.note('post-mod code 2')
 
@@ -105,8 +111,8 @@ class CSP:
         elif code == 0b01110: res = l & r
         elif code == 0b01101: res = l | r
         elif code == 0b01100: res = l ^ r
-        elif code == 0b10110: res = (~l) & M32
-        elif code == 0b11000: res = (~r) & M32
+        elif code == 0b10110: res = (~r) & M32               # programs need R here, L for 11000 (sheet: A, B)
+        elif code == 0b11000: res = (~l) & M32
         elif code == 0b10100: res = l
         elif code == 0b10101: res = r
         elif code == 0b10011: res = 0
@@ -336,11 +342,18 @@ class CSP:
         j = b(w, 19, 12); k = b(w, 11, 0)
         self.sat = bool(w >> 21 & 1)
         self.mode = b(w, 23, 22)
-        if jd in ('Y0', 'Y1'): self.ptr[jd] = j & 0x7F
+        if jd in ('Y0', 'Y1'):                            # J bit 7: YRAM circular mode
+            self.ptr[jd] = j & 0x7F
+            if jd == 'Y0': self.ylo = j & 0x7F
+            self.circ['Y'] = (self.ylo,) if j & 0x80 else None
         elif jd == 'EF': self.F = []
         elif jd in ('LCD', 'AMR', 'NONE', 'EN'): pass
         else: self.note('INI J ' + jd)
-        if kd in self.ptr: self.ptr[kd] = k
+        if kd in ('X0', 'X1'):                            # K bit 7: XRAM circular mode
+            self.ptr[kd] = k & 0x7F if k & 0x80 else k
+            if kd == 'X0': self.xlo = self.ptr['X0']
+            self.circ['X'] = (self.xlo,) if k & 0x80 else None
+        elif kd in self.ptr: self.ptr[kd] = k
         elif kd == 'LCI-LCR':
             d = j & 7 if jd == 'LCD' else 0
             hib = (j >> 7 & 1) << 4 if jd == 'LCD' else 0     # J bit 7 = LCI bit 4 (loops up to 32)
