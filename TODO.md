@@ -274,3 +274,23 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   does here) or only the jumpers, and how the card reports IRQ 9 or DMA 0/7. Tandy's SETUP.EXE with sbtype=sb16tandy
   at IRQ 5, DMA 1, HDMA 5 writes `Tandydma=1`, `TandyHdma=5`, `audio=sb16snd.drv,220,5,405` and `[sndblst.drv]
   int=5, dma=1, hdma=5` (with sbtype=sb16 it reads FFh and writes IRQ 10, DMA 3, HDMA 6 whatever the card's settings).
+
+## Sound Blaster ISA Plug & Play
+
+- Dump the ISA PnP data of a real Sound Blaster AWE32 PnP and AWE64 card (the
+  user has both; doslib-ai `hw/isapnp` DUMP.EXE in a DOS machine, which writes
+  PNPISAEN.TXT and PNPISAnn.BIN/.TXT). sbtype=awe32's resource data
+  (`SB16_PnP` in `src/hardware/sblaster.cpp`) comes from driver ID lists, not
+  a real card: card ID CTL0039, Audio CTL0031 with the ViBRA's resource
+  choices, WaveTable CTL0021 (EMU8000 at 620h/A20h/E20h), Game CTL7002, and a
+  512-byte resource area. Match the IDs, identifier strings, dependent
+  functions, logical devices (some AWE32s also have IDE or StereoEnhance) and
+  the resource area size to the dumps. The AWE64 dump is for a future AWE64
+  type.
+- While the cards are in the machine, check whether mixer registers 80h/81h
+  (IRQ/DMA select) can still be written on them, as they can here for
+  sbtype=awe32 (the ViBRA ignores such writes).
+- Reference: a real Creative ViBRA16C PnP dump is in `~/doc/pnpdump`. Its
+  PNPISA01.BIN is byte-identical to sbtype=sb16vibra's (checked 2026-12-06).
+  The TXT decode in that archive comes from an older DUMP.EXE that misreads
+  the IRQ descriptors (tag 22h has no information byte, so high-true edge).
