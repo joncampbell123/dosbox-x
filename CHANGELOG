@@ -1,4 +1,11 @@
 Next version:
+  - [AI] GUS rev 3.7 and later (gustype=classic37, max, interwave): port 2XF
+    as the InterWave Register Control and Status Read registers. Bit 7 makes
+    reads of 2XE raise the Sound Blaster emulation interrupt (2XF bit 7 when
+    read), bit 5 toggles 2XC bit 7 on each read, and a write to 2XB register 5
+    clears the interrupt. The 2XB register selection no longer resets on 2X0
+    writes. SBOS now reports DSP version 2.1, as on a real GUS MAX, instead of
+    2.2.
   - [AI] GUS: bit 7 of the DMA latch (2XB) raises the IRQ in the IRQ latch's
     channel 2 field when bit 6 combines the channels (InterWave UDCI[7]
     "Extra Interrupt"). SBOS uses it to raise the emulated Sound Blaster IRQ

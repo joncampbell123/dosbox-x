@@ -118,7 +118,8 @@ struct GFGus {
 	uint8_t mixControl;
 	uint8_t ActiveChannels;
 	uint8_t ActiveChannelsUser; /* what the guest wrote */
-	uint8_t gRegControl;
+	uint8_t gRegControl;	// 2XF Register Control (InterWave URCR): bits 2-0 select the 2XB register
+	uint8_t regStatus;	// 2XF read (InterWave USRR): bit 7 a read of 2XE raised the interrupt
 	uint32_t basefreq;
 
 	struct GusTimer {
@@ -731,6 +732,7 @@ static void GUSReset(void) {
 		myGUS.dmaAddr = 0;
 		myGUS.irqenabled = 0;
 		myGUS.gRegControl = 0;
+		myGUS.regStatus = 0;
 		myGUS.dmaAddrOffset = 0;
 		myGUS.gDramAddr = 0;
 		myGUS.gRegData = 0;
@@ -1552,12 +1554,24 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 		case 0x20a:
 			return adlib_commandreg;
 		case 0x20c:
-			return myGUS.sb2xc;
+			tmptime = myGUS.sb2xc;
+			/* InterWave URCR[5]: bit 7 toggles with each read. SBOS sets it so the emulated DSP write
+			 * status alternates between busy and ready */
+			if ((gus_type >= GUS_MAX || gus_ics_mixer) && (myGUS.gRegControl & 0x20))
+				myGUS.sb2xc ^= 0x80;
+			return tmptime;
 		case 0x20e:
+			/* InterWave URCR[7]: a read of 2XE raises the Sound Blaster interrupt and sets USRR[7].
+			 * SBOS uses it to hand out the second byte of the DSP version */
+			if ((gus_type >= GUS_MAX || gus_ics_mixer) && (myGUS.gRegControl & 0x80)) {
+				myGUS.regStatus |= 0x80;
+				GUS_EmulationEvent();
+			}
 			return myGUS.sb2xe;
 		case 0x20f:
+			/* InterWave USRR. 02h is what a real GUS MAX returns; bit 7 is the 2XE read interrupt */
 			if (gus_type >= GUS_MAX || gus_ics_mixer)
-				return 0x02; /* <- FIXME: What my GUS MAX returns. What does this mean? */
+				return 0x02 | myGUS.regStatus;
 			return ~0ul; // should not happen
 		case 0x300:
 			return myGUS.midiStatus;
@@ -1659,7 +1673,7 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 
 	switch(port - GUS_BASE) {
 		case 0x200:
-			myGUS.gRegControl = 0;
+			/* the 2XF register selection stays: SBOS selects register 5, then writes 2X0 and 2XB */
 			myGUS.mixControl = (uint8_t)val;
 			myGUS.ChangeIRQDMA = true;
 			return;
@@ -1715,7 +1729,7 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 		case 0x20b:
 			if (!myGUS.ChangeIRQDMA) break;
 
-			if (myGUS.gRegControl == 6) {
+			if ((myGUS.gRegControl & 7) == 6) {
 				/* Jumper register:
 				 *
 				 * 7: reserved
@@ -1729,11 +1743,12 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 				/* TODO: */
 				LOG(LOG_MISC,LOG_DEBUG)("GUS: DOS application wrote to 2XB register control number 0x06 (Jumper) val=%02xh",(int)val);
 			}
-			else if (myGUS.gRegControl == 5) {
-				/* write a 0 to clear IRQs on power up (?) */
-				LOG(LOG_MISC,LOG_DEBUG)("GUS: DOS application wrote to 2XB register control number 0x05 (Clear IRQs) val=%02xh",(int)val);
+			else if ((myGUS.gRegControl & 7) == 5) {
+				/* "Write a 0 to clear IRQs on power-up" (SDK). InterWave UCLRII: any write clears the
+				 * interrupts reported in USRR (2XF read) */
+				myGUS.regStatus = 0;
 			}
-			else if (myGUS.gRegControl == 0) {
+			else if ((myGUS.gRegControl & 7) == 0) {
 				if (myGUS.mixControl & 0x40) {
 					// GUS SDK: IRQ Control Register
 					//     Channel 1 GF1 IRQ selector (bits 2-0)
