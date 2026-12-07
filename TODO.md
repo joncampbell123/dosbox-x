@@ -591,14 +591,27 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   registers in the internal memory pages 0Ch/0Dh, DAC1 (WTSRSEL rate) and
   DAC2 (1411200 / (PCLKDIV + 2) Hz) bus master playback in 8/16 bit
   mono/stereo with loop/stop mode, pause, sample counters and interrupts,
-  the ADC recording silence at the DAC2 rate, and MIDI out. Open:
-  - The legacy block (18h-1Fh): event capture of the Sound Blaster, AdLib,
-    Soundscape base, codec, PIC and DMA controller ports with IRQ or SERR#
-    (NMI), the captured address/event/direction in the status word, FIRQ.
-    The ES1370 document does not describe it; 18h is kept as the ES1371
-    document describes it, without capturing. Ensoniq's DOS TSR (APINIT/
-    AUDIOPCI.BIN, with EMM386) needs this to provide Sound Blaster/OPL/MPU
-    compatibility; disassemble AUDIOPCI.BIN to see what it relies on.
+  the ADC recording silence at the DAC2 rate, and MIDI out.
+- Stage 2 done (5b08f3f3c): the legacy event capture (18h, as in the
+  ES1371 document) of the Sound Blaster, AdLib, Soundscape base, codec,
+  PIC and DMA controller ports with SERR# (NMI), through an I/O snoop hook;
+  the NMI comes right after the I/O instruction on all cores. APINIT 2.37
+  loads under ems=emm386 and its Sound Blaster works: DSP reset/version,
+  AdLib detection, 8 bit DMA playback ending with IRQ 5
+  (apcitest.py --driver ~/emu/win311/ES1370, sbtest.c). Findings from
+  AUDIOPCI.BIN: its NMI handler is 32 bit protected mode code put in the
+  memory manager's IDT; it reads 18h, dispatches on event and address
+  bits/direction through a table at file offset 24B8h, emulates a read by
+  changing the saved AL and takes a write's value from the saved AL. It
+  delivers the virtual Sound Blaster IRQ by capturing the PICs and
+  waiting for a nonspecific EOI (AL=20h to port 20h) with no ISR bit set,
+  then builds an interrupt frame on the V86 stack. Open:
+  - Test more through the TSR: the MPU-401/Soundscape port (330h),
+    OPL music through the wavetable synthesizer, auto-init and 16 bit DMA,
+    recording, games (with core=auto/dynamic), APTEST.EXE/APMIXER.EXE.
+  - The PCI command register's SERR# enable (bit 8) is not checked; HIB,
+    JFAST and the IRQ (instead of SERR#) routing of legacy events are not
+    emulated.
   - The AK4531 codec registers are stored but its mixer (master, voice,
     FM, CD, line, mic volumes and mutes, record source) is not applied.
     The AK4531 datasheet is not in ~/doc/ensonigaudiopci.
@@ -611,7 +624,7 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     granularity), not per sample.
   - A PCI interrupt router ($PIR table, PIIX PIRQ registers) instead of the
     fixed IRQ.
-  - Try Ensoniq's Windows 95 driver (es1370.iso) and the DOS drivers.
+  - Try Ensoniq's Windows 95 driver (es1370.iso).
   - ES1371/ES1373 (AC'97, sample rate converter, the legacy register as
     documented).
 - It is not a Sound Blaster card and must not become one of the sbtype
