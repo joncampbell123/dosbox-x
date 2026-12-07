@@ -1,4 +1,8 @@
 Next version:
+  - [AI] sbtype=awe32 is an ISA Plug & Play card like sb16vibra: CTL0039
+    "Creative SB AWE32 PnP" with Audio (CTL0031), WaveTable (CTL0021, the
+    EMU8000 at 620h/A20h/E20h, only when its ROM is loaded) and Game (CTL7002)
+    logical devices.
   - [AI] ATI Mach8/Mach32: 8514/A short strokes with host data, LAST_PEL_OFF with
     host data rectangles, 8514/A blits with host data and the 13-bit BRES_COUNT
     terms; the Mach8 leaves SRC_X/SRC_Y as written. ATI's TEST.COM Test Sequence
