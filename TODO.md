@@ -372,22 +372,31 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       - An R-bus memory operand is only read when the ALU code uses R (or R->N loads it): the programs often
         name ERAM 800h/801h as an unused R operand, and a real read of 800h would consume a DMA word.
       Mono playback writes the same sample to 804h and 805h.
-      mu-law playback (WFM0007A) then matches G.711 for every byte value with no further changes. A-law
-      (WFM0006A) needed more, and matches G.711 except for the 32 exponent-0 codes (half the right value):
-      - The FIFO is read oldest-first and each Z-bus/SVR read removes the entry (data sheet: an entry written
-        at N is readable at N+2 in REAL mode).
+      Results (st18test.py): Creative ADPCM, A-law and mu-law playback (WFM0200A/0006A/0007A) and A-law and
+      mu-law recording (vector 2, every 16-bit input value) all match bit for bit. References: the Win95
+      driver's ADPCM decoder; G.711, with the encoders taking |x| first (code 1Eh), so a few negative inputs
+      differ from Sun's g711.c. mu-law playback needed nothing beyond ADPCM. The rest came from A-law:
+      - The FIFO is read oldest-first and each Z-bus/SVR/BRC read removes the entry (data sheet: an entry
+        written at N is readable at N+2 in REAL mode).
       - SVR with bits 21-16 = 2 writes a 5-bit shift count; a shift instruction with low bit 3 set (disassembled
         "low4=8") shifts by that count instead of its own field.
       - INI LCD: J bit 7 is bit 4 of the loop length (A-law's loop is 22 instructions).
       - ALU 1Eh in OPIN and OPDI ignores L: R, negated if SR is set. Four programs use it as absolute value
         (SUBR; B NOT SR; 1Eh). Only the OPIM form (ADPCM) adds L.
-      The exponent-0 fix must come from 684054c0, executed right after A = exponent: the result needs
-      max(exponent, 1) there. 6840xxxx looks like a sub-op in bits 9-6 (3: A-law 684054c0/684044c0/68403cc0;
-      2: 68406880/68408080 before the ADDS loops in WFM0201A; 1: 68400040) with a 6-bit value in bits 15-10.
-      The A-law encoder (record path, vector 2, 0ADh) uses 68403cc0, 684044c0, 64c00001 and ALU code 1Fh
-      (probably normalise / exponent detect) and has a G.711 oracle: running it is the next step. Still
-      unknown: 64/65/66/68xxxxxx, SVR bits 21-16 = 10h (written at the start and end of every handler);
-      untested: stereo, recording, IMA (WFM0011A), FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h).
+      - BRC branch source is bits 14-12 as in the ST18930 sheet (NONE F A B T); I had read bits 15-13.
+      Guesses that fit A-law exactly but rest on few uses (disassembled as SVR2/RINI/NORM):
+      - Top-6 19h (64-67xxxxxx) is an SVR-style transfer from a second register bank (source bits 25-22,
+        bit 0 Z->T): 64c00001 = T <- r3, r3 = the shift count. 66xxxxxx uses r8 (unknown).
+      - Top-6 1Ah (68-6Bxxxxxx) is a second INI ("rini" in the ST18933 examples) writing control register
+        bits 25-22 with bits 21-0. r1 with bits 7-6 = 3 limits shift-count writes to bits 15-11 (A-law
+        decoder 10: makes the exponent-0 shift 10 instead of 11; encoder 7, then 8); r1 = 000040 turns it
+        off. Bits 10-8 (always 4) might be a lower limit. r1 bits 7-6 = 2 (68406880, 68408080) precede the
+        ADDS loops in WFM0201A, probably the programmable ADDS/SUBS shift (BSC). r0 (6821d1ff etc.) and r2
+        (68830000 after start-up, 68800030, 688ef0ff) look like interrupt/IO control.
+      - ALU 1Fh = normalise: count of redundant sign bits of L (A-law encoder exponent).
+      Still unknown: SVR bits 21-16 = 10h (written at the start and end of every handler), r0/r2 and r8.
+      Untested: stereo, IMA (WFM0011A), FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h), and the WO/WI DOS
+      programs.
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
