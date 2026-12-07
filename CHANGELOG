@@ -333,6 +333,7 @@ Next version:
   - [AI] PC-98: PC-9861K RS-232C extension board as COM2 and COM3 (serial2/serial3):
     8251s at ports B1h/B3h and B9h/BBh with control ports B0h/B2h, the baud rate and
     interrupt level jumpers as rate: and irq: parameters (factory IRQ 3 and IRQ 12).
+    Off by default: enable it with "pc-98 pc-9861k" in [pc98].
   - [AI] PC-98: stray IRQ 3, 4, 5 and 7 are acknowledged on the PC-98 PIC. The IBM PC
     default handler, which used the calendar and graphics GDC ports, is no longer put
     on those vectors.

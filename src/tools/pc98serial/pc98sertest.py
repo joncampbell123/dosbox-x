@@ -126,7 +126,7 @@ def main():
 
         conf = os.path.join(work, 'test.conf')
         with open(conf, 'w') as f:
-            f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=pc98\nmemsize=16\n[cpu]\ncycles=max\n'
+            f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=pc98\nmemsize=16\n[pc98]\npc-98 pc-9861k=true\n[cpu]\ncycles=max\n'
                     '[serial]\nserial1=modem\nserial2=modem\nserial3=modem\n'
                     '[autoexec]\nmount c "%s"\nc:\nsertest %d\nsertest %d 2\nsertest %d 3\nexit\n'
                     % (os.path.join(work, 'dosbox.log'), work, port,

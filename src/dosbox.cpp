@@ -2581,6 +2581,11 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool = secprop->Add_bool("pc-98 nec mouse function",Property::Changeable::WhenIdle,false);
     Pbool->Set_help("If set, Use NEC mouse function in int 33h.");
 
+    Pbool = secprop->Add_bool("pc-98 pc-9861k",Property::Changeable::WhenIdle,false);
+    Pbool->Set_help("Emulate the PC-9861K RS-232C extension board, which adds COM2 and COM3 (serial2 and serial3).\n"
+                    "Without it only COM1 (serial1) exists in PC-98 mode. In the serial2/serial3 parameters,\n"
+                    "rate:<bps> sets the board's baud rate jumper (default 9600) and irq:<n> its interrupt jumper.");
+
     Pstring = secprop->Add_string("pc-98 video mode",Property::Changeable::WhenIdle,"");
     Pstring->Set_values(pc98videomodeopt);
     Pstring->Set_help("Specify the preferred PC-98 video mode.\n"

@@ -1224,8 +1224,8 @@ CSerial::CSerial(Bitu id, CommandLine* cmd) {
  * - V-FAST mode, port 13Ah: bit 7 on takes the rate from bits 3-0 (115200 bps divided by them) instead
  *   of PIT channel 2 and the 8251 factor.
  *
- * COM2 and COM3 are the two channels of the PC-9861K extension board, present when serial2/serial3 are
- * not disabled: channel 2 data B1h, status/mode/command B3h, control B0h; channel 3 data B9h,
+ * COM2 and COM3 are the two channels of the PC-9861K extension board, present when "pc-98 pc-9861k" is
+ * set and serial2/serial3 are not disabled: channel 2 data B1h, status/mode/command B3h, control B0h; channel 3 data B9h,
  * status/mode/command BBh, control B2h. The control port reads CI/CS/CD in bits 7-5 and the interrupt
  * level jumper in bits 1-0, and takes the interrupt enables in bits 2-0 (named masks in the notes; taken
  * here as enables like port 35h). The baud rate clock is a jumper on the board: rate:<bps> in the serial
@@ -1710,10 +1710,12 @@ public:
 	SERIALPORTS (Section * configuration):Module_base (configuration) {
 		Section_prop *section = static_cast <Section_prop*>(configuration);
 
-		// PC-98: COM1 is the built-in 8251 at ports 30h/32h, COM2 and COM3 the 8251s of the PC-9861K
-		//       extension board. The 16550 "2nd CCU" of later PC-9821 models is not emulated.
+		// PC-98: COM1 is the built-in 8251 at ports 30h/32h, COM2 and COM3 the 8251s of the optional
+		//       PC-9861K extension board. The 16550 "2nd CCU" of later PC-9821 models is not emulated.
 		if (IS_PC98_ARCH) PC98_RS232C_Install();
-		const uint8_t port_count = IS_PC98_ARCH ? 3 : 9;
+		// without the PC-9861K board only COM1 exists
+		const uint8_t port_count = IS_PC98_ARCH ?
+			(static_cast<Section_prop*>(control->GetSection("pc98"))->Get_bool("pc-98 pc-9861k") ? 3 : 1) : 9;
 
 #if C_MODEM
 		const Prop_path *pbFilename = section->Get_path("phonebookfile");
