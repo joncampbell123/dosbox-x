@@ -1,4 +1,8 @@
 Next version:
+  - [AI] SB16 ASP (enable asp=true): refuse microcode downloads (DSP command
+    01h answers a non-zero status) and answer 03h with the last codec
+    parameter, as the Windows 95 SB16 driver expects. The driver then decodes
+    Creative ADPCM in software instead of hanging in waveOutOpen.
   - [AI] sbtype=sb16vibra16s: the Creative ViBRA16S, emulated as sb16vibra with,
     under ISA Plug & Play, CTL0051 "Creative ViBRA16S PnP" (Audio CTL0001,
     Game CTL7001).

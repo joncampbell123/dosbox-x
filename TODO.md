@@ -275,6 +275,17 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   at IRQ 5, DMA 1, HDMA 5 writes `Tandydma=1`, `TandyHdma=5`, `audio=sb16snd.drv,220,5,405` and `[sndblst.drv]
   int=5, dma=1, hdma=5` (with sbtype=sb16 it reads FFh and writes IRQ 10, DMA 3, HDMA 6 whatever the card's settings).
 
+## Sound Blaster 16 ASP/CSP
+
+- `enable asp=true` covers detection (version, mode register, registers, the 2 KB RAM through register 83h), the
+  codec parameter read back (05h a b, then 03h returns b) and a refused microcode download (01h answers FFh). The
+  Windows 95 Creative driver (SB16.VXD, CSPMAN.DLL 4.00) then falls back to software decoding of Creative ADPCM.
+  Windows 3.1 CSPMAN 3.52 never uses the chip (it only enables the CSP when GetVersion reports Windows 95).
+- Possible next step: accept the download and emulate the codecs the driver downloads (WFM0200A-WFM0203A.CSP,
+  Creative ADPCM 4/3/2-bit), using the 03h = 55h check after a download (SB16.VXD at 81A4h in its code object).
+  Check first on a real SB16 ASP card what 01h, 03h and the download status bytes return, and what a non-ASP SB16
+  does with 01h and 03h (here they stay unanswered when the ASP is disabled).
+
 ## Sound Blaster ISA Plug & Play
 
 - Dump the ISA PnP data of a real Sound Blaster AWE32 PnP and AWE64 card (the
