@@ -16,7 +16,10 @@
  * With a channel argument of 2 or 3 it tests COM2 or COM3 of the PC-9861K extension board instead
  * (data B1h/B9h, status/mode/command B3h/BBh, control B0h/B2h, rate jumper instead of the PIT): the
  * control port must read the factory interrupt level (INT0 = IRQ 3 for COM2, INT5 = IRQ 12 for COM3),
- * FROM-HOST is received through the RxRDY interrupt, and the program sends HELLO-FROM-COM2/3.
+ * FROM-HOST is received through the RxRDY interrupt, and the program sends HELLO-FROM-COM2/3. With a
+ * third argument f the board must be a PC-9801-101: register 3 bit 6 behind the index port (B4h/B6h)
+ * toggles, port B8h reads DIP switch 2-2 on, the speed register (5) reads back, and in FIFO mode FIFO-HOST
+ * is received and FIFO-COM2/3 sent through register 0. Without it the FIFO registers must be absent.
  *
  * Writes SERTEST.LOG, or SERTEST2.LOG / SERTEST3.LOG (PASSED or FAILED on the last line). pc98sertest.py
  * runs it with a server and checks both sides.
@@ -25,7 +28,7 @@
  * which a PC-98 BIOS does not keep, so it never advances there.
  *
  * Build (Open Watcom): wcl -bt=dos -ml sertest.c
- * Run: sertest <port> [2|3] */
+ * Run: sertest <port> [2|3 [f]] */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,8 +125,60 @@ static void __interrupt __far irq_board(void) {
 	outp(0x00,0x20);
 }
 
-/* COM2 or COM3 on the PC-9861K: AT, dial, receive by interrupt, send */
-static int board_test(int ch,const char *port) {
+/* PC-9801-101 FIFO register access through the index/data pair */
+static unsigned fifo_index;
+
+static int freg(int reg) {
+	outp(fifo_index,reg);
+	return inp(fifo_index + 1);
+}
+
+static void freg_out(int reg,int val) {
+	outp(fifo_index,reg);
+	outp(fifo_index + 1,val);
+}
+
+/* PC-9801-101: receive want through register 0, then send text */
+static int board_fifo_test(int ch) {
+	static char buf[512];
+	char text[32];
+	int ok = 1, a, b, n = 0;
+	long t;
+
+	a = freg(3); b = freg(3);
+	fprintf(lg,"PC-9801-101: register 3 %02xh %02xh, port B8h %02xh\n",a,b,inp(0xB8));
+	if (!((a ^ b) & 0x40)) { fprintf(lg,"no FIFO (register 3 bit 6 does not toggle)\n"); return 0; }
+	if (inp(0xB8) & 0x08) { fprintf(lg,"DIP switch 2-2 reads off\n"); ok = 0; }
+	freg_out(5,0x0A);				/* 9600 bps (the modem ignores it) */
+	if (freg(5) != 0x0A) { fprintf(lg,"speed register reads %02xh\n",freg(5)); ok = 0; }
+	freg_out(4,0x07);				/* FIFO mode, reset both FIFOs */
+	if (!(freg(4) & 1)) { fprintf(lg,"FIFO control reads %02xh\n",freg(4)); ok = 0; }
+
+	buf[0] = 0; t = now();
+	while (since(t) < 500 && !strstr(buf,"FIFO-HOST")) {
+		if (freg(1) & 0x04) {			/* RxRDY */
+			const int c = freg(0);
+			if (n < (int)sizeof(buf) - 1) { buf[n++] = (char)c; buf[n] = 0; }
+		}
+	}
+	show("from the server (FIFO)",buf);
+	if (!strstr(buf,"FIFO-HOST")) ok = 0;
+
+	sprintf(text,"FIFO-COM%d\r\n",ch);
+	for (a = 0; text[a]; a++) {
+		t = now();
+		while (!(freg(1) & 0x02))		/* TxRDY */
+			if (since(t) > 300) { fprintf(lg,"FIFO TxRDY timeout\n"); return 0; }
+		freg_out(0,text[a]);
+	}
+	t = now();
+	while (!(freg(1) & 0x01) && since(t) < 300);	/* TxEMPTY */
+	freg_out(4,0x00);
+	return ok;
+}
+
+/* COM2 or COM3 on the PC-9861K: AT, dial, receive by interrupt, send; on the PC-9801-101 then FIFO mode */
+static int board_test(int ch,const char *port,int fifo) {
 	static char buf[512];
 	char cmd[64], hello[32];
 	int ok = 1, i;
@@ -181,6 +236,15 @@ static int board_test(int ch,const char *port) {
 	if (!tx(hello)) ok = 0;
 	t = now();
 	while (!(inp(sport) & 0x04) && since(t) < 300);	/* TxEMPTY */
+
+	fifo_index = (ch == 2) ? 0xB4 : 0xB6;
+	if (fifo) {
+		if (!board_fifo_test(ch)) ok = 0;
+	}
+	else if (inp(fifo_index) != 0xFF || inp(0xB8) != 0xFF) {
+		fprintf(lg,"PC-9801-101 ports present: %02xh, B8h %02xh\n",inp(fifo_index),inp(0xB8));
+		ok = 0;
+	}
 	wait_s(2);
 	return ok;
 }
@@ -194,7 +258,7 @@ int main(int argc,char **argv) {
 		const int ch = argv[2][0] - '0';
 		lg = fopen(ch == 2 ? "SERTEST2.LOG" : "SERTEST3.LOG","w");
 		if (lg == NULL) return 2;
-		ok = board_test(ch,argv[1]);
+		ok = board_test(ch,argv[1],argc >= 4 && argv[3][0] == 'f');
 		fprintf(lg,"%s\n",ok ? "PASSED" : "FAILED");
 		fclose(lg);
 		return ok ? 0 : 1;

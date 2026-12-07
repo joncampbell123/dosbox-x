@@ -1613,6 +1613,7 @@ void DOSBOX_SetupConfigSections(void) {
     const char* truefalsequietopts[] = { "true", "false", "1", "0", "quiet", nullptr };
     const char* pc98fmboards[] = { "auto", "off", "false", "board14", "board26k", "board86", "board86c", nullptr };
     const char* pc98videomodeopt[] = { "", "24khz", "31khz", "15khz", nullptr };
+    const char* pc98rs232cboards[] = { "none", "pc-9861k", "pc-9801-101", nullptr };
     const char* aspectmodes[] = { "false", "true", "0", "1", "yes", "no", "nearest", "bilinear", nullptr };
     const char *vga_ac_mapping_settings[] = { "", "auto", "4x4", "4low", "first16", nullptr };
     const char* fpu_settings[] = { "true", "false", "1", "0", "auto", "8087", "287", "387", nullptr };
@@ -2581,10 +2582,13 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool = secprop->Add_bool("pc-98 nec mouse function",Property::Changeable::WhenIdle,false);
     Pbool->Set_help("If set, Use NEC mouse function in int 33h.");
 
-    Pbool = secprop->Add_bool("pc-98 pc-9861k",Property::Changeable::WhenIdle,false);
-    Pbool->Set_help("Emulate the PC-9861K RS-232C extension board, which adds COM2 and COM3 (serial2 and serial3).\n"
-                    "Without it only COM1 (serial1) exists in PC-98 mode. In the serial2/serial3 parameters,\n"
-                    "rate:<bps> sets the board's baud rate jumper (default 9600) and irq:<n> its interrupt jumper.");
+    Pstring = secprop->Add_string("pc-98 rs-232c board",Property::Changeable::WhenIdle,"none");
+    Pstring->Set_values(pc98rs232cboards);
+    Pstring->Set_help("RS-232C extension board, which adds COM2 and COM3 (serial2 and serial3). Without one only COM1\n"
+                      "(serial1) exists in PC-98 mode.\n"
+                      "  pc-9861k: two 8251 channels. In the serial2/serial3 parameters, rate:<bps> sets the\n"
+                      "            baud rate jumper (default 9600) and irq:<n> the interrupt jumper.\n"
+                      "  pc-9801-101: the same with FIFO mode and a programmable speed register.");
 
     Pstring = secprop->Add_string("pc-98 video mode",Property::Changeable::WhenIdle,"");
     Pstring->Set_values(pc98videomodeopt);

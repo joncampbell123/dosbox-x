@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""pc98sertest.py [--dosbox PATH] [--exe SERTEST.EXE] [--keep]
+"""pc98sertest.py [--dosbox PATH] [--exe SERTEST.EXE] [--board pc-9801-101|pc-9861k] [--keep]
 
 PC-98 RS-232C test: runs sertest.c in DOSBox-X with machine=pc98 and serial1=modem against a TCP server
 started here on 127.0.0.1. The program programs the 8251 at ports 30h/32h itself, sends AT, dials the
 server with ATDT, receives the server's line and sends its own, then does the same in FIFO mode (ports
 130h-138h), checks V-FAST mode (port 13Ah) and the port 34h CD change interrupt when the server hangs up.
-Then COM2 and COM3 of the PC-9861K extension board (serial2/serial3=modem) each dial their own server:
-interrupt level jumper, receive through the RxRDY interrupt (IRQ 3, IRQ 12), send HELLO-FROM-COM2/3.
+Then COM2 and COM3 of the extension board (serial2/serial3=modem) each dial their own server: interrupt
+level jumper, receive through the RxRDY interrupt (IRQ 3, IRQ 12), send HELLO-FROM-COM2/3. On the
+PC-9801-101 they then exchange FIFO-HOST / FIFO-COM2/3 in FIFO mode; on the PC-9861K the FIFO ports must
+be absent.
 Passes if every program run logs PASSED and the servers received what was sent.
 
 --dosbox  the DOSBox-X binary (default: src/dosbox-x of this tree)
 --exe     a built SERTEST.EXE; without it sertest.c is built with Open Watcom's wcl (WATCOM set, wcl on
           PATH, or Open Watcom in ~/src/open-watcom-v2/rel)
+--board   the "pc-98 rs-232c board" setting (default pc-9801-101)
 --keep    keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if the test passes."""
@@ -38,9 +41,16 @@ def build(work):
     if r.returncode != 0 or not os.path.exists(os.path.join(work, 'sertest.exe')):
         sys.exit('build failed:\n' + r.stdout + r.stderr)
 
-def board_server(sock, result, hello):
-    """COM2/COM3: accept one call, send FROM-HOST, wait for the HELLO line, hang up"""
+def board_server(sock, result, hello, fifo):
+    """COM2/COM3: accept one call, send FROM-HOST, wait for the HELLO line, on the PC-9801-101 send FIFO-HOST
+    and wait for the FIFO line, hang up"""
     got = b''
+    def wait_for(text):
+        nonlocal got
+        while text not in got:
+            d = c.recv(100)
+            if not d: break
+            got += d
     try:
         sock.settimeout(90)
         c, _ = sock.accept()
@@ -48,10 +58,11 @@ def board_server(sock, result, hello):
         time.sleep(1.5)
         c.sendall(b'FROM-HOST\r\n')
         c.settimeout(10)
-        while hello not in got:
-            d = c.recv(100)
-            if not d: break
-            got += d
+        wait_for(hello)
+        if fifo:
+            time.sleep(0.5)                 # the program switches to FIFO mode
+            c.sendall(b'FIFO-HOST\r\n')
+            wait_for(fifo)
         c.close()
     except (socket.timeout, OSError) as e:
         result['error'] = str(e)
@@ -102,6 +113,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[1])
     ap.add_argument('--dosbox', default=os.path.join(ROOT, 'src', 'dosbox-x'))
     ap.add_argument('--exe')
+    ap.add_argument('--board', default='pc-9801-101', choices=('pc-9801-101', 'pc-9861k'))
     ap.add_argument('--keep', action='store_true')
     args = ap.parse_args()
     if not os.path.exists(args.dosbox):
@@ -120,17 +132,20 @@ def main():
         for ch in (2, 3):
             bsock = listen()
             bres = {}
-            bth = threading.Thread(target=board_server, args=(bsock, bres, b'HELLO-FROM-COM%d\r\n' % ch), daemon=True)
+            fifo = b'FIFO-COM%d\r\n' % ch if args.board == 'pc-9801-101' else None
+            bth = threading.Thread(target=board_server, args=(bsock, bres, b'HELLO-FROM-COM%d\r\n' % ch, fifo),
+                                   daemon=True)
             bth.start()
             boards.append((ch, bsock, bres, bth))
 
+        fsuffix = ' f' if args.board == 'pc-9801-101' else ''
         conf = os.path.join(work, 'test.conf')
         with open(conf, 'w') as f:
-            f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=pc98\nmemsize=16\n[pc98]\npc-98 pc-9861k=true\n[cpu]\ncycles=max\n'
+            f.write('[log]\nlogfile=%s\n[dosbox]\nmachine=pc98\nmemsize=16\n[pc98]\npc-98 rs-232c board=%s\n[cpu]\ncycles=max\n'
                     '[serial]\nserial1=modem\nserial2=modem\nserial3=modem\n'
-                    '[autoexec]\nmount c "%s"\nc:\nsertest %d\nsertest %d 2\nsertest %d 3\nexit\n'
-                    % (os.path.join(work, 'dosbox.log'), work, port,
-                       boards[0][1].getsockname()[1], boards[1][1].getsockname()[1]))
+                    '[autoexec]\nmount c "%s"\nc:\nsertest %d\nsertest %d 2%s\nsertest %d 3%s\nexit\n'
+                    % (os.path.join(work, 'dosbox.log'), args.board, work, port,
+                       boards[0][1].getsockname()[1], fsuffix, boards[1][1].getsockname()[1], fsuffix))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.out'), 'w') as out:
             subprocess.run([args.dosbox, '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '60',
@@ -157,6 +172,7 @@ def main():
             print('COM%d server side: %s, received %r%s' % (ch, 'called' if bres.get('connected') else 'no call', bgot,
                                                          ', ' + bres['error'] if 'error' in bres else ''))
             ok = ok and blog.rstrip().endswith('PASSED') and (b'HELLO-FROM-COM%d\r\n' % ch) in bgot
+            if args.board == 'pc-9801-101': ok = ok and (b'FIFO-COM%d\r\n' % ch) in bgot
         print('PASSED' if ok else 'FAILED')
         if not ok and not args.keep:
             out = open(os.path.join(work, 'dosbox.log'), errors='replace').read() if \

@@ -1224,14 +1224,25 @@ CSerial::CSerial(Bitu id, CommandLine* cmd) {
  * - V-FAST mode, port 13Ah: bit 7 on takes the rate from bits 3-0 (115200 bps divided by them) instead
  *   of PIT channel 2 and the 8251 factor.
  *
- * COM2 and COM3 are the two channels of the PC-9861K extension board, present when "pc-98 pc-9861k" is
- * set and serial2/serial3 are not disabled: channel 2 data B1h, status/mode/command B3h, control B0h; channel 3 data B9h,
+ * COM2 and COM3 are the two channels of an extension board, present when "pc-98 rs-232c board" names
+ * one and serial2/serial3 are not disabled. The PC-9861K: channel 2 data B1h, status/mode/command B3h, control B0h; channel 3 data B9h,
  * status/mode/command BBh, control B2h. The control port reads CI/CS/CD in bits 7-5 and the interrupt
  * level jumper in bits 1-0, and takes the interrupt enables in bits 2-0 (named masks in the notes; taken
  * here as enables like port 35h). The baud rate clock is a jumper on the board: rate:<bps> in the serial
  * parameters (default 9600) is the rate with the x16 factor. The interrupt level is irq:<n>, one of the
  * board's jumper settings: channel 2 INT0 (IRQ 3, factory setting), INT1 (5), INT2 (6), INT3 (9);
- * channel 3 INT0 (3), INT4 (taken as INT41, IRQ 10), INT5 (12, factory setting), INT6 (13). */
+ * channel 3 INT0 (3), INT4 (taken as INT41, IRQ 10), INT5 (12, factory setting), INT6 (13).
+ *
+ * The PC-9801-101 is a PC-9861K with FIFO mode added (undocumented, from the same notes): ports B4h/B5h
+ * (channel 2) and B6h/B7h (channel 3) are index/data pairs for registers 0 data, 1 line status, 2 modem
+ * status, 3 interrupt identification, 4 FIFO control, 5 speed; the same registers as COM1's ports
+ * 130h-138h, with register 5 taking the rate from a table (bits 3-0, 0011b 75 to 1111b 115200 bps) when
+ * DIP switch 2-2 is on. Port B8h reads the DIP switches: 2-2 reads on, 2-1 (shared interrupt mode) off,
+ * so the interrupt flags in bits 1-0 read 0. The Plug and Play EEPROM (bit 4, port BAh) is not emulated:
+ * DO reads 1. While register 5 bits 3-0 are below 0011b the rate jumper applies. */
+enum { PC98_RS232C_BOARD_NONE = 0, PC98_RS232C_BOARD_9861K, PC98_RS232C_BOARD_9801_101 };
+static unsigned int pc98_rs232c_board = PC98_RS232C_BOARD_NONE;
+
 static struct PC98_RS232C_8251 {
 	bool			expect_mode = true;
 	unsigned int		sync_left = 0;
@@ -1240,9 +1251,10 @@ static struct PC98_RS232C_8251 {
 	uint8_t			err = 0x00;	/* PE/OE/FE status bits, kept until an error reset */
 	uint8_t			irq_enable = 0x00; /* port 35h, B0h or B2h bits 0-2 */
 	uint8_t			ext_irq = 0x00;	/* COM1: port 34h bits 7, 5-3 */
-	uint8_t			fifo_ctl = 0x00; /* COM1: port 138h bit 0 */
-	uint8_t			vfast = 0x00;	/* COM1: port 13Ah */
-	bool			iir_toggle = false; /* COM1: port 136h bit 6 */
+	uint8_t			fifo_ctl = 0x00; /* COM1 port 138h, PC-9801-101 register 4: bit 0 */
+	uint8_t			vfast = 0x00;	/* COM1 port 13Ah (V-FAST), PC-9801-101 register 5 (speed) */
+	bool			iir_toggle = false; /* COM1 port 136h, PC-9801-101 register 3: bit 6 */
+	uint8_t			fifo_index = 0;	/* PC-9801-101: register index at B4h/B6h */
 	uint32_t		rate = 9600;	/* COM2/COM3: board clock / 16 */
 	uint8_t			irq_code = 0;	/* COM2/COM3: interrupt level jumper, control port bits 1-0 */
 } pc98_rs232c[3];
@@ -1261,6 +1273,12 @@ static void PC98_RS232C_ApplyLine(unsigned int ch) {
 		 * 0001b 115200 bps. 0000b is not listed and is taken as 0001b. */
 		div = u.vfast & 0x0Fu;
 		if (div == 0) div = 1;
+	}
+	else if (ch != 0 && pc98_rs232c_board == PC98_RS232C_BOARD_9801_101 && (u.vfast & 0x0Fu) >= 3u) {
+		/* PC-9801-101 speed register: 0011b 75 ... 1010b 9600, 1011b 14400, 1100b 19200, 1101b 38400,
+		 * 1110b 57600, 1111b 115200 bps */
+		static const uint16_t divs[16] = { 0, 0, 0, 1536, 768, 384, 192, 96, 48, 24, 12, 8, 6, 3, 2, 1 };
+		div = divs[u.vfast & 0x0Fu];
 	}
 	else {
 		double baud;
@@ -1436,67 +1454,101 @@ static void PC98_RS232C_Ext_Write(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 	PC98_RS232C_ApplyControl(0);
 }
 
-/* ports 130h-13Ah: FIFO mode and V-FAST mode of COM1 */
-static Bitu PC98_RS232C_FIFO_Read(Bitu port,Bitu /*iolen*/) {
-	CSerial *s = serialports[0];
-	PC98_RS232C_8251 &u = pc98_rs232c[0];
+/* FIFO mode registers: 0 data, 1 line status, 2 modem status, 3 interrupt identification, 4 FIFO control,
+ * 5 V-FAST (COM1) or speed (PC-9801-101). COM1 has them at ports 130h-13Ah, the PC-9801-101 behind an
+ * index port. */
+static uint8_t PC98_RS232C_FIFOReg_Read(unsigned int ch,unsigned int reg) {
+	CSerial *s = serialports[ch];
+	PC98_RS232C_8251 &u = pc98_rs232c[ch];
 
-	if (port == 0x138) return u.fifo_ctl;
-	if (port == 0x13A) return u.vfast;
-	if (port == 0x136) {
+	if (reg == 4) return u.fifo_ctl;
+	if (reg == 5) return u.vfast;
+	if (reg == 3) {
 		/* bit 6 toggles on every read (FIFO present), bit 5 reads 0, bits 3-0 as the 16550 IIR */
 		u.iir_toggle = !u.iir_toggle;
 		const uint8_t iir = (s != NULL && (u.fifo_ctl & 1u)) ? (uint8_t)(s->Read_ISR() & 0x0Fu) : 0x01u;
-		return (u.iir_toggle ? 0x40u : 0x00u) | iir;
+		return (uint8_t)((u.iir_toggle ? 0x40u : 0x00u) | iir);
 	}
 	/* the data and status registers only work in FIFO mode */
 	if (s == NULL || !(u.fifo_ctl & 1u)) return 0xFF;
 
-	switch (port) {
-		case 0x130:
-			return s->Read_RHR();
-		case 0x132: {
+	switch (reg) {
+		case 0:
+			return (uint8_t)s->Read_RHR();
+		case 1: {
 			const uint8_t lsr = (uint8_t)s->Read_LSR();
-			return	((lsr & 0x10u) ? 0x80u : 0x00u) |	/* break received */
+			return (uint8_t)(((lsr & 0x10u) ? 0x80u : 0x00u) |	/* break received */
 				((lsr & 0x04u) ? 0x20u : 0x00u) |	/* parity error */
 				((lsr & 0x02u) ? 0x10u : 0x00u) |	/* overrun error */
 				((lsr & 0x01u) ? 0x04u : 0x00u) |	/* RxRDY */
 				((lsr & 0x20u) ? 0x02u : 0x00u) |	/* TxRDY */
-				((lsr & 0x40u) ? 0x01u : 0x00u);	/* TxEMPTY */
+				((lsr & 0x40u) ? 0x01u : 0x00u));	/* TxEMPTY */
 		}
-		case 0x134:
-			return s->Read_MSR(); /* same layout as the 16550 MSR */
+		case 2:
+			return (uint8_t)s->Read_MSR(); /* same layout as the 16550 MSR */
 		default:
 			return 0xFF;
 	}
 }
 
-static void PC98_RS232C_FIFO_Write(Bitu port,Bitu val,Bitu /*iolen*/) {
-	CSerial *s = serialports[0];
-	PC98_RS232C_8251 &u = pc98_rs232c[0];
+static void PC98_RS232C_FIFOReg_Write(unsigned int ch,unsigned int reg,uint8_t val) {
+	CSerial *s = serialports[ch];
+	PC98_RS232C_8251 &u = pc98_rs232c[ch];
 
-	switch (port) {
-		case 0x130:
-			if (s != NULL && (u.fifo_ctl & 1u)) s->Write_THR((uint8_t)val);
+	switch (reg) {
+		case 0:
+			if (s != NULL && (u.fifo_ctl & 1u)) s->Write_THR(val);
 			break;
-		case 0x138:
+		case 4:
 			u.fifo_ctl = (uint8_t)(val & 1u);
 			if (s != NULL) {
 				s->Write_FCR((uint8_t)(val & 7u)); /* FIFO on, reset receive and transmit FIFOs */
-				PC98_RS232C_ApplyControl(0); /* the FIFO timeout interrupt follows the RxRDY enable */
+				PC98_RS232C_ApplyControl(ch); /* the FIFO timeout interrupt follows the RxRDY enable */
 			}
 			break;
-		case 0x13A:
-			u.vfast = (uint8_t)(val & 0x8Fu);
-			PC98_RS232C_ApplyLine(0);
+		case 5:
+			u.vfast = (uint8_t)(val & ((ch == 0) ? 0x8Fu : 0x3Fu));
+			PC98_RS232C_ApplyLine(ch);
 			break;
 		default:
 			break;
 	}
 }
 
-static IO_ReadHandleObject PC98_RS232C_ReadHandler[15];
-static IO_WriteHandleObject PC98_RS232C_WriteHandler[15];
+/* ports 130h-13Ah: FIFO mode and V-FAST mode of COM1 */
+static Bitu PC98_RS232C_FIFO_Read(Bitu port,Bitu /*iolen*/) {
+	return PC98_RS232C_FIFOReg_Read(0,(unsigned int)(port - 0x130) / 2u);
+}
+
+static void PC98_RS232C_FIFO_Write(Bitu port,Bitu val,Bitu /*iolen*/) {
+	PC98_RS232C_FIFOReg_Write(0,(unsigned int)(port - 0x130) / 2u,(uint8_t)val);
+}
+
+/* PC-9801-101: B4h/B5h channel 2, B6h/B7h channel 3 index/data */
+static Bitu PC98_RS232C_101_Read(Bitu port,Bitu /*iolen*/) {
+	const unsigned int ch = (port < 0xB6) ? 1 : 2;
+	if (!(port & 1u)) return pc98_rs232c[ch].fifo_index;
+	return PC98_RS232C_FIFOReg_Read(ch,pc98_rs232c[ch].fifo_index);
+}
+
+static void PC98_RS232C_101_Write(Bitu port,Bitu val,Bitu /*iolen*/) {
+	const unsigned int ch = (port < 0xB6) ? 1 : 2;
+	if (!(port & 1u)) pc98_rs232c[ch].fifo_index = (uint8_t)val;
+	else PC98_RS232C_FIFOReg_Write(ch,pc98_rs232c[ch].fifo_index,(uint8_t)val);
+}
+
+/* PC-9801-101 port B8h: EEPROM DO (bit 4, reads 1), DIP switch 2-2 on (bit 3 = 0), 2-1 off (bit 2 = 1),
+ * no shared interrupt flags */
+static Bitu PC98_RS232C_101_Board_Read(Bitu /*port*/,Bitu /*iolen*/) {
+	return 0x14;
+}
+
+static void PC98_RS232C_101_Board_Write(Bitu /*port*/,Bitu /*val*/,Bitu /*iolen*/) {
+}
+
+static IO_ReadHandleObject PC98_RS232C_ReadHandler[20];
+static bool pc98_rs232c_b8_installed = false;
+static IO_WriteHandleObject PC98_RS232C_WriteHandler[20];
 
 static void PC98_RS232C_InstallPort(unsigned int &n,Bitu port,IO_ReadHandler rd,IO_WriteHandler wr) {
 	PC98_RS232C_ReadHandler[n].Install(port,rd,IO_MB);
@@ -1507,7 +1559,8 @@ static void PC98_RS232C_InstallPort(unsigned int &n,Bitu port,IO_ReadHandler rd,
 /* COM1, always present */
 static void PC98_RS232C_Install(void) {
 	for (unsigned int i=0;i < 3;i++) pc98_rs232c[i] = PC98_RS232C_8251();
-	for (unsigned int i=0;i < 15;i++) {
+	pc98_rs232c_b8_installed = false;
+	for (unsigned int i=0;i < 20;i++) {
 		PC98_RS232C_ReadHandler[i].Uninstall();
 		PC98_RS232C_WriteHandler[i].Uninstall();
 	}
@@ -1543,12 +1596,21 @@ static void PC98_RS232C_InstallBoard(unsigned int ch,CommandLine *cmd) {
 	}
 	u.irq_code = (uint8_t)code; /* INT0 reads 00b */
 
-	const unsigned int n = 9 + (ch-1)*3;
+	unsigned int n = 9 + (ch-1)*5;
 	const Bitu ctl = (ch == 1) ? 0xB0 : 0xB2, data = (ch == 1) ? 0xB1 : 0xB9;
-	unsigned int m = n;
-	PC98_RS232C_InstallPort(m,ctl,PC98_RS232C_Board_Read,PC98_RS232C_Board_Write);
-	PC98_RS232C_InstallPort(m,data,PC98_RS232C_Read,PC98_RS232C_Write);
-	PC98_RS232C_InstallPort(m,data+2,PC98_RS232C_Read,PC98_RS232C_Write);
+	PC98_RS232C_InstallPort(n,ctl,PC98_RS232C_Board_Read,PC98_RS232C_Board_Write);
+	PC98_RS232C_InstallPort(n,data,PC98_RS232C_Read,PC98_RS232C_Write);
+	PC98_RS232C_InstallPort(n,data+2,PC98_RS232C_Read,PC98_RS232C_Write);
+	if (pc98_rs232c_board == PC98_RS232C_BOARD_9801_101) {
+		const Bitu index = (ch == 1) ? 0xB4 : 0xB6;
+		PC98_RS232C_InstallPort(n,index,PC98_RS232C_101_Read,PC98_RS232C_101_Write);
+		PC98_RS232C_InstallPort(n,index+1,PC98_RS232C_101_Read,PC98_RS232C_101_Write);
+		if (!pc98_rs232c_b8_installed) {
+			unsigned int b = 19;
+			pc98_rs232c_b8_installed = true;
+			PC98_RS232C_InstallPort(b,0xB8,PC98_RS232C_101_Board_Read,PC98_RS232C_101_Board_Write);
+		}
+	}
 	PC98_RS232C_ApplyControl(ch);
 }
 
@@ -1711,11 +1773,17 @@ public:
 		Section_prop *section = static_cast <Section_prop*>(configuration);
 
 		// PC-98: COM1 is the built-in 8251 at ports 30h/32h, COM2 and COM3 the 8251s of the optional
-		//       PC-9861K extension board. The 16550 "2nd CCU" of later PC-9821 models is not emulated.
-		if (IS_PC98_ARCH) PC98_RS232C_Install();
-		// without the PC-9861K board only COM1 exists
-		const uint8_t port_count = IS_PC98_ARCH ?
-			(static_cast<Section_prop*>(control->GetSection("pc98"))->Get_bool("pc-98 pc-9861k") ? 3 : 1) : 9;
+		//       PC-9861K or PC-9801-101 extension board. The 16550 "2nd CCU" of later PC-9821 models is
+		//       not emulated.
+		if (IS_PC98_ARCH) {
+			const std::string board = static_cast<Section_prop*>(control->GetSection("pc98"))->Get_string("pc-98 rs-232c board");
+			if (board == "pc-9861k") pc98_rs232c_board = PC98_RS232C_BOARD_9861K;
+			else if (board == "pc-9801-101") pc98_rs232c_board = PC98_RS232C_BOARD_9801_101;
+			else pc98_rs232c_board = PC98_RS232C_BOARD_NONE;
+			PC98_RS232C_Install();
+		}
+		// without an extension board only COM1 exists
+		const uint8_t port_count = IS_PC98_ARCH ? ((pc98_rs232c_board != PC98_RS232C_BOARD_NONE) ? 3 : 1) : 9;
 
 #if C_MODEM
 		const Prop_path *pbFilename = section->Get_path("phonebookfile");
