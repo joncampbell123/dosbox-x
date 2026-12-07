@@ -394,9 +394,26 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
         ADDS loops in WFM0201A, probably the programmable ADDS/SUBS shift (BSC). r0 (6821d1ff etc.) and r2
         (68830000 after start-up, 68800030, 688ef0ff) look like interrupt/IO control.
       - ALU 1Fh = normalise: count of redundant sign bits of L (A-law encoder exponent).
+      IMA ADPCM recording (WFM0011A, program ID 0000h, desc chunk format tag 0011h; it has no playback path)
+      matches a Microsoft IMA ADPCM encoder byte for byte, stereo and mono (st18test.py -rec [-mono]):
+      - The file's init chunk must run first: it builds the step table and constants in YRAM, and the main
+        program then runs on that data RAM (the driver presumably downloads init, then main).
+      - Mailbox 81h configures (data bit 0: 1 mono, 0 stereo), 80h with data 0 starts. The program drops the
+        first 100 input samples, then writes 2048-byte (stereo) or 1024-byte (mono) blocks to 802h/803h
+        through a 16-word XRAM ring buffer. Stereo writes word pairs (802h then 803h); mono writes 802h only.
+      - Block header index = the index after coding the header sample with the running predictor; the
+        predictor is then reset to that sample (start state 0/0, so the first header has index 8 for a loud
+        first sample).
+      Core semantics it needed:
+      - Circular addressing (ST18930 sheet): INI X0/X1 with K bit 7 set turns XRAM circular mode on, and X0
+        then wraps between the last INI X0 value and X1 on post-increment/decrement (YRAM: J bit 7 of INI
+        Y0/Y1). WFM0011A uses INI X1=#0C5, a ring X[36h]..X[45h].
+      - ALU 10110 complements R and 11000 complements L, the reverse of how I read the OCR'd table
+        ("COMPLEMENT A" next to 10110, with A = L as in ADDS = B + A/16). IMA needs ~accumulator (R) from
+        10110; FastSpeech's OPDI 11000 L=X[016] only makes sense as ~L. Disassembled as COMR/COML.
       Still unknown: SVR bits 21-16 = 10h (written at the start and end of every handler), r0/r2 and r8.
-      Untested: stereo, IMA (WFM0011A), FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h), and the WO/WI DOS
-      programs.
+      Untested: stereo playback, FastSpeech 8/10 (0202A/0203A), WFM0001A (ID 1234h, "Q Sound, Fading, VU
+      (for PCM)", has an init chunk), and the WO/WI DOS programs.
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
