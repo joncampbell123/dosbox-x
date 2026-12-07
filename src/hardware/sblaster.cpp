@@ -561,6 +561,7 @@ struct SB_INFO {
 	bool csp_overrun_logged = false;
 	void CSP_SetMode(uint8_t m);
 	void CSP_Mail(uint8_t data,uint8_t command);
+	void CSP_MailRead(void);
 	void CSP_Run(int vector,unsigned long budget);
 	bool CSP_DMAActive(void) const;
 	void CSP_Generate(Bitu frames);
@@ -1948,6 +1949,14 @@ void SB_INFO::CSP_Mail(uint8_t data,uint8_t command) {
 	if (csp_running) CSP_Run(4,4096);
 }
 
+/* The host has read register 80h: vector 5. Creative's programs answer a read command (WFM0001A D0xx-D7xx) in
+ * two steps: vector 4 acknowledges with the command byte and leaves the value in E[1FEh], vector 5 sends
+ * E[1FEh] to 808h. So the host reads the acknowledgement, then the value. That the read raises vector 5 is
+ * inferred from this protocol, not documented. */
+void SB_INFO::CSP_MailRead(void) {
+	if (csp_running) CSP_Run(5,4096);
+}
+
 bool SB_INFO::CSP_DMAActive(void) const {
 	return csp_running && enable_asp && type == SBT_16 && dma.mode != DSP_DMA_NONE && dma.chan != NULL;
 }
@@ -2272,13 +2281,15 @@ void SB_INFO::DSP_DoCommand(void) {
 			/* Reads register 80h. The Windows 95 SB16.VXD sends 05h a b, then 03h, and expects to read b back from
 			 * the data port (it reads 22Ah after a delay, without polling 22Eh): Creative's programs answer every
 			 * mailbox command with the command byte in the low byte of 808h. Without a running program b is
-			 * returned. After an accepted program download it sends 03h and expects 55h. */
+			 * returned. After an accepted program download it sends 03h and expects 55h. A read of 80h raises
+			 * vector 5 (CSP_MailRead). */
 			if (type == SBT_16 && enable_asp) {
 				const uint8_t r = ASP_dl_check55 ? 0x55 : csp_running ? (uint8_t)csp_mail_out : ASP_codec_readback;
 				ASP_dl_check55 = false;
 				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP 03h read back 0x%02x",r);
 				DSP_FlushData();
 				DSP_AddData(r);
+				CSP_MailRead();
 			}
 			else {
 				LOG(LOG_SB,LOG_ERROR)("DSP:Unhandled (undocumented) command %2X",dsp.cmd);
@@ -2364,6 +2375,11 @@ void SB_INFO::DSP_DoCommand(void) {
 				}
 				else if (enable_asp && csp_running && (dsp.in.data[0] == 0x80 || dsp.in.data[0] == 0x81)) {
 					ASP_regs[dsp.in.data[0]] = (uint8_t)(csp_mail_out >> (dsp.in.data[0] == 0x81 ? 8u : 0u));
+					if (dsp.in.data[0] == 0x80) {
+						DSP_AddData(ASP_regs[0x80]);
+						CSP_MailRead();
+						break;
+					}
 				}
 				else {
 					LOG(LOG_SB,LOG_DEBUG)("SB16 ASP get register reg=0x%02x, returning 0x%02x",dsp.in.data[0],ASP_regs[dsp.in.data[0]]);
