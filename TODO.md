@@ -486,7 +486,13 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       recording tool is in the corpus (DRV\CSP.SYS + CTWDSK.DRV would need a client). csptest -rec
       WI0200.CSP records 2 s of 16-bit mono DMA through the program: with recording source=1khz tone all
       22048 codes match st18test.ref_encode of the generated input (which is 500 Hz: gen_1khz_tone uses
-      sin(pi*1000*n/rate), a pre-existing bug). Still to test: stereo ADPCM, A-law/mu-law and IMA through the driver, QSound, 8-bit DMA (how the CSP
+      sin(pi*1000*n/rate), a pre-existing bug). Windows 95 playback of other formats: the driver uses the CSP
+      only for Creative ADPCM; waveOutOpen refuses mu-law and A-law (WAVERR_BADFORMAT, no CSP traffic).
+      Stereo Creative ADPCM (mailbox 8100h instead of 8111h) plays: left = high nibbles, right = low nibbles,
+      each with its own predictor; with [mixer] rate=11025 and disable filtering=true the capture equals
+      st18sim's output x mixer gain 0.501 (49 rms over the first 0.18 s; the error then grows with time, a
+      slow clock drift between the SB channel and the mixer, so no longer stretch is sample exact). Still to
+      test: IMA and A-law/mu-law playback (no driver uses them; DOS WO0006/WO0007 via csptest), QSound, 8-bit DMA (how the CSP
       sees 8-bit DMA data is a guess: two bytes per word), and a program loaded through registers 82h/83h
       instead of 01h.
   C6. Homebrew tools (2026-12-06): src/tools/csp/st18asm.py assembles st18dis.py's syntax (plus labels,
