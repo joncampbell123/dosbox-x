@@ -437,6 +437,7 @@ struct SB_INFO {
 	bool awe32;
 	bool awe64;     /* sbtype=awe64 and awe64gold: AWE32 emulation (awe32 is set too) with the AWE64's DSP version and PnP data */
 	bool awe64gold; /* sbtype=awe64gold: as awe64 (awe64 is set too) with the AWE64 Gold's PnP data */
+	bool sb16pnp;   /* sbtype=sb16pnp: Sound Blaster 16 PnP (no EMU8000) */
 	bool sb32;      /* sbtype=sb32: AWE32 emulation (awe32 is set too) with the Sound Blaster 32's DSP version and PnP data */
 	bool emit_blaster_var;
 	bool sbpro_stereo_bit_strict_mode; /* if set, stereo bit in mixer can only be set if emulating a Pro. if clear, SB16 can too */
@@ -2465,6 +2466,10 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 						DSP_AddData(4); /* SB32 DSP 4.13 (not measured) */
 						DSP_AddData(13);
 					}
+					else if (sb16pnp) {
+						DSP_AddData(4); /* SB16 PnP DSP 4.13 (not measured) */
+						DSP_AddData(13);
+					}
 					else if (awe32) {
 						DSP_AddData(4);
 						DSP_AddData(12);
@@ -3454,14 +3459,15 @@ static const unsigned char ViBRA_sysdev[] = {
 };
 #endif
 
-/* Plug & Play Sound Blaster 16: sbtype=sb16vibra (Creative ViBRA16C), sbtype=awe32 (Sound Blaster AWE32 PnP),
+/* Plug & Play Sound Blaster 16: sbtype=sb16vibra (Creative ViBRA16C), sbtype=sb16pnp (Sound Blaster 16 PnP),
+ * sbtype=awe32 (Sound Blaster AWE32 PnP),
  * sbtype=sb32 (Sound Blaster 32 PnP), sbtype=awe64 (Sound Blaster AWE64 PnP) and sbtype=awe64gold (Sound Blaster AWE64
  * Gold PnP). Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the EMU8000 cards the EMU8000 ("WaveTable") if
- * it is active, then the game port (first card only). The AWE32, SB32 and AWE64 (Gold) IDs are from driver ID lists
- * (Linux sb16 and ns558, Windows 95), not from real cards. */
+ * it is active, then the game port (first card only). The SB16 PnP, AWE32, SB32 and AWE64 (Gold) IDs are from driver ID
+ * lists (Linux sb16 and ns558, Windows 95), not from real cards. */
 class SB16_PnP : public ISAPnPDevice {
 	public:
-		enum Model { ViBRA16C, AWE32, SB32, AWE64, AWE64Gold };
+		enum Model { ViBRA16C, SB16PnP, AWE32, SB32, AWE64, AWE64Gold };
 		size_t ci = 0;
 		Model model = ViBRA16C;
 		int ld_wavetable = -1;  /* logical device number of the EMU8000, -1 if none */
@@ -3469,7 +3475,7 @@ class SB16_PnP : public ISAPnPDevice {
 		SB16_PnP(const size_t n_ci,const Model n_model,const bool wavetable) : ISAPnPDevice() {
 			ci = n_ci;
 			model = n_model;
-			const bool awe32 = model != ViBRA16C; /* AWE32, SB32, AWE64 or AWE64 Gold: has an EMU8000 */
+			const bool awe32 = model != ViBRA16C && model != SB16PnP; /* AWE32, SB32, AWE64 or AWE64 Gold: has an EMU8000 */
 			resource_ident = 0;
 			if (model == AWE64Gold)
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x9,0xE)); /* CTL009E: Sound Blaster AWE64 Gold PnP */
@@ -3477,6 +3483,8 @@ class SB16_PnP : public ISAPnPDevice {
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x9,0xD)); /* CTL009D: Sound Blaster AWE64 PnP */
 			else if (model == SB32)
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x9,0xF)); /* CTL009F: Sound Blaster 32 PnP */
+			else if (model == SB16PnP)
+				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x2,0x4)); /* CTL0024: Sound Blaster 16 PnP */
 			else if (model == AWE32)
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x3,0x9)); /* CTL0039: Sound Blaster AWE32 PnP */
 			else
@@ -3488,9 +3496,9 @@ class SB16_PnP : public ISAPnPDevice {
 			// does not fit in that, so it gets 512 bytes (not measured on a real card).
 			alloc((awe32 ? 512 : 256) - 9/*ident*/);
 
-			// this template taken from a real Creative ViBRA16C card. The AWE32, SB32, AWE64 and AWE64 Gold PnP have
-			// the same Audio resources under their own device IDs (AWE32 CTL0031, SB32 CTL0041, AWE64 CTL0042, AWE64
-			// Gold CTL0044), then the EMU8000 and the game port.
+			// this template taken from a real Creative ViBRA16C card. The SB16, AWE32, SB32, AWE64 and AWE64 Gold PnP
+			// have the same Audio resources under their own device IDs (SB16 and AWE32 CTL0031, SB32 CTL0041, AWE64
+			// CTL0042, AWE64 Gold CTL0044), then the EMU8000 (not on the SB16) and the game port.
 			begin_write_res();
 			write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
 			if (model == AWE64Gold) {
@@ -3500,6 +3508,10 @@ class SB16_PnP : public ISAPnPDevice {
 			else if (model == AWE64) {
 				write_Identifier_String("Creative SB AWE64 PnP");
 				write_Logical_Device_ID('C','T','L',0x0,0x0,0x4,0x2); // CTL0042
+			}
+			else if (model == SB16PnP) {
+				write_Identifier_String("Creative SB16 PnP");
+				write_Logical_Device_ID('C','T','L',0x0,0x0,0x3,0x1); // CTL0031
 			}
 			else if (model == SB32) {
 				write_Identifier_String("Creative SB32 PnP");
@@ -4116,6 +4128,7 @@ class SBLASTER: public Module_base {
 			sb[ci].awe64 = false;
 			sb[ci].sb32 = false;
 			sb[ci].awe64gold = false;
+			sb[ci].sb16pnp = false;
 			sb[ci].ess_type = ESS_NONE;
 			sb[ci].reveal_sc_type = RSC_NONE;
 			sb[ci].ess_extended_mode = false;
@@ -4135,6 +4148,7 @@ class SBLASTER: public Module_base {
 			else if (!strcasecmp(sbtype,"sb16vibra")) type=SBT_16;
 			else if (!strcasecmp(sbtype,"sb16tandy")) { type=SBT_16; sb[ci].tandy=true; }
 			else if (!strcasecmp(sbtype,"sb16")) type=SBT_16;
+			else if (!strcasecmp(sbtype,"sb16pnp")) { type=SBT_16; sb[ci].sb16pnp=true; }
 			else if (!strcasecmp(sbtype,"awe32")) { type=SBT_16; sb[ci].awe32=true; }
 			else if (!strcasecmp(sbtype,"awe64")) { type=SBT_16; sb[ci].awe32=true; sb[ci].awe64=true; }
 			else if (!strcasecmp(sbtype,"awe64gold")) { type=SBT_16; sb[ci].awe32=true; sb[ci].awe64=true; sb[ci].awe64gold=true; }
@@ -4186,11 +4200,15 @@ class SBLASTER: public Module_base {
 				}
 			}
 
-			/* SB16 Vibra cards are Plug & Play. So is the AWE32, registered after the EMU8000 setup (see Init). */
+			/* SB16 Vibra and SB16 PnP cards are Plug & Play. So are the EMU8000 cards, registered after the EMU8000 setup
+			 * (see Init). */
 			if (!IS_PC98_ARCH) {
 				if (!strcasecmp(sbtype,"sb16vibra")) {
 					ISA_PNP_devreg(new SB16_PnP(ci,SB16_PnP::ViBRA16C,false));
 					sb[ci].vibra = true;
+				}
+				else if (sb[ci].sb16pnp) {
+					ISA_PNP_devreg(new SB16_PnP(ci,SB16_PnP::SB16PnP,false));
 				}
 			}
 
