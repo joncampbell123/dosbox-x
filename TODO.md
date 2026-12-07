@@ -735,10 +735,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   open_wav_unique_name() in hw/sndsb/test.c leaves its loop on the first
   Record press after start-up without opening a file (the break after
   *p = '0'); a second press records.
-- Not checked: GUS MAX recording through the CS4231, save states while
-  sampling (the sampling PIC event is not saved, like the DRAM DMA event),
-  SBOS 1.xx playback speed in real time (TEST.EXE showed 1.39 s played
-  after about 4 s of host time in a headless run; not measured).
+- SBOS on gustype=max records the same way (GF1 ADC, same 13136 Hz tone
+  result). SBOS 1.xx playback speed is right in emulated time: TEST.EXE
+  -play of a 440 Hz WAV captured with DX-CAPTURE /A plays 29 s without a
+  dropout (10 ms RMS never below 82% of the median) at 433.6 Hz, which is
+  time constant D2h (21739 Hz). The slow counter seen before was the
+  headless run lagging host time.
+- The CS4231 of the GUS MAX has no capture path at all (no CEN in I9,
+  capture DMA, I28 capture format, I30/I31 capture count or CI status), so
+  WSS/Windows recording on a MAX gets nothing. Not needed by SBOS.
+- Not checked: save states while sampling (the sampling PIC event is not
+  saved, like the DRAM DMA event).
 - Not checked: other programs under SBOS. The WSS CD
   audio level is right after c3f1c4460 and 7a81f2467 (AUX1 08h = unity,
   1.5 dB steps, tested with a CD image and an MSCDEX play program).
