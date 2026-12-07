@@ -34,6 +34,7 @@ qcow2_disk.h \
 render.h \
 regs.h \
 render.h \
+sb16_csp.h \
 serialport.h \
 setup.h \
 shell.h \

@@ -1586,6 +1586,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\RetroWaveLib\Board\OPL3.c" />
     <ClCompile Include="..\src\hardware\RetroWaveLib\Protocol\Serial.c" />
     <ClCompile Include="..\src\hardware\RetroWaveLib\Platform\Win32_SerialPort.c" />
+    <ClCompile Include="..\src\hardware\sb16_csp.cpp" />
     <ClCompile Include="..\src\hardware\sblaster.cpp" />
     <ClCompile Include="..\src\hardware\mic_input_win32.cpp" />
     <ClCompile Include="..\src\hardware\serialport\directserial.cpp" />
@@ -1781,6 +1782,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\include\crypt.h" />
     <ClInclude Include="..\include\cs4231.h" />
     <ClInclude Include="..\include\emu8k.h" />
+    <ClInclude Include="..\include\sb16_csp.h" />
     <ClInclude Include="..\include\debug.h" />
     <ClInclude Include="..\include\agent\agent_bridge.h" />
     <ClInclude Include="..\include\agent\agent_protocol.h" />

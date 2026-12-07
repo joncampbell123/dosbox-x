@@ -495,6 +495,9 @@
     <ClCompile Include="..\src\hardware\ps1_sound.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\sb16_csp.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\sblaster.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -2284,6 +2287,9 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\emu8k.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\sb16_csp.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\debug.h">
