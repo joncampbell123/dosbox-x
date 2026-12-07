@@ -540,6 +540,18 @@ struct SB_INFO {
 	uint8_t ASP_regs[256];
 	uint8_t ASP_mode = 0x00;
 	uint8_t ASP_codec_readback = 0x00; /* second byte of the last 05h command, read back by 03h */
+	/* ASP microcode download (DSP command 01h): 0 = none, 1 = expecting length low byte, 2 = length high byte, 3 = code */
+	unsigned int ASP_dl_phase = 0;
+	unsigned int ASP_dl_length = 0;
+	std::vector<uint8_t> ASP_dl_code;
+	bool ASP_dl_check55 = false;    /* next 03h after a download returns 55h */
+	void ASP_DownloadByte(uint8_t val);
+	/* Microcode is not executed. Known microcode is recognised by its CRC-32 and replaced by a native implementation. */
+	enum ASP_Program { ASP_PROG_NONE, ASP_PROG_CTADPCM4 } ASP_program = ASP_PROG_NONE;
+	bool dma_csp_adpcm4 = false;    /* current 16-bit playback goes through the CSP Creative ADPCM decoder */
+	int ASP_adpcm_pred[2] = {0,0};
+	unsigned int ASP_adpcm_step[2] = {0x1FF,0x1FF};
+	int16_t ASP_DecodeCTADPCM4(const unsigned int ch,const uint8_t nibble);
 	unsigned char ESSregs[0x20] = {0}; /* 0xA0-0xBF */
 	MixerChannel * chan;
 	unsigned int gen_input_ofs = 0;
@@ -1090,6 +1102,22 @@ void SB_INFO::GenerateDMASound(Bitu size) {
 				break;
 			case DSP_DMA_16:
 			case DSP_DMA_16_ALIASED:
+				if (dma_csp_adpcm4) { /* only set for DSP_DMA_16 */
+					int16_t *out = (int16_t*)MixTemp;
+					const uint8_t *in = (const uint8_t*)dma.buf.b16; /* guest byte order (little endian) */
+					read=dma.chan->Read(size,(uint8_t *)dma.buf.b16);
+					for (i=0;i < read;i++) {
+						const uint8_t lo = in[i*2u];
+						const uint8_t hi = in[i*2u+1u];
+						out[done++]=ASP_DecodeCTADPCM4(0,lo >> 4u);
+						out[done++]=ASP_DecodeCTADPCM4(dma.stereo ? 1 : 0,lo & 0xFu);
+						out[done++]=ASP_DecodeCTADPCM4(0,hi >> 4u);
+						out[done++]=ASP_DecodeCTADPCM4(dma.stereo ? 1 : 0,hi & 0xFu);
+					}
+					if (dma.stereo) chan->AddSamples_s16(done>>1,out);
+					else chan->AddSamples_m16(done,out);
+					break;
+				}
 				if (dma.stereo) {
 					/* In DSP_DMA_16_ALIASED mode temporarily divide by 2 to get number of 16-bit
 					   samples, because 8-bit DMA Read returns byte size, while in DSP_DMA_16 mode
@@ -1253,6 +1281,18 @@ void SB_INFO::DSP_DoDMATransfer(DMA_MODES new_mode,Bitu freq,bool stereo,bool do
 		default:
 			LOG(LOG_SB,LOG_ERROR)("DSP:Illegal transfer mode %d",new_mode);
 			return;
+	}
+	/* SB16 ASP/CSP running (mode register 70h) with the Creative ADPCM microcode: each 16-bit DMA word carries
+	 * four 4-bit samples (two stereo frames), high nibble first, left channel in the high nibble. */
+	dma_csp_adpcm4 = enable_asp && this->type == SBT_16 && new_mode == DSP_DMA_16 && !dma.recording &&
+		ASP_program == ASP_PROG_CTADPCM4 && ASP_mode == 0x70;
+	if (dma_csp_adpcm4) {
+		type="16-bits CSP Creative ADPCM";
+		dma.mul=(1 << SB_SH)/4;
+		if (!dontInitLeft) {
+			ASP_adpcm_pred[0] = ASP_adpcm_pred[1] = 0;
+			ASP_adpcm_step[0] = ASP_adpcm_step[1] = 0x1FF;
+		}
 	}
 	if (dma.stereo) dma.mul*=2;
 	dma.rate=(dma_dac_srcrate*dma.mul) >> SB_SH;
@@ -1494,6 +1534,8 @@ void SB_INFO::DSP_Reset(void) {
 	dma.autoinit=false;
 	dma.mode=dma.mode_assigned=DSP_DMA_NONE;
 	dma.remain_size=0;
+	dma_csp_adpcm4=false;
+	ASP_dl_phase=0; /* a reset aborts a microcode download; loaded microcode stays (the Windows 95 driver relies on it) */
 	if (dma.chan) dma.chan->Clear_Request();
 
 	/* reset must clear the DSP command E2h and E5h DMA handlers */
@@ -1812,6 +1854,71 @@ bool SB_INFO::DSP_busy_cycle() {
 	return false;
 }
 
+/* Creative ADPCM 4-bit decoder, as in the Windows 95 software codec WFM0200.ACV (CtAdpcmAppToDma). Bit 3 of the
+ * nibble is the sign, bits 2-0 the magnitude. The predictor has no leak. The output matches that codec exactly. */
+int16_t SB_INFO::ASP_DecodeCTADPCM4(const unsigned int ch,const uint8_t nibble) {
+	static const unsigned int adapt[8] = { 230, 230, 230, 230, 307, 409, 512, 614 };
+	const unsigned int step = ASP_adpcm_step[ch];
+	int diff = 0;
+
+	if (nibble & 4) diff += (int)step;
+	if (nibble & 2) diff += (int)(step >> 1u);
+	if (nibble & 1) diff += (int)(step >> 2u);
+	diff += (int)(step >> 3u);
+	if (diff > 0x7FFF) diff = 0x7FFF;
+	if (nibble & 8) diff = -diff;
+
+	int pred = ASP_adpcm_pred[ch] + diff;
+	if (pred > 32767) pred = 32767;
+	else if (pred < -32768) pred = -32768;
+	ASP_adpcm_pred[ch] = pred;
+
+	const unsigned int p = step * adapt[nibble & 7];
+	if (p >= 0x800000u) ASP_adpcm_step[ch] = 0x7FFF;
+	else if (p < 0x20000u) ASP_adpcm_step[ch] = 0x1FF;
+	else ASP_adpcm_step[ch] = p >> 8u;
+
+	return (int16_t)pred;
+}
+
+void SB_INFO::ASP_DownloadByte(uint8_t val) {
+	switch (ASP_dl_phase) {
+		case 1:
+			ASP_dl_length = val;
+			ASP_dl_phase = 2;
+			break;
+		case 2:
+			ASP_dl_length += ((unsigned int)val << 8u) + 1u;
+			ASP_dl_code.clear();
+			ASP_dl_phase = 3;
+			break;
+		case 3:
+			ASP_dl_code.push_back(val);
+			if (ASP_dl_code.size() >= ASP_dl_length) {
+				uint32_t crc = 0xFFFFFFFFu;
+				for (const uint8_t b : ASP_dl_code) {
+					crc ^= b;
+					for (unsigned int i=0;i < 8;i++) crc = (crc >> 1u) ^ (0xEDB88320u & (0u - (crc & 1u)));
+				}
+				crc = ~crc;
+				/* 0x0cdf3019: "main" of WFM0200A.CSP (Creative ADPCM, Windows 95 SB16 driver, 03 Mar 94).
+				 * Anything else is refused with a non-zero status, and the driver decodes in software. */
+				ASP_program = (crc == 0x0cdf3019u) ? ASP_PROG_CTADPCM4 : ASP_PROG_NONE;
+				LOG(LOG_SB,LOG_NORMAL)("SB16 ASP microcode download: %u bytes, CRC32 %08x, %s",
+					(unsigned int)ASP_dl_code.size(),(unsigned int)crc,
+					ASP_program == ASP_PROG_CTADPCM4 ? "Creative ADPCM decoder" : "unknown, refused");
+				ASP_dl_phase = 0;
+				ASP_dl_check55 = (ASP_program != ASP_PROG_NONE);
+				DSP_FlushData();
+				DSP_AddData(ASP_program != ASP_PROG_NONE ? 0x00 : 0xFF);
+			}
+			break;
+		default:
+			ASP_dl_phase = 0;
+			break;
+	}
+}
+
 void SB_INFO::DSP_DoWrite(uint8_t val) {
 	if (dsp.write_busy || (dsp.highspeed && type != SBT_16 && ess_type == ESS_NONE && reveal_sc_type == RSC_NONE)) {
 		LOG(LOG_SB,LOG_WARN)("DSP:Command write %2X ignored, DSP not ready. DOS game or OS is not polling status",val);
@@ -1847,6 +1954,11 @@ void SB_INFO::DSP_DoWrite(uint8_t val) {
 		}
 
 		//      LOG(LOG_SB,LOG_NORMAL)("DSP:Command %02x delay %u",val,delay);
+	}
+
+	if (ASP_dl_phase != 0) {
+		ASP_DownloadByte(val);
+		return;
 	}
 
 	if (dsp.midi_rwpoll_mode) {
@@ -1997,13 +2109,15 @@ void SB_INFO::DSP_DoCommand(void) {
 	switch (dsp.cmd) {
 		case 0x01:  /* SB16 ASP microcode download */
 			/* The host waits for a status byte, 0 = ready, then sends the length minus 1 (low, high byte) and the
-			 * microcode (Linux sb16_csp.c). Microcode cannot run here, so refuse it: a non-zero status makes the
-			 * driver give up the download instead of waiting for an answer that never comes (the Windows 95 SB16
-			 * driver hung in waveOutOpen for Creative ADPCM). */
+			 * microcode, and reads a second status byte (Linux sb16_csp.c, Windows 95 SB16.VXD). The bytes are taken
+			 * by ASP_DownloadByte(). Microcode cannot run here: known microcode is accepted and emulated natively,
+			 * anything else gets a non-zero final status and the driver falls back to software. Without any answer
+			 * the Windows 95 driver hung in waveOutOpen. */
 			if (type == SBT_16 && enable_asp) {
-				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP microcode download refused (not emulated)");
+				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP microcode download started");
 				DSP_FlushData();
-				DSP_AddData(0xFF);
+				DSP_AddData(0x00);
+				ASP_dl_phase = 1;
 			}
 			else {
 				LOG(LOG_SB,LOG_ERROR)("DSP:Unhandled (undocumented) command %2X",dsp.cmd);
@@ -2038,12 +2152,14 @@ void SB_INFO::DSP_DoCommand(void) {
 			break;
 		case 0x03:  /* SB16 ASP read back codec parameter */
 			/* The Windows 95 SB16.VXD sends 05h a b, then 03h, and expects to read b back from the data port
-			 * (it reads 22Ah after a delay, without polling 22Eh). After a microcode download it also uses 03h
-			 * and expects 55h, but downloads are refused (see 01h). */
+			 * (it reads 22Ah after a delay, without polling 22Eh). After an accepted microcode download it sends
+			 * 03h and expects 55h. */
 			if (type == SBT_16 && enable_asp) {
-				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP codec parameter read back 0x%02x",ASP_codec_readback);
+				const uint8_t r = ASP_dl_check55 ? 0x55 : ASP_codec_readback;
+				ASP_dl_check55 = false;
+				LOG(LOG_SB,LOG_DEBUG)("SB16 ASP 03h read back 0x%02x",r);
 				DSP_FlushData();
-				DSP_AddData(ASP_codec_readback);
+				DSP_AddData(r);
 			}
 			else {
 				LOG(LOG_SB,LOG_ERROR)("DSP:Unhandled (undocumented) command %2X",dsp.cmd);
