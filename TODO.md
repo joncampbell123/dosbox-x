@@ -715,7 +715,16 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   the GUS MAX GF1 output was 24 dB too quiet). The copyright command E3h
   is not handled by SBOS: reads return the last byte it answered (01h after
   E1h on classic37, as test.c notes for a real GUS MAX).
-- Not checked: other programs under SBOS (games), recording. The WSS CD
+- Wolfenstein 3D 1.4 (~/emu/win311/WOLF3DR, copied) under SBOS with
+  ULTRASND=240,3,3,5,7 and BLASTER=A240 I7 D1: it detects the Sound Blaster
+  and the AdLib (its sign-on screen lights ADLIB only without a Sound
+  Blaster), the digitized sounds play (pistol, knife, guards), and the
+  AdLib music plays through SBOS's FM emulation, but about 30 dB below the
+  digitized sounds (RMS about 120 against 3000-4400). Not known whether
+  real SBOS is that quiet (LOADSBOS -vf sets the FM volume). The CONFIG.WL6
+  in ~/emu has all sound off (offsets 1CEh-1D3h: sound, music, digitized
+  mode); the test copy set them.
+- Not checked: other programs under SBOS, recording. The WSS CD
   audio level is right after c3f1c4460 and 7a81f2467 (AUX1 08h = unity,
   1.5 dB steps, tested with a CD image and an MSCDEX play program).
 - MEGA-EM 2.07 (C:\ULTRASND\MEGAEM.EXE, needs an EMS manager) does not
