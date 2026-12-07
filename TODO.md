@@ -782,10 +782,15 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   used to end the emulator; since c47cac1fd it is a protected mode return
   as on a real CPU, which takes a #GP (0826h as a selector) in the built-in
   EMM386's V86_Monitor, which ends the emulator ("Unhandled opcode 0 caused
-  a protection fault!", ems.cpp). Next: run MEGA-EM on a booted DOS image
-  with the real EMM386.EXE (~/emu/win311/WINDOWS has 4.44; it cannot be
-  loaded with the DEVICE command) to see what it expects, before changing
-  the built-in VCPI server.
+  a protection fault!", ems.cpp). On a booted MS-DOS 6.22 image (copy of
+  ~/emu/demotest/msdos622hdd.16mb.vdi, HIMEM + EMM386.EXE RAM 4.49) MEGA-EM
+  installs, EMUSET turns emulation on (needs the MIDI patches), and TEST.EXE
+  -sc=1 -wav= -play plays through its SB emulation on GF1 voice 21 at
+  21706 Hz (block copied by DRAM DMA): 433.60 Hz from TC D2h, as SBOS, no
+  dropouts in 75 s, about 1 ms phase step at each single-cycle block
+  switch. So the ring-1 entry works with the real EMM386 and the fault is
+  in the built-in VCPI server. DX-CAPTURE /A boot -l c records across the
+  boot. Next: make VCPI_PM_Handler/V86_Monitor handle MEGA-EM's entry.
 - Documentation: ~/doc/gus (InterWave Programmer's Guide, the IW data
   sheet, UltraSound Lowlevel ToolKit 2.22). TEST.EXE drives through its
   menus with keys put into the BIOS keyboard buffer from the debugger;
