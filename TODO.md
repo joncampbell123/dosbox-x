@@ -143,8 +143,14 @@ noted.
   8250 model (cleared by a THR write) rather than the 8251's level signals,
   a busy TxRDY in the IRQ 4 handler drops XON/XOFF instead of waiting, the
   8251 settings are not reapplied when the SERIAL command replaces COM1,
-  COM2 and up (8250/16550 expansion boards) are not emulated, and the 8251
-  state is not in save states.
+  and the 8251 state is not in save states.
+- RS-232C COM2: emulate it in PC-98 mode. It is said to use the same UART
+  as the IBM PC (8250/16550) but at different I/O ports. Find the ports, the
+  IRQ and the baud clock from documentation or a real machine first, then
+  create COM2 with the existing 8250 code at those ports (serialport.cpp
+  creates only COM1 in PC-98 mode: port_count is 1). Check how DOS and the
+  BIOS detect it (DOS INT DCh CL=0Eh function 7 reads port B3h for the
+  extension board, see PC98-DOS.md).
 - INT 1Bh floppy: end of track, retries, BX=0, DMA channel 3, sense, AH=03h
   and the 04B0h routing table are done. Open: AH=83h (2-mode density
   setting: 05CBh, 0485h, 0480h bit 4, ports BEh/94h) only returns 00h;
