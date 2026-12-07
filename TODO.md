@@ -145,8 +145,9 @@ noted.
   8251 settings are not reapplied when the SERIAL command replaces COM1,
   and the 8251 state is not in save states.
 - RS-232C COM2 and COM3: the PC-9861K extension board is done (8251s at
-  B1h/B3h and B9h/BBh, control ports B0h/B2h, present unless serial2/
-  serial3 are disabled; rate:<bps> and irq:<n> are the board's jumpers).
+  B1h/B3h and B9h/BBh, control ports B0h/B2h, present when "pc-98
+  pc-9861k" is set and serial2/serial3 are not disabled; rate:<bps> and
+  irq:<n> are the board's jumpers).
   Guesses to check on a real board: B0h/B2h bits 2-0 are enables (the notes
   call them masks), CI/CS/CD there are active low as on port 33h, and
   channel 3's "INT4" is INT41 (IRQ 10). Open:
