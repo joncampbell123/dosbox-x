@@ -620,7 +620,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     the joystick enable, XCTL0/XCTL1, MPEG/I2S input (M_CB, M_SBB),
     DAC_SYNC, P2_ST_INC/P2_END_INC, the CCB (PCI abort) interrupt, the 64
     byte cache prefetch timing (samples are read when the mixer needs
-    them), CSTAT/CBUSY/CWRIP (never busy), and save states.
+    them), CSTAT/CBUSY/CWRIP (never busy). Save states are done (optional
+    component "AudioPCI").
   - The interrupt is raised as the mixer produces samples (about 1 ms
     granularity), not per sample.
   - A PCI interrupt router ($PIR table, PIIX PIRQ registers) instead of the
