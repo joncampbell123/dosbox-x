@@ -2600,13 +2600,28 @@ TEST(KioskSliceBoundaryTest, OverlayRequestRunsOnceAtTheBoundary) {
     EXPECT_EQ(2, g_overlay_runs);
     EXPECT_EQ(KioskShutdownReason::NONE, Kiosk_GetPendingGuestShutdown());
 
+    // A shutdown already posted (e.g. a port 0x8900 write) unwinds before the overlay opens
+    g_overlay_aborts = false;
+    Kiosk_PostGuestShutdown(KioskShutdownReason::PORT_8900_SHUTDOWN);
+    Kiosk_RequestRuntimeOverlay();
+    KioskShutdownReason raised = KioskShutdownReason::NONE;
+    try {
+        Kiosk_ServiceSliceBoundary();
+    } catch (const KioskGuestShutdownException& e) {
+        raised = e.reason;
+    }
+    EXPECT_EQ(KioskShutdownReason::PORT_8900_SHUTDOWN, raised);
+    EXPECT_EQ(2, g_overlay_runs);
+    Kiosk_ClearRuntimeOverlayRequest(); // As the shutdown handler does
+
     Kiosk_SetRuntimeOverlayRunner(nullptr);
     Kiosk_RequestRuntimeOverlay();
     Kiosk_ServiceSliceBoundary(); // No runner (headless): the request is dropped
     EXPECT_EQ(2, g_overlay_runs);
 }
 
-void swapInNextDisk(bool pressed); // Upstream's "swap disk" mapper action (bios_disk.cpp)
+void swapInNextDisk(bool pressed); // Upstream's "swap disk" mapper actions (bios_disk.cpp)
+void swapInPrevDisk(bool pressed);
 
 // An ejected floppy must stay out: upstream's disk-swap action (and IMGMOUNT's InitializeDrive)
 // walks the DriveManager chain and the swap list, so an eject that leaves the disk there lets
@@ -2639,6 +2654,17 @@ TEST(KioskMediaBridgeTest, EjectedFloppyStaysOutThroughUpstreamSwap) {
     // The overlay's caddy still lists both images
     EXPECT_EQ(slots_before, KioskMediaBridge::GetSlotCount(0));
     EXPECT_EQ(2u, KioskMediaBridge::GetDrivePaths(0).size());
+    // The reverse swap must not scan below the emptied swap list
+    swapInPrevDisk(true);
+    EXPECT_GE(swapPosition, 0);
+    EXPECT_EQ(nullptr, imageDiskList[0]);
+
+    // A failed insert leaves the drive empty, so the ejected images stay shelved
+    EXPECT_FALSE(KioskMediaBridge::AppendAndSwapDisk(0, KioskHost::GetEmulatorPath(base + "_shelf_missing.img"), false, false));
+    swapInNextDisk(true);
+    EXPECT_EQ(nullptr, imageDiskList[0]);
+    EXPECT_EQ(nullptr, Drives[0]);
+    EXPECT_EQ(slots_before, KioskMediaBridge::GetSlotCount(0));
 
     // Re-inserting an ejected image reuses it
     ASSERT_TRUE(KioskMediaBridge::AppendAndSwapDisk(0, emu1, false, false));
@@ -2735,10 +2761,26 @@ TEST(KioskMediaBridgeTest, IntegratedDosChainIsShelvedAndRestoredOnReinsert) {
     EXPECT_EQ(fd, Drives[0]);
     EXPECT_EQ(emu1, KioskMediaBridge::GetActiveDiskPath(0));
 
+    // Eject, then the guest IMGMOUNTs another image on A:: the caddy still offers the shelved two
+    const std::string disk3_path = base + "_chain_disk3.img";
+    ASSERT_TRUE(WriteRawFloppyFileWithVolumeLabel(disk3_path, 1440u * 1024u, "CHAIN_THR"));
+    const std::string emu3 = KioskHost::GetEmulatorPath(disk3_path);
+    ASSERT_TRUE(KioskMediaBridge::EjectDriveMedia(0, false));
+    fatDrive* fd3 = new fatDrive(emu3.c_str(), 0, 0, 0, 0, opts);
+    ASSERT_TRUE(fd3->created_successfully);
+    DriveManager::AppendDisk(0, fd3);
+    DriveManager::InitializeDrive(0);
+    const std::vector<std::string> listed = KioskMediaBridge::GetDrivePaths(0);
+    ASSERT_EQ(3u, listed.size());
+    EXPECT_EQ(emu3, listed[0]);
+    EXPECT_EQ(emu1, listed[1]);
+    EXPECT_EQ(emu2, listed[2]);
+
     KioskMediaBridge::EjectDriveMedia(0, false);
     KioskMediaBridge::DiscardEjectedMedia();
     KioskTestRemove(disk1_path.c_str());
     KioskTestRemove(disk2_path.c_str());
+    KioskTestRemove(disk3_path.c_str());
 }
 
 TEST(KioskRuntimeSwapTest, AtapiReadOnlyLookupDoesNotMutateAssignedDriveIndex) {
@@ -6083,6 +6125,7 @@ TEST(KioskPhase8Test, UsbBridgeMountScanThreeLevelsAndRemovePurge) {
     struct SwapCleanup {
         ~SwapCleanup() {
             if (!KioskMediaBridge::GetActiveDiskPath(0).empty()) KioskMediaBridge::EjectDriveMedia(0, false);
+            KioskMediaBridge::DiscardEjectedMedia(); // The USB removal's eject shelved the image
             for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
                 if (diskSwap[i] != NULL) {
                     diskSwap[i]->Release();

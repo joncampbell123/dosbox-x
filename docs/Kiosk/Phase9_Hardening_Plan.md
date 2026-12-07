@@ -212,7 +212,8 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
 - **Offer upstream** (fixes the kiosk makes in kiosk mode only, which upstream may want):
   - `UpdateDPB(drive)` in `DriveManager::CycleDisks` (above; the one kept unconditional);
   - the motor sync in `FDC_AssignINT13Disk`: a disk attached while the drive's DOR motor bit is on stays `motor=false` until the guest toggles it (PR #23 review);
-  - the shader-aware `OUTPUT_OPENGL_RedrawScreen`: with a GLSL shader, upstream's `GFX_OpenGLRedrawScreen` calls an empty display list, so the SDL menu redraw shows no guest image (PR #23 review).
+  - the shader-aware `OUTPUT_OPENGL_RedrawScreen`: with a GLSL shader, upstream's `GFX_OpenGLRedrawScreen` calls an empty display list, so the SDL menu redraw shows no guest image (PR #23 review);
+  - `swapInPrevDisk` (`bios_disk.cpp`): with an empty swap list its backward scan read below `diskSwap[0]` and left `swapPosition` negative. Bounded unconditionally, with a comment, like `UpdateDPB` (PR #24 review).
 - ~~**Move the media manager out of upstream files**~~ (done, part 17, below): ~~~440 lines in `src/dos/drives.cpp` and ~210 in `src/hardware/ide.cpp` go to `src/kiosk/emu_bridge/`, leaving accessor hooks behind.~~ Also:
   - ~~fix stale `driveInfos` entries after an eject;~~
   - ~~allow overlay entry only at instruction-slice boundaries.~~
@@ -267,6 +268,14 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
     - Critical, fixed: with a booted guest (`dos_kernel_disabled`) the eject left `Drives[A]` pointing at the shelved disk. A guest reboot's `DOS_SetupFiles` → `UnmountDrive` would then free it as an unmanaged drive, leaving the shelf dangling. Shelving now detaches `Drives[]` from the chain.
     - Fixed: `GetCurrentSlot` read the emptied swap list instead of the shelf; the raw-insert path re-shelves the chain; the bridge source is wrapped in `C_KIOSK` like its siblings.
     - Not changed (as on `master`): after an eject the swap list stays bound to the drive (`swapInDisksSpecificDrive`), so the other floppy drive's raw inserts don't join it. The Autotools link of `libkiosk.a` against the new upstream symbols is untested on Linux.
+  - PR #24 review (Codex, CodeRabbit), all fixed:
+    - An insert that failed after unshelving (missing or empty image) left the ejected disks live again. They are now shelved again on failure.
+    - Shelved swap entries that don't fit back into a full list stay on the shelf instead of being released.
+    - The caddy lists shelved disks after the live chain, so an ejected image stays selectable after the guest IMGMOUNTs another.
+    - `Kiosk_ServiceSliceBoundary` raises an already-posted shutdown before opening the overlay.
+    - Upstream's reverse swap scanned below `diskSwap[0]` once the eject emptied the list (bounded, above).
+    - The USB removal test discards the shelf in its cleanup.
+    - The new assertions failed on the first commit and pass now; 195/195.
   - Tests:
     - `KioskMediaBridgeTest.EjectedFloppyStaysOutThroughUpstreamSwap`: raw images through A:, eject, upstream's swap action, re-insert. It failed before the shelf (the swap put a disk back in `Drives[0]`).
     - `KioskMediaBridgeTest.ShelvedChainDiskIsNotLeftLiveAfterGuestBoot`: an IMGMOUNTed A: with the kernel disabled. It failed before the review fix (`Drives[0]` still set).

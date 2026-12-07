@@ -1388,7 +1388,8 @@ void swapInPrevDisk(bool pressed) {
     swapPosition--;
     if(swapPosition < 0) {
         swapPosition = MAX_SWAPPABLE_DISKS - 1;
-        while(diskSwap[swapPosition] == NULL)
+        /* Upstream bug fix (offer upstream): an empty swap list read below diskSwap[0] */
+        while(swapPosition > 0 && diskSwap[swapPosition] == NULL)
             swapPosition--;
     }
 

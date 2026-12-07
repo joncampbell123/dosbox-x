@@ -137,8 +137,8 @@ static void ShelveSwapList(int drive) {
 }
 
 // Puts a floppy drive's shelf back: the chain after whatever upstream mounted since, and the
-// swap-list entries into free slots (dropped, with their reference, when the list is full or
-// bound to the other drive)
+// swap-list entries into free slots. Entries that don't fit (the list is full or bound to the
+// other drive) stay on the shelf with their reference.
 static void UnshelveFloppy(int drive, std::vector<DOS_Drive*>& chain, uint32_t& current) {
     EjectedFloppyShelf& shelf = shelves[drive];
     if (!shelf.disks.empty()) {
@@ -150,6 +150,8 @@ static void UnshelveFloppy(int drive, std::vector<DOS_Drive*>& chain, uint32_t& 
     if (!shelf.swaps.empty()) {
         const bool list_free = (swapInDisksSpecificDrive == -1 || swapInDisksSpecificDrive == drive);
         int restored_position = -1;
+        std::vector<imageDisk*> unplaced;
+        int32_t unplaced_position = 0;
         for (size_t s = 0; s < shelf.swaps.size(); ++s) {
             int slot = -1;
             if (list_free) {
@@ -158,7 +160,8 @@ static void UnshelveFloppy(int drive, std::vector<DOS_Drive*>& chain, uint32_t& 
                 }
             }
             if (slot < 0) {
-                shelf.swaps[s]->Release();
+                if ((int32_t)s == shelf.swap_position) unplaced_position = (int32_t)unplaced.size();
+                unplaced.push_back(shelf.swaps[s]);
                 continue;
             }
             diskSwap[slot] = shelf.swaps[s];
@@ -166,9 +169,29 @@ static void UnshelveFloppy(int drive, std::vector<DOS_Drive*>& chain, uint32_t& 
             if ((int32_t)s == shelf.swap_position) restored_position = slot;
         }
         if (restored_position >= 0) swapPosition = restored_position;
-        shelf.swaps.clear();
-        shelf.swap_position = 0;
+        shelf.swaps.swap(unplaced);
+        shelf.swap_position = unplaced_position;
     }
+}
+
+// Appends the host paths of disks to paths, skipping ones already listed
+static void AppendDrivePaths(const std::vector<DOS_Drive*>& disks, std::vector<std::string>& paths) {
+    for (size_t i = 0; i < disks.size(); ++i) {
+        const std::string p = ExtractDriveHostPath(disks[i], -1);
+        if (p.empty()) continue;
+        bool listed = false;
+        for (size_t j = 0; j < paths.size() && !listed; ++j) listed = PathsEqual(paths[j], p);
+        if (!listed) paths.push_back(p);
+    }
+}
+
+static void AppendImagePath(const imageDisk* disk, std::vector<std::string>& paths) {
+    if (disk == NULL || disk->diskname.empty()) return;
+    const std::string p = StripWriteProtectPrefix(disk->diskname);
+    for (size_t j = 0; j < paths.size(); ++j) {
+        if (PathsEqual(paths[j], p)) return;
+    }
+    paths.push_back(p);
 }
 
 int KioskMediaBridge::GetSlotCount(int drive) {
@@ -227,29 +250,17 @@ std::vector<std::string> KioskMediaBridge::GetDrivePaths(int drive) {
     std::vector<std::string> paths;
     if (drive < 0 || drive >= DOS_DRIVES) return paths;
 
-    const std::vector<DOS_Drive*>* chain = &DriveManager::driveInfos[drive].disks;
-    if (chain->empty() && drive < 2) chain = &shelves[drive].disks;
-    if (!chain->empty()) {
-        for (size_t i = 0; i < chain->size(); ++i) {
-            std::string p = ExtractDriveHostPath((*chain)[i], -1);
-            if (!p.empty()) paths.push_back(p);
-        }
-        return paths;
-    }
+    // The live chain, then shelved disks (an ejected image stays selectable in the caddy even
+    // after upstream mounted another one on the drive)
+    AppendDrivePaths(DriveManager::driveInfos[drive].disks, paths);
+    if (drive < 2) AppendDrivePaths(shelves[drive].disks, paths);
+    if (!paths.empty()) return paths;
 
     if (drive < 2 && SwapListBelongsTo(drive)) {
-        for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) {
-            if (diskSwap[i] != NULL && !diskSwap[i]->diskname.empty()) {
-                paths.push_back(StripWriteProtectPrefix(diskSwap[i]->diskname));
-            }
-        }
+        for (int i = 0; i < MAX_SWAPPABLE_DISKS; ++i) AppendImagePath(diskSwap[i], paths);
     }
-    if (paths.empty() && drive < 2) {
-        for (size_t i = 0; i < shelves[drive].swaps.size(); ++i) {
-            if (!shelves[drive].swaps[i]->diskname.empty()) {
-                paths.push_back(StripWriteProtectPrefix(shelves[drive].swaps[i]->diskname));
-            }
-        }
+    if (drive < 2) {
+        for (size_t i = 0; i < shelves[drive].swaps.size(); ++i) AppendImagePath(shelves[drive].swaps[i], paths);
     }
 
     if (paths.empty()) {
@@ -269,8 +280,17 @@ bool KioskMediaBridge::AppendAndSwapDisk(int drive, const std::string& host_path
     if (!is_cdrom) {
         if (drive >= 2) return false;
 
-        // An ejected image's slot is reused: put the shelf back before looking for it
+        // An ejected image's slot is reused: put the shelf back before looking for it. If the
+        // insert then fails, the drive is still empty, so the shelf goes back too.
         UnshelveFloppy(drive, disks, current_disk);
+        const bool was_ejected = kiosk_drive_ejected[drive];
+        auto fail_insert = [&]() {
+            if (was_ejected) {
+                ShelveChain(drive, disks, current_disk);
+                ShelveSwapList(drive);
+            }
+            return false;
+        };
 
         bool effective_wp = write_protected;
 
@@ -382,14 +402,14 @@ bool KioskMediaBridge::AppendAndSwapDisk(int drive, const std::string& host_path
                 }
                 if (!fp) {
                     LOG_MSG("KIOSK DriveManager: Cannot open raw floppy image '%s'", clean_path.c_str());
-                    return false;
+                    return fail_insert();
                 }
                 fseek(fp, 0, SEEK_END);
                 long fsz = ftell(fp);
                 fseek(fp, 0, SEEK_SET);
                 if (fsz <= 0) {
                     fclose(fp);
-                    return false;
+                    return fail_insert();
                 }
                 imageDisk* new_disk = new imageDisk(fp, clean_path.c_str(), (uint64_t)fsz, false);
                 new_disk->drvnum = (unsigned int)drive;

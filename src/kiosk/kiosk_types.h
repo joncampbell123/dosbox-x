@@ -411,9 +411,10 @@ inline void Kiosk_SetRuntimeOverlayRunner(KioskOverlayRunner runner) { Kiosk_Run
 inline void Kiosk_RequestRuntimeOverlay() { Kiosk_RuntimeOverlayRequestSlot().store(true); }
 inline void Kiosk_ClearRuntimeOverlayRequest() { Kiosk_RuntimeOverlayRequestSlot().store(false); }
 
-// normal_loop()'s kiosk hook, run between CPU slices: opens a requested overlay, then raises a
-// pending guest shutdown (including an abort chosen in the overlay)
+// normal_loop()'s kiosk hook, run between CPU slices: raises a pending guest shutdown, opens a
+// requested overlay, then raises an abort chosen in it
 inline void Kiosk_ServiceSliceBoundary() {
+    Kiosk_RaisePendingGuestShutdown(); // A shutdown already posted wins over opening the overlay
     std::atomic<bool>& requested = Kiosk_RuntimeOverlayRequestSlot();
     if (requested.load(std::memory_order_relaxed) && requested.exchange(false)) {
         const KioskOverlayRunner runner = Kiosk_RuntimeOverlayRunnerSlot().load();
