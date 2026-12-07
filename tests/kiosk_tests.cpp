@@ -8659,4 +8659,571 @@ TEST(KioskDbTransactionTest, ImportPublishesItsRowsTogetherOrNotAtAll) {
     EXPECT_EQ(db.GetCaddyBindingsForItem(res.catalog_item_id).size(), 1u);
 }
 
+// ----------------------------------------------------------------------------
+// Mode B two-phase publication and streamed injection (Phase 9 part 15)
+// ----------------------------------------------------------------------------
+namespace {
+// Everything up to the data area of WriteSyntheticFat16HddImage (MBR gap, VBR, both FATs and
+// the root directory). File data goes straight into clusters that were free, and a rollback
+// leaves them free and unreferenced, so only this metadata must come back byte for byte.
+std::vector<uint8_t> P15ReadImage(const std::string& path) {
+    std::vector<uint8_t> bytes;
+    kiosk_import::ReadFileToBytes(path, bytes, 64U * 1024U * 1024U);
+    const size_t metadata_bytes = (63U + 1U + 72U + 16U) * 512U;
+    if (bytes.size() > metadata_bytes) bytes.resize(metadata_bytes);
+    return bytes;
+}
+
+uint64_t P15FreeBytes(const std::string& path) {
+    KioskFatVolume vol;
+    return vol.OpenImageFile(path, /*writable=*/false) ? vol.ComputeFreeBytes() : 0;
+}
+
+struct P15ModeBFixture {
+    KioskTestDbFile db_file;
+    std::string base, hdd, zip, root;
+    MachineRecord mach;
+    explicit P15ModeBFixture(const char* tag)
+        : db_file(tag),
+          base(KioskHost::GetSessionDispatchImagePath() + ".p15_" + tag),
+          hdd(base + "_hdd.img"), zip(base + ".zip"), root(base + "_root") {}
+    ~P15ModeBFixture() {
+        KioskTestRemove(zip.c_str());
+        KioskTestRemove(hdd.c_str());
+        KioskTestRemove(KioskFileSectorDevice::JournalPathFor(hdd).c_str());
+        kiosk_import::RemoveTreeRecursive(root);
+    }
+    // Opens catalog.db, writes the guest image and registers its REAL_HDD_BOOT machine
+    bool Setup(KioskDatabase& db) {
+        if (!db.Open(db_file.path) || db.IsFallbackInMemory()) return false;
+        if (!WriteSyntheticFat16HddImage(hdd)) return false;
+        mach.id = "mach-p15";
+        mach.display_name = "P15 Rig";
+        mach.archetype_id = KioskArchetypes::DX2_486;
+        mach.archetype_tier = 4;
+        mach.boot_mode = BootMode::REAL_HDD_BOOT;
+        mach.os_installed = true;
+        mach.primary_hdd_path = hdd;
+        if (!db.InsertMachine(mach)) return false;
+        std::vector<uint8_t> fake_exe(128, 0x90);
+        fake_exe[0] = 'M'; fake_exe[1] = 'Z';
+        std::vector<TestZipFileSpec> specs;
+        specs.push_back({"KQ6/SIERRA.EXE", fake_exe, true});
+        specs.push_back({"KQ6/RESOURCE.CFG", StrToBytes("patchDir=C:\\\n"), false});
+        return WriteSyntheticZipArchive(zip, specs);
+    }
+    IngestOptions Options() const {
+        IngestOptions opts;
+        opts.source_path = zip;
+        opts.deploy_mode = IngestDeployMode::HDD_INJECT;
+        opts.target_machine_id = mach.id;
+        opts.kiosk_data_root = root;
+        return opts;
+    }
+};
+} // namespace
+
+TEST(KioskModeBPublicationTest, PublishFailureLeavesTheGuestImageUntouched) {
+    P15ModeBFixture fx("publish_fail");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(fx.Setup(db));
+    const std::vector<uint8_t> before = P15ReadImage(fx.hdd);
+    ASSERT_FALSE(before.empty());
+    const uint64_t free_before = P15FreeBytes(fx.hdd);
+    ASSERT_GT(free_before, 0u);
+
+    ASSERT_TRUE(KioskTestRawExec(fx.db_file.path,
+        "CREATE TRIGGER p15_item BEFORE INSERT ON catalog_items"
+        " BEGIN SELECT RAISE(ABORT, 'item refused'); END;"));
+    IngestResult res = ArchiveImporter::ImportArchive(db, fx.Options());
+    EXPECT_FALSE(res.success);
+    const std::string first_dir = res.deployed_path; // The folder the failed attempt chose
+    ASSERT_EQ(first_dir.compare(0, 9, "C:\\GAMES\\"), 0) << first_dir;
+    EXPECT_TRUE(db.GetAllCatalogItems().empty());
+    EXPECT_FALSE(KioskFileSectorDevice::HasPendingJournal(fx.hdd));
+    EXPECT_TRUE(P15ReadImage(fx.hdd) == before) << "the failed import changed the guest disk";
+    EXPECT_EQ(P15FreeBytes(fx.hdd), free_before);
+    {
+        FatReadOnlyVfs vfs;
+        ASSERT_TRUE(vfs.OpenImageFile(fx.hdd));
+        FatDirEntry ent;
+        EXPECT_FALSE(vfs.FindPath(first_dir, ent)) << "the injected folder was left behind";
+    }
+
+    // Once the catalog accepts the item, the same import gets the folder it would have had
+    ASSERT_TRUE(KioskTestRawExec(fx.db_file.path, "DROP TRIGGER p15_item;"));
+    res = ArchiveImporter::ImportArchive(db, fx.Options());
+    ASSERT_TRUE(res.success) << res.error_message;
+    EXPECT_EQ(res.deployed_path, first_dir);
+    FatReadOnlyVfs vfs;
+    ASSERT_TRUE(vfs.OpenImageFile(fx.hdd));
+    FatDirEntry ent;
+    EXPECT_TRUE(vfs.FindPath(res.deployed_path + "\\SIERRA.EXE", ent));
+}
+
+namespace {
+// Clears the process-wide journal owner resolver and fault hooks however the test ends
+struct P15ResolverGuard {
+    FatFaultInjectionGuard faults;
+    ~P15ResolverGuard() { KioskFileSectorDevice::SetJournalOwnerResolver(nullptr); }
+};
+
+void P15SetResolver(KioskJournalOwnerState answer, std::string* seen_tag = nullptr) {
+    KioskFileSectorDevice::SetJournalOwnerResolver([answer, seen_tag](const std::string& tag) {
+        if (seen_tag) *seen_tag = tag;
+        return answer;
+    });
+}
+
+// Stages C:\GAMES\P15\GAME.EXE and prepares the commit under owner tag "test:p15", then
+// "loses power" before Finalize/Abort: the valid tagged journal is left behind.
+void P15PrepareThenCrash(const std::string& hdd) {
+    KioskFatVolume vol;
+    std::string err;
+    ASSERT_TRUE(vol.OpenImageFile(hdd, true, &err)) << err;
+    uint32_t dir = 0;
+    ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\GAMES\\P15", false, dir, err)) << err;
+    ASSERT_TRUE(vol.AddFile(dir, "GAME.EXE", std::vector<uint8_t>(1500, 0x4D), false, err)) << err;
+    ASSERT_TRUE(vol.PrepareCommit("test:p15", &err)) << err;
+    KioskFileSectorDevice::SetRollbackFaultInjection(0); // The abort below dies before any write
+    EXPECT_FALSE(vol.AbortPreparedCommit());
+}
+
+bool P15HasGame(const std::string& hdd) {
+    FatReadOnlyVfs vfs;
+    FatDirEntry e;
+    return vfs.OpenImageFile(hdd) && vfs.FindPath("C:\\GAMES\\P15\\GAME.EXE", e);
+}
+} // namespace
+
+TEST(KioskModeBPublicationTest, PreparedCommitIsVisibleOnlyAfterFinalizeAndHoldsTheImage) {
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_prep.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    KioskTestRemove(journal.c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    P15ResolverGuard guard;
+    {
+        KioskFatVolume vol;
+        std::string err;
+        ASSERT_TRUE(vol.OpenImageFile(hdd, true, &err)) << err;
+        uint32_t dir = 0;
+        ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\GAMES\\P15", false, dir, err)) << err;
+        ASSERT_TRUE(vol.AddFile(dir, "GAME.EXE", std::vector<uint8_t>(1500, 0x4D), false, err)) << err;
+        ASSERT_TRUE(vol.PrepareCommit("test:p15", &err)) << err;
+        EXPECT_TRUE(vol.HasPreparedCommit());
+        EXPECT_TRUE(TestFileExists(journal)) << "a prepared commit must stay undoable";
+        // No other write while prepared
+        EXPECT_FALSE(vol.IsWritable());
+        EXPECT_FALSE(vol.AddFile(dir, "MORE.DAT", std::vector<uint8_t>(10, 1), false, err));
+        // The launch path cannot recover, pin or boot the image in between
+        EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd, nullptr, /*wait_for_lock=*/false));
+        EXPECT_FALSE(KioskFileSectorDevice::PinForGuestSession(hdd));
+        ASSERT_TRUE(vol.FinalizeCommit(&err)) << err;
+        EXPECT_FALSE(TestFileExists(journal));
+    }
+    EXPECT_TRUE(P15HasGame(hdd));
+
+    // Close() of a volume with a prepared commit rolls it back
+    const std::vector<uint8_t> before = TestReadWholeFile(hdd);
+    {
+        KioskFatVolume vol;
+        std::string err;
+        ASSERT_TRUE(vol.OpenImageFile(hdd, true, &err)) << err;
+        uint32_t dir = 0;
+        ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\GAMES\\P15B", false, dir, err)) << err;
+        ASSERT_TRUE(vol.PrepareCommit("test:p15b", &err)) << err;
+    }
+    EXPECT_FALSE(TestFileExists(journal));
+    const std::vector<uint8_t> after = TestReadWholeFile(hdd);
+    ASSERT_EQ(before.size(), after.size());
+    EXPECT_TRUE(std::equal(before.begin(), before.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes, after.begin()));
+
+    // AbandonPreparedCommit (owner outcome unknown) leaves the decision to recovery
+    {
+        KioskFatVolume vol;
+        std::string err;
+        ASSERT_TRUE(vol.OpenImageFile(hdd, true, &err)) << err;
+        uint32_t dir = 0;
+        ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\GAMES\\P15C", false, dir, err)) << err;
+        ASSERT_TRUE(vol.PrepareCommit("test:p15c", &err)) << err;
+        vol.AbandonPreparedCommit();
+        EXPECT_FALSE(vol.IsMounted());
+    }
+    EXPECT_TRUE(TestFileExists(journal));
+    P15SetResolver(KioskJournalOwnerState::NOT_COMMITTED);
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    EXPECT_FALSE(TestFileExists(journal));
+    const std::vector<uint8_t> settled = TestReadWholeFile(hdd);
+    EXPECT_TRUE(std::equal(before.begin(), before.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes, settled.begin()));
+    KioskTestRemove(hdd.c_str());
+}
+
+TEST(KioskModeBPublicationTest, MemoryDeviceTwoPhaseCommitAppliesAtFinalize) {
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_mem.img";
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    std::vector<uint8_t> image = TestReadWholeFile(hdd);
+    KioskTestRemove(hdd.c_str());
+    const std::vector<uint8_t> original = image;
+    KioskMemorySectorDevice dev(image, KioskMemorySectorDevice::kWritable);
+    KioskFatVolume vol;
+    std::string err;
+    ASSERT_TRUE(vol.Mount(&dev, &err)) << err;
+    uint32_t dir = 0;
+    ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\MEM", false, dir, err)) << err;
+    // Not durable, so no owner tag: recovery could never settle it
+    EXPECT_FALSE(vol.PrepareCommit("test:mem", &err));
+    EXPECT_FALSE(vol.IsMounted());
+
+    ASSERT_TRUE(vol.Mount(&dev, &err)) << err;
+    ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\MEM", false, dir, err)) << err;
+    ASSERT_TRUE(vol.PrepareCommit("", &err)) << err;
+    EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
+                           image.begin())) << "the default device applies nothing before Finalize";
+    ASSERT_TRUE(vol.FinalizeCommit(&err)) << err;
+    EXPECT_TRUE(vol.PathExists("C:\\MEM"));
+}
+
+TEST(KioskModeBPublicationTest, CrashBetweenPhasesIsSettledByTheOwnerResolver) {
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_crash.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    KioskTestRemove(journal.c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    const std::vector<uint8_t> original = TestReadWholeFile(hdd);
+    P15ResolverGuard guard;
+
+    // Owner did not commit: roll back to the original metadata
+    P15PrepareThenCrash(hdd);
+    ASSERT_TRUE(TestFileExists(journal));
+    std::string seen;
+    P15SetResolver(KioskJournalOwnerState::NOT_COMMITTED, &seen);
+    bool rolled_back = false;
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
+    EXPECT_EQ(seen, "test:p15");
+    EXPECT_TRUE(rolled_back);
+    EXPECT_FALSE(TestFileExists(journal));
+    const std::vector<uint8_t> recovered = TestReadWholeFile(hdd);
+    EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
+                           recovered.begin()));
+    EXPECT_FALSE(P15HasGame(hdd));
+
+    // Owner committed: keep the new contents (roll forward)
+    P15PrepareThenCrash(hdd);
+    ASSERT_TRUE(TestFileExists(journal));
+    P15SetResolver(KioskJournalOwnerState::COMMITTED);
+    rolled_back = true;
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
+    EXPECT_FALSE(rolled_back);
+    EXPECT_FALSE(TestFileExists(journal));
+    EXPECT_TRUE(P15HasGame(hdd));
+    KioskTestRemove(hdd.c_str());
+}
+
+TEST(KioskModeBPublicationTest, UnknownOwnerKeepsTheJournalAndTheImageOutOfUse) {
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_unknown.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    KioskTestRemove(journal.c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    P15ResolverGuard guard;
+
+    P15PrepareThenCrash(hdd);
+    ASSERT_TRUE(TestFileExists(journal));
+    // No resolver, then one that cannot tell: never guess, never boot
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1) P15SetResolver(KioskJournalOwnerState::UNKNOWN);
+        EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+        EXPECT_TRUE(TestFileExists(journal));
+        EXPECT_FALSE(KioskFileSectorDevice::PinForGuestSession(hdd));
+        KioskFatVolume vol;
+        EXPECT_FALSE(vol.OpenImageFile(hdd, true));
+    }
+    // Once the owner can answer, the image is usable again
+    P15SetResolver(KioskJournalOwnerState::COMMITTED);
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    EXPECT_TRUE(P15HasGame(hdd));
+    ASSERT_TRUE(KioskFileSectorDevice::PinForGuestSession(hdd));
+    KioskFileSectorDevice::ReleaseGuestSessionPin();
+    KioskTestRemove(hdd.c_str());
+}
+
+TEST(KioskModeBPublicationTest, UntaggedV4JournalFromTheLastBuildStillRollsBack) {
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_v4.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    KioskTestRemove(journal.c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    const std::vector<uint8_t> original = TestReadWholeFile(hdd);
+    FatFaultInjectionGuard guard;
+
+    // A power cut mid-commit leaves an untagged v5 journal; rewrite it as the v4 layout
+    KioskFileSectorDevice::SetCommitFaultInjection(2);
+    EXPECT_FALSE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
+    std::vector<uint8_t> j = TestReadWholeFile(journal);
+    ASSERT_GT(j.size(), 34u + 12u);
+    ASSERT_EQ(0, std::memcmp(j.data(), "KSKJRNL5", 8));
+    ASSERT_EQ(0, j[32]); // tag_len == 0
+    ASSERT_EQ(0, j[33]);
+    j.erase(j.begin() + 32, j.begin() + 34);
+    j.resize(j.size() - 12); // Old CRC + end magic
+    std::memcpy(j.data(), "KSKJRNL4", 8);
+    const uint32_t crc = static_cast<uint32_t>(crc32(0L, j.data(), static_cast<uInt>(j.size())));
+    for (int b = 0; b < 4; ++b) j.push_back(static_cast<uint8_t>((crc >> (8 * b)) & 0xFFU));
+    const char end4[8] = {'K', 'S', 'K', 'J', 'E', 'N', 'D', '4'};
+    j.insert(j.end(), end4, end4 + 8);
+    {
+        KioskTestOfstream out(journal.c_str(), std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(j.data()), static_cast<std::streamsize>(j.size()));
+    }
+
+    bool rolled_back = false;
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd, &rolled_back));
+    EXPECT_TRUE(rolled_back);
+    EXPECT_FALSE(TestFileExists(journal));
+    EXPECT_FALSE(TestFileExists(journal + ".bad")) << "a v4 journal is still a valid undo log";
+    const std::vector<uint8_t> recovered = TestReadWholeFile(hdd);
+    EXPECT_TRUE(std::equal(original.begin(), original.begin() + kSynthFat16RootOffset + kSynthFat16RootBytes,
+                           recovered.begin()));
+    KioskTestRemove(hdd.c_str());
+}
+
+TEST(KioskModeBPublicationTest, CatalogResolverAnswersFromCatalogDbOnly) {
+    KioskTestDbFile f("p15_resolver");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_FALSE(db.IsFallbackInMemory());
+    MachineRecord m;
+    m.id = "mach-p15-res";
+    m.display_name = "Res";
+    m.archetype_id = KioskArchetypes::DX2_486;
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
+    ASSERT_TRUE(db.InsertMachine(m));
+    CatalogItemRecord item;
+    item.id = "item-p15-res";
+    item.title = "Resolver";
+    item.machine_id = m.id;
+    item.item_type = "GAME";
+    item.source_origin = "MANUAL";
+    item.guest_working_dir = "C:\\RES";
+    item.guest_executable = "RES.EXE";
+    ASSERT_TRUE(db.InsertCatalogItem(item));
+
+    EXPECT_EQ(KioskCatalogJournalOwnerTag("item-p15-res"), "catalog_item:item-p15-res");
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-p15-res")),
+              KioskJournalOwnerState::COMMITTED);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-never-published")),
+              KioskJournalOwnerState::NOT_COMMITTED);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, "other:item-p15-res"), KioskJournalOwnerState::UNKNOWN);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, "catalog_item:"), KioskJournalOwnerState::UNKNOWN);
+
+    // A temporary in-memory catalog cannot know what catalog.db holds
+    ASSERT_TRUE(db.Open("/invalid_nonexistent_root_dir_9999/catalog.db"));
+    ASSERT_TRUE(db.IsFallbackInMemory());
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-never-published")),
+              KioskJournalOwnerState::UNKNOWN);
+    db.Close();
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-p15-res")),
+              KioskJournalOwnerState::UNKNOWN);
+}
+
+TEST(KioskModeBPublicationTest, FailedCommitPointAfterPublishIsRolledForward) {
+    P15ModeBFixture fx("finalize_fault");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(fx.Setup(db));
+    P15ResolverGuard guard;
+
+    // The FAT commit point fails after the catalog committed: the import is published
+    KioskFileSectorDevice::SetCommitInvalidateFault(true);
+    IngestResult res = ArchiveImporter::ImportArchive(db, fx.Options());
+    ASSERT_TRUE(res.success) << res.error_message;
+    CatalogItemRecord published;
+    ASSERT_TRUE(db.GetItem(res.catalog_item_id, published));
+    ASSERT_TRUE(KioskFileSectorDevice::HasPendingJournal(fx.hdd));
+    EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(fx.hdd)) << "no resolver: must not guess";
+
+    // With the catalog resolver (as KioskManager registers it) recovery keeps the files
+    KioskFileSectorDevice::SetJournalOwnerResolver([&db](const std::string& tag) {
+        return KioskCatalogJournalOwnerState(db, tag);
+    });
+    bool rolled_back = true;
+    ASSERT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(fx.hdd, &rolled_back));
+    EXPECT_FALSE(rolled_back);
+    FatReadOnlyVfs vfs;
+    ASSERT_TRUE(vfs.OpenImageFile(fx.hdd));
+    FatDirEntry ent;
+    EXPECT_TRUE(vfs.FindPath(res.deployed_path + "\\SIERRA.EXE", ent));
+    EXPECT_EQ(published.guest_working_dir.compare(0, res.deployed_path.size(), res.deployed_path), 0);
+}
+
+namespace {
+// Writes `size` bytes of zeros (by extending the file) with the given bytes patched in
+bool P15WriteSparseFile(const std::string& path, uint64_t size,
+                        const std::vector<std::pair<uint64_t, uint8_t>>& marks) {
+    std::FILE* f = KioskHost::OpenFile(path, "wb");
+    if (!f) return false;
+    bool ok = true;
+    std::vector<std::pair<uint64_t, uint8_t>> all(marks);
+    if (size > 0) all.push_back(std::make_pair(size - 1U, static_cast<uint8_t>(0)));
+    for (size_t i = 0; i < all.size() && ok; ++i) {
+#if defined(_WIN32)
+        ok = _fseeki64(f, static_cast<__int64>(all[i].first), SEEK_SET) == 0;
+#else
+        ok = fseeko(f, static_cast<off_t>(all[i].first), SEEK_SET) == 0;
+#endif
+        ok = ok && std::fputc(all[i].second, f) != EOF;
+    }
+    // The trailing zero was written last, so marks at size - 1 are rewritten here
+    for (size_t i = 0; i < marks.size() && ok; ++i) {
+        if (marks[i].first != size - 1U) continue;
+#if defined(_WIN32)
+        ok = _fseeki64(f, static_cast<__int64>(marks[i].first), SEEK_SET) == 0;
+#else
+        ok = fseeko(f, static_cast<off_t>(marks[i].first), SEEK_SET) == 0;
+#endif
+        ok = ok && std::fputc(marks[i].second, f) != EOF;
+    }
+    return std::fclose(f) == 0 && ok;
+}
+
+// An empty FAT16 partition with 16 sectors (8 KB) per cluster: room for files over 256 MB
+bool P15WriteLargeFat16Image(const std::string& path, uint32_t part_secs) {
+    const uint32_t part_lba = 63;
+    const uint32_t spc = 16, reserved = 1, root_secs = 32;
+    const uint32_t clusters_est = (part_secs - reserved - root_secs) / spc;
+    const uint32_t fat_secs = ((clusters_est + 2U) * 2U + 511U) / 512U;
+    std::vector<uint8_t> head(static_cast<size_t>(part_lba + reserved + 2U * fat_secs + root_secs) * 512U, 0);
+    head[510] = 0x55; head[511] = 0xAA;
+    uint8_t* p0 = head.data() + 0x1BE;
+    p0[0] = 0x80; p0[4] = 0x06;
+    TestWriteLe32(p0 + 8, part_lba);
+    TestWriteLe32(p0 + 12, part_secs);
+    uint8_t* vbr = head.data() + static_cast<size_t>(part_lba) * 512U;
+    vbr[0] = 0xEB; vbr[1] = 0x3C; vbr[2] = 0x90;
+    TestWriteLe16(vbr + 11, 512);
+    vbr[13] = static_cast<uint8_t>(spc);
+    TestWriteLe16(vbr + 14, static_cast<uint16_t>(reserved));
+    vbr[16] = 2;
+    TestWriteLe16(vbr + 17, static_cast<uint16_t>(root_secs * 16U));
+    TestWriteLe16(vbr + 19, 0);
+    vbr[21] = 0xF8;
+    TestWriteLe16(vbr + 22, static_cast<uint16_t>(fat_secs));
+    TestWriteLe32(vbr + 32, part_secs);
+    vbr[510] = 0x55; vbr[511] = 0xAA;
+    for (uint32_t fat = 0; fat < 2; ++fat) {
+        uint8_t* f = head.data() + static_cast<size_t>(part_lba + reserved + fat * fat_secs) * 512U;
+        TestWriteLe16(f, 0xFFF8);
+        TestWriteLe16(f + 2, 0xFFFF);
+    }
+    if (!kiosk_import::WriteBytesToFile(path, head.data(), head.size())) return false;
+    std::FILE* f = KioskHost::OpenFile(path, "rb+");
+    if (!f) return false;
+    const uint64_t total = static_cast<uint64_t>(part_lba + part_secs) * 512U;
+#if defined(_WIN32)
+    bool ok = _fseeki64(f, static_cast<__int64>(total - 1U), SEEK_SET) == 0;
+#else
+    bool ok = fseeko(f, static_cast<off_t>(total - 1U), SEEK_SET) == 0;
+#endif
+    ok = ok && std::fputc(0, f) != EOF;
+    return std::fclose(f) == 0 && ok;
+}
+} // namespace
+
+TEST(KioskModeBPublicationTest, AddFileFromHostStreamsExactContents) {
+    const std::string base = KioskHost::GetSessionDispatchImagePath() + ".p15_stream";
+    const std::string hdd = base + ".img";
+    const std::string dir = base + "_src_J\xC3\xB6ns"; // UTF-8 host path
+    struct Cleanup {
+        std::string hdd, dir;
+        ~Cleanup() {
+            KioskTestRemove(hdd.c_str());
+            KioskTestRemove(KioskFileSectorDevice::JournalPathFor(hdd).c_str());
+            kiosk_import::RemoveTreeRecursive(dir);
+        }
+    } cleanup{hdd, dir};
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd)); // 1 sector per cluster
+    ASSERT_TRUE(kiosk_import::MakeDirRecursive(dir));
+
+    std::vector<uint8_t> data(512U * 7U + 123U);
+    for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>((i * 31U + 7U) & 0xFFU);
+    const std::string odd = kiosk_import::JoinPath(dir, "ODD.DAT");
+    const std::string empty = kiosk_import::JoinPath(dir, "EMPTY.DAT");
+    ASSERT_TRUE(kiosk_import::WriteBytesToFile(odd, data.data(), data.size()));
+    ASSERT_TRUE(kiosk_import::WriteBytesToFile(empty, nullptr, 0));
+
+    const uint64_t free_before = P15FreeBytes(hdd);
+    {
+        KioskFatVolume vol;
+        std::string err;
+        ASSERT_TRUE(vol.OpenImageFile(hdd, true, &err)) << err;
+        uint32_t d = 0;
+        ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\STREAM", false, d, err)) << err;
+        ASSERT_TRUE(vol.AddFileFromHost(d, "ODD.DAT", odd, false, err)) << err;
+        ASSERT_TRUE(vol.AddFileFromHost(d, "EMPTY.DAT", empty, false, err)) << err;
+        EXPECT_FALSE(vol.AddFileFromHost(d, "GONE.DAT", kiosk_import::JoinPath(dir, "GONE.DAT"), false, err));
+        EXPECT_FALSE(err.empty());
+        EXPECT_FALSE(vol.AddFileFromHost(d, "ODD.DAT", odd, false, err)) << "an existing name is refused";
+        ASSERT_TRUE(vol.Commit(&err)) << err;
+    }
+    FatReadOnlyVfs vfs;
+    ASSERT_TRUE(vfs.OpenImageFile(hdd));
+    FatDirEntry e;
+    ASSERT_TRUE(vfs.FindPath("C:\\STREAM\\ODD.DAT", e));
+    EXPECT_EQ(e.file_size, data.size());
+    std::vector<uint8_t> back;
+    ASSERT_TRUE(vfs.ReadFile(e, back));
+    EXPECT_TRUE(back == data);
+    ASSERT_TRUE(vfs.FindPath("C:\\STREAM\\EMPTY.DAT", e));
+    EXPECT_EQ(e.file_size, 0u);
+    EXPECT_EQ(e.first_cluster, 0u);
+    EXPECT_FALSE(vfs.FindPath("C:\\STREAM\\GONE.DAT", e));
+    vfs.Close();
+    // The directory cluster and 8 data clusters; the refused files took nothing
+    EXPECT_EQ(free_before - P15FreeBytes(hdd), 9U * 512U);
+}
+
+TEST(KioskModeBPublicationTest, InjectionStreamsFilesLargerThan256MB) {
+    const std::string base = KioskHost::GetSessionDispatchImagePath() + ".p15_big";
+    const std::string hdd = base + ".img";
+    const std::string dir = base + "_src";
+    struct Cleanup {
+        std::string hdd, dir;
+        ~Cleanup() {
+            KioskTestRemove(hdd.c_str());
+            KioskTestRemove(KioskFileSectorDevice::JournalPathFor(hdd).c_str());
+            kiosk_import::RemoveTreeRecursive(dir);
+        }
+    } cleanup{hdd, dir};
+    ASSERT_TRUE(P15WriteLargeFat16Image(hdd, 640000U)); // ~327 MB of 8 KB clusters
+    ASSERT_TRUE(kiosk_import::MakeDirRecursive(kiosk_import::JoinPath(dir, "DATA")));
+    const uint64_t big_size = 256ULL * 1024ULL * 1024ULL + 3007ULL; // Over the old whole-file cap
+    std::vector<std::pair<uint64_t, uint8_t>> marks;
+    marks.push_back(std::make_pair(0ULL, static_cast<uint8_t>('B')));
+    marks.push_back(std::make_pair(8191ULL, static_cast<uint8_t>(0x11)));        // Last byte of cluster 1
+    marks.push_back(std::make_pair(8192ULL, static_cast<uint8_t>(0x22)));        // First byte of cluster 2
+    marks.push_back(std::make_pair(200000000ULL, static_cast<uint8_t>(0x33)));
+    marks.push_back(std::make_pair(big_size - 1ULL, static_cast<uint8_t>(0x44)));
+    ASSERT_TRUE(P15WriteSparseFile(kiosk_import::JoinPath(kiosk_import::JoinPath(dir, "DATA"), "BIG.DAT"), big_size, marks));
+    const std::vector<uint8_t> exe(64, 0x90);
+    ASSERT_TRUE(kiosk_import::WriteBytesToFile(kiosk_import::JoinPath(dir, "GAME.EXE"), exe.data(), exe.size()));
+
+    {
+        KioskFatVolume vol;
+        std::string err;
+        ASSERT_TRUE(vol.OpenImageFile(hdd, true, &err)) << err;
+        ASSERT_TRUE(ArchiveImporter::StageDirectoryIntoFatVolume(vol, dir, "C:\\GAMES\\BIG", false, err)) << err;
+        ASSERT_TRUE(vol.Commit(&err)) << err;
+    }
+    FatReadOnlyVfs vfs;
+    ASSERT_TRUE(vfs.OpenImageFile(hdd));
+    FatDirEntry e;
+    ASSERT_TRUE(vfs.FindPath("C:\\GAMES\\BIG\\GAME.EXE", e));
+    ASSERT_TRUE(vfs.FindPath("C:\\GAMES\\BIG\\DATA\\BIG.DAT", e));
+    EXPECT_EQ(e.file_size, big_size);
+    std::vector<uint8_t> back;
+    ASSERT_TRUE(vfs.ReadFile(e, back, static_cast<size_t>(big_size)));
+    ASSERT_EQ(back.size(), big_size);
+    for (size_t i = 0; i < marks.size(); ++i) {
+        EXPECT_EQ(back[static_cast<size_t>(marks[i].first)], marks[i].second) << "offset " << marks[i].first;
+    }
+    EXPECT_EQ(back[100], 0);
+    EXPECT_EQ(back[static_cast<size_t>(big_size - 2ULL)], 0);
+}
+
 #endif // defined(C_DEBUG) && defined(C_KIOSK)

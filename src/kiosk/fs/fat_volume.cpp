@@ -37,10 +37,13 @@ namespace {
 const uint32_t kSector = 512U;
 const size_t kMaxFatCacheSectors = 16384U; // 8 MB of clean FAT sectors
 const uint32_t kMaxChainClusters = 1U << 22;
-const char kJournalMagic[8] = {'K', 'S', 'K', 'J', 'R', 'N', 'L', '4'};
+const char kJournalMagic[8] = {'K', 'S', 'K', 'J', 'R', 'N', 'L', '5'};
+const char kJournalMagicV4[8] = {'K', 'S', 'K', 'J', 'R', 'N', 'L', '4'}; // Untagged; still recovered
 const char kJournalMagicPrefix[7] = {'K', 'S', 'K', 'J', 'R', 'N', 'L'}; // Any version
-const char kJournalEndMagic[8] = {'K', 'S', 'K', 'J', 'E', 'N', 'D', '4'};
-const size_t kJournalHeaderSize = 8U + 8U + 8U + 4U + 4U;
+const char kJournalEndMagic[8] = {'K', 'S', 'K', 'J', 'E', 'N', 'D', '5'};
+const char kJournalEndMagicV4[8] = {'K', 'S', 'K', 'J', 'E', 'N', 'D', '4'};
+const size_t kJournalHeaderSize = 8U + 8U + 8U + 4U + 4U; // v4; v5 adds u16 tag_len + tag
+const size_t kMaxJournalTagBytes = 256U;
 const size_t kJournalEntrySize = 8U + 2U * kSector; // lba | original | new
 const size_t kJournalTrailerSize = 4U + 8U;
 const uint64_t kMaxJournalBytes = 1ULL << 30;
@@ -50,6 +53,18 @@ std::atomic<bool> g_commit_fault_power_cut(true);
 std::atomic<bool> g_commit_fault_invalidate(false);
 std::atomic<int> g_rollback_fault_after(-1);
 std::atomic<bool> g_dir_sync_fault(false);
+
+std::mutex g_owner_resolver_mutex;
+std::function<KioskJournalOwnerState(const std::string&)> g_owner_resolver;
+
+KioskJournalOwnerState ResolveJournalOwner(const std::string& tag) {
+    std::function<KioskJournalOwnerState(const std::string&)> resolver;
+    {
+        std::lock_guard<std::mutex> guard(g_owner_resolver_mutex);
+        resolver = g_owner_resolver;
+    }
+    return resolver ? resolver(tag) : KioskJournalOwnerState::UNKNOWN;
+}
 
 uint16_t ReadLe16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
@@ -571,9 +586,11 @@ void QuarantineJournalFile(const std::string& jpath, const char* reason) {
     LOG_MSG("KIOSK: FAT journal %s not applied (%s); moved to .bad", jpath.c_str(), reason);
 }
 
-// Journal v4 layout:
-//   "KSKJRNL4" | u64 image_bytes | u64 anchor_lba | u32 crc32(anchor sector) | u32 count
-//   | count x { u64 lba | 512 original | 512 new } | u32 crc32(everything before) | "KSKJEND4"
+// Journal v5 layout:
+//   "KSKJRNL5" | u64 image_bytes | u64 anchor_lba | u32 crc32(anchor sector) | u32 count
+//   | u16 tag_len | tag (UTF-8 owner tag, may be empty)
+//   | count x { u64 lba | 512 original | 512 new } | u32 crc32(everything before) | "KSKJEND5"
+// v4 ("KSKJRNL4" ... "KSKJEND4") is the same without tag_len/tag and is still recovered.
 // Identity: exact image size + CRC of an anchor sector the commit never writes (normally the
 // MBR/boot sector at LBA 0). Per sector, recovery requires every byte to equal either the
 // original or the new byte at that position: true for untouched, fully written and torn
@@ -615,24 +632,35 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
         return false;
     }
 
-    if (journal.size() >= 8 && std::memcmp(journal.data(), kJournalMagicPrefix, 7) == 0 &&
-        std::memcmp(journal.data(), kJournalMagic, 8) != 0) {
+    const bool is_v5 = journal.size() >= 8 && std::memcmp(journal.data(), kJournalMagic, 8) == 0;
+    const bool is_v4 = journal.size() >= 8 && std::memcmp(journal.data(), kJournalMagicV4, 8) == 0;
+    if (journal.size() >= 8 && std::memcmp(journal.data(), kJournalMagicPrefix, 7) == 0 && !is_v5 && !is_v4) {
         QuarantineJournalFile(jpath, "journal format from an older kiosk build");
         return true;
     }
-    bool valid = journal.size() >= kJournalHeaderSize + kJournalTrailerSize &&
-                 std::memcmp(journal.data(), kJournalMagic, 8) == 0;
+    size_t header_size = kJournalHeaderSize;
+    std::string owner_tag;
+    bool valid = (is_v5 || is_v4) && journal.size() >= kJournalHeaderSize + kJournalTrailerSize;
+    if (valid && is_v5) {
+        valid = journal.size() >= kJournalHeaderSize + 2U + kJournalTrailerSize;
+        if (valid) {
+            const size_t tag_len = ReadLe16(journal.data() + kJournalHeaderSize);
+            header_size = kJournalHeaderSize + 2U + tag_len;
+            valid = tag_len <= kMaxJournalTagBytes && journal.size() >= header_size + kJournalTrailerSize;
+            if (valid) owner_tag.assign(reinterpret_cast<const char*>(journal.data() + kJournalHeaderSize + 2U), tag_len);
+        }
+    }
     uint32_t count = 0;
     if (valid) {
         count = ReadLe32(journal.data() + 28);
-        const size_t body_bytes = journal.size() - kJournalHeaderSize - kJournalTrailerSize;
+        const size_t body_bytes = journal.size() - header_size - kJournalTrailerSize;
         // Overflow-safe: compare count against what the file can actually hold
         valid = body_bytes % kJournalEntrySize == 0 && count == body_bytes / kJournalEntrySize;
     }
     if (valid) {
         const size_t body = journal.size() - kJournalTrailerSize;
         valid = Crc32(journal.data(), body) == ReadLe32(journal.data() + body) &&
-                std::memcmp(journal.data() + body + 4, kJournalEndMagic, 8) == 0;
+                std::memcmp(journal.data() + body + 4, is_v5 ? kJournalEndMagic : kJournalEndMagicV4, 8) == 0;
     }
     if (!valid) {
         // Positively identified as incomplete (crash while writing it) or invalidated at the
@@ -679,12 +707,32 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
         QuarantineJournalFile(jpath, "journal belongs to a different image");
         return true;
     }
+    if (!owner_tag.empty()) {
+        // A two-phase commit whose owner (e.g. a catalog row) decides its fate
+        const KioskJournalOwnerState owner = ResolveJournalOwner(owner_tag);
+        if (owner == KioskJournalOwnerState::UNKNOWN) {
+            std::fclose(img);
+            LOG_MSG("KIOSK: FAT journal %s (%s) kept: cannot tell yet whether its owner committed",
+                    jpath.c_str(), owner_tag.c_str());
+            return false;
+        }
+        if (owner == KioskJournalOwnerState::COMMITTED) {
+            // Roll forward: the image already holds the new contents (fsync'd before the owner
+            // committed), so only the journal goes
+            std::fclose(img);
+            if (!RemoveHostFile(jpath)) QuarantineJournalFile(jpath, "committed and not removable");
+            SyncParentDirectory(jpath);
+            LOG_MSG("KIOSK: Completed interrupted FAT commit on %s (%s committed)", image_path.c_str(),
+                    owner_tag.c_str());
+            return true;
+        }
+    }
 
     // Same image: restore every journaled original (torn or fully written alike), but only if
     // each sector is a byte-wise mix of the journaled original and new contents.
     std::vector<uint32_t> to_restore;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint8_t* ent = journal.data() + kJournalHeaderSize + static_cast<size_t>(i) * kJournalEntrySize;
+        const uint8_t* ent = journal.data() + header_size + static_cast<size_t>(i) * kJournalEntrySize;
         const uint64_t lba = ReadLe64(ent);
         if (lba >= img_sectors) {
             std::fclose(img);
@@ -710,7 +758,7 @@ bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, 
 
     bool ok = true;
     for (size_t k = 0; k < to_restore.size() && ok; ++k) {
-        const uint8_t* ent = journal.data() + kJournalHeaderSize + static_cast<size_t>(to_restore[k]) * kJournalEntrySize;
+        const uint8_t* ent = journal.data() + header_size + static_cast<size_t>(to_restore[k]) * kJournalEntrySize;
         ok = SeekHostFile(img, ReadLe64(ent) * kSector) && std::fwrite(ent + 8, 1, kSector, img) == kSector;
     }
     ok = ok && SyncHostFile(img);
@@ -948,6 +996,11 @@ void KioskFileSectorDevice::Close() {
     }
     m_sector_count = 0;
     m_writable = false;
+    // A prepared commit not finalized or aborted keeps its valid journal: the next open
+    // resolves it (rolls back, or forward when its owner committed)
+    m_prepared = false;
+    m_prepared_tag.clear();
+    m_prepared_journal.clear();
 }
 
 void KioskFileSectorDevice::AbandonAfterFailedCommit() {
@@ -969,16 +1022,27 @@ bool KioskFileSectorDevice::WriteSectorsDirect(uint64_t lba, uint32_t count, con
 }
 
 bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
-    if (!m_file || !m_writable || m_failed) return false;
+    return PrepareSectorsAtomically(sectors, std::string()) && FinalizePrepared();
+}
+
+bool KioskFileSectorDevice::PrepareSectorsAtomically(const SectorMap& sectors, const std::string& owner_tag) {
+    if (!m_file || !m_writable || m_failed || m_prepared) return false;
+    if (owner_tag.size() > kMaxJournalTagBytes) return false;
     const std::string jpath = JournalPathFor(m_path);
     if (HostFileExists(jpath)) return false; // Never overwrite an undo log that may still be needed
     // Directly written (previously free) clusters must be durable before metadata points at them
     if (!SyncHostFile(m_file)) return false;
-    if (sectors.empty()) return true;
+    if (sectors.empty()) {
+        m_prepared = true;
+        m_prepared_tag = owner_tag;
+        m_prepared_journal.clear();
+        return true;
+    }
 
     // Cap first, by entry count, so an oversized transaction never reads, allocates or overflows.
+    const size_t header_size = kJournalHeaderSize + 2U + owner_tag.size();
     const size_t max_entries = static_cast<size_t>(
-        (kMaxJournalBytes - kJournalHeaderSize - kJournalTrailerSize) / kJournalEntrySize);
+        (kMaxJournalBytes - header_size - kJournalTrailerSize) / kJournalEntrySize);
     if (sectors.size() > max_entries) {
         LOG_MSG("KIOSK: FAT transaction too large to journal (%u sectors)", static_cast<unsigned>(sectors.size()));
         return false;
@@ -992,12 +1056,15 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
 
     // 1. Undo journal: original and new contents of every sector about to change.
     std::vector<uint8_t> journal;
-    journal.reserve(kJournalHeaderSize + sectors.size() * kJournalEntrySize + kJournalTrailerSize);
+    journal.reserve(header_size + sectors.size() * kJournalEntrySize + kJournalTrailerSize);
     journal.insert(journal.end(), kJournalMagic, kJournalMagic + 8);
     AppendLe64(journal, m_file_bytes); // Exact size, so odd-tail images still recover
     AppendLe64(journal, anchor_lba);
     AppendLe32(journal, Crc32(anchor, kSector));
     AppendLe32(journal, static_cast<uint32_t>(sectors.size()));
+    journal.push_back(static_cast<uint8_t>(owner_tag.size() & 0xFFU));
+    journal.push_back(static_cast<uint8_t>((owner_tag.size() >> 8) & 0xFFU));
+    journal.insert(journal.end(), owner_tag.begin(), owner_tag.end());
     uint8_t original[kSector];
     for (SectorMap::const_iterator it = sectors.begin(); it != sectors.end(); ++it) {
         if (it->second.size() != kSector || !ReadSectors(it->first, 1, original)) return false;
@@ -1021,7 +1088,8 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
         return false;
     }
 
-    // 2. Apply. A crash from here on leaves a complete journal that rolls the image back.
+    // 2. Apply. A crash from here on leaves a complete journal that rolls the image back
+    // (or, for a tagged commit whose owner committed, is discarded by recovery).
     int applied = 0;
     bool ok = true;
     for (SectorMap::const_iterator it = sectors.begin(); it != sectors.end() && ok; ++it) {
@@ -1040,66 +1108,149 @@ bool KioskFileSectorDevice::CommitSectorsAtomically(const SectorMap& sectors) {
         ++applied;
     }
     ok = ok && SyncHostFile(m_file);
+    if (!ok) {
+        std::fflush(m_file);
+        m_failed = true;
+        RestoreJournalAndRollBack(journal);
+        return false;
+    }
+    m_prepared = true;
+    m_prepared_tag = owner_tag;
+    m_prepared_journal.swap(journal);
+    return true;
+}
+
+bool KioskFileSectorDevice::FinalizePrepared() {
+    if (!m_prepared) return false;
+    m_prepared = false;
+    std::vector<uint8_t> journal;
+    journal.swap(m_prepared_journal);
+    const std::string tag = m_prepared_tag;
+    m_prepared_tag.clear();
+    if (journal.empty()) return true; // Nothing was journaled or applied
+    const std::string jpath = JournalPathFor(m_path);
 
     // 3. Commit point: durably invalidate the journal header. Only then is the write
     // acknowledged; removing the (now inert) file afterwards is mere cleanup.
     bool committed = false;
-    if (ok) {
-        if (std::FILE* inval = OpenHostFile(jpath, "rb+")) {
-            const uint8_t zeros[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            const bool header_written = SeekHostFile(inval, 0) &&
-                                        std::fwrite(zeros, 1, sizeof(zeros), inval) == sizeof(zeros);
-            // Test hook: the zeroed header reached the file but its fsync "failed"
-            const bool synced = header_written && !g_commit_fault_invalidate.exchange(false) && SyncHostFile(inval);
-            std::fclose(inval);
-            committed = header_written && synced;
-        }
+    if (std::FILE* inval = OpenHostFile(jpath, "rb+")) {
+        const uint8_t zeros[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        const bool header_written = SeekHostFile(inval, 0) &&
+                                    std::fwrite(zeros, 1, sizeof(zeros), inval) == sizeof(zeros);
+        // Test hook: the zeroed header reached the file but its fsync "failed"
+        const bool synced = header_written && !g_commit_fault_invalidate.exchange(false) && SyncHostFile(inval);
+        std::fclose(inval);
+        committed = header_written && synced;
     }
     if (!committed) {
-        // Not acknowledged. The zeroed header may or may not have reached the disk, so first
-        // make the on-disk journal a valid undo record again (rewrite it whole + fsync); only
-        // then undo the applied sectors. A power cut at any point is then still recoverable.
         std::fflush(m_file);
         m_failed = true;
-        bool journal_restored = false;
-        if (std::FILE* jf2 = OpenHostFile(jpath, "rb+")) {
-            journal_restored = SeekHostFile(jf2, 0) &&
-                               std::fwrite(journal.data(), 1, journal.size(), jf2) == journal.size() &&
-                               SyncHostFile(jf2);
-            std::fclose(jf2);
-        }
-        if (!journal_restored) {
-            // Do not touch the image without a trustworthy undo record; leave it for recovery.
-            LOG_MSG("KIOSK: FAT commit on %s failed and its journal could not be restored; image left for recovery",
-                    m_path.c_str());
+        if (!tag.empty()) {
+            // The owner may already have committed, so never roll back here: make the journal a
+            // valid record again and let recovery ask the resolver. If even that fails, the
+            // zeroed header (if it landed) reads as committed, which the owner wanted.
+            if (std::FILE* jf2 = OpenHostFile(jpath, "rb+")) {
+                const bool restored = SeekHostFile(jf2, 0) &&
+                                      std::fwrite(journal.data(), 1, journal.size(), jf2) == journal.size() &&
+                                      SyncHostFile(jf2);
+                std::fclose(jf2);
+                if (!restored) LOG_MSG("KIOSK: FAT journal %s could not be restored after a failed commit point", jpath.c_str());
+            }
+            LOG_MSG("KIOSK: FAT commit point on %s failed; %s will be resolved at the next open",
+                    m_path.c_str(), tag.c_str());
             return false;
         }
-        bool rolled_back = true;
-        int rollback_writes = 0;
-        for (size_t i = 0; i < sectors.size() && rolled_back; ++i) {
-            const int cut = g_rollback_fault_after.load();
-            if (cut >= 0 && rollback_writes >= cut) {
-                g_rollback_fault_after.store(-1);
-                return false; // Simulated power cut mid-rollback: the restored journal remains
-            }
-            const uint8_t* ent = journal.data() + kJournalHeaderSize + i * kJournalEntrySize;
-            // Bypass the m_failed guard: this is the rollback itself
-            rolled_back = SeekHostFile(m_file, ReadLe64(ent) * kSector) && std::fwrite(ent + 8, 1, kSector, m_file) == kSector;
-            ++rollback_writes;
-        }
-        rolled_back = rolled_back && SyncHostFile(m_file);
-        if (rolled_back) {
-            RemoveHostFile(jpath);
-            SyncParentDirectory(jpath);
-        } else {
-            LOG_MSG("KIOSK: FAT commit on %s failed; rollback pending at next open (journal kept)", m_path.c_str());
-        }
+        // Not acknowledged: undo it now (or at the next open)
+        RestoreJournalAndRollBack(journal);
         return false;
     }
     if (!RemoveHostFile(jpath)) {
         LOG_MSG("KIOSK: Committed, but could not remove invalidated FAT journal %s (harmless)", jpath.c_str());
     }
     SyncParentDirectory(jpath);
+    return true;
+}
+
+bool KioskFileSectorDevice::AbortPrepared() {
+    if (!m_prepared) return true;
+    m_prepared = false;
+    m_prepared_tag.clear();
+    std::vector<uint8_t> journal;
+    journal.swap(m_prepared_journal);
+    m_failed = true; // The volume's view no longer matches the image either way
+    if (journal.empty()) return true;
+    return RestoreJournalAndRollBack(journal);
+}
+
+bool KioskFileSectorDevice::RestoreJournalAndRollBack(const std::vector<uint8_t>& journal) {
+    // First make the on-disk journal a valid undo record again (the zeroed header may or may
+    // not have reached the disk): rewrite it whole + fsync. Only then undo the applied
+    // sectors. A power cut at any point is then still recoverable.
+    const std::string jpath = JournalPathFor(m_path);
+    bool journal_restored = false;
+    if (std::FILE* jf2 = OpenHostFile(jpath, "rb+")) {
+        journal_restored = SeekHostFile(jf2, 0) &&
+                           std::fwrite(journal.data(), 1, journal.size(), jf2) == journal.size() &&
+                           SyncHostFile(jf2);
+        std::fclose(jf2);
+    }
+    if (!journal_restored) {
+        // Do not touch the image without a trustworthy undo record; leave it for recovery.
+        LOG_MSG("KIOSK: FAT commit on %s failed and its journal could not be restored; image left for recovery",
+                m_path.c_str());
+        return false;
+    }
+    const size_t tag_len = ReadLe16(journal.data() + kJournalHeaderSize);
+    const size_t header_size = kJournalHeaderSize + 2U + tag_len;
+    const uint32_t count = ReadLe32(journal.data() + 28);
+    bool rolled_back = true;
+    int rollback_writes = 0;
+    for (size_t i = 0; i < count && rolled_back; ++i) {
+        const int cut = g_rollback_fault_after.load();
+        if (cut >= 0 && rollback_writes >= cut) {
+            g_rollback_fault_after.store(-1);
+            return false; // Simulated power cut mid-rollback: the restored journal remains
+        }
+        const uint8_t* ent = journal.data() + header_size + i * kJournalEntrySize;
+        // Bypass the m_failed guard: this is the rollback itself
+        rolled_back = SeekHostFile(m_file, ReadLe64(ent) * kSector) && std::fwrite(ent + 8, 1, kSector, m_file) == kSector;
+        ++rollback_writes;
+    }
+    rolled_back = rolled_back && SyncHostFile(m_file);
+    if (rolled_back) {
+        RemoveHostFile(jpath);
+        SyncParentDirectory(jpath);
+    } else {
+        LOG_MSG("KIOSK: FAT commit on %s failed; rollback pending at next open (journal kept)", m_path.c_str());
+    }
+    return rolled_back;
+}
+
+void KioskFileSectorDevice::SetJournalOwnerResolver(std::function<KioskJournalOwnerState(const std::string&)> resolver) {
+    std::lock_guard<std::mutex> guard(g_owner_resolver_mutex);
+    g_owner_resolver = std::move(resolver);
+}
+
+// Default two-phase commit: keep the sectors and apply them at Finalize. Not durable, so an
+// owner tag (whose outcome recovery would have to settle) is refused.
+bool KioskSectorDevice::PrepareSectorsAtomically(const SectorMap& sectors, const std::string& owner_tag) {
+    if (m_default_has_prepared || !IsWritable() || !owner_tag.empty()) return false;
+    m_default_prepared = sectors;
+    m_default_has_prepared = true;
+    return true;
+}
+
+bool KioskSectorDevice::FinalizePrepared() {
+    if (!m_default_has_prepared) return false;
+    SectorMap sectors;
+    sectors.swap(m_default_prepared);
+    m_default_has_prepared = false;
+    return CommitSectorsAtomically(sectors);
+}
+
+bool KioskSectorDevice::AbortPrepared() {
+    m_default_prepared.clear();
+    m_default_has_prepared = false;
     return true;
 }
 
@@ -1324,6 +1475,7 @@ bool KioskFatVolume::OpenImageDisk(imageDisk* non_owning_disk, std::string* out_
 }
 
 void KioskFatVolume::Close() {
+    if (m_commit_prepared) AbortPreparedCommit();
     DiscardChanges();
     m_mounted = false;
     m_writable = false;
@@ -2073,10 +2225,14 @@ bool KioskFatVolume::EnsureDirectoryPath(const std::string& guest_path, bool all
     return true;
 }
 
-bool KioskFatVolume::AddFile(uint32_t parent_dir, const std::string& name, const std::vector<uint8_t>& data,
-                             bool allow_lfn, std::string& out_error) {
+bool KioskFatVolume::AddFileFromReader(uint32_t parent_dir, const std::string& name, uint64_t size,
+                                       const ChunkReader& read_chunk, bool allow_lfn, std::string& out_error) {
     if (!IsWritable()) {
         out_error = "Volume is not writable";
+        return false;
+    }
+    if (size > 0xFFFFFFFFULL) {
+        out_error = "File is too large for a FAT volume (4 GB or more): " + name;
         return false;
     }
     FatDirEntry existing;
@@ -2086,17 +2242,28 @@ bool KioskFatVolume::AddFile(uint32_t parent_dir, const std::string& name, const
         return false;
     }
     const size_t cluster_bytes = static_cast<size_t>(m_sectors_per_cluster) * kSector;
-    const uint32_t needed = static_cast<uint32_t>((data.size() + cluster_bytes - 1U) / cluster_bytes);
+    const uint32_t needed = static_cast<uint32_t>((size + cluster_bytes - 1U) / cluster_bytes);
+    if (needed > kMaxChainClusters) {
+        out_error = "File needs more clusters than the kiosk writes in one chain (" +
+                    std::to_string(kMaxChainClusters) + "): " + name;
+        return false;
+    }
     std::vector<uint32_t> chain;
     if (!AllocateChain(needed, chain)) {
         out_error = "Insufficient free clusters while writing " + name;
         return false;
     }
+    // One cluster in memory at a time: new data goes straight into clusters that were free
     std::vector<uint8_t> buf(cluster_bytes, 0);
     for (size_t i = 0; i < chain.size(); ++i) {
         std::fill(buf.begin(), buf.end(), 0);
-        const size_t off = i * cluster_bytes;
-        std::memcpy(buf.data(), data.data() + off, (std::min)(cluster_bytes, data.size() - off));
+        const uint64_t off = static_cast<uint64_t>(i) * cluster_bytes;
+        const size_t len = static_cast<size_t>((std::min)(static_cast<uint64_t>(cluster_bytes), size - off));
+        if (!read_chunk(buf.data(), off, len)) {
+            FreeChain(chain);
+            out_error = "Failed to read the source of " + name + " (it may have changed while being copied)";
+            return false;
+        }
         if (!WriteClusterData(chain[i], buf.data())) {
             FreeChain(chain);
             out_error = "Disk write error while writing " + name;
@@ -2104,11 +2271,57 @@ bool KioskFatVolume::AddFile(uint32_t parent_dir, const std::string& name, const
         }
     }
     const uint32_t first = chain.empty() ? 0 : chain[0];
-    if (!AddDirectoryEntry(parent_dir, name, 0x20, first, static_cast<uint32_t>(data.size()), allow_lfn, out_error)) {
+    if (!AddDirectoryEntry(parent_dir, name, 0x20, first, static_cast<uint32_t>(size), allow_lfn, out_error)) {
         FreeChain(chain);
         return false;
     }
     return true;
+}
+
+bool KioskFatVolume::AddFile(uint32_t parent_dir, const std::string& name, const std::vector<uint8_t>& data,
+                             bool allow_lfn, std::string& out_error) {
+    return AddFileFromReader(parent_dir, name, data.size(),
+                             [&data](uint8_t* out, uint64_t off, size_t len) {
+                                 std::memcpy(out, data.data() + off, len);
+                                 return true;
+                             },
+                             allow_lfn, out_error);
+}
+
+bool KioskFatVolume::AddFileFromHost(uint32_t parent_dir, const std::string& name, const std::string& host_path,
+                                     bool allow_lfn, std::string& out_error) {
+    if (!IsWritable()) {
+        out_error = "Volume is not writable";
+        return false;
+    }
+    std::FILE* src = KioskHost::OpenFile(host_path, "rb"); // UTF-8 path on every host
+    if (!src) {
+        out_error = "Failed to open file for HDD injection: " + host_path;
+        return false;
+    }
+    const int64_t size = HostFileSize(src);
+    bool ok = size >= 0 && SeekHostFile(src, 0);
+    if (ok) {
+        uint64_t pos = 0; // Sequential reads; the reader is called in order
+        ok = AddFileFromReader(parent_dir, name, static_cast<uint64_t>(size),
+                               [src, &pos](uint8_t* out, uint64_t off, size_t len) {
+                                   if (off != pos) return false;
+                                   if (len > 0 && std::fread(out, 1, len, src) != len) return false;
+                                   pos += len;
+                                   return true;
+                               },
+                               allow_lfn, out_error);
+        // A file that grew while being copied would be stored truncated: refuse it
+        if (ok && std::fgetc(src) != EOF) {
+            out_error = "File changed while being copied to the HDD image: " + host_path;
+            ok = false;
+            m_poisoned = true; // Its directory entry is staged; the caller must discard
+        }
+    } else {
+        out_error = "Failed to read file for HDD injection: " + host_path;
+    }
+    std::fclose(src);
+    return ok;
 }
 
 bool KioskFatVolume::WriteFileReplacing(uint32_t parent_dir, const std::string& name,
@@ -2211,19 +2424,51 @@ bool KioskFatVolume::Commit(std::string* out_error) {
         if (out_error) *out_error = "Volume is not writable";
         return false;
     }
+    if (m_dirty.empty() && m_fresh_clusters.empty() && m_freed_clusters.empty() && !m_poisoned) return true;
+    return PrepareCommit(std::string(), out_error) && FinalizeCommit(out_error);
+}
+
+void KioskFatVolume::UnmountAfterFailedCommit() {
+    // The device has rolled back (or left its journal for recovery). The staged state no
+    // longer matches the disk, so this volume must not be used again.
+    m_commit_prepared = false;
+    m_device->AbandonAfterFailedCommit();
+    DiscardChanges();
+    m_mounted = false;
+    m_writable = false;
+}
+
+bool KioskFatVolume::PrepareCommit(const std::string& owner_tag, std::string* out_error) {
+    if (!IsWritable()) {
+        if (out_error) *out_error = "Volume is not writable";
+        return false;
+    }
+    if (m_commit_prepared) {
+        if (out_error) *out_error = "A commit is already prepared on this volume";
+        return false;
+    }
     if (m_poisoned) {
         if (out_error) *out_error = "A FAT update failed earlier in this transaction; discard and retry";
         return false;
     }
-    if (m_dirty.empty() && m_fresh_clusters.empty() && m_freed_clusters.empty()) return true;
-    if (!StageFsInfoUpdate() || !m_device->CommitSectorsAtomically(m_dirty)) {
-        // The device has rolled back (or, on a simulated power cut, left its journal). The
-        // staged state no longer matches the disk, so this volume must not be used again.
+    if (!StageFsInfoUpdate() || !m_device->PrepareSectorsAtomically(m_dirty, owner_tag)) {
         if (out_error) *out_error = "Failed to commit FAT changes to disk image";
-        m_device->AbandonAfterFailedCommit();
-        DiscardChanges();
-        m_mounted = false;
-        m_writable = false;
+        UnmountAfterFailedCommit();
+        return false;
+    }
+    m_commit_prepared = true;
+    return true;
+}
+
+bool KioskFatVolume::FinalizeCommit(std::string* out_error) {
+    if (!m_commit_prepared) {
+        if (out_error) *out_error = "No prepared commit to finalize";
+        return false;
+    }
+    m_commit_prepared = false;
+    if (!m_device->FinalizePrepared()) {
+        if (out_error) *out_error = "Failed to commit FAT changes to disk image";
+        UnmountAfterFailedCommit();
         return false;
     }
     m_dirty.clear();
@@ -2232,6 +2477,20 @@ bool KioskFatVolume::Commit(std::string* out_error) {
     m_freed_clusters.clear();
     m_free_cluster_delta = 0;
     return true;
+}
+
+void KioskFatVolume::AbandonPreparedCommit() {
+    if (!m_commit_prepared) return;
+    LOG_MSG("KIOSK: Prepared FAT commit left for journal recovery (its owner's outcome is unknown)");
+    UnmountAfterFailedCommit(); // Closes the device; its valid journal stays on disk
+}
+
+bool KioskFatVolume::AbortPreparedCommit() {
+    if (!m_commit_prepared) return true;
+    m_commit_prepared = false;
+    const bool rolled_back = m_device->AbortPrepared();
+    UnmountAfterFailedCommit();
+    return rolled_back;
 }
 
 #endif // defined(C_KIOSK)

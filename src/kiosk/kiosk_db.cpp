@@ -312,6 +312,10 @@ KioskDbFallback KioskDatabase::TryOpenInternal(const std::string& path) {
     // (and does not apply to :memory:)
     if (path != ":memory:") {
         ExecuteSqlInternal("PRAGMA journal_mode = WAL;");
+        // Every commit durable before it returns (WAL's NORMAL may lose the last ones on a power
+        // cut). The Mode B import's two-phase commit with the guest disk depends on it: the
+        // disk's FAT commit is finalized only after the catalog commit returns.
+        ExecuteSqlInternal("PRAGMA synchronous = FULL;");
     }
 
     LOG_MSG("KIOSK: Opened SQLite database '%s' (SQLite v%s, schema v%d)", path.c_str(), sqlite3_libversion(), m_schema_version);
@@ -684,6 +688,21 @@ std::vector<MachineRecord> KioskDatabase::GetAllMachines() {
     }
     sqlite3_finalize(stmt);
     return list;
+}
+
+bool KioskDatabase::CatalogItemExists(const std::string& id, bool& out_exists) {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    out_exists = false;
+    if (!m_db || id.empty()) return false;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT 1 FROM catalog_items WHERE id = ?;", -1, &stmt, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+    const int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc == SQLITE_ROW) out_exists = true;
+    return rc == SQLITE_ROW || rc == SQLITE_DONE;
 }
 
 bool KioskDatabase::GetMachine(const std::string& id, MachineRecord& out_machine) {

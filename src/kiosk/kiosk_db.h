@@ -115,6 +115,8 @@ public:
     std::vector<CatalogItemRecord> GetAllCatalogItems();
     std::vector<CatalogItemRecord> GetItemsByType(const std::string& item_type);
     bool GetItem(const std::string& id, CatalogItemRecord& out_item);
+    // Unlike GetItem, tells "no such item" (true, out_exists false) from a failed lookup (false)
+    bool CatalogItemExists(const std::string& id, bool& out_exists);
     std::vector<CatalogItemRecord> GetItemsForMachine(const std::string& machine_id);
     bool GetItemsForMachine(const std::string& machine_id, std::vector<CatalogItemRecord>& out_items);
     bool InsertCatalogItem(const CatalogItemRecord& item);

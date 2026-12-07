@@ -8,6 +8,7 @@
 #include "kiosk_frontend.h"
 #include "kiosk_host.h"
 #include "ingest/usb_bridge.h"
+#include "ingest/archive_importer.h"
 #include "machine/archetypes.h"
 #include "machine/config_synthesizer.h"
 #include "machine/boot_injector.h"
@@ -184,6 +185,15 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
         }
     }
 
+    // 1a. Journal recovery of a Mode B injection interrupted between its catalog commit and its
+    // FAT commit point asks the catalog whether the item was published (roll forward or back)
+    {
+        KioskDatabase* db = &m_ctx.db;
+        KioskFileSectorDevice::SetJournalOwnerResolver([db](const std::string& tag) {
+            return KioskCatalogJournalOwnerState(*db, tag);
+        });
+    }
+
     // 1b. Purge any stale removable USB records from previous sessions and start USB bridge
     m_ctx.db.PurgeStaleRemovableUsbMedia();
     const bool enable_live_usb_poll = (control == nullptr || !control->opt_test);
@@ -313,6 +323,7 @@ void KioskManager::Shutdown() {
         if (m_frontend != nullptr) {
             m_frontend->Shutdown();
         }
+        KioskFileSectorDevice::SetJournalOwnerResolver(nullptr); // Its catalog is closing
         m_ctx.db.Close();
         m_state.store(KioskState::DISABLED); // Deliberate reset: subsystems are gone
         m_kiosk_active.store(false);
