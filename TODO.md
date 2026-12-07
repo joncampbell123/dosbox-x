@@ -477,9 +477,14 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   C5. Verified: Windows 95 SB16.VXD downloads WFM0200A, the mailbox handshake matches (8111 -> 55h, then each
       command byte echoed), and Creative ADPCM playback matches the reference decode (1 kHz test file,
       correlation 0.998 after the mixer's resampling, gain 0.485 = mixer voice volume), also across a save
-      and load. Still to test: recording (no Windows test program yet; st18test covers it on the core),
-      stereo, A-law/mu-law and IMA through the driver, QSound/WFM0001A, a DOS program using the CSP, and a
-      homebrew program loaded through registers 82h/83h. dma.rate for IRQ timing assumes one DMA word per
+      and load. DOS (2026-12-06): src/tools/csp/csptest.c downloads WFM0001A (init, then main) through 01h,
+      writes X[09h] and reads it back through the mailbox, plays 16-bit stereo DMA through the program and
+      reads its VU min/max: all exact. The two-step read needs vector 5 on each host read of register 80h
+      (sblaster.cpp CSP_MailRead; inferred: vector 4 acks with the command byte and leaves the value in
+      E[1FEh], vector 5 sends it). Still to test: recording (no Windows test program yet; st18test covers it
+      on the core), stereo ADPCM, A-law/mu-law and IMA through the driver, QSound, 8-bit DMA (how the CSP
+      sees 8-bit DMA data is a guess: two bytes per word), and a homebrew program loaded through registers
+      82h/83h. dma.rate for IRQ timing assumes one DMA word per
       frame, which is wrong for ADPCM (one word per four mono frames); only short single-cycle transfers use
       it.
 - Save states: after a load during CSP playback (Windows 95), the SB16 halts with "DMA ended when previous IRQ
