@@ -241,9 +241,10 @@ TEST(KioskSchemaTest, LegacyFileIsMigrated) {
     EXPECT_EQ(db.GetCatalogId().size(), 32u); // v2: the catalog got its identity
 }
 
-// v1 (Phase 9 part 12) -> v2 (part 15) adds kiosk_meta with a catalog id and keeps the data
+// v1 (Phase 9 part 12) -> v3 (part 15): kiosk_meta with a catalog id (v2) and the publication
+// receipts (v3); the data is kept. A v2 file keeps its catalog id and gains the receipts.
 TEST(KioskSchemaTest, V1FileGainsACatalogId) {
-    KioskTestDbFile f("v1_to_v2");
+    KioskTestDbFile f("v1_to_v3");
     KioskDatabase& db = KioskDatabase::GetInstance();
     ASSERT_TRUE(db.Open(f.path));
     MachineRecord mach;
@@ -255,13 +256,24 @@ TEST(KioskSchemaTest, V1FileGainsACatalogId) {
     ASSERT_TRUE(db.InsertMachine(mach));
     db.Close();
     // Make it look like a file a v1 build wrote
-    ASSERT_TRUE(KioskTestRawExec(f.path, "DROP TABLE kiosk_meta; PRAGMA user_version = 1;"));
+    ASSERT_TRUE(KioskTestRawExec(f.path, "DROP TABLE kiosk_meta; DROP TABLE kiosk_publications; PRAGMA user_version = 1;"));
     ASSERT_TRUE(db.Open(f.path));
     EXPECT_FALSE(db.IsFallbackInMemory());
     EXPECT_EQ(KioskTestRawUserVersion(f.path), KioskDatabase::kSchemaVersion);
-    EXPECT_EQ(db.GetCatalogId().size(), 32u);
+    const std::string catalog_id = db.GetCatalogId();
+    EXPECT_EQ(catalog_id.size(), 32u);
     MachineRecord loaded;
     EXPECT_TRUE(db.GetMachine("mach-v1", loaded));
+    EXPECT_TRUE(db.RecordPublicationIntent("catalog_item:a|catalog:" + catalog_id));
+    db.Close();
+
+    // A file a v2 build wrote (as the part 15 review build did)
+    ASSERT_TRUE(KioskTestRawExec(f.path, "DROP TABLE kiosk_publications; PRAGMA user_version = 2;"));
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_FALSE(db.IsFallbackInMemory());
+    EXPECT_EQ(KioskTestRawUserVersion(f.path), KioskDatabase::kSchemaVersion);
+    EXPECT_EQ(db.GetCatalogId(), catalog_id);
+    EXPECT_TRUE(db.RecordPublicationIntent("catalog_item:b|catalog:" + catalog_id));
 }
 
 // A file from a newer build is never written to: the kiosk runs on memory instead
@@ -9105,6 +9117,51 @@ TEST(KioskModeBPublicationTest, CrashBetweenPhasesIsSettledByTheOwnerResolver) {
     KioskTestRemove(hdd.c_str());
 }
 
+TEST(KioskModeBPublicationTest, JournalRemovalCountsOnlyOnceItIsDurable) {
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_dirsync.img";
+    const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
+    KioskTestRemove(journal.c_str());
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd));
+    P15ResolverGuard guard;
+    struct DirSyncGuard {
+        ~DirSyncGuard() { KioskSetDirectorySyncFaultInjection(false); }
+    } dir_sync_guard;
+
+    P15PrepareThenCrash(hdd);
+    ASSERT_TRUE(TestFileExists(journal));
+    P15SetResolver(KioskJournalOwnerState::NOT_COMMITTED);
+    // The rollback lands and the journal is removed, but the folder sync fails: a power cut
+    // could bring the journal back, so the recovery is not reported as done
+    KioskSetDirectorySyncFaultInjection(true);
+    EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    EXPECT_FALSE(TestFileExists(journal));
+    EXPECT_FALSE(P15HasGame(hdd));
+    // The next attempt finds the journal gone and retries the sync: still failing, not settled
+    KioskSetDirectorySyncFaultInjection(true);
+    EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    // Once the sync lands it is settled
+    EXPECT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    EXPECT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+
+    // The same holds for an abort in this process: its rollback lands, but a removal whose
+    // folder sync failed is reported, and settled by the next recovery
+    {
+        KioskFatVolume vol;
+        std::string err;
+        ASSERT_TRUE(vol.OpenImageFile(hdd, true, &err)) << err;
+        uint32_t dir = 0;
+        ASSERT_TRUE(vol.EnsureDirectoryPath("C:\\GAMES\\P15D", false, dir, err)) << err;
+        ASSERT_TRUE(vol.PrepareCommit("test:p15d", &err)) << err;
+        KioskSetDirectorySyncFaultInjection(true);
+        EXPECT_FALSE(vol.AbortPreparedCommit());
+    }
+    EXPECT_FALSE(TestFileExists(journal));
+    KioskSetDirectorySyncFaultInjection(true);
+    EXPECT_FALSE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    EXPECT_TRUE(KioskFileSectorDevice::RecoverPendingJournal(hdd));
+    KioskTestRemove(hdd.c_str());
+}
+
 TEST(KioskModeBPublicationTest, UnknownOwnerKeepsTheJournalAndTheImageOutOfUse) {
     const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".p15_unknown.img";
     const std::string journal = KioskFileSectorDevice::JournalPathFor(hdd);
@@ -9208,40 +9265,85 @@ TEST(KioskModeBPublicationTest, CatalogResolverAnswersFromCatalogDbOnly) {
     }
     ASSERT_TRUE(db.Open(f.path));
 
-    const std::string committed = KioskCatalogJournalOwnerTag("item-p15-res", catalog_id);
-    const std::string absent = KioskCatalogJournalOwnerTag("item-never-published", catalog_id);
-    EXPECT_EQ(committed, "catalog_item:item-p15-res|catalog:" + catalog_id);
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::COMMITTED);
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::NOT_COMMITTED);
+    const std::string tag = KioskCatalogJournalOwnerTag("item-p15-res", catalog_id);
+    const std::string later = KioskCatalogJournalOwnerTag("item-p15-later", catalog_id);
+    EXPECT_EQ(tag, "catalog_item:item-p15-res|catalog:" + catalog_id);
     EXPECT_EQ(KioskCatalogJournalOwnerState(db, "other:item-p15-res"), KioskJournalOwnerState::UNKNOWN);
     EXPECT_EQ(KioskCatalogJournalOwnerState(db, "catalog_item:"), KioskJournalOwnerState::UNKNOWN);
     EXPECT_EQ(KioskCatalogJournalOwnerState(db, "catalog_item:item-p15-res"), KioskJournalOwnerState::UNKNOWN);
-    // Another catalog (another -kiosk-db, a new empty catalog.db) did not publish it: its
-    // missing row proves nothing
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-never-published",
-                                                                            "0123456789abcdef0123456789abcdef")),
-              KioskJournalOwnerState::UNKNOWN);
+
+    // The receipt decides. None yet: this catalog never started that import (or is older than it)
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::UNKNOWN);
+    ASSERT_TRUE(db.RecordPublicationIntent(tag));
+    EXPECT_FALSE(db.RecordPublicationIntent(tag)) << "one receipt per journal tag";
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::NOT_COMMITTED);
     // Uncommitted rows are not an answer (e.g. a ROLLBACK that failed left a transaction open)
     {
         KioskDatabase::Transaction tx(db);
         ASSERT_TRUE(tx.IsActive());
-        CatalogItemRecord pending = item;
-        pending.id = "item-never-published";
-        ASSERT_TRUE(db.InsertCatalogItem(pending));
-        EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::UNKNOWN);
-        EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::UNKNOWN);
+        ASSERT_TRUE(db.MarkPublicationPublished(tag));
+        EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::UNKNOWN);
     }
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::NOT_COMMITTED);
-    // Deleting the machine deletes its items: the catalog no longer lists the import, and says so
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::NOT_COMMITTED); // Rolled back
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.MarkPublicationPublished(tag));
+        ASSERT_TRUE(tx.Commit());
+    }
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::COMMITTED);
+    EXPECT_FALSE(db.MarkPublicationPublished(tag)) << "only a pending receipt is published";
+    // The receipt outlives the item and its machine: the import did commit, so its files stay
+    ASSERT_TRUE(db.DeleteCatalogItem(item.id));
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::COMMITTED);
     ASSERT_TRUE(db.DeleteMachine(m.id));
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::NOT_COMMITTED);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::COMMITTED);
+    // Another catalog (another -kiosk-db, a new empty catalog.db) never had the import
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag("item-p15-res",
+                                                                            "0123456789abcdef0123456789abcdef")),
+              KioskJournalOwnerState::UNKNOWN);
+
+    // A backup of this catalog taken before a later import has the same catalog id but no
+    // receipt for it: it must not settle (roll back) that import's journal
+    const std::string backup = f.path + ".backup.db";
+    db.Close(); // Checkpoints the WAL into the file
+    ASSERT_TRUE(kiosk_import::CopyFileStream(f.path, backup));
+    struct BackupCleanup {
+        std::string path;
+        ~BackupCleanup() {
+            const char* suffixes[] = {"", "-wal", "-shm", "-journal"};
+            for (const char* s : suffixes) KioskTestRemove((path + s).c_str());
+        }
+    } backup_cleanup{backup};
+    ASSERT_TRUE(db.Open(f.path));
+    ASSERT_TRUE(db.RecordPublicationIntent(later));
+    {
+        KioskDatabase::Transaction tx(db);
+        ASSERT_TRUE(db.MarkPublicationPublished(later));
+        ASSERT_TRUE(tx.Commit());
+    }
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, later), KioskJournalOwnerState::COMMITTED);
+    db.Close();
+    ASSERT_TRUE(db.Open(backup));
+    EXPECT_EQ(db.GetCatalogId(), catalog_id);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, later), KioskJournalOwnerState::UNKNOWN);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::COMMITTED); // Older import: known
+    db.Close();
+    ASSERT_TRUE(db.Open(f.path));
+    const std::string absent = KioskCatalogJournalOwnerTag("item-never-recorded", catalog_id);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::UNKNOWN);
+    // A receipt is recorded only outside a transaction (it must be durable before the disk
+    // commit is prepared)
+    {
+        KioskDatabase::Transaction tx(db);
+        EXPECT_FALSE(db.RecordPublicationIntent(absent));
+    }
 
     // A temporary in-memory catalog cannot know what catalog.db holds
     ASSERT_TRUE(db.Open("/invalid_nonexistent_root_dir_9999/catalog.db"));
     ASSERT_TRUE(db.IsFallbackInMemory());
     EXPECT_EQ(KioskCatalogJournalOwnerState(db, absent), KioskJournalOwnerState::UNKNOWN);
     db.Close();
-    EXPECT_EQ(KioskCatalogJournalOwnerState(db, committed), KioskJournalOwnerState::UNKNOWN);
+    EXPECT_EQ(KioskCatalogJournalOwnerState(db, tag), KioskJournalOwnerState::UNKNOWN);
 }
 
 TEST(KioskModeBPublicationTest, FailedCommitPointAfterPublishIsRolledForward) {

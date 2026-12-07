@@ -706,22 +706,43 @@ void QuarantineJournalFile(const std::string& jpath, const char* reason) {
     const bool moved = std::rename(jpath.c_str(), bad.c_str()) == 0;
 #endif
     if (!moved) RemoveHostFile(jpath);
+    // A failed sync is tolerated here (unlike RetireJournalFile): a quarantined journal that
+    // came back after a power cut would be found not to match again and set aside again
     SyncParentDirectory(jpath);
     LOG_MSG("KIOSK: FAT journal %s not applied (%s); moved to .bad", jpath.c_str(), reason);
 }
 
-// Removes a journal whose outcome is settled. True only once it is really gone: a journal that
-// stays makes every later commit refuse to start (it never overwrites one).
+// Journals removed while their folder's sync failed: the removal may not survive a power loss.
+// Recovery retries the sync before it treats such a missing journal as settled.
+std::mutex g_unsynced_retire_mutex;
+std::set<std::string> g_unsynced_retires;
+
+bool SyncRetiredJournalDirectory(const std::string& jpath) {
+    if (!SyncParentDirectory(jpath)) {
+        std::lock_guard<std::mutex> guard(g_unsynced_retire_mutex);
+        g_unsynced_retires.insert(jpath);
+        LOG_MSG("KIOSK: Removal of FAT journal %s is not durable yet (folder sync failed); retried at the next open",
+                jpath.c_str());
+        return false;
+    }
+    std::lock_guard<std::mutex> guard(g_unsynced_retire_mutex);
+    g_unsynced_retires.erase(jpath);
+    return true;
+}
+
+// Removes a journal whose outcome is settled. True only once it is gone and its removal is
+// durable: a journal that stays (or comes back after a power loss) makes every later commit
+// refuse to start (it never overwrites one).
 bool RetireJournalFile(const std::string& jpath) {
     if (!RemoveHostFile(jpath) && HostFileExists(jpath)) {
         QuarantineJournalFile(jpath, "settled, but could not be removed");
     }
-    SyncParentDirectory(jpath);
     if (HostFileExists(jpath)) {
+        SyncParentDirectory(jpath);
         LOG_MSG("KIOSK: FAT journal %s is settled but could not be removed; retried at the next open", jpath.c_str());
         return false;
     }
-    return true;
+    return SyncRetiredJournalDirectory(jpath);
 }
 
 // Journal v5 layout:
@@ -760,7 +781,20 @@ JournalReadStatus ReadJournalFile(const std::string& jpath, std::vector<uint8_t>
 bool RecoverOneJournal(const std::string& image_path, const std::string& jpath, bool* out_rolled_back) {
     std::vector<uint8_t> journal;
     const JournalReadStatus rs = ReadJournalFile(jpath, journal);
-    if (rs == JournalReadStatus::MISSING) return true;
+    if (rs == JournalReadStatus::MISSING) {
+        bool unsynced = false;
+        {
+            std::lock_guard<std::mutex> guard(g_unsynced_retire_mutex);
+            unsynced = g_unsynced_retires.count(jpath) != 0;
+        }
+        // A removal this process saw fail to sync is settled only once the folder syncs. Any
+        // other missing journal gets a best-effort sync too, so a removal whose sync failed in
+        // an earlier run is made durable before the image is used; its failure is not fatal
+        // there (folders on read-only media may refuse a directory fsync).
+        if (unsynced) return SyncRetiredJournalDirectory(jpath);
+        SyncParentDirectory(jpath);
+        return true;
+    }
     if (rs == JournalReadStatus::TOO_LARGE) {
         QuarantineJournalFile(jpath, "larger than any journal a commit writes");
         return true;

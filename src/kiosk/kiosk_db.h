@@ -26,7 +26,7 @@ public:
 
     // The schema version this build writes (PRAGMA user_version). Files from before versioning
     // read 0 and are migrated on open; a file newer than this is never written to.
-    static constexpr int kSchemaVersion = 2;
+    static constexpr int kSchemaVersion = 3;
     // How long a statement waits for another connection's lock before failing. It applies to
     // every statement, not only Open: a write blocked by another program (a previous kiosk
     // process, the sqlite3 CLI) waits up to this long, holding this object's mutex, rather than
@@ -119,9 +119,16 @@ public:
     std::vector<CatalogItemRecord> GetAllCatalogItems();
     std::vector<CatalogItemRecord> GetItemsByType(const std::string& item_type);
     bool GetItem(const std::string& id, CatalogItemRecord& out_item);
-    // Unlike GetItem, tells "no such item" (true, out_exists false) from a failed lookup (false).
-    // Committed state only: fails while this connection is inside a transaction.
-    bool CatalogItemExists(const std::string& id, bool& out_exists);
+    // Publication receipts (schema v3, kiosk_publications): the durable record of a Mode B
+    // import's two-phase commit, keyed by its journal owner tag and independent of item and
+    // machine rows. RecordPublicationIntent commits a PENDING receipt on its own, before the
+    // disk commit is prepared; MarkPublicationPublished flips it inside the publishing
+    // transaction. A catalog copy older than the import has no receipt at all.
+    enum class PublicationState { NONE, PENDING, PUBLISHED };
+    bool RecordPublicationIntent(const std::string& tag);
+    bool MarkPublicationPublished(const std::string& tag);
+    // Committed state only: fails (false) inside a transaction, or on any lookup error
+    bool GetPublicationState(const std::string& tag, PublicationState& out_state);
     std::vector<CatalogItemRecord> GetItemsForMachine(const std::string& machine_id);
     bool GetItemsForMachine(const std::string& machine_id, std::vector<CatalogItemRecord>& out_items);
     bool InsertCatalogItem(const CatalogItemRecord& item);
@@ -179,7 +186,6 @@ private:
     int BeginInternal();
     bool EndInternal(int depth, uint64_t epoch, bool commit);
     bool InTransactionInternal() const;
-    bool CommittedRowExists(const char* sql, const std::string& id, bool& out_exists);
     bool TxLostInternal() const; // Inside a level SQLite rolled back, or a poisoned one: writes refused
     void CloseInternal();
     void NotifyChanged(bool config_changed = false) {

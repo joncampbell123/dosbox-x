@@ -638,15 +638,23 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     // and the UI never lists a half-published import. Everything slow (file copies, the HDD
     // injection) is done above, so the database lock is held only for these inserts.
     //
-    // Mode B is a two-phase commit with the guest image: the injection is prepared (journaled
-    // and applied, still undoable) before the transaction and finalized after it commits. If
-    // publication fails it is rolled back only once the catalog confirms the item is absent.
+    // Mode B is a two-phase commit with the guest image. A PENDING publication receipt is
+    // committed first; then the injection is prepared (journaled and applied, still undoable);
+    // the publishing transaction marks the receipt PUBLISHED; then the injection is finalized.
+    // If publication fails it is rolled back only once the catalog confirms it did not commit.
     // A crash in between is settled by journal recovery, which asks the catalog the same
-    // question (KioskCatalogJournalOwnerState). The 2PC relies on catalog.db commits being
-    // durable before FinalizeCommit (PRAGMA synchronous = FULL, set in KioskDatabase::Open).
+    // question (KioskCatalogJournalOwnerState: the receipt decides). The 2PC relies on
+    // catalog.db commits being durable before FinalizeCommit (PRAGMA synchronous = EXTRA, set
+    // in KioskDatabase::Open).
+    const std::string hdd_owner_tag = KioskCatalogJournalOwnerTag(item.id, db.GetCatalogId());
     if (hdd_writer.IsMounted()) {
+        if (!db.RecordPublicationIntent(hdd_owner_tag)) {
+            // Nothing is on the disk yet: the staged injection is discarded with the volume
+            result.error_message = "Could not record the import in catalog.db; nothing was written to the HDD image";
+            return result;
+        }
         std::string prep_err;
-        if (!hdd_writer.PrepareCommit(KioskCatalogJournalOwnerTag(item.id, db.GetCatalogId()), &prep_err)) {
+        if (!hdd_writer.PrepareCommit(hdd_owner_tag, &prep_err)) {
             result.error_message = prep_err.empty() ? "Failed to write the game to the HDD image" : prep_err;
             return result;
         }
@@ -692,6 +700,10 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
                 return false;
             }
         }
+        if (hdd_writer.HasPreparedCommit() && !db.MarkPublicationPublished(hdd_owner_tag)) {
+            result.error_message = "Failed to record the HDD publication in catalog.db";
+            return false;
+        }
         if (!tx.Commit()) {
             result.error_message = "Failed to commit the imported item to catalog.db";
             return false;
@@ -704,8 +716,9 @@ IngestResult ArchiveImporter::ImportArchive(KioskDatabase& db, const IngestOptio
     if (hdd_writer.HasPreparedCommit()) {
         if (!published) {
             // A failed COMMIT may still have reached the file (an I/O error after its commit
-            // point), so roll the disk back only when the catalog confirms the item is absent
-            const KioskJournalOwnerState owner = KioskCatalogJournalOwnerState(db, KioskCatalogJournalOwnerTag(item.id, db.GetCatalogId()));
+            // point), so roll the disk back only when the catalog confirms it did not commit
+            // (its receipt is still PENDING)
+            const KioskJournalOwnerState owner = KioskCatalogJournalOwnerState(db, hdd_owner_tag);
             if (owner == KioskJournalOwnerState::COMMITTED) {
                 LOG_MSG("KIOSK: Import of '%s' reported a failed commit, but catalog.db has it; keeping it",
                         item.title.c_str());
@@ -774,13 +787,18 @@ KioskJournalOwnerState KioskCatalogJournalOwnerState(KioskDatabase& db, const st
     // A temporary in-memory catalog cannot know what catalog.db holds
     if (!db.IsOpen() || db.IsFallbackInMemory()) return KioskJournalOwnerState::UNKNOWN;
     // Only the catalog that published can answer: a different one (another -kiosk-db, a new
-    // empty catalog.db) lacks the row because it never had it, not because the publication
-    // failed. Deleting the item's machine deletes the item too (cascade), which then reads
-    // as not committed, as the catalog says.
+    // empty catalog.db) never had the import
     if (db.GetCatalogId() != catalog_id) return KioskJournalOwnerState::UNKNOWN;
-    bool exists = false;
-    if (!db.CatalogItemExists(item_id, exists)) return KioskJournalOwnerState::UNKNOWN;
-    return exists ? KioskJournalOwnerState::COMMITTED : KioskJournalOwnerState::NOT_COMMITTED;
+    // The receipt decides, not the item row: the item (or its machine) may have been deleted
+    // since, and a copy of this catalog older than the import has no receipt at all. Its
+    // missing row proves nothing, so it must not roll back an import a newer copy lists.
+    KioskDatabase::PublicationState receipt = KioskDatabase::PublicationState::NONE;
+    if (!db.GetPublicationState(owner_tag, receipt)) return KioskJournalOwnerState::UNKNOWN;
+    switch (receipt) {
+        case KioskDatabase::PublicationState::PUBLISHED: return KioskJournalOwnerState::COMMITTED;
+        case KioskDatabase::PublicationState::PENDING: return KioskJournalOwnerState::NOT_COMMITTED;
+        default: return KioskJournalOwnerState::UNKNOWN;
+    }
 }
 
 std::string ArchiveImporter::GetOrCreateContainerMachine(
