@@ -435,6 +435,7 @@ struct SB_INFO {
 	bool vibra;
 	bool tandy; /* sbtype=sb16tandy: the Sound Blaster 16 made for Tandy, with its configuration register at base+404h */
 	bool awe32;
+	bool awe64;     /* sbtype=awe64: AWE32 emulation (awe32 is set too) with the AWE64's DSP version and PnP data */
 	bool emit_blaster_var;
 	bool sbpro_stereo_bit_strict_mode; /* if set, stereo bit in mixer can only be set if emulating a Pro. if clear, SB16 can too */
 	bool sample_rate_limits; /* real SB hardware has limits on the sample rate */
@@ -2454,7 +2455,11 @@ is responsible for some failures such as [https://github.com/joncampbell123/dosb
 					}
 					break;
 				case SBT_16:
-					if (awe32) {
+					if (awe64) {
+						DSP_AddData(4); /* AWE64 DSP 4.16 */
+						DSP_AddData(16);
+					}
+					else if (awe32) {
 						DSP_AddData(4);
 						DSP_AddData(12);
 					}
@@ -3443,20 +3448,25 @@ static const unsigned char ViBRA_sysdev[] = {
 };
 #endif
 
-/* Plug & Play Sound Blaster 16: sbtype=sb16vibra (Creative ViBRA16C) and sbtype=awe32 (Sound Blaster AWE32 PnP).
- * Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the AWE32 the EMU8000 ("WaveTable") if it is active, then
- * the game port (first card only). */
+/* Plug & Play Sound Blaster 16: sbtype=sb16vibra (Creative ViBRA16C), sbtype=awe32 (Sound Blaster AWE32 PnP) and
+ * sbtype=awe64 (Sound Blaster AWE64 PnP). Logical devices: 0 = Audio (DSP, MPU-401, OPL-3), then on the AWE cards the
+ * EMU8000 ("WaveTable") if it is active, then the game port (first card only). The AWE32 and AWE64 IDs are from driver
+ * ID lists (Linux sb16 and ns558, Windows 95), not from real cards. */
 class SB16_PnP : public ISAPnPDevice {
 	public:
+		enum Model { ViBRA16C, AWE32, AWE64 };
 		size_t ci = 0;
-		bool awe32 = false;
+		Model model = ViBRA16C;
 		int ld_wavetable = -1;  /* logical device number of the EMU8000, -1 if none */
 		int ld_game = -1;       /* logical device number of the game port, -1 if none */
-		SB16_PnP(const size_t n_ci,const bool n_awe32,const bool wavetable) : ISAPnPDevice() {
+		SB16_PnP(const size_t n_ci,const Model n_model,const bool wavetable) : ISAPnPDevice() {
 			ci = n_ci;
-			awe32 = n_awe32;
+			model = n_model;
+			const bool awe32 = model != ViBRA16C; /* AWE32 or AWE64 */
 			resource_ident = 0;
-			if (awe32)
+			if (model == AWE64)
+				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x9,0xD)); /* CTL009D: Sound Blaster AWE64 PnP */
+			else if (model == AWE32)
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x3,0x9)); /* CTL0039: Sound Blaster AWE32 PnP */
 			else
 				host_writed(ident+0,ISAPNP_ID('C','T','L',0x0,0x0,0x7,0x0)); /* CTL0070: ViBRA C */
@@ -3467,12 +3477,16 @@ class SB16_PnP : public ISAPnPDevice {
 			// does not fit in that, so it gets 512 bytes (not measured on a real card).
 			alloc((awe32 ? 512 : 256) - 9/*ident*/);
 
-			// this template taken from a real Creative ViBRA16C card. The AWE32 PnP has the same Audio resources
-			// under its own device ID (CTL0031, which Windows 95 and Linux know as the AWE32 audio device), then
-			// the EMU8000 and the game port.
+			// this template taken from a real Creative ViBRA16C card. The AWE32 and AWE64 PnP have the same Audio
+			// resources under their own device IDs (AWE32 CTL0031, AWE64 CTL0042), then the EMU8000 and the game
+			// port.
 			begin_write_res();
 			write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
-			if (awe32) {
+			if (model == AWE64) {
+				write_Identifier_String("Creative SB AWE64 PnP");
+				write_Logical_Device_ID('C','T','L',0x0,0x0,0x4,0x2); // CTL0042
+			}
+			else if (model == AWE32) {
 				write_Identifier_String("Creative SB AWE32 PnP");
 				write_Logical_Device_ID('C','T','L',0x0,0x0,0x3,0x1); // CTL0031
 			}
@@ -3603,7 +3617,10 @@ class SB16_PnP : public ISAPnPDevice {
 			if (awe32 && wavetable) {
 				// EMU8000: three 4-port ranges, base, base+400h, base+800h. DOSBox-X keeps it at 620h.
 				ld_wavetable = ld++;
-				write_Logical_Device_ID('C','T','L',0x0,0x0,0x2,0x1); // CTL0021
+				if (model == AWE64)
+					write_Logical_Device_ID('C','T','L',0x0,0x0,0x2,0x2); // CTL0022
+				else
+					write_Logical_Device_ID('C','T','L',0x0,0x0,0x2,0x1); // CTL0021
 				write_Identifier_String("WaveTable");
 				write_IO_Port(/*min*/emu8k_base,/*max*/emu8k_base,/*count*/0x04,/*align*/0x01);
 				write_IO_Port(/*min*/emu8k_base+0x400,/*max*/emu8k_base+0x400,/*count*/0x04,/*align*/0x01);
@@ -3613,7 +3630,9 @@ class SB16_PnP : public ISAPnPDevice {
 			if (ci == 0) {
 				// NTS: DOSBox-X as coded now always has a joystick port at 0x201 even if no joystick
 				ld_game = ld++;
-				if (awe32)
+				if (model == AWE64)
+					write_Logical_Device_ID('C','T','L',0x7,0x0,0x0,0x5); // CTL7005
+				else if (model == AWE32)
 					write_Logical_Device_ID('C','T','L',0x7,0x0,0x0,0x2); // CTL7002
 				else
 					write_Logical_Device_ID('C','T','L',0x7,0x0,0x0,0x1); // CTL7001
@@ -4073,6 +4092,7 @@ class SBLASTER: public Module_base {
 			sb[ci].vibra = false;
 			sb[ci].tandy = false;
 			sb[ci].awe32 = false;
+			sb[ci].awe64 = false;
 			sb[ci].ess_type = ESS_NONE;
 			sb[ci].reveal_sc_type = RSC_NONE;
 			sb[ci].ess_extended_mode = false;
@@ -4093,6 +4113,7 @@ class SBLASTER: public Module_base {
 			else if (!strcasecmp(sbtype,"sb16tandy")) { type=SBT_16; sb[ci].tandy=true; }
 			else if (!strcasecmp(sbtype,"sb16")) type=SBT_16;
 			else if (!strcasecmp(sbtype,"awe32")) { type=SBT_16; sb[ci].awe32=true; }
+			else if (!strcasecmp(sbtype,"awe64")) { type=SBT_16; sb[ci].awe32=true; sb[ci].awe64=true; }
 			else if (!strcasecmp(sbtype,"gb")) type=SBT_GB;
 			else if (!strcasecmp(sbtype,"none")) type=SBT_NONE;
 			/* Pro AudioSpectrum (pas.cpp). The original has no Sound Blaster side at all;
@@ -4143,7 +4164,7 @@ class SBLASTER: public Module_base {
 			/* SB16 Vibra cards are Plug & Play. So is the AWE32, registered after the EMU8000 setup (see Init). */
 			if (!IS_PC98_ARCH) {
 				if (!strcasecmp(sbtype,"sb16vibra")) {
-					ISA_PNP_devreg(new SB16_PnP(ci,false,false));
+					ISA_PNP_devreg(new SB16_PnP(ci,SB16_PnP::ViBRA16C,false));
 					sb[ci].vibra = true;
 				}
 			}
@@ -4479,7 +4500,7 @@ class SBLASTER: public Module_base {
 
 			sb[ci].chan=MixerChan.Install(SBLASTER_CallBacks[ci],22050,sbMixerChanNames[ci]);
 
-			/* the AWE32 PnP is a Plug & Play card even if the EMU8000 cannot be used below, then without it */
+			/* the AWE32/AWE64 PnP is a Plug & Play card even if the EMU8000 cannot be used below, then without it */
 			const bool awe32_pnp = sb[ci].awe32 && !IS_PC98_ARCH;
 			if (sb[ci].awe32 && (ci != 0 || IS_PC98_ARCH)) {
 				LOG_MSG("AWE32: EMU8000 is available on the first IBM-PC Sound Blaster only");
@@ -4505,7 +4526,7 @@ class SBLASTER: public Module_base {
 					LOG_MSG("AWE32: EMU8000 on port %03Xh RAM %d KB", (unsigned)emu8k_base, memsize);
 				}
 			}
-			if (awe32_pnp) ISA_PNP_devreg(new SB16_PnP(ci,true,sb[ci].awe32));
+			if (awe32_pnp) ISA_PNP_devreg(new SB16_PnP(ci,sb[ci].awe64 ? SB16_PnP::AWE64 : SB16_PnP::AWE32,sb[ci].awe32));
 			sb[ci].dac.dac_pt = sb[ci].dac.dac_t = 0;
 			sb[ci].dsp.state=DSP_S_NORMAL;
 			sb[ci].dsp.out.lastval=0xaa;
