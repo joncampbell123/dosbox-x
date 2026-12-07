@@ -750,8 +750,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   driver takes the waveIn source from C:\ULTRASND\ULTRAMIX.INI
   [Recording Source] Wave= (MIXED default, LINE, MIC; MIXER.EXE's radio
   buttons set Voice=). With Wave=LINE: steady 1000.00 Hz at 8192 peak for
-  3.5 s. With MIXED (I0/I1=C0h, post-mix loopback) it records silence:
-  the loopback and AUX1 (the GF1 on a MAX) are not wired to capture.
+  3.5 s.
+- Post-mix and AUX1 capture since 7b4016886: with Wave=MIXED
+  Sound Recorder records CANYON.MID played through MCI to the GF1 (the
+  250 ms level envelope correlates 0.96 with the emulator output, ratio
+  0.98; the driver sets AUX1 to +12 dB) and a WAV played on the codec at
+  the same time (440.00 Hz, steady level for 5.5 s; the driver allows full
+  duplex). Idle GF1 output carries a small DC offset (-59 after the +12 dB),
+  also in the emulator output. Not done: an AUX2 tap (CD audio), the mono
+  input, a [wss] recording source setting, save states while capturing.
+  Test helpers (Win16 Sound Recorder driver, MCI player, DOS capture test)
+  were in the session scratchpad.
 - Not checked: save states while sampling (the sampling PIC event is not
   saved, like the DRAM DMA event).
 - Not checked: other programs under SBOS. The WSS CD
