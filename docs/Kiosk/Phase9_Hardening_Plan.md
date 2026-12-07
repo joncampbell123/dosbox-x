@@ -38,12 +38,12 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
 | **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership), ingest takes its database and USB bridge explicitly (3d-6 ingest isolation), the views use the UI's core (3d-6 UI sweep), the USB mount scan applies CUE containment, `KioskManager` takes a context | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), PR #13 (`fa60709ea`), PR #14 (`e97cea83f`), PR #15 (`b7fab5ea0`), PR #16 (`a764f4cb7`), PR #17 (`5859d3ed8`) |
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ⬜ Todo | — |
-| **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | 🟡 In progress: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count) | `feat/kiosk-phase-9-part14` |
+| **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ✅ Done once part 15 merges: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count; PR #21 `4228f6595`), Mode B two-phase publication and streamed injection | `feat/kiosk-phase-9-part15` |
 | **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection (`--gtest_filter=Kiosk*`).
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -292,7 +292,7 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
     - The importer refuses a read-only catalog (`IsWritable()`), and, for Mode B, an in-memory fallback, before Stage 1, so nothing is unpacked or written to a guest disk that could not be recorded. `IsWritable()` is best effort: it sees a connection opened read-only, not a read-only folder, a held lock or a full disk.
     - The import's media cleanup keeps all of its files if the catalog lists any of them by then (the in-kiosk file picker can register a pool file while an import runs); a disc's CUE, BINs and audio folder stay together.
     - Tests: `OnlyConfigWritesMoveTheConfigGeneration`, `CommitReleasesTheLock`, `ImportStopsOnAReadOnlyCatalogBeforeDeploying` (skipped when run as root on POSIX, which ignores file modes), and a write after a failed commit. 175/175. The poisoned path and the picker race have no test (both need fault injection or an interleaving).
-  - Known costs: the UI thread waits on the database lock for a scan's or import's publication (database calls only, a few milliseconds); `BEGIN IMMEDIATE` can wait up to the 5 s busy timeout if another process holds the file, as single writes already could. Not done: a Mode B import whose publication fails still leaves its files on the guest disk (the item below).
+  - Known costs: the UI thread waits on the database lock for a scan's or import's publication (database calls only, a few milliseconds); `BEGIN IMMEDIATE` can wait up to the 5 s busy timeout if another process holds the file, as single writes already could. ~~Not done: a Mode B import whose publication fails still leaves its files on the guest disk~~ (done in part 15, below).
 - **Schema versions, busy timeout, visible fallback** (done, `feat/kiosk-phase-9-part12`; `kiosk_db.*`, `kiosk_main.cpp`):
   - The bug: `sqlite3_open` had no busy timeout, so a file another connection held even briefly failed the schema step with `SQLITE_BUSY`, and `Open` silently switched to `:memory:`. The library came up empty and that session's changes were lost on exit. On Windows a session hand-off starts a new kiosk process with `-kiosk-db` while the old one may still be closing the file.
   - `Open` sets `sqlite3_busy_timeout` (`kBusyTimeoutMs` = 5 s), then migrates in one `BEGIN IMMEDIATE` transaction (SQLite DDL is transactional, so a failed migration leaves the file as it was; `IMMEDIATE` also serialises two processes opening it). `PRAGMA user_version` above `kSchemaVersion` (1) rolls back and leaves the file untouched; below 1 runs the baseline `CREATE ... IF NOT EXISTS` schema and adds `media_pool.media_group` only when `PRAGMA table_info` lacks it (the blind `ALTER TABLE` on every open is gone); then it writes `user_version` = 1. Pre-versioning files read 0 and differ only by that column. `PRAGMA journal_mode = WAL` now runs after the migration, so a file the build will not use is never written. A later schema change adds a `version < N` step and raises `kSchemaVersion`.
@@ -310,8 +310,66 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
   - Tests: `KioskProcessRunnerTest.*` (output and exit code, the output cap, a missing program, timeout, cancel before and during the run, a throwing token, a grandchild still holding the pipe after the child exits) and `ChildInheritsNoOtherHandles`, which holds the only other write end of an inheritable pipe, closes it once the child runs, and expects the pipe to break. With the handle list disabled it fails ("the child inherited a handle it was not given"). `CancelledGogImportLeavesNothingBehind` cancels before innoextract starts and checks the import's error, an empty staging directory (it is created before the run) and an empty catalog.
   - Live (sandbox data root): Import GOG / Steam with the Eye of the Beholder offline installer ran the real innoextract through the runner and imported the game; Exit Kiosk shut down cleanly with no staging left. Not tested: cancelling an unpack at shutdown, live or in a unit test. The live unpack finishes in about a second, and no test drives `StartImport` through `Shutdown()`. The unit tests cover the runner's cancel and the import's cancelled path; the shutdown wiring is the three-line token in `StartImport`.
   - Not covered here: the POSIX path has no test host in this environment (Windows only), so it is checked by review. The 256 MB whole-file reads in `hdd_inject.cpp` remain (not subprocess work). Review notes kept for later: a timed-out `--info` is reported as an unsupported format (rare: the 4 MB marker scan finds real GOG installers first); forking the whole DOSBox-X image can fail under strict overcommit on the appliance (`posix_spawn`/`vfork`, step 6); `close_range` on Linux 5.9+ would replace the close loop.
-- **Whole-file reads:** `hdd_inject.cpp` reads each injected file whole (`ReadFileToBytes(..., 256 MB)`); stream it instead.
-- Mode B: if the DB publish fails after a successful HDD commit, the files stay on the disk. Consider keeping the volume uncommitted until the publish succeeds.
+- ~~**Whole-file reads:** `hdd_inject.cpp` reads each injected file whole (`ReadFileToBytes(..., 256 MB)`); stream it instead.~~ (done, `feat/kiosk-phase-9-part15`, below)
+- ~~Mode B: if the DB publish fails after a successful HDD commit, the files stay on the disk. Consider keeping the volume uncommitted until the publish succeeds.~~ (done, `feat/kiosk-phase-9-part15`, below)
+- **Mode B two-phase publication, streamed injection** (done, `feat/kiosk-phase-9-part15`; `fs/fat_volume.*`, `ingest/archive_importer.*`, `ingest/archive/hdd_inject.cpp`, `kiosk_db.*`, `kiosk_main.cpp`):
+  - The bug: Stage 4 committed the injected files into the guest HDD image (`InjectDirectoryIntoFatImage` called `Commit()`), then Stage 5 published to the catalog. A failed publication left `C:\GAMES\<SLUG>` on the disk with no catalog entry, and the next import of that game got `<SLUG>2`. `KioskFatVolume::Commit()` is disk I/O, so it cannot run inside the `Transaction` body.
+  - The decision (plan mode): a two-phase commit through the existing undo journal, with the catalog as the deciding party.
+    - `KioskFileSectorDevice` splits `CommitSectorsAtomically`:
+      - `PrepareSectorsAtomically(sectors, owner_tag)`: journal + apply + fsync, and the journal stays valid (a crash still rolls back).
+      - `FinalizePrepared`: zeroes the header, which is the commit point.
+      - `AbortPrepared`: the old rollback, factored into `RestoreJournalAndRollBack`.
+      - `CommitSectorsAtomically` is Prepare(untagged) + Finalize, so the boot injector and the other callers behave as before. A failed Finalize of a *tagged* commit restores the journal but does not roll back: the owner may already have committed.
+    - `KioskFatVolume` adds `PrepareCommit(tag)`, `FinalizeCommit`, `AbortPreparedCommit` and `AbandonPreparedCommit`. While a commit is prepared, `IsWritable()` is false, so no other write goes in. `Close()` and the destructor abort.
+    - Journal v5 adds `u16 tag_len | tag` after the v4 header. v4 journals are still recovered (untagged) rather than quarantined as an older build: they are valid undo logs.
+    - Recovery of a tagged journal asks a process-wide resolver (`SetJournalOwnerResolver`). It runs after the image identity checks, with the image's exclusive lock held (lock order image → catalog database).
+      - COMMITTED: discard the journal (roll forward; the image was fsync'd before the owner committed).
+      - NOT_COMMITTED: roll back.
+      - UNKNOWN, or no resolver: keep the journal and fail. Launch, guest pin and writable opens are then refused until it can be settled.
+    - `KioskManager::Initialize` registers `KioskCatalogJournalOwnerState` for tags `catalog_item:<id>`, and `Shutdown` clears it. It answers from `KioskDatabase::CatalogItemExists`, a new lookup that tells "absent" from a failed lookup. It returns UNKNOWN for a failed lookup, or for a closed or in-memory fallback catalog.
+  - Importer flow:
+    - One writable `KioskFatVolume` serves the free-folder probe and the injection. This also closes the gap between the old probe closing and the injector opening. It holds the exclusive image lock until it is finalized or aborted, so no launch, pin, scan or recovery runs in between.
+    - `StageDirectoryIntoFatVolume` (formerly `InjectDirectoryIntoFatImage`) stages only and does not commit.
+    - `PrepareCommit("catalog_item:<id>")` runs before the transaction, and `FinalizeCommit` after it commits.
+    - On a failed publication the importer asks the catalog (after the transaction has ended). If the item is absent it aborts. If the item is present (a COMMIT that reported an I/O error after its commit point) it finalizes and reports success. If it cannot tell, it abandons the prepared commit to recovery.
+  - `catalog.db` sets `PRAGMA synchronous = FULL` explicitly. The two-phase commit relies on the catalog commit being durable before Finalize removes the journal.
+  - Crash points:
+    - Before Prepare: only unreferenced fresh clusters are left.
+    - Prepared, before the catalog commit: recovery rolls back.
+    - Catalog committed, before Finalize: recovery rolls forward.
+    - Catalog unreadable at recovery: the journal is kept and the launch refused ("busy") until it can be read.
+  - Streaming:
+    - `KioskFatVolume::AddFileFromHost` reads a host file (UTF-8 path, `KioskHost::OpenFile`) one cluster at a time into clusters that were free at mount, so the journal is unchanged.
+    - It shares `AddFileFromReader` with the vector `AddFile`, which stays for its other callers.
+    - Files of 4 GB or more and chains over the kiosk's 4M-cluster limit get their own errors.
+    - A source that grows while being copied fails and poisons the volume, so the caller discards it.
+    - Peak memory is one cluster, and the 256 MB per-file cap is gone.
+  - Tests (`KioskModeBPublicationTest.*`, 10):
+    - Publication refused by a `RAISE(ABORT)` trigger leaves the image metadata byte-identical with the same free space, no journal and no folder. The retry then gets the same folder.
+    - A prepared commit is invisible to launch and pin until Finalize, and `Close()` and `AbandonPreparedCommit` behave as specified.
+    - A crash between the phases is settled by the resolver (both ways).
+    - An unknown owner keeps the journal and the image out of use.
+    - A hand-built v4 journal still rolls back.
+    - The catalog resolver's answers, including the in-memory fallback.
+    - A failed commit point after publication rolls forward.
+    - The default (memory) device applies at Finalize and refuses tags.
+    - `AddFileFromHost` with an odd tail, an empty file, a missing file and a UTF-8 path.
+    - A 256 MB + 3007 byte file injected into a 327 MB FAT16 image. It writes about 600 MB of temporary files, which NTFS does not make sparse, and takes about 5 s.
+    - On the old code the publication test failed (metadata changed; the retry landed in `KIOSKDI2`) and the large-file test failed ("Failed to read file for HDD injection"). 185/185.
+  - Review fixes (code-reviewer, no critical findings):
+    - roll back only once the catalog confirms the item is absent (above);
+    - `synchronous = FULL`;
+    - the default device refuses owner tags (it is not durable);
+    - the resolver runs after the identity checks;
+    - a clear error for the chain-length limit.
+  - Live (sandbox data root, Doom Rig):
+    - With a trigger refusing the Doom Rig's items, a Mode B import of the Eye of the Beholder GOG installer failed with "Failed to insert imported CatalogItemRecord", leaving no journal. With the trigger dropped, the same import published `C:\GAMES\EYEOFTHE` (not `EYEOFTH2`), which booted the rig's MS-DOS to the EOB graphics menu. That session was stopped by its PID, since keystrokes did not reach the game.
+    - Repeated on the final build after the review fixes: the failed attempt left nothing, and the retry got `EYEOFTH2` next to the existing `EYEOFTHE`. Exit Kiosk shut down cleanly.
+  - Not tested:
+    - a COMMIT that fails after its commit point (no hook forces it; the decision is the resolver call that is unit-tested);
+    - a source file growing during the copy;
+    - the POSIX build;
+    - a real power cut (the fault hooks simulate one).
 
 ### Step 6: appliance (needs a product decision first)
 - **GL requirement:** `configure.ac` requires desktop GL for `--enable-kiosk`, but the Buildroot defconfig is GLES/EGL-only (`GLX=n`). Decide between a GLES2 ImGui backend plus renderer, or libglvnd desktop GL on KMSDRM.
