@@ -354,6 +354,25 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
       instruction for a CSTA mode register; likely one of the 68xxxxxx forms), `rts`, ADDS/SUBS shifting by a
       BSC register instead of the fixed 4, `lsr 16 x a` on 32-bit accumulators, `opdi st d lcr`. No bit
       encodings, and no meaning for ALU code 1Eh.
+      Python model of the core (src/tools/csp/st18sim.py; test st18test_adpcm.py, 2026-12-06) runs WFM0200A's
+      Creative ADPCM 4-bit playback bit-exact against the Win95 driver's software decoder: all 22042 samples of a test file plus random
+      streams that clip and hit both step limits. Semantics this needed, all from that one program:
+      - ALU is 32 bits; 16-bit memory, immediate and T operands enter bits 31-16; Z-bus and stores take bits
+        31-16; P (16x16 signed product) enters unshifted, so LSLB P puts p>>8 in the high half.
+      - In MODE=REAL (INI bits 23-22 = 1) ALU results keep only bits 31-16 (otherwise negative steps were one
+        low from the dropped fraction bits).
+      - P is valid only for the instruction two after the one that loaded M/N; otherwise it reads 0 (the
+        program adds P to A after every sample, which only works if it is 0 there).
+      - Z->T happens before the ALU reads T (ADD T,B with Z=A Z->T adds A).
+      - The OPDI/OPIM accumulator operand is A even when the result goes to F (compare-into-F idiom).
+      - ALU code 1Eh: L + R if SR is clear, L - R if set (SR from the previous ALU result; the program sets it
+        with TRA of the input word just before, so the nibble sign is bit 15).
+      - LSLB sets CR from bit 24 (last bit out), LSRB from bit 7; the step-limit check branches on it.
+      - BRC source code 1 is A (only code used in the corpus, always after loading the target into A).
+      - ERAM 801h is read (and discarded) after each 800h DMA read; a read of 801h must not consume input.
+      Mono playback writes the same sample to 804h and 805h. Still unknown: the 64/66/68xxxxxx opcodes and
+      SVR bits 21-16 (the program runs correctly treating them as no-ops), and stereo, recording and the other
+      programs (A-law, mu-law, IMA, the encoder at 0CBh) are untested.
   C3. ST18932 interpreter (new source file, state kept plain data for save states), clocked from the sample rate
       (80 ns cycle).
   C4. Wire it into the SB16: program RAM through 01h, the DMA path through the CSP (DMA throttling), DAC output,
