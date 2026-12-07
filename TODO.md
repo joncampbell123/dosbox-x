@@ -715,8 +715,23 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   the GUS MAX GF1 output was 24 dB too quiet). The copyright command E3h
   is not handled by SBOS: reads return the last byte it answered (01h after
   E1h on classic37, as test.c notes for a real GUS MAX).
-- Not checked: other programs under SBOS (games), MEGA-EM, recording, the
-  WSS CD audio level after c3f1c4460.
+- Not checked: other programs under SBOS (games), recording. The WSS CD
+  audio level is right after c3f1c4460 and 7a81f2467 (AUX1 08h = unity,
+  1.5 dB steps, tested with a CD image and an MSCDEX play program).
+- MEGA-EM 2.07 (C:\ULTRASND\MEGAEM.EXE, needs an EMS manager) does not
+  run with ems=emm386. After the VCPI switch to protected mode (0Ch) it
+  does a 32-bit RETF to its selector 0009h at ring 1 with EAX=DE0Ch, into
+  the VCPI server's protected mode entry: it runs the memory manager's
+  code at ring 1 under its own ring 0 code (its manual's "server GDT",
+  -RGDT/-FGDT). The built-in server is C++ (VCPI_PM_Handler, src/ints/ems.cpp):
+  DE0Ch loads EMM386's GDT/IDT/TR itself and IRETs at CPL 1. That IRET
+  used to end the emulator; since c47cac1fd it is a protected mode return
+  as on a real CPU, which takes a #GP (0826h as a selector) in the built-in
+  EMM386's V86_Monitor, which ends the emulator ("Unhandled opcode 0 caused
+  a protection fault!", ems.cpp). Next: run MEGA-EM on a booted DOS image
+  with the real EMM386.EXE (~/emu/win311/WINDOWS has 4.44; it cannot be
+  loaded with the DEVICE command) to see what it expects, before changing
+  the built-in VCPI server.
 - Documentation: ~/doc/gus (InterWave Programmer's Guide, the IW data
   sheet, UltraSound Lowlevel ToolKit 2.22). TEST.EXE drives through its
   menus with keys put into the BIOS keyboard buffer from the debugger;
