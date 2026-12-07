@@ -1561,7 +1561,7 @@ void DOSBOX_SetupConfigSections(void) {
     const char *mt32reverbTimes[] = {"0", "1", "2", "3", "4", "5", "6", "7", nullptr};
     const char *mt32reverbLevels[] = {"0", "1", "2", "3", "4", "5", "6", "7", nullptr};
     const char* gustypes[] = { "classic", "classic37", "max", "interwave", nullptr };
-    const char* sbtypes[] = { "sb1", "sb1.0", "sb1.5", "sb2", "sb2.0", "sb2.01", "sbpro1", "sbpro2", "sb16", "sb16vibra", "sb16tandy", "awe32", "awe64", "sb32", "gb", "ess688", "ess1688", "reveal_sc400", "pas", "pasplus", "pas16", "none", nullptr };
+    const char* sbtypes[] = { "sb1", "sb1.0", "sb1.5", "sb2", "sb2.0", "sb2.01", "sbpro1", "sbpro2", "sb16", "sb16vibra", "sb16tandy", "awe32", "awe64", "awe64gold", "sb32", "gb", "ess688", "ess1688", "reveal_sc400", "pas", "pasplus", "pas16", "none", nullptr };
     const char* cms_settings[] = { "on", "off", "auto", nullptr };
     const char* oplmodes[] = { "auto", "opl2", "dualopl2", "opl3", "opl3gold", "none", "hardware", "hardwaregb", "esfm", nullptr };
     const char* serials[] = { "dummy", "disabled", "modem", "nullmodem", "serialmouse", "directserial", "log", "file", nullptr };
@@ -4070,9 +4070,12 @@ void DOSBOX_SetupConfigSections(void) {
 			Pstring->Set_help("Type of Sound Blaster to emulate. 'gb' is Game Blaster.\n"
 					"'awe32' is Creative Sound Blaster 16 plus EMU8000 wavetable synthesizer.\n"
 					"'awe64' is the Sound Blaster AWE64: the same emulation with DSP version 4.16.\n"
+					"'awe64gold' is the Sound Blaster AWE64 Gold, as 'awe64'. The real card has 4 MB of sample RAM (memsize=4096\n"
+					"in [emu8k]).\n"
 					"'sb32' is the Sound Blaster 32: the same emulation with DSP version 4.13. The real card has no sample RAM\n"
 					"of its own (set memsize=0 in [emu8k] for that).\n"
-					"With ISA Plug & Play (isapnpbios) 'sb16vibra', 'awe32', 'sb32' and 'awe64' are Plug & Play cards.\n"
+					"With ISA Plug & Play (isapnpbios) 'sb16vibra', 'awe32', 'sb32', 'awe64' and 'awe64gold' are Plug & Play\n"
+					"cards.\n"
 					"'sb16tandy' is the Sound Blaster 16 made for Tandy, which reports its IRQ and DMA channels at base+404h\n"
 					"(624h), as Tandy's multimedia setup expects; the other SB16 types have nothing at that port.\n"
 					"'pas', 'pasplus' and 'pas16' are the Media Vision Pro AudioSpectrum, Pro AudioSpectrum Plus and\n"
@@ -4345,7 +4348,7 @@ void DOSBOX_SetupConfigSections(void) {
 	}
 
 	{
-		const char *emu8krams[] = { "0", "512", "2048", "8192", "28672", nullptr };
+		const char *emu8krams[] = { "0", "512", "2048", "4096", "8192", "28672", nullptr }; /* 4096: AWE64 Gold */
 		secprop=control->AddSection_prop("emu8k",&Null_Init,true);
 		Pstring = secprop->Add_string("rompath",Property::Changeable::WhenIdle,"awe32.raw");
 		Pstring->Set_help("Path to the 1MB AWE32 GM ROM dump (awe32.raw). The EMU8000 stays inactive if this file cannot be loaded.");
