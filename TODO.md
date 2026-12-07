@@ -162,16 +162,17 @@ noted.
     second port still have it for the infrared interface. io_rs.txt does
     not give its I/O ports or IRQ; find them before creating it.
   serialport.cpp creates only COM1 in PC-98 mode (port_count is 1).
-- RS-232C primary port extensions in io_rs.txt, none emulated: port 34h
-  (PC-9821Af and later: CD/DSR/CTS change interrupts, a mode that replaces
-  the TxRDY/TxEMP/RxRDY interrupts), FIFO mode at 130h-138h (16-byte FIFO,
-  16550-like LSR/MSR/IIR/FCR with PC-98 bit layouts; 136h bit 6 toggles on
-  each read as the FIFO presence check), V-FAST mode at 13Ah (bit 7 on:
-  the 2nd CCU clock gives 9600-115200 bps from bits 3-0 instead of PIT
-  channel 2), and port 434h (bit 6 clock divided by 4, with conflicting
-  polarity notes; bit 0 disconnects the port). The 8251 clock of 9.8304
-  MHz on PC-9801P/NX/C, PC-9821Af/Ne and later only matters for rates
-  above 9600 bps, which DOSBox-X already allows.
+- RS-232C primary port extensions (io_rs.txt): port 34h, FIFO mode
+  (130h-138h) and V-FAST mode (13Ah) are done, always present. Guesses to
+  check on a real PC-9821: reading port 34h acknowledges the signal change
+  interrupt, its bits 2-0 read 1 for an active signal, 132h bits 3 and 6
+  (unknown in the notes) read 0, 13Ah bits 3-0 = 0 is taken as 115200 bps,
+  and the FIFO mode interrupts still follow the port 35h enables. Open:
+  port 434h (bit 6 clock divided by 4, with conflicting polarity notes; bit
+  0 disconnects the port), the FIFO trigger level, and the models without
+  these ports (PC-9801, early PC-9821) cannot be selected. The 8251 clock
+  of 9.8304 MHz on PC-9801P/NX/C, PC-9821Af/Ne and later only matters for
+  rates above 9600 bps, which DOSBox-X already allows.
 - INT 1Bh floppy: end of track, retries, BX=0, DMA channel 3, sense, AH=03h
   and the 04B0h routing table are done. Open: AH=83h (2-mode density
   setting: 05CBh, 0485h, 0480h bit 4, ports BEh/94h) only returns 00h;
