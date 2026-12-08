@@ -1620,14 +1620,56 @@ static Bitu V86_Monitor() {
 		/* Get address of faulting instruction */
 		uint16_t v86_cs=mem_readw(SegPhys(ss)+((reg_esp+4) & cpu.stack.mask));
 		uint16_t v86_ip=mem_readw(SegPhys(ss)+((reg_esp+0) & cpu.stack.mask));
-		uint8_t v86_opcode=mem_readb(((unsigned int)v86_cs<<4u)+(unsigned int)v86_ip);
+		const uint32_t v86_base=(uint32_t)v86_cs<<4u;
+
+		/* Prefixes: the ports trapped in the TSS I/O permission bitmap (92h and the 8237 DMA ports)
+		 * can be reached with operand size, address size, segment override and REP prefixes, and by
+		 * the string I/O instructions. */
+		bool pfx_opsize=false,pfx_adsize=false,pfx_rep=false;
+		unsigned int pfx_seg=0x18; /* DS in the V86 frame: ES 14h, DS 18h, FS 1Ch, GS 20h, CS 4, SS 10h */
+		uint16_t ip0=v86_ip;
+		for (unsigned int pc=0;pc < 15;pc++) {
+			const uint8_t b=mem_readb(v86_base+ip0);
+			if (b == 0x66) pfx_opsize=true;
+			else if (b == 0x67) pfx_adsize=true;
+			else if (b == 0xf2 || b == 0xf3) pfx_rep=true;
+			else if (b == 0x26) pfx_seg=0x14;
+			else if (b == 0x2e) pfx_seg=0x04;
+			else if (b == 0x36) pfx_seg=0x10;
+			else if (b == 0x3e) pfx_seg=0x18;
+			else if (b == 0x64) pfx_seg=0x1c;
+			else if (b == 0x65) pfx_seg=0x20;
+			else break;
+			ip0++;
+		}
+		uint8_t v86_opcode=mem_readb(v86_base+ip0);
+		const unsigned int iosz=(v86_opcode & 1u) ? (pfx_opsize ? 4u : 2u) : 1u;
+		auto io_in=[&](uint16_t port) -> uint32_t {
+			if (VCPI_trapio_r(port,iosz)) return iosz == 1 ? reg_al : (iosz == 2 ? reg_ax : reg_eax);
+			return iosz == 1 ? (uint32_t)IO_ReadB(port) : (iosz == 2 ? (uint32_t)IO_ReadW(port) : IO_ReadD(port));
+		};
+		auto io_out=[&](uint16_t port,uint32_t v) {
+			if (VCPI_trapio_w(port,v,iosz)) return;
+			if (iosz == 1) IO_WriteB(port,(uint8_t)v);
+			else if (iosz == 2) IO_WriteW(port,(uint16_t)v);
+			else IO_WriteD(port,v);
+		};
+		auto set_acc=[&](uint32_t v) {
+			if (iosz == 1) reg_al=(uint8_t)v;
+			else if (iosz == 2) reg_ax=(uint16_t)v;
+			else reg_eax=v;
+		};
+		auto get_acc=[&]() -> uint32_t { return iosz == 1 ? reg_al : (iosz == 2 ? reg_ax : reg_eax); };
+		auto next_ip=[&](unsigned int len) {
+			mem_writew(SegPhys(ss)+((reg_esp+0) & (unsigned int)cpu.stack.mask),(uint16_t)(ip0+len));
+		};
 //		LOG_MSG("v86 monitor caught protection violation at %x:%x, opcode=%x",v86_cs,v86_ip,v86_opcode);
 		switch (v86_opcode) {
 			case 0x0f:		// double byte opcode
-				v86_opcode=mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)v86_ip+1u);
+				v86_opcode=mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)ip0+1u);
 				switch (v86_opcode) {
 					case 0x20: {	// mov reg,CRx
-						Bitu rm_val=mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)v86_ip+2u);
+						Bitu rm_val=mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)ip0+2u);
 						Bitu which=(unsigned int)(rm_val >> 3u) & 7u;
 						if ((rm_val<0xc0) || (rm_val>=0xe8))
 							E_Exit("Invalid opcode 0x0f 0x20 %x caused a protection fault!",static_cast<unsigned int>(rm_val));
@@ -1642,11 +1684,11 @@ static Bitu V86_Monitor() {
 							case 6:	reg_esi=crx;	break;
 							case 7:	reg_edi=crx;	break;
 						}
-						mem_writew(SegPhys(ss)+((reg_esp+0u) & cpu.stack.mask),(unsigned int)v86_ip+3u);
+						mem_writew(SegPhys(ss)+((reg_esp+0u) & cpu.stack.mask),(unsigned int)ip0+3u);
 						}
 						break;
 					case 0x22: {	// mov CRx,reg
-						Bitu rm_val=mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)v86_ip+2u);
+						Bitu rm_val=mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)ip0+2u);
 						Bitu which=(rm_val >> 3u) & 7u;
 						if ((rm_val<0xc0) || (rm_val>=0xe8))
 							E_Exit("Invalid opcode 0x0f 0x22 %x caused a protection fault!",static_cast<unsigned int>(rm_val));
@@ -1663,7 +1705,7 @@ static Bitu V86_Monitor() {
 						}
 						if (which==0) crx|=1;	// protection bit always on
 						CPU_SET_CRX(which,crx);
-						mem_writew(SegPhys(ss)+((reg_esp+0) & cpu.stack.mask),v86_ip+3);
+						mem_writew(SegPhys(ss)+((reg_esp+0) & cpu.stack.mask),ip0+3u);
 						}
 						break;
 					default:
@@ -1671,52 +1713,63 @@ static Bitu V86_Monitor() {
 				}
 				break;
 			case 0xe4:		// IN AL,Ib
-				if (!VCPI_trapio_r(mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)v86_ip+1u),1))
-					reg_al=IO_ReadB(mem_readb((unsigned int)(v86_cs<<4)+(unsigned int)v86_ip+1))&0xff;
-				mem_writew(SegPhys(ss)+((reg_esp+0) & cpu.stack.mask),v86_ip+2u);
-				break;
-			case 0xe5:		// IN AX,Ib
-				if (!VCPI_trapio_r(mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)v86_ip+1u),2))
-					reg_ax=IO_ReadW(mem_readb((unsigned int)(v86_cs<<4)+(unsigned int)v86_ip+1))&0xffff;
-				mem_writew(SegPhys(ss)+((reg_esp+0) & cpu.stack.mask),v86_ip+2u);
+			case 0xe5:		// IN (E)AX,Ib
+				set_acc(io_in(mem_readb(v86_base+ip0+1u)));
+				next_ip(2);
 				break;
 			case 0xe6:		// OUT Ib,AL
-				if (!VCPI_trapio_w(mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)v86_ip+1u),reg_al,1))
-					IO_WriteB(mem_readb((unsigned int)(v86_cs<<4)+(unsigned int)v86_ip+1),reg_al);
-				mem_writew(SegPhys(ss)+((reg_esp+0) & cpu.stack.mask),v86_ip+2u);
-				break;
-			case 0xe7:		// OUT Ib,AX
-				if (!VCPI_trapio_w(mem_readb((unsigned int)(v86_cs<<4u)+(unsigned int)v86_ip+1u),reg_ax,2u))
-					IO_WriteW(mem_readb((unsigned int)(v86_cs<<4)+(unsigned int)v86_ip+1),reg_ax);
-				mem_writew(SegPhys(ss)+((reg_esp+0) & cpu.stack.mask),v86_ip+2u);
+			case 0xe7:		// OUT Ib,(E)AX
+				io_out(mem_readb(v86_base+ip0+1u),get_acc());
+				next_ip(2);
 				break;
 			case 0xec:		// IN AL,DX
-				if (!VCPI_trapio_r(reg_dx,1))
-					reg_al=IO_ReadB(reg_dx)&0xff;
-				mem_writew(SegPhys(ss)+((reg_esp+0) & (unsigned int)cpu.stack.mask),(unsigned int)v86_ip+1u);
-				break;
-			case 0xed:		// IN AX,DX
-				if (!VCPI_trapio_r(reg_dx,2))
-					reg_ax=IO_ReadW(reg_dx)&0xffff;
-				mem_writew(SegPhys(ss)+((reg_esp+0) & (unsigned int)cpu.stack.mask),(unsigned int)v86_ip+1u);
+			case 0xed:		// IN (E)AX,DX
+				set_acc(io_in(reg_dx));
+				next_ip(1);
 				break;
 			case 0xee:		// OUT DX,AL
-				if (!VCPI_trapio_w(reg_dx,reg_al,1))
-					IO_WriteB(reg_dx,reg_al);
-				mem_writew(SegPhys(ss)+((reg_esp+0) & (unsigned int)cpu.stack.mask),(unsigned int)v86_ip+1u);
+			case 0xef:		// OUT DX,(E)AX
+				io_out(reg_dx,get_acc());
+				next_ip(1);
 				break;
-			case 0xef:		// OUT DX,AX
-				if (!VCPI_trapio_w(reg_dx,reg_ax,2))
-					IO_WriteW(reg_dx,reg_ax);
-				mem_writew(SegPhys(ss)+((reg_esp+0) & (unsigned int)cpu.stack.mask),(unsigned int)v86_ip+1u);
+			case 0x6c:		// INSB
+			case 0x6d:		// INSW/INSD
+			case 0x6e:		// OUTSB
+			case 0x6f: {	// OUTSW/OUTSD
+				/* the whole REP count at once, the direction flag from the V86 EFLAGS */
+				const uint32_t v86_flags=mem_readd(SegPhys(ss)+((reg_esp+8u) & cpu.stack.mask));
+				const int32_t step=(v86_flags & FLAG_DF) ? -(int32_t)iosz : (int32_t)iosz;
+				const bool ins=(v86_opcode < 0x6e);
+				const uint32_t seg_base=(uint32_t)mem_readw(SegPhys(ss)+((reg_esp+(ins ? 0x14u : pfx_seg)) & cpu.stack.mask)) << 4u;
+				const uint32_t amask=pfx_adsize ? 0xffffffffu : 0xffffu;
+				uint32_t cnt=pfx_rep ? (reg_ecx & amask) : 1u;
+				uint32_t idx=(ins ? reg_edi : reg_esi) & amask;
+				for (;cnt > 0;cnt--) {
+					const PhysPt a=(PhysPt)(seg_base+idx);
+					if (ins) {
+						const uint32_t v=io_in(reg_dx);
+						if (iosz == 1) mem_writeb(a,(uint8_t)v);
+						else if (iosz == 2) mem_writew(a,(uint16_t)v);
+						else mem_writed(a,v);
+					}
+					else {
+						io_out(reg_dx,iosz == 1 ? mem_readb(a) : (iosz == 2 ? mem_readw(a) : mem_readd(a)));
+					}
+					idx=(idx+(uint32_t)step) & amask;
+				}
+				if (ins) reg_edi=(reg_edi & ~amask) | idx;
+				else reg_esi=(reg_esi & ~amask) | idx;
+				if (pfx_rep) reg_ecx&=~amask;
+				next_ip(1);
+				}
 				break;
 			case 0xf0:		// LOCK prefix
-				mem_writew(SegPhys(ss)+((reg_esp+0) & (unsigned int)cpu.stack.mask),(unsigned int)v86_ip+1u);
+				next_ip(1);
 				break;
 			case 0xf4:		// HLT
 				reg_flags|=FLAG_IF;
 				CPU_HLT(reg_eip);
-				mem_writew(SegPhys(ss)+((reg_esp+0) & (unsigned int)cpu.stack.mask),(unsigned int)v86_ip+1u);
+				next_ip(1);
 				break;
 			default:
 				E_Exit("Unhandled opcode %x caused a protection fault!",v86_opcode);
@@ -1894,12 +1947,20 @@ static void SetupVCPI() {
 
 	/* trap some ports */
 	VCPI_iopermw(0x92,true);
+	/* The 8237 DMA controllers and page registers, as EMM386.EXE traps them (to translate DMA addresses
+	 * into mapped memory; DOSBox-X does that in its DMA code, so the monitor just does the I/O). Programs
+	 * that hook into the server's I/O bitmap look at it: Mega-Em 3.11 forwards the writes of ports the
+	 * server already traps to the server, and its own forwarding of the DMA address and count bytes is
+	 * broken (it sends the low byte twice). */
+	for (uint16_t port=0x00;port <= 0x0f;port++) VCPI_iopermw(port,true);
+	for (uint16_t port=0x81;port <= 0x8f;port++) VCPI_iopermw(port,true);
+	for (uint16_t port=0xc0;port <= 0xdf;port++) VCPI_iopermw(port,true);
 
 	/* Set up the ring0-stack */
 	mem_writed((unsigned int)vcpi.private_area+0x3004,0x00002000);	// esp
 	mem_writed((unsigned int)vcpi.private_area+0x3008,0x00000014);	// ss
 
-	mem_writed((unsigned int)vcpi.private_area+0x3066,0x0068);		// io-map base (map follows, all zero)
+	mem_writew((unsigned int)vcpi.private_area+0x3066,0x0068);		// io-map base (word: the map follows at 68h)
 
 	/* Page tables for virtual 8086 mode, as EMM386.EXE has: all of RAM mapped to itself (the
 	 * CPU reaches the tables above in extended memory through them, and so does DOSBox-X's own

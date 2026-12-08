@@ -1,4 +1,12 @@
 Next version:
+  - [AI] Built-in EMM386: trap the 8237 DMA controller and page register
+    ports in the TSS I/O permission bitmap like EMM386.EXE does, and let the
+    V86 monitor handle operand size, address size, segment and REP prefixes
+    and the string I/O instructions. Fixed the TSS I/O map base being written
+    as a dword, which cleared the bitmap for ports 00h-0Fh. Mega-Em 3.11
+    passes those trapped writes on instead of forwarding them through its
+    own broken DMA count/address handlers, so real-mode Sound Blaster games
+    such as Wolfenstein 3D now play correctly under Mega-Em.
   - [AI] CS4231/InterWave codec: playback DMA on a masked channel is now a
     plain underrun instead of a DMA read that logs a masked-read warning
     for every sample.
