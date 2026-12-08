@@ -56,7 +56,7 @@ The resulting bootable image is written to `$HOME/br-out/images/dosbox-x-kiosk-a
 
 ```bash
 # Needs qemu-system-x86_64, OVMF, mtools, e2fsprogs (debugfs) and python3
-contrib/kiosk/buildroot/qemu-boot-test.sh $HOME/br-out/images ./qemu-boot-test 300
+/path/to/dosbox-x-kiosk/contrib/kiosk/buildroot/qemu-boot-test.sh $HOME/br-out/images $HOME/qemu-boot-test 300
 ```
 
 The script boots a copy of the image under UEFI (KVM when `/dev/kvm` is writable, else TCG), takes a screenshot, powers off, and reads the data partition. It passes when the kernel reaches init without a panic, dosbox-x never traps and its wrapper starts once, the catalog and session log are on the data partition, and the log shows a desktop OpenGL context. Outputs: `serial.log`, `screen.png`, `session.log`. On the appliance itself DOSBox-X's log is `/var/lib/dosbox-kiosk/logs/session.log`.
@@ -64,7 +64,7 @@ The script boots a copy of the image under UEFI (KVM when `/dev/kvm` is writable
 ### Flashing to Internal SSD / USB Stick
 
 ```bash
-sudo dd if=output/images/dosbox-x-kiosk-appliance.img of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=$HOME/br-out/images/dosbox-x-kiosk-appliance.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
 ---

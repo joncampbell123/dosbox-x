@@ -144,7 +144,9 @@ check "session wrapper started once (no session.log.1)" wrapper_started_once
 check "catalog created on the data partition" exists_on_data /catalog.db
 check "session log written" test -s "$OUT/session.log"
 # -a: after the hard power-off, delayed allocation can leave NUL blocks in the log
-check "desktop OpenGL context" sh -c 'grep -a "OpenGL Version" "$1" | grep -qv "OpenGL ES"' _ "$OUT/session.log"
+# Desktop GL reports a bare version ("4.5 (Compatibility Profile) Mesa ..."); GLES reports
+# "OpenGL ES 3.2 ...", and a failed context logs "(null)"
+check "desktop OpenGL context" grep -aq "OpenGL Version : [0-9]" "$OUT/session.log"
 grep -a 'OpenGL Version' "$OUT/session.log" || true
 echo "Outputs: $OUT"
 exit "$FAIL"

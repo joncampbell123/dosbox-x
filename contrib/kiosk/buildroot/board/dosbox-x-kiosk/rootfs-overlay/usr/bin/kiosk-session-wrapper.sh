@@ -27,13 +27,15 @@ LOG_DIR=/var/lib/dosbox-kiosk/logs
 LOG=/tmp/dosbox-kiosk-session.log
 touch "$LOG" 2>/dev/null || LOG=/dev/null
 if mkdir -p "$LOG_DIR" 2>/dev/null; then
+    rotated=yes
     if [ -f "$LOG_DIR/session.log" ]; then
-        # Drop the old log only once its tail is safely copied
+        # Drop the old log only once its tail is safely copied. If the copy fails (e.g. a
+        # full partition), keep the old log intact and use the /tmp fallback this time.
         { tail -c 4194304 "$LOG_DIR/session.log" > "$LOG_DIR/session.log.1" &&
-          rm -f "$LOG_DIR/session.log"; } 2>/dev/null || true
+          rm -f "$LOG_DIR/session.log"; } 2>/dev/null || rotated=no
     fi
     # touch fails on a read-only filesystem (and a failed redirection on exec would exit sh)
-    if touch "$LOG_DIR/session.log" 2>/dev/null; then
+    if [ "$rotated" = yes ] && touch "$LOG_DIR/session.log" 2>/dev/null; then
         LOG="$LOG_DIR/session.log"
     fi
 fi
