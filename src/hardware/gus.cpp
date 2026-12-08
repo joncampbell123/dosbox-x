@@ -1107,6 +1107,27 @@ static uint8_t gus_iw_rom_byte(uint32_t addr) {
 	return at < gus_iw_rom.size() ? gus_iw_rom[at] : 0xFF;
 }
 
+/* InterWave LMSBAI (51h): 16-bit access to local memory (ROM with LMCI[1]) at the I/O address with bit 0
+ * Low, adding 2 with LMCI[0]. The access takes place on a word access to 3X4 or a byte access to 3X5. */
+static uint16_t gus_iw_lmsbai_read(void) {
+	const uint32_t a = myGUS.gDramAddr & 0xFFFFFEu;
+	uint16_t v;
+	if (myGUS.iwLMCI & 0x02) v = (uint16_t)(gus_iw_rom_byte(a) | (gus_iw_rom_byte(a + 1u) << 8u));
+	else v = (uint16_t)(gus_iw_mem_byte(a,false) | (gus_iw_mem_byte(a + 1u,false) << 8u));
+	if (myGUS.iwLMCI & 0x01) myGUS.gDramAddr = (a + 2u) & 0xFFFFFFu;
+	return v;
+}
+static void gus_iw_lmsbai_write(const uint16_t v) {
+	const uint32_t a = myGUS.gDramAddr & 0xFFFFFEu;
+	if (!(myGUS.iwLMCI & 0x02)) { /* ROM cycles write nothing */
+		for (unsigned i = 0; i < 2; i++) {
+			const uint32_t m = (a + i) & myGUS.gDramAddrMask;
+			if (m < myGUS.memsize) myGUS.GUSRam[m] = (uint8_t)(v >> (8u * i));
+		}
+	}
+	if (myGUS.iwLMCI & 0x01) myGUS.gDramAddr = (a + 2u) & 0xFFFFFFu;
+}
+
 static uint16_t ExecuteReadRegister(void) {
 	uint8_t tmpreg,effective = myGUS.gRegSelect;
 
@@ -1533,6 +1554,9 @@ static void ExecuteGlobRegister(void) {
 			/* bits 7-4 are read-only: Mega-Em detects the InterWave by writing IVERI XOR F2h and expecting
 			 * only bit 1 to change */
 			if (gus_type == GUS_INTERWAVE) myGUS.iwIVERI = (uint8_t)(0x10 | ((myGUS.gRegData >> 8) & 0x0F));
+			break;
+		case 0x51:  // InterWave LMSBAI
+			if (gus_type == GUS_INTERWAVE) gus_iw_lmsbai_write(myGUS.gRegData);
 			break;
 		case 0x52:  // InterWave LMCFI (16-bit)
 			if (gus_type == GUS_INTERWAVE) myGUS.iwLMCFI = myGUS.gRegData;
@@ -1971,6 +1995,10 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 		case 0x303:
 			return myGUS.gRegSelectData;
 		case 0x304:
+			if (gus_type == GUS_INTERWAVE && myGUS.gRegSelect == 0x51) {
+				if (iolen == 2) return gus_iw_lmsbai_read();
+				return (uint16_t)((gus_iw_mem_byte(myGUS.gDramAddr & 0xFFFFFEu,(myGUS.iwLMCI & 0x02) != 0)) & 0xFF); /* low byte, no access yet */
+			}
 			if (iolen==2) reg16 = ExecuteReadRegister() & 0xffff;
 			else reg16 = ExecuteReadRegister() & 0xff;
 
@@ -1979,6 +2007,7 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 
 			return reg16;
 		case 0x305:
+			if (gus_type == GUS_INTERWAVE && myGUS.gRegSelect == 0x51) return gus_iw_lmsbai_read() >> 8;
 			reg16 = ExecuteReadRegister() >> 8;
 
 			if (gus_type < GUS_INTERWAVE) // Versions prior to the Interwave will reflect last I/O to 3X2-3X5 when read back from 3X3

@@ -1,4 +1,6 @@
 Next version:
+  - [AI] gustype=interwave: LMSBAI (51h), the 16-bit local memory port
+    (DRAM or ROM), used by Mega-Em 3.11 to read the ROM patch set.
   - [AI] gustype=interwave: IVERI (5Bh) bits 7-4 are the read-only die
     version (rev B), so Mega-Em 3.11 detects the InterWave.
   - [AI] gustype=interwave enhanced mode: effects processing. Voices feed
