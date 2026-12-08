@@ -14,11 +14,33 @@ builds a stand-in ROM from the GUS PnP PATCHES\GSFULL4M.FFF/.DAT.
 
 Known issues:
 
-1. Sound Blaster playback from real-mode (V86) programs stops after the
-   first block when the program uses single-cycle DMA. This is a bug in
-   Mega-Em, not in DOSBox-X. 32-bit DOS extender programs (DOS4GW) are
-   not affected, because they program the 8237 directly instead of
-   through Mega-Em's port traps.
+1. FIXED in DOSBox-X: the built-in EMM386 now traps the 8237 DMA ports
+   as EMM386.EXE does, which hides the Mega-Em bug described below.
+
+   Before that, Sound Blaster playback from real-mode (V86) programs
+   played the wrong sound data, and stopped after the first block when
+   the program used single-cycle DMA. The bug is in Mega-Em, but it only
+   shows when the memory manager doesn't trap the 8237 ports itself.
+   32-bit DOS extender programs (DOS4GW) were never affected, because
+   they program the 8237 directly instead of through Mega-Em's port
+   traps.
+
+   Mega-Em hooks into the memory manager's protected mode (its GDT, page
+   directory, IDT and the TSS I/O permission bitmap) and keeps a copy of
+   the memory manager's own bitmap (1000E30h in its DLL). For a trapped
+   OUT it updates its own copy of the DMA registers, then:
+
+     01004E0A  bt  [1000E30],edx     ; does the memory manager trap it too?
+     01004E11  jc  1003760           ; yes: pass the trap on to it
+
+   The memory manager then does the program's OUT with the program's own
+   AL. Only when the memory manager doesn't trap the port does Mega-Em
+   forward the byte itself, through the broken handlers below.
+   Microsoft's EMM386 (4.44, 4.95 in the GUS PnP install) traps the 8237
+   ports to translate DMA into mapped memory, so on real machines the
+   bug stays hidden. DOSBox-X's EMM386 trapped only port 92h (it
+   translates DMA in its DMA code). Its TSS setup also wrote the I/O map
+   base as a dword, which zeroed the bitmap for ports 00h-0Fh.
 
    Mega-Em traps the 8237 ports of the emulated SB DMA channel and
    forwards each write to the real controller. Its handler for the
@@ -48,7 +70,8 @@ Known issues:
    samples transferred by DMA (InterWave Programmer's Guide, Table 6-9),
    so it never reaches zero, never interrupts, and Mega-Em never raises the
    SB IRQ. The program waits for an IRQ that never comes. A real card
-   should behave the same way.
+   would do the same if Mega-Em forwarded the byte itself, which it only
+   does when the memory manager doesn't trap the 8237 ports.
 
    Seen with doslib hw/sndsb test.exe: dos86l (real mode) stalls, while
    dos386f (DOS4GW) plays. The count bug only stalls playback when the
@@ -72,7 +95,8 @@ Known issues:
    Under Mega-Em they start at 7A0A0h, 80000h and 8A0A0h, and the bytes
    read there don't match the sound data.
 
-   Patch: MEGAEM.DLL is stored XOR ADh inside MEGAEM.EXE (v3.11, 265333
+   Patch (not needed with the DOSBox-X fix, or with a memory manager that
+   traps the 8237 ports): MEGAEM.DLL is stored XOR ADh inside MEGAEM.EXE (v3.11, 265333
    bytes) at file offset 136170 (213EAh). In both handlers (DLL offsets
    1C45Eh and 1C52Fh, plus 18h) replace the 12 bytes
 
