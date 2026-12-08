@@ -9,7 +9,11 @@ BR2_x86_core2=y
 BR2_INIT_BUSYBOX=y
 BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_DOSBOX_X_KIOSK_PATH)/board/dosbox-x-kiosk/busybox-kiosk.fragment"
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_EUDEV=y
-BR2_SYSTEM_DHCP="eth0"
+# No network: the kiosk uses none, and an eth0 DHCP stanza waited 15 s at boot for an
+# interface udev renames
+BR2_SYSTEM_DHCP=""
+# The session runs as the unprivileged kiosk user (uid 1000; groups video, audio, input)
+BR2_ROOTFS_USERS_TABLES="$(BR2_EXTERNAL_DOSBOX_X_KIOSK_PATH)/board/dosbox-x-kiosk/users.table"
 BR2_TARGET_GENERIC_HOSTNAME="dosbox-kiosk"
 BR2_TARGET_GENERIC_ISSUE="DOSBox-X Kiosk Appliance"
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_DOSBOX_X_KIOSK_PATH)/board/dosbox-x-kiosk/rootfs-overlay"
@@ -55,12 +59,19 @@ BR2_PACKAGE_ALSA_LIB=y
 BR2_PACKAGE_ALSA_UTILS=y
 BR2_PACKAGE_ALSA_UTILS_AMIXER=y
 BR2_PACKAGE_FLUIDSYNTH=y
+# General MIDI out of the box: /usr/share/soundfonts/FluidR3_GM.sf2, which DOSBox-X finds itself
+BR2_PACKAGE_FLUID_SOUNDFONT=y
 
 # DOSBox-X Kiosk & GOG/Steam Ingestion Tooling
 BR2_PACKAGE_DOSBOX_X_KIOSK=y
 BR2_PACKAGE_INNOEXTRACT=y
 BR2_PACKAGE_DOSFSTOOLS=y
 BR2_PACKAGE_E2FSPROGS=y
+# kiosk-data-prepare.sh: fsck every boot, grow the data partition to fill a larger disk
+BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
+BR2_PACKAGE_UTIL_LINUX=y
+BR2_PACKAGE_UTIL_LINUX_BINARIES=y
+BR2_PACKAGE_UTIL_LINUX_PARTX=y
 
 # Read-Only SquashFS Root + GPT Disk Image Assembly
 BR2_TARGET_ROOTFS_SQUASHFS=y

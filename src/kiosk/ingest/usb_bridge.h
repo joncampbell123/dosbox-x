@@ -55,8 +55,14 @@ public:
     void SetScanPassHookForTest(std::function<void()> hook);
 
     // Safely ejects any active DOSBox-X drives pointing into mount_path, purges removable
-    // media_pool rows, and requests OS dismount/sync.
+    // media_pool rows, and requests OS dismount/sync. On Linux, when the process may not unmount
+    // (EPERM/EACCES: the appliance runs it as the unprivileged kiosk user), it writes the mount
+    // path to the root eject helper's FIFO (kiosk-eject-helper.sh) and waits for the mount to go.
     bool SafeUnmountDevice(const std::string& mount_path);
+    // Test hook (Linux): replaces umount2 (unmount_op returns 0 or an errno), the helper FIFO and
+    // the wait. An empty fifo_path restores the defaults.
+    void SetPrivilegedUnmountForTest(const std::string& fifo_path, uint32_t timeout_ms,
+                                     std::function<int(const char*)> unmount_op);
 
     // Monotonic revision incremented on mount/unmount so UI drawers refresh lazily (zero per-frame SQLite)
     uint64_t GetChangeRevision() const { return m_change_revision.load(); }
@@ -140,6 +146,10 @@ private:
     std::atomic<uint64_t> m_scan_worker_starts{0};
     std::atomic<uint64_t> m_scan_passes{0};
     std::function<void()> m_scan_pass_hook; // Guarded by m_mutex (tests only)
+    // Guarded by m_mutex: the unprivileged eject path (SetPrivilegedUnmountForTest)
+    std::string m_eject_fifo_path;
+    uint32_t m_eject_timeout_ms = 0;
+    std::function<int(const char*)> m_unmount_op;
     uint64_t m_removal_generation = 0;      // Guarded by m_mutex; bumped in OnVolumeRemoved()
     std::thread m_scan_thread;
     std::thread::id m_main_thread_id;

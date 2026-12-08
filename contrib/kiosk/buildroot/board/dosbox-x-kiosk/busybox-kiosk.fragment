@@ -1,4 +1,4 @@
-# /etc/fstab mounts the data partition by LABEL=KIOSK_DATA (BusyBox mount -a, before udev)
+# kiosk-data-prepare.sh mounts the data partition through its fstab entry, LABEL=KIOSK_DATA
 CONFIG_FEATURE_MOUNT_LABEL=y
-# kiosk-session-wrapper.sh keeps the previous session log with tail -c
-CONFIG_FEATURE_FANCY_TAIL=y
+# kiosk-session-wrapper.sh logs DOSBox-X through svlogd (size-capped, rotated)
+CONFIG_SVLOGD=y

@@ -1,0 +1,4 @@
+# The kiosk session runs as the unprivileged kiosk user (group input): SDL reads keyboards,
+# mice and game controllers through evdev
+SUBSYSTEM=="input", KERNEL=="event*", GROUP="input", MODE="0660"
+SUBSYSTEM=="input", KERNEL=="js*", GROUP="input", MODE="0660"

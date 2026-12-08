@@ -11,7 +11,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Check', 'Sync', 'Defconfig', 'Build', 'BootTest')]
+    [ValidateSet('Check', 'Sync', 'Defconfig', 'Build', 'BootTest', 'Test')]
     [string]$Action,
     # make targets for -Action Build (default: the whole image)
     [string[]]$Targets = @(),
@@ -20,6 +20,8 @@ param(
     # Buildroot output dir; relative paths are under the WSL home
     [string]$Output = 'br-out',
     [int]$Jobs = 4,
+    # gtest filter for -Action Test
+    [string]$Filter = 'Kiosk*',
     # boot-test wait in seconds
     [int]$Wait = 300,
     # Windows directory for boot-test outputs (serial.log, session.log, screen.png)
@@ -45,22 +47,32 @@ function Invoke-WslBuildroot([string[]]$ScriptArgs) {
     $script:WslExit = $LASTEXITCODE
 }
 
+# Windows git normalises the CRLF working copy; Linux git on /mnt/c would not. The patch
+# format is pinned against user diff config (textconv, prefixes, colour, external diff).
+function New-SyncPatch {
+    $patch = Join-Path ([System.IO.Path]::GetTempPath()) "kiosk-buildroot-sync-$PID.patch"
+    & git -C $RepoRoot diff --binary --no-color --no-ext-diff --no-textconv `
+        --src-prefix=a/ --dst-prefix=b/ HEAD "--output=$patch"
+    if ($LASTEXITCODE -ne 0) { throw 'git diff failed' }
+    $untracked = & git -C $RepoRoot ls-files --others --exclude-standard |
+        Where-Object { $_ -notmatch '\.(zip|exe|7z|iso|img)$' }
+    if ($untracked) {
+        Write-Host "NOT SYNCED (untracked; 'git add -N' them to include):"
+        $untracked | ForEach-Object { Write-Host "  $_" }
+    }
+    return $patch
+}
+
 switch ($Action) {
     'Check' { Invoke-WslBuildroot @('check') }
     'Sync' {
-        # Windows git normalises the CRLF working copy; Linux git on /mnt/c would not.
-        # Pin the patch format against user diff config (textconv, prefixes, colour, external diff).
-        $patch = Join-Path ([System.IO.Path]::GetTempPath()) "kiosk-buildroot-sync-$PID.patch"
-        & git -C $RepoRoot diff --binary --no-color --no-ext-diff --no-textconv `
-            --src-prefix=a/ --dst-prefix=b/ HEAD "--output=$patch"
-        if ($LASTEXITCODE -ne 0) { throw 'git diff failed' }
-        $untracked = & git -C $RepoRoot ls-files --others --exclude-standard |
-            Where-Object { $_ -notmatch '\.(zip|exe|7z|iso|img)$' }
-        if ($untracked) {
-            Write-Host "NOT SYNCED (untracked; 'git add -N' them to include):"
-            $untracked | ForEach-Object { Write-Host "  $_" }
-        }
+        $patch = New-SyncPatch
         Invoke-WslBuildroot @('sync', (ConvertTo-WslPath $RepoRoot), (ConvertTo-WslPath $patch))
+        Remove-Item -LiteralPath $patch -ErrorAction SilentlyContinue
+    }
+    'Test' {
+        $patch = New-SyncPatch
+        Invoke-WslBuildroot @('native-test', (ConvertTo-WslPath $RepoRoot), (ConvertTo-WslPath $patch), $Filter)
         Remove-Item -LiteralPath $patch -ErrorAction SilentlyContinue
     }
     'Defconfig' { Invoke-WslBuildroot @('defconfig') }

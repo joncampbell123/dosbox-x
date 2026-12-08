@@ -59,7 +59,12 @@ The resulting bootable image is written to `$HOME/br-out/images/dosbox-x-kiosk-a
 /path/to/dosbox-x-kiosk/contrib/kiosk/buildroot/qemu-boot-test.sh $HOME/br-out/images $HOME/qemu-boot-test 300
 ```
 
-The script boots a copy of the image under UEFI (KVM when `/dev/kvm` is writable, else TCG), takes a screenshot, powers off, and reads the data partition. It passes when the kernel reaches init without a panic, dosbox-x never traps and its wrapper starts once, the catalog and session log are on the data partition, and the log shows a desktop OpenGL context. Outputs: `serial.log`, `screen.png`, `session.log`. On the appliance itself DOSBox-X's log is `/var/lib/dosbox-kiosk/logs/session.log`.
+The script boots a copy of the image under UEFI (KVM when `/dev/kvm` is writable, else TCG), takes a screenshot, powers off, and reads the data partition. It passes when the kernel reaches init without a panic, the data partition was checked and mounted, dosbox-x never traps and its wrapper starts exactly once as the `kiosk` user, the catalog and session log are on the data partition, and the log shows a desktop OpenGL context. With `GROW=2G` in the environment it boots a copy enlarged by 2 GB and also checks that the data partition grew to fill it. Outputs: `serial.log`, `screen.png`, `session.log`.
+
+On the appliance:
+- **Privileges:** DOSBox-X runs as the unprivileged `kiosk` user (uid 1000; groups `video`, `audio`, `input`). Init starts `kiosk-session-wrapper.sh` as root to prepare directories, and it then switches user. The one root task left, unmounting a USB stick on Safe Eject, goes through `kiosk-eject-helper.sh`, which unmounts only what the automount helper mounted under `/run/media/kiosk`.
+- **Data partition:** `kiosk-data-prepare.sh` runs `e2fsck -p` on it every boot. On the first boot from a disk larger than the image, it grows the partition and filesystem to fill the disk.
+- **Log:** DOSBox-X's log is `/var/lib/dosbox-kiosk/logs/current`, timestamped and rotated by svlogd at 4 MB, with 3 old files kept.
 
 ### Flashing to Internal SSD / USB Stick
 
@@ -84,6 +89,9 @@ For full Linux distributions using `systemd`:
    sudo install -m 0644 contrib/kiosk/systemd/kiosk-usb-mount@.service /etc/systemd/system/
    sudo install -m 0644 contrib/kiosk/systemd/99-kiosk-automount-systemd.rules /etc/udev/rules.d/
    sudo install -m 0755 contrib/kiosk/buildroot/board/dosbox-x-kiosk/rootfs-overlay/usr/libexec/kiosk-usb-mount.sh /usr/libexec/
+   # Safe Eject: the kiosk user cannot unmount; this root helper does it on request
+   sudo install -m 0755 contrib/kiosk/buildroot/board/dosbox-x-kiosk/rootfs-overlay/usr/libexec/kiosk-eject-helper.sh /usr/libexec/
+   sudo install -m 0644 contrib/kiosk/systemd/kiosk-eject-helper.service /etc/systemd/system/
    sudo udevadm control --reload-rules
    sudo udevadm trigger --subsystem-match=block --action=add
    sudo systemctl daemon-reload
@@ -91,5 +99,5 @@ For full Linux distributions using `systemd`:
    for dev in $(lsblk -lnpo NAME,TRAN,FSTYPE | awk '$2=="usb" && $3!="" {sub(/^\/dev\//,"",$1); print $1}'); do
        sudo systemctl start "kiosk-usb-mount@${dev}.service"
    done
-   sudo systemctl enable --now dosbox-kiosk.service
+   sudo systemctl enable --now kiosk-eject-helper.service dosbox-kiosk.service
    ```

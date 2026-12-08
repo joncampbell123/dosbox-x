@@ -33,8 +33,7 @@ Environment="XDG_RUNTIME_DIR=/run/dosbox-kiosk"
 Environment="MESA_SHADER_CACHE_DIR=/var/lib/dosbox-kiosk/cache/mesa"
 Environment="DOSBOX_KIOSK_APPLIANCE=1"
 ExecStartPre=+/usr/bin/mkdir -p /run/media/kiosk
-ExecStartPre=/usr/bin/mkdir -p /run/dosbox-kiosk/kiosk /var/lib/dosbox-kiosk/cache/mesa
-ExecStartPre=/usr/bin/rm -f /run/dosbox-kiosk/kiosk/kiosk_dispatch.img
+ExecStartPre=/usr/bin/mkdir -p /var/lib/dosbox-kiosk/cache/mesa
 ExecStart=/usr/bin/dosbox-x -kiosk-mode -kiosk-db /var/lib/dosbox-kiosk/catalog.db -kiosk-conf /var/lib/dosbox-kiosk/config/kiosk_base.conf
 Restart=always
 RestartSec=500ms

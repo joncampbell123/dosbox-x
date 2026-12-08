@@ -1,6 +1,8 @@
 # /etc/fstab — DOSBox-X Kiosk Appliance (OverlayFS Root mounted by initramfs + Crash-Safe Ext4 Data)
 # Note: Buildroot's skeleton links /var/log -> ../tmp, so logs share the 512M /tmp tmpfs.
+# KIOSK_DATA is noauto: kiosk-data-prepare.sh grows and checks the root disk's KIOSK_DATA partition and
+# mounts that device itself (MOUNT_OPTS there matches the options here).
 # <file system>        <mount point>           <type>    <options>                                             <dump> <pass>
-LABEL=KIOSK_DATA       /var/lib/dosbox-kiosk   ext4      rw,noatime,commit=5,data=ordered,errors=remount-ro    0      2
+LABEL=KIOSK_DATA       /var/lib/dosbox-kiosk   ext4      noauto,rw,noatime,commit=5,data=ordered,errors=remount-ro 0   0
 tmpfs                  /tmp                    tmpfs     rw,nosuid,nodev,size=512M                             0      0
 tmpfs                  /run                    tmpfs     rw,nosuid,nodev,size=128M,mode=0755                   0      0
