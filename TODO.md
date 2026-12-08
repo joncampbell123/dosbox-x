@@ -862,3 +862,25 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   sheet, UltraSound Lowlevel ToolKit 2.22). TEST.EXE drives through its
   menus with keys put into the BIOS keyboard buffer from the debugger;
   "DX-CAPTURE /A" records the output.
+
+# Gravis Ultrasound PnP / AMD InterWave emulation
+
+- gustype=interwave today is the GF1 with a few InterWave behaviors (the
+  14-voice minimum, 3X3 not reflecting the last 3X2-3X5 I/O, URCR/USRR at
+  2XF used by SBOS). What a real UltraSound PnP (AMD InterWave Am78C201)
+  has that is not emulated:
+  - ISA Plug and Play: the PnP configuration (isapnp devices for audio,
+    external/game port, MIDI, CD-ROM interface), resources set by the BIOS
+    or the PnP driver instead of the jumpers and ULTRASND.
+  - Enhanced mode (SGMI): 32 voices without the GF1 rate drop, the added
+    synth registers (voice modes, offset/effects volume, LFOs, effects
+    send, upper address bits), 16 MB local memory addressing, ROM space
+    and the local memory control registers (LMCI, LMCFI, LMSBAI etc.).
+  - The InterWave codec (CS4231-compatible plus mode 3 registers), mixed
+    with the synth on the chip; the GUS MAX codec code (cs4231.cpp) is a
+    starting point.
+  - The sample ROM (GM patches) used by the InterWave drivers.
+  - Driver/software tests: the UltraSound PnP DOS drivers (IWINIT etc.),
+    Windows 3.1/95 InterWave drivers, SBOS/MEGA-EM on InterWave.
+  Documentation: ~/doc/gus (InterWave IC Am78C201-202 Programmer's Guide
+  Rev 2, Am78C201A data sheet).
