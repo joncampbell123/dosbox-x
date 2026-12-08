@@ -1,4 +1,8 @@
 Next version:
+  - [AI] gustype=interwave enhanced mode: effects processing. Voices feed
+    the 8 effects accumulators (SEASI, effects volume SEVI/SEVFI, SMSI
+    bit 4 alternate path); effects processor voices (SMSI bit 0) write
+    their accumulator to DRAM at SEAHI/SEALI and read it back delayed.
   - [AI] gustype=interwave enhanced mode: the vibrato and tremolo LFOs
     (SGMI bit 1), with their parameter blocks in DRAM at SLFOBI, updated
     one per frame with depth ramping, adding SFLFOI to the frequency and

@@ -207,6 +207,7 @@ struct GFGus {
 	uint8_t iwSGMI;		// GF1 19h/99h Synthesizer Global Mode: bit 0 enhanced mode, bit 1 LFOs enabled
 	uint16_t iwLFOBase;	// GF1 1Ah/9Ah SLFOBI: LFO parameter block address bits 23-10
 	uint32_t iwFrame;	// synthesizer frame counter: one LFO per frame, one LFO depth ramp every 8 frames
+	int32_t iwEffCarry[8];	// effects accumulators fed by effects processor voices, for the next frame
 
 	bool irqenabled;
 	bool ChangeIRQDMA;
@@ -296,6 +297,8 @@ static inline int32_t gus_iw_ulaw(uint8_t u) {
 	return (u & 0x80) ? (0x84 - t) : (t - 0x84);
 }
 
+static void gus_iw_store(uint32_t rla,uint8_t v);
+
 static inline int32_t gus_iw_load(const uint32_t a/*SUAI:22-bit address*/,const uint8_t mode,const bool is16) {
 	const bool rom = (mode & 0x80) != 0;
 	if (is16) {
@@ -323,6 +326,10 @@ class GUSChannel {
 		uint16_t IWROffFinal = 0x070, IWLOffFinal = 0;	/* SROFI/SLOFI (1Bh/1Ch): the offsets move 1 per frame toward these */
 		int8_t   IWFreqLFO = 0;		/* SFLFOI (17h): vibrato, added to FC (units of SFCI bit 0) */
 		int8_t   IWVolLFO = 0;		/* SVLFOI (18h): tremolo, added to the volume shifted left 2 */
+		uint32_t IWEffAddr = 0;		/* SEAHI/SEALI (11h/12h): effects processor write address bits 21-0 */
+		uint16_t IWEffVol = 0, IWEffVolFinal = 0;	/* SEVI/SEVFI (16h/1Dh) bits 15-4: effects volume, moves 1 per frame */
+		uint8_t  IWEffSel = 0;		/* SEASI (14h): effects accumulators the voice's effects path feeds */
+		int32_t  VolEff = 0;		/* linear effects path volume (EVOL, with SMSI[4] also VOL(L) and VOL(LFO)) */
 
 		uint32_t RampStart = 0;
 		uint32_t RampEnd = 0;
@@ -574,6 +581,65 @@ class GUSChannel {
 			if (tempright > ((4096 << RAMP_FRACT) - 1)) tempright = (4096 << RAMP_FRACT) - 1;
 			VolLeft=vol16bit[templeft >> RAMP_FRACT];
 			VolRight=vol16bit[tempright >> RAMP_FRACT];
+			if (IWEffSel) {
+				/* logarithmic attenuations add: EVOL alone splits off after interpolation, with SMSI[4]
+				 * after the looping volume and the tremolo LFO */
+				int32_t ei = (int32_t)IWEffVol;
+				if (IWMode & 0x10) {
+					int32_t vi = ((int32_t)RampVol + trem) >> RAMP_FRACT;
+					if (vi < 0) vi = 0; else if (vi > 4095) vi = 4095;
+					ei += vi - 4095;
+				}
+				if (ei < 0) ei = 0;
+				VolEff = vol16bit[ei];
+			}
+		}
+		/* per frame in enhanced mode: offsets (offset mode) and the effects volume move toward their final values */
+		INLINE void IWEnhancedUpdate(void) {
+			if (IWOffsetMode()) IWOffsetUpdate();
+			if (IWEffVol != IWEffVolFinal) {
+				if (IWEffVol < IWEffVolFinal) IWEffVol++; else IWEffVol--;
+				UpdateVolumes();
+			}
+		}
+		/* one frame of an enhanced mode voice that uses effects: the output, plus the effects path into the
+		 * selected effects accumulators acc[0-7] */
+		INLINE void generateFrameFx(int32_t* sp,int32_t* acc) {
+			const int32_t tmpsamp = (WaveCtrl & WCTRL_16BIT) ? GetSample16() : GetSample8();
+			if ((myGUS.GUS_reset_reg & 0x02/*DAC enable*/) == 0x02) {
+				sp[0] += tmpsamp * VolLeft;
+				sp[1] += tmpsamp * VolRight;
+				if (IWEffSel) {
+					const int32_t e = (tmpsamp * VolEff) >> 13; /* vol16bit[4095] = 1 << 13 */
+					for (unsigned k = 0; k < 8; k++) if (IWEffSel & (1u << k)) acc[k] += e;
+				}
+				WaveUpdate();
+				RampUpdate();
+				IWEnhancedUpdate();
+			}
+		}
+		void generateSamplesFx(int32_t* stream,int32_t (*acc)[8],uint32_t len) {
+			for (uint32_t i = 0; i < len; i++) generateFrameFx(stream + (i << 1),acc[i]);
+		}
+		/* an effects processor voice (SMSI[0]) writes its effects accumulator to local memory at the effects
+		 * address before reading; the write address moves 1 per frame, looping forward between START and END */
+		INLINE void IWEffectsWrite(int32_t v) {
+			if ((WaveCtrl & (WCTRL_STOP | WCTRL_STOPPED)) != 0 || (myGUS.GUS_reset_reg & 0x02) == 0) return;
+			if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+			if (!(IWMode & 0x80)) { /* not the ROM */
+				const uint32_t a = ((uint32_t)IWUpper << 22u) | IWEffAddr;
+				if (WaveCtrl & WCTRL_16BIT) {
+					const uint32_t rla = (a << 1u) & 0xFFFFFEu;
+					gus_iw_store(rla,(uint8_t)v);
+					gus_iw_store(rla + 1u,(uint8_t)(v >> 8));
+				}
+				else {
+					gus_iw_store(a & 0xFFFFFFu,(uint8_t)(v >> 8));
+				}
+			}
+			const uint32_t start = WaveStart >> WAVE_FRACT, end = WaveEnd >> WAVE_FRACT;
+			IWEffAddr = (IWEffAddr + 1u) & 0x3FFFFFu;
+			if (IWEffAddr > end) IWEffAddr = start + (IWEffAddr - end);
 		}
 		INLINE void RampUpdate(void) {
 			if (RampCtrl & 0x3) return; /* if the ramping is turned off, then don't change the ramp */
@@ -649,7 +715,7 @@ class GUSChannel {
 
 						WaveUpdate();
 						RampUpdate();
-						if (IWOffsetMode()) IWOffsetUpdate();
+						if (myGUS.iwSGMI & 1) IWEnhancedUpdate();
 					}
 				}
 			}
@@ -669,7 +735,7 @@ class GUSChannel {
 
 						WaveUpdate();
 						RampUpdate();
-						if (IWOffsetMode()) IWOffsetUpdate();
+						if (myGUS.iwSGMI & 1) IWEnhancedUpdate();
 					}
 				}
 			}
@@ -1139,6 +1205,11 @@ static uint16_t ExecuteReadRegister(void) {
 		case 0x97: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? ((uint8_t)curchan->IWFreqLFO << 8) : 0); return myGUS.gRegData;
 		case 0x98: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? ((uint8_t)curchan->IWVolLFO << 8) : 0); return myGUS.gRegData;
 		case 0x9a: if (gus_type == GUS_INTERWAVE) return myGUS.iwLFOBase; return myGUS.gRegData;
+		case 0x91: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? ((curchan->IWEffAddr >> 7) & 0x7FFF) : 0); return myGUS.gRegData;
+		case 0x92: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? ((curchan->IWEffAddr & 0x7F) << 9) : 0); return myGUS.gRegData;
+		case 0x94: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWEffSel << 8) : 0); return myGUS.gRegData;
+		case 0x96: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWEffVol << 4) : 0); return myGUS.gRegData;
+		case 0x9d: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWEffVolFinal << 4) : 0); return myGUS.gRegData;
 		case 0x93: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWLOff << 4) : 0); return myGUS.gRegData;
 		case 0x9b: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWROffFinal << 4) : 0x0700); return myGUS.gRegData;
 		case 0x9c: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWLOffFinal << 4) : 0); return myGUS.gRegData;
@@ -1307,6 +1378,23 @@ static void ExecuteGlobRegister(void) {
 				gus_chan->FillUp();
 				if (myGUS.gRegSelect == 0x17) { curchan->IWFreqLFO = (int8_t)(myGUS.gRegData >> 8); curchan->ApplyWaveFreq(); }
 				else { curchan->IWVolLFO = (int8_t)(myGUS.gRegData >> 8); curchan->UpdateVolumes(); }
+			}
+			break;
+		case 0x11:  // InterWave SEAHI: effects address bits 21-7
+		case 0x12:  // InterWave SEALI: effects address bits 6-0
+		case 0x14:  // InterWave SEASI
+		case 0x16:  // InterWave SEVI
+		case 0x1D:  // InterWave SEVFI
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1) && curchan != NULL) {
+				gus_chan->FillUp();
+				switch (myGUS.gRegSelect) {
+					case 0x11: curchan->IWEffAddr = (curchan->IWEffAddr & 0x7Fu) | ((uint32_t)(myGUS.gRegData & 0x7FFF) << 7u); break;
+					case 0x12: curchan->IWEffAddr = (curchan->IWEffAddr & ~0x7Fu) | ((uint32_t)(myGUS.gRegData >> 9) & 0x7Fu); break;
+					case 0x14: curchan->IWEffSel = (uint8_t)(myGUS.gRegData >> 8); break;
+					case 0x16: curchan->IWEffVol = (uint16_t)(myGUS.gRegData >> 4); break;
+					case 0x1D: curchan->IWEffVolFinal = (uint16_t)(myGUS.gRegData >> 4); break;
+				}
+				curchan->UpdateVolumes();
 			}
 			break;
 		case 0x1A:  // InterWave SLFOBI
@@ -2671,6 +2759,10 @@ static inline uint32_t gus_iw_lfo_addr(unsigned lfo) {
 static inline uint16_t gus_iw_rd16(uint32_t a) {
 	return (uint16_t)(gus_iw_mem_byte(a,false) | (gus_iw_mem_byte(a + 1u,false) << 8u));
 }
+static void gus_iw_store(uint32_t rla,uint8_t v) {
+	const uint32_t m = rla & myGUS.gDramAddrMask;
+	if (m < myGUS.memsize) myGUS.GUSRam[m] = v;
+}
 static inline void gus_iw_wr16(uint32_t a,uint16_t v) {
 	for (unsigned i = 0; i < 2; i++) {
 		const uint32_t m = (a + i) & myGUS.gDramAddrMask;
@@ -2742,8 +2834,42 @@ static void GUS_CallBack(Bitu len) {
 				}
 			}
 			myGUS.iwFrame += (uint32_t)n;
-			for (Bitu i = 0; i < myGUS.ActiveChannels; i++) {
-				guschan[i]->generateSamples(buffer[done],n);
+
+			/* enhanced mode effects: voices with SEASI set feed the 8 effects accumulators; each effects
+			 * processor voice (SMSI[0]) takes accumulator (voice & 7), frame by frame after the signal
+			 * voices. What effects voices feed back reaches the accumulators one frame later. */
+			GUSChannel *fxv[32]; unsigned nfx = 0; bool fx = false;
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1)) {
+				for (Bitu i = 0; i < myGUS.ActiveChannels; i++) {
+					GUSChannel *c = guschan[i];
+					if (c->IWMode & 0x02) continue;
+					if (c->IWMode & 0x01) fxv[nfx++] = c;
+					if (c->IWEffSel) fx = true;
+				}
+				if (nfx) fx = true;
+			}
+			if (!fx) {
+				for (Bitu i = 0; i < myGUS.ActiveChannels; i++) {
+					guschan[i]->generateSamples(buffer[done],n);
+				}
+			}
+			else {
+				static int32_t acc[MIXER_BUFSIZE + 1][8];
+				memset(acc,0,(n + 1) * sizeof(acc[0]));
+				memcpy(acc[0],myGUS.iwEffCarry,sizeof(acc[0]));
+				for (Bitu i = 0; i < myGUS.ActiveChannels; i++) {
+					GUSChannel *c = guschan[i];
+					if (c->IWMode & 0x03) continue; /* off, or an effects processor */
+					if (c->IWEffSel) c->generateSamplesFx(buffer[done],acc,(uint32_t)n);
+					else c->generateSamples(buffer[done],n);
+				}
+				for (Bitu f = 0; f < n; f++) {
+					for (unsigned k = 0; k < nfx; k++) {
+						fxv[k]->IWEffectsWrite(acc[f][fxv[k]->channum & 7u]);
+						fxv[k]->generateFrameFx(buffer[done + f],acc[f + 1]);
+					}
+				}
+				memcpy(myGUS.iwEffCarry,acc[n],sizeof(myGUS.iwEffCarry));
 			}
 			done += n;
 		}
@@ -3026,6 +3152,9 @@ static void gus_iw_leave_enhanced(void) {
 		guschan[c]->IWFrac0 = 0;
 		guschan[c]->IWFreqLFO = 0;
 		guschan[c]->IWVolLFO = 0;
+		guschan[c]->IWEffAddr = 0;
+		guschan[c]->IWEffSel = 0;
+		guschan[c]->IWEffVol = guschan[c]->IWEffVolFinal = 0;
 		guschan[c]->ApplyWaveFreq();
 		guschan[c]->IWLOff = guschan[c]->IWLOffFinal = 0;
 		guschan[c]->IWROff = guschan[c]->IWROffFinal = (uint16_t)((guschan[c]->PanPot & 0xF) << 8);
@@ -3055,6 +3184,7 @@ static void gus_iw_reset_regs(void) {
 	if (myGUS.iwSGMI & 1) gus_iw_leave_enhanced();
 	myGUS.iwSGMI = 0x00;
 	myGUS.iwLFOBase = 0;
+	memset(myGUS.iwEffCarry,0,sizeof(myGUS.iwEffCarry));
 }
 
 static unsigned gus_iw_gp_which(Bitu port) {
