@@ -916,5 +916,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - The sample ROM (GM patches) used by the InterWave drivers.
   - Driver/software tests: SETUP.EXE (says the GUS IRQ fails its test),
     PLAY.EXE, Windows 3.1/95 InterWave drivers, SBOS/MEGA-EM on InterWave.
+  - IWSBOS 1.43 (C:\GUSPNP\IWSBOS.BAT) refuses to load with "No IWSBOS
+    Data Found in ROMs". IWSBSLDR (scan at 5602h in the load image) reads
+    only the 512-byte header of each of the four ROM banks: it needs
+    "INTRWAVE", series number (header byte 9) 0, and then walks the
+    top-level "FFFF" chunks from 200h for one whose first sub-chunk is
+    "SBOS" (509h-byte header, then the FM emulation tables and patch data).
+    The stand-in ROM from src/tools/guspnptest/mkiwrom.py has series number
+    1 and only the GM patch set, and no SBOS data is on the GUS PnP disks
+    (classic ULTRASND\SBOS\SBOSLIB.SBS is a different format). Next: dump
+    a real GUS PnP ROM with IWROMDMP and test IWSBOS with it as
+    "gus rom file". Without that: IW.INI [iwsbos] memcfg DRAM mode with
+    library512=/library1024= files, if any can be found.
   Documentation: ~/doc/gus (InterWave IC Am78C201-202 Programmer's Guide
   Rev 2, Am78C201A data sheet).
