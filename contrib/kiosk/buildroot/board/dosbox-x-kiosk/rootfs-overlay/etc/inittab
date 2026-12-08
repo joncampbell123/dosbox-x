@@ -2,7 +2,7 @@
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sysfs /sys
 ::sysinit:/bin/mount -t devtmpfs devtmpfs /dev
-::sysinit:/bin/mkdir -p /dev/pts /dev/shm /run/media/kiosk /run/user/1000/kiosk
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm /run/media/kiosk /run/user/1000/kiosk /var/lib/dosbox-kiosk
 ::sysinit:/bin/mount -a
 ::sysinit:/sbin/udevd --daemon
 ::sysinit:/sbin/udevadm trigger --action=add

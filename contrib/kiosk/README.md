@@ -29,28 +29,42 @@ dosbox-x -kiosk-mode
 
 ## 2. Buildroot Old-Laptop Appliance (`BR2_PACKAGE_DOSBOX_X_KIOSK=y`)
 
-Designed for repurposed x86_64 laptops (ThinkPads, netbooks, integrated Intel/AMD/Nouveau GPUs) with `< 15 MB` host OS RAM footprint, zero X11/Wayland/PulseAudio/`udisks2`/`polkit` overhead, direct SDL2 `KMSDRM` + `ALSA`, read-only SquashFS + tmpfs OverlayFS root, and crash-safe Ext4 `/var/lib/dosbox-kiosk/`.
+Designed for repurposed x86_64 laptops (ThinkPads, netbooks) with zero X11/Wayland/PulseAudio/`udisks2`/`polkit` overhead, direct SDL2 `KMSDRM` + `ALSA`, read-only SquashFS + tmpfs OverlayFS root, and crash-safe Ext4 `/var/lib/dosbox-kiosk/`.
+
+Graphics are desktop OpenGL without X11: Mesa's EGL behind libglvnd's `libOpenGL`, with SDL's KMSDRM backend creating the GL context through EGL (see `buildroot/external.mk`). The kernel drives Intel (i915), virtio-gpu and QEMU std VGA (Bochs) displays, and falls back to `simpledrm` on the firmware framebuffer; AMD and Nouveau GPUs have no kernel driver in the image yet.
 
 ### Building the Appliance Image (on Linux / WSL2)
 
 ```bash
-# 1. Fetch Buildroot 2025.02 LTS
-git clone --branch 2025.02.x --depth 1 https://gitlab.com/buildroot.org/buildroot.git
+# 1. Fetch Buildroot 2025.02 LTS (tested with 2025.02.20)
+git clone --branch 2025.02.20 --depth 1 https://gitlab.com/buildroot.org/buildroot.git
 cd buildroot
 
 # 2. Configure using the DOSBox-X Kiosk BR2_EXTERNAL tree
-make BR2_EXTERNAL=/path/to/dosbox-x-kiosk/contrib/kiosk/buildroot dosbox_x_kiosk_x86_64_defconfig
+make O=$HOME/br-out BR2_EXTERNAL=/path/to/dosbox-x-kiosk/contrib/kiosk/buildroot dosbox_x_kiosk_x86_64_defconfig
 
 # 3. Build the 3-partition GPT image (ESP + SquashFS RO + Ext4 Data)
-make -j"$(nproc)"
+make O=$HOME/br-out BR2_JLEVEL=4
 ```
 
-The resulting bootable image is written to `output/images/dosbox-x-kiosk-appliance.img`.
+The resulting bootable image is written to `$HOME/br-out/images/dosbox-x-kiosk-appliance.img`.
+
+- Mesa pulls in LLVM, the longest and most memory-hungry part of the build. `BR2_JLEVEL=4` keeps it within 15 GB of RAM; raise it on a bigger machine.
+- Under WSL, keep the source and output directories on the Linux filesystem (clone the repo into WSL rather than building from `/mnt/c`), and run `make` with a PATH free of Windows entries: Buildroot refuses a PATH containing spaces.
+
+### Boot-Testing the Image in QEMU
+
+```bash
+# Needs qemu-system-x86_64, OVMF, mtools, e2fsprogs (debugfs) and python3
+/path/to/dosbox-x-kiosk/contrib/kiosk/buildroot/qemu-boot-test.sh $HOME/br-out/images $HOME/qemu-boot-test 300
+```
+
+The script boots a copy of the image under UEFI (KVM when `/dev/kvm` is writable, else TCG), takes a screenshot, powers off, and reads the data partition. It passes when the kernel reaches init without a panic, dosbox-x never traps and its wrapper starts once, the catalog and session log are on the data partition, and the log shows a desktop OpenGL context. Outputs: `serial.log`, `screen.png`, `session.log`. On the appliance itself DOSBox-X's log is `/var/lib/dosbox-kiosk/logs/session.log`.
 
 ### Flashing to Internal SSD / USB Stick
 
 ```bash
-sudo dd if=output/images/dosbox-x-kiosk-appliance.img of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=$HOME/br-out/images/dosbox-x-kiosk-appliance.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
 ---

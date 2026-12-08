@@ -1,0 +1,4 @@
+# /etc/fstab mounts the data partition by LABEL=KIOSK_DATA (BusyBox mount -a, before udev)
+CONFIG_FEATURE_MOUNT_LABEL=y
+# kiosk-session-wrapper.sh keeps the previous session log with tail -c
+CONFIG_FEATURE_FANCY_TAIL=y

@@ -8773,6 +8773,9 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
     if (control->opt_kiosk_mode) {
         fprintf(stderr, "KIOSK: DOSBox-X Kiosk Edition flag detected.\n");
         LOG_MSG("KIOSK: DOSBox-X Kiosk Edition flag detected.");
+        /* Never ask for a working folder: the appliance has no dialog helper (tinyfiledialogs
+         * blocks on stdin), and in-session relaunches re-exec with kiosk flags only. */
+        control->opt_promptfolder = 0;
         const std::string effective_kiosk_db = control->opt_kiosk_db.empty()
             ? KioskDatabase::GetDefaultDatabasePath()
             : control->opt_kiosk_db;

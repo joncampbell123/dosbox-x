@@ -657,6 +657,13 @@ case "$host" in
          AC_MSG_RESULT(yes)
          LIBS="$LIBS -lopengl32"
          AC_DEFINE(C_OPENGL,1)
+       elif test x$have_gl_h = xyes && pkg-config --exists opengl ; then
+         dnl libglvnd without GLX (EGL on KMSDRM, no X11): desktop GL is libOpenGL
+         AC_MSG_RESULT(yes)
+         CFLAGS="$CFLAGS "`pkg-config opengl --cflags`
+         CPPFLAGS="$CPPFLAGS "`pkg-config opengl --cflags`
+         LIBS="$LIBS "`pkg-config opengl --libs`
+         AC_DEFINE(C_OPENGL,1)
        else
          AC_MSG_RESULT(no)
          if test "x$enable_kiosk" = "xyes"; then

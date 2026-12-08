@@ -6,6 +6,11 @@ config BR2_PACKAGE_DOSBOX_X_KIOSK
 	depends on BR2_PACKAGE_HAS_LIBEGL
 	depends on BR2_PACKAGE_HAS_LIBGLES
 	depends on BR2_PACKAGE_HAS_LIBGBM
+	# Desktop GL without X11: Mesa's EGL vendor behind libglvnd's libOpenGL
+	# (external.mk enables SDL2's desktop GL on top of its GLES/KMSDRM config)
+	# (depends, not select: libglvnd provides libegl, so selecting it here is a Kconfig loop)
+	depends on BR2_PACKAGE_MESA3D_OPENGL_EGL
+	depends on BR2_PACKAGE_LIBGLVND
 	depends on BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_EUDEV
 	select BR2_PACKAGE_SDL2
 	select BR2_PACKAGE_SDL2_KMSDRM
@@ -17,6 +22,12 @@ config BR2_PACKAGE_DOSBOX_X_KIOSK
 	help
 	  DOSBox-X Kiosk Edition — turn-key retro computing appliance with
 	  in-process Dear ImGui Big-Picture shell, skeuomorphic F12+D disk
-	  caddy, ephemeral FAT12 boot injector, and direct SDL2 KMSDRM output.
+	  caddy, ephemeral FAT12 boot injector, and direct SDL2 KMSDRM output
+	  (desktop OpenGL through EGL and libglvnd, no X11).
 
 	  https://github.com/hellstromme/dosbox-x-kiosk
+
+comment "dosbox-x-kiosk needs libglvnd, mesa3d EGL, a C++/threads/wchar toolchain and eudev"
+	depends on !BR2_PACKAGE_LIBGLVND || !BR2_PACKAGE_MESA3D_OPENGL_EGL || \
+		!BR2_INSTALL_LIBSTDCPP || !BR2_TOOLCHAIN_HAS_THREADS || !BR2_USE_WCHAR || \
+		!BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_EUDEV

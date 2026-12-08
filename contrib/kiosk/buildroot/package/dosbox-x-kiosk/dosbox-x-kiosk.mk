@@ -18,7 +18,9 @@ DOSBOX_X_KIOSK_DEPENDENCIES = \
 	fluidsynth \
 	zlib \
 	libpng \
-	eudev
+	eudev \
+	libglvnd \
+	mesa3d
 
 DOSBOX_X_KIOSK_CONF_OPTS = \
 	--enable-sdl2 \

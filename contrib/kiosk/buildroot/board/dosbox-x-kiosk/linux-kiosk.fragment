@@ -2,3 +2,9 @@
 CONFIG_SQUASHFS=y
 CONFIG_SQUASHFS_ZSTD=y
 CONFIG_OVERLAY_FS=y
+
+# KMS display drivers beyond x86_64_defconfig's i915 and virtio-gpu: Bochs/QEMU std VGA
+# (the QEMU boot test), and simpledrm on the firmware framebuffer for GPUs without a driver
+CONFIG_DRM_BOCHS=y
+CONFIG_SYSFB_SIMPLEFB=y
+CONFIG_DRM_SIMPLEDRM=y
