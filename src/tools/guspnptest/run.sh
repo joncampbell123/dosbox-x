@@ -42,6 +42,7 @@ IWDMA 5 >> OUT.TXT
 IWDMA 6 >> OUT.TXT
 IWDMA 7 >> OUT.TXT
 IWDMA 3 >> OUT.TXT
+IWMPU 240 332 >> OUT.TXT
 exit
 CONF
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$dosbox" -conf "$tmp/t.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 240 >/dev/null 2>&1 || true
