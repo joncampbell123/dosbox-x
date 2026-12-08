@@ -1,4 +1,9 @@
 Next version:
+  - [AI] gustype=interwave is now an ISA Plug & Play card (GRV0001) with the
+    resource data of a real UltraSound Plug & Play. The PnP configuration
+    moves the GUS ports, IRQs and DMA channels; the card starts as a PnP BIOS
+    leaves it, at the configured gusbase/gusirq/gusdma. 2X0 (Mix Control)
+    reads back on the InterWave.
   - [AI] GUS save states now include GUS RAM, and a load keeps this session's
     RAM buffer and configured RAM size (it restored the saving session's
     pointer). Older states load and leave GUS RAM as it is.

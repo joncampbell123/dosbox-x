@@ -25,6 +25,7 @@
 #include "logging.h"
 #include "mixer.h"
 #include "dma.h"
+#include "bios.h"
 #include "pic.h"
 #include "control.h"
 #include "setup.h"
@@ -1554,6 +1555,10 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 	}
 
 	switch(port - GUS_BASE) {
+		case 0x200:
+			/* InterWave UMCR reads back (bit 7 reserved); the older boards' Mix Control is write only */
+			if (gus_type >= GUS_INTERWAVE) return myGUS.mixControl & 0x7F;
+			return 0xff;
 		case 0x206:
 			if (myGUS.clearTCIfPollingIRQStatus) {
 				double t = PIC_FullIndex();
@@ -2550,6 +2555,259 @@ static IO_WriteHandler* gus_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen)
 	return write_gus;
 }
 
+/* UltraSound Plug & Play (AMD InterWave), the ISA PnP side.
+ *
+ * The resource data is the serial EEPROM contents of a real card (card GRV0001, read through the PnP read data
+ * port: the first 9 bytes are the serial identifier, and reading on repeats the 512 bytes). The logical devices
+ * are the InterWave IC's (Programmer's Guide, "PIDXR, PNPWRP, and PNPRDP PNP Indexed Registers"):
+ *   0 audio: P2XR (2X0-2XF), P3XR (3X0-3X7), PCODAR (codec), IRQ channels 1 and 2, DMA channels 1 and 2
+ *   1 external device (CD-ROM) and 2 game port: "Disabled Device" on this card
+ *   3 AdLib-Sound Blaster emulation: P388AR, IRQ
+ *   4 MPU-401 emulation: P401AR, IRQ
+ * Index F0h-F3h of the audio device are the InterWave's own (serial EEPROM, power mode, software reset). */
+static const uint8_t gus_iw_pnp_rom[512] = {
+	0x1e, 0x56, 0x00, 0x01, 0x74, 0x27, 0x00, 0x00, 0x96, 0x0a, 0x10, 0x12, 0x82, 0x16, 0x00, 0x55,
+	0x6c, 0x74, 0x72, 0x61, 0x53, 0x6f, 0x75, 0x6e, 0x64, 0x20, 0x50, 0x6c, 0x75, 0x67, 0x20, 0x26,
+	0x20, 0x50, 0x6c, 0x61, 0x79, 0x72, 0xf9, 0xff, 0x15, 0x1e, 0x56, 0x00, 0x00, 0x02, 0x82, 0x0d,
+	0x00, 0x53, 0x79, 0x6e, 0x74, 0x68, 0x20, 0x26, 0x20, 0x43, 0x6f, 0x64, 0x65, 0x63, 0x31, 0x00,
+	0x22, 0x00, 0x98, 0x2a, 0x20, 0x12, 0x2a, 0x80, 0x12, 0x47, 0x01, 0x20, 0x02, 0x20, 0x02, 0x01,
+	0x10, 0x47, 0x01, 0x20, 0x03, 0x20, 0x03, 0x01, 0x08, 0x47, 0x01, 0x2c, 0x03, 0x2c, 0x03, 0x01,
+	0x04, 0x31, 0x01, 0x22, 0xa0, 0x98, 0x2a, 0xea, 0x19, 0x2a, 0xea, 0x19, 0x47, 0x01, 0x20, 0x02,
+	0x20, 0x02, 0x01, 0x10, 0x47, 0x01, 0x20, 0x03, 0x20, 0x03, 0x01, 0x08, 0x47, 0x01, 0x2c, 0x03,
+	0x2c, 0x03, 0x01, 0x04, 0x31, 0x01, 0x22, 0x00, 0x98, 0x2a, 0x20, 0x12, 0x2a, 0x80, 0x12, 0x47,
+	0x01, 0x40, 0x02, 0x40, 0x02, 0x01, 0x10, 0x47, 0x01, 0x40, 0x03, 0x40, 0x03, 0x01, 0x08, 0x47,
+	0x01, 0x4c, 0x03, 0x4c, 0x03, 0x01, 0x04, 0x31, 0x01, 0x22, 0xa0, 0x98, 0x2a, 0xea, 0x19, 0x2a,
+	0xea, 0x19, 0x47, 0x01, 0x40, 0x02, 0x40, 0x02, 0x01, 0x10, 0x47, 0x01, 0x40, 0x03, 0x40, 0x03,
+	0x01, 0x08, 0x47, 0x01, 0x4c, 0x03, 0x4c, 0x03, 0x01, 0x04, 0x31, 0x01, 0x22, 0xa0, 0x98, 0x2a,
+	0xea, 0x19, 0x2a, 0xea, 0x19, 0x47, 0x01, 0x30, 0x02, 0x30, 0x02, 0x01, 0x10, 0x47, 0x01, 0x30,
+	0x03, 0x30, 0x03, 0x01, 0x08, 0x47, 0x01, 0x3c, 0x03, 0x3c, 0x03, 0x01, 0x04, 0x31, 0x01, 0x22,
+	0xa0, 0x98, 0x2a, 0xea, 0x19, 0x2a, 0xea, 0x19, 0x47, 0x01, 0x50, 0x02, 0x50, 0x02, 0x01, 0x10,
+	0x47, 0x01, 0x50, 0x03, 0x50, 0x03, 0x01, 0x08, 0x47, 0x01, 0x5c, 0x03, 0x5c, 0x03, 0x01, 0x04,
+	0x31, 0x01, 0x22, 0xa0, 0x98, 0x2a, 0xea, 0x19, 0x2a, 0xea, 0x19, 0x47, 0x01, 0x60, 0x02, 0x60,
+	0x02, 0x01, 0x10, 0x47, 0x01, 0x60, 0x03, 0x60, 0x03, 0x01, 0x08, 0x47, 0x01, 0x6c, 0x03, 0x6c,
+	0x03, 0x01, 0x04, 0x38, 0x15, 0x1e, 0x56, 0x00, 0x11, 0x02, 0x82, 0x0f, 0x00, 0x44, 0x69, 0x73,
+	0x61, 0x62, 0x6c, 0x65, 0x64, 0x20, 0x44, 0x65, 0x76, 0x69, 0x63, 0x65, 0x15, 0x1e, 0x56, 0x00,
+	0x12, 0x02, 0x82, 0x0f, 0x00, 0x44, 0x69, 0x73, 0x61, 0x62, 0x6c, 0x65, 0x64, 0x20, 0x44, 0x65,
+	0x76, 0x69, 0x63, 0x65, 0x15, 0x1e, 0x56, 0x00, 0x03, 0x02, 0x82, 0x13, 0x00, 0x53, 0x42, 0x20,
+	0x43, 0x6f, 0x6d, 0x70, 0x61, 0x74, 0x69, 0x62, 0x6c, 0x65, 0x20, 0x41, 0x75, 0x64, 0x69, 0x6f,
+	0x22, 0xa0, 0x00, 0x2a, 0x02, 0x08, 0x47, 0x01, 0x88, 0x03, 0x88, 0x03, 0x01, 0x02, 0x15, 0x1e,
+	0x56, 0x00, 0x04, 0x02, 0x82, 0x10, 0x00, 0x4d, 0x50, 0x55, 0x2d, 0x34, 0x30, 0x31, 0x20, 0x47,
+	0x4d, 0x20, 0x4d, 0x75, 0x73, 0x69, 0x63, 0x31, 0x00, 0x47, 0x01, 0x30, 0x03, 0x30, 0x03, 0x02,
+	0x02, 0x31, 0x02, 0x47, 0x01, 0x00, 0x03, 0x40, 0x03, 0x10, 0x02, 0x38, 0x79, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+/* where 3X0-3X7 is decoded. read_gus() and write_gus() take it at GUS_BASE+300h, as on the classic cards,
+ * where it is always 100h above 2X0; the InterWave can put it anywhere. */
+static Bitu gus_p3xr = 0;
+static bool gus_ports_mapped = false;
+
+static Bitu read_gus_3x(Bitu port,Bitu iolen) {
+	return read_gus((port - gus_p3xr + 0x300u + GUS_BASE) & 0xFFFu,iolen);
+}
+
+static void write_gus_3x(Bitu port,Bitu val,Bitu iolen) {
+	write_gus((port - gus_p3xr + 0x300u + GUS_BASE) & 0xFFFu,val,iolen);
+}
+
+static IO_ReadHandler* gus_cb_port3_r(IO_CalloutObject &co,Bitu port,Bitu iolen) {
+	(void)co;
+	(void)iolen;
+	if (gus_max_codec_port(port))
+		return read_gus_cs4231;
+	return read_gus_3x;
+}
+
+static IO_WriteHandler* gus_cb_port3_w(IO_CalloutObject &co,Bitu port,Bitu iolen) {
+	(void)co;
+	(void)iolen;
+	if (gus_max_codec_port(port))
+		return write_gus_cs4231;
+	return write_gus_3x;
+}
+
+/* (re)install the 2X0 and 3X0 port callouts at GUS_BASE and gus_p3xr, or remove them */
+static void gus_map_ports(bool on) {
+	IO_CalloutObject *obj;
+
+	if (gus_iocallout != IO_Callout_t_none && (obj = IO_GetCallout(gus_iocallout)) != NULL) {
+		obj->Uninstall();
+		if (on) obj->Install(0x200 + GUS_BASE,IOMASK_Combine(IOMASK_ISA_10BIT,IOMASK_Range(16)),gus_cb_port_r,gus_cb_port_w);
+		IO_PutCallout(obj);
+	}
+	if (gus_iocallout2 != IO_Callout_t_none && (obj = IO_GetCallout(gus_iocallout2)) != NULL) {
+		obj->Uninstall();
+		/* the InterWave's P3XR is 8 ports, 8-aligned; the classic and MAX boards decode 16 (the MAX codec is at 3XC) */
+		if (on) obj->Install(gus_p3xr,IOMASK_Combine(IOMASK_ISA_10BIT,IOMASK_Range(gus_type == GUS_INTERWAVE ? 8 : 16)),gus_cb_port3_r,gus_cb_port3_w);
+		IO_PutCallout(obj);
+	}
+	gus_ports_mapped = on;
+}
+
+static uint8_t gus_iw_irq_from_pnp(uint8_t v,bool channel1) {
+	/* Table 12-5; IRQ 2 and 9 are one line. UICI has no field value for IRQ 4 and 10: a write of one of those to
+	 * PUI1SI sets channel 1 to IRQ 15, to PUI2SI sets channel 2 to none. */
+	switch (v & 0xF) {
+		case 0x2: case 0x9: return 2;
+		case 0x3: case 0x5: case 0x7: case 0xB: case 0xC: case 0xF: return v & 0xF;
+		case 0x4: case 0xA: return channel1 ? 15 : 0;
+		default: return 0;
+	}
+}
+
+class GUS_IW_PnP : public ISAPnPDevice {
+	public:
+		enum { LDN_AUDIO = 0, LDN_EXT = 1, LDN_GAME = 2, LDN_SB = 3, LDN_MPU = 4, LDNS = 5 };
+		uint8_t act[LDNS];          /* 30h activate */
+		uint8_t rchk[LDNS];         /* 31h I/O range check */
+		uint16_t io[LDNS][3];       /* 60h-65h I/O address descriptors */
+		uint8_t irqsel[LDNS][2];    /* 70h, 72h */
+		uint8_t dmasel[LDNS][2];    /* 74h, 75h */
+		uint8_t psee = 0;           /* F0h serial EEPROM enable */
+		uint8_t psec = 0;           /* F1h serial EEPROM control */
+		uint8_t ppwr = 0x7F;        /* F2h power mode */
+
+		GUS_IW_PnP() : ISAPnPDevice() {
+			memcpy(ident,gus_iw_pnp_rom,9);
+			alloc(sizeof(gus_iw_pnp_rom) - 9);
+			if (alloc_res != NULL) {
+				memcpy(alloc_res,gus_iw_pnp_rom + 9,sizeof(gus_iw_pnp_rom) - 9);
+				resource_data = alloc_res;
+				resource_data_len = alloc_sz;
+				resource_data_pos = 0;
+			}
+			ResetRegisters();
+		}
+		void ResetRegisters() {
+			memset(act,0,sizeof(act));
+			memset(rchk,0,sizeof(rchk));
+			memset(io,0,sizeof(io));
+			memset(irqsel,0,sizeof(irqsel));
+			memset(dmasel,4,sizeof(dmasel)); /* 4 = no DMA */
+			psee = 0;
+			psec = 0;
+			ppwr = 0x7F;
+		}
+		/* the card as a PnP BIOS leaves it: the audio device active at the configured resources */
+		void BIOSConfigure(Bitu p2xr,uint8_t irq1,uint8_t irq2,uint8_t dma1,uint8_t dma2) {
+			io[LDN_AUDIO][0] = (uint16_t)p2xr;
+			io[LDN_AUDIO][1] = (uint16_t)(p2xr + 0x100);
+			io[LDN_AUDIO][2] = (uint16_t)(p2xr + 0x10C);
+			irqsel[LDN_AUDIO][0] = irq1;
+			irqsel[LDN_AUDIO][1] = (irq2 != irq1) ? irq2 : 0;
+			dmasel[LDN_AUDIO][0] = dma1;
+			dmasel[LDN_AUDIO][1] = (dma2 != dma1) ? dma2 : 4;
+			act[LDN_AUDIO] = 1;
+			io[LDN_SB][0] = 0x388;
+			act[LDN_SB] = 1;
+			ApplyAudio();
+		}
+		/* the audio logical device's registers -> where the GF1 decodes, its IRQs and DMA channels */
+		void ApplyAudio() {
+			const Bitu p2 = io[LDN_AUDIO][0] & 0x3F0u, p3 = io[LDN_AUDIO][1] & 0x3F8u;
+			const bool on = (act[LDN_AUDIO] & 1) && p2 != 0;
+
+			if (on) {
+				myGUS.portbase = p2 - 0x200u;
+				gus_p3xr = p3 ? p3 : (p2 + 0x100u);
+			}
+			gus_map_ports(on);
+
+			const uint8_t i1 = gus_iw_irq_from_pnp(irqsel[LDN_AUDIO][0],true);
+			const uint8_t i2 = gus_iw_irq_from_pnp(irqsel[LDN_AUDIO][1],false);
+			if (i1 != 0) myGUS.irq1 = i1;
+			myGUS.irq2 = (i2 != 0) ? i2 : myGUS.irq1;
+
+			const uint8_t d1 = dmasel[LDN_AUDIO][0] & 7, d2 = dmasel[LDN_AUDIO][1] & 7;
+			if (d1 != 0 && d1 != 2 && d1 != 4 && d1 != myGUS.dma1) {
+				GetDMAChannel(myGUS.dma1)->Register_Callback(nullptr);
+				myGUS.dma1 = d1;
+				GetDMAChannel(myGUS.dma1)->Register_Callback(GUS_DMA_Callback);
+			}
+			myGUS.dma2 = (d2 != 0 && d2 != 2 && d2 != 4) ? d2 : myGUS.dma1;
+
+			LOG(LOG_MISC,LOG_NORMAL)("GUS PnP: audio %s, 2X0 at %03Xh, 3X0 at %03Xh, codec at %03Xh, IRQ %u/%u, DMA %u/%u",
+				on ? "active" : "inactive",(unsigned)p2,(unsigned)gus_p3xr,(unsigned)(io[LDN_AUDIO][2] & 0x3FCu),
+				(unsigned)myGUS.irq1,(unsigned)myGUS.irq2,(unsigned)myGUS.dma1,(unsigned)myGUS.dma2);
+		}
+		void config(Bitu val) override {
+			/* PCCCI bit 0: resets the IC except PSRPAI, the CSN and the PnP state */
+			if (val & 1) {
+				ResetRegisters();
+				ApplyAudio();
+			}
+		}
+		void select_logical_device(Bitu val) override {
+			logical_device = (unsigned char)val;
+		}
+		uint8_t read(Bitu addr) override {
+			const unsigned ld = logical_device;
+
+			if (addr >= 0x08 && addr <= 0x2F) return 0x00; /* unimplemented: zero per the PnP spec */
+			if (ld >= LDNS) return 0x00;
+			switch (addr) {
+				case 0x30: return act[ld];
+				case 0x31: return rchk[ld];
+				case 0x60: case 0x62: case 0x64: return (uint8_t)(io[ld][(addr - 0x60) >> 1] >> 8);
+				case 0x61: case 0x63: case 0x65: return (uint8_t)io[ld][(addr - 0x61) >> 1];
+				case 0x70: return irqsel[ld][0];
+				case 0x72: return irqsel[ld][1];
+				case 0x71: case 0x73: return 0x02; /* IRQ type: edge, high true */
+				case 0x74: return dmasel[ld][0];
+				case 0x75: return dmasel[ld][1];
+				case 0xF0: return ld == LDN_AUDIO ? psee : 0x00;
+				case 0xF1: return ld == LDN_AUDIO ? (uint8_t)(0x10/*5 V*/ | (psec & 0x0E)) : 0x00;
+				case 0xF2: return ld == LDN_AUDIO ? ppwr : 0x00;
+			}
+			return 0x00;
+		}
+		void write(Bitu addr,Bitu val) override {
+			const unsigned ld = logical_device;
+
+			if (ld >= LDNS) return;
+			switch (addr) {
+				case 0x30: act[ld] = val & 1; break;
+				case 0x31: rchk[ld] = val & 3; break;
+				case 0x60: case 0x62: case 0x64: {
+					uint16_t &r = io[ld][(addr - 0x60) >> 1];
+					r = (uint16_t)((r & 0xFF) | ((val & 3) << 8));
+					break;
+				}
+				case 0x61: case 0x63: case 0x65: {
+					uint16_t &r = io[ld][(addr - 0x61) >> 1];
+					r = (uint16_t)((r & 0x300) | (val & 0xFF));
+					break;
+				}
+				case 0x70: irqsel[ld][0] = val & 0xF; break;
+				case 0x72: irqsel[ld][1] = val & 0xF; break;
+				case 0x74: dmasel[ld][0] = val & 7; break;
+				case 0x75: dmasel[ld][1] = val & 7; break;
+				case 0xF0: if (ld == LDN_AUDIO) psee = val & 3; break;
+				case 0xF1: if (ld == LDN_AUDIO) psec = val & 0x0E; break;
+				case 0xF2: /* bit 7 is the value for each of bits 6-0 that is set */
+					if (ld == LDN_AUDIO) {
+						if (val & 0x80) ppwr |= (uint8_t)(val & 0x7F);
+						else ppwr &= (uint8_t)~(val & 0x7F);
+					}
+					break;
+				case 0xF3: /* PSRSTI: like PCCCI, for this card only */
+					if (ld != LDN_AUDIO) break;
+					if (val & 4) CSN = 0;
+					if (val & 9) ResetRegisters();
+					if (val & 2) LOG(LOG_MISC,LOG_WARN)("GUS PnP: PSRSTI wait-for-key for this card alone is not emulated");
+					break;
+				default:
+					return;
+			}
+			if (ld == LDN_AUDIO) ApplyAudio();
+		}
+};
+
+static GUS_IW_PnP *gus_iw_pnp = NULL;
+
 class GUS:public Module_base{
 	private:
 		//	IO_ReadHandleObject ReadHandler[12];
@@ -2748,19 +3006,8 @@ class GUS:public Module_base{
 			if (gus_iocallout2 == IO_Callout_t_none)
 				E_Exit("Failed to get GUS IO callout handle");
 
-			{
-				IO_CalloutObject *obj = IO_GetCallout(gus_iocallout);
-				if (obj == NULL) E_Exit("Failed to get GUS IO callout");
-				obj->Install(0x200 + GUS_BASE,IOMASK_Combine(IOMASK_ISA_10BIT,IOMASK_Range(16)),gus_cb_port_r,gus_cb_port_w);
-				IO_PutCallout(obj);
-			}
-
-			{
-				IO_CalloutObject *obj = IO_GetCallout(gus_iocallout2);
-				if (obj == NULL) E_Exit("Failed to get GUS IO callout");
-				obj->Install(0x300 + GUS_BASE,IOMASK_Combine(IOMASK_ISA_10BIT,IOMASK_Range(16)),gus_cb_port_r,gus_cb_port_w);
-				IO_PutCallout(obj);
-			}
+			gus_p3xr = 0x300 + GUS_BASE;
+			gus_map_ports(true);
 
 #if 0
 			// We'll leave the MIDI interface to the MPU-401 
@@ -2854,6 +3101,14 @@ class GUS:public Module_base{
 
 			GetDMAChannel(myGUS.dma1)->Register_Callback(GUS_DMA_Callback);
 
+			/* the UltraSound Plug & Play is an ISA PnP card. It starts as a PnP BIOS leaves it, active at the
+			 * configured resources; the InterWave software (IWINIT) moves it where IW.INI says. */
+			if (gus_type == GUS_INTERWAVE && !IS_PC98_ARCH) {
+				gus_iw_pnp = new GUS_IW_PnP();
+				ISA_PNP_devreg(gus_iw_pnp); /* the ISA PnP code owns it from here */
+				gus_iw_pnp->BIOSConfigure(0x200 + GUS_BASE,myGUS.irq1,myGUS.irq2,myGUS.dma1,myGUS.dma2);
+			}
+
 			LOG(LOG_MISC,LOG_NORMAL)("GUS: GF1 at %03Xh IRQ=%u MIDI IRQ=%u DMA=%u RAM=%uKB",
 				(unsigned)(0x200 + GUS_BASE), (unsigned)myGUS.irq1, (unsigned)myGUS.irq2,
 				(unsigned)myGUS.dma1, (unsigned)(myGUS.memsize >> 10));
@@ -2929,6 +3184,7 @@ class GUS:public Module_base{
 			gus_max_chan = NULL;
 			gus_max_codec_rh.Uninstall();
 			gus_max_codec_wh.Uninstall();
+			gus_iw_pnp = NULL; /* still registered with the ISA PnP code, which frees it */
 			if (gus_iocallout != IO_Callout_t_none) {
 				IO_FreeCallout(gus_iocallout);
 				gus_iocallout = IO_Callout_t_none;
