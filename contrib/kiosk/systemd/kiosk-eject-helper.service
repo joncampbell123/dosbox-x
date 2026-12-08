@@ -1,0 +1,17 @@
+# Root eject helper for the unprivileged kiosk session: DOSBox-X (User=kiosk) cannot unmount, so
+# "Safe Eject" writes the mount path to /run/kiosk-eject, and this unmounts what
+# kiosk-usb-mount.sh mounted under /run/media/kiosk.
+
+[Unit]
+Description=DOSBox-X Kiosk eject helper
+Before=dosbox-kiosk.service
+
+[Service]
+Type=simple
+Environment="KIOSK_GROUP=kiosk"
+ExecStart=/usr/libexec/kiosk-eject-helper.sh
+Restart=always
+RestartSec=1s
+
+[Install]
+WantedBy=multi-user.target

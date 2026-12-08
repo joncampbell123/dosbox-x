@@ -1,14 +1,14 @@
 # /etc/inittab — DOSBox-X Kiosk Edition (Buildroot BusyBox Init)
-::sysinit:/bin/mount -t proc proc /proc
-::sysinit:/bin/mount -t sysfs sysfs /sys
-::sysinit:/bin/mount -t devtmpfs devtmpfs /dev
-::sysinit:/bin/mkdir -p /dev/pts /dev/shm /run/media/kiosk /run/user/1000/kiosk /var/lib/dosbox-kiosk
+# The initramfs has already mounted /proc, /sys and /dev (moved into this root); rcS starts udev.
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
 ::sysinit:/bin/mount -a
-::sysinit:/sbin/udevd --daemon
-::sysinit:/sbin/udevadm trigger --action=add
+::sysinit:/usr/libexec/kiosk-data-prepare.sh
 ::sysinit:/etc/init.d/rcS
 
-# Launch DOSBox-X Kiosk directly on tty1 with automatic respawn
+# Root eject helper: unmounts USB sticks for the unprivileged session ("Safe Eject")
+::respawn:/usr/libexec/kiosk-eject-helper.sh
+
+# Launch DOSBox-X Kiosk directly on tty1 (as the kiosk user) with automatic respawn
 tty1::respawn:/usr/bin/kiosk-session-wrapper.sh
 
 # Emergency debug shell on tty2 (Ctrl+Alt+F2)

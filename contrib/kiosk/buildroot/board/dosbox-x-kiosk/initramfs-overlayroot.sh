@@ -47,6 +47,11 @@ mount -t overlay overlay \
     -o lowerdir=/mnt/lower,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work \
     /mnt/newroot
 
+# Record the root device for kiosk-data-prepare.sh, which must pick the data partition on this
+# disk: after switch_root the SquashFS mount no longer shows in /proc/mounts. (RAM overlay, so
+# it holds for this boot only.)
+printf '%s\n' "$ROOT_DEV" > /mnt/newroot/etc/kiosk-root-dev
+
 mount --move /proc /mnt/newroot/proc
 mount --move /sys /mnt/newroot/sys
 mount --move /dev /mnt/newroot/dev

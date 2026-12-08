@@ -1,0 +1,1 @@
+kiosk 1000 kiosk 1000 ! /var/lib/dosbox-kiosk /bin/sh video,audio,input DOSBox-X Kiosk session

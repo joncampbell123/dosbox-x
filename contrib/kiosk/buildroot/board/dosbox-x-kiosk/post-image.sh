@@ -8,13 +8,14 @@ GENIMAGE_CFG="${BOARD_DIR}/genimage.cfg"
 GENIMAGE_TMP="${BUILD_DIR}/genimage.tmp"
 INITRAMFS_DIR="${BUILD_DIR}/kiosk-initramfs"
 
-# 1. Stage systemd-boot entry and GRUB2 EFI silent instant-boot config
-cp "${BOARD_DIR}/boot/loader/entries/kiosk.conf" "${BINARIES_DIR}/kiosk.conf"
+# 1. GRUB2 EFI silent instant-boot config. GRUB is the only bootloader (systemd-boot needs
+#    systemd init). The initramfs finds the root by GPT name (KIOSK_ROOT) itself and always
+#    overlays it with tmpfs; root= only documents that.
 cat > "${BINARIES_DIR}/grub.cfg" <<'EOF'
 set default="0"
 set timeout="0"
 menuentry "DOSBox-X Kiosk Appliance" {
-    linux /bzImage root=PARTLABEL=KIOSK_ROOT ro overlayroot=tmpfs quiet loglevel=0 systemd.show_status=false rd.udev.log_level=0 vt.global_cursor_default=0 consoleblank=0
+    linux /bzImage root=PARTLABEL=KIOSK_ROOT ro quiet loglevel=0 vt.global_cursor_default=0 consoleblank=0
     initrd /initramfs.cpio
 }
 EOF
