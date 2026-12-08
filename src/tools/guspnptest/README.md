@@ -1,0 +1,25 @@
+# Gravis UltraSound PnP (AMD InterWave) hardware tests
+
+DOS command-line versions of the hardware tests in the GUS PnP `SETUP.EXE` (1997,
+Borland C++ / Zinc, InterWave SDK). Each program repeats SETUP's port accesses for one
+test, recreated from a disassembly of SETUP.EXE, without the graphical interface. They
+run on a real card or under DOSBox-X with `gustype=interwave` and `isapnpbios=true`.
+
+Exit code 0 means the test passed, 1 failed, 2 usage error or card not found.
+
+| Program | SETUP test (image offset) | What it does |
+|---|---|---|
+| `IWIRQ irq` | UltraSound IRQ, SB IRQ, CD IRQ, MPU IRQ (1C88C) | Puts the IRQ in PnP LDN0 70h (72h and the other devices' IRQs off), reads back UICI/UDCI through 2XB to pick the IRQ to hook (as SETUP's 58F5:06F2 does), then runs the codec timer (I21:I20 = 61A8h, 250 ms) with IEN. Passes on 4 timer interrupts within 2 s. |
+| `IWDMA ch` | Play DMA and Record DMA (1CC27, the same routine) | Sets the channel as both PnP DMA channels, and the GUS IRQ as both IRQ channels. Plays 16 bytes of 8 kHz mono u-law in codec mode 2 by single-cycle DMA (8237 mode 48h). Passes on the playback interrupt (I24 bit 4). |
+| `IWPORT GUS base` | UltraSound base port (1C1A0) | Moves the card to 2X0 = 0 and checks that base + 0, 6, 8-0Fh, 100h-105h, 107h, 10Ch-10Fh read FFh, then moves the card to the base. |
+| `IWPORT MPU base` | MPU port (1C6C0) | Same as above for the MPU-401 device (LDN4), offsets 0 and 1. |
+| `IWMEM [quick]` | GUS memory test (1D4EE) | Enhanced mode (SGMI bit 0), LMCFI 53h[1:0] = 0, counts the 4 MB banks with LMCI 52h = xxxCh, sizes each in 16 KB steps, then writes and reads back AAh at every byte. `quick` checks every 4096th byte only. |
+
+`IWLIB.H` has the PnP (key, card search by vendor ID GRV0001, configuration read and write),
+GF1 and codec helpers and SETUP's card open sequence. `IWHOOK.H` has the UICI/UDCI readback,
+the interrupt hook and the GF1 part of the SDK's interrupt handler.
+
+* `build.sh` builds the EXEs with Open Watcom (`WATCOM` defaults to `~/src/open-watcom-v2/rel`).
+* `run.sh [dosbox-x]` runs the set headless in DOSBox-X and prints the results.
+
+SETUP's CD and ATAPI port tests are not included; the GUS PnP card has no CD interface.
