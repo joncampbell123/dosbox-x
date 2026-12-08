@@ -4470,6 +4470,15 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->Set_help("The IRQ number of the Gravis Ultrasound.");
     Pint->SetBasic(true);
 
+    const char* irqsgusmidi[] = { "0", "3", "5", "7", "9", "11", "12", "15", nullptr };
+    Pint = secprop->Add_int("gus midi irq",Property::Changeable::WhenIdle,0);
+    Pint->Set_values(irqsgusmidi);
+    Pint->Set_help("The MIDI IRQ of the Gravis Ultrasound (the second IRQ in ULTRASND). SBOS uses it as its Sound Blaster IRQ,\n"
+        "so set BLASTER's I to it when you run SBOS. 0 (auto) picks a line not used by gusirq or the other cards\n"
+        "configured (7 first, then 11, 12, 15, 3). Set it to gusirq to share one IRQ, as before: SBOS then calls the\n"
+        "program's Sound Blaster IRQ handler from its own GF1 handler, which breaks programs that probe IRQs or chain\n"
+        "to the old vector.");
+
     Pint = secprop->Add_int("gusdma",Property::Changeable::WhenIdle,3);
     Pint->Set_values(dmasgus);
     Pint->Set_help("The DMA channel of the Gravis Ultrasound.");

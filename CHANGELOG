@@ -1,4 +1,9 @@
 Next version:
+  - [AI] GUS: new [gus] "gus midi irq" setting, the second IRQ in the generated
+    ULTRASND (SBOS uses it as its Sound Blaster IRQ). The default (0, auto)
+    picks a line not used by gusirq or the other cards configured (7 first),
+    so SBOS no longer shares the GF1 IRQ, which hung programs that probe
+    IRQs or chain to the old vector. Set it to gusirq for the old behavior.
   - [AI] Save states: the CS4231 codec (WSS and the GUS MAX) is saved, and
     a load restarts GUS DRAM DMA, GF1 sampling and codec capture, timer
     and calibration events, which were dropped before. Older states load

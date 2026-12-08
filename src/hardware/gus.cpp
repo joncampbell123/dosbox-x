@@ -100,6 +100,36 @@ static bool gus_warn_dma_conflict = false;
 static IO_Callout_t gus_iocallout = IO_Callout_t_none;
 static IO_Callout_t gus_iocallout2 = IO_Callout_t_none;
 
+const char *sbGetSectionName(const size_t ci);
+
+/* An IRQ another enabled ISA card in the configuration uses (Sound Blaster, WSS, NE2000); 2 and 9 are one line */
+static bool GUS_IRQUsedElsewhere(int irq) {
+	auto same = [](int a, int b) { if (a == 2) a = 9; if (b == 2) b = 9; return a == b; };
+	const char *name;
+	for (size_t ci = 0; (name = sbGetSectionName(ci)) != NULL; ci++) {
+		Section_prop *sb = static_cast<Section_prop *>(control->GetSection(name));
+		if (sb && strcmp(sb->Get_string("sbtype"), "none") != 0 && same(sb->Get_int("irq"), irq)) return true;
+	}
+	Section_prop *wss = static_cast<Section_prop *>(control->GetSection("wss"));
+	if (wss && wss->Get_bool("wss") && same(wss->Get_int("irq"), irq)) return true;
+	Section_prop *ne = static_cast<Section_prop *>(control->GetSection("ne2000"));
+	if (ne && ne->Get_bool("ne2000") && same(ne->Get_int("nicirq"), irq)) return true;
+	return false;
+}
+
+/* "gus midi irq" auto: a line of its own. With the GF1 and MIDI IRQs the same, SBOS calls the program's
+ * Sound Blaster IRQ handler from inside its own GF1 handler ("call mode"), which breaks programs that probe
+ * IRQs or chain to the old vector; on a line of its own SBOS raises the Sound Blaster IRQ with the DMA latch
+ * Extra Interrupt. SBOS's Sound Blaster IRQ is the MIDI IRQ, so 7 (the usual Sound Blaster IRQ) comes first. */
+static int GUS_AutoMidiIRQ(int gf1_irq) {
+	static const int cand[] = { 7, 11, 12, 15, 3 };
+	for (int c : cand) {
+		if (c == gf1_irq || (c == 9 && gf1_irq == 2) || (c == 2 && gf1_irq == 9)) continue;
+		if (!GUS_IRQUsedElsewhere(c)) return c;
+	}
+	return gf1_irq; /* nothing free: share the GF1 IRQ as before */
+}
+
 struct GFGus {
 	uint8_t gRegSelectData;		// what is read back from 3X3. not necessarily the index selected, but
 	// apparently the last byte read OR written to ports 3X3-3X5 as seen
@@ -2690,10 +2720,13 @@ class GUS:public Module_base{
 				}
 			}
 
+			int midi_irq = section->Get_int("gus midi irq");
+			if (midi_irq <= 0 || midi_irq > 15) midi_irq = (irq_val > 0) ? GUS_AutoMidiIRQ(irq_val) : irq_val;
+
 			myGUS.dma1 = (uint8_t)dma_val;
 			myGUS.dma2 = (uint8_t)dma_val;
 			myGUS.irq1 = (uint8_t)irq_val;
-			myGUS.irq2 = (uint8_t)irq_val;
+			myGUS.irq2 = (uint8_t)midi_irq;
 
 			if (gus_iocallout != IO_Callout_t_none) {
 				IO_FreeCallout(gus_iocallout);
@@ -2812,15 +2845,17 @@ class GUS:public Module_base{
 
 			if (myGUS.initUnmaskDMA)
 				GetDMAChannel(myGUS.dma1)->SetMask(false);
-			if (unmask_irq)
+			if (unmask_irq) {
 				PIC_SetIRQMask(myGUS.irq1,false);
+				if (myGUS.irq2 != myGUS.irq1) PIC_SetIRQMask(myGUS.irq2,false);
+			}
 
 			gus_chan->Enable(true);
 
 			GetDMAChannel(myGUS.dma1)->Register_Callback(GUS_DMA_Callback);
 
-			LOG(LOG_MISC,LOG_NORMAL)("GUS: GF1 at %03Xh IRQ=%u DMA=%u RAM=%uKB",
-				(unsigned)(0x200 + GUS_BASE), (unsigned)myGUS.irq1,
+			LOG(LOG_MISC,LOG_NORMAL)("GUS: GF1 at %03Xh IRQ=%u MIDI IRQ=%u DMA=%u RAM=%uKB",
+				(unsigned)(0x200 + GUS_BASE), (unsigned)myGUS.irq1, (unsigned)myGUS.irq2,
 				(unsigned)myGUS.dma1, (unsigned)(myGUS.memsize >> 10));
 
 			if (gus_ics_mixer) {
