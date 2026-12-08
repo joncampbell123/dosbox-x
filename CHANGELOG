@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Save states: the CS4231 codec (WSS and the GUS MAX) is saved, and
+    a load restarts GUS DRAM DMA, GF1 sampling and codec capture, timer
+    and calibration events, which were dropped before. Older states load
+    and leave the codec as it is.
   - [AI] Built-in EMM386: the VCPI protected mode entry is x86 code in the first
     MB, and its switch to V86 mode (DE0Ch) is the code EMM386.EXE 4.49 runs,
     loading the server's CR3, GDT, IDT, LDT and TR from variables in it. The

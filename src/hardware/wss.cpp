@@ -10,6 +10,7 @@
  *  Config register from 86Box snd_wss.c (Sarah Walker, TheCollector1995).
  */
 
+#include <iostream>
 #include "dosbox.h"
 #include "inout.h"
 #include "logging.h"
@@ -129,6 +130,27 @@ WSS::WSS(Section *configuration):Module_base(configuration) {
 }
 
 static WSS *test = NULL;
+
+/* Save state: appended to the mixer component after the older sound devices */
+void POD_Save_WSS(std::ostream& stream) {
+	CS4231_SaveRecord(stream, "WSS", wss_inst ? &wss_inst->codec : NULL);
+	const uint8_t config = wss_inst ? wss_inst->config : 0;
+	stream.write(reinterpret_cast<const char*>(&config), sizeof(config));
+}
+
+void POD_Load_WSS(std::istream& stream) {
+	const bool loaded = CS4231_LoadRecord(stream, "WSS", wss_inst ? &wss_inst->codec : NULL);
+	uint8_t config = 0;
+	stream.read(reinterpret_cast<char*>(&config), sizeof(config));
+	if (!stream) { stream.clear(); return; }
+	if (!loaded || !wss_inst) return;
+	wss_inst->config = config;
+	wss_inst->last_rate = wss_inst->codec.SampleRate();
+	if (wss_inst->chan) {
+		wss_inst->chan->FillUp();
+		wss_inst->chan->SetFreq(wss_inst->last_rate);
+	}
+}
 
 static void WSS_ShutDown(Section *sec) {
 	(void)sec;

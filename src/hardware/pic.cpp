@@ -1211,6 +1211,8 @@ extern void *fmport_a_pic_event_PIC_Event;
 extern void *fmport_b_pic_event_PIC_Event;
 extern void *PC98_Mouse_Tick_PIC_Event;						// Keyboard.cpp
 void PC98_Mouse_RestoreTick(void);
+void GUS_RestoreEvents(void);
+void CS4231_RestoreEvents(void);
 
 const void *pic_state_event_table[] = {
 	NULL,
@@ -1559,6 +1561,11 @@ private:
 				// the PC-98 bus mouse tick goes by the interrupt enable its own state restored
 				// (it loads before this), not by whatever tick the queue above held
 				if (IS_PC98_ARCH) PC98_Mouse_RestoreTick();
+
+				// sound device events that are not in pic_state_event_table, from the devices'
+				// restored registers (they load before this, in the mixer component)
+				GUS_RestoreEvents();
+				CS4231_RestoreEvents();
     }
 } dummy;
 }

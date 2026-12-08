@@ -2977,6 +2977,33 @@ void GUS_Init() {
 
 // save state support
 void *GUS_TimerEvent_PIC_Event = (void*)((uintptr_t)GUS_TimerEvent);
+
+/* After a save state load (the PIC's restore calls it): the DRAM DMA transfer and GF1 sampling events
+ * are not in the PIC's table of saved events, so they are scheduled again from the restored registers */
+void GUS_RestoreEvents(void) {
+	if (!test || !gus_chan) return;
+	GUS_StopDMA();
+	if (myGUS.DMAControl & 0x01/*DMA enable*/) {
+		DmaChannel *chan = GetDMAChannel(myGUS.dma1);
+		if (chan && !chan->masked) GUS_StartDMA();
+	}
+	GUS_StopSampling();
+	if (myGUS.SampControl & 0x01) GUS_StartSampling();
+}
+
+/* GUS MAX codec: appended to the mixer component after the older sound devices */
+void POD_Save_GUSMAX(std::ostream& stream) {
+	CS4231_SaveRecord(stream, "GUSMAX", (test && gus_max_present) ? &gus_max_codec : NULL);
+}
+
+void POD_Load_GUSMAX(std::istream& stream) {
+	if (!CS4231_LoadRecord(stream, "GUSMAX", (test && gus_max_present) ? &gus_max_codec : NULL)) return;
+	gus_max_last_rate = gus_max_codec.SampleRate();
+	if (gus_max_chan) {
+		gus_max_chan->FillUp();
+		gus_max_chan->SetFreq(gus_max_last_rate);
+	}
+}
 void *GUS_DMA_Callback_Func = (void*)((uintptr_t)GUS_DMA_Callback);
 
 

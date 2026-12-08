@@ -20,6 +20,8 @@
 
 #include <math.h>
 #include <string.h>
+#include <vector>
+#include <sstream>
 #include "dosbox.h"
 #include "cs4231.h"
 #include "inout.h"
@@ -67,6 +69,43 @@ void CS4231_CaptureTick(Bitu val) {
 }
 
 static const double CS4231_CAPTURE_INTERVAL = 1.0; /* ms */
+
+/* A codec record in a save state: a tag, then the length of the codec's state and the state, empty if
+ * the device has no codec now (so a load with another configuration skips it). Returns false if the
+ * stream has no such record (saved before there was one): the caller keeps its current state. */
+void CS4231_SaveRecord(std::ostream &stream, const char *tag, CS4231 *codec) {
+	char name[8] = {0};
+	strncpy(name, tag, sizeof(name) - 1);
+	stream.write(name, sizeof(name));
+	std::ostringstream s;
+	if (codec) codec->SaveState(s);
+	const std::string data = s.str();
+	const uint32_t len = (uint32_t)data.size();
+	stream.write(reinterpret_cast<const char*>(&len), sizeof(len));
+	stream.write(data.data(), (std::streamsize)len);
+}
+
+bool CS4231_LoadRecord(std::istream &stream, const char *tag, CS4231 *codec) {
+	char name[8] = {0};
+	uint32_t len = 0;
+	stream.read(name, sizeof(name));
+	stream.read(reinterpret_cast<char*>(&len), sizeof(len));
+	if (!stream || strncmp(name, tag, sizeof(name)) != 0 || len > 65536) {
+		stream.clear(); /* no record: the rest of the component is not there either */
+		return false;
+	}
+	std::string data(len, '\0');
+	stream.read(&data[0], (std::streamsize)len);
+	if (!stream) { stream.clear(); return false; }
+	if (!codec || len == 0) return false;
+	std::istringstream s(data);
+	return codec->LoadState(s);
+}
+
+void CS4231_RestoreEvents(void) {
+	for (unsigned s = 0; s < 4; s++)
+		if (cs4231_slots[s]) cs4231_slots[s]->RestoreEvents();
+}
 
 void CS4231_FeedAuxSource(int src, const int16_t *samples, Bitu frames, unsigned channels, bool swap, Bitu rate) {
 	if (src == CS4231_AUX_NONE || channels < 1 || channels > 2 || !samples) return;
@@ -210,6 +249,52 @@ void CS4231::UpdateMixerShim(unsigned index) {
 			v = (unsigned)(AuxVol(regs[index]) * 100.0f + 0.5f);
 		LOG(LOG_MISC,LOG_NORMAL)("CS4231: I%u in %s %s vol=%u", index, ch, side, v);
 	}
+}
+
+#define CS4231_STATE_FIELDS(X) \
+	X(index) X(trd) X(mce) X(regs) X(status) X(irq) X(dma) X(dma_ff) X(dma_data) X(fmt_mask) \
+	X(wave_vol_mask) X(enable) X(init) X(aci_count) X(count) X(freq) X(out_l) X(out_r) \
+	X(adpcm_predictor) X(adpcm_step_index) X(adpcm_data) X(adpcm_pos) \
+	X(cap_dma) X(cap_ff) X(cap_lo) X(cap_active) X(cap_count) X(cap_frac) X(cap_tone_angle) X(cap_hiss_rand)
+#define CS4231_STATE_VERSION 1u
+
+void CS4231::SaveState(std::ostream &stream) {
+	const uint32_t version = CS4231_STATE_VERSION;
+	stream.write(reinterpret_cast<const char*>(&version), sizeof(version));
+#define CS4231_W(f) stream.write(reinterpret_cast<const char*>(&f), sizeof(f));
+	CS4231_STATE_FIELDS(CS4231_W)
+#undef CS4231_W
+}
+
+bool CS4231::LoadState(std::istream &stream) {
+	size_t size = 0;
+#define CS4231_SZ(f) size += sizeof(f);
+	CS4231_STATE_FIELDS(CS4231_SZ)
+#undef CS4231_SZ
+	uint32_t version = 0;
+	stream.read(reinterpret_cast<char*>(&version), sizeof(version));
+	if (!stream || version != CS4231_STATE_VERSION) return false;
+	std::vector<char> buf(size);
+	stream.read(buf.data(), (std::streamsize)size);
+	if (!stream) return false;
+	size_t o = 0;
+#define CS4231_R(f) memcpy(&f, buf.data() + o, sizeof(f)); o += sizeof(f);
+	CS4231_STATE_FIELDS(CS4231_R)
+#undef CS4231_R
+	for (unsigned t = 0; t < CS4231_LOOP_TAPS; t++) LoopResync(t);
+	UpdateMixerShim(0xff);
+	return true;
+}
+
+/* The events a running codec has, from its restored state: calibration, the timer, capture */
+void CS4231::RestoreEvents() {
+	if (pic_slot < 0) return;
+	PIC_RemoveSpecificEvents(CS4231_CalibrateEnd, (Bitu)pic_slot);
+	PIC_RemoveSpecificEvents(CS4231_TimerTick, (Bitu)pic_slot);
+	PIC_RemoveSpecificEvents(CS4231_CaptureTick, (Bitu)pic_slot);
+	if (init) PIC_AddEvent(CS4231_CalibrateEnd, 0.0, (Bitu)pic_slot);
+	if (regs[CS4231_FEATURE1] & CS4231_TE) ArmTimer();
+	if (cap_active) PIC_AddEvent(CS4231_CaptureTick, CS4231_CAPTURE_INTERVAL, (Bitu)pic_slot);
 }
 
 CS4231::~CS4231() {

@@ -16,6 +16,7 @@
 #define DOSBOX_CS4231_H
 
 #include "dosbox.h"
+#include <iosfwd>
 
 class MixerChannel;
 
@@ -166,6 +167,13 @@ enum CS4231LoopTap {
  * if swap is set. */
 void CS4231_FeedAuxSource(int src, const int16_t *samples, Bitu frames, unsigned channels, bool swap, Bitu rate);
 
+/* After a save state load (the PIC's restore calls it): every codec schedules its events again */
+void CS4231_RestoreEvents(void);
+
+class CS4231;
+void CS4231_SaveRecord(std::ostream &stream, const char *tag, CS4231 *codec);
+bool CS4231_LoadRecord(std::istream &stream, const char *tag, CS4231 *codec);
+
 class CS4231 {
 public:
 	CS4231();
@@ -183,6 +191,12 @@ public:
 	void Generate(int16_t *stereo, Bitu frames);
 	Bitu SampleRate() const { return (Bitu)freq; }
 	bool PlaybackEnabled() const { return enable; }
+	/* Save state: the registers and the playback/capture state. The settings (recording source, mixer
+	 * shim, AUX wiring, mixer channel) stay as configured. LoadState() leaves the codec as it is and
+	 * returns false when the stream has no codec record (a state saved before there was one). */
+	void SaveState(std::ostream &stream);
+	bool LoadState(std::istream &stream);
+	void RestoreEvents();
 	~CS4231();
 private:
 	bool ReadDmaByte(uint8_t &b);
