@@ -1,4 +1,10 @@
 Next version:
+  - [AI] gustype=interwave: the IRQ and DMA control registers (UICI/UDCI)
+    read back through 2XB and follow the PnP IRQ and DMA settings, and
+    IVERI bit 3 makes 2XF read back. A new PnP I/O base takes effect with
+    its low byte, so a half-written base no longer maps the GUS ports over
+    other ports (it broke the PnP read port). The GUS PnP SETUP.EXE IRQ
+    tests now pass.
   - [AI] gustype=interwave has its codec, decoded at the PnP codec address
     (PCODAR), with InterWave mode 3 selection. CS4231 codecs (WSS, GUS MAX,
     InterWave) support programmed-I/O playback through the 16-sample FIFO

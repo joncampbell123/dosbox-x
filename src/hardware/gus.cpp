@@ -927,6 +927,9 @@ static void CheckVoiceIrq(void) {
 	}
 }
 
+/* InterWave UICI, UDCI and IVERI; see gus_iw_latch_irq() */
+static uint8_t gus_iw_uici = 0x07, gus_iw_udci = 0x00, gus_iw_iveri = 0x00;
+
 static uint16_t ExecuteReadRegister(void) {
 	uint8_t tmpreg,effective = myGUS.gRegSelect;
 
@@ -1249,6 +1252,9 @@ static void ExecuteGlobRegister(void) {
 			break;
 		case 0x4c:  // GUS reset register
 			GUSReset();
+			break;
+		case 0x5b:  // InterWave IVERI: bit 3 makes URCR, UADR and GMCR readable
+			if (gus_type == GUS_INTERWAVE) gus_iw_iveri = (uint8_t)(myGUS.gRegData >> 8);
 			break;
 		default:
 #if LOG_GUS
@@ -1625,6 +1631,11 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 			if ((gus_type >= GUS_MAX || gus_ics_mixer) && (myGUS.gRegControl & 0x20))
 				myGUS.sb2xc ^= 0x80;
 			return tmptime;
+		case 0x20b:
+			/* InterWave: UICI and UDCI read back */
+			if (gus_type == GUS_INTERWAVE && (myGUS.gRegControl & 7) == 0)
+				return (myGUS.mixControl & 0x40) ? gus_iw_uici : gus_iw_udci;
+			return 0xff;
 		case 0x20e:
 			/* InterWave URCR[7]: a read of 2XE raises the Sound Blaster interrupt and sets USRR[7].
 			 * SBOS uses it to hand out the second byte of the DSP version */
@@ -1635,6 +1646,8 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 			return myGUS.sb2xe;
 		case 0x20f:
 			/* InterWave USRR. 02h is what a real GUS MAX returns; bit 7 is the 2XE read interrupt */
+			if (gus_type == GUS_INTERWAVE && (gus_iw_iveri & 0x08))
+				return myGUS.gRegControl;
 			if (gus_type >= GUS_MAX || gus_ics_mixer)
 				return 0x02 | myGUS.regStatus;
 			return ~0ul; // should not happen
@@ -1814,6 +1827,10 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 				myGUS.regStatus = 0;
 			}
 			else if ((myGUS.gRegControl & 7) == 0) {
+				if (gus_type == GUS_INTERWAVE) {
+					if (myGUS.mixControl & 0x40) gus_iw_uici = (uint8_t)val;
+					else gus_iw_udci = (uint8_t)val;
+				}
 				if (myGUS.mixControl & 0x40) {
 					// GUS SDK: IRQ Control Register
 					//     Channel 1 GF1 IRQ selector (bits 2-0)
@@ -2656,6 +2673,43 @@ static void gus_map_ports(bool on) {
 	gus_ports_mapped = on;
 }
 
+/* InterWave UICI (2XB, UMCR[6]=1, URCR[2:0]=0) and UDCI (UMCR[6]=0): readable on the InterWave. Writes to the PnP
+ * audio IRQ and DMA select registers modify their channel fields (Tables 12-5 and 12-9). IVERI (GF1 register 5Bh)
+ * bit 3 makes URCR (2XF) read back what was written to it. */
+
+static uint8_t gus_iw_uici_code(uint8_t irq) {
+	switch (irq) {
+		case 2: return 1; case 5: return 2; case 3: return 3; case 7: return 4;
+		case 11: return 5; case 12: return 6; case 15: return 7;
+		default: return 0;
+	}
+}
+
+static uint8_t gus_iw_udci_code(uint8_t pnpdma) {
+	switch (pnpdma & 7) {
+		case 1: return 1; case 3: return 2; case 5: return 3; case 6: return 4; case 7: return 5;
+		default: return 0; /* 0, 2 and 4 have no UDCI field value (4 = no DMA) */
+	}
+}
+
+static uint8_t gus_iw_irq_from_pnp(uint8_t v,bool channel1);
+
+static void gus_iw_latch_irq(unsigned ch,uint8_t pnpval) {
+	if (ch == 0) {
+		uint8_t c = gus_iw_uici_code(gus_iw_irq_from_pnp(pnpval,true));
+		gus_iw_uici = (uint8_t)((gus_iw_uici & ~0x07) | (c ? c : 7));
+	}
+	else {
+		gus_iw_uici = (uint8_t)((gus_iw_uici & ~0x38) | (gus_iw_uici_code(gus_iw_irq_from_pnp(pnpval,false)) << 3));
+	}
+}
+
+static void gus_iw_latch_dma(unsigned ch,uint8_t pnpval) {
+	const uint8_t c = gus_iw_udci_code(pnpval);
+	if (ch == 0) gus_iw_udci = (uint8_t)((gus_iw_udci & ~0x07) | c);
+	else gus_iw_udci = (uint8_t)((gus_iw_udci & ~0x38) | (c << 3));
+}
+
 static uint8_t gus_iw_irq_from_pnp(uint8_t v,bool channel1) {
 	/* Table 12-5; IRQ 2 and 9 are one line. UICI has no field value for IRQ 4 and 10: a write of one of those to
 	 * PUI1SI sets channel 1 to IRQ 15, to PUI2SI sets channel 2 to none. */
@@ -2699,6 +2753,9 @@ class GUS_IW_PnP : public ISAPnPDevice {
 			psee = 0;
 			psec = 0;
 			ppwr = 0x7F;
+			gus_iw_uici = 0x07;
+			gus_iw_udci = 0x00;
+			gus_iw_iveri = 0x00;
 		}
 		/* the card as a PnP BIOS leaves it: the audio device active at the configured resources */
 		void BIOSConfigure(Bitu p2xr,uint8_t irq1,uint8_t irq2,uint8_t dma1,uint8_t dma2) {
@@ -2712,6 +2769,12 @@ class GUS_IW_PnP : public ISAPnPDevice {
 			act[LDN_AUDIO] = 1;
 			io[LDN_SB][0] = 0x388;
 			act[LDN_SB] = 1;
+			gus_iw_latch_irq(0,irqsel[LDN_AUDIO][0]);
+			gus_iw_latch_irq(1,irqsel[LDN_AUDIO][1]);
+			gus_iw_latch_dma(0,dmasel[LDN_AUDIO][0]);
+			gus_iw_latch_dma(1,dmasel[LDN_AUDIO][1]);
+			if (irqsel[LDN_AUDIO][1] == 0) gus_iw_uici |= 0x40; /* one IRQ: combined, as IWINIT sets it */
+			if (dmasel[LDN_AUDIO][1] == 4) gus_iw_udci |= 0x40;
 			ApplyAudio();
 		}
 		/* the audio logical device's registers -> where the GF1 decodes, its IRQs and DMA channels */
@@ -2790,19 +2853,23 @@ class GUS_IW_PnP : public ISAPnPDevice {
 				case 0x30: act[ld] = val & 1; break;
 				case 0x31: rchk[ld] = val & 3; break;
 				case 0x60: case 0x62: case 0x64: {
+					/* the new base takes effect with the low byte, which software writes second: applying the
+					 * half-written address would map the ports for a moment where they do not belong (moving
+					 * 240h to 0 passes 040h, the PIT; back passes 200h, over the PnP read port at 20Bh), and
+					 * moving an I/O callout away again drops the port handlers it covered */
 					uint16_t &r = io[ld][(addr - 0x60) >> 1];
 					r = (uint16_t)((r & 0xFF) | ((val & 3) << 8));
-					break;
+					return;
 				}
 				case 0x61: case 0x63: case 0x65: {
 					uint16_t &r = io[ld][(addr - 0x61) >> 1];
 					r = (uint16_t)((r & 0x300) | (val & 0xFF));
 					break;
 				}
-				case 0x70: irqsel[ld][0] = val & 0xF; break;
-				case 0x72: irqsel[ld][1] = val & 0xF; break;
-				case 0x74: dmasel[ld][0] = val & 7; break;
-				case 0x75: dmasel[ld][1] = val & 7; break;
+				case 0x70: irqsel[ld][0] = val & 0xF; if (ld == LDN_AUDIO) gus_iw_latch_irq(0,irqsel[ld][0]); break;
+				case 0x72: irqsel[ld][1] = val & 0xF; if (ld == LDN_AUDIO) gus_iw_latch_irq(1,irqsel[ld][1]); break;
+				case 0x74: dmasel[ld][0] = val & 7; if (ld == LDN_AUDIO) gus_iw_latch_dma(0,dmasel[ld][0]); break;
+				case 0x75: dmasel[ld][1] = val & 7; if (ld == LDN_AUDIO) gus_iw_latch_dma(1,dmasel[ld][1]); break;
 				case 0xF0: if (ld == LDN_AUDIO) psee = val & 3; break;
 				case 0xF1: if (ld == LDN_AUDIO) psec = val & 0x0E; break;
 				case 0xF2: /* bit 7 is the value for each of bits 6-0 that is set */
