@@ -91,7 +91,7 @@ import sys, wave, array
 want = [44100.0 / 64, 44100.0 / 32, 44100.0 / 16]
 names = ['ROM 8-bit', 'DRAM 8-bit SUAI 1', 'DRAM 16-bit']
 files = sorted(sys.argv[1:])
-bad = len(files) != 6
+bad = len(files) != 7
 if len(files) >= 4:
     # offset mode, LOFF 0 ROFF FFFh: left only
     w = wave.open(files[3]); a = array.array('h', w.readframes(w.getnframes()))
@@ -116,7 +116,7 @@ for i, f in enumerate(files[:3]):
     ok = abs(hz - want[i]) < want[i] * 0.03
     bad |= not ok
     print('IWSYNTH %s: %.0f Hz (want %.0f) %s' % (names[i], hz, want[i], 'passed' if ok else 'failed'))
-if len(files) == 6:
+if len(files) >= 6:
     def chan(f):
         w = wave.open(f); return w.getframerate(), array.array('h', w.readframes(w.getnframes()))[0::2]
     # tremolo: RMS over 5ms windows swings by more than 4x
@@ -138,6 +138,19 @@ if len(files) == 6:
     ok = len(fr) > 4 and max(fr) / min(fr) > 1.15 and min(fr) > 500 and max(fr) < 900
     bad |= not ok
     print('IWSYNTH vibrato: %.0f to %.0f Hz %s' % (min(fr) if fr else 0, max(fr) if fr else 0, 'passed' if ok else 'failed'))
-if len(files) != 6: print('IWSYNTH: %d WAV files recorded, want 6 failed' % len(files))
+if len(files) == 7:
+    # effects: the delayed wave from voice 8, silent for the first ~23ms (1000 frames)
+    w = wave.open(files[6]); r = w.getframerate(); d = array.array('h', w.readframes(w.getnframes()))[0::2]
+    onset = next((k for k, v in enumerate(d) if abs(v) > 200), len(d)) * 1000.0 / r
+    m = [sum(d[k:k + 8]) / 8.0 for k in range(0, len(d) - 8)]
+    t = max(abs(v) for v in m) / 4; edges = []; hi = m[0] > 0
+    for k, v in enumerate(m):
+        if not hi and v > t: hi = True; edges.append(k)
+        elif hi and v < -t: hi = False
+    f = (len(edges) - 1) * float(r) / (edges[-1] - edges[0]) if len(edges) > 2 else 0
+    ok = 20 <= onset <= 40 and abs(f - 44100.0 / 64) < 44100.0 / 64 * 0.02
+    bad |= not ok
+    print('IWSYNTH effects: onset %.1f ms, %.0f Hz %s' % (onset, f, 'passed' if ok else 'failed'))
+if len(files) != 7: print('IWSYNTH: %d WAV files recorded, want 7 failed' % len(files))
 sys.exit(1 if bad else 0)" "$tmp"/cap/*.wav || fail=1
 exit $fail

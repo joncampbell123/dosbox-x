@@ -8,6 +8,9 @@
  *   4. wave 1 again in offset mode (SMSI[5]) with LOFF 0 and ROFF FFFh: left only
  *   5. wave 1 with the tremolo LFO (SGMI[1], block at 0F0000h): 21.5Hz, full depth
  *   6. wave 1 with the vibrato LFO: about 2.7Hz, full depth (+/-12.4% of FC 1.0)
+ *   7. effects: voice 1 plays wave 1 at output volume 0 into effects accumulator 0 (SEASI 01h, EVOL full),
+ *      voice 8 (SMSI[0]) writes accumulator 0 to a 16-bit delay line at 0C0000h (local memory 180000h)
+ *      and reads it 1000 frames behind: the wave comes out of voice 8 only, about 23ms late
  * SAVI is set to 32 voices first: in enhanced mode the frame rate must stay 44.1kHz regardless.
  * Then the 10-bit frequency fraction: a voice at SFCI 0001h (1/1024 per frame) must move about 21 samples
  * in half a second in enhanced mode, and not at all in GUS mode (bit 0 held Low); printed as passed/failed.
@@ -16,6 +19,7 @@
 #include "IWLIB.H"
 
 static void voice(unsigned v) { outp(p3xr + 2, v); }
+static unsigned gf1_r16(unsigned char r) { outp(p3xr + 3, r); return inpw(p3xr + 4); }
 static void vaddr(unsigned char reghi, unsigned long a) {   /* integer address a into the register pair reghi/reghi+1 */
     gf1_w16(reghi, (unsigned)((a >> 7) & 0x7FFF));
     gf1_w16((unsigned char)(reghi + 1), (unsigned)((a & 0x7F) << 9));
@@ -80,6 +84,42 @@ static void play(const char *what, unsigned char suai, unsigned char smsi, unsig
     ig_capture();
     gf1_w8(0x00, 0x03);
 }
+static void fx_play(void) {
+    unsigned i;
+    gf1_w8(0x53, 0x01);                       /* clear the delay line: 4096 16-bit samples at 180000h */
+    gf1_w16(0x43, 0x0000); gf1_w8(0x44, 0x18);
+    for (i = 0; i < 8192; i++) outp(p3xr + 7, 0);
+    gf1_w8(0x53, 0x00);
+    voice(0); gf1_w8(0x15, 0x02);             /* voice 0 off: a stopped voice still outputs its sample */
+    voice(1);                                 /* signal voice: silent itself, full effects volume */
+    gf1_w8(0x00, 0x03);
+    gf1_w8(0x10, 0); gf1_w8(0x15, 0x80);
+    vaddr(0x02, 0x000100UL); vaddr(0x04, 0x000100UL + 64 * 64); vaddr(0x0A, 0x000100UL);
+    gf1_w16(0x01, 0x0400);
+    gf1_w8(0x0D, 0x03); gf1_w16(0x09, 0x0000);
+    gf1_w8(0x14, 0x01);                       /* SEASI: effects accumulator 0 */
+    gf1_w16(0x16, 0xFFF0); gf1_w16(0x1D, 0xFFF0);
+    printf("effects: voice 1 SEASI %02X SEVI %04X, ", gf1_r8(0x94), gf1_r16(0x96));
+    voice(8);                                 /* effects processor for accumulator 0 */
+    gf1_w8(0x00, 0x03);
+    gf1_w8(0x10, 0); gf1_w8(0x15, 0x01);
+    vaddr(0x02, 0x0C0000UL); vaddr(0x04, 0x0C0000UL + 4096); vaddr(0x0A, 0x0C0000UL);
+    vaddr(0x11, 0x0C0000UL + 1000);           /* write address: 1000 frames ahead of the read address */
+    gf1_w16(0x01, 0x0400);
+    gf1_w8(0x0C, 7);
+    gf1_w8(0x0D, 0x07);                       /* SVCI: stopped, PCM operation */
+    gf1_w16(0x09, 0xE000);
+    printf("voice 8 SMSI %02X SEA %04X:%04X ", gf1_r8(0x95), gf1_r16(0x91), gf1_r16(0x92));
+    ig_capture();
+    voice(1); gf1_w8(0x00, 0x08);
+    voice(8); gf1_w8(0x00, 0x0C);
+    delay_ticks(9);
+    voice(8); { unsigned hi = gf1_r16(0x91); printf("-> %04X\n", hi); }
+    ig_capture();
+    voice(8); gf1_w8(0x00, 0x03); gf1_w8(0x15, 0x02);
+    voice(1); gf1_w8(0x00, 0x03); gf1_w8(0x14, 0x00); gf1_w16(0x16, 0); gf1_w16(0x1D, 0); gf1_w8(0x15, 0x02);
+}
+
 /* voice 1 at SFCI 0001h from address 0 for half a second: returns the integer samples moved */
 static unsigned frac_moved(void) {
     unsigned hi, lo;
@@ -127,6 +167,7 @@ int main(void) {
     printf("SFLFOI now %02X\n", gf1_r8(0x97));
     lfo_setup(-1, 0, 0);
     gf1_w8(0x19, 0x01);
+    fx_play();
     moved = frac_moved();
     printf("SFCI 0001h in enhanced mode: moved %u samples (want about 21)\n", moved);
     if (moved < 15 || moved > 30) fail = 1;
