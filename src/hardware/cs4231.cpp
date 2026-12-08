@@ -685,6 +685,8 @@ bool CS4231::PioRead(uint8_t &b) {
 	return true;
 }
 
+/* A masked channel gets no DACK: the codec just underruns until the channel is unmasked (an 8237 masks a
+ * single-cycle channel itself at terminal count), so don't call Read, which warns about masked reads. */
 bool CS4231::ReadDmaByte(uint8_t &b) {
 	if (pio_play) return PioRead(b);
 	DmaChannel *ch = GetDMAChannel(dma);
@@ -694,13 +696,13 @@ bool CS4231::ReadDmaByte(uint8_t &b) {
 			b = (uint8_t)((dma_data >> 8) & 0xff);
 		} else {
 			uint8_t word[2];
-			if (ch->Read(1, word) == 0) return false;
+			if (ch->masked || ch->Read(1, word) == 0) return false;
 			dma_data = (uint32_t)word[0] | ((uint32_t)word[1] << 8);
 			b = (uint8_t)(dma_data & 0xff);
 		}
 		dma_ff = (uint8_t)(dma_ff ^ 1);
 	} else {
-		if (ch->Read(1, &b) == 0) return false;
+		if (ch->masked || ch->Read(1, &b) == 0) return false;
 	}
 	return true;
 }
