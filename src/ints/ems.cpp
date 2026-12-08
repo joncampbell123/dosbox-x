@@ -360,7 +360,43 @@ static struct {
 	 * restarts the entry at ring 0 with this ESP, and the V86 frame is then at [ESP] */
 	bool de0c_restart;
 	uint32_t de0c_restart_esp;
+	/* The server's protected mode entry and the variables it loads the server's tables from, in the
+	 * first MB (linear = physical), laid out like EMM386.EXE's (see VCPI_SetupServerBlock()). 0 if
+	 * there is none: the entry is then the VCPI_PM_Handler() callback alone. */
+	uint32_t server_block;
 } vcpi ;
+
+/* Offsets in the server block: the entry, the switch to V86 mode, and its variables */
+#define VCPI_SB_DE0C_FAULT	0x24	/* the "mov eax,cr2" of the switch to V86 mode */
+#define VCPI_SB_CR2		0x60
+#define VCPI_SB_PDBR		0x64
+#define VCPI_SB_GDTR		0x68	/* limit word, base dword */
+#define VCPI_SB_IDTR		0x70
+#define VCPI_SB_LDTR		0x78
+#define VCPI_SB_TR		0x7a
+#define VCPI_SB_SIZE		0x80
+
+/* The server's descriptor tables, from the server block's variables (a VCPI client such as MEGA-EM
+ * may move the GDT and change these), or the tables SetupVCPI() made */
+static void VCPI_LoadServerTables(void) {
+	uint16_t gdt_limit = 0xff,idt_limit = 0x7ff,ldt = 0x08,tr = 0x10;
+	uint32_t gdt_base = (uint32_t)vcpi.private_area,idt_base = (uint32_t)vcpi.private_area + 0x2000u;
+	if (vcpi.server_block != 0) {
+		gdt_limit = phys_readw(vcpi.server_block + VCPI_SB_GDTR);
+		gdt_base = phys_readd(vcpi.server_block + VCPI_SB_GDTR + 2);
+		idt_limit = phys_readw(vcpi.server_block + VCPI_SB_IDTR);
+		idt_base = phys_readd(vcpi.server_block + VCPI_SB_IDTR + 2);
+		ldt = phys_readw(vcpi.server_block + VCPI_SB_LDTR);
+		tr = phys_readw(vcpi.server_block + VCPI_SB_TR);
+	}
+	/* the TSS descriptor is still marked busy from the last time it was loaded */
+	const PhysPt tbaddr = (PhysPt)gdt_base + (tr & 0xfff8u) + 5u;
+	mem_writeb(tbaddr,mem_readb(tbaddr) & 0xfd);
+	CPU_LGDT(gdt_limit,gdt_base);
+	CPU_LIDT(idt_limit,idt_base);
+	if (CPU_LLDT(ldt)) LOG_MSG("VCPI:Could not load LDT");
+	if (CPU_LTR(tr)) LOG_MSG("VCPI:Could not load TR");
+}
 
 /* EMM386 runs virtual 8086 mode with paging, as EMM386.EXE does */
 static void EMM_SetPTE(Bitu lin_page,Bitu phys_page) {
@@ -1244,6 +1280,15 @@ static Bitu INT67_Handler(void) {
 				}
 				reg_di+=0x400;		// advance pointer by 0x100*4
 				
+				if (vcpi.server_block != 0) {
+					/* Descriptor 1 (16-bit code) and 2 (16-bit data): the server block, as EMM386.EXE */
+					const uint32_t sb = vcpi.server_block;
+					real_writed(SegValue(ds),reg_si+0x00,0x0000ffff|((sb&0xffff)<<16));
+					real_writed(SegValue(ds),reg_si+0x04,0x00009a00|((sb>>16)&0xff));
+					real_writed(SegValue(ds),reg_si+0x08,0x0000ffff|((sb&0xffff)<<16));
+					real_writed(SegValue(ds),reg_si+0x0c,0x00009200|((sb>>16)&0xff));
+				}
+				else {
 				/* Set up three descriptor table entries, for the VCPI server, which must be 32-bit! */
 				uint32_t cbseg_low=(CALLBACK_GetBase()&0xffff)<<16;
 				uint32_t cbseg_high=(CALLBACK_GetBase()&0x1f0000)>>16;
@@ -1253,11 +1298,12 @@ static Bitu INT67_Handler(void) {
 				/* Descriptor 2 (data segment, full access) */
 				real_writed(SegValue(ds),reg_si+0x08,0x0000ffff);
 				real_writed(SegValue(ds),reg_si+0x0c,0x00cf9200);
+				}
 				/* Descriptor 3 (full access) */
 				real_writed(SegValue(ds),reg_si+0x10,0x0000ffff);
 				real_writed(SegValue(ds),reg_si+0x14,0x00cf9200);
 
-				reg_ebx=(vcpi.pm_interface&0xffff);
+				reg_ebx=(vcpi.server_block != 0) ? 0 : (vcpi.pm_interface&0xffff);
 				reg_ah=EMM_NO_ERROR;
 				break;
 				}
@@ -1447,15 +1493,8 @@ static Bitu VCPI_PM_Handler() {
 		/* EMM386's paging (or none) */
 		EMM_EnterPaging();
 
-		PhysPt tbaddr=(PhysPt)vcpi.private_area+0x0000u+(0x10u&0xfff8u)+5u;
-		uint8_t tb=mem_readb(tbaddr);
-		mem_writeb(tbaddr, tb&0xfd);
-
 		/* Load descriptor table registers */
-		CPU_LGDT(0xff, (unsigned int)vcpi.private_area+0x0000u);
-		CPU_LIDT(0x7ff, (unsigned int)vcpi.private_area+0x2000u);
-		if (CPU_LLDT(0x08)) LOG_MSG("VCPI:Could not load LDT");
-		if (CPU_LTR(0x10)) LOG_MSG("VCPI:Could not load TR");
+		VCPI_LoadServerTables();
 
 		/* the frame on EMM386's ring 0 stack (LDT selector 14h, top 2000h, as in the TSS) */
 		CPU_SetSegGeneral(ss,0x14);
@@ -1539,12 +1578,10 @@ static Bitu WinVM86Ctl() {
 			break;
 		case 1:
 			if (!cpu.pmode && ENABLE_V86_STARTUP && ENABLE_VCPI) {
-				CPU_LGDT(0xff, (unsigned int)vcpi.private_area+0x0000);
-				CPU_LIDT(0x7ff, (unsigned int)vcpi.private_area+0x2000);
+				/* the TR still holds the caller's TSS, in a GDT that is not mapped now: the loader
+				 * clears the busy bit of the server's own TSS instead of CPU_TSS_ForceBusy() */
 				EMM_EnterPaging();
-				CPU_TSS_ForceBusy(false);//HACK
-				if (CPU_LLDT(0x08)) LOG_MSG("VCPI:Could not load LDT");
-				if (CPU_LTR(0x10)) LOG_MSG("VCPI:Could not load TR");
+				VCPI_LoadServerTables();
 				/* the segments are loaded again as virtual 8086 mode loads them (64KB limit,
 				 * access rights F3h), so after setting VM */
 				reg_flags |= FLAG_VM;
@@ -1728,6 +1765,64 @@ inline void VCPI_iopermw(uint16_t port,bool set) {
 #endif
 
 #if !defined(OSFREE)
+/* The VCPI server's protected mode entry as x86 code in the first MB, so that its switch to V86 mode
+ * (DE0Ch) is the code EMM386.EXE 4.49 runs and loads the server's tables from variables a client
+ * can find in it. MEGA-EM (Gravis) recognises EMM386 by these instructions around its first
+ * privileged one, which faults when MEGA-EM calls the entry at ring 1, takes the variables' addresses
+ * from them, then moves the GDT, adds a page table and hooks the IDT through them. The other
+ * functions go to VCPI_PM_Handler() through the callback. 16-bit code; the data selector is the code
+ * selector + 8, both with the block as their base. */
+static void VCPI_SetupServerBlock(Bitu callback) {
+	vcpi.server_block = 0;
+	if (vcpi.page_dir == 0) return; /* the switch loads CR3 from the variable: needs the page tables */
+
+	const uint16_t seg = DOS_GetMemory((VCPI_SB_SIZE + 15) / 16,"VCPI server");
+	const uint32_t b = (uint32_t)seg << 4u;
+	for (unsigned int i = 0;i < VCPI_SB_SIZE;i++) phys_writeb(b + i,0);
+
+	unsigned int o = 0;
+	auto put = [&](std::initializer_list<uint8_t> l) { for (uint8_t v : l) phys_writeb(b + o++,v); };
+	auto putw = [&](uint16_t v) { put({(uint8_t)v,(uint8_t)(v >> 8u)}); };
+
+	put({0x3d,0x0c,0xde});					/* cmp ax,0DE0Ch */
+	const unsigned int jz = o;
+	put({0x74,0x00});					/* jz de0c */
+	o += (unsigned int)CALLBACK_WriteInstrLinear((LinearPt)(b + o),callback); /* other functions */
+	put({0x66,0xcb});					/* o32 retf */
+	phys_writeb(b + jz + 1u,(uint8_t)(VCPI_SB_DE0C_FAULT - 0x15u - (jz + 2u)));
+	assert(o <= VCPI_SB_DE0C_FAULT - 0x15u);
+	o = VCPI_SB_DE0C_FAULT - 0x15u;
+	put({0x66,0x83,0xc4,0x08});				/* add esp,8 (the far call's return address) */
+	put({0x67,0x66,0xc7,0x44,0x24,0x08,0x00,0x30,0x02,0x00}); /* mov dword [esp+8],23000h (VM, IOPL 3) */
+	put({0x8c,0xc8,0x05,0x08,0x00,0x8e,0xd8});		/* mov ax,cs / add ax,8 / mov ds,ax */
+	assert(o == VCPI_SB_DE0C_FAULT);
+	put({0x0f,0x20,0xd0});					/* mov eax,cr2 */
+	put({0x66,0xa3}); putw(VCPI_SB_CR2);			/* mov [cr2],eax */
+	put({0x66,0x33,0xc0});					/* xor eax,eax */
+	put({0x0f,0x22,0xd0});					/* mov cr2,eax */
+	put({0x0f,0x20,0xd8});					/* mov eax,cr3 */
+	put({0x66,0x25,0xff,0x0f,0x00,0x00});			/* and eax,0FFFh */
+	put({0x66,0x0b,0x06}); putw(VCPI_SB_PDBR);		/* or eax,[pdbr] */
+	put({0x0f,0x22,0xd8});					/* mov cr3,eax */
+	put({0x66,0x0f,0x01,0x16}); putw(VCPI_SB_GDTR);		/* lgdt [gdtr] */
+	put({0x66,0x0f,0x01,0x1e}); putw(VCPI_SB_IDTR);		/* lidt [idtr] */
+	put({0x0f,0x00,0x16}); putw(VCPI_SB_LDTR);		/* lldt [ldtr] */
+	put({0x0f,0x00,0x1e}); putw(VCPI_SB_TR);		/* ltr [tr] */
+	put({0x66,0xcf});					/* iretd, from the client's stack */
+	assert(o <= VCPI_SB_CR2);
+
+	phys_writed(b + VCPI_SB_PDBR,vcpi.page_dir);
+	phys_writew(b + VCPI_SB_GDTR,0xff);
+	phys_writed(b + VCPI_SB_GDTR + 2,(uint32_t)vcpi.private_area);
+	phys_writew(b + VCPI_SB_IDTR,0x7ff);
+	phys_writed(b + VCPI_SB_IDTR + 2,(uint32_t)vcpi.private_area + 0x2000u);
+	phys_writew(b + VCPI_SB_LDTR,0x08);
+	phys_writew(b + VCPI_SB_TR,0x10);
+	vcpi.server_block = b;
+}
+#endif
+
+#if !defined(OSFREE)
 static void SetupVCPI() {
     Bitu old_a20 = XMS_GetEnabledA20();
 
@@ -1829,6 +1924,8 @@ static void SetupVCPI() {
 			}
 		}
 	}
+
+	VCPI_SetupServerBlock(vcpi.pm_interface / CB_SIZE);
 
     XMS_EnableA20(old_a20 != 0);
 }
