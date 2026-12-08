@@ -37,9 +37,9 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **3b** | Lifecycle enforced through one transition table; public `SetState()` removed | ✅ Done | `375cd798b` (PR #8) |
 | **3c** | Pure `ConfigSynthesizer` / `BootInjector` (inputs passed in); enums for `boot_mode` / `launch_mechanism` | ✅ Done, **verified live** | PR #9 (`793b514b9`) |
 | **3d** | Service layer + single job worker; remove core→UI dependencies; split god files | 🟡 In progress: core→UI removed (3d-1), one USB scan worker (3d-2), job worker for imports/scans (3d-3), `archive_importer.cpp` split (3d-4), `view_carousel.cpp` split (3d-5), `KioskContext` as a non-owning view (3d-6), `KioskCore` owns the core subsystems (3d-6 ownership), ingest takes its database and USB bridge explicitly (3d-6 ingest isolation), the views use the UI's core (3d-6 UI sweep), the USB mount scan applies CUE containment, `KioskManager` takes a context | PR #10 (`fcce75432`), PR #11 (`957651009`), PR #12 (`2f81da29b`), PR #13 (`fa60709ea`), PR #14 (`e97cea83f`), PR #15 (`b7fab5ea0`), PR #16 (`a764f4cb7`), PR #17 (`5859d3ed8`) |
-| **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ✅ Done: kiosk behaviour in upstream files gated on `-kiosk-mode`, unguarded edits gated, whitespace hunks stripped (part 16, PR #23 `a1d231c11`); media manager moved to `src/kiosk/emu_bridge/`, ejected floppies shelved, overlay opened only between CPU slices (part 17) | PR #23, `feat/kiosk-phase-9-part17` |
+| **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ✅ Done: kiosk behaviour in upstream files gated on `-kiosk-mode`, unguarded edits gated, whitespace hunks stripped (part 16, PR #23 `a1d231c11`); media manager moved to `src/kiosk/emu_bridge/`, ejected floppies shelved, overlay opened only between CPU slices (part 17, PR #24 `6fb03bed7`) | PR #23, PR #24 |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ✅ Done: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count; PR #21 `4228f6595`), Mode B two-phase publication and streamed injection (PR #22 `c9aea1455`) | PR #18–#22 |
-| **6** | Appliance decision: GLES vs desktop GL, privilege drop, single bootloader, QEMU boot | ⬜ Todo (needs a decision) | — |
+| **6** | Appliance: desktop GL, QEMU boot (6a); privilege drop, single bootloader, data fsck/grow (6b) | 🟡 In progress: 6a done, desktop GL through libglvnd + EGL on KMSDRM, image builds and passes the QEMU/UEFI boot test (part 18); 6b next (part 19) | `feat/kiosk-phase-9-part18` |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ⬜ Todo | — |
 | **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
 
@@ -469,11 +469,38 @@ The second stage below replaces `MakeCoreContext()` and the construction-order a
     - the POSIX build;
     - a real power cut (the fault hooks simulate one).
 
-### Step 6: appliance (needs a product decision first)
-- **GL requirement:** `configure.ac` requires desktop GL for `--enable-kiosk`, but the Buildroot defconfig is GLES/EGL-only (`GLX=n`). Decide between a GLES2 ImGui backend plus renderer, or libglvnd desktop GL on KMSDRM.
-- **Privileges:** dosbox-x runs as root under BusyBox `inittab`. Drop privileges, and move mount/umount into a small privileged helper. Under the systemd profile (`User=kiosk`) the in-app `umount2` fails.
-- **Packaging:** pick one bootloader (GRUB or systemd-boot are both staged), and add fsck/grow for the 1 GB data partition.
-- **Boot test:** then run the 9.5 QEMU/UEFI boot test.
+### Step 6: appliance
+- ~~**GL requirement**~~ (done, 6a, part 18, below): `configure.ac` requires desktop GL for `--enable-kiosk`, but the Buildroot defconfig was GLES/EGL-only (`GLX=n`). Decision: libglvnd desktop GL on KMSDRM (x86 only, no ARM plans), not a GLES2 renderer.
+- ~~**Boot test**~~ (done, 6a, part 18): the 9.5 QEMU/UEFI boot test, now `contrib/kiosk/buildroot/qemu-boot-test.sh`.
+- **Privileges** (6b, part 19): dosbox-x runs as root under BusyBox `inittab`. Drop privileges, and move mount/umount into a small privileged helper. Under the systemd profile (`User=kiosk`) the in-app `umount2` fails.
+- **Packaging** (6b, part 19): pick one bootloader (GRUB or systemd-boot are both staged; the ESP boots GRUB), and add fsck/grow for the 1 GB data partition.
+
+#### 6a: desktop GL and the QEMU boot (part 18)
+Built in WSL Ubuntu with Buildroot 2025.02.20 (Mesa 24.0.9, libglvnd 1.4.0, SDL 2.30.12, Linux 6.12.117), booted with QEMU q35 + OVMF. Before this part the committed defconfig had never been built.
+
+- **Red baseline:** with the old tree the build reached `dosbox-x-kiosk` and stopped at `configure: error: --enable-kiosk requires OpenGL (C_OPENGL)`.
+- **Desktop GL without X11.** Buildroot only offers desktop GL with X11: `BR2_PACKAGE_SDL2_OPENGL` depends on `XORG7`, and libglvnd's libGL needs GLX. Without X11, libglvnd still builds `libOpenGL` (GL without GLX) and Mesa registers as its EGL vendor. SDL's KMSDRM backend creates a desktop GL context through EGL by itself (`eglBindAPI(EGL_OPENGL_API)`, loading `libOpenGL.so.0`) once it is configured with `SDL_VIDEO_OPENGL`. So:
+  - `external.mk` adds `--enable-video-opengl` to `SDL2_CONF_OPTS`. It is included after every package `.mk` and options are expanded at configure time, so it wins over `sdl2.mk`'s `--disable-video-opengl`.
+  - `external.mk` also adds a Mesa post-staging hook that copies glvnd's `GL/gl.h`, `glext.h` and `glcorearb.h` back. Without GLX, `mesa3d.mk`'s `MESA3D_REMOVE_OPENGL_HEADERS` deletes `staging/usr/include/GL` after glvnd installed them; SDL's configure then silently left desktop GL off. sdl2 depends on `libgbm` (Mesa), so Mesa is staged first.
+  - `configure.ac` (upstream, +7 lines): a third GL branch after `gl.pc` and `-lGL` uses `pkg-config opengl` (glvnd's `libOpenGL`). Generic, worth offering upstream.
+  - The package depends on (not selects) `BR2_PACKAGE_LIBGLVND`: libglvnd provides libegl, and the package depends on libegl, so a select is a Kconfig loop.
+- **Linux compile:** the first GCC build of the kiosk sources needed only the imgui include path in `src/gui` and `src/output` (`Makefile.am`, +3 lines each under `if C_KIOSK`, matching the `.vcxproj`) and `<cstddef>` in `input_router.h`. No kiosk warnings.
+- **Appliance bugs the boot found** (each fixed):
+  - the kernel's objtool needs host libelf (`BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF`);
+  - the initramfs made `lib64` a directory while the target's is a symlink to `lib`, so the loader never found `libresolv.so.2` and init panicked; the initramfs now mirrors the symlinks;
+  - BusyBox `mount` had no `LABEL=` support (`busybox-kiosk.fragment`: `CONFIG_FEATURE_MOUNT_LABEL`), and the mount point did not exist before `mount -a` (`inittab`), so the catalog and logs went to the tmpfs overlay;
+  - DOSBox-X blocked on a tinyfiledialogs "select working folder" prompt waiting on stdin (`workdiropt=default` with no `dosbox-x.conf` prompts on Linux whatever the cwd). A `-nopromptfolder` in the wrapper fixed the boot, but review found the in-session relaunch after a game re-execs without it. Kiosk mode now sets `opt_promptfolder = 0` itself (`sdlmain.cpp`, +3 lines in the `-kiosk-mode` block); the boot test passes with the flag removed from the wrapper. This also applies on the desktop: a Windows kiosk launch with no `dosbox-x.conf` no longer asks for a working folder;
+  - no KMS driver for QEMU's std VGA: `DRM_BOCHS`, plus `SIMPLEDRM` on the firmware framebuffer for GPUs without a driver (`linux-kiosk.fragment`).
+- **Session log:** the wrapper sends DOSBox-X's output to `/var/lib/dosbox-kiosk/logs/session.log`, since tty1 is covered by the UI. The previous session's last 4 MB is kept as `session.log.1`. Logging is best effort: on a read-only or missing data partition it falls back to `/tmp`, so the kiosk still starts instead of init respawning the wrapper.
+- **Boot test result** (TCG, 300 s, `-cpu max` because the image targets `core2` and TCG's default CPU lacks SSSE3): kernel reaches init with no panic, dosbox-x never traps, the wrapper started once (no `session.log.1` on the fresh copy), `catalog.db` and the session log are on the data partition, and the log shows `OpenGL Version : 4.5 (Compatibility Profile) Mesa 24.0.9` (llvmpipe). The script replays the ext4 journal before reading the partition and kills QEMU on interrupt. At 45 s the screen shows the kiosk shell's auto-boot countdown ([screenshot](images/phase9-part18-qemu-kiosk-shell.png)); after it, DOSBox-X's `Z:\>` (empty catalog).
+- **Review (code-reviewer), fixed:** the relaunch prompt above; the wrapper's log handling (respawn loop on a read-only data partition, uncapped rotated log); the boot test (QEMU left running on Ctrl-C, a fixed sleep before reading the screendump, no journal replay, a respawn check that relied on init's console messages); a menuconfig comment for the package's dependencies. Kept: `configure.ac`'s `pkg-config opengl` branch is not gated on `--enable-kiosk` (it matches its neighbours; on a glvnd-without-GLX host it enables GL output, which SDL2 drives over EGL).
+- **Build:** from an empty output directory, 96 min with `BR2_JLEVEL=4` (WSL, 12 cores, 15 GB RAM; most of it host and target LLVM for Mesa), 18 GB of output. The image is 2.8 GB (256 MB ESP, 61 MB SquashFS root, 1 GB data partition); the dosbox-x binary is 20 MB. That image passes the boot test too. Running LLVM at the default job count (13 here) ran WSL out of memory.
+- **Open, for 6b or later:**
+  - Mesa's radeonsi, r600 and nouveau drivers are built, but the kernel has no amdgpu, radeon or nouveau driver (and no firmware), so only Intel, virtio-gpu, Bochs and simpledrm displays work;
+  - networking waits 15 s for `eth0` (udev renames it, e.g. `enp0s2`; `BR2_SYSTEM_DHCP="eth0"`);
+  - the base config asks FluidSynth for PulseAudio and gets no SoundFont path;
+  - within one boot the session log still grows without a cap (in-session relaunches append to it);
+  - only booted in QEMU, not on hardware.
 
 ### Step 7: docs
 - AGENTS.md §4 line landmarks are stale: `sdlmain.cpp` has grown to ~11.3k lines and its hooks have moved.
@@ -496,7 +523,7 @@ Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs ha
 
 ## 5. Known limitations and open risks
 
-- **Not verified on hardware:** a real guest using the dynamic CPU core (the case the deferred shutdown exists for), and the Buildroot appliance.
+- **Not verified on hardware:** a real guest using the dynamic CPU core (the case the deferred shutdown exists for), and the Buildroot appliance (booted in QEMU only, step 6a).
 - **8.3 names:** the FAT writer adds `~N` only on a collision, so "Ultima Underworld" becomes `ULTIMAUN`, not the Windows-style `ULTIMA~1`. This matches the old importer.
 - **Debugger:** in `C_DEBUG` builds a posted guest-shutdown request is raised only after the debugger returns control.
 - **Refused launches:** an imported game whose fields contain `%`, `|`, `<`, `>`, `&` or control characters is refused with a message.
