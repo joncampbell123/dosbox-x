@@ -47,4 +47,66 @@ exit
 CONF
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$dosbox" -conf "$tmp/t.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 240 >/dev/null 2>&1 || true
 cat "$tmp/c/OUT.TXT"
-if grep -q "failed" "$tmp/c/OUT.TXT"; then exit 1; fi
+fail=0
+if grep -q "failed" "$tmp/c/OUT.TXT"; then fail=1; fi
+
+# IWSYNTH: enhanced mode voices from ROM and DRAM, recorded through the integration device.
+# The ROM image holds a square wave of period 64 (+/-64) in its first 64KB.
+mkdir "$tmp/cap"
+python3 -c "
+import sys
+b = bytearray(b'\xff' * (1 << 20))
+for i in range(0x10000): b[i] = 64 if (i % 64) < 32 else 256 - 64
+open(sys.argv[1], 'wb').write(b)" "$tmp/rom.bin"
+cat > "$tmp/s.conf" <<CONF
+[dosbox]
+isapnpbios=true
+memsize=16
+captures=$tmp/cap
+[cpu]
+cycles=max
+integration device=true
+[sblaster]
+sbtype=none
+[gus]
+gus=true
+gusbase=240
+gusirq=5
+gusdma=3
+gustype=interwave
+gusmemsize=8192
+gus rom file=$tmp/rom.bin
+[autoexec]
+mount c "$tmp/c"
+c:
+IWSYNTH > SYNTH.TXT
+exit
+CONF
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$dosbox" -conf "$tmp/s.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 60 >/dev/null 2>&1 || true
+cat "$tmp/c/SYNTH.TXT"
+# expected: 44100 Hz voice rate / period 64, 32, 16
+python3 -c "
+import sys, wave, array
+want = [44100.0 / 64, 44100.0 / 32, 44100.0 / 16]
+names = ['ROM 8-bit', 'DRAM 8-bit SUAI 1', 'DRAM 16-bit']
+files = sorted(sys.argv[1:])
+bad = len(files) != 3
+for i, f in enumerate(files[:3]):
+    w = wave.open(f); r = w.getframerate(); ch = w.getnchannels()
+    d = array.array('h', w.readframes(w.getnframes()))[::ch]
+    d = d[len(d) // 4:]                     # skip the start
+    # smooth over 8 samples (the 44.1 to 48 kHz resampling leaves ripple near the edges), then count
+    # rising edges with hysteresis at a quarter of the peak
+    m = [sum(d[k:k + 8]) / 8.0 for k in range(0, len(d) - 8)]
+    t = max(abs(v) for v in m) / 4 if m else 1
+    x = 0; hi = m[0] > 0 if m else False
+    for v in m:
+        if not hi and v > t: hi = True; x += 1
+        elif hi and v < -t: hi = False
+    hz = x * float(r) / max(len(m), 1)
+    ok = abs(hz - want[i]) < want[i] * 0.03
+    bad |= not ok
+    print('IWSYNTH %s: %.0f Hz (want %.0f) %s' % (names[i], hz, want[i], 'passed' if ok else 'failed'))
+if len(files) != 3: print('IWSYNTH: %d WAV files recorded, want 3 failed' % len(files))
+sys.exit(1 if bad else 0)" "$tmp"/cap/*.wav || fail=1
+exit $fail

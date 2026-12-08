@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")"
 : "${WATCOM:=$HOME/src/open-watcom-v2/rel}"
 export WATCOM PATH="$WATCOM/binl64:$PATH" INCLUDE="$WATCOM/h"
-for p in IWIRQ IWDMA IWPORT IWMEM IWMPU IWROMDMP; do
+for p in IWIRQ IWDMA IWPORT IWMEM IWMPU IWROMDMP IWSYNTH; do
 	wcl -q -bt=dos -ms -fe=$p.EXE $p.C
 done
 rm -f ./*.o ./*.obj ./*.err
