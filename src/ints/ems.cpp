@@ -93,6 +93,7 @@ Bitu GetEMSPageFrameSize(void) {
 #if !defined(OSFREE)
 bool ENABLE_VCPI=true;
 bool ENABLE_V86_STARTUP=false;
+static bool EMM386_TRAP_DMA_PORTS=true;
 bool zero_int67_if_no_ems=true;
 bool ems_syshandle_on_even_mb=false;
 #endif
@@ -1951,10 +1952,12 @@ static void SetupVCPI() {
 	 * into mapped memory; DOSBox-X does that in its DMA code, so the monitor just does the I/O). Programs
 	 * that hook into the server's I/O bitmap look at it: Mega-Em 3.11 forwards the writes of ports the
 	 * server already traps to the server, and its own forwarding of the DMA address and count bytes is
-	 * broken (it sends the low byte twice). */
-	for (uint16_t port=0x00;port <= 0x0f;port++) VCPI_iopermw(port,true);
-	for (uint16_t port=0x81;port <= 0x8f;port++) VCPI_iopermw(port,true);
-	for (uint16_t port=0xc0;port <= 0xdf;port++) VCPI_iopermw(port,true);
+	 * broken (it sends the low byte twice). Not in PC-98 mode, where the DMA controller is at other ports. */
+	if (EMM386_TRAP_DMA_PORTS && !IS_PC98_ARCH) {
+		for (uint16_t port=0x00;port <= 0x0f;port++) VCPI_iopermw(port,true);
+		for (uint16_t port=0x81;port <= 0x8f;port++) VCPI_iopermw(port,true);
+		for (uint16_t port=0xc0;port <= 0xdf;port++) VCPI_iopermw(port,true);
+	}
 
 	/* Set up the ring0-stack */
 	mem_writed((unsigned int)vcpi.private_area+0x3004,0x00002000);	// esp
@@ -2084,6 +2087,7 @@ public:
 
 		ENABLE_VCPI = section->Get_bool("vcpi");
 		ENABLE_V86_STARTUP = section->Get_bool("emm386 startup active");
+		EMM386_TRAP_DMA_PORTS = section->Get_bool("emm386 trap dma ports");
 
 		/* if 286 or lower, EMM386 emulation is impossible */
 		if (CPU_ArchitectureType < CPU_ARCHTYPE_386 && ems_type != EMS_BOARD) {

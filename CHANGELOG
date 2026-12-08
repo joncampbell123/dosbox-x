@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Added [dos] option "emm386 trap dma ports" (default true) to turn
+    off the built-in EMM386's trapping of the 8237 DMA ports. The DMA ports
+    are never trapped in PC-98 mode, where the DMA controller is at other
+    I/O ports.
   - [AI] Built-in EMM386: trap the 8237 DMA controller and page register
     ports in the TSS I/O permission bitmap like EMM386.EXE does, and let the
     V86 monitor handle operand size, address size, segment and REP prefixes

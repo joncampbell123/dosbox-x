@@ -5303,6 +5303,11 @@ void DOSBOX_SetupConfigSections(void) {
             "(running the 16-bit DOS environment from within Virtual 8086 mode). If you will be running anything\n"
             "that involves a DOS extender you will also need to enable the VCPI interface as well.");
 
+    Pbool = secprop->Add_bool("emm386 trap dma ports",Property::Changeable::OnlyAtStart,true);
+    Pbool->Set_help("If set and expanded memory is set to emulate emm386, trap the 8237 DMA controller and page\n"
+            "register ports in Virtual 8086 mode as EMM386.EXE does. Programs that hook into the memory\n"
+            "manager's I/O permission bitmap, such as Mega-Em 3.11, rely on this. Ignored in PC-98 mode.");
+
     Pbool = secprop->Add_bool("zero memory on ems memory allocation",Property::Changeable::OnlyAtStart,false);
     Pbool->Set_help("If set, memory returned by EMS allocation call is zeroed first. This is NOT what\n"
             "DOS actually does, but if set, can help certain DOS games and demos cope with problems\n"
