@@ -719,9 +719,21 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   ULTRASND=240,3,3,5,7 and BLASTER=A240 I7 D1: it detects the Sound Blaster
   and the AdLib (its sign-on screen lights ADLIB only without a Sound
   Blaster), the digitized sounds play (pistol, knife, guards), and the
-  AdLib music plays through SBOS's FM emulation, but about 30 dB below the
-  digitized sounds (RMS about 120 against 3000-4400). Not known whether
-  real SBOS is that quiet (LOADSBOS -vf sets the FM volume). The CONFIG.WL6
+  AdLib music plays through SBOS's FM emulation, about 30 dB below the
+  digitized sounds. That is the game's own mix, not an SBOS or emulation
+  fault: the same new game with pistol shots (50 ms RMS, median against
+  loudest) gives music -31 dB below the shots on sbtype=sb2 with OPL2 and
+  -27 dB under SBOS. A direct test (one OPL voice at TL 0, then a
+  full-scale 8-bit sine by DSP DMA) gives FM -14.5 dB below the DSP sine on
+  the SB and -10.8 dB under SBOS; SBOS follows TL (TL 16 -15 dB, TL 32
+  -27 dB, an OPL -12/-24 dB). LOADSBOS -v/-vf change only the FM level
+  (default near the top: -vf32 adds about 1 dB); the digital level stays
+  the same even with -v16. All SBOS output is about 20 dB below the SB
+  emulation: SBOS plays its digital voice at GF1 volume EB0h-F20h (5-8 dB
+  below full), center pan, and the emulator's GF1 mix leaves 6 dB headroom
+  per voice (vol16bit peaks at 8192 against VOL_SHIFT 14; the FIXME in
+  gus.cpp asks whether the real GF1 had that headroom, needs a real card).
+  The CONFIG.WL6
   in ~/emu has all sound off (offsets 1CEh-1D3h: sound, music, digitized
   mode); the test copy set them.
 - Recording under SBOS works since 1cf9d4ea0 (GF1 sampling emulated,
