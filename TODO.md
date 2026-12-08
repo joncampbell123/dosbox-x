@@ -708,9 +708,11 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   gusirq or an enabled SB/WSS/NE2000; set it to gusirq for the old shared
   line). SBOS then raises the Sound Blaster IRQ with the DMA latch Extra
   Interrupt (adf3b27c8): TEST.EXE without BLASTER plays continuously, and
-  hangs in its probe with gus midi irq=5. With the line shared the
-  emulator's -time-limit did not end the run (outer timeout needed), not
-  looked into. Still open on the doslib side: hook all candidate IRQs
+  hangs in its probe with gus midi irq=5. That hang (SBOS calling 0000:0000,
+  #UD returned to by the default INT 6, every 3 cycles) logged each call:
+  gigabytes of log and emulated time at about 1/15 of real time, so
+  -time-limit seemed not to work. Since 9a73c90a1 each vector is logged 8 times
+  only: the run ends at its limit. Still open on the doslib side: hook all candidate IRQs
   before sending F2h (or take the IRQ from ULTRASND when BLASTER is
   missing), and do not chain to SBOS's own handler.
 - Done: DMA latch Extra Interrupt (adf3b27c8), 2XF Register Control bits 7
