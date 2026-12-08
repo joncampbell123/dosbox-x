@@ -6,7 +6,9 @@
 #
 # The test boots a copy of the image. The copy's grub.cfg also logs to the serial port.
 # After <seconds> it saves a screenshot, powers off, and reads the data partition. It passes when:
-#   - the kernel reaches init and the session wrapper is never restarted (no dosbox-x crash loop);
+#   - the kernel reaches init without a panic, and dosbox-x never traps or segfaults;
+#   - the session wrapper ran once: it rotates the log on every start and the copy starts
+#     empty, so a session.log.1 means init respawned it (any crash, not only signals);
 #   - DOSBox-X created the catalog and its session log on the data partition;
 #   - the session log shows a desktop OpenGL context (not "OpenGL ES").
 # Outputs in <out-dir>: serial.log, screen.png, session.log.
@@ -20,7 +22,13 @@ OVMF="${OVMF:-/usr/share/ovmf/OVMF.fd}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+QEMU_PID=
+cleanup() {
+    if [ -n "$QEMU_PID" ]; then kill "$QEMU_PID" 2>/dev/null || true; fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM  # dash skips the EXIT trap on signal death; exiting runs it
 
 DISK="$WORK/disk.img"
 cp "$IMAGES/dosbox-x-kiosk-appliance.img" "$DISK"
@@ -53,7 +61,8 @@ ACCEL=tcg
 if [ -w /dev/kvm ]; then ACCEL=kvm; fi
 
 echo "Booting ($ACCEL) for ${WAIT}s..."
-qemu-system-x86_64 -machine q35,accel="$ACCEL" -m 2048 -smp 2 \
+# -cpu max: the image targets core2 (BR2_x86_core2), and TCG's default qemu64 CPU lacks SSSE3
+qemu-system-x86_64 -machine q35,accel="$ACCEL" -cpu max -m 2048 -smp 2 \
     -bios "$OVMF" \
     -drive file="$DISK",format=raw,if=virtio \
     -vga std -display none \
@@ -64,16 +73,32 @@ QEMU_PID=$!
 
 sleep "$WAIT"
 
-# Screenshot (PPM from the monitor, converted to PNG), then power off
-python3 - "$WORK/monitor" "$WORK/screen.ppm" "$OUT/screen.png" <<'EOF'
-import socket, struct, sys, time, zlib
+# Screenshot (PPM from the monitor, converted to PNG), then power off. Each command waits for
+# the monitor's next "(qemu)" prompt, so the PPM is complete before it is read. If QEMU has
+# already exited (the guest powered off or rebooted), there is nothing to capture.
+python3 - "$WORK/monitor" "$WORK/screen.ppm" "$OUT/screen.png" <<'EOF' || true
+import socket, struct, sys, zlib
 mon, ppm, png = sys.argv[1:4]
 s = socket.socket(socket.AF_UNIX)
-s.connect(mon)
+s.settimeout(60)
+try:
+    s.connect(mon)
+except OSError:
+    print('QEMU had already exited: no screenshot')
+    sys.exit(1)
+buf = b''
+def until_prompt():
+    global buf
+    while b'(qemu)' not in buf:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        buf += chunk
+    buf = buf.split(b'(qemu)', 1)[-1]
+until_prompt()  # banner
 s.sendall(('screendump %s\n' % ppm).encode())
-time.sleep(2)
+until_prompt()
 s.sendall(b'quit\n')
-time.sleep(1)
 s.close()
 data = open(ppm, 'rb').read()
 parts = data.split(b'\n', 3)  # P6, "w h", maxval, pixels
@@ -88,23 +113,38 @@ with open(png, 'wb') as f:
     f.write(chunk(b'IDAT', zlib.compress(rows, 9)))
     f.write(chunk(b'IEND', b''))
 EOF
+# Give QEMU 30 s to act on "quit", then kill it
+i=0
+while kill -0 "$QEMU_PID" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
+kill "$QEMU_PID" 2>/dev/null || true
 wait "$QEMU_PID" 2>/dev/null || true
+QEMU_PID=
 
-# Read the data partition (LABEL=KIOSK_DATA, partition 3)
+# Read the data partition (LABEL=KIOSK_DATA, partition 3). The guest was not unmounted:
+# replay the ext4 journal first, since debugfs reads only checkpointed metadata.
 set -- $(part_bytes 3)
 dd if="$DISK" of="$WORK/data.ext4" bs=1M iflag=skip_bytes,count_bytes skip="$1" count="$2" status=none
+e2fsck -fy "$WORK/data.ext4" >/dev/null 2>&1 || true
 debugfs -R 'cat /logs/session.log' "$WORK/data.ext4" > "$OUT/session.log" 2>/dev/null || true
 
+SERIAL="$OUT/serial.log"
+DATA="$WORK/data.ext4"
 FAIL=0
 check() { # <description> <command...>
     desc="$1"; shift
     if "$@"; then echo "PASS: $desc"; else echo "FAIL: $desc"; FAIL=1; fi
 }
-check "kernel reached init" grep -q 'Run /init\|Freeing unused kernel' "$OUT/serial.log"
-check "session wrapper never restarted" sh -c "! grep -q 'kiosk-session-wrapper.sh.*exited' '$OUT/serial.log'"
-check "catalog created on the data partition" sh -c "debugfs -R 'stat /catalog.db' '$WORK/data.ext4' 2>/dev/null | grep -q 'Size:'"
+exists_on_data() { debugfs -R "stat $1" "$DATA" 2>/dev/null | grep -q 'Size:'; }
+wrapper_started_once() { ! exists_on_data /logs/session.log.1; }
+check "kernel reached init" grep -q 'Run /init\|Freeing unused kernel' "$SERIAL"
+check "no kernel panic" sh -c '! grep -q "Kernel panic" "$1"' _ "$SERIAL"
+check "dosbox-x never trapped or segfaulted" \
+    sh -c '! grep -q "traps: dosbox-x\|dosbox-x\[[0-9]*\]: segfault" "$1"' _ "$SERIAL"
+check "session wrapper started once (no session.log.1)" wrapper_started_once
+check "catalog created on the data partition" exists_on_data /catalog.db
 check "session log written" test -s "$OUT/session.log"
-check "desktop OpenGL context" sh -c "grep 'OpenGL Version' '$OUT/session.log' | grep -qv 'OpenGL ES'"
-grep 'OpenGL Version' "$OUT/session.log" || true
+# -a: after the hard power-off, delayed allocation can leave NUL blocks in the log
+check "desktop OpenGL context" sh -c 'grep -a "OpenGL Version" "$1" | grep -qv "OpenGL ES"' _ "$OUT/session.log"
+grep -a 'OpenGL Version' "$OUT/session.log" || true
 echo "Outputs: $OUT"
 exit "$FAIL"
