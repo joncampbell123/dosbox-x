@@ -787,7 +787,12 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   codec events re-armed after a load; loopback rings resync, not saved):
   a 10 s capture saved and loaded mid-way on WSS, the GUS MAX codec and GF1
   sampling gives a full buffer and an unbroken 1 kHz tone. GUS DRAM DMA
-  across a save state is not tested on its own (same re-arm code).
+  across a save state (32 KB uploads in a loop, saved and loaded mid-way):
+  no timeouts. It showed GUS RAM was never saved (myGUS is saved as raw
+  bytes and the RAM is a pointer in it; a load also restored the saving
+  session's pointer and memsize): since 15e87badc GUS RAM is a record at the
+  end of the mixer component and a load keeps the pointer and size; 0 bad
+  bytes read back, also when loaded in a fresh process.
   Test helpers (Win16 Sound Recorder driver, MCI player, DOS capture test)
   were in the session scratchpad.
 - Other programs under SBOS (classic, ULTRASND=240,3,3,5,7, BLASTER=A240
