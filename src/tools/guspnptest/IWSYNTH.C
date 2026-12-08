@@ -12,6 +12,8 @@
  *      voice 8 (SMSI[0]) writes accumulator 0 to a 16-bit delay line at 0C0000h (local memory 180000h)
  *      and reads it 1000 frames behind: the wave comes out of voice 8 only, about 23ms late
  * SAVI is set to 32 voices first: in enhanced mode the frame rate must stay 44.1kHz regardless.
+ * LMSBAI (51h, 16-bit local memory port) is checked first: words written to DRAM read back through LMBDR,
+ * and a ROM word read through LMSBAI equals the two ROM bytes read through LMBDR.
  * Then the 10-bit frequency fraction: a voice at SFCI 0001h (1/1024 per frame) must move about 21 samples
  * in half a second in enhanced mode, and not at all in GUS mode (bit 0 held Low); printed as passed/failed.
  * The WAV files are checked on the host (see run.sh). Needs gusmemsize=8192. On a real card the waves
@@ -120,6 +122,26 @@ static void fx_play(void) {
     voice(1); gf1_w8(0x00, 0x03); gf1_w8(0x14, 0x00); gf1_w16(0x16, 0); gf1_w16(0x1D, 0); gf1_w8(0x15, 0x02);
 }
 
+/* LMSBAI: 16-bit access at the LMC I/O address (bit 0 Low), +2 with auto-increment */
+static int lmsbai_check(void) {
+    unsigned w0, w1, b0, b1, b2, b3, rw;
+    gf1_w8(0x53, 0x01);                       /* DRAM, auto-increment */
+    gf1_w16(0x43, 0x0001); gf1_w8(0x44, 0x0E); /* 0E0001h: bit 0 is ignored */
+    gf1_w16(0x51, 0x1234); gf1_w16(0x51, 0x5678);
+    gf1_w16(0x43, 0x0000); gf1_w8(0x44, 0x0E);
+    b0 = inp(p3xr + 7); b1 = inp(p3xr + 7); b2 = inp(p3xr + 7); b3 = inp(p3xr + 7);
+    gf1_w16(0x43, 0x0000); gf1_w8(0x44, 0x0E);
+    w0 = gf1_r16(0x51); w1 = gf1_r16(0x51);
+    gf1_w8(0x53, 0x03);                       /* ROM, auto-increment */
+    gf1_w16(0x43, 0x0100); gf1_w8(0x44, 0x00);
+    rw = gf1_r16(0x51);
+    gf1_w16(0x43, 0x0100); gf1_w8(0x44, 0x00);
+    { unsigned r0 = inp(p3xr + 7), r1 = inp(p3xr + 7);
+    gf1_w8(0x53, 0x00);
+    printf("LMSBAI: DRAM bytes %02X %02X %02X %02X, words %04X %04X, ROM word %04X (bytes %02X %02X)\n", b0, b1, b2, b3, w0, w1, rw, r0, r1);
+    return b0 == 0x34 && b1 == 0x12 && b2 == 0x78 && b3 == 0x56 && w0 == 0x1234 && w1 == 0x5678 && rw == (r0 | (r1 << 8)); }
+}
+
 /* voice 1 at SFCI 0001h from address 0 for half a second: returns the integer samples moved */
 static unsigned frac_moved(void) {
     unsigned hi, lo;
@@ -150,6 +172,7 @@ int main(void) {
     gf1_w8(0x0E, 0xDF);                       /* SAVI: 32 voices (19.4kHz in GUS mode) */
     gf1_w8(0x19, 0x01);                       /* SGMI: enhanced mode */
     printf("SGMI %02X\n", gf1_r8(0x99));
+    if (!lmsbai_check()) { printf("LMSBAI check failed\n"); fail = 1; }
     for (v = 0; v < 32; v++) { voice(v); gf1_w8(0x00, 0x03); gf1_w8(0x15, 0x02); gf1_w16(0x09, 0); }
     outp(p2xr, 0x09);                         /* line out on, line in off, latches */
     fill(0x500000UL, 32, 0, 0x1000);
@@ -174,6 +197,6 @@ int main(void) {
     for (v = 0; v < 32; v++) { voice(v); gf1_w8(0x15, 0x02); }
     gf1_w8(0x19, 0x00);
     printf("SGMI %02X after\n", gf1_r8(0x99));
-    printf(fail ? "IWSYNTH fraction test failed\n" : "IWSYNTH fraction test passed\n");
+    printf(fail ? "IWSYNTH fraction and LMSBAI tests failed\n" : "IWSYNTH fraction and LMSBAI tests passed\n");
     return fail;
 }
