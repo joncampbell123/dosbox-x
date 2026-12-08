@@ -703,11 +703,16 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     does unless /nochain), it calls CC01:1843 again. That entry saves SS:SP
     in fixed words ([cs:24Ah]/[cs:24Ch]) and switches to its own stack, so
     it is not re-entrant: playback hangs at about 1.3 s.
-  Options: default the MIDI IRQ to a different line in the generated
-  ULTRASND (SBOS then raises the Sound Blaster IRQ with the DMA latch Extra
-  Interrupt, adf3b27c8, which works), and/or the doslib changes: hook all
-  candidate IRQs before sending F2h (or take the IRQ from ULTRASND when
-  BLASTER is missing), and do not chain to SBOS's own handler.
+  Since e72310919 the generated ULTRASND gives the MIDI IRQ its own line
+  ([gus] "gus midi irq", 0 = auto: first of 7, 11, 12, 15, 3 not used by
+  gusirq or an enabled SB/WSS/NE2000; set it to gusirq for the old shared
+  line). SBOS then raises the Sound Blaster IRQ with the DMA latch Extra
+  Interrupt (adf3b27c8): TEST.EXE without BLASTER plays continuously, and
+  hangs in its probe with gus midi irq=5. With the line shared the
+  emulator's -time-limit did not end the run (outer timeout needed), not
+  looked into. Still open on the doslib side: hook all candidate IRQs
+  before sending F2h (or take the IRQ from ULTRASND when BLASTER is
+  missing), and do not chain to SBOS's own handler.
 - Done: DMA latch Extra Interrupt (adf3b27c8), 2XF Register Control bits 7
   and 5 and the Status Read register (71d68a86c, SBOS answers DSP version
   2.1 on classic37/max/interwave as on a real GUS MAX; on the classic board
@@ -794,10 +799,19 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Crystal Dream (Triton; keys 4, 3 = Sound Blaster mono 16 kHz): on the
     SB, "GoldPlay" (DSP 14h of 65536 bytes, 8237 auto-init over 1 byte
     rewritten from the timer interrupt). Under SBOS no music at all.
-  SBOS fetches the samples itself with GF1 DRAM DMA from what it reads out
-  of the 8237, which neither trick fits; probably a real GUS with SBOS
-  fails too, not confirmed. Open: trace SBOS's DSP 14h path (disassembly
-  of the resident part from the earlier sessions) to settle it. Not
+  Settled by a trace (8237 port log with CS:IP, GF1 IRQ/voice log): both
+  are SBOS's own limits, a real GUS fails the same way. SBOS's block start
+  (CC01:2CAB) takes the block length from the 8237 current count (getter
+  CC01:29F8), not the DSP length: Unreal's voice 18 plays 30000h-303E3h,
+  the 3E3h count SBOS read, one 1024-byte ring, then the channel sits at
+  3FFh. Unreal plays by polling the channel 1 count (it probes IRQs 5, 3,
+  2, 10 only, never 7, and ignores BLASTER) and waits for the rest of its
+  8193 bytes forever. GoldPlay's 1-byte count takes SBOS's under-4-bytes
+  path. A second trap with gusirq=5: Unreal's IRQ probe hooks IRQ 5,
+  catches the GF1 voice IRQ of SBOS's probe transfer and never clears it
+  on the card, so the GF1 raises no further IRQ; gusirq=11 avoids that
+  (SBOS's handler then gets and clears the voice IRQs) but the music still
+  stops. Same with gusdma=1 matching BLASTER D1. Not
   tried: Amnesia (own protected mode, no memory managers: SBOS's NMI
   trapping cannot work), Fishtro (sound setup not worked out). Test
   harness (drun.py) was in the session scratchpad.
