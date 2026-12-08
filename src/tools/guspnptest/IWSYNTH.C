@@ -14,6 +14,7 @@
  * SAVI is set to 32 voices first: in enhanced mode the frame rate must stay 44.1kHz regardless.
  * LMSBAI (51h, 16-bit local memory port) is checked first: words written to DRAM read back through LMBDR,
  * and a ROM word read through LMSBAI equals the two ROM bytes read through LMBDR.
+ * SVIRI (9Fh) must read with bits 7-6 High (no voice interrupt pending).
  * Then the 10-bit frequency fraction: a voice at SFCI 0001h (1/1024 per frame) must move about 21 samples
  * in half a second in enhanced mode, and not at all in GUS mode (bit 0 held Low); printed as passed/failed.
  * The WAV files are checked on the host (see run.sh). Needs gusmemsize=8192. On a real card the waves
@@ -173,6 +174,9 @@ int main(void) {
     gf1_w8(0x19, 0x01);                       /* SGMI: enhanced mode */
     printf("SGMI %02X\n", gf1_r8(0x99));
     if (!lmsbai_check()) { printf("LMSBAI check failed\n"); fail = 1; }
+    v = gf1_r8(0x9F);                         /* SVIRI: no voice interrupt pending, nothing cleared */
+    printf("SVIRI %02X\n", v);
+    if ((v & 0xC0) != 0xC0) { printf("SVIRI check failed\n"); fail = 1; }
     for (v = 0; v < 32; v++) { voice(v); gf1_w8(0x00, 0x03); gf1_w8(0x15, 0x02); gf1_w16(0x09, 0); }
     outp(p2xr, 0x09);                         /* line out on, line in off, latches */
     fill(0x500000UL, 32, 0, 0x1000);
