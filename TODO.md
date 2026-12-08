@@ -887,22 +887,34 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # Gravis Ultrasound PnP / AMD InterWave emulation
 
-- gustype=interwave today is the GF1 with a few InterWave behaviors (the
+- gustype=interwave is the GF1 with a few InterWave behaviors (the
   14-voice minimum, 3X3 not reflecting the last 3X2-3X5 I/O, URCR/USRR at
-  2XF used by SBOS). What a real UltraSound PnP (AMD InterWave Am78C201)
-  has that is not emulated:
-  - ISA Plug and Play: the PnP configuration (isapnp devices for audio,
-    external/game port, MIDI, CD-ROM interface), resources set by the BIOS
-    or the PnP driver instead of the jumpers and ULTRASND.
-  - Enhanced mode (SGMI): 32 voices without the GF1 rate drop, the added
-    synth registers (voice modes, offset/effects volume, LFOs, effects
-    send, upper address bits), 16 MB local memory addressing, ROM space
-    and the local memory control registers (LMCI, LMCFI, LMSBAI etc.).
-  - The InterWave codec (CS4231-compatible plus mode 3 registers), mixed
-    with the synth on the chip; the GUS MAX codec code (cs4231.cpp) is a
-    starting point.
+  2XF used by SBOS, UMCR at 2X0 reading back), plus:
+  - Done: ISA Plug and Play since feb32ca8d (card GRV0001, ident and
+    resource data from a real card's serial EEPROM; doslib DUMP.EXE output
+    byte-identical). The audio device's 2X0/3X0/PCODAR, IRQs and DMA
+    channels apply (ports move, deactivate removes them); starts as a PnP
+    BIOS leaves it, at gusbase/gusirq/gusdma. The AdLib-SB and MPU-401
+    logical devices only store their registers. P3XR apart from P2XR+100h
+    is supported but not tested.
+  - Done: the codec since 9cc8f5796 (the CS4231 code at PCODAR, mode 3
+    select, PIO playback FIFO with overrun/underrun for all CS4231 codecs).
+    Not done: PIO record, mode 3 FIFO thresholds and service interrupts
+    (CFIG3I), separate record rate (I28/I29 in mode 3), the InterWave mixer
+    registers (I22/I23 mic, I25/I27 output attenuation, I26 mono).
+  - IWINIT 2.23 (C:\GUSPNP in ~/emu/win311, INTERWAVE=C:\GUSPNP\IW.INI):
+    "UltraSound card #1 initialized." It keeps the BIOS resources (does not
+    apply IW.INI's), checks 2X8/2XA (AA/55), reads 2X0 and PCODAR (FFh on
+    either = "Card is busy", kernel error -19), tests the codec by PIO in
+    mode 3. It leaves ULTRASND as it was.
+  - Enhanced mode (SGMI, register 19h, written by IWINIT): 32 voices
+    without the GF1 rate drop, the added synth registers (voice modes,
+    offset/effects volume, LFOs, effects send, upper address bits), 16 MB
+    local memory addressing, ROM space and the local memory control
+    registers (LMCI 53h, LMCFI 52h, LMSBAI etc.; IWINIT writes 4Ch,
+    52h-53h, 59h-5Dh).
   - The sample ROM (GM patches) used by the InterWave drivers.
-  - Driver/software tests: the UltraSound PnP DOS drivers (IWINIT etc.),
-    Windows 3.1/95 InterWave drivers, SBOS/MEGA-EM on InterWave.
+  - Driver/software tests: SETUP.EXE (says the GUS IRQ fails its test),
+    PLAY.EXE, Windows 3.1/95 InterWave drivers, SBOS/MEGA-EM on InterWave.
   Documentation: ~/doc/gus (InterWave IC Am78C201-202 Programmer's Guide
   Rev 2, Am78C201A data sheet).
