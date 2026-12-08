@@ -142,7 +142,7 @@ void ViewCarousel::RenderMediaPoolTab() {
             ImGui::SameLine();
             if (ImGui::SmallButton("Safe Eject##UsbEject")) {
                 if (!KioskUI::Core().usb.SafeUnmountDevice(v.mount_path)) {
-                    ui.ShowToast("Disconnected '" + v.volume_label + "' from Kiosk (OS dismount may require manual eject).", 4.0f);
+                    ui.ShowToast("Could not eject '" + v.volume_label + "': it may be in use. Close what uses it and try again.", 4.0f);
                 }
                 ui.InvalidateCatalogCache();
             }

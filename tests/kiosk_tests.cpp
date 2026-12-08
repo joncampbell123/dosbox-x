@@ -8040,6 +8040,121 @@ TEST(KioskUsbBridgeTest, ScansReuseOnePersistentWorkerThread) {
     EXPECT_TRUE(bridge.WaitForScanIdle(0)); // Idle immediately after Shutdown()
 }
 
+#if defined(__linux__)
+// Safe Eject as the unprivileged appliance user: umount2 fails with EPERM, so the bridge asks the
+// root eject helper through its FIFO and waits for the mount point to go away.
+namespace {
+struct EjectHelperFixture {
+    std::string dir;        // Scratch directory holding the FIFO and the fake mount point
+    std::string fifo;
+    std::string mount;
+    EjectHelperFixture() {
+        char tmpl[] = "/tmp/dosbox_kiosk_eject_XXXXXX";
+        const char* made = mkdtemp(tmpl);
+        dir = made ? made : "";
+        fifo = dir + "/kiosk-eject";
+        mount = dir + "/USB_STICK";
+    }
+    ~EjectHelperFixture() { // Also runs when an ASSERT ends the test early
+        KioskUsbBridge::GetInstance().SetPrivilegedUnmountForTest("", 0, nullptr);
+        KioskUsbBridge::GetInstance().OnVolumeRemoved(mount);
+        KioskUsbBridge::GetInstance().Shutdown();
+        ::unlink(fifo.c_str());
+        ::rmdir(mount.c_str());
+        ::rmdir(dir.c_str());
+    }
+    // Mounts the fake volume and makes umount2 report EPERM, as it does for a non-root process
+    bool Setup(bool with_fifo, uint32_t timeout_ms) {
+        if (dir.empty() || ::mkdir(mount.c_str(), 0755) != 0) return false;
+        if (with_fifo && ::mkfifo(fifo.c_str(), 0600) != 0) return false;
+        KioskUsbBridge::GetInstance().SetPrivilegedUnmountForTest(
+            fifo, timeout_ms, [](const char*) { return EPERM; });
+        return KioskUsbBridge::GetInstance().OnVolumeMounted(mount, "USB_STICK", false);
+    }
+    bool VolumeActive() const {
+        for (const UsbVolumeInfo& v : KioskUsbBridge::GetInstance().GetActiveVolumes()) {
+            if (v.mount_path == KioskUsbBridge::NormalizeMountPath(mount)) return true;
+        }
+        return false;
+    }
+};
+
+// Plays the root helper on a FIFO reader the caller opened (O_RDONLY | O_NONBLOCK) before
+// starting the eject, so the bridge always finds a reader: reads one request line (giving up
+// after 5 s, so a bridge that never writes fails the test instead of hanging it), then
+// optionally "unmounts" (removes the mount point). Closes fd.
+std::string ServeOneEjectRequest(int fd, const std::string& mount, bool unmount) {
+    if (fd < 0) return "";
+    std::string line;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        pollfd pfd = {fd, POLLIN, 0};
+        if (::poll(&pfd, 1, 50) <= 0 || !(pfd.revents & POLLIN)) continue;
+        char c = 0;
+        const ssize_t n = ::read(fd, &c, 1);
+        if (n == 1 && c == '\n') break;
+        if (n == 1) line.push_back(c);
+    }
+    ::close(fd);
+    if (unmount) ::rmdir(mount.c_str());
+    return line;
+}
+} // namespace
+
+TEST(KioskUsbBridgeTest, UnprivilegedEjectAsksTheRootHelperAndSucceedsWhenTheMountGoes) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskUsbBridge& bridge = KioskUsbBridge::GetInstance();
+    ASSERT_TRUE(bridge.Initialize("", false));
+    EjectHelperFixture fx;
+    ASSERT_TRUE(fx.Setup(true, 5000));
+    ASSERT_TRUE(fx.VolumeActive());
+
+    std::string request;
+    const int reader = ::open(fx.fifo.c_str(), O_RDONLY | O_NONBLOCK);
+    ASSERT_GE(reader, 0);
+    std::thread helper([&]() { request = ServeOneEjectRequest(reader, fx.mount, true); });
+    const bool ejected = bridge.SafeUnmountDevice(fx.mount);
+    helper.join();
+
+    EXPECT_TRUE(ejected);
+    EXPECT_EQ(KioskUsbBridge::NormalizeMountPath(fx.mount), request);
+    EXPECT_FALSE(fx.VolumeActive());
+    bridge.Shutdown();
+}
+
+TEST(KioskUsbBridgeTest, UnprivilegedEjectWithoutTheHelperKeepsTheVolume) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskUsbBridge& bridge = KioskUsbBridge::GetInstance();
+    ASSERT_TRUE(bridge.Initialize("", false));
+    EjectHelperFixture fx;
+    ASSERT_TRUE(fx.Setup(false, 300)); // No FIFO: the helper is not running (retried until the timeout)
+
+    EXPECT_FALSE(bridge.SafeUnmountDevice(fx.mount));
+    EXPECT_TRUE(fx.VolumeActive());
+    bridge.Shutdown();
+}
+
+TEST(KioskUsbBridgeTest, UnprivilegedEjectTimesOutWhenTheHelperLeavesTheMount) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskUsbBridge& bridge = KioskUsbBridge::GetInstance();
+    ASSERT_TRUE(bridge.Initialize("", false));
+    EjectHelperFixture fx;
+    ASSERT_TRUE(fx.Setup(true, 300));
+
+    std::string request;
+    const int reader = ::open(fx.fifo.c_str(), O_RDONLY | O_NONBLOCK);
+    ASSERT_GE(reader, 0);
+    std::thread helper([&]() { request = ServeOneEjectRequest(reader, fx.mount, false); }); // Busy
+    const bool ejected = bridge.SafeUnmountDevice(fx.mount);
+    helper.join();
+
+    EXPECT_FALSE(ejected);
+    EXPECT_EQ(KioskUsbBridge::NormalizeMountPath(fx.mount), request);
+    EXPECT_TRUE(fx.VolumeActive());
+    bridge.Shutdown();
+}
+#endif
+
 TEST(KioskFrontendTest, NoticesFromWorkerThreadsAreQueuedAndBounded) {
     std::vector<KioskNotice> drained;
     KioskNotices::TakeAll(drained); // Start from an empty queue

@@ -38,6 +38,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #if defined(__linux__)
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/inotify.h>
 #include <sys/mount.h>
 #endif
@@ -1029,6 +1032,84 @@ bool KioskUsbBridge::OnVolumeRemoved(const std::string& mount_path) {
     return false;
 }
 
+#if defined(__linux__)
+namespace {
+const char* const kEjectHelperFifo = "/run/kiosk-eject"; // Created by kiosk-eject-helper.sh
+const uint32_t kEjectHelperTimeoutMs = 5000;
+
+std::string ParentDirOf(const std::string& path) {
+    const size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+}
+
+// Unmounted: the mount point is gone (the helper removes it), or it was a mount point and now
+// sits on its parent's device
+bool MountPointReleased(const std::string& mount, bool was_mount_point) {
+    struct stat st;
+    if (::stat(mount.c_str(), &st) != 0) return true;
+    if (!was_mount_point) return false;
+    struct stat parent;
+    const std::string parent_dir = ParentDirOf(mount);
+    return ::stat(parent_dir.c_str(), &parent) == 0 && parent.st_dev == st.st_dev;
+}
+
+// Asks the root eject helper to unmount `mount` and waits until it has, or timeout_ms passes.
+// The helper reopens the FIFO between requests, so a missing reader (ENXIO) is retried.
+bool RequestHelperUnmount(const std::string& fifo, const std::string& mount, uint32_t timeout_ms) {
+    struct stat st, parent;
+    const std::string parent_dir = ParentDirOf(mount);
+    const bool was_mount_point = ::stat(mount.c_str(), &st) == 0 &&
+                                 ::stat(parent_dir.c_str(), &parent) == 0 && st.st_dev != parent.st_dev;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+
+    // ENXIO: no reader between the helper's reopens; ENOENT: the helper is still starting (boot)
+    int fd = -1;
+    while (fd < 0) {
+        fd = ::open(fifo.c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) break;
+        const int open_err = errno;
+        if ((open_err != ENXIO && open_err != ENOENT) || std::chrono::steady_clock::now() >= deadline) {
+            LOG_MSG("KIOSK USB: eject helper FIFO '%s' unavailable (errno=%d)", fifo.c_str(), open_err);
+            return false;
+        }
+        SDL_Delay(20);
+    }
+    // A helper exiting between open and write would raise SIGPIPE, which kills the session:
+    // block it for this thread, and drain it if the write raised it
+    sigset_t sigpipe_set, old_set;
+    sigemptyset(&sigpipe_set);
+    sigaddset(&sigpipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &sigpipe_set, &old_set);
+    const std::string request = mount + "\n"; // One write below PIPE_BUF is atomic
+    const ssize_t written = ::write(fd, request.data(), request.size());
+    const int write_err = errno;
+    if (written < 0 && write_err == EPIPE) {
+        const struct timespec no_wait = {0, 0};
+        sigtimedwait(&sigpipe_set, nullptr, &no_wait);
+    }
+    pthread_sigmask(SIG_SETMASK, &old_set, nullptr);
+    ::close(fd);
+    if (written != static_cast<ssize_t>(request.size())) {
+        LOG_MSG("KIOSK USB: eject request for '%s' was not written (errno=%d)", mount.c_str(), write_err);
+        return false;
+    }
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (MountPointReleased(mount, was_mount_point)) return true;
+        SDL_Delay(50);
+    }
+    return MountPointReleased(mount, was_mount_point);
+}
+} // namespace
+#endif
+
+void KioskUsbBridge::SetPrivilegedUnmountForTest(const std::string& fifo_path, uint32_t timeout_ms,
+                                                 std::function<int(const char*)> unmount_op) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_eject_fifo_path = fifo_path;
+    m_eject_timeout_ms = timeout_ms;
+    m_unmount_op = std::move(unmount_op);
+}
+
 bool KioskUsbBridge::SafeUnmountDevice(const std::string& mount_path) {
     const std::string norm_path = NormalizeMountPath(mount_path);
     if (norm_path.empty()) return false;
@@ -1037,14 +1118,32 @@ bool KioskUsbBridge::SafeUnmountDevice(const std::string& mount_path) {
     EjectActiveDrivesUnderMount(norm_path);
 
 #if defined(__linux__)
+    std::string fifo = kEjectHelperFifo;
+    uint32_t timeout_ms = kEjectHelperTimeoutMs;
+    std::function<int(const char*)> unmount_op;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_eject_fifo_path.empty()) {
+            fifo = m_eject_fifo_path;
+            timeout_ms = m_eject_timeout_ms;
+        }
+        unmount_op = m_unmount_op;
+    }
     sync();
-    if (umount2(norm_path.c_str(), 0) == 0) {
+    const int err = unmount_op ? unmount_op(norm_path.c_str())
+                               : (umount2(norm_path.c_str(), 0) == 0 ? 0 : errno);
+    if (err == 0) {
         OnVolumeRemoved(norm_path);
         LOG_MSG("KIOSK USB: Cleanly unmounted '%s'", norm_path.c_str());
         return true;
     }
-    LOG_MSG("KIOSK USB: umount2('%s') returned errno=%d (keeping volume visible for retry)",
-            norm_path.c_str(), errno);
+    if ((err == EPERM || err == EACCES) && RequestHelperUnmount(fifo, norm_path, timeout_ms)) {
+        OnVolumeRemoved(norm_path);
+        LOG_MSG("KIOSK USB: Unmounted '%s' through the eject helper", norm_path.c_str());
+        return true;
+    }
+    LOG_MSG("KIOSK USB: unmounting '%s' failed (errno=%d; keeping volume visible for retry)",
+            norm_path.c_str(), err);
     return false;
 #elif defined(_WIN32)
     if (norm_path.size() >= 2 && norm_path[1] == ':') {
