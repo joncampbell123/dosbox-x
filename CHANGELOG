@@ -1,4 +1,9 @@
 Next version:
+  - [AI] GUS InterWave: codec variable frequency playback in mode 3
+    (CFIG3I bit 2, CPVFI). IWSBOS plays Sound Blaster audio this way; it
+    played at a quarter of the pitch before. ROM banks with no ROM read
+    back address bits as on a real GUS PnP, and a ROM image smaller than
+    the bank repeats in it.
   - [AI] Added [dos] option "emm386 trap dma ports" (default true) to turn
     off the built-in EMM386's trapping of the 8237 DMA ports. The DMA ports
     are never trapped in PC-98 mode, where the DMA controller is at other

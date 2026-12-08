@@ -402,6 +402,13 @@ void CS4231::UpdateFreq() {
 			f /= 2560.0; break;
 		default: break;
 	}
+	/* InterWave mode 3 variable frequency playback (CFIG3I[2], I17 bit 2): the rate is the crystal
+	 * selected by CPDFI[0] / (16 * (48 + CPVFI)), CPVFI being I29 (Programmer's Guide table 6-5). The
+	 * playback and record rates are the same field in this emulation, so this sets both. */
+	if (iw && (regs[CS4231_MISCINFO] & 0x60) == 0x60 && (regs[CS4231_FEATURE2] & 0x04)) {
+		f = (regs[CS4231_PLAYFMT] & CS4231_CSL) ? 16934400.0 : 24576000.0;
+		f /= 16.0 * (48.0 + (double)regs[CS4231_PLAYFREQ]);
+	}
 	freq = (int)f;
 	if (freq < 1) freq = 1;
 }
@@ -438,7 +445,7 @@ void CS4231::Reset() {
 	regs[CS4231_RESERVED1] = CS4231_MUTE;
 	regs[CS4231_VERSION] = 0x80;
 	regs[CS4231_MONOCTRL] = CS4231_MIM;
-	regs[CS4231_PLAYFREQ] = CS4231_MUTE;
+	regs[CS4231_PLAYFREQ] = iw ? 0x00 : CS4231_MUTE; /* InterWave CPVFI defaults to 00h */
 	fmt_mask = CS4231_MODE1_FMT;
 	wave_vol_mask = CS4231_VOL;
 	init = false;
@@ -1005,6 +1012,11 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 					if (val & CS4231_APAR)
 						adpcm_predictor[0] = adpcm_predictor[1] = 0;
 					regs[CS4231_FEATURE2] = val;
+					if (iw) UpdateFreq(); /* CFIG3I[2] variable frequency playback */
+					break;
+				case CS4231_PLAYFREQ:
+					regs[CS4231_PLAYFREQ] = val;
+					if (iw) UpdateFreq(); /* InterWave CPVFI; MCE is not needed to change it */
 					break;
 				case CS4231_TIMERL:
 					regs[CS4231_TIMERL] = val;

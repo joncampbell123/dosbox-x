@@ -1097,14 +1097,24 @@ static void gus_iw_leave_enhanced(void);
 
 /* InterWave wavetable ROM ("gus rom file"): up to four banks, each a 4MB window of the 24-bit local
  * memory address (bits 23-22), each as large as LMCFI[7:5] says (128Kx16 << n); the address wraps
- * within the bank. The image holds the banks one after another. */
+ * within the bank. The image holds the banks one after another. A ROM smaller than the bank repeats
+ * in it (a real GUS PnP's 1 MB ROM dumped with 4 MB banks reads four times over).
+ *
+ * A bank with no ROM on a real GUS PnP reads as address bits 18-3 of the offset in the bank, as a
+ * big-endian 16-bit value (byte n = high byte of (n >> 3) for even n, low byte for odd n), not FFh.
+ * Dumped with IWROMDMP from banks 1-3 of a card with one ROM, over the whole 4 MB window. */
 static std::vector<uint8_t> gus_iw_rom;
 static uint8_t gus_iw_rom_byte(uint32_t addr) {
 	const unsigned cfg = (myGUS.iwLMCFI >> 5) & 7u;
 	if (cfg > 4) return 0xFF;
 	const uint32_t banksize = 0x40000u << cfg;
-	const size_t at = (size_t)((addr >> 22) & 3u) * banksize + (addr & (banksize - 1u));
-	return at < gus_iw_rom.size() ? gus_iw_rom[at] : 0xFF;
+	const size_t bankstart = (size_t)((addr >> 22) & 3u) * banksize;
+	if (bankstart < gus_iw_rom.size()) {
+		const size_t len = std::min((size_t)banksize,gus_iw_rom.size() - bankstart);
+		return gus_iw_rom[bankstart + ((addr & (banksize - 1u)) % len)];
+	}
+	const uint16_t open_bus = (uint16_t)((addr & 0x3FFFFFu) >> 3u);
+	return (uint8_t)((addr & 1u) ? open_bus : (open_bus >> 8u));
 }
 
 /* InterWave LMSBAI (51h): 16-bit access to local memory (ROM with LMCI[1]) at the I/O address with bit 0
