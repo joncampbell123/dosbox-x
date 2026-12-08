@@ -763,12 +763,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   (AUX2 muted: 0). The Windows IOCTL CD player has the same hook, not
   built or tested here. [wss] has a "recording source" setting since 39a718f94
   (line in tested with the tone and hiss). Not done: the mono input (not
-  wired on these boards as far as known), save states while capturing or
-  sampling (PIC events and loopback rings are not saved).
+  wired on these boards as far as known). Save states while capturing or
+  sampling work since 96bb374c6 (codec state saved; GUS DMA/sampling and
+  codec events re-armed after a load; loopback rings resync, not saved):
+  a 10 s capture saved and loaded mid-way on WSS, the GUS MAX codec and GF1
+  sampling gives a full buffer and an unbroken 1 kHz tone. GUS DRAM DMA
+  across a save state is not tested on its own (same re-arm code).
   Test helpers (Win16 Sound Recorder driver, MCI player, DOS capture test)
   were in the session scratchpad.
-- Not checked: save states while sampling (the sampling PIC event is not
-  saved, like the DRAM DMA event).
 - Not checked: other programs under SBOS. The WSS CD
   audio level is right after c3f1c4460 and 7a81f2467 (AUX1 08h = unity,
   1.5 dB steps, tested with a CD image and an MSCDEX play program).
