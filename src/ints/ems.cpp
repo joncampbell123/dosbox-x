@@ -356,6 +356,10 @@ static struct {
 	 * followed by the page tables, which map all of RAM to itself, and the first MB with the
 	 * EMS pages mapped into it. 0 if there are none (paging stays off). */
 	uint32_t page_dir;
+	/* DE0Ch called below ring 0 raised #GP with the far return address already removed; the client
+	 * restarts the entry at ring 0 with this ESP, and the V86 frame is then at [ESP] */
+	bool de0c_restart;
+	uint32_t de0c_restart_esp;
 } vcpi ;
 
 /* EMM386 runs virtual 8086 mode with paging, as EMM386.EXE does */
@@ -1412,11 +1416,29 @@ static Bitu VCPI_PM_Handler() {
 	case 0xDE0C: {		/* VCPI Switch from Protected Mode to V86 */
 		reg_flags&=(~FLAG_IF);
 
+		/* Called below ring 0 (MEGA-EM calls the server's entry at ring 1 under its own ring 0 code):
+		 * EMM386 4.49 gets as far as removing the far call's return address and putting VM/IOPL 3
+		 * into the frame's EFLAGS; its next instruction (mov eax,cr2) faults with #GP(0), and the
+		 * client's ring 0 handler restarts that instruction at ring 0 (MEGA-EM: CS 0009h -> 0008h).
+		 * Do the same: the fault points at the callback instruction, and the restart finds the frame
+		 * at [ESP] instead of after the return address. */
+		if (cpu.cpl != 0) {
+			reg_esp = (reg_esp & ~cpu.stack.mask) | ((reg_esp + 8u) & cpu.stack.mask);
+			mem_writed(SegPhys(ss) + ((reg_esp + 8u) & cpu.stack.mask),0x23000);
+			vcpi.de0c_restart = true;
+			vcpi.de0c_restart_esp = reg_esp;
+			reg_eip -= 4; /* the callback instruction (FE 38 xx xx) before the RETF */
+			CPU_Exception(EXCEPTION_GP,0);
+			break;
+		}
+		const uint32_t frame_ofs = (vcpi.de0c_restart && reg_esp == vcpi.de0c_restart_esp) ? 0u : 8u;
+		vcpi.de0c_restart = false;
+
 		/* The V86 return frame (EIP, CS, EFLAGS, ESP, SS, ES, DS, FS, GS) after the return
 		 * address of the far call, read through the client's paging. Flags: VM=true, IOPL=3 */
 		uint32_t frame[9];
 		for (unsigned int i=0;i < 9;i++)
-			frame[i] = mem_readd(SegPhys(ss) + ((reg_esp + 8u + i * 4u) & cpu.stack.mask));
+			frame[i] = mem_readd(SegPhys(ss) + ((reg_esp + frame_ofs + i * 4u) & cpu.stack.mask));
 		frame[2] = 0x23002;
 
 		/* the client's TSS descriptor, in the client's GDT, through the client's paging */

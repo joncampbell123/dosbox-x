@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Built-in EMM386: a VCPI client that calls the protected mode entry
+    (DE0Ch) below ring 0 gets #GP(0) at the entry after the far return
+    address is removed, as with EMM386.EXE, and the switch completes when its
+    ring 0 handler restarts the entry. MEGA-EM no longer ends the emulator;
+    it reports that the memory manager is not recognised.
   - [AI] Windows Sound System: new [wss] "recording source" setting (silence,
     hiss, 1khz tone, microphone) for the codec's line and microphone inputs.
   - [AI] CS4231 capture: CD audio (image and Windows IOCTL CD players) feeds the
