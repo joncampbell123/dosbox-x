@@ -770,6 +770,18 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   [Recording Source] Wave= (MIXED default, LINE, MIC; MIXER.EXE's radio
   buttons set Voice=). With Wave=LINE: steady 1000.00 Hz at 8192 peak for
   3.5 s.
+- Windows 3.11 playback position through the codec (same setup): Sound
+  Recorder's position moves only about twice a second. That is the driver,
+  not the emulation. ULTRASND.DRV plays on dma_b (channel 3, autoinit
+  5Bh) over a 16 KB buffer, sets the codec play count I15/I14 to 1FFFh
+  (an IRQ per 8192-byte half) and counts those IRQs for
+  waveOutGetPosition. During playback it never reads the 8237 count or a
+  codec counter. The position is the bytes copied into the DMA buffer:
+  16384 at the start, +8192 per IRQ (372 ms at 22050 Hz 8-bit mono), so
+  it runs 8-16 KB ahead of the sound. [ultrasnd.drv] buf_size_b sets the
+  half-buffer size: 4096 gives 4096-byte steps (187 ms); 4 is raised to
+  512 (about 24 ms). Dropouts with small buffers not checked. Test
+  program: polls waveOutGetPosition (TIME_BYTES) while playing a tone.
 - Post-mix and AUX1 capture since 7b4016886: with Wave=MIXED
   Sound Recorder records CANYON.MID played through MCI to the GF1 (the
   250 ms level envelope correlates 0.96 with the emulator output, ratio
