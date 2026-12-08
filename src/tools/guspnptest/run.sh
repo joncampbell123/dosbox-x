@@ -84,13 +84,22 @@ exit
 CONF
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$dosbox" -conf "$tmp/s.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 60 >/dev/null 2>&1 || true
 cat "$tmp/c/SYNTH.TXT"
+if grep -q "failed" "$tmp/c/SYNTH.TXT"; then fail=1; fi
 # expected: 44100 Hz voice rate / period 64, 32, 16
 python3 -c "
 import sys, wave, array
 want = [44100.0 / 64, 44100.0 / 32, 44100.0 / 16]
 names = ['ROM 8-bit', 'DRAM 8-bit SUAI 1', 'DRAM 16-bit']
 files = sorted(sys.argv[1:])
-bad = len(files) != 3
+bad = len(files) != 4
+if len(files) == 4:
+    # offset mode, LOFF 0 ROFF FFFh: left only
+    w = wave.open(files[3]); a = array.array('h', w.readframes(w.getnframes()))
+    rl = (sum(v * v for v in a[0::2]) / max(len(a) // 2, 1)) ** 0.5
+    rr = (sum(v * v for v in a[1::2]) / max(len(a) // 2, 1)) ** 0.5
+    ok = rl > 100 and rr < rl / 100
+    bad |= not ok
+    print('IWSYNTH offset mode: left rms %.0f, right rms %.0f %s' % (rl, rr, 'passed' if ok else 'failed'))
 for i, f in enumerate(files[:3]):
     w = wave.open(f); r = w.getframerate(); ch = w.getnchannels()
     d = array.array('h', w.readframes(w.getnframes()))[::ch]
@@ -107,6 +116,6 @@ for i, f in enumerate(files[:3]):
     ok = abs(hz - want[i]) < want[i] * 0.03
     bad |= not ok
     print('IWSYNTH %s: %.0f Hz (want %.0f) %s' % (names[i], hz, want[i], 'passed' if ok else 'failed'))
-if len(files) != 3: print('IWSYNTH: %d WAV files recorded, want 3 failed' % len(files))
+if len(files) != 4: print('IWSYNTH: %d WAV files recorded, want 4 failed' % len(files))
 sys.exit(1 if bad else 0)" "$tmp"/cap/*.wav || fail=1
 exit $fail

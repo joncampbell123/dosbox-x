@@ -5,6 +5,10 @@
  *      (+/-64) from 000000h to 00FFFFh
  *   2. 8-bit from DRAM with SUAI=1 and address 100000h (address bits 21-20): local memory 500000h, period 32
  *   3. 16-bit from DRAM at address 180000h: local memory 300000h (bits 22-0 doubled), period 16
+ *   4. wave 1 again in offset mode (SMSI[5]) with LOFF 0 and ROFF FFFh: left only
+ * SAVI is set to 32 voices first: in enhanced mode the frame rate must stay 44.1kHz regardless.
+ * Then the 10-bit frequency fraction: a voice at SFCI 0001h (1/1024 per frame) must move about 21 samples
+ * in half a second in enhanced mode, and not at all in GUS mode (bit 0 held Low); printed as passed/failed.
  * The WAV files are checked on the host (see run.sh). Needs gusmemsize=8192. On a real card the waves
  * just play (2 and 3 need 8MB of DRAM) and nothing is recorded. */
 #include "IWLIB.H"
@@ -41,6 +45,10 @@ static void play(const char *what, unsigned char suai, unsigned char smsi, unsig
     gf1_w8(0x0C, 7);
     gf1_w8(0x0D, 0x03);
     gf1_w16(0x09, 0xE000);
+    if (smsi & 0x20) {                        /* offset mode: left full, right off */
+        gf1_w16(0x13, 0x0000); gf1_w16(0x1C, 0x0000);
+        gf1_w16(0x0C, 0xFFF0); gf1_w16(0x1B, 0xFFF0);
+    }
     printf("%s: SUAI %02X SMSI %02X ", what, gf1_r8(0x90), gf1_r8(0x95));
     ig_capture();
     gf1_w8(0x00, ctl);                        /* loop, run */
@@ -49,12 +57,33 @@ static void play(const char *what, unsigned char suai, unsigned char smsi, unsig
     ig_capture();
     gf1_w8(0x00, 0x03);
 }
+/* voice 1 at SFCI 0001h from address 0 for half a second: returns the integer samples moved */
+static unsigned frac_moved(void) {
+    unsigned hi, lo;
+    voice(1);
+    gf1_w8(0x00, 0x03);
+    gf1_w8(0x15, 0x00);
+    vaddr(0x02, 0); vaddr(0x04, 0x3FFFF0UL); vaddr(0x0A, 0);
+    gf1_w16(0x01, 0x0001);
+    gf1_w16(0x09, 0);
+    gf1_w8(0x00, 0x00);
+    delay_ticks(9);
+    gf1_w8(0x00, 0x03);
+    outp(p3xr + 3, 0x8A); hi = inpw(p3xr + 4);
+    outp(p3xr + 3, 0x8B); lo = inpw(p3xr + 4);
+    return (hi << 7) | (lo >> 9);
+}
 int main(void) {
-    unsigned v;
+    unsigned v, moved;
+    int fail = 0;
     if (!iw_start()) return 2;
     pnp_wfk();
     gf1_w8(0x4C, 0x01);                       /* out of reset (this clears bits 2-1) */
     gf1_w8(0x4C, 0x07);                       /* then DAC on, IRQs on */
+    moved = frac_moved();
+    printf("SFCI 0001h in GUS mode: moved %u samples (want 0)\n", moved);
+    if (moved != 0) fail = 1;
+    gf1_w8(0x0E, 0xDF);                       /* SAVI: 32 voices (19.4kHz in GUS mode) */
     gf1_w8(0x19, 0x01);                       /* SGMI: enhanced mode */
     printf("SGMI %02X\n", gf1_r8(0x99));
     for (v = 0; v < 32; v++) { voice(v); gf1_w8(0x00, 0x03); gf1_w8(0x15, 0x02); gf1_w16(0x09, 0); }
@@ -64,8 +93,13 @@ int main(void) {
     play("ROM 8-bit", 0, 0x80, 0x000100UL, 0x000100UL + 64 * 64, 0);
     play("DRAM 8-bit SUAI 1", 1, 0x00, 0x100000UL, 0x100000UL + 32 * 64, 0);
     play("DRAM 16-bit", 0, 0x00, 0x180000UL, 0x180000UL + 16 * 64, 1);
+    play("ROM 8-bit offsets L 000 R FFF", 0, 0xA0, 0x000100UL, 0x000100UL + 64 * 64, 0);
+    moved = frac_moved();
+    printf("SFCI 0001h in enhanced mode: moved %u samples (want about 21)\n", moved);
+    if (moved < 15 || moved > 30) fail = 1;
     for (v = 0; v < 32; v++) { voice(v); gf1_w8(0x15, 0x02); }
     gf1_w8(0x19, 0x00);
     printf("SGMI %02X after\n", gf1_r8(0x99));
-    return 0;
+    printf(fail ? "IWSYNTH fraction test failed\n" : "IWSYNTH fraction test passed\n");
+    return fail;
 }
