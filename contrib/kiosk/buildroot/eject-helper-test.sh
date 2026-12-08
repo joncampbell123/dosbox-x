@@ -40,20 +40,18 @@ HELPER_PID=$!
 i=0
 while [ ! -p "$KIOSK_EJECT_FIFO" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 
-request() { printf '%s\n' "$1" > "$KIOSK_EJECT_FIFO"; }
-request "$BASE/STICK"
-request "$BASE/BUSY_STICK"
-request "$BASE/STRAY"
-request "$BASE/STICK/../STRAY"
-request "/etc"
-request "$BASE/.mounts"
+# All six through one writer: with a writer per request, the helper can see EOF between two of
+# them and drop a request written before it reopens the FIFO
+printf '%s\n' "$BASE/STICK" "$BASE/BUSY_STICK" "$BASE/STRAY" "$BASE/STICK/../STRAY" "/etc" "$BASE/.mounts" \
+    > "$KIOSK_EJECT_FIFO"
+
+FAIL=0
 # The FIFO write only confirms delivery: wait (up to 10 s) until the helper has logged all six
 handled() { grep -c 'kiosk-eject:' "$WORK/helper.log"; }
 i=0
 while [ "$(handled)" -lt 6 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-[ "$i" -lt 100 ] || echo "TIMEOUT: the helper handled $(handled) of 6 requests"
+if [ "$i" -ge 100 ]; then echo "FAIL: the helper handled $(handled) of 6 requests in 10 s"; FAIL=1; fi
 
-FAIL=0
 check() { # <description> <command...>
     desc="$1"; shift
     if "$@"; then echo "PASS: $desc"; else echo "FAIL: $desc"; FAIL=1; fi

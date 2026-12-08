@@ -172,6 +172,10 @@ check "session log written" test -s "$OUT/session.log"
 check "session wrapper started exactly once" test "$(wrapper_starts)" -eq 1
 check "DOSBox-X runs as the kiosk user" grep -aq 'kiosk-session-wrapper: start (uid=1000(kiosk)' "$OUT/session.log"
 check "catalog created on the data partition" exists_on_data /catalog.db
+# svlogd runs as root: its directory must be root's, set up (and bound at /run/kiosk-logs) at boot
+check "session logs root-owned and bound at boot" \
+    sh -c 'grep -q "kiosk-data: session logs in .*bound at /run/kiosk-logs" "$1" &&
+           debugfs -R "stat /logs" "$2" 2>/dev/null | grep -q "User: *0 *Group: *0"' _ "$SERIAL" "$DATA"
 # "synth" renders FluidSynth into DOSBox-X's mixer and opens only once a soundfont has loaded
 check "MIDI opened through FluidSynth with a soundfont" \
     sh -c 'grep -aq "MIDI:Opened device:\(synth\|fluidsynth\)" "$1" &&

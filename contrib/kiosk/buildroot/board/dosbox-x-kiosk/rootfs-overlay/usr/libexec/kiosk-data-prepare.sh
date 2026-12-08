@@ -103,4 +103,30 @@ if mount -t ext4 -o "$MOUNT_OPTS" "$dev" "$DATA"; then
     log "mounted $dev on $DATA"
 else
     log "mounting $dev on $DATA failed"
+    exit 0
+fi
+
+# The data partition belongs to the kiosk user. Images from before the privilege drop hold
+# root-owned files: hand everything over once (marker file), and the top directory every boot.
+# This runs before any session (no kiosk process can race it); -h -P follow no links, and a marker
+# that exists in any form (including a planted link) is never written through.
+if [ ! -e "$DATA/.kiosk-owned" ] && [ ! -L "$DATA/.kiosk-owned" ]; then
+    chown -R -h -P kiosk:kiosk "$DATA" && : > "$DATA/.kiosk-owned" && chown kiosk:kiosk "$DATA/.kiosk-owned"
+fi
+chown -h kiosk:kiosk "$DATA"
+
+# Session logs: svlogd runs as root, so it must never meet a link the kiosk user planted. The kiosk
+# user owns $DATA and can rename entries in it at any time, so the directory is fixed up here,
+# before any session runs (no race): only regular files are kept, everything is root-owned, and it
+# is bind-mounted at /run/kiosk-logs (a root-only path). The mount pins this directory, so
+# renaming or replacing $DATA/logs later changes nothing for svlogd, which writes only there.
+LOGS="$DATA/logs"
+if [ -L "$LOGS" ] || { [ -e "$LOGS" ] && [ ! -d "$LOGS" ]; }; then rm -f "$LOGS"; fi
+if mkdir -p "$LOGS" &&
+   find "$LOGS" -mindepth 1 -maxdepth 1 ! -type f -exec rm -rf {} \; &&
+   chown -R -h -P root:root "$LOGS" && chmod 0755 "$LOGS" &&
+   mkdir -p /run/kiosk-logs && mount --bind "$LOGS" /run/kiosk-logs; then
+    log "session logs in $LOGS (bound at /run/kiosk-logs)"
+else
+    log "could not prepare $LOGS; the session logs to /run"
 fi
