@@ -204,7 +204,9 @@ struct GFGus {
 	uint8_t iwDSR, iwDRR;	// MPU-401 status emulation: 80h no data to read (DSR), 40h not ready to receive (DRR)
 	uint16_t iwLMCFI;	// GF1 52h LMC Configuration: bits 7-5 ROM bank size, 3-0 DRAM configuration
 	uint8_t iwLMCI;		// GF1 53h LMC Control: bit 1 LMBDR accesses ROM, bit 0 LMBDR auto-increment
-	uint8_t iwSGMI;		// GF1 19h/99h Synthesizer Global Mode: bit 0 enhanced mode
+	uint8_t iwSGMI;		// GF1 19h/99h Synthesizer Global Mode: bit 0 enhanced mode, bit 1 LFOs enabled
+	uint16_t iwLFOBase;	// GF1 1Ah/9Ah SLFOBI: LFO parameter block address bits 23-10
+	uint32_t iwFrame;	// synthesizer frame counter: one LFO per frame, one LFO depth ramp every 8 frames
 
 	bool irqenabled;
 	bool ChangeIRQDMA;
@@ -319,6 +321,8 @@ class GUSChannel {
 		uint8_t  IWFracPhase = 0;	/* alternates, adding the extra step every other frame */
 		uint16_t IWROff = 0x070, IWLOff = 0;		/* InterWave SROI/SLOI (0Ch/13h) bits 15-4: current offsets */
 		uint16_t IWROffFinal = 0x070, IWLOffFinal = 0;	/* SROFI/SLOFI (1Bh/1Ch): the offsets move 1 per frame toward these */
+		int8_t   IWFreqLFO = 0;		/* SFLFOI (17h): vibrato, added to FC (units of SFCI bit 0) */
+		int8_t   IWVolLFO = 0;		/* SVLFOI (18h): tremolo, added to the volume shifted left 2 */
 
 		uint32_t RampStart = 0;
 		uint32_t RampEnd = 0;
@@ -376,6 +380,15 @@ class GUSChannel {
 
 		void WriteWaveFreq(uint16_t val) {
 			WaveFreq = val;
+			ApplyWaveFreq();
+		}
+		/* the frequency the voice runs at: FC, plus the vibrato LFO in enhanced mode */
+		void ApplyWaveFreq(void) {
+			uint16_t val = WaveFreq;
+			if ((myGUS.iwSGMI & 1) && IWFreqLFO != 0) {
+				const int32_t f = (int32_t)val + (int32_t)IWFreqLFO;
+				val = (uint16_t)(f < 0 ? 0 : (f > 0xFFFF ? 0xFFFF : f));
+			}
 			if (myGUS.fixed_sample_rate_output) {
 				double frameadd = double(val >> 1)/512.0;		//Samples / original gus frame
 				double realadd = (frameadd*(double)myGUS.basefreq/(double)GUS_RATE) * (double)(1 << WAVE_FRACT);
@@ -552,10 +565,13 @@ class GUSChannel {
 		INLINE void UpdateVolumes(void) {
 			const int32_t panl = IWOffsetMode() ? (int32_t)((uint32_t)IWLOff << RAMP_FRACT) : (int32_t)PanLeft;
 			const int32_t panr = IWOffsetMode() ? (int32_t)((uint32_t)IWROff << RAMP_FRACT) : (int32_t)PanRight;
-			int32_t templeft=(int32_t)RampVol - panl;
+			const int32_t trem = (int32_t)IWVolLFO * (int32_t)(4 << RAMP_FRACT);
+			int32_t templeft=(int32_t)RampVol + trem - panl;
 			templeft&=~(templeft >> 31); /* <- NTS: This is a rather elaborate way to clamp negative values to zero using negate and sign extend */
-			int32_t tempright=(int32_t)RampVol - panr;
+			int32_t tempright=(int32_t)RampVol + trem - panr;
 			tempright&=~(tempright >> 31); /* <- NTS: This is a rather elaborate way to clamp negative values to zero using negate and sign extend */
+			if (templeft > ((4096 << RAMP_FRACT) - 1)) templeft = (4096 << RAMP_FRACT) - 1;	/* tremolo can add */
+			if (tempright > ((4096 << RAMP_FRACT) - 1)) tempright = (4096 << RAMP_FRACT) - 1;
 			VolLeft=vol16bit[templeft >> RAMP_FRACT];
 			VolRight=vol16bit[tempright >> RAMP_FRACT];
 		}
@@ -1120,6 +1136,9 @@ static uint16_t ExecuteReadRegister(void) {
 			if (curchan && gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1)) return (uint16_t)(curchan->IWROff << 4);
 			if (curchan) return (uint16_t)(curchan->PanPot << 8);
 			else return 0x0800;
+		case 0x97: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? ((uint8_t)curchan->IWFreqLFO << 8) : 0); return myGUS.gRegData;
+		case 0x98: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? ((uint8_t)curchan->IWVolLFO << 8) : 0); return myGUS.gRegData;
+		case 0x9a: if (gus_type == GUS_INTERWAVE) return myGUS.iwLFOBase; return myGUS.gRegData;
 		case 0x93: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWLOff << 4) : 0); return myGUS.gRegData;
 		case 0x9b: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWROffFinal << 4) : 0x0700); return myGUS.gRegData;
 		case 0x9c: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWLOffFinal << 4) : 0); return myGUS.gRegData;
@@ -1281,6 +1300,17 @@ static void ExecuteGlobRegister(void) {
 			gus_chan->FillUp();
 			if (curchan && gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1)) curchan->IWROff = (uint16_t)((myGUS.gRegData >> 4) & 0xFFF);
 			if(curchan) curchan->WritePanPot((uint16_t)myGUS.gRegData>>8);
+			break;
+		case 0x17:  // InterWave SFLFOI
+		case 0x18:  // InterWave SVLFOI
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1) && curchan != NULL) {
+				gus_chan->FillUp();
+				if (myGUS.gRegSelect == 0x17) { curchan->IWFreqLFO = (int8_t)(myGUS.gRegData >> 8); curchan->ApplyWaveFreq(); }
+				else { curchan->IWVolLFO = (int8_t)(myGUS.gRegData >> 8); curchan->UpdateVolumes(); }
+			}
+			break;
+		case 0x1A:  // InterWave SLFOBI
+			if (gus_type == GUS_INTERWAVE) myGUS.iwLFOBase = (uint16_t)(myGUS.gRegData & 0x3FFF);
 			break;
 		case 0x13:  // InterWave SLOI
 		case 0x1B:  // InterWave SROFI
@@ -2631,13 +2661,91 @@ static void GUS_DMA_Callback(DmaChannel * chan,DMAEvent event) {
 	}
 }
 
+/* InterWave LFOs (Programmer's Guide "LFOs for Tremolo and Vibrato"): 64 LFOs, two per voice, whose
+ * parameters live in DRAM at SLFOBI[13:0]:voice:V/T:data (16 bytes each). The synthesizer runs one LFO
+ * per frame (each at 689Hz) and one LFO's depth ramp every 8 frames (each at 86Hz). Words are little
+ * endian: 0 CONTROL, 2 DEPTHFINAL, 3 DEPTHINC, 8 TWAVE[0], 10 DEPTH[0], 12 TWAVE[1], 14 DEPTH[1]. */
+static inline uint32_t gus_iw_lfo_addr(unsigned lfo) {
+	return ((uint32_t)(myGUS.iwLFOBase & 0x3FFFu) << 10u) | ((uint32_t)(lfo >> 1u) << 5u) | ((uint32_t)(lfo & 1u) << 4u);
+}
+static inline uint16_t gus_iw_rd16(uint32_t a) {
+	return (uint16_t)(gus_iw_mem_byte(a,false) | (gus_iw_mem_byte(a + 1u,false) << 8u));
+}
+static inline void gus_iw_wr16(uint32_t a,uint16_t v) {
+	for (unsigned i = 0; i < 2; i++) {
+		const uint32_t m = (a + i) & myGUS.gDramAddrMask;
+		if (m < myGUS.memsize) myGUS.GUSRam[m] = (uint8_t)(v >> (8u * i));
+	}
+}
+
+/* lfo = voice * 2 + V/T (1 vibrato, 0 tremolo) */
+static void gus_iw_lfo_step(const unsigned lfo,const bool ramp) {
+	GUSChannel *ch = guschan[lfo >> 1u];
+	const uint32_t a = gus_iw_lfo_addr(lfo);
+	const uint16_t ctrl = gus_iw_rd16(a);
+	if (!(ctrl & 0x8000) || ch == NULL) return;
+
+	const uint32_t ws = (ctrl & 0x4000) ? 4u : 0u;
+	uint16_t twave = (uint16_t)(gus_iw_rd16(a + 8u + ws) + (ctrl & 0x7FF));
+	uint16_t depth = gus_iw_rd16(a + 10u + ws) & 0x1FFF;
+	gus_iw_wr16(a + 8u + ws,twave);
+
+	if (ramp) {
+		const uint16_t final = (uint16_t)(gus_iw_mem_byte(a + 2u,false) * 32u);
+		const uint16_t inc = gus_iw_mem_byte(a + 3u,false);
+		if (depth < final) depth = (uint16_t)(((uint32_t)depth + inc) < final ? depth + inc : final);
+		else if (depth > final) depth = (uint16_t)((depth > inc && (uint32_t)(depth - inc) > final) ? depth - inc : final);
+		gus_iw_wr16(a + 10u + ws,depth);
+	}
+
+	/* the triangle: without Shift +/-3FFFh, with Shift 0 to 7FFFh; Invert flips it */
+	uint32_t mag; bool neg;
+	if (!(ctrl & 0x2000)) {
+		mag = (twave & 0x4000) ? (~twave & 0x3FFFu) : (twave & 0x3FFFu);
+		neg = (((twave >> 15) ^ (ctrl >> 12)) & 1) != 0;
+		mag = (mag * depth) >> 20;		/* 14 x 13 bits, the 7 most significant */
+	}
+	else {
+		mag = (twave & 0x8000) ? (~twave & 0x7FFFu) : (twave & 0x7FFFu);
+		neg = (ctrl & 0x1000) != 0;
+		mag = (mag * depth) >> 21;
+	}
+	if (mag > 127) mag = 127;
+	const int8_t v = (int8_t)(neg ? -(int)mag : (int)mag);
+
+	if (lfo & 1) {
+		if (ch->IWFreqLFO != v) { ch->IWFreqLFO = v; ch->ApplyWaveFreq(); }
+	}
+	else {
+		if (ch->IWVolLFO != v) { ch->IWVolLFO = v; ch->UpdateVolumes(); }
+	}
+}
+
 static void GUS_CallBack(Bitu len) {
 	int32_t buffer[MIXER_BUFSIZE][2];
 	memset(buffer, 0, len * sizeof(buffer[0]));
 
 	if ((myGUS.GUS_reset_reg & 0x01/*!master reset*/) == 0x01) {
-		for (Bitu i = 0; i < myGUS.ActiveChannels; i++) {
-			guschan[i]->generateSamples(buffer[0], len);
+		const bool lfos = gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 3) == 3 && myGUS.GUSRam != NULL;
+		Bitu done = 0;
+		while (done < len) {
+			/* with the LFOs on, render at most up to the next 64-frame boundary after running the
+			 * LFO steps of those frames */
+			Bitu n = len - done;
+			if (lfos) {
+				const Bitu left = 64u - (myGUS.iwFrame & 63u);
+				if (n > left) n = left;
+				for (Bitu f = 0; f < n; f++) {
+					const uint32_t fr = myGUS.iwFrame + (uint32_t)f;
+					gus_iw_lfo_step(fr & 63u,false);
+					if ((fr & 7u) == 0) gus_iw_lfo_step((fr >> 3u) & 63u,true); /* the depth ramp of one LFO */
+				}
+			}
+			myGUS.iwFrame += (uint32_t)n;
+			for (Bitu i = 0; i < myGUS.ActiveChannels; i++) {
+				guschan[i]->generateSamples(buffer[done],n);
+			}
+			done += n;
 		}
 	}
 
@@ -2916,6 +3024,9 @@ static void gus_iw_leave_enhanced(void) {
 		guschan[c]->IWUpper = 0;
 		guschan[c]->IWMode = 0x02;
 		guschan[c]->IWFrac0 = 0;
+		guschan[c]->IWFreqLFO = 0;
+		guschan[c]->IWVolLFO = 0;
+		guschan[c]->ApplyWaveFreq();
 		guschan[c]->IWLOff = guschan[c]->IWLOffFinal = 0;
 		guschan[c]->IWROff = guschan[c]->IWROffFinal = (uint16_t)((guschan[c]->PanPot & 0xF) << 8);
 		const uint32_t m = ((uint32_t)1u << (WAVE_FRACT + 20u)) - 1u;
@@ -2943,6 +3054,7 @@ static void gus_iw_reset_regs(void) {
 	myGUS.iwLMCI = 0x00;
 	if (myGUS.iwSGMI & 1) gus_iw_leave_enhanced();
 	myGUS.iwSGMI = 0x00;
+	myGUS.iwLFOBase = 0;
 }
 
 static unsigned gus_iw_gp_which(Bitu port) {

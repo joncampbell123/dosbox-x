@@ -1,4 +1,8 @@
 Next version:
+  - [AI] gustype=interwave enhanced mode: the vibrato and tremolo LFOs
+    (SGMI bit 1), with their parameter blocks in DRAM at SLFOBI, updated
+    one per frame with depth ramping, adding SFLFOI to the frequency and
+    SVLFOI to the volume.
   - [AI] gustype=interwave enhanced mode: all 32 voices at 44.1kHz (SAVI
     ignored), the 10-bit frequency fraction (SFCI bit 0), and offset mode
     (SMSI bit 5) with left/right offsets SLOI/SROI moving toward
