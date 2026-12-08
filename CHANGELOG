@@ -1,4 +1,9 @@
 Next version:
+  - [AI] gustype=interwave: synthesizer enhanced mode (SGMI bit 0), first
+    part: per-voice upper address (SUAI) and mode (SMSI: ROM, u-law, voice
+    off), 22-bit voice addresses, and the 8/16-bit local memory address
+    translation, so voices can play from the ROM image or from up to 16MB
+    of DRAM.
   - [AI] gustype=interwave: new [gus] option "gus rom file" loads an image
     of the card's wavetable ROM. The LMC Configuration and Control
     registers (52h/53h) read back; with LMCI bit 1 set, reads of 3X7 come

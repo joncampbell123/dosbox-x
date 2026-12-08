@@ -204,6 +204,7 @@ struct GFGus {
 	uint8_t iwDSR, iwDRR;	// MPU-401 status emulation: 80h no data to read (DSR), 40h not ready to receive (DRR)
 	uint16_t iwLMCFI;	// GF1 52h LMC Configuration: bits 7-5 ROM bank size, 3-0 DRAM configuration
 	uint8_t iwLMCI;		// GF1 53h LMC Control: bit 1 LMBDR accesses ROM, bit 0 LMBDR auto-increment
+	uint8_t iwSGMI;		// GF1 19h/99h Synthesizer Global Mode: bit 0 enhanced mode
 
 	bool irqenabled;
 	bool ChangeIRQDMA;
@@ -276,6 +277,34 @@ void GFGus::updateMasterVolume(void) {
 
 static GFGus myGUS;
 
+static uint8_t gus_iw_rom_byte(uint32_t addr);
+
+/* InterWave enhanced mode sample fetch (Programmer's Guide table 8-6): the voice address is the 22-bit
+ * integer address with SUAI as bits 23-22. 8-bit data is at that address, 16-bit data at twice it
+ * (bits 22-0 shifted left). SMSI[7] fetches from the ROM, SMSI[6] decodes 8-bit u-law. */
+static inline uint8_t gus_iw_mem_byte(const uint32_t rla,const bool rom) {
+	if (rom) return gus_iw_rom_byte(rla);
+	const uint32_t a = rla & myGUS.gDramAddrMask;
+	return (a < myGUS.memsize) ? myGUS.GUSRam[a] : 0;
+}
+
+static inline int32_t gus_iw_ulaw(uint8_t u) {
+	u = (uint8_t)~u;
+	const int32_t t = ((int32_t)((u & 0x0F) << 3) + 0x84) << ((u >> 4) & 7);
+	return (u & 0x80) ? (0x84 - t) : (t - 0x84);
+}
+
+static inline int32_t gus_iw_load(const uint32_t a/*SUAI:22-bit address*/,const uint8_t mode,const bool is16) {
+	const bool rom = (mode & 0x80) != 0;
+	if (is16) {
+		const uint32_t rla = (a << 1u) & 0xFFFFFEu;
+		return (int16_t)(gus_iw_mem_byte(rla,rom) | (gus_iw_mem_byte(rla + 1u,rom) << 8u));
+	}
+	const uint8_t b = gus_iw_mem_byte(a & 0xFFFFFFu,rom);
+	if (mode & 0x40) return gus_iw_ulaw(b);
+	return (int32_t)(int8_t)b << 8;
+}
+
 class GUSChannel {
 	public:
 		uint32_t WaveStart = 0;
@@ -284,6 +313,8 @@ class GUSChannel {
 		uint32_t WaveAdd = 0;
 		uint8_t  WaveCtrl = 0;
 		uint16_t WaveFreq = 0;
+		uint8_t  IWUpper = 0;		/* InterWave SUAI (10h): address bits 23-22, enhanced mode only */
+		uint8_t  IWMode = 0x02;		/* InterWave SMSI (15h): bit 7 ROM, 6 u-law, 1 voice off; enhanced mode only */
 
 		uint32_t RampStart = 0;
 		uint32_t RampEnd = 0;
@@ -323,11 +354,19 @@ class GUSChannel {
 			PanPot = 0x7;
 		}
 
+		INLINE int32_t GetSampleIW(const bool is16) const {
+			const uint32_t a = ((uint32_t)IWUpper << 22u) | (WaveAddr >> WAVE_FRACT);
+			const uint32_t b = ((uint32_t)IWUpper << 22u) | (((WaveAddr >> WAVE_FRACT) + 1u) & 0x3FFFFFu);
+			return myGUS.InterpolateSample(gus_iw_load(a,IWMode,is16),gus_iw_load(b,IWMode,is16),WaveAddr & WAVE_FRACT_MASK);
+		}
+
 		INLINE int32_t GetSample8() const {
+			if (myGUS.iwSGMI & 1) return GetSampleIW(false);
 			return myGUS.GetSample8(WaveAddr);
 		}
 
 		INLINE int32_t GetSample16() const {
+			if (myGUS.iwSGMI & 1) return GetSampleIW(true);
 			return myGUS.GetSample16(WaveAddr);
 		}
 
@@ -435,14 +474,14 @@ class GUSChannel {
 					/* unsigned int subtract, mask, compare. will miss start pointer if WaveStart <= WaveAdd.
 					 * This bug is deliberate, accurate to real GUS hardware, do not fix. */
 					WaveAddr -= WaveAdd;
-					WaveAddr &= ((Bitu)1 << ((Bitu)WAVE_FRACT + (Bitu)20/*1MB*/)) - 1;
+					WaveAddr &= ((Bitu)1 << ((Bitu)WAVE_FRACT + (Bitu)((myGUS.iwSGMI & 1) ? 22/*InterWave enhanced, 4MB*/ : 20/*1MB*/))) - 1;
 					endcondition = (WaveAddr < WaveStart)?true:false;
 					if (endcondition) WaveExtra = WaveStart - WaveAddr;
 				}
 				else {
 					WaveAddr += WaveAdd;
 					endcondition = (WaveAddr > WaveEnd)?true:false;
-					WaveAddr &= ((Bitu)1 << ((Bitu)WAVE_FRACT + (Bitu)20/*1MB*/)) - 1;
+					WaveAddr &= ((Bitu)1 << ((Bitu)WAVE_FRACT + (Bitu)((myGUS.iwSGMI & 1) ? 22/*InterWave enhanced, 4MB*/ : 20/*1MB*/))) - 1;
 					if (endcondition) WaveExtra = WaveAddr - WaveEnd;
 				}
 
@@ -535,6 +574,9 @@ class GUSChannel {
 		void generateSamples(int32_t* stream, uint32_t len) {
 			int32_t tmpsamp;
 			int i;
+
+			/* InterWave enhanced mode: SMSI[1] deactivates the voice, it is not processed at all */
+			if ((myGUS.iwSGMI & 1) && (IWMode & 0x02)) return;
 
 			/* NTS: The GUS is *always* rendering the audio sample at the current position,
 			 *      even if the voice is stopped. This can be confirmed using DOSLIB, loading
@@ -943,6 +985,7 @@ static void CheckVoiceIrq(void) {
 
 static void gus_iw_gp_map(void);
 static void gus_iw_eirq_write(uint8_t val);
+static void gus_iw_leave_enhanced(void);
 
 /* InterWave wavetable ROM ("gus rom file"): up to four banks, each a 4MB window of the 24-bit local
  * memory address (bits 23-22), each as large as LMCFI[7:5] says (128Kx16 << n); the address wraps
@@ -1065,6 +1108,9 @@ static uint16_t ExecuteReadRegister(void) {
 			CheckVoiceIrq();
 			return (uint16_t)(tmpreg << 8);
 		case 0x52: if (gus_type == GUS_INTERWAVE) return myGUS.iwLMCFI; return myGUS.gRegData;
+		case 0x99: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwSGMI << 8); return myGUS.gRegData;
+		case 0x90: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWUpper << 8) : 0); return myGUS.gRegData;
+		case 0x95: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWMode << 8) : 0x0200); return myGUS.gRegData;
 		case 0x53: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwLMCI << 8); return myGUS.gRegData;
 		case 0x59: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwCMPTI << 8); return myGUS.gRegData;
 		case 0x5b: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwIVERI << 8); return myGUS.gRegData;
@@ -1104,7 +1150,7 @@ static void ExecuteGlobRegister(void) {
 			break;
 		case 0x2:  // Channel MSW start address register
 			if (curchan) {
-				uint32_t tmpaddr = (uint32_t)(myGUS.gRegData & 0x1fff) << 16; /* upper 13 bits of integer portion */
+				uint32_t tmpaddr = (uint32_t)(myGUS.gRegData & ((myGUS.iwSGMI & 1) ? 0x7fff : 0x1fff)) << 16; /* upper 13 bits of integer portion (InterWave enhanced mode: 15, bits 21-7) */
 				curchan->WaveStart = (curchan->WaveStart & WAVE_MSWMASK) | tmpaddr;
 			}
 			break;
@@ -1116,7 +1162,7 @@ static void ExecuteGlobRegister(void) {
 			break;
 		case 0x4:  // Channel MSW end address register
 			if(curchan != NULL) {
-				uint32_t tmpaddr = (uint32_t)(myGUS.gRegData & 0x1fff) << 16; /* upper 13 bits of integer portion */
+				uint32_t tmpaddr = (uint32_t)(myGUS.gRegData & ((myGUS.iwSGMI & 1) ? 0x7fff : 0x1fff)) << 16; /* upper 13 bits of integer portion (InterWave enhanced mode: 15, bits 21-7) */
 				curchan->WaveEnd = (curchan->WaveEnd & WAVE_MSWMASK) | tmpaddr;
 			}
 			break;
@@ -1156,7 +1202,7 @@ static void ExecuteGlobRegister(void) {
 		case 0xA:  // Channel MSW current address register
 			gus_chan->FillUp();
 			if(curchan != NULL) {
-				uint32_t tmpaddr = (uint32_t)(myGUS.gRegData & 0x1fff) << 16; /* upper 13 bits of integer portion */
+				uint32_t tmpaddr = (uint32_t)(myGUS.gRegData & ((myGUS.iwSGMI & 1) ? 0x7fff : 0x1fff)) << 16; /* upper 13 bits of integer portion (InterWave enhanced mode: 15, bits 21-7) */
 				curchan->WaveAddr = (curchan->WaveAddr & WAVE_MSWMASK) | tmpaddr;
 			}
 			break;
@@ -1235,7 +1281,25 @@ static void ExecuteGlobRegister(void) {
 #endif
 			for (i=0;i<myGUS.ActiveChannels;i++) guschan[i]->UpdateWaveRamp();
 			break;
-		case 0x10:  // Undocumented register used in Fast Tracker 2
+		case 0x10:  // Undocumented register used in Fast Tracker 2; InterWave SUAI (enhanced mode)
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1) && curchan != NULL) {
+				gus_chan->FillUp();
+				curchan->IWUpper = (uint8_t)((myGUS.gRegData >> 8) & 3);
+			}
+			break;
+		case 0x15:  // InterWave SMSI (enhanced mode)
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1) && curchan != NULL) {
+				gus_chan->FillUp();
+				curchan->IWMode = (uint8_t)((myGUS.gRegData >> 8) & 0xF3);
+			}
+			break;
+		case 0x19:  // InterWave SGMI
+			if (gus_type == GUS_INTERWAVE) {
+				const uint8_t v = (uint8_t)((myGUS.gRegData >> 8) & 0x03);
+				gus_chan->FillUp();
+				if ((myGUS.iwSGMI & 1) && !(v & 1)) gus_iw_leave_enhanced();
+				myGUS.iwSGMI = v;
+			}
 			break;
 		case 0x41:  // Dma control register
 			myGUS.DMAControl &= ~0xFFu; // FIXME: Does writing DMA Control clear the DMA TC IRQ?
@@ -2784,6 +2848,19 @@ static void gus_map_ports(bool on) {
 static IO_Callout_t gus_iw_gp_callout[2] = { IO_Callout_t_none, IO_Callout_t_none };
 static Bitu gus_iw_gp_addr[2] = { 0, 0 };	/* where each is mapped, 0 = not */
 
+/* SGMI[0] cleared: SUAI and SMSI are held at their defaults, address bits 21-20 held Low */
+static void gus_iw_leave_enhanced(void) {
+	for (unsigned c = 0; c < 32; c++) {
+		if (guschan[c] == NULL) continue;
+		guschan[c]->IWUpper = 0;
+		guschan[c]->IWMode = 0x02;
+		const uint32_t m = ((uint32_t)1u << (WAVE_FRACT + 20u)) - 1u;
+		guschan[c]->WaveStart &= m;
+		guschan[c]->WaveEnd &= m;
+		guschan[c]->WaveAddr &= m;
+	}
+}
+
 static void gus_iw_reset_regs(void) {
 	myGUS.iwUICI = 0x07;
 	myGUS.iwUDCI = 0x00;
@@ -2799,6 +2876,8 @@ static void gus_iw_reset_regs(void) {
 	myGUS.iwDRR = 0x00;
 	myGUS.iwLMCFI = 0x0000;
 	myGUS.iwLMCI = 0x00;
+	if (myGUS.iwSGMI & 1) gus_iw_leave_enhanced();
+	myGUS.iwSGMI = 0x00;
 }
 
 static unsigned gus_iw_gp_which(Bitu port) {
