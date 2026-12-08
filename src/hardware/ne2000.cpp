@@ -877,23 +877,37 @@ bx_ne2k_c::page0_write(uint32_t offset, uint32_t value, unsigned io_len)
     break;
 
   case 0xf:  // IMR
-    // Check for reserved bit
-    if (value & 0x80)
-      BX_ERROR(("IMR write, reserved bit set"));
+  {
+      // Check for reserved bit
+      if(value & 0x80)
+          BX_ERROR(("IMR write, reserved bit set"));
 
-    // Set other values
-    BX_NE2K_THIS s.IMR.rx_inte    = ((value & 0x01) == 0x01);
-    BX_NE2K_THIS s.IMR.tx_inte    = ((value & 0x02) == 0x02);
-    BX_NE2K_THIS s.IMR.rxerr_inte = ((value & 0x04) == 0x04);
-    BX_NE2K_THIS s.IMR.txerr_inte = ((value & 0x08) == 0x08);
-    BX_NE2K_THIS s.IMR.overw_inte = ((value & 0x10) == 0x10);
-    BX_NE2K_THIS s.IMR.cofl_inte  = ((value & 0x20) == 0x20);
-    BX_NE2K_THIS s.IMR.rdma_inte  = ((value & 0x40) == 0x40);
-	if(BX_NE2K_THIS s.ISR.pkt_tx && BX_NE2K_THIS s.IMR.tx_inte) {
-	  LOG_MSG("tx irq retrigger");
-	  PIC_ActivateIRQ((unsigned int)s.base_irq);
-	}
-    break;
+      // Set other values
+      BX_NE2K_THIS s.IMR.rx_inte    = (value & 0x01) > 0;
+      BX_NE2K_THIS s.IMR.tx_inte    = (value & 0x02) > 0;
+      BX_NE2K_THIS s.IMR.rxerr_inte = (value & 0x04) > 0;
+      BX_NE2K_THIS s.IMR.txerr_inte = (value & 0x08) > 0;
+      BX_NE2K_THIS s.IMR.overw_inte = (value & 0x10) > 0;
+      BX_NE2K_THIS s.IMR.cofl_inte  = (value & 0x20) > 0;
+      BX_NE2K_THIS s.IMR.rdma_inte  = (value & 0x40) > 0;
+
+      uint32_t value2 =
+         ((uint32_t)(BX_NE2K_THIS s.ISR.rdma_done << 6u) |
+          (uint32_t)(BX_NE2K_THIS s.ISR.cnt_oflow << 5u) |
+          (uint32_t)(BX_NE2K_THIS s.ISR.overwrite << 4u) |
+          (uint32_t)(BX_NE2K_THIS s.ISR.tx_err << 3u) |
+          (uint32_t)(BX_NE2K_THIS s.ISR.rx_err << 2u) |
+          (uint32_t)(BX_NE2K_THIS s.ISR.pkt_tx << 1u) |
+          (uint32_t)(BX_NE2K_THIS s.ISR.pkt_rx));
+
+      if((value & value2 & 0x7f) != 0) {
+          LOG_MSG("NE2000 IMR write: IRQ reasserted");
+          PIC_ActivateIRQ((unsigned int)s.base_irq);
+      }
+      else
+          PIC_DeActivateIRQ((unsigned int)s.base_irq);
+      break;
+  }
   default:
     BX_PANIC("page 0 write, bad offset %0x", offset);
   }
