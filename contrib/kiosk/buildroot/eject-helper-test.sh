@@ -50,7 +50,7 @@ FAIL=0
 handled() { grep -c 'kiosk-eject:' "$WORK/helper.log"; }
 i=0
 while [ "$(handled)" -lt 6 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-if [ "$i" -ge 100 ]; then echo "FAIL: the helper handled $(handled) of 6 requests in 10 s"; FAIL=1; fi
+if [ "$(handled)" -lt 6 ]; then echo "FAIL: the helper handled $(handled) of 6 requests in 10 s"; FAIL=1; fi
 
 check() { # <description> <command...>
     desc="$1"; shift
