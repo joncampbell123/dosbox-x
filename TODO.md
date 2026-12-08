@@ -799,8 +799,12 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   DOS/32A, CWSDPMI and Windows 3.11 enhanced mode still work. Limits:
   MEGA-EM needs a free page directory entry in 8-64 MB (our tables map all
   RAM: memsize >= 64 should fail with "Can not expand server Page
-  Directory", untested); DE0Ch returns from the client's stack as EMM386.
-  Not tried: MEGA-EM's Roland emulation, games under it.
+  Directory", confirmed with memsize=64); DE0Ch returns from the client's
+  stack as EMM386. Roland emulation works (MPU-401 UART test program:
+  ocarina A4/A5/E5 at 440.0/881.4/661.4 Hz, FFT resolution 1.4 Hz, snare on
+  channel 10). Wolf3D under MEGA-EM: sign-on lights Sound Blaster (not
+  AdLib: MEGA-EM emulates the DAC only), the demo loop's digitized sounds
+  play (needs several Esc presses past the "Attention" screen).
 - Documentation: ~/doc/gus (InterWave Programmer's Guide, the IW data
   sheet, UltraSound Lowlevel ToolKit 2.22). TEST.EXE drives through its
   menus with keys put into the BIOS keyboard buffer from the debugger;
