@@ -1,4 +1,11 @@
 Next version:
+  - [AI] gustype=interwave: MPU-401 emulation hardware. The general purpose
+    registers (UGP1I/UGP2I) are decoded at the emulation addresses set by
+    UGPA1I/UGPA2I and ICMPTI while URCR bit 6 is set, with the back door
+    through 2XB, IEMUAI/IEMUBI read/write and interrupt enables, the
+    hardware MPU-401 status flags, emulation interrupts in USRR (NMI or
+    IRQ), the IVERI bit 1 MIDI port swap, and IEIRQI driving the SB and
+    MPU-401 IRQ lines.
   - [AI] gustype=interwave: the IRQ and DMA control registers (UICI/UDCI)
     read back through 2XB and follow the PnP IRQ and DMA settings, and
     IVERI bit 3 makes 2XF read back. A new PnP I/O base takes effect with

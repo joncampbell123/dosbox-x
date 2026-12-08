@@ -191,6 +191,18 @@ struct GFGus {
 	uint8_t irqExtra;	// IRQ latch channel 2 field while the channels are combined: the line DMA latch bit 7 drives
 	bool extraIRQ;		// DMA latch bit 7 ("Extra Interrupt"), as last written
 
+	/* InterWave (Programmer's Guide chapter 12) */
+	uint8_t iwUICI, iwUDCI;	// 2XB index 0: Interrupt Control, DMA Channel Control (read back, follow the PnP settings)
+	uint8_t iwIVERI;	// GF1 5Bh: bit 3 URCR/UADR/GMCR read back, bit 1 MIDI data/control swap (MPU-401 order)
+	uint8_t iwCMPTI;	// GF1 59h ICMPTI: bits 3-2/1-0 general purpose register 2/1 address bits 9-8
+	uint8_t iwEMUA;		// GF1 5Ch IEMUAI: read/write enables of the emulation addresses and the UART
+	uint8_t iwEMUB;		// GF1 5Dh IEMUBI: emulation interrupt enables (active low), status bit 7/6 sources
+	uint8_t iwEIRQ;		// GF1 60h IEIRQI: bit 1 MPU-401 IRQ line, bit 0 Sound Blaster IRQ line
+	uint8_t iwGPIn[2];	// UGP1I/UGP2I IN: written at the emulation address, read at 2XB index 1/2
+	uint8_t iwGPOut[2];	// UGP1I/UGP2I OUT: written at 2XB index 1/2, read at the emulation address
+	uint8_t iwGPA[2];	// UGPA1I/UGPA2I: emulation address bits 7-0 (2XB index 3/4)
+	uint8_t iwDSR, iwDRR;	// MPU-401 status emulation: 80h no data to read (DSR), 40h not ready to receive (DRR)
+
 	bool irqenabled;
 	bool ChangeIRQDMA;
 	bool initUnmaskDMA;
@@ -927,8 +939,8 @@ static void CheckVoiceIrq(void) {
 	}
 }
 
-/* InterWave UICI, UDCI and IVERI; see gus_iw_latch_irq() */
-static uint8_t gus_iw_uici = 0x07, gus_iw_udci = 0x00, gus_iw_iveri = 0x00;
+static void gus_iw_gp_map(void);
+static void gus_iw_eirq_write(uint8_t val);
 
 static uint16_t ExecuteReadRegister(void) {
 	uint8_t tmpreg,effective = myGUS.gRegSelect;
@@ -1038,6 +1050,11 @@ static uint16_t ExecuteReadRegister(void) {
 			myGUS.IRQStatus&=0x9f;
 			CheckVoiceIrq();
 			return (uint16_t)(tmpreg << 8);
+		case 0x59: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwCMPTI << 8); return myGUS.gRegData;
+		case 0x5b: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwIVERI << 8); return myGUS.gRegData;
+		case 0x5c: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwEMUA << 8); return myGUS.gRegData;
+		case 0x5d: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwEMUB << 8); return myGUS.gRegData;
+		case 0x60: if (gus_type == GUS_INTERWAVE) return (uint16_t)((myGUS.iwEIRQ & 0x83) << 8); return myGUS.gRegData; /* bit 6 Low: 10-bit decode */
 		default:
 #if LOG_GUS
 			LOG_MSG("Read Register num 0x%x", myGUS.gRegSelect);
@@ -1253,8 +1270,20 @@ static void ExecuteGlobRegister(void) {
 		case 0x4c:  // GUS reset register
 			GUSReset();
 			break;
-		case 0x5b:  // InterWave IVERI: bit 3 makes URCR, UADR and GMCR readable
-			if (gus_type == GUS_INTERWAVE) gus_iw_iveri = (uint8_t)(myGUS.gRegData >> 8);
+		case 0x5b:  // InterWave IVERI: bit 3 makes URCR, UADR and GMCR readable, bit 1 swaps 3X0 and 3X1
+			if (gus_type == GUS_INTERWAVE) myGUS.iwIVERI = (uint8_t)(myGUS.gRegData >> 8);
+			break;
+		case 0x59:  // InterWave ICMPTI
+			if (gus_type == GUS_INTERWAVE) { myGUS.iwCMPTI = (uint8_t)(myGUS.gRegData >> 8); gus_iw_gp_map(); }
+			break;
+		case 0x5c:  // InterWave IEMUAI
+			if (gus_type == GUS_INTERWAVE) myGUS.iwEMUA = (uint8_t)(myGUS.gRegData >> 8);
+			break;
+		case 0x5d:  // InterWave IEMUBI
+			if (gus_type == GUS_INTERWAVE) myGUS.iwEMUB = (uint8_t)(myGUS.gRegData >> 8);
+			break;
+		case 0x60:  // InterWave IEIRQI
+			if (gus_type == GUS_INTERWAVE) gus_iw_eirq_write((uint8_t)(myGUS.gRegData >> 8));
 			break;
 		default:
 #if LOG_GUS
@@ -1569,6 +1598,10 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 		}
 	}
 
+	/* InterWave IVERI[1], MPU-401 order: data at 3X0, control and status at 3X1 */
+	if (gus_type == GUS_INTERWAVE && (myGUS.iwIVERI & 0x02) && ((port - GUS_BASE) == 0x300 || (port - GUS_BASE) == 0x301))
+		port ^= 1;
+
 	switch(port - GUS_BASE) {
 		case 0x200:
 			/* InterWave UMCR reads back (bit 7 reserved); the older boards' Mix Control is write only */
@@ -1633,8 +1666,16 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 			return tmptime;
 		case 0x20b:
 			/* InterWave: UICI and UDCI read back */
-			if (gus_type == GUS_INTERWAVE && (myGUS.gRegControl & 7) == 0)
-				return (myGUS.mixControl & 0x40) ? gus_iw_uici : gus_iw_udci;
+			if (gus_type == GUS_INTERWAVE) {
+				switch (myGUS.gRegControl & 7) {
+					case 0: return (myGUS.mixControl & 0x40) ? myGUS.iwUICI : myGUS.iwUDCI;
+					case 1: return myGUS.iwGPIn[0];	/* back door: what the application wrote */
+					case 2: return myGUS.iwGPIn[1];
+					case 3: return myGUS.iwGPA[0];
+					case 4: return myGUS.iwGPA[1];
+					case 6: return 0x06;	/* UJMPI: MIDI and joystick enabled */
+				}
+			}
 			return 0xff;
 		case 0x20e:
 			/* InterWave URCR[7]: a read of 2XE raises the Sound Blaster interrupt and sets USRR[7].
@@ -1646,7 +1687,7 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 			return myGUS.sb2xe;
 		case 0x20f:
 			/* InterWave USRR. 02h is what a real GUS MAX returns; bit 7 is the 2XE read interrupt */
-			if (gus_type == GUS_INTERWAVE && (gus_iw_iveri & 0x08))
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwIVERI & 0x08))
 				return myGUS.gRegControl;
 			if (gus_type >= GUS_MAX || gus_ics_mixer)
 				return 0x02 | myGUS.regStatus;
@@ -1654,6 +1695,7 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 		case 0x300:
 			return myGUS.midiStatus;
 		case 0x301:
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwEMUA & 0x80)) return myGUS.midiData; /* IEMUAI[7]: read ignored internally */
 			myGUS.midiStatus &= ~0x01;
 			GUS_MidiCheckIRQ();
 			return myGUS.midiData;
@@ -1749,6 +1791,10 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 	if ((port - GUS_BASE) != 0x200 && (port - GUS_BASE) != 0x20b)
 		myGUS.ChangeIRQDMA = false;
 
+	/* InterWave IVERI[1], MPU-401 order: data at 3X0, control and status at 3X1 */
+	if (gus_type == GUS_INTERWAVE && (myGUS.iwIVERI & 0x02) && ((port - GUS_BASE) == 0x300 || (port - GUS_BASE) == 0x301))
+		port ^= 1;
+
 	switch(port - GUS_BASE) {
 		case 0x200:
 			/* the 2XF register selection stays: SBOS selects register 5, then writes 2X0 and 2XB */
@@ -1821,6 +1867,22 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 				/* TODO: */
 				LOG(LOG_MISC,LOG_DEBUG)("GUS: DOS application wrote to 2XB register control number 0x06 (Jumper) val=%02xh",(int)val);
 			}
+			else if (gus_type == GUS_INTERWAVE && (myGUS.gRegControl & 7) >= 1 && (myGUS.gRegControl & 7) <= 4) {
+				const unsigned r = myGUS.gRegControl & 7;
+				if (r <= 2) {
+					/* back door: what the application reads at the emulation address. A write to UGP1I OUT
+					 * also sets the DSR and DRR flags (bits 7 and 6) */
+					myGUS.iwGPOut[r - 1] = (uint8_t)val;
+					if (r == 1) {
+						myGUS.iwDSR = (uint8_t)(val & 0x80);
+						myGUS.iwDRR = (uint8_t)(val & 0x40);
+					}
+				}
+				else {
+					myGUS.iwGPA[r - 3] = (uint8_t)val;
+					gus_iw_gp_map();
+				}
+			}
 			else if ((myGUS.gRegControl & 7) == 5) {
 				/* "Write a 0 to clear IRQs on power-up" (SDK). InterWave UCLRII: any write clears the
 				 * interrupts reported in USRR (2XF read) */
@@ -1828,8 +1890,8 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 			}
 			else if ((myGUS.gRegControl & 7) == 0) {
 				if (gus_type == GUS_INTERWAVE) {
-					if (myGUS.mixControl & 0x40) gus_iw_uici = (uint8_t)val;
-					else gus_iw_udci = (uint8_t)val;
+					if (myGUS.mixControl & 0x40) myGUS.iwUICI = (uint8_t)val;
+					else myGUS.iwUDCI = (uint8_t)val;
 				}
 				if (myGUS.mixControl & 0x40) {
 					// GUS SDK: IRQ Control Register
@@ -1956,11 +2018,14 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 			break;
 		case 0x20f:
 			if (gus_type >= GUS_MAX || gus_ics_mixer) {
+				const bool gp = ((myGUS.gRegControl ^ val) & 0x40) != 0;
 				myGUS.gRegControl = val;
 				myGUS.ChangeIRQDMA = true;
+				if (gp && gus_type == GUS_INTERWAVE) gus_iw_gp_map(); /* URCR[6]: general purpose register access */
 			}
 			break;
 		case 0x300:
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwEMUA & 0x04)) break; /* IEMUAI[2]: GMCR writes ignored */
 			if ((val & 3) == 3) { // master reset
 				PIC_RemoveEvents(GUS_MidiTxDone);
 				myGUS.midiStatus = 0;
@@ -1972,6 +2037,7 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 			GUS_MidiCheckIRQ();
 			break;
 		case 0x301:
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwEMUA & 0x08)) break; /* IEMUAI[3]: GMTDR writes ignored */
 			if ((myGUS.midiControl & 3) == 3) break;
 			myGUS.midiStatus &= ~0x02;
 			GUS_MidiCheckIRQ();
@@ -2671,6 +2737,97 @@ static void gus_map_ports(bool on) {
 		IO_PutCallout(obj);
 	}
 	gus_ports_mapped = on;
+	gus_iw_gp_map();
+}
+
+/* InterWave general purpose registers (MPU-401 emulation, chapter 10): UGP1I and UGP2I are decoded at the
+ * emulation addresses ICMPTI[1:0]:UGPA1I and ICMPTI[3:2]:UGPA2I while URCR[6] is set. What the application
+ * writes there (IN) the emulation TSR reads at 2XB index 1/2; what the TSR writes at 2XB (OUT) the application
+ * reads. Accesses can raise the emulation interrupt (USRR bits 6-3), which goes where the Sound Blaster/AdLib
+ * captures go: NMI with UICI[7], the channel 1 IRQ otherwise. */
+static IO_Callout_t gus_iw_gp_callout[2] = { IO_Callout_t_none, IO_Callout_t_none };
+static Bitu gus_iw_gp_addr[2] = { 0, 0 };	/* where each is mapped, 0 = not */
+
+static void gus_iw_reset_regs(void) {
+	myGUS.iwUICI = 0x07;
+	myGUS.iwUDCI = 0x00;
+	myGUS.iwIVERI = 0x00;
+	myGUS.iwCMPTI = 0x1F;
+	myGUS.iwEMUA = 0x00;
+	myGUS.iwEMUB = 0x30;
+	myGUS.iwEIRQ = 0x00;
+	myGUS.iwGPIn[0] = myGUS.iwGPIn[1] = 0;
+	myGUS.iwGPOut[0] = myGUS.iwGPOut[1] = 0;
+	myGUS.iwGPA[0] = myGUS.iwGPA[1] = 0;
+	myGUS.iwDSR = 0x80;
+	myGUS.iwDRR = 0x00;
+}
+
+static unsigned gus_iw_gp_which(Bitu port) {
+	return ((port & 0x3FFu) == gus_iw_gp_addr[0]) ? 0 : 1;
+}
+
+static void gus_iw_gp_event(uint8_t status_bit) {
+	myGUS.regStatus |= status_bit;
+	GUS_EmulationEvent();
+}
+
+static Bitu gus_iw_gp_read(Bitu port,Bitu iolen) {
+	(void)iolen;
+	const unsigned g = gus_iw_gp_which(port);
+	uint8_t v = myGUS.iwGPOut[g];
+
+	if (g == 0) {
+		/* IEIRQI[5]/[4] Low: the hardware DSR and DRR flags instead of UGP1I OUT bits 7 and 6 */
+		if (!(myGUS.iwEMUB & 0x20)) v = (uint8_t)((v & 0x7F) | myGUS.iwDSR);
+		if (!(myGUS.iwEMUB & 0x10)) v = (uint8_t)((v & 0xBF) | myGUS.iwDRR);
+	}
+	if (!(myGUS.iwEMUA & (0x10u << g))) { /* IEMUAI[4]/[5] Low: the read counts */
+		if (g == 1) myGUS.iwDSR = 0x80; /* the data was taken */
+		if ((myGUS.gRegControl & (0x08u << g)) && !(myGUS.iwEMUB & (0x01u << g)))
+			gus_iw_gp_event(g ? 0x40 : 0x10);
+	}
+	return v;
+}
+
+static void gus_iw_gp_write(Bitu port,Bitu val,Bitu iolen) {
+	(void)iolen;
+	const unsigned g = gus_iw_gp_which(port);
+
+	if (myGUS.iwEMUA & (0x01u << g)) return; /* IEMUAI[0]/[1]: writes at the emulation address ignored */
+	myGUS.iwGPIn[g] = (uint8_t)val;
+	myGUS.iwDRR = 0x40; /* busy until the TSR takes it */
+	if ((myGUS.gRegControl & (0x08u << g)) && !(myGUS.iwEMUB & (0x04u << g)))
+		gus_iw_gp_event(g ? 0x20 : 0x08);
+}
+
+static IO_ReadHandler* gus_iw_gp_cb_r(IO_CalloutObject &co,Bitu port,Bitu iolen) {
+	(void)co; (void)port; (void)iolen;
+	return gus_iw_gp_read;
+}
+
+static IO_WriteHandler* gus_iw_gp_cb_w(IO_CalloutObject &co,Bitu port,Bitu iolen) {
+	(void)co; (void)port; (void)iolen;
+	return gus_iw_gp_write;
+}
+
+static void gus_iw_gp_map(void) {
+	for (unsigned g = 0; g < 2; g++) {
+		Bitu want = 0;
+		if (gus_type == GUS_INTERWAVE && gus_ports_mapped && (myGUS.gRegControl & 0x40))
+			want = ((Bitu)((myGUS.iwCMPTI >> (2u * g)) & 3u) << 8u) | myGUS.iwGPA[g];
+		if (g == 1 && want == gus_iw_gp_addr[0] && want != 0) want = 0; /* one register per address */
+		if (want == gus_iw_gp_addr[g]) continue;
+
+		IO_CalloutObject *obj;
+		if (gus_iw_gp_callout[g] == IO_Callout_t_none) gus_iw_gp_callout[g] = IO_AllocateCallout(IO_TYPE_ISA);
+		if (gus_iw_gp_callout[g] == IO_Callout_t_none || (obj = IO_GetCallout(gus_iw_gp_callout[g])) == NULL) continue;
+		obj->Uninstall();
+		if (want != 0) obj->Install(want,IOMASK_Combine(IOMASK_ISA_10BIT,IOMASK_Range(1)),gus_iw_gp_cb_r,gus_iw_gp_cb_w);
+		IO_PutCallout(obj);
+		gus_iw_gp_addr[g] = want;
+		LOG(LOG_MISC,LOG_DEBUG)("GUS InterWave: general purpose register %u %s %03Xh",g + 1u,want ? "at" : "off",(unsigned)want);
+	}
 }
 
 /* InterWave UICI (2XB, UMCR[6]=1, URCR[2:0]=0) and UDCI (UMCR[6]=0): readable on the InterWave. Writes to the PnP
@@ -2697,17 +2854,17 @@ static uint8_t gus_iw_irq_from_pnp(uint8_t v,bool channel1);
 static void gus_iw_latch_irq(unsigned ch,uint8_t pnpval) {
 	if (ch == 0) {
 		uint8_t c = gus_iw_uici_code(gus_iw_irq_from_pnp(pnpval,true));
-		gus_iw_uici = (uint8_t)((gus_iw_uici & ~0x07) | (c ? c : 7));
+		myGUS.iwUICI = (uint8_t)((myGUS.iwUICI & ~0x07) | (c ? c : 7));
 	}
 	else {
-		gus_iw_uici = (uint8_t)((gus_iw_uici & ~0x38) | (gus_iw_uici_code(gus_iw_irq_from_pnp(pnpval,false)) << 3));
+		myGUS.iwUICI = (uint8_t)((myGUS.iwUICI & ~0x38) | (gus_iw_uici_code(gus_iw_irq_from_pnp(pnpval,false)) << 3));
 	}
 }
 
 static void gus_iw_latch_dma(unsigned ch,uint8_t pnpval) {
 	const uint8_t c = gus_iw_udci_code(pnpval);
-	if (ch == 0) gus_iw_udci = (uint8_t)((gus_iw_udci & ~0x07) | c);
-	else gus_iw_udci = (uint8_t)((gus_iw_udci & ~0x38) | (c << 3));
+	if (ch == 0) myGUS.iwUDCI = (uint8_t)((myGUS.iwUDCI & ~0x07) | c);
+	else myGUS.iwUDCI = (uint8_t)((myGUS.iwUDCI & ~0x38) | (c << 3));
 }
 
 static uint8_t gus_iw_irq_from_pnp(uint8_t v,bool channel1) {
@@ -2753,9 +2910,7 @@ class GUS_IW_PnP : public ISAPnPDevice {
 			psee = 0;
 			psec = 0;
 			ppwr = 0x7F;
-			gus_iw_uici = 0x07;
-			gus_iw_udci = 0x00;
-			gus_iw_iveri = 0x00;
+			gus_iw_reset_regs();
 		}
 		/* the card as a PnP BIOS leaves it: the audio device active at the configured resources */
 		void BIOSConfigure(Bitu p2xr,uint8_t irq1,uint8_t irq2,uint8_t dma1,uint8_t dma2) {
@@ -2773,8 +2928,8 @@ class GUS_IW_PnP : public ISAPnPDevice {
 			gus_iw_latch_irq(1,irqsel[LDN_AUDIO][1]);
 			gus_iw_latch_dma(0,dmasel[LDN_AUDIO][0]);
 			gus_iw_latch_dma(1,dmasel[LDN_AUDIO][1]);
-			if (irqsel[LDN_AUDIO][1] == 0) gus_iw_uici |= 0x40; /* one IRQ: combined, as IWINIT sets it */
-			if (dmasel[LDN_AUDIO][1] == 4) gus_iw_udci |= 0x40;
+			if (irqsel[LDN_AUDIO][1] == 0) myGUS.iwUICI |= 0x40; /* one IRQ: combined, as IWINIT sets it */
+			if (dmasel[LDN_AUDIO][1] == 4) myGUS.iwUDCI |= 0x40;
 			ApplyAudio();
 		}
 		/* the audio logical device's registers -> where the GF1 decodes, its IRQs and DMA channels */
@@ -2892,6 +3047,26 @@ class GUS_IW_PnP : public ISAPnPDevice {
 };
 
 static GUS_IW_PnP *gus_iw_pnp = NULL;
+
+static uint8_t gus_iw_pic_irq(uint8_t v) {
+	v &= 0xF;
+	return (v == 2) ? 9 : v; /* IRQ 2 is the AT's IRQ 9 */
+}
+
+/* IEIRQI bits 1 and 0 drive the IRQ lines of the MPU-401 (PMISI, LDN 4) and Sound Blaster (PSBISI, LDN 3)
+ * logical devices: the emulation TSR interrupts the application with them */
+static void gus_iw_eirq_write(uint8_t val) {
+	const uint8_t old = myGUS.iwEIRQ;
+	myGUS.iwEIRQ = val;
+	if (gus_iw_pnp == NULL) return;
+	for (unsigned b = 0; b < 2; b++) {
+		const unsigned ldn = b ? GUS_IW_PnP::LDN_MPU : GUS_IW_PnP::LDN_SB;
+		const uint8_t irq = gus_iw_pic_irq(gus_iw_pnp->irqsel[ldn][0]);
+		if (irq == 0 || !(gus_iw_pnp->act[ldn] & 1) || !((old ^ val) & (1u << b))) continue; /* PMACTI/PSACTI[0] */
+		if (val & (1u << b)) PIC_ActivateIRQ(irq);
+		else PIC_DeActivateIRQ(irq);
+	}
+}
 
 class GUS:public Module_base{
 	private:
@@ -3271,6 +3446,13 @@ class GUS:public Module_base{
 			gus_max_codec_rh.Uninstall();
 			gus_max_codec_wh.Uninstall();
 			gus_iw_pnp = NULL; /* still registered with the ISA PnP code, which frees it */
+			for (unsigned g = 0; g < 2; g++) {
+				if (gus_iw_gp_callout[g] != IO_Callout_t_none) {
+					IO_FreeCallout(gus_iw_gp_callout[g]);
+					gus_iw_gp_callout[g] = IO_Callout_t_none;
+				}
+				gus_iw_gp_addr[g] = 0;
+			}
 			if (gus_iocallout != IO_Callout_t_none) {
 				IO_FreeCallout(gus_iocallout);
 				gus_iocallout = IO_Callout_t_none;
@@ -3527,6 +3709,8 @@ void POD_Load_GUS( std::istream& stream )
 
 	curchan = NULL;
 	if( curchan_idx != 0xff ) curchan = guschan[curchan_idx];
+
+	gus_iw_gp_map(); /* the general purpose registers' emulation addresses */
 
 	//*******************************************
 	//*******************************************
