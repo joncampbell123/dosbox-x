@@ -56,7 +56,10 @@ powershell -ExecutionPolicy Bypass -File .agents/skills/github-pr-review/scripts
 powershell -ExecutionPolicy Bypass -File .agents/skills/github-pr-review/scripts/resolve-pr-threads.ps1 -InputJson "actions.json"
 ```
 
-### 2.5 Specialized Custom Subagents
+### 2.5 Building & Boot-Testing the Buildroot Appliance with `buildroot-runner`
+For any change under `contrib/kiosk/buildroot`, or to check the Linux (GCC) build, read [`.agents/skills/buildroot-runner/SKILL.md`](.agents/skills/buildroot-runner/SKILL.md): it syncs the working tree into WSL, builds the image with filtered output, and boot-tests it in QEMU.
+
+### 2.6 Specialized Custom Subagents
 Two dedicated subagents are configured to isolate heavy context operations:
 - **`build-verifier`** ([spec](.agents/agents/build-verifier.md)): Runs MSBuild and runtime testing in an isolated subagent context, shielding the primary conversation from token-heavy compiler logs.
 - **`code-reviewer`** ([spec](.agents/agents/code-reviewer.md)): Conducts pre-commit adversarial reviews against the architecture constraints below.

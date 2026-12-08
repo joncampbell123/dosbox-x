@@ -1,3 +1,6 @@
 
 # DOSBox-X Kiosk Linux appliance scripts & Buildroot configs must always use LF
 contrib/kiosk/** text eol=lf
+
+# The buildroot-runner skill's WSL script runs under Linux sh
+.agents/**/*.sh text eol=lf
