@@ -23,7 +23,17 @@ EOF
 rm -rf "${INITRAMFS_DIR}"
 mkdir -p "${INITRAMFS_DIR}/bin" "${INITRAMFS_DIR}/sbin" "${INITRAMFS_DIR}/proc" \
          "${INITRAMFS_DIR}/sys" "${INITRAMFS_DIR}/dev" "${INITRAMFS_DIR}/lib" \
-         "${INITRAMFS_DIR}/lib64" "${INITRAMFS_DIR}/usr/lib"
+         "${INITRAMFS_DIR}/usr/lib"
+# Mirror the target's lib64 layout. Buildroot makes lib64 a symlink to lib, and the x86_64
+# loader searches /lib64: a separate lib64 directory hides lib/ from it (init then dies on
+# "libresolv.so.2: cannot open shared object file" and the kernel panics).
+for libdir in lib64 usr/lib64; do
+    if [ -L "${TARGET_DIR}/${libdir}" ]; then
+        ln -s "$(readlink "${TARGET_DIR}/${libdir}")" "${INITRAMFS_DIR}/${libdir}"
+    else
+        mkdir -p "${INITRAMFS_DIR}/${libdir}"
+    fi
+done
 cp -a "${TARGET_DIR}/bin/busybox" "${INITRAMFS_DIR}/bin/busybox"
 
 # Copy complete ELF NEEDED dependency closure for busybox (including libresolv.so.2, libc, ld-linux)

@@ -7,6 +7,7 @@ BR2_x86_core2=y
 
 # Init & Device Management (BusyBox init + eudev)
 BR2_INIT_BUSYBOX=y
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_DOSBOX_X_KIOSK_PATH)/board/dosbox-x-kiosk/busybox-kiosk.fragment"
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_EUDEV=y
 BR2_SYSTEM_DHCP="eth0"
 BR2_TARGET_GENERIC_HOSTNAME="dosbox-kiosk"
@@ -24,12 +25,15 @@ BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_USE_ARCH_DEFAULT_CONFIG=y
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_DOSBOX_X_KIOSK_PATH)/board/dosbox-x-kiosk/linux-kiosk.fragment"
 BR2_LINUX_KERNEL_BZIMAGE=y
+# x86_64_defconfig builds objtool (ORC unwinder), which needs the host's libelf
+BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF=y
 BR2_TARGET_GRUB2=y
 BR2_TARGET_GRUB2_X86_64_EFI=y
 
 # Graphics: Direct KMSDRM + Mesa3D broad old-laptop GPU support (no X11/Wayland)
-# Note: DOSBox-X's OpenGL output (C_OPENGL) currently requires Desktop OpenGL headers/libs;
-# enable libglvnd/OpenGL or a GLES-capable DOSBox-X renderer when customizing this defconfig.
+# DOSBox-X's OpenGL output needs desktop GL: Mesa's EGL vendor behind libglvnd (libOpenGL),
+# with SDL2's desktop GL enabled by the external tree's external.mk (see the note there).
+BR2_PACKAGE_LIBGLVND=y
 BR2_PACKAGE_MESA3D=y
 BR2_PACKAGE_MESA3D_LLVM=y
 BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_CROCUS=y
