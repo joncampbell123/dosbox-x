@@ -1,4 +1,9 @@
 Next version:
+  - [AI] gustype=interwave: new [gus] option "gus rom file" loads an image
+    of the card's wavetable ROM. The LMC Configuration and Control
+    registers (52h/53h) read back; with LMCI bit 1 set, reads of 3X7 come
+    from the ROM (4MB window per bank, bank size from LMCFI bits 7-5), and
+    LMCI bit 0 auto-increments the local memory address.
   - [AI] gustype=interwave: MPU-401 emulation hardware. The general purpose
     registers (UGP1I/UGP2I) are decoded at the emulation addresses set by
     UGPA1I/UGPA2I and ICMPTI while URCR bit 6 is set, with the back door

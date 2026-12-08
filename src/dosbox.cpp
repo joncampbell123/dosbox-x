@@ -4503,6 +4503,13 @@ void DOSBOX_SetupConfigSections(void) {
                 "interwave           Gravis Ultrasound Plug & Play (interwave)");
     Pstring->SetBasic(true);
 
+    Pstring = secprop->Add_string("gus rom file",Property::Changeable::WhenIdle,"");
+    Pstring->Set_help(
+        "gustype=interwave only: image of the card's wavetable ROM (the GUS PnP has 1MB of\n"
+        "General MIDI samples there, used by IWSBOS and MEGA-EM). The file holds the ROM banks\n"
+        "one after another, each as large as the ROM Configuration field of LMCFI (52h) says\n"
+        "(256KB to 4MB); a single bank as dumped by IWROMDMP is bank 0. Empty: no ROM.");
+
     Pstring = secprop->Add_string("ultradir",Property::Changeable::WhenIdle,"C:\\ULTRASND");
     Pstring->Set_help(
         "Path to Ultrasound directory. In this directory\n"

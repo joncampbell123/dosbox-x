@@ -202,6 +202,8 @@ struct GFGus {
 	uint8_t iwGPOut[2];	// UGP1I/UGP2I OUT: written at 2XB index 1/2, read at the emulation address
 	uint8_t iwGPA[2];	// UGPA1I/UGPA2I: emulation address bits 7-0 (2XB index 3/4)
 	uint8_t iwDSR, iwDRR;	// MPU-401 status emulation: 80h no data to read (DSR), 40h not ready to receive (DRR)
+	uint16_t iwLMCFI;	// GF1 52h LMC Configuration: bits 7-5 ROM bank size, 3-0 DRAM configuration
+	uint8_t iwLMCI;		// GF1 53h LMC Control: bit 1 LMBDR accesses ROM, bit 0 LMBDR auto-increment
 
 	bool irqenabled;
 	bool ChangeIRQDMA;
@@ -942,6 +944,18 @@ static void CheckVoiceIrq(void) {
 static void gus_iw_gp_map(void);
 static void gus_iw_eirq_write(uint8_t val);
 
+/* InterWave wavetable ROM ("gus rom file"): up to four banks, each a 4MB window of the 24-bit local
+ * memory address (bits 23-22), each as large as LMCFI[7:5] says (128Kx16 << n); the address wraps
+ * within the bank. The image holds the banks one after another. */
+static std::vector<uint8_t> gus_iw_rom;
+static uint8_t gus_iw_rom_byte(uint32_t addr) {
+	const unsigned cfg = (myGUS.iwLMCFI >> 5) & 7u;
+	if (cfg > 4) return 0xFF;
+	const uint32_t banksize = 0x40000u << cfg;
+	const size_t at = (size_t)((addr >> 22) & 3u) * banksize + (addr & (banksize - 1u));
+	return at < gus_iw_rom.size() ? gus_iw_rom[at] : 0xFF;
+}
+
 static uint16_t ExecuteReadRegister(void) {
 	uint8_t tmpreg,effective = myGUS.gRegSelect;
 
@@ -1050,6 +1064,8 @@ static uint16_t ExecuteReadRegister(void) {
 			myGUS.IRQStatus&=0x9f;
 			CheckVoiceIrq();
 			return (uint16_t)(tmpreg << 8);
+		case 0x52: if (gus_type == GUS_INTERWAVE) return myGUS.iwLMCFI; return myGUS.gRegData;
+		case 0x53: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwLMCI << 8); return myGUS.gRegData;
 		case 0x59: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwCMPTI << 8); return myGUS.gRegData;
 		case 0x5b: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwIVERI << 8); return myGUS.gRegData;
 		case 0x5c: if (gus_type == GUS_INTERWAVE) return (uint16_t)(myGUS.iwEMUA << 8); return myGUS.gRegData;
@@ -1272,6 +1288,12 @@ static void ExecuteGlobRegister(void) {
 			break;
 		case 0x5b:  // InterWave IVERI: bit 3 makes URCR, UADR and GMCR readable, bit 1 swaps 3X0 and 3X1
 			if (gus_type == GUS_INTERWAVE) myGUS.iwIVERI = (uint8_t)(myGUS.gRegData >> 8);
+			break;
+		case 0x52:  // InterWave LMCFI (16-bit)
+			if (gus_type == GUS_INTERWAVE) myGUS.iwLMCFI = myGUS.gRegData;
+			break;
+		case 0x53:  // InterWave LMCI
+			if (gus_type == GUS_INTERWAVE) myGUS.iwLMCI = (uint8_t)((myGUS.gRegData >> 8) & 0x0F);
 			break;
 		case 0x59:  // InterWave ICMPTI
 			if (gus_type == GUS_INTERWAVE) { myGUS.iwCMPTI = (uint8_t)(myGUS.gRegData >> 8); gus_iw_gp_map(); }
@@ -1719,6 +1741,13 @@ static Bitu read_gus(Bitu port,Bitu iolen) {
 
 			return reg16;
 		case 0x307:
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwLMCI & 0x03)) {
+				uint8_t v;
+				if (myGUS.iwLMCI & 0x02) v = gus_iw_rom_byte(myGUS.gDramAddr);
+				else v = ((myGUS.gDramAddr & myGUS.gDramAddrMask) < myGUS.memsize) ? myGUS.GUSRam[myGUS.gDramAddr & myGUS.gDramAddrMask] : 0;
+				if (myGUS.iwLMCI & 0x01) myGUS.gDramAddr = (myGUS.gDramAddr + 1u) & 0xFFFFFFu;
+				return v;
+			}
 			if (warn_out_of_bounds_dram_access && myGUS.gDramAddr >= myGUS.memsize)
 				LOG(LOG_MISC,LOG_WARN)("GUS: out of bounds DRAM read %x",(unsigned int)myGUS.gDramAddr);
 
@@ -2076,6 +2105,13 @@ static void write_gus(Bitu port,Bitu val,Bitu iolen) {
 			ExecuteGlobRegister();
 			break;
 		case 0x307:
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwLMCI & 0x03)) {
+				/* ROM cycles write nothing */
+				if (!(myGUS.iwLMCI & 0x02) && (myGUS.gDramAddr & myGUS.gDramAddrMask) < myGUS.memsize)
+					myGUS.GUSRam[myGUS.gDramAddr & myGUS.gDramAddrMask] = (uint8_t)val;
+				if (myGUS.iwLMCI & 0x01) myGUS.gDramAddr = (myGUS.gDramAddr + 1u) & 0xFFFFFFu;
+				break;
+			}
 			if (warn_out_of_bounds_dram_access && myGUS.gDramAddr >= myGUS.memsize)
 				LOG(LOG_MISC,LOG_WARN)("GUS: out of bounds DRAM write %x val %x",(unsigned int)myGUS.gDramAddr,(unsigned int)val & 0xffu);
 
@@ -2761,6 +2797,8 @@ static void gus_iw_reset_regs(void) {
 	myGUS.iwGPA[0] = myGUS.iwGPA[1] = 0;
 	myGUS.iwDSR = 0x80;
 	myGUS.iwDRR = 0x00;
+	myGUS.iwLMCFI = 0x0000;
+	myGUS.iwLMCI = 0x00;
 }
 
 static unsigned gus_iw_gp_which(Bitu port) {
@@ -3147,6 +3185,23 @@ class GUS:public Module_base{
 				gus_type = GUS_CLASSIC;
 			}
 
+			gus_iw_rom.clear();
+			if (gus_type == GUS_INTERWAVE) {
+				const std::string romfile = section->Get_string("gus rom file");
+				if (!romfile.empty()) {
+					FILE *fp = fopen(romfile.c_str(),"rb");
+					if (fp != NULL) {
+						gus_iw_rom.resize(16u << 20u);
+						gus_iw_rom.resize(fread(gus_iw_rom.data(),1,gus_iw_rom.size(),fp));
+						fclose(fp);
+						LOG_MSG("GUS InterWave: ROM image %s, %uKB",romfile.c_str(),(unsigned)(gus_iw_rom.size() >> 10u));
+					}
+					else {
+						LOG_MSG("GUS InterWave: cannot open ROM image %s",romfile.c_str());
+					}
+				}
+			}
+
 			myGUS.clearTCIfPollingIRQStatus = section->Get_bool("clear dma tc irq if excess polling");
 			if (myGUS.clearTCIfPollingIRQStatus)
 				LOG(LOG_MISC,LOG_DEBUG)("GUS: Will clear DMA TC IRQ if excess polling, as instructed");
@@ -3446,6 +3501,8 @@ class GUS:public Module_base{
 			gus_max_codec_rh.Uninstall();
 			gus_max_codec_wh.Uninstall();
 			gus_iw_pnp = NULL; /* still registered with the ISA PnP code, which frees it */
+			gus_iw_rom.clear();
+			gus_iw_rom.shrink_to_fit();
 			for (unsigned g = 0; g < 2; g++) {
 				if (gus_iw_gp_callout[g] != IO_Callout_t_none) {
 					IO_FreeCallout(gus_iw_gp_callout[g]);
