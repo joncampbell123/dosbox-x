@@ -790,7 +790,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   dropouts in 75 s, about 1 ms phase step at each single-cycle block
   switch. So the ring-1 entry works with the real EMM386 and the fault is
   in the built-in VCPI server. DX-CAPTURE /A boot -l c records across the
-  boot. Next: make VCPI_PM_Handler/V86_Monitor handle MEGA-EM's entry.
+  boot. Built-in server: a ring 1 DE0Ch call faults like EMM386 since
+  d1521e282; MEGA-EM then pattern-matches the server code (EMM386, QEMM,
+  386MAX, Soft-ICE, DR EMM386: MEGAEM.EXE is LZEXE 0.91, unpacked strings
+  and checks at image 0870h-0EABh, tapping at 0EABh-1770h). Since 438d190b8 the
+  entry is EMM386-shaped x86 code with its table variables, and MEGA-EM
+  installs and plays on ems=emm386 (433.10 Hz, no dropouts); PMODE/W,
+  DOS/32A, CWSDPMI and Windows 3.11 enhanced mode still work. Limits:
+  MEGA-EM needs a free page directory entry in 8-64 MB (our tables map all
+  RAM: memsize >= 64 should fail with "Can not expand server Page
+  Directory", untested); DE0Ch returns from the client's stack as EMM386.
+  Not tried: MEGA-EM's Roland emulation, games under it.
 - Documentation: ~/doc/gus (InterWave Programmer's Guide, the IW data
   sheet, UltraSound Lowlevel ToolKit 2.22). TEST.EXE drives through its
   menus with keys put into the BIOS keyboard buffer from the debugger;
