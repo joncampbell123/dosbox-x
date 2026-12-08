@@ -51,9 +51,40 @@ Known issues:
    should behave the same way.
 
    Seen with doslib hw/sndsb test.exe: dos86l (real mode) stalls, while
-   dos386f (DOS4GW) plays. A program is only affected when the high and
-   low bytes of its DMA count differ.
+   dos386f (DOS4GW) plays. The count bug only stalls playback when the
+   low byte of the count is smaller than the high byte, so the 8237 stops
+   before the codec's count runs out. When it's larger, the codec's count
+   ends the block as usual.
 
    A small test that writes the count port under Mega-Em shows the low
    byte twice for every pair: 21h/56h becomes 21h/21h, even with immediate
    values.
+
+   The address port (port 02h for DMA 1, handler at 0100:01010E72) has the
+   same bug, so the 8237 also starts at the wrong address: any offset
+   xxA0h becomes A0A0h. Mega-Em's port table doesn't route the page
+   register (83h) to a handler like these. The codec then plays whatever
+   is at the wrong address, which sounds like the wrong sound effect or
+   static, even when the count happens to work.
+
+   Seen with Wolfenstein 3D (WOLF3D.EXE, real mode). Under an SB Pro 2 the
+   game's blocks start at consecutive 4 KB pages (7AF30h, 7BF30h, 7CF30h).
+   Under Mega-Em they start at 7A0A0h, 80000h and 8A0A0h, and the bytes
+   read there don't match the sound data.
+
+   Patch: MEGAEM.DLL is stored XOR ADh inside MEGAEM.EXE (v3.11, 265333
+   bytes) at file offset 136170 (213EAh). In both handlers (DLL offsets
+   1C45Eh and 1C52Fh, plus 18h) replace the 12 bytes
+
+     66 A1 xx xx xx xx 66 A3 yy yy yy yy   mov ax,[x] / mov [y],ax
+
+   with
+
+     FF 35 D8 EB 01 00 8F 05 DC EB 01 00   push dword [ebd8] / pop dword [ebdc]
+
+   (before the XOR). This copies the address and count words to their
+   full copies in one go without touching AL, so the byte the program
+   wrote is the one forwarded. The 32-bit address fields stay at the same
+   byte positions, so the relocations still apply. With this patch,
+   Wolfenstein 3D's sound blocks under Mega-Em match the ones played
+   under an SB Pro 2.
