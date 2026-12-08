@@ -122,6 +122,7 @@ std::string Find_SoundFont(const std::string& sf /* Should not include path sepa
 
     for(size_t d = 0; d < sizeof(directories) / sizeof(directories[0]); d++) {
         for(size_t i = 0; i < sizeof(soundfonts) / sizeof(soundfonts[0]); i++) {
+            if(soundfonts[i][0] == '\0') continue; // No name: the path is the directory, which fopen() opens on POSIX
             const std::string path = std::string(directories[d]) + soundfonts[i];
             if(FILE* file = fopen(path.c_str(), "r")) {
                 fclose(file);
