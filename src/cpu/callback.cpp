@@ -194,8 +194,17 @@ void CALLBACK_IdleNoInts(void) {
 	}
 }
 
+/* A guest stuck in a loop through an unhooked vector (a #UD at 0000:0000 that INT 6 returns to, for one)
+ * calls this a few cycles apart: a line each time wrote gigabytes of log within a minute and slowed the
+ * emulation to a crawl, so each vector is logged a few times only */
 static Bitu default_handler(void) {
-	LOG(LOG_CPU,LOG_ERROR)("Illegal Unhandled Interrupt Called %X",lastint);
+	static uint32_t calls[256];
+	const uint32_t n = ++calls[lastint];
+	if (n <= 8)
+		LOG(LOG_CPU,LOG_ERROR)("Illegal Unhandled Interrupt Called %X%s",lastint,
+			n == 8 ? " (further calls of this interrupt are not logged)" : "");
+	else
+		calls[lastint] = 8; /* stays at the limit, never wraps back to logging */
 	return CBRET_NONE;
 }
 

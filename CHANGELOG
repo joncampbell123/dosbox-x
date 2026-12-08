@@ -1,4 +1,7 @@
 Next version:
+  - [AI] The "Illegal Unhandled Interrupt Called" message is logged only for
+    the first 8 calls of each vector. A guest looping through an unhooked
+    vector wrote gigabytes of log a minute and slowed emulation to a crawl.
   - [AI] GUS: new [gus] "gus midi irq" setting, the second IRQ in the generated
     ULTRASND (SBOS uses it as its Sound Blaster IRQ). The default (0, auto)
     picks a line not used by gusirq or the other cards configured (7 first),
