@@ -6,15 +6,18 @@
 # wsl-buildroot.sh defconfig                        (re)load the kiosk defconfig into $BR_OUT
 # wsl-buildroot.sh build <log-name> [make targets]  make in $BR_OUT, print a filtered summary
 # wsl-buildroot.sh boot-test <out-dir> [seconds]    qemu-boot-test.sh on $BR_OUT/images
+# wsl-buildroot.sh native-test <repo-dir> <patch-file> [gtest-filter]
+#                                                   native Linux debug build + gtest suite
 #
 # Environment: BR_OUT (default ~/br-out), BR_JOBS (default 4), BR_DIR (default ~/buildroot),
-# KIOSK_SRC (default ~/kiosk-src).
+# KIOSK_SRC (default ~/kiosk-src), KIOSK_NATIVE (default ~/kiosk-native).
 set -eu
 
 BR_DIR="${BR_DIR:-$HOME/buildroot}"
 BR_OUT="${BR_OUT:-$HOME/br-out}"
 BR_JOBS="${BR_JOBS:-4}"
 KIOSK_SRC="${KIOSK_SRC:-$HOME/kiosk-src}"
+KIOSK_NATIVE="${KIOSK_NATIVE:-$HOME/kiosk-native}"
 case "$BR_OUT" in /*) ;; *) BR_OUT="$HOME/$BR_OUT" ;; esac  # relative = under $HOME
 LOG_DIR="$HOME/br-logs"
 TOOLS="$HOME/br-tools"
@@ -122,8 +125,44 @@ cmd_boot_test() {
     return "$rc"
 }
 
+# Native Linux debug build of the synced tree, then the gtest suite (tests/tests.h is compiled
+# into src/debug/debug.cpp in C_DEBUG builds). Its own mirror: build products in ~/kiosk-src
+# would be rsynced into Buildroot's package build.
+cmd_native_test() {
+    repo="$1"; patch="$2"; filter="${3:-Kiosk*}"
+    saved_src="$KIOSK_SRC"
+    KIOSK_SRC="$KIOSK_NATIVE"
+    if ! ( cmd_sync "$repo" "$patch" ) > "$LOG_DIR/native-sync.log" 2>&1; then
+        echo "SYNC FAILED:"; cat "$LOG_DIR/native-sync.log"; exit 1
+    fi
+    KIOSK_SRC="$saved_src"
+    head -1 "$LOG_DIR/native-sync.log"
+    clean_path
+    cd "$KIOSK_NATIVE"
+    if [ ! -f Makefile ] || [ configure.ac -nt Makefile ]; then
+        { ./autogen.sh && ./configure --enable-sdl2 --enable-kiosk --enable-debug --disable-x11; } \
+            > "$LOG_DIR/native-configure.log" 2>&1 || {
+            echo "CONFIGURE FAILED: $LOG_DIR/native-configure.log"; tail -15 "$LOG_DIR/native-configure.log"; exit 1; }
+    fi
+    start=$(date +%s)
+    if ! make -j"$(( BR_JOBS + 2 ))" > "$LOG_DIR/native-build.log" 2>&1; then
+        echo "BUILD FAILED ($(( $(date +%s) - start ))s): $LOG_DIR/native-build.log"
+        grep -n 'error:\|undefined reference' "$LOG_DIR/native-build.log" | head -15
+        exit 1
+    fi
+    echo "BUILT in $(( $(date +%s) - start ))s"
+    mkdir -p "$HOME/native-run"
+    cd "$HOME/native-run"
+    rc=0
+    timeout 1200 "$KIOSK_NATIVE/src/dosbox-x" -tests --gtest_filter="$filter" \
+        > "$LOG_DIR/native-tests.log" 2>&1 || rc=$?
+    grep -E '^\[==========\]|^\[  PASSED  \]|^\[  FAILED  \]|^\[  SKIPPED \]' "$LOG_DIR/native-tests.log" | sort -u
+    echo "EXIT=$rc LOG=$LOG_DIR/native-tests.log"
+    return "$rc"
+}
+
 mkdir -p "$LOG_DIR"
-action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test ...}"
+action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test|native-test ...}"
 shift
 case "$action" in
     check) cmd_check ;;
@@ -131,5 +170,6 @@ case "$action" in
     defconfig) cmd_defconfig ;;
     build) cmd_build "$@" ;;
     boot-test) cmd_boot_test "$@" ;;
+    native-test) cmd_native_test "$@" ;;
     *) echo "unknown action: $action" >&2; exit 2 ;;
 esac
