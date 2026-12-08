@@ -1046,7 +1046,8 @@ std::string ParentDirOf(const std::string& path) {
 // sits on its parent's device
 bool MountPointReleased(const std::string& mount, bool was_mount_point) {
     struct stat st;
-    if (::stat(mount.c_str(), &st) != 0) return true;
+    // Only a confirmed disappearance counts: a dead FUSE mount fails with ENOTCONN while mounted
+    if (::stat(mount.c_str(), &st) != 0) return errno == ENOENT || errno == ENOTDIR;
     if (!was_mount_point) return false;
     struct stat parent;
     const std::string parent_dir = ParentDirOf(mount);

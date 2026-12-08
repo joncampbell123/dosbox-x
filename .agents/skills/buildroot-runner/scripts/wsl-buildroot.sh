@@ -53,12 +53,16 @@ cmd_check() {
 # (made by Windows git, which normalises CRLF; Linux git on /mnt/c sees every file modified).
 cmd_sync() {
     repo="$1"; patch="$2"
-    if [ ! -d "$KIOSK_SRC/.git" ]; then git clone -q "$repo" "$KIOSK_SRC"; fi
-    cd "$KIOSK_SRC"
-    git fetch -q "$repo" HEAD
-    git checkout -q -f --detach FETCH_HEAD
-    git clean -fdq  # ~/kiosk-src is a sync mirror: never point KIOSK_SRC at a working clone
-    if [ -s "$patch" ]; then git apply --whitespace=nowarn "$patch"; fi
+    # Each step fails explicitly: callers may run this where set -e is suspended (if/||), and a
+    # failed fetch must not leave the previous FETCH_HEAD to be built as if it were current
+    if [ ! -d "$KIOSK_SRC/.git" ]; then git clone -q "$repo" "$KIOSK_SRC" || return 1; fi
+    cd "$KIOSK_SRC" || return 1
+    git fetch -q "$repo" HEAD || { echo "SYNC: git fetch failed"; return 1; }
+    git checkout -q -f --detach FETCH_HEAD || { echo "SYNC: checkout failed"; return 1; }
+    git clean -fdq || return 1  # ~/kiosk-src is a sync mirror: never point KIOSK_SRC at a working clone
+    if [ -s "$patch" ]; then
+        git apply --whitespace=nowarn "$patch" || { echo "SYNC: the working-tree patch did not apply"; return 1; }
+    fi
     # Files new in the patch arrive 0644 (core.filemode=false on Windows): restore +x on scripts
     git -c core.quotePath=false ls-files --others --exclude-standard | while IFS= read -r f; do
         if [ "$(head -c 2 "$f")" = '#!' ]; then chmod +x "$f"; fi

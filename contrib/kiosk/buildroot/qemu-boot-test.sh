@@ -133,7 +133,12 @@ set -- $(part_bytes 3)
 DATA_PART_BYTES="$2"
 dd if="$DISK" of="$WORK/data.ext4" bs=1M iflag=skip_bytes,count_bytes skip="$1" count="$2" status=none
 e2fsck -fy "$WORK/data.ext4" >/dev/null 2>&1 || true
-debugfs -R 'cat /logs/current' "$WORK/data.ext4" > "$OUT/session.log" 2>/dev/null || true
+# The session log: svlogd's rotated files (@<timestamp>.s, oldest first by name) then current
+: > "$OUT/session.log"
+for f in $(debugfs -R 'ls -l /logs' "$WORK/data.ext4" 2>/dev/null | awk '{print $NF}' | grep '^@.*\.[su]$' | sort); do
+    debugfs -R "cat /logs/$f" "$WORK/data.ext4" >> "$OUT/session.log" 2>/dev/null || true
+done
+debugfs -R 'cat /logs/current' "$WORK/data.ext4" >> "$OUT/session.log" 2>/dev/null || true
 
 SERIAL="$OUT/serial.log"
 DATA="$WORK/data.ext4"
@@ -145,7 +150,8 @@ check() { # <description> <command...>
 exists_on_data() { debugfs -R "stat $1" "$DATA" 2>/dev/null | grep -q 'Size:'; }
 wrapper_starts() { grep -ac 'kiosk-session-wrapper: start' "$OUT/session.log" || true; }
 fs_bytes() { # block count x block size of the data filesystem
-    dumpe2fs -h "$DATA" 2>/dev/null | awk -F: '/^Block count/ {c=$2} /^Block size/ {s=$2} END {print c*s}'
+    # %.0f: mawk prints large products like 3.22123e+09 with plain print
+    dumpe2fs -h "$DATA" 2>/dev/null | awk -F: '/^Block count/ {c=$2} /^Block size/ {s=$2} END {printf "%.0f\n", c*s}'
 }
 data_grew() {
     image_bytes=$(stat -c %s "$IMAGES/dosbox-x-kiosk-appliance.img")

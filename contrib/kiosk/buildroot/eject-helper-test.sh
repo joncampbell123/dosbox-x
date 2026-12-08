@@ -40,13 +40,18 @@ HELPER_PID=$!
 i=0
 while [ ! -p "$KIOSK_EJECT_FIFO" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 
-request() { printf '%s\n' "$1" > "$KIOSK_EJECT_FIFO"; sleep 0.3; }
+request() { printf '%s\n' "$1" > "$KIOSK_EJECT_FIFO"; }
 request "$BASE/STICK"
 request "$BASE/BUSY_STICK"
 request "$BASE/STRAY"
 request "$BASE/STICK/../STRAY"
 request "/etc"
 request "$BASE/.mounts"
+# The FIFO write only confirms delivery: wait (up to 10 s) until the helper has logged all six
+handled() { grep -c 'kiosk-eject:' "$WORK/helper.log"; }
+i=0
+while [ "$(handled)" -lt 6 ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ "$i" -lt 100 ] || echo "TIMEOUT: the helper handled $(handled) of 6 requests"
 
 FAIL=0
 check() { # <description> <command...>

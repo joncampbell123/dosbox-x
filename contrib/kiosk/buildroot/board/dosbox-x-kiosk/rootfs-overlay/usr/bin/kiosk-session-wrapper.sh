@@ -44,30 +44,33 @@ fi
 
 # DOSBox-X's output (tty1 is covered by the kiosk UI) goes through svlogd: timestamped, rotated at
 # 4 MB, 3 old files kept (logs/current is the live one), so a guest flooding the log cannot fill
-# the data partition. On a read-only or missing data partition it goes to a tmpfs directory
-# instead: under /run, which only root can write, recreated each start (in world-writable /tmp
-# the kiosk user could plant a symlink there for root to chown). Root writes nothing inside a
-# kiosk-owned directory; svlogd's config is written as kiosk below.
+# the data partition. svlogd runs as root in a root-owned directory:
+# - root may use ext4's reserved blocks, so a data partition the session filled cannot stall
+#   svlogd (a stalled svlogd fills the pipe, and DOSBox-X then blocks on every log line);
+# - the kiosk user cannot plant links in it for root to follow.
+# The directory is made root-owned again on every start (chown -R -h -P follows no links; a link
+# or a non-directory in its place is replaced). On a read-only or missing data partition the log
+# goes to /run instead.
+prepare_log_dir() {
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then rm -f "$1" || return 1; fi
+    mkdir -p "$1" && chown -R -h -P root:root "$1" && chmod 0755 "$1" &&
+        printf 's4194304\nn3\n' > "$1/config"
+}
 LOG_DIR="$DATA/logs"
-if ! su -s /bin/sh "$KIOSK_USER" -c "mkdir -p '$LOG_DIR' && test -w '$LOG_DIR'" 2>/dev/null; then
+if ! prepare_log_dir "$LOG_DIR" 2>/dev/null; then
     LOG_DIR=/run/dosbox-kiosk-logs
-    { rm -rf "$LOG_DIR"; mkdir -m 0700 "$LOG_DIR" && chown "$KIOSK_USER:$KIOSK_USER" "$LOG_DIR"; } 2>/dev/null ||
-        true # Logging must not stop the session (svlogd then fails, but DOSBox-X starts)
+    prepare_log_dir "$LOG_DIR" 2>/dev/null || true # Logging must not stop the session
 fi
-export KIOSK_LOG_DIR="$LOG_DIR"
 
 # Run from the data partition so cwd-relative output (captures) stays off the tmpfs root.
 # (Kiosk mode itself never shows DOSBox-X's "select working folder" prompt.)
 cd "$DATA" || true
 
 # su keeps this environment (only HOME, SHELL, USER and LOGNAME change) and the tty1 session.
-# The start line lets the boot test count respawns.
-exec su -s /bin/sh "$KIOSK_USER" -c '
-    printf "s4194304\nn3\n" > "$KIOSK_LOG_DIR/config" 2>/dev/null
-    {
-        echo "kiosk-session-wrapper: start ($(id))"
-        exec /usr/bin/dosbox-x \
-            -kiosk-mode \
-            -kiosk-db /var/lib/dosbox-kiosk/catalog.db \
-            -kiosk-conf /var/lib/dosbox-kiosk/config/kiosk_base.conf
-    } 2>&1 | svlogd -tt "$KIOSK_LOG_DIR"'
+# The start line, written as the session user, lets the boot test count respawns and check the uid.
+su -s /bin/sh "$KIOSK_USER" -c '
+    echo "kiosk-session-wrapper: start ($(id))"
+    exec /usr/bin/dosbox-x \
+        -kiosk-mode \
+        -kiosk-db /var/lib/dosbox-kiosk/catalog.db \
+        -kiosk-conf /var/lib/dosbox-kiosk/config/kiosk_base.conf' 2>&1 | svlogd -tt "$LOG_DIR"

@@ -78,7 +78,7 @@ fi
 
 # Grow the filesystem to its partition when it is more than 1 MiB smaller
 fs_bytes="$(dumpe2fs -h "$dev" 2>/dev/null |
-    awk -F: '/^Block count/ {c=$2} /^Block size/ {s=$2} END {printf "%d", c*s}')"
+    awk -F: '/^Block count/ {c=$2} /^Block size/ {s=$2} END {printf "%.0f", c*s}')"  # %d is 32-bit
 part_bytes=$(( $(cat "$sys/size") * 512 ))
 if [ "${fs_bytes:-0}" -gt 0 ] && [ $(( part_bytes - fs_bytes )) -gt 1048576 ]; then
     e2fsck -fy "$dev" >/dev/null 2>&1
