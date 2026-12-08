@@ -1,6 +1,7 @@
 #ifndef DOSBOX_KIOSK_INPUT_ROUTER_H
 #define DOSBOX_KIOSK_INPUT_ROUTER_H
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
