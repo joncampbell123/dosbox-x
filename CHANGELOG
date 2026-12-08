@@ -1,4 +1,6 @@
 Next version:
+  - [AI] gustype=interwave: IVERI (5Bh) bits 7-4 are the read-only die
+    version (rev B), so Mega-Em 3.11 detects the InterWave.
   - [AI] gustype=interwave enhanced mode: effects processing. Voices feed
     the 8 effects accumulators (SEASI, effects volume SEVI/SEVFI, SMSI
     bit 4 alternate path); effects processor voices (SMSI bit 0) write

@@ -193,7 +193,7 @@ struct GFGus {
 
 	/* InterWave (Programmer's Guide chapter 12) */
 	uint8_t iwUICI, iwUDCI;	// 2XB index 0: Interrupt Control, DMA Channel Control (read back, follow the PnP settings)
-	uint8_t iwIVERI;	// GF1 5Bh: bit 3 URCR/UADR/GMCR read back, bit 1 MIDI data/control swap (MPU-401 order)
+	uint8_t iwIVERI;	// GF1 5Bh: bits 7-4 die version (read-only, 1 = rev B), bit 3 URCR/UADR/GMCR read back, bit 1 MIDI data/control swap (MPU-401 order)
 	uint8_t iwCMPTI;	// GF1 59h ICMPTI: bits 3-2/1-0 general purpose register 2/1 address bits 9-8
 	uint8_t iwEMUA;		// GF1 5Ch IEMUAI: read/write enables of the emulation addresses and the UART
 	uint8_t iwEMUB;		// GF1 5Dh IEMUBI: emulation interrupt enables (active low), status bit 7/6 sources
@@ -1530,7 +1530,9 @@ static void ExecuteGlobRegister(void) {
 			GUSReset();
 			break;
 		case 0x5b:  // InterWave IVERI: bit 3 makes URCR, UADR and GMCR readable, bit 1 swaps 3X0 and 3X1
-			if (gus_type == GUS_INTERWAVE) myGUS.iwIVERI = (uint8_t)(myGUS.gRegData >> 8);
+			/* bits 7-4 are read-only: Mega-Em detects the InterWave by writing IVERI XOR F2h and expecting
+			 * only bit 1 to change */
+			if (gus_type == GUS_INTERWAVE) myGUS.iwIVERI = (uint8_t)(0x10 | ((myGUS.gRegData >> 8) & 0x0F));
 			break;
 		case 0x52:  // InterWave LMCFI (16-bit)
 			if (gus_type == GUS_INTERWAVE) myGUS.iwLMCFI = myGUS.gRegData;
@@ -3169,7 +3171,7 @@ static void gus_iw_leave_enhanced(void) {
 static void gus_iw_reset_regs(void) {
 	myGUS.iwUICI = 0x07;
 	myGUS.iwUDCI = 0x00;
-	myGUS.iwIVERI = 0x00;
+	myGUS.iwIVERI = 0x10;	/* rev B silicon */
 	myGUS.iwCMPTI = 0x1F;
 	myGUS.iwEMUA = 0x00;
 	myGUS.iwEMUB = 0x30;
