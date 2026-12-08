@@ -783,7 +783,25 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   across a save state is not tested on its own (same re-arm code).
   Test helpers (Win16 Sound Recorder driver, MCI player, DOS capture test)
   were in the session scratchpad.
-- Not checked: other programs under SBOS. The WSS CD
+- Other programs under SBOS (classic, ULTRASND=240,3,3,5,7, BLASTER=A240
+  I7 D1, 1992 demos from ~/emu/demotest, compared with sbtype=sb2):
+  - Unreal (Future Crew; menu Right, Down, Enter = SoundBlaster 16 kHz):
+    on the SB, single-cycle DSP 14h blocks of 8193 bytes while the 8237
+    channel is auto-init over a 1024-byte ring (the DMA wraps 8 times per
+    block). Under SBOS the visuals run, the music plays about 1 s and
+    stops: 58 DRAM DMA transfers into GUS RAM 30000h in about 32 ms after
+    the first block, then nothing.
+  - Crystal Dream (Triton; keys 4, 3 = Sound Blaster mono 16 kHz): on the
+    SB, "GoldPlay" (DSP 14h of 65536 bytes, 8237 auto-init over 1 byte
+    rewritten from the timer interrupt). Under SBOS no music at all.
+  SBOS fetches the samples itself with GF1 DRAM DMA from what it reads out
+  of the 8237, which neither trick fits; probably a real GUS with SBOS
+  fails too, not confirmed. Open: trace SBOS's DSP 14h path (disassembly
+  of the resident part from the earlier sessions) to settle it. Not
+  tried: Amnesia (own protected mode, no memory managers: SBOS's NMI
+  trapping cannot work), Fishtro (sound setup not worked out). Test
+  harness (drun.py) was in the session scratchpad.
+- The WSS CD
   audio level is right after c3f1c4460 and 7a81f2467 (AUX1 08h = unity,
   1.5 dB steps, tested with a CD image and an MSCDEX play program).
 - MEGA-EM 2.07 (C:\ULTRASND\MEGAEM.EXE, needs an EMS manager) does not
