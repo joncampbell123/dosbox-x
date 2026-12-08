@@ -91,8 +91,8 @@ import sys, wave, array
 want = [44100.0 / 64, 44100.0 / 32, 44100.0 / 16]
 names = ['ROM 8-bit', 'DRAM 8-bit SUAI 1', 'DRAM 16-bit']
 files = sorted(sys.argv[1:])
-bad = len(files) != 4
-if len(files) == 4:
+bad = len(files) != 6
+if len(files) >= 4:
     # offset mode, LOFF 0 ROFF FFFh: left only
     w = wave.open(files[3]); a = array.array('h', w.readframes(w.getnframes()))
     rl = (sum(v * v for v in a[0::2]) / max(len(a) // 2, 1)) ** 0.5
@@ -116,6 +116,28 @@ for i, f in enumerate(files[:3]):
     ok = abs(hz - want[i]) < want[i] * 0.03
     bad |= not ok
     print('IWSYNTH %s: %.0f Hz (want %.0f) %s' % (names[i], hz, want[i], 'passed' if ok else 'failed'))
-if len(files) != 4: print('IWSYNTH: %d WAV files recorded, want 4 failed' % len(files))
+if len(files) == 6:
+    def chan(f):
+        w = wave.open(f); return w.getframerate(), array.array('h', w.readframes(w.getnframes()))[0::2]
+    # tremolo: RMS over 5ms windows swings by more than 4x
+    r, d = chan(files[4]); n = r // 200
+    env = [(sum(v * v for v in d[k:k + n]) / n) ** 0.5 for k in range(len(d) // 4, len(d) - n, n)]
+    ok = min(env) > 0 and max(env) / min(env) > 4
+    bad |= not ok
+    print('IWSYNTH tremolo: window rms %.0f to %.0f %s' % (min(env), max(env), 'passed' if ok else 'failed'))
+    # vibrato: pitch over 40ms windows (smoothed rising edges) sweeps by more than 15%
+    r, d = chan(files[5]); m = [sum(d[k:k + 8]) / 8.0 for k in range(0, len(d) - 8)]
+    t = max(abs(v) for v in m) / 4; edges = []; hi = m[0] > 0
+    for k, v in enumerate(m):
+        if not hi and v > t: hi = True; edges.append(k)
+        elif hi and v < -t: hi = False
+    win = r * 40 // 1000; fr = []
+    for s0 in range(len(m) // 8, len(m) - win, win // 2):
+        e = [x for x in edges if s0 <= x < s0 + win]
+        if len(e) > 2: fr.append((len(e) - 1) * float(r) / (e[-1] - e[0]))
+    ok = len(fr) > 4 and max(fr) / min(fr) > 1.15 and min(fr) > 500 and max(fr) < 900
+    bad |= not ok
+    print('IWSYNTH vibrato: %.0f to %.0f Hz %s' % (min(fr) if fr else 0, max(fr) if fr else 0, 'passed' if ok else 'failed'))
+if len(files) != 6: print('IWSYNTH: %d WAV files recorded, want 6 failed' % len(files))
 sys.exit(1 if bad else 0)" "$tmp"/cap/*.wav || fail=1
 exit $fail
