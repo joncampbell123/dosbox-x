@@ -30,9 +30,14 @@ clean_path() {
 cmd_check() {
     missing=""
     for t in make gcc g++ git rsync bc cpio unzip file wget perl patch python3 \
-             qemu-system-x86_64 mtools debugfs e2fsck gnuinstall; do
+             qemu-system-x86_64 mtools debugfs e2fsck; do
         command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
     done
+    # Buildroot needs GNU install: Ubuntu's default is GNU on older releases, uutils (with
+    # GNU as gnuinstall) on newer ones
+    if ! install --version 2>/dev/null | grep -q GNU && [ ! -x /usr/bin/gnuinstall ]; then
+        missing="$missing gnu-install"
+    fi
     [ -f /usr/share/ovmf/OVMF.fd ] || missing="$missing ovmf"
     [ -d "$BR_DIR" ] || missing="$missing buildroot-clone($BR_DIR)"
     [ -d "$KIOSK_SRC/.git" ] || missing="$missing kiosk-src-clone($KIOSK_SRC)"
@@ -52,7 +57,7 @@ cmd_sync() {
     git clean -fdq  # ~/kiosk-src is a sync mirror: never point KIOSK_SRC at a working clone
     if [ -s "$patch" ]; then git apply --whitespace=nowarn "$patch"; fi
     # Files new in the patch arrive 0644 (core.filemode=false on Windows): restore +x on scripts
-    git ls-files --others --exclude-standard | while IFS= read -r f; do
+    git -c core.quotePath=false ls-files --others --exclude-standard | while IFS= read -r f; do
         if [ "$(head -c 2 "$f")" = '#!' ]; then chmod +x "$f"; fi
     done
     echo "SYNCED: $(git log -1 --format='%h %s' | cut -c1-80)"
