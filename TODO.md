@@ -899,8 +899,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     is supported but not tested.
   - Done: the codec since 9cc8f5796 (the CS4231 code at PCODAR, mode 3
     select, PIO playback FIFO with overrun/underrun for all CS4231 codecs).
-    Not done: PIO record, mode 3 FIFO thresholds and service interrupts
-    (CFIG3I), separate record rate (I28/I29 in mode 3), the InterWave mixer
+    Variable frequency playback (CFIG3I[2], CPVFI) is done; it sets the
+    record rate too. Not done: PIO record, mode 3 FIFO thresholds and
+    service interrupts (CFIG3I), separate record rate (I28 in mode 3), the
+    InterWave mixer
     registers (I22/I23 mic, I25/I27 output attenuation, I26 mono).
   - IWINIT 2.23 (C:\GUSPNP in ~/emu/win311, INTERWAVE=C:\GUSPNP\IW.INI):
     "UltraSound card #1 initialized." It keeps the BIOS resources (does not
@@ -916,17 +918,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - The sample ROM (GM patches) used by the InterWave drivers.
   - Driver/software tests: SETUP.EXE (says the GUS IRQ fails its test),
     PLAY.EXE, Windows 3.1/95 InterWave drivers, SBOS/MEGA-EM on InterWave.
-  - IWSBOS 1.43 (C:\GUSPNP\IWSBOS.BAT) refuses to load with "No IWSBOS
-    Data Found in ROMs". IWSBSLDR (scan at 5602h in the load image) reads
-    only the 512-byte header of each of the four ROM banks: it needs
-    "INTRWAVE", series number (header byte 9) 0, and then walks the
-    top-level "FFFF" chunks from 200h for one whose first sub-chunk is
-    "SBOS" (509h-byte header, then the FM emulation tables and patch data).
-    The stand-in ROM from src/tools/guspnptest/mkiwrom.py has series number
-    1 and only the GM patch set, and no SBOS data is on the GUS PnP disks
-    (classic ULTRASND\SBOS\SBOSLIB.SBS is a different format). Next: dump
-    a real GUS PnP ROM with IWROMDMP and test IWSBOS with it as
-    "gus rom file". Without that: IW.INI [iwsbos] memcfg DRAM mode with
-    library512=/library1024= files, if any can be found.
+  - IWSBOS 1.43 (C:\GUSPNP\IWSBOS.BAT): works with the real GUS PnP ROM
+    (~/doc/gus/interwave-rom-dump, AMDGM_1_1_ 06/08/1995, 1 MB; IWROM0.BIN
+    or its first 1 MB as "gus rom file"). IWSBSLDR (scan at 5602h in the
+    load image) reads the 512-byte header of each ROM bank and needs
+    "INTRWAVE", series number (header byte 9) 0, and a top-level "FFFF"
+    chunk whose first sub-chunk is "SBOS" (the real ROM has it at F00Bh).
+    The stand-in ROM from mkiwrom.py has neither: "No IWSBOS Data Found in
+    ROMs". IWSBOS plays the Sound Blaster DMA through the codec in mode 3
+    with variable frequency playback (CFIG3I[2], CPVFI), emulated since
+    then: the doslib dos86s test.exe plays its 441 Hz test WAV at the
+    right pitch (before, 5.5 kHz from CPDFI alone, a quarter of the pitch).
+    Not yet checked: games, the FM emulation, IWSBOS in DRAM mode.
   Documentation: ~/doc/gus (InterWave IC Am78C201-202 Programmer's Guide
   Rev 2, Am78C201A data sheet).
