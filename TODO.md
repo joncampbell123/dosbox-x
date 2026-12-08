@@ -929,6 +929,18 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     with variable frequency playback (CFIG3I[2], CPVFI), emulated since
     then: the doslib dos86s test.exe plays its 441 Hz test WAV at the
     right pitch (before, 5.5 kHz from CPDFI alone, a quarter of the pitch).
-    Not yet checked: games, the FM emulation, IWSBOS in DRAM mode.
+    Wolfenstein 3D 1.4 under IWSBOS (BLASTER=A240 I5 D1 T3) now plays its
+    digitized sounds and its AdLib music through IWSBOS's FM emulation, at
+    the same pitches and similar levels as on sbtype=sbpro2. Two fixes
+    were needed: 2X6 bits 5-6 now clear when the last voice interrupt is
+    acknowledged through the voice control registers (IWSBOS reads SVIRI,
+    which clears nothing, and looped forever on the sign-on screen), and
+    389h reads as 2X9h (IWSBOS reads the captured AdLib data there; it read
+    FFh, so every operator played at full attenuation). Open: in the
+    a small OPL test (additive patch, modulator TL 3Fh written while
+    C0h=00h, then C0h=01h) IWSBOS leaves the modulator voice at the TL it
+    had before, so later carrier TL changes only partly lower the level.
+    That looks like IWSBOS's own ordering, to be checked on the real card.
+    Not yet checked: IWSBOS in DRAM mode.
   Documentation: ~/doc/gus (InterWave IC Am78C201-202 Programmer's Guide
   Rev 2, Am78C201A data sheet).
