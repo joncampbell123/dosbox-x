@@ -1075,14 +1075,16 @@ static void GUS_MidiTxDone(Bitu val) {
 
 static void CheckVoiceIrq(void) {
 	Bitu totalmask=(myGUS.RampIRQ|myGUS.WaveIRQ) & myGUS.ActiveMask;
-	if (!totalmask) {
-		GUS_CheckIRQ();
-		return;
-	}
 
-	if (myGUS.RampIRQ) myGUS.IRQStatus|=0x40;
-	if (myGUS.WaveIRQ) myGUS.IRQStatus|=0x20;
+	/* 2X6 bits 6 (volume) and 5 (wave) follow the voices' pending interrupts. They also clear when a
+	 * program acknowledges through the voice and volume control registers (bit 7 Low) instead of
+	 * reading SVII (8Fh): InterWave IWSBOS 1.43 reads SVIRI (9Fh), which clears nothing, writes the
+	 * voice's control registers, and loops for as long as 2X6 shows either bit. */
+	myGUS.IRQStatus&=0x9f;
+	if (myGUS.RampIRQ & myGUS.ActiveMask) myGUS.IRQStatus|=0x40;
+	if (myGUS.WaveIRQ & myGUS.ActiveMask) myGUS.IRQStatus|=0x20;
 	GUS_CheckIRQ();
+	if (!totalmask) return;
 	for (;;) {
 		uint32_t check=(1u << myGUS.IRQChan);
 		if (totalmask & check) return;
@@ -2449,9 +2451,14 @@ void GUS_AdLibWrite(Bitu port,uint8_t val) {
 	write_gus(GUS_BASE + 0x208 + (port & 1),val,1);
 }
 
-/* 388h read with no OPL: answered only while SBOS emulates an AdLib (45h bits 0-1), so a bare GUS does not pass AdLib detection */
-uint8_t GUS_AdLibRead(void) {
-	if (myGUS.GUSRam == NULL || !(myGUS.TimerControl & 0x03)) return 0xff;
+/* 388h read with no OPL: answered only while SBOS emulates an AdLib (45h bits 0-1), so a bare GUS does not pass AdLib detection.
+ * 389h reads as 2X9h, the data the program last wrote to the AdLib data port: InterWave IWSBOS 1.43 reads the captured
+ * byte there (and the register index at 2XAh); before, every byte it captured read as FFh and its FM emulation played
+ * every operator at full attenuation. */
+uint8_t GUS_AdLibRead(Bitu port) {
+	if (myGUS.GUSRam == NULL) return 0xff;
+	if (port & 1) return (uint8_t)read_gus(GUS_BASE + 0x209,1);
+	if (!(myGUS.TimerControl & 0x03)) return 0xff;
 	return (uint8_t)read_gus(GUS_BASE + 0x208,1);
 }
 

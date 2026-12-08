@@ -3667,8 +3667,8 @@ static void adlib_gusforward(Bitu port,Bitu val,Bitu /*iolen*/) {
 	GUS_AdLibWrite(port,(uint8_t)val);
 }
 
-static Bitu adlib_gusread(Bitu /*port*/,Bitu /*iolen*/) {
-	return GUS_AdLibRead();
+static Bitu adlib_gusread(Bitu port,Bitu /*iolen*/) {
+	return GUS_AdLibRead(port);
 }
 
 bool SB_Get_Address(Bitu& sbaddr, Bitu& sbirq, Bitu& sbdma) {
@@ -4790,7 +4790,7 @@ class SBLASTER: public Module_base {
 					case OPL_none:
 						if (!IS_PC98_ARCH) {
 							WriteHandler[0].Install(0x388,adlib_gusforward,IO_MB,2);
-							ReadHandler[0].Install(0x388,adlib_gusread,IO_MB);
+							ReadHandler[0].Install(0x388,adlib_gusread,IO_MB,2);
 						}
 						break;
 					case OPL_opl2:

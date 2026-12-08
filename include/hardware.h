@@ -46,7 +46,7 @@ unsigned int SB_GetPASType(void); /* 0=none 1=PAS 2=PAS Plus 3=PAS 16 */
 bool TS_Get_Address(Bitu& tsaddr, Bitu& tsirq, Bitu& tsdma);
 
 void GUS_AdLibWrite(Bitu port,uint8_t val);
-uint8_t GUS_AdLibRead(void);
+uint8_t GUS_AdLibRead(Bitu port);
 FILE * OpenCaptureFile(const char * type,const char * ext);
 
 void CAPTURE_AddWave(uint32_t freq, uint32_t len, int16_t * data);

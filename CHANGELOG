@@ -1,4 +1,9 @@
 Next version:
+  - [AI] GUS: the 2X6 wave/volume IRQ status bits clear when the last voice
+    interrupt is acknowledged through the voice control registers, and a
+    read of AdLib port 389h returns the GUS AdLib data latch (2X9h) when no
+    OPL is emulated. InterWave IWSBOS no longer hangs games such as
+    Wolfenstein 3D, and its FM emulation is no longer silent.
   - [AI] GUS InterWave: codec variable frequency playback in mode 3
     (CFIG3I bit 2, CPVFI). IWSBOS plays Sound Blaster audio this way; it
     played at a quarter of the pitch before. ROM banks with no ROM read
