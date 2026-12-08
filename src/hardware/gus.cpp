@@ -315,6 +315,10 @@ class GUSChannel {
 		uint16_t WaveFreq = 0;
 		uint8_t  IWUpper = 0;		/* InterWave SUAI (10h): address bits 23-22, enhanced mode only */
 		uint8_t  IWMode = 0x02;		/* InterWave SMSI (15h): bit 7 ROM, 6 u-law, 1 voice off; enhanced mode only */
+		uint8_t  IWFrac0 = 0;		/* InterWave SFCI bit 0 (enhanced mode): half of a 1/512 step per frame */
+		uint8_t  IWFracPhase = 0;	/* alternates, adding the extra step every other frame */
+		uint16_t IWROff = 0x070, IWLOff = 0;		/* InterWave SROI/SLOI (0Ch/13h) bits 15-4: current offsets */
+		uint16_t IWROffFinal = 0x070, IWLOffFinal = 0;	/* SROFI/SLOFI (1Bh/1Ch): the offsets move 1 per frame toward these */
 
 		uint32_t RampStart = 0;
 		uint32_t RampEnd = 0;
@@ -380,6 +384,7 @@ class GUSChannel {
 			else {
 				WaveAdd = ((uint32_t)(val >> 1)) << ((uint32_t)(WAVE_FRACT-9));
 			}
+			IWFrac0 = (uint8_t)((myGUS.iwSGMI & 1) ? (val & 1) : 0);
 		}
 		void WriteWaveCtrl(uint8_t val) {
 			uint8_t oldctrl = WaveCtrl;
@@ -470,6 +475,11 @@ class GUSChannel {
 				 *
 				 *      This "bug" was implemented on purpose because real Gravis Ultrasound hardware acts this way. */
 				uint32_t WaveExtra = 0;
+				uint32_t WaveAdd = this->WaveAdd;
+				if (IWFrac0) { /* InterWave 10-bit frequency fraction */
+					IWFracPhase ^= 1;
+					if (!IWFracPhase) WaveAdd++;
+				}
 				if (WaveCtrl & WCTRL_DECREASING/*backwards (direction)*/) {
 					/* unsigned int subtract, mask, compare. will miss start pointer if WaveStart <= WaveAdd.
 					 * This bug is deliberate, accurate to real GUS hardware, do not fix. */
@@ -528,10 +538,23 @@ class GUSChannel {
 					myGUS.WaveIRQ |= irqmask;
 			}
 		}
+		INLINE bool IWOffsetMode(void) const {
+			return (myGUS.iwSGMI & 1) && (IWMode & 0x20);
+		}
+		/* InterWave offset mode (SMSI[5]): the left and right offsets replace the pan table attenuation,
+		 * in the same units as the volume (Programmer's Guide equations 7-2, 7-3) */
+		INLINE void IWOffsetUpdate(void) {
+			if (IWROff == IWROffFinal && IWLOff == IWLOffFinal) return;
+			if (IWROff < IWROffFinal) IWROff++; else if (IWROff > IWROffFinal) IWROff--;
+			if (IWLOff < IWLOffFinal) IWLOff++; else if (IWLOff > IWLOffFinal) IWLOff--;
+			UpdateVolumes();
+		}
 		INLINE void UpdateVolumes(void) {
-			int32_t templeft=(int32_t)RampVol - (int32_t)PanLeft;
+			const int32_t panl = IWOffsetMode() ? (int32_t)((uint32_t)IWLOff << RAMP_FRACT) : (int32_t)PanLeft;
+			const int32_t panr = IWOffsetMode() ? (int32_t)((uint32_t)IWROff << RAMP_FRACT) : (int32_t)PanRight;
+			int32_t templeft=(int32_t)RampVol - panl;
 			templeft&=~(templeft >> 31); /* <- NTS: This is a rather elaborate way to clamp negative values to zero using negate and sign extend */
-			int32_t tempright=(int32_t)RampVol - (int32_t)PanRight;
+			int32_t tempright=(int32_t)RampVol - panr;
 			tempright&=~(tempright >> 31); /* <- NTS: This is a rather elaborate way to clamp negative values to zero using negate and sign extend */
 			VolLeft=vol16bit[templeft >> RAMP_FRACT];
 			VolRight=vol16bit[tempright >> RAMP_FRACT];
@@ -610,6 +633,7 @@ class GUSChannel {
 
 						WaveUpdate();
 						RampUpdate();
+						if (IWOffsetMode()) IWOffsetUpdate();
 					}
 				}
 			}
@@ -629,6 +653,7 @@ class GUSChannel {
 
 						WaveUpdate();
 						RampUpdate();
+						if (IWOffsetMode()) IWOffsetUpdate();
 					}
 				}
 			}
@@ -817,6 +842,7 @@ static void GUSReset(void) {
 		myGUS.ActiveChannelsUser = 14;
 		myGUS.ActiveMask=0xffffffffU >> (32-myGUS.ActiveChannels);
 		myGUS.basefreq = (uint32_t)((float)1000000/(1.619695497*(float)(myGUS.ActiveChannels)));
+		if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1)) { myGUS.ActiveChannels = 32; myGUS.ActiveMask = 0xffffffffU; myGUS.basefreq = 44100; }
 
 		gus_chan->FillUp();
 		if (!myGUS.fixed_sample_rate_output)	gus_chan->SetFreq(myGUS.basefreq);
@@ -1090,9 +1116,13 @@ static uint16_t ExecuteReadRegister(void) {
 		case 0x8b: // Channel LSW current address register
 			if (curchan) return (uint16_t)(curchan->WaveAddr);
 			else return 0x0000;
-		case 0x8c: // Channel pan pot register
+		case 0x8c: // Channel pan pot register; InterWave enhanced mode: SROI
+			if (curchan && gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1)) return (uint16_t)(curchan->IWROff << 4);
 			if (curchan) return (uint16_t)(curchan->PanPot << 8);
 			else return 0x0800;
+		case 0x93: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWLOff << 4) : 0); return myGUS.gRegData;
+		case 0x9b: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWROffFinal << 4) : 0x0700); return myGUS.gRegData;
+		case 0x9c: if (gus_type == GUS_INTERWAVE) return (uint16_t)(((myGUS.iwSGMI & 1) && curchan) ? (curchan->IWLOffFinal << 4) : 0); return myGUS.gRegData;
 		case 0x8d: // Channel volume control register
 			if (curchan) return curchan->ReadRampCtrl() << 8;
 			else return 0x0300;
@@ -1136,8 +1166,42 @@ static void GUS_TimerEvent(Bitu val) {
 }
 
 
+/* the number of voices processed and the frame rate, from SAVI (0Eh); the InterWave in enhanced mode
+ * (SGMI[0]) always processes all 32 voices at 44.1kHz and SAVI has no effect */
+static void GUS_ApplyActiveChannels(void) {
+	if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1)) {
+		myGUS.ActiveChannels = 32;
+		myGUS.basefreq = 44100;
+	}
+	else {
+		myGUS.ActiveChannels = myGUS.ActiveChannelsUser;
+
+		if (gus_type < GUS_INTERWAVE) {
+			// GUS MAX behavior seen on real hardware
+			if(myGUS.ActiveChannels < 3) myGUS.ActiveChannels += 2;
+			if(myGUS.ActiveChannels > 32) myGUS.ActiveChannels = 32;
+		}
+		else {
+			// Interwave PnP behavior seen on real hardware
+			if(myGUS.ActiveChannels < 14) myGUS.ActiveChannels = 14;
+			if(myGUS.ActiveChannels > 32) myGUS.ActiveChannels = 32;
+		}
+
+		myGUS.basefreq = (uint32_t)(0.5 + 1000000.0 / (1.619695497 * (double)(myGUS.ActiveChannels)));
+	}
+
+	myGUS.ActiveMask=0xffffffffU >> (32-myGUS.ActiveChannels);
+
+	if (!myGUS.fixed_sample_rate_output)	gus_chan->SetFreq(myGUS.basefreq);
+	else					gus_chan->SetFreq(GUS_RATE);
+
+#if LOG_GUS
+	LOG_MSG("GUS set to %d channels fixed=%u freq=%luHz", myGUS.ActiveChannels,myGUS.fixed_sample_rate_output,(unsigned long)myGUS.basefreq);
+#endif
+	for (Bitu i=0;i<myGUS.ActiveChannels;i++) guschan[i]->UpdateWaveRamp();
+}
+
 static void ExecuteGlobRegister(void) {
-	int i;
 	//	if (myGUS.gRegSelect|1!=0x44) LOG_MSG("write global register %x with %x", myGUS.gRegSelect, myGUS.gRegData);
 	switch(myGUS.gRegSelect) {
 		case 0x0:  // Channel voice control register
@@ -1213,9 +1277,22 @@ static void ExecuteGlobRegister(void) {
 				curchan->WaveAddr = (curchan->WaveAddr & WAVE_LSWMASK) | tmpaddr;
 			}
 			break;
-		case 0xC:  // Channel pan pot register
+		case 0xC:  // Channel pan pot register; InterWave enhanced mode: SROI bits 15-4 (pan in bits 11-8)
 			gus_chan->FillUp();
+			if (curchan && gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1)) curchan->IWROff = (uint16_t)((myGUS.gRegData >> 4) & 0xFFF);
 			if(curchan) curchan->WritePanPot((uint16_t)myGUS.gRegData>>8);
+			break;
+		case 0x13:  // InterWave SLOI
+		case 0x1B:  // InterWave SROFI
+		case 0x1C:  // InterWave SLOFI
+			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1) && curchan != NULL) {
+				const uint16_t v = (uint16_t)((myGUS.gRegData >> 4) & 0xFFF);
+				gus_chan->FillUp();
+				if (myGUS.gRegSelect == 0x13) curchan->IWLOff = v;
+				else if (myGUS.gRegSelect == 0x1B) curchan->IWROffFinal = v;
+				else curchan->IWLOffFinal = v;
+				curchan->UpdateVolumes();
+			}
 			break;
 		case 0xD:  // Channel volume control register
 			gus_chan->FillUp();
@@ -1257,29 +1334,7 @@ static void ExecuteGlobRegister(void) {
 			 * NOTED: Gravis Ultrasound Plug & Play (interwave) cards *do* enforce the 14-channel minimum.
 			 *        You can write less than 14 channels to this register, but unlike the Classic and Max
 			 *        cards they will not run faster than 44.1KHz. */
-			myGUS.ActiveChannels = myGUS.ActiveChannelsUser;
-
-			if (gus_type < GUS_INTERWAVE) {
-				// GUS MAX behavior seen on real hardware
-				if(myGUS.ActiveChannels < 3) myGUS.ActiveChannels += 2;
-				if(myGUS.ActiveChannels > 32) myGUS.ActiveChannels = 32;
-			}
-			else {
-				// Interwave PnP behavior seen on real hardware
-				if(myGUS.ActiveChannels < 14) myGUS.ActiveChannels = 14;
-				if(myGUS.ActiveChannels > 32) myGUS.ActiveChannels = 32;
-			}
-
-			myGUS.ActiveMask=0xffffffffU >> (32-myGUS.ActiveChannels);
-			myGUS.basefreq = (uint32_t)(0.5 + 1000000.0 / (1.619695497 * (double)(myGUS.ActiveChannels)));
-
-			if (!myGUS.fixed_sample_rate_output)	gus_chan->SetFreq(myGUS.basefreq);
-			else					gus_chan->SetFreq(GUS_RATE);
-
-#if LOG_GUS
-			LOG_MSG("GUS set to %d channels fixed=%u freq=%luHz", myGUS.ActiveChannels,myGUS.fixed_sample_rate_output,(unsigned long)myGUS.basefreq);
-#endif
-			for (i=0;i<myGUS.ActiveChannels;i++) guschan[i]->UpdateWaveRamp();
+			GUS_ApplyActiveChannels();
 			break;
 		case 0x10:  // Undocumented register used in Fast Tracker 2; InterWave SUAI (enhanced mode)
 			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1) && curchan != NULL) {
@@ -1291,6 +1346,7 @@ static void ExecuteGlobRegister(void) {
 			if (gus_type == GUS_INTERWAVE && (myGUS.iwSGMI & 1) && curchan != NULL) {
 				gus_chan->FillUp();
 				curchan->IWMode = (uint8_t)((myGUS.gRegData >> 8) & 0xF3);
+				curchan->UpdateVolumes(); /* SMSI[5] offset mode */
 			}
 			break;
 		case 0x19:  // InterWave SGMI
@@ -1298,7 +1354,12 @@ static void ExecuteGlobRegister(void) {
 				const uint8_t v = (uint8_t)((myGUS.gRegData >> 8) & 0x03);
 				gus_chan->FillUp();
 				if ((myGUS.iwSGMI & 1) && !(v & 1)) gus_iw_leave_enhanced();
+				const bool modechange = ((myGUS.iwSGMI ^ v) & 1) != 0;
 				myGUS.iwSGMI = v;
+				if (modechange) {
+					GUS_ApplyActiveChannels();
+					for (Bitu c=0;c<32;c++) guschan[c]->WriteWaveFreq(guschan[c]->WaveFreq); /* SFCI bit 0 */
+				}
 			}
 			break;
 		case 0x41:  // Dma control register
@@ -2854,10 +2915,14 @@ static void gus_iw_leave_enhanced(void) {
 		if (guschan[c] == NULL) continue;
 		guschan[c]->IWUpper = 0;
 		guschan[c]->IWMode = 0x02;
+		guschan[c]->IWFrac0 = 0;
+		guschan[c]->IWLOff = guschan[c]->IWLOffFinal = 0;
+		guschan[c]->IWROff = guschan[c]->IWROffFinal = (uint16_t)((guschan[c]->PanPot & 0xF) << 8);
 		const uint32_t m = ((uint32_t)1u << (WAVE_FRACT + 20u)) - 1u;
 		guschan[c]->WaveStart &= m;
 		guschan[c]->WaveEnd &= m;
 		guschan[c]->WaveAddr &= m;
+		guschan[c]->UpdateVolumes();
 	}
 }
 

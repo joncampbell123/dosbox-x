@@ -1,4 +1,8 @@
 Next version:
+  - [AI] gustype=interwave enhanced mode: all 32 voices at 44.1kHz (SAVI
+    ignored), the 10-bit frequency fraction (SFCI bit 0), and offset mode
+    (SMSI bit 5) with left/right offsets SLOI/SROI moving toward
+    SLOFI/SROFI one step per frame.
   - [AI] gustype=interwave: synthesizer enhanced mode (SGMI bit 0), first
     part: per-voice upper address (SUAI) and mode (SMSI: ROM, u-law, voice
     off), 22-bit voice addresses, and the 8/16-bit local memory address
