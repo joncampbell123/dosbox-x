@@ -578,6 +578,16 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   PNPISA01.BIN is byte-identical to sbtype=sb16vibra's (checked 2026-12-06).
   The TXT decode in that archive comes from an older DUMP.EXE that misreads
   the IRQ descriptors (tag 22h has no information byte, so high-true edge).
+- Full duplex: according to the Windows 9x drivers, SB16 cards have a full
+  duplex mode (play and record at the same time). Not emulated, and how it
+  works on the card is not known yet. Probably one transfer runs on the
+  8-bit DMA channel and the other on the 16-bit one (playback 16-bit,
+  recording 8-bit or the other way), with both DSP commands active at
+  once and the IRQ status (mixer 82h) telling them apart. Find out by
+  decompiling the Windows 9x SB16 driver (the full duplex code path: which
+  DSP commands, in what order, which DMA channels), then emulate it and
+  test with a Windows 9x program that opens waveIn and waveOut at the
+  same time.
 
 # Ensoniq AudioPCI emulation
 
