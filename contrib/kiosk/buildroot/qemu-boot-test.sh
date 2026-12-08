@@ -1,16 +1,21 @@
 #!/bin/sh
 # Boots the appliance image in QEMU (UEFI) and checks that the kiosk came up.
 #
-# Usage: qemu-boot-test.sh <buildroot-images-dir> [out-dir] [seconds]
+# Usage: [GROW=<size>] qemu-boot-test.sh <buildroot-images-dir> [out-dir] [seconds]
 #   Needs qemu-system-x86_64, OVMF (override with OVMF=...), mtools, e2fsprogs (debugfs), python3.
+#   GROW (e.g. 2G) enlarges the disk copy first, like writing the image to a bigger disk.
 #
 # The test boots a copy of the image. The copy's grub.cfg also logs to the serial port.
 # After <seconds> it saves a screenshot, powers off, and reads the data partition. It passes when:
 #   - the kernel reaches init without a panic, and dosbox-x never traps or segfaults;
-#   - the session wrapper ran once: it rotates the log on every start and the copy starts
-#     empty, so a session.log.1 means init respawned it (any crash, not only signals);
-#   - DOSBox-X created the catalog and its session log on the data partition;
-#   - the session log shows a desktop OpenGL context (not "OpenGL ES").
+#   - the data partition was checked (e2fsck) and mounted at boot;
+#   - the session wrapper started exactly once (it logs one start line per start, so a second
+#     one means init respawned it after any crash, not only signals), as the kiosk user;
+#   - DOSBox-X created the catalog and its session log (svlogd's logs/current) on the data
+#     partition, and the log shows a desktop OpenGL context (not "OpenGL ES");
+#   - MIDI opened through FluidSynth with a soundfont (the VM has no sound card: QEMU's HDA
+#     codecs don't probe under TCG, so audio output itself is not exercised);
+#   - with GROW: the data partition and its filesystem grew into the added space.
 # Outputs in <out-dir>: serial.log, screen.png, session.log.
 set -eu
 
@@ -32,6 +37,8 @@ trap 'exit 130' INT TERM  # dash skips the EXIT trap on signal death; exiting ru
 
 DISK="$WORK/disk.img"
 cp "$IMAGES/dosbox-x-kiosk-appliance.img" "$DISK"
+GROW="${GROW:-}"
+if [ -n "$GROW" ]; then truncate -s "+$GROW" "$DISK"; fi
 
 # Byte offset and size of GPT partition <n> (1-based)
 part_bytes() {
@@ -123,9 +130,10 @@ QEMU_PID=
 # Read the data partition (LABEL=KIOSK_DATA, partition 3). The guest was not unmounted:
 # replay the ext4 journal first, since debugfs reads only checkpointed metadata.
 set -- $(part_bytes 3)
+DATA_PART_BYTES="$2"
 dd if="$DISK" of="$WORK/data.ext4" bs=1M iflag=skip_bytes,count_bytes skip="$1" count="$2" status=none
 e2fsck -fy "$WORK/data.ext4" >/dev/null 2>&1 || true
-debugfs -R 'cat /logs/session.log' "$WORK/data.ext4" > "$OUT/session.log" 2>/dev/null || true
+debugfs -R 'cat /logs/current' "$WORK/data.ext4" > "$OUT/session.log" 2>/dev/null || true
 
 SERIAL="$OUT/serial.log"
 DATA="$WORK/data.ext4"
@@ -135,14 +143,34 @@ check() { # <description> <command...>
     if "$@"; then echo "PASS: $desc"; else echo "FAIL: $desc"; FAIL=1; fi
 }
 exists_on_data() { debugfs -R "stat $1" "$DATA" 2>/dev/null | grep -q 'Size:'; }
-wrapper_started_once() { ! exists_on_data /logs/session.log.1; }
+wrapper_starts() { grep -ac 'kiosk-session-wrapper: start' "$OUT/session.log" || true; }
+fs_bytes() { # block count x block size of the data filesystem
+    dumpe2fs -h "$DATA" 2>/dev/null | awk -F: '/^Block count/ {c=$2} /^Block size/ {s=$2} END {print c*s}'
+}
+data_grew() {
+    image_bytes=$(stat -c %s "$IMAGES/dosbox-x-kiosk-appliance.img")
+    fs=$(fs_bytes)
+    # The partition took the added space, and the filesystem fills the partition (within 1%)
+    [ "$DATA_PART_BYTES" -gt $(( 1073741824 + $(numfmt --from=iec "$GROW") / 2 )) ] &&
+        [ "$fs" -gt $(( DATA_PART_BYTES / 100 * 99 )) ] &&
+        echo "  data partition $(( DATA_PART_BYTES / 1048576 )) MiB, filesystem $(( fs / 1048576 )) MiB (image $(( image_bytes / 1048576 )) MiB)"
+}
 check "kernel reached init" grep -q 'Run /init\|Freeing unused kernel' "$SERIAL"
 check "no kernel panic" sh -c '! grep -q "Kernel panic" "$1"' _ "$SERIAL"
 check "dosbox-x never trapped or segfaulted" \
     sh -c '! grep -q "traps: dosbox-x\|dosbox-x\[[0-9]*\]: segfault" "$1"' _ "$SERIAL"
-check "session wrapper started once (no session.log.1)" wrapper_started_once
-check "catalog created on the data partition" exists_on_data /catalog.db
+check "data partition checked and mounted at boot" \
+    sh -c 'grep -q "kiosk-data: e2fsck .*: \(clean\|errors corrected\)" "$1" &&
+           grep -q "kiosk-data: mounted" "$1"' _ "$SERIAL"
 check "session log written" test -s "$OUT/session.log"
+check "session wrapper started exactly once" test "$(wrapper_starts)" -eq 1
+check "DOSBox-X runs as the kiosk user" grep -aq 'kiosk-session-wrapper: start (uid=1000(kiosk)' "$OUT/session.log"
+check "catalog created on the data partition" exists_on_data /catalog.db
+# "synth" renders FluidSynth into DOSBox-X's mixer and opens only once a soundfont has loaded
+check "MIDI opened through FluidSynth with a soundfont" \
+    sh -c 'grep -aq "MIDI:Opened device:\(synth\|fluidsynth\)" "$1" &&
+           ! grep -aq "Failed to load SoundFont" "$1"' _ "$OUT/session.log"
+if [ -n "$GROW" ]; then check "data partition grew into the added $GROW" data_grew; fi
 # -a: after the hard power-off, delayed allocation can leave NUL blocks in the log
 # Desktop GL reports a bare version ("4.5 (Compatibility Profile) Mesa ..."); GLES reports
 # "OpenGL ES 3.2 ...", and a failed context logs "(null)"
