@@ -1,0 +1,59 @@
+Mega-Em 3.11 (MEGAEM.EXE, Gravis UltraSound PnP / AMD InterWave)
+
+Runs in DOSBox-X with gustype=interwave and isapnpbios=true. It needs VCPI,
+so set in [dos]:
+
+  ems=emm386
+  emm386 startup active=true
+
+Without that it stops with "No VCPI interface found". If there is no
+InterWave ROM image ([gus] "gus rom file"), it wants small/medium/large.bnk
+in ULTRADIR. With a ROM image whose header starts with "INTRWAVE" it plays
+the General MIDI patches straight from ROM. src/tools/guspnptest/mkiwrom.py
+builds a stand-in ROM from the GUS PnP PATCHES\GSFULL4M.FFF/.DAT.
+
+Known issues:
+
+1. Sound Blaster playback from real-mode (V86) programs stops after the
+   first block when the program uses single-cycle DMA. This is a bug in
+   Mega-Em, not in DOSBox-X. 32-bit DOS extender programs (DOS4GW) are
+   not affected, because they program the 8237 directly instead of
+   through Mega-Em's port traps.
+
+   Mega-Em traps the 8237 ports of the emulated SB DMA channel and
+   forwards each write to the real controller. Its handler for the
+   channel's count port (port 03h for DMA 1; code at 0100:01010F43 in
+   Mega-Em's 32-bit DLL as loaded) keeps its own copy of the count:
+
+     push esi
+     mov  esi,[ebd4]         ; own low/high byte toggle
+     xor  dword [ebd4],1
+     mov  [esi+ebda],al      ; save the byte in its own count copy
+     or   esi,esi
+     jz   pass
+     mov  ax,[ebda]          ; high byte: reloads the whole count into AX
+     mov  [ebde],ax
+   pass:
+     pop  esi
+     jmp  out_dx_al          ; forwards AL to the real 8237
+
+   On the high byte write AX is reloaded with the whole count before AL is
+   forwarded, so the real 8237 gets the low byte twice. A count of 5621h
+   becomes 2121h. Mega-Em's own copy is correct.
+
+   Mega-Em plays the SB audio through the InterWave codec on the program's
+   DMA channel and sets the codec's playback sample count from the DSP
+   block length (5621h). The 8237 stops at its terminal count after 2122h
+   bytes and masks the channel. The codec's sample counter only counts
+   samples transferred by DMA (InterWave Programmer's Guide, Table 6-9),
+   so it never reaches zero, never interrupts, and Mega-Em never raises the
+   SB IRQ. The program waits for an IRQ that never comes. A real card
+   should behave the same way.
+
+   Seen with doslib hw/sndsb test.exe: dos86l (real mode) stalls, while
+   dos386f (DOS4GW) plays. A program is only affected when the high and
+   low bytes of its DMA count differ.
+
+   A small test that writes the count port under Mega-Em shows the low
+   byte twice for every pair: 21h/56h becomes 21h/21h, even with immediate
+   values.
