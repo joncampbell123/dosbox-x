@@ -1237,6 +1237,15 @@ static uint16_t ExecuteReadRegister(void) {
 		case 0x8d: // Channel volume control register
 			if (curchan) return curchan->ReadRampCtrl() << 8;
 			else return 0x0300;
+		case 0x9f: // InterWave SVIRI: SVII without clearing the interrupt conditions
+			if (gus_type == GUS_INTERWAVE) {
+				const uint32_t mask = 1u << myGUS.IRQChan;
+				tmpreg = myGUS.IRQChan | 0x20;
+				if (!(myGUS.RampIRQ & mask)) tmpreg |= 0x40;
+				if (!(myGUS.WaveIRQ & mask)) tmpreg |= 0x80;
+				return (uint16_t)(tmpreg << 8);
+			}
+			return myGUS.gRegData;
 		case 0x8f: // General channel IRQ status register
 			tmpreg=myGUS.IRQChan|0x20;
 			uint32_t mask;

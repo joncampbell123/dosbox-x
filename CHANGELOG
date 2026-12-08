@@ -1,4 +1,6 @@
 Next version:
+  - [AI] gustype=interwave: SVIRI (9Fh), the voice IRQ status read
+    without clearing; the GUS PnP PLAY.EXE MIDI player no longer hangs.
   - [AI] gustype=interwave: LMSBAI (51h), the 16-bit local memory port
     (DRAM or ROM), used by Mega-Em 3.11 to read the ROM patch set.
   - [AI] gustype=interwave: IVERI (5Bh) bits 7-4 are the read-only die
