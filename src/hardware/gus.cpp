@@ -1485,16 +1485,25 @@ static bool gus_max_present = false;
 static IO_ReadHandleObject gus_max_codec_rh;
 static IO_WriteHandleObject gus_max_codec_wh;
 
+/* the board has a codec (gus_max_present: the MAX's CS4231 or the InterWave's own) and decodes it now: the MAX
+ * when its 3X6 control register enables it, the InterWave at PCODAR while the audio device is active (the
+ * handlers are removed when it is not) */
+static bool gus_codec_decoded(void) {
+	if (!gus_max_present) return false;
+	if (gus_type == GUS_INTERWAVE) return true;
+	return (myGUS.gUltraMAXControl & GUSMAX_CTRL_ENABLE) != 0;
+}
+
 static Bitu read_gus_cs4231(Bitu port,Bitu iolen) {
 	(void)iolen;
-	if (!gus_max_present || !(myGUS.gUltraMAXControl & GUSMAX_CTRL_ENABLE))
+	if (!gus_codec_decoded())
 		return GUSMAX_OPEN_BUS;
 	return gus_max_codec.ReadPort((uint8_t)((port - gus_max_codec_base) & GUSMAX_CODEC_PORT_MASK));
 }
 
 static void write_gus_cs4231(Bitu port,Bitu val,Bitu iolen) {
 	(void)iolen;
-	if (!gus_max_present || !(myGUS.gUltraMAXControl & GUSMAX_CTRL_ENABLE))
+	if (!gus_codec_decoded())
 		return;
 	gus_max_codec.WritePort((uint8_t)((port - gus_max_codec_base) & GUSMAX_CODEC_PORT_MASK), (uint8_t)val);
 	Bitu r = gus_max_codec.SampleRate();
@@ -1508,7 +1517,7 @@ static void write_gus_cs4231(Bitu port,Bitu val,Bitu iolen) {
 static void GUS_MAX_CodecCallBack(Bitu len) {
 	if (!gus_max_chan) return;
 	if (!len) return;
-	if (!(myGUS.gUltraMAXControl & GUSMAX_CTRL_ENABLE) || !gus_max_codec.PlaybackEnabled()) {
+	if (!gus_codec_decoded() || !gus_max_codec.PlaybackEnabled()) {
 		gus_max_chan->AddSilence();
 		return;
 	}
@@ -1523,7 +1532,7 @@ static void gus_max_map_codec(Bitu addr) {
 	gus_max_codec_rh.Uninstall();
 	gus_max_codec_wh.Uninstall();
 	gus_max_codec_base = addr;
-	if (!gus_max_present) return;
+	if (!gus_max_present || addr == 0) return;
 	gus_max_codec_rh.Install(addr, read_gus_cs4231, IO_MB, GUSMAX_CODEC_PORTS);
 	gus_max_codec_wh.Install(addr, write_gus_cs4231, IO_MB, GUSMAX_CODEC_PORTS);
 }
@@ -2729,6 +2738,15 @@ class GUS_IW_PnP : public ISAPnPDevice {
 			}
 			myGUS.dma2 = (d2 != 0 && d2 != 2 && d2 != 4) ? d2 : myGUS.dma1;
 
+			/* the codec: at PCODAR, its interrupt on channel 1, playback on DMA channel 2, record on channel 1 */
+			if (gus_max_present) {
+				const Bitu cod = io[LDN_AUDIO][2] & 0x3FCu;
+				gus_max_map_codec((on && cod != 0) ? cod : 0);
+				gus_max_codec.SetIRQ(myGUS.irq1);
+				gus_max_codec.SetPlaybackDMA(myGUS.dma2);
+				gus_max_codec.SetCaptureDMA(myGUS.dma1);
+			}
+
 			LOG(LOG_MISC,LOG_NORMAL)("GUS PnP: audio %s, 2X0 at %03Xh, 3X0 at %03Xh, codec at %03Xh, IRQ %u/%u, DMA %u/%u",
 				on ? "active" : "inactive",(unsigned)p2,(unsigned)gus_p3xr,(unsigned)(io[LDN_AUDIO][2] & 0x3FCu),
 				(unsigned)myGUS.irq1,(unsigned)myGUS.irq2,(unsigned)myGUS.dma1,(unsigned)myGUS.dma2);
@@ -3056,7 +3074,8 @@ class GUS:public Module_base{
 				WriteHandler[11].Install(0x706 + GUS_BASE,write_gus,IO_MB); // Mixer data / GUS UltraMAX Control register
 			}
 #endif
-			if (gus_type == GUS_MAX) {
+			if (gus_type == GUS_MAX || gus_type == GUS_INTERWAVE) {
+				gus_max_codec.SetInterWave(gus_type == GUS_INTERWAVE);
 				gus_max_codec.Reset();
 				gus_max_codec.SetIRQ(myGUS.irq1);
 				gus_max_codec.SetPlaybackDMA(myGUS.dma2);
@@ -3077,13 +3096,13 @@ class GUS:public Module_base{
 			}
 			// Register the Mixer CallBack 
 			gus_chan=MixerChan.Install(GUS_CallBack,GUS_RATE,"GUS");
-			if (gus_type == GUS_MAX) {
+			if (gus_max_present) {
 				gus_max_chan = MixerChanMax.Install(GUS_MAX_CodecCallBack, (unsigned int)gus_max_codec.SampleRate(), GUSMAX_MIXER_NAME);
 				gus_max_chan->Enable(true);
 				gus_max_codec.SetDacChannel(gus_max_chan);
 				gus_max_codec.SetAux(0, CS4231_AUX_GUS);
 				gus_max_codec.SetAux(1, CS4231_AUX_CD);
-				LOG_MSG("GUSMAX: CS4231 at %03Xh", (unsigned int)gus_max_codec_base);
+				LOG_MSG("%s: codec at %03Xh", gus_type == GUS_INTERWAVE ? "GUS InterWave" : "GUSMAX", (unsigned int)gus_max_codec_base);
 			}
 
 			// FIXME: Could we leave the card in reset state until a fake ULTRINIT runs?

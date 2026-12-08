@@ -172,6 +172,7 @@ CS4231::CS4231() {
 	memset(loop, 0, sizeof(loop));
 	cap_hiss_rand = 1;
 	cap_tone_angle = 0;
+	iw = false;
 	Reset();
 }
 
@@ -256,30 +257,45 @@ void CS4231::UpdateMixerShim(unsigned index) {
 	X(wave_vol_mask) X(enable) X(init) X(aci_count) X(count) X(freq) X(out_l) X(out_r) \
 	X(adpcm_predictor) X(adpcm_step_index) X(adpcm_data) X(adpcm_pos) \
 	X(cap_dma) X(cap_ff) X(cap_lo) X(cap_active) X(cap_count) X(cap_frac) X(cap_tone_angle) X(cap_hiss_rand)
-#define CS4231_STATE_VERSION 1u
+/* version 2 adds these after the version 1 fields */
+#define CS4231_STATE_FIELDS_V2(X) \
+	X(pio_play) X(pio_fifo) X(pio_n) X(pio_r)
+
+#define CS4231_STATE_VERSION 2u
 
 void CS4231::SaveState(std::ostream &stream) {
 	const uint32_t version = CS4231_STATE_VERSION;
 	stream.write(reinterpret_cast<const char*>(&version), sizeof(version));
 #define CS4231_W(f) stream.write(reinterpret_cast<const char*>(&f), sizeof(f));
 	CS4231_STATE_FIELDS(CS4231_W)
+	CS4231_STATE_FIELDS_V2(CS4231_W)
 #undef CS4231_W
 }
 
 bool CS4231::LoadState(std::istream &stream) {
-	size_t size = 0;
+	size_t size = 0, size2 = 0;
 #define CS4231_SZ(f) size += sizeof(f);
 	CS4231_STATE_FIELDS(CS4231_SZ)
 #undef CS4231_SZ
+#define CS4231_SZ2(f) size2 += sizeof(f);
+	CS4231_STATE_FIELDS_V2(CS4231_SZ2)
+#undef CS4231_SZ2
 	uint32_t version = 0;
 	stream.read(reinterpret_cast<char*>(&version), sizeof(version));
-	if (!stream || version != CS4231_STATE_VERSION) return false;
+	if (!stream || version < 1u || version > CS4231_STATE_VERSION) return false;
+	if (version >= 2u) size += size2;
 	std::vector<char> buf(size);
 	stream.read(buf.data(), (std::streamsize)size);
 	if (!stream) return false;
 	size_t o = 0;
 #define CS4231_R(f) memcpy(&f, buf.data() + o, sizeof(f)); o += sizeof(f);
 	CS4231_STATE_FIELDS(CS4231_R)
+	if (version >= 2u) {
+		CS4231_STATE_FIELDS_V2(CS4231_R)
+	} else {
+		pio_play = false;
+		pio_n = pio_r = 0;
+	}
 #undef CS4231_R
 	for (unsigned t = 0; t < CS4231_LOOP_TAPS; t++) LoopResync(t);
 	UpdateMixerShim(0xff);
@@ -398,6 +414,8 @@ void CS4231::Reset() {
 	trd = 0;
 	mce = CS4231_MCE;
 	enable = false;
+	pio_play = false;
+	pio_n = pio_r = 0;
 	count = 0;
 	out_l = 0;
 	out_r = 0;
@@ -619,7 +637,7 @@ unsigned CS4231::DmaBytesLeft() const {
 }
 
 void CS4231::AlignDmaFrame(unsigned need) {
-	if (need <= 1) return;
+	if (need <= 1 || pio_play) return;
 	unsigned left = DmaBytesLeft();
 	while (left > 0 && left < need) {
 		uint8_t d;
@@ -628,7 +646,47 @@ void CS4231::AlignDmaFrame(unsigned need) {
 	}
 }
 
+/* the playback FIFO holds 16 samples of the current format */
+unsigned CS4231::PioCapacity() const {
+	unsigned n = 16u * BytesPerPeriod();
+	return n > sizeof(pio_fifo) ? (unsigned)sizeof(pio_fifo) : n;
+}
+
+/* status bit 1 (PRDY): the playback data port takes a byte */
+void CS4231::UpdatePrdy() {
+	if (pio_play && pio_n < PioCapacity())
+		status |= CS4231_PRDY;
+	else
+		status &= (uint8_t)~CS4231_PRDY;
+}
+
+void CS4231::PioWrite(uint8_t b) {
+	if (!pio_play) return;
+	if (pio_n >= PioCapacity()) {
+		regs[CS4231_IRQSTAT] |= 0x02;	/* playback FIFO overrun */
+		status |= CS4231_SER;
+		return;
+	}
+	pio_fifo[(pio_r + pio_n) % sizeof(pio_fifo)] = b;
+	pio_n++;
+	UpdatePrdy();
+}
+
+bool CS4231::PioRead(uint8_t &b) {
+	if (pio_n == 0) {
+		regs[CS4231_IRQSTAT] |= 0x01;	/* playback FIFO underrun */
+		status |= CS4231_SER;
+		return false;
+	}
+	b = pio_fifo[pio_r];
+	pio_r = (uint8_t)((pio_r + 1u) % sizeof(pio_fifo));
+	pio_n--;
+	UpdatePrdy();
+	return true;
+}
+
 bool CS4231::ReadDmaByte(uint8_t &b) {
+	if (pio_play) return PioRead(b);
 	DmaChannel *ch = GetDMAChannel(dma);
 	if (!ch) return false;
 	if (dma >= 4) {
@@ -848,10 +906,12 @@ uint8_t CS4231::ReadPort(uint8_t offset) {
 				ret = regs[index];
 			}
 			break;
-		case 2: // status port: bit 0 is the pending interrupt
+		case 2: // status port: bit 0 is the pending interrupt. Reading it clears the FIFO error bits (I24 3-0).
 			ret = status;
+			regs[CS4231_IRQSTAT] &= (uint8_t)~0x0fu;
+			status &= (uint8_t)~CS4231_SER;
 			break;
-		case 3: // programmed-I/O sample port; PIO is not implemented, so this reads as 0x80
+		case 3: // record data port: programmed-I/O capture is not implemented, so this reads as 0x80
 			ret = 0x80;
 			break;
 	}
@@ -889,6 +949,12 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 						dma_ff = 0;
 					}
 					enable = ((val & (CS4231_PEN | CS4231_PPIO)) == CS4231_PEN);
+					{
+						const bool pio = ((val & (CS4231_PEN | CS4231_PPIO)) == (CS4231_PEN | CS4231_PPIO));
+						if (pio != pio_play) pio_n = pio_r = 0;
+						pio_play = pio;
+						UpdatePrdy();
+					}
 					if (!enable) {
 						out_l = 0;
 						out_r = 0;
@@ -911,7 +977,12 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 				case CS4231_VERSION:
 					break;
 				case CS4231_MISCINFO:
-					regs[CS4231_MISCINFO] = (uint8_t)(CS4231_RES | (val & (CS4231_MODE2 | CS4231_C8CME)) | (regs[CS4231_MISCINFO] & CS4231_ID));
+					/* InterWave CMODEI: "To enter mode 3, write 6Ch to this port; bit 5 is forced Low for writes of
+					 * any other value." Bit 5 is CS4231 C8CME, which the InterWave does not have. */
+					if (iw)
+						regs[CS4231_MISCINFO] = (uint8_t)(CS4231_RES | (val & CS4231_MODE2) | (val == 0x6C ? 0x20 : 0x00) | (regs[CS4231_MISCINFO] & CS4231_ID));
+					else
+						regs[CS4231_MISCINFO] = (uint8_t)(CS4231_RES | (val & (CS4231_MODE2 | CS4231_C8CME)) | (regs[CS4231_MISCINFO] & CS4231_ID));
 					if (val & CS4231_MODE2)
 						fmt_mask = CS4231_MODE2_FMT;
 					else
@@ -965,7 +1036,8 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 			regs[CS4231_IRQSTAT] &= 0x0f;
 			LowerIRQ();
 			break;
-		default: // programmed-I/O sample port; not implemented
+		default: // playback data port: programmed-I/O playback
+			PioWrite(val);
 			break;
 	}
 }
@@ -973,7 +1045,7 @@ void CS4231::WritePort(uint8_t offset, uint8_t val) {
 void CS4231::Generate(int16_t *stereo, Bitu frames) {
 	Bitu i;
 	for (i = 0; i < frames; i++) {
-		if (!enable) {
+		if (!enable && !pio_play) {
 			stereo[i * 2] = 0;
 			stereo[i * 2 + 1] = 0;
 			continue;
@@ -1086,7 +1158,8 @@ void CS4231::Generate(int16_t *stereo, Bitu frames) {
 		if ((regs[CS4231_PLAYFMT] & CS4231_FMT) == CS4231_FMT_ADPCM) {
 			if (adpcm_pos != pos0 && !(adpcm_pos & 7))
 				count--;
-		} else if (dma_tick) {
+		} else if (dma_tick && !(pio_play && iw && (regs[CS4231_MISCINFO] & 0x60) == 0x60)) {
+			/* in InterWave mode 3 the playback counter does not count in I/O mode */
 			count--;
 		}
 

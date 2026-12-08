@@ -1,4 +1,8 @@
 Next version:
+  - [AI] gustype=interwave has its codec, decoded at the PnP codec address
+    (PCODAR), with InterWave mode 3 selection. CS4231 codecs (WSS, GUS MAX,
+    InterWave) support programmed-I/O playback through the 16-sample FIFO
+    with overrun/underrun flags. IWINIT now initializes the card.
   - [AI] gustype=interwave is now an ISA Plug & Play card (GRV0001) with the
     resource data of a real UltraSound Plug & Play. The PnP configuration
     moves the GUS ports, IRQs and DMA channels; the card starts as a PnP BIOS

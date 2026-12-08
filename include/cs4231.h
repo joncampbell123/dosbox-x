@@ -190,7 +190,9 @@ public:
 	void WritePort(uint8_t offset, uint8_t val);
 	void Generate(int16_t *stereo, Bitu frames);
 	Bitu SampleRate() const { return (Bitu)freq; }
-	bool PlaybackEnabled() const { return enable; }
+	bool PlaybackEnabled() const { return enable || pio_play; }
+	/* The AMD InterWave's codec: the CS4231 plus mode 3 (CMODEI = 6Ch) */
+	void SetInterWave(bool on) { iw = on; }
 	/* Save state: the registers and the playback/capture state. The settings (recording source, mixer
 	 * shim, AUX wiring, mixer channel) stay as configured. LoadState() leaves the codec as it is and
 	 * returns false when the stream has no codec record (a state saved before there was one). */
@@ -200,6 +202,10 @@ public:
 	~CS4231();
 private:
 	bool ReadDmaByte(uint8_t &b);
+	bool PioRead(uint8_t &b);
+	unsigned PioCapacity() const;
+	void PioWrite(uint8_t b);
+	void UpdatePrdy();
 	unsigned DmaBytesLeft() const;
 	void AlignDmaFrame(unsigned need);
 	void UpdateFreq();
@@ -271,6 +277,13 @@ private:
 	uint32_t cap_hiss_rand;
 	CS4231RecSource rec_source;
 	unsigned BytesPerPeriod() const;
+
+	/* programmed-I/O playback (I9 PEN and PPIO): the guest writes samples to the playback data port into the
+	 * 16-sample playback FIFO, which plays out at the sample rate */
+	bool iw;
+	bool pio_play;
+	uint8_t pio_fifo[64];
+	uint8_t pio_n, pio_r;
 };
 
 #endif
