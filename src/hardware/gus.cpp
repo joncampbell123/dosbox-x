@@ -3027,6 +3027,36 @@ void GUS_RestoreEvents(void) {
 }
 
 /* GUS MAX codec: appended to the mixer component after the older sound devices */
+/* GUS RAM: appended to the mixer component after the older sound devices. A tag and the size, then the
+ * bytes; a state saved before there was this record leaves GUS RAM as it is (and so did all of them before:
+ * the RAM was not saved at all). */
+void POD_Save_GUSRAM(std::ostream& stream) {
+	char name[8] = "GUSRAM";
+	const uint32_t size = (test && myGUS.GUSRam) ? myGUS.memsize : 0;
+	stream.write(name, sizeof(name));
+	stream.write(reinterpret_cast<const char*>(&size), sizeof(size));
+	if (size) stream.write(reinterpret_cast<const char*>(myGUS.GUSRam), (std::streamsize)size);
+}
+
+void POD_Load_GUSRAM(std::istream& stream) {
+	char name[8] = {0};
+	uint32_t size = 0;
+	stream.read(name, sizeof(name));
+	stream.read(reinterpret_cast<char*>(&size), sizeof(size));
+	if (!stream || strncmp(name, "GUSRAM", sizeof(name)) != 0 || size > (16u << 20)) {
+		stream.clear();
+		return;
+	}
+	std::vector<uint8_t> buf(size);
+	if (size) stream.read(reinterpret_cast<char*>(buf.data()), (std::streamsize)size);
+	if (!stream) { stream.clear(); return; }
+	if (!test || !myGUS.GUSRam || size == 0) return;
+	/* a GUS with another amount of RAM now: what fits, the rest as a reset leaves it */
+	const uint32_t n = size < myGUS.memsize ? size : myGUS.memsize;
+	memcpy(myGUS.GUSRam, buf.data(), n);
+	if (n < myGUS.memsize) memset(myGUS.GUSRam + n, 0xFF, myGUS.memsize - n);
+}
+
 void POD_Save_GUSMAX(std::ostream& stream) {
 	CS4231_SaveRecord(stream, "GUSMAX", (test && gus_max_present) ? &gus_max_codec : NULL);
 }
@@ -3128,7 +3158,15 @@ void POD_Load_GUS( std::istream& stream )
 	READ_POD( &vol16bit, vol16bit );
 	READ_POD( &pantable, pantable );
 
-	READ_POD( &myGUS, myGUS );
+	/* the struct is saved as raw bytes: the RAM buffer and its size are this session's (configured, allocated
+	 * at startup), not the saving session's, whose pointer means nothing here */
+	{
+		uint8_t *ram = myGUS.GUSRam;
+		const uint32_t memsize = myGUS.memsize;
+		READ_POD( &myGUS, myGUS );
+		myGUS.GUSRam = ram;
+		myGUS.memsize = memsize;
+	}
 
 	for( int lcv=0; lcv<32; lcv++ ) {
 		if( !guschan[lcv] ) continue;

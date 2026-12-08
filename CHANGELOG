@@ -1,4 +1,7 @@
 Next version:
+  - [AI] GUS save states now include GUS RAM, and a load keeps this session's
+    RAM buffer and configured RAM size (it restored the saving session's
+    pointer). Older states load and leave GUS RAM as it is.
   - [AI] The "Illegal Unhandled Interrupt Called" message is logged only for
     the first 8 calls of each vector. A guest looping through an unhooked
     vector wrote gigabytes of log a minute and slowed emulation to a crawl.
