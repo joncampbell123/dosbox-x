@@ -1,6 +1,6 @@
 ---
 name: github-pr-review
-description: Fetches, filters, replies to, and resolves GitHub PR review threads using the GitHub CLI (gh) with stdin JSON payloads immune to Windows/PowerShell quoting issues. Use whenever triaging or resolving PR comments on GitHub.
+description: Fetches, filters, replies to, and resolves GitHub PR review threads using the GitHub CLI (gh) with JSON payloads passed as files, immune to Windows/PowerShell quoting issues. Use whenever triaging or resolving PR comments on GitHub.
 ---
 
 # Skill: `github-pr-review`
@@ -9,7 +9,9 @@ description: Fetches, filters, replies to, and resolves GitHub PR review threads
 Streamlines PR review triage and thread resolution via `gh api graphql` on Windows while avoiding:
 - Truncated raw GraphQL dumps (filters unresolved threads and strips bot HTML/prompt boilerplate).
 - Stale `GITHUB_TOKEN` environment variable overrides (runs an upfront `gh auth status` diagnostic).
-- Windows/PowerShell backtick and double-quote argument splitting (always passes GraphQL payloads over stdin via `gh api graphql --input -`).
+- Quoting damage: every GraphQL payload goes to gh as a BOM-less UTF-8 file (`gh api graphql --input <file>`, in `scripts/gh-graphql.ps1`), so backticks, double quotes, non-ASCII text and Windows paths arrive verbatim.
+
+Both scripts run under Windows PowerShell 5.1 (`powershell`) and PowerShell 7 (`pwsh`). Under 5.1, piping a payload to gh on stdin fails with `Problems parsing JSON (HTTP 400)`; that is why the payload is a file.
 
 ## Scripts
 
@@ -17,12 +19,12 @@ Streamlines PR review triage and thread resolution via `gh api graphql` on Windo
 ```powershell
 powershell -ExecutionPolicy Bypass -File .agents/skills/github-pr-review/scripts/fetch-pr-threads.ps1 -Pr 3 -UnresolvedOnly
 ```
-- Defaults to the current git repository's `owner/name` (auto-detected via `gh repo view` or `git remote get-url origin`), or specify `-Owner` and `-Repo`.
+- Defaults to the `owner/name` of the `origin` remote, or specify `-Owner` and `-Repo`.
 - Use `-UnresolvedOnly` to show only open threads and save context tokens.
 - Strips CodeRabbit HTML `<picture>` badges and `<details>Prompt for AI Agents</details>` blocks for concise output.
 
-### 2. Batch Reply & Resolve Threads (Stdin JSON)
-Create a JSON file (e.g., in your scratch directory) containing an array of objects:
+### 2. Batch Reply & Resolve Threads
+Create a UTF-8 JSON file (e.g., in your scratch directory) containing an array of objects:
 ```json
 [
   {
@@ -36,6 +38,13 @@ Then run:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .agents/skills/github-pr-review/scripts/resolve-pr-threads.ps1 -InputJson "path/to/actions.json"
 ```
-- Uses `gh api graphql --input -` with UTF-8 JSON piped via stdin, so markdown backticks, double quotes, and Windows paths are preserved verbatim.
+- The keys are exactly `threadId` (required), `body` (the reply text) and `resolve` (boolean, default `true`). The whole file is checked first: an entry with any other key (e.g. `"reply"`), without `threadId`, with a quoted `resolve`, or with no `body` and `"resolve": false` fails the run before any thread is touched.
 - Set `"resolve": false` to reply without resolving.
-- Omit `"body"` (or set it empty) to resolve without posting a reply.
+- Omit `"body"` to resolve without posting a reply.
+
+## Tests
+Offline, against a fake `gh` (`tests/fake-gh/`). Run under both shells after changing a script:
+```powershell
+powershell -ExecutionPolicy Bypass -File .agents/skills/github-pr-review/tests/github-pr-review.Tests.ps1
+pwsh -File .agents/skills/github-pr-review/tests/github-pr-review.Tests.ps1
+```
