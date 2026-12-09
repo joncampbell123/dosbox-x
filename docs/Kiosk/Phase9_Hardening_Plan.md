@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, merged via PR #14), `feat/kiosk-phase-9-part8` (3d-6 UI sweep, merged via PR #15), `feat/kiosk-phase-9-part9` (USB mount-scan CUE containment, merged via PR #16), `feat/kiosk-phase-9-part10` (KioskManager takes a context, merged via PR #17), `feat/kiosk-phase-9-part11` (subprocess runner, merged via PR #18), `feat/kiosk-phase-9-part12` (schema versions, busy timeout, visible DB fallback, merged via PR #19), `feat/kiosk-phase-9-part13` (one data root, UTF-8 host paths, merged via PR #20), `feat/kiosk-phase-9-part14` (DB transactions, merged via PR #21), `feat/kiosk-phase-9-part15` (Mode B two-phase publication, merged via PR #22), `feat/kiosk-phase-9-part16` (step 4 runtime gates, merged via PR #23), `feat/kiosk-phase-9-part17` (media manager move, merged via PR #24), `feat/kiosk-phase-9-part18` (step 6a, merged via PR #25), `feat/kiosk-phase-9-part19` (step 6b, merged via PR #27), `feat/kiosk-phase-9-part20` (step 7: tooling fixes and AGENTS.md landmarks, merged via PR #28), `feat/kiosk-phase-9-part21` (step 7: Phase 5–8 retrospective, ADRs, user guide, merged via PR #29), `feat/kiosk-phase-9-part22` (§9.4 upstream regression, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, merged via PR #14), `feat/kiosk-phase-9-part8` (3d-6 UI sweep, merged via PR #15), `feat/kiosk-phase-9-part9` (USB mount-scan CUE containment, merged via PR #16), `feat/kiosk-phase-9-part10` (KioskManager takes a context, merged via PR #17), `feat/kiosk-phase-9-part11` (subprocess runner, merged via PR #18), `feat/kiosk-phase-9-part12` (schema versions, busy timeout, visible DB fallback, merged via PR #19), `feat/kiosk-phase-9-part13` (one data root, UTF-8 host paths, merged via PR #20), `feat/kiosk-phase-9-part14` (DB transactions, merged via PR #21), `feat/kiosk-phase-9-part15` (Mode B two-phase publication, merged via PR #22), `feat/kiosk-phase-9-part16` (step 4 runtime gates, merged via PR #23), `feat/kiosk-phase-9-part17` (media manager move, merged via PR #24), `feat/kiosk-phase-9-part18` (step 6a, merged via PR #25), `feat/kiosk-phase-9-part19` (step 6b, merged via PR #27), `feat/kiosk-phase-9-part20` (step 7: tooling fixes and AGENTS.md landmarks, merged via PR #28), `feat/kiosk-phase-9-part21` (step 7: Phase 5–8 retrospective, ADRs, user guide, merged via PR #29), `feat/kiosk-phase-9-part22` (§9.4 upstream regression, merged via PR #30), `feat/kiosk-phase-9-part23` (§9.3 power-loss resilience, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -41,10 +41,11 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ✅ Done: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count; PR #21 `4228f6595`), Mode B two-phase publication and streamed injection (PR #22 `c9aea1455`) | PR #18–#22 |
 | **6** | Appliance: desktop GL, QEMU boot (6a); privilege drop, single bootloader, data fsck/grow (6b) | ✅ Done: desktop GL through libglvnd + EGL on KMSDRM, the image builds and passes the QEMU/UEFI boot test (part 18, PR #25 `b574b521e`); DOSBox-X runs as an unprivileged `kiosk` user with a root eject helper, GRUB only, the data partition checked every boot and grown to fill the disk, size-capped log (part 19, PR #27 `1bf91a7bd`) | PR #25, PR #27 |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ✅ Done: tooling fixes and AGENTS.md landmarks (part 20, PR #28 `293156c8a`); [Phase 5–8 retrospective](./Phase5_to_8_Retrospective.md), [ADRs](./adr/README.md) for steps 2, 3, 6a and 6b, and the [user guide](./Kiosk_User_Guide.md) renamed and extended through Phase 8 and the appliance (part 21, PR #29 `d7691bb2c`) | PR #28, PR #29 |
-| **9.4** | Upstream regression: non-kiosk builds and a kiosk build without `-kiosk-mode` behave as upstream | 🟡 In progress: footprint check in the pre-commit hook, baseline-vs-HEAD harness, upstream CI on the fork, and the regressions they found (part 22, [below](#94-upstream-regression-part-22)) | `feat/kiosk-phase-9-part22` |
-| **9.1–9.3, 9.5** | End-to-end validation (see implementation plan) | ⬜ After 9.4 | — |
+| **9.4** | Upstream regression: non-kiosk builds and a kiosk build without `-kiosk-mode` behave as upstream | ✅ Done: footprint check in the pre-commit hook, baseline-vs-HEAD harness, upstream CI on the fork, and the regressions they found (part 22, PR #30 `414de205b`, [below](#94-upstream-regression-part-22)) | PR #30 |
+| **9.3** | Power loss: repeated power cuts on one appliance disk; the catalog and data partition recover | 🟡 In progress: catalog check and backup restore, data-partition repair and notices, QEMU power-cut test (part 23, [below](#93-power-loss-resilience-part-23)) | `feat/kiosk-phase-9-part23` |
+| **9.1, 9.2, 9.5** | End-to-end validation (see implementation plan) | ⬜ After 9.3 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **213** / **216** after the §9.3 catalog recovery and data-partition notices (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -507,7 +508,7 @@ Built in WSL Ubuntu with Buildroot 2025.02.20 (Mesa 24.0.9, libglvnd 1.4.0, SDL 
 - **Linux unit tests, for the first time.** `tests/tests.h` is compiled into `src/debug/debug.cpp` in `C_DEBUG` builds, so autotools already builds the gtest suite; only the kiosk include paths were missing (`src/debug/Makefile.am`, +4 under `if C_KIOSK`). A native WSL debug build (`--enable-sdl2 --enable-kiosk --enable-debug`) passed all 195 Kiosk tests on first run. The `buildroot-runner` skill gained a `Test` action (its own `~/kiosk-native` mirror) for this.
 - **Privilege drop.** `users.table` adds `kiosk` (uid 1000; groups `video`, `audio`, `input`), and a udev rule gives evdev nodes to `input`. Init still starts `kiosk-session-wrapper.sh` as root; it prepares `/run/user/1000` (0700) and the data root (a one-time `chown -R` for images from before, marker `.kiosk-owned`), then `su`s to `kiosk`. The tty1 session, DRM master (first opener), evdev and ALSA all work unprivileged; the boot test checks `uid=1000(kiosk)`.
 - **Safe Eject as non-root.** `umount2` returns EPERM for the kiosk user. `KioskUsbBridge::SafeUnmountDevice` then writes the mount path to `/run/kiosk-eject`, a FIFO owned by a root helper (`kiosk-eject-helper.sh`, inittab `respawn`), and waits up to 5 s for the mount point to go. The helper unmounts only a direct child of `/run/media/kiosk` recorded in `kiosk-usb-mount.sh`'s state, never lazily. Three Linux-only gtests (red first: no request written) cover success, no helper, and a mount left busy; `eject-helper-test.sh` checks the helper's validation against a fake tree. The systemd profile gets the same helper as `kiosk-eject-helper.service`.
-- **Data partition.** `kiosk-data-prepare.sh` (inittab `sysinit`, fstab entry now `noauto`) runs `e2fsck -p` every boot (2/3 reboot, 4+ leaves it unmounted) and mounts it. On the first boot from a larger disk it moves the backup GPT, grows the partition with `sfdisk`/`partx` and the filesystem with `resize2fs`: the boot test's `GROW=2G` variant grows 1 GB to 3 GB in under a second.
+- **Data partition.** `kiosk-data-prepare.sh` (inittab `sysinit`, fstab entry now `noauto`) runs `e2fsck -p` every boot (exit 1–3 means repaired and it mounts: 2/3 only ask to reboot a mounted or root filesystem, which this is not; 4+ left it unmounted until part 23, see §9.3) and mounts it. On the first boot from a larger disk it moves the backup GPT, grows the partition with `sfdisk`/`partx` and the filesystem with `resize2fs`: the boot test's `GROW=2G` variant grows 1 GB to 3 GB in under a second.
 - **Packaging and cleanups.** GRUB is the only bootloader (systemd-boot needs systemd init; its entry and the dead kernel arguments are gone). No DHCP stanza, so no 15 s wait for an `eth0` that udev renames: the shell is on screen about 11 s sooner. inittab no longer re-mounts `/proc`, `/sys`, `/dev` or starts udev twice.
 - **Audio.** `fluid.driver = alsa` in the base config, and `fluid-soundfont` ships `FluidR3_GM.sf2` (SquashFS root 61 MB → 188 MB). Upstream bug fixed on the way (`midi_synth.h`, +1): with no soundfont configured, `Find_SoundFont` also tried the empty name, whose path is the directory itself, which `fopen` opens on POSIX; it returned `/usr/share/soundfonts/`. Worth offering upstream.
 - **Log.** svlogd (BusyBox) writes `logs/current`, timestamped, rotated at 4 MB with 3 old files, so the live log is capped too; the wrapper logs one start line per start, which the boot test counts.
@@ -601,6 +602,101 @@ Implementation plan §9.4: standard DOSBox-X builds and legacy options run unaff
 - The XP SDL2 binary (a kiosk build) compiles and links, but it was never started on XP. The kiosk code's Vista+ calls (`GetFinalPathNameByHandleW`, the process attribute list) are looked up with `GetProcAddress`, so they should not stop it loading.
 - Behaviour that needs a booted guest's FDC/IDE traffic is covered by the part 16 gate tests only (`KioskUpstreamGateTest.*`), not by the harness.
 - macOS and ARM64 were compiled only by CI.
+
+### §9.3: power-loss resilience (part 23)
+Implementation plan §9.3: an abrupt power cut during game execution and disk writing; the overlay root and ext4 recover, with zero catalog corruption.
+
+Before this part:
+- Unit tests covered the FAT journal (`KioskFatVolumeTest`, `KioskModeBPublicationTest`) and DB transactions (`KioskDbTransactionTest`).
+- The appliance had only been powered off once per boot test, on a throwaway copy.
+- The catalog was never checked at open. A damaged `catalog.db` meant an empty in-memory library on every boot, with the damaged file left in place.
+- If `e2fsck -p` gave up, the data partition stayed unmounted, and the kiosk silently ran on a catalog in the RAM overlay.
+
+**Catalog (`src/kiosk/kiosk_db.*`, `kiosk_main.cpp`):**
+- **The check.** A file catalog is checked with `PRAGMA quick_check` right after it opens, before any migration or WAL write.
+  - Damage means a problem row, `SQLITE_CORRUPT`, or `SQLITE_NOTADB` on a file that was ours: SQLite's header, a zeroed first page, or a backup beside it. Another file passed to `-kiosk-db` is left alone.
+  - A lock or an I/O error is not damage.
+  - A connection that fails the check closes without checkpointing, so the damaged file keeps its WAL.
+- **The backup.** After a clean open of a catalog that was already there, `VACUUM INTO` writes a unique temporary file. It is fsynced, renamed over `catalog.db.bak`, and the directory is fsynced.
+  - First, a `generation` in `kiosk_meta` is bumped and committed.
+  - A catalog this open created never becomes the backup.
+- **Recovery.** In this order, so a cut at any step leaves the next start a recoverable state:
+  1. Stage a copy of the backup. A backup that is damaged, empty or foreign is moved aside, never overwritten. A backup that can't be checked or copied now means nothing is moved.
+  2. Move the catalog aside as `catalog.db.damaged-<UTC>`, then its `-wal`/`-shm`.
+  3. Place the staged copy and open it (`RESTORED_BACKUP`), or start a new catalog (`RESET`).
+- **Two more cases restore the backup:**
+  - A missing catalog beside a backup (a cut mid-recovery, or e2fsck moving it to `lost+found`). Leftover `-wal`/`-shm` files are moved aside first, so they are never replayed onto the copy.
+  - A sound catalog whose generation is below its backup's: one that lost its WAL, or an empty file.
+- **Toasts:** "Library restored from the last backup; recent changes may be lost.", or a reset notice.
+
+**Data partition (`kiosk-data-prepare.sh`, `kiosk_host.*`):**
+- **`e2fsck -p` exit 4 or more:** with uncorrected errors only (bit 4, without 8/16/32/128), the script runs one `e2fsck -fy`. It then mounts the partition and writes `/run/kiosk-data-repaired`. The kiosk says "Data partition repaired after damage; some files may be lost.", once per boot (marker in the session runtime directory).
+- **Still unusable:** the reason goes to `/run/kiosk-data-unavailable`, and the kiosk says "Data partition unavailable (<reason>); nothing will be saved."
+- Corrected here: exit 2/3 never rebooted; the old note said they did.
+
+**Test (`contrib/kiosk/buildroot/qemu-powercut-test.sh`, `buildroot-runner -Action PowerCutTest`; shared `qemu-lib.sh`):**
+- **Seeding.** One disk is used throughout. A first boot creates the catalog. The host then seeds an Integrated DOS item that boots itself: `GAME.BAT` copies 1 MiB twice and appends to `LOG.TXT`, forever.
+- **The cuts.** Ten power cuts (QEMU monitor `quit`) at 8 to 150 s, then a final boot.
+- **After each cut:**
+  - `e2fsck -fp` (the boot check, forced) must need nothing beyond the journal replay and routine fixes;
+  - the catalog must pass `integrity_check` and keep the seeded rows, with no catalog set aside or restored;
+  - the play count must never fall;
+  - the serial log must show no panic or trap, and a passing check before the mount.
+- **Two more steps:** a catalog damaged on the partition, and a damaged partition (a broken extent header with the error state set, which `e2fsck -p` refuses). Both must recover.
+- **`qemu-boot-test.sh`** now also fails if its own hard power-off leaves `e2fsck -fp` exiting 4 or more.
+
+**Results (TCG, Buildroot image of this part):**
+
+| Cut | 8 s | 15 s | 25 s | 35 s | 45 s | 60 s | 75 s | 90 s | 120 s | 150 s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Reached | data mounted | launch | launch | launch | launch | writing | writing | writing | writing | writing |
+| `e2fsck -fp` | 0 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Catalog | ok | ok | ok | ok | ok | ok | ok | ok | ok | ok |
+| Play count | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+| `LOG.TXT` lines | 0 | 0 | 0 | 0 | 0 | 1,219 | 2,510 | 5,056 | 8,735 | 13,716 |
+
+- **Final boot:** launched again (10 plays); `LOG.TXT` reached 19,950 lines. An earlier run, before the second review's fixes, gave the same picture.
+- **Damaged catalog:** restored from the backup, with the seeded rows intact.
+- **Damaged partition:** repaired by `-fy`, mounted, announced, catalog intact.
+- **Overall:** no cut needed more than a journal replay, and no catalog was damaged, restored or lost.
+
+**Unit tests:**
+- **`KioskCatalogRecoveryTest.*`** (14):
+  - the backup is taken only from an existing catalog;
+  - damaged → restored;
+  - missing → restored, including when the directory sync that confirms the rename fails;
+  - a hot WAL moves aside with its file;
+  - older than the backup → restored;
+  - empty file → restored;
+  - a missing catalog's leftover WAL is not replayed;
+  - zeroed header with no backup → reset;
+  - no backup → reset;
+  - damaged backup kept aside;
+  - a backup that can't be checked → nothing moved;
+  - a file that isn't a catalog is left alone;
+  - no backup for memory, read-only or fallback catalogs;
+  - announced once.
+- **`KioskHostTest.ApplianceDataNotice*`, `DataPartitionRepairIsAnnouncedOncePerBoot`.**
+- **Totals:** 213 on Windows.
+
+**Reviews (code-reviewer, twice).** Fixed:
+- an interrupted or failed recovery could let the next start replace the good backup with an empty or older catalog;
+- a restore that failed for a passing reason became a reset;
+- the QEMU fsck checks could not fail, because `-fy` ran before the check;
+- `NOTADB` moved any `-kiosk-db` file aside;
+- the check ran after migration writes;
+- a lock or I/O error counted as damage;
+- the temporary backup name was fixed;
+- `-fy` also ran after operational errors;
+- a test library variable clobbered the test's loop counter;
+- a leftover WAL was replayed onto a restored copy;
+- the damaged file's WAL was checkpointed away by the failed check's close.
+
+**Limits:**
+- Killing QEMU loses the guest's page cache and its writes in flight, but not a disk's own volatile write cache. Real hardware with a lying write cache is untested.
+- Temporary files left by a cut mid-backup (`catalog.db.bak.tmp-*`, `catalog.db.restore-*`) are not cleaned up yet; the power-cut test reports them.
+- `quick_check` does not compare indexes with their tables, and a torn page that is still structurally valid is undetectable without page checksums. One backup generation is kept.
+- A desktop catalog shared by two kiosk processes is not handled.
 
 ### Backlog: functional bugs found during testing (outside the hardening refactor)
 Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs have merged.
