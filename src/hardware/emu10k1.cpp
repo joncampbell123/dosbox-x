@@ -65,6 +65,7 @@
 #include "control.h"
 #include "mem.h"
 #include "pci_bus.h"
+#include "cpu.h"
 #include "logging.h"
 #include "mixer.h"
 
@@ -114,6 +115,20 @@ enum {
 	ADCCR_LCHANENABLE	= 0x00000008u,
 
 	HCFG_LEGACYINT		= 0x00200000u,
+	HCFG_LEGACYWRITE	= 0x00800000u,
+	HCFG_LEGACYWORD		= 0x00400000u,
+	HCFG_LEGACYMASK		= 0xFFE00000u,	/* function, address, write, word, event */
+
+	INTE_VIRTUALSB_MASK	= 0xC0000000u,
+	INTE_VIRTUALMPU_MASK	= 0x30000000u,
+	INTE_MASTERDMAENABLE	= 0x08000000u,
+	INTE_SLAVEDMAENABLE	= 0x04000000u,
+	INTE_MASTERPICENABLE	= 0x02000000u,
+	INTE_SLAVEPICENABLE	= 0x01000000u,
+	INTE_VSBENABLE		= 0x00800000u,
+	INTE_ADLIBENABLE	= 0x00400000u,
+	INTE_MPUENABLE		= 0x00200000u,
+	INTE_LEGACYMASK		= 0xFFE00000u,
 	HCFG_AUDIOENABLE	= 0x00000001u
 };
 
@@ -299,9 +314,12 @@ public:
 	void capture_run(void);
 	bool capture_write(EMU10K1_Capture &c,unsigned int bareg,unsigned int bsreg,uint16_t v,uint32_t ihalf,uint32_t ifull);
 	void envelope_trigger(unsigned int v);
+	void legacy_update(void);
+	void legacy_capture(Bitu port,Bitu iolen,bool write);
 };
 
 static EMU10K1 *emu10k1 = NULL;
+static void EMU10K1_Snoop(Bitu port,Bitu iolen,bool write);
 
 static Bitu EMU10K1_Read(Bitu port,Bitu iolen) {
 	if (emu10k1 == NULL) return ~0ul;
@@ -330,6 +348,7 @@ EMU10K1::EMU10K1(uint16_t iobase,unsigned int irq_) : base(iobase), irq(irq_) {
 }
 
 EMU10K1::~EMU10K1() {
+	if (io_snoop_handler == EMU10K1_Snoop) io_snoop_handler = NULL;
 	PIC_RemoveEvents(EMU10K1_TimerEvent);
 	if (irq_raised) PIC_DeActivateIRQ(irq);
 	rh.Uninstall();
@@ -346,6 +365,7 @@ void EMU10K1::install_io(void) {
 
 void EMU10K1::reset(void) {
 	ptr = inte = hcfg = 0;
+	legacy_update();
 	ipr = IPR_MIDITRANSBUFEMPTY;
 	timer = 0;
 	memset(chreg,0,sizeof(chreg));
@@ -416,6 +436,22 @@ void EMU10K1::update_timer(void) {
 		PIC_RemoveEvents(EMU10K1_TimerEvent);
 	}
 	timer_running = run;
+}
+
+/* the legacy event capture (Creative's DOS SB16 emulation): accesses to the ports INTE enables are
+ * latched in HCFG (function, the address's low 5 bits, write, word) with the event bit, and assert
+ * SERR# (the NMI) if the PCI command register enables it. The access itself goes on to whatever is
+ * at the port (the DMA controllers and PICs are snooped, at the Sound Blaster ports there is
+ * nothing); the driver's NMI handler emulates it. Another event while one is latched is lost. */
+void EMU10K1::legacy_update(void) {
+	if (inte & (INTE_MASTERDMAENABLE | INTE_SLAVEDMAENABLE | INTE_MASTERPICENABLE | INTE_SLAVEPICENABLE |
+		INTE_VSBENABLE | INTE_ADLIBENABLE | INTE_MPUENABLE)) {
+		if (io_snoop_handler == NULL || io_snoop_handler == EMU10K1_Snoop) io_snoop_handler = EMU10K1_Snoop;
+		else LOG_MSG("SB Live!: another card captures legacy I/O; the SB Live!'s capture is off");
+	}
+	else if (io_snoop_handler == EMU10K1_Snoop) {
+		io_snoop_handler = NULL;
+	}
 }
 
 void EMU10K1::timer_tick(void) {
@@ -770,10 +806,8 @@ int32_t EMU10K1::out_gain(unsigned int side) const {
 	const uint16_t pcm = ac97[0x18 / 2], master = ac97[0x02 / 2];
 	if ((pcm & 0x8000u) || (master & 0x8000u)) return 0;
 	const unsigned int sh = side ? 0u : 8u;
-	/* the PCM out gain above 0 dB (Creative's driver sets +4.5 dB) is analog headroom on a real card;
-	 * here it would clip the 16 bit output, so it counts as 0 dB */
+	/* PCM out +12 to -34.5 dB (Creative's driver sets +4.5 dB), master 0 to -94.5 dB */
 	double db = (8.0 - (double)((pcm >> sh) & 0x1Fu)) * 1.5;
-	if (db > 0.0) db = 0.0;
 	db -= (double)((master >> sh) & 0x3Fu) * 1.5;
 	return (int32_t)(4096.0 * pow(10.0,db / 20.0));
 }
@@ -1152,7 +1186,10 @@ void EMU10K1::voices_run(void) {
 				if (fabs(e.z1) < 1e-9 && fabs(e.z2) < 1e-9) e.z1 = e.z2 = 0.0;
 				x = y;
 			}
-			const int64_t smp = (int64_t)(x * 65536.0);	/* Q31 */
+			/* on the FX bus at 1/4 of full scale (Q31 >> 2): Linux's microcode multiplies the PCM buses
+			 * by 8 and plays PCM at half volume (VTFT 8000h), Creative's DOS microcode multiplies by 4,
+			 * neither would leave room for a full scale voice otherwise. The factor is inferred from them. */
+			const int64_t smp = (int64_t)(x * 16384.0);
 			const uint32_t amt[4] = { (r[VR_PTRX] >> 8u) & 0xFFu, r[VR_PTRX] & 0xFFu, r[VR_PSST] >> 24u, r[VR_DSL] >> 24u };
 			const uint32_t rt = r[VR_FXRT];
 			for (unsigned int k=0;k < 4;k++) {
@@ -1256,14 +1293,16 @@ void EMU10K1::write(unsigned int off,unsigned int len,uint32_t v) {
 			break;
 		case EMU_INTE:
 			inte = (inte & ~m) | (v & m);
+			legacy_update();
 			update_timer();
 			update_irq();
 			break;
 		case EMU_WC:
 			break;
 		case EMU_HCFG:
-			hcfg = (hcfg & ~m) | (v & m & ~HCFG_LEGACYINT);
-			if (v & m & HCFG_LEGACYINT) hcfg &= ~HCFG_LEGACYINT;
+			/* the legacy event fields are read only, the event bit write 1 to clear */
+			hcfg = (hcfg & ~(m & ~HCFG_LEGACYMASK)) | (v & m & ~HCFG_LEGACYMASK);
+			if (v & m & HCFG_LEGACYINT) hcfg &= ~HCFG_LEGACYMASK;
 			break;
 		case 0x18:
 			if (m & 0x000000FFu) {		/* MUDATA */
@@ -1336,7 +1375,10 @@ public:
 	}
 };
 
+static PCI_EMU10K1_Device *emu10k1_pci = NULL;	/* the bus owns it (and deletes it at power-on) */
+
 static void EMU10K1_Destroy(void) {
+	emu10k1_pci = NULL;
 	if (emu10k1 != NULL) {
 		delete emu10k1;
 		emu10k1 = NULL;
@@ -1367,6 +1409,7 @@ static void EMU10K1_OnPowerOn(Section *sec) {
 		return;
 	}
 	emu10k1 = new EMU10K1(iobase,irq);
+	emu10k1_pci = pci;
 	{
 		const std::string s = section->Get_string("recording source");
 		if (s == "hiss") emu10k1->rec_source = EMU10K1::REC_HISS;
@@ -1391,4 +1434,121 @@ void EMU10K1_Init() {
 	AddExitFunction(AddExitFunctionFuncPair(EMU10K1_ShutDown),true);
 	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(EMU10K1_OnPowerOn));
 	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(EMU10K1_OnReset));
+}
+
+/* save states: a record appended to the mixer component after the older sound devices, a tag and the
+ * length, then the card's state (none without the card). The PCI configuration space goes in it too: the
+ * PCI bus emulation does not save it. The decoded microcode, the I/O handlers and the interval timer event
+ * are rebuilt from the registers. The layout is the raw structs of this build, as for the GUS, so a
+ * record of another length (another version) is not loaded. */
+static const uint32_t EMU10K1_STATE_VERSION = 1;
+
+/* the card's state, in one direction or the other: S is EMU10K1_Out or EMU10K1_In */
+template <class S> static void emu_state(S &s,EMU10K1 &e,unsigned char *config) {
+	uint32_t ver = EMU10K1_STATE_VERSION;
+	s(&ver,sizeof(ver));
+	s(config,256);
+	s(&e.ptr,sizeof(e.ptr)); s(&e.ipr,sizeof(e.ipr)); s(&e.inte,sizeof(e.inte)); s(&e.hcfg,sizeof(e.hcfg));
+	s(&e.timer,sizeof(e.timer)); s(&e.ac97_addr,sizeof(e.ac97_addr)); s(e.ac97,sizeof(e.ac97));
+	s(e.chreg,sizeof(e.chreg)); s(e.vs,sizeof(e.vs));
+	s(&e.cap_adc,sizeof(e.cap_adc)); s(&e.cap_mic,sizeof(e.cap_mic)); s(&e.cap_fx,sizeof(e.cap_fx));
+	s(&e.rec_tone,sizeof(e.rec_tone)); s(&e.rec_hiss,sizeof(e.rec_hiss));
+	s(e.glob,sizeof(e.glob)); s(e.dsp,sizeof(e.dsp));
+	s(&e.uart_mode,sizeof(e.uart_mode)); s(e.rx_fifo,sizeof(e.rx_fifo)); s(&e.rx_count,sizeof(e.rx_count));
+	s(&e.wc_base,sizeof(e.wc_base));
+	s(e.io,sizeof(e.io)); s(&e.acc,sizeof(e.acc)); s(&e.ccr,sizeof(e.ccr)); s(&e.dbac,sizeof(e.dbac));
+	s(&e.noise,sizeof(e.noise));
+	s(e.itram,sizeof(e.itram));
+	s(&e.irq_raised,sizeof(e.irq_raised));
+}
+struct EMU10K1_Out {
+	std::string d;
+	void operator()(const void *p,size_t n) { d.append(static_cast<const char*>(p),n); }
+};
+struct EMU10K1_In {
+	const char *p;
+	void operator()(void *q,size_t n) { memcpy(q,p,n); p += n; }
+};
+
+void POD_Save_EMU10K1(std::ostream& stream) {
+	char name[8] = "SBLIVE";
+	EMU10K1_Out o;
+	if (emu10k1 != NULL && emu10k1_pci != NULL) emu_state(o,*emu10k1,emu10k1_pci->config);
+	const uint32_t len = (uint32_t)o.d.size();
+	stream.write(name,sizeof(name));
+	stream.write(reinterpret_cast<const char*>(&len),sizeof(len));
+	stream.write(o.d.data(),(std::streamsize)len);
+}
+
+void POD_Load_EMU10K1(std::istream& stream) {
+	char name[8] = {0};
+	uint32_t len = 0;
+	stream.read(name,sizeof(name));
+	stream.read(reinterpret_cast<char*>(&len),sizeof(len));
+	if (!stream || strncmp(name,"SBLIVE",sizeof(name)) != 0 || len > (16u << 20)) {
+		stream.clear();	/* a state saved before this record: the card stays as it is */
+		return;
+	}
+	std::string data(len,'\0');
+	if (len) stream.read(&data[0],(std::streamsize)len);
+	if (!stream) { stream.clear(); return; }
+	EMU10K1 *e = emu10k1;
+	if (e == NULL || emu10k1_pci == NULL) {
+		if (len) LOG_MSG("SB Live!: the save state has the card's state, but the card is not enabled");
+		return;
+	}
+	if (len == 0) {
+		LOG_MSG("SB Live!: the save state was made without the card; it stays as it is");
+		return;
+	}
+	EMU10K1_Out size;
+	emu_state(size,*e,emu10k1_pci->config);
+	uint32_t ver = 0;
+	if (len >= sizeof(ver)) memcpy(&ver,data.data(),sizeof(ver));
+	if (len != size.d.size() || ver != EMU10K1_STATE_VERSION) {
+		LOG_MSG("SB Live!: the save state's card state is from another version, not loaded");
+		return;
+	}
+	EMU10K1_In in = { data.data() };
+	emu_state(in,*e,emu10k1_pci->config);
+
+	for (unsigned int i=0;i < 512;i++) e->dsp_decode(i);
+	e->base = (uint16_t)(host_readd(emu10k1_pci->config+0x10) & 0xFFE0u);
+	e->io_enabled = (emu10k1_pci->config[0x04] & 0x01) != 0;
+	e->install_io();
+	e->legacy_update();
+	/* irq_raised is as saved: the PIC restores its own request lines. The timer event is started by
+	 * EMU10K1_RestoreEvents(). */
+	e->timer_running = false;
+}
+
+/* after a save state load (the PIC's restore calls it): the interval timer event is not in the PIC's
+ * table of saved events */
+void EMU10K1_RestoreEvents(void) {
+	if (emu10k1 == NULL) return;
+	PIC_RemoveEvents(EMU10K1_TimerEvent);
+	emu10k1->timer_running = false;
+	emu10k1->update_timer();
+}
+
+static void EMU10K1_Snoop(Bitu port,Bitu iolen,bool write) {
+	if (emu10k1 != NULL) emu10k1->legacy_capture(port,iolen,write);
+}
+
+void EMU10K1::legacy_capture(Bitu port,Bitu iolen,bool write) {
+	static const uint16_t sbbase[4] = { 0x220, 0x240, 0x260, 0x280 };
+	static const uint16_t mpubase[4] = { 0x300, 0x310, 0x320, 0x330 };
+	uint32_t fn;
+	if ((inte & INTE_MPUENABLE) && port >= mpubase[(inte >> 28u) & 3u] && port <= mpubase[(inte >> 28u) & 3u] + 1u) fn = 0;
+	else if ((inte & INTE_VSBENABLE) && port >= sbbase[inte >> 30u] && port <= sbbase[inte >> 30u] + 0xFu) fn = 2;
+	else if ((inte & INTE_ADLIBENABLE) && port >= 0x388 && port <= 0x38B) fn = 3;
+	else if ((inte & INTE_MASTERPICENABLE) && (port == 0x20 || port == 0x21)) fn = 4;
+	else if ((inte & INTE_MASTERDMAENABLE) && port <= 0x0F) fn = 5;
+	else if ((inte & INTE_SLAVEDMAENABLE) && port >= 0xC0 && port <= 0xDF) fn = 7;
+	else if ((inte & INTE_SLAVEPICENABLE) && (port == 0xA0 || port == 0xA1)) fn = 6;
+	else return;
+	if (hcfg & HCFG_LEGACYINT) return;
+	hcfg = (hcfg & ~HCFG_LEGACYMASK) | (fn << 29u) | (((uint32_t)port & 0x1Fu) << 24u) |
+		(write ? HCFG_LEGACYWRITE : 0u) | (iolen >= 2u ? HCFG_LEGACYWORD : 0u) | HCFG_LEGACYINT;
+	if (emu10k1_pci != NULL && (emu10k1_pci->config[0x05] & 0x01u)) CPU_Raise_NMI();	/* SERR# */
 }

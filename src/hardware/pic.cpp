@@ -1213,6 +1213,7 @@ extern void *PC98_Mouse_Tick_PIC_Event;						// Keyboard.cpp
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
 void CS4231_RestoreEvents(void);
+void EMU10K1_RestoreEvents(void);
 
 const void *pic_state_event_table[] = {
 	NULL,
@@ -1566,6 +1567,7 @@ private:
 				// restored registers (they load before this, in the mixer component)
 				GUS_RestoreEvents();
 				CS4231_RestoreEvents();
+				EMU10K1_RestoreEvents();
     }
 } dummy;
 }

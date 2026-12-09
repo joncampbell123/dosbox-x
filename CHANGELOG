@@ -1,4 +1,11 @@
 Next version:
+  - [AI] Sound Blaster Live!: save states (registers, voices, DSP program and
+    tank memory, AC'97 codec, MIDI UART and the PCI configuration).
+  - [AI] Sound Blaster Live!: legacy I/O capture (Sound Blaster, AdLib, MPU-401
+    and DMA ports, latched in HCFG with an NMI), so that Creative's DOS SB16
+    emulation (SBEINIT) works. Voices now reach the FX buses at 1/4 of full
+    scale, which Creative's DOS and Linux's DSP programs expect, and the
+    AC'97 PCM gain above 0 dB is applied.
   - [AI] Sound Blaster Live!: recording. The ADC, microphone and FX capture
     buffers with their interrupts, the ADC at its eight sample rates, and a
     new [sblive] "recording source" option (silence, hiss, 1khz tone,

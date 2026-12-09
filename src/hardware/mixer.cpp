@@ -1323,6 +1323,8 @@ extern void POD_Save_GUSMAX(std::ostream& stream);
 extern void POD_Load_GUSMAX(std::istream& stream);
 extern void POD_Save_GUSRAM(std::ostream& stream);
 extern void POD_Load_GUSRAM(std::istream& stream);
+extern void POD_Save_EMU10K1(std::ostream& stream);
+extern void POD_Load_EMU10K1(std::istream& stream);
 
 namespace
 {
@@ -1354,6 +1356,7 @@ private:
 		POD_Save_WSS(stream);
 		POD_Save_GUSMAX(stream);
 		POD_Save_GUSRAM(stream);
+		POD_Save_EMU10K1(stream);
 	}
 
 	void setBytes(std::istream& stream) override
@@ -1376,6 +1379,7 @@ private:
 		POD_Load_WSS(stream);
 		POD_Load_GUSMAX(stream);
 		POD_Load_GUSRAM(stream);
+		POD_Load_EMU10K1(stream);
 
 		// reset mixer channel (system data)
 		mixer.pos = 0;
