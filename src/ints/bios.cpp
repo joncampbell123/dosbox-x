@@ -16,7 +16,6 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-#include "config.h"
 #include <assert.h>
 #include "control.h"
 #include "dosbox.h"
@@ -10376,8 +10375,8 @@ private:
             delete BOCHS_PORT_8900;
             BOCHS_PORT_8900=NULL;
         }
-#endif
 
+#endif
         if (ISAPNP_PNP_ADDRESS_PORT) {
             delete ISAPNP_PNP_ADDRESS_PORT;
             ISAPNP_PNP_ADDRESS_PORT=NULL;
@@ -10414,8 +10413,8 @@ private:
             }
             LOG(LOG_MISC,LOG_DEBUG)("Kiosk Bochs port 8900h shutdown trap is active");
         }
-#endif
 
+#endif
         extern Bitu call_default;
 
         if (IS_PC98_ARCH) {
@@ -12911,8 +12910,8 @@ public:
             delete BOCHS_PORT_8900;
             BOCHS_PORT_8900=NULL;
         }
-#endif
 
+#endif
         if (ISAPNP_PNP_ADDRESS_PORT) {
             delete ISAPNP_PNP_ADDRESS_PORT;
             ISAPNP_PNP_ADDRESS_PORT=NULL;

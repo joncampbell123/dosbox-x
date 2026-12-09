@@ -3129,8 +3129,8 @@ void IDE_KioskGetSense(const IDE_KioskATAPI& h, uint8_t& out_sk, uint8_t& out_as
 	out_ascq = atapi->sense[13];
 	out_loading_mode = atapi->loading_mode;
 }
-#endif
 
+#endif
 bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Interface*> &cds,bool opt_replace) {
 	IDEATAPICDROMDevice *dev;
 	IDEController *c;

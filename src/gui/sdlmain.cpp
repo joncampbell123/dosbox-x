@@ -6051,8 +6051,8 @@ static void Kiosk_RunRuntimeOverlayLoop(void) {
         SDL_ShowCursor(SDL_DISABLE);
     }
 }
-#endif
 
+#endif
 void GFX_Events() {
     CheckMapperKeyboardLayout();
 #if defined(C_KIOSK)
@@ -6164,8 +6164,8 @@ void GFX_Events() {
                 }
             }
         }
-#endif
 
+#endif
 #endif
 
         switch (event.type) {
@@ -10936,8 +10936,8 @@ fresh_boot:
                 /* The reboot drops ejected floppies; a booted guest's DOS kernel has no files on them */
                 if (dos_kernel_disabled) KioskMediaBridge::DiscardEjectedMedia();
             }
-#endif
 
+#endif
             boothax = BOOTHAX_NONE;
             guest_msdos_LoL = 0;
             guest_msdos_mcb_chain = 0;
@@ -11304,8 +11304,8 @@ void Kiosk_PumpPreBootFrame(void) {
 #endif
     SDL_Delay(16);
 }
-#endif
 
+#endif
 // save state support
 void POD_Save_Sdlmain( std::ostream& stream )
 {

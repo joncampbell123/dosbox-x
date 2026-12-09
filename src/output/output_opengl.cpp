@@ -1252,8 +1252,8 @@ void OUTPUT_OPENGL_RedrawScreen()
         glCallList(sdl_opengl.displaylist);
     }
 }
-#endif // defined(C_KIOSK)
 
+#endif // defined(C_KIOSK)
 void OUTPUT_OPENGL_Shutdown()
 {
 	if (sdl_opengl.pixel_buffer_object)

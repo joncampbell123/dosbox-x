@@ -455,6 +455,6 @@ bool FDC_IsDoorOpen(int drive_idx);
 void FDC_SetWriteProtected(int drive_idx, bool write_protected);
 bool FDC_IsWriteProtected(int drive_idx);
 uint8_t FDC_DebugReadDIR(int drive_idx);
-#endif
 
+#endif
 #endif
