@@ -1,4 +1,11 @@
 Next version:
+  - [AI] Normal core: the string instructions LODS, SCAS, CMPS, INS and OUTS
+    now check the segment limit like other memory operands (#GP, or #SS for
+    an SS override), keeping the REP progress in (E)SI, (E)DI and (E)CX.
+    Windows 98 Win32 programs use an expand-down flat data segment that
+    faults on NULL pointers, and lstrlenA(NULL) relies on REPNE SCASB
+    faulting to return 0. Fixes the InstallShield engine crashing while
+    installing the Sound Blaster Live! CD software.
   - [AI] IDE hard disk timing: a write that continues the one the drive is
     still writing from its write cache is written on the same revolution,
     and the sector right after the head no longer waits a whole revolution

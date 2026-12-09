@@ -35,6 +35,22 @@ enum STRING_OP_NORMAL {
 
 extern int cpu_rep_max;
 
+/* Segment limit checks of the string operands, in the cores that check ModR/M operands (seglimit.h).
+ * The source is DS:(E)SI or its segment override, the destination always ES:(E)DI. A violation
+ * throws CoreSegLimitFault (#GP, #SS for an SS override); DoString then stores the progress made in
+ * (E)SI, (E)DI and (E)CX so that the instruction restarts where it stopped.
+ * Windows 98 needs these: the flat data selector of Win32 programs is expand-down with a limit of
+ * 95C0h, so a NULL pointer access raises #GP. lstrlenA(NULL) relies on REPNE SCASB faulting on
+ * ES:0 and returns 0; without the check it returned the length of the "string" in the real mode
+ * interrupt table, and the InstallShield 5 engine of the Sound Blaster Live! CD crashed copying it. */
+#if defined(CORE_EA_NONE)
+#define STRING_LIMIT_SRC(sz)	Core_SegLimitCheck((uint8_t)core.base_val_ds,si_base+si_index,(sz))
+#define STRING_LIMIT_DST(sz)	Core_SegLimitCheck((uint8_t)es,di_base+di_index,(sz))
+#else
+#define STRING_LIMIT_SRC(sz)
+#define STRING_LIMIT_DST(sz)
+#endif
+
 void DoString(STRING_OP_NORMAL type) {
 	static PhysPt  si_base,di_base;
 	static uint32_t	si_index,di_index;
@@ -100,6 +116,7 @@ void DoString(STRING_OP_NORMAL type) {
 			switch (type) {
 				case R_OUTSB:
 					do {
+						STRING_LIMIT_SRC(1);
 						IO_WriteB(reg_dx,LoadMb(si_base+si_index));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -109,6 +126,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_OUTSW:
 					add_index<<=1;
 					do {
+						STRING_LIMIT_SRC(2);
 						IO_WriteW(reg_dx,LoadMw(si_base+si_index));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -118,6 +136,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_OUTSD:
 					add_index<<=2;
 					do {
+						STRING_LIMIT_SRC(4);
 						IO_WriteD(reg_dx,LoadMd(si_base+si_index));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -127,6 +146,7 @@ void DoString(STRING_OP_NORMAL type) {
 
 				case R_INSB:
 					do {
+						STRING_LIMIT_DST(1);
 						PAGING_PrepareWrite(di_base+di_index,1);
 						SaveMb(di_base+di_index,IO_ReadB(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
@@ -137,6 +157,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_INSW:
 					add_index<<=1;
 					do {
+						STRING_LIMIT_DST(2);
 						PAGING_PrepareWrite(di_base+di_index,2);
 						SaveMw(di_base+di_index,IO_ReadW(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
@@ -147,6 +168,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_INSD:
 					add_index<<=2;
 					do {
+						STRING_LIMIT_DST(4);
 						PAGING_PrepareWrite(di_base+di_index,4);
 						SaveMd(di_base+di_index,IO_ReadD(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
@@ -410,6 +432,7 @@ void DoString(STRING_OP_NORMAL type) {
 
 				case R_LODSB:
 					do {
+						STRING_LIMIT_SRC(1);
 						reg_al=LoadMb(si_base+si_index);
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -419,6 +442,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_LODSW:
 					add_index<<=1;
 					do {
+						STRING_LIMIT_SRC(2);
 						reg_ax=LoadMw(si_base+si_index);
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -428,6 +452,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_LODSD:
 					add_index<<=2;
 					do {
+						STRING_LIMIT_SRC(4);
 						reg_eax=LoadMd(si_base+si_index);
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -439,6 +464,7 @@ void DoString(STRING_OP_NORMAL type) {
 					{
 						uint8_t val2;
 						do {
+							STRING_LIMIT_DST(1);
 							val2=LoadMb(di_base+di_index);
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
@@ -454,6 +480,7 @@ void DoString(STRING_OP_NORMAL type) {
 					{
 						uint16_t val2;
 						do {
+							STRING_LIMIT_DST(2);
 							val2=LoadMw(di_base+di_index);
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
@@ -469,6 +496,7 @@ void DoString(STRING_OP_NORMAL type) {
 					{
 						uint32_t val2;
 						do {
+							STRING_LIMIT_DST(4);
 							val2=LoadMd(di_base+di_index);
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
@@ -484,6 +512,8 @@ void DoString(STRING_OP_NORMAL type) {
 					{
 						uint8_t val1,val2;
 						do {
+							STRING_LIMIT_SRC(1);
+							STRING_LIMIT_DST(1);
 							val1=LoadMb(si_base+si_index);
 							val2=LoadMb(di_base+di_index);
 							si_index=(si_index+(Bitu)add_index) & add_mask;
@@ -501,6 +531,8 @@ void DoString(STRING_OP_NORMAL type) {
 					{
 						uint16_t val1,val2;
 						do {
+							STRING_LIMIT_SRC(2);
+							STRING_LIMIT_DST(2);
 							val1=LoadMw(si_base+si_index);
 							val2=LoadMw(di_base+di_index);
 							si_index=(si_index+(Bitu)add_index) & add_mask;
@@ -518,6 +550,8 @@ void DoString(STRING_OP_NORMAL type) {
 					{
 						uint32_t val1,val2;
 						do {
+							STRING_LIMIT_SRC(4);
+							STRING_LIMIT_DST(4);
 							val1=LoadMd(si_base+si_index);
 							val2=LoadMd(di_base+di_index);
 							si_index=(si_index+(Bitu)add_index) & add_mask;
@@ -584,6 +618,22 @@ void DoString(STRING_OP_NORMAL type) {
 			 *       and the string op will restart where it left off. */
 			throw;
 		}
+#if defined(CORE_EA_NONE)
+		catch (const CoreSegLimitFault &f) {
+			(void)f;
+			/* store the progress, as for a page fault, then let the core loop raise the exception */
+			reg_esi&=(~add_mask);
+			reg_esi|=(si_index & add_mask);
+			reg_edi&=(~add_mask);
+			reg_edi|=(di_index & add_mask);
+			if (TEST_PREFIX_REP) {
+				count+=count_left;
+				reg_ecx&=(~add_mask);
+				reg_ecx|=(count & add_mask);
+			}
+			throw;
+		}
+#endif
 		catch (GuestGenFaultException &pf) {
 			(void)pf;
 			/* Clean up after certain amount of instructions */
