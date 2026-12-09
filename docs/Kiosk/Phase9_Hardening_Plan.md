@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, merged via PR #14), `feat/kiosk-phase-9-part8` (3d-6 UI sweep, merged via PR #15), `feat/kiosk-phase-9-part9` (USB mount-scan CUE containment, merged via PR #16), `feat/kiosk-phase-9-part10` (KioskManager takes a context, merged via PR #17), `feat/kiosk-phase-9-part11` (subprocess runner, merged via PR #18), `feat/kiosk-phase-9-part12` (schema versions, busy timeout, visible DB fallback, merged via PR #19), `feat/kiosk-phase-9-part13` (one data root, UTF-8 host paths, merged via PR #20), `feat/kiosk-phase-9-part14` (DB transactions, merged via PR #21), `feat/kiosk-phase-9-part15` (Mode B two-phase publication, merged via PR #22), `feat/kiosk-phase-9-part16` (step 4 runtime gates, merged via PR #23), `feat/kiosk-phase-9-part17` (media manager move, merged via PR #24), `feat/kiosk-phase-9-part18` (step 6a, merged via PR #25), `feat/kiosk-phase-9-part19` (step 6b, merged via PR #27), `feat/kiosk-phase-9-part20` (step 7: tooling fixes and AGENTS.md landmarks, merged via PR #28), `feat/kiosk-phase-9-part21` (step 7: Phase 5–8 retrospective, ADRs, user guide, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, merged via PR #14), `feat/kiosk-phase-9-part8` (3d-6 UI sweep, merged via PR #15), `feat/kiosk-phase-9-part9` (USB mount-scan CUE containment, merged via PR #16), `feat/kiosk-phase-9-part10` (KioskManager takes a context, merged via PR #17), `feat/kiosk-phase-9-part11` (subprocess runner, merged via PR #18), `feat/kiosk-phase-9-part12` (schema versions, busy timeout, visible DB fallback, merged via PR #19), `feat/kiosk-phase-9-part13` (one data root, UTF-8 host paths, merged via PR #20), `feat/kiosk-phase-9-part14` (DB transactions, merged via PR #21), `feat/kiosk-phase-9-part15` (Mode B two-phase publication, merged via PR #22), `feat/kiosk-phase-9-part16` (step 4 runtime gates, merged via PR #23), `feat/kiosk-phase-9-part17` (media manager move, merged via PR #24), `feat/kiosk-phase-9-part18` (step 6a, merged via PR #25), `feat/kiosk-phase-9-part19` (step 6b, merged via PR #27), `feat/kiosk-phase-9-part20` (step 7: tooling fixes and AGENTS.md landmarks, merged via PR #28), `feat/kiosk-phase-9-part21` (step 7: Phase 5–8 retrospective, ADRs, user guide, merged via PR #29), `feat/kiosk-phase-9-part22` (§9.4 upstream regression, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -40,10 +40,11 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **4** | Upstream footprint: runtime-gate behaviour changes, move media manager out of `drives.cpp`/`ide.cpp` | ✅ Done: kiosk behaviour in upstream files gated on `-kiosk-mode`, unguarded edits gated, whitespace hunks stripped (part 16, PR #23 `a1d231c11`); media manager moved to `src/kiosk/emu_bridge/`, ejected floppies shelved, overlay opened only between CPU slices (part 17, PR #24 `6fb03bed7`) | PR #23, PR #24 |
 | **5** | Platform & DB: single data root, schema versioning, `busy_timeout`, subprocess runner | ✅ Done: subprocess runner (timeout, cancel, no inherited handles; PR #18 `f0480dd3e`), schema versions + `busy_timeout` + a visible `:memory:` fallback (PR #19 `375c185ee`), one data root and UTF-8 host paths (PR #20 `88be524f5`), DB transactions (scan, import publication, play count; PR #21 `4228f6595`), Mode B two-phase publication and streamed injection (PR #22 `c9aea1455`) | PR #18–#22 |
 | **6** | Appliance: desktop GL, QEMU boot (6a); privilege drop, single bootloader, data fsck/grow (6b) | ✅ Done: desktop GL through libglvnd + EGL on KMSDRM, the image builds and passes the QEMU/UEFI boot test (part 18, PR #25 `b574b521e`); DOSBox-X runs as an unprivileged `kiosk` user with a root eject helper, GRUB only, the data partition checked every boot and grown to fill the disk, size-capped log (part 19, PR #27 `1bf91a7bd`) | PR #25, PR #27 |
-| **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | 🟡 In progress (done when part 21 merges): tooling fixes and AGENTS.md landmarks (part 20, PR #28 `293156c8a`); [Phase 5–8 retrospective](./Phase5_to_8_Retrospective.md), [ADRs](./adr/README.md) for steps 2, 3, 6a and 6b, and the [user guide](./Kiosk_User_Guide.md) renamed and extended through Phase 8 and the appliance (part 21) | PR #28, `feat/kiosk-phase-9-part21` |
-| **9.1–9.5** | End-to-end validation (see implementation plan) | ⬜ After 3–6 | — |
+| **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ✅ Done: tooling fixes and AGENTS.md landmarks (part 20, PR #28 `293156c8a`); [Phase 5–8 retrospective](./Phase5_to_8_Retrospective.md), [ADRs](./adr/README.md) for steps 2, 3, 6a and 6b, and the [user guide](./Kiosk_User_Guide.md) renamed and extended through Phase 8 and the appliance (part 21, PR #29 `d7691bb2c`) | PR #28, PR #29 |
+| **9.4** | Upstream regression: non-kiosk builds and a kiosk build without `-kiosk-mode` behave as upstream | 🟡 In progress: footprint check in the pre-commit hook, baseline-vs-HEAD harness, upstream CI on the fork, and the regressions they found (part 22, [below](#94-upstream-regression-part-22)) | `feat/kiosk-phase-9-part22` |
+| **9.1–9.3, 9.5** | End-to-end validation (see implementation plan) | ⬜ After 9.4 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) (`--gtest_filter=Kiosk*`).
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -521,10 +522,85 @@ Built in WSL Ubuntu with Buildroot 2025.02.20 (Mesa 24.0.9, libglvnd 1.4.0, SDL 
   - [`Phase5_to_8_Retrospective.md`](./Phase5_to_8_Retrospective.md): per phase (PRs #4–#7) what shipped, what the 128 review threads found, and which Phase 9 fixes trace back to it; lessons at the end.
   - [`adr/`](./adr/README.md): 0001 one crash-safe FAT layer (step 2), 0002 core → services → UI with one job worker (step 3), 0003 desktop GL through glvnd and EGL on KMSDRM (6a), 0004 unprivileged session with a root eject helper (6b). Written after the fact; options not recorded at the time are marked *reconstructed*.
   - [`Kiosk_User_Guide.md`](./Kiosk_User_Guide.md) (was `Kiosk_Phases_1_to_4_User_Guide.md`). Fixed: the data folder and default `catalog.db` replaced the in-memory default, the unavailable-catalog toast, the hub instead of the placeholder launcher, 195 tests. Added: hub controls; walkthroughs for the hub and wizard, Scan Software, GOG/Steam import, USB media and Safe Eject; an appliance section. "Mode A/B" means the launch kind in Phase 3 and the import target in Phase 7; the guide now says which.
-  - Found on the way: `KioskHost::GetDefaultBaseConfPath()` (`config/kiosk_base.conf`) has no caller. Without `-kiosk-conf` the synthesizer uses its built-in base config (`GetDefaultBaseConfig()`); the appliance wrapper passes the data partition's `config/kiosk_base.conf` explicitly. On Windows, USB disks reported as fixed (`DRIVE_FIXED`) are not watched.
+  - Found on the way: `KioskHost::GetDefaultBaseConfPath()` (`config/kiosk_base.conf`) has no caller. Without `-kiosk-conf` the synthesizer uses its built-in base config (`GetDefaultBaseConfig()`); the appliance wrapper passes the data partition's `config/kiosk_base.conf` explicitly. On Windows, USB disks reported as fixed (`DRIVE_FIXED`) are not watched; that is deliberate (Phase 8, so external backup drives are not woken and indexed), and opt-in support is an implementation plan §9.5 item.
 - ~~`.vcxproj.filters` lists neither `src/kiosk/fs/` nor `src/kiosk/ingest/`~~ (part 20): 45 files and 6 filter folders added with the fixed `add-source.ps1` (153 added lines, none changed).
 - ~~`github-pr-review` scripts fail under Windows PowerShell 5~~ (part 20). Cause, reproduced: 5.1 pipes text to native programs in a form gh rejects (`Problems parsing JSON (HTTP 400)`, even for pure ASCII). The payload now goes to gh as a BOM-less UTF-8 file (`scripts/gh-graphql.ps1`), the input JSON is read as UTF-8, and the console output encoding is UTF-8 while a script runs, so gh's output and the script's own output keep non-ASCII text. Also found: under 5.1, `ConvertFrom-Json` returned the whole array as one entry, so a multi-entry file became one request with the thread ids joined by spaces, which failed. `resolve-pr-threads.ps1` now rejects the whole file, before touching any thread, when an entry has an unknown key (e.g. `reply`), no string `threadId`, a non-string `body`, a non-boolean `resolve`, or nothing to do. `fetch-pr-threads.ps1` no longer throws under 5.1 when there is no `origin` remote. An offline test with a fake `gh` (`tests/github-pr-review.Tests.ps1`) passes under both shells; a live fetch of PR #27 works under both.
 - ~~`add-source.ps1` rewrites the whole `.vcxproj`~~ (part 20): it now splices new lines into the raw text, copying the indentation and line ending of the item it follows, keeps the BOM state, and derives the filter from the folder. Both files are edited in memory and re-parsed as XML, then written together, so a failure leaves both untouched. `tests/add-source.Tests.ps1` (red first on the BOM and byte-identity checks) passes under both shells.
+
+### §9.4: upstream regression (part 22)
+Implementation plan §9.4: standard DOSBox-X builds and legacy options run unaffected when kiosk is compiled out or `-kiosk-mode` is omitted. On Windows `C_KIOSK` follows `C_SDL2` (`vs/config.h`), so every SDL2 build there, upstream CI's included, is a kiosk build that must behave as upstream without the flag. On Linux, MinGW and macOS kiosk is opt-in (`--enable-kiosk`).
+
+**Method.** Three independent checks, plus upstream's own CI:
+- **Source: pre-commit Rule 6** (`.githooks/upstream-footprint.ps1`, tests in `.githooks/tests/`).
+  - It strips the `C_KIOSK`-false branches from every changed upstream file (any path in `997f616e0`), and the `if C_KIOSK` blocks from `Makefile.am`. It then compares the result with the fork point byte for byte.
+  - Whatever differs must be in [`.githooks/upstream-footprint-allow.txt`](../../.githooks/upstream-footprint-allow.txt), each entry with its reason, so that file is the complete non-kiosk footprint:
+    - three upstream bug fixes (`UpdateDPB(drive)`, the `swapInPrevDisk` bound, the `Find_SoundFont` empty name);
+    - the `vs/config.h` switch;
+    - `configure.ac`;
+    - `.gitignore`.
+  - **Rejected guards:**
+    - a guard the checker cannot prove false without `C_KIOSK`: `!`, `||`, `?:`, comparisons around it, a `\` continuation;
+    - directive-looking lines inside comments, or continued from the previous line;
+    - binary changes;
+    - unused allowlist entries.
+  - `vs/*.vcxproj*` stay with Rule 3.
+- **Behaviour: baseline against HEAD** (`.agents/skills/dosbox-config-tester/scripts/upstream-regression.ps1`, see the skill). A `997f616e0` worktree build (`C:\code\dosbox-x-base`) and a HEAD build of the same configuration run the following, never with `-kiosk-mode`:
+  - upstream's 54 gtests (`dos_files`, `drives`, `shell_cmds`, `shell_redirection`);
+  - four scripted DOS sessions:
+    - floppy: `IMGMAKE`, a two-image `IMGMOUNT` chain, write, copy, `IMGSWAP` both ways, unmount;
+    - a FAT hard disk image: tree, copy, delete;
+    - the Z: listing, `MOUNT`;
+    - `-set`, `-conf`, `CONFIG -get`, `MEM`;
+  - a leftover-file check of the profile and work folders, with `LOCALAPPDATA`/`APPDATA`/`TEMP` redirected.
+
+  Outputs are compared as bytes (Latin-1), along with exit codes, timeouts and missing results.
+- **Linux kiosk build:** the full suite (`buildroot-runner -Action Test -Filter '*'`), upstream tests included.
+- **Upstream CI on the fork:** the Linux, macOS, MinGW 32/64, VS 32/64 and XP workflows, dispatched on the branch (`gh workflow run`). They had never run on the fork. Failures are compared with upstream's own runs for `997f616e0`.
+
+**Regressions found and fixed (part 22):**
+- **A kiosk build without `-kiosk-mode` listed `Z:\SYSTEM\KIOSKLCK.COM`** in every session; the harness found it in the Z: listing. `Kiosk_RegisterDosPrograms` now registers it only in kiosk mode, which is set before DOS init. `KioskUpstreamGateTest.LockProgramIsNotAddedToZOutsideKioskMode` covers it. A live kiosk session still lists the program, engages the lock, and refuses `MOUNT` ("This command is disabled in Kiosk game sessions.").
+- **`configure.ac` broke autoconf on hosts without `pkg.m4`.** This hit kiosk and non-kiosk builds alike: upstream CI's MinGW32 lowend and UCRT64 jobs failed with `undefined or overquoted macro: AC_MSG_NOTICE`. Reproduced in WSL by running aclocal with the system macros minus `pkg.m4` (upstream clean, HEAD red, fixed green). `PKG_CHECK_MODULES` is now used only when defined.
+- **Non-kiosk code differing from upstream outside any guard**, found by Rule 6:
+  - **`floppy.cpp`:** three FDC command conditions were rewritten around a `door_closed` flag. They are upstream's lines again; the kiosk door check now nulls the local `image` in front of them, with the same behaviour.
+  - **13 blank lines next to kiosk blocks:** moved inside the guards.
+  - **A redundant `#include "config.h"` in `bios.cpp`:** removed; `dosbox.h` includes it first.
+- **VS project files:** upstream's UTF-8 BOM was gone from both files, and 17 lines had different line endings (left by the old `add-source.ps1`). The raw numstat against `997f616e0` now equals the `-w --ignore-cr-at-eol` one for every upstream file again.
+
+**Results:**
+
+| Check | Configuration | Result |
+|---|---|---|
+| Rule 6, `-All` | 29 upstream files | OK (allowlist fully used) |
+| Harness: 54 upstream gtests | `Debug SDL2` x64 (kiosk build, no flag) / `Debug` x64 | identical to `997f616e0` (both 54/54 pass) |
+| Harness: DOS sessions, leftovers | `Debug SDL2` x64 / `Debug` x64 | identical, nothing left behind (before the fix: `KIOSKLCK.COM` on Z:) |
+| Windows builds | `Debug SDL2`, `Debug`, `Release`, `Release SDL2` x64; `Debug` Win32 | clean |
+| Kiosk tests | Windows / Linux | 196 / 199, plus upstream's 54 (Linux: 253 in one run) |
+| Upstream CI, second run (part 22 commits) | VS 32/64-bit (x64, Win32, ARM64; SDL1 and SDL2), XP workflow (VS XP builds and its MinGW lowend job), MinGW32 lowend | pass |
+| | Linux SDL1/SDL2, macOS | builds pass; `Unit testing` fails exactly as upstream's own run for `997f616e0` (Linux: `dosbox-x-sdl1 -tests` aborts; macOS: `stoi: no conversion`). macOS ARM was cancelled by the workflow's cancel-previous step |
+| | MinGW32 main job | `setup-msys2`: msys2 no longer has `mingw-w64-i686-nasm`. Upstream reworked this workflow on 2026-11-10 ("Build using backed up build environment"), after the fork point; environment drift |
+| | MinGW64 UCRT64 | links fail on `slirp_*` in upstream's `ethernet_slirp.cpp` with msys2's current libslirp (GCC 16.2). Upstream changed this workflow on 2026-11-18 ("UCRT64: Locally build libslirp") and 2026-11-20 ("Install pkg-config"); environment drift |
+| Upstream CI, first run (branch = master) | MinGW32 lowend, UCRT64, XP workflow's lowend job | `configure.ac` without `pkg.m4`: fixed above, passing in the second run (UCRT64 then reached the slirp link) |
+
+**PR #30 review (Codex, CodeRabbit), fixed:**
+- **Rule 6:**
+  - The allowlist was read from the working tree, so an unstaged exception could authorise a staged change. The default allowlist is now read from the index, like the files it covers.
+  - Directive-looking lines inside a raw string literal (`R"(...)"`; upstream has one in `output_direct3d11.cpp`) counted as guards, so a fake guard could hide a declaration. Raw strings are now tracked across lines.
+  - A configured `diff.external` could print nothing for files that differ. The diff now runs with `--no-ext-diff --no-textconv`, and a failed diff or one with no hunks is an error.
+  - The line-ending pairing compared lines case-insensitively, so an allowlisted case-only change was reported as churn.
+- **Harness:**
+  - A relative `-Out` broke the mount and the gtest XML lookup; it is now resolved to an absolute path.
+  - Empty leftover folders were not listed.
+  - Outputs were compared case-insensitively; the comparison is now ordinal.
+- **Second CodeRabbit pass, fixed:**
+  - A commit that only edits the allowlist now rechecks every changed upstream file. Before, withdrawing an exception that an unchanged source still needed passed.
+  - A failed changed-file query (e.g. a missing `diff.orderFile`) is an error; before, it checked zero files and passed.
+  - The comparison runs with `--inter-hunk-context=0`, so a configured `diff.interHunkContext` no longer shifts reported line numbers.
+  - The harness uses literal paths throughout, so an `-Out` containing `[ ]` stays itself. It also compares output bytes without BOM detection.
+
+**Not covered:**
+- The XP SDL2 binary (a kiosk build) compiles and links, but it was never started on XP. The kiosk code's Vista+ calls (`GetFinalPathNameByHandleW`, the process attribute list) are looked up with `GetProcAddress`, so they should not stop it loading.
+- Behaviour that needs a booted guest's FDC/IDE traffic is covered by the part 16 gate tests only (`KioskUpstreamGateTest.*`), not by the harness.
+- macOS and ARM64 were compiled only by CI.
 
 ### Backlog: functional bugs found during testing (outside the hardening refactor)
 Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs have merged.

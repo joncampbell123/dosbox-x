@@ -1589,8 +1589,8 @@ fatDrive::fatDrive(const char* sysFilename, uint32_t bytesector, uint32_t cylsec
 	if (loadedDisk != NULL && (readonly || roflag)) {
 		loadedDisk->kiosk_host_readonly = true;
 	}
-#endif
 
+#endif
 	fatDriveInit(sysFilename, bytesector, cylsector, headscyl, cylinders, filesize, options);
 }
 

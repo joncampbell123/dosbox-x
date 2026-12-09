@@ -236,7 +236,17 @@ foreach ($file in $stagedFiles) {
     }
 }
 
-# 7. Report results
+# 7. Rule 6: Upstream footprint. Files that exist in upstream DOSBox-X (the fork point 997f616e0)
+# may differ from it only inside #if defined(C_KIOSK) (Makefile.am: if C_KIOSK), apart from the
+# lines in .githooks/upstream-footprint-allow.txt, so non-kiosk builds compile upstream's code.
+$footprintOut = @(& "$PSScriptRoot/upstream-footprint.ps1" -Staged)
+if ($LASTEXITCODE -ne 0) {
+    foreach ($line in $footprintOut) {
+        $violations.Add(($line -replace '^\[upstream-footprint\]\s*', ''))
+    }
+}
+
+# 8. Report results
 if ($violations.Count -gt 0) {
     Write-Host "[pre-commit] FAILED: Architectural constraint violations found:" -ForegroundColor Red
     foreach ($v in $violations) {

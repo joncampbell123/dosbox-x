@@ -417,11 +417,9 @@ void FloppyController::ProcessReadID(void) {
 #endif
 	if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 #if defined(C_KIOSK)
-	const bool door_closed = !FDC_IsDoorOpen(devidx); /* only the kiosk API opens a door */
-#else
-	const bool door_closed = true;
+	if (FDC_IsDoorOpen(devidx)) image = NULL; /* an open door reads as no disk; only the kiosk API opens one */
 #endif
-	if (door_closed && dev != NULL && dev->motor && dev->select && image != NULL && (in_cmd[0]&0x40)/*MFM=1*/ &&
+	if (dev != NULL && dev->motor && dev->select && image != NULL && (in_cmd[0]&0x40)/*MFM=1*/ &&
 		current_cylinder[devidx] < image->cylinders && ((in_cmd[1]&4U)?1U:0U) <= image->heads) {
 		int ns = (int)floor(dev->floppy_image_motor_position() * image->sectors);
 		/* TODO: minor delay to emulate time for one sector to pass under the head */
@@ -959,11 +957,10 @@ void FloppyController::on_fdc_in_command() {
 #endif
 			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 			dma = GetDMAChannel(DMA);
-			if (
 #if defined(C_KIOSK)
-				!FDC_IsDoorOpen(devidx) &&
+			if (FDC_IsDoorOpen(devidx)) image = NULL; /* an open door reads as no disk */
 #endif
-				dev != NULL && dma != NULL && dev->motor && dev->select && image != NULL && (in_cmd[0]&0x40)/*MFM=1*/ &&
+			if (dev != NULL && dma != NULL && dev->motor && dev->select && image != NULL && (in_cmd[0]&0x40)/*MFM=1*/ &&
 				current_cylinder[devidx] < image->cylinders && ((in_cmd[1]&4U)?1U:0U) <= image->heads &&
 				((in_cmd[1]&4U)?1U:0U) == in_cmd[3] && in_cmd[2] == current_cylinder[devidx] &&
 				in_cmd[5] <= FLOPPY_MAX_SECTOR_SIZE_SZCODE && in_cmd[4] > 0U && in_cmd[4] <= image->sectors) {
@@ -1106,11 +1103,10 @@ void FloppyController::on_fdc_in_command() {
 #endif
 			if (interface_index < MAX_DISK_IMAGES) imageDiskChange[interface_index] = false;//FIXME
 			dma = GetDMAChannel(DMA);
-			if (
 #if defined(C_KIOSK)
-				!FDC_IsDoorOpen(devidx) &&
+			if (FDC_IsDoorOpen(devidx)) image = NULL; /* an open door reads as no disk */
 #endif
-				dev != NULL && dma != NULL && dev->motor && dev->select && image != NULL && (in_cmd[0]&0x40)/*MFM=1*/ &&
+			if (dev != NULL && dma != NULL && dev->motor && dev->select && image != NULL && (in_cmd[0]&0x40)/*MFM=1*/ &&
 					current_cylinder[devidx] < image->cylinders && ((in_cmd[1]&4U)?1U:0U) <= image->heads &&
 					((in_cmd[1]&4U)?1U:0U) == in_cmd[3] && in_cmd[2] == current_cylinder[devidx] &&
 					in_cmd[5] <= FLOPPY_MAX_SECTOR_SIZE_SZCODE && in_cmd[4] > 0U) {

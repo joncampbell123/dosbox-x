@@ -37,6 +37,6 @@ void IDE_KioskSetMedia(const IDE_KioskATAPI& h, CDROM_Interface* cdrom, bool msc
 void IDE_KioskStartTray(const IDE_KioskATAPI& h, double tray_delay_ms);
 void IDE_KioskRemoveMedia(const IDE_KioskATAPI& h, CDROM_Interface* empty_cdrom);
 void IDE_KioskGetSense(const IDE_KioskATAPI& h, uint8_t& out_sk, uint8_t& out_asc, uint8_t& out_ascq, int& out_loading_mode);
-#endif
 
+#endif
 #endif

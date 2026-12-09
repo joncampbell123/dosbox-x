@@ -10236,7 +10236,7 @@ void Add_VFiles(bool usecp) {
 	PROGRAMS_MakeFile("BOOT.COM",BOOT_ProgramStart,"/SYSTEM/");
 #if defined(C_KIOSK)
 	{
-		void Kiosk_RegisterDosPrograms(void);
+		bool Kiosk_RegisterDosPrograms(void);
 		Kiosk_RegisterDosPrograms(); /* Z:\SYSTEM\KIOSKLCK.COM (kiosk mode only) */
 	}
 #endif

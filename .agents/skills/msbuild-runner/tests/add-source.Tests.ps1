@@ -133,7 +133,8 @@ try {
         }
         Assert-True $eolOk "${name}: each inserted line ends like the line before it"
 
-        $text = $utf8.GetString($case.New)
+        # GetString keeps a BOM as U+FEFF, which [xml] rejects (upstream's project files have one)
+        $text = $utf8.GetString($case.New).TrimStart([char]0xFEFF)
         $parsed = $true
         try { [void][xml]$text } catch { $parsed = $false }
         Assert-True $parsed "${name}: still parses as XML"

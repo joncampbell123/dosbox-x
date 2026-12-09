@@ -14,6 +14,7 @@ This skill automates testing DOSBox-X Kiosk Edition binaries on Windows. It redi
 - After building the solution with `msbuild-runner` to verify that the generated binary launches and executes kiosk subsystems properly.
 - When validating database loading (e.g. testing `-kiosk-db <path>` against custom catalog databases).
 - When verifying configuration synthesis, kiosk UI startup, or clean exit cycles.
+- After changing an upstream file (one that exists in `997f616e0`), to check that builds without `-kiosk-mode` still behave as upstream: see [Upstream regression check](#upstream-regression-check).
 
 ## Runner Script Reference
 The runner script ([`scripts/test-kiosk.ps1`](./scripts/test-kiosk.ps1)) automatically handles:
@@ -87,3 +88,19 @@ powershell -ExecutionPolicy Bypass -File .agents/skills/dosbox-config-tester/scr
 [dosbox-config-tester] OVERALL STATUS: PASS
 =================================================================
 ```
+
+## Upstream regression check
+[`scripts/upstream-regression.ps1`](./scripts/upstream-regression.ps1) runs the same checks on an upstream baseline build and on a HEAD build, never with `-kiosk-mode`, and lists every difference (Phase 9 §9.4):
+1. **gtest:** upstream's tests (`dos_files`, `drives`, `shell_cmds`, `shell_redirection`; HEAD runs `--gtest_filter=-Kiosk*`) must have the same names and results.
+2. **Scripted DOS sessions:** floppy images and swaps, a FAT hard disk image, the Z: listing and `MOUNT`, and the legacy options `-set` / `-conf` / `CONFIG -get`. Each writes `OUT\*.TXT`, and the outputs must match.
+3. **Side effects (HEAD):** with `LOCALAPPDATA`, `APPDATA`, `TEMP` and `TMP` pointed at an empty folder, no `DOSBox-Kiosk` folder, `catalog.db` or `kiosk_*` file appears, and no `KIOSK:` line is logged.
+
+Build the baseline once in a worktree outside the repo, then compare like with like:
+```powershell
+git worktree add C:\code\dosbox-x-base 997f616e0
+powershell -ExecutionPolicy Bypass -File .agents/skills/msbuild-runner/scripts/build.ps1 -Configuration "Debug SDL2" -Platform x64 -SolutionPath C:\code\dosbox-x-base\vs\dosbox-x.sln
+powershell -ExecutionPolicy Bypass -File .agents/skills/dosbox-config-tester/scripts/upstream-regression.ps1 -BaseExe "C:\code\dosbox-x-base\bin\x64\Debug SDL2\dosbox-x.exe" -HeadExe "bin\x64\Debug SDL2\dosbox-x.exe"
+```
+Repeat with `-Configuration Debug` for the non-kiosk build. Exit code 0 means no differences; the artefacts (logs, gtest XML, each run's `OUT` folder) are in `-Out`, by default a fresh folder under `%TEMP%`. Each run has a time limit (`-TimeoutSec`, default 120), so a command that waits for a key shows up as a timeout. `HELP /ALL` does that even when redirected, so the scenarios avoid it.
+
+The source-level half of the check is the pre-commit hook's Rule 6 (`.githooks/upstream-footprint.ps1`), which keeps upstream files equal to `997f616e0` outside `C_KIOSK` and the allowlist.
