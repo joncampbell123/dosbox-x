@@ -74,7 +74,8 @@ Two dedicated subagents are configured to isolate heavy context operations:
 
 1. **Upstream & Non-SDL2 Backward Compatibility**:
    - Never break non-kiosk or non-SDL2 configurations (`Debug|Win32`, `Release|x64`).
-   - Guard all kiosk code with `#if defined(C_KIOSK)`.
+   - Guard all kiosk code with `#if defined(C_KIOSK)` (optionally `&& other terms`; no `!`, `||` or `\` continuation), and gate kiosk behaviour on `Kiosk_IsModeActive()`. Upstream files (those in `997f616e0`) may differ from upstream only inside those guards: pre-commit Rule 6 (`.githooks/upstream-footprint.ps1`) enforces it, and anything else must go in `.githooks/upstream-footprint-allow.txt` with its reason.
+   - After changing an upstream file, run the baseline-vs-HEAD harness (`dosbox-config-tester` skill, "Upstream regression check").
    - In `vs/dosbox-x.vcxproj`, ensure any kiosk/imgui compilation units include:
      `<ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>`.
 2. **Two-Phase GUI Initialization**:
