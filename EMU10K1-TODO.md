@@ -37,14 +37,12 @@ in `src/hardware/emu10k1.cpp`.
 4. **Recording** (done, see below): ADC (ADCBA/ADCBS/ADCCR), mic and FX capture buffers with
    the half/full interrupts; the [sblive] recording source.
 5. **Wavetable** (works, see below): MIDI on the voice engine with SoundFonts (CTWT16.DRV, SFMAN).
-6. **Save states.**
+6. **Save states** (done, see below).
 7. **Game port function** (PCI function 1, 1102h:7002h, CTMISC.INF): the PCI bus emulation
    does not decode function numbers yet (every function reads as function 0), so the card is a
    single-function device for now.
-8. **DOS legacy**: Creative's DOS drivers (SBEMUL/SB16 emulation) use the I/O capture of the
-   Sound Blaster, MPU, AdLib, PIC and DMA ports (INTE virtual SB/MPU bits, HCFG legacy capture
-   fields) with an interrupt; see the AudioPCI legacy capture for the DOSBox-X side
-   (`io_snoop_handler`, NMI).
+8. **DOS legacy** (first version, see below): Creative's DOS SB16 emulation (SBEINIT.COM,
+   SBECORE.BIN) through the I/O capture of the Sound Blaster, MPU, AdLib, PIC and DMA ports.
 
 ## Done
 
@@ -75,8 +73,8 @@ in `src/hardware/emu10k1.cpp`.
   - Checked: with Creative's microcode the front output is the FX bus 0/1 input inverted,
     delayed 3 samples, times 1.6 at the driver's default wave volume (TD1C = 65ABFh), plus a
     faint default reverb (residual about -26 dB). Whether real cards have the same gain is not
-    known; the AC'97 PCM out gain above 0 dB (the driver sets +4.5 dB) counts as 0 dB so it
-    does not clip the 16 bit output.
+    known. (Before the FX bus scale of stage 8 the AC'97 PCM out gain above 0 dB counted as 0 dB
+    so that it would not clip; it is applied now, the driver sets +4.5 dB.)
 - **Stage 3 (first version).** Voices read through the page table (PTE = (address << 1) |
   index without HCFG expanded memory), 8/16 bit, mono/stereo pairs (the odd channel follows the
   even one), linear interpolation (the next sample past the loop end comes from the loop start,
@@ -131,6 +129,49 @@ in `src/hardware/emu10k1.cpp`.
   16 bit stereo), at the right rate and about -11 dBFS. When the driver starts, its microcode
   passes the input to the outputs at full level for about 100 ms before the mixer settings are
   in: with the tone as the source, a short loud burst. Mic and FX capture are not tested.
+- **Stage 6.** The card's state is a record ("SBLIVE", length, data) appended to the mixer
+  component after the GUS RAM record: the PCI configuration space (the PCI bus emulation does not
+  save it), the registers, the voice and capture state, the DSP's GPRs, tank memory and microcode,
+  the AC'97 registers and the MIDI UART. The decoded microcode, the I/O handlers and the interval
+  timer event (the PIC's restore calls EMU10K1_RestoreEvents()) are rebuilt from them. The data is
+  the raw structs of the build, with a version number; a record of another length is not loaded,
+  a state without the record leaves the card as it is. Tested in Windows 98 through the debugger's
+  SAVESTATE/LOADSTATE (mcp_server): saved during waveOut streaming with MIDI notes playing, loaded
+  1.5 s later, the stream goes on from the saved point (same phase), the buffers keep finishing
+  every 250 ms and the program ends normally. Without the notes, a 20 s stream like it has no
+  discontinuity at all (sample accurate phase tracking of both channels).
+- **Stage 8.** Legacy capture: with INTE bits 27-21 (master/slave DMA, master/slave PIC,
+  virtual SB at INTE bits 31-30: 220h/240h/260h/280h, AdLib 388h-38Bh, MPU at bits 29-28:
+  300h/310h/320h/330h) an access to one of those ports (DOSBox-X's io_snoop_handler, as for the
+  AudioPCI) latches HCFG bits 31-29 (function: 0 MPU, 2 SB, 3 AdLib, 4 master PIC, 5 master DMA,
+  6 slave PIC, 7 slave DMA), 28-24 (address bits 4-0), 23 (write), 22 (word) and 21 (event; write
+  1 to clear, the fields with it; they are read only), and asserts SERR# (an NMI) when the PCI
+  command register enables SERR#. One event at a time: accesses while one is latched are lost.
+  The access itself goes on (to nothing at the SB ports when [sblaster] is off; the DMA
+  controllers and PICs are only watched). Creative's SBECORE handles the NMI under EMM386 and
+  emulates the instruction.
+  - Creative's driver: SBEINIT.COM runs SBECFG.EXE, which reads %CTSYN%\CTSYN.INI section
+    [CTSYN.DRV] (SBPort, SBIrq, SBDMALo, SBDMAHi, MPUPort, OplPort, PCIPort, PCIIRQ, SBEnable,
+    JoyEnable, JoyPort, WaveSet = the 22 kHz FM waveset, \WINDOWS\SYSTEM\DEFAULT.ECW). The
+    Windows driver writes that file normally ("SB Emulation in DOS follows the Windows
+    settings"); the test image had none (SBEINIT: "Config file is incomplete. SBPort"), a
+    hand-written one works. SBEINIT enables INTE 3CE80700h (SB 220h, AdLib, MPU 330h, both DMA
+    controllers, bit 19 "Mr. Hand"; not the PICs) and loads its own DSP program: FX bus x4 plus
+    the inputs straight to the outputs.
+  - Tested in Windows 98's DOS mode (BootGUI=0, [sblaster] sbtype=none, [midi] mpu401=none)
+    with src/tools/audiopci/sbtest.c: DSP reset (AAh) and version 4.13, AdLib timer detection,
+    single cycle 8 bit DMA with its IRQ 5 after 1.98 s, auto-init (16 IRQs in 3 s and one after
+    the exit), MPU-401 reset/UART mode acknowledged: PASSED; the 440 Hz playback clean (0.49%
+    THD+N, 43% of full scale for a 78% sine). No event lost.
+  - FX bus scale: the voices put their output on the FX buses at 1/4 of full scale. Before,
+    full scale, the DOS microcode's x4 clipped the SB test tone (31% of the samples). Linux's
+    microcode multiplies the PCM buses by 8 and plays at half volume (VTFT 8000h), unity with
+    1/4. Windows wave out is now about -10 dBFS for a half scale sine (driver defaults, +4.5 dB
+    PCM gain at the codec).
+  - Not tested yet: FM (OPL through the waveset), MIDI on the MPU, 16 bit DMA, DOS games, and
+    the DOS boxes of Windows (the VxD's capture: Windows only set INTE bits 31-30 so far).
+  - DOSBox-X has one io_snoop_handler: with the AudioPCI's legacy capture also on, the card
+    that set it last has it (a log message says so).
 
 ## Open questions
 
@@ -138,7 +179,8 @@ in `src/hardware/emu10k1.cpp`.
   here playback starts at CCCA, skipping those frames. CCR/CLP/the cache registers are not
   emulated.
 - LOG/EXP exact format; SKIP test bits; internal tank size and compression; ALIGN/CLEAR.
-- Send amount scaling (/255 here), the output gain (see stage 2).
+- Send amount scaling (/255 here), the output gain (see stage 2), the FX bus scale (1/4,
+  inferred, see stage 8).
 - Exact envelope shapes (attack curve, decay in dB vs linear for the modulation envelope), LFO rate
   of TREMFRQ, the hardware's filter design and its scale (fitted, see stage 3), send amount
   scaling ("exponential-ish" per Linux, linear here), the interpolation ROMs.
