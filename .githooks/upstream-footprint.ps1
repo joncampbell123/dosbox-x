@@ -304,8 +304,25 @@ if ($allowText) {
 }
 
 # Changed paths, NUL-separated so any file name survives: index against HEAD (-Staged) or the base (-All)
-$diffArgs = if ($All) { @("diff", "--cached", "--name-status", "-z", "--no-renames", $Base) } else { @("diff", "--cached", "--name-status", "-z", "--no-renames") }
-$fields = @($utf8.GetString((Invoke-GitBytes $diffArgs).Bytes).Split([char]0) | Where-Object { $_ -ne "" })
+function Get-ChangedFields([bool]$AgainstBase) {
+    $diffArgs = @("diff", "--cached", "--name-status", "-z", "--no-renames")
+    if ($AgainstBase) { $diffArgs += $Base }
+    $res = Invoke-GitBytes $diffArgs
+    if ($res.ExitCode -ne 0) {
+        # An empty list from a failed query would pass everything
+        Write-Output "[upstream-footprint] could not list the changed files (git diff exit $($res.ExitCode))"
+        exit 1
+    }
+    return @($utf8.GetString($res.Bytes).Split([char]0) | Where-Object { $_ -ne "" })
+}
+$fields = Get-ChangedFields ([bool]$All)
+# A commit that changes the default allowlist can withdraw an exception that unchanged sources
+# still need, so it is checked against every changed upstream file, as -All does
+if (-not $All -and -not $Allowlist) {
+    for ($n = 0; $n + 1 -lt $fields.Count; $n += 2) {
+        if ($fields[$n + 1] -eq $allowRepoPath) { $All = $true; $fields = Get-ChangedFields $true; break }
+    }
+}
 
 $problems = New-Object System.Collections.Generic.List[string]
 $suggestions = New-Object System.Collections.Generic.List[string]
@@ -348,7 +365,7 @@ try {
         [IO.File]::WriteAllBytes($baseFile, $baseBytes)
         [IO.File]::WriteAllBytes($newFile, $latin1.GetBytes(($stripped.Lines -join '')))
         # No external diff driver or textconv: they could print nothing for files that differ
-        $diffRes = Invoke-GitBytes @("-c", "core.autocrlf=false", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "-U0", "--", $baseFile, $newFile)
+        $diffRes = Invoke-GitBytes @("-c", "core.autocrlf=false", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "-U0", "--inter-hunk-context=0", "--", $baseFile, $newFile)
         if ($diffRes.ExitCode -ne 0 -and $diffRes.ExitCode -ne 1) { $problems.Add("${path}: git diff failed (exit $($diffRes.ExitCode))"); continue }
         $diffLines = $latin1.GetString($diffRes.Bytes) -split "`n"
         if ($diffRes.ExitCode -eq 1 -and -not ($diffLines -match '^@@ ')) {

@@ -591,6 +591,11 @@ Implementation plan §9.4: standard DOSBox-X builds and legacy options run unaff
   - A relative `-Out` broke the mount and the gtest XML lookup; it is now resolved to an absolute path.
   - Empty leftover folders were not listed.
   - Outputs were compared case-insensitively; the comparison is now ordinal.
+- **Second CodeRabbit pass, fixed:**
+  - A commit that only edits the allowlist now rechecks every changed upstream file. Before, withdrawing an exception that an unchanged source still needed passed.
+  - A failed changed-file query (e.g. a missing `diff.orderFile`) is an error; before, it checked zero files and passed.
+  - The comparison runs with `--inter-hunk-context=0`, so a configured `diff.interHunkContext` no longer shifts reported line numbers.
+  - The harness uses literal paths throughout, so an `-Out` containing `[ ]` stays itself. It also compares output bytes without BOM detection.
 
 **Not covered:**
 - The XP SDL2 binary (a kiosk build) compiles and links, but it was never started on XP. The kiosk code's Vista+ calls (`GetFinalPathNameByHandleW`, the process attribute list) are looked up with `GetProcAddress`, so they should not stop it loading.

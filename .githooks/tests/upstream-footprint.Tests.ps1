@@ -47,8 +47,9 @@ function Write-RepoFile([string]$Repo, [string]$Path, [string]$Content) {
 # writes $Allow to the allowlist and runs the checker. Returns exit code and output.
 # $GitConfig: extra repo config; $Unstaged: working-tree edits left unstaged. With $Allow empty and
 # -UseRepoAllowlist (or $Unstaged set), the checker runs with its default (the repo's own) allowlist.
+# $Committed: files committed after the base (HEAD differs from the base) before $Staged is staged.
 function Invoke-Case([string]$Name, [hashtable]$Base, [hashtable]$Staged, [string]$Allow = "", [string[]]$Mode = @("-Staged"),
-                     [hashtable]$GitConfig = @{}, [hashtable]$Unstaged = @{}, [switch]$UseRepoAllowlist) {
+                     [hashtable]$GitConfig = @{}, [hashtable]$Unstaged = @{}, [switch]$UseRepoAllowlist, [hashtable]$Committed = @{}) {
     $repo = Join-Path $scratchRoot $Name
     New-Item -ItemType Directory -Path $repo | Out-Null
     Invoke-Git $repo @("init", "-q") | Out-Null
@@ -60,6 +61,11 @@ function Invoke-Case([string]$Name, [hashtable]$Base, [hashtable]$Staged, [strin
     Invoke-Git $repo @("add", "-A") | Out-Null
     Invoke-Git $repo @("commit", "-q", "-m", "base") | Out-Null
     $baseSha = (Invoke-Git $repo @("rev-parse", "HEAD")) | Select-Object -First 1
+    if ($Committed.Count -gt 0) {
+        foreach ($k in $Committed.Keys) { Write-RepoFile $repo $k $Committed[$k] }
+        Invoke-Git $repo @("add", "-A") | Out-Null
+        Invoke-Git $repo @("commit", "-q", "--no-verify", "-m", "work") | Out-Null
+    }
     foreach ($k in $Staged.Keys) {
         if ($null -eq $Staged[$k]) {
             Invoke-Git $repo @("rm", "-q", $k) | Out-Null
@@ -248,6 +254,19 @@ try {
     $r = Invoke-Case "index-allowlist-staged" @{ "src/a.cpp" = $upstreamC } @{
         "src/a.cpp" = "int a;${nl}int extra;${nl}int b;${nl}int c;$nl"; ".githooks/upstream-footprint-allow.txt" = "src/a.cpp`t+`tint extra;$nl" } "" @("-Staged") @{} @{} -UseRepoAllowlist
     Assert-True ($r.ExitCode -eq 0) "a staged allowlist edit authorises the staged change" $r.Output
+
+    # PR #30 second review
+    $r = Invoke-Case "allowlist-only-commit" @{ "src/a.cpp" = $upstreamC } @{ ".githooks/upstream-footprint-allow.txt" = "# emptied$nl" } "" @("-Staged") @{} @{} -UseRepoAllowlist -Committed @{
+        "src/a.cpp" = "int a;${nl}int extra;${nl}int b;${nl}int c;$nl"; ".githooks/upstream-footprint-allow.txt" = "src/a.cpp`t+`tint extra;$nl" }
+    Assert-True ($r.ExitCode -ne 0 -and $r.Output -match "extra") "a commit that only removes an allowlist entry rechecks the sources" $r.Output
+
+    $r = Invoke-Case "failed-enumeration" @{ "src/a.cpp" = $upstreamC } @{ "src/a.cpp" = "int a;${nl}int sneaky;${nl}int b;${nl}int c;$nl" } "" @("-Staged") @{ "diff.orderFile" = "no-such-order-file" }
+    Assert-True ($r.ExitCode -ne 0) "a failed changed-path query is an error, not zero files" $r.Output
+
+    $eight = (1..8 | ForEach-Object { "int a$_;$nl" }) -join ""
+    $edited = "int a1;${nl}int X2;${nl}int a3;${nl}int a4;${nl}int a5;${nl}int fresh;${nl}int a6;${nl}int a7;${nl}int a8;$nl"
+    $r = Invoke-Case "inter-hunk" @{ "src/a.cpp" = $eight } @{ "src/a.cpp" = $edited } "" @("-Staged") @{ "diff.interHunkContext" = "3" }
+    Assert-True ($r.Output -match "src/a\.cpp:6: added outside C_KIOSK: int fresh;") "added lines keep their line numbers with diff.interHunkContext set" $r.Output
 
     $r = Invoke-Case "deleted" @{ "src/a.cpp" = $upstreamC; "src/b.cpp" = $upstreamC } @{ "src/b.cpp" = $null }
     Assert-True ($r.ExitCode -ne 0 -and $r.Output -match "src/b\.cpp" -and $r.Output -match "deleted") "deleting an upstream file fails" $r.Output

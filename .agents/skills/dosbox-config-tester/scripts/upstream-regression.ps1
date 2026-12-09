@@ -23,12 +23,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$BaseExe = (Resolve-Path $BaseExe).Path
-$HeadExe = (Resolve-Path $HeadExe).Path
+$BaseExe = (Resolve-Path -LiteralPath $BaseExe).Path
+$HeadExe = (Resolve-Path -LiteralPath $HeadExe).Path
 if (-not $Out) { $Out = Join-Path ([IO.Path]::GetTempPath()) ("upstream-regression-" + (Get-Date -Format "yyyyMMdd-HHmmss")) }
-New-Item -ItemType Directory -Force -Path $Out | Out-Null
-# Absolute: dosbox-x runs in other folders (the exe's, each scenario's) and is handed these paths
-$Out = (Resolve-Path $Out).Path
+# Literal paths throughout (a folder name may contain [ ]), and absolute: dosbox-x runs in other
+# folders (the exe's, each scenario's) and is handed these paths
+if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path (Get-Location).ProviderPath $Out }
+$Out = [IO.Path]::GetFullPath($Out)
+[void][IO.Directory]::CreateDirectory($Out)
 $script:differences = New-Object System.Collections.Generic.List[string]
 
 function Format-Arg([string]$a) {
@@ -68,14 +70,14 @@ function Add-Difference([string]$Text) {
 # --- 1. gtest ------------------------------------------------------------------------------
 function Get-GtestResults([string]$Exe, [string]$Filter, [string]$Name) {
     $xml = Join-Path $Out "$Name-gtest.xml"
-    Remove-Item $xml -Force -ErrorAction SilentlyContinue   # never read a previous run's results
+    Remove-Item -LiteralPath $xml -Force -ErrorAction SilentlyContinue   # never read a previous run's results
     $dosArgs = @("-tests", "--gtest_output=xml:$xml", "-set", "waitonerror=false", "-fastlaunch", "-exit")
     if ($Filter) { $dosArgs = @("-tests", "--gtest_filter=$Filter") + $dosArgs[1..($dosArgs.Count - 1)] }
     $run = Invoke-Dosbox $Exe $dosArgs (Split-Path $Exe) @{} (Join-Path $Out "$Name-gtest.log")
     $results = @{}
-    $hasXml = Test-Path $xml
+    $hasXml = Test-Path -LiteralPath $xml
     if ($hasXml) {
-        $doc = [xml](Get-Content $xml -Raw)
+        $doc = [xml]([IO.File]::ReadAllText($xml))   # not Get-Content: the path may contain [ ]
         foreach ($ts in $doc.testsuites.testsuite) {
             foreach ($tc in $ts.testcase) {
                 $status = if ($tc.failure) { "FAIL" } elseif ($tc.skipped -or $tc.status -eq "notrun") { "SKIP" } else { "PASS" }
@@ -155,11 +157,11 @@ $scenarios = [ordered]@{
 
 function Invoke-Scenario([string]$Exe, [string]$Name, [hashtable]$S, [string]$Tag) {
     $work = Join-Path $Out "$Tag-$Name"
-    if (Test-Path $work) { Remove-Item -Recurse -Force $work }
-    New-Item -ItemType Directory -Path (Join-Path $work "OUT") | Out-Null
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    [void][IO.Directory]::CreateDirectory((Join-Path $work "OUT"))
     $profileDir = Join-Path $Out "$Tag-$Name-profile"
-    if (Test-Path $profileDir) { Remove-Item -Recurse -Force $profileDir }
-    New-Item -ItemType Directory -Path $profileDir | Out-Null
+    if (Test-Path -LiteralPath $profileDir) { Remove-Item -LiteralPath $profileDir -Recurse -Force }
+    [void][IO.Directory]::CreateDirectory($profileDir)
     [IO.File]::WriteAllText((Join-Path $work "RUN.BAT"), (($S.Bat + @("")) -join "`r`n"))
     if ($S.Files) { foreach ($f in $S.Files.Keys) { [IO.File]::WriteAllText((Join-Path $work $f), $S.Files[$f]) } }
     $dosArgs = @("-defaultconf", "-nopromptfolder", "-fastlaunch", "-set", "waitonerror=false") + $S.Args +
@@ -172,7 +174,8 @@ function Invoke-Scenario([string]$Exe, [string]$Name, [hashtable]$S, [string]$Ta
 function Get-NormalisedText([string]$Path, [string]$Work) {
     # Latin-1 keeps every byte distinct (DOS output is code page 437, not UTF-8). Only each run's
     # own work-folder path is replaced (by <WORK>); line endings and spaces are compared as written.
-    return [IO.File]::ReadAllText($Path, [Text.Encoding]::GetEncoding(28591)).Replace($Work, "<WORK>")
+    # Bytes, decoded without BOM detection, so a BOM on one side is a difference
+    return [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path)).Replace($Work, "<WORK>")
 }
 
 # Files and folders (empty ones too) a run left in its profile and work folders, outside its OUT
@@ -181,7 +184,7 @@ function Get-LeftoverFiles($Scenario) {
     $list = @()
     $outDir = Join-Path $Scenario.Work "OUT"
     foreach ($root in @($Scenario.Profile, $Scenario.Work)) {
-        $list += @(Get-ChildItem $root -Recurse -Force -ErrorAction SilentlyContinue |
+        $list += @(Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue |
                    Where-Object { $_.FullName -ne $outDir -and $_.FullName -notlike "$outDir\*" } |
                    ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\') })
     }
@@ -197,11 +200,11 @@ foreach ($name in $scenarios.Keys) {
     }
     if ($b.Run.ExitCode -ne $h.Run.ExitCode) { Add-Difference "${name}: exit code base $($b.Run.ExitCode), head $($h.Run.ExitCode)" }
     $bOut = Join-Path $b.Work "OUT"; $hOut = Join-Path $h.Work "OUT"
-    $files = @(Get-ChildItem $bOut -File | ForEach-Object Name) + @(Get-ChildItem $hOut -File | ForEach-Object Name) | Sort-Object -Unique
+    $files = @(Get-ChildItem -LiteralPath $bOut -File | ForEach-Object Name) + @(Get-ChildItem -LiteralPath $hOut -File | ForEach-Object Name) | Sort-Object -Unique
     if ($files.Count -eq 0) { Add-Difference "${name}: neither build wrote any output (see $Out\base-$name.log)" }
     foreach ($f in $files) {
         $bf = Join-Path $bOut $f; $hf = Join-Path $hOut $f
-        if (-not (Test-Path $bf) -or -not (Test-Path $hf)) { Add-Difference "${name}: OUT\$f only in $(if (Test-Path $bf) { 'base' } else { 'head' })"; continue }
+        if (-not (Test-Path -LiteralPath $bf) -or -not (Test-Path -LiteralPath $hf)) { Add-Difference "${name}: OUT\$f only in $(if (Test-Path -LiteralPath $bf) { 'base' } else { 'head' })"; continue }
         $bt = Get-NormalisedText $bf $b.Work; $ht = Get-NormalisedText $hf $h.Work
         if (-not [string]::Equals($bt, $ht, [StringComparison]::Ordinal)) {
             $diff = Compare-Object ($bt -split "`n") ($ht -split "`n") -CaseSensitive | ForEach-Object { "      $(if ($_.SideIndicator -eq '<=') { 'base' } else { 'head' }): $($_.InputObject)" }
