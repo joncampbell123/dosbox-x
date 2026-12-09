@@ -264,12 +264,18 @@ AH_TEMPLATE(HAVE_LIBSYSTEMD,[Define to 1 if libsystemd sd_notify support is avai
 AC_ARG_ENABLE(kiosk,AC_HELP_STRING([--enable-kiosk],[Enable DOSBox-X Kiosk Edition appliance features]),enable_kiosk=$enableval,enable_kiosk=no)
 if test "x$enable_kiosk" = "xyes"; then
     AC_DEFINE(C_KIOSK, 1, [Define to 1 to enable DOSBox-X Kiosk Edition])
+    dnl pkg.m4 is absent on hosts without pkg-config (MinGW32 lowend CI); an unexpanded
+    dnl PKG_CHECK_MODULES breaks autoconf for every build, kiosk or not
+    m4_ifdef([PKG_CHECK_MODULES], [
     PKG_CHECK_MODULES([LIBSYSTEMD], [libsystemd], [
         AC_DEFINE(HAVE_LIBSYSTEMD, 1, [Define to 1 if libsystemd sd_notify support is available])
         LIBS="$LIBS $LIBSYSTEMD_LIBS"
         CXXFLAGS="$CXXFLAGS $LIBSYSTEMD_CFLAGS"
     ], [
         AC_MSG_NOTICE([libsystemd not found; building Kiosk without sd_notify watchdog support])
+    ])
+    ], [
+        AC_MSG_NOTICE([pkg-config macros not available; building Kiosk without sd_notify watchdog support])
     ])
 fi
 AM_CONDITIONAL(C_KIOSK, test "x$enable_kiosk" = "xyes")
