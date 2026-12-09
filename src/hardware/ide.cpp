@@ -407,6 +407,7 @@ public:
     uint64_t ra_first = 0,ra_next = 0,ra_limit = 0;
     double ra_time = 0;                 /* sector ra_next is read at this time */
     double mech_free_at = 0;            /* the mechanism is busy (write-behind) until this time */
+    uint64_t wb_next = ~((uint64_t)0u); /* the sector after the last one the mechanism wrote */
     /* power management */
     enum { PWR_ACTIVE=0, PWR_IDLE, PWR_STANDBY, PWR_SLEEP } power = PWR_ACTIVE;
     double standby_timer_ms = 0;        /* 0 = disabled */
@@ -2684,6 +2685,7 @@ void IDEATADevice::mech_init() {
     power = PWR_ACTIVE;
     ra_valid = false;
     mech_free_at = 0;
+    wb_next = ~((uint64_t)0u);
     head_cyl = 0;
 }
 
@@ -2721,6 +2723,7 @@ void IDEATADevice::spin_down(double t,bool sleep) {
     if (spinning) LOG(LOG_MISC,LOG_DEBUG)("IDE ATA: spinning down%s",sleep ? " (sleep)" : "");
     spinning = false;
     ra_valid = false;
+    wb_next = ~((uint64_t)0u);
     power = sleep ? PWR_SLEEP : PWR_STANDBY;
 }
 
@@ -2804,17 +2807,26 @@ double IDEATADevice::media_access(uint64_t addr,unsigned int n,bool write,double
         return avail;
     }
 
+    /* a write that continues the one the mechanism is still writing from the cache is written
+     * right after it, on the same revolution (Windows 9x writes files one sector at a time) */
+    const bool streaming = write && addr == wb_next && t <= mech_free_at;
+
     /* the mechanism finishes writing what is in the write cache first */
     if (t < mech_free_at) t = mech_free_at;
 
-    t += seek_ms((addr / media_spt) / media_heads);
+    if (!streaming) {
+        t += seek_ms((addr / media_spt) / media_heads);
 
-    /* wait for the sector to come around */
-    double a = fmod((t - spin_origin) / rev_ms,1.0);
-    if (a < 0) a += 1.0;
-    double w = (double)(addr % media_spt) / media_spt - a;
-    if (w < 0) w += 1.0;
-    t += w * rev_ms;
+        /* wait for the sector to come around. The sector right after the head comes around at
+         * once: without the tolerance, rounding made that a wait of a whole revolution */
+        double a = fmod((t - spin_origin) / rev_ms,1.0);
+        if (a < 0) a += 1.0;
+        double w = (double)(addr % media_spt) / media_spt - a;
+        if (w < 0 && w > -1e-9) w = 0;
+        if (w < 0) w += 1.0;
+        t += w * rev_ms;
+    }
+    wb_next = write ? addr + n : ~((uint64_t)0u);
 
     /* the sectors pass under the head */
     t += n * sector_ms;
@@ -2867,6 +2879,7 @@ double IDEATADevice::bios_access(uint64_t addr,unsigned int n,IDEBiosDiskOp op,d
                 r += seek_ms(cyl);
             }
             head_cyl = cyl;
+            wb_next = ~((uint64_t)0u);
             if (op == IDEBiosDiskOp::Recalibrate) ra_valid = false;
             note_activity(r);
             return r;

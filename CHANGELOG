@@ -1,4 +1,10 @@
 Next version:
+  - [AI] IDE hard disk timing: a write that continues the one the drive is
+    still writing from its write cache is written on the same revolution,
+    and the sector right after the head no longer waits a whole revolution
+    because of rounding. Windows 98 writes files one sector at a time, and
+    each sector cost a revolution: DirectX 7.0 setup took about 6 minutes
+    in "Searching for updated components", now about 45 seconds.
   - [AI] GUS: the 2X6 wave/volume IRQ status bits clear when the last voice
     interrupt is acknowledged through the voice control registers, and a
     read of AdLib port 389h returns the GUS AdLib data latch (2X9h) when no
