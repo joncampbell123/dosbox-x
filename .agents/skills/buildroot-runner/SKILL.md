@@ -17,6 +17,7 @@ description: >-
 2. **Configure**: after editing the defconfig or any `Config.in`, run `-Action Defconfig`. It prints Kconfig problems such as recursive dependencies.
 3. **Build**: `-Action Build [-Targets <t1>,<t2>] [-LogName <name>]`. No targets builds the whole image. Prints the exit code, elapsed time, last package stage, and on failure the first errors and the log tail. The full log is `~/br-logs/<name>.log` in WSL.
 4. **Boot test**: `-Action BootTest [-Wait 300]` runs `contrib/kiosk/buildroot/qemu-boot-test.sh` on the image. It prints PASS/FAIL per check and copies `serial.log`, `session.log` and `screen.png` to `-ResultDir`, which defaults to `%TEMP%\kiosk-boot-test`. Read `screen.png` to see the screen.
+5. **Power-cut test** (after changes to storage, the catalog or the data-partition scripts): `-Action PowerCutTest [-Cycles 10]` runs `qemu-powercut-test.sh`. It seeds a game that writes forever, cuts the power on the same disk at spread-out moments, and checks e2fsck, the catalog and the next boot each time. Then it does a final boot and a damaged-partition repair. It takes about 30 minutes under TCG, longer than a foreground shell call may run: start it in the background. It copies `results.txt` (one line per cut: how far the boot got, e2fsck, catalog, play count, game writes), `session.log` and `serial-<n>.log` to `-ResultDir`, which defaults to `%TEMP%\kiosk-powercut-test`.
 
 The step is done when Build exits 0 and every BootTest check passes.
 
