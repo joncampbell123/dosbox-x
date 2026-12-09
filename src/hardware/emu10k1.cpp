@@ -1,0 +1,1013 @@
+/*
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along
+ *  with this program; if not, write to the Free Software Foundation, Inc.,
+ *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+ */
+
+/* Creative Sound Blaster Live! (EMU10K1), a PCI sound card. There is no public data sheet; the register
+ * layout here follows the Linux ALSA driver (include/sound/emu10k1.h). Plan and status: EMU10K1-TODO.md.
+ *
+ * PCI configuration space: vendor 1102h, device 0002h, revision 07h, class 040100h (multimedia audio),
+ * subsystem 1102h/8061h (the CT4760 entry of Creative's Windows 9x INF), 32 bytes of I/O (BAR0), INTA#, a
+ * PCI power management capability at DCh. It sits in slot (device) 12 of bus 0. The real chip has a second function, the game port (1102h:7002h);
+ * the PCI bus emulation does not decode function numbers, so it is left out.
+ *
+ * I/O registers (BAR0 + offset):
+ *   00h PTR: register number (bits 26-16) and channel (bits 5-0) of the indexed register DATA accesses.
+ *   04h DATA: the indexed register. 00h-3Fh are per channel (64 channels), 40h-7Fh global, 100h-1FFh the
+ *       DSP's general purpose registers, 200h-2FFh tank memory data, 300h-3FFh tank memory addresses,
+ *       400h-7FFh the DSP microcode (two words per instruction). All are kept as written; CLIPL/CLIPH
+ *       (5Ah/5Bh) and HLIPL/HLIPH (68h/69h), the loop interrupts pending, clear the bits written as 1.
+ *   08h IPR: interrupts pending; writing 1 clears a bit. The channel loop bit (6) and channel number
+ *       (5-0, the highest channel) come from CLIP & CLIE and HLIP & HLIE; writing IPR with bit 6 set clears
+ *       the loop and half loop interrupts of the channel number written (Creative's driver acknowledges
+ *       them that way, the Linux driver through CLIP/HLIP). The MIDI transmit empty bit (8) is set at power on and
+ *       each time the UART has sent a byte (at once), the receive bit (7) when a byte arrives; both stay
+ *       set until cleared. Creative's Windows 9x driver (EMU10K1.VXD) acknowledges bit 8 and reads IPR
+ *       again until it is 0, so it must not follow the UART status.
+ *   0Ch INTE: interrupt enables (and the legacy capture settings, kept).
+ *   10h WC: wall clock, the 48 kHz sample periods since power on (bits 25-6) and the channel being
+ *       serviced (5-0, 1/64 of a sample period each), from emulated time. Drivers time short waits by it.
+ *   14h HCFG: hardware configuration, kept (bit 21, the legacy interrupt, is cleared by writing 1).
+ *   18h MUDATA, 19h MUSTAT/MUCMD: the MPU-401 UART. Bytes written to MUDATA go to the MIDI device. The
+ *       reset command (FFh) and Enter UART mode (3Fh) answer with an ACK (FEh); outside UART mode MUDATA
+ *       bytes are ignored. MUSTAT bit 7 is 0 when there is a byte to read, bit 6 is always 0 (ready).
+ *   1Ah TIMER: interval timer, the interrupt period in 48 kHz sample periods (0 means 1024).
+ *   1Ch AC97DATA, 1Eh AC97ADDRESS: the AC'97 codec, a SigmaTel STAC9721 by its vendor ID. Bit 7 of
+ *       AC97ADDRESS reads 1 (codec ready).
+ *
+ * Each 48 kHz sample period the voices play into the FX buses (see voices_run), the DSP runs its program
+ * on them (see dsp_run), and its AC'97 front outputs go to the mixer, scaled by the codec's master and
+ * PCM out volumes, while HCFG bit 0 (audio enable) is set. */
+
+#include <string.h>
+#include <math.h>
+#include <string>
+
+#include "dosbox.h"
+#include "inout.h"
+#include "pic.h"
+#include "setup.h"
+#include "control.h"
+#include "mem.h"
+#include "pci_bus.h"
+#include "logging.h"
+#include "mixer.h"
+
+void MIDI_RawOutByte(uint8_t data);
+Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
+
+enum {
+	EMU_PTR		= 0x00,
+	EMU_DATA	= 0x04,
+	EMU_IPR		= 0x08,
+	EMU_INTE	= 0x0C,
+	EMU_WC		= 0x10,
+	EMU_HCFG	= 0x14,
+	EMU_MUDATA	= 0x18,
+	EMU_MUSTAT	= 0x19,
+	EMU_TIMER	= 0x1A,
+	EMU_AC97DATA	= 0x1C,
+	EMU_AC97ADDR	= 0x1E
+};
+
+enum {
+	IPR_INTERVALTIMER	= 0x00000200u,
+	IPR_MIDITRANSBUFEMPTY	= 0x00000100u,
+	IPR_MIDIRECVBUFEMPTY	= 0x00000080u,
+	IPR_CHANNELLOOP		= 0x00000040u,
+	IPR_CHANNELNUMBERMASK	= 0x0000003Fu,
+
+	INTE_FORCEINT		= 0x00100000u,
+	INTE_INTERVALTIMERENB	= 0x00000004u,
+	INTE_MIDITXENABLE	= 0x00000002u,
+	INTE_MIDIRXENABLE	= 0x00000001u,
+
+	IPR_FXDSP		= 0x00800000u,
+	INTE_FXDSPENABLE	= 0x00001000u,
+
+	HCFG_LEGACYINT		= 0x00200000u,
+	HCFG_AUDIOENABLE	= 0x00000001u
+};
+
+/* indexed registers */
+enum {
+	REG_CLIEL	= 0x58, REG_CLIEH = 0x59, REG_CLIPL = 0x5A, REG_CLIPH = 0x5B,
+	REG_HLIEL	= 0x66, REG_HLIEH = 0x67, REG_HLIPL = 0x68, REG_HLIPH = 0x69,
+	REG_TCB		= 0x41, REG_TCBS = 0x44, REG_DBG = 0x52, REG_PTB = 0x40,
+	REG_SOLEL	= 0x5C, REG_SOLEH = 0x5D
+};
+
+/* per channel registers */
+enum {
+	VR_CPF = 0x00, VR_PTRX = 0x01, VR_CVCF = 0x02, VR_VTFT = 0x03, VR_PSST = 0x06, VR_DSL = 0x07,
+	VR_CCCA = 0x08, VR_FXRT = 0x0B, VR_DCYSUSV = 0x12, VR_IP = 0x18, VR_IFATN = 0x19
+};
+
+enum {
+	CPF_STEREO		= 0x00008000u,
+	CPF_STOP		= 0x00004000u,
+	CPF_FRAC		= 0x00003FFFu,
+	CCCA_8BITSELECT		= 0x01000000u,
+	DCYSUSV_CHANNELENABLE	= 0x00000080u,
+	HCFG_EXPANDED_MEM	= 0x00040000u
+};
+
+/* DSP (FX8010) */
+enum {
+	DSP_MACS = 0, DSP_MACS1, DSP_MACW, DSP_MACW1, DSP_MACINTS, DSP_MACINTW, DSP_ACC3, DSP_MACMV,
+	DSP_ANDXOR, DSP_TSTNEG, DSP_LIMIT, DSP_LIMIT1, DSP_LOG, DSP_EXP, DSP_INTERP, DSP_SKIP
+};
+
+enum {
+	DSP_CC_NORMALIZED	= 0x01u,
+	DSP_CC_BORROW		= 0x02u,
+	DSP_CC_MINUS		= 0x04u,
+	DSP_CC_ZERO		= 0x08u,
+	DSP_CC_SATURATE		= 0x10u,
+
+	DBG_ZC			= 0x80000000u,	/* zero the tank memory counter */
+	DBG_SINGLE_STEP		= 0x00008000u,	/* the DSP is stopped */
+
+	TRAM_CLEAR		= 0x00800000u,
+	TRAM_ALIGN		= 0x00400000u,
+	TRAM_WRITE		= 0x00200000u,
+	TRAM_READ		= 0x00100000u
+};
+
+static const unsigned int EMU_ITRAM_SIZE = 8192;	/* internal tank memory, in samples */
+
+/* the hardware constants, operands 40h-55h */
+static const uint32_t dsp_const[0x16] = {
+	0x00000000u, 0x00000001u, 0x00000002u, 0x00000003u, 0x00000004u, 0x00000008u, 0x00000010u, 0x00000020u,
+	0x00000100u, 0x00010000u, 0x00080000u, 0x10000000u, 0x20000000u, 0x40000000u, 0x80000000u, 0x7FFFFFFFu,
+	0xFFFFFFFFu, 0xFFFFFFFEu, 0xC0000000u, 0x4F1BBCDCu, 0x5A7EF9DBu, 0x00100000u
+};
+
+struct EMU10K1_DSPInstr {
+	uint8_t		op = DSP_SKIP;
+	uint16_t	r = 0x40, a = 0x40, x = 0x40, y = 0x40;
+};
+
+class EMU10K1 {
+public:
+	uint32_t	ptr = 0;
+	uint32_t	ipr = 0;		/* the latched bits; see read_ipr() for the others */
+	uint32_t	inte = 0;
+	uint32_t	hcfg = 0;
+	uint16_t	timer = 0;
+	uint8_t		ac97_addr = 0;
+	uint16_t	ac97[64] = {};
+
+	uint32_t	chreg[64][0x40] = {};	/* per channel registers 00h-3Fh */
+	uint32_t	glob[0x40] = {};	/* global registers 40h-7Fh */
+	uint32_t	dsp[0x700] = {};	/* 100h-7FFh: GPRs, tank data and addresses, microcode */
+
+	bool		uart_mode = false;
+	uint8_t		rx_fifo[16] = {};
+	unsigned int	rx_count = 0;
+
+	pic_tickindex_t	wc_base = 0;		/* emulated time of wall clock zero, in ms */
+
+	/* DSP */
+	EMU10K1_DSPInstr code[512];
+	unsigned int	code_len = 0;		/* instructions up to the last one that does something */
+	uint32_t	io[0x40] = {};		/* FX buses, inputs, outputs, FX capture */
+	int64_t		acc = 0;		/* the accumulator: the last result before saturation */
+	uint32_t	ccr = 0;
+	uint32_t	dbac = 0;		/* tank memory delay base address counter (20 bits) */
+	uint32_t	noise = 0x12345678u;
+	int32_t		itram[EMU_ITRAM_SIZE] = {};
+
+	MixerObject	mixobj;
+	MixerChannel	*chan = NULL;
+
+	uint16_t	base = 0;
+	unsigned int	irq = 11;
+	bool		io_enabled = true;
+	bool		irq_raised = false;
+	bool		timer_running = false;
+
+	IO_ReadHandleObject	rh;
+	IO_WriteHandleObject	wh;
+
+	EMU10K1(uint16_t iobase,unsigned int irq_);
+	~EMU10K1();
+
+	void install_io(void);
+	void reset(void);
+
+	uint32_t read(unsigned int off,unsigned int len);
+	void write(unsigned int off,unsigned int len,uint32_t v);
+
+	uint32_t ptr_read(unsigned int reg,unsigned int chn);
+	void ptr_write(unsigned int reg,unsigned int chn,uint32_t v);
+
+	uint32_t read_ipr(void) const;
+	uint32_t wall_clock(void) const;
+	void update_irq(void);
+	void update_timer(void);
+	void timer_tick(void);
+
+	void ac97_reset(void);
+	void ac97_write(unsigned int reg,uint16_t v);
+
+	void uart_command(uint8_t cmd);
+	void uart_rx_push(uint8_t b);
+	uint8_t uart_rx_pop(void);
+
+	void dsp_decode(unsigned int i);
+	uint32_t dsp_rd(unsigned int o);
+	void dsp_wr(unsigned int o,uint32_t v);
+	void dsp_run(void);
+	void tram_step(void);
+	int32_t out_gain(unsigned int side) const;
+	void render(Bitu len);
+
+	int32_t voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int side);
+	void voices_run(void);
+};
+
+static EMU10K1 *emu10k1 = NULL;
+
+static Bitu EMU10K1_Read(Bitu port,Bitu iolen) {
+	if (emu10k1 == NULL) return ~0ul;
+	return emu10k1->read((unsigned int)(port - emu10k1->base),(unsigned int)iolen);
+}
+
+static void EMU10K1_Write(Bitu port,Bitu val,Bitu iolen) {
+	if (emu10k1 == NULL) return;
+	emu10k1->write((unsigned int)(port - emu10k1->base),(unsigned int)iolen,(uint32_t)val);
+}
+
+static void EMU10K1_Callback(Bitu len) {
+	if (emu10k1 != NULL) emu10k1->render(len);
+}
+
+static void EMU10K1_TimerEvent(Bitu val) {
+	(void)val;
+	if (emu10k1 != NULL) emu10k1->timer_tick();
+}
+
+EMU10K1::EMU10K1(uint16_t iobase,unsigned int irq_) : base(iobase), irq(irq_) {
+	reset();
+	install_io();
+	chan = mixobj.Install(EMU10K1_Callback,48000,"SBLIVE");
+	chan->Enable(true);
+}
+
+EMU10K1::~EMU10K1() {
+	PIC_RemoveEvents(EMU10K1_TimerEvent);
+	if (irq_raised) PIC_DeActivateIRQ(irq);
+	rh.Uninstall();
+	wh.Uninstall();
+}
+
+void EMU10K1::install_io(void) {
+	rh.Uninstall();
+	wh.Uninstall();
+	if (!io_enabled || base == 0) return;
+	rh.Install(base,EMU10K1_Read,IO_MB|IO_MW|IO_MD,0x20);
+	wh.Install(base,EMU10K1_Write,IO_MB|IO_MW|IO_MD,0x20);
+}
+
+void EMU10K1::reset(void) {
+	ptr = inte = hcfg = 0;
+	ipr = IPR_MIDITRANSBUFEMPTY;
+	timer = 0;
+	memset(chreg,0,sizeof(chreg));
+	memset(glob,0,sizeof(glob));
+	memset(dsp,0,sizeof(dsp));
+	for (unsigned int i=0;i < 512;i++) code[i] = EMU10K1_DSPInstr();
+	code_len = 0;
+	memset(io,0,sizeof(io));
+	memset(itram,0,sizeof(itram));
+	acc = 0;
+	ccr = 0;
+	dbac = 0;
+	uart_mode = false;
+	rx_count = 0;
+	wc_base = PIC_FullIndex();
+	ac97_reset();
+	update_timer();
+	update_irq();
+}
+
+/* the wall clock: 48 kHz sample periods in bits 25-6, the channel being serviced in bits 5-0 */
+uint32_t EMU10K1::wall_clock(void) const {
+	const double t = (double)(PIC_FullIndex() - wc_base) * 48.0 * 64.0; /* 1/64 sample periods */
+	const uint64_t n = (t > 0) ? (uint64_t)t : 0u;
+	return (uint32_t)(n & 0x03FFFFFFu);
+}
+
+uint32_t EMU10K1::read_ipr(void) const {
+	uint32_t v = ipr & ~(IPR_CHANNELLOOP | IPR_CHANNELNUMBERMASK);
+	const uint64_t loop = ((uint64_t)(glob[REG_CLIPL - 0x40] & glob[REG_CLIEL - 0x40])) |
+		((uint64_t)(glob[REG_CLIPH - 0x40] & glob[REG_CLIEH - 0x40]) << 32u) |
+		((uint64_t)(glob[REG_HLIPL - 0x40] & glob[REG_HLIEL - 0x40])) |
+		((uint64_t)(glob[REG_HLIPH - 0x40] & glob[REG_HLIEH - 0x40]) << 32u);
+	if (loop != 0) {
+		unsigned int c = 63;	/* the highest channel */
+		while (!(loop & ((uint64_t)1u << c))) c--;
+		v |= IPR_CHANNELLOOP | c;
+	}
+	return v;
+}
+
+void EMU10K1::update_irq(void) {
+	const uint32_t p = read_ipr();
+	uint32_t mask = IPR_CHANNELLOOP | 0xFFFFFC00u; /* the others are not emulated; let them through */
+	if (inte & INTE_INTERVALTIMERENB) mask |= IPR_INTERVALTIMER;
+	if (inte & INTE_MIDITXENABLE) mask |= IPR_MIDITRANSBUFEMPTY;
+	if (inte & INTE_MIDIRXENABLE) mask |= IPR_MIDIRECVBUFEMPTY;
+	const bool pending = (p & mask) != 0 || (inte & INTE_FORCEINT) != 0;
+	if (pending && !irq_raised) PIC_ActivateIRQ(irq);
+	else if (!pending && irq_raised) PIC_DeActivateIRQ(irq);
+	irq_raised = pending;
+}
+
+/* the interval timer runs while its interrupt is enabled */
+void EMU10K1::update_timer(void) {
+	const bool run = (inte & INTE_INTERVALTIMERENB) != 0;
+	if (run && !timer_running) {
+		const unsigned int n = (timer & 0x3FFu) ? (timer & 0x3FFu) : 1024u;
+		PIC_AddEvent(EMU10K1_TimerEvent,(pic_tickindex_t)n / 48.0);
+	}
+	else if (!run && timer_running) {
+		PIC_RemoveEvents(EMU10K1_TimerEvent);
+	}
+	timer_running = run;
+}
+
+void EMU10K1::timer_tick(void) {
+	if (!timer_running) return;
+	ipr |= IPR_INTERVALTIMER;
+	update_irq();
+	const unsigned int n = (timer & 0x3FFu) ? (timer & 0x3FFu) : 1024u;
+	PIC_AddEvent(EMU10K1_TimerEvent,(pic_tickindex_t)n / 48.0);
+}
+
+/* the AC'97 codec at power on: SigmaTel STAC9721 by its ID, outputs muted */
+void EMU10K1::ac97_reset(void) {
+	memset(ac97,0,sizeof(ac97));
+	ac97[0x00 / 2] = 0x0D40;	/* reset/capabilities: 18 bit DAC and ADC, SigmaTel 3D */
+	ac97[0x02 / 2] = 0x8000;	/* master volume */
+	ac97[0x04 / 2] = 0x8000;	/* headphone */
+	ac97[0x06 / 2] = 0x8000;	/* mono out */
+	ac97[0x0C / 2] = 0x8008;	/* phone */
+	ac97[0x0E / 2] = 0x8008;	/* mic */
+	ac97[0x10 / 2] = 0x8808;	/* line in */
+	ac97[0x12 / 2] = 0x8808;	/* CD */
+	ac97[0x14 / 2] = 0x8808;	/* video */
+	ac97[0x16 / 2] = 0x8808;	/* aux */
+	ac97[0x18 / 2] = 0x8808;	/* PCM out */
+	ac97[0x1C / 2] = 0x8000;	/* record gain */
+	ac97[0x26 / 2] = 0x000F;	/* powerdown status: ADC, DAC, analog mixer and Vref ready */
+	ac97[0x7C / 2] = 0x8384;	/* vendor ID: SigmaTel STAC9721 */
+	ac97[0x7E / 2] = 0x7609;
+}
+
+void EMU10K1::ac97_write(unsigned int reg,uint16_t v) {
+	reg &= 0x7Eu;
+	switch (reg) {
+		case 0x00:
+			ac97_reset();	/* any write resets the codec */
+			return;
+		case 0x26:
+			ac97[reg / 2] = (uint16_t)((ac97[reg / 2] & 0x000Fu) | (v & 0xFF00u));
+			return;
+		case 0x28: case 0x7C: case 0x7E:
+			return;		/* read only */
+		default:
+			ac97[reg / 2] = v;
+			return;
+	}
+}
+
+void EMU10K1::uart_rx_push(uint8_t b) {
+	if (rx_count < sizeof(rx_fifo)) rx_fifo[rx_count++] = b;
+	ipr |= IPR_MIDIRECVBUFEMPTY;
+}
+
+uint8_t EMU10K1::uart_rx_pop(void) {
+	if (rx_count == 0) return 0xFF;
+	const uint8_t b = rx_fifo[0];
+	memmove(rx_fifo,rx_fifo + 1,--rx_count);
+	return b;
+}
+
+void EMU10K1::uart_command(uint8_t cmd) {
+	if (cmd == 0xFF) {		/* reset: back to intelligent mode */
+		uart_mode = false;
+		rx_count = 0;
+		uart_rx_push(0xFE);
+	}
+	else if (cmd == 0x3F) {		/* enter UART mode */
+		if (!uart_mode) uart_rx_push(0xFE);
+		uart_mode = true;
+	}
+	else if (!uart_mode) {
+		uart_rx_push(0xFE);	/* the other commands are acknowledged and ignored */
+	}
+}
+
+uint32_t EMU10K1::ptr_read(unsigned int reg,unsigned int chn) {
+	if (reg < 0x40) return chreg[chn][reg];
+	if (reg < 0x80) return glob[reg - 0x40];
+	if (reg >= 0x100 && reg < 0x800) return dsp[reg - 0x100];
+	return 0;
+}
+
+void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
+	if (reg < 0x40) {
+		chreg[chn][reg] = v;
+	}
+	else if (reg < 0x80) {
+		switch (reg) {
+			case REG_CLIPL: case REG_CLIPH: case REG_HLIPL: case REG_HLIPH:
+				glob[reg - 0x40] &= ~v;	/* write 1 to clear */
+				break;
+			case REG_DBG:
+				glob[reg - 0x40] = v;	/* the driver reads ZC back */
+				if (v & DBG_ZC) dbac = 0;
+				break;
+			default:
+				glob[reg - 0x40] = v;
+				break;
+		}
+		update_irq();
+	}
+	else if (reg >= 0x100 && reg < 0x800) {
+		dsp[reg - 0x100] = v;
+		if (reg >= 0x400) dsp_decode((reg - 0x400u) >> 1u);
+	}
+}
+
+/* the DSP (FX8010). Each instruction is two words of microcode (400h + 2n: X in bits 19-10, Y in bits 9-0;
+ * 401h + 2n: opcode in bits 23-20, R in bits 19-10, A in bits 9-0). The program runs once per 48 kHz
+ * sample period, all 512 instructions, unless DBG bit 15 (single step) stops it. Operands:
+ *   00h-0Fh FX buses (the voices' effects sends), 10h-1Fh inputs (AC'97 capture, S/PDIF, ...),
+ *   20h-2Fh outputs (00h/01h AC'97 front left/right, 06h/07h headphones, 08h/09h rear, 0Ah/0Bh ADC
+ *   capture, 0Ch mic capture), 30h-3Fh FX capture; 40h-55h constants; 56h the accumulator, 57h the
+ *   condition codes, 58h/59h noise, 5Ah IRQ (writing bit 31 raises the FX DSP interrupt), 5Bh DBAC;
+ *   100h-1FFh GPRs; 200h-29Fh tank memory data, 300h-39Fh tank memory addresses (00h-7Fh internal,
+ *   80h-9Fh external). The tank data registers hold 20 bits: the host sees them in bits 19-0, the DSP
+ *   in bits 31-12. Creative's microcode keeps volumes in the ones it does not use for tank memory.
+ * Numbers are 32 bit signed, fractions with 31 bits after the point. The opcodes, following the Linux
+ * driver and the as10k1 assembler's description (there is no data sheet):
+ *   MACS/MACS1 R = A +/- X*Y >> 31, saturated; MACW/MACW1 the same, wrapped around; MACINTS/MACINTW
+ *   R = A + X*Y as integers, saturated / wrapped to 31 bits (the Linux driver computes tank addresses with
+ *   it, Creative's microcode extracts a fraction with it); ACC3 R = A + X + Y saturated; MACMV R = A,
+ *   accumulator += X*Y >> 31; ANDXOR R = (A & X) ^ Y; TSTNEG R = A >= Y ? X : ~X; LIMIT R = A >= Y ? X : Y;
+ *   LIMIT1 R = A < Y ? X : Y; INTERP R = A + (X * (Y - A) >> 31) saturated; LOG/EXP (approximation, see
+ *   dsp_log); SKIP R = A, skips Y instructions if the condition codes in A pass test word X.
+ * The accumulator holds the last result before saturation (MACMV adds to it); as operand A it gives its
+ * low 32 bits. The condition codes (after every instruction but SKIP): zero 08h, minus 04h, saturated 10h,
+ * normalized 01h (bits 31 and 30 differ), borrow 02h (not set here).
+ * SKIP's test word (unverified, chosen to fit the tests the Linux driver uses: 08h zero, 100h not zero,
+ * 04h minus, 7FFFFFFFh always): three terms of 10 bits, each true when one of the flags in its low 5 bits
+ * is set or one of the flags in its high 5 bits is clear; bits 31-30 combine them: 0 any term, 1 all
+ * terms, 2 (t0 and t1) or t2, 3 (t0 or t1) and t2. Creative's Windows 9x microcode only has SKIPs that
+ * skip nothing.
+ * Tank memory: after the program, each address register with READ or WRITE moves its data register
+ * from or to tank memory at (address + DBAC) modulo the size; then DBAC counts down. The DSP sees the
+ * addresses and DBAC shifted left by 11 (the 20 bit sample address above an 11 bit fraction); the host
+ * sees the address in bits 19-0 with the flags above. Internal tank memory (8K samples assumed) keeps the
+ * 20 bit samples here where the chip compresses them to 16 bits; external tank memory (TCB, TCBS) keeps
+ * their top 16 bits in guest memory. ALIGN and CLEAR are not emulated. */
+void EMU10K1::dsp_decode(unsigned int i) {
+	const uint32_t lo = dsp[0x300u + i * 2u], hi = dsp[0x301u + i * 2u];
+	EMU10K1_DSPInstr &d = code[i];
+	d.op = (uint8_t)((hi >> 20u) & 0xFu);
+	d.r = (uint16_t)((hi >> 10u) & 0x3FFu);
+	d.a = (uint16_t)(hi & 0x3FFu);
+	d.x = (uint16_t)((lo >> 10u) & 0x3FFu);
+	d.y = (uint16_t)(lo & 0x3FFu);
+	/* the program ends after the last instruction that is not a SKIP of nothing */
+	code_len = 0;
+	for (unsigned int n=512;n > 0;n--) {
+		const EMU10K1_DSPInstr &c = code[n - 1u];
+		if (!(c.op == DSP_SKIP && c.y == 0x40)) {
+			code_len = n;
+			break;
+		}
+	}
+}
+
+uint32_t EMU10K1::dsp_rd(unsigned int o) {
+	if (o < 0x40u) return io[o];
+	if (o < 0x56u) return dsp_const[o - 0x40u];
+	if (o < 0x100u) {
+		switch (o) {
+			case 0x56: return (uint32_t)acc;
+			case 0x57: return ccr;
+			case 0x58: case 0x59:
+				noise = noise * 1664525u + 1013904223u;
+				return noise;
+			case 0x5B: return dbac << 11u;
+			default: return 0;
+		}
+	}
+	if (o < 0x200u) return dsp[o - 0x100u];				/* GPR */
+	if (o < 0x2A0u) return dsp[o - 0x100u] << 12u;			/* tank data, 20 bits */
+	if (o >= 0x300u && o < 0x3A0u) return (dsp[o - 0x100u] & 0xFFFFFu) << 11u;	/* tank address */
+	return 0;
+}
+
+void EMU10K1::dsp_wr(unsigned int o,uint32_t v) {
+	if (o < 0x40u) {
+		io[o] = v;
+	}
+	else if (o < 0x100u) {
+		if (o == 0x57u) ccr = v & 0x1Fu;
+		else if (o == 0x5Au && (v & 0x80000000u)) {
+			ipr |= IPR_FXDSP;
+			update_irq();
+		}
+	}
+	else if (o < 0x200u) {
+		dsp[o - 0x100u] = v;
+	}
+	else if (o < 0x2A0u) {
+		dsp[o - 0x100u] = v >> 12u;	/* tank data keeps the top 20 bits */
+	}
+	else if (o >= 0x300u && o < 0x3A0u) {
+		uint32_t &t = dsp[o - 0x100u];
+		t = (t & 0xFFF00000u) | ((v >> 11u) & 0xFFFFFu);
+	}
+}
+
+static inline uint32_t dsp_sat(int64_t r,uint32_t &cc) {
+	if (r > (int64_t)0x7FFFFFFF) { cc |= DSP_CC_SATURATE; return 0x7FFFFFFFu; }
+	if (r < -(int64_t)0x80000000) { cc |= DSP_CC_SATURATE; return 0x80000000u; }
+	return (uint32_t)r;
+}
+
+/* LOG: A linear to a logarithm with an X bit exponent range (1-31) above the mantissa; Y bits 1-0 give
+ * the sign of the result. This is an approximation; the chip's exact format is not documented. */
+static uint32_t dsp_log(uint32_t a,uint32_t maxexp,uint32_t fmt) {
+	maxexp &= 0x1Fu;
+	if (maxexp == 0) maxexp = 1;
+	const bool neg = (a & 0x80000000u) != 0;
+	uint32_t m = neg ? ~a : a;
+	unsigned int ebits = 0;
+	while ((1u << ebits) <= maxexp) ebits++;
+	unsigned int sh = 0;
+	while (sh < maxexp && !(m & 0x40000000u)) { m <<= 1u; sh++; }
+	const uint32_t e = (m & 0x40000000u) ? (maxexp - sh + 1u) : 0u;
+	uint32_t r = (e << (31u - ebits)) | (((m << 1u) & 0x7FFFFFFFu) >> (ebits + 1u));
+	if (neg) {
+		switch (fmt & 3u) {
+			case 0: r = ~r; break;		/* the sign of the input */
+			case 1: break;			/* absolute value */
+			case 2: r = ~r; break;
+			default: r = (uint32_t)-(int32_t)r; break;
+		}
+	}
+	return r;
+}
+
+/* EXP: the inverse of LOG */
+static uint32_t dsp_exp(uint32_t a,uint32_t maxexp,uint32_t fmt) {
+	(void)fmt;
+	maxexp &= 0x1Fu;
+	if (maxexp == 0) maxexp = 1;
+	const bool neg = (a & 0x80000000u) != 0;
+	const uint32_t v = neg ? ~a : a;
+	unsigned int ebits = 0;
+	while ((1u << ebits) <= maxexp) ebits++;
+	const uint32_t e = (v >> (31u - ebits)) & ((1u << ebits) - 1u);
+	uint32_t m = ((v << (ebits + 1u)) & 0x7FFFFFFFu) >> 1u;
+	if (e != 0) m |= 0x40000000u;
+	const unsigned int sh = (e != 0) ? (maxexp + 1u - e) : maxexp;
+	m = (sh < 31u) ? (m >> sh) : 0u;
+	return neg ? ~m : m;
+}
+
+void EMU10K1::dsp_run(void) {
+	if (glob[REG_DBG - 0x40] & DBG_SINGLE_STEP) return;
+	for (unsigned int pc=0;pc < code_len;pc++) {
+		const EMU10K1_DSPInstr &d = code[pc];
+		const uint32_t a = dsp_rd(d.a), x = dsp_rd(d.x), y = dsp_rd(d.y);
+		const int64_t sa = (int32_t)a, sx = (int32_t)x, sy = (int32_t)y;
+		uint32_t r, cc = 0;
+		switch (d.op) {
+			case DSP_MACS:	acc = sa + ((sx * sy) >> 31); r = dsp_sat(acc,cc); break;
+			case DSP_MACS1:	acc = sa - ((sx * sy) >> 31); r = dsp_sat(acc,cc); break;
+			case DSP_MACW:	acc = sa + ((sx * sy) >> 31); r = (uint32_t)acc; break;
+			case DSP_MACW1:	acc = sa - ((sx * sy) >> 31); r = (uint32_t)acc; break;
+			case DSP_MACINTS: acc = sa + sx * sy; r = dsp_sat(acc,cc); break;
+			case DSP_MACINTW: acc = sa + sx * sy; r = (uint32_t)acc & 0x7FFFFFFFu; break;
+			case DSP_ACC3:	acc = sa + sx + sy; r = dsp_sat(acc,cc); break;
+			case DSP_MACMV:	acc += (sx * sy) >> 31; r = a; break;
+			case DSP_ANDXOR: r = (a & x) ^ y; acc = (int32_t)r; break;
+			case DSP_TSTNEG: r = (sa >= sy) ? x : ~x; acc = (int32_t)r; break;
+			case DSP_LIMIT:	r = (sa >= sy) ? x : y; acc = (int32_t)r; break;
+			case DSP_LIMIT1: r = (sa < sy) ? x : y; acc = (int32_t)r; break;
+			case DSP_LOG:	r = dsp_log(a,x,y); acc = (int32_t)r; break;
+			case DSP_EXP:	r = dsp_exp(a,x,y); acc = (int32_t)r; break;
+			case DSP_INTERP: acc = sa + ((sx * (sy - sa)) >> 31); r = dsp_sat(acc,cc); break;
+			default: {	/* SKIP */
+				const uint32_t f = a & 0x1Fu;
+				bool t[3];
+				for (unsigned int k=0;k < 3;k++) {
+					const uint32_t term = (x >> (k * 10u)) & 0x3FFu;
+					t[k] = (f & term & 0x1Fu) != 0 || (~f & (term >> 5u) & 0x1Fu) != 0;
+				}
+				bool skip;
+				switch (x >> 30u) {
+					case 0: skip = t[0] || t[1] || t[2]; break;
+					case 1: skip = t[0] && t[1] && t[2]; break;
+					case 2: skip = (t[0] && t[1]) || t[2]; break;
+					default: skip = (t[0] || t[1]) && t[2]; break;
+				}
+				dsp_wr(d.r,a);
+				if (skip) pc += y;
+				continue;
+			}
+		}
+		if (r == 0) cc |= DSP_CC_ZERO;
+		if (r & 0x80000000u) cc |= DSP_CC_MINUS;
+		if ((r ^ (r << 1u)) & 0x80000000u) cc |= DSP_CC_NORMALIZED;
+		ccr = cc;
+		dsp_wr(d.r,r);
+	}
+	tram_step();
+}
+
+void EMU10K1::tram_step(void) {
+	const uint32_t tcb = glob[REG_TCB - 0x40] & 0xFFFFF000u;
+	const uint32_t esize = (16384u << (glob[REG_TCBS - 0x40] & 7u)) / 2u; /* external, in 16 bit samples */
+	for (unsigned int i=0;i < 0xA0u;i++) {
+		const uint32_t t = dsp[0x200u + i];
+		if (!(t & (TRAM_READ | TRAM_WRITE))) continue;
+		uint32_t &data = dsp[0x100u + i];
+		if (i < 0x80u) {
+			const uint32_t pos = ((t & 0xFFFFFu) + dbac) & (EMU_ITRAM_SIZE - 1u);
+			if (t & TRAM_WRITE) itram[pos] = (int32_t)(data & 0xFFFFFu);
+			else data = (uint32_t)itram[pos];
+		}
+		else if (tcb != 0) {
+			const PhysPt pos = (PhysPt)(tcb + (((t & 0xFFFFFu) + dbac) % esize) * 2u);
+			if (t & TRAM_WRITE) phys_writew(pos,(uint16_t)(data >> 4u));
+			else data = (uint32_t)phys_readw(pos) << 4u;
+		}
+	}
+	if (!(glob[REG_DBG - 0x40] & DBG_ZC)) dbac = (dbac - 1u) & 0xFFFFFu; /* ZC holds the counter at 0 */
+}
+
+/* gain of the AC'97 PCM out and master volumes, side 0 left 1 right, in 1/4096 */
+int32_t EMU10K1::out_gain(unsigned int side) const {
+	const uint16_t pcm = ac97[0x18 / 2], master = ac97[0x02 / 2];
+	if ((pcm & 0x8000u) || (master & 0x8000u)) return 0;
+	const unsigned int sh = side ? 0u : 8u;
+	/* the PCM out gain above 0 dB (Creative's driver sets +4.5 dB) is analog headroom on a real card;
+	 * here it would clip the 16 bit output, so it counts as 0 dB */
+	double db = (8.0 - (double)((pcm >> sh) & 0x1Fu)) * 1.5;
+	if (db > 0.0) db = 0.0;
+	db -= (double)((master >> sh) & 0x3Fu) * 1.5;
+	return (int32_t)(4096.0 * pow(10.0,db / 20.0));
+}
+
+/* len sample frames at 48 kHz: the DSP runs once per frame, the AC'97 front outputs go to the mixer */
+void EMU10K1::render(Bitu len) {
+	int16_t *out = (int16_t*)MixTemp;
+	if (len > MIXER_BUFSIZE / 4u) len = MIXER_BUFSIZE / 4u;
+	const bool on = (hcfg & HCFG_AUDIOENABLE) != 0;
+	const int32_t gl = out_gain(0), gr = out_gain(1);
+	for (Bitu i=0;i < len;i++) {
+		voices_run();
+		dsp_run();
+		int32_t l = 0, r = 0;
+		if (on) {
+			l = (int32_t)(((int64_t)(int32_t)io[0x20] * gl) >> 28);
+			r = (int32_t)(((int64_t)(int32_t)io[0x21] * gr) >> 28);
+			if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
+			if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
+		}
+		out[i*2u+0u] = (int16_t)l;
+		out[i*2u+1u] = (int16_t)r;
+	}
+	chan->AddSamples_s16(len,out);
+}
+
+/* the voices (sample playback channels), simplified: each sample period a voice whose current pitch is
+ * not 0 (CPF bits 31-16, 4000h = one sample per 48 kHz period; the pitch target in PTRX is taken at
+ * once) and not stopped (CPF_STOP) reads its sample at CCCA's current address (bits 23-0, in sample
+ * frames) with the fraction in CPF bits 13-0, interpolating linearly between it and the next, and
+ * advances. Sound memory is guest memory through the page table at PTB: 4 KB pages, entries
+ * (address << 1) | index, or with HCFG_EXPANDED_MEM address | index. 16 bit samples are signed, 8 bit
+ * samples (CCCA_8BITSELECT) unsigned. CPF_STEREO makes the even channel of a pair read interleaved
+ * frames: it plays the left samples, the odd channel the right samples at the even channel's address.
+ * Passing the loop end (DSL bits 23-0) returns to the loop start (PSST bits 23-0) and sets the
+ * channel's loop interrupt pending bit (CLIPL/CLIPH) and, half way, the half loop bit (HLIPL/HLIPH);
+ * with stop on loop (SOLEL/SOLEH) the channel sets CPF_STOP instead of looping.
+ * The sample is scaled by the volume target (VTFT bits 31-16, taken at once), or when the envelope
+ * engine is on (DCYSUSV bit 7) by what it would set (see below). It goes to four FX buses (FXRT bits 19-16, 23-20, 27-24, 31-28 for sends A-D) at the send
+ * amounts (PTRX bits 15-8 A, 7-0 B, PSST bits 31-24 C, DSL bits 31-24 D, linear, FFh full). Not
+ * emulated: the cache and its registers, the interpolation ROMs, the filter, the envelopes and LFOs,
+ * the pitch and volume ramps. With the envelope engine on (DCYSUSV bit 7), the pitch comes from the
+ * initial pitch (IP) instead of PTRX, as the engine writes the targets itself: Creative's Windows 9x
+ * driver gives PTRX a rough value and IP the exact one. */
+int32_t EMU10K1::voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int side) {
+	const uint32_t bps = w8 ? 1u : 2u;
+	const uint32_t byte = (addr * (stereo ? 2u : 1u) + side) * bps;
+	const uint32_t page = byte >> 12u;
+	const uint32_t ptb = glob[REG_PTB - 0x40] & 0xFFFFF000u;
+	uint32_t pte = phys_readd((PhysPt)(ptb + page * 4u));
+	pte = (hcfg & HCFG_EXPANDED_MEM) ? (pte & 0xFFFFF000u) : ((pte >> 1u) & 0x7FFFF000u);
+	const PhysPt pa = (PhysPt)(pte | (byte & 0xFFFu));
+	if (w8) return (int32_t)(((uint32_t)phys_readb(pa) ^ 0x80u) << 24u) >> 16;
+	return (int16_t)phys_readw(pa);
+}
+
+void EMU10K1::voices_run(void) {
+	int64_t bus[16] = {};
+	bool any = false;
+	for (unsigned int v=0;v < 64;v++) {
+		uint32_t *r = chreg[v];
+		/* the odd channel of a stereo pair follows the even channel */
+		const bool slave = (v & 1u) && (chreg[v - 1u][VR_CPF] & CPF_STEREO);
+		uint32_t *m = slave ? chreg[v - 1u] : r;
+		const bool stereo = (m[VR_CPF] & CPF_STEREO) != 0;
+		uint32_t pitch = m[VR_PTRX] >> 16u;
+		if (pitch == 0 || (m[VR_CPF] & CPF_STOP) || (r[VR_CPF] & CPF_STOP)) continue;
+		/* the envelope engine sets the pitch target from the initial pitch (IP: 4 bits of octave and 12 of
+		 * fraction, E000h = unity, exponential); the pitch envelope and LFOs are not emulated */
+		if (m[VR_DCYSUSV] & DCYSUSV_CHANNELENABLE) {
+			const int ip = (int)(m[VR_IP] & 0xFFFFu) - 0xE000;
+			pitch = (uint32_t)(16384.0 * pow(2.0,(double)ip / 4096.0) + 0.5);
+			if (pitch > 0xFFFFu) pitch = 0xFFFFu;
+		}
+		/* with the envelope engine on, it sets the volume: here full volume less the initial attenuation
+		 * (IFATN bits 7-0, 0.375 dB steps), silence in the release phase (DCYSUSV bit 15). The envelope
+		 * itself is not emulated: Creative's Windows 9x driver plays wave audio with a sustain level of
+		 * 0 and the fastest attack, which cannot mean decay to silence. */
+		const bool env = (r[VR_DCYSUSV] & DCYSUSV_CHANNELENABLE) != 0;
+		uint32_t vol = r[VR_VTFT] >> 16u;
+		double envgain = 1.0;
+		if (env) {
+			if (r[VR_DCYSUSV] & 0x8000u) vol = 0;
+			else {
+				vol = 0xFFFFu;
+				const double db = (double)(r[VR_IFATN] & 0xFFu) * 0.375;
+				envgain = pow(10.0,-db / 20.0);
+			}
+		}
+		const bool w8 = (r[VR_CCCA] & CCCA_8BITSELECT) != 0;
+		const uint32_t addr = m[VR_CCCA] & 0xFFFFFFu, frac = m[VR_CPF] & CPF_FRAC;
+		if (vol != 0) {
+			const unsigned int side = (stereo && slave) ? 1u : 0u;
+			const int32_t s0 = voice_sample(addr,w8,stereo,side);
+			/* the next sample for the interpolation, from the loop start past the loop end */
+			uint32_t a1 = (addr + 1u) & 0xFFFFFFu;
+			const uint32_t mls = m[VR_PSST] & 0xFFFFFFu, mle = m[VR_DSL] & 0xFFFFFFu;
+			if (a1 == mle && mle > mls) a1 = mls;
+			const int32_t s1 = (frac != 0) ? voice_sample(a1,w8,stereo,side) : s0;
+			int64_t smp = ((int64_t)s0 << 16) + ((int64_t)(s1 - s0) * (int64_t)frac << 2);	/* Q31 */
+			smp = (smp * (int64_t)vol) >> 16;
+			if (env) smp = (int64_t)((double)smp * envgain);
+			const uint32_t amt[4] = { (r[VR_PTRX] >> 8u) & 0xFFu, r[VR_PTRX] & 0xFFu, r[VR_PSST] >> 24u, r[VR_DSL] >> 24u };
+			const uint32_t rt = r[VR_FXRT];
+			for (unsigned int k=0;k < 4;k++) {
+				if (amt[k] != 0) bus[(rt >> (16u + k * 4u)) & 0xFu] += (smp * (int64_t)amt[k]) / 255;
+			}
+			any = true;
+		}
+		if (slave) continue;	/* the even channel advances the pair */
+		/* advance */
+		r[VR_CPF] = (r[VR_CPF] & 0x0000FFFFu) | (pitch << 16u);	/* the current pitch reaches the target */
+		r[VR_CVCF] = (r[VR_CVCF] & 0x0000FFFFu) | (vol << 16u);
+		const uint32_t f = frac + pitch;
+		uint32_t na = (addr + (f >> 14u)) & 0xFFFFFFu;
+		r[VR_CPF] = (r[VR_CPF] & ~CPF_FRAC) | (f & CPF_FRAC);
+		const uint32_t ls = r[VR_PSST] & 0xFFFFFFu, le = r[VR_DSL] & 0xFFFFFFu;
+		const uint32_t half = ls + ((le - ls) >> 1u);
+		const uint32_t bit = 1u << (v & 31u);
+		const unsigned int hi = (v >= 32u) ? 1u : 0u;
+		if (addr < half && na >= half && le > ls) glob[REG_HLIPL - 0x40 + hi] |= bit;
+		if (na >= le && addr < le) {
+			glob[REG_CLIPL - 0x40 + hi] |= bit;
+			if (glob[REG_SOLEL - 0x40 + hi] & bit) {
+				r[VR_CPF] |= CPF_STOP;
+				na = le;
+			}
+			else {
+				na = ls + (na - le);
+			}
+		}
+		r[VR_CCCA] = (r[VR_CCCA] & 0xFF000000u) | (na & 0xFFFFFFu);
+	}
+	for (unsigned int b=0;b < 16;b++) {
+		int64_t x = bus[b];
+		if (x > 0x7FFFFFFF) x = 0x7FFFFFFF; else if (x < -(int64_t)0x80000000) x = -(int64_t)0x80000000;
+		io[b] = (uint32_t)(int32_t)x;
+	}
+	if (any) update_irq();
+}
+
+uint32_t EMU10K1::read(unsigned int off,unsigned int len) {
+	const unsigned int dw = off & ~3u, sh = (off & 3u) * 8u;
+	const uint32_t lenmask = (len >= 4) ? 0xFFFFFFFFu : ((1u << (len * 8u)) - 1u);
+	uint32_t v;
+	switch (dw) {
+		case EMU_PTR:	v = ptr; break;
+		case EMU_DATA:	v = ptr_read((ptr >> 16u) & 0x7FFu,ptr & 0x3Fu); break;
+		case EMU_IPR:	v = read_ipr(); break;
+		case EMU_INTE:	v = inte; break;
+		case EMU_WC:	v = wall_clock(); break;
+		case EMU_HCFG:	v = hcfg; break;
+		case 0x18: {
+			/* MUDATA (a read takes the byte), MUSTAT, TIMER */
+			uint8_t data = 0xFF;
+			if (off == EMU_MUDATA) {
+				data = uart_rx_pop();
+				update_irq();
+			}
+			const uint8_t stat = (rx_count != 0) ? 0x00u : 0x80u;
+			v = data | ((uint32_t)stat << 8u) | ((uint32_t)timer << 16u);
+			break;
+		}
+		case 0x1C:
+			v = ac97[(ac97_addr & 0x7Eu) / 2u] | ((uint32_t)(0x80u | ac97_addr) << 16u);
+			break;
+		default:
+			v = 0xFFFFFFFFu;
+			break;
+	}
+	return (v >> sh) & lenmask;
+}
+
+void EMU10K1::write(unsigned int off,unsigned int len,uint32_t v) {
+	const unsigned int dw = off & ~3u, sh = (off & 3u) * 8u;
+	const uint32_t lenmask = (len >= 4) ? 0xFFFFFFFFu : ((1u << (len * 8u)) - 1u);
+	const uint32_t m = lenmask << sh;
+	v = (v & lenmask) << sh;
+	switch (dw) {
+		case EMU_PTR:
+			ptr = (ptr & ~m) | (v & m);
+			break;
+		case EMU_DATA: {
+			const unsigned int reg = (ptr >> 16u) & 0x7FFu, chn = ptr & 0x3Fu;
+			uint32_t d = v;
+			if (m != 0xFFFFFFFFu) {
+				d = (ptr_read(reg,chn) & ~m) | (v & m);
+				/* write 1 to clear registers: only the bytes written count */
+				if (reg == REG_CLIPL || reg == REG_CLIPH || reg == REG_HLIPL || reg == REG_HLIPH) d = v & m;
+			}
+			ptr_write(reg,chn,d);
+			break;
+		}
+		case EMU_IPR:
+			ipr &= ~(v & m);
+			if (v & m & IPR_CHANNELLOOP) {
+				/* clears the loop and half loop interrupts of the channel number written */
+				const unsigned int c = v & IPR_CHANNELNUMBERMASK;
+				const uint32_t bit = ~(1u << (c & 31u));
+				glob[((c >= 32u) ? REG_CLIPH : REG_CLIPL) - 0x40] &= bit;
+				glob[((c >= 32u) ? REG_HLIPH : REG_HLIPL) - 0x40] &= bit;
+			}
+			update_irq();
+			break;
+		case EMU_INTE:
+			inte = (inte & ~m) | (v & m);
+			update_timer();
+			update_irq();
+			break;
+		case EMU_WC:
+			break;
+		case EMU_HCFG:
+			hcfg = (hcfg & ~m) | (v & m & ~HCFG_LEGACYINT);
+			if (v & m & HCFG_LEGACYINT) hcfg &= ~HCFG_LEGACYINT;
+			break;
+		case 0x18:
+			if (m & 0x000000FFu) {		/* MUDATA */
+				if (uart_mode) MIDI_RawOutByte((uint8_t)v);
+				ipr |= IPR_MIDITRANSBUFEMPTY;	/* sent at once */
+				update_irq();
+			}
+			if (m & 0x0000FF00u) {		/* MUCMD */
+				uart_command((uint8_t)(v >> 8u));
+				ipr |= IPR_MIDITRANSBUFEMPTY;
+				update_irq();
+			}
+			if (m & 0xFFFF0000u) {		/* TIMER */
+				const uint32_t t = (((uint32_t)timer << 16u) & ~m) | (v & m);
+				timer = (uint16_t)((t >> 16u) & 0x3FFu);
+			}
+			break;
+		case 0x1C:
+			if (m & 0x00FF0000u) ac97_addr = (uint8_t)((v >> 16u) & 0x7Fu);
+			if (m & 0x0000FFFFu) {
+				const uint16_t old = ac97[(ac97_addr & 0x7Eu) / 2u];
+				const uint16_t d = (uint16_t)((old & ~m) | (v & m & 0xFFFFu));
+				ac97_write(ac97_addr,d);
+			}
+			break;
+		default:
+			break;
+	}
+}
+
+/* the PCI configuration space */
+class PCI_EMU10K1_Device : public PCI_Device {
+public:
+	PCI_EMU10K1_Device(uint16_t iobase,unsigned int irq) : PCI_Device(0x1102,0x0002) {
+		config[0x08] = 0x07;			/* revision */
+		config[0x09] = 0x00;			/* class 040100h: multimedia audio */
+		config[0x0A] = 0x01;
+		config[0x0B] = 0x04;
+		config[0x0E] = 0x00;			/* header type: single function */
+		host_writew(config+0x04,0x0005);	/* I/O space and bus master enabled, as a BIOS leaves it */
+		host_writew(config+0x06,0x0290);	/* capabilities list, fast back-to-back, DEVSEL medium */
+		host_writew(config_writemask+0x04,0x0105); /* I/O, bus master, SERR# enable */
+		config_writemask[0x0D] = 0xF8;		/* latency timer */
+		host_writed(config+0x10,(uint32_t)iobase | 0x01u); /* BAR0: 32 bytes of I/O space */
+		host_writed(config_writemask+0x10,0x0000FFE0u);
+		host_writew(config+0x2C,0x1102);	/* subsystem vendor */
+		host_writew(config+0x2E,0x8061);	/* subsystem */
+		config[0x34] = 0xDC;
+		config[0x3C] = (uint8_t)irq;		/* interrupt line, as the BIOS routed INTA# */
+		config_writemask[0x3C] = 0x0F;
+		config[0x3D] = 0x01;			/* INTA# */
+		config[0x3E] = 0x02;			/* Min_Gnt */
+		config[0x3F] = 0x14;			/* Max_Lat */
+		config[0xDC] = 0x01;			/* capability: power management 1.1, D1 and D2 */
+		config[0xDD] = 0x00;
+		host_writew(config+0xDE,0x0622);
+		host_writew(config+0xE0,0x0000);	/* PMCSR: D0 */
+		config_writemask[0xE0] = 0x03;
+	}
+	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
+		PCI_Device::config_write(regnum,iolen,value);
+		if (emu10k1 == NULL) return;
+		const uint16_t nb = (uint16_t)(host_readd(config+0x10) & 0xFFE0u);
+		const bool io = (config[0x04] & 0x01) != 0;
+		if (nb != emu10k1->base || io != emu10k1->io_enabled) {
+			emu10k1->base = nb;
+			emu10k1->io_enabled = io;
+			emu10k1->install_io();
+		}
+	}
+};
+
+static void EMU10K1_Destroy(void) {
+	if (emu10k1 != NULL) {
+		delete emu10k1;
+		emu10k1 = NULL;
+	}
+}
+
+/* power-on: the PCI bus emulation has just been reset and has deleted its devices, the card goes back on
+ * it */
+static void EMU10K1_OnPowerOn(Section *sec) {
+	(void)sec;
+	EMU10K1_Destroy();
+
+	Section_prop *section = static_cast<Section_prop*>(control->GetSection("sblive"));
+	if (section == NULL || IS_PC98_ARCH || control->opt_silent) return;
+	if (std::string(section->Get_string("type")) != "sblive") return;
+	if (!has_pcibus_enable()) {
+		LOG_MSG("SB Live!: needs the PCI bus ([dosbox] enable pci bus=true)");
+		return;
+	}
+	const uint16_t iobase = (uint16_t)(section->Get_hex("iobase") & 0xFFE0u);
+	const unsigned int irq = (unsigned int)section->Get_int("irq");
+
+	PCI_EMU10K1_Device *pci = new PCI_EMU10K1_Device(iobase,irq);
+	/* a slot of its own, so that the cards registered later (the S3, the Voodoo) keep the slots they
+	 * have without it: Windows 98 sees a card in another slot as new hardware and installs it again */
+	if (RegisterPCIDevice(pci,0,12) < 0) {
+		delete pci;
+		return;
+	}
+	emu10k1 = new EMU10K1(iobase,irq);
+	LOG_MSG("SB Live!: EMU10K1 at I/O %04Xh IRQ %u",iobase,irq);
+}
+
+/* hardware reset: the chip goes back to its power-on register values */
+static void EMU10K1_OnReset(Section *sec) {
+	(void)sec;
+	if (emu10k1 != NULL) emu10k1->reset();
+}
+
+static void EMU10K1_ShutDown(Section *sec) {
+	(void)sec;
+	EMU10K1_Destroy();
+}
+
+void EMU10K1_Init() {
+	AddExitFunction(AddExitFunctionFuncPair(EMU10K1_ShutDown),true);
+	AddVMEventFunction(VM_EVENT_POWERON,AddVMEventFunctionFuncPair(EMU10K1_OnPowerOn));
+	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(EMU10K1_OnReset));
+}

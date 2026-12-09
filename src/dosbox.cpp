@@ -4580,6 +4580,26 @@ void DOSBOX_SetupConfigSections(void) {
     }
     Pint->Set_help("IRQ the card's PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
 
+    secprop = control->AddSection_prop("sblive",&Null_Init,true);
+    Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
+    {
+        const char* sblivetypes[] = { "none", "sblive", nullptr };
+        Pstring->Set_values(sblivetypes);
+    }
+    Pstring->Set_help("Creative Sound Blaster Live! PCI sound card (EMU10K1, needs the PCI bus). Work in progress: wave playback\n"
+                      "through Creative's Windows 9x driver works (voice engine, FX8010 DSP); recording, wavetable MIDI,\n"
+                      "the DOS Sound Blaster emulation and save states are not done yet. Applies at the next power-on.\n"
+                      "  none: no SB Live!.\n"
+                      "  sblive: SB Live! (PCI 1102h:0002h, subsystem 1102h:8061h, CT4760).");
+    Phex = secprop->Add_hex("iobase",Property::Changeable::WhenIdle,0xE400);
+    Phex->Set_help("I/O base of the card's 32 bytes of registers (PCI BAR0), as a BIOS would assign it.");
+    Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,11);
+    {
+        const char* sbliveirqs[] = { "3", "4", "5", "7", "9", "10", "11", "12", "14", "15", nullptr };
+        Pint->Set_values(sbliveirqs);
+    }
+    Pint->Set_help("IRQ the card's PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
+
     secprop = control->AddSection_prop("imfc", &Null_Init, Property::Changeable::WhenIdle);
     Pbool = secprop->Add_bool("imfc", Property::Changeable::WhenIdle, false);
     Pbool->Set_help("Enable the IBM Music Feature Card (disabled by default).");

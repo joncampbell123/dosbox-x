@@ -1,4 +1,12 @@
 Next version:
+  - [AI] Sound Blaster Live! (EMU10K1) PCI sound card, [sblive] type=sblive
+    (work in progress): the PCI device and registers (pointer registers, IPR/INTE
+    interrupts, wall clock, interval timer, MPU-401 UART, AC'97 codec), the FX8010
+    DSP running the driver's microcode with tank memory, and the 64 voice sample
+    engine (page table, 8/16 bit mono/stereo, loops and loop interrupts, FX sends).
+    Creative's Windows 98 driver installs and plays wave audio. Recording,
+    wavetable MIDI, the envelopes and filter, the DOS Sound Blaster emulation and
+    save states are not done yet.
   - [AI] Normal core: the string instructions LODS, SCAS, CMPS, INS and OUTS
     now check the segment limit like other memory operands (#GP, or #SS for
     an SS override), keeping the REP progress in (E)SI, (E)DI and (E)CX.
