@@ -47,10 +47,20 @@ powershell -ExecutionPolicy Bypass -File .agents/skills/msbuild-runner/scripts/b
 ```
 
 ### 5. Adding New Source or Header Files
-Use `scripts/add-source.ps1` to automatically register new C++ files in `vs/dosbox-x.vcxproj` and `vs/dosbox-x.vcxproj.filters` with proper non-SDL2 exclusion guards and XML ItemGroup structure:
+Use `scripts/add-source.ps1` to register new C++ files in `vs/dosbox-x.vcxproj` and `vs/dosbox-x.vcxproj.filters`:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .agents/skills/msbuild-runner/scripts/add-source.ps1 -FilePath "src/kiosk/ui/my_new_widget.cpp"
 ```
+- It only inserts lines. Both project files mix CRLF and LF and have no BOM; every existing byte is kept, and each new line copies the indentation and line ending of the item it follows. Expect `git diff --numstat` to show additions only.
+- The new item goes after the last item of the same kind under the same `src\<dir>\` (for kiosk files, after the last kiosk item).
+- Kiosk, imgui and sqlite3 `.c`/`.cpp` files get `<ExcludedFromBuild Condition="!$(Configuration.Contains('SDL2'))">true</ExcludedFromBuild>`.
+- The filter follows the folder: `src/kiosk/ingest/archive/x.cpp` goes under `Sources\kiosk\ingest\archive`. Missing filter declarations are added, with a new GUID. Override with `-Filter`.
+- Running it again for a registered file changes nothing.
+- Test (run under both shells after changing the script):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .agents/skills/msbuild-runner/tests/add-source.Tests.ps1
+  pwsh -File .agents/skills/msbuild-runner/tests/add-source.Tests.ps1
+  ```
 
 ### 6. CRLF-Safe Line-Bounded File Patching
 Upstream DOSBox-X files (`src/gui/sdlmain.cpp`, `src/ints/bios.cpp`) use Windows CRLF (`\r\n`) line endings and exceed 10,000 lines. Use `scripts/patch-lines.ps1` to replace a line range `[StartLine..EndLine]` or match a multi-line target inside `[StartLine..EndLine]` while preserving native CRLF/LF line endings:

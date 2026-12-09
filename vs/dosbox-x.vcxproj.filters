@@ -151,6 +151,24 @@
     <Filter Include="Sources\kiosk\ui">
       <UniqueIdentifier>{b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Sources\kiosk\emu_bridge">
+      <UniqueIdentifier>{df5512c3-25b7-4967-b06b-c06fa5497543}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Sources\kiosk\fs">
+      <UniqueIdentifier>{45b9beb1-0e32-43f2-a17b-2cdd039dbcc4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Sources\kiosk\ingest">
+      <UniqueIdentifier>{8e2392b2-0535-4c19-9755-2419082cbb87}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Sources\kiosk\ingest\archive">
+      <UniqueIdentifier>{8a044ca0-2169-4e75-bab9-8e89e191d82d}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Sources\kiosk\services">
+      <UniqueIdentifier>{4cc426b6-ebcf-41cf-a28c-28f83e14dcba}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Sources\kiosk\ui\carousel">
+      <UniqueIdentifier>{1d348142-f93b-47c5-bf4e-0ebcd07af88d}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\src\aviwriter\avi_rw_iobuf.cpp">
@@ -1848,6 +1866,87 @@
     <ClCompile Include="..\src\kiosk\ui\kiosk_ui.cpp">
       <Filter>Sources\kiosk\ui</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\kiosk\emu_bridge\kiosk_media_bridge.cpp">
+      <Filter>Sources\kiosk\emu_bridge</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\fs\fat_volume.cpp">
+      <Filter>Sources\kiosk\fs</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\hdd_inject.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\ico_to_png.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\import_util.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\json_fields.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\media_normalizer.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\metadata_harvest.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\process_runner.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\source_unpack.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive\zip_reader.cpp">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\archive_importer.cpp">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\conf_translator.cpp">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\image_crawler.cpp">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\media_inspector.cpp">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\signature_matcher.cpp">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ingest\usb_bridge.cpp">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\kiosk_core.cpp">
+      <Filter>Sources\kiosk</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\kiosk_host.cpp">
+      <Filter>Sources\kiosk</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\services\job_worker.cpp">
+      <Filter>Sources\kiosk\services</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\services\library_service.cpp">
+      <Filter>Sources\kiosk\services</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_data.cpp">
+      <Filter>Sources\kiosk\ui\carousel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_file_picker.cpp">
+      <Filter>Sources\kiosk\ui\carousel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_grid.cpp">
+      <Filter>Sources\kiosk\ui\carousel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_jobs.cpp">
+      <Filter>Sources\kiosk\ui\carousel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_media_tab.cpp">
+      <Filter>Sources\kiosk\ui\carousel</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\kiosk\ui\carousel\carousel_modals.cpp">
+      <Filter>Sources\kiosk\ui\carousel</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\aviwriter\avi.h">
@@ -2932,6 +3031,60 @@
     </ClInclude>
     <ClInclude Include="..\src\kiosk\ui\kiosk_ui.h">
       <Filter>Sources\kiosk\ui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\emu_bridge\kiosk_media_bridge.h">
+      <Filter>Sources\kiosk\emu_bridge</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\fs\fat_volume.h">
+      <Filter>Sources\kiosk\fs</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\archive\import_util.h">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\archive\json_fields.h">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\archive\process_runner.h">
+      <Filter>Sources\kiosk\ingest\archive</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\archive_importer.h">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\conf_translator.h">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\image_crawler.h">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\media_inspector.h">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\signature_matcher.h">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ingest\usb_bridge.h">
+      <Filter>Sources\kiosk\ingest</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\kiosk_context.h">
+      <Filter>Sources\kiosk</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\kiosk_core.h">
+      <Filter>Sources\kiosk</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\kiosk_frontend.h">
+      <Filter>Sources\kiosk</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\kiosk_host.h">
+      <Filter>Sources\kiosk</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\services\job_worker.h">
+      <Filter>Sources\kiosk\services</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\services\library_service.h">
+      <Filter>Sources\kiosk\services</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\kiosk\ui\carousel\carousel_internal.h">
+      <Filter>Sources\kiosk\ui\carousel</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
