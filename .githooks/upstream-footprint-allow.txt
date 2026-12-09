@@ -1,0 +1,80 @@
+# Upstream footprint allowlist, checked by .githooks/upstream-footprint.ps1 (pre-commit Rule 6).
+# Upstream files (those in 997f616e0) may differ from upstream only inside #if defined(C_KIOSK)
+# (Makefile.am: if C_KIOSK). Everything else a non-kiosk build sees differently is listed here,
+# one line per added (+) or removed (-) line, each used once: path<TAB>+|-<TAB>exact text.
+# `nostrip<TAB>path` compares a file as text. Add an entry only with a comment saying why.
+
+# Repository housekeeping, not compiled: track the appliance overlay's usr/bin scripts; ignore Dear ImGui's imgui.ini.
+.gitignore	+	!contrib/kiosk/buildroot/board/dosbox-x-kiosk/rootfs-overlay/usr/bin/
+.gitignore	+	!contrib/kiosk/buildroot/board/dosbox-x-kiosk/rootfs-overlay/usr/bin/**
+.gitignore	+	
+.gitignore	+	# ignore Dear ImGui runtime layout persistence artifact
+.gitignore	+	imgui.ini
+
+# The --enable-kiosk option and its checks (off by default, so a plain ./configure is unchanged); AC_CONFIG_FILES for the kiosk Makefiles (generated, built only under C_KIOSK); and the glvnd `pkg-config opengl` probe, a third way to find desktop GL on a host without GLX (ADR 0003; worth offering upstream).
+configure.ac	+	dnl DOSBox-X Kiosk Edition
+configure.ac	+	AH_TEMPLATE(C_KIOSK,[Define to 1 to enable DOSBox-X Kiosk Edition appliance features])
+configure.ac	+	AH_TEMPLATE(HAVE_LIBSYSTEMD,[Define to 1 if libsystemd sd_notify support is available])
+configure.ac	+	AC_ARG_ENABLE(kiosk,AC_HELP_STRING([--enable-kiosk],[Enable DOSBox-X Kiosk Edition appliance features]),enable_kiosk=$enableval,enable_kiosk=no)
+configure.ac	+	if test "x$enable_kiosk" = "xyes"; then
+configure.ac	+	    AC_DEFINE(C_KIOSK, 1, [Define to 1 to enable DOSBox-X Kiosk Edition])
+configure.ac	+	    PKG_CHECK_MODULES([LIBSYSTEMD], [libsystemd], [
+configure.ac	+	        AC_DEFINE(HAVE_LIBSYSTEMD, 1, [Define to 1 if libsystemd sd_notify support is available])
+configure.ac	+	        LIBS="$LIBS $LIBSYSTEMD_LIBS"
+configure.ac	+	        CXXFLAGS="$CXXFLAGS $LIBSYSTEMD_CFLAGS"
+configure.ac	+	    ], [
+configure.ac	+	        AC_MSG_NOTICE([libsystemd not found; building Kiosk without sd_notify watchdog support])
+configure.ac	+	    ])
+configure.ac	+	fi
+configure.ac	+	AM_CONDITIONAL(C_KIOSK, test "x$enable_kiosk" = "xyes")
+configure.ac	+	
+configure.ac	+	dnl DOSBox-X Kiosk Edition requires SDL2
+configure.ac	+	if test "x$enable_kiosk" = "xyes"; then
+configure.ac	+	    if test "x$SDL_STRING" != "xSDL2"; then
+configure.ac	+	        AC_MSG_ERROR([--enable-kiosk requires SDL2. Please configure with --enable-sdl2])
+configure.ac	+	    fi
+configure.ac	+	fi
+configure.ac	+	
+configure.ac	+	       elif test x$have_gl_h = xyes && pkg-config --exists opengl ; then
+configure.ac	+	         dnl libglvnd without GLX (EGL on KMSDRM, no X11): desktop GL is libOpenGL
+configure.ac	+	         AC_MSG_RESULT(yes)
+configure.ac	+	         CFLAGS="$CFLAGS "`pkg-config opengl --cflags`
+configure.ac	+	         CPPFLAGS="$CPPFLAGS "`pkg-config opengl --cflags`
+configure.ac	+	         LIBS="$LIBS "`pkg-config opengl --libs`
+configure.ac	+	         AC_DEFINE(C_OPENGL,1)
+configure.ac	+	         if test "x$enable_kiosk" = "xyes"; then
+configure.ac	+	           AC_MSG_ERROR([--enable-kiosk requires OpenGL (C_OPENGL). Install OpenGL development headers/libraries.])
+configure.ac	+	         fi
+configure.ac	+	elif test "x$enable_kiosk" = "xyes"; then
+configure.ac	+	    AC_MSG_ERROR([--enable-kiosk requires OpenGL (C_OPENGL); do not pass --disable-opengl.])
+configure.ac	+	src/kiosk/Makefile
+configure.ac	+	src/libs/sqlite3/Makefile
+configure.ac	+	src/libs/imgui/Makefile
+configure.ac	+	    dnl pkg.m4 is absent on hosts without pkg-config (MinGW32 lowend CI); an unexpanded
+configure.ac	+	    dnl PKG_CHECK_MODULES breaks autoconf for every build, kiosk or not
+configure.ac	+	    m4_ifdef([PKG_CHECK_MODULES], [
+configure.ac	+	    ], [
+configure.ac	+	        AC_MSG_NOTICE([pkg-config macros not available; building Kiosk without sd_notify watchdog support])
+configure.ac	+	    ])
+
+# Upstream bug fix, unconditional by design (Phase 9 step 4; offer upstream): CycleDisks updated the DPB of currentDrive instead of the drive being cycled.
+src/dos/drives.cpp	+			/* Upstream bug fix (offer upstream): the new disk's DPB belongs to this drive, not to
+src/dos/drives.cpp	+			 * currentDrive. Unconditional by design: it is a fix, not a kiosk behaviour change. */
+src/dos/drives.cpp	+			if (!dos_kernel_disabled) newDisk->UpdateDPB(drive);
+src/dos/drives.cpp	-			if (!dos_kernel_disabled) newDisk->UpdateDPB(currentDrive);
+
+# Upstream bug fix (Phase 9 step 6b; offer upstream): with no soundfont configured, Find_SoundFont tried the empty name, whose path is the directory itself, which fopen() opens on POSIX.
+src/gui/midi_synth.h	+	            if(soundfonts[i][0] == '\0') continue; // No name: the path is the directory, which fopen() opens on POSIX
+
+# Upstream bug fix, unconditional by design (Phase 9 step 4; offer upstream): swapInPrevDisk scanned below diskSwap[0] when the swap list was empty.
+src/ints/bios_disk.cpp	+	        /* Upstream bug fix (offer upstream): an empty swap list read below diskSwap[0] */
+src/ints/bios_disk.cpp	+	        while(swapPosition > 0 && diskSwap[swapPosition] == NULL)
+src/ints/bios_disk.cpp	-	        while(diskSwap[swapPosition] == NULL)
+
+# The Windows build switch: SDL2 configurations are kiosk builds. A !defined() guard, so the file is compared as text.
+nostrip	vs/config.h
+vs/config.h	+	/* Define to 1 to enable DOSBox-X Kiosk Edition appliance features (requires SDL2) */
+vs/config.h	+	#if !defined(C_KIOSK) && defined(C_SDL2)
+vs/config.h	+	#define C_KIOSK 1
+vs/config.h	+	#endif
+vs/config.h	+	
