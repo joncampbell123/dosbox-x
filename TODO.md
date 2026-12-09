@@ -707,9 +707,11 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   mixer/launcher programs may fail to start.
 - Notes from installing it in ~/emu/win98 without the card (2026-12-08):
   DirectX 7.0 setup on the CD (DIRECTX/DXSETUP.EXE) spends about a minute
-  (master) or about 6 minutes (main-ai, IDE timing emulation: scattered
-  reads seek-bound at about 200 KB/s) in "Searching for updated DirectX
-  Runtime Components", with the GUI blocked (mouse moves beep). The user saw
+  in "Searching for updated DirectX Runtime Components", with the GUI
+  blocked (mouse moves beep). On main-ai it took about 6 minutes: Windows
+  writes the files one sector at a time and the IDE timing emulation charged
+  each sector a revolution; fixed (sequential writes stream from the write
+  cache), now about 45 seconds. The user saw
   a fault at "Installing Creative News" (the audio setup's InstallShield
   script, which also runs NEWS/ENGLISH/AXDIST.EXE; AXDIST.EXE alone installs
   fine); fault details not yet known.
