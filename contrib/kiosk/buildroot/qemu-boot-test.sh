@@ -45,7 +45,7 @@ ql_patch_grub "$DISK"
 ql_start "$DISK" "$OUT/serial.log"
 echo "Booting ($QL_ACCEL) for ${WAIT}s..."
 sleep "$WAIT"
-ql_power_off "$OUT/screen.png"
+ql_power_off "$OUT/screen.png" || true  # An early exit shows up in the checks below
 
 ql_extract_data "$DISK" "$WORK/data.ext4"
 DATA_PART_BYTES="$QL_DATA_PART_BYTES"

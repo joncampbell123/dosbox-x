@@ -193,12 +193,14 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
         case KioskDbRecovery::RESTORED_BACKUP:
             KioskNotices::Post("Library restored from the last backup; recent changes may be lost.", 12.0f);
             break;
-        case KioskDbRecovery::RESET:
-            KioskNotices::Post(m_ctx.db.GetRecoveryNote().damaged_copy.empty()
-                                   ? "Library backup was damaged; started a new library."
-                                   : "Library was damaged and has been reset; the old file is kept.",
+        case KioskDbRecovery::RESET: {
+            const KioskDbRecoveryNote note = m_ctx.db.GetRecoveryNote();
+            KioskNotices::Post(!note.damaged_copy.empty()     ? "Library was damaged and has been reset; the old file is kept."
+                               : !note.damaged_backup.empty() ? "Library backup was damaged; started a new library."
+                                                              : "Library file was missing; started a new library.",
                                12.0f);
             break;
+        }
         case KioskDbRecovery::NONE:
             break;
         }
@@ -208,9 +210,12 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
         if (!data_notice.empty()) {
             LOG_MSG("KIOSK: Data partition unavailable (%s); nothing will be saved", data_notice.c_str());
             KioskNotices::Post("Data partition unavailable (" + data_notice + "); nothing will be saved.", 15.0f);
-        } else if (KioskHost::TakeApplianceDataRepairedNotice()) {
+        } else if (KioskHost::IsApplianceDataRepairPending()) {
             LOG_MSG("KIOSK: The data partition was repaired at boot; files it could not save are in lost+found");
-            KioskNotices::Post("Data partition repaired after damage; some files may be lost.", 15.0f);
+            // Marked announced only when the UI takes it: a session that boots straight into a
+            // game never shows it, and the hub after the game posts it again
+            KioskNotices::Post("Data partition repaired after damage; some files may be lost.", 15.0f,
+                               []() { KioskHost::MarkApplianceDataRepairAnnounced(); });
         }
     }
 

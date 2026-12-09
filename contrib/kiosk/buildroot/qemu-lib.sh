@@ -51,9 +51,13 @@ ql_start() { # <disk> <serial-log>
 }
 
 # Cuts power: the monitor's "quit" stops the VM at once (no guest shutdown, nothing flushed by
-# the guest). With <png>, first saves a screenshot. Kills QEMU if it has not exited within 30 s.
+# the guest). With <png>, first saves a screenshot (a failed screenshot is reported, not fatal).
+# Kills QEMU if it has not exited within 30 s (a hung or failed monitor: the kill is the cut).
+# Fails (returns 1) only when there was no running VM to cut: QEMU had already stopped (a panic
+# or reboot under -no-reboot, a crash).
 ql_power_off() { # [png]
-    python3 - "$WORK/monitor" "$WORK/screen.ppm" "${1:-}" <<'EOF' || true
+    ql_cut=0
+    python3 - "$WORK/monitor" "$WORK/screen.ppm" "${1:-}" <<'EOF' || ql_cut=$?
 import socket, struct, sys, zlib
 mon, ppm, png = sys.argv[1:4]
 s = socket.socket(socket.AF_UNIX)
@@ -61,8 +65,8 @@ s.settimeout(60)
 try:
     s.connect(mon)
 except OSError:
-    print('QEMU had already exited')
-    sys.exit(1)
+    print('QEMU had already exited: nothing to cut')
+    sys.exit(2)
 buf = b''
 def until_prompt():
     global buf
@@ -80,18 +84,21 @@ if png:
 s.sendall(b'quit\n')
 s.close()
 if png:
-    data = open(ppm, 'rb').read()
-    parts = data.split(b'\n', 3)  # P6, "w h", maxval, pixels
-    w, h = map(int, parts[1].split())
-    pixels = parts[3]
-    rows = b''.join(b'\x00' + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
-    def chunk(kind, body):
-        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
-    with open(png, 'wb') as f:
-        f.write(b'\x89PNG\r\n\x1a\n')
-        f.write(chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)))
-        f.write(chunk(b'IDAT', zlib.compress(rows, 9)))
-        f.write(chunk(b'IEND', b''))
+    try:
+        data = open(ppm, 'rb').read()
+        parts = data.split(b'\n', 3)  # P6, "w h", maxval, pixels
+        w, h = map(int, parts[1].split())
+        pixels = parts[3]
+        rows = b''.join(b'\x00' + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
+        def chunk(kind, body):
+            return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+        with open(png, 'wb') as f:
+            f.write(b'\x89PNG\r\n\x1a\n')
+            f.write(chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)))
+            f.write(chunk(b'IDAT', zlib.compress(rows, 9)))
+            f.write(chunk(b'IEND', b''))
+    except Exception as e:  # The cut happened; only the screenshot is missing
+        print('no screenshot: %s' % e)
 EOF
     # POSIX sh has no local variables: ql_ names stay clear of the callers' (a test's loop counter)
     ql_wait=0
@@ -99,6 +106,10 @@ EOF
     kill "$QEMU_PID" 2>/dev/null || true
     wait "$QEMU_PID" 2>/dev/null || true
     QEMU_PID=
+    if [ "$ql_cut" -ne 0 ] && [ "$ql_cut" -ne 2 ]; then
+        echo "QEMU monitor failed (python exit $ql_cut); QEMU was killed instead"
+    fi
+    [ "$ql_cut" -ne 2 ]
 }
 
 # Copies the data partition (KIOSK_DATA, partition 3) of <disk> to <file> and checks it the way

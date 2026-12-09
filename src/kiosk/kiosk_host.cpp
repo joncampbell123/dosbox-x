@@ -489,16 +489,25 @@ std::string KioskHost::ApplianceDataRepairMarker() {
     return dir.empty() ? std::string() : JoinPath(dir, "kiosk-data-repair-announced");
 }
 
-bool KioskHost::TakeApplianceDataRepairedNotice() {
+bool KioskHost::IsApplianceDataRepairPending() {
     const char* appliance = std::getenv("DOSBOX_KIOSK_APPLIANCE");
     if (!appliance || std::strcmp(appliance, "1") != 0) return false;
     const char* override_path = std::getenv("DOSBOX_KIOSK_DATA_REPAIRED");
     const std::string path = (override_path && *override_path) ? override_path : "/run/kiosk-data-repaired";
     if (!FileExists(path)) return false;
     const std::string marker = ApplianceDataRepairMarker();
-    if (marker.empty() || FileExists(marker)) return false;
-    WriteStringToFile(marker, "");
-    return true;
+    return !marker.empty() && !FileExists(marker);
+}
+
+bool KioskHost::MarkApplianceDataRepairAnnounced() {
+    const std::string marker = ApplianceDataRepairMarker();
+    if (marker.empty()) return false;
+    std::FILE* f = OpenFile(marker, "wx"); // Exclusive: only one session claims it
+    if (!f) {
+        if (!FileExists(marker)) LOG_MSG("KIOSK: Could not record that the data repair was announced (%s)", marker.c_str());
+        return false;
+    }
+    return std::fclose(f) == 0;
 }
 
 void KioskHost::ForgetApplianceDataRepairAnnouncement() {

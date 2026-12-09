@@ -33,8 +33,9 @@ enum class KioskDbRecovery {
 
 struct KioskDbRecoveryNote {
     KioskDbRecovery kind = KioskDbRecovery::NONE;
-    std::string damaged_copy;    // Where the damaged file was moved (empty: it had gone missing)
-    std::string damaged_backup;  // Where a damaged backup was moved, if it was
+    std::string damaged_copy;      // Where the damaged file was moved (empty: it had gone missing)
+    std::string damaged_backup;    // Where a damaged backup was moved, if it was
+    std::string leftover_sidecars; // Prefix of a missing file's -wal/-shm, moved aside, if any
 };
 
 class KioskDatabase {

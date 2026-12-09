@@ -265,11 +265,13 @@ void KioskUI::NewFrame() {
     std::vector<KioskNotice> notices;
     if (KioskNotices::TakeAll(notices)) {
         for (size_t i = 0; i < notices.size(); ++i) {
+            bool taken = true;
             if (notices[i].interrupt) {
                 InterruptToast(notices[i].message, notices[i].duration_sec);
             } else {
-                QueueToast(notices[i].message, notices[i].duration_sec);
+                taken = QueueToast(notices[i].message, notices[i].duration_sec);
             }
+            if (taken && notices[i].on_taken) notices[i].on_taken();
         }
     }
     ViewCarousel::GetInstance().PollBackgroundJobs(); // Finished background imports / scans
@@ -363,21 +365,22 @@ void KioskUI::ShowToastInternal(const std::string& message, float duration_sec) 
     m_toast_is_interrupt = false;
 }
 
-void KioskUI::QueueToast(const std::string& message, float duration_sec) {
-    if (message.empty()) return;
+bool KioskUI::QueueToast(const std::string& message, float duration_sec) {
+    if (message.empty()) return false;
     if (m_toast_timer <= 0.0f || m_toast_message.empty()) {
         ShowToast(message, duration_sec);
-        return;
+        return true;
     }
     // A repeat of what is showing or already next in line adds nothing
     if (message == m_toast_message || message == m_suspended_toast.first ||
         (!m_toast_queue.empty() && m_toast_queue.back().first == message)) {
-        return;
+        return false;
     }
     m_toast_queue.push_back(std::make_pair(message, duration_sec));
     while (m_toast_queue.size() > static_cast<size_t>(kMaxQueuedToasts)) {
-        m_toast_queue.pop_front();
+        m_toast_queue.pop_front(); // The oldest waiting toast, never the one just queued
     }
+    return true;
 }
 
 void KioskUI::InterruptToast(const std::string& message, float duration_sec) {

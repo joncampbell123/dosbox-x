@@ -335,6 +335,10 @@ bool SyncHostFile(std::FILE* f) {
     if (std::fflush(f) != 0) return false;
 #if defined(_WIN32)
     return _commit(_fileno(f)) == 0;
+#elif defined(__APPLE__)
+    // fsync on macOS can leave the data in the drive's volatile cache; F_FULLFSYNC asks for
+    // permanent storage (fsync when the filesystem does not support it)
+    return fcntl(fileno(f), F_FULLFSYNC) == 0 || fsync(fileno(f)) == 0;
 #else
     return fsync(fileno(f)) == 0;
 #endif

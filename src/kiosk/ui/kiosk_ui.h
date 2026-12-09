@@ -81,7 +81,8 @@ public:
     void ShowToast(const std::string& message, float duration_sec = 3.0f); // Replaces the current toast
     // Shows message after the current toast instead of replacing it (background-job outcomes,
     // which must not be lost). Up to kMaxQueuedToasts wait; the oldest is dropped beyond that.
-    void QueueToast(const std::string& message, float duration_sec = 3.0f);
+    // False when it was dropped as a repeat of a toast already showing or waiting
+    bool QueueToast(const std::string& message, float duration_sec = 3.0f);
     // Shows message now; the toast it replaces resumes after it with the time it had left
     void InterruptToast(const std::string& message, float duration_sec = 3.0f);
     // Advances the toast timer; when the current toast expires the next queued one shows

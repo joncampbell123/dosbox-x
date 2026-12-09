@@ -35,10 +35,14 @@ public:
     // kiosk-data-prepare.sh recorded it in /run/kiosk-data-unavailable (path overridable with
     // DOSBOX_KIOSK_DATA_STATUS, for tests). Empty when it is mounted, or off the appliance.
     static std::string GetApplianceDataNotice();
-    // On the appliance: true once per boot after kiosk-data-prepare.sh had to repair the data
-    // partition with e2fsck -fy (/run/kiosk-data-repaired, override DOSBOX_KIOSK_DATA_REPAIRED).
-    // "Once" is remembered in the session runtime directory, which a reboot clears.
-    static bool TakeApplianceDataRepairedNotice();
+    // On the appliance: kiosk-data-prepare.sh had to repair the data partition with e2fsck -fy
+    // this boot (/run/kiosk-data-repaired, override DOSBOX_KIOSK_DATA_REPAIRED) and the user has
+    // not been shown the notice yet. "Shown" is a marker in the session runtime directory (a
+    // reboot clears it), created by MarkApplianceDataRepairAnnounced when the UI takes the notice.
+    static bool IsApplianceDataRepairPending();
+    // Claims the announcement (exclusive create); false if it was already claimed or could not be
+    // recorded (then a later session announces it again)
+    static bool MarkApplianceDataRepairAnnounced();
     static void ForgetApplianceDataRepairAnnouncement(); // Tests: forget the "once"
 
     // Ephemeral per-session files (dispatch floppy, synthesized session conf).

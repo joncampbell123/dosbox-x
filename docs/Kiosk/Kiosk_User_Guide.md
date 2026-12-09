@@ -231,7 +231,7 @@ The appliance is a Buildroot image for old x86 laptops and PCs: it boots straigh
 - **Boot:** GRUB → initramfs (mounts the root by its `KIOSK_ROOT` label) → BusyBox init → `kiosk-data-prepare.sh` → the session wrapper → `dosbox-x -kiosk-mode` on KMSDRM.
 - **Data partition:** mounted at `/var/lib/dosbox-kiosk`. `e2fsck -p` checks it every boot. On the first boot from a bigger disk it grows to fill the disk. The catalog and everything imported live here, so the root stays read-only.
 - **After a power cut:**
-  - The next boot replays the data partition's journal and carries on. At most the last few seconds of a game's own writes are lost.
+  - The next boot replays the data partition's journal and carries on. What was already on disk is kept. Writes still on their way (buffered by the game, DOSBox-X or the system, or held in the drive's own cache) can be lost; how much depends on the program and the storage hardware.
   - If the check finds damage it cannot fix by itself, the appliance runs a full repair (`e2fsck -fy`). The kiosk then says *"Data partition repaired after damage; some files may be lost"*; such files end up in `lost+found`.
   - If the partition still can't be used, the kiosk says *"Data partition unavailable (…); nothing will be saved"* and runs from memory.
 - **A damaged library:**

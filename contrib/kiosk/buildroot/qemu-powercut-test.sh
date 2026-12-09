@@ -1,7 +1,7 @@
 #!/bin/sh
 # Power-loss test for the appliance image (Phase 9 §9.3): cuts the power again and again on one
-# disk while the kiosk boots and while a game writes, and checks that nothing is lost but the
-# last few seconds.
+# disk while the kiosk boots and while a game writes, and checks that nothing already on disk
+# is lost: only writes not yet committed when the power went.
 #
 # Usage: [CYCLES=10] [CUTS="8 15 ..."] qemu-powercut-test.sh <buildroot-images-dir> [out-dir]
 #   Needs qemu-system-x86_64, OVMF (override with OVMF=...), mtools, e2fsprogs, python3.
@@ -63,11 +63,12 @@ FAIL=0
 fail() { echo "FAIL: $*" | tee -a "$RESULTS"; FAIL=1; }
 note() { echo "$*" | tee -a "$RESULTS"; }
 
-# Boots $DISK, cuts the power after <seconds>; the serial log goes to <log>
+# Boots $DISK, cuts the power after <seconds>; the serial log goes to <log>. A VM that had
+# already stopped was not cut: that boot crashed, panicked or rebooted.
 boot_and_cut() { # <seconds> <log>
     ql_start "$DISK" "$2"
     sleep "$1"
-    ql_power_off
+    ql_power_off || fail "$(basename "$2" .log): QEMU had stopped before the cut at ${1}s (see $2)"
 }
 
 catalog_check() { # <dir holding catalog.db (and -wal)>: prints "ok <play_count>" or "BAD <why>"
@@ -212,7 +213,10 @@ for cut in $CUTS; do
     fi
     temps=$(debugfs -R 'ls /' "$DATA" 2>/dev/null | tr -s ' \t' '\n' | grep -c '^catalog\.db\.\(restore\|bak\.tmp\)-' || true)
     [ "$temps" -eq 0 ] || note "  (cycle $i: $temps temporary catalog file(s) left by a cut mid-backup)"
-    [ "$lines" -ge "$prev_lines" ] || note "  (cycle $i: LOG.TXT lost the last $(( prev_lines - lines )) lines, within ext4's commit window)"
+    # prev_lines was counted on this same disk after the previous cut: those lines were already
+    # on disk, so no later cut may take them away (only lines written since, and not yet
+    # committed, can be lost)
+    [ "$lines" -ge "$prev_lines" ] || fail "cycle $i: LOG.TXT lost $(( prev_lines - lines )) lines that were already on disk"
     prev_starts="$starts"; prev_lines="$lines"
 done
 
