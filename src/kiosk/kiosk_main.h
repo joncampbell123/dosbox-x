@@ -12,6 +12,10 @@ typedef union SDL_Event SDL_Event;
 struct AutoexecInputs;
 class KioskFrontend;
 
+// Registers Z:\SYSTEM\KIOSKLCK.COM in kiosk mode only; returns whether it did. Called from
+// upstream's Add_VFiles (dos_programs.cpp declares it locally there, to keep kiosk headers out).
+bool Kiosk_RegisterDosPrograms(void);
+
 class KioskManager {
 public:
     // The process-wide manager, on KioskCore::Get(). Host glue (sdlmain, BIOS traps, output)

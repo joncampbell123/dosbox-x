@@ -9928,6 +9928,15 @@ TEST(KioskUpstreamGateTest, ModeSlotFollowsKioskManager) {
     mgr.SetKioskModeActive(was_active);
 }
 
+TEST(KioskUpstreamGateTest, LockProgramIsNotAddedToZOutsideKioskMode) {
+    // A kiosk build run without -kiosk-mode keeps upstream's Z: (found by the §9.4 harness:
+    // Z:\SYSTEM\KIOSKLCK.COM was listed in every session). In kiosk mode it is registered at
+    // DOS init, after -kiosk-mode has set the mode; registering it again here would add a
+    // duplicate, so only the mode-off side is exercised.
+    KioskTestModeGuard off(false);
+    EXPECT_FALSE(Kiosk_RegisterDosPrograms());
+}
+
 TEST(KioskUpstreamGateTest, FdcDirRegisterMatchesUpstreamOutsideKioskMode) {
     // FDC_DebugReadDIR computes bit 7 with the code port 3F7h runs (in this test machine the
     // port itself is answered by the IDE controller)

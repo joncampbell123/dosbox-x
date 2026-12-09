@@ -54,8 +54,12 @@ static void KIOSKLCK_ProgramStart(Program** make) {
     *make = new KIOSKLCK;
 }
 
-void Kiosk_RegisterDosPrograms(void) {
+// Called from upstream's Add_VFiles at DOS init. Only a kiosk session runs KIOSKLCK.COM, so a
+// kiosk build without -kiosk-mode keeps upstream's Z: (the mode is set before DOS init).
+bool Kiosk_RegisterDosPrograms(void) {
+    if (!Kiosk_IsModeActive()) return false;
     PROGRAMS_MakeFile(kKioskLockProgramName, KIOSKLCK_ProgramStart, kKioskLockProgramVfsDir);
+    return true;
 }
 
 static const char* KioskStateName(KioskState state) {
