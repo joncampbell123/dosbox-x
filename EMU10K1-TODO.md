@@ -168,8 +168,24 @@ in `src/hardware/emu10k1.cpp`.
     microcode multiplies the PCM buses by 8 and plays at half volume (VTFT 8000h), unity with
     1/4. Windows wave out is now about -10 dBFS for a half scale sine (driver defaults, +4.5 dB
     PCM gain at the codec).
-  - Not tested yet: FM (OPL through the waveset), MIDI on the MPU, 16 bit DMA, DOS games, and
-    the DOS boxes of Windows (the VxD's capture: Windows only set INTE bits 31-30 so far).
+  - FM, MIDI and 16 bit DMA tested with a second program (FM sine on OPL channel 0, a General
+    MIDI flute through the MPU in UART mode, 16 bit mono DMA on channel 5 with command B0h): all
+    play, FM a clean continuous 440 Hz, the 16 bit tone 0.59% THD+N with its IRQ after 0.99 s.
+    How the driver does FM: SBECORE synthesizes the OPL at 24858 Hz (pitch 2125h) into a 512
+    frame stereo ring (voices 8/9); a silent voice 63 with a 256 frame loop at the same pitch
+    gives the loop interrupt (CLIE bit 63) every half ring, the handler reads voice 8's CCCA and
+    fills the other half (about 1.2 ms of guest time per half at 200000 cycles).
+  - Windows 98's boot logo: IO.SYS keeps a timer hook (0070:02E8 in that image) that every other
+    tick waits for the vertical retrace (3DAh) and reprograms the palette with IRQ0 still in
+    service, holding the card's IRQ off for up to 10 ms; the FM ring then plays a stale half
+    (a phase jump twice a second). Logo=0 in MSDOS.SYS for these tests. Guest behaviour, not
+    the emulation's.
+  - Not tested yet: DOS games, and the DOS boxes of Windows (the VxD's capture: Windows only set
+    INTE bits 31-30 so far).
+  - Register reads see the voice positions as of the last mixer callback (up to 1 ms old); the
+    card's loop interrupts come at those callbacks too. Running the card to the current
+    emulated time on every register access was tried and changed nothing for the DOS driver;
+    left out.
   - DOSBox-X has one io_snoop_handler: with the AudioPCI's legacy capture also on, the card
     that set it last has it (a log message says so).
 
