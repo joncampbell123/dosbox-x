@@ -28,7 +28,7 @@ in `src/hardware/emu10k1.cpp`.
    DBG register halt/single step) once per 48 kHz sample, from the FX buses and inputs to the
    outputs; the AC'97 front outputs go to a 48 kHz mixer channel with the AC'97 master/PCM
    volumes.
-3. **Voice engine** (first version done, see below; envelopes, LFOs, filter missing): 64 voices
+3. **Voice engine** (done apart from the cache and interpolation ROMs, see below): 64 voices
    reading 8/16 bit mono/stereo samples from host memory through the page table (PTB, 4 KB
    pages, MAPA/MAPB), pitch (CPF/PTRX/IP), interpolation, volume (CVCF/VTFT, the envelope engine
    ENVVOL/ATKHLDV/DCYSUSV/...), the filter, loops and loop / half loop interrupts (CLIE/CLIP,
@@ -36,8 +36,7 @@ in `src/hardware/emu10k1.cpp`.
    Windows (CTMM16.DRV) needs this and stage 2.
 4. **Recording**: ADC (ADCBA/ADCBS/ADCCR), mic and FX capture buffers with the half/full
    interrupts; silence or the configured recording source.
-5. **Wavetable**: MIDI on the voice engine with SoundFonts (CTWT16.DRV, SFMAN), mostly a matter
-   of stage 3 being complete (envelopes, LFOs, filter).
+5. **Wavetable** (works, see below): MIDI on the voice engine with SoundFonts (CTWT16.DRV, SFMAN).
 6. **Save states.**
 7. **Game port function** (PCI function 1, 1102h:7002h, CTMISC.INF): the PCI bus emulation
    does not decode function numbers yet (every function reads as function 0), so the card is a
@@ -94,6 +93,31 @@ in `src/hardware/emu10k1.cpp`.
     stereo) bit-exact on the FX bus except the interpolation, and tones at 8000/11025 Hz 8 bit
     and 22050/44100/48000/96000 Hz 16 bit, mono and stereo, at the right pitch and channels.
 
+- **Stage 3, modulation engine.** With the envelope engine on (DCYSUSV bit 7), every 32 samples
+  (666 us) a voice's envelopes and LFOs advance and set its pitch, volume and filter targets
+  (written to PTRX/VTFT/CVCF; Creative's driver reads CVCF's volume to pick voices to steal):
+  - Volume envelope: delay (ENVVOL 8000h-n ticks; above 8000h, as Creative's driver and Linux
+    write BFFFh, the envelope starts at the peak), attack (linear, ATKHLDV bits 6-0), hold
+    (ATKHLDV bits 14-8), decay to the sustain level (DCYSUSV bits 14-8, 0.75 dB steps) and
+    release (writing DCYSUSV with bit 15), 96 dB per decay time. Writing DCYSUSV with bit 7 set and
+    bit 15 clear after it was off or released starts a note. Times: the EMU8000 tables of the
+    Linux emux driver, scaled by 44100/48000.
+  - Modulation envelope (ENVVAL/ATKHLDM/DCYSUSM), 0-1, to pitch (PEFE bits 15-8, 32 IP units per
+    step) and filter cutoff (PEFE bits 7-0, 56.25 cents per step).
+  - LFO 1 (TREMFRQ: tremolo 12 dB at the extremes, rate 0.039 Hz steps; FMMOD: vibrato, filter)
+    and LFO 2 (FM2FRQ2: vibrato, rate), triangles, delays LFOVAL1/2.
+  - Pitch from IP (exponential). Creative's driver writes PTRX as Linux's IP_TO_CP(IP), which is
+    piecewise linear and up to a semitone off, so the hardware must use IP.
+  - Filter: two pole resonant lowpass, Q from CCCA bits 31-28 (1.5 dB steps), cutoff byte 28.125
+    cents per step from 127 Hz (00h) to 8 kHz (FFh, open). This scale is fitted: Creative's
+    driver programs cutoff/PEFE pairs for 2GMGSMT.SF2 (piano 00h/5Ch, flute 50h/5Fh, organ C9h/12h,
+    snare and hi-hat ABh/3Ch) whose filter frequencies then match the SoundFont's (PEFE units match
+    exactly: 1012 cents -> 12h, 450 -> 08h, 3375 -> 3Ch).
+- **Stage 5.** "A: SB Live! MIDI Synth" plays in Windows 98 (midiOut test: programs 0, 19, 40, 56,
+  73 and drums). Against FluidSynth with the same SoundFont: right pitches, envelopes and levels
+  close, spectral centroid within 10-15% except the violin (the driver leaves out the preset's
+  filter offset, it seems).
+
 ## Open questions
 
 - The cache: CCCA starts 30 frames past the buffer start (the cache fill, like Linux's ccis),
@@ -101,4 +125,6 @@ in `src/hardware/emu10k1.cpp`.
   emulated.
 - LOG/EXP exact format; SKIP test bits; internal tank size and compression; ALIGN/CLEAR.
 - Send amount scaling (/255 here), the output gain (see stage 2).
-- Envelope engine, LFOs, the filter (CVCF/VTFT filter parts, Q), pitch/volume ramps.
+- Exact envelope shapes (attack curve, decay in dB vs linear for the modulation envelope), LFO rate
+  of TREMFRQ, the hardware's filter design and its scale (fitted, see stage 3), send amount
+  scaling ("exponential-ish" per Linux, linear here), the interpolation ROMs.
