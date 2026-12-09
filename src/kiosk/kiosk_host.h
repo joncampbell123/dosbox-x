@@ -31,6 +31,15 @@ public:
     static std::string GetDefaultDatabasePath(const std::string& root_override = "");
     static std::string GetDefaultBaseConfPath(const std::string& root_override = "");
     static std::string GetDefaultMapperPath(const std::string& root_override = "");
+    // On the appliance (DOSBOX_KIOSK_APPLIANCE=1): why the data partition is not mounted, as
+    // kiosk-data-prepare.sh recorded it in /run/kiosk-data-unavailable (path overridable with
+    // DOSBOX_KIOSK_DATA_STATUS, for tests). Empty when it is mounted, or off the appliance.
+    static std::string GetApplianceDataNotice();
+    // On the appliance: true once per boot after kiosk-data-prepare.sh had to repair the data
+    // partition with e2fsck -fy (/run/kiosk-data-repaired, override DOSBOX_KIOSK_DATA_REPAIRED).
+    // "Once" is remembered in the session runtime directory, which a reboot clears.
+    static bool TakeApplianceDataRepairedNotice();
+    static void ForgetApplianceDataRepairAnnouncement(); // Tests: forget the "once"
 
     // Ephemeral per-session files (dispatch floppy, synthesized session conf).
     // Windows: %TEMP% (fallback %TMP%, then the working directory), as UTF-8.
@@ -85,6 +94,10 @@ public:
     static void NotifySystemdReady();
     static void NotifySystemdStopping();
     static void PingSystemdWatchdog(uint32_t min_interval_ms = 5000);
+
+private:
+    // "Data partition repair announced this boot", in the session runtime directory (empty if none)
+    static std::string ApplianceDataRepairMarker();
 };
 
 #endif // DOSBOX_KIOSK_HOST_H

@@ -465,6 +465,47 @@ std::string KioskHost::GetDefaultMapperPath(const std::string& root_override) {
     return JoinPath(GetConfigDir(root_override), "kiosk_mapper.map");
 }
 
+std::string KioskHost::GetApplianceDataNotice() {
+    const char* appliance = std::getenv("DOSBOX_KIOSK_APPLIANCE");
+    if (!appliance || std::strcmp(appliance, "1") != 0) return "";
+    const char* override_path = std::getenv("DOSBOX_KIOSK_DATA_STATUS");
+    const std::string path = (override_path && *override_path) ? override_path : "/run/kiosk-data-unavailable";
+    std::string reason;
+    if (!ReadFileToString(path, reason, 4096)) return "";
+    // One short line for a toast: the first line, without trailing whitespace or control bytes
+    const size_t eol = reason.find_first_of("\r\n");
+    if (eol != std::string::npos) reason.erase(eol);
+    for (size_t i = 0; i < reason.size(); ++i) {
+        if (static_cast<unsigned char>(reason[i]) < 0x20) reason[i] = ' ';
+    }
+    while (!reason.empty() && reason.back() == ' ') reason.pop_back();
+    if (reason.size() > 24) reason.resize(24); // The toast must stay one line at 640 px
+    return reason.empty() ? std::string("unknown reason") : reason;
+}
+
+// "Announced this boot": in the session runtime directory, which a reboot clears
+std::string KioskHost::ApplianceDataRepairMarker() {
+    const std::string dir = GetSessionRuntimeDir();
+    return dir.empty() ? std::string() : JoinPath(dir, "kiosk-data-repair-announced");
+}
+
+bool KioskHost::TakeApplianceDataRepairedNotice() {
+    const char* appliance = std::getenv("DOSBOX_KIOSK_APPLIANCE");
+    if (!appliance || std::strcmp(appliance, "1") != 0) return false;
+    const char* override_path = std::getenv("DOSBOX_KIOSK_DATA_REPAIRED");
+    const std::string path = (override_path && *override_path) ? override_path : "/run/kiosk-data-repaired";
+    if (!FileExists(path)) return false;
+    const std::string marker = ApplianceDataRepairMarker();
+    if (marker.empty() || FileExists(marker)) return false;
+    WriteStringToFile(marker, "");
+    return true;
+}
+
+void KioskHost::ForgetApplianceDataRepairAnnouncement() {
+    const std::string marker = ApplianceDataRepairMarker();
+    if (!marker.empty()) RemoveFile(marker);
+}
+
 bool KioskHost::EnsureDataDirectories(const std::string& root_override) {
     const std::string root = root_override.empty() ? GetDataRootDir() : root_override;
     bool ok = EnsureDirectoryRecursive(root);

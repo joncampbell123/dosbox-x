@@ -17,7 +17,24 @@ enum class KioskDbFallback {
     READ_ONLY,      // It needs migrating but cannot be written (a current read-only file opens)
     LOCKED,         // Another connection still held it after the busy timeout
     NEWER_VERSION,  // Its schema version is newer than this build knows; it is left untouched
-    SCHEMA_FAILED   // It could not be read or migrated (not a database, I/O error)
+    SCHEMA_FAILED,  // It could not be read or migrated (an I/O error)
+    DAMAGED         // It is damaged and could not be moved aside and replaced (see KioskDbRecovery)
+};
+
+// What Open did about a damaged catalog file (a torn write after a power cut, a bad sector).
+// A file database is checked with PRAGMA quick_check when it opens; a damaged one is moved
+// aside as "<path>.damaged-<UTC time>" (with its -wal/-shm) and replaced by the last good
+// backup (BackupPathFor), or by a new empty catalog when there is no good backup.
+enum class KioskDbRecovery {
+    NONE,             // Nothing was wrong (or nothing could be done: see KioskDbFallback::DAMAGED)
+    RESTORED_BACKUP,  // Replaced by the backup taken at the last clean start
+    RESET             // No good backup: a new empty catalog
+};
+
+struct KioskDbRecoveryNote {
+    KioskDbRecovery kind = KioskDbRecovery::NONE;
+    std::string damaged_copy;    // Where the damaged file was moved (empty: it had gone missing)
+    std::string damaged_backup;  // Where a damaged backup was moved, if it was
 };
 
 class KioskDatabase {
@@ -75,9 +92,12 @@ public:
     };
 
     // Opens db_path (":memory:" or empty for memory), creating or migrating its schema in one
-    // transaction. If the file cannot be used, opens ":memory:" instead and records why
-    // (GetFallbackReason); returns false only if even that fails.
+    // transaction. A damaged file is replaced first (GetRecoveryNote). After a clean open of a
+    // writable file, refreshes its backup (BackupPathFor). If the file cannot be used, opens
+    // ":memory:" instead and records why (GetFallbackReason); returns false only if even that fails.
     bool Open(const std::string& db_path);
+    static std::string BackupPathFor(const std::string& db_path) { return db_path + ".bak"; }
+    KioskDbRecoveryNote GetRecoveryNote() const; // From the last Open
     void Close();
     bool IsOpen() const;
     // Open and not opened read-only (a current file opens read-only when it cannot be written).
@@ -175,6 +195,16 @@ private:
 
     bool OpenInternal(const std::string& path);
     KioskDbFallback TryOpenInternal(const std::string& path);
+    // Moves the damaged file at path aside and opens the backup or a new catalog in its place
+    KioskDbFallback RecoverDamagedInternal(const std::string& path, bool older_than_backup);
+    // kiosk_meta 'generation': bumped (committed) before every backup, so a catalog that falls
+    // back to an older state (a lost WAL, an empty file) reads lower than its backup. -1 if unread.
+    long long ReadGenerationInternal();
+    // The catalog file is missing but its backup is there: puts a copy of the backup in place
+    KioskDbFallback RestoreMissingInternal(const std::string& path);
+    KioskDbFallback StageBackupInternal(const std::string& path, std::string& out_staged,
+                                        std::string& out_damaged_backup);
+    void RefreshBackupInternal(const std::string& path);
     KioskDbFallback MigrateSchemaInternal();
     bool ReadUserVersionInternal(int& out_version);
     bool EnsureMediaGroupColumnInternal();
@@ -206,6 +236,7 @@ private:
     int m_schema_version = 0;
     std::string m_catalog_id;
     KioskDbFallback m_fallback = KioskDbFallback::NONE;
+    KioskDbRecoveryNote m_recovery;
 };
 
 #endif // DOSBOX_KIOSK_DB_H

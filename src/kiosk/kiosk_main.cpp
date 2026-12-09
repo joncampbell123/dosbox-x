@@ -187,6 +187,31 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
                                    ". Changes won't be saved.",
                                12.0f);
         }
+        // A damaged catalog (power cut, bad sector) was replaced while opening; the damaged
+        // file is kept beside it for repair (see the log for its name)
+        switch (m_ctx.db.GetRecoveryNote().kind) {
+        case KioskDbRecovery::RESTORED_BACKUP:
+            KioskNotices::Post("Library restored from the last backup; recent changes may be lost.", 12.0f);
+            break;
+        case KioskDbRecovery::RESET:
+            KioskNotices::Post(m_ctx.db.GetRecoveryNote().damaged_copy.empty()
+                                   ? "Library backup was damaged; started a new library."
+                                   : "Library was damaged and has been reset; the old file is kept.",
+                               12.0f);
+            break;
+        case KioskDbRecovery::NONE:
+            break;
+        }
+        // The appliance's data partition could not be checked or mounted: the catalog and
+        // everything else land on the RAM overlay and vanish at power-off
+        const std::string data_notice = KioskHost::GetApplianceDataNotice();
+        if (!data_notice.empty()) {
+            LOG_MSG("KIOSK: Data partition unavailable (%s); nothing will be saved", data_notice.c_str());
+            KioskNotices::Post("Data partition unavailable (" + data_notice + "); nothing will be saved.", 15.0f);
+        } else if (KioskHost::TakeApplianceDataRepairedNotice()) {
+            LOG_MSG("KIOSK: The data partition was repaired at boot; files it could not save are in lost+found");
+            KioskNotices::Post("Data partition repaired after damage; some files may be lost.", 15.0f);
+        }
     }
 
     // 1a. Journal recovery of a Mode B injection interrupted between its catalog commit and its

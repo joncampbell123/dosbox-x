@@ -1016,6 +1016,21 @@ bool KioskWriteHostFileAtomically(const std::string& path, const std::string& co
     return SyncParentDirectory(path);
 }
 
+bool KioskReplaceHostFileDurably(const std::string& from, const std::string& to) {
+    std::FILE* f = OpenHostFile(from, "rb+");
+    if (!f) return false;
+    const bool synced = SyncHostFile(f);
+    const bool closed = (std::fclose(f) == 0);
+    if (!synced || !closed) return false;
+#if defined(_WIN32)
+    const bool renamed = MoveFileExW(Utf8ToWide(from).c_str(), Utf8ToWide(to).c_str(),
+                                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    const bool renamed = std::rename(from.c_str(), to.c_str()) == 0;
+#endif
+    return renamed && SyncParentDirectory(to);
+}
+
 // ============================================================================
 // KioskFileSectorDevice
 // ============================================================================

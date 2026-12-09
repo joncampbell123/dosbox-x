@@ -40,6 +40,9 @@ class imageDisk;
 bool KioskWriteHostFileAtomically(const std::string& path, const std::string& contents);
 // fsyncs the directory containing `path` so a rename/create in it is durable (POSIX).
 bool KioskSyncHostDirectoryOf(const std::string& path);
+// fsyncs the existing file `from`, renames it over `to` and fsyncs the directory, so a crash
+// leaves either the old `to` or the complete new one. False if any step failed.
+bool KioskReplaceHostFileDurably(const std::string& from, const std::string& to);
 // Test hook: the next directory sync reports failure.
 void KioskSetDirectorySyncFaultInjection(bool fail_next_sync);
 
