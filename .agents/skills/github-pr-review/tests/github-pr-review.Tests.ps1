@@ -178,6 +178,43 @@ try {
     $file = Write-ActionsFile '[{"threadId":"PRRT_f","body":{"a":1}}]'
     $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
     Assert-True ($r.ExitCode -ne 0 -and @(Get-ApiCalls $r).Count -eq 0) "resolve: a non-string body is refused"
+
+    # 9. Every top-level element reaches validation: a null or nested-array entry rejects the file (PR #28 review).
+    foreach ($bad in @('null', '[]', '[1]')) {
+        $file = Write-ActionsFile ('[{"threadId":"PRRT_g","body":"ok"},' + $bad + ']')
+        $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
+        Assert-True ($r.ExitCode -ne 0 -and @(Get-ApiCalls $r).Count -eq 0 -and $r.Output -match "entry 1 is not an object") "resolve: a $bad entry beside a valid one rejects the file"
+    }
+
+    # 10. A key that is present must hold a value of its type: explicit nulls are refused, omitted keys are fine.
+    foreach ($entry in @('{"threadId":"PRRT_h","resolve":null}', '{"threadId":"PRRT_h","body":null}', '{"threadId":"PRRT_h","body":"x","resolve":null}')) {
+        $file = Write-ActionsFile "[$entry]"
+        $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
+        Assert-True ($r.ExitCode -ne 0 -and @(Get-ApiCalls $r).Count -eq 0) "resolve: $entry is refused"
+    }
+
+    # 10b. The file must be a JSON array; empty, whitespace, null, an object or bad JSON is refused (exit 1, 0 calls).
+    foreach ($whole in @('', '   ', 'null', '{"threadId":"PRRT_o"}', '[{"threadId":"PRRT_p"', '[[{"threadId":"PRRT_q"}]]')) {
+        $file = Write-ActionsFile $whole
+        $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
+        Assert-True ($r.ExitCode -ne 0 -and @(Get-ApiCalls $r).Count -eq 0 -and $r.Output -match "no thread was touched") "resolve: file '$whole' is refused"
+    }
+
+    # 10c. Keys are case-sensitive, and an empty object names the missing threadId, not a blank key.
+    $file = Write-ActionsFile '[{"ThreadId":"PRRT_c"}]'
+    $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
+    Assert-True ($r.ExitCode -ne 0 -and @(Get-ApiCalls $r).Count -eq 0 -and $r.Output -match "unknown key\(s\): ThreadId") "resolve: a 'ThreadId' key is refused"
+    $file = Write-ActionsFile '[{}]'
+    $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
+    Assert-True ($r.ExitCode -ne 0 -and $r.Output -notmatch "unknown key" -and $r.Output -match "no threadId") "resolve: an empty object reports only the missing threadId"
+
+    # 11. A single-entry array and a two-entry array still work.
+    $file = Write-ActionsFile '[{"threadId":"PRRT_i"}]'
+    $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
+    Assert-True ($r.ExitCode -eq 0 -and @(Get-ApiCalls $r).Count -eq 1) "resolve: a one-entry array resolves one thread"
+    $file = Write-ActionsFile '[{"threadId":"PRRT_j"},{"threadId":"PRRT_k","body":"y"}]'
+    $r = Invoke-WithFakeGh "resolve-pr-threads.ps1" @("-InputJson", $file) $ok
+    Assert-True ($r.ExitCode -eq 0 -and @(Get-ApiCalls $r).Count -eq 3) "resolve: a two-entry array makes three calls"
 } finally {
     $env:PATH = $savedPath
     Remove-Item Env:FAKE_GH_LOG, Env:FAKE_GH_RESPONSE -ErrorAction SilentlyContinue

@@ -38,7 +38,7 @@ Then run:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .agents/skills/github-pr-review/scripts/resolve-pr-threads.ps1 -InputJson "path/to/actions.json"
 ```
-- The keys are exactly `threadId` (required), `body` (the reply text) and `resolve` (boolean, default `true`). The whole file is checked first: an entry with any other key (e.g. `"reply"`), without `threadId`, with a quoted `resolve`, or with no `body` and `"resolve": false` fails the run before any thread is touched.
+- The keys are exactly `threadId` (required), `body` (the reply text) and `resolve` (boolean, default `true`). The whole file is checked first: an element that is not an object (`null`, a nested array), an entry with any other key (e.g. `"reply"`), without `threadId`, with a present key whose value has the wrong type (a quoted `resolve`, `"body": null`), or with no `body` and `"resolve": false` fails the run before any thread is touched. So does a file that is empty, not valid JSON, or not a top-level array. Keys are case-sensitive. A key repeated within one entry is not detected: the JSON parser keeps the last value, so write each key once.
 - Set `"resolve": false` to reply without resolving.
 - Omit `"body"` to resolve without posting a reply.
 
