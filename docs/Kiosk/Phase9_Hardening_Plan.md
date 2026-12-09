@@ -581,6 +581,17 @@ Implementation plan §9.4: standard DOSBox-X builds and legacy options run unaff
 | | MinGW64 UCRT64 | links fail on `slirp_*` in upstream's `ethernet_slirp.cpp` with msys2's current libslirp (GCC 16.2). Upstream changed this workflow on 2026-11-18 ("UCRT64: Locally build libslirp") and 2026-11-20 ("Install pkg-config"); environment drift |
 | Upstream CI, first run (branch = master) | MinGW32 lowend, UCRT64, XP workflow's lowend job | `configure.ac` without `pkg.m4`: fixed above, passing in the second run (UCRT64 then reached the slirp link) |
 
+**PR #30 review (Codex, CodeRabbit), fixed:**
+- **Rule 6:**
+  - The allowlist was read from the working tree, so an unstaged exception could authorise a staged change. The default allowlist is now read from the index, like the files it covers.
+  - Directive-looking lines inside a raw string literal (`R"(...)"`; upstream has one in `output_direct3d11.cpp`) counted as guards, so a fake guard could hide a declaration. Raw strings are now tracked across lines.
+  - A configured `diff.external` could print nothing for files that differ. The diff now runs with `--no-ext-diff --no-textconv`, and a failed diff or one with no hunks is an error.
+  - The line-ending pairing compared lines case-insensitively, so an allowlisted case-only change was reported as churn.
+- **Harness:**
+  - A relative `-Out` broke the mount and the gtest XML lookup; it is now resolved to an absolute path.
+  - Empty leftover folders were not listed.
+  - Outputs were compared case-insensitively; the comparison is now ordinal.
+
 **Not covered:**
 - The XP SDL2 binary (a kiosk build) compiles and links, but it was never started on XP. The kiosk code's Vista+ calls (`GetFinalPathNameByHandleW`, the process attribute list) are looked up with `GetProcAddress`, so they should not stop it loading.
 - Behaviour that needs a booted guest's FDC/IDE traffic is covered by the part 16 gate tests only (`KioskUpstreamGateTest.*`), not by the harness.

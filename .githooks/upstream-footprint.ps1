@@ -113,17 +113,26 @@ function Get-KioskConditionKind([string]$Expr) {
     return 'unsupported'
 }
 
-# For C-like sources: per physical line, whether it starts inside a /* */ comment and whether it
-# continues the previous line (backslash-newline). Strings and character literals are skipped.
+# For C-like sources: per physical line, whether it starts inside a /* */ comment or a raw string
+# literal (R"delim(...)delim", which spans lines), and whether it continues the previous line
+# (backslash-newline). Ordinary strings and character literals are skipped.
 function Get-CLineContext([string[]]$Lines) {
     $inBlock = $false
+    $rawEnd = $null           # ")delim\"" while inside a raw string literal
     $prevContinues = $false
     $ctx = New-Object System.Collections.Generic.List[object]
     foreach ($line in $Lines) {
         $body = $line.TrimEnd("`r", "`n")
-        $ctx.Add(@{ InComment = $inBlock; Continued = $prevContinues })
+        $ctx.Add(@{ InComment = ($inBlock -or $null -ne $rawEnd); Continued = $prevContinues })
         $inStr = [char]0
         for ($i = 0; $i -lt $body.Length; $i++) {
+            if ($null -ne $rawEnd) {
+                $end = $body.IndexOf($rawEnd, $i, [StringComparison]::Ordinal)
+                if ($end -lt 0) { break }
+                $i = $end + $rawEnd.Length - 1
+                $rawEnd = $null
+                continue
+            }
             $c = $body[$i]
             $next = if ($i + 1 -lt $body.Length) { $body[$i + 1] } else { [char]0 }
             if ($inBlock) {
@@ -137,9 +146,19 @@ function Get-CLineContext([string[]]$Lines) {
             }
             if ($c -eq '/' -and $next -eq '*') { $inBlock = $true; $i++; continue }
             if ($c -eq '/' -and $next -eq '/') { break }
+            if ($c -eq '"' -and $body.Substring(0, $i) -cmatch '(?<![A-Za-z0-9_])(u8|u|U|L)?R$') {
+                $open = $body.IndexOf('(', $i + 1)
+                $delim = if ($open -gt $i) { $body.Substring($i + 1, $open - $i - 1) } else { $null }
+                if ($null -ne $delim -and $delim.Length -le 16 -and $delim -notmatch '[\s()\\]') {
+                    $rawEnd = ')' + $delim + '"'
+                    $i = $open
+                    continue
+                }
+            }
             if ($c -eq '"' -or $c -eq "'") { $inStr = $c }
         }
-        $prevContinues = $body.EndsWith('\')
+        # Inside a raw string a trailing backslash is data, not a line splice
+        $prevContinues = ($null -eq $rawEnd) -and $body.EndsWith('\')
     }
     return $ctx
 }
@@ -252,7 +271,16 @@ function Remove-KioskCode([string[]]$Lines, [string]$Path, [string]$Style) {
 $topRes = Invoke-GitBytes @("rev-parse", "--show-toplevel")
 $top = $utf8.GetString($topRes.Bytes).Trim()
 if ($topRes.ExitCode -ne 0 -or -not $top) { Write-Output "[upstream-footprint] not inside a git repository"; exit 1 }
-if (-not $Allowlist) { $Allowlist = Join-Path $top ".githooks/upstream-footprint-allow.txt" }
+# The default allowlist is read from the index, like the files it authorises, so an unstaged
+# exception cannot let a commit through; an explicit -Allowlist is read from disk.
+$allowRepoPath = ".githooks/upstream-footprint-allow.txt"
+$allowName = if ($Allowlist) { Split-Path $Allowlist -Leaf } else { Split-Path $allowRepoPath -Leaf }
+if ($Allowlist) {
+    $allowText = if (Test-Path $Allowlist) { [IO.File]::ReadAllText($Allowlist, $latin1) } else { "" }
+} else {
+    $allowRes = Invoke-GitBytes @("cat-file", "blob", ":$allowRepoPath")
+    $allowText = if ($allowRes.ExitCode -eq 0) { $latin1.GetString($allowRes.Bytes) } else { "" }
+}
 if ((Invoke-GitBytes @("cat-file", "-e", "$Base^{commit}")).ExitCode -ne 0) {
     Write-Output "[upstream-footprint] base commit $Base is not available (fetch it, or pass -Base)"
     exit 1
@@ -261,9 +289,9 @@ if (-not $Staged -and -not $All) { $Staged = $true }
 
 $allow = @{}      # path -> list of @{ Side; Text; Used }
 $noStrip = @{}
-if (Test-Path $Allowlist) {
+if ($allowText) {
     # Latin-1 like the files, so an entry matches the file's bytes exactly
-    foreach ($raw in [IO.File]::ReadAllLines($Allowlist, $latin1)) {
+    foreach ($raw in ($allowText -split "\r?\n")) {
         if ($raw.Trim().Length -eq 0 -or $raw.TrimStart().StartsWith('#')) { continue }
         $parts = $raw.Split([char[]]@([char]9), 3)   # an explicit array: 5.1 binds (char, int) as two separators
         if ($parts.Count -eq 2 -and $parts[0] -eq 'nostrip') { $noStrip[$parts[1]] = $true; continue }
@@ -319,8 +347,13 @@ try {
         $newFile = Join-Path $tmp "new"
         [IO.File]::WriteAllBytes($baseFile, $baseBytes)
         [IO.File]::WriteAllBytes($newFile, $latin1.GetBytes(($stripped.Lines -join '')))
-        $diffRes = Invoke-GitBytes @("-c", "core.autocrlf=false", "diff", "--no-index", "--no-color", "--text", "-U0", "--", $baseFile, $newFile)
+        # No external diff driver or textconv: they could print nothing for files that differ
+        $diffRes = Invoke-GitBytes @("-c", "core.autocrlf=false", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "-U0", "--", $baseFile, $newFile)
+        if ($diffRes.ExitCode -ne 0 -and $diffRes.ExitCode -ne 1) { $problems.Add("${path}: git diff failed (exit $($diffRes.ExitCode))"); continue }
         $diffLines = $latin1.GetString($diffRes.Bytes) -split "`n"
+        if ($diffRes.ExitCode -eq 1 -and -not ($diffLines -match '^@@ ')) {
+            if (-not ($diffLines -match '^Binary files')) { $problems.Add("${path}: git diff reported a difference but printed no hunks") }
+        }
 
         $removed = New-Object System.Collections.ArrayList
         $added = New-Object System.Collections.ArrayList
@@ -340,9 +373,10 @@ try {
             }
         }
 
-        # A removed and an added line equal apart from a trailing CR: line-ending churn
+        # A removed and an added line with the same text (case included) but different endings:
+        # line-ending churn
         foreach ($a in @($added)) {
-            $twin = $removed | Where-Object { -not $_.Done -and $_.Text.TrimEnd("`r") -eq $a.Text.TrimEnd("`r") } | Select-Object -First 1
+            $twin = $removed | Where-Object { -not $_.Done -and $_.Text.TrimEnd("`r") -ceq $a.Text.TrimEnd("`r") -and $_.Text -cne $a.Text } | Select-Object -First 1
             if ($twin) {
                 $twin.Done = $true; $a.Done = $true
                 $problems.Add("${path}:$($a.Line): line ending differs from upstream: $($a.Text.TrimEnd("`r").Trim())")
@@ -381,7 +415,7 @@ foreach ($path in $allow.Keys) {
 if ($Suggest) { $suggestions | ForEach-Object { Write-Output $_ }; exit 0 }
 if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Output "[upstream-footprint] $_" }
-    Write-Output "[upstream-footprint] Upstream files may differ from $Base only inside #if defined(C_KIOSK) (Makefile.am: if C_KIOSK). Guard the change, or add it to $(Split-Path $Allowlist -Leaf) with a comment saying why."
+    Write-Output "[upstream-footprint] Upstream files may differ from $Base only inside #if defined(C_KIOSK) (Makefile.am: if C_KIOSK). Guard the change, or add it to $allowName (staged) with a comment saying why."
     exit 1
 }
 Write-Output "[upstream-footprint] OK: $($checkedPaths.Count) upstream file(s) match $Base outside C_KIOSK and the allowlist."

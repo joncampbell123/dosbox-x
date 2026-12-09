@@ -45,11 +45,15 @@ function Write-RepoFile([string]$Repo, [string]$Path, [string]$Content) {
 
 # Builds a repo whose first commit holds $Base, stages $Staged (path -> content, $null deletes),
 # writes $Allow to the allowlist and runs the checker. Returns exit code and output.
-function Invoke-Case([string]$Name, [hashtable]$Base, [hashtable]$Staged, [string]$Allow = "", [string[]]$Mode = @("-Staged")) {
+# $GitConfig: extra repo config; $Unstaged: working-tree edits left unstaged. With $Allow empty and
+# -UseRepoAllowlist (or $Unstaged set), the checker runs with its default (the repo's own) allowlist.
+function Invoke-Case([string]$Name, [hashtable]$Base, [hashtable]$Staged, [string]$Allow = "", [string[]]$Mode = @("-Staged"),
+                     [hashtable]$GitConfig = @{}, [hashtable]$Unstaged = @{}, [switch]$UseRepoAllowlist) {
     $repo = Join-Path $scratchRoot $Name
     New-Item -ItemType Directory -Path $repo | Out-Null
     Invoke-Git $repo @("init", "-q") | Out-Null
     Invoke-Git $repo @("config", "core.autocrlf", "false") | Out-Null
+    foreach ($k in $GitConfig.Keys) { Invoke-Git $repo @("config", $k, $GitConfig[$k]) | Out-Null }
     Invoke-Git $repo @("config", "user.email", "test@example.invalid") | Out-Null
     Invoke-Git $repo @("config", "user.name", "test") | Out-Null
     foreach ($k in $Base.Keys) { Write-RepoFile $repo $k $Base[$k] }
@@ -64,13 +68,18 @@ function Invoke-Case([string]$Name, [hashtable]$Base, [hashtable]$Staged, [strin
             Invoke-Git $repo @("add", $k) | Out-Null
         }
     }
-    $allowPath = Join-Path $repo "allow.txt"
-    [IO.File]::WriteAllBytes($allowPath, $utf8.GetBytes($Allow))
+    foreach ($k in $Unstaged.Keys) { Write-RepoFile $repo $k $Unstaged[$k] }
+    $allowArgs = @()
+    if (-not $UseRepoAllowlist -and $Unstaged.Count -eq 0) {
+        $allowPath = Join-Path $repo "allow.txt"
+        [IO.File]::WriteAllBytes($allowPath, $utf8.GetBytes($Allow))
+        $allowArgs = @("-Allowlist", $allowPath)
+    }
 
     $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     Push-Location $repo
     try {
-        $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $checker @Mode -Base $baseSha -Allowlist $allowPath 2>&1 | Out-String
+        $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $checker @Mode -Base $baseSha @allowArgs 2>&1 | Out-String
         $code = $LASTEXITCODE
     } finally {
         Pop-Location
@@ -212,6 +221,33 @@ try {
     $accented = "src/" + [char]0xE9 + "t" + [char]0xE9 + ".cpp"
     $r = Invoke-Case "quoted-path" @{ $accented = $upstreamC } @{ $accented = "int a;${nl}int sneaky;${nl}int b;${nl}int c;$nl" }
     Assert-True ($r.ExitCode -ne 0 -and $r.Output -match "sneaky") "a changed upstream file with a non-ASCII name is checked" $r.Output
+
+    # PR #30 review
+    $raw = "int a;${nl}const char* s = R`"(${nl}text$nl)`";${nl}int b;${nl}int c;$nl"
+    $r = Invoke-Case "raw-string" @{ "src/a.cpp" = $raw } @{
+        "src/a.cpp" = "int a;${nl}const char* s = R`"(${nl}#if defined(C_KIOSK)$nl)`"; int evil; const char* t = R`"(${nl}#endif${nl}text$nl)`";${nl}int b;${nl}int c;$nl" }
+    Assert-True ($r.ExitCode -ne 0 -and $r.Output -match "evil") "directive-like lines inside a raw string literal are not guards" $r.Output
+
+    $r = Invoke-Case "raw-string-delim" @{ "src/a.cpp" = $raw } @{
+        "src/a.cpp" = "int a;${nl}const char* s = R`"(${nl}text$nl)`";$nl#if defined(C_KIOSK)${nl}const char* k = R`"x(${nl})`" not the end$nl)x`";$nl#endif${nl}int b;${nl}int c;$nl" }
+    Assert-True ($r.ExitCode -eq 0) "a raw string with a delimiter inside a kiosk block is stripped with it" $r.Output
+
+    $r = Invoke-Case "case-change" @{ "src/a.cpp" = $upstreamC } @{ "src/a.cpp" = "int a;${nl}int B;${nl}int c;$nl" } (
+        "src/a.cpp`t-`tint b;$nl" + "src/a.cpp`t+`tint B;$nl")
+    Assert-True ($r.ExitCode -eq 0) "an allowlisted case-only change is not taken for line-ending churn" $r.Output
+
+    $r = Invoke-Case "ext-diff" @{ "src/a.cpp" = $upstreamC } @{ "src/a.cpp" = "int a;${nl}int sneaky;${nl}int b;${nl}int c;$nl" } "" @("-Staged") @{ "diff.external" = "true" }
+    Assert-True ($r.ExitCode -ne 0 -and $r.Output -match "sneaky") "a configured external diff driver does not hide a change" $r.Output
+
+    # The allowlist is not an upstream file (not in the base commit): staged empty, edited but unstaged
+    $r = Invoke-Case "index-allowlist" @{ "src/a.cpp" = $upstreamC } @{
+        "src/a.cpp" = "int a;${nl}int extra;${nl}int b;${nl}int c;$nl"; ".githooks/upstream-footprint-allow.txt" = "# empty$nl" } "" @("-Staged") @{} @{
+        ".githooks/upstream-footprint-allow.txt" = "src/a.cpp`t+`tint extra;$nl" }
+    Assert-True ($r.ExitCode -ne 0 -and $r.Output -match "extra") "an unstaged allowlist edit does not authorise a staged change" $r.Output
+
+    $r = Invoke-Case "index-allowlist-staged" @{ "src/a.cpp" = $upstreamC } @{
+        "src/a.cpp" = "int a;${nl}int extra;${nl}int b;${nl}int c;$nl"; ".githooks/upstream-footprint-allow.txt" = "src/a.cpp`t+`tint extra;$nl" } "" @("-Staged") @{} @{} -UseRepoAllowlist
+    Assert-True ($r.ExitCode -eq 0) "a staged allowlist edit authorises the staged change" $r.Output
 
     $r = Invoke-Case "deleted" @{ "src/a.cpp" = $upstreamC; "src/b.cpp" = $upstreamC } @{ "src/b.cpp" = $null }
     Assert-True ($r.ExitCode -ne 0 -and $r.Output -match "src/b\.cpp" -and $r.Output -match "deleted") "deleting an upstream file fails" $r.Output

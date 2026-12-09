@@ -27,6 +27,8 @@ $BaseExe = (Resolve-Path $BaseExe).Path
 $HeadExe = (Resolve-Path $HeadExe).Path
 if (-not $Out) { $Out = Join-Path ([IO.Path]::GetTempPath()) ("upstream-regression-" + (Get-Date -Format "yyyyMMdd-HHmmss")) }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
+# Absolute: dosbox-x runs in other folders (the exe's, each scenario's) and is handed these paths
+$Out = (Resolve-Path $Out).Path
 $script:differences = New-Object System.Collections.Generic.List[string]
 
 function Format-Arg([string]$a) {
@@ -173,12 +175,14 @@ function Get-NormalisedText([string]$Path, [string]$Work) {
     return [IO.File]::ReadAllText($Path, [Text.Encoding]::GetEncoding(28591)).Replace($Work, "<WORK>")
 }
 
-# Files a run left in its profile and work folders (not its OUT folder), relative to each
+# Files and folders (empty ones too) a run left in its profile and work folders, outside its OUT
+# folder, relative to each
 function Get-LeftoverFiles($Scenario) {
     $list = @()
+    $outDir = Join-Path $Scenario.Work "OUT"
     foreach ($root in @($Scenario.Profile, $Scenario.Work)) {
-        $list += @(Get-ChildItem $root -Recurse -Force -File -ErrorAction SilentlyContinue |
-                   Where-Object { $_.FullName -notlike (Join-Path $Scenario.Work "OUT") + "\*" } |
+        $list += @(Get-ChildItem $root -Recurse -Force -ErrorAction SilentlyContinue |
+                   Where-Object { $_.FullName -ne $outDir -and $_.FullName -notlike "$outDir\*" } |
                    ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\') })
     }
     return $list
@@ -199,8 +203,8 @@ foreach ($name in $scenarios.Keys) {
         $bf = Join-Path $bOut $f; $hf = Join-Path $hOut $f
         if (-not (Test-Path $bf) -or -not (Test-Path $hf)) { Add-Difference "${name}: OUT\$f only in $(if (Test-Path $bf) { 'base' } else { 'head' })"; continue }
         $bt = Get-NormalisedText $bf $b.Work; $ht = Get-NormalisedText $hf $h.Work
-        if ($bt -ne $ht) {
-            $diff = Compare-Object ($bt -split "`n") ($ht -split "`n") | ForEach-Object { "      $(if ($_.SideIndicator -eq '<=') { 'base' } else { 'head' }): $($_.InputObject)" }
+        if (-not [string]::Equals($bt, $ht, [StringComparison]::Ordinal)) {
+            $diff = Compare-Object ($bt -split "`n") ($ht -split "`n") -CaseSensitive | ForEach-Object { "      $(if ($_.SideIndicator -eq '<=') { 'base' } else { 'head' }): $($_.InputObject)" }
             Add-Difference ("${name}: OUT\$f differs`n" + ($diff -join "`n"))
         } else {
             Write-Host "  same  ${name}: OUT\$f"
