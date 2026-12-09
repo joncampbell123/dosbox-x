@@ -34,8 +34,8 @@ in `src/hardware/emu10k1.cpp`.
    ENVVOL/ATKHLDV/DCYSUSV/...), the filter, loops and loop / half loop interrupts (CLIE/CLIP,
    HLIE/HLIP, SOLE), the FX send amounts and routing to the DSP's FX buses. Wave playback in
    Windows (CTMM16.DRV) needs this and stage 2.
-4. **Recording**: ADC (ADCBA/ADCBS/ADCCR), mic and FX capture buffers with the half/full
-   interrupts; silence or the configured recording source.
+4. **Recording** (done, see below): ADC (ADCBA/ADCBS/ADCCR), mic and FX capture buffers with
+   the half/full interrupts; the [sblive] recording source.
 5. **Wavetable** (works, see below): MIDI on the voice engine with SoundFonts (CTWT16.DRV, SFMAN).
 6. **Save states.**
 7. **Game port function** (PCI function 1, 1102h:7002h, CTMISC.INF): the PCI bus emulation
@@ -117,6 +117,20 @@ in `src/hardware/emu10k1.cpp`.
   73 and drums). Against FluidSynth with the same SoundFont: right pitches, envelopes and levels
   close, spectral centroid within 10-15% except the violin (the driver leaves out the preset's
   filter offset, it seems).
+- **Stage 4.** The AC'97 codec input (the [sblive] "recording source": silence, hiss, a 1 kHz
+  tone, or the Windows microphone) goes to DSP inputs 10h/11h after the codec's record gain (1Ch).
+  Creative's microcode copies it to the ADC capture outputs 2Ah/2Bh (and mixes it into the
+  outputs for monitoring). The ADC buffer (ADCBA, size code ADCBS, index ADCIDX) records 2Ah/2Bh
+  at the ADCCR rate (bits 2-0: 48, 44.1, 32, 24, 22.05, 16, 11.025, 8 kHz), left and/or right
+  (bits 3, 4), 16 bit, through a lowpass and linear interpolation from 48 kHz; the mic buffer
+  (MICBA/MICBS/MICIDX) records output 2Ch at 8 kHz; the FX buffer (FXBA/FXBS/FXIDX) records the
+  outputs FXWC selects, 16 bit at 48 kHz. Half full and full set IPR bits (INTE gates them).
+  Writing a size code restarts the buffer. Creative's Wave In records through the ADC buffer at
+  all rates (it writes ADCCR 1Ch for 22.05 kHz stereo, 0Fh for 8 kHz mono, 19h for 44.1 kHz
+  stereo, 0Eh for 11.025 kHz mono); with the 1 kHz tone the recordings are clean (THD+N 0.06% at
+  16 bit stereo), at the right rate and about -11 dBFS. When the driver starts, its microcode
+  passes the input to the outputs at full level for about 100 ms before the mixer settings are
+  in: with the tone as the source, a short loud burst. Mic and FX capture are not tested.
 
 ## Open questions
 
