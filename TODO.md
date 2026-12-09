@@ -693,6 +693,27 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - Windows 98 and 98 SE (~/emu/win98, both CDs' CAB INF files checked) have
   no driver for the card: install the Windows 95 driver there too.
 
+# Sound Blaster Live! (EMU10K1) emulation
+
+- [ ] Emulate the Creative Sound Blaster Live! (EMU10K1, PCI 1102h:0002h, with
+  its joystick/game port function 1102h:7002h): the DSP (FX8010) microcode,
+  the 64-voice wavetable engine, AC'97 codec, MPU-401 UART, and the SB16
+  legacy emulation that Creative's DOS drivers provide in Windows DOS boxes
+  and real DOS (installed from AUDIO/ENGLISH/DOSDRV, packed in DATA1.CAB).
+- Driver to test with: the SB Live! CD at ~/emu/win98/sblive.iso (Windows 98
+  drivers in AUDIO/ENGLISH/WIN9XDRV, WDM drivers in WDMDRV, DOS drivers in
+  DOSDRV; the main installer is AUDIO/ENGLISH/SETUP/SETUP.EXE). Without the
+  card the installer has nothing to install the driver for, and Creative's
+  mixer/launcher programs may fail to start.
+- Notes from installing it in ~/emu/win98 without the card (2026-12-08):
+  DirectX 7.0 setup on the CD (DIRECTX/DXSETUP.EXE) spends about a minute
+  (master) or about 6 minutes (main-ai, IDE timing emulation: scattered
+  reads seek-bound at about 200 KB/s) in "Searching for updated DirectX
+  Runtime Components", with the GUI blocked (mouse moves beep). The user saw
+  a fault at "Installing Creative News" (the audio setup's InstallShield
+  script, which also runs NEWS/ENGLISH/AXDIST.EXE; AXDIST.EXE alone installs
+  fine); fault details not yet known.
+
 # Gravis Ultrasound SBOS
 
 - Shared IRQ: the emulator's autoexec sets ULTRASND=base,dma,dma,irq,irq,
