@@ -10,6 +10,7 @@ This document outlines workspace-specific rules, toolchain requirements, and sta
 - **Development & Verification Host**: Windows (Visual Studio 2022 Community v18, PlatformToolset `v145`, Windows SDK `10.0.26100.0`).
 - **Core Toggles**: `C_KIOSK` (C++ preprocessor) and `--enable-kiosk` (Autotools). Requires SDL2.
 - **Canonical Roadmap**: [`docs/Kiosk/DOSBox-X_Kiosk_Implementation_Plan.md`](docs/Kiosk/DOSBox-X_Kiosk_Implementation_Plan.md) is the authoritative phase schedule.
+- **Decisions**: before changing the FAT layer, the core/services/UI layering or job worker, the appliance's GL stack or its privilege model, read the matching record in [`docs/Kiosk/adr/`](docs/Kiosk/adr/README.md).
 
 ---
 
