@@ -4586,8 +4586,8 @@ void DOSBOX_SetupConfigSections(void) {
         const char* sblivetypes[] = { "none", "sblive", nullptr };
         Pstring->Set_values(sblivetypes);
     }
-    Pstring->Set_help("Creative Sound Blaster Live! PCI sound card (EMU10K1, needs the PCI bus). Work in progress: wave playback\n"
-                      "and SoundFont MIDI through Creative's Windows 9x driver work (voice engine, FX8010 DSP); recording,\n"
+    Pstring->Set_help("Creative Sound Blaster Live! PCI sound card (EMU10K1, needs the PCI bus). Work in progress: wave playback,\n"
+                      "SoundFont MIDI and recording through Creative's Windows 9x driver work (voice engine, FX8010 DSP);\n"
                       "the DOS Sound Blaster emulation and save states are not done yet. Applies at the next power-on.\n"
                       "  none: no SB Live!.\n"
                       "  sblive: SB Live! (PCI 1102h:0002h, subsystem 1102h:8061h, CT4760).");
@@ -4599,6 +4599,10 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->Set_values(sbliveirqs);
     }
     Pint->Set_help("IRQ the card's PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->Set_help("Audio source for the card's AC'97 codec input when the guest records (Wave In) or monitors it.\n"
+                      "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
 
     secprop = control->AddSection_prop("imfc", &Null_Init, Property::Changeable::WhenIdle);
     Pbool = secprop->Add_bool("imfc", Property::Changeable::WhenIdle, false);

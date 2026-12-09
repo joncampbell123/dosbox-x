@@ -56,6 +56,9 @@
 #include <algorithm>
 
 #include "dosbox.h"
+#if defined(_MSC_VER) || defined(__MINGW64__)
+#include "mic_input_win32.h"
+#endif
 #include "inout.h"
 #include "pic.h"
 #include "setup.h"
@@ -97,6 +100,19 @@ enum {
 	IPR_FXDSP		= 0x00800000u,
 	INTE_FXDSPENABLE	= 0x00001000u,
 
+	IPR_MICBUFFULL		= 0x00020000u,
+	IPR_MICBUFHALFFULL	= 0x00010000u,
+	IPR_ADCBUFFULL		= 0x00008000u,
+	IPR_ADCBUFHALFFULL	= 0x00004000u,
+	IPR_EFXBUFFULL		= 0x00002000u,
+	IPR_EFXBUFHALFFULL	= 0x00001000u,
+	INTE_MICBUFENABLE	= 0x00000080u,
+	INTE_ADCBUFENABLE	= 0x00000040u,
+	INTE_EFXBUFENABLE	= 0x00000020u,
+
+	ADCCR_RCHANENABLE	= 0x00000010u,
+	ADCCR_LCHANENABLE	= 0x00000008u,
+
 	HCFG_LEGACYINT		= 0x00200000u,
 	HCFG_AUDIOENABLE	= 0x00000001u
 };
@@ -106,7 +122,20 @@ enum {
 	REG_CLIEL	= 0x58, REG_CLIEH = 0x59, REG_CLIPL = 0x5A, REG_CLIPH = 0x5B,
 	REG_HLIEL	= 0x66, REG_HLIEH = 0x67, REG_HLIPL = 0x68, REG_HLIPH = 0x69,
 	REG_TCB		= 0x41, REG_TCBS = 0x44, REG_DBG = 0x52, REG_PTB = 0x40,
-	REG_SOLEL	= 0x5C, REG_SOLEH = 0x5D
+	REG_SOLEL	= 0x5C, REG_SOLEH = 0x5D,
+	REG_ADCCR	= 0x42, REG_FXWC = 0x43, REG_MICBA = 0x45, REG_ADCBA = 0x46, REG_FXBA = 0x47,
+	REG_MICBS	= 0x49, REG_ADCBS = 0x4A, REG_FXBS = 0x4B,
+	REG_MICIDX	= 0x63, REG_ADCIDX = 0x64, REG_FXIDX = 0x65
+};
+
+/* the capture buffers (ADC, microphone, FX): base, size code (1-31, 0 stops), index */
+struct EMU10K1_Capture {
+	uint32_t	idx = 0;		/* byte index of the next write */
+	uint32_t	phase = 0;		/* sample rate conversion: accumulates the rate per 48 kHz frame */
+	uint32_t	rate = 0;		/* the rate the filter is set up for */
+	double		b[3] = { 1.0, 0.0, 0.0 }, a[2] = { 0.0, 0.0 };	/* anti alias lowpass, two of these */
+	double		z[2][2][2] = {};	/* [channel][section][state] */
+	double		prev[2] = { 0.0, 0.0 };	/* the previous filtered frame, for interpolation */
 };
 
 /* per channel registers */
@@ -193,6 +222,13 @@ public:
 
 	uint32_t	chreg[64][0x40] = {};	/* per channel registers 00h-3Fh */
 	EMU10K1_VoiceState vs[64];
+	EMU10K1_Capture	cap_adc,cap_mic,cap_fx;
+
+	/* what the AC'97 codec's input records ([sblive] recording source) */
+	enum { REC_SILENCE = 0, REC_HISS, REC_1KHZ_TONE, REC_MICROPHONE };
+	unsigned int	rec_source = REC_SILENCE;
+	unsigned int	rec_tone = 0;		/* 1 kHz tone phase, in 48 kHz frames */
+	uint32_t	rec_hiss = 1;
 	uint32_t	glob[0x40] = {};	/* global registers 40h-7Fh */
 	uint32_t	dsp[0x700] = {};	/* 100h-7FFh: GPRs, tank data and addresses, microcode */
 
@@ -260,6 +296,8 @@ public:
 	int32_t voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int side);
 	void voices_run(void);
 	void voice_control(unsigned int v);
+	void capture_run(void);
+	bool capture_write(EMU10K1_Capture &c,unsigned int bareg,unsigned int bsreg,uint16_t v,uint32_t ihalf,uint32_t ifull);
 	void envelope_trigger(unsigned int v);
 };
 
@@ -312,6 +350,7 @@ void EMU10K1::reset(void) {
 	timer = 0;
 	memset(chreg,0,sizeof(chreg));
 	for (unsigned int v=0;v < 64;v++) vs[v] = EMU10K1_VoiceState();
+	cap_adc = cap_mic = cap_fx = EMU10K1_Capture();
 	memset(glob,0,sizeof(glob));
 	memset(dsp,0,sizeof(dsp));
 	for (unsigned int i=0;i < 512;i++) code[i] = EMU10K1_DSPInstr();
@@ -352,7 +391,11 @@ uint32_t EMU10K1::read_ipr(void) const {
 
 void EMU10K1::update_irq(void) {
 	const uint32_t p = read_ipr();
-	uint32_t mask = IPR_CHANNELLOOP | 0xFFFFFC00u; /* the others are not emulated; let them through */
+	uint32_t mask = IPR_CHANNELLOOP;
+	if (inte & INTE_FXDSPENABLE) mask |= IPR_FXDSP;
+	if (inte & INTE_ADCBUFENABLE) mask |= IPR_ADCBUFFULL | IPR_ADCBUFHALFFULL;
+	if (inte & INTE_MICBUFENABLE) mask |= IPR_MICBUFFULL | IPR_MICBUFHALFFULL;
+	if (inte & INTE_EFXBUFENABLE) mask |= IPR_EFXBUFFULL | IPR_EFXBUFHALFFULL;
 	if (inte & INTE_INTERVALTIMERENB) mask |= IPR_INTERVALTIMER;
 	if (inte & INTE_MIDITXENABLE) mask |= IPR_MIDITRANSBUFEMPTY;
 	if (inte & INTE_MIDIRXENABLE) mask |= IPR_MIDIRECVBUFEMPTY;
@@ -449,6 +492,9 @@ void EMU10K1::uart_command(uint8_t cmd) {
 
 uint32_t EMU10K1::ptr_read(unsigned int reg,unsigned int chn) {
 	if (reg < 0x40) return chreg[chn][reg];
+	if (reg == REG_ADCIDX) return cap_adc.idx;
+	if (reg == REG_MICIDX) return cap_mic.idx;
+	if (reg == REG_FXIDX) return cap_fx.idx;
 	if (reg < 0x80) return glob[reg - 0x40];
 	if (reg >= 0x100 && reg < 0x800) return dsp[reg - 0x100];
 	return 0;
@@ -480,6 +526,15 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 		switch (reg) {
 			case REG_CLIPL: case REG_CLIPH: case REG_HLIPL: case REG_HLIPH:
 				glob[reg - 0x40] &= ~v;	/* write 1 to clear */
+				break;
+			case REG_ADCBS: case REG_MICBS: case REG_FXBS: {	/* a new size (0 stops) restarts at the start */
+				EMU10K1_Capture &c = (reg == REG_ADCBS) ? cap_adc : ((reg == REG_MICBS) ? cap_mic : cap_fx);
+				glob[reg - 0x40] = v;
+				c.idx = 0;
+				c.rate = 0;	/* restarts the rate converter */
+				break; }
+			case REG_ADCCR:
+				glob[reg - 0x40] = v;
 				break;
 			case REG_DBG:
 				glob[reg - 0x40] = v;	/* the driver reads ZC back */
@@ -723,15 +778,144 @@ int32_t EMU10K1::out_gain(unsigned int side) const {
 	return (int32_t)(4096.0 * pow(10.0,db / 20.0));
 }
 
+/* capture buffer sizes in bytes for the size codes 1-31 (ADCBS, MICBS, FXBS) */
+static const uint32_t emu_capture_size[31] = {
+	384, 448, 512, 640, 384*2, 448*2, 512*2, 640*2, 384*4, 448*4, 512*4, 640*4, 384*8, 448*8, 512*8, 640*8,
+	384*16, 448*16, 512*16, 640*16, 384*32, 448*32, 512*32, 640*32, 384*64, 448*64, 512*64, 640*64,
+	384*128, 448*128, 512*128
+};
+/* ADC sample rates, ADCCR bits 2-0 */
+static const uint32_t emu_adc_rate[8] = { 48000, 44100, 32000, 24000, 22050, 16000, 11025, 8000 };
+
+static int16_t emu_cap16(double x) {
+	if (x > 32767.0) return 32767;
+	if (x < -32768.0) return -32768;
+	return (int16_t)x;
+}
+
+/* sample rate conversion from 48 kHz for a capture path: a 4th order lowpass at 45% of the
+ * rate (two biquads with Q 0.71, a little softer at the corner than Butterworth's 0.54 and 1.31),
+ * then linear interpolation between frames. Returns the number of output samples (0 or 1) in out[]. */
+static unsigned int emu_capture_src(EMU10K1_Capture &c,uint32_t rate,const double in[2],double out[2]) {
+	if (rate >= 48000u) { out[0] = in[0]; out[1] = in[1]; return 1; }
+	if (c.rate != rate) {
+		const double w = 2.0 * M_PI * (0.45 * (double)rate) / 48000.0, al = sin(w) / (2.0 * 0.7071), cw = cos(w), a0 = 1.0 + al;
+		c.b[0] = c.b[2] = (1.0 - cw) / 2.0 / a0; c.b[1] = (1.0 - cw) / a0;
+		c.a[0] = -2.0 * cw / a0; c.a[1] = (1.0 - al) / a0;
+		memset(c.z,0,sizeof(c.z)); c.prev[0] = c.prev[1] = 0.0; c.phase = 0; c.rate = rate;
+	}
+	double y[2];
+	for (unsigned int ch=0;ch < 2;ch++) {
+		double x = in[ch];
+		for (unsigned int k=0;k < 2;k++) {
+			double *z = c.z[ch][k];
+			const double o = c.b[0] * x + z[0];
+			z[0] = c.b[1] * x - c.a[0] * o + z[1];
+			z[1] = c.b[2] * x - c.a[1] * o;
+			x = o;
+		}
+		y[ch] = x;
+	}
+	/* an output sample falls between the previous frame and this one at fraction t */
+	unsigned int n = 0;
+	c.phase += rate;
+	if (c.phase >= 48000u) {
+		c.phase -= 48000u;
+		/* the phase crossed 48000 at (48000 - old phase) / rate of the way from prev to this frame */
+		const double u = 1.0 - (double)c.phase / (double)rate;
+		out[0] = c.prev[0] + (y[0] - c.prev[0]) * u;
+		out[1] = c.prev[1] + (y[1] - c.prev[1]) * u;
+		n = 1;
+	}
+	c.prev[0] = y[0]; c.prev[1] = y[1];
+	return n;
+}
+
+/* writes a 16 bit sample to a capture buffer in guest memory (bus master), setting the half full and
+ * full interrupt bits as the index passes the middle and the end, where it wraps. False if stopped. */
+bool EMU10K1::capture_write(EMU10K1_Capture &c,unsigned int bareg,unsigned int bsreg,uint16_t v,uint32_t ihalf,uint32_t ifull) {
+	const uint32_t code = glob[bsreg - 0x40] & 0x1Fu;
+	if (code == 0) return false;
+	const uint32_t size = emu_capture_size[code - 1u];
+	phys_writew((PhysPt)((glob[bareg - 0x40] & 0xFFFFF000u) + c.idx),v);
+	c.idx += 2;
+	if (c.idx == size / 2u) { ipr |= ihalf; update_irq(); }
+	if (c.idx >= size) { c.idx = 0; ipr |= ifull; update_irq(); }
+	return true;
+}
+
+/* the capture paths, once per 48 kHz frame after the DSP: the ADC buffer records the DSP's ADC
+ * capture outputs (2Ah left, 2Bh right) at the ADCCR rate (the frames in between averaged), 16 bit,
+ * the channels ADCCR enables; the microphone buffer records output 2Ch at 8 kHz, mono; the FX buffer
+ * records the outputs FXWC selects (bit n = output 20h+n) at 48 kHz, 16 bit, interleaved. The DSP's
+ * inputs from the AC'97 codec carry the [sblive] recording source (see render). */
+void EMU10K1::capture_run(void) {
+	const uint32_t adccr = glob[REG_ADCCR - 0x40];
+	if ((glob[REG_ADCBS - 0x40] & 0x1Fu) && (adccr & (ADCCR_LCHANENABLE | ADCCR_RCHANENABLE))) {
+		EMU10K1_Capture &c = cap_adc;
+		const double in[2] = { (double)(int32_t)io[0x2A] / 65536.0, (double)(int32_t)io[0x2B] / 65536.0 };
+		double o[2];
+		if (emu_capture_src(c,emu_adc_rate[adccr & 7u],in,o)) {
+			if (adccr & ADCCR_LCHANENABLE) capture_write(c,REG_ADCBA,REG_ADCBS,(uint16_t)emu_cap16(o[0]),IPR_ADCBUFHALFFULL,IPR_ADCBUFFULL);
+			if (adccr & ADCCR_RCHANENABLE) capture_write(c,REG_ADCBA,REG_ADCBS,(uint16_t)emu_cap16(o[1]),IPR_ADCBUFHALFFULL,IPR_ADCBUFFULL);
+		}
+	}
+	if (glob[REG_MICBS - 0x40] & 0x1Fu) {
+		EMU10K1_Capture &c = cap_mic;
+		const double in[2] = { (double)(int32_t)io[0x2C] / 65536.0, 0.0 };
+		double o[2];
+		if (emu_capture_src(c,8000u,in,o))
+			capture_write(c,REG_MICBA,REG_MICBS,(uint16_t)emu_cap16(o[0]),IPR_MICBUFHALFFULL,IPR_MICBUFFULL);
+	}
+	const uint32_t fxwc = glob[REG_FXWC - 0x40];
+	if ((glob[REG_FXBS - 0x40] & 0x1Fu) && fxwc != 0) {
+		for (unsigned int b=0;b < 32;b++) {
+			if (fxwc & (1u << b)) capture_write(cap_fx,REG_FXBA,REG_FXBS,(uint16_t)((int32_t)io[0x20u + b] >> 16),IPR_EFXBUFHALFFULL,IPR_EFXBUFFULL);
+		}
+	}
+}
+
 /* len sample frames at 48 kHz: the DSP runs once per frame, the AC'97 front outputs go to the mixer */
 void EMU10K1::render(Bitu len) {
 	int16_t *out = (int16_t*)MixTemp;
 	if (len > MIXER_BUFSIZE / 4u) len = MIXER_BUFSIZE / 4u;
 	const bool on = (hcfg & HCFG_AUDIOENABLE) != 0;
 	const int32_t gl = out_gain(0), gr = out_gain(1);
+	/* the codec input to the DSP (inputs 10h left, 11h right), after the AC'97 record gain (1Ch: bit 15
+	 * mute, bits 11-8 left and 3-0 right, 1.5 dB steps); Creative's microcode records it (ADC capture
+	 * outputs) and mixes it into the outputs for monitoring */
+	const uint16_t rg = ac97[0x1C / 2];
+	const double rgl = (rg & 0x8000u) ? 0.0 : pow(10.0,(double)((rg >> 8u) & 0xFu) * 1.5 / 20.0);
+	const double rgr = (rg & 0x8000u) ? 0.0 : pow(10.0,(double)(rg & 0xFu) * 1.5 / 20.0);
+#if defined(_MSC_VER) || defined(__MINGW64__)
+	static int16_t micbuf[MIXER_BUFSIZE / 2];
+	const bool mic = (rec_source == REC_MICROPHONE) && MIC_IsAvailable();
+	if (mic) MIC_GenerateInput((uint8_t*)micbuf,len * 4u,48000,true,true);
+#endif
 	for (Bitu i=0;i < len;i++) {
+		double inl = 0.0, inr = 0.0;
+		switch (rec_source) {
+			case REC_HISS:
+				rec_hiss = rec_hiss * 1103515245u + 12345u;
+				inl = inr = (double)((int)((rec_hiss >> 16) & 0x3FFu) - 512) / 32768.0;
+				break;
+			case REC_1KHZ_TONE:
+				inl = inr = 0.5 * sin(2.0 * M_PI * (double)rec_tone / 48.0);
+				if (++rec_tone >= 48u) rec_tone = 0;
+				break;
+#if defined(_MSC_VER) || defined(__MINGW64__)
+			case REC_MICROPHONE:
+				if (mic) { inl = (double)micbuf[i*2u] / 32768.0; inr = (double)micbuf[i*2u+1u] / 32768.0; }
+				break;
+#endif
+			default:
+				break;
+		}
+		io[0x10] = (uint32_t)(int32_t)std::max(-2147483648.0,std::min(2147483647.0,inl * rgl * 2147483648.0));
+		io[0x11] = (uint32_t)(int32_t)std::max(-2147483648.0,std::min(2147483647.0,inr * rgr * 2147483648.0));
 		voices_run();
 		dsp_run();
+		capture_run();
 		int32_t l = 0, r = 0;
 		if (on) {
 			l = (int32_t)(((int64_t)(int32_t)io[0x20] * gl) >> 28);
@@ -1183,6 +1367,12 @@ static void EMU10K1_OnPowerOn(Section *sec) {
 		return;
 	}
 	emu10k1 = new EMU10K1(iobase,irq);
+	{
+		const std::string s = section->Get_string("recording source");
+		if (s == "hiss") emu10k1->rec_source = EMU10K1::REC_HISS;
+		else if (s == "1khz tone") emu10k1->rec_source = EMU10K1::REC_1KHZ_TONE;
+		else if (s == "microphone") emu10k1->rec_source = EMU10K1::REC_MICROPHONE;
+	}
 	LOG_MSG("SB Live!: EMU10K1 at I/O %04Xh IRQ %u",iobase,irq);
 }
 

@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Sound Blaster Live!: recording. The ADC, microphone and FX capture
+    buffers with their interrupts, the ADC at its eight sample rates, and a
+    new [sblive] "recording source" option (silence, hiss, 1khz tone,
+    microphone) for the AC'97 input. Wave In through Creative's Windows 98
+    driver records.
   - [AI] Sound Blaster Live!: the voice engine's envelope engine (volume and
     modulation envelopes, both LFOs, pitch from the initial pitch) and the
     resonant lowpass filter. SoundFont MIDI through Creative's Windows 98
