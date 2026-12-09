@@ -53,6 +53,7 @@
 #include <string.h>
 #include <math.h>
 #include <string>
+#include <algorithm>
 
 #include "dosbox.h"
 #include "inout.h"
@@ -111,7 +112,9 @@ enum {
 /* per channel registers */
 enum {
 	VR_CPF = 0x00, VR_PTRX = 0x01, VR_CVCF = 0x02, VR_VTFT = 0x03, VR_PSST = 0x06, VR_DSL = 0x07,
-	VR_CCCA = 0x08, VR_FXRT = 0x0B, VR_DCYSUSV = 0x12, VR_IP = 0x18, VR_IFATN = 0x19
+	VR_CCCA = 0x08, VR_FXRT = 0x0B, VR_ENVVOL = 0x10, VR_ATKHLDV = 0x11, VR_DCYSUSV = 0x12,
+	VR_LFOVAL1 = 0x13, VR_ENVVAL = 0x14, VR_ATKHLDM = 0x15, VR_DCYSUSM = 0x16, VR_LFOVAL2 = 0x17,
+	VR_IP = 0x18, VR_IFATN = 0x19, VR_PEFE = 0x1A, VR_FMMOD = 0x1B, VR_TREMFRQ = 0x1C, VR_FM2FRQ2 = 0x1D
 };
 
 enum {
@@ -120,6 +123,7 @@ enum {
 	CPF_FRAC		= 0x00003FFFu,
 	CCCA_8BITSELECT		= 0x01000000u,
 	DCYSUSV_CHANNELENABLE	= 0x00000080u,
+	DCYSUS_PHASE1		= 0x00008000u,	/* release phase */
 	HCFG_EXPANDED_MEM	= 0x00040000u
 };
 
@@ -159,6 +163,24 @@ struct EMU10K1_DSPInstr {
 	uint16_t	r = 0x40, a = 0x40, x = 0x40, y = 0x40;
 };
 
+/* the state of a voice's modulation engine (envelopes, LFOs, filter), not visible in registers */
+enum { ENV_OFF = 0, ENV_DELAY, ENV_ATTACK, ENV_HOLD, ENV_DECAY, ENV_RELEASE };
+struct EMU10K1_VoiceState {
+	uint8_t		vph = ENV_OFF, mph = ENV_OFF;	/* volume and modulation envelope phases */
+	uint32_t	vcnt = 0, mcnt = 0;		/* ticks left of the delay or hold */
+	double		vamp = 0.0;			/* volume envelope, attack: linear 0-1 */
+	double		vatt = 0.0;			/* volume envelope after the attack: attenuation in dB */
+	double		mval = 0.0;			/* modulation envelope 0-1 */
+	uint32_t	l1cnt = 0, l2cnt = 0;		/* LFO delays left, in ticks */
+	double		l1ph = 0.0, l2ph = 0.0;		/* LFO phases, in cycles */
+	unsigned int	tick = 0;			/* sample within the 32 sample control period */
+	double		g0 = 0.0, g1 = 0.0;		/* gain at the start and the end of the period */
+	uint32_t	pitch = 0;
+	bool		filter = false;			/* the lowpass filter is in (cutoff below FFh) */
+	double		b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0;
+	unsigned int	fkey = ~0u;			/* cutoff and Q the coefficients are for */
+};
+
 class EMU10K1 {
 public:
 	uint32_t	ptr = 0;
@@ -170,6 +192,7 @@ public:
 	uint16_t	ac97[64] = {};
 
 	uint32_t	chreg[64][0x40] = {};	/* per channel registers 00h-3Fh */
+	EMU10K1_VoiceState vs[64];
 	uint32_t	glob[0x40] = {};	/* global registers 40h-7Fh */
 	uint32_t	dsp[0x700] = {};	/* 100h-7FFh: GPRs, tank data and addresses, microcode */
 
@@ -236,6 +259,8 @@ public:
 
 	int32_t voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int side);
 	void voices_run(void);
+	void voice_control(unsigned int v);
+	void envelope_trigger(unsigned int v);
 };
 
 static EMU10K1 *emu10k1 = NULL;
@@ -286,6 +311,7 @@ void EMU10K1::reset(void) {
 	ipr = IPR_MIDITRANSBUFEMPTY;
 	timer = 0;
 	memset(chreg,0,sizeof(chreg));
+	for (unsigned int v=0;v < 64;v++) vs[v] = EMU10K1_VoiceState();
 	memset(glob,0,sizeof(glob));
 	memset(dsp,0,sizeof(dsp));
 	for (unsigned int i=0;i < 512;i++) code[i] = EMU10K1_DSPInstr();
@@ -430,7 +456,25 @@ uint32_t EMU10K1::ptr_read(unsigned int reg,unsigned int chn) {
 
 void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 	if (reg < 0x40) {
+		const uint32_t old = chreg[chn][reg];
 		chreg[chn][reg] = v;
+		if (reg == VR_DCYSUSV) {
+			EMU10K1_VoiceState &e = vs[chn];
+			if (!(v & DCYSUSV_CHANNELENABLE)) {
+				e.vph = e.mph = ENV_OFF;
+			}
+			else if (v & DCYSUS_PHASE1) {
+				if (e.vph == ENV_OFF) e.vatt = 96.0;
+				else if (e.vph <= ENV_HOLD) e.vatt = (e.vamp > 0.0) ? -20.0 * log10(e.vamp) : 96.0;
+				e.vph = ENV_RELEASE;
+			}
+			else if (!(old & DCYSUSV_CHANNELENABLE) || (old & DCYSUS_PHASE1) || e.vph == ENV_OFF) {
+				envelope_trigger(chn);
+			}
+		}
+		else if (reg == VR_DCYSUSM && (v & DCYSUS_PHASE1) && vs[chn].mph != ENV_OFF) {
+			vs[chn].mph = ENV_RELEASE;
+		}
 	}
 	else if (reg < 0x80) {
 		switch (reg) {
@@ -712,13 +756,10 @@ void EMU10K1::render(Bitu len) {
  * Passing the loop end (DSL bits 23-0) returns to the loop start (PSST bits 23-0) and sets the
  * channel's loop interrupt pending bit (CLIPL/CLIPH) and, half way, the half loop bit (HLIPL/HLIPH);
  * with stop on loop (SOLEL/SOLEH) the channel sets CPF_STOP instead of looping.
- * The sample is scaled by the volume target (VTFT bits 31-16, taken at once), or when the envelope
- * engine is on (DCYSUSV bit 7) by what it would set (see below). It goes to four FX buses (FXRT bits 19-16, 23-20, 27-24, 31-28 for sends A-D) at the send
- * amounts (PTRX bits 15-8 A, 7-0 B, PSST bits 31-24 C, DSL bits 31-24 D, linear, FFh full). Not
- * emulated: the cache and its registers, the interpolation ROMs, the filter, the envelopes and LFOs,
- * the pitch and volume ramps. With the envelope engine on (DCYSUSV bit 7), the pitch comes from the
- * initial pitch (IP) instead of PTRX, as the engine writes the targets itself: Creative's Windows 9x
- * driver gives PTRX a rough value and IP the exact one. */
+ * The sample is scaled by the volume target (VTFT bits 31-16, taken at once) and filtered (VTFT bits
+ * 15-0), or with the envelope engine on (DCYSUSV bit 7) by what voice_control() sets. It goes to four
+ * FX buses (FXRT bits 19-16, 23-20, 27-24, 31-28 for sends A-D) at the send amounts (PTRX bits 15-8 A, 7-0 B, PSST bits 31-24 C, DSL bits 31-24 D, linear, FFh full). Not
+ * emulated: the cache and its registers, the interpolation ROMs. */
 int32_t EMU10K1::voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int side) {
 	const uint32_t bps = w8 ? 1u : 2u;
 	const uint32_t byte = (addr * (stereo ? 2u : 1u) + side) * bps;
@@ -731,42 +772,187 @@ int32_t EMU10K1::voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int sid
 	return (int16_t)phys_readw(pa);
 }
 
+/* envelope times, in ms on the EMU8000 at 44.1 kHz (as the Linux emux driver converts SoundFont times
+ * with them); the EMU10K1 runs the same engine at 48 kHz, so its times are 44100/48000 of these */
+static const short emu_attack_ms[128] = {
+	32767, 32767, 5989, 4235, 2994, 2518, 2117, 1780, 1497, 1373, 1259, 1154, 1058, 970, 890, 816,
+	707, 691, 662, 634, 607, 581, 557, 533, 510, 489, 468, 448, 429, 411, 393, 377,
+	361, 345, 331, 317, 303, 290, 278, 266, 255, 244, 234, 224, 214, 205, 196, 188,
+	180, 172, 165, 158, 151, 145, 139, 133, 127, 122, 117, 112, 107, 102, 98, 94,
+	90, 86, 82, 79, 75, 72, 69, 66, 63, 61, 58, 56, 53, 51, 49, 47,
+	45, 43, 41, 39, 37, 36, 34, 33, 31, 30, 29, 28, 26, 25, 24, 23,
+	22, 21, 20, 19, 19, 18, 17, 16, 16, 15, 15, 14, 13, 13, 12, 12,
+	11, 11, 10, 10, 10, 9, 9, 8, 8, 8, 8, 7, 7, 7, 6, 0
+};
+static const short emu_decay_ms[128] = {
+	32767, 32767, 22614, 15990, 11307, 9508, 7995, 6723, 5653, 5184, 4754, 4359, 3997, 3665, 3361, 3082,
+	2828, 2765, 2648, 2535, 2428, 2325, 2226, 2132, 2042, 1955, 1872, 1793, 1717, 1644, 1574, 1507,
+	1443, 1382, 1324, 1267, 1214, 1162, 1113, 1066, 978, 936, 897, 859, 822, 787, 754, 722,
+	691, 662, 634, 607, 581, 557, 533, 510, 489, 468, 448, 429, 411, 393, 377, 361,
+	345, 331, 317, 303, 290, 278, 266, 255, 244, 234, 224, 214, 205, 196, 188, 180,
+	172, 165, 158, 151, 145, 139, 133, 127, 122, 117, 112, 107, 102, 98, 94, 90,
+	86, 82, 79, 75, 72, 69, 66, 63, 61, 58, 56, 53, 51, 49, 47, 45,
+	43, 41, 39, 37, 36, 34, 33, 31, 30, 29, 28, 26, 25, 24, 23, 22
+};
+
+static const unsigned int EMU_TICK = 32;			/* samples per envelope/LFO step (666 us) */
+static const double EMU_TICK_MS = 32.0 / 48.0;
+static const double EMU_TIME_SCALE = 44100.0 / 48000.0;
+
+static double emu_attack_ticks(unsigned int a) { return (double)emu_attack_ms[a & 0x7Fu] * EMU_TIME_SCALE / EMU_TICK_MS; }
+static double emu_decay_ticks(unsigned int d) { return (double)emu_decay_ms[d & 0x7Fu] * EMU_TIME_SCALE / EMU_TICK_MS; }
+static uint32_t emu_hold_ticks(unsigned int h) { return (uint32_t)((double)(127u - (h & 0x7Fu)) * 92.0 * EMU_TIME_SCALE / EMU_TICK_MS); }
+static uint32_t emu_delay_ticks(uint32_t r) { r &= 0xFFFFu; return (r < 0x8000u) ? (0x8000u - r) : 0u; }
+static double emu_tri(double ph) { return (ph < 0.25) ? 4.0 * ph : ((ph < 0.75) ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0); }
+
+/* the envelope engine starts a note: delay (ENVVOL/ENVVAL below 8000h, 8000h-n = n ticks), attack,
+ * hold, decay to the sustain level; ENVVOL/ENVVAL above 8000h (Creative's driver and Linux write BFFFh)
+ * start at the peak, after the attack. The LFOs start after their delays (LFOVAL1/2). */
+void EMU10K1::envelope_trigger(unsigned int v) {
+	EMU10K1_VoiceState &e = vs[v];
+	const uint32_t *r = chreg[v];
+	e.vamp = 0.0; e.vatt = 0.0; e.mval = 0.0;
+	e.vcnt = emu_delay_ticks(r[VR_ENVVOL]);
+	e.vph = (e.vcnt != 0) ? ENV_DELAY : ENV_ATTACK;
+	if ((r[VR_ENVVOL] & 0xFFFFu) > 0x8000u) { e.vamp = 1.0; e.vph = ENV_HOLD; e.vcnt = emu_hold_ticks(r[VR_ATKHLDV] >> 8u); }
+	e.mcnt = emu_delay_ticks(r[VR_ENVVAL]);
+	e.mph = (e.mcnt != 0) ? ENV_DELAY : ENV_ATTACK;
+	if ((r[VR_ENVVAL] & 0xFFFFu) > 0x8000u) { e.mval = 1.0; e.mph = ENV_HOLD; e.mcnt = emu_hold_ticks(r[VR_ATKHLDM] >> 8u); }
+	e.l1cnt = emu_delay_ticks(r[VR_LFOVAL1]); e.l1ph = 0.0;
+	e.l2cnt = emu_delay_ticks(r[VR_LFOVAL2]); e.l2ph = 0.0;
+	e.tick = 0;
+	e.g0 = e.g1 = 0.0;
+	e.z1 = e.z2 = 0.0;
+}
+
+/* one control period (32 samples) of a voice: with the envelope engine on (DCYSUSV bit 7), advance the
+ * envelopes and LFOs and set the pitch, volume and filter targets from them; else the targets are the
+ * registers (PTRX pitch, VTFT volume and filter). Then the filter coefficients. */
+void EMU10K1::voice_control(unsigned int v) {
+	EMU10K1_VoiceState &e = vs[v];
+	uint32_t *r = chreg[v];
+	const bool slave = (v & 1u) && (chreg[v - 1u][VR_CPF] & CPF_STEREO);
+	const uint32_t *m = slave ? chreg[v - 1u] : r;
+	unsigned int cutoff;	/* 16 bits, FFxxh open */
+	e.g0 = e.g1;
+	if (r[VR_DCYSUSV] & DCYSUSV_CHANNELENABLE) {
+		if (e.vph == ENV_OFF) envelope_trigger(v);	/* enabled without a trigger (registers written in another order) */
+		/* volume envelope */
+		switch (e.vph) {
+			case ENV_DELAY:
+				if (e.vcnt == 0 || --e.vcnt == 0) e.vph = ENV_ATTACK;
+				break;
+			case ENV_ATTACK: {
+				const unsigned int a = r[VR_ATKHLDV] & 0x7Fu;
+				if (a != 0) e.vamp += 1.0 / std::max(emu_attack_ticks(a),1.0);
+				if (e.vamp >= 1.0) { e.vamp = 1.0; e.vph = ENV_HOLD; e.vcnt = emu_hold_ticks(r[VR_ATKHLDV] >> 8u); }
+				break; }
+			case ENV_HOLD:
+				if (e.vcnt == 0 || --e.vcnt == 0) { e.vph = ENV_DECAY; e.vatt = 0.0; }
+				break;
+			case ENV_DECAY: {
+				const double sus = (double)(127u - ((r[VR_DCYSUSV] >> 8u) & 0x7Fu)) * 0.75;
+				if (e.vatt < sus) e.vatt = std::min(sus,e.vatt + 96.0 / std::max(emu_decay_ticks(r[VR_DCYSUSV]),1.0));
+				break; }
+			case ENV_RELEASE:
+				e.vatt = std::min(96.0,e.vatt + 96.0 / std::max(emu_decay_ticks(r[VR_DCYSUSV]),1.0));
+				break;
+		}
+		/* modulation envelope, 0-1 */
+		switch (e.mph) {
+			case ENV_DELAY:
+				if (e.mcnt == 0 || --e.mcnt == 0) e.mph = ENV_ATTACK;
+				break;
+			case ENV_ATTACK: {
+				const unsigned int a = r[VR_ATKHLDM] & 0x7Fu;
+				if (a != 0) e.mval += 1.0 / std::max(emu_attack_ticks(a),1.0);
+				if (e.mval >= 1.0) { e.mval = 1.0; e.mph = ENV_HOLD; e.mcnt = emu_hold_ticks(r[VR_ATKHLDM] >> 8u); }
+				break; }
+			case ENV_HOLD:
+				if (e.mcnt == 0 || --e.mcnt == 0) e.mph = ENV_DECAY;
+				break;
+			case ENV_DECAY: {
+				const double sus = (double)((r[VR_DCYSUSM] >> 8u) & 0x7Fu) / 127.0;
+				if (e.mval > sus) e.mval = std::max(sus,e.mval - 1.0 / std::max(emu_decay_ticks(r[VR_DCYSUSM]),1.0));
+				break; }
+			case ENV_RELEASE:
+				e.mval = std::max(0.0,e.mval - 1.0 / std::max(emu_decay_ticks(r[VR_DCYSUSM]),1.0));
+				break;
+		}
+		/* LFOs: triangles, 0.039 Hz per unit of frequency */
+		double l1 = 0.0, l2 = 0.0;
+		if (e.l1cnt != 0) e.l1cnt--;
+		else { l1 = emu_tri(e.l1ph); e.l1ph += (double)(r[VR_TREMFRQ] & 0xFFu) * 0.039 * EMU_TICK_MS / 1000.0; e.l1ph -= floor(e.l1ph); }
+		if (e.l2cnt != 0) e.l2cnt--;
+		else { l2 = emu_tri(e.l2ph); e.l2ph += (double)(r[VR_FM2FRQ2] & 0xFFu) * 0.039 * EMU_TICK_MS / 1000.0; e.l2ph -= floor(e.l2ph); }
+		/* pitch: IP (exponential, E000h unity, 1000h per octave) plus the modulation envelope (PEFE bits
+		 * 15-8) and the LFOs (FMMOD bits 15-8, FM2FRQ2 bits 15-8), signed, an octave at the extremes */
+		const double ip = (double)(m[VR_IP] & 0xFFFFu) - 57344.0
+			+ e.mval * (double)(int8_t)(r[VR_PEFE] >> 8u) * 32.0
+			+ l1 * (double)(int8_t)(r[VR_FMMOD] >> 8u) * 32.0
+			+ l2 * (double)(int8_t)(r[VR_FM2FRQ2] >> 8u) * 32.0;
+		e.pitch = (uint32_t)std::min(65535.0,16384.0 * pow(2.0,ip / 4096.0) + 0.5);
+		/* volume: the envelope less the initial attenuation (IFATN bits 7-0, 0.375 dB) and the tremolo
+		 * (TREMFRQ bits 15-8, signed, 12 dB at the extremes) */
+		double env = (e.vph == ENV_DELAY) ? 0.0 : ((e.vph == ENV_ATTACK || e.vph == ENV_HOLD) ? e.vamp : pow(10.0,-e.vatt / 20.0));
+		if (e.vph == ENV_RELEASE && e.vatt >= 96.0) env = 0.0;
+		const double att = (double)(r[VR_IFATN] & 0xFFu) * 0.375 - l1 * (double)(int8_t)(r[VR_TREMFRQ] >> 8u) * (12.0 / 128.0);
+		e.g1 = env * pow(10.0,-att / 20.0);
+		/* filter cutoff, in units of the IFATN cutoff (bits 15-8, 28.125 cents): plus the modulation
+		 * envelope (PEFE bits 7-0, signed, 56.25 cents, six octaves at the extremes) and the LFO 1 (FMMOD
+		 * bits 7-0, signed, 28.125 cents, three octaves) */
+		double c = (double)((r[VR_IFATN] >> 8u) & 0xFFu) + e.mval * (double)(int8_t)(r[VR_PEFE] & 0xFFu) * 2.0
+			+ l1 * (double)(int8_t)(r[VR_FMMOD] & 0xFFu);
+		c = std::max(0.0,std::min(255.0,c));
+		cutoff = ((unsigned int)(c + 0.5) << 8u) | 0xFFu;
+		const uint32_t vol = (uint32_t)std::min(65535.0,e.g1 * 65535.0);
+		r[VR_VTFT] = (vol << 16u) | (cutoff & 0xFF00u);
+		r[VR_CVCF] = (vol << 16u) | (cutoff & 0xFF00u);
+		if (!slave) r[VR_PTRX] = (r[VR_PTRX] & 0x0000FFFFu) | (e.pitch << 16u);
+	}
+	else {
+		e.pitch = m[VR_PTRX] >> 16u;
+		e.g1 = (double)(r[VR_VTFT] >> 16u) / 65536.0;
+		cutoff = r[VR_VTFT] & 0xFFFFu;
+		r[VR_CVCF] = r[VR_VTFT];
+	}
+	/* the filter: a two pole resonant lowpass, cutoff 28.125 cents per unit of the high byte from 127 Hz
+	 * at 00h to 8 kHz at FFh, where it is open (Creative's wave voices use FFh), resonance CCCA bits
+	 * 31-28, 1.5 dB steps. The scale is fitted to the cutoffs Creative's driver programs for its
+	 * SoundFont bank (2GMGSMT.SF2) against the SoundFont's own filter settings. */
+	const unsigned int q = r[VR_CCCA] >> 28u;
+	const unsigned int key = (cutoff >> 8u) | (q << 8u);
+	if (key != e.fkey) {
+		e.fkey = key;
+		e.filter = (cutoff >> 8u) < 0xFFu || q != 0;
+		if (e.filter) {
+			const double f = 127.0 * pow(2.0,(double)(cutoff >> 8u) * 28.125 / 1200.0);
+			const double w = 2.0 * M_PI * f / 48000.0, cw = cos(w), alpha = sin(w) / (2.0 * 0.7071 * pow(10.0,(double)q * 1.5 / 20.0));
+			const double a0 = 1.0 + alpha;
+			e.b0 = (1.0 - cw) / 2.0 / a0; e.b1 = (1.0 - cw) / a0; e.b2 = e.b0;
+			e.a1 = -2.0 * cw / a0; e.a2 = (1.0 - alpha) / a0;
+		}
+	}
+}
+
 void EMU10K1::voices_run(void) {
 	int64_t bus[16] = {};
 	bool any = false;
 	for (unsigned int v=0;v < 64;v++) {
 		uint32_t *r = chreg[v];
+		EMU10K1_VoiceState &e = vs[v];
 		/* the odd channel of a stereo pair follows the even channel */
 		const bool slave = (v & 1u) && (chreg[v - 1u][VR_CPF] & CPF_STEREO);
 		uint32_t *m = slave ? chreg[v - 1u] : r;
 		const bool stereo = (m[VR_CPF] & CPF_STEREO) != 0;
-		uint32_t pitch = m[VR_PTRX] >> 16u;
-		if (pitch == 0 || (m[VR_CPF] & CPF_STOP) || (r[VR_CPF] & CPF_STOP)) continue;
-		/* the envelope engine sets the pitch target from the initial pitch (IP: 4 bits of octave and 12 of
-		 * fraction, E000h = unity, exponential); the pitch envelope and LFOs are not emulated */
-		if (m[VR_DCYSUSV] & DCYSUSV_CHANNELENABLE) {
-			const int ip = (int)(m[VR_IP] & 0xFFFFu) - 0xE000;
-			pitch = (uint32_t)(16384.0 * pow(2.0,(double)ip / 4096.0) + 0.5);
-			if (pitch > 0xFFFFu) pitch = 0xFFFFu;
-		}
-		/* with the envelope engine on, it sets the volume: here full volume less the initial attenuation
-		 * (IFATN bits 7-0, 0.375 dB steps), silence in the release phase (DCYSUSV bit 15). The envelope
-		 * itself is not emulated: Creative's Windows 9x driver plays wave audio with a sustain level of
-		 * 0 and the fastest attack, which cannot mean decay to silence. */
-		const bool env = (r[VR_DCYSUSV] & DCYSUSV_CHANNELENABLE) != 0;
-		uint32_t vol = r[VR_VTFT] >> 16u;
-		double envgain = 1.0;
-		if (env) {
-			if (r[VR_DCYSUSV] & 0x8000u) vol = 0;
-			else {
-				vol = 0xFFFFu;
-				const double db = (double)(r[VR_IFATN] & 0xFFu) * 0.375;
-				envgain = pow(10.0,-db / 20.0);
-			}
-		}
+		if ((m[VR_PTRX] >> 16u) == 0 || (m[VR_CPF] & CPF_STOP) || (r[VR_CPF] & CPF_STOP)) continue;
+		if (e.tick == 0) voice_control(v);
+		const double gain = e.g0 + (e.g1 - e.g0) * (double)e.tick / (double)EMU_TICK;
+		if (++e.tick >= EMU_TICK) e.tick = 0;
+		const uint32_t pitch = slave ? vs[v - 1u].pitch : e.pitch;
 		const bool w8 = (r[VR_CCCA] & CCCA_8BITSELECT) != 0;
 		const uint32_t addr = m[VR_CCCA] & 0xFFFFFFu, frac = m[VR_CPF] & CPF_FRAC;
-		if (vol != 0) {
+		if (gain > 0.0 || e.z1 != 0.0 || e.z2 != 0.0) {
 			const unsigned int side = (stereo && slave) ? 1u : 0u;
 			const int32_t s0 = voice_sample(addr,w8,stereo,side);
 			/* the next sample for the interpolation, from the loop start past the loop end */
@@ -774,9 +960,15 @@ void EMU10K1::voices_run(void) {
 			const uint32_t mls = m[VR_PSST] & 0xFFFFFFu, mle = m[VR_DSL] & 0xFFFFFFu;
 			if (a1 == mle && mle > mls) a1 = mls;
 			const int32_t s1 = (frac != 0) ? voice_sample(a1,w8,stereo,side) : s0;
-			int64_t smp = ((int64_t)s0 << 16) + ((int64_t)(s1 - s0) * (int64_t)frac << 2);	/* Q31 */
-			smp = (smp * (int64_t)vol) >> 16;
-			if (env) smp = (int64_t)((double)smp * envgain);
+			double x = ((double)s0 + (double)(s1 - s0) * (double)frac / 16384.0) * gain;
+			if (e.filter) {	/* transposed direct form II */
+				const double y = e.b0 * x + e.z1;
+				e.z1 = e.b1 * x - e.a1 * y + e.z2;
+				e.z2 = e.b2 * x - e.a2 * y;
+				if (fabs(e.z1) < 1e-9 && fabs(e.z2) < 1e-9) e.z1 = e.z2 = 0.0;
+				x = y;
+			}
+			const int64_t smp = (int64_t)(x * 65536.0);	/* Q31 */
 			const uint32_t amt[4] = { (r[VR_PTRX] >> 8u) & 0xFFu, r[VR_PTRX] & 0xFFu, r[VR_PSST] >> 24u, r[VR_DSL] >> 24u };
 			const uint32_t rt = r[VR_FXRT];
 			for (unsigned int k=0;k < 4;k++) {
@@ -787,7 +979,6 @@ void EMU10K1::voices_run(void) {
 		if (slave) continue;	/* the even channel advances the pair */
 		/* advance */
 		r[VR_CPF] = (r[VR_CPF] & 0x0000FFFFu) | (pitch << 16u);	/* the current pitch reaches the target */
-		r[VR_CVCF] = (r[VR_CVCF] & 0x0000FFFFu) | (vol << 16u);
 		const uint32_t f = frac + pitch;
 		uint32_t na = (addr + (f >> 14u)) & 0xFFFFFFu;
 		r[VR_CPF] = (r[VR_CPF] & ~CPF_FRAC) | (f & CPF_FRAC);

@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Sound Blaster Live!: the voice engine's envelope engine (volume and
+    modulation envelopes, both LFOs, pitch from the initial pitch) and the
+    resonant lowpass filter. SoundFont MIDI through Creative's Windows 98
+    driver (SB Live! MIDI Synth) plays.
   - [AI] Sound Blaster Live! (EMU10K1) PCI sound card, [sblive] type=sblive
     (work in progress): the PCI device and registers (pointer registers, IPR/INTE
     interrupts, wall clock, interval timer, MPU-401 UART, AC'97 codec), the FX8010

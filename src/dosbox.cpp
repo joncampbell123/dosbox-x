@@ -4587,7 +4587,7 @@ void DOSBOX_SetupConfigSections(void) {
         Pstring->Set_values(sblivetypes);
     }
     Pstring->Set_help("Creative Sound Blaster Live! PCI sound card (EMU10K1, needs the PCI bus). Work in progress: wave playback\n"
-                      "through Creative's Windows 9x driver works (voice engine, FX8010 DSP); recording, wavetable MIDI,\n"
+                      "and SoundFont MIDI through Creative's Windows 9x driver work (voice engine, FX8010 DSP); recording,\n"
                       "the DOS Sound Blaster emulation and save states are not done yet. Applies at the next power-on.\n"
                       "  none: no SB Live!.\n"
                       "  sblive: SB Live! (PCI 1102h:0002h, subsystem 1102h:8061h, CT4760).");
