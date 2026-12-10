@@ -227,7 +227,7 @@ in `src/hardware/emu10k1.cpp`.
       status (about 500000 trapped reads, interrupts off) until its write gives up, then resets.
 
 - **Measured on an SB Live! (SLPROBE 3, 2026-12-09, a CT4620-class card, revision 08h, subsystem
-  80271102h, in plain DOS; the probe is a DOS/4GW program kept outside the tree).** What changed in the
+  80271102h, in plain DOS; the probe is src/tools/sblive/slprobe.c, a DOS/4GW program).** What changed in the
   emulation:
   - DSP: MACS1/MACW1 subtract the exact product (A << 31 - X*Y, then rounded down), not the rounded
     product. The accumulator keeps the whole product: as operand A of a MAC it adds at full precision,
