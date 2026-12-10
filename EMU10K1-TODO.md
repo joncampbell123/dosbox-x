@@ -225,6 +225,19 @@ in `src/hardware/emu10k1.cpp`.
       4.13. TEST takes DSP 4.xx as not blocking (sndsb.c sndsb_update_capabilities:
       hispeed_blocking = 0), so its stop writes D0h instead of resetting and polls the busy
       status (about 500000 trapped reads, interrupts off) until its write gives up, then resets.
+      Those runs were at cycles=30000.
+    - Rechecked at cycles=150000 (2026-12-09, after the SLPROBE changes; TEST switched to the 2.01
+      method in its Parameters dialog with keys sent through the debugger, timed with the BIOS tick
+      count): high speed still plays cleanly (no clicks or clipping, spectrum as the 4.xx part), and
+      stopping takes about 4 s longer than on the emulated SB16 (playback runs 15.25 s for a 10.44 s
+      gap between the keys, the SB16 11.15 s). The busy wait scales with the CPU speed; it stays as
+      long as SBECORE answers busy and TEST does not reset.
+    - Levels: 2.01 seemed 10 dB louder than 4.xx, but that is BEATCOMP.WAV (a quiet intro of 15 s,
+      about 12 LSB RMS, then about 45 LSB): the 4.xx run played the intro. Logged in both modes:
+      TEST writes only the master volume (30h/31h, C0h) at startup, SBECORE's GPRs are set once, and
+      the stream voice (62 in 4.xx, 61 in 2.01) is set up the same (IFATN 0Eh plus sustain 7Fh: CVCF
+      804Dh, -6 dB; sends B and C FFh to buses 1 and 0; 8 bit, no filter, ROM 0, the DMA buffer as
+      the loop). At the same passage the SB Live! is 5.4 dB below the emulated SB16: SBECORE's -6 dB.
 
 - **Measured on an SB Live! (SLPROBE 3, 2026-12-09, a CT4620-class card, revision 08h, subsystem
   80271102h, in plain DOS; the probe is src/tools/sblive/slprobe.c, a DOS/4GW program).** What changed in the
