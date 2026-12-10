@@ -28,8 +28,8 @@ in `src/hardware/emu10k1.cpp`.
    DBG register halt/single step) once per 48 kHz sample, from the FX buses and inputs to the
    outputs; the AC'97 front outputs go to a 48 kHz mixer channel with the AC'97 master/PCM
    volumes.
-3. **Voice engine** (done apart from the cache and interpolation ROMs, see below): 64 voices
-   reading 8/16 bit mono/stereo samples from host memory through the page table (PTB, 4 KB
+3. **Voice engine** (done apart from the cache contents and interpolation ROMs, see below): 64
+   voices reading 8/16 bit mono/stereo samples from host memory through the page table (PTB, 4 KB
    pages, MAPA/MAPB), pitch (CPF/PTRX/IP), interpolation, volume (CVCF/VTFT, the envelope engine
    ENVVOL/ATKHLDV/DCYSUSV/...), the filter, loops and loop / half loop interrupts (CLIE/CLIP,
    HLIE/HLIP, SOLE), the FX send amounts and routing to the DSP's FX buses. Wave playback in
@@ -145,8 +145,11 @@ in `src/hardware/emu10k1.cpp`.
   300h/310h/320h/330h) an access to one of those ports (DOSBox-X's io_snoop_handler, as for the
   AudioPCI) latches HCFG bits 31-29 (function: 0 MPU, 2 SB, 3 AdLib, 4 master PIC, 5 master DMA,
   6 slave PIC, 7 slave DMA), 28-24 (address bits 4-0), 23 (write), 22 (word) and 21 (event; write
-  1 to clear, the fields with it; they are read only), and asserts SERR# (an NMI) when the PCI
-  command register enables SERR#. One event at a time: accesses while one is latched are lost.
+  1 to clear, the fields with it; they are read only), and asserts SERR# when the PCI command
+  register enables SERR#. SERR# goes through port 61h as on PCI chipsets (keyboard.cpp,
+  KEYBOARD_PCI_SERR): it latches bit 7 and raises the NMI unless bit 2 disables it; writing bit
+  2 = 1 clears the latch, a pulse while it is set is lost. One event at a time: accesses while
+  one is latched in HCFG are lost.
   The access itself goes on (to nothing at the SB ports when [sblaster] is off; the DMA
   controllers and PICs are only watched). Creative's SBECORE handles the NMI under EMM386 and
   emulates the instruction.
@@ -188,12 +191,47 @@ in `src/hardware/emu10k1.cpp`.
     left out.
   - DOSBox-X has one io_snoop_handler: with the AudioPCI's legacy capture also on, the card
     that set it last has it (a log message says so).
+  - **The sample cache.** CCCA is the cache fetch address; playback trails it by the samples in the
+    cache. Writing CCR sets that lead from CCR_CACHEINVALIDSIZE (bits 31-25), and writing CCR or
+    CCCA puts the play address at CCCA minus the lead. Creative's drivers write CCCA = start + 3Ch
+    with CIS 3Ch, Linux start + 61 with CIS 61, and both start playing at the start. The loop and
+    half loop interrupts come when the fetch address passes the point (Linux: "triggered shortly
+    after CCR_READADDRESS has crossed the boundary ... ahead of the actual playback position").
+    With stop on loop end the fetch stops at the loop end and the voice stops when the play
+    address gets there. Before this, playback started at CCCA and skipped the first 3Ch samples
+    of every SB block.
+  - **doslib's hw/sndsb TEST.EXE under SBECORE** (2026-12-09, Windows 98 DOS mode, BEATCOMP.WAV
+    22050 Hz 8 bit, the dos86l build). Two problems, both in Creative's SBECORE 4.05, not the
+    emulation (traced instruction by instruction; the card returns what SBECORE's own state asks
+    for). A small test program that reprograms single cycle DMA for every block passes
+    everything: 14h (16 IRQs in 3 s), 90h and 91h (22 IRQs in 2 s), D0h, DSP reset stops, DMA
+    count readback.
+    - Single cycle (1.xx method, TEST's default auto-init DMA with 14h blocks): when a block
+      crosses the end of the DMA buffer, the next IRQ comes 1.7 s late (a whole 8FF0h buffer) and
+      the guest's IRQ handler is then quiet for about 24 s. SBECORE (addresses in its flat 32 bit
+      segment 0160h, base 19C000h): the 14h handler (3B074) makes its stream format with flag
+      2000h, a stream with one voice; without it a stream gets a second voice with its loop end
+      at the period, as a period timer (2C7CA-2C8A0), and everything that needs a period checks
+      the flag (stream +85h bit 20h) and skips. 3B810-3B8A0: with auto-init DMA, when fewer bytes
+      are left to the end of the DMA buffer than the DSP length (here 62h of 5BEh), 3B8DE starts
+      a stream over the whole buffer from its start with a period of 62h. A one voice stream
+      cannot interrupt at that period: the voice loops the whole buffer (loop interrupt on, stop
+      on loop end off) and nothing interrupts until its loop end. The 62h byte tail is skipped as
+      well. INTE has no interval timer on.
+    - High speed (2.01 method, 48h + 90h at 22050 Hz): plays cleanly, but stopping it hangs for
+      6-8 s. SBECORE's status read for 22Ch (3A27B) answers FFh (busy) while its DSP state (+17h)
+      is 1 or 2, set by the high speed commands; only its DSP reset (3A3BB) leaves it. It
+      imitates the SB 2.x/Pro rule (high speed takes no commands, only reset) while reporting DSP
+      4.13. TEST takes DSP 4.xx as not blocking (sndsb.c sndsb_update_capabilities:
+      hispeed_blocking = 0), so its stop writes D0h instead of resetting and polls the busy
+      status (about 500000 trapped reads, interrupts off) until its write gives up, then resets.
 
 ## Open questions
 
-- The cache: CCCA starts 30 frames past the buffer start (the cache fill, like Linux's ccis),
-  here playback starts at CCCA, skipping those frames. CCR/CLP/the cache registers are not
-  emulated.
+- The cache (see stage 8): the lead is the CIS last written and stays fixed; the hardware keeps
+  refilling the cache (CIS and CCR_READADDRESS change), the cache data registers (CD0-CDF) are
+  not emulated, and whether stop on loop end stops the voice when the fetch or the playback
+  reaches the loop end is a guess (here the playback, so the cached samples play).
 - LOG/EXP exact format; SKIP test bits; internal tank size and compression; ALIGN/CLEAR.
 - Send amount scaling (/255 here), the output gain (see stage 2), the FX bus scale (1/4,
   inferred, see stage 8).
