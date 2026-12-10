@@ -226,15 +226,48 @@ in `src/hardware/emu10k1.cpp`.
       hispeed_blocking = 0), so its stop writes D0h instead of resetting and polls the busy
       status (about 500000 trapped reads, interrupts off) until its write gives up, then resets.
 
+- **Measured on an SB Live! (SLPROBE 3, 2026-12-09, a CT4620-class card, revision 08h, subsystem
+  80271102h, in plain DOS; the probe is a DOS/4GW program kept outside the tree).** What changed in the
+  emulation:
+  - DSP: MACS1/MACW1 subtract the exact product (A << 31 - X*Y, then rounded down), not the rounded
+    product. The accumulator keeps the whole product: as operand A of a MAC it adds at full precision,
+    read otherwise it is its integer part saturated; MACINT leaves X*Y in it at the same scale; the non-MAC
+    instructions leave A + X*Y (one case: rounded toward zero). LOG/EXP: the exponent field has as many
+    bits as X needs (at least one), exponent = X - shift, IEEE style exponent 0 without the leading one,
+    X = 0 is A >> 1 (EXP: << 1), Y 0/1/2/3 = sign of the input / positive / negative / inverted, all
+    about 200 vectors exact. Register 57h reads as 0 except as SKIP's A; SKIP with another A tests no
+    flags and writes 0 to R; R gets the flags. Borrow (02h) is set after almost everything (cleared
+    after one MACS1 that went negative). The noise registers have their low 10 bits clear.
+  - SKIP's test word: single terms as the emulation had them; mode 1 is AND; but no skip for 3FFFFFFFh
+    and FFFFFFFFh with all three terms true (modes 0 and 3 not as guessed): SLPROBE 4 maps the modes.
+  - Voices: the FX bus scale 1/4 confirmed; send amounts are n/256, the volume n/65536, linear. CVCF is
+    the current volume and filter and moves 1/64 of the way to the target (VTFT, or the envelope) every
+    sample. A voice at pitch 0 or stopped still plays its current sample. CLIPL is set only with CLIEL
+    on; HLIPL was never set, even with HLIEL on.
+  - Filter: an exact fit (under 1 LSB) to a two pole lowpass without zeros in state variable form
+    (b = F^2, a1 = 2 - F^2 - F D, a2 = F D - 1), F doubling every 42.7 units (28.125 cents), D growing
+    2^0.484 per 64 units; Q divides D by 2^(q/4) and the input by about 2^(q/8) (Q 8 measured -6 dB,
+    Q F -11 dB), also with the filter open (FFh).
+  - Interpolation: 8 points, close to a Blackman windowed sinc (half sample taps -0.0012, 0.0194,
+    -0.1133, 0.5951); at 1:1 the samples pass unchanged. ROM 7 at pitch 2000h was silent (not emulated).
+  - Envelope: the sustain level is (128 - s) * 0.75 dB (7Fh = -0.75 dB); delay ticks of 32 samples,
+    decay rate, IFATN 0.375 dB steps, the tremolo rate all as emulated. Not matched: the attack starts
+    exponentially before going linear, and attack 7Fh takes about 8 ms (instant here).
+  - Interval timer and wall clock as emulated (TIMER 0 = 1024).
+  - Not yet understood: the cache. The fetch address CCCA advances one sample per sample and wraps at
+    the loop end (CLIPL then); CCR's CIS and read address count through a 64 entry ring refilled in 16
+    sample steps; CD0-CDF hold the sample data. Without a CCR write the cache keeps the previous voice's
+    samples. SLPROBE 3's capture analysis assumed silence before the start; SLPROBE 4 prints raw
+    windows at the start, the wraps and the stop.
+
 ## Open questions
 
 - The cache (see stage 8): the lead is the CIS last written and stays fixed; the hardware keeps
   refilling the cache (CIS and CCR_READADDRESS change), the cache data registers (CD0-CDF) are
   not emulated, and whether stop on loop end stops the voice when the fetch or the playback
   reaches the loop end is a guess (here the playback, so the cached samples play).
-- LOG/EXP exact format; SKIP test bits; internal tank size and compression; ALIGN/CLEAR.
-- Send amount scaling (/255 here), the output gain (see stage 2), the FX bus scale (1/4,
-  inferred, see stage 8).
-- Exact envelope shapes (attack curve, decay in dB vs linear for the modulation envelope), LFO rate
-  of TREMFRQ, the hardware's filter design and its scale (fitted, see stage 3), send amount
-  scaling ("exponential-ish" per Linux, linear here), the interpolation ROMs.
+- SKIP's term combination modes 0, 2, 3; internal tank size and compression; ALIGN/CLEAR.
+- The output gain (see stage 2).
+- Envelope shapes: the attack curve (measured: exponential start, then linear), the hold time units,
+  decay in dB vs linear for the modulation envelope; the filter above cutoff C0h and the Q gain table;
+  the interpolation ROMs' passbands; the noise generator (SLPROBE 4 covers some of these).
