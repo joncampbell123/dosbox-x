@@ -263,6 +263,29 @@ in `src/hardware/emu10k1.cpp`.
       stays in EMM386 and SBEINIT reads the IDT (SIDT), so SBECORE most likely takes them in
       protected mode. Known from the disassembly only, not called. For TEST: INT 2Fh DEE1h -> DEE2h
       means Creative's SB16 emulation, which needs hispeed_blocking = 1. Not checked on the card.
+    - Single cycle 14h with half the DMA buffer per block (2026-12-10, a small 16 bit test, SBSC, at
+      cycles=400000; 8 bit, time constant 211 (22222 Hz), 14h issued again from the IRQ handler, each
+      block refilled after it plays with a continuous 110 Hz sine so the capture shows skipped or
+      repeated samples as phase jumps; the emulated SB16 as reference). Every case plays each block
+      once and in order with one IRQ per block, and the DMA count is at the block end at each IRQ:
+      A, auto-init DMA over 2N with N = 1024; B, single cycle DMA over 2N reprogrammed at the wrap;
+      C, single cycle DMA reprogrammed for each half; D, as A with N = 1500; E, as A with 14h 3 ms
+      after the IRQ. Exact halves never take SBECORE's auto-init tail path above (fewer bytes left
+      to the buffer end than the block), so there is no long stall. But every block ends about 48
+      samples (about 2.1 ms) early and the next starts at once, a phase jump of +45 to +55 samples
+      per block in the capture: IRQs every 44.0 ms in A instead of about 46.1 ms. B and C also have
+      gaps of about 1 ms, D has uneven IRQ intervals (10-120 ms, average 65 ms against 67.5 ms), E
+      has the 3 ms gaps plus the skip. The SB16 plays A-D without skips (D clean; A-C have a 3-5 ms
+      gap about every 330 ms, not investigated). Likely cause, not proven (a trace of SBECORE's
+      voice writes failed): its 14h stream is one voice that stops when its fetch address reaches
+      the block end, about 60 samples (CIS 3Ch) ahead of the play address, so the cached samples
+      are never heard (stop on loop end, as SLPROBE 5 measured).
+    - On the real machine (the user, 2026-12-10): TEST's 1.xx playback under SBEINIT behaves as in
+      DOSBox-X. The 1.7 s stall came from TEST using auto-init DMA with single cycle 14h; with
+      single cycle DMA it plays normally. Single cycle playback on the card also stutters slightly,
+      depending on the DSP block size (less noticeable with an 11 kHz file), which fits a fixed loss
+      per block. Not yet measured on the card: SBSC case A's IRQ interval (44.0 ms if the card drops
+      the same 48 samples).
   - **DOOM2 and Hexen at cycles=150000** (2026-12-09, SBEINIT, the guests' reads of 22Eh timed, WAV
     capture from the guest; Hexen needs one key at its demo notice, and Esc during its startup
     screen quits it). The SB IRQ acknowledges average 11.63 ms (DMX's 11.61 ms blocks; 13.45 ms at
