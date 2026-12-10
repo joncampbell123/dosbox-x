@@ -238,6 +238,15 @@ in `src/hardware/emu10k1.cpp`.
       the stream voice (62 in 4.xx, 61 in 2.01) is set up the same (IFATN 0Eh plus sustain 7Fh: CVCF
       804Dh, -6 dB; sends B and C FFh to buses 1 and 0; 8 bit, no filter, ROM 0, the DMA buffer as
       the loop). At the same passage the SB Live! is 5.4 dB below the emulated SB16: SBECORE's -6 dB.
+    - Halt commands (2026-12-10, a small 16 bit test, SBHALT, at cycles=400000; each mode plays,
+      then halt, continue and exit auto-init, logging IRQs, DMA count movement and busy reads; the
+      emulated SB16, DSP 4.05, as reference). SBECORE implements them outside high speed: 8 bit 1Ch
+      and C6h with D0h/D4h/DAh, 16 bit B6h with D5h/D6h/D9h; halt freezes the count and stops IRQs,
+      continue resumes both, exit auto-init ends after the current block with one IRQ. Same as the
+      SB16. High speed 90h: 22Ch reads busy on every read (17636 of 17636), D0h cannot be written
+      for 2 s, and written anyway it is ignored (the count moves, 11 more IRQs in 500 ms); only DSP
+      reset stops it. High speed 91h leaves high speed when its block ends. The SB16 takes D0h in
+      high speed within 4 us. So TEST's /stopres (stop by DSP reset) is the right way under SBECORE.
   - **DOOM2 and Hexen at cycles=150000** (2026-12-09, SBEINIT, the guests' reads of 22Eh timed, WAV
     capture from the guest; Hexen needs one key at its demo notice, and Esc during its startup
     screen quits it). The SB IRQ acknowledges average 11.63 ms (DMX's 11.61 ms blocks; 13.45 ms at
