@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Sound Blaster Live!: the interpolation ROMs use the card's measured
+    kernels, the compare instructions and LOG set the flags as on the card,
+    and the half loop interrupt registers, which the card lacks, read 0.
   - [AI] Sound Blaster Live!: more of the card measured (SLPROBE): SKIP's test
     word, the flags and accumulator after every instruction, the filter's Q
     gain and damping at high cutoffs, the interpolation ROMs, the shortest
