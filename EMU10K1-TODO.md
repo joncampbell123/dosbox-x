@@ -238,6 +238,14 @@ in `src/hardware/emu10k1.cpp`.
       the stream voice (62 in 4.xx, 61 in 2.01) is set up the same (IFATN 0Eh plus sustain 7Fh: CVCF
       804Dh, -6 dB; sends B and C FFh to buses 1 and 0; 8 bit, no filter, ROM 0, the DMA buffer as
       the loop). At the same passage the SB Live! is 5.4 dB below the emulated SB16: SBECORE's -6 dB.
+  - **DOOM2 and Hexen at cycles=150000** (2026-12-09, SBEINIT, the guests' reads of 22Eh timed, WAV
+    capture from the guest; Hexen needs one key at its demo notice, and Esc during its startup
+    screen quits it). The SB IRQ acknowledges average 11.63 ms (DMX's 11.61 ms blocks; 13.45 ms at
+    30000 cycles), spread 1.9-2.0 ms against the SB16's 0.8-1.0 ms (SBECORE synthesizes FM before
+    passing the IRQ on; DMX's buffer is 186 ms). DOOM2 clean. A tick per FM ring turn (20.5 ms) in
+    quiet parts came from the 8 point interpolation reading memory before the loop start; it now
+    reads the loop's end there. Hexen: two waveform jumps in 85 s (to 6700, mid-swing, then smooth),
+    not explained; none on the SB16.
 
 - **Measured on an SB Live! (SLPROBE 3, 2026-12-09, a CT4620-class card, revision 08h, subsystem
   80271102h, in plain DOS; the probe is src/tools/sblive/slprobe.c, a DOS/4GW program).** What changed in the
