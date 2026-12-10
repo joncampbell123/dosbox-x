@@ -701,6 +701,12 @@ TEST(KioskCatalogRecoveryTest, CopiesAreNoMoreReadableThanTheCatalog) {
     ASSERT_TRUE(db.Open(f.path));
     db.Close();
     ASSERT_EQ(chmod(f.path.c_str(), 0600), 0);
+    // A copy is readable by its group only if that group is the catalog's
+    auto group_safe = [](const std::string& copy, const std::string& catalog) {
+        struct stat c, m;
+        if (stat(copy.c_str(), &c) != 0 || stat(catalog.c_str(), &m) != 0) return false;
+        return (c.st_mode & 0070) == 0 || (c.st_gid == m.st_gid && (c.st_mode & 0070 & ~(m.st_mode & 0070)) == 0);
+    };
     struct UmaskGuard {
         mode_t old;
         ~UmaskGuard() { umask(old); }
@@ -722,6 +728,25 @@ TEST(KioskCatalogRecoveryTest, CopiesAreNoMoreReadableThanTheCatalog) {
     ASSERT_EQ(stat(f.path.c_str(), &st), 0);
     EXPECT_EQ(st.st_mode & 0077, 0u) << "the restored catalog is readable by others";
     EXPECT_EQ(st.st_mode & 0600, 0600u) << "the restored catalog is not writable";
+
+    // A group-readable catalog in a group other than the one new files get (a supplementary
+    // group): its backup keeps that group, or is not group-readable at all
+    gid_t groups[64];
+    const int n = getgroups(64, groups);
+    gid_t other_group = getegid();
+    for (int i = 0; i < n; ++i) {
+        if (groups[i] != getegid()) { other_group = groups[i]; break; }
+    }
+    if (other_group != getegid()) {
+        ASSERT_EQ(chown(f.path.c_str(), static_cast<uid_t>(-1), other_group), 0);
+    }
+    ASSERT_EQ(chmod(f.path.c_str(), 0640), 0);
+    KioskTestRemove(bak.c_str());
+    ASSERT_TRUE(db.Open(f.path)); // Takes a new backup
+    db.Close();
+    EXPECT_TRUE(group_safe(bak, f.path)) << "the backup is readable by a group the catalog is not";
+    ASSERT_EQ(stat(bak.c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0007, 0u);
 }
 #endif
 
@@ -1593,14 +1618,26 @@ TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
     KioskNotices::TakeAll(notices); // Dropped, as a re-exec drops the queue
     EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "marked announced although never shown";
 
-    // The hub after the game: the UI takes the notice, which marks it announced
-    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
+    // The hub after the game, with another toast on screen: the repair notice waits behind it and
+    // stays unclaimed (a re-exec now would drop it); it is claimed as it is displayed
     KioskUI& ui = KioskUI::GetInstance();
     ASSERT_TRUE(ui.InitializeContext());
+    for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
+    ui.ShowToast("Library restored from the last backup", 5.0f);
+    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
     ui.NewFrame();
     ui.RenderFrame();
+    EXPECT_EQ("Library restored from the last backup", ui.GetActiveToastMessage());
+    EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "claimed while still waiting in the queue";
+    ui.TickToasts(5.1f);
+    EXPECT_EQ("Data partition repaired after damage; some files may be lost.", ui.GetActiveToastMessage());
     EXPECT_FALSE(KioskHost::IsApplianceDataRepairPending());
     EXPECT_FALSE(KioskHost::MarkApplianceDataRepairAnnounced()) << "claimed only once";
+    for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
+
+    // A claim that fails (another session announced it first) shows nothing
+    EXPECT_FALSE(ui.QueueToast("claimed elsewhere", 3.0f, []() { return false; }));
+    EXPECT_EQ("", ui.GetActiveToastMessage());
     mgr.Shutdown();
     ASSERT_TRUE(mgr.Initialize(":memory:", "")); // Another session this boot: no repeat
     KioskNotices::TakeAll(notices);
@@ -9165,6 +9202,25 @@ TEST(KioskToastQueueTest, QueuedToastsWaitTheirTurnAndShowToastStillReplaces) {
 // A startup notice (the in-memory fallback warning) must survive a later notice posted before
 // the first frame (a USB scan result), and must be drawn on the countdown screen, which is all
 // an unattended start shows before it boots.
+// A claim belongs to its queued toast: when that toast is dropped (here by an interruption with
+// the same text) the claim goes with it, and never suppresses a later toast with the same text
+TEST(KioskToastQueueTest, ClaimTravelsWithItsToast) {
+    KioskUI& ui = KioskUI::GetInstance();
+    for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
+    ASSERT_EQ("", ui.GetActiveToastMessage());
+    int claims = 0;
+    ui.QueueToast("first", 1.0f);
+    ASSERT_TRUE(ui.QueueToast("same text", 1.0f, [&claims]() { ++claims; return false; }));
+    ui.InterruptToast("same text", 1.0f); // Drops the queued copy, and its claim
+    ui.TickToasts(1.1f);                 // The interruption ends; "first" resumes
+    EXPECT_EQ("first", ui.GetActiveToastMessage());
+    ui.QueueToast("same text", 1.0f);    // No claim this time
+    ui.TickToasts(1.1f);
+    EXPECT_EQ("same text", ui.GetActiveToastMessage()) << "a dropped toast's claim suppressed a later one";
+    EXPECT_EQ(0, claims);
+    for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
+}
+
 TEST(KioskToastQueueTest, StartupNoticesQueueAndShowDuringCountdown) {
     ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
     KioskManager::GetInstance().Initialize("", "");

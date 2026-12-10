@@ -7,6 +7,7 @@
 #include "imgui.h"
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -81,8 +82,10 @@ public:
     void ShowToast(const std::string& message, float duration_sec = 3.0f); // Replaces the current toast
     // Shows message after the current toast instead of replacing it (background-job outcomes,
     // which must not be lost). Up to kMaxQueuedToasts wait; the oldest is dropped beyond that.
-    // False when it was dropped as a repeat of a toast already showing or waiting
-    bool QueueToast(const std::string& message, float duration_sec = 3.0f);
+    // False when it was dropped as a repeat of a toast already showing or waiting, or its claim
+    // failed. claim runs once, just before the toast is first displayed; false drops the toast.
+    bool QueueToast(const std::string& message, float duration_sec = 3.0f,
+                    std::function<bool()> claim = std::function<bool()>());
     // Shows message now; the toast it replaces resumes after it with the time it had left
     void InterruptToast(const std::string& message, float duration_sec = 3.0f);
     // Advances the toast timer; when the current toast expires the next queued one shows
@@ -140,7 +143,12 @@ private:
     std::string m_toast_message;
     float m_toast_timer = 0.0f;
     enum { kMaxQueuedToasts = 4 };
-    std::deque<std::pair<std::string, float> > m_toast_queue; // Main thread only
+    struct QueuedToast {
+        std::string message;
+        float duration_sec = 3.0f;
+        std::function<bool()> claim; // Run just before it is first displayed; false drops it
+    };
+    std::deque<QueuedToast> m_toast_queue; // Main thread only
     bool m_toast_is_interrupt = false;                         // The current toast came from InterruptToast
     std::pair<std::string, float> m_suspended_toast;           // Interrupted toast + time left; empty = none
     uint32_t m_last_frame_ticks = 0;

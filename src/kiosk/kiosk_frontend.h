@@ -40,9 +40,9 @@ struct KioskNotice {
     std::string message;
     float duration_sec = 3.0f;
     bool interrupt = false; // Shown at once, ahead of the current toast (PostNow)
-    // Run by the UI when it takes the notice to show it (main thread). A notice posted before a
-    // guest session that the UI never drains (the process re-execs) is never "taken".
-    std::function<void()> on_taken;
+    // Run by the UI (main thread) just before it first displays the notice; false drops it. A
+    // notice this process never displays (it re-execs into a game first) is never claimed.
+    std::function<bool()> claim;
 };
 
 // Thread-safe queue of user-facing notices (toasts). Core services and worker threads post;
@@ -54,9 +54,10 @@ public:
     static void Post(const std::string& message, float duration_sec = 3.0f) {
         Push(message, duration_sec, false);
     }
-    // The same, with a callback for when the UI takes it to show it (e.g. "announced once")
-    static void Post(const std::string& message, float duration_sec, std::function<void()> on_taken) {
-        Push(message, duration_sec, false, std::move(on_taken));
+    // The same, shown only if claim succeeds when it is about to be displayed (e.g. "announce
+    // once per boot")
+    static void Post(const std::string& message, float duration_sec, std::function<bool()> claim) {
+        Push(message, duration_sec, false, std::move(claim));
     }
     // Shown at once, the current toast resuming after it: the direct answer to something the
     // user just did (a refused launch), which must not wait behind an older toast
@@ -77,7 +78,7 @@ public:
 
 private:
     static void Push(const std::string& message, float duration_sec, bool interrupt,
-                     std::function<void()> on_taken = std::function<void()>()) {
+                     std::function<bool()> claim = std::function<bool()>()) {
         if (message.empty()) return;
         State& s = GetState();
         std::lock_guard<std::mutex> lock(s.mutex);
@@ -85,7 +86,7 @@ private:
         n.message = message;
         n.duration_sec = duration_sec;
         n.interrupt = interrupt;
-        n.on_taken = std::move(on_taken);
+        n.claim = std::move(claim);
         s.queue.push_back(n);
         while (s.queue.size() > kMaxQueued) s.queue.pop_front();
     }

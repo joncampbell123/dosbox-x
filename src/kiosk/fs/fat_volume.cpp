@@ -337,8 +337,11 @@ bool SyncHostFile(std::FILE* f) {
     return _commit(_fileno(f)) == 0;
 #elif defined(__APPLE__)
     // fsync on macOS can leave the data in the drive's volatile cache; F_FULLFSYNC asks for
-    // permanent storage (fsync when the filesystem does not support it)
-    return fcntl(fileno(f), F_FULLFSYNC) == 0 || fsync(fileno(f)) == 0;
+    // permanent storage. Only a filesystem that does not support it (some network and FUSE
+    // filesystems) falls back to fsync; any other failure (an I/O error) is a failure.
+    if (fcntl(fileno(f), F_FULLFSYNC) == 0) return true;
+    if (errno != ENOTSUP && errno != EINVAL && errno != ENOTTY) return false;
+    return fsync(fileno(f)) == 0;
 #else
     return fsync(fileno(f)) == 0;
 #endif

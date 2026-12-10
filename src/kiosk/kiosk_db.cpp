@@ -515,10 +515,13 @@ bool IsEmptyFile(const std::string& path) {
     return empty;
 }
 
-// Creates an empty file at path with model's read permissions (POSIX; on Windows the folder's
-// permissions apply), so a copy of the catalog is never published wider than it. The owner can
-// always read and write it: the copy is written and synced after this, and a restored catalog
-// must be writable (a read-only backup still restores).
+// Creates an empty file at path that is never readable by anyone model's permissions exclude
+// (POSIX; on Windows the folder's permissions apply), so a copy of the catalog is never
+// published wider than it.
+// It is created owner-only; group bits are kept only when the copy's group is model's (a new file
+// can take another group: the process's, or a setgid folder's). The owner can always read and
+// write it: the copy is written and synced after this, and a restored catalog must be writable
+// (a read-only backup still restores).
 bool CreateEmptyFileLike(const std::string& path, const std::string& model) {
 #if defined(_WIN32)
     (void)model;
@@ -526,9 +529,16 @@ bool CreateEmptyFileLike(const std::string& path, const std::string& model) {
     return f != nullptr && std::fclose(f) == 0;
 #else
     struct stat st;
-    const mode_t mode = ((::stat(model.c_str(), &st) == 0) ? (st.st_mode & 0666) : 0600) | 0600;
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+    const bool have_model = ::stat(model.c_str(), &st) == 0;
+    mode_t mode = (have_model ? (st.st_mode & 0666) : 0600) | 0600;
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return false;
+    struct stat mine;
+    bool same_group = have_model && ::fstat(fd, &mine) == 0 && mine.st_gid == st.st_gid;
+    if (have_model && !same_group && (mode & 0060) != 0) {
+        same_group = ::fchown(fd, static_cast<uid_t>(-1), st.st_gid) == 0; // Allowed if we are in it
+    }
+    if (!same_group) mode &= ~static_cast<mode_t>(0070);
     const bool ok = ::fchmod(fd, mode) == 0; // Exactly mode: the umask applies to the catalog itself
     return (::close(fd) == 0) && ok;
 #endif

@@ -212,10 +212,11 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
             KioskNotices::Post("Data partition unavailable (" + data_notice + "); nothing will be saved.", 15.0f);
         } else if (KioskHost::IsApplianceDataRepairPending()) {
             LOG_MSG("KIOSK: The data partition was repaired at boot; files it could not save are in lost+found");
-            // Marked announced only when the UI takes it: a session that boots straight into a
-            // game never shows it, and the hub after the game posts it again
+            // Claimed (marked announced) only as the UI displays it: a session that re-execs into
+            // a game first never claims it, and the hub after the game posts it again. A failed
+            // claim (another session announced it, or the marker cannot be written) shows nothing.
             KioskNotices::Post("Data partition repaired after damage; some files may be lost.", 15.0f,
-                               []() { KioskHost::MarkApplianceDataRepairAnnounced(); });
+                               []() { return KioskHost::MarkApplianceDataRepairAnnounced(); });
         }
     }
 

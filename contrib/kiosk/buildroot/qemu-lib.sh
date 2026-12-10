@@ -101,14 +101,24 @@ if png:
         print('no screenshot: %s' % e)
 EOF
     # POSIX sh has no local variables: ql_ names stay clear of the callers' (a test's loop counter)
+    if [ "$ql_cut" -ne 0 ] && [ "$ql_cut" -ne 2 ]; then
+        # The monitor failed before "quit" went through. If QEMU is still running, the kill below
+        # is the cut; if it is gone, it stopped on its own (it exited between the connect and
+        # "quit"): nothing was cut. The pause lets a QEMU that is already exiting finish (and an
+        # unreaped one would still answer kill -0, so ask ps for its state).
+        sleep 1
+        if kill -0 "$QEMU_PID" 2>/dev/null && [ "$(ps -o stat= -p "$QEMU_PID" 2>/dev/null | cut -c1)" != Z ]; then
+            echo "QEMU monitor failed (python exit $ql_cut); killing QEMU instead"
+        else
+            echo "QEMU stopped on its own before the cut (monitor exit $ql_cut)"
+            ql_cut=2
+        fi
+    fi
     ql_wait=0
     while kill -0 "$QEMU_PID" 2>/dev/null && [ "$ql_wait" -lt 30 ]; do sleep 1; ql_wait=$((ql_wait + 1)); done
     kill "$QEMU_PID" 2>/dev/null || true
     wait "$QEMU_PID" 2>/dev/null || true
     QEMU_PID=
-    if [ "$ql_cut" -ne 0 ] && [ "$ql_cut" -ne 2 ]; then
-        echo "QEMU monitor failed (python exit $ql_cut); QEMU was killed instead"
-    fi
     [ "$ql_cut" -ne 2 ]
 }
 
