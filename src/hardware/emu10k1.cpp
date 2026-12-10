@@ -1359,13 +1359,15 @@ void EMU10K1::voices_run(void) {
 				x = (double)voice_sample(addr,w8,stereo,side);
 			}
 			else {
-				/* 8 points around the position; past the loop end from the loop start */
+				/* 8 points around the position; past the loop end from the loop start, and before the
+				 * loop start from the loop end (the samples just played, as the card's cache has them) */
 				const uint32_t mls = m[VR_PSST] & 0xFFFFFFu, mle = m[VR_DSL] & 0xFFFFFFu;
 				const float *h = emu_interp[rom][frac >> 8u];
 				x = 0.0;
 				for (int k=0;k < 8;k++) {
 					uint32_t a = (addr + (uint32_t)(k - 3)) & 0xFFFFFFu;
 					if (k > 3 && mle > mls && a >= mle && addr < mle) a = mls + (a - mle);
+					else if (k < 3 && mle > mls && addr >= mls && addr < mle && addr < mls + 3u && a < mls) a = mle - (mls - a);
 					x += (double)h[k] * (double)voice_sample(a,w8,stereo,side);
 				}
 			}

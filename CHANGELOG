@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Sound Blaster Live!: the interpolation reads the samples before a
+    loop's start from its end, as the card's cache has them, which removes a
+    tick per loop in Creative's DOS FM synthesis (heard in DOOM2's quiet
+    parts).
   - [AI] Sound Blaster Live!: the interpolation ROMs use the card's measured
     kernels, the compare instructions and LOG set the flags as on the card,
     and the half loop interrupt registers, which the card lacks, read 0.
