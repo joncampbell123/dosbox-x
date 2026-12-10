@@ -247,6 +247,22 @@ in `src/hardware/emu10k1.cpp`.
       for 2 s, and written anyway it is ignored (the count moves, 11 more IRQs in 500 ms); only DSP
       reset stops it. High speed 91h leaves high speed when its block ends. The SB16 takes D0h in
       high speed within 4 us. So TEST's /stopres (stop by DSP reset) is the right way under SBECORE.
+    - Detecting the emulation (2026-12-10, SBEINIT.COM 4.05 disassembled, plus a probe under
+      emulation that lists the MCB chain and vectors before and after SBEINIT). The DSP version
+      (4.13) does not tell it from a real SB16. SBEINIT stays resident (INT 21h 3100h): an MCB named
+      SBEINIT, 4720 bytes (MEM /C: SBEINIT 4,736), its environment freed. SBECORE is in XMS and not
+      in the MCB chain. SBEINIT's INT 2Fh handler (09B9): AX=DEE1h install check returns DEE2h (DEE1h
+      unchanged without it); DEE2h is the 1606h (Windows exit) path, which a second SBEINIT run calls
+      after the check ("... currently loaded ..."); DEE3h is the 1605h (Windows start) path; 530Bh
+      with BX=2 shuts down and BX=3 restarts (a power management notice, not confirmed). It also
+      hooks INT 15h 4F53h (Ctrl+Alt+Del shuts the card down), INT 21h 4Bh, INT 20h and INT 27h
+      (counts program starts and exits, skips COMMAND, checks for \WIN paths), INT 6Eh and the
+      Live!'s PCI IRQ vector (IRQ 11 here, so INT 73h; the SB IRQ 5 vector is unchanged). Its calls
+      into SBECORE are INT 67h AX=DEE1h with a function in BH (00h, 01h, 06h, 08h, 0Ah, 0Dh-10h,
+      12h, 14h-1Bh) and AX=DEE0h, in the unused part of the VCPI range; the real mode INT 67h vector
+      stays in EMM386 and SBEINIT reads the IDT (SIDT), so SBECORE most likely takes them in
+      protected mode. Known from the disassembly only, not called. For TEST: INT 2Fh DEE1h -> DEE2h
+      means Creative's SB16 emulation, which needs hispeed_blocking = 1. Not checked on the card.
   - **DOOM2 and Hexen at cycles=150000** (2026-12-09, SBEINIT, the guests' reads of 22Eh timed, WAV
     capture from the guest; Hexen needs one key at its demo notice, and Esc during its startup
     screen quits it). The SB IRQ acknowledges average 11.63 ms (DMX's 11.61 ms blocks; 13.45 ms at
