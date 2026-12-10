@@ -260,14 +260,39 @@ in `src/hardware/emu10k1.cpp`.
     samples. SLPROBE 3's capture analysis assumed silence before the start; SLPROBE 4 prints raw
     windows at the start, the wraps and the stop.
 
+- **SLPROBE 4 (2026-12-09, same card).** What changed in the emulation:
+  - SKIP: bit 30 of the test word ANDs the three terms (else OR); within a term all its conditions
+    must hold (low 5 bits flags set, high 5 bits flags clear), except in mode 1 where one is enough;
+    an empty term is false. So 7FFFFFFFh is always, 3FFFFFFFh and FFFFFFFFh never. Measured for every
+    mode with true/false/empty terms. Writing 57h does nothing. SKIP's A: only 57h gives the flags
+    (constants, the accumulator, noise, DBAC, GPRs all test no flags set).
+  - Flags: overflow (10h) also for the wrapping MACW/MACW1/MACINTW; borrow (02h) set unless the 32
+    bit add of A and the product's integer part (negated for MACS1/MACW1; A + X for ACC3) carries.
+    One TSTNEG case gave 07h (06h here).
+  - Accumulator: TSTNEG/LIMIT/LIMIT1 leave A - Y, ANDXOR/LOG/EXP A + (X + 1) * Y (exact fit).
+    EXP with an exponent above X: all 59 cases match the rule from SLPROBE 3.
+  - Filter: Q gain 1 - q/16 up to Q 8, then 3/4 - q/32 (all 16 exact); D for Q 0 peaks at C0h (1.40)
+    and falls to 1.0 at FEh (E0h 1.22, F8h 1.03), now a table; Q divides D by 2^(q/4) (Q 4, 8, C).
+  - Interpolation ROMs 1-7: lower cutoffs (fitted 0.885, 0.69, 0.58, 0.47, 0.34, 0.25 of the input
+    Nyquist for ROMs 2-7, 5-7 closely) and a DC gain of 0.944; ROM 1 rings past the window (taken as
+    the whole band). ROM 7 is not silent (SLPROBE 3's silence was the filter state left over).
+  - Envelope: attack 50h-78h within 10% of the table (43/22/11.5/9 ms); 7Fh about 6 ms (was instant);
+    hold 7Eh 86 ms (84.5 here); decay 7Fh to silence about 20 ms. The attack starts slower than linear.
+  - Cache: the cache holds 64 bytes. The play address trails CCCA by the CIS written but at most by the
+    samples in the cache less 3: Linux's CIS 61 plays 16 bit mono from start + 32 (lead 29), Creative's
+    3Ch plays 8 bit from the start. Capping stereo pairs as frames (13 for 16 bit) made Creative's DOS
+    driver click in DOOM2, so the cap is per voice width only (stereo not measured). Stop on loop end
+    stops the channel as CCCA passes the loop end, without playing the cached samples, and the channel
+    then holds the sample at its address (16 bit: 2084 of a 64-2112 loop; 8 bit: 2052).
+
 ## Open questions
 
 - The cache (see stage 8): the lead is the CIS last written and stays fixed; the hardware keeps
   refilling the cache (CIS and CCR_READADDRESS change), the cache data registers (CD0-CDF) are
   not emulated, and whether stop on loop end stops the voice when the fetch or the playback
   reaches the loop end is a guess (here the playback, so the cached samples play).
-- SKIP's term combination modes 0, 2, 3; internal tank size and compression; ALIGN/CLEAR.
+- Internal tank size and compression; ALIGN/CLEAR; the cache lead of stereo pairs; TSTNEG's flags.
 - The output gain (see stage 2).
 - Envelope shapes: the attack curve (measured: exponential start, then linear), the hold time units,
-  decay in dB vs linear for the modulation envelope; the filter above cutoff C0h and the Q gain table;
-  the interpolation ROMs' passbands; the noise generator (SLPROBE 4 covers some of these).
+  decay in dB vs linear for the modulation envelope; interpolation ROMs 1-4 (longer captures); the
+  noise generator; HLIPL (never set on the card).
