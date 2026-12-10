@@ -724,8 +724,10 @@ static uint8_t port_61_data = 0;
 
 /* PCI chipsets: SERR# (a one clock pulse from a PCI device) latches in port 61h bit 7 and raises the
  * NMI, unless bit 2 disables it; a pulse while the latch is set is lost. Writing bit 2 = 1 clears the
- * latch (the NMI handler sets bit 2 and clears it again). The SB Live! (EMU10K1) legacy I/O capture
- * signals through SERR#. Not in the save state (a latch held at that moment is lost). */
+ * latch (the NMI handler sets bit 2 and clears it again). The NMI comes from the latch: with the NMI
+ * masked at port 70h, a latch cleared before the NMI is unmasked gives none. The SB Live! (EMU10K1)
+ * legacy I/O capture signals through SERR#. Not in the save state (a latch held at that moment is
+ * lost). */
 static bool port_61_serr = false;
 
 void KEYBOARD_PCI_SERR(void) {
@@ -759,7 +761,10 @@ static void write_p61(Bitu, Bitu val, Bitu) {
         bool pit_output_enabled = !!(val & 0x2);
         PCSPEAKER_SetType(pit_clock_gate_enabled, pit_output_enabled);
     }
-    if (val & 0x04) port_61_serr = false;
+    if ((val & 0x04) && port_61_serr) {
+        port_61_serr = false;
+        if (!CPU_NMI_gate && !CPU_NMI_active) CPU_NMI_pending = false;	/* masked, not delivered: gone */
+    }
     port_61_data = val;
 }
 
