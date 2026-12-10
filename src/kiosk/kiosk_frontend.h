@@ -40,8 +40,8 @@ struct KioskNotice {
     std::string message;
     float duration_sec = 3.0f;
     bool interrupt = false; // Shown at once, ahead of the current toast (PostNow)
-    // Run by the UI (main thread) just before it first displays the notice; false drops it. A
-    // notice this process never displays (it re-execs into a game first) is never claimed.
+    // Run by the UI (main thread) as it first draws the notice; false drops it unseen. A notice
+    // this process never draws (replaced first, or it re-execs into a game) is never claimed.
     std::function<bool()> claim;
 };
 
@@ -54,8 +54,7 @@ public:
     static void Post(const std::string& message, float duration_sec = 3.0f) {
         Push(message, duration_sec, false);
     }
-    // The same, shown only if claim succeeds when it is about to be displayed (e.g. "announce
-    // once per boot")
+    // The same, shown only if claim succeeds as it is first drawn (e.g. "announce once per boot")
     static void Post(const std::string& message, float duration_sec, std::function<bool()> claim) {
         Push(message, duration_sec, false, std::move(claim));
     }

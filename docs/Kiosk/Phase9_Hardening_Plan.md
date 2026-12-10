@@ -45,7 +45,7 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **9.3** | Power loss: repeated power cuts on one appliance disk; the catalog and data partition recover | 🟡 In progress: catalog check and backup restore, data-partition repair and notices, QEMU power-cut test (part 23, [below](#93-power-loss-resilience-part-23)) | `feat/kiosk-phase-9-part23` |
 | **9.1, 9.2, 9.5** | End-to-end validation (see implementation plan) | ⬜ After 9.3 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **219** / **223** after the §9.3 catalog recovery and data-partition notices (and its PR review) (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **224** / **228** after the §9.3 catalog recovery and data-partition notices (and its PR review) (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -621,7 +621,7 @@ Before this part:
   - First, a `generation` in `kiosk_meta` is bumped and committed.
   - A catalog this open created never becomes the backup.
 - **Recovery.** In this order, so a cut at any step leaves the next start a recoverable state:
-  1. Stage a copy of the backup. A backup that is damaged, empty or foreign is moved aside, never overwritten. A backup that can't be checked or copied now means nothing is moved.
+  1. Stage a snapshot of the backup (through SQLite, from the read transaction that checked it, so rows still in its WAL come too). A backup that is damaged, empty, not a full catalog, or another catalog's (when the catalog's own id can still be read) is moved aside with its sidecars, never overwritten. A backup that can't be checked or copied now means nothing is moved.
   2. Move the catalog aside as `catalog.db.damaged-<UTC>`, then its `-wal`/`-shm`.
   3. Place the staged copy and open it (`RESTORED_BACKUP`), or start a new catalog (`RESET`).
 - **Two more cases restore the backup:**
@@ -684,7 +684,8 @@ Before this part:
   - (POSIX) the backup and a restored copy are no more readable than the catalog, and a read-only backup still restores.
 - **`KioskHostTest.ApplianceDataNotice*`, `DataPartitionRepairIsAnnouncedOncePerBoot`** (the repair is marked announced only when the UI takes the toast).
 - **`KioskToastQueueTest.ClaimTravelsWithItsToast`.**
-- **Totals:** 219 on Windows, 223 on Linux.
+- **Third review round:** `BackupWithoutTheCatalogTablesIsNotRestored`, `RestoreIncludesTheBackupsWal`, `LeftoverRollbackJournalIsSetAside`, `InterruptedRecoveryIsStillAnnounced`, `DamagedCatalogDoesNotTakeAnotherCatalogsBackup`.
+- **Totals:** 224 on Windows, 228 on Linux.
 
 **Reviews (code-reviewer, twice).** Fixed:
 - an interrupted or failed recovery could let the next start replace the good backup with an empty or older catalog;
@@ -701,7 +702,7 @@ Before this part:
 
 **PR #31 review (13 threads).** Fixed:
 - a backup is inspected in one read transaction (`InspectBackup`: absent, usable, damaged, not a catalog, newer, unreadable), and only a usable one with the same `catalog_id` is compared by generation or restored;
-- an unreadable or newer-schema backup is kept as it is; a damaged, foreign or non-catalog one is set aside, never overwritten;
+- an unreadable or newer-schema backup is kept as it is; a damaged, foreign or non-catalog one is set aside, never overwritten (a damaged catalog is checked against its backup's `catalog_id` only when its own id can still be read; otherwise any usable backup at its path is restored);
 - a missing (or 0-byte) catalog's orphan `-wal`/`-shm` are kept aside even with no backup, and the reset is announced ("Library file was missing"); sidecars are recorded apart from a damaged main file;
 - copies of the catalog (backup, staging, restore) take its permission bits on POSIX, with owner read/write;
 - macOS syncs with `F_FULLFSYNC`;
@@ -718,6 +719,18 @@ Re-verified after the fixes: 218 Windows and 222 Linux Kiosk tests; BootTest; Po
 - `ql_power_off` treats a QEMU that stopped on its own between the monitor connect and `quit` as no cut.
 
 Re-verified: 219 Windows and 223 Linux Kiosk tests; BootTest; PowerCutTest PASS (`LOG.TXT` 1284 → 13841 lines across the cuts, 20080 at the final boot).
+
+**PR #31 third round (12 threads and one follow-up).** Fixed:
+- a backup is restored from a snapshot SQLite takes in the read transaction that passed the checks (rows in the backup's `-wal` included), and only if it has a catalog id and the catalog tables;
+- a backup is set aside together with its `-wal`/`-shm`/`-journal`; a refreshed backup never inherits the old one's `-wal`;
+- a leftover rollback `-journal` of a lost catalog is moved aside like its WAL, not replayed onto the restored copy;
+- a damaged catalog whose id can be read does not take another catalog's backup; a catalog whose generation cannot be read is neither replaced nor backed up;
+- a durable `<catalog>.recovering` marker lets the next start finish, and announce, a recovery cut short while the catalog was missing;
+- the empty-catalog test reads metadata only (a FIFO at the path no longer blocks the open); a failed text conversion of `catalog_id` is an error, not an empty id;
+- the repair toast is claimed only when a frame draws it (a toast replaced before it is drawn stays unclaimed); the test uses its own marker path (`DOSBOX_KIOSK_DATA_REPAIR_MARKER`);
+- the boot test fails when its power cut found QEMU already stopped, and `ql_power_off` decides a fallback cut by the kill's result.
+
+Re-verified: 224 Windows and 228 Linux Kiosk tests; BootTest (with the new cut check); PowerCutTest PASS (`LOG.TXT` 1238 → 13640 lines across the cuts, 19713 at the final boot; catalog restore and partition repair passed).
 
 **Limits:**
 - Killing QEMU loses the guest's page cache and its writes in flight, but not a disk's own volatile write cache. Real hardware with a lying write cache is untested.

@@ -197,14 +197,20 @@ private:
     bool OpenInternal(const std::string& path);
     KioskDbFallback TryOpenInternal(const std::string& path);
     // Moves the damaged file at path aside and opens the backup or a new catalog in its place
-    KioskDbFallback RecoverDamagedInternal(const std::string& path, bool older_than_backup);
+    // known_id: the catalog's id when it was read while the file was open (older_than_backup)
+    KioskDbFallback RecoverDamagedInternal(const std::string& path, bool older_than_backup,
+                                           const std::string& known_id = std::string());
     // kiosk_meta 'generation': bumped (committed) before every backup, so a catalog that falls
     // back to an older state (a lost WAL, an empty file) reads lower than its backup. -1 if unread.
     long long ReadGenerationInternal();
-    // The catalog file is missing but its backup is there: puts a copy of the backup in place
-    KioskDbFallback RestoreMissingInternal(const std::string& path);
-    KioskDbFallback StageBackupInternal(const std::string& path, std::string& out_staged,
-                                        std::string& out_damaged_backup);
+    // The catalog file is missing but its backup is there: puts a copy of the backup in place.
+    // interrupted: an earlier recovery was cut short (its marker is there), so starting empty is
+    // a reset to announce even if nothing else is left of the old catalog.
+    KioskDbFallback RestoreMissingInternal(const std::string& path, bool interrupted);
+    // Stages a self-contained snapshot of a usable backup. expected_id, when known, must match
+    // the backup's catalog_id; another catalog's backup is set aside like a damaged one.
+    KioskDbFallback StageBackupInternal(const std::string& path, const std::string& expected_id,
+                                        std::string& out_staged, std::string& out_damaged_backup);
     void RefreshBackupInternal(const std::string& path);
     KioskDbFallback MigrateSchemaInternal();
     bool ReadUserVersionInternal(int& out_version);

@@ -175,7 +175,7 @@ struct KioskTestDbFile {
     }
     void Remove() const {
         // ".bak": every clean open of a file catalog refreshes its backup (part 23)
-        const char* suffixes[] = {"", "-wal", "-shm", "-journal", ".bak"};
+        const char* suffixes[] = {"", "-wal", "-shm", "-journal", ".bak", ".bak-wal", ".bak-shm", ".recovering"};
         for (const char* s : suffixes) KioskTestRemove((path + s).c_str());
     }
 };
@@ -380,11 +380,50 @@ static void KioskTestCatalogWithBackup(const std::string& path) {
     ASSERT_EQ(KioskTestQuickCheck(KioskDatabase::BackupPathFor(path)), "ok");
 }
 
+// kiosk_meta 'catalog_id' read on a connection of its own; empty if it cannot be read
+static std::string ReadCatalogIdForTest(const std::string& path) {
+    sqlite3* db = nullptr;
+    sqlite3_stmt* st = nullptr;
+    std::string id;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK &&
+        sqlite3_prepare_v2(db, "SELECT value FROM kiosk_meta WHERE key = 'catalog_id';", -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0)) {
+        id = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    return id;
+}
+
+// Overwrites the b-tree page header of an index's root page: quick_check fails, while other
+// tables (kiosk_meta) stay readable
+static bool KioskTestCorruptIndex(const std::string& path, const char* index) {
+    sqlite3* db = nullptr;
+    sqlite3_stmt* st = nullptr;
+    long root = 0;
+    int page_size = 0;
+    if (sqlite3_open(path.c_str(), &db) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(db, "SELECT rootpage FROM sqlite_master WHERE name = ?1;", -1, &st, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(st, 1, index, -1, SQLITE_STATIC);
+            if (sqlite3_step(st) == SQLITE_ROW) root = static_cast<long>(sqlite3_column_int64(st, 0));
+        }
+        sqlite3_finalize(st);
+        st = nullptr;
+        sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;", nullptr, nullptr, nullptr);
+        if (sqlite3_prepare_v2(db, "PRAGMA page_size;", -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
+            page_size = sqlite3_column_int(st, 0);
+        }
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return root > 1 && page_size >= 512 && KioskTestOverwrite(path, (root - 1) * page_size, 8, 0xA5);
+}
+
 // Removes what a recovery left beside the test file
 struct KioskTestRecoveryLeftovers {
     KioskDbRecoveryNote note;
     ~KioskTestRecoveryLeftovers() {
-        const char* suffixes[] = {"", "-wal", "-shm"};
+        const char* suffixes[] = {"", "-wal", "-shm", "-journal"};
         for (const std::string& p : {note.damaged_copy, note.damaged_backup, note.leftover_sidecars}) {
             if (p.empty()) continue;
             for (const char* s : suffixes) KioskTestRemove((p + s).c_str());
@@ -749,6 +788,126 @@ TEST(KioskCatalogRecoveryTest, CopiesAreNoMoreReadableThanTheCatalog) {
     EXPECT_EQ(st.st_mode & 0007, 0u);
 }
 #endif
+
+// A backup holding only kiosk_meta (no catalog tables) is not a library: never restored
+TEST(KioskCatalogRecoveryTest, BackupWithoutTheCatalogTablesIsNotRestored) {
+    KioskTestDbFile f("bak_meta_only");
+    const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    ASSERT_TRUE(KioskTestRawExec(bak,
+        "CREATE TABLE kiosk_meta (key TEXT PRIMARY KEY, value TEXT);"
+        "INSERT INTO kiosk_meta VALUES ('catalog_id', 'someone'), ('generation', '5');"
+        "PRAGMA user_version = 3;"));
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path)); // No catalog, only that backup
+    KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+    EXPECT_EQ(left.note.kind, KioskDbRecovery::RESET) << "a kiosk_meta-only file was restored";
+    EXPECT_FALSE(left.note.damaged_backup.empty()) << "set aside, kept";
+    db.Close();
+    EXPECT_TRUE(KioskTestRawExec(f.path, "SELECT 1 FROM catalog_items LIMIT 1;")) << "the new catalog has its tables";
+}
+
+// The restore holds what passed inspection, including rows only in the backup's WAL
+TEST(KioskCatalogRecoveryTest, RestoreIncludesTheBackupsWal) {
+    KioskTestDbFile f("bak_with_wal");
+    KioskTestCatalogWithBackup(f.path);
+    const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(sqlite3_open(bak.c_str(), &raw), SQLITE_OK);
+    sqlite3_db_config(raw, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, static_cast<int*>(nullptr));
+    ASSERT_EQ(sqlite3_exec(raw, "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;"
+                                "INSERT INTO kiosk_meta (key, value) VALUES ('probe', 'in-wal');",
+                           nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close(raw);
+    ASSERT_TRUE(KioskTestFileExists(bak + "-wal"));
+    const char* suffixes[] = {"", "-wal", "-shm"};
+    for (const char* s : suffixes) KioskTestRemove((f.path + s).c_str());
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+    EXPECT_EQ(left.note.kind, KioskDbRecovery::RESTORED_BACKUP);
+    db.Close();
+    sqlite3_stmt* st = nullptr;
+    std::string probe;
+    ASSERT_EQ(sqlite3_open(f.path.c_str(), &raw), SQLITE_OK);
+    if (sqlite3_prepare_v2(raw, "SELECT value FROM kiosk_meta WHERE key = 'probe';", -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        probe = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(raw);
+    EXPECT_EQ(probe, "in-wal") << "the restored copy lost the rows in the backup's WAL";
+    // The refreshed backup does not inherit the old one's WAL (it would be replayed onto it)
+    EXPECT_FALSE(KioskTestFileExists(bak + "-wal"));
+    EXPECT_EQ(KioskTestQuickCheck(bak), "ok");
+    ASSERT_TRUE(db.Open(f.path)); // And the next start finds it sound and its own
+    EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::NONE);
+    EXPECT_TRUE(db.GetRecoveryNote().damaged_backup.empty());
+}
+
+// A rollback journal left by the lost catalog (written in DELETE mode) is moved aside, not
+// replayed as a hot journal onto the restored copy
+TEST(KioskCatalogRecoveryTest, LeftoverRollbackJournalIsSetAside) {
+    KioskTestDbFile f("bak_journal");
+    KioskTestCatalogWithBackup(f.path);
+    const char* suffixes[] = {"", "-wal", "-shm"};
+    for (const char* s : suffixes) KioskTestRemove((f.path + s).c_str());
+    ASSERT_TRUE(KioskHost::WriteStringToFile(f.path + "-journal", std::string(4096, 'J')));
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+    EXPECT_EQ(left.note.kind, KioskDbRecovery::RESTORED_BACKUP);
+    EXPECT_FALSE(KioskTestFileExists(f.path + "-journal"));
+    ASSERT_FALSE(left.note.leftover_sidecars.empty());
+    EXPECT_TRUE(KioskTestFileExists(left.note.leftover_sidecars + "-journal")) << "kept aside";
+    MachineRecord loaded;
+    EXPECT_TRUE(db.GetMachine("mach-in-backup", loaded));
+}
+
+// A recovery cut short after it set the only backup aside: the next start has no catalog, no
+// backup and no sidecars, but its marker still says a recovery was under way, so the reset is
+// announced (and the marker goes once the catalog opens)
+TEST(KioskCatalogRecoveryTest, InterruptedRecoveryIsStillAnnounced) {
+    KioskTestDbFile f("recovering");
+    ASSERT_TRUE(KioskHost::WriteStringToFile(f.path + ".recovering", "recovering\n"));
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::RESET);
+    EXPECT_FALSE(KioskTestFileExists(f.path + ".recovering"));
+    db.Close();
+    ASSERT_TRUE(db.Open(f.path)); // And only once
+    EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::NONE);
+}
+
+// A damaged catalog whose identity can still be read does not take another catalog's backup
+TEST(KioskCatalogRecoveryTest, DamagedCatalogDoesNotTakeAnotherCatalogsBackup) {
+    KioskTestDbFile f("bak_foreign_damaged");
+    KioskTestDbFile other("bak_foreign_damaged_other");
+    KioskTestCatalogWithBackup(other.path);
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestAddMachine(db, "mach-mine");
+    const std::string my_id = db.GetCatalogId();
+    db.Close();
+    ASSERT_TRUE(KioskTestCopyFile(KioskDatabase::BackupPathFor(other.path), KioskDatabase::BackupPathFor(f.path)));
+    // Damage it where quick_check sees it, but kiosk_meta stays readable: a corrupt index entry
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(sqlite3_open(f.path.c_str(), &raw), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(raw, "CREATE INDEX kiosk_test_idx ON machines(id);", nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close(raw);
+    ASSERT_EQ(ReadCatalogIdForTest(f.path), my_id);
+    ASSERT_TRUE(KioskTestCorruptIndex(f.path, "kiosk_test_idx"));
+    ASSERT_NE(KioskTestQuickCheck(f.path), "ok");
+
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+    EXPECT_EQ(left.note.kind, KioskDbRecovery::RESET) << "another catalog's backup replaced it";
+    EXPECT_FALSE(left.note.damaged_copy.empty()) << "the damaged catalog is kept";
+    EXPECT_FALSE(left.note.damaged_backup.empty()) << "the other catalog's backup is kept aside";
+    MachineRecord loaded;
+    EXPECT_FALSE(db.GetMachine("mach-in-backup", loaded));
+    EXPECT_FALSE(db.GetMachine("mach-mine", loaded)) << "a new catalog";
+}
 
 // A torn first page (zeroed header) is ours even with no backup to vouch for it
 TEST(KioskCatalogRecoveryTest, ZeroedHeaderWithoutABackupIsDamage) {
@@ -1597,8 +1756,10 @@ TEST(KioskHostTest, ApplianceDataNoticeComesFromTheStatusFile) {
 // once per boot, not after every game (the kiosk process restarts after each one)
 TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
     const std::string repaired = KioskHost::GetSessionDispatchImagePath() + ".data_repaired";
+    const std::string marker = KioskHost::GetSessionDispatchImagePath() + ".data_repair_announced";
     KioskTestRemove(repaired.c_str());
     KioskTestEnv path_env("DOSBOX_KIOSK_DATA_REPAIRED", repaired.c_str());
+    KioskTestEnv marker_env("DOSBOX_KIOSK_DATA_REPAIR_MARKER", marker.c_str()); // This process's own
     KioskTestEnv on("DOSBOX_KIOSK_APPLIANCE", "1");
     KioskHost::ForgetApplianceDataRepairAnnouncement();
     EXPECT_FALSE(KioskHost::IsApplianceDataRepairPending()) << "no repair this boot";
@@ -1619,7 +1780,9 @@ TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
     EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "marked announced although never shown";
 
     // The hub after the game, with another toast on screen: the repair notice waits behind it and
-    // stays unclaimed (a re-exec now would drop it); it is claimed as it is displayed
+    // stays unclaimed (a re-exec now would drop it), and stays unclaimed when it becomes the
+    // active toast but is replaced (a favorite pressed) before a frame draws it
+    const std::string repair_text = "Data partition repaired after damage; some files may be lost.";
     KioskUI& ui = KioskUI::GetInstance();
     ASSERT_TRUE(ui.InitializeContext());
     for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
@@ -1630,13 +1793,28 @@ TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
     EXPECT_EQ("Library restored from the last backup", ui.GetActiveToastMessage());
     EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "claimed while still waiting in the queue";
     ui.TickToasts(5.1f);
-    EXPECT_EQ("Data partition repaired after damage; some files may be lost.", ui.GetActiveToastMessage());
+    EXPECT_EQ(repair_text, ui.GetActiveToastMessage());
+    EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "claimed before a frame drew it";
+    ui.ShowToast("Added to Favorites", 3.0f);
+    EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "claimed although replaced unseen";
+    for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
+
+    // The next hub start: drawn, so claimed
+    mgr.Shutdown();
+    ASSERT_TRUE(mgr.Initialize(":memory:", ""));
+    ui.NewFrame();
+    ui.RenderCountdownBanner(10.0f); // Draws the toast
+    ui.RenderFrame();
+    EXPECT_EQ(repair_text, ui.GetActiveToastMessage());
     EXPECT_FALSE(KioskHost::IsApplianceDataRepairPending());
     EXPECT_FALSE(KioskHost::MarkApplianceDataRepairAnnounced()) << "claimed only once";
     for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
 
-    // A claim that fails (another session announced it first) shows nothing
-    EXPECT_FALSE(ui.QueueToast("claimed elsewhere", 3.0f, []() { return false; }));
+    // A claim that fails (another session announced it first) is never drawn
+    EXPECT_TRUE(ui.QueueToast("claimed elsewhere", 3.0f, []() { return false; }));
+    ui.NewFrame();
+    ui.RenderCountdownBanner(10.0f);
+    ui.RenderFrame();
     EXPECT_EQ("", ui.GetActiveToastMessage());
     mgr.Shutdown();
     ASSERT_TRUE(mgr.Initialize(":memory:", "")); // Another session this boot: no repeat

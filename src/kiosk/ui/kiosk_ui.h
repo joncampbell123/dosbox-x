@@ -82,8 +82,9 @@ public:
     void ShowToast(const std::string& message, float duration_sec = 3.0f); // Replaces the current toast
     // Shows message after the current toast instead of replacing it (background-job outcomes,
     // which must not be lost). Up to kMaxQueuedToasts wait; the oldest is dropped beyond that.
-    // False when it was dropped as a repeat of a toast already showing or waiting, or its claim
-    // failed. claim runs once, just before the toast is first displayed; false drops the toast.
+    // False when it was dropped as a repeat of a toast already showing or waiting. claim runs
+    // once, as the toast is first drawn (RenderToastOverlay); false drops it unseen. A toast
+    // replaced or dropped before it is drawn never runs its claim.
     bool QueueToast(const std::string& message, float duration_sec = 3.0f,
                     std::function<bool()> claim = std::function<bool()>());
     // Shows message now; the toast it replaces resumes after it with the time it had left
@@ -113,7 +114,9 @@ private:
     void ProcessPendingInputActions();
     void RenderSettingsTab();
     void RenderToastOverlay(float delta_sec);
-    void ShowToastInternal(const std::string& message, float duration_sec); // Keeps a held toast
+    void ShowToastInternal(const std::string& message, float duration_sec, // Keeps a held toast
+                           std::function<bool()> claim = std::function<bool()>());
+    void ClaimActiveToast(); // Runs the active toast's claim as it is first drawn
     float AdvanceFrameClock(); // Seconds since the last shell or countdown frame (toast timing)
 
     KioskManager* m_manager = nullptr;       // Set by InitializeContext(); not owned
@@ -146,11 +149,13 @@ private:
     struct QueuedToast {
         std::string message;
         float duration_sec = 3.0f;
-        std::function<bool()> claim; // Run just before it is first displayed; false drops it
+        std::function<bool()> claim; // Run as it is first drawn; false drops it
     };
     std::deque<QueuedToast> m_toast_queue; // Main thread only
     bool m_toast_is_interrupt = false;                         // The current toast came from InterruptToast
     std::pair<std::string, float> m_suspended_toast;           // Interrupted toast + time left; empty = none
+    std::function<bool()> m_toast_claim;     // The active toast's claim, until it is first drawn
+    std::function<bool()> m_suspended_claim; // The suspended toast's, if it was never drawn
     uint32_t m_last_frame_ticks = 0;
 };
 

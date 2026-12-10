@@ -45,7 +45,8 @@ ql_patch_grub "$DISK"
 ql_start "$DISK" "$OUT/serial.log"
 echo "Booting ($QL_ACCEL) for ${WAIT}s..."
 sleep "$WAIT"
-ql_power_off "$OUT/screen.png" || true  # An early exit shows up in the checks below
+CUT=0
+ql_power_off "$OUT/screen.png" || CUT=1  # Checked below, after the diagnostics are collected
 
 ql_extract_data "$DISK" "$WORK/data.ext4"
 DATA_PART_BYTES="$QL_DATA_PART_BYTES"
@@ -72,6 +73,7 @@ data_grew() {
         [ "$fs" -gt $(( DATA_PART_BYTES / 100 * 99 )) ] &&
         echo "  data partition $(( DATA_PART_BYTES / 1048576 )) MiB, filesystem $(( fs / 1048576 )) MiB (image $(( image_bytes / 1048576 )) MiB)"
 }
+check "power was cut while QEMU was still running (no early reboot or crash)" test "$CUT" -eq 0
 check "kernel reached init" grep -q 'Run /init\|Freeing unused kernel' "$SERIAL"
 check "no kernel panic" sh -c '! grep -q "Kernel panic" "$1"' _ "$SERIAL"
 check "dosbox-x never trapped or segfaulted" \

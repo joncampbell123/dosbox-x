@@ -228,6 +228,20 @@ bool KioskHost::FileExists(const std::string& file_path) {
 #endif
 }
 
+bool KioskHost::IsEmptyRegularFile(const std::string& file_path) {
+    if (file_path.empty()) return false;
+#if defined(_WIN32)
+    const std::wstring wp = Utf8ToWide(file_path);
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (wp.empty() || !GetFileAttributesExW(wp.c_str(), GetFileExInfoStandard, &data)) return false;
+    if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) return false;
+    return data.nFileSizeHigh == 0 && data.nFileSizeLow == 0;
+#else
+    struct stat st;
+    return (stat(file_path.c_str(), &st) == 0) && S_ISREG(st.st_mode) && st.st_size == 0;
+#endif
+}
+
 bool KioskHost::IsFileConfirmedMissing(const std::string& file_path) {
     if (file_path.empty()) return true;
 #if defined(_WIN32)
@@ -485,6 +499,8 @@ std::string KioskHost::GetApplianceDataNotice() {
 
 // "Announced this boot": in the session runtime directory, which a reboot clears
 std::string KioskHost::ApplianceDataRepairMarker() {
+    const char* override_path = std::getenv("DOSBOX_KIOSK_DATA_REPAIR_MARKER"); // Tests
+    if (override_path && *override_path) return override_path;
     const std::string dir = GetSessionRuntimeDir();
     return dir.empty() ? std::string() : JoinPath(dir, "kiosk-data-repair-announced");
 }

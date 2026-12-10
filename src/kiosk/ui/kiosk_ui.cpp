@@ -354,20 +354,23 @@ void KioskUI::SetActiveTab(KioskHubTab tab) {
 void KioskUI::ShowToast(const std::string& message, float duration_sec) {
     // Direct feedback supersedes whatever an interruption was holding back as well
     m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    m_suspended_claim = std::function<bool()>();
     ShowToastInternal(message, duration_sec);
 }
 
-void KioskUI::ShowToastInternal(const std::string& message, float duration_sec) {
+// A toast replaced before it was ever drawn takes its unrun claim with it: it stays unclaimed
+void KioskUI::ShowToastInternal(const std::string& message, float duration_sec, std::function<bool()> claim) {
     m_toast_message = message;
     m_toast_timer = (duration_sec > 0.0f) ? duration_sec : 2.5f;
     m_toast_is_interrupt = false;
+    m_toast_claim = std::move(claim);
 }
 
 bool KioskUI::QueueToast(const std::string& message, float duration_sec, std::function<bool()> claim) {
     if (message.empty()) return false;
     if (m_toast_timer <= 0.0f || m_toast_message.empty()) {
-        if (claim && !claim()) return false;
         ShowToast(message, duration_sec);
+        m_toast_claim = std::move(claim); // Claimed when RenderToastOverlay first draws it
         return true;
     }
     // A repeat of what is showing or already next in line adds nothing
@@ -395,12 +398,16 @@ void KioskUI::InterruptToast(const std::string& message, float duration_sec) {
     if (m_toast_timer > 0.0f && !m_toast_message.empty() && !m_toast_is_interrupt &&
         m_toast_message != message && m_suspended_toast.first.empty()) {
         m_suspended_toast = std::make_pair(m_toast_message, m_toast_timer);
+        m_suspended_claim = std::move(m_toast_claim); // Still unclaimed if it was never drawn
     }
     // A copy already waiting would show again, stale, after this one
     for (std::deque<QueuedToast>::iterator it = m_toast_queue.begin(); it != m_toast_queue.end();) {
         it = (it->message == message) ? m_toast_queue.erase(it) : it + 1;
     }
-    if (m_suspended_toast.first == message) m_suspended_toast = std::make_pair(std::string(), 0.0f);
+    if (m_suspended_toast.first == message) {
+        m_suspended_toast = std::make_pair(std::string(), 0.0f);
+        m_suspended_claim = std::function<bool()>();
+    }
     ShowToastInternal(message, duration_sec);
     m_toast_is_interrupt = true;
 }
@@ -413,22 +420,30 @@ void KioskUI::TickToasts(float delta_sec) {
     m_toast_timer = 0.0f;
     m_toast_message.clear();
     m_toast_is_interrupt = false;
+    m_toast_claim = std::function<bool()>();
     if (!m_suspended_toast.first.empty()) {
         // An interrupted toast resumes before anything that queued after it
-        ShowToastInternal(m_suspended_toast.first, m_suspended_toast.second);
+        ShowToastInternal(m_suspended_toast.first, m_suspended_toast.second, std::move(m_suspended_claim));
         m_suspended_toast = std::make_pair(std::string(), 0.0f);
-    } else {
-        // A toast with a claim (e.g. "announce once per boot") is claimed when it is first
-        // displayed, not when it is queued: a queued toast the process never shows (re-exec into
-        // a game) stays unclaimed. A failed claim (already announced elsewhere) drops the toast.
-        while (!m_toast_queue.empty()) {
-            const QueuedToast next = m_toast_queue.front();
-            m_toast_queue.pop_front();
-            if (!next.claim || next.claim()) {
-                ShowToastInternal(next.message, next.duration_sec);
-                break;
-            }
-        }
+        m_suspended_claim = std::function<bool()>();
+    } else if (!m_toast_queue.empty()) {
+        // Its claim, if any, goes with it and runs when it is first drawn
+        QueuedToast next = std::move(m_toast_queue.front());
+        m_toast_queue.pop_front();
+        ShowToastInternal(next.message, next.duration_sec, std::move(next.claim));
+    }
+}
+
+// A toast with a claim (e.g. "announce once per boot") is claimed as it is first drawn, not when
+// it is posted or queued: one the process never draws (replaced first, or a re-exec into a game)
+// stays unclaimed. A failed claim (already announced elsewhere) drops it unseen.
+void KioskUI::ClaimActiveToast() {
+    while (m_toast_timer > 0.0f && !m_toast_message.empty() && m_toast_claim) {
+        const std::function<bool()> claim = std::move(m_toast_claim);
+        m_toast_claim = std::function<bool()>();
+        if (claim()) return;
+        m_toast_timer = 0.0f; // Dropped: the next toast, if any, takes its place
+        TickToasts(0.0f);
     }
 }
 
@@ -716,6 +731,7 @@ void KioskUI::RenderSettingsTab() {
 
 void KioskUI::RenderToastOverlay(float delta_sec) {
     TickToasts(delta_sec);
+    ClaimActiveToast(); // The one place a toast is drawn: claim it now, or drop it
     if (m_toast_timer <= 0.0f || m_toast_message.empty()) return;
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();

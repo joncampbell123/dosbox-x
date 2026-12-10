@@ -63,6 +63,9 @@ public:
     static bool FileExists(const std::string& file_path);
     // Returns true ONLY when the OS confirms the path does not exist (returns false on EACCES / permission errors)
     static bool IsFileConfirmedMissing(const std::string& file_path);
+    // A regular file of 0 bytes, from its metadata only (never opens it: a FIFO would block).
+    // False for anything else, including a path that cannot be examined.
+    static bool IsEmptyRegularFile(const std::string& file_path);
     static std::string JoinPath(const std::string& base, const std::string& child);
 
     // Host file access for the UTF-8 paths the kiosk uses everywhere (the data root under a
