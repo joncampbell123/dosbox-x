@@ -244,8 +244,19 @@ in `src/hardware/emu10k1.cpp`.
     30000 cycles), spread 1.9-2.0 ms against the SB16's 0.8-1.0 ms (SBECORE synthesizes FM before
     passing the IRQ on; DMX's buffer is 186 ms). DOOM2 clean. A tick per FM ring turn (20.5 ms) in
     quiet parts came from the 8 point interpolation reading memory before the loop start; it now
-    reads the loop's end there. Hexen: two waveform jumps in 85 s (to 6700, mid-swing, then smooth),
-    not explained; none on the SB16.
+    reads the loop's end there. Hexen: two waveform jumps in 85 s (to 6700, mid-swing, then smooth);
+    none on the SB16. Explained below.
+  - **The Hexen jumps** (2026-12-09, voices recorded separately, events logged in emulated time):
+    all in the SB stream (voice 10, 8 bit stereo, DMX's 4096 byte buffer as a 2048 frame loop of
+    128 frame blocks), none in the FM ring (voices 8/9). Each is 2-28 frames into a block or on its
+    last frame: DMX rewriting the block playback has just entered. Before each, an SB period
+    interrupt (voice 62) came due during SBECORE's FM ring handler (voice 63), which takes about
+    3 ms at 150000 cycles, so DMX saw its IRQ about 3 ms late (13.9-14.9 ms intervals). Hexen title
+    loop, 97 s: 150000 cycles 3 jumps; with the card brought up to the current time on every port
+    access (mixer FillUp) 12 and 16; 400000 cycles 0 (FillUp: 2). Rendering only from the mixer
+    callback (1 ms blocks; guest writes act from the block's start) gives DMX slack it lacks with
+    exact timing, so the render model stays. On a real machine SBECORE's handler is much shorter:
+    this is emulated CPU speed. DOS games under SBECORE want more than 150000 cycles.
 
 - **Measured on an SB Live! (SLPROBE 3, 2026-12-09, a CT4620-class card, revision 08h, subsystem
   80271102h, in plain DOS; the probe is src/tools/sblive/slprobe.c, a DOS/4GW program).** What changed in the
