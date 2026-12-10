@@ -1,4 +1,11 @@
 Next version:
+  - [AI] Sound Blaster Live!: the DSP, voices and filter checked against a real
+    card (SLPROBE): LOG/EXP, MACS1/MACW1 rounding, the full precision
+    accumulator, the condition codes as SKIP sees them; send amounts in
+    256ths, the current volume and filter (CVCF) ramping to their targets,
+    voices at pitch 0 still playing their sample, the measured two pole
+    filter and its Q gain, 8 point interpolation, the sustain level, and
+    loop interrupt bits set only when enabled.
   - [AI] Sound Blaster Live!: the voices' sample cache: CCCA is the fetch
     address and playback trails it by the cache, so Creative's DOS driver no
     longer skips the first 60 samples of every Sound Blaster block, and the
