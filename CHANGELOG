@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Sound Blaster Live!: more of the card measured (SLPROBE): SKIP's test
+    word, the flags and accumulator after every instruction, the filter's Q
+    gain and damping at high cutoffs, the interpolation ROMs, the shortest
+    attack, and the sample cache: the play address trails the fetch address
+    by at most the 64 byte cache, and stop on loop end stops at once.
   - [AI] Sound Blaster Live!: the DSP, voices and filter checked against a real
     card (SLPROBE): LOG/EXP, MACS1/MACW1 rounding, the full precision
     accumulator, the condition codes as SKIP sees them; send amounts in

@@ -225,8 +225,7 @@ struct EMU10K1_VoiceState {
 	double		fb = 1.0, fa1 = 0.0, fa2 = 0.0, z1 = 0.0, z2 = 0.0;
 	unsigned int	fkey = ~0u;			/* cutoff and Q the coefficients are for */
 	uint32_t	pos = 0;			/* play address: CCCA is the cache fetch address, ahead by lead */
-	uint32_t	lead = 0;			/* samples in the cache, CCR_CACHEINVALIDSIZE as last written */
-	bool		held = false;			/* the fetch stopped at the loop end (stop on loop end) */
+	uint32_t	lead = 0;			/* samples the play address trails CCCA by (from CCR) */
 };
 
 class EMU10K1 {
@@ -567,9 +566,15 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 		}
 		else if (reg == VR_CCCA || reg == VR_CCR) {	/* the play address trails the fetch address by the cache */
 			EMU10K1_VoiceState &e = vs[chn];
-			if (reg == VR_CCR) e.lead = v >> 25u;
+			if (reg == VR_CCR) {
+				/* the cache holds 64 bytes; the play address trails by CCR_CACHEINVALIDSIZE but at most
+				 * by the samples in it less 3 (measured with mono voices: CIS 61 gives 29 with 16 bit
+				 * samples, CIS 3Ch gives 3Ch with 8 bit). Stereo pairs are not measured; taken per voice
+				 * like mono (as frames, Creative's DOS driver's stereo voices click) */
+				const bool w8 = (chreg[chn][VR_CCCA] & CCCA_8BITSELECT) != 0;
+				e.lead = std::min(v >> 25u,(w8 ? 64u : 32u) - 3u);
+			}
 			e.pos = (chreg[chn][VR_CCCA] - e.lead) & 0xFFFFFFu;
-			e.held = false;
 		}
 	}
 	else if (reg < 0x80) {
@@ -621,18 +626,18 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
  *   R = A >= Y ? X : ~X; LIMIT R = A >= Y ? X : Y; LIMIT1 R = A < Y ? X : Y; INTERP R = A + X * (Y - A)
  *   saturated; LOG/EXP (see dsp_log); SKIP skips Y instructions if the condition codes pass test word X.
  * The accumulator keeps the whole product (67 bits on the chip; 64 here): the MAC instructions leave
- * A << 31 + X*Y in it, the others A << 31 + X*Y rounded toward zero, ACC3 its sum. As operand A of a MAC
- * it adds at full precision; read otherwise it gives its integer part, saturated to 32 bits.
- * The condition codes (after every instruction but SKIP): zero 08h, minus 04h, saturated 10h, normalized
- * 01h (bits 31 and 30 differ), borrow 02h (set but after a MACS1/MACW1 that went below zero: one case
- * measured). Read as an operand, 57h gives 0; only SKIP sees the condition codes, and only through A = 57h
- * (another A tests no flags set); SKIP writes them to R.
- * SKIP's test word: three terms of 10 bits, each true when one of the flags in its low 5 bits is set or one
- * of the flags in its high 5 bits is clear (measured for single terms); bits 31-30 combine them: 1 all
- * terms (measured); 0 any term, 2 (t0 and t1) or t2, 3 (t0 or t1) and t2 are guesses that fit the tests
- * the Linux driver uses (08h zero, 100h not zero, 04h minus, 7FFFFFFFh always), but the hardware does
- * not skip for 3FFFFFFFh or FFFFFFFFh with no flag set. Creative's Windows 9x microcode only has SKIPs
- * that skip nothing.
+ * A << 31 + X*Y in it, ACC3 its sum, TSTNEG/LIMIT/LIMIT1 A - Y, ANDXOR/LOG/EXP A << 31 + (X + 1) * Y. As
+ * operand A of a MAC it adds at full precision; read otherwise it gives its integer part, saturated.
+ * The condition codes (after every instruction but SKIP): zero 08h, minus 04h, normalized 01h (bits 31
+ * and 30 differ), overflow 10h (also for the wrapping MACW/MACW1/MACINTW), borrow 02h (set unless the
+ * 32 bit add of A and the product's integer part, or of A and X for ACC3, carries). Read as an operand,
+ * 57h gives 0 and writing it does nothing; only SKIP sees the condition codes, through A = 57h (another
+ * A tests no flags set), and writes them to R.
+ * SKIP's test word: three terms of 10 bits (low 5 bits flags that must be set, high 5 flags that must be
+ * clear; an empty term is false), bits 31-30 the combination: bit 30 AND, else OR; within a term all
+ * conditions must hold but in mode 1, where one is enough. So 7FFFFFFFh is
+ * always and 3FFFFFFFh, FFFFFFFFh never, as measured; Linux uses 08h zero, 100h not zero, 04h minus.
+ * Creative's Windows 9x microcode only has SKIPs that skip nothing.
  * Tank memory: after the program, each address register with READ or WRITE moves its data register
  * from or to tank memory at (address + DBAC) modulo the size; then DBAC counts down. The DSP sees the
  * addresses and DBAC shifted left by 11 (the 20 bit sample address above an 11 bit fraction); the host
@@ -686,7 +691,7 @@ void EMU10K1::dsp_wr(unsigned int o,uint32_t v) {
 		io[o] = v;
 	}
 	else if (o < 0x100u) {
-		if (o == 0x57u) ccr = v & 0x1Fu;
+		if (o == 0x57u) { /* writes to the condition codes do nothing (measured) */ }
 		else if (o == 0x5Au && (v & 0x80000000u)) {
 			ipr |= IPR_FXDSP;
 			update_irq();
@@ -787,53 +792,69 @@ void EMU10K1::dsp_run(void) {
 		/* A in the accumulator's scale (31 fraction bits below the integer part); the accumulator
 		 * itself as operand A keeps its full precision */
 		const int64_t aa = (d.a == 0x56u) ? acc : (sa * 2147483648LL);
-		/* the other instructions leave A + X*Y (rounded toward zero) in the accumulator */
-		const int64_t other = acc_add(sa * 2147483648LL,(p / 2147483648LL) * 2147483648LL);
 		uint32_t r, cc = 0;
-		bool borrow = false;
+		uint32_t addend = 0;	/* the 32 bit add the borrow flag comes from: A + addend */
+		bool ovf = false;
 		switch (d.op) {
-			case DSP_MACS:	acc = acc_add(aa,p); r = acc_sat(acc,cc); break;
-			case DSP_MACS1:	acc = acc_add(aa,-p); r = acc_sat(acc,cc); borrow = acc < 0; break;
-			case DSP_MACW:	acc = acc_add(aa,p); r = (uint32_t)(acc >> 31); break;
-			case DSP_MACW1:	acc = acc_add(aa,-p); r = (uint32_t)(acc >> 31); borrow = acc < 0; break;
-			case DSP_MACINTS: acc = acc_add(sa * 2147483648LL,p); r = dsp_sat(sa + p,cc); break;
-			case DSP_MACINTW: acc = acc_add(sa * 2147483648LL,p); r = (uint32_t)(sa + p) & 0x7FFFFFFFu; break;
+			case DSP_MACS: case DSP_MACW: case DSP_MACS1: case DSP_MACW1: {
+				const bool sub = d.op == DSP_MACS1 || d.op == DSP_MACW1;
+				const int64_t q = sub ? -p : p;
+				acc = acc_add(aa,q);
+				addend = (uint32_t)(q >> 31);
+				const int64_t v = acc >> 31;
+				ovf = v > 0x7FFFFFFF || v < -(int64_t)0x80000000;
+				r = (d.op == DSP_MACS || d.op == DSP_MACS1) ? acc_sat(acc,cc) : (uint32_t)v;
+				break; }
+			case DSP_MACINTS: case DSP_MACINTW: {
+				const int64_t v = sa + p;
+				acc = acc_add(sa * 2147483648LL,p);
+				addend = (uint32_t)p;
+				ovf = v > 0x7FFFFFFF || v < -(int64_t)0x80000000;
+				r = (d.op == DSP_MACINTS) ? dsp_sat(v,cc) : ((uint32_t)v & 0x7FFFFFFFu);
+				break; }
 			case DSP_ACC3: {	/* the sum has 34 bits; the accumulator keeps it, clamped here */
 				const int64_t t = sa + sx + sy;
 				acc = std::max((int64_t)-0xFFFFFFFFLL,std::min((int64_t)0xFFFFFFFFLL,t)) * 2147483648LL;
+				addend = x;
 				r = dsp_sat(t,cc);
 				break; }
 			case DSP_MACMV:	acc = acc_add(acc,p); r = a; break;
-			case DSP_ANDXOR: r = (a & x) ^ y; acc = other; break;
-			case DSP_TSTNEG: r = (sa >= sy) ? x : ~x; acc = other; break;
-			case DSP_LIMIT:	r = (sa >= sy) ? x : y; acc = other; break;
-			case DSP_LIMIT1: r = (sa < sy) ? x : y; acc = other; break;
-			case DSP_LOG:	r = dsp_log(a,x,y); acc = other; break;
-			case DSP_EXP:	r = dsp_exp(a,x,y); acc = other; break;
+			/* TSTNEG and LIMIT compare A with Y: A - Y stays in the accumulator; ANDXOR, LOG and EXP
+			 * leave A + (X + 1) * Y in it (measured; as if the multiplier rounded with Y) */
+			case DSP_ANDXOR: r = (a & x) ^ y; acc = acc_add(sa * 2147483648LL,p + sy); break;
+			case DSP_TSTNEG: r = (sa >= sy) ? x : ~x; acc = (sa - sy) * 2147483648LL; break;
+			case DSP_LIMIT:	r = (sa >= sy) ? x : y; acc = (sa - sy) * 2147483648LL; break;
+			case DSP_LIMIT1: r = (sa < sy) ? x : y; acc = (sa - sy) * 2147483648LL; break;
+			case DSP_LOG:	r = dsp_log(a,x,y); acc = acc_add(sa * 2147483648LL,p + sy); break;
+			case DSP_EXP:	r = dsp_exp(a,x,y); acc = acc_add(sa * 2147483648LL,p + sy); break;
 			case DSP_INTERP: acc = acc_add(sa * 2147483648LL,sx * (sy - sa)); r = acc_sat(acc,cc); break;
-			default: {	/* SKIP: tests the condition codes when A is the CCR (57h), else nothing set */
+			default: {	/* SKIP: tests the condition codes when A is the CCR (57h), else no flag set */
 				const uint32_t f = (d.a == 0x57u) ? ccr : 0u;
+				const unsigned int mode = x >> 30u;
+				/* measured: bit 30 combines the three terms with AND (else OR); within a term all
+				 * its conditions must hold (low 5 bits: flag set, high 5: flag clear) but in mode 1,
+				 * where one is enough (so 7FFFFFFFh is always); an empty term is false */
+				const bool any = (mode == 1u);
 				bool t[3];
 				for (unsigned int k=0;k < 3;k++) {
-					const uint32_t term = (x >> (k * 10u)) & 0x3FFu;
-					t[k] = (f & term & 0x1Fu) != 0 || (~f & (term >> 5u) & 0x1Fu) != 0;
+					const uint32_t term = (x >> (k * 10u)) & 0x3FFu, set = term & 0x1Fu, clr = term >> 5u;
+					if (term == 0) t[k] = false;
+					else if (any) t[k] = (f & set) != 0 || (~f & clr) != 0;
+					else t[k] = (f & set) == set && (f & clr) == 0;
 				}
-				bool skip;
-				switch (x >> 30u) {
-					case 0: skip = t[0] || t[1] || t[2]; break;
-					case 1: skip = t[0] && t[1] && t[2]; break;
-					case 2: skip = (t[0] && t[1]) || t[2]; break;
-					default: skip = (t[0] || t[1]) && t[2]; break;
-				}
+				const bool skip = (mode & 1u) ? (t[0] && t[1] && t[2]) : (t[0] || t[1] || t[2]);
 				dsp_wr(d.r,f);
 				if (skip) pc += y;
 				continue;
 			}
 		}
+		if (ovf) cc |= DSP_CC_SATURATE;
+		/* borrow: set unless A + the addend carries out of 32 bits (measured for the MACs and
+		 * ACC3; for the others always set) */
+		if ((uint64_t)a + (uint64_t)addend <= 0xFFFFFFFFull) cc |= DSP_CC_BORROW;
 		if (r == 0) cc |= DSP_CC_ZERO;
 		if (r & 0x80000000u) cc |= DSP_CC_MINUS;
 		if ((r ^ (r << 1u)) & 0x80000000u) cc |= DSP_CC_NORMALIZED;
-		if (!borrow) cc |= DSP_CC_BORROW;
 		ccr = cc;
 		dsp_wr(d.r,r);
 	}
@@ -1028,17 +1049,19 @@ void EMU10K1::render(Bitu len) {
  * once) and not stopped (CPF_STOP) reads its sample at its play address (in sample frames) with the
  * fraction in CPF bits 13-0, interpolating over 8 points (emu_interp), and advances. CCCA's
  * current address (bits 23-0) is the cache fetch address, ahead of the play address by the samples in
- * the cache: writing CCR or CCCA puts the play address at CCCA minus CCR_CACHEINVALIDSIZE (bits
- * 31-25) as last written (Creative's drivers write CCCA = start + 3Ch with 3Ch, Linux start + 61 with
- * 61, to play from the start). Sound memory is guest memory through the page table at PTB: 4 KB pages, entries
+ * the cache (64 bytes): writing CCR or CCCA puts the play address at CCCA minus CCR_CACHEINVALIDSIZE
+ * (bits 31-25) as last written, at most the cache's samples less 3 (measured: Creative's DOS driver's
+ * CCCA = start + 3Ch with 3Ch plays 8 bit samples from the start; Linux's start + 61 with 61 plays 16
+ * bit mono samples from start + 32). Sound memory is guest memory through the page table at PTB: 4 KB pages, entries
  * (address << 1) | index, or with HCFG_EXPANDED_MEM address | index. 16 bit samples are signed, 8 bit
  * samples (CCCA_8BITSELECT) unsigned. CPF_STEREO makes the even channel of a pair read interleaved
  * frames: it plays the left samples, the odd channel the right samples at the even channel's address.
  * Passing the loop end (DSL bits 23-0) returns to the loop start (PSST bits 23-0). The fetch address
  * passing it sets the channel's loop interrupt pending bit (CLIPL/CLIPH, with CLIEL/CLIEH on) and,
  * half way, the half loop bit (HLIPL/HLIPH, with HLIEL/HLIEH on), ahead of the playback as on the card;
- * with stop on loop (SOLEL/SOLEH) the fetch stays at the loop end and the channel sets CPF_STOP when the
- * playback gets there. A channel at pitch 0 or stopped still plays the sample at its address.
+ * with stop on loop end (SOLEL/SOLEH) the channel sets CPF_STOP as the fetch address passes the loop end,
+ * leaving the cached samples unplayed (measured). A channel at pitch 0 or stopped still plays the sample
+ * at its address.
  * The sample is scaled by the current volume (CVCF bits 31-16) and filtered at the current cutoff (CVCF
  * bits 15-8); CVCF moves 1/64 of the way to its target every sample, the target being VTFT or, with the
  * envelope engine on (DCYSUSV bit 7), what voice_control() sets. It goes to four FX buses (FXRT bits
@@ -1067,7 +1090,7 @@ static const short emu_attack_ms[128] = {
 	90, 86, 82, 79, 75, 72, 69, 66, 63, 61, 58, 56, 53, 51, 49, 47,
 	45, 43, 41, 39, 37, 36, 34, 33, 31, 30, 29, 28, 26, 25, 24, 23,
 	22, 21, 20, 19, 19, 18, 17, 16, 16, 15, 15, 14, 13, 13, 12, 12,
-	11, 11, 10, 10, 10, 9, 9, 8, 8, 8, 8, 7, 7, 7, 6, 0
+	11, 11, 10, 10, 10, 9, 9, 8, 8, 8, 8, 7, 7, 7, 6, 6	/* 7Fh: about 6 ms on the card, not instant */
 };
 static const short emu_decay_ms[128] = {
 	32767, 32767, 22614, 15990, 11307, 9508, 7995, 6723, 5653, 5184, 4754, 4359, 3997, 3665, 3361, 3082,
@@ -1202,49 +1225,62 @@ void EMU10K1::voice_control(unsigned int v) {
 
 /* the filter, as measured on an SB Live! (step responses through the FX capture, SLPROBE): a two pole
  * lowpass without zeros, y = b x + a1 y[-1] + a2 y[-2], in the form of a state variable filter: b = F^2
- * times the Q gain, a1 = 2 - F^2 - F D, a2 = F D - 1. F doubles every 128/3 units of the cutoff (28.125
- * cents), D (the damping) grows by 2^0.484 every 64 units, and the Q (CCCA bits 31-28) divides D by
- * 2^(q/4) and the input by 2^(q/8) (Q 8: half, measured; Q F: 9/32 measured, 0.27 here). The fit was to
- * cutoffs 40h, 80h and C0h; above, F D is limited to 2 - F^2 (stable, no ringing at the Nyquist
- * frequency). Cutoff FFh is no filter, but the Q's gain still applies. */
+ * times the Q gain, a1 = 2 - F^2 - F D, a2 = F D - 1. F and D (the damping) for Q 0 come from the fits
+ * at cutoffs 40h, 80h, C0h, E0h, F8h and FEh (F doubles every 128/3 units, 28.125 cents; D rises to 1.4
+ * at C0h and back to 1 at the top), interpolated; the Q (CCCA bits 31-28) divides D by 2^(q/4) and
+ * scales the input by 1 - q/16 up to Q 8, then by 3/4 - q/32 (measured, also with the filter open).
+ * Cutoff FFh is no filter, but the Q's gain still applies. */
 void EMU10K1::voice_filter(unsigned int v,unsigned int c) {
+	static const double fc[6] = { 64.0, 128.0, 192.0, 224.0, 248.0, 254.0 };
+	static const double lf[6] = { -4.4650, -2.9673, -1.4674, -0.6855, -0.1293, -0.0170 };	/* log2 F */
+	static const double ld[6] = { -0.4802, 0.0109, 0.4884, 0.2848, 0.0480, 0.0056 };	/* log2 D */
 	EMU10K1_VoiceState &e = vs[v];
 	const unsigned int q = chreg[v][VR_CCCA] >> 28u;
 	const unsigned int key = c | (q << 8u);
 	if (key == e.fkey) return;
 	e.fkey = key;
-	const double qgain = pow(2.0,-(double)q / 8.0);
+	const double qgain = (q <= 8u) ? (1.0 - (double)q / 16.0) : (0.75 - (double)q / 32.0);
 	e.filter = c < 0xFFu;
 	if (!e.filter) {
 		e.fb = qgain; e.fa1 = e.fa2 = 0.0;
 		return;
 	}
-	const double F = pow(2.0,((double)c - 192.0) * 1.5 / 64.0 - 1.4675);
-	double FD = F * pow(2.0,((double)c - 128.0) * 0.4843 / 64.0 + 0.0109 - (double)q / 4.0);
-	FD = std::min(FD,2.0 - F * F);	/* a1 >= 0: no pole near the Nyquist frequency */
+	const double x = (double)c;
+	unsigned int k = 0;
+	while (k < 4 && x > fc[k + 1]) k++;
+	const double t = (x - fc[k]) / (fc[k + 1] - fc[k]);	/* below 40h: extrapolated */
+	const double F = pow(2.0,lf[k] + (lf[k + 1] - lf[k]) * t);
+	double FD = F * pow(2.0,ld[k] + (ld[k + 1] - ld[k]) * t - (double)q / 4.0);
+	FD = std::min(FD,2.0 - F * F);	/* a1 >= 0: stable, no pole near the Nyquist frequency */
 	e.fb = F * F * qgain;
 	e.fa1 = 2.0 - F * F - FD;
 	e.fa2 = FD - 1.0;
 }
 
-/* the interpolation: 8 points, a Blackman windowed sinc over +/-4 samples (the step response at pitch
- * 2000h matches within a few LSB), 64 phases. At a whole sample it gives the sample. The interpolation
- * ROM choice (CCCA bits 27-25) is not emulated (ROM 7 was silent on the card at pitch 2000h). */
-static float emu_interp[64][8];
+/* the interpolation: 8 points, Blackman windowed sinc kernels over +/-4 samples, 64 phases, one per
+ * interpolation ROM (CCCA bits 27-25). ROM 0 passes the whole band (at a whole sample it gives the
+ * sample; the step at pitch 2000h matches within a few LSB); ROMs 1-7 have lower cutoffs and a gain of
+ * 0.944 (fitted to step responses at pitch 2000h: 5-7 closely, 2-4 roughly; ROM 1 not resolved, taken
+ * as the whole band). Linux picks ROM 0 at 1:1, 1 below, 6 to 2 above. */
+static float emu_interp[8][64][8];
 static void emu_interp_init(void) {
+	static const double cut[8] = { 1.0, 1.0, 0.885, 0.69, 0.583, 0.466, 0.337, 0.248 };
 	static bool done = false;
 	if (done) return;
 	done = true;
-	for (unsigned int ph=0;ph < 64;ph++) {
-		double h[8], sum = 0.0;
-		for (int k=0;k < 8;k++) {
-			const double t = (double)(k - 3) - (double)ph / 64.0, x = fabs(t) / 4.0;
-			const double sinc = (t == 0.0) ? 1.0 : sin(M_PI * t) / (M_PI * t);
-			const double w = (x >= 1.0) ? 0.0 : (0.42 + 0.5 * cos(M_PI * x) + 0.08 * cos(2.0 * M_PI * x));
-			h[k] = sinc * w;
-			sum += h[k];
+	for (unsigned int rom=0;rom < 8;rom++) {
+		const double gain = (rom == 0) ? 1.0 : 0.944;
+		for (unsigned int ph=0;ph < 64;ph++) {
+			double h[8], sum = 0.0;
+			for (int k=0;k < 8;k++) {
+				const double t = (double)(k - 3) - (double)ph / 64.0, x = fabs(t) / 4.0, a = M_PI * t * cut[rom];
+				const double sinc = (a == 0.0) ? 1.0 : sin(a) / a;
+				const double w = (x >= 1.0) ? 0.0 : (0.42 + 0.5 * cos(M_PI * x) + 0.08 * cos(2.0 * M_PI * x));
+				h[k] = sinc * w;
+				sum += h[k];
+			}
+			for (int k=0;k < 8;k++) emu_interp[rom][ph][k] = (float)(h[k] * gain / sum);
 		}
-		for (int k=0;k < 8;k++) emu_interp[ph][k] = (float)(h[k] / sum);
 	}
 }
 
@@ -1284,13 +1320,14 @@ void EMU10K1::voices_run(void) {
 		if (gain > 0.0 || e.z1 != 0.0 || e.z2 != 0.0) {
 			const unsigned int side = (stereo && slave) ? 1u : 0u;
 			double x;
-			if (frac == 0) {
+			const unsigned int rom = (m[VR_CCCA] >> 25u) & 7u;
+			if (frac == 0 && rom == 0) {
 				x = (double)voice_sample(addr,w8,stereo,side);
 			}
 			else {
 				/* 8 points around the position; past the loop end from the loop start */
 				const uint32_t mls = m[VR_PSST] & 0xFFFFFFu, mle = m[VR_DSL] & 0xFFFFFFu;
-				const float *h = emu_interp[frac >> 8u];
+				const float *h = emu_interp[rom][frac >> 8u];
 				x = 0.0;
 				for (int k=0;k < 8;k++) {
 					uint32_t a = (addr + (uint32_t)(k - 3)) & 0xFFFFFFu;
@@ -1327,7 +1364,8 @@ void EMU10K1::voices_run(void) {
 		const unsigned int hi = (v >= 32u) ? 1u : 0u;
 		/* the cache fetch address (CCCA) runs ahead of the play address by the samples in the cache, and
 		 * the loop interrupts come when it passes the half way point and the loop end (as Linux notes) */
-		if (!e.held) {
+		bool stop = false;
+		{
 			const uint32_t ca = r[VR_CCCA] & 0xFFFFFFu;
 			uint32_t nca = (ca + step) & 0xFFFFFFu;
 			/* the pending bits are set only with the interrupt enabled (measured for CLIPL; the card never
@@ -1335,28 +1373,20 @@ void EMU10K1::voices_run(void) {
 			if (ca < half && nca >= half && le > ls) glob[REG_HLIPL - 0x40 + hi] |= bit & glob[REG_HLIEL - 0x40 + hi];
 			if (nca >= le && ca < le) {
 				glob[REG_CLIPL - 0x40 + hi] |= bit & glob[REG_CLIEL - 0x40 + hi];
-				if (glob[REG_SOLEL - 0x40 + hi] & bit) {
-					nca = le;
-					e.held = true;
-				}
-				else {
-					nca = ls + (nca - le);
-				}
+				nca = ls + (nca - le);
+				/* stop on loop end: the channel stops at once, the cached samples unplayed, and
+				 * keeps playing the sample at its address (measured) */
+				if (glob[REG_SOLEL - 0x40 + hi] & bit) stop = true;
 			}
 			r[VR_CCCA] = (r[VR_CCCA] & 0xFF000000u) | (nca & 0xFFFFFFu);
 		}
-		/* the play address loops the same way; with stop on loop end the channel stops when it gets
-		 * there, after playing what is in the cache */
-		uint32_t na = (addr + step) & 0xFFFFFFu;
-		if (na >= le && addr < le) {
-			if (e.held || (glob[REG_SOLEL - 0x40 + hi] & bit)) {
-				r[VR_CPF] |= CPF_STOP;
-				na = le;
-			}
-			else {
-				na = ls + (na - le);
-			}
+		if (stop) {
+			r[VR_CPF] |= CPF_STOP;
+			continue;
 		}
+		/* the play address loops the same way */
+		uint32_t na = (addr + step) & 0xFFFFFFu;
+		if (na >= le && addr < le) na = ls + (na - le);
 		e.pos = na;
 	}
 	for (unsigned int b=0;b < 16;b++) {
@@ -1580,7 +1610,7 @@ void EMU10K1_Init() {
  * PCI bus emulation does not save it. The decoded microcode, the I/O handlers and the interval timer event
  * are rebuilt from the registers. The layout is the raw structs of this build, as for the GUS, so a
  * record of another length (another version) is not loaded. */
-static const uint32_t EMU10K1_STATE_VERSION = 3;	/* 2: the voices' play address and cache lead, 3: CVCF ramp and filter */
+static const uint32_t EMU10K1_STATE_VERSION = 4;	/* 2: play address and cache lead, 3: CVCF ramp and filter, 4: no held fetch */
 
 /* the card's state, in one direction or the other: S is EMU10K1_Out or EMU10K1_In */
 template <class S> static void emu_state(S &s,EMU10K1 &e,unsigned char *config) {
