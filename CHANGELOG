@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Sound Blaster Live!: the voices' sample cache: CCCA is the fetch
+    address and playback trails it by the cache, so Creative's DOS driver no
+    longer skips the first 60 samples of every Sound Blaster block, and the
+    loop interrupts come ahead of playback as on the card. The legacy I/O
+    capture's SERR# goes through the port 61h NMI latch as on PCI chipsets.
   - [AI] Sound Blaster Live!: save states (registers, voices, DSP program and
     tank memory, AC'97 codec, MIDI UART and the PCI configuration).
   - [AI] Sound Blaster Live!: legacy I/O capture (Sound Blaster, AdLib, MPU-401

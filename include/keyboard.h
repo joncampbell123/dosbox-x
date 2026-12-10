@@ -77,6 +77,9 @@ enum KBD_KEYS {
 
 void KEYBOARD_ClrBuffer(void);
 void KEYBOARD_AddKey(KBD_KEYS keytype,bool pressed);
+
+/* a PCI device pulses SERR#: an NMI through port 61h (AT/PCI chipsets) */
+void KEYBOARD_PCI_SERR(void);
 size_t KEYBOARD_BufferSpaceAvail();  // emendelson from dbDOS
 
 #endif

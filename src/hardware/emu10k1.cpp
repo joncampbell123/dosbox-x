@@ -66,6 +66,7 @@
 #include "mem.h"
 #include "pci_bus.h"
 #include "cpu.h"
+#include "keyboard.h"
 #include "logging.h"
 #include "mixer.h"
 
@@ -156,7 +157,7 @@ struct EMU10K1_Capture {
 /* per channel registers */
 enum {
 	VR_CPF = 0x00, VR_PTRX = 0x01, VR_CVCF = 0x02, VR_VTFT = 0x03, VR_PSST = 0x06, VR_DSL = 0x07,
-	VR_CCCA = 0x08, VR_FXRT = 0x0B, VR_ENVVOL = 0x10, VR_ATKHLDV = 0x11, VR_DCYSUSV = 0x12,
+	VR_CCCA = 0x08, VR_CCR = 0x09, VR_FXRT = 0x0B, VR_ENVVOL = 0x10, VR_ATKHLDV = 0x11, VR_DCYSUSV = 0x12,
 	VR_LFOVAL1 = 0x13, VR_ENVVAL = 0x14, VR_ATKHLDM = 0x15, VR_DCYSUSM = 0x16, VR_LFOVAL2 = 0x17,
 	VR_IP = 0x18, VR_IFATN = 0x19, VR_PEFE = 0x1A, VR_FMMOD = 0x1B, VR_TREMFRQ = 0x1C, VR_FM2FRQ2 = 0x1D
 };
@@ -223,6 +224,9 @@ struct EMU10K1_VoiceState {
 	bool		filter = false;			/* the lowpass filter is in (cutoff below FFh) */
 	double		b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0;
 	unsigned int	fkey = ~0u;			/* cutoff and Q the coefficients are for */
+	uint32_t	pos = 0;			/* play address: CCCA is the cache fetch address, ahead by lead */
+	uint32_t	lead = 0;			/* samples in the cache, CCR_CACHEINVALIDSIZE as last written */
+	bool		held = false;			/* the fetch stopped at the loop end (stop on loop end) */
 };
 
 class EMU10K1 {
@@ -556,6 +560,12 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 		}
 		else if (reg == VR_DCYSUSM && (v & DCYSUS_PHASE1) && vs[chn].mph != ENV_OFF) {
 			vs[chn].mph = ENV_RELEASE;
+		}
+		else if (reg == VR_CCCA || reg == VR_CCR) {	/* the play address trails the fetch address by the cache */
+			EMU10K1_VoiceState &e = vs[chn];
+			if (reg == VR_CCR) e.lead = v >> 25u;
+			e.pos = (chreg[chn][VR_CCCA] - e.lead) & 0xFFFFFFu;
+			e.held = false;
 		}
 	}
 	else if (reg < 0x80) {
@@ -965,19 +975,24 @@ void EMU10K1::render(Bitu len) {
 
 /* the voices (sample playback channels), simplified: each sample period a voice whose current pitch is
  * not 0 (CPF bits 31-16, 4000h = one sample per 48 kHz period; the pitch target in PTRX is taken at
- * once) and not stopped (CPF_STOP) reads its sample at CCCA's current address (bits 23-0, in sample
- * frames) with the fraction in CPF bits 13-0, interpolating linearly between it and the next, and
- * advances. Sound memory is guest memory through the page table at PTB: 4 KB pages, entries
+ * once) and not stopped (CPF_STOP) reads its sample at its play address (in sample frames) with the
+ * fraction in CPF bits 13-0, interpolating linearly between it and the next, and advances. CCCA's
+ * current address (bits 23-0) is the cache fetch address, ahead of the play address by the samples in
+ * the cache: writing CCR or CCCA puts the play address at CCCA minus CCR_CACHEINVALIDSIZE (bits
+ * 31-25) as last written (Creative's drivers write CCCA = start + 3Ch with 3Ch, Linux start + 61 with
+ * 61, to play from the start). Sound memory is guest memory through the page table at PTB: 4 KB pages, entries
  * (address << 1) | index, or with HCFG_EXPANDED_MEM address | index. 16 bit samples are signed, 8 bit
  * samples (CCCA_8BITSELECT) unsigned. CPF_STEREO makes the even channel of a pair read interleaved
  * frames: it plays the left samples, the odd channel the right samples at the even channel's address.
- * Passing the loop end (DSL bits 23-0) returns to the loop start (PSST bits 23-0) and sets the
- * channel's loop interrupt pending bit (CLIPL/CLIPH) and, half way, the half loop bit (HLIPL/HLIPH);
- * with stop on loop (SOLEL/SOLEH) the channel sets CPF_STOP instead of looping.
+ * Passing the loop end (DSL bits 23-0) returns to the loop start (PSST bits 23-0). The fetch address
+ * passing it sets the channel's loop interrupt pending bit (CLIPL/CLIPH) and, half way, the half loop
+ * bit (HLIPL/HLIPH), ahead of the playback as on the card; with stop on loop (SOLEL/SOLEH) the fetch
+ * stays at the loop end and the channel sets CPF_STOP when the playback gets there.
  * The sample is scaled by the volume target (VTFT bits 31-16, taken at once) and filtered (VTFT bits
  * 15-0), or with the envelope engine on (DCYSUSV bit 7) by what voice_control() sets. It goes to four
  * FX buses (FXRT bits 19-16, 23-20, 27-24, 31-28 for sends A-D) at the send amounts (PTRX bits 15-8 A, 7-0 B, PSST bits 31-24 C, DSL bits 31-24 D, linear, FFh full). Not
- * emulated: the cache and its registers, the interpolation ROMs. */
+ * emulated: the cache contents and its other registers (the lead stays as written), the interpolation
+ * ROMs. */
 int32_t EMU10K1::voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int side) {
 	const uint32_t bps = w8 ? 1u : 2u;
 	const uint32_t byte = (addr * (stereo ? 2u : 1u) + side) * bps;
@@ -1169,7 +1184,7 @@ void EMU10K1::voices_run(void) {
 		if (++e.tick >= EMU_TICK) e.tick = 0;
 		const uint32_t pitch = slave ? vs[v - 1u].pitch : e.pitch;
 		const bool w8 = (r[VR_CCCA] & CCCA_8BITSELECT) != 0;
-		const uint32_t addr = m[VR_CCCA] & 0xFFFFFFu, frac = m[VR_CPF] & CPF_FRAC;
+		const uint32_t addr = slave ? vs[v - 1u].pos : e.pos, frac = m[VR_CPF] & CPF_FRAC;
 		if (gain > 0.0 || e.z1 != 0.0 || e.z2 != 0.0) {
 			const unsigned int side = (stereo && slave) ? 1u : 0u;
 			const int32_t s0 = voice_sample(addr,w8,stereo,side);
@@ -1200,17 +1215,35 @@ void EMU10K1::voices_run(void) {
 		if (slave) continue;	/* the even channel advances the pair */
 		/* advance */
 		r[VR_CPF] = (r[VR_CPF] & 0x0000FFFFu) | (pitch << 16u);	/* the current pitch reaches the target */
-		const uint32_t f = frac + pitch;
-		uint32_t na = (addr + (f >> 14u)) & 0xFFFFFFu;
+		const uint32_t f = frac + pitch, step = f >> 14u;
 		r[VR_CPF] = (r[VR_CPF] & ~CPF_FRAC) | (f & CPF_FRAC);
 		const uint32_t ls = r[VR_PSST] & 0xFFFFFFu, le = r[VR_DSL] & 0xFFFFFFu;
 		const uint32_t half = ls + ((le - ls) >> 1u);
 		const uint32_t bit = 1u << (v & 31u);
 		const unsigned int hi = (v >= 32u) ? 1u : 0u;
-		if (addr < half && na >= half && le > ls) glob[REG_HLIPL - 0x40 + hi] |= bit;
+		/* the cache fetch address (CCCA) runs ahead of the play address by the samples in the cache, and
+		 * the loop interrupts come when it passes the half way point and the loop end (as Linux notes) */
+		if (!e.held) {
+			const uint32_t ca = r[VR_CCCA] & 0xFFFFFFu;
+			uint32_t nca = (ca + step) & 0xFFFFFFu;
+			if (ca < half && nca >= half && le > ls) glob[REG_HLIPL - 0x40 + hi] |= bit;
+			if (nca >= le && ca < le) {
+				glob[REG_CLIPL - 0x40 + hi] |= bit;
+				if (glob[REG_SOLEL - 0x40 + hi] & bit) {
+					nca = le;
+					e.held = true;
+				}
+				else {
+					nca = ls + (nca - le);
+				}
+			}
+			r[VR_CCCA] = (r[VR_CCCA] & 0xFF000000u) | (nca & 0xFFFFFFu);
+		}
+		/* the play address loops the same way; with stop on loop end the channel stops when it gets
+		 * there, after playing what is in the cache */
+		uint32_t na = (addr + step) & 0xFFFFFFu;
 		if (na >= le && addr < le) {
-			glob[REG_CLIPL - 0x40 + hi] |= bit;
-			if (glob[REG_SOLEL - 0x40 + hi] & bit) {
+			if (e.held || (glob[REG_SOLEL - 0x40 + hi] & bit)) {
 				r[VR_CPF] |= CPF_STOP;
 				na = le;
 			}
@@ -1218,7 +1251,7 @@ void EMU10K1::voices_run(void) {
 				na = ls + (na - le);
 			}
 		}
-		r[VR_CCCA] = (r[VR_CCCA] & 0xFF000000u) | (na & 0xFFFFFFu);
+		e.pos = na;
 	}
 	for (unsigned int b=0;b < 16;b++) {
 		int64_t x = bus[b];
@@ -1441,7 +1474,7 @@ void EMU10K1_Init() {
  * PCI bus emulation does not save it. The decoded microcode, the I/O handlers and the interval timer event
  * are rebuilt from the registers. The layout is the raw structs of this build, as for the GUS, so a
  * record of another length (another version) is not loaded. */
-static const uint32_t EMU10K1_STATE_VERSION = 1;
+static const uint32_t EMU10K1_STATE_VERSION = 2;	/* 2: the voices' play address and cache lead */
 
 /* the card's state, in one direction or the other: S is EMU10K1_Out or EMU10K1_In */
 template <class S> static void emu_state(S &s,EMU10K1 &e,unsigned char *config) {
@@ -1550,5 +1583,5 @@ void EMU10K1::legacy_capture(Bitu port,Bitu iolen,bool write) {
 	if (hcfg & HCFG_LEGACYINT) return;
 	hcfg = (hcfg & ~HCFG_LEGACYMASK) | (fn << 29u) | (((uint32_t)port & 0x1Fu) << 24u) |
 		(write ? HCFG_LEGACYWRITE : 0u) | (iolen >= 2u ? HCFG_LEGACYWORD : 0u) | HCFG_LEGACYINT;
-	if (emu10k1_pci != NULL && (emu10k1_pci->config[0x05] & 0x01u)) CPU_Raise_NMI();	/* SERR# */
+	if (emu10k1_pci != NULL && (emu10k1_pci->config[0x05] & 0x01u)) KEYBOARD_PCI_SERR();	/* SERR# */
 }

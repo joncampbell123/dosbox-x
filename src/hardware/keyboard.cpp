@@ -722,6 +722,18 @@ static void write_p60(Bitu port,Bitu val,Bitu iolen) {
 
 static uint8_t port_61_data = 0;
 
+/* PCI chipsets: SERR# (a one clock pulse from a PCI device) latches in port 61h bit 7 and raises the
+ * NMI, unless bit 2 disables it; a pulse while the latch is set is lost. Writing bit 2 = 1 clears the
+ * latch (the NMI handler sets bit 2 and clears it again). The SB Live! (EMU10K1) legacy I/O capture
+ * signals through SERR#. Not in the save state (a latch held at that moment is lost). */
+static bool port_61_serr = false;
+
+void KEYBOARD_PCI_SERR(void) {
+    if ((port_61_data & 0x04) || port_61_serr) return;
+    port_61_serr = true;
+    CPU_Raise_NMI();
+}
+
 static Bitu read_p61(Bitu, Bitu) {
     unsigned char dbg;
     dbg = ((port_61_data & 0xF) |
@@ -734,6 +746,8 @@ static Bitu read_p61(Bitu, Bitu) {
     else if(machine == MCH_CGA || machine == MCH_HERC || machine == MCH_MDA || machine == MCH_OLIVETTI || machine == MCH_3270PC)
         dbg |= 0x40;
 
+    if (port_61_serr) dbg |= 0x80;
+
     return dbg;
 }
 
@@ -745,6 +759,7 @@ static void write_p61(Bitu, Bitu val, Bitu) {
         bool pit_output_enabled = !!(val & 0x2);
         PCSPEAKER_SetType(pit_clock_gate_enabled, pit_output_enabled);
     }
+    if (val & 0x04) port_61_serr = false;
     port_61_data = val;
 }
 
