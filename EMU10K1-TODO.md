@@ -285,14 +285,24 @@ in `src/hardware/emu10k1.cpp`.
     stops the channel as CCCA passes the loop end, without playing the cached samples, and the channel
     then holds the sample at its address (16 bit: 2084 of a 64-2112 loop; 8 bit: 2052).
 
+- **SLPROBE 5 (2026-12-09, same card).** What changed in the emulation:
+  - Stereo pairs: the cache lead is per voice width as for mono voices (16 bit Linux setup: 29, from
+    start + 32; 8 bit SBECORE setup: from the start); stop on loop end as mono. Matches the emulation.
+  - Interpolation ROMs 1-7: the card's kernels taken from the steps at pitch 2000h at half sample steps
+    (symmetric; DC gains 0.902, 0.944, 0.875, 0.912, 0.944, 0.944, 0.944), cubic between; they filter
+    at 1:1 too. The steps now match within 1 LSB.
+  - Flags: TSTNEG/LIMIT/LIMIT1 set normalized always and borrow when A < Y; LOG sets normalized but for
+    a 0 result. One LIMIT case (A 4, X 111h, Y 5) lacks normalized on the card (not emulated).
+  - HLIEL does not keep a bit written: the half loop registers (66h-69h) read 0 and there is no half
+    loop interrupt.
+
 ## Open questions
 
 - The cache (see stage 8): the lead is the CIS last written and stays fixed; the hardware keeps
   refilling the cache (CIS and CCR_READADDRESS change), the cache data registers (CD0-CDF) are
   not emulated, and whether stop on loop end stops the voice when the fetch or the playback
   reaches the loop end is a guess (here the playback, so the cached samples play).
-- Internal tank size and compression; ALIGN/CLEAR; the cache lead of stereo pairs; TSTNEG's flags.
+- Internal tank size and compression; ALIGN/CLEAR; the one LIMIT flags case.
 - The output gain (see stage 2).
 - Envelope shapes: the attack curve (measured: exponential start, then linear), the hold time units,
-  decay in dB vs linear for the modulation envelope; interpolation ROMs 1-4 (longer captures); the
-  noise generator; HLIPL (never set on the card).
+  decay in dB vs linear for the modulation envelope; the noise generator.
