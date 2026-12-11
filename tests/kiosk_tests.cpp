@@ -4040,6 +4040,29 @@ TEST(KioskRuntimeOverlayLayoutTest, SelectedCaddyCardScrollsItsLabelIntoView) {
     EXPECT_FLOAT_EQ(0.0f, RuntimeOverlay::ScrollToShowCard(0.0f, card_h, 215.0f, 150.0f)); // Above: up
 }
 
+// PR #32 review (second round): narrowing the window from five cards a row to three moved the
+// selected card to the next row with the selection, shelf height and caddy size unchanged, so
+// the shelf did not scroll to it. The shelf re-scrolls when the selected card's position in the
+// shelf changes. The overlay rounds that position to whole pixels, so a manual scroll, which
+// moves no card in shelf coordinates, leaves the key unchanged (this test checks the compare).
+TEST(KioskRuntimeOverlayLayoutTest, SelectedCardThatMovesToAnotherRowScrollsIntoView) {
+    RuntimeOverlay::CaddyScrollKey last;
+    last.index = 4;
+    last.shelf_height = 77.0f;
+    last.card_top = 0.0f; // First row, five cards a row
+    RuntimeOverlay::CaddyScrollKey now = last;
+    EXPECT_FALSE(RuntimeOverlay::CaddyScrollKeyChanged(last, now)); // Same layout: no scroll
+    now.card_top = 202.0f;                                         // Three a row: card 4 is on row two
+    EXPECT_TRUE(RuntimeOverlay::CaddyScrollKeyChanged(last, now));
+    now = last;
+    now.index = 3;
+    EXPECT_TRUE(RuntimeOverlay::CaddyScrollKeyChanged(last, now));
+    now = last;
+    now.shelf_height = 215.0f;
+    EXPECT_TRUE(RuntimeOverlay::CaddyScrollKeyChanged(last, now));
+    EXPECT_TRUE(RuntimeOverlay::CaddyScrollKeyChanged(RuntimeOverlay::CaddyScrollKey(), last)); // First frame
+}
+
 TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
     KioskTestModeGuard kiosk_mode(true); // Kiosk write protect exists only in kiosk mode
     const std::string base = KioskHost::GetSessionDispatchImagePath();

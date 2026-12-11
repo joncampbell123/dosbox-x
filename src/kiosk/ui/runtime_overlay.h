@@ -59,6 +59,15 @@ public:
     // view_h: a card that fits is shown whole with the least movement; a taller one is
     // centred, which brings its label (mid-card) into view.
     static float ScrollToShowCard(float card_top, float card_h, float view_h, float scroll_y);
+    // What the shelf last scrolled to: the selection, the shelf height and the selected card's
+    // top in shelf coordinates (it moves when the window width reflows the rows, never when the
+    // user scrolls). The shelf scrolls to the card again only when one of them changes.
+    struct CaddyScrollKey {
+        int index = -1;
+        float shelf_height = 0.0f;
+        float card_top = -1.0f;
+    };
+    static bool CaddyScrollKeyChanged(const CaddyScrollKey& last, const CaddyScrollKey& now);
 
     // View mode (SKEUOMORPHIC vs LIST)
     CaddyViewMode GetViewMode() const { return m_view_mode; }
@@ -97,9 +106,7 @@ private:
     uint64_t m_drive_status_usb_revision = 0; // USB bridge revision m_drive_statuses reflects
     bool m_show_global_pool_drawer = false;
     int m_selected_caddy_index = 0;
-    int m_scrolled_caddy_index = -1;     // Selection the shelf last scrolled to
-    float m_scrolled_shelf_height = 0.0f; // Shelf height at that scroll (the drawer changes it)
-    size_t m_scrolled_caddy_count = 0;    // Caddy size at that scroll (an insert moves the cards)
+    CaddyScrollKey m_caddy_scroll_key;   // What the shelf last scrolled to
     float m_cd_volume_percent = 100.0f;
     std::string m_active_machine_name;
     std::string m_active_item_title;

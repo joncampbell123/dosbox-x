@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cctype>
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 namespace {
@@ -128,9 +129,7 @@ void RuntimeOverlay::OnEnterOverlay() {
     m_session_caddy.clear();
     m_global_pool_cache.clear();
     m_selected_caddy_index = 0;
-    m_scrolled_caddy_index = -1;
-    m_scrolled_shelf_height = 0.0f;
-    m_scrolled_caddy_count = 0;
+    m_caddy_scroll_key = CaddyScrollKey();
     m_show_global_pool_drawer = false;
     m_status_message = "Select a diskette or CD-ROM to hot-swap, or press V / F2 / Gamepad Y to switch views.";
 
@@ -678,6 +677,11 @@ size_t RuntimeOverlay::DriveCardColumns(size_t count, float avail_w, bool pool_d
     return cols;
 }
 
+bool RuntimeOverlay::CaddyScrollKeyChanged(const CaddyScrollKey& last, const CaddyScrollKey& now) {
+    // Exact float compare: unchanged layout gives bit-identical values frame to frame
+    return last.index != now.index || last.shelf_height != now.shelf_height || last.card_top != now.card_top;
+}
+
 float RuntimeOverlay::ScrollToShowCard(float card_top, float card_h, float view_h, float scroll_y) {
     if (card_h > view_h) {
         return std::max(0.0f, card_top + (card_h - view_h) * 0.5f);
@@ -740,16 +744,18 @@ void RuntimeOverlay::RenderSkeuomorphicShelf() {
         if (params.is_selected_focused) {
             ImGui::SetItemDefaultFocus();
             // Keyboard and gamepad selection never scrolled the shelf, so in a short shelf the
-            // selected card's label could stay out of view. Scroll once per selection or resize.
-            const float view_h = ImGui::GetWindowHeight();
-            if (m_scrolled_caddy_index != m_selected_caddy_index || m_scrolled_shelf_height != view_h ||
-                m_scrolled_caddy_count != m_session_caddy.size()) {
-                m_scrolled_caddy_index = m_selected_caddy_index;
-                m_scrolled_shelf_height = view_h;
-                m_scrolled_caddy_count = m_session_caddy.size();
-                const float scroll_y = ImGui::GetScrollY();
-                const float card_top = ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y + scroll_y;
-                ImGui::SetScrollY(ScrollToShowCard(card_top, card_h, view_h, scroll_y));
+            // selected card's label could stay out of view. Scroll once per selection, shelf
+            // resize, or reflow that moves the card (a narrower window puts it on another row).
+            const float scroll_y = ImGui::GetScrollY();
+            CaddyScrollKey key;
+            key.index = m_selected_caddy_index;
+            key.shelf_height = ImGui::GetWindowHeight();
+            // Whole pixels: sub-pixel drift (e.g. fractional DPI scaling) must not count as a
+            // move, or every manual scroll would snap back to the card
+            key.card_top = std::floor(ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y + scroll_y + 0.5f);
+            if (CaddyScrollKeyChanged(m_caddy_scroll_key, key)) {
+                m_caddy_scroll_key = key;
+                ImGui::SetScrollY(ScrollToShowCard(key.card_top, card_h, key.shelf_height, scroll_y));
             }
         }
     }
