@@ -866,7 +866,7 @@ Extended: `RealHddMachineOnlyBootMountsIdleDispatchVolumeWithoutKioskGoBat` (the
 
 **Findings, not fixed:**
 - **No automatic return when a Win9x title exits.** `KIOSKGO.BAT` starts Windows with the program (`WIN.COM <exe>`), and when the program closes Windows stays on its desktop; only **Start → Shut Down** (APM) or the overlay returns. Despite its name, `WIN9X_RUNONCE_HOOK` writes no RunOnce entry. Deferred by the user to its own part (Backlog).
-- **The Windows 95 CD install asks for the CD during the first boot.** Windows has no real-mode CD driver at that point, and the IDE CD driver comes later in hardware setup, so several "Insert disk" prompts appeared. Skipping or cancelling them worked, and `D:\WIN95` worked once Windows had its CD driver. The schema's `WIN9X_CAB_PRECOPY` install strategy (copy `\WIN95` to the disk before Setup) is not implemented.
+- **The Windows 95 CD install asks for the CD during the first boot.** Windows has no real-mode CD driver at that point, and the IDE CD driver comes later in hardware setup, so several "Insert disk" prompts appeared. Skipping or cancelling them worked, and `D:\WIN95` worked once Windows had its CD driver. The schema's `WIN9X_CAB_PRECOPY` install strategy (copy `\WIN95` to the disk before Setup) is not implemented; it is now in the Backlog for a later part.
 - **The El Torito boot image in A: is invisible to the overlay** (A: shows empty) and cannot be ejected, so Windows 95 Setup warns "remove all disks from floppy disk drives". The restart works anyway (fix 9).
 - **The Steam release of Atlantis embeds `ATLANTIS.000` in its Windows wrapper `.exe`.** The import succeeds but the game cannot start. The import's title comes from the archive's file name.
 - **`innoextract` is not in the appliance image**, so a GOG `.exe` import cannot work there (§9.5).
@@ -898,6 +898,14 @@ Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs ha
   - *Cause:* `KIOSKGO.BAT` starts Windows with the program (`C:\WINDOWS\WIN.COM <exe>`). When the program closes, Windows stays on its desktop, and `B:\KIOSKEXT.COM` never runs because `WIN.COM` returns to DOS only after Windows shuts down. Despite its name, `WIN9X_RUNONCE_HOOK` writes no RunOnce entry, and `C:\WINDOWS` is hard-coded.
   - *Today:* **Start → Shut Down** (APM, trapped) or `F12+D` → **Quit to Kiosk Hub** returns.
   - *Direction:* a guest-side launcher that runs the program, waits for it, then shuts Windows down through APM, placed through the FAT layer as a StartUp-folder entry or a RunOnce registry value. Tests: synthesis, plus a live Windows 95 run.
+- **The Win9x pre-copy install strategy is not implemented** (found in part 24, 2026-12-11; planned for a later part).
+  - *Cause:* `os_distributions` seeds `WIN95_OSR2` and `WIN98_SE` with `install_strategy = 'WIN9X_CAB_PRECOPY'`, but nothing reads `install_strategy`. Every CD install runs as a bootable CD install, so Windows' source path is the CD. During the first boot Windows has no CD driver yet, and it asks for the CD several times. In part 24 the prompts could be skipped, and the install finished.
+  - *Proposed fix:*
+    1. Make the New Machine Wizard follow `install_strategy`. For `WIN9X_CAB_PRECOPY`, after the hard disk is created and formatted, copy the CD's setup folder (`\WIN95` or `\WIN98`, found by its `.CAB` files) to `C:\WIN9X` through the FAT layer. The CD is read through the ISO reader, and the copy runs on the job worker with progress.
+    2. Run Setup from the hard disk (`C:\WIN9X\SETUP.EXE`), so Windows records `C:\WIN9X` as its source path and later driver installs find the files without the CD. Decide before building between two ways to start it: the integrated DOS shell with the disk mounted as C:, or a boot floppy that leaves C: readable. Check which one Windows 95 OSR2 and 98 SE Setup accept.
+    3. Keep the CD bound in D: as a fallback, and drop the El Torito floppy boot for this strategy.
+    4. Check that the FAT layer can write enough FAT32 for the recommended disk sizes (1 GB and 2 GB), or fall back to FAT16 under 2 GB.
+    5. Tests: the strategy chooses the install path; the copy finds the setup folder on a test ISO and preserves the folder tree; the synthesized Setup command; then a live Windows 95 OSR2 install that shows no CD prompt during the first boot.
 
 ## 5. Known limitations and open risks
 
