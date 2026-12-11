@@ -58,6 +58,7 @@
 #endif // C_GAMELINK
 
 void RebootLanguage(std::string filename, bool confirm=false);
+void On_Software_CPU_Reset_By_IO();
 
 /* memory from file, memory mapping */
 #if C_HAVE_MMAP
@@ -1744,7 +1745,7 @@ static void write_p92(Bitu port,Bitu val,Bitu iolen) {
     if (val & 1) {
         if (allow_port_92_reset) {
             LOG_MSG("Restart by port 92h requested\n");
-            On_Software_CPU_Reset();
+            On_Software_CPU_Reset_By_IO();
         }
         else {
             LOG_MSG("WARNING: port 92h written with bit 0 set. Is the guest OS or application attempting to reset the system?\n");

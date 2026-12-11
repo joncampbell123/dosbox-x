@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Dynamic core: a CPU reset by the keyboard controller, port 92h or
+    PC-98 port F0h no longer aborts DOSBox-X ("terminate called after
+    throwing an instance of 'int'"). The reset is queued and done after
+    the block, as before PR #5718, so programs that reset the CPU and
+    continue at the 40:67 vector (CMOS shutdown 05h/0Ah/09h, e.g. 486
+    model detection) work on dynamic_x86 and dynamic_rec. [issue #6951]
   - [AI] PC-98: fixed a crash at startup with cputype=8086 or 80186. The
     PEGC linear framebuffer at F00000h was mapped or unmapped even though
     a 20-bit CPU's page table covers only 1MB, which overwrote the heap.

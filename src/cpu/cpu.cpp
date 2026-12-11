@@ -3604,7 +3604,48 @@ bool CPU_IsHLTed(void) {
 	return (cpudecoder == &HLT_Decode);
 }
 
+/* A reset requested by a port write (keyboard controller, port 92h, PC-98 port F0h) while a dynamic core
+ * runs: the reset continues by throwing a C++ exception, which cannot unwind through the generated code
+ * (the process aborts, https://github.com/joncampbell123/dosbox-x/issues/6951). The write queues it and
+ * the rest of the block runs (on real hardware the reset pulse also comes a few microseconds after the
+ * write, which is why programs follow it with HLT); this decoder then does the reset from the main loop. */
+void On_Software_CPU_Reset();
+static CPU_Decoder *reset_queued_decoder = NULL;
+
+static Bits Reset_Decode(void) {
+	cpudecoder = reset_queued_decoder;
+	reset_queued_decoder = NULL;
+	LOG_MSG("CPU: queued reset from the dynamic core");
+	On_Software_CPU_Reset();
+	return 0;
+}
+
+void On_Software_CPU_Reset_By_IO() {
+	bool dynamic = false;
+#if C_DYNAMIC_X86
+	if (cpudecoder == &CPU_Core_Dyn_X86_Run) dynamic = true;
+#endif
+#if C_DYNREC
+	if (cpudecoder == &CPU_Core_Dynrec_Run) dynamic = true;
+#endif
+	if (cpudecoder == &Reset_Decode) return;
+	if (!dynamic) {
+		On_Software_CPU_Reset();
+		return;
+	}
+	reset_queued_decoder = cpudecoder;
+	cpudecoder = &Reset_Decode;
+	CPU_Cycles = 0;
+}
+
 void CPU_HLT(uint32_t oldeip) {
+	/* HLT after a queued reset: the reset comes first */
+	if (cpudecoder == &Reset_Decode) {
+		reg_eip=oldeip;
+		CPU_Cycles=0;
+		return;
+	}
+
 	/* Since cpu.hlt.old_decoder assigns the current decoder to old, and relies on restoring
 	 * it back when finished, setting cpudecoder to HLT_Decode while already HLT_Decode effectively
 	 * hangs DOSBox-X and makes it complete unresponsive. Don't want that! */

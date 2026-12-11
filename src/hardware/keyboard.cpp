@@ -566,6 +566,7 @@ void KEYBOARD_AUX_Write(Bitu val) {
 bool allow_keyb_reset = true;
 
 void On_Software_CPU_Reset();
+void On_Software_CPU_Reset_By_IO();
 
 static void write_p60(Bitu port,Bitu val,Bitu iolen) {
     (void)port;//UNUSED
@@ -668,7 +669,7 @@ static void write_p60(Bitu port,Bitu val,Bitu iolen) {
         if (!(val & 1)) {
             if (allow_keyb_reset) {
                 LOG_MSG("Restart by keyboard controller requested\n");
-                On_Software_CPU_Reset();
+                On_Software_CPU_Reset_By_IO();
             }
             else {
                 LOG_MSG("WARNING: Keyboard output port written with bit 1 clear. Is the guest OS or application attempting to reset the system?\n");
@@ -870,7 +871,7 @@ static void write_p64(Bitu port,Bitu val,Bitu iolen) {
         if (!(val & 1)) {
             if (allow_keyb_reset) {
                 LOG_MSG("Restart by keyboard controller requested\n");
-                On_Software_CPU_Reset();
+                On_Software_CPU_Reset_By_IO();
             }
             else {
                 LOG_MSG("WARNING: Keyboard output port written (pulsed) with bit 1 clear. Is the guest OS or application attempting to reset the system?\n");
@@ -2161,7 +2162,7 @@ static PC98_System_8255 pc98_sys_8255;
 static void pc98_reset_write(Bitu port,Bitu val,Bitu /*iolen*/) {
     (void)port;//UNUSED
     LOG_MSG("Restart by port F0h requested: val=%02x SHUT0=%u SHUT1=%u\n",(unsigned int)val,PC98_SHUT0,PC98_SHUT1);
-    On_Software_CPU_Reset();
+    On_Software_CPU_Reset_By_IO();
 }
 
 static void pc98_8255_write(Bitu port,Bitu val,Bitu /*iolen*/) {
