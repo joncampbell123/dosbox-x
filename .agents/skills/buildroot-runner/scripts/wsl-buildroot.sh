@@ -6,6 +6,7 @@
 # wsl-buildroot.sh defconfig                        (re)load the kiosk defconfig into $BR_OUT
 # wsl-buildroot.sh build <log-name> [make targets]  make in $BR_OUT, print a filtered summary
 # wsl-buildroot.sh boot-test <out-dir> [seconds]    qemu-boot-test.sh on $BR_OUT/images
+# wsl-buildroot.sh powercut-test <out-dir> [cycles] qemu-powercut-test.sh on $BR_OUT/images
 # wsl-buildroot.sh native-test <repo-dir> <patch-file> [gtest-filter]
 #                                                   native Linux debug build + gtest suite
 #
@@ -129,6 +130,21 @@ cmd_boot_test() {
     return "$rc"
 }
 
+cmd_powercut_test() {
+    out="$1"; cycles="${2:-10}"
+    script="$KIOSK_SRC/contrib/kiosk/buildroot/qemu-powercut-test.sh"
+    mkdir -p "$out"
+    rm -f "$out"/serial-*.log "$out/session.log" "$out/results.txt"  # no stale results
+    [ -f "$script" ] || { echo "MISSING: $script (added in part 23)"; exit 1; }
+    work="$HOME/qemu-powercut-test"
+    rm -rf "$work"
+    rc=0
+    CYCLES="$cycles" sh "$script" "$BR_OUT/images" "$work" || rc=$?
+    cp "$work"/results.txt "$work"/session.log "$work"/serial-*.log "$out/" 2>/dev/null || true
+    echo "COPIED: $(cd "$out" && ls | tr '\n' ' ')-> $out"
+    return "$rc"
+}
+
 # Native Linux debug build of the synced tree, then the gtest suite (tests/tests.h is compiled
 # into src/debug/debug.cpp in C_DEBUG builds). Its own mirror: build products in ~/kiosk-src
 # would be rsynced into Buildroot's package build.
@@ -166,7 +182,7 @@ cmd_native_test() {
 }
 
 mkdir -p "$LOG_DIR"
-action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test|native-test ...}"
+action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test|powercut-test|native-test ...}"
 shift
 case "$action" in
     check) cmd_check ;;
@@ -174,6 +190,7 @@ case "$action" in
     defconfig) cmd_defconfig ;;
     build) cmd_build "$@" ;;
     boot-test) cmd_boot_test "$@" ;;
+    powercut-test) cmd_powercut_test "$@" ;;
     native-test) cmd_native_test "$@" ;;
     *) echo "unknown action: $action" >&2; exit 2 ;;
 esac

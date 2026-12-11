@@ -230,6 +230,15 @@ The appliance is a Buildroot image for old x86 laptops and PCs: it boots straigh
 - **Image:** a GPT disk with a 256 MB EFI partition (GRUB), a read-only SquashFS root with a RAM overlay, and an ext4 data partition (1 GB in the image).
 - **Boot:** GRUB → initramfs (mounts the root by its `KIOSK_ROOT` label) → BusyBox init → `kiosk-data-prepare.sh` → the session wrapper → `dosbox-x -kiosk-mode` on KMSDRM.
 - **Data partition:** mounted at `/var/lib/dosbox-kiosk`. `e2fsck -p` checks it every boot. On the first boot from a bigger disk it grows to fill the disk. The catalog and everything imported live here, so the root stays read-only.
+- **After a power cut:**
+  - The next boot replays the data partition's journal and carries on. What was already on disk is kept. Writes still on their way (buffered by the game, DOSBox-X or the system, or held in the drive's own cache) can be lost; how much depends on the program and the storage hardware.
+  - If the check finds damage it cannot fix by itself, the appliance runs a full repair (`e2fsck -fy`). The kiosk then says *"Data partition repaired after damage; some files may be lost"*; such files end up in `lost+found`.
+  - If the partition still can't be used, the kiosk says *"Data partition unavailable (…); nothing will be saved"* and runs from memory.
+- **A damaged library:**
+  - The catalog is checked every time the kiosk starts. After each clean start it is copied to `catalog.db.bak`.
+  - A damaged catalog is moved aside as `catalog.db.damaged-<time>` and the backup is restored. The kiosk shows *"Library restored from the last backup; recent changes may be lost."*
+  - Without a usable backup it starts an empty library and says so; the damaged file is kept for repair by hand.
+  - The same applies on the desktop.
 - **The `kiosk` user:** DOSBox-X runs as `kiosk` (uid 1000, groups `video`, `audio`, `input`), not root. Safe Eject asks a small root helper to unmount the stick ([ADR 0004](adr/0004-unprivileged-session-with-root-eject-helper.md)). USB sticks are mounted at `/run/media/kiosk/<LABEL>`.
 - **Display:** desktop OpenGL through Mesa on KMSDRM, with no X11 ([ADR 0003](adr/0003-appliance-desktop-gl-via-glvnd-egl-kmsdrm.md)). Intel, virtio-gpu, Bochs (QEMU) and firmware framebuffers work; AMD and NVIDIA have no kernel driver in the image yet.
 - **Audio:** ALSA, with FluidSynth and the FluidR3 General MIDI soundfont for MIDI.

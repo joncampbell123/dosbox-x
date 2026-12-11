@@ -3,8 +3,10 @@
 
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 typedef union SDL_Event SDL_Event;
@@ -38,6 +40,9 @@ struct KioskNotice {
     std::string message;
     float duration_sec = 3.0f;
     bool interrupt = false; // Shown at once, ahead of the current toast (PostNow)
+    // Run by the UI (main thread) as it first draws the notice; false drops it unseen. A notice
+    // this process never draws (replaced first, or it re-execs into a game) is never claimed.
+    std::function<bool()> claim;
 };
 
 // Thread-safe queue of user-facing notices (toasts). Core services and worker threads post;
@@ -48,6 +53,10 @@ public:
     // Shown after whatever toast is on screen (informational: USB scans, startup warnings)
     static void Post(const std::string& message, float duration_sec = 3.0f) {
         Push(message, duration_sec, false);
+    }
+    // The same, shown only if claim succeeds as it is first drawn (e.g. "announce once per boot")
+    static void Post(const std::string& message, float duration_sec, std::function<bool()> claim) {
+        Push(message, duration_sec, false, std::move(claim));
     }
     // Shown at once, the current toast resuming after it: the direct answer to something the
     // user just did (a refused launch), which must not wait behind an older toast
@@ -67,7 +76,8 @@ public:
     }
 
 private:
-    static void Push(const std::string& message, float duration_sec, bool interrupt) {
+    static void Push(const std::string& message, float duration_sec, bool interrupt,
+                     std::function<bool()> claim = std::function<bool()>()) {
         if (message.empty()) return;
         State& s = GetState();
         std::lock_guard<std::mutex> lock(s.mutex);
@@ -75,6 +85,7 @@ private:
         n.message = message;
         n.duration_sec = duration_sec;
         n.interrupt = interrupt;
+        n.claim = std::move(claim);
         s.queue.push_back(n);
         while (s.queue.size() > kMaxQueued) s.queue.pop_front();
     }

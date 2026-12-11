@@ -228,6 +228,20 @@ bool KioskHost::FileExists(const std::string& file_path) {
 #endif
 }
 
+bool KioskHost::IsEmptyRegularFile(const std::string& file_path) {
+    if (file_path.empty()) return false;
+#if defined(_WIN32)
+    const std::wstring wp = Utf8ToWide(file_path);
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    if (wp.empty() || !GetFileAttributesExW(wp.c_str(), GetFileExInfoStandard, &data)) return false;
+    if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) return false;
+    return data.nFileSizeHigh == 0 && data.nFileSizeLow == 0;
+#else
+    struct stat st;
+    return (stat(file_path.c_str(), &st) == 0) && S_ISREG(st.st_mode) && st.st_size == 0;
+#endif
+}
+
 bool KioskHost::IsFileConfirmedMissing(const std::string& file_path) {
     if (file_path.empty()) return true;
 #if defined(_WIN32)
@@ -463,6 +477,58 @@ std::string KioskHost::GetDefaultBaseConfPath(const std::string& root_override) 
 
 std::string KioskHost::GetDefaultMapperPath(const std::string& root_override) {
     return JoinPath(GetConfigDir(root_override), "kiosk_mapper.map");
+}
+
+std::string KioskHost::GetApplianceDataNotice() {
+    const char* appliance = std::getenv("DOSBOX_KIOSK_APPLIANCE");
+    if (!appliance || std::strcmp(appliance, "1") != 0) return "";
+    const char* override_path = std::getenv("DOSBOX_KIOSK_DATA_STATUS");
+    const std::string path = (override_path && *override_path) ? override_path : "/run/kiosk-data-unavailable";
+    std::string reason;
+    if (!ReadFileToString(path, reason, 4096)) return "";
+    // One short line for a toast: the first line, without trailing whitespace or control bytes
+    const size_t eol = reason.find_first_of("\r\n");
+    if (eol != std::string::npos) reason.erase(eol);
+    for (size_t i = 0; i < reason.size(); ++i) {
+        if (static_cast<unsigned char>(reason[i]) < 0x20) reason[i] = ' ';
+    }
+    while (!reason.empty() && reason.back() == ' ') reason.pop_back();
+    if (reason.size() > 24) reason.resize(24); // The toast must stay one line at 640 px
+    return reason.empty() ? std::string("unknown reason") : reason;
+}
+
+// "Announced this boot": in the session runtime directory, which a reboot clears
+std::string KioskHost::ApplianceDataRepairMarker() {
+    const char* override_path = std::getenv("DOSBOX_KIOSK_DATA_REPAIR_MARKER"); // Tests
+    if (override_path && *override_path) return override_path;
+    const std::string dir = GetSessionRuntimeDir();
+    return dir.empty() ? std::string() : JoinPath(dir, "kiosk-data-repair-announced");
+}
+
+bool KioskHost::IsApplianceDataRepairPending() {
+    const char* appliance = std::getenv("DOSBOX_KIOSK_APPLIANCE");
+    if (!appliance || std::strcmp(appliance, "1") != 0) return false;
+    const char* override_path = std::getenv("DOSBOX_KIOSK_DATA_REPAIRED");
+    const std::string path = (override_path && *override_path) ? override_path : "/run/kiosk-data-repaired";
+    if (!FileExists(path)) return false;
+    const std::string marker = ApplianceDataRepairMarker();
+    return !marker.empty() && !FileExists(marker);
+}
+
+bool KioskHost::MarkApplianceDataRepairAnnounced() {
+    const std::string marker = ApplianceDataRepairMarker();
+    if (marker.empty()) return false;
+    std::FILE* f = OpenFile(marker, "wx"); // Exclusive: only one session claims it
+    if (!f) {
+        if (!FileExists(marker)) LOG_MSG("KIOSK: Could not record that the data repair was announced (%s)", marker.c_str());
+        return false;
+    }
+    return std::fclose(f) == 0;
+}
+
+void KioskHost::ForgetApplianceDataRepairAnnouncement() {
+    const std::string marker = ApplianceDataRepairMarker();
+    if (!marker.empty()) RemoveFile(marker);
 }
 
 bool KioskHost::EnsureDataDirectories(const std::string& root_override) {

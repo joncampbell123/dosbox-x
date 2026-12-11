@@ -187,6 +187,37 @@ bool KioskManager::Initialize(const std::string& db_path, const std::string& bas
                                    ". Changes won't be saved.",
                                12.0f);
         }
+        // A damaged catalog (power cut, bad sector) was replaced while opening; the damaged
+        // file is kept beside it for repair (see the log for its name)
+        switch (m_ctx.db.GetRecoveryNote().kind) {
+        case KioskDbRecovery::RESTORED_BACKUP:
+            KioskNotices::Post("Library restored from the last backup; recent changes may be lost.", 12.0f);
+            break;
+        case KioskDbRecovery::RESET: {
+            const KioskDbRecoveryNote note = m_ctx.db.GetRecoveryNote();
+            KioskNotices::Post(!note.damaged_copy.empty()     ? "Library was damaged and has been reset; the old file is kept."
+                               : !note.damaged_backup.empty() ? "Library backup was damaged; started a new library."
+                                                              : "Library file was missing; started a new library.",
+                               12.0f);
+            break;
+        }
+        case KioskDbRecovery::NONE:
+            break;
+        }
+        // The appliance's data partition could not be checked or mounted: the catalog and
+        // everything else land on the RAM overlay and vanish at power-off
+        const std::string data_notice = KioskHost::GetApplianceDataNotice();
+        if (!data_notice.empty()) {
+            LOG_MSG("KIOSK: Data partition unavailable (%s); nothing will be saved", data_notice.c_str());
+            KioskNotices::Post("Data partition unavailable (" + data_notice + "); nothing will be saved.", 15.0f);
+        } else if (KioskHost::IsApplianceDataRepairPending()) {
+            LOG_MSG("KIOSK: The data partition was repaired at boot; files it could not save are in lost+found");
+            // Claimed (marked announced) only as the UI displays it: a session that re-execs into
+            // a game first never claims it, and the hub after the game posts it again. A failed
+            // claim (another session announced it, or the marker cannot be written) shows nothing.
+            KioskNotices::Post("Data partition repaired after damage; some files may be lost.", 15.0f,
+                               []() { return KioskHost::MarkApplianceDataRepairAnnounced(); });
+        }
     }
 
     // 1a. Journal recovery of a Mode B injection interrupted between its catalog commit and its

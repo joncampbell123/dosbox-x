@@ -31,6 +31,19 @@ public:
     static std::string GetDefaultDatabasePath(const std::string& root_override = "");
     static std::string GetDefaultBaseConfPath(const std::string& root_override = "");
     static std::string GetDefaultMapperPath(const std::string& root_override = "");
+    // On the appliance (DOSBOX_KIOSK_APPLIANCE=1): why the data partition is not mounted, as
+    // kiosk-data-prepare.sh recorded it in /run/kiosk-data-unavailable (path overridable with
+    // DOSBOX_KIOSK_DATA_STATUS, for tests). Empty when it is mounted, or off the appliance.
+    static std::string GetApplianceDataNotice();
+    // On the appliance: kiosk-data-prepare.sh had to repair the data partition with e2fsck -fy
+    // this boot (/run/kiosk-data-repaired, override DOSBOX_KIOSK_DATA_REPAIRED) and the user has
+    // not been shown the notice yet. "Shown" is a marker in the session runtime directory (a
+    // reboot clears it), created by MarkApplianceDataRepairAnnounced when the UI takes the notice.
+    static bool IsApplianceDataRepairPending();
+    // Claims the announcement (exclusive create); false if it was already claimed or could not be
+    // recorded (then a later session announces it again)
+    static bool MarkApplianceDataRepairAnnounced();
+    static void ForgetApplianceDataRepairAnnouncement(); // Tests: forget the "once"
 
     // Ephemeral per-session files (dispatch floppy, synthesized session conf).
     // Windows: %TEMP% (fallback %TMP%, then the working directory), as UTF-8.
@@ -50,6 +63,9 @@ public:
     static bool FileExists(const std::string& file_path);
     // Returns true ONLY when the OS confirms the path does not exist (returns false on EACCES / permission errors)
     static bool IsFileConfirmedMissing(const std::string& file_path);
+    // A regular file of 0 bytes, from its metadata only (never opens it: a FIFO would block).
+    // False for anything else, including a path that cannot be examined.
+    static bool IsEmptyRegularFile(const std::string& file_path);
     static std::string JoinPath(const std::string& base, const std::string& child);
 
     // Host file access for the UTF-8 paths the kiosk uses everywhere (the data root under a
@@ -85,6 +101,10 @@ public:
     static void NotifySystemdReady();
     static void NotifySystemdStopping();
     static void PingSystemdWatchdog(uint32_t min_interval_ms = 5000);
+
+private:
+    // "Data partition repair announced this boot", in the session runtime directory (empty if none)
+    static std::string ApplianceDataRepairMarker();
 };
 
 #endif // DOSBOX_KIOSK_HOST_H

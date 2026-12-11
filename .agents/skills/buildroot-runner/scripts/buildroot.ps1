@@ -8,10 +8,11 @@
     pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action Sync
     pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action Build -Targets dosbox-x-kiosk-rebuild,all
     pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action BootTest
+    pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action PowerCutTest -Cycles 10
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Check', 'Sync', 'Defconfig', 'Build', 'BootTest', 'Test')]
+    [ValidateSet('Check', 'Sync', 'Defconfig', 'Build', 'BootTest', 'PowerCutTest', 'Test')]
     [string]$Action,
     # make targets for -Action Build (default: the whole image)
     [string[]]$Targets = @(),
@@ -24,8 +25,11 @@ param(
     [string]$Filter = 'Kiosk*',
     # boot-test wait in seconds
     [int]$Wait = 300,
-    # Windows directory for boot-test outputs (serial.log, session.log, screen.png)
-    [string]$ResultDir = (Join-Path ([System.IO.Path]::GetTempPath()) 'kiosk-boot-test')
+    # power-cut cycles for -Action PowerCutTest
+    [int]$Cycles = 10,
+    # Windows directory for the test outputs (boot test: serial.log, session.log, screen.png;
+    # power-cut test: results.txt, session.log, serial-<n>.log); default per action
+    [string]$ResultDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -78,8 +82,15 @@ switch ($Action) {
     'Defconfig' { Invoke-WslBuildroot @('defconfig') }
     'Build' { Invoke-WslBuildroot (@('build', $LogName) + $Targets) }
     'BootTest' {
+        if (-not $ResultDir) { $ResultDir = Join-Path ([System.IO.Path]::GetTempPath()) 'kiosk-boot-test' }
         New-Item -ItemType Directory -Force -Path $ResultDir | Out-Null
         Invoke-WslBuildroot @('boot-test', (ConvertTo-WslPath $ResultDir), "$Wait")
+        Write-Host "RESULTS (exit $script:WslExit): $ResultDir"
+    }
+    'PowerCutTest' {
+        if (-not $ResultDir) { $ResultDir = Join-Path ([System.IO.Path]::GetTempPath()) 'kiosk-powercut-test' }
+        New-Item -ItemType Directory -Force -Path $ResultDir | Out-Null
+        Invoke-WslBuildroot @('powercut-test', (ConvertTo-WslPath $ResultDir), "$Cycles")
         Write-Host "RESULTS (exit $script:WslExit): $ResultDir"
     }
 }

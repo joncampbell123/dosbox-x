@@ -312,6 +312,7 @@ flowchart TD
   - Direct Carousel launch of DOS/Win9x titles -> verify clean return to Carousel on exit -> Machine boot to clean prompt/desktop without hooks.
 - **9.3 Power-Loss & Resilience Testing:**
   - Abrupt power cut simulation during game execution and disk writing; verify OverlayFS and Ext4 recovery with zero catalog corruption.
+  - Done in Phase 9 part 23: a QEMU power-cut test (repeated cuts on one disk), catalog checking with backup restore, and data-partition repair; method and results in [`Phase9_Hardening_Plan.md` §9.3](./Phase9_Hardening_Plan.md#93-power-loss-resilience-part-23).
 - **9.4 Upstream Regression Testing:**
   - Verify standard DOSBox-X builds and legacy options run unaffected when `ENABLE_KIOSK` is disabled or `--kiosk-mode` is omitted.
   - Done in Phase 9 part 22: pre-commit footprint check, baseline-vs-HEAD harness and upstream CI on the fork; method and results in [`Phase9_Hardening_Plan.md` §9.4](./Phase9_Hardening_Plan.md#94-upstream-regression-part-22).

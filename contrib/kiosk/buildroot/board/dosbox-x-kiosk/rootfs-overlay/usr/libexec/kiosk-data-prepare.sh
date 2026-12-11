@@ -7,16 +7,30 @@
 # - First boot on a disk larger than the image: moves the backup GPT to the end of the disk and
 #   grows the partition there. Independently, whenever the filesystem is smaller than its
 #   partition (also after an interrupted grow), checks it and grows it with resize2fs.
-# - Every boot: e2fsck -p. Exit 0-3 mounts (2 and 3 only concern a mounted or root
-#   filesystem); 4 or more leaves it unmounted, and the session falls back to the tmpfs root
-#   (in-memory catalog, logs under /run).
+# - Every boot: e2fsck -p. Exit 0-3 mounts (1 means repaired; 2 and 3 only ask for a reboot
+#   of a mounted or root filesystem, which this is not). Uncorrected errors (bit 4, "run fsck
+#   manually") get one e2fsck -fy, since an appliance has no one to run it: files it cannot
+#   save go to lost+found, and $REPAIRED tells the kiosk to say so. An operational error (bit 8:
+#   the device cannot be opened or read) gets no -fy, which could make a failing card worse. If
+#   the partition still cannot be used, the reason goes to $UNAVAILABLE and the kiosk says that
+#   nothing will be saved (the session falls back to the tmpfs root).
 DATA=/var/lib/dosbox-kiosk
 MOUNT_OPTS=rw,noatime,commit=5,data=ordered,errors=remount-ro
+UNAVAILABLE=/run/kiosk-data-unavailable
+REPAIRED=/run/kiosk-data-repaired
 
 log() {
     echo "kiosk-data: $*" > /dev/kmsg 2>/dev/null || true
     echo "kiosk-data: $*"
 }
+
+# The data partition cannot be used this boot: tell the kiosk why (a short reason)
+unavailable() {
+    log "data partition unavailable: $1"
+    printf '%s\n' "$1" > "$UNAVAILABLE" 2>/dev/null || true
+    exit 0
+}
+rm -f "$UNAVAILABLE" "$REPAIRED"
 
 # Partitions (block device names) whose GPT name is $1
 partitions_named() {
@@ -53,7 +67,7 @@ for p in $(partitions_named KIOSK_DATA); do
 done
 if [ -z "$part" ]; then
     log "no KIOSK_DATA partition on the root disk ($count found); not mounting $DATA"
-    exit 0
+    unavailable "no data partition"
 fi
 dev="/dev/$part"
 sys="/sys/class/block/$part"
@@ -95,7 +109,21 @@ rc=$?
 case "$rc" in
     0) log "e2fsck $dev: clean" ;;
     1|2|3) log "e2fsck $dev: errors corrected (exit $rc)" ;;
-    *) log "e2fsck $dev: exit $rc, needs manual repair; not mounting $DATA"; exit 0 ;;
+    *)
+        # Only uncorrected filesystem errors (4), nothing operational (8, 16, 32, 128)
+        if [ $(( rc & 4 )) -eq 0 ] || [ $(( rc & 248 )) -ne 0 ]; then
+            unavailable "e2fsck exit $rc"
+        fi
+        log "e2fsck $dev: exit $rc, needs manual repair; repairing with e2fsck -fy"
+        e2fsck -fy "$dev" >/dev/null 2>&1
+        rc=$?
+        if [ "$rc" -lt 4 ]; then
+            log "e2fsck $dev: repaired by e2fsck -fy (exit $rc); unsaved files are in lost+found"
+            : > "$REPAIRED" 2>/dev/null || true
+        else
+            unavailable "e2fsck exit $rc"
+        fi
+        ;;
 esac
 
 mkdir -p "$DATA"
@@ -103,7 +131,7 @@ if mount -t ext4 -o "$MOUNT_OPTS" "$dev" "$DATA"; then
     log "mounted $dev on $DATA"
 else
     log "mounting $dev on $DATA failed"
-    exit 0
+    unavailable "mount failed"
 fi
 
 # The data partition belongs to the kiosk user. Images from before the privilege drop hold
