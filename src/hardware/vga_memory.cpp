@@ -3018,8 +3018,10 @@ void VGA_SetupHandlers(void) {
 		else
 			MEM_ResetPageHandler_Unmapped(0xE0, 8);
 
-		/* If the system has 15MB or less RAM, OR the ISA memory hole at 15MB is enabled */
-		if (MEM_TotalPages() <= 0xF00 || isa_memory_hole_15mb) {
+		/* If the system has 15MB or less RAM, OR the ISA memory hole at 15MB is enabled.
+		 * Only if the CPU can address 16MB: an 8086/80186 (20 address bits) has a page handler
+		 * table that covers just 1MB, and touching pages F00h-F7Fh there corrupts the heap. */
+		if (MEM_get_address_bits() >= 24 && (MEM_TotalPages() <= 0xF00 || isa_memory_hole_15mb)) {
 			/* F00000-FF7FFFh linear framebuffer (256-packed)
 			 *  - Does not exist except in 256-color mode.
 			 *  - Switching from 256-color mode immediately unmaps this linear framebuffer.
