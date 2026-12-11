@@ -54,7 +54,7 @@ std::atomic<int> g_commit_fault_after(-1);
 std::atomic<bool> g_commit_fault_power_cut(true);
 std::atomic<bool> g_commit_fault_invalidate(false);
 std::atomic<int> g_rollback_fault_after(-1);
-std::atomic<bool> g_dir_sync_fault(false);
+std::atomic<int> g_dir_sync_fault(-1); // Test hook: syncs to let through before one fails; -1 off
 
 std::mutex g_owner_resolver_mutex;
 std::function<KioskJournalOwnerState(const std::string&)> g_owner_resolver;
@@ -350,7 +350,10 @@ bool SyncHostFile(std::FILE* f) {
 // Makes a journal create/delete durable (POSIX directory entry). Returns false if the
 // directory could not be synced. Windows has no directory fsync; NTFS journals the entry.
 bool SyncParentDirectory(const std::string& path) {
-    if (g_dir_sync_fault.exchange(false)) return false; // Test hook (fires once)
+    int pending = g_dir_sync_fault.load(); // Test hook (fires once)
+    while (pending >= 0 && !g_dir_sync_fault.compare_exchange_weak(pending, pending - 1)) {
+    }
+    if (pending == 0) return false;
 #if !defined(_WIN32)
     const size_t slash = path.find_last_of('/');
     const std::string dir = (slash == std::string::npos) ? std::string(".") : path.substr(0, slash == 0 ? 1 : slash);
@@ -993,8 +996,8 @@ bool KioskSyncHostDirectoryOf(const std::string& path) {
     return SyncParentDirectory(path);
 }
 
-void KioskSetDirectorySyncFaultInjection(bool fail_next_sync) {
-    g_dir_sync_fault.store(fail_next_sync);
+void KioskSetDirectorySyncFaultInjection(bool fail_next_sync, int syncs_to_let_through) {
+    g_dir_sync_fault.store(fail_next_sync ? (syncs_to_let_through > 0 ? syncs_to_let_through : 0) : -1);
 }
 
 bool KioskWriteHostFileAtomically(const std::string& path, const std::string& contents) {

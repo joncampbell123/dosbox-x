@@ -15,6 +15,7 @@
 #include "../kiosk_host.h"
 #include "logging.h"
 #include "imgui.h"
+#include "imgui_internal.h" // ImGui::FindWindowByName: has the toast window been measured?
 #include "backends/imgui_impl_sdl2.h"
 #include "backends/imgui_impl_opengl3.h"
 #include "SDL.h"
@@ -731,7 +732,10 @@ void KioskUI::RenderSettingsTab() {
 
 void KioskUI::RenderToastOverlay(float delta_sec) {
     TickToasts(delta_sec);
-    ClaimActiveToast(); // The one place a toast is drawn: claim it now, or drop it
+    // The one place a toast is drawn: claim it now, or drop it. But ImGui hides a window it
+    // creates for its first frame while it measures it, so the frame that creates the toast
+    // window shows nothing and claims nothing (a failed claim's text stays unseen there too).
+    if (ImGui::FindWindowByName("##KioskToast") != nullptr) ClaimActiveToast();
     if (m_toast_timer <= 0.0f || m_toast_message.empty()) return;
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();

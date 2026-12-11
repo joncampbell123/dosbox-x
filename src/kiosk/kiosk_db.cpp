@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #include <ctime>
 #include <random>
 
@@ -298,7 +299,13 @@ std::string RecoveryMarkerFor(const std::string& path) { return path + ".recover
 // moved something could leave a reset nobody is told about
 bool MarkRecoveryStarted(const std::string& path) {
     const std::string marker = RecoveryMarkerFor(path);
-    if (KioskHost::FileExists(marker)) return true;
+    if (KioskHost::FileExists(marker)) {
+        // Left by an earlier start, whose directory sync may have failed: make it durable
+        // before anything moves on the strength of it
+        if (KioskSyncHostDirectoryOf(marker)) return true;
+        LOG_MSG("KIOSK: Could not make the catalog recovery marker durable (%s); not recovering now", marker.c_str());
+        return false;
+    }
     KioskHost::RemoveFile(marker + ".kiosk-tmp"); // A temp file a cut left would block the write
     if (!KioskWriteHostFileAtomically(marker, "recovering\n")) {
         LOG_MSG("KIOSK: Could not record that the catalog recovery started (%s); not recovering now", marker.c_str());
@@ -364,16 +371,31 @@ bool KioskDatabase::OpenInternal(const std::string& db_path) {
                     // Sound but older than its backup: it lost its WAL (cut off from it
                     // mid-recovery, or by e2fsck). Restore the backup instead of overwriting it.
                     LOG_MSG("KIOSK: Catalog '%s' is older than its backup (generation %lld < %lld)", path.c_str(), mine, b.generation);
-                    if (!MarkRecoveryStarted(path)) {
-                        // The restore could not be recorded: use the catalog as it is this time
-                        // and keep the newer backup; the next start restores it (writes made
-                        // now are then kept in the moved-aside copy, and the restore is announced)
+                    // Recorded and staged while this sound catalog is still open: if either cannot
+                    // be done now (a full disk), it stays in use as it is and the newer backup is
+                    // kept for the next start (writes made now are then kept in the moved-aside
+                    // copy, and the restore is announced)
+                    std::string staged, damaged_backup;
+                    KioskDbFallback staged_result = KioskDbFallback::CANNOT_OPEN;
+                    if (MarkRecoveryStarted(path)) { // Logs its own failure
+                        staged_result = StageBackupInternal(path, m_catalog_id, staged, damaged_backup);
+                        if (staged_result != KioskDbFallback::NONE) {
+                            LOG_MSG("KIOSK: Could not stage the backup of '%s' now (%s); using the catalog as it is",
+                                    path.c_str(), DescribeFallback(staged_result));
+                        }
+                    }
+                    if (staged_result != KioskDbFallback::NONE) {
                         refresh = false;
+                    } else if (staged.empty()) {
+                        // The backup turned out unusable after all (set aside, kept) or is gone:
+                        // this catalog stays, and a fresh backup of it takes the backup's place
+                        m_recovery.damaged_backup = damaged_backup;
                     } else {
-                        const std::string my_id = m_catalog_id; // CloseInternal clears it
                         CloseInternal();
-                        failure = RecoverDamagedInternal(path, /*older_than_backup=*/true, my_id);
-                        refresh = (failure == KioskDbFallback::NONE);
+                        failure = RecoverDamagedInternal(path, /*older_than_backup=*/true, staged);
+                        // Refreshed only after a restore: a catalog kept as it is (it could not be
+                        // moved aside) must not overwrite the newer backup
+                        refresh = (failure == KioskDbFallback::NONE && m_recovery.kind == KioskDbRecovery::RESTORED_BACKUP);
                     }
                 }
             }
@@ -437,9 +459,14 @@ KioskDbFallback QuickCheckConnection(sqlite3* db) {
         const int rc = sqlite3_step(st);
         if (rc == SQLITE_ROW) {
             const unsigned char* v = sqlite3_column_text(st, 0);
-            const bool ok = v != nullptr && std::strcmp(reinterpret_cast<const char*>(v), "ok") == 0;
-            result = !ok ? KioskDbFallback::DAMAGED
-                         : (sqlite3_step(st) == SQLITE_DONE ? KioskDbFallback::NONE : FailureFor(db));
+            if (v == nullptr) {
+                // Its text could not be had (out of memory): that says nothing about the file
+                result = FailureForCode(sqlite3_errcode(db) == SQLITE_NOMEM ? SQLITE_NOMEM : SQLITE_ERROR);
+            } else if (std::strcmp(reinterpret_cast<const char*>(v), "ok") != 0) {
+                result = KioskDbFallback::DAMAGED;
+            } else {
+                result = sqlite3_step(st) == SQLITE_DONE ? KioskDbFallback::NONE : FailureFor(db);
+            }
         } else {
             result = FailureFor(db);
         }
@@ -448,29 +475,6 @@ KioskDbFallback QuickCheckConnection(sqlite3* db) {
     }
     sqlite3_finalize(st);
     return result;
-}
-
-// The generation stored in a catalog (kiosk_meta 'generation'; 0 when unset); -1 when it cannot
-// be read
-long long ReadGeneration(sqlite3* db) {
-    sqlite3_stmt* st = nullptr;
-    long long gen = -1;
-    if (sqlite3_prepare_v2(db, "SELECT value FROM kiosk_meta WHERE key = 'generation';", -1, &st, nullptr) == SQLITE_OK) {
-        const int rc = sqlite3_step(st);
-        if (rc == SQLITE_ROW) {
-            const unsigned char* v = sqlite3_column_text(st, 0);
-            if (v) {
-                gen = std::strtoll(reinterpret_cast<const char*>(v), nullptr, 10);
-            } else if (sqlite3_errcode(db) != SQLITE_NOMEM && sqlite3_column_type(st, 0) == SQLITE_NULL) {
-                gen = 0; // Stored as NULL; a failed conversion (see ReadMetaValue) stays -1, so a
-                         // current catalog never reads as older than its backup
-            }
-        } else if (rc == SQLITE_DONE) {
-            gen = 0;
-        }
-    }
-    sqlite3_finalize(st);
-    return gen;
 }
 
 // One kiosk_meta value: SQLITE_OK and out set (empty when the row is absent or NULL), or the
@@ -501,6 +505,25 @@ int ReadMetaValue(sqlite3* db, const char* key, std::string& out) {
     }
     sqlite3_finalize(st);
     return rc;
+}
+
+// A stored kiosk_meta 'generation': unset (empty) is 0; anything but a complete decimal of at
+// most 18 digits is -1, so a malformed value never makes a catalog look older than its backup
+long long ParseGeneration(const std::string& s) {
+    if (s.empty()) return 0;
+    if (s.size() > 18) return -1;
+    long long v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return -1;
+        v = v * 10 + (c - '0');
+    }
+    return v;
+}
+
+// The generation stored in a catalog (0 when unset); -1 when it cannot be read or is malformed
+long long ReadGeneration(sqlite3* db) {
+    std::string value;
+    return ReadMetaValue(db, "generation", value) == SQLITE_OK ? ParseGeneration(value) : -1;
 }
 
 // Whether the file has every table its schema version has (v2 has the eight below; v3 adds
@@ -603,7 +626,8 @@ BackupInfo InspectBackup(const std::string& bak, const std::string& snapshot_to)
             info.state = BackupState::NOT_CATALOG;
             decided = true;
         } else {
-            info.generation = generation.empty() ? 0 : std::strtoll(generation.c_str(), nullptr, 10);
+            // -1 when malformed: then it is never taken as newer than the catalog
+            info.generation = ParseGeneration(generation);
         }
     }
     if (r == KioskDbFallback::NONE && !decided && !snapshot_to.empty() && !SnapshotInto(db, snapshot_to, bak)) {
@@ -734,21 +758,75 @@ std::string DamagedCopyPath(const std::string& path) {
     return candidate;
 }
 
+// Folds what a backup's -wal holds into the backup file itself (SQLite rolls back a hot
+// -journal as it opens it), so no WAL is left for a new backup to meet and the old backup stays
+// complete if its replacement then fails. A -shm is only an index: never removed (another
+// connection may have it mapped); SQLite rebuilds it, and a rollback-mode file ignores it.
+// Orphans of a backup that is gone are set aside, kept. False, with the backup left as it was,
+// if the WAL cannot be folded now (another connection holds the backup, or it is read-only).
+bool SettleBackupSidecars(const std::string& bak) {
+    const auto pending = [&bak]() {
+        return KioskHost::FileExists(bak + "-wal") || KioskHost::FileExists(bak + "-journal");
+    };
+    if (!pending()) return true;
+    if (KioskHost::IsFileConfirmedMissing(bak)) {
+        const std::string aside = DamagedCopyPath(bak);
+        for (const char* s : kSidecars) {
+            if (KioskHost::FileExists(bak + s) && !KioskHost::RenameFile(bak + s, aside + s)) {
+                LOG_MSG("KIOSK: Could not set the leftover '%s%s' aside; not writing a backup", bak.c_str(), s);
+                return false;
+            }
+        }
+        LOG_MSG("KIOSK: Leftovers of a missing catalog backup set aside as '%s'", aside.c_str());
+        return true;
+    }
+    sqlite3* db = nullptr;
+    bool ok = sqlite3_open_v2(bak.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK;
+    const char* why = "it could not be opened";
+    if (ok && sqlite3_db_readonly(db, "main") != 0) {
+        ok = false;
+        why = "it is read-only";
+    }
+    if (ok) {
+        sqlite3_busy_timeout(db, KioskDatabase::kBusyTimeoutMs);
+        // Reading the schema rolls back a hot -journal; leaving WAL mode checkpoints the whole
+        // WAL (synced) and deletes it
+        ok = sqlite3_exec(db, "SELECT count(*) FROM sqlite_master; PRAGMA journal_mode = DELETE;", nullptr, nullptr,
+                          nullptr) == SQLITE_OK;
+        why = "another connection holds it";
+    }
+    ok = (sqlite3_close_v2(db) == SQLITE_OK) && ok;
+    if (ok && pending()) ok = false;
+    if (!ok) LOG_MSG("KIOSK: Could not fold the old catalog backup's WAL into '%s' (%s); not refreshing it", bak.c_str(), why);
+    return ok;
+}
+
 // The backup's sidecars move first, under the same archive name: a new backup published at the
-// old name must not find (and replay) the old one's WAL. If any move fails the caller publishes
-// no replacement; what did move stays under the archive name (the backup left in place is then
-// an older consistent state, without its WAL).
+// old name must not find (and replay) the old one's WAL. If any move fails, the sidecars already
+// moved are put back and the caller publishes no replacement.
 std::string SetAsideBackup(const std::string& bak) {
     const std::string aside = DamagedCopyPath(bak);
+    std::vector<const char*> moved;
+    bool ok = true;
     for (const char* s : kSidecars) {
-        if (KioskHost::FileExists(bak + s) && !KioskHost::RenameFile(bak + s, aside + s)) {
-            LOG_MSG("KIOSK: Could not set '%s%s' aside; leaving the catalog backup as it is", bak.c_str(), s);
-            return std::string();
+        if (!KioskHost::FileExists(bak + s)) continue;
+        if (!KioskHost::RenameFile(bak + s, aside + s)) {
+            LOG_MSG("KIOSK: Could not set '%s%s' aside", bak.c_str(), s);
+            ok = false;
+            break;
         }
+        moved.push_back(s);
     }
-    if (KioskHost::RenameFile(bak, aside)) {
+    if (ok && KioskHost::RenameFile(bak, aside)) {
         LOG_MSG("KIOSK: Catalog backup '%s' set aside as '%s'", bak.c_str(), aside.c_str());
         return aside;
+    }
+    // The backup stays: put back the sidecars already moved, so its WAL stays with it (a later
+    // attempt then moves them all together again)
+    for (const char* s : moved) {
+        if (!KioskHost::RenameFile(aside + s, bak + s)) {
+            LOG_MSG("KIOSK: Could not put '%s%s' back beside the catalog backup", aside.c_str(), s);
+        }
     }
     LOG_MSG("KIOSK: Could not set the catalog backup '%s' aside; leaving it as it is", bak.c_str());
     return std::string();
@@ -843,21 +921,23 @@ KioskDbFallback KioskDatabase::RestoreMissingInternal(const std::string& path, b
 // beside a backup, which the next start restores (RestoreMissingInternal moves the leftover
 // sidecars aside first). older_than_backup: the file is sound but holds less than the backup.
 KioskDbFallback KioskDatabase::RecoverDamagedInternal(const std::string& path, bool older_than_backup,
-                                                      const std::string& known_id) {
-    if (!older_than_backup && !LooksLikeAKioskCatalog(path, BackupPathFor(path))) {
-        LOG_MSG("KIOSK: '%s' is not a kiosk catalog; leaving it as it is", path.c_str());
-        return KioskDbFallback::SCHEMA_FAILED;
-    }
-    // Its identity, if it can still be read: a backup of another catalog must not replace it
-    const std::string expected_id = older_than_backup ? known_id : ReadCatalogIdOf(path);
-    // An older catalog's caller already recorded it (and keeps the catalog if it could not)
-    if (!MarkRecoveryStarted(path)) return KioskDbFallback::DAMAGED;
+                                                      const std::string& prestaged) {
     std::string staged, damaged_backup;
-    const KioskDbFallback staged_result = StageBackupInternal(path, expected_id, staged, damaged_backup);
-    if (staged_result != KioskDbFallback::NONE) return staged_result;
-    if (older_than_backup && staged.empty()) {
-        // The backup it is older than turned out unusable after all: keep the catalog as it is
-        return TryOpenInternal(path);
+    if (older_than_backup) {
+        // Recorded and staged by the caller while the file was still open; without a staged
+        // copy there is nothing to put in place of a sound file
+        if (prestaged.empty()) return TryOpenInternal(path);
+        staged = prestaged;
+    } else {
+        if (!LooksLikeAKioskCatalog(path, BackupPathFor(path))) {
+            LOG_MSG("KIOSK: '%s' is not a kiosk catalog; leaving it as it is", path.c_str());
+            return KioskDbFallback::SCHEMA_FAILED;
+        }
+        // Its identity, if it can still be read: a backup of another catalog must not replace it
+        const std::string expected_id = ReadCatalogIdOf(path);
+        if (!MarkRecoveryStarted(path)) return KioskDbFallback::DAMAGED;
+        const KioskDbFallback staged_result = StageBackupInternal(path, expected_id, staged, damaged_backup);
+        if (staged_result != KioskDbFallback::NONE) return staged_result;
     }
 
     // Keep the damaged file with the WAL and index that belong to it, for repair by hand; a -wal
@@ -866,7 +946,9 @@ KioskDbFallback KioskDatabase::RecoverDamagedInternal(const std::string& path, b
     if (!KioskHost::RenameFile(path, damaged)) {
         if (!staged.empty()) KioskHost::RemoveFile(staged);
         LOG_MSG("KIOSK: Catalog '%s' could not be moved aside (in use?)", path.c_str());
-        return KioskDbFallback::DAMAGED;
+        // A sound (older) catalog: nothing has moved, so keep using it as it is. The caller sees
+        // no restore and keeps the newer backup for the next start.
+        return older_than_backup ? TryOpenInternal(path) : KioskDbFallback::DAMAGED;
     }
     for (const char* s : kSidecars) {
         if (KioskHost::FileExists(path + s) && !KioskHost::RenameFile(path + s, damaged + s)) {
@@ -925,11 +1007,9 @@ void KioskDatabase::RefreshBackupInternal(const std::string& path) {
               sqlite3_step(st) == SQLITE_DONE;
     sqlite3_finalize(st);
     // The old backup's -wal (a backup opened as a catalog, or read while it had one) would be
-    // replayed onto the new file, which shares nothing with it: the new backup supersedes it. A
-    // cut between the two steps leaves the old backup without its WAL, an older consistent state.
-    for (const char* s : kSidecars) {
-        if (ok && KioskHost::FileExists(bak + s) && !KioskHost::RemoveFile(bak + s)) ok = false;
-    }
+    // replayed onto the new file, which shares nothing with it: folded into the old backup
+    // first, so a failed replacement still leaves it complete.
+    ok = ok && SettleBackupSidecars(bak);
     ok = ok && KioskReplaceHostFileDurably(tmp, bak);
     if (!ok) {
         LOG_MSG("KIOSK: Could not refresh the catalog backup '%s'", bak.c_str());

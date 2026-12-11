@@ -196,10 +196,11 @@ private:
 
     bool OpenInternal(const std::string& path);
     KioskDbFallback TryOpenInternal(const std::string& path);
-    // Moves the damaged file at path aside and opens the backup or a new catalog in its place
-    // known_id: the catalog's id when it was read while the file was open (older_than_backup)
+    // Moves the damaged file at path aside and opens the backup or a new catalog in its place.
+    // older_than_backup: the file is sound but older than its backup; the caller has recorded
+    // the recovery and staged the backup (prestaged) while the file was still open.
     KioskDbFallback RecoverDamagedInternal(const std::string& path, bool older_than_backup,
-                                           const std::string& known_id = std::string());
+                                           const std::string& prestaged = std::string());
     // kiosk_meta 'generation': bumped (committed) before every backup, so a catalog that falls
     // back to an older state (a lost WAL, an empty file) reads lower than its backup. -1 if unread.
     long long ReadGenerationInternal();
