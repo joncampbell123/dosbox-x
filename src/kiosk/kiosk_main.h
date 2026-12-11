@@ -16,6 +16,20 @@ class KioskFrontend;
 // upstream's Add_VFiles (dos_programs.cpp declares it locally there, to keep kiosk headers out).
 bool Kiosk_RegisterDosPrograms(void);
 
+// In-session reboots of a real-HDD session. A reset rebuilds [autoexec] from the drives as
+// they are now (an ejected installer floppy stays out, the HDD boots once A: is empty), so a
+// guest boots what a real PC would. sdlmain's reboot_machine branch calls
+// Kiosk_PrepareInSessionReboot directly; a guest's own reset (JMP F000:FFF0, Ctrl+Alt+Del
+// under MS-DOS) runs through the BIOS POST into a new DOS kernel boot instead, so
+// Kiosk_InstallRebootHooks registers VM events: a guest OS boot arms the rebuild and the next
+// DOS kernel boot performs it (Kiosk_OnDosKernelBoot returns whether it did). Main thread.
+void Kiosk_InstallRebootHooks(void);
+void Kiosk_NoteGuestOsBoot(void);
+bool Kiosk_OnDosKernelBoot(void);
+// Rebuilds [autoexec] for the reboot and, when the guest had shut the DOS kernel down, frees
+// the shelved images of ejected floppies. Disarms the pending kernel-boot rebuild.
+void Kiosk_PrepareInSessionReboot(bool guest_kernel_was_disabled);
+
 class KioskManager {
 public:
     // The process-wide manager, on KioskCore::Get(). Host glue (sdlmain, BIOS traps, output)

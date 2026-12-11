@@ -241,6 +241,53 @@ bool MediaInspector::ExtractFatVolumeLabelFromBytes(const uint8_t* data, size_t 
     return false;
 }
 
+bool MediaInspector::ReadElToritoBootMediaType(const std::string& iso_path, int& out_media_type) {
+    out_media_type = -1;
+    if (iso_path.empty()) return false;
+    FILE* fp = OpenRegularFileReadOnly(iso_path);
+    if (!fp) return false;
+    auto read_sector = [fp](uint32_t lba, uint8_t* out) -> bool {
+        const unsigned long long offset = static_cast<unsigned long long>(lba) * 2048ULL;
+        if (offset > 0x7FFFFFFFULL) return false; // Catalogs sit near the start; fseek takes a long
+        return std::fseek(fp, static_cast<long>(offset), SEEK_SET) == 0 &&
+               std::fread(out, 1, 2048, fp) == 2048;
+    };
+
+    // Volume descriptors run from sector 16 to the terminator (type 0xFF); the boot record is type 0
+    uint8_t sector[2048];
+    uint32_t catalog_lba = 0;
+    for (uint32_t lba = 16; lba < 16 + 32 && catalog_lba == 0; ++lba) {
+        if (!read_sector(lba, sector) || std::memcmp(sector + 1, "CD001", 5) != 0) break;
+        if (sector[0] == 0xFF) break;
+        if (sector[0] == 0x00 && std::memcmp(sector + 7, "EL TORITO SPECIFICATION", 23) == 0) {
+            catalog_lba = static_cast<uint32_t>(sector[0x47]) | (static_cast<uint32_t>(sector[0x48]) << 8) |
+                          (static_cast<uint32_t>(sector[0x49]) << 16) | (static_cast<uint32_t>(sector[0x4A]) << 24);
+        }
+    }
+    if (catalog_lba == 0 || !read_sector(catalog_lba, sector)) {
+        std::fclose(fp);
+        return false;
+    }
+    std::fclose(fp);
+
+    // Same walk as DOSBox-X's BOOT (dos_programs.cpp): validation/section headers set the
+    // platform; the first bootable (0x88) entry under an x86 header is the one booted.
+    int platform = -1;
+    for (int i = 0; i < 2048 / 32; ++i) {
+        const uint8_t* e = sector + i * 32;
+        bool all_zero = true;
+        for (int k = 0; k < 32 && all_zero; ++k) all_zero = (e[k] == 0);
+        if (all_zero) break;
+        if (e[0] == 0x01 || e[0] == 0x90 || e[0] == 0x91) {
+            platform = e[1];
+        } else if (e[0] == 0x88 && platform == 0x00) {
+            out_media_type = e[1] & 0x0F;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool MediaInspector::ExtractIso9660VolumeLabelFromFile(const std::string& file_path, std::string& out_label) {
     out_label.clear();
     if (file_path.empty()) {

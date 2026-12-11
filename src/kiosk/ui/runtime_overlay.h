@@ -46,6 +46,12 @@ public:
     // Handles overlay-specific keyboard/gamepad shortcuts (V/F2/Y view toggle, etc.)
     bool HandleInputEvent(const SDL_Event& event);
 
+    // Height of the caddy shelf/list while the Global Media drawer is open, given the content
+    // height left above the footer row. Large windows keep the 215 px shelf; small ones (a
+    // 720x400 guest mode in a window) split the space so the drawer is never squeezed to nothing.
+    static float ShelfHeightWithPoolDrawer(float avail_y);
+    static constexpr float kFooterReserve = 76.0f;
+
     // View mode (SKEUOMORPHIC vs LIST)
     CaddyViewMode GetViewMode() const { return m_view_mode; }
     void SetViewMode(CaddyViewMode mode) { m_view_mode = mode; }

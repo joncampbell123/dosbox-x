@@ -273,7 +273,7 @@ std::string ArchetypeManager::GenerateArchetypeConfig(const std::string& archety
     }
     ss << "apmbios             = " << (p->apm_bios ? "true" : "false") << "\n";
     if (p->apm_bios && !p->apm_version.empty()) {
-        ss << "apmversion          = " << p->apm_version << "\n";
+        ss << "apmbios version     = " << p->apm_version << "\n";
     }
     ss << "isapnpbios          = " << (p->isa_pnp ? "true" : "false") << "\n";
     if (p->id == KioskArchetypes::PENTIUM_3DFX) {

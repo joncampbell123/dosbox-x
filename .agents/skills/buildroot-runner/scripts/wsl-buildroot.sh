@@ -7,6 +7,7 @@
 # wsl-buildroot.sh build <log-name> [make targets]  make in $BR_OUT, print a filtered summary
 # wsl-buildroot.sh boot-test <out-dir> [seconds]    qemu-boot-test.sh on $BR_OUT/images
 # wsl-buildroot.sh powercut-test <out-dir> [cycles] qemu-powercut-test.sh on $BR_OUT/images
+# wsl-buildroot.sh firstrun-test <out-dir>          qemu-firstrun-test.sh on $BR_OUT/images
 # wsl-buildroot.sh native-test <repo-dir> <patch-file> [gtest-filter]
 #                                                   native Linux debug build + gtest suite
 #
@@ -145,6 +146,21 @@ cmd_powercut_test() {
     return "$rc"
 }
 
+cmd_firstrun_test() {
+    out="$1"
+    script="$KIOSK_SRC/contrib/kiosk/buildroot/qemu-firstrun-test.sh"
+    mkdir -p "$out"
+    rm -f "$out"/serial-*.log "$out"/*.png "$out/session.log"  # no stale results
+    [ -f "$script" ] || { echo "MISSING: $script (added in part 24)"; exit 1; }
+    work="$HOME/qemu-firstrun-test"
+    rm -rf "$work"
+    rc=0
+    sh "$script" "$BR_OUT/images" "$work" || rc=$?
+    cp "$work"/serial-*.log "$work"/session.log "$work"/*.png "$out/" 2>/dev/null || true
+    echo "COPIED: $(cd "$out" && ls | tr '\n' ' ')-> $out"
+    return "$rc"
+}
+
 # Native Linux debug build of the synced tree, then the gtest suite (tests/tests.h is compiled
 # into src/debug/debug.cpp in C_DEBUG builds). Its own mirror: build products in ~/kiosk-src
 # would be rsynced into Buildroot's package build.
@@ -182,7 +198,7 @@ cmd_native_test() {
 }
 
 mkdir -p "$LOG_DIR"
-action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test|powercut-test|native-test ...}"
+action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test|powercut-test|firstrun-test|native-test ...}"
 shift
 case "$action" in
     check) cmd_check ;;
@@ -191,6 +207,7 @@ case "$action" in
     build) cmd_build "$@" ;;
     boot-test) cmd_boot_test "$@" ;;
     powercut-test) cmd_powercut_test "$@" ;;
+    firstrun-test) cmd_firstrun_test "$@" ;;
     native-test) cmd_native_test "$@" ;;
     *) echo "unknown action: $action" >&2; exit 2 ;;
 esac

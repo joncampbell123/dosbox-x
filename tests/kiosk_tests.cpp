@@ -27,6 +27,7 @@
 #include "ui/view_disk_caddy.h"
 #include "ui/runtime_overlay.h"
 #include "kiosk_main.h"
+#include "control.h"
 #include "kiosk_core.h"
 #include "kiosk_frontend.h"
 #include "services/job_worker.h"
@@ -1821,6 +1822,18 @@ TEST(KioskArchetypeTest, ProfileDefinitions) {
     EXPECT_STREQ("1.2", pentium->apm_version.c_str());
 }
 
+// Part 24 (§9.2): the archetype wrote "apmversion", a key DOSBox-X does not
+// have (the [cpu] setting is "apmbios version"), so the APM version was ignored.
+TEST(KioskArchetypeTest, ApmVersionUsesTheDosboxSettingName) {
+    for (const auto& a : ArchetypeManager::GetInstance().GetAllArchetypes()) {
+        const std::string conf = ArchetypeManager::GetInstance().GenerateArchetypeConfig(a.id);
+        EXPECT_EQ(std::string::npos, conf.find("apmversion")) << a.id;
+        if (a.apm_bios && !a.apm_version.empty()) {
+            EXPECT_NE(std::string::npos, conf.find("apmbios version     = " + a.apm_version + "\n")) << a.id;
+        }
+    }
+}
+
 TEST(KioskArchetypeTest, OSCompatibilityValidation) {
     MachineRecord xt_machine;
     xt_machine.archetype_id = KioskArchetypes::XT_8088;
@@ -1985,7 +1998,8 @@ TEST(KioskSynthesizerTest, LaunchUsesAbsoluteExecutablePath) {
     bare.guest_arguments = "/S:5 -skill 4 \"a b\"";
     bare.return_on_exit = true;
     const std::string bare_conf = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, &bare, {});
-    EXPECT_NE(std::string::npos, bare_conf.find("C:\nCD \\TIE\nC:\\TIE\\TIE /S:5 -skill 4 \"a b\"\nEXIT\n"));
+    // CALLed (part 24): a bare name may resolve to TIE.BAT, which would never return to EXIT
+    EXPECT_NE(std::string::npos, bare_conf.find("C:\nCD \\TIE\nCALL C:\\TIE\\TIE /S:5 -skill 4 \"a b\"\nEXIT\n"));
     EXPECT_EQ(std::string::npos, bare_conf.find("rejected"));
 }
 
@@ -2744,6 +2758,90 @@ TEST(KioskBootInjectorTest, KioskExtComBinaryLayoutAndPort8900Execution) {
     mgr.Shutdown();
 }
 
+// Part 24 (§9.2): the hook lines are '@'-prefixed so a guest AUTOEXEC without @ECHO OFF
+// (usual for Win9x) does not echo them at boot; a hook written by an older kiosk is
+// upgraded in place, never doubled.
+TEST(KioskBootInjectorTest, AutoexecHookLinesDoNotEchoAndOldHooksAreUpgraded) {
+    const std::string block = BootInjector::GetAutoexecHookBlock();
+    EXPECT_EQ(std::string("@REM --- DOSBOX-X KIOSK DISPATCH HOOK (DO NOT REMOVE) ---\r\n"
+                          "@IF EXIST B:\\KIOSKGO.BAT CALL B:\\KIOSKGO.BAT\r\n"), block);
+
+    const std::string old_hook = "PROMPT $P$G\r\n"
+                                 "REM --- DOSBOX-X KIOSK DISPATCH HOOK (DO NOT REMOVE) ---\r\n"
+                                 "IF EXIST B:\\KIOSKGO.BAT CALL B:\\KIOSKGO.BAT\r\n"
+                                 "WIN\r\n";
+    const std::string upgraded = BootInjector::InjectAutoexecHookToString(old_hook);
+    EXPECT_EQ("PROMPT $P$G\r\n" + block + "WIN\r\n", upgraded);
+    EXPECT_EQ(upgraded, BootInjector::InjectAutoexecHookToString(upgraded));
+
+    // A user's own line that merely mentions the dispatch batch file is left as it is.
+    const std::string custom = "if exist b:\\kioskgo.bat echo dispatch ready\r\n";
+    EXPECT_EQ(custom, BootInjector::InjectAutoexecHookToString(custom));
+
+    // The upgrade reaches the disk: an image with the old hook is rewritten once.
+    std::vector<DispatchFileEntry> seed_files;
+    DispatchFileEntry autoexec_entry;
+    autoexec_entry.filename_8_3 = "AUTOEXEC.BAT";
+    autoexec_entry.data.assign(old_hook.begin(), old_hook.end());
+    seed_files.push_back(autoexec_entry);
+    std::vector<uint8_t> disk_img;
+    ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(seed_files, disk_img));
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".hook_upgrade_test.img";
+    {
+        KioskTestOfstream ofs(hdd.c_str(), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.is_open());
+        ofs.write(reinterpret_cast<const char*>(disk_img.data()), static_cast<std::streamsize>(disk_img.size()));
+    }
+    EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
+    std::vector<uint8_t> img_after;
+    {
+        KioskTestIfstream ifs(hdd.c_str(), std::ios::binary);
+        ASSERT_TRUE(ifs.is_open());
+        img_after.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    }
+    std::vector<uint8_t> autoexec_after;
+    ASSERT_TRUE(BootInjector::GetInstance().ReadFileFromFat12Image(img_after, "AUTOEXEC.BAT", autoexec_after));
+    EXPECT_EQ(upgraded, std::string(autoexec_after.begin(), autoexec_after.end()));
+    KioskTestRemove(hdd.c_str());
+}
+
+// Part 24 (§9.2): a title launched through a .BAT never came back. DOS chains to a batch file
+// run from another batch file (the [autoexec] section, KIOSKGO.BAT), so the EXIT or
+// B:\KIOSKEXT.COM after it never ran and the user was left at a prompt. Batch titles are CALLed.
+TEST(KioskBootInjectorTest, BatchTitlesAreCalledSoTheReturnRuns) {
+    CatalogItemRecord item;
+    item.id = "item-bat";
+    item.guest_working_dir = "C:\\GAMES\\RUNME";
+    item.guest_executable = "Start.Bat";
+    item.return_on_exit = true;
+
+    item.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
+    MachineRecord hdd_machine;
+    const std::string go = BootInjector::GetInstance().SynthesizeKioskGoBat(hdd_machine, item);
+    EXPECT_NE(std::string::npos, go.find("CALL Start.Bat\r\nB:\\KIOSKEXT.COM\r\n")) << go;
+
+    item.guest_executable = "GO"; // A bare name may resolve to GO.BAT: CALL works for programs too
+    EXPECT_NE(std::string::npos,
+              BootInjector::GetInstance().SynthesizeKioskGoBat(hdd_machine, item).find("\r\nCALL GO\r\nB:\\KIOSKEXT.COM\r\n"));
+
+    item.guest_executable = "GAME.EXE"; // Programs run directly, as before
+    EXPECT_NE(std::string::npos,
+              BootInjector::GetInstance().SynthesizeKioskGoBat(hdd_machine, item).find("\r\nGAME.EXE\r\nB:\\KIOSKEXT.COM\r\n"));
+
+    item.guest_executable = "START.BAT";
+    item.launch_mechanism = LaunchMechanism::INTEGRATED_AUTOEXEC;
+    MachineRecord m;
+    m.id = "mach-bat";
+    m.archetype_id = KioskArchetypes::DX_386;
+    m.archetype_tier = 3;
+    m.boot_mode = BootMode::INTEGRATED_DOS;
+    item.host_container_dir = "C:\\kiosk\\containers\\bat";
+    AutoexecInputs in;
+    in.usb_containment_checked = true;
+    const std::string ax = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, &item, {}, in);
+    EXPECT_NE(std::string::npos, ax.find("CALL C:\\GAMES\\RUNME\\START.BAT\nEXIT\n")) << ax;
+}
+
 TEST(KioskBootInjectorTest, OneTimeAutoexecHookIdempotency) {
     // 1. In-memory string helper idempotency
     std::string original = "@ECHO OFF\r\nPATH C:\\DOS;C:\\UTILS\r\n";
@@ -2983,6 +3081,11 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
 
     // Create a valid temporary FAT12 HDD image for Machine-Only boot
     std::vector<DispatchFileEntry> hdd_files;
+    DispatchFileEntry guest_autoexec;
+    guest_autoexec.filename_8_3 = "AUTOEXEC.BAT";
+    const std::string guest_autoexec_text = "PROMPT $P$G\r\nPATH C:\\DOS\r\n";
+    guest_autoexec.data.assign(guest_autoexec_text.begin(), guest_autoexec_text.end());
+    hdd_files.push_back(guest_autoexec);
     std::vector<uint8_t> hdd_img;
     ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory(hdd_files, hdd_img));
     const std::string temp_hdd = KioskHost::GetSessionDispatchImagePath() + ".mode_b_hdd.img";
@@ -3026,6 +3129,20 @@ TEST(KioskBootInjectorTest, RealHddMachineOnlyBootMountsIdleDispatchVolumeWithou
 
     std::vector<uint8_t> bat_bytes;
     EXPECT_FALSE(BootInjector::GetInstance().ReadFileFromFat12Image(image_bytes, "KIOSKGO.BAT", bat_bytes));
+
+    // Part 24 (§9.2): a machine-only boot leaves the guest disk untouched; only a title
+    // launch installs the AUTOEXEC dispatch hook.
+    {
+        std::vector<uint8_t> hdd_after;
+        {
+            KioskTestIfstream ifs(temp_hdd.c_str(), std::ios::binary);
+            ASSERT_TRUE(ifs.is_open());
+            hdd_after.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        }
+        std::vector<uint8_t> autoexec_after;
+        ASSERT_TRUE(BootInjector::GetInstance().ReadFileFromFat12Image(hdd_after, "AUTOEXEC.BAT", autoexec_after));
+        EXPECT_EQ(guest_autoexec_text, std::string(autoexec_after.begin(), autoexec_after.end()));
+    }
 
     // Verify missing primary_hdd_path fails SynthesizeAndPrepareLaunch and recovers to STATE_SHELL_INTERACTIVE
     MachineRecord m_missing;
@@ -3555,6 +3672,81 @@ TEST(KioskDiskCaddyTest, MediaInspectorDetectsFloppyGeometriesAndFatVolumeLabel)
     KioskTestRemove(p1440.c_str());
 }
 
+// Part 24 (§9.2): a Windows 95 OSR2 CD boots through an emulated 1.44 MB floppy (El Torito media
+// type 2). BOOT -el-torito only boots no-emulation images ("Unable to locate bootable section"),
+// so the kiosk reads the boot catalog to pick IMGMOUNT A -bootcd D + BOOT -l a for those discs.
+TEST(KioskDiskCaddyTest, MediaInspectorReadsElToritoBootMediaType) {
+    const std::string base = KioskHost::GetSessionDispatchImagePath();
+    auto write_iso = [](const std::string& path, int media_type, bool bootable) {
+        std::vector<uint8_t> iso(21u * 2048u, 0);
+        uint8_t* pvd = &iso[16u * 2048u];
+        pvd[0] = 0x01; std::memcpy(pvd + 1, "CD001", 5); pvd[6] = 0x01;
+        uint8_t* next = &iso[17u * 2048u];
+        if (bootable) {
+            next[0] = 0x00; std::memcpy(next + 1, "CD001", 5); next[6] = 0x01;
+            std::memcpy(next + 7, "EL TORITO SPECIFICATION", 23);
+            next[0x47] = 19; // Boot catalog LBA (little-endian 32)
+            uint8_t* cat = &iso[19u * 2048u];
+            cat[0] = 0x01; cat[1] = 0x00; // Validation entry, x86
+            cat[0x1E] = 0x55; cat[0x1F] = 0xAA;
+            uint16_t sum = 0;
+            for (int i = 0; i < 32; i += 2) sum = static_cast<uint16_t>(sum + (cat[i] | (cat[i + 1] << 8)));
+            const uint16_t fix = static_cast<uint16_t>(0x10000 - sum);
+            cat[0x1C] = static_cast<uint8_t>(fix & 0xFF); cat[0x1D] = static_cast<uint8_t>(fix >> 8);
+            cat[32] = 0x88; cat[33] = static_cast<uint8_t>(media_type); cat[38] = 1; cat[40] = 20;
+            next = &iso[18u * 2048u];
+        }
+        next[0] = 0xFF; std::memcpy(next + 1, "CD001", 5); // Terminator
+        FILE* fp = KioskHost::OpenFile(path.c_str(), "wb");
+        if (fp == nullptr) return false;
+        const bool ok = std::fwrite(iso.data(), 1, iso.size(), fp) == iso.size();
+        std::fclose(fp);
+        return ok;
+    };
+    const std::string floppy_emu = base + "_eltorito_fd.iso";
+    const std::string no_emu = base + "_eltorito_noemu.iso";
+    const std::string plain = base + "_eltorito_none.iso";
+    ASSERT_TRUE(write_iso(floppy_emu, 2, true));
+    ASSERT_TRUE(write_iso(no_emu, 0, true));
+    ASSERT_TRUE(write_iso(plain, 0, false));
+
+    int media_type = -1;
+    ASSERT_TRUE(MediaInspector::ReadElToritoBootMediaType(floppy_emu, media_type));
+    EXPECT_EQ(2, media_type);
+    ASSERT_TRUE(MediaInspector::ReadElToritoBootMediaType(no_emu, media_type));
+    EXPECT_EQ(0, media_type);
+    EXPECT_FALSE(MediaInspector::ReadElToritoBootMediaType(plain, media_type));
+    EXPECT_FALSE(MediaInspector::ReadElToritoBootMediaType(base + "_missing.iso", media_type));
+
+    // The synthesizer boots a floppy-emulation installer CD through drive A:
+    MachineRecord m;
+    m.id = "mach-cd-install";
+    m.archetype_id = KioskArchetypes::PENTIUM_3DFX;
+    m.archetype_tier = 5;
+    m.boot_mode = BootMode::REAL_HDD_BOOT;
+    m.primary_hdd_path = "C:\\kiosk\\hdd.img";
+    CaddyBindingRecord cd;
+    cd.target_drive = "D";
+    cd.slot_order = 1;
+    cd.resolved_file_path = "C:\\Media\\win95.iso";
+    AutoexecInputs in;
+    in.usb_containment_checked = true;
+    in.boot_installer_media = true;
+    in.cd_boot_floppy_emulation = true;
+    const std::string fd = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, {cd}, in);
+    EXPECT_NE(std::string::npos, fd.find("IMGMOUNT A -bootcd D\n"));
+    EXPECT_NE(std::string::npos, fd.find("BOOT -l a\n"));
+    EXPECT_EQ(std::string::npos, fd.find("BOOT -el-torito"));
+    in.cd_boot_floppy_emulation = false;
+    const std::string ne = ConfigSynthesizer::GetInstance().SynthesizeAutoexec(m, nullptr, {cd}, in);
+    EXPECT_NE(std::string::npos, ne.find("BOOT -el-torito D:\n"));
+    EXPECT_EQ(std::string::npos, ne.find("-bootcd"));
+
+    KioskTestRemove(floppy_emu.c_str());
+    KioskTestRemove(no_emu.c_str());
+    KioskTestRemove(plain.c_str());
+}
+
 TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
     const std::string base = KioskHost::GetSessionDispatchImagePath();
     const std::string iso_path = base + "_sc2000.iso";
@@ -3748,6 +3940,17 @@ TEST(KioskRuntimeSwapTest, AtapiCdRomHotSwapTriggersUnitAttentionAsc28) {
     EXPECT_EQ(0x06u, sk);
     EXPECT_EQ(0x28u, asc);
     EXPECT_EQ(0x00u, ascq);
+}
+
+// Part 24 (§9.1): in a 720x400 window the shelf kept a fixed 215 px and the Global Media drawer
+// got no height at all, so Setup's disks 2 and 3 could not be picked from the pool.
+TEST(KioskRuntimeOverlayLayoutTest, PoolDrawerKeepsRoomInASmallWindow) {
+    EXPECT_FLOAT_EQ(215.0f, RuntimeOverlay::ShelfHeightWithPoolDrawer(800.0f)); // Large: unchanged
+    const float avail = 230.0f; // What is left under the drive cards at 720x400
+    const float shelf = RuntimeOverlay::ShelfHeightWithPoolDrawer(avail);
+    EXPECT_GE(shelf, 60.0f);
+    EXPECT_GE(avail - RuntimeOverlay::kFooterReserve - shelf, 60.0f);
+    EXPECT_GT(RuntimeOverlay::ShelfHeightWithPoolDrawer(0.0f), 0.0f); // Never zero or negative
 }
 
 TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
@@ -4825,6 +5028,24 @@ TEST(KioskWatchdogTest, ResolvesPreviewAndRendersAllShellStatesHeadless) {
     KioskDatabase::GetInstance().Close();
 }
 
+// Part 24 (§9.1): on a first run (no machines) the countdown boots a synthetic integrated-DOS
+// machine with no C: mounted, so the preview must not promise a C: drive.
+TEST(KioskWatchdogTest, FirstRunPreviewDoesNotPromiseACDrive) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    KioskManager::GetInstance().Initialize("", "");
+    ASSERT_EQ("DEFAULT_DOSBOX", KioskManager::GetInstance().GetConfig().default_boot_action);
+
+    KioskUI& ui = KioskUI::GetInstance();
+    ASSERT_TRUE(ui.InitializeContext());
+    ViewWatchdog& wd = ViewWatchdog::GetInstance();
+    wd.RefreshPreview();
+    EXPECT_EQ("Quick Start: Default DOSBox-X", wd.GetCachedPreview().title);
+    EXPECT_EQ(std::string::npos, wd.GetCachedPreview().subtitle.find("C:"));
+
+    KioskManager::GetInstance().Shutdown();
+    KioskDatabase::GetInstance().Close();
+}
+
 // ============================================================================
 // Phase 6: Non-Destructive FAT Disk Crawler, Shortcut & Icon Extractors
 // ============================================================================
@@ -5499,6 +5720,56 @@ TEST(KioskCrawlerTest, ScanAndCatalogMachineDeduplicatesOnRescan) {
 
     std::vector<CatalogItemRecord> items = KioskDatabase::GetInstance().GetItemsForMachine(mach.id);
     EXPECT_EQ(items.size(), 2U);
+
+    KioskTestRemove(hdd_path.c_str());
+    KioskDatabase::GetInstance().Close();
+}
+
+// Part 24 (§9.1): a GOG import into the HDD launches C:\GAMES\EYEOFTHE\START.EXE; the scan then
+// picked EOB.EXE in the same folder and filed a second title, "Eyeofthe". An imported title
+// owns its own folder: the scan adds nothing there (subfolders stay scannable).
+TEST(KioskCrawlerTest, ScanLeavesAnImportedTitlesFolderToTheImport) {
+    KioskDatabase::GetInstance().Open(":memory:");
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".scan_import_owner.img";
+    ASSERT_TRUE(WriteSyntheticFat16HddImage(hdd_path));
+
+    MachineRecord mach;
+    mach.id = "mach-import-owner";
+    mach.display_name = "Import Owner Rig";
+    mach.archetype_id = KioskArchetypes::DX2_486;
+    mach.archetype_tier = 4;
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachine(mach));
+
+    // Learn what the scan finds, then start again with an import owning the first one's folder
+    ImageCrawler::CrawlSummary probe;
+    ASSERT_TRUE(ImageCrawler::ScanAndCatalogMachine(KioskDatabase::GetInstance(), mach.id, "", probe));
+    std::vector<CatalogItemRecord> found = KioskDatabase::GetInstance().GetItemsForMachine(mach.id);
+    ASSERT_EQ(2U, found.size());
+    for (const auto& it : found) ASSERT_TRUE(KioskDatabase::GetInstance().DeleteCatalogItem(it.id));
+
+    CatalogItemRecord imported;
+    imported.id = "item-imported-owner";
+    imported.machine_id = mach.id;
+    imported.item_type = "GAME";
+    imported.title = "Imported Game";
+    imported.source_origin = "GOG_IMPORT";
+    imported.launch_mechanism = LaunchMechanism::DOS_AUTOEXEC_INJECT;
+    imported.guest_working_dir = found[0].guest_working_dir;
+    imported.guest_executable = "START.EXE"; // Not the file the scan picks
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertCatalogItem(imported));
+
+    ImageCrawler::CrawlSummary sum;
+    ASSERT_TRUE(ImageCrawler::ScanAndCatalogMachine(KioskDatabase::GetInstance(), mach.id, "", sum));
+    EXPECT_EQ(2, sum.total_discovered);
+    EXPECT_EQ(1, sum.skipped_duplicates);
+    EXPECT_EQ(1, sum.newly_inserted);
+    std::vector<CatalogItemRecord> items = KioskDatabase::GetInstance().GetItemsForMachine(mach.id);
+    EXPECT_EQ(2U, items.size());
+    for (const auto& it : items) {
+        if (it.id != imported.id) EXPECT_NE(found[0].guest_working_dir, it.guest_working_dir);
+    }
 
     KioskTestRemove(hdd_path.c_str());
     KioskDatabase::GetInstance().Close();
@@ -7153,6 +7424,164 @@ TEST(KioskWizardTest, SelectingGuestOSAutoSwitchesToRealHddBoot) {
     KioskDatabase::GetInstance().Close();
 }
 
+// Part 24 (§9.1): MS-DOS 6.22 Setup restarts with a JMP to F000:FFF0. In a booted guest that
+// reset runs through the BIOS POST into a fresh DOS kernel boot and never reaches sdlmain's
+// reboot_machine branch, so the stale [autoexec] put Setup Disk 1 back in A: and booted it
+// again after the user had ejected it. The DOS kernel boot that follows a guest OS boot now
+// rebuilds [autoexec] from the live drives, once per guest boot.
+TEST(KioskRebootTest, DosKernelBootAfterAGuestBootRebuildsAutoexecFromLiveDrives) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".post_reboot_hdd.img";
+    {
+        std::vector<uint8_t> mbr(512, 0);
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        KioskTestOfstream ofs(hdd_path.c_str(), std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(mbr.data()), 512);
+    }
+    MediaPoolRecord disk1;
+    disk1.id = "med-post-d1";
+    disk1.file_path = "dos622_disk1.img";
+    disk1.media_type = "FLOPPY_35_1440K";
+    disk1.label_title = "MS-DOS 6.22 Disk 1";
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMedia(disk1));
+    MachineRecord mach;
+    mach.id = "mach-post-reboot";
+    mach.display_name = "POST Reboot Rig";
+    mach.archetype_id = KioskArchetypes::DX_386;
+    mach.archetype_tier = 3;
+    mach.os_id = "MSDOS_622";
+    mach.os_installed = false;
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    mach.primary_hdd_chs = "507,16,63";
+    CaddyBindingRecord b;
+    b.media_id = disk1.id;
+    b.target_drive = "A";
+    b.slot_order = 1;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachineWithBindings(mach, {b}));
+
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true); // The hooks act in kiosk mode only
+    mgr.Initialize("", "");
+    ASSERT_TRUE(mgr.RequestLaunchMachine(mach.id));
+    std::string init_conf;
+    ASSERT_TRUE(mgr.SynthesizeAndPrepareLaunch(init_conf));
+
+    Section_line* autoexec = static_cast<Section_line*>(control->GetSection("autoexec"));
+    ASSERT_NE(nullptr, autoexec);
+    const std::string saved = autoexec->data;
+
+    // The session's own first DOS kernel boot (no guest booted yet) keeps the launch autoexec.
+    autoexec->data = "STALE LAUNCH AUTOEXEC\n";
+    EXPECT_FALSE(Kiosk_OnDosKernelBoot());
+    EXPECT_EQ("STALE LAUNCH AUTOEXEC\n", autoexec->data);
+
+    // A guest booted, then reset through the POST: nothing is in A: (the test mounts no
+    // image), so the rebuilt autoexec boots C: and the machine is marked installed.
+    Kiosk_NoteGuestOsBoot();
+    EXPECT_TRUE(Kiosk_OnDosKernelBoot());
+    EXPECT_EQ(std::string::npos, autoexec->data.find("BOOT -l a"));
+    EXPECT_NE(std::string::npos, autoexec->data.find("BOOT -l c"));
+    MachineRecord after;
+    ASSERT_TRUE(KioskDatabase::GetInstance().GetMachine(mach.id, after));
+    EXPECT_TRUE(after.os_installed);
+
+    // Once per guest boot: a second kernel boot without a guest boot in between is left alone.
+    autoexec->data = "STALE LAUNCH AUTOEXEC\n";
+    EXPECT_FALSE(Kiosk_OnDosKernelBoot());
+    EXPECT_EQ("STALE LAUNCH AUTOEXEC\n", autoexec->data);
+
+    autoexec->data = saved;
+    mgr.Shutdown();
+    KioskDatabase::GetInstance().Close();
+    KioskTestRemove(hdd_path.c_str());
+}
+
+// Part 24 (§9.2): a Windows 95 CD boots through an El Torito floppy image the media bridge does
+// not report (A: reads as empty and cannot be ejected), so with the CD still in D: and the OS not
+// yet marked installed every reboot, Setup's final restart included, booted the CD and started
+// Setup over. Once the hard disk holds an installed DOS/Windows (IO.SYS, KERNEL.SYS or
+// IBMBIO.COM in its root), a CD left in D: boots C: instead, as a PC set to boot its disk does.
+TEST(KioskRebootTest, CdInstallerRebootBootsTheHddOnceItHoldsAnOs) {
+    ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
+    const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".cd_install_hdd.img";
+    auto write_hdd = [&](bool with_os) {
+        std::vector<DispatchFileEntry> files;
+        if (with_os) {
+            DispatchFileEntry io;
+            io.filename_8_3 = "IO.SYS";
+            io.data.assign(64, 0x90);
+            files.push_back(io);
+        }
+        std::vector<uint8_t> img;
+        if (!BootInjector::GetInstance().BuildFat12ImageInMemory(files, img)) return false;
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        KioskTestOfstream ofs(hdd_path.c_str(), std::ios::binary | std::ios::trunc);
+        ofs.write(reinterpret_cast<const char*>(img.data()), static_cast<std::streamsize>(img.size()));
+        return ofs.good();
+    };
+    ASSERT_TRUE(write_hdd(false));
+
+    MediaPoolRecord cd;
+    cd.id = "med-win95-cd";
+    cd.file_path = "win95osr2.iso";
+    cd.media_type = "CDROM_ISO";
+    cd.label_title = "Windows 95";
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMedia(cd));
+    MachineRecord mach;
+    mach.id = "mach-cd-install-reboot";
+    mach.display_name = "CD Install Rig";
+    mach.archetype_id = KioskArchetypes::PENTIUM_3DFX;
+    mach.archetype_tier = 5;
+    mach.os_id = "WIN95_OSR2";
+    mach.os_installed = false;
+    mach.boot_mode = BootMode::REAL_HDD_BOOT;
+    mach.primary_hdd_path = hdd_path;
+    mach.primary_hdd_chs = "2080,16,63";
+    CaddyBindingRecord b;
+    b.media_id = cd.id;
+    b.target_drive = "D";
+    b.slot_order = 1;
+    ASSERT_TRUE(KioskDatabase::GetInstance().InsertMachineWithBindings(mach, {b}));
+
+    KioskManager& mgr = KioskManager::GetInstance();
+    mgr.SetKioskModeActive(true);
+    mgr.Initialize("", "");
+    ASSERT_TRUE(mgr.RequestLaunchMachine(mach.id));
+    std::string init_conf;
+    ASSERT_TRUE(mgr.SynthesizeAndPrepareLaunch(init_conf));
+
+    // Mid-install (partitioned, no OS files yet): the CD in D: keeps booting the installer
+    std::string mid;
+    ASSERT_TRUE(mgr.BuildInSessionRebootAutoexec(mid, "", "", cd.file_path, ""));
+    EXPECT_EQ(std::string::npos, mid.find("BOOT -l c"));
+    MachineRecord state;
+    ASSERT_TRUE(KioskDatabase::GetInstance().GetMachine(mach.id, state));
+    EXPECT_FALSE(state.os_installed);
+
+    // Setup has put the OS on C: and restarts with the CD still in D: -> boot C:, mark installed
+    ASSERT_TRUE(write_hdd(true));
+    std::string fin;
+    ASSERT_TRUE(mgr.BuildInSessionRebootAutoexec(fin, "", "", cd.file_path, ""));
+    EXPECT_NE(std::string::npos, fin.find("BOOT -l c"));
+    EXPECT_EQ(std::string::npos, fin.find("BOOT -el-torito"));
+    EXPECT_EQ(std::string::npos, fin.find("-bootcd"));
+    EXPECT_NE(std::string::npos, fin.find("IMGMOUNT D")); // The CD stays available to Windows
+    // The session began as an installer boot, so it had no dispatch floppy: an empty B: made a
+    // hooked AUTOEXEC.BAT stop at "General failure reading drive B". Booting C: brings the idle
+    // dispatch floppy (KIOSKEXT.COM only).
+    EXPECT_NE(std::string::npos, fin.find("IMGMOUNT 1 \""));
+    EXPECT_FALSE(mgr.GetActiveDispatchImagePath().empty());
+    ASSERT_TRUE(KioskDatabase::GetInstance().GetMachine(mach.id, state));
+    EXPECT_TRUE(state.os_installed);
+
+    mgr.Shutdown();
+    KioskDatabase::GetInstance().Close();
+    KioskTestRemove(hdd_path.c_str());
+}
+
 TEST(KioskRebootTest, InSessionRebootRespectsEjectedInstallerFloppyAndMarksOsInstalled) {
     ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
 
@@ -7219,6 +7648,22 @@ TEST(KioskRebootTest, InSessionRebootRespectsEjectedInstallerFloppyAndMarksOsIns
     EXPECT_EQ(post_reboot.find("IMGMOUNT 0"), std::string::npos);
     EXPECT_EQ(post_reboot.find("BOOT -l a"), std::string::npos);
     EXPECT_NE(post_reboot.find("BOOT -l c"), std::string::npos);
+    EXPECT_EQ(mid_reboot.find("IMGMOUNT 1 \""), std::string::npos); // Installer boots: B: stays free
+    EXPECT_NE(post_reboot.find("IMGMOUNT 1 \""), std::string::npos); // Part 24: idle dispatch floppy on B:
+
+    // Part 24 (§9.1): the rebuilt body goes straight into the shell, not through the config
+    // parser that drops '#' comments, so a comment line printed 'Bad command or filename - "#"'.
+    for (const std::string* body : {&mid_reboot, &post_reboot}) {
+        size_t pos = 0;
+        while (pos < body->size()) {
+            size_t end = body->find('\n', pos);
+            if (end == std::string::npos) end = body->size();
+            const std::string line = body->substr(pos, end - pos);
+            const size_t first = line.find_first_not_of(" \t\r");
+            EXPECT_TRUE(first == std::string::npos || line[first] != '#') << line;
+            pos = end + 1;
+        }
+    }
 
     MachineRecord post_state;
     ASSERT_TRUE(KioskDatabase::GetInstance().GetMachine(mach.id, post_state));

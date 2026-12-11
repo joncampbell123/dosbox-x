@@ -8785,6 +8785,7 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 #if defined(C_SDL2)
         Kiosk_SetRuntimeOverlayRunner(&Kiosk_RunRuntimeOverlayLoop); /* opened by normal_loop() */
 #endif
+        Kiosk_InstallRebootHooks(); /* a guest's reset through the BIOS POST rebuilds [autoexec] */
         KioskManager::GetInstance().SetSkipCountdown(control->opt_kiosk_skip_countdown);
         if (KioskManager::GetInstance().Initialize(effective_kiosk_db, control->opt_kiosk_conf)) {
             fprintf(stderr, "KIOSK: Subsystems initialized successfully (SQLite %s, ImGui %s).\n",
@@ -10919,22 +10920,7 @@ fresh_boot:
 
 #if defined(C_KIOSK)
             if (KioskManager::GetInstance().IsKioskModeActive()) {
-                const std::string live_a = KioskMediaBridge::GetActiveDiskPath(0);
-                const std::string live_b = KioskMediaBridge::GetActiveDiskPath(1);
-                const std::string live_d = KioskMediaBridge::GetActiveDiskPath(3);
-                const std::string live_e = KioskMediaBridge::GetActiveDiskPath(4);
-                std::string reboot_autoexec;
-                if (KioskManager::GetInstance().BuildInSessionRebootAutoexec(
-                        reboot_autoexec, live_a, live_b, live_d, live_e)) {
-                    Section_line* autoexec_sec = static_cast<Section_line*>(control->GetSection("autoexec"));
-                    if (autoexec_sec != NULL) {
-                        autoexec_sec->data = reboot_autoexec;
-                        LOG_MSG("KIOSK: Updated in-session reboot [autoexec] from live drive state (A='%s', D='%s').",
-                                live_a.c_str(), live_d.c_str());
-                    }
-                }
-                /* The reboot drops ejected floppies; a booted guest's DOS kernel has no files on them */
-                if (dos_kernel_disabled) KioskMediaBridge::DiscardEjectedMedia();
+                Kiosk_PrepareInSessionReboot(dos_kernel_disabled);
             }
 
 #endif

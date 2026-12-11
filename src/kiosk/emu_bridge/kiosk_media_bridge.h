@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+class imageDisk;
+
 // The kiosk's runtime media manager: hot-swaps, ejects and write-protects guest floppies (A:, B:)
 // and CD-ROMs (D:, E:, ...) while a session runs, keeping both views of a drive in step: the
 // integrated-DOS one (Drives[], DriveManager's swap chain, MSCDEX) and the hardware one
@@ -44,6 +46,11 @@ public:
     // tests. Otherwise a session's shelf lives until the session process exits (each session
     // ends in a re-exec).
     static void DiscardEjectedMedia();
+
+    // The hard disk DOSBox-X has mounted from host_path (any BIOS disk slot), or NULL. Reading a
+    // mounted image through it sees the guest's writes, and works while DOSBox-X holds the file
+    // without sharing (Windows lockmount). Paths compare as the bridge's others do.
+    static imageDisk* FindMountedHardDisk(const std::string& host_path);
 };
 
 #endif // DOSBOX_KIOSK_MEDIA_BRIDGE_H

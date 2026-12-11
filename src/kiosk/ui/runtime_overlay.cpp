@@ -645,8 +645,16 @@ void RuntimeOverlay::RenderActiveDriveSlots() {
     }
 }
 
+float RuntimeOverlay::ShelfHeightWithPoolDrawer(float avail_y) {
+    // Half of what is left above the footer, at most the classic 215 px and at least
+    // one row; the drawer takes the rest (its own height is -kFooterReserve).
+    const float half = (avail_y - kFooterReserve) * 0.5f;
+    return std::max(40.0f, std::min(215.0f, half));
+}
+
 void RuntimeOverlay::RenderSkeuomorphicShelf() {
-    ImGui::BeginChild("##SkeuomorphicShelfRegion", ImVec2(0.0f, m_show_global_pool_drawer ? 215.0f : -76.0f), true);
+    ImGui::BeginChild("##SkeuomorphicShelfRegion", ImVec2(0.0f, m_show_global_pool_drawer
+        ? ShelfHeightWithPoolDrawer(ImGui::GetContentRegionAvail().y) : -kFooterReserve), true);
 
     if (m_session_caddy.empty()) {
         ImGui::Spacing();
@@ -703,7 +711,8 @@ void RuntimeOverlay::RenderSkeuomorphicShelf() {
 }
 
 void RuntimeOverlay::RenderCompactListView() {
-    ImGui::BeginChild("##CompactListViewRegion", ImVec2(0.0f, m_show_global_pool_drawer ? 215.0f : -76.0f), true);
+    ImGui::BeginChild("##CompactListViewRegion", ImVec2(0.0f, m_show_global_pool_drawer
+        ? ShelfHeightWithPoolDrawer(ImGui::GetContentRegionAvail().y) : -kFooterReserve), true);
 
     if (m_session_caddy.empty()) {
         ImGui::TextDisabled("No media in session caddy. Open '[+] Global Media / USB' to mount a disk.");
@@ -790,7 +799,7 @@ void RuntimeOverlay::RenderGlobalMediaPoolDrawer() {
         }
     }
 
-    ImGui::BeginChild("##GlobalMediaPoolDrawer", ImVec2(0.0f, -76.0f), true);
+    ImGui::BeginChild("##GlobalMediaPoolDrawer", ImVec2(0.0f, -kFooterReserve), true);
     ImGui::TextColored(ImVec4(0.95f, 0.80f, 0.30f, 1.0f),
                        "Global Media Pool & Removable USB Images (%u available):",
                        static_cast<unsigned int>(m_global_pool_cache.size()));

@@ -167,7 +167,9 @@ The hub creates machines (**+ New Machine**), finds installed programs (**Scan S
    - **Timeout:** touch nothing; at 0 the kiosk boots `default_boot_action` (`DEFAULT_DOSBOX`, `LAST_PLAYED`, `SPECIFIC_MACHINE` or `SPECIFIC_ITEM`).
    - **Cancel:** relaunch and press a key or move the mouse 5 px; the hub opens.
 2. **Return to the hub:** in an `INTEGRATED_DOS` session type `EXIT`, or open the overlay and choose **Quit to Kiosk Hub**. The kiosk relaunches straight into the hub, without the countdown.
-3. **Guest shutdown traps (`REAL_HDD_BOOT`):** in a booted MS-DOS or Windows 9x guest, shut down (Windows 95/98 **Shut Down** uses APM `INT 15h AX=5307h`; `B:\KIOSKEXT.COM` writes `Shutdown` to the Bochs port `0x8900`). The kiosk returns to the hub instead of stopping at "It is now safe to turn off your computer".
+3. **Guest shutdown traps (`REAL_HDD_BOOT`):** in a booted MS-DOS or Windows 9x guest, shut down (Windows 95/98 **Shut Down** uses APM `INT 15h AX=5307h`; `B:\KIOSKEXT.COM` tries APM, then writes `Shutdown` to the Bochs port `0x8900`). The kiosk returns to the hub instead of stopping at "It is now safe to turn off your computer".
+   - A Windows 9x title does not return by itself: when the program closes, Windows stays on its desktop. Use **Start → Shut Down** or the overlay's **Quit to Kiosk Hub** (verified with Windows 95 OSR2, part 24).
+   - A DOS title returns when it exits, including one started through a `.BAT` file.
 
 ### Phase 3: boot injector (`REAL_HDD_BOOT`)
 Use a machine with `boot_mode = 'REAL_HDD_BOOT'` and a bootable FAT12/16/32 hard disk image. Keep a backup copy of the image.
@@ -193,6 +195,10 @@ Use a machine with `boot_mode = 'REAL_HDD_BOOT'` and a bootable FAT12/16/32 hard
 4. **New Machine wizard:**
    - **Integrated DOS:** choose an archetype, then **Create Machine**. It appears under **Machines**, and **Boot Machine** reaches a DOS prompt.
    - **Real hard disk boot:** choose **Create New Blank HDD Image** with an OS installer, or **Use Existing HDD Image**. **Create & Boot Now** boots the installer media for a blank disk.
+     - Add the installer disks to the **Media Pool** first: the wizard lists only pool media, and binds one floppy (A:) and one CD (D:).
+     - **Floppy sets (MS-DOS 6.22):** when Setup asks for disk 2 or 3, press `F12+D`, open **[+] Global Media / USB** and **Insert A:** the next disk. At "Remove disks", **Eject Door** on A: before the restart; the machine then boots C: and is marked installed.
+     - **Windows 95/98 CDs** boot through their El Torito floppy image (`IMGMOUNT A -bootcd D`). The CD can stay in D: for Setup's last restart: once the disk holds `IO.SYS`, a restart boots C:. During Windows' first boot it asks for the CD before its CD driver is loaded: skip or cancel those prompts, or give `D:\WIN95` once Windows can read the CD.
+     - Run **Scan Disk for Software** after the install; scans are not automatic.
    - **Data safety:** point **Use Existing HDD Image** at an image you care about and create the machine. The image is not truncated, and its geometry is kept.
 5. **Default boot:** **Set as Default Boot** on a game, then restart without `-kiosk-skip-countdown`; the countdown boots that game.
 6. **Fullscreen:** `Alt+Enter`, `F11`, or the header button switch between fullscreen and a window.

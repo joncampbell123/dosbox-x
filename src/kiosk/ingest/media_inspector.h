@@ -41,6 +41,10 @@ public:
     static bool InspectMediaFile(const KioskUsbBridge& usb, const std::string& file_path, InspectedMediaInfo& out_info);
     static bool ExtractFatVolumeLabelFromBytes(const uint8_t* data, size_t size, std::string& out_label);
     static bool ExtractIso9660VolumeLabelFromFile(const std::string& file_path, std::string& out_label);
+    // The El Torito media type of a cooked (2048-byte sector) ISO's first bootable x86 entry:
+    // 0 no emulation, 1-3 floppy emulation (1.2/1.44/2.88 MB), 4 hard disk. False when the
+    // image has no boot record or cannot be read.
+    static bool ReadElToritoBootMediaType(const std::string& iso_path, int& out_media_type);
     static bool DetectCueSheetRedbookAudio(const std::string& cue_path, std::string& out_first_bin_path);
     // Relative names are joined to the folder of names_relative_to (cue_path when empty): a sheet
     // reached through a link is opened at its target but read by DOSBox-X beside the link's name
