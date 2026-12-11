@@ -147,6 +147,13 @@ void KioskTestRemoveWithPrefix(const std::string& prefix) {
 #endif
 }
 
+// Removes what KioskTestRemoveWithPrefix would, when it goes out of scope: also after a fatal
+// assertion ends the test early
+struct KioskTestPrefixCleanup {
+    std::string prefix;
+    ~KioskTestPrefixCleanup() { KioskTestRemoveWithPrefix(prefix); }
+};
+
 #if defined(_WIN32)
 int KioskTestMkdir(const std::string& path) { return _wmkdir(KioskHost::ToWide(path).c_str()); }
 int KioskTestRmdir(const std::string& path) { return _wrmdir(KioskHost::ToWide(path).c_str()); }
@@ -1110,6 +1117,7 @@ TEST(KioskCatalogRecoveryTest, StaleSetAsideRecordIsDropped) {
     KioskTestCatalogWithBackup(f.path);
     const std::string bak = KioskDatabase::BackupPathFor(f.path);
     const std::string archive = bak + ".damaged-stale";
+    KioskTestPrefixCleanup archives{bak + ".damaged-"};
     ASSERT_TRUE(KioskHost::WriteStringToFile(archive, "an earlier archive"));
     ASSERT_TRUE(KioskHost::WriteStringToFile(bak + ".setting-aside", archive + "\n"));
 
@@ -1123,7 +1131,6 @@ TEST(KioskCatalogRecoveryTest, StaleSetAsideRecordIsDropped) {
     ASSERT_TRUE(KioskHost::ReadFileToString(archive, kept, 4096));
     EXPECT_EQ(kept, "an earlier archive") << "the earlier archive was replaced";
     EXPECT_EQ(KioskTestQuickCheck(bak), "ok");
-    KioskTestRemove(archive);
 }
 
 // A set-aside that can neither finish nor undo its moves keeps the backup and its WAL under one
@@ -1136,6 +1143,7 @@ TEST(KioskCatalogRecoveryTest, InterruptedSetAsideFinishesUnderTheSameName) {
     ASSERT_TRUE(db.Open(f.path)); // Its own identity: the copied backup is foreign
     db.Close();
     const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    KioskTestPrefixCleanup archives{bak + ".damaged-"}; // Archives this test makes, even if it stops early
     ASSERT_TRUE(KioskTestCopyFile(KioskDatabase::BackupPathFor(other.path), bak));
     sqlite3* raw = nullptr;
     ASSERT_EQ(sqlite3_open(bak.c_str(), &raw), SQLITE_OK);
@@ -1190,7 +1198,6 @@ TEST(KioskCatalogRecoveryTest, InterruptedSetAsideFinishesUnderTheSameName) {
     sqlite3_finalize(st);
     sqlite3_close(raw);
     EXPECT_EQ(probe, "in-wal") << "the archived backup lost its WAL";
-    KioskTestRemoveWithPrefix(bak + ".damaged-");
 }
 
 // A backup refresh that cannot fold the old backup's WAL into it (another reader holds it)
@@ -1235,6 +1242,7 @@ TEST(KioskCatalogRecoveryTest, RefreshFoldsOrSetsAsideTheOldBackupsSidecars) {
     KioskTestDbFile f("bak_fold");
     KioskTestCatalogWithBackup(f.path);
     const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    KioskTestPrefixCleanup archives{bak + ".damaged-"}; // The orphan below, kept aside under a timestamped name
     sqlite3* raw = nullptr;
     ASSERT_EQ(sqlite3_open(bak.c_str(), &raw), SQLITE_OK);
     sqlite3_db_config(raw, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, static_cast<int*>(nullptr));
@@ -1256,7 +1264,6 @@ TEST(KioskCatalogRecoveryTest, RefreshFoldsOrSetsAsideTheOldBackupsSidecars) {
     db.Close();
     EXPECT_EQ(KioskTestQuickCheck(bak), "ok") << "no new backup was written";
     EXPECT_FALSE(KioskTestFileExists(bak + "-wal")) << "the orphan WAL was left beside the new backup";
-    KioskTestRemoveWithPrefix(bak + ".damaged-"); // The orphan, kept aside under a timestamped name
 }
 
 #if defined(_WIN32)
