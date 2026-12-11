@@ -45,7 +45,7 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **9.3** | Power loss: repeated power cuts on one appliance disk; the catalog and data partition recover | 🟡 In progress: catalog check and backup restore, data-partition repair and notices, QEMU power-cut test (part 23, [below](#93-power-loss-resilience-part-23)) | `feat/kiosk-phase-9-part23` |
 | **9.1, 9.2, 9.5** | End-to-end validation (see implementation plan) | ⬜ After 9.3 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **224** / **228** after the §9.3 catalog recovery and data-partition notices (and its PR review) (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **224** / **228** after the §9.3 catalog recovery and data-partition notices (and its PR review) → **228** / **232** after its fourth review round (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -685,7 +685,8 @@ Before this part:
 - **`KioskHostTest.ApplianceDataNotice*`, `DataPartitionRepairIsAnnouncedOncePerBoot`** (the repair is marked announced only when the UI takes the toast).
 - **`KioskToastQueueTest.ClaimTravelsWithItsToast`.**
 - **Third review round:** `BackupWithoutTheCatalogTablesIsNotRestored`, `RestoreIncludesTheBackupsWal`, `LeftoverRollbackJournalIsSetAside`, `InterruptedRecoveryIsStillAnnounced`, `DamagedCatalogDoesNotTakeAnotherCatalogsBackup`.
-- **Totals:** 224 on Windows, 228 on Linux.
+- **Fourth review round:** `RecoveryThatCannotBeRecordedMovesNothing`, `UnsyncedRecoveryMarkerWaitsForTheNextStart`, `OlderCatalogKeepsItsBackupWhenRecoveryCannotBeRecorded`, `BackupMissingATableOfItsVersionIsNotRestored`.
+- **Totals:** 228 on Windows, 232 on Linux.
 
 **Reviews (code-reviewer, twice).** Fixed:
 - an interrupted or failed recovery could let the next start replace the good backup with an empty or older catalog;
@@ -731,6 +732,14 @@ Re-verified: 219 Windows and 223 Linux Kiosk tests; BootTest; PowerCutTest PASS 
 - the boot test fails when its power cut found QEMU already stopped, and `ql_power_off` decides a fallback cut by the kill's result.
 
 Re-verified: 224 Windows and 228 Linux Kiosk tests; BootTest (with the new cut check); PowerCutTest PASS (`LOG.TXT` 1238 → 13640 lines across the cuts, 19713 at the final boot; catalog restore and partition repair passed).
+
+**PR #31 fourth round (4 follow-ups).** Fixed:
+- a recovery whose `<catalog>.recovering` marker cannot be written (or its directory sync fails) moves nothing: a damaged or missing catalog falls back to memory for that session, and a catalog older than its backup opens as it is without overwriting the newer backup;
+- a backup must have every table of its schema version (v3 adds `kiosk_publications`); a table query that fails leaves the backup unreadable (nothing moves) instead of not-a-catalog;
+- `ReadMetaValue` returns the SQLite error itself, and a NULL text conversion with `SQLITE_NOMEM` on the connection is an error even when the value then reads as NULL; the catalog's own generation is read the same way (code-reviewer), so a failed read can no longer make a current catalog look older than its backup;
+- the repair-notice test uses per-process paths, since Windows session file names carry no process id.
+
+Re-verified: 228 Windows and 232 Linux Kiosk tests (286 with upstream's); upstream footprint; legacy build; smoke run. The changes are in catalog recovery only, so the appliance tests were not re-run.
 
 **Limits:**
 - Killing QEMU loses the guest's page cache and its writes in flight, but not a disk's own volatile write cache. Real hardware with a lying write cache is untested.

@@ -294,13 +294,17 @@ bool CreateEmptyFileLike(const std::string& path, const std::string& model);
 // next start, and announced as a reset even if nothing else is left; one cut short after the
 // restored copy was placed opens that copy without a notice.
 std::string RecoveryMarkerFor(const std::string& path) { return path + ".recovering"; }
-void MarkRecoveryStarted(const std::string& path) {
+// False if it could not be recorded: then the recovery must not start, since a cut after it
+// moved something could leave a reset nobody is told about
+bool MarkRecoveryStarted(const std::string& path) {
     const std::string marker = RecoveryMarkerFor(path);
-    if (KioskHost::FileExists(marker)) return;
+    if (KioskHost::FileExists(marker)) return true;
     KioskHost::RemoveFile(marker + ".kiosk-tmp"); // A temp file a cut left would block the write
     if (!KioskWriteHostFileAtomically(marker, "recovering\n")) {
-        LOG_MSG("KIOSK: Could not record that the catalog recovery started (%s)", marker.c_str());
+        LOG_MSG("KIOSK: Could not record that the catalog recovery started (%s); not recovering now", marker.c_str());
+        return false;
     }
+    return true;
 }
 } // anonymous namespace
 
@@ -360,10 +364,17 @@ bool KioskDatabase::OpenInternal(const std::string& db_path) {
                     // Sound but older than its backup: it lost its WAL (cut off from it
                     // mid-recovery, or by e2fsck). Restore the backup instead of overwriting it.
                     LOG_MSG("KIOSK: Catalog '%s' is older than its backup (generation %lld < %lld)", path.c_str(), mine, b.generation);
-                    const std::string my_id = m_catalog_id; // CloseInternal clears it
-                    CloseInternal();
-                    failure = RecoverDamagedInternal(path, /*older_than_backup=*/true, my_id);
-                    refresh = (failure == KioskDbFallback::NONE);
+                    if (!MarkRecoveryStarted(path)) {
+                        // The restore could not be recorded: use the catalog as it is this time
+                        // and keep the newer backup; the next start restores it (writes made
+                        // now are then kept in the moved-aside copy, and the restore is announced)
+                        refresh = false;
+                    } else {
+                        const std::string my_id = m_catalog_id; // CloseInternal clears it
+                        CloseInternal();
+                        failure = RecoverDamagedInternal(path, /*older_than_backup=*/true, my_id);
+                        refresh = (failure == KioskDbFallback::NONE);
+                    }
                 }
             }
             break;
@@ -403,8 +414,8 @@ namespace {
 
 // A failed statement's cause, as a fallback reason: a lock still held after the busy timeout
 // is LOCKED, anything else (not a database, I/O error) is SCHEMA_FAILED
-KioskDbFallback FailureFor(sqlite3* db) {
-    switch (sqlite3_errcode(db)) {
+KioskDbFallback FailureForCode(int code) {
+    switch (code & 0xff) {
     case SQLITE_BUSY:
     case SQLITE_LOCKED: return KioskDbFallback::LOCKED;
     case SQLITE_READONLY:
@@ -415,6 +426,7 @@ KioskDbFallback FailureFor(sqlite3* db) {
     default: return KioskDbFallback::SCHEMA_FAILED;
     }
 }
+KioskDbFallback FailureFor(sqlite3* db) { return FailureForCode(sqlite3_errcode(db)); }
 
 // PRAGMA quick_check on an open connection. DAMAGED only when SQLite reports damage (a problem
 // row, SQLITE_CORRUPT, SQLITE_NOTADB); a lock or an I/O error says nothing about the file.
@@ -447,7 +459,12 @@ long long ReadGeneration(sqlite3* db) {
         const int rc = sqlite3_step(st);
         if (rc == SQLITE_ROW) {
             const unsigned char* v = sqlite3_column_text(st, 0);
-            gen = v ? std::strtoll(reinterpret_cast<const char*>(v), nullptr, 10) : 0;
+            if (v) {
+                gen = std::strtoll(reinterpret_cast<const char*>(v), nullptr, 10);
+            } else if (sqlite3_errcode(db) != SQLITE_NOMEM && sqlite3_column_type(st, 0) == SQLITE_NULL) {
+                gen = 0; // Stored as NULL; a failed conversion (see ReadMetaValue) stays -1, so a
+                         // current catalog never reads as older than its backup
+            }
         } else if (rc == SQLITE_DONE) {
             gen = 0;
         }
@@ -456,41 +473,61 @@ long long ReadGeneration(sqlite3* db) {
     return gen;
 }
 
-// One kiosk_meta value: true and out set (empty when the row is absent), or false with the
-// statement's error left on the connection ("no such table" for a file that is not a catalog)
-bool ReadMetaValue(sqlite3* db, const char* key, std::string& out) {
+// One kiosk_meta value: SQLITE_OK and out set (empty when the row is absent or NULL), or the
+// SQLite error code: SQLITE_ERROR ("no such table") for a file that is not a catalog,
+// SQLITE_NOMEM when the value could not be converted. The code is returned, not left on the
+// connection, so finalizing cannot clear it.
+int ReadMetaValue(sqlite3* db, const char* key, std::string& out) {
     out.clear();
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT value FROM kiosk_meta WHERE key = ?1;", -1, &st, nullptr) != SQLITE_OK) return false;
+    int rc = sqlite3_prepare_v2(db, "SELECT value FROM kiosk_meta WHERE key = ?1;", -1, &st, nullptr);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(st);
+        return rc;
+    }
     sqlite3_bind_text(st, 1, key, -1, SQLITE_STATIC);
-    const int rc = sqlite3_step(st);
-    bool ok = (rc == SQLITE_ROW || rc == SQLITE_DONE);
-    if (rc == SQLITE_ROW) {
+    const int step = sqlite3_step(st);
+    if (step == SQLITE_ROW) {
         const unsigned char* v = sqlite3_column_text(st, 0);
         if (v) {
             out = reinterpret_cast<const char*>(v);
-        } else if (sqlite3_column_type(st, 0) != SQLITE_NULL) {
-            ok = false; // The conversion failed (out of memory): not an empty value
+        } else if (sqlite3_errcode(db) == SQLITE_NOMEM || sqlite3_column_type(st, 0) != SQLITE_NULL) {
+            // The conversion failed: a failed allocation can also leave the value reading as
+            // NULL, so the connection's error code decides, not the type
+            rc = SQLITE_NOMEM;
         }
-    }
-    sqlite3_finalize(st); // Leaves a failed step's error code on the connection
-    return ok;
-}
-
-// The tables every kiosk catalog since v2 has (later versions add to them by migration)
-bool HasCatalogTables(sqlite3* db) {
-    sqlite3_stmt* st = nullptr;
-    int count = -1;
-    if (sqlite3_prepare_v2(db,
-                           "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ("
-                           "'kiosk_config', 'media_pool', 'os_distributions', 'machines', 'catalog_items', "
-                           "'caddy_bindings', 'software_signatures', 'kiosk_meta');",
-                           -1, &st, nullptr) == SQLITE_OK &&
-        sqlite3_step(st) == SQLITE_ROW) {
-        count = sqlite3_column_int(st, 0);
+    } else if (step != SQLITE_DONE) {
+        rc = step;
     }
     sqlite3_finalize(st);
-    return count == 8;
+    return rc;
+}
+
+// Whether the file has every table its schema version has (v2 has the eight below; v3 adds
+// kiosk_publications): SQLITE_OK with out_complete set, or the SQLite error code of a failed
+// query (a lock or an I/O error says nothing about the file). Migrating a file already at its
+// version would not recreate a missing table.
+constexpr int kPublicationsVersion = 3; // The schema version that added kiosk_publications
+int CheckCatalogTables(sqlite3* db, int version, bool& out_complete) {
+    out_complete = false;
+    sqlite3_stmt* st = nullptr;
+    int rc = sqlite3_prepare_v2(db,
+                                "SELECT sum(name <> 'kiosk_publications'), sum(name = 'kiosk_publications') "
+                                "FROM sqlite_master WHERE type = 'table' AND name IN ("
+                                "'kiosk_config', 'media_pool', 'os_distributions', 'machines', 'catalog_items', "
+                                "'caddy_bindings', 'software_signatures', 'kiosk_meta', 'kiosk_publications');",
+                                -1, &st, nullptr);
+    if (rc == SQLITE_OK) {
+        const int step = sqlite3_step(st);
+        if (step == SQLITE_ROW) {
+            // sum() of no rows is NULL, which reads as 0
+            out_complete = sqlite3_column_int(st, 0) == 8 && (version < kPublicationsVersion || sqlite3_column_int(st, 1) == 1);
+        } else {
+            rc = step;
+        }
+    }
+    sqlite3_finalize(st);
+    return rc;
 }
 
 // Copies the database open on src, as its read transaction sees it (WAL frames included), into
@@ -527,9 +564,9 @@ BackupInfo InspectBackup(const std::string& bak, const std::string& snapshot_to)
     KioskDbFallback r = (sqlite3_exec(db, "BEGIN;", nullptr, nullptr, nullptr) == SQLITE_OK) ? KioskDbFallback::NONE : FailureFor(db);
     if (r == KioskDbFallback::NONE) r = QuickCheckConnection(db);
     bool decided = false;
+    int version = -1;
     if (r == KioskDbFallback::NONE) {
         sqlite3_stmt* st = nullptr;
-        int version = -1;
         if (sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &st, nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) {
             version = sqlite3_column_int(st, 0);
         } else {
@@ -546,15 +583,23 @@ BackupInfo InspectBackup(const std::string& bak, const std::string& snapshot_to)
     }
     if (r == KioskDbFallback::NONE && !decided) {
         std::string generation;
-        if (!ReadMetaValue(db, "generation", generation) || !ReadMetaValue(db, "catalog_id", info.catalog_id)) {
-            if (sqlite3_errcode(db) == SQLITE_ERROR) {
-                info.state = BackupState::NOT_CATALOG; // No kiosk_meta: some other database
-                decided = true;
-            } else {
-                r = FailureFor(db);
-            }
-        } else if (info.catalog_id.empty() || !HasCatalogTables(db)) {
-            // A kiosk_meta alone (or one with no identity) is not a library to restore
+        const int gen_rc = ReadMetaValue(db, "generation", generation);
+        int rc = gen_rc;
+        if (rc == SQLITE_OK) rc = ReadMetaValue(db, "catalog_id", info.catalog_id);
+        bool complete = false;
+        if (rc == SQLITE_OK && !info.catalog_id.empty()) rc = CheckCatalogTables(db, version, complete);
+        if (gen_rc == SQLITE_ERROR) {
+            // The first kiosk_meta query failed to prepare: no kiosk_meta, some other database.
+            // A later failure, with kiosk_meta proven there, is an error, not a verdict.
+            info.state = BackupState::NOT_CATALOG;
+            decided = true;
+        } else if (rc != SQLITE_OK) {
+            // Could not be checked now: UNREADABLE, nothing moves (SQLITE_CORRUPT/NOTADB make it
+            // DAMAGED, which is set aside like any damaged backup)
+            r = FailureForCode(rc);
+        } else if (info.catalog_id.empty() || !complete) {
+            // A kiosk_meta alone (or one with no identity), or a table of its version missing:
+            // not a library to restore
             info.state = BackupState::NOT_CATALOG;
             decided = true;
         } else {
@@ -595,7 +640,7 @@ std::string ReadCatalogIdOf(const std::string& path) {
     std::string id;
     if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
         sqlite3_busy_timeout(db, KioskDatabase::kBusyTimeoutMs);
-        if (!ReadMetaValue(db, "catalog_id", id)) id.clear();
+        if (ReadMetaValue(db, "catalog_id", id) != SQLITE_OK) id.clear();
     }
     sqlite3_close(db);
     bool well_formed = id.size() == 32;
@@ -753,7 +798,8 @@ KioskDbFallback KioskDatabase::StageBackupInternal(const std::string& path, cons
 }
 
 KioskDbFallback KioskDatabase::RestoreMissingInternal(const std::string& path, bool interrupted) {
-    MarkRecoveryStarted(path); // Before anything moves: a cut from here on is finished next start
+    // Before anything moves: a cut from here on is finished next start
+    if (!MarkRecoveryStarted(path)) return KioskDbFallback::CANNOT_OPEN;
     std::string staged, damaged_backup;
     // The lost file's identity is unknown: any usable backup at its path is its backup
     const KioskDbFallback staged_result = StageBackupInternal(path, std::string(), staged, damaged_backup);
@@ -804,7 +850,8 @@ KioskDbFallback KioskDatabase::RecoverDamagedInternal(const std::string& path, b
     }
     // Its identity, if it can still be read: a backup of another catalog must not replace it
     const std::string expected_id = older_than_backup ? known_id : ReadCatalogIdOf(path);
-    MarkRecoveryStarted(path);
+    // An older catalog's caller already recorded it (and keeps the catalog if it could not)
+    if (!MarkRecoveryStarted(path)) return KioskDbFallback::DAMAGED;
     std::string staged, damaged_backup;
     const KioskDbFallback staged_result = StageBackupInternal(path, expected_id, staged, damaged_backup);
     if (staged_result != KioskDbFallback::NONE) return staged_result;

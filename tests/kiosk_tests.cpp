@@ -105,6 +105,17 @@ public:
 
 int KioskTestRemove(const std::string& path) { return KioskHost::RemoveFile(path) ? 0 : -1; }
 
+// A path no other test process uses: the session runtime directory is shared on Windows
+// (%TEMP%), and its file names carry no process id there
+std::string KioskTestPerProcessPath(const char* stem) {
+#if defined(_WIN32)
+    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+    return KioskHost::GetSessionDispatchImagePath() + "." + stem + "_" + std::to_string(pid);
+}
+
 #if defined(_WIN32)
 int KioskTestMkdir(const std::string& path) { return _wmkdir(KioskHost::ToWide(path).c_str()); }
 int KioskTestRmdir(const std::string& path) { return _wrmdir(KioskHost::ToWide(path).c_str()); }
@@ -508,6 +519,9 @@ TEST(KioskCatalogRecoveryTest, UnconfirmedRestoreStillKeepsTheBackup) {
     // fault hits exactly that sync: the rename happened, its durability is unconfirmed
     const char* suffixes[] = {"", "-wal", "-shm"};
     for (const char* s : suffixes) KioskTestRemove((f.path + s).c_str());
+    // The recovery marker is already there (an earlier start was cut short), so its own write,
+    // which a failed sync would stop, does not take the fault first
+    ASSERT_TRUE(KioskHost::WriteStringToFile(f.path + ".recovering", "recovering\n"));
     KioskSetDirectorySyncFaultInjection(true);
     KioskDatabase& db = KioskDatabase::GetInstance();
     const bool opened = db.Open(f.path);
@@ -877,6 +891,124 @@ TEST(KioskCatalogRecoveryTest, InterruptedRecoveryIsStillAnnounced) {
     db.Close();
     ASSERT_TRUE(db.Open(f.path)); // And only once
     EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::NONE);
+}
+
+// Makes the recovery marker unwritable: a non-empty directory where its temporary file goes
+struct KioskTestBlockedRecoveryMarker {
+    std::string dir, inner;
+    explicit KioskTestBlockedRecoveryMarker(const std::string& catalog)
+        : dir(catalog + ".recovering.kiosk-tmp"), inner(dir + "/keep") {
+#if defined(_WIN32)
+        KioskTestMkdir(dir);
+#else
+        mkdir(dir.c_str(), 0700);
+#endif
+        KioskHost::WriteStringToFile(inner, "x");
+    }
+    ~KioskTestBlockedRecoveryMarker() {
+        KioskTestRemove(inner);
+#if defined(_WIN32)
+        KioskTestRmdir(dir);
+#else
+        rmdir(dir.c_str());
+#endif
+    }
+};
+
+// Without the marker, a cut after the backup moves could not be announced: nothing moves
+TEST(KioskCatalogRecoveryTest, RecoveryThatCannotBeRecordedMovesNothing) {
+    KioskTestDbFile f("recovering_blocked");
+    KioskTestCatalogWithBackup(f.path);
+    ASSERT_TRUE(KioskTestDamagePage2(f.path));
+    const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    KioskTestBlockedRecoveryMarker blocked(f.path);
+    ASSERT_TRUE(KioskTestFileExists(blocked.inner));
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path)); // Damaged: falls back to memory
+    EXPECT_TRUE(db.IsFallbackInMemory());
+    EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::NONE);
+    db.Close();
+    EXPECT_TRUE(KioskTestFileExists(f.path));
+    EXPECT_NE(KioskTestQuickCheck(f.path), "ok") << "the damaged catalog was replaced without a recovery marker";
+    EXPECT_EQ(KioskTestQuickCheck(bak), "ok");
+
+    KioskTestRemove(f.path); // Missing, beside its backup: no restore either
+    for (const char* s : {"-wal", "-shm"}) KioskTestRemove(f.path + s);
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_TRUE(db.IsFallbackInMemory());
+    db.Close();
+    EXPECT_FALSE(KioskTestFileExists(f.path)) << "restored without a recovery marker";
+    EXPECT_EQ(KioskTestQuickCheck(bak), "ok");
+}
+
+// A marker whose directory sync fails is not durable: the recovery waits for the next start,
+// which finds the marker and finishes it
+TEST(KioskCatalogRecoveryTest, UnsyncedRecoveryMarkerWaitsForTheNextStart) {
+    KioskTestDbFile f("recovering_unsynced");
+    KioskTestCatalogWithBackup(f.path);
+    for (const char* s : {"", "-wal", "-shm"}) KioskTestRemove(f.path + s);
+    KioskSetDirectorySyncFaultInjection(true); // Taken by the marker's write
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    const bool opened = db.Open(f.path);
+    KioskSetDirectorySyncFaultInjection(false);
+    ASSERT_TRUE(opened);
+    EXPECT_TRUE(db.IsFallbackInMemory());
+    db.Close();
+    EXPECT_FALSE(KioskTestFileExists(f.path)) << "restored without a durable marker";
+    EXPECT_TRUE(KioskTestFileExists(f.path + ".recovering"));
+
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+    EXPECT_EQ(left.note.kind, KioskDbRecovery::RESTORED_BACKUP);
+    MachineRecord loaded;
+    EXPECT_TRUE(db.GetMachine("mach-in-backup", loaded));
+    EXPECT_FALSE(KioskTestFileExists(f.path + ".recovering"));
+}
+
+// The same for a catalog older than its backup: it opens as it is and its backup is kept
+TEST(KioskCatalogRecoveryTest, OlderCatalogKeepsItsBackupWhenRecoveryCannotBeRecorded) {
+    KioskTestDbFile f("recovering_blocked_older");
+    KioskTestDbFile snapshot("recovering_blocked_older_snap");
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestAddMachine(db, "mach-old");
+    db.Close();
+    ASSERT_TRUE(KioskTestCopyFile(f.path, snapshot.path));
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestAddMachine(db, "mach-new");
+    db.Close();
+    ASSERT_TRUE(db.Open(f.path)); // The backup holds mach-new
+    db.Close();
+    for (const char* s : {"-wal", "-shm"}) KioskTestRemove(f.path + s);
+    ASSERT_TRUE(KioskTestCopyFile(snapshot.path, f.path));
+    KioskTestBlockedRecoveryMarker blocked(f.path);
+
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::NONE);
+    db.Close();
+    ASSERT_TRUE(db.Open(KioskDatabase::BackupPathFor(f.path)));
+    MachineRecord loaded;
+    EXPECT_TRUE(db.GetMachine("mach-new", loaded)) << "the older catalog overwrote the backup";
+    db.Close();
+    KioskTestRemove(KioskDatabase::BackupPathFor(f.path) + ".bak");
+}
+
+// A v3 backup must have every v3 table: one without kiosk_publications is not restored (the
+// migration of a current file would not recreate it)
+TEST(KioskCatalogRecoveryTest, BackupMissingATableOfItsVersionIsNotRestored) {
+    KioskTestDbFile f("bak_no_publications");
+    KioskTestCatalogWithBackup(f.path);
+    const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    ASSERT_TRUE(KioskTestRawExec(bak, "DROP TABLE kiosk_publications;"));
+    KioskTestRemove(f.path);
+    for (const char* s : {"-wal", "-shm"}) KioskTestRemove(f.path + s);
+
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path));
+    KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+    EXPECT_EQ(left.note.kind, KioskDbRecovery::RESET) << "a backup without kiosk_publications was restored";
+    EXPECT_FALSE(left.note.damaged_backup.empty()) << "set aside, kept";
 }
 
 // A damaged catalog whose identity can still be read does not take another catalog's backup
@@ -1755,8 +1887,8 @@ TEST(KioskHostTest, ApplianceDataNoticeComesFromTheStatusFile) {
 // After e2fsck -fy repaired the data partition (files may be in lost+found), the kiosk says so
 // once per boot, not after every game (the kiosk process restarts after each one)
 TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
-    const std::string repaired = KioskHost::GetSessionDispatchImagePath() + ".data_repaired";
-    const std::string marker = KioskHost::GetSessionDispatchImagePath() + ".data_repair_announced";
+    const std::string repaired = KioskTestPerProcessPath("data_repaired");
+    const std::string marker = KioskTestPerProcessPath("data_repair_announced"); // Same in every session below
     KioskTestRemove(repaired.c_str());
     KioskTestEnv path_env("DOSBOX_KIOSK_DATA_REPAIRED", repaired.c_str());
     KioskTestEnv marker_env("DOSBOX_KIOSK_DATA_REPAIR_MARKER", marker.c_str()); // This process's own
