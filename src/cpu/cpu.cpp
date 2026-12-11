@@ -3441,6 +3441,27 @@ bool CPU_PopSeg(SegNames seg,bool use32) {
 
 extern bool enable_fpu;
 
+/* The processor signature (family, model, stepping): CPUID leaf 1's EAX, and EDX after a reset, which is
+ * how programs identify a 386 or a 486 without CPUID (the reset vector trick of MODEL486.ASM). The 386
+ * gives 0308h (386DX, D0/D1 stepping), the 486 without CPUID the values of the one with it. Below the
+ * 386 there is none (0). */
+uint32_t CPU_Signature(void) {
+	switch (CPU_ArchitectureType) {
+		case CPU_ARCHTYPE_386:		return 0x308;
+		case CPU_ARCHTYPE_486OLD:
+		case CPU_ARCHTYPE_486NEW:
+		case CPU_ARCHTYPE_MIXED:	return enable_fpu?0x402:0x422; /* intel 486dx or 486sx */
+		case CPU_ARCHTYPE_PENTIUM:	return report_fdiv_bug?0x513:0x517; /* intel pentium */
+		case CPU_ARCHTYPE_PMMXSLOW:	return 0x543; /* intel pentium mmx (PMMX) */
+		case CPU_ARCHTYPE_PPROSLOW:	return 0x612; /* intel pentium pro */
+		case CPU_ARCHTYPE_PENTIUMII:	return enable_syscall?0x633:0x631; /* intel pentium II */
+		case CPU_ARCHTYPE_PENTIUM4:	return 0xF24; /* intel pentium 4 (Northwood): family 15, model 2, stepping 4 */
+		case CPU_ARCHTYPE_PENTIUMIII:
+		case CPU_ARCHTYPE_EXPERIMENTAL:	return 0x643; /* intel pentium III */
+		default:			return 0;
+	}
+}
+
 bool CPU_CPUID(void) {
 	/* NTS: This function must return false ONLY if CPUID is not supported.
 	 *      Otherwise, it must always return true even if it doesn't recognize
@@ -3467,13 +3488,13 @@ bool CPU_CPUID(void) {
 		case 1:	/* get processor type/family/model/stepping and feature flags */
 			if ((CPU_ArchitectureType == CPU_ARCHTYPE_486NEW) ||
 					(CPU_ArchitectureType == CPU_ARCHTYPE_MIXED)) {
-				reg_eax=enable_fpu?0x402:0x422; /* intel 486dx or 486sx */
+				reg_eax=CPU_Signature();
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=enable_fpu?1:0;	/* FPU */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 			} else if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM) {
-				reg_eax=report_fdiv_bug?0x513:0x517;	/* intel pentium */
+				reg_eax=CPU_Signature();
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00000010|(enable_fpu?1:0);	/* FPU+TimeStamp/RDTSC */
@@ -3482,7 +3503,7 @@ bool CPU_CPUID(void) {
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
 				if (enable_cmpxchg8b) reg_edx |= 0x100; /* CMPXCHG8B */
 			} else if (CPU_ArchitectureType == CPU_ARCHTYPE_PMMXSLOW) {
-				reg_eax=0x543;		/* intel pentium mmx (PMMX) */
+				reg_eax=CPU_Signature();
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00800010|(enable_fpu?1:0);	/* FPU+TimeStamp/RDTSC+MMX+ModelSpecific/MSR */
@@ -3491,7 +3512,7 @@ bool CPU_CPUID(void) {
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
 				if (enable_cmpxchg8b) reg_edx |= 0x100; /* CMPXCHG8B */
 			} else if (CPU_ArchitectureType == CPU_ARCHTYPE_PPROSLOW) {
-				reg_eax=0x612;		/* intel pentium pro */
+				reg_eax=CPU_Signature();
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00008011;	/* FPU+TimeStamp/RDTSC */
@@ -3515,7 +3536,7 @@ bool CPU_CPUID(void) {
 				 *
 				 * This website [https://www.geoffchappell.com/studies/windows/km/cpu/sep.htm?tx=256] notes how the Windows NT kernel
 				 * follows this rule, and the Linux kernel does too */
-				reg_eax=enable_syscall?0x633:0x631; /* intel pentium II */
+				reg_eax=CPU_Signature();
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00808011;	/* FPU+TimeStamp/RDTSC */
@@ -3525,7 +3546,7 @@ bool CPU_CPUID(void) {
 				if (enable_cmpxchg8b) reg_edx |= 0x100; /* CMPXCHG8B */
 				reg_edx |= 0x800; /* SEP Fast System Call aka SYSENTER/SYSEXIT [SEE NOTES AT TOP OF THIS IF STATEMENT] */
 			} else if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) {
-				reg_eax=0xF24; /* intel pentium 4 (Northwood): family 15, model 2, stepping 4 */
+				reg_eax=CPU_Signature();
 				reg_ebx=0x0809;			/* brand id 9, CLFLUSH line size 64 */
 				reg_ecx=0;			/* No SSE3 */
 				reg_edx=0x07888011;	/* FPU+TimeStamp/RDTSC+SSE+SSE2+FXSAVE/FXRESTOR+CLFLUSH */
@@ -3535,7 +3556,7 @@ bool CPU_CPUID(void) {
 				if (enable_cmpxchg8b) reg_edx |= 0x100; /* CMPXCHG8B */
 				reg_edx |= 0x800; /* SEP Fast System Call aka SYSENTER/SYSEXIT */
 			} else if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMIII || CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
-				reg_eax=0x643; /* intel pentium III */
+				reg_eax=CPU_Signature();
 				reg_ebx=0x0002;			/* brand */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x03808011;	/* FPU+TimeStamp/RDTSC+SSE+FXSAVE/FXRESTOR */

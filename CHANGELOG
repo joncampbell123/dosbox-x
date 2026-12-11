@@ -1,4 +1,11 @@
 Next version:
+  - [AI] CPU reset: EDX holds the CPU signature (family, model, stepping)
+    when a program continues at the 40:67 vector after a reset (CMOS
+    shutdown 05h/0Ah, PC-98 reset and continue), as on real 386 and later
+    CPUs: 0308h for cputype=386, 0402h (0422h without FPU) for 486old and
+    486, the CPUID signature for later CPUs. It was ABCDh, so 486 model
+    detection without CPUID got nothing. CPUID leaf 1 takes its value from
+    the same place. [issue #6951]
   - [AI] Dynamic core: a CPU reset by the keyboard controller, port 92h or
     PC-98 port F0h no longer aborts DOSBox-X ("terminate called after
     throwing an instance of 'int'"). The reset is queued and done after

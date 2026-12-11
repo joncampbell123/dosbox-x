@@ -1525,6 +1525,17 @@ uint16_t CPU_Pop16(void);
 
 static bool cmos_reset_type_9_sarcastic_win31_comments=true;
 
+uint32_t CPU_Signature(void);
+
+/* EDX after a CPU reset: from the 386 on the CPU puts its signature (family, model, stepping) there,
+ * and BIOSes that return through the 40:67 vector (AMI, MR) leave it, which is how programs identify a
+ * 386 or 486 without CPUID (https://github.com/joncampbell123/dosbox-x/issues/6951). Earlier CPUs
+ * have none; DX is whatever the BIOS left (ABCDh here, as before). */
+static uint32_t CPU_ResetEDX(void) {
+    const uint32_t sig = CPU_Signature();
+    return sig ? sig : 0xABCDu;
+}
+
 void On_Software_286_int15_block_move_return(unsigned char code) {
     uint16_t vec_seg,vec_off;
 
@@ -1584,7 +1595,7 @@ void On_Software_286_reset_vector(unsigned char code) {
 
     /* TODO: If cputype=386 or cputype=486, and A20 gate disabled, treat it as an intentional trick
      * to trigger a reset + invalid opcode exception through which the program can then read the
-     * CPU stepping ID register */
+     * CPU stepping ID register. (EDX already holds the signature, see CPU_ResetEDX().) */
 
     LOG_MSG("CMOS Shutdown byte 0x%02x says to jump to reset vector %04x:%04x",code,vec_seg,vec_off);
 
@@ -1592,7 +1603,7 @@ void On_Software_286_reset_vector(unsigned char code) {
     reg_eax = 0x2010000;
     reg_ebx = 0x2111;
     reg_ecx = 0;
-    reg_edx = 0xABCD;
+    reg_edx = CPU_ResetEDX();
     reg_esi = 0;
     reg_edi = 0;
     reg_ebp = 0;
@@ -1659,7 +1670,7 @@ void On_Software_CPU_Reset() {
             reg_eax = 0x2010000;
             reg_ebx = 0x2111;
             reg_ecx = 0;
-            reg_edx = 0xABCD;
+            reg_edx = CPU_ResetEDX();
             reg_esi = 0;
             reg_edi = 0;
             reg_ebp = 0;
