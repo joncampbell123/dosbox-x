@@ -376,13 +376,47 @@ in `src/hardware/emu10k1.cpp`.
   - HLIEL does not keep a bit written: the half loop registers (66h-69h) read 0 and there is no half
     loop interrupt.
 
-## Open questions
+## Open issues
 
-- The cache (see stage 8): the lead is the CIS last written and stays fixed; the hardware keeps
-  refilling the cache (CIS and CCR_READADDRESS change), the cache data registers (CD0-CDF) are
-  not emulated, and whether stop on loop end stops the voice when the fetch or the playback
-  reaches the loop end is a guess (here the playback, so the cached samples play).
-- Internal tank size and compression; ALIGN/CLEAR; the one LIMIT flags case.
-- The output gain (see stage 2).
-- Envelope shapes: the attack curve (measured: exponential start, then linear), the hold time units,
-  decay in dB vs linear for the modulation envelope; the noise generator.
+Emulation:
+- Game port (stage 7, PCI function 1, 1102h:7002h): the PCI bus emulation does not decode function
+  numbers, so the card is a single-function device.
+- The cache: the lead is the CIS last written and stays fixed; the hardware keeps refilling the
+  cache (CIS and CCR_READADDRESS change), and the cache data registers (CD0-CDF) are not emulated.
+  Without a CCR write the card keeps the previous voice's samples; here nothing is kept.
+- SBECORE's single cycle 14h blocks end about 48 samples early under emulation (SBSC above). The
+  real card stutters the same way by ear, but the size is not measured: run SBSC on the card
+  (case A's IRQ interval, 44.0 ms if it drops the same samples, about 46.1 ms if not).
+- Render model: the card renders only in the mixer callback (1 ms blocks), so register reads see
+  positions up to 1 ms old and loop interrupts come at those callbacks. Running the card up to the
+  current time on register access made Hexen's DMX late refills worse and is left out; Hexen at
+  cycles=150000 still has a few waveform jumps (late refills in the guest, none at 400000).
+- FX8010: internal tank size (8K samples assumed) and compression; ALIGN and CLEAR; the one LIMIT
+  case (A 4, X 111h, Y 5) without normalized on the card.
+- Envelope: the attack's exponential start (linear here), the modulation envelope's decay in dB or
+  linear, the noise generator.
+- The output gain: with Creative's microcode the front output is 1.6 times the FX bus at the
+  default wave volume; the real card's analog level is not compared.
+- Wavetable: the violin is darker than FluidSynth's (the driver seems to leave out the preset's
+  filter offset); not compared on the card.
+- Fixed PCI slot 12 (in the first free slot it took the S3's place). [audiopci] registers with
+  -1,-1 and may have the same problem.
+- DOSBox-X has one io_snoop_handler: with the AudioPCI's legacy capture also on, the card that set
+  it last has it.
+
+Not tested:
+- DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's
+  legacy capture; Windows only set INTE bits 31-30 so far).
+- Mic and FX capture buffers.
+- SBEINIT's INT 67h AX=DEE1h interface into SBECORE (known from the disassembly only).
+
+Not the emulation's (Creative's SBECORE or the guest, same on the real machine):
+- High speed DMA reports busy and ignores D0h; only a DSP reset stops it (TEST.EXE: /stopres, or
+  INT 2Fh DEE1h detection).
+- Auto-init DMA with single cycle 14h blocks that do not divide the buffer stalls for a whole
+  buffer at the tail (TEST.EXE: use single cycle DMA).
+- SBECORE's -6 dB on the SB stream voice; DMX late refills at low cycle counts; the Windows 98
+  boot logo's timer hook holding the card's IRQ off (Logo=0).
+
+Side issue found while testing, in DOSBox-X's own SB16: SBSC cases A-C (single cycle 14h from the
+IRQ) have a 3-5 ms gap about every 330 ms at cycles=400000; not investigated.
