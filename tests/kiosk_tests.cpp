@@ -61,6 +61,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <dirent.h>
 #endif
 #include "dosbox.h"
 #include "SDL.h"
@@ -114,6 +115,36 @@ std::string KioskTestPerProcessPath(const char* stem) {
     const unsigned long pid = static_cast<unsigned long>(getpid());
 #endif
     return KioskHost::GetSessionDispatchImagePath() + "." + stem + "_" + std::to_string(pid);
+}
+
+// Removes every file whose path starts with prefix (names the code under test chose, such as
+// timestamped archives)
+void KioskTestRemoveWithPrefix(const std::string& prefix) {
+    const size_t slash = prefix.find_last_of("/\\");
+    const std::string dir = slash == std::string::npos ? std::string(".") : prefix.substr(0, slash);
+    const std::string stem = slash == std::string::npos ? prefix : prefix.substr(slash + 1);
+#if defined(_WIN32)
+    (void)stem;
+    std::vector<std::wstring> names;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(KioskHost::ToWide(prefix + "*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            names.push_back(fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    for (const std::wstring& n : names) _wremove((KioskHost::ToWide(dir) + L"\\" + n).c_str());
+#else
+    std::vector<std::string> names;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (struct dirent* e = readdir(d)) {
+            if (std::string(e->d_name).compare(0, stem.size(), stem) == 0) names.push_back(e->d_name);
+        }
+        closedir(d);
+    }
+    for (const std::string& n : names) KioskTestRemove(dir + "/" + n);
+#endif
 }
 
 #if defined(_WIN32)
@@ -186,7 +217,7 @@ struct KioskTestDbFile {
     }
     void Remove() const {
         // ".bak": every clean open of a file catalog refreshes its backup (part 23)
-        const char* suffixes[] = {"", "-wal", "-shm", "-journal", ".bak", ".bak-wal", ".bak-shm", ".recovering"};
+        const char* suffixes[] = {"", "-wal", "-shm", "-journal", ".bak", ".bak-wal", ".bak-shm", ".bak.setting-aside", ".bak.setting-aside.kiosk-tmp", ".recovering"};
         for (const char* s : suffixes) KioskTestRemove((path + s).c_str());
     }
 };
@@ -511,8 +542,9 @@ TEST(KioskCatalogRecoveryTest, MissingCatalogIsRestoredFromItsBackupNotRecreated
 }
 
 // The restore itself is not acknowledged (its directory sync fails): the restored file is used,
-// and the good backup is never replaced by an empty catalog
-TEST(KioskCatalogRecoveryTest, UnconfirmedRestoreStillKeepsTheBackup) {
+// and a good backup remains, never one of an empty catalog. (The backup is refreshed from the
+// restored copy, which is what the assertions on it check.)
+TEST(KioskCatalogRecoveryTest, UnconfirmedRestoreStillLeavesAGoodBackup) {
     KioskTestDbFile f("bak_dirsync");
     KioskTestCatalogWithBackup(f.path);
     // The missing-catalog path syncs the directory only after placing the copy, so the injected
@@ -531,7 +563,7 @@ TEST(KioskCatalogRecoveryTest, UnconfirmedRestoreStillKeepsTheBackup) {
     EXPECT_TRUE(db.GetMachine("mach-in-backup", loaded));
     db.Close();
     ASSERT_TRUE(db.Open(KioskDatabase::BackupPathFor(f.path)));
-    EXPECT_TRUE(db.GetMachine("mach-in-backup", loaded)) << "the backup was replaced";
+    EXPECT_TRUE(db.GetMachine("mach-in-backup", loaded)) << "the backup was replaced by an empty catalog";
     db.Close();
     KioskTestRemove((KioskDatabase::BackupPathFor(f.path) + ".bak").c_str());
 }
@@ -987,21 +1019,178 @@ TEST(KioskCatalogRecoveryTest, ExistingRecoveryMarkerIsSyncedBeforeItIsTrusted) 
 
 // A malformed generation is unreadable, not 0: the catalog is not taken as older than its backup
 TEST(KioskCatalogRecoveryTest, MalformedGenerationDoesNotReplaceTheCatalog) {
-    KioskTestDbFile f("bad_generation");
-    KioskTestCatalogWithBackup(f.path); // Catalog and backup at the same generation (>= 1)
-    ASSERT_TRUE(KioskTestRawExec(f.path, "UPDATE kiosk_meta SET value = 'bad' WHERE key = 'generation';"));
+    // 'bad', and '0' followed by a NUL and 'bad' (a C string would read it as 0)
+    for (const char* value : {"'bad'", "CAST(X'3000626164' AS TEXT)"}) {
+        SCOPED_TRACE(value);
+        KioskTestDbFile f("bad_generation");
+        KioskTestCatalogWithBackup(f.path); // Catalog and backup at the same generation (>= 1)
+        const std::string sql = std::string("UPDATE kiosk_meta SET value = ") + value + " WHERE key = 'generation';";
+        ASSERT_TRUE(KioskTestRawExec(f.path, sql.c_str()));
+
+        KioskDatabase& db = KioskDatabase::GetInstance();
+        ASSERT_TRUE(db.Open(f.path));
+        KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+        EXPECT_EQ(left.note.kind, KioskDbRecovery::NONE) << "replaced by its backup";
+        MachineRecord loaded;
+        EXPECT_TRUE(db.GetMachine("mach-after-backup", loaded));
+        db.Close();
+        ASSERT_TRUE(db.Open(KioskDatabase::BackupPathFor(f.path)));
+        EXPECT_FALSE(db.GetMachine("mach-after-backup", loaded)) << "the backup was refreshed from it";
+        db.Close();
+        KioskTestRemove(KioskDatabase::BackupPathFor(f.path) + ".bak");
+    }
+}
+
+// A malformed backup generation means a damaged backup (every backup is written with a valid
+// one): never restored over the catalog, and never overwritten either. It is set aside with its
+// rows, and a fresh backup takes its place, so backups do not stop.
+TEST(KioskCatalogRecoveryTest, BackupWithAMalformedGenerationIsKept) {
+    for (const char* value : {"'2bad'", "CAST(X'3200626164' AS TEXT)"}) {
+        SCOPED_TRACE(value);
+        KioskTestDbFile f("bad_bak_generation");
+        KioskTestCatalogWithBackup(f.path);
+        const std::string bak = KioskDatabase::BackupPathFor(f.path);
+        const std::string sql = std::string("UPDATE kiosk_meta SET value = ") + value +
+                                " WHERE key = 'generation'; INSERT INTO kiosk_meta (key, value) VALUES ('probe', 'only-in-backup');";
+        ASSERT_TRUE(KioskTestRawExec(bak, sql.c_str()));
+
+        KioskDatabase& db = KioskDatabase::GetInstance();
+        ASSERT_TRUE(db.Open(f.path));
+        KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
+        EXPECT_EQ(left.note.kind, KioskDbRecovery::NONE) << "replaced by a backup of unknown age";
+        MachineRecord loaded;
+        EXPECT_TRUE(db.GetMachine("mach-after-backup", loaded));
+        db.Close();
+        EXPECT_EQ(KioskTestQuickCheck(bak), "ok") << "backups stopped";
+        ASSERT_FALSE(left.note.damaged_backup.empty()) << "not set aside";
+        sqlite3* raw = nullptr;
+        sqlite3_stmt* st = nullptr;
+        int probes = 0;
+        ASSERT_EQ(sqlite3_open_v2(left.note.damaged_backup.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+        if (sqlite3_prepare_v2(raw, "SELECT count(*) FROM kiosk_meta WHERE key = 'probe';", -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        probes = sqlite3_column_int(st, 0);
+        }
+        sqlite3_finalize(st);
+        sqlite3_close(raw);
+        EXPECT_EQ(probes, 1) << "the set-aside backup lost its rows";
+    }
+}
+
+// A refresh never writes a generation the next open could not read back
+TEST(KioskCatalogRecoveryTest, GenerationStopsAtItsLargestReadableValue) {
+    KioskTestDbFile f("max_generation");
+    KioskTestCatalogWithBackup(f.path);
+    const char* sql = "UPDATE kiosk_meta SET value = '999999999999999999' WHERE key = 'generation';";
+    ASSERT_TRUE(KioskTestRawExec(f.path, sql));
+    ASSERT_TRUE(KioskTestRawExec(KioskDatabase::BackupPathFor(f.path), sql));
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    for (int start = 0; start < 2; ++start) {
+        ASSERT_TRUE(db.Open(f.path));
+        EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::NONE);
+        db.Close();
+    }
+    sqlite3* raw = nullptr;
+    sqlite3_stmt* st = nullptr;
+    std::string value;
+    ASSERT_EQ(sqlite3_open_v2(f.path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    if (sqlite3_prepare_v2(raw, "SELECT value FROM kiosk_meta WHERE key = 'generation';", -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        value = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(raw);
+    EXPECT_EQ(value, "999999999999999999") << "a refresh wrote a generation past the readable range";
+}
+
+// A record left over from a set-aside that did finish (its archive's main file is there, so
+// only forgetting the record failed) is dropped: it never moves a good backup onto that archive
+TEST(KioskCatalogRecoveryTest, StaleSetAsideRecordIsDropped) {
+    KioskTestDbFile f("bak_stale_record");
+    KioskTestCatalogWithBackup(f.path);
+    const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    const std::string archive = bak + ".damaged-stale";
+    ASSERT_TRUE(KioskHost::WriteStringToFile(archive, "an earlier archive"));
+    ASSERT_TRUE(KioskHost::WriteStringToFile(bak + ".setting-aside", archive + "\n"));
 
     KioskDatabase& db = KioskDatabase::GetInstance();
     ASSERT_TRUE(db.Open(f.path));
+    EXPECT_EQ(db.GetRecoveryNote().kind, KioskDbRecovery::NONE);
+    EXPECT_TRUE(db.GetRecoveryNote().damaged_backup.empty()) << "the good backup was set aside";
+    db.Close();
+    EXPECT_FALSE(KioskTestFileExists(bak + ".setting-aside"));
+    std::string kept;
+    ASSERT_TRUE(KioskHost::ReadFileToString(archive, kept, 4096));
+    EXPECT_EQ(kept, "an earlier archive") << "the earlier archive was replaced";
+    EXPECT_EQ(KioskTestQuickCheck(bak), "ok");
+    KioskTestRemove(archive);
+}
+
+// A set-aside that can neither finish nor undo its moves keeps the backup and its WAL under one
+// archive name: the backup is not read as one meanwhile, and the next start finishes the move
+TEST(KioskCatalogRecoveryTest, InterruptedSetAsideFinishesUnderTheSameName) {
+    KioskTestDbFile f("bak_split_retry");
+    KioskTestDbFile other("bak_split_retry_other");
+    KioskTestCatalogWithBackup(other.path);
+    KioskDatabase& db = KioskDatabase::GetInstance();
+    ASSERT_TRUE(db.Open(f.path)); // Its own identity: the copied backup is foreign
+    db.Close();
+    const std::string bak = KioskDatabase::BackupPathFor(f.path);
+    ASSERT_TRUE(KioskTestCopyFile(KioskDatabase::BackupPathFor(other.path), bak));
+    sqlite3* raw = nullptr;
+    ASSERT_EQ(sqlite3_open(bak.c_str(), &raw), SQLITE_OK);
+    sqlite3_db_config(raw, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, static_cast<int*>(nullptr));
+    ASSERT_EQ(sqlite3_exec(raw, "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;"
+                                "INSERT INTO kiosk_meta (key, value) VALUES ('probe', 'in-wal');",
+                           nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close(raw);
+    ASSERT_TRUE(KioskTestFileExists(bak + "-wal"));
+    struct FaultGuard {
+        ~FaultGuard() { KioskDbSetBackupRenameFaultForTest(nullptr); }
+    } guard;
+    // The main file cannot move, and neither can the WAL come back
+    KioskDbSetBackupRenameFaultForTest([bak](const std::string& from) {
+        return from == bak || (from != bak + "-wal" && from.size() > 4 && from.compare(from.size() - 4, 4, "-wal") == 0);
+    });
+
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_TRUE(db.GetRecoveryNote().damaged_backup.empty());
+    db.Close();
+    std::string aside;
+    ASSERT_TRUE(KioskHost::ReadFileToString(bak + ".setting-aside", aside, 4096)) << "the archive name was not kept";
+    while (!aside.empty() && (aside.back() == '\n' || aside.back() == '\r')) aside.pop_back();
+    EXPECT_TRUE(KioskTestFileExists(bak));
+    EXPECT_TRUE(KioskTestFileExists(aside + "-wal"));
+    EXPECT_FALSE(KioskTestFileExists(bak + "-wal"));
+
+    // A second attempt whose main move fails again (its own moves undone) keeps the record: the
+    // WAL is still under the archive name
+    KioskDbSetBackupRenameFaultForTest([bak](const std::string& from) { return from == bak; });
+    ASSERT_TRUE(db.Open(f.path));
+    EXPECT_TRUE(db.GetRecoveryNote().damaged_backup.empty());
+    db.Close();
+    EXPECT_TRUE(KioskTestFileExists(bak + ".setting-aside")) << "the record was dropped with the WAL still aside";
+    EXPECT_TRUE(KioskTestFileExists(aside + "-wal"));
+
+    KioskDbSetBackupRenameFaultForTest(nullptr);
+    ASSERT_TRUE(db.Open(f.path)); // Finishes the move, to the same name
     KioskTestRecoveryLeftovers left{db.GetRecoveryNote()};
-    EXPECT_EQ(left.note.kind, KioskDbRecovery::NONE) << "replaced by its backup";
-    MachineRecord loaded;
-    EXPECT_TRUE(db.GetMachine("mach-after-backup", loaded));
     db.Close();
-    ASSERT_TRUE(db.Open(KioskDatabase::BackupPathFor(f.path)));
-    EXPECT_FALSE(db.GetMachine("mach-after-backup", loaded)) << "the backup was refreshed from it";
-    db.Close();
-    KioskTestRemove(KioskDatabase::BackupPathFor(f.path) + ".bak");
+    EXPECT_EQ(left.note.damaged_backup, aside);
+    EXPECT_TRUE(KioskTestFileExists(aside));
+    EXPECT_TRUE(KioskTestFileExists(aside + "-wal"));
+    EXPECT_FALSE(KioskTestFileExists(bak + ".setting-aside"));
+    std::string probe;
+    sqlite3_stmt* st = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(aside.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    if (sqlite3_prepare_v2(raw, "SELECT value FROM kiosk_meta WHERE key = 'probe';", -1, &st, nullptr) == SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW) {
+        probe = reinterpret_cast<const char*>(sqlite3_column_text(st, 0));
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(raw);
+    EXPECT_EQ(probe, "in-wal") << "the archived backup lost its WAL";
+    KioskTestRemoveWithPrefix(bak + ".damaged-");
 }
 
 // A backup refresh that cannot fold the old backup's WAL into it (another reader holds it)
@@ -1067,6 +1256,7 @@ TEST(KioskCatalogRecoveryTest, RefreshFoldsOrSetsAsideTheOldBackupsSidecars) {
     db.Close();
     EXPECT_EQ(KioskTestQuickCheck(bak), "ok") << "no new backup was written";
     EXPECT_FALSE(KioskTestFileExists(bak + "-wal")) << "the orphan WAL was left beside the new backup";
+    KioskTestRemoveWithPrefix(bak + ".damaged-"); // The orphan, kept aside under a timestamped name
 }
 
 #if defined(_WIN32)
@@ -2079,6 +2269,11 @@ TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
     ASSERT_TRUE(ImGui::FindWindowByName("##KioskToast") == nullptr);
     ui.NewFrame();
     ui.RenderCountdownBanner(10.0f);
+    {
+        ImGuiWindow* toast = ImGui::FindWindowByName("##KioskToast");
+        ASSERT_TRUE(toast != nullptr);
+        EXPECT_TRUE(toast->Hidden) << "ImGui showed a new window on its measuring frame";
+    }
     ui.RenderFrame();
     EXPECT_EQ(repair_text, ui.GetActiveToastMessage());
     EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "claimed on a frame that hid it";
@@ -2094,6 +2289,10 @@ TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
         EXPECT_TRUE(KioskHost::IsApplianceDataRepairPending()) << "claimed before frame " << frame;
         ui.NewFrame();
         ui.RenderCountdownBanner(10.0f);
+        ImGuiWindow* toast = ImGui::FindWindowByName("##KioskToast");
+        ASSERT_TRUE(toast != nullptr);
+        EXPECT_TRUE(toast->Active);
+        EXPECT_EQ(frame == 0, toast->Hidden) << "frame " << frame; // Measured, then shown
         ui.RenderFrame();
     }
     EXPECT_EQ(repair_text, ui.GetActiveToastMessage());
@@ -2105,6 +2304,10 @@ TEST(KioskHostTest, DataPartitionRepairIsAnnouncedOncePerBoot) {
     EXPECT_TRUE(ui.QueueToast("claimed elsewhere", 3.0f, []() { return false; }));
     ui.NewFrame();
     ui.RenderCountdownBanner(10.0f);
+    {
+        ImGuiWindow* toast = ImGui::FindWindowByName("##KioskToast");
+        EXPECT_TRUE(toast == nullptr || !toast->Active) << "a toast whose claim failed was drawn";
+    }
     ui.RenderFrame();
     EXPECT_EQ("", ui.GetActiveToastMessage());
     mgr.Shutdown();
@@ -9688,6 +9891,40 @@ TEST(KioskToastQueueTest, ClaimTravelsWithItsToast) {
     EXPECT_EQ("same text", ui.GetActiveToastMessage()) << "a dropped toast's claim suppressed a later one";
     EXPECT_EQ(0, claims);
     for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
+}
+
+// A full queue drops its oldest ordinary toast, never one with a claim (a once-per-boot notice
+// dropped unseen would not come back this boot)
+TEST(KioskToastQueueTest, AFullQueueKeepsAToastWithAClaim) {
+    KioskUI& ui = KioskUI::GetInstance();
+    for (int t = 0; t < 6; ++t) ui.TickToasts(1000.0f);
+    ASSERT_EQ("", ui.GetActiveToastMessage());
+    int claims = 0;
+    ui.QueueToast("Library restored from the last backup", 5.0f);
+    ASSERT_TRUE(ui.QueueToast("Data partition repaired", 5.0f, [&claims]() { ++claims; return true; }));
+    for (int i = 0; i < 6; ++i) ui.QueueToast("Mounted USB drive " + std::to_string(i), 3.0f);
+    bool seen = false;
+    for (int t = 0; t < 8 && !seen; ++t) {
+        ui.TickToasts(5.1f);
+        seen = ui.GetActiveToastMessage() == "Data partition repaired";
+    }
+    EXPECT_TRUE(seen) << "the toast with a claim was evicted from the full queue";
+    for (int t = 0; t < 8; ++t) ui.TickToasts(1000.0f);
+
+    // Every waiting toast has a claim: an ordinary newcomer is the one dropped
+    ui.QueueToast("showing", 5.0f);
+    for (int i = 0; i < 4; ++i) {
+        ASSERT_TRUE(ui.QueueToast("claimed " + std::to_string(i), 5.0f, [&claims]() { ++claims; return true; }));
+    }
+    EXPECT_FALSE(ui.QueueToast("ordinary", 5.0f)) << "a claimed toast was dropped for an ordinary one";
+    int claimed_seen = 0;
+    for (int t = 0; t < 8; ++t) {
+        ui.TickToasts(5.1f);
+        if (ui.GetActiveToastMessage().compare(0, 8, "claimed ") == 0) ++claimed_seen;
+    }
+    EXPECT_EQ(claimed_seen, 4);
+    EXPECT_EQ(claims, 0) << "claims run only when a toast is drawn";
+    for (int t = 0; t < 8; ++t) ui.TickToasts(1000.0f);
 }
 
 TEST(KioskToastQueueTest, StartupNoticesQueueAndShowDuringCountdown) {

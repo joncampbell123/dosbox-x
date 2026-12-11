@@ -81,8 +81,9 @@ public:
     void SetActiveTab(KioskHubTab tab);
     void ShowToast(const std::string& message, float duration_sec = 3.0f); // Replaces the current toast
     // Shows message after the current toast instead of replacing it (background-job outcomes,
-    // which must not be lost). Up to kMaxQueuedToasts wait; the oldest is dropped beyond that.
-    // False when it was dropped as a repeat of a toast already showing or waiting. claim runs
+    // which must not be lost). Up to kMaxQueuedToasts wait; beyond that the oldest without a
+    // claim is dropped (this one, if all older ones have claims). False when this one was
+    // dropped: a repeat of a toast already showing or waiting, or the overflow. claim runs
     // once, as the toast is first drawn (RenderToastOverlay); false drops it unseen. A toast
     // replaced or dropped before it is drawn never runs its claim.
     bool QueueToast(const std::string& message, float duration_sec = 3.0f,

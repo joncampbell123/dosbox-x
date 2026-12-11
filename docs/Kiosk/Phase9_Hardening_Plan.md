@@ -45,7 +45,7 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **9.3** | Power loss: repeated power cuts on one appliance disk; the catalog and data partition recover | 🟡 In progress: catalog check and backup restore, data-partition repair and notices, QEMU power-cut test (part 23, [below](#93-power-loss-resilience-part-23)) | `feat/kiosk-phase-9-part23` |
 | **9.1, 9.2, 9.5** | End-to-end validation (see implementation plan) | ⬜ After 9.3 | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **224** / **228** after the §9.3 catalog recovery and data-partition notices (and its PR review) → **228** / **232** after its fourth review round → **233** / **236** after its fifth (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **224** / **228** after the §9.3 catalog recovery and data-partition notices (and its PR review) → **228** / **232** after its fourth review round → **233** / **236** after its fifth → **238** / **241** after its sixth (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -687,7 +687,8 @@ Before this part:
 - **Third review round:** `BackupWithoutTheCatalogTablesIsNotRestored`, `RestoreIncludesTheBackupsWal`, `LeftoverRollbackJournalIsSetAside`, `InterruptedRecoveryIsStillAnnounced`, `DamagedCatalogDoesNotTakeAnotherCatalogsBackup`.
 - **Fourth review round:** `RecoveryThatCannotBeRecordedMovesNothing`, `UnsyncedRecoveryMarkerWaitsForTheNextStart`, `OlderCatalogKeepsItsBackupWhenRecoveryCannotBeRecorded`, `BackupMissingATableOfItsVersionIsNotRestored`.
 - **Fifth review round:** `ExistingRecoveryMarkerIsSyncedBeforeItIsTrusted`, `MalformedGenerationDoesNotReplaceTheCatalog`, `RefreshKeepsTheOldBackupsWalWhenItCannotFoldIt`, `RefreshFoldsOrSetsAsideTheOldBackupsSidecars`, `BackupThatCannotMoveKeepsItsWal` (Windows only).
-- **Totals:** 233 on Windows, 236 on Linux.
+- **Sixth review round:** `BackupWithAMalformedGenerationIsKept`, `GenerationStopsAtItsLargestReadableValue`, `InterruptedSetAsideFinishesUnderTheSameName`, `StaleSetAsideRecordIsDropped`, `KioskToastQueueTest.AFullQueueKeepsAToastWithAClaim`; `MalformedGenerationDoesNotReplaceTheCatalog` also covers an embedded NUL; `UnconfirmedRestoreStillKeepsTheBackup` is now `UnconfirmedRestoreStillLeavesAGoodBackup` (the backup is refreshed from the restored copy).
+- **Totals:** 238 on Windows, 241 on Linux.
 
 **Reviews (code-reviewer, twice).** Fixed:
 - an interrupted or failed recovery could let the next start replace the good backup with an empty or older catalog;
@@ -754,6 +755,15 @@ Re-verified: 228 Windows and 232 Linux Kiosk tests (286 with upstream's); upstre
 - the repair test also isolates `DOSBOX_KIOSK_DATA_STATUS`.
 
 Re-verified: 233 Windows and 236 Linux Kiosk tests (290 with upstream's); legacy build; smoke run; upstream footprint. No staging-failure hook exists, so keeping the older catalog open when staging fails is covered only through the marker-failure test, which takes the same branch.
+
+**PR #31 sixth round (5 threads, 3 follow-ups).** Fixed:
+- a stored generation is read in full (an embedded NUL no longer truncates it to a number); an unreadable catalog generation leaves both files as they are, and a malformed backup generation (every backup is written with a valid one) sets the backup aside with its rows, so it is never restored over the catalog and backups do not stop (code-reviewer);
+- generations stop at their largest readable value (18 digits): a refresh never writes one the next open would reject;
+- setting a backup aside records its archive name durably (`<bak>.setting-aside`) before anything moves; if the move can neither finish nor be undone, the record stays (until nothing of the backup is under that name), the backup is not read as one meanwhile, and the next start moves the rest to the same name; a stale record whose archive already exists is dropped, never followed (code-reviewer);
+- a full toast queue drops its oldest ordinary toast, never one with a claim (the repair notice); if every waiting toast has a claim, an ordinary newcomer is the one dropped;
+- tests: the toast window's visibility on its measuring and drawing frames, and a failed claim never drawn; the orphan archive is cleaned up.
+
+Re-verified: 238 Windows and 241 Linux Kiosk tests (295 with upstream's); legacy build; smoke run; upstream footprint.
 
 **Limits:**
 - Killing QEMU loses the guest's page cache and its writes in flight, but not a disk's own volatile write cache. Real hardware with a lying write cache is untested.

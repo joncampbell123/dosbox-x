@@ -6,6 +6,7 @@
 #include <vector>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 
 struct sqlite3;
@@ -246,5 +247,9 @@ private:
     KioskDbFallback m_fallback = KioskDbFallback::NONE;
     KioskDbRecoveryNote m_recovery;
 };
+
+// Test hook: while set, a rename made to set a catalog backup aside (or to undo one) fails when
+// the predicate returns true for its source path
+void KioskDbSetBackupRenameFaultForTest(std::function<bool(const std::string& from)> fails);
 
 #endif // DOSBOX_KIOSK_DB_H

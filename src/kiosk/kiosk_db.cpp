@@ -287,6 +287,19 @@ const char* const kSidecars[] = {"-wal", "-shm", "-journal"};
 // the same read transaction; a failed copy makes it UNREADABLE
 BackupInfo InspectBackup(const std::string& bak, const std::string& snapshot_to = std::string());
 std::string SetAsideBackup(const std::string& bak); // Moved-to path, or empty if it could not move
+// Records the archive name of a backup being set aside until all of it has moved (or none has)
+std::string SetAsidePendingFor(const std::string& bak) { return bak + ".setting-aside"; }
+// The archive name in that record, if there is one this code could have written; empty if not
+std::string RecordedSetAsideName(const std::string& bak) {
+    std::string aside;
+    if (!KioskHost::ReadFileToString(SetAsidePendingFor(bak), aside, 4096)) return std::string();
+    while (!aside.empty() && (aside.back() == '\n' || aside.back() == '\r')) aside.pop_back();
+    const std::string prefix = bak + ".damaged-";
+    if (aside.compare(0, prefix.size(), prefix) != 0 || aside.find_first_of("/\\", prefix.size()) != std::string::npos) {
+        return std::string();
+    }
+    return aside;
+}
 bool HasSidecars(const std::string& path);
 std::string ReadCatalogIdOf(const std::string& path); // Best effort; empty if it cannot be read
 bool CreateEmptyFileLike(const std::string& path, const std::string& model);
@@ -364,9 +377,18 @@ bool KioskDatabase::OpenInternal(const std::string& db_path) {
             } else {
                 const long long mine = ReadGenerationInternal();
                 if (mine < 0) {
-                    // Its generation cannot be read: neither replace it nor its backup
-                    LOG_MSG("KIOSK: Could not read the generation of '%s'; leaving it and its backup as they are", path.c_str());
+                    // The catalog's generation cannot be read: which is newer is unknown, so
+                    // neither replace the catalog nor its backup
+                    LOG_MSG("KIOSK: Could not read the generation of '%s'; leaving it and its backup as they are",
+                            path.c_str());
                     refresh = false;
+                } else if (b.generation < 0) {
+                    // The backup's is malformed: every backup is written with a valid one, so the
+                    // file is damaged. Kept aside with its rows (never restored over the
+                    // catalog), and a fresh backup takes its place, so backups do not stop.
+                    LOG_MSG("KIOSK: Catalog backup '%s' has a malformed generation; setting it aside", bak.c_str());
+                    m_recovery.damaged_backup = SetAsideBackup(bak); // Recorded; kind stays NONE
+                    refresh = !m_recovery.damaged_backup.empty();
                 } else if (b.generation > mine) {
                     // Sound but older than its backup: it lost its WAL (cut off from it
                     // mid-recovery, or by e2fsck). Restore the backup instead of overwriting it.
@@ -494,7 +516,8 @@ int ReadMetaValue(sqlite3* db, const char* key, std::string& out) {
     if (step == SQLITE_ROW) {
         const unsigned char* v = sqlite3_column_text(st, 0);
         if (v) {
-            out = reinterpret_cast<const char*>(v);
+            // All of it: a value with an embedded NUL must not read as its first part
+            out.assign(reinterpret_cast<const char*>(v), static_cast<size_t>(sqlite3_column_bytes(st, 0)));
         } else if (sqlite3_errcode(db) == SQLITE_NOMEM || sqlite3_column_type(st, 0) != SQLITE_NULL) {
             // The conversion failed: a failed allocation can also leave the value reading as
             // NULL, so the connection's error code decides, not the type
@@ -507,11 +530,14 @@ int ReadMetaValue(sqlite3* db, const char* key, std::string& out) {
     return rc;
 }
 
+// The largest generation: ParseGeneration accepts up to it, and a refresh never writes past it
+constexpr long long kMaxGeneration = 999999999999999999LL; // 18 digits
+
 // A stored kiosk_meta 'generation': unset (empty) is 0; anything but a complete decimal of at
 // most 18 digits is -1, so a malformed value never makes a catalog look older than its backup
 long long ParseGeneration(const std::string& s) {
     if (s.empty()) return 0;
-    if (s.size() > 18) return -1;
+    if (s.size() > 18) return -1; // So at most kMaxGeneration
     long long v = 0;
     for (char c : s) {
         if (c < '0' || c > '9') return -1;
@@ -575,7 +601,29 @@ bool SnapshotInto(sqlite3* src, const std::string& to, const std::string& model)
 // cannot turn "busy" into "not a catalog"
 BackupInfo InspectBackup(const std::string& bak, const std::string& snapshot_to) {
     BackupInfo info;
-    if (KioskHost::IsFileConfirmedMissing(bak)) return info; // ABSENT
+    const std::string pending = SetAsidePendingFor(bak);
+    if (KioskHost::IsFileConfirmedMissing(bak)) {
+        // A set-aside that moved everything but was cut before forgetting its archive name. Kept
+        // while sidecars are still beside the missing file: they follow it (SettleBackupSidecars)
+        if (!HasSidecars(bak)) KioskHost::RemoveFile(pending);
+        return info; // ABSENT
+    }
+    if (KioskHost::FileExists(pending)) {
+        const std::string aside = RecordedSetAsideName(bak);
+        if (aside.empty() || KioskHost::FileExists(aside)) {
+            // Not a record this code wrote, or one whose move finished (the archive's main file
+            // is there): stale. Forgetting it is all that is left to do.
+            LOG_MSG("KIOSK: Dropping a stale set-aside record for '%s'", bak.c_str());
+            KioskHost::RemoveFile(pending);
+        } else {
+            // An earlier set-aside could neither finish nor undo its moves: part of this backup
+            // (its WAL) is already under the archive name. Never read as a backup; set aside
+            // again, to the same name.
+            LOG_MSG("KIOSK: Setting the catalog backup '%s' aside was not finished; finishing it", bak.c_str());
+            info.state = BackupState::NOT_CATALOG;
+            return info;
+        }
+    }
     sqlite3* db = nullptr;
     if (sqlite3_open_v2(bak.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
         sqlite3_close(db);
@@ -770,13 +818,16 @@ bool SettleBackupSidecars(const std::string& bak) {
     };
     if (!pending()) return true;
     if (KioskHost::IsFileConfirmedMissing(bak)) {
-        const std::string aside = DamagedCopyPath(bak);
+        // To the archive an unfinished set-aside recorded, if any: the pieces stay together
+        std::string aside = RecordedSetAsideName(bak);
+        if (aside.empty() || KioskHost::FileExists(aside)) aside = DamagedCopyPath(bak);
         for (const char* s : kSidecars) {
             if (KioskHost::FileExists(bak + s) && !KioskHost::RenameFile(bak + s, aside + s)) {
                 LOG_MSG("KIOSK: Could not set the leftover '%s%s' aside; not writing a backup", bak.c_str(), s);
                 return false;
             }
         }
+        KioskHost::RemoveFile(SetAsidePendingFor(bak));
         LOG_MSG("KIOSK: Leftovers of a missing catalog backup set aside as '%s'", aside.c_str());
         return true;
     }
@@ -804,30 +855,66 @@ bool SettleBackupSidecars(const std::string& bak) {
 // The backup's sidecars move first, under the same archive name: a new backup published at the
 // old name must not find (and replay) the old one's WAL. If any move fails, the sidecars already
 // moved are put back and the caller publishes no replacement.
+std::mutex g_backup_rename_fault_mutex;
+std::function<bool(const std::string&)> g_backup_rename_fault;
+
+bool RenameBackupFile(const std::string& from, const std::string& to) {
+    {
+        std::lock_guard<std::mutex> lock(g_backup_rename_fault_mutex);
+        if (g_backup_rename_fault && g_backup_rename_fault(from)) return false; // Test hook
+    }
+    return KioskHost::RenameFile(from, to);
+}
+
 std::string SetAsideBackup(const std::string& bak) {
-    const std::string aside = DamagedCopyPath(bak);
+    const std::string pending = SetAsidePendingFor(bak);
+    // An earlier attempt that could neither finish nor undo its moves recorded its archive name:
+    // the rest of the backup follows what already moved there. Never onto a main file already
+    // there (a finished archive; POSIX rename would replace it).
+    std::string aside = RecordedSetAsideName(bak);
+    if (!aside.empty() && KioskHost::FileExists(aside)) aside.clear();
+    if (!aside.empty() && !KioskSyncHostDirectoryOf(pending)) {
+        // Its write may have failed at the directory sync: make it durable before moving more
+        LOG_MSG("KIOSK: Could not make the set-aside record of '%s' durable; leaving the backup as it is", bak.c_str());
+        return std::string();
+    }
+    if (aside.empty()) {
+        aside = DamagedCopyPath(bak);
+        KioskHost::RemoveFile(pending + ".kiosk-tmp"); // A temp file a cut left would block the write
+        if (!KioskWriteHostFileAtomically(pending, aside + "\n")) {
+            LOG_MSG("KIOSK: Could not record setting the catalog backup '%s' aside; leaving it as it is", bak.c_str());
+            return std::string();
+        }
+    }
     std::vector<const char*> moved;
     bool ok = true;
     for (const char* s : kSidecars) {
         if (!KioskHost::FileExists(bak + s)) continue;
-        if (!KioskHost::RenameFile(bak + s, aside + s)) {
+        if (!RenameBackupFile(bak + s, aside + s)) {
             LOG_MSG("KIOSK: Could not set '%s%s' aside", bak.c_str(), s);
             ok = false;
             break;
         }
         moved.push_back(s);
     }
-    if (ok && KioskHost::RenameFile(bak, aside)) {
+    if (ok && RenameBackupFile(bak, aside)) {
+        KioskHost::RemoveFile(pending); // Back if a cut loses this: InspectBackup then drops it
         LOG_MSG("KIOSK: Catalog backup '%s' set aside as '%s'", bak.c_str(), aside.c_str());
         return aside;
     }
-    // The backup stays: put back the sidecars already moved, so its WAL stays with it (a later
-    // attempt then moves them all together again)
+    // The backup stays: put back the sidecars already moved, so its WAL stays with it. If one
+    // cannot go back, the record stays: the backup is then never read as one, and the next
+    // attempt moves the rest to the same archive name.
+    bool undone = true;
     for (const char* s : moved) {
-        if (!KioskHost::RenameFile(aside + s, bak + s)) {
+        if (!RenameBackupFile(aside + s, bak + s)) {
             LOG_MSG("KIOSK: Could not put '%s%s' back beside the catalog backup", aside.c_str(), s);
+            undone = false;
         }
     }
+    // Forgotten only when nothing of the backup is under the archive name, including what an
+    // earlier attempt left there
+    if (undone && !KioskHost::FileExists(aside) && !HasSidecars(aside)) KioskHost::RemoveFile(pending);
     LOG_MSG("KIOSK: Could not set the catalog backup '%s' aside; leaving it as it is", bak.c_str());
     return std::string();
 }
@@ -990,7 +1077,7 @@ void KioskDatabase::RefreshBackupInternal(const std::string& path) {
     // and a catalog that later reverts to an older state reads lower than its backup
     const long long next = ReadGenerationInternal() + 1;
     sqlite3_stmt* st = nullptr;
-    if (next < 1 ||
+    if (next < 1 || next > kMaxGeneration || // Unreadable, or exhausted: a value the next open could not read back
         sqlite3_prepare_v2(m_db, "INSERT OR REPLACE INTO kiosk_meta (key, value) VALUES ('generation', ?1);", -1, &st, nullptr) != SQLITE_OK ||
         sqlite3_bind_int64(st, 1, static_cast<sqlite3_int64>(next)) != SQLITE_OK ||
         sqlite3_step(st) != SQLITE_DONE) {
@@ -2646,6 +2733,11 @@ bool KioskDatabase::InsertSoftwareSignature(const SoftwareSignatureRecord& sig) 
     sqlite3_finalize(stmt);
     if (rc == SQLITE_DONE) { NotifyChanged(); return true; }
     return false;
+}
+
+void KioskDbSetBackupRenameFaultForTest(std::function<bool(const std::string& from)> fails) {
+    std::lock_guard<std::mutex> lock(g_backup_rename_fault_mutex);
+    g_backup_rename_fault = std::move(fails);
 }
 
 #endif // defined(C_KIOSK)

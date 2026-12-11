@@ -385,7 +385,19 @@ bool KioskUI::QueueToast(const std::string& message, float duration_sec, std::fu
     entry.claim = std::move(claim); // Travels with its toast: dropped with it, never reused
     m_toast_queue.push_back(std::move(entry));
     while (m_toast_queue.size() > static_cast<size_t>(kMaxQueuedToasts)) {
-        m_toast_queue.pop_front(); // The oldest waiting toast, never the one just queued
+        // The oldest waiting toast without a claim (a once-per-boot notice dropped unseen would
+        // not come back). If every older one has a claim, the one just queued goes, unless it
+        // has one too: then the oldest goes.
+        std::deque<QueuedToast>::iterator victim = m_toast_queue.begin();
+        while (victim + 1 != m_toast_queue.end() && victim->claim) ++victim;
+        if (victim + 1 == m_toast_queue.end()) {
+            if (!victim->claim) {
+                m_toast_queue.erase(victim);
+                return false; // Dropped
+            }
+            victim = m_toast_queue.begin();
+        }
+        m_toast_queue.erase(victim);
     }
     return true;
 }
