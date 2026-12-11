@@ -139,8 +139,8 @@ def until_prompt():
     global buf
     while b'(qemu)' not in buf:
         chunk = s.recv(4096)
-        if not chunk:
-            break
+        if not chunk:  # QEMU closed the monitor before answering
+            raise SystemExit('monitor closed before the (qemu) prompt')
         buf += chunk
     buf = buf.split(b'(qemu)', 1)[-1]
 until_prompt()  # banner

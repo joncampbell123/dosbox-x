@@ -2805,6 +2805,45 @@ TEST(KioskBootInjectorTest, AutoexecHookLinesDoNotEchoAndOldHooksAreUpgraded) {
     KioskTestRemove(hdd.c_str());
 }
 
+// PR #32 review: the '@' upgrade adds two bytes. On a full volume a 512-byte AUTOEXEC.BAT then
+// needs a cluster there is no room for, and the failed write cancelled the launch, though the
+// old hook still dispatches. A working hook that cannot be upgraded is kept and the launch goes on.
+TEST(KioskBootInjectorTest, AHookUpgradeThatDoesNotFitKeepsTheOldHook) {
+    std::string old_hook = "REM --- DOSBOX-X KIOSK DISPATCH HOOK (DO NOT REMOVE) ---\r\n"
+                           "IF EXIST B:\\KIOSKGO.BAT CALL B:\\KIOSKGO.BAT\r\n";
+    const size_t pad = 512 - old_hook.size() - 6; // "REM " + padding + CRLF fills one cluster
+    old_hook += "REM " + std::string(pad, 'x') + "\r\n";
+    ASSERT_EQ(512u, old_hook.size());
+
+    // A 1.44 MB floppy: 2847 one-sector data clusters. AUTOEXEC.BAT takes one, FILL.BIN the rest.
+    DispatchFileEntry autoexec_entry;
+    autoexec_entry.filename_8_3 = "AUTOEXEC.BAT";
+    autoexec_entry.data.assign(old_hook.begin(), old_hook.end());
+    DispatchFileEntry filler;
+    filler.filename_8_3 = "FILL.BIN";
+    filler.data.assign(2846u * 512u, 0xE5);
+    std::vector<uint8_t> disk_img;
+    ASSERT_TRUE(BootInjector::GetInstance().BuildFat12ImageInMemory({autoexec_entry, filler}, disk_img));
+    const std::string hdd = KioskHost::GetSessionDispatchImagePath() + ".hook_full_test.img";
+    {
+        KioskTestOfstream ofs(hdd.c_str(), std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(ofs.is_open());
+        ofs.write(reinterpret_cast<const char*>(disk_img.data()), static_cast<std::streamsize>(disk_img.size()));
+    }
+
+    EXPECT_TRUE(BootInjector::GetInstance().EnsureOneTimeAutoexecHook(hdd));
+    std::vector<uint8_t> img_after;
+    {
+        KioskTestIfstream ifs(hdd.c_str(), std::ios::binary);
+        ASSERT_TRUE(ifs.is_open());
+        img_after.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    }
+    std::vector<uint8_t> autoexec_after;
+    ASSERT_TRUE(BootInjector::GetInstance().ReadFileFromFat12Image(img_after, "AUTOEXEC.BAT", autoexec_after));
+    EXPECT_EQ(old_hook, std::string(autoexec_after.begin(), autoexec_after.end()));
+    KioskTestRemove(hdd.c_str());
+}
+
 // Part 24 (§9.2): a title launched through a .BAT never came back. DOS chains to a batch file
 // run from another batch file (the [autoexec] section, KIOSKGO.BAT), so the EXIT or
 // B:\KIOSKEXT.COM after it never ran and the user was left at a prompt. Batch titles are CALLed.
@@ -3742,9 +3781,26 @@ TEST(KioskDiskCaddyTest, MediaInspectorReadsElToritoBootMediaType) {
     EXPECT_NE(std::string::npos, ne.find("BOOT -el-torito D:\n"));
     EXPECT_EQ(std::string::npos, ne.find("-bootcd"));
 
+    // KioskManager reads the El Torito type of the CD the synthesizer will mount: the lowest
+    // D: slot whose path it accepts. A path it drops ('%') must not decide the boot method.
+    CaddyBindingRecord fd_cd;
+    fd_cd.target_drive = "D";
+    fd_cd.slot_order = 1;
+    fd_cd.resolved_file_path = floppy_emu;
+    EXPECT_TRUE(KioskManager::GetInstance().BuildAutoexecInputs({fd_cd}).cd_boot_floppy_emulation);
+    const std::string unsafe_fd = base + "_eltorito%fd.iso";
+    ASSERT_TRUE(write_iso(unsafe_fd, 2, true));
+    CaddyBindingRecord unsafe_cd = fd_cd;
+    unsafe_cd.resolved_file_path = unsafe_fd;
+    CaddyBindingRecord noemu_cd = fd_cd;
+    noemu_cd.slot_order = 2;
+    noemu_cd.resolved_file_path = no_emu;
+    EXPECT_FALSE(KioskManager::GetInstance().BuildAutoexecInputs({unsafe_cd, noemu_cd}).cd_boot_floppy_emulation);
+
     KioskTestRemove(floppy_emu.c_str());
     KioskTestRemove(no_emu.c_str());
     KioskTestRemove(plain.c_str());
+    KioskTestRemove(unsafe_fd.c_str());
 }
 
 TEST(KioskDiskCaddyTest, MediaInspectorExtractsIso9660PvdAndCueRedbookAudio) {
@@ -3951,6 +4007,37 @@ TEST(KioskRuntimeOverlayLayoutTest, PoolDrawerKeepsRoomInASmallWindow) {
     EXPECT_GE(shelf, 60.0f);
     EXPECT_GE(avail - RuntimeOverlay::kFooterReserve - shelf, 60.0f);
     EXPECT_GT(RuntimeOverlay::ShelfHeightWithPoolDrawer(0.0f), 0.0f); // Never zero or negative
+}
+
+// PR #32 review: with an E: caddy binding a 720x400 overlay has four drive cards. Wrapped into
+// two rows they left the drawer about 4 px. While the drawer is open the cards stay in one row
+// (that row scrolls sideways); closed, they still wrap.
+TEST(KioskRuntimeOverlayLayoutTest, DriveCardsStayInOneRowWhileThePoolDrawerIsOpen) {
+    const float narrow = 700.0f; // Content width of a 720x400 overlay
+    EXPECT_LT(RuntimeOverlay::DriveCardColumns(4, narrow, false), 4u); // Closed: wraps as before
+    EXPECT_EQ(4u, RuntimeOverlay::DriveCardColumns(4, narrow, true));
+    EXPECT_EQ(3u, RuntimeOverlay::DriveCardColumns(3, 2000.0f, false)); // Room for all: one row
+    EXPECT_EQ(1u, RuntimeOverlay::DriveCardColumns(1, 100.0f, false));
+    EXPECT_EQ(1u, RuntimeOverlay::DriveCardColumns(0, 100.0f, true)); // Never zero columns
+}
+
+// PR #32 review: in the shorter shelf (77 px at 720x400) a 188 px card showed only its top, and
+// a CD card's label (about 105 px down) was cut off; keyboard and gamepad selection did not
+// scroll. The selected card is scrolled so its middle is in view; a card that fits is shown whole.
+TEST(KioskRuntimeOverlayLayoutTest, SelectedCaddyCardScrollsItsLabelIntoView) {
+    const float card_h = 188.0f;
+    const float view_h = 77.0f;
+    const float label_y = 105.0f; // A CD card's label line, from the card's top
+    for (float top : {0.0f, 202.0f}) { // First row and second row
+        const float scroll = RuntimeOverlay::ScrollToShowCard(top, card_h, view_h, 0.0f);
+        EXPECT_GE(top + label_y, scroll);
+        EXPECT_LE(top + label_y + 14.0f, scroll + view_h);
+    }
+    // A card that fits the view: nothing moves when it is already fully shown...
+    EXPECT_FLOAT_EQ(0.0f, RuntimeOverlay::ScrollToShowCard(10.0f, card_h, 215.0f, 0.0f));
+    // ...and a card below the view is brought up just far enough to show it whole
+    EXPECT_FLOAT_EQ(202.0f + card_h - 215.0f, RuntimeOverlay::ScrollToShowCard(202.0f, card_h, 215.0f, 0.0f));
+    EXPECT_FLOAT_EQ(0.0f, RuntimeOverlay::ScrollToShowCard(0.0f, card_h, 215.0f, 150.0f)); // Above: up
 }
 
 TEST_F(KioskDatabaseFixture, OverlayCachesSessionCaddyAndTogglesViewMode) {
@@ -7424,6 +7511,21 @@ TEST(KioskWizardTest, SelectingGuestOSAutoSwitchesToRealHddBoot) {
     KioskDatabase::GetInstance().Close();
 }
 
+// A disk image that holds an installed DOS: IO.SYS in the root of a FAT volume with a boot
+// signature. A signature alone does not count as an installed OS (PR #32 review).
+static bool KioskTestWriteInstalledDosDisk(const std::string& path) {
+    DispatchFileEntry io;
+    io.filename_8_3 = "IO.SYS";
+    io.data.assign(64, 0x90);
+    std::vector<uint8_t> img;
+    if (!BootInjector::GetInstance().BuildFat12ImageInMemory({io}, img)) return false;
+    img[510] = 0x55;
+    img[511] = 0xAA;
+    KioskTestOfstream ofs(path.c_str(), std::ios::binary | std::ios::trunc);
+    ofs.write(reinterpret_cast<const char*>(img.data()), static_cast<std::streamsize>(img.size()));
+    return ofs.good();
+}
+
 // Part 24 (§9.1): MS-DOS 6.22 Setup restarts with a JMP to F000:FFF0. In a booted guest that
 // reset runs through the BIOS POST into a fresh DOS kernel boot and never reaches sdlmain's
 // reboot_machine branch, so the stale [autoexec] put Setup Disk 1 back in A: and booted it
@@ -7432,13 +7534,7 @@ TEST(KioskWizardTest, SelectingGuestOSAutoSwitchesToRealHddBoot) {
 TEST(KioskRebootTest, DosKernelBootAfterAGuestBootRebuildsAutoexecFromLiveDrives) {
     ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
     const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".post_reboot_hdd.img";
-    {
-        std::vector<uint8_t> mbr(512, 0);
-        mbr[510] = 0x55;
-        mbr[511] = 0xAA;
-        KioskTestOfstream ofs(hdd_path.c_str(), std::ios::binary | std::ios::trunc);
-        ofs.write(reinterpret_cast<const char*>(mbr.data()), 512);
-    }
+    ASSERT_TRUE(KioskTestWriteInstalledDosDisk(hdd_path));
     MediaPoolRecord disk1;
     disk1.id = "med-post-d1";
     disk1.file_path = "dos622_disk1.img";
@@ -7506,11 +7602,11 @@ TEST(KioskRebootTest, DosKernelBootAfterAGuestBootRebuildsAutoexecFromLiveDrives
 TEST(KioskRebootTest, CdInstallerRebootBootsTheHddOnceItHoldsAnOs) {
     ASSERT_TRUE(KioskDatabase::GetInstance().Open(":memory:"));
     const std::string hdd_path = KioskHost::GetSessionDispatchImagePath() + ".cd_install_hdd.img";
-    auto write_hdd = [&](bool with_os) {
+    auto write_hdd = [&](const char* os_file) {
         std::vector<DispatchFileEntry> files;
-        if (with_os) {
+        if (os_file != nullptr) {
             DispatchFileEntry io;
-            io.filename_8_3 = "IO.SYS";
+            io.filename_8_3 = os_file;
             io.data.assign(64, 0x90);
             files.push_back(io);
         }
@@ -7522,7 +7618,7 @@ TEST(KioskRebootTest, CdInstallerRebootBootsTheHddOnceItHoldsAnOs) {
         ofs.write(reinterpret_cast<const char*>(img.data()), static_cast<std::streamsize>(img.size()));
         return ofs.good();
     };
-    ASSERT_TRUE(write_hdd(false));
+    ASSERT_TRUE(write_hdd(nullptr));
 
     MediaPoolRecord cd;
     cd.id = "med-win95-cd";
@@ -7561,8 +7657,17 @@ TEST(KioskRebootTest, CdInstallerRebootBootsTheHddOnceItHoldsAnOs) {
     ASSERT_TRUE(KioskDatabase::GetInstance().GetMachine(mach.id, state));
     EXPECT_FALSE(state.os_installed);
 
-    // Setup has put the OS on C: and restarts with the CD still in D: -> boot C:, mark installed
-    ASSERT_TRUE(write_hdd(true));
+    // All media ejected on a disk with only a boot signature: this reboot tries C:, but nothing
+    // shows an installed OS, so the next launch must still offer the installer
+    std::string ejected;
+    ASSERT_TRUE(mgr.BuildInSessionRebootAutoexec(ejected, "", "", "", ""));
+    EXPECT_NE(std::string::npos, ejected.find("BOOT -l c"));
+    ASSERT_TRUE(KioskDatabase::GetInstance().GetMachine(mach.id, state));
+    EXPECT_FALSE(state.os_installed);
+
+    // Setup has put the OS on C: and restarts with the CD still in D: -> boot C:, mark installed.
+    // NTLDR (Windows NT/2000 on FAT) counts as well as the DOS system files (PR #32 review).
+    ASSERT_TRUE(write_hdd("NTLDR"));
     std::string fin;
     ASSERT_TRUE(mgr.BuildInSessionRebootAutoexec(fin, "", "", cd.file_path, ""));
     EXPECT_NE(std::string::npos, fin.find("BOOT -l c"));
@@ -7593,13 +7698,7 @@ TEST(KioskRebootTest, InSessionRebootRespectsEjectedInstallerFloppyAndMarksOsIns
     }
 #endif
     const std::string hdd_path = temp_dir + "kiosk_test_reboot_hdd.img";
-    {
-        std::vector<uint8_t> mbr(512, 0);
-        mbr[510] = 0x55;
-        mbr[511] = 0xAA;
-        KioskTestOfstream ofs(hdd_path.c_str(), std::ios::binary | std::ios::trunc);
-        ofs.write(reinterpret_cast<const char*>(mbr.data()), 512);
-    }
+    ASSERT_TRUE(KioskTestWriteInstalledDosDisk(hdd_path));
 
     MediaPoolRecord disk1;
     disk1.id = "med-reboot-d1";

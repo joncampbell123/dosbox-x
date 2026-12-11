@@ -150,14 +150,24 @@ cmd_firstrun_test() {
     out="$1"
     script="$KIOSK_SRC/contrib/kiosk/buildroot/qemu-firstrun-test.sh"
     mkdir -p "$out"
-    rm -f "$out"/serial-*.log "$out"/*.png "$out/session.log"  # no stale results
+    # No stale results; only this test's files (a BootTest screen.png may share the directory)
+    rm -f "$out"/serial-1.log "$out"/serial-2.log "$out/session.log" \
+        "$out/countdown.png" "$out/hub.png" "$out/return.png"
     [ -f "$script" ] || { echo "MISSING: $script (added in part 24)"; exit 1; }
     work="$HOME/qemu-firstrun-test"
     rm -rf "$work"
     rc=0
     sh "$script" "$BR_OUT/images" "$work" || rc=$?
-    cp "$work"/serial-*.log "$work"/session.log "$work"/*.png "$out/" 2>/dev/null || true
-    echo "COPIED: $(cd "$out" && ls | tr '\n' ' ')-> $out"
+    # A file the test did not produce is skipped; one that exists but will not copy is a failure
+    copied=""
+    for f in serial-1.log serial-2.log session.log countdown.png hub.png return.png; do
+        [ -f "$work/$f" ] || continue
+        if cp "$work/$f" "$out/"; then copied="$copied$f "; else
+            echo "COPY FAILED: $work/$f -> $out"
+            [ "$rc" -ne 0 ] || rc=1
+        fi
+    done
+    echo "COPIED: $copied-> $out"
     return "$rc"
 }
 

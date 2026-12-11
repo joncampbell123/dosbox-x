@@ -29,6 +29,13 @@ KEYS_FROM="${KEYS_FROM:-20}"
 KEYS_UNTIL="${KEYS_UNTIL:-110}"
 KEY_EVERY="${KEY_EVERY:-3}"
 RETURN_WAIT="${RETURN_WAIT:-180}"
+for v in COUNTDOWN_AT KEYS_FROM KEYS_UNTIL RETURN_WAIT KEY_EVERY; do
+    eval "val=\$$v"
+    # Digits only, no leading zero: dash reads 08 as bad octal in $((...))
+    case "$val" in 0) ;; ''|*[!0-9]*|0*) echo "$v must be a whole number of seconds (got '$val')"; exit 2;; esac
+done
+[ "$KEY_EVERY" -gt 0 ] || { echo "KEY_EVERY must be at least 1 (got $KEY_EVERY)"; exit 2; }
+[ "$KEYS_FROM" -le "$KEYS_UNTIL" ] || { echo "KEYS_FROM ($KEYS_FROM) is after KEYS_UNTIL ($KEYS_UNTIL)"; exit 2; }
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
@@ -43,7 +50,8 @@ trap 'exit 130' INT TERM
 
 DISK="$WORK/disk.img"
 DATA="$WORK/data.ext4"
-rm -f "$OUT"/serial-*.log "$OUT"/*.png "$OUT/session.log"
+rm -f "$OUT"/serial-1.log "$OUT"/serial-2.log "$OUT/session.log" \
+    "$OUT/countdown.png" "$OUT/hub.png" "$OUT/return.png"
 cp "$IMAGES/dosbox-x-kiosk-appliance.img" "$DISK"
 ql_patch_grub "$DISK"
 
@@ -55,7 +63,11 @@ check() { # <description> <command...>
 in_log() { grep -aq "$1" "$OUT/session.log"; }
 count_in() { grep -ac "$1" "$2" 2>/dev/null || true; }
 on_data() { debugfs -R "stat $1" "$DATA" 2>/dev/null | grep -q 'Size:'; }
-no_trap() { ! grep -q 'Kernel panic\|traps: dosbox-x\|dosbox-x\[[0-9]*\]: segfault' "$1"; }
+no_trap() { # grep exit 1 (no match) passes; a match or an unreadable log (exit 2) fails
+    trap_rc=0
+    grep -q 'Kernel panic\|traps: dosbox-x\|dosbox-x\[[0-9]*\]: segfault' "$1" || trap_rc=$?
+    [ "$trap_rc" -eq 1 ]
+}
 
 # --- 1. First run: countdown, cancelled by a key ---------------------------------------------
 echo "First run: Shift every ${KEY_EVERY}s from ${KEYS_FROM}s to ${KEYS_UNTIL}s, screenshot at ${COUNTDOWN_AT}s"

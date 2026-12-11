@@ -51,6 +51,14 @@ public:
     // 720x400 guest mode in a window) split the space so the drawer is never squeezed to nothing.
     static float ShelfHeightWithPoolDrawer(float avail_y);
     static constexpr float kFooterReserve = 76.0f;
+    // Columns for the drive status cards. They wrap to fit avail_w, except while the drawer is
+    // open: then they stay in one row that scrolls sideways, so a second row of cards does not
+    // take the drawer's height in a small window. Never zero.
+    static size_t DriveCardColumns(size_t count, float avail_w, bool pool_drawer_open);
+    // Vertical scroll that shows the card at card_top (content coordinates) in a view of
+    // view_h: a card that fits is shown whole with the least movement; a taller one is
+    // centred, which brings its label (mid-card) into view.
+    static float ScrollToShowCard(float card_top, float card_h, float view_h, float scroll_y);
 
     // View mode (SKEUOMORPHIC vs LIST)
     CaddyViewMode GetViewMode() const { return m_view_mode; }
@@ -89,6 +97,9 @@ private:
     uint64_t m_drive_status_usb_revision = 0; // USB bridge revision m_drive_statuses reflects
     bool m_show_global_pool_drawer = false;
     int m_selected_caddy_index = 0;
+    int m_scrolled_caddy_index = -1;     // Selection the shelf last scrolled to
+    float m_scrolled_shelf_height = 0.0f; // Shelf height at that scroll (the drawer changes it)
+    size_t m_scrolled_caddy_count = 0;    // Caddy size at that scroll (an insert moves the cards)
     float m_cd_volume_percent = 100.0f;
     std::string m_active_machine_name;
     std::string m_active_item_title;

@@ -1049,12 +1049,14 @@ AutoexecInputs KioskManager::BuildAutoexecInputs(const std::vector<CaddyBindingR
         }
     }
     // The D: image an installer boot uses is the mounted one with the lowest slot_order (the
-    // synthesizer's order, after dropping rejected USB media). Floppy-emulation El Torito discs
+    // synthesizer's order, after dropping unsafe paths and rejected USB media). Floppy-emulation El Torito discs
     // (Windows 95/98) boot through A:; the synthesizer cannot read files itself.
     const CaddyBindingRecord* boot_cd = nullptr;
     for (size_t i = 0; i < caddy.size(); ++i) {
         const CaddyBindingRecord& b = caddy[i];
         if (b.target_drive != "D" || b.resolved_file_path.empty()) continue;
+        // A path the synthesizer refuses to emit is never mounted, so it cannot pick the boot method
+        if (!ConfigSynthesizer::IsSafeAutoexecMountPath(b.resolved_file_path)) continue;
         if (!b.media_id.empty() && inputs.escaped_usb_media_ids.count(b.media_id) != 0) continue;
         if (boot_cd == nullptr || b.slot_order < boot_cd->slot_order) boot_cd = &b;
     }
@@ -1096,8 +1098,8 @@ void KioskManager::AbortSessionToShell() {
 }
 
 namespace {
-// Whether the image's first FAT volume has a DOS/Windows system file in its root (MS-DOS and
-// Windows 9x IO.SYS, FreeDOS KERNEL.SYS, PC DOS IBMBIO.COM). Read-only. While a session runs,
+// Whether the image's first FAT volume has an OS loader in its root (MS-DOS and Windows 9x
+// IO.SYS, FreeDOS KERNEL.SYS, PC DOS IBMBIO.COM, Windows NT/2000 NTLDR, OS/2 OS2LDR). Read-only. While a session runs,
 // DOSBox-X holds the mounted image without sharing (Windows lockmount) and may still buffer the
 // guest's writes, so a mounted image is read through the emulator's own disk; otherwise the file.
 bool HddHoldsInstalledOs(const std::string& hdd_path) {
@@ -1112,7 +1114,8 @@ bool HddHoldsInstalledOs(const std::string& hdd_path) {
         LOG_MSG("KIOSK: Could not read '%s' to look for an installed OS: %s", hdd_path.c_str(), err.c_str());
         return false;
     }
-    static const char* const kSystemFiles[] = { "\\IO.SYS", "\\KERNEL.SYS", "\\IBMBIO.COM" };
+    static const char* const kSystemFiles[] = { "\\IO.SYS", "\\KERNEL.SYS", "\\IBMBIO.COM",
+                                                "\\NTLDR", "\\OS2LDR" };
     for (const char* name : kSystemFiles) {
         FatDirEntry entry;
         if (volume.FindPath(name, entry) && !entry.is_directory) return true;
@@ -1181,20 +1184,10 @@ bool KioskManager::BuildInSessionRebootAutoexec(
     // kiosk FAT writer off this HDD since it was mounted, so no kiosk write can be pending.
 
     if (!boot_installer && !machine.os_installed && !machine.primary_hdd_path.empty()) {
-        // An OS found on the disk counts; otherwise a bootable MBR. The file read fails while
-        // DOSBox-X holds the mounted image without sharing (Windows lockmount), which the
-        // disk read in HddHoldsInstalledOs does not.
-        bool bootable = hdd_has_os;
-        if (!bootable) {
-            std::FILE* hdd = KioskHost::OpenFile(machine.primary_hdd_path, "rb"); // UTF-8 path
-            if (hdd != nullptr) {
-                unsigned char mbr[512] = {0};
-                const size_t got = std::fread(mbr, 1, sizeof(mbr), hdd);
-                std::fclose(hdd);
-                bootable = (got == 512 && mbr[510] == 0x55 && mbr[511] == 0xAA);
-            }
-        }
-        if (bootable) {
+        // Only OS files on the disk mark the install complete. A boot signature alone (a disk
+        // partitioned but not yet formatted, with the installer ejected early) still boots C:
+        // for this reboot, but the next launch keeps offering the installer.
+        if (hdd_has_os) {
             machine.os_installed = true;
             if (m_ctx.db.UpdateMachine(machine)) {
                 LOG_MSG("KIOSK: Detected an installed OS on '%s' after installer media ejection; marked '%s' as os_installed=true.",

@@ -104,6 +104,11 @@ bool IsOpticalMediaType(const std::string& media_type) {
     return (media_type == "CDROM_ISO" || media_type == "CDROM_CUE");
 }
 
+// Drive status cards (RenderActiveDriveSlots, DriveCardColumns)
+const float kDriveCardSpacing = 10.0f;
+const float kDriveCardMinWidth = 210.0f;
+const float kDriveCardHeight = 102.0f;
+
 } // anonymous namespace
 
 RuntimeOverlay& RuntimeOverlay::GetInstance() {
@@ -123,6 +128,9 @@ void RuntimeOverlay::OnEnterOverlay() {
     m_session_caddy.clear();
     m_global_pool_cache.clear();
     m_selected_caddy_index = 0;
+    m_scrolled_caddy_index = -1;
+    m_scrolled_shelf_height = 0.0f;
+    m_scrolled_caddy_count = 0;
     m_show_global_pool_drawer = false;
     m_status_message = "Select a diskette or CD-ROM to hot-swap, or press V / F2 / Gamepad Y to switch views.";
 
@@ -588,20 +596,24 @@ void RuntimeOverlay::RenderActiveDriveSlots() {
 
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const size_t count = m_drive_statuses.size();
-    const float spacing = 10.0f;
-    const float min_card_w = 210.0f;
-    size_t cols = count;
-    while (cols > 1 && (static_cast<float>(cols) * min_card_w + static_cast<float>(cols - 1) * spacing) > avail_w) {
-        --cols;
+    const float spacing = kDriveCardSpacing;
+    const size_t cols = DriveCardColumns(count, avail_w, m_show_global_pool_drawer);
+    const float fit_w = (avail_w - static_cast<float>(cols - 1) * spacing) / static_cast<float>(cols);
+    // A row too wide for the window (drawer open) scrolls sideways at the cards' minimum width
+    const bool scroll_row = fit_w < kDriveCardMinWidth && cols > 1;
+    const float card_w = scroll_row ? kDriveCardMinWidth : std::max(120.0f, fit_w);
+    if (scroll_row) {
+        ImGui::BeginChild("##DriveSlotStrip",
+                          ImVec2(0.0f, kDriveCardHeight + ImGui::GetStyle().ScrollbarSize + 4.0f),
+                          false, ImGuiWindowFlags_HorizontalScrollbar);
     }
-    const float card_w = std::max(120.0f, (avail_w - static_cast<float>(cols - 1) * spacing) / static_cast<float>(cols));
 
     for (size_t i = 0; i < count; ++i) {
         if (i % cols != 0) ImGui::SameLine();
         const RuntimeDriveSlotStatus& st = m_drive_statuses[i];
 
         std::string child_id = "##DriveSlotCard_" + st.drive_letter;
-        ImGui::BeginChild(child_id.c_str(), ImVec2(card_w, 102.0f), true);
+        ImGui::BeginChild(child_id.c_str(), ImVec2(card_w, kDriveCardHeight), true);
 
         ImVec4 hdr_color = st.is_optical
                                ? ImVec4(0.45f, 0.85f, 0.95f, 1.0f)
@@ -643,6 +655,9 @@ void RuntimeOverlay::RenderActiveDriveSlots() {
 
         ImGui::EndChild();
     }
+    if (scroll_row) {
+        ImGui::EndChild();
+    }
 }
 
 float RuntimeOverlay::ShelfHeightWithPoolDrawer(float avail_y) {
@@ -650,6 +665,26 @@ float RuntimeOverlay::ShelfHeightWithPoolDrawer(float avail_y) {
     // one row; the drawer takes the rest (its own height is -kFooterReserve).
     const float half = (avail_y - kFooterReserve) * 0.5f;
     return std::max(40.0f, std::min(215.0f, half));
+}
+
+size_t RuntimeOverlay::DriveCardColumns(size_t count, float avail_w, bool pool_drawer_open) {
+    if (count == 0) return 1;
+    if (pool_drawer_open) return count;
+    size_t cols = count;
+    while (cols > 1 && (static_cast<float>(cols) * kDriveCardMinWidth +
+                        static_cast<float>(cols - 1) * kDriveCardSpacing) > avail_w) {
+        --cols;
+    }
+    return cols;
+}
+
+float RuntimeOverlay::ScrollToShowCard(float card_top, float card_h, float view_h, float scroll_y) {
+    if (card_h > view_h) {
+        return std::max(0.0f, card_top + (card_h - view_h) * 0.5f);
+    }
+    if (card_top < scroll_y) return std::max(0.0f, card_top);
+    if (card_top + card_h > scroll_y + view_h) return card_top + card_h - view_h;
+    return scroll_y;
 }
 
 void RuntimeOverlay::RenderSkeuomorphicShelf() {
@@ -704,6 +739,18 @@ void RuntimeOverlay::RenderSkeuomorphicShelf() {
         }
         if (params.is_selected_focused) {
             ImGui::SetItemDefaultFocus();
+            // Keyboard and gamepad selection never scrolled the shelf, so in a short shelf the
+            // selected card's label could stay out of view. Scroll once per selection or resize.
+            const float view_h = ImGui::GetWindowHeight();
+            if (m_scrolled_caddy_index != m_selected_caddy_index || m_scrolled_shelf_height != view_h ||
+                m_scrolled_caddy_count != m_session_caddy.size()) {
+                m_scrolled_caddy_index = m_selected_caddy_index;
+                m_scrolled_shelf_height = view_h;
+                m_scrolled_caddy_count = m_session_caddy.size();
+                const float scroll_y = ImGui::GetScrollY();
+                const float card_top = ImGui::GetItemRectMin().y - ImGui::GetWindowPos().y + scroll_y;
+                ImGui::SetScrollY(ScrollToShowCard(card_top, card_h, view_h, scroll_y));
+            }
         }
     }
 

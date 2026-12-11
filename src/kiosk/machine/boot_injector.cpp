@@ -308,8 +308,18 @@ bool BootInjector::EnsureOneTimeAutoexecHook(const std::string& hdd_or_autoexec_
         return true; // Idempotent: zero writes when the current hook is already present
     }
     const std::vector<uint8_t> target_bytes(target.begin(), target.end());
-    if (!volume.WriteFileReplacing(KioskFatVolume::kRootDir, "AUTOEXEC.BAT", target_bytes, err) ||
-        !volume.Commit(&err)) {
+    if (!volume.WriteFileReplacing(KioskFatVolume::kRootDir, "AUTOEXEC.BAT", target_bytes, err)) {
+        volume.DiscardChanges(); // Only staged: nothing reached the disk
+        // The only rewrite of a hooked file is the '@' upgrade, which is cosmetic: the old hook
+        // still dispatches, so a full disk does not cancel the launch.
+        if (has_autoexec && HasAutoexecHook(existing)) {
+            LOG_MSG("KIOSK: AUTOEXEC hook upgrade skipped (%s); keeping the existing hook", err.c_str());
+            return true;
+        }
+        LOG_MSG("KIOSK: AUTOEXEC hook failed: %s", err.c_str());
+        return false;
+    }
+    if (!volume.Commit(&err)) {
         LOG_MSG("KIOSK: AUTOEXEC hook failed: %s", err.c_str());
         return false;
     }
