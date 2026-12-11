@@ -46,6 +46,29 @@ public:
     // Handles overlay-specific keyboard/gamepad shortcuts (V/F2/Y view toggle, etc.)
     bool HandleInputEvent(const SDL_Event& event);
 
+    // Height of the caddy shelf/list while the Global Media drawer is open, given the content
+    // height left above the footer row. Large windows keep the 215 px shelf; small ones (a
+    // 720x400 guest mode in a window) split the space so the drawer is never squeezed to nothing.
+    static float ShelfHeightWithPoolDrawer(float avail_y);
+    static constexpr float kFooterReserve = 76.0f;
+    // Columns for the drive status cards. They wrap to fit avail_w, except while the drawer is
+    // open: then they stay in one row that scrolls sideways, so a second row of cards does not
+    // take the drawer's height in a small window. Never zero.
+    static size_t DriveCardColumns(size_t count, float avail_w, bool pool_drawer_open);
+    // Vertical scroll that shows the card at card_top (content coordinates) in a view of
+    // view_h: a card that fits is shown whole with the least movement; a taller one is
+    // centred, which brings its label (mid-card) into view.
+    static float ScrollToShowCard(float card_top, float card_h, float view_h, float scroll_y);
+    // What the shelf last scrolled to: the selection, the shelf height and the selected card's
+    // top in shelf coordinates (it moves when the window width reflows the rows, never when the
+    // user scrolls). The shelf scrolls to the card again only when one of them changes.
+    struct CaddyScrollKey {
+        int index = -1;
+        float shelf_height = 0.0f;
+        float card_top = -1.0f;
+    };
+    static bool CaddyScrollKeyChanged(const CaddyScrollKey& last, const CaddyScrollKey& now);
+
     // View mode (SKEUOMORPHIC vs LIST)
     CaddyViewMode GetViewMode() const { return m_view_mode; }
     void SetViewMode(CaddyViewMode mode) { m_view_mode = mode; }
@@ -83,6 +106,7 @@ private:
     uint64_t m_drive_status_usb_revision = 0; // USB bridge revision m_drive_statuses reflects
     bool m_show_global_pool_drawer = false;
     int m_selected_caddy_index = 0;
+    CaddyScrollKey m_caddy_scroll_key;   // What the shelf last scrolled to
     float m_cd_volume_percent = 100.0f;
     std::string m_active_machine_name;
     std::string m_active_item_title;

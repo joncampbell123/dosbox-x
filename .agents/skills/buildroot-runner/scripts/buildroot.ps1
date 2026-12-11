@@ -9,10 +9,11 @@
     pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action Build -Targets dosbox-x-kiosk-rebuild,all
     pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action BootTest
     pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action PowerCutTest -Cycles 10
+    pwsh -File .agents/skills/buildroot-runner/scripts/buildroot.ps1 -Action FirstRunTest
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Check', 'Sync', 'Defconfig', 'Build', 'BootTest', 'PowerCutTest', 'Test')]
+    [ValidateSet('Check', 'Sync', 'Defconfig', 'Build', 'BootTest', 'PowerCutTest', 'FirstRunTest', 'Test')]
     [string]$Action,
     # make targets for -Action Build (default: the whole image)
     [string[]]$Targets = @(),
@@ -85,6 +86,12 @@ switch ($Action) {
         if (-not $ResultDir) { $ResultDir = Join-Path ([System.IO.Path]::GetTempPath()) 'kiosk-boot-test' }
         New-Item -ItemType Directory -Force -Path $ResultDir | Out-Null
         Invoke-WslBuildroot @('boot-test', (ConvertTo-WslPath $ResultDir), "$Wait")
+        Write-Host "RESULTS (exit $script:WslExit): $ResultDir"
+    }
+    'FirstRunTest' {
+        if (-not $ResultDir) { $ResultDir = Join-Path ([System.IO.Path]::GetTempPath()) 'kiosk-firstrun-test' }
+        New-Item -ItemType Directory -Force -Path $ResultDir | Out-Null
+        Invoke-WslBuildroot @('firstrun-test', (ConvertTo-WslPath $ResultDir))
         Write-Host "RESULTS (exit $script:WslExit): $ResultDir"
     }
     'PowerCutTest' {

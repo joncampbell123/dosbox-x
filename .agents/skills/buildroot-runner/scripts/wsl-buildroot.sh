@@ -7,6 +7,7 @@
 # wsl-buildroot.sh build <log-name> [make targets]  make in $BR_OUT, print a filtered summary
 # wsl-buildroot.sh boot-test <out-dir> [seconds]    qemu-boot-test.sh on $BR_OUT/images
 # wsl-buildroot.sh powercut-test <out-dir> [cycles] qemu-powercut-test.sh on $BR_OUT/images
+# wsl-buildroot.sh firstrun-test <out-dir>          qemu-firstrun-test.sh on $BR_OUT/images
 # wsl-buildroot.sh native-test <repo-dir> <patch-file> [gtest-filter]
 #                                                   native Linux debug build + gtest suite
 #
@@ -145,6 +146,31 @@ cmd_powercut_test() {
     return "$rc"
 }
 
+cmd_firstrun_test() {
+    out="$1"
+    script="$KIOSK_SRC/contrib/kiosk/buildroot/qemu-firstrun-test.sh"
+    mkdir -p "$out"
+    # No stale results; only this test's files (a BootTest screen.png may share the directory)
+    rm -f "$out"/serial-1.log "$out"/serial-2.log "$out/session.log" \
+        "$out/countdown.png" "$out/hub.png" "$out/return.png"
+    [ -f "$script" ] || { echo "MISSING: $script (added in part 24)"; exit 1; }
+    work="$HOME/qemu-firstrun-test"
+    rm -rf "$work"
+    rc=0
+    sh "$script" "$BR_OUT/images" "$work" || rc=$?
+    # A file the test did not produce is skipped; one that exists but will not copy is a failure
+    copied=""
+    for f in serial-1.log serial-2.log session.log countdown.png hub.png return.png; do
+        [ -f "$work/$f" ] || continue
+        if cp "$work/$f" "$out/"; then copied="$copied$f "; else
+            echo "COPY FAILED: $work/$f -> $out"
+            [ "$rc" -ne 0 ] || rc=1
+        fi
+    done
+    echo "COPIED: $copied-> $out"
+    return "$rc"
+}
+
 # Native Linux debug build of the synced tree, then the gtest suite (tests/tests.h is compiled
 # into src/debug/debug.cpp in C_DEBUG builds). Its own mirror: build products in ~/kiosk-src
 # would be rsynced into Buildroot's package build.
@@ -182,7 +208,7 @@ cmd_native_test() {
 }
 
 mkdir -p "$LOG_DIR"
-action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test|powercut-test|native-test ...}"
+action="${1:?usage: wsl-buildroot.sh check|sync|defconfig|build|boot-test|powercut-test|firstrun-test|native-test ...}"
 shift
 case "$action" in
     check) cmd_check ;;
@@ -191,6 +217,7 @@ case "$action" in
     build) cmd_build "$@" ;;
     boot-test) cmd_boot_test "$@" ;;
     powercut-test) cmd_powercut_test "$@" ;;
+    firstrun-test) cmd_firstrun_test "$@" ;;
     native-test) cmd_native_test "$@" ;;
     *) echo "unknown action: $action" >&2; exit 2 ;;
 esac

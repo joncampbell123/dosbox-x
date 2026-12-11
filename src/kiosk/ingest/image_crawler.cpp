@@ -1906,6 +1906,27 @@ bool ImageCrawler::ScanAndCatalogMachine(
         }
     }
 
+    // An imported title (GOG/Steam import) owns its own folder: the import chose the launch
+    // executable (GOG's START.EXE, not the EOB.EXE the scan would pick), so the scan files no
+    // second title there. Subfolders stay scannable (a compilation imported as one launcher keeps
+    // its other games), and a drive root is never claimed.
+    std::vector<std::pair<std::string, size_t>> imported_dirs;
+    for (size_t i = 0; i < existing.size(); ++i) {
+        const std::string& origin = existing[i].source_origin;
+        const bool is_import = origin.size() > 7 && origin.compare(origin.size() - 7, 7, "_IMPORT") == 0;
+        if (is_import && !existing[i].guest_working_dir.empty()) {
+            const std::string dir = ToUpperAscii(NormalizeGuestDir(existing[i].guest_working_dir));
+            if (dir.size() > 3) imported_dirs.push_back(std::make_pair(dir, i));
+        }
+    }
+    auto find_owning_import_idx = [&](const std::string& work_dir) -> int {
+        const std::string dir = ToUpperAscii(NormalizeGuestDir(work_dir));
+        for (size_t j = 0; j < imported_dirs.size(); ++j) {
+            if (dir == imported_dirs[j].first) return static_cast<int>(imported_dirs[j].second);
+        }
+        return -1;
+    };
+
     auto find_existing_idx = [&](const std::string& key, uint32_t target_cluster) -> int {
         if (target_cluster >= 2) {
             for (size_t j = 0; j < existing_clusters.size(); ++j) {
@@ -1955,6 +1976,7 @@ bool ImageCrawler::ScanAndCatalogMachine(
         const uint32_t cr_cluster = discovered_clusters[i];
 
         int exist_idx = find_existing_idx(key, cr_cluster);
+        if (exist_idx < 0) exist_idx = find_owning_import_idx(cr.working_dir);
         if (exist_idx >= 0) {
             out_summary.skipped_duplicates++;
             // Backfill icon_cache_path if this SCANNED item previously lacked an icon

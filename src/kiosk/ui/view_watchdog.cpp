@@ -79,7 +79,7 @@ void ViewWatchdog::RefreshPreview() {
     }
 
     m_preview.title = "Quick Start: Default DOSBox-X";
-    m_preview.subtitle = "Integrated DOS Shell with C: Drive";
+    m_preview.subtitle = "Integrated DOS Shell";
     m_preview.archetype_badge = "386DX-33 SVGA";
     m_preview.boot_mode_badge = "INTEGRATED DOS";
     m_loaded_preview_generation = target_gen;

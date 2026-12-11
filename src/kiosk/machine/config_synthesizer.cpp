@@ -45,6 +45,19 @@ bool ConfigSynthesizer::IsSafeGuestDosPath(const std::string& path) {
     return true;
 }
 
+bool ConfigSynthesizer::IsBatchExecutable(const std::string& exe) {
+    std::string e = exe;
+    while (!e.empty() && (e.back() == '"' || e.back() == ' ' || e.back() == '\t')) e.pop_back();
+    // A bare name ("GO") may resolve to GO.BAT; CALL runs a .COM/.EXE normally too (DOS 3.3+)
+    const size_t name_start = e.find_last_of("\\/:");
+    const std::string name = (name_start == std::string::npos) ? e : e.substr(name_start + 1);
+    if (!name.empty() && name.find('.') == std::string::npos) return true;
+    if (e.size() < 4) return false;
+    std::string ext = e.substr(e.size() - 4);
+    for (size_t i = 0; i < ext.size(); ++i) ext[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(ext[i])));
+    return ext == ".BAT";
+}
+
 bool ConfigSynthesizer::IsSafeGuestExecutable(const std::string& exe) {
     if (exe.empty() || exe[0] == '\\' || exe[exe.size() - 1] == '\\' || !IsSafeGuestDosPath(exe)) return false;
     // Bare names ("TIE") are legal: the shell resolves .COM/.EXE/.BAT in the given directory.
@@ -264,8 +277,14 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
             if (!floppy_a_queue.empty()) {
                 ss << "# Boot OS installer from Floppy Drive A:\n"
                    << "BOOT -l a\n";
+            } else if (drive_bindings.find("D") != drive_bindings.end() && !drive_bindings["D"].empty() &&
+                       inputs.cd_boot_floppy_emulation) {
+                // Floppy-emulation El Torito image (Windows 95/98 CDs): mount it as A: and boot it
+                ss << "# Boot OS installer from the El Torito floppy image on Optical Drive D:\n"
+                   << "IMGMOUNT A -bootcd D\n"
+                   << "BOOT -l a\n";
             } else if (drive_bindings.find("D") != drive_bindings.end() && !drive_bindings["D"].empty()) {
-                // El Torito CD-ROM boot uses BOOT -el-torito D: (BOOT -l d boots 2nd HDD)
+                // No-emulation El Torito CD-ROM boot uses BOOT -el-torito D: (BOOT -l d boots 2nd HDD)
                 ss << "# Boot OS installer from El Torito Optical Drive D:\n"
                    << "BOOT -el-torito D:\n";
             } else {
@@ -378,6 +397,9 @@ std::string ConfigSynthesizer::SynthesizeAutoexec(
                 exe_path += ":\\";
                 if (!work_dir.empty()) exe_path += work_dir + "\\";
                 exe_path += item->guest_executable;
+                if (IsBatchExecutable(item->guest_executable)) {
+                    ss << "CALL "; // Or the shell chains to it and never reaches EXIT below
+                }
                 if (exe_path.find(' ') != std::string::npos) {
                     ss << "\"" << exe_path << "\"";
                 } else {

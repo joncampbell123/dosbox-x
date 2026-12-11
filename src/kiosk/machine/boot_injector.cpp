@@ -157,8 +157,41 @@ const char* BootInjector::GetAutoexecHookMarker() {
     return "REM --- DOSBOX-X KIOSK DISPATCH HOOK (DO NOT REMOVE) ---";
 }
 
+namespace {
+
+const char* const kAutoexecHookCall = "IF EXIST B:\\KIOSKGO.BAT CALL B:\\KIOSKGO.BAT";
+
+// Hooks written before part 24 had no '@', so a guest AUTOEXEC without @ECHO OFF (usual
+// for Win9x) echoed them at every boot. Prefixes exactly those two lines, keeping each
+// line's own ending; anything else that mentions KIOSKGO.BAT is the user's and is left alone.
+std::string UpgradeLegacyHookLines(const std::string& content) {
+    std::string out;
+    out.reserve(content.size() + 2);
+    size_t pos = 0;
+    while (pos < content.size()) {
+        size_t line_end = content.find('\n', pos);
+        size_t next_pos = (line_end == std::string::npos) ? content.size() : (line_end + 1);
+        size_t text_end = (line_end == std::string::npos) ? content.size() : line_end;
+        if (text_end > pos && content[text_end - 1] == '\r') --text_end;
+        const std::string text = content.substr(pos, text_end - pos);
+        const size_t first = text.find_first_not_of(" \t");
+        const size_t last = text.find_last_not_of(" \t");
+        const std::string trimmed = (first == std::string::npos) ? std::string() : text.substr(first, last - first + 1);
+        if (trimmed == BootInjector::GetAutoexecHookMarker() || ToUpperAscii(trimmed) == kAutoexecHookCall) {
+            out += "@" + trimmed + content.substr(text_end, next_pos - text_end);
+        } else {
+            out += content.substr(pos, next_pos - pos);
+        }
+        pos = next_pos;
+    }
+    return out;
+}
+
+} // anonymous namespace
+
 std::string BootInjector::GetAutoexecHookBlock() {
-    return std::string(GetAutoexecHookMarker()) + "\r\nIF EXIST B:\\KIOSKGO.BAT CALL B:\\KIOSKGO.BAT\r\n";
+    // '@' keeps both lines from echoing when the guest's AUTOEXEC.BAT has no @ECHO OFF
+    return std::string("@") + GetAutoexecHookMarker() + "\r\n@" + kAutoexecHookCall + "\r\n";
 }
 
 bool BootInjector::HasAutoexecHook(const std::string& content) {
@@ -171,7 +204,7 @@ bool BootInjector::HasAutoexecHook(const std::string& content) {
 
 std::string BootInjector::InjectAutoexecHookToString(const std::string& existing_content) {
     if (HasAutoexecHook(existing_content)) {
-        return existing_content;
+        return UpgradeLegacyHookLines(existing_content);
     }
 
     std::string cleaned = existing_content;
@@ -221,12 +254,12 @@ bool BootInjector::EnsureOneTimeAutoexecHook(const std::string& hdd_or_autoexec_
                                   static_cast<uint8_t>(content[510]) == 0x55 &&
                                   static_cast<uint8_t>(content[511]) == 0xAA;
         if (small && !has_boot_sig) {
-            if (HasAutoexecHook(content)) {
+            const std::string updated = InjectAutoexecHookToString(content);
+            if (updated == content) {
                 // A previous attempt may have renamed the hooked file in place but failed to
                 // sync its directory: only report success once the entry is durable.
                 return KioskSyncHostDirectoryOf(hdd_or_autoexec_path);
             }
-            const std::string updated = InjectAutoexecHookToString(content);
             return KioskWriteHostFileAtomically(hdd_or_autoexec_path, updated);
         }
     }
@@ -268,15 +301,25 @@ bool BootInjector::EnsureOneTimeAutoexecHook(const std::string& hdd_or_autoexec_
             return false;
         }
         existing.assign(bytes.begin(), bytes.end());
-        if (HasAutoexecHook(existing)) {
-            return true; // Idempotent: zero writes when the hook is already present
-        }
     }
 
     const std::string target = has_autoexec ? InjectAutoexecHookToString(existing) : GetAutoexecHookBlock();
+    if (has_autoexec && target == existing) {
+        return true; // Idempotent: zero writes when the current hook is already present
+    }
     const std::vector<uint8_t> target_bytes(target.begin(), target.end());
-    if (!volume.WriteFileReplacing(KioskFatVolume::kRootDir, "AUTOEXEC.BAT", target_bytes, err) ||
-        !volume.Commit(&err)) {
+    if (!volume.WriteFileReplacing(KioskFatVolume::kRootDir, "AUTOEXEC.BAT", target_bytes, err)) {
+        volume.DiscardChanges(); // Only staged: nothing reached the disk
+        // The only rewrite of a hooked file is the '@' upgrade, which is cosmetic: the old hook
+        // still dispatches, so a full disk does not cancel the launch.
+        if (has_autoexec && HasAutoexecHook(existing)) {
+            LOG_MSG("KIOSK: AUTOEXEC hook upgrade skipped (%s); keeping the existing hook", err.c_str());
+            return true;
+        }
+        LOG_MSG("KIOSK: AUTOEXEC hook failed: %s", err.c_str());
+        return false;
+    }
+    if (!volume.Commit(&err)) {
         LOG_MSG("KIOSK: AUTOEXEC hook failed: %s", err.c_str());
         return false;
     }
@@ -340,6 +383,8 @@ std::string BootInjector::SynthesizeKioskGoBat(
 
     if (IsWindowsLaunchMechanism(item.launch_mechanism)) {
         ss << "C:\\WINDOWS\\WIN.COM " << exe_str;
+    } else if (ConfigSynthesizer::IsBatchExecutable(exe_str)) {
+        ss << "CALL " << exe_str; // Or DOS chains to it and never runs B:\KIOSKEXT.COM below
     } else {
         ss << exe_str;
     }

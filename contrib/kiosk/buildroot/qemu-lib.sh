@@ -1,4 +1,5 @@
-# Shared helpers for the appliance QEMU tests (qemu-boot-test.sh, qemu-powercut-test.sh).
+# Shared helpers for the appliance QEMU tests (qemu-boot-test.sh, qemu-powercut-test.sh,
+# qemu-firstrun-test.sh).
 # Source it after setting WORK (a private temporary directory). POSIX sh.
 #
 # Needs qemu-system-x86_64, OVMF (override with OVMF=...), mtools, e2fsprogs (debugfs), python3.
@@ -122,6 +123,53 @@ EOF
     wait "$QEMU_PID" 2>/dev/null || true
     QEMU_PID=
     [ "$ql_cut" -ne 2 ]
+}
+
+# Sends human-monitor commands to the running VM, one per argument, each waiting for the next
+# prompt. Fails when the monitor cannot be reached (QEMU stopped). Used for "sendkey <keys>"
+# (QEMU key names, e.g. "shift", "ctrl-f12") and by ql_screendump.
+ql_monitor() { # <command>...
+    python3 - "$WORK/monitor" "$@" <<'EOF'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(60)
+s.connect(sys.argv[1])
+buf = b''
+def until_prompt():
+    global buf
+    while b'(qemu)' not in buf:
+        chunk = s.recv(4096)
+        if not chunk:  # QEMU closed the monitor before answering
+            raise SystemExit('monitor closed before the (qemu) prompt')
+        buf += chunk
+    buf = buf.split(b'(qemu)', 1)[-1]
+until_prompt()  # banner
+for cmd in sys.argv[2:]:
+    s.sendall((cmd + '\n').encode())
+    until_prompt()
+s.close()
+EOF
+}
+
+# Saves the VM's screen as <png> without stopping it. A failed screenshot is reported, not fatal.
+ql_screendump() { # <png>
+    rm -f "$WORK/shot.ppm"
+    ql_monitor "screendump $WORK/shot.ppm" || { echo "no screenshot: monitor unreachable"; return 0; }
+    python3 - "$WORK/shot.ppm" "$1" <<'EOF' || echo "no screenshot: conversion failed"
+import struct, sys, zlib
+data = open(sys.argv[1], 'rb').read()
+parts = data.split(b'\n', 3)  # P6, "w h", maxval, pixels
+w, h = map(int, parts[1].split())
+pixels = parts[3]
+rows = b''.join(b'\x00' + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
+def chunk(kind, body):
+    return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xffffffff)
+with open(sys.argv[2], 'wb') as f:
+    f.write(b'\x89PNG\r\n\x1a\n')
+    f.write(chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)))
+    f.write(chunk(b'IDAT', zlib.compress(rows, 9)))
+    f.write(chunk(b'IEND', b''))
+EOF
 }
 
 # Copies the data partition (KIOSK_DATA, partition 3) of <disk> to <file> and checks it the way

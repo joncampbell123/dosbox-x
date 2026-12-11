@@ -9,12 +9,14 @@
 #include "kiosk_host.h"
 #include "ingest/usb_bridge.h"
 #include "ingest/archive_importer.h"
+#include "ingest/media_inspector.h"
 #include "machine/archetypes.h"
 #include "machine/config_synthesizer.h"
 #include "machine/boot_injector.h"
 #include "fs/fat_volume.h"
 #include "services/job_worker.h"
 #include "services/library_service.h"
+#include "emu_bridge/kiosk_media_bridge.h"
 #include "control.h"
 #include "dosbox.h"
 #include "logging.h"
@@ -60,6 +62,53 @@ bool Kiosk_RegisterDosPrograms(void) {
     if (!Kiosk_IsModeActive()) return false;
     PROGRAMS_MakeFile(kKioskLockProgramName, KIOSKLCK_ProgramStart, kKioskLockProgramVfsDir);
     return true;
+}
+
+namespace {
+// Set when a guest OS boots; the next DOS kernel boot is then a reset of that guest
+bool kiosk_guest_reboot_pending = false;
+
+void KioskGuestOsBootEvent(Section* /*sec*/) { Kiosk_NoteGuestOsBoot(); }
+void KioskDosKernelBootEvent(Section* /*sec*/) { Kiosk_OnDosKernelBoot(); }
+} // anonymous namespace
+
+void Kiosk_InstallRebootHooks(void) {
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    AddVMEventFunction(VM_EVENT_GUEST_OS_BOOT, AddVMEventFunctionFuncPair(KioskGuestOsBootEvent));
+    AddVMEventFunction(VM_EVENT_DOS_BOOT, AddVMEventFunctionFuncPair(KioskDosKernelBootEvent));
+}
+
+void Kiosk_NoteGuestOsBoot(void) {
+    if (Kiosk_IsModeActive()) kiosk_guest_reboot_pending = true;
+}
+
+bool Kiosk_OnDosKernelBoot(void) {
+    if (!kiosk_guest_reboot_pending) return false;
+    LOG_MSG("KIOSK: Guest reset through the BIOS POST; rebuilding [autoexec] from the live drives.");
+    Kiosk_PrepareInSessionReboot(/*guest_kernel_was_disabled=*/true);
+    return true;
+}
+
+void Kiosk_PrepareInSessionReboot(bool guest_kernel_was_disabled) {
+    kiosk_guest_reboot_pending = false;
+    if (!Kiosk_IsModeActive()) return;
+    const std::string live_a = KioskMediaBridge::GetActiveDiskPath(0);
+    const std::string live_b = KioskMediaBridge::GetActiveDiskPath(1);
+    const std::string live_d = KioskMediaBridge::GetActiveDiskPath(3);
+    const std::string live_e = KioskMediaBridge::GetActiveDiskPath(4);
+    std::string reboot_autoexec;
+    if (KioskManager::GetInstance().BuildInSessionRebootAutoexec(reboot_autoexec, live_a, live_b, live_d, live_e)) {
+        Section_line* autoexec_sec = static_cast<Section_line*>(control->GetSection("autoexec"));
+        if (autoexec_sec != NULL) {
+            autoexec_sec->data = reboot_autoexec;
+            LOG_MSG("KIOSK: Updated in-session reboot [autoexec] from live drive state (A='%s', D='%s').",
+                    live_a.c_str(), live_d.c_str());
+        }
+    }
+    /* The reboot drops ejected floppies; a booted guest's DOS kernel has no files on them */
+    if (guest_kernel_was_disabled) KioskMediaBridge::DiscardEjectedMedia();
 }
 
 static const char* KioskStateName(KioskState state) {
@@ -849,7 +898,10 @@ bool KioskManager::SynthesizeAndPrepareLaunch(std::string& out_synthesized_conf)
         if (!machine.os_installed && item_ptr == nullptr && has_installer_media && hdd_file_exists) {
             boot_installer_media = true;
             LOG_MSG("KIOSK: Pending OS installation (!os_installed) with bound installer media; booting installer without AUTOEXEC hook.");
-        } else if (!hdd_file_exists || !m_ctx.boot_injector.EnsureOneTimeAutoexecHook(machine.primary_hdd_path)) {
+        } else if (!hdd_file_exists ||
+                   // Only a title launch needs the AUTOEXEC dispatch hook: a machine-only boot
+                   // leaves the guest disk as the user made it (part 24, §9.2)
+                   (item_ptr != nullptr && !m_ctx.boot_injector.EnsureOneTimeAutoexecHook(machine.primary_hdd_path))) {
             LOG_MSG("KIOSK: SynthesizeAndPrepareLaunch failed: Unable to prepare primary HDD image '%s'.",
                     machine.primary_hdd_path.c_str());
             TryTransition(KioskState::STATE_SHELL_INTERACTIVE);
@@ -996,6 +1048,22 @@ AutoexecInputs KioskManager::BuildAutoexecInputs(const std::vector<CaddyBindingR
             inputs.escaped_usb_media_ids.insert(b.media_id);
         }
     }
+    // The D: image an installer boot uses is the mounted one with the lowest slot_order (the
+    // synthesizer's order, after dropping unsafe paths and rejected USB media). Floppy-emulation El Torito discs
+    // (Windows 95/98) boot through A:; the synthesizer cannot read files itself.
+    const CaddyBindingRecord* boot_cd = nullptr;
+    for (size_t i = 0; i < caddy.size(); ++i) {
+        const CaddyBindingRecord& b = caddy[i];
+        if (b.target_drive != "D" || b.resolved_file_path.empty()) continue;
+        // A path the synthesizer refuses to emit is never mounted, so it cannot pick the boot method
+        if (!ConfigSynthesizer::IsSafeAutoexecMountPath(b.resolved_file_path)) continue;
+        if (!b.media_id.empty() && inputs.escaped_usb_media_ids.count(b.media_id) != 0) continue;
+        if (boot_cd == nullptr || b.slot_order < boot_cd->slot_order) boot_cd = &b;
+    }
+    int media_type = -1;
+    if (boot_cd != nullptr && MediaInspector::ReadElToritoBootMediaType(boot_cd->resolved_file_path, media_type)) {
+        inputs.cd_boot_floppy_emulation = (media_type >= 1 && media_type <= 3);
+    }
     inputs.auto_mount_usb_docs = GetConfig().auto_mount_usb_docs;
     if (inputs.auto_mount_usb_docs) {
         inputs.usb_documents_dir = usb.GetPreferredUsbDocumentsDir();
@@ -1028,6 +1096,33 @@ void KioskManager::AbortSessionToShell() {
     LOG_MSG("KIOSK: User aborted active session to return to Kiosk Shell.");
     OnGuestShutdown(KioskShutdownReason::USER_OVERLAY_ABORT);
 }
+
+namespace {
+// Whether the image's first FAT volume has an OS loader in its root (MS-DOS and Windows 9x
+// IO.SYS, FreeDOS KERNEL.SYS, PC DOS IBMBIO.COM, Windows NT/2000 NTLDR, OS/2 OS2LDR). Read-only. While a session runs,
+// DOSBox-X holds the mounted image without sharing (Windows lockmount) and may still buffer the
+// guest's writes, so a mounted image is read through the emulator's own disk; otherwise the file.
+bool HddHoldsInstalledOs(const std::string& hdd_path) {
+    if (hdd_path.empty()) return false;
+    KioskFatVolume volume;
+    std::string err;
+    imageDisk* mounted = KioskMediaBridge::FindMountedHardDisk(KioskHost::GetEmulatorPath(hdd_path));
+    const bool opened = (mounted != NULL)
+                            ? volume.OpenImageDisk(mounted, &err)
+                            : volume.OpenImageFile(hdd_path, /*writable=*/false, &err);
+    if (!opened) {
+        LOG_MSG("KIOSK: Could not read '%s' to look for an installed OS: %s", hdd_path.c_str(), err.c_str());
+        return false;
+    }
+    static const char* const kSystemFiles[] = { "\\IO.SYS", "\\KERNEL.SYS", "\\IBMBIO.COM",
+                                                "\\NTLDR", "\\OS2LDR" };
+    for (const char* name : kSystemFiles) {
+        FatDirEntry entry;
+        if (volume.FindPath(name, entry) && !entry.is_directory) return true;
+    }
+    return false;
+}
+} // anonymous namespace
 
 bool KioskManager::BuildInSessionRebootAutoexec(
     std::string& out_autoexec_body,
@@ -1077,24 +1172,41 @@ bool KioskManager::BuildInSessionRebootAutoexec(
     // - If a floppy is still inserted in Drive A:, boot from A: (e.g. mid-install FDISK reboot).
     // - If Drive A: is ejected and OS is not yet marked installed but CD D: is present, boot D:.
     // - Otherwise (all installer media ejected), boot from primary HDD C:.
-    const bool boot_installer = !live_drive_a.empty() || (!machine.os_installed && !live_drive_d.empty());
+    // - A CD left in D: stops forcing the installer once the hard disk holds an installed OS:
+    //   a floppy-emulation boot CD (Windows 95/98) puts its boot image in A: where the media
+    //   bridge does not see it and the user cannot eject it, so Setup's final restart would
+    //   otherwise boot the CD and start Setup over.
+    const bool hdd_has_os = !machine.os_installed && HddHoldsInstalledOs(machine.primary_hdd_path);
+    const bool boot_installer = !live_drive_a.empty() ||
+                                (!machine.os_installed && !live_drive_d.empty() && !hdd_has_os);
 
     // No journal recovery needed here: the guest-session pin taken at launch has kept every
     // kiosk FAT writer off this HDD since it was mounted, so no kiosk write can be pending.
 
     if (!boot_installer && !machine.os_installed && !machine.primary_hdd_path.empty()) {
-        std::FILE* hdd = KioskHost::OpenFile(machine.primary_hdd_path, "rb"); // UTF-8 path
-        if (hdd != nullptr) {
-            unsigned char mbr[512] = {0};
-            const size_t got = std::fread(mbr, 1, sizeof(mbr), hdd);
-            std::fclose(hdd);
-            if (got == 512 && mbr[510] == 0x55 && mbr[511] == 0xAA) {
-                machine.os_installed = true;
-                if (m_ctx.db.UpdateMachine(machine)) {
-                    LOG_MSG("KIOSK: Detected bootable MBR on '%s' after installer media ejection; marked '%s' as os_installed=true.",
-                            machine.primary_hdd_path.c_str(), machine.display_name.c_str());
-                }
+        // Only OS files on the disk mark the install complete. A boot signature alone (a disk
+        // partitioned but not yet formatted, with the installer ejected early) still boots C:
+        // for this reboot, but the next launch keeps offering the installer.
+        if (hdd_has_os) {
+            machine.os_installed = true;
+            if (m_ctx.db.UpdateMachine(machine)) {
+                LOG_MSG("KIOSK: Detected an installed OS on '%s' after installer media ejection; marked '%s' as os_installed=true.",
+                        machine.primary_hdd_path.c_str(), machine.display_name.c_str());
             }
+        }
+    }
+
+    // A session that began as an installer boot has no dispatch floppy. Booting C: brings the
+    // idle one (KIOSKEXT.COM only): with B: empty, a hooked AUTOEXEC.BAT's IF EXIST B:\...
+    // stopped the boot at "General failure reading drive B".
+    if (!boot_installer && dispatch_path.empty()) {
+        const std::string idle_path = KioskHost::GetSessionDispatchImagePath();
+        if (m_ctx.boot_injector.BuildIdleDispatchVolume(idle_path)) {
+            dispatch_path = idle_path;
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_active_dispatch_image_path = idle_path;
+        } else {
+            LOG_MSG("KIOSK: Could not build the idle dispatch floppy for the reboot; B: stays empty.");
         }
     }
 
@@ -1105,10 +1217,23 @@ bool KioskManager::BuildInSessionRebootAutoexec(
         machine, nullptr, live_caddy, reboot_inputs
     );
     const std::string header = "[autoexec]\n";
-    if (full_autoexec.compare(0, header.size(), header) == 0) {
-        out_autoexec_body = full_autoexec.substr(header.size());
-    } else {
-        out_autoexec_body = full_autoexec;
+    const std::string body = (full_autoexec.compare(0, header.size(), header) == 0)
+                                 ? full_autoexec.substr(header.size())
+                                 : full_autoexec;
+    // The body goes straight to the shell, not through the config parser (Config::ParseConfigFile),
+    // so drop what that parser skips: blank lines and lines whose first non-blank character is
+    // '#'. The shell would run a comment as a command ('Bad command or filename - "#"').
+    size_t pos = 0;
+    while (pos < body.size()) {
+        size_t end = body.find('\n', pos);
+        if (end == std::string::npos) end = body.size();
+        const std::string line = body.substr(pos, end - pos);
+        const size_t first = line.find_first_not_of(" \t\r");
+        if (first != std::string::npos && line[first] != '#') {
+            out_autoexec_body += line;
+            out_autoexec_body += '\n';
+        }
+        pos = end + 1;
     }
     return true;
 }

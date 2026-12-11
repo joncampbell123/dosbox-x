@@ -3,7 +3,7 @@
 **Project:** DOSBox-X Kiosk Edition
 **Document Status:** Living plan with progress tracking (update the status table as work lands)
 **Created:** November 29, 2026 (after PR #8 merged as `38bac82b8`)
-**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, merged via PR #14), `feat/kiosk-phase-9-part8` (3d-6 UI sweep, merged via PR #15), `feat/kiosk-phase-9-part9` (USB mount-scan CUE containment, merged via PR #16), `feat/kiosk-phase-9-part10` (KioskManager takes a context, merged via PR #17), `feat/kiosk-phase-9-part11` (subprocess runner, merged via PR #18), `feat/kiosk-phase-9-part12` (schema versions, busy timeout, visible DB fallback, merged via PR #19), `feat/kiosk-phase-9-part13` (one data root, UTF-8 host paths, merged via PR #20), `feat/kiosk-phase-9-part14` (DB transactions, merged via PR #21), `feat/kiosk-phase-9-part15` (Mode B two-phase publication, merged via PR #22), `feat/kiosk-phase-9-part16` (step 4 runtime gates, merged via PR #23), `feat/kiosk-phase-9-part17` (media manager move, merged via PR #24), `feat/kiosk-phase-9-part18` (step 6a, merged via PR #25), `feat/kiosk-phase-9-part19` (step 6b, merged via PR #27), `feat/kiosk-phase-9-part20` (step 7: tooling fixes and AGENTS.md landmarks, merged via PR #28), `feat/kiosk-phase-9-part21` (step 7: Phase 5–8 retrospective, ADRs, user guide, merged via PR #29), `feat/kiosk-phase-9-part22` (§9.4 upstream regression, merged via PR #30), `feat/kiosk-phase-9-part23` (§9.3 power-loss resilience, in progress)
+**Feature Branches:** `feat/kiosk-phase-9` (part 1, merged via PR #8), `feat/kiosk-phase-9-part2` (step 3c, merged via PR #9), `feat/kiosk-phase-9-part3` (3d-1..3d-3, merged via PR #10), `feat/kiosk-phase-9-part4` (3d-4, 3d-5, merged via PR #11), `feat/kiosk-phase-9-part5` (3d-6 first stage, merged via PR #12), `feat/kiosk-phase-9-part6` (3d-6 ownership, merged via PR #13), `feat/kiosk-phase-9-part7` (3d-6 ingest isolation, merged via PR #14), `feat/kiosk-phase-9-part8` (3d-6 UI sweep, merged via PR #15), `feat/kiosk-phase-9-part9` (USB mount-scan CUE containment, merged via PR #16), `feat/kiosk-phase-9-part10` (KioskManager takes a context, merged via PR #17), `feat/kiosk-phase-9-part11` (subprocess runner, merged via PR #18), `feat/kiosk-phase-9-part12` (schema versions, busy timeout, visible DB fallback, merged via PR #19), `feat/kiosk-phase-9-part13` (one data root, UTF-8 host paths, merged via PR #20), `feat/kiosk-phase-9-part14` (DB transactions, merged via PR #21), `feat/kiosk-phase-9-part15` (Mode B two-phase publication, merged via PR #22), `feat/kiosk-phase-9-part16` (step 4 runtime gates, merged via PR #23), `feat/kiosk-phase-9-part17` (media manager move, merged via PR #24), `feat/kiosk-phase-9-part18` (step 6a, merged via PR #25), `feat/kiosk-phase-9-part19` (step 6b, merged via PR #27), `feat/kiosk-phase-9-part20` (step 7: tooling fixes and AGENTS.md landmarks, merged via PR #28), `feat/kiosk-phase-9-part21` (step 7: Phase 5–8 retrospective, ADRs, user guide, merged via PR #29), `feat/kiosk-phase-9-part22` (§9.4 upstream regression, merged via PR #30), `feat/kiosk-phase-9-part23` (§9.3 power-loss resilience, merged via PR #31), `feat/kiosk-phase-9-part24` (§9.1/§9.2 end-to-end validation, in progress)
 **Reference Documents:**
 - [`DOSBox-X_Kiosk_Implementation_Plan.md` – Phase 9](./DOSBox-X_Kiosk_Implementation_Plan.md#phase-9-end-to-end-verification-hardening--merge-readiness)
 - [`kiosk_technical_review.md`](./kiosk_technical_review.md) (Phases 1–3 review)
@@ -42,10 +42,11 @@ This plan fixes the structure first. The end-to-end validation items (9.1–9.5 
 | **6** | Appliance: desktop GL, QEMU boot (6a); privilege drop, single bootloader, data fsck/grow (6b) | ✅ Done: desktop GL through libglvnd + EGL on KMSDRM, the image builds and passes the QEMU/UEFI boot test (part 18, PR #25 `b574b521e`); DOSBox-X runs as an unprivileged `kiosk` user with a root eject helper, GRUB only, the data partition checked every boot and grown to fill the disk, size-capped log (part 19, PR #27 `1bf91a7bd`) | PR #25, PR #27 |
 | **7** | Docs: AGENTS.md landmarks, Phase 5–8 retrospectives, ADRs, user guide | ✅ Done: tooling fixes and AGENTS.md landmarks (part 20, PR #28 `293156c8a`); [Phase 5–8 retrospective](./Phase5_to_8_Retrospective.md), [ADRs](./adr/README.md) for steps 2, 3, 6a and 6b, and the [user guide](./Kiosk_User_Guide.md) renamed and extended through Phase 8 and the appliance (part 21, PR #29 `d7691bb2c`) | PR #28, PR #29 |
 | **9.4** | Upstream regression: non-kiosk builds and a kiosk build without `-kiosk-mode` behave as upstream | ✅ Done: footprint check in the pre-commit hook, baseline-vs-HEAD harness, upstream CI on the fork, and the regressions they found (part 22, PR #30 `414de205b`, [below](#94-upstream-regression-part-22)) | PR #30 |
-| **9.3** | Power loss: repeated power cuts on one appliance disk; the catalog and data partition recover | 🟡 In progress: catalog check and backup restore, data-partition repair and notices, QEMU power-cut test (part 23, [below](#93-power-loss-resilience-part-23)) | `feat/kiosk-phase-9-part23` |
-| **9.1, 9.2, 9.5** | End-to-end validation (see implementation plan) | ⬜ After 9.3 | — |
+| **9.3** | Power loss: repeated power cuts on one appliance disk; the catalog and data partition recover | ✅ Done: catalog check and backup restore, data-partition repair and notices, QEMU power-cut test (part 23, PR #31 `724d7d623`, [below](#93-power-loss-resilience-part-23)) | PR #31 |
+| **9.1, 9.2** | End-to-end validation: first-run appliance (MS-DOS 6.22 install, GOG import, scan) and populated system (DOS and Win9x titles, return, clean machine boots) | 🟡 In progress: run on the desktop build with real media, ten defects fixed, QEMU first-run test (part 24, [below](#91-and-92-end-to-end-validation-part-24)) | `feat/kiosk-phase-9-part24` |
+| **9.5** | Appliance items (see implementation plan) | ⬜ Next | — |
 
-Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **224** / **228** after the §9.3 catalog recovery and data-partition notices (and its PR review) → **228** / **232** after its fourth review round → **233** / **236** after its fifth → **238** / **241** after its sixth (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
+Test-suite size: 77 kiosk tests on `master` before Phase 9 → **108** after PR #8 → **110** after step 3c → **113** after 3d-1 → **114** after 3d-2 → **119** after 3d-3 → **122** after the PR #10 review fixes (3d-4/3d-5 are pure moves) → **131** after the PR #11 import-hardening fixes → **132** after 3d-6 → **137** after 3d-6 ownership → **140** after 3d-6 ingest isolation → **141** after the 3d-6 UI sweep → **143** after the USB mount-scan fix → **145** after its second review round → **146** after `KioskManager` takes a context → **153** after the subprocess runner → **159** after schema versions and the busy timeout → **160** after its toast fix → **164** after one data root and UTF-8 host paths → **172** after DB transactions → **175** after its review → **185** after Mode B two-phase publication and streamed injection → **188** after its review → **191** after the step 4 runtime gates → **195** after the media manager move → **198** on Linux after part 19 (three Linux-only eject tests; Windows stays at 195) → **196** (Windows) / **199** (Linux) after the §9.4 Z: gate → **224** / **228** after the §9.3 catalog recovery and data-partition notices (and its PR review) → **228** / **232** after its fourth review round → **233** / **236** after its fifth → **238** / **241** after its sixth → **247** / **250** after the §9.1/§9.2 validation fixes (part 24) → **250** / **253** after its PR #32 review → **251** / **254** after the second round (`--gtest_filter=Kiosk*`). Upstream's own 54 tests run beside them in every `-tests` build.
 
 ## 3. What part 1 delivered (PR #8, merged `38bac82b8`)
 
@@ -771,6 +772,126 @@ Re-verified: 238 Windows and 241 Linux Kiosk tests (295 with upstream's); legacy
 - `quick_check` does not compare indexes with their tables, and a torn page that is still structurally valid is undetectable without page checksums. One backup generation is kept.
 - A desktop catalog shared by two kiosk processes is not handled.
 
+### §9.1 and §9.2: end-to-end validation (part 24)
+Implementation plan §9.1: cold boot, 30 s countdown, cancel, New Machine Wizard (386DX), MS-DOS 6.22 three-disk install with the F12+D caddy, GOG import, crawler indexing. §9.2: DOS and Win9x titles launched from the carousel, a clean return when they exit, and a machine boot to a clean prompt or desktop without hooks.
+
+Before this part:
+- Only steps 1+ and 3c were recorded as verified live.
+- No guest OS had been installed through the kiosk, and no Win9x launch or guest-to-hub return had been run.
+- No test boots a guest: the unit tests check synthesized text.
+
+**Method.**
+- **Windows desktop build** (`Debug SDL2`), driven as a user would: a scratch data root (`LOCALAPPDATA` pointed at a sandbox, so the real `%LOCALAPPDATA%\DOSBox-Kiosk` was never touched), window screenshots (`PrintWindow`), clicks, and scancode-level keys (`keybd_event`; text typed with `SendKeys` reaches ImGui fields but not the guest). Each step: screenshot, act, then check the `LOG: KIOSK:` lines and the catalog. Processes were stopped by PID only. The driver script is not committed.
+- **Media**, used from copies, never committed:
+  - MS-DOS 6.22: three 1.44 MB disks.
+  - Windows 95 OSR2: a bootable ISO that boots through a floppy-emulation El Torito image.
+  - Eye of the Beholder: a GOG `setup_*.exe`; `innoextract` was on `PATH`.
+  - Indiana Jones and the Fate of Atlantis: a Steam `.zip`.
+- **Appliance (QEMU, TCG):** `contrib/kiosk/buildroot/qemu-firstrun-test.sh` (`buildroot-runner -Action FirstRunTest`) covers what needs no media or mouse:
+  - a first boot on an empty data partition, a screenshot during the countdown, Shift through QEMU's monitor (`sendkey`), and a screenshot of the hub;
+  - a seeded title (`GAME.BAT` writes `DONE.TXT` and exits) that must return to the hub.
+  - `qemu-lib.sh` gained `ql_monitor` and `ql_screendump`.
+
+**Results (Windows desktop build).**
+- **§9.1:**
+  - **Countdown:** it shows 30 s. Left alone, it boots Default DOSBox-X to `Z:\>`, and `EXIT` relaunches into the hub. A key press cancels it, and the cancel is logged.
+  - **Wizard:** 386DX, MS-DOS 6.22, a 250 MB blank disk and Disk 1 bound to A:. **Create & Boot Now** boots Setup from A:.
+  - **Install:**
+    - Setup partitions the disk, restarts from A:, formats, and copies Disk 1. Disks 2 and 3 go in from the overlay's **[+] Global Media / USB** drawer, with DSKCHG each time (fix 4). The wizard binds only Disk 1.
+    - Quitting to the hub mid-install and booting the machine again resumes Setup.
+    - After ejecting A: at "Remove disks", the restart boots MS-DOS from C:, and the machine is marked installed (fix 5).
+  - **GOG import:** Eye of the Beholder's `.exe` went into the MS-DOS disk (Mode B, `C:\GAMES\EYEOFTHE`), and the Atlantis zip became a container (Mode A).
+  - **Scan:** it finds Eye of the Beholder and counts it as the import's duplicate (fix 7). MS-DOS's own utilities are skipped.
+- **§9.2:**
+  - **Eye of the Beholder from the carousel:** MS-DOS boots, `KIOSKGO.BAT` runs `START.EXE`, and choosing **Exit** runs `KIOSKEXT.COM`. APM powers the guest off, the kiosk relaunches into the carousel, and the play count is 1.
+  - **Atlantis (container):** the kiosk side works (C: mounted, Z: locked, game started). The game stops with "Unable to find 'ATLANTIS.000'" (see Findings); the overlay's **Quit to Kiosk Hub** returns.
+  - **A `.BAT` title** (seeded): it returns to the hub (fix 10).
+  - **MS-DOS machine boot:** a clean `C:\>`. A machine-only boot leaves `AUTOEXEC.BAT` as it was (fix 2). The hook a title launch adds is `@`-prefixed, so it never echoes. `B:\KIOSKEXT` returns to the hub.
+  - **Windows 95:**
+    - Created with the wizard: Pentium MMX, Windows 95 OSR 2.5, a 1 GB blank disk, and the ISO on D:.
+    - Setup boots from the CD (fix 8). It used FAT32 ("large disk support"), took the CD key, copied the files, and restarted to the desktop.
+    - The scan indexed 30 Start-menu shortcuts. **Notepad** launched from **Applications** starts Windows with Notepad open (`WIN.COM NOTEPAD.EXE` from `AUTOEXEC.BAT`).
+    - Closing Notepad leaves Windows on its desktop (see Findings). **Start → Shut Down** powers off through APM and returns to the hub.
+    - A machine boot reaches a clean desktop. A restart with the CD still in D: boots Windows from C: (fix 9).
+
+**Defects found and fixed (each with a failing test first):**
+1. **The APM version was ignored.** Archetypes wrote `apmversion`, which DOSBox-X does not have; the `[cpu]` setting is `apmbios version` (`archetypes.cpp`).
+2. **A machine-only boot changed the guest disk.** It installed the `AUTOEXEC.BAT` hook, and the hook's `REM`/`IF` lines echoed at every boot of a guest without `@ECHO OFF` (Win9x). Now only a title launch installs the hook. Its lines are `@`-prefixed, and a hook written by an older build is upgraded in place, never doubled (`boot_injector.cpp`, `kiosk_main.cpp`).
+3. **The first-run countdown promised a C: drive** ("Integrated DOS Shell with C: Drive") that is not mounted (`view_watchdog.cpp`).
+4. **The overlay's media drawer had no height at 720×400.** The shelf kept a fixed 215 px, so Setup's later disks could not be picked. The shelf now takes half of the space left (`RuntimeOverlay::ShelfHeightWithPoolDrawer`).
+5. **Setup's restart put the ejected Disk 1 back.**
+   - MS-DOS Setup restarts with a `JMP F000:FFF0`, and so does Ctrl+Alt+Del under MS-DOS. In a booted guest that reset runs through the BIOS POST into a new DOS kernel boot, which never reaches sdlmain's `reboot_machine` branch, so the launch's `[autoexec]` mounted Disk 1 and booted A: again.
+   - Now a guest OS boot arms a rebuild that the next DOS kernel boot performs (VM events `GUEST_OS_BOOT`/`DOS_BOOT`, `Kiosk_InstallRebootHooks`).
+   - The sdlmain reboot block became one call, `Kiosk_PrepareInSessionReboot`.
+6. **The rebuilt `[autoexec]` printed `Bad command or filename - "#"`.** It goes straight to the shell, not through the config parser that drops comments; comment and blank lines are now dropped (`BuildInSessionRebootAutoexec`).
+7. **A scan duplicated a Mode B import.** The import launches `START.EXE`; the scan picked `EOB.EXE` in the same folder and filed "Eyeofthe". A GOG/Steam import now owns its own folder; subfolders stay scannable, so a compilation imported as one launcher keeps its other games (`ImageCrawler::ScanAndCatalogMachine`).
+8. **A Windows 95/98 CD could not boot.** `BOOT -el-torito D:` boots no-emulation images only ("Unable to locate bootable section"). The kiosk now reads the ISO's boot catalog (`MediaInspector::ReadElToritoBootMediaType`); a floppy-emulation image boots with `IMGMOUNT A -bootcd D` and `BOOT -l a` (`AutoexecInputs::cd_boot_floppy_emulation`).
+9. **A CD installer's last restart started Setup again.**
+   - The El Torito image in A: is invisible to the media bridge and cannot be ejected. With the CD in D: and the OS not yet marked installed, every reboot booted the CD.
+   - Now, once the disk holds a DOS/Windows system file (`IO.SYS`, `KERNEL.SYS`, `IBMBIO.COM`), a CD left in D: boots C:, and the machine is marked installed. While mounted, the disk is read through the emulator's own drive, because DOSBox-X holds the image file without sharing on Windows: the old MBR file read had failed silently.
+   - A reboot to C: in a session that began as an installer boot also mounts the idle dispatch floppy on B:. With B: empty, a hooked `AUTOEXEC.BAT` stopped at "General failure reading drive B / Abort, Retry, Fail?".
+10. **A title launched through a `.BAT` never returned.** DOS chains to a batch file run from another one, so the `EXIT` (Integrated DOS) or `B:\KIOSKEXT.COM` (`KIOSKGO.BAT`) after it never ran. Batch titles, and bare names that may resolve to one, are now `CALL`ed.
+
+**Review (code-reviewer), fixed:**
+- **Disk lookup:** the mounted-disk lookup compared names byte for byte. A case, slash or read-only-prefix difference would have fallen back to the locked file and brought back the Setup loop. `KioskMediaBridge::FindMountedHardDisk` now compares paths as the bridge's other lookups do, which also keeps `imageDiskList` out of `kiosk_main.cpp`.
+- **Which CD is inspected:** the El Torito check read the first D: binding as stored. It now reads the one the synthesizer boots: the lowest `slot_order`, without rejected USB media.
+- **Ownership rule:** narrowed to GOG/Steam imports and their own folder (fix 7).
+- **`CALL`:** now also used for a bare executable name (fix 10).
+- **`qemu-firstrun-test.sh`:** an empty count no longer aborts it under `set -e`.
+
+Kept:
+- Raw `.bin`/`.cue` CD images are not read for El Torito (cooked `.iso` only); such an installer keeps `BOOT -el-torito`.
+- A disk that already holds DOS before a Windows CD install boots C: on Setup's first restart.
+
+**PR #32 review (CodeRabbit), fixed:**
+- **Installed OS:** a boot signature alone no longer marks a machine installed. A disk that is partitioned but not formatted, rebooted with the installer ejected, still boots C: that once, but the next launch still offers the installer. Only an OS loader in the root of the disk's first FAT volume counts: `IO.SYS`, `KERNEL.SYS`, `IBMBIO.COM`, `NTLDR` or `OS2LDR` (the last two added after code-reviewer noted that an NT or OS/2 install would otherwise go back to Setup at every launch). An OS outside that (NTFS, a second partition) is not detected and there is no "mark installed" control; unbinding the installer media is the way out.
+- **El Torito CD choice:** a D: path the synthesizer refuses (`%`, quotes, control characters) no longer decides how the CD boots.
+- **Hook upgrade on a full disk:** the `@` upgrade adds two bytes. When it cannot be written (no free cluster), the old hook is kept and the launch goes on; a failed commit still cancels it.
+- **Overlay at 720x400:** with the drawer open, the drive cards stay in one row that scrolls sideways, so a fourth card (E:) no longer leaves the drawer no height. The selected caddy card scrolls into view, so its label shows in the shorter shelf; second round: it scrolls again when a narrower window moves it to another row.
+- **Test scripts:** FirstRunTest deletes only its own outputs, reports an output that will not copy, rejects `KEY_EVERY=0` (an endless loop), counts an unreadable serial log as a failure, and treats the monitor closing before its prompt as a failure.
+- **Docs:** Windows 98's CD folder is `D:\WIN98`.
+
+**Unit tests (new):**
+- `KioskArchetypeTest.ApmVersionUsesTheDosboxSettingName`
+- `KioskBootInjectorTest.AutoexecHookLinesDoNotEchoAndOldHooksAreUpgraded`
+- `KioskBootInjectorTest.BatchTitlesAreCalledSoTheReturnRuns`
+- `KioskWatchdogTest.FirstRunPreviewDoesNotPromiseACDrive`
+- `KioskRuntimeOverlayLayoutTest.PoolDrawerKeepsRoomInASmallWindow`
+- `KioskRebootTest.DosKernelBootAfterAGuestBootRebuildsAutoexecFromLiveDrives`
+- `KioskRebootTest.CdInstallerRebootBootsTheHddOnceItHoldsAnOs`
+- `KioskCrawlerTest.ScanLeavesAnImportedTitlesFolderToTheImport`
+- `KioskDiskCaddyTest.MediaInspectorReadsElToritoBootMediaType`
+- PR #32 review: `KioskBootInjectorTest.AHookUpgradeThatDoesNotFitKeepsTheOldHook`, `KioskRuntimeOverlayLayoutTest.DriveCardsStayInOneRowWhileThePoolDrawerIsOpen`, `KioskRuntimeOverlayLayoutTest.SelectedCaddyCardScrollsItsLabelIntoView`, `KioskRuntimeOverlayLayoutTest.SelectedCardThatMovesToAnotherRowScrollsIntoView`
+
+Extended: `RealHddMachineOnlyBootMountsIdleDispatchVolumeWithoutKioskGoBat` (the guest `AUTOEXEC.BAT` is unchanged) and `InSessionRebootRespectsEjectedInstallerFloppyAndMarksOsInstalled` (no comment lines; idle floppy on B:). In the PR #32 review: `CdInstallerRebootBootsTheHddOnceItHoldsAnOs` (a signature-only disk is not marked installed) and `MediaInspectorReadsElToritoBootMediaType` (an unsafe D: path is skipped); the two reboot tests that marked a signature-only disk installed now use a disk holding `IO.SYS`.
+
+**Results (QEMU appliance, TCG, Buildroot image of this part):**
+- **FirstRunTest passes.**
+  - First boot on an empty data partition: the catalog is created, the countdown is cancelled by Shift from QEMU's monitor, and it never expires. The hub is shown.
+  - Seeded title: `GAME.BAT` (now `CALL`ed) wrote `DONE.TXT`, the session ended with `SHELL_EXIT`, and `execv` relaunched into the hub with `--kiosk-skip-countdown`. The play count is 1, there was no wrapper restart, and no panic or trap occurred.
+- **First version of the test:** three presses at 50–62 s came before or after the countdown, which TCG had moved, so the test now presses Shift every 3 s from 20 s to 110 s.
+- **BootTest passes on the final image.**
+- **PowerCutTest was not rerun:** nothing in storage, the catalog or the data-partition scripts changed, and `qemu-lib.sh` only gained functions.
+
+**Findings, not fixed:**
+- **No automatic return when a Win9x title exits.** `KIOSKGO.BAT` starts Windows with the program (`WIN.COM <exe>`), and when the program closes Windows stays on its desktop; only **Start → Shut Down** (APM) or the overlay returns. Despite its name, `WIN9X_RUNONCE_HOOK` writes no RunOnce entry. Deferred by the user to its own part (Backlog).
+- **The Windows 95 CD install asks for the CD during the first boot.** Windows has no real-mode CD driver at that point, and the IDE CD driver comes later in hardware setup, so several "Insert disk" prompts appeared. Skipping or cancelling them worked, and `D:\WIN95` worked once Windows had its CD driver. The schema's `WIN9X_CAB_PRECOPY` install strategy (copy `\WIN95` to the disk before Setup) is not implemented; it is now in the Backlog for a later part.
+- **The El Torito boot image in A: is invisible to the overlay** (A: shows empty) and cannot be ejected, so Windows 95 Setup warns "remove all disks from floppy disk drives". The restart works anyway (fix 9).
+- **The Steam release of Atlantis embeds `ATLANTIS.000` in its Windows wrapper `.exe`.** The import succeeds but the game cannot start. The import's title comes from the archive's file name.
+- **`innoextract` is not in the appliance image**, so a GOG `.exe` import cannot work there (§9.5).
+- **Scanning is manual.** It does not run after an install or a Mode B import.
+- **A hooked `AUTOEXEC.BAT` stops on an empty B:.** Booted where B: exists but is empty (outside the kiosk, or a real PC with two floppy drives), it stops at "General failure reading drive B". Inside the kiosk, B: now holds a dispatch floppy whenever C: boots, unless writing the idle dispatch image fails at the reboot (logged as "Could not build the idle dispatch floppy"); then B: is empty and the same stop can happen.
+- **Cosmetic:** a long machine name runs under the overlay's View combo, and dispatch floppy files are dated 1980.
+- **The Windows relaunch loses its log.** The process relaunched after a session does not inherit the redirected stdout/stderr, so its log was not captured.
+
+**Verified:**
+- 247 Windows and 250 Linux Kiosk tests (304 on Linux with upstream's 54); after the PR #32 review, 250 and 253 (307); after its second round, 251 and 254 (308).
+- `Debug SDL2` and legacy `Debug` builds, and the smoke run.
+- `upstream-footprint.ps1 -All`, and the baseline-vs-HEAD harness (`Debug SDL2` and `Debug`): no differences.
+- Appliance Build, BootTest and FirstRunTest.
+
+**Not covered:** the MS-DOS and Windows 95 installs on the appliance (keyboard-only ImGui under TCG was not worth it), Windows 98, Windows 3.x, and the dynamic CPU core on hardware.
+
 ### Backlog: functional bugs found during testing (outside the hardening refactor)
 Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs have merged.
 
@@ -782,6 +903,18 @@ Not part of steps 3–7; fix on their own `fix/` branch once the refactor PRs ha
     1. Classify unsigned DOS candidates by a known-application executable list (`WP.EXE`, `123.EXE`, `NC.EXE`, `TURBO.EXE`, `QBASIC.EXE`, `DPAINT.EXE`, …), then by the nearest matching folder name walking up from the executable (`UTILS`, `APPS`, `TOOLS`, `WP51`, `LOTUS`, `NC` → application; `GAMES`, `SIERRA` → game); otherwise keep today's DOS→game / Windows→application default. Consider the `.LNK` Start Menu folder the same way.
     2. Add "Move to Applications" / "Move to Games" to the catalog item context menu (`UpdateCatalogItem`); rescans already preserve it.
     3. Tests: classification table (exe name, folder precedence, defaults) and the manual move surviving a rescan.
+- **A Win9x title does not return to the carousel when it exits** (found in part 24, 2026-12-11; deferred by the user to its own part).
+  - *Cause:* `KIOSKGO.BAT` starts Windows with the program (`C:\WINDOWS\WIN.COM <exe>`). When the program closes, Windows stays on its desktop, and `B:\KIOSKEXT.COM` never runs because `WIN.COM` returns to DOS only after Windows shuts down. Despite its name, `WIN9X_RUNONCE_HOOK` writes no RunOnce entry, and `C:\WINDOWS` is hard-coded.
+  - *Today:* **Start → Shut Down** (APM, trapped) or `F12+D` → **Quit to Kiosk Hub** returns.
+  - *Direction:* a guest-side launcher that runs the program, waits for it, then shuts Windows down through APM, placed through the FAT layer as a StartUp-folder entry or a RunOnce registry value. Tests: synthesis, plus a live Windows 95 run.
+- **The Win9x pre-copy install strategy is not implemented** (found in part 24, 2026-12-11; planned for a later part).
+  - *Cause:* `os_distributions` seeds `WIN95_OSR2` and `WIN98_SE` with `install_strategy = 'WIN9X_CAB_PRECOPY'`, but nothing reads `install_strategy`. Every CD install runs as a bootable CD install, so Windows' source path is the CD. During the first boot Windows has no CD driver yet, and it asks for the CD several times. In part 24 the prompts could be skipped, and the install finished.
+  - *Proposed fix:*
+    1. Make the New Machine Wizard follow `install_strategy`. For `WIN9X_CAB_PRECOPY`, after the hard disk is created and formatted, copy the CD's setup folder (`\WIN95` or `\WIN98`, found by its `.CAB` files) to `C:\WIN9X` through the FAT layer. The CD is read through the ISO reader, and the copy runs on the job worker with progress.
+    2. Run Setup from the hard disk (`C:\WIN9X\SETUP.EXE`), so Windows records `C:\WIN9X` as its source path and later driver installs find the files without the CD. Decide before building between two ways to start it: the integrated DOS shell with the disk mounted as C:, or a boot floppy that leaves C: readable. Check which one Windows 95 OSR2 and 98 SE Setup accept.
+    3. Keep the CD bound in D: as a fallback, and drop the El Torito floppy boot for this strategy.
+    4. Check that the FAT layer can write enough FAT32 for the recommended disk sizes (1 GB and 2 GB), or fall back to FAT16 under 2 GB.
+    5. Tests: the strategy chooses the install path; the copy finds the setup folder on a test ISO and preserves the folder tree; the synthesized Setup command; then a live Windows 95 OSR2 install that shows no CD prompt during the first boot.
 
 ## 5. Known limitations and open risks
 

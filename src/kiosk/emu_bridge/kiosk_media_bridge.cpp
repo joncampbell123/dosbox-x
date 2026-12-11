@@ -683,6 +683,16 @@ bool KioskMediaBridge::GetATAPISense(unsigned char drive_index, uint8_t& out_sk,
     return true;
 }
 
+imageDisk* KioskMediaBridge::FindMountedHardDisk(const std::string& host_path) {
+    if (host_path.empty()) return NULL;
+    const std::string want = StripWriteProtectPrefix(host_path);
+    for (int i = 2; i < MAX_DISK_IMAGES; ++i) { // 0 and 1 are the floppy drives
+        imageDisk* d = imageDiskList[i];
+        if (d != NULL && d->hardDrive && PathsEqual(StripWriteProtectPrefix(d->diskname), want)) return d;
+    }
+    return NULL;
+}
+
 void KioskMediaBridge::DiscardEjectedMedia() {
     for (int drive = 0; drive < 2; ++drive) {
         EjectedFloppyShelf& shelf = shelves[drive];

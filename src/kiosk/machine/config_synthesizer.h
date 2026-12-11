@@ -13,6 +13,10 @@ struct AutoexecInputs {
     std::string dispatch_image_path;
     // REAL_HDD_BOOT machine-only launch: boot the bound installer media instead of C:
     bool boot_installer_media = false;
+    // The D: installer CD boots through an emulated floppy (El Torito media type 1-3, e.g.
+    // Windows 95/98): IMGMOUNT A -bootcd D + BOOT -l a. Otherwise BOOT -el-torito D:, which
+    // boots no-emulation images only. Set by KioskManager::BuildAutoexecInputs.
+    bool cd_boot_floppy_emulation = false;
     // Fail closed: until the caller has checked USB containment (KioskManager::
     // BuildAutoexecInputs sets this), every caddy binding that references pool media is dropped.
     bool usb_containment_checked = false;
@@ -60,6 +64,10 @@ public:
 
     // Validates a guest executable: relative DOS path, bare name or .EXE/.COM/.BAT file
     static bool IsSafeGuestExecutable(const std::string& exe);
+    // A .BAT title, or a bare name that may resolve to one (quotes allowed): run it with CALL
+    // from another batch file, or DOS chains to it and never runs the return (EXIT,
+    // B:\KIOSKEXT.COM) that follows
+    static bool IsBatchExecutable(const std::string& exe);
 
     // True for drive letters a kiosk launch may target (A-E; never Z:)
     static bool IsLaunchableGuestDrive(char drive_letter);
