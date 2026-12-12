@@ -282,6 +282,17 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual("/work/a.sav", client.save_state("ses-1", "a.sav"))
         self.assertEqual("/work/a.sav", client.load_state("ses-1", "a.sav"))
 
+    def test_set_registers(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("state.set_registers", request["method"])
+            self.assertEqual({"eax": 5, "cs": "0x1234"}, request["params"]["registers"])
+            return {"result": {"session_id": "ses-1", "state_revision": 3, "general": {"eax": "0x00000005"},
+                               "segments": {"cs": "0x1234"}, "instruction_pointer": "0x00000100",
+                               "flags": "0x00000202", "cpu_mode": "real"}}
+
+        registers = AgentClient(make_config(), FakeTransport(handler)).set_registers("ses-1", {"eax": 5, "cs": "0x1234"})
+        self.assertEqual(("0x00000005", "0x1234", 3), (registers.general["eax"], registers.segments["cs"], registers.state_revision))
+
     def test_capture_video(self) -> None:
         def handler(request: dict) -> dict:
             self.assertEqual("video.capture", request["method"])

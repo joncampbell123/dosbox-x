@@ -49,6 +49,13 @@ struct RegisterSnapshot {
     std::string cpu_mode;
 };
 
+/* state.set_registers: one register to write. name is eax..esp, eip, eflags or a segment register
+ * (cs, ds, es, fs, gs, ss); segment values are 16-bit selectors. */
+struct RegisterWrite {
+    std::string name;
+    std::uint32_t value = 0;
+};
+
 struct TraceSample {
     MemoryAddress address;
     RegisterSnapshot registers;
@@ -174,6 +181,9 @@ public:
     /* Saves the whole machine to a DOSBox-X .sav file, or replaces it with one, while stopped. */
     bool SaveMachineState(bool load, const std::string& path, std::string* error) const;
     bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const;
+    /* Writes registers while stopped, all or none: a protected-mode selector that does not load leaves every
+     * register as it was. Fills after with the registers as they are afterwards. */
+    bool SetRegisters(const std::vector<RegisterWrite>& writes, RegisterSnapshot* after, std::string* error) const;
 };
 
 } // namespace dosbox_agent

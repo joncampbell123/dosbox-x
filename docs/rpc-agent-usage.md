@@ -428,6 +428,19 @@ part = agent.capture_video(session.id, offset=0x10000, length=0x1000)
 - 显存是 DOSBox-X 内部的排列：四个 plane 交错存放，第 `4*a+p` 字节是 plane `p` 的地址 `a`。客户端按 CRTC 的扫描规则（起始地址、offset、byte/word/doubleword 模式）还原画面。
 - 不需要运行一帧，也不依赖窗口，headless 模式下同样可用。
 
+### 6.13 修改寄存器
+
+`state.set_registers` 在目标停住时写寄存器，返回写后的完整寄存器快照（格式同 `state.get_registers`），`state_revision` 加一。先检查 `capabilities["registers"]["write"]`。
+
+```python
+regs = agent.set_registers(session.id, {"eax": 0x1234, "eip": "0x00000100"})
+agent.set_registers(session.id, {"cs": 0x0820, "eip": 0x0100})   # 跳到 0820:0100
+```
+
+- 名称：`eax`–`esp`、`eip`（或 `instruction_pointer`）、`eflags`（或 `flags`）、`cs`、`ds`、`es`、`fs`、`gs`、`ss`，大小写不限。值为 JSON 无符号整数或 `0x` 十六进制字符串（最多 32 位；段寄存器最多 16 位）。
+- 全部成功或全部不变：保护模式下段寄存器按描述符加载（`ds`/`es`/`fs`/`gs`/`ss` 走 `CPU_SetSegGeneral` 的检查；`cs` 必须是存在的代码段，RPL 等于当前 CPL），任一 selector 加载失败则所有寄存器恢复原值并返回错误，不触发 guest 异常。
+- `eflags` 按 `FMASK_ALL` 写入（不改 VM、RF）。改 `cs`/`eip` 后下一次继续或单步从新地址开始。
+
 ## 7. Trace 和 debugger 输出
 
 ### 7.1 CPU trace

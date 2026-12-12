@@ -16,6 +16,7 @@
 #include "paging.h"
 #include "shell.h"
 #include "vga.h"
+#include "../../cpu/lazyflags.h"
 
 extern bool ParseCommand(char* str);
 extern char appname[];
@@ -1020,6 +1021,119 @@ bool DebuggerAdapter::CaptureVideo(std::uint32_t offset, std::uint32_t length, V
     const std::uint32_t available = vga.mem.memsize - offset;
     state->memory.assign(vga.mem.linear + offset, vga.mem.linear + offset + std::min(length, available));
     return true;
+}
+
+/* Loads a code segment selector the way a far JMP would, without the privilege change: protected mode needs a
+ * present code segment descriptor whose RPL matches the current privilege level. */
+static bool AgentLoadCodeSegment(std::uint16_t selector, std::string* error)
+{
+    if (!cpu.pmode || (reg_flags & FLAG_VM)) {
+        Segs.val[cs] = selector;
+        Segs.phys[cs] = static_cast<PhysPt>(selector) << 4u;
+        if (reg_flags & FLAG_VM)
+            CPU_SetSegV86Hidden(cs);
+        return true;
+    }
+    Descriptor desc;
+    if ((selector & 0xfffcu) == 0 || !cpu.gdt.GetDescriptor(selector, desc)) {
+        *error = "cs selector is null or beyond the descriptor table";
+        return false;
+    }
+    switch (desc.Type()) {
+    case DESC_CODE_N_NC_A: case DESC_CODE_N_NC_NA: case DESC_CODE_R_NC_A: case DESC_CODE_R_NC_NA:
+    case DESC_CODE_N_C_A: case DESC_CODE_N_C_NA: case DESC_CODE_R_C_A: case DESC_CODE_R_C_NA:
+        break;
+    default:
+        *error = "cs selector does not name a code segment";
+        return false;
+    }
+    if (!desc.saved.seg.p) {
+        *error = "cs selector names a segment that is not present";
+        return false;
+    }
+    if ((selector & 3u) != cpu.cpl) {
+        *error = "cs selector RPL must equal the current privilege level";
+        return false;
+    }
+    Segs.expanddown[cs] = desc.GetExpandDown();
+    Segs.ar[cs] = desc.GetAccessRights();
+    Segs.limit[cs] = do_seg_limits ? static_cast<PhysPt>(desc.GetLimit()) : static_cast<PhysPt>(~0UL);
+    Segs.phys[cs] = desc.GetBase();
+    cpu.code.big = desc.Big() > 0;
+    Segs.val[cs] = selector;
+    return true;
+}
+
+bool DebuggerAdapter::SetRegisters(const std::vector<RegisterWrite>& writes, RegisterSnapshot* after, std::string* error) const
+{
+    if (!RequireAvailable(error) || !RequireEmulationThread(error) || after == NULL)
+        return false;
+
+#if C_DEBUG
+    /* Everything a write can touch, so that a selector that fails to load undoes the writes before it. */
+    const CPU_Regs saved_regs = cpu_regs;
+    const Segments saved_segs = Segs;
+    const bool saved_code_big = cpu.code.big;
+    const bool saved_stack_big = cpu.stack.big;
+    const Bitu saved_stack_mask = cpu.stack.mask;
+    const Bitu saved_stack_notmask = cpu.stack.notmask;
+    const Bitu saved_exception_which = cpu.exception.which;
+    const Bitu saved_exception_error = cpu.exception.error;
+    const Bits saved_direction = cpu.direction;
+
+    FillFlags();   /* the flags are exact in reg_flags from here on */
+    std::string failure;
+    for (std::vector<RegisterWrite>::const_iterator write = writes.begin(); write != writes.end() && failure.empty(); ++write) {
+        const std::string& name = write->name;
+        const std::uint32_t value = write->value;
+        if (name == "eax") reg_eax = value;
+        else if (name == "ebx") reg_ebx = value;
+        else if (name == "ecx") reg_ecx = value;
+        else if (name == "edx") reg_edx = value;
+        else if (name == "esi") reg_esi = value;
+        else if (name == "edi") reg_edi = value;
+        else if (name == "ebp") reg_ebp = value;
+        else if (name == "esp") reg_esp = value;
+        else if (name == "eip") reg_eip = value;
+        else if (name == "eflags") CPU_SetFlags(value, FMASK_ALL);   /* not VM, RF or the reserved bits */
+        else if (name == "cs") {
+            if (!AgentLoadCodeSegment(static_cast<std::uint16_t>(value), &failure))
+                break;
+        } else {
+            SegNames segment = ds;
+            if (name == "ds") segment = ds;
+            else if (name == "es") segment = es;
+            else if (name == "fs") segment = fs;
+            else if (name == "gs") segment = gs;
+            else if (name == "ss") segment = ss;
+            else {
+                failure = "Unknown register " + name;
+                break;
+            }
+            if (CPU_SetSegGeneral(segment, static_cast<std::uint16_t>(value)))
+                failure = name + " selector does not load (it would raise exception " +
+                          std::to_string(static_cast<unsigned long>(cpu.exception.which)) + ")";
+        }
+    }
+    if (!failure.empty()) {
+        cpu_regs = saved_regs;
+        Segs = saved_segs;
+        cpu.code.big = saved_code_big;
+        cpu.stack.big = saved_stack_big;
+        cpu.stack.mask = saved_stack_mask;
+        cpu.stack.notmask = saved_stack_notmask;
+        cpu.exception.which = saved_exception_which;
+        cpu.exception.error = saved_exception_error;
+        cpu.direction = saved_direction;
+        if (error != NULL)
+            *error = failure;
+        return false;
+    }
+    return GetRegisters(after, error);
+#else
+    (void)writes;
+    return false;
+#endif
 }
 
 bool DebuggerAdapter::SaveMachineState(bool load, const std::string& path, std::string* error) const

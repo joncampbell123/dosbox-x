@@ -393,6 +393,7 @@ RPC id 不得复用 `CBreakpoint` 当前显示列表 index。adapter 必须生�
 | `trace.read` | 分页读取 trace events | event 必含 address、instruction、register_changes 和 sequence。 |
 | `trace.stop` | 停止尚未完成的 trace | 返回已收集 event 数，不能伪称已完成。 |
 | `input.keyboard` | 以模拟时间排入键盘事件 | `events` 每项含 `key`、`action=press|release|tap`、`delay_ms`、`hold_ms`；先校验全部键名再排入；返回 `queued` 和 `scheduled_ms`。 |
+| `state.set_registers` | 写寄存器 | `registers` 对象：名称（`eax`–`esp`、`eip`、`eflags`、段寄存器）到整数或 `0x` 字符串；需要目标停住；保护模式 selector 按描述符加载，失败则全部恢复；返回写后寄存器快照，revision 加一。 |
 | `video.capture` | 截取视频状态 | 可选 `offset`、`length`（≤ 4 MB）；需要目标停住；返回 VGA 寄存器、DAC 调色板和原始显存（plane 交错）。 |
 | `state.save` / `state.load` | 保存或加载整机状态 | `name` 为 `dosbox_workdir` 中以 `.sav` 结尾的文件名；需要目标停住；经 `DEBUG_AgentSaveState`（与 `SAVESTATE`/`LOADSTATE` 规则相同）；返回 `path`，加载后 `state_revision` 加一。 |
 | `input.mouse` | 以模拟时间排入鼠标事件 | `events` 每项含 `action=move|press|release|click`、`dx`/`dy`（mickey）、`button`、`delay_ms`、`hold_ms`；经 `Mouse_AgentMoved` 和按键函数送达，不依赖主机光标。 |

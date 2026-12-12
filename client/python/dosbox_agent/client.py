@@ -370,6 +370,14 @@ class AgentClient:
     def get_registers(self, session_id: str, request_id: str | None = None) -> RegisterSnapshot:
         return _registers(self.call("state.get_registers", {"session_id": session_id}, request_id))
 
+    def set_registers(self, session_id: str, registers: Mapping[str, int | str],
+                      request_id: str | None = None) -> RegisterSnapshot:
+        """Writes registers while stopped (state.set_registers) and returns them as they are afterwards.
+        Names: eax-esp, eip, eflags, cs, ds, es, fs, gs, ss; values are ints or "0x" hex strings. In
+        protected mode a selector that does not load fails the call and changes nothing."""
+        values = {name: (value if isinstance(value, str) else int(value)) for name, value in registers.items()}
+        return _registers(self.call("state.set_registers", {"session_id": session_id, "registers": values}, request_id))
+
     def read_memory(self, session_id: str, address: MemoryAddress, length: int, request_id: str | None = None) -> MemoryRead:
         if length <= 0:
             raise ValueError("length must be positive")

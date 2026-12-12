@@ -490,5 +490,52 @@ TEST(AgentVideo, CapturesVideoStateAndMemory)
             "{\"session_id\":\"ses-1\",\"offset\":9}}").find("beyond the video memory"));
 }
 
+TEST(AgentRegisters, WritesRegistersAllOrNothing)
+{
+    dosbox_agent::AgentServer server;
+    std::string error;
+    ASSERT_TRUE(server.StartForTest(MakeTestConfig(), &error)) << error;
+    StartFixtureSession(&server);
+
+    const std::string written = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"regs-1\",\"method\":\"state.set_registers\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"registers\":{\"EAX\":\"0x12345678\",\"eip\":256,\"flags\":\"0x202\",\"ds\":\"0x1234\"}}}");
+    EXPECT_NE(std::string::npos, written.find("\"eax\":\"0x12345678\"")) << written;
+    EXPECT_NE(std::string::npos, written.find("\"instruction_pointer\":\"0x00000100\"")) << written;
+    EXPECT_NE(std::string::npos, written.find("\"flags\":\"0x00000202\"")) << written;
+    EXPECT_NE(std::string::npos, written.find("\"ds\":\"0x1234\"")) << written;
+
+    /* the same request id and payload answers again without writing twice; a failed selector changes nothing */
+    EXPECT_EQ(written, server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"regs-1\",\"method\":\"state.set_registers\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"registers\":{\"EAX\":\"0x12345678\",\"eip\":256,\"flags\":\"0x202\",\"ds\":\"0x1234\"}}}"));
+    const std::string failed = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"regs-2\",\"method\":\"state.set_registers\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"registers\":{\"eax\":1,\"cs\":\"0xdead\"}}}");
+    EXPECT_NE(std::string::npos, failed.find("does not name a code segment")) << failed;
+    const std::string again = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"regs-3\",\"method\":\"state.set_registers\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"registers\":{\"esp\":\"0xfffe\"}}}");
+    EXPECT_NE(std::string::npos, again.find("\"eax\":\"0x12345678\"")) << again;
+    EXPECT_NE(std::string::npos, again.find("\"esp\":\"0x0000FFFE\"")) << again;
+
+    const char* const invalid[] = {
+        "{\"session_id\":\"ses-1\"}",
+        "{\"session_id\":\"ses-1\",\"registers\":{}}",
+        "{\"session_id\":\"ses-1\",\"registers\":{\"ax\":1}}",
+        "{\"session_id\":\"ses-1\",\"registers\":{\"ds\":65536}}",
+        "{\"session_id\":\"ses-1\",\"registers\":{\"eax\":\"0x123456789\"}}",
+        "{\"session_id\":\"ses-1\",\"registers\":{\"eax\":\"12\"}}",
+        "{\"session_id\":\"ses-1\",\"registers\":{\"eax\":-1}}",
+        "{\"session_id\":\"ses-1\",\"registers\":{\"eip\":1,\"instruction_pointer\":2}}",
+    };
+    for (std::size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index) {
+        const std::string reply = server.HandleJsonRpc(
+                std::string("{\"jsonrpc\":\"2.0\",\"id\":\"bad-") + std::to_string(index) +
+                "\",\"method\":\"state.set_registers\",\"params\":" + invalid[index] + "}");
+        EXPECT_NE(std::string::npos, reply.find("-32602")) << invalid[index] << " -> " << reply;
+    }
+}
+
 } // namespace
 #endif
