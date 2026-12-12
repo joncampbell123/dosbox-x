@@ -15,6 +15,7 @@
 #include "pic.h"
 #include "paging.h"
 #include "shell.h"
+#include "vga.h"
 
 extern bool ParseCommand(char* str);
 extern char appname[];
@@ -968,6 +969,56 @@ bool DebuggerAdapter::QueueMouseEvents(const std::vector<MouseEvent>& events, st
     }
     if (scheduled_ms != NULL)
         *scheduled_ms = offset;
+    return true;
+}
+
+bool DebuggerAdapter::CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const
+{
+    if (!RequireAvailable(error) || !RequireEmulationThread(error) || state == NULL)
+        return false;
+    if (vga.mem.linear == NULL || offset >= vga.mem.memsize) {
+        if (error != NULL)
+            *error = "Video memory offset is beyond the video memory";
+        return false;
+    }
+    state->mode = static_cast<int>(vga.mode);
+    state->mode_name = (vga.mode < M_MAX && mode_texts[vga.mode] != NULL) ? mode_texts[vga.mode] : "?";
+    state->width = static_cast<std::uint32_t>(vga.draw.width);
+    state->height = static_cast<std::uint32_t>(vga.draw.height);
+    state->display_start = static_cast<std::uint32_t>(vga.config.display_start);
+    state->scan_len = static_cast<std::uint32_t>(vga.config.scan_len);
+    state->chained = vga.config.chained;
+    state->misc_output = vga.misc_output;
+    const VGA_Crtc& c = vga.crtc;
+    state->crtc = {c.horizontal_total, c.horizontal_display_end, c.start_horizontal_blanking, c.end_horizontal_blanking,
+                   c.start_horizontal_retrace, c.end_horizontal_retrace, c.vertical_total, c.overflow,
+                   c.preset_row_scan, c.maximum_scan_line, c.cursor_start, c.cursor_end, c.start_address_high,
+                   c.start_address_low, c.cursor_location_high, c.cursor_location_low, c.vertical_retrace_start,
+                   c.vertical_retrace_end, c.vertical_display_end, c.offset, c.underline_location,
+                   c.start_vertical_blanking, c.end_vertical_blanking, c.mode_control, c.line_compare};
+    state->seq = {vga.seq.reset, vga.seq.clocking_mode, vga.seq.map_mask, vga.seq.character_map_select,
+                  vga.seq.memory_mode};
+    state->gfx = {vga.gfx.set_reset, vga.gfx.enable_set_reset, vga.gfx.color_compare, vga.gfx.data_rotate,
+                  vga.gfx.read_map_select, vga.gfx.mode, vga.gfx.miscellaneous, vga.gfx.color_dont_care,
+                  vga.gfx.bit_mask};
+    state->attr.assign(vga.attr.palette, vga.attr.palette + 16);
+    state->attr.push_back(vga.attr.mode_control);
+    state->attr.push_back(vga.attr.overscan_color);
+    state->attr.push_back(vga.attr.color_plane_enable);
+    state->attr.push_back(vga.attr.horizontal_pel_panning);
+    state->attr.push_back(vga.attr.color_select);
+    state->dac_bits = vga.dac.bits;
+    state->dac_pel_mask = vga.dac.pel_mask;
+    state->dac_rgb.clear();
+    for (unsigned int index = 0; index < 256; ++index) {
+        state->dac_rgb.push_back(vga.dac.rgb[index].red);
+        state->dac_rgb.push_back(vga.dac.rgb[index].green);
+        state->dac_rgb.push_back(vga.dac.rgb[index].blue);
+    }
+    state->memory_size = vga.mem.memsize;
+    state->memory_offset = offset;
+    const std::uint32_t available = vga.mem.memsize - offset;
+    state->memory.assign(vga.mem.linear + offset, vga.mem.linear + offset + std::min(length, available));
     return true;
 }
 

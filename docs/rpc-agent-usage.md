@@ -415,6 +415,19 @@ alloc = agent.create_interrupt_breakpoint(session.id, 0x31, ah=0x05, al=0x01)  #
 - 继续执行时先执行该 `INT` 指令本身，不会在同一位置再次停住。
 - 和其他 breakpoint 一样需要 normal core；dynamic core 不检查中断 breakpoint。
 
+### 6.12 截取视频状态
+
+`video.capture` 在目标停住时返回把显存变成画面所需的全部状态：CRTC（00h–18h）、sequencer（00h–04h）、graphics controller（00h–08h）、attribute controller（00h–14h）寄存器，DAC 调色板（256 × RGB，`dac_bits` 位）和一段原始显存。先检查 `capabilities["video"]["capture"]`。
+
+```python
+video = agent.capture_video(session.id)                 # 默认显存 0 起 256 KB
+part = agent.capture_video(session.id, offset=0x10000, length=0x1000)
+```
+
+- 参数：可选 `offset`、`length`（最多 4 MB）。结果：`mode`、`mode_name`、`width`、`height`、`display_start`、`scan_len`、`chained`、`misc_output`、`dac_bits`、`dac_pel_mask`、`memory_size`、`memory_offset`，以及 base64 字段 `crtc_base64`、`seq_base64`、`gfx_base64`、`attr_base64`、`dac_rgb_base64`、`memory_base64`（Python client 解码为 bytes）。
+- 显存是 DOSBox-X 内部的排列：四个 plane 交错存放，第 `4*a+p` 字节是 plane `p` 的地址 `a`。客户端按 CRTC 的扫描规则（起始地址、offset、byte/word/doubleword 模式）还原画面。
+- 不需要运行一帧，也不依赖窗口，headless 模式下同样可用。
+
 ## 7. Trace 和 debugger 输出
 
 ### 7.1 CPU trace

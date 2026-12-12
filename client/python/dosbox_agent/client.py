@@ -436,6 +436,18 @@ class AgentClient:
                 params[name] = value
         return _parse_breakpoint(self.call("breakpoints.create", params, request_id), True)
 
+    def capture_video(self, session_id: str, *, offset: int = 0, length: int | None = None,
+                      request_id: str | None = None) -> dict[str, Any]:
+        """Video hardware state and raw video memory (video.capture). Byte fields come back decoded:
+        crtc, seq, gfx, attr, dac_rgb and memory are bytes; the rest is as the agent sent it."""
+        params: dict[str, Any] = {"session_id": session_id, "offset": offset}
+        if length is not None:
+            params["length"] = length
+        result = dict(self.call("video.capture", params, request_id))
+        for name in ("crtc", "seq", "gfx", "attr", "dac_rgb", "memory"):
+            result[name] = base64.b64decode(result.pop(name + "_base64"))
+        return result
+
     def list_breakpoints(self, session_id: str, request_id: str | None = None) -> tuple[Breakpoint, ...]:
         result = self.call("breakpoints.list", {"session_id": session_id}, request_id)
         values = result.get("breakpoints")

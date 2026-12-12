@@ -282,6 +282,18 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual("/work/a.sav", client.save_state("ses-1", "a.sav"))
         self.assertEqual("/work/a.sav", client.load_state("ses-1", "a.sav"))
 
+    def test_capture_video(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("video.capture", request["method"])
+            return {"result": {"session_id": "ses-1", "state_revision": 2, "mode_name": "VGA", "crtc_base64": "AAE=",
+                               "seq_base64": "", "gfx_base64": "", "attr_base64": "", "dac_rgb_base64": "AQID",
+                               "memory_base64": "AQIDBA==", "memory_offset": request["params"]["offset"]}}
+
+        transport = FakeTransport(handler)
+        video = AgentClient(make_config(), transport).capture_video("ses-1", offset=0, length=4)
+        self.assertEqual((b"\x01\x02\x03\x04", b"\x00\x01", b"\x01\x02\x03"), (video["memory"], video["crtc"], video["dac_rgb"]))
+        self.assertEqual(4, transport.requests[0]["params"]["length"])
+
     def test_interrupt_breakpoints(self) -> None:
         def handler(request: dict) -> dict:
             if request["method"] == "breakpoints.list":

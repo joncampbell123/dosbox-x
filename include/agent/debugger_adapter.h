@@ -97,6 +97,29 @@ struct MouseEvent {
     std::uint32_t delay_ms = 0;
 };
 
+/* video.capture: the video hardware state needed to turn video memory into a picture, and a range of
+ * raw video memory (DOSBox-X keeps the four VGA planes interleaved: byte 4*a+p is plane p of address a). */
+struct VideoState {
+    int mode = 0;                   /* DOSBox-X VGAModes value */
+    std::string mode_name;
+    std::uint32_t width = 0;        /* the renderer's frame size */
+    std::uint32_t height = 0;
+    std::uint32_t display_start = 0;
+    std::uint32_t scan_len = 0;
+    bool chained = false;
+    std::uint8_t misc_output = 0;
+    std::vector<std::uint8_t> crtc;      /* registers 00h-18h */
+    std::vector<std::uint8_t> seq;       /* 00h-04h */
+    std::vector<std::uint8_t> gfx;       /* 00h-08h */
+    std::vector<std::uint8_t> attr;      /* 00h-14h: palette 0-15, mode, overscan, plane enable, pel pan, color select */
+    std::uint8_t dac_bits = 6;
+    std::uint8_t dac_pel_mask = 0xFF;
+    std::vector<std::uint8_t> dac_rgb;   /* 256 x R,G,B as the DAC holds them (dac_bits wide) */
+    std::uint32_t memory_size = 0;
+    std::uint32_t memory_offset = 0;
+    std::vector<std::uint8_t> memory;
+};
+
 class DebuggerAdapter {
 public:
     bool IsAvailable() const;
@@ -150,6 +173,7 @@ public:
     bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const;
     /* Saves the whole machine to a DOSBox-X .sav file, or replaces it with one, while stopped. */
     bool SaveMachineState(bool load, const std::string& path, std::string* error) const;
+    bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const;
 };
 
 } // namespace dosbox_agent

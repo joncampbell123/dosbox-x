@@ -465,6 +465,7 @@ static bool IsKnownMethod(const std::string& method)
            method == "input.keyboard" ||
            method == "input.mouse" ||
            method == "state.save" ||
+           method == "video.capture" ||
            method == "state.load";
 }
 
@@ -488,6 +489,10 @@ static const std::uint32_t kMaxKeyDelayMs = 60000;
 static const std::uint32_t kDefaultKeyHoldMs = 50;
 
 /* A JSON integer from -32768 to 32767 (mouse motion in mickeys). */
+/* video.capture: default and largest amount of video memory per call. */
+static const std::uint32_t kDefaultVideoCaptureBytes = 0x40000;
+static const std::uint32_t kMaxVideoCaptureBytes = 0x400000;
+
 static const char* BreakpointKindName(const BreakpointKind kind)
 {
     return kind == BreakpointKind::Execution ? "execution" :
@@ -736,6 +741,7 @@ public:
 
     struct AdapterOperation {
         std::mutex mutex;
+        VideoState video;
         std::condition_variable completed;
         bool done = false;
         bool success = false;
@@ -876,6 +882,7 @@ public:
                                   std::uint64_t* scheduled_ms,
                                   std::string* error) const = 0;
     virtual bool SaveMachineState(bool load, const std::string& path, std::string* error) const = 0;
+    virtual bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const = 0;
 };
 
 class ProductionAgentRuntime final : public AgentRuntime {
@@ -917,6 +924,7 @@ public:
     AGENT_RUNTIME_FORWARD(StopTrace, bool StopTrace(std::size_t* event_count, std::string* error) const, (event_count, error))
     AGENT_RUNTIME_FORWARD(TerminateTarget, bool TerminateTarget(std::string* error) const, (error))
     AGENT_RUNTIME_FORWARD(SaveMachineState, bool SaveMachineState(bool load, const std::string& path, std::string* error) const, (load, path, error))
+    AGENT_RUNTIME_FORWARD(CaptureVideo, bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const, (offset, length, state, error))
     AGENT_RUNTIME_FORWARD(QueueMouseEvents, bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
     AGENT_RUNTIME_FORWARD(QueueKeyEvents, bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
 #undef AGENT_RUNTIME_FORWARD
@@ -966,6 +974,33 @@ public:
     }
 
     mutable std::string last_state_path;
+
+    /* A fixed 4-byte "video memory" in mode 13h with a grey ramp; tests check the encoding. */
+    bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const override
+    {
+        if (offset >= 4) {
+            if (error != NULL)
+                *error = "Video memory offset is beyond the video memory";
+            return false;
+        }
+        state->mode = 3;
+        state->mode_name = "VGA";
+        state->width = 320;
+        state->height = 200;
+        state->chained = true;
+        state->crtc.assign(25, 0);
+        state->seq.assign(5, 0);
+        state->gfx.assign(9, 0);
+        state->attr.assign(21, 0);
+        state->dac_rgb.clear();
+        for (unsigned int index = 0; index < 256; ++index)
+            state->dac_rgb.insert(state->dac_rgb.end(), 3, static_cast<std::uint8_t>(index & 0x3F));
+        state->memory_size = 4;
+        state->memory_offset = offset;
+        const std::uint8_t bytes[4] = {1, 2, 3, 4};
+        state->memory.assign(bytes + offset, bytes + offset + std::min<std::uint32_t>(length, 4 - offset));
+        return true;
+    }
 
     /* Hands out handles without a debugger behind them; tests check the parsing and listing. */
     bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once,
@@ -1525,6 +1560,9 @@ static std::string Capabilities(const AgentConfig& config)
     Add(&machine_state, "save", JsonValue::Bool(true));
     Add(&machine_state, "load", JsonValue::Bool(true));
     Add(&result, "machine_state", machine_state);
+    JsonValue video = Object();
+    Add(&video, "capture", JsonValue::Bool(true));
+    Add(&result, "video", video);
     JsonValue breakpoints = Object();
 #ifdef C_HEAVY_DEBUG
     Add(&breakpoints, "memory_change", JsonValue::Bool(true));
@@ -3195,6 +3233,102 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                         response = pending.finish();
                     }
                 }
+        }
+    } else if (parsed.method == "video.capture") {
+        std::uint32_t offset = 0;
+        std::uint32_t length = kDefaultVideoCaptureBytes;
+        const JsonValue* offset_value = parsed.params.Find("offset");
+        const JsonValue* length_value = parsed.params.Find("length");
+        if ((offset_value != NULL && !GetUnsignedInteger(*offset_value, &offset)) ||
+            (length_value != NULL && (!GetUnsignedInteger(*length_value, &length) || length > kMaxVideoCaptureBytes))) {
+            response = InvalidParams(parsed.id, "video.capture takes optional offset and length (at most 4194304) "
+                                     "into video memory");
+        } else if (session->state == Impl::SessionState::Running) {
+            response = SessionError(parsed.id, kErrorTargetRunning,
+                                    "Target must be stopped to capture video", "TARGET_RUNNING", session);
+        } else if (session->state != Impl::SessionState::Stopped) {
+            response = SessionError(parsed.id, kErrorCommandRejected,
+                                    "video.capture requires a stopped target", "COMMAND_REJECTED", session);
+        } else {
+            const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, offset, length](const std::uint64_t) {
+                    AgentRuntime& adapter = *impl->runtime;
+                    std::string adapter_error;
+                    VideoState video;
+                    const bool success = adapter.CaptureVideo(offset, length, &video, &adapter_error);
+                    {
+                        std::lock_guard<std::mutex> operation_lock(operation->mutex);
+                        operation->success = success;
+                        operation->error = adapter_error;
+                        operation->video = video;
+                        operation->done = true;
+                    }
+                    operation->completed.notify_all();
+                }) == 0) {
+                response = Error(parsed.id, kErrorCommandRejected,
+                                 "Emulation-thread bridge is unavailable", "COMMAND_REJECTED");
+            } else {
+                const JsonValue response_id = parsed.id;
+                const std::string session_id = session->id;
+                Impl::DeferredRequest pending;
+                pending.request = parsed;
+                pending.fingerprint = parsed.fingerprint;
+                pending.wait = [operation](const std::uint32_t timeout_ms) {
+                    std::unique_lock<std::mutex> operation_lock(operation->mutex);
+                    return operation->completed.wait_for(operation_lock, std::chrono::milliseconds(timeout_ms),
+                                                         [operation]() { return operation->done; });
+                };
+                pending.finish = [impl, session_id, response_id, operation]() {
+                    if (!operation->success)
+                        return Error(response_id, kErrorCommandRejected,
+                                     operation->error.empty() ? "Unable to capture video" : operation->error,
+                                     "COMMAND_REJECTED");
+                    if (!impl->session || impl->session->id != session_id)
+                        return Error(response_id, kErrorSessionNotFound, "Session was not found", "SESSION_NOT_FOUND");
+                    const VideoState& video = operation->video;
+                    JsonValue result = SessionResult(*impl->session);
+                    Add(&result, "mode", Number(static_cast<std::uint64_t>(video.mode)));
+                    Add(&result, "mode_name", String(video.mode_name));
+                    Add(&result, "width", Number(video.width));
+                    Add(&result, "height", Number(video.height));
+                    Add(&result, "display_start", Number(video.display_start));
+                    Add(&result, "scan_len", Number(video.scan_len));
+                    Add(&result, "chained", JsonValue::Bool(video.chained));
+                    Add(&result, "misc_output", Number(video.misc_output));
+                    Add(&result, "crtc_base64", String(EncodeBase64(video.crtc)));
+                    Add(&result, "seq_base64", String(EncodeBase64(video.seq)));
+                    Add(&result, "gfx_base64", String(EncodeBase64(video.gfx)));
+                    Add(&result, "attr_base64", String(EncodeBase64(video.attr)));
+                    Add(&result, "dac_bits", Number(video.dac_bits));
+                    Add(&result, "dac_pel_mask", Number(video.dac_pel_mask));
+                    Add(&result, "dac_rgb_base64", String(EncodeBase64(video.dac_rgb)));
+                    Add(&result, "memory_size", Number(video.memory_size));
+                    Add(&result, "memory_offset", Number(video.memory_offset));
+                    Add(&result, "memory_base64", String(EncodeBase64(video.memory)));
+                    return AGENT_MakeJsonRpcResult(response_id, result);
+                };
+                if (parsed.has_id && parsed.id.type != JsonType::Null)
+                    session->deferred_requests[parsed.id_key] = pending;
+
+                lock.unlock();
+                const bool completed = pending.wait(impl->config.request_timeout_ms);
+                lock.lock();
+                if (!RebindSessionAfterWait(impl, session_id, &session, &response, parsed.id))
+                    return response;
+                if (!completed) {
+                    if (parsed.has_id && parsed.id.type != JsonType::Null)
+                        cache_response = false;
+                    response = Error(parsed.id, kErrorOperationTimeout,
+                                     "Timed out capturing video", "OPERATION_TIMEOUT");
+                } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
+                    std::map<std::string, Impl::DeferredRequest>::iterator deferred =
+                            session->deferred_requests.find(parsed.id_key);
+                    response = deferred->second.finish();
+                    session->deferred_requests.erase(deferred);
+                } else {
+                    response = pending.finish();
+                }
+            }
         }
     } else if (parsed.method == "input.keyboard" || parsed.method == "input.mouse") {
         const bool keyboard = parsed.method == "input.keyboard";

@@ -462,5 +462,33 @@ TEST(AgentBreakpoints, CreatesAndListsInterruptBreakpoints)
     }
 }
 
+TEST(AgentVideo, CapturesVideoStateAndMemory)
+{
+    dosbox_agent::AgentServer server;
+    std::string error;
+    ASSERT_TRUE(server.StartForTest(MakeTestConfig(), &error)) << error;
+    StartFixtureSession(&server);
+
+    const std::string all = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"video-all\",\"method\":\"video.capture\",\"params\":{\"session_id\":\"ses-1\"}}");
+    EXPECT_NE(std::string::npos, all.find("\"mode_name\":\"VGA\"")) << all;
+    EXPECT_NE(std::string::npos, all.find("\"width\":320")) << all;
+    EXPECT_NE(std::string::npos, all.find("\"memory_base64\":\"AQIDBA==\"")) << all;   // 01 02 03 04
+    EXPECT_NE(std::string::npos, all.find("\"dac_rgb_base64\":\"AAAAAQEB")) << all;    // 00 00 00 01 01 01
+
+    const std::string part = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"video-part\",\"method\":\"video.capture\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"offset\":2,\"length\":1}}");
+    EXPECT_NE(std::string::npos, part.find("\"memory_base64\":\"Aw==\"")) << part;    // 03
+    EXPECT_NE(std::string::npos, part.find("\"memory_offset\":2")) << part;
+
+    EXPECT_NE(std::string::npos, server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"video-big\",\"method\":\"video.capture\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"length\":4194305}}").find("-32602"));
+    EXPECT_NE(std::string::npos, server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"video-far\",\"method\":\"video.capture\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"offset\":9}}").find("beyond the video memory"));
+}
+
 } // namespace
 #endif
