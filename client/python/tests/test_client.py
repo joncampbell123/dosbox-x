@@ -282,6 +282,26 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual("/work/a.sav", client.save_state("ses-1", "a.sav"))
         self.assertEqual("/work/a.sav", client.load_state("ses-1", "a.sav"))
 
+    def test_interrupt_breakpoints(self) -> None:
+        def handler(request: dict) -> dict:
+            if request["method"] == "breakpoints.list":
+                return {"result": {"session_id": "ses-1", "state_revision": 3, "breakpoints": [
+                    {"breakpoint_id": "bp-1", "kind": "interrupt", "interrupt": 33, "ah": None, "al": None,
+                     "once": False, "enabled": True}]}}
+            params = request["params"]
+            return {"result": {"session_id": "ses-1", "state_revision": 2, "breakpoint_id": "bp-1", "kind": "interrupt",
+                               "once": params["once"], "interrupt": params["interrupt"], "ah": params.get("ah"),
+                               "al": params.get("al")}}
+
+        transport = FakeTransport(handler)
+        client = AgentClient(make_config(), transport)
+        bp = client.create_interrupt_breakpoint("ses-1", 0x31, ah=5)
+        self.assertEqual(("interrupt", 0x31, 5, None, None), (bp.kind, bp.interrupt, bp.ah, bp.al, bp.address))
+        self.assertNotIn("al", transport.requests[0]["params"])
+        self.assertEqual(33, client.list_breakpoints("ses-1")[0].interrupt)
+        with self.assertRaises(ValueError):
+            client.create_interrupt_breakpoint("ses-1", 256)
+
     def test_base64_request_error_mapping_and_explicit_request_id_retry(self) -> None:
         write_response = {"session_id": "ses-1", "state_revision": 2, "address": {"space": "segmented", "segment": "0x0812", "offset": "0x00000200"}, "byte_count": 2, "before_sha256": "a" * 64, "after_sha256": "b" * 64}
 

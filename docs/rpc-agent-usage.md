@@ -402,6 +402,19 @@ agent.load_state(session.id, "entry.sav")          # 回到保存时的机器，
 - 用于可重复的运行：加载同一个状态后，以固定 cycles（`cycles=fixed N`）运行、在相同的模拟时间排入相同的输入，每次都执行相同的指令。尚未送达的输入事件不在状态里，加载后重新排入。
 - CMOS 实时时钟现在也保存在状态里（可选组件 `CMOS_Clock`，旧状态仍可加载），所以读取时间的程序每次加载后看到相同的时间。
 
+### 6.11 中断 breakpoint
+
+`kind=interrupt` 在软件中断（`INT n`）执行之前停住，CS:EIP 指向 `INT` 指令本身，寄存器仍是调用者的参数。实模式、V86 和保护模式都适用，所以可以记录 DOS（INT 21h）和 DPMI（INT 31h）调用，包括 DOS extender 下保护模式程序发出的调用。先检查 `capabilities["breakpoints"]["interrupt"]`。
+
+```python
+dos = agent.create_interrupt_breakpoint(session.id, 0x21)                 # 所有 INT 21h
+alloc = agent.create_interrupt_breakpoint(session.id, 0x31, ah=0x05, al=0x01)  # 只在 AX=0501h 时
+```
+
+- 参数：`interrupt`（0–255），可选 `ah`、`al`（0–255，缺省为任意值），可选 `once`。结果和 `breakpoints.list` 中用 `interrupt`、`ah`、`al`（任意值为 `null`）代替 `address`；停止原因中没有 `address`。
+- 继续执行时先执行该 `INT` 指令本身，不会在同一位置再次停住。
+- 和其他 breakpoint 一样需要 normal core；dynamic core 不检查中断 breakpoint。
+
 ## 7. Trace 和 debugger 输出
 
 ### 7.1 CPU trace

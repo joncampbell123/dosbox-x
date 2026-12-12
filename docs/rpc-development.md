@@ -375,7 +375,7 @@ v1 不提供 `state.set_registers`。现有 `SR` 仅可通过 `debugger.execute_
 
 | 方法 | 参数 | 结果 | 规则 |
 | --- | --- | --- | --- |
-| `breakpoints.create` | `session_id`、`kind`、`address`、可选 `once` | 稳定 `breakpoint_id`、规范化地址 | `kind=execution` 为 v1 必选。 |
+| `breakpoints.create` | `session_id`、`kind`、`address`（`kind=interrupt` 时改为 `interrupt` 和可选 `ah`、`al`）、可选 `once` | 稳定 `breakpoint_id`、规范化地址（或 `interrupt`/`ah`/`al`） | `kind=execution` 为 v1 必选；`kind=interrupt` 在 `INT n` 执行前停住。 |
 | `breakpoints.list` | `session_id` | 所有 breakpoint 的 id、kind、enabled、address、once | 不能解析 `BPLIST` 文本作为正式实现。 |
 | `breakpoints.delete` | `session_id`、`breakpoint_id` | 删除确认和 revision | 删除不存在 id 返回 `BREAKPOINT_NOT_FOUND`。 |
 

@@ -63,7 +63,8 @@ enum class StepMode {
 
 enum class BreakpointKind {
     Execution,
-    MemoryChange
+    MemoryChange,
+    Interrupt
 };
 
 struct NativeBreakpoint {
@@ -71,6 +72,10 @@ struct NativeBreakpoint {
     BreakpointKind kind = BreakpointKind::Execution;
     MemoryAddress address;
     bool once = false;
+    /* Interrupt breakpoints: the vector, and AH/AL to match (-1 matches any value). */
+    int interrupt = -1;
+    int ah = -1;
+    int al = -1;
 };
 
 /* One keyboard event for input.keyboard: a key name (see DebuggerAdapter::QueueKeyEvents),
@@ -123,6 +128,8 @@ public:
                           NativeBreakpoint* breakpoint,
                           MemoryAccessError* access_error,
                           std::string* error) const;
+    bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once,
+                                   NativeBreakpoint* breakpoint, std::string* error) const;
     bool DeleteBreakpoint(const NativeBreakpoint& breakpoint, std::string* error) const;
     std::uintptr_t ConsumeLastBreakpointHandle() const;
     bool ExecuteDiagnosticCommand(const std::string& command,

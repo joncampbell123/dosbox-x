@@ -425,5 +425,42 @@ TEST(AgentMachineState, SavesAndLoadsNamedStatesInTheWorkdir)
     }
 }
 
+TEST(AgentBreakpoints, CreatesAndListsInterruptBreakpoints)
+{
+    dosbox_agent::AgentServer server;
+    std::string error;
+    ASSERT_TRUE(server.StartForTest(MakeTestConfig(), &error)) << error;
+    StartFixtureSession(&server);
+
+    const std::string any = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"int-any\",\"method\":\"breakpoints.create\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"kind\":\"interrupt\",\"interrupt\":33}}");
+    EXPECT_NE(std::string::npos, any.find("\"kind\":\"interrupt\"")) << any;
+    EXPECT_NE(std::string::npos, any.find("\"interrupt\":33")) << any;
+    EXPECT_NE(std::string::npos, any.find("\"ah\":null")) << any;
+    EXPECT_EQ(std::string::npos, any.find("\"address\"")) << any;
+
+    const std::string filtered = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"int-ah\",\"method\":\"breakpoints.create\",\"params\":"
+            "{\"session_id\":\"ses-1\",\"kind\":\"interrupt\",\"interrupt\":49,\"ah\":5,\"al\":1,\"once\":true}}");
+    EXPECT_NE(std::string::npos, filtered.find("\"ah\":5")) << filtered;
+    EXPECT_NE(std::string::npos, filtered.find("\"al\":1")) << filtered;
+
+    const std::string listed = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"int-list\",\"method\":\"breakpoints.list\",\"params\":{\"session_id\":\"ses-1\"}}");
+    EXPECT_NE(std::string::npos, listed.find("\"interrupt\":33")) << listed;
+    EXPECT_NE(std::string::npos, listed.find("\"interrupt\":49")) << listed;
+
+    const char* const invalid[] = {
+        "\"interrupt\":256", "\"interrupt\":-1", "\"interrupt\":\"21\"", "\"ah\":1", "\"interrupt\":33,\"al\":300"};
+    for (std::size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index) {
+        const std::string response = server.HandleJsonRpc(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"bad-int-" + std::to_string(index) +
+                "\",\"method\":\"breakpoints.create\",\"params\":{\"session_id\":\"ses-1\",\"kind\":\"interrupt\"," +
+                invalid[index] + "}}");
+        EXPECT_NE(std::string::npos, response.find("-32602")) << invalid[index] << " -> " << response;
+    }
+}
+
 } // namespace
 #endif

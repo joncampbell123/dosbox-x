@@ -422,8 +422,19 @@ class AgentClient:
             "address": address.to_rpc(),
             "once": once,
         }, request_id)
-        return Breakpoint(_string(result, "breakpoint_id"), _string(result, "kind"),
-                          MemoryAddress.from_rpc(_object(result, "address")), bool(result.get("once")), True)
+        return _parse_breakpoint(result, True)
+
+    def create_interrupt_breakpoint(self, session_id: str, interrupt: int, *, ah: int | None = None,
+                                    al: int | None = None, once: bool = False,
+                                    request_id: str | None = None) -> Breakpoint:
+        """Stop at a software INT (before it runs), optionally only when AH and/or AL match."""
+        params: dict[str, Any] = {"session_id": session_id, "kind": "interrupt", "interrupt": interrupt, "once": once}
+        for name, value in (("interrupt", interrupt), ("ah", ah), ("al", al)):
+            if value is not None:
+                if not isinstance(value, int) or not 0 <= value <= 0xFF:
+                    raise ValueError(f"{name} must be an integer from 0 to 255")
+                params[name] = value
+        return _parse_breakpoint(self.call("breakpoints.create", params, request_id), True)
 
     def list_breakpoints(self, session_id: str, request_id: str | None = None) -> tuple[Breakpoint, ...]:
         result = self.call("breakpoints.list", {"session_id": session_id}, request_id)
@@ -433,10 +444,7 @@ class AgentClient:
         parsed: list[Breakpoint] = []
         for value in values:
             entry = _object_value(value, "breakpoint")
-            parsed.append(Breakpoint(
-                _string(entry, "breakpoint_id"), _string(entry, "kind"), MemoryAddress.from_rpc(_object(entry, "address")),
-                bool(entry.get("once")), bool(entry.get("enabled")),
-            ))
+            parsed.append(_parse_breakpoint(entry, bool(entry.get("enabled"))))
         return tuple(parsed)
 
     def delete_breakpoint(self, session_id: str, breakpoint_id: str, request_id: str | None = None) -> int:
@@ -702,3 +710,15 @@ def _optional_string(value: Any, name: str) -> str | None:
     if not isinstance(value, str):
         raise AgentProtocolError(f"response field {name} must be a string or null")
     return value
+
+
+def _parse_breakpoint(entry: dict[str, Any], enabled: bool) -> Breakpoint:
+    kind = _string(entry, "kind")
+    if kind == "interrupt":
+        def optional(name: str) -> int | None:
+            value = entry.get(name)
+            return value if isinstance(value, int) else None
+        return Breakpoint(_string(entry, "breakpoint_id"), kind, None, bool(entry.get("once")), enabled,
+                          _integer(entry, "interrupt"), optional("ah"), optional("al"))
+    return Breakpoint(_string(entry, "breakpoint_id"), kind, MemoryAddress.from_rpc(_object(entry, "address")),
+                      bool(entry.get("once")), enabled)

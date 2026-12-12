@@ -488,6 +488,49 @@ static const std::uint32_t kMaxKeyDelayMs = 60000;
 static const std::uint32_t kDefaultKeyHoldMs = 50;
 
 /* A JSON integer from -32768 to 32767 (mouse motion in mickeys). */
+static const char* BreakpointKindName(const BreakpointKind kind)
+{
+    return kind == BreakpointKind::Execution ? "execution" :
+           (kind == BreakpointKind::MemoryChange ? "memory_change" : "interrupt");
+}
+
+/* Optional "interrupt"/"ah"/"al" params of an interrupt breakpoint: 0..255; a missing AH or AL is -1 (any). */
+static bool ParseInterruptBreakpoint(const JsonValue& params, int* interrupt, int* ah, int* al, std::string* error)
+{
+    const char* names[3] = {"interrupt", "ah", "al"};
+    int* targets[3] = {interrupt, ah, al};
+    for (int index = 0; index < 3; ++index) {
+        *targets[index] = -1;
+        const JsonValue* value = params.Find(names[index]);
+        if (value == NULL) {
+            if (index == 0) {
+                *error = "breakpoints.create kind interrupt requires interrupt (0-255)";
+                return false;
+            }
+            continue;
+        }
+        std::uint32_t number = 0;
+        if (!GetUnsignedInteger(*value, &number) || number > 0xFF) {
+            *error = std::string("breakpoints.create ") + names[index] + " must be an integer from 0 to 255";
+            return false;
+        }
+        *targets[index] = static_cast<int>(number);
+    }
+    return true;
+}
+
+/* An interrupt breakpoint is described by its vector and filters; other kinds by their address. */
+static void AddBreakpointTarget(JsonValue* entry, const NativeBreakpoint& breakpoint)
+{
+    if (breakpoint.kind != BreakpointKind::Interrupt) {
+        Add(entry, "address", EncodeMemoryAddress(breakpoint.address));
+        return;
+    }
+    Add(entry, "interrupt", Number(breakpoint.interrupt));
+    Add(entry, "ah", breakpoint.ah < 0 ? JsonValue::Null() : Number(breakpoint.ah));
+    Add(entry, "al", breakpoint.al < 0 ? JsonValue::Null() : Number(breakpoint.al));
+}
+
 static bool GetMotion(const JsonValue& value, int* result)
 {
     if (value.type != JsonType::Number || value.text.empty())
@@ -815,6 +858,8 @@ public:
                                   NativeBreakpoint* breakpoint,
                                   MemoryAccessError* access_error,
                                   std::string* error) const = 0;
+    virtual bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once,
+                                           NativeBreakpoint* breakpoint, std::string* error) const = 0;
     virtual bool DeleteBreakpoint(const NativeBreakpoint& breakpoint, std::string* error) const = 0;
     virtual std::uintptr_t ConsumeLastBreakpointHandle() const = 0;
     virtual bool ExecuteDiagnosticCommand(const std::string& command,
@@ -863,6 +908,7 @@ public:
     AGENT_RUNTIME_FORWARD(ReadMemory, bool ReadMemory(const MemoryAddress& address, std::size_t length, std::vector<std::uint8_t>* data, MemoryAccessError* access_error, std::string* error) const, (address, length, data, access_error, error))
     AGENT_RUNTIME_FORWARD(WriteMemory, bool WriteMemory(const MemoryAddress& address, const std::vector<std::uint8_t>& data, std::vector<std::uint8_t>* after, MemoryAccessError* access_error, std::string* error) const, (address, data, after, access_error, error))
     AGENT_RUNTIME_FORWARD(CreateBreakpoint, bool CreateBreakpoint(BreakpointKind kind, const MemoryAddress& address, bool once, NativeBreakpoint* breakpoint, MemoryAccessError* access_error, std::string* error) const, (kind, address, once, breakpoint, access_error, error))
+    AGENT_RUNTIME_FORWARD(CreateInterruptBreakpoint, bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once, NativeBreakpoint* breakpoint, std::string* error) const, (interrupt, ah, al, once, breakpoint, error))
     AGENT_RUNTIME_FORWARD(DeleteBreakpoint, bool DeleteBreakpoint(const NativeBreakpoint& breakpoint, std::string* error) const, (breakpoint, error))
     AGENT_RUNTIME_FORWARD(ConsumeLastBreakpointHandle, std::uintptr_t ConsumeLastBreakpointHandle() const, ())
     AGENT_RUNTIME_FORWARD(ExecuteDiagnosticCommand, bool ExecuteDiagnosticCommand(const std::string& command, std::string* raw_output, std::string* error) const, (command, raw_output, error))
@@ -920,6 +966,21 @@ public:
     }
 
     mutable std::string last_state_path;
+
+    /* Hands out handles without a debugger behind them; tests check the parsing and listing. */
+    bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once,
+                                   NativeBreakpoint* breakpoint, std::string*) const override
+    {
+        breakpoint->handle = ++last_interrupt_handle;
+        breakpoint->kind = BreakpointKind::Interrupt;
+        breakpoint->once = once;
+        breakpoint->interrupt = interrupt;
+        breakpoint->ah = ah;
+        breakpoint->al = al;
+        return true;
+    }
+
+    mutable std::uintptr_t last_interrupt_handle = 0x1000;
 
     /* Accepts the events without a mouse to deliver them to; tests check the parsing. */
     bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string*) const override
@@ -1476,6 +1537,7 @@ static std::string Capabilities(const AgentConfig& config)
     memory_change_spaces.array.push_back(String("linear"));
 #endif
     Add(&breakpoints, "memory_change_address_spaces", memory_change_spaces);
+    Add(&breakpoints, "interrupt", JsonValue::Bool(true));
     Add(&result, "breakpoints", breakpoints);
     JsonValue spaces = JsonValue::Array();
     spaces.array.push_back(String("segmented"));
@@ -2232,10 +2294,10 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                  item != session->breakpoints.end(); ++item) {
                 JsonValue entry = Object();
                 Add(&entry, "breakpoint_id", String(item->second.id));
-                Add(&entry, "kind", String(item->second.native.kind == BreakpointKind::Execution ? "execution" : "memory_change"));
+                Add(&entry, "kind", String(BreakpointKindName(item->second.native.kind)));
                 Add(&entry, "enabled", JsonValue::Bool(item->second.enabled));
                 Add(&entry, "once", JsonValue::Bool(item->second.native.once));
-                Add(&entry, "address", EncodeMemoryAddress(item->second.native.address));
+                AddBreakpointTarget(&entry, item->second.native);
                 entries.array.push_back(entry);
             }
             Add(&result, "breakpoints", entries);
@@ -2246,9 +2308,15 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
         std::string validation_error;
         MemoryAddress address;
         bool once = false;
+        int interrupt = -1;
+        int interrupt_ah = -1;
+        int interrupt_al = -1;
         const JsonValue* once_value = parsed.params.Find("once");
-        if (!GetString(parsed.params, "kind", &kind_name) || (kind_name != "execution" && kind_name != "memory_change") ||
-            !ParseMemoryAddress(parsed.params, "breakpoints.create", &address, &validation_error) ||
+        const bool got_kind = GetString(parsed.params, "kind", &kind_name);
+        if (!got_kind || (kind_name != "execution" && kind_name != "memory_change" && kind_name != "interrupt") ||
+            (kind_name == "interrupt" ?
+                 !ParseInterruptBreakpoint(parsed.params, &interrupt, &interrupt_ah, &interrupt_al, &validation_error) :
+                 !ParseMemoryAddress(parsed.params, "breakpoints.create", &address, &validation_error)) ||
             (once_value != NULL && !GetBool(parsed.params, "once", &once))) {
             response = InvalidParams(parsed.id, validation_error.empty() ?
                                      "breakpoints.create requires kind, address, and optional boolean once" : validation_error);
@@ -2259,7 +2327,8 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
             response = SessionError(parsed.id, kErrorCapabilityUnavailable,
                                     "Target must be stopped before creating breakpoints", "TARGET_NOT_STOPPED", session);
         } else {
-            const BreakpointKind kind = kind_name == "execution" ? BreakpointKind::Execution : BreakpointKind::MemoryChange;
+            const BreakpointKind kind = kind_name == "execution" ? BreakpointKind::Execution :
+                                        (kind_name == "interrupt" ? BreakpointKind::Interrupt : BreakpointKind::MemoryChange);
 #ifndef C_HEAVY_DEBUG
             if (kind == BreakpointKind::MemoryChange) {
                 response = Error(parsed.id, kErrorCapabilityUnavailable,
@@ -2268,12 +2337,16 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
 #endif
             {
                 const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
-                if (SubmitEmulationCommandLocked(impl, [impl, operation, kind, address, once](const std::uint64_t) {
+                if (SubmitEmulationCommandLocked(impl, [impl, operation, kind, address, once,
+                                                       interrupt, interrupt_ah, interrupt_al](const std::uint64_t) {
                         AgentRuntime& adapter = *impl->runtime;
                         std::string adapter_error;
                         MemoryAccessError access_error;
                         NativeBreakpoint breakpoint;
-                        const bool success = adapter.CreateBreakpoint(kind, address, once, &breakpoint, &access_error, &adapter_error);
+                        const bool success = kind == BreakpointKind::Interrupt ?
+                                adapter.CreateInterruptBreakpoint(interrupt, interrupt_ah, interrupt_al, once,
+                                                                  &breakpoint, &adapter_error) :
+                                adapter.CreateBreakpoint(kind, address, once, &breakpoint, &access_error, &adapter_error);
                         {
                             std::lock_guard<std::mutex> operation_lock(operation->mutex);
                             operation->success = success;
@@ -2321,7 +2394,7 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                         Add(&result, "breakpoint_id", String(breakpoint.id));
                         Add(&result, "kind", String(kind_name));
                         Add(&result, "once", JsonValue::Bool(once));
-                        Add(&result, "address", EncodeMemoryAddress(breakpoint.native.address));
+                        AddBreakpointTarget(&result, breakpoint.native);
                         return AGENT_MakeJsonRpcResult(response_id, result);
                     };
                     if (parsed.has_id && parsed.id.type != JsonType::Null)
@@ -3506,7 +3579,7 @@ void AgentServer::OnDebuggerStopped(const std::shared_ptr<Impl>& impl,
                 continue;
             impl->session->last_stop_breakpoint_id = item->second.id;
             impl->session->last_stop_breakpoint_address = item->second.native.address;
-            impl->session->has_last_stop_breakpoint_address = true;
+            impl->session->has_last_stop_breakpoint_address = item->second.native.kind != BreakpointKind::Interrupt;
             if (item->second.native.once)
                 impl->session->breakpoints.erase(item);
             break;

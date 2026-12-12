@@ -30,6 +30,7 @@ extern bool dos_program_running;
 
 /* src/debug/debug.cpp */
 bool DEBUG_AgentSaveState(bool load, const std::string& file, std::string* error);
+bool DEBUG_AgentCreateInterruptBreakpoint(uint8_t num, uint16_t ah, uint16_t al, bool once, uintptr_t* handle);
 
 namespace dosbox_agent {
 
@@ -546,6 +547,40 @@ bool DebuggerAdapter::CreateBreakpoint(const BreakpointKind kind,
     (void)access_error;
     return false;
 #endif
+}
+
+bool DebuggerAdapter::CreateInterruptBreakpoint(const int interrupt,
+                                                const int ah,
+                                                const int al,
+                                                const bool once,
+                                                NativeBreakpoint* breakpoint,
+                                                std::string* error) const
+{
+    if (!RequireAvailable(error) || !RequireEmulationThread(error) || breakpoint == NULL)
+        return false;
+    if (interrupt < 0 || interrupt > 0xFF || ah < -1 || ah > 0xFF || al < -1 || al > 0xFF) {
+        if (error != NULL)
+            *error = "Interrupt breakpoint values are out of range";
+        return false;
+    }
+    /* The debugger's BPINT_ALL (0x100) matches any AH or AL. */
+    std::uintptr_t handle = 0;
+    if (!::DEBUG_AgentCreateInterruptBreakpoint(static_cast<uint8_t>(interrupt),
+                                                static_cast<uint16_t>(ah < 0 ? 0x100 : ah),
+                                                static_cast<uint16_t>(al < 0 ? 0x100 : al),
+                                                once, &handle)) {
+        if (error != NULL)
+            *error = "Debugger rejected the interrupt breakpoint";
+        return false;
+    }
+    breakpoint->handle = handle;
+    breakpoint->kind = BreakpointKind::Interrupt;
+    breakpoint->address = MemoryAddress();
+    breakpoint->once = once;
+    breakpoint->interrupt = interrupt;
+    breakpoint->ah = ah;
+    breakpoint->al = al;
+    return true;
 }
 
 bool DebuggerAdapter::DeleteBreakpoint(const NativeBreakpoint& breakpoint, std::string* error) const

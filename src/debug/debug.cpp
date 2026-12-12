@@ -936,6 +936,7 @@ bool CBreakpoint::CheckIntBreakpoint(PhysPt adr, uint8_t intNr, uint16_t ahValue
 			if (((bp->GetValue()==BPINT_ALL) || (bp->GetValue()==ahValue)) && ((bp->GetOther()==BPINT_ALL) || (bp->GetOther()==alValue))) {
 				// Ignore it once ?
 				// Found
+				lastTriggered = bp;
 				if (bp->GetOnce()) {
 					// delete it, if it should only be used once
 					(BPoints.erase)(i);
@@ -1259,6 +1260,15 @@ bool DEBUG_AgentCreateMemoryBreakpoint(uint16_t seg,
 	(void)handle;
 	return false;
 #endif
+}
+
+bool DEBUG_AgentCreateInterruptBreakpoint(uint8_t num, uint16_t ah, uint16_t al, bool once, uintptr_t* handle)
+{
+	if (handle == nullptr)
+		return false;
+	CBreakpoint* breakpoint = CBreakpoint::AddIntBreakpoint(num,ah,al,once);
+	*handle = reinterpret_cast<uintptr_t>(breakpoint);
+	return breakpoint != nullptr;
 }
 
 bool DEBUG_AgentDeleteBreakpoint(uintptr_t handle)
