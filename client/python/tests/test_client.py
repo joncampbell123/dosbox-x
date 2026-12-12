@@ -271,6 +271,17 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(9, client.send_mouse("ses-1", [{"action": "move", "dx": 3, "dy": -4}]))
         self.assertEqual([{"action": "move", "dx": 3, "dy": -4}], transport.requests[0]["params"]["events"])
 
+    def test_machine_state_save_and_load(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertIn(request["method"], ("state.save", "state.load"))
+            name = request["params"]["name"]
+            return {"result": {"session_id": "ses-1", "state_revision": 2, "path": "/work/" + name,
+                               "loaded": request["method"] == "state.load"}}
+
+        client = AgentClient(make_config(), FakeTransport(handler))
+        self.assertEqual("/work/a.sav", client.save_state("ses-1", "a.sav"))
+        self.assertEqual("/work/a.sav", client.load_state("ses-1", "a.sav"))
+
     def test_base64_request_error_mapping_and_explicit_request_id_retry(self) -> None:
         write_response = {"session_id": "ses-1", "state_revision": 2, "address": {"space": "segmented", "segment": "0x0812", "offset": "0x00000200"}, "byte_count": 2, "before_sha256": "a" * 64, "after_sha256": "b" * 64}
 

@@ -28,6 +28,9 @@ extern bool dos_program_running;
 #include <map>
 #include <vector>
 
+/* src/debug/debug.cpp */
+bool DEBUG_AgentSaveState(bool load, const std::string& file, std::string* error);
+
 namespace dosbox_agent {
 
 namespace {
@@ -931,6 +934,13 @@ bool DebuggerAdapter::QueueMouseEvents(const std::vector<MouseEvent>& events, st
     if (scheduled_ms != NULL)
         *scheduled_ms = offset;
     return true;
+}
+
+bool DebuggerAdapter::SaveMachineState(bool load, const std::string& path, std::string* error) const
+{
+    if (!RequireAvailable(error) || !RequireEmulationThread(error))
+        return false;
+    return ::DEBUG_AgentSaveState(load, path, error);
 }
 
 } // namespace dosbox_agent

@@ -388,6 +388,20 @@ agent.send_mouse(session.id, [
 - `press`、`release`、`click`：`button=left|right|middle`（默认 `left`）；`click` 是 press 加 `hold_ms`（默认 50）后的 release。`delay_ms`、`hold_ms` 规则与键盘相同，每个请求最多 1024 个事件。
 - 不依赖主机光标或窗口：headless 运行也可用。agent 第一次移动鼠标后，运动计数器按“已捕获鼠标”报告相对运动。
 
+### 6.10 保存和加载整机状态
+
+`state.save` 和 `state.load` 在目标停住时把整台模拟机器保存为 DOSBox-X `.sav` 文件，或用它替换当前机器（与 debugger 的 `SAVESTATE`/`LOADSTATE` 相同）。先检查 `capabilities["machine_state"]`。
+
+```python
+path = agent.save_state(session.id, "entry.sav")   # 写入 dosbox_workdir/entry.sav
+...
+agent.load_state(session.id, "entry.sav")          # 回到保存时的机器，state_revision 加一
+```
+
+- `name` 只能是 `dosbox_workdir` 中的文件名：以 `.sav` 结尾，只含字母、数字、`-`、`_`、`.`，不能包含路径。结果中的 `path` 是完整路径。
+- 用于可重复的运行：加载同一个状态后，以固定 cycles（`cycles=fixed N`）运行、在相同的模拟时间排入相同的输入，每次都执行相同的指令。尚未送达的输入事件不在状态里，加载后重新排入。
+- CMOS 实时时钟现在也保存在状态里（可选组件 `CMOS_Clock`，旧状态仍可加载），所以读取时间的程序每次加载后看到相同的时间。
+
 ## 7. Trace 和 debugger 输出
 
 ### 7.1 CPU trace

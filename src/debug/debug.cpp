@@ -5547,6 +5547,37 @@ void DEBUG_Hotkey_Handler(bool pressed) {
     DEBUG_Enable_Handler(pressed);
 }
 
+#if defined(C_DOSBOX_AGENT)
+/* Save state or load state for the debugger agent: the same rules as the SAVESTATE and LOADSTATE
+ * commands (debugger stopped, not from a timer tick, file ending in .sav). */
+bool DEBUG_AgentSaveState(bool load, const std::string &file, std::string *error) {
+	bool SaveState_Unattended(bool load, size_t slot, const std::string &file);
+	if (!debugging || debug_running) {
+		if (error != NULL) *error = "Save and load state require the debugger to be stopped";
+		return false;
+	}
+	if (TIMER_InTickHandlers) {
+		if (error != NULL) *error = "Save and load state cannot run from a timer tick";
+		return false;
+	}
+	if (file.size() < 4 || file.find(".sav") != file.size() - 4 || file.size() >= CROSS_LEN) {
+		if (error != NULL) *error = "The state file must end in .sav, contain it nowhere else, and be shorter than CROSS_LEN";
+		return false;
+	}
+	if (!SaveState_Unattended(load, 0, file)) {
+		if (error != NULL) *error = std::string(load ? "Loading" : "Saving") + " the state failed (the log says why)";
+		return false;
+	}
+	if (load) {
+		/* the machine was replaced: show the loaded one, as LOADSTATE does */
+		DrawRegistersUpdateOld();
+		SetCodeWinStart();
+		DEBUG_DrawScreen();
+	}
+	return true;
+}
+#endif
+
 Bitu DEBUG_Loop(void) {
 #if defined(C_DOSBOX_AGENT)
     dosbox_agent::AGENT_BridgePump();

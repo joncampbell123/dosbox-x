@@ -141,6 +141,8 @@ public:
     /* Schedules mouse events the same way, through the emulated mouse driver (INT 33h), the PS/2
      * mouse and a serial mouse. */
     bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const;
+    /* Saves the whole machine to a DOSBox-X .sav file, or replaces it with one, while stopped. */
+    bool SaveMachineState(bool load, const std::string& path, std::string* error) const;
 };
 
 } // namespace dosbox_agent

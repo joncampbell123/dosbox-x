@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <limits>
@@ -462,7 +463,23 @@ static bool IsKnownMethod(const std::string& method)
            method == "trace.read" ||
            method == "trace.stop" ||
            method == "input.keyboard" ||
-           method == "input.mouse";
+           method == "input.mouse" ||
+           method == "state.save" ||
+           method == "state.load";
+}
+
+/* A state file name for state.save and state.load: NAME.sav in the configured dosbox_workdir,
+ * letters, digits, '-', '_' and '.' only, so it cannot leave that folder. */
+static bool IsStateFileName(const std::string& name)
+{
+    if (name.size() < 5 || name.size() > 128 || name.find(".sav") != name.size() - 4 || name[0] == '.')
+        return false;
+    for (std::string::const_iterator it = name.begin(); it != name.end(); ++it) {
+        const unsigned char c = static_cast<unsigned char>(*it);
+        if (!std::isalnum(c) && c != '-' && c != '_' && c != '.')
+            return false;
+    }
+    return name.find("..") == std::string::npos;
 }
 
 /* Limits for input.keyboard and input.mouse: events per request, and the delay or hold of one event. */
@@ -813,6 +830,7 @@ public:
     virtual bool QueueMouseEvents(const std::vector<MouseEvent>& events,
                                   std::uint64_t* scheduled_ms,
                                   std::string* error) const = 0;
+    virtual bool SaveMachineState(bool load, const std::string& path, std::string* error) const = 0;
 };
 
 class ProductionAgentRuntime final : public AgentRuntime {
@@ -852,6 +870,7 @@ public:
     AGENT_RUNTIME_FORWARD(ReadTrace, bool ReadTrace(std::vector<TraceSample>* samples, bool* active, std::string* error) const, (samples, active, error))
     AGENT_RUNTIME_FORWARD(StopTrace, bool StopTrace(std::size_t* event_count, std::string* error) const, (event_count, error))
     AGENT_RUNTIME_FORWARD(TerminateTarget, bool TerminateTarget(std::string* error) const, (error))
+    AGENT_RUNTIME_FORWARD(SaveMachineState, bool SaveMachineState(bool load, const std::string& path, std::string* error) const, (load, path, error))
     AGENT_RUNTIME_FORWARD(QueueMouseEvents, bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
     AGENT_RUNTIME_FORWARD(QueueKeyEvents, bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
 #undef AGENT_RUNTIME_FORWARD
@@ -892,6 +911,15 @@ public:
     }
 
     bool TerminateTarget(std::string*) const override { return true; }
+
+    /* Records the last save or load so tests can check the resolved path. */
+    bool SaveMachineState(bool load, const std::string& path, std::string*) const override
+    {
+        last_state_path = (load ? "load:" : "save:") + path;
+        return true;
+    }
+
+    mutable std::string last_state_path;
 
     /* Accepts the events without a mouse to deliver them to; tests check the parsing. */
     bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string*) const override
@@ -1432,6 +1460,10 @@ static std::string Capabilities(const AgentConfig& config)
     Add(&input, "keyboard", JsonValue::Bool(true));
     Add(&input, "mouse", JsonValue::Bool(true));
     Add(&result, "input", input);
+    JsonValue machine_state = Object();
+    Add(&machine_state, "save", JsonValue::Bool(true));
+    Add(&machine_state, "load", JsonValue::Bool(true));
+    Add(&result, "machine_state", machine_state);
     JsonValue breakpoints = Object();
 #ifdef C_HEAVY_DEBUG
     Add(&breakpoints, "memory_change", JsonValue::Bool(true));
@@ -3005,6 +3037,91 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                     }
                 }
             }
+        }
+    } else if (parsed.method == "state.save" || parsed.method == "state.load") {
+        const bool load = parsed.method == "state.load";
+        std::string name;
+        std::string workdir;
+        std::string path;
+        if (!GetString(parsed.params, "name", &name) || !IsStateFileName(name)) {
+            response = InvalidParams(parsed.id, parsed.method + " requires name, a file name ending in .sav "
+                                     "(letters, digits, '-', '_', '.') kept in the configured dosbox_workdir");
+        } else if (!NormalizePathForComparison(impl->config.dosbox_workdir, std::string(), &workdir)) {
+            response = Error(parsed.id, kErrorCommandRejected, "dosbox_workdir does not resolve", "COMMAND_REJECTED");
+        } else if (session->state == Impl::SessionState::Running) {
+            response = SessionError(parsed.id, kErrorTargetRunning,
+                                    "Target must be stopped to save or load a state", "TARGET_RUNNING", session);
+        } else if (session->state != Impl::SessionState::Stopped) {
+            response = SessionError(parsed.id, kErrorCommandRejected,
+                                    parsed.method + " requires a stopped target", "COMMAND_REJECTED", session);
+        } else if (load && !std::ifstream((path = workdir + "/" + name).c_str()).good()) {
+            response = Error(parsed.id, kErrorCommandRejected, "No such state file: " + path, "COMMAND_REJECTED");
+        } else {
+            path = workdir + "/" + name;
+            const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, load, path](const std::uint64_t) {
+                    AgentRuntime& adapter = *impl->runtime;
+                    std::string adapter_error;
+                    const bool success = adapter.SaveMachineState(load, path, &adapter_error);
+                    {
+                        std::lock_guard<std::mutex> operation_lock(operation->mutex);
+                        operation->success = success;
+                        operation->error = adapter_error;
+                        operation->done = true;
+                    }
+                    operation->completed.notify_all();
+                }) == 0) {
+                    response = Error(parsed.id, kErrorCommandRejected,
+                                     "Emulation-thread bridge is unavailable", "COMMAND_REJECTED");
+                } else {
+                    const JsonValue response_id = parsed.id;
+                    const std::string session_id = session->id;
+                    Impl::DeferredRequest pending;
+                    pending.request = parsed;
+                    pending.fingerprint = parsed.fingerprint;
+                    pending.wait = [operation](const std::uint32_t timeout_ms) {
+                        std::unique_lock<std::mutex> operation_lock(operation->mutex);
+                        return operation->completed.wait_for(operation_lock, std::chrono::milliseconds(timeout_ms),
+                                                             [operation]() { return operation->done; });
+                    };
+                    pending.finish = [impl, session_id, response_id, operation, load, path]() {
+                        if (!operation->success) {
+                            return Error(response_id, kErrorCommandRejected,
+                                         operation->error.empty() ? "Unable to save or load the state" : operation->error,
+                                         "COMMAND_REJECTED");
+                        }
+                        if (!impl->session || impl->session->id != session_id)
+                            return Error(response_id, kErrorSessionNotFound, "Session was not found", "SESSION_NOT_FOUND");
+                        Impl::Session& active = *impl->session;
+                        if (load)
+                            ++active.state_revision;  // registers and memory were replaced
+                        JsonValue result = SessionResult(active);
+                        Add(&result, "path", String(path));
+                        Add(&result, "loaded", JsonValue::Bool(load));
+                        return AGENT_MakeJsonRpcResult(response_id, result);
+                    };
+                    if (parsed.has_id && parsed.id.type != JsonType::Null)
+                        session->deferred_requests[parsed.id_key] = pending;
+
+                    lock.unlock();
+                    const bool completed = pending.wait(impl->config.request_timeout_ms);
+                    lock.lock();
+                    if (!RebindSessionAfterWait(impl, session_id, &session, &response, parsed.id))
+                        return response;
+                    if (!completed) {
+                        if (parsed.has_id && parsed.id.type != JsonType::Null)
+                            cache_response = false;
+                        response = Error(parsed.id, kErrorOperationTimeout,
+                                         "Timed out saving or loading the state", "OPERATION_TIMEOUT");
+                    } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
+                        std::map<std::string, Impl::DeferredRequest>::iterator deferred =
+                                session->deferred_requests.find(parsed.id_key);
+                        response = deferred->second.finish();
+                        session->deferred_requests.erase(deferred);
+                    } else {
+                        response = pending.finish();
+                    }
+                }
         }
     } else if (parsed.method == "input.keyboard" || parsed.method == "input.mouse") {
         const bool keyboard = parsed.method == "input.keyboard";

@@ -193,6 +193,7 @@ TEST(AgentProtocol, ReportsBuildCapabilitiesAndLimits)
     EXPECT_NE(std::string::npos, response.find("\"physical\""));
     EXPECT_NE(std::string::npos, response.find("\"max_memory_read_bytes\":64"));
     EXPECT_NE(std::string::npos, response.find("\"input\":{\"keyboard\":true,\"mouse\":true}"));
+    EXPECT_NE(std::string::npos, response.find("\"machine_state\":{\"load\":true,\"save\":true}")) << response;
 }
 
 TEST(AgentLifecycle, StopsAndRestartsTheSameServer)
@@ -396,6 +397,31 @@ TEST(AgentInput, QueuesMouseEventsAndRejectsBadOnes)
                 "{\"jsonrpc\":\"2.0\",\"id\":\"bad-mouse-" + std::to_string(index) +
                 "\",\"method\":\"input.mouse\",\"params\":" + params + "}");
         EXPECT_NE(std::string::npos, response.find("-32602")) << params << " -> " << response;
+    }
+}
+
+TEST(AgentMachineState, SavesAndLoadsNamedStatesInTheWorkdir)
+{
+    dosbox_agent::AgentServer server;
+    std::string error;
+    ASSERT_TRUE(server.StartForTest(MakeTestConfig(), &error)) << error;
+    StartFixtureSession(&server);
+
+    const std::string saved = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"save\",\"method\":\"state.save\",\"params\":{\"session_id\":\"ses-1\",\"name\":\"entry-1.sav\"}}");
+    EXPECT_NE(std::string::npos, saved.find("tests/agent/runtime/entry-1.sav\"")) << saved;
+    EXPECT_NE(std::string::npos, saved.find("\"loaded\":false")) << saved;
+
+    EXPECT_NE(std::string::npos, server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"missing\",\"method\":\"state.load\",\"params\":{\"session_id\":\"ses-1\",\"name\":\"none.sav\"}}")
+            .find("No such state file")) ;
+
+    const char* const invalid[] = {"../up.sav", "a/b.sav", "x.txt", ".sav", "a.sav.sav", "sp ace.sav"};
+    for (std::size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index) {
+        const std::string response = server.HandleJsonRpc(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"bad-state-" + std::to_string(index) +
+                "\",\"method\":\"state.save\",\"params\":{\"session_id\":\"ses-1\",\"name\":\"" + invalid[index] + "\"}}");
+        EXPECT_NE(std::string::npos, response.find("-32602")) << invalid[index] << " -> " << response;
     }
 }
 

@@ -514,6 +514,14 @@ class AgentClient:
         result = self.call("input.mouse", {"session_id": session_id, "events": [dict(event) for event in events]}, request_id)
         return _integer(result, "scheduled_ms")
 
+    def save_state(self, session_id: str, name: str, request_id: str | None = None) -> str:
+        """Saves the whole machine to NAME.sav in the configured dosbox_workdir (target stopped); returns the path."""
+        return _string(self.call("state.save", {"session_id": session_id, "name": name}, request_id), "path")
+
+    def load_state(self, session_id: str, name: str, request_id: str | None = None) -> str:
+        """Replaces the machine with NAME.sav from the configured dosbox_workdir (target stopped); returns the path."""
+        return _string(self.call("state.load", {"session_id": session_id, "name": name}, request_id), "path")
+
     def type_text(self, session_id: str, text: str, *, delay_ms: int = 50, hold_ms: int = 50,
                   request_id: str | None = None) -> int:
         """Types ASCII text on a US keyboard layout (shift for capitals and symbols, enter for newlines)."""
