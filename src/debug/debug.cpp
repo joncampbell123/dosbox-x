@@ -5622,7 +5622,13 @@ Bitu DEBUG_Loop(void) {
         // Interrupt started ? - then skip it
         uint16_t oldCS	= SegValue(cs);
         uint32_t oldEIP	= reg_eip;
-        PIC_runIRQs();
+        /* Headless, a stopped machine stays stopped. Taking an interrupt that was pending at the
+         * stop would resume it behind the agent's back (debugging=false below, with a one-shot
+         * breakpoint at the old CS:EIP), so the handler would run outside any trace or step count,
+         * and whether it happens depends on how soon the client's next request arrives in host
+         * time. The interrupt is taken anyway at the first instruction boundary after a resume. */
+        if (!debugger_headless)
+            PIC_runIRQs();
         SDL_Delay(1);
 
 #if (C_DYNAMIC_X86)
