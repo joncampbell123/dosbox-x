@@ -9,7 +9,9 @@
 #include "cpu.h"
 #include "debug.h"
 #include "dos_inc.h"
+#include "keyboard.h"
 #include "mem.h"
+#include "pic.h"
 #include "paging.h"
 #include "shell.h"
 
@@ -786,6 +788,90 @@ bool DebuggerAdapter::TerminateTarget(std::string* error) const
 #else
     return false;
 #endif
+}
+
+namespace {
+
+struct KeyName {
+    const char* name;
+    KBD_KEYS key;
+};
+
+/* Names follow the key labels of a US 101/102-key keyboard; letters and digits are themselves. */
+const KeyName kKeyNames[] = {
+    {"1", KBD_1}, {"2", KBD_2}, {"3", KBD_3}, {"4", KBD_4}, {"5", KBD_5},
+    {"6", KBD_6}, {"7", KBD_7}, {"8", KBD_8}, {"9", KBD_9}, {"0", KBD_0},
+    {"q", KBD_q}, {"w", KBD_w}, {"e", KBD_e}, {"r", KBD_r}, {"t", KBD_t},
+    {"y", KBD_y}, {"u", KBD_u}, {"i", KBD_i}, {"o", KBD_o}, {"p", KBD_p},
+    {"a", KBD_a}, {"s", KBD_s}, {"d", KBD_d}, {"f", KBD_f}, {"g", KBD_g},
+    {"h", KBD_h}, {"j", KBD_j}, {"k", KBD_k}, {"l", KBD_l}, {"z", KBD_z},
+    {"x", KBD_x}, {"c", KBD_c}, {"v", KBD_v}, {"b", KBD_b}, {"n", KBD_n}, {"m", KBD_m},
+    {"f1", KBD_f1}, {"f2", KBD_f2}, {"f3", KBD_f3}, {"f4", KBD_f4}, {"f5", KBD_f5}, {"f6", KBD_f6},
+    {"f7", KBD_f7}, {"f8", KBD_f8}, {"f9", KBD_f9}, {"f10", KBD_f10}, {"f11", KBD_f11}, {"f12", KBD_f12},
+    {"esc", KBD_esc}, {"tab", KBD_tab}, {"backspace", KBD_backspace}, {"enter", KBD_enter},
+    {"space", KBD_space}, {"lalt", KBD_leftalt}, {"ralt", KBD_rightalt}, {"lctrl", KBD_leftctrl},
+    {"rctrl", KBD_rightctrl}, {"lshift", KBD_leftshift}, {"rshift", KBD_rightshift},
+    {"capslock", KBD_capslock}, {"scrolllock", KBD_scrolllock}, {"numlock", KBD_numlock},
+    {"grave", KBD_grave}, {"minus", KBD_minus}, {"equals", KBD_equals}, {"backslash", KBD_backslash},
+    {"lbracket", KBD_leftbracket}, {"rbracket", KBD_rightbracket}, {"semicolon", KBD_semicolon},
+    {"quote", KBD_quote}, {"period", KBD_period}, {"comma", KBD_comma}, {"slash", KBD_slash},
+    {"lessthan", KBD_extra_lt_gt}, {"printscreen", KBD_printscreen}, {"pause", KBD_pause},
+    {"insert", KBD_insert}, {"home", KBD_home}, {"pageup", KBD_pageup}, {"delete", KBD_delete},
+    {"end", KBD_end}, {"pagedown", KBD_pagedown},
+    {"left", KBD_left}, {"up", KBD_up}, {"down", KBD_down}, {"right", KBD_right},
+    {"kp1", KBD_kp1}, {"kp2", KBD_kp2}, {"kp3", KBD_kp3}, {"kp4", KBD_kp4}, {"kp5", KBD_kp5},
+    {"kp6", KBD_kp6}, {"kp7", KBD_kp7}, {"kp8", KBD_kp8}, {"kp9", KBD_kp9}, {"kp0", KBD_kp0},
+    {"kpdivide", KBD_kpdivide}, {"kpmultiply", KBD_kpmultiply}, {"kpminus", KBD_kpminus},
+    {"kpplus", KBD_kpplus}, {"kpenter", KBD_kpenter}, {"kpperiod", KBD_kpperiod},
+    {"lwindows", KBD_lwindows}, {"rwindows", KBD_rwindows}, {"menu", KBD_rwinmenu},
+};
+
+bool LookupKey(const std::string& name, KBD_KEYS* key)
+{
+    for (std::size_t index = 0; index < sizeof(kKeyNames) / sizeof(kKeyNames[0]); ++index) {
+        if (name == kKeyNames[index].name) {
+            *key = kKeyNames[index].key;
+            return true;
+        }
+    }
+    return false;
+}
+
+void DeliverAgentKey(Bitu value)
+{
+    KEYBOARD_AddKey(static_cast<KBD_KEYS>(value & 0xffffu), (value & 0x10000u) != 0);
+}
+
+} // namespace
+
+bool DebuggerAdapter::IsKnownKeyName(const std::string& name)
+{
+    KBD_KEYS key = KBD_NONE;
+    return LookupKey(name, &key);
+}
+
+bool DebuggerAdapter::QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const
+{
+    if (!RequireAvailable(error) || !RequireEmulationThread(error))
+        return false;
+    std::vector<KBD_KEYS> keys(events.size(), KBD_NONE);
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        if (!LookupKey(events[index].key, &keys[index])) {
+            if (error != NULL)
+                *error = "Unknown key name: " + events[index].key;
+            return false;
+        }
+    }
+    std::uint64_t offset = 0;
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        offset += events[index].delay_ms;
+        const Bitu value = static_cast<Bitu>(keys[index]) | (events[index].pressed ? 0x10000u : 0u);
+        /* PIC events fire in order of their time, and in order of insertion at equal times. */
+        PIC_AddEvent(DeliverAgentKey, static_cast<pic_tickindex_t>(offset), value);
+    }
+    if (scheduled_ms != NULL)
+        *scheduled_ms = offset;
+    return true;
 }
 
 } // namespace dosbox_agent

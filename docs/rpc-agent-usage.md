@@ -349,6 +349,27 @@ print(written.before_sha256, written.after_sha256)
 
 如果目标在读取和写入之间发生变化，server 返回 `MemoryPreconditionFailedError`，本次写入不会发生。写入超时后不要自动重试；如果要由 Agent 明确重试，复用同一个 `request_id` 并确认请求 payload 完全相同。
 
+### 6.8 键盘输入
+
+`input.keyboard` 把按键事件排入模拟的键盘控制器，和用户在键盘上按键一样：目标通过 INT 9、端口 `0x60` 或 BIOS 键盘缓冲区收到 set 1 scancode。先检查 `capabilities["input"]["keyboard"]`。
+
+```python
+if capabilities.get("input", {}).get("keyboard"):
+    agent.send_keys(session.id, [
+        {"key": "f1"},                                   # tap: press，50 ms 后 release
+        {"key": "lctrl", "action": "press", "delay_ms": 100},
+        {"key": "c", "action": "tap", "hold_ms": 20},
+        {"key": "lctrl", "action": "release"},
+    ])
+    agent.type_text(session.id, "dir\n")                 # 美式布局 ASCII 文本
+    operation = agent.continue_(session.id)
+```
+
+- 每个事件：`key`（键名），`action=press|release|tap`（默认 `tap`），`delay_ms`（相对上一个事件的等待，默认 0），`hold_ms`（仅 `tap`，默认 50）。`delay_ms` 和 `hold_ms` 为 0 到 60000 的整数，每个请求最多 1024 个事件。
+- 时间是模拟时间（PIC 事件），不是主机时间：目标停住时事件不会触发，`execution.continue` 后才依次送达。结果中的 `scheduled_ms` 是最后一个事件相对请求执行时的偏移。两个请求的事件都从各自执行的时刻算起，会交错；需要先后顺序时放进同一个请求，或者等前一批送完。
+- 尚未送达的事件不属于 guest 状态：save state 不保存它们，保存状态前先等事件送完。
+- 键名：`a`-`z`、`0`-`9`、`f1`-`f12`、`esc`、`tab`、`backspace`、`enter`、`space`、`lshift`、`rshift`、`lctrl`、`rctrl`、`lalt`、`ralt`、`capslock`、`numlock`、`scrolllock`、`grave`、`minus`、`equals`、`backslash`、`lbracket`、`rbracket`、`semicolon`、`quote`、`comma`、`period`、`slash`、`lessthan`、`printscreen`、`pause`、`insert`、`delete`、`home`、`end`、`pageup`、`pagedown`、`left`、`right`、`up`、`down`、`kp0`-`kp9`、`kpdivide`、`kpmultiply`、`kpminus`、`kpplus`、`kpenter`、`kpperiod`、`lwindows`、`rwindows`、`menu`。未知键名返回 invalid params，整个请求不排入任何事件。
+
 ## 7. Trace 和 debugger 输出
 
 ### 7.1 CPU trace

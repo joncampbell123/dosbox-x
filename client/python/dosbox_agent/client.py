@@ -496,10 +496,59 @@ class AgentClient:
     def stop_trace(self, session_id: str, request_id: str | None = None) -> int:
         return _integer(self.call("trace.stop", {"session_id": session_id}, request_id), "event_count")
 
+    def send_keys(self, session_id: str, events: list[Mapping[str, Any]], request_id: str | None = None) -> int:
+        """Queues keyboard events (input.keyboard) and returns the emulated-time offset in ms of the last one.
+
+        Each event is {"key": name, "action": "press"|"release"|"tap", "delay_ms": n, "hold_ms": n}.
+        The events fire in emulated time, so a stopped target receives them after it continues.
+        """
+        result = self.call("input.keyboard", {"session_id": session_id, "events": [dict(event) for event in events]}, request_id)
+        return _integer(result, "scheduled_ms")
+
+    def type_text(self, session_id: str, text: str, *, delay_ms: int = 50, hold_ms: int = 50,
+                  request_id: str | None = None) -> int:
+        """Types ASCII text on a US keyboard layout (shift for capitals and symbols, enter for newlines)."""
+        return self.send_keys(session_id, text_key_events(text, delay_ms=delay_ms, hold_ms=hold_ms), request_id)
+
     def _new_request_id(self) -> str:
         request_id = f"client-{self._next_request_id}"
         self._next_request_id += 1
         return request_id
+
+
+_UNSHIFTED_KEYS = {
+    " ": "space", "\n": "enter", "\t": "tab", "`": "grave", "-": "minus", "=": "equals", "[": "lbracket",
+    "]": "rbracket", "\\": "backslash", ";": "semicolon", "'": "quote", ",": "comma", ".": "period", "/": "slash",
+}
+_SHIFTED_KEYS = {
+    "~": "grave", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9",
+    ")": "0", "_": "minus", "+": "equals", "{": "lbracket", "}": "rbracket", "|": "backslash", ":": "semicolon",
+    '"': "quote", "<": "comma", ">": "period", "?": "slash",
+}
+
+
+def text_key_events(text: str, *, delay_ms: int = 50, hold_ms: int = 50) -> list[dict[str, Any]]:
+    """Turns ASCII text into input.keyboard events for a US layout, one key every delay_ms."""
+    events: list[dict[str, Any]] = []
+    for character in text:
+        shifted = False
+        if character.isascii() and (character.islower() or character.isdigit()):
+            key = character
+        elif character.isascii() and character.isupper():
+            key, shifted = character.lower(), True
+        elif character in _UNSHIFTED_KEYS:
+            key = _UNSHIFTED_KEYS[character]
+        elif character in _SHIFTED_KEYS:
+            key, shifted = _SHIFTED_KEYS[character], True
+        else:
+            raise ValueError(f"no key for character {character!r}")
+        if shifted:
+            events.append({"key": "lshift", "action": "press", "delay_ms": delay_ms})
+            events.append({"key": key, "action": "tap", "delay_ms": 0, "hold_ms": hold_ms})
+            events.append({"key": "lshift", "action": "release", "delay_ms": 0})
+        else:
+            events.append({"key": key, "action": "tap", "delay_ms": delay_ms, "hold_ms": hold_ms})
+    return events
 
 
 def load_config(path: str | Path) -> AgentConfig:

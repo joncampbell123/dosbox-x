@@ -460,7 +460,76 @@ static bool IsKnownMethod(const std::string& method)
            method == "debugger.execute_command" ||
            method == "trace.start" ||
            method == "trace.read" ||
-           method == "trace.stop";
+           method == "trace.stop" ||
+           method == "input.keyboard";
+}
+
+/* Limits for input.keyboard: events per request, and the delay or hold of one event. */
+static const std::size_t kMaxKeyEvents = 1024;
+static const std::uint32_t kMaxKeyDelayMs = 60000;
+static const std::uint32_t kDefaultKeyHoldMs = 50;
+
+/* Parses input.keyboard params into press/release events. Each entry of "events" is
+ * {key, action: press|release|tap (default tap), delay_ms (default 0), hold_ms (tap only,
+ * default 50)}; a tap becomes a press after delay_ms and a release hold_ms later. */
+static bool ParseKeyEvents(const JsonValue& params, std::vector<KeyEvent>* events, std::string* error)
+{
+    const JsonValue* list = params.Find("events");
+    if (list == NULL || list->type != JsonType::Array || list->array.empty()) {
+        *error = "input.keyboard requires a non-empty events array";
+        return false;
+    }
+    if (list->array.size() > kMaxKeyEvents) {
+        *error = "input.keyboard accepts at most 1024 events per request";
+        return false;
+    }
+    for (std::size_t index = 0; index < list->array.size(); ++index) {
+        const JsonValue& entry = list->array[index];
+        const std::string where = "events[" + std::to_string(index) + "]";
+        std::string key;
+        if (entry.type != JsonType::Object || !GetString(entry, "key", &key)) {
+            *error = where + " must be an object with a string key";
+            return false;
+        }
+        if (!DebuggerAdapter::IsKnownKeyName(key)) {
+            *error = where + " has an unknown key name: " + key;
+            return false;
+        }
+        std::string action = "tap";
+        const JsonValue* action_value = entry.Find("action");
+        if (action_value != NULL && (action_value->type != JsonType::String ||
+                                     (action_value->text != "press" && action_value->text != "release" &&
+                                      action_value->text != "tap"))) {
+            *error = where + " action must be press, release, or tap";
+            return false;
+        }
+        if (action_value != NULL)
+            action = action_value->text;
+        std::uint32_t delay_ms = 0;
+        const JsonValue* delay_value = entry.Find("delay_ms");
+        if (delay_value != NULL && (!GetUnsignedInteger(*delay_value, &delay_ms) || delay_ms > kMaxKeyDelayMs)) {
+            *error = where + " delay_ms must be an integer from 0 to 60000";
+            return false;
+        }
+        std::uint32_t hold_ms = kDefaultKeyHoldMs;
+        const JsonValue* hold_value = entry.Find("hold_ms");
+        if (hold_value != NULL && (action != "tap" || !GetUnsignedInteger(*hold_value, &hold_ms) ||
+                                   hold_ms > kMaxKeyDelayMs)) {
+            *error = where + " hold_ms is only for tap and must be an integer from 0 to 60000";
+            return false;
+        }
+        KeyEvent event;
+        event.key = key;
+        event.pressed = action != "release";
+        event.delay_ms = delay_ms;
+        events->push_back(event);
+        if (action == "tap") {
+            event.pressed = false;
+            event.delay_ms = hold_ms;
+            events->push_back(event);
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -523,6 +592,7 @@ public:
         std::vector<TraceSample> trace_samples;
         bool trace_active = false;
         std::size_t trace_event_count = 0;
+        std::uint64_t scheduled_ms = 0;
     };
 
     struct StepOperation {
@@ -640,6 +710,9 @@ public:
     virtual bool ReadTrace(std::vector<TraceSample>* samples, bool* active, std::string* error) const = 0;
     virtual bool StopTrace(std::size_t* event_count, std::string* error) const = 0;
     virtual bool TerminateTarget(std::string* error) const = 0;
+    virtual bool QueueKeyEvents(const std::vector<KeyEvent>& events,
+                                std::uint64_t* scheduled_ms,
+                                std::string* error) const = 0;
 };
 
 class ProductionAgentRuntime final : public AgentRuntime {
@@ -679,6 +752,7 @@ public:
     AGENT_RUNTIME_FORWARD(ReadTrace, bool ReadTrace(std::vector<TraceSample>* samples, bool* active, std::string* error) const, (samples, active, error))
     AGENT_RUNTIME_FORWARD(StopTrace, bool StopTrace(std::size_t* event_count, std::string* error) const, (event_count, error))
     AGENT_RUNTIME_FORWARD(TerminateTarget, bool TerminateTarget(std::string* error) const, (error))
+    AGENT_RUNTIME_FORWARD(QueueKeyEvents, bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
 #undef AGENT_RUNTIME_FORWARD
 };
 
@@ -717,6 +791,17 @@ public:
     }
 
     bool TerminateTarget(std::string*) const override { return true; }
+
+    /* Accepts the events without a keyboard to deliver them to; tests check the parsing. */
+    bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string*) const override
+    {
+        std::uint64_t offset = 0;
+        for (std::size_t index = 0; index < events.size(); ++index)
+            offset += events[index].delay_ms;
+        if (scheduled_ms != NULL)
+            *scheduled_ms = offset;
+        return true;
+    }
 
 #define AGENT_RUNTIME_UNAVAILABLE(method, signature) \
     signature override { SetUnavailable(error); return false; }
@@ -1231,6 +1316,9 @@ static std::string Capabilities(const AgentConfig& config)
     Add(&trace, "cpu", JsonValue::Bool(false));
 #endif
     Add(&result, "trace", trace);
+    JsonValue input = Object();
+    Add(&input, "keyboard", JsonValue::Bool(true));
+    Add(&result, "input", input);
     JsonValue breakpoints = Object();
 #ifdef C_HEAVY_DEBUG
     Add(&breakpoints, "memory_change", JsonValue::Bool(true));
@@ -2804,6 +2892,81 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                     }
                 }
             }
+        }
+    } else if (parsed.method == "input.keyboard") {
+        std::vector<KeyEvent> events;
+        std::string parse_error;
+        if (!ParseKeyEvents(parsed.params, &events, &parse_error)) {
+            response = InvalidParams(parsed.id, parse_error);
+        } else if (session->state != Impl::SessionState::Stopped &&
+                   session->state != Impl::SessionState::Running) {
+            response = SessionError(parsed.id, kErrorCommandRejected,
+                                    "input.keyboard requires a started target", "COMMAND_REJECTED", session);
+        } else {
+            const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, events](const std::uint64_t) {
+                    AgentRuntime& adapter = *impl->runtime;
+                    std::string adapter_error;
+                    std::uint64_t scheduled_ms = 0;
+                    const bool success = adapter.QueueKeyEvents(events, &scheduled_ms, &adapter_error);
+                    {
+                        std::lock_guard<std::mutex> operation_lock(operation->mutex);
+                        operation->success = success;
+                        operation->error = adapter_error;
+                        operation->scheduled_ms = scheduled_ms;
+                        operation->done = true;
+                    }
+                    operation->completed.notify_all();
+                }) == 0) {
+                    response = Error(parsed.id, kErrorCommandRejected,
+                                     "Emulation-thread bridge is unavailable", "COMMAND_REJECTED");
+                } else {
+                    const JsonValue response_id = parsed.id;
+                    const std::string session_id = session->id;
+                    const std::size_t queued = events.size();
+                    Impl::DeferredRequest pending;
+                    pending.request = parsed;
+                    pending.fingerprint = parsed.fingerprint;
+                    pending.wait = [operation](const std::uint32_t timeout_ms) {
+                        std::unique_lock<std::mutex> operation_lock(operation->mutex);
+                        return operation->completed.wait_for(operation_lock, std::chrono::milliseconds(timeout_ms),
+                                                             [operation]() { return operation->done; });
+                    };
+                    pending.finish = [impl, session_id, response_id, operation, queued]() {
+                        if (!operation->success) {
+                            return Error(response_id, kErrorCommandRejected,
+                                         operation->error.empty() ? "Unable to queue keyboard input" : operation->error,
+                                         "COMMAND_REJECTED");
+                        }
+                        if (!impl->session || impl->session->id != session_id)
+                            return Error(response_id, kErrorSessionNotFound, "Session was not found", "SESSION_NOT_FOUND");
+                        JsonValue result = SessionResult(*impl->session);
+                        Add(&result, "queued", Number(queued));
+                        Add(&result, "scheduled_ms", Number(operation->scheduled_ms));
+                        return AGENT_MakeJsonRpcResult(response_id, result);
+                    };
+                    if (parsed.has_id && parsed.id.type != JsonType::Null)
+                        session->deferred_requests[parsed.id_key] = pending;
+
+                    lock.unlock();
+                    const bool completed = pending.wait(impl->config.request_timeout_ms);
+                    lock.lock();
+                    if (!RebindSessionAfterWait(impl, session_id, &session, &response, parsed.id))
+                        return response;
+                    if (!completed) {
+                        if (parsed.has_id && parsed.id.type != JsonType::Null)
+                            cache_response = false;
+                        response = Error(parsed.id, kErrorOperationTimeout,
+                                         "Timed out queueing keyboard input", "OPERATION_TIMEOUT");
+                    } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
+                        std::map<std::string, Impl::DeferredRequest>::iterator deferred =
+                                session->deferred_requests.find(parsed.id_key);
+                        response = deferred->second.finish();
+                        session->deferred_requests.erase(deferred);
+                    } else {
+                        response = pending.finish();
+                    }
+                }
         }
     } else if (parsed.method == "trace.stop") {
         if (session->trace.Detail().empty()) {

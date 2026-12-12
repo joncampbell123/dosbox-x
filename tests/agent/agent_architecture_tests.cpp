@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -191,6 +192,7 @@ TEST(AgentProtocol, ReportsBuildCapabilitiesAndLimits)
     EXPECT_NE(std::string::npos, response.find("\"linear\""));
     EXPECT_NE(std::string::npos, response.find("\"physical\""));
     EXPECT_NE(std::string::npos, response.find("\"max_memory_read_bytes\":64"));
+    EXPECT_NE(std::string::npos, response.find("\"input\":{\"keyboard\":true}"));
 }
 
 TEST(AgentLifecycle, StopsAndRestartsTheSameServer)
@@ -319,6 +321,49 @@ TEST(AgentSession, ReusesCompletedRequestResultsAndRejectsConflicts)
     const std::string conflict = server.HandleJsonRpc(
             "{\"jsonrpc\":\"2.0\",\"id\":\"operation\",\"method\":\"execution.pause\",\"params\":{\"session_id\":\"ses-1\"}}");
     EXPECT_NE(std::string::npos, conflict.find("REQUEST_ID_CONFLICT"));
+}
+
+TEST(AgentInput, QueuesKeyboardEventsAndRejectsBadOnes)
+{
+    dosbox_agent::AgentServer server;
+    std::string error;
+    ASSERT_TRUE(server.StartForTest(MakeTestConfig(), &error)) << error;
+
+    EXPECT_NE(std::string::npos, server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"early\",\"method\":\"input.keyboard\","
+            "\"params\":{\"session_id\":\"ses-1\",\"events\":[{\"key\":\"a\"}]}}").find("SESSION_NOT_FOUND"));
+
+    StartFixtureSession(&server);
+
+    // A tap is a press plus a release 50 ms later by default, so three events end at 50 + 10 ms.
+    const std::string queued = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"keys\",\"method\":\"input.keyboard\",\"params\":{\"session_id\":\"ses-1\","
+            "\"events\":[{\"key\":\"a\"},{\"key\":\"enter\",\"action\":\"press\",\"delay_ms\":10}]}}");
+    EXPECT_NE(std::string::npos, queued.find("\"queued\":3")) << queued;
+    EXPECT_NE(std::string::npos, queued.find("\"scheduled_ms\":60")) << queued;
+
+    const std::string held = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"hold\",\"method\":\"input.keyboard\",\"params\":{\"session_id\":\"ses-1\","
+            "\"events\":[{\"key\":\"lshift\",\"action\":\"tap\",\"delay_ms\":5,\"hold_ms\":200}]}}");
+    EXPECT_NE(std::string::npos, held.find("\"scheduled_ms\":205")) << held;
+
+    const char* const invalid[] = {
+        "{\"session_id\":\"ses-1\"}",
+        "{\"session_id\":\"ses-1\",\"events\":[]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"key\":\"nokey\"}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"key\":\"a\",\"action\":\"hold\"}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"key\":\"a\",\"delay_ms\":-1}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"key\":\"a\",\"delay_ms\":60001}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"key\":\"a\",\"action\":\"press\",\"hold_ms\":5}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[\"a\"]}",
+    };
+    for (std::size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index) {
+        const char* const params = invalid[index];
+        const std::string response = server.HandleJsonRpc(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"bad-" + std::to_string(index) +
+                "\",\"method\":\"input.keyboard\",\"params\":" + params + "}");
+        EXPECT_NE(std::string::npos, response.find("-32602")) << params << " -> " << response;
+    }
 }
 
 } // namespace

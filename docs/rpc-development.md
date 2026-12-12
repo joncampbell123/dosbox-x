@@ -392,6 +392,7 @@ RPC id 不得复用 `CBreakpoint` 当前显示列表 index。adapter 必须生�
 | `trace.start` | 开始指定条数的 CPU trace | 仅 `C_HEAVY_DEBUG`；参数为 `detail=short|normal|long|csip`、`instruction_count`。 |
 | `trace.read` | 分页读取 trace events | event 必含 address、instruction、register_changes 和 sequence。 |
 | `trace.stop` | 停止尚未完成的 trace | 返回已收集 event 数，不能伪称已完成。 |
+| `input.keyboard` | 以模拟时间排入键盘事件 | `events` 每项含 `key`、`action=press|release|tap`、`delay_ms`、`hold_ms`；先校验全部键名再排入；返回 `queued` 和 `scheduled_ms`。 |
 
 trace 的数据源必须是 in-process `TraceSink`，在既有 heavy debug 指令日志点采集结构化事件。`LOGCPU.TXT` 可以作为人工对照产物，但不得作为正式 API 的唯一来源，也不得在多个 session 间共享文件名。
 

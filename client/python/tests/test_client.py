@@ -30,7 +30,7 @@ from dosbox_agent import (
     TargetNotStoppedError,
     TargetRunningError,
 )
-from dosbox_agent.client import UnixSocketTransport
+from dosbox_agent.client import UnixSocketTransport, text_key_events
 from dosbox_agent.errors import map_rpc_error
 
 
@@ -236,6 +236,30 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual("op-1", client.stop(session.id).id)
         self.assertEqual(19, len(transport.requests))
         self.assertEqual(str(make_config().dosbox_workdir), transport.requests[1]["params"]["mounts"][0]["host_path"])
+
+    def test_keyboard_input_sends_events_and_types_text(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("input.keyboard", request["method"])
+            events = request["params"]["events"]
+            return {"result": {"session_id": "ses-1", "state_revision": 1, "queued": len(events), "scheduled_ms": 7}}
+
+        transport = FakeTransport(handler)
+        client = AgentClient(make_config(), transport)
+        self.assertEqual(7, client.send_keys("ses-1", [{"key": "a", "action": "press"}]))
+        self.assertEqual([{"key": "a", "action": "press"}], transport.requests[0]["params"]["events"])
+        client.type_text("ses-1", "aB!", delay_ms=10, hold_ms=5)
+        self.assertEqual([
+            {"key": "a", "action": "tap", "delay_ms": 10, "hold_ms": 5},
+            {"key": "lshift", "action": "press", "delay_ms": 10},
+            {"key": "b", "action": "tap", "delay_ms": 0, "hold_ms": 5},
+            {"key": "lshift", "action": "release", "delay_ms": 0},
+            {"key": "lshift", "action": "press", "delay_ms": 10},
+            {"key": "1", "action": "tap", "delay_ms": 0, "hold_ms": 5},
+            {"key": "lshift", "action": "release", "delay_ms": 0},
+        ], transport.requests[1]["params"]["events"])
+        self.assertEqual([{"key": "enter", "action": "tap", "delay_ms": 50, "hold_ms": 50}], text_key_events("\n"))
+        with self.assertRaises(ValueError):
+            text_key_events("\u00e9")
 
     def test_base64_request_error_mapping_and_explicit_request_id_retry(self) -> None:
         write_response = {"session_id": "ses-1", "state_revision": 2, "address": {"space": "segmented", "segment": "0x0812", "offset": "0x00000200"}, "byte_count": 2, "before_sha256": "a" * 64, "after_sha256": "b" * 64}

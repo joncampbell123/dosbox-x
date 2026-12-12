@@ -73,6 +73,14 @@ struct NativeBreakpoint {
     bool once = false;
 };
 
+/* One keyboard event for input.keyboard: a key name (see DebuggerAdapter::QueueKeyEvents),
+ * press or release, and the emulated time to wait after the previous event. */
+struct KeyEvent {
+    std::string key;
+    bool pressed = true;
+    std::uint32_t delay_ms = 0;
+};
+
 class DebuggerAdapter {
 public:
     bool IsAvailable() const;
@@ -114,6 +122,11 @@ public:
     bool StopTrace(std::size_t* event_count, std::string* error) const;
     bool IsTraceComplete() const;
     bool TerminateTarget(std::string* error) const;
+    /* Schedules the events on the emulated keyboard controller at emulated-time offsets (each
+     * event's delay_ms after the previous one), as if a user typed them. Rejects unknown key
+     * names without queueing anything. *scheduled_ms is the offset of the last event. */
+    bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const;
+    static bool IsKnownKeyName(const std::string& name);
 };
 
 } // namespace dosbox_agent
