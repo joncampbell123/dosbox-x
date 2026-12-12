@@ -261,6 +261,16 @@ class AgentClientTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             text_key_events("\u00e9")
 
+    def test_mouse_input_sends_events(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("input.mouse", request["method"])
+            return {"result": {"session_id": "ses-1", "state_revision": 1, "queued": 1, "scheduled_ms": 9}}
+
+        transport = FakeTransport(handler)
+        client = AgentClient(make_config(), transport)
+        self.assertEqual(9, client.send_mouse("ses-1", [{"action": "move", "dx": 3, "dy": -4}]))
+        self.assertEqual([{"action": "move", "dx": 3, "dy": -4}], transport.requests[0]["params"]["events"])
+
     def test_base64_request_error_mapping_and_explicit_request_id_retry(self) -> None:
         write_response = {"session_id": "ses-1", "state_revision": 2, "address": {"space": "segmented", "segment": "0x0812", "offset": "0x00000200"}, "byte_count": 2, "before_sha256": "a" * 64, "after_sha256": "b" * 64}
 

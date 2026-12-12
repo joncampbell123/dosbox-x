@@ -81,6 +81,17 @@ struct KeyEvent {
     std::uint32_t delay_ms = 0;
 };
 
+/* One mouse event for input.mouse: relative motion in mickeys, or a button (0 left, 1 right,
+ * 2 middle) going down or up, after delay_ms of emulated time since the previous event. */
+struct MouseEvent {
+    enum class Kind { Move, Press, Release };
+    Kind kind = Kind::Move;
+    int dx = 0;
+    int dy = 0;
+    int button = 0;
+    std::uint32_t delay_ms = 0;
+};
+
 class DebuggerAdapter {
 public:
     bool IsAvailable() const;
@@ -127,6 +138,9 @@ public:
      * names without queueing anything. *scheduled_ms is the offset of the last event. */
     bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const;
     static bool IsKnownKeyName(const std::string& name);
+    /* Schedules mouse events the same way, through the emulated mouse driver (INT 33h), the PS/2
+     * mouse and a serial mouse. */
+    bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const;
 };
 
 } // namespace dosbox_agent

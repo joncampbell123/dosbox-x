@@ -370,6 +370,24 @@ if capabilities.get("input", {}).get("keyboard"):
 - 尚未送达的事件不属于 guest 状态：save state 不保存它们，保存状态前先等事件送完。
 - 键名：`a`-`z`、`0`-`9`、`f1`-`f12`、`esc`、`tab`、`backspace`、`enter`、`space`、`lshift`、`rshift`、`lctrl`、`rctrl`、`lalt`、`ralt`、`capslock`、`numlock`、`scrolllock`、`grave`、`minus`、`equals`、`backslash`、`lbracket`、`rbracket`、`semicolon`、`quote`、`comma`、`period`、`slash`、`lessthan`、`printscreen`、`pause`、`insert`、`delete`、`home`、`end`、`pageup`、`pagedown`、`left`、`right`、`up`、`down`、`kp0`-`kp9`、`kpdivide`、`kpmultiply`、`kpminus`、`kpplus`、`kpenter`、`kpperiod`、`lwindows`、`rwindows`、`menu`。未知键名返回 invalid params，整个请求不排入任何事件。
 
+### 6.9 鼠标输入
+
+`input.mouse` 以同样的方式（模拟时间）排入鼠标事件，经由模拟的鼠标驱动（INT 33h）、PS/2 鼠标（INT 15h/AUX）和串口鼠标送达。先检查 `capabilities["input"]["mouse"]`。
+
+```python
+agent.send_mouse(session.id, [
+    {"action": "move", "dx": 40, "dy": -16},              # 相对移动，单位 mickey
+    {"action": "click", "button": "left", "delay_ms": 100},
+    {"action": "press", "button": "right", "delay_ms": 100},
+    {"action": "move", "dx": 8, "dy": 0, "delay_ms": 20},  # 按住右键拖动
+    {"action": "release", "button": "right", "delay_ms": 20},
+])
+```
+
+- `move`：`dx`、`dy` 为 -32768 到 32767 的整数（mickey）。INT 33h 光标按驱动的 mickey/像素比例移动并限制在其范围内；运动计数器（INT 33h 0Bh、事件处理程序的 SI/DI）照常累计。
+- `press`、`release`、`click`：`button=left|right|middle`（默认 `left`）；`click` 是 press 加 `hold_ms`（默认 50）后的 release。`delay_ms`、`hold_ms` 规则与键盘相同，每个请求最多 1024 个事件。
+- 不依赖主机光标或窗口：headless 运行也可用。agent 第一次移动鼠标后，运动计数器按“已捕获鼠标”报告相对运动。
+
 ## 7. Trace 和 debugger 输出
 
 ### 7.1 CPU trace

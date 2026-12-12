@@ -11,6 +11,7 @@
 #include "dos_inc.h"
 #include "keyboard.h"
 #include "mem.h"
+#include "mouse.h"
 #include "pic.h"
 #include "paging.h"
 #include "shell.h"
@@ -24,6 +25,7 @@ extern bool dos_program_running;
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <map>
 #include <vector>
 
 namespace dosbox_agent {
@@ -868,6 +870,63 @@ bool DebuggerAdapter::QueueKeyEvents(const std::vector<KeyEvent>& events, std::u
         const Bitu value = static_cast<Bitu>(keys[index]) | (events[index].pressed ? 0x10000u : 0u);
         /* PIC events fire in order of their time, and in order of insertion at equal times. */
         PIC_AddEvent(DeliverAgentKey, static_cast<pic_tickindex_t>(offset), value);
+    }
+    if (scheduled_ms != NULL)
+        *scheduled_ms = offset;
+    return true;
+}
+
+namespace {
+
+/* Mouse events wait here until their PIC event fires; the event's value is the key. A map rather
+ * than a queue, because two requests' events can interleave in time. */
+std::map<Bitu, MouseEvent>& PendingMouseEvents()
+{
+    static std::map<Bitu, MouseEvent> pending;
+    return pending;
+}
+
+void DeliverAgentMouse(Bitu id)
+{
+    std::map<Bitu, MouseEvent>& pending = PendingMouseEvents();
+    const std::map<Bitu, MouseEvent>::iterator found = pending.find(id);
+    if (found == pending.end())
+        return;
+    const MouseEvent event = found->second;
+    pending.erase(found);
+    switch (event.kind) {
+    case MouseEvent::Kind::Move:
+        Mouse_AgentMoved(event.dx, event.dy);
+        break;
+    case MouseEvent::Kind::Press:
+        Mouse_ButtonPressed(static_cast<uint8_t>(event.button));
+        break;
+    case MouseEvent::Kind::Release:
+        Mouse_ButtonReleased(static_cast<uint8_t>(event.button));
+        break;
+    }
+}
+
+} // namespace
+
+bool DebuggerAdapter::QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const
+{
+    if (!RequireAvailable(error) || !RequireEmulationThread(error))
+        return false;
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        if (events[index].kind != MouseEvent::Kind::Move && (events[index].button < 0 || events[index].button > 2)) {
+            if (error != NULL)
+                *error = "Mouse button must be 0 (left), 1 (right), or 2 (middle)";
+            return false;
+        }
+    }
+    static Bitu next_id = 1;
+    std::uint64_t offset = 0;
+    for (std::size_t index = 0; index < events.size(); ++index) {
+        offset += events[index].delay_ms;
+        const Bitu id = next_id++;
+        PendingMouseEvents()[id] = events[index];
+        PIC_AddEvent(DeliverAgentMouse, static_cast<pic_tickindex_t>(offset), id);
     }
     if (scheduled_ms != NULL)
         *scheduled_ms = offset;

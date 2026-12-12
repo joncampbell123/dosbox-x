@@ -192,7 +192,7 @@ TEST(AgentProtocol, ReportsBuildCapabilitiesAndLimits)
     EXPECT_NE(std::string::npos, response.find("\"linear\""));
     EXPECT_NE(std::string::npos, response.find("\"physical\""));
     EXPECT_NE(std::string::npos, response.find("\"max_memory_read_bytes\":64"));
-    EXPECT_NE(std::string::npos, response.find("\"input\":{\"keyboard\":true}"));
+    EXPECT_NE(std::string::npos, response.find("\"input\":{\"keyboard\":true,\"mouse\":true}"));
 }
 
 TEST(AgentLifecycle, StopsAndRestartsTheSameServer)
@@ -362,6 +362,39 @@ TEST(AgentInput, QueuesKeyboardEventsAndRejectsBadOnes)
         const std::string response = server.HandleJsonRpc(
                 "{\"jsonrpc\":\"2.0\",\"id\":\"bad-" + std::to_string(index) +
                 "\",\"method\":\"input.keyboard\",\"params\":" + params + "}");
+        EXPECT_NE(std::string::npos, response.find("-32602")) << params << " -> " << response;
+    }
+}
+
+TEST(AgentInput, QueuesMouseEventsAndRejectsBadOnes)
+{
+    dosbox_agent::AgentServer server;
+    std::string error;
+    ASSERT_TRUE(server.StartForTest(MakeTestConfig(), &error)) << error;
+    StartFixtureSession(&server);
+
+    // A click is a press plus a release 50 ms later by default: move, then 20 + 50 ms.
+    const std::string queued = server.HandleJsonRpc(
+            "{\"jsonrpc\":\"2.0\",\"id\":\"mouse\",\"method\":\"input.mouse\",\"params\":{\"session_id\":\"ses-1\","
+            "\"events\":[{\"action\":\"move\",\"dx\":-40,\"dy\":16},{\"action\":\"click\",\"button\":\"right\",\"delay_ms\":20}]}}");
+    EXPECT_NE(std::string::npos, queued.find("\"queued\":3")) << queued;
+    EXPECT_NE(std::string::npos, queued.find("\"scheduled_ms\":70")) << queued;
+
+    const char* const invalid[] = {
+        "{\"session_id\":\"ses-1\",\"events\":[]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"action\":\"drag\"}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"action\":\"move\",\"dx\":40000}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"action\":\"move\",\"dx\":1.5}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"action\":\"move\",\"button\":\"left\"}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"action\":\"press\",\"dx\":1}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"action\":\"press\",\"button\":\"fourth\"}]}",
+        "{\"session_id\":\"ses-1\",\"events\":[{\"action\":\"press\",\"hold_ms\":5}]}",
+    };
+    for (std::size_t index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index) {
+        const char* const params = invalid[index];
+        const std::string response = server.HandleJsonRpc(
+                "{\"jsonrpc\":\"2.0\",\"id\":\"bad-mouse-" + std::to_string(index) +
+                "\",\"method\":\"input.mouse\",\"params\":" + params + "}");
         EXPECT_NE(std::string::npos, response.find("-32602")) << params << " -> " << response;
     }
 }

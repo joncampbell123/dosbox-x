@@ -505,6 +505,15 @@ class AgentClient:
         result = self.call("input.keyboard", {"session_id": session_id, "events": [dict(event) for event in events]}, request_id)
         return _integer(result, "scheduled_ms")
 
+    def send_mouse(self, session_id: str, events: list[Mapping[str, Any]], request_id: str | None = None) -> int:
+        """Queues mouse events (input.mouse) and returns the emulated-time offset in ms of the last one.
+
+        Each event is {"action": "move", "dx": mickeys, "dy": mickeys} or
+        {"action": "press"|"release"|"click", "button": "left"|"right"|"middle", "hold_ms": n}, with "delay_ms".
+        """
+        result = self.call("input.mouse", {"session_id": session_id, "events": [dict(event) for event in events]}, request_id)
+        return _integer(result, "scheduled_ms")
+
     def type_text(self, session_id: str, text: str, *, delay_ms: int = 50, hold_ms: int = 50,
                   request_id: str | None = None) -> int:
         """Types ASCII text on a US keyboard layout (shift for capitals and symbols, enter for newlines)."""

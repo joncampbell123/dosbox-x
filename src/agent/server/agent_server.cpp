@@ -461,13 +461,110 @@ static bool IsKnownMethod(const std::string& method)
            method == "trace.start" ||
            method == "trace.read" ||
            method == "trace.stop" ||
-           method == "input.keyboard";
+           method == "input.keyboard" ||
+           method == "input.mouse";
 }
 
-/* Limits for input.keyboard: events per request, and the delay or hold of one event. */
+/* Limits for input.keyboard and input.mouse: events per request, and the delay or hold of one event. */
 static const std::size_t kMaxKeyEvents = 1024;
 static const std::uint32_t kMaxKeyDelayMs = 60000;
 static const std::uint32_t kDefaultKeyHoldMs = 50;
+
+/* A JSON integer from -32768 to 32767 (mouse motion in mickeys). */
+static bool GetMotion(const JsonValue& value, int* result)
+{
+    if (value.type != JsonType::Number || value.text.empty())
+        return false;
+    const bool negative = value.text[0] == '-';
+    const std::string digits = negative ? value.text.substr(1) : value.text;
+    if (digits.empty() || digits.size() > 5)
+        return false;
+    long parsed = 0;
+    for (std::string::const_iterator it = digits.begin(); it != digits.end(); ++it) {
+        if (!std::isdigit(static_cast<unsigned char>(*it)))
+            return false;
+        parsed = parsed * 10 + (*it - '0');
+    }
+    if (negative)
+        parsed = -parsed;
+    if (parsed < -32768 || parsed > 32767)
+        return false;
+    *result = static_cast<int>(parsed);
+    return true;
+}
+
+/* Parses input.mouse params. Each entry of "events" is {action: move|press|release|click,
+ * dx, dy (move: mickeys, -32768..32767), button (left|right|middle, default left), delay_ms
+ * (default 0), hold_ms (click only, default 50)}; a click is a press and a release hold_ms later. */
+static bool ParseMouseEvents(const JsonValue& params, std::vector<MouseEvent>* events, std::string* error)
+{
+    const JsonValue* list = params.Find("events");
+    if (list == NULL || list->type != JsonType::Array || list->array.empty()) {
+        *error = "input.mouse requires a non-empty events array";
+        return false;
+    }
+    if (list->array.size() > kMaxKeyEvents) {
+        *error = "input.mouse accepts at most 1024 events per request";
+        return false;
+    }
+    for (std::size_t index = 0; index < list->array.size(); ++index) {
+        const JsonValue& entry = list->array[index];
+        const std::string where = "events[" + std::to_string(index) + "]";
+        std::string action;
+        if (entry.type != JsonType::Object || !GetString(entry, "action", &action) ||
+            (action != "move" && action != "press" && action != "release" && action != "click")) {
+            *error = where + " must be an object with action move, press, release, or click";
+            return false;
+        }
+        MouseEvent event;
+        const JsonValue* delay_value = entry.Find("delay_ms");
+        if (delay_value != NULL && (!GetUnsignedInteger(*delay_value, &event.delay_ms) || event.delay_ms > kMaxKeyDelayMs)) {
+            *error = where + " delay_ms must be an integer from 0 to 60000";
+            return false;
+        }
+        const JsonValue* dx_value = entry.Find("dx");
+        const JsonValue* dy_value = entry.Find("dy");
+        const JsonValue* button_value = entry.Find("button");
+        if (action == "move") {
+            if (button_value != NULL || entry.Find("hold_ms") != NULL ||
+                (dx_value != NULL && !GetMotion(*dx_value, &event.dx)) ||
+                (dy_value != NULL && !GetMotion(*dy_value, &event.dy))) {
+                *error = where + " move takes dx and dy, integers from -32768 to 32767";
+                return false;
+            }
+            event.kind = MouseEvent::Kind::Move;
+            events->push_back(event);
+            continue;
+        }
+        if (dx_value != NULL || dy_value != NULL) {
+            *error = where + " " + action + " takes no dx or dy";
+            return false;
+        }
+        if (button_value != NULL) {
+            if (button_value->type != JsonType::String ||
+                (button_value->text != "left" && button_value->text != "right" && button_value->text != "middle")) {
+                *error = where + " button must be left, right, or middle";
+                return false;
+            }
+            event.button = button_value->text == "left" ? 0 : (button_value->text == "right" ? 1 : 2);
+        }
+        std::uint32_t hold_ms = kDefaultKeyHoldMs;
+        const JsonValue* hold_value = entry.Find("hold_ms");
+        if (hold_value != NULL && (action != "click" || !GetUnsignedInteger(*hold_value, &hold_ms) ||
+                                   hold_ms > kMaxKeyDelayMs)) {
+            *error = where + " hold_ms is only for click and must be an integer from 0 to 60000";
+            return false;
+        }
+        event.kind = action == "release" ? MouseEvent::Kind::Release : MouseEvent::Kind::Press;
+        events->push_back(event);
+        if (action == "click") {
+            event.kind = MouseEvent::Kind::Release;
+            event.delay_ms = hold_ms;
+            events->push_back(event);
+        }
+    }
+    return true;
+}
 
 /* Parses input.keyboard params into press/release events. Each entry of "events" is
  * {key, action: press|release|tap (default tap), delay_ms (default 0), hold_ms (tap only,
@@ -713,6 +810,9 @@ public:
     virtual bool QueueKeyEvents(const std::vector<KeyEvent>& events,
                                 std::uint64_t* scheduled_ms,
                                 std::string* error) const = 0;
+    virtual bool QueueMouseEvents(const std::vector<MouseEvent>& events,
+                                  std::uint64_t* scheduled_ms,
+                                  std::string* error) const = 0;
 };
 
 class ProductionAgentRuntime final : public AgentRuntime {
@@ -752,6 +852,7 @@ public:
     AGENT_RUNTIME_FORWARD(ReadTrace, bool ReadTrace(std::vector<TraceSample>* samples, bool* active, std::string* error) const, (samples, active, error))
     AGENT_RUNTIME_FORWARD(StopTrace, bool StopTrace(std::size_t* event_count, std::string* error) const, (event_count, error))
     AGENT_RUNTIME_FORWARD(TerminateTarget, bool TerminateTarget(std::string* error) const, (error))
+    AGENT_RUNTIME_FORWARD(QueueMouseEvents, bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
     AGENT_RUNTIME_FORWARD(QueueKeyEvents, bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
 #undef AGENT_RUNTIME_FORWARD
 };
@@ -791,6 +892,17 @@ public:
     }
 
     bool TerminateTarget(std::string*) const override { return true; }
+
+    /* Accepts the events without a mouse to deliver them to; tests check the parsing. */
+    bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string*) const override
+    {
+        std::uint64_t offset = 0;
+        for (std::size_t index = 0; index < events.size(); ++index)
+            offset += events[index].delay_ms;
+        if (scheduled_ms != NULL)
+            *scheduled_ms = offset;
+        return true;
+    }
 
     /* Accepts the events without a keyboard to deliver them to; tests check the parsing. */
     bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string*) const override
@@ -1318,6 +1430,7 @@ static std::string Capabilities(const AgentConfig& config)
     Add(&result, "trace", trace);
     JsonValue input = Object();
     Add(&input, "keyboard", JsonValue::Bool(true));
+    Add(&input, "mouse", JsonValue::Bool(true));
     Add(&result, "input", input);
     JsonValue breakpoints = Object();
 #ifdef C_HEAVY_DEBUG
@@ -2893,22 +3006,26 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                 }
             }
         }
-    } else if (parsed.method == "input.keyboard") {
+    } else if (parsed.method == "input.keyboard" || parsed.method == "input.mouse") {
+        const bool keyboard = parsed.method == "input.keyboard";
         std::vector<KeyEvent> events;
+        std::vector<MouseEvent> mouse_events;
         std::string parse_error;
-        if (!ParseKeyEvents(parsed.params, &events, &parse_error)) {
+        if (keyboard ? !ParseKeyEvents(parsed.params, &events, &parse_error)
+                     : !ParseMouseEvents(parsed.params, &mouse_events, &parse_error)) {
             response = InvalidParams(parsed.id, parse_error);
         } else if (session->state != Impl::SessionState::Stopped &&
                    session->state != Impl::SessionState::Running) {
             response = SessionError(parsed.id, kErrorCommandRejected,
-                                    "input.keyboard requires a started target", "COMMAND_REJECTED", session);
+                                    parsed.method + " requires a started target", "COMMAND_REJECTED", session);
         } else {
             const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
-            if (SubmitEmulationCommandLocked(impl, [impl, operation, events](const std::uint64_t) {
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, keyboard, events, mouse_events](const std::uint64_t) {
                     AgentRuntime& adapter = *impl->runtime;
                     std::string adapter_error;
                     std::uint64_t scheduled_ms = 0;
-                    const bool success = adapter.QueueKeyEvents(events, &scheduled_ms, &adapter_error);
+                    const bool success = keyboard ? adapter.QueueKeyEvents(events, &scheduled_ms, &adapter_error)
+                                                  : adapter.QueueMouseEvents(mouse_events, &scheduled_ms, &adapter_error);
                     {
                         std::lock_guard<std::mutex> operation_lock(operation->mutex);
                         operation->success = success;
@@ -2923,7 +3040,7 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                 } else {
                     const JsonValue response_id = parsed.id;
                     const std::string session_id = session->id;
-                    const std::size_t queued = events.size();
+                    const std::size_t queued = keyboard ? events.size() : mouse_events.size();
                     Impl::DeferredRequest pending;
                     pending.request = parsed;
                     pending.fingerprint = parsed.fingerprint;
@@ -2935,7 +3052,7 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                     pending.finish = [impl, session_id, response_id, operation, queued]() {
                         if (!operation->success) {
                             return Error(response_id, kErrorCommandRejected,
-                                         operation->error.empty() ? "Unable to queue keyboard input" : operation->error,
+                                         operation->error.empty() ? "Unable to queue input events" : operation->error,
                                          "COMMAND_REJECTED");
                         }
                         if (!impl->session || impl->session->id != session_id)
@@ -2957,7 +3074,7 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                         if (parsed.has_id && parsed.id.type != JsonType::Null)
                             cache_response = false;
                         response = Error(parsed.id, kErrorOperationTimeout,
-                                         "Timed out queueing keyboard input", "OPERATION_TIMEOUT");
+                                         "Timed out queueing input events", "OPERATION_TIMEOUT");
                     } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
                         std::map<std::string, Impl::DeferredRequest>::iterator deferred =
                                 session->deferred_requests.find(parsed.id_key);

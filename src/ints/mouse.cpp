@@ -990,6 +990,45 @@ uint8_t Mouse_GetButtonState(void) {
     return mouse.buttons;
 }
 
+/* Set once the debugger agent has moved the mouse: from then on the motion counters (INT 33h
+ * function 0Bh, the event handler's SI/DI) report the agent's relative motion as they would for a
+ * captured host mouse, since a headless or uncaptured window never locks the host cursor. */
+static bool agent_mouse_active = false;
+
+static bool Mouse_ReportsMotion(void) {
+    return agent_mouse_active || MOUSE_IsLocked();
+}
+
+/* Relative mouse motion from the debugger agent, in mickeys: it moves the INT 33h cursor by the
+ * driver's mickey-to-pixel ratio (clamped to its range), adds to the motion counters, and reaches a
+ * PS/2 (INT 15h/AUX) or serial mouse as a packet, so every way a program reads the mouse sees it.
+ * Unlike Mouse_CursorMoved it does not depend on the host cursor or window. */
+void Mouse_AgentMoved(int dx, int dy) {
+    agent_mouse_active = true;
+    if (!IS_PC98_ARCH && KEYBOARD_AUX_Active()) {
+        KEYBOARD_AUX_Event((float)dx, (float)dy, mouse.buttons, 0);
+        return;
+    }
+    on_mouse_event_for_serial(dx, dy, mouse.buttons);
+    if (IS_PC98_ARCH) pc98_mouse_movement_apply(dx, dy);
+
+    mouse.mickey_x += dx;
+    mouse.mickey_y += dy;
+    if (mouse.mickey_x >= 32768) mouse.mickey_x -= 65536;
+    else if (mouse.mickey_x <= -32769) mouse.mickey_x += 65536;
+    if (mouse.mickey_y >= 32768) mouse.mickey_y -= 65536;
+    else if (mouse.mickey_y <= -32769) mouse.mickey_y += 65536;
+
+    mouse.x += dx * mouse.pixelPerMickey_x;
+    mouse.y += dy * mouse.pixelPerMickey_y;
+    if (mouse.x > mouse.max_x) mouse.x = mouse.max_x;
+    if (mouse.x < mouse.min_x) mouse.x = mouse.min_x;
+    if (mouse.y > mouse.max_y) mouse.y = mouse.max_y;
+    if (mouse.y < mouse.min_y) mouse.y = mouse.min_y;
+
+    Mouse_AddEvent(MOUSE_HAS_MOVED);
+}
+
 char text[5000];
 extern std::list<uint16_t> bdlist;
 extern bool isDBCSCP();
@@ -1584,7 +1623,7 @@ void Mouse_Used(void) {
 }
 
 void Mouse_Read_Motion_Data() {
-    const auto locked = MOUSE_IsLocked();
+    const auto locked = Mouse_ReportsMotion();
     reg_cx = (uint16_t)static_cast<int16_t>(locked ? mouse.mickey_x : 0);
     reg_dx = (uint16_t)static_cast<int16_t>(locked ? mouse.mickey_y : 0);
     mouse.mickey_x = 0;
@@ -2275,7 +2314,7 @@ static Bitu INT74_Handler(void) {
         /* Check for an active Interrupt Handler that will get called */
         if (AllowINT33RMAccess() && (mouse.sub_mask & mouse.event_queue[mouse.events].type)) {
             reg_ax=mouse.event_queue[mouse.events].type
-                  | (!MOUSE_IsLocked() ? MOUSE_ABSOLUTE & mouse.sub_mask : 0);
+                  | (!Mouse_ReportsMotion() ? MOUSE_ABSOLUTE & mouse.sub_mask : 0);
             reg_bl=mouse.event_queue[mouse.events].buttons;
             reg_bh=GetWheel8bit(); /* CuteMouse wheel extension */
             reg_cx=(uint16_t)POS_X;
