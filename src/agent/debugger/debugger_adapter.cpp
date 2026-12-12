@@ -223,7 +223,7 @@ bool DebuggerAdapter::RequireAvailable(std::string* error) const
 bool DebuggerAdapter::IsShellReady() const
 {
 #if C_DEBUG
-    return first_shell != NULL && DOS_ShellGetPSP() != 0;
+    return first_shell != NULL && DOS_ShellGetPSP() != 0 && DOS_ShellAtPrompt();
 #else
     return false;
 #endif

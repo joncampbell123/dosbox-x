@@ -45,6 +45,8 @@ extern DOS_Shell * first_shell;
 
 // The first shell owns the parent PSP for externally initiated DOS commands.
 uint16_t DOS_ShellGetPSP();
+// True while the first shell waits for a command at its prompt (AUTOEXEC.BAT has finished).
+bool DOS_ShellAtPrompt();
 
 const std::map<int, std::string> langcp_map {
 	{437, "en_US"},
