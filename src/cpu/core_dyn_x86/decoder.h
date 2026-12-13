@@ -2924,7 +2924,7 @@ restart_prefix:
 			case 0x66:case 0x67:case 0x68:case 0x69:case 0x6a:case 0x6b:
 			case 0x74:case 0x75:case 0x76:
 			/* mm-directed shifts, add/sub, bitwise, multiplies */
-			case 0xd1:case 0xd2:case 0xd3:case 0xd4:case 0xd5:case 0xd8:
+			case 0xd1:case 0xd2:case 0xd3:case 0xd5:case 0xd8:		/* not 0xd4: PADDQ is SSE2, the normal core decides */
 			case 0xd9:case 0xdb:case 0xdc:case 0xdd:case 0xdf:case 0xe1:
 			case 0xe2:case 0xe5:case 0xe8:case 0xe9:case 0xeb:case 0xec:
 			case 0xed:case 0xef:case 0xf1:case 0xf2:case 0xf3:case 0xf5:
@@ -2936,6 +2936,11 @@ restart_prefix:
 			case 0x71:case 0x72:case 0x73:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
 				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				/* register operand with /2, /4 (not 0F 73) or /6 only. The rest is #UD and must not
+				 * reach the host CPU (SIGILL): the normal core raises it */
+				dyn_get_modrm();
+				if (decode.modrm.mod != 3 || !(decode.modrm.reg == 2 || decode.modrm.reg == 6 ||
+					(decode.modrm.reg == 4 && dual_code != 0x73))) goto illegalopcode;
 				dyn_mmx_check(); dyn_mmx_shift_imm8((uint8_t)dual_code); break;
 			/* MOVD mm, r/m32 */
 			case 0x6e:

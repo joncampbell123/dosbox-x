@@ -1,4 +1,12 @@
 Next version:
+  - [AI] CPU: MMX fixes from a new test (doslib MMX.EXE) checked against a real
+    Pentium MMX: PSRAD with a register or memory count did a logical shift
+    (normal, simple, prefetch, dynrec cores); on cputypes without SSE2 a 66h,
+    F2h or F3h prefix on an MMX instruction is ignored instead of raising #UD;
+    the PSxx-by-immediate opcodes (0F 71/72/73) raise #UD for a memory
+    operand. Dynamic core (dynamic_x86): those 0F 71/72/73 encodings no
+    longer reach the host CPU (DOSBox-X died with SIGILL), and PADDQ (0F D4,
+    SSE2) raises #UD on cputypes without SSE2 instead of running on the host.
   - [AI] Dynamic core (dynamic_x86): one-operand MUL/IMUL set ZF/PF (MUL) and
     ZF/SF (IMUL) as the normal core does on cputypes other than pentium and
     pentium_mmx, instead of the host CPU's undefined flags.

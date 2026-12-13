@@ -82,9 +82,8 @@ static void dyn_mmx_op(Bitu op) {
     }
 }
 
-// mmx SHIFT mm, imm8 template
+// mmx SHIFT mm, imm8 template (the decoder has read and checked the modrm byte)
 static void dyn_mmx_shift_imm8(uint8_t op) {
-	dyn_get_modrm();
 	uint8_t imm = decode_fetchb();
 
 	dyn_mmx_simple_imm8(op, (uint8_t)decode.modrm.val, imm);

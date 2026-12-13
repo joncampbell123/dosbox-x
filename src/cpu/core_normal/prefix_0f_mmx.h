@@ -1444,7 +1444,7 @@
 	CASE_0F_MMX(0x60)												/* PUNPCKLBW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1485,7 +1485,7 @@
 	CASE_0F_MMX(0x61)												/* PUNPCKLWD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1522,7 +1522,7 @@
 	CASE_0F_MMX(0x62)												/* PUNPCKLDQ Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1556,7 +1556,7 @@
 	CASE_0F_MMX(0x63)												/* PACKSSWB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1597,7 +1597,7 @@
 	CASE_0F_MMX(0x64)												/* PCMPGTB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1638,7 +1638,7 @@
 	CASE_0F_MMX(0x65)												/* PCMPGTW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1675,7 +1675,7 @@
 	CASE_0F_MMX(0x66)												/* PCMPGTD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1710,7 +1710,7 @@
 	CASE_0F_MMX(0x67)												/* PACKUSWB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1751,7 +1751,7 @@
 	CASE_0F_MMX(0x68)												/* PUNPCKHBW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1792,7 +1792,7 @@
 	CASE_0F_MMX(0x69)												/* PUNPCKHWD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1829,7 +1829,7 @@
 	CASE_0F_MMX(0x6A)												/* PUNPCKHDQ Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1864,7 +1864,7 @@
 	CASE_0F_MMX(0x6B)												/* PACKSSDW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1935,7 +1935,7 @@
 	CASE_0F_MMX(0x6e)												/* MOVD Pq,Ed */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -1967,7 +1967,7 @@
 	CASE_0F_MMX(0x6f)												/* MOVQ Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if ((last_prefix != MP_66 && last_prefix != MP_F3) || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2039,7 +2039,7 @@
 	CASE_0F_MMX(0x71)												/* PSLLW/PSRLW/PSRAW Pq,Ib */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			if (rm < 0xc0) goto illegal_opcode;
@@ -2049,9 +2049,11 @@
 			break;
 		}
 		if (MMX_CoprocessorException()) RUNEXCEPTION();
-		EnterMMX();
 		GetRM;
 		uint8_t op=(rm>>3)&7;
+		/* register operand only, memory forms and the other /reg values are #UD (real Pentium MMX) */
+		if (rm < 0xc0 || (op != 2 && op != 4 && op != 6)) goto illegal_opcode;
+		EnterMMX();
 		uint8_t shift=(uint8_t)Fetchb();
 		MMX_reg* dest=reg_mmx[rm&7];
 		switch (op) {
@@ -2097,7 +2099,7 @@
 	CASE_0F_MMX(0x72)												/* PSLLD/PSRLD/PSRAD Pq,Ib */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			if (rm < 0xc0) goto illegal_opcode;
@@ -2107,9 +2109,11 @@
 			break;
 		}
 		if (MMX_CoprocessorException()) RUNEXCEPTION();
-		EnterMMX();
 		GetRM;
 		uint8_t op=(rm>>3)&7;
+		/* register operand only, memory forms and the other /reg values are #UD (real Pentium MMX) */
+		if (rm < 0xc0 || (op != 2 && op != 4 && op != 6)) goto illegal_opcode;
+		EnterMMX();
 		uint8_t shift=(uint8_t)Fetchb();
 		MMX_reg* dest=reg_mmx[rm&7];
 		switch (op) {
@@ -2147,7 +2151,7 @@
 	CASE_0F_MMX(0x73)												/* PSLLQ/PSRLQ Pq,Ib */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			if (rm < 0xc0) goto illegal_opcode;
@@ -2157,9 +2161,11 @@
 			break;
 		}
 		if (MMX_CoprocessorException()) RUNEXCEPTION();
-		EnterMMX();
 		GetRM;
 		uint8_t op=(rm>>3)&7;
+		/* register operand only, memory forms and the other /reg values are #UD (real Pentium MMX) */
+		if (rm < 0xc0 || (op != 2 && op != 6)) goto illegal_opcode;
+		EnterMMX();
 		uint8_t shift=(uint8_t)Fetchb();
 		MMX_reg* dest=reg_mmx[rm&7];
 		switch (op) {
@@ -2181,7 +2187,7 @@
 	CASE_0F_MMX(0x74)												/* PCMPEQB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2222,7 +2228,7 @@
 	CASE_0F_MMX(0x75)												/* PCMPEQW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2259,7 +2265,7 @@
 	CASE_0F_MMX(0x76)												/* PCMPEQD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2302,7 +2308,7 @@
 	CASE_0F_MMX(0x7e)												/* MOVD Ed,Pq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if ((last_prefix != MP_66 && last_prefix != MP_F3) || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2340,7 +2346,7 @@
 	CASE_0F_MMX(0x7f)												/* MOVQ Qq,Pq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if ((last_prefix != MP_66 && last_prefix != MP_F3) || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2646,7 +2652,7 @@
 	CASE_0F_MMX(0xd1)												/* PSRLW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2686,7 +2692,7 @@
 	CASE_0F_MMX(0xd2)												/* PSRLD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2724,7 +2730,7 @@
 	CASE_0F_MMX(0xd3)												/* PSRLQ Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2793,7 +2799,7 @@
 	CASE_0F_MMX(0xD5)												/* PMULLW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2885,7 +2891,7 @@
 	CASE_0F_MMX(0xD8)												/* PSUBUSB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2929,7 +2935,7 @@
 	CASE_0F_MMX(0xD9)												/* PSUBUSW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3003,7 +3009,7 @@
 	CASE_0F_MMX(0xdb)												/* PAND Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3036,7 +3042,7 @@
 	CASE_0F_MMX(0xDC)												/* PADDUSB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3077,7 +3083,7 @@
 	CASE_0F_MMX(0xDD)												/* PADDUSW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3148,7 +3154,7 @@
 	CASE_0F_MMX(0xdf)												/* PANDN Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3216,7 +3222,7 @@
 	CASE_0F_MMX(0xe1)												/* PSRAW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3260,7 +3266,7 @@
 	CASE_0F_MMX(0xe2)												/* PSRAD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3291,8 +3297,8 @@
 			dest->ud.d0 = (dest->sd.d0<0l)?0xffffffff:0;
 			dest->ud.d1 = (dest->sd.d1<0l)?0xffffffff:0;
 		} else {
-			dest->ud.d0 >>= (int32_t)src.ub.b0;
-			dest->ud.d1 >>= (int32_t)src.ub.b0;
+			dest->sd.d0 >>= (int32_t)src.ub.b0;	/* arithmetic shift (was ud: a logical shift) */
+			dest->sd.d1 >>= (int32_t)src.ub.b0;
 		}
 		dest->fpu.e = 0xFFFF;
 		break;
@@ -3368,7 +3374,7 @@
 	CASE_0F_MMX(0xE5)												/* PMULHW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3486,7 +3492,7 @@
 	CASE_0F_MMX(0xE8)												/* PSUBSB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3527,7 +3533,7 @@
 	CASE_0F_MMX(0xE9)												/* PSUBSW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3598,7 +3604,7 @@
 	CASE_0F_MMX(0xeb)												/* POR Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3631,7 +3637,7 @@
 	CASE_0F_MMX(0xEC)												/* PADDSB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3672,7 +3678,7 @@
 	CASE_0F_MMX(0xED)												/* PADDSW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3743,7 +3749,7 @@
 	CASE_0F_MMX(0xef)												/* PXOR Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3776,7 +3782,7 @@
 	CASE_0F_MMX(0xf1)												/* PSLLW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3816,7 +3822,7 @@
 	CASE_0F_MMX(0xf2)												/* PSLLD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3854,7 +3860,7 @@
 	CASE_0F_MMX(0xf3)												/* PSLLQ Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -3923,7 +3929,7 @@
 	CASE_0F_MMX(0xF5)												/* PMADDWD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -4049,7 +4055,7 @@
 	CASE_0F_MMX(0xF8)												/* PSUBB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -4090,7 +4096,7 @@
 	CASE_0F_MMX(0xF9)												/* PSUBW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -4127,7 +4133,7 @@
 	CASE_0F_MMX(0xFA)												/* PSUBD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -4196,7 +4202,7 @@
 	CASE_0F_MMX(0xFC)												/* PADDB Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -4237,7 +4243,7 @@
 	CASE_0F_MMX(0xFD)												/* PADDW Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -4274,7 +4280,7 @@
 	CASE_0F_MMX(0xFE)												/* PADDD Pq,Qq */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
