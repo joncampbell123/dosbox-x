@@ -36,6 +36,8 @@ void P5_BitScanFlags(uint32_t src,unsigned int bits,bool reverse);
 /* 8-bit SHL/SHR and 16-bit SHLD/SHRD as the normal core computes them, flags into reg_flags */
 uint8_t Flags_ShiftByte(uint8_t val,unsigned int count,bool left);
 uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left);
+/* one-operand MUL/IMUL with the normal core's non-Pentium flag rules, flags into reg_flags */
+void Flags_Mul(uint32_t val,unsigned int bits,bool sign);
 void DestroyConditionFlags(void);
 
 #include "regs.h"

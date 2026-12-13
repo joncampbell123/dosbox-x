@@ -146,6 +146,70 @@ uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left
 	return lf_resw;
 }
 
+/* One-operand MUL/IMUL into AX, DX:AX or EDX:EAX with the flags of the normal core's non-Pentium
+ * rules (instructions.h MULB ... IMULD): CF=OF from the high half; MUL sets ZF and PF, IMUL ZF and
+ * SF, from the low half; the other flags stay as they are in reg_flags. For cores that run MUL on
+ * the host CPU (dynamic_x86), whose undefined flags differ. */
+#define FMUL_PARITY16(x)  (parity_lookup[((unsigned int)((uint16_t)(x))>>8u)&0xffu]^parity_lookup[((uint8_t)(x))&0xffu]^FLAG_PF)
+#define FMUL_PARITY32(x)  (FMUL_PARITY16(((uint32_t)(x))&0xffffu)^FMUL_PARITY16(((uint32_t)(x))>>16u)^FLAG_PF)
+void Flags_Mul(uint32_t val,unsigned int bits,bool sign) {
+	if (bits == 8u) {
+		if (sign) {
+			reg_ax = (uint16_t)((int16_t)(int8_t)reg_al * (int16_t)(int8_t)val);
+			SETFLAGBIT(ZF,reg_al == 0);
+			SETFLAGBIT(SF,reg_al & 0x80);
+			const bool ov = !((reg_ax & 0xff80) == 0xff80 || (reg_ax & 0xff80) == 0x0000);
+			SETFLAGBIT(CF,ov);SETFLAGBIT(OF,ov);
+		}
+		else {
+			reg_ax = (uint16_t)(reg_al * (uint8_t)val);
+			SETFLAGBIT(ZF,reg_al == 0 && CPU_ArchitectureType >= CPU_ARCHTYPE_286);
+			SETFLAGBIT(PF,FMUL_PARITY16(reg_ax));
+			SETFLAGBIT(CF,reg_ax & 0xff00);SETFLAGBIT(OF,reg_ax & 0xff00);
+		}
+	}
+	else if (bits == 16u) {
+		if (sign) {
+			const int32_t temps = (int32_t)(int16_t)reg_ax * (int32_t)(int16_t)val;
+			reg_ax = (uint16_t)temps;
+			reg_dx = (uint16_t)((uint32_t)temps >> 16u);
+			SETFLAGBIT(ZF,reg_ax == 0);
+			SETFLAGBIT(SF,reg_ax & 0x8000);
+			const bool ov = !(((uint32_t)temps & 0xffff8000u) == 0xffff8000u || ((uint32_t)temps & 0xffff8000u) == 0u);
+			SETFLAGBIT(CF,ov);SETFLAGBIT(OF,ov);
+		}
+		else {
+			const uint32_t tempu = (uint32_t)reg_ax * (uint32_t)(uint16_t)val;
+			reg_ax = (uint16_t)tempu;
+			reg_dx = (uint16_t)(tempu >> 16u);
+			SETFLAGBIT(ZF,reg_ax == 0 && CPU_ArchitectureType >= CPU_ARCHTYPE_286);
+			SETFLAGBIT(PF,FMUL_PARITY16(reg_ax)^FMUL_PARITY16(reg_dx)^FLAG_PF);
+			SETFLAGBIT(CF,reg_dx != 0);SETFLAGBIT(OF,reg_dx != 0);
+		}
+	}
+	else {
+		if (sign) {
+			const int64_t temps = (int64_t)(int32_t)reg_eax * (int64_t)(int32_t)val;
+			reg_eax = (uint32_t)temps;
+			reg_edx = (uint32_t)((uint64_t)temps >> 32u);
+			SETFLAGBIT(ZF,reg_eax == 0);
+			SETFLAGBIT(SF,reg_eax & 0x80000000u);
+			const bool ov = !((reg_edx == 0xffffffffu && (reg_eax & 0x80000000u)) || (reg_edx == 0u && reg_eax < 0x80000000u));
+			SETFLAGBIT(CF,ov);SETFLAGBIT(OF,ov);
+		}
+		else {
+			const uint64_t tempu = (uint64_t)reg_eax * (uint64_t)val;
+			reg_eax = (uint32_t)tempu;
+			reg_edx = (uint32_t)(tempu >> 32u);
+			SETFLAGBIT(ZF,reg_eax == 0 && CPU_ArchitectureType >= CPU_ARCHTYPE_286);
+			SETFLAGBIT(PF,FMUL_PARITY32(reg_eax)^FMUL_PARITY32(reg_edx)^FLAG_PF);
+			SETFLAGBIT(CF,reg_edx != 0);SETFLAGBIT(OF,reg_edx != 0);
+		}
+	}
+}
+#undef FMUL_PARITY16
+#undef FMUL_PARITY32
+
 /* CF     Carry Flag -- Set on high-order bit carry or borrow; cleared
           otherwise.
 */

@@ -2243,10 +2243,20 @@ static void dyn_grp3_eb(void) {
 		set_skipflags(false);gen_sop_byte(SOP_NEG,src,src_i);
 		break;
 	case 0x4:	/* mul Eb */
-		gen_needflags();gen_mul_byte(false,DREG(EAX),src,src_i);
-		goto skipsave;
 	case 0x5:	/* imul Eb */
-		gen_needflags();gen_mul_byte(true,DREG(EAX),src,src_i);
+		/* pentium/pentium_mmx leave SF/ZF/AF/PF unchanged, which is what the host MUL gives on the
+		 * hosts tested; other cputypes go through a helper with the normal core's flag rules */
+		if (CPU_IsPentiumP5()) {
+			gen_needflags();gen_mul_byte(decode.modrm.reg==5,DREG(EAX),src,src_i);
+			goto skipsave;
+		}
+		if (decode.modrm.mod==3)
+			gen_dop_byte(DOP_MOV,DREG(TMPB),0,&DynRegs[decode.modrm.rm&3],decode.modrm.rm&4);
+		gen_releasereg(DREG(EAX));
+		gen_protectflags();
+		dyn_flags_gen_to_host();
+		gen_call_function((void *)&dyn_helper_mulb,"%Drl%Id",DREG(TMPB),(uint32_t)(decode.modrm.reg==5));
+		dyn_flags_host_to_gen();
 		goto skipsave;
 	case 0x6:	/* div Eb */
 	case 0x7:	/* idiv Eb */
@@ -2285,11 +2295,21 @@ static void dyn_grp3_ev(void) {
 	case 0x3:	/* NEG Eb */
 		set_skipflags(false);gen_sop_word(SOP_NEG,decode.big_op,src);
 		break;
-	case 0x4:	/* mul Eb */
-		gen_needflags();gen_mul_word(false,DREG(EAX),DREG(EDX),decode.big_op,src);
-		goto skipsave;
-	case 0x5:	/* imul Eb */
-		gen_needflags();gen_mul_word(true,DREG(EAX),DREG(EDX),decode.big_op,src);
+	case 0x4:	/* mul Ev */
+	case 0x5:	/* imul Ev */
+		/* see dyn_grp3_eb */
+		if (CPU_IsPentiumP5()) {
+			gen_needflags();gen_mul_word(decode.modrm.reg==5,DREG(EAX),DREG(EDX),decode.big_op,src);
+			goto skipsave;
+		}
+		if (decode.modrm.mod==3)
+			gen_dop_word(DOP_MOV,decode.big_op,DREG(TMPW),&DynRegs[decode.modrm.rm]);
+		gen_releasereg(DREG(EAX));gen_releasereg(DREG(EDX));
+		gen_protectflags();
+		dyn_flags_gen_to_host();
+		gen_call_function(decode.big_op ? (void *)&dyn_helper_muld : (void *)&dyn_helper_mulw,
+			decode.big_op ? "%Drd%Id" : "%Drw%Id",DREG(TMPW),(uint32_t)(decode.modrm.reg==5));
+		dyn_flags_host_to_gen();
 		goto skipsave;
 	case 0x6:	/* div Eb */
 	case 0x7:	/* idiv Eb */

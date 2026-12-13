@@ -22,12 +22,19 @@
 void P5_DivFlags(uint64_t n,uint64_t d,unsigned int bits);
 uint8_t Flags_ShiftByte(uint8_t val,unsigned int count,bool left);
 uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left);
+void Flags_Mul(uint32_t val,unsigned int bits,bool sign);
 
 /* 8-bit SHL/SHR and 16-bit SHLD/SHRD with the normal core's flags (Pentium rules) */
 static uint32_t dyn_helper_shlb(uint32_t val,uint32_t count) { return Flags_ShiftByte((uint8_t)val,count,true); }
 static uint32_t dyn_helper_shrb(uint32_t val,uint32_t count) { return Flags_ShiftByte((uint8_t)val,count,false); }
 static uint32_t dyn_helper_dshlw(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftWord((uint16_t)dst,(uint16_t)src,count,true); }
 static uint32_t dyn_helper_dshrw(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftWord((uint16_t)dst,(uint16_t)src,count,false); }
+
+/* One-operand MUL/IMUL with the normal core's flags, for cputypes other than pentium and
+ * pentium_mmx (the host CPU's ZF/SF/PF differ from the normal core's rules) */
+static void dyn_helper_mulb(uint32_t val,uint32_t sign) { Flags_Mul(val,8,sign != 0); }
+static void dyn_helper_mulw(uint32_t val,uint32_t sign) { Flags_Mul(val,16,sign != 0); }
+static void dyn_helper_muld(uint32_t val,uint32_t sign) { Flags_Mul(val,32,sign != 0); }
 
 /* DIV/IDIV: on pentium and pentium_mmx also the Pentium's undefined flags (P5_DivFlags), which
  * the decoder then loads into the host flags. */
