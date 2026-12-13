@@ -339,3 +339,46 @@ from the normal core: pentium_ii DIV/IDIV and SHLD/SHRD; 486/386 also RCL/RCR by
 8086/286/386.EXE pass every group on dynamic_x86 with cputype 386, 486 and pentium_ii.
 Not measured: the speed cost of the helper call per MUL on non-P5 cputypes. Not checked:
 host MUL flags on an Intel host (the pentium path depends on them).
+
+### MMX test (doslib-ai testing/cpu/ins/mmx.c, MMX.EXE) and MMX fixes
+
+MMX.EXE checks every MMX instruction against C reference models (32x32 operand pairs incl.
+edge values, register and memory forms, all register pairs, shift counts up to 2^64-1 and
+immediates up to 255), MMX/FPU aliasing (TOP=0, FSAVE tag word computed from the register
+contents, exponent FFFFh after a write, reads leave the exponent alone, rest of FSW unchanged,
+EMMS tag word FFFFh, FLDPI/FLD m80 mantissa visible as the MMX register, FSTP m80 of an MMX
+write), CR0.EM -> #UD and CR0.TS -> #NM, prefixes, and undefined encodings.
+
+Real Pentium MMX (family 5 model 4 stepping 3, laptop, MS-DOS 7, real mode): all 52 groups
+pass, so the reference models and expectations are what the CPU does. Findings:
+- 66h/F2h/F3h prefixes on MMX instructions are ignored (PADDB, MOVQ m64, PSRLW imm, MOVD);
+  segment prefixes behave normally; LOCK raises #UD.
+- 0F 71/72/73 with a memory operand, or /0,/1,/3,/5,/7 (and /4 for 0F 73), raise #UD.
+- 0F 7A/7B/7C/7D/6C/6D, the integer SSE opcodes (PSHUFW ... MASKMOVQ, MOVNTQ), SSE2 PADDQ/
+  PMULUDQ/PSUBQ and 3DNow! 0F 0E/0F all raise #UD.
+- The FSAVE tag word after MMX instructions follows the register contents (MMX-written
+  registers are "special", 10b), not all-valid.
+
+DOSBox-X before the fixes (normal, simple, prefetch, dynamic_rec; core=full has no MMX at
+all and loops on "Unhandled code 0 opcode 17f"):
+- PSRAD mm,mm/m64 shifted logically (ud instead of sd); the immediate form was right.
+- 66h/F2h/F3h on MMX instructions raised #UD on cputypes without SSE2.
+- 0F 71/72/73 memory forms executed instead of #UD.
+dynamic_x86 runs MMX on the host CPU: PSRAD was right, but 0F 71/72/73 encodings were copied
+to the host as they were (the memory forms and invalid /reg values killed DOSBox-X with
+SIGILL), and 0F D4 (PADDQ) ran on the host on pentium_mmx instead of #UD.
+
+Fixes: prefix_0f_mmx.h: PSRAD uses sd; every MMX opcode takes the SSE2 path for a 66h/F2h/F3h
+prefix only when the cputype has SSE2, else the prefix is ignored (SSE2 cputypes unchanged);
+0F 71/72/73 check the ModR/M (register operand, defined /reg) before EnterMMX. dynamic_x86
+decoder: 0F 71/72/73 check the ModR/M before generating code and hand the rest to the normal
+core (#UD); 0xD4 removed from its host-executed MMX list. After the fixes MMX.EXE passes all
+groups on normal, simple, prefetch, dynamic_rec and dynamic_x86 (pentium_mmx, pentium_ii;
+pentium_iii passes too, with the SSE opcodes executed). P5DIFF results unchanged.
+
+Test pitfall: dynamic_x86 sends an instruction to the normal core once its first byte has been
+rewritten 4 times inside compiled code (invalidation_map >= 4). A test that writes all its
+code to one buffer therefore tests the normal core; MMX.EXE places each test's code at a new
+place in a 128KB area, and only then did dynamic_x86 show its own bugs (and the SIGILL).
+Unverified: prefix behaviour on a real Pentium II/III (DOSBox-X now ignores the prefixes on
+all cputypes without SSE2).
