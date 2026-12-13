@@ -240,12 +240,12 @@
 			uint32_t mask=1u << (*rmrd & 31u);
 			if (rm >= 0xc0 ) {
 				GetEArd;
-				SETFLAGBIT(CF,(*eard & mask));
+				BT_Flags(*eard,mask,32);
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int32_t)*rmrd)>>5)*4);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint32_t old=LoadMd(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,32);
 			}
 			break;
 		}
@@ -266,13 +266,13 @@
 			uint32_t mask=1u << (*rmrd & 31u);
 			if (rm >= 0xc0 ) {
 				GetEArd;
-				SETFLAGBIT(CF,(*eard & mask));
+				BT_Flags(*eard,mask,32);
 				*eard|=mask;
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int32_t)*rmrd)>>5)*4);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint32_t old=LoadMd(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,32);
 				SaveMd(eaa,old | mask);
 			}
 			break;
@@ -327,13 +327,13 @@
 			uint32_t mask=1u << (*rmrd & 31u);
 			if (rm >= 0xc0 ) {
 				GetEArd;
-				SETFLAGBIT(CF,(*eard & mask));
+				BT_Flags(*eard,mask,32);
 				*eard&= ~mask;
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int32_t)*rmrd)>>5)*4);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint32_t old=LoadMd(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,32);
 				SaveMd(eaa,old & ~mask);
 			}
 			break;
@@ -380,7 +380,7 @@
 			if (rm >= 0xc0 ) {
 				GetEArd;
 				uint32_t mask=1u << (Fetchb() & 31u);
-				SETFLAGBIT(CF,(*eard & mask));
+				BT_Flags(*eard,mask,32);
 				switch (rm & 0x38) {
 				case 0x20:											/* BT */
 					break;
@@ -400,7 +400,7 @@
 			} else {
 				GetEAa;uint32_t old=LoadMd(eaa);
 				uint32_t mask=1u << (Fetchb() & 31u);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,32);
 				switch (rm & 0x38) {
 				case 0x20:											/* BT */
 					break;
@@ -427,13 +427,13 @@
 			uint32_t mask=1u << (*rmrd & 31u);
 			if (rm >= 0xc0 ) {
 				GetEArd;
-				SETFLAGBIT(CF,(*eard & mask));
+				BT_Flags(*eard,mask,32);
 				*eard^=mask;
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int32_t)*rmrd)>>5)*4);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint32_t old=LoadMd(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,32);
 				SaveMd(eaa,old ^ mask);
 			}
 			break;

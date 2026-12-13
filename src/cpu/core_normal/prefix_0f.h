@@ -440,12 +440,12 @@
 			uint16_t mask=1u << (*rmrw & 15u);
 			if (rm >= 0xc0 ) {
 				GetEArw;
-				SETFLAGBIT(CF,(*earw & mask));
+				BT_Flags(*earw,mask,16);
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int16_t)*rmrw)>>4)*2);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint16_t old=LoadMw(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,16);
 			}
 			break;
 		}
@@ -471,13 +471,13 @@
 			uint16_t mask=1u << (*rmrw & 15u);
 			if (rm >= 0xc0 ) {
 				GetEArw;
-				SETFLAGBIT(CF,(*earw & mask));
+				BT_Flags(*earw,mask,16);
 				*earw|=mask;
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int16_t)*rmrw)>>4)*2);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint16_t old=LoadMw(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,16);
 				SaveMw(eaa,old | mask);
 			}
 			break;
@@ -555,13 +555,13 @@
 			uint16_t mask=1u << (*rmrw & 15u);
 			if (rm >= 0xc0 ) {
 				GetEArw;
-				SETFLAGBIT(CF,(*earw & mask));
+				BT_Flags(*earw,mask,16);
 				*earw&= ~mask;
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int16_t)*rmrw)>>4)*2);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint16_t old=LoadMw(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,16);
 				SaveMw(eaa,old & ~mask);
 			}
 			break;
@@ -614,7 +614,7 @@
 			if (rm >= 0xc0 ) {
 				GetEArw;
 				uint16_t mask=1 << (Fetchb() & 15);
-				SETFLAGBIT(CF,(*earw & mask));
+				BT_Flags(*earw,mask,16);
 				switch (rm & 0x38) {
 				case 0x20:										/* BT */
 					break;
@@ -633,7 +633,7 @@
 			} else {
 				GetEAa;uint16_t old=LoadMw(eaa);
 				uint16_t mask=1 << (Fetchb() & 15);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,16);
 				switch (rm & 0x38) {
 				case 0x20:										/* BT */
 					break;
@@ -659,13 +659,13 @@
 			uint16_t mask=1u << (*rmrw & 15u);
 			if (rm >= 0xc0 ) {
 				GetEArw;
-				SETFLAGBIT(CF,(*earw & mask));
+				BT_Flags(*earw,mask,16);
 				*earw^=mask;
 			} else {
 				GetEAa;eaa+=(PhysPt)((((int16_t)*rmrw)>>4)*2);
 				if (!TEST_PREFIX_ADDR) FixEA16;
 				uint16_t old=LoadMw(eaa);
-				SETFLAGBIT(CF,(old & mask));
+				BT_Flags(old,mask,16);
 				SaveMw(eaa,old ^ mask);
 			}
 			break;

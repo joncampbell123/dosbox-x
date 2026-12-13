@@ -20,6 +20,50 @@
 
 extern bool enable_fpu;
 
+#ifndef DOSBOX_INSTRUCTIONS_P5_FLAG_HELPERS
+#define DOSBOX_INSTRUCTIONS_P5_FLAG_HELPERS
+/* Undefined flags of DIV/IDIV on a Pentium (checked on a real Pentium MMX, every vector fits):
+ * the flags of the last step of a non-restoring divide of the magnitudes n / d. With
+ * R1 = (n >> 1) % d and n0 = n & 1, that step is SUB(2*R1+n0, d) when quotient bit 1 is set,
+ * otherwise ADD(2*(R1-d)+n0, d), at the operand width. Call after FillFlags(). */
+static inline void P5_DivFlags(uint64_t n,uint64_t d,unsigned int bits) {
+	const uint64_t m = (bits >= 64u) ? ~(uint64_t)0 : (((uint64_t)1 << bits) - 1u);
+	const uint64_t msb = (uint64_t)1 << (bits - 1u);
+	const uint64_t q = n / d;
+	const uint64_t r1 = (n >> 1u) % d;
+	const uint64_t n0 = n & 1u;
+	uint64_t a,b,res; bool cf,of;
+	if (q & 2u) {
+		a = (2u*r1 + n0) & m; b = d & m; res = (a - b) & m;
+		cf = a < b;
+		of = (((a ^ b) & (a ^ res)) & msb) != 0;
+	} else {
+		a = (2u*(r1 - d) + n0) & m; b = d & m; res = (a + b) & m;
+		cf = res < a;
+		of = ((~(a ^ b) & (a ^ res)) & msb) != 0;
+	}
+	SETFLAGBIT(CF,cf);
+	SETFLAGBIT(OF,of);
+	SETFLAGBIT(ZF,res == 0);
+	SETFLAGBIT(SF,(res & msb) != 0);
+	SETFLAGBIT(AF,((a ^ b ^ res) & 0x10u) != 0);
+	SETFLAGBIT(PF,parity_lookup[res & 0xffu] != 0);
+}
+
+/* BT/BTS/BTR/BTC: CF is the tested bit. OF is undefined: a Pentium sets it to bit idx-1 XOR
+ * bit idx-2 of the operand (modulo the operand size; the OF of a ROR by idx), checked on a real
+ * Pentium MMX. Other CPUs keep OF. Call after FillFlags(). */
+static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
+	SETFLAGBIT(CF,(value & mask) != 0);
+	if (CPU_IsPentiumP5()) {
+		unsigned int idx = 0;
+		while (!((mask >> idx) & 1u)) idx++;
+		const unsigned int b1 = (idx + bits - 1u) % bits, b2 = (idx + bits - 2u) % bits;
+		SETFLAGBIT(OF,((value >> b1) ^ (value >> b2)) & 1u);
+	}
+}
+#endif
+
 /* All Byte general instructions */
 #define ADDB(op1,op2,load,save)								\
 	lf_var1b=load(op1);lf_var2b=op2;					\
@@ -678,12 +722,15 @@ extern bool enable_fpu;
 	reg_ah=rem;												\
 	reg_al=quo8;											\
 	FillFlags();											\
-	SETFLAGBIT(AF,0);/*FIXME*/									\
-	SETFLAGBIT(SF,0);/*FIXME*/									\
-	SETFLAGBIT(OF,0);/*FIXME*/									\
-	SETFLAGBIT(ZF,(rem==0)&&((quo8&1)!=0));								\
-	SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
-	SETFLAGBIT(PF,parity_lookup[rem&0xff]^parity_lookup[quo8&0xff]^FLAG_PF);					\
+	if (CPU_IsPentiumP5()) P5_DivFlags((uint64_t)quo*val+rem,val,8);	/* AX already holds the result */	\
+	else {													\
+		SETFLAGBIT(AF,0);/*FIXME*/									\
+		SETFLAGBIT(SF,0);/*FIXME*/									\
+		SETFLAGBIT(OF,0);/*FIXME*/									\
+		SETFLAGBIT(ZF,(rem==0)&&((quo8&1)!=0));								\
+		SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
+		SETFLAGBIT(PF,parity_lookup[rem&0xff]^parity_lookup[quo8&0xff]^FLAG_PF);					\
+	}														\
 }
 
 
@@ -699,12 +746,15 @@ extern bool enable_fpu;
 	reg_dx=rem;												\
 	reg_ax=quo16;											\
 	FillFlags();											\
-	SETFLAGBIT(AF,0);/*FIXME*/									\
-	SETFLAGBIT(SF,0);/*FIXME*/									\
-	SETFLAGBIT(OF,0);/*FIXME*/									\
-	SETFLAGBIT(ZF,(rem==0)&&((quo16&1)!=0));								\
-	SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
-	SETFLAGBIT(PF,PARITY16(rem&0xffff)^PARITY16(quo16&0xffff)^FLAG_PF);					\
+	if (CPU_IsPentiumP5()) P5_DivFlags(num,val,16);	\
+	else {													\
+		SETFLAGBIT(AF,0);/*FIXME*/									\
+		SETFLAGBIT(SF,0);/*FIXME*/									\
+		SETFLAGBIT(OF,0);/*FIXME*/									\
+		SETFLAGBIT(ZF,(rem==0)&&((quo16&1)!=0));								\
+		SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
+		SETFLAGBIT(PF,PARITY16(rem&0xffff)^PARITY16(quo16&0xffff)^FLAG_PF);					\
+	}														\
 }
 
 #define DIVD(op1,load,save)									\
@@ -719,12 +769,15 @@ extern bool enable_fpu;
 	reg_edx=rem;											\
 	reg_eax=quo32;											\
 	FillFlags();											\
-	SETFLAGBIT(AF,0);/*FIXME*/									\
-	SETFLAGBIT(SF,0);/*FIXME*/									\
-	SETFLAGBIT(OF,0);/*FIXME*/									\
-	SETFLAGBIT(ZF,(rem==0)&&((quo32&1)!=0));								\
-	SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
-	SETFLAGBIT(PF,PARITY32(rem&0xffffffff)^PARITY32(quo32&0xffffffff)^FLAG_PF);					\
+	if (CPU_IsPentiumP5()) P5_DivFlags(num,val,32);	\
+	else {													\
+		SETFLAGBIT(AF,0);/*FIXME*/									\
+		SETFLAGBIT(SF,0);/*FIXME*/									\
+		SETFLAGBIT(OF,0);/*FIXME*/									\
+		SETFLAGBIT(ZF,(rem==0)&&((quo32&1)!=0));								\
+		SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
+		SETFLAGBIT(PF,PARITY32(rem&0xffffffff)^PARITY32(quo32&0xffffffff)^FLAG_PF);					\
+	}														\
 }
 
 /* NTS: 8086 processors are said to treat a signed divide result of 0x8000 (-32768) as a
@@ -766,12 +819,18 @@ extern bool enable_fpu;
 	reg_ah=(uint8_t)rem;												\
 	reg_al=(uint8_t)quo8s;											\
 	FillFlags();											\
-	SETFLAGBIT(AF,0);/*FIXME*/									\
-	SETFLAGBIT(SF,0);/*FIXME*/									\
-	SETFLAGBIT(OF,0);/*FIXME*/									\
-	SETFLAGBIT(ZF,(rem==0)&&((quo8s&1)!=0));								\
-	SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
-	SETFLAGBIT(PF,parity_lookup[rem&0xff]^parity_lookup[quo8s&0xff]^FLAG_PF);					\
+	if (CPU_IsPentiumP5()) {	/* magnitudes; AX already holds the result */	\
+		const uint64_t ad=(uint64_t)(val < 0 ? -val : val);	\
+		P5_DivFlags((uint64_t)(quo < 0 ? -quo : quo)*ad+(uint64_t)(rem < 0 ? -rem : rem),ad,8);	\
+	}														\
+	else {													\
+		SETFLAGBIT(AF,0);/*FIXME*/									\
+		SETFLAGBIT(SF,0);/*FIXME*/									\
+		SETFLAGBIT(OF,0);/*FIXME*/									\
+		SETFLAGBIT(ZF,(rem==0)&&((quo8s&1)!=0));								\
+		SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
+		SETFLAGBIT(PF,parity_lookup[rem&0xff]^parity_lookup[quo8s&0xff]^FLAG_PF);					\
+	}														\
 }
 
 
@@ -789,12 +848,15 @@ extern bool enable_fpu;
 	reg_dx=(uint16_t)rem;												\
 	reg_ax=(uint16_t)quo16s;											\
 	FillFlags();											\
-	SETFLAGBIT(AF,0);/*FIXME*/									\
-	SETFLAGBIT(SF,0);/*FIXME*/									\
-	SETFLAGBIT(OF,0);/*FIXME*/									\
-	SETFLAGBIT(ZF,(rem==0)&&((quo16s&1)!=0));								\
-	SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
-	SETFLAGBIT(PF,PARITY16(rem&0xffff)^PARITY16(quo16s&0xffff)^FLAG_PF);					\
+	if (CPU_IsPentiumP5()) P5_DivFlags((uint64_t)(num < 0 ? -(int64_t)num : (int64_t)num),(uint64_t)(val < 0 ? -val : val),16);	\
+	else {													\
+		SETFLAGBIT(AF,0);/*FIXME*/									\
+		SETFLAGBIT(SF,0);/*FIXME*/									\
+		SETFLAGBIT(OF,0);/*FIXME*/									\
+		SETFLAGBIT(ZF,(rem==0)&&((quo16s&1)!=0));								\
+		SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
+		SETFLAGBIT(PF,PARITY16(rem&0xffff)^PARITY16(quo16s&0xffff)^FLAG_PF);					\
+	}														\
 }
 
 #define IDIVD(op1,load,save)								\
@@ -810,12 +872,15 @@ extern bool enable_fpu;
 	reg_edx=(uint32_t)rem;											\
 	reg_eax=(uint32_t)quo32s;											\
 	FillFlags();											\
-	SETFLAGBIT(AF,0);/*FIXME*/									\
-	SETFLAGBIT(SF,0);/*FIXME*/									\
-	SETFLAGBIT(OF,0);/*FIXME*/									\
-	SETFLAGBIT(ZF,(rem==0)&&((quo32s&1)!=0));								\
-	SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
-	SETFLAGBIT(PF,PARITY32((uint32_t)rem&0xffffffffu)^PARITY32((uint32_t)quo32s&0xffffffffu)^FLAG_PF);					\
+	if (CPU_IsPentiumP5()) P5_DivFlags(num < 0 ? (uint64_t)0-(uint64_t)num : (uint64_t)num,(uint64_t)(val < 0 ? -(int64_t)val : (int64_t)val),32);	\
+	else {													\
+		SETFLAGBIT(AF,0);/*FIXME*/									\
+		SETFLAGBIT(SF,0);/*FIXME*/									\
+		SETFLAGBIT(OF,0);/*FIXME*/									\
+		SETFLAGBIT(ZF,(rem==0)&&((quo32s&1)!=0));								\
+		SETFLAGBIT(CF,((rem&3) >= 1 && (rem&3) <= 2)); \
+		SETFLAGBIT(PF,PARITY32((uint32_t)rem&0xffffffffu)^PARITY32((uint32_t)quo32s&0xffffffffu)^FLAG_PF);					\
+	}														\
 }
 
 #define IMULB(op1,load,save)								\
