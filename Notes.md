@@ -65,6 +65,7 @@ own approximation.
 Undefined flags only (results and defined flags match):
 - Both cores: DIV/IDIV, BSF/BSR, BT/BTS/BTR/BTC (OF), DAA/AAA/AAS/AAD.
   (DIV/IDIV and BT* fixed later on the normal core, see "DIV/IDIV and BT flags" below.)
+  (BSF/BSR and DAA/AAA/AAS/AAD fixed later, see "BSF/BSR and BCD flags" below.)
 - Normal core only (dynamic matches the Pentium): MUL/IMUL (Pentium leaves SF/ZF/PF
   unchanged), RCL/RCR OF for counts above 1, SHLD/SHRD AF/OF.
   (MUL/IMUL and SHLD/SHRD fixed later, see "MUL/IMUL and SHLD/SHRD flags" below.)
@@ -240,3 +241,50 @@ P5DIFF on cputype=pentium_mmx: dynamic_rec 43 -> 20, identical to the normal cor
 every group on dynamic_rec (486, pentium_mmx); 386.EXE fails only the segment limit groups
 (Limit 4GB, PM limits, Unreal, V86 basic), as before. core_full still has its own DIV and BT
 code, not changed.
+
+### BSF/BSR and BCD flags (committed 753e0cd95)
+
+BCD, fitted to the laptop's P5DIFF records (256 vectors each, all fit):
+- DAA: OF = OF of ADD8(AL, adj), adj = AL out - AL in (0, 6, 60h or 66h). Other flags
+  already matched. DAS and AAM already matched.
+- AAA/AAS: with A = (AL & 0Fh) > 9 or AF (= CF and AF out), ZF/SF/OF/PF are the flags of
+  ADD16/SUB16(AX, A ? 106h : 0), AX taken before AL is masked to 0-9.
+- AAD imm (10, 16, 255, 1): all six flags are those of ADD8(AL, AH*imm).
+
+BSF/BSR: the P5DIFF vectors were too few per bit index, so BSFX.COM (scratch probe) ran 32
+sources per index for all four forms (16/32-bit BSF/BSR), each with input flags 0002h and
+08D7h: 6144 records. The input flags never matter; the destination is the index (unchanged
+for a zero source). With idx the index found, w the operand size:
+- Source 0: ZF=1 PF=1 CF=SF=OF=0; AF=0 (BSF), 1 (BSR).
+- BSR: ZF=0, AF=1, CF = src[idx-1], SF = src[idx-2], OF = CF^SF; idx 0: SF=OF=1.
+  PF = XOR of bits 0..5 of src<<n (n = w-1-idx) XOR (n odd or n >= 7).
+- BSF: ZF=0, AF = idx<4, CF = src[idx+1] (1 for idx w-1), SF = !src[w-1] (1 for idx w-1),
+  OF = src[w-1] for idx 0, 0 when idx%16 == 4, else 1;
+  PF = 1 ^ XOR(src[idx+1..7]) ^ (idx&1) for idx < 8, else 1.
+- Found by GF(2) solving per index (normalized source bits + input flags), then checked as
+  explicit formulas: 0 mismatches on the 6144 probe records and on the 1024 P5DIFF vectors.
+  The odd patterns (PF constants alternating with the count, OF=0 at idx 4/20) suggest a
+  microcode scan in steps; no single ALU operation was found that gives all of them.
+
+Code: P5_ArithFlags (instructions.h) for DAA/AAA/AAS/AAD; P5_BitScanFlags (flags.cpp,
+declared in lazyflags.h) for the four BSF/BSR sites in prefix_0f.h/prefix_66_0f.h; pentium
+and pentium_mmx only. The Pentium branches of AAA/AAS/AAD use if/else, not break: core_full
+uses these macros followed by goto nextopcode.
+
+Lazy flag fix for all cputypes: DAA/AAA/AAS and BSF/BSR set some flags straight into
+reg_flags and then lflags.type=t_UNKNOWN without FillFlags(), so flags they do not set came
+from stale reg_flags after a lazily evaluated instruction (P5DIFF did not see it: its driver
+loads flags with POPF). They call FillFlags() first now.
+
+Dynamic cores: neither dynrec nor dyn_x86 decodes DAA/DAS/AAA/AAS/AAM/AAD or 0F BC/BD; both
+hand them to the normal core, so no dynamic-core code changed.
+
+Results with cputype=pentium_mmx: BSFX output byte-identical to the laptop. P5DIFF: normal,
+simple and dynamic_rec 20 -> 9 (left: CPUID, and FSIN/FCOS/FSINCOS/FPTAN/FPATAN/F2XM1/FYL2X/
+FYL2XP1 last bits); dynamic_x86 56 -> 28 (left besides those: DIV/IDIV, 8-bit SHL/SHR,
+SHLD/SHRD, where it uses the host CPU's flags). cputype 486 unchanged on normal and
+dynamic_rec. 8086/286/386.EXE pass on the normal core with cputype 386, 486, pentium_mmx.
+
+Older failures seen while checking (same on the commit before this one, so not caused by
+it): cputype 8086, 8086.EXE: Seg wrap and SHR (13 FAIL lines); cputype 286, 286.EXE: SMSW
+(2 FAIL lines).
