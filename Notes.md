@@ -64,6 +64,7 @@ own approximation.
 
 Undefined flags only (results and defined flags match):
 - Both cores: DIV/IDIV, BSF/BSR, BT/BTS/BTR/BTC (OF), DAA/AAA/AAS/AAD.
+  (DIV/IDIV and BT* fixed later on the normal core, see "DIV/IDIV and BT flags" below.)
 - Normal core only (dynamic matches the Pentium): MUL/IMUL (Pentium leaves SF/ZF/PF
   unchanged), RCL/RCR OF for counts above 1, SHLD/SHRD AF/OF.
   (MUL/IMUL and SHLD/SHRD fixed later, see "MUL/IMUL and SHLD/SHRD flags" below.)
@@ -189,3 +190,32 @@ all 577 tests. 8086.EXE and 286.EXE pass every group on dynamic_rec (486, pentiu
 386.EXE fails only segment limit groups there (PM limits, Limit 4GB, V86 word at FFFFh,
 Unreal), since the dynamic cores do no limit checks. dynamic_x86 still takes these flags
 from the host CPU.
+
+### DIV/IDIV and BT flags (committed 0a610ca14)
+
+Rules fitted to the laptop's per-vector records; every vector fits (DIV/IDIV: about 100-130
+non-faulting vectors per test; BT*: 256 per test).
+- DIV/IDIV, 8/16/32-bit: all six flags are those of the last step of a non-restoring divide
+  of the magnitudes n = |dividend|, d = |divisor| (IDIV: all four sign combinations fit).
+  With R1 = (n >> 1) % d and n0 = n & 1, the step is SUB(2*R1+n0, d) when quotient bit 1
+  is set, else ADD(2*(R1-d)+n0, d) (the previous partial remainder was negative), at the
+  operand width. Both give the same result r or r-d, so SF/ZF/PF alone also fit a plain
+  SUB(r + (q odd ? d : 0), d); CF/AF/OF need the ADD/SUB distinction. The older DOSBox-X ZF
+  rule (remainder 0 and quotient odd) is a special case and matched already.
+- BT/BTS/BTR/BTC, register, immediate and memory bit-string forms: CF the bit, SF/ZF/AF/PF
+  unchanged, OF = bit (idx-1) XOR bit (idx-2) of the operand, modulo the operand size (the
+  OF of a ROR by idx). For the bit-string form the operand is the word/dword holding the bit.
+- How it was found: single bits and pairs for OF (BT); for DIV a search over ADD/SUB of
+  quotient, remainder, divisor and dividend halves at several widths gave SF/ZF/PF, then the
+  non-restoring model gave CF/AF/OF.
+
+Code: P5_DivFlags and BT_Flags in instructions.h, for cputype pentium and pentium_mmx only;
+other cputypes keep the old rules. The BT* sites are in core_normal/prefix_0f.h and
+prefix_66_0f.h (normal, simple, prefetch cores).
+
+P5DIFF on cputype=pentium_mmx: normal and simple 43 -> 20, no test newly differs; with
+cputype 486 all 577 results are unchanged. 8086/286/386.EXE pass every group on the normal
+core with cputype 386, 486 and pentium_mmx. Remaining on normal/simple: BSF/BSR,
+DAA/AAA/AAS/AAD, CPUID, and the last-bit FPU transcendental differences. dynamic_rec and
+core_full have their own DIV and BT code (not changed), so dynamic_rec again differs from
+the normal core there on pentium types.
