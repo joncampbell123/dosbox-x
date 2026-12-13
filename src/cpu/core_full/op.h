@@ -643,6 +643,7 @@ switch (inst.code.op) {
 		break;
 	case O_FPU:
 #if C_FPU
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(inst.code.save,inst.rm)) goto illegalopcode;
 		switch (((inst.rm>=0xc0) << 3) | inst.code.save) {
 		case 0x00:	FPU_ESC0_EA(inst.rm,inst.rm_eaa);break;
 		case 0x01:	FPU_ESC1_EA(inst.rm,inst.rm_eaa,inst.code.extra);break;

@@ -223,7 +223,7 @@ static GetEAHandler EATable[512]={
 		}						\
 		else {						\
 			if (((uint64_t)eaa+(uint64_t)(sz)-1ULL) > (uint64_t)SegLimit(core.base_val_ds)) { \
-				if (SegLimit(core.base_val_ds) != EANoSegmentLimitMagic) { \
+				if (SegLimit(core.base_val_ds) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) { \
 					LOG_MSG("Limit check %x+%x-1 = %x > %x",(unsigned int)eaa,(unsigned int)sz,(unsigned int)(eaa+(sz)-1U),(unsigned int)SegLimit(core.base_val_ds)); \
 					goto gp_fault;		\
 				}				\

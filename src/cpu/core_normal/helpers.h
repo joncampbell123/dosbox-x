@@ -159,6 +159,7 @@
 #define FPU_ESC(code) {														\
 	uint8_t rm=Fetchb();														\
 	if (rm >= 0xc0) {															\
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(code,rm)) goto illegal_opcode; \
 		FPU_ESC ## code ## _Normal(rm);										\
 		if (FPU_UnmaskedExceptionPending()) {\
 			FPU_RecordExceptionContext(code,rm);\

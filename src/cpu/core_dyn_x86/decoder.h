@@ -2680,6 +2680,15 @@ static INLINE uint8_t LockPrefixRead(PhysPt address) {
 	return mem_readb(address);
 }
 
+/* FCMOVcc, FCOMI and the other Pentium Pro FPU instructions raise #UD on earlier CPUs:
+ * hand them to the normal core, which raises it. A ModR/M byte on the next page is left
+ * to the normal core too, so that this look-ahead cannot fault. */
+static bool dyn_fpu_is_p6_instruction(const unsigned int esc) {
+	if (CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW) return false;
+	if (decode.page.index >= 4096) return true;
+	return FPU_IsP6Instruction(esc,mem_readb(decode.code));
+}
+
 static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bitu max_opcodes) {
 	Bits i;
 
@@ -3241,6 +3250,7 @@ restart_prefix:
 			break;
 		case 0xda:
 			if (!enable_fpu) goto let_normal_core_handle_it;
+			if (dyn_fpu_is_p6_instruction(2)) goto let_normal_core_handle_it;
 			dyn_fpu_pre_instruction();
 #ifdef X86_DYNFPU_DH_ENABLED
 			if (dyn_dh_fpu.dh_fpu_enabled) {
@@ -3259,6 +3269,7 @@ restart_prefix:
 			break;
 		case 0xdb:
 			if (!enable_fpu) goto let_normal_core_handle_it;
+			if (dyn_fpu_is_p6_instruction(3)) goto let_normal_core_handle_it;
 			dyn_fpu_pre_instruction();
 #ifdef X86_DYNFPU_DH_ENABLED
 			if (dyn_dh_fpu.dh_fpu_enabled) {
@@ -3331,6 +3342,7 @@ restart_prefix:
 			break;
 		case 0xdf:
 			if (!enable_fpu) goto let_normal_core_handle_it;
+			if (dyn_fpu_is_p6_instruction(7)) goto let_normal_core_handle_it;
 			dyn_fpu_pre_instruction();
 #ifdef X86_DYNFPU_DH_ENABLED
 			if (dyn_dh_fpu.dh_fpu_enabled) {

@@ -33,7 +33,8 @@
  *
  * A limit of EANoSegmentLimitMagic (FFFFFFFFh, FFFFh on the 286 core) turns
  * the check off, as table_ea.h explains: a 386 with a 4GB segment does not
- * fault an access that wraps past FFFFFFFFh.
+ * fault an access that wraps past FFFFFFFFh. The Pentium does fault a data
+ * access there (CPU_SegLimitWrapFaults); the stack check keeps the 386 rule.
  *
  * The full core (core_full) uses Core_SegLimitCheck with the segment it
  * records in inst.rm_seg, and defines SEGLIMIT_NO_CORE_STRUCT.
@@ -76,7 +77,7 @@ static CORE_NOINLINE void Core_SegLimitCheckSlow(const uint8_t seg,const PhysPt 
 	if (Segs.expanddown[s])
 		bad = (off <= lim && lim != 0) || last > 0xFFFFFFFFull;	/* limit 0: see the note in table_ea.h */
 	else
-		bad = last > (uint64_t)lim && lim != (uint32_t)EANoSegmentLimitMagic;
+		bad = last > (uint64_t)lim && (lim != (uint32_t)EANoSegmentLimitMagic || CPU_SegLimitWrapFaults());
 
 	if (GCC_UNLIKELY(bad)) {
 		CoreSegLimitFault f;

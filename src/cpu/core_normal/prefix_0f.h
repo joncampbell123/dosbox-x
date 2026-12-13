@@ -344,6 +344,19 @@
 			if (!CPU_RDMSR()) EXCEPTION(EXCEPTION_GP);
 		}
 		break;
+	CASE_0F_B(0x33)												/* RDPMC */
+		{
+			/* Pentium MMX and later. #GP(0) outside ring 0 (V86 mode included) unless CR4.PCE
+			 * is set, and for a counter other than 0 or 1. The performance counters are not
+			 * emulated: they read as 0, as an unprogrammed counter does on a real Pentium MMX
+			 * (checked against real hardware, ECX=2 and 3 fault there). */
+			if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
+			if (cpu.pmode && cpu.cpl && !(cpu.cr4 & 0x100)) EXCEPTION(EXCEPTION_GP);
+			if (reg_ecx > 1) EXCEPTION(EXCEPTION_GP);
+			reg_eax = 0;
+			reg_edx = 0;
+		}
+		break;
 #if CPU_CORE >= CPU_ARCHTYPE_386
 	CASE_0F_W(0x80)												/* JO */
 		JumpCond16_w(TFLG_O);break;

@@ -1,4 +1,16 @@
 Next version:
+  - [AI] Pentium CPU details checked against a real Pentium MMX:
+    RDPMC is supported on pentium_mmx and later (counters 0 and 1 read
+    as 0, #GP for other counters and outside ring 0 unless CR4.PCE; not
+    in the full core).
+    FCMOVcc, FCOMI, FUCOMI, FCOMIP and FUCOMIP raise #UD on CPUs before
+    the Pentium Pro, in all cores. For pentium and later, 8-bit SHL/SHR
+    by 16 or 24 set the flags as a shift by 8, and RCL/RCR by a multiple
+    of 9 (8-bit) or 17 (16-bit) set OF (normal, simple and prefetch
+    cores; the dynamic cores take these flags from the host CPU). For
+    pentium and pentium_mmx, a data access that runs past offset
+    FFFFFFFFh in a segment with a 4GB limit raises #GP(0), where a 386
+    wraps (normal, simple and prefetch cores).
   - [AI] CPU reset: EDX holds the CPU signature (family, model, stepping)
     when a program continues at the 40:67 vector after a reset (CMOS
     shutdown 05h/0Ah, PC-98 reset and continue), as on real 386 and later

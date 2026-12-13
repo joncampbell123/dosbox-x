@@ -291,8 +291,17 @@ extern bool enable_fpu;
 	SETFLAGBIT(OF,(lf_resd ^ (lf_resd<<1)) & 0x80000000);
 
 
+/* A rotate through carry by a multiple of 9 (8-bit) or 17 (16-bit) leaves the operand and CF
+ * as they are. A Pentium still sets OF from them, as for the same rotate by 1 (checked on a
+ * real Pentium MMX; earlier CPUs not checked, so they keep OF). */
 #define RCLB(op1,op2,load,save)							\
-	if (!(op2%9)) break;								\
+	if (!(op2%9)) {										\
+		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			FillFlags();								\
+			SETFLAGBIT(OF,(reg_flags & 1u) ^ ((unsigned int)load(op1) >> 7u));	\
+		}												\
+		break;											\
+	}													\
 {	uint8_t cf=(uint8_t)FillFlags()&0x1;					\
 	lf_var1b=load(op1);									\
 	lf_var2b=op2%9;										\
@@ -305,7 +314,13 @@ extern bool enable_fpu;
 }
 
 #define RCLW(op1,op2,load,save)							\
-	if (!(op2%17)) break;								\
+	if (!(op2%17)) {									\
+		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			FillFlags();								\
+			SETFLAGBIT(OF,(reg_flags & 1u) ^ ((unsigned int)load(op1) >> 15u));	\
+		}												\
+		break;											\
+	}													\
 {	uint16_t cf=(uint16_t)FillFlags()&0x1;					\
 	lf_var1w=load(op1);									\
 	lf_var2b=op2%17;									\
@@ -345,6 +360,11 @@ extern bool enable_fpu;
 		save(op1,lf_resb);									\
 		SETFLAGBIT(CF,((unsigned int)lf_var1b >> (lf_var2b - 1u)) & 1u);	\
 		SETFLAGBIT(OF,(lf_resb ^ ((unsigned int)lf_resb<<1u)) & 0x80u);		\
+	}														\
+	else if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+		const unsigned int v=load(op1);						\
+		FillFlags();										\
+		SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x80u);				\
 	}
 
 #define RCRW(op1,op2,load,save)								\
@@ -358,6 +378,11 @@ extern bool enable_fpu;
 		save(op1,lf_resw);									\
 		SETFLAGBIT(CF,((unsigned int)lf_var1w >> (lf_var2b - 1u)) & 1u);	\
 		SETFLAGBIT(OF,(lf_resw ^ ((unsigned int)lf_resw<<1u)) & 0x8000u);	\
+	}														\
+	else if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+		const unsigned int v=load(op1);						\
+		FillFlags();										\
+		SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x8000u);				\
 	}
 
 #define RCRD(op1,op2,load,save)								\
@@ -378,9 +403,12 @@ extern bool enable_fpu;
 	}
 
 
+/* 8-bit SHL/SHR by 16 or 24: a Pentium sets the flags as for a count of 8 (checked on a real
+ * Pentium MMX; other counts above 8 clear CF there, as here). Earlier CPUs not checked. */
 #define SHLB(op1,op2,load,save)								\
 	lf_var1b=load(op1);lf_var2b=op2;				\
 	lf_resb=(lf_var2b < 8u) ? ((unsigned int)lf_var1b << lf_var2b) : 0;			\
+	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) lf_var2b=8u;	\
 	save(op1,lf_resb);								\
 	lflags.type=t_SHLb;
 
@@ -400,6 +428,7 @@ extern bool enable_fpu;
 #define SHRB(op1,op2,load,save)								\
 	lf_var1b=load(op1);lf_var2b=op2;				\
 	lf_resb=(lf_var2b < 8u) ? ((unsigned int)lf_var1b >> lf_var2b) : 0;			\
+	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) lf_var2b=8u;	\
 	save(op1,lf_resb);								\
 	lflags.type=t_SHRb;
 

@@ -38,6 +38,19 @@ void FPU_ESC6_EA(Bitu rm,PhysPt addr);
 void FPU_ESC7_Normal(Bitu rm);
 void FPU_ESC7_EA(Bitu rm,PhysPt addr);
 
+/* FPU instructions the Pentium Pro introduced: FCMOVcc (DA/DB C0-DF), FUCOMI/FCOMI (DB E8-F7) and
+ * FUCOMIP/FCOMIP (DF E8-F7). They raise #UD on earlier CPUs (checked on a real Pentium MMX).
+ * esc is the low 3 bits of the D8-DF opcode, rm the ModR/M byte. */
+static inline bool FPU_IsP6Instruction(const unsigned int esc,const unsigned int rm) {
+	if (rm < 0xC0) return false;
+	switch (esc) {
+		case 2: return rm < 0xE0;
+		case 3: return rm < 0xE0 || (rm >= 0xE8 && rm < 0xF8);
+		case 7: return rm >= 0xE8 && rm < 0xF8;
+		default: return false;
+	}
+}
+
 int8_t  SaturateWordSToByteS(int16_t value);
 int16_t SaturateDwordSToWordS(int32_t value);
 uint8_t  SaturateWordSToByteU(int16_t value);
