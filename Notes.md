@@ -165,8 +165,27 @@ macros in instructions.h; get_AF, get_OF, FillFlags and FillFlagsNoCFOF in flags
 (shared by the normal, simple, prefetch and full cores; only normal and simple were run).
 
 P5DIFF on cputype=pentium_mmx, tests differing from the Pentium: normal 73 -> 43, simple
-73 -> 43, dynamic_rec 85 -> 61; no test newly differs. dynamic_rec still differs on
-MUL/IMUL and some shifts (its own code paths). What remains on normal/simple: DIV/IDIV,
+73 -> 43, dynamic_rec 85 -> 61; no test newly differs. dynamic_rec still differed on
+MUL/IMUL and some shifts (its own code paths; fixed later, see "dynamic_rec flags" below). What remains on normal/simple: DIV/IDIV,
 BSF/BSR, BT/BTS/BTR/BTC, DAA/AAA/AAS/AAD (undefined flags), CPUID, and the last-bit FPU
 transcendental differences. 8086/286/386.EXE pass every group on the normal core with
 cputype 386, 486 and pentium_mmx.
+
+### dynamic_rec flags (committed 2ec63e3b9)
+
+core_dynrec/operators.h has its own MUL/IMUL, RCL/RCR and 8-bit SHL/SHR helpers; SHLD/SHRD
+go through the shared lazy flags in flags.cpp and were already fixed by a752c3da4.
+- Copied from the normal core: 8-bit SHL/SHR by 16/24 flags as a count of 8, and RCL/RCR
+  OF for a count that is a multiple of 9/17 (pentium and later); MUL leaves ZF unchanged
+  (pentium/pentium_mmx). The dynrec helpers get counts of 0 too, which change no flags (the
+  first attempt set OF there; P5DIFF vectors with CL=00h/20h/40h caught it).
+- Bug for every cputype: two-operand IMUL set CF/OF for results of exactly 7FFFh/-8000h
+  (16-bit) and 7FFFFFFFh/-80000000h (32-bit): the range check used > and < instead of
+  >= and <=. Found with imul eax,ebx: -1 * 80000001h = 7FFFFFFFh.
+
+P5DIFF on cputype=pentium_mmx: dynamic_rec 61 -> 43, the same 43 tests as the normal core
+(no test newly differs). With cputype 486, dynamic_rec and normal give identical results on
+all 577 tests. 8086.EXE and 286.EXE pass every group on dynamic_rec (486, pentium_mmx);
+386.EXE fails only segment limit groups there (PM limits, Limit 4GB, V86 word at FFFFh,
+Unreal), since the dynamic cores do no limit checks. dynamic_x86 still takes these flags
+from the host CPU.
