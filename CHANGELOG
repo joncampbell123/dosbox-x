@@ -1,4 +1,6 @@
 Next version:
+  - [AI] Dynamic core (dynrec): DIV/IDIV set the Pentium's undefined flags on
+    cputype pentium and pentium_mmx, as the normal core does.
   - [AI] CPU: DIV/IDIV and BT/BTS/BTR/BTC undefined flags checked against a real
     Pentium MMX, for cputype pentium and pentium_mmx (normal, simple and
     prefetch cores): DIV/IDIV set all six flags from the last step of a

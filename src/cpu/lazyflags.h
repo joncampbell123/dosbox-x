@@ -29,6 +29,8 @@ uint32_t get_PF(void);
 
 Bitu FillFlags(void);
 void FillFlagsNoCFOF(void);
+/* DIV/IDIV flags of a Pentium (P5) from the dividend and divisor magnitudes; after FillFlags() */
+void P5_DivFlags(uint64_t n,uint64_t d,unsigned int bits);
 void DestroyConditionFlags(void);
 
 #include "regs.h"

@@ -27,6 +27,35 @@
 
 LazyFlags lflags;
 
+/* Undefined flags of DIV/IDIV on a Pentium (checked on a real Pentium MMX, every vector fits):
+ * the flags of the last step of a non-restoring divide of the magnitudes n / d. With
+ * R1 = (n >> 1) % d and n0 = n & 1, that step is SUB(2*R1+n0, d) when quotient bit 1 is set,
+ * otherwise ADD(2*(R1-d)+n0, d), at the operand width. Call after FillFlags(). */
+void P5_DivFlags(uint64_t n,uint64_t d,unsigned int bits) {
+	const uint64_t m = (bits >= 64u) ? ~(uint64_t)0 : (((uint64_t)1 << bits) - 1u);
+	const uint64_t msb = (uint64_t)1 << (bits - 1u);
+	const uint64_t q = n / d;
+	const uint64_t r1 = (n >> 1u) % d;
+	const uint64_t n0 = n & 1u;
+	uint64_t a,b,res; bool cf,of;
+	if (q & 2u) {
+		a = (2u*r1 + n0) & m; b = d & m; res = (a - b) & m;
+		cf = a < b;
+		of = (((a ^ b) & (a ^ res)) & msb) != 0;
+	} else {
+		a = (2u*(r1 - d) + n0) & m; b = d & m; res = (a + b) & m;
+		cf = res < a;
+		of = ((~(a ^ b) & (a ^ res)) & msb) != 0;
+	}
+	SETFLAGBIT(CF,cf);
+	SETFLAGBIT(OF,of);
+	SETFLAGBIT(ZF,res == 0);
+	SETFLAGBIT(SF,(res & msb) != 0);
+	SETFLAGBIT(AF,((a ^ b ^ res) & 0x10u) != 0);
+	SETFLAGBIT(PF,parity_lookup[res & 0xffu] != 0);
+}
+
+
 /* CF     Carry Flag -- Set on high-order bit carry or borrow; cleared
           otherwise.
 */
