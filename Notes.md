@@ -432,3 +432,27 @@ pentium_ii, including the six RCL/RCR groups; with pentium_mmx only Limit 4GB fa
 Not measured: the speed cost of the helper call for byte/word RCL/RCR by CL on 386/486.
 With this, dynamic_x86 matches the normal core on every P5DIFF test for 386, 486,
 pentium_mmx and pentium_ii.
+
+### dynamic_x86 segment limit check past offset FFFFFFFFh (committed 9dedaa6e2)
+
+386.EXE "Limit 4GB" failed on dynamic_x86 with pentium_mmx (and pentium): a dword at
+FFFFFFFEh in a segment with limit FFFFFFFFh (B=1, B=0, and 16-bit code with a 67h prefix)
+raised no #GP. The normal core and the real Pentium MMX raise #GP(0) there
+(CPU_SegLimitWrapFaults); 386, 486 and pentium_ii keep the 386 rule (no fault).
+
+Two causes in the x86-64 code generator (decoder.h dyn_seglimit_check / dyn_seglimit_slow):
+- The inline fast path computed offset+size-1 with a 32-bit `lea tmpd,[src+size-1]` before
+  subtracting the segment base, so FFFFFFFEh+3 wrapped to 1, compared below the limit and
+  never reached the slow path. The same wrap hid real faults for any limit: an access that
+  starts at FFFFFFFDh-FFFFFFFFh and runs past the end always passed, on every cputype.
+  Now: mov tmpd,src; sub tmpd,[Segs.phys]; add tmpd,size-1; jc slow; cmp tmpd,[Segs.limit];
+  jbe ok (one instruction more than before).
+- dyn_seglimit_slow treated a limit of FFFFFFFFh as "no check" on all cputypes; it now
+  applies CPU_SegLimitWrapFaults() as seglimit.h does.
+
+Results on dynamic_x86: 386.EXE passes every group with pentium_mmx, pentium, 486 and
+pentium_ii (Limit 4GB 17/17 on the Pentium types, 14/14 on the others); 8086.EXE and 286.EXE
+pass with 386 and pentium_mmx; 286P.EXE fails only the groups already in TODO.md (expand-down
+B bit, type checks, accessed bits, dynamic core stack checks), the same with 386 and
+pentium_mmx; P5DIFF output unchanged for pentium_mmx, 486 and pentium_ii.
+Still open: the 32-bit x86 code generator has no segment limit check at all (TODO.md).
