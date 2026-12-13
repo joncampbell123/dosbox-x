@@ -1045,8 +1045,9 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 #else // X86_64
 
 /* Segment limit check of a ModR/M memory operand (see core_normal/seglimit.h).
- * The fast path is inline: offset = addr+size-1 - segment base, compared with the
- * segment limit, for a segment that is not expand-down. Only when it fails does
+ * The fast path is inline: offset = addr - segment base, plus size-1, compared with the
+ * segment limit, for a segment that is not expand-down. An access that runs past offset
+ * FFFFFFFFh (carry from the add) takes the slow path too. Only when it fails does
  * dyn_seglimit_slow decide, which also handles expand-down segments, the unchecked
  * limit FFFFFFFFh and the "segment limits" setting.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB
@@ -1064,7 +1065,7 @@ static bool dyn_seglimit_slow(PhysPt lin,Bitu segsize) {
 	if (Segs.expanddown[s])
 		bad = (off <= lim && lim != 0) || last > 0xFFFFFFFFull;
 	else
-		bad = last > (uint64_t)lim && lim != 0xFFFFFFFFu;
+		bad = last > (uint64_t)lim && (lim != 0xFFFFFFFFu || CPU_SegLimitWrapFaults());
 
 	if (bad) return CPU_PrepareException((s == ss) ? EXCEPTION_SS : EXCEPTION_GP,0);
 	return false;
@@ -1091,11 +1092,14 @@ static void dyn_seglimit_check(DynReg * addr,const unsigned int size) {
 
 	opcode(7).setea(5,-1,0,(Bits)&Segs.expanddown[s]-(Bits)&cpu_regs).setimm(0,1).Emit8(0x80); // cmp byte [Segs.expanddown[s]],0
 	uint8_t *ed=gen_create_branch(BR_NZ);
-	opcode(tmp).setea(gensrc->index,-1,0,(Bits)size-1).Emit8(0x8D); // lea tmpd,[src+size-1]
-	opcode(tmp).setea(5,-1,0,(Bits)&Segs.phys[s]-(Bits)&cpu_regs).Emit8(0x2B); // sub tmpd,[Segs.phys[s]]
+	opcode(tmp).setrm(gensrc->index).Emit8(0x8B); // mov tmpd,src
+	opcode(tmp).setea(5,-1,0,(Bits)&Segs.phys[s]-(Bits)&cpu_regs).Emit8(0x2B); // sub tmpd,[Segs.phys[s]]: the offset
+	opcode(0).setrm(tmp).setimm(size-1,1).Emit8(0x83); // add tmpd,size-1: carry when it runs past FFFFFFFFh
+	uint8_t *wrap=gen_create_branch(BR_B);
 	opcode(tmp).setea(5,-1,0,(Bits)&Segs.limit[s]-(Bits)&cpu_regs).Emit8(0x3B); // cmp tmpd,[Segs.limit[s]]
 	uint8_t *ok=gen_create_branch(BR_BE);
 	gen_fill_branch(ed);
+	gen_fill_branch(wrap);
 
 	if (gensrc->index != ARG0_REG) {
 		x64gen.regs[reg_args[0]]->Clear();

@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic core (dynamic_x86, x86-64 hosts): the segment limit check no
+    longer misses a data access that runs past offset FFFFFFFFh. On pentium
+    and pentium_mmx a dword at FFFFFFFEh in a 4GB segment now raises #GP, as
+    on the normal core and a real Pentium MMX.
   - [AI] Dynamic core (dynamic_x86): 8/16-bit RCL/RCR by a count that is 0
     modulo 9/17 leave OF alone on cputypes before the Pentium (386, 486), as
     the normal core does, instead of setting it from the host CPU.
