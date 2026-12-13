@@ -1,4 +1,9 @@
 Next version:
+  - [AI] CPU: BSF/BSR, DAA, AAA, AAS and AAD undefined flags checked against a
+    real Pentium MMX, for cputype pentium and pentium_mmx (normal, simple and
+    prefetch cores; the dynamic cores hand these to the normal core). DAA/AAA/
+    AAS and BSF/BSR also no longer leave stale lazy flags from the previous
+    instruction on any cputype.
   - [AI] Dynamic core (dynrec): DIV/IDIV set the Pentium's undefined flags on
     cputype pentium and pentium_mmx, as the normal core does.
   - [AI] CPU: DIV/IDIV and BT/BTS/BTR/BTC undefined flags checked against a real

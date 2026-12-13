@@ -56,6 +56,58 @@ void P5_DivFlags(uint64_t n,uint64_t d,unsigned int bits) {
 }
 
 
+/* BSF/BSR flags of a Pentium (P5), fitted to every vector recorded on a real Pentium MMX
+ * (6144 probe records plus the P5DIFF vectors, 16 and 32-bit, sources of every bit index).
+ * idx is the index found. Call after FillFlags(); all six arithmetic flags are set.
+ *   src == 0: ZF=1 PF=1 CF=SF=OF=0, AF=0 for BSF and 1 for BSR.
+ *   BSR: ZF=0, AF=1, CF = src[idx-1], SF = src[idx-2], OF = CF^SF (idx 0: SF=OF=1),
+ *        PF = XOR of bits 0..5 of src<<n (n = bits-1-idx) XOR (n odd or n >= 7).
+ *   BSF: ZF=0, AF = idx<4, CF = src[idx+1] (1 for idx = bits-1),
+ *        SF = !src[bits-1] (1 for idx = bits-1), OF = src[bits-1] for idx 0, 0 when
+ *        idx%16 == 4, else 1, PF = 1 ^ XOR(src[idx+1..7]) ^ (idx&1) for idx < 8, else 1. */
+void P5_BitScanFlags(uint32_t src,unsigned int bits,bool reverse) {
+	const uint32_t m = (bits >= 32u) ? 0xFFFFFFFFu : ((1u << bits) - 1u);
+	src &= m;
+	bool cf,pf,af,zf,sf,of;
+	const auto bitof = [](uint32_t v,int k) -> bool { return k >= 0 && ((v >> (unsigned int)k) & 1u) != 0; };
+	if (src == 0) {
+		cf = false; pf = true; af = reverse; zf = true; sf = false; of = false;
+	}
+	else if (reverse) {
+		int idx = (int)bits - 1;
+		while (!bitof(src,idx)) idx--;
+		const unsigned int n = bits - 1u - (unsigned int)idx;
+		const uint32_t x = (src << n) & m;
+		cf = bitof(x,(int)bits - 2);
+		sf = (idx == 0) ? true : bitof(x,(int)bits - 3);
+		of = (idx == 0) ? true : (cf != sf);
+		bool p = (n & 1u) != 0 || n >= 7u;
+		for (int k = 0;k <= 5;k++) p ^= bitof(x,k);
+		pf = p; af = true; zf = false;
+	}
+	else {
+		int idx = 0;
+		while (!bitof(src,idx)) idx++;
+		const int top = (int)bits - 1;
+		cf = (idx == top) ? true : bitof(src,idx + 1);
+		sf = (idx == top) ? true : !bitof(src,top);
+		of = (idx == 0) ? bitof(src,top) : ((idx % 16) != 4);
+		if (idx < 8) {
+			bool p = true ^ ((idx & 1) != 0);
+			for (int k = idx + 1;k <= 7;k++) p ^= bitof(src,k);
+			pf = p;
+		}
+		else pf = true;
+		af = idx < 4; zf = false;
+	}
+	SETFLAGBIT(CF,cf);
+	SETFLAGBIT(PF,pf);
+	SETFLAGBIT(AF,af);
+	SETFLAGBIT(ZF,zf);
+	SETFLAGBIT(SF,sf);
+	SETFLAGBIT(OF,of);
+}
+
 /* CF     Carry Flag -- Set on high-order bit carry or borrow; cleared
           otherwise.
 */

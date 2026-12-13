@@ -22,6 +22,19 @@ extern bool enable_fpu;
 
 #ifndef DOSBOX_INSTRUCTIONS_P5_FLAG_HELPERS
 #define DOSBOX_INSTRUCTIONS_P5_FLAG_HELPERS
+/* Set all six arithmetic flags as an 8- or 16-bit ADD or SUB of a and b would. */
+static inline void P5_ArithFlags(uint32_t a,uint32_t b,bool sub,unsigned int bits) {
+	const uint32_t m = (1u << bits) - 1u, msb = 1u << (bits - 1u);
+	a &= m; b &= m;
+	const uint32_t res = (sub ? (a - b) : (a + b)) & m;
+	SETFLAGBIT(CF,sub ? (a < b) : (res < a));
+	SETFLAGBIT(OF,((sub ? ((a ^ b) & (a ^ res)) : (~(a ^ b) & (a ^ res))) & msb) != 0);
+	SETFLAGBIT(ZF,res == 0);
+	SETFLAGBIT(SF,(res & msb) != 0);
+	SETFLAGBIT(AF,((a ^ b ^ res) & 0x10u) != 0);
+	SETFLAGBIT(PF,parity_lookup[res & 0xffu] != 0);
+}
+
 /* BT/BTS/BTR/BTC: CF is the tested bit. OF is undefined: a Pentium sets it to bit idx-1 XOR
  * bit idx-2 of the operand (modulo the operand size; the OF of a ROR by idx), checked on a real
  * Pentium MMX. Other CPUs keep OF. Call after FillFlags(). */
@@ -498,7 +511,12 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 
 
+/* DAA, AAA, AAS, AAD on a Pentium (checked on a real Pentium MMX): DAA sets OF as the add of
+ * the adjustment to AL; AAA/AAS set ZF/SF/OF/PF as the 16-bit add/subtract of 106h (or 0) to AX;
+ * AAD sets all flags as the add of AH*imm to AL. */
 #define DAA()												\
+{	const uint8_t daa_old_al=reg_al;						\
+	FillFlags();											\
 	if (((reg_al & 0x0F)>0x09) || get_AF()) {				\
 		if ((reg_al > 0x99) || get_CF()) {					\
 			reg_al+=0x60;									\
@@ -520,7 +538,12 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	SETFLAGBIT(SF,(reg_al&0x80));							\
 	SETFLAGBIT(ZF,(reg_al==0));								\
 	SETFLAGBIT(PF,parity_lookup[reg_al]);					\
-	lflags.type=t_UNKNOWN;
+	if (CPU_IsPentiumP5()) {								\
+		const uint8_t adj=(uint8_t)(reg_al-daa_old_al);		\
+		SETFLAGBIT(OF,((~(daa_old_al ^ adj) & (daa_old_al ^ reg_al)) & 0x80u) != 0);	\
+	}														\
+	lflags.type=t_UNKNOWN;									\
+}
 
 
 #define DAS()												\
@@ -553,52 +576,74 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 
 #define AAA()												\
-	SETFLAGBIT(SF,((reg_al>=0x7a) && (reg_al<=0xf9)));		\
-	if ((reg_al & 0xf) > 9) {								\
-		SETFLAGBIT(OF,(reg_al&0xf0)==0x70);					\
-		reg_ax += 0x106;									\
-		SETFLAGBIT(CF,true);								\
-		SETFLAGBIT(ZF,(reg_al == 0));						\
-		SETFLAGBIT(AF,true);								\
-	} else if (get_AF()) {									\
-		reg_ax += 0x106;									\
-		SETFLAGBIT(OF,false);								\
-		SETFLAGBIT(CF,true);								\
-		SETFLAGBIT(ZF,false);								\
-		SETFLAGBIT(AF,true);								\
+	FillFlags();											\
+	if (CPU_IsPentiumP5()) {								\
+		const bool adj=((reg_al & 0xf) > 9) || get_AF();	\
+		P5_ArithFlags(reg_ax,adj ? 0x106u : 0u,false,16);	\
+		if (adj) reg_ax += 0x106;							\
+		SETFLAGBIT(CF,adj);									\
+		SETFLAGBIT(AF,adj);									\
+		reg_al &= 0x0F;										\
+		lflags.type=t_UNKNOWN;								\
 	} else {												\
-		SETFLAGBIT(OF,false);								\
-		SETFLAGBIT(CF,false);								\
-		SETFLAGBIT(ZF,(reg_al == 0));						\
-		SETFLAGBIT(AF,false);								\
-	}														\
-	SETFLAGBIT(PF,parity_lookup[reg_al]);					\
-	reg_al &= 0x0F;											\
-	lflags.type=t_UNKNOWN;
+		SETFLAGBIT(SF,((reg_al>=0x7a) && (reg_al<=0xf9)));		\
+		if ((reg_al & 0xf) > 9) {								\
+			SETFLAGBIT(OF,(reg_al&0xf0)==0x70);					\
+			reg_ax += 0x106;									\
+			SETFLAGBIT(CF,true);								\
+			SETFLAGBIT(ZF,(reg_al == 0));						\
+			SETFLAGBIT(AF,true);								\
+		} else if (get_AF()) {									\
+			reg_ax += 0x106;									\
+			SETFLAGBIT(OF,false);								\
+			SETFLAGBIT(CF,true);								\
+			SETFLAGBIT(ZF,false);								\
+			SETFLAGBIT(AF,true);								\
+		} else {												\
+			SETFLAGBIT(OF,false);								\
+			SETFLAGBIT(CF,false);								\
+			SETFLAGBIT(ZF,(reg_al == 0));						\
+			SETFLAGBIT(AF,false);								\
+		}														\
+		SETFLAGBIT(PF,parity_lookup[reg_al]);					\
+		reg_al &= 0x0F;											\
+		lflags.type=t_UNKNOWN;	\
+	}
 
 #define AAS()												\
-	if ((reg_al & 0x0f)>9) {								\
-		SETFLAGBIT(SF,(reg_al>0x85));						\
-		reg_ax -= 0x106;									\
-		SETFLAGBIT(OF,false);								\
-		SETFLAGBIT(CF,true);								\
-		SETFLAGBIT(AF,true);								\
-	} else if (get_AF()) {									\
-		SETFLAGBIT(OF,((reg_al>=0x80) && (reg_al<=0x85)));	\
-		SETFLAGBIT(SF,(reg_al<0x06) || (reg_al>0x85));		\
-		reg_ax -= 0x106;									\
-		SETFLAGBIT(CF,true);								\
-		SETFLAGBIT(AF,true);								\
+	FillFlags();											\
+	if (CPU_IsPentiumP5()) {								\
+		const bool adj=((reg_al & 0xf) > 9) || get_AF();	\
+		P5_ArithFlags(reg_ax,adj ? 0x106u : 0u,true,16);	\
+		if (adj) reg_ax -= 0x106;							\
+		SETFLAGBIT(CF,adj);									\
+		SETFLAGBIT(AF,adj);									\
+		reg_al &= 0x0F;										\
+		lflags.type=t_UNKNOWN;								\
 	} else {												\
-		SETFLAGBIT(SF,(reg_al>=0x80));						\
-		SETFLAGBIT(OF,false);								\
-		SETFLAGBIT(CF,false);								\
-		SETFLAGBIT(AF,false);								\
-	}														\
-	SETFLAGBIT(ZF,(reg_al == 0));							\
-	SETFLAGBIT(PF,parity_lookup[reg_al]);					\
-	reg_al &= 0x0F;											\
-	lflags.type=t_UNKNOWN;
+		if ((reg_al & 0x0f)>9) {								\
+			SETFLAGBIT(SF,(reg_al>0x85));						\
+			reg_ax -= 0x106;									\
+			SETFLAGBIT(OF,false);								\
+			SETFLAGBIT(CF,true);								\
+			SETFLAGBIT(AF,true);								\
+		} else if (get_AF()) {									\
+			SETFLAGBIT(OF,((reg_al>=0x80) && (reg_al<=0x85)));	\
+			SETFLAGBIT(SF,(reg_al<0x06) || (reg_al>0x85));		\
+			reg_ax -= 0x106;									\
+			SETFLAGBIT(CF,true);								\
+			SETFLAGBIT(AF,true);								\
+		} else {												\
+			SETFLAGBIT(SF,(reg_al>=0x80));						\
+			SETFLAGBIT(OF,false);								\
+			SETFLAGBIT(CF,false);								\
+			SETFLAGBIT(AF,false);								\
+		}														\
+		SETFLAGBIT(ZF,(reg_al == 0));							\
+		SETFLAGBIT(PF,parity_lookup[reg_al]);					\
+		reg_al &= 0x0F;											\
+		lflags.type=t_UNKNOWN;	\
+	}
 
 #define AAM(op1)											\
 {															\
@@ -622,15 +667,23 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	{														\
 		uint16_t ax1 = reg_ah * op1;							\
 		uint16_t ax2 = ax1 + reg_al;							\
-		reg_al = (uint8_t) ax2;								\
-		reg_ah = 0;											\
-		SETFLAGBIT(CF,false);								\
-		SETFLAGBIT(OF,false);								\
-		SETFLAGBIT(AF,false);								\
-		SETFLAGBIT(SF,reg_al >= 0x80);						\
-		SETFLAGBIT(ZF,reg_al == 0);							\
-		SETFLAGBIT(PF,parity_lookup[reg_al]);				\
-		lflags.type=t_UNKNOWN;								\
+		if (CPU_IsPentiumP5()) {							\
+			FillFlags();									\
+			P5_ArithFlags(reg_al,ax1,false,8);				\
+			reg_al = (uint8_t) ax2;							\
+			reg_ah = 0;										\
+			lflags.type=t_UNKNOWN;							\
+		} else {											\
+			reg_al = (uint8_t) ax2;								\
+			reg_ah = 0;											\
+			SETFLAGBIT(CF,false);								\
+			SETFLAGBIT(OF,false);								\
+			SETFLAGBIT(AF,false);								\
+			SETFLAGBIT(SF,reg_al >= 0x80);						\
+			SETFLAGBIT(ZF,reg_al == 0);							\
+			SETFLAGBIT(PF,parity_lookup[reg_al]);				\
+			lflags.type=t_UNKNOWN;								\
+		}												\
 	}
 
 #define PARITY16(x)  (parity_lookup[((unsigned int)((uint16_t)(x))>>8u)&0xffu]^parity_lookup[((uint8_t)(x))&0xffu]^FLAG_PF)
