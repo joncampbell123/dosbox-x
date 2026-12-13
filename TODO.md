@@ -46,6 +46,16 @@ design, to stay fast.
 - cputype=286, 286.EXE: "Seg wrap: movsw from [FFFF]" reads the second byte
   from offset 10000h instead of wrapping to offset 0000h.
 
+## Full core (core=full)
+
+Goal: make the full core compatible enough to run Windows 95.
+
+- Support every instruction the normal core supports. For example it has no
+  MMX at all: MMX.EXE on core=full stops at the first MMX instruction and
+  DOSBox-X logs "Unhandled code 0 opcode 17f" over and over.
+- Handle guest page faults: a page fault during an instruction must raise
+  #PF in the guest and restart the instruction, as the normal core does.
+
 # PIIX3/PIIX4 emulation
 
 - Well, now that enough is there for bus mastering, and you have the Intel
