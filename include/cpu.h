@@ -77,6 +77,12 @@ extern bool enable_sse2;
 extern unsigned char CPU_ArchitectureType;
 extern unsigned char FPU_ArchitectureType;
 
+/* cputype pentium or pentium_mmx (P5). Undefined flags checked on a real Pentium MMX use this:
+ * MUL/IMUL r/m leave SF/ZF/AF/PF unchanged, SHLD/SHRD set AF and compute OF for any count. */
+static inline bool CPU_IsPentiumP5(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM || CPU_ArchitectureType == CPU_ARCHTYPE_PMMXSLOW;
+}
+
 /* A 386 with a 4GB (FFFFFFFFh) segment limit does not fault a data access that runs past offset
  * FFFFFFFFh, and later Intel CPUs are reported not to either. A Pentium MMX tested on real hardware
  * does raise #GP(0) for a dword at FFFFFFFEh in a 4GB segment, so the Pentium types check it. */

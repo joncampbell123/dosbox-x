@@ -1,4 +1,8 @@
 Next version:
+  - [AI] CPU: undefined flags checked against a real Pentium MMX, for cputype
+    pentium and pentium_mmx (normal, simple, prefetch and full cores): one-operand
+    MUL/IMUL leave SF/ZF/AF/PF unchanged; SHLD/SHRD set AF, and for any count
+    SHLD sets OF to MSB XOR CF and SHRD to the XOR of the top two result bits.
   - [AI] FPU: NaN and unsupported operands checked against a real Pentium MMX:
     a NaN result now propagates the operand NaN (QNaN over SNaN, else the
     larger significand) without changing the source register; unnormals,

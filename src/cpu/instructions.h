@@ -623,8 +623,10 @@ extern bool enable_fpu;
 #define MULB(op1,load,save)									\
 	reg_ax=reg_al*load(op1);								\
 	FillFlagsNoCFOF();										\
-	SETFLAGBIT(ZF,reg_al == 0 && CPU_CORE >= CPU_ARCHTYPE_286);								\
-	SETFLAGBIT(PF,PARITY16(reg_ax));								\
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
+		SETFLAGBIT(ZF,reg_al == 0 && CPU_CORE >= CPU_ARCHTYPE_286);			\
+		SETFLAGBIT(PF,PARITY16(reg_ax));					\
+	}														\
 	if (reg_ax & 0xff00) {									\
 		SETFLAGBIT(CF,true);SETFLAGBIT(OF,true);			\
 	} else {												\
@@ -637,8 +639,10 @@ extern bool enable_fpu;
 	reg_ax=(uint16_t)(tempu);									\
 	reg_dx=(uint16_t)(tempu >> 16);							\
 	FillFlagsNoCFOF();										\
-	SETFLAGBIT(ZF,reg_ax == 0 && CPU_CORE >= CPU_ARCHTYPE_286);								\
-	SETFLAGBIT(PF,PARITY16(reg_ax)^PARITY16(reg_dx)^FLAG_PF);						\
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
+		SETFLAGBIT(ZF,reg_ax == 0 && CPU_CORE >= CPU_ARCHTYPE_286);			\
+		SETFLAGBIT(PF,PARITY16(reg_ax)^PARITY16(reg_dx)^FLAG_PF);			\
+	}														\
 	if (reg_dx) {											\
 		SETFLAGBIT(CF,true);SETFLAGBIT(OF,true);			\
 	} else {												\
@@ -652,8 +656,10 @@ extern bool enable_fpu;
 	reg_eax=(uint32_t)(tempu);								\
 	reg_edx=(uint32_t)(tempu >> 32);							\
 	FillFlagsNoCFOF();										\
-	SETFLAGBIT(ZF,reg_eax == 0 && CPU_CORE >= CPU_ARCHTYPE_286);							\
-	SETFLAGBIT(PF,PARITY32(reg_eax)^PARITY32(reg_edx)^FLAG_PF);						\
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
+		SETFLAGBIT(ZF,reg_eax == 0 && CPU_CORE >= CPU_ARCHTYPE_286);			\
+		SETFLAGBIT(PF,PARITY32(reg_eax)^PARITY32(reg_edx)^FLAG_PF);			\
+	}														\
 	if (reg_edx) {											\
 		SETFLAGBIT(CF,true);SETFLAGBIT(OF,true);			\
 	} else {												\
@@ -816,8 +822,10 @@ extern bool enable_fpu;
 {															\
 	reg_ax=((int8_t)reg_al) * ((int8_t)(load(op1)));			\
 	FillFlagsNoCFOF();										\
-	SETFLAGBIT(ZF,reg_al == 0);								\
-	SETFLAGBIT(SF,reg_al & 0x80);							\
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
+		SETFLAGBIT(ZF,reg_al == 0);							\
+		SETFLAGBIT(SF,reg_al & 0x80);						\
+	}														\
 	if ((reg_ax & 0xff80)==0xff80 ||						\
 		(reg_ax & 0xff80)==0x0000) {						\
 		SETFLAGBIT(CF,false);SETFLAGBIT(OF,false);			\
@@ -833,8 +841,10 @@ extern bool enable_fpu;
 	reg_ax=(uint16_t)(temps);									\
 	reg_dx=(uint16_t)(temps >> 16);							\
 	FillFlagsNoCFOF();										\
-	SETFLAGBIT(ZF,reg_ax == 0);								\
-	SETFLAGBIT(SF,reg_ax & 0x8000);							\
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
+		SETFLAGBIT(ZF,reg_ax == 0);							\
+		SETFLAGBIT(SF,reg_ax & 0x8000);						\
+	}														\
 	if ((((unsigned int)temps & 0xffff8000)==0xffff8000 ||				\
 		((unsigned int)temps & 0xffff8000)==0x0000)) {					\
 		SETFLAGBIT(CF,false);SETFLAGBIT(OF,false);			\
@@ -850,8 +860,10 @@ extern bool enable_fpu;
 	reg_eax=(uint32_t)(temps);								\
 	reg_edx=(uint32_t)(temps >> 32);							\
 	FillFlagsNoCFOF();										\
-	SETFLAGBIT(ZF,reg_eax == 0);							\
-	SETFLAGBIT(SF,reg_eax & 0x80000000);					\
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
+		SETFLAGBIT(ZF,reg_eax == 0);						\
+		SETFLAGBIT(SF,reg_eax & 0x80000000);				\
+	}														\
 	if ((reg_edx==0xffffffff) &&							\
 		(reg_eax & 0x80000000) ) {							\
 		SETFLAGBIT(CF,false);SETFLAGBIT(OF,false);			\

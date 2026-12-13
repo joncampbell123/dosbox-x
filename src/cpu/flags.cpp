@@ -192,13 +192,14 @@ uint32_t get_AF(void) {
 	case t_TESTb:
 	case t_TESTw:
 	case t_TESTd:
+	case t_DIV:
+	case t_MUL:
+		return false;			          /* Unknown */
 	case t_DSHLw:
 	case t_DSHLd:
 	case t_DSHRw:
 	case t_DSHRd:
-	case t_DIV:
-	case t_MUL:
-		return false;			          /* Unknown */
+		return CPU_IsPentiumP5() ? FLAG_AF : 0;	/* undefined; the Pentium sets it */
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("get_AF Unknown %d",(int)lflags.type);
 	}
@@ -390,13 +391,20 @@ uint32_t get_OF(void) {
 	case t_SHLb:
 		return (lf_resb ^ lf_var1b) & 0x80;
 	case t_SHLw:
+		return (lf_resw ^ lf_var1w) & 0x8000;
 	case t_DSHRw:		/* lf_var1d = op2:op1, lf_var1w is the original destination */
+		if (CPU_IsPentiumP5()) return (lf_resw ^ (lf_resw << 1u)) & 0x8000;
 		return (lf_resw ^ lf_var1w) & 0x8000;
 	case t_DSHLw:		/* lf_var1d = op1:op2, the original destination is the high word */
+		if (CPU_IsPentiumP5()) return ((lf_resw >> 15u) ^ get_CF()) & 1u;
 		return (lf_resw ^ (lf_var1d >> 16u)) & 0x8000;
 	case t_SHLd:
-	case t_DSHRd:
+		return (lf_resd ^ lf_var1d) & 0x80000000;
 	case t_DSHLd:
+		if (CPU_IsPentiumP5()) return ((lf_resd >> 31u) ^ get_CF()) & 1u;
+		return (lf_resd ^ lf_var1d) & 0x80000000;
+	case t_DSHRd:
+		if (CPU_IsPentiumP5()) return (lf_resd ^ (lf_resd << 1u)) & 0x80000000;
 		return (lf_resd ^ lf_var1d) & 0x80000000;
 	case t_SHRb:
 		if ((lf_var2b&0x1f)==1) return (lf_var1b > 0x80);
@@ -740,14 +748,22 @@ Bitu FillFlags(void) {
 		SET_FLAG(CF,(lf_var1d >> (32 - lf_var2b)) & 1);
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
-		SET_FLAG(OF,(lf_resw ^ (lf_var1d >> 16u)) & 0x8000);	/* lf_var1d = op1:op2, the original destination is the high word */
+		if (CPU_IsPentiumP5()) {	/* Pentium, any count: OF = MSB XOR CF, AF set */
+			SET_FLAG(OF,((lf_resw >> 15u) ^ GETFLAG(CF)) & 1u);
+			SET_FLAG(AF,true);
+		}
+		else SET_FLAG(OF,(lf_resw ^ (lf_var1d >> 16u)) & 0x8000);	/* lf_var1d = op1:op2, the original destination is the high word */
 		DOFLAG_PF;
 		break;
 	case t_DSHLd:
 		SET_FLAG(CF,(lf_var1d >> (32 - lf_var2b)) & 1);
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
-		SET_FLAG(OF,(lf_resd ^ lf_var1d) & 0x80000000);
+		if (CPU_IsPentiumP5()) {
+			SET_FLAG(OF,((lf_resd >> 31u) ^ GETFLAG(CF)) & 1u);
+			SET_FLAG(AF,true);
+		}
+		else SET_FLAG(OF,(lf_resd ^ lf_var1d) & 0x80000000);
 		DOFLAG_PF;
 		break;
 
@@ -785,14 +801,22 @@ Bitu FillFlags(void) {
 		SET_FLAG(CF,(lf_var1d >> (lf_var2b - 1)) & 1);
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
-		SET_FLAG(OF,(lf_resw ^ lf_var1w) & 0x8000);
+		if (CPU_IsPentiumP5()) {	/* Pentium, any count: OF = top two result bits XORed, AF set */
+			SET_FLAG(OF,(lf_resw ^ (lf_resw << 1u)) & 0x8000);
+			SET_FLAG(AF,true);
+		}
+		else SET_FLAG(OF,(lf_resw ^ lf_var1w) & 0x8000);
 		DOFLAG_PF;
 		break;
 	case t_DSHRd:
 		SET_FLAG(CF,(lf_var1d >> (lf_var2b - 1)) & 1);
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
-		SET_FLAG(OF,(lf_resd ^ lf_var1d) & 0x80000000);
+		if (CPU_IsPentiumP5()) {
+			SET_FLAG(OF,(lf_resd ^ (lf_resd << 1u)) & 0x80000000);
+			SET_FLAG(AF,true);
+		}
+		else SET_FLAG(OF,(lf_resd ^ lf_var1d) & 0x80000000);
 		DOFLAG_PF;
 		break;
 
@@ -1073,14 +1097,18 @@ void FillFlagsNoCFOF(void) {
 
 
 	case t_DSHLw:
+	case t_DSHRw:
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
 		DOFLAG_PF;
+		if (CPU_IsPentiumP5()) SET_FLAG(AF,true);
 		break;
 	case t_DSHLd:
+	case t_DSHRd:
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
 		DOFLAG_PF;
+		if (CPU_IsPentiumP5()) SET_FLAG(AF,true);
 		break;
 
 
@@ -1104,16 +1132,6 @@ void FillFlagsNoCFOF(void) {
 		break;
 
 	
-	case t_DSHRw:	/* Hmm this is not correct for shift higher than 16 */
-		DOFLAG_ZFw;
-		DOFLAG_SFw;
-		DOFLAG_PF;
-		break;
-	case t_DSHRd:
-		DOFLAG_ZFd;
-		DOFLAG_SFd;
-		DOFLAG_PF;
-		break;
 
 
 	case t_SARb:
