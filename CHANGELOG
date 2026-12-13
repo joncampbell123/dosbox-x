@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Dynamic core (dynamic_x86): DIV/IDIV and SHLD/SHRD set the undefined
+    flags as the normal core does on cputypes other than pentium and
+    pentium_mmx (pentium_ii etc.), instead of the host CPU's.
   - [AI] CPU: MMX fixes from a new test (doslib MMX.EXE) checked against a real
     Pentium MMX: PSRAD with a register or memory count did a logical shift
     (normal, simple, prefetch, dynrec cores); on cputypes without SSE2 a 66h,

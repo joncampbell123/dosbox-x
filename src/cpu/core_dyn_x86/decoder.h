@@ -2026,16 +2026,25 @@ static void dyn_dshift_ev_gv(bool left,bool immediate) {
 		dyn_fill_ea();ea_reg=DREG(TMPW);
 		dyn_read_word(DREG(EA),DREG(TMPW),decode.big_op);
 	} else ea_reg=&DynRegs[decode.modrm.rm];
-	/* pentium/pentium_mmx, 16-bit operands, count CL or 16 and more: a helper with the normal
-	 * core's flags (the Pentium's AF/OF rules; the host CPU differs at these counts) */
-	if (!decode.big_op && CPU_IsPentiumP5()) {
+	/* A helper with the normal core's flags where the host CPU's differ: on cputypes other than
+	 * pentium and pentium_mmx every SHLD/SHRD (AF/OF/CF), on pentium/pentium_mmx 16-bit operands
+	 * with a count of CL or 16 and more (the Pentium's AF/OF rules) */
+	const bool p5 = CPU_IsPentiumP5();
+	if (!p5 || !decode.big_op) {
 		uint8_t imm = immediate ? decode_fetchb() : 0;
-		if (!immediate || (imm & 0x1f) >= 16) {
-			void * func = left ? (void *)&dyn_helper_dshlw : (void *)&dyn_helper_dshrw;
+		if (!p5 || !immediate || (imm & 0x1f) >= 16) {
+			void * func = decode.big_op ? (left ? (void *)&dyn_helper_dshld : (void *)&dyn_helper_dshrd) :
+				(left ? (void *)&dyn_helper_dshlw : (void *)&dyn_helper_dshrw);
 			gen_protectflags();
 			dyn_flags_gen_to_host();
-			if (immediate) gen_call_function(func,"%Rw%Dw%Dw%Id",ea_reg,ea_reg,rm_reg,(uint32_t)imm);
-			else gen_call_function(func,"%Rw%Dw%Dw%Dl",ea_reg,ea_reg,rm_reg,DREG(ECX));
+			if (decode.big_op) {
+				if (immediate) gen_call_function(func,"%Rd%Dd%Dd%Id",ea_reg,ea_reg,rm_reg,(uint32_t)imm);
+				else gen_call_function(func,"%Rd%Dd%Dd%Dl",ea_reg,ea_reg,rm_reg,DREG(ECX));
+			}
+			else {
+				if (immediate) gen_call_function(func,"%Rw%Dw%Dw%Id",ea_reg,ea_reg,rm_reg,(uint32_t)imm);
+				else gen_call_function(func,"%Rw%Dw%Dw%Dl",ea_reg,ea_reg,rm_reg,DREG(ECX));
+			}
 			dyn_flags_host_to_gen();
 		} else {
 			gen_needflags();
@@ -2264,12 +2273,12 @@ static void dyn_grp3_eb(void) {
 		if (decode.modrm.mod==3)
 			gen_dop_byte(DOP_MOV,DREG(TMPB),0,&DynRegs[decode.modrm.rm&3],decode.modrm.rm&4);
 		gen_releasereg(DREG(EAX));
-		/* pentium/pentium_mmx: the helper also sets the Pentium's undefined flags in reg_flags */
-		if (CPU_IsPentiumP5()) { gen_protectflags(); dyn_flags_gen_to_host(); }
+		/* the helper also sets the undefined flags in reg_flags, as the normal core does */
+		gen_protectflags(); dyn_flags_gen_to_host();
 		gen_call_function((decode.modrm.reg==6) ? (void *)&dyn_helper_divb : (void *)&dyn_helper_idivb,
 			"%Rd%Drd",DREG(TMPB),DREG(TMPB));
 		dyn_check_bool_exception(DREG(TMPB));
-		if (CPU_IsPentiumP5()) dyn_flags_host_to_gen();
+		dyn_flags_host_to_gen();
 		goto skipsave;
 	}
 	/* Save the result if memory op */
@@ -2320,10 +2329,10 @@ static void dyn_grp3_ev(void) {
 		void * func=(decode.modrm.reg==6) ?
 			(decode.big_op ? (void *)&dyn_helper_divd : (void *)&dyn_helper_divw) :
 			(decode.big_op ? (void *)&dyn_helper_idivd : (void *)&dyn_helper_idivw);
-		if (CPU_IsPentiumP5()) { gen_protectflags(); dyn_flags_gen_to_host(); }
+		gen_protectflags(); dyn_flags_gen_to_host();
 		gen_call_function(func,"%Rd%Drd",DREG(TMPB),DREG(TMPW));
 		dyn_check_bool_exception(DREG(TMPB));
-		if (CPU_IsPentiumP5()) dyn_flags_host_to_gen();
+		dyn_flags_host_to_gen();
 		gen_releasereg(DREG(TMPB));
 		goto skipsave;
 	}

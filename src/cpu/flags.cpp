@@ -146,6 +146,44 @@ uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left
 	return lf_resw;
 }
 
+/* DIV/IDIV flags on cputypes other than pentium and pentium_mmx, as the normal core sets them
+ * (instructions.h DIVB ... IDIVD): AF=SF=OF=0, ZF = remainder 0 and quotient odd, CF = remainder
+ * bits 1:0 are 01 or 10, PF from both. quo and rem are the results, only their low bits count
+ * (signed results as two's complement) */
+void Flags_DivNonP5(uint32_t quo,uint32_t rem,unsigned int bits) {
+	const uint32_t m = (bits == 8u) ? 0xFFu : ((bits == 16u) ? 0xFFFFu : 0xFFFFFFFFu);
+	quo &= m; rem &= m;
+	SETFLAGBIT(AF,0);
+	SETFLAGBIT(SF,0);
+	SETFLAGBIT(OF,0);
+	SETFLAGBIT(ZF,(rem == 0) && ((quo & 1u) != 0));
+	SETFLAGBIT(CF,(rem & 3u) >= 1u && (rem & 3u) <= 2u);
+	unsigned int p = parity_lookup[rem & 0xFFu] ^ parity_lookup[quo & 0xFFu];
+	if (bits >= 16u) p ^= parity_lookup[(rem >> 8u) & 0xFFu] ^ parity_lookup[(quo >> 8u) & 0xFFu];
+	if (bits == 32u) p ^= parity_lookup[(rem >> 16u) & 0xFFu] ^ parity_lookup[(quo >> 16u) & 0xFFu] ^
+		parity_lookup[(rem >> 24u) & 0xFFu] ^ parity_lookup[(quo >> 24u) & 0xFFu];
+	SETFLAGBIT(PF,(p ^ FLAG_PF) != 0);	/* parity_lookup is FLAG_PF for even parity; as the macros' final ^FLAG_PF */
+}
+
+/* 32-bit SHLD/SHRD as the normal core computes them (instructions.h DSHLD, DSHRD), all flags
+ * into reg_flags. A count of 0 (after masking to 5 bits) changes nothing */
+uint32_t Flags_DShiftDword(uint32_t dst,uint32_t src,unsigned int count,bool left) {
+	count &= 0x1fu;
+	if (!count) return dst;
+	lf_var2b = (uint8_t)count;
+	lf_var1d = dst;
+	if (left) {
+		lf_resd = (dst << count) | (src >> (32u - count));
+		lflags.type = t_DSHLd;
+	}
+	else {
+		lf_resd = (dst >> count) | (src << (32u - count));
+		lflags.type = t_DSHRd;
+	}
+	FillFlags();
+	return lf_resd;
+}
+
 /* One-operand MUL/IMUL into AX, DX:AX or EDX:EAX with the flags of the normal core's non-Pentium
  * rules (instructions.h MULB ... IMULD): CF=OF from the high half; MUL sets ZF and PF, IMUL ZF and
  * SF, from the low half; the other flags stay as they are in reg_flags. For cores that run MUL on

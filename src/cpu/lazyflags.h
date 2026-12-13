@@ -38,6 +38,9 @@ uint8_t Flags_ShiftByte(uint8_t val,unsigned int count,bool left);
 uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left);
 /* one-operand MUL/IMUL with the normal core's non-Pentium flag rules, flags into reg_flags */
 void Flags_Mul(uint32_t val,unsigned int bits,bool sign);
+/* DIV/IDIV flags with the non-Pentium rules, 32-bit SHLD/SHRD with the normal core's flags */
+void Flags_DivNonP5(uint32_t quo,uint32_t rem,unsigned int bits);
+uint32_t Flags_DShiftDword(uint32_t dst,uint32_t src,unsigned int count,bool left);
 void DestroyConditionFlags(void);
 
 #include "regs.h"
