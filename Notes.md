@@ -306,11 +306,36 @@ same pattern as LAR/LSL).
 
 Results: P5DIFF with cputype=pentium_mmx, dynamic_x86 28 -> 9, identical to the normal core
 on all 577 tests (left: CPUID and the FPU transcendental last bits). SHF.COM (shift probe)
-output byte-identical to the laptop. cputype 486: dynamic_x86 identical to the normal core
-on all 577 tests. cputype pentium_ii: the 8-bit shifts now match the normal core; MUL/IMUL,
+output byte-identical to the laptop. cputype 486: NOT identical to the normal core (the
+original note here said so, from comparing two empty CRC files; see the next section).
+cputype pentium_ii: the 8-bit shifts now match the normal core; MUL/IMUL,
 DIV/IDIV and SHLD/SHRD still differ there (host flags on dynamic_x86, DOSBox defaults on
 normal), since those rules are P5-only. The normal core's results are unchanged.
 8086/286/386.EXE on dynamic_x86: all pass with cputype 486; with pentium_mmx only Limit 4GB
 fails (the dynamic cores skip the #GP check at offset FFFFFFFEh), the known dynamic-core
 limit gap. Only the x86-64 backend (risc_x64.h) was built and tested; risc_x86.h accepts
 the same helper-call formats.
+
+### dynamic_x86 MUL/IMUL on non-P5 cputypes (committed a82b104b7)
+
+P5DIFF check pitfall: with cputype 386 or 486 P5DIFF stops after 401 of the 577 tests (at
+the first test the cputype lacks) and P5DIFF.CRC is left empty, so comparing CRC files says
+"identical" for any two such runs. Compare P5DIFF.BIN per test instead (8192 bytes per test,
+scratch fl/bincmp.py). Rechecked that way: the earlier "486 unchanged" results for the normal
+core (fl3..fl9) and dynamic_rec hold (401 tests identical). dynamic_x86 with 486 differed
+from the normal core in 44 tests (MUL/IMUL, DIV/IDIV, RCL/RCR by CL/9/17, SHLD/SHRD), all
+from host flags; 9cc7df678 does not change 486 code paths (no pre-change run kept).
+
+Fix: one-operand MUL/IMUL on dynamic_x86 took the host CPU's ZF/SF/PF (AMD Ryzen 9 7940HS
+here: unchanged, like the Pentium). The normal core's rule for all cputypes but pentium and
+pentium_mmx: MUL sets ZF (286+) and PF, IMUL ZF and SF, from the low half (instructions.h
+MULB ... IMULD). Flags_Mul (flags.cpp, declared in lazyflags.h) copies those macros;
+dynamic_x86 calls it via dyn_helper_mulb/w/d with the flag store/reload pattern used for
+DIV. pentium and pentium_mmx keep the host MUL. Two/three-operand IMUL already matched.
+
+Results (dynamic_x86, per-vector records): MUL/IMUL match the normal core on pentium_ii (577
+tests), 486 and 386 (401 tests); pentium_mmx output bit-identical to before. Still differing
+from the normal core: pentium_ii DIV/IDIV and SHLD/SHRD; 486/386 also RCL/RCR by CL/9/17.
+8086/286/386.EXE pass every group on dynamic_x86 with cputype 386, 486 and pentium_ii.
+Not measured: the speed cost of the helper call per MUL on non-P5 cputypes. Not checked:
+host MUL flags on an Intel host (the pentium path depends on them).
