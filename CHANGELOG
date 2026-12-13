@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic core (dynamic_x86): DIV/IDIV, 8-bit SHL/SHR and 16-bit
+    SHLD/SHRD set the Pentium's undefined flags on cputype pentium and
+    pentium_mmx, as the normal core does, instead of the host CPU's (8-bit
+    shifts by CL or 8 and more also on later cputypes).
   - [AI] CPU: BSF/BSR, DAA, AAA, AAS and AAD undefined flags checked against a
     real Pentium MMX, for cputype pentium and pentium_mmx (normal, simple and
     prefetch cores; the dynamic cores hand these to the normal core). DAA/AAA/

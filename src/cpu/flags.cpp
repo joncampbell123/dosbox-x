@@ -108,6 +108,44 @@ void P5_BitScanFlags(uint32_t src,unsigned int bits,bool reverse) {
 	SETFLAGBIT(OF,of);
 }
 
+/* 8-bit SHL/SHR and 16-bit SHLD/SHRD computed as the normal core does (instructions.h SHLB,
+ * SHRB, DSHLW, DSHRW), setting all flags in reg_flags. For cores that run these on the host CPU
+ * (dynamic_x86), whose flags differ from the Pentium's at large counts. count is masked to 5
+ * bits; a count of 0 changes nothing. */
+uint8_t Flags_ShiftByte(uint8_t val,unsigned int count,bool left) {
+	count &= 0x1fu;
+	if (!count) return val;
+	lf_var1b = val;
+	lf_var2b = (uint8_t)count;
+	lf_resb = (count < 8u) ? (uint8_t)(left ? ((unsigned int)val << count) : ((unsigned int)val >> count)) : 0u;
+	if ((count == 16u || count == 24u) && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) lf_var2b = 8u;
+	lflags.type = left ? t_SHLb : t_SHRb;
+	FillFlags();
+	return lf_resb;
+}
+
+uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left) {
+	count &= 0x1fu;
+	if (!count) return dst;
+	lf_var2b = (uint8_t)count;
+	if (left) {
+		lf_var1d = ((uint32_t)dst << 16u) | src;
+		uint32_t tempd = lf_var1d << count;
+		if (count > 16u) tempd |= ((uint32_t)src << (count - 16u));
+		lf_resw = (uint16_t)(tempd >> 16u);
+		lflags.type = t_DSHLw;
+	}
+	else {
+		lf_var1d = ((uint32_t)src << 16u) | dst;
+		uint32_t tempd = lf_var1d >> count;
+		if (count > 16u) tempd |= ((uint32_t)src << (32u - count));
+		lf_resw = (uint16_t)tempd;
+		lflags.type = t_DSHRw;
+	}
+	FillFlags();
+	return lf_resw;
+}
+
 /* CF     Carry Flag -- Set on high-order bit carry or borrow; cleared
           otherwise.
 */

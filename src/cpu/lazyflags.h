@@ -33,6 +33,9 @@ void FillFlagsNoCFOF(void);
 void P5_DivFlags(uint64_t n,uint64_t d,unsigned int bits);
 /* BSF/BSR flags of a Pentium (P5); after FillFlags() */
 void P5_BitScanFlags(uint32_t src,unsigned int bits,bool reverse);
+/* 8-bit SHL/SHR and 16-bit SHLD/SHRD as the normal core computes them, flags into reg_flags */
+uint8_t Flags_ShiftByte(uint8_t val,unsigned int count,bool left);
+uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left);
 void DestroyConditionFlags(void);
 
 #include "regs.h"

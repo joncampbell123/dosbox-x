@@ -16,12 +16,28 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+/* From flags.cpp (declared in lazyflags.h, which this core does not include). They set guest
+ * flags in reg_flags: the generated code stores the live flags there before the call
+ * (dyn_flags_gen_to_host) and loads them back after it (dyn_flags_host_to_gen). */
+void P5_DivFlags(uint64_t n,uint64_t d,unsigned int bits);
+uint8_t Flags_ShiftByte(uint8_t val,unsigned int count,bool left);
+uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left);
+
+/* 8-bit SHL/SHR and 16-bit SHLD/SHRD with the normal core's flags (Pentium rules) */
+static uint32_t dyn_helper_shlb(uint32_t val,uint32_t count) { return Flags_ShiftByte((uint8_t)val,count,true); }
+static uint32_t dyn_helper_shrb(uint32_t val,uint32_t count) { return Flags_ShiftByte((uint8_t)val,count,false); }
+static uint32_t dyn_helper_dshlw(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftWord((uint16_t)dst,(uint16_t)src,count,true); }
+static uint32_t dyn_helper_dshrw(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftWord((uint16_t)dst,(uint16_t)src,count,false); }
+
+/* DIV/IDIV: on pentium and pentium_mmx also the Pentium's undefined flags (P5_DivFlags), which
+ * the decoder then loads into the host flags. */
 static bool dyn_helper_divb(uint8_t val) {
 	if (!val) return CPU_PrepareException(0,0);
 	Bitu quo=reg_ax / val;
 	uint8_t rem=(uint8_t)(reg_ax % val);
 	uint8_t quo8=(uint8_t)(quo&0xff);
 	if (quo>0xff) return CPU_PrepareException(0,0);
+	if (CPU_IsPentiumP5()) P5_DivFlags(reg_ax,val,8);
 	reg_ah=rem;
 	reg_al=quo8;
 	return false;
@@ -33,6 +49,8 @@ static bool dyn_helper_idivb(int8_t val) {
 	int8_t rem=(int8_t)((int16_t)reg_ax % val);
 	int8_t quo8s=(int8_t)(quo&0xff);
 	if (quo!=(int16_t)quo8s) return CPU_PrepareException(0,0);
+	if (CPU_IsPentiumP5())
+		P5_DivFlags((uint64_t)((int16_t)reg_ax < 0 ? -(int32_t)(int16_t)reg_ax : (int16_t)reg_ax),(uint64_t)(val < 0 ? -(int32_t)val : val),8);
 	reg_ah=rem;
 	reg_al=quo8s;
 	return false;
@@ -45,6 +63,7 @@ static bool dyn_helper_divw(uint16_t val) {
 	uint16_t rem=(uint16_t)(num % val);
 	uint16_t quo16=(uint16_t)(quo&0xffff);
 	if (quo!=(uint32_t)quo16) return CPU_PrepareException(0,0);
+	if (CPU_IsPentiumP5()) P5_DivFlags(num,val,16);
 	reg_dx=rem;
 	reg_ax=quo16;
 	return false;
@@ -58,6 +77,8 @@ static bool dyn_helper_idivw(int16_t val) {
 	int16_t rem=(int16_t)(num % val);
 	int16_t quo16s=(int16_t)quo;
 	if (quo!=(int32_t)quo16s) return CPU_PrepareException(0,0);
+	if (CPU_IsPentiumP5())
+		P5_DivFlags((uint64_t)(num < 0 ? -(int64_t)num : (int64_t)num),(uint64_t)(val < 0 ? -(int32_t)val : val),16);
 	reg_dx=rem;
 	reg_ax=quo16s;
 	return false;
@@ -70,6 +91,7 @@ static bool dyn_helper_divd(uint32_t val) {
 	uint32_t rem=(uint32_t)(num % val);
 	uint32_t quo32=(uint32_t)(quo&0xffffffff);
 	if (quo!=(uint64_t)quo32) return CPU_PrepareException(0,0);
+	if (CPU_IsPentiumP5()) P5_DivFlags(num,val,32);
 	reg_edx=rem;
 	reg_eax=quo32;
 	return false;
@@ -83,6 +105,8 @@ static bool dyn_helper_idivd(int32_t val) {
 	int32_t rem=(int32_t)(num % val);
 	int32_t quo32s=(int32_t)(quo&0xffffffff);
 	if (quo!=(int64_t)quo32s) return CPU_PrepareException(0,0);
+	if (CPU_IsPentiumP5())
+		P5_DivFlags(num < 0 ? (uint64_t)0-(uint64_t)num : (uint64_t)num,(uint64_t)(val < 0 ? -(int64_t)val : (int64_t)val),32);
 	reg_edx=rem;
 	reg_eax=quo32s;
 	return false;
