@@ -710,6 +710,29 @@ static void dyn_fill_blocks(void) {
 }
 
 
+/* Slow path of the segment limit check of a ModR/M memory operand (see core_normal/seglimit.h),
+ * called by the code dyn_seglimit_check generates when the inline fast path fails: it also handles
+ * expand-down segments, the unchecked limit FFFFFFFFh and the "segment limits" setting. segsize is
+ * the segment register index | access size << 8. */
+static bool dyn_seglimit_slow(PhysPt lin,Bitu segsize) {
+	const SegNames s = (SegNames)(segsize & 0xFFu);
+	const uint32_t size = (uint32_t)(segsize >> 8u);
+	if (!do_seg_limits) return false;
+
+	const uint32_t off = (uint32_t)(lin - SegPhys(s));
+	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
+	const uint32_t lim = (uint32_t)SegLimit(s);
+	bool bad;
+
+	if (Segs.expanddown[s])
+		bad = (off <= lim && lim != 0) || last > 0xFFFFFFFFull;
+	else
+		bad = last > (uint64_t)lim && (lim != 0xFFFFFFFFu || CPU_SegLimitWrapFaults());
+
+	if (bad) return CPU_PrepareException((s == ss) ? EXCEPTION_SS : EXCEPTION_GP,0);
+	return false;
+}
+
 #if !defined(X86_INLINED_MEMACCESS)
 static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high) {
 	gen_protectflags();
@@ -765,6 +788,53 @@ static void dyn_write_word_release(DynReg * addr,DynReg * val,bool dword) {
 #else
 #if C_TARGETCPU == X86
 
+/* Segment limit check of a ModR/M memory operand, 32-bit x86 code generator. Emitted by the
+ * memory access functions right after dyn_read_intro/dyn_write_intro, with the linear address in
+ * both EAX and ECX and the flags already protected. The fast path is inline: ECX = address -
+ * segment base + size-1, compared with the limit of a segment that is not expand-down; a carry
+ * (access past offset FFFFFFFFh) or a failed compare calls dyn_seglimit_slow, which decides.
+ * EDX may hold a guest register here and is kept. Both EAX and ECX hold the address afterwards.
+ * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB limit, so it gets
+ * no check at all. */
+static void dyn_seglimit_check_x86(DynReg * addr,const unsigned int size) {
+	if (!decode.ea_check || addr != decode.ea_reg || !do_seg_limits) return;
+	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return;
+
+	const unsigned int s = decode.ea_seg;
+
+	cache_addw(0x3d80);		// cmp byte [Segs.expanddown[s]],0
+	cache_addd((uint32_t)(uintptr_t)&Segs.expanddown[s]);
+	cache_addb(0x00);
+	uint8_t *ed=gen_create_branch(BR_NZ);
+	cache_addw(0x0d2b);		// sub ecx,[Segs.phys[s]]: the offset
+	cache_addd((uint32_t)(uintptr_t)&Segs.phys[s]);
+	cache_addw(0xc183);		// add ecx,size-1: carry when it runs past FFFFFFFFh
+	cache_addb((uint8_t)(size-1u));
+	uint8_t *wrap=gen_create_branch(BR_B);
+	cache_addw(0x0d3b);		// cmp ecx,[Segs.limit[s]]
+	cache_addd((uint32_t)(uintptr_t)&Segs.limit[s]);
+	uint8_t *ok=gen_create_branch(BR_BE);
+	gen_fill_branch(ed);
+	gen_fill_branch(wrap);
+
+	cache_addb(0x52);		// push edx
+	cache_addb(0x50);		// push eax (the address, popped into ecx)
+	cache_addb(0x68);		// push s | size << 8
+	cache_addd((uint32_t)(s | (size << 8u)));
+	cache_addb(0x50);		// push eax
+	cache_addb(0xe8);		// call dyn_seglimit_slow
+	cache_addd((uintptr_t)(&dyn_seglimit_slow) - (uintptr_t)cache_rwtox(cache.pos) - (uintptr_t)4);
+	cache_addw(0xc483);		// add esp,8
+	cache_addb(0x08);
+	cache_addb(0x59);		// pop ecx
+	cache_addb(0x5a);		// pop edx
+	dyn_check_bool_exception_al();
+	cache_addw(0xc18b);		// mov eax,ecx
+
+	gen_fill_branch(ok);
+	cache_addw(0xc88b);		// mov ecx,eax
+}
+
 static void dyn_read_intro(DynReg * addr,bool release_addr=true) {
 	gen_protectflags();
 
@@ -801,6 +871,7 @@ static bool mem_readb_checked_dcx86_pagefault(PhysPt address) {
 
 static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=false) {
 	dyn_read_intro(addr,release);
+	dyn_seglimit_check_x86(addr,1u);
 
 	cache_addw(0xe8c1);		// shr eax,0x0c
 	cache_addb(0x0c);
@@ -875,6 +946,7 @@ static bool mem_readw_checked_dcx86_pagefault(PhysPt address) {
 
 static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=false) {
 	dyn_read_intro(addr,release);
+	dyn_seglimit_check_x86(addr,dword?4u:2u);
 
 	if (!dword) {
 		x86gen.regs[X86_REG_EAX]->notusable=true;
@@ -960,6 +1032,7 @@ static void dyn_write_intro(DynReg * addr,bool release_addr=true) {
 
 static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=false) {
 	dyn_write_intro(addr,release);
+	dyn_seglimit_check_x86(addr,1u);
 
 	GenReg * genreg=FindDynReg(val);
 	cache_addw(0xe9c1);		// shr ecx,0x0c
@@ -999,6 +1072,7 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 
 static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=false) {
 	dyn_write_intro(addr,release);
+	dyn_seglimit_check_x86(addr,dword?4u:2u);
 
 	GenReg * genreg=FindDynReg(val);
 	cache_addw(0xc9c1);     // ror ecx, 12
@@ -1052,25 +1126,6 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
  * limit FFFFFFFFh and the "segment limits" setting.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB
  * limit, so it gets no check at all. */
-static bool dyn_seglimit_slow(PhysPt lin,Bitu segsize) {
-	const SegNames s = (SegNames)(segsize & 0xFFu);
-	const uint32_t size = (uint32_t)(segsize >> 8u);
-	if (!do_seg_limits) return false;
-
-	const uint32_t off = (uint32_t)(lin - SegPhys(s));
-	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
-	const uint32_t lim = (uint32_t)SegLimit(s);
-	bool bad;
-
-	if (Segs.expanddown[s])
-		bad = (off <= lim && lim != 0) || last > 0xFFFFFFFFull;
-	else
-		bad = last > (uint64_t)lim && (lim != 0xFFFFFFFFu || CPU_SegLimitWrapFaults());
-
-	if (bad) return CPU_PrepareException((s == ss) ? EXCEPTION_SS : EXCEPTION_GP,0);
-	return false;
-}
-
 static void dyn_seglimit_check(DynReg * addr,const unsigned int size) {
 	if (!decode.ea_check || addr != decode.ea_reg || !do_seg_limits) return;
 	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return;

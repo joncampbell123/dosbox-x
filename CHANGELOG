@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Dynamic core (dynamic_x86, 32-bit x86 hosts): ModR/M memory operands
+    now get the segment limit check that the x86-64 code generator has
+    (#GP/#SS past the segment limit, "segment limits" setting).
   - [AI] Dynamic core (dynamic_x86, x86-64 hosts): the segment limit check no
     longer misses a data access that runs past offset FFFFFFFFh. On pentium
     and pentium_mmx a dword at FFFFFFFEh in a 4GB segment now raises #GP, as
