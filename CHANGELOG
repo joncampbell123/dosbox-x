@@ -1,4 +1,12 @@
 Next version:
+  - [AI] FPU: NaN and unsupported operands checked against a real Pentium MMX:
+    a NaN result now propagates the operand NaN (QNaN over SNaN, else the
+    larger significand) without changing the source register; unnormals,
+    pseudo-NaNs and pseudo-infinities are invalid operands on the 387 and
+    later (FIST/FBSTP store the integer indefinite, FST stores the default
+    NaN); FST m32/m64 sets C1 on overflow to infinity and IE for an SNaN;
+    FPTAN/FSINCOS push the NaN operand; the x86 FPU path no longer copies
+    stray C0/C2/C3 bits from the host FPU.
   - [AI] Pentium CPU details checked against a real Pentium MMX:
     RDPMC is supported on pentium_mmx and later (counters 0 and 1 read
     as 0, #GP for other counters and outside ring 0 unless CR4.PCE; not

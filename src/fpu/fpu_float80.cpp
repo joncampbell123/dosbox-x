@@ -3,6 +3,7 @@
 
 #include <limits>
 
+#include "cpu.h"
 #include "fpu.h"
 #include "fpu_float80.h"
 
@@ -141,7 +142,19 @@ IEEEConversionResult convertToIEEE(const FPU_Reg_80& val, const IEEEFormat& form
                          (fraction & fraction_mask);
     };
 
+    // Unnormal, pseudo-NaN or pseudo-infinity: invalid operation on the 387 and
+    // later, the default NaN is stored (checked on a real Pentium MMX)
+    if (FPU_ArchitectureType >= FPU_ARCHTYPE_387 && IsUnsupported(val)) {
+        conversion.raw = (1ULL << sign_shift) |
+                         (static_cast<uint64_t>(format.max_exponent) << format.fraction_bits) |
+                         quiet_nan_bit;
+        conversion.exceptions = FPU_EX_INVALID;
+        return conversion;
+    }
+
     if (exponent80 == 0x7FFFU) {
+        // a signaling NaN is stored quieted, with an invalid operation exception
+        if (IsSNaN(val)) conversion.exceptions = FPU_EX_INVALID;
         const auto fraction = significand == extended_integer_bit
                                       ? 0
                                       : ((significand >> (63U - format.fraction_bits)) |
@@ -201,6 +214,8 @@ IEEEConversionResult convertToIEEE(const FPU_Reg_80& val, const IEEEFormat& form
                                : static_cast<uint16_t>(format.max_exponent - 1U),
                    to_infinity ? 0 : fraction_mask);
         conversion.exceptions |= FPU_EX_OVERFLOW | FPU_EX_PRECISION;
+        // rounding to infinity rounds the magnitude up: C1 is set
+        conversion.rounded_up = to_infinity;
         return conversion;
     };
 
@@ -284,6 +299,10 @@ IntegerConversionResult convertToInteger(const FPU_Reg_80& val,
     };
 
     if (exponent80 == 0x7FFFU)
+        return invalid();
+
+    // an unnormal is an invalid operand on the 387 and later
+    if (FPU_ArchitectureType >= FPU_ARCHTYPE_387 && IsUnsupported(val))
         return invalid();
 
     if (significand == 0)

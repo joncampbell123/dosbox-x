@@ -119,6 +119,18 @@ static void fpu_PushReal(const FPU_Reg_64& source)
     fpu_detail::RaiseLoadExceptions(denormal, signaling_nan);
 }
 
+#if C_FPU_X86
+// The FPUD_* macros take every condition bit from the host FPU. For the operations
+// below the x87 leaves C0 and C3 (and C2, except for FSIN, FCOS, FSINCOS and FPTAN)
+// unchanged (checked on a real Pentium MMX), while the host's bits are whatever its
+// last operation left. Put the guest's bits back.
+static inline void fpu_KeepUnchangedConditions(uint16_t old_sw, bool c2_defined)
+{
+    const uint16_t keep = 0x4100u | (c2_defined ? 0u : 0x0400u);    // C3, C0 (, C2)
+    fpu.sw.reg = static_cast<uint16_t>((fpu.sw.reg & ~keep) | (old_sw & keep));
+}
+#endif
+
 void FPU_LOG_WARN(Bitu tree, bool ea, Bitu group, Bitu sub)
 {
 	LOG(LOG_FPU, LOG_WARN)("ESC %lu%s:Unhandled group %lu subfunction %lu",
@@ -147,7 +159,9 @@ void FPU_F2XM1()
     if (fpu_detail::CheckInputDenormals(TOP)) return;
 
 #if C_FPU_X86
-    FPUD_TRIG(f2xm1)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_TRIG(f2xm1);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
@@ -178,7 +192,9 @@ void FPU_FADD(int op1, int op2)
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
 #if C_FPU_X86
+	{ const uint16_t old_sw = fpu.sw.reg;
 	FPUD_ARITH1(faddp);
+	fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     std::feclearexcept(FE_ALL_EXCEPT);
  #ifdef HAS_LONG_DOUBLE
@@ -346,7 +362,9 @@ void FPU_FCOS()
     if (fpu_detail::CheckInputDenormals(TOP)) return;
 
 #if C_FPU_X86
+    { const uint16_t old_sw = fpu.sw.reg;
     FPUD_TRIG(fcos);
+    fpu_KeepUnchangedConditions(old_sw, true); }
 #else
  #ifdef HAS_LONG_DOUBLE
     const auto input = fpu.regs_80[TOP].v;
@@ -400,7 +418,9 @@ void FPU_FDIV(int op1, int op2)
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
 #if C_FPU_X86
-    FPUD_ARITH3(fdivp)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_ARITH3(fdivp);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
@@ -445,7 +465,9 @@ void FPU_FDIVR(int op1, int op2)
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
 #if C_FPU_X86
-    FPUD_ARITH3(fdivrp)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_ARITH3(fdivrp);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
@@ -779,7 +801,9 @@ void FPU_FMUL(int op1, int op2)
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
 #if C_FPU_X86
-    FPUD_ARITH1(fmulp)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_ARITH1(fmulp);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
@@ -814,7 +838,9 @@ void FPU_FPATAN()
     if (fpu_detail::CheckInputDenormals(STV(1), TOP)) return;
 
 #if C_FPU_X86
-    FPUD_WITH_POP(fpatan)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_WITH_POP(fpatan);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
   #ifdef HAS_LONG_DOUBLE
     const auto y = fpu.regs_80[STV(1)].v;
@@ -855,8 +881,12 @@ void FPU_FPTAN()
     fpu.sw.C2 = 0;
 
     if (fpu_detail::CheckInputs(TOP)) {
+        // NaN operand: both results are that NaN, quieted (the default NaN for
+        // an invalid operand), as on a real Pentium MMX
         if (fpu_detail::CheckException()) return;
-        fpu_Push(FPU_Reg_80::QNaN);
+        FPU_Reg_80 source = {};
+        fpu_GetST80(source);
+        fpu_Push(source);
         return;
     }
 
@@ -872,7 +902,9 @@ void FPU_FPTAN()
 
 #if C_FPU_X86
     const auto output = (TOP - 1) & 7;
+    { const uint16_t old_sw = fpu.sw.reg;
     FPUD_PTAN();
+    fpu_KeepUnchangedConditions(old_sw, true); }
     if (!fpu.sw.C2) fpu_Push(fpu.regs_80[output]);
 #else
   #ifdef HAS_LONG_DOUBLE
@@ -993,7 +1025,9 @@ void FPU_FRNDINT()
     if (fpu_detail::CheckInputDenormals(TOP)) return;
 
 #if C_FPU_X86
-    FPUD_ARITH2(frndint)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_ARITH2(frndint);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     const auto round_to_integer = [](const auto input) {
         if (!std::isfinite(input)) return input;
@@ -1067,7 +1101,9 @@ void FPU_FSIN()
     if (fpu_detail::CheckInputDenormals(TOP)) return;
 
 #if C_FPU_X86
+    { const uint16_t old_sw = fpu.sw.reg;
     FPUD_TRIG(fsin);
+    fpu_KeepUnchangedConditions(old_sw, true); }
 #else
   #ifdef HAS_LONG_DOUBLE
     const auto input = fpu.regs_80[TOP].v;
@@ -1100,8 +1136,12 @@ void FPU_FSINCOS()
     fpu.sw.C1 = 0;
     fpu.sw.C2 = 0;
     if (fpu_detail::CheckInputs(TOP)) {
+        // NaN operand: both results are that NaN, quieted (the default NaN for
+        // an invalid operand), as on a real Pentium MMX
         if (fpu_detail::CheckException()) return;
-        fpu_Push(FPU_Reg_80::QNaN);
+        FPU_Reg_80 source = {};
+        fpu_GetST80(source);
+        fpu_Push(source);
         return;
     }
 
@@ -1117,7 +1157,9 @@ void FPU_FSINCOS()
 
 #if C_FPU_X86
     const auto output = (TOP - 1) & 7;
+    { const uint16_t old_sw = fpu.sw.reg;
     FPUD_SINCOS();
+    fpu_KeepUnchangedConditions(old_sw, true); }
     if (!fpu.sw.C2) fpu_Push(fpu.regs_80[output]);
 #else
   #ifdef HAS_LONG_DOUBLE
@@ -1172,7 +1214,9 @@ void FPU_FSCALE()
     if (fpu_detail::CheckInputDenormals(TOP, STV(1))) return;
 
 #if C_FPU_X86
-    FPUD_REMAINDER(fscale)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_REMAINDER(fscale);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     const auto clamp_exponent = [](const auto input) {
         const auto exponent = std::trunc(input);
@@ -1217,7 +1261,9 @@ void FPU_FSQRT()
     if (fpu_detail::CheckInputDenormals(TOP)) return;
 
 #if C_FPU_X86
-    FPUD_ARITH2(fsqrt)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_ARITH2(fsqrt);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
   #ifdef HAS_LONG_DOUBLE
     std::feclearexcept(FE_ALL_EXCEPT);
@@ -1456,7 +1502,9 @@ void FPU_FSUB(int op1, int op2)
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
 #if C_FPU_X86
-    FPUD_ARITH1(fsubp)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_ARITH1(fsubp);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
@@ -1491,7 +1539,9 @@ void FPU_FSUBR(int op1, int op2)
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
 #if C_FPU_X86
-    FPUD_ARITH1(fsubrp)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_ARITH1(fsubrp);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
     std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
@@ -1610,7 +1660,9 @@ void FPU_FXTRACT()
 #if C_FPU_X86
     if (fpu_detail::CheckInputDenormals(TOP)) return;
     const auto output = (TOP - 1) & 7;
-    FPUD_XTRACT
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_XTRACT;
+    fpu_KeepUnchangedConditions(old_sw, false); }
     fpu_Push(fpu.regs_80[output]);
 #else
     FPU_Reg_80 source = {};
@@ -1707,7 +1759,9 @@ void FPU_FYL2X()
     if (fpu_detail::CheckInputDenormals(y, x)) return;
 
 #if C_FPU_X86
-    FPUD_FYL2X(fyl2x)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_FYL2X(fyl2x);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
   #ifdef HAS_LONG_DOUBLE
     const auto input = fpu.regs_80[x].v;
@@ -1758,7 +1812,9 @@ void FPU_FYL2XP1()
     if (fpu_detail::CheckInputDenormals(x)) return;
 
 #if C_FPU_X86
-    FPUD_WITH_POP(fyl2xp1)
+    { const uint16_t old_sw = fpu.sw.reg;
+    FPUD_WITH_POP(fyl2xp1);
+    fpu_KeepUnchangedConditions(old_sw, false); }
 #else
   #ifdef HAS_LONG_DOUBLE
     const auto input = fpu.regs_80[x].v;

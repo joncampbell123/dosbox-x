@@ -367,6 +367,14 @@ static inline bool IsSNaN(const FPU_Reg_80& reg)
            (reg.f.mantissa & payload_mask) != 0;
 }
 
+// Unnormal, pseudo-NaN and pseudo-infinity: a non-zero exponent with the integer bit clear.
+// The 387 and later treat these encodings as invalid operands.
+static inline bool IsUnsupported(const FPU_Reg_80& reg)
+{
+    constexpr uint64_t integer_bit = 0x8000'0000'0000'0000ULL;
+    return reg.f.exponent != 0 && (reg.f.mantissa & integer_bit) == 0;
+}
+
 static inline bool IsSpecial(const FPU_Reg_32& reg)
 {
     return !IsNormal(reg) && !IsZero(reg);

@@ -69,6 +69,17 @@ void QuietInputNaN(int op)
 #endif
 }
 
+bool InputIsUnsupported(int op)
+{
+    // The 8087 and 287 accept unnormals as operands; the 387 and later reject them.
+    if (FPU_ArchitectureType < FPU_ARCHTYPE_387) return false;
+#if C_FPU_X86 || defined(HAS_LONG_DOUBLE)
+    return IsUnsupported(fpu.regs_80[op]);
+#else
+    return fpu.use80[op] && IsUnsupported(fpu.regs_80[op]);
+#endif
+}
+
 void SetComparisonFlags(bool unordered, bool equal, bool less)
 {
     fpu.sw.C1 = 0;
@@ -297,6 +308,16 @@ void PartialRemainder(long double& dividend, long double divisor, RemainderMode 
 bool CheckInputs(int op)
 {
     if (!StackValid(op)) return true;
+
+    // Unnormal, pseudo-NaN or pseudo-infinity: invalid operation, the result is
+    // the default NaN (checked on a real Pentium MMX).
+    if (InputIsUnsupported(op)) {
+        fpu.sw.IE = 1;
+        if (CheckException()) return true;
+        SetQNaN(op);
+        return true;
+    }
+
     const auto is_nan = InputIsNaN(op);
     const auto is_signaling_nan = InputIsSignalingNaN(op);
 
@@ -308,28 +329,66 @@ bool CheckInputs(int op)
     return is_nan;
 }
 
+// The NaN an x87 returns for two operands, at least one of them a NaN: a NaN
+// operand, quieted. Of two NaNs a QNaN wins over an SNaN, otherwise the larger
+// significand wins and on a tie the positive one.
+static FPU_Reg_80 PropagatedNaN(int op1, int op2)
+{
+    auto a = fpu.regs_80[op1];
+    auto b = fpu.regs_80[op2];
+    const auto a_nan = InputIsNaN(op1);
+    const auto b_nan = InputIsNaN(op2);
+    const auto a_snan = InputIsSignalingNaN(op1);
+    const auto b_snan = InputIsSignalingNaN(op2);
+#ifndef HAS_LONG_DOUBLE
+    const auto from64 = [](FPU_Reg_80& value, int op) {
+        FPU_Reg_64 source = {};
+        source.raw = fpu.regs[op].raw;
+        float80::convertFrom(value, source);
+    };
+    if (!fpu.use80[op1]) from64(a, op1);
+    if (!fpu.use80[op2]) from64(b, op2);
+#endif
+    float80::setQuietBit(a);
+    float80::setQuietBit(b);
+
+    if (!b_nan) return a;
+    if (!a_nan) return b;
+    if (a_snan != b_snan) return a_snan ? b : a;
+    if (a.f.mantissa != b.f.mantissa) return a.f.mantissa > b.f.mantissa ? a : b;
+    return a.f.sign ? b : a;
+}
+
 bool CheckInputs(int op1, int op2, bool propagate_nan)
 {
     const auto op2_valid = StackValid(op2);
     const auto op1_valid = StackValid(op1);
     if (!op1_valid || !op2_valid) return true;
+
+    if (InputIsUnsupported(op1) || InputIsUnsupported(op2)) {
+        fpu.sw.IE = 1;
+        if (CheckException()) return true;
+        if (propagate_nan) SetQNaN(op1);
+        return true;
+    }
+
     const auto op1_is_nan = InputIsNaN(op1);
     const auto op2_is_nan = InputIsNaN(op2);
-    const auto op1_is_signaling_nan = InputIsSignalingNaN(op1);
-    const auto op2_is_signaling_nan = InputIsSignalingNaN(op2);
+    if (!op1_is_nan && !op2_is_nan) return false;
 
-    if (op1_is_signaling_nan || op2_is_signaling_nan) {
+    if (InputIsSignalingNaN(op1) || InputIsSignalingNaN(op2)) {
         fpu.sw.IE = 1;
         if (CheckException()) return true;
     }
-    if (op1_is_signaling_nan && propagate_nan)
-        QuietInputNaN(op1);
-    if (op2_is_signaling_nan && propagate_nan)
-        QuietInputNaN(op2);
-    if (op2_is_nan && propagate_nan) {
-        SetQNaN(op1);
+    // The result goes to op1 only: the other operand (ST(i) or the memory
+    // operand) keeps its value, a signaling NaN in it included.
+    if (propagate_nan) {
+        fpu.regs_80[op1] = PropagatedNaN(op1, op2);
+#ifndef HAS_LONG_DOUBLE
+        fpu.use80[op1] = true;
+#endif
     }
-    return op1_is_nan || op2_is_nan;
+    return true;
 }
 
 void RaiseLoadExceptions(bool denormal, bool signaling_nan)
