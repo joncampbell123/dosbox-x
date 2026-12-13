@@ -456,3 +456,48 @@ pass with 386 and pentium_mmx; 286P.EXE fails only the groups already in TODO.md
 B bit, type checks, accessed bits, dynamic core stack checks), the same with 386 and
 pentium_mmx; P5DIFF output unchanged for pentium_mmx, 486 and pentium_ii.
 Still open: the 32-bit x86 code generator has no segment limit check at all (TODO.md).
+
+### dynamic_x86 segment limit check in the 32-bit x86 code generator (committed a87a74687)
+
+Until now only the x86-64 code generator checked ModR/M memory operands against the
+segment limit. The 32-bit target always uses the inlined memory functions
+(X86_INLINED_MEMACCESS is defined unconditionally in decoder.h); the non-inlined block is
+dead code there and was left alone.
+
+Code: dyn_seglimit_check_x86 is emitted by dyn_read_byte/word and dyn_write_byte/word
+right after dyn_read_intro/dyn_write_intro, where the linear address is in both EAX and ECX
+(and EAX/ECX hold no guest register; EDX may, in the write path):
+- inline: cmp byte [Segs.expanddown[s]],0 / jnz slow; sub ecx,[Segs.phys[s]];
+  add ecx,size-1 / jc slow; cmp ecx,[Segs.limit[s]] / jbe ok
+- slow: push edx; push eax; push s|size<<8; push eax; call dyn_seglimit_slow; add esp,8;
+  pop ecx; pop edx; dyn_check_bool_exception_al; mov eax,ecx
+- ok: mov ecx,eax
+dyn_seglimit_slow (now shared by both code generators) is a plain static function whose
+address is taken, so GCC keeps cdecl: the MinGW disassembly reads both arguments from the
+stack. Same byte rule as x86-64: no check for a byte access with a 16-bit address in real or
+V86 mode.
+
+Testing (no 32-bit Linux toolchain here: gcc -m32 lacks the i386 libc/libgcc dev files):
+a MinGW i686 cross build of DOSBox-X run under Wine (dedicated prefix, null graphics driver,
+SDL_VIDEODRIVER=dummy, [sdl] output=surface, [mixer] nosound=true). Cross-build steps, all
+outside the repo: in-tree SDL 1.x configured with --host=i686-w64-mingw32; zlib via
+win32/Makefile.gcc PREFIX=i686-w64-mingw32-; in-tree libpng with --host; DOSBox-X
+configure with --host=i686-w64-mingw32 and PKG_CONFIG_LIBDIR pointing away from the host
+(otherwise `pkg-config gl` adds -lGL); symlinks for mixed-case Windows headers (Commdlg.h,
+Shellapi.h, ShlObj.h, Shlobj.h, Shlwapi.h, TCHAR.h, Unknwn.h, Windows.h, Winsock2.h,
+D3dx9shader.h); a stub iconv.h declaring the winiconv.c API (iconvpp.hpp includes
+<iconv.h> on MinGW). These are real problems for a Linux-hosted MinGW build of the repo.
+
+Results, dynamic_x86, before (HEAD decoder.h) and after, cputype 386/486/pentium_mmx/
+pentium_ii (same on all four):
+- 386.EXE: before 4 failing groups: PM limits (G=1 limit 0, expand-down B=1, 64KB limit),
+  Limit 4GB (FFFFEFFFh and FFFFh limits on all; the FFFFFFFFh wrap cases on pentium_mmx),
+  V86 basic (word at FFFFh gave INT 45h instead of #GP), Unreal (fs:[esi] beyond 64KB).
+  After: all 45 groups pass.
+- 286P.EXE: PM limits failures drop from 8 (limit 00FF/FFFF accesses, es: override,
+  expand-down [0FFF], null DS) to 1 (expand-down mov ax,[FFFF], the B-bit TODO item); the
+  remaining failure lines are identical to the x86-64 build.
+- 8086.EXE, 286.EXE: pass before and after.
+- P5DIFF: before = after, and identical to the x86-64 build (486, pentium_mmx, pentium_ii).
+The x86-64 build was rechecked after dyn_seglimit_slow moved: 286P/386 unchanged.
+Not measured: the speed cost of the inline check on the 32-bit build.
