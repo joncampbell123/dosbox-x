@@ -382,3 +382,29 @@ code to one buffer therefore tests the normal core; MMX.EXE places each test's c
 place in a 128KB area, and only then did dynamic_x86 show its own bugs (and the SIGILL).
 Unverified: prefix behaviour on a real Pentium II/III (DOSBox-X now ignores the prefixes on
 all cputypes without SSE2).
+
+### dynamic_x86 DIV/IDIV and SHLD/SHRD on non-P5 cputypes (committed 690d0bb32)
+
+On pentium_ii, dynamic_x86 still took these flags from the host CPU (per-vector P5DIFF
+records, compared with the normal core): DIV/IDIV differed in all six flags, SHLD/SHRD in
+AF at every count and in OF/CF from count 15 up (16 and 32-bit).
+
+Fix:
+- Flags_DivNonP5 (flags.cpp) copies the normal core's non-P5 rule from instructions.h
+  DIVB ... IDIVD: AF=SF=OF=0, ZF = remainder 0 and quotient odd, CF = remainder bits 1:0
+  are 01 or 10, PF from the bytes of both. It takes the low bits only, so signed results
+  work as two's complement. parity_lookup is FLAG_PF for even parity and the macros XOR one
+  more FLAG_PF at the end; the function does the same (a first version without it had PF
+  inverted).
+- The div helpers call it on non-P5 cputypes. The decoder now stores the flags before every
+  DIV/IDIV helper call and reloads them after the exception check, on all cputypes.
+- Flags_DShiftDword (flags.cpp) is the 32-bit twin of Flags_DShiftWord. On non-P5 cputypes
+  every SHLD/SHRD (16 and 32-bit, any count) goes through the helpers; pentium and
+  pentium_mmx keep the earlier split (helper only for 16-bit counts of CL or 16 and more).
+
+Results: P5DIFF, dynamic_x86 vs normal core: pentium_ii identical on all 577 tests;
+pentium_mmx output identical to before the change; 486 and 386 (401 tests) differ only in
+RCL/RCR by CL, 9 and 17 (pentium and later already match). The normal core's 486 results
+are unchanged. 8086/286/386.EXE on dynamic_x86 pass every group with cputype 386, 486 and
+pentium_ii; with pentium_mmx only Limit 4GB fails (known dynamic-core limit gap). Not
+measured: the speed cost of the helper call for every DIV and SHLD/SHRD on non-P5 cputypes.
