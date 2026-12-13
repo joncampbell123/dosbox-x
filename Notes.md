@@ -66,6 +66,7 @@ Undefined flags only (results and defined flags match):
 - Both cores: DIV/IDIV, BSF/BSR, BT/BTS/BTR/BTC (OF), DAA/AAA/AAS/AAD.
 - Normal core only (dynamic matches the Pentium): MUL/IMUL (Pentium leaves SF/ZF/PF
   unchanged), RCL/RCR OF for counts above 1, SHLD/SHRD AF/OF.
+  (MUL/IMUL and SHLD/SHRD fixed later, see "MUL/IMUL and SHLD/SHRD flags" below.)
 - Dynamic core only: some CF/OF in 16-bit SHLD/SHRD with counts of 16 or more.
 - The dynamic core never differs from the Pentium where the normal core matches it.
 
@@ -147,3 +148,25 @@ P5DIFF on cputype=pentium_mmx, tests differing from the Pentium: normal 99 -> 73
 FPU tests still differing are FSIN, FCOS, FSINCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1:
 last mantissa bit and C1 only, the same as on the dynamic core. The other differences are
 undefined integer flags (SHLD/SHRD, BT*, BSF/BSR, MUL/IMUL/DIV/IDIV, BCD) and CPUID.
+
+### MUL/IMUL and SHLD/SHRD flags (committed a752c3da4)
+
+Rules fitted to the laptop's per-vector records (256 vectors per test, every vector fits):
+- One-operand MUL and IMUL, 8/16/32-bit: SF, ZF, AF and PF unchanged; CF = OF as
+  documented. The normal core used to set ZF/PF (MUL) and ZF/SF (IMUL) from the result.
+  The two- and three-operand IMUL forms already matched.
+- SHLD/SHRD, 16/32-bit, any count other than 0 (including 16-bit counts of 16 and more):
+  AF = 1. SHLD: OF = MSB(result) XOR CF. SHRD: OF = MSB(result) XOR the next bit down.
+  For a count of 1 this is the documented OF. A count of 0 changes no flags.
+
+Applied only for cputype pentium and pentium_mmx (CPU_IsPentiumP5 in cpu.h), since only
+the Pentium MMX was checked; 386, 486 and P6 types keep the old flags. Code: MUL/IMUL
+macros in instructions.h; get_AF, get_OF, FillFlags and FillFlagsNoCFOF in flags.cpp
+(shared by the normal, simple, prefetch and full cores; only normal and simple were run).
+
+P5DIFF on cputype=pentium_mmx, tests differing from the Pentium: normal 73 -> 43, simple
+73 -> 43, dynamic_rec 85 -> 61; no test newly differs. dynamic_rec still differs on
+MUL/IMUL and some shifts (its own code paths). What remains on normal/simple: DIV/IDIV,
+BSF/BSR, BT/BTS/BTR/BTC, DAA/AAA/AAS/AAD (undefined flags), CPUID, and the last-bit FPU
+transcendental differences. 8086/286/386.EXE pass every group on the normal core with
+cputype 386, 486 and pentium_mmx.
