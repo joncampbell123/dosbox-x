@@ -30,8 +30,6 @@ design, to stay fast.
   #SS.
 - The 286 core's string instructions still use the FFFFh "no check" limit
   value.
-- The dynamic core's limit check exists only in the x86-64 code generator;
-  the 32-bit x86 code generator has none.
 
 ## Instructions
 
