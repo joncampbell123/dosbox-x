@@ -408,3 +408,27 @@ RCL/RCR by CL, 9 and 17 (pentium and later already match). The normal core's 486
 are unchanged. 8086/286/386.EXE on dynamic_x86 pass every group with cputype 386, 486 and
 pentium_ii; with pentium_mmx only Limit 4GB fails (known dynamic-core limit gap). Not
 measured: the speed cost of the helper call for every DIV and SHLD/SHRD on non-P5 cputypes.
+
+### dynamic_x86 RCL/RCR on 386 and 486 (committed a7555a1c5)
+
+After 690d0bb32 the only P5DIFF differences left between dynamic_x86 and the normal core on
+cputype 386 and 486 were in OF, for rcl/rcr al,cl / al,9 and ax,cl / ax,17 (4 to 123 of 256
+vectors each; registers always equal). The cause: before the Pentium the normal core treats
+an 8/16-bit RCL/RCR whose count (masked to 5 bits) is 0 modulo 9/17 as a no-op (RCLB ...
+RCRW in instructions.h), while the host CPU sets OF as for a rotate by 1, which is the
+normal core's rule for pentium and later.
+
+Fix, only for cputypes before the Pentium:
+- Immediate counts 9, 18, 27 (byte) and 17 (word) generate no code, as a count of 0.
+- CL counts, and word counts whose immediate byte is read at run time (decode_fetchb_imm),
+  go through dyn_helper_rcl*/rcr*, which call the new Flags_RotateCarry (flags.cpp), a copy of
+  the normal core's macros including the Pentium OF rule for later use.
+- 32-bit forms, rotates by 1 and pentium and later keep the host instruction.
+
+Results: P5DIFF, dynamic_x86 vs normal core: 486 and 386 identical on all 401 tests;
+pentium_mmx and pentium_ii output identical to before the change. 8086/286/386.EXE on
+dynamic_x86 (these also cover memory operands): every group passes with cputype 386, 486 and
+pentium_ii, including the six RCL/RCR groups; with pentium_mmx only Limit 4GB fails (known).
+Not measured: the speed cost of the helper call for byte/word RCL/RCR by CL on 386/486.
+With this, dynamic_x86 matches the normal core on every P5DIFF test for 386, 486,
+pentium_mmx and pentium_ii.
