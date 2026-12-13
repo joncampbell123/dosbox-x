@@ -217,5 +217,26 @@ P5DIFF on cputype=pentium_mmx: normal and simple 43 -> 20, no test newly differs
 cputype 486 all 577 results are unchanged. 8086/286/386.EXE pass every group on the normal
 core with cputype 386, 486 and pentium_mmx. Remaining on normal/simple: BSF/BSR,
 DAA/AAA/AAS/AAD, CPUID, and the last-bit FPU transcendental differences. dynamic_rec and
-core_full have their own DIV and BT code (not changed), so dynamic_rec again differs from
-the normal core there on pentium types.
+core_full have their own DIV code (not changed in this commit), so dynamic_rec again differed
+from the normal core on DIV/IDIV on pentium types (fixed later, see "dynamic_rec DIV/IDIV"
+below).
+
+### dynamic_rec DIV/IDIV (committed 77a63d94a)
+
+The dynrec helpers (dynrec_div_byte ... dynrec_idiv_dword in core_dynrec/operators.h) never
+touched the flags, so DIV/IDIV left the previous instruction's flags. On cputype pentium and
+pentium_mmx they now call FillFlags() and P5_DivFlags before writing the results (the
+dividend is still in AX/DX:AX/EDX:EAX there). Other cputypes still leave the flags alone;
+the normal core's older ZF/CF/PF rule for them was not copied.
+
+P5_DivFlags moved from instructions.h to flags.cpp (declared in lazyflags.h) so both cores
+share it; the normal core's P5DIFF results are unchanged by the move.
+
+BT/BTS/BTR/BTC need no dynrec change: the dynrec decoder does not handle 0F A3/AB/B3/BB/BA
+and hands them to the normal core.
+
+P5DIFF on cputype=pentium_mmx: dynamic_rec 43 -> 20, identical to the normal core on all
+577 tests. With cputype 486 dynamic_rec results are unchanged. 8086.EXE and 286.EXE pass
+every group on dynamic_rec (486, pentium_mmx); 386.EXE fails only the segment limit groups
+(Limit 4GB, PM limits, Unreal, V86 basic), as before. core_full still has its own DIV and BT
+code, not changed.
