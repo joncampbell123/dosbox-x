@@ -288,3 +288,29 @@ dynamic_rec. 8086/286/386.EXE pass on the normal core with cputype 386, 486, pen
 Older failures seen while checking (same on the commit before this one, so not caused by
 it): cputype 8086, 8086.EXE: Seg wrap and SHR (13 FAIL lines); cputype 286, 286.EXE: SMSW
 (2 FAIL lines).
+
+### dynamic_x86 DIV/IDIV and shift flags (committed 9cc7df678)
+
+dynamic_x86 keeps the guest flags in the host EFLAGS (a stack slot while a helper is
+called), so DIV/IDIV and shifts gave the host CPU's undefined flags. The affected cases now
+go through C helpers that write reg_flags like the normal core; around the call the decoder
+does gen_protectflags + dyn_flags_gen_to_host before and dyn_flags_host_to_gen after (the
+same pattern as LAR/LSL).
+- DIV/IDIV (pentium, pentium_mmx): dyn_helper_div*/idiv* (core_dyn_x86/helpers.h) call
+  P5_DivFlags after the overflow check; the flags are reloaded after the exception check,
+  so a faulting divide leaves them alone.
+- 8-bit SHL/SHR/SAL by CL or by an immediate >= 8 (pentium and later, as the normal core's
+  16/24 rule): Flags_ShiftByte (flags.cpp). Smaller immediates and rotates stay host code.
+- 16-bit SHLD/SHRD by CL or by an immediate >= 16 (pentium, pentium_mmx): Flags_DShiftWord
+  (flags.cpp). Smaller counts and the 32-bit forms stay host code; they already matched.
+
+Results: P5DIFF with cputype=pentium_mmx, dynamic_x86 28 -> 9, identical to the normal core
+on all 577 tests (left: CPUID and the FPU transcendental last bits). SHF.COM (shift probe)
+output byte-identical to the laptop. cputype 486: dynamic_x86 identical to the normal core
+on all 577 tests. cputype pentium_ii: the 8-bit shifts now match the normal core; MUL/IMUL,
+DIV/IDIV and SHLD/SHRD still differ there (host flags on dynamic_x86, DOSBox defaults on
+normal), since those rules are P5-only. The normal core's results are unchanged.
+8086/286/386.EXE on dynamic_x86: all pass with cputype 486; with pentium_mmx only Limit 4GB
+fails (the dynamic cores skip the #GP check at offset FFFFFFFEh), the known dynamic-core
+limit gap. Only the x86-64 backend (risc_x64.h) was built and tested; risc_x86.h accepts
+the same helper-call formats.
