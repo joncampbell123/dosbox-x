@@ -104,5 +104,16 @@ CMPXCHG flags; both are older issues.
 
 doslib-ai testing/cpu/ins 286.c: the Wrap #GP test probes for flat real mode on a 386+ and
 reloads DS/ES with 64KB limits through protected mode first (checked on the laptop after
-FLAT.COM, which sets 4GB limits). The tests still expect 386 behaviour for SHL/SHR by 16
-and the 4GB-limit wrap, so a Pentium reports those as failures.
+FLAT.COM, which sets 4GB limits).
+
+8086.c, 286.c and 386.c read the CPUID family (8086.c/286.c through a small thunk that
+toggles EFLAGS.ID). Family 5 and later expect the Pentium flags for 8-bit SHL/SHR by
+16/24; family 5 expects #GP for the dword at FFFFFFFEh in a 4GB segment (386.c Limit 4GB).
+This matches what DOSBox-X does per cputype. Results: all groups pass on the real Pentium
+MMX, and in DOSBox-X (normal core) on cputype 386, 486, pentium and pentium_mmx. The
+dynamic core fails Limit 4GB on pentium types (no limit checks there).
+
+One 386.EXE run on the laptop failed Addr32 mem (mov ax,[ebp=10000h] did not raise #SS):
+SS had a limit above FFFFh at that moment. A rerun passed, and LIMS.COM (word read at
+FFFFh through DS, ES, FS, GS, SS) showed 64KB limits before and after; the cause of that
+one-off flat SS was not found (no SMARTDRV on the laptop; uploads do not change limits).
