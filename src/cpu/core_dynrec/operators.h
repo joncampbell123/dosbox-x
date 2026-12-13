@@ -799,7 +799,14 @@ static uint8_t DRC_CALL_CONV dynrec_rcl_byte(uint8_t op1,uint8_t op2) {
 		SETFLAGBIT(CF,((lf_var1b >> (8-lf_var2b)) & 1));
 		SETFLAGBIT(OF,(reg_flags & 1) ^ (lf_resb >> 7));
 		return lf_resb;
-	} else return op1;
+	}
+	/* count a multiple of 9: operand and CF unchanged, a Pentium still sets OF as for a
+	 * rotate by 1 (as in instructions.h RCLB) */
+	if (op2 && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	/* a count of 0 changes no flags */
+		FillFlags();
+		SETFLAGBIT(OF,(reg_flags & 1u) ^ ((unsigned int)op1 >> 7u));
+	}
+	return op1;
 }
 
 static uint8_t DRC_CALL_CONV dynrec_rcr_byte(uint8_t op1,uint8_t op2) DRC_FC;
@@ -812,7 +819,14 @@ static uint8_t DRC_CALL_CONV dynrec_rcr_byte(uint8_t op1,uint8_t op2) {
 		SETFLAGBIT(CF,(lf_var1b >> (lf_var2b - 1)) & 1);
 		SETFLAGBIT(OF,(lf_resb ^ (lf_resb<<1)) & 0x80);
 		return lf_resb;
-	} else return op1;
+	}
+	/* count a multiple of 9: a Pentium sets OF as for a rotate by 1 (instructions.h RCRB) */
+	if (op2 && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	/* a count of 0 changes no flags */
+		const unsigned int v=op1;
+		FillFlags();
+		SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x80u);
+	}
+	return op1;
 }
 
 static uint8_t DRC_CALL_CONV dynrec_shl_byte(uint8_t op1,uint8_t op2) DRC_FC;
@@ -821,6 +835,8 @@ static uint8_t DRC_CALL_CONV dynrec_shl_byte(uint8_t op1,uint8_t op2) {
 	lf_var1b=op1;
 	lf_var2b=op2;
 	lf_resb=lf_var1b << lf_var2b;
+	/* 8-bit shift by 16 or 24: a Pentium sets the flags as for a count of 8 (instructions.h) */
+	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) lf_var2b=8u;
 	lflags.type=t_SHLb;
 	return lf_resb;
 }
@@ -837,6 +853,8 @@ static uint8_t DRC_CALL_CONV dynrec_shr_byte(uint8_t op1,uint8_t op2) {
 	lf_var1b=op1;
 	lf_var2b=op2;
 	lf_resb=lf_var1b >> lf_var2b;
+	/* 8-bit shift by 16 or 24: a Pentium sets the flags as for a count of 8 (instructions.h) */
+	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) lf_var2b=8u;
 	lflags.type=t_SHRb;
 	return lf_resb;
 }
@@ -930,7 +948,14 @@ static uint16_t DRC_CALL_CONV dynrec_rcl_word(uint16_t op1,uint8_t op2) {
 		SETFLAGBIT(CF,((lf_var1w >> (16-lf_var2b)) & 1));
 		SETFLAGBIT(OF,(reg_flags & 1) ^ (lf_resw >> 15));
 		return lf_resw;
-	} else return op1;
+	}
+	/* count a multiple of 17: operand and CF unchanged, a Pentium still sets OF as for a
+	 * rotate by 1 (as in instructions.h RCLW) */
+	if (op2 && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	/* a count of 0 changes no flags */
+		FillFlags();
+		SETFLAGBIT(OF,(reg_flags & 1u) ^ ((unsigned int)op1 >> 15u));
+	}
+	return op1;
 }
 
 static uint16_t DRC_CALL_CONV dynrec_rcr_word(uint16_t op1,uint8_t op2) DRC_FC;
@@ -943,7 +968,14 @@ static uint16_t DRC_CALL_CONV dynrec_rcr_word(uint16_t op1,uint8_t op2) {
 		SETFLAGBIT(CF,(lf_var1w >> (lf_var2b - 1)) & 1);
 		SETFLAGBIT(OF,(lf_resw ^ (lf_resw<<1)) & 0x8000);
 		return lf_resw;
-	} else return op1;
+	}
+	/* count a multiple of 17: a Pentium sets OF as for a rotate by 1 (instructions.h RCRW) */
+	if (op2 && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	/* a count of 0 changes no flags */
+		const unsigned int v=op1;
+		FillFlags();
+		SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x8000u);
+	}
+	return op1;
 }
 
 static uint16_t DRC_CALL_CONV dynrec_shl_word(uint16_t op1,uint8_t op2) DRC_FC;
@@ -1392,7 +1424,8 @@ static void DRC_CALL_CONV dynrec_mul_byte(uint8_t op) DRC_FC;
 static void DRC_CALL_CONV dynrec_mul_byte(uint8_t op) {
 	FillFlagsNoCFOF();
 	reg_ax=reg_al*op;
-	SETFLAGBIT(ZF,reg_al == 0);
+	if (!CPU_IsPentiumP5())	/* the Pentium leaves SF/ZF/AF/PF unchanged */
+		SETFLAGBIT(ZF,reg_al == 0);
 	if (reg_ax & 0xff00) {
 		SETFLAGBIT(CF,true);
 		SETFLAGBIT(OF,true);
@@ -1421,7 +1454,8 @@ static void DRC_CALL_CONV dynrec_mul_word(uint16_t op) {
 	Bitu tempu=(Bitu)reg_ax*(Bitu)op;
 	reg_ax=(uint16_t)(tempu);
 	reg_dx=(uint16_t)(tempu >> 16);
-	SETFLAGBIT(ZF,reg_ax == 0);
+	if (!CPU_IsPentiumP5())	/* the Pentium leaves SF/ZF/AF/PF unchanged */
+		SETFLAGBIT(ZF,reg_ax == 0);
 	if (reg_dx) {
 		SETFLAGBIT(CF,true);
 		SETFLAGBIT(OF,true);
@@ -1452,7 +1486,8 @@ static void DRC_CALL_CONV dynrec_mul_dword(uint32_t op) {
 	uint64_t tempu=(uint64_t)reg_eax*(uint64_t)op;
 	reg_eax=(uint32_t)(tempu);
 	reg_edx=(uint32_t)(tempu >> 32);
-	SETFLAGBIT(ZF,reg_eax == 0);
+	if (!CPU_IsPentiumP5())	/* the Pentium leaves SF/ZF/AF/PF unchanged */
+		SETFLAGBIT(ZF,reg_eax == 0);
 	if (reg_edx) {
 		SETFLAGBIT(CF,true);
 		SETFLAGBIT(OF,true);
@@ -1570,7 +1605,7 @@ static uint16_t DRC_CALL_CONV dynrec_dimul_word(uint16_t op1,uint16_t op2) DRC_F
 static uint16_t DRC_CALL_CONV dynrec_dimul_word(uint16_t op1,uint16_t op2) {
 	FillFlagsNoCFOF();
 	Bits res=Bits((int16_t)op1) * Bits((int16_t)op2);
-	if ((res>-32768)  && (res<32767)) {
+	if ((res>=-32768) && (res<=32767)) {
 		SETFLAGBIT(CF,false);
 		SETFLAGBIT(OF,false);
 	} else {
@@ -1584,7 +1619,7 @@ static uint32_t DRC_CALL_CONV dynrec_dimul_dword(uint32_t op1,uint32_t op2) DRC_
 static uint32_t DRC_CALL_CONV dynrec_dimul_dword(uint32_t op1,uint32_t op2) {
 	FillFlagsNoCFOF();
 	int64_t res=((int64_t)((int32_t)op1))*((int64_t)((int32_t)op2));
-	if ((res>-((int64_t)(2147483647)+1)) && (res<(int64_t)2147483647)) {
+	if ((res>=-((int64_t)(2147483647)+1)) && (res<=(int64_t)2147483647)) {
 		SETFLAGBIT(CF,false);
 		SETFLAGBIT(OF,false);
 	} else {

@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic core (dynrec): the Pentium flag behaviour of the normal core:
+    8-bit SHL/SHR by 16/24 flags, RCL/RCR OF for a count that is a multiple of
+    9/17, MUL leaving ZF unchanged on pentium/pentium_mmx. Two-operand IMUL no
+    longer reports overflow for a result of exactly 7FFFh/-8000h (16-bit) or
+    7FFFFFFFh/-80000000h (32-bit).
   - [AI] CPU: undefined flags checked against a real Pentium MMX, for cputype
     pentium and pentium_mmx (normal, simple, prefetch and full cores): one-operand
     MUL/IMUL leave SF/ZF/AF/PF unchanged; SHLD/SHRD set AF, and for any count
