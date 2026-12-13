@@ -77,7 +77,7 @@ Environment, not CPU:
   failures on the first run after boot for this reason.
 - Under EMM386 (V86 mode) 286.EXE also reports OUTSW and FLAGS 15:12 (IOPL=3) differences.
 
-### Changes made (dosbox-x-ai, not committed yet)
+### Changes made (dosbox-x-ai, committed c470e6aed)
 
 - RDPMC for pentium_mmx and later (0F decoder shared by the normal, simple and prefetch
   cores; the dynamic cores hand 0F 33 to the normal core). Not in the full core.
@@ -91,7 +91,8 @@ Environment, not CPU:
   (CPU_SegLimitWrapFaults in cpu.h; seglimit.h ModR/M check, table_ea.h direct address,
   string.h). Stack accesses keep the 386 rule (not tested on the Pentium). The dynamic
   cores do no segment limit checks.
-- Not changed: CPUID VME/DE/MCE (see above), the normal core FPU NaN/unnormal handling.
+- Not changed: CPUID VME/DE/MCE (see above). The normal core FPU items were fixed later
+  (see "FPU NaN and unnormal fix" below).
 
 Result with cputype=pentium_mmx: SHF.COM output identical to the real Pentium (all 655360
 bytes) on the normal core. P5DIFF differences 116 -> 99 (normal), 59 -> 56 (dynamic_x86);
@@ -117,3 +118,32 @@ One 386.EXE run on the laptop failed Addr32 mem (mov ax,[ebp=10000h] did not rai
 SS had a limit above FFFFh at that moment. A rerun passed, and LIMS.COM (word read at
 FFFFh through DS, ES, FS, GS, SS) showed 64KB limits before and after; the cause of that
 one-off flat SS was not found (no SMARTDRV on the laptop; uploads do not change limits).
+
+### FPU NaN and unnormal fix (committed 40f2e2451)
+
+Normal, simple and dynamic_rec cores (src/fpu); dynamic_x86 has its own FPU code and was
+already matching.
+- Two-operand NaN results (CheckInputs in fpu_helpers.cpp): the operand NaN, quieted. QNaN
+  wins over SNaN, otherwise the larger significand. On equal significands the positive one
+  is taken (assumed, the laptop data has no such case). The other operand is not modified.
+- Unnormal, pseudo-NaN, pseudo-infinity (exponent non-zero, integer bit clear;
+  IsUnsupported in fpu_types.h): invalid operand on the 387 and later. IE, default NaN
+  FFFF:C000000000000000; FIST/FISTP/FBSTP store the integer indefinite, FST m32 FFC00000.
+  The 8087 and 287 keep treating them as numbers. Pseudo-denormals stay valid.
+- FST m32/m64: C1 set when an overflow rounds to infinity; IE for an SNaN source (the
+  quieted NaN is stored).
+- FPTAN/FSINCOS with a NaN operand push that NaN (the default NaN for an invalid operand).
+- Stray C3: the FPUD_* host-x87 macros copy all condition bits from the host FPU's
+  status word. fpu_KeepUnchangedConditions() puts the guest's C0/C3 back, and C2 too except
+  after FSIN/FCOS/FSINCOS/FPTAN (where C2 reports an out-of-range argument).
+
+CC.COM (scratch probe): 33 FPU instructions run with C3/C2/C0 preset to 1 and to 0, FSW
+saved after each. On the Pentium MMX, C0/C2/C3 are unchanged by everything except the
+compares, FPREM/FPREM1 (which clear them for these inputs) and C2 of the trig instructions.
+After the fix only FPTAN and FYL2X differ, in C1 (last-bit rounding).
+
+P5DIFF on cputype=pentium_mmx, tests differing from the Pentium: normal 99 -> 73, simple
+99 -> 73, dynamic_rec 111 -> 85, dynamic_x86 56 (unchanged). No test newly differs. The
+FPU tests still differing are FSIN, FCOS, FSINCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1:
+last mantissa bit and C1 only, the same as on the dynamic core. The other differences are
+undefined integer flags (SHLD/SHRD, BT*, BSF/BSR, MUL/IMUL/DIV/IDIV, BCD) and CPUID.
