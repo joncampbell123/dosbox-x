@@ -41,6 +41,8 @@ void Flags_Mul(uint32_t val,unsigned int bits,bool sign);
 /* DIV/IDIV flags with the non-Pentium rules, 32-bit SHLD/SHRD with the normal core's flags */
 void Flags_DivNonP5(uint32_t quo,uint32_t rem,unsigned int bits);
 uint32_t Flags_DShiftDword(uint32_t dst,uint32_t src,unsigned int count,bool left);
+/* 8/16-bit RCL/RCR with the normal core's flags, reg_flags must be current */
+uint32_t Flags_RotateCarry(uint32_t val,unsigned int count,unsigned int bits,bool left);
 void DestroyConditionFlags(void);
 
 #include "regs.h"

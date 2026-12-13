@@ -2141,6 +2141,23 @@ static void dyn_shift_byte_helper(Bitu op,DynReg * src,uint8_t src_i,DynReg * cn
 	dyn_flags_host_to_gen();
 }
 
+/* Before the Pentium, 8/16-bit RCL/RCR by a count that is 0 modulo 9/17 (after masking to 5
+ * bits) is a no-op in the normal core; the host CPU sets OF as for a rotate by 1. Immediate counts
+ * are known (no code is generated), CL counts go through a helper */
+static bool dyn_rotc_pre_p5(Bitu op) {
+	return CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUM && (op == 2 || op == 3);
+}
+
+static void dyn_rotc_helper(Bitu op,bool word,DynReg * src,uint8_t src_i,DynReg * cnt) {
+	void * func = word ? ((op == 2) ? (void *)&dyn_helper_rclw : (void *)&dyn_helper_rcrw) :
+		((op == 2) ? (void *)&dyn_helper_rclb : (void *)&dyn_helper_rcrb);
+	gen_protectflags();
+	dyn_flags_gen_to_host();
+	if (word) gen_call_function(func,"%Rw%Dw%Dl",src,src,cnt);
+	else gen_call_function(func,src_i ? "%Rh%Dh%Dl" : "%Rl%Dl%Dl",src,src,cnt);
+	dyn_flags_host_to_gen();
+}
+
 static void dyn_grp2_eb(grp2_types type) {
 	dyn_get_modrm();DynReg * src;uint8_t src_i;
 	if (decode.modrm.mod<3) {
@@ -2162,6 +2179,8 @@ static void dyn_grp2_eb(grp2_types type) {
 		uint8_t imm=decode_fetchb();
 		if ((imm & 0x1f) && dyn_shift_byte_needs_helper(decode.modrm.reg,false,imm & 0x1f)) {
 			dyn_shift_byte_helper(decode.modrm.reg,src,src_i,NULL,imm);
+		} else if (dyn_rotc_pre_p5(decode.modrm.reg) && (imm & 0x1f) % 9u == 0) {
+			return;		/* no-op, as imm == 0 */
 		} else if (imm) {
 			/* rotates (first 4 ops) alter cf/of only; shifts (last 4 ops) alter all flags */
 			if (decode.modrm.reg < 4) gen_needflags();
@@ -2173,6 +2192,10 @@ static void dyn_grp2_eb(grp2_types type) {
 	case grp2_cl:
 		if (dyn_shift_byte_needs_helper(decode.modrm.reg,true,0)) {
 			dyn_shift_byte_helper(decode.modrm.reg,src,src_i,DREG(ECX),0);
+			break;
+		}
+		if (dyn_rotc_pre_p5(decode.modrm.reg)) {
+			dyn_rotc_helper(decode.modrm.reg,false,src,src_i,DREG(ECX));
 			break;
 		}
 		gen_needflags();	/* flags must not be changed on ecx==0 */
@@ -2203,6 +2226,12 @@ static void dyn_grp2_ev(grp2_types type) {
 	case grp2_imm: {
 		Bitu val;
 		if (decode_fetchb_imm(val)) {
+			if (!decode.big_op && dyn_rotc_pre_p5(decode.modrm.reg)) {
+				gen_dop_byte_imm_mem(DOP_MOV,DREG(TMPB),0,(void*)val);
+				dyn_rotc_helper(decode.modrm.reg,true,src,0,DREG(TMPB));
+				gen_releasereg(DREG(TMPB));
+				break;
+			}
 			if (decode.modrm.reg < 4) gen_needflags();
 			else gen_discardflags();
 			gen_dop_byte_imm_mem(DOP_MOV,DREG(TMPB),0,(void*)val);
@@ -2211,6 +2240,7 @@ static void dyn_grp2_ev(grp2_types type) {
 			break;
 		}
 		uint8_t imm=(uint8_t)val;
+		if (!decode.big_op && dyn_rotc_pre_p5(decode.modrm.reg) && (imm & 0x1f) % 17u == 0) return;	/* no-op */
 		if (imm) {
 			/* rotates (first 4 ops) alter cf/of only; shifts (last 4 ops) alter all flags */
 			if (decode.modrm.reg < 4) gen_needflags();
@@ -2220,6 +2250,10 @@ static void dyn_grp2_ev(grp2_types type) {
 		}
 		break;
 	case grp2_cl:
+		if (!decode.big_op && dyn_rotc_pre_p5(decode.modrm.reg)) {
+			dyn_rotc_helper(decode.modrm.reg,true,src,0,DREG(ECX));
+			break;
+		}
 		gen_needflags();	/* flags must not be changed on ecx==0 */
 		gen_shift_word_cl (decode.modrm.reg,decode.big_op,src,DREG(ECX));
 		break;

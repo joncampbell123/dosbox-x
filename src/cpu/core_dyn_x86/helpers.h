@@ -25,12 +25,18 @@ uint16_t Flags_DShiftWord(uint16_t dst,uint16_t src,unsigned int count,bool left
 void Flags_Mul(uint32_t val,unsigned int bits,bool sign);
 void Flags_DivNonP5(uint32_t quo,uint32_t rem,unsigned int bits);
 uint32_t Flags_DShiftDword(uint32_t dst,uint32_t src,unsigned int count,bool left);
+uint32_t Flags_RotateCarry(uint32_t val,unsigned int count,unsigned int bits,bool left);
 
 /* 8-bit SHL/SHR and 16-bit SHLD/SHRD with the normal core's flags (Pentium rules) */
 static uint32_t dyn_helper_shlb(uint32_t val,uint32_t count) { return Flags_ShiftByte((uint8_t)val,count,true); }
 static uint32_t dyn_helper_shrb(uint32_t val,uint32_t count) { return Flags_ShiftByte((uint8_t)val,count,false); }
 static uint32_t dyn_helper_dshlw(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftWord((uint16_t)dst,(uint16_t)src,count,true); }
 static uint32_t dyn_helper_dshrw(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftWord((uint16_t)dst,(uint16_t)src,count,false); }
+/* 8/16-bit RCL/RCR by CL on cputypes before the Pentium (count 0 modulo 9/17 changes nothing) */
+static uint32_t dyn_helper_rclb(uint32_t val,uint32_t count) { return Flags_RotateCarry(val,count,8,true); }
+static uint32_t dyn_helper_rcrb(uint32_t val,uint32_t count) { return Flags_RotateCarry(val,count,8,false); }
+static uint32_t dyn_helper_rclw(uint32_t val,uint32_t count) { return Flags_RotateCarry(val,count,16,true); }
+static uint32_t dyn_helper_rcrw(uint32_t val,uint32_t count) { return Flags_RotateCarry(val,count,16,false); }
 static uint32_t dyn_helper_dshld(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftDword(dst,src,count,true); }
 static uint32_t dyn_helper_dshrd(uint32_t dst,uint32_t src,uint32_t count) { return Flags_DShiftDword(dst,src,count,false); }
 

@@ -184,6 +184,41 @@ uint32_t Flags_DShiftDword(uint32_t dst,uint32_t src,unsigned int count,bool lef
 	return lf_resd;
 }
 
+/* 8-bit and 16-bit RCL/RCR as the normal core does them (instructions.h RCLB, RCLW, RCRB, RCRW):
+ * the count is masked to 5 bits, then taken modulo 9 or 17. A count of 0 modulo 9/17 changes
+ * nothing, except that on pentium and later OF is set as for a rotate by 1. Only CF and OF
+ * change. CF is read from reg_flags, which must be current: for cores that keep the flags
+ * elsewhere and store them before calling this (dynamic_x86) */
+uint32_t Flags_RotateCarry(uint32_t val,unsigned int count,unsigned int bits,bool left) {
+	const uint32_t m = (bits == 8u) ? 0xFFu : 0xFFFFu,msb = (bits == 8u) ? 0x80u : 0x8000u;
+	const uint32_t cf = reg_flags & 1u;
+	uint32_t res;
+
+	val &= m;
+	count &= 0x1fu;
+	if (!count) return val;
+	const unsigned int n = count % (bits + 1u);
+	if (left) {
+		if (!n) {
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) SETFLAGBIT(OF,cf ^ ((val & msb) ? 1u : 0u));
+			return val;
+		}
+		res = ((val << n) | (cf << (n - 1u)) | (val >> (bits + 1u - n))) & m;
+		SETFLAGBIT(CF,(val >> (bits - n)) & 1u);
+		SETFLAGBIT(OF,(reg_flags & 1u) ^ ((res & msb) ? 1u : 0u));
+	}
+	else {
+		if (!n) {
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) SETFLAGBIT(OF,(val ^ (val << 1u)) & msb);
+			return val;
+		}
+		res = ((val >> n) | (cf << (bits - n)) | (val << (bits + 1u - n))) & m;
+		SETFLAGBIT(CF,(val >> (n - 1u)) & 1u);
+		SETFLAGBIT(OF,(res ^ (res << 1u)) & msb);
+	}
+	return res;
+}
+
 /* One-operand MUL/IMUL into AX, DX:AX or EDX:EAX with the flags of the normal core's non-Pentium
  * rules (instructions.h MULB ... IMULD): CF=OF from the high half; MUL sets ZF and PF, IMUL ZF and
  * SF, from the low half; the other flags stay as they are in reg_flags. For cores that run MUL on

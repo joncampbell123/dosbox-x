@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Dynamic core (dynamic_x86): 8/16-bit RCL/RCR by a count that is 0
+    modulo 9/17 leave OF alone on cputypes before the Pentium (386, 486), as
+    the normal core does, instead of setting it from the host CPU.
   - [AI] Dynamic core (dynamic_x86): DIV/IDIV and SHLD/SHRD set the undefined
     flags as the normal core does on cputypes other than pentium and
     pentium_mmx (pentium_ii etc.), instead of the host CPU's.
