@@ -20,8 +20,11 @@ flags and string word wrap).
   test of their own.
 - The 286 core's string instructions still use the FFFFh "no check" limit
   value.
-- The dynamic_rec core has no segment limit checks at all: 386.EXE "PM
-  limits" fails 5 of 16 there (G=1 limit 0, expand-down B=1, 64KB limit).
+- The dynamic_rec core checks ModR/M operands, MOV moffs and PUSH/POP
+  since 569d94473 (all the CPU tests pass there), but not FPU memory
+  operands, string instructions or PUSHA/POPA/ENTER/LEAVE, which go through
+  their own C functions. FPU operands are not checked by the normal core
+  either.
 
 ## Full core (core=full)
 
