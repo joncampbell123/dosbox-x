@@ -212,11 +212,8 @@ struct EMU10K1_DSPInstr {
 /* the state of a voice's modulation engine (envelopes, LFOs, filter), not visible in registers */
 enum { ENV_OFF = 0, ENV_DELAY, ENV_ATTACK, ENV_HOLD, ENV_DECAY, ENV_RELEASE };
 struct EMU10K1_VoiceState {
-	uint8_t		vph = ENV_OFF, mph = ENV_OFF;	/* volume and modulation envelope phases */
-	uint32_t	vcnt = 0, mcnt = 0;		/* ticks left of the delay or hold */
-	double		vamp = 0.0;			/* volume envelope, attack: linear 0-1 */
-	double		vatt = 0.0;			/* volume envelope after the attack: attenuation in dB */
-	double		mval = 0.0;			/* modulation envelope 0-1 */
+	uint8_t		vph = ENV_OFF, mph = ENV_OFF;	/* volume and modulation envelope phases (ENVVOL/ENVVAL count) */
+	bool		vconv = false, mconv = false;	/* released: the next tick turns the counter into a level */
 	uint32_t	l1cnt = 0, l2cnt = 0;		/* LFO delays left, in ticks */
 	double		l1ph = 0.0, l2ph = 0.0;		/* LFO phases, in cycles */
 	unsigned int	tick = 0;			/* sample within the 32 sample control period */
@@ -554,15 +551,15 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 				e.vph = e.mph = ENV_OFF;
 			}
 			else if (v & DCYSUS_PHASE1) {
-				if (e.vph == ENV_OFF) e.vatt = 96.0;
-				else if (e.vph <= ENV_HOLD) e.vatt = (e.vamp > 0.0) ? -20.0 * log10(e.vamp) : 96.0;
-				e.vph = ENV_RELEASE;
+				if (e.vph == ENV_OFF) chreg[chn][VR_ENVVOL] = 0;
+				else if (e.vph != ENV_RELEASE) { e.vconv = (e.vph != ENV_DECAY); e.vph = ENV_RELEASE; }
 			}
 			else if (!(old & DCYSUSV_CHANNELENABLE) || (old & DCYSUS_PHASE1) || e.vph == ENV_OFF) {
 				envelope_trigger(chn);
 			}
 		}
-		else if (reg == VR_DCYSUSM && (v & DCYSUS_PHASE1) && vs[chn].mph != ENV_OFF) {
+		else if (reg == VR_DCYSUSM && (v & DCYSUS_PHASE1) && vs[chn].mph != ENV_OFF && vs[chn].mph != ENV_RELEASE) {
+			vs[chn].mconv = (vs[chn].mph != ENV_DECAY);
 			vs[chn].mph = ENV_RELEASE;
 		}
 		else if (reg == VR_CCCA || reg == VR_CCR) {	/* the play address trails the fetch address by the cache */
@@ -585,11 +582,13 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 				break;
 			case REG_HLIEL: case REG_HLIEH: case REG_HLIPL: case REG_HLIPH:
 				break;	/* the half loop registers are not on the card (HLIEL reads back 0, measured) */
-			case REG_ADCBS: case REG_MICBS: case REG_FXBS: {	/* a new size (0 stops) restarts at the start */
+			case REG_ADCBS: case REG_MICBS: case REG_FXBS: {	/* a new size restarts at the start; 0 stops, */
 				EMU10K1_Capture &c = (reg == REG_ADCBS) ? cap_adc : ((reg == REG_MICBS) ? cap_mic : cap_fx);
-				glob[reg - 0x40] = v;
-				c.idx = 0;
-				c.rate = 0;	/* restarts the rate converter */
+				glob[reg - 0x40] = v;	/* the index kept (measured) */
+				if (v & 0x1Fu) {
+					c.idx = 0;
+					c.rate = 0;	/* restarts the rate converter */
+				}
 				break; }
 			case REG_ADCCR:
 				glob[reg - 0x40] = v;
@@ -616,10 +615,11 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
  *   00h-0Fh FX buses (the voices' effects sends), 10h-1Fh inputs (AC'97 capture, S/PDIF, ...),
  *   20h-2Fh outputs (00h/01h AC'97 front left/right, 06h/07h headphones, 08h/09h rear, 0Ah/0Bh ADC
  *   capture, 0Ch mic capture), 30h-3Fh FX capture; 40h-55h constants; 56h the accumulator, 57h the
- *   condition codes, 58h/59h noise, 5Ah IRQ (writing bit 31 raises the FX DSP interrupt), 5Bh DBAC;
+ *   condition codes, 58h/59h noise (bits 9-0 clear), 5Ah IRQ (writing bit 31 raises the FX DSP interrupt), 5Bh DBAC;
  *   100h-1FFh GPRs; 200h-29Fh tank memory data, 300h-39Fh tank memory addresses (00h-7Fh internal,
  *   80h-9Fh external). The tank data registers hold 20 bits: the host sees them in bits 19-0, the DSP
- *   in bits 31-12. Creative's microcode keeps volumes in the ones it does not use for tank memory.
+ *   in bits 31-12, negative values with bits 11-0 set (measured). Creative's microcode keeps volumes in
+ *   the ones it does not use for tank memory.
  * Numbers are 32 bit signed, fractions with 31 bits after the point. The opcodes, following the Linux
  * driver and the as10k1 assembler's description, checked on an SB Live! (doslib's SLPROBE, 2026-12):
  *   MACS/MACS1 R = (A << 31 +/- X*Y) >> 31 (exact, then rounded down), saturated; MACW/MACW1 the same,
@@ -645,9 +645,9 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
  * Tank memory: after the program, each address register with READ or WRITE moves its data register
  * from or to tank memory at (address + DBAC) modulo the size; then DBAC counts down. The DSP sees the
  * addresses and DBAC shifted left by 11 (the 20 bit sample address above an 11 bit fraction); the host
- * sees the address in bits 19-0 with the flags above. Internal tank memory (8K samples assumed) keeps the
- * 20 bit samples here where the chip compresses them to 16 bits; external tank memory (TCB, TCBS) keeps
- * their top 16 bits in guest memory. ALIGN and CLEAR are not emulated. */
+ * sees the address in bits 19-0 with the flags above. Internal tank memory (8K samples, measured) and
+ * external tank memory (TCB, TCBS, in guest memory) hold 16 bit floats (see tram_step for the format,
+ * the delays, ALIGN and CLEAR). */
 void EMU10K1::dsp_decode(unsigned int i) {
 	const uint32_t lo = dsp[0x300u + i * 2u], hi = dsp[0x301u + i * 2u];
 	EMU10K1_DSPInstr &d = code[i];
@@ -677,15 +677,18 @@ uint32_t EMU10K1::dsp_rd(unsigned int o) {
 				return (v > 0x7FFFFFFF) ? 0x7FFFFFFFu : ((v < -(int64_t)0x80000000) ? 0x80000000u : (uint32_t)v);
 			}
 			case 0x57: return 0;	/* the condition codes read as 0 but in SKIP */
-			case 0x58: case 0x59:
+			case 0x58: case 0x59:	/* a new value every read; bits 9-0 always clear (measured) */
 				noise = noise * 1664525u + 1013904223u;
-				return noise;
+				return noise & 0xFFFFFC00u;
 			case 0x5B: return dbac << 11u;
 			default: return 0;
 		}
 	}
 	if (o < 0x200u) return dsp[o - 0x100u];				/* GPR */
-	if (o < 0x2A0u) return dsp[o - 0x100u] << 12u;			/* tank data, 20 bits */
+	if (o < 0x2A0u) {	/* tank data, 20 bits; negative values read with bits 11-0 set (measured) */
+		const uint32_t d = dsp[o - 0x100u] << 12u;
+		return (d & 0x80000000u) ? (d | 0xFFFu) : d;
+	}
 	if (o >= 0x300u && o < 0x3A0u) return (dsp[o - 0x100u] & 0xFFFFFu) << 11u;	/* tank address */
 	return 0;
 }
@@ -871,22 +874,62 @@ void EMU10K1::dsp_run(void) {
 	tram_step();
 }
 
+/* the tank memory's 16 bit samples (measured, internal and external): a float of sign, 3 bits exponent
+ * and 12 bits mantissa over the 20 bit data. Exponent 0 holds magnitudes up to FFFh as they are,
+ * exponent e (1-7) 1mmmmmmmmmmmm << (e - 1); negative values store the magnitude of their one's
+ * complement with the mantissa bits inverted. So 13 significant bits, the dropped low bits of negative
+ * values reading back set. */
+static uint16_t emu_tram_encode(uint32_t x) {
+	const bool neg = (x & 0x80000u) != 0;
+	const uint32_t mag = (neg ? ~x : x) & 0x7FFFFu;
+	unsigned int e = 0;
+	uint32_t m = mag;
+	if (mag >= 0x1000u) {
+		unsigned int n = 13;
+		while ((mag >> n) != 0) n++;	/* the bit length, 13-19 */
+		e = n - 12u;
+		m = (mag >> (e - 1u)) & 0xFFFu;
+	}
+	return (uint16_t)(neg ? (0x8000u | (e << 12u) | (~m & 0xFFFu)) : ((e << 12u) | m));
+}
+static uint32_t emu_tram_decode(uint16_t w) {
+	const bool neg = (w & 0x8000u) != 0;
+	const unsigned int e = (w >> 12u) & 7u;
+	const uint32_t m = neg ? (~w & 0xFFFu) : (w & 0xFFFu);
+	const uint32_t mag = (e == 0) ? m : ((0x1000u | m) << (e - 1u));
+	return neg ? (~mag & 0xFFFFFu) : mag;
+}
+
+/* the tank engine, after each sample: the reads, then the writes (a read at the address being written
+ * gets the old sample). Measured on the internal memory: register 0 works one sample behind the others
+ * (as if done after DBAC counts down), so readers of a writer in register 0 get the sample written N + 1
+ * samples before, of a writer in another register N; ALIGN swaps the two timings (an ALIGN writer in
+ * register 0 gives N, an ALIGN reader of a register 0 writer N). The external memory gives N (writer
+ * 80h; ALIGN there is not measured, not done). CLEAR clears the data register: a read with CLEAR reads
+ * 0 (the memory kept), a write with CLEAR writes 0. Not emulated: the external memory's write latency
+ * (very short delays sometimes read the previous lap on the card). */
 void EMU10K1::tram_step(void) {
 	const uint32_t tcb = glob[REG_TCB - 0x40] & 0xFFFFF000u;
 	const uint32_t esize = (16384u << (glob[REG_TCBS - 0x40] & 7u)) / 2u; /* external, in 16 bit samples */
-	for (unsigned int i=0;i < 0xA0u;i++) {
-		const uint32_t t = dsp[0x200u + i];
-		if (!(t & (TRAM_READ | TRAM_WRITE))) continue;
-		uint32_t &data = dsp[0x100u + i];
-		if (i < 0x80u) {
-			const uint32_t pos = ((t & 0xFFFFFu) + dbac) & (EMU_ITRAM_SIZE - 1u);
-			if (t & TRAM_WRITE) itram[pos] = (int32_t)(data & 0xFFFFFu);
-			else data = (uint32_t)itram[pos];
-		}
-		else if (tcb != 0) {
-			const PhysPt pos = (PhysPt)(tcb + (((t & 0xFFFFFu) + dbac) % esize) * 2u);
-			if (t & TRAM_WRITE) phys_writew(pos,(uint16_t)(data >> 4u));
-			else data = (uint32_t)phys_readw(pos) << 4u;
+	for (unsigned int pass=0;pass < 2;pass++) {
+		const uint32_t want = pass ? TRAM_WRITE : TRAM_READ;
+		for (unsigned int i=0;i < 0xA0u;i++) {
+			const uint32_t t = dsp[0x200u + i];
+			if (pass == 0 && !(t & TRAM_WRITE) && (t & TRAM_CLEAR) && (t & TRAM_READ)) { dsp[0x100u + i] = 0; continue; }
+			if ((t & (TRAM_READ | TRAM_WRITE)) == 0 || ((t & TRAM_WRITE) ? TRAM_WRITE : TRAM_READ) != want) continue;
+			uint32_t &data = dsp[0x100u + i];
+			if (t & TRAM_CLEAR) data = 0;
+			if (i < 0x80u) {
+				const uint32_t late = ((i == 0) != ((t & TRAM_ALIGN) != 0)) ? 1u : 0u;
+				const uint32_t pos = ((t & 0xFFFFFu) + dbac - late) & (EMU_ITRAM_SIZE - 1u);
+				if (pass) itram[pos] = (int32_t)emu_tram_decode(emu_tram_encode(data));
+				else data = (uint32_t)itram[pos];
+			}
+			else if (tcb != 0) {
+				const PhysPt pos = (PhysPt)(tcb + (((t & 0xFFFFFu) + dbac) % esize) * 2u);
+				if (pass) phys_writew(pos,emu_tram_encode(data));
+				else data = emu_tram_decode(phys_readw(pos));
+			}
 		}
 	}
 	if (!(glob[REG_DBG - 0x40] & DBG_ZC)) dbac = (dbac - 1u) & 0xFFFFFu; /* ZC holds the counter at 0 */
@@ -1054,9 +1097,9 @@ void EMU10K1::render(Bitu len) {
 	chan->AddSamples_s16(len,out);
 }
 
-/* the voices (sample playback channels), simplified: each sample period a voice whose current pitch is
- * not 0 (CPF bits 31-16, 4000h = one sample per 48 kHz period; the pitch target in PTRX is taken at
- * once) and not stopped (CPF_STOP) reads its sample at its play address (in sample frames) with the
+/* the voices (sample playback channels), simplified: each sample period a voice whose current pitch or
+ * pitch target is not 0 (CPF bits 31-16, 4000h = one sample per 48 kHz period; it moves 1/64 of the way
+ * to the target in PTRX bits 31-16 every sample) and not stopped (CPF_STOP) reads its sample at its play address (in sample frames) with the
  * fraction in CPF bits 13-0, interpolating over 8 points (emu_interp), and advances. CCCA's
  * current address (bits 23-0) is the cache fetch address, ahead of the play address by the samples in
  * the cache (64 bytes): writing CCR or CCCA puts the play address at CCCA minus CCR_CACHEINVALIDSIZE
@@ -1090,52 +1133,93 @@ int32_t EMU10K1::voice_sample(uint32_t addr,bool w8,bool stereo,unsigned int sid
 	return (int16_t)phys_readw(pa);
 }
 
-/* envelope times, in ms on the EMU8000 at 44.1 kHz (as the Linux emux driver converts SoundFont times
- * with them); the EMU10K1 runs the same engine at 48 kHz, so its times are 44100/48000 of these */
-static const short emu_attack_ms[128] = {
-	32767, 32767, 5989, 4235, 2994, 2518, 2117, 1780, 1497, 1373, 1259, 1154, 1058, 970, 890, 816,
-	707, 691, 662, 634, 607, 581, 557, 533, 510, 489, 468, 448, 429, 411, 393, 377,
-	361, 345, 331, 317, 303, 290, 278, 266, 255, 244, 234, 224, 214, 205, 196, 188,
-	180, 172, 165, 158, 151, 145, 139, 133, 127, 122, 117, 112, 107, 102, 98, 94,
-	90, 86, 82, 79, 75, 72, 69, 66, 63, 61, 58, 56, 53, 51, 49, 47,
-	45, 43, 41, 39, 37, 36, 34, 33, 31, 30, 29, 28, 26, 25, 24, 23,
-	22, 21, 20, 19, 19, 18, 17, 16, 16, 15, 15, 14, 13, 13, 12, 12,
-	11, 11, 10, 10, 10, 9, 9, 8, 8, 8, 8, 7, 7, 7, 6, 6	/* 7Fh: about 6 ms on the card, not instant */
-};
-static const short emu_decay_ms[128] = {
-	32767, 32767, 22614, 15990, 11307, 9508, 7995, 6723, 5653, 5184, 4754, 4359, 3997, 3665, 3361, 3082,
-	2828, 2765, 2648, 2535, 2428, 2325, 2226, 2132, 2042, 1955, 1872, 1793, 1717, 1644, 1574, 1507,
-	1443, 1382, 1324, 1267, 1214, 1162, 1113, 1066, 978, 936, 897, 859, 822, 787, 754, 722,
-	691, 662, 634, 607, 581, 557, 533, 510, 489, 468, 448, 429, 411, 393, 377, 361,
-	345, 331, 317, 303, 290, 278, 266, 255, 244, 234, 224, 214, 205, 196, 188, 180,
-	172, 165, 158, 151, 145, 139, 133, 127, 122, 117, 112, 107, 102, 98, 94, 90,
-	86, 82, 79, 75, 72, 69, 66, 63, 61, 58, 56, 53, 51, 49, 47, 45,
-	43, 41, 39, 37, 36, 34, 33, 31, 30, 29, 28, 26, 25, 24, 23, 22
-};
-
 static const unsigned int EMU_TICK = 32;			/* samples per envelope/LFO step (666 us) */
 static const double EMU_TICK_MS = 32.0 / 48.0;
-static const double EMU_TIME_SCALE = 44100.0 / 48000.0;
+static const double EMU_LFO_HZ = 0.042 * 48000.0 / 44100.0;	/* LFO frequency per unit */
 
-static double emu_attack_ticks(unsigned int a) { return (double)emu_attack_ms[a & 0x7Fu] * EMU_TIME_SCALE / EMU_TICK_MS; }
-static double emu_decay_ticks(unsigned int d) { return (double)emu_decay_ms[d & 0x7Fu] * EMU_TIME_SCALE / EMU_TICK_MS; }
-static uint32_t emu_hold_ticks(unsigned int h) { return (uint32_t)((double)(127u - (h & 0x7Fu)) * 92.0 * EMU_TIME_SCALE / EMU_TICK_MS); }
-static uint32_t emu_delay_ticks(uint32_t r) { r &= 0xFFFFu; return (r < 0x8000u) ? (0x8000u - r) : 0u; }
+/* the envelope engine, as measured on an SB Live! (SLPROBE 6, ENVVOL/ENVVAL read as they count, one
+ * step per 32 samples). The envelope register counts through the phases:
+ *   delay: below 8000h, +1 per tick up to 8000h;
+ *   attack: 8000h up to C000h, + a for an attack rate a below 10h, else (16 + (a & 15)) << ((a >> 4) - 1)
+ *     (7Fh: 7C0h, 9 ticks); attack 0 never ends;
+ *   hold: from 10000h - (127 - h) * 80h up to FFFFh, + 1 per tick ((127 - h) * 128 ticks, none for 7Fh);
+ *   decay: the level, from FFFFh down to the sustain level (s << 9), - (d + 1) for a decay rate d below
+ *     10h, else (17 + (d & 15)) << ((d >> 4) - 1) (7Fh: 800h);
+ *   release (DCYSUS bit 15 written): the level down to 0 at the rate in bits 6-0. The next tick turns a
+ *     delay, attack or hold count into its level (the attack's by emu_attack_level), then it counts down.
+ * The level L is a log one: the volume is 2^((L - 10000h) / 1000h) (6 dB per 1000h, so the sustain
+ * steps of 200h are 0.75 dB), the modulation envelope L / 10000h. In the attack the level rises as
+ * emu_attack_level, quickly at first. */
+static uint32_t emu_attack_rate(uint32_t a) { a &= 0x7Fu; return (a < 0x10u) ? a : ((16u + (a & 15u)) << ((a >> 4u) - 1u)); }
+static uint32_t emu_decay_rate(uint32_t d) { d &= 0x7Fu; return (d < 0x10u) ? (d + 1u) : ((17u + (d & 15u)) << ((d >> 4u) - 1u)); }
+/* the level for an attack count (8000h-C000h): 10000h + g * 1000h, g piecewise linear in
+ * k = (count - 8000h) / 100h through (0, -16), (4, -8), (8, -4), (16, -2), (32, -1), (64, 0) (measured
+ * from the volume and the levels a release in the attack takes) */
+static uint32_t emu_attack_level(uint32_t c) {
+	static const double kx[7] = { 0.0, 4.0, 8.0, 16.0, 32.0, 64.0, 1e9 };
+	static const double gy[7] = { -16.0, -8.0, -4.0, -2.0, -1.0, 0.0, 0.0 };
+	const double k = (double)((c < 0x8000u) ? 0u : (c - 0x8000u)) / 256.0;
+	unsigned int i = 0;
+	while (i < 5 && k > kx[i + 1]) i++;
+	const double g = (k >= 64.0) ? 0.0 : gy[i] + (gy[i + 1] - gy[i]) * (k - kx[i]) / (kx[i + 1] - kx[i]);
+	return (uint32_t)std::min(65535.0,65536.0 + g * 4096.0);
+}
 static double emu_tri(double ph) { return (ph < 0.25) ? 4.0 * ph : ((ph < 0.75) ? 2.0 - 4.0 * ph : 4.0 * ph - 4.0); }
+static uint32_t emu_delay_ticks(uint32_t r) { r &= 0xFFFFu; return (r < 0x8000u) ? (0x8000u - r) : 0u; }
 
-/* the envelope engine starts a note: delay (ENVVOL/ENVVAL below 8000h, 8000h-n = n ticks), attack,
- * hold, decay to the sustain level; ENVVOL/ENVVAL above 8000h (Creative's driver and Linux write BFFFh)
- * start at the peak, after the attack. The LFOs start after their delays (LFOVAL1/2). */
+/* one tick of an envelope: cnt is ENVVOL/ENVVAL, ah ATKHLDV/M, ds DCYSUSV/M; returns the level */
+static uint32_t emu_env_tick(uint8_t &ph,bool &conv,uint32_t &cnt,uint32_t ah,uint32_t ds) {
+	uint32_t c = cnt & 0xFFFFu;
+	switch (ph) {
+		case ENV_DELAY:
+			if (c < 0x8000u) { cnt = c + 1u; return 0; }
+			ph = ENV_ATTACK;
+			/* fall through */
+		case ENV_ATTACK:
+			if (c < 0xC000u) {
+				c += emu_attack_rate(ah);
+				if (c < 0xC000u) { cnt = c; return emu_attack_level(c); }
+			}
+			{
+				const uint32_t h = (ah >> 8u) & 0x7Fu;
+				if (h < 0x7Fu) { ph = ENV_HOLD; cnt = 0x10000u - (127u - h) * 0x80u; }
+				else { ph = ENV_DECAY; cnt = 0xFFFFu; }
+			}
+			return 0xFFFFu;
+		case ENV_HOLD:
+			if (c < 0xFFFFu) cnt = c + 1u;
+			if (cnt >= 0xFFFFu) { cnt = 0xFFFFu; ph = ENV_DECAY; }
+			return 0xFFFFu;
+		case ENV_DECAY: {
+			const uint32_t sus = ((ds >> 8u) & 0x7Fu) << 9u;
+			if (c > sus) c = (c > sus + emu_decay_rate(ds)) ? (c - emu_decay_rate(ds)) : sus;
+			cnt = c;
+			return c; }
+		case ENV_RELEASE:
+			if (conv) {	/* from the count to the level, this tick */
+				conv = false;
+				if (c < 0x8000u) c = 0;
+				else if (c < 0xC000u) c = emu_attack_level(c);
+				else c = 0xFFFFu;
+			}
+			else {
+				c = (c > emu_decay_rate(ds)) ? (c - emu_decay_rate(ds)) : 0u;
+			}
+			cnt = c;
+			return c;
+	}
+	return 0;
+}
+
+/* the envelope engine starts a note: ENVVOL/ENVVAL below 8000h delay, from 8000h attack (Creative's
+ * driver and Linux write BFFFh: the attack ends at the first tick). The LFOs start after their delays
+ * (LFOVAL1/2). */
 void EMU10K1::envelope_trigger(unsigned int v) {
 	EMU10K1_VoiceState &e = vs[v];
 	const uint32_t *r = chreg[v];
-	e.vamp = 0.0; e.vatt = 0.0; e.mval = 0.0;
-	e.vcnt = emu_delay_ticks(r[VR_ENVVOL]);
-	e.vph = (e.vcnt != 0) ? ENV_DELAY : ENV_ATTACK;
-	if ((r[VR_ENVVOL] & 0xFFFFu) > 0x8000u) { e.vamp = 1.0; e.vph = ENV_HOLD; e.vcnt = emu_hold_ticks(r[VR_ATKHLDV] >> 8u); }
-	e.mcnt = emu_delay_ticks(r[VR_ENVVAL]);
-	e.mph = (e.mcnt != 0) ? ENV_DELAY : ENV_ATTACK;
-	if ((r[VR_ENVVAL] & 0xFFFFu) > 0x8000u) { e.mval = 1.0; e.mph = ENV_HOLD; e.mcnt = emu_hold_ticks(r[VR_ATKHLDM] >> 8u); }
+	e.vph = ((r[VR_ENVVOL] & 0xFFFFu) < 0x8000u) ? ENV_DELAY : ENV_ATTACK;
+	e.mph = ((r[VR_ENVVAL] & 0xFFFFu) < 0x8000u) ? ENV_DELAY : ENV_ATTACK;
+	e.vconv = e.mconv = false;
 	e.l1cnt = emu_delay_ticks(r[VR_LFOVAL1]); e.l1ph = 0.0;
 	e.l2cnt = emu_delay_ticks(r[VR_LFOVAL2]); e.l2ph = 0.0;
 	e.tick = 0;
@@ -1153,76 +1237,37 @@ void EMU10K1::voice_control(unsigned int v) {
 	unsigned int cutoff;	/* 16 bits, FFxxh open */
 	if (r[VR_DCYSUSV] & DCYSUSV_CHANNELENABLE) {
 		if (e.vph == ENV_OFF) envelope_trigger(v);	/* enabled without a trigger (registers written in another order) */
-		/* volume envelope */
-		switch (e.vph) {
-			case ENV_DELAY:
-				if (e.vcnt == 0 || --e.vcnt == 0) e.vph = ENV_ATTACK;
-				break;
-			case ENV_ATTACK: {
-				const unsigned int a = r[VR_ATKHLDV] & 0x7Fu;
-				if (a != 0) e.vamp += 1.0 / std::max(emu_attack_ticks(a),1.0);
-				if (e.vamp >= 1.0) { e.vamp = 1.0; e.vph = ENV_HOLD; e.vcnt = emu_hold_ticks(r[VR_ATKHLDV] >> 8u); }
-				break; }
-			case ENV_HOLD:
-				if (e.vcnt == 0 || --e.vcnt == 0) { e.vph = ENV_DECAY; e.vatt = 0.0; }
-				break;
-			case ENV_DECAY: {
-				const double sus = (double)(128u - ((r[VR_DCYSUSV] >> 8u) & 0x7Fu)) * 0.75;	/* 7Fh: -0.75 dB (measured) */
-				if (e.vatt < sus) e.vatt = std::min(sus,e.vatt + 96.0 / std::max(emu_decay_ticks(r[VR_DCYSUSV]),1.0));
-				break; }
-			case ENV_RELEASE:
-				e.vatt = std::min(96.0,e.vatt + 96.0 / std::max(emu_decay_ticks(r[VR_DCYSUSV]),1.0));
-				break;
-		}
-		/* modulation envelope, 0-1 */
-		switch (e.mph) {
-			case ENV_DELAY:
-				if (e.mcnt == 0 || --e.mcnt == 0) e.mph = ENV_ATTACK;
-				break;
-			case ENV_ATTACK: {
-				const unsigned int a = r[VR_ATKHLDM] & 0x7Fu;
-				if (a != 0) e.mval += 1.0 / std::max(emu_attack_ticks(a),1.0);
-				if (e.mval >= 1.0) { e.mval = 1.0; e.mph = ENV_HOLD; e.mcnt = emu_hold_ticks(r[VR_ATKHLDM] >> 8u); }
-				break; }
-			case ENV_HOLD:
-				if (e.mcnt == 0 || --e.mcnt == 0) e.mph = ENV_DECAY;
-				break;
-			case ENV_DECAY: {
-				const double sus = (double)((r[VR_DCYSUSM] >> 8u) & 0x7Fu) / 127.0;
-				if (e.mval > sus) e.mval = std::max(sus,e.mval - 1.0 / std::max(emu_decay_ticks(r[VR_DCYSUSM]),1.0));
-				break; }
-			case ENV_RELEASE:
-				e.mval = std::max(0.0,e.mval - 1.0 / std::max(emu_decay_ticks(r[VR_DCYSUSM]),1.0));
-				break;
-		}
-		/* LFOs: triangles, 0.039 Hz per unit of frequency */
+		const uint32_t vlev = emu_env_tick(e.vph,e.vconv,r[VR_ENVVOL],r[VR_ATKHLDV],r[VR_DCYSUSV]);
+		const double mval = (double)emu_env_tick(e.mph,e.mconv,r[VR_ENVVAL],r[VR_ATKHLDM],r[VR_DCYSUSM]) / 65536.0;
+		/* LFOs: triangles, 0.042 Hz per unit of frequency at 44.1 kHz as on the EMU8000, so 0.0457 Hz at
+		 * 48 kHz (measured: frequency 40h, a period of 342 ms) */
 		double l1 = 0.0, l2 = 0.0;
 		if (e.l1cnt != 0) e.l1cnt--;
-		else { l1 = emu_tri(e.l1ph); e.l1ph += (double)(r[VR_TREMFRQ] & 0xFFu) * 0.039 * EMU_TICK_MS / 1000.0; e.l1ph -= floor(e.l1ph); }
+		else { l1 = emu_tri(e.l1ph); e.l1ph += (double)(r[VR_TREMFRQ] & 0xFFu) * EMU_LFO_HZ * EMU_TICK_MS / 1000.0; e.l1ph -= floor(e.l1ph); }
 		if (e.l2cnt != 0) e.l2cnt--;
-		else { l2 = emu_tri(e.l2ph); e.l2ph += (double)(r[VR_FM2FRQ2] & 0xFFu) * 0.039 * EMU_TICK_MS / 1000.0; e.l2ph -= floor(e.l2ph); }
+		else { l2 = emu_tri(e.l2ph); e.l2ph += (double)(r[VR_FM2FRQ2] & 0xFFu) * EMU_LFO_HZ * EMU_TICK_MS / 1000.0; e.l2ph -= floor(e.l2ph); }
 		/* pitch: IP (exponential, E000h unity, 1000h per octave) plus the modulation envelope (PEFE bits
 		 * 15-8) and the LFOs (FMMOD bits 15-8, FM2FRQ2 bits 15-8), signed, an octave at the extremes */
 		const double ip = (double)(m[VR_IP] & 0xFFFFu) - 57344.0
-			+ e.mval * (double)(int8_t)(r[VR_PEFE] >> 8u) * 32.0
+			+ mval * (double)(int8_t)(r[VR_PEFE] >> 8u) * 32.0
 			+ l1 * (double)(int8_t)(r[VR_FMMOD] >> 8u) * 32.0
 			+ l2 * (double)(int8_t)(r[VR_FM2FRQ2] >> 8u) * 32.0;
 		e.pitch = (uint32_t)std::min(65535.0,16384.0 * pow(2.0,ip / 4096.0) + 0.5);
-		/* volume: the envelope less the initial attenuation (IFATN bits 7-0, 0.375 dB) and the tremolo
-		 * (TREMFRQ bits 15-8, signed, 12 dB at the extremes) */
-		double env = (e.vph == ENV_DELAY) ? 0.0 : ((e.vph == ENV_ATTACK || e.vph == ENV_HOLD) ? e.vamp : pow(10.0,-e.vatt / 20.0));
-		if (e.vph == ENV_RELEASE && e.vatt >= 96.0) env = 0.0;
-		const double att = (double)(r[VR_IFATN] & 0xFFu) * 0.375 - l1 * (double)(int8_t)(r[VR_TREMFRQ] >> 8u) * (12.0 / 128.0);
-		const double g = env * pow(10.0,-att / 20.0);
-		/* filter cutoff, in units of the IFATN cutoff (bits 15-8, 28.125 cents): plus the modulation
-		 * envelope (PEFE bits 7-0, signed, 56.25 cents, six octaves at the extremes) and the LFO 1 (FMMOD
-		 * bits 7-0, signed, 28.125 cents, three octaves) */
-		double c = (double)((r[VR_IFATN] >> 8u) & 0xFFu) + e.mval * (double)(int8_t)(r[VR_PEFE] & 0xFFu) * 2.0
-			+ l1 * (double)(int8_t)(r[VR_FMMOD] & 0xFFu);
-		c = std::max(0.0,std::min(255.0,c));
-		cutoff = ((unsigned int)(c + 0.5) << 8u) | 0xFFu;
-		const uint32_t vol = (uint32_t)std::min(65535.0,g * 65535.0);
-		e.target = (vol << 16u) | (cutoff & 0xFF00u) | 0xFFu;
+		/* volume: the envelope level less the initial attenuation (IFATN bits 7-0, 0.375 dB = 100h) and
+		 * the tremolo (TREMFRQ bits 15-8, signed, 12 dB at the extremes); level 0 is silence */
+		const double lv = (double)vlev - (double)(r[VR_IFATN] & 0xFFu) * 256.0
+			+ l1 * (double)(int8_t)(r[VR_TREMFRQ] >> 8u) * (12.0 / 128.0) * (4096.0 / 6.0206);
+		const double g = (vlev == 0) ? 0.0 : pow(2.0,(lv - 65536.0) / 4096.0);
+		/* filter cutoff, 16 bits, the IFATN cutoff (bits 15-8, 28.125 cents) << 8: plus the modulation
+		 * envelope (PEFE bits 7-0, signed, 56.25 cents, six octaves at the extremes; measured) and the
+		 * LFO 1 (FMMOD bits 7-0, signed, 28.125 cents, three octaves) */
+		double c = (double)(r[VR_IFATN] & 0xFF00u) + mval * (double)(int8_t)(r[VR_PEFE] & 0xFFu) * 512.0
+			+ l1 * (double)(int8_t)(r[VR_FMMOD] & 0xFFu) * 256.0;
+		c = std::max(0.0,std::min(65535.0,c));
+		const uint32_t vol = (uint32_t)std::min(65535.0,g * 65536.0);
+		/* the engine writes its targets to VTFT and PTRX (measured) */
+		e.target = (vol << 16u) | (uint32_t)c;
+		r[VR_VTFT] = e.target;
 		if (!slave) r[VR_PTRX] = (r[VR_PTRX] & 0x0000FFFFu) | (e.pitch << 16u);
 	}
 	else {
@@ -1329,7 +1374,7 @@ void EMU10K1::voices_run(void) {
 		uint32_t *m = slave ? chreg[v - 1u] : r;
 		const bool stereo = (m[VR_CPF] & CPF_STEREO) != 0;
 		/* a voice at pitch 0 or stopped still plays its current sample (measured) */
-		const bool halted = (m[VR_PTRX] >> 16u) == 0 || (m[VR_CPF] & CPF_STOP) || (r[VR_CPF] & CPF_STOP);
+		const bool halted = ((m[VR_PTRX] >> 16u) == 0 && (m[VR_CPF] >> 16u) == 0) || (m[VR_CPF] & CPF_STOP) || (r[VR_CPF] & CPF_STOP);
 		if (halted && (r[VR_CVCF] >> 16u) == 0 && (e.target >> 16u) == 0 && e.z1 == 0.0 && e.z2 == 0.0 &&
 			!(r[VR_DCYSUSV] & DCYSUSV_CHANNELENABLE)) {
 			e.target = r[VR_VTFT];
@@ -1348,7 +1393,6 @@ void EMU10K1::voices_run(void) {
 			if ((uint32_t)(cflt >> 8) != (e.fkey & 0xFFu)) voice_filter(v,(unsigned int)cflt >> 8u);
 		}
 		const double gain = (double)(r[VR_CVCF] >> 16u) / 65536.0;
-		const uint32_t pitch = halted ? 0u : (slave ? vs[v - 1u].pitch : e.pitch);
 		const bool w8 = (r[VR_CCCA] & CCCA_8BITSELECT) != 0;
 		const uint32_t addr = slave ? vs[v - 1u].pos : e.pos, frac = m[VR_CPF] & CPF_FRAC;
 		if (gain > 0.0 || e.z1 != 0.0 || e.z2 != 0.0) {
@@ -1390,8 +1434,14 @@ void EMU10K1::voices_run(void) {
 			any = true;
 		}
 		if (slave || halted) continue;	/* the even channel advances the pair */
-		/* advance */
-		r[VR_CPF] = (r[VR_CPF] & 0x0000FFFFu) | (pitch << 16u);	/* the current pitch reaches the target */
+		/* advance: the current pitch (CPF bits 31-16) moves 1/64 of the way to the target (PTRX bits
+		 * 31-16) every sample, rounded away from the current pitch (measured), then the address */
+		uint32_t pitch = r[VR_CPF] >> 16u;
+		{
+			const int32_t dp = (int32_t)(r[VR_PTRX] >> 16u) - (int32_t)pitch;
+			pitch = (uint32_t)((int32_t)pitch + ((dp > 0) ? ((dp + 63) >> 6) : -((-dp + 63) >> 6)));
+			r[VR_CPF] = (r[VR_CPF] & 0x0000FFFFu) | (pitch << 16u);
+		}
 		const uint32_t f = frac + pitch, step = f >> 14u;
 		r[VR_CPF] = (r[VR_CPF] & ~CPF_FRAC) | (f & CPF_FRAC);
 		const uint32_t ls = r[VR_PSST] & 0xFFFFFFu, le = r[VR_DSL] & 0xFFFFFFu;

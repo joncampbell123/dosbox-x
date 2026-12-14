@@ -1,4 +1,17 @@
 Next version:
+  - [AI] SB Live! (EMU10K1): changes from more measurements on a real card
+    (SLPROBE /TANK /NOISE /ENV /ENV2 /CAP). Tank memory: 16 bit float
+    samples (sign, 3 bit exponent, 12 bit mantissa) in internal and
+    external memory, register 0 one sample late, ALIGN and CLEAR, reads
+    before writes, negative data registers reading with the low bits set.
+    The noise registers have bits 9-0 clear. The envelope engine counts
+    in ENVVOL/ENVVAL as the card does: the measured delay, attack, hold
+    and decay/release rates, a log level (6 dB per 1000h) with the
+    card's attack curve, a release during the attack, and the targets
+    written to VTFT (16 bit filter target) and PTRX. The current pitch
+    moves 1/64 of the way to PTRX every sample. LFO rate 0.0457 Hz per
+    unit (was 0.039). A zero capture buffer size stops the capture and
+    keeps the index.
   - [AI] CPU: VME fixes from more tests on a real Pentium III: a task switch
     (JMP, CALL, IRET with NT, interrupt task gate) into a V86 task with
     CR4.VME or a ring 3 task with CR4.PVI and both VIF and VIP set raises

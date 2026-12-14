@@ -23,11 +23,18 @@
  *
  * Part 5, the interval timer (TIMER) and the wall clock against the BIOS tick.
  *
+ * Part 6 (version 6, the default without switches): the tank memory (/tank: size, delays, ALIGN,
+ * CLEAR, the 16 bit sample format, external memory), the noise registers (/noise), LIMIT's flags,
+ * the envelope engine (/env: the attack and release curves, the registers while it runs; /env2:
+ * the attack and decay rates off ENVVOL, a release in the attack, the pitch slew) and the capture
+ * paths (/cap: the ADC rates, the half/full interrupts, the microphone and FX buffers).
+ *
  * The card's DSP program, HCFG, INTE, the PCI command register and the AC'97 volumes it changes
  * are put back at the end. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <stdarg.h>
 #include <conio.h>
 #include <dos.h>
@@ -879,6 +886,8 @@ typedef struct {
 	u32 cccahi;		/* CCCA bits 31-25: Q and the interpolation ROM */
 	int env;		/* the envelope engine (DCYSUSV bit 7) with the registers below */
 	u32 envvol,atkhldv,dcysusv,lfoval1,tremfrq,ifatn,ip;
+	int menv;		/* the modulation envelope registers below (else ENVVAL 8000h, ATKHLDM 0, DCYSUSM 7F7Fh, PEFE 0) */
+	u32 envval,atkhldm,dcysusm,pefe;
 } vp_t;
 
 #define VSTART	64u
@@ -890,10 +899,10 @@ static void voice_go(const vp_t *p) {
 	wr(FXRT,0,0x32100000u);
 	wr(DCYSUSV,0,0); wr(VTFT,0,0x0000FFFFu); wr(CVCF,0,0x0000FFFFu); wr(PTRX,0,0); wr(CPF,0,0);
 	wr(IP,0,p->env ? p->ip : 0);
-	wr(ENVVAL,0,0x8000u); wr(ATKHLDM,0,0); wr(DCYSUSM,0,0x7F7Fu);
+	wr(ENVVAL,0,p->menv ? p->envval : 0x8000u); wr(ATKHLDM,0,p->menv ? p->atkhldm : 0); wr(DCYSUSM,0,p->menv ? p->dcysusm : 0x7F7Fu);
 	wr(ENVVOL,0,p->env ? p->envvol : 0); wr(ATKHLDV,0,p->env ? p->atkhldv : 0);
 	wr(IFATN,0,p->env ? p->ifatn : 0xFFFFu);
-	wr(PEFE,0,0); wr(LFOVAL1,0,p->env ? p->lfoval1 : 0x8000u); wr(LFOVAL2,0,0x8000u);
+	wr(PEFE,0,p->menv ? p->pefe : 0); wr(LFOVAL1,0,p->env ? p->lfoval1 : 0x8000u); wr(LFOVAL2,0,0x8000u);
 	wr(FMMOD,0,0); wr(TREMFRQ,0,p->env ? p->tremfrq : 0); wr(FM2FRQ2,0,0);
 	wr(PSST,0,((p->sends >> 8) & 0xFFu) << 24 | VSTART);
 	wr(DSL,0,(p->sends & 0xFFu) << 24 | VEND);
@@ -1148,6 +1157,499 @@ static void voice3_test(void) {
 	dsp_load();
 }
 
+/* ---- part 6 (version 6): the tank memory, the noise registers, LIMIT's flags, the envelopes' shapes
+ * and the capture paths. Raw data goes to binary files next to SLPROBE.LOG (16 bit little endian). */
+static void save_bin(const char *name,const void *p,u32 bytes) {
+	FILE *f = fopen(name,"wb");
+	if (f == NULL) { lg("  cannot write %s\n",name); return; }
+	fwrite(p,1,bytes,f);
+	fclose(f);
+	lg("  wrote %s (%u bytes)\n",name,bytes);
+}
+
+static u32 mem_ext;		/* 32 KB for the external tank memory, 4 KB aligned */
+static u32 mem_adc,mem_mic;	/* 8 KB ADC and 4 KB microphone capture buffers */
+
+/* tank memory: the address register flags (as Linux's TANKMEMADDRREG_*) */
+#define T_READ	0x00100000u
+#define T_WRITE	0x00200000u
+#define T_ALIGN	0x00400000u
+#define T_CLEAR	0x00800000u
+
+typedef struct { unsigned reg; u32 addr; } tk_t;	/* reg 0-7Fh internal, 80h-9Fh external */
+
+/* runs a program on the tank memory; the DSP copies everything it reads into GPRs, so the host reads
+ * one sample's state after stopping it (the tank engine keeps running while the DSP is stopped):
+ *   13Fh = the ramp as the last pass wrote it, 13Eh = the first writer's data register,
+ *   140h + k = reader k's data register; then the ramp counts and the writers get it.
+ * The ramp: coarse, 10000h per sample (16 per sample in the 20 bit tank data, wrapping every 32768
+ * samples, MACINTW); fine, 1000h per sample with only bits 23-12 written (0-FFFh, exact in the 13 bit
+ * mantissa), so a delay modulo 4096 exactly. consts: the writers get GPR 100h + k instead. */
+static void tank_run(const char *what,const tk_t *w,int nw,const tk_t *r,int nr,const u32 *consts,u32 run,int fine) {
+	unsigned i; int k; u32 g,d;
+	wr(DBG,0,0x8000);
+	for (i=0;i < 0xA0u;i++) { wr(0x300 + i,0,0); wr(0x200 + i,0,0); }
+	i = 0;
+	dsp_instr(i++,6,0x13F,0x1F0,0x40,0x40);
+	dsp_instr(i++,6,0x13E,0x200 + (nw ? w[0].reg : 0),0x40,0x40);
+	for (k=0;k < nr;k++) dsp_instr(i++,6,0x140u + (unsigned)k,0x200 + r[k].reg,0x40,0x40);
+	dsp_instr(i++,5,0x1F0,0x1F0,0x41,fine ? 0x1F1 : 0x49);	/* MACINTW ramp = ramp + 1 * step (wraps at 2^31) */
+	if (fine) dsp_instr(i++,8,0x1F3,0x1F0,0x1F2,0x40);	/* ANDXOR: ramp & 00FFF000h */
+	for (k=0;k < nw;k++) dsp_instr(i++,6,0x200 + w[k].reg,consts ? 0x100u + (unsigned)k : (fine ? 0x1F3u : 0x1F0u),0x40,0x40);
+	for (;i < 512;i++) dsp_instr(i,6,0x40,0x40,0x40,0x40);
+	if (consts) for (k=0;k < nw;k++) wr(0x100 + (unsigned)k,0,consts[k]);
+	wr(0x1F0,0,0); wr(0x1F1,0,0x1000); wr(0x1F2,0,0x00FFF000u); wr(0x1F3,0,0);
+	for (k=0;k < nw;k++) wr(0x300 + w[k].reg,0,w[k].addr);
+	for (k=0;k < nr;k++) wr(0x300 + r[k].reg,0,r[k].addr);
+	wr(DBG,0,0);
+	wc_wait(run);
+	wr(DBG,0,0x8000);
+	g = rd(0x13F,0);
+	if (fine) g &= 0x00FFF000u;
+	lg("  %s: %s ramp %08X, the first writer's data register (DSP view) %08X\n",what,fine ? "fine" : "coarse",g,rd(0x13E,0));
+	for (k=0;k < nw;k++) {
+		lg("   writer %02Xh address %08X",w[k].reg,rd(0x300 + w[k].reg,0));
+		if (consts) lg(" value %08X",consts[k]);
+		lg("\n");
+	}
+	for (k=0;k < nr;k++) {
+		d = rd(0x140u + (unsigned)k,0);
+		if (consts) lg("   reader %02Xh address %08X reads %08X (written %08X)\n",r[k].reg,rd(0x300 + r[k].reg,0),d,consts[k]);
+		else if (fine) lg("   reader %02Xh address %08X reads %08X: %u samples back (mod 4096)\n",r[k].reg,rd(0x300 + r[k].reg,0),d,((g - d) >> 12) & 0xFFFu);
+		else lg("   reader %02Xh address %08X reads %08X: about %lu samples back (mod 32768)\n",r[k].reg,rd(0x300 + r[k].reg,0),d,(unsigned long)((((g >> 12) - (d >> 12)) & 0x7FFFFu) >> 4));
+	}
+}
+
+static void tank_test(void) {
+	static const u32 ra[] = { 1,2,3,0x10,0x100,0x1000,0x1FFE,0x1FFF,0x2000,0x2001,0x2002,0x3000,0x3FFF,0x4000,0x4001,0x7FFF,
+		0x8000,0x8001,0xC000,0xFFFF,0x10000,0x10001,0x20000,0x40000,0x80000,0xFFFFF };
+	static const u32 fa[] = { 0,1,2,3,0x10,0x100,0xFFF,0x1000,0x1001,0x1FFF,0x2000 };
+	static const u32 cv[32] = { 0x7FFFF000u,0x7FFFFFFFu,0x40000000u,0x3FFFF000u,0x12345000u,0x01234000u,0x00123000u,0x00012000u,
+		0x00001000u,0x00000FFFu,0x00000800u,0xFFFFF000u,0xFFFFFFFFu,0xFFFFE000u,0xFEDCB000u,0xF0000000u,
+		0xC0000000u,0x80000000u,0x80001000u,0x87654321u,0x0ABCD000u,0x00ABC000u,0x000AB000u,0x0000A000u,
+		0x00007000u,0x00003000u,0x00002000u,0x55555000u,0xAAAAA000u,0x7FFF0000u,0x00010000u,0xFFFF0000u };
+	tk_t w[16],r[48];
+	int n,k,b;
+	const u32 hcfg = inpd(io + R_HCFG);
+
+	lg("\n==== Tank memory (version 6b: the DSP copies the data registers): size, data, ALIGN, CLEAR; external memory\n");
+	w[0].reg = 0; w[0].addr = T_WRITE;
+	for (n=0;n < (int)(sizeof(ra)/sizeof(ra[0]));n++) { r[n].reg = 1u + (unsigned)n; r[n].addr = T_READ | ra[n]; }
+	tank_run("T1: internal, writer at 0, readers at many addresses",w,1,r,n,NULL,72000u,0);
+	for (n=0;n < (int)(sizeof(fa)/sizeof(fa[0]));n++) { r[n].reg = 1u + (unsigned)n; r[n].addr = T_READ | fa[n]; }
+	r[n].reg = 1u + (unsigned)n; r[n].addr = T_READ | T_ALIGN | 0; n++;
+	r[n].reg = 1u + (unsigned)n; r[n].addr = T_READ | T_ALIGN | 1; n++;
+	r[n].reg = 1u + (unsigned)n; r[n].addr = T_READ | T_ALIGN | 0x100; n++;
+	r[n].reg = 1u + (unsigned)n; r[n].addr = T_READ | T_ALIGN | 0x2000; n++;
+	tank_run("T1f: internal, writer at 0, small delays and READ+ALIGN",w,1,r,n,NULL,24000u,1);
+	r[0].reg = 0x10; r[0].addr = T_READ | 1;	/* a reader numbered above the writer */
+	r[1].reg = 0x11; r[1].addr = T_READ | 2;
+	w[0].reg = 0x08;
+	tank_run("T1g: writer register 08h, readers 10h/11h at 1 and 2 (the order of the registers)",w,1,r,2,NULL,24000u,1);
+	w[0].reg = 0;
+
+	n = 0;
+	r[n].reg = 1; r[n].addr = T_READ | T_CLEAR | 0x100; n++;
+	r[n].reg = 2; r[n].addr = T_READ | 0xFF; n++;
+	r[n].reg = 3; r[n].addr = T_READ | 0x101; n++;
+	r[n].reg = 4; r[n].addr = T_READ | 0x102; n++;
+	r[n].reg = 5; r[n].addr = T_READ | 0x180; n++;
+	r[n].reg = 6; r[n].addr = T_READ | 0x1000; n++;
+	tank_run("T2: reader at 100h with READ+CLEAR, plain readers around it",w,1,r,n,NULL,24000u,1);
+
+	n = 0;
+	r[n].reg = 2; r[n].addr = T_READ | 0x1; n++;
+	r[n].reg = 3; r[n].addr = T_READ | 0x10; n++;
+	r[n].reg = 4; r[n].addr = T_READ | 0x100; n++;
+	w[0].addr = T_WRITE | T_CLEAR;
+	tank_run("T3: writer at 0 with WRITE+CLEAR",w,1,r,n,NULL,24000u,1);
+	w[0].addr = T_WRITE | T_ALIGN;
+	tank_run("T4: writer at 0 with WRITE+ALIGN",w,1,r,n,NULL,24000u,1);
+	w[0].addr = T_WRITE;
+	r[n].reg = 1; r[n].addr = T_CLEAR | 0x80; n++;
+	r[n].reg = 5; r[n].addr = T_READ | 0x7F; n++;
+	r[n].reg = 6; r[n].addr = T_READ | 0x81; n++;
+	tank_run("T5: an address register at 80h with CLEAR only (no READ/WRITE)",w,1,r,n,NULL,24000u,1);
+	r[3].addr = T_ALIGN | 0x80;
+	tank_run("T6: an address register at 80h with ALIGN only",w,1,r,n,NULL,24000u,1);
+	r[3].addr = T_CLEAR | T_ALIGN | 0x80;
+	tank_run("T6b: an address register at 80h with CLEAR+ALIGN",w,1,r,n,NULL,24000u,1);
+
+	for (b=0;b < 2;b++) {
+		for (k=0;k < 16;k++) { w[k].reg = (unsigned)k; w[k].addr = T_WRITE | ((u32)k * 0x200u); r[k].reg = 16u + (unsigned)k; r[k].addr = T_READ | ((u32)k * 0x200u + 0x100u); }
+		tank_run(b ? "T7b: internal, constant values" : "T7a: internal, constant values",w,16,r,16,cv + b * 16,24000u,0);
+	}
+
+	if (mem_ext == 0) { lg("  no memory for the external tank\n"); return; }
+	outpd(io + R_HCFG,hcfg & ~0x00000004u);	/* tank cache: not locked, so the external memory works */
+	lg("  HCFG for the external tank: %08X\n",inpd(io + R_HCFG));
+	w[0].reg = 0x80; w[0].addr = T_WRITE;
+	for (b=0;b < 2;b++) {
+		static const u32 ea[] = { 1,0x10,0x100,0x1FFF,0x2000,0x2001,0x3FFF,0x4000,0x4001,0x8000,0x10000,0xFFFFF };
+		char buf[96];
+		memset((void *)mem_ext,0x55,32768);
+		wr(TCB,0,mem_ext); wr(TCBS,0,(u32)b);
+		for (n=0;n < (int)(sizeof(ea)/sizeof(ea[0]));n++) { r[n].reg = 0x81u + (unsigned)n; r[n].addr = T_READ | ea[n]; }
+		sprintf(buf,"T8%c: external, TCBS %d (%u KB), writer at 0, readers",'a' + b,b,16u << b);
+		tank_run(buf,w,1,r,n,NULL,72000u,0);
+	}
+	wr(TCBS,0,0);
+	for (n=0;n < (int)(sizeof(fa)/sizeof(fa[0]));n++) { r[n].reg = 0x81u + (unsigned)n; r[n].addr = T_READ | fa[n]; }
+	tank_run("T8f: external, TCBS 0, small delays",w,1,r,n,NULL,24000u,1);
+	r[0].reg = 0x81; r[0].addr = T_READ | 1;
+	r[1].reg = 0x01; r[1].addr = T_READ | 1;	/* an internal reader at the same address */
+	tank_run("T8g: external writer, external and internal readers at 1",w,1,r,2,NULL,24000u,1);
+	for (k=0;k < 16;k++) { w[k].reg = 0x80u + (unsigned)k; w[k].addr = T_WRITE | ((u32)k * 0x100u); r[k].reg = 0x90u + (unsigned)k; r[k].addr = T_READ | ((u32)k * 0x100u + 0x80u); }
+	for (b=0;b < 2;b++) {
+		memset((void *)mem_ext,0x55,32768);
+		tank_run(b ? "T9b: external, constant values" : "T9a: external, constant values",w,16,r,16,cv + b * 16,24000u,0);
+		wr(DBG,0,0x8000);
+		for (k=0;k < 16;k++) wr(0x300 + w[k].reg,0,0);	/* stop the writers before saving the memory */
+		save_bin(b ? "EXT9B.BIN" : "EXT9A.BIN",(void *)mem_ext,16384);
+	}
+	wr(TCB,0,0); wr(TCBS,0,0);
+	outpd(io + R_HCFG,hcfg);
+	dsp_load();
+}
+
+/* the noise registers 58h and 59h: each sample one read of 58h, one of 59h and a second read of 58h,
+ * all three whole (high and low 16 bits) through the FX capture (outputs 30h-35h) */
+static void noise_test(void) {
+	unsigned i;
+	short *cap = (short *)mem_cap;
+	u32 n;
+	lg("\n==== Noise registers 58h/59h: per sample 58h, 59h, 58h again, each as bits 31-16 and 15-1 (FX capture 30h-35h)\n");
+	wr(DBG,0,0x8000);
+	dsp_instr(0,6,0x120,0x58,0x40,0x40);
+	dsp_instr(1,6,0x121,0x59,0x40,0x40);
+	dsp_instr(2,6,0x122,0x58,0x40,0x40);
+	for (i=0;i < 3;i++) {
+		dsp_instr(3 + i * 2,6,0x30 + i * 2,0x120 + i,0x40,0x40);
+		dsp_instr(4 + i * 2,5,0x31 + i * 2,0x40,0x120 + i,0x123);	/* MACINTW: 0 + x * 8000h (wraps at 2^31): bits 15-1 */
+	}
+	for (i=9;i < 512;i++) dsp_instr(i,6,0x40,0x40,0x40,0x40);
+	wr(0x123,0,0x8000);
+	memset(cap,0,CAP_BYTES);
+	wr(FXBS,0,0); wr(FXBA,0,mem_cap); wr(FXWC,0,0x003F0000u);
+	wr(DBG,0,0);
+	wr(FXBS,0,CAP_BSCODE);
+	wc_wait(48u * 200u);
+	n = rd(FXIDX,0) & 0xFFFFu;
+	wr(FXBS,0,0); wr(FXWC,0,0);
+	lg("  FXIDX %u at the stop; the first frames (58h, 59h, 58h again):\n",n);
+	for (i=0;i < 16;i++) {
+		const u16 *f = (const u16 *)cap + i * 6u;
+		lg("   %08X %08X %08X\n",((u32)f[0] << 16) | ((u32)f[1] << 1),((u32)f[2] << 16) | ((u32)f[3] << 1),((u32)f[4] << 16) | ((u32)f[5] << 1));
+	}
+	save_bin("NOISE.BIN",cap,CAP_BYTES);
+	dsp_load();
+}
+
+/* LIMIT, LIMIT1 and TSTNEG's flags around the case without normalized (A 4, X 111h, Y 5) */
+static void dsp4_test(void) {
+	static const u32 av[] = { 4,5,6,0x80000004u,0x7FFFFFFFu,0xFFFFFFFFu };
+	static const u32 yv[] = { 5,4 };
+	static const u32 xv[] = { 0x111,0x222,0,0x7FFFFFFFu,0x80000000u,1 };
+	unsigned i,j,k,op;
+	lg("\n==== DSP, part 4: the flags after LIMIT, LIMIT1, TSTNEG (SKIP R)\n");
+	dvs = (dv_t *)malloc(sizeof(dv_t) * MAXDV);
+	if (dvs == NULL) { lg("  out of memory\n"); return; }
+	ndv = 0;
+	for (op=9;op < 12;op++) for (i=0;i < sizeof(av)/sizeof(av[0]);i++) for (j=0;j < sizeof(yv)/sizeof(yv[0]);j++)
+		for (k=0;k < sizeof(xv)/sizeof(xv[0]);k++) dv_skipcc(op,av[i],xv[k],yv[j],0x7FFFFFFFu,1);
+	dsp_run_vectors();
+	free(dvs); dvs = NULL;
+	dsp_load();
+}
+
+/* the envelopes: the volume attack per sample (FX capture), the modulation envelope through the pitch.
+ * dsp_load3: output 30h = bus 0, GPR 100h = bus 0, GPR 110h = bus 0 - the last sample's bus 0 (the
+ * slope: a ramp sample gives the pitch) */
+static void dsp_load3(void) {
+	unsigned i;
+	wr(DBG,0,0x8000);
+	dsp_instr(0,6,0x30,0x00,0x40,0x40);
+	dsp_instr(1,6,0x100,0x00,0x40,0x40);
+	dsp_instr(2,1,0x110,0x00,0x111,0x4F);	/* MACS1 slope = bus 0 - previous * 7FFFFFFFh */
+	dsp_instr(3,6,0x111,0x00,0x40,0x40);
+	for (i=4;i < 512;i++) dsp_instr(i,6,0x40,0x40,0x40,0x40);
+	wr(DBG,0,0);
+}
+
+static void attack_capture(const char *what,const char *file,const vp_t *p0,u32 atk,int menv) {
+	short *cap = (short *)mem_cap;
+	vp_t p = *p0,z = *p0;
+	u32 f0,f1,n,i,peak = 0;
+	int first = -1;
+	z.env = 0; z.menv = 0; z.vtft = 0x0000FFFFu; z.cvcf = z.vtft;
+	voice_go(&z); wc_wait(4800); voice_stop();
+	memset(cap,0,CAP_BYTES);
+	wr(FXBS,0,0); wr(FXBA,0,mem_cap); wr(FXWC,0,0x00010000u); wr(FXBS,0,CAP_BSCODE);
+	wc_wait(96);
+	p.atkhldv = 0x7F00u | atk; p.dcysusv = 0x7F7Fu;
+	(void)menv;
+	f0 = rd(FXIDX,0) & 0xFFFFu;
+	voice_go(&p);
+	f1 = rd(FXIDX,0) & 0xFFFFu;
+	wc_wait(48u * 330u);
+	n = rd(FXIDX,0) & 0xFFFFu;
+	wr(FXBS,0,0);
+	voice_stop();
+	for (i=0;i < n / 2u;i++) { const u32 a = (u32)(cap[i] < 0 ? -cap[i] : cap[i]); if (a > peak) peak = a; if (first < 0 && a > 0 && i >= f0 / 2u) first = (int)i; }
+	lg("  %s: FXIDX %u before the start, %u after, %u at the end; first nonzero %d, peak %u\n",what,f0,f1,n,first,peak);
+	if (first >= 0) {
+		lg("   every 16th sample from the first:");
+		for (i=(u32)first;i < (u32)first + 1600u && i < n / 2u;i += 16) { if (((i - (u32)first) % 320u) == 0) lg("\n   %5u:",i - (u32)first); lg(" %d",cap[i]); }
+		lg("\n");
+	}
+	{ const u32 from = f0 & ~1u; save_bin(file,(const char *)cap + from,(n > from + 6144u) ? 6144u : (n > from ? n - from : 0u)); }
+}
+
+/* the envelope engine's registers polled every 'step' samples: CVCF (current volume and filter), CPF's
+ * current pitch, PTRX's pitch target, ENVVOL and ENVVAL (do they count?), and bus 0 (GPR 100h) over
+ * the reference; release (DCYSUSV or DCYSUSM | 8000h) written at release_at */
+static void reg_curve(const char *what,const vp_t *p,u32 step,u32 len,u32 release_at,unsigned release_reg,u32 release_val) {
+	typedef struct { u32 t,cvcf,cpf,ptrx,envvol,envval,vtft; int bus; } rr_t;
+	static rr_t rows[160];
+	u32 t0,t,next = 0,cnt = 0;
+	int released = 0; unsigned i;
+	voice_go(p);
+	t0 = wc();
+	while (cnt < 160u && next < len) {
+		t = (wc() - t0) & 0xFFFFFu;
+		if (!released && release_at && t >= release_at) { wr(release_reg,0,release_val | 0x8000u); released = 1; }
+		if (t >= next) {
+			rr_t *r = &rows[cnt++];
+			r->t = t; r->cvcf = rd(CVCF,0); r->cpf = rd(CPF,0); r->ptrx = rd(PTRX,0);
+			r->envvol = rd(ENVVOL,0); r->envval = rd(ENVVAL,0); r->vtft = rd(VTFT,0); r->bus = (int)rd(0x100,0);
+			next += step;
+		}
+	}
+	voice_stop();
+	lg("  %s: every %u samples%s\n",what,step,release_at ? "" : "");
+	if (release_at) lg("  (release %02Xh = %04Xh at sample %u)\n",release_reg,release_val | 0x8000u,release_at);
+	lg("       t   CVCF     CPF      PTRX     VTFT     ENVVOL   ENVVAL   bus0\n");
+	for (i=0;i < cnt;i++) lg("   %6u %08X %08X %08X %08X %08X %08X %.4f\n",rows[i].t,rows[i].cvcf,rows[i].cpf,rows[i].ptrx,rows[i].vtft,rows[i].envvol,rows[i].envval,rows[i].bus / REF16);
+}
+
+static void env_test(void) {
+	vp_t p;
+	char buf[64],fn[16];
+	static const u32 atk[] = { 0x7F,0x70,0x60,0x50 };
+	unsigned i;
+
+	lg("\n==== Envelopes, part 2 (version 6b): the volume attack per sample with VTFT volume 0 (DC 7FFFh, FX capture of bus 0, every 16th sample; ATKnn.BIN)\n");
+	dsp_load3();
+	fill_dc(0x7FFF);
+	base_vp(&p);
+	p.env = 1; p.ip = 0xE000; p.ifatn = 0xFF00; p.lfoval1 = 0x8000; p.tremfrq = 0; p.envvol = 0x8000;
+	p.cvcf = 0x0000FFFFu; p.vtft = 0x0000FFFFu;	/* current volume 0, target volume 0 before the envelope takes over */
+	for (i=0;i < sizeof(atk)/sizeof(atk[0]);i++) {
+		sprintf(buf,"attack %02Xh",atk[i]); sprintf(fn,"ATK%02X.BIN",atk[i]);
+		attack_capture(buf,fn,&p,atk[i],0);
+	}
+
+	lg("\n==== Envelopes, part 3: the registers while the envelopes run (DC 7FFFh)\n");
+	base_vp(&p);
+	p.env = 1; p.ip = 0xE000; p.ifatn = 0xFF00; p.lfoval1 = 0x8000; p.tremfrq = 0; p.envvol = 0x8000;
+	p.cvcf = 0x0000FFFFu; p.vtft = 0x0000FFFFu;
+	p.atkhldv = 0x7F50; p.dcysusv = 0x7F7F;
+	reg_curve("V1: attack 50h, VTFT volume 0",&p,32,4000u,0,0,0);
+	p.vtft = 0xFFFFFFFFu;
+	reg_curve("V2: attack 50h, VTFT volume FFFFh",&p,32,4000u,0,0,0);
+	p.vtft = 0x8000FFFFu;
+	reg_curve("V3: attack 50h, VTFT volume 8000h",&p,32,4000u,0,0,0);
+	p.vtft = 0x0000FFFFu; p.atkhldv = 0x7F7F; p.dcysusv = 0x0070;
+	reg_curve("V4: attack 7Fh, decay 70h to sustain 0",&p,64,9600u,0,0,0);
+	p.dcysusv = 0x7F7F; p.envvol = 0x7F00;
+	reg_curve("V5: ENVVOL 7F00h (delay), attack 7Fh",&p,128,16000u,0,0,0);
+	p.envvol = 0x8000;
+	reg_curve("V6: attack 7Fh, sustain 7Fh, release (decay 60h) at 100 ms",&p,64,9600u,4800u,DCYSUSV,0x0060 | 0x80u);
+
+	lg("\n==== Envelopes, part 4: the modulation envelope through the pitch (PEFE bits 15-8) and the filter (PEFE bits 7-0)\n");
+	base_vp(&p);
+	p.env = 1; p.ip = 0xE000; p.ifatn = 0x8000; p.lfoval1 = 0x8000; p.tremfrq = 0;
+	p.envvol = 0xBFFF; p.atkhldv = 0x7F7F; p.dcysusv = 0x7F7F;
+	p.menv = 1; p.envval = 0x8000; p.atkhldm = 0x7F7F;
+	p.pefe = 0x7F00; p.dcysusm = 0x0060;
+	reg_curve("M1: PEFE 7F00h, mod attack 7Fh, hold 7Fh, decay 60h to sustain 0",&p,96,14400u,0,0,0);
+	p.dcysusm = 0x4060;
+	reg_curve("M3: decay 60h to sustain 40h",&p,96,14400u,0,0,0);
+	p.atkhldm = 0x7F50; p.dcysusm = 0x7F7F;
+	reg_curve("M4: mod attack 50h, sustain 7Fh",&p,32,4000u,0,0,0);
+	p.atkhldm = 0x7F7F; p.dcysusm = 0x7F7F;
+	reg_curve("M5: sustain 7Fh, release (DCYSUSM 8060h) at 50 ms",&p,64,9600u,2400u,DCYSUSM,0x60);
+	p.envval = 0xBFFF; p.dcysusm = 0x0060;
+	reg_curve("M6: ENVVAL BFFFh, decay 60h to sustain 0",&p,96,14400u,0,0,0);
+	p.envval = 0x8000; p.pefe = 0x8000;
+	reg_curve("M7: PEFE 8000h (down), decay 60h to sustain 0",&p,96,14400u,0,0,0);
+	p.pefe = 0x007F; p.ifatn = 0x4000;
+	reg_curve("M8: PEFE 007Fh (filter up), IFATN cutoff 40h, decay 60h to sustain 0",&p,96,14400u,0,0,0);
+	p.pefe = 0x7F00; p.ifatn = 0x8000; p.envval = 0x7F00;
+	reg_curve("M9: ENVVAL 7F00h (delay), decay 60h to sustain 0",&p,96,14400u,0,0,0);
+	p.envval = 0x8000; p.atkhldm = 0x707F;
+	reg_curve("M10: hold 70h, decay 60h to sustain 0",&p,96,14400u,0,0,0);
+	dsp_load();
+}
+
+/* version 6c: the envelope engine's rates, read off ENVVOL as it counts (the registers are the
+ * engine's state: delay below 8000h, the attack position 8000h-BFFFh, then the level FFFFh down) */
+static u32 envvol_deltas(unsigned reg,u32 *first,u32 d[4]) {
+	u32 last,v,t0 = wc(),n = 0;
+	last = rd(reg,0); *first = last;
+	while (n < 4 && ((wc() - t0) & 0xFFFFFu) < 4800u) {
+		v = rd(reg,0);
+		if (v != last) { d[n++] = (v - last) & 0xFFFFu; last = v; }
+	}
+	return n;
+}
+
+static void env2_test(void) {
+	vp_t p;
+	unsigned a;
+	u32 first,d[4],n;
+	lg("\n==== Envelopes, part 5 (version 6c): attack rates (ENVVOL per tick from 8000h), decay rates (from FFFFh), release in the attack, pitch slew without the envelope engine\n");
+	dsp_load3();
+	fill_dc(0x7FFF);
+	base_vp(&p);
+	p.env = 1; p.ip = 0xE000; p.ifatn = 0xFF00; p.lfoval1 = 0x8000; p.tremfrq = 0;
+	p.cvcf = 0x0000FFFFu; p.vtft = 0x0000FFFFu;
+	for (a=0;a < 128;a++) {
+		p.envvol = 0x8000; p.atkhldv = 0x7F00u | a; p.dcysusv = 0x7F7Fu;
+		voice_go(&p);
+		n = envvol_deltas(ENVVOL,&first,d);
+		voice_stop();
+		lg("  attack %02Xh: ENVVOL %04X, then +%04X +%04X +%04X +%04X (%u changes)\n",a,first & 0xFFFFu,n > 0 ? d[0] : 0,n > 1 ? d[1] : 0,n > 2 ? d[2] : 0,n > 3 ? d[3] : 0,n);
+	}
+	for (a=0;a < 128;a++) {
+		u32 t0;
+		p.envvol = 0xBFFF; p.atkhldv = 0x7F7Fu; p.dcysusv = a;	/* from the peak, no hold, to sustain 0 */
+		voice_go(&p);
+		t0 = wc();
+		while (((wc() - t0) & 0xFFFFFu) < 4800u && (rd(ENVVOL,0) & 0xFFFFu) < 0xC000u) ;
+		n = envvol_deltas(ENVVOL,&first,d);
+		voice_stop();
+		lg("  decay %02Xh: ENVVOL %04X, then -%04X -%04X -%04X -%04X (%u changes)\n",a,first & 0xFFFFu,n > 0 ? (0x10000u - d[0]) & 0xFFFFu : 0,
+			n > 1 ? (0x10000u - d[1]) & 0xFFFFu : 0,n > 2 ? (0x10000u - d[2]) & 0xFFFFu : 0,n > 3 ? (0x10000u - d[3]) & 0xFFFFu : 0,n);
+	}
+	/* release during the attack (attack 50h, 0x100 per tick), decay 60h */
+	{
+		static const u32 at[] = { 2,6,12,24,40,56 };
+		unsigned i;
+		for (i=0;i < sizeof(at)/sizeof(at[0]);i++) {
+			u32 t0,v0,v1,v2;
+			p.envvol = 0x8000; p.atkhldv = 0x7F50u; p.dcysusv = 0x7F7Fu;
+			voice_go(&p);
+			t0 = wc();
+			while (((wc() - t0) & 0xFFFFFu) < at[i] * 32u) ;
+			v0 = rd(ENVVOL,0);
+			wr(DCYSUSV,0,0x8060u | 0x80u);
+			v1 = rd(ENVVOL,0);
+			t0 = wc(); while (((wc() - t0) & 0xFFFFFu) < 40u) ;
+			v2 = rd(ENVVOL,0);
+			n = envvol_deltas(ENVVOL,&first,d);
+			lg("  release at tick %u of attack 50h: ENVVOL %04X before, %04X after the write, %04X a tick later, then %04X -%04X -%04X; VTFT %08X\n",
+				at[i],v0 & 0xFFFFu,v1 & 0xFFFFu,v2 & 0xFFFFu,first & 0xFFFFu,n > 0 ? (0x10000u - d[0]) & 0xFFFFu : 0,n > 1 ? (0x10000u - d[1]) & 0xFFFFu : 0,rd(VTFT,0));
+			voice_stop();
+		}
+	}
+	/* the pitch slew with the envelope engine off: PTRX and CPF at 4000h, then PTRX to 8000h alone */
+	{
+		static u32 tv[400],cv[400];
+		unsigned i,k = 0;
+		u32 t0;
+		base_vp(&p);
+		voice_go(&p);
+		wc_wait(480);
+		t0 = wc();
+		wr(PTRX,0,(0x8000u << 16) | (rd(PTRX,0) & 0xFFFFu));
+		while (k < 400u) {
+			const u32 t = (wc() - t0) & 0xFFFFFu;
+			if (t > 600u) break;
+			tv[k] = t; cv[k] = rd(CPF,0) >> 16; k++;
+			while (((wc() - t0) & 0xFFFFFu) == t) ;
+		}
+		voice_stop();
+		lg("  pitch slew, envelope engine off, PTRX 4000h -> 8000h: (sample, CPF pitch)");
+		for (i=0;i < k;i++) { if ((i % 10u) == 0) lg("\n   "); lg(" %u:%04X",tv[i],cv[i]); }
+		lg("\n");
+	}
+	dsp_load();
+}
+
+/* the capture paths: voice 0 plays an impulse every 97 samples (7FFFh) at 1:1 to buses 0 (send A FFh)
+ * and 1 (send B 80h); the DSP copies bus 0 to the ADC outputs 2Ah (left) and bus 1 to 2Bh (right), bus 0
+ * to the microphone output 2Ch and buses 0 and 1 to the FX capture (30h, 31h) */
+static void cap_test(void) {
+	static const char *const rn[8] = { "48000","44100","32000","24000","22050","16000","11025","8000" };
+	static const u32 adccr[] = { 0x18,0x19,0x1A,0x1B,0x1C,0x1D,0x1E,0x1F,0x0F,0x17 };
+	short *s = (short *)mem_snd;
+	vp_t p;
+	unsigned i,k;
+	char fn[16];
+	u8 imr_port = (irq_line >= 8) ? 0xA1 : 0x21,imr;
+
+	lg("\n==== Capture (version 6b, INTE bits 7-5 on, the IRQ masked at the PIC): ADC (outputs 2Ah/2Bh) at the 8 ADCCR rates, the microphone buffer (2Ch), the FX buffer with two outputs\n");
+	if (mem_adc == 0) { lg("  no memory\n"); return; }
+	imr = (u8)inp(imr_port);
+	outp(imr_port,imr | (1u << (irq_line & 7)));
+	outpd(io + R_INTE,0x000000E0u);	/* the capture buffers' interrupts (IPR bits latch only when enabled?) */
+	wr(DBG,0,0x8000);
+	dsp_instr(0,6,0x30,0x00,0x40,0x40);
+	dsp_instr(1,6,0x31,0x01,0x40,0x40);
+	dsp_instr(2,6,0x2A,0x00,0x40,0x40);
+	dsp_instr(3,6,0x2B,0x01,0x40,0x40);
+	dsp_instr(4,6,0x2C,0x00,0x40,0x40);
+	for (i=5;i < 512;i++) dsp_instr(i,6,0x40,0x40,0x40,0x40);
+	wr(DBG,0,0);
+	for (i=0;i < SND_BYTES / 2u;i++) s[i] = (short)((i % 97u) == 0 ? 0x7FFF : 0);
+	base_vp(&p); p.sends = 0xFF800000u;
+	voice_go(&p);
+	wc_wait(480);
+	for (k=0;k < sizeof(adccr)/sizeof(adccr[0]);k++) {
+		u32 t0,t,ev_ipr = 0,last_ipr = 0,nev = 0,ai,mi,fi;
+		const int mic = (k == 7);
+		wr(ADCCR,0,0); wr(ADCBS,0,0); wr(MICBS,0,0); wr(FXBS,0,0);
+		memset((void *)mem_adc,0x55,8192); memset((void *)mem_mic,0x55,4096); memset((void *)mem_cap,0x55,4096);
+		outpd(io + R_IPR,0x0003F000u);
+		wr(ADCBA,0,mem_adc); wr(MICBA,0,mem_mic); wr(FXBA,0,mem_cap); wr(FXWC,0,0x00030000u);
+		lg("  ADCCR %02Xh (%s Hz,%s%s)%s:\n",adccr[k],rn[adccr[k] & 7u],(adccr[k] & 8u) ? " left" : "",(adccr[k] & 0x10u) ? " right" : "",mic ? ", with the microphone and FX buffers" : "");
+		t0 = wc();
+		wr(ADCBS,0,0x13);	/* 8192 bytes */
+		wr(ADCCR,0,adccr[k]);
+		if (mic) { wr(MICBS,0,0x0F); wr(FXBS,0,0x0F); }	/* 4096 bytes */
+		do {
+			const u32 ipr = inpd(io + R_IPR) & 0x0003F000u;
+			t = (wc() - t0) & 0xFFFFFu;
+			if (ipr != last_ipr) {
+				if (nev < 24) lg("   %6u samples: IPR %08X ADCIDX %u MICIDX %u FXIDX %u\n",t,ipr,rd(0x64,0) & 0xFFFFu,rd(0x63,0) & 0xFFFFu,rd(FXIDX,0) & 0xFFFFu);
+				nev++; ev_ipr |= ipr;
+				outpd(io + R_IPR,ipr);
+				last_ipr = 0;
+				continue;
+			}
+		} while (t < 48000u * 3u / 2u && !((ev_ipr & 0x8000u) && (!mic || (ev_ipr & 0x22000u) == 0x22000u)));
+		ai = rd(0x64,0) & 0xFFFFu; mi = rd(0x63,0) & 0xFFFFu; fi = rd(FXIDX,0) & 0xFFFFu;
+		wr(ADCCR,0,0); wr(ADCBS,0,0); wr(MICBS,0,0); wr(FXBS,0,0);
+		lg("   stopped at %u samples: ADCIDX %u MICIDX %u FXIDX %u, %u IPR changes; ADCIDX after the stop %u\n",t,ai,mi,fi,nev,rd(0x64,0) & 0xFFFFu);
+		lg("   first 48 ADC words:");
+		for (i=0;i < 48;i++) lg(" %d",((short *)mem_adc)[i]);
+		lg("\n");
+		sprintf(fn,"ADC%02Xb.BIN",adccr[k]); if (k == 0 || k == 7) save_bin(fn,(void *)mem_adc,8192);
+		if (mic) {
+			lg("   first 48 microphone words:"); for (i=0;i < 48;i++) lg(" %d",((short *)mem_mic)[i]); lg("\n");
+			lg("   first 48 FX words:"); for (i=0;i < 48;i++) lg(" %d",((short *)mem_cap)[i]); lg("\n");
+			save_bin("FX2b.BIN",(void *)mem_cap,4096);
+		}
+	}
+	outpd(io + R_INTE,0);
+	outpd(io + R_IPR,0x0003F000u);
+	wr(FXWC,0,0);
+	voice_stop();
+	outp(imr_port,imr);
+	dsp_load();
+}
+
 /* ---- part 5: the interval timer and the wall clock ---- */
 static void timer_test(void) {
 	static const u16 tv[] = { 480,100,1023,0,1 };
@@ -1217,7 +1719,9 @@ static int emm_present(void) {
 
 int main(int argc,char **argv) {
 	int force = 0,a,i,sel = 0;
-	enum { T_DSP = 1, T_TIMER = 2, T_VOICE = 4, T_CACHE = 8, T_SERR = 16, T_DSP2 = 32, T_VOICE2 = 64, T_DSP3 = 128, T_VOICE3 = 256, T_V5ONLY = 512 };
+	enum { T_DSP = 1, T_TIMER = 2, T_VOICE = 4, T_CACHE = 8, T_SERR = 16, T_DSP2 = 32, T_VOICE2 = 64, T_DSP3 = 128, T_VOICE3 = 256, T_V5ONLY = 512,
+		T_TANK = 1024, T_NOISE = 2048, T_ENV = 4096, T_CAP = 8192, T_ENV2 = 16384, T_SIX = T_TANK | T_NOISE | T_ENV | T_CAP | T_ENV2 };
+	static u32 saved_tram[0x140];
 	u32 hcfg0,inte0,cmd0,dbg0,ptb0,tcb0,tcbs0,v;
 	u16 ac_master,ac_pcm;
 	union REGS r;
@@ -1234,12 +1738,17 @@ int main(int argc,char **argv) {
 		else if (!stricmp(argv[a],"/dsp3")) sel |= T_DSP3;
 		else if (!stricmp(argv[a],"/voice3")) sel |= T_VOICE3;
 		else if (!stricmp(argv[a],"/cache5")) sel |= T_CACHE | T_V5ONLY;
-		else if (!stricmp(argv[a],"/all")) sel |= T_DSP | T_TIMER | T_VOICE | T_CACHE | T_SERR | T_DSP2 | T_VOICE2 | T_DSP3 | T_VOICE3;
-		else { printf("SLPROBE [/dsp] [/timer] [/voice] [/cache] [/serr] [/dsp2] [/voice2] [/dsp3] [/voice3] [/cache5] [/all] [/force]\n(none named: /dsp3 /voice3 /cache5)\n"); return 1; }
+		else if (!stricmp(argv[a],"/tank")) sel |= T_TANK;
+		else if (!stricmp(argv[a],"/noise")) sel |= T_NOISE;
+		else if (!stricmp(argv[a],"/env")) sel |= T_ENV;
+		else if (!stricmp(argv[a],"/cap")) sel |= T_CAP;
+		else if (!stricmp(argv[a],"/env2")) sel |= T_ENV2;
+		else if (!stricmp(argv[a],"/all")) sel |= T_DSP | T_TIMER | T_VOICE | T_CACHE | T_SERR | T_DSP2 | T_VOICE2 | T_DSP3 | T_VOICE3 | T_SIX;
+		else { printf("SLPROBE [/dsp] [/timer] [/voice] [/cache] [/serr] [/dsp2] [/voice2] [/dsp3] [/voice3] [/cache5] [/tank] [/noise] [/env] [/env2] [/cap] [/all] [/force]\n(none named: /tank /noise /env /env2 /cap)\n"); return 1; }
 	}
-	if (sel == 0) sel = T_DSP3 | T_VOICE3 | T_CACHE | T_V5ONLY;
+	if (sel == 0) sel = T_SIX;
 	logf = fopen("SLPROBE.LOG","w");
-	lg("SLPROBE: SB Live! (EMU10K1) probe for DOSBox-X, version 5\n");
+	lg("SLPROBE: SB Live! (EMU10K1) probe for DOSBox-X, version 6c\n");
 
 	memset(&r,0,sizeof(r)); r.w.ax = 0x1600; int386(0x2F,&r,&r);
 	if ((r.h.al & 0x7F) != 0) { lg("Windows is running: run this in plain DOS.\n"); return 1; }
@@ -1273,6 +1782,7 @@ found:
 		u32 sum = 0;
 		for (i=0;i < 1024;i++) { saved_code[i] = rd(MICROCODE + i,0); sum = sum * 31u + saved_code[i]; }
 		for (i=0;i < 256;i++) saved_gpr[i] = rd(0x100 + i,0);
+		for (i=0;i < 0xA0;i++) { saved_tram[i] = rd(0x200 + i,0); saved_tram[0xA0 + i] = rd(0x300 + i,0); }
 		lg("DSP program checksum %08X, first instructions %08X %08X %08X %08X\n",sum,saved_code[0],saved_code[1],saved_code[2],saved_code[3]);
 	}
 	ac_master = ac97_rd(0x02); ac_pcm = ac97_rd(0x18);
@@ -1280,7 +1790,7 @@ found:
 
 	dump_regs();
 
-	if (sel & (T_DSP | T_TIMER | T_VOICE | T_CACHE | T_DSP2 | T_VOICE2 | T_DSP3 | T_VOICE3)) {
+	if (sel & (T_DSP | T_TIMER | T_VOICE | T_CACHE | T_DSP2 | T_VOICE2 | T_DSP3 | T_VOICE3 | T_SIX)) {
 		/* memory: the page table (16 KB), a silent page, 4 pages of sound memory, the capture buffer, 4 KB aligned */
 		u32 base = dos_alloc(16384u + 4096u + SND_BYTES + CAP_BYTES + 4096u);
 		if (base == 0) { lg("Not enough DOS memory.\n"); goto restore; }
@@ -1292,6 +1802,14 @@ found:
 			((u32 *)mem_ptb)[i] = (page << 1) | (u32)i;
 		}
 		lg("\nMemory: page table %05Xh, silent page %05Xh, sound memory %05Xh, capture %05Xh\n",mem_ptb,mem_silent,mem_snd,mem_cap);
+		if (sel & (T_TANK | T_CAP)) {
+			u32 b2 = dos_alloc(32768u + 8192u + 4096u + 4096u);
+			if (b2 != 0) {
+				b2 = (b2 + 4095u) & ~4095u;
+				mem_ext = b2; mem_adc = b2 + 32768u; mem_mic = mem_adc + 8192u;
+				lg("Memory: external tank %05Xh, ADC capture %05Xh, microphone capture %05Xh\n",mem_ext,mem_adc,mem_mic);
+			}
+		}
 
 		pci_wr(pb,pd,pf,0x04,(cmd0 & 0xFFFFu) | 0x0005u);	/* I/O and bus master */
 		ac97_wr(0x02,ac_master | 0x8000u); ac97_wr(0x18,ac_pcm | 0x8000u);	/* quiet */
@@ -1314,6 +1832,11 @@ found:
 		if (sel & T_VOICE2) voice2_test();
 		if (sel & T_DSP3) dsp3_test();
 		if (sel & T_VOICE3) voice3_test();
+		if (sel & T_NOISE) { dsp4_test(); noise_test(); }
+		if (sel & T_TANK) tank_test();
+		if (sel & T_ENV) env_test();
+		if (sel & T_CAP) cap_test();
+		if (sel & T_ENV2) env2_test();
 		if (sel & T_CACHE) {
 			recs = (rec_t *)malloc(sizeof(rec_t) * MAXREC);
 			if (recs == NULL) { lg("Out of memory.\n"); goto restore; }
@@ -1333,6 +1856,8 @@ restore:
 	wr(DBG,0,0x8000);
 	for (i=0;i < 1024;i++) wr(MICROCODE + i,0,saved_code[i]);
 	for (i=0;i < 256;i++) wr(0x100 + i,0,saved_gpr[i]);
+	for (i=0;i < 0xA0;i++) { wr(0x200 + i,0,saved_tram[i]); wr(0x300 + i,0,saved_tram[0xA0 + i]); }
+	wr(ADCCR,0,0); wr(ADCBS,0,0); wr(MICBS,0,0);
 	wr(DBG,0,dbg0);
 	wr(PTB,0,ptb0); wr(TCB,0,tcb0); wr(TCBS,0,tcbs0);
 	ac97_wr(0x02,ac_master); ac97_wr(0x18,ac_pcm);
