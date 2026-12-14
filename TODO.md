@@ -27,7 +27,10 @@ and 286P.EXE (286_prefetch) and 386.EXE (386_prefetch, 486_prefetch).
   Happens before 2b2532069 too.
   Done in 6dafe2e86: the 32-byte queue read ahead into the next page
   (a prefetch page fault); with paging on, filling ahead now stops at the
-  page end. Not yet tried: Windows 95 on the prefetch core.
+  page end. Windows 95 on 486_prefetch (checked 2026-12-14): boots, and a
+  15 minute Win32 paging stress test (add/adc, BTS, XADD, string copies,
+  recursion) ran without errors at 4 MB (heavy swapping, 13 passes, same as
+  the normal core) and 16 MB. Not compared with a build before 6dafe2e86.
 
 ## Segment protection
 
