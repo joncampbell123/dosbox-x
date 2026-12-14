@@ -21,10 +21,13 @@ and 286P.EXE (286_prefetch) and 386.EXE (386_prefetch, 486_prefetch).
 
 ## Prefetch core
 
-- Windows 3.1 (~/emu/win311 setup) does not reach the desktop with
+- [x] Windows 3.1 (~/emu/win311 setup) does not reach the desktop with
   cputype=486_prefetch: the log fills with "INT10:PutPixel_VGA_w: 320!=280"
   about 21 s in. 386_prefetch and cputype=486 (normal core) boot fine.
   Happens before 2b2532069 too.
+  Done in 6dafe2e86: the 32-byte queue read ahead into the next page
+  (a prefetch page fault); with paging on, filling ahead now stops at the
+  page end. Not yet tried: Windows 95 on the prefetch core.
 
 ## Segment protection
 
