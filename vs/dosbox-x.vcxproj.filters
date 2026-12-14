@@ -282,6 +282,9 @@
     <ClCompile Include="..\src\cpu\flags.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\cpu\sse_fp.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\cpu\mmx.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>

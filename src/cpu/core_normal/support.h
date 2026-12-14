@@ -19,6 +19,7 @@
 #include <math.h>
 #include <string.h>
 #include "lock.h"
+#include "sse_fp.h"
 
 #define LoadMbs(off) (int8_t)(LoadMb(off))
 #define LoadMws(off) (int16_t)(LoadMw(off))
@@ -113,22 +114,30 @@ static INLINE bool SSE_REQUIRE_ALIGNMENT(const PhysPt v) {
 /* NTS: This macro intended for use in normal core */
 #define SSE_ALIGN_EXCEPTION() EXCEPTION(EXCEPTION_GP)
 
-#define STEP(i) SSE_MULPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_MULPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v *= s.v;
+/* SSE instructions: #UD without CR4.OSFXSR (or SSE) or with CR0.EM, #NM with CR0.TS */
+#define SSE_PROLOGUE() {										\
+	if (!CPU_SSE() || (cpu.cr0 & CR0_FPUEMULATION)) goto illegal_opcode;				\
+	if (cpu.cr0 & CR0_TASKSWITCH) EXCEPTION(EXCEPTION_NM);						\
 }
 
-static INLINE void SSE_MULPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+#define SSE2_PROLOGUE() {										\
+	if (!CPU_SSE2() || (cpu.cr0 & CR0_FPUEMULATION)) goto illegal_opcode;				\
+	if (cpu.cr0 & CR0_TASKSWITCH) EXCEPTION(EXCEPTION_NM);						\
 }
 
-static INLINE void SSE_MULSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
+/* unmasked SIMD floating point exception: #XM, or #UD if CR4.OSXMMEXCPT is clear */
+#define SSE_SIMD_EXCEPTION() {										\
+	if (cpu.cr4 & 0x400u) EXCEPTION(EXCEPTION_XM);							\
+	goto illegal_opcode;										\
 }
-#undef STEP
+
+static INLINE bool SSE_MULPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_MUL,d.u32,s.u32,4,0);
+}
+
+static INLINE bool SSE_MULSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_MUL,d.u32,s.u32,1,0);
+}
 
 ////
 
@@ -177,22 +186,13 @@ static INLINE void SSE_XORPS(XMM_Reg &d,const XMM_Reg &s) {
 
 ////
 
-#define STEP(i) SSE_SQRTPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_SQRTPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v = sqrtf(s.v);
+static INLINE bool SSE_SQRTPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_SQRT,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_SQRTPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_SQRTSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_SQRT,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_SQRTSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
@@ -241,19 +241,20 @@ static INLINE void SSE_MOVLPS(XMM_Reg &d,const XMM_Reg &s) {
 ////
 
 static INLINE void SSE_UNPCKLPS(XMM_Reg &d,const XMM_Reg &s) {
-	//d.u32[0] = d.u32[0];
-    d.u32[2] = d.u32[1];
-    d.u32[1] = s.u32[0];
-	d.u32[3] = s.u32[1];
+	const uint32_t s0 = s.u32[0],s1 = s.u32[1];	/* d and s can be the same register */
+	d.u32[2] = d.u32[1];
+	d.u32[1] = s0;
+	d.u32[3] = s1;
 }
 
 ////
 
 static INLINE void SSE_UNPCKHPS(XMM_Reg &d,const XMM_Reg &s) {
+	const uint32_t s2 = s.u32[2],s3 = s.u32[3];	/* d and s can be the same register */
 	d.u32[0] = d.u32[2];
-    d.u32[2] = d.u32[3];
-    d.u32[1] = s.u32[2];
-	d.u32[3] = s.u32[3];
+	d.u32[2] = d.u32[3];
+	d.u32[1] = s2;
+	d.u32[3] = s3;
 }
 
 ////
@@ -268,81 +269,66 @@ static INLINE void SSE_MOVHPS(XMM_Reg &d,const XMM_Reg &s) {
 
 ////
 
-static INLINE void SSE_CVTPI2PS_i(FPU_Reg_32 &d,const int32_t s) {
-	d.v = (float)s;
+static INLINE bool SSE_CVTPI2PS(XMM_Reg &d,const MMX_reg &s) {
+	const uint32_t src[2] = { (uint32_t)s.sd.d0,(uint32_t)s.sd.d1 };
+	return SSEFP_FromInt(d.u32,src,2);
 }
 
-static INLINE void SSE_CVTPI2PS(XMM_Reg &d,const MMX_reg &s) {
-	SSE_CVTPI2PS_i(d.f32[0],s.sd.d0);
-	SSE_CVTPI2PS_i(d.f32[1],s.sd.d1);
-}
-
-static INLINE void SSE_CVTSI2SS(XMM_Reg &d,const uint32_t s) {
-	SSE_CVTPI2PS_i(d.f32[0],(int32_t)s);
+static INLINE bool SSE_CVTSI2SS(XMM_Reg &d,const uint32_t s) {
+	return SSEFP_FromInt(d.u32,&s,1);
 }
 
 ////
 
-static INLINE void SSE_CVTTPS2PI_i(int32_t &d,const FPU_Reg_32 &s) {
-	if (s.v < -0x7FFFFFFF || s.v > 0x7FFFFFFF)
-		d = (int32_t)0x80000000;
-	else if (s.v > 0) // truncate towards zero
-		d = (int32_t)floor(s.v);
-	else // truncate towards zero
-		d = -((int32_t)floor(-s.v));
-}
-
-static INLINE void SSE_CVTTPS2PI(MMX_reg &d,const XMM_Reg &s) {
-	SSE_CVTTPS2PI_i(d.sd.d0,s.f32[0]);
-	SSE_CVTTPS2PI_i(d.sd.d1,s.f32[1]);
+static INLINE bool SSE_CVTxPS2PI(MMX_reg &d,const XMM_Reg &s,const bool trunc) {
+	uint32_t r[2];
+	if (SSEFP_ToInt(r,s.u32,2,trunc)) return true;
+	d.sd.d0 = (int32_t)r[0];
+	d.sd.d1 = (int32_t)r[1];
 	d.fpu.e = 0xFFFF;
+	return false;
 }
 
-static INLINE void SSE_CVTTSS2SI(uint32_t &d,const XMM_Reg &s) {
-	SSE_CVTTPS2PI_i((int32_t&)d,s.f32[0]);
+static INLINE bool SSE_CVTTPS2PI(MMX_reg &d,const XMM_Reg &s) {
+	return SSE_CVTxPS2PI(d,s,true);
+}
+
+static INLINE bool SSE_CVTPS2PI(MMX_reg &d,const XMM_Reg &s) {
+	return SSE_CVTxPS2PI(d,s,false);
+}
+
+static INLINE bool SSE_CVTTSS2SI(uint32_t &d,const XMM_Reg &s) {
+	uint32_t r;
+	if (SSEFP_ToInt(&r,s.u32,1,true)) return true;
+	d = r;
+	return false;
+}
+
+static INLINE bool SSE_CVTSS2SI(uint32_t &d,const XMM_Reg &s) {
+	uint32_t r;
+	if (SSEFP_ToInt(&r,s.u32,1,false)) return true;
+	d = r;
+	return false;
 }
 
 ////
 
-static INLINE void SSE_CVTPS2PI_i(int32_t &d,const FPU_Reg_32 &s) {
-	if (s.v < -0x7FFFFFFF || s.v > 0x7FFFFFFF)
-		d = (int32_t)0x80000000;
-	else // based on rounding mode in MXCSR (TODO)
-		d = (int32_t)s.v;
-}
-
-static INLINE void SSE_CVTPS2PI(MMX_reg &d,const XMM_Reg &s) {
-	SSE_CVTPS2PI_i(d.sd.d0,s.f32[0]);
-	SSE_CVTPS2PI_i(d.sd.d1,s.f32[1]);
-	d.fpu.e = 0xFFFF;
-}
-
-static INLINE void SSE_CVTSS2SI(uint32_t &d,const XMM_Reg &s) {
-	SSE_CVTPS2PI_i((int32_t&)d,s.f32[0]);
-}
-
-////
-
-static INLINE void SSE_COMISS_common(const XMM_Reg &d,const XMM_Reg &s) {
+/* ZF PF CF from the compare, OF SF AF cleared */
+static INLINE bool SSE_COMISS_common(const XMM_Reg &d,const XMM_Reg &s,const bool quiet) {
+	uint32_t zpc;
+	if (SSEFP_Comiss(d.u32[0],s.u32[0],quiet,&zpc)) return true;
 	FillFlags();
 	reg_flags &= ~(FLAG_CF|FLAG_PF|FLAG_AF|FLAG_ZF|FLAG_SF|FLAG_OF);
-
-	if (isnan(d.f32[0].v) || isnan(s.f32[0].v))
-		reg_flags |= FLAG_ZF|FLAG_PF|FLAG_CF; /* unordered compare */
-	else if (d.f32[0].v == s.f32[0].v)
-		reg_flags |= FLAG_ZF;
-	else if (d.f32[0].v > s.f32[0].v)
-		{ /* no change */ }
-	else /* d < s */
-		reg_flags |= FLAG_CF;
+	reg_flags |= zpc;
+	return false;
 }
 
-static INLINE void SSE_UCOMISS(const XMM_Reg &d,const XMM_Reg &s) {
-	SSE_COMISS_common(d,s);
+static INLINE bool SSE_UCOMISS(const XMM_Reg &d,const XMM_Reg &s) {
+	return SSE_COMISS_common(d,s,true);
 }
 
-static INLINE void SSE_COMISS(const XMM_Reg &d,const XMM_Reg &s) {
-	SSE_COMISS_common(d,s);
+static INLINE bool SSE_COMISS(const XMM_Reg &d,const XMM_Reg &s) {
+	return SSE_COMISS_common(d,s,false);
 }
 
 ////
@@ -359,41 +345,23 @@ static INLINE void SSE_MOVMSKPS(uint32_t &d,const XMM_Reg &s) {
 
 ////
 
-#define STEP(i) SSE_RSQRTPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_RSQRTPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v = 1.0f / sqrtf(s.v);
+static INLINE bool SSE_RSQRTPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_RSQRT,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_RSQRTPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_RSQRTSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_RSQRT,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_RSQRTSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
-#define STEP(i) SSE_RCPPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_RCPPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v = 1.0f / s.v;
+static INLINE bool SSE_RCPPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_RCP,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_RCPPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_RCPSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_RCP,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_RCPSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
@@ -412,126 +380,63 @@ static INLINE void SSE_ORPS(XMM_Reg &d,const XMM_Reg &s) {
 
 ////
 
-#define STEP(i) SSE_ADDPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_ADDPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v += s.v;
+static INLINE bool SSE_ADDPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_ADD,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_ADDPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_ADDSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_ADD,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_ADDSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
-#define STEP(i) SSE_SUBPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_SUBPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v -= s.v;
+static INLINE bool SSE_SUBPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_SUB,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_SUBPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_SUBSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_SUB,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_SUBSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
-#define STEP(i) SSE_DIVPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_DIVPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v /= s.v;
+static INLINE bool SSE_DIVPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_DIV,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_DIVPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_DIVSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_DIV,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_DIVSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
-#define STEP(i) SSE_MINPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_MINPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v = std::min(d.v,s.v);
+static INLINE bool SSE_MINPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_MIN,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_MINPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_MINSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_MIN,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_MINSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
-#define STEP(i) SSE_MAXPS_i(d.f32[i],s.f32[i])
-static INLINE void SSE_MAXPS_i(FPU_Reg_32 &d,const FPU_Reg_32 &s) {
-	d.v = std::max(d.v,s.v);
+static INLINE bool SSE_MAXPS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_MAX,d.u32,s.u32,4,0);
 }
 
-static INLINE void SSE_MAXPS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_MAXSS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Arith(SSEFP_MAX,d.u32,s.u32,1,0);
 }
-
-static INLINE void SSE_MAXSS(XMM_Reg &d,const XMM_Reg &s) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 
-#define STEP(i) SSE_CMPPS_i(d.u32[i],d.f32[i],s.f32[i],cf)
-static INLINE void SSE_CMPPS_i(uint32_t &d,const FPU_Reg_32 &s1,const FPU_Reg_32 &s2,const uint8_t cf) {
-	switch (cf) {
-		case 0:/*CMPEQPS*/	d = (s1.v == s2.v) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-		case 1:/*CMPLTPS*/	d = (s1.v <  s2.v) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-		case 2:/*CMPLEPS*/	d = (s1.v <= s2.v) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-		case 3:/*CMPUNORDPS*/	d = ( isnan(s1.v) ||  isnan(s2.v)) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-		case 4:/*CMPNEQPS*/	d = (s1.v != s2.v) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-		case 5:/*CMPNLTPS*/	d = (s1.v >= s2.v) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-		case 6:/*CMPNLEPS*/	d = (s1.v >  s2.v) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-		case 7:/*CMPORDPS*/	d = (!isnan(s1.v) && !isnan(s2.v)) ? (uint32_t)0xFFFFFFFFul : (uint32_t)0x00000000ul; break;
-	}
+static INLINE bool SSE_CMPPS(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
+	return SSEFP_Arith(SSEFP_CMP,d.u32,s.u32,4,cf);
 }
 
-static INLINE void SSE_CMPPS(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
-	STEP(0);
-	STEP(1);
-	STEP(2);
-	STEP(3);
+static INLINE bool SSE_CMPSS(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
+	return SSEFP_Arith(SSEFP_CMP,d.u32,s.u32,1,cf);
 }
-
-static INLINE void SSE_CMPSS(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
-	STEP(0);
-}
-#undef STEP
 
 ////
 

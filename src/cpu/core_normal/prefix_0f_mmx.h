@@ -27,7 +27,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 10 MOVUPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVUPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -39,7 +39,7 @@
 				}
 				break;
 			case MP_F3:									/* F3 0F 10 MOVSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -53,7 +53,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 10 MOVUPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVUPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -65,7 +65,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 10 MOVSD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					fpu.xmmreg[reg].u64[0] = fpu.xmmreg[rm & 7].u64[0];
 				} else {
@@ -86,7 +86,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 11 MOVUPS r/m, reg */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVUPS(fpu.xmmreg[rm & 7],fpu.xmmreg[reg]);
 				} else {
@@ -98,7 +98,7 @@
 				}
 				break;
 			case MP_F3:									/* F3 0F 11 MOVSS r/m, reg */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVSS(fpu.xmmreg[rm & 7],fpu.xmmreg[reg]);
 				} else {
@@ -109,7 +109,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 11 MOVUPD r/m, reg */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					fpu.xmmreg[rm & 7] = fpu.xmmreg[reg];
 				} else {
@@ -119,7 +119,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 11 MOVSD r/m, reg */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					fpu.xmmreg[rm & 7].u64[0] = fpu.xmmreg[reg].u64[0];
 				} else {
@@ -139,7 +139,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 12 MOVHLPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVHLPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {								/* 0F 12 MOVLPS reg, r/m */
@@ -150,7 +150,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 12 MOVLPD reg, m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
 					GetEAa;
@@ -169,7 +169,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 13 MOVLPS r/m, reg */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					goto illegal_opcode;
 				} else {
@@ -180,7 +180,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 13 MOVLPD m64, reg */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
 					GetEAa;
@@ -199,18 +199,20 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 14 UNPCKLPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_UNPCKLPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					xmmsrc.u64[0] = LoadMq(eaa); /* this takes from the LOWER quadword */
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
+					xmmsrc.u64[0] = LoadMq(eaa);
+					xmmsrc.u64[1] = LoadMq(eaa+8u);
 					SSE_UNPCKLPS(fpu.xmmreg[reg],xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 14 UNPCKLPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_UNPCKLPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -234,18 +236,20 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 15 UNPCKHPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_UNPCKHPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					xmmsrc.u64[1] = LoadMq(eaa+8); /* this takes from the UPPER quadword */
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
+					xmmsrc.u64[0] = LoadMq(eaa);
+					xmmsrc.u64[1] = LoadMq(eaa+8u);
 					SSE_UNPCKHPS(fpu.xmmreg[reg],xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 15 UNPCKHPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_UNPCKHPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -269,7 +273,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 16 MOVLHPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVLHPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {								/* 0F 16 MOVHPS reg, r/m */
@@ -280,7 +284,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 16 MOVHPD reg, m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
 					GetEAa;
@@ -299,18 +303,16 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 17 MOVHPS r/m, reg */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					goto illegal_opcode;
 				} else {
 					GetEAa;
-					XMM_Reg xmmdst;
-					SSE_MOVHPS(xmmdst,fpu.xmmreg[reg]);
-					SaveMq(eaa,xmmdst.u64[1]); /* modifies only upper 64 bits */
+					SaveMq(eaa,fpu.xmmreg[reg].u64[1]);	/* the high quadword */
 				}
 				break;
 			case MP_66:									/* 66 0F 17 MOVHPD m64, reg */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
 					GetEAa;
@@ -340,7 +342,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 28 MOVAPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVAPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -353,7 +355,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 28 MOVAPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVAPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -377,7 +379,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 29 MOVAPS r/m, reg */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_MOVAPS(fpu.xmmreg[rm & 7],fpu.xmmreg[reg]);
 				} else {
@@ -390,7 +392,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 29 MOVAPD r/m, reg */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					fpu.xmmreg[rm & 7] = fpu.xmmreg[reg];
 				} else {
@@ -412,27 +414,28 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 2A CVTPI2PS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_CVTPI2PS(fpu.xmmreg[reg],*reg_mmx[rm & 7]);
+					EnterMMX();
+					if (SSE_CVTPI2PS(fpu.xmmreg[reg],*reg_mmx[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					MMX_reg mmxsrc;
 					mmxsrc.q = LoadMq(eaa);
-					SSE_CVTPI2PS(fpu.xmmreg[reg],mmxsrc);
+					if (SSE_CVTPI2PS(fpu.xmmreg[reg],mmxsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 2A CVTSI2SS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_CVTSI2SS(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0]);
+					if (SSE_CVTSI2SS(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
-					SSE_CVTSI2SS(fpu.xmmreg[reg],LoadMd(eaa));
+					if (SSE_CVTSI2SS(fpu.xmmreg[reg],LoadMd(eaa))) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 2A CVTSI2SD reg, r/m32 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTSI2SD(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0]);
 				} else {
@@ -441,7 +444,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 2A CVTPI2PD reg, mm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTPI2PD(fpu.xmmreg[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -463,7 +466,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 2B MOVNTPS r/m, reg */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					goto illegal_opcode;
 				} else {
@@ -474,7 +477,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 2B MOVNTPD m128, reg */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
 					GetEAa;
@@ -495,29 +498,30 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 2C CVTTPS2PI reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
+				EnterMMX();
 				if (rm >= 0xc0) {
-					SSE_CVTTPS2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_CVTTPS2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = LoadMq(eaa);
-					SSE_CVTTPS2PI(*reg_mmx[reg],xmmsrc);
+					if (SSE_CVTTPS2PI(*reg_mmx[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 2C CVTTSS2SI reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_CVTTSS2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
+					if (SSE_CVTTSS2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_CVTTSS2SI(cpu_regs.regs[reg].dword[0],xmmsrc);
+					if (SSE_CVTTSS2SI(cpu_regs.regs[reg].dword[0],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 2C CVTTSD2SI reg32, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTTSD2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
 				} else {
@@ -528,7 +532,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 2C CVTTPD2PI mm, xmm/m128 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTTPD2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -552,29 +556,30 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 2D CVTPS2PI reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
+				EnterMMX();
 				if (rm >= 0xc0) {
-					SSE_CVTPS2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_CVTPS2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = LoadMq(eaa);
-					SSE_CVTPS2PI(*reg_mmx[reg],xmmsrc);
+					if (SSE_CVTPS2PI(*reg_mmx[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 2D CVTSS2SI reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_CVTSS2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
+					if (SSE_CVTSS2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_CVTSS2SI(cpu_regs.regs[reg].dword[0],xmmsrc);
+					if (SSE_CVTSS2SI(cpu_regs.regs[reg].dword[0],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 2D CVTSD2SI reg32, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTSD2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
 				} else {
@@ -585,7 +590,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 2D CVTPD2PI mm, xmm/m128 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTPD2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -609,18 +614,18 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 2E UCOMISS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_UCOMISS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_UCOMISS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_UCOMISS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_UCOMISS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 2E UCOMISD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_COMISD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -642,18 +647,18 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 2F COMISS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_COMISS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_COMISS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_COMISS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_COMISS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 2F COMISD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_COMISD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -675,14 +680,14 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 50 MOVMSKPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0)
 					SSE_MOVMSKPS(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
 				else
 					goto illegal_opcode;
 				break;
 			case MP_66:									/* 66 0F 50 MOVMSKPD reg32, xmm */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0)
 					SSE2_MOVMSKPD(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
 				else
@@ -700,32 +705,31 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 51 SQRTPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_SQRTPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_SQRTPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_SQRTPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_SQRTPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 51 SQRTSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_SQRTSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_SQRTSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_SQRTSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_SQRTSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 51 SQRTPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_SQRTPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -738,7 +742,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 51 SQRTSD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_SQRTSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -760,28 +764,27 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 52 RSQRTPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_RSQRTPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_RSQRTPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_RSQRTPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_RSQRTPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 52 RSQRTSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_RSQRTSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_RSQRTSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_RSQRTSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_RSQRTSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -796,28 +799,27 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 53 RCPPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_RCPPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_RCPPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_RCPPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_RCPPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 53 RCPSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_RCPSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_RCPSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_RCPSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_RCPSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -832,7 +834,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 54 ANDPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_ANDPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -845,7 +847,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 54 ANDPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_ANDPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -869,7 +871,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 55 ANDNPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_ANDNPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -882,7 +884,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 55 ANDNPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_ANDNPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -906,7 +908,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 56 ORPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_ORPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -919,7 +921,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 56 ORPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_ORPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -943,7 +945,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 57 XORPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_XORPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -956,7 +958,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 57 XORPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_XORPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -980,33 +982,31 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 58 ADDPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_ADDPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_ADDPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_ADDPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_ADDPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 58 ADDSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_ADDSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_ADDSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
-					xmmsrc.u64[0] = LoadMq(eaa);
-					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_ADDSS(fpu.xmmreg[reg],xmmsrc);
+					xmmsrc.u32[0] = LoadMd(eaa);
+					if (SSE_ADDSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 58 ADDPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_ADDPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1019,7 +1019,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 58 ADDSD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_ADDSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1041,32 +1041,31 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 59 MULPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MULPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_MULPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_MULPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_MULPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 59 MULSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MULSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_MULSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_MULSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_MULSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 59 MULPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_MULPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1079,7 +1078,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 59 MULSD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_MULSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1101,7 +1100,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 5A CVTPS2PD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTPS2PD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1112,7 +1111,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 5A CVTPD2PS reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTPD2PS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1125,7 +1124,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 5A CVTSD2SS reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTSD2SS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1136,7 +1135,7 @@
 				}
 				break;
 			case MP_F3:									/* F3 0F 5A CVTSS2SD reg, xmm/m32 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTSS2SD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1158,7 +1157,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 5B CVTDQ2PS reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTDQ2PS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1171,7 +1170,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 5B CVTPS2DQ reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTPS2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1184,7 +1183,7 @@
 				}
 				break;
 			case MP_F3:									/* F3 0F 5B CVTTPS2DQ reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTTPS2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1208,32 +1207,31 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 5C SUBPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_SUBPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_SUBPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_SUBPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_SUBPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5C SUBSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_SUBSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_SUBSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_SUBSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_SUBSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5C SUBPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_SUBPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1246,7 +1244,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 5C SUBSD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_SUBSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1268,32 +1266,31 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 5D MINPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MINPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_MINPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_MINPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_MINPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5D MINSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MINSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_MINSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_MINSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_MINSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5D MINPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_MINPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1306,7 +1303,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 5D MINSD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_MINSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1328,32 +1325,31 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 5E DIVPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_DIVPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_DIVPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_DIVPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_DIVPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5E DIVSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_DIVSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_DIVSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_DIVSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_DIVSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5E DIVPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_DIVPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1366,7 +1362,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 5E DIVSD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_DIVSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1388,32 +1384,31 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 5F MAXPS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MAXPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_MAXPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_MAXPS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_MAXPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5F MAXSS reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MAXSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					if (SSE_MAXSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_MAXSS(fpu.xmmreg[reg],xmmsrc);
+					if (SSE_MAXSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5F MAXPD reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_MAXPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -1426,7 +1421,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F 5F MAXSD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_MAXSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -2000,8 +1995,8 @@
 	CASE_0F_MMX(0x70)												/* PSHUFW Pq,Qq,imm8 */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
-		if (last_prefix != MP_NONE) {
-			if (last_prefix == MP_NONE || !CPU_SSE2()) goto illegal_opcode;
+		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
+			SSE2_PROLOGUE();
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			XMM_Reg xmmsrc;
@@ -2019,8 +2014,9 @@
 			else SSE2_PSHUFHW(fpu.xmmreg[reg],xmmsrc,imm8);
 			break;
 		}
+		if (MMX_CoprocessorException()) RUNEXCEPTION();
+		EnterMMX();
 		GetRM;
-		uint8_t imm8 = Fetchb();
 		MMX_reg* dest=lookupRMregMM[rm];
 		MMX_reg src;
 		if (rm>=0xc0) {
@@ -2029,6 +2025,7 @@
 			GetEAa;
 			src.q = LoadMq(eaa);
 		}
+		const uint8_t imm8 = Fetchb();	/* after the displacement */
 		dest->uw.w0 = src.uwa[ imm8     &3u]; /* uwa[0] is uw.w0, see MMX_reg union */
 		dest->uw.w1 = src.uwa[(imm8>>2u)&3u];
 		dest->uw.w2 = src.uwa[(imm8>>4u)&3u];
@@ -2376,6 +2373,7 @@
 	CASE_0F_MMX(0xae)
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+		if (last_prefix != MP_NONE && !CPU_SSE2()) goto illegal_opcode;	/* Pentium III: 66h/F2h/F3h 0F AE is #UD */
 		{
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
@@ -2397,6 +2395,7 @@
 						if (FPU_CoprocessorException()) RUNEXCEPTION();
 						GetEAa;
 						if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
+						if (CPU_SSE() && (LoadMd(eaa+0x18u) & ~CPU_MXCSR_MASK)) EXCEPTION(EXCEPTION_GP);	/* reserved MXCSR bits */
 						CPU_FXRSTOR(eaa);
 					}
 					else {
@@ -2405,7 +2404,7 @@
 					break;
 				case 2:
 					if (rm < 0xC0) {							/* 0F AE /2 LDMXCSR <m> */
-						if (MMX_CoprocessorException()) RUNEXCEPTION();
+						SSE_PROLOGUE();
 						GetEAa;
 						if (!CPU_LDMXCSR(eaa)) EXCEPTION(EXCEPTION_GP);
 					}
@@ -2415,7 +2414,7 @@
 					break;
 				case 3:
 					if (rm < 0xC0) {							/* 0F AE /3 STMXCSR <m> */
-						if (MMX_CoprocessorException()) RUNEXCEPTION();
+						SSE_PROLOGUE();
 						GetEAa;
 						if (!CPU_STMXCSR(eaa)) EXCEPTION(EXCEPTION_GP);
 					}
@@ -2465,40 +2464,35 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F C2 CMPPS reg, r/m, imm8 */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					/* FIXME: Documentation says these are "reserved", doesn't say it causes a #UD, what really happens? */
-					if ((cf=Fetchb()) > 7) goto illegal_opcode;
-					SSE_CMPPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf);
+					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
+					if (SSE_CMPPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf)) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					/* FIXME: Documentation says these are "reserved", doesn't say it causes a #UD, what really happens? */
-					if ((cf=Fetchb()) > 7) goto illegal_opcode;
-					SSE_CMPPS(fpu.xmmreg[reg],xmmsrc,cf);
+					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
+					if (SSE_CMPPS(fpu.xmmreg[reg],xmmsrc,cf)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F C2 CMPSS reg, r/m, imm8 */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					/* FIXME: Documentation says these are "reserved", doesn't say it causes a #UD, what really happens? */
-					if ((cf=Fetchb()) > 7) goto illegal_opcode;
-					SSE_CMPSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf);
+					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
+					if (SSE_CMPSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf)) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
-					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u32[0] = LoadMd(eaa);
-					/* FIXME: Documentation says these are "reserved", doesn't say it causes a #UD, what really happens? */
-					if ((cf=Fetchb()) > 7) goto illegal_opcode;
-					SSE_CMPSS(fpu.xmmreg[reg],xmmsrc,cf);
+					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
+					if (SSE_CMPSS(fpu.xmmreg[reg],xmmsrc,cf)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F C2 CMPPD reg, r/m, imm8 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					if ((cf=Fetchb()) > 7) goto illegal_opcode;
 					SSE2_CMPPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf);
@@ -2513,7 +2507,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F C2 CMPSD reg, xmm/m64, imm8 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					if ((cf=Fetchb()) > 7) goto illegal_opcode;
 					SSE2_CMPSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf);
@@ -2547,9 +2541,11 @@
 		uint32_t src;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F C4 PINSRW reg, r/m, imm8 */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
 					MMX_PINSRW(*reg_mmx[reg],cpu_regs.regs[rm & 7].dword[0],imm);
@@ -2561,7 +2557,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F C4 PINSRW reg, r/m, imm8 */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
 					SSE_PINSRW(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0],imm);
@@ -2583,9 +2579,11 @@
 		uint8_t imm;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F C5 PEXTRW reg, r/m, imm8 */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
 					MMX_PEXTRW(cpu_regs.regs[reg].dword[0],*reg_mmx[rm & 7],imm);
@@ -2594,7 +2592,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F C5 PEXTRW reg, r/m, imm8 */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
 					SSE_PEXTRW(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7],imm);
@@ -2616,7 +2614,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F C6 SHUFPS reg, r/m, imm8 */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
 					SSE_SHUFPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],imm);
@@ -2630,7 +2628,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F C6 SHUFPD reg, r/m, imm8 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
 					SSE2_SHUFPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],imm);
@@ -2765,7 +2763,7 @@
 	CASE_0F_MMX(0xD4)												/* 66 0F D4 PADDQ reg, r/m */
 	{
 		if (last_prefix == MP_NONE) {						/* MMX form (SSE2) */
-			if (!CPU_SSE2()) goto illegal_opcode;
+			SSE2_PROLOGUE();
 			if (MMX_CoprocessorException()) RUNEXCEPTION();
 			EnterMMX();
 			GetRM;
@@ -2836,7 +2834,7 @@
 	CASE_0F_MMX(0xd6)												/* 66 0F D6 MOVQ xmm/m64, reg */
 	{
 		if (last_prefix == MP_F3 || last_prefix == MP_F2) {		/* F3 0F D6 MOVQ2DQ reg, mm; F2 0F D6 MOVDQ2Q mm, r/m */
-			if (!CPU_SSE2()) goto illegal_opcode;
+			SSE2_PROLOGUE();
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm < 0xc0) goto illegal_opcode;
@@ -2868,16 +2866,18 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F D7 PMOVMSKB reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0)
 					MMX_PMOVMSKB(cpu_regs.regs[reg].dword[0],*reg_mmx[rm & 7]);
 				else
 					goto illegal_opcode;
 				break;
 			case MP_66:									/* 66 0F D7 PMOVMSKB reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0)
 					SSE_PMOVMSKB(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
 				else
@@ -2977,9 +2977,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F DA PMINUB reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PMINUB(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -2990,7 +2992,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F DA PMINUB reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PMINUB(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3122,9 +3124,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F DE PMAXUB reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PMAXUB(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -3135,7 +3139,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F DE PMAXUB reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PMAXUB(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3189,9 +3193,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F E0 PAVGB reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PAVGB(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -3202,7 +3208,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F E0 PAVGB reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PAVGB(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3308,9 +3314,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F E3 PAVGW reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PAVGW(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -3321,7 +3329,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F E3 PAVGW reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PAVGW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3342,9 +3350,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F E4 PMULHUW reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PMULHUW(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -3355,7 +3365,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F E4 PMULHUW reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PMULHUW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3419,7 +3429,7 @@
 
 		switch (last_prefix) {
 			case MP_F3:									/* F3 0F E6 CVTDQ2PD reg, xmm/m64 */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTDQ2PD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3430,7 +3440,7 @@
 				}
 				break;
 			case MP_F2:									/* F2 0F E6 CVTPD2DQ reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTPD2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3443,7 +3453,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F E6 CVTTPD2DQ reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE2_CVTTPD2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3465,9 +3475,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F E7 MOVNTQ r/m, reg */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					goto illegal_opcode;
 				} else {
@@ -3572,9 +3584,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F EA PMINSW reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PMINSW(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -3585,7 +3599,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F EA PMINSW reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PMINSW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3717,9 +3731,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F EE PMAXSW reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PMAXSW(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -3730,7 +3746,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F EE PMAXSW reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PMAXSW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -3895,7 +3911,7 @@
 	CASE_0F_MMX(0xF4)												/* 66 0F F4 PMULUDQ reg, r/m */
 	{
 		if (last_prefix == MP_NONE) {						/* MMX form (SSE2) */
-			if (!CPU_SSE2()) goto illegal_opcode;
+			SSE2_PROLOGUE();
 			if (MMX_CoprocessorException()) RUNEXCEPTION();
 			EnterMMX();
 			GetRM;
@@ -3978,9 +3994,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F F6 PSADBW reg, r/m */
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();
+				EnterMMX();
 				if (rm >= 0xc0) {
 					MMX_PSADBW(*reg_mmx[reg],*reg_mmx[rm & 7]);
 				} else {
@@ -3991,7 +4009,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F F6 PSADBW reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || !CPU_SSE()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					SSE_PSADBW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
 				} else {
@@ -4012,10 +4030,12 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 
-		switch (last_prefix) {
+		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F F7 MASKMOVQ reg, r/m */
 				if (rm >= 0xc0) {
 					if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+					if (MMX_CoprocessorException()) RUNEXCEPTION();
+					EnterMMX();
 					/* the MSB of each byte in second operand indicates whether to write the corresponding byte value from the first operand
 					 * i.e. MASKMOVQ mm1,mm2 would selectively write bytes from mm1 according to MSBs of each byte in mm1. The target memory
 					 * location is DS:EDI (DS can be overridden by a segment prefix). */
@@ -4037,7 +4057,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F F7 MASKMOVDQU reg, r/m */
-				if (!CPU_SSE2()) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					PhysPt aa = BaseDS + (reg_edi & AddrMaskTable[core.prefixes & PREFIX_ADDR]);
 					const XMM_Reg &data = fpu.xmmreg[reg];
@@ -4168,7 +4188,7 @@
 	CASE_0F_MMX(0xFB)												/* 66 0F FB PSUBQ reg, r/m */
 	{
 		if (last_prefix == MP_NONE) {						/* MMX form (SSE2) */
-			if (!CPU_SSE2()) goto illegal_opcode;
+			SSE2_PROLOGUE();
 			if (MMX_CoprocessorException()) RUNEXCEPTION();
 			EnterMMX();
 			GetRM;

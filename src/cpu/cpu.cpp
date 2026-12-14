@@ -3457,7 +3457,7 @@ uint32_t CPU_Signature(void) {
 		case CPU_ARCHTYPE_PENTIUMII:	return enable_syscall?0x633:0x631; /* intel pentium II */
 		case CPU_ARCHTYPE_PENTIUM4:	return 0xF24; /* intel pentium 4 (Northwood): family 15, model 2, stepping 4 */
 		case CPU_ARCHTYPE_PENTIUMIII:
-		case CPU_ARCHTYPE_EXPERIMENTAL:	return 0x643; /* intel pentium III */
+		case CPU_ARCHTYPE_EXPERIMENTAL:	return 0x686; /* intel pentium III (Coppermine): family 6, model 8, stepping 6 */
 		default:			return 0;
 	}
 }
@@ -3470,7 +3470,9 @@ bool CPU_CPUID(void) {
 
 	switch (reg_eax) {
 		case 0:	/* Vendor ID String and maximum level? */
-			if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMIII || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4)
+			if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMIII)
+				reg_eax=p3psn.enabled?3:2;  /* Maximum level: 2 when the serial number is disabled, as on a real Pentium III */
+			else if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4)
 				reg_eax=3;  /* Maximum level */
 			else
 				reg_eax=1;  /* Maximum level */
@@ -3578,10 +3580,20 @@ bool CPU_CPUID(void) {
 				/* NTS: Windows XP considers these values SOOOOO IMPORTANT that if we don't return any here
 				 *      the NT kernel will just spin endlessly in an infinite loop with interrupts disabled
 				 *      instead of, you know, booting up. But only if it sees a Pentium III. */
-				reg_eax=0x00004301; /* AL=1 desc 43h */
-				reg_ebx=0x00000000;
-				reg_ecx=0x00000000;
-				reg_edx=0x00000000;
+				if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMIII) {
+					/* a real Pentium III Coppermine (CPUID 686h): AL=1, descriptors 01h 02h 03h (TLBs),
+					 * 82h (256KB L2), 08h (16KB L1 code), 04h (TLB), 0Ch (16KB L1 data) */
+					reg_eax=0x03020101;
+					reg_ebx=0x00000000;
+					reg_ecx=0x00000000;
+					reg_edx=0x0C040882;
+				}
+				else {
+					reg_eax=0x00004301; /* AL=1 desc 43h */
+					reg_ebx=0x00000000;
+					reg_ecx=0x00000000;
+					reg_edx=0x00000000;
+				}
 			}
 			else {
 				reg_eax=0x00000000;
@@ -5403,7 +5415,9 @@ void CPU_CMPXCHG8B(PhysPt eaa) {
 }
 
 bool CPU_LDMXCSR(PhysPt eaa) {
-	fpu.mxcsr = mem_readd(eaa);
+	const uint32_t v = mem_readd(eaa);
+	if (v & ~CPU_MXCSR_MASK) return false;	/* reserved bits: #GP */
+	fpu.mxcsr = v;
 	return true;
 }
 

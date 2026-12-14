@@ -277,6 +277,10 @@ bool MMX_CoprocessorException(void);
 #define EXCEPTION_GP			13u
 #define EXCEPTION_PF			14u
 #define EXCEPTION_MF			16u
+#define EXCEPTION_XM			19u
+
+/* MXCSR bits that LDMXCSR and FXRSTOR accept (no DAZ, as on the Pentium III), others #GP */
+#define CPU_MXCSR_MASK			0xFFBFu
 
 #define CR0_PROTECTION			0x00000001u
 #define CR0_MONITORPROCESSOR	0x00000002u

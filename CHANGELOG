@@ -1,4 +1,26 @@
 Next version:
+  - [AI] CPU: Pentium III SSE fixes from a new test (doslib SSE.EXE) checked
+    against a real Pentium III (family 6 model 8). SSE floating point is now
+    emulated in software (new src/cpu/sse_fp.cpp) instead of with host floats:
+    MXCSR exception flags, rounding modes, flush to zero, NaN, min/max and
+    compare rules, denormal operands, and unmasked exceptions (#XM, or #UD
+    with CR4.OSXMMEXCPT clear, destination left unchanged) for ADD/SUB/MUL/
+    DIV/MIN/MAX/SQRT/CMP PS/SS, COMISS/UCOMISS and the CVT instructions.
+    RCPPS/RCPSS/RSQRTPS/RSQRTSS give the Pentium III's results bit for bit.
+    CMPSS no longer raises #UD, and CMPPS/CMPSS ignore immediate bits 3-7.
+    LDMXCSR and FXRSTOR raise #GP for reserved MXCSR bits (and DAZ). FXSAVE
+    leaves the MXCSR_MASK field alone on pentium_iii. SSE instructions raise
+    #UD with CR0.EM and #NM with CR0.TS; LDMXCSR/STMXCSR need CR4.OSFXSR.
+    Scalar memory operands read 4 bytes without an alignment check;
+    UNPCKLPS/UNPCKHPS read 16 aligned bytes; MOVHPS m64,xmm stores the high
+    quadword; UNPCKLPS/UNPCKHPS with the same register twice; PSHUFW with a
+    memory operand fetched the immediate before the displacement. The SSE
+    integer instructions on MMX registers (PAVGB, PINSRW, PSADBW, MASKMOVQ,
+    ...) check CR0.EM/TS and enter MMX state like the other MMX instructions,
+    and without SSE2 ignore a 66h/F2h/F3h prefix as a Pentium III does;
+    66h/F2h/F3h 0F AE raises #UD. CPUID on pentium_iii reports a Coppermine
+    (signature 686h instead of the nonexistent model 4, and its leaf 2 cache
+    descriptors), and maximum leaf 2 when the serial number is disabled.
   - [AI] Dynamic core (dynamic_x86, 32-bit x86 hosts): ModR/M memory operands
     now get the segment limit check that the x86-64 code generator has
     (#GP/#SS past the segment limit, "segment limits" setting).
