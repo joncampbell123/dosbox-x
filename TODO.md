@@ -6,42 +6,22 @@ Remaining problems found by the CPU tests in doslib-ai `testing/cpu/ins`
 and `src/cpu/core_dyn_x86/decoder.h`. The simple core skips limit checks by
 design, to stay fast.
 
+8086.EXE, 286.EXE and 286P.EXE pass on the normal, prefetch, full and dynamic
+cores since 1c57b9771 (type checks, accessed bits, B=0 expand-down, dynamic
+core PUSH/POP #SS, full core MOV CS and string limits, 286 SMSW, 8086 SHR
+flags and string word wrap).
+
 ## Segment protection
 
-- The upper bound of an expand-down data segment with B=0 is FFFFh, not
-  FFFFFFFFh. This needs the B bit of each segment in `Segs`. The KVM core
-  syncs `Segs`, so coordinate the change with it. 286P.EXE: "expand-down mov
-  ax,[FFFF]".
-- Type checks on memory accesses: writes through a read-only data segment or
-  a code segment, and reads through an execute-only code segment, should
-  raise #GP(0) (#SS for SS). 286P.EXE: "PM selectors: write through code DS",
-  "write through read-only DS".
-- Set the accessed bit in the descriptor when a segment register is loaded
-  (GDT and LDT entries). 286P.EXE: "PM entry: DLIM accessed bit", "PM
-  selectors: accessed bits".
 - Pushes done while an exception or interrupt is delivered, and during far
   CALL/RET/IRET in cpu.cpp, are not limit-checked. 286P.EXE's "Ring 3" group
   passes on the normal and full cores now (checked 2026-12-14; its "pop past
   SS limit" used to give #DF instead of #SS), so the remaining cases need a
   test of their own.
-- The dynamic core does not check the stack limit on PUSH/POP. 286P.EXE:
-  "Ring 3: push, expand-down SS" and "pop past SS limit" give #GP instead of
-  #SS.
 - The 286 core's string instructions still use the FFFFh "no check" limit
   value.
-
-## Instructions
-
-- With cputype=8086 (no count masking), SHR r8/r16 by CL=33 gives the wrong
-  flags (`src/cpu/flags.cpp`, lazy flags for large shift counts). 8086.EXE:
-  30 SHR failures.
-- Full core, cputype=386, 286.EXE: `MOV CS,AX` (8E C8) does not raise #UD,
-  and MOVSW from [FFFF] does not raise #GP in real mode (string instructions
-  are not limit-checked).
-- cputype=286, 286.EXE: SMSW should return 1 in MSW bits 4-15 on a 286
-  (DOSBox-X returns 0).
-- cputype=286, 286.EXE: "Seg wrap: movsw from [FFFF]" reads the second byte
-  from offset 10000h instead of wrapping to offset 0000h.
+- The dynamic_rec core has no segment limit checks at all: 386.EXE "PM
+  limits" fails 5 of 16 there (G=1 limit 0, expand-down B=1, 64KB limit).
 
 ## Full core (core=full)
 
