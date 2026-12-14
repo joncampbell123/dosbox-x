@@ -2,14 +2,29 @@
 
 Remaining problems found by the CPU tests in doslib-ai `testing/cpu/ins`
 (8086.EXE, 286.EXE, 286P.EXE, 386.EXE). The segment limit checks are in
-`src/cpu/core_normal/seglimit.h` (normal and 286 cores), `src/cpu/core_full.cpp`
-and `src/cpu/core_dyn_x86/decoder.h`. The simple core skips limit checks by
+`src/cpu/core_normal/seglimit.h` (normal and 286 cores, and the prefetch cores
+since 2b2532069), `src/cpu/core_full.cpp`, `src/cpu/core_dyn_x86/decoder.h` and
+`src/cpu/core_dynrec/decoder_basic.h`. The simple core skips limit checks by
 design, to stay fast.
 
-8086.EXE, 286.EXE and 286P.EXE pass on the normal, prefetch, full and dynamic
-cores since 1c57b9771 (type checks, accessed bits, B=0 expand-down, dynamic
-core PUSH/POP #SS, full core MOV CS and string limits, 286 SMSW, 8086 SHR
-flags and string word wrap).
+8086.EXE, 286.EXE and 286P.EXE pass on the normal, full and dynamic cores
+since 1c57b9771 (type checks, accessed bits, B=0 expand-down, dynamic core
+PUSH/POP #SS, full core MOV CS and string limits, 286 SMSW, 8086 SHR flags
+and string word wrap). 386.EXE, including its "PF restart" group, passes on
+the normal, full, dynamic_x86 and dynamic_rec cores since c869b10c6.
+
+The prefetch core is selected with cputype=..._prefetch (core=normal), not
+core=prefetch, which is not a core name and falls back to core=auto. Results
+from runs with core=prefetch before 2026-12-14 were not the prefetch core.
+Since 2b2532069 the prefetch core passes 8086.EXE (8086_prefetch), 286.EXE
+and 286P.EXE (286_prefetch) and 386.EXE (386_prefetch, 486_prefetch).
+
+## Prefetch core
+
+- Windows 3.1 (~/emu/win311 setup) does not reach the desktop with
+  cputype=486_prefetch: the log fills with "INT10:PutPixel_VGA_w: 320!=280"
+  about 21 s in. 386_prefetch and cputype=486 (normal core) boot fine.
+  Happens before 2b2532069 too.
 
 ## Segment protection
 
