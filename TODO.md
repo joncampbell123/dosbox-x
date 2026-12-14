@@ -62,6 +62,19 @@ Goal: make the full core compatible enough to run Windows 95.
   Checked with the "PF restart" group of doslib 386.EXE (2c3702cba) and
   Windows 95 at 4 MB RAM, which did not reach the desktop on core=full before.
 
+# Mapper: AUTOTYPE
+
+- [x] Crash at exit in Typer::Callback when DOSBox-X exits during a sequence
+  (the mapper freed the key events while the thread pressed one). Fixed in
+  ce5a9eada: MAPPER_Shutdown stops the thread first, and its waits end at once
+  on exit. "Couldn't find a button named ..." at the end of a run was the same
+  cause (the event list was already empty), not a start-up problem: a sequence
+  started with -w 0 types correctly (checked 2026-12-14).
+- The typing thread calls CEvent::Active() from outside the emulation thread,
+  which the mapper functions are not written for (see the comment above class
+  Typer in src/gui/sdl_mapper.cpp, which suggests PIC_AddEvent() instead of a
+  thread). No failure seen from this yet.
+
 # PIIX3/PIIX4 emulation
 
 - Well, now that enough is there for bus mastering, and you have the Intel
