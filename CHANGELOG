@@ -1,4 +1,14 @@
 Next version:
+  - [AI] CPU: instructions interrupted by a guest page fault on their
+    memory write restart from their original state. Full core: restores
+    the pending lazy flags together with EFLAGS (ADC/SBB to memory used
+    the carry of their own interrupted attempt, BT* lost ZF of the
+    instruction before), and EIP (a near CALL whose push faulted was
+    skipped). Normal core: ADC/SBB/INC/DEC to memory update the lazy
+    flags only after the write, and XADD to memory sets its register only
+    after the write. Dynamic cores (dynamic_x86, dynamic_rec): ADC/SBB and
+    RCL/RCR to memory check that the operand is writable before changing
+    the flags.
   - [AI] CPU: the dynamic_rec core checks segment limits and types on
     memory operands (ModR/M operands and MOV moffs) and the stack limit
     on PUSH and POP, raising #GP(0) or #SS(0) like the other cores. The

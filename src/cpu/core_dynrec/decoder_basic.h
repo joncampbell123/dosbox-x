@@ -879,6 +879,31 @@ bool DRC_CALL_CONV mem_writed_seg_drc(PhysPt address,uint32_t val) {
 	return mem_writed_checked_drc(address,val);
 }
 
+/* ADC/SBB and RCL/RCR to memory take CF as an input, and their operation changes the lazy
+ * flags before the memory write. A page fault on that write (a read-only page) would restart
+ * the instruction with its own carry out, so their read also checks that the operand can be
+ * written, raising the page fault before the flags change (PAGING_CheckWritable, as the
+ * unaligned writes in memory.cpp do). */
+static bool dynrec_rmw_unwritable(const PhysPt addr,const Bitu size) {
+	if (PAGING_CheckWritable(addr,true)) return true;
+	if (((addr & 0xFFFu) + size) > 0x1000u && PAGING_CheckWritable((PhysPt)(addr + size - 1u),true)) return true;
+	return false;
+}
+
+#define DRC_RMW_READ(name,rd,size)						\
+bool DRC_CALL_CONV name(PhysPt address) DRC_FC;			\
+bool DRC_CALL_CONV name(PhysPt address) {				\
+	if (rd(address)) return true;					\
+	return dynrec_rmw_unwritable(address,size);			\
+}
+DRC_RMW_READ(mem_readb_rmw_drc,mem_readb_checked_drc,1)
+DRC_RMW_READ(mem_readw_rmw_drc,mem_readw_checked_drc,2)
+DRC_RMW_READ(mem_readd_rmw_drc,mem_readd_checked_drc,4)
+DRC_RMW_READ(mem_readb_rmw_seg_drc,mem_readb_seg_drc,1)
+DRC_RMW_READ(mem_readw_rmw_seg_drc,mem_readw_seg_drc,2)
+DRC_RMW_READ(mem_readd_rmw_seg_drc,mem_readd_seg_drc,4)
+#undef DRC_RMW_READ
+
 /* true if an access through reg_addr is to be checked; stores what to check */
 static bool dyn_seg_access(HostReg reg_addr,unsigned int size,bool write) {
 	if (!do_seg_limits || decode.ea_seg == DRC_EA_SEG_NONE || reg_addr != FC_ADDR) return false;
@@ -890,18 +915,26 @@ static bool dyn_seg_access(HostReg reg_addr,unsigned int size,bool write) {
 // functions that enable access to the memory
 
 // read a byte from a given address and store it in reg_dst
-static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst) {
+static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
 	const bool chk = dyn_seg_access(reg_addr,1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
-	if (chk) gen_call_function_raw(mem_readb_seg_drc);
+	if (rmw) {
+		if (chk) gen_call_function_raw(mem_readb_rmw_seg_drc);
+		else gen_call_function_raw(mem_readb_rmw_drc);
+	}
+	else if (chk) gen_call_function_raw(mem_readb_seg_drc);
 	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_byte_to_reg_low(reg_dst,&core_dynrec.readdata);
 }
-static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst) {
+static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
 	const bool chk = dyn_seg_access(reg_addr,1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
-	if (chk) gen_call_function_raw(mem_readb_seg_drc);
+	if (rmw) {
+		if (chk) gen_call_function_raw(mem_readb_rmw_seg_drc);
+		else gen_call_function_raw(mem_readb_rmw_drc);
+	}
+	else if (chk) gen_call_function_raw(mem_readb_seg_drc);
 	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_byte_to_reg_low_canuseword(reg_dst,&core_dynrec.readdata);
@@ -919,10 +952,18 @@ static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
 
 // read a 32bit (dword=true) or 16bit (dword=false) value
 // from a given address and store it in reg_dst
-static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword) {
+static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword,bool rmw=false) {
 	const bool chk = dyn_seg_access(reg_addr,dword ? 4 : 2,false);
 	gen_mov_regs(FC_OP1,reg_addr);
-	if (chk) {
+	if (rmw) {
+		if (chk) {
+			if (dword) gen_call_function_raw(mem_readd_rmw_seg_drc);
+			else gen_call_function_raw(mem_readw_rmw_seg_drc);
+		} else {
+			if (dword) gen_call_function_raw(mem_readd_rmw_drc);
+			else gen_call_function_raw(mem_readw_rmw_drc);
+		}
+	} else if (chk) {
 		if (dword) gen_call_function_raw(mem_readd_seg_drc);
 		else gen_call_function_raw(mem_readw_seg_drc);
 	} else {

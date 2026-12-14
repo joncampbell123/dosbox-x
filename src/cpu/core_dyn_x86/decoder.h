@@ -1815,6 +1815,24 @@ static void dyn_dop_byte_imm(DualOps op,DynReg * dr1,uint8_t di1) {
 #include "helpers.h"
 #include "string.h"
 
+/* ADC/SBB and RCL/RCR to memory take CF as an input. Their memory write comes after the
+ * operation, which has already changed the guest flags in the host flags, so a page fault
+ * on the write (a read-only page) would restart the instruction with its own carry out.
+ * After the read, these check that the operand can be written and raise the page fault
+ * from there, before the flags change (PAGING_CheckWritable, as the unaligned writes in
+ * memory.cpp do). Not needed when the write cannot fault after a read that did not. */
+static bool dyn_rmw_unwritable(PhysPt addr,Bitu size) {
+	if (PAGING_CheckWritable(addr,true)) return true;
+	if (((addr & 0xFFFu) + size) > 0x1000u && PAGING_CheckWritable((PhysPt)(addr + size - 1u),true)) return true;
+	return false;
+}
+
+static void dyn_check_rmw_writable(const unsigned int size) {
+	gen_protectflags();
+	dyn_call_function_pagefault_check((void *)&dyn_rmw_unwritable,"%Dd%Id",DREG(EA),(Bitu)size);
+	dyn_check_bool_exception_al();
+}
+
 
 static void dyn_dop_ebgb(DualOps op) {
 	dyn_get_modrm();
@@ -1823,6 +1841,7 @@ static void dyn_dop_ebgb(DualOps op) {
 		dyn_fill_ea();
 		if ((op<=DOP_TEST) && (op!=DOP_ADC && op!=DOP_SBB)) set_skipflags(true);
 		dyn_read_byte(DREG(EA),DREG(TMPB),false);
+		if (op==DOP_ADC || op==DOP_SBB) dyn_check_rmw_writable(1);
 		if (op<=DOP_TEST) {
 			if (op==DOP_ADC || op==DOP_SBB) gen_needcarry();
 			else set_skipflags(false);
@@ -1915,6 +1934,7 @@ static void dyn_dop_evgv(DualOps op) {
 		dyn_fill_ea();
 		if ((op<=DOP_TEST) && (op!=DOP_ADC && op!=DOP_SBB)) set_skipflags(true);
 		dyn_read_word(DREG(EA),DREG(TMPW),decode.big_op);
+		if (op==DOP_ADC || op==DOP_SBB) dyn_check_rmw_writable(decode.big_op ? 4 : 2);
 		if (op<=DOP_TEST) {
 			if (op==DOP_ADC || op==DOP_SBB) gen_needcarry();
 			else set_skipflags(false);
@@ -2164,6 +2184,7 @@ static void dyn_grp1_eb_ib(void) {
 		dyn_fill_ea();
 		if ((op<=DOP_TEST) && (op!=DOP_ADC && op!=DOP_SBB)) set_skipflags(true);
 		dyn_read_byte(DREG(EA),DREG(TMPB),false);
+		if (op==DOP_ADC || op==DOP_SBB) dyn_check_rmw_writable(1);
 		if (op<=DOP_TEST) {
 			if (op==DOP_ADC || op==DOP_SBB) gen_needcarry();
 			else set_skipflags(false);
@@ -2188,6 +2209,7 @@ static void dyn_grp1_ev_ivx(bool withbyte) {
 		dyn_fill_ea();
 		if ((op<=DOP_TEST) && (op!=DOP_ADC && op!=DOP_SBB)) set_skipflags(true);
 		dyn_read_word(DREG(EA),DREG(TMPW),decode.big_op);
+		if (op==DOP_ADC || op==DOP_SBB) dyn_check_rmw_writable(decode.big_op ? 4 : 2);
 		if (op<=DOP_TEST) {
 			if (op==DOP_ADC || op==DOP_SBB) gen_needcarry();
 			else set_skipflags(false);
@@ -2256,6 +2278,7 @@ static void dyn_grp2_eb(grp2_types type) {
 	dyn_get_modrm();DynReg * src;uint8_t src_i;
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea();dyn_read_byte(DREG(EA),DREG(TMPB),false);
+		if (decode.modrm.reg == 2 || decode.modrm.reg == 3) dyn_check_rmw_writable(1);	/* RCL, RCR */
 		src=DREG(TMPB);
 		src_i=0;
 	} else {
@@ -2306,6 +2329,7 @@ static void dyn_grp2_ev(grp2_types type) {
 	dyn_get_modrm();DynReg * src;
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea();dyn_read_word(DREG(EA),DREG(TMPW),decode.big_op);
+		if (decode.modrm.reg == 2 || decode.modrm.reg == 3) dyn_check_rmw_writable(decode.big_op ? 4 : 2);	/* RCL, RCR */
 		src=DREG(TMPW);
 	} else {
 		src=&DynRegs[decode.modrm.rm];

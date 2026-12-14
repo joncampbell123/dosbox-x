@@ -493,9 +493,13 @@
 	CASE_0F_D(0xc1)												/* XADD Gd,Ed */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegal_opcode;
-			GetRMrd;auto oldrmrd=lf_var2d=*rmrd;
-			if (rm >= 0xc0 ) {GetEArd;lf_var1d=*rmrd=*eard;*eard+=oldrmrd;lf_resd=*eard;}
-			else {GetEAa;lf_var1d=*rmrd=LoadMd(eaa);SaveMd(eaa,lf_resd=*rmrd+oldrmrd);}
+			GetRMrd;auto oldrmrd=*rmrd;
+			if (rm >= 0xc0 ) {lf_var2d=oldrmrd;GetEArd;lf_var1d=*rmrd=*eard;*eard+=oldrmrd;lf_resd=*eard;}
+			else {	/* register and flags only after the memory write, which may page fault (the instruction restarts) */
+				GetEAa;const uint32_t m=LoadMd(eaa);const uint32_t r=(uint32_t)(m+oldrmrd);
+				SaveMd(eaa,r);
+				*rmrd=m;lf_var1d=m;lf_var2d=oldrmrd;lf_resd=r;
+			}
 			lflags.type=t_ADDd;
 			break;
 		}

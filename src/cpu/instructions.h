@@ -49,6 +49,11 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 }
 #endif
 
+/* An instruction that writes memory must not change the lazy flags (lflags) before the write:
+ * if the write raises a guest page fault, the instruction is restarted later and the flags of
+ * the instruction before it must still be pending. ADC/SBB (carry input) and INC/DEC (CF kept)
+ * read those flags, so they compute into locals and update lflags after the save. */
+
 /* All Byte general instructions */
 #define ADDB(op1,op2,load,save)								\
 	lf_var1b=load(op1);lf_var2b=op2;					\
@@ -57,18 +62,22 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	lflags.type=t_ADDb;
 
 #define ADCB(op1,op2,load,save)								\
-	lflags.oldcf=get_CF()!=0;								\
-	lf_var1b=load(op1);lf_var2b=op2;					\
-	lf_resb=(unsigned int)lf_var1b+(unsigned int)lf_var2b+(unsigned int)lflags.oldcf;		\
-	save(op1,lf_resb);								\
-	lflags.type=t_ADCb;
+{	const uint8_t fl_cf=get_CF()!=0;						\
+	const uint8_t fl_v1=load(op1),fl_v2=op2;					\
+	const uint8_t fl_r=(uint8_t)((unsigned int)fl_v1+(unsigned int)fl_v2+(unsigned int)fl_cf);	\
+	save(op1,fl_r);									\
+	lflags.oldcf=fl_cf;lf_var1b=fl_v1;lf_var2b=fl_v2;lf_resb=fl_r;	\
+	lflags.type=t_ADCb;								\
+}
 
 #define SBBB(op1,op2,load,save)								\
-	lflags.oldcf=get_CF()!=0;									\
-	lf_var1b=load(op1);lf_var2b=op2;					\
-	lf_resb=lf_var1b-(lf_var2b+lflags.oldcf);	\
-	save(op1,lf_resb);								\
-	lflags.type=t_SBBb;
+{	const uint8_t fl_cf=get_CF()!=0;						\
+	const uint8_t fl_v1=load(op1),fl_v2=op2;					\
+	const uint8_t fl_r=(uint8_t)((unsigned int)fl_v1-((unsigned int)fl_v2+(unsigned int)fl_cf));	\
+	save(op1,fl_r);									\
+	lflags.oldcf=fl_cf;lf_var1b=fl_v1;lf_var2b=fl_v2;lf_resb=fl_r;	\
+	lflags.type=t_SBBb;								\
+}
 
 #define SUBB(op1,op2,load,save)								\
 	lf_var1b=load(op1);lf_var2b=op2;					\
@@ -113,18 +122,22 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	lflags.type=t_ADDw;
 
 #define ADCW(op1,op2,load,save)								\
-	lflags.oldcf=get_CF()!=0;									\
-	lf_var1w=load(op1);lf_var2w=op2;					\
-	lf_resw=(unsigned int)lf_var1w+(unsigned int)lf_var2w+(unsigned int)lflags.oldcf;		\
-	save(op1,lf_resw);								\
-	lflags.type=t_ADCw;
+{	const uint8_t fl_cf=get_CF()!=0;						\
+	const uint16_t fl_v1=load(op1),fl_v2=op2;					\
+	const uint16_t fl_r=(uint16_t)((unsigned int)fl_v1+(unsigned int)fl_v2+(unsigned int)fl_cf);	\
+	save(op1,fl_r);									\
+	lflags.oldcf=fl_cf;lf_var1w=fl_v1;lf_var2w=fl_v2;lf_resw=fl_r;	\
+	lflags.type=t_ADCw;								\
+}
 
 #define SBBW(op1,op2,load,save)								\
-	lflags.oldcf=get_CF()!=0;									\
-	lf_var1w=load(op1);lf_var2w=op2;					\
-	lf_resw=lf_var1w-(lf_var2w+lflags.oldcf);	\
-	save(op1,lf_resw);								\
-	lflags.type=t_SBBw;
+{	const uint8_t fl_cf=get_CF()!=0;						\
+	const uint16_t fl_v1=load(op1),fl_v2=op2;					\
+	const uint16_t fl_r=(uint16_t)((unsigned int)fl_v1-((unsigned int)fl_v2+(unsigned int)fl_cf));	\
+	save(op1,fl_r);									\
+	lflags.oldcf=fl_cf;lf_var1w=fl_v1;lf_var2w=fl_v2;lf_resw=fl_r;	\
+	lflags.type=t_SBBw;								\
+}
 
 #define SUBW(op1,op2,load,save)								\
 	lf_var1w=load(op1);lf_var2w=op2;					\
@@ -169,18 +182,22 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	lflags.type=t_ADDd;
 
 #define ADCD(op1,op2,load,save)								\
-	lflags.oldcf=get_CF()!=0;									\
-	lf_var1d=load(op1);lf_var2d=op2;					\
-	lf_resd=lf_var1d+lf_var2d+lflags.oldcf;		\
-	save(op1,lf_resd);								\
-	lflags.type=t_ADCd;
+{	const uint8_t fl_cf=get_CF()!=0;						\
+	const uint32_t fl_v1=load(op1),fl_v2=op2;					\
+	const uint32_t fl_r=(uint32_t)((unsigned int)fl_v1+(unsigned int)fl_v2+(unsigned int)fl_cf);	\
+	save(op1,fl_r);									\
+	lflags.oldcf=fl_cf;lf_var1d=fl_v1;lf_var2d=fl_v2;lf_resd=fl_r;	\
+	lflags.type=t_ADCd;								\
+}
 
 #define SBBD(op1,op2,load,save)								\
-	lflags.oldcf=get_CF()!=0;									\
-	lf_var1d=load(op1);lf_var2d=op2;					\
-	lf_resd=lf_var1d-(lf_var2d+lflags.oldcf);	\
-	save(op1,lf_resd);								\
-	lflags.type=t_SBBd;
+{	const uint8_t fl_cf=get_CF()!=0;						\
+	const uint32_t fl_v1=load(op1),fl_v2=op2;					\
+	const uint32_t fl_r=(uint32_t)((unsigned int)fl_v1-((unsigned int)fl_v2+(unsigned int)fl_cf));	\
+	save(op1,fl_r);									\
+	lflags.oldcf=fl_cf;lf_var1d=fl_v1;lf_var2d=fl_v2;lf_resd=fl_r;	\
+	lflags.type=t_SBBd;								\
+}
 
 #define SUBD(op1,op2,load,save)								\
 	lf_var1d=load(op1);lf_var2d=op2;					\
@@ -221,40 +238,51 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 
 #define INCB(op1,load,save)									\
-	LoadCF;lf_var1b=load(op1);								\
-	lf_resb=lf_var1b+1;										\
-	save(op1,lf_resb);										\
-	lflags.type=t_INCb;										\
-
+{	const uint8_t fl_v1=load(op1);							\
+	const uint8_t fl_r=(uint8_t)(fl_v1+1u);						\
+	save(op1,fl_r);									\
+	LoadCF;lf_var1b=fl_v1;lf_resb=fl_r;					\
+	lflags.type=t_INCb;								\
+}
 #define INCW(op1,load,save)									\
-	LoadCF;lf_var1w=load(op1);								\
-	lf_resw=lf_var1w+1;										\
-	save(op1,lf_resw);										\
-	lflags.type=t_INCw;
+{	const uint16_t fl_v1=load(op1);							\
+	const uint16_t fl_r=(uint16_t)(fl_v1+1u);						\
+	save(op1,fl_r);									\
+	LoadCF;lf_var1w=fl_v1;lf_resw=fl_r;					\
+	lflags.type=t_INCw;								\
+}
 
 #define INCD(op1,load,save)									\
-	LoadCF;lf_var1d=load(op1);								\
-	lf_resd=lf_var1d+1;										\
-	save(op1,lf_resd);										\
-	lflags.type=t_INCd;
+{	const uint32_t fl_v1=load(op1);							\
+	const uint32_t fl_r=(uint32_t)(fl_v1+1u);						\
+	save(op1,fl_r);									\
+	LoadCF;lf_var1d=fl_v1;lf_resd=fl_r;					\
+	lflags.type=t_INCd;								\
+}
 
 #define DECB(op1,load,save)									\
-	LoadCF;lf_var1b=load(op1);								\
-	lf_resb=lf_var1b-1;										\
-	save(op1,lf_resb);										\
-	lflags.type=t_DECb;
+{	const uint8_t fl_v1=load(op1);							\
+	const uint8_t fl_r=(uint8_t)(fl_v1-1u);						\
+	save(op1,fl_r);									\
+	LoadCF;lf_var1b=fl_v1;lf_resb=fl_r;					\
+	lflags.type=t_DECb;								\
+}
 
 #define DECW(op1,load,save)									\
-	LoadCF;lf_var1w=load(op1);								\
-	lf_resw=lf_var1w-1;										\
-	save(op1,lf_resw);										\
-	lflags.type=t_DECw;
+{	const uint16_t fl_v1=load(op1);							\
+	const uint16_t fl_r=(uint16_t)(fl_v1-1u);						\
+	save(op1,fl_r);									\
+	LoadCF;lf_var1w=fl_v1;lf_resw=fl_r;					\
+	lflags.type=t_DECw;								\
+}
 
 #define DECD(op1,load,save)									\
-	LoadCF;lf_var1d=load(op1);								\
-	lf_resd=lf_var1d-1;										\
-	save(op1,lf_resd);										\
-	lflags.type=t_DECd;
+{	const uint32_t fl_v1=load(op1);							\
+	const uint32_t fl_r=(uint32_t)(fl_v1-1u);						\
+	save(op1,fl_r);									\
+	LoadCF;lf_var1d=fl_v1;lf_resd=fl_r;					\
+	lflags.type=t_DECd;								\
+}
 
 
 

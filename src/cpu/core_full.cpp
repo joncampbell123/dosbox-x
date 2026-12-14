@@ -118,8 +118,16 @@ Bits CPU_Core_Full_Run(void) {
 restartopcode:
 		inst.entry=(inst.entry & 0xffffff00u) | Fetchb();
 		inst.code=OpCodeTable[inst.entry];
-        Bitu old_flags = reg_flags;
-		uint32_t old_esp = reg_esp; // always restore stack pointer on page fault
+		/* A guest page fault (GuestPageFaultException) restarts the instruction once the guest has
+		 * resolved it, so whatever the instruction changed before the faulting access is put back:
+		 * the flags (reg_flags and the pending lazy flags together, since an instruction may have
+		 * computed its flags or called FillFlags() before a memory write faults), ESP, and EIP (near
+		 * CALL saves the return EIP before its push). The memory operands are written last, after
+		 * the operands are read, and the string instructions keep their progress in ESI/EDI/ECX. */
+		const Bitu old_flags = reg_flags;
+		const LazyFlags old_lflags = lflags;
+		const uint32_t old_esp = reg_esp;
+		const uint32_t old_eip = reg_eip;
 		try {
 			#include "core_full/load.h"
 			#include "core_full/op.h"
@@ -127,8 +135,10 @@ restartopcode:
 		}
 		catch (const GuestPageFaultException &pf) {
 			(void)pf;
-			reg_flags = old_flags; /* core_full/op.h may have modified flags */
+			reg_flags = old_flags;
+			lflags = old_lflags;
 			reg_esp = old_esp;
+			reg_eip = old_eip;
 			throw;
 		}
 		catch (const CoreSegLimitFault &f) {

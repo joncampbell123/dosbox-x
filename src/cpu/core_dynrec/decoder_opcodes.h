@@ -34,7 +34,7 @@ static void dyn_dop_ebgb(DualOps op) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
 		gen_protect_addr_reg();
-		dyn_read_byte_canuseword(FC_ADDR,FC_OP1);
+		dyn_read_byte_canuseword(FC_ADDR,FC_OP1,op==DOP_ADC || op==DOP_SBB);
 		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP2,decode.modrm.reg&3,((decode.modrm.reg>>2)&1));
 		dyn_dop_byte_gencall(op);
 
@@ -127,7 +127,7 @@ static void dyn_dop_evgv(DualOps op) {
 	dyn_get_modrm();
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
-		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op,op==DOP_ADC || op==DOP_SBB);
 		gen_protect_addr_reg();
 		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
 		dyn_dop_word_gencall(op,decode.big_op);
@@ -592,7 +592,7 @@ static void dyn_grp1_eb_ib(void) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
 		gen_protect_addr_reg();
-		dyn_read_byte_canuseword(FC_ADDR,FC_OP1);
+		dyn_read_byte_canuseword(FC_ADDR,FC_OP1,op==DOP_ADC || op==DOP_SBB);
 		gen_mov_byte_to_reg_low_imm_canuseword(FC_OP2,decode_fetchb());
 		dyn_dop_byte_gencall(op);
 
@@ -611,7 +611,7 @@ static void dyn_grp1_ev_iv(bool withbyte) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
 		gen_protect_addr_reg();
-		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op,op==DOP_ADC || op==DOP_SBB);
 
 		if (!withbyte) {
 			dyn_prep_word_imm(FC_OP2);
@@ -643,7 +643,7 @@ static void dyn_grp2_eb(grp2_types type) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
 		gen_protect_addr_reg();
-		dyn_read_byte_canuseword(FC_ADDR,FC_OP1);
+		dyn_read_byte_canuseword(FC_ADDR,FC_OP1,decode.modrm.reg == 2 || decode.modrm.reg == 3);	/* RCL, RCR: see dynrec_rmw_unwritable */
 	} else {
 		MOV_REG_BYTE_TO_HOST_REG_LOW_CANUSEWORD(FC_OP1,decode.modrm.rm&3,((decode.modrm.rm>>2)&1));
 	}
@@ -679,7 +679,7 @@ static void dyn_grp2_ev(grp2_types type) {
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
 		gen_protect_addr_reg();
-		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op,decode.modrm.reg == 2 || decode.modrm.reg == 3);	/* RCL, RCR: see dynrec_rmw_unwritable */
 	} else {
 		MOV_REG_WORD_TO_HOST_REG(FC_OP1,decode.modrm.rm,decode.big_op);
 	}
