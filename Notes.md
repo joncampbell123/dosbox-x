@@ -636,3 +636,42 @@ from the Pentium III). All cores share these functions; 386.EXE passes all group
 dynamic_x86, dynamic and prefetch (pentium_iii), pentium, pentium_ii; 386 and 486 skip the
 group. Not checked: AC in the redirected INT frame, VME with paging, INT n with the bitmap
 beyond the TSS limit, and the VIF+VIP check at task switches.
+
+### VME with task switches and paging (committed ee0e68473)
+
+Test: doslib-ai 386.EXE "VME pg/task" group (5b34ef84c), 11 cases. A third TSS (TSS2, GDT
+selector A8h) is filled in by the ring 0 code of each case: a V86 task (VM set, CS = the
+pmcode segment, SS/DS/ES/FS/GS = DGROUP) or a ring 3 task, with chosen VIF/VIP, SS0:ESP0 =
+the ring 0 stack, CR3 = current, no I/O bitmap. Each case clears the busy bits, reloads TR
+with TSS0 and switches. The paging cases use the identity-mapped page table of the Paging
+group and change PTE 0 (the V86 vector table page).
+
+Real Pentium III results (all 58 checks pass, 47/47 groups):
+- JMP, CALL (nested, NT set in the new task) and IRETD with NT (back link in TSS0, TSS2
+  marked busy) into a V86 task with CR4.VME and VIF=VIP=1: #GP(0) at the task's first
+  instruction (CS:EIP of the new task, EFLAGS VIF|VIP in the frame). The same for JMP into a
+  ring 3 task with CR4.PVI. With CR4.VME clear, or VIF without VIP: no fault, the task runs.
+- Redirected INT 47h with paging on: works through the identity map; with linear page 0
+  mapped to another physical page the vector comes from that page; read-only user page 0
+  works.
+- Page 0 supervisor-only (PTE U/S=0): no #PF, the vector is read and the handler runs. Page 0
+  not present: #PF error code 0 (supervisor read, not present), CR2 = 11Ch, SP unchanged, VIF
+  unchanged. So the CPU reads the vector table (and the TSS bitmap) as supervisor accesses;
+  the stack pushes are user accesses.
+
+DOSBox-X before: no VIF+VIP check after a task switch (the tasks ran their first
+instruction); the redirected INT read the vector as a user access (#PF error code 5 for a
+supervisor page 0) after pushing, with SP left 6 lower after the fault.
+
+Changes (cpu.cpp): CPU_CheckVirtualIntPending after every CPU_SwitchTask call (JMP, CALL,
+IRET with NT, and the interrupt task gate after its error code push; the task gate case is not
+tested on hardware). CPU_Interrupt reads the redirection bitmap and the vector with
+cpu.mpl=0 (restored to 3, also when a read throws), then pushes, restoring ESP if a push
+throws. All 47 groups pass on normal, dynamic_x86, dynamic, prefetch (pentium_iii) and pentium.
+
+Windows 9x check (pentium_iii, normal core, copies of ~/emu/win95 and ~/emu/win98, WIN.INI
+run= of a Win32 program that runs COMMAND.COM /C MEM, DIR and MODE in DOS boxes, then shuts
+down): both boot, all three DOS programs exit 0, shutdown runs. Temporary logging showed that
+neither Win95 nor Win98 ever sets CR4.VME, so Win9x does not use VME; the NT family (NTVDM)
+does, but no NT/2000/XP image is available here. Win95 on pentium_iii ends with "E_Exit:
+IRET:Illegal descriptor type 0" at shutdown, also with enable vme=false (not caused by VME).
