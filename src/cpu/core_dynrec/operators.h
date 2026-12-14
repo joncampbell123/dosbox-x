@@ -2040,32 +2040,59 @@ static uint32_t DRC_CALL_CONV dynrec_stosd_dword(uint32_t count,int32_t add_inde
 }
 
 
-static void DRC_CALL_CONV dynrec_push_word(uint16_t value) DRC_FC;
-static void DRC_CALL_CONV dynrec_push_word(uint16_t value) {
+/* stack limit check for a push or pop of size bytes at linear address lin (the rules of
+ * Core_StackLimitCheck in the normal core); true if #SS(0) is to be raised (it is prepared) */
+static bool dynrec_stack_faults(const PhysPt lin,const uint32_t size) {
+	if (!do_seg_limits) return false;
+	const uint32_t off = (uint32_t)(lin - SegPhys(ss));
+	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
+	const uint32_t lim = (uint32_t)SegLimit(ss);
+	bool bad;
+	if (Segs.expanddown[ss])
+		bad = (off <= lim && lim != 0) || last > (cpu.stack.big ? 0xFFFFFFFFull : 0xFFFFull);
+	else
+		bad = last > (uint64_t)lim && lim != 0xFFFFFFFFu;
+	return bad && CPU_PrepareException(EXCEPTION_SS,0);
+}
+
+/* the push and pop functions return true on an exception (ESP unchanged then);
+ * the pops leave the value in core_dynrec.readdata */
+static bool DRC_CALL_CONV dynrec_push_word(uint16_t value) DRC_FC;
+static bool DRC_CALL_CONV dynrec_push_word(uint16_t value) {
 	uint32_t new_esp=(reg_esp&cpu.stack.notmask)|((reg_esp-2)&cpu.stack.mask);
-	mem_writew(SegPhys(ss) + (new_esp & cpu.stack.mask),value);
+	const PhysPt lin=SegPhys(ss) + (new_esp & cpu.stack.mask);
+	if (dynrec_stack_faults(lin,2)) return true;
+	mem_writew(lin,value);
 	reg_esp=new_esp;
+	return false;
 }
 
-static void DRC_CALL_CONV dynrec_push_dword(uint32_t value) DRC_FC;
-static void DRC_CALL_CONV dynrec_push_dword(uint32_t value) {
+static bool DRC_CALL_CONV dynrec_push_dword(uint32_t value) DRC_FC;
+static bool DRC_CALL_CONV dynrec_push_dword(uint32_t value) {
 	uint32_t new_esp=(reg_esp&cpu.stack.notmask)|((reg_esp-4)&cpu.stack.mask);
-	mem_writed(SegPhys(ss) + (new_esp & cpu.stack.mask) ,value);
+	const PhysPt lin=SegPhys(ss) + (new_esp & cpu.stack.mask);
+	if (dynrec_stack_faults(lin,4)) return true;
+	mem_writed(lin,value);
 	reg_esp=new_esp;
+	return false;
 }
 
-static uint16_t DRC_CALL_CONV dynrec_pop_word(void) DRC_FC;
-static uint16_t DRC_CALL_CONV dynrec_pop_word(void) {
-	uint16_t val=mem_readw(SegPhys(ss) + (reg_esp & cpu.stack.mask));
+static bool DRC_CALL_CONV dynrec_pop_word(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_pop_word(void) {
+	const PhysPt lin=SegPhys(ss) + (reg_esp & cpu.stack.mask);
+	if (dynrec_stack_faults(lin,2)) return true;
+	core_dynrec.readdata=mem_readw(lin);
 	reg_esp=(reg_esp&cpu.stack.notmask)|((reg_esp+2)&cpu.stack.mask);
-	return val;
+	return false;
 }
 
-static uint32_t DRC_CALL_CONV dynrec_pop_dword(void) DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_pop_dword(void) {
-	uint32_t val=mem_readd(SegPhys(ss) + (reg_esp & cpu.stack.mask));
+static bool DRC_CALL_CONV dynrec_pop_dword(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_pop_dword(void) {
+	const PhysPt lin=SegPhys(ss) + (reg_esp & cpu.stack.mask);
+	if (dynrec_stack_faults(lin,4)) return true;
+	core_dynrec.readdata=mem_readd(lin);
 	reg_esp=(reg_esp&cpu.stack.notmask)|((reg_esp+4)&cpu.stack.mask);
-	return val;
+	return false;
 }
 
 static bool DRC_CALL_CONV dynrec_io_writeB(Bitu port) DRC_FC;

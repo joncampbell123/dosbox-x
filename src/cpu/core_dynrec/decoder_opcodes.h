@@ -317,6 +317,7 @@ static void dyn_sop_word(SingleOps op,uint8_t reg) {
 
 static void dyn_mov_byte_al_direct(uint32_t imm) {
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
+	decode.ea_seg=(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS);
 	gen_add_imm(FC_ADDR,imm);
 	dyn_read_byte(FC_ADDR,FC_TMP_BA1);
 	MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_TMP_BA1,DRC_REG_EAX,0);
@@ -324,6 +325,7 @@ static void dyn_mov_byte_al_direct(uint32_t imm) {
 
 static void dyn_mov_byte_ax_direct(uint32_t imm) {
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
+	decode.ea_seg=(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS);
 	gen_add_imm(FC_ADDR,imm);
 	dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
 	MOV_REG_WORD_FROM_HOST_REG(FC_OP1,DRC_REG_EAX,decode.big_op);
@@ -331,6 +333,7 @@ static void dyn_mov_byte_ax_direct(uint32_t imm) {
 
 static void dyn_mov_byte_direct_al() {
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
+	decode.ea_seg=(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS);
 	if (decode.big_addr) {
 		Bitu val;
 		if (decode_fetchd_imm(val)) {
@@ -347,6 +350,7 @@ static void dyn_mov_byte_direct_al() {
 
 static void dyn_mov_byte_direct_ax(uint32_t imm) {
 	MOV_SEG_PHYS_TO_HOST_REG(FC_ADDR,(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS));
+	decode.ea_seg=(decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS);
 	gen_add_imm(FC_ADDR,imm);
 	MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_EAX,decode.big_op);
 	dyn_write_word(FC_ADDR,FC_OP1,decode.big_op);
@@ -401,14 +405,27 @@ static void dyn_lea(void) {
 }
 
 
+// push FC_OP1 (dword or word); a stack fault leaves through the exception exit
+static void dyn_call_push(bool dword) {
+	if (dword) gen_call_function_raw(dynrec_push_dword);
+	else gen_call_function_raw(dynrec_push_word);
+	dyn_check_exception(FC_RETOP);
+}
+
+// pop a dword or word into FC_RETOP; a stack fault leaves through the exception exit
+static void dyn_call_pop(bool dword) {
+	if (dword) gen_call_function_raw(dynrec_pop_dword);
+	else gen_call_function_raw(dynrec_pop_word);
+	dyn_check_exception(FC_RETOP);
+	gen_mov_word_to_reg(FC_RETOP,&core_dynrec.readdata,true);
+}
+
 static void dyn_push_seg(uint8_t seg) {
 	MOV_SEG_VAL_TO_HOST_REG(FC_OP1,seg);
 	if (decode.big_op) {
 		gen_extend_word(false,FC_OP1);
-		gen_call_function_raw(dynrec_push_dword);
-	} else {
-		gen_call_function_raw(dynrec_push_word);
 	}
+	dyn_call_push(decode.big_op);
 }
 
 static void dyn_pop_seg(uint8_t seg) {
@@ -418,30 +435,26 @@ static void dyn_pop_seg(uint8_t seg) {
 
 static void dyn_push_reg(uint8_t reg) {
 	MOV_REG_WORD_TO_HOST_REG(FC_OP1,reg,decode.big_op);
-	if (decode.big_op) gen_call_function_raw(dynrec_push_dword);
-	else gen_call_function_raw(dynrec_push_word);
+	dyn_call_push(decode.big_op);
 }
 
 static void dyn_pop_reg(uint8_t reg) {
-	if (decode.big_op) gen_call_function_raw(dynrec_pop_dword);
-	else gen_call_function_raw(dynrec_pop_word);
+	dyn_call_pop(decode.big_op);
 	MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,reg,decode.big_op);
 }
 
 static void dyn_push_byte_imm(int8_t imm) {
 	gen_mov_dword_to_reg_imm(FC_OP1,(uint32_t)imm);
-	if (decode.big_op) gen_call_function_raw(dynrec_push_dword);
-	else gen_call_function_raw(dynrec_push_word);
+	dyn_call_push(decode.big_op);
 }
 
 static void dyn_push_word_imm(uint32_t imm) {
 	if (decode.big_op) {
 		gen_mov_dword_to_reg_imm(FC_OP1,imm);
-		gen_call_function_raw(dynrec_push_dword);
 	} else {
 		gen_mov_word_to_reg_imm(FC_OP1,(uint16_t)imm);
-		gen_call_function_raw(dynrec_push_word);
 	}
+	dyn_call_push(decode.big_op);
 }
 
 static void dyn_pop_ev(void) {
@@ -450,13 +463,18 @@ static void dyn_pop_ev(void) {
 		// save original ESP
 		MOV_REG_WORD32_TO_HOST_REG(FC_OP2,DRC_REG_ESP);
 		gen_protect_reg(FC_OP2);
-		if (decode.big_op) gen_call_function_raw(dynrec_pop_dword);
-		else gen_call_function_raw(dynrec_pop_word);
+		dyn_call_pop(decode.big_op);
 		dyn_fill_ea(FC_ADDR);
+		const bool chk = dyn_seg_access(FC_ADDR,decode.big_op ? 4 : 2,true);
 		gen_mov_regs(FC_OP2,FC_RETOP);
 		gen_mov_regs(FC_OP1,FC_ADDR);
-		if (decode.big_op) gen_call_function_raw(mem_writed_checked_drc);
-		else gen_call_function_raw(mem_writew_checked_drc);
+		if (chk) {
+			if (decode.big_op) gen_call_function_raw(mem_writed_seg_drc);
+			else gen_call_function_raw(mem_writew_seg_drc);
+		} else {
+			if (decode.big_op) gen_call_function_raw(mem_writed_checked_drc);
+			else gen_call_function_raw(mem_writew_checked_drc);
+		}
 		gen_extend_byte(false,FC_RETOP); // bool -> dword
 		DRC_PTR_SIZE_IM no_fault = gen_create_branch_on_zero(FC_RETOP, true);
 		// restore original ESP
@@ -465,8 +483,7 @@ static void dyn_pop_ev(void) {
 		dyn_check_exception(FC_RETOP);
 		gen_fill_branch(no_fault);
 	} else {
-		if (decode.big_op) gen_call_function_raw(dynrec_pop_dword);
-		else gen_call_function_raw(dynrec_pop_word);
+		dyn_call_pop(decode.big_op);
 		MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.rm,decode.big_op);
 	}
 }
@@ -852,8 +869,7 @@ static Bitu dyn_grp4_ev(void) {
 		gen_protect_addr_reg();
 		gen_mov_word_to_reg(FC_OP1,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);
 		gen_add_imm(FC_OP1,(uint32_t)(decode.code-decode.code_start));
-		if (decode.big_op) gen_call_function_raw(dynrec_push_dword);
-		else gen_call_function_raw(dynrec_push_word);
+		dyn_call_push(decode.big_op);
 
 		gen_restore_addr_reg();
 		gen_mov_word_from_reg(FC_ADDR,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);
@@ -876,8 +892,7 @@ static Bitu dyn_grp4_ev(void) {
 			decode.big_op,FC_OP2,FC_ADDR,FC_RETOP);
 		return 1;
 	case 0x6:		// PUSH Ev
-		if (decode.big_op) gen_call_function_raw(dynrec_push_dword);
-		else gen_call_function_raw(dynrec_push_word);
+		dyn_call_push(decode.big_op);
 		break;
 	default:
 //		IllegalOptionDynrec("dyn_grp4_ev");
@@ -1188,11 +1203,8 @@ static void dyn_loop(LoopTypes type) {
 static void dyn_ret_near(uint16_t bytes) {
 	dyn_reduce_cycles();
 
-	if (decode.big_op) gen_call_function_raw(dynrec_pop_dword);
-	else {
-		gen_call_function_raw(dynrec_pop_word);
-		gen_extend_word(false,FC_RETOP);
-	}
+	dyn_call_pop(decode.big_op);
+	if (!decode.big_op) gen_extend_word(false,FC_RETOP);
 	gen_mov_word_from_reg(FC_RETOP,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),true);
 
 	if (bytes) gen_add_direct_word(&reg_esp,bytes,true);
@@ -1205,8 +1217,7 @@ static void dyn_call_near_imm(void) {
 	if (decode.big_op) imm=(int32_t)decode_fetchd();
 	else imm=(int16_t)decode_fetchw();
 	dyn_set_eip_end(FC_OP1);
-	if (decode.big_op) gen_call_function_raw(dynrec_push_dword);
-	else gen_call_function_raw(dynrec_push_word);
+	dyn_call_push(decode.big_op);
 
 	dyn_set_eip_end(FC_OP1,imm);
 	gen_mov_word_from_reg(FC_OP1,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);

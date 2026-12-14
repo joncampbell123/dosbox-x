@@ -1,4 +1,9 @@
 Next version:
+  - [AI] CPU: the dynamic_rec core checks segment limits and types on
+    memory operands (ModR/M operands and MOV moffs) and the stack limit
+    on PUSH and POP, raising #GP(0) or #SS(0) like the other cores. The
+    doslib CPU tests (8086.EXE, 286.EXE, 286P.EXE, 386.EXE, MMX.EXE) now
+    pass on it.
   - [AI] CPU: fixes found by the doslib CPU tests (8086.EXE, 286.EXE,
     286P.EXE), which now pass on the normal, prefetch, full and dynamic
     cores. Loading a code or data segment sets the accessed bit in its

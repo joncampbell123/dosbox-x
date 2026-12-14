@@ -103,6 +103,7 @@ static struct DynDecodeDynRec {
 	Bitu cycles;			// number cycles used by currently translated code
 	bool seg_prefix_used;	// segment overridden
 	uint8_t seg_prefix;		// segment prefix (if seg_prefix_used==true)
+	uint8_t ea_seg;			// segment of the memory operand in FC_ADDR (DRC_EA_SEG_NONE: no limit check)
 
 	// block that contains the first instruction translated
 	CacheBlockDynRec * block;
@@ -802,36 +803,132 @@ bool DRC_CALL_CONV mem_writed_checked_drc(PhysPt address,uint32_t val) {
 }
 
 
+/* Segment limit and type checks for memory operands (ModR/M operands and MOV moffs).
+ *
+ * dyn_fill_ea and the moffs instructions record the operand's segment in decode.ea_seg.
+ * An access through FC_ADDR with a recorded segment first stores segment, size and
+ * read/write in dynrec_seg_access, then calls one of the *_seg_drc functions below,
+ * which check the access before doing it. A violation raises #GP(0) (#SS(0) for SS)
+ * through the usual exception exit, with EIP at the start of the instruction, the same
+ * rules as Core_SegLimitCheckSlow (core_normal/seglimit.h) and the dynamic core's
+ * dyn_seglimit_slow. Stack, string and FPU accesses are done by C functions and are
+ * not checked here. Controlled by the "segment limits" setting (do_seg_limits). */
+
+#define DRC_EA_SEG_NONE		0xFFu
+
+static uint32_t dynrec_seg_access;	// segment | size << 8 | write << 16 of the next checked access
+
+static bool dynrec_seglimit_slow(const PhysPt lin) {
+	const SegNames s = (SegNames)(dynrec_seg_access & 0xFFu);
+	const uint32_t size = (dynrec_seg_access >> 8u) & 0xFFu;
+	const bool write = ((dynrec_seg_access >> 16u) & 1u) != 0;
+	const uint32_t off = (uint32_t)(lin - SegPhys(s));
+	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
+	const uint32_t lim = (uint32_t)SegLimit(s);
+	bool bad;
+
+	if (Segs.expanddown[s])
+		bad = (off <= lim && lim != 0) || last > CPU_SegExpandDownTop(s);
+	else
+		bad = last > (uint64_t)lim && (lim != 0xFFFFFFFFu || CPU_SegLimitWrapFaults());
+
+	if (bad) return CPU_PrepareException((s == ss) ? EXCEPTION_SS : EXCEPTION_GP,0);
+	if (cpu.pmode && !(reg_flags & FLAG_VM) && CPU_SegTypeFaults(s,write)) return CPU_PrepareException(EXCEPTION_GP,0);
+	return false;
+}
+
+/* true if the access faults (the exception is prepared); the common case, an expand-up
+ * segment whose type allows the access and an access within its limit, stays inline */
+static inline bool dynrec_seglimit(const PhysPt lin) {
+	const unsigned int s = dynrec_seg_access & 0xFFu;
+	if (Segs_fast[s] & ((dynrec_seg_access & 0x10000u) ? 2u : 1u)) {
+		const uint64_t last = (uint64_t)(uint32_t)(lin - Segs.phys[s]) + (uint64_t)((dynrec_seg_access >> 8u) & 0xFFu) - 1ull;
+		if (last <= (uint64_t)(uint32_t)Segs.limit[s]) return false;
+	}
+	return dynrec_seglimit_slow(lin);
+}
+
+bool DRC_CALL_CONV mem_readb_seg_drc(PhysPt address) DRC_FC;
+bool DRC_CALL_CONV mem_readb_seg_drc(PhysPt address) {
+	if (dynrec_seglimit(address)) return true;
+	return mem_readb_checked_drc(address);
+}
+bool DRC_CALL_CONV mem_readw_seg_drc(PhysPt address) DRC_FC;
+bool DRC_CALL_CONV mem_readw_seg_drc(PhysPt address) {
+	if (dynrec_seglimit(address)) return true;
+	return mem_readw_checked_drc(address);
+}
+bool DRC_CALL_CONV mem_readd_seg_drc(PhysPt address) DRC_FC;
+bool DRC_CALL_CONV mem_readd_seg_drc(PhysPt address) {
+	if (dynrec_seglimit(address)) return true;
+	return mem_readd_checked_drc(address);
+}
+bool DRC_CALL_CONV mem_writeb_seg_drc(PhysPt address,uint8_t val) DRC_FC;
+bool DRC_CALL_CONV mem_writeb_seg_drc(PhysPt address,uint8_t val) {
+	if (dynrec_seglimit(address)) return true;
+	return mem_writeb_checked_drc(address,val);
+}
+bool DRC_CALL_CONV mem_writew_seg_drc(PhysPt address,uint16_t val) DRC_FC;
+bool DRC_CALL_CONV mem_writew_seg_drc(PhysPt address,uint16_t val) {
+	if (dynrec_seglimit(address)) return true;
+	return mem_writew_checked_drc(address,val);
+}
+bool DRC_CALL_CONV mem_writed_seg_drc(PhysPt address,uint32_t val) DRC_FC;
+bool DRC_CALL_CONV mem_writed_seg_drc(PhysPt address,uint32_t val) {
+	if (dynrec_seglimit(address)) return true;
+	return mem_writed_checked_drc(address,val);
+}
+
+/* true if an access through reg_addr is to be checked; stores what to check */
+static bool dyn_seg_access(HostReg reg_addr,unsigned int size,bool write) {
+	if (!do_seg_limits || decode.ea_seg == DRC_EA_SEG_NONE || reg_addr != FC_ADDR) return false;
+	gen_mov_direct_dword(&dynrec_seg_access,decode.ea_seg | (size << 8u) | (write ? 0x10000u : 0u));
+	return true;
+}
+
+
 // functions that enable access to the memory
 
 // read a byte from a given address and store it in reg_dst
 static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst) {
+	const bool chk = dyn_seg_access(reg_addr,1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
-	gen_call_function_raw(mem_readb_checked_drc);
+	if (chk) gen_call_function_raw(mem_readb_seg_drc);
+	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_byte_to_reg_low(reg_dst,&core_dynrec.readdata);
 }
 static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst) {
+	const bool chk = dyn_seg_access(reg_addr,1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
-	gen_call_function_raw(mem_readb_checked_drc);
+	if (chk) gen_call_function_raw(mem_readb_seg_drc);
+	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_byte_to_reg_low_canuseword(reg_dst,&core_dynrec.readdata);
 }
 
 // write a byte from reg_val into the memory given by the address
 static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
+	const bool chk = dyn_seg_access(reg_addr,1,true);
 	gen_mov_regs(FC_OP2,reg_val);
 	gen_mov_regs(FC_OP1,reg_addr);
-	gen_call_function_raw(mem_writeb_checked_drc);
+	if (chk) gen_call_function_raw(mem_writeb_seg_drc);
+	else gen_call_function_raw(mem_writeb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 }
 
 // read a 32bit (dword=true) or 16bit (dword=false) value
 // from a given address and store it in reg_dst
 static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword) {
+	const bool chk = dyn_seg_access(reg_addr,dword ? 4 : 2,false);
 	gen_mov_regs(FC_OP1,reg_addr);
-	if (dword) gen_call_function_raw(mem_readd_checked_drc);
-	else gen_call_function_raw(mem_readw_checked_drc);
+	if (chk) {
+		if (dword) gen_call_function_raw(mem_readd_seg_drc);
+		else gen_call_function_raw(mem_readw_seg_drc);
+	} else {
+		if (dword) gen_call_function_raw(mem_readd_checked_drc);
+		else gen_call_function_raw(mem_readw_checked_drc);
+	}
 	dyn_check_exception(FC_RETOP);
 	gen_mov_word_to_reg(reg_dst,&core_dynrec.readdata,dword);
 }
@@ -840,10 +937,16 @@ static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword) {
 // from reg_val into the memory given by the address
 static void dyn_write_word(HostReg reg_addr,HostReg reg_val,bool dword) {
 //	if (!dword) gen_extend_word(false,reg_val);
+	const bool chk = dyn_seg_access(reg_addr,dword ? 4 : 2,true);
 	gen_mov_regs(FC_OP2,reg_val);
 	gen_mov_regs(FC_OP1,reg_addr);
-	if (dword) gen_call_function_raw(mem_writed_checked_drc);
-	else gen_call_function_raw(mem_writew_checked_drc);
+	if (chk) {
+		if (dword) gen_call_function_raw(mem_writed_seg_drc);
+		else gen_call_function_raw(mem_writew_seg_drc);
+	} else {
+		if (dword) gen_call_function_raw(mem_writed_checked_drc);
+		else gen_call_function_raw(mem_writew_checked_drc);
+	}
 	dyn_check_exception(FC_RETOP);
 }
 
@@ -942,8 +1045,13 @@ static void dyn_lea_segphys_mem(HostReg ea_reg,Bitu op1_index,void* op2,Bitu sca
 #endif
 
 // calculate the effective address and store it in ea_reg
+static void dyn_fill_ea_inner(HostReg ea_reg,bool addseg,uint8_t &seg_base);
 static void dyn_fill_ea(HostReg ea_reg,bool addseg=true) {
 	uint8_t seg_base=DRC_SEG_DS;
+	dyn_fill_ea_inner(ea_reg,addseg,seg_base);
+	decode.ea_seg = (addseg && ea_reg == FC_ADDR) ? (decode.seg_prefix_used ? decode.seg_prefix : seg_base) : DRC_EA_SEG_NONE;
+}
+static void dyn_fill_ea_inner(HostReg ea_reg,bool addseg,uint8_t &seg_base) {
 	if (!decode.big_addr) {
 		Bits imm=0;
 		switch (decode.modrm.mod) {
