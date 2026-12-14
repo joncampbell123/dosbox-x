@@ -1,4 +1,6 @@
 Next version:
+  - [AI] CPU: single-stepping (trap flag) with cputype=286_prefetch no
+    longer switches to the 386 prefetch core.
   - [AI] CPU: the prefetch core (cputype=286_prefetch, 386_prefetch,
     486old_prefetch, 486_prefetch) checks segment limits like the normal
     core: ModR/M memory operands and PUSH/POP raise #GP(0) or #SS(0) past

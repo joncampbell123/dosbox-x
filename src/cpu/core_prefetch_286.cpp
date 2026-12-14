@@ -349,10 +349,10 @@ Bits CPU_Core_Prefetch_Trap_Run(void) {
 	CPU_Cycles = 1;
 	cpu.trap_skip = false;
 
-	Bits ret=CPU_Core_Prefetch_Run();
+	Bits ret=CPU_Core286_Prefetch_Run();
 	if (!cpu.trap_skip) CPU_DebugException(DBINT_STEP,reg_eip);
 	CPU_Cycles = oldCycles-1;
-	cpudecoder = &CPU_Core_Prefetch_Run;
+	cpudecoder = &CPU_Core286_Prefetch_Run;
 
 	return ret;
 }
