@@ -33,8 +33,13 @@ Goal: make the full core compatible enough to run Windows 95.
 - Support every instruction the normal core supports. For example it has no
   MMX at all: MMX.EXE on core=full stops at the first MMX instruction and
   DOSBox-X logs "Unhandled code 0 opcode 17f" over and over.
-- Handle guest page faults: a page fault during an instruction must raise
+- [x] Handle guest page faults: a page fault during an instruction must raise
   #PF in the guest and restart the instruction, as the normal core does.
+  Done in c869b10c6: on a page fault the full core restores EFLAGS with the
+  pending lazy flags, ESP and EIP. The same commit fixes the normal core
+  (ADC/SBB/INC/DEC, XADD) and the dynamic cores (ADC/SBB, RCL/RCR to memory).
+  Checked with the "PF restart" group of doslib 386.EXE (2c3702cba) and
+  Windows 95 at 4 MB RAM, which did not reach the desktop on core=full before.
 
 # PIIX3/PIIX4 emulation
 
