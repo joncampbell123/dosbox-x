@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <limits>
@@ -460,7 +461,302 @@ static bool IsKnownMethod(const std::string& method)
            method == "debugger.execute_command" ||
            method == "trace.start" ||
            method == "trace.read" ||
-           method == "trace.stop";
+           method == "trace.stop" ||
+           method == "input.keyboard" ||
+           method == "input.mouse" ||
+           method == "state.save" ||
+           method == "video.capture" ||
+           method == "state.set_registers" ||
+           method == "state.load";
+}
+
+/* A state file name for state.save and state.load: NAME.sav in the configured dosbox_workdir,
+ * letters, digits, '-', '_' and '.' only, so it cannot leave that folder. */
+static bool IsStateFileName(const std::string& name)
+{
+    if (name.size() < 5 || name.size() > 128 || name.find(".sav") != name.size() - 4 || name[0] == '.')
+        return false;
+    for (std::string::const_iterator it = name.begin(); it != name.end(); ++it) {
+        const unsigned char c = static_cast<unsigned char>(*it);
+        if (!std::isalnum(c) && c != '-' && c != '_' && c != '.')
+            return false;
+    }
+    return name.find("..") == std::string::npos;
+}
+
+/* Limits for input.keyboard and input.mouse: events per request, and the delay or hold of one event. */
+static const std::size_t kMaxKeyEvents = 1024;
+static const std::uint32_t kMaxKeyDelayMs = 60000;
+static const std::uint32_t kDefaultKeyHoldMs = 50;
+
+/* A JSON integer from -32768 to 32767 (mouse motion in mickeys). */
+/* video.capture: default and largest amount of video memory per call. */
+static const std::uint32_t kDefaultVideoCaptureBytes = 0x40000;
+static const std::uint32_t kMaxVideoCaptureBytes = 0x400000;
+
+static const char* BreakpointKindName(const BreakpointKind kind)
+{
+    return kind == BreakpointKind::Execution ? "execution" :
+           (kind == BreakpointKind::MemoryChange ? "memory_change" : "interrupt");
+}
+
+/* Optional "interrupt"/"ah"/"al" params of an interrupt breakpoint: 0..255; a missing AH or AL is -1 (any). */
+/* state.set_registers: "registers" maps names to values (a JSON integer or a "0x" hex string). Accepts the names
+ * state.get_registers returns, plus eip and eflags for instruction_pointer and flags. */
+static bool ParseRegisterWrites(const JsonValue& params, std::vector<RegisterWrite>* writes, std::string* error)
+{
+    static const char* const kNames[] = {"eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp",
+                                         "eip", "eflags", "cs", "ds", "es", "fs", "gs", "ss"};
+    const JsonValue* registers = params.Find("registers");
+    if (registers == NULL || registers->type != JsonType::Object || registers->object.empty()) {
+        *error = "state.set_registers needs registers: an object of register names and values";
+        return false;
+    }
+    writes->clear();
+    for (std::map<std::string, JsonValue>::const_iterator entry = registers->object.begin();
+         entry != registers->object.end(); ++entry) {
+        std::string name = entry->first;
+        for (std::string::iterator it = name.begin(); it != name.end(); ++it)
+            *it = static_cast<char>(std::tolower(static_cast<unsigned char>(*it)));
+        if (name == "instruction_pointer") name = "eip";
+        else if (name == "flags") name = "eflags";
+        bool known = false;
+        for (std::size_t index = 0; index < sizeof(kNames) / sizeof(kNames[0]); ++index)
+            known = known || name == kNames[index];
+        if (!known) {
+            *error = "Unknown register " + entry->first + " (use eax-esp, eip, eflags, cs, ds, es, fs, gs, ss)";
+            return false;
+        }
+        std::uint32_t value = 0;
+        bool parsed = GetUnsignedInteger(entry->second, &value);
+        const std::string& text = entry->second.text;
+        if (!parsed && entry->second.type == JsonType::String && text.size() > 2 && text.size() <= 10 &&
+            text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+            parsed = true;
+            for (std::size_t index = 2; index < text.size() && parsed; ++index) {
+                const char character = text[index];
+                unsigned int digit = 0;
+                if (character >= '0' && character <= '9') digit = static_cast<unsigned int>(character - '0');
+                else if (character >= 'A' && character <= 'F') digit = static_cast<unsigned int>(character - 'A' + 10);
+                else if (character >= 'a' && character <= 'f') digit = static_cast<unsigned int>(character - 'a' + 10);
+                else parsed = false;
+                value = (value << 4u) | digit;
+            }
+        }
+        if (!parsed) {
+            *error = "Register " + entry->first + " needs an unsigned integer or a 0x hex string of at most 32 bits";
+            return false;
+        }
+        if (name.size() == 2 && name[1] == 's' && value > 0xFFFFu) {
+            *error = "Segment register " + entry->first + " takes a 16-bit selector";
+            return false;
+        }
+        for (std::size_t index = 0; index < writes->size(); ++index) {
+            if ((*writes)[index].name == name) {
+                *error = "Register " + name + " is given twice";
+                return false;
+            }
+        }
+        RegisterWrite write;
+        write.name = name;
+        write.value = value;
+        writes->push_back(write);
+    }
+    return true;
+}
+
+static bool ParseInterruptBreakpoint(const JsonValue& params, int* interrupt, int* ah, int* al, std::string* error)
+{
+    const char* names[3] = {"interrupt", "ah", "al"};
+    int* targets[3] = {interrupt, ah, al};
+    for (int index = 0; index < 3; ++index) {
+        *targets[index] = -1;
+        const JsonValue* value = params.Find(names[index]);
+        if (value == NULL) {
+            if (index == 0) {
+                *error = "breakpoints.create kind interrupt requires interrupt (0-255)";
+                return false;
+            }
+            continue;
+        }
+        std::uint32_t number = 0;
+        if (!GetUnsignedInteger(*value, &number) || number > 0xFF) {
+            *error = std::string("breakpoints.create ") + names[index] + " must be an integer from 0 to 255";
+            return false;
+        }
+        *targets[index] = static_cast<int>(number);
+    }
+    return true;
+}
+
+/* An interrupt breakpoint is described by its vector and filters; other kinds by their address. */
+static void AddBreakpointTarget(JsonValue* entry, const NativeBreakpoint& breakpoint)
+{
+    if (breakpoint.kind != BreakpointKind::Interrupt) {
+        Add(entry, "address", EncodeMemoryAddress(breakpoint.address));
+        return;
+    }
+    Add(entry, "interrupt", Number(breakpoint.interrupt));
+    Add(entry, "ah", breakpoint.ah < 0 ? JsonValue::Null() : Number(breakpoint.ah));
+    Add(entry, "al", breakpoint.al < 0 ? JsonValue::Null() : Number(breakpoint.al));
+}
+
+static bool GetMotion(const JsonValue& value, int* result)
+{
+    if (value.type != JsonType::Number || value.text.empty())
+        return false;
+    const bool negative = value.text[0] == '-';
+    const std::string digits = negative ? value.text.substr(1) : value.text;
+    if (digits.empty() || digits.size() > 5)
+        return false;
+    long parsed = 0;
+    for (std::string::const_iterator it = digits.begin(); it != digits.end(); ++it) {
+        if (!std::isdigit(static_cast<unsigned char>(*it)))
+            return false;
+        parsed = parsed * 10 + (*it - '0');
+    }
+    if (negative)
+        parsed = -parsed;
+    if (parsed < -32768 || parsed > 32767)
+        return false;
+    *result = static_cast<int>(parsed);
+    return true;
+}
+
+/* Parses input.mouse params. Each entry of "events" is {action: move|press|release|click,
+ * dx, dy (move: mickeys, -32768..32767), button (left|right|middle, default left), delay_ms
+ * (default 0), hold_ms (click only, default 50)}; a click is a press and a release hold_ms later. */
+static bool ParseMouseEvents(const JsonValue& params, std::vector<MouseEvent>* events, std::string* error)
+{
+    const JsonValue* list = params.Find("events");
+    if (list == NULL || list->type != JsonType::Array || list->array.empty()) {
+        *error = "input.mouse requires a non-empty events array";
+        return false;
+    }
+    if (list->array.size() > kMaxKeyEvents) {
+        *error = "input.mouse accepts at most 1024 events per request";
+        return false;
+    }
+    for (std::size_t index = 0; index < list->array.size(); ++index) {
+        const JsonValue& entry = list->array[index];
+        const std::string where = "events[" + std::to_string(index) + "]";
+        std::string action;
+        if (entry.type != JsonType::Object || !GetString(entry, "action", &action) ||
+            (action != "move" && action != "press" && action != "release" && action != "click")) {
+            *error = where + " must be an object with action move, press, release, or click";
+            return false;
+        }
+        MouseEvent event;
+        const JsonValue* delay_value = entry.Find("delay_ms");
+        if (delay_value != NULL && (!GetUnsignedInteger(*delay_value, &event.delay_ms) || event.delay_ms > kMaxKeyDelayMs)) {
+            *error = where + " delay_ms must be an integer from 0 to 60000";
+            return false;
+        }
+        const JsonValue* dx_value = entry.Find("dx");
+        const JsonValue* dy_value = entry.Find("dy");
+        const JsonValue* button_value = entry.Find("button");
+        if (action == "move") {
+            if (button_value != NULL || entry.Find("hold_ms") != NULL ||
+                (dx_value != NULL && !GetMotion(*dx_value, &event.dx)) ||
+                (dy_value != NULL && !GetMotion(*dy_value, &event.dy))) {
+                *error = where + " move takes dx and dy, integers from -32768 to 32767";
+                return false;
+            }
+            event.kind = MouseEvent::Kind::Move;
+            events->push_back(event);
+            continue;
+        }
+        if (dx_value != NULL || dy_value != NULL) {
+            *error = where + " " + action + " takes no dx or dy";
+            return false;
+        }
+        if (button_value != NULL) {
+            if (button_value->type != JsonType::String ||
+                (button_value->text != "left" && button_value->text != "right" && button_value->text != "middle")) {
+                *error = where + " button must be left, right, or middle";
+                return false;
+            }
+            event.button = button_value->text == "left" ? 0 : (button_value->text == "right" ? 1 : 2);
+        }
+        std::uint32_t hold_ms = kDefaultKeyHoldMs;
+        const JsonValue* hold_value = entry.Find("hold_ms");
+        if (hold_value != NULL && (action != "click" || !GetUnsignedInteger(*hold_value, &hold_ms) ||
+                                   hold_ms > kMaxKeyDelayMs)) {
+            *error = where + " hold_ms is only for click and must be an integer from 0 to 60000";
+            return false;
+        }
+        event.kind = action == "release" ? MouseEvent::Kind::Release : MouseEvent::Kind::Press;
+        events->push_back(event);
+        if (action == "click") {
+            event.kind = MouseEvent::Kind::Release;
+            event.delay_ms = hold_ms;
+            events->push_back(event);
+        }
+    }
+    return true;
+}
+
+/* Parses input.keyboard params into press/release events. Each entry of "events" is
+ * {key, action: press|release|tap (default tap), delay_ms (default 0), hold_ms (tap only,
+ * default 50)}; a tap becomes a press after delay_ms and a release hold_ms later. */
+static bool ParseKeyEvents(const JsonValue& params, std::vector<KeyEvent>* events, std::string* error)
+{
+    const JsonValue* list = params.Find("events");
+    if (list == NULL || list->type != JsonType::Array || list->array.empty()) {
+        *error = "input.keyboard requires a non-empty events array";
+        return false;
+    }
+    if (list->array.size() > kMaxKeyEvents) {
+        *error = "input.keyboard accepts at most 1024 events per request";
+        return false;
+    }
+    for (std::size_t index = 0; index < list->array.size(); ++index) {
+        const JsonValue& entry = list->array[index];
+        const std::string where = "events[" + std::to_string(index) + "]";
+        std::string key;
+        if (entry.type != JsonType::Object || !GetString(entry, "key", &key)) {
+            *error = where + " must be an object with a string key";
+            return false;
+        }
+        if (!DebuggerAdapter::IsKnownKeyName(key)) {
+            *error = where + " has an unknown key name: " + key;
+            return false;
+        }
+        std::string action = "tap";
+        const JsonValue* action_value = entry.Find("action");
+        if (action_value != NULL && (action_value->type != JsonType::String ||
+                                     (action_value->text != "press" && action_value->text != "release" &&
+                                      action_value->text != "tap"))) {
+            *error = where + " action must be press, release, or tap";
+            return false;
+        }
+        if (action_value != NULL)
+            action = action_value->text;
+        std::uint32_t delay_ms = 0;
+        const JsonValue* delay_value = entry.Find("delay_ms");
+        if (delay_value != NULL && (!GetUnsignedInteger(*delay_value, &delay_ms) || delay_ms > kMaxKeyDelayMs)) {
+            *error = where + " delay_ms must be an integer from 0 to 60000";
+            return false;
+        }
+        std::uint32_t hold_ms = kDefaultKeyHoldMs;
+        const JsonValue* hold_value = entry.Find("hold_ms");
+        if (hold_value != NULL && (action != "tap" || !GetUnsignedInteger(*hold_value, &hold_ms) ||
+                                   hold_ms > kMaxKeyDelayMs)) {
+            *error = where + " hold_ms is only for tap and must be an integer from 0 to 60000";
+            return false;
+        }
+        KeyEvent event;
+        event.key = key;
+        event.pressed = action != "release";
+        event.delay_ms = delay_ms;
+        events->push_back(event);
+        if (action == "tap") {
+            event.pressed = false;
+            event.delay_ms = hold_ms;
+            events->push_back(event);
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -510,6 +806,7 @@ public:
 
     struct AdapterOperation {
         std::mutex mutex;
+        VideoState video;
         std::condition_variable completed;
         bool done = false;
         bool success = false;
@@ -523,6 +820,7 @@ public:
         std::vector<TraceSample> trace_samples;
         bool trace_active = false;
         std::size_t trace_event_count = 0;
+        std::uint64_t scheduled_ms = 0;
     };
 
     struct StepOperation {
@@ -631,6 +929,8 @@ public:
                                   NativeBreakpoint* breakpoint,
                                   MemoryAccessError* access_error,
                                   std::string* error) const = 0;
+    virtual bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once,
+                                           NativeBreakpoint* breakpoint, std::string* error) const = 0;
     virtual bool DeleteBreakpoint(const NativeBreakpoint& breakpoint, std::string* error) const = 0;
     virtual std::uintptr_t ConsumeLastBreakpointHandle() const = 0;
     virtual bool ExecuteDiagnosticCommand(const std::string& command,
@@ -640,6 +940,15 @@ public:
     virtual bool ReadTrace(std::vector<TraceSample>* samples, bool* active, std::string* error) const = 0;
     virtual bool StopTrace(std::size_t* event_count, std::string* error) const = 0;
     virtual bool TerminateTarget(std::string* error) const = 0;
+    virtual bool QueueKeyEvents(const std::vector<KeyEvent>& events,
+                                std::uint64_t* scheduled_ms,
+                                std::string* error) const = 0;
+    virtual bool QueueMouseEvents(const std::vector<MouseEvent>& events,
+                                  std::uint64_t* scheduled_ms,
+                                  std::string* error) const = 0;
+    virtual bool SaveMachineState(bool load, const std::string& path, std::string* error) const = 0;
+    virtual bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const = 0;
+    virtual bool SetRegisters(const std::vector<RegisterWrite>& writes, RegisterSnapshot* after, std::string* error) const = 0;
 };
 
 class ProductionAgentRuntime final : public AgentRuntime {
@@ -672,6 +981,7 @@ public:
     AGENT_RUNTIME_FORWARD(ReadMemory, bool ReadMemory(const MemoryAddress& address, std::size_t length, std::vector<std::uint8_t>* data, MemoryAccessError* access_error, std::string* error) const, (address, length, data, access_error, error))
     AGENT_RUNTIME_FORWARD(WriteMemory, bool WriteMemory(const MemoryAddress& address, const std::vector<std::uint8_t>& data, std::vector<std::uint8_t>* after, MemoryAccessError* access_error, std::string* error) const, (address, data, after, access_error, error))
     AGENT_RUNTIME_FORWARD(CreateBreakpoint, bool CreateBreakpoint(BreakpointKind kind, const MemoryAddress& address, bool once, NativeBreakpoint* breakpoint, MemoryAccessError* access_error, std::string* error) const, (kind, address, once, breakpoint, access_error, error))
+    AGENT_RUNTIME_FORWARD(CreateInterruptBreakpoint, bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once, NativeBreakpoint* breakpoint, std::string* error) const, (interrupt, ah, al, once, breakpoint, error))
     AGENT_RUNTIME_FORWARD(DeleteBreakpoint, bool DeleteBreakpoint(const NativeBreakpoint& breakpoint, std::string* error) const, (breakpoint, error))
     AGENT_RUNTIME_FORWARD(ConsumeLastBreakpointHandle, std::uintptr_t ConsumeLastBreakpointHandle() const, ())
     AGENT_RUNTIME_FORWARD(ExecuteDiagnosticCommand, bool ExecuteDiagnosticCommand(const std::string& command, std::string* raw_output, std::string* error) const, (command, raw_output, error))
@@ -679,6 +989,11 @@ public:
     AGENT_RUNTIME_FORWARD(ReadTrace, bool ReadTrace(std::vector<TraceSample>* samples, bool* active, std::string* error) const, (samples, active, error))
     AGENT_RUNTIME_FORWARD(StopTrace, bool StopTrace(std::size_t* event_count, std::string* error) const, (event_count, error))
     AGENT_RUNTIME_FORWARD(TerminateTarget, bool TerminateTarget(std::string* error) const, (error))
+    AGENT_RUNTIME_FORWARD(SaveMachineState, bool SaveMachineState(bool load, const std::string& path, std::string* error) const, (load, path, error))
+    AGENT_RUNTIME_FORWARD(SetRegisters, bool SetRegisters(const std::vector<RegisterWrite>& writes, RegisterSnapshot* after, std::string* error) const, (writes, after, error))
+    AGENT_RUNTIME_FORWARD(CaptureVideo, bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const, (offset, length, state, error))
+    AGENT_RUNTIME_FORWARD(QueueMouseEvents, bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
+    AGENT_RUNTIME_FORWARD(QueueKeyEvents, bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const, (events, scheduled_ms, error))
 #undef AGENT_RUNTIME_FORWARD
 };
 
@@ -717,6 +1032,105 @@ public:
     }
 
     bool TerminateTarget(std::string*) const override { return true; }
+
+    /* Records the last save or load so tests can check the resolved path. */
+    bool SaveMachineState(bool load, const std::string& path, std::string*) const override
+    {
+        last_state_path = (load ? "load:" : "save:") + path;
+        return true;
+    }
+
+    mutable std::string last_state_path;
+
+    /* Keeps registers without a CPU behind them; tests check the parsing and the result. A cs of 0xdead fails. */
+    mutable RegisterSnapshot fake_registers;
+    bool SetRegisters(const std::vector<RegisterWrite>& writes, RegisterSnapshot* after, std::string* error) const override
+    {
+        RegisterSnapshot next = fake_registers;
+        for (std::size_t index = 0; index < writes.size(); ++index) {
+            const std::string& name = writes[index].name;
+            const std::uint32_t value = writes[index].value;
+            if (name == "cs" && value == 0xdead) {
+                if (error != NULL)
+                    *error = "cs selector does not name a code segment";
+                return false;
+            }
+            if (name == "eax") next.eax = value;
+            else if (name == "esp") next.esp = value;
+            else if (name == "eip") next.instruction_pointer = value;
+            else if (name == "eflags") next.flags = value;
+            else if (name == "cs") next.cs = static_cast<std::uint16_t>(value);
+            else if (name == "ds") next.ds = static_cast<std::uint16_t>(value);
+        }
+        next.cpu_mode = "real";
+        fake_registers = next;
+        *after = next;
+        return true;
+    }
+
+    /* A fixed 4-byte "video memory" in mode 13h with a grey ramp; tests check the encoding. */
+    bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const override
+    {
+        if (offset >= 4) {
+            if (error != NULL)
+                *error = "Video memory offset is beyond the video memory";
+            return false;
+        }
+        state->mode = 3;
+        state->mode_name = "VGA";
+        state->width = 320;
+        state->height = 200;
+        state->chained = true;
+        state->crtc.assign(25, 0);
+        state->seq.assign(5, 0);
+        state->gfx.assign(9, 0);
+        state->attr.assign(21, 0);
+        state->dac_rgb.clear();
+        for (unsigned int index = 0; index < 256; ++index)
+            state->dac_rgb.insert(state->dac_rgb.end(), 3, static_cast<std::uint8_t>(index & 0x3F));
+        state->memory_size = 4;
+        state->memory_offset = offset;
+        const std::uint8_t bytes[4] = {1, 2, 3, 4};
+        state->memory.assign(bytes + offset, bytes + offset + std::min<std::uint32_t>(length, 4 - offset));
+        return true;
+    }
+
+    /* Hands out handles without a debugger behind them; tests check the parsing and listing. */
+    bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once,
+                                   NativeBreakpoint* breakpoint, std::string*) const override
+    {
+        breakpoint->handle = ++last_interrupt_handle;
+        breakpoint->kind = BreakpointKind::Interrupt;
+        breakpoint->once = once;
+        breakpoint->interrupt = interrupt;
+        breakpoint->ah = ah;
+        breakpoint->al = al;
+        return true;
+    }
+
+    mutable std::uintptr_t last_interrupt_handle = 0x1000;
+
+    /* Accepts the events without a mouse to deliver them to; tests check the parsing. */
+    bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string*) const override
+    {
+        std::uint64_t offset = 0;
+        for (std::size_t index = 0; index < events.size(); ++index)
+            offset += events[index].delay_ms;
+        if (scheduled_ms != NULL)
+            *scheduled_ms = offset;
+        return true;
+    }
+
+    /* Accepts the events without a keyboard to deliver them to; tests check the parsing. */
+    bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string*) const override
+    {
+        std::uint64_t offset = 0;
+        for (std::size_t index = 0; index < events.size(); ++index)
+            offset += events[index].delay_ms;
+        if (scheduled_ms != NULL)
+            *scheduled_ms = offset;
+        return true;
+    }
 
 #define AGENT_RUNTIME_UNAVAILABLE(method, signature) \
     signature override { SetUnavailable(error); return false; }
@@ -1231,6 +1645,20 @@ static std::string Capabilities(const AgentConfig& config)
     Add(&trace, "cpu", JsonValue::Bool(false));
 #endif
     Add(&result, "trace", trace);
+    JsonValue input = Object();
+    Add(&input, "keyboard", JsonValue::Bool(true));
+    Add(&input, "mouse", JsonValue::Bool(true));
+    Add(&result, "input", input);
+    JsonValue machine_state = Object();
+    Add(&machine_state, "save", JsonValue::Bool(true));
+    Add(&machine_state, "load", JsonValue::Bool(true));
+    Add(&result, "machine_state", machine_state);
+    JsonValue video = Object();
+    Add(&video, "capture", JsonValue::Bool(true));
+    Add(&result, "video", video);
+    JsonValue registers = Object();
+    Add(&registers, "write", JsonValue::Bool(true));
+    Add(&result, "registers", registers);
     JsonValue breakpoints = Object();
 #ifdef C_HEAVY_DEBUG
     Add(&breakpoints, "memory_change", JsonValue::Bool(true));
@@ -1243,6 +1671,7 @@ static std::string Capabilities(const AgentConfig& config)
     memory_change_spaces.array.push_back(String("linear"));
 #endif
     Add(&breakpoints, "memory_change_address_spaces", memory_change_spaces);
+    Add(&breakpoints, "interrupt", JsonValue::Bool(true));
     Add(&result, "breakpoints", breakpoints);
     JsonValue spaces = JsonValue::Array();
     spaces.array.push_back(String("segmented"));
@@ -1999,10 +2428,10 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                  item != session->breakpoints.end(); ++item) {
                 JsonValue entry = Object();
                 Add(&entry, "breakpoint_id", String(item->second.id));
-                Add(&entry, "kind", String(item->second.native.kind == BreakpointKind::Execution ? "execution" : "memory_change"));
+                Add(&entry, "kind", String(BreakpointKindName(item->second.native.kind)));
                 Add(&entry, "enabled", JsonValue::Bool(item->second.enabled));
                 Add(&entry, "once", JsonValue::Bool(item->second.native.once));
-                Add(&entry, "address", EncodeMemoryAddress(item->second.native.address));
+                AddBreakpointTarget(&entry, item->second.native);
                 entries.array.push_back(entry);
             }
             Add(&result, "breakpoints", entries);
@@ -2013,9 +2442,15 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
         std::string validation_error;
         MemoryAddress address;
         bool once = false;
+        int interrupt = -1;
+        int interrupt_ah = -1;
+        int interrupt_al = -1;
         const JsonValue* once_value = parsed.params.Find("once");
-        if (!GetString(parsed.params, "kind", &kind_name) || (kind_name != "execution" && kind_name != "memory_change") ||
-            !ParseMemoryAddress(parsed.params, "breakpoints.create", &address, &validation_error) ||
+        const bool got_kind = GetString(parsed.params, "kind", &kind_name);
+        if (!got_kind || (kind_name != "execution" && kind_name != "memory_change" && kind_name != "interrupt") ||
+            (kind_name == "interrupt" ?
+                 !ParseInterruptBreakpoint(parsed.params, &interrupt, &interrupt_ah, &interrupt_al, &validation_error) :
+                 !ParseMemoryAddress(parsed.params, "breakpoints.create", &address, &validation_error)) ||
             (once_value != NULL && !GetBool(parsed.params, "once", &once))) {
             response = InvalidParams(parsed.id, validation_error.empty() ?
                                      "breakpoints.create requires kind, address, and optional boolean once" : validation_error);
@@ -2026,7 +2461,8 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
             response = SessionError(parsed.id, kErrorCapabilityUnavailable,
                                     "Target must be stopped before creating breakpoints", "TARGET_NOT_STOPPED", session);
         } else {
-            const BreakpointKind kind = kind_name == "execution" ? BreakpointKind::Execution : BreakpointKind::MemoryChange;
+            const BreakpointKind kind = kind_name == "execution" ? BreakpointKind::Execution :
+                                        (kind_name == "interrupt" ? BreakpointKind::Interrupt : BreakpointKind::MemoryChange);
 #ifndef C_HEAVY_DEBUG
             if (kind == BreakpointKind::MemoryChange) {
                 response = Error(parsed.id, kErrorCapabilityUnavailable,
@@ -2035,12 +2471,16 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
 #endif
             {
                 const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
-                if (SubmitEmulationCommandLocked(impl, [impl, operation, kind, address, once](const std::uint64_t) {
+                if (SubmitEmulationCommandLocked(impl, [impl, operation, kind, address, once,
+                                                       interrupt, interrupt_ah, interrupt_al](const std::uint64_t) {
                         AgentRuntime& adapter = *impl->runtime;
                         std::string adapter_error;
                         MemoryAccessError access_error;
                         NativeBreakpoint breakpoint;
-                        const bool success = adapter.CreateBreakpoint(kind, address, once, &breakpoint, &access_error, &adapter_error);
+                        const bool success = kind == BreakpointKind::Interrupt ?
+                                adapter.CreateInterruptBreakpoint(interrupt, interrupt_ah, interrupt_al, once,
+                                                                  &breakpoint, &adapter_error) :
+                                adapter.CreateBreakpoint(kind, address, once, &breakpoint, &access_error, &adapter_error);
                         {
                             std::lock_guard<std::mutex> operation_lock(operation->mutex);
                             operation->success = success;
@@ -2088,7 +2528,7 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                         Add(&result, "breakpoint_id", String(breakpoint.id));
                         Add(&result, "kind", String(kind_name));
                         Add(&result, "once", JsonValue::Bool(once));
-                        Add(&result, "address", EncodeMemoryAddress(breakpoint.native.address));
+                        AddBreakpointTarget(&result, breakpoint.native);
                         return AGENT_MakeJsonRpcResult(response_id, result);
                     };
                     if (parsed.has_id && parsed.id.type != JsonType::Null)
@@ -2805,6 +3245,339 @@ std::string AgentServer::HandleJsonRpcImpl(const std::shared_ptr<Impl>& impl, co
                 }
             }
         }
+    } else if (parsed.method == "state.save" || parsed.method == "state.load") {
+        const bool load = parsed.method == "state.load";
+        std::string name;
+        std::string workdir;
+        std::string path;
+        if (!GetString(parsed.params, "name", &name) || !IsStateFileName(name)) {
+            response = InvalidParams(parsed.id, parsed.method + " requires name, a file name ending in .sav "
+                                     "(letters, digits, '-', '_', '.') kept in the configured dosbox_workdir");
+        } else if (!NormalizePathForComparison(impl->config.dosbox_workdir, std::string(), &workdir)) {
+            response = Error(parsed.id, kErrorCommandRejected, "dosbox_workdir does not resolve", "COMMAND_REJECTED");
+        } else if (session->state == Impl::SessionState::Running) {
+            response = SessionError(parsed.id, kErrorTargetRunning,
+                                    "Target must be stopped to save or load a state", "TARGET_RUNNING", session);
+        } else if (session->state != Impl::SessionState::Stopped) {
+            response = SessionError(parsed.id, kErrorCommandRejected,
+                                    parsed.method + " requires a stopped target", "COMMAND_REJECTED", session);
+        } else if (load && !std::ifstream((path = workdir + "/" + name).c_str()).good()) {
+            response = Error(parsed.id, kErrorCommandRejected, "No such state file: " + path, "COMMAND_REJECTED");
+        } else {
+            path = workdir + "/" + name;
+            const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, load, path](const std::uint64_t) {
+                    AgentRuntime& adapter = *impl->runtime;
+                    std::string adapter_error;
+                    const bool success = adapter.SaveMachineState(load, path, &adapter_error);
+                    {
+                        std::lock_guard<std::mutex> operation_lock(operation->mutex);
+                        operation->success = success;
+                        operation->error = adapter_error;
+                        operation->done = true;
+                    }
+                    operation->completed.notify_all();
+                }) == 0) {
+                    response = Error(parsed.id, kErrorCommandRejected,
+                                     "Emulation-thread bridge is unavailable", "COMMAND_REJECTED");
+                } else {
+                    const JsonValue response_id = parsed.id;
+                    const std::string session_id = session->id;
+                    Impl::DeferredRequest pending;
+                    pending.request = parsed;
+                    pending.fingerprint = parsed.fingerprint;
+                    pending.wait = [operation](const std::uint32_t timeout_ms) {
+                        std::unique_lock<std::mutex> operation_lock(operation->mutex);
+                        return operation->completed.wait_for(operation_lock, std::chrono::milliseconds(timeout_ms),
+                                                             [operation]() { return operation->done; });
+                    };
+                    pending.finish = [impl, session_id, response_id, operation, load, path]() {
+                        if (!operation->success) {
+                            return Error(response_id, kErrorCommandRejected,
+                                         operation->error.empty() ? "Unable to save or load the state" : operation->error,
+                                         "COMMAND_REJECTED");
+                        }
+                        if (!impl->session || impl->session->id != session_id)
+                            return Error(response_id, kErrorSessionNotFound, "Session was not found", "SESSION_NOT_FOUND");
+                        Impl::Session& active = *impl->session;
+                        if (load)
+                            ++active.state_revision;  // registers and memory were replaced
+                        JsonValue result = SessionResult(active);
+                        Add(&result, "path", String(path));
+                        Add(&result, "loaded", JsonValue::Bool(load));
+                        return AGENT_MakeJsonRpcResult(response_id, result);
+                    };
+                    if (parsed.has_id && parsed.id.type != JsonType::Null)
+                        session->deferred_requests[parsed.id_key] = pending;
+
+                    lock.unlock();
+                    const bool completed = pending.wait(impl->config.request_timeout_ms);
+                    lock.lock();
+                    if (!RebindSessionAfterWait(impl, session_id, &session, &response, parsed.id))
+                        return response;
+                    if (!completed) {
+                        if (parsed.has_id && parsed.id.type != JsonType::Null)
+                            cache_response = false;
+                        response = Error(parsed.id, kErrorOperationTimeout,
+                                         "Timed out saving or loading the state", "OPERATION_TIMEOUT");
+                    } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
+                        std::map<std::string, Impl::DeferredRequest>::iterator deferred =
+                                session->deferred_requests.find(parsed.id_key);
+                        response = deferred->second.finish();
+                        session->deferred_requests.erase(deferred);
+                    } else {
+                        response = pending.finish();
+                    }
+                }
+        }
+    } else if (parsed.method == "state.set_registers") {
+        std::vector<RegisterWrite> writes;
+        std::string validation_error;
+        if (!ParseRegisterWrites(parsed.params, &writes, &validation_error)) {
+            response = InvalidParams(parsed.id, validation_error);
+        } else if (session->state == Impl::SessionState::Running) {
+            response = SessionError(parsed.id, kErrorTargetRunning,
+                                    "Target must be stopped before writing registers", "TARGET_RUNNING", session);
+        } else if (session->state != Impl::SessionState::Stopped) {
+            response = SessionError(parsed.id, kErrorCommandRejected,
+                                    "state.set_registers requires a stopped target", "COMMAND_REJECTED", session);
+        } else {
+            const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, writes](const std::uint64_t) {
+                    AgentRuntime& adapter = *impl->runtime;
+                    std::string adapter_error;
+                    RegisterSnapshot registers;
+                    const bool success = adapter.SetRegisters(writes, &registers, &adapter_error);
+                    {
+                        std::lock_guard<std::mutex> operation_lock(operation->mutex);
+                        operation->success = success;
+                        operation->error = adapter_error;
+                        operation->registers = registers;
+                        operation->done = true;
+                    }
+                    operation->completed.notify_all();
+                }) == 0) {
+                response = Error(parsed.id, kErrorCommandRejected,
+                                 "Emulation-thread bridge is unavailable", "COMMAND_REJECTED");
+            } else {
+                const JsonValue response_id = parsed.id;
+                const std::string session_id = session->id;
+                Impl::DeferredRequest pending;
+                pending.request = parsed;
+                pending.fingerprint = parsed.fingerprint;
+                pending.wait = [operation](const std::uint32_t timeout_ms) {
+                    std::unique_lock<std::mutex> operation_lock(operation->mutex);
+                    return operation->completed.wait_for(operation_lock, std::chrono::milliseconds(timeout_ms),
+                                                         [operation]() { return operation->done; });
+                };
+                pending.finish = [impl, session_id, response_id, operation]() {
+                    if (!operation->success)
+                        return Error(response_id, kErrorCommandRejected,
+                                     operation->error.empty() ? "Unable to write registers" : operation->error,
+                                     "COMMAND_REJECTED");
+                    if (!impl->session || impl->session->id != session_id)
+                        return Error(response_id, kErrorSessionNotFound, "Session was not found", "SESSION_NOT_FOUND");
+                    ++impl->session->state_revision;
+                    return AGENT_MakeJsonRpcResult(response_id, RegistersResult(operation->registers, *impl->session));
+                };
+                if (parsed.has_id && parsed.id.type != JsonType::Null)
+                    session->deferred_requests[parsed.id_key] = pending;
+
+                lock.unlock();
+                const bool completed = pending.wait(impl->config.request_timeout_ms);
+                lock.lock();
+                if (!RebindSessionAfterWait(impl, session_id, &session, &response, parsed.id))
+                    return response;
+                if (!completed) {
+                    if (parsed.has_id && parsed.id.type != JsonType::Null)
+                        cache_response = false;
+                    response = Error(parsed.id, kErrorOperationTimeout,
+                                     "Timed out writing registers", "OPERATION_TIMEOUT");
+                } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
+                    std::map<std::string, Impl::DeferredRequest>::iterator deferred =
+                            session->deferred_requests.find(parsed.id_key);
+                    response = deferred->second.finish();
+                    session->deferred_requests.erase(deferred);
+                } else {
+                    response = pending.finish();
+                }
+            }
+        }
+    } else if (parsed.method == "video.capture") {
+        std::uint32_t offset = 0;
+        std::uint32_t length = kDefaultVideoCaptureBytes;
+        const JsonValue* offset_value = parsed.params.Find("offset");
+        const JsonValue* length_value = parsed.params.Find("length");
+        if ((offset_value != NULL && !GetUnsignedInteger(*offset_value, &offset)) ||
+            (length_value != NULL && (!GetUnsignedInteger(*length_value, &length) || length > kMaxVideoCaptureBytes))) {
+            response = InvalidParams(parsed.id, "video.capture takes optional offset and length (at most 4194304) "
+                                     "into video memory");
+        } else if (session->state == Impl::SessionState::Running) {
+            response = SessionError(parsed.id, kErrorTargetRunning,
+                                    "Target must be stopped to capture video", "TARGET_RUNNING", session);
+        } else if (session->state != Impl::SessionState::Stopped) {
+            response = SessionError(parsed.id, kErrorCommandRejected,
+                                    "video.capture requires a stopped target", "COMMAND_REJECTED", session);
+        } else {
+            const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, offset, length](const std::uint64_t) {
+                    AgentRuntime& adapter = *impl->runtime;
+                    std::string adapter_error;
+                    VideoState video;
+                    const bool success = adapter.CaptureVideo(offset, length, &video, &adapter_error);
+                    {
+                        std::lock_guard<std::mutex> operation_lock(operation->mutex);
+                        operation->success = success;
+                        operation->error = adapter_error;
+                        operation->video = video;
+                        operation->done = true;
+                    }
+                    operation->completed.notify_all();
+                }) == 0) {
+                response = Error(parsed.id, kErrorCommandRejected,
+                                 "Emulation-thread bridge is unavailable", "COMMAND_REJECTED");
+            } else {
+                const JsonValue response_id = parsed.id;
+                const std::string session_id = session->id;
+                Impl::DeferredRequest pending;
+                pending.request = parsed;
+                pending.fingerprint = parsed.fingerprint;
+                pending.wait = [operation](const std::uint32_t timeout_ms) {
+                    std::unique_lock<std::mutex> operation_lock(operation->mutex);
+                    return operation->completed.wait_for(operation_lock, std::chrono::milliseconds(timeout_ms),
+                                                         [operation]() { return operation->done; });
+                };
+                pending.finish = [impl, session_id, response_id, operation]() {
+                    if (!operation->success)
+                        return Error(response_id, kErrorCommandRejected,
+                                     operation->error.empty() ? "Unable to capture video" : operation->error,
+                                     "COMMAND_REJECTED");
+                    if (!impl->session || impl->session->id != session_id)
+                        return Error(response_id, kErrorSessionNotFound, "Session was not found", "SESSION_NOT_FOUND");
+                    const VideoState& video = operation->video;
+                    JsonValue result = SessionResult(*impl->session);
+                    Add(&result, "mode", Number(static_cast<std::uint64_t>(video.mode)));
+                    Add(&result, "mode_name", String(video.mode_name));
+                    Add(&result, "width", Number(video.width));
+                    Add(&result, "height", Number(video.height));
+                    Add(&result, "display_start", Number(video.display_start));
+                    Add(&result, "scan_len", Number(video.scan_len));
+                    Add(&result, "chained", JsonValue::Bool(video.chained));
+                    Add(&result, "misc_output", Number(video.misc_output));
+                    Add(&result, "crtc_base64", String(EncodeBase64(video.crtc)));
+                    Add(&result, "seq_base64", String(EncodeBase64(video.seq)));
+                    Add(&result, "gfx_base64", String(EncodeBase64(video.gfx)));
+                    Add(&result, "attr_base64", String(EncodeBase64(video.attr)));
+                    Add(&result, "dac_bits", Number(video.dac_bits));
+                    Add(&result, "dac_pel_mask", Number(video.dac_pel_mask));
+                    Add(&result, "dac_rgb_base64", String(EncodeBase64(video.dac_rgb)));
+                    Add(&result, "memory_size", Number(video.memory_size));
+                    Add(&result, "memory_offset", Number(video.memory_offset));
+                    Add(&result, "memory_base64", String(EncodeBase64(video.memory)));
+                    return AGENT_MakeJsonRpcResult(response_id, result);
+                };
+                if (parsed.has_id && parsed.id.type != JsonType::Null)
+                    session->deferred_requests[parsed.id_key] = pending;
+
+                lock.unlock();
+                const bool completed = pending.wait(impl->config.request_timeout_ms);
+                lock.lock();
+                if (!RebindSessionAfterWait(impl, session_id, &session, &response, parsed.id))
+                    return response;
+                if (!completed) {
+                    if (parsed.has_id && parsed.id.type != JsonType::Null)
+                        cache_response = false;
+                    response = Error(parsed.id, kErrorOperationTimeout,
+                                     "Timed out capturing video", "OPERATION_TIMEOUT");
+                } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
+                    std::map<std::string, Impl::DeferredRequest>::iterator deferred =
+                            session->deferred_requests.find(parsed.id_key);
+                    response = deferred->second.finish();
+                    session->deferred_requests.erase(deferred);
+                } else {
+                    response = pending.finish();
+                }
+            }
+        }
+    } else if (parsed.method == "input.keyboard" || parsed.method == "input.mouse") {
+        const bool keyboard = parsed.method == "input.keyboard";
+        std::vector<KeyEvent> events;
+        std::vector<MouseEvent> mouse_events;
+        std::string parse_error;
+        if (keyboard ? !ParseKeyEvents(parsed.params, &events, &parse_error)
+                     : !ParseMouseEvents(parsed.params, &mouse_events, &parse_error)) {
+            response = InvalidParams(parsed.id, parse_error);
+        } else if (session->state != Impl::SessionState::Stopped &&
+                   session->state != Impl::SessionState::Running) {
+            response = SessionError(parsed.id, kErrorCommandRejected,
+                                    parsed.method + " requires a started target", "COMMAND_REJECTED", session);
+        } else {
+            const std::shared_ptr<Impl::AdapterOperation> operation(new Impl::AdapterOperation());
+            if (SubmitEmulationCommandLocked(impl, [impl, operation, keyboard, events, mouse_events](const std::uint64_t) {
+                    AgentRuntime& adapter = *impl->runtime;
+                    std::string adapter_error;
+                    std::uint64_t scheduled_ms = 0;
+                    const bool success = keyboard ? adapter.QueueKeyEvents(events, &scheduled_ms, &adapter_error)
+                                                  : adapter.QueueMouseEvents(mouse_events, &scheduled_ms, &adapter_error);
+                    {
+                        std::lock_guard<std::mutex> operation_lock(operation->mutex);
+                        operation->success = success;
+                        operation->error = adapter_error;
+                        operation->scheduled_ms = scheduled_ms;
+                        operation->done = true;
+                    }
+                    operation->completed.notify_all();
+                }) == 0) {
+                    response = Error(parsed.id, kErrorCommandRejected,
+                                     "Emulation-thread bridge is unavailable", "COMMAND_REJECTED");
+                } else {
+                    const JsonValue response_id = parsed.id;
+                    const std::string session_id = session->id;
+                    const std::size_t queued = keyboard ? events.size() : mouse_events.size();
+                    Impl::DeferredRequest pending;
+                    pending.request = parsed;
+                    pending.fingerprint = parsed.fingerprint;
+                    pending.wait = [operation](const std::uint32_t timeout_ms) {
+                        std::unique_lock<std::mutex> operation_lock(operation->mutex);
+                        return operation->completed.wait_for(operation_lock, std::chrono::milliseconds(timeout_ms),
+                                                             [operation]() { return operation->done; });
+                    };
+                    pending.finish = [impl, session_id, response_id, operation, queued]() {
+                        if (!operation->success) {
+                            return Error(response_id, kErrorCommandRejected,
+                                         operation->error.empty() ? "Unable to queue input events" : operation->error,
+                                         "COMMAND_REJECTED");
+                        }
+                        if (!impl->session || impl->session->id != session_id)
+                            return Error(response_id, kErrorSessionNotFound, "Session was not found", "SESSION_NOT_FOUND");
+                        JsonValue result = SessionResult(*impl->session);
+                        Add(&result, "queued", Number(queued));
+                        Add(&result, "scheduled_ms", Number(operation->scheduled_ms));
+                        return AGENT_MakeJsonRpcResult(response_id, result);
+                    };
+                    if (parsed.has_id && parsed.id.type != JsonType::Null)
+                        session->deferred_requests[parsed.id_key] = pending;
+
+                    lock.unlock();
+                    const bool completed = pending.wait(impl->config.request_timeout_ms);
+                    lock.lock();
+                    if (!RebindSessionAfterWait(impl, session_id, &session, &response, parsed.id))
+                        return response;
+                    if (!completed) {
+                        if (parsed.has_id && parsed.id.type != JsonType::Null)
+                            cache_response = false;
+                        response = Error(parsed.id, kErrorOperationTimeout,
+                                         "Timed out queueing input events", "OPERATION_TIMEOUT");
+                    } else if (parsed.has_id && parsed.id.type != JsonType::Null) {
+                        std::map<std::string, Impl::DeferredRequest>::iterator deferred =
+                                session->deferred_requests.find(parsed.id_key);
+                        response = deferred->second.finish();
+                        session->deferred_requests.erase(deferred);
+                    } else {
+                        response = pending.finish();
+                    }
+                }
+        }
     } else if (parsed.method == "trace.stop") {
         if (session->trace.Detail().empty()) {
             response = Error(parsed.id, kErrorCommandRejected, "No CPU trace has been started", "COMMAND_REJECTED");
@@ -3109,7 +3882,7 @@ void AgentServer::OnDebuggerStopped(const std::shared_ptr<Impl>& impl,
                 continue;
             impl->session->last_stop_breakpoint_id = item->second.id;
             impl->session->last_stop_breakpoint_address = item->second.native.address;
-            impl->session->has_last_stop_breakpoint_address = true;
+            impl->session->has_last_stop_breakpoint_address = item->second.native.kind != BreakpointKind::Interrupt;
             if (item->second.native.once)
                 impl->session->breakpoints.erase(item);
             break;

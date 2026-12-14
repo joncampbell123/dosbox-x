@@ -370,6 +370,14 @@ class AgentClient:
     def get_registers(self, session_id: str, request_id: str | None = None) -> RegisterSnapshot:
         return _registers(self.call("state.get_registers", {"session_id": session_id}, request_id))
 
+    def set_registers(self, session_id: str, registers: Mapping[str, int | str],
+                      request_id: str | None = None) -> RegisterSnapshot:
+        """Writes registers while stopped (state.set_registers) and returns them as they are afterwards.
+        Names: eax-esp, eip, eflags, cs, ds, es, fs, gs, ss; values are ints or "0x" hex strings. In
+        protected mode a selector that does not load fails the call and changes nothing."""
+        values = {name: (value if isinstance(value, str) else int(value)) for name, value in registers.items()}
+        return _registers(self.call("state.set_registers", {"session_id": session_id, "registers": values}, request_id))
+
     def read_memory(self, session_id: str, address: MemoryAddress, length: int, request_id: str | None = None) -> MemoryRead:
         if length <= 0:
             raise ValueError("length must be positive")
@@ -422,8 +430,31 @@ class AgentClient:
             "address": address.to_rpc(),
             "once": once,
         }, request_id)
-        return Breakpoint(_string(result, "breakpoint_id"), _string(result, "kind"),
-                          MemoryAddress.from_rpc(_object(result, "address")), bool(result.get("once")), True)
+        return _parse_breakpoint(result, True)
+
+    def create_interrupt_breakpoint(self, session_id: str, interrupt: int, *, ah: int | None = None,
+                                    al: int | None = None, once: bool = False,
+                                    request_id: str | None = None) -> Breakpoint:
+        """Stop at a software INT (before it runs), optionally only when AH and/or AL match."""
+        params: dict[str, Any] = {"session_id": session_id, "kind": "interrupt", "interrupt": interrupt, "once": once}
+        for name, value in (("interrupt", interrupt), ("ah", ah), ("al", al)):
+            if value is not None:
+                if not isinstance(value, int) or not 0 <= value <= 0xFF:
+                    raise ValueError(f"{name} must be an integer from 0 to 255")
+                params[name] = value
+        return _parse_breakpoint(self.call("breakpoints.create", params, request_id), True)
+
+    def capture_video(self, session_id: str, *, offset: int = 0, length: int | None = None,
+                      request_id: str | None = None) -> dict[str, Any]:
+        """Video hardware state and raw video memory (video.capture). Byte fields come back decoded:
+        crtc, seq, gfx, attr, dac_rgb and memory are bytes; the rest is as the agent sent it."""
+        params: dict[str, Any] = {"session_id": session_id, "offset": offset}
+        if length is not None:
+            params["length"] = length
+        result = dict(self.call("video.capture", params, request_id))
+        for name in ("crtc", "seq", "gfx", "attr", "dac_rgb", "memory"):
+            result[name] = base64.b64decode(result.pop(name + "_base64"))
+        return result
 
     def list_breakpoints(self, session_id: str, request_id: str | None = None) -> tuple[Breakpoint, ...]:
         result = self.call("breakpoints.list", {"session_id": session_id}, request_id)
@@ -433,10 +464,7 @@ class AgentClient:
         parsed: list[Breakpoint] = []
         for value in values:
             entry = _object_value(value, "breakpoint")
-            parsed.append(Breakpoint(
-                _string(entry, "breakpoint_id"), _string(entry, "kind"), MemoryAddress.from_rpc(_object(entry, "address")),
-                bool(entry.get("once")), bool(entry.get("enabled")),
-            ))
+            parsed.append(_parse_breakpoint(entry, bool(entry.get("enabled"))))
         return tuple(parsed)
 
     def delete_breakpoint(self, session_id: str, breakpoint_id: str, request_id: str | None = None) -> int:
@@ -496,10 +524,76 @@ class AgentClient:
     def stop_trace(self, session_id: str, request_id: str | None = None) -> int:
         return _integer(self.call("trace.stop", {"session_id": session_id}, request_id), "event_count")
 
+    def send_keys(self, session_id: str, events: list[Mapping[str, Any]], request_id: str | None = None) -> int:
+        """Queues keyboard events (input.keyboard) and returns the emulated-time offset in ms of the last one.
+
+        Each event is {"key": name, "action": "press"|"release"|"tap", "delay_ms": n, "hold_ms": n}.
+        The events fire in emulated time, so a stopped target receives them after it continues.
+        """
+        result = self.call("input.keyboard", {"session_id": session_id, "events": [dict(event) for event in events]}, request_id)
+        return _integer(result, "scheduled_ms")
+
+    def send_mouse(self, session_id: str, events: list[Mapping[str, Any]], request_id: str | None = None) -> int:
+        """Queues mouse events (input.mouse) and returns the emulated-time offset in ms of the last one.
+
+        Each event is {"action": "move", "dx": mickeys, "dy": mickeys} or
+        {"action": "press"|"release"|"click", "button": "left"|"right"|"middle", "hold_ms": n}, with "delay_ms".
+        """
+        result = self.call("input.mouse", {"session_id": session_id, "events": [dict(event) for event in events]}, request_id)
+        return _integer(result, "scheduled_ms")
+
+    def save_state(self, session_id: str, name: str, request_id: str | None = None) -> str:
+        """Saves the whole machine to NAME.sav in the configured dosbox_workdir (target stopped); returns the path."""
+        return _string(self.call("state.save", {"session_id": session_id, "name": name}, request_id), "path")
+
+    def load_state(self, session_id: str, name: str, request_id: str | None = None) -> str:
+        """Replaces the machine with NAME.sav from the configured dosbox_workdir (target stopped); returns the path."""
+        return _string(self.call("state.load", {"session_id": session_id, "name": name}, request_id), "path")
+
+    def type_text(self, session_id: str, text: str, *, delay_ms: int = 50, hold_ms: int = 50,
+                  request_id: str | None = None) -> int:
+        """Types ASCII text on a US keyboard layout (shift for capitals and symbols, enter for newlines)."""
+        return self.send_keys(session_id, text_key_events(text, delay_ms=delay_ms, hold_ms=hold_ms), request_id)
+
     def _new_request_id(self) -> str:
         request_id = f"client-{self._next_request_id}"
         self._next_request_id += 1
         return request_id
+
+
+_UNSHIFTED_KEYS = {
+    " ": "space", "\n": "enter", "\t": "tab", "`": "grave", "-": "minus", "=": "equals", "[": "lbracket",
+    "]": "rbracket", "\\": "backslash", ";": "semicolon", "'": "quote", ",": "comma", ".": "period", "/": "slash",
+}
+_SHIFTED_KEYS = {
+    "~": "grave", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9",
+    ")": "0", "_": "minus", "+": "equals", "{": "lbracket", "}": "rbracket", "|": "backslash", ":": "semicolon",
+    '"': "quote", "<": "comma", ">": "period", "?": "slash",
+}
+
+
+def text_key_events(text: str, *, delay_ms: int = 50, hold_ms: int = 50) -> list[dict[str, Any]]:
+    """Turns ASCII text into input.keyboard events for a US layout, one key every delay_ms."""
+    events: list[dict[str, Any]] = []
+    for character in text:
+        shifted = False
+        if character.isascii() and (character.islower() or character.isdigit()):
+            key = character
+        elif character.isascii() and character.isupper():
+            key, shifted = character.lower(), True
+        elif character in _UNSHIFTED_KEYS:
+            key = _UNSHIFTED_KEYS[character]
+        elif character in _SHIFTED_KEYS:
+            key, shifted = _SHIFTED_KEYS[character], True
+        else:
+            raise ValueError(f"no key for character {character!r}")
+        if shifted:
+            events.append({"key": "lshift", "action": "press", "delay_ms": delay_ms})
+            events.append({"key": key, "action": "tap", "delay_ms": 0, "hold_ms": hold_ms})
+            events.append({"key": "lshift", "action": "release", "delay_ms": 0})
+        else:
+            events.append({"key": key, "action": "tap", "delay_ms": delay_ms, "hold_ms": hold_ms})
+    return events
 
 
 def load_config(path: str | Path) -> AgentConfig:
@@ -636,3 +730,15 @@ def _optional_string(value: Any, name: str) -> str | None:
     if not isinstance(value, str):
         raise AgentProtocolError(f"response field {name} must be a string or null")
     return value
+
+
+def _parse_breakpoint(entry: dict[str, Any], enabled: bool) -> Breakpoint:
+    kind = _string(entry, "kind")
+    if kind == "interrupt":
+        def optional(name: str) -> int | None:
+            value = entry.get(name)
+            return value if isinstance(value, int) else None
+        return Breakpoint(_string(entry, "breakpoint_id"), kind, None, bool(entry.get("once")), enabled,
+                          _integer(entry, "interrupt"), optional("ah"), optional("al"))
+    return Breakpoint(_string(entry, "breakpoint_id"), kind, MemoryAddress.from_rpc(_object(entry, "address")),
+                      bool(entry.get("once")), enabled)

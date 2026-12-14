@@ -84,6 +84,15 @@ Bitu call_int23 = 0;
 uint16_t DOS_ShellGetPSP() {
 	return shell_psp;
 }
+
+/* Set while the first shell sits in InputCommand. The agent runs its commands from the emulation
+ * loop, which also runs while the shell is still setting up or executing AUTOEXEC.BAT; a command
+ * nested in there can find dos.psp() pointing at a half-built program and abort DOSBox-X. */
+static bool shell_at_prompt = false;
+
+bool DOS_ShellAtPrompt() {
+	return shell_at_prompt;
+}
 #endif
 
 std::string GetDOSBoxXPath(bool withexe=false);
@@ -1509,7 +1518,13 @@ void DOS_Shell::Run(void) {
 #endif
 
 			if (echo) ShowPrompt();
+#if defined(C_DOSBOX_AGENT)
+			if (this == first_shell) shell_at_prompt = true;
+#endif
 			InputCommand(input_line);
+#if defined(C_DOSBOX_AGENT)
+			if (this == first_shell) shell_at_prompt = false;
+#endif
 			if (echo && !input_eof) WriteOut("\n");
 
 			/* Bugfix: CTTY NUL will return immediately, the shell input will return

@@ -9413,3 +9413,23 @@ void POD_Load_VGA_Draw( std::istream& stream )
 		case 22: VGA_DrawLine = VGA_Draw_Mach32_LIN4_Line; break;
 	}
 }
+
+/* The frame-rate drift correction in VGA_VerticalTimer counts frames from a time base set when
+ * the video mode was set. Saved in a component of its own, so that states saved before it existed
+ * still load. Without it a loaded state kept the base of the session it was loaded into, and the
+ * next vertical retraces moved by up to 0.1 ms depending on when that session had set its mode:
+ * runs from one state did not repeat. */
+namespace
+{
+class SerializeVgaTimeBase : public SerializeGlobalPOD
+{
+public:
+    SerializeVgaTimeBase() : SerializeGlobalPOD("Vga_TimeBase")
+    {
+        registerPOD(vga_mode_time_base);
+        registerPOD(vga_mode_frames_since_time_base);
+    }
+
+    bool optional() const override { return true; }
+} dummy_vga_time_base;
+}

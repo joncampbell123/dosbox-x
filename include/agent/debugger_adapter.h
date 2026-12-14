@@ -49,6 +49,13 @@ struct RegisterSnapshot {
     std::string cpu_mode;
 };
 
+/* state.set_registers: one register to write. name is eax..esp, eip, eflags or a segment register
+ * (cs, ds, es, fs, gs, ss); segment values are 16-bit selectors. */
+struct RegisterWrite {
+    std::string name;
+    std::uint32_t value = 0;
+};
+
 struct TraceSample {
     MemoryAddress address;
     RegisterSnapshot registers;
@@ -63,7 +70,8 @@ enum class StepMode {
 
 enum class BreakpointKind {
     Execution,
-    MemoryChange
+    MemoryChange,
+    Interrupt
 };
 
 struct NativeBreakpoint {
@@ -71,6 +79,52 @@ struct NativeBreakpoint {
     BreakpointKind kind = BreakpointKind::Execution;
     MemoryAddress address;
     bool once = false;
+    /* Interrupt breakpoints: the vector, and AH/AL to match (-1 matches any value). */
+    int interrupt = -1;
+    int ah = -1;
+    int al = -1;
+};
+
+/* One keyboard event for input.keyboard: a key name (see DebuggerAdapter::QueueKeyEvents),
+ * press or release, and the emulated time to wait after the previous event. */
+struct KeyEvent {
+    std::string key;
+    bool pressed = true;
+    std::uint32_t delay_ms = 0;
+};
+
+/* One mouse event for input.mouse: relative motion in mickeys, or a button (0 left, 1 right,
+ * 2 middle) going down or up, after delay_ms of emulated time since the previous event. */
+struct MouseEvent {
+    enum class Kind { Move, Press, Release };
+    Kind kind = Kind::Move;
+    int dx = 0;
+    int dy = 0;
+    int button = 0;
+    std::uint32_t delay_ms = 0;
+};
+
+/* video.capture: the video hardware state needed to turn video memory into a picture, and a range of
+ * raw video memory (DOSBox-X keeps the four VGA planes interleaved: byte 4*a+p is plane p of address a). */
+struct VideoState {
+    int mode = 0;                   /* DOSBox-X VGAModes value */
+    std::string mode_name;
+    std::uint32_t width = 0;        /* the renderer's frame size */
+    std::uint32_t height = 0;
+    std::uint32_t display_start = 0;
+    std::uint32_t scan_len = 0;
+    bool chained = false;
+    std::uint8_t misc_output = 0;
+    std::vector<std::uint8_t> crtc;      /* registers 00h-18h */
+    std::vector<std::uint8_t> seq;       /* 00h-04h */
+    std::vector<std::uint8_t> gfx;       /* 00h-08h */
+    std::vector<std::uint8_t> attr;      /* 00h-14h: palette 0-15, mode, overscan, plane enable, pel pan, color select */
+    std::uint8_t dac_bits = 6;
+    std::uint8_t dac_pel_mask = 0xFF;
+    std::vector<std::uint8_t> dac_rgb;   /* 256 x R,G,B as the DAC holds them (dac_bits wide) */
+    std::uint32_t memory_size = 0;
+    std::uint32_t memory_offset = 0;
+    std::vector<std::uint8_t> memory;
 };
 
 class DebuggerAdapter {
@@ -104,6 +158,8 @@ public:
                           NativeBreakpoint* breakpoint,
                           MemoryAccessError* access_error,
                           std::string* error) const;
+    bool CreateInterruptBreakpoint(int interrupt, int ah, int al, bool once,
+                                   NativeBreakpoint* breakpoint, std::string* error) const;
     bool DeleteBreakpoint(const NativeBreakpoint& breakpoint, std::string* error) const;
     std::uintptr_t ConsumeLastBreakpointHandle() const;
     bool ExecuteDiagnosticCommand(const std::string& command,
@@ -114,6 +170,20 @@ public:
     bool StopTrace(std::size_t* event_count, std::string* error) const;
     bool IsTraceComplete() const;
     bool TerminateTarget(std::string* error) const;
+    /* Schedules the events on the emulated keyboard controller at emulated-time offsets (each
+     * event's delay_ms after the previous one), as if a user typed them. Rejects unknown key
+     * names without queueing anything. *scheduled_ms is the offset of the last event. */
+    bool QueueKeyEvents(const std::vector<KeyEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const;
+    static bool IsKnownKeyName(const std::string& name);
+    /* Schedules mouse events the same way, through the emulated mouse driver (INT 33h), the PS/2
+     * mouse and a serial mouse. */
+    bool QueueMouseEvents(const std::vector<MouseEvent>& events, std::uint64_t* scheduled_ms, std::string* error) const;
+    /* Saves the whole machine to a DOSBox-X .sav file, or replaces it with one, while stopped. */
+    bool SaveMachineState(bool load, const std::string& path, std::string* error) const;
+    bool CaptureVideo(std::uint32_t offset, std::uint32_t length, VideoState* state, std::string* error) const;
+    /* Writes registers while stopped, all or none: a protected-mode selector that does not load leaves every
+     * register as it was. Fills after with the registers as they are afterwards. */
+    bool SetRegisters(const std::vector<RegisterWrite>& writes, RegisterSnapshot* after, std::string* error) const;
 };
 
 } // namespace dosbox_agent

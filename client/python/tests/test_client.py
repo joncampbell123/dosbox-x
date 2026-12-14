@@ -30,7 +30,7 @@ from dosbox_agent import (
     TargetNotStoppedError,
     TargetRunningError,
 )
-from dosbox_agent.client import UnixSocketTransport
+from dosbox_agent.client import UnixSocketTransport, text_key_events
 from dosbox_agent.errors import map_rpc_error
 
 
@@ -236,6 +236,94 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual("op-1", client.stop(session.id).id)
         self.assertEqual(19, len(transport.requests))
         self.assertEqual(str(make_config().dosbox_workdir), transport.requests[1]["params"]["mounts"][0]["host_path"])
+
+    def test_keyboard_input_sends_events_and_types_text(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("input.keyboard", request["method"])
+            events = request["params"]["events"]
+            return {"result": {"session_id": "ses-1", "state_revision": 1, "queued": len(events), "scheduled_ms": 7}}
+
+        transport = FakeTransport(handler)
+        client = AgentClient(make_config(), transport)
+        self.assertEqual(7, client.send_keys("ses-1", [{"key": "a", "action": "press"}]))
+        self.assertEqual([{"key": "a", "action": "press"}], transport.requests[0]["params"]["events"])
+        client.type_text("ses-1", "aB!", delay_ms=10, hold_ms=5)
+        self.assertEqual([
+            {"key": "a", "action": "tap", "delay_ms": 10, "hold_ms": 5},
+            {"key": "lshift", "action": "press", "delay_ms": 10},
+            {"key": "b", "action": "tap", "delay_ms": 0, "hold_ms": 5},
+            {"key": "lshift", "action": "release", "delay_ms": 0},
+            {"key": "lshift", "action": "press", "delay_ms": 10},
+            {"key": "1", "action": "tap", "delay_ms": 0, "hold_ms": 5},
+            {"key": "lshift", "action": "release", "delay_ms": 0},
+        ], transport.requests[1]["params"]["events"])
+        self.assertEqual([{"key": "enter", "action": "tap", "delay_ms": 50, "hold_ms": 50}], text_key_events("\n"))
+        with self.assertRaises(ValueError):
+            text_key_events("\u00e9")
+
+    def test_mouse_input_sends_events(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("input.mouse", request["method"])
+            return {"result": {"session_id": "ses-1", "state_revision": 1, "queued": 1, "scheduled_ms": 9}}
+
+        transport = FakeTransport(handler)
+        client = AgentClient(make_config(), transport)
+        self.assertEqual(9, client.send_mouse("ses-1", [{"action": "move", "dx": 3, "dy": -4}]))
+        self.assertEqual([{"action": "move", "dx": 3, "dy": -4}], transport.requests[0]["params"]["events"])
+
+    def test_machine_state_save_and_load(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertIn(request["method"], ("state.save", "state.load"))
+            name = request["params"]["name"]
+            return {"result": {"session_id": "ses-1", "state_revision": 2, "path": "/work/" + name,
+                               "loaded": request["method"] == "state.load"}}
+
+        client = AgentClient(make_config(), FakeTransport(handler))
+        self.assertEqual("/work/a.sav", client.save_state("ses-1", "a.sav"))
+        self.assertEqual("/work/a.sav", client.load_state("ses-1", "a.sav"))
+
+    def test_set_registers(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("state.set_registers", request["method"])
+            self.assertEqual({"eax": 5, "cs": "0x1234"}, request["params"]["registers"])
+            return {"result": {"session_id": "ses-1", "state_revision": 3, "general": {"eax": "0x00000005"},
+                               "segments": {"cs": "0x1234"}, "instruction_pointer": "0x00000100",
+                               "flags": "0x00000202", "cpu_mode": "real"}}
+
+        registers = AgentClient(make_config(), FakeTransport(handler)).set_registers("ses-1", {"eax": 5, "cs": "0x1234"})
+        self.assertEqual(("0x00000005", "0x1234", 3), (registers.general["eax"], registers.segments["cs"], registers.state_revision))
+
+    def test_capture_video(self) -> None:
+        def handler(request: dict) -> dict:
+            self.assertEqual("video.capture", request["method"])
+            return {"result": {"session_id": "ses-1", "state_revision": 2, "mode_name": "VGA", "crtc_base64": "AAE=",
+                               "seq_base64": "", "gfx_base64": "", "attr_base64": "", "dac_rgb_base64": "AQID",
+                               "memory_base64": "AQIDBA==", "memory_offset": request["params"]["offset"]}}
+
+        transport = FakeTransport(handler)
+        video = AgentClient(make_config(), transport).capture_video("ses-1", offset=0, length=4)
+        self.assertEqual((b"\x01\x02\x03\x04", b"\x00\x01", b"\x01\x02\x03"), (video["memory"], video["crtc"], video["dac_rgb"]))
+        self.assertEqual(4, transport.requests[0]["params"]["length"])
+
+    def test_interrupt_breakpoints(self) -> None:
+        def handler(request: dict) -> dict:
+            if request["method"] == "breakpoints.list":
+                return {"result": {"session_id": "ses-1", "state_revision": 3, "breakpoints": [
+                    {"breakpoint_id": "bp-1", "kind": "interrupt", "interrupt": 33, "ah": None, "al": None,
+                     "once": False, "enabled": True}]}}
+            params = request["params"]
+            return {"result": {"session_id": "ses-1", "state_revision": 2, "breakpoint_id": "bp-1", "kind": "interrupt",
+                               "once": params["once"], "interrupt": params["interrupt"], "ah": params.get("ah"),
+                               "al": params.get("al")}}
+
+        transport = FakeTransport(handler)
+        client = AgentClient(make_config(), transport)
+        bp = client.create_interrupt_breakpoint("ses-1", 0x31, ah=5)
+        self.assertEqual(("interrupt", 0x31, 5, None, None), (bp.kind, bp.interrupt, bp.ah, bp.al, bp.address))
+        self.assertNotIn("al", transport.requests[0]["params"])
+        self.assertEqual(33, client.list_breakpoints("ses-1")[0].interrupt)
+        with self.assertRaises(ValueError):
+            client.create_interrupt_breakpoint("ses-1", 256)
 
     def test_base64_request_error_mapping_and_explicit_request_id_retry(self) -> None:
         write_response = {"session_id": "ses-1", "state_revision": 2, "address": {"space": "segmented", "segment": "0x0812", "offset": "0x00000200"}, "byte_count": 2, "before_sha256": "a" * 64, "after_sha256": "b" * 64}

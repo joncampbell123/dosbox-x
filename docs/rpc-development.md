@@ -375,7 +375,7 @@ v1 不提供 `state.set_registers`。现有 `SR` 仅可通过 `debugger.execute_
 
 | 方法 | 参数 | 结果 | 规则 |
 | --- | --- | --- | --- |
-| `breakpoints.create` | `session_id`、`kind`、`address`、可选 `once` | 稳定 `breakpoint_id`、规范化地址 | `kind=execution` 为 v1 必选。 |
+| `breakpoints.create` | `session_id`、`kind`、`address`（`kind=interrupt` 时改为 `interrupt` 和可选 `ah`、`al`）、可选 `once` | 稳定 `breakpoint_id`、规范化地址（或 `interrupt`/`ah`/`al`） | `kind=execution` 为 v1 必选；`kind=interrupt` 在 `INT n` 执行前停住。 |
 | `breakpoints.list` | `session_id` | 所有 breakpoint 的 id、kind、enabled、address、once | 不能解析 `BPLIST` 文本作为正式实现。 |
 | `breakpoints.delete` | `session_id`、`breakpoint_id` | 删除确认和 revision | 删除不存在 id 返回 `BREAKPOINT_NOT_FOUND`。 |
 
@@ -392,6 +392,11 @@ RPC id 不得复用 `CBreakpoint` 当前显示列表 index。adapter 必须生�
 | `trace.start` | 开始指定条数的 CPU trace | 仅 `C_HEAVY_DEBUG`；参数为 `detail=short|normal|long|csip`、`instruction_count`。 |
 | `trace.read` | 分页读取 trace events | event 必含 address、instruction、register_changes 和 sequence。 |
 | `trace.stop` | 停止尚未完成的 trace | 返回已收集 event 数，不能伪称已完成。 |
+| `input.keyboard` | 以模拟时间排入键盘事件 | `events` 每项含 `key`、`action=press|release|tap`、`delay_ms`、`hold_ms`；先校验全部键名再排入；返回 `queued` 和 `scheduled_ms`。 |
+| `state.set_registers` | 写寄存器 | `registers` 对象：名称（`eax`–`esp`、`eip`、`eflags`、段寄存器）到整数或 `0x` 字符串；需要目标停住；保护模式 selector 按描述符加载，失败则全部恢复；返回写后寄存器快照，revision 加一。 |
+| `video.capture` | 截取视频状态 | 可选 `offset`、`length`（≤ 4 MB）；需要目标停住；返回 VGA 寄存器、DAC 调色板和原始显存（plane 交错）。 |
+| `state.save` / `state.load` | 保存或加载整机状态 | `name` 为 `dosbox_workdir` 中以 `.sav` 结尾的文件名；需要目标停住；经 `DEBUG_AgentSaveState`（与 `SAVESTATE`/`LOADSTATE` 规则相同）；返回 `path`，加载后 `state_revision` 加一。 |
+| `input.mouse` | 以模拟时间排入鼠标事件 | `events` 每项含 `action=move|press|release|click`、`dx`/`dy`（mickey）、`button`、`delay_ms`、`hold_ms`；经 `Mouse_AgentMoved` 和按键函数送达，不依赖主机光标。 |
 
 trace 的数据源必须是 in-process `TraceSink`，在既有 heavy debug 指令日志点采集结构化事件。`LOGCPU.TXT` 可以作为人工对照产物，但不得作为正式 API 的唯一来源，也不得在多个 session 间共享文件名。
 

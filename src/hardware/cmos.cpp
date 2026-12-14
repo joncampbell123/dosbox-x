@@ -630,4 +630,24 @@ public:
         registerPOD(cmos.last.ended);
     }
 } dummy;
+
+/* The real-time clock itself (date and time, the alarm, the mode bits), in a component of its own
+ * so that states saved before it existed still load. Without it a loaded state kept the clock of
+ * the session it was loaded into, so a program that reads the time saw a different one each time
+ * the same state was loaded. */
+class SerializeCmosClock : public SerializeGlobalPOD
+{
+public:
+    SerializeCmosClock() : SerializeGlobalPOD("CMOS_Clock")
+    {
+        registerPOD(cmos.bcd);
+        registerPOD(cmos.ampm);
+        registerPOD(cmos.lock);
+        registerPOD(cmos.clock);
+        registerPOD(cmos.alarm);
+        registerPOD(cmos.clock_time_t);
+    }
+
+    bool optional() const override { return true; }
+} dummy_clock;
 }

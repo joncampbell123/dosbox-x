@@ -936,6 +936,7 @@ bool CBreakpoint::CheckIntBreakpoint(PhysPt adr, uint8_t intNr, uint16_t ahValue
 			if (((bp->GetValue()==BPINT_ALL) || (bp->GetValue()==ahValue)) && ((bp->GetOther()==BPINT_ALL) || (bp->GetOther()==alValue))) {
 				// Ignore it once ?
 				// Found
+				lastTriggered = bp;
 				if (bp->GetOnce()) {
 					// delete it, if it should only be used once
 					(BPoints.erase)(i);
@@ -1259,6 +1260,15 @@ bool DEBUG_AgentCreateMemoryBreakpoint(uint16_t seg,
 	(void)handle;
 	return false;
 #endif
+}
+
+bool DEBUG_AgentCreateInterruptBreakpoint(uint8_t num, uint16_t ah, uint16_t al, bool once, uintptr_t* handle)
+{
+	if (handle == nullptr)
+		return false;
+	CBreakpoint* breakpoint = CBreakpoint::AddIntBreakpoint(num,ah,al,once);
+	*handle = reinterpret_cast<uintptr_t>(breakpoint);
+	return breakpoint != nullptr;
 }
 
 bool DEBUG_AgentDeleteBreakpoint(uintptr_t handle)
@@ -5547,6 +5557,37 @@ void DEBUG_Hotkey_Handler(bool pressed) {
     DEBUG_Enable_Handler(pressed);
 }
 
+#if defined(C_DOSBOX_AGENT)
+/* Save state or load state for the debugger agent: the same rules as the SAVESTATE and LOADSTATE
+ * commands (debugger stopped, not from a timer tick, file ending in .sav). */
+bool DEBUG_AgentSaveState(bool load, const std::string &file, std::string *error) {
+	bool SaveState_Unattended(bool load, size_t slot, const std::string &file);
+	if (!debugging || debug_running) {
+		if (error != NULL) *error = "Save and load state require the debugger to be stopped";
+		return false;
+	}
+	if (TIMER_InTickHandlers) {
+		if (error != NULL) *error = "Save and load state cannot run from a timer tick";
+		return false;
+	}
+	if (file.size() < 4 || file.find(".sav") != file.size() - 4 || file.size() >= CROSS_LEN) {
+		if (error != NULL) *error = "The state file must end in .sav, contain it nowhere else, and be shorter than CROSS_LEN";
+		return false;
+	}
+	if (!SaveState_Unattended(load, 0, file)) {
+		if (error != NULL) *error = std::string(load ? "Loading" : "Saving") + " the state failed (the log says why)";
+		return false;
+	}
+	if (load) {
+		/* the machine was replaced: show the loaded one, as LOADSTATE does */
+		DrawRegistersUpdateOld();
+		SetCodeWinStart();
+		DEBUG_DrawScreen();
+	}
+	return true;
+}
+#endif
+
 Bitu DEBUG_Loop(void) {
 #if defined(C_DOSBOX_AGENT)
     dosbox_agent::AGENT_BridgePump();
@@ -5581,7 +5622,13 @@ Bitu DEBUG_Loop(void) {
         // Interrupt started ? - then skip it
         uint16_t oldCS	= SegValue(cs);
         uint32_t oldEIP	= reg_eip;
-        PIC_runIRQs();
+        /* Headless, a stopped machine stays stopped. Taking an interrupt that was pending at the
+         * stop would resume it behind the agent's back (debugging=false below, with a one-shot
+         * breakpoint at the old CS:EIP), so the handler would run outside any trace or step count,
+         * and whether it happens depends on how soon the client's next request arrives in host
+         * time. The interrupt is taken anyway at the first instruction boundary after a resume. */
+        if (!debugger_headless)
+            PIC_runIRQs();
         SDL_Delay(1);
 
 #if (C_DYNAMIC_X86)

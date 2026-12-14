@@ -154,9 +154,12 @@ class MemoryWrite:
 class Breakpoint:
     id: str
     kind: str
-    address: MemoryAddress
+    address: MemoryAddress | None  # None for interrupt breakpoints
     once: bool
     enabled: bool = True
+    interrupt: int | None = None   # interrupt breakpoints: vector and AH/AL filters (None = any)
+    ah: int | None = None
+    al: int | None = None
 
 
 @dataclass(frozen=True)

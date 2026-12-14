@@ -349,6 +349,98 @@ print(written.before_sha256, written.after_sha256)
 
 如果目标在读取和写入之间发生变化，server 返回 `MemoryPreconditionFailedError`，本次写入不会发生。写入超时后不要自动重试；如果要由 Agent 明确重试，复用同一个 `request_id` 并确认请求 payload 完全相同。
 
+### 6.8 键盘输入
+
+`input.keyboard` 把按键事件排入模拟的键盘控制器，和用户在键盘上按键一样：目标通过 INT 9、端口 `0x60` 或 BIOS 键盘缓冲区收到 set 1 scancode。先检查 `capabilities["input"]["keyboard"]`。
+
+```python
+if capabilities.get("input", {}).get("keyboard"):
+    agent.send_keys(session.id, [
+        {"key": "f1"},                                   # tap: press，50 ms 后 release
+        {"key": "lctrl", "action": "press", "delay_ms": 100},
+        {"key": "c", "action": "tap", "hold_ms": 20},
+        {"key": "lctrl", "action": "release"},
+    ])
+    agent.type_text(session.id, "dir\n")                 # 美式布局 ASCII 文本
+    operation = agent.continue_(session.id)
+```
+
+- 每个事件：`key`（键名），`action=press|release|tap`（默认 `tap`），`delay_ms`（相对上一个事件的等待，默认 0），`hold_ms`（仅 `tap`，默认 50）。`delay_ms` 和 `hold_ms` 为 0 到 60000 的整数，每个请求最多 1024 个事件。
+- 时间是模拟时间（PIC 事件），不是主机时间：目标停住时事件不会触发，`execution.continue` 后才依次送达。结果中的 `scheduled_ms` 是最后一个事件相对请求执行时的偏移。两个请求的事件都从各自执行的时刻算起，会交错；需要先后顺序时放进同一个请求，或者等前一批送完。
+- 尚未送达的事件不属于 guest 状态：save state 不保存它们，保存状态前先等事件送完。
+- 键名：`a`-`z`、`0`-`9`、`f1`-`f12`、`esc`、`tab`、`backspace`、`enter`、`space`、`lshift`、`rshift`、`lctrl`、`rctrl`、`lalt`、`ralt`、`capslock`、`numlock`、`scrolllock`、`grave`、`minus`、`equals`、`backslash`、`lbracket`、`rbracket`、`semicolon`、`quote`、`comma`、`period`、`slash`、`lessthan`、`printscreen`、`pause`、`insert`、`delete`、`home`、`end`、`pageup`、`pagedown`、`left`、`right`、`up`、`down`、`kp0`-`kp9`、`kpdivide`、`kpmultiply`、`kpminus`、`kpplus`、`kpenter`、`kpperiod`、`lwindows`、`rwindows`、`menu`。未知键名返回 invalid params，整个请求不排入任何事件。
+
+### 6.9 鼠标输入
+
+`input.mouse` 以同样的方式（模拟时间）排入鼠标事件，经由模拟的鼠标驱动（INT 33h）、PS/2 鼠标（INT 15h/AUX）和串口鼠标送达。先检查 `capabilities["input"]["mouse"]`。
+
+```python
+agent.send_mouse(session.id, [
+    {"action": "move", "dx": 40, "dy": -16},              # 相对移动，单位 mickey
+    {"action": "click", "button": "left", "delay_ms": 100},
+    {"action": "press", "button": "right", "delay_ms": 100},
+    {"action": "move", "dx": 8, "dy": 0, "delay_ms": 20},  # 按住右键拖动
+    {"action": "release", "button": "right", "delay_ms": 20},
+])
+```
+
+- `move`：`dx`、`dy` 为 -32768 到 32767 的整数（mickey）。INT 33h 光标按驱动的 mickey/像素比例移动并限制在其范围内；运动计数器（INT 33h 0Bh、事件处理程序的 SI/DI）照常累计。
+- `press`、`release`、`click`：`button=left|right|middle`（默认 `left`）；`click` 是 press 加 `hold_ms`（默认 50）后的 release。`delay_ms`、`hold_ms` 规则与键盘相同，每个请求最多 1024 个事件。
+- 不依赖主机光标或窗口：headless 运行也可用。agent 第一次移动鼠标后，运动计数器按“已捕获鼠标”报告相对运动。
+
+### 6.10 保存和加载整机状态
+
+`state.save` 和 `state.load` 在目标停住时把整台模拟机器保存为 DOSBox-X `.sav` 文件，或用它替换当前机器（与 debugger 的 `SAVESTATE`/`LOADSTATE` 相同）。先检查 `capabilities["machine_state"]`。
+
+```python
+path = agent.save_state(session.id, "entry.sav")   # 写入 dosbox_workdir/entry.sav
+...
+agent.load_state(session.id, "entry.sav")          # 回到保存时的机器，state_revision 加一
+```
+
+- `name` 只能是 `dosbox_workdir` 中的文件名：以 `.sav` 结尾，只含字母、数字、`-`、`_`、`.`，不能包含路径。结果中的 `path` 是完整路径。
+- 用于可重复的运行：加载同一个状态后，以固定 cycles（`cycles=fixed N`）运行、在相同的模拟时间排入相同的输入，每次都执行相同的指令。尚未送达的输入事件不在状态里，加载后重新排入。
+- CMOS 实时时钟现在也保存在状态里（可选组件 `CMOS_Clock`，旧状态仍可加载），所以读取时间的程序每次加载后看到相同的时间。
+
+### 6.11 中断 breakpoint
+
+`kind=interrupt` 在软件中断（`INT n`）执行之前停住，CS:EIP 指向 `INT` 指令本身，寄存器仍是调用者的参数。实模式、V86 和保护模式都适用，所以可以记录 DOS（INT 21h）和 DPMI（INT 31h）调用，包括 DOS extender 下保护模式程序发出的调用。先检查 `capabilities["breakpoints"]["interrupt"]`。
+
+```python
+dos = agent.create_interrupt_breakpoint(session.id, 0x21)                 # 所有 INT 21h
+alloc = agent.create_interrupt_breakpoint(session.id, 0x31, ah=0x05, al=0x01)  # 只在 AX=0501h 时
+```
+
+- 参数：`interrupt`（0–255），可选 `ah`、`al`（0–255，缺省为任意值），可选 `once`。结果和 `breakpoints.list` 中用 `interrupt`、`ah`、`al`（任意值为 `null`）代替 `address`；停止原因中没有 `address`。
+- 继续执行时先执行该 `INT` 指令本身，不会在同一位置再次停住。
+- 和其他 breakpoint 一样需要 normal core；dynamic core 不检查中断 breakpoint。
+
+### 6.12 截取视频状态
+
+`video.capture` 在目标停住时返回把显存变成画面所需的全部状态：CRTC（00h–18h）、sequencer（00h–04h）、graphics controller（00h–08h）、attribute controller（00h–14h）寄存器，DAC 调色板（256 × RGB，`dac_bits` 位）和一段原始显存。先检查 `capabilities["video"]["capture"]`。
+
+```python
+video = agent.capture_video(session.id)                 # 默认显存 0 起 256 KB
+part = agent.capture_video(session.id, offset=0x10000, length=0x1000)
+```
+
+- 参数：可选 `offset`、`length`（最多 4 MB）。结果：`mode`、`mode_name`、`width`、`height`、`display_start`、`scan_len`、`chained`、`misc_output`、`dac_bits`、`dac_pel_mask`、`memory_size`、`memory_offset`，以及 base64 字段 `crtc_base64`、`seq_base64`、`gfx_base64`、`attr_base64`、`dac_rgb_base64`、`memory_base64`（Python client 解码为 bytes）。
+- 显存是 DOSBox-X 内部的排列：四个 plane 交错存放，第 `4*a+p` 字节是 plane `p` 的地址 `a`。客户端按 CRTC 的扫描规则（起始地址、offset、byte/word/doubleword 模式）还原画面。
+- 不需要运行一帧，也不依赖窗口，headless 模式下同样可用。
+
+### 6.13 修改寄存器
+
+`state.set_registers` 在目标停住时写寄存器，返回写后的完整寄存器快照（格式同 `state.get_registers`），`state_revision` 加一。先检查 `capabilities["registers"]["write"]`。
+
+```python
+regs = agent.set_registers(session.id, {"eax": 0x1234, "eip": "0x00000100"})
+agent.set_registers(session.id, {"cs": 0x0820, "eip": 0x0100})   # 跳到 0820:0100
+```
+
+- 名称：`eax`–`esp`、`eip`（或 `instruction_pointer`）、`eflags`（或 `flags`）、`cs`、`ds`、`es`、`fs`、`gs`、`ss`，大小写不限。值为 JSON 无符号整数或 `0x` 十六进制字符串（最多 32 位；段寄存器最多 16 位）。
+- 全部成功或全部不变：保护模式下段寄存器按描述符加载（`ds`/`es`/`fs`/`gs`/`ss` 走 `CPU_SetSegGeneral` 的检查；`cs` 必须是存在的代码段，RPL 等于当前 CPL），任一 selector 加载失败则所有寄存器恢复原值并返回错误，不触发 guest 异常。
+- `eflags` 按 `FMASK_ALL` 写入（不改 VM、RF）。改 `cs`/`eip` 后下一次继续或单步从新地址开始。
+
 ## 7. Trace 和 debugger 输出
 
 ### 7.1 CPU trace
