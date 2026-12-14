@@ -3758,6 +3758,7 @@ public:
             //Start executing this bios
             memset(&cpu_regs, 0, sizeof(cpu_regs));
             memset(&Segs, 0, sizeof(Segs));
+            CPU_SegUpdateFastAll();
 
             SegSet16(cs, 0xf000);
             reg_eip = 0xfff0;

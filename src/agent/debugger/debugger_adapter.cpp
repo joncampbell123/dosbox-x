@@ -1056,7 +1056,7 @@ static bool AgentLoadCodeSegment(std::uint16_t selector, std::string* error)
         return false;
     }
     Segs.expanddown[cs] = desc.GetExpandDown();
-    Segs.ar[cs] = desc.GetAccessRights();
+    CPU_SetSegAR(cs,desc.GetAccessRights());
     Segs.limit[cs] = do_seg_limits ? static_cast<PhysPt>(desc.GetLimit()) : static_cast<PhysPt>(~0UL);
     Segs.phys[cs] = desc.GetBase();
     cpu.code.big = desc.Big() > 0;

@@ -19,6 +19,7 @@
 {
 	extern int cpu_rep_max;
 	static PhysPt  si_base,di_base;
+	static uint8_t si_seg;
 	static uint32_t	si_index,di_index;
 	static uint32_t	add_mask;
 	static Bitu	count,count_left;
@@ -27,8 +28,8 @@
 	count_left=0;
 
 	add_index=cpu.direction;
-	if (inst.prefix & PREFIX_SEG) si_base=inst.seg.base;
-	else si_base=SegBase(ds);
+	if (inst.prefix & PREFIX_SEG) { si_base=inst.seg.base; si_seg=inst.seg.idx; }
+	else { si_base=SegBase(ds); si_seg=(uint8_t)ds; }
 	di_base=SegBase(es);
 
 	if (inst.prefix & PREFIX_ADDR) {
@@ -59,12 +60,16 @@
 		}
 	}
 
+	/* the string accesses check the limits and types of their segments (DS or the override, and ES) */
+#define StrSaveMb(val) (Core_SegLimitCheck((uint8_t)es,di_base+di_index,1u,true),mem_writeb_inline(di_base+di_index,val))
+#define StrSaveMw(val) (Core_SegLimitCheck((uint8_t)es,di_base+di_index,2u,true),mem_writew_inline(di_base+di_index,val))
+#define StrSaveMd(val) (Core_SegLimitCheck((uint8_t)es,di_base+di_index,4u,true),mem_writed_inline(di_base+di_index,val))
 	if (count != 0) {
 		try {
 			switch (inst.code.op) {
 				case R_OUTSB:
 					do {
-						IO_WriteB(reg_dx,LoadMb(si_base+si_index));
+						IO_WriteB(reg_dx,(Core_SegLimitCheck(si_seg,si_base+si_index,1u),mem_readb_inline(si_base+si_index)));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -73,7 +78,7 @@
 				case R_OUTSW:
 					add_index<<=1;
 					do {
-						IO_WriteW(reg_dx,LoadMw(si_base+si_index));
+						IO_WriteW(reg_dx,(Core_SegLimitCheck(si_seg,si_base+si_index,2u),mem_readw_inline(si_base+si_index)));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -82,7 +87,7 @@
 				case R_OUTSD:
 					add_index<<=2;
 					do {
-						IO_WriteD(reg_dx,LoadMd(si_base+si_index));
+						IO_WriteD(reg_dx,(Core_SegLimitCheck(si_seg,si_base+si_index,4u),mem_readd_inline(si_base+si_index)));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -92,7 +97,7 @@
 				case R_INSB:
 					do {
 						PAGING_PrepareWrite(di_base+di_index,1);
-						SaveMb(di_base+di_index,IO_ReadB(reg_dx));
+						StrSaveMb(IO_ReadB(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -102,7 +107,7 @@
 					add_index<<=1;
 					do {
 						PAGING_PrepareWrite(di_base+di_index,2);
-						SaveMw(di_base+di_index,IO_ReadW(reg_dx));
+						StrSaveMw(IO_ReadW(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -112,7 +117,7 @@
 					add_index<<=2;
 					do {
 						PAGING_PrepareWrite(di_base+di_index,4);
-						SaveMd(di_base+di_index,IO_ReadD(reg_dx));
+						StrSaveMd(IO_ReadD(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -129,7 +134,7 @@
 							break_flag = false;
 						}
 						do {
-							SaveMb(di_base+di_index,reg_al);
+							StrSaveMb(reg_al);
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
 
@@ -139,7 +144,7 @@
 				case R_STOSW:
 					add_index<<=1;
 					do {
-						SaveMw(di_base+di_index,reg_ax);
+						StrSaveMw(reg_ax);
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -148,7 +153,7 @@
 				case R_STOSD:
 					add_index<<=2;
 					do {
-						SaveMd(di_base+di_index,reg_eax);
+						StrSaveMd(reg_eax);
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -157,7 +162,7 @@
 
 				case R_MOVSB:
 					do {
-						SaveMb(di_base+di_index,LoadMb(si_base+si_index));
+						StrSaveMb((Core_SegLimitCheck(si_seg,si_base+si_index,1u),mem_readb_inline(si_base+si_index)));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -167,7 +172,7 @@
 				case R_MOVSW:
 					add_index<<=1;
 					do {
-						SaveMw(di_base+di_index,LoadMw(si_base+si_index));
+						StrSaveMw((Core_SegLimitCheck(si_seg,si_base+si_index,2u),mem_readw_inline(si_base+si_index)));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -177,7 +182,7 @@
 				case R_MOVSD:
 					add_index<<=2;
 					do {
-						SaveMd(di_base+di_index,LoadMd(si_base+si_index));
+						StrSaveMd((Core_SegLimitCheck(si_seg,si_base+si_index,4u),mem_readd_inline(si_base+si_index)));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -187,7 +192,7 @@
 
 				case R_LODSB:
 					do {
-						reg_al=LoadMb(si_base+si_index);
+						reg_al=(Core_SegLimitCheck(si_seg,si_base+si_index,1u),mem_readb_inline(si_base+si_index));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -196,7 +201,7 @@
 				case R_LODSW:
 					add_index<<=1;
 					do {
-						reg_ax=LoadMw(si_base+si_index);
+						reg_ax=(Core_SegLimitCheck(si_seg,si_base+si_index,2u),mem_readw_inline(si_base+si_index));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -205,7 +210,7 @@
 				case R_LODSD:
 					add_index<<=2;
 					do {
-						reg_eax=LoadMd(si_base+si_index);
+						reg_eax=(Core_SegLimitCheck(si_seg,si_base+si_index,4u),mem_readd_inline(si_base+si_index));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -216,7 +221,7 @@
 					{
 						uint8_t val2;
 						do {
-							val2=LoadMb(di_base+di_index);
+							val2=(Core_SegLimitCheck((uint8_t)es,di_base+di_index,1u),mem_readb_inline(di_base+di_index));
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
 
@@ -231,7 +236,7 @@
 					{
 						uint16_t val2;
 						do {
-							val2=LoadMw(di_base+di_index);
+							val2=(Core_SegLimitCheck((uint8_t)es,di_base+di_index,2u),mem_readw_inline(di_base+di_index));
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
 
@@ -246,7 +251,7 @@
 					{
 						uint32_t val2;
 						do {
-							val2=LoadMd(di_base+di_index);
+							val2=(Core_SegLimitCheck((uint8_t)es,di_base+di_index,4u),mem_readd_inline(di_base+di_index));
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
 
@@ -261,8 +266,8 @@
 					{
 						uint8_t val1,val2;
 						do {
-							val1=LoadMb(si_base+si_index);
-							val2=LoadMb(di_base+di_index);
+							val1=(Core_SegLimitCheck(si_seg,si_base+si_index,1u),mem_readb_inline(si_base+si_index));
+							val2=(Core_SegLimitCheck((uint8_t)es,di_base+di_index,1u),mem_readb_inline(di_base+di_index));
 							si_index=(si_index+(Bitu)add_index) & add_mask;
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
@@ -278,8 +283,8 @@
 					{
 						uint16_t val1,val2;
 						do {
-							val1=LoadMw(si_base+si_index);
-							val2=LoadMw(di_base+di_index);
+							val1=(Core_SegLimitCheck(si_seg,si_base+si_index,2u),mem_readw_inline(si_base+si_index));
+							val2=(Core_SegLimitCheck((uint8_t)es,di_base+di_index,2u),mem_readw_inline(di_base+di_index));
 							si_index=(si_index+(Bitu)add_index) & add_mask;
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
@@ -295,8 +300,8 @@
 					{
 						uint32_t val1,val2;
 						do {
-							val1=LoadMd(si_base+si_index);
-							val2=LoadMd(di_base+di_index);
+							val1=(Core_SegLimitCheck(si_seg,si_base+si_index,4u),mem_readd_inline(si_base+si_index));
+							val2=(Core_SegLimitCheck((uint8_t)es,di_base+di_index,4u),mem_readd_inline(di_base+di_index));
 							si_index=(si_index+(Bitu)add_index) & add_mask;
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
@@ -341,6 +346,20 @@
 				}
 			}
 		}
+		catch (const CoreSegLimitFault &f) {
+			(void)f;
+			/* store the progress, then let the core loop raise the exception at the instruction */
+			reg_esi&=(~add_mask);
+			reg_esi|=(si_index & add_mask);
+			reg_edi&=(~add_mask);
+			reg_edi|=(di_index & add_mask);
+			if (inst.prefix & PREFIX_REP) {
+				count+=count_left;
+				reg_ecx&=(~add_mask);
+				reg_ecx|=(count & add_mask);
+			}
+			throw;
+		}
 		catch (GuestPageFaultException &pf) {
 			(void)pf;
 			/* Clean up after certain amount of instructions */
@@ -363,4 +382,6 @@
 		}
 	}
 }
-
+#undef StrSaveMb
+#undef StrSaveMw
+#undef StrSaveMd

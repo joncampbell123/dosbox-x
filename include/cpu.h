@@ -455,6 +455,9 @@ public:
 
 	void Load(LinearPt address);
 	void Save(LinearPt address);
+	/* set the accessed bit of a code or data segment descriptor in the table it was loaded from, as
+	 * the CPU does when it loads the descriptor into a segment register */
+	void SetAccessed(void);
 
 	LinearPt GetBase (void) const {
 		if (CPU_ArchitectureType >= CPU_ARCHTYPE_386) {
@@ -537,6 +540,8 @@ public:
 		G_Descriptor gate;
 		uint32_t fill[2];
 	} saved;
+	LinearPt load_address = 0;	/* where Load() read it (not saved) */
+	bool loaded = false;
 };
 
 class DescriptorTable {

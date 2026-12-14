@@ -83,7 +83,7 @@ bool do_seg_limits = false;
 void CPU_SetSegV86Hidden(SegNames seg) {
 	Segs.limit[seg] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL));
 	Segs.expanddown[seg] = false;
-	Segs.ar[seg] = SEG_AR_V86;
+	CPU_SetSegAR(seg,SEG_AR_V86);
 }
 
 /* A null selector in DS, ES, FS or GS (protected mode): loading it is allowed, but the CPU raises
@@ -96,7 +96,7 @@ void CPU_SetSegNullHidden(SegNames seg) {
 	Segs.phys[seg] = 0;
 	Segs.limit[seg] = do_seg_limits ? 0xFFFFFFFFu : ((PhysPt)(~0UL));
 	Segs.expanddown[seg] = do_seg_limits;
-	Segs.ar[seg] = SEG_AR_UNUSABLE;
+	CPU_SetSegAR(seg,SEG_AR_UNUSABLE);
 }
 bool do_lds_wraparound = true;
 
@@ -171,6 +171,7 @@ extern void GFX_SetTitle(int32_t cycles, int frameskip, Bits timing, bool paused
 CPU_Regs cpu_regs;
 CPUBlock cpu;
 Segments Segs;
+uint8_t Segs_fast[8];
 
 uint64_t CPU_fixed_RDTSC_rate = 0;
 
@@ -736,6 +737,15 @@ void Descriptor::Load(PhysPt address) {
 	*data	  = mem_readd(address);
 	*(data+1) = mem_readd(address+4);
 	cpu.mpl=3;
+	load_address = address;
+	loaded = true;
+}
+void Descriptor::SetAccessed(void) {
+	if (!loaded || !(saved.seg.type & 0x10u) || (saved.seg.type & 1u)) return;
+	saved.seg.type |= 1u;
+	cpu.mpl=0;
+	mem_writeb(load_address+5,mem_readb(load_address+5) | 1u);
+	cpu.mpl=3;
 }
 void Descriptor:: Save(PhysPt address) {
 	cpu.mpl=0;
@@ -1225,7 +1235,7 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip) {
 			if (cpu.cpl < cs_desc.DPL()) E_Exit("Task CS RPL < DPL");
 doconforming:
 			Segs.expanddown[cs]=cs_desc.GetExpandDown();
-			Segs.ar[cs]=cs_desc.GetAccessRights();
+			CPU_SetSegAR(cs,cs_desc.GetAccessRights()); cs_desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)cs_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=cs_desc.GetBase();
 			cpu.code.big=cs_desc.Big()>0;
@@ -1786,7 +1796,7 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 
 						// commit point
 						Segs.expanddown[ss]=n_ss_desc.GetExpandDown();
-						Segs.ar[ss]=n_ss_desc.GetAccessRights();
+						CPU_SetSegAR(ss,n_ss_desc.GetAccessRights()); n_ss_desc.SetAccessed();
 						Segs.limit[ss]=do_seg_limits? (PhysPt)n_ss_desc.GetLimit():((PhysPt)(~0UL));
 						Segs.phys[ss]=n_ss_desc.GetBase();
 						Segs.val[ss]=n_ss;
@@ -1853,7 +1863,7 @@ do_interrupt:
 				Segs.phys[cs]=cs_desc.GetBase();
 				Segs.limit[cs]=do_seg_limits? (PhysPt)cs_desc.GetLimit():((PhysPt)(~0UL));
 				Segs.expanddown[cs]=cs_desc.GetExpandDown();
-				Segs.ar[cs]=cs_desc.GetAccessRights();
+				CPU_SetSegAR(cs,cs_desc.GetAccessRights()); cs_desc.SetAccessed();
 				cpu.code.big=cs_desc.Big()>0;
 				reg_eip=(uint32_t)gate_off;
 
@@ -2104,7 +2114,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 			// commit point
 			reg_esp=tempesp;
 			Segs.expanddown[cs]=n_cs_desc.GetExpandDown();
-			Segs.ar[cs]=n_cs_desc.GetAccessRights();
+			CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=n_cs_desc.GetBase();
 			cpu.code.big=n_cs_desc.Big()>0;
@@ -2159,7 +2169,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 
 			Segs.expanddown[cs]=n_cs_desc.GetExpandDown();
 
-			Segs.ar[cs]=n_cs_desc.GetAccessRights();
+			CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=n_cs_desc.GetBase();
 			cpu.code.big=n_cs_desc.Big()>0;
@@ -2178,7 +2188,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 			Segs.phys[ss]=n_ss_desc.GetBase();
 			Segs.limit[ss]=do_seg_limits? (PhysPt)n_ss_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.expanddown[ss]=n_ss_desc.GetExpandDown();
-			Segs.ar[ss]=n_ss_desc.GetAccessRights();
+			CPU_SetSegAR(ss,n_ss_desc.GetAccessRights()); n_ss_desc.SetAccessed();
 			if (n_ss_desc.Big()) {
 				cpu.stack.big=true;
 				cpu.stack.mask=0xffffffff;
@@ -2252,7 +2262,7 @@ CODE_jmp:
 
 			/* Normal jump to another selector:offset */
 			Segs.expanddown[cs]=desc.GetExpandDown();
-			Segs.ar[cs]=desc.GetAccessRights();
+			CPU_SetSegAR(cs,desc.GetAccessRights()); desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=desc.GetBase();
 			cpu.code.big=desc.Big()>0;
@@ -2332,7 +2342,7 @@ CODE_jmp:
 
 					/* Switch to new CS:EIP */
 					Segs.expanddown[cs]=n_cs_desc.GetExpandDown();
-					Segs.ar[cs]=n_cs_desc.GetAccessRights();
+					CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 					Segs.limit[cs]  = do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 					Segs.phys[cs]	= n_cs_desc.GetBase();
 					Segs.val[cs]	= (uint16_t)((n_cs_sel & 0xfffc) | cpu.cpl);
@@ -2438,7 +2448,7 @@ call_code:
 
 			Segs.expanddown[cs]=call.GetExpandDown();
 
-			Segs.ar[cs]=call.GetAccessRights();
+			CPU_SetSegAR(cs,call.GetAccessRights()); call.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)call.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=call.GetBase();
 			cpu.code.big=call.Big()>0;
@@ -2569,7 +2579,7 @@ call_code:
 						Segs.phys[ss]=n_ss_desc.GetBase();
 						Segs.limit[ss]=do_seg_limits? (PhysPt)n_ss_desc.GetLimit():((PhysPt)(~0UL));
 						Segs.expanddown[ss]=n_ss_desc.GetExpandDown();
-						Segs.ar[ss]=n_ss_desc.GetAccessRights();
+						CPU_SetSegAR(ss,n_ss_desc.GetAccessRights()); n_ss_desc.SetAccessed();
 						if (n_ss_desc.Big()) {
 							cpu.stack.big=true;
 							cpu.stack.mask=0xffffffff;
@@ -2586,7 +2596,7 @@ call_code:
 						uint16_t oldcs    = SegValue(cs);
 						/* Switch to new CS:EIP */
 						Segs.expanddown[cs]=n_cs_desc.GetExpandDown();
-						Segs.ar[cs]=n_cs_desc.GetAccessRights();
+						CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 						Segs.limit[cs]  = do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 						Segs.phys[cs]	= n_cs_desc.GetBase();
 						Segs.val[cs]	= (uint16_t)((n_cs_sel & 0xfffc) | cpu.cpl);
@@ -2639,7 +2649,7 @@ call_code:
 
 					/* Switch to new CS:EIP */
 					Segs.expanddown[cs]=n_cs_desc.GetExpandDown();
-					Segs.ar[cs]=n_cs_desc.GetAccessRights();
+					CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 					Segs.limit[cs]  = do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 					Segs.phys[cs]	= n_cs_desc.GetBase();
 					Segs.val[cs]	= (uint16_t)((n_cs_sel & 0xfffc) | cpu.cpl);
@@ -2788,7 +2798,7 @@ RET_same_level:
 
 			Segs.expanddown[cs]=desc.GetExpandDown();
 
-			Segs.ar[cs]=desc.GetAccessRights();
+			CPU_SetSegAR(cs,desc.GetAccessRights()); desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=desc.GetBase();
 			cpu.code.big=desc.Big()>0;
@@ -2875,7 +2885,7 @@ RET_same_level:
 
 			CPU_SetCPL(rpl);
 			Segs.expanddown[cs]=desc.GetExpandDown();
-			Segs.ar[cs]=desc.GetAccessRights();
+			CPU_SetSegAR(cs,desc.GetAccessRights()); desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=desc.GetBase();
 			cpu.code.big=desc.Big()>0;
@@ -2886,7 +2896,7 @@ RET_same_level:
 			Segs.phys[ss]=n_ss_desc.GetBase();
 			Segs.limit[ss]=do_seg_limits? (PhysPt)n_ss_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.expanddown[ss]=n_ss_desc.GetExpandDown();
-			Segs.ar[ss]=n_ss_desc.GetAccessRights();
+			CPU_SetSegAR(ss,n_ss_desc.GetAccessRights()); n_ss_desc.SetAccessed();
 			if (n_ss_desc.Big()) {
 				cpu.stack.big=true;
 				cpu.stack.mask=0xffffffff;
@@ -3270,6 +3280,8 @@ bool CPU_READ_TRX(Bitu tr,uint32_t & retvalue) {
 
 
 Bitu CPU_SMSW(void) {
+	/* the 286's MSW has only bits 3-0 (TS, EM, MP, PE); the others read as 1 */
+	if (CPU_ArchitectureType == CPU_ARCHTYPE_286) return (cpu.cr0 & 0xFu) | 0xFFF0u;
 	return cpu.cr0;
 }
 
@@ -3480,7 +3492,7 @@ bool CPU_SetSegGeneral(SegNames seg,uint16_t value) {
 			 * after a real mode load, with the limit and attributes it has after a reset */
 			Segs.limit[seg] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL));
 			Segs.expanddown[seg] = false;
-			Segs.ar[seg] = SEG_AR_REAL_DATA;
+			CPU_SetSegAR(seg,SEG_AR_REAL_DATA);
 		}
 
 		return false;
@@ -3519,7 +3531,7 @@ bool CPU_SetSegGeneral(SegNames seg,uint16_t value) {
 			Segs.phys[seg]=desc.GetBase();
 			Segs.limit[seg]=do_seg_limits? (PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.expanddown[seg]=desc.GetExpandDown();
-			Segs.ar[seg]=desc.GetAccessRights();
+			CPU_SetSegAR(seg,desc.GetAccessRights()); desc.SetAccessed();
 			if (desc.Big()) {
 				cpu.stack.big=true;
 				cpu.stack.mask=0xffffffff;
@@ -3566,7 +3578,7 @@ bool CPU_SetSegGeneral(SegNames seg,uint16_t value) {
 			Segs.phys[seg]=desc.GetBase();
 			Segs.limit[seg]=do_seg_limits?(PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.expanddown[seg]=desc.GetExpandDown();
-			Segs.ar[seg]=desc.GetAccessRights();
+			CPU_SetSegAR(seg,desc.GetAccessRights()); desc.SetAccessed();
 		}
 
 		return false;
@@ -4193,12 +4205,12 @@ public:
 		do_lds_wraparound = section->Get_bool("lds wraparound");
 		do_seg_limits = section->Get_bool("segment limits");
 	
-		SegSet16(cs,0); Segs.limit[cs] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[cs] = false; Segs.ar[cs] = SEG_AR_REAL_CODE;
-		SegSet16(ds,0); Segs.limit[ds] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[ds] = false; Segs.ar[ds] = SEG_AR_REAL_DATA;
-		SegSet16(es,0); Segs.limit[es] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[es] = false; Segs.ar[es] = SEG_AR_REAL_DATA;
-		SegSet16(fs,0); Segs.limit[fs] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[fs] = false; Segs.ar[fs] = SEG_AR_REAL_DATA;
-		SegSet16(gs,0); Segs.limit[gs] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[gs] = false; Segs.ar[gs] = SEG_AR_REAL_DATA;
-		SegSet16(ss,0); Segs.limit[ss] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[ss] = false; Segs.ar[ss] = SEG_AR_REAL_DATA;
+		SegSet16(cs,0); Segs.limit[cs] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[cs] = false; CPU_SetSegAR(cs,SEG_AR_REAL_CODE);
+		SegSet16(ds,0); Segs.limit[ds] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[ds] = false; CPU_SetSegAR(ds,SEG_AR_REAL_DATA);
+		SegSet16(es,0); Segs.limit[es] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[es] = false; CPU_SetSegAR(es,SEG_AR_REAL_DATA);
+		SegSet16(fs,0); Segs.limit[fs] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[fs] = false; CPU_SetSegAR(fs,SEG_AR_REAL_DATA);
+		SegSet16(gs,0); Segs.limit[gs] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[gs] = false; CPU_SetSegAR(gs,SEG_AR_REAL_DATA);
+		SegSet16(ss,0); Segs.limit[ss] = do_seg_limits ? 0xFFFF : ((PhysPt)(~0UL)); Segs.expanddown[ss] = false; CPU_SetSegAR(ss,SEG_AR_REAL_DATA);
 	
 		CPU_SetFlags(FLAG_IF,FMASK_ALL);		//Enable interrupts
 		fpu.mxcsr=0x1F80; // The default MXCSR value is... [https://www.felixcloutier.com/x86/ldmxcsr]
@@ -4951,8 +4963,8 @@ void CPU_OnReset(Section* sec) {
 
 	Segs.limit[cs]=0xFFFF;
 	Segs.expanddown[cs]=false;
-	Segs.ar[cs]=SEG_AR_REAL_CODE;
-	Segs.ar[ds]=Segs.ar[es]=Segs.ar[fs]=Segs.ar[gs]=Segs.ar[ss]=SEG_AR_REAL_DATA;
+	CPU_SetSegAR(cs,SEG_AR_REAL_CODE);
+	for (unsigned int s : { (unsigned int)ds,(unsigned int)es,(unsigned int)fs,(unsigned int)gs,(unsigned int)ss }) CPU_SetSegAR(s,SEG_AR_REAL_DATA);
 	if (CPU_ArchitectureType >= CPU_ARCHTYPE_386) {
 		/* 386 and later start at F000:FFF0 with CS base set to FFFF0000 (really?) */
 		SegSet16(cs,0xF000);
@@ -5264,14 +5276,14 @@ bool CPU_SYSENTER() {
 	Segs.phys[cs] = 0;
 	Segs.limit[cs] = 0xFFFFFFFF;
 	Segs.expanddown[cs] = false;
-	Segs.ar[cs] = 0xC09Bu; /* 4GB, 32-bit, present, DPL 0, execute/read, accessed */
+	CPU_SetSegAR(cs,0xC09Bu); /* 4GB, 32-bit, present, DPL 0, execute/read, accessed */
 	cpu.code.big = true;
 
 	Segs.val[ss] = (cpu_sep_cs & 0xFFFC) + 0x8; /* Yes, really. Look it up in Intel's documentation */
 	Segs.phys[ss] = 0;
 	Segs.limit[ss] = 0xFFFFFFFF;
 	Segs.expanddown[ss] = false;
-	Segs.ar[ss] = 0xC093u; /* 4GB, 32-bit, present, DPL 0, read/write, accessed */
+	CPU_SetSegAR(ss,0xC093u); /* 4GB, 32-bit, present, DPL 0, read/write, accessed */
 	cpu.stack.big = true;
 	cpu.stack.mask = 0xffffffff;
 	cpu.stack.notmask = 0x00000000;
@@ -5303,14 +5315,14 @@ bool CPU_SYSEXIT() {
 	Segs.phys[cs] = 0;
 	Segs.limit[cs] = 0xFFFFFFFF;
 	Segs.expanddown[cs] = false;
-	Segs.ar[cs] = 0xC0FBu; /* 4GB, 32-bit, present, DPL 3, execute/read, accessed */
+	CPU_SetSegAR(cs,0xC0FBu); /* 4GB, 32-bit, present, DPL 3, execute/read, accessed */
 	cpu.code.big = true;
 
 	Segs.val[ss] = (cpu_sep_cs & 0xFFFC) + 0x18 + 3/*RPL*/; /* Yes, really. Look it up in Intel's documentation */
 	Segs.phys[ss] = 0;
 	Segs.limit[ss] = 0xFFFFFFFF;
 	Segs.expanddown[ss] = false;
-	Segs.ar[ss] = 0xC0F3u; /* 4GB, 32-bit, present, DPL 3, read/write, accessed */
+	CPU_SetSegAR(ss,0xC0F3u); /* 4GB, 32-bit, present, DPL 3, read/write, accessed */
 	cpu.stack.big = true;
 	cpu.stack.mask = 0xffffffff;
 	cpu.stack.notmask = 0x00000000;
@@ -5737,6 +5749,7 @@ void setBytes(std::istream& stream) override
     READ_POD( &cpu.trx, cpu.trx );
 
     READ_POD( &Segs, Segs );
+    CPU_SegUpdateFastAll();
     READ_POD( &CPU_Cycles, CPU_Cycles );
     READ_POD( &CPU_CycleLeft, CPU_CycleLeft );
     READ_POD( &CPU_IODelayRemoved, CPU_IODelayRemoved );

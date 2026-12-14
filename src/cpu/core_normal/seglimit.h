@@ -65,9 +65,12 @@ struct CoreSegLimitFault {
 # define CORE_NOINLINE
 #endif
 
-/* check an access of size bytes at linear address lin through segment register seg (CORE_EA_NONE: no check);
- * the comparison itself stays out of line, so it is not expanded at every operand access of the core loop */
-static CORE_NOINLINE void Core_SegLimitCheckSlow(const uint8_t seg,const PhysPt lin,const uint32_t size) {
+/* check an access of size bytes at linear address lin through segment register seg (CORE_EA_NONE: no check),
+ * a write if write is set; the comparison itself stays out of line, so it is not expanded at every operand
+ * access of the core loop. An expand-down segment ends at FFFFh unless its B bit is set; in protected mode
+ * a write through a code or read-only data segment and a read through an execute-only code segment raise
+ * #GP(0) as well. */
+static CORE_NOINLINE void Core_SegLimitCheckSlow(const uint8_t seg,const PhysPt lin,const uint32_t size,const bool write) {
 	const SegNames s = (SegNames)seg;
 	const uint32_t off = (uint32_t)(lin - SegPhys(s));
 	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
@@ -75,9 +78,14 @@ static CORE_NOINLINE void Core_SegLimitCheckSlow(const uint8_t seg,const PhysPt 
 	bool bad;
 
 	if (Segs.expanddown[s])
-		bad = (off <= lim && lim != 0) || last > 0xFFFFFFFFull;	/* limit 0: see the note in table_ea.h */
+		bad = (off <= lim && lim != 0) || last > CPU_SegExpandDownTop(s);	/* limit 0: see the note in table_ea.h */
 	else
 		bad = last > (uint64_t)lim && (lim != (uint32_t)EANoSegmentLimitMagic || CPU_SegLimitWrapFaults());
+	if (!bad && cpu.pmode && !(reg_flags & FLAG_VM) && CPU_SegTypeFaults(s,write)) {
+		CoreSegLimitFault f;
+		f.vector = EXCEPTION_GP;
+		throw f;
+	}
 
 	if (GCC_UNLIKELY(bad)) {
 		CoreSegLimitFault f;
@@ -86,9 +94,9 @@ static CORE_NOINLINE void Core_SegLimitCheckSlow(const uint8_t seg,const PhysPt 
 	}
 }
 
-static INLINE void Core_SegLimitCheck(const uint8_t seg,const PhysPt lin,const uint32_t size) {
+static INLINE void Core_SegLimitCheck(const uint8_t seg,const PhysPt lin,const uint32_t size,const bool write=false) {
 	if (seg != CORE_EA_NONE && do_seg_limits)
-		Core_SegLimitCheckSlow(seg,lin,size);
+		Core_SegLimitCheckSlow(seg,lin,size,write);
 }
 
 #ifndef SEGLIMIT_NO_CORE_STRUCT
@@ -96,8 +104,8 @@ static INLINE void Core_SegLimitCheck(const uint8_t seg,const PhysPt lin,const u
 #define EA_SEG_DS		core.ea_seg=(uint8_t)core.base_val_ds;
 #define EA_SEG_SS		core.ea_seg=(uint8_t)core.base_val_ss;
 
-static INLINE void Core_EALimitCheck(const PhysPt lin,const uint32_t size) {
-	Core_SegLimitCheck(core.ea_seg,lin,size);
+static INLINE void Core_EALimitCheck(const PhysPt lin,const uint32_t size,const bool write=false) {
+	Core_SegLimitCheck(core.ea_seg,lin,size,write);
 }
 #endif
 

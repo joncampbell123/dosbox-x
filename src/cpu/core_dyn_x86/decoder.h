@@ -712,11 +712,13 @@ static void dyn_fill_blocks(void) {
 
 /* Slow path of the segment limit check of a ModR/M memory operand (see core_normal/seglimit.h),
  * called by the code dyn_seglimit_check generates when the inline fast path fails: it also handles
- * expand-down segments, the unchecked limit FFFFFFFFh and the "segment limits" setting. segsize is
- * the segment register index | access size << 8. */
+ * expand-down segments (ending at FFFFh without the B bit), the unchecked limit FFFFFFFFh, the
+ * "segment limits" setting and the protected mode type checks (Segs_fast sends every segment that
+ * needs them here). segsize is the segment register index | access size << 8 | write << 16. */
 static bool dyn_seglimit_slow(PhysPt lin,Bitu segsize) {
 	const SegNames s = (SegNames)(segsize & 0xFFu);
-	const uint32_t size = (uint32_t)(segsize >> 8u);
+	const uint32_t size = (uint32_t)((segsize >> 8u) & 0xFFu);
+	const bool write = ((segsize >> 16u) & 1u) != 0;
 	if (!do_seg_limits) return false;
 
 	const uint32_t off = (uint32_t)(lin - SegPhys(s));
@@ -725,11 +727,12 @@ static bool dyn_seglimit_slow(PhysPt lin,Bitu segsize) {
 	bool bad;
 
 	if (Segs.expanddown[s])
-		bad = (off <= lim && lim != 0) || last > 0xFFFFFFFFull;
+		bad = (off <= lim && lim != 0) || last > CPU_SegExpandDownTop(s);
 	else
 		bad = last > (uint64_t)lim && (lim != 0xFFFFFFFFu || CPU_SegLimitWrapFaults());
 
 	if (bad) return CPU_PrepareException((s == ss) ? EXCEPTION_SS : EXCEPTION_GP,0);
+	if (cpu.pmode && !(reg_flags & FLAG_VM) && CPU_SegTypeFaults(s,write)) return CPU_PrepareException(EXCEPTION_GP,0);
 	return false;
 }
 
@@ -796,16 +799,16 @@ static void dyn_write_word_release(DynReg * addr,DynReg * val,bool dword) {
  * EDX may hold a guest register here and is kept. Both EAX and ECX hold the address afterwards.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB limit, so it gets
  * no check at all. */
-static void dyn_seglimit_check_x86(DynReg * addr,const unsigned int size) {
+static void dyn_seglimit_check_x86(DynReg * addr,const unsigned int size,const bool write) {
 	if (!decode.ea_check || addr != decode.ea_reg || !do_seg_limits) return;
 	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return;
 
 	const unsigned int s = decode.ea_seg;
 
-	cache_addw(0x3d80);		// cmp byte [Segs.expanddown[s]],0
-	cache_addd((uint32_t)(uintptr_t)&Segs.expanddown[s]);
-	cache_addb(0x00);
-	uint8_t *ed=gen_create_branch(BR_NZ);
+	cache_addw(0x05f6);		// test byte [Segs_fast[s]],read 1 / write 2: zero takes the slow path
+	cache_addd((uint32_t)(uintptr_t)&Segs_fast[s]);
+	cache_addb(write ? 0x02 : 0x01);
+	uint8_t *ed=gen_create_branch(BR_Z);
 	cache_addw(0x0d2b);		// sub ecx,[Segs.phys[s]]: the offset
 	cache_addd((uint32_t)(uintptr_t)&Segs.phys[s]);
 	cache_addw(0xc183);		// add ecx,size-1: carry when it runs past FFFFFFFFh
@@ -819,8 +822,8 @@ static void dyn_seglimit_check_x86(DynReg * addr,const unsigned int size) {
 
 	cache_addb(0x52);		// push edx
 	cache_addb(0x50);		// push eax (the address, popped into ecx)
-	cache_addb(0x68);		// push s | size << 8
-	cache_addd((uint32_t)(s | (size << 8u)));
+	cache_addb(0x68);		// push s | size << 8 | write << 16
+	cache_addd((uint32_t)(s | (size << 8u) | (write ? 0x10000u : 0u)));
 	cache_addb(0x50);		// push eax
 	cache_addb(0xe8);		// call dyn_seglimit_slow
 	cache_addd((uintptr_t)(&dyn_seglimit_slow) - (uintptr_t)cache_rwtox(cache.pos) - (uintptr_t)4);
@@ -871,7 +874,7 @@ static bool mem_readb_checked_dcx86_pagefault(PhysPt address) {
 
 static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=false) {
 	dyn_read_intro(addr,release);
-	dyn_seglimit_check_x86(addr,1u);
+	dyn_seglimit_check_x86(addr,1u,false);
 
 	cache_addw(0xe8c1);		// shr eax,0x0c
 	cache_addb(0x0c);
@@ -946,7 +949,7 @@ static bool mem_readw_checked_dcx86_pagefault(PhysPt address) {
 
 static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=false) {
 	dyn_read_intro(addr,release);
-	dyn_seglimit_check_x86(addr,dword?4u:2u);
+	dyn_seglimit_check_x86(addr,dword?4u:2u,false);
 
 	if (!dword) {
 		x86gen.regs[X86_REG_EAX]->notusable=true;
@@ -1032,7 +1035,7 @@ static void dyn_write_intro(DynReg * addr,bool release_addr=true) {
 
 static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=false) {
 	dyn_write_intro(addr,release);
-	dyn_seglimit_check_x86(addr,1u);
+	dyn_seglimit_check_x86(addr,1u,true);
 
 	GenReg * genreg=FindDynReg(val);
 	cache_addw(0xe9c1);		// shr ecx,0x0c
@@ -1072,7 +1075,7 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 
 static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=false) {
 	dyn_write_intro(addr,release);
-	dyn_seglimit_check_x86(addr,dword?4u:2u);
+	dyn_seglimit_check_x86(addr,dword?4u:2u,true);
 
 	GenReg * genreg=FindDynReg(val);
 	cache_addw(0xc9c1);     // ror ecx, 12
@@ -1126,7 +1129,7 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
  * limit FFFFFFFFh and the "segment limits" setting.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB
  * limit, so it gets no check at all. */
-static void dyn_seglimit_check(DynReg * addr,const unsigned int size) {
+static void dyn_seglimit_check(DynReg * addr,const unsigned int size,const bool write) {
 	if (!decode.ea_check || addr != decode.ea_reg || !do_seg_limits) return;
 	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return;
 
@@ -1145,8 +1148,8 @@ static void dyn_seglimit_check(DynReg * addr,const unsigned int size) {
 	x64gen.regs[reg_args[1]]->notusable=false;
 	dyn_savestate(&callstate);
 
-	opcode(7).setea(5,-1,0,(Bits)&Segs.expanddown[s]-(Bits)&cpu_regs).setimm(0,1).Emit8(0x80); // cmp byte [Segs.expanddown[s]],0
-	uint8_t *ed=gen_create_branch(BR_NZ);
+	opcode(0).setea(5,-1,0,(Bits)&Segs_fast[s]-(Bits)&cpu_regs).setimm(write?2:1,1).Emit8(0xF6); // test byte [Segs_fast[s]],read 1 / write 2
+	uint8_t *ed=gen_create_branch(BR_Z);
 	opcode(tmp).setrm(gensrc->index).Emit8(0x8B); // mov tmpd,src
 	opcode(tmp).setea(5,-1,0,(Bits)&Segs.phys[s]-(Bits)&cpu_regs).Emit8(0x2B); // sub tmpd,[Segs.phys[s]]: the offset
 	opcode(0).setrm(tmp).setimm(size-1,1).Emit8(0x83); // add tmpd,size-1: carry when it runs past FFFFFFFFh
@@ -1161,7 +1164,7 @@ static void dyn_seglimit_check(DynReg * addr,const unsigned int size) {
 		opcode(ARG0_REG).setrm(gensrc->index).Emit8(0x8B); // mov ARG0,src
 	}
 	x64gen.regs[reg_args[1]]->Clear();
-	gen_load_imm(ARG1_REG,(Bitu)(s | (size << 8u)));
+	gen_load_imm(ARG1_REG,(Bitu)(s | (size << 8u) | (write ? 0x10000u : 0u)));
 	gen_call_ptr((void*)&dyn_seglimit_slow);
 	dyn_check_bool_exception_al();
 
@@ -1243,7 +1246,7 @@ static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=fal
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,dword?4u:2u);
+	dyn_seglimit_check(addr,dword?4u:2u,false);
 	gen_protectflags();
 	GenReg *gensrc = FindDynReg(addr);
 	if (dword && release) gen_releasereg(addr);
@@ -1310,7 +1313,7 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,1u);
+	dyn_seglimit_check(addr,1u,false);
 	gen_protectflags();
 	GenReg *gensrc = FindDynReg(addr);
 	GenReg *gendst = FindDynReg(dst);
@@ -1357,7 +1360,7 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,dword?4u:2u);
+	dyn_seglimit_check(addr,dword?4u:2u,true);
 	gen_protectflags();
 	GenReg *gendst = FindDynReg(addr);
 	GenReg *genval = FindDynReg(val);
@@ -1416,7 +1419,7 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	DynState callstate;
 	uint8_t tmp;
 
-	dyn_seglimit_check(addr,1u);
+	dyn_seglimit_check(addr,1u,true);
 	gen_protectflags();
 	GenReg *gendst = FindDynReg(addr);
 	GenReg *genval = FindDynReg(val);
@@ -1473,6 +1476,38 @@ static void dyn_write_byte_release(DynReg * addr,DynReg * src,bool high) {
 #endif
 
 
+/* The stack limit check of PUSH and POP (as Core_StackLimitCheck in core_normal/seglimit.h): the
+ * offset is the linear address less the SS base; an expand-down stack ends at FFFFFFFFh with the B
+ * bit (a 32-bit stack), else FFFFh. A violation raises #SS(0). */
+static bool dyn_stack_limit_faults(const LinearPt lin,const uint32_t size) {
+	if (!do_seg_limits) return false;
+	const uint32_t off = (uint32_t)(lin - SegPhys(ss));
+	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
+	const uint32_t lim = (uint32_t)SegLimit(ss);
+	bool bad;
+	if (Segs.expanddown[ss])
+		bad = (off <= lim && lim != 0) || last > (cpu.stack.big ? 0xFFFFFFFFull : 0xFFFFull);
+	else
+		bad = last > (uint64_t)lim && lim != 0xFFFFFFFFu;
+	return bad && CPU_PrepareException(EXCEPTION_SS,0);
+}
+static bool dyn_stack_writew(const LinearPt address,const uint16_t val) {
+	if (dyn_stack_limit_faults(address,2u)) return true;
+	return mem_writew_checked(address,val);
+}
+static bool dyn_stack_writed(const LinearPt address,const uint32_t val) {
+	if (dyn_stack_limit_faults(address,4u)) return true;
+	return mem_writed_checked(address,val);
+}
+static bool dyn_stack_readw(const LinearPt address,uint16_t * const val) {
+	if (dyn_stack_limit_faults(address,2u)) return true;
+	return mem_readw_checked(address,val);
+}
+static bool dyn_stack_readd(const LinearPt address,uint32_t * const val) {
+	if (dyn_stack_limit_faults(address,4u)) return true;
+	return mem_readd_checked(address,val);
+}
+
 static void dyn_push_unchecked(DynReg * dynreg) {
 	gen_protectflags();
 	gen_lea(DREG(STACK),DREG(ESP),nullptr,0,decode.big_op?(-4):(-2));
@@ -1497,10 +1532,10 @@ static void dyn_push(DynReg * dynreg) {
 	gen_dop_word(DOP_OR,true,DREG(NEWESP),DREG(STACK));
 	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
 	if (decode.big_op) {
-		dyn_call_function_pagefault_check((void *)&mem_writed_checked,"%Drd%Dd",DREG(STACK),dynreg);
+		dyn_call_function_pagefault_check((void *)&dyn_stack_writed,"%Drd%Dd",DREG(STACK),dynreg);
 	} else {
 		//Can just push the whole 32-bit word as operand
-		dyn_call_function_pagefault_check((void *)&mem_writew_checked,"%Drd%Dd",DREG(STACK),dynreg);
+		dyn_call_function_pagefault_check((void *)&dyn_stack_writew,"%Drd%Dd",DREG(STACK),dynreg);
 	}
 	dyn_check_bool_exception_al();
 	/* everything was ok, change register now */
@@ -1515,9 +1550,9 @@ static void dyn_pop(DynReg * dynreg,bool checked=true) {
 	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
 	if (checked) {
 		if (decode.big_op) {
-			dyn_call_function_pagefault_check((void *)&mem_readd_checked,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
+			dyn_call_function_pagefault_check((void *)&dyn_stack_readd,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
 		} else {
-			dyn_call_function_pagefault_check((void *)&mem_readw_checked,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
+			dyn_call_function_pagefault_check((void *)&dyn_stack_readw,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
 		}
 		dyn_check_bool_exception_al();
 		gen_mov_host(&core_dyn.readdata,dynreg,decode.big_op?4:2);

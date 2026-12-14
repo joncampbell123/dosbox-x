@@ -74,6 +74,8 @@ switch (inst.code.save) {
 		reg_32(inst.code.extra)=inst_op1_d;
 		break;	
 	case S_SEGm:
+		/* MOV CS,Ew and the undefined segment registers 6 and 7: #UD from the 286 on */
+		if ((inst.rm_index == cs || inst.rm_index > gs) && CPU_ArchitectureType >= CPU_ARCHTYPE_286) goto illegalopcode;
 		if (CPU_SetSegGeneral((SegNames)inst.rm_index,inst_op1_w)) RunException();
 		break;
 	case S_SEGGw:

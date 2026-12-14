@@ -335,11 +335,17 @@ uint32_t get_CF(void) {
 	case t_DSHLw:	/* Hmm this is not correct for shift higher than 16 */
 	case t_DSHLd:
 		return (lf_var1d >> (32 - lf_var2b)) & 1;
-	case t_RCRb:
+	/* the 8086 does not mask the count: a count past the operand size shifts everything out (a C shift
+	 * by 32 or more is undefined, and x86 hosts gave the low bit) */
 	case t_SHRb:
+		if (lf_var2b>8) return false;
 		return (lf_var1b >> (lf_var2b - 1)) & 1;
-	case t_RCRw:
+	case t_RCRb:
+		return (lf_var1b >> (lf_var2b - 1)) & 1;
 	case t_SHRw:
+		if (lf_var2b>16) return false;
+		return (lf_var1w >> (lf_var2b - 1)) & 1;
+	case t_RCRw:
 		return (lf_var1w >> (lf_var2b - 1)) & 1;
 	case t_RCRd:
 	case t_SHRd:
@@ -347,9 +353,9 @@ uint32_t get_CF(void) {
 	case t_DSHRd:
 		return (lf_var1d >> (lf_var2b - 1)) & 1;
 	case t_SARb:
-		return (((int8_t) lf_var1b) >> (lf_var2b - 1)) & 1;
+		return (((int8_t) lf_var1b) >> (lf_var2b > 8 ? 7 : lf_var2b - 1)) & 1;
 	case t_SARw:
-		return (((int16_t) lf_var1w) >> (lf_var2b - 1)) & 1;
+		return (((int16_t) lf_var1w) >> (lf_var2b > 16 ? 15 : lf_var2b - 1)) & 1;
 	case t_SARd:
 		return (((int32_t) lf_var1d) >> (lf_var2b - 1)) & 1;
 	case t_NEGb:
@@ -1025,7 +1031,7 @@ Bitu FillFlags(void) {
 
 
 	case t_SHRb:
-		SET_FLAG(CF,(lf_var1b >> (lf_var2b - 1)) & 1);
+		SET_FLAG(CF,(lf_var2b > 8) ? 0 : ((lf_var1b >> (lf_var2b - 1)) & 1));	/* 8086: no count masking */
 		DOFLAG_ZFb;
 		DOFLAG_SFb;
 		if ((lf_var2b&0x1f)==1) SET_FLAG(OF,(lf_var1b >= 0x80));
@@ -1034,7 +1040,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(AF,(lf_var2b&0x1f));
 		break;
 	case t_SHRw:
-		SET_FLAG(CF,(lf_var1w >> (lf_var2b - 1)) & 1);
+		SET_FLAG(CF,(lf_var2b > 16) ? 0 : ((lf_var1w >> (lf_var2b - 1)) & 1));	/* 8086: no count masking */
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
 		if ((lf_var2w&0x1f)==1) SET_FLAG(OF,(lf_var1w >= 0x8000));
@@ -1078,7 +1084,7 @@ Bitu FillFlags(void) {
 
 
 	case t_SARb:
-		SET_FLAG(CF,(((int8_t) lf_var1b) >> (lf_var2b - 1)) & 1);
+		SET_FLAG(CF,(((int8_t) lf_var1b) >> (lf_var2b > 8 ? 7 : lf_var2b - 1)) & 1);
 		DOFLAG_ZFb;
 		DOFLAG_SFb;
 		SET_FLAG(OF,false);
@@ -1086,7 +1092,7 @@ Bitu FillFlags(void) {
 		SET_FLAG(AF,(lf_var2b&0x1f));
 		break;
 	case t_SARw:
-		SET_FLAG(CF,(((int16_t) lf_var1w) >> (lf_var2b - 1)) & 1);
+		SET_FLAG(CF,(((int16_t) lf_var1w) >> (lf_var2b > 16 ? 15 : lf_var2b - 1)) & 1);
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
 		SET_FLAG(OF,false);

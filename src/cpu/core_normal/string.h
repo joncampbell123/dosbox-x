@@ -51,6 +51,27 @@ extern int cpu_rep_max;
 #define STRING_LIMIT_DST(sz)
 #endif
 
+/* word accesses of the string instructions: the 8086 wraps a word at offset FFFFh to offset 0 of the
+ * segment, as it does for ModR/M operands (core_normal_8086.cpp, last_ea86_offset) */
+#if CPU_CORE == CPU_ARCHTYPE_8086
+static INLINE uint16_t StrLoadMw(const PhysPt base,const uint32_t idx) {
+	const uint16_t o = last_ea86_offset;
+	last_ea86_offset = (uint16_t)idx;
+	const uint16_t v = LoadMw(base+idx);
+	last_ea86_offset = o;
+	return v;
+}
+static INLINE void StrSaveMw(const PhysPt base,const uint32_t idx,const uint16_t val) {
+	const uint16_t o = last_ea86_offset;
+	last_ea86_offset = (uint16_t)idx;
+	SaveMw(base+idx,val);
+	last_ea86_offset = o;
+}
+#else
+#define StrLoadMw(base,idx) LoadMw((base)+(idx))
+#define StrSaveMw(base,idx,val) SaveMw((base)+(idx),val)
+#endif
+
 void DoString(STRING_OP_NORMAL type) {
 	static PhysPt  si_base,di_base;
 	static uint32_t	si_index,di_index;
@@ -113,6 +134,33 @@ void DoString(STRING_OP_NORMAL type) {
 
 	if (count != 0) {
 		try {
+#if defined(CORE_EA_NONE)
+			/* protected mode type checks (CPU_SegTypeFaults), the same for every element: a write
+			 * through a code or read-only ES, a read through an execute-only code segment */
+			if (do_seg_limits && cpu.pmode && !(reg_flags & FLAG_VM)) {
+				bool src = false, dstw = false, dstr = false;
+				switch (type) {
+					case R_OUTSB: case R_OUTSW: case R_OUTSD: case R_LODSB: case R_LODSW: case R_LODSD:
+						src = true; break;
+					case R_INSB: case R_INSW: case R_INSD: case R_STOSB: case R_STOSW: case R_STOSD:
+						dstw = true; break;
+					case R_MOVSB: case R_MOVSW: case R_MOVSD:
+						src = dstw = true; break;
+					case R_SCASB: case R_SCASW: case R_SCASD:
+						dstr = true; break;
+					case R_CMPSB: case R_CMPSW: case R_CMPSD:
+						src = dstr = true; break;
+					default:
+						break;
+				}
+				if ((src && CPU_SegTypeFaults((unsigned int)core.base_val_ds,false)) ||
+					(dstw && CPU_SegTypeFaults(es,true)) || (dstr && CPU_SegTypeFaults(es,false))) {
+					CoreSegLimitFault f;
+					f.vector = EXCEPTION_GP;
+					throw f;
+				}
+			}
+#endif
 			switch (type) {
 				case R_OUTSB:
 					do {
@@ -127,7 +175,7 @@ void DoString(STRING_OP_NORMAL type) {
 					add_index<<=1;
 					do {
 						STRING_LIMIT_SRC(2);
-						IO_WriteW(reg_dx,LoadMw(si_base+si_index));
+						IO_WriteW(reg_dx,StrLoadMw(si_base,si_index));
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -159,7 +207,7 @@ void DoString(STRING_OP_NORMAL type) {
 					do {
 						STRING_LIMIT_DST(2);
 						PAGING_PrepareWrite(di_base+di_index,2);
-						SaveMw(di_base+di_index,IO_ReadW(reg_dx));
+						StrSaveMw(di_base,di_index,IO_ReadW(reg_dx));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -237,7 +285,7 @@ void DoString(STRING_OP_NORMAL type) {
 							}
 						}
 
-						SaveMw(di_base+di_index,reg_ax);
+						StrSaveMw(di_base,di_index,reg_ax);
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -361,7 +409,7 @@ void DoString(STRING_OP_NORMAL type) {
 							}
 						}
 
-						SaveMw(di_base+di_index,LoadMw(si_base+si_index));
+						StrSaveMw(di_base,di_index,StrLoadMw(si_base,si_index));
 						di_index=(di_index+(Bitu)add_index) & add_mask;
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
@@ -443,7 +491,7 @@ void DoString(STRING_OP_NORMAL type) {
 					add_index<<=1;
 					do {
 						STRING_LIMIT_SRC(2);
-						reg_ax=LoadMw(si_base+si_index);
+						reg_ax=StrLoadMw(si_base,si_index);
 						si_index=(si_index+(Bitu)add_index) & add_mask;
 						count--;
 
@@ -481,7 +529,7 @@ void DoString(STRING_OP_NORMAL type) {
 						uint16_t val2;
 						do {
 							STRING_LIMIT_DST(2);
-							val2=LoadMw(di_base+di_index);
+							val2=StrLoadMw(di_base,di_index);
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;
 
@@ -533,8 +581,8 @@ void DoString(STRING_OP_NORMAL type) {
 						do {
 							STRING_LIMIT_SRC(2);
 							STRING_LIMIT_DST(2);
-							val1=LoadMw(si_base+si_index);
-							val2=LoadMw(di_base+di_index);
+							val1=StrLoadMw(si_base,si_index);
+							val2=StrLoadMw(di_base,di_index);
 							si_index=(si_index+(Bitu)add_index) & add_mask;
 							di_index=(di_index+(Bitu)add_index) & add_mask;
 							count--;

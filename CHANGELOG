@@ -1,4 +1,16 @@
 Next version:
+  - [AI] CPU: fixes found by the doslib CPU tests (8086.EXE, 286.EXE,
+    286P.EXE), which now pass on the normal, prefetch, full and dynamic
+    cores. Loading a code or data segment sets the accessed bit in its
+    descriptor. In protected mode, writes through a code segment or a
+    read-only data segment and reads through an execute-only code segment
+    raise #GP(0) (ModR/M operands, direct offsets and string instructions).
+    An expand-down segment without the B bit ends at offset FFFFh. The
+    dynamic core checks the stack limit on PUSH and POP (#SS). The full
+    core raises #UD for MOV CS and checks the segment limits of string
+    instructions. On cputype=286, SMSW reads MSW bits 15-4 as 1. On
+    cputype=8086, SHR and SAR by more than the operand size give the right
+    carry flag, and string word accesses at offset FFFFh wrap to offset 0.
   - [AI] SB Live! (EMU10K1): exact timing. The card is brought up to the
     current emulated time before each register access, and a voice with
     its loop interrupt enabled raises it at the sample its fetch address

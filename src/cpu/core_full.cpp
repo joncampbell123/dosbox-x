@@ -50,9 +50,9 @@ typedef PhysPt EAPoint;
 #define LoadMws(off) (int16_t)(LoadMw(off))
 #define LoadMds(off) (int32_t)(LoadMd(off))
 
-#define SaveMb(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,1u),mem_writeb_inline(off,val))
-#define SaveMw(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,2u),mem_writew_inline(off,val))
-#define SaveMd(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,4u),mem_writed_inline(off,val))
+#define SaveMb(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,1u,true),mem_writeb_inline(off,val))
+#define SaveMw(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,2u,true),mem_writew_inline(off,val))
+#define SaveMd(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,4u,true),mem_writed_inline(off,val))
 
 #define LoadD(reg) reg
 #define SaveD(reg,val)	reg=val

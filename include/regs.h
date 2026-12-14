@@ -75,6 +75,7 @@ struct Segments {
 };
 
 #define SEG_AR_UNUSABLE		(1u << 16u)
+#define SEG_AR_DB		(1u << 14u)	/* D/B: an expand-down data segment ends at FFFFFFFFh, else FFFFh */
 #define SEG_AR_REAL_CODE	0x9Bu	/* after a reset: present, DPL 0, execute/read, accessed */
 #define SEG_AR_REAL_DATA	0x93u	/* after a reset: present, DPL 0, read/write, accessed */
 #define SEG_AR_V86		0xF3u	/* virtual 8086 mode: present, DPL 3, read/write, accessed */
@@ -108,6 +109,49 @@ struct CPU_Regs {
 
 extern Segments Segs;
 extern CPU_Regs cpu_regs;
+
+/* Which accesses through each segment register may skip the slow limit check of the dynamic core
+ * (bit 0 reads, bit 1 writes): an expand-up data segment, writable for bit 1, or a readable code
+ * segment for bit 0. Everything else (expand-down, null, execute-only or read-only) goes through
+ * the slow check, which also does the protected mode type checks. Kept outside Segments, which
+ * save states store as it is; CPU_SetSegAR() and CPU_SegUpdateFast() keep it current. */
+extern uint8_t Segs_fast[8];
+
+static INLINE void CPU_SegUpdateFast(unsigned int s) {
+	const uint32_t a = Segs.ar[s];
+	uint8_t f = 0;
+	if (!Segs.expanddown[s] && !(a & SEG_AR_UNUSABLE) && (a & 0x10u)) {
+		if (!(a & 0x08u)) f = (a & 0x02u) ? 3u : 1u;	/* data: read, write if W */
+		else if (a & 0x02u) f = 1u;			/* code: read if R */
+	}
+	Segs_fast[s] = f;
+}
+
+static INLINE void CPU_SegUpdateFastAll(void) {
+	for (unsigned int s=0;s < 8;s++) CPU_SegUpdateFast(s);
+}
+
+/* set the access rights of a segment register (after its expand-down flag) */
+static INLINE void CPU_SetSegAR(unsigned int s,uint32_t ar) {
+	Segs.ar[s] = ar;
+	CPU_SegUpdateFast(s);
+}
+
+/* the last offset of an expand-down segment: FFFFFFFFh with the B bit set, else FFFFh (the 286 has
+ * no B bit) */
+static INLINE uint64_t CPU_SegExpandDownTop(unsigned int s) {
+	return (Segs.ar[s] & SEG_AR_DB) ? 0xFFFFFFFFull : 0xFFFFull;
+}
+
+/* the protected mode type checks of a data access through segment register s: no writes through
+ * a code segment or a read-only data segment, no reads through an execute-only code segment (null
+ * selectors fault through their limit). Not in real or virtual 8086 mode. */
+static INLINE bool CPU_SegTypeFaults(unsigned int s,bool write) {
+	const uint32_t a = Segs.ar[s];
+	if (!(a & 0x10u) || (a & SEG_AR_UNUSABLE)) return false;
+	if (write) return (a & 0x08u) || !(a & 0x02u);
+	return (a & 0x0Au) == 0x08u;
+}
 
 static INLINE PhysPt SegLimit(SegNames index) {
 	return Segs.limit[index];

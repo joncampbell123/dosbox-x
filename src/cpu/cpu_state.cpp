@@ -108,15 +108,16 @@ static void SetSegment(const SegNames sr,const CPU_FullSegment &seg) {
 		GetSegment(sr,now,false);
 		if (now.unusable != seg.unusable || (!seg.unusable && (now.type != seg.type || now.s != seg.s ||
 			now.dpl != seg.dpl || now.present != seg.present || now.avl != seg.avl || now.db != seg.db)))
-			Segs.ar[sr] = ar;
+			CPU_SetSegAR(sr,ar);
 
 		/* a null selector in a data segment register faults at any access (CPU_SetSegNullHidden) */
 		if (seg.unusable && sr != cs && sr != ss)
 			CPU_SetSegNullHidden(sr);
 	}
 	else if (reg_flags & FLAG_VM) {
-		Segs.ar[sr] = SEG_AR_V86;
+		CPU_SetSegAR(sr,SEG_AR_V86);
 	}
+	CPU_SegUpdateFast(sr);
 }
 
 /* A descriptor that holds what a CPU_FullSegment describes */
