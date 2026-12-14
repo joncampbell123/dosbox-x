@@ -501,3 +501,81 @@ pentium_ii (same on all four):
 - P5DIFF: before = after, and identical to the x86-64 build (486, pentium_mmx, pentium_ii).
 The x86-64 build was rechecked after dyn_seglimit_slow moved: 286P/386 unchanged.
 Not measured: the speed cost of the inline check on the 32-bit build.
+
+## Real Pentium III comparison (2026-12-14)
+
+### Setup
+
+- Real machine: Pentium III 450 MHz (CPUID 0686h, family 6 model 8 stepping 6, Coppermine),
+  MS-DOS 7.10, processor serial number enabled. EMM386 removed from CONFIG.SYS (SSE.EXE needs
+  real mode to set CR4).
+- Same REMSRV serial link as the Pentium MMX (/dev/ttyUSB0), but 9600 baud, 2 stop bits (the
+  UART is not reliable faster): about 60 KB in 70 s for uploads. Programs in C:\AI.
+- DOSBox-X side: cputype=pentium_iii, ems=false, umb=false, all cores.
+
+### Pentium III facts
+
+CPUID: leaf 0 max level 3 (2 with the serial number disabled), leaf 1 EAX=00000686
+EBX=00000002 ECX=0 EDX=0387F9FF, leaf 2 03020101 00000000 00000000 0C040882, leaf 80000000h
+EAX=0 (ECX/EDX garbage).
+
+MMX.EXE: all 51 groups pass. 66h/F2h/F3h on MMX instructions are ignored, as on the Pentium
+MMX (this was the "unverified" item above; now checked).
+
+SSE.EXE (doslib-ai testing/cpu/ins/sse.c, 415016569): all 49 groups pass. Findings:
+- FXSAVE does not write MXCSR_MASK (bytes 1Ch-1Fh keep their old contents; treat 0 as FFBFh).
+  DAZ (MXCSR bit 6) and other reserved bits: #GP in LDMXCSR and FXRSTOR.
+- With CR4.OSFXSR=0, FXSAVE still works and writes MXCSR but not the XMM area. SSE
+  instructions and LDMXCSR/STMXCSR: #UD. CR0.EM: #UD, CR0.TS: #NM for SSE and for the new
+  integer instructions on MMX registers.
+- Prefixes without SSE2: 66h/F2h on SSE float opcodes #UD; F3h only on the scalar opcodes
+  (10,11,2A,2C,2D,51-53,58,59,5C-5F,C2), otherwise #UD. On PSHUFW, PINSRW, PEXTRW, PMOVMSKB,
+  PMINUB/PMAXUB/PMINSW/PMAXSW, PAVGB/PAVGW, PMULHUW, MOVNTQ, PSADBW, MASKMOVQ and 0F 18 the
+  prefixes are ignored. 66h/F2h/F3h 0F AE: #UD.
+- 0F 18 /0-/7, register and memory forms: NOPs. CMPPS/CMPSS ignore immediate bits 3-7.
+- Exceptions: pre-computation flags (IE, DE, ZE) are checked first over all lanes; if one is
+  unmasked only those flags are set and nothing is written. Unmasked OE: OE, and PE only if the
+  24-bit rounding is inexact; unmasked UE likewise; nothing is written. Tininess after rounding.
+  FTZ with UE masked: zero, UE and PE. x/0 with a denormal x: ZE only, no DE.
+- RCPPS/RSQRTPS: no flags, denormal input as zero (result infinity), results below 2^-126
+  flushed to zero. The result depends only on the top 11 (RCP) or 10 (RSQRT) significand
+  bits: the exact 1/x or 1/sqrt(x) at the middle of that interval, rounded to nearest at 13
+  bits (low 11 result bits zero), e.g. RCP(1.0)=3F7FF000. Verified against all 4096
+  top-12-bit inputs (SSE.EXE -a dump, APPROX.BIN). Result checksums from SSE.EXE: RCPPS
+  AB5ABDE8, RCPSS 104E7865, RSQRTPS 69F555E8, RSQRTSS F2B75065.
+- FXSAVE in real mode stores FOP/FIP/FCS of the last x87 instruction (DOSBox-X stores 0).
+
+### DOSBox-X before the fixes
+
+Normal and dynamic_x86 gave the same results (dynamic_x86 hands SSE to the normal core). SSE
+float ops used host floats: no MXCSR flags, wrong rounding, no FTZ, host NaN rules, CMPSS #UD,
+no #XM; CVT* flags and rounding; COMISS/UCOMISS flags; no #GP for reserved MXCSR bits in
+LDMXCSR/FXRSTOR; FXSAVE wrote MXCSR_MASK; MOVHPS m64,xmm stored the wrong quadword;
+UNPCKLPS/UNPCKHPS with the same register twice; PSHUFW m64 fetched the immediate before the
+displacement; scalar memory forms read 16 bytes with an alignment check; UNPCKLPS/HPS m128
+without one; CR0.EM/TS ignored; STMXCSR ran with OSFXSR=0; RCP/RSQRT specials; the integer
+extensions raised #UD for 66h/F2h/F3h and did not enter MMX state; CPUID signature 0643h
+(model 4 does not exist) and leaf 2 00004301h only.
+
+### Changes made (committed 1c9a1b129)
+
+- src/cpu/sse_fp.cpp (new) + include/sse_fp.h: software single precision for ADD/SUB/MUL/DIV/
+  MIN/MAX/SQRT/CMP PS/SS, COMISS/UCOMISS, CVTPI2PS/CVTSI2SS/CVT(T)PS2PI/CVT(T)SS2SI, RCP/RSQRT
+  (table formula above). Each returns true on an unmasked exception; the caller raises #XM
+  (CR4.OSXMMEXCPT) or #UD. Ported from the SSE.EXE reference model, which was checked against
+  the host CPU (3.5M cases, masked modes) and the Pentium III.
+- support.h: the SSE float helpers call sse_fp; SSE_PROLOGUE/SSE2_PROLOGUE (CR4, CR0.EM, CR0.TS)
+  and SSE_SIMD_EXCEPTION macros.
+- prefix_0f_mmx.h: prologues, the bug fixes above, prefixes ignored on the integer extensions
+  without SSE2, MMX_CoprocessorException + EnterMMX for them and the CVT MMX forms.
+- cpu.cpp: CPUID 0686h, Coppermine leaf 2, max leaf 2 without serial number; LDMXCSR #GP.
+  fpu.cpp: no MXCSR_MASK write on pentium_iii. cpu.h: EXCEPTION_XM, CPU_MXCSR_MASK.
+
+After the fixes SSE.EXE passes all 49 groups on normal, dynamic_x86, dynamic, simple and
+prefetch (and the PC-98 build under machine=pc98); the RCP/RSQRT checksums and APPROX.BIN are
+identical to the Pentium III. MMX.EXE output matches the Pentium III line for line. The
+32-bit MinGW core_normal.o got slightly smaller (3.11 vs 3.13 MB).
+
+Left as they are: CPUID leaf 1 EDX lacks VME, DE, PAE, MCE, MTRR, PGE, MCA, PAT (not all
+emulated); FXSAVE FOP/FIP/FDP are 0; core=full has no MMX/SSE at all (stops after the CPUID
+group); CMPPD/CMPSD (SSE2) still #UD for immediates above 7 (untested on SSE2 hardware).
