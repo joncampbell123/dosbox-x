@@ -109,6 +109,30 @@ bool enable_fpu = true;
 bool enable_msr = true;
 bool enable_syscall = true;
 bool enable_cmpxchg8b = true;
+bool enable_vme = true;
+
+/* VME and PVI (Pentium and later): CR4.VME gives V86 code a virtual interrupt flag (VIF) for CLI, STI,
+ * PUSHF, POPF, IRET and redirects INT n through the TSS interrupt redirection bitmap to the V86 vector
+ * table; CR4.PVI gives ring 3 protected mode code VIF for CLI and STI. Checked on a real Pentium III. */
+static inline bool CPU_HasVME(void) {
+	return enable_vme && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
+}
+
+static inline bool CPU_VME_Active(void) {
+	return (cpu.cr4 & 1u) && CPU_HasVME();
+}
+
+static inline bool CPU_PVI_Active(void) {
+	return (cpu.cr4 & 2u) && CPU_HasVME();
+}
+
+/* VIF and VIP both set while VIF is in use (V86 with CR4.VME at any IOPL, ring 3 with CR4.PVI) raises
+ * #GP(0) before the next instruction. The Pentium III does this after an IRET that loads both. */
+static void CPU_CheckVirtualIntPending(void) {
+	if ((reg_flags & (FLAG_VIF|FLAG_VIP)) != (FLAG_VIF|FLAG_VIP) || !cpu.pmode) return;
+	if ((reg_flags & FLAG_VM) ? CPU_VME_Active() : (cpu.cpl == 3 && CPU_PVI_Active()))
+		CPU_Exception(EXCEPTION_GP,0);
+}
 bool enable_sse2 = false;
 bool ignore_undefined_msr = true;
 bool report_fdiv_bug = false;
@@ -802,6 +826,10 @@ bool CPU_PrepareException(Bitu which,Bitu error) {
 
 bool CPU_CLI(void) {
 	if (cpu.pmode && ((!GETFLAG(VM) && (GETFLAG_IOPL<cpu.cpl)) || (GETFLAG(VM) && (GETFLAG_IOPL<3)))) {
+		if (GETFLAG(VM) ? CPU_VME_Active() : (cpu.cpl == 3 && CPU_PVI_Active())) {
+			reg_flags &= ~FLAG_VIF;
+			return false;
+		}
 		return CPU_PrepareException(EXCEPTION_GP,0);
 	} else {
 		SETFLAGBIT(IF,false);
@@ -811,6 +839,11 @@ bool CPU_CLI(void) {
 
 bool CPU_STI(void) {
 	if (cpu.pmode && ((!GETFLAG(VM) && (GETFLAG_IOPL<cpu.cpl)) || (GETFLAG(VM) && (GETFLAG_IOPL<3)))) {
+		if (GETFLAG(VM) ? CPU_VME_Active() : (cpu.cpl == 3 && CPU_PVI_Active())) {
+			if (reg_flags & FLAG_VIP) return CPU_PrepareException(EXCEPTION_GP,0);
+			reg_flags |= FLAG_VIF;
+			return false;
+		}
 		return CPU_PrepareException(EXCEPTION_GP,0);
 	} else {
  		SETFLAGBIT(IF,true);
@@ -820,6 +853,21 @@ bool CPU_STI(void) {
 
 bool CPU_POPF(Bitu use32) {
 	if (cpu.pmode && GETFLAG(VM) && (GETFLAG(IOPL)!=FLAG_IOPL)) {
+		/* VME: 16-bit POPF sets VIF from the popped IF, leaves IF and IOPL alone. #GP(0) without
+		 * popping if TF is set or IF is set while VIP is pending */
+		if (!use32 && CPU_VME_Active()) {
+			const uint32_t old_esp = reg_esp;
+			const Bitu v = CPU_Pop16();
+			if ((v & FLAG_TF) || ((v & FLAG_IF) && (reg_flags & FLAG_VIP))) {
+				reg_esp = old_esp;
+				return CPU_PrepareException(EXCEPTION_GP,0);
+			}
+			CPU_SetFlags(v,FMASK_ALL & ~(FLAG_IOPL|FLAG_IF) & 0xffff);
+			if (v & FLAG_IF) reg_flags |= FLAG_VIF;
+			else reg_flags &= ~FLAG_VIF;
+			DestroyConditionFlags();
+			return false;
+		}
 		/* Not enough privileges to execute POPF */
 		return CPU_PrepareException(EXCEPTION_GP,0);
 	}
@@ -836,6 +884,12 @@ bool CPU_POPF(Bitu use32) {
 
 bool CPU_PUSHF(Bitu use32) {
 	if (cpu.pmode && GETFLAG(VM) && (GETFLAG(IOPL)!=FLAG_IOPL)) {
+		/* VME: 16-bit PUSHF pushes VIF as IF, and IOPL 3 */
+		if (!use32 && CPU_VME_Active()) {
+			FillFlags();
+			CPU_Push16((uint16_t)((reg_flags & ~FLAG_IF & 0xffffu) | FLAG_IOPL | ((reg_flags & FLAG_VIF) ? FLAG_IF : 0u)));
+			return false;
+		}
 		/* Not enough privileges to execute PUSHF */
 		return CPU_PrepareException(EXCEPTION_GP,0);
 	}
@@ -1119,7 +1173,7 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip) {
 		/* Load new context */
 		if (new_tss.is386) {
 			reg_eip=new_eip;
-			CPU_SetFlags(new_eflags,FMASK_ALL | FLAG_VM);
+			CPU_SetFlags(new_eflags,FMASK_ALL | FLAG_VM | (CPU_HasVME() ? (FLAG_VIF|FLAG_VIP) : 0u));
 			reg_eax=new_eax;
 			reg_ecx=new_ecx;
 			reg_edx=new_edx;
@@ -1572,6 +1626,36 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 		/* Protected Mode Interrupt */
 		if ((reg_flags & FLAG_VM) && (type&CPU_INT_SOFTWARE) && !(type&CPU_INT_NOIOPLCHECK)) {
 //			LOG_MSG("Software int in v86, AH %X IOPL %x",reg_ah,(reg_flags & FLAG_IOPL) >>12);
+			if (CPU_VME_Active()) {
+				/* INT n (not INT3/INTO/INT1): the interrupt redirection bitmap, the 32 bytes below the
+				 * I/O bitmap in the TSS. A clear bit runs the V86 handler from the vector table at
+				 * linear 0 like real mode; with IOPL<3 the pushed FLAGS has IF=VIF and IOPL 3, and VIF
+				 * is cleared instead of IF. A set bit takes the IDT (IOPL 3) or #GP(0) */
+				if (!cpu_tss.is386) {
+					CPU_Exception(EXCEPTION_GP,0);
+					return;
+				}
+				const Bitu ofs = mem_readw(cpu_tss.base+0x66);
+				const Bitu bo = ofs + (num >> 3u);
+				if (bo < 32u || (bo - 32u) > cpu_tss.limit) {
+					CPU_Exception(EXCEPTION_GP,0);
+					return;
+				}
+				if (!(mem_readb(cpu_tss.base + bo - 32u) & (1u << (num & 7u)))) {
+					const bool iopl3 = (reg_flags & FLAG_IOPL) == FLAG_IOPL;
+					uint16_t fl = (uint16_t)reg_flags;
+					if (!iopl3) fl = (uint16_t)((fl & ~FLAG_IF) | FLAG_IOPL | ((reg_flags & FLAG_VIF) ? FLAG_IF : 0u));
+					CPU_Push16(fl);
+					CPU_Push16(SegValue(cs));
+					CPU_Push16((uint16_t)oldeip);
+					reg_flags &= ~(FLAG_TF | (iopl3 ? FLAG_IF : FLAG_VIF));
+					reg_eip=mem_readw((PhysPt)(num << 2u));
+					SegSet16(cs,mem_readw((PhysPt)((num << 2u) + 2u)));
+					CPU_SetSegV86Hidden(cs);
+					cpu.code.big=false;
+					return;
+				}
+			}
 			if ((reg_flags & FLAG_IOPL)!=FLAG_IOPL) {
 				CPU_Exception(EXCEPTION_GP,0);
 				return;
@@ -1812,6 +1896,30 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 	} else {	/* Protected mode IRET */
 		if (reg_flags & FLAG_VM) {
 			if ((reg_flags & FLAG_IOPL)!=FLAG_IOPL) {
+				/* VME: 16-bit IRET sets VIF from the popped IF, leaves IF and IOPL alone. #GP(0)
+				 * without popping if TF is set or IF is set while VIP is pending */
+				if (!use32 && CPU_VME_Active()) {
+					const uint16_t new_ip=mem_readw(SegPhys(ss) + (reg_esp & cpu.stack.mask));
+					uint32_t tempesp=(reg_esp&cpu.stack.notmask)|((reg_esp+2)&cpu.stack.mask);
+					const uint16_t new_cs=mem_readw(SegPhys(ss) + (tempesp & cpu.stack.mask));
+					tempesp=(tempesp&cpu.stack.notmask)|((tempesp+2)&cpu.stack.mask);
+					const uint16_t new_flags=mem_readw(SegPhys(ss) + (tempesp & cpu.stack.mask));
+					tempesp=(tempesp&cpu.stack.notmask)|((tempesp+2)&cpu.stack.mask);
+					if ((new_flags & FLAG_TF) || ((new_flags & FLAG_IF) && (reg_flags & FLAG_VIP))) {
+						CPU_Exception(EXCEPTION_GP,0);
+						return;
+					}
+					reg_esp=tempesp;
+					reg_eip=new_ip;
+					SegSet16(cs,new_cs);
+					CPU_SetSegV86Hidden(cs);
+					CPU_SetFlags(new_flags,(FMASK_NORMAL|FLAG_NT) & ~FLAG_IF);
+					if (new_flags & FLAG_IF) reg_flags |= FLAG_VIF;
+					else reg_flags &= ~FLAG_VIF;
+					cpu.code.big=false;
+					DestroyConditionFlags();
+					return;
+				}
 				// win3.x e
 				CPU_Exception(EXCEPTION_GP,0);
 				return;
@@ -1892,7 +2000,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 				n_fs=CPU_Pop32() & 0xffff;
 				n_gs=CPU_Pop32() & 0xffff;
 
-				CPU_SetFlags(n_flags,FMASK_ALL | FLAG_VM);
+				CPU_SetFlags(n_flags,FMASK_ALL | FLAG_VM | (CPU_HasVME() ? (FLAG_VIF|FLAG_VIP) : 0u));
 				DestroyConditionFlags();
 				CPU_SetCPL(3);
 
@@ -1906,6 +2014,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 				SegSet16(cs,(uint16_t)n_cs_sel);
 				CPU_SetSegV86Hidden(cs);
 				LOG(LOG_CPU,LOG_NORMAL)("IRET:Back to V86: CS:%X IP %X SS:%X SP %X FLAGS:%X",SegValue(cs),reg_eip,SegValue(ss),reg_esp,reg_flags);	
+				CPU_CheckVirtualIntPending();
 				return;
 				}
 				catch (const GuestPageFaultException &pf) {
@@ -1976,6 +2085,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 
 			Bitu mask=cpu.cpl ? (FMASK_NORMAL | FLAG_NT) : FMASK_ALL;
 			if (GETFLAG_IOPL<cpu.cpl) mask &= (~FLAG_IF);
+			if (!cpu.cpl && use32 && CPU_HasVME()) mask |= FLAG_VIF|FLAG_VIP;
 			CPU_SetFlags(n_flags,mask);
 			DestroyConditionFlags();
 			LOG(LOG_CPU,LOG_NORMAL)("IRET:Same level:%X:%X big %d",n_cs_sel,n_eip,cpu.code.big);
@@ -2029,6 +2139,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 
 			Bitu mask=cpu.cpl ? (FMASK_NORMAL | FLAG_NT) : FMASK_ALL;
 			if (GETFLAG_IOPL<cpu.cpl) mask &= (~FLAG_IF);
+			if (!cpu.cpl && use32 && CPU_HasVME()) mask |= FLAG_VIF|FLAG_VIP;
 			CPU_SetFlags(n_flags,mask);
 			DestroyConditionFlags();
 
@@ -2057,6 +2168,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 
 			LOG(LOG_CPU,LOG_NORMAL)("IRET:Outer level:%X:%X big %d",n_cs_sel,n_eip,cpu.code.big);
 		}
+		CPU_CheckVirtualIntPending();
 		return;
 	}
 }
@@ -3500,6 +3612,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00000010|(enable_fpu?1:0);	/* FPU+TimeStamp/RDTSC */
+				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
@@ -3509,6 +3622,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00800010|(enable_fpu?1:0);	/* FPU+TimeStamp/RDTSC+MMX+ModelSpecific/MSR */
+				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
@@ -3518,6 +3632,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00008011;	/* FPU+TimeStamp/RDTSC */
+				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
@@ -3542,6 +3657,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00808011;	/* FPU+TimeStamp/RDTSC */
+				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
@@ -3552,6 +3668,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0x0809;			/* brand id 9, CLFLUSH line size 64 */
 				reg_ecx=0;			/* No SSE3 */
 				reg_edx=0x07888011;	/* FPU+TimeStamp/RDTSC+SSE+SSE2+FXSAVE/FXRESTOR+CLFLUSH */
+				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
@@ -3562,6 +3679,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0x0002;			/* brand */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x03808011;	/* FPU+TimeStamp/RDTSC+SSE+FXSAVE/FXRESTOR */
+				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
@@ -4298,6 +4416,7 @@ public:
 		enable_msr=section->Get_bool("enable msr");
 		enable_syscall=section->Get_bool("enable syscall");
 		enable_cmpxchg8b=section->Get_bool("enable cmpxchg8b");
+		enable_vme=section->Get_bool("enable vme");
 		enable_sse2=section->Get_bool("enable sse2");
 		CPU_CycleUp=section->Get_int("cycleup");
 		CPU_CycleDown=section->Get_int("cycledown");

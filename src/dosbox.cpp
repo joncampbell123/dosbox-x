@@ -3394,6 +3394,11 @@ void DOSBOX_SetupConfigSections(void) {
                     "pse36=PSE with 36-bit addressing\n"
                     "pse40=PSE with 40-bit addressing");
 
+    Pbool = secprop->Add_bool("enable vme",Property::Changeable::Always,true);
+    Pbool->Set_help("Emulate VME and PVI (Virtual-8086 Mode Extensions: CR4 bits 0 and 1, the virtual interrupt flag\n"
+            "and the interrupt redirection bitmap) and report them in CPUID, on cputype=pentium and later.\n"
+            "Disable if a guest operating system or memory manager misbehaves with them.");
+
     Pbool = secprop->Add_bool("enable cmpxchg8b",Property::Changeable::Always,true);
     Pbool->Set_help("Enable Pentium CMPXCHG8B instruction. Enable this explicitly if using software that uses this instruction.\n"
             "You must enable this option to run Windows ME because portions of the kernel rely on this instruction.");

@@ -1,4 +1,18 @@
 Next version:
+  - [AI] CPU: VME and PVI (Virtual-8086 Mode Extensions) on cputype=pentium
+    and later, checked against a real Pentium III with a new doslib 386.EXE
+    test group. With CR4.VME, V86 code at IOPL<3 gets a virtual interrupt
+    flag: CLI/STI, 16-bit PUSHF/POPF and IRET use VIF (STI, POPF and IRET
+    raise #GP(0) if that would set it while VIP is pending, or for TF), and
+    INT n goes through the TSS interrupt redirection bitmap to the V86
+    vector table. CR4.PVI gives ring 3 CLI/STI the virtual flag. 32-bit
+    IRET at ring 0 and task switches load VIF/VIP; VIF and VIP both set
+    while in use raise #GP(0) before the next instruction, as on the
+    Pentium III. CPUID reports VME. New [cpu] setting "enable vme" (default
+    true) turns it off. Also, the P6 cputypes (pentium_pro, pentium_ii,
+    pentium_iii) now raise #GP for a data access past offset FFFFFFFFh in a
+    4GB segment, as a real Pentium III does (previously only pentium and
+    pentium_mmx).
   - [AI] CPU: Pentium III SSE fixes from a new test (doslib SSE.EXE) checked
     against a real Pentium III (family 6 model 8). SSE floating point is now
     emulated in software (new src/cpu/sse_fp.cpp) instead of with host floats:

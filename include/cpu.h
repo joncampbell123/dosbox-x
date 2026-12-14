@@ -84,10 +84,10 @@ static inline bool CPU_IsPentiumP5(void) {
 }
 
 /* A 386 with a 4GB (FFFFFFFFh) segment limit does not fault a data access that runs past offset
- * FFFFFFFFh, and later Intel CPUs are reported not to either. A Pentium MMX tested on real hardware
- * does raise #GP(0) for a dword at FFFFFFFEh in a 4GB segment, so the Pentium types check it. */
+ * FFFFFFFFh. A Pentium MMX and a Pentium III tested on real hardware do raise #GP(0) for a dword at
+ * FFFFFFFEh in a 4GB segment, so the Pentium and P6 types (Pentium Pro, II, III) check it. */
 static inline bool CPU_SegLimitWrapFaults(void) {
-	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM || CPU_ArchitectureType == CPU_ARCHTYPE_PMMXSLOW;
+	return CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM && CPU_ArchitectureType <= CPU_ARCHTYPE_PENTIUMIII;
 }
 
 extern unsigned int CPU_PrefetchQueueSize;
