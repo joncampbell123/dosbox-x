@@ -8,8 +8,6 @@ design, to stay fast.
 
 ## Segment protection
 
-- Access through a null selector (DS/ES/FS/GS = 0 in protected mode) should
-  raise #GP(0). 286P.EXE: "PM limits: access through null DS".
 - The upper bound of an expand-down data segment with B=0 is FFFFh, not
   FFFFFFFFh. This needs the B bit of each segment in `Segs`. The KVM core
   syncs `Segs`, so coordinate the change with it. 286P.EXE: "expand-down mov
@@ -22,9 +20,10 @@ design, to stay fast.
   (GDT and LDT entries). 286P.EXE: "PM entry: DLIM accessed bit", "PM
   selectors: accessed bits".
 - Pushes done while an exception or interrupt is delivered, and during far
-  CALL/RET/IRET in cpu.cpp, are not limit-checked. 286P.EXE: "Ring 3: pop
-  past SS limit" gives #DF (08h) instead of #SS (0Ch) on the normal and full
-  cores.
+  CALL/RET/IRET in cpu.cpp, are not limit-checked. 286P.EXE's "Ring 3" group
+  passes on the normal and full cores now (checked 2026-12-14; its "pop past
+  SS limit" used to give #DF instead of #SS), so the remaining cases need a
+  test of their own.
 - The dynamic core does not check the stack limit on PUSH/POP. 286P.EXE:
   "Ring 3: push, expand-down SS" and "pop past SS limit" give #GP instead of
   #SS.
@@ -679,8 +678,6 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   Sound Blaster registers and signals them with an IRQ or SERR (NMI) on the
   PCI bus, and the TSR emulates the card in software, also for the legacy
   DMA. Emulate the trapping hardware, not the Sound Blaster.
-- A separate setting (or [audiopci] section) to enable it, independent of
-  [sblaster], so both can be present or either one alone.
 - Documentation: ~/doc/ensonigaudiopci (ES1370 preliminary spec
   1997-01-17, ES1371 spec 1997-10-01, ES1373 preliminary spec).
 - DOS drivers for testing: ~/emu/win311/ES1370 (read only; copy them).
@@ -703,11 +700,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # Sound Blaster Live! (EMU10K1) emulation
 
-- [ ] Emulate the Creative Sound Blaster Live! (EMU10K1, PCI 1102h:0002h, with
+- [x] Emulate the Creative Sound Blaster Live! (EMU10K1, PCI 1102h:0002h, with
   its joystick/game port function 1102h:7002h): the DSP (FX8010) microcode,
   the 64-voice wavetable engine, AC'97 codec, MPU-401 UART, and the SB16
   legacy emulation that Creative's DOS drivers provide in Windows DOS boxes
   and real DOS (installed from AUDIO/ENGLISH/DOSDRV, packed in DATA1.CAB).
+  Done since 66e5a5c3f ([sblive]); status and open issues, including the
+  game port function, are in EMU10K1-TODO.md.
 - Driver to test with: the SB Live! CD at ~/emu/win98/sblive.iso (Windows 98
   drivers in AUDIO/ENGLISH/WIN9XDRV, WDM drivers in WDMDRV, DOS drivers in
   DOSDRV; the main installer is AUDIO/ENGLISH/SETUP/SETUP.EXE). Without the
@@ -722,7 +721,9 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   cache), now about 45 seconds. The user saw
   a fault at "Installing Creative News" (the audio setup's InstallShield
   script, which also runs NEWS/ENGLISH/AXDIST.EXE; AXDIST.EXE alone installs
-  fine); fault details not yet known.
+  fine). Fixed by 71471a2df: the InstallShield engine took a #GP after
+  kernel32 lstrlenA(NULL) returned a length, because the normal core did not
+  limit-check REPNE SCASB.
 
 # Gravis Ultrasound SBOS
 
@@ -940,13 +941,15 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     apply IW.INI's), checks 2X8/2XA (AA/55), reads 2X0 and PCODAR (FFh on
     either = "Card is busy", kernel error -19), tests the codec by PIO in
     mode 3. It leaves ULTRASND as it was.
-  - Enhanced mode (SGMI, register 19h, written by IWINIT): 32 voices
+  - Done: enhanced mode (SGMI, register 19h, written by IWINIT): 32 voices
     without the GF1 rate drop, the added synth registers (voice modes,
     offset/effects volume, LFOs, effects send, upper address bits), 16 MB
     local memory addressing, ROM space and the local memory control
     registers (LMCI 53h, LMCFI 52h, LMSBAI etc.; IWINIT writes 4Ch,
-    52h-53h, 59h-5Dh).
-  - The sample ROM (GM patches) used by the InterWave drivers.
+    52h-53h, 59h-5Dh). Commits 033221bc1, b20071330, 7628f0143, 2702621df,
+    c9c5d698f, 65aa225e7.
+  - Done: the sample ROM (GM patches) used by the InterWave drivers ("gus
+    rom file", c9c5d698f; the real ROM dump works, see IWSBOS below).
   - Driver/software tests: SETUP.EXE (says the GUS IRQ fails its test),
     PLAY.EXE, Windows 3.1/95 InterWave drivers, SBOS/MEGA-EM on InterWave.
   - IWSBOS 1.43 (C:\GUSPNP\IWSBOS.BAT): works with the real GUS PnP ROM
