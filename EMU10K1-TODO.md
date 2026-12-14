@@ -287,8 +287,17 @@ in `src/hardware/emu10k1.cpp`.
       DOSBox-X. The 1.7 s stall came from TEST using auto-init DMA with single cycle 14h; with
       single cycle DMA it plays normally. Single cycle playback on the card also stutters slightly,
       depending on the DSP block size (less noticeable with an 11 kHz file), which fits a fixed loss
-      per block. Not yet measured on the card: SBSC case A's IRQ interval (44.0 ms if the card drops
-      the same 48 samples).
+      per block.
+    - SBSC on the card (2026-12-14, the Pentium III, plain DOS with EMM386 NOEMS and SBEINIT 4.00):
+      the card cuts the blocks short too, by a constant 1.82 ms (about 40 samples at 22222 Hz,
+      time constant 211) per block, against about 46 samples here. A 44.26 ms (44.23-44.28; 1024
+      samples are 46.08 ms), B 44.36 ms (44.26-44.45), C 44.44 ms, D 65.68 ms (65.65-65.71: steady,
+      the same 1.82 ms short of 67.5 ms), E 46.52 ms. As here every block plays once and in order,
+      one IRQ per block, the DMA count at the block end at each IRQ. Differences: here 6 samples more
+      are cut, B and C have gaps of about 1 ms, and D's IRQ intervals are uneven (10-120 ms) where
+      the card's are steady. (SBSC's first version hung the machine: its writes to the DOSBox-X
+      integration device at 28h/29h hit the master PIC's alias on the real chipset; the markers are
+      now only written with /IG.)
   - **DOOM2 and Hexen at cycles=150000** (2026-12-09, SBEINIT, the guests' reads of 22Eh timed, WAV
     capture from the guest; Hexen needs one key at its demo notice, and Esc during its startup
     screen quits it). The SB IRQ acknowledges average 11.63 ms (DMX's 11.61 ms blocks; 13.45 ms at
@@ -448,9 +457,10 @@ Emulation:
 - The cache: the lead is the CIS last written and stays fixed; the hardware keeps refilling the
   cache (CIS and CCR_READADDRESS change), and the cache data registers (CD0-CDF) are not emulated.
   Without a CCR write the card keeps the previous voice's samples; here nothing is kept.
-- SBECORE's single cycle 14h blocks end about 48 samples early under emulation (SBSC above). The
-  real card stutters the same way by ear, but the size is not measured: run SBSC on the card
-  (case A's IRQ interval, 44.0 ms if it drops the same samples, about 46.1 ms if not).
+- SBECORE's single cycle 14h blocks end about 46 samples early under emulation, about 40 on the
+  card (SBSC above, measured 2026-12-14): the cut is the card's, but 6 samples more here; with
+  N = 1500 (case D) the card's IRQ intervals are steady and here uneven (10-120 ms); cases B and C
+  have 1 ms gaps here only.
 - Render model: the card renders only in the mixer callback (1 ms blocks), so register reads see
   positions up to 1 ms old and loop interrupts come at those callbacks. Running the card up to the
   current time on register access made Hexen's DMX late refills worse and is left out; Hexen at
