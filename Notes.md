@@ -579,3 +579,60 @@ identical to the Pentium III. MMX.EXE output matches the Pentium III line for li
 Left as they are: CPUID leaf 1 EDX lacks VME, DE, PAE, MCE, MTRR, PGE, MCA, PAT (not all
 emulated); FXSAVE FOP/FIP/FDP are 0; core=full has no MMX/SSE at all (stops after the CPUID
 group); CMPPD/CMPSD (SSE2) still #UD for immediates above 7 (untested on SSE2 hardware).
+
+### VME and PVI (committed 746676323)
+
+Test: doslib-ai 386.EXE "VME" group (17534df84), 32 cases, run when CPUID leaf 1 EDX bit 1 is
+set. Each case sets CR4 bits 0/1, enters V86 mode (IRETD) or ring 3 (IRETD) with chosen
+VIF/VIP/IOPL/IF, runs the instruction under test and leaves with HLT (#GP(0)); the #GP frame
+gives EFLAGS and ESP, AX/BX/CX carry values pushed on the V86 stack. TSS0 has a 32-byte
+interrupt redirection bitmap at offset 104 (I/O bitmap moved to 136): every vector set (not
+redirected) except 03h and 47h. Real IVT entries 03h and 47h are pointed at a V86 handler
+during the run and restored afterwards.
+
+Real Pentium III results (all 131 checks pass after fixing two test mistakes):
+- V86, CR4.VME, IOPL 0, IF=0 in all cases:
+  - CLI clears VIF, STI sets VIF, IF stays 0. STI with VIP set: #GP(0) at the STI.
+  - PUSHF pushes FLAGS with IF = VIF and IOPL = 3 (VIF=1, CF, OF -> 3A03h; VIF=0, CF -> 3003h).
+    PUSHFD: #GP(0).
+  - POPF 3601h (IOPL, DF, IF, CF): DF and CF set, VIF=1, IF and IOPL unchanged. POPF with TF=1,
+    or IF=1 while VIP=1: #GP(0) at the POPF with SP not changed (nothing popped). POPF with
+    IF=0 while VIP=1: works, VIF=0. POPFD: #GP(0).
+  - IRET (16-bit) with IF=1: returns, VIF=1, IF=0. IRET with TF=1: #GP(0), SP not changed.
+    IRETD: #GP(0).
+  - INT 47h (redirection bit clear): runs the V86 handler from the IVT at linear 0; pushes IP,
+    CS and FLAGS with IF = VIF and IOPL 3 (3203h for VIF=1, CF); afterwards VIF=0, TF=0,
+    IF unchanged. Same with IOPL 3: pushes the real FLAGS (3003h), clears IF and TF, VIF
+    unchanged.
+  - INT 46h (bit set), IOPL 0: #GP(0). INT 42h (bit set), IOPL 3: through the IDT (DPL 3 gate).
+  - INT3 (CC) with its redirection bit clear: not redirected, goes through the IDT (DPL 0 gate:
+    #GP(1Ah)).
+  - IOPL 3: CLI clears IF and leaves VIF alone.
+  - CR4.VME clear, IOPL 0: CLI #GP(0) as before.
+- Ring 3, CR4.PVI, IOPL 0: CLI clears VIF, STI sets VIF, STI with VIP: #GP(0). PUSHFD pushes
+  the real EFLAGS (VIF visible in bit 19, IF 0). POPFD with IF=1 changes neither IF nor VIF.
+  CLI with PVI clear, or with only CR4.VME set: #GP(0).
+- VIF and VIP both set on entry (IRETD from ring 0): #GP(0) before the first instruction, in V86
+  with CR4.VME at IOPL 0 and at IOPL 3, and at ring 3 with CR4.PVI. Not with CR4.VME clear.
+- IRETD from ring 0 to V86 or ring 3 loads VIF and VIP from the popped EFLAGS.
+
+Also found: the Pentium III raises #GP(0) for a dword at FFFFFFFEh in a 4GB (limit FFFFFFFFh)
+data segment, B=0 or B=1, and from 16-bit code with 67h, like the Pentium MMX. 386.EXE had
+expected the 386 behaviour (wrap, no fault) for everything but family 5.
+
+DOSBox-X before: no VME/PVI at all (CPUID bit 1 clear, CR4 bits 0/1 stored but ignored, no
+VIF/VIP in EFLAGS), and the 4GB wrap fault only on pentium/pentium_mmx.
+
+Changes (cpu.cpp): CPU_HasVME (enable vme setting, pentium and later, not "mixed"),
+CPU_VME_Active / CPU_PVI_Active from CR4; CPU_CLI/STI/PUSHF/POPF and CPU_IRET's V86 path
+handle VIF as above; CPU_Interrupt reads the redirection bitmap (ofs = TSS[66h], byte ofs-32+n/8,
+#GP(0) for a 286 TSS or past the TSS limit) and builds the real-mode style frame; IRETD to V86,
+32-bit IRET at CPL 0 (same and outer level) and 386 task switches load VIF/VIP;
+CPU_CheckVirtualIntPending raises #GP(0) after IRET when VIF and VIP are both set while in use
+(not after task switches). CPUID leaf 1 sets bit 1 on pentium and later. New [cpu] setting
+"enable vme" (default true); dosbox.reference*.conf need regenerating. include/cpu.h:
+CPU_SegLimitWrapFaults covers pentium through pentium_iii (pentium_pro and pentium_ii assumed
+from the Pentium III). All cores share these functions; 386.EXE passes all groups on normal,
+dynamic_x86, dynamic and prefetch (pentium_iii), pentium, pentium_ii; 386 and 486 skip the
+group. Not checked: AC in the redirected INT frame, VME with paging, INT n with the bitmap
+beyond the TSS limit, and the VIF+VIP check at task switches.
