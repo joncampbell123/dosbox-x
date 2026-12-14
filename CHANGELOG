@@ -1,4 +1,11 @@
 Next version:
+  - [AI] CPU: the prefetch core (cputype=286_prefetch, 386_prefetch,
+    486old_prefetch, 486_prefetch) checks segment limits like the normal
+    core: ModR/M memory operands and PUSH/POP raise #GP(0) or #SS(0) past
+    the segment limit, with the type checks (writes to read-only or code
+    segments). Code fetches into the prefetch queue are not checked as
+    operands. Real mode offsets above FFFFh and V86 word accesses at FFFFh
+    now fault there too.
   - [AI] CPU: instructions interrupted by a guest page fault on their
     memory write restart from their original state. Full core: restores
     the pending lazy flags together with EFLAGS (ADC/SBB to memory used
