@@ -188,10 +188,8 @@ in `src/hardware/emu10k1.cpp`.
     the emulation's.
   - Not tested yet: DOS games, and the DOS boxes of Windows (the VxD's capture: Windows only set
     INTE bits 31-30 so far).
-  - Register reads see the voice positions as of the last mixer callback (up to 1 ms old); the
-    card's loop interrupts come at those callbacks too. Running the card to the current
-    emulated time on every register access was tried and changed nothing for the DOS driver;
-    left out.
+  - The card is brought up to the current emulated time on every register access, and loop
+    interrupts come at their exact sample (since 2026-12-14, see the render model below).
   - DOSBox-X has one io_snoop_handler: with the AudioPCI's legacy capture also on, the card
     that set it last has it (a log message says so).
   - **The sample cache.** CCCA is the cache fetch address; playback trails it by the samples in the
@@ -298,6 +296,16 @@ in `src/hardware/emu10k1.cpp`.
       the card's are steady. (SBSC's first version hung the machine: its writes to the DOSBox-X
       integration device at 28h/29h hit the master PIC's alias on the real chipset; the markers are
       now only written with /IG.)
+    - Fixed (2026-12-14): the stream is voice 63, not the FM ring as assumed above. SBECORE moves
+      its loop window (PSST/DSL) to each block and sets stop on loop end, and voice 63's loop
+      interrupt drives the SB IRQ. The extra cut, B/C's gaps and D's spread came from the 1 ms render
+      blocks (writes acting from the block start, loop interrupts at the next callback) and from a
+      bug in SBSC: its IRQ handler read the BIOS tick count without allowing for a PIT wrap with
+      IRQ 0 still pending, so some timestamps were one tick (54.9 ms) early (D's 10.8 and 120.6 ms
+      are 65.7 -/+ 54.9; the "max 4294956xxx" values in A and C are the same). With SBSC fixed and
+      exact timing, at 400000 cycles: A 44.34 ms (44.33-44.38), B 44.45 ms (44.31-44.61), C 44.55 ms,
+      D 65.77 ms (65.75-65.80), E 46.58 ms; about 1-2 samples less cut than the card. On the card
+      SBSC's D results were steady anyway.
   - **DOOM2 and Hexen at cycles=150000** (2026-12-09, SBEINIT, the guests' reads of 22Eh timed, WAV
     capture from the guest; Hexen needs one key at its demo notice, and Esc during its startup
     screen quits it). The SB IRQ acknowledges average 11.63 ms (DMX's 11.61 ms blocks; 13.45 ms at
@@ -315,7 +323,7 @@ in `src/hardware/emu10k1.cpp`.
     loop, 97 s: 150000 cycles 3 jumps; with the card brought up to the current time on every port
     access (mixer FillUp) 12 and 16; 400000 cycles 0 (FillUp: 2). Rendering only from the mixer
     callback (1 ms blocks; guest writes act from the block's start) gives DMX slack it lacks with
-    exact timing, so the render model stays. On a real machine SBECORE's handler is much shorter:
+    exact timing, so the render model stayed then (exact since 2026-12-14 for SBSC). On a real machine SBECORE's handler is much shorter:
     this is emulated CPU speed. DOS games under SBECORE want more than 150000 cycles.
 
 - **Measured on an SB Live! (SLPROBE 3, 2026-12-09, a CT4620-class card, revision 08h, subsystem
@@ -446,8 +454,8 @@ in `src/hardware/emu10k1.cpp`.
   - Under the emulation SLPROBE 6 now gives the card's results for the tank (but the external short
     delays), the attack curves (within 1 LSB), VTFT for each ENVVOL count, the rates, the release
     levels, the LFO tests (within 0.02) and the capture interrupts; the modulation envelope's pitch
-    is within about 0.5 cents (the card's exp is approximate). Register reads lead by up to 1 ms
-    (the 1 ms render blocks).
+    is within about 0.5 cents (the card's exp is approximate). Register reads led by up to 1 ms
+    then (the 1 ms render blocks; exact since 2026-12-14).
 
 ## Open issues
 
@@ -457,14 +465,13 @@ Emulation:
 - The cache: the lead is the CIS last written and stays fixed; the hardware keeps refilling the
   cache (CIS and CCR_READADDRESS change), and the cache data registers (CD0-CDF) are not emulated.
   Without a CCR write the card keeps the previous voice's samples; here nothing is kept.
-- SBECORE's single cycle 14h blocks end about 46 samples early under emulation, about 40 on the
-  card (SBSC above, measured 2026-12-14): the cut is the card's, but 6 samples more here; with
-  N = 1500 (case D) the card's IRQ intervals are steady and here uneven (10-120 ms); cases B and C
-  have 1 ms gaps here only.
-- Render model: the card renders only in the mixer callback (1 ms blocks), so register reads see
-  positions up to 1 ms old and loop interrupts come at those callbacks. Running the card up to the
-  current time on register access made Hexen's DMX late refills worse and is left out; Hexen at
-  cycles=150000 still has a few waveform jumps (late refills in the guest, none at 400000).
+- Render model (exact timing since 2026-12-14, commit 26da61232): the card renders in the mixer
+  callback and up to the current time before each register access, and a voice with its loop
+  interrupt enabled gets a PIC event at the sample its fetch address passes the loop end (the
+  pitch at scheduling time; the event looks again if it fired early). This matches SBSC on the
+  card, but the 2026-12-09 Hexen test found more waveform jumps with it at cycles=150000 (12-16
+  against 3; 400000: 2 against 0). Not rerun with this version; DOS games under SBECORE want about
+  400000 cycles.
 - FX8010: the LIMIT/TSTNEG/LIMIT1 cases (X 111h, Y 5) without normalized on the card; the noise
   generator's sequence (an LCG here, bits 9-0 clear as on the card); ALIGN on the external tank
   (not measured) and its short delay write latency.
