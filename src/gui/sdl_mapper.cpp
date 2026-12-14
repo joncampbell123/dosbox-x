@@ -21,6 +21,9 @@
 #include <list>
 #include <chrono>
 #include <thread>
+#include <atomic>
+#include <mutex>
+#include <condition_variable>
 #include <string.h>
 #include <ctype.h>
 #include <stdarg.h>
@@ -768,11 +771,21 @@ class Typer {
 			if (m_instance.joinable())
 				m_instance.join();
 		}
+		/* also called by MAPPER_Shutdown before it deletes the events the thread presses */
 		void Stop() {
-			m_stop_requested = true;
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				m_stop_requested = true;
+			}
+			m_wake.notify_all();
 			Wait();
 		}
 	private:
+		/* sleep that Stop() interrupts; false if a stop was requested */
+		bool Pause(const uint32_t ms) {
+			std::unique_lock<std::mutex> lock(m_mutex);
+			return !m_wake.wait_for(lock, std::chrono::milliseconds(ms), [this] { return m_stop_requested.load(); });
+		}
 		CEvent *GetLShiftEvent()
 		{
 			static CEvent *lshift_event = nullptr;
@@ -789,7 +802,8 @@ class Typer {
 			// quit before our initial wait time
 			if (m_stop_requested || (m_choice && !dotype))
 				return;
-			std::this_thread::sleep_for(std::chrono::milliseconds(m_wait_ms));
+			if (!Pause(m_wait_ms))
+				return;
 			for (const auto &button : m_sequence) {
 				bool found = false;
 				// comma adds an extra pause, similar to the pause used in a phone number
@@ -798,9 +812,8 @@ class Typer {
 				if (button == ",") {
 					found = true;
 					 // quit before the pause
-					if (m_stop_requested)
+					if (!Pause(m_pace_ms))
 						return;
-					std::this_thread::sleep_for(std::chrono::milliseconds(m_pace_ms));
 				// Otherwise trigger the matching button if we have one
 				} else {
 					const auto is_cap = button.length() == 1 && isupper(button[0]);
@@ -812,9 +825,13 @@ class Typer {
 							found = true;
 							if (maybe_lshift) maybe_lshift->Active(true);
 							event->Active(true);
-							std::this_thread::sleep_for(std::chrono::milliseconds(50));
+							/* the key is released even when stopping: Stop() waits for
+							 * this thread, so the events still exist here */
+							const bool go_on = Pause(50);
 							event->Active(false);
 							if (maybe_lshift) maybe_lshift->Active(false);
+							if (!go_on)
+								return;
 							break;
 						}
 					}
@@ -830,7 +847,8 @@ class Typer {
 				}
 				if (m_stop_requested || (m_choice && !dotype)) // quit before the pacing delay
 					return;
-				std::this_thread::sleep_for(std::chrono::milliseconds(m_pace_ms));
+				if (!Pause(m_pace_ms))
+					return;
 			}
 		}
 		std::thread              m_instance;
@@ -839,7 +857,9 @@ class Typer {
 		uint32_t                 m_wait_ms = 0;
 		uint32_t                 m_pace_ms = 0;
 		bool                     m_choice = false;
-		bool                     m_stop_requested = false;
+		std::atomic<bool>        m_stop_requested{false};
+		std::mutex               m_mutex;
+		std::condition_variable  m_wake;
 };
 #endif
 
@@ -6006,6 +6026,10 @@ void MAPPER_StartUp() {
 }
 
 void MAPPER_Shutdown() {
+#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
+    /* the AUTOTYPE thread presses and releases these events: stop it before they are deleted */
+    mapper.typist.Stop();
+#endif
     for (size_t i=0;i < events.size();i++) {
         if (events[i] != NULL) {
             delete events[i];

@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Mapper: AUTOTYPE no longer crashes DOSBox-X when it exits while a
+    sequence is still being typed. The typing thread is stopped before the
+    mapper frees its key events, and its waits (-w, -p) end at once on
+    exit instead of delaying it by up to 30 seconds.
   - [AI] CPU: with paging enabled, the prefetch core no longer reads ahead
     into the next 4KB page to fill its queue, only when it executes code
     there, so a prefetch cannot raise a guest page fault. Windows 3.1 in
