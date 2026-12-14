@@ -127,7 +127,8 @@ static inline bool CPU_PVI_Active(void) {
 }
 
 /* VIF and VIP both set while VIF is in use (V86 with CR4.VME at any IOPL, ring 3 with CR4.PVI) raises
- * #GP(0) before the next instruction. The Pentium III does this after an IRET that loads both. */
+ * #GP(0) before the next instruction. The Pentium III does this after an IRET or a task switch (JMP,
+ * CALL, IRET with NT) that loads both. */
 static void CPU_CheckVirtualIntPending(void) {
 	if ((reg_flags & (FLAG_VIF|FLAG_VIP)) != (FLAG_VIF|FLAG_VIP) || !cpu.pmode) return;
 	if ((reg_flags & FLAG_VM) ? CPU_VME_Active() : (cpu.cpl == 3 && CPU_PVI_Active()))
@@ -1635,22 +1636,47 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 					CPU_Exception(EXCEPTION_GP,0);
 					return;
 				}
-				const Bitu ofs = mem_readw(cpu_tss.base+0x66);
-				const Bitu bo = ofs + (num >> 3u);
-				if (bo < 32u || (bo - 32u) > cpu_tss.limit) {
-					CPU_Exception(EXCEPTION_GP,0);
-					return;
+				/* the TSS and the vector table at linear 0 are read as supervisor accesses (a real
+				 * Pentium III: no #PF for a supervisor-only page 0, error code 0 if not present) */
+				bool redirect = false;
+				uint16_t n_ip = 0,n_cs = 0;
+				cpu.mpl=0;
+				try {
+					const Bitu ofs = mem_readw(cpu_tss.base+0x66);
+					const Bitu bo = ofs + (num >> 3u);
+					if (bo < 32u || (bo - 32u) > cpu_tss.limit) {
+						cpu.mpl=3;
+						CPU_Exception(EXCEPTION_GP,0);
+						return;
+					}
+					if (!(mem_readb(cpu_tss.base + bo - 32u) & (1u << (num & 7u)))) {
+						n_ip = mem_readw((PhysPt)(num << 2u));
+						n_cs = mem_readw((PhysPt)((num << 2u) + 2u));
+						redirect = true;
+					}
 				}
-				if (!(mem_readb(cpu_tss.base + bo - 32u) & (1u << (num & 7u)))) {
+				catch (...) {
+					cpu.mpl=3;
+					throw;
+				}
+				cpu.mpl=3;
+				if (redirect) {
 					const bool iopl3 = (reg_flags & FLAG_IOPL) == FLAG_IOPL;
+					const uint32_t old_esp = reg_esp;
 					uint16_t fl = (uint16_t)reg_flags;
 					if (!iopl3) fl = (uint16_t)((fl & ~FLAG_IF) | FLAG_IOPL | ((reg_flags & FLAG_VIF) ? FLAG_IF : 0u));
-					CPU_Push16(fl);
-					CPU_Push16(SegValue(cs));
-					CPU_Push16((uint16_t)oldeip);
+					try {
+						CPU_Push16(fl);
+						CPU_Push16(SegValue(cs));
+						CPU_Push16((uint16_t)oldeip);
+					}
+					catch (...) {
+						reg_esp = old_esp;
+						throw;
+					}
 					reg_flags &= ~(FLAG_TF | (iopl3 ? FLAG_IF : FLAG_VIF));
-					reg_eip=mem_readw((PhysPt)(num << 2u));
-					SegSet16(cs,mem_readw((PhysPt)((num << 2u) + 2u)));
+					reg_eip=n_ip;
+					SegSet16(cs,n_cs);
 					CPU_SetSegV86Hidden(cs);
 					cpu.code.big=false;
 					return;
@@ -1851,6 +1877,7 @@ do_interrupt:
 				if (cpu_tss.is386) CPU_Push32((uint32_t)cpu.exception.error);
 				else CPU_Push16((uint16_t)cpu.exception.error);
 			}
+			CPU_CheckVirtualIntPending();
 			return;
 		default:
 			E_Exit("Illegal descriptor type %X for int %X",(int)gate.Type(),(int)num);
@@ -1975,6 +2002,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 			}
 			Bitu back_link=cpu_tss.Get_back();
 			CPU_SwitchTask(back_link,TSwitch_IRET,oldeip);
+			CPU_CheckVirtualIntPending();
 			return;
 		}
 		uint32_t n_cs_sel,n_eip,n_flags,tempesp;
@@ -2246,6 +2274,7 @@ CODE_jmp:
 				EXCEPTION_GP,selector & 0xfffc)
 			LOG(LOG_CPU,LOG_NORMAL)("JMP:TSS to %X",selector);
 			CPU_SwitchTask(selector,TSwitch_JMP,oldeip);
+			CPU_CheckVirtualIntPending();
 			break;
 		case DESC_386_CALL_GATE: /* CAUTION: Copy-pasta from CPU_CALL() with stack switching removed */
 		case DESC_286_CALL_GATE:
@@ -2290,6 +2319,7 @@ CODE_jmp:
 						EXCEPTION_GP,n_cs_sel & 0xfffc)
 					LOG(LOG_CPU,LOG_NORMAL)("JMP:TSS to %X",n_cs_sel);
 					CPU_SwitchTask(n_cs_sel,TSwitch_JMP,oldeip);
+					CPU_CheckVirtualIntPending();
 					break;
 				case DESC_CODE_N_NC_A:case DESC_CODE_N_NC_NA:
 				case DESC_CODE_R_NC_A:case DESC_CODE_R_NC_NA:
@@ -2457,6 +2487,7 @@ call_code:
 						EXCEPTION_GP,n_cs_sel & 0xfffc)
 					LOG(LOG_CPU,LOG_NORMAL)("CALL:TSS to %X",n_cs_sel);
 					CPU_SwitchTask(n_cs_sel,TSwitch_CALL_INT,oldeip);
+					CPU_CheckVirtualIntPending();
 					break;
 				case DESC_CODE_N_NC_A:case DESC_CODE_N_NC_NA:
 				case DESC_CODE_R_NC_A:case DESC_CODE_R_NC_NA:
@@ -2642,6 +2673,7 @@ call_code:
 
 			LOG(LOG_CPU,LOG_NORMAL)("CALL:TSS to %X",selector);
 			CPU_SwitchTask(selector,TSwitch_CALL_INT,oldeip);
+			CPU_CheckVirtualIntPending();
 			break;
 		case DESC_DATA_EU_RW_NA:	// vbdos
 		case DESC_INVALID:			// used by some installers

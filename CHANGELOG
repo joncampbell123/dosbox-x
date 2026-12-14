@@ -1,4 +1,12 @@
 Next version:
+  - [AI] CPU: VME fixes from more tests on a real Pentium III: a task switch
+    (JMP, CALL, IRET with NT, interrupt task gate) into a V86 task with
+    CR4.VME or a ring 3 task with CR4.PVI and both VIF and VIP set raises
+    #GP(0) before the task's first instruction, as after IRET. A redirected
+    INT n reads the redirection bitmap and the V86 vector table as
+    supervisor accesses (with paging, no #PF for a supervisor-only page 0;
+    #PF error code 0 if not present), and SP is left unchanged if the
+    pushes fault.
   - [AI] CPU: VME and PVI (Virtual-8086 Mode Extensions) on cputype=pentium
     and later, checked against a real Pentium III with a new doslib 386.EXE
     test group. With CR4.VME, V86 code at IOPL<3 gets a virtual interrupt
