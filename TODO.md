@@ -43,11 +43,6 @@ design, to stay fast.
   (DOSBox-X returns 0).
 - cputype=286, 286.EXE: "Seg wrap: movsw from [FFFF]" reads the second byte
   from offset 10000h instead of wrapping to offset 0000h.
-- Add VME emulation (Virtual-8086 Mode Extensions, Pentium and later): CR4.VME
-  (virtual interrupt flag VIF/VIP in EFLAGS for CLI/STI/PUSHF/POPF/IRET in V86
-  mode, INT n redirection through the TSS interrupt redirection bitmap) and
-  CR4.PVI (VIF in protected mode at CPL 3), then set CPUID leaf 1 EDX bit 1.
-  A real Pentium III reports it (EDX=0387F9FF); DOSBox-X pentium_iii does not.
 
 ## Full core (core=full)
 
