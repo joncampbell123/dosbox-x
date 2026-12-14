@@ -1,4 +1,8 @@
 Next version:
+  - [AI] CPU: with paging enabled, the prefetch core no longer reads ahead
+    into the next 4KB page to fill its queue, only when it executes code
+    there, so a prefetch cannot raise a guest page fault. Windows 3.1 in
+    enhanced mode now starts with cputype=486_prefetch (32-byte queue).
   - [AI] CPU: single-stepping (trap flag) with cputype=286_prefetch no
     longer switches to the 386 prefetch core.
   - [AI] CPU: the prefetch core (cputype=286_prefetch, 386_prefetch,

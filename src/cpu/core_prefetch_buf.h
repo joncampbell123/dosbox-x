@@ -48,6 +48,16 @@ static inline void prefetch_refill(const Bitu stop) {
     while (pq_fill < stop) prefetch_filldword();
 }
 
+/* The queue reads ahead of the instruction being executed. A real CPU does not raise a
+ * page fault for a prefetch, only when it executes the bytes, so with paging enabled
+ * filling ahead stops at the end of the current 4KB page: reading into the next page
+ * could raise a guest page fault for code that is never executed (Windows 3.1 enhanced
+ * mode with the 32-byte queue of cputype=486_prefetch did not start). Bytes that the
+ * current fetch needs may still cross into the next page. */
+static inline bool prefetch_can_fill_ahead(void) {
+    return !paging.enabled || ((pq_fill ^ core.cseip) & ~((Bitu)0xFFFu)) == 0;
+}
+
 static inline void prefetch_lazyflush(const Bitu w) {
     /* assume: prefetch buffer hit.
      * assume: w >= pq_start + sizeof(T) and w + sizeof(T) <= pq_fill
@@ -59,7 +69,8 @@ static inline void prefetch_lazyflush(const Bitu w) {
         memmove(prefetch_buffer,prefetch_buffer+prefetch_unit,pq_limit-prefetch_unit);
         pq_start += prefetch_unit;
 
-        prefetch_filldword();
+        if (prefetch_can_fill_ahead())
+            prefetch_filldword();
     }
 
 #ifdef PREFETCH_DEBUG
@@ -76,11 +87,11 @@ template <class T> static inline T Fetch(void) {
     if (prefetch_hit<T>(core.cseip)) {
         /* as long as prefetch hits are occurring, keep loading more! */
         prefetch_lazyflush(core.cseip+sizeof(T));
-        if ((pq_fill - pq_start) < pq_limit)
+        if ((pq_fill - pq_start) < pq_limit && prefetch_can_fill_ahead())
             prefetch_filldword();
 
         if (sizeof(T) >= prefetch_unit) {
-            if ((pq_fill - pq_start) < pq_limit)
+            if ((pq_fill - pq_start) < pq_limit && prefetch_can_fill_ahead())
                 prefetch_filldword();
         }
 
@@ -91,7 +102,9 @@ template <class T> static inline T Fetch(void) {
     }
     else {
         prefetch_init(core.cseip & (~(prefetch_unit-1ul))); /* fill prefetch starting on DWORD boundary */
-        prefetch_refill(pq_start + pq_reload); /* perhaps in the time it takes for a prefetch miss the 80486 can load two DWORDs */
+        prefetch_refill(core.cseip + sizeof(T)); /* what this fetch needs */
+        /* perhaps in the time it takes for a prefetch miss the 80486 can load two DWORDs */
+        while (pq_fill < (pq_start + pq_reload) && prefetch_can_fill_ahead()) prefetch_filldword();
         temp = prefetch_read<T>(core.cseip);
 #ifdef PREFETCH_DEBUG
         pq_miss++;
@@ -119,11 +132,11 @@ template <class T> static inline T FetchPeek(void) {
     if (prefetch_hit<T>(core.cseip)) {
         /* as long as prefetch hits are occurring, keep loading more! */
         prefetch_lazyflush(core.cseip+sizeof(T));
-        if ((pq_fill - pq_start) < pq_limit)
+        if ((pq_fill - pq_start) < pq_limit && prefetch_can_fill_ahead())
             prefetch_filldword();
 
         if (sizeof(T) >= prefetch_unit) {
-            if ((pq_fill - pq_start) < pq_limit)
+            if ((pq_fill - pq_start) < pq_limit && prefetch_can_fill_ahead())
                 prefetch_filldword();
         }
 
@@ -134,7 +147,9 @@ template <class T> static inline T FetchPeek(void) {
     }
     else {
         prefetch_init(core.cseip & (~(prefetch_unit-1ul))); /* fill prefetch starting on DWORD boundary */
-        prefetch_refill(pq_start + pq_reload); /* perhaps in the time it takes for a prefetch miss the 80486 can load two DWORDs */
+        prefetch_refill(core.cseip + sizeof(T)); /* what this fetch needs */
+        /* perhaps in the time it takes for a prefetch miss the 80486 can load two DWORDs */
+        while (pq_fill < (pq_start + pq_reload) && prefetch_can_fill_ahead()) prefetch_filldword();
         temp = prefetch_read<T>(core.cseip);
 #ifdef PREFETCH_DEBUG
         pq_miss++;
