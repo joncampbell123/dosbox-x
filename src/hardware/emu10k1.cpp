@@ -292,6 +292,8 @@ public:
 	uint32_t wall_clock(void) const;
 	void update_irq(void);
 	void update_timer(void);
+	void loop_schedule(void);
+	void sync(void) { if (chan != NULL) chan->FillUp(); }
 	void timer_tick(void);
 
 	void ac97_reset(void);
@@ -323,14 +325,27 @@ public:
 static EMU10K1 *emu10k1 = NULL;
 static void EMU10K1_Snoop(Bitu port,Bitu iolen,bool write);
 
+/* the card runs up to the current emulated time before each access, as the real card runs on its own:
+ * register reads see the current positions and writes act from the sample they are made at */
 static Bitu EMU10K1_Read(Bitu port,Bitu iolen) {
 	if (emu10k1 == NULL) return ~0ul;
+	emu10k1->sync();
 	return emu10k1->read((unsigned int)(port - emu10k1->base),(unsigned int)iolen);
 }
 
 static void EMU10K1_Write(Bitu port,Bitu val,Bitu iolen) {
 	if (emu10k1 == NULL) return;
+	emu10k1->sync();
 	emu10k1->write((unsigned int)(port - emu10k1->base),(unsigned int)iolen,(uint32_t)val);
+	emu10k1->loop_schedule();
+}
+
+/* at the sample a loop interrupt comes due (loop_schedule): run the card up to it */
+static void EMU10K1_LoopEvent(Bitu val) {
+	(void)val;
+	if (emu10k1 == NULL) return;
+	emu10k1->sync();
+	emu10k1->loop_schedule();
 }
 
 static void EMU10K1_Callback(Bitu len) {
@@ -355,6 +370,7 @@ EMU10K1::EMU10K1(uint16_t iobase,unsigned int irq_) : base(iobase), irq(irq_) {
 EMU10K1::~EMU10K1() {
 	if (io_snoop_handler == EMU10K1_Snoop) io_snoop_handler = NULL;
 	PIC_RemoveEvents(EMU10K1_TimerEvent);
+	PIC_RemoveEvents(EMU10K1_LoopEvent);
 	if (irq_raised) PIC_DeActivateIRQ(irq);
 	rh.Uninstall();
 	wh.Uninstall();
@@ -457,6 +473,30 @@ void EMU10K1::legacy_update(void) {
 	else if (io_snoop_handler == EMU10K1_Snoop) {
 		io_snoop_handler = NULL;
 	}
+}
+
+/* the next loop interrupt: the card is rendered in the mixer's blocks (1 ms) and up to the current
+ * time on each access; a voice with its loop interrupt enabled gets an event at the sample its fetch
+ * address passes the loop end (at its current pitch; the event looks again if the pitch moved), so
+ * the interrupt comes at that sample as on the card, not at the end of the block */
+void EMU10K1::loop_schedule(void) {
+	PIC_RemoveEvents(EMU10K1_LoopEvent);
+	double best = -1.0;
+	for (unsigned int v=0;v < 64;v++) {
+		const uint32_t en = glob[((v >= 32u) ? REG_CLIEH : REG_CLIEL) - 0x40];
+		if (!(en & (1u << (v & 31u)))) continue;
+		const uint32_t *r = chreg[v];
+		if (r[VR_CPF] & CPF_STOP) continue;
+		const uint32_t pitch = r[VR_CPF] >> 16u, target = r[VR_PTRX] >> 16u;
+		const uint32_t p = std::max(pitch,target);	/* slewing up: the target is near; down: early is safe */
+		if (p == 0) continue;
+		const uint32_t ca = r[VR_CCCA] & 0xFFFFFFu, le = r[VR_DSL] & 0xFFFFFFu;
+		if (ca >= le) continue;
+		const double n = ((double)(le - ca) * 16384.0 - (double)(r[VR_CPF] & CPF_FRAC)) / (double)p;
+		if (best < 0.0 || n < best) best = n;
+	}
+	if (best < 0.0) return;
+	PIC_AddEvent(EMU10K1_LoopEvent,(pic_tickindex_t)((std::max(best,1.0) + 0.5) / 48.0));
 }
 
 void EMU10K1::timer_tick(void) {
@@ -1095,6 +1135,7 @@ void EMU10K1::render(Bitu len) {
 		out[i*2u+1u] = (int16_t)r;
 	}
 	chan->AddSamples_s16(len,out);
+	loop_schedule();
 }
 
 /* the voices (sample playback channels), simplified: each sample period a voice whose current pitch or
@@ -1782,6 +1823,7 @@ void EMU10K1_RestoreEvents(void) {
 	PIC_RemoveEvents(EMU10K1_TimerEvent);
 	emu10k1->timer_running = false;
 	emu10k1->update_timer();
+	emu10k1->loop_schedule();
 }
 
 static void EMU10K1_Snoop(Bitu port,Bitu iolen,bool write) {

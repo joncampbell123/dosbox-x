@@ -1,4 +1,12 @@
 Next version:
+  - [AI] SB Live! (EMU10K1): exact timing. The card is brought up to the
+    current emulated time before each register access, and a voice with
+    its loop interrupt enabled raises it at the sample its fetch address
+    passes the loop end instead of at the next 1 ms mixer block. Creative
+    SBEINIT/SBECORE single cycle 8 bit DMA blocks now end within about 2
+    samples of a real card (SBSC: 44.34 ms for 1024 samples at 22222 Hz,
+    card 44.26 ms) without the 1 ms jitter. DOS games under SBECORE may
+    need more cycles (about 400000) than before.
   - [AI] SB Live! (EMU10K1): changes from more measurements on a real card
     (SLPROBE /TANK /NOISE /ENV /ENV2 /CAP). Tank memory: 16 bit float
     samples (sign, 3 bit exponent, 12 bit mantissa) in internal and
