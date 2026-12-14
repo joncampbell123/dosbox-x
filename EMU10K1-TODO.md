@@ -69,7 +69,8 @@ in `src/hardware/emu10k1.cpp`.
     FFFFF000h mask on external tank data shows). Creative's microcode keeps its volumes in
     tank data registers that are not used for tank memory, so this matters for the level.
   - Tank memory: internal 8K samples (size assumed) kept uncompressed, external at TCB/TCBS
-    in guest memory as 16 bit samples. ALIGN and CLEAR not emulated.
+    in guest memory as 16 bit samples. ALIGN and CLEAR not emulated. (Replaced after SLPROBE 6:
+    16 bit floats, ALIGN and CLEAR, see below.)
   - Checked: with Creative's microcode the front output is the FX bus 0/1 input inverted,
     delayed 3 samples, times 1.6 at the driver's default wave volume (TD1C = 65ABFh), plus a
     faint default reverb (residual about -26 dB). Whether real cards have the same gain is not
@@ -99,10 +100,12 @@ in `src/hardware/emu10k1.cpp`.
     (ATKHLDV bits 14-8), decay to the sustain level (DCYSUSV bits 14-8, 0.75 dB steps) and
     release (writing DCYSUSV with bit 15), 96 dB per decay time. Writing DCYSUSV with bit 7 set and
     bit 15 clear after it was off or released starts a note. Times: the EMU8000 tables of the
-    Linux emux driver, scaled by 44100/48000.
+    Linux emux driver, scaled by 44100/48000. (Replaced after SLPROBE 6 by the card's counting
+    engine, see below.)
   - Modulation envelope (ENVVAL/ATKHLDM/DCYSUSM), 0-1, to pitch (PEFE bits 15-8, 32 IP units per
     step) and filter cutoff (PEFE bits 7-0, 56.25 cents per step).
-  - LFO 1 (TREMFRQ: tremolo 12 dB at the extremes, rate 0.039 Hz steps; FMMOD: vibrato, filter)
+  - LFO 1 (TREMFRQ: tremolo 12 dB at the extremes, rate 0.039 Hz steps, 0.0457 Hz
+    after SLPROBE 6; FMMOD: vibrato, filter)
     and LFO 2 (FM2FRQ2: vibrato, rate), triangles, delays LFOVAL1/2.
   - Pitch from IP (exponential). Creative's driver writes PTRX as Linux's IP_TO_CP(IP), which is
     piecewise linear and up to a semitone off, so the hardware must use IP.
@@ -376,6 +379,67 @@ in `src/hardware/emu10k1.cpp`.
   - HLIEL does not keep a bit written: the half loop registers (66h-69h) read 0 and there is no half
     loop interrupt.
 
+- **SLPROBE 6 (2026-12-14, same card, three runs: 6, 6b, 6c; switches /TANK /NOISE /ENV /ENV2 /CAP).**
+  The tank engine was read through the DSP (it copies the data registers to GPRs each sample;
+  reading them from the host while the DSP is single-stepped gives garbage, the tank keeps running).
+  What changed in the emulation:
+  - Tank memory, internal: 8192 samples (a reader at 1FFFh gets the lap before). Register 0 works one
+    sample behind the others: readers of a writer in register 0 get the sample written N + 1 samples
+    before, readers of a writer in register 08h get N. ALIGN swaps the two timings (an ALIGN reader of
+    a register 0 writer gets N; an ALIGN writer in register 0 gives plain readers N). Reads come before
+    writes (a reader at the address being written gets the old sample). READ+CLEAR reads 0 and leaves
+    the memory; WRITE+CLEAR writes 0; CLEAR or ALIGN without READ/WRITE does nothing to the memory.
+  - Tank samples, internal and external: 16 bit floats over the 20 bit data. Sign bit 15, exponent
+    bits 14-12, mantissa bits 11-0: exponent 0 holds magnitudes up to FFFh, exponent e
+    (1-7) (1000h | m) << (e - 1); a negative x stores the magnitude of ~x with the mantissa bits
+    inverted (FFFFFh -> 8FFFh, FEDCBh -> 9DCBh, F0000h -> C000h, 87654h -> F1D9h). So 13 significant
+    bits; the dropped low bits of negatives read back set (F0000000h -> F0007FFFh in the DSP view).
+    The external memory words were read from guest memory (EXT9A/B.BIN).
+  - Tank data registers in the DSP view: a negative value reads with bits 11-0 set (C0000000h written,
+    C0000FFFh read); positive values as written.
+  - External tank: delay N with a writer in 80h; size 16 KB << TCBS. Very short delays (1, 16) on the
+    card sometimes read the previous lap (the write going through a cache); not emulated.
+  - Noise (58h/59h): bits 9-0 always clear; each read gives a new value. Not a visible shift register
+    (consistent within windows, not globally); the emulation keeps its LCG, masked.
+  - LIMIT/LIMIT1/TSTNEG flags over 216 vectors: as emulated, but normalized (01h) missing for X 111h,
+    Y 5 with A 4, 6, 7FFFFFFFh (TSTNEG, LIMIT) and A 4 (LIMIT1). Not emulated.
+  - Envelope engine: ENVVOL/ENVVAL count, one step per 32 samples:
+    - delay below 8000h, +1 per tick up to 8000h;
+    - attack 8000h up to C000h, + a for a < 10h, else (16 + (a & 15)) << ((a >> 4) - 1) (all 128
+      values; 7Fh: 7C0h, 9 ticks; attack 0 never ends);
+    - hold from 10000h - (127 - h) * 80h up to FFFFh, +1 per tick ((127 - h) * 128 ticks; 7Fh none);
+    - decay from FFFFh down to the sustain level s << 9, - (d + 1) for d < 10h, else
+      (17 + (d & 15)) << ((d >> 4) - 1) (all 128; 60h: 220h, 70h: 440h, 7Fh: 800h); release the same
+      rate down to 0. A release in the attack turns the count into its level at the next tick
+      (8200h -> 4000h, 8600h -> A000h, 8C00h -> D000h, 9800h -> E800h, A800h -> F400h, B800h -> FC00h),
+      then counts down.
+  - The level L is logarithmic: volume 2^((L - 10000h) / 1000h) (6 dB per 1000h, the sustain steps of
+    200h 0.75 dB as measured before); the modulation envelope is L / 10000h. In the attack the level is
+    10000h + g * 1000h, g piecewise linear in k = (count - 8000h) / 100h through (0, -16), (4, -8),
+    (8, -4), (16, -2), (32, -1), (64, 0): the same for both envelopes, the volume and the release
+    levels (so the "exponential start" of SLPROBE 3/4).
+  - The engine writes VTFT: bits 31-16 the volume target, bits 15-0 the filter target (IFATN cutoff
+    << 8 plus E * PEFE bits 7-0 * 512, 16 bits); and PTRX's pitch, 4000h * 2^(E * PEFE bits 15-8 / 128
+    octaves) at IP E000h. Before the first tick the written VTFT is the target (the bump at the start
+    of the round 1 attack captures).
+  - The current pitch (CPF bits 31-16) moves to PTRX's target by ceil(difference / 64) every sample,
+    also with the envelope engine off (4000h -> 8000h: 4100h, 41FCh, 42F5h, ...). It was set at once.
+  - LFO frequency: 0.042 Hz per unit at 44.1 kHz as on the EMU8000, 0.0457 Hz at 48 kHz (tremolo at
+    40h: 342 ms period; 0.039 gave 400 ms).
+  - Capture: with INTE bits 7-5 on, the ADC/microphone/FX half and full bits come at the half and the
+    end of the buffer at every ADCCR rate (as emulated, mask by INTE). Writing a 0 size (ADCBS etc.)
+    stops the capture and keeps the index (it was reset); a new size starts at 0. The microphone
+    buffer records output 2Ch at 8 kHz, word for word the ADC's left channel at 8 kHz.
+  - ADC decimation filter (an impulse every 97 samples, ADCnn.BIN): symmetric FIR over about +/-32
+    input samples, close to a Kaiser windowed sinc (beta about 3) with the cutoff at 0.47 of the
+    output rate for 16 and 24 kHz (within 1% rms), 0.40 at 8 kHz (6% rms); 48 kHz passes the samples
+    unchanged (gain 0.249 for FFFFh). Not emulated (the 4th order lowpass stays).
+  - Under the emulation SLPROBE 6 now gives the card's results for the tank (but the external short
+    delays), the attack curves (within 1 LSB), VTFT for each ENVVOL count, the rates, the release
+    levels, the LFO tests (within 0.02) and the capture interrupts; the modulation envelope's pitch
+    is within about 0.5 cents (the card's exp is approximate). Register reads lead by up to 1 ms
+    (the 1 ms render blocks).
+
 ## Open issues
 
 Emulation:
@@ -391,10 +455,13 @@ Emulation:
   positions up to 1 ms old and loop interrupts come at those callbacks. Running the card up to the
   current time on register access made Hexen's DMX late refills worse and is left out; Hexen at
   cycles=150000 still has a few waveform jumps (late refills in the guest, none at 400000).
-- FX8010: internal tank size (8K samples assumed) and compression; ALIGN and CLEAR; the one LIMIT
-  case (A 4, X 111h, Y 5) without normalized on the card.
-- Envelope: the attack's exponential start (linear here), the modulation envelope's decay in dB or
-  linear, the noise generator.
+- FX8010: the LIMIT/TSTNEG/LIMIT1 cases (X 111h, Y 5) without normalized on the card; the noise
+  generator's sequence (an LCG here, bits 9-0 clear as on the card); ALIGN on the external tank
+  (not measured) and its short delay write latency.
+- Envelope: the modulation envelope's pitch is about 0.5 cents off the card's (its exponential
+  approximation); the phase bits of the envelope registers (DCYSUS bit 15 read back) not measured.
+- Capture: the ADC's decimation filter (measured, SLPROBE 6, a windowed sinc; a 4th order lowpass
+  here).
 - The output gain: with Creative's microcode the front output is 1.6 times the FX bus at the
   default wave volume; the real card's analog level is not compared.
 - Wavetable: the violin is darker than FluidSynth's (the driver seems to leave out the preset's
@@ -407,7 +474,6 @@ Emulation:
 Not tested:
 - DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's
   legacy capture; Windows only set INTE bits 31-30 so far).
-- Mic and FX capture buffers.
 - SBEINIT's INT 67h AX=DEE1h interface into SBECORE (known from the disassembly only).
 
 Not the emulation's (Creative's SBECORE or the guest, same on the real machine):
