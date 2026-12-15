@@ -144,6 +144,27 @@ static void DIB_ThreadInit(_THIS)
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 }
 
+#if defined(SDL_WIN32_HX_DOS)
+/* Under the HX DOS extender, GetTickCount() sometimes steps back a few
+ * milliseconds while more than one thread runs, and HX's wait functions
+ * then return WAIT_TIMEOUT at once instead of after the timeout. Wait in
+ * short steps and count only the time that really passed, so that a
+ * device reset happens only when no buffer finished for a second. */
+static DWORD DIB_WaitAudioSem(_THIS, DWORD timeout)
+{
+	DWORD last = GetTickCount(), waited = 0, now, ret;
+
+	for (;;) {
+		ret = WaitForSingleObject(audio_sem, 100);
+		if (ret != WAIT_TIMEOUT) return ret;
+		now = GetTickCount();
+		if ((LONG)(now - last) > 0) waited += now - last; /* ignore steps back */
+		last = now;
+		if (waited >= timeout) return WAIT_TIMEOUT;
+	}
+}
+#endif
+
 void DIB_WaitAudio(_THIS)
 {
     DWORD ret;
@@ -151,6 +172,8 @@ void DIB_WaitAudio(_THIS)
 	/* Wait for an audio chunk to finish */
 #if defined(_WIN32_WCE) && (_WIN32_WCE < 300)
 	ret = WaitForSemaphoreCE(audio_sem, 1000);
+#elif defined(SDL_WIN32_HX_DOS)
+	ret = DIB_WaitAudioSem(this, 1000);
 #else
 	ret = WaitForSingleObject(audio_sem, 1000);
 #endif
