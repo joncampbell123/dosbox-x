@@ -70,10 +70,10 @@ Goal: make the full core compatible enough to run Windows 95.
   on exit. "Couldn't find a button named ..." at the end of a run was the same
   cause (the event list was already empty), not a start-up problem: a sequence
   started with -w 0 types correctly (checked 2026-12-14).
-- The typing thread calls CEvent::Active() from outside the emulation thread,
-  which the mapper functions are not written for (see the comment above class
-  Typer in src/gui/sdl_mapper.cpp, which suggests PIC_AddEvent() instead of a
-  thread). No failure seen from this yet.
+- [x] The typing thread called CEvent::Active() from outside the emulation
+  thread. Done in b212fe49a: AUTOTYPE runs on PIC events, so -w/-p count emulated
+  time. Not yet tested: a save state taken while a sequence is typing, and the
+  HX-DOS/old MinGW builds, which now include AUTOTYPE.
 
 # PIIX3/PIIX4 emulation
 
