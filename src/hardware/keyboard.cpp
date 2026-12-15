@@ -1967,6 +1967,7 @@ static IO_WriteHandleObject WriteHandler_8255prn_PC98[4];
 
 static IO_WriteHandleObject Reset_PC98;
 static IO_ReadHandleObject ResetRead_PC98;
+static IO_WriteHandleObject IDEFFReset_PC98;
 
 extern bool gdc_5mhz_mode;
 extern bool gdc_5mhz_mode_initial;
@@ -2177,16 +2178,31 @@ static void pc98_reset_write(Bitu port,Bitu val,Bitu /*iolen*/) {
  *   bit 2  1 = normal refresh, 0 = fast refresh
  *   bit 1  CPU mode, 1 = V30, 0 = 286/386 (echoes bit 0 last written to F0h)
  *   bit 0  1 = last RAM access was to internal RAM, 0 = expansion slot RAM
- * DOSBox-X has no built-in SCSI disk, so bit 6 is set, and bit 5 follows the emulated IDE disks.
+ * DOSBox-X has no built-in SCSI disk, so bit 6 is set.
+ * Models with two IDE ports (PC-9821Xa10/Xa9/Xa7/Xe10, PC-9801BX4) report one port at a time in
+ * bit 5: writing any value to port F1h resets a flip-flop, then the first read of F0h reports the
+ * primary IDE port and the second read the secondary one. Here every read toggles the flip-flop,
+ * which starts at the primary port after power-on or reset. The ports are the PC-98 IDE banks
+ * (I/O 432h), i.e. the first and second IDE controllers.
  * A V30/8086 class machine has no such port and reads FFh.
  * Konami's Gold Cats (Salamander) runs a stub that reboots (JMP FFFF:0000) if this reads 20h or FFh. */
+static unsigned char pc98_f0_ide_ff = 0; /* 0 = next read reports the primary IDE port, 1 = secondary */
+
 static Bitu pc98_reset_read(Bitu port,Bitu /*iolen*/) {
     (void)port;//UNUSED
     if (CPU_ArchitectureType < CPU_ARCHTYPE_286) return 0xFF;
 
     uint8_t r = 0x40; /* no internal SCSI hard disk */
-    if (!IDE_AnyHardDiskAttached()) r |= 0x20; /* no internal IDE hard disk */
+    if (!IDE_HardDiskAttached(pc98_f0_ide_ff)) r |= 0x20; /* no internal IDE hard disk on this port */
+    pc98_f0_ide_ff ^= 1u;
     return r;
+}
+
+/* Port F1h: IDE port flip-flop reset (undocumented), any value */
+static void pc98_ide_ff_reset_write(Bitu port,Bitu val,Bitu /*iolen*/) {
+    (void)port;//UNUSED
+    (void)val;//UNUSED
+    pc98_f0_ide_ff = 0;
 }
 
 static void pc98_8255_write(Bitu port,Bitu val,Bitu /*iolen*/) {
@@ -2902,6 +2918,8 @@ void KEYBOARD_OnEnterPC98_phase2(Section *sec) {
     Reset_PC98.Install(0xF0,pc98_reset_write,IO_MB);
     ResetRead_PC98.Uninstall();
     ResetRead_PC98.Install(0xF0,pc98_reset_read,IO_MB);
+    IDEFFReset_PC98.Uninstall();
+    IDEFFReset_PC98.Install(0xF1,pc98_ide_ff_reset_write,IO_MB);
 
     if (enable_pc98_bus_mouse) {
         /* Mouse */
@@ -2936,6 +2954,8 @@ void KEYBOARD_OnReset(Section *sec) {
     Section_prop *section=static_cast<Section_prop *>(control->GetSection("keyboard"));
 
     LOG(LOG_MISC,LOG_DEBUG)("Keyboard reinitializing");
+
+    pc98_f0_ide_ff = 0; /* PC-98 port F0h IDE flip-flop: primary port first */
 
     if ((keyb.enable_aux=section->Get_bool("aux")) != false) {
         if (machine == MCH_PCJR) {

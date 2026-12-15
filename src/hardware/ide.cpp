@@ -5717,15 +5717,15 @@ bool IDE_BIOS_DiskAttached(unsigned int disk_index) {
     return IDE_FindBIOSDisk(disk_index) != NULL;
 }
 
-bool IDE_AnyHardDiskAttached(void) {
-    for (unsigned int idx=0;idx < MAX_IDE_CONTROLLERS;idx++) {
-        IDEController *ide = GetIDEController(idx);
-        if (ide == NULL) continue;
+bool IDE_HardDiskAttached(unsigned int index) {
+    if (index >= MAX_IDE_CONTROLLERS) return false;
 
-        for (unsigned int ms=0;ms < 2;ms++) {
-            IDEDevice *dev = ide->device[ms];
-            if (dev != NULL && dev->type == IDE_TYPE_HDD) return true;
-        }
+    IDEController *ide = GetIDEController(index);
+    if (ide == NULL) return false;
+
+    for (unsigned int ms=0;ms < 2;ms++) {
+        IDEDevice *dev = ide->device[ms];
+        if (dev != NULL && dev->type == IDE_TYPE_HDD) return true;
     }
 
     return false;
