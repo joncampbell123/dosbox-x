@@ -85,9 +85,16 @@ Goal: make the full core compatible enough to run Windows 95.
   steps back 1-15 ms while threads run and its waits then time out at once;
   the SDL waveOut wait now counts real time (HX_DOS only). DOSBox-X's PIT
   read-back was checked and is not the cause.
-- [ ] HX-DOS: sound plays about 5% slow and low (440 Hz tone recorded as
-  416 Hz). The DOSBox-X mixer runs at 48000 Hz and HX's SB16.DLL plays it at
-  about 45454 Hz on an SB16. Try mixer rate=44100 as the HX build default.
+- [x] HX-DOS: sound played about 5% slow and low (440 Hz tone recorded as
+  416 Hz): HX's SB16.DLL plays 48000 Hz at about 45454 Hz. Fixed in aa142d3e1:
+  mixer rate defaults to 44100 in HX-DOS builds (tone now 441 Hz).
+- [ ] HX-DOS: short dropouts at 44100 Hz, about one a second (9-19 gaps of
+  10-20 ms in a 13-15 s tone, against 3-4 at 48000 where the slow playback
+  kept the queue full). Not changed by 4 SDL waveOut buffers instead of 2,
+  blocksize 2048, the outer mixer at 48000, or inner cycles=1000. Suspects:
+  HX's waveOut completion thread timing, or clock drift between the nested
+  emulators (test setup: HX build run inside the Linux DOSBox-X, outer audio
+  recorded with SDL_AUDIODRIVER=disk, PC speaker tone program).
 - [ ] HX-DOS, HX side (not DOSBox-X): in a waveOut test program a busy main
   thread halved how often WOM_DONE arrived (178 of 376 buffers in 8 s), and a
   main thread in timed waits on the audio thread crashed in HDPMI (exception
