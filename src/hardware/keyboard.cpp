@@ -2181,12 +2181,14 @@ static void pc98_reset_write(Bitu port,Bitu val,Bitu /*iolen*/) {
  * DOSBox-X has no built-in SCSI disk, so bit 6 is set.
  * Models with two IDE ports (PC-9821Xa10/Xa9/Xa7/Xe10, PC-9801BX4) report one port at a time in
  * bit 5: writing any value to port F1h resets a flip-flop, then the first read of F0h reports the
- * primary IDE port and the second read the secondary one. Here every read toggles the flip-flop,
- * which starts at the primary port after power-on or reset. The ports are the PC-98 IDE banks
- * (I/O 432h), i.e. the first and second IDE controllers.
+ * primary IDE port and the second read the secondary one. Until the first write to F1h after
+ * power-on or reset, every read reports the primary port, as on models with one IDE port. After
+ * a write to F1h, every read toggles the flip-flop. The ports are the PC-98 IDE banks (I/O 432h),
+ * i.e. the first and second IDE controllers.
  * A V30/8086 class machine has no such port and reads FFh.
  * Konami's Gold Cats (Salamander) runs a stub that reboots (JMP FFFF:0000) if this reads 20h or FFh. */
 static unsigned char pc98_f0_ide_ff = 0; /* 0 = next read reports the primary IDE port, 1 = secondary */
+static bool pc98_f0_ide_ff_armed = false; /* port F1h written since power-on or reset: reads alternate */
 
 static Bitu pc98_reset_read(Bitu port,Bitu /*iolen*/) {
     (void)port;//UNUSED
@@ -2194,7 +2196,7 @@ static Bitu pc98_reset_read(Bitu port,Bitu /*iolen*/) {
 
     uint8_t r = 0x40; /* no internal SCSI hard disk */
     if (!IDE_HardDiskAttached(pc98_f0_ide_ff)) r |= 0x20; /* no internal IDE hard disk on this port */
-    pc98_f0_ide_ff ^= 1u;
+    if (pc98_f0_ide_ff_armed) pc98_f0_ide_ff ^= 1u;
     return r;
 }
 
@@ -2203,6 +2205,7 @@ static void pc98_ide_ff_reset_write(Bitu port,Bitu val,Bitu /*iolen*/) {
     (void)port;//UNUSED
     (void)val;//UNUSED
     pc98_f0_ide_ff = 0;
+    pc98_f0_ide_ff_armed = true;
 }
 
 static void pc98_8255_write(Bitu port,Bitu val,Bitu /*iolen*/) {
@@ -2955,7 +2958,8 @@ void KEYBOARD_OnReset(Section *sec) {
 
     LOG(LOG_MISC,LOG_DEBUG)("Keyboard reinitializing");
 
-    pc98_f0_ide_ff = 0; /* PC-98 port F0h IDE flip-flop: primary port first */
+    pc98_f0_ide_ff = 0; /* PC-98 port F0h IDE flip-flop: primary port, no alternation until F1h is written */
+    pc98_f0_ide_ff_armed = false;
 
     if ((keyb.enable_aux=section->Get_bool("aux")) != false) {
         if (machine == MCH_PCJR) {
