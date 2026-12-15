@@ -80,6 +80,18 @@ Goal: make the full core compatible enough to run Windows 95.
   Linux DOSBox-X. Test:
   "autotype -w 2 -p 0.3 m d space a b c enter" creates ABC on the mounted
   drive.
+- [x] HX-DOS: "SDL windib audio warning: Timeout waiting for audio" about once
+  a second, with an audio reset each time. Fixed in 9b29cba88: HX's GetTickCount()
+  steps back 1-15 ms while threads run and its waits then time out at once;
+  the SDL waveOut wait now counts real time (HX_DOS only). DOSBox-X's PIT
+  read-back was checked and is not the cause.
+- [ ] HX-DOS: sound plays about 5% slow and low (440 Hz tone recorded as
+  416 Hz). The DOSBox-X mixer runs at 48000 Hz and HX's SB16.DLL plays it at
+  about 45454 Hz on an SB16. Try mixer rate=44100 as the HX build default.
+- [ ] HX-DOS, HX side (not DOSBox-X): in a waveOut test program a busy main
+  thread halved how often WOM_DONE arrived (178 of 376 buffers in 8 s), and a
+  main thread in timed waits on the audio thread crashed in HDPMI (exception
+  0Dh in ring 0). DOSBox-X itself played a 13 s tone with two gaps <= 20 ms.
 - [x] A save state taken while AUTOTYPE held a key left that key repeating
   after a load. Fixed in d1679bc96: AUTOTYPE is saved with the state ("AutoType"
   component) and goes on typing after a load. States saved before that
