@@ -36,6 +36,7 @@
 #include "jfont.h"
 #include "keymap.h"
 #include "control.h"
+#include "ide.h"
 
 #if defined(_MSC_VER)
 # pragma warning(disable:4244) /* const fmath::local::uint64_t to double possible loss of data */
@@ -1965,6 +1966,7 @@ static IO_ReadHandleObject ReadHandler_8255prn_PC98[4];
 static IO_WriteHandleObject WriteHandler_8255prn_PC98[4];
 
 static IO_WriteHandleObject Reset_PC98;
+static IO_ReadHandleObject ResetRead_PC98;
 
 extern bool gdc_5mhz_mode;
 extern bool gdc_5mhz_mode_initial;
@@ -2163,6 +2165,28 @@ static void pc98_reset_write(Bitu port,Bitu val,Bitu /*iolen*/) {
     (void)port;//UNUSED
     LOG_MSG("Restart by port F0h requested: val=%02x SHUT0=%u SHUT1=%u\n",(unsigned int)val,PC98_SHUT0,PC98_SHUT1);
     On_Software_CPU_Reset_By_IO();
+}
+
+/* Reading port F0h: machine status, on models with a 286 or later CPU (the ITF).
+ * From the PC-98 I/O notes by Terumasa Kodaka and Takeshi Kono (1994-1997):
+ *   bit 7  model specific (which of two sister models, or the CPU speed mode)
+ *   bit 6  1 = no internal SCSI hard disk         0 = internal SCSI hard disk
+ *   bit 5  1 = no internal SASI/IDE hard disk     0 = internal SASI/IDE hard disk
+ *   bit 4  unknown
+ *   bit 3  1 = last RAM access not to internal add-on RAM
+ *   bit 2  1 = normal refresh, 0 = fast refresh
+ *   bit 1  CPU mode, 1 = V30, 0 = 286/386 (echoes bit 0 last written to F0h)
+ *   bit 0  1 = last RAM access was to internal RAM, 0 = expansion slot RAM
+ * DOSBox-X has no built-in SCSI disk, so bit 6 is set, and bit 5 follows the emulated IDE disks.
+ * A V30/8086 class machine has no such port and reads FFh.
+ * Konami's Gold Cats (Salamander) runs a stub that reboots (JMP FFFF:0000) if this reads 20h or FFh. */
+static Bitu pc98_reset_read(Bitu port,Bitu /*iolen*/) {
+    (void)port;//UNUSED
+    if (CPU_ArchitectureType < CPU_ARCHTYPE_286) return 0xFF;
+
+    uint8_t r = 0x40; /* no internal SCSI hard disk */
+    if (!IDE_AnyHardDiskAttached()) r |= 0x20; /* no internal IDE hard disk */
+    return r;
 }
 
 static void pc98_8255_write(Bitu port,Bitu val,Bitu /*iolen*/) {
@@ -2876,6 +2900,8 @@ void KEYBOARD_OnEnterPC98_phase2(Section *sec) {
     /* reset port */
     Reset_PC98.Uninstall();
     Reset_PC98.Install(0xF0,pc98_reset_write,IO_MB);
+    ResetRead_PC98.Uninstall();
+    ResetRead_PC98.Install(0xF0,pc98_reset_read,IO_MB);
 
     if (enable_pc98_bus_mouse) {
         /* Mouse */

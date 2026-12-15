@@ -43,6 +43,9 @@ enum class IDEBiosDiskOp {
 /* disk_index: index into imageDiskList[] (2 = first hard disk). True if the disk is attached to IDE. */
 bool IDE_BIOS_DiskAttached(unsigned int disk_index);
 
+/* True if any IDE controller has a hard disk (not a CD-ROM) attached */
+bool IDE_AnyHardDiskAttached(void);
+
 /* Account for the access and wait (with interrupts enabled) as long as it takes, unless the drive is in
  * instant mode. Returns false (and does nothing) if the disk is not attached to IDE. */
 bool IDE_BIOS_DiskAccess(unsigned int disk_index,uint64_t lba,unsigned int count,IDEBiosDiskOp op);

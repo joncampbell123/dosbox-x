@@ -5717,6 +5717,20 @@ bool IDE_BIOS_DiskAttached(unsigned int disk_index) {
     return IDE_FindBIOSDisk(disk_index) != NULL;
 }
 
+bool IDE_AnyHardDiskAttached(void) {
+    for (unsigned int idx=0;idx < MAX_IDE_CONTROLLERS;idx++) {
+        IDEController *ide = GetIDEController(idx);
+        if (ide == NULL) continue;
+
+        for (unsigned int ms=0;ms < 2;ms++) {
+            IDEDevice *dev = ide->device[ms];
+            if (dev != NULL && dev->type == IDE_TYPE_HDD) return true;
+        }
+    }
+
+    return false;
+}
+
 bool IDE_BIOS_DiskAccess(unsigned int disk_index,uint64_t lba,unsigned int count,IDEBiosDiskOp op) {
     IDEATADevice *ata = IDE_FindBIOSDisk(disk_index);
     if (ata == NULL) return false;
