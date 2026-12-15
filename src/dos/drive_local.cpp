@@ -3106,7 +3106,13 @@ bool LocalFile::Write(const uint8_t * data,uint16_t * size) {
 	last_action=WRITE;
 	if (*size==0){
 		uint32_t pos=file_access_tries>0?lseek(fileno(fhandle),0,SEEK_CUR):ftell(fhandle);
+#if defined(HX_DOS)
+		/* MinGW's ftruncate goes through ftruncate64, which imports Win32 volume functions the HX DOS
+		 * extender does not provide; msvcrt's _chsize does the same here */
+		return !_chsize(fileno(fhandle),(long)pos);
+#else
 		return !ftruncate(fileno(fhandle),pos);
+#endif
 	} else {
 		*size=file_access_tries>0?(uint16_t)write(fileno(fhandle),data,*size):(uint16_t)fwrite(data,1,*size,fhandle);
 		return true;

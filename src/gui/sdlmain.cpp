@@ -8530,7 +8530,14 @@ void jsc_run(const char *jskey) {
 void DISP2_Init(uint8_t color), DISP2_Shut();
 //extern void UI_Init(void);
 void grGlideShutdown(void);
+#if defined(HX_DOS) && defined(__MINGW64_VERSION_MAJOR)
+void HX_DOS_LinkImports(void); /* misc/hx_dos_imports.cpp */
+#endif
+
 int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
+#if defined(HX_DOS) && defined(__MINGW64_VERSION_MAJOR)
+    HX_DOS_LinkImports(); /* links the Win32 functions HX DOS lacks, see there */
+#endif
 #if (defined __i386__ || defined __x86_64__) && (!defined IS_OLDMACOS && (defined BSD || defined LINUX))
     dropPrivilegesTemp();
 #endif

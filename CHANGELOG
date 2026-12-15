@@ -1,4 +1,9 @@
 Next version:
+  - [AI] HX-DOS: builds made with mingw-w64 load and run under HX.
+    DOSBox-X provides the Vista condition variable functions and
+    GetThreadId that the GCC C++ runtime imports, and strtoll, strtoull
+    and _fstat64 that the MSVCRT.DLL shipped with HX lacks; file truncation
+    uses _chsize instead of ftruncate (which imported volume functions).
   - [AI] HX-DOS: the network redirector file open no longer imports
     WaitNamedPipeW, which the HX DOS extender does not provide; it waits
     for a busy pipe with WaitNamedPipeA there.
