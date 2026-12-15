@@ -73,13 +73,11 @@ Goal: make the full core compatible enough to run Windows 95.
 - [x] The typing thread called CEvent::Active() from outside the emulation
   thread. Done in b212fe49a: AUTOTYPE runs on PIC events, so -w/-p count emulated
   time. HX-DOS: AUTOTYPE compiles in an --enable-hx-dos build (checked
-  2026-12-14 with an i686-w64-mingw32 cross build; include fixes in 25be30068), but
-  not run: a mingw-w64 binary needs imports HX does not provide
-  (InitializeConditionVariable and the other condition variable calls,
-  GetThreadId, FindFirstVolumeW). WaitNamedPipeW (network redirector) is gone
-  since 409015dcd; the rest come from the mingw-w64 runtime, not DOSBox-X (libgcc
-  gthr-win32 threading, mingwex ftruncate64). Running it needs the mingw.org
-  MinGW toolchain the HX build script asks for. Test:
+  2026-12-14 with an i686-w64-mingw32 cross build; include fixes in 25be30068)
+  and runs: the mingw-w64 binary loads under DPMILD32 since 409015dcd
+  (WaitNamedPipeW) and e57fb4ad3 (condition variables, GetThreadId, volume
+  functions via ftruncate64, MSVCRT strtoll/strtoull/_fstat64), run inside the
+  Linux DOSBox-X. Test:
   "autotype -w 2 -p 0.3 m d space a b c enter" creates ABC on the mounted
   drive.
 - [x] A save state taken while AUTOTYPE held a key left that key repeating
