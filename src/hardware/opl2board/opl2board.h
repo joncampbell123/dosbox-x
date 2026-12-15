@@ -3,6 +3,7 @@
 #endif
 #include "../serialport/libserial.h"
 #include <queue>
+#include <stdint.h>
 
 #ifndef OPL2_AUDIO_BOARD
 	#define OPL2_AUDIO_BOARD

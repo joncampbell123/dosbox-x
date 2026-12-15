@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Build: add missing <limits> and <stdint.h> includes
+    (dos_programs.cpp, OPL2 Audio Board and OPL3 Duo headers) that broke
+    HX-DOS and other builds without <thread>.
   - [AI] Save states: AUTOTYPE is saved with the state. Loading a state
     saved while AUTOTYPE was typing goes on typing from the same key, and
     a key that was held down at the save is released, instead of

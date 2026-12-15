@@ -29,6 +29,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <vector>
 #include <sys/stat.h>

@@ -3,6 +3,7 @@
 #endif
 #include "../serialport/libserial.h"
 #include <queue>
+#include <stdint.h>
 
 #ifndef OPL3_DUO_BOARD
 	#define OPL3_DUO_BOARD
