@@ -1,4 +1,11 @@
 Next version:
+  - [AI] Mapper: AUTOTYPE types its keys from PIC events in the emulation
+    thread instead of a separate host thread, so it no longer calls the
+    mapper from two threads at once. Its -w and -p delays now count
+    emulated time and pause while emulation is paused. It is no longer
+    left out of the HX-DOS and old MinGW builds (it needed std::thread).
+    A new AUTOTYPE replaces a sequence that is still being typed instead
+    of waiting for it to finish.
   - [AI] Mapper: AUTOTYPE no longer crashes DOSBox-X when it exits while a
     sequence is still being typed. The typing thread is stopped before the
     mapper frees its key events, and its waits (-w, -p) end at once on

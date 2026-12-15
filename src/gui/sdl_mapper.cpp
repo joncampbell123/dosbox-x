@@ -20,10 +20,6 @@
 #include <vector>
 #include <list>
 #include <chrono>
-#include <thread>
-#include <atomic>
-#include <mutex>
-#include <condition_variable>
 #include <string.h>
 #include <ctype.h>
 #include <stdarg.h>
@@ -733,135 +729,110 @@ void MAPPER_TriggerEvent(const CEvent *event, const bool deactivation_state) {
 	}
 }
 
-#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
-/* TODO: This is fine, but it should not call MAPPER functions from a separate thread.
- *       These functions are not necessarily reentrant and can cause screw ups when
- *       called from multiple threads.
- *
- *       Also the HX-DOS builds cannot use this code because the older MinGW lacks
- *       std::thread.
- *
- *       Replace thread with PIC_AddEvent() to callback. */
+/* AUTOTYPE: presses the mapper key events of a sequence one after another.
+ * It runs on PIC events, in the emulation thread like the rest of the mapper,
+ * so the waits (-w, -p) count emulated time: they pause while emulation is
+ * paused. Each key is held down for 50 ms; "," waits one extra pacing delay. */
+static void AutoType_PIC_Event(Bitu val);
+
 class Typer {
 	public:
 		Typer() = default;
 		Typer(const Typer&) = delete; // prevent copy
 		Typer& operator=(const Typer&) = delete; // prevent assignment
-		~Typer() {
-			Stop();
-		}
 		void Start(std::vector<CEvent*>     *ext_events,
 		           std::vector<std::string> &ext_sequence,
-                   const uint32_t           wait_ms,
-                   const uint32_t           pace_ms,
-                   bool                     choice) {
+		           const uint32_t           wait_ms,
+		           const uint32_t           pace_ms,
+		           bool                     choice) {
 			// Guard against empty inputs
 			if (!ext_events || ext_sequence.empty())
 				return;
-			Wait();
+			Stop(); // a new sequence replaces one still being typed
 			m_events = ext_events;
 			m_sequence = std::move(ext_sequence);
-			m_wait_ms = wait_ms;
+			m_pos = 0;
 			m_pace_ms = pace_ms;
 			m_choice = choice;
-			m_stop_requested = false;
-			m_instance = std::thread(&Typer::Callback, this);
+			m_active = true;
+			PIC_AddEvent(AutoType_PIC_Event,(pic_tickindex_t)wait_ms,0);
 		}
-		void Wait() {
-			if (m_instance.joinable())
-				m_instance.join();
-		}
-		/* also called by MAPPER_Shutdown before it deletes the events the thread presses */
+		/* ends the sequence and releases a key that is down; MAPPER_Shutdown
+		 * calls this before it deletes the events */
 		void Stop() {
-			{
-				std::lock_guard<std::mutex> lock(m_mutex);
-				m_stop_requested = true;
+			PIC_RemoveEvents(AutoType_PIC_Event);
+			ReleaseKeys();
+			m_active = false;
+			m_sequence.clear();
+		}
+		/* val 0: press the next key of the sequence, val 1: release it */
+		void Event(const Bitu val) {
+			if (!m_active)
+				return;
+			if (val == 1) {
+				ReleaseKeys();
+				Next(m_pace_ms);
+				return;
 			}
-			m_wake.notify_all();
-			Wait();
+			if (m_pos >= m_sequence.size()) {
+				m_active = false;
+				return;
+			}
+			const std::string &button = m_sequence[m_pos++];
+			// comma adds an extra pause, similar to the pause used in a phone number
+			if (button == ",") {
+				Next(m_pace_ms * 2u);
+				return;
+			}
+			const bool is_cap = button.length() == 1 && isupper((unsigned char)button[0]);
+			const std::string lbutton = is_cap ? std::string(1, (char)tolower((unsigned char)button[0])) : button;
+			CEvent *event = FindEvent("key_" + lbutton);
+			CEvent *shift = is_cap ? FindEvent("key_lshift") : nullptr;
+			/*
+			 *  Terminate the sequence for safety reasons if we can't find a button.
+			 *  For example, we don't want DEAL becoming DEL, or 'rem' becoming 'rm'
+			 */
+			if (!event || (is_cap && !shift)) {
+				LOG_MSG("MAPPER: Couldn't find a button named '%s', stopping.", button.c_str());
+				m_active = false;
+				return;
+			}
+			if (shift) shift->Active(true);
+			event->Active(true);
+			m_shift = shift;
+			m_pressed = event;
+			PIC_AddEvent(AutoType_PIC_Event,50.0,1);
 		}
 	private:
-		/* sleep that Stop() interrupts; false if a stop was requested */
-		bool Pause(const uint32_t ms) {
-			std::unique_lock<std::mutex> lock(m_mutex);
-			return !m_wake.wait_for(lock, std::chrono::milliseconds(ms), [this] { return m_stop_requested.load(); });
+		CEvent *FindEvent(const std::string &name) const {
+			for (auto &event : *m_events)
+				if (name == event->GetName())
+					return event;
+			return nullptr;
 		}
-		CEvent *GetLShiftEvent()
-		{
-			static CEvent *lshift_event = nullptr;
-			for (auto &event : *m_events) {
-				if (std::string("key_lshift") == event->GetName()) {
-					lshift_event = event;
-					break;
-				}
-			}
-			assert(lshift_event);
-			return lshift_event;
+		void ReleaseKeys() {
+			if (m_pressed) m_pressed->Active(false);
+			if (m_shift) m_shift->Active(false);
+			m_pressed = nullptr;
+			m_shift = nullptr;
 		}
-		void Callback() {
-			// quit before our initial wait time
-			if (m_stop_requested || (m_choice && !dotype))
+		/* schedule the next key, or stop (end of the sequence, or CHOICE no longer waiting) */
+		void Next(const uint32_t delay_ms) {
+			if ((m_choice && !dotype) || m_pos >= m_sequence.size()) {
+				m_active = false;
 				return;
-			if (!Pause(m_wait_ms))
-				return;
-			for (const auto &button : m_sequence) {
-				bool found = false;
-				// comma adds an extra pause, similar to the pause used in a phone number
-				if (m_choice && !dotype)
-					return;
-				if (button == ",") {
-					found = true;
-					 // quit before the pause
-					if (!Pause(m_pace_ms))
-						return;
-				// Otherwise trigger the matching button if we have one
-				} else {
-					const auto is_cap = button.length() == 1 && isupper(button[0]);
-					const auto maybe_lshift = is_cap ? GetLShiftEvent() : nullptr;
-					const std::string lbutton = is_cap ? std::string(1, tolower(button[0])) : button;
-					const std::string bind_name = "key_" + lbutton;
-					for (auto &event : *m_events) {
-						if (bind_name == event->GetName()) {
-							found = true;
-							if (maybe_lshift) maybe_lshift->Active(true);
-							event->Active(true);
-							/* the key is released even when stopping: Stop() waits for
-							 * this thread, so the events still exist here */
-							const bool go_on = Pause(50);
-							event->Active(false);
-							if (maybe_lshift) maybe_lshift->Active(false);
-							if (!go_on)
-								return;
-							break;
-						}
-					}
-				}
-				/*
-				*  Terminate the sequence for safety reasons if we can't find a button.
-				*  For example, we don't want DEAL becoming DEL, or 'rem' becoming 'rm'
-				*/
-				if (!found) {
-					LOG_MSG("MAPPER: Couldn't find a button named '%s', stopping.",
-							button.c_str());
-					return;
-				}
-				if (m_stop_requested || (m_choice && !dotype)) // quit before the pacing delay
-					return;
-				if (!Pause(m_pace_ms))
-					return;
 			}
+			PIC_AddEvent(AutoType_PIC_Event,(pic_tickindex_t)delay_ms,0);
 		}
-		std::thread              m_instance;
 		std::vector<std::string> m_sequence;
 		std::vector<CEvent*>     *m_events = nullptr;
-		uint32_t                 m_wait_ms = 0;
+		size_t                   m_pos = 0;
+		CEvent                   *m_pressed = nullptr;
+		CEvent                   *m_shift = nullptr;
 		uint32_t                 m_pace_ms = 0;
 		bool                     m_choice = false;
-		std::atomic<bool>        m_stop_requested{false};
-		std::mutex               m_mutex;
-		std::condition_variable  m_wake;
+		bool                     m_active = false;
 };
-#endif
 
 static struct CMapper {
 #if defined(C_SDL2)
@@ -884,11 +855,14 @@ static struct CMapper {
         Bitu                                    num_groups,num;
         CStickBindGroup*                        stick[MAXSTICKS];
     } sticks = {};
-#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
 	Typer										typist;
-#endif
     std::string                                 filename;
 } mapper;
+
+static void AutoType_PIC_Event(Bitu val) {
+	mapper.typist.Event(val);
+}
+void *AutoType_PIC_Event_PIC_Event = (void*)((uintptr_t)AutoType_PIC_Event);	/* save state table (pic.cpp) */
 
 #if defined(C_SDL2) /* SDL 2.x */
 
@@ -5694,9 +5668,7 @@ std::vector<std::string> MAPPER_GetEventNames(const std::string &prefix) {
 }
 
 void MAPPER_AutoType(std::vector<std::string> &sequence, const uint32_t wait_ms, const uint32_t pace_ms, bool choice) {
-#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
 	mapper.typist.Start(&events, sequence, wait_ms, pace_ms, choice);
-#endif
 }
 
 void MAPPER_Init(void) {
@@ -6026,10 +5998,8 @@ void MAPPER_StartUp() {
 }
 
 void MAPPER_Shutdown() {
-#if !defined(HX_DOS) && !(defined(__MINGW32__) && !defined(__MINGW64_VERSION_MAJOR))
-    /* the AUTOTYPE thread presses and releases these events: stop it before they are deleted */
+    /* AUTOTYPE presses and releases these events: stop it before they are deleted */
     mapper.typist.Stop();
-#endif
     for (size_t i=0;i < events.size();i++) {
         if (events[i] != NULL) {
             delete events[i];
