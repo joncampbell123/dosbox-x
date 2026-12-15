@@ -1,4 +1,7 @@
 Next version:
+  - [AI] HX-DOS: the network redirector file open no longer imports
+    WaitNamedPipeW, which the HX DOS extender does not provide; it waits
+    for a busy pipe with WaitNamedPipeA there.
   - [AI] Build: add missing <limits> and <stdint.h> includes
     (dos_programs.cpp, OPL2 Audio Board and OPL3 Duo headers) that broke
     HX-DOS and other builds without <thread>.

@@ -408,12 +408,14 @@ bool Network_SetFileAttr(char const * const filename, uint16_t attr) {
         handle = wc ? _wsopen((LPCWSTR)namehost, oflag, shflag, _S_IREAD | _S_IWRITE) : _sopen(name.c_str(), oflag, shflag, _S_IREAD | _S_IWRITE);
         if(handle != -1 && GetLastError() != ERROR_PIPE_BUSY)
             break;
+#if !defined(HX_DOS) /* HX DOS has no WaitNamedPipeW (and DOS has no named pipes): the ANSI call below */
         if(wc)
         {
             if(!WaitNamedPipeW((LPCWSTR)namehost, 5000))
                 break;
         }
         else
+#endif
         {
             if(!WaitNamedPipe(name.c_str(), 5000))
                 break;
