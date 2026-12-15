@@ -3806,7 +3806,12 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool->Set_help("Swaps the left and right stereo channels.");
     Pbool->SetBasic(true);
 
+#if defined(HX_DOS)
+    /* HX's SB16.DLL plays 48000 Hz at the SB16 maximum of about 45454 Hz (about 5% slow and low) */
+    Pint = secprop->Add_int("rate",Property::Changeable::OnlyAtStart,44100);
+#else
     Pint = secprop->Add_int("rate",Property::Changeable::OnlyAtStart,48000);
+#endif
     Pint->SetMinMax(8000,192000);
     Pint->Set_help("Mixer sample rate, setting any device's rate higher than this will probably lower their sound quality.");
     Pint->SetBasic(true);

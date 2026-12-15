@@ -1,4 +1,7 @@
 Next version:
+  - [AI] HX-DOS: the [mixer] rate default is 44100 instead of 48000. HX's
+    SB16 driver played 48000 Hz output at about 45454 Hz, so all sound was
+    about 5% slow and low in pitch.
   - [AI] HX-DOS: no more "SDL windib audio warning: Timeout waiting for
     audio" messages and audio resets. HX's GetTickCount() sometimes steps
     back a few milliseconds while threads run, which made its waits time
