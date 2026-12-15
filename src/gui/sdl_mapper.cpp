@@ -803,7 +803,82 @@ class Typer {
 			m_pressed = event;
 			PIC_AddEvent(AutoType_PIC_Event,50.0,1);
 		}
+		/* save state: the sequence and how far it got, so that loading a state saved while
+		 * typing goes on from there. A key that was down stays down: the guest keyboard state
+		 * of the loaded machine already holds it, and the release event pending in the loaded
+		 * PIC queue releases it. */
+		void SaveTo(std::ostream &stream) const {
+			const uint32_t version = 1;
+			WritePOD(stream, version);
+			WritePOD(stream, (uint8_t)(m_active ? 1 : 0));
+			WritePOD(stream, (uint8_t)(m_choice ? 1 : 0));
+			WritePOD(stream, m_pace_ms);
+			WritePOD(stream, (uint32_t)m_pos);
+			WritePOD(stream, (uint32_t)m_sequence.size());
+			for (const auto &button : m_sequence)
+				WriteString(stream, button);
+			WriteString(stream, m_pressed ? m_pressed->GetName() : "");
+			WriteString(stream, m_shift ? m_shift->GetName() : "");
+		}
+		void LoadFrom(std::istream &stream, std::vector<CEvent*> *ext_events) {
+			/* keys held for the machine being replaced are dropped, not released: a
+			 * release now would reach the keyboard of the loaded machine */
+			m_pressed = nullptr;
+			m_shift = nullptr;
+			m_active = false;
+			m_sequence.clear();
+			m_pos = 0;
+			uint32_t version = 0;
+			ReadPOD(stream, version);
+			if (!stream || version != 1)
+				return;
+			uint8_t active = 0, choice = 0;
+			uint32_t pace = 0, pos = 0, count = 0;
+			ReadPOD(stream, active);
+			ReadPOD(stream, choice);
+			ReadPOD(stream, pace);
+			ReadPOD(stream, pos);
+			ReadPOD(stream, count);
+			std::vector<std::string> sequence;
+			for (uint32_t i = 0; i < count && stream; i++)
+				sequence.push_back(ReadString(stream));
+			const std::string pressed = ReadString(stream);
+			const std::string shift = ReadString(stream);
+			if (!stream || pos > sequence.size())
+				return;
+			m_events = ext_events;
+			m_sequence = std::move(sequence);
+			m_pos = pos;
+			m_pace_ms = pace;
+			m_choice = choice != 0;
+			m_active = active != 0;
+			if (m_events) {
+				if (!pressed.empty()) m_pressed = FindEvent(pressed);
+				if (!shift.empty()) m_shift = FindEvent(shift);
+			}
+		}
 	private:
+		template <typename T> static void WritePOD(std::ostream &stream, const T &v) {
+			stream.write(reinterpret_cast<const char*>(&v), sizeof(v));
+		}
+		template <typename T> static void ReadPOD(std::istream &stream, T &v) {
+			stream.read(reinterpret_cast<char*>(&v), sizeof(v));
+		}
+		static void WriteString(std::ostream &stream, const std::string &str) {
+			WritePOD(stream, (uint32_t)str.size());
+			stream.write(str.data(), (std::streamsize)str.size());
+		}
+		static std::string ReadString(std::istream &stream) {
+			uint32_t len = 0;
+			ReadPOD(stream, len);
+			if (!stream || len > 4096u) {
+				stream.setstate(std::ios::failbit);
+				return std::string();
+			}
+			std::string str(len, '\0');
+			if (len) stream.read(&str[0], (std::streamsize)len);
+			return str;
+		}
 		CEvent *FindEvent(const std::string &name) const {
 			for (auto &event : *m_events)
 				if (name == event->GetName())
@@ -863,6 +938,23 @@ static void AutoType_PIC_Event(Bitu val) {
 	mapper.typist.Event(val);
 }
 void *AutoType_PIC_Event_PIC_Event = (void*)((uintptr_t)AutoType_PIC_Event);	/* save state table (pic.cpp) */
+
+/* AUTOTYPE in save states (Typer::SaveTo); optional, states saved before it have none */
+namespace {
+class SerializeAutoType : public SaveState::Component {
+public:
+	SerializeAutoType() {
+		SaveState::instance().registerComponent("AutoType", *this);
+	}
+	void getBytes(std::ostream &stream) override {
+		mapper.typist.SaveTo(stream);
+	}
+	void setBytes(std::istream &stream) override {
+		mapper.typist.LoadFrom(stream, &events);
+	}
+	bool optional() const override { return true; }
+} dummy_autotype;
+}
 
 #if defined(C_SDL2) /* SDL 2.x */
 
