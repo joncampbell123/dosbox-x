@@ -5134,6 +5134,14 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring = secprop->Add_string("mscdex device name",Property::Changeable::WhenIdle,"");
     Pstring->Set_help("If set, use this name as the MSCDEX device name instead of MSCD001");
 
+    Pstring = secprop->Add_string("mscdex device status",Property::Changeable::OnlyAtStart,"auto");
+    Pstring->Set_help("Device status (MSCDEX IOCTL input 06h) reported for emulated CD-ROM drives, as a hexadecimal value.\n"
+                      "auto: report the default capabilities (316h when the door is closed with a disc and no audio playing).\n"
+                      "win95: report 390h like a Windows 95 DOS box (door locked, cooked reads only, prefetching).\n"
+                      "Otherwise the value replaces every bit except door open (bit 0), audio playing (bit 10) and no disc (bit 11),\n"
+                      "which still follow the drive. Bit 1 (door unlocked) comes from this value too, so lock/unlock requests no longer change it.\n"
+                      "Johnny Bazookatone needs win95 (390h) or it ejects the disc in a loop.");
+
     Pbool = secprop->Add_bool("hma",Property::Changeable::WhenIdle,true);
     Pbool->Set_help("Report through XMS that HMA exists (not necessarily available)");
     Pbool->SetBasic(true);

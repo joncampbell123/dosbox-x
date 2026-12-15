@@ -47,6 +47,10 @@
 
 // Use cdrom Interface
 int useCdromInterface	= CDROM_USE_SDL;
+
+// [dos] mscdex device status: if set, the device status bits to report instead of the default capabilities
+static bool     mscdex_device_status_override = false;
+static uint32_t mscdex_device_status_value = 0;
 int forceCD				= -1;
 extern int bootdrive;
 extern bool dos_kernel_disabled, bootguest, bootvm, use_quick_reboot, enable_network_redirector;
@@ -991,6 +995,12 @@ uint32_t CMscdex::GetDeviceStatus(uint8_t subUnit) {
         ((media ? 0u : 1u) << 11u);                     // Bit 11*:     0 = Disk in drive                       1 = No disk in drive
                                                         // Bit 12*:     0 = Does not support R-W subchannels    1 = Supports R-W subchannels
                                                         // Bit 13-31:   Reserved (all 0)
+
+    /* [dos] mscdex device status: a fixed value for everything but the bits that follow the drive's state */
+    if (mscdex_device_status_override) {
+        const uint32_t dynamic = (1u << 0u) | (1u << 10u) | (1u << 11u);
+        status = (mscdex_device_status_value & ~dynamic) | (status & dynamic);
+    }
     return status;
 }
 #endif
@@ -1757,6 +1767,25 @@ void MSCDEX_Startup(Section* sec) {
 		const Section_prop * dos_section=static_cast<Section_prop *>(control->GetSection("dos"));
 
 		const char *mscdex_devname = dos_section->Get_string("mscdex device name");
+
+		{
+			std::string st = dos_section->Get_string("mscdex device status");
+			if (st == "win95") st = "390"; /* what a Windows 95 DOS box reports (MSCDEX 2.95, ATAPI drive) */
+			if (!st.empty() && (st.back() == 'h' || st.back() == 'H')) st.pop_back(); /* allow 390h */
+			char *end = NULL;
+			mscdex_device_status_override = false;
+			if (!st.empty() && st != "auto") {
+				const unsigned long v = strtoul(st.c_str(),&end,16);
+				if (end != NULL && *end == 0) {
+					mscdex_device_status_override = true;
+					mscdex_device_status_value = (uint32_t)v;
+					LOG(LOG_MISC,LOG_DEBUG)("MSCDEX device status set to %08lx",v);
+				}
+				else {
+					LOG_MSG("MSCDEX: invalid 'mscdex device status' value '%s', using auto",st.c_str());
+				}
+			}
+		}
 
 		/* Register the mscdex device */
 		DOS_Device * newdev = new device_MSCDEX(mscdex_devname);

@@ -1,4 +1,9 @@
 Next version:
+  - [AI] MSCDEX: new [dos] option "mscdex device status" sets the device
+    status (IOCTL input 06h) reported for CD-ROM drives, as a hex value or
+    "win95" for 390h, which is what a Windows 95 DOS box reports (door
+    locked, cooked reads only, prefetching). Johnny Bazookatone needs it or
+    it ejects the disc in an endless loop. Default "auto" is unchanged.
   - [AI] HX-DOS: the [mixer] rate default is 44100 instead of 48000. HX's
     SB16 driver played 48000 Hz output at about 45454 Hz, so all sound was
     about 5% slow and low in pitch.
