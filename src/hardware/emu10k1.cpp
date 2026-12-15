@@ -51,6 +51,11 @@
  * on them (see dsp_run), and its AC'97 front outputs go to the mixer, scaled by the codec's master and
  * PCM out volumes, while HCFG bit 0 (audio enable) is set. */
 
+#ifdef _MSC_VER
+#define _USE_MATH_DEFINES
+#include <cmath>
+#endif
+
 #include <string.h>
 #include <math.h>
 #include <string>

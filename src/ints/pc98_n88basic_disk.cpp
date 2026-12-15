@@ -318,7 +318,7 @@ struct Disk {
 		unsigned int n = start,guard = 0,total = 0;
 		while (n < g->clusters && ++guard <= 256) {
 			const uint8_t f = fat[n];
-			if (f >= 0xC0) { total += (f <= 0xDF) ? std::min(f - 0xC0u,g->spc) : 0u; break; }
+			if (f >= 0xC0) { total += (f <= 0xDF) ? (std::min)(f - 0xC0u,g->spc) : 0u; break; }
 			total += g->spc;
 			n = f;
 		}
@@ -406,12 +406,12 @@ static void disk_save(const std::string &spec,const FileData &f) {
 	}
 	for (size_t i=0;i < need;i++) {
 		const size_t first = i * d.g->spc;
-		const size_t count = (sectors > first) ? std::min((size_t)d.g->spc,sectors - first) : 0;
+		const size_t count = (sectors > first) ? (std::min)((size_t)d.g->spc,sectors - first) : 0;
 		for (size_t k=0;k < count;k++) {
 			uint8_t sec[256];
 			memset(sec,0,256);
 			const size_t o = (first + k) * 256;
-			memcpy(sec,f.data.data() + o,std::min((size_t)256,f.data.size() - o));
+			memcpy(sec,f.data.data() + o,(std::min)((size_t)256,f.data.size() - o));
 			unsigned int c,h,r;
 			d.cl_chs((unsigned int)chain[i],(unsigned int)k,c,h,r);
 			sector_io(d.da,c,h,r,sec,true);
@@ -538,7 +538,7 @@ static bool dos_load(const std::string &spec,FileData &out) {
 		out.data.push_back((uint8_t)off); out.data.push_back((uint8_t)(off >> 8));
 		const uint16_t end = (uint16_t)(off + len);
 		out.data.push_back((uint8_t)end); out.data.push_back((uint8_t)(end >> 8));
-		out.data.insert(out.data.end(),raw.begin() + 7,raw.begin() + 7 + std::min((size_t)len,raw.size() - 7));
+		out.data.insert(out.data.end(),raw.begin() + 7,raw.begin() + 7 + (std::min)((size_t)len,raw.size() - 7));
 	}
 	else out.data = raw;
 	return true;
@@ -563,7 +563,7 @@ static void dos_save(const std::string &spec,const FileData &f) {
 	if (!DOS_CreateFile(dos_name(spec).c_str(),0,&h)) throw BasicError(E_DISK_IO);
 	size_t o = 0;
 	while (o < raw.size()) {
-		uint16_t n = (uint16_t)std::min((size_t)32768,raw.size() - o);
+		uint16_t n = (uint16_t)(std::min)((size_t)32768,raw.size() - o);
 		if (!DOS_WriteFile(h,raw.data() + o,&n) || n == 0) { DOS_CloseFile(h); throw BasicError(E_DISK_FULL); }
 		o += n;
 	}

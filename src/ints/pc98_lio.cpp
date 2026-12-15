@@ -2,6 +2,11 @@
 //
 #include <vector>
 
+#ifdef _MSC_VER
+#define _USE_MATH_DEFINES
+#include <cmath>
+#endif
+
 #include "dosbox.h"
 #include "mem.h"
 #include "cpu.h"
