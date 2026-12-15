@@ -18,6 +18,11 @@
  *  Copyright 2021-2025 RichardG.
  */
 
+#ifdef _MSC_VER
+#define _USE_MATH_DEFINES
+#include <cmath>
+#endif
+
 #include <math.h>
 #include <string.h>
 #include <vector>
