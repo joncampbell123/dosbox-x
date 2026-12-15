@@ -72,8 +72,14 @@ Goal: make the full core compatible enough to run Windows 95.
   started with -w 0 types correctly (checked 2026-12-14).
 - [x] The typing thread called CEvent::Active() from outside the emulation
   thread. Done in b212fe49a: AUTOTYPE runs on PIC events, so -w/-p count emulated
-  time. Not yet tested: the HX-DOS/old MinGW builds, which now include
-  AUTOTYPE.
+  time. HX-DOS: AUTOTYPE compiles in an --enable-hx-dos build (checked
+  2026-12-14 with an i686-w64-mingw32 cross build; include fixes in 25be30068), but
+  not run: a mingw-w64 binary needs imports HX does not provide
+  (InitializeConditionVariable and the other condition variable calls,
+  GetThreadId, FindFirstVolumeW, WaitNamedPipeW from dos_files.cpp). Running
+  it needs the mingw.org MinGW toolchain the HX build script asks for. Test:
+  "autotype -w 2 -p 0.3 m d space a b c enter" creates ABC on the mounted
+  drive.
 - [x] A save state taken while AUTOTYPE held a key left that key repeating
   after a load. Fixed in d1679bc96: AUTOTYPE is saved with the state ("AutoType"
   component) and goes on typing after a load. States saved before that
