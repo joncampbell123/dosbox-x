@@ -72,8 +72,13 @@ Goal: make the full core compatible enough to run Windows 95.
   started with -w 0 types correctly (checked 2026-12-14).
 - [x] The typing thread called CEvent::Active() from outside the emulation
   thread. Done in b212fe49a: AUTOTYPE runs on PIC events, so -w/-p count emulated
-  time. Not yet tested: a save state taken while a sequence is typing, and the
-  HX-DOS/old MinGW builds, which now include AUTOTYPE.
+  time. Not yet tested: the HX-DOS/old MinGW builds, which now include
+  AUTOTYPE.
+- [x] A save state taken while AUTOTYPE held a key left that key repeating
+  after a load. Fixed in d1679bc96: AUTOTYPE is saved with the state ("AutoType"
+  component) and goes on typing after a load. States saved before that
+  commit in the middle of a key press still come back with the key down; a
+  real host key held during a save would too (not AUTOTYPE specific).
 
 # PIIX3/PIIX4 emulation
 
