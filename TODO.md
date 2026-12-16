@@ -110,7 +110,11 @@ cache stubs 4%. Candidates, largest first:
 - [ ] Writes to pages that hold translated code always call
   CodePageHandler::write* (cache.h). Not visible in Doom; profile a real-mode
   program where code, data and stack share pages.
-- [ ] dynamic core cache block size (default 32): try 64/128.
+- [x] dynamic core cache block size (default 32): tried 64/128 (2026-12-16),
+  no difference on Doom (35.0-35.8G host cycles for all three, 133.0G
+  instructions, same result). Only 42 of 9688 translated blocks reach 32
+  instructions and 3 reach 64. Default stays 32; a program with long
+  straight-line code might still gain (CACHE_MAXSIZE 32 KB allows 128).
 
 # Mapper: AUTOTYPE
 
