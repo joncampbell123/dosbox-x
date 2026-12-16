@@ -169,8 +169,11 @@ Dynrec also falls back to the normal core when paging is on.
   - [ ] Block dispatch: RET, indirect jumps, far transfers and INT return to
     CPU_Core_Dynrec_Run (MakeCodePage + FindCacheBlock). Add the lookup table and stub
     used by dynamic_x86 (873b3bf1a).
-  - [ ] Stack: dynrec_push_dword/pop_dword/stack_faults (8.5%) should use the inline
+  - [x] Stack: dynrec_push_dword/pop_dword/stack_faults (8.5%) should use the inline
     memory fast path once it exists.
+    Done in 75b41c476 for x86-64 hosts (gen_stack_inline): Doom 69.2 G -> 58.6 G host
+    cycles; Quake unchanged within noise. Expand-down SS, page crossings and accesses
+    past the limit still call C.
   - [ ] "dynamic core cache block size" is ignored by dynrec, which always translates
     32 instructions (core_dynrec.cpp CreateCacheBlock call). Not a speed issue.
 
