@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec): MOVS, LODS and STOS check
+    the segment limit: when an access of the instruction (all (E)CX of them
+    with REP) is outside the limit, or the segment needs other checks
+    (expand-down, type), the normal core runs it and raises the fault.
   - [AI] Dynamic core (dynamic_x86): string instructions (LODS, SCAS, CMPS,
     MOVS, STOS, INS, OUTS) check the segment limit like ModR/M operands, as
     the normal core does since the Windows 98 lstrlenA(NULL) fix: Windows 98

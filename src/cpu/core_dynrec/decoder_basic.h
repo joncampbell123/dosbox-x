@@ -615,7 +615,7 @@ template <typename T> static DRC_PTR_SIZE_IM INLINE gen_call_function_mm(const T
 
 
 
-enum save_info_type_dynrec {db_exception, cycle_check, string_break, trap, normal};
+enum save_info_type_dynrec {db_exception, cycle_check, string_break, trap, normal, string_normal_core};
 
 
 // function that is called on exceptions
@@ -726,6 +726,14 @@ static void dyn_fill_blocks(void) {
 				dyn_reduce_cycles();
 				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,decode.big_op);
 				dyn_return(BR_Cycles);
+				break;
+			case string_normal_core:
+				// a string instruction whose accesses need the segment limit checks
+				// (dynrec_string_slow): the normal core runs it, as an untranslated opcode
+				decode.cycles=save_info_dynrec[sct].cycles;
+				dyn_reduce_cycles();
+				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,decode.big_op);
+				dyn_return(BR_Opcode);
 				break;
 		}
 		const Bitu stub_bytes=(Bitu)(cache.pos-stub_start);
