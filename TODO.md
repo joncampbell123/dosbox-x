@@ -89,6 +89,13 @@ cache stubs 4%. Candidates, largest first:
   helper call. In the hottest block (14.7%, a memory polling loop) a quarter of
   its samples fall on the PUSHFQ. Ideas: LAHF/SETO + SAHF, or skip the save
   when the flags are overwritten before use (decode the block first).
+  - [x] Restore: SAHF + ADD for OF instead of POPFQ (3a1cc0ddb), -2.9% host cycles on
+    Doom. POPFQ kept for CPUs without LAHF/SAHF in long mode.
+  - Tried: not saving again after a restore at conditional block exits
+    (needflags + protectflags): no measurable gain, dropped.
+  - [ ] Save: PUSHFQ costs about 2 cycles. LAHF/SETO would change the image
+    format (gen_runcode init, exit stub, gen_save_flags, gen_needcarry, the 'F'
+    call argument), estimated ~1%. Larger: skip the save when the flags are dead.
 - [ ] PIC_RunQueue 5.8%: check how often it runs per emulated millisecond.
 - [ ] Writes to pages that hold translated code always call
   CodePageHandler::write* (cache.h). Not visible in Doom; profile a real-mode
