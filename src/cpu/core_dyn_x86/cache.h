@@ -496,6 +496,7 @@ static INLINE void cache_addq(uint64_t val) {
 }
 
 static void gen_return(BlockReturnDynX86 retcode);
+static void gen_dispatch_init(void);
 
 static uint8_t * cache_code_start_ptr=NULL;
 static uint8_t * cache_code=NULL;
@@ -551,6 +552,8 @@ static void cache_init(bool enable) {
 		link_blocks[1].cache.start=cache.pos;
 		link_blocks[1].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[1].cache.start);
 		gen_return(BR_Link2);
+		cache.pos=&cache_code_link_blocks[512];
+		gen_dispatch_init();
 		perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynx86 runcode+link stubs");
 		/* release the free pages before making a new set, or every reset leaks CACHE_PAGES of them */
 		while (cache.free_pages) {
@@ -629,5 +632,7 @@ static void cache_reset(void) {
 		link_blocks[1].cache.start=cache.pos;
 		link_blocks[1].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[1].cache.start);
 		gen_return(BR_Link2);
+		cache.pos=&cache_code_link_blocks[512];
+		gen_dispatch_init();
 	}
 }

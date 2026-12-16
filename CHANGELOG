@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Dynamic x86 core (x86-64 hosts): block exits whose target is only
+    known at run time (near RET, JMP/CALL through a register or memory, far
+    transfers, INT) look the next translated block up in a small table in
+    generated code and jump to it, instead of returning to the run loop.
+    About 18% fewer host cycles on the Doom timedemo. Not used in heavy debug
+    builds, which check breakpoints on those exits.
   - [AI] Dynamic x86 core (x86-64 hosts): restore the saved guest flags with
     SAHF and an ADD for OF instead of POPFQ, which is microcoded and several
     times slower. CPUs without LAHF/SAHF in 64-bit mode keep POPFQ. About 3%

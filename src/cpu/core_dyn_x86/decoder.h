@@ -2750,7 +2750,7 @@ static void dyn_ret_near(Bitu bytes) {
 	dyn_pop(DREG(EIP));
 	if (bytes) gen_dop_word_imm(DOP_ADD,true,DREG(ESP),bytes);
 	dyn_save_critical_regs();
-	gen_return(BR_Normal);
+	gen_dispatch_return();
 	dyn_closeblock();
 }
 
@@ -2776,7 +2776,7 @@ static void dyn_ret_far(Bitu bytes) {
 	dyn_flags_gen_to_host();
 	dyn_save_critical_regs();
 	dyn_call_function_pagefault_check((void*)&CPU_RET,"%Id%Id%Drd",decode.big_op,bytes,DREG(TMPW));
-	gen_return_fast(BR_Normal);
+	gen_dispatch_return_fast();
 	dyn_closeblock();
 }
 
@@ -2789,7 +2789,7 @@ static void dyn_call_far_imm(void) {
 	dyn_flags_gen_to_host();
 	dyn_save_critical_regs();
 	dyn_call_function_pagefault_check((void*)&CPU_CALL,"%Id%Id%Id%Drd",decode.big_op,sel,off,DREG(TMPW));
-	gen_return_fast(BR_Normal);
+	gen_dispatch_return_fast();
 	dyn_closeblock();
 }
 
@@ -2803,7 +2803,7 @@ static void dyn_jmp_far_imm(void) {
 	dyn_flags_gen_to_host();
 	dyn_save_critical_regs();
 	dyn_call_function_pagefault_check((void*)&CPU_JMP,"%Id%Id%Id%Drd",decode.big_op,sel,off,DREG(TMPW));
-	gen_return_fast(BR_Normal);
+	gen_dispatch_return_fast();
 	dyn_closeblock();
 }
 
@@ -2826,7 +2826,7 @@ static void dyn_interrupt(Bitu num) {
 	dyn_set_eip_last_end(DREG(TMPW));
 	dyn_save_critical_regs();
 	dyn_call_function_pagefault_check((void*)&CPU_Interrupt,"%Id%Id%Drd",num,CPU_INT_SOFTWARE,DREG(TMPW));
-	gen_return_fast(BR_Normal);
+	gen_dispatch_return_fast();
 	dyn_closeblock();
 }
 #endif
@@ -3855,7 +3855,7 @@ restart_prefix:
 core_close_block:
 	dyn_reduce_cycles();
 	dyn_save_critical_regs();
-	gen_return(BR_Normal);
+	gen_dispatch_return();
 	dyn_closeblock();
 	goto finish_block;
 illegalopcode:

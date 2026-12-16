@@ -1308,6 +1308,113 @@ static void gen_return_fast(BlockReturnDynX86 retcode,bool ret_exception=false) 
 	opcode(4).setea(4,-1,0,CALLSTACK-8).Emit8(0xFF); // jmp [rsp+CALLSTACK]
 }
 
+/* Block exits whose target is only known at run time (near RET, JMP/CALL Ev, far
+ * transfers, INT) jump to a shared stub instead of returning to the run loop. The stub
+ * looks the linear CS:EIP up in dyn_dispatch, which the run loop fills, and jumps to the
+ * block when the entry still describes it: the TLB maps the page to the block's code
+ * page, the page holds code of the current size (16/32-bit), the block starts at that
+ * offset and is in use (Clear() drops page.handler, continuation blocks have no hash
+ * index). Anything else returns BR_Normal as before. */
+#define DYN_DISPATCH_SIZE 2048u
+static struct DynDispatchEntry {
+	uint32_t lin;
+	uint32_t unused;
+	CacheBlock * block;
+} dyn_dispatch[DYN_DISPATCH_SIZE];
+static uint8_t * dyn_dispatch_stub = nullptr;	/* executable address */
+
+static INLINE Bitu dyn_dispatch_index(uint32_t lin) {
+	return (lin ^ (lin >> 11u)) & (DYN_DISPATCH_SIZE - 1u);
+}
+
+static INLINE void gen_dispatch_note(uint32_t lin,CacheBlock * block) {
+	DynDispatchEntry &e = dyn_dispatch[dyn_dispatch_index(lin)];
+	e.lin = lin;
+	e.block = block;
+}
+
+static void gen_dispatch_clear(void) {
+	memset(dyn_dispatch,0,sizeof(dyn_dispatch));
+}
+
+static Bits dyn_dispatch_flags_off = 0;
+
+/* the lookup: jumps to the block on a hit, falls through on a miss */
+static void gen_dispatch_lookup(void) {
+	opcode(0).setabsaddr(&Segs.phys[cs]).Emit8(0x8B);		// mov eax,[cs base]
+	opcode(0).setabsaddr(&reg_eip).Emit8(0x03);			// add eax,[eip]
+	opcode(1).setrm(0).Emit8(0x8B);					// mov ecx,eax
+	opcode(5).setrm(1).setimm(11,1).Emit8(0xC1);			// shr ecx,11
+	opcode(1).setrm(0).Emit8(0x33);					// xor ecx,eax
+	opcode(4).setrm(1).setimm(DYN_DISPATCH_SIZE-1,4).Emit8(0x81);	// and ecx,size-1
+	opcode(4).setrm(1).setimm(4,1).Emit8(0xC1);			// shl ecx,4
+	opcode(2).set64().setimm((Bitu)&dyn_dispatch[0],8).Emit8Reg(0xB8);	// mov rdx,dyn_dispatch
+	opcode(0).setea(2,1,0,0).Emit8(0x3B);				// cmp eax,[rdx+rcx]
+	uint8_t * miss1 = gen_create_branch(BR_NZ);
+	opcode(8).set64().setea(2,1,0,8).Emit8(0x8B);			// mov r8,[rdx+rcx+8] (block)
+	opcode(9).setrm(0).Emit8(0x8B);					// mov r9d,eax
+	opcode(5).setrm(9).setimm(12,1).Emit8(0xC1);			// shr r9d,12
+	opcode(10).set64().setimm((Bitu)&paging.tlb.readhandler[0],8).Emit8Reg(0xB8); // mov r10,readhandler
+	opcode(9).set64().setea(10,9,3,0).Emit8(0x8B);			// mov r9,[r10+8*r9]
+	opcode(9).set64().setea(8,-1,0,(Bits)offsetof(CacheBlock,page.handler)).Emit8(0x3B); // cmp r9,[r8+page.handler]
+	uint8_t * miss2 = gen_create_branch(BR_NZ);
+	opcode(10).setea(8,-1,0,(Bits)offsetof(CacheBlock,page.start)).Emit16(0xB70F); // movzx r10d,word [r8+page.start]
+	opcode(11).setrm(0).Emit8(0x8B);				// mov r11d,eax
+	opcode(4).setrm(11).setimm(0xFFF,4).Emit8(0x81);		// and r11d,0FFFh
+	opcode(10).setrm(11).Emit8(0x3B);				// cmp r10d,r11d
+	uint8_t * miss3 = gen_create_branch(BR_NZ);
+	opcode(7).set64().setea(8,-1,0,(Bits)offsetof(CacheBlock,hash.index)).setimm(0,1).Emit8(0x83); // cmp qword [r8+hash.index],0
+	uint8_t * miss4 = gen_create_branch(BR_Z);
+	/* code size: (big ? HASCODE32 : HASCODE16) */
+	opcode(10).setabsaddr(&cpu.code.big).Emit16(0xB60F);		// movzx r10d,byte [cpu.code.big]
+	opcode(3).setrm(10).Emit8(0xF7);				// neg r10d
+	opcode(4).setrm(10).setimm(PFLAG_HASCODE32^PFLAG_HASCODE16,4).Emit8(0x81); // and r10d,48h
+	opcode(6).setrm(10).setimm(PFLAG_HASCODE16,4).Emit8(0x81);	// xor r10d,40h
+	opcode(10).set64().setea(9,-1,0,dyn_dispatch_flags_off).Emit8(0x85); // test [r9+flags],r10
+	uint8_t * miss5 = gen_create_branch(BR_Z);
+	opcode(4).setea(8,-1,0,(Bits)offsetof(CacheBlock,cache.xstart)).Emit8(0xFF); // jmp [r8+cache.xstart]
+
+	gen_fill_branch(miss1);
+	gen_fill_branch(miss2);
+	gen_fill_branch(miss3);
+	gen_fill_branch(miss4);
+	gen_fill_branch(miss5);
+}
+
+/* write the stub at cache.pos (in the stub page); called after the link stubs */
+static void gen_dispatch_init(void) {
+	PageHandler probe(0);
+	dyn_dispatch_flags_off = (Bits)((uint8_t*)&probe.flags - (uint8_t*)&probe);
+
+	gen_dispatch_clear();
+	dyn_dispatch_stub = (uint8_t*)cache_rwtox(cache.pos);
+	x64gen.flagsactive = false;	/* entered like a block: flags saved on the stack */
+	gen_dispatch_lookup();
+	gen_return(BR_Normal);
+}
+
+/* jmp rel32 to an executable address in the code cache (the stub page is part of it) */
+static void gen_jmp_x(uint8_t * xto) {
+	cache_addb(0xe9);
+	cache_addd((uint32_t)(xto - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
+}
+
+/* gen_return(BR_Normal) through the dispatch stub (emitting the lookup at each exit
+ * instead, for one indirect jump per exit, measured the same on Doom) */
+static void gen_dispatch_return(void) {
+	gen_protectflags();
+	gen_jmp_x(dyn_dispatch_stub);
+}
+
+/* gen_return_fast(BR_Normal) through the dispatch stub: the flags are in reg_flags */
+static void gen_dispatch_return_fast(void) {
+	if (GCC_UNLIKELY(x64gen.flagsactive)) IllegalOption("gen_dispatch_return_fast");
+	opcode(0).setabsaddr(&reg_flags).Emit8(0x8B);			// mov eax,[reg_flags]
+	opcode(4).setrm(0).setimm(FMASK_TEST,4).Emit8(0x81);		// and eax,FMASK_TEST
+	opcode(0).setea(4,-1,0,CALLSTACK).Emit8(0x89);			// mov [rsp+8/40],eax
+	gen_jmp_x(dyn_dispatch_stub);
+}
+
 static void gen_init(void) {
 	{
 		unsigned int a=0,b=0,c=0,d=0;

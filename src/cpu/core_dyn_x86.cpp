@@ -514,6 +514,11 @@ restart_core:
 			return nc_retcode; 
 		}
 	}
+#if !(C_DEBUG && C_HEAVY_DEBUG)
+	/* the block exits through the dispatch stub find this block without returning here
+	 * (not in heavy debug builds, which check breakpoints on each BR_Normal) */
+	gen_dispatch_note((uint32_t)ip_point,block);
+#endif
 run_block:
 	cache.block.running=nullptr;
 	core_dyn.pagefault = false;
@@ -596,6 +601,9 @@ run_block:
 			if (temp_handler->flags & (cpu.code.big ? PFLAG_HASCODE32:PFLAG_HASCODE16)) {
 				block=temp_handler->FindCacheBlock(temp_ip & 4095);
 				if (!block) goto restart_core;
+#if !(C_DEBUG && C_HEAVY_DEBUG)
+				gen_dispatch_note(temp_ip,block);
+#endif
 				cache.block.running->LinkTo(ret==BR_Link2,block);
 				goto run_block;
 			}

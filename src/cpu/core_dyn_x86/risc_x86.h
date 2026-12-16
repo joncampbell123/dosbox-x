@@ -1120,6 +1120,13 @@ static void gen_return_fast(BlockReturnDynX86 retcode,bool ret_exception=false) 
 	cache_addb(0xc3);			//RET
 }
 
+/* no dispatch stub on 32-bit hosts: these block exits return to the run loop */
+static INLINE void gen_dispatch_note(uint32_t lin,CacheBlock * block) { (void)lin; (void)block; }
+static void gen_dispatch_clear(void) { }
+static void gen_dispatch_init(void) { }
+static void gen_dispatch_return(void) { gen_return(BR_Normal); }
+static void gen_dispatch_return_fast(void) { gen_return_fast(BR_Normal); }
+
 static void gen_init(void) {
 	x86gen.regs[X86_REG_EAX]=new GenReg(0);
 	x86gen.regs[X86_REG_ECX]=new GenReg(1);
