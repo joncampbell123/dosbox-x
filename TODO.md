@@ -127,6 +127,46 @@ cache stubs 4%. Candidates, largest first:
   instructions and 3 reach 64. Default stays 32; a program with long
   straight-line code might still gain (CACHE_MAXSIZE 32 KB allows 128).
 
+# Dynamic recompiler (core=dynamic_rec) speed
+
+Measured 2026-12-16 on x86-64 (Ryzen 9 7940HS), release-style build of main-ai 0c4a15eca:
+
+| Workload | dynamic_x86 | dynamic_rec |
+|---|---|---|
+| Doom 1.9 timedemo demo3, cycles fixed 2000000 | 35.5 G host cycles, 133 G instructions | 104.6 G host cycles, 381 G instructions |
+| Quake 1.06 timedemo demo1, cycles max | 189.5 fps | 41.9 fps |
+
+Both give the same Doom result (2134 gametics in 184 realtics). Profile shares (perf):
+
+| | Doom | Quake |
+|---|---|---|
+| Translated code | 32% | 10% |
+| Memory access C helpers (mem_read*_seg_drc ...) | 27% | 18% |
+| FPU emulation in C | - | 39% |
+| Lazy flag evaluation (get_ZF, dynrec_get_nzf ...) | 12.5% | 4% |
+| Run loop + block lookup (MakeCodePage, FindCacheBlock) | 9% | 3% |
+| Stack helpers (dynrec_push/pop_dword, dynrec_stack_faults) | 8.5% | 4.5% |
+
+On x86-64 hosts dynamic_x86 is already faster; dynrec matters mostly on ARM, so the
+inline paths below also need risc_armv8le.h work (not testable on this machine).
+Dynrec also falls back to the normal core when paging is on.
+
+  - [ ] Inline memory fast path: every guest access calls a C helper (mem_readd_seg_drc
+    alone is 14% of Doom). Emit the segment limit compare and the TLB lookup inline,
+    calling C only on a miss, as dynamic_x86 does (dyn_seglimit_emit).
+  - [ ] FPU: every x87 instruction goes through the C FPU (fpu.cpp). fpu_Push (9%) and
+    FPU_FXCH (5.5%) are tiny functions, so look at the 80-bit copies and per-instruction
+    exception checks first. Larger: a host FPU path for the x86/x86-64 backends.
+  - [ ] Lazy flags: conditional jumps call get_ZF() etc. (8% in Doom). When the
+    CMP/SUB/TEST that set the flags is in the same block, compute the condition inline.
+  - [ ] Block dispatch: RET, indirect jumps, far transfers and INT return to
+    CPU_Core_Dynrec_Run (MakeCodePage + FindCacheBlock). Add the lookup table and stub
+    used by dynamic_x86 (873b3bf1a).
+  - [ ] Stack: dynrec_push_dword/pop_dword/stack_faults (8.5%) should use the inline
+    memory fast path once it exists.
+  - [ ] "dynamic core cache block size" is ignored by dynrec, which always translates
+    32 instructions (core_dynrec.cpp CreateCacheBlock call). Not a speed issue.
+
 # Mapper: AUTOTYPE
 
 - [x] Crash at exit in Typer::Callback when DOSBox-X exits during a sequence
