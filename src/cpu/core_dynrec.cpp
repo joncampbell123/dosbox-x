@@ -207,6 +207,7 @@ CacheBlockDynRec * LinkBlocks(BlockReturnDynRec ret) {
 
 		// found it, link the current block to
 		cache.block.running->LinkTo(ret==BR_Link2,block);
+		dyn_dispatch_note(temp_ip,block);
 		return block;
 	}
 	return NULL;
@@ -311,6 +312,8 @@ Bits CPU_Core_Dynrec_Run(void) {
 				return nc_retcode;
 			}
 		}
+
+		dyn_dispatch_note((uint32_t)ip_point,block);
 
 run_block:
 		cache.block.running=nullptr;

@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: block exits
+    whose target is known only at run time (RET, indirect and far jumps and
+    calls, INT) look the next block up in a table from the generated code
+    and jump to it, instead of returning to the C run loop. About 14% fewer
+    host cycles on the Doom timedemo; Quake about 3% faster.
   - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: PUSH and
     POP (also CALL/RET near) do the stack pointer update, the SS limit check
     and the memory access in the generated code, calling C only for the

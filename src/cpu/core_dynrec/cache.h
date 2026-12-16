@@ -635,6 +635,8 @@ static void cache_ensure_allocation(void) {
 	}
 }
 
+static void dyn_dispatch_init(void);
+
 static void cache_reset(void) {
 	if (cache_initialized) {
 		for (;;) {
@@ -680,6 +682,7 @@ static void cache_reset(void) {
 		link_blocks[1].cache.start=cache.pos;
 		link_blocks[1].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[1].cache.start);
 		dyn_return(BR_Link2,false);
+		dyn_dispatch_init();
 		/* release the free pages before making a new set, or every reset leaks CACHE_PAGES of them */
 		while (cache.free_pages) {
 			CodePageHandlerDynRec * npage=cache.free_pages->next;
@@ -751,6 +754,7 @@ static void cache_init(bool enable) {
 		*(void**)(&core_dynrec.runcode) = (void*)cache_rwtox(cache.pos);
 //		link_blocks[1].cache.start=cache.pos;
 		dyn_run_code();
+		dyn_dispatch_init();
 
 		cache.free_pages=nullptr;
 		cache.last_page=nullptr;

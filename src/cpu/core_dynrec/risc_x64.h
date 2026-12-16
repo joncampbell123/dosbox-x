@@ -956,3 +956,69 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
 	return done;
 }
+
+
+/* Block exits whose target is only known at run time (near RET, JMP/CALL Ev, far
+ * transfers, INT, mode changes; dyn_return(BR_Normal)) jump to a shared stub instead of
+ * returning to the run loop. The stub looks the linear CS:EIP up in dyn_dispatch, which the
+ * run loop fills, and jumps to the block when the entry still describes it: the TLB read
+ * handler of the page is the block's code page, the block starts at that offset and is in
+ * use (Clear() drops page.handler, continuation blocks have no hash index). That is what
+ * the run loop's MakeCodePage + FindCacheBlock would find. Anything else returns BR_Normal
+ * as before. As in the dynamic_x86 core (core_dyn_x86/risc_x64.h). */
+#define DRC_DISPATCH
+#define DRC_DISPATCH_SIZE 2048u
+static struct DrcDispatchEntry {
+	uint32_t lin;
+	uint32_t unused;
+	CacheBlockDynRec * block;
+} drc_dispatch[DRC_DISPATCH_SIZE];
+static uint8_t * drc_dispatch_stub = nullptr;	/* executable address */
+
+static INLINE void gen_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
+	DrcDispatchEntry &e = drc_dispatch[(lin ^ (lin >> 11u)) & (DRC_DISPATCH_SIZE - 1u)];
+	e.lin = lin;
+	e.block = block;
+}
+
+/* the lookup at cache.pos (the link block page): jumps to the block on a hit and falls
+ * through on a miss, where the caller emits the BR_Normal return */
+static void gen_dispatch_init(void) {
+	DrcInlineMemFix fix;
+	fix.count=0;
+	memset(drc_dispatch,0,sizeof(drc_dispatch));
+	drc_dispatch_stub=(uint8_t*)cache_rwtox(cache.pos);
+
+	gen_im_memop(0x8b,0,&Segs.phys[cs],0,0);			// mov eax,[cs base]
+	gen_im_memop(0x03,0,&reg_eip,0,0);				// add eax,[eip]
+	cache_addw(0xc189);						// mov ecx,eax
+	cache_addw(0xe9c1);cache_addb(11);				// shr ecx,11
+	cache_addw(0xc131);						// xor ecx,eax
+	cache_addw(0xe181);cache_addd(DRC_DISPATCH_SIZE-1u);		// and ecx,size-1
+	cache_addw(0xe1c1);cache_addb(4);				// shl ecx,4
+	cache_addw(0xba48);cache_addq((uint64_t)(uintptr_t)&drc_dispatch[0]);	// mov rdx,drc_dispatch
+	cache_addb(0x3b);cache_addw(0x0a04);				// cmp eax,[rdx+rcx]
+	gen_im_jcc(fix,0x5);						// jne miss
+	cache_addb(0x4c);cache_addb(0x8b);cache_addw(0x0a44);cache_addb(8);	// mov r8,[rdx+rcx+8]: the block
+	cache_addb(0x41);cache_addw(0xc189);				// mov r9d,eax
+	cache_addb(0x41);cache_addw(0xe9c1);cache_addb(12);		// shr r9d,12
+	cache_addw(0xba49);cache_addq((uint64_t)(uintptr_t)&paging.tlb.readhandler[0]);	// mov r10,readhandler
+	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca0c);		// mov r9,[r10+r9*8]
+	cache_addb(0x4d);cache_addw(0x883b);cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.handler));	// cmp r9,[r8+page.handler]
+	gen_im_jcc(fix,0x5);						// jne miss
+	cache_addb(0x45);cache_addw(0xb70f);cache_addb(0x90);cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.start));	// movzx r10d,word [r8+page.start]
+	cache_addb(0x41);cache_addw(0xc389);				// mov r11d,eax
+	cache_addb(0x41);cache_addw(0xe381);cache_addd(0xfff);		// and r11d,0fffh
+	cache_addb(0x45);cache_addw(0xd33b);				// cmp r10d,r11d
+	gen_im_jcc(fix,0x5);						// jne miss
+	cache_addb(0x49);cache_addw(0xb883);cache_addd((uint32_t)offsetof(CacheBlockDynRec,hash.index));cache_addb(0);	// cmp qword [r8+hash.index],0
+	gen_im_jcc(fix,0x4);						// je miss
+	cache_addb(0x41);cache_addw(0xa0ff);cache_addd((uint32_t)offsetof(CacheBlockDynRec,cache.xstart));	// jmp [r8+cache.xstart]
+	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
+}
+
+/* jmp to the dispatch stub (rel32 between executable addresses of the code cache) */
+static void gen_dispatch_jmp(void) {
+	cache_addb(0xe9);
+	cache_addd((uint32_t)(drc_dispatch_stub - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
+}
