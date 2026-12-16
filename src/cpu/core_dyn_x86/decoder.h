@@ -1129,11 +1129,11 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
  * limit FFFFFFFFh and the "segment limits" setting.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB
  * limit, so it gets no check at all. */
-static void dyn_seglimit_check(DynReg * addr,const unsigned int size,const bool write) {
-	if (!decode.ea_check || addr != decode.ea_reg || !do_seg_limits) return;
-	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return;
+static bool dyn_stack_limit_slow(PhysPt lin,Bitu size);
 
-	const unsigned int s = decode.ea_seg;
+/* The inline limit check itself, for segment s; slowfn(lin, slowarg) decides when the fast
+ * compare cannot (returns true after preparing an exception). */
+static void dyn_seglimit_emit(DynReg * addr,const unsigned int size,const bool write,const unsigned int s,void *slowfn,const Bitu slowarg) {
 	DynState callstate;
 	uint8_t tmp;
 
@@ -1164,12 +1164,29 @@ static void dyn_seglimit_check(DynReg * addr,const unsigned int size,const bool 
 		opcode(ARG0_REG).setrm(gensrc->index).Emit8(0x8B); // mov ARG0,src
 	}
 	x64gen.regs[reg_args[1]]->Clear();
-	gen_load_imm(ARG1_REG,(Bitu)(s | (size << 8u) | (write ? 0x10000u : 0u)));
-	gen_call_ptr((void*)&dyn_seglimit_slow);
+	gen_load_imm(ARG1_REG,slowarg);
+	gen_call_ptr(slowfn);
 	dyn_check_bool_exception_al();
 
 	dyn_synchstate(&callstate);
 	gen_fill_branch(ok);
+}
+
+static void dyn_seglimit_check(DynReg * addr,const unsigned int size,const bool write) {
+	if (!decode.ea_check || addr != decode.ea_reg || !do_seg_limits) return;
+	if (size == 1 && !decode.big_addr && (!cpu.pmode || (reg_flags & FLAG_VM))) return;
+
+	const unsigned int s = decode.ea_seg;
+	dyn_seglimit_emit(addr,size,write,s,(void*)&dyn_seglimit_slow,(Bitu)(s | (size << 8u) | (write ? 0x10000u : 0u)));
+}
+
+/* The stack limit check of PUSH and POP: the same inline compare for SS, but the slow path is
+ * dyn_stack_limit_faults, the stack rule (expand-down top from the stack size, no fault at the
+ * FFFFFFFFh limit). addr is the linear address of the access. */
+#define DYN_INLINE_STACK_ACCESS
+static void dyn_stack_limit_check(DynReg * addr,const unsigned int size,const bool write) {
+	if (!do_seg_limits) return;
+	dyn_seglimit_emit(addr,size,write,ss,(void*)&dyn_stack_limit_slow,(Bitu)size);
 }
 bool mem_unalignedreadw_checked_pagefault(const PhysPt address,uint16_t * const val) {
 	DYN_PAGEFAULT_CHECK({
@@ -1491,6 +1508,11 @@ static bool dyn_stack_limit_faults(const LinearPt lin,const uint32_t size) {
 		bad = last > (uint64_t)lim && lim != 0xFFFFFFFFu;
 	return bad && CPU_PrepareException(EXCEPTION_SS,0);
 }
+#if defined(DYN_INLINE_STACK_ACCESS)
+static bool dyn_stack_limit_slow(PhysPt lin,Bitu size) {
+	return dyn_stack_limit_faults((LinearPt)lin,(uint32_t)size);
+}
+#else
 static bool dyn_stack_writew(const LinearPt address,const uint16_t val) {
 	if (dyn_stack_limit_faults(address,2u)) return true;
 	return mem_writew_checked(address,val);
@@ -1507,6 +1529,7 @@ static bool dyn_stack_readd(const LinearPt address,uint32_t * const val) {
 	if (dyn_stack_limit_faults(address,4u)) return true;
 	return mem_readd_checked(address,val);
 }
+#endif
 
 static void dyn_push_unchecked(DynReg * dynreg) {
 	gen_protectflags();
@@ -1531,6 +1554,11 @@ static void dyn_push(DynReg * dynreg) {
 	gen_dop_word_var(DOP_AND,true,DREG(NEWESP),&cpu.stack.notmask);
 	gen_dop_word(DOP_OR,true,DREG(NEWESP),DREG(STACK));
 	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
+#if defined(DYN_INLINE_STACK_ACCESS)
+	/* inline limit check and TLB fast path; the slow paths raise the same faults as the helpers */
+	dyn_stack_limit_check(DREG(STACK),decode.big_op?4u:2u,true);
+	dyn_write_word(DREG(STACK),dynreg,decode.big_op,true);
+#else
 	if (decode.big_op) {
 		dyn_call_function_pagefault_check((void *)&dyn_stack_writed,"%Drd%Dd",DREG(STACK),dynreg);
 	} else {
@@ -1538,6 +1566,7 @@ static void dyn_push(DynReg * dynreg) {
 		dyn_call_function_pagefault_check((void *)&dyn_stack_writew,"%Drd%Dd",DREG(STACK),dynreg);
 	}
 	dyn_check_bool_exception_al();
+#endif
 	/* everything was ok, change register now */
 	gen_dop_word(DOP_MOV,true,DREG(ESP),DREG(NEWESP));
 	gen_releasereg(DREG(NEWESP));
@@ -1549,6 +1578,11 @@ static void dyn_pop(DynReg * dynreg,bool checked=true) {
 	gen_dop_word_var(DOP_AND,true,DREG(STACK),&cpu.stack.mask);
 	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
 	if (checked) {
+#if defined(DYN_INLINE_STACK_ACCESS)
+		/* the register is written only when the read succeeds */
+		dyn_stack_limit_check(DREG(STACK),decode.big_op?4u:2u,false);
+		dyn_read_word(DREG(STACK),dynreg,decode.big_op,true);
+#else
 		if (decode.big_op) {
 			dyn_call_function_pagefault_check((void *)&dyn_stack_readd,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
 		} else {
@@ -1556,6 +1590,7 @@ static void dyn_pop(DynReg * dynreg,bool checked=true) {
 		}
 		dyn_check_bool_exception_al();
 		gen_mov_host(&core_dyn.readdata,dynreg,decode.big_op?4:2);
+#endif
 	} else if (use_dynamic_core_with_paging) {
 		// Do not commit the helper's result to a guest register until
 		// the page-fault check has succeeded. A caught fault returns zero.

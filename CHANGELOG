@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic x86 core (x86-64 hosts): PUSH and POP (and so CALL, RET
+    and the other stack accesses) use an inline stack limit check and the
+    inline TLB memory path instead of calling a C function each time.
+    About 9% fewer host instructions on the Doom timedemo.
   - [AI] Dynamic x86 core (Linux): perf profiling support. With the
     environment variable DOSBOX_X_PERF=jitdump (or =map) the core tells
     perf which translated block, named by guest CS:EIP, each sample is in.
