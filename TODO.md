@@ -194,6 +194,13 @@ Dynrec also falls back to the normal core when paging is on.
   - [x] "dynamic core cache block size" is ignored by dynrec, which always translates
     32 instructions (core_dynrec.cpp CreateCacheBlock call). Not a speed issue.
     Done in c76b94914. Quake: 80 fps at 1, 132-134 at 32, 126-135 at 128 (noise).
+  - [x] Writes to pages that hold translated code always call the code page handler
+    (mem_write*_seg_drc -> CodePageHandlerDynRec::write*_checked). A real-mode loop that
+    writes data next to its own code spends 31% there (dynamic_x86: 38% in its
+    CodePageHandler). Done for x86-64 hosts (gen_im_codepage_write): the inline write
+    path checks the TLB write handler's vtable, fast_write (blocks present, not ROM) and
+    write_map, and stores directly: that loop 2.97 G -> 1.69 G host cycles. Writes over
+    translated code, ROM and page crossings still call C. dynamic_x86 has the same cost.
 
 # Mapper: AUTOTYPE
 
