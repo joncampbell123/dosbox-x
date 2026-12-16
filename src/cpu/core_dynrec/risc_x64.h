@@ -758,14 +758,34 @@ static void gen_im_memop(uint8_t op,unsigned int reg,const void* ptr,unsigned in
 
 struct DrcInlineMemFix {
 	uint8_t* pos[8];
-	unsigned int count;
+	unsigned int count = 0;
+	bool wide = false;	// rel32 jumps: writes, whose code page check puts the slow path out of rel8 reach
 };
 
-// short jump with condition code cc (0x70+cc), filled by gen_im_fill
+static void gen_im_fill(uint8_t* pos);
+static void gen_im_fill32(uint8_t* pos) {
+	const uint32_t dist=(uint32_t)(cache.pos-pos-4);
+	pos[0]=(uint8_t)dist;pos[1]=(uint8_t)(dist>>8u);pos[2]=(uint8_t)(dist>>16u);pos[3]=(uint8_t)(dist>>24u);
+}
+
+// jump to the slow path with condition code cc (rel8, or rel32 when fix.wide), filled by gen_im_fill_all
 static void gen_im_jcc(DrcInlineMemFix& fix,uint8_t cc) {
-	cache_addb((uint8_t)(0x70u+cc));
-	cache_addb(0);
-	fix.pos[fix.count++]=cache.pos-1;
+	if (fix.wide) {
+		cache_addb(0x0f);cache_addb((uint8_t)(0x80u+cc));
+		cache_addd(0);
+		fix.pos[fix.count++]=cache.pos-4;
+	} else {
+		cache_addb((uint8_t)(0x70u+cc));
+		cache_addb(0);
+		fix.pos[fix.count++]=cache.pos-1;
+	}
+}
+
+static void gen_im_fill_all(DrcInlineMemFix& fix) {
+	for (unsigned int i=0;i<fix.count;i++) {
+		if (fix.wide) gen_im_fill32(fix.pos[i]);
+		else gen_im_fill(fix.pos[i]);
+	}
 }
 
 static void gen_im_fill(uint8_t* pos) {
@@ -774,9 +794,42 @@ static void gen_im_fill(uint8_t* pos) {
 	*pos=(uint8_t)dist;
 }
 
+/* A write to a page without a direct pointer (r9 the page number, r8 the linear address): when
+ * the page is a dynrec code page (TLB write handler with the CodePageHandlerDynRec vtable) that
+ * can take writes directly (fast_write) and no translated code covers the bytes written
+ * (write_map), store into the page memory; else jump to the slow path, the handler call.
+ * Uses r9-r11. */
+static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg reg,unsigned int size) {
+	drc_codepage_layout_init();
+	cache_addw(0xba49);						// mov r10,&paging.tlb.writehandler
+	cache_addq((uint64_t)(uintptr_t)&paging.tlb.writehandler[0]);
+	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
+	cache_addw(0xbb49);cache_addq(drc_codepage_layout.vptr);	// mov r11,vptr
+	cache_addb(0x4d);cache_addw(0x1a39);				// cmp [r10],r11
+	gen_im_jcc(fix,0x5);						// jne slow: another handler
+	cache_addb(0x4d);cache_addw(0x9a8b);				// mov r11,[r10+fast_write]
+	cache_addd((uint32_t)drc_codepage_layout.fast_write);
+	cache_addb(0x4d);cache_addw(0xdb85);				// test r11,r11
+	gen_im_jcc(fix,0x4);						// jz slow
+	cache_addb(0x45);cache_addw(0xc189);				// mov r9d,r8d
+	cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
+	if (size==2) cache_addb(0x66);
+	cache_addb(0x43);						// cmp byte/word/dword [r10+r9+write_map],0
+	cache_addb(size==1 ? 0x80 : 0x83);
+	cache_addw(0x0abc);
+	cache_addd((uint32_t)drc_codepage_layout.write_map);
+	cache_addb(0x00);
+	gen_im_jcc(fix,0x5);						// jne slow: translated code there
+	if (size==2) cache_addb(0x66);
+	cache_addb((uint8_t)(0x43u|((reg>>3u)<<2u)));
+	cache_addb(size==1 ? 0x88 : 0x89);				// mov [r11+r9],reg8/16/32
+	cache_addb((uint8_t)(0x04u|((reg&7u)<<3u)));
+	cache_addb(0x0b);
+}
+
 /* The page and TLB part of the fast path: the size byte access at the linear address in r8d,
  * a read into reg (zero extended) or a write of reg; jumps to the slow path go into fix.
- * Changes r9 and r10. */
+ * Changes r9 and r10, and r11 for writes (gen_im_codepage_write). */
 static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size,bool write) {
 	if (size>1) {
 		cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
@@ -790,9 +843,20 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
 	cache_addq((uint64_t)(uintptr_t)(write ? &paging.tlb.write[0] : &paging.tlb.read[0]));
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
 	cache_addb(0x4d);cache_addw(0xd285);				// test r10,r10
-	gen_im_jcc(fix,0x4);						// jz slow: no direct pointer
+	uint8_t* direct=nullptr;
+	uint8_t* stored=nullptr;
+	if (write) {
+		cache_addw(0x0075);					// jnz direct
+		direct=cache.pos-1;
+		gen_im_codepage_write(fix,reg,size);
+		cache_addw(0x00eb);					// jmp over the direct access
+		stored=cache.pos-1;
+	} else {
+		gen_im_jcc(fix,0x4);					// jz slow: no direct pointer
+	}
 
 	// the access at [r10+r8]
+	if (direct) gen_im_fill(direct);
 	if (write && size==2) cache_addb(0x66);
 	cache_addb((uint8_t)(0x43u|((reg>>3u)<<2u)));
 	if (write) cache_addb(size==1 ? 0x88 : 0x89);			// mov [r10+r8],reg8/16/32
@@ -801,6 +865,7 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
 	else cache_addb(0x8b);						// mov reg,[r10+r8]
 	cache_addb((uint8_t)(0x04u|((reg&7u)<<3u)));
 	cache_addb(0x02);
+	if (stored) gen_im_fill(stored);
 }
 
 /* Emit the fast path of a size byte access at the 32-bit linear address in addr: a read into
@@ -809,7 +874,7 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
  * be filled with gen_im_fill after it. */
 static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg) {
 	DrcInlineMemFix fix;
-	fix.count=0;
+	fix.wide=write;
 
 	cache_addb(0x41);					// mov r8d,addr
 	cache_addb(0x89);
@@ -831,7 +896,7 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 
 	cache_addw(0x00eb);						// jmp over the slow path
 	uint8_t* done=cache.pos-1;
-	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
+	gen_im_fill_all(fix);
 	return done;
 }
 
@@ -859,7 +924,7 @@ static void gen_im_lea8(unsigned int dst,unsigned int base,int disp) {
  * (push) or FC_OP2 (pop) for the new ESP. */
 static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
 	DrcInlineMemFix fix;
-	fix.count=0;
+	fix.wide=push;
 	const unsigned int e=push ? HOST_EAX : FC_OP2;			// the new ESP
 
 	gen_im_memop(0x8b,e,&reg_esp,0,0);				// mov e,[reg_esp]
@@ -890,7 +955,7 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
 
 	cache_addw(0x00eb);						// jmp over the slow path
 	uint8_t* done=cache.pos-1;
-	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
+	gen_im_fill_all(fix);
 	return done;
 }
 
@@ -921,7 +986,6 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 	if (ftype>127) return nullptr;
 
 	DrcInlineMemFix fix;
-	fix.count=0;
 	gen_im_memop(0x83,7,&lflags.type,1,(uint8_t)ftype);		// cmp dword [lflags.type],ftype
 	gen_im_jcc(fix,0x5);						// jne slow
 
@@ -953,7 +1017,7 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 
 	cache_addw(0x00eb);						// jmp over the slow path
 	uint8_t* done=cache.pos-1;
-	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
+	gen_im_fill_all(fix);
 	return done;
 }
 
@@ -985,7 +1049,6 @@ static INLINE void gen_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
  * through on a miss, where the caller emits the BR_Normal return */
 static void gen_dispatch_init(void) {
 	DrcInlineMemFix fix;
-	fix.count=0;
 	memset(drc_dispatch,0,sizeof(drc_dispatch));
 	drc_dispatch_stub=(uint8_t*)cache_rwtox(cache.pos);
 
@@ -1014,7 +1077,7 @@ static void gen_dispatch_init(void) {
 	cache_addb(0x49);cache_addw(0xb883);cache_addd((uint32_t)offsetof(CacheBlockDynRec,hash.index));cache_addb(0);	// cmp qword [r8+hash.index],0
 	gen_im_jcc(fix,0x4);						// je miss
 	cache_addb(0x41);cache_addw(0xa0ff);cache_addd((uint32_t)offsetof(CacheBlockDynRec,cache.xstart));	// jmp [r8+cache.xstart]
-	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
+	gen_im_fill_all(fix);
 }
 
 /* jmp to the dispatch stub (rel32 between executable addresses of the code cache) */

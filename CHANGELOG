@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: guest writes
+    to a page that holds translated code store directly when no translated
+    code covers the bytes written, instead of calling the code page handler
+    (a loop writing data next to its own code: 43% fewer host cycles).
   - [AI] Dynamic recompiler (core=dynamic_rec) uses the "dynamic core cache
     block size" setting (it always translated up to 32 instructions).
   - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: while the

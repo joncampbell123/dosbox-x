@@ -104,6 +104,9 @@ public:
 
 		active_blocks=0;
 		active_count=16;
+		rom=(old_pagehandler->flags&PFLAG_HASROM)!=0;
+		hostmem_valid=false;	// hostmem may be the one of the previous page until mapped
+		UpdateFastWrite();
 
 		// initialize the maps with zero (no cache blocks as well as code present)
 		memset(&hash_map,0,sizeof(hash_map));
@@ -337,7 +340,7 @@ public:
 		block->hash.index=index;
 		hash_map[index]=block;				// put new block at hash position
 		block->page.handler=this;
-		active_blocks++;
+		active_blocks++;UpdateFastWrite();
 	}
 	// there's a block whose code started in a different page
     void AddCrossBlock(CacheBlockDynRec * block) {
@@ -345,11 +348,11 @@ public:
 		block->hash.index=0;
 		hash_map[0]=block;
 		block->page.handler=this;
-		active_blocks++;
+		active_blocks++;UpdateFastWrite();
 	}
 	// remove a cache block
 	void DelCacheBlock(CacheBlockDynRec * block) {
-		active_blocks--;
+		active_blocks--;UpdateFastWrite();
 		active_count=16;
 		CacheBlockDynRec * * bwhere=&hash_map[block->hash.index];
 		while (*bwhere!=block) {
@@ -421,6 +424,8 @@ public:
 
 	HostPt GetHostReadPt(PageNum phys_page) override {
 		hostmem=old_pagehandler->GetHostReadPt(phys_page);
+		hostmem_valid=true;
+		UpdateFastWrite();
 		return hostmem;
 	}
 	HostPt GetHostWritePt(PageNum phys_page) override {
@@ -430,6 +435,10 @@ public:
 	// the write map, there are write_map[i] cache blocks that cover the byte at address i
     uint8_t write_map[4096] = {};
     uint8_t* invalidation_map = NULL;
+	// the page memory while a write where write_map is zero only has to store the value (the
+	// page holds blocks and is not ROM, see writeb_checked), else NULL: the inline write path
+	// of the x86-64 backend stores directly then (gen_im_codepage_write)
+	HostPt fast_write = NULL;
     CodePageHandlerDynRec* next = NULL; // page linking
     CodePageHandlerDynRec* prev = NULL; // page linking
 private:
@@ -442,7 +451,29 @@ private:
     Bitu active_count = 0;      // delaying parameter to not immediately release a page
     HostPt hostmem = NULL;
     Bitu phys_page = 0;
+	bool rom = false;
+	bool hostmem_valid = false;
+
+	void UpdateFastWrite(void) {
+		fast_write = (active_blocks && !rom && hostmem_valid) ? hostmem : NULL;
+	}
 };
+
+// where the inline code page write finds what it checks (gen_im_codepage_write)
+static struct {
+	uint64_t vptr;			// the CodePageHandlerDynRec vtable pointer
+	int32_t fast_write;		// offsets of the members
+	int32_t write_map;
+} drc_codepage_layout;
+
+static inline void drc_codepage_layout_init(void) {
+	if (drc_codepage_layout.vptr) return;
+	CodePageHandlerDynRec* p=new CodePageHandlerDynRec();
+	memcpy(&drc_codepage_layout.vptr,(const void*)p,sizeof(uint64_t));
+	drc_codepage_layout.fast_write=(int32_t)((uint8_t*)&p->fast_write-(uint8_t*)p);
+	drc_codepage_layout.write_map=(int32_t)((uint8_t*)&p->write_map[0]-(uint8_t*)p);
+	delete p;
+}
 
 
 static INLINE void cache_addunusedblock(CacheBlockDynRec * block) {
