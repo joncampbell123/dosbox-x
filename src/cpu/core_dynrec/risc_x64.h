@@ -716,3 +716,111 @@ static void cache_block_closing(uint8_t* block_start,Bitu block_size) {
 }
 
 static void cache_block_before_close(void) { }
+
+
+/* Inline fast path for guest memory accesses: the segment limit check of the *_seg_drc
+ * helpers and the TLB lookup of the *_checked_drc helpers, done in the generated code.
+ * Anything the fast compares cannot decide (a segment that needs the slow limit or type
+ * check, an access past the limit or crossing a page, a page without a direct TLB
+ * pointer) jumps to the slow path, the helper call the decoder emits right after
+ * gen_mem_inline. Only r8-r11, volatile on both ABIs, and the destination register of a
+ * read are changed, and the slow path's C call clobbers more than that. */
+#define DRC_INLINE_MEM
+
+#define DRC_IM_NOSEG	0xFFu
+
+static void gen_im_rex(unsigned int reg,unsigned int index,unsigned int base) {
+	const uint8_t rex=(uint8_t)(0x40u|((reg>>3u)<<2u)|((index>>3u)<<1u)|(base>>3u));
+	if (rex!=0x40u) cache_addb(rex);
+}
+
+// op reg32,[ptr] (imm_size 1: op byte [ptr],imm), RIP-relative when in reach, else through r11
+static void gen_im_memop(uint8_t op,unsigned int reg,const void* ptr,unsigned int imm_size,uint8_t imm) {
+	const Bitu len=((reg>>3u)?1u:0u)+1u+1u+4u+imm_size;
+	const int64_t diff=(int64_t)(uintptr_t)ptr-((int64_t)(uintptr_t)cache_rwtox(cache.pos)+(int64_t)len);
+	if ((diff>>63)==(diff>>31)) {
+		gen_im_rex(reg,0,0);
+		cache_addb(op);
+		cache_addb((uint8_t)(0x05u|((reg&7u)<<3u)));		// [rip+disp32]
+		cache_addd((uint32_t)diff);
+	} else {
+		cache_addw(0xbb49);					// mov r11,imm64
+		cache_addq((uint64_t)(uintptr_t)ptr);
+		gen_im_rex(reg,0,11);
+		cache_addb(op);
+		cache_addb((uint8_t)(0x03u|((reg&7u)<<3u)));		// [r11]
+	}
+	if (imm_size==1) cache_addb(imm);
+}
+
+struct DrcInlineMemFix {
+	uint8_t* pos[8];
+	unsigned int count;
+};
+
+// short jump with condition code cc (0x70+cc), filled by gen_im_fill
+static void gen_im_jcc(DrcInlineMemFix& fix,uint8_t cc) {
+	cache_addb((uint8_t)(0x70u+cc));
+	cache_addb(0);
+	fix.pos[fix.count++]=cache.pos-1;
+}
+
+static void gen_im_fill(uint8_t* pos) {
+	const Bitu dist=(Bitu)(cache.pos-pos-1);
+	if (dist>127) E_Exit("dynrec inline memory access: jump of %u bytes",(unsigned int)dist);
+	*pos=(uint8_t)dist;
+}
+
+/* Emit the fast path of a size byte access at the 32-bit linear address in addr: a read into
+ * reg (zero extended like gen_mov_*_to_reg) or a write of reg. seg is the segment register to
+ * check the limit of, or DRC_IM_NOSEG. Returns the jump over the slow path that follows, to
+ * be filled with gen_im_fill after it. */
+static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg) {
+	DrcInlineMemFix fix;
+	fix.count=0;
+
+	cache_addb(0x41);					// mov r8d,addr
+	cache_addb(0x89);
+	cache_addb((uint8_t)(0xc0u+(addr<<3u)));
+
+	if (seg!=DRC_IM_NOSEG) {
+		gen_im_memop(0xf6,0,&Segs_fast[seg],1,write?2:1);	// test byte [Segs_fast+seg],read 1 / write 2
+		gen_im_jcc(fix,0x4);					// jz slow
+		cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+		gen_im_memop(0x2b,9,&Segs.phys[seg],0,0);		// sub r9d,[Segs.phys]: the offset
+		if (size>1) {
+			cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
+			gen_im_jcc(fix,0x2);				// jc slow: past FFFFFFFFh
+		}
+		gen_im_memop(0x3b,9,&Segs.limit[seg],0,0);		// cmp r9d,[Segs.limit]
+		gen_im_jcc(fix,0x7);					// ja slow
+	}
+	if (size>1) {
+		cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+		cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
+		cache_addw(0x8141);cache_addb(0xf9);cache_addd(0x1000u-size);	// cmp r9d,0x1000-size
+		gen_im_jcc(fix,0x7);					// ja slow: crosses the page
+	}
+	cache_addb(0x45);cache_addw(0xc189);				// mov r9d,r8d
+	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);		// shr r9d,12
+	cache_addw(0xba49);						// mov r10,&paging.tlb.read/write
+	cache_addq((uint64_t)(uintptr_t)(write ? &paging.tlb.write[0] : &paging.tlb.read[0]));
+	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
+	cache_addb(0x4d);cache_addw(0xd285);				// test r10,r10
+	gen_im_jcc(fix,0x4);						// jz slow: no direct pointer
+
+	// the access at [r10+r8]
+	if (write && size==2) cache_addb(0x66);
+	cache_addb((uint8_t)(0x43u|((reg>>3u)<<2u)));
+	if (write) cache_addb(size==1 ? 0x88 : 0x89);			// mov [r10+r8],reg8/16/32
+	else if (size==1) cache_addw(0xb60f);				// movzx reg,byte [r10+r8]
+	else if (size==2) cache_addw(0xb70f);				// movzx reg,word [r10+r8]
+	else cache_addb(0x8b);						// mov reg,[r10+r8]
+	cache_addb((uint8_t)(0x04u|((reg&7u)<<3u)));
+	cache_addb(0x02);
+
+	cache_addw(0x00eb);						// jmp over the slow path
+	uint8_t* done=cache.pos-1;
+	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
+	return done;
+}

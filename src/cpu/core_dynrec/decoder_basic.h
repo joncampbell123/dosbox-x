@@ -904,11 +904,34 @@ DRC_RMW_READ(mem_readw_rmw_seg_drc,mem_readw_seg_drc,2)
 DRC_RMW_READ(mem_readd_rmw_seg_drc,mem_readd_seg_drc,4)
 #undef DRC_RMW_READ
 
-/* true if an access through reg_addr is to be checked; stores what to check */
-static bool dyn_seg_access(HostReg reg_addr,unsigned int size,bool write) {
-	if (!do_seg_limits || decode.ea_seg == DRC_EA_SEG_NONE || reg_addr != FC_ADDR) return false;
+/* true if an access through reg_addr is to be checked */
+static bool dyn_seg_checked(HostReg reg_addr) {
+	return do_seg_limits && decode.ea_seg != DRC_EA_SEG_NONE && reg_addr == FC_ADDR;
+}
+
+/* stores what the *_seg_drc helper is to check */
+static void dyn_seg_access_store(unsigned int size,bool write) {
 	gen_mov_direct_dword(&dynrec_seg_access,decode.ea_seg | (size << 8u) | (write ? 0x10000u : 0u));
-	return true;
+}
+
+/* The inline fast path (DRC_INLINE_MEM backends) before the helper call; returns the jump
+ * over the slow path, or nullptr. The read-modify-write reads keep the C path. */
+static uint8_t* dyn_mem_inline(HostReg reg_addr,HostReg reg,unsigned int size,bool write,bool chk,bool rmw) {
+#ifdef DRC_INLINE_MEM
+	if (rmw) return nullptr;
+	return gen_mem_inline(reg_addr,reg,size,write,chk ? (unsigned int)decode.ea_seg : DRC_IM_NOSEG);
+#else
+	(void)reg_addr;(void)reg;(void)size;(void)write;(void)chk;(void)rmw;
+	return nullptr;
+#endif
+}
+
+static void dyn_mem_inline_done(uint8_t* done) {
+#ifdef DRC_INLINE_MEM
+	if (done) gen_im_fill(done);
+#else
+	(void)done;
+#endif
 }
 
 
@@ -916,7 +939,9 @@ static bool dyn_seg_access(HostReg reg_addr,unsigned int size,bool write) {
 
 // read a byte from a given address and store it in reg_dst
 static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
-	const bool chk = dyn_seg_access(reg_addr,1,false);
+	const bool chk = dyn_seg_checked(reg_addr);
+	uint8_t* done = dyn_mem_inline(reg_addr,reg_dst,1,false,chk,rmw);
+	if (chk) dyn_seg_access_store(1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (rmw) {
 		if (chk) gen_call_function_raw(mem_readb_rmw_seg_drc);
@@ -926,9 +951,12 @@ static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
 	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_byte_to_reg_low(reg_dst,&core_dynrec.readdata);
+	dyn_mem_inline_done(done);
 }
 static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
-	const bool chk = dyn_seg_access(reg_addr,1,false);
+	const bool chk = dyn_seg_checked(reg_addr);
+	uint8_t* done = dyn_mem_inline(reg_addr,reg_dst,1,false,chk,rmw);
+	if (chk) dyn_seg_access_store(1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (rmw) {
 		if (chk) gen_call_function_raw(mem_readb_rmw_seg_drc);
@@ -938,22 +966,28 @@ static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst,bool rmw=f
 	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_byte_to_reg_low_canuseword(reg_dst,&core_dynrec.readdata);
+	dyn_mem_inline_done(done);
 }
 
 // write a byte from reg_val into the memory given by the address
 static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
-	const bool chk = dyn_seg_access(reg_addr,1,true);
+	const bool chk = dyn_seg_checked(reg_addr);
+	uint8_t* done = dyn_mem_inline(reg_addr,reg_val,1,true,chk,false);
+	if (chk) dyn_seg_access_store(1,true);
 	gen_mov_regs(FC_OP2,reg_val);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (chk) gen_call_function_raw(mem_writeb_seg_drc);
 	else gen_call_function_raw(mem_writeb_checked_drc);
 	dyn_check_exception(FC_RETOP);
+	dyn_mem_inline_done(done);
 }
 
 // read a 32bit (dword=true) or 16bit (dword=false) value
 // from a given address and store it in reg_dst
 static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword,bool rmw=false) {
-	const bool chk = dyn_seg_access(reg_addr,dword ? 4 : 2,false);
+	const bool chk = dyn_seg_checked(reg_addr);
+	uint8_t* done = dyn_mem_inline(reg_addr,reg_dst,dword ? 4 : 2,false,chk,rmw);
+	if (chk) dyn_seg_access_store(dword ? 4 : 2,false);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (rmw) {
 		if (chk) {
@@ -972,13 +1006,16 @@ static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword,bool rmw=f
 	}
 	dyn_check_exception(FC_RETOP);
 	gen_mov_word_to_reg(reg_dst,&core_dynrec.readdata,dword);
+	dyn_mem_inline_done(done);
 }
 
 // write a 32bit (dword=true) or 16bit (dword=false) value
 // from reg_val into the memory given by the address
 static void dyn_write_word(HostReg reg_addr,HostReg reg_val,bool dword) {
 //	if (!dword) gen_extend_word(false,reg_val);
-	const bool chk = dyn_seg_access(reg_addr,dword ? 4 : 2,true);
+	const bool chk = dyn_seg_checked(reg_addr);
+	uint8_t* done = dyn_mem_inline(reg_addr,reg_val,dword ? 4 : 2,true,chk,false);
+	if (chk) dyn_seg_access_store(dword ? 4 : 2,true);
 	gen_mov_regs(FC_OP2,reg_val);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (chk) {
@@ -989,6 +1026,7 @@ static void dyn_write_word(HostReg reg_addr,HostReg reg_val,bool dword) {
 		else gen_call_function_raw(mem_writew_checked_drc);
 	}
 	dyn_check_exception(FC_RETOP);
+	dyn_mem_inline_done(done);
 }
 
 

@@ -465,7 +465,8 @@ static void dyn_pop_ev(void) {
 		gen_protect_reg(FC_OP2);
 		dyn_call_pop(decode.big_op);
 		dyn_fill_ea(FC_ADDR);
-		const bool chk = dyn_seg_access(FC_ADDR,decode.big_op ? 4 : 2,true);
+		const bool chk = dyn_seg_checked(FC_ADDR);
+		if (chk) dyn_seg_access_store(decode.big_op ? 4 : 2,true);
 		gen_mov_regs(FC_OP2,FC_RETOP);
 		gen_mov_regs(FC_OP1,FC_ADDR);
 		if (chk) {

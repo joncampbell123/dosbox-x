@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: memory
+    accesses do the segment limit check and the TLB lookup in the generated
+    code and call C only when those cannot decide, instead of calling a C
+    helper for every access. About 18% fewer host cycles on the Doom
+    timedemo; Quake (FPU-bound) about 4% faster.
   - [AI] Disk I/O delay ("hard drive data rate limit", "floppy drive data
     rate limit"): wait with the CPU halted until the next interrupt or the
     end of the transfer time, instead of running a few idle instructions per
