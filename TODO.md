@@ -102,7 +102,11 @@ cache stubs 4%. Candidates, largest first:
   stub page 18% (mostly the dispatch stub: the table and TLB handler loads and
   its one shared indirect jump), DOSBox-X functions 26% (PIC_RunQueue 7.7%,
   CALLBACK_Idle 6.1%). CPU_Core_Dyn_X86_Run and MakeCodePage dropped off the top.
-- [ ] PIC_RunQueue 7.7% after the dispatch stub (5.8% before): check how often it runs per emulated millisecond.
+- [x] PIC_RunQueue 7.7% after the dispatch stub (5.8% before): not the dynamic
+  core. Nearly all of it (and CALLBACK_Idle 6%) was the disk I/O delay
+  (diskio_delay, dos.cpp) spinning CALLBACK_Idle, ~13 emulated cycles per main
+  loop trip. Fixed in eac0bf8d2: CALLBACK_IdleUntil halts the CPU until the next
+  interrupt or the end time; -18% host cycles on Doom, same emulated timing.
 - [ ] Writes to pages that hold translated code always call
   CodePageHandler::write* (cache.h). Not visible in Doom; profile a real-mode
   program where code, data and stack share pages.
