@@ -74,11 +74,13 @@ Measured 2026-12-16 on the Doom 1.9 shareware timedemo ("DOOM -nosound
 in 184 realtics"; 14.2 s): translated code 46%, DOSBox-X functions 45%, code
 cache stubs 4%. Candidates, largest first:
 
-- [ ] Return to C between blocks, about 21% (CPU_Core_Dyn_X86_Run 10.0%,
+- [x] Return to C between blocks, about 21% (CPU_Core_Dyn_X86_Run 10.0%,
   MakeCodePage 7.0%, runcode entry/exit 4.1%). Near RET, JMP/CALL Ev, far
   branches and INT end the block with BR_Normal; only direct jumps are linked.
-  Idea: look the next block up in generated code (linear EIP -> block table,
-  checked against the code page and code size), fall back on a miss.
+  Done in 873b3bf1a for x86-64 hosts: a stub looks linear CS:EIP up in dyn_dispatch
+  (filled by the run loop) and jumps to the block; -18% host cycles on Doom.
+  Not in heavy debug builds (breakpoint check). Emitting the lookup at each exit
+  measured the same as the shared stub.
 - [x] PUSH/POP always called dyn_stack_writed/readd (decoder.h dyn_push/dyn_pop),
   about 10% (7.1% + 2.8%). Done in 5ef73fc17 for x86-64 hosts: inline SS limit check
   plus the dyn_read_word/dyn_write_word TLB fast path; 9.4% fewer host
@@ -96,7 +98,11 @@ cache stubs 4%. Candidates, largest first:
   - [ ] Save: PUSHFQ costs about 2 cycles. LAHF/SETO would change the image
     format (gen_runcode init, exit stub, gen_save_flags, gen_needcarry, the 'F'
     call argument), estimated ~1%. Larger: skip the save when the flags are dead.
-- [ ] PIC_RunQueue 5.8%: check how often it runs per emulated millisecond.
+- [ ] Profile after 873b3bf1a (cycles 42.5G, CPU 10.1 s): translated blocks 53%,
+  stub page 18% (mostly the dispatch stub: the table and TLB handler loads and
+  its one shared indirect jump), DOSBox-X functions 26% (PIC_RunQueue 7.7%,
+  CALLBACK_Idle 6.1%). CPU_Core_Dyn_X86_Run and MakeCodePage dropped off the top.
+- [ ] PIC_RunQueue 7.7% after the dispatch stub (5.8% before): check how often it runs per emulated millisecond.
 - [ ] Writes to pages that hold translated code always call
   CodePageHandler::write* (cache.h). Not visible in Doom; profile a real-mode
   program where code, data and stack share pages.
