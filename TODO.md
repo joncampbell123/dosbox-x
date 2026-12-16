@@ -160,8 +160,12 @@ Dynrec also falls back to the normal core when paging is on.
   - [ ] FPU: every x87 instruction goes through the C FPU (fpu.cpp). fpu_Push (9%) and
     FPU_FXCH (5.5%) are tiny functions, so look at the 80-bit copies and per-instruction
     exception checks first. Larger: a host FPU path for the x86/x86-64 backends.
-  - [ ] Lazy flags: conditional jumps call get_ZF() etc. (8% in Doom). When the
+  - [x] Lazy flags: conditional jumps call get_ZF() etc. (8% in Doom). When the
     CMP/SUB/TEST that set the flags is in the same block, compute the condition inline.
+    Done in 2e86c8e83 for x86-64 hosts (gen_branchflag_inline, run-time check of
+    lflags.type): Doom 88.4 G -> 70.6 G host cycles. Not inline: PF conditions, CF
+    conditions after INC/DEC, ADC/SBB/NEG/shifts. Found on the way: SAHF lost OF after
+    a flag-setting instruction in the same block (fixed in 91a48d3a5).
   - [ ] Block dispatch: RET, indirect jumps, far transfers and INT return to
     CPU_Core_Dynrec_Run (MakeCodePage + FindCacheBlock). Add the lookup table and stub
     used by dynamic_x86 (873b3bf1a).
