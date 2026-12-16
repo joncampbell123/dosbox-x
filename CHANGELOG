@@ -1,4 +1,6 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec) uses the "dynamic core cache
+    block size" setting (it always translated up to 32 instructions).
   - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: while the
     guest has every x87 exception masked, x87 instructions run on the host
     FPU like on core=dynamic_x86 (the guest state is loaded into the host

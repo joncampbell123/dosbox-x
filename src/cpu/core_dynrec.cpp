@@ -313,8 +313,9 @@ Bits CPU_Core_Dynrec_Run(void) {
 			// no block found, thus translate the instruction stream
 			// unless the instruction is known to be modified
 			if (!chandler->invalidation_map || (chandler->invalidation_map[ip_point&4095]<4)) {
-				// translate up to 32 instructions
-				block=CreateCacheBlock(chandler,ip_point,32);
+				// translate up to "dynamic core cache block size" instructions (CreateCacheBlock
+				// ends the block earlier when its code space runs out)
+				block=CreateCacheBlock(chandler,ip_point,(Bitu)dynamic_core_cache_block_size);
 			} else {
 				dosbox_allow_nonrecursive_page_fault = true;
 				// let the normal core handle this instruction to avoid zero-sized blocks
