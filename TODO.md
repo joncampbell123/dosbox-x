@@ -160,6 +160,13 @@ Dynrec also falls back to the normal core when paging is on.
   - [ ] FPU: every x87 instruction goes through the C FPU (fpu.cpp). fpu_Push (9%) and
     FPU_FXCH (5.5%) are tiny functions, so look at the 80-bit copies and per-instruction
     exception checks first. Larger: a host FPU path for the x86/x86-64 backends.
+    Done in 3c3b74011: the checks after each x87 instruction are inline (x86-64), Quake
+    50.0 -> 53.0 fps. Left, in the shared fpu.cpp: fpu_Push 11%, FPU_FXCH 7%,
+    CheckInputs 6% of Quake. perf ls_bad_status2.stli_other counts about 1.2e9
+    store-to-load conflicts per 60 s of Quake, mostly in fpu_Push and CheckInputs: the
+    16-byte copies of FPU_Reg_80 (the value written as 8+2 bytes or by fstpt) and
+    partial-width read-modify-writes of fpu.sw bitfields (TOP, C1) next to 16-bit loads.
+    Copying only raw.l/raw.h of the input in fpu_Push alone gave no measurable gain.
   - [x] Lazy flags: conditional jumps call get_ZF() etc. (8% in Doom). When the
     CMP/SUB/TEST that set the flags is in the same block, compute the condition inline.
     Done in 2e86c8e83 for x86-64 hosts (gen_branchflag_inline, run-time check of
