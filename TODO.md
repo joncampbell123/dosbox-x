@@ -97,7 +97,18 @@ cache stubs 4%. Candidates, largest first:
     (needflags + protectflags): no measurable gain, dropped.
   - [ ] Save: PUSHFQ costs about 2 cycles. LAHF/SETO would change the image
     format (gen_runcode init, exit stub, gen_save_flags, gen_needcarry, the 'F'
-    call argument), estimated ~1%. Larger: skip the save when the flags are dead.
+    call argument), estimated ~1%.
+  - Not possible (checked 2026-12-16): skipping the save when a later
+    instruction overwrites the flags. The exception and page fault exits
+    (DynRunException/DynRunPageFault, the %F argument, decoder.h) take the guest
+    flags from the saved image, and the save is emitted right before the memory
+    access or helper call that can fault (#PF, #GP/#SS from the limit check),
+    whose exception frame must hold the flags from before the instruction (a #PF
+    restarts it). The inline fast path's own cmp/test clobber the host flags
+    before the slow path, so the save cannot move there. Every block also starts
+    with the cycle check exit, which needs them. Real mode without paging cannot
+    be assumed at translation time: the same blocks run later in V86 mode with
+    paging.
 - [ ] Profile after 873b3bf1a (cycles 42.5G, CPU 10.1 s): translated blocks 53%,
   stub page 18% (mostly the dispatch stub: the table and TLB handler loads and
   its one shared indirect jump), DOSBox-X functions 26% (PIC_RunQueue 7.7%,
