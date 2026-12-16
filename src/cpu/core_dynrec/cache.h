@@ -639,15 +639,8 @@ static void dyn_dispatch_init(void);
 
 static void cache_reset(void) {
 	if (cache_initialized) {
-		for (;;) {
-			if (cache.used_pages) {
-				CodePageHandlerDynRec * cpage=cache.used_pages;
-				CodePageHandlerDynRec * npage=cache.used_pages->next;
-				cpage->ClearRelease();
-				delete cpage;
-				cache.used_pages=npage;
-			} else break;
-		}
+		// ClearRelease moves the page to the free list, deleted below
+		while (cache.used_pages) cache.used_pages->ClearRelease();
 
 		if (cache_blocks == NULL) {
 			cache_blocks=(CacheBlockDynRec*)malloc(CACHE_BLOCKS*sizeof(CacheBlockDynRec));

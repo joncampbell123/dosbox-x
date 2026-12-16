@@ -2103,8 +2103,18 @@ static bool DRC_CALL_CONV dynrec_pop_dword(void) {
 	return false;
 }
 
+/* port handlers are C code that may use the host FPU (long double): not on the guest
+ * x87 state of the host FPU path (dyn_fpu_dh.h) */
+#ifdef DRC_DH_FPU
+static void dh_fpu_flush(void);
+#define DRC_DH_FLUSH() dh_fpu_flush()
+#else
+#define DRC_DH_FLUSH() do {} while (0)
+#endif
+
 static bool DRC_CALL_CONV dynrec_io_writeB(Bitu port) DRC_FC;
 static bool DRC_CALL_CONV dynrec_io_writeB(Bitu port) {
+	DRC_DH_FLUSH();
 	bool ex = CPU_IO_Exception(port,1);
 	if (!ex) IO_WriteB(port,reg_al);
 	return ex;
@@ -2112,6 +2122,7 @@ static bool DRC_CALL_CONV dynrec_io_writeB(Bitu port) {
 
 static bool DRC_CALL_CONV dynrec_io_writeW(Bitu port) DRC_FC;
 static bool DRC_CALL_CONV dynrec_io_writeW(Bitu port) {
+	DRC_DH_FLUSH();
 	bool ex = CPU_IO_Exception(port,2);
 	if (!ex) IO_WriteW(port,reg_ax);
 	return ex;
@@ -2119,6 +2130,7 @@ static bool DRC_CALL_CONV dynrec_io_writeW(Bitu port) {
 
 static bool DRC_CALL_CONV dynrec_io_writeD(Bitu port) DRC_FC;
 static bool DRC_CALL_CONV dynrec_io_writeD(Bitu port) {
+	DRC_DH_FLUSH();
 	bool ex = CPU_IO_Exception(port,4);
 	if (!ex) IO_WriteD(port,reg_eax);
 	return ex;
@@ -2126,6 +2138,7 @@ static bool DRC_CALL_CONV dynrec_io_writeD(Bitu port) {
 
 static bool DRC_CALL_CONV dynrec_io_readB(Bitu port) DRC_FC;
 static bool DRC_CALL_CONV dynrec_io_readB(Bitu port) {
+	DRC_DH_FLUSH();
 	bool ex = CPU_IO_Exception(port,1);
 	if (!ex) reg_al = (uint8_t)IO_ReadB(port);
 	return ex;
@@ -2133,6 +2146,7 @@ static bool DRC_CALL_CONV dynrec_io_readB(Bitu port) {
 
 static bool DRC_CALL_CONV dynrec_io_readW(Bitu port) DRC_FC;
 static bool DRC_CALL_CONV dynrec_io_readW(Bitu port) {
+	DRC_DH_FLUSH();
 	bool ex = CPU_IO_Exception(port,2);
 	if (!ex) reg_ax = (uint16_t)IO_ReadW(port);
 	return ex;
@@ -2140,6 +2154,7 @@ static bool DRC_CALL_CONV dynrec_io_readW(Bitu port) {
 
 static bool DRC_CALL_CONV dynrec_io_readD(Bitu port) DRC_FC;
 static bool DRC_CALL_CONV dynrec_io_readD(Bitu port) {
+	DRC_DH_FLUSH();
 	bool ex = CPU_IO_Exception(port,4);
 	if (!ex) reg_eax = (uint32_t)IO_ReadD(port);
 	return ex;

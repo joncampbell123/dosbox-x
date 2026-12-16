@@ -1,4 +1,15 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: while the
+    guest has every x87 exception masked, x87 instructions run on the host
+    FPU like on core=dynamic_x86 (the guest state is loaded into the host
+    FPU and saved back whenever the core returns, before the normal core and
+    port I/O handlers, and before the few instructions left to the C FPU:
+    FLDENV, FSTENV, FRSTOR, FSAVE, FINIT, FCLEX, FSTP m80, FISTP m64, FBSTP,
+    FCMOV, FCOMI). Unmasking an exception switches back to the C FPU. The
+    CR0.EM/TS check before each x87 instruction is inline. Quake timedemo
+    52 -> 137 fps.
+  - [AI] Dynamic recompiler: resetting the code cache freed each code page
+    twice (crash).
   - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: the checks
     after each x87 instruction (pending unmasked exception, pending IRQ) are
     done in the generated code, calling C only when an unmasked exception

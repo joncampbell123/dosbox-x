@@ -44,6 +44,8 @@
 #include "inout.h"
 #include "lazyflags.h"
 #include "pic.h"
+#include "fpu.h"
+#include "fpu/fpu_helpers.h"
 
 extern bool do_lds_wraparound;
 extern bool enable_fpu;
@@ -230,9 +232,22 @@ extern int dynamic_core_cache_block_size;
 
 static bool paging_warning = true;
 
+#ifdef DRC_DH_FPU
+// the host FPU path keeps the guest x87 state in the host FPU only inside the core
+#define DRC_DH_FPU_FLUSH() dh_fpu_flush()
+struct DrcDhFpuFlushOnReturn {
+	~DrcDhFpuFlushOnReturn() { dh_fpu_flush(); }
+};
+#else
+#define DRC_DH_FPU_FLUSH() do {} while (0)
+#endif
+
 Bits CPU_Core_Dynrec_Run(void) {
     if (CPU_Cycles <= 0)
 	    return CBRET_NONE;
+#ifdef DRC_DH_FPU
+	DrcDhFpuFlushOnReturn dh_fpu_flush_on_return;
+#endif
 
 #if defined(WIN32) && defined(_M_ARM)
     if (!is_win10) {
@@ -240,6 +255,7 @@ Bits CPU_Core_Dynrec_Run(void) {
             LOG_MSG("Dynamic core warning: Windows RT 8.x requires ARMv7 Thumb-2 dynarec core, which is not supported yet.");
             winrt_warning = false;
         }
+        DRC_DH_FPU_FLUSH();
         return CPU_Core_Normal_Run();
     }
 #endif
@@ -259,8 +275,14 @@ Bits CPU_Core_Dynrec_Run(void) {
             paging_warning = false;
         }
 
+        DRC_DH_FPU_FLUSH();
         return CPU_Core_Normal_Run();
     }
+
+#ifdef DRC_DH_FPU
+	// translate for the host FPU or the common FPU code as the control word asks
+	dh_fpu_mode_check();
+#endif
 
 	for (;;) {
 		dosbox_allow_nonrecursive_page_fault = false;
@@ -281,6 +303,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 		// page doesn't contain code or is special
 		if (GCC_UNLIKELY(!chandler)) {
 			dosbox_allow_nonrecursive_page_fault = true;
+			DRC_DH_FPU_FLUSH();
 			return CPU_Core_Normal_Run();
 		}
 
@@ -298,7 +321,11 @@ Bits CPU_Core_Dynrec_Run(void) {
 				cpu_cycles_count_t old_cycles=CPU_Cycles;
 				CPU_Cycles=1;
 				CPU_CycleLeft+=old_cycles;
+				DRC_DH_FPU_FLUSH();
 				Bits nc_retcode=CPU_Core_Normal_Run();
+#ifdef DRC_DH_FPU
+				dh_fpu_mode_check();
+#endif
 				if (!nc_retcode) {
 					CPU_Cycles=old_cycles-1;
 					CPU_CycleLeft-=old_cycles;
@@ -387,6 +414,7 @@ run_block:
 			CPU_CycleLeft+=CPU_Cycles;
 			CPU_Cycles=1;
 			dosbox_allow_nonrecursive_page_fault = true;
+			DRC_DH_FPU_FLUSH();
 			return CPU_Core_Normal_Run();
 
 		case BR_Link1:
@@ -420,6 +448,7 @@ Bits CPU_Core_Dynrec_Trap_Run(void) {
 	cpu.trap_skip = false;
 
 	// let the normal core execute the next (only one!) instruction
+	DRC_DH_FPU_FLUSH();
 	Bits ret=CPU_Core_Normal_Run();
 
 	// trap to int1 unless the last instruction deferred this

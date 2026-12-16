@@ -655,13 +655,21 @@ static void dyn_return(BlockReturnDynRec retcode,bool ret_exception=false) {
 	gen_return_function();
 }
 
-/* the dispatch stub in the link block page, after the link and run code (cache_init/reset) */
+#ifdef DRC_DH_FPU
+static void dh_fpu_init_stubs(void);
+#endif
+
+/* the dispatch stub and the host FPU stubs in the link block page, after the link and run
+ * code (cache_init/reset) */
 static void dyn_dispatch_init(void) {
 #ifdef DRC_DISPATCH
 	cache.pos=&cache_code_link_blocks[512];
 	gen_dispatch_init();
 	gen_mov_dword_to_reg_imm(FC_RETOP,BR_Normal);
 	gen_return_function();
+#endif
+#ifdef DRC_DH_FPU
+	dh_fpu_init_stubs();
 #endif
 }
 

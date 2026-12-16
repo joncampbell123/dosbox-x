@@ -25,23 +25,17 @@
 #include "dyn_fpu.h"
 #include <stddef.h>
 
+#ifndef DRC_INLINE_FPU_CHECKS
 static bool DynFpuInterruptPending()
 {
 	return PIC_IRQCheck != 0;
 }
-
-static void dyn_fpu_check_irqrequest()
-{
-#ifdef DRC_INLINE_FPU_CHECKS
-	// PIC_IRQCheck is 0 or 1
-	gen_mov_word_to_reg(FC_RETOP,(void*)&PIC_IRQCheck,true);
-	save_info_dynrec[used_save_info_dynrec].branch_pos =
-	        gen_create_branch_long_nonzero(FC_RETOP, true);
-#else
-	gen_call_function_raw(DynFpuInterruptPending);
-	save_info_dynrec[used_save_info_dynrec].branch_pos =
-	        gen_create_branch_long_nonzero(FC_RETOP, false);
 #endif
+
+// the branch leaves the block after the current instruction
+template <typename B> static void dyn_fpu_exit_after(B branch)
+{
+	save_info_dynrec[used_save_info_dynrec].branch_pos = branch;
 	if (!decode.cycles) decode.cycles++;
 	save_info_dynrec[used_save_info_dynrec].cycles = decode.cycles;
 	save_info_dynrec[used_save_info_dynrec].eip_change =
@@ -52,7 +46,25 @@ static void dyn_fpu_check_irqrequest()
 	used_save_info_dynrec++;
 }
 
-static void dyn_fpu_post_instruction(uint16_t opcode)
+static void dyn_fpu_check_irqrequest()
+{
+#ifdef DRC_INLINE_FPU_CHECKS
+	// PIC_IRQCheck is 0 or 1
+	gen_mov_word_to_reg(FC_RETOP,(void*)&PIC_IRQCheck,true);
+	dyn_fpu_exit_after(gen_create_branch_long_nonzero(FC_RETOP, true));
+#else
+	gen_call_function_raw(DynFpuInterruptPending);
+	dyn_fpu_exit_after(gen_create_branch_long_nonzero(FC_RETOP, false));
+#endif
+}
+
+#ifdef DRC_DH_FPU
+static void dh_emit_mode_exit(void);
+#endif
+
+// dh_mode: the block is translated for the host FPU (dyn_fpu_dh.h), and this instruction
+// ran in the common FPU code and may have unmasked an exception
+static void dyn_fpu_post_instruction(uint16_t opcode,bool dh_mode=false)
 {
 #ifdef DRC_INLINE_FPU_CHECKS
 	// FPU_NumericExceptionWithContext does nothing unless an unmasked exception is
@@ -70,6 +82,11 @@ static void dyn_fpu_post_instruction(uint16_t opcode)
 #ifdef DRC_INLINE_FPU_CHECKS
 	gen_im_fill(none);
 #endif
+#ifdef DRC_DH_FPU
+	if (dh_mode) dh_emit_mode_exit();
+#else
+	(void)dh_mode;
+#endif
 	dyn_fpu_check_irqrequest();
 }
 
@@ -82,9 +99,43 @@ static void dyn_fpu_post_wait()
 
 static void dyn_fpu_pre_instruction()
 {
+#ifdef DRC_INLINE_FPU_CHECKS
+	// FPU_CoprocessorException does nothing unless CR0.EM or CR0.TS is set
+	gen_im_memop(0xf6,0,&cpu.cr0,1,CR0_FPUEMULATION|CR0_TASKSWITCH);	// test byte [cpu.cr0],EM|TS
+	cache_addw(0x0074);					// jz over the call
+	uint8_t* none=cache.pos-1;
+#endif
 	gen_call_function_raw(FPU_CoprocessorException);
 	dyn_check_exception(FC_RETOP);
+#ifdef DRC_INLINE_FPU_CHECKS
+	gen_im_fill(none);
+#endif
 }
+
+#ifdef DRC_DH_FPU
+#include "dyn_fpu_dh.h"
+#define DYN_FPU_ESC(n,p6)											\
+			if (!enable_fpu) goto let_normal_core_handle_it;		\
+			if (p6 && dyn_fpu_is_p6_instruction(n)) goto let_normal_core_handle_it; \
+			dyn_fpu_pre_instruction();								\
+			if (drc_dh.active) {									\
+				dh_fpu_instruction(n,dyn_fpu_esc##n);				\
+				break;												\
+			}														\
+			dyn_fpu_esc##n();										\
+			dyn_fpu_post_instruction((n << 8) | (decode.modrm.mod << 6) | \
+			                         (decode.modrm.reg << 3) | decode.modrm.rm); \
+			break;
+#else
+#define DYN_FPU_ESC(n,p6)											\
+			if (!enable_fpu) goto let_normal_core_handle_it;		\
+			if (p6 && dyn_fpu_is_p6_instruction(n)) goto let_normal_core_handle_it; \
+			dyn_fpu_pre_instruction();								\
+			dyn_fpu_esc##n();										\
+			dyn_fpu_post_instruction((n << 8) | (decode.modrm.mod << 6) | \
+			                         (decode.modrm.reg << 3) | decode.modrm.rm); \
+			break;
+#endif
 
 #include "lock.h"
 static INLINE uint8_t LockPrefixRead(PhysPt address) {
@@ -593,65 +644,14 @@ restart_prefix:
 
 #ifdef CPU_FPU
 		// floating point instructions
-		case 0xd8:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc0();
-			dyn_fpu_post_instruction((0 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
-		case 0xd9:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc1();
-			dyn_fpu_post_instruction((1 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
-		case 0xda:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			if (dyn_fpu_is_p6_instruction(2)) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc2();
-			dyn_fpu_post_instruction((2 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
-		case 0xdb:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			if (dyn_fpu_is_p6_instruction(3)) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc3();
-			dyn_fpu_post_instruction((3 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
-		case 0xdc:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc4();
-			dyn_fpu_post_instruction((4 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
-		case 0xdd:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc5();
-			dyn_fpu_post_instruction((5 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
-		case 0xde:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc6();
-			dyn_fpu_post_instruction((6 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
-		case 0xdf:
-			if (!enable_fpu) goto let_normal_core_handle_it;
-			if (dyn_fpu_is_p6_instruction(7)) goto let_normal_core_handle_it;
-			dyn_fpu_pre_instruction();
-			dyn_fpu_esc7();
-			dyn_fpu_post_instruction((7 << 8) | (decode.modrm.mod << 6) |
-			                         (decode.modrm.reg << 3) | decode.modrm.rm);
-			break;
+		case 0xd8: DYN_FPU_ESC(0,false)
+		case 0xd9: DYN_FPU_ESC(1,false)
+		case 0xda: DYN_FPU_ESC(2,true)
+		case 0xdb: DYN_FPU_ESC(3,true)
+		case 0xdc: DYN_FPU_ESC(4,false)
+		case 0xdd: DYN_FPU_ESC(5,false)
+		case 0xde: DYN_FPU_ESC(6,false)
+		case 0xdf: DYN_FPU_ESC(7,true)
 #endif
 
 

@@ -1027,3 +1027,10 @@ static void gen_dispatch_jmp(void) {
 /* The checks after each x87 instruction (dyn_fpu_post_instruction) test the pending
  * exception and IRQ state inline instead of calling C every time (decoder.h). */
 #define DRC_INLINE_FPU_CHECKS
+
+/* x87 instructions run on the host FPU while the guest has every x87 exception masked
+ * (dyn_fpu_dh.h). Needs long double to be the x87 format: the common FPU registers are
+ * copied as they are. */
+#if defined(HAS_LONG_DOUBLE) && C_FPU
+#define DRC_DH_FPU
+#endif
