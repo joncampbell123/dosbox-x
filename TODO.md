@@ -157,7 +157,7 @@ Dynrec also falls back to the normal core when paging is on.
     Done in 790c19347 for x86-64 hosts (gen_mem_inline in risc_x64.h): Doom 102.9 G ->
     84.7 G host cycles, Quake 44.2 -> 45.9 fps. The RMW reads (ADC/SBB, RCL/RCR to
     memory) and POP r/m keep the C path. ARM64 (risc_armv8le.h) still calls C.
-  - [ ] FPU: every x87 instruction goes through the C FPU (fpu.cpp). fpu_Push (9%) and
+  - [x] FPU: every x87 instruction goes through the C FPU (fpu.cpp). fpu_Push (9%) and
     FPU_FXCH (5.5%) are tiny functions, so look at the 80-bit copies and per-instruction
     exception checks first. Larger: a host FPU path for the x86/x86-64 backends.
     Done in 3c3b74011: the checks after each x87 instruction are inline (x86-64), Quake
@@ -167,6 +167,13 @@ Dynrec also falls back to the normal core when paging is on.
     16-byte copies of FPU_Reg_80 (the value written as 8+2 bytes or by fstpt) and
     partial-width read-modify-writes of fpu.sw bitfields (TOP, C1) next to 16-bit loads.
     Copying only raw.l/raw.h of the input in fpu_Push alone gave no measurable gain.
+    Copying all register values as 8+2 bytes in fpu.cpp removed fpu_Push from the
+    conflict samples but gave no fps change either (reverted). dynamic_x86 without its
+    host FPU path (core=dynamic_nodhfpu) runs Quake at 55.7 fps, so nearly all of its
+    lead was that path. Done in 5a55d6bc8: host FPU path for the x86-64 backend
+    (dyn_fpu_dh.h), Quake 52 -> 137 fps. Open: no option to turn it off (like
+    core=dynamic_nodhfpu); port I/O flushes and reloads the state (dh_fpu_load 1.6%
+    of Quake, PIT reads).
   - [x] Lazy flags: conditional jumps call get_ZF() etc. (8% in Doom). When the
     CMP/SUB/TEST that set the flags is in the same block, compute the condition inline.
     Done in 2e86c8e83 for x86-64 hosts (gen_branchflag_inline, run-time check of
