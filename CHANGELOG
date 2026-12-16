@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: conditional
+    jumps and LOOPE/LOOPNE after ADD, SUB, CMP, AND, OR, XOR, TEST, INC or
+    DEC in the same block evaluate the condition in the generated code
+    instead of calling the C flag functions. About 20% fewer host cycles on
+    the Doom timedemo.
   - [AI] Dynamic recompiler: SAHF after a flag-setting instruction in the
     same block kept a wrong OF (JO/JL/JLE and their opposites after
     CMP + SAHF went the wrong way).

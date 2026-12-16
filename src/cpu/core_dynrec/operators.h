@@ -1398,6 +1398,11 @@ static uint32_t DRC_CALL_CONV dynrec_get_nzf_and_sf_eq_of(void)	{ return TFLG_NL
 
 
 static void dyn_branchflag_to_reg(BranchTypes btype) {
+#ifdef DRC_INLINE_CONDITIONS
+	// the type of the last flag-setting instruction of this block, checked at run time
+	uint8_t* done=nullptr;
+	if (mf_functions_num) done=gen_branchflag_inline((unsigned int)btype,mf_functions[mf_functions_num-1].ftype);
+#endif
 	switch (btype) {
 		case BR_O:gen_call_function_raw(dynrec_get_of);break;
 		case BR_NO:gen_call_function_raw(dynrec_get_nof);break;
@@ -1417,6 +1422,9 @@ static void dyn_branchflag_to_reg(BranchTypes btype) {
 		case BR_LE:gen_call_function_raw(dynrec_get_zf_or_sf_neq_of);break;
 		case BR_NLE:gen_call_function_raw(dynrec_get_nzf_and_sf_eq_of);break;
 	}
+#ifdef DRC_INLINE_CONDITIONS
+	if (done) gen_im_fill(done);
+#endif
 }
 
 

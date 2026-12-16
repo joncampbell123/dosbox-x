@@ -734,11 +734,13 @@ static void gen_im_rex(unsigned int reg,unsigned int index,unsigned int base) {
 	if (rex!=0x40u) cache_addb(rex);
 }
 
-// op reg32,[ptr] (imm_size 1: op byte [ptr],imm), RIP-relative when in reach, else through r11
-static void gen_im_memop(uint8_t op,unsigned int reg,const void* ptr,unsigned int imm_size,uint8_t imm) {
-	const Bitu len=((reg>>3u)?1u:0u)+1u+1u+4u+imm_size;
+// op reg,[ptr] (imm_size 1: op [ptr],imm8), RIP-relative when in reach, else through r11;
+// pfx is an operand size prefix (66h) or 0
+static void gen_im_memop(uint8_t op,unsigned int reg,const void* ptr,unsigned int imm_size,uint8_t imm,uint8_t pfx=0) {
+	const Bitu len=(pfx?1u:0u)+((reg>>3u)?1u:0u)+1u+1u+4u+imm_size;
 	const int64_t diff=(int64_t)(uintptr_t)ptr-((int64_t)(uintptr_t)cache_rwtox(cache.pos)+(int64_t)len);
 	if ((diff>>63)==(diff>>31)) {
+		if (pfx) cache_addb(pfx);
 		gen_im_rex(reg,0,0);
 		cache_addb(op);
 		cache_addb((uint8_t)(0x05u|((reg&7u)<<3u)));		// [rip+disp32]
@@ -746,6 +748,7 @@ static void gen_im_memop(uint8_t op,unsigned int reg,const void* ptr,unsigned in
 	} else {
 		cache_addw(0xbb49);					// mov r11,imm64
 		cache_addq((uint64_t)(uintptr_t)ptr);
+		if (pfx) cache_addb(pfx);
 		gen_im_rex(reg,0,11);
 		cache_addb(op);
 		cache_addb((uint8_t)(0x03u|((reg&7u)<<3u)));		// [r11]
@@ -818,6 +821,70 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 	else cache_addb(0x8b);						// mov reg,[r10+r8]
 	cache_addb((uint8_t)(0x04u|((reg&7u)<<3u)));
 	cache_addb(0x02);
+
+	cache_addw(0x00eb);						// jmp over the slow path
+	uint8_t* done=cache.pos-1;
+	for (unsigned int i=0;i<fix.count;i++) gen_im_fill(fix.pos[i]);
+	return done;
+}
+
+
+/* Inline condition for Jcc and LOOPE/LOOPNE (cc is the x86 condition code, BR_* order) when
+ * lflags.type is ftype, the type of the block's last flag-setting instruction: the operation
+ * is redone on the host from the lazy flag operands and SETcc gives the result in FC_RETOP.
+ * Any other type at run time goes to the slow path, the C getter call that follows. Covers
+ * ADD, SUB/CMP, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF. PF stays in C:
+ * get_PF takes the parity of the whole word or dword result. Returns the jump over the slow
+ * path, or nullptr when there is no inline form. */
+#define DRC_INLINE_CONDITIONS
+
+static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
+	enum { K_ADD, K_SUB, K_LOGIC, K_INC, K_DEC } kind;
+	Bitu size;
+	if (ftype>=t_ADDb && ftype<=t_ADDd) { kind=K_ADD; size=ftype-t_ADDb; }
+	else if (ftype>=t_SUBb && ftype<=t_SUBd) { kind=K_SUB; size=ftype-t_SUBb; }
+	else if (ftype>=t_CMPb && ftype<=t_CMPd) { kind=K_SUB; size=ftype-t_CMPb; }
+	else if (ftype>=t_ORb && ftype<=t_ORd) { kind=K_LOGIC; size=ftype-t_ORb; }
+	else if (ftype>=t_ANDb && ftype<=t_ANDd) { kind=K_LOGIC; size=ftype-t_ANDb; }
+	else if (ftype>=t_XORb && ftype<=t_XORd) { kind=K_LOGIC; size=ftype-t_XORb; }
+	else if (ftype>=t_TESTb && ftype<=t_TESTd) { kind=K_LOGIC; size=ftype-t_TESTb; }
+	else if (ftype>=t_INCb && ftype<=t_INCd) { kind=K_INC; size=ftype-t_INCb; }
+	else if (ftype>=t_DECb && ftype<=t_DECd) { kind=K_DEC; size=ftype-t_DECb; }
+	else return nullptr;
+	if (cc==0xa || cc==0xb) return nullptr;				// P, NP
+	if ((kind==K_INC || kind==K_DEC) && (cc==2 || cc==3 || cc==6 || cc==7)) return nullptr;	// B, NB, BE, NBE: CF
+	if (ftype>127) return nullptr;
+
+	DrcInlineMemFix fix;
+	fix.count=0;
+	gen_im_memop(0x83,7,&lflags.type,1,(uint8_t)ftype);		// cmp dword [lflags.type],ftype
+	gen_im_jcc(fix,0x5);						// jne slow
+
+	const uint8_t pfx=(size==1) ? 0x66 : 0;			// word operands
+	const uint8_t w=(size==0) ? 0 : 1;				// byte opcodes are one lower
+	switch (kind) {
+	case K_ADD:
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+		gen_im_memop((uint8_t)(0x02 + w),0,&lflags.var2,0,0,pfx);	// add al/ax/eax,[var2]
+		break;
+	case K_SUB:
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+		gen_im_memop((uint8_t)(0x3a + w),0,&lflags.var2,0,0,pfx);	// cmp al/ax/eax,[var2]
+		break;
+	case K_LOGIC:
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.res,0,0,pfx);	// mov al/ax/eax,[res]
+		if (pfx) cache_addb(pfx);
+		cache_addb((uint8_t)(0x84 + w));cache_addb(0xc0);		// test al/ax/eax,same
+		break;
+	case K_INC:
+	case K_DEC:
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+		if (pfx) cache_addb(pfx);
+		cache_addb((uint8_t)(0xfe + w));cache_addb(kind==K_INC ? 0xc0 : 0xc8);	// inc/dec al/ax/eax
+		break;
+	}
+	cache_addb(0x0f);cache_addb((uint8_t)(0x90+cc));cache_addb(0xc0);	// setcc al
+	cache_addb(0x0f);cache_addw(0xc0b6);					// movzx eax,al
 
 	cache_addw(0x00eb);						// jmp over the slow path
 	uint8_t* done=cache.pos-1;
