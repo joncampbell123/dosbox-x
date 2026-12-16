@@ -151,9 +151,12 @@ On x86-64 hosts dynamic_x86 is already faster; dynrec matters mostly on ARM, so 
 inline paths below also need risc_armv8le.h work (not testable on this machine).
 Dynrec also falls back to the normal core when paging is on.
 
-  - [ ] Inline memory fast path: every guest access calls a C helper (mem_readd_seg_drc
+  - [x] Inline memory fast path: every guest access calls a C helper (mem_readd_seg_drc
     alone is 14% of Doom). Emit the segment limit compare and the TLB lookup inline,
     calling C only on a miss, as dynamic_x86 does (dyn_seglimit_emit).
+    Done in 790c19347 for x86-64 hosts (gen_mem_inline in risc_x64.h): Doom 102.9 G ->
+    84.7 G host cycles, Quake 44.2 -> 45.9 fps. The RMW reads (ADC/SBB, RCL/RCR to
+    memory) and POP r/m keep the C path. ARM64 (risc_armv8le.h) still calls C.
   - [ ] FPU: every x87 instruction goes through the C FPU (fpu.cpp). fpu_Push (9%) and
     FPU_FXCH (5.5%) are tiny functions, so look at the 80-bit copies and per-instruction
     exception checks first. Larger: a host FPU path for the x86/x86-64 backends.
