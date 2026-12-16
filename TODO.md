@@ -62,6 +62,37 @@ Goal: make the full core compatible enough to run Windows 95.
   Checked with the "PF restart" group of doslib 386.EXE (2c3702cba) and
   Windows 95 at 4 MB RAM, which did not reach the desktop on core=full before.
 
+## Dynamic x86 core (core=dynamic_x86) speed
+
+Profiling: DOSBOX_X_PERF=jitdump and scripts/perf-dyn-x86.sh (6e58bdbf6).
+Profile with a build configured like ./build (--enable-debug); a
+--enable-debug=heavy build spends about 5% in DEBUG_HeavyIsBreakpoint and is
+slower overall (18 s against 14.2 s here).
+
+Measured 2026-12-16 on the Doom 1.9 shareware timedemo ("DOOM -nosound
+-timedemo demo3", cputype=pentium, cycles=fixed 2000000, always "2134 gametics
+in 184 realtics"; 14.2 s): translated code 46%, DOSBox-X functions 45%, code
+cache stubs 4%. Candidates, largest first:
+
+- [ ] Return to C between blocks, about 21% (CPU_Core_Dyn_X86_Run 10.0%,
+  MakeCodePage 7.0%, runcode entry/exit 4.1%). Near RET, JMP/CALL Ev, far
+  branches and INT end the block with BR_Normal; only direct jumps are linked.
+  Idea: look the next block up in generated code (linear EIP -> block table,
+  checked against the code page and code size), fall back on a miss.
+- [ ] PUSH/POP always call dyn_stack_writed/readd (decoder.h dyn_push/dyn_pop),
+  about 10% (7.1% + 2.8%). Give them the inline TLB fast path that
+  dyn_read_word/dyn_write_word have.
+- [ ] Guest flags are saved with PUSHFQ and restored with POPFQ
+  (gen_protectflags/gen_needflags, risc_x64.h) around every memory access and
+  helper call. In the hottest block (14.7%, a memory polling loop) a quarter of
+  its samples fall on the PUSHFQ. Ideas: LAHF/SETO + SAHF, or skip the save
+  when the flags are overwritten before use (decode the block first).
+- [ ] PIC_RunQueue 5.8%: check how often it runs per emulated millisecond.
+- [ ] Writes to pages that hold translated code always call
+  CodePageHandler::write* (cache.h). Not visible in Doom; profile a real-mode
+  program where code, data and stack share pages.
+- [ ] dynamic core cache block size (default 32): try 64/128.
+
 # Mapper: AUTOTYPE
 
 - [x] Crash at exit in Typer::Callback when DOSBox-X exits during a sequence
