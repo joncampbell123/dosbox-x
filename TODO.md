@@ -191,8 +191,9 @@ Dynrec also falls back to the normal core when paging is on.
     Done in 75b41c476 for x86-64 hosts (gen_stack_inline): Doom 69.2 G -> 58.6 G host
     cycles; Quake unchanged within noise. Expand-down SS, page crossings and accesses
     past the limit still call C.
-  - [ ] "dynamic core cache block size" is ignored by dynrec, which always translates
+  - [x] "dynamic core cache block size" is ignored by dynrec, which always translates
     32 instructions (core_dynrec.cpp CreateCacheBlock call). Not a speed issue.
+    Done in c76b94914. Quake: 80 fps at 1, 132-134 at 32, 126-135 at 128 (noise).
 
 # Mapper: AUTOTYPE
 
