@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: PUSH and
+    POP (also CALL/RET near) do the stack pointer update, the SS limit check
+    and the memory access in the generated code, calling C only for the
+    cases the fast compares cannot decide. About 15% fewer host cycles on
+    the Doom timedemo.
   - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: conditional
     jumps and LOOPE/LOOPNE after ADD, SUB, CMP, AND, OR, XOR, TEST, INC or
     DEC in the same block evaluate the condition in the generated code

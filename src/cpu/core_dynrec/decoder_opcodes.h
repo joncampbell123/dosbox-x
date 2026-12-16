@@ -407,17 +407,29 @@ static void dyn_lea(void) {
 
 // push FC_OP1 (dword or word); a stack fault leaves through the exception exit
 static void dyn_call_push(bool dword) {
+#ifdef DRC_INLINE_MEM
+	uint8_t* done=gen_stack_inline(true,dword ? 4 : 2,FC_OP1);
+#endif
 	if (dword) gen_call_function_raw(dynrec_push_dword);
 	else gen_call_function_raw(dynrec_push_word);
 	dyn_check_exception(FC_RETOP);
+#ifdef DRC_INLINE_MEM
+	gen_im_fill(done);
+#endif
 }
 
 // pop a dword or word into FC_RETOP; a stack fault leaves through the exception exit
 static void dyn_call_pop(bool dword) {
+#ifdef DRC_INLINE_MEM
+	uint8_t* done=gen_stack_inline(false,dword ? 4 : 2,FC_RETOP);
+#endif
 	if (dword) gen_call_function_raw(dynrec_pop_dword);
 	else gen_call_function_raw(dynrec_pop_word);
 	dyn_check_exception(FC_RETOP);
 	gen_mov_word_to_reg(FC_RETOP,&core_dynrec.readdata,true);
+#ifdef DRC_INLINE_MEM
+	gen_im_fill(done);
+#endif
 }
 
 static void dyn_push_seg(uint8_t seg) {
