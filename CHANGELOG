@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Dynamic recompiler: SAHF after a flag-setting instruction in the
+    same block kept a wrong OF (JO/JL/JLE and their opposites after
+    CMP + SAHF went the wrong way).
   - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: memory
     accesses do the segment limit check and the TLB lookup in the generated
     code and call C only when those cannot decide, instead of calling a C

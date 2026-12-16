@@ -1105,9 +1105,11 @@ static void dyn_cwd(void) {
 }
 
 static void dyn_sahf(void) {
+	// SAHF keeps OF, which dynrec_sahf takes from the lazy flags: the instructions before
+	// must keep their flag-setting versions
+	AcquireFlags(FLAG_OF);
 	MOV_REG_WORD16_TO_HOST_REG(FC_OP1,DRC_REG_EAX);
 	gen_call_function_raw(dynrec_sahf);
-	InvalidateFlags();
 }
 
 
