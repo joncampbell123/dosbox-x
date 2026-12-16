@@ -324,6 +324,7 @@ static BlockReturnDynX86 gen_runcodeInit(uint8_t *code) {
 	opcode(5).Emit8Reg(0x58);  // pop rbp
 	cache_addb(0xc3);          // ret
 
+	perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynx86 runcode+link stubs");
 	cache.pos = oldpos;
 	return gen_runcode(code);
 }

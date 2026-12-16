@@ -2601,6 +2601,7 @@ static void dyn_closeblock(void) {
 	//Shouldn't create empty block normally but let's do it like this
 	gen_protectflags();
 	dyn_fill_blocks();
+	perf_jit_block_done(cache_rwtox(cache.block.active->cache.start),cache.block.active->cache.start,cache.pos);
 	cache_closeblock();
 }
 
@@ -2920,6 +2921,7 @@ static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bit
 	Bits i;
 
 	cache_remap_rw();
+	perf_jit_block_start();
 
 /* Init a load of variables */
 	decode.code_start=start;

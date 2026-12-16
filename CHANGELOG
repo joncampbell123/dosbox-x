@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic x86 core (Linux): perf profiling support. With the
+    environment variable DOSBOX_X_PERF=jitdump (or =map) the core tells
+    perf which translated block, named by guest CS:EIP, each sample is in.
+    scripts/perf-dyn-x86.sh records, injects and writes the reports.
   - [AI] PC-98: port F0h bit 5 reports one IDE port at a time, as on the
     PC-9821Xa10/Xa9/Xa7/Xe10 and PC-9801BX4: writing port F1h resets a
     flip-flop, then reads alternate between the primary and secondary IDE
