@@ -166,9 +166,12 @@ Dynrec also falls back to the normal core when paging is on.
     lflags.type): Doom 88.4 G -> 70.6 G host cycles. Not inline: PF conditions, CF
     conditions after INC/DEC, ADC/SBB/NEG/shifts. Found on the way: SAHF lost OF after
     a flag-setting instruction in the same block (fixed in 91a48d3a5).
-  - [ ] Block dispatch: RET, indirect jumps, far transfers and INT return to
+  - [x] Block dispatch: RET, indirect jumps, far transfers and INT return to
     CPU_Core_Dynrec_Run (MakeCodePage + FindCacheBlock). Add the lookup table and stub
     used by dynamic_x86 (873b3bf1a).
+    Done in 4e3011a8b for x86-64 hosts (drc_dispatch, stub in the link block page): Doom
+    62.0 G -> 53.2 G host cycles, Quake 48.3 -> 50.0 fps. After the four x86-64 items
+    Doom is 102.9 G -> 53.2 G (dynamic_x86: 35.5 G), Quake 44.2 -> 50.0 fps.
   - [x] Stack: dynrec_push_dword/pop_dword/stack_faults (8.5%) should use the inline
     memory fast path once it exists.
     Done in 75b41c476 for x86-64 hosts (gen_stack_inline): Doom 69.2 G -> 58.6 G host
