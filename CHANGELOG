@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic core (dynamic_x86): string instructions (LODS, SCAS, CMPS,
+    MOVS, STOS, INS, OUTS) check the segment limit like ModR/M operands, as
+    the normal core does since the Windows 98 lstrlenA(NULL) fix: Windows 98
+    gives Win32 programs an expand-down flat data selector, so a NULL pointer
+    access must raise #GP.
   - [AI] Dynamic recompiler (core=dynamic_rec) on x86-64 hosts: guest writes
     to a page that holds translated code store directly when no translated
     code covers the bytes written, instead of calling the code page handler

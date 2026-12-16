@@ -28,6 +28,17 @@ enum STRING_OP_DYNX86 {
 	STR_CMPSB=24,STR_CMPSW,STR_CMPSD
 };
 
+/* The memory accesses of a string instruction get the segment limit check of a ModR/M operand
+ * (dyn_seglimit_check): the address in DREG(EA), segment seg_base. Windows 98 gives Win32
+ * programs an expand-down flat data selector, and kernel32 lstrlenA(NULL) depends on REPNE SCASB
+ * raising #GP there. A fault exits like a page fault does: (E)SI, (E)DI and (E)CX keep the
+ * progress made and the instruction restarts. */
+static void dyn_string_limit(DynReg * seg_base) {
+	decode.ea_seg=dyn_segreg_index(seg_base);
+	decode.ea_reg=DREG(EA);
+	decode.ea_check=(decode.ea_seg != 0xFFu);
+}
+
 static void dyn_string(STRING_OP_DYNX86 op) {
 	DynReg * si_base=decode.segprefix ? decode.segprefix : DREG(DS);
 	DynReg * di_base=DREG(ES);
@@ -96,6 +107,7 @@ static void dyn_string(STRING_OP_DYNX86 op) {
 		} else {
 			gen_lea(DREG(EA),si_base,DREG(ESI),0,0);
 		}
+		dyn_string_limit(si_base);
 		switch (op&3) {
 			case 0:dyn_read_byte(DREG(EA),tmp_reg,false);break;
 			case 1:dyn_read_word(DREG(EA),tmp_reg,false);break;
@@ -119,6 +131,7 @@ static void dyn_string(STRING_OP_DYNX86 op) {
 		} else {
 			gen_lea(DREG(EA),di_base,DREG(EDI),0,0);
 		}
+		dyn_string_limit(di_base);
 		if (cmp) {
 			switch (op&3) {
 			case 0:dyn_read_byte(DREG(EA),DREG(TMPD),false);break;
@@ -171,6 +184,7 @@ static void dyn_string(STRING_OP_DYNX86 op) {
 			}
 		}
 	}
+	decode.ea_check=false;
 	gen_releasereg(DREG(EA));gen_releasereg(DREG(TMPB));
 
 	/* update registers */
