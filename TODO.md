@@ -79,9 +79,11 @@ cache stubs 4%. Candidates, largest first:
   branches and INT end the block with BR_Normal; only direct jumps are linked.
   Idea: look the next block up in generated code (linear EIP -> block table,
   checked against the code page and code size), fall back on a miss.
-- [ ] PUSH/POP always call dyn_stack_writed/readd (decoder.h dyn_push/dyn_pop),
-  about 10% (7.1% + 2.8%). Give them the inline TLB fast path that
-  dyn_read_word/dyn_write_word have.
+- [x] PUSH/POP always called dyn_stack_writed/readd (decoder.h dyn_push/dyn_pop),
+  about 10% (7.1% + 2.8%). Done in 5ef73fc17 for x86-64 hosts: inline SS limit check
+  plus the dyn_read_word/dyn_write_word TLB fast path; 9.4% fewer host
+  instructions on the Doom timedemo. 32-bit hosts still call the helpers.
+  Not covered by a test: PUSH/POP at the limit of a 32-bit (B=1) stack.
 - [ ] Guest flags are saved with PUSHFQ and restored with POPFQ
   (gen_protectflags/gen_needflags, risc_x64.h) around every memory access and
   helper call. In the hottest block (14.7%, a memory polling loop) a quarter of
