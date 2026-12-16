@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic x86 core (x86-64 hosts): restore the saved guest flags with
+    SAHF and an ADD for OF instead of POPFQ, which is microcoded and several
+    times slower. CPUs without LAHF/SAHF in 64-bit mode keep POPFQ. About 3%
+    fewer host cycles on the Doom timedemo.
   - [AI] Dynamic x86 core (x86-64 hosts): PUSH and POP (and so CALL, RET
     and the other stack accesses) use an inline stack limit check and the
     inline TLB memory path instead of calling a C function each time.

@@ -16,6 +16,12 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+
 #if defined(_WIN64)
 enum {
 	X64_REG_RBX,
@@ -447,12 +453,30 @@ static void gen_synchreg(DynReg * dnew,DynReg * dsynch) {
 	}
 }
 
+/* LAHF/SAHF in 64-bit mode (CPUID 80000001h ECX bit 0), missing only on the first x86-64 CPUs */
+static bool x64_has_sahf = false;
+
 static void gen_needflags(void) {
-	if (!x64gen.flagsactive) {
-		x64gen.flagsactive=true;
+	if (x64gen.flagsactive) return;
+	x64gen.flagsactive=true;
+	if (!x64_has_sahf) {
 		opcode(0).set64().setrm(4).setimm(CALLSTACK,1).Emit8(0x83); // add rsp,8/40
 		cache_addb(0x9d);		//POPFQ
+		return;
 	}
+	/* Restore the guest flags (CF PF AF ZF SF OF, the only ones kept in the saved
+	 * EFLAGS image) without POPFQ, which is microcoded and several times slower:
+	 * OF from ADD AH,80h with the saved OF moved into bit 7 of AH, then the others
+	 * with SAHF. RAX is preserved through the free stack qword below the image. */
+	const bool spill = x64gen.regs[X64_REG_RAX]->dynreg != nullptr;
+	if (spill) opcode(0).set64().setea(4,-1,0,CALLSTACK-8).Emit8(0x89); // mov [rsp+0/32],rax
+	opcode(0).setea(4,-1,0,CALLSTACK).Emit8(0x8B);	// mov eax,[rsp+8/40]
+	cache_addb(0xc0);cache_addw(0x04e4);		// shl ah,4
+	cache_addb(0x80);cache_addw(0x80c4);		// add ah,80h (OF = saved OF)
+	cache_addw(0xc488);				// mov ah,al
+	cache_addb(0x9e);				// sahf
+	if (spill) opcode(0).set64().setea(4,-1,0,CALLSTACK-8).Emit8(0x8B); // mov rax,[rsp+0/32]
+	opcode(4).set64().setea(4,-1,0,CALLSTACK+8).Emit8(0x8D); // lea rsp,[rsp+16/48]
 }
 
 static void gen_protectflags(void) {
@@ -1285,6 +1309,18 @@ static void gen_return_fast(BlockReturnDynX86 retcode,bool ret_exception=false) 
 }
 
 static void gen_init(void) {
+	{
+		unsigned int a=0,b=0,c=0,d=0;
+#if defined(_MSC_VER)
+		int r[4];
+		__cpuid(r,(int)0x80000000);
+		if ((unsigned int)r[0] >= 0x80000001u) { __cpuid(r,(int)0x80000001); c=(unsigned int)r[2]; }
+		(void)a;(void)b;(void)d;
+#else
+		if (__get_cpuid(0x80000001u,&a,&b,&c,&d) == 0) c=0;
+#endif
+		x64_has_sahf = (c & 1u) != 0;
+	}
 	x64gen.regs[X64_REG_RAX]=new GenReg(0);
 	x64gen.regs[X64_REG_RCX]=new GenReg(1);
 	x64gen.regs[X64_REG_RDX]=new GenReg(2);
