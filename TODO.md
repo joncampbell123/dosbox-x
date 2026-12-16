@@ -43,9 +43,23 @@ and 286P.EXE (286_prefetch) and 386.EXE (386_prefetch, 486_prefetch).
   value.
 - The dynamic_rec core checks ModR/M operands, MOV moffs and PUSH/POP
   since 569d94473 (all the CPU tests pass there), but not FPU memory
-  operands, string instructions or PUSHA/POPA/ENTER/LEAVE, which go through
-  their own C functions. FPU operands are not checked by the normal core
-  either.
+  operands or PUSHA/POPA/ENTER/LEAVE, which go through their own C
+  functions. FPU operands are not checked by the normal core either.
+- [x] String instructions on the dynamic cores (found 2026-12-16 with the
+  Sims setup under Windows 98 on core=dynamic: invalid page fault in
+  _WUTL951.DLL, a NULL read; Win98's flat Win32 data selector is
+  expand-down, see 71471a2df for the normal core).
+  - dynamic_x86 did no limit check for any string instruction: dyn_string
+    left decode.ea_check cleared. Fixed in eb03acfad; a fault keeps the
+    (E)SI/(E)DI/(E)CX progress and restarts the instruction.
+  - dynamic_rec checked SCAS/CMPS (they go to the normal core) but not
+    MOVS/LODS/STOS. Fixed in 2b8aa8dd2: dynrec_string_slow sends an
+    instruction whose accesses (all REP iterations) leave the limit, wrap a
+    16-bit address or need other segment checks to the normal core.
+  - Test: a32 string instructions in real mode with (E)SI/(E)DI past FFFFh,
+    single and REP (17 cases), give the same #GP and registers as the normal
+    core on both dynamic cores. INS/OUTS are not in it. Not yet confirmed
+    that this fixes the Sims crash itself.
 
 ## Full core (core=full)
 
