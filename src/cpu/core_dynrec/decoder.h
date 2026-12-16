@@ -32,9 +32,16 @@ static bool DynFpuInterruptPending()
 
 static void dyn_fpu_check_irqrequest()
 {
+#ifdef DRC_INLINE_FPU_CHECKS
+	// PIC_IRQCheck is 0 or 1
+	gen_mov_word_to_reg(FC_RETOP,(void*)&PIC_IRQCheck,true);
+	save_info_dynrec[used_save_info_dynrec].branch_pos =
+	        gen_create_branch_long_nonzero(FC_RETOP, true);
+#else
 	gen_call_function_raw(DynFpuInterruptPending);
 	save_info_dynrec[used_save_info_dynrec].branch_pos =
 	        gen_create_branch_long_nonzero(FC_RETOP, false);
+#endif
 	if (!decode.cycles) decode.cycles++;
 	save_info_dynrec[used_save_info_dynrec].cycles = decode.cycles;
 	save_info_dynrec[used_save_info_dynrec].eip_change =
@@ -47,9 +54,22 @@ static void dyn_fpu_check_irqrequest()
 
 static void dyn_fpu_post_instruction(uint16_t opcode)
 {
+#ifdef DRC_INLINE_FPU_CHECKS
+	// FPU_NumericExceptionWithContext does nothing unless an unmasked exception is
+	// pending: (sw & ~cw & 3Fh) != 0
+	gen_im_memop(0x8b,HOST_EAX,&fpu.cw.reg,0,0,0x66);	// mov ax,[fpu.cw]
+	cache_addw(0xd0f7);					// not eax
+	gen_im_memop(0x23,HOST_EAX,&fpu.sw.reg,0,0,0x66);	// and ax,[fpu.sw]
+	cache_addb(0xa8);cache_addb(FPUStatusWord::exceptionMask);	// test al,3Fh
+	cache_addw(0x0074);					// jz over the call
+	uint8_t* none=cache.pos-1;
+#endif
 	gen_call_function_II(FPU_NumericExceptionWithContext,
 	                     decode.op_start - decode.code_start, opcode);
 	dyn_check_exception(FC_RETOP);
+#ifdef DRC_INLINE_FPU_CHECKS
+	gen_im_fill(none);
+#endif
 	dyn_fpu_check_irqrequest();
 }
 

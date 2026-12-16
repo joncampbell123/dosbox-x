@@ -1022,3 +1022,8 @@ static void gen_dispatch_jmp(void) {
 	cache_addb(0xe9);
 	cache_addd((uint32_t)(drc_dispatch_stub - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
 }
+
+
+/* The checks after each x87 instruction (dyn_fpu_post_instruction) test the pending
+ * exception and IRQ state inline instead of calling C every time (decoder.h). */
+#define DRC_INLINE_FPU_CHECKS
