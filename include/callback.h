@@ -96,6 +96,7 @@ static inline PhysPt CALLBACK_GetBase(void) {
 uint8_t CALLBACK_Allocate();
 
 void CALLBACK_Idle(void);
+void CALLBACK_IdleUntil(double endtime);
 
 
 void CALLBACK_RunRealInt(uint8_t intnum);

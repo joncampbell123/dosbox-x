@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Disk I/O delay ("hard drive data rate limit", "floppy drive data
+    rate limit"): wait with the CPU halted until the next interrupt or the
+    end of the transfer time, instead of running a few idle instructions per
+    trip through the main loop. Same emulated timing; about 18% fewer host
+    cycles on the Doom timedemo, which reads its WAD during the demo.
   - [AI] Dynamic x86 core (x86-64 hosts): block exits whose target is only
     known at run time (near RET, JMP/CALL through a register or memory, far
     transfers, INT) look the next translated block up in a small table in

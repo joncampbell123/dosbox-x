@@ -1211,6 +1211,7 @@ extern void *fmport_a_pic_event_PIC_Event;
 extern void *fmport_b_pic_event_PIC_Event;
 extern void *PC98_Mouse_Tick_PIC_Event;						// Keyboard.cpp
 extern void *AutoType_PIC_Event_PIC_Event;					// sdl_mapper.cpp
+extern void *CALLBACK_IdleUntil_Wake_PIC_Event;				// callback.cpp
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
 void CS4231_RestoreEvents(void);
@@ -1251,6 +1252,7 @@ const void *pic_state_event_table[] = {
 	//NE2000_TX_Event_PIC_Event,
 	PC98_Mouse_Tick_PIC_Event,	// last, so the indexes of the others stay as older states have them
 	AutoType_PIC_Event_PIC_Event,	// AUTOTYPE (sdl_mapper.cpp); new entries go after it, for the same reason
+	CALLBACK_IdleUntil_Wake_PIC_Event,	// disk I/O delay wait (callback.cpp)
 };
 
 

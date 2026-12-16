@@ -21,6 +21,7 @@
 #include <cstdint>
 
 #include "callback.h"
+#include "pic.h"
 #include "logging.h"
 #include "bios.h"
 #include "cpu.h"
@@ -160,6 +161,51 @@ void CALLBACK_Idle(void) {
 	CPU_CycleLeft += CPU_Cycles - 1; /* Ahem: This makes the CPU execute instructions to handle IRQs and then come back. Nothing more. */
 	CPU_Cycles = 1;
 	DOSBOX_RunMachine();
+	reg_eip=oldeip;
+	SegSet16(cs,oldcs);
+	SETFLAGBIT(IF,oldIF);
+	if (!CPU_CycleAutoAdjust && CPU_Cycles>0) {
+		CPU_CycleLeft += CPU_Cycles;
+		CPU_Cycles = 0;
+	}
+}
+
+/* Waiting until a set emulated time with interrupts serviced, for the disk I/O delay. CALLBACK_Idle()
+ * runs a few instructions per call, so a wait of a millisecond took thousands of trips through the
+ * main loop; this one halts the CPU instead (as HLT would, but set from here, so it works in V86
+ * mode too), which takes the time up to the next interrupt or event in one step. An interrupt ends
+ * the halt as usual and its handler returns into the stub; a PIC event at the end time moves EIP
+ * past the halt position otherwise. Returns at the end time at the latest. It uses the stub of
+ * CALLBACK_Idle() (NOPs, then the stop callback), halted on its first NOP: no callback of its own,
+ * which would renumber the later callbacks that save states keep in memory. */
+bool CPU_IsHLTed(void);
+
+static void CALLBACK_IdleUntil_Wake(Bitu val) {
+	(void)val;
+	const uint32_t eip = CB_SOFFSET+call_idle*CB_SIZE;
+	if (CPU_IsHLTed() && cpu.hlt.cs == CB_SEG && cpu.hlt.eip == eip &&
+		SegValue(cs) == CB_SEG && reg_eip == eip)
+		reg_eip = eip + 1;	/* past the first NOP: HLT_Decode resumes, the stub runs to the stop callback */
+}
+
+void *CALLBACK_IdleUntil_Wake_PIC_Event = (void*)((uintptr_t)CALLBACK_IdleUntil_Wake);	/* save state table (pic.cpp) */
+
+void CALLBACK_IdleUntil(double endtime) {
+	const double delay = endtime - (double)PIC_FullIndex();
+	if (delay <= 0) return;
+
+	Bitu oldIF=GETFLAG(IF);
+	SETFLAGBIT(IF,true);
+	uint16_t oldcs=SegValue(cs);
+	uint32_t oldeip=reg_eip;
+	SegSet16(cs,CB_SEG);
+	reg_eip=CB_SOFFSET+call_idle*CB_SIZE;
+	PIC_AddEvent(CALLBACK_IdleUntil_Wake,delay);
+	CPU_CycleLeft += CPU_Cycles;
+	CPU_Cycles = 0;
+	CPU_HLT(reg_eip);
+	DOSBOX_RunMachine();
+	PIC_RemoveEvents(CALLBACK_IdleUntil_Wake);
 	reg_eip=oldeip;
 	SegSet16(cs,oldcs);
 	SETFLAGBIT(IF,oldIF);
