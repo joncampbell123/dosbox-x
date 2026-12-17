@@ -1885,6 +1885,96 @@ static uint32_t DRC_CALL_CONV dynrec_scas_cmps(uint32_t info) {
 	}
 }
 
+/* REP MOVS/STOS element loops. Runs of elements whose bytes stay in one page with a direct TLB
+ * pointer (read for the source, write for the destination: code pages, ROM and I/O handlers have
+ * none) and do not wrap the index are done on host pointers, element by element in the same order
+ * as before (an overlapping MOVSB still repeats the pattern); other elements go through mem_read*
+ * and mem_write* one at a time. SI/DI are stored after each run or element, as before. */
+template <typename T> static inline T drc_str_host_read(const HostPt p) {
+	if (sizeof(T)==1) return (T)host_readb(p);
+	if (sizeof(T)==2) return (T)host_readw(p);
+	return (T)host_readd(p);
+}
+template <typename T> static inline void drc_str_host_write(const HostPt p,const T v) {
+	if (sizeof(T)==1) host_writeb(p,(uint8_t)v);
+	else if (sizeof(T)==2) host_writew(p,(uint16_t)v);
+	else host_writed(p,(uint32_t)v);
+}
+template <typename T> static inline void drc_str_mem_write(const PhysPt addr,const T v) {
+	if (sizeof(T)==1) mem_writeb(addr,(uint8_t)v);
+	else if (sizeof(T)==2) mem_writew(addr,(uint16_t)v);
+	else mem_writed(addr,(uint32_t)v);
+}
+/* elements of size bytes from index idx on, stepping up (DF=0) or down, that stay in the page of
+ * base+idx and in the index range 0..mask; 0 when the first one does not */
+static inline uint32_t drc_str_run(const PhysPt base,const uint32_t idx,const bool up,const uint32_t mask,const uint32_t size) {
+	const uint32_t off=(uint32_t)(base+idx) & 0xfffu;
+	if (off+size>0x1000u || idx>mask-(size-1u)) return 0;
+	if (up) {
+		const uint32_t in_page=(0x1000u-off-size)/size+1u;
+		const uint32_t in_index=(mask-(size-1u)-idx)/size+1u;
+		return in_page<in_index ? in_page : in_index;
+	} else {
+		const uint32_t in_page=off/size+1u;
+		const uint32_t in_index=idx/size+1u;
+		return in_page<in_index ? in_page : in_index;
+	}
+}
+template <typename T,bool big> static inline void drc_str_set_index(const unsigned int reg,const uint32_t v) {
+	if (big) cpu_regs.regs[reg].dword[DW_INDEX]=v;
+	else cpu_regs.regs[reg].word[W_INDEX]=(uint16_t)v;
+}
+template <typename T,bool big> static void drc_movs_run(uint32_t count,const int32_t dir,const PhysPt si_base,const PhysPt di_base) {
+	const uint32_t mask=big ? 0xFFFFFFFFu : 0xFFFFu;
+	const bool up=dir>0;
+	const uint32_t step=(uint32_t)(dir*(int32_t)sizeof(T));
+	while (count) {
+		uint32_t si=big ? reg_esi : reg_si,di=big ? reg_edi : reg_di;
+		uint32_t n=drc_str_run(si_base,si,up,mask,sizeof(T));
+		if (n) { const uint32_t nd=drc_str_run(di_base,di,up,mask,sizeof(T)); if (nd<n) n=nd; }
+		const HostPt rp=n ? get_tlb_read(si_base+si) : nullptr;
+		const HostPt wp=rp ? get_tlb_write(di_base+di) : nullptr;
+		if (wp) {
+			if (n>count) n=count;
+			HostPt s=rp+(PhysPt)(si_base+si),d=wp+(PhysPt)(di_base+di);
+			for (uint32_t i=0;i<n;i++) {
+				drc_str_host_write<T>(d,drc_str_host_read<T>(s));
+				s+=(intptr_t)(int32_t)step;d+=(intptr_t)(int32_t)step;
+			}
+			si+=n*step;di+=n*step;count-=n;
+		} else {
+			drc_str_mem_write<T>(di_base+di,dynrec_scmp_read<T>(si_base+si));
+			si+=step;di+=step;count--;
+		}
+		drc_str_set_index<T,big>(REGI_SI,si & mask);
+		drc_str_set_index<T,big>(REGI_DI,di & mask);
+	}
+}
+template <typename T,bool big> static void drc_stos_run(uint32_t count,const int32_t dir,const PhysPt di_base) {
+	const uint32_t mask=big ? 0xFFFFFFFFu : 0xFFFFu;
+	const bool up=dir>0;
+	const uint32_t step=(uint32_t)(dir*(int32_t)sizeof(T));
+	const T v=(T)reg_eax;
+	while (count) {
+		uint32_t di=big ? reg_edi : reg_di;
+		uint32_t n=drc_str_run(di_base,di,up,mask,sizeof(T));
+		const HostPt wp=n ? get_tlb_write(di_base+di) : nullptr;
+		if (wp) {
+			if (n>count) n=count;
+			HostPt d=wp+(PhysPt)(di_base+di);
+			for (uint32_t i=0;i<n;i++) {
+				drc_str_host_write<T>(d,v);
+				d+=(intptr_t)(int32_t)step;
+			}
+			di+=n*step;count-=n;
+		} else {
+			drc_str_mem_write<T>(di_base+di,v);
+			di+=step;count--;
+		}
+		drc_str_set_index<T,big>(REGI_DI,di & mask);
+	}
+}
+
 static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
 static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index,PhysPt si_base,PhysPt di_base) {
 	uint16_t count_left;
@@ -1895,11 +1985,7 @@ static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	for (;count>0;count--) {
-		mem_writeb(di_base+reg_di,mem_readb(si_base+reg_si));
-		reg_si+=add_index;
-		reg_di+=add_index;
-	}
+	drc_movs_run<uint8_t,false>(count,add_index,si_base,di_base);
 	return count_left;
 }
 
@@ -1913,11 +1999,7 @@ static uint32_t DRC_CALL_CONV dynrec_movsb_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	for (;count>0;count--) {
-		mem_writeb(di_base+reg_edi,mem_readb(si_base+reg_esi));
-		reg_esi+=add_index;
-		reg_edi+=add_index;
-	}
+	drc_movs_run<uint8_t,true>(count,add_index,si_base,di_base);
 	return count_left;
 }
 
@@ -1931,12 +2013,7 @@ static uint16_t DRC_CALL_CONV dynrec_movsw_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=1;
-	for (;count>0;count--) {
-		mem_writew(di_base+reg_di,mem_readw(si_base+reg_si));
-		reg_si+=add_index;
-		reg_di+=add_index;
-	}
+	drc_movs_run<uint16_t,false>(count,add_index,si_base,di_base);
 	return count_left;
 }
 
@@ -1950,12 +2027,7 @@ static uint32_t DRC_CALL_CONV dynrec_movsw_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=1;
-	for (;count>0;count--) {
-		mem_writew(di_base+reg_edi,mem_readw(si_base+reg_esi));
-		reg_esi+=add_index;
-		reg_edi+=add_index;
-	}
+	drc_movs_run<uint16_t,true>(count,add_index,si_base,di_base);
 	return count_left;
 }
 
@@ -1969,12 +2041,7 @@ static uint16_t DRC_CALL_CONV dynrec_movsd_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=2;
-	for (;count>0;count--) {
-		mem_writed(di_base+reg_di,mem_readd(si_base+reg_si));
-		reg_si+=add_index;
-		reg_di+=add_index;
-	}
+	drc_movs_run<uint32_t,false>(count,add_index,si_base,di_base);
 	return count_left;
 }
 
@@ -1988,12 +2055,7 @@ static uint32_t DRC_CALL_CONV dynrec_movsd_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=2;
-	for (;count>0;count--) {
-		mem_writed(di_base+reg_edi,mem_readd(si_base+reg_esi));
-		reg_esi+=add_index;
-		reg_edi+=add_index;
-	}
+	drc_movs_run<uint32_t,true>(count,add_index,si_base,di_base);
 	return count_left;
 }
 
@@ -2115,10 +2177,7 @@ static uint16_t DRC_CALL_CONV dynrec_stosb_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	for (;count>0;count--) {
-		mem_writeb(di_base+reg_di,reg_al);
-		reg_di+=add_index;
-	}
+	drc_stos_run<uint8_t,false>(count,add_index,di_base);
 	return count_left;
 }
 
@@ -2132,10 +2191,7 @@ static uint32_t DRC_CALL_CONV dynrec_stosb_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	for (;count>0;count--) {
-		mem_writeb(di_base+reg_edi,reg_al);
-		reg_edi+=add_index;
-	}
+	drc_stos_run<uint8_t,true>(count,add_index,di_base);
 	return count_left;
 }
 
@@ -2149,11 +2205,7 @@ static uint16_t DRC_CALL_CONV dynrec_stosw_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=1;
-	for (;count>0;count--) {
-		mem_writew(di_base+reg_di,reg_ax);
-		reg_di+=add_index;
-	}
+	drc_stos_run<uint16_t,false>(count,add_index,di_base);
 	return count_left;
 }
 
@@ -2167,11 +2219,7 @@ static uint32_t DRC_CALL_CONV dynrec_stosw_dword(uint32_t count,int32_t add_inde
 		count=(uint32_t) CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=1;
-	for (;count>0;count--) {
-		mem_writew(di_base+reg_edi,reg_ax);
-		reg_edi+=add_index;
-	}
+	drc_stos_run<uint16_t,true>(count,add_index,di_base);
 	return count_left;
 }
 
@@ -2185,11 +2233,7 @@ static uint16_t DRC_CALL_CONV dynrec_stosd_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=2;
-	for (;count>0;count--) {
-		mem_writed(di_base+reg_di,reg_eax);
-		reg_di+=add_index;
-	}
+	drc_stos_run<uint32_t,false>(count,add_index,di_base);
 	return count_left;
 }
 
@@ -2203,11 +2247,7 @@ static uint32_t DRC_CALL_CONV dynrec_stosd_dword(uint32_t count,int32_t add_inde
 		count=(uint32_t) CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	add_index<<=2;
-	for (;count>0;count--) {
-		mem_writed(di_base+reg_edi,reg_eax);
-		reg_edi+=add_index;
-	}
+	drc_stos_run<uint32_t,true>(count,add_index,di_base);
 	return count_left;
 }
 

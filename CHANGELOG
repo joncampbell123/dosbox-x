@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_rec core: REP MOVS and REP STOS copy or fill runs of elements that stay
+    in one page with direct host pointers (no code page, ROM or I/O handler) on the host
+    instead of one memory call per element, in the same element order. A REP MOVSD/
+    STOSB/MOVSW loop: 1.78 s -> 0.42 s host user time.
   - [AI] dynamic_rec core (x86-64): conditional jumps and SETcc after NEG, and the CF
     conditions (JC/JNC/JBE/JA) after INC and DEC, are evaluated inline. A neg/js,
     neg/jc, dec/jbe loop: 2.77 s -> 1.85 s host user time.
