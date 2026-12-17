@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Normal, prefetch, 286 and simple cores: the "Limit check" and
+    "Segment limit violation" messages for each segment limit #GP in string
+    instructions and moffs MOVs are now CPU log messages (LOG_CPU) instead of
+    always printed. Programs that use these faults on purpose (fake linear
+    framebuffers) or loop on one no longer flood the log.
   - [AI] normal, prefetch and simple cores: REP MOVS and REP STOS copy or fill runs of
     elements that stay in one page with direct host pointers and pass the segment limit
     checks on the host, as the dynamic_rec core now does. With "interruptible rep string

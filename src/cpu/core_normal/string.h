@@ -319,17 +319,17 @@ void DoString(STRING_OP_NORMAL type) {
 							if (do_seg_limits) {
 								if (Segs.expanddown[es]) {
 									if (di_index <= SegLimit(es)) {
-										LOG_MSG("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
 								else {
 									if (((uint64_t)di_index+1ULL-1ULL) > (uint64_t)SegLimit(es)) {
 										if (SegLimit(es) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-											LOG_MSG("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)1U,
+											LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)1U,
 													(unsigned int)(di_index+1U-1U),(unsigned int)SegLimit(es));
-											LOG_MSG("Segment limit violation");
+											LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 											throw GuestGenFaultException();
 										}
 									}
@@ -350,17 +350,17 @@ void DoString(STRING_OP_NORMAL type) {
 						if (do_seg_limits) {
 							if (Segs.expanddown[es]) {
 								if (di_index <= SegLimit(es)) {
-									LOG_MSG("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)di_index+2ULL-1ULL) > (uint64_t)SegLimit(es)) {
 									if (SegLimit(es) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)2U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)2U,
 												(unsigned int)(di_index+2U-1U),(unsigned int)SegLimit(es));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
@@ -380,17 +380,17 @@ void DoString(STRING_OP_NORMAL type) {
 						if (do_seg_limits) {
 							if (Segs.expanddown[es]) {
 								if (di_index <= SegLimit(es)) {
-									LOG_MSG("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)di_index+4ULL-1ULL) > (uint64_t)SegLimit(es)) {
 									if (SegLimit(es) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)4U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)4U,
 												(unsigned int)(di_index+4U-1U),(unsigned int)SegLimit(es));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
@@ -410,17 +410,17 @@ void DoString(STRING_OP_NORMAL type) {
 						if (do_seg_limits) {
 							if (Segs.expanddown[core.base_val_ds]) {
 								if (si_index <= SegLimit(core.base_val_ds)) {
-									LOG_MSG("Limit check %x <= %x (E) DS:SI",(unsigned int)si_index,(unsigned int)SegLimit(core.base_val_ds));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) DS:SI",(unsigned int)si_index,(unsigned int)SegLimit(core.base_val_ds));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)si_index+1ULL-1ULL) > (uint64_t)SegLimit(core.base_val_ds)) {
 									if (SegLimit(core.base_val_ds) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x DS:SI",(unsigned int)si_index,(unsigned int)1U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x DS:SI",(unsigned int)si_index,(unsigned int)1U,
 												(unsigned int)(si_index+1U-1U),(unsigned int)SegLimit(core.base_val_ds));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
@@ -428,17 +428,17 @@ void DoString(STRING_OP_NORMAL type) {
 
 							if (Segs.expanddown[es]) {
 								if (di_index <= SegLimit(es)) {
-									LOG_MSG("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)di_index+1ULL-1ULL) > (uint64_t)SegLimit(es)) {
 									if (SegLimit(es) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)1U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)1U,
 												(unsigned int)(di_index+1U-1U),(unsigned int)SegLimit(es));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
@@ -459,17 +459,17 @@ void DoString(STRING_OP_NORMAL type) {
 						if (do_seg_limits) {
 							if (Segs.expanddown[core.base_val_ds]) {
 								if (si_index <= SegLimit(core.base_val_ds)) {
-									LOG_MSG("Limit check %x <= %x (E) DS:SI",(unsigned int)si_index,(unsigned int)SegLimit(core.base_val_ds));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) DS:SI",(unsigned int)si_index,(unsigned int)SegLimit(core.base_val_ds));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)si_index+2ULL-1ULL) > (uint64_t)SegLimit(core.base_val_ds)) {
 									if (SegLimit(core.base_val_ds) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x DS:SI",(unsigned int)si_index,(unsigned int)2U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x DS:SI",(unsigned int)si_index,(unsigned int)2U,
 												(unsigned int)(si_index+2U-1U),(unsigned int)SegLimit(core.base_val_ds));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
@@ -477,17 +477,17 @@ void DoString(STRING_OP_NORMAL type) {
 
 							if (Segs.expanddown[es]) {
 								if (di_index <= SegLimit(es)) {
-									LOG_MSG("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)di_index+2ULL-1ULL) > (uint64_t)SegLimit(es)) {
 									if (SegLimit(es) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)2U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)2U,
 												(unsigned int)(di_index+2U-1U),(unsigned int)SegLimit(es));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
@@ -521,17 +521,17 @@ void DoString(STRING_OP_NORMAL type) {
 						if (do_seg_limits) {
 							if (Segs.expanddown[core.base_val_ds]) {
 								if (si_index <= SegLimit(core.base_val_ds)) {
-									LOG_MSG("Limit check %x <= %x (E) DS:SI",(unsigned int)si_index,(unsigned int)SegLimit(core.base_val_ds));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) DS:SI",(unsigned int)si_index,(unsigned int)SegLimit(core.base_val_ds));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)si_index+4ULL-1ULL) > (uint64_t)SegLimit(core.base_val_ds)) {
 									if (SegLimit(core.base_val_ds) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x DS:SI",(unsigned int)si_index,(unsigned int)4U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x DS:SI",(unsigned int)si_index,(unsigned int)4U,
 												(unsigned int)(si_index+4U-1U),(unsigned int)SegLimit(core.base_val_ds));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}
@@ -539,17 +539,17 @@ void DoString(STRING_OP_NORMAL type) {
 
 							if (Segs.expanddown[es]) {
 								if (di_index <= SegLimit(es)) {
-									LOG_MSG("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
-									LOG_MSG("Segment limit violation");
+									LOG(LOG_CPU,LOG_NORMAL)("Limit check %x <= %x (E) ES:DI",(unsigned int)di_index,(unsigned int)SegLimit(es));
+									LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 									throw GuestGenFaultException();
 								}
 							}
 							else {
 								if (((uint64_t)di_index+4ULL-1ULL) > (uint64_t)SegLimit(es)) {
 									if (SegLimit(es) != EANoSegmentLimitMagic || CPU_SegLimitWrapFaults()) {
-										LOG_MSG("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)4U,
+										LOG(LOG_CPU,LOG_NORMAL)("Limit check %x+%x-1 = %x > %x ES:DI",(unsigned int)di_index,(unsigned int)4U,
 												(unsigned int)(di_index+4U-1U),(unsigned int)SegLimit(es));
-										LOG_MSG("Segment limit violation");
+										LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 										throw GuestGenFaultException();
 									}
 								}

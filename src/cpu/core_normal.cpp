@@ -263,7 +263,7 @@ dispatch_opcode:
 			CPU_Exception(6,0);
 			continue;
 		gp_fault:
-			LOG_MSG("Segment limit violation");
+			LOG(LOG_CPU,LOG_NORMAL)("Segment limit violation");
 			CPU_Exception(EXCEPTION_GP,0);
 			continue;
 		}
