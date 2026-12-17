@@ -1373,6 +1373,39 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	gen_fill_jump(jmp_loc);
 }
 
+/* A write of size bytes of val at the linear address in addr whose page has no direct pointer in
+ * the TLB: when its write handler is a dynamic core code page (the CodePageHandler vtable) that
+ * takes writes directly (fast_write) and no translated code covers the bytes written (write_map),
+ * store into the page memory and jump to done; else go on to the C call that follows. tmp and tmp2
+ * are free registers (both below 8 for a high byte register value). Returns false and emits
+ * nothing when paging.tlb.writehandler is out of reach of a 32-bit displacement from cpu_regs. */
+static bool dyn_codepage_write_inline(int addr,int val,int tmp,int tmp2,unsigned int size,bool high,uint8_t** done) {
+	const Bits wh=(Bits)paging.tlb.writehandler-(Bits)&cpu_regs;
+	if (wh != (Bits)(int32_t)wh) return false;
+	dyn_codepage_layout_init();
+	uint8_t* slow[3];
+
+	opcode(tmp).setrm(addr).Emit8(0x8B);				// mov tmpd,addrd
+	opcode(5).setrm(tmp).setimm(12,1).Emit8(0xC1);			// shr tmpd,12
+	opcode(tmp).set64().setea(5,tmp,3,wh).Emit8(0x8B);		// mov tmp,[rbp+tmp*8+writehandler]
+	gen_load_imm(tmp2,(Bitu)dyn_codepage_layout.vptr);		// mov tmp2,vptr
+	opcode(tmp2).set64().setea(tmp).Emit8(0x39);			// cmp [tmp],tmp2
+	slow[0]=gen_create_branch(BR_NZ);
+	opcode(tmp2).setrm(addr).Emit8(0x8B);				// mov tmp2d,addrd
+	opcode(4).setrm(tmp2).setimm(0xFFF,4).Emit8(0x81);		// and tmp2d,0xfff
+	if (size==1) opcode(7).setea(tmp,tmp2,0,dyn_codepage_layout.write_map).setimm(0,1).Emit8(0x80);
+	else opcode(7,size==4).setea(tmp,tmp2,0,dyn_codepage_layout.write_map).setimm(0,1).Emit8(0x83);
+	slow[1]=gen_create_branch(BR_NZ);				// cmp byte/word/dword [tmp+tmp2+write_map],0
+	opcode(tmp).set64().setea(tmp,-1,0,dyn_codepage_layout.fast_write).Emit8(0x8B);	// mov tmp,[tmp+fast_write]
+	opcode(tmp).set64().setrm(tmp).Emit8(0x85);			// test tmp,tmp
+	slow[2]=gen_create_branch(BR_Z);
+	if (size==1) opcode(val,true,high?4:0).setea(tmp,tmp2).Emit8(0x88);	// mov [tmp+tmp2],val8
+	else opcode(val,size==4).setea(tmp,tmp2).Emit8(0x89);		// mov [tmp+tmp2],val16/32
+	*done=gen_create_jump();
+	for (unsigned int i=0;i<3;i++) gen_fill_branch(slow[i]);
+	return true;
+}
+
 static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=false) {
 	DynState callstate;
 	uint8_t tmp;
@@ -1384,6 +1417,10 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 	x64gen.regs[reg_args[0]]->notusable=true;
 	x64gen.regs[reg_args[1]]->notusable=true;
 	tmp = GetNextReg();
+	GenReg* gentmp = dyn_genreg_of_index(tmp);
+	gentmp->notusable=true;
+	const uint8_t tmp2 = GetNextReg();
+	gentmp->notusable=false;
 	x64gen.regs[reg_args[0]]->notusable=false;
 	x64gen.regs[reg_args[1]]->notusable=false;
 	if (release) gen_releasereg(addr);
@@ -1415,6 +1452,8 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 		:(void*)(use_dynamic_core_with_paging ? mem_unalignedwritew_checked_pagefault : mem_unalignedwritew_checked)));
 	uint8_t* page_jmp = gen_create_short_jump();
 	gen_fill_branch(nomap);
+	uint8_t* cp_done=nullptr;
+	dyn_codepage_write_inline(gendst->index,genval->index,tmp,tmp2,dword?4u:2u,false,&cp_done);
 	gen_load_imm(tmp, (Bitu)(dword
 		?(void*)(use_dynamic_core_with_paging ? mem_writed_checked_dcx64_pagefault : mem_writed_checked_dcx64)
 		:(void*)(use_dynamic_core_with_paging ? mem_writew_checked_dcx64_pagefault : mem_writew_checked_dcx64)));
@@ -1430,6 +1469,7 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 	dyn_check_bool_exception_al();
 	dyn_synchstate(&callstate);
 	gen_fill_jump(jmp_loc);
+	if (cp_done) gen_fill_jump(cp_done);
 }
 
 static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=false) {
@@ -1441,6 +1481,10 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	GenReg *gendst = FindDynReg(addr);
 	GenReg *genval = FindDynReg(val);
 	tmp = GetNextReg(high);
+	GenReg* gentmp = dyn_genreg_of_index(tmp);
+	gentmp->notusable=true;
+	const uint8_t tmp2 = GetNextReg(high);
+	gentmp->notusable=false;
 	if (release) gen_releasereg(addr);
 	dyn_savestate(&callstate);
 
@@ -1461,8 +1505,10 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	// mov byte [tmp+src], val
 	opcode(genval->index,true,high?4:0).setea(tmp,dst).Emit8(0x88);
 
-	uint8_t* jmp_loc=gen_create_short_jump();
+	uint8_t* jmp_loc=gen_create_jump();	// long: the inline code page write follows
 	gen_fill_branch(nomap);
+	uint8_t* cp_done=nullptr;
+	dyn_codepage_write_inline(gendst->index,genval->index,tmp,tmp2,1u,high,&cp_done);
 
 	if (gendst->index != ARG0_REG) {
 		x64gen.regs[reg_args[0]]->Clear();
@@ -1474,7 +1520,8 @@ static void dyn_write_byte(DynReg * addr,DynReg * val,bool high,bool release=fal
 	dyn_check_bool_exception_al();
 
 	dyn_synchstate(&callstate);
-	gen_fill_short_jump(jmp_loc);
+	gen_fill_jump(jmp_loc);
+	if (cp_done) gen_fill_jump(cp_done);
 }
 
 #endif

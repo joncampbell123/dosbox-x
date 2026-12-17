@@ -1,4 +1,9 @@
 Next version:
+  - [AI] dynamic_x86 core (x86-64 hosts): writes to pages that hold translated
+    code but not at the bytes written store directly from the translated code
+    instead of calling the code page handler (as dynamic_rec since 61b651288).
+    A real-mode loop writing data next to its own code: 8.70G -> 4.83G host
+    cycles.
   - [AI] Protected mode IRET to a selector whose descriptor is not a code
     segment raises #GP(selector) instead of ending emulation with "IRET:Illegal
     descriptor type". Windows 95 does that while shutting down (the 16-bit

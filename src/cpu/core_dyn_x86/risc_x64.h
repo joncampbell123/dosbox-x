@@ -379,6 +379,15 @@ static GenReg * FindDynReg(DynReg * dynreg,bool stale=false) {
 	return newreg;
 }
 
+/* the GenReg of host register index (as GetNextReg returns it) */
+static GenReg* dyn_genreg_of_index(uint8_t index) {
+	for (Bitu i=0;i<X64_REGS;i++) {
+		if (x64gen.regs[i]->index==index) return x64gen.regs[i];
+	}
+	IllegalOption("dyn_genreg_of_index");
+	return x64gen.regs[0];
+}
+
 static uint8_t GetNextReg(bool low=false) {
 	Bitu i;
 	Bitu first_used,first_index;

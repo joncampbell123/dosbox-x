@@ -79,6 +79,9 @@ public:
 		flags&=~PFLAG_WRITEABLE;
 		active_blocks=0;
 		active_count=16;
+		rom=(old_pagehandler->flags&PFLAG_HASROM)!=0;
+		hostmem_valid=false;	// hostmem may be the one of the previous page until mapped
+		UpdateFastWrite();
 		memset(&hash_map,0,sizeof(hash_map));
 		memset(&write_map,0,sizeof(write_map));
 		if (invalidation_map!=NULL) {
@@ -252,17 +255,17 @@ public:
 		block->hash.index=index;
 		hash_map[index]=block;
 		block->page.handler=this;
-		active_blocks++;
+		active_blocks++;UpdateFastWrite();
 	}
     void AddCrossBlock(CacheBlock * block) {
 		block->hash.next=hash_map[0];
 		block->hash.index=0;
 		hash_map[0]=block;
 		block->page.handler=this;
-		active_blocks++;
+		active_blocks++;UpdateFastWrite();
 	}
 	void DelCacheBlock(CacheBlock * block) {
-		active_blocks--;
+		active_blocks--;UpdateFastWrite();
 		active_count=16;
 		CacheBlock * * where=&hash_map[block->hash.index];
 		while (*where!=block) {
@@ -321,6 +324,8 @@ public:
 	}
 	HostPt GetHostReadPt(PageNum phys_page) override {
 		hostmem=old_pagehandler->GetHostReadPt(phys_page);
+		hostmem_valid=true;
+		UpdateFastWrite();
 		return hostmem;
 	}
 	HostPt GetHostWritePt(PageNum phys_page) override {
@@ -329,6 +334,10 @@ public:
 public:
 	uint8_t write_map[4096];
 	uint8_t * invalidation_map;
+	// the page memory while a write where write_map is zero only has to store the value (the
+	// page holds blocks and is not ROM, see writeb_checked), else NULL: the inline write path
+	// of the x86-64 backend stores directly then (dyn_codepage_write_inline, decoder.h)
+	HostPt fast_write = NULL;
 	CodePageHandler * next, * prev;
 private:
 	PageHandler * old_pagehandler;
@@ -337,7 +346,31 @@ private:
 	Bitu active_count;
 	HostPt hostmem;	
 	Bitu phys_page;
+	bool rom = false;
+	bool hostmem_valid = false;
+
+	void UpdateFastWrite(void) {
+		fast_write = (active_blocks && !rom && hostmem_valid) ? hostmem : NULL;
+	}
 };
+
+#if C_TARGETCPU == X86_64
+// where the inline code page write finds what it checks (dyn_codepage_write_inline)
+static struct {
+	uint64_t vptr;			// the CodePageHandler vtable pointer
+	int32_t fast_write;		// offsets of the members
+	int32_t write_map;
+} dyn_codepage_layout;
+
+static inline void dyn_codepage_layout_init(void) {
+	if (dyn_codepage_layout.vptr) return;
+	CodePageHandler* p=new CodePageHandler();
+	memcpy(&dyn_codepage_layout.vptr,(const void*)p,sizeof(uint64_t));
+	dyn_codepage_layout.fast_write=(int32_t)((uint8_t*)&p->fast_write-(uint8_t*)p);
+	dyn_codepage_layout.write_map=(int32_t)((uint8_t*)&p->write_map[0]-(uint8_t*)p);
+	delete p;
+}
+#endif
 
 
 static INLINE void cache_addunsedblock(CacheBlock * block) {
