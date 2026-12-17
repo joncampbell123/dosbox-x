@@ -474,6 +474,8 @@ Dynrec also falls back to the normal core when paging is on.
     gives the same checksum at fixed and max on normal and dynamic_rec, which is also what
     dynamic_x86 (host flags) gave before the fix. Follow-up: gen_branchflag_inline can now
     do P/NP inline (host SETP is the low-byte parity).
+    P/NP inline done in bc5916320: LZG.COM 0 mismatches on dynamic_rec 386/486/pentium, BTS test same
+    checksum at fixed and max; JP/JNP loop (JPB.COM): 2.42 s -> 1.92 s user time.
   - [ ] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
     flags, dispatch, code page writes, host FPU does not apply). That is where dynrec
     matters most; needs an ARM64 machine to test.
