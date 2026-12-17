@@ -901,6 +901,38 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 }
 
 
+/* The check for a size byte write at the 32-bit linear address in addr (no segment check: done
+ * before) that cannot fault or reach a handler: the bytes are in one page with a direct TLB write
+ * pointer, the host address is then r10+r8. Jumps to the slow path go into fix. Uses r8-r10. */
+static void gen_im_write_direct_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size) {
+	cache_addb(0x41);					// mov r8d,addr
+	cache_addb(0x89);
+	cache_addb((uint8_t)(0xc0u+(addr<<3u)));
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
+	cache_addw(0x8141);cache_addb(0xf9);cache_addd(0x1000u-size);	// cmp r9d,0x1000-size
+	gen_im_jcc(fix,0x7);					// ja slow: crosses the page
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);	// shr r9d,12
+	cache_addw(0xba49);					// mov r10,&paging.tlb.write
+	cache_addq((uint64_t)(uintptr_t)&paging.tlb.write[0]);
+	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
+	cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
+	gen_im_jcc(fix,0x4);					// jz slow: no direct pointer
+}
+
+/* Copy the 8 or 10 bytes at src to the host address r10+r8 (after gen_im_write_direct_check).
+ * Uses rax and r11. */
+static void gen_im_copy_to_direct(const void* src,unsigned int size) {
+	cache_addw(0xbb49);cache_addq((uint64_t)(uintptr_t)src);	// mov r11,src
+	cache_addb(0x49);cache_addb(0x8b);cache_addb(0x03);	// mov rax,[r11]
+	cache_addb(0x4b);cache_addb(0x89);cache_addw(0x0204);	// mov [r10+r8],rax
+	if (size==10) {
+		cache_addb(0x41);cache_addw(0xb70f);cache_addw(0x0843);	// movzx eax,word [r11+8]
+		cache_addw(0x4366);cache_addb(0x89);cache_addb(0x44);cache_addw(0x0802);	// mov [r10+r8+8],ax
+	}
+}
+
 /* An 8-byte read at the 32-bit linear address in addr (no segment check: done before) into the
  * 8 bytes at dst with one 64-bit load and one 64-bit store, when the bytes are in one page with
  * a direct TLB pointer; returns the jump over the slow path (a C call) that follows. Uses rax,

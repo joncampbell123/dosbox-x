@@ -365,12 +365,59 @@ static void dh_fpu_emit_native(unsigned int esc,uint8_t modrm) {
 	}
 }
 
+/* FSTP m80 (DB /7), FBSTP (DF /6), FISTP m64 (DF /7): stores that only exist in the popping form,
+ * so the native store order (store, write, pop) does not apply. When the operand is in one page
+ * with a direct TLB write pointer the write cannot fault: the host FPU stores and pops into the
+ * buffer, which is copied to the page. Otherwise the common FPU code does it as before (a fault
+ * leaves the FPU stack as it was). Returns the operand size, 0 for other instructions. */
+static unsigned int dh_fpu_store_pop_size(unsigned int esc,uint8_t modrm) {
+	if (modrm >= 0xc0) return 0;
+	const unsigned int reg=(modrm>>3)&7;
+	if (esc==3 && reg==7) return 10;
+	if (esc==7 && reg==6) return 10;
+	if (esc==7 && reg==7) return 8;
+	return 0;
+}
+
+static void dh_fpu_store_pop(unsigned int esc,unsigned int bytes) {
+	dyn_get_modrm();
+	const uint16_t opcode=(uint16_t)((esc << 8) | (decode.modrm.mod << 6) |
+	                                 (decode.modrm.reg << 3) | decode.modrm.rm);
+	dyn_fill_ea(FC_ADDR);
+	dyn_fpu_ea_limit_check(esc);
+	dh_emit_load();
+	DrcInlineMemFix fix;
+	fix.wide=true;
+	gen_im_write_direct_check(fix,FC_ADDR,bytes);
+	dh_emit_temp((uint8_t)(0xd8+esc),(unsigned int)decode.modrm.reg);
+	gen_im_copy_to_direct(drc_dh.temp,bytes);
+	dyn_fpu_check_irqrequest();
+	cache_addb(0xe9);								// jmp over the slow path
+	cache_addd(0);
+	uint8_t* done=cache.pos-4;
+	gen_im_fill_all(fix);
+	dh_emit_flush();
+	if (esc==3) gen_call_function_R(FPU_FST_F80,FC_ADDR);
+	else if (decode.modrm.reg==6) gen_call_function_R(FPU_FBST,FC_ADDR);
+	else gen_call_function_R(FPU_FST_I64,FC_ADDR);
+	gen_call_function_raw(FPU_FPOP);
+	dyn_fpu_post_instruction(opcode,true);
+	gen_im_fill32(done);
+}
+
 /* one x87 instruction (esc = opcode - D8h) in a block translated for the host FPU;
  * c_esc is the translation for the common FPU code */
 static void dh_fpu_instruction(unsigned int esc,void (*c_esc)(void)) {
 	uint8_t modrm=0;
 	const bool native=decode.page.index<4096 &&
 	                  dh_fpu_native(esc,modrm=mem_readb(decode.code));
+	if (!native && decode.page.index<4096) {
+		const unsigned int bytes=dh_fpu_store_pop_size(esc,modrm);
+		if (bytes) {
+			dh_fpu_store_pop(esc,bytes);
+			return;
+		}
+	}
 	if (!native) {
 		dh_emit_flush();
 		c_esc();
