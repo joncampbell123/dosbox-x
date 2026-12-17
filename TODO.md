@@ -340,9 +340,19 @@ table) through memory. Branch prediction is not the problem.
   saves the indirect call and the core.ea_seg store. After the fetch cache most
   of EA_32_05_n is its Fetchd; inlining GetEAa at its hundreds of uses would grow
   the loop a lot, so measure code size against the gain.
-- [ ] Win95 under core=normal: ExitWindowsEx(EWX_SHUTDOWN) ends in "E_Exit:
-  IRET:Illegal descriptor type 0" (also before these changes, ~/emu/win95, found
-  2026-12-16). Not investigated.
+- [ ] Win95 shutdown (ExitWindowsEx(EWX_SHUTDOWN), ~/emu/win95, found 2026-12-16).
+  - [x] All cores (and the upstream build) ended in "E_Exit: IRET:Illegal
+    descriptor type 0" (or 13): the VMM at 0028:C00013D1 IRETs to the 16-bit
+    client's LDT code selector 1BEF, already freed. Fixed in 37510ab94: #GP(selector) as
+    the SDM says. dynamic_x86 and dynamic_rec now shut down and power off through
+    APM (DOSBox-X exits after 89 s).
+  - [ ] core=normal still does not power off: the log stops about 2 minutes in
+    (after "MOUSE:Unhandled videomode 69 on reset") and nothing happens up to
+    1200 s. Same with the normal core from before 42695fe19, so not the fetch
+    cache. One 500 s run of the current build logged writes to ROM at C3FFxh
+    (lin C129EFFAh..., 20h/07h pairs, a text screen clear through a wrong
+    mapping), not seen again in a 1200 s run; cause unknown. Next: profile the
+    stuck process or look at CS:EIP through the debugger control channel.
 - [ ] Lazy flags: get_ZF 1.6%, get_CF/SF/OF smaller. Jcc right after CMP/SUB/TEST
   could test the stored result directly (as dynrec's gen_branchflag_inline does).
   Small here.
