@@ -411,6 +411,11 @@ Dynrec also falls back to the normal core when paging is on.
   - [ ] Lazy flags still not inline (2e86c8e83): PF conditions, CF after INC/DEC,
     ADC/SBB/NEG/shift results. Count which ones remain hot in a profile before
     adding them. PF conditions done in bc5916320.
+    ADC/SBB done in 1401baf61: the host redoes them from var1/var2 with CF set from lflags.oldcf (mov
+    r8b,[oldcf]; add r8b,0FFh). Edge-value test (ADS8/16/32.COM: 0, 1, max, sign
+    boundaries, both carry-ins, all 16 conditions) same on normal, dynamic_x86 and
+    dynamic_rec; 16-bit cmp/sbb/jl + add/adc/jc loop (SBL.COM): 3.44 s -> 2.59 s.
+    Still in C: CF after INC/DEC, NEG and shift/rotate results.
   - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
     still use the C path (790c19347).
     RMW reads done in 4cf93b231: gen_im_tlb_access(rmw) also requires a direct TLB write pointer for
