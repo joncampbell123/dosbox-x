@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Protected mode IRET to a selector whose descriptor is not a code
+    segment raises #GP(selector) instead of ending emulation with "IRET:Illegal
+    descriptor type". Windows 95 does that while shutting down (the 16-bit
+    client's LDT code selector is already freed); it now shuts down and powers
+    off through APM on the dynamic cores.
   - [AI] Normal core speed: instruction fetches inside the current code page
     use a cached read TLB entry (invalidated by every read TLB change), the
     first opcode byte is fetched without reloading the instruction pointer,

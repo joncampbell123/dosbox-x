@@ -2102,7 +2102,12 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 				EXCEPTION_GP,n_cs_sel & 0xfffc)
 			break;
 		default:
-			E_Exit("IRET:Illegal descriptor type %X",(int)n_cs_desc.Type());
+			/* not a code segment: #GP(return CS selector) (Intel SDM, IRET). Windows 95 returns
+			 * to a 16-bit client whose LDT code selector was already freed while shutting down,
+			 * and its VMM handles the fault. */
+			LOG(LOG_CPU,LOG_NORMAL)("IRET:Illegal descriptor type %X",(int)n_cs_desc.Type());
+			CPU_Exception(EXCEPTION_GP,n_cs_sel & 0xfffc);
+			return;
 		}
 		CPU_CHECK_COND(!n_cs_desc.saved.seg.p,
 			"IRET with nonpresent code segment",
