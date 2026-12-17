@@ -242,9 +242,24 @@ cache stubs 4%. Candidates, largest first:
   is a no-op there: 16/32-bit FPU operands keep the per-access check (after a
   host store pop), 64/80-bit, environment and FSAVE areas are unchecked. Not
   buildable/testable here.
-- [ ] dynrec FPU operands: FPL.COM gives 16 of the 24 faults and a different FPU
+- [x] dynrec FPU operands: FPL.COM gives 16 of the 24 faults and a different FPU
   status hash (state changed before some faults). Same treatment as dynamic_x86
   (check the whole operand after the EA, before the FPU operation).
+  Done in 21e5b648d: dyn_fpu_ea_limit_check + mem_check_seg_drc (core_dynrec/decoder_basic.h)
+  after every dyn_fill_ea of both FPU paths (dyn_fpu.h, dyn_fpu_dh.h); the forms
+  that computed the address into FC_OP1 (FLD m32, FILD m32/m16/m64, FLD m64,
+  FNSTSW m16, FBLD) bypassed the limit machinery and now use FC_ADDR. FPL.COM:
+  24 faults, same FPU status as normal, with the host FPU path and with fpu=287
+  (C path, 0 faults before). The check is inline on x86-64 (gen_seg_limit_inline,
+  risc_x64.h; C only for the other cases): with the C call alone Quake timedemo
+  on dynrec lost 4% (135.7 -> 129.3/130.5 fps); inline 136.4/134.4 -> 133.1/135.3
+  fps (noise), double loop (FPD.COM) 246.7 G -> 247.6 G host cycles.
+- [ ] dynrec host FPU path: dh_read_temp writes the buffer as dwords that the
+  host FLD qword/tword then reads back (store forwarding stall, the one fixed in
+  dynamic_x86 by 279f7b470): the double loop costs 248 G host cycles on dynrec
+  vs 67 G on dynamic_x86. Now that the whole operand is checked up front, an
+  8-byte operand could be read as one 64-bit value (or two dwords combined in a
+  register and stored once).
 - [ ] A 64-bit access in the generated code (one TLB check, one 64-bit host load
   or store when the 8 bytes are in one page, C otherwise) would replace the two
   dword accesses of MMX and FPU qword operands.
