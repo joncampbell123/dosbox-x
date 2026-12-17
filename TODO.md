@@ -206,9 +206,26 @@ cache stubs 4%. Candidates, largest first:
   limit check (the helpers had none), page faults as other accesses. FPU loop
   102 G -> 65 G host cycles; Quake at fixed cycles 210.2 G -> 207.5 G. 64 and
   80-bit operands (FLD/FST qword, tword) still call C (two or three accesses).
-- [ ] MMX memory operands still call MMX_LOAD_32/64 and MMX_STORE_32/64 in C
+- [x] MMX memory operands still call MMX_LOAD_32/64 and MMX_STORE_32/64 in C
   (dyn_mmx.h) the same way; the register forms already run as host MMX
   instructions. Same change as the FPU operands (64-bit: two dword accesses).
+  Done in 994d9e584: dyn_mmx_load_tmp32/64, dyn_mmx_store_tmp32/64 (dyn_mmx.h). 64-bit operands
+  (x86-64 hosts; 32-bit hosts keep the C calls): one 8-byte segment limit check,
+  two dword accesses (EA, EA+4), and for loads the halves combined in a 64-bit
+  register and stored to mmxtmp at once. Two dword stores read back by the 64-bit
+  MMX operand missed store forwarding: that stall was 55% of the loop after the
+  first version (54.2 G -> 46.8 G only), 23.7 G with the single store. The C
+  helpers had the same stall and no limit check (a MOVQ at offset FFFCh in real
+  mode gave no #GP; now it does, as on the normal core).
+- [ ] FPU 64-bit operands (FLD/FST/FSTP qword, FILD/FISTP qword) still call
+  FPU_FLD_64/FPU_FST_64 in C, which write dyn_dh_fpu.temp as two dwords that the
+  host FLD qword reads back: the same store forwarding stall. Same change as the
+  MMX operands; doubles are common in C code.
+- [ ] A 64-bit access in the generated code (one TLB check, one 64-bit host load
+  or store when the 8 bytes are in one page, C otherwise) would replace the two
+  dword accesses of MMX and FPU qword operands. A C mem_readq/mem_writeq with
+  handler-level 64-bit access would only help the slow path (MMIO, page
+  crossing); mem.h has mem_readq/mem_writeq as two dword calls.
 - [ ] SSE/SSE2 (cputype=pentium_iii, pentium_4) are not translated: every SSE
   instruction ends the block and runs in the normal core's C emulation. x86-64
   hosts always have SSE2, so guest SSE/SSE2 could run as host instructions on
