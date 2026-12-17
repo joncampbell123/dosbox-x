@@ -141,6 +141,34 @@ cache stubs 4%. Candidates, largest first:
   instructions and 3 reach 64. Default stays 32; a program with long
   straight-line code might still gain (CACHE_MAXSIZE 32 KB allows 128).
 
+- [ ] Port the inline code page write path from dynrec (gen_im_codepage_write,
+  61b651288) to dynamic_x86: its CodePageHandler costs 38% in the same real-mode
+  test that went 2.97 G -> 1.69 G host cycles on dynrec. Not yet measured on
+  dynamic_x86.
+- [ ] Cycle check at every block start: each block compares and branches on the
+  cycle count. Checking only in blocks that can loop (targets of backward branches,
+  the dispatch stub, indirect exits) would drop a compare+branch from straight-line
+  blocks. Needs care: the exception exits and PIC timing rely on the count, and a
+  chain of forward-linked blocks must still end at a check. Not measured.
+- [ ] Superblocks: a block ends at every JMP/Jcc, so short loop bodies are split
+  into several linked blocks, each with its own entry check and register flush.
+  Following an unconditional direct JMP within the same code page into the block
+  (until the 32-instruction limit) keeps the guest registers in host registers
+  longer. Only 42 of 9688 Doom blocks reach 32 instructions, so there is room.
+- [ ] REP string instructions run one element per loop trip with a memory call and
+  (since eb03acfad) a limit check per element. For REP MOVS/STOS with DF=0 whose
+  whole range is inside one page and passes the limit once, a host memcpy/memset
+  (no code page in the range) would do the lot. Same idea for dynrec
+  (dynrec_movs*/stos*, which loop in C). Profile a workload with large REP MOVSD
+  (VESA/mode X blits, DOS4GW memcpy) first.
+- [ ] No profile of protected-mode Windows workloads yet (all numbers are Doom and
+  Quake). Win98 boot/desktop and a Win32 game would show the cost of paging TLB
+  misses, ring transitions and V86 INT reflection (all in C), and how often the 8 MB
+  code cache (CACHE_TOTAL, 512 CACHE_PAGES) fills and resets (the "Cache full
+  restarting" message is commented out; count it). Same for dynrec.
+- [ ] 32-bit x86 hosts: the dispatch stub (873b3bf1a), inline PUSH/POP (5ef73fc17)
+  and SAHF restore are x86-64 only.
+
 # Dynamic recompiler (core=dynamic_rec) speed
 
 Measured 2026-12-16 on x86-64 (Ryzen 9 7940HS), release-style build of main-ai 0c4a15eca:
@@ -215,6 +243,37 @@ Dynrec also falls back to the normal core when paging is on.
     path checks the TLB write handler's vtable, fast_write (blocks present, not ROM) and
     write_map, and stores directly: that loop 2.97 G -> 1.69 G host cycles. Writes over
     translated code, ROM and page crossings still call C. dynamic_x86 has the same cost.
+
+  - [ ] Guest registers live in memory: every instruction loads and stores the guest
+    registers it uses (MOV_REG_*_TO_HOST_REG), where dynamic_x86 keeps them in host
+    registers for the block (DynReg). This is probably most of the remaining gap
+    (Doom about 49 G against 35 G host cycles). A small per-block cache of guest
+    registers in host registers on x86-64, flushed before helper calls and exits,
+    is the large item left. Not started.
+  - [ ] String instructions: since 2b8aa8dd2 each MOVS/LODS/STOS first calls
+    dynrec_string_slow (a C call even without REP) for the limit check. Inline the
+    Segs_fast + limit compare for the common case, or skip the call when the
+    segment is a fast expand-up one with limit 0xFFFF in real mode. Measure the
+    cost of the call first (Doom/Quake did not change measurably).
+  - [ ] SCAS/CMPS are not translated: each one ends the block and runs in the
+    normal core. REPNE SCASB (strlen) and REPE CMPSB (memcmp) are common in C
+    runtime code; translate them (C helpers like dynrec_movs*, returning the
+    flags) or at least keep the block going after them.
+  - [ ] Lazy flags still not inline (2e86c8e83): PF conditions, CF after INC/DEC,
+    ADC/SBB/NEG/shift results. Count which ones remain hot in a profile before
+    adding them.
+  - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
+    still use the C path (790c19347).
+  - [ ] Host FPU path (5a55d6bc8): port I/O flushes and reloads the x87 state
+    (dh_fpu_load 1.6% of Quake, mostly PIT reads). The I/O handlers never touch the
+    guest FPU, so the flush could be limited to helpers that do (FPU exceptions,
+    FSAVE/FRSTOR in C).
+  - [ ] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
+    flags, dispatch, code page writes, host FPU does not apply). That is where dynrec
+    matters most; needs an ARM64 machine to test.
+  - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
+    the inline memory and stack paths were measured only without paging (Doom,
+    Quake), so TLB misses and page fault exits are not measured.
 
 # Mapper: AUTOTYPE
 
