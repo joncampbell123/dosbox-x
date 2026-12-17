@@ -465,6 +465,14 @@ bool mem_unalignedwrited_checked(const LinearPt address,uint32_t const val);
  * writing. For writes that cross a page boundary, see paging.cpp */
 bool PAGING_CheckWritable(const LinearPt lin_addr,const bool prepare_only);
 
+/* The normal core's instruction fetch cache: the read TLB entry of the code page it last fetched from
+ * (host address = paging_fetch_host + linear address). Every change of the read TLB invalidates it. */
+extern uint32_t paging_fetch_page;
+extern HostPt paging_fetch_host;
+static INLINE void PAGING_FetchCacheInvalidate(void) {
+	paging_fetch_page = 0xFFFFFFFFu;
+}
+
 static INLINE HostPt get_tlb_read(const LinearPt address) {
 	return paging.tlb.read[address>>12];
 }

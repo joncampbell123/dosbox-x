@@ -1107,6 +1107,7 @@ static DebugBPPageHandler debugbp_handler;
 
 /* wrap the TLB entries of the watched pages that are linked, after the paging code (re)installed them */
 static void PAGING_DebugReapply(void) {
+	PAGING_FetchCacheInvalidate();
 	for (unsigned int i=0;i < dbg_npages;i++) {
 		DebugBPPage &d = dbg_pages[i];
 
@@ -1144,11 +1145,15 @@ void PAGING_DebugSetPages(const uint32_t *pages,unsigned int count) {
 static ExceptionPageHandler exception_handler;
 static PageFoilHandler foiling_handler;
 
+uint32_t paging_fetch_page = 0xFFFFFFFFu;
+HostPt paging_fetch_host = NULL;
+
 Bitu PAGING_GetDirBase(void) {
 	return paging.cr3;
 }
 
 void PAGING_InitTLB(void) {
+	PAGING_FetchCacheInvalidate();
 	for (Bitu i=0;i<TLB_SIZE;i++) {
 		paging.tlb.read[i]=nullptr;
 		paging.tlb.write[i]=nullptr;
@@ -1169,6 +1174,7 @@ void PAGING_GuestPageTablesChanged(void) {
 }
 
 void PAGING_ClearTLB(void) {
+	PAGING_FetchCacheInvalidate();
 //	LOG_MSG("CLEAR                          m% 4u, kr% 4u, krw% 4u, ur% 4u",
 //		paging.links.used, paging.kro_links.used, paging.krw_links.used, paging.ure_links.used);
 
@@ -1187,6 +1193,7 @@ void PAGING_ClearTLB(void) {
 }
 
 void PAGING_UnlinkPages(PageNum lin_page,PageNum pages) {
+	PAGING_FetchCacheInvalidate();
 	for (;pages>0;pages--) {
 		paging.tlb.read[lin_page]=nullptr;
 		paging.tlb.write[lin_page]=nullptr;
@@ -1197,6 +1204,7 @@ void PAGING_UnlinkPages(PageNum lin_page,PageNum pages) {
 }
 
 void PAGING_MapPage(PageNum lin_page,PageNum phys_page) {
+	PAGING_FetchCacheInvalidate();
 	if (lin_page<LINK_START) {
 		if (paging.firstmb[lin_page] != (uint32_t)phys_page)
 			MEM_NotifyMapChange(MEM_MAPCHANGE_FIRSTMB,lin_page,1);
@@ -1211,6 +1219,7 @@ void PAGING_MapPage(PageNum lin_page,PageNum phys_page) {
 }
 
 static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_t linkmode, bool dirty) {
+	PAGING_FetchCacheInvalidate();
 	const uint8_t xlat_index = linkmode | (paging.wp? 8:0) | ((cpu.cpl==3)? 4:0);
 	const uint8_t outcome = xlat_mapping[xlat_index];
 
@@ -1294,6 +1303,7 @@ static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_
 }
 
 void PAGING_LinkPage(PageNum lin_page,PageNum phys_page) {
+	PAGING_FetchCacheInvalidate();
 	PageHandler * const handler = MEM_GetPageHandler(phys_page);
 	const LinearPt lin_base = LinearPt(lin_page << 12);
 
@@ -1322,6 +1332,7 @@ void PAGING_LinkPage(PageNum lin_page,PageNum phys_page) {
 
 // parameter is the new cpl mode
 void PAGING_SwitchCPL(bool isUser) {
+	PAGING_FetchCacheInvalidate();
 //	LOG_MSG("SWCPL u%d kr%d, krw%d, ur%d",
 //		isUser, paging.kro_links.used, paging.krw_links.used, paging.ure_links.used);
 	
@@ -1749,6 +1760,7 @@ void POD_Load_CPU_Paging( std::istream& stream )
 	paging.links.used = PAGING_LINKS;
 	PAGING_ClearTLB();
 
+	PAGING_FetchCacheInvalidate();
 	for( int lcv=0; lcv<TLB_SIZE; lcv++ ) {
 		paging.tlb.read[lcv] = nullptr;
 		paging.tlb.write[lcv] = nullptr;

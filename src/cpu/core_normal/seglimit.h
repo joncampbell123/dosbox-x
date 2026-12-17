@@ -95,8 +95,15 @@ static CORE_NOINLINE void Core_SegLimitCheckSlow(const uint8_t seg,const PhysPt 
 }
 
 static INLINE void Core_SegLimitCheck(const uint8_t seg,const PhysPt lin,const uint32_t size,const bool write=false) {
-	if (seg != CORE_EA_NONE && do_seg_limits)
+	if (seg != CORE_EA_NONE && do_seg_limits) {
+		/* inline: an expand-up segment, the access inside the limit and allowed by the type */
+		const SegNames s = (SegNames)seg;
+		if (GCC_LIKELY(!Segs.expanddown[s] &&
+			(uint64_t)(uint32_t)(lin - SegPhys(s)) + (uint64_t)(size - 1u) <= (uint64_t)(uint32_t)SegLimit(s) &&
+			(!cpu.pmode || (reg_flags & FLAG_VM) || !CPU_SegTypeFaults(s,write))))
+			return;
 		Core_SegLimitCheckSlow(seg,lin,size,write);
+	}
 }
 
 #ifndef SEGLIMIT_NO_CORE_STRUCT

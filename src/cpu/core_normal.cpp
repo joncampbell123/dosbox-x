@@ -136,25 +136,56 @@ static INLINE void FetchDiscardb() {
 	core.cseip+=1;
 }
 
+/* instruction fetch: through the fetch cache (the read TLB entry of the current code page, see
+ * paging.h) while the bytes are inside that page, else through the TLB, refilling the cache */
+static CORE_NOINLINE uint8_t FetchSlowb(const LinearPt a) {
+	const HostPt tlb_addr=get_tlb_read(a);
+	if (tlb_addr) {
+		paging_fetch_page=(uint32_t)(a>>12u);
+		paging_fetch_host=tlb_addr;
+		return host_readb(tlb_addr+a);
+	}
+	return mem_readb_inline(a);
+}
+
 static INLINE uint8_t FetchPeekb() {
-	uint8_t temp=mem_readb_inline(core.cseip);
+	const LinearPt a=core.cseip;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page)) return host_readb(paging_fetch_host+a);
+	return FetchSlowb(a);
+}
+
+static INLINE uint8_t FetchbAt(const LinearPt a) {
+	uint8_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page)) temp=host_readb(paging_fetch_host+a);
+	else temp=FetchSlowb(a);
+	core.cseip=a+1;
 	return temp;
 }
 
 static INLINE uint8_t Fetchb() {
-	uint8_t temp=mem_readb_inline(core.cseip);
-	core.cseip+=1;
+	const LinearPt a=core.cseip;
+	uint8_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page)) temp=host_readb(paging_fetch_host+a);
+	else temp=FetchSlowb(a);
+	core.cseip=a+1;
 	return temp;
 }
 
 static INLINE uint16_t Fetchw() {
-	uint16_t temp=mem_readw_inline(core.cseip);
-	core.cseip+=2;
+	const LinearPt a=core.cseip;
+	uint16_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page && (a&0xfffu) < 0xfffu)) temp=host_readw(paging_fetch_host+a);
+	else temp=mem_readw_inline(a);
+	core.cseip=a+2;
 	return temp;
 }
+
 static INLINE uint32_t Fetchd() {
-	uint32_t temp=mem_readd_inline(core.cseip);
-	core.cseip+=4;
+	const LinearPt a=core.cseip;
+	uint32_t temp;
+	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page && (a&0xfffu) < 0xffdu)) temp=host_readd(paging_fetch_host+a);
+	else temp=mem_readd_inline(a);
+	core.cseip=a+4;
 	return temp;
 }
 
@@ -175,9 +206,12 @@ static Bits CPU_Core_Normal_Run_Loop(void) {
 		return CBRET_NONE;
 
 	while (CPU_Cycles-->0) {
-		LOADIP;
+		Bitu opcode;
+		const PhysPt ip=(PhysPt)(SegBase(cs)+reg_eip);
+		const Bitu opidx=cpu.code.big*(Bitu)0x200u;
+		core.cseip=ip;
 		last_prefix=MP_NONE;
-		core.opcode_index=cpu.code.big*(Bitu)0x200u;
+		core.opcode_index=opidx;
 		core.prefixes=cpu.code.big;
 		last_ea86_offset=0;
 		core.ea_table=&EATable[cpu.code.big*256u];
@@ -195,8 +229,14 @@ static Bits CPU_Core_Normal_Run_Loop(void) {
 #endif
 #endif
 		cycle_count++;
+		/* the first opcode byte from the values just computed, not reloaded from core (the prefixes
+		 * come back through restart_opcode) */
+		opcode=opidx+FetchbAt(ip);
+		goto dispatch_opcode;
 restart_opcode:
-		switch (core.opcode_index+Fetchb()) {
+		opcode=core.opcode_index+Fetchb();
+dispatch_opcode:
+		switch (opcode) {
 		#include "core_normal/prefix_none.h"
 		#include "core_normal/prefix_0f.h"
 		#include "core_normal/prefix_66.h"
