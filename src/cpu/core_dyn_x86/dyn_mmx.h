@@ -3,14 +3,7 @@
 
 static MMX_reg mmxtmp;
 
-static void MMX_LOAD_32(PhysPt addr) {
-	mmxtmp.ud.d0 = mem_readd(addr);
-}
-
-static void MMX_STORE_32(PhysPt addr) {
-	mem_writed(addr, mmxtmp.ud.d0);
-}
-
+#if C_TARGETCPU != X86_64
 static void MMX_LOAD_64(PhysPt addr) {
 	mmxtmp.ud.d0 = mem_readd(addr);
 	mmxtmp.ud.d1 = mem_readd(addr + 4);
@@ -19,6 +12,64 @@ static void MMX_LOAD_64(PhysPt addr) {
 static void MMX_STORE_64(PhysPt addr) {
 	mem_writed(addr, mmxtmp.ud.d0);
 	mem_writed(addr + 4, mmxtmp.ud.d1);
+}
+#endif
+
+/* Memory operands: the memory access of the translated code (dyn_read_word/dyn_write_word: TLB
+ * fast path inline, the segment limit check, page faults as for other accesses) moves the value
+ * between guest memory and mmxtmp, which the host MMX instruction reads or wrote. A 64-bit operand
+ * is two dword accesses after one 8-byte limit check (x86-64 hosts; 32-bit hosts call C for it).
+ * Releases DREG(EA), as the "%Ddr" C calls did. */
+static void dyn_mmx_load_tmp32(void) {
+	dyn_read_word(DREG(EA),DREG(TMPW),true,true);
+	gen_save_host(&mmxtmp.ud.d0,DREG(TMPW),4);
+	gen_releasereg(DREG(TMPW));
+}
+
+static void dyn_mmx_store_tmp32(void) {
+	gen_load_host(&mmxtmp.ud.d0,DREG(TMPW),4);
+	dyn_write_word(DREG(EA),DREG(TMPW),true,true);
+	gen_releasereg(DREG(TMPW));
+}
+
+static void dyn_mmx_load_tmp64(void) {
+#if C_TARGETCPU == X86_64
+	dyn_seglimit_check(DREG(EA),8u,false);
+	const bool ea_check=decode.ea_check;
+	decode.ea_check=false;			// checked for all 8 bytes above
+	gen_lea(DREG(TMPD),DREG(EA),0,0,4);
+	dyn_read_word(DREG(EA),DREG(TMPW),true,true);
+	dyn_read_word(DREG(TMPD),DREG(TMPB),true,true);
+	/* one 64-bit store: two dword stores read back by the 64-bit MMX operand would miss store
+	 * forwarding (a stall of 10+ host cycles per instruction). The dword loads zero-extend. */
+	const int lo=FindDynReg(DREG(TMPW))->index;
+	const int hi=FindDynReg(DREG(TMPB))->index;
+	opcode(4).set64().setrm(hi).setimm(32,1).Emit8(0xC1);	// shl hi,32
+	opcode(hi).set64().setrm(lo).Emit8(0x09);		// or lo,hi
+	opcode(lo).set64().setabsaddr(&mmxtmp).Emit8(0x89);	// mov [mmxtmp],lo
+	gen_releasereg(DREG(TMPW));
+	gen_releasereg(DREG(TMPB));
+	decode.ea_check=ea_check;
+#else
+	dyn_call_function_pagefault_check((void*)&MMX_LOAD_64, "%Ddr", DREG(EA));
+#endif
+}
+
+static void dyn_mmx_store_tmp64(void) {
+#if C_TARGETCPU == X86_64
+	dyn_seglimit_check(DREG(EA),8u,true);
+	const bool ea_check=decode.ea_check;
+	decode.ea_check=false;			// checked for all 8 bytes above
+	gen_lea(DREG(TMPD),DREG(EA),0,0,4);
+	gen_load_host(&mmxtmp.ud.d0,DREG(TMPW),4);
+	dyn_write_word(DREG(EA),DREG(TMPW),true,true);
+	gen_load_host(&mmxtmp.ud.d1,DREG(TMPW),4);
+	dyn_write_word(DREG(TMPD),DREG(TMPW),true,true);
+	gen_releasereg(DREG(TMPW));
+	decode.ea_check=ea_check;
+#else
+	dyn_call_function_pagefault_check((void*)&MMX_STORE_64, "%Ddr", DREG(EA));
+#endif
 }
 
 // add simple instruction (that operates only with mm regs)
@@ -73,7 +124,7 @@ static void dyn_mmx_op(Bitu op) {
 	if (decode.modrm.mod < 3) {
 		dyn_fill_ea();
         //dyn_call_function_pagefault_check((void*)&gen_mmx_op, "%I%I%I%Ddr", op, decode.modrm.val, imm, DREG(EA));
-		dyn_call_function_pagefault_check((void*)&MMX_LOAD_64, "%Ddr", DREG(EA));
+		dyn_mmx_load_tmp64();
 		dyn_mmx_mem(op);
 	} else {
         //if ((op == 0x71) || (op == 0x72) || (op == 0x73)) decode_fetchb_imm(imm);
@@ -97,7 +148,7 @@ static void dyn_mmx_movd_pqed() {
 		// movd mm, m32 - resolve EA and load data
 		dyn_fill_ea();
 		// generate call to mmxtmp load
-		dyn_call_function_pagefault_check((void*)&MMX_LOAD_32, "%Ddr", DREG(EA));
+		dyn_mmx_load_tmp32();
 		// mmxtmp contains loaded value - finish by loading it to mm
 		dyn_mmx_mem(0x6E); // movd  mm, m32
 	}
@@ -118,7 +169,7 @@ static void dyn_mmx_movq_pqqq() {
 		// movq mm, m64 - resolve EA and load data
 		dyn_fill_ea();
 		// generate call to mmxtmp load
-		dyn_call_function_pagefault_check((void*)&MMX_LOAD_64, "%Ddr", DREG(EA));
+		dyn_mmx_load_tmp64();
 		// mmxtmp contains loaded value - finish by loading it to mm
 		dyn_mmx_mem(0x6F); // movq  mm, m64
 	}
@@ -138,7 +189,7 @@ static void dyn_mmx_movd_edpq() {
 		// fill mmxtmp
 		dyn_mmx_mem(0x7E); // movd  mm, m32
 		// generate call to mmxtmp store
-		dyn_call_function_pagefault_check((void*)&MMX_STORE_32, "%Ddr", DREG(EA));
+		dyn_mmx_store_tmp32();
 	}
 	else {
 		// movd r32, mm - mm->mmxtmp->r32
@@ -159,7 +210,7 @@ static void dyn_mmx_movq_qqpq() {
 		// fill mmxtmp
 		dyn_mmx_mem(0x7F); // movq  mm, m64
 		// generate call to mmxtmp store
-		dyn_call_function_pagefault_check((void*)&MMX_STORE_64, "%Ddr", DREG(EA));
+		dyn_mmx_store_tmp64();
 	}
 	else {
 		// movq mm, mm

@@ -1,4 +1,9 @@
 Next version:
+  - [AI] dynamic_x86 core: MMX memory operands use the inline memory access
+    of the translated code instead of a C call, with the segment limit check
+    (a MOVQ crossing offset FFFFh in real mode now raises #GP as on the normal
+    core). 64-bit loads reach the MMX instruction as one store, avoiding a
+    store forwarding stall. An MMX loop: 54.2G -> 23.7G host cycles.
   - [AI] dynamic_x86 core: 16 and 32-bit memory operands of FPU instructions
     (host FPU mode) use the inline memory access of the translated code
     instead of a C call per operand, and get the segment limit check. An FPU
