@@ -141,10 +141,17 @@ cache stubs 4%. Candidates, largest first:
   instructions and 3 reach 64. Default stays 32; a program with long
   straight-line code might still gain (CACHE_MAXSIZE 32 KB allows 128).
 
-- [ ] Port the inline code page write path from dynrec (gen_im_codepage_write,
+- [x] Port the inline code page write path from dynrec (gen_im_codepage_write,
   61b651288) to dynamic_x86: its CodePageHandler costs 38% in the same real-mode
   test that went 2.97 G -> 1.69 G host cycles on dynrec. Not yet measured on
   dynamic_x86.
+  Done in e1011c010 (x86-64 hosts): dyn_codepage_write_inline (decoder.h) on the TLB miss path of
+  dyn_write_byte/dyn_write_word checks the CodePageHandler vtable, write_map and
+  fast_write (cache.h) and stores directly. A real-mode loop writing bytes, words
+  and dwords next to its own code plus an immediate patch loop: 8.70 G -> 4.83 G
+  host cycles, same checksum as the normal core. Doom unchanged (35.4 -> 34.9 G),
+  doslib CPU tests and the Win95 code/paging test unchanged. Writes over translated
+  code, ROM and page crossings still call C. 32-bit hosts unchanged.
 - [ ] Cycle check at every block start: each block compares and branches on the
   cycle count. Checking only in blocks that can loop (targets of backward branches,
   the dispatch stub, indirect exits) would drop a compare+branch from straight-line
