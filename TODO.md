@@ -179,6 +179,18 @@ cache stubs 4%. Candidates, largest first:
   normal, dynamic_x86 and dynamic_rec at cycles 3000 and max. REP MOVSD/STOSB/MOVSW
   loop (RPB.COM): 1.78 s -> 0.42 s user time. Still per element: dynamic_x86, LODS, and
   the normal core.
+  Normal core family done in 37bdca26d (core_normal/string.h, all 7 cores that include it):
+  STRING_HOST_RUN at the top of the REP MOVS/STOS element loops; StrHostRun takes a run
+  in one page with direct TLB pointers whose first and last element pass the same limit
+  checks as the element loop (expand-up/down, EANoSegmentLimitMagic), capped by
+  CPU_Cycles as the loop is (STOSB keeps the FD98 count_left exception); otherwise the
+  element loop runs and faults as before. STR.COM same on normal, simple, prefetch and
+  486; a protected-mode test (SLM.COM, 360 cases near the limit of an expand-up and an
+  expand-down segment, 278 with #GP: SI/DI/CX at the fault and after) same as the old
+  build on normal, prefetch, dynamic_rec and dynamic_x86. RPB.COM: 3.41 -> 3.06 s at the
+  default "interruptible rep string op" (-1 = 4 elements per execution, so each run is
+  at most 4), 1.66 -> 0.38 s with it at 0. A larger default would let the runs pay
+  off, at the cost of IRQ latency during long REPs (the reason for the setting).
 - [ ] No profile of protected-mode Windows workloads yet (all numbers are Doom and
   Quake). Win98 boot/desktop and a Win32 game would show the cost of paging TLB
   misses, ring transitions and V86 INT reflection (all in C), and how often the 8 MB
