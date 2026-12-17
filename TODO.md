@@ -1184,3 +1184,37 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     Not yet checked: IWSBOS in DRAM mode.
   Documentation: ~/doc/gus (InterWave IC Am78C201-202 Programmer's Guide
   Rev 2, Am78C201A data sheet).
+
+# ATAPI CD-ROM emulation
+
+- [x] Bad sectors of raw CD images as read errors (6dcdcc8a7).
+  The Sims (SafeDisc 1, "Sims, The (USA) (En,Es).bin", MODE1/2352) said
+  "Cannot locate the CD-ROM" on every core since the ATAPI rewrite
+  (4c4d3eac1); the upstream build with the old ide.cpp started it. ATAPI
+  traces of both: SafeDisc sends about 150 single-sector READ CD (F8h:
+  sync, header, user data, EDC/ECC) at random LBAs of its signature area
+  and expects the bad sectors there to fail. The old code failed them
+  (03h/11h) because CDROM_Interface_Image::ReadSectorsHost refuses a raw
+  read when the intermediate field is non-zero (24801895b); the rewrite's
+  read_cd_sector then fell back to building a clean sector from the user
+  data with cd_encode_sector, hiding the error. The image has 802 bad
+  sectors (file index = LBA 808-10093, filled with 55h, intermediate too);
+  the bad-EDC set and the non-zero intermediate set are identical.
+  Now CDROM_Interface::SectorHasBadEDC checks the EDC of Mode 1 and Mode 2
+  Form 1 sectors (2352/2448-byte tracks only); READ(10)/READ(12) and READ
+  CD with user data or EDC/ECC fail such a sector with 03h/11h, VALID set
+  and the LBA in the INFORMATION field. cd_access adds the retry time
+  (a revolution plus a short seek per retry, 3 retries as the read error
+  recovery page reports) and stops the read-ahead there. The Sims starts
+  on normal and dynamic_x86 with the error alone (checked headless); the
+  user confirmed it with the delay build, which was not run headless.
+  Open:
+  - [ ] MSCDEX/DOS-level reads (CDROM_Interface::ReadSectors) do not check
+    SectorHasBadEDC; DOS-based protections reading bad sectors through
+    MSCDEX still get the data.
+  - [ ] MODE SELECT of the read error recovery page (01h) is only logged:
+    the retry count and DCR/TB bits a program sets are not used.
+  - [ ] C2 error information in READ CD is always "no errors"; a bad sector
+    asked for with C2 pointers but without user data/EDC reads clean.
+  - [ ] Bad sectors in images without whole sectors (ISO, 2048-byte
+    tracks, CHD/MDS sub-channel bad-sector maps) are not known.
