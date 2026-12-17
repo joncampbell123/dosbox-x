@@ -363,7 +363,7 @@ static INLINE void dyn_set_eip_last(void) {
 }
 
 
-enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault};
+enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault, coproc_exception};
 
 
 static struct {
@@ -373,6 +373,7 @@ static struct {
 	uint32_t eip_change;
 	Bitu cycles;
 	uint8_t * return_pos;
+	void * coproc_check;		// coproc_exception: the C check that sets cpu.exception
 	pagefault_restore pf_restore;
 #ifdef DYN_DEBUG_PAGEFAULT
 	const char * debug_message;
@@ -514,15 +515,29 @@ static void dyn_fpu_post_wait() {
 	dyn_check_irqrequest();
 }
 
+/* FPU_CoprocessorException and MMX_CoprocessorException raise an exception exactly when CR0.EM or
+ * CR0.TS is set: test the bits inline and call the check only then, out of line (coproc_exception) */
+static void dyn_coproc_check_inline(void * check) {
+	gen_protectflags();
+	gen_test_host_byte(&cpu.cr0, (uint8_t)(CR0_FPUEMULATION|CR0_TASKSWITCH));
+	save_info[used_save_info].branch_pos=gen_create_branch_long(BR_NZ);
+	dyn_savestate(&save_info[used_save_info].state);
+	if (!decode.cycles) decode.cycles++;
+	save_info[used_save_info].cycles=decode.cycles;
+	save_info[used_save_info].eip_change=decode.op_start-decode.code_start;
+	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
+	save_info[used_save_info].coproc_check=check;
+	save_info[used_save_info].type=coproc_exception;
+	used_save_info++;
+}
+
 static void dyn_fpu_pre_instruction(void) {
-	gen_call_function((void *)&FPU_CoprocessorException, "");
-	dyn_check_bool_exception_al();
+	dyn_coproc_check_inline((void *)&FPU_CoprocessorException);
 }
 
 #ifdef X86_DYNREC_MMX_ENABLED
 static void dyn_mmx_pre_instruction(void) {
-	gen_call_function((void *)&MMX_CoprocessorException, "");
-	dyn_check_bool_exception_al();
+	dyn_coproc_check_inline((void *)&MMX_CoprocessorException);
 }
 #endif
 
@@ -643,6 +658,16 @@ static void dyn_fill_blocks(void) {
 				dyn_loadstate(&save_info[sct].state);
 				decode.cycles=save_info[sct].cycles;
 				dyn_save_critical_regs();
+				if (cpu.code.big) gen_call_function((void *)&DynRunException,"%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles);
+				else gen_call_function((void *)&DynRunException,"%Iw%Id%F",save_info[sct].eip_change,save_info[sct].cycles);
+				gen_return_fast(BR_Normal,true);
+				break;
+			case coproc_exception:
+				// CR0.EM or CR0.TS set: the check sets cpu.exception (#NM, or #UD for MMX with EM)
+				dyn_loadstate(&save_info[sct].state);
+				decode.cycles=save_info[sct].cycles;
+				dyn_save_critical_regs();
+				gen_call_function(save_info[sct].coproc_check,"");
 				if (cpu.code.big) gen_call_function((void *)&DynRunException,"%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles);
 				else gen_call_function((void *)&DynRunException,"%Iw%Id%F",save_info[sct].eip_change,save_info[sct].cycles);
 				gen_return_fast(BR_Normal,true);

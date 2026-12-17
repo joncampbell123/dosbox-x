@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_x86 core: the CR0.EM/TS check before each FPU and MMX
+    instruction is a test in the translated code; the C check runs only
+    when a bit is set (the #NM/#UD path). An FPU loop: 197G -> 102G host
+    cycles; Quake timedemo -3%.
   - [AI] dynamic_x86 core: switching to the normal core copies the host FPU
     state to the common FPU only when translated code loaded it since the
     last copy. 4 million BIOS callbacks (INT 16h) with some FPU use: about
