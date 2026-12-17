@@ -451,7 +451,7 @@
 			} else {
 				uint32_t result = 0;
 				while ((value & 0x01)==0) { result++; value>>=1; }
-				if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);
+				if (!CPU_IsPentiumP5()) { SETFLAGBIT(ZF,false); }
 				*rmrd = result;
 			}
 			lflags.type=t_UNKNOWN;
@@ -470,7 +470,7 @@
 			} else {
 				uint32_t result = 31;	// Operandsize-1
 				while ((value & 0x80000000)==0) { result--; value<<=1; }
-				if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);
+				if (!CPU_IsPentiumP5()) { SETFLAGBIT(ZF,false); }
 				*rmrd = result;
 			}
 			lflags.type=t_UNKNOWN;
