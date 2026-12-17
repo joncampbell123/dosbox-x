@@ -248,12 +248,22 @@ cache stubs 4%. Candidates, largest first:
 - [ ] A 64-bit access in the generated code (one TLB check, one 64-bit host load
   or store when the 8 bytes are in one page, C otherwise) would replace the two
   dword accesses of MMX and FPU qword operands.
-- [ ] mem_readq/mem_writeq (mem.h) are two out-of-line mem_readd/mem_writed
+- [x] mem_readq/mem_writeq (mem.h) are two out-of-line mem_readd/mem_writed
   calls, each with its own TLB lookup. On 64-bit hosts an inline version like
   mem_readd_inline (one lookup when the 8 bytes are in one page, host_readq for
   a host pointer, the handler or two dwords otherwise) would speed up the C FPU
   code: normal core doubles, 64-bit integers, FSAVE/FRSTOR registers (14 call
   sites in fpu.cpp), and SSE later.
+  Done in b46b1bf90: mem_readq_inline/mem_writeq_inline (paging.h), mem_readq/mem_writeq
+  out of line in memory.cpp; LoadMq/SaveMq of the normal, 286, prefetch and
+  simple cores use them. Any host (host_readq/host_writeq; the big-endian
+  branch of mem.h had no host_readq, added). Measured: normal core MMX loop
+  (MMB.COM) 129.1 G -> 125.9 G host cycles (-2.5%); normal core double loop
+  unchanged within noise (the FPU arithmetic in fpu.cpp dominates).
+- [ ] dynamic_nodhfpu (dynamic_x86 without the host FPU): NMT.COM prints FPU
+  result 0D2F instead of 8000 (normal, simple, dynamic_x86 with host FPU). Same
+  in upstream and all builds of this branch; probably MMX state (host MMX
+  registers) and the emulated FPU not aliasing after the MMX part of the test.
 - [ ] SSE/SSE2 (cputype=pentium_iii, pentium_4) are not translated: every SSE
   instruction ends the block and runs in the normal core's C emulation. x86-64
   hosts always have SSE2, so guest SSE/SSE2 could run as host instructions on
