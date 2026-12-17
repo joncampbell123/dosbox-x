@@ -424,6 +424,24 @@ Dynrec also falls back to the normal core when paging is on.
     FPU loop with IN AL,40h (FPI.COM, dynrec): 25.4 G -> 23.3 G host cycles.
     Quake timedemo on dynrec 143.8 -> 144.7 fps (within noise).
     The flush at every core return still copies both ways.
+  - [x] Host FPU path: FSTP m80 (DB /7), FBSTP (DF /6) and FISTP m64 (DF /7) went to the
+    common FPU code (flush + copy, C store, copy + FRSTOR): they have no non-popping form
+    for the store, write, pop order that keeps a faulting write exact. Quake (dynrec, 280 s
+    run): 122 M of the 125 M flushes with the state in the host FPU came from FSTP m80;
+    only 1.6 M from core returns and other C FPU forms.
+    Done in 53b5fa97d: gen_im_write_direct_check (one page, direct TLB write pointer: the write
+    cannot fault or reach a handler) + gen_im_copy_to_direct; the host FPU stores and pops
+    into the buffer, which is copied to the page. Code pages, MMIO, page crossings and
+    not-present pages take the C path as before. Loop with an m80 temporary (FPT.COM,
+    dynrec): 152.5 G -> 21.7 G host cycles.
+    Quake (dynrec, cycles=fixed 100000, 120 s, same 38.6 fps): 128.0 G -> 118.9 G host
+    cycles (mean of 4); flushes with the state in the host FPU 125 M -> 3.1 M. At
+    cycles=max the timedemo fps did not change (139.9 -> 139.1): the time saved goes
+    into Quake's PIT polling, so fps at cycles=max is not a good measure here.
+  - [ ] SETcc (0F 90-9F, commented out in decoder.h as upstream) and BT/BTS/BTR/BTC/BSF/
+    BSR (0F A3/AB/B3/BA/BB/BC/BD) are not translated: each ends the block and the normal
+    core runs it (with a host FPU flush on the host FPU path). Quake timedemo run: BT r/m,r
+    748 k, SETZ 296 k, BTR 33 k, BTS 4 k, SETLE 2 k.
   - [ ] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
     flags, dispatch, code page writes, host FPU does not apply). That is where dynrec
     matters most; needs an ARM64 machine to test.
