@@ -9,6 +9,7 @@
 #include	"fmboard.h"
 #include	"s98.h"
 
+void (*board86_reg_write)(UINT addr, REG8 data);
 
 static void IOOUTCALL opna_o188(UINT port, REG8 dat) {
 
@@ -27,6 +28,8 @@ static void IOOUTCALL opna_o18a(UINT port, REG8 dat) {
 		return;
 	}
 	S98_put(NORMAL2608, addr, dat);
+    if (board86_reg_write && (opn.extend || addr < 0x10 || addr >= 0x20))
+        board86_reg_write(addr, dat);
 	if (addr < 0x10) {
 		if (addr != 0x0e) {
 			psggen_setreg(&psg1, addr, dat);
@@ -87,6 +90,8 @@ static void IOOUTCALL opna_o18e(UINT port, REG8 dat) {
 	S98_put(EXTEND2608, addr, dat);
 	opn.reg[addr + 0x100] = dat;
 	if (addr >= 0x30) {
+        if (board86_reg_write)
+            board86_reg_write(addr + 0x100, dat);
 		opngen_setreg(3, addr, dat);
 	}
 	else {
@@ -147,6 +152,12 @@ static REG8 IOINPCALL opna_i18e(UINT port) {
 
 static void extendchannel(REG8 enable) {
 
+    if (board86_reg_write && opn.extend && !enable) {
+        // Damp rhythm and release FM channels 4-6 when disabling the extension.
+        board86_reg_write(0x10, 0xbf);
+        for (UINT ch = 4; ch <= 6; ++ch)
+            board86_reg_write(0x28, ch);
+    }
 	opn.extend = enable;
 	if (enable) {
 		opn.channels = 6;
@@ -213,6 +224,8 @@ static void IOOUTCALL opnac_o18e(UINT port, REG8 dat) {
 	S98_put(EXTEND2608, addr, dat);
 	opn.reg[addr + 0x100] = dat;
 	if (addr >= 0x30) {
+        if (board86_reg_write)
+            board86_reg_write(addr + 0x100, dat);
 		opngen_setreg(3, addr, dat);
 	}
 	else {
