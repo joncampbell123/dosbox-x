@@ -181,8 +181,14 @@ cache stubs 4%. Candidates, largest first:
   5.4%, CALLBACK_Idle 5.3%, CPU_SetSegGeneral 4.7%, CPU_CALL/RET 5.5%, CPU_CLI 1.9%.
   PIC_RunQueue + CALLBACK_Idle were the INT 13h disk wait (IDE_BIOS_DiskAccess)
   spinning CALLBACK_Idle: now CALLBACK_IdleUntil (45c29c391), 331.8 G -> 260.1 G host cycles
-  for the same boot. Still open: dh_fpu_copy_to_common (FPU state copies on every
-  core exit?), segment loads and far CALL/RET in C, the cache-full count.
+  for the same boot. dh_fpu_copy_to_common (5.8% after that fix) was the copy of
+  the host FPU state on every switch to the normal core (BIOS callbacks, V86
+  code): now only when translated code loaded the state since the last copy
+  (state_dirty, 53b0b6c7a, set by the fpu_restore stub); 4 M INT 16h callbacks with some FPU
+  use at fixed cycles: -9% host cycles. Note: at cycles=max the host is busy for
+  the whole boot either way, so host cycles there only show waits removed (halts),
+  not faster code; the saved time shows up as more guest idle loop (CPU_STI).
+  Still open: segment loads and far CALL/RET in C, the cache-full count.
 - [ ] 32-bit x86 hosts: the dispatch stub (873b3bf1a), inline PUSH/POP (5ef73fc17)
   and SAHF restore are x86-64 only.
 
