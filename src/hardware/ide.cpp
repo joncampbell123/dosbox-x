@@ -638,6 +638,7 @@ public:
     virtual void prepare_read(Bitu offset,Bitu size);
     virtual void prepare_write(Bitu offset,Bitu size);
     virtual void set_sense(unsigned char SK,unsigned char ASC=0,unsigned char ASCQ=0,unsigned int len=0);
+    void set_sense_read_error(Bitu lba);
     virtual bool common_spinup_response(bool trigger,bool wait);
     virtual void on_mode_select_io_complete();
     virtual void atapi_io_completion();
@@ -832,10 +833,20 @@ static IDEController* GetIDEController(Bitu idx);
  * ------------------------------------------------------------------------------------------ */
 
 #define IDE_CD_READ_BUFFER_SECTORS      64u     /* read buffer (128KB) */
+#define IDE_CD_READ_RETRIES             3u      /* Read Retry Count of the read error recovery page */
 #define IDE_CD_SEEK_MIN_MS              20.0
 #define IDE_CD_SEEK_FULL_MS             250.0
 #define IDE_CD_COMMAND_MS               1.0     /* command overhead */
 #define IDE_CD_MAX_READCD_SECTOR        (2352u + 296u + 96u)
+
+/* the first sector of lba..lba+count-1 the drive could not correct (SectorHasBadEDC), or -1 */
+static long atapi_first_bad_sector(CDROM_Interface *cdrom,Bitu lba,Bitu count) {
+    if (cdrom == NULL) return -1;
+    for (Bitu i=0;i < count;i++) {
+        if (cdrom->SectorHasBadEDC((unsigned long)(lba + i))) return (long)(lba + i);
+    }
+    return -1;
+}
 
 /* radius (mm) of the spiral at a sector: 25mm at the start of the program area, 58mm at 74 minutes */
 static double cd_radius(Bitu lba) {
@@ -865,6 +876,31 @@ double IDEATAPICDROMDevice::cd_access(Bitu lba,Bitu n,double t) {
     }
 
     const double sector_ms = 1000.0 / (75.0 * cd_speed_x(lba));
+
+    /* an uncorrectable sector (bad EDC in the image) in the range: the drive gets to it as usual,
+     * then tries to read it once more per retry of the read error recovery page, each time
+     * jumping back a track and waiting a revolution for the sector to come around, and gives up
+     * (the command fails there). The read-ahead stops at the sector too. */
+    const long bad = (n != 0) ? atapi_first_bad_sector(getMSCDEXDrive(),lba,n) : -1;
+    if (bad >= 0) {
+        const Bitu good = (Bitu)bad - lba;
+        const double r = cd_radius((Bitu)bad);
+        if (rb_valid && lba >= rb_first && lba <= rb_limit) {
+            const double avail = rb_time + ((double)(Bitu)bad - (double)rb_next) * sector_ms;
+            if (avail > t) t = avail;
+        }
+        else {
+            const double rh = cd_radius(head_lba);
+            t += IDE_CD_SEEK_MIN_MS + (IDE_CD_SEEK_FULL_MS - IDE_CD_SEEK_MIN_MS) * sqrt(fabs(cd_radius(lba) - rh) / 33.0);
+            t += 2.0 * 3.14159265358979 * (cur_speed <= 12 ? cd_radius(lba) : 58.0) / (1300.0 * cur_speed) * 1000.0 * 0.5;
+            t += good * sector_ms;
+        }
+        const double rev_ms = 2.0 * 3.14159265358979 * (cur_speed <= 12 ? r : 58.0) / (1300.0 * cur_speed) * 1000.0;
+        t += (1u + IDE_CD_READ_RETRIES) * rev_ms + IDE_CD_READ_RETRIES * IDE_CD_SEEK_MIN_MS;
+        head_lba = (Bitu)bad + 1u;
+        rb_valid = false;
+        return t;
+    }
 
     /* in the read buffer, or being read into it now: no seek, the buffer keeps filling */
     if (rb_valid && lba >= rb_first && lba <= rb_limit && lba + n <= rb_limit + n) {
@@ -1003,6 +1039,7 @@ static void cd_encode_sector(uint8_t *raw,Bitu lba,const uint8_t *data,bool mode
         cd_ecc(raw,true);
     }
 }
+
 
 /* CRC-16 of the Q sub-channel (x^16 + x^12 + x^5 + 1, inverted) */
 static uint16_t cd_q_crc(const uint8_t *q) {
@@ -1918,6 +1955,15 @@ void IDEATAPICDROMDevice::on_atapi_busy_time() {
         case 0xA8: /* READ(12) */
             {
                 CDROM_Interface *cdrom = getMSCDEXDrive();
+                /* a sector the drive cannot correct (bad EDC in the image) fails the read */
+                const long bad = atapi_first_bad_sector(cdrom,LBA,TransferLength);
+                if (bad >= 0) {
+                    set_sense_read_error((Bitu)bad);
+                    LOG(LOG_MISC,LOG_DEBUG)("ATAPI: READ of %lu sectors at %lu: uncorrectable sector %ld (bad EDC)",
+                        (unsigned long)TransferLength,(unsigned long)LBA,bad);
+                    atapi_fail();
+                    break;
+                }
                 bool res = (cdrom != NULL ? cdrom->ReadSectorsHost(/*buffer*/sector,false,LBA,TransferLength) : false);
                 if (res) {
                     LBAnext = LBA + TransferLength;
@@ -2070,6 +2116,17 @@ void IDEATAPICDROMDevice::set_sense(unsigned char SK,unsigned char ASC,unsigned 
     sense[12] = ASC;
     sense[13] = ASCQ;
 }
+
+/* Medium Error: Unrecovered Read Error at this sector, which goes in the INFORMATION field */
+void IDEATAPICDROMDevice::set_sense_read_error(Bitu lba) {
+    set_sense(/*SK=*/0x03,/*ASC=*/0x11);
+    sense[0] |= 0x80;   /* VALID: the INFORMATION field holds the LBA */
+    sense[3] = (unsigned char)(lba >> 24u);
+    sense[4] = (unsigned char)(lba >> 16u);
+    sense[5] = (unsigned char)(lba >> 8u);
+    sense[6] = (unsigned char)lba;
+}
+
 
 /* REQUEST SENSE: the sense data (up to the allocation length), which is then cleared */
 void IDEATAPICDROMDevice::request_sense() {
@@ -3530,7 +3587,10 @@ int IDEATAPICDROMDevice::read_cd_sector(Bitu lba,unsigned char *out) {
         else kind = 2;
     }
     else {
-        /* the image has only the user data: make up the rest of the sector */
+        /* the image has only the user data: make up the rest of the sector. A raw image fails
+         * the raw read for a sector recorded as bad too (CDROM_Interface_Image::ReadSectorsHost:
+         * non-zero intermediate field); SectorHasBadEDC below turns that into the read error, so
+         * the made-up sector never hides it (SafeDisc checks that its signature sectors fail) */
         uint8_t data[2048];
         if (mode == 0 || !cdrom->ReadSectorsHost(data,false,(unsigned long)lba,1)) {
             set_sense(0x03,0x11); /* Medium Error: Unrecovered Read Error */
@@ -3546,6 +3606,14 @@ int IDEATAPICDROMDevice::read_cd_sector(Bitu lba,unsigned char *out) {
     }
 
     const uint8_t f = rcd_flags;
+
+    /* user data or EDC/ECC of a sector the drive cannot correct: the read fails (the read error
+     * recovery page reports no DCR/TB, so the drive does not transfer the block anyway) */
+    if (kind != 1 && (f & 0x18) && cdrom->SectorHasBadEDC((unsigned long)lba)) {
+        set_sense_read_error(lba);
+        LOG(LOG_MISC,LOG_DEBUG)("ATAPI: READ CD at %lu: uncorrectable sector (bad EDC)",(unsigned long)lba);
+        return -1;
+    }
     if (kind == 1) {
         /* CD-DA: any of the data fields means the 2352 bytes of audio */
         if (f & 0xF8) {

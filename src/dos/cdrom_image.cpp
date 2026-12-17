@@ -857,6 +857,47 @@ bool CDROM_Interface_Image::ReadSector(uint8_t *buffer, bool raw, unsigned long 
 	return tracks[track].file->read(buffer, seek, length);
 }
 
+/* EDC of a CD-ROM data sector (ECMA-130 Annex A: CRC-32, x^32+x^31+x^16+x^15+x^4+x^3+x+1, LSB first) */
+static uint32_t cdimage_edc(const uint8_t *src,size_t size) {
+	static uint32_t lut[256];
+	static bool lut_init = false;
+	if (!lut_init) {
+		for (uint32_t i = 0; i < 256; i++) {
+			uint32_t e = i;
+			for (unsigned int k = 0; k < 8; k++) e = (e >> 1u) ^ ((e & 1u) ? 0xD8018001u : 0u);
+			lut[i] = e;
+		}
+		lut_init = true;
+	}
+	uint32_t edc = 0;
+	while (size--) edc = (edc >> 8u) ^ lut[(edc ^ (*src++)) & 0xFFu];
+	return edc;
+}
+
+/* A Mode 1 or Mode 2 Form 1 sector of an image that stores whole sectors (2352 or 2448 bytes)
+ * whose EDC does not match: a real drive cannot correct it and fails the read (SafeDisc and
+ * other copy protections record such sectors on purpose). Images with only the user data
+ * (ISO, 2048-byte tracks) cannot tell. */
+bool CDROM_Interface_Image::SectorHasBadEDC(unsigned long sector)
+{
+	const int track = GetTrack(sector)-1;
+	if (track < 0) return false;
+	if (tracks[track].sectorSize != RAW_SECTOR_SIZE && tracks[track].sectorSize != 2448) return false;
+	if (!(tracks[track].attr & 0x40)) return false; /* audio */
+
+	uint8_t raw[RAW_SECTOR_SIZE];
+	if (!ReadSector(raw,true,sector)) return false;
+	if (raw[15] == 1) {
+		const uint32_t stored = (uint32_t)raw[0x810] | ((uint32_t)raw[0x811] << 8u) | ((uint32_t)raw[0x812] << 16u) | ((uint32_t)raw[0x813] << 24u);
+		return cdimage_edc(raw,0x810) != stored;
+	}
+	if (raw[15] == 2 && memcmp(raw + 16,raw + 20,4) == 0 && !(raw[18] & 0x20)) { /* Mode 2 Form 1 */
+		const uint32_t stored = (uint32_t)raw[0x818] | ((uint32_t)raw[0x819] << 8u) | ((uint32_t)raw[0x81A] << 16u) | ((uint32_t)raw[0x81B] << 24u);
+		return cdimage_edc(raw + 16,0x808) != stored;
+	}
+	return false;
+}
+
 int CDROM_Interface_Image::GetSectorMode(unsigned long sector)
 {
 	const int track = GetTrack(sector)-1;

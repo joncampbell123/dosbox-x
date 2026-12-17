@@ -165,6 +165,11 @@ public:
     //! \brief Read sector data into host memory (for IDE emulation)
 	virtual bool	ReadSectorsHost			(void* buffer, bool raw, unsigned long sector, unsigned long num) = 0;
 
+    //! \brief Whether a data sector holds an uncorrectable error on the medium: the image stores the
+    //!        whole sector and its EDC does not match (copy protections such as SafeDisc record
+    //!        such sectors on purpose and check that reading them fails). The default: no.
+	virtual bool	SectorHasBadEDC		(unsigned long sector) { (void)sector; return false; }
+
     //! \brief What kind of sector this is: 0 = audio, 1 = Mode 1 data, 2 = Mode 2 data, -1 = not on the disc.
     //!        The default goes by the table of contents (data tracks are taken to be Mode 1).
 	virtual int	GetSectorMode		(unsigned long sector) {
@@ -420,6 +425,7 @@ public:
 	//! \brief Indicate whether the image has a data track
 	bool	ReadSector              (uint8_t *buffer, bool raw, unsigned long sector);
 	int	GetSectorMode           (unsigned long sector) override;
+	bool	SectorHasBadEDC         (unsigned long sector) override;
 	//! \brief Indicate whether the image has a data track
 	bool	HasDataTrack            (void) const;
 	bool	HasAudioTrack           (void) const;

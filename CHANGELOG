@@ -1,4 +1,11 @@
 Next version:
+  - [AI] ATAPI CD-ROM emulation: sectors of a raw (2352-byte) CD image whose
+    EDC does not match are reported as uncorrectable read errors (MEDIUM
+    ERROR, unrecovered read error, with the LBA in the sense data) by READ(10),
+    READ(12) and READ CD, after the delay of the drive retrying the sector.
+    READ CD no longer makes up a clean sector when the raw read of a sector
+    recorded as bad fails. Fixes SafeDisc games such as The Sims reporting
+    "Cannot locate the CD-ROM" since the ATAPI rewrite.
   - [AI] Dynamic recompiler (core=dynamic_rec): MOVS, LODS and STOS check
     the segment limit: when an access of the instruction (all (E)CX of them
     with REP) is outside the limit, or the segment needs other checks
