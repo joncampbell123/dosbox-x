@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_rec core (x86-64): the memory reads of ADC/SBB and RCL/RCR to memory take
+    the inline fast path when the page can also be written directly; other pages keep
+    the C check that raises the page fault before the flags change. An ADC/SBB/RCL
+    memory loop: 5.40 s -> 3.92 s host user time.
   - [AI] dynamic_rec core (x86-64): JP/JNP and SETP/SETNP after ADD, SUB, CMP, AND, OR,
     XOR, TEST, INC and DEC are evaluated inline instead of calling C. A JP/JNP loop:
     2.42 s -> 1.92 s host user time.

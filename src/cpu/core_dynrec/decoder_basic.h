@@ -987,11 +987,11 @@ static void dyn_fpu_ea_limit_check(const unsigned int esc) {
 }
 
 /* The inline fast path (DRC_INLINE_MEM backends) before the helper call; returns the jump
- * over the slow path, or nullptr. The read-modify-write reads keep the C path. */
+ * over the slow path, or nullptr. The read-modify-write reads take it only when the page can
+ * also be written directly (no fault possible on the write). */
 static uint8_t* dyn_mem_inline(HostReg reg_addr,HostReg reg,unsigned int size,bool write,bool chk,bool rmw) {
 #ifdef DRC_INLINE_MEM
-	if (rmw) return nullptr;
-	return gen_mem_inline(reg_addr,reg,size,write,chk ? (unsigned int)decode.ea_seg : DRC_IM_NOSEG);
+	return gen_mem_inline(reg_addr,reg,size,write,chk ? (unsigned int)decode.ea_seg : DRC_IM_NOSEG,rmw);
 #else
 	(void)reg_addr;(void)reg;(void)size;(void)write;(void)chk;(void)rmw;
 	return nullptr;

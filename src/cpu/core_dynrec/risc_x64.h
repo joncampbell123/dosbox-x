@@ -829,8 +829,10 @@ static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg reg,unsigned int 
 
 /* The page and TLB part of the fast path: the size byte access at the linear address in r8d,
  * a read into reg (zero extended) or a write of reg; jumps to the slow path go into fix.
+ * rmw (reads only): the page must also have a direct write pointer, so the write that follows
+ * cannot fault (the read-modify-write reads, see dynrec_rmw_unwritable).
  * Changes r9 and r10, and r11 for writes (gen_im_codepage_write). */
-static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size,bool write) {
+static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size,bool write,bool rmw=false) {
 	if (size>1) {
 		cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
 		cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
@@ -839,6 +841,13 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
 	}
 	cache_addb(0x45);cache_addw(0xc189);				// mov r9d,r8d
 	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);		// shr r9d,12
+	if (rmw && !write) {
+		cache_addw(0xba49);					// mov r10,&paging.tlb.write
+		cache_addq((uint64_t)(uintptr_t)&paging.tlb.write[0]);
+		cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
+		cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
+		gen_im_jcc(fix,0x4);					// jz slow: the write could fault
+	}
 	cache_addw(0xba49);						// mov r10,&paging.tlb.read/write
 	cache_addq((uint64_t)(uintptr_t)(write ? &paging.tlb.write[0] : &paging.tlb.read[0]));
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
@@ -872,7 +881,7 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
  * reg (zero extended like gen_mov_*_to_reg) or a write of reg. seg is the segment register to
  * check the limit of, or DRC_IM_NOSEG. Returns the jump over the slow path that follows, to
  * be filled with gen_im_fill after it. */
-static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg) {
+static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg,bool rmw=false) {
 	DrcInlineMemFix fix;
 	fix.wide=write;
 
@@ -892,7 +901,7 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 		gen_im_memop(0x3b,9,&Segs.limit[seg],0,0);		// cmp r9d,[Segs.limit]
 		gen_im_jcc(fix,0x7);					// ja slow
 	}
-	gen_im_tlb_access(fix,reg,size,write);
+	gen_im_tlb_access(fix,reg,size,write,rmw);
 
 	cache_addw(0x00eb);						// jmp over the slow path
 	uint8_t* done=cache.pos-1;
