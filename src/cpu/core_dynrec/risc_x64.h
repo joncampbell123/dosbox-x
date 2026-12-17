@@ -1108,9 +1108,8 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
  * lflags.type is ftype, the type of the block's last flag-setting instruction: the operation
  * is redone on the host from the lazy flag operands and SETcc gives the result in FC_RETOP.
  * Any other type at run time goes to the slow path, the C getter call that follows. Covers
- * ADD, SUB/CMP, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF. PF stays in C:
- * get_PF takes the parity of the whole word or dword result. Returns the jump over the slow
- * path, or nullptr when there is no inline form. */
+ * ADD, SUB/CMP, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF. PF stays in C.
+ * Returns the jump over the slow path, or nullptr when there is no inline form. */
 #define DRC_INLINE_CONDITIONS
 
 static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {

@@ -1,4 +1,10 @@
 Next version:
+  - [AI] CPU: the lazy flag getters used by Jcc, SETcc, LOOPE/NE and CMOVcc now give the
+    same PF and OF as the flags register: PF is the parity of the low 8 bits of the
+    result for 16- and 32-bit ADD, ADC, SUB, AND, OR, XOR and shifts (was the whole
+    result), and OF after SHL is the result MSB XOR CF for any count. A conditional
+    jump on these flags no longer depends on whether an interrupt came between it
+    and the instruction that set them. Matches dynamic_x86, which uses the host flags.
   - [AI] dynamic_rec core: BSF and BSR are translated instead of ending the block and
     running in the normal core. A BSF/BSR loop: 5.97 s -> 2.44 s host user time.
   - [AI] dynamic_rec core: SETcc and BT/BTS/BTR/BTC are translated instead of ending the

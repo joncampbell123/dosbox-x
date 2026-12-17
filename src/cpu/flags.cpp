@@ -650,10 +650,10 @@ uint32_t get_OF(void) {
 		return (lf_var1w == 0x8000);
 	case t_NEGd:
 		return (lf_var1d == 0x80000000);
-	case t_SHLb:
-		return (lf_resb ^ lf_var1b) & 0x80;
+	case t_SHLb:		/* MSB of the result XOR CF, as FillFlags (for any count) */
+		return ((lf_resb >> 7u) ^ get_CF()) & 1u;
 	case t_SHLw:
-		return (lf_resw ^ lf_var1w) & 0x8000;
+		return ((lf_resw >> 15u) ^ get_CF()) & 1u;
 	case t_DSHRw:		/* lf_var1d = op2:op1, lf_var1w is the original destination */
 		if (CPU_IsPentiumP5()) return (lf_resw ^ (lf_resw << 1u)) & 0x8000;
 		return (lf_resw ^ lf_var1w) & 0x8000;
@@ -661,7 +661,7 @@ uint32_t get_OF(void) {
 		if (CPU_IsPentiumP5()) return ((lf_resw >> 15u) ^ get_CF()) & 1u;
 		return (lf_resw ^ (lf_var1d >> 16u)) & 0x8000;
 	case t_SHLd:
-		return (lf_resd ^ lf_var1d) & 0x80000000;
+		return ((lf_resd >> 31u) ^ get_CF()) & 1u;
 	case t_DSHLd:
 		if (CPU_IsPentiumP5()) return ((lf_resd >> 31u) ^ get_CF()) & 1u;
 		return (lf_resd ^ lf_var1d) & 0x80000000;
@@ -701,9 +701,6 @@ uint32_t get_OF(void) {
 	return false;
 }
 
-#define PARITY16(x)  (parity_lookup[((x)>>8)&0xff]^parity_lookup[(x)&0xff]^FLAG_PF)
-#define PARITY32(x)  (PARITY16((x)&0xffff)^PARITY16(((x)>>16)&0xffff)^FLAG_PF)
-
 uint16_t parity_lookup[256] = {
   FLAG_PF, 0, 0, FLAG_PF, 0, FLAG_PF, FLAG_PF, 0, 0, FLAG_PF, FLAG_PF, 0, FLAG_PF, 0, 0, FLAG_PF,
   0, FLAG_PF, FLAG_PF, 0, FLAG_PF, 0, 0, FLAG_PF, FLAG_PF, 0, 0, FLAG_PF, 0, FLAG_PF, FLAG_PF, 0,
@@ -724,33 +721,9 @@ uint16_t parity_lookup[256] = {
   };
 
 uint32_t get_PF(void) {
-	switch (lflags.type) {
-	case t_UNKNOWN:
-		return GETFLAG(PF);
-	case t_XORd:
-	case t_ADDd:
-	case t_SUBd:
-	case t_ANDd:
-	case t_ADCd:
-	case t_SHRd:
-	case t_SHLd:
-	case t_SARd:
-	case t_ORd:
-		return	PARITY32(lf_resd);
-	case t_XORw:
-	case t_ADDw:
-	case t_SUBw:
-	case t_ANDw:
-	case t_ADCw:
-	case t_SHRw:
-	case t_SHLw:
-	case t_SARw:
-	case t_ORw:
-		return	PARITY16(lf_resw);
-	default:
-		return	(parity_lookup[lf_resb]);
-	}
-	return 0;
+	/* PF is the parity of the low 8 bits of the result for every size, as FillFlags */
+	if (lflags.type == t_UNKNOWN) return GETFLAG(PF);
+	return parity_lookup[lf_resb];
 }
 
 
