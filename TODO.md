@@ -257,11 +257,20 @@ Dynrec also falls back to the normal core when paging is on.
     (Doom about 49 G against 35 G host cycles). A small per-block cache of guest
     registers in host registers on x86-64, flushed before helper calls and exits,
     is the large item left. Not started.
-  - [ ] String instructions: since 2b8aa8dd2 each MOVS/LODS/STOS first calls
+  - [x] String instructions: since 2b8aa8dd2 each MOVS/LODS/STOS first calls
     dynrec_string_slow (a C call even without REP) for the limit check. Inline the
     Segs_fast + limit compare for the common case, or skip the call when the
     segment is a fast expand-up one with limit 0xFFFF in real mode. Measure the
     cost of the call first (Doom/Quake did not change measurably).
+    The call cost 24% of a real-mode LODSB/STOSB + short REP MOVSW loop (7.20 G
+    host cycles, 5.50 G with the check removed). Done in 38f837f76 (x86-64 hosts):
+    gen_string_limit_inline (risc_x64.h) checks Segs_fast and the limit inline for
+    no REP and for REP with DF=0 (start + count*size - 1), else calls C as before:
+    5.4 G. A real-mode test of 12 limit cases (word at FFFFh, FS: override, a32
+    past FFFFh, a32 REP crossing, DF=1, CX=0, wrapping byte/dword runs) gives the
+    same faults and SI/DI/CX on normal, dynamic_rec and dynamic_x86; doslib CPU
+    tests, the Win95 code/paging test, Doom (54.2 -> 51.4 G) and Quake (131.8 ->
+    132.5 fps) unchanged or better.
   - [ ] SCAS/CMPS are not translated: each one ends the block and runs in the
     normal core. REPNE SCASB (strlen) and REPE CMPSB (memcmp) are common in C
     runtime code; translate them (C helpers like dynrec_movs*, returning the
