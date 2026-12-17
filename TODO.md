@@ -346,13 +346,22 @@ table) through memory. Branch prediction is not the problem.
     client's LDT code selector 1BEF, already freed. Fixed in 37510ab94: #GP(selector) as
     the SDM says. dynamic_x86 and dynamic_rec now shut down and power off through
     APM (DOSBox-X exits after 89 s).
-  - [ ] core=normal still does not power off: the log stops about 2 minutes in
-    (after "MOUSE:Unhandled videomode 69 on reset") and nothing happens up to
-    1200 s. Same with the normal core from before 42695fe19, so not the fetch
-    cache. One 500 s run of the current build logged writes to ROM at C3FFxh
+  - [ ] Intermittent shutdown hang on every core (cycles=max timing): repeated
+    runs of the same image shut down and power off in 88-89 s most of the time,
+    but normal hung in 1 of 4 and 1 of 5 runs, dynamic_x86 in 1 of 3 (not a
+    normal core problem; the earlier "normal never powers off" runs were this
+    hang). Samples through the debugger control channel at 200 s:
+    - normal: always 00A8:0000CE47 (DOSBox-X's APM 32-bit interface, base F0000)
+      with EAX=5305, APM CPU IDLE, ESI changing: Windows idles in a loop.
+    - dynamic_x86: a busy loop in 16-bit ring 3 code, CS 0117 (base 9640h)
+      EIP 067B-0695.
+    - PIC (dynamic_x86 hang): nothing requested or in service, IRQ 3/4/6/7/10/11
+      masked, so no stuck interrupt there.
+    The two hangs are in different places; not resolved. Real Windows 95 is known
+    for shutdown hangs too, so compare with a real machine or another emulator
+    before digging further. One 500 s run also logged writes to ROM at C3FFxh
     (lin C129EFFAh..., 20h/07h pairs, a text screen clear through a wrong
-    mapping), not seen again in a 1200 s run; cause unknown. Next: profile the
-    stuck process or look at CS:EIP through the debugger control channel.
+    mapping), not seen in any later run; cause unknown.
 - [ ] Lazy flags: get_ZF 1.6%, get_CF/SF/OF smaller. Jcc right after CMP/SUB/TEST
   could test the stored result directly (as dynrec's gen_branchflag_inline does).
   Small here.
