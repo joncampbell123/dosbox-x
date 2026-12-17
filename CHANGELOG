@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_rec core (x86-64, host FPU): 8-byte FPU memory operands are
+    read with one 64-bit access and stored to the FPU buffer at once, so the
+    host FLD qword no longer misses store forwarding. A double-precision
+    loop: 248.6G -> 101.3G host cycles.
   - [AI] dynamic_rec core: FPU memory operands get the segment limit check of
     the whole operand before the FPU operation, as in the normal and
     dynamic_x86 cores. Before, the C FPU path never checked, and the host

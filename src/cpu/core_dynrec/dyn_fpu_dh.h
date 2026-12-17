@@ -153,8 +153,35 @@ static void dh_emit_temp(uint8_t esc,unsigned int reg) {
 	gen_im_memop(esc,reg,drc_dh.temp,0,0);
 }
 
-// read bytes (2, 4, 8 or 10) from the guest address in FC_ADDR into the buffer
+/* slow path of an 8-byte read into the buffer: two dword reads (page faults as usual), then
+ * one 64-bit store */
+static bool DRC_CALL_CONV dh_read_temp8_drc(PhysPt address) DRC_FC;
+static bool DRC_CALL_CONV dh_read_temp8_drc(PhysPt address) {
+	if (mem_readd_checked_drc(address)) return true;
+	const uint64_t lo=(uint32_t)core_dynrec.readdata;
+	if (mem_readd_checked_drc(address+4u)) return true;
+	const uint64_t v=lo | ((uint64_t)(uint32_t)core_dynrec.readdata << 32u);
+	memcpy(drc_dh.temp,&v,8);
+	return false;
+}
+
+/* read bytes (2, 4, 8 or 10) from the guest address in FC_ADDR into the buffer. An 8-byte
+ * operand (also the first 8 of 10) is stored into the buffer at once: two dword stores read
+ * back by the FLD qword would miss store forwarding (a stall of 10+ host cycles). The segment
+ * limit was checked for the whole operand (dyn_fpu_ea_limit_check). */
 static void dh_read_temp(unsigned int bytes) {
+	if (bytes>=8) {
+		uint8_t* done=gen_im_read_q(FC_ADDR,drc_dh.temp);
+		gen_mov_regs(FC_OP1,FC_ADDR);
+		gen_call_function_raw(dh_read_temp8_drc);
+		dyn_check_exception(FC_RETOP);
+		gen_im_fill(done);
+		if (bytes==8) return;
+		gen_add_imm(FC_ADDR,8);
+		dyn_read_word(FC_ADDR,FC_OP1,false);
+		gen_mov_word_from_reg(FC_OP1,drc_dh.temp+8,false);
+		return;
+	}
 	if (bytes==2) {
 		dyn_read_word(FC_ADDR,FC_OP1,false);
 		gen_mov_word_from_reg(FC_OP1,drc_dh.temp,false);

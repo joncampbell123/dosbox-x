@@ -901,6 +901,36 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 }
 
 
+/* An 8-byte read at the 32-bit linear address in addr (no segment check: done before) into the
+ * 8 bytes at dst with one 64-bit load and one 64-bit store, when the bytes are in one page with
+ * a direct TLB pointer; returns the jump over the slow path (a C call) that follows. Uses rax,
+ * r8-r11. */
+static uint8_t* gen_im_read_q(HostReg addr,void* dst) {
+	DrcInlineMemFix fix;
+	fix.wide=false;
+	cache_addb(0x41);					// mov r8d,addr
+	cache_addb(0x89);
+	cache_addb((uint8_t)(0xc0u+(addr<<3u)));
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0x8141);cache_addb(0xe1);cache_addd(0xfff);	// and r9d,0xfff
+	cache_addw(0x8141);cache_addb(0xf9);cache_addd(0xff8);	// cmp r9d,0xff8
+	gen_im_jcc(fix,0x7);					// ja slow: crosses the page
+	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
+	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);	// shr r9d,12
+	cache_addw(0xba49);					// mov r10,&paging.tlb.read
+	cache_addq((uint64_t)(uintptr_t)&paging.tlb.read[0]);
+	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
+	cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
+	gen_im_jcc(fix,0x4);					// jz slow: no direct pointer
+	cache_addb(0x4b);cache_addb(0x8b);cache_addw(0x0204);	// mov rax,[r10+r8]
+	cache_addw(0xbb49);cache_addq((uint64_t)(uintptr_t)dst);	// mov r11,dst
+	cache_addb(0x49);cache_addb(0x89);cache_addb(0x03);	// mov [r11],rax
+	cache_addw(0x00eb);					// jmp over the slow path
+	uint8_t* done=cache.pos-1;
+	gen_im_fill_all(fix);
+	return done;
+}
+
 /* The segment limit check alone of a size byte operand (up to 108, the FPU's) at the 32-bit
  * linear address in addr through segment seg, for an expand-up Segs_fast segment whose type
  * allows the access: returns the jump over the C check that follows (fill with gen_im_fill
