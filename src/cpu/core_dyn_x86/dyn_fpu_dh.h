@@ -20,22 +20,6 @@
 #include "dosbox.h"
 #if C_FPU
 
-static void FPU_FLD_16(PhysPt addr) {
-	dyn_dh_fpu.temp.m1 = (uint32_t)mem_readw(addr);
-}
-
-static void FPU_FST_16(PhysPt addr) {
-	mem_writew(addr,(uint16_t)dyn_dh_fpu.temp.m1);
-}
-
-static void FPU_FLD_32(PhysPt addr) {
-	dyn_dh_fpu.temp.m1 = mem_readd(addr);
-}
-
-static void FPU_FST_32(PhysPt addr) {
-	mem_writed(addr,dyn_dh_fpu.temp.m1);
-}
-
 static void FPU_FLD_64(PhysPt addr) {
 	dyn_dh_fpu.temp.m1 = mem_readd(addr);
 	dyn_dh_fpu.temp.m2 = mem_readd(addr+4);
@@ -148,6 +132,23 @@ static void FPU_FRSTOR_DH(PhysPt addr, bool op16){
 	}
 }
 
+/* 16 and 32-bit memory operands: the memory access of the translated code (dyn_read_word and
+ * dyn_write_word: TLB fast path inline, segment limit check, page faults as for any other access)
+ * moves the value between guest memory and dyn_dh_fpu.temp, where the host FPU instruction reads
+ * or wrote it. Releases DREG(EA), as the C helpers (FPU_FLD_32 etc.) called with "%Drd" did. */
+static void dh_fpu_read_temp(unsigned int size) {
+	dyn_read_word(DREG(EA),DREG(TMPW),size==4,true);
+	gen_save_host(&dyn_dh_fpu.temp.m1,DREG(TMPW),size);
+	gen_releasereg(DREG(TMPW));
+}
+
+static void dh_fpu_write_temp(unsigned int size) {
+	if (size==4) gen_load_host(&dyn_dh_fpu.temp.m1,DREG(TMPW),4);
+	else gen_mov_host(&dyn_dh_fpu.temp.m1,DREG(TMPW),2);
+	dyn_write_word(DREG(EA),DREG(TMPW),size==4,true);
+	gen_releasereg(DREG(TMPW));
+}
+
 static void dh_fpu_mem(uint8_t inst, Bitu reg=decode.modrm.reg, void* mem=&dyn_dh_fpu.temp.m1) {
 #if C_TARGETCPU == X86
 	cache_addb(inst);
@@ -174,7 +175,7 @@ static void dh_fpu_esc0(){
 		cache_addb((uint8_t)decode.modrm.val);
 	} else { 
 		dyn_fill_ea();
-		dyn_call_function_pagefault_check((void*)&FPU_FLD_32,"%Drd",DREG(EA));
+		dh_fpu_read_temp(4);
 		dh_fpu_mem(0xd8);
 	}
 }
@@ -190,7 +191,7 @@ static void dh_fpu_esc1(){
 		dyn_fill_ea(); 
 		switch(group){
 		case 0x00: /* FLD float*/
-			dyn_call_function_pagefault_check((void*)&FPU_FLD_32,"%Drd",DREG(EA));
+			dh_fpu_read_temp(4);
 			dh_fpu_mem(0xd9);
 			break;
 		case 0x01: /* UNKNOWN */
@@ -198,12 +199,12 @@ static void dh_fpu_esc1(){
 			break;
 		case 0x02: /* FST float*/
 			dh_fpu_mem(0xd9);
-			dyn_call_function_pagefault_check((void*)&FPU_FST_32,"%Drd",DREG(EA));
+			dh_fpu_write_temp(4);
 			break;
 		case 0x03: /* FSTP float*/
 			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xd9, 0x00);
 			dh_fpu_mem(0xd9);
-			dyn_call_function_pagefault_check((void*)&FPU_FST_32,"%Drd",DREG(EA));
+			dh_fpu_write_temp(4);
 			break;
 		case 0x04: /* FLDENV */
 			dyn_call_function_pagefault_check((void*)&FPU_FLDENV_DH,"%Drd%Ib", DREG(EA), !decode.big_op);
@@ -238,7 +239,7 @@ static void dh_fpu_esc2(){
 		cache_addb((uint8_t)decode.modrm.val);
 	} else {
 		dyn_fill_ea(); 
-		dyn_call_function_pagefault_check((void*)&FPU_FLD_32,"%Drd",DREG(EA)); 
+		dh_fpu_read_temp(4); 
 		dh_fpu_mem(0xda);
 	}
 }
@@ -296,7 +297,7 @@ static void dh_fpu_esc3(){
 		dyn_fill_ea(); 
 		switch(group){
 		case 0x00:	/* FILD */
-			dyn_call_function_pagefault_check((void*)&FPU_FLD_32,"%Drd",DREG(EA));
+			dh_fpu_read_temp(4);
 			dh_fpu_mem(0xdb);
 			break;
 		case 0x01:	/* FISTTP */
@@ -304,12 +305,12 @@ static void dh_fpu_esc3(){
 			break;
 		case 0x02:	/* FIST */
 			dh_fpu_mem(0xdb);
-			dyn_call_function_pagefault_check((void*)&FPU_FST_32,"%Drd",DREG(EA));
+			dh_fpu_write_temp(4);
 			break;
 		case 0x03:	/* FISTP */
 			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdb, 0x00);
 			dh_fpu_mem(0xdb);
-			dyn_call_function_pagefault_check((void*)&FPU_FST_32,"%Drd",DREG(EA));
+			dh_fpu_write_temp(4);
 			break;
 		case 0x05:	/* FLD 80 Bits Real */
 			dyn_call_function_pagefault_check((void*)&FPU_FLD_80,"%Drd",DREG(EA));
@@ -378,7 +379,7 @@ static void dh_fpu_esc5(){
 			break;
 		case 0x07:   /* FNSTSW */
 			dh_fpu_mem(0xdd);
-			dyn_call_function_pagefault_check((void*)&FPU_FST_16,"%Drd",DREG(EA));
+			dh_fpu_write_temp(2);
 			break;
 		default:
 			FPU_LOG_WARN(5,true,group,sub);
@@ -394,7 +395,7 @@ static void dh_fpu_esc6(){
 		cache_addb((uint8_t)decode.modrm.val);
 	} else {
 		dyn_fill_ea(); 
-		dyn_call_function_pagefault_check((void*)&FPU_FLD_16,"%Drd",DREG(EA)); 
+		dh_fpu_read_temp(2); 
 		dh_fpu_mem(0xde);
 	}
 }
@@ -445,7 +446,7 @@ static void dh_fpu_esc7(){
 		dyn_fill_ea(); 
 		switch(group){
 		case 0x00:  /* FILD int16_t */
-			dyn_call_function_pagefault_check((void*)&FPU_FLD_16,"%Drd",DREG(EA));
+			dh_fpu_read_temp(2);
 			dh_fpu_mem(0xdf);
 			break;
 		case 0x01:
@@ -453,12 +454,12 @@ static void dh_fpu_esc7(){
 			break;
 		case 0x02:   /* FIST int16_t */
 			dh_fpu_mem(0xdf);
-			dyn_call_function_pagefault_check((void*)&FPU_FST_16,"%Drd",DREG(EA));
+			dh_fpu_write_temp(2);
 			break;
 		case 0x03:	/* FISTP int16_t */
 			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdf, 0x00);
 			dh_fpu_mem(0xdf);
-			dyn_call_function_pagefault_check((void*)&FPU_FST_16,"%Drd",DREG(EA));
+			dh_fpu_write_temp(2);
 			break;
 		case 0x04:   /* FBLD packed BCD */
 			dyn_call_function_pagefault_check((void*)&FPU_FLD_80,"%Drd",DREG(EA));
