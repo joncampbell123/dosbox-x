@@ -1,4 +1,7 @@
 Next version:
+  - [AI] dynamic_rec core (x86-64): conditional jumps and SETcc after ADC and SBB are
+    evaluated inline instead of calling C. A 16-bit cmp/sbb/jl and add/adc/jc loop:
+    3.44 s -> 2.59 s host user time.
   - [AI] dynamic_rec core (x86-64): the memory reads of ADC/SBB and RCL/RCR to memory take
     the inline fast path when the page can also be written directly; other pages keep
     the C check that raises the page fault before the flags change. An ADC/SBB/RCL

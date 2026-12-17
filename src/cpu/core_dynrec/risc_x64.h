@@ -1117,16 +1117,19 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
  * lflags.type is ftype, the type of the block's last flag-setting instruction: the operation
  * is redone on the host from the lazy flag operands and SETcc gives the result in FC_RETOP.
  * Any other type at run time goes to the slow path, the C getter call that follows. Covers
- * ADD, SUB/CMP, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF. PF is the host
- * parity of the low result byte, as get_PF.
+ * ADD, ADC, SUB/CMP, SBB, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF (ADC and
+ * SBB start from the carry in lflags.oldcf). PF is the host parity of the low result byte, as
+ * get_PF.
  * Returns the jump over the slow path, or nullptr when there is no inline form. */
 #define DRC_INLINE_CONDITIONS
 
 static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
-	enum { K_ADD, K_SUB, K_LOGIC, K_INC, K_DEC } kind;
+	enum { K_ADD, K_ADC, K_SUB, K_SBB, K_LOGIC, K_INC, K_DEC } kind;
 	Bitu size;
 	if (ftype>=t_ADDb && ftype<=t_ADDd) { kind=K_ADD; size=ftype-t_ADDb; }
+	else if (ftype>=t_ADCb && ftype<=t_ADCd) { kind=K_ADC; size=ftype-t_ADCb; }
 	else if (ftype>=t_SUBb && ftype<=t_SUBd) { kind=K_SUB; size=ftype-t_SUBb; }
+	else if (ftype>=t_SBBb && ftype<=t_SBBd) { kind=K_SBB; size=ftype-t_SBBb; }
 	else if (ftype>=t_CMPb && ftype<=t_CMPd) { kind=K_SUB; size=ftype-t_CMPb; }
 	else if (ftype>=t_ORb && ftype<=t_ORd) { kind=K_LOGIC; size=ftype-t_ORb; }
 	else if (ftype>=t_ANDb && ftype<=t_ANDd) { kind=K_LOGIC; size=ftype-t_ANDb; }
@@ -1152,6 +1155,13 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 	case K_SUB:
 		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
 		gen_im_memop((uint8_t)(0x3a + w),0,&lflags.var2,0,0,pfx);	// cmp al/ax/eax,[var2]
+		break;
+	case K_ADC:
+	case K_SBB:
+		gen_im_memop(0x8a,8,&lflags.oldcf,0,0);				// mov r8b,[oldcf] (0 or 1)
+		cache_addb(0x41);cache_addw(0xc080);cache_addb(0xff);		// add r8b,0xff: CF=oldcf
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+		gen_im_memop((uint8_t)((kind==K_ADC ? 0x12 : 0x1a) + w),0,&lflags.var2,0,0,pfx);	// adc/sbb al/ax/eax,[var2]
 		break;
 	case K_LOGIC:
 		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.res,0,0,pfx);	// mov al/ax/eax,[res]
