@@ -1,4 +1,8 @@
 Next version:
+  - [AI] mem_readq/mem_writeq (64-bit guest memory access) do one TLB lookup
+    and one host access when the 8 bytes are in one page of host memory,
+    instead of two 32-bit accesses; used by the FPU and the 64-bit operands
+    (MMX, SSE2) of the normal, prefetch and simple cores.
   - [AI] FPU memory operands get the segment limit check of the whole operand
     (FLDENV/FSTENV 14/28 bytes, FSAVE/FRSTOR 94/108) in the normal, prefetch
     and dynamic_x86 cores, before the FPU instruction runs, so a fault leaves

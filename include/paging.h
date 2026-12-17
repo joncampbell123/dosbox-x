@@ -551,6 +551,30 @@ static INLINE void mem_writed_inline(const LinearPt address,const uint32_t val) 
 	} else mem_unalignedwrited(address,val);
 }
 
+/* 64-bit access. Within one page of host memory (TLB pointer): one host access. Otherwise (a page
+ * handler without a host pointer, MMIO, page crossing, page fault): the low dword and then the
+ * high dword, as two mem_readd/mem_writed calls did before. */
+static INLINE uint64_t mem_readq_inline(const LinearPt address) {
+	if ((address & 0xfffu)<0xff9u) {
+		const HostPt tlb_addr=get_tlb_read(address);
+		if (tlb_addr) return host_readq(tlb_addr+address);
+	}
+	const uint64_t lo=mem_readd_inline(address);
+	return lo | ((uint64_t)mem_readd_inline(address+4u) << 32u);
+}
+
+static INLINE void mem_writeq_inline(const LinearPt address,const uint64_t val) {
+	if ((address & 0xfffu)<0xff9u) {
+		const HostPt tlb_addr=get_tlb_write(address);
+		if (tlb_addr) {
+			host_writeq(tlb_addr+address,val);
+			return;
+		}
+	}
+	mem_writed_inline(address,(uint32_t)val);
+	mem_writed_inline(address+4u,(uint32_t)(val >> 32u));
+}
+
 
 static INLINE bool mem_readb_checked(const LinearPt address, uint8_t * const val) {
 	const HostPt tlb_addr=get_tlb_read(address);

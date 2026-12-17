@@ -1491,6 +1491,14 @@ uint32_t mem_readd(const LinearPt address) {
     return mem_readd_inline(address);
 }
 
+uint64_t mem_readq(const LinearPt address) {
+    return mem_readq_inline(address);
+}
+
+void mem_writeq(const LinearPt address,const uint64_t val) {
+    mem_writeq_inline(address,val);
+}
+
 #include "cpu.h"
 
 extern bool warn_on_mem_write;

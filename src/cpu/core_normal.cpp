@@ -51,11 +51,11 @@ extern bool ignore_opcode_63;
 #define LoadMb(off) (Core_EALimitCheck(off,1u),mem_readb_inline(off))
 #define LoadMw(off) (Core_EALimitCheck(off,2u),mem_readw_inline(off))
 #define LoadMd(off) (Core_EALimitCheck(off,4u),mem_readd_inline(off))
-#define LoadMq(off) (Core_EALimitCheck(off,8u),(((uint64_t)mem_readd_inline(off+4)<<(uint64_t)32) | (uint64_t)mem_readd_inline(off)))
+#define LoadMq(off) (Core_EALimitCheck(off,8u),mem_readq_inline(off))
 #define SaveMb(off,val)	{Core_EALimitCheck(off,1u,true);mem_writeb_inline(off,val);}
 #define SaveMw(off,val)	{Core_EALimitCheck(off,2u,true);mem_writew_inline(off,val);}
 #define SaveMd(off,val)	{Core_EALimitCheck(off,4u,true);mem_writed_inline(off,val);}
-#define SaveMq(off,val) {Core_EALimitCheck(off,8u,true);mem_writed_inline(off,((uint32_t)(val))&0xffffffff);mem_writed_inline(off+4,(((uint64_t)(val))>>((uint64_t)32))&0xffffffff);}
+#define SaveMq(off,val) {Core_EALimitCheck(off,8u,true);mem_writeq_inline(off,(uint64_t)(val));}
 
 #include "lock.h"
 static INLINE uint8_t LockPrefixRead(PhysPt address) {
