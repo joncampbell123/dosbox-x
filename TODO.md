@@ -254,12 +254,18 @@ cache stubs 4%. Candidates, largest first:
   risc_x64.h; C only for the other cases): with the C call alone Quake timedemo
   on dynrec lost 4% (135.7 -> 129.3/130.5 fps); inline 136.4/134.4 -> 133.1/135.3
   fps (noise), double loop (FPD.COM) 246.7 G -> 247.6 G host cycles.
-- [ ] dynrec host FPU path: dh_read_temp writes the buffer as dwords that the
+- [x] dynrec host FPU path: dh_read_temp writes the buffer as dwords that the
   host FLD qword/tword then reads back (store forwarding stall, the one fixed in
   dynamic_x86 by 279f7b470): the double loop costs 248 G host cycles on dynrec
   vs 67 G on dynamic_x86. Now that the whole operand is checked up front, an
   8-byte operand could be read as one 64-bit value (or two dwords combined in a
   register and stored once).
+  Done in e5d901e6b: gen_im_read_q (risc_x64.h, one 64-bit load through the TLB pointer and
+  one 64-bit store to the buffer when the 8 bytes are in one page) and
+  dh_read_temp8_drc (C slow path, one 64-bit store) for 8-byte operands and the
+  first 8 bytes of FLD/FBLD m80. Double loop (FPD.COM, dynrec): 248.6 G ->
+  101.3 G host cycles; Quake timedemo on dynrec 133.0/132.6 -> 135.0/135.9 fps.
+  m80 loads still store 8 + 2 bytes (rare).
 - [ ] A 64-bit access in the generated code (one TLB check, one 64-bit host load
   or store when the 8 bytes are in one page, C otherwise) would replace the two
   dword accesses of MMX and FPU qword operands.
