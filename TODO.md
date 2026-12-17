@@ -438,10 +438,27 @@ Dynrec also falls back to the normal core when paging is on.
     cycles (mean of 4); flushes with the state in the host FPU 125 M -> 3.1 M. At
     cycles=max the timedemo fps did not change (139.9 -> 139.1): the time saved goes
     into Quake's PIT polling, so fps at cycles=max is not a good measure here.
-  - [ ] SETcc (0F 90-9F, commented out in decoder.h as upstream) and BT/BTS/BTR/BTC/BSF/
+  - [x] SETcc (0F 90-9F, commented out in decoder.h as upstream) and BT/BTS/BTR/BTC/BSF/
     BSR (0F A3/AB/B3/BA/BB/BC/BD) are not translated: each ends the block and the normal
     core runs it (with a host FPU flush on the host FPU path). Quake timedemo run: BT r/m,r
     748 k, SETZ 296 k, BTR 33 k, BTS 4 k, SETLE 2 k.
+    Done in 65d599213: SETcc through dyn_branchflag_to_reg (inline form of the block's last
+    flag-setting instruction, else the C getter, which now returns 0 or 1: TFLG_P could
+    return a flag bit) and AcquireFlags after it. BT/BTS/BTR/BTC Ev,Gv and Ev,Ib call a C
+    helper per size and operation (FillFlags + BT_Flags as the normal core, Pentium OF
+    included); a register bit number moves the memory offset (dynrec_bt_offset_*, 16-bit
+    wrap with 16-bit addressing) before the segment base is added, so the limit check sees
+    the word or dword accessed. A generated test of 220 SETcc and 260 BT* cases (all forms,
+    negative bit offsets, BP/SS, FS:, 16-bit wrap) and a real-mode limit test (14 cases, 7
+    #GP) match the normal core (pentium and 486). BT/BTS/SETcc loop (BTB.COM): 41.8 G ->
+    10.4 G host cycles; Quake (dynrec, cycles=fixed 100000, 120 s): 119.5 G -> 114.3 G
+    host cycles (mean of 4 alternating runs each). BSF/BSR still go to the normal core
+    (not seen in Quake).
+  - [ ] The normal core at cycles=max gives another checksum for the generated SETcc/BT
+    test (bts/BTS.COM) than at cycles=fixed 50000 (and than dynamic_rec at either), the
+    same before the SETcc/BT change; first difference at a SETP right after a near CALL
+    returns. Deterministic run to run; a small test of the same sequence does not show it.
+    Not investigated.
   - [ ] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
     flags, dispatch, code page writes, host FPU does not apply). That is where dynrec
     matters most; needs an ARM64 machine to test.
