@@ -132,9 +132,10 @@ cache stubs 4%. Candidates, largest first:
   (diskio_delay, dos.cpp) spinning CALLBACK_Idle, ~13 emulated cycles per main
   loop trip. Fixed in eac0bf8d2: CALLBACK_IdleUntil halts the CPU until the next
   interrupt or the end time; -18% host cycles on Doom, same emulated timing.
-- [ ] Writes to pages that hold translated code always call
+- [x] Writes to pages that hold translated code always call
   CodePageHandler::write* (cache.h). Not visible in Doom; profile a real-mode
   program where code, data and stack share pages.
+  Done in e1011c010 (the item below).
 - [x] dynamic core cache block size (default 32): tried 64/128 (2026-12-16),
   no difference on Doom (35.0-35.8G host cycles for all three, 133.0G
   instructions, same result). Only 42 of 9688 translated blocks reach 32
@@ -173,6 +174,15 @@ cache stubs 4%. Candidates, largest first:
   misses, ring transitions and V86 INT reflection (all in C), and how often the 8 MB
   code cache (CACHE_TOTAL, 512 CACHE_PAGES) fills and resets (the "Cache full
   restarting" message is commented out; count it). Same for dynrec.
+  First profile (2026-12-16): Windows 95 boot to APM power-off (SHUT.EXE in
+  run=, cycles=max, about 89 s; perf -F 300, higher rates make the intermittent
+  shutdown hang below more likely). dynamic_x86: translated code 27.5%,
+  PIC_RunQueue 18%, normal core 8% (V86 and untranslated code), dh_fpu_copy_to_common
+  5.4%, CALLBACK_Idle 5.3%, CPU_SetSegGeneral 4.7%, CPU_CALL/RET 5.5%, CPU_CLI 1.9%.
+  PIC_RunQueue + CALLBACK_Idle were the INT 13h disk wait (IDE_BIOS_DiskAccess)
+  spinning CALLBACK_Idle: now CALLBACK_IdleUntil (45c29c391), 331.8 G -> 260.1 G host cycles
+  for the same boot. Still open: dh_fpu_copy_to_common (FPU state copies on every
+  core exit?), segment loads and far CALL/RET in C, the cache-full count.
 - [ ] 32-bit x86 hosts: the dispatch stub (873b3bf1a), inline PUSH/POP (5ef73fc17)
   and SAHF restore are x86-64 only.
 
@@ -300,6 +310,19 @@ Dynrec also falls back to the normal core when paging is on.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
+    Found 2026-12-16: dynamic_rec does not run Windows 9x at all by default. With
+    "use dynamic core with paging on=auto" it uses paging only while the DOS kernel
+    is active (DOS extenders); a booted OS with paging runs in the normal core
+    (CPU_Core_Dynrec_Run, by design, see the comment there). Win95 boot profile:
+    normal core 66%, translated code 1.3%. Forced to true, Win95 gets to the
+    desktop phase and then hangs in nested page faults ("PAGING_NewPageFault() more
+    than one level", PageFaultCore/CPU_Core_Full_Run), the same in upstream
+    05b0cfa68: dynrec takes page faults recursively, so a fault whose handler
+    switches tasks never returns. dynamic_x86 avoids this with non-recursive faults
+    (DYN_PAGEFAULT_CHECK around every C call, core_dyn.pagefault, block creation
+    retried smaller, exits restarting the instruction). Porting that to dynrec
+    would let Win9x use it (the only dynamic core on ARM64 hosts); large change,
+    needs every helper that writes guest state before a fault to be restartable.
 
 # Normal core (core=normal) speed
 
