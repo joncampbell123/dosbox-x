@@ -1,4 +1,9 @@
 Next version:
+  - [AI] dynamic_rec core (x86-64): conditional jumps and SETcc after SHL, SHR and SAR are
+    evaluated inline (ZF/SF/PF for any count, CF/OF for a count of 1). A shr/jc, shl/jnc,
+    sar/js loop: 2.91 s -> 2.22 s host user time.
+  - [AI] CPU: OF after SHR by 1 read by a conditional jump or SETcc (the lazy getter) was
+    0 for an operand of exactly 80h/8000h/80000000h; now 1, as in the flags register.
   - [AI] dynamic_rec core (x86-64): conditional jumps and SETcc after ADC and SBB are
     evaluated inline instead of calling C. A 16-bit cmp/sbb/jl and add/adc/jc loop:
     3.44 s -> 2.59 s host user time.

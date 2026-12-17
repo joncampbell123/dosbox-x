@@ -669,13 +669,13 @@ uint32_t get_OF(void) {
 		if (CPU_IsPentiumP5()) return (lf_resd ^ (lf_resd << 1u)) & 0x80000000;
 		return (lf_resd ^ lf_var1d) & 0x80000000;
 	case t_SHRb:
-		if ((lf_var2b&0x1f)==1) return (lf_var1b > 0x80);
+		if ((lf_var2b&0x1f)==1) return (lf_var1b >= 0x80);
 		else return false;
 	case t_SHRw:
-		if ((lf_var2b&0x1f)==1) return (lf_var1w > 0x8000);
+		if ((lf_var2b&0x1f)==1) return (lf_var1w >= 0x8000);
 		else return false;
 	case t_SHRd:
-		if ((lf_var2b&0x1f)==1) return (lf_var1d > 0x80000000);
+		if ((lf_var2b&0x1f)==1) return (lf_var1d >= 0x80000000);
 		else return false;
 	case t_ORb:
 	case t_ORw:

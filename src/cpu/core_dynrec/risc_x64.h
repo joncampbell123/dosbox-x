@@ -1119,12 +1119,14 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
  * Any other type at run time goes to the slow path, the C getter call that follows. Covers
  * ADD, ADC, SUB/CMP, SBB, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF (ADC and
  * SBB start from the carry in lflags.oldcf). PF is the host parity of the low result byte, as
- * get_PF.
+ * get_PF. SHL/SHR/SAR: ZF, SF and PF from the result for any count; the conditions with CF or
+ * OF only for a count of 1 (checked at run time), the one count where those flags are defined
+ * and the getters give what the host does.
  * Returns the jump over the slow path, or nullptr when there is no inline form. */
 #define DRC_INLINE_CONDITIONS
 
 static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
-	enum { K_ADD, K_ADC, K_SUB, K_SBB, K_LOGIC, K_INC, K_DEC } kind;
+	enum { K_ADD, K_ADC, K_SUB, K_SBB, K_LOGIC, K_INC, K_DEC, K_SHL, K_SHR, K_SAR } kind;
 	Bitu size;
 	if (ftype>=t_ADDb && ftype<=t_ADDd) { kind=K_ADD; size=ftype-t_ADDb; }
 	else if (ftype>=t_ADCb && ftype<=t_ADCd) { kind=K_ADC; size=ftype-t_ADCb; }
@@ -1137,6 +1139,9 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 	else if (ftype>=t_TESTb && ftype<=t_TESTd) { kind=K_LOGIC; size=ftype-t_TESTb; }
 	else if (ftype>=t_INCb && ftype<=t_INCd) { kind=K_INC; size=ftype-t_INCb; }
 	else if (ftype>=t_DECb && ftype<=t_DECd) { kind=K_DEC; size=ftype-t_DECb; }
+	else if (ftype>=t_SHLb && ftype<=t_SHLd) { kind=K_SHL; size=ftype-t_SHLb; }
+	else if (ftype>=t_SHRb && ftype<=t_SHRd) { kind=K_SHR; size=ftype-t_SHRb; }
+	else if (ftype>=t_SARb && ftype<=t_SARd) { kind=K_SAR; size=ftype-t_SARb; }
 	else return nullptr;
 	if ((kind==K_INC || kind==K_DEC) && (cc==2 || cc==3 || cc==6 || cc==7)) return nullptr;	// B, NB, BE, NBE: CF
 	if (ftype>127) return nullptr;
@@ -1167,6 +1172,22 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.res,0,0,pfx);	// mov al/ax/eax,[res]
 		if (pfx) cache_addb(pfx);
 		cache_addb((uint8_t)(0x84 + w));cache_addb(0xc0);		// test al/ax/eax,same
+		break;
+	case K_SHL:
+	case K_SHR:
+	case K_SAR:
+		if (cc!=0x4 && cc!=0x5 && cc!=0x8 && cc!=0x9 && cc!=0xa && cc!=0xb) {	// CF or OF
+			gen_im_memop(0x80,7,&lflags.var2,1,1);			// cmp byte [var2],1
+			gen_im_jcc(fix,0x5);					// jne slow
+			gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+			if (pfx) cache_addb(pfx);
+			cache_addb((uint8_t)(0xd0 + w));			// shl/shr/sar al/ax/eax,1
+			cache_addb(kind==K_SHL ? 0xe0 : (kind==K_SHR ? 0xe8 : 0xf8));
+		} else {
+			gen_im_memop((uint8_t)(0x8a + w),0,&lflags.res,0,0,pfx);	// mov al/ax/eax,[res]
+			if (pfx) cache_addb(pfx);
+			cache_addb((uint8_t)(0x84 + w));cache_addb(0xc0);	// test al/ax/eax,same
+		}
 		break;
 	case K_INC:
 	case K_DEC:
