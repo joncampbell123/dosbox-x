@@ -932,7 +932,7 @@ static uint8_t* gen_string_limit_inline(uint32_t info) {
 			seg=info & 7u; index_reg=&reg_esi; need=1;
 		} else {
 			if (!(info & 8u)) continue;
-			seg=es; index_reg=&reg_edi; need=2;
+			seg=es; index_reg=&reg_edi; need=(info & 0x200u) ? 1 : 2;	// bit 9: ES only read
 		}
 		gen_im_memop(0xf6,0,&Segs_fast[seg],1,need);		// test byte [Segs_fast+seg],need
 		gen_im_jcc(fix,0x4);					// jz C

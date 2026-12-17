@@ -565,7 +565,7 @@ restart_prefix:
 			break;
 
 
-//		case 0xa6 to 0xaf string operations, some missing
+//		case 0xa4 to 0xaf string operations
 
 		// movsb/w/d
 		case 0xa4:dyn_string(STR_MOVSB);break;
@@ -578,6 +578,12 @@ restart_prefix:
 		// lodsb/w/d
 		case 0xac:dyn_string(STR_LODSB);break;
 		case 0xad:dyn_string(decode.big_op ? STR_LODSD : STR_LODSW);break;
+
+		// cmpsb/w/d, scasb/w/d
+		case 0xa6:dyn_string_compare(STR_CMPSB);break;
+		case 0xa7:dyn_string_compare(decode.big_op ? STR_CMPSD : STR_CMPSW);break;
+		case 0xae:dyn_string_compare(STR_SCASB);break;
+		case 0xaf:dyn_string_compare(decode.big_op ? STR_SCASD : STR_SCASW);break;
 
 
 		// 'test reg8/16/32,imm8/16/32'

@@ -1292,15 +1292,17 @@ static void dyn_interrupt(uint8_t num) {
 #endif
 
 
-static void dyn_string(StringOps op) {
+/* the string helpers do no segment limit checks: when the accesses need them, the normal core
+ * runs the instruction (dynrec_string_slow). Returns the info word of dynrec_string_slow. */
+static uint32_t dyn_string_limit_check(StringOps op) {
 	{
-		// the helpers do no segment limit checks: when the accesses need them, the normal core
-		// runs the instruction (dynrec_string_slow)
 		const uint8_t src_seg=decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS;
-		const bool uses_si=(op<STR_STOSB);
+		const bool uses_si=(op<STR_STOSB) || (op>=STR_CMPSB);
 		const bool uses_di=(op<STR_LODSB || op>=STR_STOSB);
+		const bool di_read=(op>=STR_SCASB);
 		const uint32_t info=(uses_si ? src_seg : 7u) | (uses_di ? 8u : 0u) |
-			((uint32_t)(1u << (op & 3u)) << 4u) | (decode.rep ? 0x80u : 0u) | (decode.big_addr ? 0x100u : 0u);
+			((uint32_t)(1u << (op & 3u)) << 4u) | (decode.rep ? 0x80u : 0u) | (decode.big_addr ? 0x100u : 0u) |
+			(di_read ? 0x200u : 0u);
 #ifdef DRC_INLINE_MEM
 		uint8_t* checked=gen_string_limit_inline(info);
 		gen_call_function_I(dynrec_string_slow,info);
@@ -1313,7 +1315,26 @@ static void dyn_string(StringOps op) {
 		save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 		save_info_dynrec[used_save_info_dynrec].type=string_normal_core;
 		used_save_info_dynrec++;
+		return info;
 	}
+}
+
+/* SCAS and CMPS: one C call (dynrec_scas_cmps) that also sets the flags. The flags before it must
+ * be real (a REP count of 0 keeps them), and the call's flags cannot be dropped. */
+static void dyn_string_compare(StringOps op) {
+	AcquireFlags(FMASK_TEST);
+	uint32_t info=dyn_string_limit_check(op);
+	if (op>=STR_CMPSB) info|=0x400u;
+	if (decode.rep==REP_Z) info|=0x800u;
+	gen_call_function_I(dynrec_scas_cmps,info);
+	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,true);
+	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
+	save_info_dynrec[used_save_info_dynrec].type=string_break;
+	used_save_info_dynrec++;
+}
+
+static void dyn_string(StringOps op) {
+	dyn_string_limit_check(op);
 	if (decode.rep) MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_ECX,decode.big_addr);
 	else gen_mov_dword_to_reg_imm(FC_OP1,1);
 	gen_mov_word_to_reg(FC_OP2,&cpu.direction,true);

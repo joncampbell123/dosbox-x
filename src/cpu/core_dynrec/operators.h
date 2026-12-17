@@ -1753,8 +1753,64 @@ static uint32_t DRC_CALL_CONV dynrec_string_slow(uint32_t info) {
 	const unsigned int size = (info >> 4u) & 7u;
 	const unsigned int si_seg = info & 7u;
 	if (si_seg != 7u && !dynrec_string_range_ok(si_seg,big ? reg_esi : reg_si,count,size,big,1u)) return 1;
-	if ((info & 8u) && !dynrec_string_range_ok(es,big ? reg_edi : reg_di,count,size,big,2u)) return 1;
+	if ((info & 8u) && !dynrec_string_range_ok(es,big ? reg_edi : reg_di,count,size,big,(info & 0x200u) ? 1u : 2u)) return 1;
 	return 0;
+}
+
+/* SCAS and CMPS, with REPE/REPNE or none, after dynrec_string_slow: info as there plus bit 10 CMPS
+ * (else SCAS) and bit 11 REPE. Like the normal core (DoString): the flags are those of CMP of the
+ * last pair compared, unchanged when a REP count is 0. Returns nonzero when the cycles ran out with
+ * the repeat condition still true (string_break: the instruction runs again). */
+template <typename T> static inline T dynrec_scmp_read(PhysPt addr) {
+	if (sizeof(T)==1) return (T)mem_readb(addr);
+	if (sizeof(T)==2) return (T)mem_readw(addr);
+	return (T)mem_readd(addr);
+}
+
+template <typename T> static uint32_t dynrec_scas_cmps_t(uint32_t info) {
+	const bool big=(info & 0x100u)!=0;
+	const bool rep=(info & 0x80u)!=0;
+	const bool cmps=(info & 0x400u)!=0;
+	const bool rep_zero=(info & 0x800u)!=0;
+	const uint32_t add_mask=big ? 0xFFFFFFFFu : 0xFFFFu;
+	uint32_t count=rep ? (reg_ecx & add_mask) : 1u;
+	if (!count) return 0;
+	const PhysPt si_base=cmps ? Segs.phys[info & 7u] : 0;
+	const PhysPt di_base=SegPhys(es);
+	uint32_t si=reg_esi & add_mask,di=reg_edi & add_mask;
+	const uint32_t step=(uint32_t)((int32_t)cpu.direction*(int32_t)sizeof(T));
+	T v1,v2;
+	bool again=false;
+	for (;;) {
+		v1=cmps ? dynrec_scmp_read<T>(si_base+si) : (T)reg_eax;
+		v2=dynrec_scmp_read<T>(di_base+di);
+		si=(si+step) & add_mask;
+		di=(di+step) & add_mask;
+		count--;
+		if (!rep) break;
+		if ((--CPU_Cycles) <= 0) {
+			again=(count!=0) && ((v1==v2)==rep_zero);
+			break;
+		}
+		if ((v1==v2)!=rep_zero) break;
+		if (!count) break;
+	}
+	if (cmps) reg_esi=(reg_esi & ~add_mask) | si;
+	reg_edi=(reg_edi & ~add_mask) | di;
+	if (rep) reg_ecx=(reg_ecx & ~add_mask) | count;
+	if (sizeof(T)==1) { lf_var1b=(uint8_t)v1; lf_var2b=(uint8_t)v2; lf_resb=(uint8_t)(v1-v2); lflags.type=t_CMPb; }
+	else if (sizeof(T)==2) { lf_var1w=(uint16_t)v1; lf_var2w=(uint16_t)v2; lf_resw=(uint16_t)(v1-v2); lflags.type=t_CMPw; }
+	else { lf_var1d=(uint32_t)v1; lf_var2d=(uint32_t)v2; lf_resd=(uint32_t)(v1-v2); lflags.type=t_CMPd; }
+	return again ? 1u : 0u;
+}
+
+static uint32_t DRC_CALL_CONV dynrec_scas_cmps(uint32_t info) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_scas_cmps(uint32_t info) {
+	switch ((info >> 4u) & 7u) {
+		case 1: return dynrec_scas_cmps_t<uint8_t>(info);
+		case 2: return dynrec_scas_cmps_t<uint16_t>(info);
+		default: return dynrec_scas_cmps_t<uint32_t>(info);
+	}
 }
 
 static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index,PhysPt si_base,PhysPt di_base) DRC_FC;
