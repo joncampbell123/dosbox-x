@@ -416,6 +416,14 @@ Dynrec also falls back to the normal core when paging is on.
     boundaries, both carry-ins, all 16 conditions) same on normal, dynamic_x86 and
     dynamic_rec; 16-bit cmp/sbb/jl + add/adc/jc loop (SBL.COM): 3.44 s -> 2.59 s.
     Still in C: CF after INC/DEC, NEG and shift/rotate results.
+    SHL/SHR/SAR done in b0c3a46f6: ZF/SF/PF conditions test the stored result (any count); conditions
+    with CF or OF need lflags.var2 == 1 at run time and redo the shift by 1 on the host
+    (counts 16/24 are stored as 8 for Pentium byte shifts and the 8086 does not mask, so
+    other counts are not redone). Found on the way: get_OF for SHR by 1 used var1 > 80h,
+    FillFlags >= 80h; get_OF fixed. Edge test (SHS8/16/32.COM: 12 values x counts 1-31 x
+    SHL/SHR/SAR, all 16 conditions) same on normal, dynamic_x86 and dynamic_rec on
+    pentium and 486; LZG.COM still 0. shr/jc + shl/jnc + sar/js loop (SHB.COM): 2.91 s
+    -> 2.22 s. Still in C: CF after INC/DEC, NEG, rotates, SHLD/SHRD.
   - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
     still use the C path (790c19347).
     RMW reads done in 4cf93b231: gen_im_tlb_access(rmw) also requires a direct TLB write pointer for
