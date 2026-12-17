@@ -410,9 +410,20 @@ Dynrec also falls back to the normal core when paging is on.
     Win95 code/paging test, Doom and Quake unchanged.
   - [ ] Lazy flags still not inline (2e86c8e83): PF conditions, CF after INC/DEC,
     ADC/SBB/NEG/shift results. Count which ones remain hot in a profile before
-    adding them.
+    adding them. PF conditions done in bc5916320.
   - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
     still use the C path (790c19347).
+    RMW reads done in 4cf93b231: gen_im_tlb_access(rmw) also requires a direct TLB write pointer for
+    the page (no fault possible on the write), else the C path with
+    dynrec_rmw_unwritable as before. Real-mode test (420 ADC/SBB/RCL/RCR cases, data
+    page, across 4 KB, code page) same on normal, dynamic_x86 and dynamic_rec; a
+    protected-mode test with CR0.WP and a read-only page (#PF handler makes it
+    writable, 144 cases) gives the same results as the build before. ADC/SBB/RCL memory
+    loop (ADB.COM): 5.40 s -> 3.92 s user time. POP r/m still uses the C path.
+    Found by that test, older than the change: RCL/RCR to memory on a read-only page with
+    a count that does nothing (byte 27 = 0 mod 9, word count 32 masked to 0) faults on
+    dynamic_rec (the RMW read checks the write) but not on the normal core (no access
+    at all). Value and flags match; which one a real CPU does is not checked.
   - [x] Host FPU path (5a55d6bc8): port I/O flushes and reloads the x87 state
     (dh_fpu_load 1.6% of Quake, mostly PIT reads). The I/O handlers never touch the
     guest FPU, so the flush could be limited to helpers that do (FPU exceptions,
