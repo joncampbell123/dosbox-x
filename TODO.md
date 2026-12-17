@@ -189,6 +189,18 @@ cache stubs 4%. Candidates, largest first:
   the whole boot either way, so host cycles there only show waits removed (halts),
   not faster code; the saved time shows up as more guest idle loop (CPU_STI).
   Still open: segment loads and far CALL/RET in C, the cache-full count.
+- [x] FPU instructions called FPU_CoprocessorException (MMX:
+  MMX_CoprocessorException) in C before every one, with the register flush of a
+  call: 0.7% of Quake as the function alone. Done in e115dee0c: dyn_coproc_check_inline
+  (decoder.h) tests CR0.EM|TS inline and branches to a coproc_exception stub that
+  calls the check and DynRunException only when a bit is set (both checks raise
+  an exception exactly then). FPU loop (FLD/FMUL/FADD/FSTP, fixed cycles): 197 G
+  -> 102 G host cycles; Quake timedemo at fixed 300000 cycles 224 G -> 216 G;
+  a test with CR0.TS/EM set before FPU and MMX instructions (1126 #NM) gives the
+  same counts on normal and dynamic_x86.
+- [ ] FWAIT still calls FPU_WaitException in C each time (#NM needs CR0.MP and
+  TS both set, so a one-bit test cannot take the exception path); a stub that
+  calls it and jumps back would do. Rare in 387+ compiler output; count first.
 - [ ] 32-bit x86 hosts: the dispatch stub (873b3bf1a), inline PUSH/POP (5ef73fc17)
   and SAHF restore are x86-64 only.
 
