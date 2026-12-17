@@ -693,10 +693,15 @@ static void dyn_fill_blocks(void) {
 				cache_addb(0x05);
 				cache_addd((uintptr_t)(&dyn_dh_fpu.state_used));
 				cache_addb(1);
+				cache_addb(0xC6);   // mov byte [fpu.state_dirty], 1
+				cache_addb(0x05);
+				cache_addd((uintptr_t)(&dyn_dh_fpu.state_dirty));
+				cache_addb(1);
 #else // X86_64
 				opcode(7).setabsaddr(&dyn_dh_fpu.host_cw).Emit8(0xD9); // FNSTCW [&fpu.host_cw]
 				opcode(4).setabsaddr(&dyn_dh_fpu.state).Emit8(0xDD); // FRSTOR [&fpu.state]
 				opcode(0).setimm(1,1).setabsaddr(&dyn_dh_fpu.state_used).Emit8(0xC6); // mov byte[], imm8
+				opcode(0).setimm(1,1).setabsaddr(&dyn_dh_fpu.state_dirty).Emit8(0xC6); // state_dirty=1
 #endif
 				dyn_synchstate(&save_info[sct].state);
 				gen_create_jump(save_info[sct].return_pos);

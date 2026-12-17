@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_x86 core: switching to the normal core copies the host FPU
+    state to the common FPU only when translated code loaded it since the
+    last copy. 4 million BIOS callbacks (INT 16h) with some FPU use: about
+    9% fewer host cycles; in a Windows 95 boot profile the copy was 5.8%.
   - [AI] IDE: the INT 13h hard disk wait (IDE_BIOS_DiskAccess) halts the CPU
     up to the next interrupt or the end time (CALLBACK_IdleUntil, as the DOS
     disk I/O delay since eac0bf8d2) instead of calling CALLBACK_Idle in a

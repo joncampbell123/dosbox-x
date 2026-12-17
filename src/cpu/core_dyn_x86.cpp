@@ -179,6 +179,7 @@ static struct {
 static struct dyn_dh_fpu_struct {
 	uint16_t	cw, host_cw; // Guest CW and the host's pre-DH CW
 	bool		state_used;
+	bool		state_dirty;	// state may differ from the common FPU (set by the fpu_restore stub)
 	// some fields expanded here for alignment purposes
 	struct {
 		uint32_t cw; // Host CW, with all exceptions masked
@@ -325,6 +326,7 @@ static void dh_fpu_copy_to_common()
 	const uint8_t* buffer = &dyn_dh_fpu.state.st_reg[0][0];
 	for (Bitu i = 0; i < 8; ++i)
 		memcpy(&fpu.p_regs[STV(i)], buffer + i * 10, 10);
+	dyn_dh_fpu.state_dirty = false;
 }
 
 static void dh_fpu_copy_from_common()
@@ -337,6 +339,7 @@ static void dh_fpu_copy_from_common()
 	for (Bitu i = 0; i < 8; ++i)
 		memcpy(buffer + i * 10, &fpu.p_regs[STV(i)], 10);
 	dyn_dh_fpu.state_used = false;
+	dyn_dh_fpu.state_dirty = false;
 }
 
 static bool dh_fpu_update_mode(uint32_t instruction_pointer_offset,
@@ -391,7 +394,9 @@ static void dh_fpu_enter_normal_core (void)
 	}
 	if (!using_normal_core) {
 		using_normal_core = true;
-		if (dyn_dh_fpu.dh_fpu_enabled) { /* If NOT enabled, the code below will obliterate FPU state and problems result */
+		/* If NOT enabled, the code below will obliterate FPU state and problems result. Not dirty: no
+		 * translated code loaded the state since the last copy, the common FPU is the same already. */
+		if (dyn_dh_fpu.dh_fpu_enabled && dyn_dh_fpu.state_dirty) {
 			dh_fpu_copy_to_common();
 		}
 	}
@@ -710,6 +715,7 @@ void CPU_Core_Dyn_X86_Init(void) {
 	dyn_dh_fpu.dh_fpu_enabled = true;
 	dyn_dh_fpu.dh_fpu_allowed = true;
 	dyn_dh_fpu.state_used=false;
+	dyn_dh_fpu.state_dirty=true;
 	dyn_dh_fpu.cw=0x37f;
 	// FINIT
 	memset(&dyn_dh_fpu.state, 0, sizeof(dyn_dh_fpu.state));
@@ -737,6 +743,7 @@ void CPU_Core_Dyn_X86_SetFPUMode(bool dh_fpu) {
 #if defined(X86_DYNFPU_DH_ENABLED)
 	dyn_dh_fpu.dh_fpu_allowed = dh_fpu;
 	dyn_dh_fpu.dh_fpu_enabled = dh_fpu && dh_fpu_exceptions_masked(fpu.cw.reg);
+	dyn_dh_fpu.state_dirty = true;
 #endif
 }
 
