@@ -198,6 +198,25 @@ cache stubs 4%. Candidates, largest first:
   -> 102 G host cycles; Quake timedemo at fixed 300000 cycles 224 G -> 216 G;
   a test with CR0.TS/EM set before FPU and MMX instructions (1126 #NM) gives the
   same counts on normal and dynamic_x86.
+- [x] Host FPU memory operands went through C helpers (FPU_FLD_32 -> mem_readd:
+  16% of an FPU loop profile after the coprocessor check change). Done in 4fad2fb7f: 16 and
+  32-bit operands (FLD/FST/FSTP dword, FILD/FIST/FISTP/FIADD.. word and dword,
+  FNSTSW m16; FLDCW/FNSTCW stay in C) use dyn_read_word/dyn_write_word through
+  dyn_dh_fpu.temp (dh_fpu_read_temp/dh_fpu_write_temp): inline TLB path, segment
+  limit check (the helpers had none), page faults as other accesses. FPU loop
+  102 G -> 65 G host cycles; Quake at fixed cycles 210.2 G -> 207.5 G. 64 and
+  80-bit operands (FLD/FST qword, tword) still call C (two or three accesses).
+- [ ] MMX memory operands still call MMX_LOAD_32/64 and MMX_STORE_32/64 in C
+  (dyn_mmx.h) the same way; the register forms already run as host MMX
+  instructions. Same change as the FPU operands (64-bit: two dword accesses).
+- [ ] SSE/SSE2 (cputype=pentium_iii, pentium_4) are not translated: every SSE
+  instruction ends the block and runs in the normal core's C emulation. x86-64
+  hosts always have SSE2, so guest SSE/SSE2 could run as host instructions on
+  XMM registers loaded from and stored to fpu.xmmreg per instruction (host XMM
+  registers are caller-saved, the C calls of the translated code clobber them),
+  with the guest MXCSR in the host MXCSR while translated code runs (rounding,
+  FTZ/DAZ; unmasked exceptions to the normal core). 32-bit hosts need a CPUID
+  check. Measure how often Win98-era programs use SSE first.
 - [ ] FWAIT still calls FPU_WaitException in C each time (#NM needs CR0.MP and
   TS both set, so a one-bit test cannot take the exception path); a stub that
   calls it and jumps back would do. Rare in 387+ compiler output; count first.
