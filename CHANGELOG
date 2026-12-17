@@ -1,4 +1,7 @@
 Next version:
+  - [AI] dynamic_rec core (x86-64): conditional jumps and SETcc after NEG, and the CF
+    conditions (JC/JNC/JBE/JA) after INC and DEC, are evaluated inline. A neg/js,
+    neg/jc, dec/jbe loop: 2.77 s -> 1.85 s host user time.
   - [AI] dynamic_rec core (x86-64): conditional jumps and SETcc after SHL, SHR and SAR are
     evaluated inline (ZF/SF/PF for any count, CF/OF for a count of 1). A shr/jc, shl/jnc,
     sar/js loop: 2.91 s -> 2.22 s host user time.

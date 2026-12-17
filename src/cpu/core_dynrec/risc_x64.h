@@ -1117,16 +1117,16 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
  * lflags.type is ftype, the type of the block's last flag-setting instruction: the operation
  * is redone on the host from the lazy flag operands and SETcc gives the result in FC_RETOP.
  * Any other type at run time goes to the slow path, the C getter call that follows. Covers
- * ADD, ADC, SUB/CMP, SBB, AND/OR/XOR/TEST, and INC/DEC for the conditions without CF (ADC and
- * SBB start from the carry in lflags.oldcf). PF is the host parity of the low result byte, as
- * get_PF. SHL/SHR/SAR: ZF, SF and PF from the result for any count; the conditions with CF or
+ * ADD, ADC, SUB/CMP, SBB, AND/OR/XOR/TEST, NEG, and INC/DEC (ADC and SBB start from the carry
+ * in lflags.oldcf, INC and DEC keep the one in reg_flags). PF is the host parity of the low
+ * result byte, as get_PF. SHL/SHR/SAR: ZF, SF and PF from the result for any count; the conditions with CF or
  * OF only for a count of 1 (checked at run time), the one count where those flags are defined
  * and the getters give what the host does.
  * Returns the jump over the slow path, or nullptr when there is no inline form. */
 #define DRC_INLINE_CONDITIONS
 
 static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
-	enum { K_ADD, K_ADC, K_SUB, K_SBB, K_LOGIC, K_INC, K_DEC, K_SHL, K_SHR, K_SAR } kind;
+	enum { K_ADD, K_ADC, K_SUB, K_SBB, K_LOGIC, K_INC, K_DEC, K_NEG, K_SHL, K_SHR, K_SAR } kind;
 	Bitu size;
 	if (ftype>=t_ADDb && ftype<=t_ADDd) { kind=K_ADD; size=ftype-t_ADDb; }
 	else if (ftype>=t_ADCb && ftype<=t_ADCd) { kind=K_ADC; size=ftype-t_ADCb; }
@@ -1139,11 +1139,11 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 	else if (ftype>=t_TESTb && ftype<=t_TESTd) { kind=K_LOGIC; size=ftype-t_TESTb; }
 	else if (ftype>=t_INCb && ftype<=t_INCd) { kind=K_INC; size=ftype-t_INCb; }
 	else if (ftype>=t_DECb && ftype<=t_DECd) { kind=K_DEC; size=ftype-t_DECb; }
+	else if (ftype>=t_NEGb && ftype<=t_NEGd) { kind=K_NEG; size=ftype-t_NEGb; }
 	else if (ftype>=t_SHLb && ftype<=t_SHLd) { kind=K_SHL; size=ftype-t_SHLb; }
 	else if (ftype>=t_SHRb && ftype<=t_SHRd) { kind=K_SHR; size=ftype-t_SHRb; }
 	else if (ftype>=t_SARb && ftype<=t_SARd) { kind=K_SAR; size=ftype-t_SARb; }
 	else return nullptr;
-	if ((kind==K_INC || kind==K_DEC) && (cc==2 || cc==3 || cc==6 || cc==7)) return nullptr;	// B, NB, BE, NBE: CF
 	if (ftype>127) return nullptr;
 
 	DrcInlineMemFix fix;
@@ -1189,8 +1189,17 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
 			cache_addb((uint8_t)(0x84 + w));cache_addb(0xc0);	// test al/ax/eax,same
 		}
 		break;
+	case K_NEG:
+		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
+		if (pfx) cache_addb(pfx);
+		cache_addb((uint8_t)(0xf6 + w));cache_addb(0xd8);		// neg al/ax/eax
+		break;
 	case K_INC:
 	case K_DEC:
+		if (cc==2 || cc==3 || cc==6 || cc==7) {				// B, NB, BE, NBE: CF is kept
+			gen_im_memop(0x8a,8,&reg_flags,0,0);			// mov r8b,[reg_flags]
+			cache_addb(0x41);cache_addw(0xe8d0);			// shr r8b,1: CF
+		}
 		gen_im_memop((uint8_t)(0x8a + w),0,&lflags.var1,0,0,pfx);	// mov al/ax/eax,[var1]
 		if (pfx) cache_addb(pfx);
 		cache_addb((uint8_t)(0xfe + w));cache_addb(kind==K_INC ? 0xc0 : 0xc8);	// inc/dec al/ax/eax
