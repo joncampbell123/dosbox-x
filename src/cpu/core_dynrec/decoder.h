@@ -376,6 +376,8 @@ restart_prefix:
 					if ((mem_readb(decode.code) & 0x20) == 0) goto illegalopcode;	// /0-/3 are invalid
 					dyn_bit_test(0,true);
 					break;
+				case 0xbc:dyn_bit_scan(false);break;
+				case 0xbd:dyn_bit_scan(true);break;
 
 				// push/pop segment registers
 				case 0xa0:dyn_push_seg(DRC_SEG_FS);break;

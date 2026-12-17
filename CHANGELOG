@@ -1,4 +1,6 @@
 Next version:
+  - [AI] dynamic_rec core: BSF and BSR are translated instead of ending the block and
+    running in the normal core. A BSF/BSR loop: 5.97 s -> 2.44 s host user time.
   - [AI] dynamic_rec core: SETcc and BT/BTS/BTR/BTC are translated instead of ending the
     block and running in the normal core (with a host FPU save on the host FPU path).
     A BT/BTS/SETcc loop: 41.8G -> 10.4G host cycles; Quake timedemo at fixed cycles:

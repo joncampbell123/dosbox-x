@@ -1183,6 +1183,29 @@ static void dyn_bit_test_gencall(unsigned int op,bool dword) {
 	}
 }
 
+/* BSF (reverse false), BSR Gv,Ev: the source read first (a fault leaves the flags), then a C
+ * helper with the source and the old destination does the flags and returns the new
+ * destination (unchanged for a zero source). The helper reads the flags before it. */
+static void dyn_bit_scan(bool reverse) {
+	dyn_get_modrm();
+	AcquireFlags(FMASK_TEST);
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea(FC_ADDR);
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+	} else {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,decode.modrm.rm,decode.big_op);
+	}
+	MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+	if (decode.big_op) {
+		if (reverse) gen_call_function_raw(dynrec_bsr_dword);
+		else gen_call_function_raw(dynrec_bsf_dword);
+	} else {
+		if (reverse) gen_call_function_raw(dynrec_bsr_word);
+		else gen_call_function_raw(dynrec_bsf_word);
+	}
+	MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.reg,decode.big_op);
+}
+
 /* BT, BTS, BTR, BTC (op 0-3) Ev,Gv (imm false) or Ev,Ib (imm true; the modrm reg field is the
  * operation): a C helper with the value and the bit number does the flags as the normal core
  * and returns the new value. With a register bit number, the memory operand's offset moves by

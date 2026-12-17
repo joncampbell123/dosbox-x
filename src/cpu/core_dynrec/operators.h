@@ -1420,6 +1420,36 @@ DRC_BT_HELPER(dynrec_btr_dword,uint32_t,32u,v&~mask)
 DRC_BT_HELPER(dynrec_btc_dword,uint32_t,32u,v^mask)
 #undef DRC_BT_HELPER
 
+/* BSF, BSR of value as in the normal core (FillFlags, the Pentium's undefined flags, ZF);
+ * returns the bit index, or old (the destination unchanged) when value is 0 */
+#define DRC_BS_HELPER(name,T,bits,reverse)								\
+static uint32_t DRC_CALL_CONV name(uint32_t value,uint32_t old) DRC_FC;	\
+static uint32_t DRC_CALL_CONV name(uint32_t value,uint32_t old) {		\
+	T v=(T)value;													\
+	FillFlags();														\
+	if (CPU_IsPentiumP5()) P5_BitScanFlags(v,bits,reverse);				\
+	lflags.type=t_UNKNOWN;												\
+	if (v==0) {															\
+		SETFLAGBIT(ZF,true);											\
+		return old;														\
+	}																	\
+	if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);						\
+	T result;														\
+	if (reverse) {														\
+		result=(T)(bits-1u);											\
+		while ((v & (T)(1u << (bits-1u)))==0) { result--; v=(T)(v<<1); }	\
+	} else {															\
+		result=0;														\
+		while ((v & 1u)==0) { result++; v=(T)(v>>1); }				\
+	}																	\
+	return result;														\
+}
+DRC_BS_HELPER(dynrec_bsf_word,uint16_t,16u,false)
+DRC_BS_HELPER(dynrec_bsr_word,uint16_t,16u,true)
+DRC_BS_HELPER(dynrec_bsf_dword,uint32_t,32u,false)
+DRC_BS_HELPER(dynrec_bsr_dword,uint32_t,32u,true)
+#undef DRC_BS_HELPER
+
 /* the memory operand offset of BT* Ev,Gv: the bit number selects the word or dword relative
  * to the operand (signed), the sum wraps at 16 bits with 16-bit addressing (FixEA16) */
 static uint32_t DRC_CALL_CONV dynrec_bt_offset_w16(uint32_t off,uint32_t bit) DRC_FC;
