@@ -169,6 +169,16 @@ cache stubs 4%. Candidates, largest first:
   (no code page in the range) would do the lot. Same idea for dynrec
   (dynrec_movs*/stos*, which loop in C). Profile a workload with large REP MOVSD
   (VESA/mode X blits, DOS4GW memcpy) first.
+  dynrec done in 743f55fa2: drc_movs_run/drc_stos_run (operators.h, all hosts) take runs of elements
+  that stay in one page with a direct TLB read (source) and write (destination) pointer
+  and do not wrap the index, and copy them on host pointers element by element in the
+  same order (overlapping MOVSB keeps repeating the pattern); other elements still go
+  through mem_read*/mem_write*. SI/DI are stored after each run, cycles as before.
+  Generated test (STR.COM, 588 cases: b/w/d, a16/a32, DF 0/1, overlaps, page crossings,
+  16-bit index wrap, destination in the code page; buffer checksum + SI/DI/CX) same on
+  normal, dynamic_x86 and dynamic_rec at cycles 3000 and max. REP MOVSD/STOSB/MOVSW
+  loop (RPB.COM): 1.78 s -> 0.42 s user time. Still per element: dynamic_x86, LODS, and
+  the normal core.
 - [ ] No profile of protected-mode Windows workloads yet (all numbers are Doom and
   Quake). Win98 boot/desktop and a Win32 game would show the cost of paging TLB
   misses, ring transitions and V86 INT reflection (all in C), and how often the 8 MB
