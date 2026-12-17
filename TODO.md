@@ -275,6 +275,57 @@ Dynrec also falls back to the normal core when paging is on.
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
 
+# Normal core (core=normal) speed
+
+Measured 2026-12-16 on x86-64 (Ryzen 9 7940HS), --enable-debug build of main-ai
+906fbf178, Doom 1.9 shareware timedemo ("DOOM -nosound -timedemo demo3",
+cputype=pentium, cycles=fixed 2000000, same result as the dynamic cores: "2134
+gametics in 184 realtics"): 211 G host cycles, 748 G instructions (IPC 3.5),
+106 G branches with only 0.09% mispredicted (dynamic_x86: 35.5 G cycles,
+dynamic_rec: about 49 G). perf: CPU_Core_Normal_Run_Loop 84% (everything
+inlined), Core_SegLimitCheckSlow 4.0%, the EA_32_* functions 5.7%, get_ZF 1.6%.
+By source line inside the loop: the opcode switch (core_normal.cpp:199) 23%,
+the TLB lookup of mem_readb_inline (paging.h:469/504) 18.5%, Fetchb 10%, the
+per-instruction setup at the top of the loop (LOADIP, prefixes, EA table,
+DS/SS bases) about 20%. The hottest instructions are the reload of core.cseip
+right after LOADIP stored it (14%), the test of the TLB entry for the opcode
+fetch (15%) and the reload of core.opcode_index (8%): one serial chain per
+instruction (CS base + EIP -> store -> load -> TLB entry -> opcode byte -> jump
+table) through memory. Branch prediction is not the problem.
+
+- [ ] Instruction fetch: keep a host pointer and linear range for the current
+  code page (or the CS:EIP window) and fetch with plain loads, refilling it on a
+  page crossing, a CS load, a TLB flush or a mapping change; pages without a host
+  pointer (handlers, MMIO) keep the mem_readb_inline path. Writes to the code are
+  still seen (the bytes come from guest RAM). Takes the TLB load off the chain,
+  about 18% plus most of Fetchb.
+- [ ] Keep core.cseip (and opcode_index/prefixes) in locals for the whole run
+  loop instead of the static `core` struct, storing them only where C code needs
+  them (exceptions, SAVEIP, callbacks, string ops). The store/reload pairs are the
+  two hottest instructions.
+- [ ] Per-instruction setup: last_prefix, opcode_index, prefixes,
+  last_ea86_offset, ea_table, BaseDS/BaseSS, base_val_ds/ss and ea_seg are all
+  written before every instruction. Reset them only after an instruction that
+  had a prefix (or a segment load), from values cached at CS/DS/SS loads.
+- [ ] Segment limit checks: every memory operand of a segment with
+  do_seg_limits calls the out-of-line Core_SegLimitCheckSlow (4%, Doom runs a
+  flat 4 GB DOS4GW segment). Precompute per segment register at load time
+  whether reads/writes can fault at all (expand-up, limit FFFFFFFF or a 32-bit
+  address that cannot exceed it, right type), like Segs_fast of dynrec, and test
+  that bit inline.
+- [ ] EA decoding through the EA_32_* function pointer table (5.7%): an inline
+  switch for the common ModR/M forms (mod 00/01 with base register, SIB 04h)
+  saves the indirect call and the core.ea_seg store.
+- [ ] Lazy flags: get_ZF 1.6%, get_CF/SF/OF smaller. Jcc right after CMP/SUB/TEST
+  could test the stored result directly (as dynrec's gen_branchflag_inline does).
+  Small here.
+- [ ] Not in this profile: x87 (Doom uses none; Quake would show the C FPU, the
+  dynamic cores gained most from their host FPU paths), REP MOVS/STOS per element,
+  and protected-mode Windows workloads (paging, V86). Profile Quake and a Win9x
+  workload too.
+- Not worth it on this host: computed goto for the opcode dispatch (0.09% branch
+  mispredictions).
+
 # Mapper: AUTOTYPE
 
 - [x] Crash at exit in Typer::Callback when DOSBox-X exits during a sequence
