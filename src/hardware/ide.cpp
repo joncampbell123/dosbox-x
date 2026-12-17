@@ -5805,11 +5805,13 @@ bool IDE_BIOS_DiskAccess(unsigned int disk_index,uint64_t lba,unsigned int count
 
     const double done = ata->bios_access(lba,count,op,PIC_FullIndex());
 
-    /* the BIOS waits for the drive with interrupts enabled */
+    /* the BIOS waits for the drive with interrupts enabled, with the CPU halted up to the next
+     * interrupt or the end time (CALLBACK_IdleUntil, as the DOS disk I/O delay) */
     if (done > PIC_FullIndex()) {
         CPU_STI();
-        while (PIC_FullIndex() < done)
-            CALLBACK_Idle();
+        do {
+            CALLBACK_IdleUntil(done);
+        } while (PIC_FullIndex() < done);
     }
 
     return true;

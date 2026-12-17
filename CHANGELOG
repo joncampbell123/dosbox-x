@@ -1,4 +1,9 @@
 Next version:
+  - [AI] IDE: the INT 13h hard disk wait (IDE_BIOS_DiskAccess) halts the CPU
+    up to the next interrupt or the end time (CALLBACK_IdleUntil, as the DOS
+    disk I/O delay since eac0bf8d2) instead of calling CALLBACK_Idle in a
+    loop. Windows 95 boot to power-off on dynamic_x86: 331.8G -> 260.1G host
+    cycles, same emulated read times.
   - [AI] dynamic_rec core: SCAS and CMPS (with REPE/REPNE or none) are
     translated (one C helper that also sets the flags) instead of ending the
     block and running in the normal core. A strlen (REPNE SCASB) + memcmp
