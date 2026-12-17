@@ -1433,7 +1433,7 @@ static uint32_t DRC_CALL_CONV name(uint32_t value,uint32_t old) {		\
 		SETFLAGBIT(ZF,true);											\
 		return old;														\
 	}																	\
-	if (!CPU_IsPentiumP5()) SETFLAGBIT(ZF,false);						\
+	if (!CPU_IsPentiumP5()) { SETFLAGBIT(ZF,false); }				\
 	T result;														\
 	if (reverse) {														\
 		result=(T)(bits-1u);											\
@@ -1504,8 +1504,9 @@ static void DRC_CALL_CONV dynrec_mul_byte(uint8_t op) DRC_FC;
 static void DRC_CALL_CONV dynrec_mul_byte(uint8_t op) {
 	FillFlagsNoCFOF();
 	reg_ax=reg_al*op;
-	if (!CPU_IsPentiumP5())	/* the Pentium leaves SF/ZF/AF/PF unchanged */
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */
 		SETFLAGBIT(ZF,reg_al == 0);
+	}
 	if (reg_ax & 0xff00) {
 		SETFLAGBIT(CF,true);
 		SETFLAGBIT(OF,true);
@@ -1534,8 +1535,9 @@ static void DRC_CALL_CONV dynrec_mul_word(uint16_t op) {
 	Bitu tempu=(Bitu)reg_ax*(Bitu)op;
 	reg_ax=(uint16_t)(tempu);
 	reg_dx=(uint16_t)(tempu >> 16);
-	if (!CPU_IsPentiumP5())	/* the Pentium leaves SF/ZF/AF/PF unchanged */
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */
 		SETFLAGBIT(ZF,reg_ax == 0);
+	}
 	if (reg_dx) {
 		SETFLAGBIT(CF,true);
 		SETFLAGBIT(OF,true);
@@ -1566,8 +1568,9 @@ static void DRC_CALL_CONV dynrec_mul_dword(uint32_t op) {
 	uint64_t tempu=(uint64_t)reg_eax*(uint64_t)op;
 	reg_eax=(uint32_t)(tempu);
 	reg_edx=(uint32_t)(tempu >> 32);
-	if (!CPU_IsPentiumP5())	/* the Pentium leaves SF/ZF/AF/PF unchanged */
+	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */
 		SETFLAGBIT(ZF,reg_eax == 0);
+	}
 	if (reg_edx) {
 		SETFLAGBIT(CF,true);
 		SETFLAGBIT(OF,true);
