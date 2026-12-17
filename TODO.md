@@ -424,6 +424,12 @@ Dynrec also falls back to the normal core when paging is on.
     SHL/SHR/SAR, all 16 conditions) same on normal, dynamic_x86 and dynamic_rec on
     pentium and 486; LZG.COM still 0. shr/jc + shl/jnc + sar/js loop (SHB.COM): 2.91 s
     -> 2.22 s. Still in C: CF after INC/DEC, NEG, rotates, SHLD/SHRD.
+    NEG and CF after INC/DEC done in 2b6ec90b3: host NEG of var1; INC/DEC load CF from reg_flags
+    (mov r8b,[reg_flags]; shr r8b,1, as get_CF) before the host INC/DEC, which keeps it.
+    Edge test (IDN8/16/32.COM, 12 values, both carry-ins, all 16 conditions) same on
+    normal, dynamic_x86 and dynamic_rec; neg/js + neg/jc + dec/jbe loop (NDB.COM):
+    2.77 s -> 1.85 s. Still in C: rotates, SHLD/SHRD, MUL/IMUL, shift CF/OF for counts
+    other than 1.
   - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
     still use the C path (790c19347).
     RMW reads done in 4cf93b231: gen_im_tlb_access(rmw) also requires a direct TLB write pointer for
