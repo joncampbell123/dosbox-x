@@ -852,8 +852,9 @@ bool DRC_CALL_CONV mem_writed_checked_drc(PhysPt address,uint32_t val) {
  * which check the access before doing it. A violation raises #GP(0) (#SS(0) for SS)
  * through the usual exception exit, with EIP at the start of the instruction, the same
  * rules as Core_SegLimitCheckSlow (core_normal/seglimit.h) and the dynamic core's
- * dyn_seglimit_slow. Stack, string and FPU accesses are done by C functions and are
- * not checked here. Controlled by the "segment limits" setting (do_seg_limits). */
+ * dyn_seglimit_slow. Stack and string accesses are done by C functions and are not
+ * checked here (string limits: dyn_string_limit_check); FPU operands are checked as a whole
+ * by dyn_fpu_ea_limit_check. Controlled by the "segment limits" setting (do_seg_limits). */
 
 #define DRC_EA_SEG_NONE		0xFFu
 
@@ -953,6 +954,36 @@ static bool dyn_seg_checked(HostReg reg_addr) {
 /* stores what the *_seg_drc helper is to check */
 static void dyn_seg_access_store(unsigned int size,bool write) {
 	gen_mov_direct_dword(&dynrec_seg_access,decode.ea_seg | (size << 8u) | (write ? 0x10000u : 0u));
+}
+
+/* only the check, for operands larger than a dword (the FPU's) */
+bool DRC_CALL_CONV mem_check_seg_drc(PhysPt address) DRC_FC;
+bool DRC_CALL_CONV mem_check_seg_drc(PhysPt address) {
+	return dynrec_seglimit(address);
+}
+
+/* FPU escape esc (0-7) with its memory operand address in FC_ADDR (right after dyn_fill_ea):
+ * check the whole operand (size by FPU_EAOperandSize, fpu.h, as in the normal core) before
+ * the FPU operation, so a fault leaves the FPU state unchanged and a store writes nothing;
+ * the accesses that follow (the C FPU code or the host FPU path's dword pieces) are not
+ * checked again. */
+static void dyn_fpu_ea_limit_check(const unsigned int esc) {
+	bool write;
+	const uint32_t size=FPU_EAOperandSize(esc,decode.modrm.reg,!decode.big_op,
+	                                      CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL,write);
+	if (size && dyn_seg_checked(FC_ADDR)) {
+#ifdef DRC_INLINE_MEM
+		uint8_t* done=gen_seg_limit_inline(FC_ADDR,size,write,decode.ea_seg);
+#endif
+		dyn_seg_access_store(size,write);
+		gen_mov_regs(FC_OP1,FC_ADDR);
+		gen_call_function_raw(mem_check_seg_drc);
+		dyn_check_exception(FC_RETOP);
+#ifdef DRC_INLINE_MEM
+		gen_im_fill(done);
+#endif
+	}
+	decode.ea_seg=DRC_EA_SEG_NONE;
 }
 
 /* The inline fast path (DRC_INLINE_MEM backends) before the helper call; returns the jump

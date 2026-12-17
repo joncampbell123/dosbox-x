@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_rec core: FPU memory operands get the segment limit check of
+    the whole operand before the FPU operation, as in the normal and
+    dynamic_x86 cores. Before, the C FPU path never checked, and the host
+    FPU path checked each dword separately (a qword store could write half).
   - [AI] mem_readq/mem_writeq (64-bit guest memory access) do one TLB lookup
     and one host access when the 8 bytes are in one page of host memory,
     instead of two 32-bit accesses; used by the FPU and the 64-bit operands

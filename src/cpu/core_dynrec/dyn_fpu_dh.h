@@ -247,6 +247,7 @@ static void dh_fpu_emit_native(unsigned int esc,uint8_t modrm) {
 	}
 	const unsigned int reg=decode.modrm.reg;
 	dyn_fill_ea(FC_ADDR);
+	dyn_fpu_ea_limit_check(esc);
 	unsigned int load=0,store=0;
 	bool pop=false;
 	switch (esc) {

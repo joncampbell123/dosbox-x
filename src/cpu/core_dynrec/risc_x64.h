@@ -901,6 +901,29 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 }
 
 
+/* The segment limit check alone of a size byte operand (up to 108, the FPU's) at the 32-bit
+ * linear address in addr through segment seg, for an expand-up Segs_fast segment whose type
+ * allows the access: returns the jump over the C check that follows (fill with gen_im_fill
+ * after it); the other cases fall into the C check. Uses r8, r9. */
+static uint8_t* gen_seg_limit_inline(HostReg addr,unsigned int size,bool write,unsigned int seg) {
+	DrcInlineMemFix fix;
+	fix.wide=false;
+	gen_im_memop(0xf6,0,&Segs_fast[seg],1,write?2:1);	// test byte [Segs_fast+seg],read 1 / write 2
+	gen_im_jcc(fix,0x4);					// jz C
+	cache_addb(0x41);					// mov r9d,addr
+	cache_addb(0x89);
+	cache_addb((uint8_t)(0xc1u+(addr<<3u)));
+	gen_im_memop(0x2b,9,&Segs.phys[seg],0,0);		// sub r9d,[Segs.phys]: the offset
+	cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
+	gen_im_jcc(fix,0x2);					// jc C: past FFFFFFFFh
+	gen_im_memop(0x3b,9,&Segs.limit[seg],0,0);		// cmp r9d,[Segs.limit]
+	gen_im_jcc(fix,0x7);					// ja C
+	cache_addw(0x00eb);					// jmp over the C check
+	uint8_t* done=cache.pos-1;
+	gen_im_fill_all(fix);
+	return done;
+}
+
 /* The segment limit check of a MOVS/LODS/STOS (dynrec_string_slow, info as there) for the common
  * cases: no REP (one access at (E)SI/(E)DI), or REP with DF=0 (count accesses upwards). When every
  * access is inside the limit of a Segs_fast segment, EAX=0 and a jump over the C call that follows
