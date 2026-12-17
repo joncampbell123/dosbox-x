@@ -293,16 +293,30 @@ fetch (15%) and the reload of core.opcode_index (8%): one serial chain per
 instruction (CS base + EIP -> store -> load -> TLB entry -> opcode byte -> jump
 table) through memory. Branch prediction is not the problem.
 
-- [ ] Instruction fetch: keep a host pointer and linear range for the current
+- [x] Instruction fetch: keep a host pointer and linear range for the current
   code page (or the CS:EIP window) and fetch with plain loads, refilling it on a
   page crossing, a CS load, a TLB flush or a mapping change; pages without a host
   pointer (handlers, MMIO) keep the mem_readb_inline path. Writes to the code are
   still seen (the bytes come from guest RAM). Takes the TLB load off the chain,
   about 18% plus most of Fetchb.
+  Done in 42695fe19: paging_fetch_page/
+  paging_fetch_host (paging.h) hold the read TLB entry of the page last fetched
+  from; every paging.cpp function that writes paging.tlb.read invalidates it
+  (nothing outside paging.cpp writes it). Doom 209.6 G -> 187.7 G host cycles.
 - [ ] Keep core.cseip (and opcode_index/prefixes) in locals for the whole run
   loop instead of the static `core` struct, storing them only where C code needs
   them (exceptions, SAVEIP, callbacks, string ops). The store/reload pairs are the
   two hottest instructions.
+  - [x] First opcode byte: fetched from the values just computed at the top of the
+    loop (FetchbAt) instead of reloading core.cseip/core.opcode_index; prefixes go
+    through restart_opcode as before. Doom 187.7 G -> 158.1 G.
+  - Tried: keeping the next linear address in a local (used while reg_eip and the
+    CS base are unchanged) to skip the reg_eip reload after SAVEIP: slower (148.3 G
+    -> 161.0 G), dropped.
+  - Left: every Fetch* still loads and stores core.cseip (the EA_* functions are
+    out of line and fetch displacements through it), and SAVEIP/LOADIP go through
+    reg_eip each instruction. Breaking that chain needs cseip in a register across
+    the EA decoding (EA inline, or passed and returned).
 - [ ] Per-instruction setup: last_prefix, opcode_index, prefixes,
   last_ea86_offset, ea_table, BaseDS/BaseSS, base_val_ds/ss and ea_seg are all
   written before every instruction. Reset them only after an instruction that
@@ -313,9 +327,22 @@ table) through memory. Branch prediction is not the problem.
   whether reads/writes can fault at all (expand-up, limit FFFFFFFF or a 32-bit
   address that cannot exceed it, right type), like Segs_fast of dynrec, and test
   that bit inline.
+  Done: Core_SegLimitCheck (seglimit.h, shared with the 286/8086/prefetch cores)
+  checks expand-up + inside the limit + CPU_SegTypeFaults inline and calls
+  Core_SegLimitCheckSlow otherwise. Doom 158.1 G -> 148.3 G.
+  Results of the three changes: Doom 209.6 G -> 148.3 G host cycles (-29%), Quake
+  25.8 -> 29.4 fps; doslib 386/286P/286/8086 tests (normal, 286, 8086,
+  386_prefetch, 286_prefetch) unchanged; a Win32 test under Win95 (code in fresh
+  pages, self-modifying code, code across a page boundary, VirtualAlloc/Free
+  churn) gives the same checksums.
 - [ ] EA decoding through the EA_32_* function pointer table (5.7%): an inline
   switch for the common ModR/M forms (mod 00/01 with base register, SIB 04h)
-  saves the indirect call and the core.ea_seg store.
+  saves the indirect call and the core.ea_seg store. After the fetch cache most
+  of EA_32_05_n is its Fetchd; inlining GetEAa at its hundreds of uses would grow
+  the loop a lot, so measure code size against the gain.
+- [ ] Win95 under core=normal: ExitWindowsEx(EWX_SHUTDOWN) ends in "E_Exit:
+  IRET:Illegal descriptor type 0" (also before these changes, ~/emu/win95, found
+  2026-12-16). Not investigated.
 - [ ] Lazy flags: get_ZF 1.6%, get_CF/SF/OF smaller. Jcc right after CMP/SUB/TEST
   could test the stored result directly (as dynrec's gen_branchflag_inline does).
   Small here.
