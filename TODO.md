@@ -413,10 +413,17 @@ Dynrec also falls back to the normal core when paging is on.
     adding them.
   - [ ] Inline memory path: the RMW reads (ADC/SBB, RCL/RCR to memory) and POP r/m
     still use the C path (790c19347).
-  - [ ] Host FPU path (5a55d6bc8): port I/O flushes and reloads the x87 state
+  - [x] Host FPU path (5a55d6bc8): port I/O flushes and reloads the x87 state
     (dh_fpu_load 1.6% of Quake, mostly PIT reads). The I/O handlers never touch the
     guest FPU, so the flush could be limited to helpers that do (FPU exceptions,
     FSAVE/FRSTOR in C).
+    Done in 2c975a465: the handlers do use the host x87 (pic_tickindex_t is long double), so the
+    FNSAVE stays (FXSAVE+FNINIT+FXRSTOR is slower on Zen 4: 305 vs 250 cycles), but
+    dh_fpu_save_io only saves into the FNSAVE image (state_used 2); the next host FPU
+    instruction restores it as it is and only a real flush copies it into fpu.*.
+    FPU loop with IN AL,40h (FPI.COM, dynrec): 25.4 G -> 23.3 G host cycles.
+    Quake timedemo on dynrec 143.8 -> 144.7 fps (within noise).
+    The flush at every core return still copies both ways.
   - [ ] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
     flags, dispatch, code page writes, host FPU does not apply). That is where dynrec
     matters most; needs an ARM64 machine to test.
