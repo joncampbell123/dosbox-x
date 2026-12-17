@@ -459,11 +459,21 @@ Dynrec also falls back to the normal core when paging is on.
     returns the new destination, the old one for a zero source. Generated test with 160
     BSF/BSR cases (zero/non-zero, register/memory, 16/32-bit) matches the normal core on
     pentium and 486; BSF/BSR loop (BSB.COM): 5.97 s -> 2.44 s user time.
-  - [ ] The normal core at cycles=max gives another checksum for the generated SETcc/BT
+  - [x] The normal core at cycles=max gives another checksum for the generated SETcc/BT
     test (bts/BTS.COM) than at cycles=fixed 50000 (and than dynamic_rec at either), the
     same before the SETcc/BT change; first difference at a SETP right after a near CALL
     returns. Deterministic run to run; a small test of the same sequence does not show it.
-    Not investigated.
+    Done in c2be3653f. Cause: the lazy getters disagreed with FillFlags, so the result depended on whether an
+    interrupt (FillFlags on entry) came between the flag-setting instruction and the
+    condition. get_PF took the parity of the whole 16/32-bit result for ADD/ADC/SUB/AND/
+    OR/XOR/SHL/SHR/SAR (since d4462ac2d, 2015; CMP/TEST already used the low byte), and
+    get_OF for SHL used MSB(result) XOR MSB(original), FillFlags MSB(result) XOR CF (since
+    0ccd0f650, 2018). Both getters now match FillFlags. Test LZG.COM (237 instruction
+    forms x 16 operand sets, all 16 conditions read lazily and after PUSHFD/POPFD): 1641
+    mismatches -> 0 on normal, dynamic_x86 and dynamic_rec, 386/486/pentium. BTS test now
+    gives the same checksum at fixed and max on normal and dynamic_rec, which is also what
+    dynamic_x86 (host flags) gave before the fix. Follow-up: gen_branchflag_inline can now
+    do P/NP inline (host SETP is the low-byte parity).
   - [ ] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
     flags, dispatch, code page writes, host FPU does not apply). That is where dynrec
     matters most; needs an ARM64 machine to test.
