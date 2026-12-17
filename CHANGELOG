@@ -1,4 +1,9 @@
 Next version:
+  - [AI] normal, prefetch and simple cores: REP MOVS and REP STOS copy or fill runs of
+    elements that stay in one page with direct host pointers and pass the segment limit
+    checks on the host, as the dynamic_rec core now does. With "interruptible rep string
+    op=0" a REP MOVSD/STOSB/MOVSW loop takes 1.66 s -> 0.38 s host user time; at the
+    default (4 elements per execution) about 10% less.
   - [AI] dynamic_rec core: REP MOVS and REP STOS copy or fill runs of elements that stay
     in one page with direct host pointers (no code page, ROM or I/O handler) on the host
     instead of one memory call per element, in the same element order. A REP MOVSD/

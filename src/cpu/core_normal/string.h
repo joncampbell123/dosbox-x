@@ -72,6 +72,86 @@ static INLINE void StrSaveMw(const PhysPt base,const uint32_t idx,const uint16_t
 #define StrSaveMw(base,idx,val) SaveMw((base)+(idx),val)
 #endif
 
+/* Host runs for REP MOVS/STOS: elements that stay in one page with a direct TLB pointer (read for
+ * the source, write for the destination; the dynamic cores' code pages, ROM and I/O handlers have
+ * none), do not wrap the index and pass the segment limit checks of the element loops below for the
+ * whole run (the first and the last element, the index moves one way) are done on host pointers,
+ * element by element in the same order (an overlapping MOVSB still repeats its pattern). Returns the
+ * number of elements done, at most max; 0 leaves the next element to the element loop, which raises
+ * any fault. String instructions have no ModR/M operand (core.ea_seg is none), so LoadM and SaveM
+ * check nothing else. */
+static INLINE uint32_t StrRunLen(const PhysPt base,const uint32_t idx,const bool up,const uint32_t mask,const uint32_t size) {
+	const uint32_t off=(uint32_t)(base+idx) & 0xfffu;
+	if (off+size>0x1000u || idx>mask-(size-1u)) return 0;
+	const uint32_t in_page=up ? (0x1000u-off-size)/size+1u : off/size+1u;
+	const uint32_t in_index=up ? (mask-(size-1u)-idx)/size+1u : idx/size+1u;
+	return in_page<in_index ? in_page : in_index;
+}
+/* the run's lowest index lo and its last byte hi pass the checks of the element loops */
+static INLINE bool StrRunLimitOk(const SegNames seg,const uint32_t lo,const uint64_t hi) {
+	if (!do_seg_limits) return true;
+	if (Segs.expanddown[seg]) return lo > (uint32_t)SegLimit(seg);
+	return hi <= (uint64_t)SegLimit(seg) || (SegLimit(seg) == EANoSegmentLimitMagic && !CPU_SegLimitWrapFaults());
+}
+template <typename T> static INLINE T StrHostRead(const HostPt p) {
+	if (sizeof(T)==1) return (T)host_readb(p);
+	if (sizeof(T)==2) return (T)host_readw(p);
+	return (T)host_readd(p);
+}
+template <typename T> static INLINE void StrHostWrite(const HostPt p,const T v) {
+	if (sizeof(T)==1) host_writeb(p,(uint8_t)v);
+	else if (sizeof(T)==2) host_writew(p,(uint16_t)v);
+	else host_writed(p,(uint32_t)v);
+}
+/* the run of n elements from index idx: lowest index and last byte */
+static INLINE void StrRunBounds(const uint32_t idx,const uint32_t n,const bool up,const uint32_t size,uint32_t &lo,uint64_t &hi) {
+	if (up) { lo=idx; hi=(uint64_t)idx+(uint64_t)(n-1u)*size+size-1u; }
+	else { lo=idx-(n-1u)*size; hi=(uint64_t)idx+size-1u; }
+}
+/* MOVS (src) or STOS (src == NULL, value v); step is the signed byte step */
+template <typename T> static Bitu StrHostRun(const bool movs,const PhysPt si_base,uint32_t &si_index,const PhysPt di_base,uint32_t &di_index,
+	const uint32_t add_mask,const Bits step,const Bitu max,const T v) {
+	const bool up=step>0;
+	uint32_t n=StrRunLen(di_base,di_index,up,add_mask,sizeof(T));
+	if (movs && n) { const uint32_t ns=StrRunLen(si_base,si_index,up,add_mask,sizeof(T)); if (ns<n) n=ns; }
+	if (n>max) n=(uint32_t)max;
+	if (!n) return 0;
+	const HostPt wp=get_tlb_write(di_base+di_index);
+	if (!wp) return 0;
+	const HostPt rp=movs ? get_tlb_read(si_base+si_index) : nullptr;
+	if (movs && !rp) return 0;
+	uint32_t lo; uint64_t hi;
+	StrRunBounds(di_index,n,up,sizeof(T),lo,hi);
+	if (!StrRunLimitOk(es,lo,hi)) return 0;
+	if (movs) {
+		StrRunBounds(si_index,n,up,sizeof(T),lo,hi);
+		if (!StrRunLimitOk((SegNames)core.base_val_ds,lo,hi)) return 0;
+	}
+	HostPt d=wp+(PhysPt)(di_base+di_index);
+	if (movs) {
+		HostPt s=rp+(PhysPt)(si_base+si_index);
+		for (uint32_t i=0;i<n;i++) { StrHostWrite<T>(d,StrHostRead<T>(s)); s+=(intptr_t)step; d+=(intptr_t)step; }
+		si_index=(si_index+(uint32_t)(n*(uint32_t)step)) & add_mask;
+	} else {
+		for (uint32_t i=0;i<n;i++) { StrHostWrite<T>(d,v); d+=(intptr_t)step; }
+	}
+	di_index=(di_index+(uint32_t)(n*(uint32_t)step)) & add_mask;
+	return n;
+}
+/* at the top of a REP MOVS/STOS element loop: a host run, then the loop condition */
+#define STRING_HOST_RUN(movs,T,v,cyc_cap)										\
+	if (count > 1) {														\
+		const Bitu run_max=(cyc_cap) ? (CPU_Cycles > 0 ? (Bitu)CPU_Cycles : 1u) : count;	\
+		const Bitu run_n=StrHostRun<T>(movs,si_base,si_index,di_base,di_index,add_mask,add_index,	\
+			run_max < count ? run_max : count,(T)(v));						\
+		if (run_n) {														\
+			count-=run_n;													\
+			CPU_Cycles-=(Bits)run_n;										\
+			if (CPU_Cycles <= 0 && (cyc_cap)) break;						\
+			continue;														\
+		}																	\
+	}
+
 void DoString(STRING_OP_NORMAL type) {
 	static PhysPt  si_base,di_base;
 	static uint32_t	si_index,di_index;
@@ -235,6 +315,7 @@ void DoString(STRING_OP_NORMAL type) {
 							break_flag = false;
 						}
 						do {
+							STRING_HOST_RUN(false,uint8_t,reg_al,break_flag);
 							if (do_seg_limits) {
 								if (Segs.expanddown[es]) {
 									if (di_index <= SegLimit(es)) {
@@ -265,6 +346,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_STOSW:
 					add_index<<=1;
 					do {
+						STRING_HOST_RUN(false,uint16_t,reg_ax,true);
 						if (do_seg_limits) {
 							if (Segs.expanddown[es]) {
 								if (di_index <= SegLimit(es)) {
@@ -294,6 +376,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_STOSD:
 					add_index<<=2;
 					do {
+						STRING_HOST_RUN(false,uint32_t,reg_eax,true);
 						if (do_seg_limits) {
 							if (Segs.expanddown[es]) {
 								if (di_index <= SegLimit(es)) {
@@ -323,6 +406,7 @@ void DoString(STRING_OP_NORMAL type) {
 
 				case R_MOVSB:
 					do {
+						STRING_HOST_RUN(true,uint8_t,0,true);
 						if (do_seg_limits) {
 							if (Segs.expanddown[core.base_val_ds]) {
 								if (si_index <= SegLimit(core.base_val_ds)) {
@@ -371,6 +455,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_MOVSW:
 					add_index<<=1;
 					do {
+						STRING_HOST_RUN(true,uint16_t,0,true);
 						if (do_seg_limits) {
 							if (Segs.expanddown[core.base_val_ds]) {
 								if (si_index <= SegLimit(core.base_val_ds)) {
@@ -419,6 +504,7 @@ void DoString(STRING_OP_NORMAL type) {
 				case R_MOVSD:
 					add_index<<=2;
 					do {
+						STRING_HOST_RUN(true,uint32_t,0,true);
 						/* NTS: Some demoscene productions use VESA BIOS modes in bank switched mode, and then write
 						 *      to it like a linear framebuffer through a segment with a limit the size of the bank
 						 *      switching window. In a way it's similar to the page fault based way Windows 95 treats
