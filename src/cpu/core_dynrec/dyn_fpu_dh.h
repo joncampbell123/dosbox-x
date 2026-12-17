@@ -25,11 +25,15 @@
  * The FPU state of the common FPU code (fpu.*) is the guest state whenever the host
  * FPU does not hold it (drc_dh.state_used is 0). dh_fpu_flush() saves the host FPU
  * (FNSAVE) back into it; that is done whenever the core returns, before the normal core
- * runs an instruction, before I/O port handlers (C code that uses long double, which
- * must not run on the guest FPU state and its precision control) and before the x87
- * instructions that are left to the common FPU code. Every host FPU instruction is
- * preceded by a check of state_used that loads the state again, so any C code can flush
- * it, also a recursive run of the core for a guest page fault.
+ * runs an instruction and before the x87 instructions that are left to the common FPU
+ * code. Every host FPU instruction is preceded by a check of state_used that loads the
+ * state again, so any C code can flush it, also a recursive run of the core for a guest
+ * page fault.
+ *
+ * I/O port handlers are C code that uses long double (PIC_FullIndex), which must not run
+ * on the guest FPU state and its precision control. Before them dh_fpu_save_io() only
+ * saves the host FPU into the FNSAVE image (state_used 2): the next host FPU instruction
+ * restores the image as it is, and only a flush copies it into the common FPU state.
  *
  * The code cache is translated for one mode or the other (drc_dh.active). When the
  * guest unmasks an exception, the block exits after that instruction, and the next run
@@ -44,7 +48,7 @@ static struct dyn_dh_fpu_struct {
 	uint8_t temp[16];		// memory operand
 	uint16_t host_cw;		// host control word while the guest state is loaded
 	uint16_t es_b;			// ES and B of the guest status word, kept out of the host FPU
-	uint8_t state_used;		// the host FPU holds the guest state
+	uint8_t state_used;		// 1: the host FPU holds the guest state, 2: the FNSAVE image
 	bool active;			// the code cache is translated for the host FPU
 } drc_dh;
 
@@ -95,15 +99,24 @@ static void dh_fpu_copy_from_common(void) {
 	}
 }
 
+// called when the host FPU does not hold the state (state_used 0 or 2)
 static void dh_fpu_load(void) {
-	dh_fpu_copy_from_common();
+	if (!drc_dh.state_used) dh_fpu_copy_from_common();
 	drc_dh_load_stub();
 }
 
 static void dh_fpu_flush(void) {
 	if (!drc_dh.state_used) return;
-	drc_dh_save_stub();
+	if (drc_dh.state_used==1) drc_dh_save_stub();
+	drc_dh.state_used=0;
 	dh_fpu_copy_to_common();
+}
+
+// before C code that may use the host FPU but not the common FPU state (port handlers)
+static void dh_fpu_save_io(void) {
+	if (drc_dh.state_used!=1) return;
+	drc_dh_save_stub();
+	drc_dh.state_used=2;
 }
 
 static bool dh_fpu_wanted(void) {
@@ -132,8 +145,8 @@ static void dh_fpu_fldcw_unmasked(void) {
 
 /* load the guest state into the host FPU unless it is there */
 static void dh_emit_load(void) {
-	gen_im_memop(0x80,7,&drc_dh.state_used,1,0);	// cmp byte [state_used],0
-	cache_addw(0x0075);								// jnz over the call
+	gen_im_memop(0x80,7,&drc_dh.state_used,1,1);	// cmp byte [state_used],1
+	cache_addw(0x0074);								// jz over the call
 	uint8_t* done=cache.pos-1;
 	gen_call_function_raw(dh_fpu_load);
 	gen_im_fill(done);

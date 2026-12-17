@@ -2196,10 +2196,11 @@ static bool DRC_CALL_CONV dynrec_pop_dword(void) {
 }
 
 /* port handlers are C code that may use the host FPU (long double): not on the guest
- * x87 state of the host FPU path (dyn_fpu_dh.h) */
+ * x87 state of the host FPU path (dyn_fpu_dh.h). They do not use the common FPU state,
+ * so the host FPU is only saved, not copied into it. */
 #ifdef DRC_DH_FPU
-static void dh_fpu_flush(void);
-#define DRC_DH_FLUSH() dh_fpu_flush()
+static void dh_fpu_save_io(void);
+#define DRC_DH_FLUSH() dh_fpu_save_io()
 #else
 #define DRC_DH_FLUSH() do {} while (0)
 #endif
