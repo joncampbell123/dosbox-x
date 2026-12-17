@@ -156,6 +156,13 @@
 	{ inst(reg_eax,Fetchd(),LoadRd,SaveRd);}
 
 
+/* the segment limit check of FPU memory operands, in the cores with limit checks (seglimit.h) */
+#ifdef CORE_FPU_EA_LIMIT_CHECK
+#define FPU_EA_LIMIT(code,rm,eaa,op16) Core_FPUEALimitCheck(code,rm,eaa,op16)
+#else
+#define FPU_EA_LIMIT(code,rm,eaa,op16)
+#endif
+
 #define FPU_ESC(code) {														\
 	uint8_t rm=Fetchb();														\
 	if (rm >= 0xc0) {															\
@@ -166,7 +173,7 @@
 			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
 		}\
 	} else {																\
-		GetEAa;FPU_ESC ## code ## _EA(rm,eaa);								\
+		GetEAa;FPU_EA_LIMIT(code,rm,eaa,true);FPU_ESC ## code ## _EA(rm,eaa);								\
 		if (FPU_UnmaskedExceptionPending()) {\
 			FPU_RecordExceptionContext(code,rm,true,eaa);\
 			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
@@ -183,7 +190,7 @@
 			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
 		}\
 	} else {																\
-		GetEAa;FPU_ESC ## code ## _EA(rm,eaa,op16);								\
+		GetEAa;FPU_EA_LIMIT(code,rm,eaa,op16);FPU_ESC ## code ## _EA(rm,eaa,op16);								\
 		if (FPU_UnmaskedExceptionPending()) {\
 			FPU_RecordExceptionContext(code,rm,true,eaa);\
 			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\

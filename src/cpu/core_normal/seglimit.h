@@ -114,6 +114,17 @@ static INLINE void Core_SegLimitCheck(const uint8_t seg,const PhysPt lin,const u
 static INLINE void Core_EALimitCheck(const PhysPt lin,const uint32_t size,const bool write=false) {
 	Core_SegLimitCheck(core.ea_seg,lin,size,write);
 }
+
+/* FPU memory operands (ESC 0-7, ModR/M below C0h): the whole operand (size from FPU_EAOperandSize,
+ * fpu.h) is checked before the FPU instruction runs, so a fault leaves the FPU state unchanged.
+ * FISTTP only exists for CPU_ARCHTYPE_EXPERIMENTAL (as in fpu.cpp). */
+#define CORE_FPU_EA_LIMIT_CHECK
+static INLINE void Core_FPUEALimitCheck(const unsigned int code,const uint8_t rm,const PhysPt lin,const bool op16) {
+	if (core.ea_seg == CORE_EA_NONE || !do_seg_limits) return;
+	bool write;
+	const uint32_t size = FPU_EAOperandSize(code,(rm >> 3u) & 7u,op16,CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL,write);
+	if (size != 0u) Core_SegLimitCheck(core.ea_seg,lin,size,write);
+}
 #endif
 
 /* Stack limit checks for the PUSH/POP type accesses of the instructions this

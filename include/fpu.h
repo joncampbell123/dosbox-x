@@ -202,4 +202,30 @@ static INLINE void FPU_SetException(uint16_t ex) {
     FPUSW |= ex;
 }
 
+/* Memory operand of an FPU escape (code 0-7 = D8-DF, reg = ModR/M bits 3-5, ModR/M below C0h):
+ * its size in bytes, 0 for the undefined forms (ESC 1 /1, ESC 3 /4 /6, ESC 5 /5) and for FISTTP
+ * when the CPU has none (fisttp false); write is set for a store. FLDENV/FSTENV are 14 or 28 bytes,
+ * FRSTOR/FSAVE 94 or 108, by the operand size (op16). For the segment limit check of the cores. */
+static INLINE uint32_t FPU_EAOperandSize(const unsigned int code,const unsigned int reg,const bool op16,const bool fisttp,bool &write) {
+    /* size, 0x80 for a store; 0x7E/0xFE: environment, 0x7C/0xFC: FSAVE area */
+    static const uint8_t fpu_ea_size[8][8] = {
+        { 4, 4, 4, 4, 4, 4, 4, 4 },                         /* D8 m32real */
+        { 4, 0, 0x84, 0x84, 0x7E, 2, 0xFE, 0x82 },          /* D9 FLD/FST/FSTP m32, FLDENV, FLDCW, FNSTENV, FNSTCW */
+        { 4, 4, 4, 4, 4, 4, 4, 4 },                         /* DA m32int */
+        { 4, 0x84, 0x84, 0x84, 0, 10, 0, 0x8A },            /* DB FILD/FISTTP/FIST/FISTP m32, FLD/FSTP m80 */
+        { 8, 8, 8, 8, 8, 8, 8, 8 },                         /* DC m64real */
+        { 8, 0x88, 0x88, 0x88, 0x7C, 0, 0xFC, 0x82 },       /* DD FLD/FISTTP/FST/FSTP m64, FRSTOR, FNSAVE, FNSTSW */
+        { 2, 2, 2, 2, 2, 2, 2, 2 },                         /* DE m16int */
+        { 2, 0x82, 0x82, 0x82, 10, 8, 0x8A, 0x88 },         /* DF FILD/FISTTP/FIST/FISTP m16, FBLD, FILD m64, FBSTP, FISTP m64 */
+    };
+    const uint8_t v = fpu_ea_size[code & 7u][reg & 7u];
+    write = (v & 0x80u) != 0;
+    if ((reg & 7u) == 1u && (code & 1u) && code != 1u && !fisttp) return 0;
+    switch (v & 0x7Fu) {
+        case 0x7E: return op16 ? 14u : 28u;
+        case 0x7C: return op16 ? 94u : 108u;
+        default:   return v & 0x7Fu;
+    }
+}
+
 #endif

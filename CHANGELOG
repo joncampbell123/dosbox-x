@@ -1,4 +1,13 @@
 Next version:
+  - [AI] FPU memory operands get the segment limit check of the whole operand
+    (FLDENV/FSTENV 14/28 bytes, FSAVE/FRSTOR 94/108) in the normal, prefetch
+    and dynamic_x86 cores, before the FPU instruction runs, so a fault leaves
+    the FPU state unchanged. The normal core never checked FPU operands, and
+    dynamic_x86 popped the stack of a faulting FSTP before the fault.
+  - [AI] dynamic_x86 core: 64-bit FPU memory operands (FLD/FST/FSTP qword,
+    FILD/FISTP qword) use the inline memory access of the translated code
+    instead of a C call, stored as one 64-bit value (no store forwarding
+    stall). A double-precision loop: 250.7G -> 68.5G host cycles.
   - [AI] dynamic_x86 core: MMX memory operands use the inline memory access
     of the translated code instead of a C call, with the segment limit check
     (a MOVQ crossing offset FFFFh in real mode now raises #GP as on the normal

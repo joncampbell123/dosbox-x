@@ -125,6 +125,7 @@ static void dyn_fpu_esc0(){
 		}
 	} else { 
 		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(0);
 		dyn_call_function_pagefault_check((void*)&FPU_FLD_F32_EA,"%Drd",DREG(EA)); 
 		gen_load_host(&FPUSW,DREG(TMPB),4);
 		gen_sop_word_imm(SHIFT_SHR,true,DREG(TMPB),11);
@@ -280,7 +281,8 @@ static void dyn_fpu_esc1(){
 	} else {
 		auto group=decode.modrm.reg;
 		auto sub=decode.modrm.rm;
-		dyn_fill_ea(); 
+		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(1);
 		switch(group){
 		case 0x00: /* FLD float*/
 			dyn_call_function_pagefault_check((void*)&FPU_FLD_F32,"%Drd",DREG(EA));
@@ -369,7 +371,8 @@ static void dyn_fpu_esc2(){
 			break;
 		}
 	} else {
-		dyn_fill_ea(); 
+		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(2);
 		dyn_call_function_pagefault_check((void*)&FPU_FLD_I32_EA,"%Drd",DREG(EA)); 
 		gen_load_host(&FPUSW,DREG(TMPB),4); 
 		gen_sop_word_imm(SHIFT_SHR,true,DREG(TMPB),11);
@@ -443,7 +446,8 @@ static void dyn_fpu_esc3(){
 	} else {
 		auto group=decode.modrm.reg;
 		auto sub=decode.modrm.rm;
-		dyn_fill_ea(); 
+		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(3);
 		switch(group){
 		case 0x00:	/* FILD */
 			dyn_call_function_pagefault_check((void*)&FPU_FLD_I32,"%Drd",DREG(EA));
@@ -511,7 +515,8 @@ static void dyn_fpu_esc4(){
 			break;
 		}
 	} else { 
-		dyn_fill_ea(); 
+		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(4);
 		dyn_call_function_pagefault_check((void*)&FPU_FLD_F64_EA,"%Drd",DREG(EA)); 
 		gen_load_host(&FPUSW,DREG(TMPB),4); 
 		gen_sop_word_imm(SHIFT_SHR,true,DREG(TMPB),11);
@@ -554,7 +559,8 @@ static void dyn_fpu_esc5(){
 		gen_releasereg(DREG(EA));
 		gen_releasereg(DREG(TMPB));
 	} else {
-		dyn_fill_ea(); 
+		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(5);
 		switch(group){
 		case 0x00:  /* FLD double real*/
 			dyn_call_function_pagefault_check((void*)&FPU_FLD_F64,"%Drd",DREG(EA));
@@ -636,7 +642,8 @@ static void dyn_fpu_esc6(){
 		}
 		gen_call_function((void*)&FPU_FPOP,"");		
 	} else {
-		dyn_fill_ea(); 
+		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(6);
 		dyn_call_function_pagefault_check((void*)&FPU_FLD_I16_EA,"%Drd",DREG(EA)); 
 		gen_load_host(&FPUSW,DREG(TMPB),4); 
 		gen_sop_word_imm(SHIFT_SHR,true,DREG(TMPB),11);
@@ -691,7 +698,8 @@ static void dyn_fpu_esc7(){
 			break;
 		}
 	} else {
-		dyn_fill_ea(); 
+		dyn_fill_ea();
+		dyn_fpu_ea_limit_check(7);
 		switch(group){
 		case 0x00:  /* FILD Bit16s */
 			dyn_call_function_pagefault_check((void*)&FPU_FLD_I16,"%Drd",DREG(EA));

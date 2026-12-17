@@ -2989,6 +2989,23 @@ static void dyn_larlsl(bool islar) {
 	gen_fill_branch(br);
 }
 
+/* FPU escape code (0-7) with a memory operand: check the whole operand right after dyn_fill_ea,
+ * before any host FPU instruction (a store pops or reinitializes the host FPU before the memory
+ * access), so a fault leaves the FPU state unchanged; the accesses after it are not checked again.
+ * Size by FPU_EAOperandSize (fpu.h), as in the normal core. FISTTP is not translated. 32-bit
+ * hosts: the x86 code generator checks inside each access (dyn_seglimit_check_x86) only, so
+ * there the 16/32-bit operands keep that check and the rest is unchecked. */
+static void dyn_fpu_ea_limit_check(const unsigned int code) {
+#if C_TARGETCPU == X86_64
+	bool write;
+	const uint32_t size=FPU_EAOperandSize(code,decode.modrm.reg,!decode.big_op,false,write);
+	if (size) dyn_seglimit_check(DREG(EA),size,write);
+	decode.ea_check=false;
+#else
+	(void)code;
+#endif
+}
+
 #ifdef X86_DYNFPU_DH_ENABLED
 #include "dyn_fpu_dh.h"
 #define dh_fpu_startup() {		\
