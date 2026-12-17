@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_rec core (x86-64 hosts): the segment limit check of MOVS,
+    LODS and STOS (since 2b8aa8dd2 a C call per instruction) is done inline
+    for single accesses and REP with DF=0; the C call remains for the rest.
+    A LODSB/STOSB and short REP MOVSW loop: 7.20G -> 5.4G host cycles.
   - [AI] dynamic_x86 core (x86-64 hosts): writes to pages that hold translated
     code but not at the bytes written store directly from the translated code
     instead of calling the code page handler (as dynamic_rec since 61b651288).

@@ -901,6 +901,66 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 }
 
 
+/* The segment limit check of a MOVS/LODS/STOS (dynrec_string_slow, info as there) for the common
+ * cases: no REP (one access at (E)SI/(E)DI), or REP with DF=0 (count accesses upwards). When every
+ * access is inside the limit of a Segs_fast segment, EAX=0 and a jump over the C call that follows
+ * (returned, to be filled with gen_im_fill after it); else the C call decides. Uses r8-r11. */
+static uint8_t* gen_string_limit_inline(uint32_t info) {
+	DrcInlineMemFix fix;		// to the C call (rel32: both checks can exceed 127 bytes)
+	fix.wide=true;
+	const bool big=(info & 0x100u)!=0;
+	const bool rep=(info & 0x80u)!=0;
+	const unsigned int size=(info >> 4u) & 7u;
+	const unsigned int shift=(size==4) ? 2u : (size==2 ? 1u : 0u);
+	uint8_t* zero_count=nullptr;
+
+	if (rep) {
+		gen_im_memop(0x83,7,&cpu.direction,1,0);		// cmp dword [cpu.direction],0
+		gen_im_jcc(fix,0xe);					// jle C: DF=1
+		gen_im_memop(0x8b,10,&reg_ecx,0,0);			// mov r10d,[ecx]
+		if (!big) { cache_addw(0x8141);cache_addb(0xe2);cache_addd(0xffff); }	// and r10d,0xffff
+		cache_addb(0x45);cache_addw(0xd285);			// test r10d,r10d
+		cache_addw(0x840f);cache_addd(0);			// jz ok: nothing is accessed
+		zero_count=cache.pos-4;
+	}
+	for (unsigned int pass=0;pass<2;pass++) {
+		unsigned int seg;
+		const void* index_reg;
+		uint8_t need;
+		if (pass==0) {
+			if ((info & 7u)==7u) continue;
+			seg=info & 7u; index_reg=&reg_esi; need=1;
+		} else {
+			if (!(info & 8u)) continue;
+			seg=es; index_reg=&reg_edi; need=2;
+		}
+		gen_im_memop(0xf6,0,&Segs_fast[seg],1,need);		// test byte [Segs_fast+seg],need
+		gen_im_jcc(fix,0x4);					// jz C
+		gen_im_memop(0x8b,8,index_reg,0,0);			// mov r8d,[esi/edi]
+		if (!big) { cache_addw(0x8141);cache_addb(0xe0);cache_addd(0xffff); }	// and r8d,0xffff
+		if (rep) {
+			cache_addb(0x4d);cache_addw(0xd189);		// mov r9,r10
+			if (shift) { cache_addb(0x49);cache_addw(0xe1c1);cache_addb((uint8_t)shift); }	// shl r9,shift
+			cache_addb(0x4f);cache_addw(0x448d);cache_addb(0x08);cache_addb(0xff);	// lea r8,[r8+r9-1]
+		} else if (size>1) {
+			cache_addb(0x49);cache_addw(0xc083);cache_addb((uint8_t)(size-1));	// add r8,size-1
+		}
+		if (!big) {
+			cache_addb(0x49);cache_addw(0xf881);cache_addd(0xffff);	// cmp r8,0xffff
+			gen_im_jcc(fix,0x7);				// ja C: wraps or crosses the 64 KB end
+		}
+		gen_im_memop(0x8b,9,&Segs.limit[seg],0,0);		// mov r9d,[Segs.limit+seg]
+		cache_addb(0x4d);cache_addw(0xc839);			// cmp r8,r9
+		gen_im_jcc(fix,0x7);					// ja C
+	}
+	if (zero_count) gen_im_fill32(zero_count);
+	cache_addw(0xc031);						// xor eax,eax
+	cache_addw(0x00eb);						// jmp over the C call
+	uint8_t* done=cache.pos-1;
+	gen_im_fill_all(fix);
+	return done;
+}
+
 // op rm32,reg32 (op is the "r/m,reg" form) for any of rax..r15
 static void gen_im_rr(uint8_t op,unsigned int reg,unsigned int rm) {
 	gen_im_rex(reg,0,rm);

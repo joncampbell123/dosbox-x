@@ -1301,7 +1301,13 @@ static void dyn_string(StringOps op) {
 		const bool uses_di=(op<STR_LODSB || op>=STR_STOSB);
 		const uint32_t info=(uses_si ? src_seg : 7u) | (uses_di ? 8u : 0u) |
 			((uint32_t)(1u << (op & 3u)) << 4u) | (decode.rep ? 0x80u : 0u) | (decode.big_addr ? 0x100u : 0u);
+#ifdef DRC_INLINE_MEM
+		uint8_t* checked=gen_string_limit_inline(info);
 		gen_call_function_I(dynrec_string_slow,info);
+		gen_im_fill(checked);
+#else
+		gen_call_function_I(dynrec_string_slow,info);
+#endif
 		save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,true);
 		save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
 		save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
