@@ -217,15 +217,43 @@ cache stubs 4%. Candidates, largest first:
   first version (54.2 G -> 46.8 G only), 23.7 G with the single store. The C
   helpers had the same stall and no limit check (a MOVQ at offset FFFCh in real
   mode gave no #GP; now it does, as on the normal core).
-- [ ] FPU 64-bit operands (FLD/FST/FSTP qword, FILD/FISTP qword) still call
+- [x] FPU 64-bit operands (FLD/FST/FSTP qword, FILD/FISTP qword) still call
   FPU_FLD_64/FPU_FST_64 in C, which write dyn_dh_fpu.temp as two dwords that the
   host FLD qword reads back: the same store forwarding stall. Same change as the
   MMX operands; doubles are common in C code.
+  Done in 279f7b470: dh_fpu_read_temp64/dh_fpu_write_temp64 (dyn_fpu_dh.h), x86-64 hosts.
+  Double-precision loop (FPD.COM, fixed 2000000): 250.7 G -> 68.5 G host cycles.
+- [x] Segment limit checks of FPU memory operands, the same in all cores that
+  check limits (user decision, 2026-12-17: keep the dynamic_x86 checks and add
+  them to the normal core). Done in 279f7b470. Before, the normal core's FPU code (fpu.cpp, through
+  mem_read*/mem_write*) never checked, dynamic_x86 checked only the 16/32-bit
+  forms it translated, and its stores ran the host FSTP before the check (a
+  fault after the pop). Now FPU_EAOperandSize (fpu.h) gives the size per escape
+  and reg (FLDENV/FSTENV 14/28, FSAVE/FRSTOR 94/108 bytes); the normal, 286 and
+  prefetch cores check in FPU_ESC/FPU_ESC_SIZE (Core_FPUEALimitCheck, seglimit.h)
+  and dynamic_x86 (both FPU paths) right after dyn_fill_ea
+  (dyn_fpu_ea_limit_check), before any host FPU instruction. FPL.COM (35 forms
+  at the last fitting offset and one past FFFFh): 24 faults with the same FPU
+  status on normal, 386, 486_prefetch, dynamic_x86 and dynamic_nodhfpu. The
+  simple and 8086 cores have no limit checks (by design); the 286 cores give no
+  fault for a word at FFFFh in real mode either, so none for FPU operands.
+- [ ] dynamic_x86 on 32-bit hosts: the x86 code generator checks limits only
+  inside each memory access (dyn_seglimit_check_x86), so dyn_fpu_ea_limit_check
+  is a no-op there: 16/32-bit FPU operands keep the per-access check (after a
+  host store pop), 64/80-bit, environment and FSAVE areas are unchecked. Not
+  buildable/testable here.
+- [ ] dynrec FPU operands: FPL.COM gives 16 of the 24 faults and a different FPU
+  status hash (state changed before some faults). Same treatment as dynamic_x86
+  (check the whole operand after the EA, before the FPU operation).
 - [ ] A 64-bit access in the generated code (one TLB check, one 64-bit host load
   or store when the 8 bytes are in one page, C otherwise) would replace the two
-  dword accesses of MMX and FPU qword operands. A C mem_readq/mem_writeq with
-  handler-level 64-bit access would only help the slow path (MMIO, page
-  crossing); mem.h has mem_readq/mem_writeq as two dword calls.
+  dword accesses of MMX and FPU qword operands.
+- [ ] mem_readq/mem_writeq (mem.h) are two out-of-line mem_readd/mem_writed
+  calls, each with its own TLB lookup. On 64-bit hosts an inline version like
+  mem_readd_inline (one lookup when the 8 bytes are in one page, host_readq for
+  a host pointer, the handler or two dwords otherwise) would speed up the C FPU
+  code: normal core doubles, 64-bit integers, FSAVE/FRSTOR registers (14 call
+  sites in fpu.cpp), and SSE later.
 - [ ] SSE/SSE2 (cputype=pentium_iii, pentium_4) are not translated: every SSE
   instruction ends the block and runs in the normal core's C emulation. x86-64
   hosts always have SSE2, so guest SSE/SSE2 could run as host instructions on
