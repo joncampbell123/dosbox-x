@@ -454,6 +454,11 @@ Dynrec also falls back to the normal core when paging is on.
     10.4 G host cycles; Quake (dynrec, cycles=fixed 100000, 120 s): 119.5 G -> 114.3 G
     host cycles (mean of 4 alternating runs each). BSF/BSR still go to the normal core
     (not seen in Quake).
+    BSF/BSR done in ce811aa44: dyn_bit_scan reads the source first (a fault leaves the flags), then
+    a C helper per size and direction (FillFlags, P5_BitScanFlags, ZF as the normal core)
+    returns the new destination, the old one for a zero source. Generated test with 160
+    BSF/BSR cases (zero/non-zero, register/memory, 16/32-bit) matches the normal core on
+    pentium and 486; BSF/BSR loop (BSB.COM): 5.97 s -> 2.44 s user time.
   - [ ] The normal core at cycles=max gives another checksum for the generated SETcc/BT
     test (bts/BTS.COM) than at cycles=fixed 50000 (and than dynamic_rec at either), the
     same before the SETcc/BT change; first difference at a SETP right after a near CALL
