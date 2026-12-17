@@ -1151,19 +1151,86 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
  	dyn_closeblock();
 }
 
-/*
+/* SETcc Eb: the address first (the condition's C call keeps FC_ADDR, protected on the backends
+ * that need it), then the condition with the inline form of the block's last flag-setting
+ * instruction (dyn_branchflag_to_reg), 0 or 1 in FC_RETOP, then the flags are needed (AcquireFlags). */
 static void dyn_set_byte_on_condition(BranchTypes btype) {
 	dyn_get_modrm();
-	dyn_branchflag_to_reg(btype);
-	gen_and_imm(FC_RETOP,1);
 	if (decode.modrm.mod<3) {
 		dyn_fill_ea(FC_ADDR);
+		gen_protect_addr_reg();
+	}
+	dyn_branchflag_to_reg(btype);
+	AcquireFlags(FMASK_TEST);
+	if (decode.modrm.mod<3) {
+		gen_restore_addr_reg();
 		dyn_write_byte(FC_ADDR,FC_RETOP);
 	} else {
 		MOV_REG_BYTE_FROM_HOST_REG_LOW(FC_RETOP,decode.modrm.rm&3,(decode.modrm.rm>>2)&1);
 	}
 }
-*/
+
+static void dyn_bit_test_gencall(unsigned int op,bool dword) {
+	switch (op | (dword ? 4u : 0u)) {
+	case 0:gen_call_function_raw(dynrec_bt_word);break;
+	case 1:gen_call_function_raw(dynrec_bts_word);break;
+	case 2:gen_call_function_raw(dynrec_btr_word);break;
+	case 3:gen_call_function_raw(dynrec_btc_word);break;
+	case 4:gen_call_function_raw(dynrec_bt_dword);break;
+	case 5:gen_call_function_raw(dynrec_bts_dword);break;
+	case 6:gen_call_function_raw(dynrec_btr_dword);break;
+	default:gen_call_function_raw(dynrec_btc_dword);break;
+	}
+}
+
+/* BT, BTS, BTR, BTC (op 0-3) Ev,Gv (imm false) or Ev,Ib (imm true; the modrm reg field is the
+ * operation): a C helper with the value and the bit number does the flags as the normal core
+ * and returns the new value. With a register bit number, the memory operand's offset moves by
+ * the signed bit number / 16 or 32 (dynrec_bt_offset_*) before the segment base is added, so
+ * the limit check sees the word or dword that is accessed. The helper reads the flags before
+ * it (FillFlags), so they are needed (AcquireFlags). A write fault after the flags changed
+ * restarts the instruction, which computes the same flags again. */
+static void dyn_bit_test(unsigned int op,bool imm) {
+	dyn_get_modrm();
+	AcquireFlags(FMASK_TEST);
+	if (imm) op=(unsigned int)(decode.modrm.reg & 3);
+	if (decode.modrm.mod==3) {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,decode.modrm.rm,decode.big_op);
+		if (imm) gen_mov_dword_to_reg_imm(FC_OP2,decode_fetchb());
+		else MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		dyn_bit_test_gencall(op,decode.big_op);
+		if (op) MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.rm,decode.big_op);
+		return;
+	}
+	if (imm) {
+		dyn_fill_ea(FC_ADDR);
+	} else {
+		uint8_t seg_base=DRC_SEG_DS;
+		dyn_fill_ea_inner(FC_ADDR,false,seg_base);
+		const uint8_t seg=decode.seg_prefix_used ? decode.seg_prefix : seg_base;
+		gen_mov_regs(FC_OP1,FC_ADDR);
+		MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+		if (decode.big_addr) {
+			if (decode.big_op) gen_call_function_raw(dynrec_bt_offset_d32);
+			else gen_call_function_raw(dynrec_bt_offset_w32);
+		} else {
+			if (decode.big_op) gen_call_function_raw(dynrec_bt_offset_d16);
+			else gen_call_function_raw(dynrec_bt_offset_w16);
+		}
+		gen_mov_regs(FC_ADDR,FC_RETOP);
+		ADD_SEG_PHYS_TO_HOST_REG(FC_ADDR,seg);
+		decode.ea_seg=seg;
+	}
+	dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+	if (op) gen_protect_addr_reg();
+	if (imm) gen_mov_dword_to_reg_imm(FC_OP2,decode_fetchb());
+	else MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+	dyn_bit_test_gencall(op,decode.big_op);
+	if (op) {
+		gen_restore_addr_reg();
+		dyn_write_word(FC_ADDR,FC_RETOP,decode.big_op);
+	}
+}
 
 static void dyn_loop(LoopTypes type) {
 	dyn_reduce_cycles();

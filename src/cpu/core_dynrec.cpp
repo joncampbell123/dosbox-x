@@ -168,6 +168,7 @@ static struct {
 #include "core_dynrec/risc_armv8le.h"
 #endif
 
+#include "instructions.h"		// BT_Flags
 #include "core_dynrec/decoder.h"
 
 /* Dynarec on Windows ARM32 works, but only on Windows 10.

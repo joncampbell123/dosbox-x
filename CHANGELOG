@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_rec core: SETcc and BT/BTS/BTR/BTC are translated instead of ending the
+    block and running in the normal core (with a host FPU save on the host FPU path).
+    A BT/BTS/SETcc loop: 41.8G -> 10.4G host cycles; Quake timedemo at fixed cycles:
+    119.5G -> 114.3G host cycles.
   - [AI] dynamic_rec core (x86-64, host FPU): FSTP m80, FISTP m64 and FBSTP run on the
     host FPU when the operand is in one page of directly writable memory, instead of
     saving the host FPU and running the C FPU code each time. A loop with a 10-byte

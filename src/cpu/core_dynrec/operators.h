@@ -1362,40 +1362,82 @@ static void dyn_dpshift_dword_gencall(bool left) {
 
 
 
+/* the conditions as 0 or 1 (SETcc stores the value; TFLG_P and the flag getters can return a
+ * flag bit) */
 static uint32_t DRC_CALL_CONV dynrec_get_of(void)		DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_of(void)		{ return TFLG_O; }
+static uint32_t DRC_CALL_CONV dynrec_get_of(void)		{ return TFLG_O ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_nof(void)	DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_nof(void)	{ return TFLG_NO; }
+static uint32_t DRC_CALL_CONV dynrec_get_nof(void)	{ return TFLG_NO ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_cf(void)		DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_cf(void)		{ return TFLG_B; }
+static uint32_t DRC_CALL_CONV dynrec_get_cf(void)		{ return TFLG_B ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_ncf(void)	DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_ncf(void)	{ return TFLG_NB; }
+static uint32_t DRC_CALL_CONV dynrec_get_ncf(void)	{ return TFLG_NB ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_zf(void)		DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_zf(void)		{ return TFLG_Z; }
+static uint32_t DRC_CALL_CONV dynrec_get_zf(void)		{ return TFLG_Z ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_nzf(void)	DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_nzf(void)	{ return TFLG_NZ; }
+static uint32_t DRC_CALL_CONV dynrec_get_nzf(void)	{ return TFLG_NZ ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_sf(void)		DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_sf(void)		{ return TFLG_S; }
+static uint32_t DRC_CALL_CONV dynrec_get_sf(void)		{ return TFLG_S ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_nsf(void)	DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_nsf(void)	{ return TFLG_NS; }
+static uint32_t DRC_CALL_CONV dynrec_get_nsf(void)	{ return TFLG_NS ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_pf(void)		DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_pf(void)		{ return TFLG_P; }
+static uint32_t DRC_CALL_CONV dynrec_get_pf(void)		{ return TFLG_P ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_npf(void)	DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_npf(void)	{ return TFLG_NP; }
+static uint32_t DRC_CALL_CONV dynrec_get_npf(void)	{ return TFLG_NP ? 1u : 0u; }
 
 static uint32_t DRC_CALL_CONV dynrec_get_cf_or_zf(void)			DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_cf_or_zf(void)			{ return TFLG_BE; }
+static uint32_t DRC_CALL_CONV dynrec_get_cf_or_zf(void)			{ return TFLG_BE ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_ncf_and_nzf(void)		DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_ncf_and_nzf(void)		{ return TFLG_NBE; }
+static uint32_t DRC_CALL_CONV dynrec_get_ncf_and_nzf(void)		{ return TFLG_NBE ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_sf_neq_of(void)			DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_sf_neq_of(void)			{ return TFLG_L; }
+static uint32_t DRC_CALL_CONV dynrec_get_sf_neq_of(void)			{ return TFLG_L ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_sf_eq_of(void)			DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_sf_eq_of(void)			{ return TFLG_NL; }
+static uint32_t DRC_CALL_CONV dynrec_get_sf_eq_of(void)			{ return TFLG_NL ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_zf_or_sf_neq_of(void)	DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_zf_or_sf_neq_of(void)	{ return TFLG_LE; }
+static uint32_t DRC_CALL_CONV dynrec_get_zf_or_sf_neq_of(void)	{ return TFLG_LE ? 1u : 0u; }
 static uint32_t DRC_CALL_CONV dynrec_get_nzf_and_sf_eq_of(void)	DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_get_nzf_and_sf_eq_of(void)	{ return TFLG_NLE; }
+static uint32_t DRC_CALL_CONV dynrec_get_nzf_and_sf_eq_of(void)	{ return TFLG_NLE ? 1u : 0u; }
 
+
+/* BT, BTS, BTR, BTC on a word or dword value with the bit number in bit: the flags as in the
+ * normal core (FillFlags, then CF and the Pentium's OF by BT_Flags); returns the new value */
+#define DRC_BT_HELPER(name,type,bits,result)								\
+static uint32_t DRC_CALL_CONV name(uint32_t value,uint32_t bit) DRC_FC;		\
+static uint32_t DRC_CALL_CONV name(uint32_t value,uint32_t bit) {			\
+	FillFlags();															\
+	const type v=(type)value;												\
+	const type mask=(type)(1u << (bit & (bits-1u)));						\
+	BT_Flags(v,mask,bits);													\
+	return (type)(result);													\
+}
+DRC_BT_HELPER(dynrec_bt_word,uint16_t,16u,v)
+DRC_BT_HELPER(dynrec_bts_word,uint16_t,16u,v|mask)
+DRC_BT_HELPER(dynrec_btr_word,uint16_t,16u,v&~mask)
+DRC_BT_HELPER(dynrec_btc_word,uint16_t,16u,v^mask)
+DRC_BT_HELPER(dynrec_bt_dword,uint32_t,32u,v)
+DRC_BT_HELPER(dynrec_bts_dword,uint32_t,32u,v|mask)
+DRC_BT_HELPER(dynrec_btr_dword,uint32_t,32u,v&~mask)
+DRC_BT_HELPER(dynrec_btc_dword,uint32_t,32u,v^mask)
+#undef DRC_BT_HELPER
+
+/* the memory operand offset of BT* Ev,Gv: the bit number selects the word or dword relative
+ * to the operand (signed), the sum wraps at 16 bits with 16-bit addressing (FixEA16) */
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_w16(uint32_t off,uint32_t bit) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_w16(uint32_t off,uint32_t bit) {
+	return (uint16_t)(off + (uint32_t)((((int16_t)bit) >> 4) * 2));
+}
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_d16(uint32_t off,uint32_t bit) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_d16(uint32_t off,uint32_t bit) {
+	return (uint16_t)(off + (uint32_t)((((int32_t)bit) >> 5) * 4));
+}
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_w32(uint32_t off,uint32_t bit) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_w32(uint32_t off,uint32_t bit) {
+	return off + (uint32_t)((((int16_t)bit) >> 4) * 2);
+}
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_d32(uint32_t off,uint32_t bit) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bt_offset_d32(uint32_t off,uint32_t bit) {
+	return off + (uint32_t)((((int32_t)bit) >> 5) * 4);
+}
 
 static void dyn_branchflag_to_reg(BranchTypes btype) {
 #ifdef DRC_INLINE_CONDITIONS

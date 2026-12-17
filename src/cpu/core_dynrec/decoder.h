@@ -362,11 +362,20 @@ restart_prefix:
 					goto finish_block;
 
 				// conditional byte set instructions
-/*				case 0x90:case 0x91:case 0x92:case 0x93:case 0x94:case 0x95:case 0x96:case 0x97:	
-				case 0x98:case 0x99:case 0x9a:case 0x9b:case 0x9c:case 0x9d:case 0x9e:case 0x9f:	
+				case 0x90:case 0x91:case 0x92:case 0x93:case 0x94:case 0x95:case 0x96:case 0x97:
+				case 0x98:case 0x99:case 0x9a:case 0x9b:case 0x9c:case 0x9d:case 0x9e:case 0x9f:
 					dyn_set_byte_on_condition((BranchTypes)(dual_code&0xf));
-					AcquireFlags(FMASK_TEST);
-					break; */
+					break;
+
+				// bit tests
+				case 0xa3:dyn_bit_test(0,false);break;
+				case 0xab:dyn_bit_test(1,false);break;
+				case 0xb3:dyn_bit_test(2,false);break;
+				case 0xbb:dyn_bit_test(3,false);break;
+				case 0xba:
+					if ((mem_readb(decode.code) & 0x20) == 0) goto illegalopcode;	// /0-/3 are invalid
+					dyn_bit_test(0,true);
+					break;
 
 				// push/pop segment registers
 				case 0xa0:dyn_push_seg(DRC_SEG_FS);break;
