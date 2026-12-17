@@ -1,0 +1,45 @@
+#!/bin/bash
+# Runs the test programs headless in DOSBox-X on several cores and CPU types and prints each
+# program's output checksum, so the cores can be compared (and against README.md).
+# usage: run.sh [dosbox-x binary] [bench]
+#   bench: also times the benchmark loops (host user time, dynamic_rec and normal)
+# Uses a temporary directory that is removed on exit.
+here=$(cd "$(dirname "$0")" && pwd)
+dbx=${1:-$here/../../dosbox-x}
+w=$(mktemp -d)
+trap 'rm -rf "$w"' EXIT
+"$here/build.sh" "$w" >/dev/null || exit 1
+ulimit -c 0
+export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+# run prog core cputype cycles: prints md5 of the program's output (first 8 hex digits)
+run() {
+	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
+		"$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
+	rm -f "$w/OUT.TXT"
+	timeout 600 "$dbx" -conf "$w/run.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 300 >/dev/null 2>&1
+	if [ -e "$w/OUT.TXT" ]; then
+		printf '%s %s' "$(tr -d '\r' < "$w/OUT.TXT" | wc -l)" "$(tr -d '\r' < "$w/OUT.TXT" | md5sum | cut -c1-8)"
+	else
+		printf 'no-output'
+	fi
+}
+progs="BTV LZG ADS8 ADS16 ADS32 SHS8 SHS16 SHS32 IDN8 IDN16 IDN32 RMW PFW STR SLM ROTNOP"
+for cpu in 486 pentium; do
+	for p in $progs; do
+		line="$p $cpu:"
+		for core in normal dynamic_x86 dynamic_rec; do
+			line="$line $core=$(run $p.COM $core $cpu 'fixed 50000')"
+		done
+		echo "$line"
+	done
+done
+if [ "$2" = bench ]; then
+	for b in BSB JPB ADB SBL SHB NDB RPB; do
+		for core in dynamic_rec normal; do
+			printf '[dosbox]\nmemsize=16\n[cpu]\ncore=%s\ncputype=pentium\ncycles=fixed 2000000\n[autoexec]\nmount c %s\nc:\n%s.COM > OUT.TXT\nexit\n' \
+				"$core" "$w" "$b" > "$w/run.conf"
+			/usr/bin/time -f '%U' -o "$w/time.txt" "$dbx" -conf "$w/run.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 300 >/dev/null 2>&1
+			echo "$b $core: $(tail -1 "$w/time.txt") s user, result $(tr -d '\r' < "$w/OUT.TXT")"
+		done
+	done
+fi

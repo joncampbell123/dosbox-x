@@ -1,0 +1,16 @@
+#!/bin/sh
+# Builds the test programs (generated .asm and bench/*.asm) with nasm into OUTDIR (default ./out).
+# usage: build.sh [outdir]
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+out=${1:-$here/out}
+mkdir -p "$out"
+for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit rotnop; do
+	python3 "$here/gen_$g.py" "$out" >/dev/null
+done
+for f in "$here"/bench/*.asm; do cp "$f" "$out/"; done
+for a in "$out"/*.asm; do
+	n=$(basename "$a" .asm | tr a-z A-Z)
+	nasm -f bin -w-number-overflow -o "$out/$n.COM" "$a"
+done
+ls "$out"/*.COM | wc -l | sed 's/^/COM files: /'
