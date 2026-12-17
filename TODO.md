@@ -271,10 +271,20 @@ Dynrec also falls back to the normal core when paging is on.
     same faults and SI/DI/CX on normal, dynamic_rec and dynamic_x86; doslib CPU
     tests, the Win95 code/paging test, Doom (54.2 -> 51.4 G) and Quake (131.8 ->
     132.5 fps) unchanged or better.
-  - [ ] SCAS/CMPS are not translated: each one ends the block and runs in the
+  - [x] SCAS/CMPS are not translated: each one ends the block and runs in the
     normal core. REPNE SCASB (strlen) and REPE CMPSB (memcmp) are common in C
     runtime code; translate them (C helpers like dynrec_movs*, returning the
     flags) or at least keep the block going after them.
+    Done in 7306eef12: dyn_string_compare (decoder_opcodes.h) runs the same limit check as
+    MOVS/LODS/STOS (ES only read: Segs_fast bit 1, info bit 9), then
+    dynrec_scas_cmps (operators.h), which loops like DoString, sets the CMP lazy
+    flags of the last pair (unchanged for CX=0; AcquireFlags before) and returns
+    nonzero when the cycles run out with the condition still true (string_break).
+    strlen + memcmp loop: 23.2 G -> 15.3 G host cycles. A real-mode test of 16
+    cases (REPE/REPNE, CX=0, DF=1, word/dword, a32, FS:, #GP at FFFFh in 16 and
+    32-bit addressing, long runs) gives the same SI/DI/CX/flags on normal,
+    dynamic_rec and dynamic_x86 at cycles 3000 and max; doslib CPU tests, the
+    Win95 code/paging test, Doom and Quake unchanged.
   - [ ] Lazy flags still not inline (2e86c8e83): PF conditions, CF after INC/DEC,
     ADC/SBB/NEG/shift results. Count which ones remain hot in a profile before
     adding them.
