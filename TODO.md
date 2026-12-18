@@ -681,8 +681,9 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   I/O microbenchmarks about 10% slower, games and Windows 98 unchanged.
 - [x] Quake's KVM fps varied 240-440 between runs: the queued write cost estimate froze
   at a random value; now measured once at start-up (KVM-TODO.md step 30). 400-424 fps.
-- [ ] Quake's KVM fps is still 210-255 instead of 400-435 in 2-4 runs of 10 (4 times the
-  slices), with the queued write cost measured: something else (KVM-TODO.md step 31).
+- [x] Quake's KVM fps was still 210-255 instead of 400-435 in 2-4 runs of 10: host load
+  (a video playing in a browser); 12 of 12 runs at 408-432 fps on an idle host
+  (KVM-TODO.md step 31).
 - [x] S3 DirectDraw page flips in Windows 98 on KVM sometimes showed a half-latched start
   address: an exit's port access was done before the overdue display start latch; such
   accesses now wait for the events (KVM-TODO.md step 31).

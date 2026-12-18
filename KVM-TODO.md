@@ -617,9 +617,11 @@ throttles the guest by duty cycle.
   rest is the latch falling between them, as it would on hardware with writes that far
   apart. kvmbench, Doom, FastDoom, Windows 98 and 95 boots unchanged.
 
-  Quake's slow runs (step 30) are not gone: the builds before and after this change, run
-  alternately, were slow (210-255 fps against 400-435) in 4 and 2 of 10 runs. Something on
-  the host side (the earlier 23 good runs in a row were luck); not known yet.
+  Quake's slow runs (step 30): the builds before and after this change, run alternately,
+  were slow (210-255 fps against 400-435) in 4 and 2 of 10 runs, while the user was
+  playing a video in a browser on the same machine. With the browser closed: 12 of 12 runs
+  at 408-432 fps. Host load, not the KVM core (a busy thread on the same core's other SMT
+  thread, likely). Benchmark only on an otherwise idle host.
 
 ## Findings to keep in mind
 
@@ -761,7 +763,5 @@ throttles the guest by duty cycle.
 
 ## Next steps
 
-31. **Quake's slow runs** (steps 30, 31): 2-4 runs in 10 at 210-255 fps, with 4 times the
-    slices; find what differs in them.
-32. **OS/2** once the floppy controller emulation is complete.
-33. **The other open issues above.**
+31. **OS/2** once the floppy controller emulation is complete.
+32. **The other open issues above.**
