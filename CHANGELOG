@@ -1,4 +1,11 @@
 Next version:
+  - [AI] cputype=486 (the 486 with CPUID) now follows the Pentium in the
+    details a real 486DX2 shares with it: a data access past offset
+    FFFFFFFFh in a 4GB segment raises #GP(0), 8-bit SHL/SHR by 16 or 24
+    set the flags as a shift by 8, RCL/RCR by a multiple of 9 or 17 set OF,
+    and the undefined flags of BT/BTS/BTR/BTC, BSF/BSR, SHLD/SHRD and
+    DAA/DAS/AAA/AAS/AAD are the Pentium's. MUL/IMUL and DIV/IDIV are
+    unchanged. cputype=486_old keeps the 386 behavior.
   - [AI] Normal, simple and prefetch cores (386 and later): a rotate or shift
     to memory whose count changes nothing (count 0 after masking, or RCL/RCR
     by a multiple of 9 or 17) now still writes the operand back, so it takes

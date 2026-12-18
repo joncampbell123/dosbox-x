@@ -678,13 +678,13 @@
 			if (rm >= 0xc0) { GetEArw; value=*earw; } 
 			else			{ GetEAa; value=LoadMw(eaa); }
 			FillFlags();
-			if (CPU_IsPentiumP5()) P5_BitScanFlags(value,16,false);	/* the Pentium's undefined flags */
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(value,16,false);	/* the Pentium's undefined flags */
 			if (value==0) {
 				SETFLAGBIT(ZF,true);
 			} else {
 				uint16_t result = 0;
 				while ((value & 0x01)==0) { result++; value>>=1; }
-				if (!CPU_IsPentiumP5()) { SETFLAGBIT(ZF,false); }
+				if (!CPU_UndefFlagsP5()) { SETFLAGBIT(ZF,false); }
 				*rmrw = result;
 			}
 			lflags.type=t_UNKNOWN;
@@ -698,13 +698,13 @@
 			if (rm >= 0xc0) { GetEArw; value=*earw; } 
 			else			{ GetEAa; value=LoadMw(eaa); }
 			FillFlags();
-			if (CPU_IsPentiumP5()) P5_BitScanFlags(value,16,true);	/* the Pentium's undefined flags */
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(value,16,true);	/* the Pentium's undefined flags */
 			if (value==0) {
 				SETFLAGBIT(ZF,true);
 			} else {
 				uint16_t result = 15;	// Operandsize-1
 				while ((value & 0x8000)==0) { result--; value<<=1; }
-				if (!CPU_IsPentiumP5()) { SETFLAGBIT(ZF,false); }
+				if (!CPU_UndefFlagsP5()) { SETFLAGBIT(ZF,false); }
 				*rmrw = result;
 			}
 			lflags.type=t_UNKNOWN;

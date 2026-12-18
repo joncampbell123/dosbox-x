@@ -37,10 +37,11 @@ static inline void P5_ArithFlags(uint32_t a,uint32_t b,bool sub,unsigned int bit
 
 /* BT/BTS/BTR/BTC: CF is the tested bit. OF is undefined: a Pentium sets it to bit idx-1 XOR
  * bit idx-2 of the operand (modulo the operand size; the OF of a ROR by idx), checked on a real
- * Pentium MMX. Other CPUs keep OF. Call after FillFlags(). */
+ * Pentium MMX; a real 486DX2 does the same (CPU_UndefFlagsP5). Other CPUs keep OF. Call after
+ * FillFlags(). */
 static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	SETFLAGBIT(CF,(value & mask) != 0);
-	if (CPU_IsPentiumP5()) {
+	if (CPU_UndefFlagsP5()) {
 		unsigned int idx = 0;
 		while (!((mask >> idx) & 1u)) idx++;
 		const unsigned int b1 = (idx + bits - 1u) % bits, b2 = (idx + bits - 2u) % bits;
@@ -361,13 +362,13 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 /* A rotate through carry by a multiple of 9 (8-bit) or 17 (16-bit) leaves the operand and CF
  * as they are. A Pentium still sets OF from them, as for the same rotate by 1 (checked on a
- * real Pentium MMX; a real 486DX2 does the same, see TODO.md; other CPUs keep OF here). */
+ * real Pentium MMX and a real 486DX2, so from cputype=486 on; earlier CPUs keep OF here). */
 #define RCLB(op1,op2,load,save)							\
 	if (!(op2%9)) {										\
-		if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+		if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 			const unsigned int v=load(op1);				\
 			CPU_SHIFTOP_WRITEBACK(op1,v,save);			\
-			if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			if (CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 				FillFlags();							\
 				SETFLAGBIT(OF,(reg_flags & 1u) ^ (v >> 7u));	\
 			}											\
@@ -387,10 +388,10 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 #define RCLW(op1,op2,load,save)							\
 	if (!(op2%17)) {									\
-		if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+		if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 			const unsigned int v=load(op1);				\
 			CPU_SHIFTOP_WRITEBACK(op1,v,save);			\
-			if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			if (CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 				FillFlags();							\
 				SETFLAGBIT(OF,(reg_flags & 1u) ^ (v >> 15u));	\
 			}											\
@@ -437,10 +438,10 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		SETFLAGBIT(CF,((unsigned int)lf_var1b >> (lf_var2b - 1u)) & 1u);	\
 		SETFLAGBIT(OF,(lf_resb ^ ((unsigned int)lf_resb<<1u)) & 0x80u);		\
 	}														\
-	else if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+	else if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 		const unsigned int v=load(op1);						\
 		CPU_SHIFTOP_WRITEBACK(op1,v,save);				\
-		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+		if (CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 			FillFlags();									\
 			SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x80u);			\
 		}													\
@@ -458,10 +459,10 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		SETFLAGBIT(CF,((unsigned int)lf_var1w >> (lf_var2b - 1u)) & 1u);	\
 		SETFLAGBIT(OF,(lf_resw ^ ((unsigned int)lf_resw<<1u)) & 0x8000u);	\
 	}														\
-	else if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+	else if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 		const unsigned int v=load(op1);						\
 		CPU_SHIFTOP_WRITEBACK(op1,v,save);				\
-		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+		if (CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) {	\
 			FillFlags();									\
 			SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x8000u);			\
 		}													\
@@ -485,12 +486,13 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	}
 
 
-/* 8-bit SHL/SHR by 16 or 24: a Pentium sets the flags as for a count of 8 (checked on a real
- * Pentium MMX; other counts above 8 clear CF there, as here). Earlier CPUs not checked. */
+/* 8-bit SHL/SHR by 16 or 24: a Pentium and a 486DX2 set the flags as for a count of 8 (checked on
+ * a real Pentium MMX and 486DX2; other counts above 8 clear CF there, as here), so from
+ * cputype=486 on. Earlier CPUs not checked. */
 #define SHLB(op1,op2,load,save)								\
 	lf_var1b=load(op1);lf_var2b=op2;				\
 	lf_resb=(lf_var2b < 8u) ? ((unsigned int)lf_var1b << lf_var2b) : 0;			\
-	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) lf_var2b=8u;	\
+	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) lf_var2b=8u;	\
 	save(op1,lf_resb);								\
 	lflags.type=t_SHLb;
 
@@ -510,7 +512,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 #define SHRB(op1,op2,load,save)								\
 	lf_var1b=load(op1);lf_var2b=op2;				\
 	lf_resb=(lf_var2b < 8u) ? ((unsigned int)lf_var1b >> lf_var2b) : 0;			\
-	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) lf_var2b=8u;	\
+	if ((lf_var2b == 16u || lf_var2b == 24u) && CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) lf_var2b=8u;	\
 	save(op1,lf_resb);								\
 	lflags.type=t_SHRb;
 
@@ -564,7 +566,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 
 
-/* DAA, AAA, AAS, AAD on a Pentium (checked on a real Pentium MMX): DAA sets OF as the add of
+/* DAA, AAA, AAS, AAD on a Pentium and cputype=486 (checked on a real Pentium MMX and 486DX2): DAA sets OF as the add of
  * the adjustment to AL; AAA/AAS set ZF/SF/OF/PF as the 16-bit add/subtract of 106h (or 0) to AX;
  * AAD sets all flags as the add of AH*imm to AL. */
 #define DAA()												\
@@ -591,7 +593,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	SETFLAGBIT(SF,(reg_al&0x80));							\
 	SETFLAGBIT(ZF,(reg_al==0));								\
 	SETFLAGBIT(PF,parity_lookup[reg_al]);					\
-	if (CPU_IsPentiumP5()) {								\
+	if (CPU_UndefFlagsP5()) {								\
 		const uint8_t adj=(uint8_t)(reg_al-daa_old_al);		\
 		SETFLAGBIT(OF,((~(daa_old_al ^ adj) & (daa_old_al ^ reg_al)) & 0x80u) != 0);	\
 	}														\
@@ -630,7 +632,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 #define AAA()												\
 	FillFlags();											\
-	if (CPU_IsPentiumP5()) {								\
+	if (CPU_UndefFlagsP5()) {								\
 		const bool adj=((reg_al & 0xf) > 9) || get_AF();	\
 		P5_ArithFlags(reg_ax,adj ? 0x106u : 0u,false,16);	\
 		if (adj) reg_ax += 0x106;							\
@@ -665,7 +667,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 #define AAS()												\
 	FillFlags();											\
-	if (CPU_IsPentiumP5()) {								\
+	if (CPU_UndefFlagsP5()) {								\
 		const bool adj=((reg_al & 0xf) > 9) || get_AF();	\
 		P5_ArithFlags(reg_ax,adj ? 0x106u : 0u,true,16);	\
 		if (adj) reg_ax -= 0x106;							\
@@ -720,7 +722,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	{														\
 		uint16_t ax1 = reg_ah * op1;							\
 		uint16_t ax2 = ax1 + reg_al;							\
-		if (CPU_IsPentiumP5()) {							\
+		if (CPU_UndefFlagsP5()) {							\
 			FillFlags();									\
 			P5_ArithFlags(reg_al,ax1,false,8);				\
 			reg_al = (uint8_t) ax2;							\

@@ -2253,9 +2253,9 @@ static void dyn_dshift_ev_gv(bool left,bool immediate) {
 		dyn_read_word(DREG(EA),DREG(TMPW),decode.big_op);
 	} else ea_reg=&DynRegs[decode.modrm.rm];
 	/* A helper with the normal core's flags where the host CPU's differ: on cputypes other than
-	 * pentium and pentium_mmx every SHLD/SHRD (AF/OF/CF), on pentium/pentium_mmx 16-bit operands
-	 * with a count of CL or 16 and more (the Pentium's AF/OF rules) */
-	const bool p5 = CPU_IsPentiumP5();
+	 * 486, pentium and pentium_mmx every SHLD/SHRD (AF/OF/CF), on those 16-bit operands with a
+	 * count of CL or 16 and more (the Pentium's AF/OF rules, CPU_UndefFlagsP5) */
+	const bool p5 = CPU_UndefFlagsP5();
 	if (!p5 || !decode.big_op) {
 		uint8_t imm = immediate ? decode_fetchb() : 0;
 		if (!p5 || !immediate || (imm & 0x1f) >= 16) {
@@ -2351,11 +2351,11 @@ enum grp2_types {
 	grp2_1,grp2_imm,grp2_cl,
 };
 
-/* Pentium and later: 8-bit SHL/SHR/SAL by more than 7 (always the case for a CL count, which
+/* cputype=486 (a real 486DX2 agrees with the Pentium) and later: 8-bit SHL/SHR/SAL by more than 7 (always the case for a CL count, which
  * is not known here) go through a helper with the normal core's flags; the host CPU's flags
  * differ from the Pentium's for counts of 16 and 24. */
 static bool dyn_shift_byte_needs_helper(Bitu op,bool cl,uint8_t imm) {
-	if (CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUM) return false;
+	if (CPU_ArchitectureType < CPU_ARCHTYPE_486NEW) return false;
 	if (op != 4 && op != 5 && op != 6) return false;
 	return cl || imm >= 8;
 }
@@ -2369,11 +2369,11 @@ static void dyn_shift_byte_helper(Bitu op,DynReg * src,uint8_t src_i,DynReg * cn
 	dyn_flags_host_to_gen();
 }
 
-/* Before the Pentium, 8/16-bit RCL/RCR by a count that is 0 modulo 9/17 (after masking to 5
+/* Before cputype=486 (the 486 with CPUID behaves as the Pentium here), 8/16-bit RCL/RCR by a count that is 0 modulo 9/17 (after masking to 5
  * bits) is a no-op in the normal core; the host CPU sets OF as for a rotate by 1. Immediate counts
  * are known (no code is generated), CL counts go through a helper */
 static bool dyn_rotc_pre_p5(Bitu op) {
-	return CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUM && (op == 2 || op == 3);
+	return CPU_ArchitectureType < CPU_ARCHTYPE_486NEW && (op == 2 || op == 3);
 }
 
 static void dyn_rotc_helper(Bitu op,bool word,DynReg * src,uint8_t src_i,DynReg * cnt) {

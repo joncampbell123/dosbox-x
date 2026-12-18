@@ -39,23 +39,27 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 
 | Program | 486 | pentium |
 |---|---|---|
-| BTV | 641 46aac0bd | 641 c89dde15 |
+| BTV | 641 c89dde15 | same |
 | LZG | empty (no mismatches) | empty |
 | ADS8 / ADS16 / ADS32 | 856537bb / 3ebe8c29 / 451ab084 | same |
-| SHS8 / SHS16 / SHS32 | dff3d065 / 6fd6fd86 / bc30fab8 | be0aed3f / 6fd6fd86 / bc30fab8 |
+| SHS8 / SHS16 / SHS32 | be0aed3f / 6fd6fd86 / bc30fab8 | same |
 | IDN8 / IDN16 / IDN32 | 4049717c / fec632e4 / db14d426 | same |
-| RMW | 420 503516a3 | 420 9306f643 |
+| RMW | 420 9306f643 | same |
 | PFW | 144 50d85554 | same |
 | STR | 588 9745c84a | same |
 | SLM | 2160 f8e31065 | same |
-| ROTNOP | 158 5e8b241c | 158 20bcdc4f |
+| ROTNOP | 158 20bcdc4f | same |
 | LJC1 / LJC2 / LJC3 | 48 d26c4526 / 48 22f2d90e / 48 4f304a25 | same |
 | LJC4 / LJC5 / LJC6 | 48 63cc7faf / 48 d0bebd98 / 48 ab9e9a83 | same |
+| UDF1 | 28: normal and dynamic_x86 0eba2539, dynamic_rec 93ba9aac | 28 d6a94f0b |
+| UDF2 / UDF3 / UDF4 | 72 b896387d / 112 bc092785 / 96 c8f41744 | same |
 
 PFW and ROTNOP look for a rotate or shift to memory whose count changes nothing: all cores now
 write the operand back and take #PF on a read-only page, as the 486 below does (the normal core
-skipped the write before). UDF1 differs on dynamic_rec, which leaves SF/ZF/AF/PF unchanged
-after MUL/IMUL; the other cores compute them from the result.
+skipped the write before). cputype=486 uses the Pentium's undefined flags (CPU_UndefFlagsP5 and
+the other 486 gates), so it now gives the Pentium's results except for MUL/IMUL in UDF1, which
+stay as before at 486 (and differ on dynamic_rec, which leaves SF/ZF/AF/PF unchanged there; the
+other cores compute them from the result). IDL's B counts differ between the cores (speed).
 
 ## Results on a real 486 (Intel 486DX2, CPUID 0435, 2026-12-17)
 
@@ -67,8 +71,10 @@ signature 00000435, features 00000003 (FPU, VME), CR0 00000010.
   SLM, LJC1-6, IDL ("A ok"; the B calibration counts measure speed), and PFW and ROTNOP's #PF
   column (every rotate or shift to memory faults on a read-only page, also with CL=0, 32 and
   RCL/RCR by 9/17).
-* Different only in undefined flags: BTV (SETcc after IMUL), RMW (OF of RCL by 9), SHS8 (8-bit
-  shifts by 16 and 24), ROTNOP (OF of RCL by 9/17), UDF1-4. On the 486 these flags depend only
-  on the operands (from clear = from set), but they are not taken from the result; see TODO.md.
+* Different only in undefined flags, at first: BTV (SETcc after IMUL), RMW (OF of RCL by 9),
+  SHS8 (8-bit shifts by 16 and 24), ROTNOP (OF of RCL by 9/17), UDF1-4. These were the same as
+  DOSBox-X's Pentium results except for MUL/IMUL, so cputype=486 now uses the Pentium rules
+  there: RMW, SHS8, ROTNOP and UDF2-4 match the 486 exactly on all cores. Still different:
+  MUL/IMUL's SF/ZF/AF/PF (UDF1, and BTV, which tests them after IMUL); see TODO.md.
 
 The laptop's output of the programs that differ (and CPUINFO) is in `hw-486dx2/` (CR removed).

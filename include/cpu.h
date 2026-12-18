@@ -83,11 +83,19 @@ static inline bool CPU_IsPentiumP5(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM || CPU_ArchitectureType == CPU_ARCHTYPE_PMMXSLOW;
 }
 
+/* Undefined flags as on the Pentium MMX for BT*, BSF/BSR, SHLD/SHRD, DAA/DAS/AAA/AAS/AAD: a real
+ * 486DX2 (CPUID 0435, cputype=486) gives the same results there, but not for MUL/IMUL, and DIV/IDIV
+ * was not checked on it (those use CPU_IsPentiumP5). */
+static inline bool CPU_UndefFlagsP5(void) {
+	return CPU_IsPentiumP5() || CPU_ArchitectureType == CPU_ARCHTYPE_486NEW;
+}
+
 /* A 386 with a 4GB (FFFFFFFFh) segment limit does not fault a data access that runs past offset
- * FFFFFFFFh. A Pentium MMX and a Pentium III tested on real hardware do raise #GP(0) for a dword at
- * FFFFFFFEh in a 4GB segment, so the Pentium and P6 types (Pentium Pro, II, III) check it. */
+ * FFFFFFFFh. A 486DX2 (cputype=486), a Pentium MMX and a Pentium III tested on real hardware do
+ * raise #GP(0) for a dword at FFFFFFFEh in a 4GB segment, so cputype=486 and the Pentium and P6
+ * types (Pentium Pro, II, III) check it. cputype=486_old (no CPUID) keeps the 386 rule. */
 static inline bool CPU_SegLimitWrapFaults(void) {
-	return CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM && CPU_ArchitectureType <= CPU_ARCHTYPE_PENTIUMIII;
+	return CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW && CPU_ArchitectureType <= CPU_ARCHTYPE_PENTIUMIII;
 }
 
 extern unsigned int CPU_PrefetchQueueSize;
