@@ -660,10 +660,24 @@ Plan, status and the measurements so far are in KVM-TODO.md (steps 15-26, "Open 
 The guest itself runs at host speed; the time goes to exits (each 5-12 us of KVM entry and
 exit plus DOSBox-X's handling) and to the switches to an emulated core.
 
-- [ ] Measure first: a benchmark set for core=kvm next to the dynamic cores (CBBENCH,
-  IOBENCH, VGABENCH, VESABNCH from step 15, Doom timedemo, FastDoom, Quake timedemo,
-  Windows 95/98 boot to desktop), with exits per second by reason from the core's own
-  counters and `perf kvm stat`, so each item below can be judged by numbers.
+- [x] Measure first: benchmark set in `src/tools/kvmbench`, games and Windows 98 boot,
+  numbers in KVM-TODO.md step 27 (`perf kvm stat` needs root here). KVM leads on mode
+  13h (FastDoom 1691 fps against 342), VESA and Quake (280 against 239 fps), matches the
+  dynamic core where step 26 switches (Doom, FastDoom EGA/mode Y), and loses on port
+  polling (IOBENCH 9.9 s against 1.6 s) and callbacks (CBBENCH 1.1 s against 0.5 s). A bare
+  exit costs 4.1 us on this host. Windows 98 boot: KVM 49 s against 19 s, from the IDE
+  `int13fakev86io` round trips; now one stub per sector, KVM 24 s.
+- [ ] Windows 95 on KVM stops with "Windows protection error" at start-up in about one
+  run of three (KVM-TODO.md open issues). Probably Windows 95's own fast-CPU timing bug
+  (calibration loop overflow, fixed by AMDK6UPD/FIX95CPU), as the guest runs at host speed:
+  confirm before treating it as a KVM core bug.
+- [ ] The slice timer is re-armed about 1.5 times per exit in exit-bound guests (1.58
+  million `timer_settime` for IOBENCH's million port reads); text mode's scanline events
+  end about 68000 slices per second. About half of DOSBox-X's 10 us per port exit is ours
+  (the bare exit is 4.1-4.6 us).
+- [ ] Windows 98 on dynamic_x86 restarted itself in 3 of 4 boots of the test copy
+  ("Restart by keyboard controller requested" after APM and Plug and Play disconnect),
+  which ends the run; the normal core and KVM did not. Not investigated.
 - [ ] Port I/O reads always exit (5-7 us each; IOBENCH 11.0 s against 1.65 s on the
   dynamic core). Look at guests that poll a port in a tight loop (PIT latch reads,
   3DAh retrace, 61h, sound card status): detect the loop at the exit (same port, same

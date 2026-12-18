@@ -458,6 +458,56 @@ throttles the guest by duty cycle.
 
   Tested in real mode, V86 (DOSBox-X EMM386), DOS/4GW 16-bit kernel and 32-bit flat code,
   with paging (VCPI) and without; all round trips OK.
+- **Step 27: measurements (2026-12-18).** The benchmark set is in `src/tools/kvmbench`
+  (`run.sh`: best of 3 runs at `cycles=max`, wall seconds less the start-up; AMD Ryzen 9
+  7940HS, kernel 7.0):
+
+  | Program | normal | dynamic_x86 | dynamic_rec | KVM |
+  |---|---|---|---|---|
+  | CBBENCH (100000 INT 21h) | 0.51 | 0.51 | 0.48 | 1.10 |
+  | IOBENCH (1000000 `IN AL,61h`) | 1.58 | 1.58 | 1.56 | 9.88 |
+  | OUTBENCH (1000000 `OUT 80h,AL`, queued) | 1.27 | 1.23 | 1.20 | 3.54 |
+  | VGABENCH | 0.36 | 0.32 | 0.28 | 0.00 |
+  | VESABNCH | 0.62 | 0.59 | 0.55 | 0.19 |
+  | PLANBNCH | 0.87 | 0.85 | 0.82 | 0.21 |
+  | RETRACE (70 frames polling 3DAh) | 0.99 | 0.99 | 0.97 | 1.23 |
+  | PITWAIT (18 PIT reloads, polling) | 0.49 | 0.49 | 0.46 | 0.48 |
+
+  Games (`cycles=max`, frames per second from the timedemo's own count):
+
+  | Game | normal | dynamic_x86 | dynamic_rec | KVM |
+  |---|---|---|---|---|
+  | Doom 1.9 `-timedemo demo3` (mode Y) | 112 | 280 | 264 | 283 |
+  | FastDoom 0.9.1 mode 13h | 206 | 342 | 333 | 1691 |
+  | FastDoom EGA | 84 | 269 | 233 | 247 |
+  | FastDoom mode Y | 141 | 335 | 321 | 341 |
+  | Quake 1.06 `timedemo demo1` | 33.3 | 238.6 | 190.6 | 280.2 |
+
+  - **The exit itself**: a standalone program that does nothing but `IN AL,61h` exits measures
+    4.1 us per exit on this host (4.6 us with the registers synced through `kvm_run`), against
+    about 1.5 us for the whole `IN` on an emulated core: cheaper exits alone cannot catch up
+    with the emulated cores on port polling. DOSBox-X takes about 10 us per IOBENCH exit: the
+    slice timer is re-armed (`timer_settime`) about 1.5 times per exit, and text mode's
+    scanline events end about 68000 slices per second, each a trip through the main loop.
+  - **Doom 1.9, FastDoom EGA and mode Y** run on the emulated core (step 26), so KVM is as
+    fast as the dynamic core there.
+  - **Quake** polls PIT channel 0 at its console (35 million exits in 500 s after the
+    timedemo); harmless, it is waiting.
+  - **Windows 98 boot** (`~/emu/win98`, 128 MB, `cycles=max`, emulated seconds from `WIN` to
+    a Win32 program in `run=` that shuts down): normal 19.1 s, dynamic_x86 19.0 s, KVM 49.1 s.
+    The difference was the IDE `int13fakev86io` emulation: every INT 13h sector read from
+    virtual 8086 mode made about 270 round trips into the guest (one per port access, 256 of
+    them for the data), 22000 sectors in this boot: 7.2 million port exits and 6.2 million
+    callbacks. The fake read is now one stub in the guest (`CALLBACK_FakeIOSectorReadStub()`)
+    that reads the data into the caller's buffer with `REP INSW` (one exit), and DOSBox-X
+    writes the sector data over it as before: KVM 24 s, 1.6 million port exits, 0.24 million
+    callbacks. With `int13fakev86io=false` KVM takes 13 s.
+  - **DOSBox-X hung** in that INT 13h disk wait once (it also ignored SIGTERM): the end time
+    came out as reached in `CALLBACK_IdleUntil()` (double) but not in the caller's loop (long
+    double), so the loop went on forever without the machine running. Fixed; any core could
+    hit it.
+  - `perf kvm stat` needs root here (`perf_event_paranoid` 1, `kptr_restrict` 1); the core's
+    own counters and `strace -c` were used instead.
 
 ## Findings to keep in mind
 
@@ -569,6 +619,16 @@ throttles the guest by duty cycle.
   emulate during delivery. The core switches to the normal core when it happens (the shutdown
   then finishes). The event being delivered is not known yet; the log line now includes
   the vCPU events and the IDT.
+- **Windows 95 stops with "Windows protection error. You need to restart your computer."**
+  at start-up in about one run of three on KVM (`~/emu/win95`, 32 MB, a fresh copy each run;
+  then real mode at 0661:072C, the loader's halt loop after printing the message). It happens
+  with and without `int13fakev86io` and AUTOTYPE; 12 runs on the normal core never did. The
+  build before the faster fake I/O, whose boot took about three times longer, did not get it
+  in three runs. Likely cause (the user's suggestion): Windows 95's known fast-CPU bug, a
+  delay-loop calibration at start-up that overflows (divide error) on CPUs much faster than
+  those of its time (AMD's K6-2 patch AMDK6UPD.EXE, later FIX95CPU), and the guest runs at
+  host speed under KVM. To check: whether the fault is a divide error in the calibration
+  code (NDIS.VXD / IOS), and whether the patched VxDs boot every time.
 - **NMI** is not passed on.
 - **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
   of CacheBlocks" partway through the test, also with the build from before this session; the
@@ -583,5 +643,5 @@ throttles the guest by duty cycle.
 
 ## Next steps
 
-27. **OS/2** once the floppy controller emulation is complete.
-28. **The other open issues above.**
+28. **OS/2** once the floppy controller emulation is complete.
+29. **The other open issues above.**
