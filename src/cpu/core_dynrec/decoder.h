@@ -162,6 +162,7 @@ static bool dyn_fpu_is_p6_instruction(const unsigned int esc) {
 
 static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,PhysPt start,Bitu max_opcodes) {
 	cache_remap_rw();
+	perf_jit_block_start();
 
 	// initialize a load of variables
 	decode.code_start=start;

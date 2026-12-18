@@ -132,6 +132,7 @@ static struct {
 } core_dynrec;
 
 
+#include "perf_jit.h"
 #include "core_dynrec/cache.h"
 
 #define X86			0x01

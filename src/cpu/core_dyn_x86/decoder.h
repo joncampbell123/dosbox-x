@@ -2713,7 +2713,7 @@ static void dyn_closeblock(void) {
 	//Shouldn't create empty block normally but let's do it like this
 	gen_protectflags();
 	dyn_fill_blocks();
-	perf_jit_block_done(cache_rwtox(cache.block.active->cache.start),cache.block.active->cache.start,cache.pos);
+	perf_jit_block_done("dynx86",cache_rwtox(cache.block.active->cache.start),cache.block.active->cache.start,cache.pos);
 	cache_closeblock();
 }
 

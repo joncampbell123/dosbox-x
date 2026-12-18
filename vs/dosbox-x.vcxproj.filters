@@ -1074,6 +1074,9 @@
     <ClCompile Include="..\src\cpu\core_dynrec.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\cpu\perf_jit.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\gui\zipcrc.c">
       <Filter>Sources\gui</Filter>
     </ClCompile>

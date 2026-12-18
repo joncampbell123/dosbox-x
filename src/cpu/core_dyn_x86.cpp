@@ -153,7 +153,7 @@ static struct {
 
 #define IllegalOption(msg) E_Exit("DYNX86: illegal option in " msg)
 
-#include "core_dyn_x86/perf_jit.h"
+#include "perf_jit.h"
 #include "core_dyn_x86/cache.h" 
 
 static struct {

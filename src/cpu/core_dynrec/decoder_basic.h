@@ -747,6 +747,7 @@ static void dyn_closeblock(void) {
 	//Shouldn't create empty block normally but let's do it like this
 	dyn_fill_blocks();
 	cache_block_before_close();
+	perf_jit_block_done("dynrec",cache_rwtox(decode.block->cache.start),decode.block->cache.start,cache.pos);
 	cache_closeblock();
 	cache_block_closing(decode.block->cache.start,decode.block->cache.size);
 }

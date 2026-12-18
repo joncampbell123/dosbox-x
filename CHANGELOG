@@ -1,4 +1,8 @@
 Next version:
+  - [AI] dynamic_rec: Linux perf support as in dynamic_x86 (DOSBOX_X_PERF=map or
+    jitdump): translated blocks are named "dynrec CS:EIP" in perf reports. The code
+    moved to src/cpu/perf_jit.cpp, shared by both cores; scripts/perf-dyn-x86.sh
+    handles either core.
   - [AI] Normal, prefetch, 286 and simple cores: the "Limit check" and
     "Segment limit violation" messages for each segment limit #GP in string
     instructions and moffs MOVs are now CPU log messages (LOG_CPU) instead of

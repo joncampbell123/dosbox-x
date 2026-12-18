@@ -16,29 +16,12 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-/* Linux perf support for the dynamic x86 core: tells perf which translated
- * block a sample in the code cache belongs to. Off unless the environment
- * variable DOSBOX_X_PERF is set when DOSBox-X starts:
- *
- *   DOSBOX_X_PERF=map      /tmp/perf-<pid>.map, read by perf report directly.
- *                          Simple, but the code cache reuses addresses when
- *                          blocks are freed, so a reused address keeps the
- *                          name of one of the blocks that had it.
- *   DOSBOX_X_PERF=jitdump  jit-<pid>.dump in DOSBOX_X_PERF_DIR (default /tmp),
- *                          timestamped records with the code bytes. Record
- *                          with "perf record -k mono", then
- *                          "perf inject --jit -i perf.data -o perf.jit.data".
- *                          Correct after address reuse, and perf annotate
- *                          can disassemble the translated code.
- *
- * Block names are "dynx86 CCCC:EEEEEEEE" (CS:EIP where the block starts),
- * with "/16" or "/32" for the code size. The page with the block link stubs
- * (and, on x86-64 hosts, the generated runcode) is "dynx86 runcode+link stubs".
- *
- * scripts/perf-dyn-x86.sh runs a profile with jitdump. */
+/* Linux perf support for the dynamic cores (dynamic_x86 and dynamic_rec): tells perf
+ * which translated block a sample in the code cache belongs to. See perf_jit.h. */
 
-#ifndef DOSBOX_CORE_DYN_X86_PERF_JIT_H
-#define DOSBOX_CORE_DYN_X86_PERF_JIT_H
+#include "dosbox.h"
+#include "logging.h"
+#include "perf_jit.h"
 
 #if defined(LINUX)
 
@@ -51,16 +34,11 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 
-enum { PERF_JIT_UNKNOWN = -1, PERF_JIT_OFF = 0, PERF_JIT_MAP = 1, PERF_JIT_DUMP = 2 };
-
-static int perf_jit_mode = PERF_JIT_UNKNOWN;
+int perf_jit_mode = PERF_JIT_UNKNOWN;
 static FILE *perf_jit_file = NULL;
 static void *perf_jit_marker = NULL;
 static size_t perf_jit_marker_size = 0;
 static uint64_t perf_jit_index = 0;
-static uint16_t perf_jit_cs = 0;	/* CS:EIP of the block being translated */
-static uint32_t perf_jit_eip = 0;
-static bool perf_jit_big = false;
 
 static uint64_t perf_jit_timestamp(void) {
 	struct timespec ts;
@@ -83,7 +61,7 @@ static void perf_jit_close(void) {
 	perf_jit_mode = PERF_JIT_OFF;
 }
 
-static void perf_jit_flush(void) {
+void perf_jit_flush(void) {
 	if (perf_jit_file != NULL) fflush(perf_jit_file);
 }
 
@@ -154,12 +132,12 @@ static bool perf_jit_open(void) {
 	}
 	setvbuf(perf_jit_file, NULL, _IOFBF, 1u << 20);
 	atexit(perf_jit_close);
-	LOG_MSG("Dynamic x86 core: perf %s output in %s", mode, path);
+	LOG_MSG("Dynamic core: perf %s output in %s", mode, path);
 	return true;
 }
 
 /* One piece of generated code: xaddr is where it runs, rwaddr where its bytes can be read. */
-static void perf_jit_code_load(const void *xaddr, const void *rwaddr, size_t size, const char *name) {
+void perf_jit_code_load(const void *xaddr, const void *rwaddr, size_t size, const char *name) {
 	if (size == 0 || !perf_jit_open()) return;
 	if (perf_jit_mode == PERF_JIT_MAP) {
 		fprintf(perf_jit_file, "%lx %lx %s\n", (unsigned long)(uintptr_t)xaddr, (unsigned long)size, name);
@@ -184,30 +162,5 @@ static void perf_jit_code_load(const void *xaddr, const void *rwaddr, size_t siz
 	fwrite(name, namelen, 1, perf_jit_file);
 	fwrite(rwaddr, size, 1, perf_jit_file);
 }
-
-/* Called when translation of a block starts, at the guest CS:EIP it starts at */
-static inline void perf_jit_block_start(void) {
-	if (perf_jit_mode == PERF_JIT_OFF) return;
-	perf_jit_cs = (uint16_t)SegValue(cs);
-	perf_jit_eip = (uint32_t)reg_eip;
-	perf_jit_big = cpu.code.big;
-}
-
-/* Called when a block is complete: [rwstart,rwend) are its bytes in the cache, xstart where it runs */
-static inline void perf_jit_block_done(const void *xstart, const uint8_t *rwstart, const uint8_t *rwend) {
-	if (perf_jit_mode == PERF_JIT_OFF || rwend <= rwstart) return;
-	char name[64];
-	snprintf(name, sizeof(name), "dynx86 %04X:%08X/%s", (unsigned int)perf_jit_cs, (unsigned int)perf_jit_eip, perf_jit_big ? "32" : "16");
-	perf_jit_code_load(xstart, rwstart, (size_t)(rwend - rwstart), name);
-}
-
-#else
-
-static inline void perf_jit_block_start(void) { }
-static inline void perf_jit_block_done(const void *, const uint8_t *, const uint8_t *) { }
-static inline void perf_jit_code_load(const void *, const void *, size_t, const char *) { }
-static inline void perf_jit_flush(void) { }
-
-#endif
 
 #endif
