@@ -687,11 +687,13 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
 - [x] S3 DirectDraw page flips in Windows 98 on KVM sometimes showed a half-latched start
   address: an exit's port access was done before the overdue display start latch; such
   accesses now wait for the events (KVM-TODO.md step 31).
-- [ ] Windows 98 on dynamic_x86 restarted itself in 3 of 4 boots of the test copy
-  ("Restart by keyboard controller requested" after APM and Plug and Play disconnect),
-  which ends the run. Not investigated. Seen once on KVM as well (KVM-TODO.md step 30):
-  every boot logs Windows' restart request through the keyboard controller at shutdown,
-  and now and then DOSBox-X then boots again instead of the guest powering off.
+- [x] Windows 98 on dynamic_x86 "restarted itself" and ended the run: every run of the
+  test image restarts once on every core (Windows finishing its setup at the first boot;
+  booted a second time, the image does not), but on dynamic_x86 the queued reset
+  (fec15b6ea) still went to the process restart of PR #5718 (RebootLanguage + exit),
+  a new process that the test lost. Reset_Decode now resets in-process; Windows 98 boots
+  twice and powers off, and a reset test (8042 and port 92h with CMOS shutdown 0Ah, then
+  a full reset) passes in one process on normal, dynamic_x86 and dynamic_rec.
 - [ ] Port I/O reads always exit (5-7 us each; IOBENCH 11.0 s against 1.65 s on the
   dynamic core). Look at guests that poll a port in a tight loop (PIT latch reads,
   3DAh retrace, 61h, sound card status): detect the loop at the exit (same port, same

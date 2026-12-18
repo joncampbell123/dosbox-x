@@ -595,10 +595,11 @@ throttles the guest by duty cycle.
   with the cycles governor logged or not; the host load at the time is the likely cause, not
   shown. Doom 279, FastDoom 13h / EGA / mode Y 85 / 973 / 521 realtics (before: 268 / 80 /
   987 / 525), kvmbench unchanged (OUTBENCH 3.08 -> 2.84 s), Windows 98 desktop 25.4-25.7 s
-  (23.9 s with the build before; 23.7-25.7 s seen before). One Windows 98 run booted again
-  after Windows asked for the restart through the keyboard controller at shutdown instead of
-  powering off (the same as the dynamic_x86 restarts in TODO.md); every run logs that
-  request, the others power off after it.
+  (23.9 s with the build before; 23.7-25.7 s seen before). (Correction, 2026-12-18: every run of
+  the Windows 98 test image restarts once through the keyboard controller, on every core,
+  as Windows finishes its setup at the first boot, and powers off after the second boot;
+  the desktop times are those of the second boot. One run here reached the time limit in
+  the second boot.)
 
 - **Step 31: page flip glitches, events before a late access (2026-12-18).** Reported by
   the user: S3 DirectDraw page flips in Windows 98 on KVM now and then showed a frame as
