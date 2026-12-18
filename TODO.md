@@ -675,8 +675,12 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   `scanline render on demand=auto` now renders on demand with the KVM core (KVM-TODO.md
   step 28). IOBENCH slices 690000 -> 28000 a second, Quake 280 -> 443 fps. (The 1.58
   million `timer_settime` came from running under strace; without it 425000.)
-- [ ] Emulated time jitter at cycles=max in exit-bound guests: a guest polling 3DAh
-  misses 18-30% of the vertical retraces (KVM-TODO.md open issues).
+- [x] Emulated time jitter at cycles=max in exit-bound guests: a guest polling 3DAh
+  missed 18-30% of the vertical retraces; short KVM_RUNs are now charged at most twice
+  their running average, timer-ended ones up to the deadline (KVM-TODO.md step 29). Port
+  I/O microbenchmarks about 10% slower, games and Windows 98 unchanged.
+- [ ] Quake's KVM fps varies 250-440 between runs: the queued VGA write cost estimate
+  comes out differently (KVM-TODO.md step 29).
 - [ ] Windows 98 on dynamic_x86 restarted itself in 3 of 4 boots of the test copy
   ("Restart by keyboard controller requested" after APM and Plug and Play disconnect),
   which ends the run; the normal core and KVM did not. Not investigated.

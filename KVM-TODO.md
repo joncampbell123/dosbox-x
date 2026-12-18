@@ -544,6 +544,37 @@ throttles the guest by duty cycle.
   guests such as late 1990s games and Windows 98 to XP (the user, 2026-12-18), so judge KVM
   changes by those.
 
+- **Step 29: emulated time jitter (2026-12-18).** A guest polling 3DAh for the vertical
+  retrace missed 18-30% of them at cycles=max (open issue below, now fixed). Two sources:
+  short KVM_RUNs whose exit took a few microseconds longer than the estimated exit cost (only
+  the excess counted, a quicker exit took nothing off, so this was a bias as well as jitter),
+  and KVM_RUNs that the slice timer ended, which were charged the signal delivery (about
+  5 us). `KVM_Overhead()` now charges a short KVM_RUN (port I/O, MMIO or callback exit within
+  four exit costs) at most twice the running average of such KVM_RUNs plus 200 ns (the
+  average follows the capped values), and a short KVM_RUN the timer ended at most up to the
+  timer's deadline (`max_ran`). Long KVM_RUNs are charged as before.
+
+  | | before | after |
+  |---|---|---|
+  | RET700 (700 frames polling 3DAh), cycles=max | 14.3 s | 10.5 s |
+  | RET700, cycles=fixed 20000 | 36.6 s | 10.8 s |
+  | RETRACE (kvmbench) | 1.61 s | 1.12 s |
+  | Quake timedemo | 413-443 fps | 402-421 fps |
+  | Doom / FastDoom 13h / mode Y | 264 / 79 / 516 | 276 / 79 / 523 realtics |
+  | Windows 98 boot | 23.7-25.7 s | 23.7 s |
+  | IOBENCH / OUTBENCH / CBBENCH | 8.09 / 2.78 / 0.99 s | 9.07 / 3.08 / 1.02 s |
+
+  The port I/O benchmarks are slower because the jitter no longer counts: a port-bound guest
+  gets less emulated time per exit, so cycles=max settles lower and the slices are shorter.
+  Tried and dropped: carrying the capped part over to later KVM_RUNs (the carry is the bias,
+  paying it later brings the jumps back, 11.7 s); the deadline limit for long KVM_RUNs too
+  (Quake 250-400 fps, more slices); ending the slice after a timer exit when less than an
+  exit cost is left (no gain); re-arming the timer when it would fire within the next exit
+  (fewer early fires, but ten times the slices and RET700 11.1 s). Quake's fps varies a lot
+  from run to run (250-440) with any build: the estimate of a queued VGA write's cost, which
+  decides how much of its frame copy counts as guest time, comes out differently (183 or 483
+  ns): worth a look.
+
 ## Findings to keep in mind
 
 - **Segment access rights** are kept in `Segs.ar[]` now (VMX format, `include/regs.h`): a
@@ -664,17 +695,6 @@ throttles the guest by duty cycle.
   those of its time (AMD's K6-2 patch AMDK6UPD.EXE, later FIX95CPU), and the guest runs at
   host speed under KVM. To check: whether the fault is a divide error in the calibration
   code (NDIS.VXD / IOS), and whether the patched VxDs boot every time.
-- **Emulated time jitter in exit-bound guests at cycles=max.** A guest that polls 3DAh for
-  the vertical retrace (the RETRACE benchmark, 700 frames) misses about 18% of the retraces
-  (30% with render on demand: steadier exits charge less): 700 frames take 12-14 emulated
-  seconds instead of 10. Emulated time itself keeps up with real time. The governor settles
-  at about 44000 cycles a millisecond for such a guest, so a nanosecond of guest time is 23 ns
-  of emulated time, and an exit that takes 2.2 us longer than the estimated exit cost (4% of
-  them; 0.7% of a bare KVM loop's exits are over 7 us) moves emulated time 50 us, most of the
-  64 us retrace pulse. Games that wait for the retrace would drop frames. Ideas: charge the
-  time of an exit that comes back about as fast as the exit cost as the exit cost (no guest
-  time), or carry the part under the estimate as a debt, so that host jitter does not become
-  emulated time.
 - **NMI** is not passed on.
 - **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
   of CacheBlocks" partway through the test, also with the build from before this session; the
@@ -689,6 +709,6 @@ throttles the guest by duty cycle.
 
 ## Next steps
 
-29. **Emulated time jitter** in exit-bound guests (open issues above).
-30. **OS/2** once the floppy controller emulation is complete.
-31. **The other open issues above.**
+30. **Quake's run-to-run variance**: the queued write cost estimate (step 29).
+31. **OS/2** once the floppy controller emulation is complete.
+32. **The other open issues above.**
