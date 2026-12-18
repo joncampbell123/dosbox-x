@@ -348,14 +348,29 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	SETFLAGBIT(OF,(lf_resd ^ (lf_resd<<1)) & 0x80000000);
 
 
+/* A shift or rotate to memory that leaves the operand as it is (masked count 0, or RCL/RCR by a
+ * multiple of 9 or 17) is still a write on a 486: it faults on a read-only page (ROTNOP.COM,
+ * PFW.COM on a real 486DX2). The 8086 and 286 cores were not checked and do not write. */
+#if !defined(CPU_CORE) || CPU_CORE >= CPU_ARCHTYPE_386
+#  define CPU_SHIFTOP_WRITES 1
+#  define CPU_SHIFTOP_WRITEBACK(op1,v,save) save(op1,v)
+#else
+#  define CPU_SHIFTOP_WRITES 0
+#  define CPU_SHIFTOP_WRITEBACK(op1,v,save) ((void)0)
+#endif
+
 /* A rotate through carry by a multiple of 9 (8-bit) or 17 (16-bit) leaves the operand and CF
  * as they are. A Pentium still sets OF from them, as for the same rotate by 1 (checked on a
- * real Pentium MMX; earlier CPUs not checked, so they keep OF). */
+ * real Pentium MMX; a real 486DX2 does the same, see TODO.md; other CPUs keep OF here). */
 #define RCLB(op1,op2,load,save)							\
 	if (!(op2%9)) {										\
-		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
-			FillFlags();								\
-			SETFLAGBIT(OF,(reg_flags & 1u) ^ ((unsigned int)load(op1) >> 7u));	\
+		if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			const unsigned int v=load(op1);				\
+			CPU_SHIFTOP_WRITEBACK(op1,v,save);			\
+			if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+				FillFlags();							\
+				SETFLAGBIT(OF,(reg_flags & 1u) ^ (v >> 7u));	\
+			}											\
 		}												\
 		break;											\
 	}													\
@@ -372,9 +387,13 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 #define RCLW(op1,op2,load,save)							\
 	if (!(op2%17)) {									\
-		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
-			FillFlags();								\
-			SETFLAGBIT(OF,(reg_flags & 1u) ^ ((unsigned int)load(op1) >> 15u));	\
+		if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			const unsigned int v=load(op1);				\
+			CPU_SHIFTOP_WRITEBACK(op1,v,save);			\
+			if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+				FillFlags();							\
+				SETFLAGBIT(OF,(reg_flags & 1u) ^ (v >> 15u));	\
+			}											\
 		}												\
 		break;											\
 	}													\
@@ -418,10 +437,13 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		SETFLAGBIT(CF,((unsigned int)lf_var1b >> (lf_var2b - 1u)) & 1u);	\
 		SETFLAGBIT(OF,(lf_resb ^ ((unsigned int)lf_resb<<1u)) & 0x80u);		\
 	}														\
-	else if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+	else if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
 		const unsigned int v=load(op1);						\
-		FillFlags();										\
-		SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x80u);				\
+		CPU_SHIFTOP_WRITEBACK(op1,v,save);				\
+		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			FillFlags();									\
+			SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x80u);			\
+		}													\
 	}
 
 #define RCRW(op1,op2,load,save)								\
@@ -436,10 +458,13 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		SETFLAGBIT(CF,((unsigned int)lf_var1w >> (lf_var2b - 1u)) & 1u);	\
 		SETFLAGBIT(OF,(lf_resw ^ ((unsigned int)lf_resw<<1u)) & 0x8000u);	\
 	}														\
-	else if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+	else if (CPU_SHIFTOP_WRITES || CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
 		const unsigned int v=load(op1);						\
-		FillFlags();										\
-		SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x8000u);				\
+		CPU_SHIFTOP_WRITEBACK(op1,v,save);				\
+		if (CPU_ArchitectureType>=CPU_ARCHTYPE_PENTIUM) {	\
+			FillFlags();									\
+			SETFLAGBIT(OF,(v ^ (v<<1u)) & 0x8000u);			\
+		}													\
 	}
 
 #define RCRD(op1,op2,load,save)								\
@@ -1055,7 +1080,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	} else {												\
 		GetEAa;												\
 		uint8_t val=CPU_SHIFTOP_MASK(blah,7);								\
-		if (!val) break;									\
+		if (!val) { CPU_SHIFTOP_WRITEBACK(eaa,LoadMb(eaa),SaveMb); break; }	\
 		switch (which) {									\
 		case 0x00:ROLB(eaa,val,LoadMb,SaveMb);break;		\
 		case 0x01:RORB(eaa,val,LoadMb,SaveMb);break;		\
@@ -1091,7 +1116,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	} else {												\
 		GetEAa;												\
 		uint8_t val=CPU_SHIFTOP_MASK(blah,15);								\
-		if (!val) break;									\
+		if (!val) { CPU_SHIFTOP_WRITEBACK(eaa,LoadMw(eaa),SaveMw); break; }	\
 		switch (which) {									\
 		case 0x00:ROLW(eaa,val,LoadMw,SaveMw);break;		\
 		case 0x01:RORW(eaa,val,LoadMw,SaveMw);break;		\
@@ -1126,7 +1151,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	} else {												\
 		GetEAa;												\
 		uint8_t val=CPU_SHIFTOP_MASK(blah,31);								\
-		if (!val) break;									\
+		if (!val) { CPU_SHIFTOP_WRITEBACK(eaa,LoadMd(eaa),SaveMd); break; }	\
 		switch (which) {									\
 		case 0x00:ROLD(eaa,val,LoadMd,SaveMd);break;		\
 		case 0x01:RORD(eaa,val,LoadMd,SaveMd);break;		\

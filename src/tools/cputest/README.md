@@ -21,6 +21,9 @@ line per case, so two runs are compared by the md5 of the output.
 | STR | gen_strings.py | REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page | 386 |
 | SLM | gen_strlimit.py | REP MOVS/STOS near the limit of expand-up/down segments, #GP and partial progress | 386, real mode |
 | ROTNOP | gen_rotnop.py | rotates and shifts to a read-only page whose count changes nothing (CL=0, 32, RCL/RCR byte by 9/18/27, ...) | 486, real mode |
+| IDL | gen_idle.py | loops waiting on the BIOS tick: A latches the PIT right after each tick (timer interrupt latency, "A ok" if all are small), B counts loop passes per tick (speed), C has two more idle loop forms | 386 |
+| UDF1-4 | gen_undef.py | raw flags left undefined by the manuals, each case from all flags clear and all set: MUL/IMUL, BT*, BSF/BSR (UDF1); SHL/SHR/SAR by CL 0-33 (UDF2); ROL/ROR/RCL/RCR by CL 0-33, SHLD/SHRD (UDF3); DAA/DAS/AAA/AAS for all AL, AAM/AAD (UDF4) | 386 |
+| CPUINFO | gen_cpuinfo.py | which of EFLAGS.AC/ID toggle, CPUID leaves 0-3 and 80000000h-80000008h, CR0 | 386 |
 | LJC1-6 | gen_lazyjcc.py | Jcc after an ALU op or INC/DEC that follows another flag-setting op in the same block (all 16 conditions, flags after the op); LJC5/6 with MOV/LEA/PUSH/POP before the Jcc | 386 |
 
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
@@ -42,14 +45,30 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | SHS8 / SHS16 / SHS32 | dff3d065 / 6fd6fd86 / bc30fab8 | be0aed3f / 6fd6fd86 / bc30fab8 |
 | IDN8 / IDN16 / IDN32 | 4049717c / fec632e4 / db14d426 | same |
 | RMW | 420 503516a3 | 420 9306f643 |
-| PFW | 144: normal a1d68274, dynamic 50d85554 | same |
+| PFW | 144 50d85554 | same |
 | STR | 588 9745c84a | same |
 | SLM | 2160 f8e31065 | same |
-| ROTNOP | 158: normal c10748cc, dynamic 5e8b241c | normal d4d87648, dynamic 20bcdc4f |
+| ROTNOP | 158 5e8b241c | 158 20bcdc4f |
 | LJC1 / LJC2 / LJC3 | 48 d26c4526 / 48 22f2d90e / 48 4f304a25 | same |
 | LJC4 / LJC5 / LJC6 | 48 63cc7faf / 48 d0bebd98 / 48 ab9e9a83 | same |
 
-PFW and ROTNOP differ between the cores, which is what they look for: the dynamic cores write back
-(and take #PF on a read-only page) for a rotate or shift to memory whose count changes nothing,
-the normal core does not touch memory then. What a real 486 and Pentium do is still to be
-checked on hardware.
+PFW and ROTNOP look for a rotate or shift to memory whose count changes nothing: all cores now
+write the operand back and take #PF on a read-only page, as the 486 below does (the normal core
+skipped the write before). UDF1 differs on dynamic_rec, which leaves SF/ZF/AF/PF unchanged
+after MUL/IMUL; the other cores compute them from the result.
+
+## Results on a real 486 (Intel 486DX2, CPUID 0435, 2026-12-17)
+
+A laptop on the serial port, plain DOS 7 with HIMEM.SYS, run through remsrv (doslib
+tool/remctl/serial). CPUINFO: EFLAGS.AC and ID toggle, CPUID max leaf 1, "GenuineIntel",
+signature 00000435, features 00000003 (FPU, VME), CR0 00000010.
+
+* The same as DOSBox-X at cputype=486 on all cores: LZG, ADS8/16/32, SHS16/32, IDN8/16/32, STR,
+  SLM, LJC1-6, IDL ("A ok"; the B calibration counts measure speed), and PFW and ROTNOP's #PF
+  column (every rotate or shift to memory faults on a read-only page, also with CL=0, 32 and
+  RCL/RCR by 9/17).
+* Different only in undefined flags: BTV (SETcc after IMUL), RMW (OF of RCL by 9), SHS8 (8-bit
+  shifts by 16 and 24), ROTNOP (OF of RCL by 9/17), UDF1-4. On the 486 these flags depend only
+  on the operands (from clear = from set), but they are not taken from the result; see TODO.md.
+
+The laptop's output of the programs that differ (and CPUINFO) is in `hw-486dx2/` (CR removed).
