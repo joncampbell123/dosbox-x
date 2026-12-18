@@ -822,6 +822,31 @@ static void gen_lazyflags_dword(uint8_t alu,Bitu ftype) {
 	cache_addd((uint32_t)ftype);
 }
 
+/* The Jcc (cc in BR_* order, the x86 condition code) right after gen_lazyflags_dword: lflags.type
+ * is ftype for sure, so the op is redone on the host from the stored lazy flags and the
+ * branch is taken on the host flags (the cycle update in between changed them). PF is the host
+ * parity of the low result byte, as get_PF. Returns the rel8 of the taken branch, for
+ * gen_fill_branch, as gen_create_branch_on_nonzero. */
+static uint64_t gen_lazyflags_jcc(unsigned int cc,Bitu ftype) {
+	switch (ftype) {
+	case t_ADDd:
+		gen_im_memop(0x8b,0,&lflags.var1,0,0);				// mov eax,[var1]
+		gen_im_memop(0x03,0,&lflags.var2,0,0);				// add eax,[var2]
+		break;
+	case t_SUBd:
+	case t_CMPd:
+		gen_im_memop(0x8b,0,&lflags.var1,0,0);				// mov eax,[var1]
+		gen_im_memop(0x3b,0,&lflags.var2,0,0);				// cmp eax,[var2]
+		break;
+	default:								// AND/OR/XOR/TEST
+		gen_im_memop(0x8b,0,&lflags.res,0,0);				// mov eax,[res]
+		cache_addw(0xc085);						// test eax,eax
+		break;
+	}
+	cache_addb((uint8_t)(0x70+cc));cache_addb(0);				// jcc taken
+	return (uint64_t)cache.pos-1;
+}
+
 struct DrcInlineMemFix {
 	uint8_t* pos[8];
 	unsigned int count = 0;

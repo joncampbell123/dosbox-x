@@ -1137,8 +1137,17 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
 	uint32_t eip_base=decode.code-decode.code_start;
 	dyn_reduce_cycles();
 
-	dyn_branchflag_to_reg(btype);
-	DRC_PTR_SIZE_IM data=gen_create_branch_on_nonzero(FC_RETOP,true);
+	DRC_PTR_SIZE_IM data;
+#ifdef DRC_INLINE_LAZYFLAGS
+	if (drc_lazy_jcc_at!=0 && drc_lazy_jcc_at==decode.op_start) {
+		// directly after the ALU op that set the lazy flags inline: the type is known
+		data=gen_lazyflags_jcc((unsigned int)btype,drc_lazy_jcc_ftype);
+	} else
+#endif
+	{
+		dyn_branchflag_to_reg(btype);
+		data=gen_create_branch_on_nonzero(FC_RETOP,true);
+	}
 
  	// Branch not taken
 	gen_add_direct_word(&reg_eip,eip_base,decode.big_op);

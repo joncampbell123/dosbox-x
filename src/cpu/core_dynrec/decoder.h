@@ -198,6 +198,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	const Bitu sti_run_max=32;
 	Bitu op_bytes_max=0,op_stubs_max=0,op_stubs=0;
 	const uint8_t* op_pos=nullptr;
+#ifdef DRC_INLINE_LAZYFLAGS
+	drc_lazy_jcc_at=0;
+#endif
 	while (max_opcodes--) {
 		// an opcode adds at most three saved entries (an x87 escape's two checks and its irq)
 		if (used_save_info_dynrec + 4 > 512) break;

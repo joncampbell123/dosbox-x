@@ -467,6 +467,8 @@ static bool dyn_dop_dword_lazyinline(DualOps op) {
 	InvalidateFlags();
 	dyn_queue_ftype(ftype);
 	gen_lazyflags_dword(alu,ftype);
+	drc_lazy_jcc_at=decode.code;
+	drc_lazy_jcc_ftype=ftype;
 	return true;
 }
 #endif

@@ -1547,6 +1547,11 @@ template <typename T> static void InvalidateFlagsPartially(const T current_simpl
 }
 
 #ifdef DRC_INLINE_LAZYFLAGS
+// the Jcc that directly follows an ALU op with inline lazy flags (its address, 0 for none) and
+// that op's flags type: the Jcc redoes the op on the host and jumps on the host flags
+static PhysPt drc_lazy_jcc_at=0;
+static Bitu drc_lazy_jcc_ftype=0;
+
 // queue only the flags type of an instruction whose code must not be rewritten (no position):
 // the inline conditions of a following Jcc look at the type of the last queued entry
 static void dyn_queue_ftype(Bitu flags_type) {
