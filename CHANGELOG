@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Dynamic core: a full system reset requested through the keyboard
+    controller or port 92h (Windows 98 restarting, for example) reboots
+    the emulated machine again instead of starting a new DOSBox-X process
+    and exiting the old one. The queued reset runs outside the generated
+    code, where the reset exception is safe, but the reset still took it
+    for one from inside the dynamic core.
   - [AI] KVM core: an I/O or MMIO access that the guest makes after the
     emulated time ran out is done after the events that were due before
     it, as on the emulated cores. A display start latch that came due

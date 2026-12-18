@@ -3813,10 +3813,22 @@ void On_Software_CPU_Reset();
 static CPU_Decoder *reset_queued_decoder = NULL;
 
 static Bits Reset_Decode(void) {
-	cpudecoder = reset_queued_decoder;
+	CPU_Decoder *decoder = reset_queued_decoder;
 	reset_queued_decoder = NULL;
 	LOG_MSG("CPU: queued reset from the dynamic core");
-	On_Software_CPU_Reset();
+	/* The dynamic core goes back in after the reset, also when the reset continues by an
+	 * exception (a full system reset): no generated code is on the stack here, which the reset
+	 * sees from the decoder still being this one. With the dynamic core already back, it took
+	 * the reset for one from inside generated code and restarted the whole DOSBox-X process
+	 * instead (a new process, the old one exited: Windows 98 restarting, for example). */
+	try {
+		On_Software_CPU_Reset();
+	}
+	catch (...) {
+		cpudecoder = decoder;
+		throw;
+	}
+	cpudecoder = decoder;
 	return 0;
 }
 
