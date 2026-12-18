@@ -378,11 +378,37 @@ static INLINE void gen_lea(HostReg dest_reg,Bitu scale,Bits imm) {
 
 
 
+// rel32 of a "call rel32" at xpos (where it runs) to func, if func is in reach. It is when
+// the code cache is near DOSBox-X's code (cache_mmap_hint).
+static bool gen_call_rel32(const uint8_t* xpos,const void* func,uint32_t &rel) {
+	const int64_t diff=(int64_t)(uintptr_t)func-((int64_t)(uintptr_t)xpos+5);
+	if ((diff>>63)!=(diff>>31)) return false;
+	rel=(uint32_t)diff;
+	return true;
+}
+
+// Every call is 12 bytes at pos in the cache: call rel32 and a 7 byte nop when func is in
+// reach, else mov rax,func; call rax. gen_fill_function_ptr rewrites the 12 bytes of calls
+// recorded by InvalidateFlags (cache.pos before gen_call_function_raw or
+// gen_call_function_setup) with another call or with inline code.
+static void gen_call_patchable_write(uint8_t* pos,const void* func) {
+	uint32_t rel;
+	if (gen_call_rel32((const uint8_t*)cache_rwtox(pos),func,rel)) {
+		pos[0]=0xe8;
+		*(uint32_t*)(pos+1)=rel;
+		pos[5]=0x0f; pos[6]=0x1f; pos[7]=0x80;		// nop dword [rax+0]
+		*(uint32_t*)(pos+8)=0;
+	} else {
+		*(uint16_t*)(pos+0)=0xb848;
+		*(uint64_t*)(pos+2)=(uint64_t)(uintptr_t)func;
+		*(uint16_t*)(pos+10)=0xd0ff;
+	}
+}
+
 // generate a call to a parameterless function
 template <typename T> static void INLINE gen_call_function_raw(const T func) {
-	cache_addw(0xb848);
-	cache_addq((uint64_t)func);
-	cache_addw(0xd0ff);
+	gen_call_patchable_write(cache.pos,(const void*)func);
+	cache.pos+=12;
 }
 
 // generate a call to a function with paramcount parameters
@@ -393,7 +419,8 @@ template <typename T> static uint64_t INLINE gen_call_function_setup(const T fun
 	(void)fastcall;
 
 	uint64_t proc_addr = (uint64_t)cache.pos;
-	gen_call_function_raw(func);
+	gen_call_patchable_write(cache.pos,(const void*)func);
+	cache.pos+=12;
 	return proc_addr;
 }
 
@@ -706,7 +733,7 @@ static void gen_fill_function_ptr(uint8_t * pos,void* fct_ptr,Bitu flags_type) {
 			return;
 	}
 #endif
-	*(uint64_t*)(pos+2)=(uint64_t)fct_ptr;		// fill function pointer
+	gen_call_patchable_write(pos,fct_ptr);		// call the other function
 }
 #endif
 
@@ -756,6 +783,21 @@ static void gen_im_memop(uint8_t op,unsigned int reg,const void* ptr,unsigned in
 	if (imm_size==1) cache_addb(imm);
 }
 
+// reg (0-15) = ptr: lea reg,[rip+disp32] when in reach, else mov reg,imm64
+static void gen_im_addr(unsigned int reg,const void* ptr) {
+	const int64_t diff=(int64_t)(uintptr_t)ptr-((int64_t)(uintptr_t)cache_rwtox(cache.pos)+7);
+	if ((diff>>63)==(diff>>31)) {
+		cache_addb((uint8_t)(0x48u|((reg>>3u)<<2u)));		// REX.W (+R)
+		cache_addb(0x8d);
+		cache_addb((uint8_t)(0x05u|((reg&7u)<<3u)));		// [rip+disp32]
+		cache_addd((uint32_t)diff);
+	} else {
+		cache_addb((uint8_t)(0x48u|(reg>>3u)));		// REX.W (+B)
+		cache_addb((uint8_t)(0xb8u+(reg&7u)));			// mov reg,imm64
+		cache_addq((uint64_t)(uintptr_t)ptr);
+	}
+}
+
 struct DrcInlineMemFix {
 	uint8_t* pos[8];
 	unsigned int count = 0;
@@ -801,8 +843,7 @@ static void gen_im_fill(uint8_t* pos) {
  * Uses r9-r11. */
 static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg reg,unsigned int size) {
 	drc_codepage_layout_init();
-	cache_addw(0xba49);						// mov r10,&paging.tlb.writehandler
-	cache_addq((uint64_t)(uintptr_t)&paging.tlb.writehandler[0]);
+	gen_im_addr(10,&paging.tlb.writehandler[0]);		// mov r10,&paging.tlb.writehandler
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
 	cache_addw(0xbb49);cache_addq(drc_codepage_layout.vptr);	// mov r11,vptr
 	cache_addb(0x4d);cache_addw(0x1a39);				// cmp [r10],r11
@@ -842,14 +883,12 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg reg,unsigned int size
 	cache_addb(0x45);cache_addw(0xc189);				// mov r9d,r8d
 	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);		// shr r9d,12
 	if (rmw && !write) {
-		cache_addw(0xba49);					// mov r10,&paging.tlb.write
-		cache_addq((uint64_t)(uintptr_t)&paging.tlb.write[0]);
+		gen_im_addr(10,&paging.tlb.write[0]);		// mov r10,&paging.tlb.write
 		cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
 		cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
 		gen_im_jcc(fix,0x4);					// jz slow: the write could fault
 	}
-	cache_addw(0xba49);						// mov r10,&paging.tlb.read/write
-	cache_addq((uint64_t)(uintptr_t)(write ? &paging.tlb.write[0] : &paging.tlb.read[0]));
+	gen_im_addr(10,(write ? &paging.tlb.write[0] : &paging.tlb.read[0]));		// mov r10,&paging.tlb.read/write
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);		// mov r10,[r10+r9*8]
 	cache_addb(0x4d);cache_addw(0xd285);				// test r10,r10
 	uint8_t* direct=nullptr;
@@ -923,8 +962,7 @@ static void gen_im_write_direct_check(DrcInlineMemFix& fix,HostReg addr,unsigned
 	gen_im_jcc(fix,0x7);					// ja slow: crosses the page
 	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
 	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);	// shr r9d,12
-	cache_addw(0xba49);					// mov r10,&paging.tlb.write
-	cache_addq((uint64_t)(uintptr_t)&paging.tlb.write[0]);
+	gen_im_addr(10,&paging.tlb.write[0]);		// mov r10,&paging.tlb.write
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
 	cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
 	gen_im_jcc(fix,0x4);					// jz slow: no direct pointer
@@ -958,8 +996,7 @@ static uint8_t* gen_im_read_q(HostReg addr,void* dst) {
 	gen_im_jcc(fix,0x7);					// ja slow: crosses the page
 	cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
 	cache_addw(0xc141);cache_addb(0xe9);cache_addb(12);	// shr r9d,12
-	cache_addw(0xba49);					// mov r10,&paging.tlb.read
-	cache_addq((uint64_t)(uintptr_t)&paging.tlb.read[0]);
+	gen_im_addr(10,&paging.tlb.read[0]);		// mov r10,&paging.tlb.read
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca14);	// mov r10,[r10+r9*8]
 	cache_addb(0x4d);cache_addw(0xd285);			// test r10,r10
 	gen_im_jcc(fix,0x4);					// jz slow: no direct pointer
@@ -1252,13 +1289,13 @@ static void gen_dispatch_init(void) {
 	cache_addw(0xc131);						// xor ecx,eax
 	cache_addw(0xe181);cache_addd(DRC_DISPATCH_SIZE-1u);		// and ecx,size-1
 	cache_addw(0xe1c1);cache_addb(4);				// shl ecx,4
-	cache_addw(0xba48);cache_addq((uint64_t)(uintptr_t)&drc_dispatch[0]);	// mov rdx,drc_dispatch
+	gen_im_addr(2,&drc_dispatch[0]);	// mov rdx,drc_dispatch
 	cache_addb(0x3b);cache_addw(0x0a04);				// cmp eax,[rdx+rcx]
 	gen_im_jcc(fix,0x5);						// jne miss
 	cache_addb(0x4c);cache_addb(0x8b);cache_addw(0x0a44);cache_addb(8);	// mov r8,[rdx+rcx+8]: the block
 	cache_addb(0x41);cache_addw(0xc189);				// mov r9d,eax
 	cache_addb(0x41);cache_addw(0xe9c1);cache_addb(12);		// shr r9d,12
-	cache_addw(0xba49);cache_addq((uint64_t)(uintptr_t)&paging.tlb.readhandler[0]);	// mov r10,readhandler
+	gen_im_addr(10,&paging.tlb.readhandler[0]);		// mov r10,readhandler
 	cache_addb(0x4f);cache_addb(0x8b);cache_addw(0xca0c);		// mov r9,[r10+r9*8]
 	cache_addb(0x4d);cache_addw(0x883b);cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.handler));	// cmp r9,[r8+page.handler]
 	gen_im_jcc(fix,0x5);						// jne miss
