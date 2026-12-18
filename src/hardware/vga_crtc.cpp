@@ -252,6 +252,7 @@ void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen) {
 		vga.draw.must_draw_again = true; // takes effect NEXT frame, not current frame!
 		crtc(start_address_high)=(uint8_t)val;
 		vga.config.display_start=(vga.config.display_start & 0xFF00FF)| (val << 8);
+		VGA_StartAddressWritten();
 		/* 0-7  Upper 8 bits of the start address of the display buffer */
 		page_flip_debug_notify();
 		break;
@@ -259,6 +260,7 @@ void vga_write_p3d5(Bitu port,Bitu val,Bitu iolen) {
 		vga.draw.must_draw_again = true; // takes effect NEXT frame, not current frame!
 		crtc(start_address_low)=(uint8_t)val;
 		vga.config.display_start=(vga.config.display_start & 0xFFFF00)| val;
+		VGA_StartAddressWritten();
 		/*	0-7	Lower 8 bits of the start address of the display buffer */
 		page_flip_debug_notify();
 		break;

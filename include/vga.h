@@ -760,6 +760,8 @@ void VGA_DetermineMode(void);
 void VGA_SetupHandlers(void);
 void VGA_StartResize(Bitu delay=50);
 void VGA_SetupDrawing(Bitu val);
+/* the guest wrote a start address register (CRTC 0Ch/0Dh or an SVGA extension of it) */
+void VGA_StartAddressWritten(void);
 void VGA_CheckScanLength(void);
 void VGA_ChangedBank(void);
 

@@ -4678,7 +4678,33 @@ static void VGA_Other_VertInterrupt(Bitu val) {
     else PIC_DeActivateIRQ(5);
 }
 
-static void VGA_DisplayStartLatch(Bitu /*val*/) {
+/* When the guest last wrote a start address register, in emulated time */
+static pic_tickindex_t vga_start_write_time = -1;
+
+void VGA_StartAddressWritten(void) {
+    vga_start_write_time = PIC_FullIndex();
+}
+
+/* 'val' is 0 for a latch now, or 1 + the times it waited for the event at vertical retrace
+ * (VGA_VerticalTimer()).
+ *
+ * The KVM core: a page flip writes the start address one register at a time (CRTC 0Dh, 0Ch,
+ * then S3 CR69, for example), each write an exit, and in emulated time they come several
+ * microseconds apart at cycles=max (one host nanosecond counts as a cycle), against about one
+ * on hardware. A latch due between them took a half written address, a frame shown from the
+ * wrong place now and then (The Sims, S3 DirectDraw page flips, every minute or two). So
+ * the latch waits while the start address was written within the last 50 us, until it was
+ * not, up to 250 us: still in vertical retrace, before anything of the next frame is drawn. */
+static void VGA_DisplayStartLatch(Bitu val) {
+#if C_KVM
+    if (val != 0 && val <= 5 && KVM_CoreInUse() && vga_start_write_time >= 0 &&
+        (PIC_FullIndex() - vga_start_write_time) < 0.05/*ms*/) {
+        PIC_AddEvent(VGA_DisplayStartLatch, 0.05/*ms*/, val + 1u);
+        return;
+    }
+#else
+    (void)val;
+#endif
     const Bitu old_start = vga.config.real_start;
 
     if (!IS_PC98_ARCH) OnDemandCompleteFrame();
@@ -6702,7 +6728,7 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 			VGA_DisplayStartLatch(0);
 			break;
 		case MCH_VGA:
-			PIC_AddEvent(VGA_DisplayStartLatch, (float)vga.draw.delay.vrstart);
+			PIC_AddEvent(VGA_DisplayStartLatch, (float)vga.draw.delay.vrstart, 1);
 			PIC_AddEvent(VGA_PanningLatch, (float)vga.draw.delay.vrend);
 			// EGA: 82c435 datasheet: interrupt happens at display end
 			// VGA: checked with scope; however disabled by default by jumper on VGA boards
@@ -6714,13 +6740,13 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 			PIC_AddEvent(VGA_VertInterrupt,(float)(vga.draw.delay.vrstart + 0.0001));
 			break;
 		case MCH_EGA:
-			PIC_AddEvent(VGA_DisplayStartLatch, (float)vga.draw.delay.vrend);
+			PIC_AddEvent(VGA_DisplayStartLatch, (float)vga.draw.delay.vrend, 1);
 			PIC_AddEvent(VGA_PanningLatch, (float)vga.draw.delay.vrend);
 			PIC_AddEvent(VGA_VertInterrupt,(float)(vga.draw.delay.vdend + 0.005));
 			break;
 		default:
 			//E_Exit("This new machine needs implementation in VGA_VerticalTimer too.");
-			PIC_AddEvent(VGA_DisplayStartLatch, (float)vga.draw.delay.vrstart);
+			PIC_AddEvent(VGA_DisplayStartLatch, (float)vga.draw.delay.vrstart, 1);
 			PIC_AddEvent(VGA_PanningLatch, (float)vga.draw.delay.vrend);
 			PIC_AddEvent(VGA_VertInterrupt,(float)(vga.draw.delay.vdend + 0.005));
 			break;

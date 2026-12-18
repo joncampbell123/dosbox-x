@@ -49,6 +49,7 @@ void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
 //        if (vga.config.compatible_chain4) vga.vmemwrap = 256*1024;
 //        else vga.vmemwrap = vga.mem.memsize;
         vga.config.display_start = (vga.config.display_start&~0x30000ul)|((val&0x30u)<<12ul);
+        VGA_StartAddressWritten();
         VGA_DetermineMode();
         VGA_SetupHandlers();
         break;
@@ -189,6 +190,7 @@ void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
         vga.s3.reg_51= (uint8_t)val & 0xc0;       //Only store bits 6,7
         vga.config.display_start&=0xF3FFFF;
         vga.config.display_start|=((uint8_t)val & 3u) << 18u;
+        VGA_StartAddressWritten();
         if ((vga.svga.bank_read&0x30u) ^ (((uint8_t)val&0xcu)<<2u)) {
             vga.svga.bank_read&=0xcfu;
             vga.svga.bank_read|=((uint8_t)val&0xcu)<<2u;
@@ -413,6 +415,7 @@ void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
         if (((vga.config.display_start & 0x1f0000u)>>16u) ^ (val & 0x1fu)) {
             vga.config.display_start&=0xffffu;
             vga.config.display_start|=((uint8_t)val & 0x1fu) << 16u;
+            VGA_StartAddressWritten();
         }
         break;
     case 0x6a:  /* Extended System Control 4 */

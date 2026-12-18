@@ -1,4 +1,10 @@
 Next version:
+  - [AI] KVM core: the VGA display start latch at vertical retrace waits
+    while the guest is writing the start address registers (a write in the
+    last 50 us, up to 250 us). Under KVM a page flip's register writes
+    (CRTC 0Dh, 0Ch, S3 CR69) come several microseconds apart in emulated
+    time, and a latch between them showed a frame from a half written
+    address now and then (The Sims, S3 DirectDraw page flipping).
   - [AI] Dynamic core: a full system reset requested through the keyboard
     controller or port 92h (Windows 98 restarting, for example) reboots
     the emulated machine again instead of starting a new DOSBox-X process
