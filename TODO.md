@@ -79,6 +79,18 @@ Goal: make the full core compatible enough to run Windows 95.
 ## Dynamic x86 core (core=dynamic_x86) speed
 
 Profiling: DOSBOX_X_PERF=jitdump and scripts/perf-dyn-x86.sh (6e58bdbf6).
+dynamic_rec blocks are named too since fe0fecede ("dynrec CS:EIP/32").
+
+dynamic_rec x64 code generation, from the Quake profile (2026-12-17):
+- Done in 0d4ab616e: code cache allocated 1 GB below the static data, so guest
+  state accesses are RIP-relative (were push/movabs/op/pop). Quake 13.5 -> 10.9 s.
+- Helper calls are still "movabs rax,func; call rax" (12 bytes, patched later by
+  gen_fill_function_ptr). With the cache near the binary a "call rel32" would do;
+  the patching (and the inlined flag ops written over the call) must then use
+  the rel32 form.
+- The inline memory access (gen_im_tlb_access) loads the TLB table addresses with
+  movabs r10 (10 bytes, twice per access); lea r10,[rip+disp32] is 7.
+- Run code and link stubs are 6-7% of Quake: block to block transitions.
 Profile with a build configured like ./build (--enable-debug); a
 --enable-debug=heavy build spends about 5% in DEBUG_HeavyIsBreakpoint and is
 slower overall (18 s against 14.2 s here).
