@@ -97,6 +97,21 @@ dynamic_rec x64 code generation, from the Quake profile (2026-12-17):
   (user, 2026-12-17): the PIT/PIC code uses long double (pic_tickindex_t) and may
   use floating point in the future, so port handlers keep running with the
   guest x87 state saved. The block dispatch lookup is the other ~1.5%.
+- Done in 50f317f1c: the lazy flag getters had a stack protector frame because of the
+  LOG object in their default case (about 30% of get_CF's samples); messages moved
+  out of line.
+- Doom timedemo on dynrec (2026-12-17): 8.5 s host user time; dynrec_cmp_dword alone 5%.
+  Done in 408dc9baa: dword ADD/SUB/CMP/AND/OR/XOR/TEST directly before a Jcc store the
+  lazy flags inline (Doom -11%); 12bdb5b63: that Jcc jumps on the host flags (Doom -8%,
+  now about 6.9 s / 32.5 G host cycles). Tested by cputest LJC1-6.
+- Tried and dropped (2026-12-17): the same for dword INC/DEC (CF of the previous op
+  inline when its type is known, else a LoadCF call) plus a look-ahead over up to 4
+  MOV/LEA/PUSH/POP to the Jcc (Doom's column drawer has "dec; mov [mem],cl; jnz").
+  dynrec_dec_dword and get_CF (1.4%) left the Doom profile and instructions went down
+  1.2%, but host cycles did not (Doom 33.2 -> 33.0 G, inside the run-to-run spread of
+  32.2-34.9 G) and Quake took about 2% more cycles (49.1 -> 50.2 G). The look-ahead
+  alone changed nothing on Doom. Compare host cycles with perf stat over 4+ runs:
+  user time and single runs vary by 5-8% on this machine.
 Profile with a build configured like ./build (--enable-debug); a
 --enable-debug=heavy build spends about 5% in DEBUG_HeavyIsBreakpoint and is
 slower overall (18 s against 14.2 s here).
