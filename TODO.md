@@ -635,6 +635,25 @@ Dynrec also falls back to the normal core when paging is on.
     would let Win9x use it (the only dynamic core on ARM64 hosts); large change,
     needs every helper that writes guest state before a fault to be restartable.
 
+- [x] Idle loop skipping (both dynamic cores, src/cpu/dyn_idle.h): a block
+  that only loads, compares and branches back to its own start (Doom's
+  "cmp eax,[ticcount]; jne self", BIOS tick waits) ends the time slice at the
+  back edge, the way HLT does, unless a read of that pass went to a device
+  or an interrupt is pending. Doom timedemo same result, host cycles
+  32.7/34.9 G -> 26.5/26.0 G (dynamic_rec), 35.2 G -> 25.9 G (dynamic_x86).
+  IDL.COM (cputest) checks interrupt latency: unchanged. 60 demos with GUS/SB
+  audio: dynamic_rec 51 identical, the rest vary run to run or differ by a
+  sample start a few samples (< 0.1 ms) earlier, which is the slice no
+  longer overrunning; dynamic_x86 all within the unchanged build's own
+  run-to-run variation (the mixer is paced by the host clock).
+  Not covered: loops that span blocks (Doom's I_GetTime call loop, about half
+  of its wait), loops that write memory, and dynamic_rec on 32-bit and ARM
+  hosts (needs the inline memory reads, DRC_INLINE_MEM).
+- [ ] 32-bit x86 Linux builds give Doom timedemo 124 realtics, 64-bit builds
+  184, on both dynamic cores with the same sources (found 2026-12-17, also
+  without idle skipping). The emulated time per guest instruction differs
+  somewhere; find out where.
+
 # KVM core (core=kvm) speed
 
 Plan, status and the measurements so far are in KVM-TODO.md (steps 15-26, "Open issues").
