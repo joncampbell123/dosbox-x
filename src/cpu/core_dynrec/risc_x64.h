@@ -798,6 +798,30 @@ static void gen_im_addr(unsigned int reg,const void* ptr) {
 	}
 }
 
+/* ADD/SUB/CMP/AND/OR/XOR/TEST on dwords whose flags the next instruction (a Jcc) reads: the
+ * lazy flags are set in the generated code instead of the dynrec_*_dword helper call, the same
+ * stores (var1, var2, res, type). Operands in FC_OP1/FC_OP2, result in FC_RETOP. The flags
+ * optimization never rewrites this code: it is not queued with a position (dyn_queue_ftype). */
+#define DRC_INLINE_LAZYFLAGS
+
+static void gen_lazyflags_dword(uint8_t alu,Bitu ftype) {
+	gen_im_memop(0x89,FC_OP1,&lflags.var1,0,0);			// mov [var1],op1
+	gen_im_memop(0x89,FC_OP2,&lflags.var2,0,0);			// mov [var2],op2
+	cache_addb(0x89);cache_addb((uint8_t)(0xc0+(FC_OP1<<3)));	// mov eax,op1
+	cache_addb(alu);cache_addb((uint8_t)(0xc0+(FC_OP2<<3)));	// add/sub/and/or/xor eax,op2
+	gen_im_memop(0x89,0,&lflags.res,0,0);				// mov [res],eax
+	const int64_t diff=(int64_t)(uintptr_t)&lflags.type-((int64_t)(uintptr_t)cache_rwtox(cache.pos)+11);
+	if ((diff>>63)==(diff>>31)) {
+		cache_addb(0x48);cache_addw(0x05c7);			// mov qword [rip+disp32],imm32
+		cache_addd((uint32_t)diff);
+	} else {
+		cache_addw(0xbb49);					// mov r11,&lflags.type
+		cache_addq((uint64_t)(uintptr_t)&lflags.type);
+		cache_addb(0x49);cache_addw(0x03c7);			// mov qword [r11],imm32
+	}
+	cache_addd((uint32_t)ftype);
+}
+
 struct DrcInlineMemFix {
 	uint8_t* pos[8];
 	unsigned int count = 0;

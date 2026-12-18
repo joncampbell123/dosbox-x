@@ -1501,7 +1501,7 @@ static void InitFlagsOptimization(void) {
 static void InvalidateFlags(void) {
 #ifdef DRC_FLAGS_INVALIDATION
 	for (Bitu ct=0; ct<mf_functions_num; ct++) {
-		gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
+		if (mf_functions[ct].pos) gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
 	}
 	mf_functions_num=0;
 #endif
@@ -1513,7 +1513,7 @@ static void InvalidateFlags(void) {
 template <typename T> static void InvalidateFlags(const T current_simple_function,Bitu flags_type) {
 #ifdef DRC_FLAGS_INVALIDATION
 	for (Bitu ct=0; ct<mf_functions_num; ct++) {
-		gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
+		if (mf_functions[ct].pos) gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
 	}
 	mf_functions_num=1;
 	mf_functions[0].pos=cache.pos;
@@ -1545,6 +1545,30 @@ template <typename T> static void InvalidateFlagsPartially(const T current_simpl
 	mf_functions_num++;
 #endif
 }
+
+#ifdef DRC_INLINE_LAZYFLAGS
+// queue only the flags type of an instruction whose code must not be rewritten (no position):
+// the inline conditions of a following Jcc look at the type of the last queued entry
+static void dyn_queue_ftype(Bitu flags_type) {
+#ifdef DRC_FLAGS_INVALIDATION
+	mf_functions[mf_functions_num].pos=nullptr;
+	mf_functions[mf_functions_num].fct_ptr=nullptr;
+	mf_functions[mf_functions_num].ftype=flags_type;
+	mf_functions_num++;
+#else
+	(void)flags_type;
+#endif
+}
+
+// the next instruction (not yet decoded) is a Jcc (70h-7Fh, 0Fh 80h-8Fh), without prefixes;
+// false when it is not in the current code page
+static bool dyn_next_is_jcc(void) {
+	if (decode.page.index>=4095) return false;
+	const uint8_t b=mem_readb(decode.code);
+	if (b>=0x70 && b<=0x7f) return true;
+	return b==0x0f && (mem_readb(decode.code+1)&0xf0)==0x80;
+}
+#endif
 
 // the current function needs the condition flags thus reset the queue
 static void AcquireFlags(Bitu flags_mask) {

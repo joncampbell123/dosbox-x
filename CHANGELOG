@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic core (dynamic_rec, x86-64 hosts): a dword ADD, SUB, CMP,
+    AND, OR, XOR or TEST followed by a conditional jump sets the lazy
+    flags in the generated code instead of calling the helper; about 11%
+    faster on the Doom timedemo, about 1% on Quake.
   - [AI] dynamic_rec on 32-bit x86 hosts: the segment limit check of REP
     MOVS/STOS/LODS and the SCAS/CMPS helper read their parameter from the wrong
     place (declared fastcall, called with the parameter pushed), so string
