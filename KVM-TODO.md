@@ -640,6 +640,28 @@ throttles the guest by duty cycle.
   later. Two runs (240 s, 300 s; about 15500 flips): 0 torn, 35 latches waited, 2 of them
   twice. kvmbench, Doom, FastDoom, Quake (418-432 fps), Windows 98 boot unchanged.
 
+- **Step 33: The Sims' loading screen, partly written flips (2026-12-18).** The user: the
+  glitches come only during the blue loading screen with the scrolling messages. Recorded
+  there (DOSBox-X video capture of emulated time 115-155 s, started from the scratch build;
+  frames that differ from both neighbours that agree with each other): 4-5 frames per run
+  shown from a wrong start address, with step 32. There the S3 driver's three writes of a
+  flip (CRTC 0Dh, 0Ch, CR69; code at 15F:B00B3F49-B00B3FFB) were up to 18 ms apart in
+  emulated time: an IDE interrupt (vector 5Eh) delivered between two of them, its handler
+  taking 0.3-0.4 ms of emulated time, sometimes the timer (50h) and another thread for
+  milliseconds; even without one, about 9 port exits between the 0Ch and CR69 writes made
+  0.3-0.5 ms (under that load of exits the cycles governor is at a low cycle rate and a host
+  nanosecond of the guest counts tens of emulated nanoseconds). Dropped: holding back IRQ
+  delivery 100-250 us after a start address write (`PIC_HoldIRQs`): flips spread further when
+  the hold ended mid-flip, 21 odd frames. Now the latch (KVM core only) keeps which start
+  address registers the last flip wrote (`vga_start_regs_flip`: CRTC 0Ch/0Dh and S3 CR69 at
+  any write, CR31/CR51 only when their start address bits change, see
+  `VGA_StartAddressWritten(reg)`); while only some of them were written since the last latch
+  it waits (50 us at a time, up to 250 us), and then keeps the old start address for this
+  frame, never two frames in a row. Two recorded runs (6314 frames): 0 odd frames, 11 latches
+  kept the old address. kvmbench, Doom, FastDoom, Quake (424-428 fps) unchanged.
+  A program that alternates which start registers it writes (only 0Dh on some frames, 0Ch and
+  0Dh on others) would see a flip shown a frame late now and then under KVM.
+
 ## Findings to keep in mind
 
 - **Segment access rights** are kept in `Segs.ar[]` now (VMX format, `include/regs.h`): a

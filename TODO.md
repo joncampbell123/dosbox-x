@@ -690,6 +690,12 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
 - [x] The Sims (S3 DirectDraw) on KVM still showed a torn page flip every minute or two: the
   flip's three register writes are microseconds apart in emulated time; the latch now waits
   out a burst of start address writes (KVM-TODO.md step 32). 0 torn in about 15500 flips.
+- [x] The Sims' loading screen on KVM still showed frames from a wrong start address: a
+  flip's writes up to milliseconds apart there; the latch now takes only complete flips
+  (KVM-TODO.md step 33). 0 bad frames in 6314 recorded.
+- [ ] The Windows 98 test image's second boot sometimes does not power off within the time
+  limit after reaching the desktop (2 of 9 KVM runs today, also 1 normal core run). Not
+  investigated.
 - [x] Windows 98 on dynamic_x86 "restarted itself" and ended the run: every run of the
   test image restarts once on every core (Windows finishing its setup at the first boot;
   booted a second time, the image does not), but on dynamic_x86 the queued reset
