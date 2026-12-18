@@ -1,4 +1,10 @@
 Next version:
+  - [AI] KVM core: an I/O or MMIO access that the guest makes after the
+    emulated time ran out is done after the events that were due before
+    it, as on the emulated cores. A display start latch that came due
+    while the guest wrote the CRTC start address register by register was
+    taken half written before, so DirectDraw page flips in Windows 98 (S3)
+    sometimes showed a frame from a wrong start address.
   - [AI] KVM core: what a video memory write queued in the coalesced MMIO
     ring costs is measured once at start-up (about 1.4 us here) instead of
     estimated from the running guest. The estimate's shortest sample fell

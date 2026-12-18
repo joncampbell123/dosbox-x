@@ -100,6 +100,10 @@ static struct {
 	 * handler put in kvm_run) at the next KVM_RUN, and until then the vCPU state is not
 	 * consistent. See KVM_CompletePending(). */
 	bool		pending = false;
+	/* The access of the last I/O or MMIO exit (KVM_EXIT_IO or KVM_EXIT_MMIO) is not done yet:
+	 * the emulated time ran out with it, so the events that were due first run first. See
+	 * KVM_HandleDeferredAccess(). */
+	uint32_t	deferred_access = 0;
 	bool		guest_if = false;	/* the guest's IF as of the last exit */
 
 	/* KVM may still be delivering an event (see KVM_DropEvent()): only after a KVM_RUN that a
@@ -783,11 +787,22 @@ static void KVM_FlushWrites(void);
 static void KVM_HandleIO(void);
 static void KVM_HandleMMIO(void);
 
+/* The I/O or MMIO access of an exit that came when the emulated time had run out (see KVM_Run())
+ * is done after the events that were due, before anything else uses the vCPU or the exit data */
+static void KVM_HandleDeferredAccess(void) {
+	const uint32_t reason = kvm.deferred_access;
+	if (reason == 0) return;
+	kvm.deferred_access = 0;
+	if (reason == KVM_EXIT_IO) KVM_HandleIO();
+	else KVM_HandleMMIO();
+}
+
 /* Finish the instruction of the last I/O or MMIO exit without running anything else: KVM_RUN
  * with immediate_exit set (the method the KVM API documentation gives), until it returns EINTR.
  * A string instruction with a REP prefix exits again for each further element, which is
  * handled here too. Before the state leaves the vCPU or the core returns. */
 static void KVM_CompletePending(void) {
+	KVM_HandleDeferredAccess();
 	while (kvm.pending) {
 		kvm.pending = false;
 		kvm.run->immediate_exit = 1;
@@ -1383,6 +1398,9 @@ static Bits KVM_Run(void) {
 		cpudecoder = &CPU_Core_Normal_Run;
 		return CPU_Core_Normal_Run();
 	}
+	/* the access of the last exit, now that the events due before it have run */
+	KVM_HandleDeferredAccess();
+	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
 	if (CPU_Cycles <= 0) return CBRET_NONE;
 
 	if (!kvm_timer.created && !KVM_TimerCreate())
@@ -1460,6 +1478,20 @@ static Bits KVM_Run(void) {
 			}
 			KVM_TimerDisarm();
 			return KVM_Fail(std::string("KVM_RUN: ") + strerror(err));
+		}
+
+		/* The emulated time ran out before the guest's I/O or MMIO access: an event was due
+		 * before it (the time slice ends at the next one). Run the events first and do the
+		 * access after them, as an emulated core does between instructions. Otherwise a VGA
+		 * display start latch that came due while the guest wrote the start address register
+		 * by register (CRTC 0Ch, 0Dh, the S3 extension bits) took it half written: a page
+		 * flip shown with a wrong start address for a frame. */
+		if ((run->exit_reason == KVM_EXIT_IO || run->exit_reason == KVM_EXIT_MMIO) && CPU_Cycles <= 0) {
+			if (run->exit_reason == KVM_EXIT_IO) kvm.io++;
+			else kvm.mmio++;
+			kvm.pending = true;
+			kvm.deferred_access = run->exit_reason;
+			break;
 		}
 
 		switch (run->exit_reason) {
