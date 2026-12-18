@@ -1,4 +1,10 @@
 Next version:
+  - [AI] KVM core: what a video memory write queued in the coalesced MMIO
+    ring costs is measured once at start-up (about 1.4 us here) instead of
+    estimated from the running guest. The estimate's shortest sample fell
+    to nearly nothing in every run and the estimate stayed where it was
+    then (250 to 900 ns), so how much of a frame copy counted as guest time
+    differed from run to run, and so did the speed at cycles=max.
   - [AI] KVM core: host jitter no longer counts as guest time. A short run
     between two exits is charged at most twice what such runs took lately,
     and a short run that the time slice timer ended no more than up to the

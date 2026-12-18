@@ -114,7 +114,10 @@ static struct {
 	 * string instruction's (burst) */
 	struct Cost {
 		uint64_t	avg = 0,min = 0;
-	}		exit_cost[4],write_cost,burst_cost;
+	}		exit_cost[4];
+	/* what a write queued in the coalesced MMIO ring costs at the most: an exit that KVM
+	 * handles itself (KVM_MeasureQueuedWrite()). KVM host time: nanoseconds. */
+	uint64_t	queued_write = 0;
 	uint64_t	last_exit_cost = 0;	/* the estimate for the last exit, 0 for a signal */
 	uint64_t	exit_guest = 0;	/* running average of the guest time of a short KVM_RUN, as capped (see KVM_Overhead()) */
 
@@ -933,7 +936,7 @@ static void KVM_FlushWrites(void) {
 
 	/* KVM host time: nanoseconds, a write of a string instruction or of one instruction each */
 	if (vga_writes != 0)
-		kvm_vga.vga_ns += vga_writes * std::max(vga_writes >= 64 ? kvm.burst_cost.avg : kvm.write_cost.avg,(uint64_t)300u);
+		kvm_vga.vga_ns += vga_writes * kvm.queued_write;
 }
 
 static void KVM_HandleIO(void) {
@@ -1043,7 +1046,7 @@ static Bits KVM_Run(void);
  * average over about the last 64 samples, of those that took at most four times the shortest
  * seen if 'filter' is set (so that samples with more guest execution in them hardly count),
  * at most 20 us */
-static uint64_t KVM_Estimate(decltype(kvm.write_cost) &c,uint64_t sample,bool filter) {
+static uint64_t KVM_Estimate(decltype(kvm.exit_cost[0]) &c,uint64_t sample,bool filter) {
 	if (c.min == 0 || sample < c.min) c.min = sample;
 	if (!filter || sample <= c.min * 4u) c.avg = (c.avg == 0) ? sample : (c.avg - c.avg / 64u + sample / 64u);
 	return std::min(c.avg,(uint64_t)20000u);
@@ -1053,13 +1056,17 @@ static uint64_t KVM_Estimate(decltype(kvm.write_cost) &c,uint64_t sample,bool fi
  * as guest time, it would make every exit cost thousands of cycles where an emulated core
  * counts one instruction, so an exit-heavy guest (VGA memory, port I/O) would crawl at low
  * cycle counts. The same goes for the writes queued in the coalesced MMIO ring, which KVM
- * handles itself within KVM_RUN: a write instruction is an exit of its own (a few us), while
- * a string instruction's writes are queued by KVM's instruction emulator in one go (well under
- * a microsecond each). Estimated for each kind of exit that comes back at once (port I/O,
- * MMIO, which KVM decodes and emulates and so costs more, a callback, HLT) from the KVM_RUNs
- * that ended with it and queued no writes, for a write from those that queued a few, and for
- * a write of a string instruction from those that queued at least 64, where the guest did
- * little besides writing. Returns how many of the 'elapsed' nanoseconds (KVM host time) of the
+ * handles itself within KVM_RUN: a write instruction is an exit of its own, while a string
+ * instruction's writes are queued by KVM's instruction emulator in one go, several times
+ * cheaper each. Estimated for each kind of exit that comes back at once (port I/O, MMIO, which
+ * KVM decodes and emulates and so costs more, a callback, HLT) from the KVM_RUNs that ended
+ * with it and queued no writes. A queued write counts as what a write instruction's exit costs
+ * (measured once, see KVM_MeasureQueuedWrite()), so a string instruction's writes take all of
+ * the KVM_RUN's time and the guest's other work is what is left. (Estimated from the KVM_RUNs
+ * themselves, the cost of a queued write came out differently from run to run: the shortest
+ * sample, which decided which samples counted, fell to nearly nothing, and the estimate stayed
+ * where it was then, 250 to 900 ns; Quake's timedemo varied between 240 and 440 fps with
+ * that.) Returns how many of the 'elapsed' nanoseconds (KVM host time) of the
  * KVM_RUN were not guest execution, counting at most 'max_ran' as guest execution. */
 static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 	uint64_t overhead = 0; /* KVM host time: nanoseconds */
@@ -1084,12 +1091,8 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 	}
 	kvm.last_exit_cost = overhead;
 
-	const uint32_t writes = KVM_QueuedWrites();
-	if (writes != 0) {
-		auto &c = (writes >= 64) ? kvm.burst_cost : kvm.write_cost;
-		if (elapsed > overhead) KVM_Estimate(c,(elapsed - overhead) / writes,writes < 64);
-		overhead += (uint64_t)writes * std::min(c.avg,(uint64_t)20000u);
-	}
+	/* KVM host time: nanoseconds */
+	overhead += (uint64_t)KVM_QueuedWrites() * kvm.queued_write;
 
 	/* Host jitter: now and then going into the guest and out again takes a few microseconds
 	 * longer (a host interrupt, cache misses), which counted as guest time, while a quicker
@@ -1315,7 +1318,7 @@ static Bits KVM_VGARun(void) {
 		 * cost in exits, against the emulated time it took */
 		const uint64_t writes = (uint32_t)(VGA_MemWriteCount - kvm_vga.writes);
 		const uint64_t reads = (uint32_t)(VGA_MemReadCount - kvm_vga.reads);
-		const uint64_t cost = writes * std::max(kvm.write_cost.avg,(uint64_t)300u) +
+		const uint64_t cost = writes * kvm.queued_write +
 			reads * std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
 		const uint64_t period = (uint64_t)((now - kvm_vga.check) * 1000000.0);
 		if (cost * 100u < period * kvm_vga_stay_percent) {
@@ -1561,12 +1564,12 @@ void KVM_CoreShutdown(void) {
 	kvm_vga.active = false;
 	CPU_RDTSCHook = NULL;
 	if (kvm.runs != 0)
-		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms); state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, queued write, string write)",
+		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms); state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, queued write)",
 			(unsigned long long)kvm.runs,(unsigned long long)kvm.io,(unsigned long long)kvm.mmio,(unsigned long long)kvm.coalesced,(unsigned long long)kvm.callbacks,
 			(unsigned long long)kvm.int3,(unsigned long long)kvm.hlt,(unsigned long long)kvm.windows,(unsigned long long)kvm.slices,
 			(unsigned long long)kvm.emulated,(unsigned long long)kvm_vga.stretches,(double)kvm_vga.emulated_ms,(unsigned long long)kvm.puts,(unsigned long long)kvm.gets,
 			(unsigned long long)kvm.exit_cost[0].avg,(unsigned long long)kvm.exit_cost[1].avg,(unsigned long long)kvm.exit_cost[2].avg,
-			(unsigned long long)kvm.exit_cost[3].avg,(unsigned long long)kvm.write_cost.avg,(unsigned long long)kvm.burst_cost.avg);
+			(unsigned long long)kvm.exit_cost[3].avg,(unsigned long long)kvm.queued_write);
 	if (kvm.io != 0) {
 		/* the busiest ports */
 		std::string busy;
@@ -1727,6 +1730,80 @@ static bool KVM_SetCPUID(std::string &reason) {
 	return true;
 }
 
+/* What a write queued in the coalesced MMIO ring costs: an exit that KVM handles itself, which
+ * the time accounting must not charge to the guest (KVM_Overhead()). Measured once in a VM of
+ * its own: real mode code writing 100 bytes one instruction at a time, then OUT, into RAM and
+ * into a coalesced MMIO zone; the difference of the shortest KVM_RUNs, per write. About 1.4 us
+ * on an AMD Ryzen 9 7940HS (a string instruction's writes cost about 300 ns each). Returns 0
+ * when it cannot be measured. KVM host time: nanoseconds. */
+static uint64_t KVM_MeasureQueuedWrite(int ring_page) {
+	const unsigned int writes = 100;
+	uint64_t result = 0;
+	const int vm = ioctl(kvm.dev,KVM_CREATE_VM,0);
+	if (vm < 0) return 0;
+
+	/* RAM 0-1FFFFh, the coalesced zone at 20000h; the code at 1000h:
+	 * start: XOR DI,DI; MOV CX,100; STOSB; LOOP -3; OUT 80h,AL; JMP start */
+	const size_t ram_size = 0x20000;
+	void *ram = mmap(NULL,ram_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	int vcpu = -1;
+	struct kvm_run *run = NULL;
+	const long page_size = sysconf(_SC_PAGESIZE);
+	const int run_size = ioctl(kvm.dev,KVM_GET_VCPU_MMAP_SIZE,0);
+	if (ram != MAP_FAILED && run_size > 0) {
+		static const uint8_t code[] = {0x31,0xFF,0xB9,(uint8_t)writes,0x00,0xAA,0xE2,0xFD,0xE6,0x80,0xEB,0xF4};
+		memcpy((uint8_t*)ram + 0x1000,code,sizeof(code));
+
+		struct kvm_userspace_memory_region region;
+		memset(&region,0,sizeof(region));
+		region.memory_size = ram_size;
+		region.userspace_addr = (uint64_t)(uintptr_t)ram;
+		struct kvm_coalesced_mmio_zone zone;
+		memset(&zone,0,sizeof(zone));
+		zone.addr = 0x20000;
+		zone.size = 0x1000;
+		if (ioctl(vm,KVM_SET_TSS_ADDR,kvm_tss_addr) >= 0 && ioctl(vm,KVM_SET_USER_MEMORY_REGION,&region) >= 0 &&
+			ioctl(vm,KVM_REGISTER_COALESCED_MMIO,&zone) >= 0 && (vcpu = ioctl(vm,KVM_CREATE_VCPU,0)) >= 0) {
+			void *p = mmap(NULL,(size_t)run_size,PROT_READ|PROT_WRITE,MAP_SHARED,vcpu,0);
+			if (p != MAP_FAILED) run = (struct kvm_run*)p;
+		}
+	}
+	if (run != NULL) {
+		struct kvm_coalesced_mmio_ring *ring = (struct kvm_coalesced_mmio_ring*)((uint8_t*)run + (size_t)ring_page * (size_t)page_size);
+		uint64_t shortest[2] = {~(uint64_t)0,~(uint64_t)0}; /* KVM host time: nanoseconds, RAM and MMIO */
+		bool ok = true;
+		for (unsigned int round=0;round < 8 && ok;round++) {
+			for (unsigned int mmio=0;mmio < 2 && ok;mmio++) {
+				struct kvm_sregs sregs;
+				struct kvm_regs regs;
+				memset(&regs,0,sizeof(regs));
+				regs.rip = 0x1000;
+				regs.rflags = 2;
+				ok = ioctl(vcpu,KVM_GET_SREGS,&sregs) >= 0;
+				sregs.cs.base = 0;
+				sregs.cs.selector = 0;
+				sregs.es.selector = mmio ? 0x2000 : 0x1000;
+				sregs.es.base = (uint64_t)sregs.es.selector << 4u;
+				ok = ok && ioctl(vcpu,KVM_SET_SREGS,&sregs) >= 0 && ioctl(vcpu,KVM_SET_REGS,&regs) >= 0;
+				for (unsigned int i=0;i < 16 && ok;i++) {
+					const uint64_t t0 = PIC_HostTimeNow(); /* KVM host time: nanoseconds */
+					ok = ioctl(vcpu,KVM_RUN,0) >= 0 && run->exit_reason == KVM_EXIT_IO;
+					const uint64_t t = PIC_HostTimeNow() - t0; /* KVM host time: nanoseconds */
+					ring->first = ring->last;
+					if (i != 0) shortest[mmio] = std::min(shortest[mmio],t); /* the first one starts the loop */
+				}
+			}
+		}
+		if (ok && shortest[1] > shortest[0]) result = (shortest[1] - shortest[0]) / writes;
+	}
+
+	if (run != NULL) munmap(run,(size_t)run_size);
+	if (vcpu >= 0) close(vcpu);
+	if (ram != MAP_FAILED) munmap(ram,ram_size);
+	close(vm);
+	return result;
+}
+
 bool KVM_CoreInit(std::string &reason) {
 	KVM_VGAEnd();
 	KVM_VGASetup();
@@ -1804,6 +1881,15 @@ bool KVM_CoreInit(std::string &reason) {
 		zone.addr = 0xA0000;
 		zone.size = 0x20000;
 		if (ioctl(kvm.vm,KVM_REGISTER_COALESCED_MMIO,&zone) >= 0) {
+			/* KVM host time: nanoseconds. Not measurable: about what it is on a current host. */
+			if (kvm.queued_write == 0) {
+				kvm.queued_write = KVM_MeasureQueuedWrite(ring_page);
+				if (kvm.queued_write == 0 || kvm.queued_write > 20000u) {
+					LOG_MSG("KVM: cannot measure what a queued write costs, taking 1500 ns");
+					kvm.queued_write = 1500;
+				}
+				else LOG_MSG("KVM: a queued write costs %llu ns",(unsigned long long)kvm.queued_write);
+			}
 			const long page_size = sysconf(_SC_PAGESIZE);
 			kvm.ring = (struct kvm_coalesced_mmio_ring*)((uint8_t*)kvm.run + (size_t)ring_page * (size_t)page_size);
 			kvm.ring_max = (uint32_t)(((size_t)page_size - sizeof(struct kvm_coalesced_mmio_ring)) / sizeof(struct kvm_coalesced_mmio));
