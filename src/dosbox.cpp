@@ -3271,7 +3271,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(truefalseautoopt);
     Pstring->Set_help("Render video output at vsync or when something is changed mid frame, instead of stopping to render every scanline.\n"
                       "This may provide a performance benefit to most DOS games. However this may also break timing-dependent game or Demoscene effects.\n"
-                      "Default is auto, which will turn it off for VGA modes and turn it on for SVGA modes.");
+                      "Default is auto, which will turn it off for VGA modes and turn it on for SVGA modes, and on for EGA and VGA with the KVM core.");
     Pstring->SetBasic(true);
 
     secprop=control->AddSection_prop("script",&Null_Init,true);//done

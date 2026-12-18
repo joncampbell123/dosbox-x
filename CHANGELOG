@@ -1,4 +1,12 @@
 Next version:
+  - [AI] KVM core: "scanline render on demand=auto" now renders on demand for
+    EGA and VGA modes too, as it does for SVGA modes: the event that drew
+    each scanline ended the guest's time slice every scanline. Lines are
+    drawn up to the current time when the guest changes a CRTC, attribute,
+    DAC or sequencer register or reads 3DAh, and the rest at the end of the
+    frame. Time slices in text mode: 690000 -> 28000 per second. Quake
+    timedemo 280 -> 443 fps, FastDoom mode 13h 104 -> 79 realtics, port
+    I/O bound guests about 18% faster.
   - [AI] IDE int13fakev86io: the fake BIOS sector read that an INT 13h read
     from virtual 8086 mode makes (so that Windows 95/98 can watch the IDE
     ports) runs as one stub in the guest, which reads the data into the

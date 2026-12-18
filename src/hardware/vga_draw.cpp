@@ -49,6 +49,9 @@
 #include "config.h"
 #include "control.h"
 #include "sdlmain.h"
+#if C_KVM
+#include "core_kvm.h"
+#endif
 #include "shiftjis.h"
 #include "../ints/int10.h"
 #include "pc98_cg.h"
@@ -7717,6 +7720,14 @@ void ChooseRenderOnDemand(void) {
 
 	if (vga_render_on_demand_user >= 0)
 		vga_render_on_demand = vga_render_on_demand_user > 0;
+#if C_KVM
+	/* The KVM core: an event per scanline would end the guest's time slice every scanline,
+	 * tens of thousands of times a second, which costs far more than running the guest
+	 * (KVM-TODO.md). Rendering on demand draws the lines up to now before a CRTC, attribute,
+	 * DAC or sequencer register changes, which the guest does through port I/O, an exit. */
+	else if (IS_EGAVGA_ARCH && KVM_CoreInUse())
+		vga_render_on_demand = true;
+#endif
 	else if (IS_VGA_ARCH && svgaCard != SVGA_None && isSVGAMode())
 		vga_render_on_demand = true;
 	else if (IS_PC98_ARCH && (pc98_gdc_vramop & (1u << VOPBIT_VGA))/*PC-9821 256-color mode*/)

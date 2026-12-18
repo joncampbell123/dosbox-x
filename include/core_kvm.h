@@ -35,6 +35,9 @@ void KVM_CoreShutdown(void);
 
 /* The CPU core (cpudecoder) */
 Bits CPU_Core_KVM_Run(void);
+
+/* The KVM core is the CPU core and has not given up (fallen back to the normal core) */
+bool KVM_CoreInUse(void);
 #endif
 
 #endif

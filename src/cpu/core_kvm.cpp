@@ -1320,6 +1320,10 @@ static void KVM_VGACheck(void) {
 	kvm_vga.vga_ns = 0;
 }
 
+bool KVM_CoreInUse(void) {
+	return cpudecoder == &CPU_Core_KVM_Run && !kvm.failed;
+}
+
 Bits CPU_Core_KVM_Run(void) {
 	if (kvm_vga.active) return KVM_VGARun();
 	Bits r = KVM_Run();
