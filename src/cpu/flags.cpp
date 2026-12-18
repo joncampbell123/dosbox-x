@@ -200,7 +200,7 @@ uint32_t Flags_RotateCarry(uint32_t val,unsigned int count,unsigned int bits,boo
 	const unsigned int n = count % (bits + 1u);
 	if (left) {
 		if (!n) {
-			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) SETFLAGBIT(OF,cf ^ ((val & msb) ? 1u : 0u));
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) { SETFLAGBIT(OF,cf ^ ((val & msb) ? 1u : 0u)); }
 			return val;
 		}
 		res = ((val << n) | (cf << (n - 1u)) | (val >> (bits + 1u - n))) & m;
@@ -209,7 +209,7 @@ uint32_t Flags_RotateCarry(uint32_t val,unsigned int count,unsigned int bits,boo
 	}
 	else {
 		if (!n) {
-			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) SETFLAGBIT(OF,(val ^ (val << 1u)) & msb);
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) { SETFLAGBIT(OF,(val ^ (val << 1u)) & msb); }
 			return val;
 		}
 		res = ((val >> n) | (cf << (bits - n)) | (val << (bits + 1u - n))) & m;
@@ -286,6 +286,16 @@ void Flags_Mul(uint32_t val,unsigned int bits,bool sign) {
 /* CF     Carry Flag -- Set on high-order bit carry or borrow; cleared
           otherwise.
 */
+/* The messages for an unknown lflags.type, out of line: a LOG object in the getters
+ * themselves gives them a stack frame with the stack protector check on every call. */
+static void GCC_ATTRIBUTE(noinline) GCC_ATTRIBUTE(cold) flags_log_unknown(const char *getter) {
+	LOG(LOG_CPU,LOG_ERROR)("%s Unknown %d",getter,(int)lflags.type);
+}
+
+static void GCC_ATTRIBUTE(noinline) GCC_ATTRIBUTE(cold) flags_log_unhandled(void) {
+	LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
+}
+
 uint32_t get_CF(void) {
 
 	switch (lflags.type) {
@@ -380,7 +390,7 @@ uint32_t get_CF(void) {
 	case t_DIV:
 		return false;	/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_CF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_CF");
 	}
 	return 0;
 }
@@ -463,7 +473,7 @@ uint32_t get_AF(void) {
 	case t_DSHRd:
 		return CPU_IsPentiumP5() ? FLAG_AF : 0;	/* undefined; the Pentium sets it */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_AF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_AF");
 	}
 	return 0;
 }
@@ -532,7 +542,7 @@ uint32_t get_ZF(void) {
 	case t_MUL:
 		return false;		/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_ZF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_ZF");
 	}
 	return false;
 }
@@ -600,7 +610,7 @@ uint32_t get_SF(void) {
 	case t_MUL:
 		return false;	/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_SF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_SF");
 	}
 	return false;
 
@@ -696,7 +706,7 @@ uint32_t get_OF(void) {
 	case t_DIV:
 		return false;		/* Unknown */
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("get_OF Unknown %d",(int)lflags.type);
+		flags_log_unknown("get_OF");
 	}
 	return false;
 }
@@ -1156,7 +1166,7 @@ Bitu FillFlags(void) {
 		break;
 
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
+		flags_log_unhandled();
 		return 0;
 	}
 	lflags.type=t_UNKNOWN;
@@ -1336,14 +1346,14 @@ void FillFlagsNoCFOF(void) {
 		DOFLAG_ZFw;
 		DOFLAG_SFw;
 		DOFLAG_PF;
-		if (CPU_IsPentiumP5()) SET_FLAG(AF,true);
+		if (CPU_IsPentiumP5()) { SET_FLAG(AF,true); }
 		break;
 	case t_DSHLd:
 	case t_DSHRd:
 		DOFLAG_ZFd;
 		DOFLAG_SFd;
 		DOFLAG_PF;
-		if (CPU_IsPentiumP5()) SET_FLAG(AF,true);
+		if (CPU_IsPentiumP5()) { SET_FLAG(AF,true); }
 		break;
 
 
@@ -1451,7 +1461,7 @@ void FillFlagsNoCFOF(void) {
 		break;
 
 	default:
-		LOG(LOG_CPU,LOG_ERROR)("Unhandled flag type %d",(int)lflags.type);
+		flags_log_unhandled();
 		break;
 	}
 	lflags.type=t_UNKNOWN;
