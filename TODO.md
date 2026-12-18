@@ -671,10 +671,12 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   run of three (KVM-TODO.md open issues). Probably Windows 95's own fast-CPU timing bug
   (calibration loop overflow, fixed by AMDK6UPD/FIX95CPU), as the guest runs at host speed:
   confirm before treating it as a KVM core bug.
-- [ ] The slice timer is re-armed about 1.5 times per exit in exit-bound guests (1.58
-  million `timer_settime` for IOBENCH's million port reads); text mode's scanline events
-  end about 68000 slices per second. About half of DOSBox-X's 10 us per port exit is ours
-  (the bare exit is 4.1-4.6 us).
+- [x] Slice timer and slice count: the scanline events ended a slice every scanline;
+  `scanline render on demand=auto` now renders on demand with the KVM core (KVM-TODO.md
+  step 28). IOBENCH slices 690000 -> 28000 a second, Quake 280 -> 443 fps. (The 1.58
+  million `timer_settime` came from running under strace; without it 425000.)
+- [ ] Emulated time jitter at cycles=max in exit-bound guests: a guest polling 3DAh
+  misses 18-30% of the vertical retraces (KVM-TODO.md open issues).
 - [ ] Windows 98 on dynamic_x86 restarted itself in 3 of 4 boots of the test copy
   ("Restart by keyboard controller requested" after APM and Plug and Play disconnect),
   which ends the run; the normal core and KVM did not. Not investigated.

@@ -509,6 +509,41 @@ throttles the guest by duty cycle.
   - `perf kvm stat` needs root here (`perf_event_paranoid` 1, `kptr_restrict` 1); the core's
     own counters and `strace -c` were used instead.
 
+- **Step 28: render on demand (2026-12-18).** The slice timer was re-armed and fired about
+  once per slice, and in text mode there were 690000 slices a second in a port-bound guest
+  (IOBENCH): 276000 of them from `VGA_DrawSingleLine` (400 lines a frame), most of the rest
+  from ending a slice when less of it was left than an exit costs, as each scanline is only a
+  few microseconds of guest time at cycles=max. The timer cost about 2.2 us per exit (IOBENCH
+  10.4 s, 8.2 s without the timer): 425000 `timer_settime` (1.2 us each) and 345000 signals,
+  most of them between slices, about 5 us each (the signal frame holds the whole AVX-512
+  state). Blocking the signal outside KVM_RUN with `KVM_SET_SIGNAL_MASK` (as QEMU does) was
+  slower: a vCPU signal mask costs 1.3 us on every KVM_RUN (bare exit 4.6 -> 5.9 us).
+  The user's suggestion: let events that do not concern the CPU run without stopping the
+  guest. For the scanline events that exists already: `scanline render on demand` draws the
+  lines up to now when a register that changes the picture is written (a port write, an exit
+  under KVM) or 3DAh is read, and the rest at the end of the frame, so `auto` now picks it
+  for EGA/VGA with the KVM core (`KVM_CoreInUse()`). Slices in IOBENCH 690000 -> 28000; the
+  other events left are four VGA events a frame, the PIT and the millisecond tick, so a
+  general mechanism for deferred events has nothing more to defer for now.
+
+  | | before | after |
+  |---|---|---|
+  | IOBENCH / OUTBENCH / CBBENCH | 9.88 / 3.54 / 1.10 s | 8.09 / 2.78 / 0.99 s |
+  | Quake timedemo | 280 fps | 443 fps |
+  | FastDoom mode 13h | 104 realtics | 79 realtics |
+  | Doom, FastDoom mode Y / EGA | the same (emulated core, step 26) | |
+  | Windows 98 boot | 23.7 s, 1.3 million slices | 24.8 s, 0.28 million slices |
+
+  A text mode raster test (the background color changed in every horizontal blank, polling
+  3DAh) gives identical video frames with and without render on demand on the normal core.
+  On KVM at cycles=max no build shows a per-scanline gradient: a polling exit takes longer
+  than a scanline, so the guest changes the color only a few times a frame, and those changes
+  are drawn where they happened.
+  That is fine: the KVM core is not meant for per-scanline demoscene effects, which early 1990s
+  demos use and which run well on the normal and dynamic cores. It is meant for demanding
+  guests such as late 1990s games and Windows 98 to XP (the user, 2026-12-18), so judge KVM
+  changes by those.
+
 ## Findings to keep in mind
 
 - **Segment access rights** are kept in `Segs.ar[]` now (VMX format, `include/regs.h`): a
@@ -629,6 +664,17 @@ throttles the guest by duty cycle.
   those of its time (AMD's K6-2 patch AMDK6UPD.EXE, later FIX95CPU), and the guest runs at
   host speed under KVM. To check: whether the fault is a divide error in the calibration
   code (NDIS.VXD / IOS), and whether the patched VxDs boot every time.
+- **Emulated time jitter in exit-bound guests at cycles=max.** A guest that polls 3DAh for
+  the vertical retrace (the RETRACE benchmark, 700 frames) misses about 18% of the retraces
+  (30% with render on demand: steadier exits charge less): 700 frames take 12-14 emulated
+  seconds instead of 10. Emulated time itself keeps up with real time. The governor settles
+  at about 44000 cycles a millisecond for such a guest, so a nanosecond of guest time is 23 ns
+  of emulated time, and an exit that takes 2.2 us longer than the estimated exit cost (4% of
+  them; 0.7% of a bare KVM loop's exits are over 7 us) moves emulated time 50 us, most of the
+  64 us retrace pulse. Games that wait for the retrace would drop frames. Ideas: charge the
+  time of an exit that comes back about as fast as the exit cost as the exit cost (no guest
+  time), or carry the part under the estimate as a debt, so that host jitter does not become
+  emulated time.
 - **NMI** is not passed on.
 - **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
   of CacheBlocks" partway through the test, also with the build from before this session; the
@@ -643,5 +689,6 @@ throttles the guest by duty cycle.
 
 ## Next steps
 
-28. **OS/2** once the floppy controller emulation is complete.
-29. **The other open issues above.**
+29. **Emulated time jitter** in exit-bound guests (open issues above).
+30. **OS/2** once the floppy controller emulation is complete.
+31. **The other open issues above.**
