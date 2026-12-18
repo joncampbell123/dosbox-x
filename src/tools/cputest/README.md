@@ -21,6 +21,7 @@ line per case, so two runs are compared by the md5 of the output.
 | STR | gen_strings.py | REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page | 386 |
 | SLM | gen_strlimit.py | REP MOVS/STOS near the limit of expand-up/down segments, #GP and partial progress | 386, real mode |
 | ROTNOP | gen_rotnop.py | rotates and shifts to a read-only page whose count changes nothing (CL=0, 32, RCL/RCR byte by 9/18/27, ...) | 486, real mode |
+| LJC1-6 | gen_lazyjcc.py | Jcc after an ALU op or INC/DEC that follows another flag-setting op in the same block (all 16 conditions, flags after the op); LJC5/6 with MOV/LEA/PUSH/POP before the Jcc | 386 |
 
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
 protected mode themselves. Programs whose output has no line break print one checksum.
@@ -45,6 +46,8 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | STR | 588 9745c84a | same |
 | SLM | 2160 f8e31065 | same |
 | ROTNOP | 158: normal c10748cc, dynamic 5e8b241c | normal d4d87648, dynamic 20bcdc4f |
+| LJC1 / LJC2 / LJC3 | 48 d26c4526 / 48 22f2d90e / 48 4f304a25 | same |
+| LJC4 / LJC5 / LJC6 | 48 63cc7faf / 48 d0bebd98 / 48 ab9e9a83 | same |
 
 PFW and ROTNOP differ between the cores, which is what they look for: the dynamic cores write back
 (and take #PF on a read-only page) for a rotate or shift to memory whose count changes nothing,
