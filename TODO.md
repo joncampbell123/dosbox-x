@@ -61,6 +61,46 @@ and 286P.EXE (286_prefetch) and 386.EXE (386_prefetch, 486_prefetch).
     core on both dynamic cores. INS/OUTS are not in it. Not yet confirmed
     that this fixes the Sims crash itself.
 
+## Real 486 comparison (undefined flags)
+
+The cputest programs (src/tools/cputest) ran on a real Intel 486DX2 laptop
+(CPUID 0435, features FPU+VME) on 2026-12-17; its output is in
+src/tools/cputest/hw-486dx2 and the summary in the README there. Everything
+with defined results matches cputype=486 on all three cores. The rest:
+
+- [x] A rotate or shift to memory whose count changes nothing (masked
+  count 0, RCL/RCR by a multiple of 9 or 17) is a write on the 486 and
+  faults on a read-only page (ROTNOP, PFW). The dynamic cores did that; the
+  normal, simple and prefetch cores skipped the write until the
+  CPU_SHIFTOP_WRITEBACK change in instructions.h (386+ cores only; the 8086
+  and 286 cores were not checked and keep skipping it).
+- CPUID: cputype=486 reports signature 0402 and FPU+PSE (PSE from the
+  enable pse setting; no 486 has PSE). The laptop reports VME, which
+  DOSBox-X only reports for Pentium and later.
+- The undefined flags below depend only on the operands on the 486 (the
+  UDF programs run each case from all flags clear and from all set and get
+  the same result), so they could be emulated once the rules are known.
+  None of them is taken from the result the way DOSBox-X does it:
+  - MUL/IMUL (all forms): SF/ZF/AF/PF. ZF is set when AL/AX/EAX is 0 but not
+    for 1 x 0, so they come from the multiplier's internal state. The
+    cores also disagree with each other: dynamic_rec leaves SF/ZF/AF/PF
+    unchanged, normal and dynamic_x86 compute them from the result.
+  - BSF/BSR: OF/SF/AF/PF/CF get operand-dependent values (DOSBox-X clears
+    them); ZF is right.
+  - BT/BTS/BTR/BTC: OF varies with the operands (DOSBox-X clears it);
+    SF/ZF/AF/PF are left as they were.
+  - 8-bit SHL/SHR by 16 or 24: CF and OF as for a shift by 8 (for 81h:
+    CF=OF=1), DOSBox-X gives 0. Not seen for 16/32-bit operands.
+  - RCL by 9/18/27 (byte) or 17 (word): OF is set from CF xor the top bit,
+    as the Pentium branch in RCLB/RCLW already does. RCR by a multiple of
+    9/17 also sets OF on the 486. Some RCL/RCR counts above 1 give a
+    different OF too.
+  - SHLD/SHRD: AF is set; OF follows another rule than DOSBox-X's.
+  - DAA/DAS: OF is computed (DOSBox-X leaves it). AAA/AAS: SF/ZF differ.
+    AAD: AF (and in some cases OF/CF) come from the internal add.
+  Next: narrower sweeps per instruction (UDF-style) to pin down each rule
+  before changing the flag code; check whether a 386 or Pentium differs.
+
 ## Full core (core=full)
 
 Goal: make the full core compatible enough to run Windows 95.
