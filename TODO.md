@@ -667,10 +667,10 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   polling (IOBENCH 9.9 s against 1.6 s) and callbacks (CBBENCH 1.1 s against 0.5 s). A bare
   exit costs 4.1 us on this host. Windows 98 boot: KVM 49 s against 19 s, from the IDE
   `int13fakev86io` round trips; now one stub per sector, KVM 24 s.
-- [ ] Windows 95 on KVM stops with "Windows protection error" at start-up in about one
-  run of three (KVM-TODO.md open issues). Probably Windows 95's own fast-CPU timing bug
-  (calibration loop overflow, fixed by AMDK6UPD/FIX95CPU), as the guest runs at host speed:
-  confirm before treating it as a KVM core bug.
+- [x] Windows 95 on KVM stops with "Windows protection error" at start-up in about one
+  run of four: confirmed as Windows 95's own fast-CPU bug (NDIS.VXD and ESDI_506.PDR delay
+  loop calibration divides by the elapsed milliseconds); with longer loops patched in, 12
+  of 12 boots worked (KVM-TODO.md open issues). Guests need AMDK6UPD/FIX95CPU.
 - [x] Slice timer and slice count: the scanline events ended a slice every scanline;
   `scanline render on demand=auto` now renders on demand with the KVM core (KVM-TODO.md
   step 28). IOBENCH slices 690000 -> 28000 a second, Quake 280 -> 443 fps. (The 1.58

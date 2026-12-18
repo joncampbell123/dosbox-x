@@ -711,15 +711,21 @@ throttles the guest by duty cycle.
   then finishes). The event being delivered is not known yet; the log line now includes
   the vCPU events and the IDT.
 - **Windows 95 stops with "Windows protection error. You need to restart your computer."**
-  at start-up in about one run of three on KVM (`~/emu/win95`, 32 MB, a fresh copy each run;
-  then real mode at 0661:072C, the loader's halt loop after printing the message). It happens
-  with and without `int13fakev86io` and AUTOTYPE; 12 runs on the normal core never did. The
-  build before the faster fake I/O, whose boot took about three times longer, did not get it
-  in three runs. Likely cause (the user's suggestion): Windows 95's known fast-CPU bug, a
-  delay-loop calibration at start-up that overflows (divide error) on CPUs much faster than
-  those of its time (AMD's K6-2 patch AMDK6UPD.EXE, later FIX95CPU), and the guest runs at
-  host speed under KVM. To check: whether the fault is a divide error in the calibration
-  code (NDIS.VXD / IOS), and whether the patched VxDs boot every time.
+  at start-up in about one run of four on KVM (`~/emu/win95`, 32 MB, a fresh copy each run;
+  then real mode at 0661:072C, the loader's halt loop after printing the message); 12 runs
+  on the normal core never did. **Windows 95's own fast-CPU bug, not the KVM core
+  (2026-12-18):** two drivers calibrate a delay loop with `Get_System_Time` (milliseconds)
+  and divide by the time it took. NDIS.VXD (file offset B0DEh) runs 2^20 `LOOP $` and
+  divides 100000h by elapsed ms * 1000, a divide by zero when no millisecond passed;
+  ESDI_506.PDR (file offset 48BCh) runs 10^6 and divides 10^10 by the elapsed ms, an
+  overflow at 0-2 ms. Both loops take about 0.21 ms on this host (natively, and so under
+  KVM). With both loop counts raised to 8000000h in a copy of the image (about 28 ms),
+  12 of 12 boots reached the desktop; the unpatched image, run alternately, 9 of 12 (and 5
+  of 6 before). Why it does not fail every time (the elapsed time is mostly 0) is not
+  known: a timer tick falling in the loop. Microsoft's fix for the same failure on AMD K6-2
+  350 MHz and up (AMDK6UPD.EXE replaces NDIS.VXD) and the unofficial FIX95CPU (patches both
+  drivers) apply to guests under KVM too. Nothing to fix in DOSBox-X: slowing LOOP down is
+  not something KVM can do.
 - **NMI** is not passed on.
 - **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
   of CacheBlocks" partway through the test, also with the build from before this session; the
