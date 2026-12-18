@@ -51,6 +51,24 @@ static void cache_remap_rw() {
     }
 }
 
+/* Where to ask mmap for the code cache (the mapping the code runs from). On x86-64 hosts the
+ * dynamic cores reach the CPU state (cpu_regs, the lazy flags, the TLB tables and the rest of
+ * DOSBox-X's static data) with a 32-bit RIP-relative displacement when the generated code is
+ * within 2 GB of it, and otherwise need a 64-bit constant in a scratch register for every
+ * access. So ask for an address 1 GB below that data. It is only a hint: if the range is
+ * taken, mmap puts the cache elsewhere and the far forms are used as before. */
+static void *cache_mmap_hint(Bitu size) {
+#if defined(__x86_64__) || defined(_M_X64)
+    const uintptr_t data = (uintptr_t)&cpu_regs;
+    const uintptr_t below = (uintptr_t)0x40000000u + (uintptr_t)size;
+    if (data > below + (uintptr_t)0x10000000u)
+        return (void*)((data - below) & ~(uintptr_t)0xFFFFFu);
+#else
+    (void)size;
+#endif
+    return NULL;
+}
+
 static void cache_dynamic_common_alloc(Bitu allocsz) {
     Bitu actualsz = allocsz+PAGESIZE_TEMP;
 
@@ -71,7 +89,7 @@ static void cache_dynamic_common_alloc(Bitu allocsz) {
 #endif
 #if defined(C_HAVE_MMAP) && !defined(DEBUG_LINUX_FORCE_MEMFD_DUAL_RW_X) /* Try straightforward read/write/execute mmap first. */
     if (cache_code_start_ptr == NULL) {
-        cache_code_start_ptr=(uint8_t*)mmap(NULL,actualsz,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        cache_code_start_ptr=(uint8_t*)mmap(cache_mmap_hint(actualsz),actualsz,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
         if (cache_code_start_ptr != MAP_FAILED) dyncore_alloc = DYNCOREALLOC_MMAP_ANON;
         else cache_code_start_ptr = NULL; /* MAP_FAILED is NOT NULL (or at least we cannot assume that) */
     }
@@ -86,10 +104,10 @@ static void cache_dynamic_common_alloc(Bitu allocsz) {
 #if defined(DEBUG_LINUX_FORCE_MEMFD_DUAL_RW_X)
                 cache_code_start_ptr=(uint8_t*)MAP_FAILED; // fail on purpose, trigger dual map mode
 #else
-                cache_code_start_ptr=(uint8_t*)mmap(NULL,actualsz,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_SHARED,cache_fd,0);
+                cache_code_start_ptr=(uint8_t*)mmap(cache_mmap_hint(actualsz),actualsz,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_SHARED,cache_fd,0);
 #endif
                 if (cache_code_start_ptr == MAP_FAILED) {
-                    cache_code_start_ptr=(uint8_t*)mmap(NULL,actualsz,PROT_READ|PROT_EXEC,MAP_SHARED,cache_fd,0);
+                    cache_code_start_ptr=(uint8_t*)mmap(cache_mmap_hint(actualsz),actualsz,PROT_READ|PROT_EXEC,MAP_SHARED,cache_fd,0);
                     if (cache_code_start_ptr != MAP_FAILED) {
                         cache_exec_ptr=(uint8_t*)mmap(cache_code_start_ptr/*place after this!*/,actualsz,PROT_READ|PROT_WRITE,MAP_SHARED,cache_fd,0);
                         if (cache_exec_ptr != MAP_FAILED) {
@@ -120,10 +138,10 @@ static void cache_dynamic_common_alloc(Bitu allocsz) {
 #endif
 #if defined(C_HAVE_MMAP) && defined(C_HAVE_MPROTECT) /* try again, this time detect if read/write and read/execute are allowed (W^X), and if so, call mprotect() each time it is necessary to modify */
     if (cache_code_start_ptr == NULL) {
-        cache_code_start_ptr=(uint8_t*)mmap(NULL,actualsz,PROT_READ|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+        cache_code_start_ptr=(uint8_t*)mmap(cache_mmap_hint(actualsz),actualsz,PROT_READ|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
         if (cache_code_start_ptr != MAP_FAILED) {
             if (munmap(cache_code_start_ptr,actualsz) == 0) {
-                cache_code_start_ptr=(uint8_t*)mmap(NULL,actualsz,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+                cache_code_start_ptr=(uint8_t*)mmap(cache_mmap_hint(actualsz),actualsz,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
                 if (cache_code_start_ptr != MAP_FAILED) {
                     dyncore_alloc = DYNCOREALLOC_MMAP_ANON;
                     dyncore_method = DYNCOREM_MPROTECT_RW_RX;

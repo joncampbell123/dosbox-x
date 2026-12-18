@@ -125,7 +125,7 @@ static INLINE void gen_reg_memaddr(HostReg reg,void* data,uint8_t op,uint8_t pre
 
 // Same as above, but with immediate addressing and a memory location
 static INLINE void gen_memaddr(uint8_t modreg,void* data,Bitu off,Bitu imm,uint8_t op,uint8_t prefix=0) {
-	int64_t diff = (int64_t)data-((int64_t)cache.pos+off+(prefix?7:6));
+	int64_t diff = (int64_t)data-((int64_t)cache_rwtox(cache.pos)+off+(prefix?7:6));
 //	if ((diff<0x80000000LL) && (diff>-0x80000000LL)) {
 	if ( (diff>>63) == (diff>>31) ) {
 		// RIP-relative addressing is offset after the instruction 

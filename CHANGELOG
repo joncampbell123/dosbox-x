@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Dynamic cores on x86-64 hosts: the code cache is requested 1 GB below
+    DOSBox-X's own data, so generated code reaches the CPU state with RIP-relative
+    addressing instead of a 64-bit constant (and push/pop of a scratch register)
+    per access. Quake timedemo on dynamic_rec: about 19% less host CPU time.
   - [AI] dynamic_rec: Linux perf support as in dynamic_x86 (DOSBOX_X_PERF=map or
     jitdump): translated blocks are named "dynrec CS:EIP" in perf reports. The code
     moved to src/cpu/perf_jit.cpp, shared by both cores; scripts/perf-dyn-x86.sh

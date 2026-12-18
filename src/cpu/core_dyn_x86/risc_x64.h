@@ -708,7 +708,7 @@ static void gen_dop_byte_imm_mem(DualOps op,DynReg * dr1,Bitu di1,void* data) {
 	opcode i;
 	Bits addr = (Bits)data;
 	Bits rbpdiff = addr - (Bits)&cpu_regs;
-	Bits ripdiff = addr - (Bits)cache.pos;
+	Bits ripdiff = addr - (Bits)cache_rwtox(cache.pos);
 	if (ripdiff<0) ripdiff = ~ripdiff+32;
 	if ((int32_t)addr==addr || (int32_t)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
 		i = opcode(FindDynReg(dr1)->index,true,di1).setabsaddr(data);
@@ -948,7 +948,7 @@ static void gen_dop_word_imm_mem(DualOps op,bool dword,DynReg * dr1,void* data) 
 	opcode i;
 	Bits addr = (Bits)data;
 	Bits rbpdiff = addr - (Bits)&cpu_regs;
-	Bits ripdiff = addr - (Bits)cache.pos;
+	Bits ripdiff = addr - (Bits)cache_rwtox(cache.pos);
 	if (ripdiff<0) ripdiff = ~ripdiff+32;
 	if ((int32_t)addr==addr || (int32_t)rbpdiff==rbpdiff || ripdiff < 0x7FFFFFE0ll)
 		i = opcode(FindDynReg(dr1,dword && op==DOP_MOV)->index,dword).setabsaddr(data);
