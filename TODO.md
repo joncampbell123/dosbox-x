@@ -687,6 +687,9 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
 - [x] S3 DirectDraw page flips in Windows 98 on KVM sometimes showed a half-latched start
   address: an exit's port access was done before the overdue display start latch; such
   accesses now wait for the events (KVM-TODO.md step 31).
+- [x] The Sims (S3 DirectDraw) on KVM still showed a torn page flip every minute or two: the
+  flip's three register writes are microseconds apart in emulated time; the latch now waits
+  out a burst of start address writes (KVM-TODO.md step 32). 0 torn in about 15500 flips.
 - [x] Windows 98 on dynamic_x86 "restarted itself" and ended the run: every run of the
   test image restarts once on every core (Windows finishing its setup at the first boot;
   booted a second time, the image does not), but on dynamic_x86 the queued reset

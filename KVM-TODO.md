@@ -624,6 +624,22 @@ throttles the guest by duty cycle.
   at 408-432 fps. Host load, not the KVM core (a busy thread on the same core's other SMT
   thread, likely). Benchmark only on an otherwise idle host.
 
+- **Step 32: The Sims page flips, the latch waits for the writes (2026-12-18).** The user
+  still saw page flip glitches in The Sims (`~/emu/dostest/box/sims-1-win95`, S3, DirectDraw,
+  800x600; their run was with a build from before step 31). A scratch build logged every
+  start address write and latch, with the game started from the StartUp folder in a copy of
+  the disk (Xvfb screenshots: intro, then the neighbourhood view, which flips continuously).
+  The S3 driver writes CRTC 0Dh, 0Ch, then CR69 per flip, 1.6-14 us apart in emulated time
+  (at `cycles=max` a host nanosecond is a cycle, so the guest part of each exit counts several
+  emulated microseconds). Torn latches in 240 s: 3 before step 31 (all the overdue latch at a
+  write's own time), 2 after it (latches really between two writes of a flip). Now the latch
+  event at vertical retrace (`VGA_DisplayStartLatch`, val 1 + times waited) waits 50 us while
+  a start address register was written in the last 50 us, at most 5 times, with the KVM core
+  only (`VGA_StartAddressWritten()` from the CRTC 0Ch/0Dh and S3 CR31/CR51/CR69 writes). The
+  next frame starts drawing only at the end of vertical blank, several hundred microseconds
+  later. Two runs (240 s, 300 s; about 15500 flips): 0 torn, 35 latches waited, 2 of them
+  twice. kvmbench, Doom, FastDoom, Quake (418-432 fps), Windows 98 boot unchanged.
+
 ## Findings to keep in mind
 
 - **Segment access rights** are kept in `Segs.ar[]` now (VMX format, `include/regs.h`): a
