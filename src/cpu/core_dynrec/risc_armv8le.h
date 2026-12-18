@@ -1904,34 +1904,58 @@ static DRC_PTR_SIZE_IM gen_lazyflags_jcc(unsigned int cc,Bitu ftype) {
 }
 
 
-/* Block exits whose target is only known at run time (near RET, JMP/CALL Ev, far
- * transfers, INT, mode changes; dyn_return(BR_Normal)) jump to a shared stub instead of
- * returning to the run loop. The stub looks the linear CS:EIP up in drc_dispatch, which the
- * run loop fills, and jumps to the block when the entry still describes it: the TLB read
- * handler of the page is the block's code page, the block starts at that offset and is in
- * use (Clear() drops page.handler, continuation blocks have no hash index). That is what
- * the run loop's MakeCodePage + FindCacheBlock would find. Anything else returns BR_Normal
- * as before. As in the x86-64 backend (risc_x64.h). */
+/* Block exits whose target is only known at run time (near RET, JMP/CALL Ev, far transfers, INT,
+ * mode changes; dyn_return(BR_Normal)) jump to a shared stub instead of returning to the run loop.
+ * The stub looks the linear CS:EIP up in drc_dispatch, which the run loop fills, and jumps to the
+ * code of the entry when the TLB read handler of its page is still the code page the block was
+ * found in. An entry is dropped when its block is cleared (gen_dispatch_forget, from Clear()), so
+ * it never names a block that is gone, and the page handler check covers a changed mapping: that
+ * is what the run loop's MakeCodePage + FindCacheBlock would find. The entry holds everything the
+ * stub needs, so a hit loads nothing from the block. Anything else returns BR_Normal as before. */
 #define DRC_DISPATCH
+#define DRC_DISPATCH_FORGET
 #define DRC_DISPATCH_SIZE 2048u
 static struct DrcDispatchEntry {
 	uint32_t lin;
 	uint32_t unused;
+	void * handler;			// the block's code page; never a TLB read handler when free
+	uint8_t * xstart;		// the block's code, executable address
 	CacheBlockDynRec * block;
 } drc_dispatch[DRC_DISPATCH_SIZE];
+static_assert(sizeof(DrcDispatchEntry)==32,"the stub indexes drc_dispatch with lsl #5");
 static uint8_t * drc_dispatch_stub = nullptr;	/* executable address */
+static void * const drc_dispatch_free = (void*)(uintptr_t)1;
 
 static INLINE void gen_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
-	DrcDispatchEntry &e = drc_dispatch[(lin ^ (lin >> 11u)) & (DRC_DISPATCH_SIZE - 1u)];
+	const uint32_t idx = (lin ^ (lin >> 11u)) & (DRC_DISPATCH_SIZE - 1u);
+	DrcDispatchEntry &e = drc_dispatch[idx];
 	e.lin = lin;
+	e.handler = block->page.handler;
+	e.xstart = block->cache.xstart;
 	e.block = block;
+	block->dispatch_slot = idx + 1u;
+}
+
+static void gen_dispatch_forget(CacheBlockDynRec * block) {
+	if (!block->dispatch_slot) return;
+	DrcDispatchEntry &e = drc_dispatch[block->dispatch_slot - 1u];
+	if (e.block == block) {
+		e.handler = drc_dispatch_free;
+		e.block = nullptr;
+	}
+	block->dispatch_slot = 0;
 }
 
 /* the lookup at cache.pos (the link block page): jumps to the block on a hit and falls
  * through on a miss, where the caller emits the BR_Normal return */
 static void gen_dispatch_init(void) {
 	DrcInlineMemFix fix;
-	memset(drc_dispatch,0,sizeof(drc_dispatch));
+	for (Bitu i=0;i<DRC_DISPATCH_SIZE;i++) {
+		drc_dispatch[i].lin = 0;
+		drc_dispatch[i].handler = drc_dispatch_free;
+		drc_dispatch[i].xstart = nullptr;
+		drc_dispatch[i].block = nullptr;
+	}
 	drc_dispatch_stub=(uint8_t*)cache_rwtox(cache.pos);
 
 	gen_im_ld(temp1, &Segs.phys[cs], 4);					// ldr w10, [cs base]
@@ -1940,23 +1964,15 @@ static void gen_dispatch_init(void) {
 	cache_addd( EOR_REG_LSR_IMM(temp2, temp1, temp1, 11) );		// eor w11, w10, w10, lsr #11
 	cache_addd( UBFM(temp2, temp2, 0, 10) );				// and w11, w11, #(DRC_DISPATCH_SIZE-1)
 	gen_mov_qword_to_reg_imm(temp3, (uint64_t)&drc_dispatch[0]);		// x12 = drc_dispatch
-	cache_addd( 0x8b001000 + temp3 + (temp3 << 5) + (temp2 << 16) );	// add x12, x12, x11, lsl #4: the entry
-	cache_addd( LDR_IMM(HOST_x13, temp3, 0) );				// ldr w13, [x12]: entry.lin
-	cache_addd( CMP_REG(HOST_x13, temp1) );					// cmp w13, w10
-	gen_im_jcc(fix, B_COND(DRC_CC_NE));					// b.ne miss
-	cache_addd( LDR64_IMM(HOST_x13, temp3, 8) );				// ldr x13, [x12, #8]: the block
+	cache_addd( 0x8b001400 + temp3 + (temp3 << 5) + (temp2 << 16) );	// add x12, x12, x11, lsl #5: the entry
 	cache_addd( UBFM(HOST_x14, temp1, 12, 31) );				// lsr w14, w10, #12
-	cache_addd( LDR64_REG_LSL_IMM(HOST_x15, DRC_TLB_READHANDLER, HOST_x14, 1) );	// ldr x15, [x26, x14, lsl #3]
-	cache_addd( LDR64_IMM(HOST_x17, HOST_x13, (uint32_t)offsetof(CacheBlockDynRec,page.handler)) );	// ldr x17, [x13, #page.handler]
-	cache_addd( CMP64_REG(HOST_x15, HOST_x17) );				// cmp x15, x17
+	cache_addd( LDR64_REG_LSL_IMM(HOST_x17, DRC_TLB_READHANDLER, HOST_x14, 1) );	// ldr x17, [x26, x14, lsl #3]
+	cache_addd( 0xa9403c00 + HOST_x13 + (temp3 << 5) + (1u << 15) );	// ldp x13, x15, [x12, #8]: handler, xstart
+	cache_addd( LDR_IMM(HOST_x14, temp3, 0) );				// ldr w14, [x12]: entry.lin
+	cache_addd( CMP_REG(HOST_x14, temp1) );					// cmp w14, w10
 	gen_im_jcc(fix, B_COND(DRC_CC_NE));					// b.ne miss
-	cache_addd( LDRH_IMM(HOST_x15, HOST_x13, (uint32_t)offsetof(CacheBlockDynRec,page.start)) );	// ldrh w15, [x13, #page.start]
-	cache_addd( UBFM(HOST_x14, temp1, 0, 11) );				// and w14, w10, #0xfff
-	cache_addd( CMP_REG(HOST_x15, HOST_x14) );				// cmp w15, w14
+	cache_addd( CMP64_REG(HOST_x17, HOST_x13) );				// cmp x17, x13
 	gen_im_jcc(fix, B_COND(DRC_CC_NE));					// b.ne miss
-	cache_addd( LDR64_IMM(HOST_x15, HOST_x13, (uint32_t)offsetof(CacheBlockDynRec,hash.index)) );	// ldr x15, [x13, #hash.index]
-	gen_im_jcc(fix, CBZ64(HOST_x15));					// cbz x15, miss
-	cache_addd( LDR64_IMM(HOST_x15, HOST_x13, (uint32_t)offsetof(CacheBlockDynRec,cache.xstart)) );	// ldr x15, [x13, #cache.xstart]
 	cache_addd( BR(HOST_x15) );						// br x15
 	gen_im_fill_all(fix);
 }

@@ -632,9 +632,15 @@ Dynrec also falls back to the normal core when paging is on.
     | DRC_DISPATCH | 10.66 s |
     | linked exits patched into a direct b (DRC_LINK_PATCH, nop until linked) | 10.40 s |
     | cache.block.running stored only on the unlinked exit path | 10.25 s |
+    | dispatch entries hold the code page and code address; Clear() drops them (DRC_DISPATCH_FORGET) | 10.0 s |
     cputest (normal vs dynamic_rec, 486 and pentium) gives the README results after every
     step; Windows 3.1 (386 enhanced mode, paging) starts. Tried and dropped: the dispatch
     lookup at each exit instead of the shared stub (0.5% slower, as on x86-64).
+    Profiled with an in-process PC sampler (a thread suspending the emulation thread every
+    100 us, the code cache dumped at exit): the inline segment limit check costs about 4.5%
+    of Doom (measured by leaving it out); a flat 4 GB segment could skip it, but Segs.phys
+    and Segs.limit are written in about 100 places that would have to keep a flag current.
+    The dispatch lookup at each near RET instead of the shared stub: no change.
     Left: DRC_INLINE_FPU_CHECKS (its code is x86 in decoder.h, needs backend functions),
     guest registers in host registers, INC/DEC and ALU ops without a following Jcc still
     call C (dynrec_dec_dword, get_CF in the profile). Translated code is now about 2/3 of

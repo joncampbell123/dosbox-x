@@ -810,6 +810,12 @@ static void dyn_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
 #endif
 }
 
+#ifndef DRC_DISPATCH_FORGET
+static void gen_dispatch_forget(CacheBlockDynRec * block) {
+	(void)block;
+}
+#endif
+
 #ifndef DRC_LINK_PATCH
 static void gen_link_patch(CacheBlockDynRec * from,Bitu index) {
 	(void)from;(void)index;

@@ -26,6 +26,9 @@ class CacheBlockDynRec;
 // backends that patch the jump of a linked block exit into a direct branch (DRC_LINK_PATCH)
 // define this; the others get an empty one (decoder_basic.h)
 static void gen_link_patch(CacheBlockDynRec * from,Bitu index);
+// backends whose dispatch table holds a block's code address (DRC_DISPATCH_FORGET) drop the
+// entry of a block that is cleared; the others get an empty one (decoder_basic.h)
+static void gen_dispatch_forget(CacheBlockDynRec * block);
 
 // basic cache block representation
 class CacheBlockDynRec {
@@ -66,6 +69,7 @@ public:
 		uint8_t * site;			// the patchable jump of this exit (DRC_LINK_PATCH), or nullptr
 	} link[2];	// maximum two links (conditional jumps)
 	CacheBlockDynRec * crossblock;
+	uint32_t dispatch_slot;		// 1 + the dispatch table entry last made for this block, or 0
 };
 
 static struct {
@@ -502,6 +506,7 @@ static CacheBlockDynRec * cache_getblock(void) {
 }
 
 void CacheBlockDynRec::Clear(void) {
+	gen_dispatch_forget(this);
 	// check if this is not a cross page block
 	if (hash.index) for (Bitu ind=0;ind<2;ind++) {
 		CacheBlockDynRec * fromlink=link[ind].from;
@@ -574,6 +579,7 @@ skipresize:
 	block->cache.size=size;
 	block->link[0].site=nullptr;
 	block->link[1].site=nullptr;
+	block->dispatch_slot=0;
 	block->cache.next=nextblock;
 	cache.pos=block->cache.start;
 	return block;
