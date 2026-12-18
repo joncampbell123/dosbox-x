@@ -189,6 +189,11 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	used_save_info_dynrec++;
 
 	decode.cycles=0;
+#ifdef DYN_IDLE_SKIP
+	dyn_idle.next=0;
+	dyn_idle.active=dyn_idle_scan(start);
+	if (dyn_idle.active) gen_mov_direct_ptr(&dyn_idle_slowread,(DRC_PTR_SIZE_IM)0);
+#endif
 	// Stop while the largest opcodes seen and the stubs owed still fit the cache block; the
 	// reserve is an estimate from this block's own opcodes, not a proof.
 	bool started=false,sti_shadow=false;
@@ -226,6 +231,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		decode.ea_seg=DRC_EA_SEG_NONE;
 		decode.cycles++;
 		decode.op_start=decode.code;
+#ifdef DYN_IDLE_SKIP
+		dyn_idle_next(decode.op_start,decode.code_start);
+#endif
 restart_prefix:
 		Bitu opcode;
 		if (!decode.page.invmap) opcode=decode_fetchb();

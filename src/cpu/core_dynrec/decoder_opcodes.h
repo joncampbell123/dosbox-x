@@ -1155,6 +1155,17 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
  	gen_fill_branch(data);
 
  	// Branch taken
+#ifdef DYN_IDLE_SKIP
+	// back to the start of an idle loop block (dyn_idle.h): end the slice unless a read
+	// of this pass went to a device
+	if (dyn_idle_backedge((uint32_t)(eip_base+(uint32_t)eip_add))) {
+		gen_mov_word_to_reg(FC_OP1,&dyn_idle_slowread,true);
+		DRC_PTR_SIZE_IM noskip=gen_create_branch_on_nonzero(FC_OP1,true);
+		gen_call_function_raw(dynrec_idle_skip);
+		gen_fill_branch(noskip);
+	}
+	dyn_idle.active=false;
+#endif
 	gen_add_direct_word(&reg_eip,eip_base+eip_add,decode.big_op);
  	gen_jmp_ptr(&decode.block->link[1].to,offsetof(CacheBlockDynRec,cache.xstart));
  	dyn_closeblock();

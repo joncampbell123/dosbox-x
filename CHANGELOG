@@ -1,4 +1,12 @@
 Next version:
+  - [AI] Dynamic cores (dynamic_x86 on x86 hosts, dynamic_rec on x86-64):
+    a loop that only reads memory and compares, waiting for an interrupt
+    handler to change a variable (for example the BIOS tick count), ends
+    the time slice when it jumps back to its start instead of spinning
+    until the slice is used up, as HLT does. Not when a read went to a
+    device or an interrupt is already pending. Interrupts and timer events
+    come at the same emulated time (or a few cycles earlier, as the slice
+    no longer overruns). Doom timedemo: 22-26% fewer host cycles.
   - [AI] cputype=486 (the 486 with CPUID) now follows the Pentium in the
     details a real 486DX2 shares with it: a data access past offset
     FFFFFFFFh in a 4GB segment raises #GP(0), 8-bit SHL/SHR by 16 or 24

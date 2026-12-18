@@ -987,6 +987,23 @@ static void dyn_fpu_ea_limit_check(const unsigned int esc) {
 	decode.ea_seg=DRC_EA_SEG_NONE;
 }
 
+#ifdef DRC_INLINE_MEM
+#define DYN_IDLE_SKIP
+#include "../dyn_idle.h"
+
+static void DRC_CALL_CONV dynrec_idle_skip(void) DRC_FC;
+static void DRC_CALL_CONV dynrec_idle_skip(void) {
+	dyn_idle_skip();
+}
+#endif
+
+// in an idle loop block, a read on the slow path keeps this pass from skipping
+static void dyn_idle_slowread_mark(void) {
+#ifdef DYN_IDLE_SKIP
+	if (dyn_idle.active) gen_mov_direct_ptr(&dyn_idle_slowread,(DRC_PTR_SIZE_IM)1);
+#endif
+}
+
 /* The inline fast path (DRC_INLINE_MEM backends) before the helper call; returns the jump
  * over the slow path, or nullptr. The read-modify-write reads take it only when the page can
  * also be written directly (no fault possible on the write). */
@@ -1023,6 +1040,7 @@ static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
 	else if (chk) gen_call_function_raw(mem_readb_seg_drc);
 	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
+	dyn_idle_slowread_mark();
 	gen_mov_byte_to_reg_low(reg_dst,&core_dynrec.readdata);
 	dyn_mem_inline_done(done);
 }
@@ -1038,6 +1056,7 @@ static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst,bool rmw=f
 	else if (chk) gen_call_function_raw(mem_readb_seg_drc);
 	else gen_call_function_raw(mem_readb_checked_drc);
 	dyn_check_exception(FC_RETOP);
+	dyn_idle_slowread_mark();
 	gen_mov_byte_to_reg_low_canuseword(reg_dst,&core_dynrec.readdata);
 	dyn_mem_inline_done(done);
 }
@@ -1078,6 +1097,7 @@ static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword,bool rmw=f
 		else gen_call_function_raw(mem_readw_checked_drc);
 	}
 	dyn_check_exception(FC_RETOP);
+	dyn_idle_slowread_mark();
 	gen_mov_word_to_reg(reg_dst,&core_dynrec.readdata,dword);
 	dyn_mem_inline_done(done);
 }

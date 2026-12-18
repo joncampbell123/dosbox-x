@@ -22,6 +22,12 @@
 #define X86_DYNFPU_DH_ENABLED
 #define X86_INLINED_MEMACCESS
 
+/* idle loops end the slice at their back edge (dyn_idle.h); needs the inline RAM reads */
+#ifdef X86_INLINED_MEMACCESS
+#define DYN_IDLE_SKIP
+#include "../dyn_idle.h"
+#endif
+
 #define X86_DYNREC_MMX_ENABLED
 
 enum REP_Type {
@@ -819,6 +825,11 @@ static void dyn_write_word_release(DynReg * addr,DynReg * val,bool dword) {
 }
 
 #else
+// in an idle loop block, a read on the slow path keeps this pass from skipping
+static void dyn_idle_slowread_mark(void) {
+	if (dyn_idle.active) gen_save_host_direct(&dyn_idle_slowread,1);
+}
+
 #if C_TARGETCPU == X86
 
 /* Segment limit check of a ModR/M memory operand, 32-bit x86 code generator. Emitted by the
@@ -928,6 +939,7 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 
 	if (use_dynamic_core_with_paging) dyn_check_pagefault();
 	dyn_check_bool_exception_al();
+	dyn_idle_slowread_mark();
 
 	cache_addw(0x058a);		//mov al,[]
 	cache_addd((uintptr_t)(&core_dyn.readdata));
@@ -1025,6 +1037,7 @@ static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=fal
 
 	if (use_dynamic_core_with_paging) dyn_check_pagefault();
 	dyn_check_bool_exception_al();
+	dyn_idle_slowread_mark();
 
 	gen_mov_host(&core_dyn.readdata,dst,4);
 	dst->flags|=DYNFLG_CHANGED;
@@ -1350,6 +1363,7 @@ static void dyn_read_word(DynReg * addr,DynReg * dst,bool dword,bool release=fal
 	gen_call_ptr(NULL, tmp);
 	if (use_dynamic_core_with_paging) dyn_check_pagefault();
 	dyn_check_bool_exception_al();
+	dyn_idle_slowread_mark();
 
 	dyn_synchstate(&callstate);
 	dst->flags |= DYNFLG_CHANGED;
@@ -1397,6 +1411,7 @@ static void dyn_read_byte(DynReg * addr,DynReg * dst,bool high,bool release=fals
 	gen_call_ptr((void*)(use_dynamic_core_with_paging ? mem_readb_checked_dcx64_pagefault : mem_readb_checked_dcx64));
 	if (use_dynamic_core_with_paging) dyn_check_pagefault();
 	dyn_check_bool_exception_al();
+	dyn_idle_slowread_mark();
 
 	dyn_synchstate(&callstate);
 	dst->flags |= DYNFLG_CHANGED;
@@ -2756,6 +2771,13 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
  	gen_dop_word_imm(DOP_ADD,decode.big_op,DREG(EIP),eip_base+eip_add);
 	gen_releasereg(DREG(CYCLES));
  	gen_releasereg(DREG(EIP));
+#ifdef DYN_IDLE_SKIP
+	// back to the start of an idle loop block (dyn_idle.h): the cycles and EIP are stored,
+	// nothing is held in host registers; dyn_idle_skip ends the slice unless a read of this
+	// pass went to a device
+	if (dyn_idle_backedge((uint32_t)(eip_base+(uint32_t)eip_add))) gen_call_function((void *)&dyn_idle_skip,"");
+	dyn_idle.active=false;
+#endif
  	gen_jmp_ptr(&decode.block->link[1].to,offsetof(CacheBlock,cache.xstart));
  	dyn_closeblock();
 }
@@ -3079,6 +3101,11 @@ static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bit
 	used_save_info++;
 	gen_releasereg(DREG(CYCLES));
 	decode.cycles=0;
+#ifdef DYN_IDLE_SKIP
+	dyn_idle.next=0;
+	dyn_idle.active=dyn_idle_scan(start);
+	if (dyn_idle.active) gen_save_host_direct(&dyn_idle_slowread,0);
+#endif
 #ifdef X86_DYNFPU_DH_ENABLED
 	bool fpu_used=false;
 #endif
@@ -3110,6 +3137,9 @@ static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bit
 		decode.rep=REP_NONE;
 		decode.cycles++;
 		decode.op_start=decode.code;
+#ifdef DYN_IDLE_SKIP
+		dyn_idle_next(decode.op_start,decode.code_start);
+#endif
 		decode.pf_restore.dword=0;
 #ifdef DYN_DEBUG_PAGEFAULT
 		decode.debug_message = "";
