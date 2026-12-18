@@ -121,9 +121,9 @@ static bool ReadDiskAddressPacket(uint16_t segment, uint16_t offset, DiskAddress
 }
 
 void IDE_ResetDiskByBIOS(unsigned char disk);
-void IDE_EmuINT13DiskReadByBIOS(unsigned char disk,unsigned int cyl,unsigned int head,unsigned sect);
+void IDE_EmuINT13DiskReadByBIOS(unsigned char disk,unsigned int cyl,unsigned int head,unsigned sect,bool to_buffer,uint16_t buf_seg,uint16_t buf_off);
 bool IDE_GetPhysGeometry(unsigned char disk,uint32_t &heads,uint32_t &cyl,uint32_t &sect,uint32_t &size, uint64_t &LBA);
-void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba);
+void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba,bool to_buffer,uint16_t buf_seg,uint16_t buf_off);
 
 void diskio_delay(Bits value/*bytes*/, int type = -1);
 
@@ -289,10 +289,15 @@ static Bitu INT13_ExtendedReadSectors(uint8_t drivenum, bool any_images)
         }
         else if (!ide_timed) diskio_delay(int13_edd_sector_size);
 
-        IDE_EmuINT13DiskReadByBIOS_LBA(reg_dl, packet.sector + sector_index);
-
         const auto data_transferred = last_status == Int13Status::NoError ||
                                       last_status == Int13Status::DataError;
+
+        /* the fake I/O may read the data port into the buffer (REP INSW), when the sector data
+         * is written over it below */
+        IDE_EmuINT13DiskReadByBIOS_LBA(reg_dl, packet.sector + sector_index,
+                                       !killRead && data_transferred,
+                                       packet.buffer_segment, static_cast<uint16_t>(buffer_offset));
+
         if (!killRead && data_transferred) {
             for (auto byte = sector_buffer.cbegin();
                  byte != sector_buffer.cbegin() + int13_edd_sector_size;
@@ -415,17 +420,24 @@ static Bitu INT13_ReadSectors(uint8_t drivenum)
         if (disk->class_id == imageDisk::ID_EL_TORITO_FLOPPY) diskio_delay(512);
         else if (drivenum >= 2 && !ide_timed) diskio_delay(512);
 
-        /* IDE emulation: simulate the state change after a real BIOS INT 13h read. */
+        /* Real controllers transfer data for CRC-error sectors. */
+        const bool data_transferred = !killRead && (last_status == Int13Status::NoError ||
+                                                    last_status == Int13Status::DataError);
+
+        /* IDE emulation: simulate the state change after a real BIOS INT 13h read. The fake
+         * I/O may read the data port into the buffer (REP INSW), when the sector data is written
+         * over it below. */
         IDE_EmuINT13DiskReadByBIOS(
             reg_dl,
             cylinder,
             static_cast<uint32_t>(reg_dh),
-            first_sector + sector_index
+            first_sector + sector_index,
+            data_transferred && transfer_size == 512u,
+            buffer_segment,
+            static_cast<uint16_t>(buffer_offset)
         );
 
-        /* Real controllers transfer data for CRC-error sectors. */
-        if (!killRead && (last_status == Int13Status::NoError ||
-                          last_status == Int13Status::DataError)) {
+        if (data_transferred) {
             for (uint32_t byte_index = 0; byte_index < transfer_size; ++byte_index)
                 real_writeb(buffer_segment, buffer_offset++, sector_buffer[byte_index]);
         }

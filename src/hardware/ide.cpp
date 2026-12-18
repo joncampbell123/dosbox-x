@@ -5432,6 +5432,84 @@ static void IDE_SelfIO_Out(IDEController *ide,Bitu port,Bitu val,Bitu len) {
     }
 }
 
+/* The fake BIOS sector read of IDE_EmuINT13DiskReadByBIOS*(): the port accesses a BIOS makes to
+ * read one sector, each a round trip into the guest, where the OS can trap it. The data is read
+ * and discarded. */
+static void IDE_FakeV86SectorReadPorts(IDEController *ide,uint8_t drivehead,uint8_t r3,uint8_t r4,uint8_t r5) {
+    IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
+    IDE_SelfIO_Out(ide,ide->base_io+6u,drivehead,1); /* drive and head */
+    IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
+    IDE_SelfIO_Out(ide,ide->base_io+2u,0x01,1);  /* sector count */
+    IDE_SelfIO_Out(ide,ide->base_io+3u,r3,1);    /* sector number (LBA bits 0-7) */
+    IDE_SelfIO_Out(ide,ide->base_io+4u,r4,1);    /* cylinder lo (LBA bits 8-15) */
+    IDE_SelfIO_Out(ide,ide->base_io+5u,r5,1);    /* cylinder hi (LBA bits 16-23) */
+    IDE_SelfIO_Out(ide,ide->base_io+6u,drivehead,1); /* drive and head */
+    IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
+    IDE_SelfIO_Out(ide,ide->base_io+7u,0x20u,1);  /* issue READ */
+
+    do {
+        /* TODO: Timeout needed */
+        unsigned int i = IDE_SelfIO_In(ide,ide->alt_io,1);
+        if ((i&0x80) == 0) break;
+    } while (1);
+    IDE_SelfIO_In(ide,ide->base_io+7u,1);
+
+    /* for brevity assume it worked. we're here to bullshit Windows 95 after all */
+    for (unsigned int i=0;i < 256;i++)
+        IDE_SelfIO_In(ide,ide->base_io+0u,2); /* 16-bit IDE data read */
+
+    /* one more */
+    IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
+
+    /* assume IRQ happened and clear it */
+    if (ide->IRQ >= 8)
+        IDE_SelfIO_Out(ide,0xA0,0x60u+(unsigned int)ide->IRQ-8u,1);     /* specific EOI */
+    else
+        IDE_SelfIO_Out(ide,0x20,0x60u+(unsigned int)ide->IRQ,1);       /* specific EOI */
+}
+
+/* The same in one round trip into the guest (a stub that makes the same port accesses, see
+ * CALLBACK_FakeIOSectorReadStub()) instead of one per port access. The data words go into the
+ * caller's buffer with REP INSW, as a BIOS does: only when the sector data is written over it
+ * afterwards. Returns false when the stub is not available. */
+static bool IDE_FakeV86SectorRead(IDEController *ide,uint8_t drivehead,uint8_t r3,uint8_t r4,uint8_t r5,uint16_t buf_seg,uint16_t buf_off) {
+    const RealPt stub = CALLBACK_FakeIOSectorReadStub();
+    if (stub == 0) return false;
+
+    const uint32_t old_eax = reg_eax,old_ebx = reg_ebx,old_ecx = reg_ecx,old_edx = reg_edx;
+    const uint32_t old_esi = reg_esi,old_edi = reg_edi,old_ebp = reg_ebp;
+    const uint16_t old_es = SegValue(es);
+    const bool old_df = GETFLAG(DF) != 0;
+
+    reg_edx = ide->base_io;
+    reg_ebx = (uint32_t)drivehead | ((uint32_t)r3 << 8u);
+    reg_ecx = (uint32_t)r4 | ((uint32_t)r5 << 8u);
+    reg_esi = ide->alt_io;
+    if (ide->IRQ >= 8) {
+        reg_ebp = 0xA0;
+        reg_eax = (0x60u + (uint32_t)ide->IRQ - 8u) << 8u;
+    }
+    else {
+        reg_ebp = 0x20;
+        reg_eax = (0x60u + (uint32_t)ide->IRQ) << 8u;
+    }
+    reg_edi = buf_off;
+    SegSet16(es,buf_seg);
+    CALLBACK_RunRealFar((uint16_t)RealSeg(stub),(uint16_t)RealOff(stub));
+
+    reg_eax = old_eax;
+    reg_ebx = old_ebx;
+    reg_ecx = old_ecx;
+    reg_edx = old_edx;
+    reg_esi = old_esi;
+    reg_edi = old_edi;
+    reg_ebp = old_ebp;
+    SegSet16(es,old_es);
+    SETFLAGBIT(DF,old_df);
+    cpu.direction = old_df ? -1 : 1;
+    return true;
+}
+
 /* Get physical (not logical INT 13h) geometry */
 bool IDE_GetPhysGeometry(unsigned char disk,uint32_t &heads,uint32_t &cyl,uint32_t &sect,uint32_t &size, uint64_t &LBA) {
     IDEController *ide;
@@ -5467,7 +5545,7 @@ bool IDE_GetPhysGeometry(unsigned char disk,uint32_t &heads,uint32_t &cyl,uint32
 
 
 /* INT 13h extensions */
-void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba) {
+void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba,bool to_buffer,uint16_t buf_seg,uint16_t buf_off) {
     IDEController *ide;
     IDEDevice *dev;
     Bitu idx,ms;
@@ -5527,36 +5605,10 @@ void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba) {
                          * drive. So to get 32-bit disk access to work in Windows 95,
                          * we have to put on a good show to convince Windows 95 we're
                          * a legitimate BIOS INT 13h call doing its job. */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-                        IDE_SelfIO_Out(ide,ide->base_io+6u,(ms<<4u)+0xE0u+(lba>>24u),1); /* drive and head */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-                        IDE_SelfIO_Out(ide,ide->base_io+2u,0x01,1);  /* sector count */
-                        IDE_SelfIO_Out(ide,ide->base_io+3u,lba&0xFF,1);  /* sector number */
-                        IDE_SelfIO_Out(ide,ide->base_io+4u,(lba>>8u)&0xFF,1); /* cylinder lo */
-                        IDE_SelfIO_Out(ide,ide->base_io+5u,(lba>>16u)&0xFF,1); /* cylinder hi */
-                        IDE_SelfIO_Out(ide,ide->base_io+6u,(ms<<4u)+0xE0+(lba>>24u),1); /* drive and head */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-                        IDE_SelfIO_Out(ide,ide->base_io+7u,0x20,1);  /* issue READ */
-
-                        do {
-                            /* TODO: Timeout needed */
-                            unsigned int i = IDE_SelfIO_In(ide,ide->alt_io,1);
-                            if ((i&0x80) == 0) break;
-                        } while (1);
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);
-
-                        /* for brevity assume it worked. we're here to bullshit Windows 95 after all */
-                        for (unsigned int i=0;i < 256;i++)
-                            IDE_SelfIO_In(ide,ide->base_io+0u,2); /* 16-bit IDE data read */
-
-                        /* one more */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-
-                        /* assume IRQ happened and clear it */
-                        if (ide->IRQ >= 8)
-                            IDE_SelfIO_Out(ide,0xA0,0x60u+(unsigned int)ide->IRQ-8u,1);     /* specific EOI */
-                        else
-                            IDE_SelfIO_Out(ide,0x20,0x60u+(unsigned int)ide->IRQ,1);       /* specific EOI */
+                        const uint8_t drivehead = (uint8_t)((ms<<4u)+0xE0u+(lba>>24u));
+                        const uint8_t r3 = (uint8_t)(lba&0xFF),r4 = (uint8_t)((lba>>8u)&0xFF),r5 = (uint8_t)((lba>>16u)&0xFF);
+                        if (!(to_buffer && IDE_FakeV86SectorRead(ide,drivehead,r3,r4,r5,buf_seg,buf_off)))
+                            IDE_FakeV86SectorReadPorts(ide,drivehead,r3,r4,r5);
 
                         ata->abort_normal();
                         dev->faked_command = false;
@@ -5595,7 +5647,7 @@ void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba) {
 /* this is called after INT 13h AH=0x02 READ DISK to change IDE state to simulate the BIOS in action.
  * this is needed for old "32-bit disk drivers" like WDCTRL in Windows 3.11 Windows for Workgroups,
  * which issues INT 13h to read-test and then reads IDE registers to see if they match expectations */
-void IDE_EmuINT13DiskReadByBIOS(unsigned char disk,unsigned int cyl,unsigned int head,unsigned sect) {
+void IDE_EmuINT13DiskReadByBIOS(unsigned char disk,unsigned int cyl,unsigned int head,unsigned sect,bool to_buffer,uint16_t buf_seg,uint16_t buf_off) {
     IDEController *ide;
     IDEDevice *dev;
     Bitu idx,ms;
@@ -5698,36 +5750,10 @@ void IDE_EmuINT13DiskReadByBIOS(unsigned char disk,unsigned int cyl,unsigned int
                          * drive. So to get 32-bit disk access to work in Windows 95,
                          * we have to put on a good show to convince Windows 95 we're
                          * a legitimate BIOS INT 13h call doing its job. */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-                        IDE_SelfIO_Out(ide,ide->base_io+6u,(ms<<4u)+0xA0u+head,1); /* drive and head */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-                        IDE_SelfIO_Out(ide,ide->base_io+2u,0x01,1);  /* sector count */
-                        IDE_SelfIO_Out(ide,ide->base_io+3u,sect,1);  /* sector number */
-                        IDE_SelfIO_Out(ide,ide->base_io+4u,cyl&0xFF,1);  /* cylinder lo */
-                        IDE_SelfIO_Out(ide,ide->base_io+5u,(cyl>>8u)&0xFF,1); /* cylinder hi */
-                        IDE_SelfIO_Out(ide,ide->base_io+6u,(ms<<4u)+0xA0u+head,1); /* drive and head */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-                        IDE_SelfIO_Out(ide,ide->base_io+7u,0x20u,1);  /* issue READ */
-
-                        do {
-                            /* TODO: Timeout needed */
-                            unsigned int i = IDE_SelfIO_In(ide,ide->alt_io,1);
-                            if ((i&0x80) == 0) break;
-                        } while (1);
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);
-
-                        /* for brevity assume it worked. we're here to bullshit Windows 95 after all */
-                        for (unsigned int i=0;i < 256;i++)
-                            IDE_SelfIO_In(ide,ide->base_io+0,2); /* 16-bit IDE data read */
-
-                        /* one more */
-                        IDE_SelfIO_In(ide,ide->base_io+7u,1);        /* dum de dum reading status */
-
-                        /* assume IRQ happened and clear it */
-                        if (ide->IRQ >= 8)
-                            IDE_SelfIO_Out(ide,0xA0,0x60u+(unsigned int)ide->IRQ-8u,1);     /* specific EOI */
-                        else
-                            IDE_SelfIO_Out(ide,0x20,0x60u+(unsigned int)ide->IRQ,1);       /* specific EOI */
+                        const uint8_t drivehead = (uint8_t)((ms<<4u)+0xA0u+head);
+                        const uint8_t r3 = (uint8_t)sect,r4 = (uint8_t)(cyl&0xFF),r5 = (uint8_t)((cyl>>8u)&0xFF);
+                        if (!(to_buffer && IDE_FakeV86SectorRead(ide,drivehead,r3,r4,r5,buf_seg,buf_off)))
+                            IDE_FakeV86SectorReadPorts(ide,drivehead,r3,r4,r5);
 
                         ata->abort_normal();
                         dev->faked_command = false;
@@ -5809,9 +5835,7 @@ bool IDE_BIOS_DiskAccess(unsigned int disk_index,uint64_t lba,unsigned int count
      * interrupt or the end time (CALLBACK_IdleUntil, as the DOS disk I/O delay) */
     if (done > PIC_FullIndex()) {
         CPU_STI();
-        do {
-            CALLBACK_IdleUntil(done);
-        } while (PIC_FullIndex() < done);
+        while (CALLBACK_IdleUntil(done));
     }
 
     return true;

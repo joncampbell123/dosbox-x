@@ -117,6 +117,90 @@ void CALLBACK_Dump(void) {
 	LOG(LOG_CPU,LOG_DEBUG)("--------------");
 }
 
+/* Guest code of DOSBox-X's own in the code area of consecutive callback slots (CB_SIZE bytes
+ * each), taken when it is first needed, so that no callback allocated at start-up changes its
+ * number (save states keep them in memory) and the ROM BIOS layout stays the same. The slots are
+ * marked by a handler of the caller's, which never runs (the code returns with RETF); they are
+ * taken again if the callbacks were reset. Returns 0 when there are not enough free slots. */
+static RealPt CALLBACK_CodeInSlots(uint8_t &cb,CallBack_Handler marker,const uint8_t *code,size_t size,const char *descr) {
+	const unsigned int n = (unsigned int)((size + CB_SIZE - 1u) / CB_SIZE);
+	bool valid = cb != 0;
+	for (unsigned int j=0;valid && j < n;j++) valid = CallBack_Handlers[cb+j] == marker;
+	if (!valid) {
+		cb = 0;
+		for (unsigned int i=1;i+n <= CB_MAX && cb == 0;i++) {
+			unsigned int j = 0;
+			while (j < n && CallBack_Handlers[i+j] == &illegal_handler) j++;
+			if (j == n) cb = (uint8_t)i;
+		}
+		if (cb == 0) return 0;
+		for (unsigned int j=0;j < n;j++) {
+			CallBack_Handlers[cb+j] = marker;
+			CALLBACK_SetDescription(cb+j,descr);
+		}
+		const PhysPt p = CALLBACK_PhysPointer(cb);
+		for (size_t i=0;i < size;i++) phys_writeb((PhysPt)(p+i),code[i]);
+	}
+	return CALLBACK_RealPointer(cb);
+}
+
+/* The fake BIOS sector read of the IDE emulation (int13fakev86io, see ide.cpp), as one stub
+ * instead of a round trip into the guest for each port access. In: DX = base port, BL =
+ * drive/head, BH/CL/CH = sector registers 3/4/5, SI = alternate status port, BP = PIC command
+ * port, AH = specific EOI, ES:DI = buffer for the data (REP INSW, as a BIOS does). */
+static Bitu fakeio_sector_marker(void) {
+	return CBRET_NONE;
+}
+
+RealPt CALLBACK_FakeIOSectorReadStub(void) {
+	static const uint8_t code[] = {
+		0x83,0xC2,0x07,		/* ADD DX,7 */
+		0xEC,			/* IN AL,DX		status */
+		0x4A,			/* DEC DX */
+		0x88,0xD8,		/* MOV AL,BL */
+		0xEE,			/* OUT DX,AL		drive/head */
+		0x42,			/* INC DX */
+		0xEC,			/* IN AL,DX		status */
+		0x83,0xEA,0x05,		/* SUB DX,5 */
+		0xB0,0x01,		/* MOV AL,1 */
+		0xEE,			/* OUT DX,AL		sector count */
+		0x42,			/* INC DX */
+		0x88,0xF8,		/* MOV AL,BH */
+		0xEE,			/* OUT DX,AL		sector number / LBA 0-7 */
+		0x42,			/* INC DX */
+		0x88,0xC8,		/* MOV AL,CL */
+		0xEE,			/* OUT DX,AL		cylinder low / LBA 8-15 */
+		0x42,			/* INC DX */
+		0x88,0xE8,		/* MOV AL,CH */
+		0xEE,			/* OUT DX,AL		cylinder high / LBA 16-23 */
+		0x42,			/* INC DX */
+		0x88,0xD8,		/* MOV AL,BL */
+		0xEE,			/* OUT DX,AL		drive/head */
+		0x42,			/* INC DX */
+		0xEC,			/* IN AL,DX		status */
+		0xB0,0x20,		/* MOV AL,20h */
+		0xEE,			/* OUT DX,AL		READ SECTORS */
+		0x87,0xD6,		/* XCHG DX,SI */
+		0xEC,			/* IN AL,DX		alternate status... */
+		0xA8,0x80,		/* TEST AL,80h */
+		0x75,0xFB,		/* JNZ -5		...until not busy */
+		0x87,0xD6,		/* XCHG DX,SI */
+		0xEC,			/* IN AL,DX		status */
+		0x83,0xEA,0x07,		/* SUB DX,7 */
+		0xB9,0x00,0x01,		/* MOV CX,256 */
+		0xFC,			/* CLD */
+		0xF3,0x6D,		/* REP INSW		the data */
+		0x83,0xC2,0x07,		/* ADD DX,7 */
+		0xEC,			/* IN AL,DX		status */
+		0x89,0xEA,		/* MOV DX,BP */
+		0x88,0xE0,		/* MOV AL,AH */
+		0xEE,			/* OUT DX,AL		specific EOI */
+		0xCB			/* RETF */
+	};
+	static uint8_t cb = 0;
+	return CALLBACK_CodeInSlots(cb,&fakeio_sector_marker,code,sizeof(code),"vm86 fake I/O sector read");
+}
+
 void CALLBACK_Shutdown(void) {
 	for (Bitu i=0;(i<CB_MAX);i++) {
 		CallBack_Handlers[i] = &illegal_handler;
@@ -175,7 +259,9 @@ void CALLBACK_Idle(void) {
  * main loop; this one halts the CPU instead (as HLT would, but set from here, so it works in V86
  * mode too), which takes the time up to the next interrupt or event in one step. An interrupt ends
  * the halt as usual and its handler returns into the stub; a PIC event at the end time moves EIP
- * past the halt position otherwise. Returns at the end time at the latest. It uses the stub of
+ * past the halt position otherwise. Returns at the end time at the latest: true after a wait,
+ * false when the end time is already reached, so callers loop until it returns false (an interrupt
+ * ends the wait early). It uses the stub of
  * CALLBACK_Idle() (NOPs, then the stop callback), halted on its first NOP: no callback of its own,
  * which would renumber the later callbacks that save states keep in memory. */
 bool CPU_IsHLTed(void);
@@ -190,9 +276,13 @@ static void CALLBACK_IdleUntil_Wake(Bitu val) {
 
 void *CALLBACK_IdleUntil_Wake_PIC_Event = (void*)((uintptr_t)CALLBACK_IdleUntil_Wake);	/* save state table (pic.cpp) */
 
-void CALLBACK_IdleUntil(double endtime) {
-	const double delay = endtime - (double)PIC_FullIndex();
-	if (delay <= 0) return;
+bool CALLBACK_IdleUntil(double endtime) {
+	/* in pic_tickindex_t (long double on x86): rounded to double, the time left could come out
+	 * as 0 while the caller still saw time left, and it called again forever without the
+	 * machine running. Less than a cycle left counts as reached: an event that close fires
+	 * without advancing the time. */
+	const pic_tickindex_t delay = (pic_tickindex_t)endtime - PIC_FullIndex();
+	if (PIC_MakeCycles(delay) <= 0) return false;
 
 	Bitu oldIF=GETFLAG(IF);
 	SETFLAGBIT(IF,true);
@@ -213,6 +303,7 @@ void CALLBACK_IdleUntil(double endtime) {
 		CPU_CycleLeft += CPU_Cycles;
 		CPU_Cycles = 0;
 	}
+	return true;
 }
 
 void CALLBACK_IdleNoInts(void) {

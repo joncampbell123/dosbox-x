@@ -623,9 +623,7 @@ void diskio_delay(Bits value/*bytes*/, int type = -1) {
          * performing disk I/O */
         CPU_STI();
 
-        do {
-            CALLBACK_IdleUntil(endtime);
-        } while (PIC_FullIndex() < endtime);
+        while (CALLBACK_IdleUntil(endtime));
     }
 }
 

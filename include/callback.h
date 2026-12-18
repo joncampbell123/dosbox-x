@@ -96,12 +96,13 @@ static inline PhysPt CALLBACK_GetBase(void) {
 uint8_t CALLBACK_Allocate();
 
 void CALLBACK_Idle(void);
-void CALLBACK_IdleUntil(double endtime);
+bool CALLBACK_IdleUntil(double endtime);
 
 
 void CALLBACK_RunRealInt(uint8_t intnum);
 void CALLBACK_RunRealFar(uint16_t seg,uint16_t off);
 void CALLBACK_RunRealFarInt(uint16_t seg,uint16_t off);
+RealPt CALLBACK_FakeIOSectorReadStub(void);
 
 bool CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,const char* descr);
 Bitu CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,PhysPt addr,const char* descr);

@@ -1,4 +1,17 @@
 Next version:
+  - [AI] IDE int13fakev86io: the fake BIOS sector read that an INT 13h read
+    from virtual 8086 mode makes (so that Windows 95/98 can watch the IDE
+    ports) runs as one stub in the guest, which reads the data into the
+    caller's buffer with REP INSW as a BIOS does, instead of a round trip
+    into the guest for each of its 270 port accesses. Windows 98 boot to
+    the desktop on the KVM core: 49 s -> 24 s; the normal and dynamic cores
+    stay at 19 s.
+  - [AI] Fixed a hang in the INT 13h hard disk wait (IDE) and the DOS disk
+    I/O delay: when the end time fell within a fraction of a cycle of the
+    current time, the wait saw it as reached (compared as double) but the
+    loop around it did not (long double), so it was called again forever
+    without the emulation running, and DOSBox-X no longer reacted to quit
+    requests. Seen booting Windows 98 on the KVM core; any core could hit it.
   - [AI] Dynamic cores (dynamic_x86 on x86 hosts, dynamic_rec on x86-64):
     a loop that only reads memory and compares, waiting for an interrupt
     handler to change a variable (for example the BIOS tick count), ends
