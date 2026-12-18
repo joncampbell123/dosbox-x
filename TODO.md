@@ -84,12 +84,12 @@ dynamic_rec blocks are named too since fe0fecede ("dynrec CS:EIP/32").
 dynamic_rec x64 code generation, from the Quake profile (2026-12-17):
 - Done in 0d4ab616e: code cache allocated 1 GB below the static data, so guest
   state accesses are RIP-relative (were push/movabs/op/pop). Quake 13.5 -> 10.9 s.
-- Helper calls are still "movabs rax,func; call rax" (12 bytes, patched later by
-  gen_fill_function_ptr). With the cache near the binary a "call rel32" would do;
-  the patching (and the inlined flag ops written over the call) must then use
-  the rel32 form.
-- The inline memory access (gen_im_tlb_access) loads the TLB table addresses with
-  movabs r10 (10 bytes, twice per access); lea r10,[rip+disp32] is 7.
+- Done in 178f770c9: helper calls are "call rel32" + 7 byte nop (12 bytes, the size the
+  flags optimization rewrites), TLB/dispatch table addresses via lea [rip]. Quake
+  about 1.5%.
+- Found with a 32-bit build (615a99c66): helpers declared DRC_FC must be called with
+  the fastcall forms (gen_call_function_raw, _R3, _m, _mm); _I/_R/_II etc. push
+  the parameters on 32-bit x86.
 - Run code and link stubs are 6-7% of Quake: block to block transitions.
 Profile with a build configured like ./build (--enable-debug); a
 --enable-debug=heavy build spends about 5% in DEBUG_HeavyIsBreakpoint and is
