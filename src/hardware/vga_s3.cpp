@@ -48,8 +48,12 @@ void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
         vga.config.compatible_chain4 = !(val&0x08);
 //        if (vga.config.compatible_chain4) vga.vmemwrap = 256*1024;
 //        else vga.vmemwrap = vga.mem.memsize;
-        vga.config.display_start = (vga.config.display_start&~0x30000ul)|((val&0x30u)<<12ul);
-        VGA_StartAddressWritten();
+        {
+            const Bitu old_start = vga.config.display_start;
+            vga.config.display_start = (vga.config.display_start&~0x30000ul)|((val&0x30u)<<12ul);
+            /* also the memory configuration: a start address write only if those bits change */
+            if (vga.config.display_start != old_start) VGA_StartAddressWritten(VGA_START_REG_S3_31);
+        }
         VGA_DetermineMode();
         VGA_SetupHandlers();
         break;
@@ -188,9 +192,13 @@ void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
         break;
     case 0x51:  /* Extended System Control 2 */
         vga.s3.reg_51= (uint8_t)val & 0xc0;       //Only store bits 6,7
-        vga.config.display_start&=0xF3FFFF;
-        vga.config.display_start|=((uint8_t)val & 3u) << 18u;
-        VGA_StartAddressWritten();
+        {
+            const Bitu old_start = vga.config.display_start;
+            vga.config.display_start&=0xF3FFFF;
+            vga.config.display_start|=((uint8_t)val & 3u) << 18u;
+            /* also the bank: a start address write only if those bits change */
+            if (vga.config.display_start != old_start) VGA_StartAddressWritten(VGA_START_REG_S3_51);
+        }
         if ((vga.svga.bank_read&0x30u) ^ (((uint8_t)val&0xcu)<<2u)) {
             vga.svga.bank_read&=0xcfu;
             vga.svga.bank_read|=((uint8_t)val&0xcu)<<2u;
@@ -415,8 +423,8 @@ void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
         if (((vga.config.display_start & 0x1f0000u)>>16u) ^ (val & 0x1fu)) {
             vga.config.display_start&=0xffffu;
             vga.config.display_start|=((uint8_t)val & 0x1fu) << 16u;
-            VGA_StartAddressWritten();
         }
+        VGA_StartAddressWritten(VGA_START_REG_S3_69);
         break;
     case 0x6a:  /* Extended System Control 4 */
 	/* S3 cards think only in 64KB bank granularity. */

@@ -761,7 +761,12 @@ void VGA_SetupHandlers(void);
 void VGA_StartResize(Bitu delay=50);
 void VGA_SetupDrawing(Bitu val);
 /* the guest wrote a start address register (CRTC 0Ch/0Dh or an SVGA extension of it) */
-void VGA_StartAddressWritten(void);
+#define VGA_START_REG_CRTC_0C   0x01u
+#define VGA_START_REG_CRTC_0D   0x02u
+#define VGA_START_REG_S3_31     0x04u
+#define VGA_START_REG_S3_51     0x08u
+#define VGA_START_REG_S3_69     0x10u
+void VGA_StartAddressWritten(unsigned int reg);
 void VGA_CheckScanLength(void);
 void VGA_ChangedBank(void);
 

@@ -1,4 +1,11 @@
 Next version:
+  - [AI] KVM core: the display start latch does not take a page flip that
+    is only partly written: while only some of the start address registers
+    of the last flip were written since the last latch, it waits for the
+    rest, and if they do not come keeps the old start address for one
+    frame. During The Sims' loading screen a flip's writes were up to
+    milliseconds apart in emulated time (IDE interrupts and other threads in
+    between), and frames were shown from a wrong start address.
   - [AI] KVM core: the VGA display start latch at vertical retrace waits
     while the guest is writing the start address registers (a write in the
     last 50 us, up to 250 us). Under KVM a page flip's register writes

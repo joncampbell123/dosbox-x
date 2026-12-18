@@ -4678,10 +4678,16 @@ static void VGA_Other_VertInterrupt(Bitu val) {
     else PIC_DeActivateIRQ(5);
 }
 
-/* When the guest last wrote a start address register, in emulated time */
+/* The start address registers the guest wrote since the last display start latch, and those
+ * of the last page flip (written between two latches), VGA_START_REG_* bits; when it last
+ * wrote one, in emulated time. For the KVM core (see VGA_DisplayStartLatch()). */
+static unsigned int vga_start_regs_written = 0;
+static unsigned int vga_start_regs_flip = 0;
+static bool vga_start_latch_skipped = false;
 static pic_tickindex_t vga_start_write_time = -1;
 
-void VGA_StartAddressWritten(void) {
+void VGA_StartAddressWritten(unsigned int reg) {
+    vga_start_regs_written |= reg;
     vga_start_write_time = PIC_FullIndex();
 }
 
@@ -4689,22 +4695,40 @@ void VGA_StartAddressWritten(void) {
  * (VGA_VerticalTimer()).
  *
  * The KVM core: a page flip writes the start address one register at a time (CRTC 0Dh, 0Ch,
- * then S3 CR69, for example), each write an exit, and in emulated time they come several
- * microseconds apart at cycles=max (one host nanosecond counts as a cycle), against about one
- * on hardware. A latch due between them took a half written address, a frame shown from the
- * wrong place now and then (The Sims, S3 DirectDraw page flips, every minute or two). So
- * the latch waits while the start address was written within the last 50 us, until it was
- * not, up to 250 us: still in vertical retrace, before anything of the next frame is drawn. */
+ * then S3 CR69 for The Sims' S3 DirectDraw driver), each write an exit. In emulated time they
+ * come microseconds apart at cycles=max (one host nanosecond of the guest counts as a cycle),
+ * against about one on hardware, and under a load of exits (a game loading its data with IDE
+ * interrupts, and other threads) a flip took milliseconds: a latch in between took a half
+ * written address and showed a frame from the wrong place (The Sims' loading screen). So with
+ * KVM, while only some of the registers of the last flip were written since the last latch,
+ * the latch waits for the rest (50 us at a time, up to 250 us, still in vertical retrace),
+ * and if they do not come, keeps the start address it has for this frame: the flip shows a
+ * frame later, as if it had come after the latch. Never two frames in a row, so a program
+ * that changes which registers it writes waits a frame at the most. A latch also waits while
+ * the start address was written within the last 50 us. */
 static void VGA_DisplayStartLatch(Bitu val) {
+    bool keep_start = false;
 #if C_KVM
-    if (val != 0 && val <= 5 && KVM_CoreInUse() && vga_start_write_time >= 0 &&
-        (PIC_FullIndex() - vga_start_write_time) < 0.05/*ms*/) {
-        PIC_AddEvent(VGA_DisplayStartLatch, 0.05/*ms*/, val + 1u);
-        return;
+    if (val != 0 && KVM_CoreInUse()) {
+        const bool partial = vga_start_regs_written != 0 && vga_start_regs_flip != 0 &&
+            (vga_start_regs_written & vga_start_regs_flip) != vga_start_regs_flip;
+        const bool recent = vga_start_write_time >= 0 && (PIC_FullIndex() - vga_start_write_time) < 0.05/*ms*/;
+        if ((partial || recent) && val <= 5) {
+            PIC_AddEvent(VGA_DisplayStartLatch, 0.05/*ms*/, val + 1u);
+            return;
+        }
+        if (partial && !vga_start_latch_skipped)
+            keep_start = true;
     }
 #else
     (void)val;
 #endif
+    vga_start_latch_skipped = keep_start;
+    if (!keep_start && vga_start_regs_written != 0) {
+        vga_start_regs_flip = vga_start_regs_written;
+        vga_start_regs_written = 0;
+    }
+
     const Bitu old_start = vga.config.real_start;
 
     if (!IS_PC98_ARCH) OnDemandCompleteFrame();
@@ -4713,7 +4737,7 @@ static void VGA_DisplayStartLatch(Bitu val) {
      * a point of reference how far to displace the scanline when wavy effects are
      * made */
     vga_display_start_hretrace = vga.crtc.start_horizontal_retrace;
-    vga.config.real_start = vga.config.display_start & vga.mem.memmask;
+    if (!keep_start) vga.config.real_start = vga.config.display_start & vga.mem.memmask;
     vga.draw.bytes_skip = vga.config.bytes_skip;
 
     if (vga_render_wait_for_changes) {
@@ -4725,7 +4749,7 @@ static void VGA_DisplayStartLatch(Bitu val) {
         }
     }
 
-    if (vga.overopts.enable) {
+    if (vga.overopts.enable && !keep_start) {
 	    if (vga.overopts.start != ~uint32_t(0u)) {
 		    if (vga.overopts.start_sum)
 			    vga.config.real_start = (vga.config.real_start + vga.overopts.start) & vga.mem.memmask;
