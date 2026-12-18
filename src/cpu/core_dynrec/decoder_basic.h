@@ -681,6 +681,25 @@ static void dyn_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
 #endif
 }
 
+#ifndef DRC_LINK_PATCH
+static void gen_link_patch(CacheBlockDynRec * from,Bitu index) {
+	(void)from;(void)index;
+}
+#endif
+
+// jump to the block linked to exit ind of this block (link_blocks[ind] until linked)
+static void dyn_jmp_link(Bitu ind) {
+#ifdef DRC_LINK_PATCH
+	// a no-op until the exit is linked, then a direct branch to the block (gen_link_patch)
+	decode.block->link[ind].site=cache.pos;
+	gen_link_site();
+	// the run loop links the block that left through the link code (BR_Link1/2); only an
+	// exit that is not linked yet gets there, so only that path says which block it was
+	gen_mov_direct_ptr(&cache.block.running,(DRC_PTR_SIZE_IM)decode.block);
+#endif
+	gen_jmp_ptr(&decode.block->link[ind].to,offsetof(CacheBlockDynRec,cache.xstart));
+}
+
 static void dyn_run_code(void) {
 	gen_run_code();
 	gen_return_function();

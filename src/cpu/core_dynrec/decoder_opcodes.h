@@ -1128,7 +1128,7 @@ static void dyn_sahf(void) {
 static void dyn_exit_link(int32_t eip_change) {
 	gen_add_direct_word(&reg_eip,(decode.code-decode.code_start)+eip_change,decode.big_op);
 	dyn_reduce_cycles();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.xstart));
+	dyn_jmp_link(0);
 	dyn_closeblock();
 }
 
@@ -1151,7 +1151,7 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
 
  	// Branch not taken
 	gen_add_direct_word(&reg_eip,eip_base,decode.big_op);
- 	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.xstart));
+ 	dyn_jmp_link(0);
  	gen_fill_branch(data);
 
  	// Branch taken
@@ -1167,7 +1167,7 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
 	dyn_idle.active=false;
 #endif
 	gen_add_direct_word(&reg_eip,eip_base+eip_add,decode.big_op);
- 	gen_jmp_ptr(&decode.block->link[1].to,offsetof(CacheBlockDynRec,cache.xstart));
+ 	dyn_jmp_link(1);
  	dyn_closeblock();
 }
 
@@ -1310,7 +1310,7 @@ static void dyn_loop(LoopTypes type) {
 		break;
 	}
 	gen_add_direct_word(&reg_eip,eip_base+eip_add,true);
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.xstart));
+	dyn_jmp_link(0);
 	if (branch1) {
 		gen_fill_branch(branch1);
 		MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_ECX,decode.big_addr);
@@ -1320,7 +1320,7 @@ static void dyn_loop(LoopTypes type) {
 	// Branch taken
 	gen_fill_branch(branch2);
 	gen_add_direct_word(&reg_eip,eip_base,decode.big_op);
-	gen_jmp_ptr(&decode.block->link[1].to,offsetof(CacheBlockDynRec,cache.xstart));
+	dyn_jmp_link(1);
 	dyn_closeblock();
 }
 
@@ -1348,7 +1348,7 @@ static void dyn_call_near_imm(void) {
 	gen_mov_word_from_reg(FC_OP1,decode.big_op?(void*)(&reg_eip):(void*)(&reg_ip),decode.big_op);
 
 	dyn_reduce_cycles();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlockDynRec,cache.xstart));
+	dyn_jmp_link(0);
 	dyn_closeblock();
 }
 

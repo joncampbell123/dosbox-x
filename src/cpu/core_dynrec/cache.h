@@ -22,6 +22,11 @@
 
 class CodePageHandlerDynRec;	// forward
 
+class CacheBlockDynRec;
+// backends that patch the jump of a linked block exit into a direct branch (DRC_LINK_PATCH)
+// define this; the others get an empty one (decoder_basic.h)
+static void gen_link_patch(CacheBlockDynRec * from,Bitu index);
+
 // basic cache block representation
 class CacheBlockDynRec {
 public:
@@ -33,6 +38,7 @@ public:
 		link[index].to=toblock;
 		link[index].next=toblock->link[index].from;	// set target block
 		toblock->link[index].from=this;				// remember who links me
+		gen_link_patch(this,index);
 	}
 	struct {
 		uint16_t start,end;		// where in the page is the original code
@@ -57,6 +63,7 @@ public:
 		CacheBlockDynRec * to;		// this block can transfer control to the to-block
 		CacheBlockDynRec * next;
 		CacheBlockDynRec * from;	// the from-block can transfer control to this block
+		uint8_t * site;			// the patchable jump of this exit (DRC_LINK_PATCH), or nullptr
 	} link[2];	// maximum two links (conditional jumps)
 	CacheBlockDynRec * crossblock;
 };
@@ -504,6 +511,7 @@ void CacheBlockDynRec::Clear(void) {
 			// clear the next-link and let the block point to the standard linkcode
 			fromlink->link[ind].next=nullptr;
 			fromlink->link[ind].to=&link_blocks[ind];
+			gen_link_patch(fromlink,ind);
 
 			fromlink=nextlink;
 		}
@@ -564,6 +572,8 @@ static CacheBlockDynRec * cache_openblock(void) {
 skipresize:
 	// adjust parameters and open this block
 	block->cache.size=size;
+	block->link[0].site=nullptr;
+	block->link[1].site=nullptr;
 	block->cache.next=nextblock;
 	cache.pos=block->cache.start;
 	return block;
@@ -702,10 +712,12 @@ static void cache_reset(void) {
 		link_blocks[0].cache.start=cache.pos;
 		link_blocks[0].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[0].cache.start);
 		dyn_return(BR_Link1,false);
+		if (cache.pos>&cache_code_link_blocks[32]) E_Exit("dynrec: link stub larger than 32 bytes");
 		cache.pos=&cache_code_link_blocks[32];
 		link_blocks[1].cache.start=cache.pos;
 		link_blocks[1].cache.xstart=(uint8_t*)cache_rwtox(link_blocks[1].cache.start);
 		dyn_return(BR_Link2,false);
+		if (cache.pos>&cache_code_link_blocks[64]) E_Exit("dynrec: link stub larger than 32 bytes");
 		dyn_dispatch_init();
 		perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynrec runcode+link stubs");
 		/* release the free pages before making a new set, or every reset leaks CACHE_PAGES of them */

@@ -451,22 +451,21 @@ static void dyn_dop_byte_gencall(DualOps op) {
 // the flags of the dword ALU op are read by the next instruction, a Jcc: set the lazy flags in
 // the generated code (gen_lazyflags_dword) instead of calling the helper
 static bool dyn_dop_dword_lazyinline(DualOps op) {
-	uint8_t alu;
 	Bitu ftype;
 	switch (op) {
-		case DOP_ADD: alu=0x01; ftype=t_ADDd; break;
-		case DOP_SUB: alu=0x29; ftype=t_SUBd; break;
-		case DOP_CMP: alu=0x29; ftype=t_CMPd; break;
-		case DOP_AND: alu=0x21; ftype=t_ANDd; break;
-		case DOP_OR:  alu=0x09; ftype=t_ORd; break;
-		case DOP_XOR: alu=0x31; ftype=t_XORd; break;
-		case DOP_TEST: alu=0x21; ftype=t_TESTd; break;
+		case DOP_ADD: ftype=t_ADDd; break;
+		case DOP_SUB: ftype=t_SUBd; break;
+		case DOP_CMP: ftype=t_CMPd; break;
+		case DOP_AND: ftype=t_ANDd; break;
+		case DOP_OR:  ftype=t_ORd; break;
+		case DOP_XOR: ftype=t_XORd; break;
+		case DOP_TEST: ftype=t_TESTd; break;
 		default: return false;
 	}
 	if (!dyn_next_is_jcc()) return false;
 	InvalidateFlags();
 	dyn_queue_ftype(ftype);
-	gen_lazyflags_dword(alu,ftype);
+	gen_lazyflags_dword(ftype);
 	drc_lazy_jcc_at=decode.code;
 	drc_lazy_jcc_ftype=ftype;
 	return true;

@@ -615,9 +615,30 @@ Dynrec also falls back to the normal core when paging is on.
     do P/NP inline (host SETP is the low-byte parity).
     P/NP inline done in bc5916320: LZG.COM 0 mismatches on dynamic_rec 386/486/pentium, BTS test same
     checksum at fixed and max; JP/JNP loop (JPB.COM): 2.42 s -> 1.92 s user time.
-  - [ ] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
+  - [x] ARM64 (risc_armv8le.h) has none of the x86-64 inline paths (memory, stack,
     flags, dispatch, code page writes, host FPU does not apply). That is where dynrec
     matters most; needs an ARM64 machine to test.
+    Done 2026-12-18 on an Apple Silicon Mac (macOS arm64, --enable-debug build). Doom II
+    timedemo demo1 (cputype=pentium, cycles fixed 2000000, "4307 gametics in 363
+    realtics" every time), host user+sys time, best of 3:
+    | Step | Time |
+    |---|---|
+    | before | 22.88 s |
+    | helpers called with a direct bl, code cache mapped next to the binary (bss reserve, mach_vm_remap) | - |
+    | static data through ADRP (+-4 GB) instead of movz/movk | 22.57 s |
+    | DRC_INLINE_MEM: memory, segment limit, stack, string limit, code page writes; TLB tables in x23-x26 | 13.46 s |
+    | DRC_INLINE_CONDITIONS (byte/word ops in the top bits of a register; PF by folding) | 12.66 s |
+    | DRC_INLINE_LAZYFLAGS (&lflags in x27; DualOps no longer passed to the backends) | 12.39 s |
+    | DRC_DISPATCH | 10.66 s |
+    | linked exits patched into a direct b (DRC_LINK_PATCH, nop until linked) | 10.40 s |
+    | cache.block.running stored only on the unlinked exit path | 10.25 s |
+    cputest (normal vs dynamic_rec, 486 and pentium) gives the README results after every
+    step; Windows 3.1 (386 enhanced mode, paging) starts. Tried and dropped: the dispatch
+    lookup at each exit instead of the shared stub (0.5% slower, as on x86-64).
+    Left: DRC_INLINE_FPU_CHECKS (its code is x86 in decoder.h, needs backend functions),
+    guest registers in host registers, INC/DEC and ALU ops without a following Jcc still
+    call C (dynrec_dec_dword, get_CF in the profile). Translated code is now about 2/3 of
+    the Doom profile; Mode X VGA writes (slow path) most of the rest.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

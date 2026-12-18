@@ -804,7 +804,16 @@ static void gen_im_addr(unsigned int reg,const void* ptr) {
  * optimization never rewrites this code: it is not queued with a position (dyn_queue_ftype). */
 #define DRC_INLINE_LAZYFLAGS
 
-static void gen_lazyflags_dword(uint8_t alu,Bitu ftype) {
+static void gen_lazyflags_dword(Bitu ftype) {
+	uint8_t alu;						// the op's "r/m32,r32" opcode
+	switch (ftype) {
+		case t_ADDd: alu=0x01; break;
+		case t_SUBd: case t_CMPd: alu=0x29; break;
+		case t_ANDd: case t_TESTd: alu=0x21; break;
+		case t_ORd: alu=0x09; break;
+		case t_XORd: alu=0x31; break;
+		default: E_Exit("gen_lazyflags_dword: type %d",(int)ftype);
+	}
 	gen_im_memop(0x89,FC_OP1,&lflags.var1,0,0);			// mov [var1],op1
 	gen_im_memop(0x89,FC_OP2,&lflags.var2,0,0);			// mov [var2],op2
 	cache_addb(0x89);cache_addb((uint8_t)(0xc0+(FC_OP1<<3)));	// mov eax,op1

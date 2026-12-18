@@ -13,6 +13,62 @@
 #if (C_HAVE_MPROTECT) && (C_HAVE_MACH_VM_REMAP)
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#if defined(__aarch64__) || defined(__arm64__)
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+
+/* Address space reserved inside our own image for the r/x alias of the code
+ * cache. A zero-initialized static array lands in __DATA's zero-fill area,
+ * which the loader places right after __TEXT, so it costs no file size and no
+ * memory until touched (it never is: the r/x alias replaces it). Placing the
+ * alias here keeps generated code within direct-branch range (bl reaches
+ * +-128MB) of our helper functions. The rest of the address space near
+ * __TEXT is packed with dylibs and malloc regions by the time the cache is
+ * allocated, and the kernel refuses mappings below __TEXT, so there is
+ * nowhere else reliable to put it. */
+#define CACHE_DYNAMIC_NEAR_RESERVE_SIZE (CACHE_TOTAL + CACHE_MAXSIZE + 0x10000)
+static uint8_t cache_dynamic_near_reserve[CACHE_DYNAMIC_NEAR_RESERVE_SIZE];
+
+/* Map the r/x alias of the code cache over cache_dynamic_near_reserve, if every
+ * byte of the result can reach every byte of the main executable's __TEXT with
+ * a bl. The cache is allocated once and never freed, so the reserve is only
+ * ever overwritten once. Returns true and sets *rx_out on success. */
+static bool cache_dynamic_remap_near_text(mach_vm_address_t rw, mach_vm_size_t size, mach_vm_address_t *rx_out) {
+    unsigned long text_size = 0;
+    const uint8_t *text = getsegmentdata(&_mh_execute_header, "__TEXT", &text_size);
+    if (text == NULL || text_size == 0) return false;
+
+    const uint64_t page_mask = (uint64_t)vm_page_size - 1;
+    const uint64_t res_lo = (uint64_t)cache_dynamic_near_reserve;
+    const uint64_t res_hi = res_lo + sizeof(cache_dynamic_near_reserve);
+    const uint64_t rx = (res_lo + page_mask) & ~page_mask;
+    if (rx + size > res_hi) return false;
+
+    /* bl reach: rx >= text_hi - 128MB and rx + size <= text_lo + 128MB */
+    const uint64_t reach = UINT64_C(1) << 27;
+    const uint64_t text_lo = (uint64_t)text;
+    const uint64_t text_hi = text_lo + text_size;
+    if (rx + reach < text_hi || rx + size > text_lo + reach) return false;
+
+    mach_vm_address_t addr = (mach_vm_address_t)rx;
+    vm_prot_t cur_prot, max_prot;
+    kern_return_t ret = mach_vm_remap(
+        mach_task_self(), &addr, size,
+        0,                                          /* no alignment mask: address is fixed */
+        VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,        /* replace the reserve's pages */
+        mach_task_self(), rw,                       /* from */
+        false,                                      /* don't copy */
+        &cur_prot, &max_prot,
+        VM_INHERIT_NONE);
+    if (ret != KERN_SUCCESS) return false;
+    if (addr != (mach_vm_address_t)rx || mprotect((void*)addr, size, PROT_READ|PROT_EXEC) != 0) {
+        mach_vm_deallocate(mach_task_self(), addr, size);
+        return false;
+    }
+    *rx_out = addr;
+    return true;
+}
+#endif
 #endif
 
 /* DEBUG: Force dual rw/rx on a Linux system that otherwise allows rwx */
@@ -181,9 +237,21 @@ static void cache_dynamic_common_alloc(Bitu allocsz) {
         mach_vm_address_t rw = (mach_vm_address_t)cache_code;
         mach_vm_address_t rx = (mach_vm_address_t)0;
         vm_prot_t cur_prot, max_prot;
-        kern_return_t ret;
+        kern_return_t ret = KERN_FAILURE;
+        bool placed = false;
 
-        ret = mach_vm_remap(
+#if defined(__aarch64__) || defined(__arm64__)
+        /* first choice: r/x alias within bl range of our own code */
+        if (cache_dynamic_remap_near_text(rw, actualsz, &rx)) {
+            LOG(LOG_MISC,LOG_DEBUG)("Darwin approves, dual mapping method near __TEXT (r/x=%p r/w=%p)",(void*)rx,(void*)rw);
+            dyncore_method = DYNCOREM_DUAL_RW_X;
+            cache_exec_ptr = (uint8_t*)rx;
+            placed = true;
+        }
+#endif
+
+        if (!placed)
+            ret = mach_vm_remap(
             mach_task_self(),&rx,actualsz,              /* to */
             PAGESIZE_TEMP - 1,                          /* align to PAGESIZE_TEMP */
             VM_FLAGS_ANYWHERE,                          /* don't care where */
@@ -192,7 +260,7 @@ static void cache_dynamic_common_alloc(Bitu allocsz) {
             &cur_prot,&max_prot,                        /* protections */
             VM_INHERIT_NONE);
 
-        if (ret == KERN_SUCCESS) {
+        if (!placed && ret == KERN_SUCCESS) {
             if (mprotect((void*)rx,actualsz,PROT_READ|PROT_EXEC) == 0) {
                 LOG(LOG_MISC,LOG_DEBUG)("Darwin approves, dual mapping method (r/x=%p r/w=%p)",(void*)rw,(void*)rx);
                 dyncore_method = DYNCOREM_DUAL_RW_X;
