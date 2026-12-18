@@ -979,6 +979,18 @@ static DRC_PTR_SIZE_IM gen_create_branch_long_leqzero(HostReg reg) {
 	return ((DRC_PTR_SIZE_IM)cache.pos-4);
 }
 
+// this backend supports translating code that can be restarted after a guest
+// page fault raised inside a helper (see dyn_pf_safe_call in decoder_basic.h)
+#define DRC_PAGING_SAFE
+
+// conditional jump if the byte at flag is nonzero; does not touch FC_RETOP,
+// so it can follow a helper call whose return value is still needed
+// the destination is set by gen_fill_branch_long() later
+static DRC_PTR_SIZE_IM gen_create_branch_long_on_byte_nonzero(void* flag) {
+	gen_mov_byte_to_reg_low(temp2, flag);
+	return gen_create_branch_long_nonzero(temp2, false);
+}
+
 // calculate long relative offset and fill it into the location pointed to by data
 static void INLINE gen_fill_branch_long(DRC_PTR_SIZE_IM data) {
 	// optimize for shorter branches ?

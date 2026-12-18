@@ -441,7 +441,7 @@ static void dyn_push_seg(uint8_t seg) {
 }
 
 static void dyn_pop_seg(uint8_t seg) {
-	gen_call_function_II(CPU_PopSeg,seg,decode.big_op);
+	{ gen_call_function_II(dyn_pf(CPU_PopSeg),seg,decode.big_op); dyn_check_pagefault(); }
 	dyn_check_exception(FC_RETOP);
 }
 
@@ -515,7 +515,7 @@ static void dyn_segprefix(uint8_t seg) {
 	} else {
 		MOV_REG_WORD16_TO_HOST_REG(FC_RETOP,decode.modrm.rm);
 	}
-	gen_call_function_IR(CPU_SetSegGeneral,decode.modrm.reg,FC_RETOP);
+	{ gen_call_function_IR(dyn_pf(CPU_SetSegGeneral),decode.modrm.reg,FC_RETOP); dyn_check_pagefault(); }
 	dyn_check_exception(FC_RETOP);
 }
 
@@ -530,7 +530,7 @@ static void dyn_load_seg_off_ea(uint8_t seg) {
 		gen_add_imm(FC_ADDR,decode.big_op ? 4:2);
 		dyn_read_word(FC_ADDR,FC_RETOP,false);
 
-		gen_call_function_IR(CPU_SetSegGeneral,seg,FC_RETOP);
+		{ gen_call_function_IR(dyn_pf(CPU_SetSegGeneral),seg,FC_RETOP); dyn_check_pagefault(); }
 		dyn_check_exception(FC_RETOP);
 
 		gen_restore_reg(FC_OP1);
@@ -901,8 +901,9 @@ static Bitu dyn_grp4_ev(void) {
 
 		dyn_set_eip_last_end(FC_RETOP);
 		gen_restore_reg(FC_OP1,FC_ADDR);
-		gen_call_function_IRRR(decode.modrm.reg == 3 ? CPU_CALL : CPU_JMP,
+		gen_call_function_IRRR(dyn_pf(decode.modrm.reg == 3 ? CPU_CALL : CPU_JMP),
 			decode.big_op,FC_OP2,FC_ADDR,FC_RETOP);
+		dyn_check_pagefault();
 		return 1;
 	case 0x6:		// PUSH Ev
 		dyn_call_push(decode.big_op);
@@ -944,20 +945,20 @@ static bool dyn_grp6(void) {
 				case 0x02:	// LLDT
 //					if (cpu.cpl) return CPU_PrepareException(EXCEPTION_GP,0);
 					if (cpu.cpl) E_Exit("lldt cpl>0");
-					gen_call_function_R(CPU_LLDT,FC_RETOP);
+					{ gen_call_function_R(dyn_pf(CPU_LLDT),FC_RETOP); dyn_check_pagefault(); }
 					dyn_check_exception(FC_RETOP);
 					break;
 				case 0x03:	// LTR
 //					if (cpu.cpl) return CPU_PrepareException(EXCEPTION_GP,0);
 					if (cpu.cpl) E_Exit("ltr cpl>0");
-					gen_call_function_R(CPU_LTR,FC_RETOP);
+					{ gen_call_function_R(dyn_pf(CPU_LTR),FC_RETOP); dyn_check_pagefault(); }
 					dyn_check_exception(FC_RETOP);
 					break;
 				case 0x04:	// VERR
-					gen_call_function_R(CPU_VERR,FC_RETOP);
+					{ gen_call_function_R(dyn_pf(CPU_VERR),FC_RETOP); dyn_check_pagefault(); }
 					break;
 				case 0x05:	// VERW
-					gen_call_function_R(CPU_VERW,FC_RETOP);
+					{ gen_call_function_R(dyn_pf(CPU_VERW),FC_RETOP); dyn_check_pagefault(); }
 					break;
 			}
 			break;
@@ -1355,7 +1356,7 @@ static void dyn_call_near_imm(void) {
 static void dyn_ret_far(Bitu bytes) {
 	dyn_reduce_cycles();
 	dyn_set_eip_last_end(FC_RETOP);
-	gen_call_function_IIR(CPU_RET,decode.big_op,bytes,FC_RETOP);
+	{ gen_call_function_IIR(dyn_pf(CPU_RET),decode.big_op,bytes,FC_RETOP); dyn_check_pagefault(); }
 	dyn_return(BR_Normal);
 	dyn_closeblock();
 }
@@ -1366,7 +1367,7 @@ static void dyn_call_far_imm(void) {
 	sel=decode_fetchw();
 	dyn_reduce_cycles();
 	dyn_set_eip_last_end(FC_RETOP);
-	gen_call_function_IIIR(CPU_CALL,decode.big_op,sel,off,FC_RETOP);
+	{ gen_call_function_IIIR(dyn_pf(CPU_CALL),decode.big_op,sel,off,FC_RETOP); dyn_check_pagefault(); }
 	dyn_return(BR_Normal);
 	dyn_closeblock();
 }
@@ -1378,7 +1379,7 @@ static void dyn_jmp_far_imm(void) {
 	sel=decode_fetchw();
 	dyn_reduce_cycles();
 	dyn_set_eip_last_end(FC_RETOP);
-	gen_call_function_IIIR(CPU_JMP,decode.big_op,sel,off,FC_RETOP);
+	{ gen_call_function_IIIR(dyn_pf(CPU_JMP),decode.big_op,sel,off,FC_RETOP); dyn_check_pagefault(); }
 	dyn_return(BR_Normal);
 	dyn_closeblock();
 }
@@ -1386,7 +1387,7 @@ static void dyn_jmp_far_imm(void) {
 static void dyn_iret(void) {
 	dyn_reduce_cycles();
 	dyn_set_eip_last_end(FC_RETOP);
-	gen_call_function_IR(CPU_IRET,decode.big_op,FC_RETOP);
+	{ gen_call_function_IR(dyn_pf(CPU_IRET),decode.big_op,FC_RETOP); dyn_check_pagefault(); }
 	dyn_return(BR_Iret);
 	dyn_closeblock();
 }
@@ -1395,7 +1396,7 @@ static void dyn_iret(void) {
 static void dyn_interrupt(uint8_t num) {
 	dyn_reduce_cycles();
 	dyn_set_eip_last_end(FC_RETOP);
-	gen_call_function_IIR(CPU_Interrupt,num,CPU_INT_SOFTWARE,FC_RETOP);
+	{ gen_call_function_IIR(dyn_pf(CPU_Interrupt),num,CPU_INT_SOFTWARE,FC_RETOP); dyn_check_pagefault(); }
 	dyn_return(BR_Normal);
 	dyn_closeblock();
 }
@@ -1436,7 +1437,7 @@ static void dyn_string_compare(StringOps op) {
 	uint32_t info=dyn_string_limit_check(op);
 	if (op>=STR_CMPSB) info|=0x400u;
 	if (decode.rep==REP_Z) info|=0x800u;
-	gen_call_function_I(dynrec_scas_cmps,info);
+	{ gen_call_function_I(dyn_pf(dynrec_scas_cmps),info); dyn_check_pagefault(); }
 	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,true);
 	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 	save_info_dynrec[used_save_info_dynrec].type=string_break;
@@ -1445,48 +1446,50 @@ static void dyn_string_compare(StringOps op) {
 
 static void dyn_string(StringOps op) {
 	dyn_string_limit_check(op);
+	// a REP string op that faults restarts with the iterations still to do
+	if (decode.rep) dyn_pf_save_state(decode.big_addr ? DRC_PFR_STRING_ECX : DRC_PFR_STRING_CX);
 	if (decode.rep) MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_ECX,decode.big_addr);
 	else gen_mov_dword_to_reg_imm(FC_OP1,1);
 	gen_mov_word_to_reg(FC_OP2,&cpu.direction,true);
 	uint8_t di_base_addr=decode.seg_prefix_used ? decode.seg_prefix : DRC_SEG_DS;
 	switch (op) {
 		case STR_MOVSB:
-			if (decode.big_addr) gen_call_function_mm(dynrec_movsb_dword,(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
-			else gen_call_function_mm(dynrec_movsb_word,(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
+			if (decode.big_addr) { gen_call_function_mm(dyn_pf(dynrec_movsb_dword),(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
+			else { gen_call_function_mm(dyn_pf(dynrec_movsb_word),(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
 			break;
 		case STR_MOVSW:
-			if (decode.big_addr) gen_call_function_mm(dynrec_movsw_dword,(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
-			else gen_call_function_mm(dynrec_movsw_word,(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
+			if (decode.big_addr) { gen_call_function_mm(dyn_pf(dynrec_movsw_dword),(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
+			else { gen_call_function_mm(dyn_pf(dynrec_movsw_word),(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
 			break;
 		case STR_MOVSD:
-			if (decode.big_addr) gen_call_function_mm(dynrec_movsd_dword,(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
-			else gen_call_function_mm(dynrec_movsd_word,(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
+			if (decode.big_addr) { gen_call_function_mm(dyn_pf(dynrec_movsd_dword),(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
+			else { gen_call_function_mm(dyn_pf(dynrec_movsd_word),(Bitu)DRCD_SEG_PHYS(di_base_addr),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
 			break;
 
 		case STR_LODSB:
-			if (decode.big_addr) gen_call_function_m(dynrec_lodsb_dword,(Bitu)DRCD_SEG_PHYS(di_base_addr));
-			else gen_call_function_m(dynrec_lodsb_word,(Bitu)DRCD_SEG_PHYS(di_base_addr));
+			if (decode.big_addr) { gen_call_function_m(dyn_pf(dynrec_lodsb_dword),(Bitu)DRCD_SEG_PHYS(di_base_addr)); dyn_check_pagefault(); }
+			else { gen_call_function_m(dyn_pf(dynrec_lodsb_word),(Bitu)DRCD_SEG_PHYS(di_base_addr)); dyn_check_pagefault(); }
 			break;
 		case STR_LODSW:
-			if (decode.big_addr) gen_call_function_m(dynrec_lodsw_dword,(Bitu)DRCD_SEG_PHYS(di_base_addr));
-			else gen_call_function_m(dynrec_lodsw_word,(Bitu)DRCD_SEG_PHYS(di_base_addr));
+			if (decode.big_addr) { gen_call_function_m(dyn_pf(dynrec_lodsw_dword),(Bitu)DRCD_SEG_PHYS(di_base_addr)); dyn_check_pagefault(); }
+			else { gen_call_function_m(dyn_pf(dynrec_lodsw_word),(Bitu)DRCD_SEG_PHYS(di_base_addr)); dyn_check_pagefault(); }
 			break;
 		case STR_LODSD:
-			if (decode.big_addr) gen_call_function_m(dynrec_lodsd_dword,(Bitu)DRCD_SEG_PHYS(di_base_addr));
-			else gen_call_function_m(dynrec_lodsd_word,(Bitu)DRCD_SEG_PHYS(di_base_addr));
+			if (decode.big_addr) { gen_call_function_m(dyn_pf(dynrec_lodsd_dword),(Bitu)DRCD_SEG_PHYS(di_base_addr)); dyn_check_pagefault(); }
+			else { gen_call_function_m(dyn_pf(dynrec_lodsd_word),(Bitu)DRCD_SEG_PHYS(di_base_addr)); dyn_check_pagefault(); }
 			break;
 
 		case STR_STOSB:
-			if (decode.big_addr) gen_call_function_m(dynrec_stosb_dword,(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
-			else gen_call_function_m(dynrec_stosb_word,(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
+			if (decode.big_addr) { gen_call_function_m(dyn_pf(dynrec_stosb_dword),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
+			else { gen_call_function_m(dyn_pf(dynrec_stosb_word),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
 			break;
 		case STR_STOSW:
-			if (decode.big_addr) gen_call_function_m(dynrec_stosw_dword,(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
-			else gen_call_function_m(dynrec_stosw_word,(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
+			if (decode.big_addr) { gen_call_function_m(dyn_pf(dynrec_stosw_dword),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
+			else { gen_call_function_m(dyn_pf(dynrec_stosw_word),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
 			break;
 		case STR_STOSD:
-			if (decode.big_addr) gen_call_function_m(dynrec_stosd_dword,(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
-			else gen_call_function_m(dynrec_stosd_word,(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES));
+			if (decode.big_addr) { gen_call_function_m(dyn_pf(dynrec_stosd_dword),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
+			else { gen_call_function_m(dyn_pf(dynrec_stosd_word),(Bitu)DRCD_SEG_PHYS(DRC_SEG_ES)); dyn_check_pagefault(); }
 			break;
 		default: IllegalOptionDynrec("dyn_string");
 	}
@@ -1600,7 +1603,8 @@ static void dyn_write_port_word(void) {
 static void dyn_enter(void) {
 	Bitu bytes=decode_fetchw();
 	Bitu level=decode_fetchb();
-	gen_call_function_III(CPU_ENTER,decode.big_op,bytes,level);
+	dyn_pf_save_state(DRC_PFR_ESP|DRC_PFR_EBP);
+	{ gen_call_function_III(dyn_pf(CPU_ENTER),decode.big_op,bytes,level); dyn_check_pagefault(); }
 }
 
 static void dynrec_leave_word(void) {
@@ -1616,6 +1620,7 @@ static void dynrec_leave_dword(void) {
 }
 
 static void dyn_leave(void) {
+	dyn_pf_save_state(DRC_PFR_ESP);
 	if (decode.big_op) gen_call_function_raw(dynrec_leave_dword);
 	else gen_call_function_raw(dynrec_leave_word);
 }

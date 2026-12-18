@@ -178,6 +178,18 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 
 	InitFlagsOptimization();
 
+#ifdef DRC_PAGING_SAFE
+	decode.pf_safe=true;
+#else
+	decode.pf_safe=false;
+#endif
+	decode.pf_abort=false;
+	decode.pf_restore=0;
+	// where the code of the instruction being translated starts, so it can
+	// be dropped again if the instruction runs into an unusable page
+	uint8_t * insn_cache_pos=nullptr;
+	Bitu insn_save_info=0;
+
 	// every codeblock that is run sets cache.block.running to itself
 	// so the block linking knows the last executed block
 #ifndef DRC_LINK_PATCH
@@ -209,8 +221,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	drc_lazy_jcc_at=0;
 #endif
 	while (max_opcodes--) {
-		// an opcode adds at most three saved entries (an x87 escape's two checks and its irq)
-		if (used_save_info_dynrec + 4 > 512) break;
+		// an opcode adds at most four saved entries (an x87 escape's two checks, its irq and the
+		// page fault check of its helper call)
+		if (used_save_info_dynrec + 5 > 512) break;
 		if (started) {
 			const Bitu bytes=(Bitu)(cache.pos-op_pos);
 			if (bytes>op_bytes_max) op_bytes_max=bytes;
@@ -220,6 +233,10 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 			// the opcode after an STI is always decoded: the interrupt it enables waits for it
 			if (!sti_shadow && used+3*op_bytes_max+(used_save_info_dynrec+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
 		}
+		if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
+		decode.pf_restore=0;
+		insn_cache_pos=cache.pos;
+		insn_save_info=used_save_info_dynrec;
 		sti_shadow=false;
 		op_pos=cache.pos;
 		op_stubs=used_save_info_dynrec;
@@ -387,6 +404,8 @@ restart_prefix:
 				case 0xb3:dyn_bit_test(2,false);break;
 				case 0xbb:dyn_bit_test(3,false);break;
 				case 0xba:
+					// the ModR/M byte on the next page is left to the normal core, so this look-ahead cannot fault
+					if (decode.page.index>=4096) goto illegalopcode;
 					if ((mem_readb(decode.code) & 0x20) == 0) goto illegalopcode;	// /0-/3 are invalid
 					dyn_bit_test(0,true);
 					break;
@@ -454,10 +473,12 @@ restart_prefix:
 			break;
 
 		case 0x60:
+			dyn_pf_save_state(DRC_PFR_ESP);
 			if (decode.big_op) gen_call_function_raw(dynrec_pusha_dword);
 			else gen_call_function_raw(dynrec_pusha_word);
 			break;
 		case 0x61:
+			dyn_pf_save_state(DRC_PFR_ESP);
 			if (decode.big_op) gen_call_function_raw(dynrec_popa_dword);
 			else gen_call_function_raw(dynrec_popa_word);
 			break;
@@ -561,11 +582,11 @@ restart_prefix:
 
 		case 0x9c:	// pushf
 			AcquireFlags(FMASK_TEST);
-			gen_call_function_I(CPU_PUSHF,decode.big_op);
+			{ gen_call_function_I(dyn_pf(CPU_PUSHF),decode.big_op); dyn_check_pagefault(); }
 			dyn_check_exception(FC_RETOP);
 			break;
 		case 0x9d:	// popf
-			gen_call_function_I(CPU_POPF,decode.big_op);
+			{ gen_call_function_I(dyn_pf(CPU_POPF),decode.big_op); dyn_check_pagefault(); }
 			dyn_check_exception(FC_RETOP);
 			dyn_check_trapflag();
 			InvalidateFlags();
@@ -798,6 +819,7 @@ restart_prefix:
 			goto illegalopcode;
 		}
 	}
+	if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
 	// link to next block because the maximum number of opcodes has been reached
 	dyn_set_eip_end();
 	dyn_reduce_cycles();
@@ -805,11 +827,26 @@ restart_prefix:
 	dyn_closeblock();
     goto finish_block;
 core_close_block:
+	if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
 	dyn_reduce_cycles();
 	dyn_return(BR_Normal);
 	dyn_closeblock();
 	goto finish_block;
 illegalopcode:
+	if (GCC_UNLIKELY(decode.pf_abort)) {
+		// The instruction continues on a page that can't be used as code
+		// (not present, or not code). Drop the code generated for it, so
+		// the block ends before it, and let the normal core run it: that
+		// raises the page fault properly. Flag functions queued for the
+		// simplification may lie in the dropped code, so forget them all.
+		cache.pos=insn_cache_pos;
+		used_save_info_dynrec=insn_save_info;
+		InitFlagsOptimization();
+#ifdef DRC_INLINE_LAZYFLAGS
+		drc_lazy_jcc_at=0;
+#endif
+		decode.pf_restore=0;
+	}
 	// some unhandled opcode has been encountered
 	dyn_set_eip_last();
 	dyn_reduce_cycles();

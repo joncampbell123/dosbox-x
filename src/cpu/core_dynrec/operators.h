@@ -1957,7 +1957,7 @@ template <typename T,bool big> static inline void drc_str_set_index(const unsign
 	if (big) cpu_regs.regs[reg].dword[DW_INDEX]=v;
 	else cpu_regs.regs[reg].word[W_INDEX]=(uint16_t)v;
 }
-template <typename T,bool big> static void drc_movs_run(uint32_t count,const int32_t dir,const PhysPt si_base,const PhysPt di_base) {
+template <typename T,bool big> static void drc_movs_run(uint32_t count,const int32_t dir,const PhysPt si_base,const PhysPt di_base,const uint32_t count_left) {
 	const uint32_t mask=big ? 0xFFFFFFFFu : 0xFFFFu;
 	const bool up=dir>0;
 	const uint32_t step=(uint32_t)(dir*(int32_t)sizeof(T));
@@ -1976,6 +1976,8 @@ template <typename T,bool big> static void drc_movs_run(uint32_t count,const int
 			}
 			si+=n*step;di+=n*step;count-=n;
 		} else {
+			// the only access that can fault: a restart after a page fault does the elements left
+			dynrec_pf.string_remaining=count_left+count;
 			drc_str_mem_write<T>(di_base+di,dynrec_scmp_read<T>(si_base+si));
 			si+=step;di+=step;count--;
 		}
@@ -1983,7 +1985,7 @@ template <typename T,bool big> static void drc_movs_run(uint32_t count,const int
 		drc_str_set_index<T,big>(REGI_DI,di & mask);
 	}
 }
-template <typename T,bool big> static void drc_stos_run(uint32_t count,const int32_t dir,const PhysPt di_base) {
+template <typename T,bool big> static void drc_stos_run(uint32_t count,const int32_t dir,const PhysPt di_base,const uint32_t count_left) {
 	const uint32_t mask=big ? 0xFFFFFFFFu : 0xFFFFu;
 	const bool up=dir>0;
 	const uint32_t step=(uint32_t)(dir*(int32_t)sizeof(T));
@@ -2001,6 +2003,8 @@ template <typename T,bool big> static void drc_stos_run(uint32_t count,const int
 			}
 			di+=n*step;count-=n;
 		} else {
+			// the only access that can fault: a restart after a page fault does the elements left
+			dynrec_pf.string_remaining=count_left+count;
 			drc_str_mem_write<T>(di_base+di,v);
 			di+=step;count--;
 		}
@@ -2018,7 +2022,7 @@ static uint16_t DRC_CALL_CONV dynrec_movsb_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_movs_run<uint8_t,false>(count,add_index,si_base,di_base);
+	drc_movs_run<uint8_t,false>(count,add_index,si_base,di_base,count_left);
 	return count_left;
 }
 
@@ -2032,7 +2036,7 @@ static uint32_t DRC_CALL_CONV dynrec_movsb_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_movs_run<uint8_t,true>(count,add_index,si_base,di_base);
+	drc_movs_run<uint8_t,true>(count,add_index,si_base,di_base,count_left);
 	return count_left;
 }
 
@@ -2046,7 +2050,7 @@ static uint16_t DRC_CALL_CONV dynrec_movsw_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_movs_run<uint16_t,false>(count,add_index,si_base,di_base);
+	drc_movs_run<uint16_t,false>(count,add_index,si_base,di_base,count_left);
 	return count_left;
 }
 
@@ -2060,7 +2064,7 @@ static uint32_t DRC_CALL_CONV dynrec_movsw_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_movs_run<uint16_t,true>(count,add_index,si_base,di_base);
+	drc_movs_run<uint16_t,true>(count,add_index,si_base,di_base,count_left);
 	return count_left;
 }
 
@@ -2074,7 +2078,7 @@ static uint16_t DRC_CALL_CONV dynrec_movsd_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_movs_run<uint32_t,false>(count,add_index,si_base,di_base);
+	drc_movs_run<uint32_t,false>(count,add_index,si_base,di_base,count_left);
 	return count_left;
 }
 
@@ -2088,7 +2092,7 @@ static uint32_t DRC_CALL_CONV dynrec_movsd_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_movs_run<uint32_t,true>(count,add_index,si_base,di_base);
+	drc_movs_run<uint32_t,true>(count,add_index,si_base,di_base,count_left);
 	return count_left;
 }
 
@@ -2104,6 +2108,7 @@ static uint16_t DRC_CALL_CONV dynrec_lodsb_word(uint16_t count,int16_t add_index
 		CPU_Cycles=0;
 	}
 	for (;count>0;count--) {
+		dynrec_pf.string_remaining=(uint32_t)(count_left+count);	// for a restart after a page fault
 		reg_al=mem_readb(si_base+reg_si);
 		reg_si+=add_index;
 	}
@@ -2121,6 +2126,7 @@ static uint32_t DRC_CALL_CONV dynrec_lodsb_dword(uint32_t count,int32_t add_inde
 		CPU_Cycles=0;
 	}
 	for (;count>0;count--) {
+		dynrec_pf.string_remaining=(uint32_t)(count_left+count);	// for a restart after a page fault
 		reg_al=mem_readb(si_base+reg_esi);
 		reg_esi+=add_index;
 	}
@@ -2139,6 +2145,7 @@ static uint16_t DRC_CALL_CONV dynrec_lodsw_word(uint16_t count,int16_t add_index
 	}
 	add_index<<=1;
 	for (;count>0;count--) {
+		dynrec_pf.string_remaining=(uint32_t)(count_left+count);	// for a restart after a page fault
 		reg_ax=mem_readw(si_base+reg_si);
 		reg_si+=add_index;
 	}
@@ -2157,6 +2164,7 @@ static uint32_t DRC_CALL_CONV dynrec_lodsw_dword(uint32_t count,int32_t add_inde
 	}
 	add_index<<=1;
 	for (;count>0;count--) {
+		dynrec_pf.string_remaining=(uint32_t)(count_left+count);	// for a restart after a page fault
 		reg_ax=mem_readw(si_base+reg_esi);
 		reg_esi+=add_index;
 	}
@@ -2175,6 +2183,7 @@ static uint16_t DRC_CALL_CONV dynrec_lodsd_word(uint16_t count,int16_t add_index
 	}
 	add_index<<=2;
 	for (;count>0;count--) {
+		dynrec_pf.string_remaining=(uint32_t)(count_left+count);	// for a restart after a page fault
 		reg_eax=mem_readd(si_base+reg_si);
 		reg_si+=add_index;
 	}
@@ -2193,6 +2202,7 @@ static uint32_t DRC_CALL_CONV dynrec_lodsd_dword(uint32_t count,int32_t add_inde
 	}
 	add_index<<=2;
 	for (;count>0;count--) {
+		dynrec_pf.string_remaining=(uint32_t)(count_left+count);	// for a restart after a page fault
 		reg_eax=mem_readd(si_base+reg_esi);
 		reg_esi+=add_index;
 	}
@@ -2210,7 +2220,7 @@ static uint16_t DRC_CALL_CONV dynrec_stosb_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_stos_run<uint8_t,false>(count,add_index,di_base);
+	drc_stos_run<uint8_t,false>(count,add_index,di_base,count_left);
 	return count_left;
 }
 
@@ -2224,7 +2234,7 @@ static uint32_t DRC_CALL_CONV dynrec_stosb_dword(uint32_t count,int32_t add_inde
 		count= (uint32_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_stos_run<uint8_t,true>(count,add_index,di_base);
+	drc_stos_run<uint8_t,true>(count,add_index,di_base,count_left);
 	return count_left;
 }
 
@@ -2238,7 +2248,7 @@ static uint16_t DRC_CALL_CONV dynrec_stosw_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_stos_run<uint16_t,false>(count,add_index,di_base);
+	drc_stos_run<uint16_t,false>(count,add_index,di_base,count_left);
 	return count_left;
 }
 
@@ -2252,7 +2262,7 @@ static uint32_t DRC_CALL_CONV dynrec_stosw_dword(uint32_t count,int32_t add_inde
 		count=(uint32_t) CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_stos_run<uint16_t,true>(count,add_index,di_base);
+	drc_stos_run<uint16_t,true>(count,add_index,di_base,count_left);
 	return count_left;
 }
 
@@ -2266,7 +2276,7 @@ static uint16_t DRC_CALL_CONV dynrec_stosd_word(uint16_t count,int16_t add_index
 		count=(uint16_t)CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_stos_run<uint32_t,false>(count,add_index,di_base);
+	drc_stos_run<uint32_t,false>(count,add_index,di_base,count_left);
 	return count_left;
 }
 
@@ -2280,7 +2290,7 @@ static uint32_t DRC_CALL_CONV dynrec_stosd_dword(uint32_t count,int32_t add_inde
 		count=(uint32_t) CPU_Cycles;
 		CPU_Cycles=0;
 	}
-	drc_stos_run<uint32_t,true>(count,add_index,di_base);
+	drc_stos_run<uint32_t,true>(count,add_index,di_base,count_left);
 	return count_left;
 }
 

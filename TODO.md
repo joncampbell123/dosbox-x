@@ -655,6 +655,19 @@ Dynrec also falls back to the normal core when paging is on.
     retried smaller, exits restarting the instruction). Porting that to dynrec
     would let Win9x use it (the only dynamic core on ARM64 hosts); large change,
     needs every helper that writes guest state before a fault to be restartable.
+    Done 2026-12-18 for the ARM64 backend (DRC_PAGING_SAFE, risc_armv8le.h): helpers
+    that access guest memory without the _checked functions (stack, PUSHA/POPA,
+    ENTER/LEAVE, string ops, far transfers, segment loads, port I/O, x87 loads and
+    stores) are called through dyn_pf_safe_call, which runs them with non-recursive
+    faults and catches GuestPageFaultException; the block then leaves through a
+    page_fault exit (DynRunPageFault) that puts back ESP/EBP/ECX where the instruction
+    changed them (DRC_PFR_*) and raises the fault, so the instruction restarts. An
+    instruction that runs into a page that cannot be used as code is dropped from the
+    block and left to the normal core. Also covers far CALL/JMP Ep and 0F BA with its
+    ModR/M byte on the next page. With "use dynamic core with paging on=true" Windows
+    95 reaches the desktop (fatal exception 0E during boot before). cputest unchanged,
+    Doom 10.25 -> 10.29 s. Not done for x86-64 (needs
+    gen_create_branch_long_on_byte_nonzero in risc_x64.h and a Linux/x86 machine to test).
 
 - [x] Idle loop skipping (both dynamic cores, src/cpu/dyn_idle.h): a block
   that only loads, compares and branches back to its own start (Doom's

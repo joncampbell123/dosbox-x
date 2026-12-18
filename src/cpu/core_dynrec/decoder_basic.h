@@ -126,6 +126,11 @@ static struct DynDecodeDynRec {
 		uint8_t rm;
 		Bitu reg;
 	} modrm;
+
+	// guest page fault handling (see dyn_pf_safe_call)
+	bool pf_safe;			// translate helper calls that can fault through dyn_pf_safe_call
+	Bitu pf_restore;		// DRC_PFR_* state to restore if the current instruction faults
+	bool pf_abort;			// the instruction stream ran into a page that can't be used as code
 } decode;
 
 
@@ -198,6 +203,30 @@ static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
 }
 
 static void decode_advancepage(void) {
+	if (GCC_UNLIKELY(decode.pf_abort)) return;
+	if (decode.pf_safe) {
+		// The instruction stream continues on the next page. Check that it
+		// can be used as code without raising a guest page fault in the middle
+		// of translating: MakeCodePage only probes with a checked read. If it
+		// can't be used, the instruction is dropped from the block (see
+		// CreateCacheBlock) and run by the normal core, which raises the fault
+		// properly. The probe must not leave guest-visible state behind.
+		const auto saved_cr2=paging.cr2;
+		const auto saved_which=cpu.exception.which;
+		const auto saved_error=cpu.exception.error;
+		CodePageHandlerDynRec * next_page=nullptr;
+		const bool unusable=MakeCodePage((decode.page.first+1) << 12,next_page) || !next_page;
+		paging.cr2=saved_cr2;
+		cpu.exception.which=saved_which;
+		cpu.exception.error=saved_error;
+		if (unusable) {
+			decode.pf_abort=true;
+			return;
+		}
+		decode.active_block->page.end=4095;
+		decode.page.first++;
+		decode.page.code=next_page;
+	} else {
 	// Advance to the next page
 	decode.active_block->page.end=4095;
 	// trigger possible page fault here
@@ -205,6 +234,7 @@ static void decode_advancepage(void) {
 	Bitu faddr=decode.page.first << 12;
 	mem_readb((PhysPt)faddr);
 	MakeCodePage(faddr,decode.page.code);
+	}
 	CacheBlockDynRec * newblock=cache_getblock();
 	decode.active_block->crossblock=newblock;
 	newblock->crossblock=decode.active_block;
@@ -221,6 +251,7 @@ static uint8_t decode_fetchb(void) {
 	if (GCC_UNLIKELY(decode.page.index>=4096)) {
 		decode_advancepage();
 	}
+	if (GCC_UNLIKELY(decode.pf_abort)) return 0;	// translation of the instruction is being dropped
 	decode.page.wmap[decode.page.index]+=0x01;
 	decode.page.index++;
 	decode.code+=1;
@@ -228,6 +259,7 @@ static uint8_t decode_fetchb(void) {
 }
 // fetch the next word of the instruction stream
 static uint16_t decode_fetchw(void) {
+	if (GCC_UNLIKELY(decode.pf_abort)) return 0;	// translation of the instruction is being dropped
 	if (GCC_UNLIKELY(decode.page.index>=4095)) {
    		uint16_t val=decode_fetchb();
 		val|=decode_fetchb() << 8;
@@ -239,6 +271,7 @@ static uint16_t decode_fetchw(void) {
 }
 // fetch the next dword of the instruction stream
 static uint32_t decode_fetchd(void) {
+	if (GCC_UNLIKELY(decode.pf_abort)) return 0;	// translation of the instruction is being dropped
 	if (GCC_UNLIKELY(decode.page.index>=4093)) {
    		uint32_t val=decode_fetchb();
 		val|=decode_fetchb() << 8;
@@ -303,6 +336,10 @@ static bool decode_fetchb_imm(Bitu & val) {
 	if (GCC_UNLIKELY(decode.page.index>=4096)) {
 		decode_advancepage();
 	}
+	if (GCC_UNLIKELY(decode.pf_abort)) {	// translation of the instruction is being dropped
+		val=0;
+		return false;
+	}
 	// see if position is directly accessible
 	if (decode.page.invmap != NULL) {
 		if (decode.page.invmap[decode.page.index] == 0) {
@@ -328,6 +365,10 @@ static bool decode_fetchb_imm(Bitu & val) {
 // fetch a word, val points to the code location if possible,
 // otherwise val contains the current value read from the position
 static bool decode_fetchw_imm(Bitu & val) {
+	if (GCC_UNLIKELY(decode.pf_abort)) {	// translation of the instruction is being dropped
+		val=0;
+		return false;
+	}
 	if (decode.page.index<4095) {
 		if (decode.page.invmap != NULL) {
 			if ((decode.page.invmap[decode.page.index] == 0) &&
@@ -356,6 +397,10 @@ static bool decode_fetchw_imm(Bitu & val) {
 // fetch a dword, val points to the code location if possible,
 // otherwise val contains the current value read from the position
 static bool decode_fetchd_imm(Bitu & val) {
+	if (GCC_UNLIKELY(decode.pf_abort)) {	// translation of the instruction is being dropped
+		val=0;
+		return false;
+	}
 	if (decode.page.index<4093) {
 		if (decode.page.invmap != NULL) {
 			if ((decode.page.invmap[decode.page.index] == 0) &&
@@ -615,17 +660,100 @@ template <typename T> static DRC_PTR_SIZE_IM INLINE gen_call_function_mm(const T
 
 
 
-enum save_info_type_dynrec {db_exception, cycle_check, string_break, trap, normal, string_normal_core};
+enum save_info_type_dynrec {db_exception, cycle_check, string_break, trap, normal, string_normal_core, page_fault};
 
+
+/*
+	Guest page faults in paging-safe translations (decode.pf_safe)
+
+	Helpers that access guest memory without the _checked functions (stack,
+	string and descriptor table accesses, far control transfers, FPU loads and
+	stores, ...) are called through dyn_pf_safe_call. It runs the helper with
+	nonrecursive page faults enabled, so a page fault throws
+	GuestPageFaultException, and catches it in C++ (it never unwinds through
+	generated code). The generated code then tests dynrec_pf.pagefault and branches
+	to DynRunPageFault, which puts the instruction back into the state it
+	started in and raises the fault, so the instruction is restarted once the
+	guest has handled it. Without this, the fault would be handled recursively
+	by PageFaultCore, which only works if the guest returns straight back to
+	the faulting instruction.
+
+	Most instructions only change guest state after all their memory accesses
+	succeeded. Those that don't record what to put back in decode.pf_restore.
+*/
+enum {
+	DRC_PFR_ESP=1,			// restore ESP saved at the start of the instruction
+	DRC_PFR_EBP=2,			// restore EBP saved at the start of the instruction
+	DRC_PFR_STRING_ECX=4,	// REP string op, 32-bit addressing: ECX=iterations still to do
+	DRC_PFR_STRING_CX=8		// REP string op, 16-bit addressing: CX=iterations still to do
+};
+
+static struct {
+	void * call_func;			// helper called by dyn_pf_safe_call
+	uint8_t pagefault;			// set by dyn_pf_safe_call: 1=page fault, 2=general protection fault
+	Bitu faultcode;				// page fault error code
+	uint32_t old_esp,old_ebp;	// saved at the start of instructions that restore them
+	uint32_t string_remaining;	// set by string helpers that fault in the middle of their loop
+} dynrec_pf;
+
+// put back guest state changed by an instruction that is restarted after a fault
+static void dyn_pf_restore_state(uint32_t restore) {
+	if (restore & DRC_PFR_ESP) reg_esp=dynrec_pf.old_esp;
+	if (restore & DRC_PFR_EBP) reg_ebp=dynrec_pf.old_ebp;
+	if (restore & DRC_PFR_STRING_ECX) reg_ecx=dynrec_pf.string_remaining;
+	if (restore & DRC_PFR_STRING_CX) reg_cx=(uint16_t)dynrec_pf.string_remaining;
+}
 
 // function that is called on exceptions
-static BlockReturnDynRec DynRunException(uint32_t eip_add,uint32_t cycle_sub) {
+static BlockReturnDynRec DynRunException(uint32_t eip_add,uint32_t cycle_sub,uint32_t restore) {
+	dyn_pf_restore_state(restore);
 	reg_eip+=eip_add;
 	CPU_Cycles-=cycle_sub;
 	if (cpu.exception.which==SMC_CURRENT_BLOCK) return BR_SMCBlock;
 	CPU_Exception(cpu.exception.which,cpu.exception.error);
 	return BR_Normal;
 }
+
+#ifdef DRC_PAGING_SAFE
+// call dynrec_pf.call_func with up to four arguments, catching guest faults
+static Bitu DRC_CALL_CONV dyn_pf_safe_call(Bitu a1,Bitu a2,Bitu a3,Bitu a4) DRC_FC;
+static Bitu DRC_CALL_CONV dyn_pf_safe_call(Bitu a1,Bitu a2,Bitu a3,Bitu a4) {
+	const bool saved_allow=dosbox_allow_nonrecursive_page_fault;
+	dosbox_allow_nonrecursive_page_fault=true;
+	try {
+		const Bitu ret=((Bitu (*)(Bitu,Bitu,Bitu,Bitu))dynrec_pf.call_func)(a1,a2,a3,a4);
+		dosbox_allow_nonrecursive_page_fault=saved_allow;
+		return ret;
+	} catch (const GuestPageFaultException &pf) {
+		dosbox_allow_nonrecursive_page_fault=saved_allow;
+		dynrec_pf.faultcode=pf.faultcode;
+		dynrec_pf.pagefault=1;
+	} catch (const GuestGenFaultException &) {
+		dosbox_allow_nonrecursive_page_fault=saved_allow;
+		dynrec_pf.pagefault=2;
+	}
+	return 0;
+}
+
+// called from generated code when a helper called through dyn_pf_safe_call faulted
+static BlockReturnDynRec DynRunPageFault(uint32_t eip_add,uint32_t cycle_sub,uint32_t restore) {
+	dyn_pf_restore_state(restore);
+	reg_eip+=eip_add;
+	CPU_Cycles-=cycle_sub;
+	const uint8_t kind=dynrec_pf.pagefault;
+	dynrec_pf.pagefault=0;
+	// as for faults raised by the normal core (see Normal_Loop): the guest is
+	// about to change the page tables to resolve the fault
+	PAGING_ClearTLB();
+	const bool saved_allow=dosbox_allow_nonrecursive_page_fault;
+	dosbox_allow_nonrecursive_page_fault=false;
+	if (kind==2) CPU_Exception(EXCEPTION_GP,0);
+	else CPU_Exception(EXCEPTION_PF,dynrec_pf.faultcode);
+	dosbox_allow_nonrecursive_page_fault=saved_allow;
+	return BR_Normal;
+}
+#endif
+
 
 
 // array with information about code that is generated at the
@@ -635,6 +763,7 @@ static struct {
 	DRC_PTR_SIZE_IM branch_pos;
 	uint32_t eip_change;
 	Bitu cycles;
+	uint32_t restore;	// DRC_PFR_* state to restore (db_exception, page_fault)
 } save_info_dynrec[512];
 
 Bitu used_save_info_dynrec=0;
@@ -720,10 +849,18 @@ static void dyn_fill_blocks(void) {
 			case db_exception:
 				// code for exception handling, load cycles and call DynRunException
 				decode.cycles=save_info_dynrec[sct].cycles;
-				if (cpu.code.big) gen_call_function_II(DynRunException,save_info_dynrec[sct].eip_change,save_info_dynrec[sct].cycles);
-				else gen_call_function_II(DynRunException,save_info_dynrec[sct].eip_change&0xffff,save_info_dynrec[sct].cycles);
+				if (cpu.code.big) gen_call_function_III(DynRunException,save_info_dynrec[sct].eip_change,save_info_dynrec[sct].cycles,save_info_dynrec[sct].restore);
+				else gen_call_function_III(DynRunException,save_info_dynrec[sct].eip_change&0xffff,save_info_dynrec[sct].cycles,save_info_dynrec[sct].restore);
 				dyn_return(BR_Normal,true);
 				break;
+#ifdef DRC_PAGING_SAFE
+			case page_fault:
+				// a helper called through dyn_pf_safe_call faulted, restart the instruction
+				decode.cycles=save_info_dynrec[sct].cycles;
+				gen_call_function_III(DynRunPageFault,save_info_dynrec[sct].eip_change,save_info_dynrec[sct].cycles,save_info_dynrec[sct].restore);
+				dyn_return(BR_Normal,true);
+				break;
+#endif
 			case cycle_check:
 				// cycles are <=0 so exit the core
 				dyn_return(BR_Cycles);
@@ -781,7 +918,57 @@ static void dyn_check_exception(HostReg reg) {
 	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
 	save_info_dynrec[used_save_info_dynrec].type=db_exception;
+	save_info_dynrec[used_save_info_dynrec].restore=(uint32_t)decode.pf_restore;
 	used_save_info_dynrec++;
+}
+
+// Helpers that can raise a guest page fault are called as
+//   gen_call_function_X(dyn_pf(helper),...); dyn_check_pagefault();
+// In paging-safe translations dyn_pf() stores the helper in dynrec_pf.call_func
+// and returns dyn_pf_safe_call to call instead. Must be used before the
+// parameters are loaded (it is an argument of the gen_call_function_ call).
+template <typename T> static T dyn_pf(const T func) {
+#ifdef DRC_PAGING_SAFE
+	if (decode.pf_safe) {
+		gen_mov_direct_ptr(&dynrec_pf.call_func,(DRC_PTR_SIZE_IM)func);
+		// same registers in, same register out: the wrapper passes them through
+		return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(dyn_pf_safe_call));
+	}
+#endif
+	return func;
+}
+
+// after a call through dyn_pf(): branch to the page fault handling if the
+// helper faulted. Keeps FC_RETOP.
+static void dyn_check_pagefault(void) {
+#ifdef DRC_PAGING_SAFE
+	if (!decode.pf_safe) return;
+	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_on_byte_nonzero(&dynrec_pf.pagefault);
+	if (!decode.cycles) decode.cycles++;
+	save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
+	// the instruction is restarted once the guest handled the fault
+	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
+	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
+	save_info_dynrec[used_save_info_dynrec].type=page_fault;
+	save_info_dynrec[used_save_info_dynrec].restore=(uint32_t)decode.pf_restore;
+	used_save_info_dynrec++;
+#endif
+}
+
+// the current instruction changes guest state that has to be put back if it
+// faults later on (DRC_PFR_*); saves ESP/EBP as they are now, so call it
+// before the instruction changes them
+static void dyn_pf_save_state(Bitu restore) {
+	if (!decode.pf_safe) return;
+	if (restore & DRC_PFR_ESP) {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_ESP,true);
+		gen_mov_word_from_reg(FC_OP1,&dynrec_pf.old_esp,true);
+	}
+	if (restore & DRC_PFR_EBP) {
+		MOV_REG_WORD_TO_HOST_REG(FC_OP1,DRC_REG_EBP,true);
+		gen_mov_word_from_reg(FC_OP1,&dynrec_pf.old_ebp,true);
+	}
+	decode.pf_restore|=restore;
 }
 
 
