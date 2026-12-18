@@ -600,6 +600,27 @@ throttles the guest by duty cycle.
   powering off (the same as the dynamic_x86 restarts in TODO.md); every run logs that
   request, the others power off after it.
 
+- **Step 31: page flip glitches, events before a late access (2026-12-18).** Reported by
+  the user: S3 DirectDraw page flips in Windows 98 on KVM now and then showed a frame as
+  if only half the new start address had been latched. KVM_Run() accounted the time of an
+  exit, did the exit's port or MMIO access, and only then returned for the events that had
+  come due during the guest's run (the slice timer ends a KVM_RUN at the next event, but an
+  exit just after the deadline and before the timer came first). A display start latch
+  (`VGA_DisplayStartLatch`) due before the guest's CRTC 0Ch write then ran after it, with
+  0Dh still old. Now an I/O or MMIO exit that comes with the emulated time used up is left
+  for later (`kvm.deferred_access`): the events run first, and the next KVM_Run() or
+  KVM_CompletePending() (any state sync) does the access. Test: a DOS program in mode 13h
+  flipping between start addresses 0000h and 1234h with CPU-only stretches in between,
+  latches counted in a scratch build: torn (1200h or 0034h) 63% of the latches before, 12-
+  18% after, where the two data writes are 4.6 us apart in emulated time on average (at
+  `cycles=max` one host nanosecond counts as a cycle) against a 38 us flip period, so the
+  rest is the latch falling between them, as it would on hardware with writes that far
+  apart. kvmbench, Doom, FastDoom, Windows 98 and 95 boots unchanged.
+
+  Quake's slow runs (step 30) are not gone: the builds before and after this change, run
+  alternately, were slow (210-255 fps against 400-435) in 4 and 2 of 10 runs. Something on
+  the host side (the earlier 23 good runs in a row were luck); not known yet.
+
 ## Findings to keep in mind
 
 - **Segment access rights** are kept in `Segs.ar[]` now (VMX format, `include/regs.h`): a
@@ -740,5 +761,7 @@ throttles the guest by duty cycle.
 
 ## Next steps
 
-31. **OS/2** once the floppy controller emulation is complete.
-32. **The other open issues above.**
+31. **Quake's slow runs** (steps 30, 31): 2-4 runs in 10 at 210-255 fps, with 4 times the
+    slices; find what differs in them.
+32. **OS/2** once the floppy controller emulation is complete.
+33. **The other open issues above.**
