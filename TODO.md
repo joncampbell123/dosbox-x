@@ -90,7 +90,13 @@ dynamic_rec x64 code generation, from the Quake profile (2026-12-17):
 - Found with a 32-bit build (615a99c66): helpers declared DRC_FC must be called with
   the fastcall forms (gen_call_function_raw, _R3, _m, _mm); _I/_R/_II etc. push
   the parameters on 32-bit x86.
-- Run code and link stubs are 6-7% of Quake: block to block transitions.
+- Run code and link stubs are 6-8% of Quake, but about 3/4 of that is the host FPU
+  save/restore stubs (fnsave/frstor, 62 ns per pair, the cheapest full save here;
+  FXSAVE+FNINIT+FXRSTOR 75 ns, XSAVE 120 ns) around port I/O: Quake does about
+  900k PIT accesses per emulated second (OUT 43h latch, 2x IN 40h). Kept as is
+  (user, 2026-12-17): the PIT/PIC code uses long double (pic_tickindex_t) and may
+  use floating point in the future, so port handlers keep running with the
+  guest x87 state saved. The block dispatch lookup is the other ~1.5%.
 Profile with a build configured like ./build (--enable-debug); a
 --enable-debug=heavy build spends about 5% in DEBUG_HeavyIsBreakpoint and is
 slower overall (18 s against 14.2 s here).
