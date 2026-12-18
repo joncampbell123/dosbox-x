@@ -74,15 +74,29 @@ with defined results matches cputype=486 on all three cores. The rest:
   normal, simple and prefetch cores skipped the write until the
   CPU_SHIFTOP_WRITEBACK change in instructions.h (386+ cores only; the 8086
   and 286 cores were not checked and keep skipping it).
+- [x] cputype=486 now uses the Pentium's rules where the 486DX2 matched
+  DOSBox-X's Pentium model (UDF2-4, BT*, BSF/BSR, RMW, SHS8, ROTNOP all
+  identical to the hardware now): CPU_UndefFlagsP5 in cpu.h, the 8-bit
+  shift by 16/24 and RCL/RCR OF gates (CPU_ARCHTYPE_486NEW), and the 4GB
+  wrap #GP (CPU_SegLimitWrapFaults; doslib-ai 386.EXE "Limit 4GB" fails on
+  the 486DX2 otherwise). cputype=486_old (no CPUID) keeps the 386 rules;
+  a 486 without CPUID was not checked.
+- The 486DX2 writes segment registers in 32-bit interrupt frames (V86 exit,
+  task-switch faults) with 16-bit stores: the upper word keeps the old stack
+  contents (doslib-ai 386.EXE saw ES=22223866). DOSBox-X zero-extends, which
+  the SDM allows; the test now compares 16 bits. Not emulated.
 - CPUID: cputype=486 reports signature 0402 and FPU+PSE (PSE from the
   enable pse setting; no 486 has PSE). The laptop reports VME, which
   DOSBox-X only reports for Pentium and later.
 - The undefined flags below depend only on the operands on the 486 (the
   UDF programs run each case from all flags clear and from all set and get
-  the same result), so they could be emulated once the rules are known.
-  None of them is taken from the result the way DOSBox-X does it:
-  - MUL/IMUL (all forms): SF/ZF/AF/PF. ZF is set when AL/AX/EAX is 0 but not
-    for 1 x 0, so they come from the multiplier's internal state. The
+  the same result). All but MUL/IMUL turned out to match DOSBox-X's Pentium
+  model and are emulated now (the [x] item above); the list is kept as the
+  record of what the 486 does ("DOSBox-X" here means cputype=486 before
+  that change):
+  - MUL/IMUL (all forms, the one difference left): SF/ZF/AF/PF. ZF is
+    set when AL/AX/EAX is 0 but not for 1 x 0, so they come from the
+    multiplier's internal state. The
     cores also disagree with each other: dynamic_rec leaves SF/ZF/AF/PF
     unchanged, normal and dynamic_x86 compute them from the result.
   - BSF/BSR: OF/SF/AF/PF/CF get operand-dependent values (DOSBox-X clears
@@ -98,8 +112,8 @@ with defined results matches cputype=486 on all three cores. The rest:
   - SHLD/SHRD: AF is set; OF follows another rule than DOSBox-X's.
   - DAA/DAS: OF is computed (DOSBox-X leaves it). AAA/AAS: SF/ZF differ.
     AAD: AF (and in some cases OF/CF) come from the internal add.
-  Next: narrower sweeps per instruction (UDF-style) to pin down each rule
-  before changing the flag code; check whether a 386 or Pentium differs.
+  Next: narrower MUL/IMUL sweeps (UDF-style) to pin down the 486 rule; check
+  a 386 and a 486 without CPUID.
 
 ## Full core (core=full)
 
