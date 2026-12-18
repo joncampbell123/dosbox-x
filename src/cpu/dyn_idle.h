@@ -37,7 +37,17 @@
  * instructions found (dyn_idle.next), else the block is a normal one.
  * At run time a memory read that leaves the inline RAM path (a device handler, a page
  * crossing, a call for the segment check) sets dyn_idle_slowread: that pass does not skip,
- * since a device's memory may change with time. The block clears it at its start. */
+ * since a device's memory may change with time. The block clears it at its start.
+ *
+ * With allow_call, the loop may also go through a function: the Jcc goes back to a CALL rel32
+ * right before the block (whose return address is the block start), and the function called
+ * only loads 32-bit registers from fixed addresses (MOV eAX,[moffs32] or MOV r32,[disp32])
+ * before its RET ("l: call I_GetTime; mov ecx,eax; sub ecx,ebx; jz l"). Its registers count as
+ * written before the block's instructions; the CALL and RET leave ESP as it was, and the return
+ * address the CALL stores is the same every pass. That code is outside the block, so a write to
+ * it does not invalidate the block: at the back edge the skip checks that the CALL and the
+ * function are still the bytes scanned and that the function's reads go to RAM
+ * (dyn_idle_skip_call), else that pass does not skip. */
 
 #ifndef DOSBOX_DYN_IDLE_H
 #define DOSBOX_DYN_IDLE_H
@@ -50,7 +60,26 @@ static struct {
 	unsigned int count;		// its instructions, the last one is the Jcc
 	unsigned int next;		// the next one the decoder is to decode
 	uint16_t start[DYN_IDLE_MAX];	// their offsets from the block start
+	bool call;			// the loop goes through the function call before the block
+	unsigned int call_idx;		// its dyn_idle_calls entry
 } dyn_idle;
+
+/* the CALL and function of a call loop (see above), checked again at its back edge */
+#define DYN_IDLE_CALLS 64
+#define DYN_IDLE_FMAX 16
+#define DYN_IDLE_CALL_LEN 5
+static struct DynIdleCall {
+	uint32_t block_lin;		// the loop block's linear address; 0 for a free entry
+	uint32_t call_lin;		// the CALL (block_lin-5)
+	uint32_t func_lin;		// the function
+	uint8_t call_bytes[DYN_IDLE_CALL_LEN];
+	uint8_t func_len;
+	uint8_t func_bytes[DYN_IDLE_FMAX];	// up to and with its RET
+	uint8_t nread;
+	uint8_t read_seg[2];
+	uint32_t read_disp[2];
+} dyn_idle_calls[DYN_IDLE_CALLS];
+static unsigned int dyn_idle_calls_next;
 static Bitu dyn_idle_slowread;		// a memory read of this pass took the slow path
 
 /* at the back edge of an idle loop block: end the slice as HLT does, unless a read of this
@@ -64,9 +93,94 @@ static void dyn_idle_skip(void) {
 	CPU_Cycles=0;
 }
 
+/* the bytes at a linear address, when the page is RAM with a direct read pointer (no device
+ * handler, nothing that can fault) and they are within it; nullptr otherwise */
+static inline const uint8_t * dyn_idle_ram(const uint32_t lin,const Bitu len) {
+	if ((lin & 4095u) + len > 4096u) return nullptr;
+	const HostPt base=get_tlb_read(lin);
+	if (!base) return nullptr;
+	return (const uint8_t *)(base+lin);
+}
+
+/* the function called by the CALL before the block at start, for a call loop: fills e (but for
+ * block_lin) and marks the registers it writes in written; false if it does not qualify */
+static bool dyn_idle_scan_call(const PhysPt start,DynIdleCall &e,unsigned int written[8]) {
+	if (!cpu.code.big || (start & 4095u) < DYN_IDLE_CALL_LEN) return false;
+	const uint32_t call_lin=(uint32_t)start-DYN_IDLE_CALL_LEN;
+	const uint8_t * c=dyn_idle_ram(call_lin,DYN_IDLE_CALL_LEN);
+	if (!c || c[0]!=0xe8) return false;
+	const int32_t rel=(int32_t)((uint32_t)c[1] | ((uint32_t)c[2]<<8) | ((uint32_t)c[3]<<16) | ((uint32_t)c[4]<<24));
+	const uint32_t func_lin=(uint32_t)start+(uint32_t)rel;
+	const Bitu flen=(Bitu)(4096u-(func_lin & 4095u)) < DYN_IDLE_FMAX ? (Bitu)(4096u-(func_lin & 4095u)) : DYN_IDLE_FMAX;
+	const uint8_t * f=dyn_idle_ram(func_lin,flen);
+	if (!f) return false;
+	Bitu n=0;
+	e.nread=0;
+	for (;;) {
+		unsigned int seg=ds;
+		bool prefixed=true;
+		switch (f[n]) {
+			case 0x26: seg=es; break;
+			case 0x2e: seg=cs; break;
+			case 0x36: seg=ss; break;
+			case 0x3e: seg=ds; break;
+			case 0x64: seg=fs; break;
+			case 0x65: seg=gs; break;
+			default: prefixed=false; break;
+		}
+		if (prefixed) n++;
+		if (n>=flen) return false;
+		unsigned int reg;
+		if (f[n]==0xc3) {
+			if (prefixed) return false;
+			n++;
+			break;
+		} else if (f[n]==0xa1) {				// MOV EAX,[moffs32]
+			reg=0;
+			n++;
+		} else if (f[n]==0x8b && n+1<flen && (f[n+1] & 0xc7u)==0x05u) {	// MOV r32,[disp32]
+			reg=(f[n+1]>>3) & 7u;
+			if (reg==4) return false;		// ESP
+			n+=2;
+		} else return false;
+		if (n+4>flen || e.nread>=2) return false;
+		e.read_seg[e.nread]=(uint8_t)seg;
+		e.read_disp[e.nread]=(uint32_t)f[n] | ((uint32_t)f[n+1]<<8) | ((uint32_t)f[n+2]<<16) | ((uint32_t)f[n+3]<<24);
+		e.nread++;
+		written[reg]=32;
+		n+=4;
+	}
+	if (!e.nread) return false;
+	e.call_lin=call_lin;
+	e.func_lin=func_lin;
+	memcpy(e.call_bytes,c,DYN_IDLE_CALL_LEN);
+	e.func_len=(uint8_t)n;
+	memcpy(e.func_bytes,f,n);
+	return true;
+}
+
+/* at the back edge of a call loop block: the CALL and the function are still the ones scanned
+ * and the function reads RAM, then as dyn_idle_skip */
+static void dyn_idle_skip_call(const unsigned int idx,const uint32_t block_lin) {
+	const DynIdleCall &e=dyn_idle_calls[idx];
+	if (e.block_lin!=block_lin) return;		// the entry was reused for another loop
+	const uint8_t * c=dyn_idle_ram(e.call_lin,DYN_IDLE_CALL_LEN);
+	if (!c || memcmp(c,e.call_bytes,DYN_IDLE_CALL_LEN)) return;
+	const uint8_t * f=dyn_idle_ram(e.func_lin,e.func_len);
+	if (!f || memcmp(f,e.func_bytes,e.func_len)) return;
+	for (unsigned int i=0;i<e.nread;i++) {
+		const uint32_t lin=(uint32_t)Segs.phys[e.read_seg[i]]+e.read_disp[i];
+		if (!dyn_idle_ram(lin,4)) return;
+	}
+	dyn_idle_skip();
+}
+
 /* at the start of a block (start: its linear address): whether it is an idle loop; fills
- * dyn_idle.count and dyn_idle.start */
-static bool dyn_idle_scan(PhysPt start) {
+ * dyn_idle.count and dyn_idle.start, and with allow_call dyn_idle.call */
+static bool dyn_idle_scan(PhysPt start,bool allow_call=false) {
+	dyn_idle.call=false;
+	DynIdleCall call_entry;
+	unsigned int call_written[8]={0};
 	const Bitu avail=4096u-(start&4095u);
 	struct IdleOp {
 		uint8_t nread;
@@ -148,7 +262,11 @@ static bool dyn_idle_scan(PhysPt start) {
 			if (prefixed || !flags) return false;
 			const int8_t d=(int8_t)byte(n+1);
 			n+=2;
-			if (!ok || (int64_t)n+d!=0) return false;
+			if (!ok) return false;
+			if ((int64_t)n+d==-(int64_t)DYN_IDLE_CALL_LEN && allow_call) {
+				if (!dyn_idle_scan_call(start,call_entry,call_written)) return false;
+				dyn_idle.call=true;
+			} else if ((int64_t)n+d!=0) return false;
 			cnt++;
 			break;
 		} else if (b==0x0f) {
@@ -156,7 +274,11 @@ static bool dyn_idle_scan(PhysPt start) {
 			int32_t d;
 			if (opsize) { d=(int32_t)(byte(n+2)|(byte(n+3)<<8)|(byte(n+4)<<16)|((uint32_t)byte(n+5)<<24)); n+=6; }
 			else { d=(int16_t)(byte(n+2)|(byte(n+3)<<8)); n+=4; }
-			if (!ok || (int64_t)n+d!=0) return false;
+			if (!ok) return false;
+			if ((int64_t)n+d==-(int64_t)DYN_IDLE_CALL_LEN && allow_call) {
+				if (!dyn_idle_scan_call(start,call_entry,call_written)) return false;
+				dyn_idle.call=true;
+			} else if ((int64_t)n+d!=0) return false;
 			cnt++;
 			break;
 		}
@@ -222,7 +344,9 @@ static bool dyn_idle_scan(PhysPt start) {
 		cnt++;
 	}
 	// every written register bit that is read must be written before, in the same pass
+	// (a call loop's function runs first and writes whole registers)
 	unsigned int wmax[8]={0},wcur[8]={0};
+	for (unsigned int r=0; r<8; r++) wmax[r]=wcur[r]=call_written[r];
 	for (unsigned int i=0; i<cnt; i++) if (ops[i].wreg>=0 && ops[i].wwid>wmax[ops[i].wreg]) wmax[ops[i].wreg]=ops[i].wwid;
 	for (unsigned int i=0; i<cnt; i++) {
 		for (unsigned int k=0; k<ops[i].nread; k++) {
@@ -233,6 +357,12 @@ static bool dyn_idle_scan(PhysPt start) {
 		if (ops[i].wreg>=0 && ops[i].wwid>wcur[ops[i].wreg]) wcur[ops[i].wreg]=ops[i].wwid;
 	}
 	dyn_idle.count=cnt;
+	if (dyn_idle.call) {
+		call_entry.block_lin=(uint32_t)start;
+		dyn_idle.call_idx=dyn_idle_calls_next;
+		dyn_idle_calls[dyn_idle_calls_next]=call_entry;
+		dyn_idle_calls_next=(dyn_idle_calls_next+1u) % DYN_IDLE_CALLS;
+	}
 	return true;
 }
 
@@ -246,7 +376,13 @@ static inline void dyn_idle_next(PhysPt op_start,PhysPt code_start) {
 
 /* the Jcc at the end of the block jumps to taken_off (from the block start): the back edge */
 static inline bool dyn_idle_backedge(uint32_t taken_off) {
-	return dyn_idle.active && dyn_idle.next==dyn_idle.count && taken_off==0;
+	return dyn_idle.active && dyn_idle.next==dyn_idle.count && !dyn_idle.call && taken_off==0;
+}
+
+/* the same for a call loop: the Jcc jumps to the CALL before the block */
+static inline bool dyn_idle_backedge_call(uint32_t taken_off) {
+	return dyn_idle.active && dyn_idle.next==dyn_idle.count && dyn_idle.call &&
+		taken_off==(uint32_t)-(int32_t)DYN_IDLE_CALL_LEN;
 }
 
 #endif

@@ -633,6 +633,7 @@ Dynrec also falls back to the normal core when paging is on.
     | linked exits patched into a direct b (DRC_LINK_PATCH, nop until linked) | 10.40 s |
     | cache.block.running stored only on the unlinked exit path | 10.25 s |
     | dispatch entries hold the code page and code address; Clear() drops them (DRC_DISPATCH_FORGET) | 10.0 s |
+    | idle skipping of call loops (dyn_idle.h, see Idle loop skipping) | 8.0 s |
     cputest (normal vs dynamic_rec, 486 and pentium) gives the README results after every
     step; Windows 3.1 (386 enhanced mode, paging) starts. Tried and dropped: the dispatch
     lookup at each exit instead of the shared stub (0.5% slower, as on x86-64).
@@ -689,6 +690,15 @@ Dynrec also falls back to the normal core when paging is on.
   Not covered: loops that span blocks (Doom's I_GetTime call loop, about half
   of its wait), loops that write memory, and dynamic_rec on 32-bit and ARM
   hosts (needs the inline memory reads, DRC_INLINE_MEM).
+  2026-12-18: dynamic_rec on ARM64 has DRC_INLINE_MEM now, so idle skipping is on
+  there. Also done for dynamic_rec (dyn_idle_scan allow_call): the call loop
+  "l: call f; ...; jcc l" where the Jcc goes back to a CALL rel32 right before the
+  block and f only loads 32-bit registers from fixed addresses before RET (Doom's
+  "call I_GetTime; mov ecx,eax; sub ecx,ebx; jz"). The CALL and f lie outside the
+  block, so the skip (dyn_idle_skip_call) checks their bytes again and that f reads
+  RAM. Doom timedemo (ARM64, host user+sys): demo1 10.0 -> 8.0 s, demo2 5.9 -> 3.9 s,
+  demo3 10.5 -> 8.5 s, results identical; cputest (IDL included) unchanged. No call
+  loop was found while Windows 95 boots. dynamic_x86 does not use it.
 - [ ] 32-bit x86 Linux builds give Doom timedemo 124 realtics, 64-bit builds
   184, on both dynamic cores with the same sources (found 2026-12-17, also
   without idle skipping). The emulated time per guest instruction differs

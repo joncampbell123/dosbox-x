@@ -1207,6 +1207,11 @@ static void DRC_CALL_CONV dynrec_idle_skip(void) DRC_FC;
 static void DRC_CALL_CONV dynrec_idle_skip(void) {
 	dyn_idle_skip();
 }
+
+// called with gen_call_function_II: the default calling convention
+static void dynrec_idle_skip_call(uint32_t idx,uint32_t block_lin) {
+	dyn_idle_skip_call(idx,block_lin);
+}
 #endif
 
 // in an idle loop block, a read on the slow path keeps this pass from skipping

@@ -1164,6 +1164,12 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
 		DRC_PTR_SIZE_IM noskip=gen_create_branch_on_nonzero(FC_OP1,true);
 		gen_call_function_raw(dynrec_idle_skip);
 		gen_fill_branch(noskip);
+	} else if (dyn_idle_backedge_call((uint32_t)(eip_base+(uint32_t)eip_add))) {
+		// back to the CALL before an idle loop block that goes through a function
+		gen_mov_word_to_reg(FC_OP1,&dyn_idle_slowread,true);
+		DRC_PTR_SIZE_IM noskip=gen_create_branch_on_nonzero(FC_OP1,true);
+		gen_call_function_II(dynrec_idle_skip_call,dyn_idle.call_idx,(uint32_t)decode.code_start);
+		gen_fill_branch(noskip);
 	}
 	dyn_idle.active=false;
 #endif

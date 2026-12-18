@@ -205,7 +205,7 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	decode.cycles=0;
 #ifdef DYN_IDLE_SKIP
 	dyn_idle.next=0;
-	dyn_idle.active=dyn_idle_scan(start);
+	dyn_idle.active=dyn_idle_scan(start,true);
 	if (dyn_idle.active) gen_mov_direct_ptr(&dyn_idle_slowread,(DRC_PTR_SIZE_IM)0);
 #endif
 	// Stop while the largest opcodes seen and the stubs owed still fit the cache block; the
