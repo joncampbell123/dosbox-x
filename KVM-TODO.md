@@ -575,6 +575,31 @@ throttles the guest by duty cycle.
   decides how much of its frame copy counts as guest time, comes out differently (183 or 483
   ns): worth a look.
 
+- **Step 30: queued write cost measured (2026-12-18).** Quake's timedemo varied between
+  240 and 440 fps from run to run. The two estimates of a queued write's cost (`write_cost`
+  for KVM_RUNs with fewer than 64 queued writes, `burst_cost` for more) averaged the samples
+  `(elapsed - exit cost) / writes` up to four times the shortest one ever seen; that shortest
+  sample fell to 1 ns in every run (whenever the exit cost estimate about equalled the
+  elapsed time), after which no sample counted and the estimate stayed where it was then,
+  251 to 892 ns. Measured in a bare VM (`kwrite`, same host): a write instruction to a
+  coalesced zone costs about 1450 ns (an exit that KVM handles itself), a REP STOSB element
+  about 300 ns, and Quake's "bursts" of 64 or more writes are not string instructions (1300
+  ns each). Now `KVM_MeasureQueuedWrite()` measures the cost of a write instruction once, in a
+  VM of its own (real mode, 100 writes into RAM and into a coalesced zone, the difference of
+  the shortest KVM_RUNs; 1406-1420 ns in every run, about 10 ms), and each queued write
+  counts as that much at the most, so a string instruction's writes take the whole KVM_RUN
+  and the guest's other work is what is left. Step 26 (`kvm_vga`) uses the same value.
+
+  Quake: 400-424 fps in 23 runs; two of the first five runs after the change were slow (236,
+  243 fps) with 4 times the slices, which did not happen again in the 18 runs after them,
+  with the cycles governor logged or not; the host load at the time is the likely cause, not
+  shown. Doom 279, FastDoom 13h / EGA / mode Y 85 / 973 / 521 realtics (before: 268 / 80 /
+  987 / 525), kvmbench unchanged (OUTBENCH 3.08 -> 2.84 s), Windows 98 desktop 25.4-25.7 s
+  (23.9 s with the build before; 23.7-25.7 s seen before). One Windows 98 run booted again
+  after Windows asked for the restart through the keyboard controller at shutdown instead of
+  powering off (the same as the dynamic_x86 restarts in TODO.md); every run logs that
+  request, the others power off after it.
+
 ## Findings to keep in mind
 
 - **Segment access rights** are kept in `Segs.ar[]` now (VMX format, `include/regs.h`): a
@@ -709,6 +734,5 @@ throttles the guest by duty cycle.
 
 ## Next steps
 
-30. **Quake's run-to-run variance**: the queued write cost estimate (step 29).
 31. **OS/2** once the floppy controller emulation is complete.
 32. **The other open issues above.**

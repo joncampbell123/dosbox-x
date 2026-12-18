@@ -679,11 +679,13 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   missed 18-30% of the vertical retraces; short KVM_RUNs are now charged at most twice
   their running average, timer-ended ones up to the deadline (KVM-TODO.md step 29). Port
   I/O microbenchmarks about 10% slower, games and Windows 98 unchanged.
-- [ ] Quake's KVM fps varies 250-440 between runs: the queued VGA write cost estimate
-  comes out differently (KVM-TODO.md step 29).
+- [x] Quake's KVM fps varied 240-440 between runs: the queued write cost estimate froze
+  at a random value; now measured once at start-up (KVM-TODO.md step 30). 400-424 fps.
 - [ ] Windows 98 on dynamic_x86 restarted itself in 3 of 4 boots of the test copy
   ("Restart by keyboard controller requested" after APM and Plug and Play disconnect),
-  which ends the run; the normal core and KVM did not. Not investigated.
+  which ends the run. Not investigated. Seen once on KVM as well (KVM-TODO.md step 30):
+  every boot logs Windows' restart request through the keyboard controller at shutdown,
+  and now and then DOSBox-X then boots again instead of the guest powering off.
 - [ ] Port I/O reads always exit (5-7 us each; IOBENCH 11.0 s against 1.65 s on the
   dynamic core). Look at guests that poll a port in a tight loop (PIT latch reads,
   3DAh retrace, 61h, sound card status): detect the loop at the exit (same port, same
