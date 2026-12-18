@@ -1819,8 +1819,9 @@ static bool dynrec_string_range_ok(unsigned int s,uint32_t start,uint64_t count,
 	return hi <= (uint64_t)(uint32_t)Segs.limit[s];
 }
 
-static uint32_t DRC_CALL_CONV dynrec_string_slow(uint32_t info) DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_string_slow(uint32_t info) {
+/* called with gen_call_function_I: the default calling convention, not DRC_CALL_CONV/DRC_FC
+ * (fastcall on 32-bit x86 hosts, where gen_call_function_I pushes the parameter) */
+static uint32_t dynrec_string_slow(uint32_t info) {
 	if (!do_seg_limits) return 0;
 	const bool big = (info & 0x100u) != 0;
 	const uint64_t count = (info & 0x80u) ? (big ? (uint64_t)reg_ecx : (uint64_t)reg_cx) : 1u;
@@ -1879,8 +1880,9 @@ template <typename T> static uint32_t dynrec_scas_cmps_t(uint32_t info) {
 	return again ? 1u : 0u;
 }
 
-static uint32_t DRC_CALL_CONV dynrec_scas_cmps(uint32_t info) DRC_FC;
-static uint32_t DRC_CALL_CONV dynrec_scas_cmps(uint32_t info) {
+/* called with gen_call_function_I: the default calling convention, not DRC_CALL_CONV/DRC_FC
+ * (fastcall on 32-bit x86 hosts, where gen_call_function_I pushes the parameter) */
+static uint32_t dynrec_scas_cmps(uint32_t info) {
 	switch ((info >> 4u) & 7u) {
 		case 1: return dynrec_scas_cmps_t<uint8_t>(info);
 		case 2: return dynrec_scas_cmps_t<uint16_t>(info);

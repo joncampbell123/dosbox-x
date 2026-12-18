@@ -1,4 +1,9 @@
 Next version:
+  - [AI] dynamic_rec on 32-bit x86 hosts: the segment limit check of REP
+    MOVS/STOS/LODS and the SCAS/CMPS helper read their parameter from the wrong
+    place (declared fastcall, called with the parameter pushed), so string
+    instructions could run past a segment limit without #GP. x86-64 builds
+    were not affected.
   - [AI] Dynamic cores on x86-64 hosts: the code cache is requested 1 GB below
     DOSBox-X's own data, so generated code reaches the CPU state with RIP-relative
     addressing instead of a 64-bit constant (and push/pop of a scratch register)
