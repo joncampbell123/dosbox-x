@@ -116,6 +116,7 @@ static struct {
 		uint64_t	avg = 0,min = 0;
 	}		exit_cost[4],write_cost,burst_cost;
 	uint64_t	last_exit_cost = 0;	/* the estimate for the last exit, 0 for a signal */
+	uint64_t	exit_guest = 0;	/* running average of the guest time of a short KVM_RUN, as capped (see KVM_Overhead()) */
 
 	/* statistics, logged when DOSBox-X exits */
 	uint64_t	runs = 0,io = 0,mmio = 0,coalesced = 0,callbacks = 0,int3 = 0,hlt = 0,windows = 0,slices = 0,puts = 0,gets = 0,emulated = 0;
@@ -1059,12 +1060,12 @@ static uint64_t KVM_Estimate(decltype(kvm.write_cost) &c,uint64_t sample,bool fi
  * that ended with it and queued no writes, for a write from those that queued a few, and for
  * a write of a string instruction from those that queued at least 64, where the guest did
  * little besides writing. Returns how many of the 'elapsed' nanoseconds (KVM host time) of the
- * KVM_RUN were not guest execution. */
-static uint64_t KVM_Overhead(int r,uint64_t elapsed) {
+ * KVM_RUN were not guest execution, counting at most 'max_ran' as guest execution. */
+static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 	uint64_t overhead = 0; /* KVM host time: nanoseconds */
+	int i = -1;
 
 	if (r >= 0) {
-		int i;
 		switch (kvm.run->exit_reason) {
 			case KVM_EXIT_IO:	i = 0; break;
 			case KVM_EXIT_MMIO:	i = 1; break;
@@ -1089,6 +1090,24 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed) {
 		if (elapsed > overhead) KVM_Estimate(c,(elapsed - overhead) / writes,writes < 64);
 		overhead += (uint64_t)writes * std::min(c.avg,(uint64_t)20000u);
 	}
+
+	/* Host jitter: now and then going into the guest and out again takes a few microseconds
+	 * longer (a host interrupt, cache misses), which counted as guest time, while a quicker
+	 * one took nothing off. A guest that exits all the time (polling 3DAh for the retrace, port
+	 * I/O) gets few guest nanoseconds per emulated millisecond at cycles=max, so 2 us were 50 us
+	 * of emulated time at once, most of a vertical retrace, and the guest missed it. So a short
+	 * KVM_RUN (a port I/O, MMIO or callback exit within a few exit costs) is charged at most
+	 * twice what such KVM_RUNs ran lately, plus 200 ns. The average follows the capped values,
+	 * so that a guest that does more between its exits gets there within a few dozen exits.
+	 * KVM host time: nanoseconds. */
+	uint64_t ran = std::min(elapsed - std::min(elapsed,overhead),max_ran);
+	if (i >= 0 && i <= 2 && kvm.last_exit_cost != 0 && elapsed < 4u * kvm.last_exit_cost) {
+		const uint64_t cap = 2u * kvm.exit_guest + 200u;
+		ran = std::min(ran,cap);
+		if (ran >= kvm.exit_guest) kvm.exit_guest += (ran - kvm.exit_guest) / 16u;
+		else kvm.exit_guest -= (kvm.exit_guest - ran) / 16u;
+	}
+	overhead = elapsed - ran;
 
 	return overhead;
 }
@@ -1413,7 +1432,14 @@ static Bits KVM_Run(void) {
 		/* KVM host time: nanoseconds since PIC_HostTimeMark(), less the cost of the exit */
 		const uint64_t elapsed = PIC_HostTimeNow() - mark; /* KVM host time: nanoseconds */
 		kvm_vga.win_ns += elapsed;
-		PIC_HostTimeAccount(KVM_Overhead(r,elapsed));
+		/* The slice timer ended a short KVM_RUN (within a few exit costs): the guest ran until
+		 * the timer's deadline at the most, the rest was delivering the signal and leaving the
+		 * guest, several microseconds, many times the guest time per exit of a guest that exits
+		 * all the time (see KVM_Overhead()). KVM host time: nanoseconds. */
+		uint64_t max_ran = elapsed;
+		if (r < 0 && kvm_timer.deadline != 0 && elapsed < 4u * kvm.exit_cost[0].avg)
+			max_ran = std::min(elapsed,(kvm_timer.deadline > mark) ? (kvm_timer.deadline - mark) : (uint64_t)0);
+		PIC_HostTimeAccount(KVM_Overhead(r,elapsed,max_ran));
 		KVM_FlushWrites();
 		kvm.guest_if = run->if_flag != 0;
 

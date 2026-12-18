@@ -1,4 +1,13 @@
 Next version:
+  - [AI] KVM core: host jitter no longer counts as guest time. A short run
+    between two exits is charged at most twice what such runs took lately,
+    and a short run that the time slice timer ended no more than up to the
+    timer's deadline (not the signal delivery). In a guest that exits all
+    the time a few microseconds of jitter were tens of microseconds of
+    emulated time at once at cycles=max, and a program polling 3DAh missed
+    18-30% of the vertical retraces (700 frames took 12-14 s instead of
+    10 s; now 10.5 s). Benchmarks that only do port I/O are about 10%
+    slower, as less of the exit cost counts as emulated time.
   - [AI] KVM core: "scanline render on demand=auto" now renders on demand for
     EGA and VGA modes too, as it does for SVGA modes: the event that drew
     each scanline ended the guest's time slice every scanline. Lines are
