@@ -581,6 +581,44 @@ Dynrec also falls back to the normal core when paging is on.
     would let Win9x use it (the only dynamic core on ARM64 hosts); large change,
     needs every helper that writes guest state before a fault to be restartable.
 
+# KVM core (core=kvm) speed
+
+Plan, status and the measurements so far are in KVM-TODO.md (steps 15-26, "Open issues").
+The guest itself runs at host speed; the time goes to exits (each 5-12 us of KVM entry and
+exit plus DOSBox-X's handling) and to the switches to an emulated core.
+
+- [ ] Measure first: a benchmark set for core=kvm next to the dynamic cores (CBBENCH,
+  IOBENCH, VGABENCH, VESABNCH from step 15, Doom timedemo, FastDoom, Quake timedemo,
+  Windows 95/98 boot to desktop), with exits per second by reason from the core's own
+  counters and `perf kvm stat`, so each item below can be judged by numbers.
+- [ ] Port I/O reads always exit (5-7 us each; IOBENCH 11.0 s against 1.65 s on the
+  dynamic core). Look at guests that poll a port in a tight loop (PIT latch reads,
+  3DAh retrace, 61h, sound card status): detect the loop at the exit (same port, same
+  CS:EIP, nothing else between) and advance emulated time to the next change of the
+  value instead of returning to the guest for every read, as HLT does.
+- [ ] Callback round trips (about 10 us, CBBENCH 1.4 s against 0.55 s): most is KVM's
+  exit and entry, so fewer exits rather than cheaper ones: `CALLBACK_Idle()` in
+  DOSBox-X's own wait loops (keyboard, INT 16h, INT 15h waits) could wait in the host
+  until the next event instead of a round trip per pass.
+- [ ] Planar and unchained VGA (16 colours, mode X/Y) exit for every video memory
+  access, so the guest goes to the emulated core (step 26). Ways to keep it in KVM:
+  coalesced (queued) writes for the write modes whose result does not depend on
+  reads (write mode 0 with all planes enabled and no logical op, mode 2), or a host
+  shadow of the planes for reads; and tune the switch thresholds on more games than
+  FastDoom.
+- [ ] Switching back from the emulated core resets the whole dynamic code cache. Keep
+  it and drop only the blocks whose code pages KVM wrote (dirty page log,
+  `KVM_GET_DIRTY_LOG` on the RAM slot), so a game that switches often does not
+  recompile everything each time.
+- [ ] Voodoo register and LFB writes are MMIO exits each: a coalesced zone that
+  follows the PCI BAR (`VOODOO_PCI_SetLFB()`).
+- [ ] Short slices at `cycles=max` with exit-bound guests still re-arm the slice timer
+  often; and `KVM_Overhead()` errs towards charging the guest, so exit-heavy guests
+  at low fixed cycles can run slower than on an emulated core. Check both with the
+  benchmark set.
+- [ ] Start-up: the first slot build takes about 160-190 ms (classifying all 4 GB
+  several times, step 22): classify only the regions that have handlers.
+
 # Normal core (core=normal) speed
 
 Measured 2026-12-16 on x86-64 (Ryzen 9 7940HS), --enable-debug build of main-ai
