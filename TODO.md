@@ -683,6 +683,15 @@ Dynrec also falls back to the normal core when paging is on.
     compare the same way (7.05 -> 6.99 s). demo2 3.41 s, demo3 7.39 s.
     Block exits (cycle check, exception and page fault checks, FPU IRQ check, string breaks) are
     one b.le/cbnz/b.ne to the stub after the block instead of a skip over a b (6.97 -> 6.93 s).
+    Critical (1994 demo, real mode, PC speaker playback): its sound interrupt, thousands of times a
+    second, rewrites the displacement of "mov bl,es:[disp16]" in its own block; the decoder
+    reads modified immediates from the code page but not displacements, so the block was
+    translated again after each change: 1.6M translations in 40 s, translation cost more than
+    the translated code. DRC_SMC_DISP (ARM64): a modified disp16 ([disp16], mod 2) or 16-bit
+    address forms, and a32 [disp32] without base, is read from the code page at run time and left out of the
+    write map: 561 translations; host CPU 19.0 -> 7.3 s per 40 s. cputest SMD covers the forms
+    (checked to fail with a wrong run-time displacement). Left: disp8 (mod 1) and the
+    SIB/base forms of disp32 other than those already read at run time.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

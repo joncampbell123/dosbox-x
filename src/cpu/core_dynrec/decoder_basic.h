@@ -1473,10 +1473,24 @@ static void dyn_fill_ea(HostReg ea_reg,bool addseg=true) {
 static void dyn_fill_ea_inner(HostReg ea_reg,bool addseg,uint8_t &seg_base) {
 	if (!decode.big_addr) {
 		Bits imm=0;
+#ifdef DRC_SMC_DISP
+		/* a displacement that was modified before (self-modifying code that changes the address,
+		 * as a sample player's pointer) is read from the code page at run time, as the modified
+		 * immediates are (decode_fetchw_imm), instead of being retranslated after each change */
+		void* disp_ptr=nullptr;
+#endif
 		switch (decode.modrm.mod) {
 		case 0:imm=0;break;
 		case 1:imm=(int8_t)decode_fetchb();break;
-		case 2:imm=(int16_t)decode_fetchw();break;
+		case 2:
+#ifdef DRC_SMC_DISP
+			{ Bitu val;
+			if (decode_fetchw_imm(val)) disp_ptr=(void*)val;
+			else imm=(int16_t)val; }
+#else
+			imm=(int16_t)decode_fetchw();
+#endif
+			break;
 		}
 		switch (decode.modrm.rm) {
 		case 0:// BX+SI
@@ -1503,7 +1517,17 @@ static void dyn_fill_ea_inner(HostReg ea_reg,bool addseg,uint8_t &seg_base) {
 			break;
 		case 6:// imm/BP
 			if (!decode.modrm.mod) {
+#ifdef DRC_SMC_DISP
+				Bitu val;
+				if (decode_fetchw_imm(val)) {
+					gen_mov_word_to_reg(ea_reg,(void*)val,false);
+					gen_extend_word(false,ea_reg);
+					goto skip_extend_word;
+				}
+				imm=(Bits)val;
+#else
 				imm=decode_fetchw();
+#endif
 				gen_mov_dword_to_reg_imm(ea_reg,(uint32_t)imm);
 				goto skip_extend_word;
 			} else {
@@ -1517,6 +1541,9 @@ static void dyn_fill_ea_inner(HostReg ea_reg,bool addseg,uint8_t &seg_base) {
 			if (imm) gen_add_imm(ea_reg,(uint32_t)imm);
 			break;
 		}
+#ifdef DRC_SMC_DISP
+		if (disp_ptr) gen_add_word_mem(ea_reg,disp_ptr);
+#endif
 		// zero out the high 16bit so ea_reg can be used as full register
 		gen_extend_word(false,ea_reg);
 skip_extend_word:
@@ -1662,8 +1689,22 @@ skip_extend_word:
 				base_reg=DRC_REG_EBP;seg_base=DRC_SEG_SS;
 			} else {
 				// no base, no scalereg
-
+#ifdef DRC_SMC_DISP
+				Bitu val;
+				if (decode_fetchd_imm(val)) {
+					// a modified displacement: read from the code page at run time
+					if (!addseg) {
+						gen_mov_word_to_reg(ea_reg,(void*)val,true);
+					} else {
+						MOV_SEG_PHYS_TO_HOST_REG(ea_reg,(decode.seg_prefix_used ? decode.seg_prefix : seg_base));
+						gen_add(ea_reg,(void*)val);
+					}
+					return;
+				}
+				imm=(int32_t)val;
+#else
 				imm=(int32_t)decode_fetchd();
+#endif
 				if (!addseg) {
 					gen_mov_dword_to_reg_imm(ea_reg,(uint32_t)imm);
 				} else {

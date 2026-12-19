@@ -691,6 +691,14 @@ static void gen_add(HostReg reg,void* op) {
 	cache_addd( ADD_REG_LSL_IMM(reg, reg, temp3, 0) );      // add reg, reg, temp3
 }
 
+/* add the 16-bit value at op to reg (the low 16 bits of the sum are those of the 16-bit
+ * addition): a displacement read from the code page at run time (DRC_SMC_DISP) */
+#define DRC_SMC_DISP
+static void gen_add_word_mem(HostReg reg,void* op) {
+	gen_mov_word_to_reg(temp3, op, false);				// ldrh w12, [op]
+	cache_addd( ADD_REG_LSL_IMM(reg, reg, temp3, 0) );      // add reg, reg, temp3
+}
+
 // add a 32bit constant value to a full register
 static void gen_add_imm(HostReg reg,uint32_t imm) {
 	uint32_t imm2;
