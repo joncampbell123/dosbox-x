@@ -661,6 +661,33 @@ throttles the guest by duty cycle.
   kept the old address. kvmbench, Doom, FastDoom, Quake (424-428 fps) unchanged.
   A program that alternates which start registers it writes (only 0Dh on some frames, 0Ch and
   0Dh on others) would see a flip shown a frame late now and then under KVM.
+- **Step 34: the Voodoo (2026-12-19).** TRIP (step 24; `voodoo_card=software`, its menu
+  answered 3, 0, 0, 0, 0 from a file) drew 465 frames in a 92 s run on KVM and 10326 on the
+  dynamic core. Per frame it makes about 9000 register writes and 4000 x87 stores, which KVM
+  cannot emulate on MMIO (`KVM_EmulateOne()`: the full state out, one instruction on the
+  normal core, the state back in).
+  - **Queued writes:** the 16 MB Voodoo window is a coalesced MMIO zone that follows the PCI
+    base address register (`KVM_QueueVoodoo()`, `VOODOO_PCI_GetWindow()`). Reads exit after the
+    queue was applied. MMIO exits 4.2 -> 0.6 million; by itself not enough for the frame rate.
+  - **On the emulated core (step 26):** Voodoo accesses and emulated instructions count like
+    video memory exits, so a Glide program runs on the `kvm vga core` while it draws: 10356
+    and 10716 frames, as fast as the dynamic core.
+  - **Back and forth:** at first it switched 150-700 times a run in half of the runs. The
+    check for going back compared the access cost with the emulated time, but the emulated
+    core was at a few hundred to a few thousand cycles per ms after short stretches, so there
+    were few accesses in a period and it went back, before the cycles could rise. Now: the
+    accesses are compared with what the guest's work would take under KVM if that is less
+    (with auto-adjusted cycles); a Voodoo write is priced as an exit; after Voodoo use it
+    takes four quiet periods (200 ms) to go back, since a frame's writes come at once; and the
+    emulated core starts with at least 200000 cycles. 2-3 switches in each of 10 runs of 36 s.
+  - **Tried and dropped:** running up to 64 plain instructions on the normal core after an
+    x87 store before going back into KVM: 547 frames.
+  - Regression: kvmbench, Doom, FastDoom and Quake unchanged; Windows 98 boots and shuts down
+    in 8 of 8 runs (6-10 switches at its boot screens). Not tested: a Glide game in Windows 9x,
+    the OpenGL Voodoo output.
+  - **Test runs need `[midi] mididevice=none`:** FluidSynth opens a PulseAudio connection in
+    every DOSBox-X run, also with `SDL_AUDIODRIVER=dummy`. After some hundred runs the host's
+    sound server (PipeWire) stopped answering, and DOSBox-X waited for it forever at start.
 
 ## Findings to keep in mind
 
@@ -759,8 +786,6 @@ throttles the guest by duty cycle.
 - **Paging changes inside the guest are not noticed** until the state is fetched: the first MB
   layout (`firstmb`, EMS) follows the paging state DOSBox-X last saw. With
   `KVM_CAP_SYNC_REGS` the core can check CR0 after every exit.
-- **Voodoo register and LFB writes are not queued**: every access is an MMIO exit. The PCI
-  BAR can move, so a coalesced zone would have to follow `VOODOO_PCI_SetLFB()`.
 - **A port handler that reads guest linear memory and faults** (`GuestPageFaultException`)
   while its I/O exit is still pending would raise the #PF after the I/O instruction instead
   of at it. No such handler is known to fault in practice (Glide's parameters are in DOS

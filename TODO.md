@@ -835,9 +835,15 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
 - [x] The Sims' loading screen on KVM still showed frames from a wrong start address: a
   flip's writes up to milliseconds apart there; the latch now takes only complete flips
   (KVM-TODO.md step 33). 0 bad frames in 6314 recorded.
-- [ ] The Windows 98 test image's second boot sometimes does not power off within the time
-  limit after reaching the desktop (2 of 9 KVM runs today, also 1 normal core run). Not
-  investigated.
+- [ ] The Windows 98 test image's second boot sometimes stays at the desktop until the time
+  limit: 1 of 135 KVM boots on 2026-12-18/19, and one run each of two builds before that.
+  The test program calls ExitWindowsEx(EWX_SHUTDOWN|EWX_POWEROFF|EWX_FORCE) from WIN.INI
+  run= while Explorer still starts, and in the hung run that call never returned (nothing
+  logged after it; in a good run Windows ends the program within the call): Windows begins to
+  shut down and gets stuck, so not a power off problem and not a refused call. Not seen on
+  other cores, but they had only a few runs (the normal core run first counted here was cut
+  short by its caller's time limit). Next: the guest's CS:EIP and the threads through the
+  debugger control channel in a hung run, and as many runs on the normal core.
 - [x] Windows 98 on dynamic_x86 "restarted itself" and ended the run: every run of the
   test image restarts once on every core (Windows finishing its setup at the first boot;
   booted a second time, the image does not), but on dynamic_x86 the queued reset
@@ -864,14 +870,15 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   it and drop only the blocks whose code pages KVM wrote (dirty page log,
   `KVM_GET_DIRTY_LOG` on the RAM slot), so a game that switches often does not
   recompile everything each time.
-- [ ] Voodoo register and LFB writes are MMIO exits each: a coalesced zone that
-  follows the PCI BAR (`VOODOO_PCI_SetLFB()`).
+- [x] Voodoo register and LFB writes were MMIO exits each: queued now, and a guest that uses
+  the Voodoo heavily runs on the emulated core (KVM-TODO.md step 34). TRIP about 5 -> 120 fps.
+- [ ] Test a Glide game in Windows 9x and the OpenGL Voodoo output on the KVM core.
 - [ ] Short slices at `cycles=max` with exit-bound guests still re-arm the slice timer
   often; and `KVM_Overhead()` errs towards charging the guest, so exit-heavy guests
   at low fixed cycles can run slower than on an emulated core. Check both with the
   benchmark set.
-- [ ] Start-up: the first slot build takes about 160-190 ms (classifying all 4 GB
-  several times, step 22): classify only the regions that have handlers.
+- [x] Start-up: the first slot build took about 160-190 ms; done in step 22 (a few ms). A
+  whole start and exit takes 0.28 s on KVM, 0.20 s on the other cores (2026-12-19).
 
 # Normal core (core=normal) speed
 
