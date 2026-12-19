@@ -702,6 +702,12 @@ Dynrec also falls back to the normal core when paging is on.
     round to nearest uses the host conversion when the result is a finite normal float (or
     zero): Eden 25.42 -> 21.82 s, Explora 14.36 -> 13.91 s. cputest FPC checks the conversions
     (same output before and after; changes when the fast paths are broken).
+    FADD/FSUB/FSUBR/FMUL/FDIV/FDIVR skip CheckInputs, the infinity/zero tests and
+    CheckInputDenormals when both operands are valid host doubles, finite and not subnormal, the
+    memory operand not from a denormal, and the divisor nonzero (fpu_detail::InputsOrdinary):
+    Eden 21.5 -> 20.8 s. cputest FPA (special operands, register and memory forms) gives the
+    same output before and after. Left in Eden: CheckException after each op, StackValid,
+    FPU_FPOP, FXCH, FLD ST(i), convertToIEEE (FST of 80-bit values), dynrec_movsd_dword.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

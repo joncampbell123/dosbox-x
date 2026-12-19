@@ -56,6 +56,30 @@ void RaiseLoadExceptions(bool denormal, bool signaling_nan);
 bool Compare(int op1, int op2, bool ordered);
 void CompareToCpuFlags(int op1, int op2, bool ordered);
 
+
+/* Both operands of an arithmetic instruction are valid host doubles (use80 false: no long
+ * double) that are finite and not subnormal, the memory operand (8) not from a denormal either:
+ * CheckInputs and CheckInputDenormals find nothing, no input is an infinity. With nonzero, that
+ * register is not zero either. Always false with an 80-bit host format. */
+inline bool InputsOrdinary(int op1, int op2, int nonzero = -1)
+{
+#if !defined(HAS_LONG_DOUBLE) && !C_FPU_X86
+    if (!fpu.regvalid[op1] || !fpu.regvalid[op2] || fpu.use80[op1] || fpu.use80[op2]) return false;
+    if (op2 == 8 && fpu.ea_denormal) return false;
+    const auto ordinary = [](uint64_t raw) {
+        const auto exponent = (raw >> 52) & 0x7FFU;
+        return exponent != 0x7FFU && (exponent != 0 || (raw << 1) == 0);
+    };
+    if (!ordinary(fpu.regs[op1].raw) || !ordinary(fpu.regs[op2].raw)) return false;
+    return nonzero < 0 || (fpu.regs[nonzero].raw << 1) != 0;
+#else
+    (void)op1;
+    (void)op2;
+    (void)nonzero;
+    return false;
+#endif
+}
+
 } // namespace fpu_detail
 
 /* dst = expr (an add, subtract, multiply or divide of two host values) with the status word's

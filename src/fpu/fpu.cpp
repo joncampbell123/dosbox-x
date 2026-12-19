@@ -197,6 +197,8 @@ void FPU_F2XM1()
 
 void FPU_FADD(int op1, int op2)
 {
+    if (fpu_detail::InputsOrdinary(op1, op2)) goto ordinary;
+
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if (fpu_detail::InputIsInfinity(op1) &&
@@ -210,6 +212,7 @@ void FPU_FADD(int op1, int op2)
 
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
+ordinary:
 #if C_FPU_X86
 	{ const uint16_t old_sw = fpu.sw.reg;
 	FPUD_ARITH1(faddp);
@@ -411,6 +414,8 @@ void FPU_FCOS()
 
 void FPU_FDIV(int op1, int op2)
 {
+    if (fpu_detail::InputsOrdinary(op1, op2, op2)) goto ordinary;
+
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if ((fpu_detail::InputIsZero(op1) &&
@@ -434,6 +439,7 @@ void FPU_FDIV(int op1, int op2)
 
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
+ordinary:
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
     FPUD_ARITH3(fdivp);
@@ -456,6 +462,8 @@ void FPU_FDIV_EA(int op1)
 
 void FPU_FDIVR(int op1, int op2)
 {
+    if (fpu_detail::InputsOrdinary(op1, op2, op1)) goto ordinary;
+
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if ((fpu_detail::InputIsZero(op1) &&
@@ -479,6 +487,7 @@ void FPU_FDIVR(int op1, int op2)
 
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
+ordinary:
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
     FPUD_ARITH3(fdivrp);
@@ -831,6 +840,8 @@ void FPU_FLDZ()
 
 void FPU_FMUL(int op1, int op2)
 {
+    if (fpu_detail::InputsOrdinary(op1, op2)) goto ordinary;
+
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if ((fpu_detail::InputIsZero(op1) &&
@@ -845,6 +856,7 @@ void FPU_FMUL(int op1, int op2)
 
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
+ordinary:
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
     FPUD_ARITH1(fmulp);
@@ -1552,6 +1564,8 @@ void FPU_FISTTP_I64(PhysPt addr)
 
 void FPU_FSUB(int op1, int op2)
 {
+    if (fpu_detail::InputsOrdinary(op1, op2)) goto ordinary;
+
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if (fpu_detail::InputIsInfinity(op1) &&
@@ -1565,6 +1579,7 @@ void FPU_FSUB(int op1, int op2)
 
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
+ordinary:
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
     FPUD_ARITH1(fsubp);
@@ -1587,6 +1602,8 @@ void FPU_FSUB_EA(int op1)
 
 void FPU_FSUBR(int op1, int op2)
 {
+    if (fpu_detail::InputsOrdinary(op1, op2)) goto ordinary;
+
     if (fpu_detail::CheckInputs(op1, op2)) return;
 
     if (fpu_detail::InputIsInfinity(op1) &&
@@ -1600,6 +1617,7 @@ void FPU_FSUBR(int op1, int op2)
 
     if (fpu_detail::CheckInputDenormals(op1, op2)) return;
 
+ordinary:
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
     FPUD_ARITH1(fsubrp);
