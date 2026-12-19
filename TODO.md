@@ -858,11 +858,13 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
     host was away as guest time (20 of 40 failed with only that fixed; fixed anyway).
   - Also fixed, found by reading, no test shows it: interrupts were delivered after STI/MOV SS
     when the slice timer stopped the guest there.
-- [ ] **Windows 98 on KVM: the desktop stays empty in about 1% of the boots** (2 of 240, side by
-  side, 2026-12-19, settled image, with the fix above): no crash, the VMM idles at 0100:CD48 with
-  a steady stack, as if Explorer waits for something. None of the 12 older failures was idle all
-  the time like this (3 were at times), so it may also be new with the fix.
-  dynamic_x86: 0 of 240. Next: what the waiting thread waits for; a lost interrupt or DMA end?
+- [x] **Windows 98 on KVM: the desktop stays empty in about 1% of the boots** (2026-12-19): Explorer
+  crashes while it starts (C06D007E, SHELL32.DLL not loaded), and the test's typed Enter closed
+  its error box. Very probably the Windows 9x TLB bug: VMM's FlushMappedCacheBlock remaps a page
+  and copies from it with no INVLPG (https://blog.stuffedcow.net/2015/08/win9x-tlb-invalidation-bug/).
+  One such copy was caught with all 4 KB wrong, and CDRTC.DLL had code pages without their
+  relocations. dynamic_x86: 0 of 240. Decision (maintainer): not worked around in DOSBox-X, the
+  user patches the disk image with patcher9x; the help text of `core` says so.
 - [ ] KVM core: page table changes (INVLPG, CR3 reload with the same value) made while the guest is
   on the emulated core do not flush the vCPU's TLB when it goes back to KVM. A test that
   looks for stale pages found none in 40 changes, so maybe something else flushes it.
