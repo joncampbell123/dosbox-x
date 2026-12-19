@@ -845,17 +845,25 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   later, while Explorer fills the taskbar, can also be lost (KVM 4 of 80, dynamic_x86 1 of
   80). From a settled desktop (15 s later) all 93 KVM boots that got there shut down. Test
   programs should wait for the desktop to settle.
-- [ ] Windows 98 test image: a few boots in a hundred fail before SHUT.EXE runs, on KVM (6 of
-  336 that logged it) and on dynamic_x86 (4 of 176), 2026-12-19. 8 boots ran at once. Cause unknown.
-  - dynamic_x86: always "fatal exception 0E at 015F:BFF72170" (KERNEL32, POP DS) in the
-    first boot, which installs hardware and restarts.
-  - KVM: different each time: exception 0E at 0028:8BE9030D (a wild address) called from
-    C1466183; a black screen with the VMM busy (2); an empty desktop in the second boot; the
-    logo with a real-mode loop that goes through extended memory very slowly; and a page
-    fault in the VMM's fault handler at C0001408 with a bad stack, which KVM reports as
-    internal error suberror 3 (NPF while it delivers the #PF).
-  - Next: the same on the normal core and on upstream; one boot at a time (host load); without
-    the first boot's hardware installation (a settled image); devices off one by one.
+- [ ] **Windows 98 on KVM: about 3% of the boots fail, differently each time** (2026-12-19, 8 at
+  once). From a settled image (hardware installed, clean shutdown): KVM 8 of 240 boots,
+  dynamic_x86 0 of 240, so a bug in the KVM core, and random damage by the look of it: an
+  empty desktop with the VMM recursing at C0051E61 (its stack pointer moves over 32 KB), a
+  black screen with the VMM busy, a triple fault, exception 0E at a wild address
+  (0028:8BE9030D), a real-mode loop, and a page fault in the VMM's fault handler at C0001408
+  with a bad stack (internal error suberror 3: NPF while KVM delivers the #PF).
+  Next: the same with `kvm vga core=off` (no changes of core), one boot at a time (host load),
+  fixed cycles, older builds of the KVM core.
+- [ ] Windows 98's first boot of the unsettled test image on dynamic_x86 (installs hardware and
+  restarts): "fatal exception 0E at 015F:BFF72170" (KERNEL32, POP DS) in 4 of 176 boots.
+  Not from the settled image. A race in Windows like the shutdown one, or a page fault problem.
+- [x] A triple fault whose exception frames hit a stack page that is not present aborted DOSBox-X
+  on the dynamic cores (C++ exception thrown through generated code), and a reset out of a
+  nested page fault (PAGING_NewPageFault()) left its state behind and hung the guest on all
+  emulated cores. CPU_ExceptionCatchReset() catches the reset above the generated code and
+  queues it; src/tools/cputest/triple/run.sh. A reset from a page fault handler that
+  generated code waits for in a nested loop, without such a catcher, still has to restart
+  the DOSBox-X process for a full reset.
 - [x] Windows 98 on dynamic_x86 "restarted itself" and ended the run: every run of the
   test image restarts once on every core (Windows finishing its setup at the first boot;
   booted a second time, the image does not), but on dynamic_x86 the queued reset
