@@ -1,4 +1,12 @@
 Next version:
+  - [AI] KVM core: a guest that uses the emulated 3dfx Voodoo heavily (a
+    Glide program) runs on the emulated core meanwhile, as with planar VGA
+    ("kvm vga core"): every register access is an exit under KVM, and x87
+    stores to the registers have to be emulated one by one. The demo TRIP
+    draws about 120 frames a second instead of 5. Voodoo writes that do run
+    under KVM are queued instead of exiting one by one.
+  - [AI] KVM core: the emulated core that runs planar VGA and Voodoo code
+    does not start with a very low cycle count any more.
   - [AI] KVM core: the display start latch does not take a page flip that
     is only partly written: while only some of the start address registers
     of the last flip were written since the last latch, it waits for the

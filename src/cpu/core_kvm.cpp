@@ -54,6 +54,7 @@
 #include "regs.h"
 #include "setup.h"
 #include "vga.h"
+#include "voodoo.h"
 
 #ifndef sigev_notify_thread_id
 #define sigev_notify_thread_id _sigev_un._tid
@@ -93,6 +94,7 @@ static struct {
 	 * each exiting, and applied when KVM_RUN returns (see KVM_FlushWrites()) */
 	struct kvm_coalesced_mmio_ring*	ring = NULL;
 	uint32_t	ring_max = 0;
+	uint32_t	voodoo_window = 0;	/* where the Voodoo's window is (KVM_QueueVoodoo()), 0 if nowhere */
 	bool		pio_queue = false;	/* port writes are queued too (KVM_CAP_COALESCED_PIO) */
 	bool		vga_data_queued = false;	/* also the VGA sequencer and graphics controller data ports */
 
@@ -134,7 +136,8 @@ static struct {
  * a game drawing in them runs many times slower than on the dynamic core. While such exits
  * take a large share of the guest's time, CPU_Core_KVM_Run() runs the guest on an emulated
  * core instead, and goes back to KVM when its video memory accesses would no longer cost much
- * under KVM. */
+ * under KVM. The same goes for the 3dfx Voodoo: a Glide program writes thousands of registers
+ * per frame, many with x87 stores, which KVM cannot emulate on MMIO (KVM_EmulateOne()). */
 static struct {
 	CPU_Decoder*	core = NULL;	/* the emulated core, NULL: always KVM ([cpu] kvm vga core) */
 	CPU_Decoder*	trap = NULL;	/* its trap flag decoder */
@@ -142,13 +145,15 @@ static struct {
 	bool		active = false;	/* the emulated core runs the guest */
 
 	/* KVM host time, nanoseconds: how long the guest ran in KVM since the last check, and the
-	 * estimate of how much of that was exits for video memory (A0000-BFFFF) */
+	 * estimate of how much of that was exits for video memory (A0000-BFFFF) and the Voodoo */
 	uint64_t	win_ns = 0,vga_ns = 0;
 
 	/* on the emulated core: the emulated time (ms) of the last check, and the video memory
 	 * accesses through the memory handlers then */
 	pic_tickindex_t	check = 0,since = 0;
 	uint32_t	writes = 0,reads = 0;
+	uint32_t	voodoo = 0;	/* and to the Voodoo, both */
+	unsigned int	quiet = 0,quiet_max = 1; /* checks in a row with few accesses, and how many it takes to go back */
 
 	/* with auto-adjusted cycles, KVM's (nanoseconds) and the emulated core's (instructions),
 	 * swapped when switching */
@@ -167,6 +172,8 @@ static struct {
 static const uint64_t kvm_vga_window_ns = 20000000u;
 static const unsigned int kvm_vga_switch_percent = 40,kvm_vga_stay_percent = 25;
 static const pic_tickindex_t kvm_vga_period_ms = 50;
+/* how many such periods in a row without much use of the Voodoo it takes to go back, once it was used */
+static const unsigned int kvm_vga_voodoo_quiet = 4;
 
 /* Guest physical memory as KVM memory slots (see KVM-TODO.md, step 8). A slot maps a run of
  * pages that are host memory to KVM (read-only for MEM_PAGE_READONLY); other pages have no slot,
@@ -329,6 +336,33 @@ static void KVM_QueueVGAData(bool on) {
 	kvm.vga_data_queued = on;
 }
 
+/* Writes to the 3dfx Voodoo's registers, frame buffer and texture memory are queued too: the
+ * guest sees nothing of what they do until it reads a register, which exits after the queued
+ * writes are applied. The window follows the PCI base address register. */
+static void KVM_QueueVoodoo(void) {
+	const uint32_t base = VOODOO_PCI_GetWindow();
+	if (base == kvm.voodoo_window) return;
+	struct kvm_coalesced_mmio_zone zone;
+	memset(&zone,0,sizeof(zone));
+	zone.size = VOODOO_LFB_SIZE;
+	if (kvm.voodoo_window != 0 && kvm.ring != NULL) {
+		zone.addr = kvm.voodoo_window;
+		ioctl(kvm.vm,KVM_UNREGISTER_COALESCED_MMIO,&zone);
+	}
+	if (base != 0 && kvm.ring != NULL) {
+		zone.addr = base;
+		ioctl(kvm.vm,KVM_REGISTER_COALESCED_MMIO,&zone); /* without it, the writes exit */
+	}
+	kvm.voodoo_window = base;
+}
+
+/* Memory whose accesses cost exits and count for running the guest on an emulated core (kvm_vga):
+ * A0000-BFFFF and the Voodoo */
+static inline bool KVM_VideoDevice(PhysPt64 a) {
+	return (a >= 0xA0000u && a < 0xC0000u) ||
+		(kvm.voodoo_window != 0 && a >= kvm.voodoo_window && a < (PhysPt64)kvm.voodoo_window + VOODOO_LFB_SIZE);
+}
+
 static bool KVM_ApplyMapChanges(void) {
 	/* everything the address lines reach, up to 4GB */
 	Bitu pages = MEM_PageMask() + 1u;
@@ -344,6 +378,7 @@ static bool KVM_ApplyMapChanges(void) {
 	}
 	if (!kvm_mem.dirty) return true;
 	kvm_mem.dirty = false;
+	KVM_QueueVoodoo();
 
 	Bitu lo = kvm_mem.dirty_lo,hi = kvm_mem.dirty_hi;
 	if (hi >= kvm_mem.pages) hi = kvm_mem.pages - 1u;
@@ -928,7 +963,7 @@ static void KVM_FlushWrites(void) {
 	while (ring->first != ring->last) {
 		const struct kvm_coalesced_mmio &w = ring->coalesced_mmio[ring->first];
 		const PhysPt64 a = (PhysPt64)w.phys_addr;
-		if (!w.pio && a >= 0xA0000u && a < 0xC0000u) vga_writes++;
+		if (!w.pio && KVM_VideoDevice(a)) vga_writes++;
 		if (w.pio) { /* a port write (coalesced PIO) */
 			const Bitu port = (Bitu)w.phys_addr;
 			switch (w.len) {
@@ -990,7 +1025,7 @@ static void KVM_HandleMMIO(void) {
 	const Bitu page = (Bitu)(a >> 12u);
 	const bool deferred = page < 0x100000u && (kvm_mem.deferred[page >> 6u] & ((uint64_t)1u << (page & 63u)));
 
-	if (a >= 0xA0000u && a < 0xC0000u)
+	if (KVM_VideoDevice(a))
 		kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u); /* KVM host time: nanoseconds */
 
 	if (run->mmio.is_write) {
@@ -1149,6 +1184,8 @@ static Bits KVM_EmulateOne(void) {
 	CPU_SyncState();
 	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
 	kvm.emulated++;
+	/* it is a device access (video memory or the Voodoo). KVM host time: nanoseconds */
+	kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
 
 	/* one instruction, and the single step trap after it if TF is set. The normal core may
 	 * change cpudecoder (the trap decoder after a POPF that sets TF), which KVM does itself. */
@@ -1263,14 +1300,19 @@ static void KVM_VGAStart(void) {
 #if C_DYNREC
 	if (kvm_vga.dyn == 2) CPU_Core_Dynrec_Cache_Init(true);
 #endif
-	/* the emulated core starts at a guess the first time; the auto-adjustment takes it from there */
-	KVM_VGASwapCycles(kvm_vga.kvm_cyclemax,kvm_vga.emu_cyclemax > 0 ? kvm_vga.emu_cyclemax : 200000);
+	/* the emulated core starts at a guess the first time, and the auto-adjustment takes it from
+	 * there; not lower the next times, which it may have been adjusted to in a short stretch
+	 * that mostly filled the code cache */
+	KVM_VGASwapCycles(kvm_vga.kvm_cyclemax,std::max(kvm_vga.emu_cyclemax,(cpu_cycles_count_t)200000));
 	CPU_RDTSCHook = KVM_VGA_RDTSC;
 
 	kvm_vga.active = true;
 	kvm_vga.check = kvm_vga.since = PIC_FullIndex();
 	kvm_vga.writes = VGA_MemWriteCount;
 	kvm_vga.reads = VGA_MemReadCount;
+	kvm_vga.voodoo = Voodoo_MemWriteCount + Voodoo_MemReadCount;
+	kvm_vga.quiet = 0;
+	kvm_vga.quiet_max = 1;
 	kvm_vga.stretches++;
 }
 
@@ -1333,16 +1375,36 @@ static Bits KVM_VGARun(void) {
 		 * cost in exits, against the emulated time it took */
 		const uint64_t writes = (uint32_t)(VGA_MemWriteCount - kvm_vga.writes);
 		const uint64_t reads = (uint32_t)(VGA_MemReadCount - kvm_vga.reads);
+		/* a Voodoo write counts as an exit: which of them are x87 stores, an exit and more
+		 * under KVM (KVM_EmulateOne()), is not known here, and taking them for queued ones
+		 * made a Glide program go back and forth ten times a second */
+		const uint64_t voodoo = (uint32_t)(Voodoo_MemWriteCount + Voodoo_MemReadCount - kvm_vga.voodoo);
 		const uint64_t cost = writes * kvm.queued_write +
-			reads * std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
+			(reads + voodoo) * std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
 		const uint64_t period = (uint64_t)((now - kvm_vga.check) * 1000000.0);
-		if (cost * 100u < period * kvm_vga_stay_percent) {
+		/* With auto-adjusted cycles the emulated core may be slow at first (a low cycle count,
+		 * its code cache still empty), and then the guest accesses little in an emulated
+		 * millisecond however much of its work that is. Compared with the time alone, it went
+		 * back to KVM after each period, before the cycles could rise, and stayed at a few
+		 * hundred cycles. So compare with what the guest's work would take under KVM, if that is
+		 * less than the time: KVM host time, nanoseconds, about two instructions each. Less than
+		 * 1% of the time is nothing to stay for. */
+		uint64_t work = period;
+		if (CPU_CycleAutoAdjust && cost * 100u >= period)
+			work = std::min(period,cost + (uint64_t)((now - kvm_vga.check) * (double)CPU_CycleMax * 0.5));
+		/* a Glide program writes a frame's triangles at once and may then compute the next frame
+		 * for longer than a period: not back to KVM between two frames */
+		if (voodoo != 0) kvm_vga.quiet_max = kvm_vga_voodoo_quiet;
+		if (cost * 100u < work * kvm_vga_stay_percent) kvm_vga.quiet++;
+		else kvm_vga.quiet = 0;
+		if (kvm_vga.quiet >= kvm_vga.quiet_max) {
 			KVM_VGAEnd();
 		}
 		else {
 			kvm_vga.check = now;
 			kvm_vga.writes = VGA_MemWriteCount;
 			kvm_vga.reads = VGA_MemReadCount;
+			kvm_vga.voodoo = Voodoo_MemWriteCount + Voodoo_MemReadCount;
 		}
 	}
 	return ret;
@@ -1907,6 +1969,7 @@ bool KVM_CoreInit(std::string &reason) {
 	const int ring_page = ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_COALESCED_MMIO);
 	kvm.pio_queue = false;
 	kvm.vga_data_queued = false;
+	kvm.voodoo_window = 0;
 	if (ring_page > 0) {
 		struct kvm_coalesced_mmio_zone zone;
 		memset(&zone,0,sizeof(zone));

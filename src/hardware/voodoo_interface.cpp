@@ -62,19 +62,25 @@ static voodoo_draw vdraw;
 
 Voodoo_PageHandler * voodoo_pagehandler;
 
+uint32_t Voodoo_MemWriteCount = 0;
+uint32_t Voodoo_MemReadCount = 0;
+
 
 uint8_t Voodoo_PageHandler::readb(PhysPt addr) {
+	Voodoo_MemReadCount++;
     (void)addr;//UNUSED
 //	LOG_MSG("voodoo readb at %x",addr);
 	return (uint8_t)-1;
 }
 void Voodoo_PageHandler::writeb(PhysPt addr,uint8_t val) {
+	Voodoo_MemWriteCount++;
     (void)addr;//UNUSED
     (void)val;//UNUSED
 //	LOG_MSG("voodoo writeb at %x",addr);
 }
 
 uint16_t Voodoo_PageHandler::readw(PhysPt addr) {
+	Voodoo_MemReadCount++;
 	addr = PAGING_GetPhysicalAddress(addr);
     if (addr&1) {
         LOG_MSG("voodoo readw unaligned");
@@ -91,6 +97,7 @@ uint16_t Voodoo_PageHandler::readw(PhysPt addr) {
 }
 
 void Voodoo_PageHandler::writew(PhysPt addr,uint16_t val) {
+	Voodoo_MemWriteCount++;
 	addr = PAGING_GetPhysicalAddress(addr);
 	if (addr&1u) {
         LOG_MSG("voodoo writew unaligned");
@@ -104,6 +111,7 @@ void Voodoo_PageHandler::writew(PhysPt addr,uint16_t val) {
 }
 
 uint32_t Voodoo_PageHandler::readd(PhysPt addr) {
+	Voodoo_MemReadCount++;
 	addr = PAGING_GetPhysicalAddress(addr);
 	if (!(addr&3)) {
 		return voodoo_r((addr>>2)&0x3FFFFF);
@@ -120,6 +128,7 @@ uint32_t Voodoo_PageHandler::readd(PhysPt addr) {
 }
 
 void Voodoo_PageHandler::writed(PhysPt addr,uint32_t val) {
+	Voodoo_MemWriteCount++;
 	addr = PAGING_GetPhysicalAddress(addr);
 	if (!(addr&3)) {
 		voodoo_w((addr>>2)&0x3FFFFF,val,0xffffffff);

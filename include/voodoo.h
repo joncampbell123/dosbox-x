@@ -52,6 +52,7 @@ void VOODOO_PCI_InitEnable(Bitu val);
 void VOODOO_PCI_Enable(bool enable);
 void VOODOO_PCI_SetLFB(uint32_t lfbaddr);
 bool VOODOO_PCI_CheckLFBPage(Bitu page);
+uint32_t VOODOO_PCI_GetWindow(void); /* where its registers and memory (VOODOO_LFB_SIZE bytes) are, 0 if nowhere */
 bool Voodoo_OGL_Active();
 
 /* render resolution of the OpenGL 3dfx emulation ([voodoo] voodoo_resolution) */
@@ -64,5 +65,9 @@ int Voodoo_OGL_ParseResolutionMode(const char *s);
 void Voodoo_OGL_SetDisplaySize(unsigned int w, unsigned int h);
 void Voodoo_Output_Enable(bool enabled);
 PageHandler* VOODOO_GetPageHandler();
+
+/* the guest's accesses to the Voodoo's registers and memory so far, for the KVM core (see VGA_MemWriteCount) */
+extern uint32_t Voodoo_MemWriteCount;
+extern uint32_t Voodoo_MemReadCount;
 
 #endif

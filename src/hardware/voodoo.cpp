@@ -263,6 +263,11 @@ bool VOODOO_PCI_CheckLFBPage(Bitu page) {
 	return false;
 }
 
+uint32_t VOODOO_PCI_GetWindow(void) {
+	if (!voodoo_pci_enabled || VOODOO_GetPageHandler() == NULL) return 0;
+	return voodoo_current_lfb;
+}
+
 PageHandler* VOODOO_GetPageHandler() {
 	if (voodoo_dev!=NULL) {
 		return voodoo_dev->GetPageHandler();

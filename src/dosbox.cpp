@@ -3313,7 +3313,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring = secprop->Add_string("kvm vga core",Property::Changeable::WhenIdle,"auto");
     Pstring->Set_values(kvm_vga_core_settings);
     Pstring->Set_help("With core=kvm: the emulated CPU core that runs the guest while it uses planar or unchained VGA memory\n"
-            "(16-colour modes, mode X), every access to which costs an exit under KVM. The KVM core switches to it while\n"
+            "(16-colour modes, mode X) or the 3dfx Voodoo, every access to which costs an exit under KVM. The KVM core switches to it while\n"
             "such exits take a large share of the time, and back to KVM when they would no longer.\n"
             "  auto: The dynamic core, or the normal core in builds without one.\n"
             "  dynamic, normal: That core.\n"
