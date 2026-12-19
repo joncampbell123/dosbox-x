@@ -675,6 +675,9 @@ Dynrec also falls back to the normal core when paging is on.
     pair per column) access the 32 bytes through one TLB host pointer when the stack is 32-bit
     and they are in one page, instead of 8 CPU_Push32/CPU_Pop32: demo1 7.41 -> 7.31 s.
     Windows 95 and 3.1 start.
+    Inline access layout: a flat segment that allows the access (Segs_fast bits 3/4, flat with
+    read/write) falls through from one tbz into the TLB access; the limit check comes after the
+    fast path and branches back (demo1 7.30 -> 7.07 s).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

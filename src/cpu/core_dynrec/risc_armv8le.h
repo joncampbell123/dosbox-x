@@ -1593,6 +1593,11 @@ static void gen_im_seg_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size
 	gen_im_jcc(fix, B_COND(DRC_CC_HI));					// b.hi slow
 }
 
+// emit "b target" (a position already emitted)
+static void gen_im_b_to(const uint8_t* target) {
+	cache_addd( 0x14000000 | (uint32_t)(((target - cache.pos) >> 2) & 0x03ffffff) );
+}
+
 /* Emit the fast path of a size byte access at the 32-bit linear address in addr: a read into
  * reg (zero extended like gen_mov_*_to_reg) or a write of reg. seg is the segment register to
  * check the limit of, or DRC_IM_NOSEG. Returns the branch over the slow path that follows, to
@@ -1602,14 +1607,24 @@ static void gen_im_seg_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size
 #define DRC_INLINE_MEM_TLBFIX
 static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg,bool rmw=false,DrcInlineMemFix* tlbfix=nullptr) {
 	DrcInlineMemFix fix;
-	if (seg!=DRC_IM_NOSEG) {
-		uint8_t* flat=nullptr;
-		gen_im_seg_check(fix, addr, size, write, seg, &flat);
-		gen_im_patch(flat);
+	if (seg==DRC_IM_NOSEG) {
+		gen_im_tlb_access(fix, addr, reg, size, write, rmw, &fix, true);
+		uint8_t* done = gen_im_b();					// b over the slow path
+		gen_im_fill_all(fix);
+		return done;
 	}
-	// a page crossing goes to the full check: flat skipped the wrap past 4 GB
-	gen_im_tlb_access((tlbfix && seg!=DRC_IM_NOSEG) ? *tlbfix : fix, addr, reg, size, write, rmw, &fix, true);
+	/* a flat segment that allows the access falls through to the TLB access; the others branch
+	 * to the limit check after it, which branches back. A page crossing goes to the full check:
+	 * flat skipped the wrap past 4 GB. */
+	gen_im_ld(HOST_x15, &Segs_fast[seg], 1);				// ldrb w15, [Segs_fast+seg]
+	uint8_t* check = cache.pos;
+	cache_addd( TBZ(HOST_x15, write ? SEGS_FAST_FLAT_WRITE_BIT : SEGS_FAST_FLAT_READ_BIT) );	// tbz w15, #flat r/w, check
+	uint8_t* const access = cache.pos;
+	gen_im_tlb_access(tlbfix ? *tlbfix : fix, addr, reg, size, write, rmw, &fix, true);
 	uint8_t* done = gen_im_b();						// b over the slow path
+	gen_im_patch(check);
+	gen_im_seg_check(fix, addr, size, write, seg);
+	gen_im_b_to(access);							// b access
 	gen_im_fill_all(fix);
 	return done;
 }

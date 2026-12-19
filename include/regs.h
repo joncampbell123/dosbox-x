@@ -115,12 +115,15 @@ extern CPU_Regs cpu_regs;
  * segment for bit 0. Everything else (expand-down, null, execute-only or read-only) goes through
  * the slow check, which also does the protected mode type checks. Bit 2 (with bit 0 or 1): base 0
  * and limit FFFFFFFFh, a flat segment whose limit only an access wrapping past 4 GB can exceed.
+ * Bits 3 and 4: bit 2 with bit 0 (reads), with bit 1 (writes), for a single bit test.
  * Kept outside Segments, which save states store as it is; CPU_SetSegAR() and
  * CPU_SegUpdateFast() keep it current: call CPU_SegUpdateFast() after changing Segs.phys or
  * Segs.limit too. */
 extern uint8_t Segs_fast[8];
 
 #define SEGS_FAST_FLAT 4u
+#define SEGS_FAST_FLAT_READ_BIT 3u
+#define SEGS_FAST_FLAT_WRITE_BIT 4u
 
 static INLINE void CPU_SegUpdateFast(unsigned int s) {
 	const uint32_t a = Segs.ar[s];
@@ -128,7 +131,7 @@ static INLINE void CPU_SegUpdateFast(unsigned int s) {
 	if (!Segs.expanddown[s] && !(a & SEG_AR_UNUSABLE) && (a & 0x10u)) {
 		if (!(a & 0x08u)) f = (a & 0x02u) ? 3u : 1u;	/* data: read, write if W */
 		else if (a & 0x02u) f = 1u;			/* code: read if R */
-		if (Segs.phys[s] == 0 && Segs.limit[s] == 0xFFFFFFFFu) f |= SEGS_FAST_FLAT;
+		if (Segs.phys[s] == 0 && Segs.limit[s] == 0xFFFFFFFFu) f |= SEGS_FAST_FLAT | (uint8_t)(f << SEGS_FAST_FLAT_READ_BIT);
 	}
 	Segs_fast[s] = f;
 }
