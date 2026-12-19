@@ -113,6 +113,29 @@ static struct {
 	PF_Entry entries[PF_QUEUESIZE];
 } pf_queue;
 
+/* the core that ran before the first nested page fault */
+static CPU_Decoder *pf_outer_decoder = NULL;
+
+unsigned int PAGING_NestedFaults(void) {
+	return (unsigned int)pf_queue.used;
+}
+
+void PAGING_AbandonNestedFaults(void) {
+	if (pf_queue.used == 0) return;
+	pf_queue.used = 0;
+	if (pf_outer_decoder != NULL) cpudecoder = pf_outer_decoder;
+	cpu.mpl = 3;
+}
+
+/* Run the guest's page fault handler until it returns to the instruction that faulted. If generated code
+ * called the code that faulted, with no CPU_ExceptionCatchReset() in between, C++ exceptions must not leave. */
+static void PAGING_RunFaultHandler(CPU_Decoder *old_decoder) {
+	const bool generated = cpu_exception_catchers == 0 && CPU_DecoderIsDynamic(old_decoder);
+	if (generated) cpu_generated_nested++;
+	DOSBOX_RunMachine();
+	if (generated) cpu_generated_nested--;
+}
+
 Bits PageFaultCore(void) {
 	CPU_CycleLeft+=CPU_Cycles;
 	CPU_Cycles=1;
@@ -266,6 +289,7 @@ void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
 	memcpy(&old_lflags,&lflags,sizeof(LazyFlags));
 	CPU_Decoder * old_cpudecoder;
 	old_cpudecoder=cpudecoder;
+	if (pf_queue.used == 0) pf_outer_decoder=old_cpudecoder;
 	cpudecoder=&PageFaultCore;
 	paging.cr2=lin_addr;
 	PF_Entry * entry=&pf_queue.entries[pf_queue.used++];
@@ -282,8 +306,8 @@ void PAGING_PageFault(PhysPt lin_addr,Bitu page_addr,Bitu faultcode) {
 #if C_DEBUG
 //	DEBUG_EnableDebugger();
 #endif
-	DOSBOX_RunMachine();
-	pf_queue.used--;
+	PAGING_RunFaultHandler(old_cpudecoder);
+	if (pf_queue.used) pf_queue.used--;
 	LOG(LOG_PAGING,LOG_NORMAL)("Left PageFault for %lx queue %d",(unsigned long)lin_addr,(int)pf_queue.used);
 	memcpy(&lflags,&old_lflags,sizeof(LazyFlags));
 	cpudecoder=old_cpudecoder;
@@ -311,6 +335,7 @@ static void PAGING_NewPageFault(PhysPt lin_addr, Bitu page_addr, bool prepare_on
 		memcpy(&old_lflags,&lflags,sizeof(LazyFlags));
 		CPU_Decoder * old_cpudecoder;
 		old_cpudecoder=cpudecoder;
+		if (pf_queue.used == 0) pf_outer_decoder=old_cpudecoder;
 		cpudecoder=&PageFaultCore;
 		LOG(LOG_PAGING,LOG_NORMAL)("Recursive PageFault for %lx used=%d",(unsigned long)lin_addr,(int)pf_queue.used);
 		if (pf_queue.used >= PF_QUEUESIZE) E_Exit("PF queue overrun.");
@@ -322,8 +347,8 @@ static void PAGING_NewPageFault(PhysPt lin_addr, Bitu page_addr, bool prepare_on
 		entry->mpl=cpu.mpl;
 		cpu.mpl=3;
 		CPU_Exception(EXCEPTION_PF,faultcode);
-		DOSBOX_RunMachine();
-		pf_queue.used--;
+		PAGING_RunFaultHandler(old_cpudecoder);
+		if (pf_queue.used) pf_queue.used--;
 		memcpy(&lflags,&old_lflags,sizeof(LazyFlags));
 		cpudecoder=old_cpudecoder;
 	}

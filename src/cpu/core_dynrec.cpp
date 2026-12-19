@@ -304,7 +304,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 		// see if the current page is present and contains code
 		if (GCC_UNLIKELY(MakeCodePage(ip_point,chandler))) {
 			// page not present, throw the exception
-			CPU_Exception(cpu.exception.which,cpu.exception.error);
+			if (!CPU_ExceptionCatchReset(cpu.exception.which,cpu.exception.error)) return CBRET_NONE;
 			continue;
 		}
 

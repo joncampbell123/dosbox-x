@@ -710,7 +710,7 @@ static BlockReturnDynRec DynRunException(uint32_t eip_add,uint32_t cycle_sub,uin
 	reg_eip+=eip_add;
 	CPU_Cycles-=cycle_sub;
 	if (cpu.exception.which==SMC_CURRENT_BLOCK) return BR_SMCBlock;
-	CPU_Exception(cpu.exception.which,cpu.exception.error);
+	CPU_ExceptionCatchReset(cpu.exception.which,cpu.exception.error);
 	return BR_Normal;
 }
 
@@ -747,8 +747,8 @@ static BlockReturnDynRec DynRunPageFault(uint32_t eip_add,uint32_t cycle_sub,uin
 	PAGING_ClearTLB();
 	const bool saved_allow=dosbox_allow_nonrecursive_page_fault;
 	dosbox_allow_nonrecursive_page_fault=false;
-	if (kind==2) CPU_Exception(EXCEPTION_GP,0);
-	else CPU_Exception(EXCEPTION_PF,dynrec_pf.faultcode);
+	if (kind==2) CPU_ExceptionCatchReset(EXCEPTION_GP,0);
+	else CPU_ExceptionCatchReset(EXCEPTION_PF,dynrec_pf.faultcode);
 	dosbox_allow_nonrecursive_page_fault=saved_allow;
 	return BR_Normal;
 }

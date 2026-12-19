@@ -436,6 +436,7 @@ static Uint32 SDL_ticks_last = 0,SDL_ticks_next = 0;
 
 static Bitu Normal_Loop(void) {
     bool saved_allow = dosbox_allow_nonrecursive_page_fault;
+    const bool nested_fault = PAGING_NestedFaults() != 0; /* this loop runs a page fault handler */
     Bits ret;
 
     if (!menu.hidecycles || menu.showrt) { /* sdlmain.cpp/render.cpp doesn't even maintain the frames count when hiding cycles! */
@@ -554,7 +555,7 @@ static Bitu Normal_Loop(void) {
         FillFlags();
         paging.cr2=pf.lin_addr;
         dosbox_allow_nonrecursive_page_fault = false;
-        CPU_Exception(EXCEPTION_PF, pf.faultcode);
+        CPU_ExceptionCatchReset(EXCEPTION_PF, pf.faultcode);
         dosbox_allow_nonrecursive_page_fault = saved_allow;
 	}
 	catch (const GuestGenFaultException& gpf) {
@@ -564,12 +565,16 @@ static Bitu Normal_Loop(void) {
 		ret = 0;
 		FillFlags();
 		dosbox_allow_nonrecursive_page_fault = false;
-		CPU_Exception(EXCEPTION_GP, 0);
+		CPU_ExceptionCatchReset(EXCEPTION_GP, 0);
 		dosbox_allow_nonrecursive_page_fault = saved_allow;
 	}
 	catch (int x) {
 		dosbox_allow_nonrecursive_page_fault = saved_allow;
 		if (x == 4/*CMOS shutdown*/) {
+			/* the CPU was reset, so the page fault handlers on the host's stack do not return:
+			 * leave their loops, unless there is generated code below them */
+			if (nested_fault && cpu_generated_nested == 0) throw;
+			PAGING_AbandonNestedFaults();
 			ret = 0;
 //          LOG_MSG("CMOS shutdown reset acknowledged");
 		}

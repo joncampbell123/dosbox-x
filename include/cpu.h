@@ -252,6 +252,16 @@ static INLINE void CPU_SW_Interrupt_NoIOPLCheck(Bitu num,uint32_t oldeip) {
 
 bool CPU_PrepareException(Bitu which,Bitu error);
 void CPU_Exception(Bitu which,Bitu error=0);
+/* CPU_Exception() for callers that a C++ exception must not pass (generated code below them) or that go on
+ * with the main loop: a reset of the CPU or of the machine while the fault is delivered, or in the guest's
+ * handler if that runs in a nested loop (PAGING_NewPageFault()), is done from the main loop afterwards.
+ * Returns false then: the caller must go back to the main loop. */
+bool CPU_ExceptionCatchReset(Bitu which,Bitu error=0);
+/* a triple fault or a port write resets the CPU: thrown to CPU_ExceptionCatchReset() */
+class CPUResetException { };
+extern unsigned int cpu_exception_catchers;	/* CPU_ExceptionCatchReset() calls on the host's stack */
+extern unsigned int cpu_generated_nested;	/* nested loops that only generated code is below of: cannot be left by an exception */
+bool CPU_DecoderIsDynamic(CPU_Decoder *decoder);
 void CPU_DebugException(uint32_t triggers,Bitu oldeip);
 
 bool CPU_SetSegGeneral(SegNames seg,uint16_t value);

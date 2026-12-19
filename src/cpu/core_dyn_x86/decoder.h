@@ -397,7 +397,7 @@ static BlockReturnDynX86 DynRunException(uint32_t eip_add,uint32_t cycle_sub,uin
 	// TODO: Not sure how to handle it
 	bool saved_allow = dosbox_allow_nonrecursive_page_fault;
 	dosbox_allow_nonrecursive_page_fault = false;
-	CPU_Exception(cpu.exception.which,cpu.exception.error);
+	CPU_ExceptionCatchReset(cpu.exception.which,cpu.exception.error);
 	dosbox_allow_nonrecursive_page_fault = saved_allow;
 	return BR_Normal;
 }
@@ -416,7 +416,7 @@ static BlockReturnDynX86 DynRunPageFault(uint32_t eip_add,uint32_t cycle_sub,uin
 	CPU_Cycles-=cycle_sub;
 	bool saved_allow = dosbox_allow_nonrecursive_page_fault;
 	dosbox_allow_nonrecursive_page_fault = false;
-	CPU_Exception(EXCEPTION_PF, core_dyn.pagefault_faultcode);
+	CPU_ExceptionCatchReset(EXCEPTION_PF, core_dyn.pagefault_faultcode);
 	dosbox_allow_nonrecursive_page_fault = saved_allow;
 	return BR_Normal;
 }

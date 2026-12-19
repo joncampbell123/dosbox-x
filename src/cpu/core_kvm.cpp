@@ -1254,6 +1254,11 @@ static void KVM_VGASetup(void) {
 	}
 }
 
+/* The guest runs in generated code at the moment (see CPU_DecoderIsDynamic()) */
+bool CPU_Core_KVM_OnDynamicCore(void) {
+	return kvm_vga.active && kvm_vga.dyn != 0;
+}
+
 /* The guest's TSC goes on at KVM's rate (the host's) on the emulated core too */
 static bool KVM_VGA_RDTSC(int64_t &tsc) {
 	if (!kvm_vga.active || cpudecoder != &CPU_Core_KVM_Run) return false;

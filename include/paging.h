@@ -250,6 +250,10 @@ Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
 void PAGING_InitTLB(void);
 void PAGING_ClearTLB(void);
+/* page faults whose handler runs in a nested loop (see PAGING_NewPageFault()) */
+unsigned int PAGING_NestedFaults(void);
+/* they will not be returned to (the CPU was reset): back to the core that ran before them */
+void PAGING_AbandonNestedFaults(void);
 
 /* DOSBox-X changed the guest's page tables itself (its EMM386 mapping EMS pages): the TLB is
  * cleared, DOSBox-X's and, through the hook, that of a CPU core that keeps its own (KVM) */

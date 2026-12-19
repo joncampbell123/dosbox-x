@@ -1450,6 +1450,7 @@ bool always_report_double_fault = false;
 bool always_report_triple_fault = false;
 
 void On_Software_CPU_Reset();
+static void CPU_QueueReset(int signal);
 
 void CPU_Exception(Bitu which, Bitu error)
 {
@@ -1494,6 +1495,12 @@ void CPU_Exception(Bitu which, Bitu error)
 
             // Triple fault -> special shutdown cycle -> reset signal -> reset.
             // Sickening, I know, but that's how IBM wired things a long long time ago.
+            if (cpu_exception_catchers != 0) throw CPUResetException();
+            if (CPU_DecoderIsDynamic(cpudecoder)) {
+                CPU_Exception_Level_Reset();
+                CPU_QueueReset(0);
+                return;
+            }
             On_Software_CPU_Reset();
             E_Exit("Triple fault reset call unexpectedly returned");
         }
@@ -3826,11 +3833,18 @@ bool CPU_IsHLTed(void) {
  * write, which is why programs follow it with HLT); this decoder then does the reset from the main loop. */
 void On_Software_CPU_Reset();
 static CPU_Decoder *reset_queued_decoder = NULL;
+static int reset_queued_signal = 0;	/* not 0: throw this int (restart from the menu, for example) instead */
 
 static Bits Reset_Decode(void) {
 	CPU_Decoder *decoder = reset_queued_decoder;
 	reset_queued_decoder = NULL;
-	LOG_MSG("CPU: queued reset from the dynamic core");
+	if (reset_queued_signal != 0) {
+		const int x = reset_queued_signal;
+		reset_queued_signal = 0;
+		cpudecoder = decoder;
+		throw int(x);
+	}
+	LOG_MSG("CPU: queued reset");
 	/* The dynamic core goes back in after the reset, also when the reset continues by an
 	 * exception (a full system reset): no generated code is on the stack here, which the reset
 	 * sees from the decoder still being this one. With the dynamic core already back, it took
@@ -3847,22 +3861,73 @@ static Bits Reset_Decode(void) {
 	return 0;
 }
 
-void On_Software_CPU_Reset_By_IO() {
-	bool dynamic = false;
-#if C_DYNAMIC_X86
-	if (cpudecoder == &CPU_Core_Dyn_X86_Run) dynamic = true;
-#endif
-#if C_DYNREC
-	if (cpudecoder == &CPU_Core_Dynrec_Run) dynamic = true;
-#endif
-	if (cpudecoder == &Reset_Decode) return;
-	if (!dynamic) {
-		On_Software_CPU_Reset();
-		return;
-	}
+static void CPU_QueueReset(int signal) {
+	reset_queued_signal = signal;
 	reset_queued_decoder = cpudecoder;
 	cpudecoder = &Reset_Decode;
 	CPU_Cycles = 0;
+}
+
+/* Does this decoder run generated code? The KVM core does while it has the guest on the dynamic core. */
+bool CPU_DecoderIsDynamic(CPU_Decoder *decoder) {
+#if C_DYNAMIC_X86
+	if (decoder == &CPU_Core_Dyn_X86_Run) return true;
+#endif
+#if C_DYNREC
+	if (decoder == &CPU_Core_Dynrec_Run) return true;
+#endif
+#if C_KVM
+	bool CPU_Core_KVM_OnDynamicCore(void);
+	if (decoder == &CPU_Core_KVM_Run) return CPU_Core_KVM_OnDynamicCore();
+#endif
+	return false;
+}
+
+void On_Software_CPU_Reset_By_IO() {
+	if (cpudecoder == &Reset_Decode) return;
+	/* from a page fault handler in a nested loop */
+	if (cpu_exception_catchers != 0) throw CPUResetException();
+	if (!CPU_DecoderIsDynamic(cpudecoder)) {
+		On_Software_CPU_Reset();
+		return;
+	}
+	CPU_QueueReset(0);
+}
+
+unsigned int cpu_exception_catchers = 0;
+unsigned int cpu_generated_nested = 0;
+
+/* The delivery of a fault can itself page fault, whose handler then runs in a nested loop, and can end in a
+ * triple fault. The reset (and the main loop's int signals) leave all that by a C++ exception, which is
+ * caught here because it cannot go on through generated code, and continued from the main loop. Of several
+ * of these calls on the host's stack the outermost one does it. */
+bool CPU_ExceptionCatchReset(Bitu which,Bitu error) {
+	cpu_exception_catchers++;
+	try {
+		CPU_Exception(which,error);
+	}
+	catch (const CPUResetException&) {
+		if (--cpu_exception_catchers != 0) throw;
+		CPU_Exception_Level_Reset();
+		PAGING_AbandonNestedFaults();
+		CPU_QueueReset(0);
+		return false;
+	}
+	catch (int x) {
+		if (--cpu_exception_catchers != 0) throw;
+		CPU_Exception_Level_Reset();
+		PAGING_AbandonNestedFaults();
+		/* 4: the CPU was reset and the guest goes on at its CMOS shutdown address */
+		if (x != 4) CPU_QueueReset(x);
+		CPU_Cycles = 0;
+		return false;
+	}
+	catch (...) {
+		cpu_exception_catchers--;
+		throw;
+	}
+	cpu_exception_catchers--;
+	return true;
 }
 
 void CPU_HLT(uint32_t oldeip) {

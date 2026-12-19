@@ -1725,6 +1725,13 @@ void On_Software_CPU_Reset() {
         }
     }
 
+    /* in a page fault handler that generated code waits for: the exception cannot get out */
+    if (cpu_generated_nested != 0) {
+        LOG_MSG("Reset in a nested page fault on the dynamic core: restarting DOSBox-X");
+        try { RebootLanguage(""); } catch (int) { }
+        exit(0);
+    }
+
 #if C_DYNAMIC_X86
     /* this technique is NOT reliable when running the dynamic core! */
     if (cpudecoder == &CPU_Core_Dyn_X86_Run || cpudecoder == &CPU_Core_Dynrec_Run) {

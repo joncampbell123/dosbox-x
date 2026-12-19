@@ -31,6 +31,11 @@ line per case, so two runs are compared by the md5 of the output.
 | MLF | gen_mulflags.py | MUL/IMUL r/m32 and IMUL r32,r/m32(,imm) on random operands, with CF/OF read after them (SETC/SETO, PUSHFD) and with an instruction setting all flags after them (the dynamic core drops the multiply's flags then): products and CF/OF | 386 |
 | SMD | gen_smcdisp.py | a loop that rewrites the displacements of memory operands in its own block before running them: [disp16] read and write, [bx+disp16], [bp+disp16], a32 [disp32] | 386 |
 
+`triple/run.sh [dosbox-x]` is separate: triple faults and CPU resets from protected mode (no IDT,
+stack page not present, reset from the #PF handler, INT on a bad stack), each with a return to
+real mode through the CMOS shutdown byte and with a full reboot, on all four cores. It prints
+`ok` or what came instead for each case.
+
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
 protected mode themselves. Programs whose output has no line break print one checksum.
 

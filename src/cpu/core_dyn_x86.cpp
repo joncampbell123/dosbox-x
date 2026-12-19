@@ -474,7 +474,7 @@ restart_core:
 #endif
 	CodePageHandler * chandler=nullptr;
 	if (GCC_UNLIKELY(MakeCodePage(ip_point,chandler))) {
-		CPU_Exception(cpu.exception.which,cpu.exception.error);
+		if (!CPU_ExceptionCatchReset(cpu.exception.which,cpu.exception.error)) return CBRET_NONE;
 		goto restart_core;
 	}
 	if (!chandler) {

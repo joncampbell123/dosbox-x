@@ -1,4 +1,12 @@
 Next version:
+  - [AI] Fixed a guest triple fault aborting DOSBox-X on the dynamic cores
+    ("terminate called after throwing an instance of 'int'") when the
+    page faults could not be delivered because the stack was not mapped:
+    the guest reboots now, as on the other cores. Other triple faults on the
+    dynamic cores reboot the guest too, instead of restarting the DOSBox-X
+    process.
+  - [AI] Fixed a guest hang after a CPU reset (CMOS shutdown byte) out of a
+    page fault that was being handled, on the normal and dynamic cores.
   - [AI] KVM core: a guest that uses the emulated 3dfx Voodoo heavily (a
     Glide program) runs on the emulated core meanwhile, as with planar VGA
     ("kvm vga core"): every register access is an exit under KVM, and x87
