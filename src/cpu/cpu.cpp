@@ -1238,6 +1238,7 @@ doconforming:
 			CPU_SetSegAR(cs,cs_desc.GetAccessRights()); cs_desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)cs_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=cs_desc.GetBase();
+			CPU_SegUpdateFast(cs);
 			cpu.code.big=cs_desc.Big()>0;
 			Segs.val[cs]=new_cs;
 			break;
@@ -1631,6 +1632,7 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 		reg_eip=mem_readw((PhysPt)(base+(num << 2)));
 		Segs.val[cs]=mem_readw((PhysPt)(base+(num << 2)+2));
 		Segs.phys[cs]=(PhysPt)Segs.val[cs] << 4u;
+		CPU_SegUpdateFast(cs);
 		if (!cpu_allow_big16) cpu.code.big=false;
 		return;
 	} else {
@@ -1799,6 +1801,7 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 						CPU_SetSegAR(ss,n_ss_desc.GetAccessRights()); n_ss_desc.SetAccessed();
 						Segs.limit[ss]=do_seg_limits? (PhysPt)n_ss_desc.GetLimit():((PhysPt)(~0UL));
 						Segs.phys[ss]=n_ss_desc.GetBase();
+						CPU_SegUpdateFast(ss);
 						Segs.val[ss]=n_ss;
 						if (n_ss_desc.Big()) {
 							cpu.stack.big=true;
@@ -2122,6 +2125,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 			CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=n_cs_desc.GetBase();
+			CPU_SegUpdateFast(cs);
 			cpu.code.big=n_cs_desc.Big()>0;
 			Segs.val[cs]=(uint16_t)n_cs_sel;
 			reg_eip=n_eip;
@@ -2177,6 +2181,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 			CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=n_cs_desc.GetBase();
+			CPU_SegUpdateFast(cs);
 			cpu.code.big=n_cs_desc.Big()>0;
 			Segs.val[cs]=n_cs_sel;
 
@@ -2270,6 +2275,7 @@ CODE_jmp:
 			CPU_SetSegAR(cs,desc.GetAccessRights()); desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=desc.GetBase();
+			CPU_SegUpdateFast(cs);
 			cpu.code.big=desc.Big()>0;
 			Segs.val[cs]=(uint16_t)((selector & 0xfffc) | cpu.cpl);
 			reg_eip=(uint32_t)offset;
@@ -2350,6 +2356,7 @@ CODE_jmp:
 					CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 					Segs.limit[cs]  = do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 					Segs.phys[cs]	= n_cs_desc.GetBase();
+					CPU_SegUpdateFast(cs);
 					Segs.val[cs]	= (uint16_t)((n_cs_sel & 0xfffc) | cpu.cpl);
 					cpu.code.big	= n_cs_desc.Big()>0;
 					reg_eip			= (uint32_t)n_eip;
@@ -2456,6 +2463,7 @@ call_code:
 			CPU_SetSegAR(cs,call.GetAccessRights()); call.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)call.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=call.GetBase();
+			CPU_SegUpdateFast(cs);
 			cpu.code.big=call.Big()>0;
 			Segs.val[cs]=(uint16_t)((selector & 0xfffc) | cpu.cpl);
 			return;
@@ -2604,6 +2612,7 @@ call_code:
 						CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 						Segs.limit[cs]  = do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 						Segs.phys[cs]	= n_cs_desc.GetBase();
+						CPU_SegUpdateFast(cs);
 						Segs.val[cs]	= (uint16_t)((n_cs_sel & 0xfffc) | cpu.cpl);
 						cpu.code.big	= n_cs_desc.Big()>0;
 						reg_eip			= (uint32_t)n_eip;
@@ -2657,6 +2666,7 @@ call_code:
 					CPU_SetSegAR(cs,n_cs_desc.GetAccessRights()); n_cs_desc.SetAccessed();
 					Segs.limit[cs]  = do_seg_limits? (PhysPt)n_cs_desc.GetLimit():((PhysPt)(~0UL));
 					Segs.phys[cs]	= n_cs_desc.GetBase();
+					CPU_SegUpdateFast(cs);
 					Segs.val[cs]	= (uint16_t)((n_cs_sel & 0xfffc) | cpu.cpl);
 					cpu.code.big	= n_cs_desc.Big()>0;
 					reg_eip			= (uint32_t)n_eip;
@@ -2806,6 +2816,7 @@ RET_same_level:
 			CPU_SetSegAR(cs,desc.GetAccessRights()); desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=desc.GetBase();
+			CPU_SegUpdateFast(cs);
 			cpu.code.big=desc.Big()>0;
 			Segs.val[cs]=(uint16_t)selector;
 			reg_eip=offset;
@@ -2893,6 +2904,7 @@ RET_same_level:
 			CPU_SetSegAR(cs,desc.GetAccessRights()); desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=desc.GetBase();
+			CPU_SegUpdateFast(cs);
 			cpu.code.big=desc.Big()>0;
 			Segs.val[cs]=(uint16_t)((selector&0xfffc) | cpu.cpl);
 			reg_eip=offset;
@@ -3070,6 +3082,7 @@ void CPU_Snap_Back_Forget() {
 	Segs.phys[fs]=(PhysPt)SegValue(fs) << 4u;
 	Segs.phys[gs]=(PhysPt)SegValue(gs) << 4u;
 	Segs.phys[ss]=(PhysPt)SegValue(ss) << 4u;
+	CPU_SegUpdateFastAll();
 
 	snap_cpu_snapped = false;
 }
@@ -3471,6 +3484,7 @@ bool XMS_InitFlatRealMode(void) {
 		if (Segs.limit[ds] != 0xFFFFFFFFul || Segs.limit[es] != 0xFFFFFFFFul) {
 			Segs.limit[ds] = 0xFFFFFFFFul;
 			Segs.limit[es] = 0xFFFFFFFFul;
+			CPU_SegUpdateFast(ds); CPU_SegUpdateFast(es);
 			return true;
 		}
 	}
@@ -3482,6 +3496,7 @@ bool CPU_SetSegGeneral(SegNames seg,uint16_t value) {
 	if (!cpu.pmode || (reg_flags & FLAG_VM)) {
 		Segs.val[seg]=value;
 		Segs.phys[seg]=(PhysPt)value << 4u;
+		CPU_SegUpdateFast(seg);
 		if (seg==ss) {
 			cpu.stack.big=false;
 			cpu.stack.mask=0xffff;
@@ -4987,6 +5002,7 @@ void CPU_OnReset(Section* sec) {
 		SegSet16(cs,0xF000);
 		reg_eip=0xFFF0;
 		Segs.phys[cs]=0xFFFF0000;
+		CPU_SegUpdateFast(cs);
 	}
 	else if (CPU_ArchitectureType == CPU_ARCHTYPE_286) {
 		/* 286 starts at F000:FFF0 (FFFF0) */

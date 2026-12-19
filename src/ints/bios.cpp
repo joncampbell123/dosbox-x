@@ -6565,6 +6565,7 @@ void PC98_EXTMEMCPY(void) {
     Segs.limit[ds] = 0xFFFF;
     Segs.limit[es] = 0xFFFF;
     Segs.limit[ss] = 0xFFFF;
+    CPU_SegUpdateFastAll();
 
     CALLBACK_SCF(false);
 }
@@ -8257,6 +8258,7 @@ static Bitu INT15_Handler(void) {
             Segs.limit[ds] = 0xFFFF;
             Segs.limit[es] = 0xFFFF;
             Segs.limit[ss] = 0xFFFF;
+            CPU_SegUpdateFastAll();
             CALLBACK_SCF(false);
             break;
         }   

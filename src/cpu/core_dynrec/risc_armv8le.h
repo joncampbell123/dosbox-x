@@ -1516,14 +1516,14 @@ static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg addr,HostReg reg,
 
 /* The page and TLB part of the fast path: the size byte access at the linear address in addr
  * (32 bits), a read into reg (zero extended) or a write of reg; branches to the slow path go
- * into fix. rmw (reads only): the page must also have a direct write pointer, so the write that
+ * into fix (a page crossing into crossfix when given). rmw (reads only): the page must also have a direct write pointer, so the write that
  * follows cannot fault (the read-modify-write reads, see dynrec_rmw_unwritable).
  * Uses x10, x11, and for writes x12, x16, x17 (gen_im_codepage_write). */
-static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsigned int size,bool write,bool rmw=false) {
+static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsigned int size,bool write,bool rmw=false,DrcInlineMemFix* crossfix=nullptr) {
 	if (size>1) {
 		cache_addd( UBFM(temp1, addr, 0, 11) );				// ubfx w10, addr, #0, #12
 		cache_addd( CMP_IMM(temp1, 0x1000u-size, 0) );			// cmp w10, #(0x1000-size)
-		gen_im_jcc(fix, B_COND(DRC_CC_HI));				// b.hi slow: crosses the page
+		gen_im_jcc(crossfix ? *crossfix : fix, B_COND(DRC_CC_HI));	// b.hi slow: crosses the page
 	}
 	cache_addd( UBFM(temp1, addr, 12, 31) );				// lsr w10, addr, #12: the page
 	if (rmw && !write) {
@@ -1553,10 +1553,16 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsi
 
 // the segment check part: the offset of the size byte access at the linear address in addr
 // through segment seg must be within the limit of a Segs_fast segment that allows the access.
-// Uses x14, x15, x16.
-static void gen_im_seg_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size,bool write,unsigned int seg) {
+// With flat, a flat segment (SEGS_FAST_FLAT) skips the limit compare: *flat is that branch, to
+// be filled where the check is done; only for an access that goes to the slow path when it
+// crosses a page, as one wrapping past 4 GB does. Uses x14, x15, x16.
+static void gen_im_seg_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size,bool write,unsigned int seg,uint8_t** flat=nullptr) {
 	gen_im_ld(HOST_x15, &Segs_fast[seg], 1);				// ldrb w15, [Segs_fast+seg]
 	gen_im_jcc(fix, TBZ(HOST_x15, write ? 1 : 0));				// tbz w15, #read 0 / write 1, slow
+	if (flat) {
+		*flat = cache.pos;
+		cache_addd( TBNZ(HOST_x15, 2) );				// tbnz w15, #2, checked: flat
+	}
 	gen_im_ld(HOST_x15, &Segs.phys[seg], 4);				// ldr w15, [Segs.phys+seg]
 	cache_addd( SUB_REG_LSL_IMM(HOST_x14, addr, HOST_x15, 0) );		// sub w14, addr, w15: the offset
 	if (size>1) {
@@ -1577,8 +1583,13 @@ static void gen_im_seg_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size
 #define DRC_INLINE_MEM_TLBFIX
 static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg,bool rmw=false,DrcInlineMemFix* tlbfix=nullptr) {
 	DrcInlineMemFix fix;
-	if (seg!=DRC_IM_NOSEG) gen_im_seg_check(fix, addr, size, write, seg);
-	gen_im_tlb_access((tlbfix && seg!=DRC_IM_NOSEG) ? *tlbfix : fix, addr, reg, size, write, rmw);
+	if (seg!=DRC_IM_NOSEG) {
+		uint8_t* flat=nullptr;
+		gen_im_seg_check(fix, addr, size, write, seg, &flat);
+		gen_im_patch(flat);
+	}
+	// a page crossing goes to the full check: flat skipped the wrap past 4 GB
+	gen_im_tlb_access((tlbfix && seg!=DRC_IM_NOSEG) ? *tlbfix : fix, addr, reg, size, write, rmw, &fix);
 	uint8_t* done = gen_im_b();						// b over the slow path
 	gen_im_fill_all(fix);
 	return done;

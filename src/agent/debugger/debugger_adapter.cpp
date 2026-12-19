@@ -1030,6 +1030,7 @@ static bool AgentLoadCodeSegment(std::uint16_t selector, std::string* error)
     if (!cpu.pmode || (reg_flags & FLAG_VM)) {
         Segs.val[cs] = selector;
         Segs.phys[cs] = static_cast<PhysPt>(selector) << 4u;
+        CPU_SegUpdateFast(cs);
         if (reg_flags & FLAG_VM)
             CPU_SetSegV86Hidden(cs);
         return true;
@@ -1059,6 +1060,7 @@ static bool AgentLoadCodeSegment(std::uint16_t selector, std::string* error)
     CPU_SetSegAR(cs,desc.GetAccessRights());
     Segs.limit[cs] = do_seg_limits ? static_cast<PhysPt>(desc.GetLimit()) : static_cast<PhysPt>(~0UL);
     Segs.phys[cs] = desc.GetBase();
+    CPU_SegUpdateFast(cs);
     cpu.code.big = desc.Big() > 0;
     Segs.val[cs] = selector;
     return true;

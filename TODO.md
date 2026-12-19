@@ -636,6 +636,7 @@ Dynrec also falls back to the normal core when paging is on.
     | idle skipping of call loops (dyn_idle.h, see Idle loop skipping) | 8.0 s |
     | slow path of a checked access whose limit check passed inline: no second check (DYNREC_SEG_CHECKED); unchained VGA write*_checked without a second virtual call | 7.84 s |
     | INC/DEC dword before a Jcc (MOV/LEA in between allowed, dyn_jcc_soon) inline, CF from the block's previous flag op (gen_incdec_dword_inline) | 7.71 s |
+    | Segs_fast bit 2 (SEGS_FAST_FLAT, base 0 and limit FFFFFFFFh): the inline check skips the limit compare | 7.65 s |
     cputest (normal vs dynamic_rec, 486 and pentium) gives the README results after every
     step; Windows 3.1 (386 enhanced mode, paging) starts. Tried and dropped: the dispatch
     lookup at each exit instead of the shared stub (0.5% slower, as on x86-64).
@@ -645,7 +646,10 @@ Dynrec also falls back to the normal core when paging is on.
     and Segs.limit are written in about 100 places that would have to keep a flag current.
     The dispatch lookup at each near RET instead of the shared stub: no change.
     Doom's hot DEC is "dec dword [mem]; mov al,[eax]; mov bl,[ebx]; jnz" after an ADD in the same
-    block: get_CF of t_ADDd was 113M calls a timedemo. Left: the unchained VGA writes (Doom) still go through the helper call, about
+    block: get_CF of t_ADDd was 113M calls a timedemo. SEGS_FAST_FLAT needs CPU_SegUpdateFast() after
+    every write of Segs.phys/Segs.limit (cpu.cpp, bios.cpp, the debugger adapter; SegSet16 does it);
+    a build recomputing Segs_fast at every CPU_Core_Dynrec_Run entry found no stale bit while Windows
+    3.1 and 95 start. Left: the unchained VGA writes (Doom) still go through the helper call, about
     10% of the CPU time.
     Left: DRC_INLINE_FPU_CHECKS (its code is x86 in decoder.h, needs backend functions),
     guest registers in host registers, INC/DEC and ALU ops without a following Jcc still
