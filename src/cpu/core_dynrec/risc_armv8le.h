@@ -1887,6 +1887,44 @@ static void gen_lazyflags_dword(Bitu ftype) {
 	gen_im_st(HOST_x17, &lflags.type, 8);				// str x17, [type]
 }
 
+/* INC (inc) or DEC of the dword in FC_OP1 into FC_RETOP whose flags the next instruction (a Jcc)
+ * reads, done in the generated code instead of dynrec_inc_dword/dynrec_dec_dword: those keep CF by
+ * LoadCF, get_CF of the lazy flags before. prev is the type of the block's last flag-setting
+ * instruction; when lflags.type is that at run time, CF comes from redoing it on the host
+ * (gen_flags_redo), or stays in reg_flags (t_UNKNOWN, INC, DEC). Any other type goes to the slow
+ * path, the helper call that follows. Returns the branch over it, or nullptr when there is no
+ * inline form for prev. Uses x10-x12, x16, x17. */
+#define DRC_INLINE_INCDEC
+
+static uint8_t* gen_incdec_dword_inline(bool inc,Bitu prev) {
+	DrcFlagKind kind=DRC_FK_ADD;
+	Bitu size=2;
+	bool need_cf=true;
+	if (prev==t_UNKNOWN || (prev>=t_INCb && prev<=t_DECd)) need_cf=false;
+	else if (!gen_flag_kind(prev,kind,size) || !gen_flag_cc_ok(kind,size,2)) return nullptr;
+	if (prev>=4096) return nullptr;
+	DrcInlineMemFix fix;
+	gen_im_ld(temp1, &lflags.type, 4);				// ldr w10, [lflags.type]
+	cache_addd( CMP_IMM(temp1, prev, 0) );				// cmp w10, #prev
+	gen_im_jcc(fix, B_COND(DRC_CC_NE));				// b.ne slow
+	if (need_cf) {
+		gen_flags_redo(kind,size==0 ? 24u : (size==1 ? 16u : 0u));
+		cache_addd( CSET(temp2, gen_flag_add_sense(kind) ? DRC_CC_CS : DRC_CC_CC) );	// cset w11, CF
+		gen_im_ld(temp1, &reg_flags, 4);			// ldr w10, [reg_flags]
+		cache_addd( 0x33000000 + temp1 + (temp2 << 5) );		// bfi w10, w11, #0, #1
+		gen_im_st(temp1, &reg_flags, 4);			// str w10, [reg_flags]
+	}
+	gen_im_st(FC_OP1, &lflags.var1, 4);				// str w0, [var1]
+	if (inc) cache_addd( ADD_IMM(FC_RETOP, FC_OP1, 1, 0) );		// add w0, w0, #1
+	else cache_addd( SUB_IMM(FC_RETOP, FC_OP1, 1, 0) );		// sub w0, w0, #1
+	gen_im_st(FC_RETOP, &lflags.res, 4);				// str w0, [res]
+	gen_mov_dword_to_reg_imm(HOST_x17, (uint32_t)(inc ? t_INCd : t_DECd));
+	gen_im_st(HOST_x17, &lflags.type, 8);				// str x17, [type]
+	uint8_t* done = gen_im_b();					// b over the slow path
+	gen_im_fill_all(fix);
+	return done;
+}
+
 /* The Jcc (cc in BR_* order, the x86 condition code) right after gen_lazyflags_dword: lflags.type
  * is ftype for sure, so the op is redone on the host from the stored lazy flags and the branch is
  * taken on the host flags (the code in between changed them). Returns the position of the taken

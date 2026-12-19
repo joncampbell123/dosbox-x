@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # Jcc right after an ALU op or INC/DEC that follows another flag-setting instruction in the
-# same block (LJC1.COM .. LJC6.COM): for each previous op, middle op and value set, the 16
+# same block (LJC1.COM .. LJC7.COM): for each previous op, middle op and value set, the 16
 # conditions as taken (1) or not (0) and the flags after the middle op (PUSHFD).
 # The dynamic cores set the lazy flags of a dword ALU op or INC/DEC inline when a Jcc follows
 # and take that Jcc on the host flags; INC/DEC first need CF of the previous op.
-# Groups 5 and 6 put MOV/LEA/PUSH/POP (no flag changes) between the op and the Jcc.
+# Groups 5 and 6 put MOV/LEA/PUSH/POP (no flag changes) between the op and the Jcc; group 7
+# has INC/DEC of a dword in memory.
 # Output lines: "prev | mid:" then per value set the 16-bit condition mask and the flags byte
 # (low 8 bits) and OF (bit 11), as hex.
 # usage: gen_lazyjcc.py outdir  (writes the .asm files there; build.sh assembles them with nasm)
@@ -19,7 +20,9 @@ GROUPS=[['add edx,ebx','sub edx,ebx','cmp edx,ebx'],
         ['cmp dx,bx','dec dx','inc dl'],
         # instructions that leave the flags alone between the op and the Jcc
         ['add edx,ebx|mov [tmp],dl','cmp edx,ebx|mov esi,[di]|lea esi,[ebx+esi*2+4]','test edx,ebx|push edx|pop esi'],
-        ['dec edx|mov byte [tmp],5|mov si,1234h','inc edx|mov word [tmp],ax|mov [tmp+2],dh','sub edx,ebx|mov esi,[tmp]|mov ecx,eax|mov ax,7']]
+        ['dec edx|mov byte [tmp],5|mov si,1234h','inc edx|mov word [tmp],ax|mov [tmp+2],dh','sub edx,ebx|mov esi,[tmp]|mov ecx,eax|mov ax,7'],
+        # INC/DEC of a dword in memory (the operand from edx, stored by a MOV after the previous op)
+        ['mov [tmp],edx|dec dword [tmp]|mov al,[di]|mov bl,[di+4]','mov [tmp],edx|inc dword [tmp]','mov [tmp],edx|dec dword [tmp]|lea esi,[ebx+esi*2+4]|mov edx,[tmp]']]
 # edx, ebx, ecx, eax
 VALS=[(0,0,0,0),(1,1,0,0),(0,1,1,0),(0xffffffff,1,1,0xffffffff),(0x7fffffff,0xffffffff,0x80000000,0x7fffffff),
       (0x80000000,1,0xffffffff,1),(0x7fffffff,0,5,3),(0xffffffff,0xffffffff,3,5),

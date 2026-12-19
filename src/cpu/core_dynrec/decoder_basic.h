@@ -1841,6 +1841,40 @@ static bool dyn_next_is_jcc(void) {
 	return b==0x0f && (mem_readb(decode.code+1)&0xf0)==0x80;
 }
 
+// a Jcc comes after at most 3 MOV/LEA (88h-8Bh, 8Dh, without prefixes) that leave the flags
+// as they are, all in the current code page: the flags of the current instruction are read
+static bool dyn_jcc_soon(void) {
+	Bitu idx=decode.page.index;
+	PhysPt at=decode.code;
+	for (unsigned int n=0;n<4;n++) {
+		if (idx+2>=4096) return false;
+		const uint8_t b=mem_readb(at);
+		if (b>=0x70 && b<=0x7f) return true;
+		if (b==0x0f) return (mem_readb(at+1)&0xf0)==0x80;
+		if (n==3 || !((b>=0x88 && b<=0x8b) || b==0x8d)) return false;
+		const uint8_t modrm=mem_readb(at+1);
+		const unsigned int mod=modrm>>6u,rm=modrm&7u;
+		Bitu len=2;
+		if (decode.big_addr) {
+			if (mod!=3 && rm==4) {
+				if (idx+2>=4095) return false;
+				const uint8_t sib=mem_readb(at+2);
+				len++;
+				if (mod==0 && (sib&7u)==5) len+=4;
+			}
+			if (mod==0 && rm==5) len+=4;
+			else if (mod==1) len+=1;
+			else if (mod==2) len+=4;
+		} else {
+			if (mod==0 && rm==6) len+=2;
+			else if (mod==1) len+=1;
+			else if (mod==2) len+=2;
+		}
+		idx+=len;
+		at+=(PhysPt)len;
+	}
+	return false;
+}
 #endif
 
 // the current function needs the condition flags thus reset the queue

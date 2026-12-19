@@ -24,7 +24,7 @@ line per case, so two runs are compared by the md5 of the output.
 | IDL | gen_idle.py | loops waiting on the BIOS tick: A latches the PIT right after each tick (timer interrupt latency, "A ok" if all are small), B counts loop passes per tick (speed), C has two more idle loop forms | 386 |
 | UDF1-4 | gen_undef.py | raw flags left undefined by the manuals, each case from all flags clear and all set: MUL/IMUL, BT*, BSF/BSR (UDF1); SHL/SHR/SAR by CL 0-33 (UDF2); ROL/ROR/RCL/RCR by CL 0-33, SHLD/SHRD (UDF3); DAA/DAS/AAA/AAS for all AL, AAM/AAD (UDF4) | 386 |
 | CPUINFO | gen_cpuinfo.py | which of EFLAGS.AC/ID toggle, CPUID leaves 0-3 and 80000000h-80000008h, CR0 | 386 |
-| LJC1-6 | gen_lazyjcc.py | Jcc after an ALU op or INC/DEC that follows another flag-setting op in the same block (all 16 conditions, flags after the op); LJC5/6 with MOV/LEA/PUSH/POP before the Jcc | 386 |
+| LJC1-7 | gen_lazyjcc.py | Jcc after an ALU op or INC/DEC that follows another flag-setting op in the same block (all 16 conditions, flags after the op); LJC5/6 with MOV/LEA/PUSH/POP before the Jcc, LJC7 INC/DEC of a dword in memory | 386 |
 
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
 protected mode themselves. Programs whose output has no line break print one checksum.
@@ -51,6 +51,7 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | ROTNOP | 158 20bcdc4f | same |
 | LJC1 / LJC2 / LJC3 | 48 d26c4526 / 48 22f2d90e / 48 4f304a25 | same |
 | LJC4 / LJC5 / LJC6 | 48 63cc7faf / 48 d0bebd98 / 48 ab9e9a83 | same |
+| LJC7 | 48 83ff9598 | same |
 | UDF1 | 28: normal and dynamic_x86 0eba2539, dynamic_rec 93ba9aac | 28 d6a94f0b |
 | UDF2 / UDF3 / UDF4 | 72 b896387d / 112 bc092785 / 96 c8f41744 | same |
 
@@ -68,7 +69,7 @@ tool/remctl/serial). CPUINFO: EFLAGS.AC and ID toggle, CPUID max leaf 1, "Genuin
 signature 00000435, features 00000003 (FPU, VME), CR0 00000010.
 
 * The same as DOSBox-X at cputype=486 on all cores: LZG, ADS8/16/32, SHS16/32, IDN8/16/32, STR,
-  SLM, LJC1-6, IDL ("A ok"; the B calibration counts measure speed), and PFW and ROTNOP's #PF
+  SLM, LJC1-7, IDL ("A ok"; the B calibration counts measure speed), and PFW and ROTNOP's #PF
   column (every rotate or shift to memory faults on a read-only page, also with CL=0, 32 and
   RCL/RCR by 9/17).
 * Different only in undefined flags, at first: BTV (SETcc after IMUL), RMW (OF of RCL by 9),

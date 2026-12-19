@@ -724,8 +724,26 @@ static void dyn_sop_byte_gencall(SingleOps op) {
 	}
 }
 
+#ifdef DRC_INLINE_INCDEC
+// INC/DEC dword whose flags a Jcc reads (dyn_jcc_soon; gen_incdec_dword_inline)
+static bool dyn_sop_dword_incdec_inline(SingleOps op) {
+	if ((op!=SOP_INC && op!=SOP_DEC) || !mf_functions_num || !dyn_jcc_soon()) return false;
+	const bool inc=(op==SOP_INC);
+	uint8_t* done=gen_incdec_dword_inline(inc,mf_functions[mf_functions_num-1].ftype);
+	if (!done) return false;
+	if (inc) gen_call_function_raw(dynrec_inc_dword);
+	else gen_call_function_raw(dynrec_dec_dword);
+	gen_im_fill(done);
+	dyn_queue_ftype(inc ? t_INCd : t_DECd);
+	return true;
+}
+#endif
+
 static void dyn_sop_word_gencall(SingleOps op,bool dword) {
 	if (dword) {
+#ifdef DRC_INLINE_INCDEC
+		if (dyn_sop_dword_incdec_inline(op)) return;
+#endif
 		switch (op) {
 			case SOP_INC:
 				InvalidateFlagsPartially(dynrec_inc_dword_simple,t_INCd);
