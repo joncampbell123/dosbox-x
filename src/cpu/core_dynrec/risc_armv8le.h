@@ -1917,6 +1917,32 @@ static void gen_lazyflags_dword(Bitu ftype) {
 	gen_im_st(HOST_x17, &lflags.type, 8);				// str x17, [type]
 }
 
+/* In place of the call to the full helper of a dword ALU op (dynrec_add_dword and the like), the
+ * same work in the call sequence's 5 instructions: stores var1, var2, res and type of the lazy
+ * flags (x27), the result in FC_RETOP. gen_fill_function_ptr overwrites the 5 instructions as it
+ * does the call when the flags turn out to be unused. Uses w0 (as the call) and x17. */
+#define DRC_INLINE_LAZYCALL
+#define STP32_IMM(reg1, reg2, addr, imm) (0x29000000 + (reg1) + ((reg2) << 10) + ((addr) << 5) + ((imm) << 13) )
+static_assert(offsetof(LazyFlags,var2)==4 && offsetof(LazyFlags,res)==8 && offsetof(LazyFlags,type)==16 && sizeof(lflags.type)==8,
+	"gen_lazyflags_call_dword: lflags layout");
+
+static void gen_lazyflags_call_dword(Bitu ftype) {
+	uint8_t* const start=cache.pos;
+	cache_addd( STP32_IMM(FC_OP1, FC_OP2, DRC_LFLAGS_ADDR, 0) );		// stp w0, w1, [x27]: var1, var2
+	switch (ftype) {
+		case t_ADDd: cache_addd( ADD_REG_LSL_IMM(FC_RETOP, FC_OP1, FC_OP2, 0) ); break;
+		case t_SUBd: case t_CMPd: cache_addd( SUB_REG_LSL_IMM(FC_RETOP, FC_OP1, FC_OP2, 0) ); break;
+		case t_ANDd: case t_TESTd: cache_addd( AND_REG_LSL_IMM(FC_RETOP, FC_OP1, FC_OP2, 0) ); break;
+		case t_ORd: cache_addd( ORR_REG_LSL_IMM(FC_RETOP, FC_OP1, FC_OP2, 0) ); break;
+		case t_XORd: cache_addd( EOR_REG_LSL_IMM(FC_RETOP, FC_OP1, FC_OP2, 0) ); break;
+		default: E_Exit("gen_lazyflags_call_dword: type %d",(int)ftype);
+	}
+	cache_addd( STR_IMM(FC_RETOP, DRC_LFLAGS_ADDR, 8) );			// str w0, [x27, #8]: res
+	cache_addd( MOVZ(HOST_w17, (uint32_t)ftype, 0) );			// movz w17, #ftype
+	cache_addd( STR64_IMM(HOST_x17, DRC_LFLAGS_ADDR, 16) );			// str x17, [x27, #16]: type
+	if (cache.pos!=start+DRC_CALL_SEQUENCE_SIZE) E_Exit("gen_lazyflags_call_dword: size");
+}
+
 /* INC (inc) or DEC of the dword in FC_OP1 into FC_RETOP whose flags the next instruction (a Jcc)
  * reads, done in the generated code instead of dynrec_inc_dword/dynrec_dec_dword: those keep CF by
  * LoadCF, get_CF of the lazy flags before. prev is the type of the block's last flag-setting

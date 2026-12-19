@@ -447,6 +447,12 @@ static void dyn_dop_byte_gencall(DualOps op) {
 	}
 }
 
+#ifdef DRC_INLINE_LAZYCALL
+#define DYN_DWORD_LAZYCALL(fct,ftype) gen_lazyflags_call_dword(ftype)
+#else
+#define DYN_DWORD_LAZYCALL(fct,ftype) gen_call_function_raw(fct)
+#endif
+
 #ifdef DRC_INLINE_LAZYFLAGS
 // the flags of the dword ALU op are read by the next instruction, a Jcc: set the lazy flags in
 // the generated code (gen_lazyflags_dword) instead of calling the helper
@@ -480,7 +486,7 @@ static void dyn_dop_word_gencall(DualOps op,bool dword) {
 		switch (op) {
 			case DOP_ADD:
 				InvalidateFlags(dynrec_add_dword_simple,t_ADDd);
-				gen_call_function_raw(dynrec_add_dword);
+				DYN_DWORD_LAZYCALL(dynrec_add_dword,t_ADDd);
 				break;
 			case DOP_ADC:
 				AcquireFlags(FLAG_CF);
@@ -489,7 +495,7 @@ static void dyn_dop_word_gencall(DualOps op,bool dword) {
 				break;
 			case DOP_SUB:
 				InvalidateFlags(dynrec_sub_dword_simple,t_SUBd);
-				gen_call_function_raw(dynrec_sub_dword);
+				DYN_DWORD_LAZYCALL(dynrec_sub_dword,t_SUBd);
 				break;
 			case DOP_SBB:
 				AcquireFlags(FLAG_CF);
@@ -498,23 +504,23 @@ static void dyn_dop_word_gencall(DualOps op,bool dword) {
 				break;
 			case DOP_CMP:
 				InvalidateFlags(dynrec_cmp_dword_simple,t_CMPd);
-				gen_call_function_raw(dynrec_cmp_dword);
+				DYN_DWORD_LAZYCALL(dynrec_cmp_dword,t_CMPd);
 				break;
 			case DOP_XOR:
 				InvalidateFlags(dynrec_xor_dword_simple,t_XORd);
-				gen_call_function_raw(dynrec_xor_dword);
+				DYN_DWORD_LAZYCALL(dynrec_xor_dword,t_XORd);
 				break;
 			case DOP_AND:
 				InvalidateFlags(dynrec_and_dword_simple,t_ANDd);
-				gen_call_function_raw(dynrec_and_dword);
+				DYN_DWORD_LAZYCALL(dynrec_and_dword,t_ANDd);
 				break;
 			case DOP_OR:
 				InvalidateFlags(dynrec_or_dword_simple,t_ORd);
-				gen_call_function_raw(dynrec_or_dword);
+				DYN_DWORD_LAZYCALL(dynrec_or_dword,t_ORd);
 				break;
 			case DOP_TEST:
 				InvalidateFlags(dynrec_test_dword_simple,t_TESTd);
-				gen_call_function_raw(dynrec_test_dword);
+				DYN_DWORD_LAZYCALL(dynrec_test_dword,t_TESTd);
 				break;
 			default: IllegalOptionDynrec("dyn_dop_dword_gencall");
 		}

@@ -667,6 +667,11 @@ Dynrec also falls back to the normal core when paging is on.
     Eden 28.35 -> 27.82 s of CPU in 40 s (it runs in real time; most of it is the rest of
     the emulation). Left in Eden: float80 conversions (convertFrom, convertToIEEE), the
     CheckInputs/CheckInputDenormals/exception checks of each FPU op.
+    Dword ADD/SUB/CMP/AND/OR/XOR/TEST whose flags stay live (no Jcc right after) store the lazy
+    flags in the call sequence's 5 instructions (gen_lazyflags_call_dword: stp var1/var2, op,
+    str res, movz+str type) instead of calling dynrec_add_dword and the like; the flags
+    optimization still overwrites the slot. The helpers left the profile (about 1% of the Doom
+    samples); the time difference is in the noise. Windows 95 and 3.1 start.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
