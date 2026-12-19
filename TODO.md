@@ -706,8 +706,11 @@ Dynrec also falls back to the normal core when paging is on.
     CheckInputDenormals when both operands are valid host doubles, finite and not subnormal, the
     memory operand not from a denormal, and the divisor nonzero (fpu_detail::InputsOrdinary):
     Eden 21.5 -> 20.8 s. cputest FPA (special operands, register and memory forms) gives the
-    same output before and after. Left in Eden: CheckException after each op, StackValid,
-    FPU_FPOP, FXCH, FLD ST(i), convertToIEEE (FST of 80-bit values), dynrec_movsd_dword.
+    same output before and after. FLD ST(i) of a register held as a double pushes the double
+    (it converted to 80 bits and back): Eden 21.1 -> 20.6 s, Explora 13.6 -> 13.25 s; FPA has
+    FLD ST(i) cases (valid, full stack, empty register). Left in Eden: CheckException after
+    each op, StackValid, FPU_FPOP, FXCH, convertToIEEE (FST of 80-bit values),
+    dynrec_movsd_dword (REP MOVSD to VGA memory: a handler call per dword).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

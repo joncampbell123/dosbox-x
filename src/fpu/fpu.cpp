@@ -532,6 +532,10 @@ void FPU_FINIT()
 void FPU_FLD(int src)
 {
     fpu.sw.C1 = 0;
+#ifdef FPU_FAST_DOUBLE_LOADS
+    // a register held as a double: push the double (the full path converts it to 80 bits and back)
+    if (fpu.regvalid[src] && !fpu.use80[src] && fpu_PushExactDouble(fpu.regs[src].v)) return;
+#endif
     fpu_detail::StackValid(src);
 
     FPU_Reg_80 value = {};

@@ -26,7 +26,7 @@ line per case, so two runs are compared by the md5 of the output.
 | CPUINFO | gen_cpuinfo.py | which of EFLAGS.AC/ID toggle, CPUID leaves 0-3 and 80000000h-80000008h, CR0 | 386 |
 | LJC1-7 | gen_lazyjcc.py | Jcc after an ALU op or INC/DEC that follows another flag-setting op in the same block (all 16 conditions, flags after the op); LJC5/6 with MOV/LEA/PUSH/POP before the Jcc, LJC7 INC/DEC of a dword in memory | 386 |
 | FPC | gen_fpuconv.py | x87 FST dword of scaled quotients in all four rounding modes (rounding, overflow, underflow, zero; stored bits and C1/PE/UE/OE/IE), and FLD dword (all bit patterns), FILD dword/word stored with FSTP qword | 386 + FPU |
-| FPA | gen_fpuarith.py | x87 FADD/FSUB/FSUBR/FMUL/FDIV/FDIVR, register and memory (dword) forms, on every pair of special operands (zero, -0, infinities, QNaN, SNaN, huge, tiny, subnormal, denormal float), exceptions masked: result and status word | 386 + FPU |
+| FPA | gen_fpuarith.py | x87 FADD/FSUB/FSUBR/FMUL/FDIV/FDIVR, register and memory (dword) forms, on every pair of special operands (zero, -0, infinities, QNaN, SNaN, huge, tiny, subnormal, denormal float), exceptions masked: result and status word; FLD ST(i) from a valid register, onto a full stack, from an empty one | 386 + FPU |
 | SMD | gen_smcdisp.py | a loop that rewrites the displacements of memory operands in its own block before running them: [disp16] read and write, [bx+disp16], [bp+disp16], a32 [disp32] | 386 |
 
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
@@ -57,7 +57,7 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | LJC7 | 48 83ff9598 | same |
 | SMD | 1 fb58c49d (normal and dynamic_rec; dynamic_x86 not run) | same |
 | FPC | 2 2ec3e1a4 (normal and dynamic_rec; dynamic_x86 not run) | same |
-| FPA | 6 9532485e (normal and dynamic_rec; dynamic_x86 not run) | same |
+| FPA | 6 ef0f21cc (normal and dynamic_rec; dynamic_x86 not run) | same |
 | UDF1 | 28: normal and dynamic_x86 0eba2539, dynamic_rec 93ba9aac | 28 d6a94f0b |
 | UDF2 / UDF3 / UDF4 | 72 b896387d / 112 bc092785 / 96 c8f41744 | same |
 

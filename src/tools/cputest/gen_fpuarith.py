@@ -5,6 +5,7 @@
 # double with a table of floats (normal, -0, infinity, subnormal, huge, tiny, QNaN) through
 # the memory form (Fxxx dword). The result bits (FSTP qword) and the status word (C1, the
 # exception flags) after each, from FCLEX, go into one checksum per operation and form.
+# Then FLD ST(i) of each double: from a valid register, onto a full stack, from an empty one.
 # usage: gen_fpuarith.py outdir  (writes fpa.asm there; build.sh assembles it with nasm)
 import os,sys
 ops=['fadd','fsub','fsubr','fmul','fdiv','fdivr']
@@ -43,7 +44,39 @@ src = r'''	cpu 386
 	org 100h
 	fninit
 	xor ebp,ebp
-''' + ''.join(body) + r'''	mov ax,4c00h
+''' + ''.join(body) + r'''	; FLD ST(i): every value copied from ST(1) and ST(2), and with a full stack (overflow) and
+	; from an empty register; the stored copies and status words
+	xor si,si
+s_i:	fninit
+	fclex
+	fld qword [dv+si]
+	fld1
+	fld st1
+	call acc
+	fld st1
+	call acc
+	fstp st0
+	fstp st0
+	fld st0
+	call acc
+	fninit
+	mov cx,8
+s_full:	fld qword [dv+si]
+	loop s_full
+	fclex
+	fld st3
+	call acc
+	fninit
+	fld qword [dv+si]
+	ffree st1
+	fclex
+	fld st1
+	call acc
+	add si,8
+	cmp si,DVN*8
+	jb s_i
+	call outsum
+	mov ax,4c00h
 	int 21h
 
 ; result and status word of the operation into ebp
