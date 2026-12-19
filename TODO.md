@@ -671,7 +671,10 @@ Dynrec also falls back to the normal core when paging is on.
     flags in the call sequence's 5 instructions (gen_lazyflags_call_dword: stp var1/var2, op,
     str res, movz+str type) instead of calling dynrec_add_dword and the like; the flags
     optimization still overwrites the slot. The helpers left the profile (about 1% of the Doom
-    samples); the time difference is in the noise. Windows 95 and 3.1 start.
+    samples); the time difference is in the noise. PUSHAD/POPAD (Doom's column drawers, one
+    pair per column) access the 32 bytes through one TLB host pointer when the stack is 32-bit
+    and they are in one page, instead of 8 CPU_Push32/CPU_Pop32: demo1 7.41 -> 7.31 s.
+    Windows 95 and 3.1 start.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

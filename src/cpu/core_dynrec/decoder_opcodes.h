@@ -1638,8 +1638,24 @@ static void dynrec_pusha_word(void) {
 	CPU_Push16(old_sp);CPU_Push16(reg_bp);CPU_Push16(reg_si);CPU_Push16(reg_di);
 }
 
+/* the 32 bytes PUSHAD writes or POPAD reads (lin, the lowest) with a 32-bit stack, when they are
+ * in one page that the TLB has a host pointer for (else nullptr): the eight CPU_Push32/CPU_Pop32
+ * would access the same bytes there (ESP wraps as theirs, and they do not check the limit either) */
+static HostPt dynrec_pusha_block(PhysPt lin,bool write) {
+	if (cpu.stack.mask!=0xFFFFFFFFu || (lin & 0xfffu)>0xfe0u) return nullptr;
+	const HostPt tlb=write ? get_tlb_write(lin) : get_tlb_read(lin);
+	return tlb ? tlb+lin : nullptr;
+}
+
 static void dynrec_pusha_dword(void) {
 	uint32_t tmpesp = reg_esp;
+	const uint32_t new_esp = reg_esp-32u;
+	if (const HostPt p=dynrec_pusha_block((PhysPt)(SegPhys(ss)+new_esp),true)) {
+		host_writed(p+28,reg_eax);host_writed(p+24,reg_ecx);host_writed(p+20,reg_edx);host_writed(p+16,reg_ebx);
+		host_writed(p+12,tmpesp);host_writed(p+8,reg_ebp);host_writed(p+4,reg_esi);host_writed(p,reg_edi);
+		reg_esp=new_esp;
+		return;
+	}
 	CPU_Push32(reg_eax);CPU_Push32(reg_ecx);CPU_Push32(reg_edx);CPU_Push32(reg_ebx);
 	CPU_Push32(tmpesp);CPU_Push32(reg_ebp);CPU_Push32(reg_esi);CPU_Push32(reg_edi);
 }
@@ -1652,6 +1668,12 @@ static void dynrec_popa_word(void) {
 }
 
 static void dynrec_popa_dword(void) {
+	if (const HostPt p=dynrec_pusha_block((PhysPt)(SegPhys(ss)+reg_esp),false)) {
+		reg_edi=host_readd(p);reg_esi=host_readd(p+4);reg_ebp=host_readd(p+8);
+		reg_ebx=host_readd(p+16);reg_edx=host_readd(p+20);reg_ecx=host_readd(p+24);reg_eax=host_readd(p+28);
+		reg_esp+=32u;
+		return;
+	}
 	reg_edi=CPU_Pop32();reg_esi=CPU_Pop32();reg_ebp=CPU_Pop32();CPU_Pop32();	//Don't save ESP
 	reg_ebx=CPU_Pop32();reg_edx=CPU_Pop32();reg_ecx=CPU_Pop32();reg_eax=CPU_Pop32();
 }
