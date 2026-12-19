@@ -835,15 +835,27 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
 - [x] The Sims' loading screen on KVM still showed frames from a wrong start address: a
   flip's writes up to milliseconds apart there; the latch now takes only complete flips
   (KVM-TODO.md step 33). 0 bad frames in 6314 recorded.
-- [ ] The Windows 98 test image's second boot sometimes stays at the desktop until the time
-  limit: 1 of 135 KVM boots on 2026-12-18/19, and one run each of two builds before that.
-  The test program calls ExitWindowsEx(EWX_SHUTDOWN|EWX_POWEROFF|EWX_FORCE) from WIN.INI
-  run= while Explorer still starts, and in the hung run that call never returned (nothing
-  logged after it; in a good run Windows ends the program within the call): Windows begins to
-  shut down and gets stuck, so not a power off problem and not a refused call. Not seen on
-  other cores, but they had only a few runs (the normal core run first counted here was cut
-  short by its caller's time limit). Next: the guest's CS:EIP and the threads through the
-  debugger control channel in a hung run, and as many runs on the normal core.
+- [x] The Windows 98 test image sometimes did not shut down on KVM (26 of 160 boots with the
+  first SHUT.EXE, 2026-12-19): a race in Windows 98, not in the KVM core. The test program
+  forces a shutdown from WIN.INI run= while Explorer still starts, and exits at once. KERNEL32
+  then faults at BFF80EB6 (mov eax,[edx+0Ch], EDX=0: the module table entry of a process is
+  already gone) and its error box waits for a key that no longer arrives. The same fault came
+  on dynamic_x86 in 1 of 96 boots with a varying time between ExitWindowsEx() and the exit (0
+  of 128 without), and on KVM in 0 of 80 when the program stays alive. A shutdown 1-2.5 s
+  later, while Explorer fills the taskbar, can also be lost (KVM 4 of 80, dynamic_x86 1 of
+  80). From a settled desktop (15 s later) all 93 KVM boots that got there shut down. Test
+  programs should wait for the desktop to settle.
+- [ ] Windows 98 test image: a few boots in a hundred fail before SHUT.EXE runs, on KVM (6 of
+  336 that logged it) and on dynamic_x86 (4 of 176), 2026-12-19. 8 boots ran at once. Cause unknown.
+  - dynamic_x86: always "fatal exception 0E at 015F:BFF72170" (KERNEL32, POP DS) in the
+    first boot, which installs hardware and restarts.
+  - KVM: different each time: exception 0E at 0028:8BE9030D (a wild address) called from
+    C1466183; a black screen with the VMM busy (2); an empty desktop in the second boot; the
+    logo with a real-mode loop that goes through extended memory very slowly; and a page
+    fault in the VMM's fault handler at C0001408 with a bad stack, which KVM reports as
+    internal error suberror 3 (NPF while it delivers the #PF).
+  - Next: the same on the normal core and on upstream; one boot at a time (host load); without
+    the first boot's hardware installation (a settled image); devices off one by one.
 - [x] Windows 98 on dynamic_x86 "restarted itself" and ended the run: every run of the
   test image restarts once on every core (Windows finishing its setup at the first boot;
   booted a second time, the image does not), but on dynamic_x86 the queued reset
@@ -872,7 +884,8 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   recompile everything each time.
 - [x] Voodoo register and LFB writes were MMIO exits each: queued now, and a guest that uses
   the Voodoo heavily runs on the emulated core (KVM-TODO.md step 34). TRIP about 5 -> 120 fps.
-- [ ] Test a Glide game in Windows 9x and the OpenGL Voodoo output on the KVM core.
+- [x] Glide in Windows 9x and the OpenGL Voodoo output on the KVM core: NATURE95 (Vertigo,
+  1997) in Windows 98 works with the software and the OpenGL Voodoo (2026-12-19).
 - [ ] Short slices at `cycles=max` with exit-bound guests still re-arm the slice timer
   often; and `KVM_Overhead()` errs towards charging the guest, so exit-heavy guests
   at low fixed cycles can run slower than on an emulated core. Check both with the

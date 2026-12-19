@@ -683,8 +683,12 @@ throttles the guest by duty cycle.
   - **Tried and dropped:** running up to 64 plain instructions on the normal core after an
     x87 store before going back into KVM: 547 frames.
   - Regression: kvmbench, Doom, FastDoom and Quake unchanged; Windows 98 boots and shuts down
-    in 8 of 8 runs (6-10 switches at its boot screens). Not tested: a Glide game in Windows 9x,
-    the OpenGL Voodoo output.
+    in 8 of 8 runs (6-10 switches at its boot screens).
+  - **Glide in Windows 98:** NATURE95 (Vertigo, 1997; a Win32 Glide 2 demo with its own
+    `glide2x.dll`, `fxmemmap.vxd` copied to WINDOWS\SYSTEM) draws the same scenes as on the
+    dynamic core, with the software and the OpenGL Voodoo (Mesa software OpenGL). 13859
+    frames in a 200 s run against 14796 on the dynamic core, 11-17 switches.
+    Not tested: a full Glide game.
   - **Test runs need `[midi] mididevice=none`:** FluidSynth opens a PulseAudio connection in
     every DOSBox-X run, also with `SDL_AUDIODRIVER=dummy`. After some hundred runs the host's
     sound server (PipeWire) stopped answering, and DOSBox-X waited for it forever at start.
