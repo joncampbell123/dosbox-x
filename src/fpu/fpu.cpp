@@ -924,7 +924,8 @@ void FPU_FPATAN()
 
 void FPU_FPOP()
 {
-	if (FPU_NumericExceptionPending()) return;
+	// FPU_NumericExceptionPending without the call when CR0.NE is clear (the usual case)
+	if ((cpu.cr0 & CR0_NUMERICERROR) && FPU_NumericExceptionPending()) return;
 
     fpu_detail::StackValid(TOP);
 	fpu.regvalid[TOP] = false;

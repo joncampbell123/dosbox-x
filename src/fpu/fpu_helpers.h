@@ -20,7 +20,6 @@ enum class RemainderMode {
     Nearest,
 };
 
-bool CheckException();
 bool IsRealMode();
 bool UsesPacked16BitRealEnvironment();
 bool UsesLinearRealModePointers();
@@ -35,7 +34,6 @@ template <typename T> inline bool HostResultRaisesNothingNew(const T r)
 }
 uint16_t GetTag();
 InputClass ClassifyInput(int op);
-bool StackValid(int pos);
 void SetQNaN(int pos);
 void SetInfinity(int pos, bool negative);
 bool InputIsInfinity(int op);
@@ -56,6 +54,22 @@ void RaiseLoadExceptions(bool denormal, bool signaling_nan);
 bool Compare(int op1, int op2, bool ordered);
 void CompareToCpuFlags(int op1, int op2, bool ordered);
 
+
+// what CheckException does when an exception is unmasked: ES, B, the IRQ; returns true
+bool RaiseUnmaskedException();
+// an unmasked exception flag is set: ES, B and the FPU IRQ (without CR0.NE); true then
+inline bool CheckException()
+{
+    if (((fpu.sw.reg & ~fpu.cw.reg) & FPUStatusWord::exceptionMask) == 0) return false;
+    return RaiseUnmaskedException();
+}
+
+// the stack fault (IE, SF) of an empty register pos, which becomes a QNaN: false
+bool StackFault(int pos);
+inline bool StackValid(int pos)
+{
+    return fpu.regvalid[pos] || StackFault(pos);
+}
 
 /* Both operands of an arithmetic instruction are valid host doubles (use80 false: no long
  * double) that are finite and not subnormal, the memory operand (8) not from a denormal either:

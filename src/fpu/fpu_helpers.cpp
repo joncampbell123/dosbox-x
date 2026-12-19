@@ -125,13 +125,8 @@ void CalculatePartialRemainder(T& dividend, T divisor, RemainderMode mode)
 
 } // namespace
 
-bool CheckException()
+bool RaiseUnmaskedException()
 {
-    const auto raised = fpu.sw.reg & FPUStatusWord::exceptionMask;
-    const auto masked = fpu.cw.reg & FPUStatusWord::exceptionMask;
-
-    if ((raised & ~masked) == 0) return false;
-
     fpu.sw.ES = true;
     fpu.sw.B = true;
 
@@ -244,9 +239,8 @@ void SetInfinity(int pos, bool negative)
 #endif
 }
 
-bool StackValid(int pos)
+bool StackFault(int pos)
 {
-    if (fpu.regvalid[pos]) return true;
     fpu.sw.IE = 1;
     fpu.sw.SF = 1;
     fpu.sw.C1 = 0;

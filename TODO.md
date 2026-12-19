@@ -708,9 +708,12 @@ Dynrec also falls back to the normal core when paging is on.
     Eden 21.5 -> 20.8 s. cputest FPA (special operands, register and memory forms) gives the
     same output before and after. FLD ST(i) of a register held as a double pushes the double
     (it converted to 80 bits and back): Eden 21.1 -> 20.6 s, Explora 13.6 -> 13.25 s; FPA has
-    FLD ST(i) cases (valid, full stack, empty register). Left in Eden: CheckException after
-    each op, StackValid, FPU_FPOP, FXCH, convertToIEEE (FST of 80-bit values),
-    dynrec_movsd_dword (REP MOVSD to VGA memory: a handler call per dword).
+    FLD ST(i) cases (valid, full stack, empty register). The fast tests of CheckException and
+    StackValid are inline (fpu_helpers.h; RaiseUnmaskedException and StackFault keep the rest)
+    and FPOP tests CR0.NE before calling FPU_NumericExceptionPending: Explora 13.14 -> 12.86 s
+    (three runs each), Eden unchanged. Left in Eden: FXCH, convertToIEEE (FST of 80-bit
+    values), dyn_pf_safe_call and mem_readd of FPU memory operands, dynrec_movsd_dword (REP
+    MOVSD to VGA memory: a handler call per dword).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
