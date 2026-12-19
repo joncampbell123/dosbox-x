@@ -2067,6 +2067,33 @@ static DRC_PTR_SIZE_IM gen_lazyflags_jcc(unsigned int cc,Bitu ftype) {
 }
 
 
+/* The checks around each x87 instruction (dyn_fpu_pre_instruction, dyn_fpu_post_instruction)
+ * test the state inline and only call C when it has something to do (decoder.h). */
+#define DRC_INLINE_FPU_CHECKS
+static_assert(FPUStatusWord::exceptionMask==0x3f,"gen_fpu_no_unmasked_exception: tst #0x3f");
+static_assert((CR0_FPUEMULATION|CR0_TASKSWITCH)==0xc,"gen_fpu_no_coprocessor_exception: tst #0xc");
+
+// no unmasked exception pending ((sw & ~cw & 3Fh) == 0): a b.eq to fill with gen_im_fill
+static uint8_t* gen_fpu_no_unmasked_exception(void) {
+	gen_im_ld(temp1, &fpu.cw.reg, 2);				// ldrh w10, [fpu.cw]
+	gen_im_ld(temp2, &fpu.sw.reg, 2);				// ldrh w11, [fpu.sw]
+	cache_addd( 0x0a200000 + temp1 + (temp2 << 5) + (temp1 << 16) );	// bic w10, w11, w10
+	cache_addd( 0x7200141f + (temp1 << 5) );			// tst w10, #0x3f
+	uint8_t* pos=cache.pos;
+	cache_addd( B_COND(DRC_CC_EQ) );				// b.eq over the call
+	return pos;
+}
+
+// CR0.EM and CR0.TS clear: a b.eq to fill with gen_im_fill
+static uint8_t* gen_fpu_no_coprocessor_exception(void) {
+	gen_im_ld(temp1, &cpu.cr0, 4);				// ldr w10, [cpu.cr0]
+	cache_addd( 0x721e041f + (temp1 << 5) );			// tst w10, #0xc
+	uint8_t* pos=cache.pos;
+	cache_addd( B_COND(DRC_CC_EQ) );				// b.eq over the call
+	return pos;
+}
+
+
 /* Block exits whose target is only known at run time (near RET, JMP/CALL Ev, far transfers, INT,
  * mode changes; dyn_return(BR_Normal)) jump to a shared stub instead of returning to the run loop.
  * The stub looks the linear CS:EIP up in drc_dispatch, which the run loop fills, and jumps to the

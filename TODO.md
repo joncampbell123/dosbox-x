@@ -692,6 +692,11 @@ Dynrec also falls back to the normal core when paging is on.
     write map: 561 translations; host CPU 19.0 -> 7.3 s per 40 s. cputest SMD covers the forms
     (checked to fail with a wrong run-time displacement). Left: disp8 (mod 1) and the
     SIB/base forms of disp32 other than those already read at run time.
+    FPU checks on ARM64 (DRC_INLINE_FPU_CHECKS, now backend functions gen_fpu_no_unmasked_exception
+    and gen_fpu_no_coprocessor_exception; x86-64 keeps its code there): CR0.EM/TS before and the
+    unmasked exception test after each x87 instruction are inline, the IRQ check a load and a
+    cbnz, instead of three C calls. Explora 14.42 -> 13.97 s, Eden 26.63 -> 25.15 s (host CPU in
+    40 s).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

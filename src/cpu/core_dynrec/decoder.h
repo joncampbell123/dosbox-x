@@ -69,12 +69,7 @@ static void dyn_fpu_post_instruction(uint16_t opcode,bool dh_mode=false)
 #ifdef DRC_INLINE_FPU_CHECKS
 	// FPU_NumericExceptionWithContext does nothing unless an unmasked exception is
 	// pending: (sw & ~cw & 3Fh) != 0
-	gen_im_memop(0x8b,HOST_EAX,&fpu.cw.reg,0,0,0x66);	// mov ax,[fpu.cw]
-	cache_addw(0xd0f7);					// not eax
-	gen_im_memop(0x23,HOST_EAX,&fpu.sw.reg,0,0,0x66);	// and ax,[fpu.sw]
-	cache_addb(0xa8);cache_addb(FPUStatusWord::exceptionMask);	// test al,3Fh
-	cache_addw(0x0074);					// jz over the call
-	uint8_t* none=cache.pos-1;
+	uint8_t* none=gen_fpu_no_unmasked_exception();
 #endif
 	gen_call_function_II(FPU_NumericExceptionWithContext,
 	                     decode.op_start - decode.code_start, opcode);
@@ -101,9 +96,7 @@ static void dyn_fpu_pre_instruction()
 {
 #ifdef DRC_INLINE_FPU_CHECKS
 	// FPU_CoprocessorException does nothing unless CR0.EM or CR0.TS is set
-	gen_im_memop(0xf6,0,&cpu.cr0,1,CR0_FPUEMULATION|CR0_TASKSWITCH);	// test byte [cpu.cr0],EM|TS
-	cache_addw(0x0074);					// jz over the call
-	uint8_t* none=cache.pos-1;
+	uint8_t* none=gen_fpu_no_coprocessor_exception();
 #endif
 	gen_call_function_raw(FPU_CoprocessorException);
 	dyn_check_exception(FC_RETOP);

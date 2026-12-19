@@ -1379,6 +1379,23 @@ static void gen_dispatch_jmp(void) {
  * exception and IRQ state inline instead of calling C every time (decoder.h). */
 #define DRC_INLINE_FPU_CHECKS
 
+// no unmasked exception pending ((sw & ~cw & 3Fh) == 0): a jz to fill with gen_im_fill
+static uint8_t* gen_fpu_no_unmasked_exception(void) {
+	gen_im_memop(0x8b,HOST_EAX,&fpu.cw.reg,0,0,0x66);	// mov ax,[fpu.cw]
+	cache_addw(0xd0f7);					// not eax
+	gen_im_memop(0x23,HOST_EAX,&fpu.sw.reg,0,0,0x66);	// and ax,[fpu.sw]
+	cache_addb(0xa8);cache_addb(FPUStatusWord::exceptionMask);	// test al,3Fh
+	cache_addw(0x0074);					// jz over the call
+	return cache.pos-1;
+}
+
+// CR0.EM and CR0.TS clear: a jz to fill with gen_im_fill
+static uint8_t* gen_fpu_no_coprocessor_exception(void) {
+	gen_im_memop(0xf6,0,&cpu.cr0,1,CR0_FPUEMULATION|CR0_TASKSWITCH);	// test byte [cpu.cr0],EM|TS
+	cache_addw(0x0074);					// jz over the call
+	return cache.pos-1;
+}
+
 /* x87 instructions run on the host FPU while the guest has every x87 exception masked
  * (dyn_fpu_dh.h). Needs long double to be the x87 format: the common FPU registers are
  * copied as they are. */
