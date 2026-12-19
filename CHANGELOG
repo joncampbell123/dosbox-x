@@ -1,4 +1,6 @@
 Next version:
+  - [AI] The help text of the "core" setting says that Windows 95/98 must be
+    patched with patcher9x to run with core=kvm.
   - [AI] KVM core: auto-adjusted cycles (cycles=max) do not go so low any
     more that the guest is starved. On a loaded host they fell to 2-4% of the
     host's time, and Windows 98 could not finish a timer interrupt before

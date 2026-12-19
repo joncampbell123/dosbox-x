@@ -3301,7 +3301,9 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("CPU Core used in emulation. auto will switch to dynamic if available and appropriate.\n"
             "For the dynamic core, both dynamic_x86 and dynamic_rec are supported (dynamic_x86 is preferred).\n"
             "Windows 95 or other preemptive multitasking OSes will not work with the dynamic_rec core.\n"
-            "kvm runs guest code with hardware virtualization (Linux KVM). It is experimental and only in builds made with --enable-kvm.");
+            "kvm runs guest code with hardware virtualization (Linux KVM). It is experimental and only in builds made with --enable-kvm.\n"
+            "Windows 95/98 must be patched with patcher9x (https://github.com/JHRobotics/patcher9x) to run with the kvm setting: they have\n"
+            "bugs that show on modern host CPUs (a missing TLB flush, timing loops), and programs or Windows itself crash now and then without it.");
     Pstring->SetBasic(true);
 
     Pstring = secprop->Add_string("callback int3 prefix",Property::Changeable::OnlyAtStart,"auto");
