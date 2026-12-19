@@ -845,15 +845,27 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   later, while Explorer fills the taskbar, can also be lost (KVM 4 of 80, dynamic_x86 1 of
   80). From a settled desktop (15 s later) all 93 KVM boots that got there shut down. Test
   programs should wait for the desktop to settle.
-- [ ] **Windows 98 on KVM: about 3% of the boots fail, differently each time** (2026-12-19, 8 at
-  once). From a settled image (hardware installed, clean shutdown): KVM 8 of 240 boots,
-  dynamic_x86 0 of 240, so a bug in the KVM core, and random damage by the look of it: an
-  empty desktop with the VMM recursing at C0051E61 (its stack pointer moves over 32 KB), a
-  black screen with the VMM busy, a triple fault, exception 0E at a wild address
-  (0028:8BE9030D), a real-mode loop, and a page fault in the VMM's fault handler at C0001408
-  with a bad stack (internal error suberror 3: NPF while KVM delivers the #PF).
-  Next: the same with `kvm vga core=off` (no changes of core), one boot at a time (host load),
-  fixed cycles, older builds of the KVM core.
+- [x] **Windows 98 on KVM: boots crashed, differently each time** (2026-12-19):
+  empty desktop, black screen, triple fault, internal error suberror 3. Host load sets it off
+  (8 boots at once plus 32 busy loops on 16 threads: 26 of 40 failed). Cause: cycles=max went
+  down to 20000-45000, a few dozen microseconds of guest time per emulated millisecond, and timer
+  interrupts nested until the VMM's stack at C0F69000 was full. Fixed with KVM_CyclesFloor():
+  at least 200000, or what an idle host can do if the guest exits a lot. Under the same
+  load 40 of 40 reach the desktop (one program of the image, Directcd, crashed at the shutdown
+  once: not looked into); at normal load
+  2 of 240 fail instead of 8, see the next item.
+  - Not the cause: core switching (4 of 240 failed with `kvm vga core=off`), counting the time the
+    host was away as guest time (20 of 40 failed with only that fixed; fixed anyway).
+  - Also fixed, found by reading, no test shows it: interrupts were delivered after STI/MOV SS
+    when the slice timer stopped the guest there.
+- [ ] **Windows 98 on KVM: the desktop stays empty in about 1% of the boots** (2 of 240, side by
+  side, 2026-12-19, settled image, with the fix above): no crash, the VMM idles at 0100:CD48 with
+  a steady stack, as if Explorer waits for something. None of the 12 older failures was idle all
+  the time like this (3 were at times), so it may also be new with the fix.
+  dynamic_x86: 0 of 240. Next: what the waiting thread waits for; a lost interrupt or DMA end?
+- [ ] KVM core: page table changes (INVLPG, CR3 reload with the same value) made while the guest is
+  on the emulated core do not flush the vCPU's TLB when it goes back to KVM. A test that
+  looks for stale pages found none in 40 changes, so maybe something else flushes it.
 - [ ] Windows 98's first boot of the unsettled test image on dynamic_x86 (installs hardware and
   restarts): "fatal exception 0E at 015F:BFF72170" (KERNEL32, POP DS) in 4 of 176 boots.
   Not from the settled image. A race in Windows like the shutdown one, or a page fault problem.
