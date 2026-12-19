@@ -715,6 +715,16 @@ public:
 	void writed(PhysPt addr,uint32_t val) override {
 		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val);
 	}
+	/* the checked writes (the dynamic cores' slow path) without a second virtual call */
+	bool writeb_checked(PhysPt addr,uint8_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint8_t>(addr,val); return false;
+	}
+	bool writew_checked(PhysPt addr,uint16_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint16_t>(addr,val); return false;
+	}
+	bool writed_checked(PhysPt addr,uint32_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val); return false;
+	}
 };
 
 #include <stdio.h>

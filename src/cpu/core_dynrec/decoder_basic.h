@@ -1094,8 +1094,11 @@ static bool dynrec_seglimit_slow(const PhysPt lin) {
 
 /* true if the access faults (the exception is prepared); the common case, an expand-up
  * segment whose type allows the access and an access within its limit, stays inline */
+#define DYNREC_SEG_CHECKED 0xFFu	// dynrec_seg_access: the inline check passed, only the TLB missed
+
 static inline bool dynrec_seglimit(const PhysPt lin) {
 	const unsigned int s = dynrec_seg_access & 0xFFu;
+	if (s == DYNREC_SEG_CHECKED) return false;
 	if (Segs_fast[s] & ((dynrec_seg_access & 0x10000u) ? 2u : 1u)) {
 		const uint64_t last = (uint64_t)(uint32_t)(lin - Segs.phys[s]) + (uint64_t)((dynrec_seg_access >> 8u) & 0xFFu) - 1ull;
 		if (last <= (uint64_t)(uint32_t)Segs.limit[s]) return false;
@@ -1224,13 +1227,40 @@ static void dyn_idle_slowread_mark(void) {
 /* The inline fast path (DRC_INLINE_MEM backends) before the helper call; returns the jump
  * over the slow path, or nullptr. The read-modify-write reads take it only when the page can
  * also be written directly (no fault possible on the write). */
+#ifdef DRC_INLINE_MEM_TLBFIX
+static DrcInlineMemFix dyn_mem_tlbfix;	// of the last dyn_mem_inline, see dyn_seg_access_slow
+#endif
+
 static uint8_t* dyn_mem_inline(HostReg reg_addr,HostReg reg,unsigned int size,bool write,bool chk,bool rmw) {
 #ifdef DRC_INLINE_MEM
+#ifdef DRC_INLINE_MEM_TLBFIX
+	dyn_mem_tlbfix.count=0;
+	return gen_mem_inline(reg_addr,reg,size,write,chk ? (unsigned int)decode.ea_seg : DRC_IM_NOSEG,rmw,&dyn_mem_tlbfix);
+#else
 	return gen_mem_inline(reg_addr,reg,size,write,chk ? (unsigned int)decode.ea_seg : DRC_IM_NOSEG,rmw);
+#endif
 #else
 	(void)reg_addr;(void)reg;(void)size;(void)write;(void)chk;(void)rmw;
 	return nullptr;
 #endif
+}
+
+/* The dynrec_seg_access store of a checked access's slow path, right after dyn_mem_inline.
+ * Where the inline segment check passed and only the TLB missed (dyn_mem_tlbfix), the store is
+ * DYNREC_SEG_CHECKED instead, so the *_seg_drc helper does not check the limit again. */
+static void dyn_seg_access_slow(unsigned int size,bool write) {
+#ifdef DRC_INLINE_MEM_TLBFIX
+	if (dyn_mem_tlbfix.count) {
+		dyn_seg_access_store(size,write);
+		uint8_t* join=gen_im_b();
+		gen_im_fill_all(dyn_mem_tlbfix);
+		dyn_mem_tlbfix.count=0;
+		gen_mov_direct_dword(&dynrec_seg_access,DYNREC_SEG_CHECKED);
+		gen_im_fill(join);
+		return;
+	}
+#endif
+	dyn_seg_access_store(size,write);
 }
 
 static void dyn_mem_inline_done(uint8_t* done) {
@@ -1248,7 +1278,7 @@ static void dyn_mem_inline_done(uint8_t* done) {
 static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
 	const bool chk = dyn_seg_checked(reg_addr);
 	uint8_t* done = dyn_mem_inline(reg_addr,reg_dst,1,false,chk,rmw);
-	if (chk) dyn_seg_access_store(1,false);
+	if (chk) dyn_seg_access_slow(1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (rmw) {
 		if (chk) gen_call_function_raw(mem_readb_rmw_seg_drc);
@@ -1264,7 +1294,7 @@ static void dyn_read_byte(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
 static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst,bool rmw=false) {
 	const bool chk = dyn_seg_checked(reg_addr);
 	uint8_t* done = dyn_mem_inline(reg_addr,reg_dst,1,false,chk,rmw);
-	if (chk) dyn_seg_access_store(1,false);
+	if (chk) dyn_seg_access_slow(1,false);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (rmw) {
 		if (chk) gen_call_function_raw(mem_readb_rmw_seg_drc);
@@ -1282,7 +1312,7 @@ static void dyn_read_byte_canuseword(HostReg reg_addr,HostReg reg_dst,bool rmw=f
 static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
 	const bool chk = dyn_seg_checked(reg_addr);
 	uint8_t* done = dyn_mem_inline(reg_addr,reg_val,1,true,chk,false);
-	if (chk) dyn_seg_access_store(1,true);
+	if (chk) dyn_seg_access_slow(1,true);
 	gen_mov_regs(FC_OP2,reg_val);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (chk) gen_call_function_raw(mem_writeb_seg_drc);
@@ -1296,7 +1326,7 @@ static void dyn_write_byte(HostReg reg_addr,HostReg reg_val) {
 static void dyn_read_word(HostReg reg_addr,HostReg reg_dst,bool dword,bool rmw=false) {
 	const bool chk = dyn_seg_checked(reg_addr);
 	uint8_t* done = dyn_mem_inline(reg_addr,reg_dst,dword ? 4 : 2,false,chk,rmw);
-	if (chk) dyn_seg_access_store(dword ? 4 : 2,false);
+	if (chk) dyn_seg_access_slow(dword ? 4 : 2,false);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (rmw) {
 		if (chk) {
@@ -1325,7 +1355,7 @@ static void dyn_write_word(HostReg reg_addr,HostReg reg_val,bool dword) {
 //	if (!dword) gen_extend_word(false,reg_val);
 	const bool chk = dyn_seg_checked(reg_addr);
 	uint8_t* done = dyn_mem_inline(reg_addr,reg_val,dword ? 4 : 2,true,chk,false);
-	if (chk) dyn_seg_access_store(dword ? 4 : 2,true);
+	if (chk) dyn_seg_access_slow(dword ? 4 : 2,true);
 	gen_mov_regs(FC_OP2,reg_val);
 	gen_mov_regs(FC_OP1,reg_addr);
 	if (chk) {
@@ -1810,6 +1840,7 @@ static bool dyn_next_is_jcc(void) {
 	if (b>=0x70 && b<=0x7f) return true;
 	return b==0x0f && (mem_readb(decode.code+1)&0xf0)==0x80;
 }
+
 #endif
 
 // the current function needs the condition flags thus reset the queue

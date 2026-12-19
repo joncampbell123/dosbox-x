@@ -1571,11 +1571,14 @@ static void gen_im_seg_check(DrcInlineMemFix& fix,HostReg addr,unsigned int size
 /* Emit the fast path of a size byte access at the 32-bit linear address in addr: a read into
  * reg (zero extended like gen_mov_*_to_reg) or a write of reg. seg is the segment register to
  * check the limit of, or DRC_IM_NOSEG. Returns the branch over the slow path that follows, to
- * be filled with gen_im_fill after it. */
-static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg,bool rmw=false) {
+ * be filled with gen_im_fill after it. With tlbfix (and a seg), the branches taken after the
+ * segment check passed (page crossing, no direct pointer) go there instead, for the caller to
+ * fill (DRC_INLINE_MEM_TLBFIX: the slow path then need not check the limit again). */
+#define DRC_INLINE_MEM_TLBFIX
+static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool write,unsigned int seg,bool rmw=false,DrcInlineMemFix* tlbfix=nullptr) {
 	DrcInlineMemFix fix;
 	if (seg!=DRC_IM_NOSEG) gen_im_seg_check(fix, addr, size, write, seg);
-	gen_im_tlb_access(fix, addr, reg, size, write, rmw);
+	gen_im_tlb_access((tlbfix && seg!=DRC_IM_NOSEG) ? *tlbfix : fix, addr, reg, size, write, rmw);
 	uint8_t* done = gen_im_b();						// b over the slow path
 	gen_im_fill_all(fix);
 	return done;
