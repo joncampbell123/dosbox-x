@@ -637,6 +637,7 @@ Dynrec also falls back to the normal core when paging is on.
     | slow path of a checked access whose limit check passed inline: no second check (DYNREC_SEG_CHECKED); unchained VGA write*_checked without a second virtual call | 7.84 s |
     | INC/DEC dword before a Jcc (MOV/LEA in between allowed, dyn_jcc_soon) inline, CF from the block's previous flag op (gen_incdec_dword_inline) | 7.71 s |
     | Segs_fast bit 2 (SEGS_FAST_FLAT, base 0 and limit FFFFFFFFh): the inline check skips the limit compare | 7.65 s |
+    | PageHandler::direct_write (unchained VGA): a write to such a page calls it from the inline path, no helper, TLB lookup or virtual call | 7.47 s |
     cputest (normal vs dynamic_rec, 486 and pentium) gives the README results after every
     step; Windows 3.1 (386 enhanced mode, paging) starts. Tried and dropped: the dispatch
     lookup at each exit instead of the shared stub (0.5% slower, as on x86-64).
@@ -649,8 +650,9 @@ Dynrec also falls back to the normal core when paging is on.
     block: get_CF of t_ADDd was 113M calls a timedemo. SEGS_FAST_FLAT needs CPU_SegUpdateFast() after
     every write of Segs.phys/Segs.limit (cpu.cpp, bios.cpp, the debugger adapter; SegSet16 does it);
     a build recomputing Segs_fast at every CPU_Core_Dynrec_Run entry found no stale bit while Windows
-    3.1 and 95 start. Left: the unchained VGA writes (Doom) still go through the helper call, about
-    10% of the CPU time.
+    3.1 and 95 start. The unchained VGA writes (Doom) now call
+    PageHandler::direct_write from the generated code; the handler's own work (planes, write
+    delay, frame tracking) is what is left of them, about 6% of the CPU time.
     Left: DRC_INLINE_FPU_CHECKS (its code is x86 in decoder.h, needs backend functions),
     guest registers in host registers, INC/DEC and ALU ops without a following Jcc still
     call C (dynrec_dec_dword, get_CF in the profile). Translated code is now about 2/3 of

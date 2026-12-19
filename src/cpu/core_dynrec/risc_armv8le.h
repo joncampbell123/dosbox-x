@@ -1486,15 +1486,21 @@ static void gen_im_st(HostReg reg, const void* data, Bitu size) {
 /* A write to a page without a direct pointer (x10 the page number, addr the linear address):
  * when the page is a dynrec code page (TLB write handler with the CodePageHandlerDynRec vtable)
  * that can take writes directly (fast_write) and no translated code covers the bytes written
- * (write_map), store into the page memory; else branch to the slow path, the handler call.
- * Uses x10-x12, x16, x17. */
-static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsigned int size) {
+ * (write_map), store into the page memory. With direct, another handler with a direct_write
+ * function (PageHandler) gets called with it (a C call: only where the slow path's call could
+ * be instead, the caller-saved registers are not kept). Else branch to the slow path, the
+ * handler call. Uses x10-x12, x15-x17. */
+static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsigned int size,bool direct=false) {
 	drc_codepage_layout_init();
 	cache_addd( LDR64_REG_LSL_IMM(temp3, DRC_TLB_WRITEHANDLER, temp1, 1) );	// ldr x12, [x25, x10, lsl #3]: the handler
 	cache_addd( LDR64_IMM(HOST_x17, temp3, 0) );					// ldr x17, [x12]: its vtable
 	gen_mov_qword_to_reg_imm(DRC_ADDR_SCRATCH, drc_codepage_layout.vptr);		// x16 = CodePageHandlerDynRec vtable
 	cache_addd( CMP64_REG(HOST_x17, DRC_ADDR_SCRATCH) );			// cmp x17, x16
-	gen_im_jcc(fix, B_COND(DRC_CC_NE));					// b.ne slow: another handler
+	uint8_t* other=nullptr;
+	if (direct) {
+		other = cache.pos;
+		cache_addd( B_COND(DRC_CC_NE) );				// b.ne other: another handler
+	} else gen_im_jcc(fix, B_COND(DRC_CC_NE));				// b.ne slow: another handler
 	cache_addd( LDR64_IMM(HOST_x17, temp3, (uint32_t)drc_codepage_layout.fast_write) );	// ldr x17, [x12, #fast_write]
 	gen_im_jcc(fix, CBZ64(HOST_x17));					// cbz x17, slow
 	cache_addd( UBFM(temp1, addr, 0, 11) );					// ubfx w10, addr, #0, #12: offset in the page
@@ -1512,14 +1518,27 @@ static void gen_im_codepage_write(DrcInlineMemFix& fix,HostReg addr,HostReg reg,
 	if (size==1) cache_addd( STRB_UXTW(reg, HOST_x17, temp1) );		// strb/strh/str reg, [x17, w10, uxtw]
 	else if (size==2) cache_addd( STRH_UXTW(reg, HOST_x17, temp1) );
 	else cache_addd( STR_UXTW(reg, HOST_x17, temp1) );
+	if (other) {
+		uint8_t* over = gen_im_b();					// b over the direct write call
+		gen_im_patch(other);
+		const unsigned int i = (size==1) ? 0u : (size==2 ? 1u : 2u);
+		cache_addd( LDR64_IMM(HOST_x17, temp3, (uint32_t)drc_codepage_layout.direct_write + 8u*i) );	// ldr x17, [x12, #direct_write[i]]
+		gen_im_jcc(fix, CBZ64(HOST_x17));				// cbz x17, slow: none
+		gen_mov_regs(HOST_x15, reg);					// mov w15, reg
+		gen_mov_regs(FC_OP1, addr);					// mov w0, addr
+		gen_mov_regs(FC_OP2, HOST_x15);					// mov w1, w15
+		cache_addd( 0xd63f0000 + (HOST_x17 << 5) );			// blr x17
+		gen_im_patch(over);
+	}
 }
 
 /* The page and TLB part of the fast path: the size byte access at the linear address in addr
  * (32 bits), a read into reg (zero extended) or a write of reg; branches to the slow path go
- * into fix (a page crossing into crossfix when given). rmw (reads only): the page must also have a direct write pointer, so the write that
- * follows cannot fault (the read-modify-write reads, see dynrec_rmw_unwritable).
- * Uses x10, x11, and for writes x12, x16, x17 (gen_im_codepage_write). */
-static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsigned int size,bool write,bool rmw=false,DrcInlineMemFix* crossfix=nullptr) {
+ * into fix (a page crossing into crossfix when given). rmw (reads only): the page must also
+ * have a direct write pointer, so the write that follows cannot fault (the read-modify-write
+ * reads, see dynrec_rmw_unwritable). direct_call: a write may call the handler's direct_write
+ * (gen_im_codepage_write). Uses x10, x11, and for writes x12, x15-x17. */
+static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsigned int size,bool write,bool rmw=false,DrcInlineMemFix* crossfix=nullptr,bool direct_call=false) {
 	if (size>1) {
 		cache_addd( UBFM(temp1, addr, 0, 11) );				// ubfx w10, addr, #0, #12
 		cache_addd( CMP_IMM(temp1, 0x1000u-size, 0) );			// cmp w10, #(0x1000-size)
@@ -1536,7 +1555,7 @@ static void gen_im_tlb_access(DrcInlineMemFix& fix,HostReg addr,HostReg reg,unsi
 	if (write) {
 		direct = cache.pos;
 		cache_addd( CBNZ64(temp2) );					// cbnz x11, direct
-		gen_im_codepage_write(fix, addr, reg, size);
+		gen_im_codepage_write(fix, addr, reg, size, direct_call);
 		stored = gen_im_b();						// b over the direct access
 		gen_im_patch(direct);
 		if (size==1) cache_addd( STRB_UXTW(reg, temp2, addr) );		// strb/strh/str reg, [x11, addr, uxtw]
@@ -1589,7 +1608,7 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 		gen_im_patch(flat);
 	}
 	// a page crossing goes to the full check: flat skipped the wrap past 4 GB
-	gen_im_tlb_access((tlbfix && seg!=DRC_IM_NOSEG) ? *tlbfix : fix, addr, reg, size, write, rmw, &fix);
+	gen_im_tlb_access((tlbfix && seg!=DRC_IM_NOSEG) ? *tlbfix : fix, addr, reg, size, write, rmw, &fix, true);
 	uint8_t* done = gen_im_b();						// b over the slow path
 	gen_im_fill_all(fix);
 	return done;

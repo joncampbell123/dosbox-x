@@ -475,6 +475,7 @@ static struct {
 	uint64_t vptr;			// the CodePageHandlerDynRec vtable pointer
 	int32_t fast_write;		// offsets of the members
 	int32_t write_map;
+	int32_t direct_write;	// PageHandler::direct_write[0]
 } drc_codepage_layout;
 
 static inline void drc_codepage_layout_init(void) {
@@ -483,6 +484,7 @@ static inline void drc_codepage_layout_init(void) {
 	memcpy(&drc_codepage_layout.vptr,(const void*)p,sizeof(uint64_t));
 	drc_codepage_layout.fast_write=(int32_t)((uint8_t*)&p->fast_write-(uint8_t*)p);
 	drc_codepage_layout.write_map=(int32_t)((uint8_t*)&p->write_map[0]-(uint8_t*)p);
+	drc_codepage_layout.direct_write=(int32_t)((uint8_t*)&p->direct_write[0]-(uint8_t*)p);
 	delete p;
 }
 

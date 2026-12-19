@@ -109,6 +109,11 @@ public:
 	}
 
 	Bitu flags;
+	/* Optional, for the dynamic cores: a write of 1, 2 or 4 bytes (direct_write[0], [1], [2]) at
+	 * the linear address that does what write*_checked does and never faults, called directly
+	 * from the generated code (the value in the low bits of val). Only for a handler whose
+	 * write*_checked does nothing else; nullptr: the generated code calls the C helper. */
+	void (*direct_write[3])(PhysPt addr,uint32_t val) = {nullptr,nullptr,nullptr};
 private:
 	PageHandler(const PageHandler&);
 
