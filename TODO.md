@@ -696,7 +696,12 @@ Dynrec also falls back to the normal core when paging is on.
     and gen_fpu_no_coprocessor_exception; x86-64 keeps its code there): CR0.EM/TS before and the
     unmasked exception test after each x87 instruction are inline, the IRQ check a load and a
     cbnz, instead of three C calls. Explora 14.42 -> 13.97 s, Eden 26.63 -> 25.15 s (host CPU in
-    40 s).
+    40 s). Without an x87 long double (ARM64), FLD of a normal or zero float/double and FILD
+    word/dword push a host double (use80 false, as the arithmetic results are) instead of
+    converting through the 80-bit format, the _EA forms likewise, and FST dword of a double in
+    round to nearest uses the host conversion when the result is a finite normal float (or
+    zero): Eden 25.42 -> 21.82 s, Explora 14.36 -> 13.91 s. cputest FPC checks the conversions
+    (same output before and after; changes when the fast paths are broken).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

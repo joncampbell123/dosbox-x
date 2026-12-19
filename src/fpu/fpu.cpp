@@ -97,6 +97,25 @@ void fpu_Push(const FPU_Reg_80& input)
 #endif
 }
 
+#if !defined(HAS_LONG_DOUBLE) && !C_FPU_X86
+/* Without an x87 long double the registers hold a host double (use80 false, as the arithmetic
+ * leaves its results) or an 80-bit value. A load whose value the double holds exactly and that
+ * raises nothing (a finite normal or zero float or double, a 16- or 32-bit integer) pushes the
+ * double without the 80-bit conversion; false when the push overflows the stack (then the full
+ * path). */
+#define FPU_FAST_DOUBLE_LOADS 1
+static bool fpu_PushExactDouble(double v)
+{
+    const auto top = (TOP - 1) & 7;
+    if (fpu.regvalid[top]) return false;
+    TOP = top;
+    fpu.regs[top].v = v;
+    fpu.use80[top] = false;
+    fpu.regvalid[top] = true;
+    return true;
+}
+#endif
+
 static void fpu_PushReal(const FPU_Reg_32& source)
 {
     FPU_Reg_80 value;
@@ -516,6 +535,9 @@ void FPU_FLD_F32(PhysPt addr)
     FPU_Reg_32 val;
     val.raw = mem_readd(addr);
     fpu.sw.C1 = 0;
+#ifdef FPU_FAST_DOUBLE_LOADS
+    if ((std::isnormal(val.v) || val.v == 0.0f) && fpu_PushExactDouble(val.v)) return;
+#endif
     fpu_PushReal(val);
 }
 
@@ -529,7 +551,9 @@ void FPU_FLD_F32_EA(PhysPt addr)
 #else
     fpu.regs[8].v = static_cast<double>(val.v);
     fpu.use80[8] = false;
+#if C_FPU_X86
     float80::convertFrom(fpu.regs_80[8], val); // the C_FPU_X86 core computes from the 80-bit copy
+#endif
 #endif
     if (IsSNaN(val)) {
         fpu.sw.IE = 1;
@@ -542,6 +566,9 @@ void FPU_FLD_F64(PhysPt addr)
     FPU_Reg_64 val;
     val.raw = mem_readq(addr);
     fpu.sw.C1 = 0;
+#ifdef FPU_FAST_DOUBLE_LOADS
+    if ((std::isnormal(val.v) || val.v == 0.0) && fpu_PushExactDouble(val.v)) return;
+#endif
     fpu_PushReal(val);
 }
 
@@ -555,7 +582,9 @@ void FPU_FLD_F64_EA(PhysPt addr)
 #else
     fpu.regs[8].v = val.v;
     fpu.use80[8] = false;
+#if C_FPU_X86
     float80::convertFrom(fpu.regs_80[8], val); // see FPU_FLD_F32_EA
+#endif
 #endif
     if (IsSNaN(val)) {
         fpu.sw.IE = 1;
@@ -576,6 +605,12 @@ void FPU_FLD_I16(PhysPt addr)
 {
     FPU_Reg_80 val;
     int64_t integer = static_cast<int16_t>(mem_readw(addr));
+#ifdef FPU_FAST_DOUBLE_LOADS
+    if (fpu_PushExactDouble(static_cast<double>(integer))) {
+        fpu.sw.C1 = 0;
+        return;
+    }
+#endif
     float80::convertFrom(val, integer);
     fpu.sw.C1 = 0;
     fpu_Push(val);
@@ -585,10 +620,15 @@ void FPU_FLD_I16_EA(PhysPt addr)
 {
     int64_t integer = static_cast<int16_t>(mem_readw(addr));
     fpu.ea_denormal = false;
+#ifdef FPU_FAST_DOUBLE_LOADS
+    fpu.regs[8].v = static_cast<double>(integer);
+    fpu.use80[8] = false;
+#else
     float80::convertFrom(fpu.regs_80[8], integer);
 #ifndef HAS_LONG_DOUBLE
     fpu.regs[8].v = float80::convertToDouble(fpu.regs_80[8]);
     fpu.use80[8] = true;
+#endif
 #endif
 }
 
@@ -596,6 +636,12 @@ void FPU_FLD_I32(PhysPt addr)
 {
     FPU_Reg_80 val;
     int64_t integer = static_cast<int32_t>(mem_readd(addr));
+#ifdef FPU_FAST_DOUBLE_LOADS
+    if (fpu_PushExactDouble(static_cast<double>(integer))) {
+        fpu.sw.C1 = 0;
+        return;
+    }
+#endif
     float80::convertFrom(val, integer);
     fpu.sw.C1 = 0;
     fpu_Push(val);
@@ -605,10 +651,15 @@ void FPU_FLD_I32_EA(PhysPt addr)
 {
     int64_t integer = static_cast<int32_t>(mem_readd(addr));
     fpu.ea_denormal = false;
+#ifdef FPU_FAST_DOUBLE_LOADS
+    fpu.regs[8].v = static_cast<double>(integer);
+    fpu.use80[8] = false;
+#else
     float80::convertFrom(fpu.regs_80[8], integer);
 #ifndef HAS_LONG_DOUBLE
     fpu.regs[8].v = float80::convertToDouble(fpu.regs_80[8]);
     fpu.use80[8] = true;
+#endif
 #endif
 }
 
@@ -1307,6 +1358,27 @@ void FPU_FSAVE(PhysPt addr, bool op16)
 void FPU_FST_F32(PhysPt addr)
 {
     fpu_detail::StackValid(TOP);
+
+#ifdef FPU_FAST_DOUBLE_LOADS
+    /* a double that rounds to nearest into a finite normal float (or is zero): the host
+     * conversion (round to nearest even, the host mode is never changed) gives the x87 result;
+     * neither overflow nor underflow (tininess) can happen there, only precision */
+    if (!fpu.use80[TOP] && fpu.cw.roundMode() == FPUControlWord::RoundMode::Nearest) {
+        const double d = fpu.regs[TOP].v;
+        const float f = static_cast<float>(d);
+        if ((std::isfinite(f) && std::fabs(f) > std::numeric_limits<float>::min()) || d == 0.0) {
+            FPU_Reg_32 r = {};
+            r.v = f;
+            fpu.sw.C1 = std::fabs(static_cast<double>(f)) > std::fabs(d);
+            if (static_cast<double>(f) != d) {
+                FPU_SetException(FPU_EX_PRECISION);
+                if (fpu_detail::CheckException()) return;
+            }
+            mem_writed(addr, r.raw);
+            return;
+        }
+    }
+#endif
 
     FPU_Reg_32 result = {};
     float80::F32ConversionResult conversion = {};
