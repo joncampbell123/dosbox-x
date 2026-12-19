@@ -1746,7 +1746,20 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
 		cache_addd( AND_REG_LSL_IMM(e, e, temp3, 0) );			// and w13, w13, w12
 		cache_addd( ORR_REG_LSL_IMM(e, e, lin, 0) );			// orr w13, w13, w15: the new ESP
 	}
+	/* a flat SS that allows the access: the offset is the linear address, and a page crossing
+	 * (a wrap past 4 GB is one) goes to the slow path; others branch to the check after the fast
+	 * path, which branches back */
 	gen_im_ld(lin, &Segs_fast[ss], 1);					// ldrb w15, [Segs_fast+ss]
+	uint8_t* check = cache.pos;
+	cache_addd( TBZ(lin, push ? SEGS_FAST_FLAT_WRITE_BIT : SEGS_FAST_FLAT_READ_BIT) );	// tbz w15, #flat r/w, check
+	cache_addd( MOV_REG_LSL_IMM(lin, off, 0) );			// mov w15, w14: linear
+	uint8_t* const access = cache.pos;
+	uint8_t* cold=nullptr;
+	gen_im_tlb_access(fix, lin, push ? val : (HostReg)FC_RETOP, size, push, false, nullptr, false, push ? &cold : nullptr);
+	gen_im_st(e, &reg_esp, 4);						// str w13, [reg_esp]
+	uint8_t* done = gen_im_b();						// b over the slow path
+
+	gen_im_patch(check);
 	cache_addd( TST_IMM3(lin) );						// tst w15, #3: expand-up
 	gen_im_jcc(fix, B_COND(DRC_CC_EQ));					// b.eq slow
 	cache_addd( ADDS_IMM(lin, off, size-1) );				// adds w15, w14, #(size-1)
@@ -1756,10 +1769,13 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
 	gen_im_jcc(fix, B_COND(DRC_CC_HI));					// b.hi slow
 	gen_im_ld(HOST_x17, &Segs.phys[ss], 4);				// ldr w17, [Segs.phys+ss]
 	cache_addd( ADD_REG_LSL_IMM(lin, off, HOST_x17, 0) );			// add w15, w14, w17: linear
-	gen_im_tlb_access(fix, lin, push ? val : (HostReg)FC_RETOP, size, push);
-	gen_im_st(e, &reg_esp, 4);						// str w13, [reg_esp]
-
-	uint8_t* done = gen_im_b();						// b over the slow path
+	gen_im_b_to(access);							// b access
+	if (cold) {
+		gen_im_patch(cold);
+		gen_im_codepage_write(fix, lin, val, size, false);
+		gen_im_st(e, &reg_esp, 4);					// str w13, [reg_esp]
+		gen_im_b_to(done);						// b done
+	}
 	gen_im_fill_all(fix);
 	return done;
 }

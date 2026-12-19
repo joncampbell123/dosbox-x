@@ -679,7 +679,8 @@ Dynrec also falls back to the normal core when paging is on.
     read/write) falls through from one tbz into the TLB access; the limit check comes after the
     fast path and branches back (demo1 7.30 -> 7.07 s). A write to a page without a direct
     pointer (code pages, VGA) branches from a cbz to gen_im_codepage_write after the fast path,
-    so a RAM write runs straight through (7.07 -> 7.05 s).
+    so a RAM write runs straight through (7.07 -> 7.05 s). PUSH/POP with a flat SS skip the limit
+    compare the same way (7.05 -> 6.99 s). demo2 3.41 s, demo3 7.39 s.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
