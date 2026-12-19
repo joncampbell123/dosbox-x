@@ -716,8 +716,19 @@ Dynrec also falls back to the normal core when paging is on.
     the inline TLB read with its own fault handling) and calls FPU_FLD_*_V with the value,
     instead of the FPU function through dyn_pf_safe_call and mem_readd/w: in Eden
     dyn_pf_safe_call 1385 -> 555 samples, mem_readd 1055 -> 338; about 0.5-1.5% (noise level).
-    Left in Eden: FXCH, convertToIEEE (FST of 80-bit values), dynrec_movsd_dword (REP MOVSD to
-    VGA memory: a handler call per dword).
+    The chained VGA handler (mode 13h) has direct_write functions like the unchained fast one,
+    and REP MOVS/STOS take a run of elements in one page to a handler with direct_write through
+    it (no TLB lookup and virtual call per element, it cannot fault): Eden 20.6 -> 19.7 s,
+    Doom unchanged. cputest VGW (chained VGA writes: REP STOS/MOVS both directions, odd
+    offsets, page crossings, MOV stores) is the same on both cores and changes when
+    direct_writed is broken. Left in Eden: FXCH, convertToIEEE (FST of 80-bit values), the FPU
+    arithmetic itself.
+    Tried and dropped: taking segments that were flat when a block was translated as flat for
+    the whole block (a test of the Segs_fast bits relied on at the block start, BR_FlatGuard and
+    a translation without the assumption when it fails, in-block segment loads forgetting it),
+    which removes the Segs_fast load and tbz of each inline access. Doom 6.91 -> 7.0 s: the JIT
+    samples did not change (the load is off the critical path on Apple M cores; the samples the
+    profile put on it are the address computation before it).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

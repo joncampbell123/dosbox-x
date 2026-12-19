@@ -5,7 +5,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/out}
 mkdir -p "$out"
-for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit rotnop lazyjcc idle cpuinfo undef smcdisp fpuconv fpuarith; do
+for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit rotnop lazyjcc idle cpuinfo undef smcdisp fpuconv fpuarith vgawrite; do
 	python3 "$here/gen_$g.py" "$out" >/dev/null
 done
 for f in "$here"/bench/*.asm; do cp "$f" "$out/"; done

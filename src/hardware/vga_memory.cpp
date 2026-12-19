@@ -431,7 +431,11 @@ template <const bool chained> static inline void VGA_Generic_Write_Handler(PhysP
 // performance"
 class VGA_ChainedVGA_Handler : public PageHandler {
 public:
-	VGA_ChainedVGA_Handler() : PageHandler(PFLAG_NOCODE) {}
+	VGA_ChainedVGA_Handler() : PageHandler(PFLAG_NOCODE) {
+		direct_write[0]=direct_writeb;
+		direct_write[1]=direct_writew;
+		direct_write[2]=direct_writed;
+	}
 	template <typename T> static INLINE bool withinplanes(const PhysPt a) {
 		/* NTS: Comparing against template parameter is optimized down to the line of code matching size of type T with no runtime compare */
 		if (sizeof(T) == 4) return (a & 3u) == 0;
@@ -492,6 +496,26 @@ public:
 	}
 	void writed(PhysPt addr,uint32_t val) override {
 		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val);
+	}
+	/* what write*_checked do, for the dynamic cores (PageHandler::direct_write) */
+	static void direct_writeb(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint8_t>(addr,(uint8_t)val);
+	}
+	static void direct_writew(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint16_t>(addr,(uint16_t)val);
+	}
+	static void direct_writed(PhysPt addr,uint32_t val) {
+		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val);
+	}
+	/* the checked writes (the dynamic cores' slow path) without a second virtual call */
+	bool writeb_checked(PhysPt addr,uint8_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint8_t>(addr,val); return false;
+	}
+	bool writew_checked(PhysPt addr,uint16_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint16_t>(addr,val); return false;
+	}
+	bool writed_checked(PhysPt addr,uint32_t val) override {
+		VGAMEM_USEC_write_delay(); do_write<uint32_t>(addr,val); return false;
 	}
 };
 

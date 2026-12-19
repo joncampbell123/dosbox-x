@@ -1945,7 +1945,9 @@ static uint32_t dynrec_scas_cmps(uint32_t info) {
 /* REP MOVS/STOS element loops. Runs of elements whose bytes stay in one page with a direct TLB
  * pointer (read for the source, write for the destination: code pages, ROM and I/O handlers have
  * none) and do not wrap the index are done on host pointers, element by element in the same order
- * as before (an overlapping MOVSB still repeats the pattern); other elements go through mem_read*
+ * as before (an overlapping MOVSB still repeats the pattern). A destination page whose handler
+ * has a direct write function (video memory) takes such a run through it, without the TLB
+ * lookup and virtual call of mem_write* (it cannot fault). Other elements go through mem_read*
  * and mem_write* one at a time. SI/DI are stored after each run or element, as before. */
 template <typename T> static inline T drc_str_host_read(const HostPt p) {
 	if (sizeof(T)==1) return (T)host_readb(p);
@@ -1961,6 +1963,12 @@ template <typename T> static inline void drc_str_mem_write(const PhysPt addr,con
 	if (sizeof(T)==1) mem_writeb(addr,(uint8_t)v);
 	else if (sizeof(T)==2) mem_writew(addr,(uint16_t)v);
 	else mem_writed(addr,(uint32_t)v);
+}
+/* the direct write function (PageHandler::direct_write) of the handler of the page at linear
+ * address addr for elements of type T, nullptr if it has none (RAM pages have a host pointer
+ * instead): such a write never faults, a run of elements in the page can call it directly */
+template <typename T> static inline void (*drc_str_direct_write(const PhysPt addr))(PhysPt,uint32_t) {
+	return get_tlb_writehandler(addr)->direct_write[sizeof(T)==1 ? 0 : (sizeof(T)==2 ? 1 : 2)];
 }
 /* elements of size bytes from index idx on, stepping up (DF=0) or down, that stay in the page of
  * base+idx and in the index range 0..mask; 0 when the first one does not */
@@ -1991,12 +1999,23 @@ template <typename T,bool big> static void drc_movs_run(uint32_t count,const int
 		if (n) { const uint32_t nd=drc_str_run(di_base,di,up,mask,sizeof(T)); if (nd<n) n=nd; }
 		const HostPt rp=n ? get_tlb_read(si_base+si) : nullptr;
 		const HostPt wp=rp ? get_tlb_write(di_base+di) : nullptr;
+		void (*dw)(PhysPt,uint32_t)=nullptr;
 		if (wp) {
 			if (n>count) n=count;
 			HostPt s=rp+(PhysPt)(si_base+si),d=wp+(PhysPt)(di_base+di);
 			for (uint32_t i=0;i<n;i++) {
 				drc_str_host_write<T>(d,drc_str_host_read<T>(s));
 				s+=(intptr_t)(int32_t)step;d+=(intptr_t)(int32_t)step;
+			}
+			si+=n*step;di+=n*step;count-=n;
+		} else if (rp && (dw=drc_str_direct_write<T>(di_base+di))!=nullptr) {
+			// to a page whose handler writes directly (video memory): no fault, no TLB lookups
+			if (n>count) n=count;
+			HostPt s=rp+(PhysPt)(si_base+si);
+			PhysPt d=di_base+di;
+			for (uint32_t i=0;i<n;i++) {
+				dw(d,(uint32_t)drc_str_host_read<T>(s));
+				s+=(intptr_t)(int32_t)step;d+=step;
 			}
 			si+=n*step;di+=n*step;count-=n;
 		} else {
@@ -2018,12 +2037,22 @@ template <typename T,bool big> static void drc_stos_run(uint32_t count,const int
 		uint32_t di=big ? reg_edi : reg_di;
 		uint32_t n=drc_str_run(di_base,di,up,mask,sizeof(T));
 		const HostPt wp=n ? get_tlb_write(di_base+di) : nullptr;
+		void (*dw)(PhysPt,uint32_t)=nullptr;
 		if (wp) {
 			if (n>count) n=count;
 			HostPt d=wp+(PhysPt)(di_base+di);
 			for (uint32_t i=0;i<n;i++) {
 				drc_str_host_write<T>(d,v);
 				d+=(intptr_t)(int32_t)step;
+			}
+			di+=n*step;count-=n;
+		} else if (n && (dw=drc_str_direct_write<T>(di_base+di))!=nullptr) {
+			// to a page whose handler writes directly (video memory): no fault, no TLB lookups
+			if (n>count) n=count;
+			PhysPt d=di_base+di;
+			for (uint32_t i=0;i<n;i++) {
+				dw(d,(uint32_t)v);
+				d+=step;
 			}
 			di+=n*step;count-=n;
 		} else {
