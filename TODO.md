@@ -681,6 +681,8 @@ Dynrec also falls back to the normal core when paging is on.
     pointer (code pages, VGA) branches from a cbz to gen_im_codepage_write after the fast path,
     so a RAM write runs straight through (7.07 -> 7.05 s). PUSH/POP with a flat SS skip the limit
     compare the same way (7.05 -> 6.99 s). demo2 3.41 s, demo3 7.39 s.
+    Block exits (cycle check, exception and page fault checks, FPU IRQ check, string breaks) are
+    one b.le/cbnz/b.ne to the stub after the block instead of a skip over a b (6.97 -> 6.93 s).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

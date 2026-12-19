@@ -960,22 +960,22 @@ static void INLINE gen_fill_branch(DRC_PTR_SIZE_IM data) {
 // conditional jump if register is nonzero
 // for isdword==true the 32bit of the register are tested
 // for isdword==false the lowest 8bit of the register are tested
+// (one cbnz: the targets, the stubs dyn_fill_blocks puts after the block, are within the
+// +-1 MB of imm19; gen_fill_branch_long checks)
 static DRC_PTR_SIZE_IM gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 	if (isdword) {
-		cache_addd( CBZ_FWD(reg, 8) );      // cbz reg, pc+8    // skip next instruction
+		cache_addd( CBNZ_FWD(reg, 0) );     // cbnz reg, j
 	} else {
-		cache_addd( UXTB(temp1, reg) );     // uxtb temp1, reg
-		cache_addd( CBZ_FWD(temp1, 8) );    // cbz temp1, pc+8  // skip next instruction
+		cache_addd( 0x72001c1f + ((reg) << 5) );	// tst reg, #0xff
+		cache_addd( 0x54000001 );           // b.ne j
 	}
-	cache_addd( B_FWD(0) );         // b j
 	return ((DRC_PTR_SIZE_IM)cache.pos-4);
 }
 
 // compare 32bit-register against zero and jump if value less/equal than zero
 static DRC_PTR_SIZE_IM gen_create_branch_long_leqzero(HostReg reg) {
 	cache_addd( CMP_IMM(reg, 0, 0) );       // cmp reg, #0
-	cache_addd( BGT_FWD(8) );               // bgt pc+8 // skip next instruction
-	cache_addd( B_FWD(0) );                 // b j
+	cache_addd( 0x5400000d );               // b.le j
 	return ((DRC_PTR_SIZE_IM)cache.pos-4);
 }
 
@@ -993,8 +993,14 @@ static DRC_PTR_SIZE_IM gen_create_branch_long_on_byte_nonzero(void* flag) {
 
 // calculate long relative offset and fill it into the location pointed to by data
 static void INLINE gen_fill_branch_long(DRC_PTR_SIZE_IM data) {
-	// optimize for shorter branches ?
-	*(uint32_t*)data=( (*(uint32_t*)data) & 0xfc000000 ) | ( ( ((uint64_t)cache.pos - data) >> 2 ) & 0x03ffffff );
+	const uint32_t ins=*(uint32_t*)data;
+	const int64_t diff=(int64_t)((uint64_t)cache.pos - data);
+	if ((ins & 0xfc000000) == 0x14000000) {					// b: imm26
+		*(uint32_t*)data=( ins & 0xfc000000 ) | ( (uint32_t)(diff >> 2) & 0x03ffffff );
+	} else {								// b.cond, cbz/cbnz: imm19
+		if (diff >= (INT64_C(1) << 20) || diff < -(INT64_C(1) << 20)) E_Exit("dynrec: exit branch of %lld bytes",(long long)diff);
+		*(uint32_t*)data=( ins & 0xff00001f ) | ( ((uint32_t)(diff >> 2) & 0x7ffff) << 5 );
+	}
 }
 
 static void gen_run_code(void) {
