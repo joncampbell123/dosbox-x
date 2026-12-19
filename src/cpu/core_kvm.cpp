@@ -107,6 +107,8 @@ static struct {
 	 * KVM_HandleDeferredAccess(). */
 	uint32_t	deferred_access = 0;
 	bool		guest_if = false;	/* the guest's IF as of the last exit */
+	bool		check_shadow = false;	/* a signal ended the last KVM_RUN, between any two instructions (see KVM_IFHook()) */
+	uint64_t	ran_ns = 0,overhead_ns = 0;	/* KVM host time, nanoseconds: the guest's and the exits', lately (see KVM_CyclesFloor()) */
 
 	/* KVM may still be delivering an event (see KVM_DropEvent()): only after a KVM_RUN that a
 	 * signal ended (an exit for I/O, MMIO, a callback or HLT happens between instructions,
@@ -172,6 +174,10 @@ static struct {
 static const uint64_t kvm_vga_window_ns = 20000000u;
 static const unsigned int kvm_vga_switch_percent = 40,kvm_vga_stay_percent = 25;
 static const pic_tickindex_t kvm_vga_period_ms = 50;
+/* KVM host time, nanoseconds: how far a KVM_RUN may run past the slice timer as guest time */
+static const uint64_t kvm_preempt_margin = 20000u;
+/* KVM host time, nanoseconds: see KVM_CyclesFloor() */
+static const uint64_t kvm_min_guest_ns = 200000u;
 /* how many such periods in a row without much use of the Voodoo it takes to go back, once it was used */
 static const unsigned int kvm_vga_voodoo_quiet = 4;
 
@@ -878,7 +884,35 @@ static void KVM_SyncHook(bool full) {
 
 /* The guest's interrupt flag while the registers are in the vCPU (see CPU_InterruptFlag()) */
 static bool KVM_IFHook(void) {
+	/* The timer's signal may have stopped the guest right after an STI, MOV SS or POP SS, where
+	 * the CPU takes no interrupt until the next instruction is done: one delivered there can use
+	 * a new SS with the old ESP. As with IF clear, KVM_RUN returns when the guest can take it. */
+	if (kvm.check_shadow && kvm.guest_if) {
+		struct kvm_vcpu_events ev;
+		kvm.check_shadow = false;
+		if (ioctl(kvm.vcpu,KVM_GET_VCPU_EVENTS,&ev) >= 0 && ev.interrupt.shadow) kvm.guest_if = false;
+	}
 	return kvm.guest_if;
+}
+
+/* The least the auto-adjusted cycles may go down to. A cycle is a nanosecond the guest runs, and
+ * on a loaded host the adjustment went down to 20000 and less for a while: 20 us of guest time
+ * per emulated millisecond, in which Windows 98 could not finish a timer interrupt before the
+ * next one. They nested until the VMM's stack was full, a triple fault or worse. So at least
+ * 200 us, and the emulation falls behind the host's time instead. A guest that exits all the time
+ * (port I/O) does not get there even on an idle host, since the exits take the host's time: for
+ * it, what an idle host can do. KVM host time: nanoseconds. */
+static int32_t KVM_CyclesFloor(void) {
+	bool CPU_IsHLTed(void);
+	/* the KVM core, or a HLT that came from it */
+	CPU_Decoder * const decoder = CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder;
+	if (decoder != &CPU_Core_KVM_Run) return CPU_CYCLES_LOWER_LIMIT;
+	if (kvm_vga.active || kvm.failed) return CPU_CYCLES_LOWER_LIMIT;
+	uint64_t ns = kvm_min_guest_ns;
+	const uint64_t all = kvm.ran_ns + kvm.overhead_ns;
+	if (all != 0) ns = std::min(ns,(uint64_t)(900000.0 * (double)kvm.ran_ns / (double)all));
+	ns = ns * (uint64_t)CPU_CyclePercUsed / 100u;
+	return std::max((int32_t)ns,(int32_t)CPU_CYCLES_LOWER_LIMIT);
 }
 
 /* DOSBox-X changed the guest's page tables itself (its EMM386 mapping EMS pages): the vCPU's
@@ -906,7 +940,10 @@ static bool KVM_EnterState(void) {
 	const bool regs = !kvm.in_kvm,rest = !kvm.rest_in_kvm;
 	kvm.puts++;
 	if (!KVM_PutState(regs,rest)) return false;
-	if (regs) kvm.guest_if = (reg_flags & FLAG_IF) != 0;
+	if (regs) {
+		kvm.guest_if = (reg_flags & FLAG_IF) != 0;
+		kvm.check_shadow = false;
+	}
 	kvm.in_kvm = true;
 	kvm.rest_in_kvm = true;
 	CPU_StateSyncHook = KVM_SyncHook;
@@ -1527,9 +1564,23 @@ static Bits KVM_Run(void) {
 		uint64_t max_ran = elapsed;
 		if (r < 0 && kvm_timer.deadline != 0 && elapsed < 4u * kvm.exit_cost[0].avg)
 			max_ran = std::min(elapsed,(kvm_timer.deadline > mark) ? (kvm_timer.deadline - mark) : (uint64_t)0);
-		PIC_HostTimeAccount(KVM_Overhead(r,elapsed,max_ran));
+		/* The timer ends the guest's run at the budget, and the signal takes a few microseconds.
+		 * Much longer than that, and the host ran something else meanwhile (a loaded host takes
+		 * the CPU away for milliseconds), which is not the guest's time. KVM host time:
+		 * nanoseconds. */
+		max_ran = std::min(max_ran,budget + kvm_preempt_margin);
+		const uint64_t overhead = KVM_Overhead(r,elapsed,max_ran); /* KVM host time: nanoseconds */
+		PIC_HostTimeAccount(overhead);
+		/* for KVM_CyclesFloor(), without the time the host ran something else. KVM host time: nanoseconds */
+		kvm.ran_ns += elapsed - std::min(elapsed,overhead);
+		kvm.overhead_ns += std::min(overhead,budget + kvm_preempt_margin);
+		if (kvm.ran_ns + kvm.overhead_ns > 100000000u) {
+			kvm.ran_ns /= 2u;
+			kvm.overhead_ns /= 2u;
+		}
 		KVM_FlushWrites();
 		kvm.guest_if = run->if_flag != 0;
+		kvm.check_shadow = r < 0;
 
 		if (r < 0) {
 			if (err == EINTR || err == EAGAIN) {
@@ -1662,6 +1713,7 @@ void KVM_CoreShutdown(void) {
 	if (kvm_vga.active) kvm_vga.emulated_ms += PIC_FullIndex() - kvm_vga.since;
 	kvm_vga.active = false;
 	CPU_RDTSCHook = NULL;
+	CPU_CyclesFloorHook = NULL;
 	if (kvm.runs != 0)
 		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms); state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, queued write)",
 			(unsigned long long)kvm.runs,(unsigned long long)kvm.io,(unsigned long long)kvm.mmio,(unsigned long long)kvm.coalesced,(unsigned long long)kvm.callbacks,
@@ -1906,6 +1958,7 @@ static uint64_t KVM_MeasureQueuedWrite(int ring_page) {
 bool KVM_CoreInit(std::string &reason) {
 	KVM_VGAEnd();
 	KVM_VGASetup();
+	CPU_CyclesFloorHook = KVM_CyclesFloor;
 
 	/* already created: only the CPU settings may have changed */
 	if (kvm.vcpu >= 0)

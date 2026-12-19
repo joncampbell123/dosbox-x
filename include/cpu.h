@@ -30,6 +30,11 @@
 #define CPU_AUTODETERMINE_MASK		0x03
 
 #define CPU_CYCLES_LOWER_LIMIT		200
+/* the lowest cycle count the auto-adjustment may set: CPU_CYCLES_LOWER_LIMIT, more with the KVM core */
+extern int32_t (*CPU_CyclesFloorHook)(void);
+static INLINE int32_t CPU_CyclesFloor(void) {
+	return (CPU_CyclesFloorHook != NULL) ? CPU_CyclesFloorHook() : CPU_CYCLES_LOWER_LIMIT;
+}
 
 
 /* NTS: MIXED is not EXPERIMENTAL. Do not enable EXPERIMENTAL level instructions in "auto" aka MIXED mode.

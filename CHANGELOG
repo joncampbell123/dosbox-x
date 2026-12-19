@@ -1,4 +1,14 @@
 Next version:
+  - [AI] KVM core: auto-adjusted cycles (cycles=max) do not go so low any
+    more that the guest is starved. On a loaded host they fell to 2-4% of the
+    host's time, and Windows 98 could not finish a timer interrupt before
+    the next one: the interrupts nested until its stack was full, and it
+    crashed while booting. The emulation falls behind real time instead
+    now.
+  - [AI] KVM core: time in which the host ran something else instead of the
+    guest is not counted as the guest's time any more.
+  - [AI] KVM core: no interrupt is delivered right after STI, MOV SS or
+    POP SS, as on a CPU.
   - [AI] Fixed a guest triple fault aborting DOSBox-X on the dynamic cores
     ("terminate called after throwing an instance of 'int'") when the
     page faults could not be delivered because the stack was not mapped:

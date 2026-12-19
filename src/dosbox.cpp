@@ -694,8 +694,8 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
             }
         }
 
-        if (new_cmax < CPU_CYCLES_LOWER_LIMIT)
-            new_cmax = CPU_CYCLES_LOWER_LIMIT;
+        if (new_cmax < CPU_CyclesFloor())
+            new_cmax = CPU_CyclesFloor();
 
         /*
            LOG_MSG("cyclelog: current %6d   cmax %6d   ratio  %5d  done %3d   sched %3d",
@@ -733,7 +733,7 @@ void increaseticks() { //Make it return ticksRemain and set it in the function a
            but do not reset the scheduled/done ticks to take them into
            account during the next auto cycle adjustment */
         RDTSC_rebase();
-        CPU_CycleMax /= 3;
+        CPU_CycleMax = (std::max)(CPU_CycleMax / 3,(std::min)(CPU_CycleMax,(cpu_cycles_count_t)CPU_CyclesFloor()));
         if (CPU_CycleMax < CPU_CYCLES_LOWER_LIMIT)
             CPU_CycleMax = CPU_CYCLES_LOWER_LIMIT;
     }
