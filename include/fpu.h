@@ -106,6 +106,14 @@ void FPU_FINIT();
 void FPU_FLD(int src);
 void FPU_FLD_F32(PhysPt addr);
 void FPU_FLD_F32_EA(PhysPt addr);
+/* the loads of a 16/32-bit memory operand with the value already read (the dynamic core's
+ * inline read): the same as the PhysPt forms */
+void FPU_FLD_F32_V(uint32_t raw);
+void FPU_FLD_F32_EA_V(uint32_t raw);
+void FPU_FLD_I16_V(uint32_t raw);
+void FPU_FLD_I16_EA_V(uint32_t raw);
+void FPU_FLD_I32_V(uint32_t raw);
+void FPU_FLD_I32_EA_V(uint32_t raw);
 void FPU_FLD_F64(PhysPt addr);
 void FPU_FLD_F64_EA(PhysPt addr);
 void FPU_FLD_F80(PhysPt addr);

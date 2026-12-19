@@ -134,7 +134,7 @@ static void dyn_fpu_esc0(){
 	} else { 
 		dyn_fill_ea(FC_ADDR);
 		dyn_fpu_ea_limit_check(0);
-		{ gen_call_function_R(dyn_pf(FPU_FLD_F32_EA),FC_ADDR); dyn_check_pagefault(); } 
+		{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_F32_EA_V,FC_OP1); } 
 		gen_mov_word_to_reg(FC_OP1,(void*)(&FPUSW),true);
 		gen_shr_imm(FC_OP1,11); /* stack top is 3-bit value starting at bit 11 */
 		gen_and_imm(FC_OP1,7);
@@ -289,7 +289,7 @@ static void dyn_fpu_esc1(){
 		case 0x00: /* FLD float*/
 			dyn_fill_ea(FC_ADDR);
 			dyn_fpu_ea_limit_check(1);
-			{ gen_call_function_R(dyn_pf(FPU_FLD_F32),FC_ADDR); dyn_check_pagefault(); }
+			{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_F32_V,FC_OP1); }
 			break;
 		case 0x01: /* UNKNOWN */
 			LOG(LOG_FPU,LOG_WARN)("ESC EA 1:Unhandled group %d subfunction %d",(unsigned int)decode.modrm.reg,(unsigned int)decode.modrm.rm);
@@ -378,7 +378,7 @@ static void dyn_fpu_esc2(){
 	} else {
 		dyn_fill_ea(FC_ADDR);
 		dyn_fpu_ea_limit_check(2);
-		{ gen_call_function_R(dyn_pf(FPU_FLD_I32_EA),FC_ADDR); dyn_check_pagefault(); } 
+		{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_I32_EA_V,FC_OP1); } 
 		gen_mov_word_to_reg(FC_OP1,(void*)(&FPUSW),true);
 		gen_shr_imm(FC_OP1,11); /* stack top is 3-bit value starting at bit 11 */
 		gen_and_imm(FC_OP1,7);
@@ -446,7 +446,7 @@ static void dyn_fpu_esc3(){
 			gen_mov_word_to_reg(FC_OP2,(void*)(&FPUSW),true);
 			gen_shr_imm(FC_OP2,11); /* stack top is 3-bit value starting at bit 11 */
 			gen_and_imm(FC_OP2,7);
-			{ gen_call_function_R(dyn_pf(FPU_FLD_I32),FC_ADDR); dyn_check_pagefault(); }
+			{ dyn_read_word(FC_ADDR,FC_OP1,true); gen_call_function_R(FPU_FLD_I32_V,FC_OP1); }
 			break;
 		case 0x01:	/* FISTTP */
 			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {
@@ -668,7 +668,7 @@ static void dyn_fpu_esc6(){
 	} else {
 		dyn_fill_ea(FC_ADDR);
 		dyn_fpu_ea_limit_check(6);
-		{ gen_call_function_R(dyn_pf(FPU_FLD_I16_EA),FC_ADDR); dyn_check_pagefault(); } 
+		{ dyn_read_word(FC_ADDR,FC_OP1,false); gen_call_function_R(FPU_FLD_I16_EA_V,FC_OP1); } 
 		gen_mov_word_to_reg(FC_OP1,(void*)(&FPUSW),true);
 		gen_shr_imm(FC_OP1,11); /* stack top is 3-bit value starting at bit 11 */
 		gen_and_imm(FC_OP1,7);
@@ -725,7 +725,7 @@ static void dyn_fpu_esc7(){
 		case 0x00:  /* FILD int16_t */
 			dyn_fill_ea(FC_ADDR);
 			dyn_fpu_ea_limit_check(7);
-			{ gen_call_function_R(dyn_pf(FPU_FLD_I16),FC_ADDR); dyn_check_pagefault(); }
+			{ dyn_read_word(FC_ADDR,FC_OP1,false); gen_call_function_R(FPU_FLD_I16_V,FC_OP1); }
 			break;
 		case 0x01:
 			if (CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL) {

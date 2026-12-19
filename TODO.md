@@ -711,9 +711,13 @@ Dynrec also falls back to the normal core when paging is on.
     FLD ST(i) cases (valid, full stack, empty register). The fast tests of CheckException and
     StackValid are inline (fpu_helpers.h; RaiseUnmaskedException and StackFault keep the rest)
     and FPOP tests CR0.NE before calling FPU_NumericExceptionPending: Explora 13.14 -> 12.86 s
-    (three runs each), Eden unchanged. Left in Eden: FXCH, convertToIEEE (FST of 80-bit
-    values), dyn_pf_safe_call and mem_readd of FPU memory operands, dynrec_movsd_dword (REP
-    MOVSD to VGA memory: a handler call per dword).
+    (three runs each), Eden unchanged. dynrec reads the operand of FLD/FILD dword and word and
+    of the arithmetic forms with a dword float, dword or word integer itself (dyn_read_word,
+    the inline TLB read with its own fault handling) and calls FPU_FLD_*_V with the value,
+    instead of the FPU function through dyn_pf_safe_call and mem_readd/w: in Eden
+    dyn_pf_safe_call 1385 -> 555 samples, mem_readd 1055 -> 338; about 0.5-1.5% (noise level).
+    Left in Eden: FXCH, convertToIEEE (FST of 80-bit values), dynrec_movsd_dword (REP MOVSD to
+    VGA memory: a handler call per dword).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.
