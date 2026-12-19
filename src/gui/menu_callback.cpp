@@ -1208,8 +1208,14 @@ bool wheel_move_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
     else if (!strcmp(mname, "wheel_ctrlleftright")) wheel_key = 5;
     else if (!strcmp(mname, "wheel_ctrlpageupdown")) wheel_key = 6;
     else if (!strcmp(mname, "wheel_ctrlwz")) wheel_key = 7;
+#if defined(C_SDL2)
+    else if (!strcmp(mname, "wheel_fourway")) wheel_key = 8;
+#endif
     mainMenu.get_item("wheel_updown").check(wheel_key==1).refresh_item(mainMenu);
     mainMenu.get_item("wheel_leftright").check(wheel_key==2).refresh_item(mainMenu);
+#if defined(C_SDL2)
+    mainMenu.get_item("wheel_fourway").check(wheel_key==8).refresh_item(mainMenu);
+#endif
     mainMenu.get_item("wheel_pageupdown").check(wheel_key==3).refresh_item(mainMenu);
     mainMenu.get_item("wheel_ctrlupdown").check(wheel_key==4).refresh_item(mainMenu);
     mainMenu.get_item("wheel_ctrlleftright").check(wheel_key==5).refresh_item(mainMenu);
@@ -3994,6 +4000,9 @@ void AllocCallback2() {
         mainMenu.alloc_item(DOSBoxMenu::item_type_id,"wheel_none").set_text("Do not convert to arrow keys").set_callback_function(wheel_move_menu_callback);
         mainMenu.alloc_item(DOSBoxMenu::item_type_id,"wheel_updown").set_text("Convert to up/down arrows").set_callback_function(wheel_move_menu_callback);
         mainMenu.alloc_item(DOSBoxMenu::item_type_id,"wheel_leftright").set_text("Convert to left/right arrows").set_callback_function(wheel_move_menu_callback);
+#if defined(C_SDL2)
+        mainMenu.alloc_item(DOSBoxMenu::item_type_id,"wheel_fourway").set_text("Convert both axes to arrow keys").set_callback_function(wheel_move_menu_callback);
+#endif
         mainMenu.alloc_item(DOSBoxMenu::item_type_id,"wheel_pageupdown").set_text("Convert to PgUp/PgDn keys").set_callback_function(wheel_move_menu_callback);
         mainMenu.alloc_item(DOSBoxMenu::item_type_id,"wheel_ctrlupdown").set_text("Convert to Ctrl+up/down arrows").set_callback_function(wheel_move_menu_callback);
         mainMenu.alloc_item(DOSBoxMenu::item_type_id,"wheel_ctrlleftright").set_text("Convert to Ctrl+left/right arrows").set_callback_function(wheel_move_menu_callback);
