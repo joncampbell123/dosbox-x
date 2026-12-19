@@ -1267,6 +1267,26 @@ static void gen_fill_function_ptr(uint8_t * pos,void* fct_ptr,Bitu flags_type) {
 			*(uint32_t*)(pos+12)=NOP;												// nop
 			*(uint32_t*)(pos+16)=LSRV64(FC_RETOP, HOST_x0, HOST_x2);				// lsrv FC_RETOP, x0, x2
 			break;
+		case DRC_FT_MULd:
+		case DRC_FT_IMULd: {
+			// EDX:EAX = EAX * w0 (umull/smull x1, w1, w0)
+			const uint32_t eax=(uint32_t)((uint8_t*)&reg_eax-(uint8_t*)&cpu_regs);
+			const uint32_t edx=(uint32_t)((uint8_t*)&reg_edx-(uint8_t*)&cpu_regs);
+			*(uint32_t*)pos=LDR_IMM(HOST_x1, FC_REGS_ADDR, eax);			// ldr w1, [eax]
+			*(uint32_t*)(pos+4)=(flags_type==DRC_FT_MULd ? 0x9ba07c00u : 0x9b207c00u)
+				+ HOST_x1 + (HOST_x1 << 5) + (HOST_x0 << 16);			// umull/smull x1, w1, w0
+			*(uint32_t*)(pos+8)=STR_IMM(HOST_x1, FC_REGS_ADDR, eax);		// str w1, [eax]
+			*(uint32_t*)(pos+12)=LSR64_IMM(HOST_x1, HOST_x1, 32);			// lsr x1, x1, #32
+			*(uint32_t*)(pos+16)=STR_IMM(HOST_x1, FC_REGS_ADDR, edx);		// str w1, [edx]
+			break;
+		}
+		case DRC_FT_DIMULd:
+			*(uint32_t*)pos=NOP;							// nop
+			*(uint32_t*)(pos+4)=NOP;						// nop
+			*(uint32_t*)(pos+8)=0x1b007c00u + FC_RETOP + (HOST_x0 << 5) + (HOST_x1 << 16);	// mul FC_RETOP, w0, w1
+			*(uint32_t*)(pos+12)=NOP;						// nop
+			*(uint32_t*)(pos+16)=NOP;						// nop
+			break;
 		default:
 			// rewrite all 5 words: the original site may be either the bl or the blr form
 			gen_write_call_sequence(pos, (uint64_t)fct_ptr);

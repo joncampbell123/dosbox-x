@@ -1632,6 +1632,22 @@ static void DRC_CALL_CONV dynrec_mul_dword(uint32_t op) {
 	}
 }
 
+/* MUL/IMUL without the flags: what the flags optimization puts in their place when nothing reads
+ * the flags before an instruction that sets them all (the ARM64 backend writes the operation
+ * into the call slot instead) */
+static void DRC_CALL_CONV dynrec_mul_dword_simple(uint32_t op) DRC_FC;
+static void DRC_CALL_CONV dynrec_mul_dword_simple(uint32_t op) {
+	const uint64_t tempu=(uint64_t)reg_eax*(uint64_t)op;
+	reg_eax=(uint32_t)(tempu);
+	reg_edx=(uint32_t)(tempu >> 32);
+}
+static void DRC_CALL_CONV dynrec_imul_dword_simple(uint32_t op) DRC_FC;
+static void DRC_CALL_CONV dynrec_imul_dword_simple(uint32_t op) {
+	const int64_t temps=((int64_t)((int32_t)reg_eax))*((int64_t)((int32_t)op));
+	reg_eax=(uint32_t)(temps);
+	reg_edx=(uint32_t)((uint64_t)temps >> 32);
+}
+
 static void DRC_CALL_CONV dynrec_imul_dword(uint32_t op) DRC_FC;
 static void DRC_CALL_CONV dynrec_imul_dword(uint32_t op) {
 	FillFlagsNoCFOF();
@@ -1774,6 +1790,10 @@ static uint16_t DRC_CALL_CONV dynrec_dimul_word(uint16_t op1,uint16_t op2) {
 	return (uint16_t)(res & 0xffff);
 }
 
+static uint32_t DRC_CALL_CONV dynrec_dimul_dword_simple(uint32_t op1,uint32_t op2) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_dimul_dword_simple(uint32_t op1,uint32_t op2) {
+	return op1*op2;
+}
 static uint32_t DRC_CALL_CONV dynrec_dimul_dword(uint32_t op1,uint32_t op2) DRC_FC;
 static uint32_t DRC_CALL_CONV dynrec_dimul_dword(uint32_t op1,uint32_t op2) {
 	FillFlagsNoCFOF();

@@ -729,6 +729,15 @@ Dynrec also falls back to the normal core when paging is on.
     which removes the Segs_fast load and tbz of each inline access. Doom 6.91 -> 7.0 s: the JIT
     samples did not change (the load is off the critical path on Apple M cores; the samples the
     profile put on it are the address computation before it).
+    MUL/IMUL r/m32 and IMUL r32,r/m32(,imm) join the flags optimization
+    (InvalidateFlagsPartially, flags types DRC_FT_MULd/IMULd/DIMULd): when an instruction
+    setting all flags follows with no flags read between, the call (FillFlagsNoCFOF, CF/OF)
+    becomes umull/smull and the stores of EAX/EDX, or mul, in the call slot on ARM64 (a
+    flag-free C helper elsewhere). Doom 6.92 -> 6.865 s. cputest MLF (products and CF/OF with
+    the flags read and dead) is the same before and after and changes when the patch is broken.
+    Tried and dropped: storing 8/16-bit guest registers as a dword (ldr, bfi, str) so that a
+    32-bit load of the register after it is forwarded from the store: Eden 20.2 -> 20.3 s, no
+    gain (Apple M cores forward the narrow stores).
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

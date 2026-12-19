@@ -569,8 +569,11 @@ static void dyn_imul_gvev(Bitu immsize) {
 			break;
 	}
 
-	if (decode.big_op) gen_call_function_raw(dynrec_dimul_dword);
-	else gen_call_function_raw(dynrec_dimul_word);
+	if (decode.big_op) {
+		// CF/OF only: an instruction setting all flags after it, with no flags read before, drops them
+		DRC_PTR_SIZE_IM proc_addr=gen_call_function_setup(dynrec_dimul_dword,2);
+		InvalidateFlagsPartially(dynrec_dimul_dword_simple,proc_addr,DRC_FT_DIMULd);
+	} else gen_call_function_raw(dynrec_dimul_word);
 
 	MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,decode.modrm.reg,decode.big_op);
 }
@@ -797,12 +800,17 @@ static void dyn_grp3_ev(void) {
 		dyn_sop_word_gencall(SOP_NEG,decode.big_op);
 		break;
 	case 0x4:	// mul Eb
-		if (decode.big_op) gen_call_function_raw(dynrec_mul_dword);
-		else gen_call_function_raw(dynrec_mul_word);
+		if (decode.big_op) {
+			// the flags dropped as for IMUL r32,r/m32
+			DRC_PTR_SIZE_IM proc_addr=gen_call_function_setup(dynrec_mul_dword,1);
+			InvalidateFlagsPartially(dynrec_mul_dword_simple,proc_addr,DRC_FT_MULd);
+		} else gen_call_function_raw(dynrec_mul_word);
 		return;
 	case 0x5:	// imul Eb
-		if (decode.big_op) gen_call_function_raw(dynrec_imul_dword);
-		else gen_call_function_raw(dynrec_imul_word);
+		if (decode.big_op) {
+			DRC_PTR_SIZE_IM proc_addr=gen_call_function_setup(dynrec_imul_dword,1);
+			InvalidateFlagsPartially(dynrec_imul_dword_simple,proc_addr,DRC_FT_IMULd);
+		} else gen_call_function_raw(dynrec_imul_word);
 		return;
 	case 0x6:	// div Eb
 		if (decode.big_op) gen_call_function_raw(dynrec_div_dword);

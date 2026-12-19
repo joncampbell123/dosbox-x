@@ -28,6 +28,7 @@ line per case, so two runs are compared by the md5 of the output.
 | FPC | gen_fpuconv.py | x87 FST dword of scaled quotients in all four rounding modes (rounding, overflow, underflow, zero; stored bits and C1/PE/UE/OE/IE), and FLD dword (all bit patterns), FILD dword/word stored with FSTP qword | 386 + FPU |
 | FPA | gen_fpuarith.py | x87 FADD/FSUB/FSUBR/FMUL/FDIV/FDIVR, register and memory (dword) forms, on every pair of special operands (zero, -0, infinities, QNaN, SNaN, huge, tiny, subnormal, denormal float), exceptions masked: result and status word; FLD ST(i) from a valid register, onto a full stack, from an empty one | 386 + FPU |
 | VGW | gen_vgawrite.py | writes to chained VGA memory (mode 13h): REP STOSB/W/D and REP MOVSB/W/D from RAM, both directions, odd offsets, counts across 4 KB pages, and MOV byte/word/dword stores in a loop; a checksum of the 64 KB window read back after each | 386 + VGA |
+| MLF | gen_mulflags.py | MUL/IMUL r/m32 and IMUL r32,r/m32(,imm) on random operands, with CF/OF read after them (SETC/SETO, PUSHFD) and with an instruction setting all flags after them (the dynamic core drops the multiply's flags then): products and CF/OF | 386 |
 | SMD | gen_smcdisp.py | a loop that rewrites the displacements of memory operands in its own block before running them: [disp16] read and write, [bx+disp16], [bp+disp16], a32 [disp32] | 386 |
 
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
@@ -60,6 +61,7 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | FPC | 2 2ec3e1a4 (normal and dynamic_rec; dynamic_x86 not run) | same |
 | FPA | 6 ef0f21cc (normal and dynamic_rec; dynamic_x86 not run) | same |
 | VGW | 1 f6ee8d80 (normal and dynamic_rec; dynamic_x86 not run) | same |
+| MLF | 1 5b1c0f76 (normal and dynamic_rec; dynamic_x86 not run) | same |
 | UDF1 | 28: normal and dynamic_x86 0eba2539, dynamic_rec 93ba9aac | 28 d6a94f0b |
 | UDF2 / UDF3 / UDF4 | 72 b896387d / 112 bc092785 / 96 c8f41744 | same |
 

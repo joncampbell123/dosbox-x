@@ -116,6 +116,12 @@ enum BlockReturnDynRec {
 	BR_Trap
 };
 
+/* flags types beyond the lazy flags ones, for the flags optimization only (gen_fill_function_ptr):
+ * a MUL/IMUL whose CF/OF nothing reads before an instruction sets all flags again */
+#define DRC_FT_MULd   (t_LASTFLAG+1)	// MUL r/m32: EDX:EAX=EAX*op
+#define DRC_FT_IMULd  (t_LASTFLAG+2)	// IMUL r/m32: EDX:EAX=EAX*op, signed
+#define DRC_FT_DIMULd (t_LASTFLAG+3)	// IMUL r32,r/m32(,imm): the low 32 bits
+
 // identificator to signal self-modification of the currently executed block
 #define SMC_CURRENT_BLOCK	0xffff
 
