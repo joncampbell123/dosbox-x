@@ -657,6 +657,16 @@ Dynrec also falls back to the normal core when paging is on.
     guest registers in host registers, INC/DEC and ALU ops without a following Jcc still
     call C (dynrec_dec_dword, get_CF in the profile). Translated code is now about 2/3 of
     the Doom profile; Mode X VGA writes (slow path) most of the rest.
+    FPU-heavy demos (Eden, 1997, DOS4GW; Explora, 1996, PMODE/W) run unattended with the
+    keyboard buffer filled from AUTOEXEC: in Eden, feclearexcept/fetestexcept (FPSR on ARM64,
+    which waits for the FP pipeline) were 10% of the samples, about a third of the CPU time
+    the emulation used. ClearHostExceptions() only clears when a host flag is set that the
+    status word does not record, and FPU_HOST_OP (FADD/FSUB/FSUBR/FMUL/FDIV/FDIVR) skips the
+    host flags when PE is already set and the result is finite and normal (the host rounding
+    mode is never changed, so overflow always gives infinity). FPSR samples 32.9k -> 0.3k;
+    Eden 28.35 -> 27.82 s of CPU in 40 s (it runs in real time; most of it is the rest of
+    the emulation). Left in Eden: float80 conversions (convertFrom, convertToIEEE), the
+    CheckInputs/CheckInputDenormals/exception checks of each FPU op.
   - [ ] Profile with paging on ("dynamic core paging", use_dynamic_core_with_paging):
     the inline memory and stack paths were measured only without paging (Doom,
     Quake), so TLB misses and page fault exits are not measured.

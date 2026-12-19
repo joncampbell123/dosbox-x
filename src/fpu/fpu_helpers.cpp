@@ -158,6 +158,22 @@ bool UsesLinearRealModePointers()
     return IsRealMode() && FPU_ArchitectureType != FPU_ARCHTYPE_287;
 }
 
+/* Before a host operation whose exceptions SetStatusFromHostExceptions() adds to the status word.
+ * The host flags are sticky like the status word's, so one already set whose status bit is set
+ * too cannot change what SetStatusFromHostExceptions() gives: only clear them when a set flag's
+ * status bit is not set (after FCLEX, FINIT, FLDENV and the like, or other host code). Clearing
+ * writes FPSR, which is slow on some hosts (ARM64); testing only reads it. */
+void ClearHostExceptions()
+{
+    int recorded = 0;
+    if (fpu.sw.IE) recorded |= FE_INVALID;
+    if (fpu.sw.ZE) recorded |= FE_DIVBYZERO;
+    if (fpu.sw.OE) recorded |= FE_OVERFLOW;
+    if (fpu.sw.UE) recorded |= FE_UNDERFLOW;
+    if (fpu.sw.PE) recorded |= FE_INEXACT;
+    if (std::fetestexcept(FE_ALL_EXCEPT) & ~recorded) std::feclearexcept(FE_ALL_EXCEPT);
+}
+
 void SetStatusFromHostExceptions()
 {
     const auto exceptions = std::fetestexcept(FE_ALL_EXCEPT);

@@ -163,7 +163,7 @@ void FPU_F2XM1()
     FPUD_TRIG(f2xm1);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
   #ifdef HAS_LONG_DOUBLE
     fpu.regs_80[TOP].v = std::expm1(fpu.regs_80[TOP].v * std::log(2.0L));
   #else
@@ -196,14 +196,12 @@ void FPU_FADD(int op1, int op2)
 	FPUD_ARITH1(faddp);
 	fpu_KeepUnchangedConditions(old_sw, false); }
 #else
-    std::feclearexcept(FE_ALL_EXCEPT);
  #ifdef HAS_LONG_DOUBLE
-    fpu.regs_80[op1].v += fpu.regs_80[op2].v;
+    FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v + fpu.regs_80[op2].v);
  #else
     fpu.use80[op1] = false;
-    fpu.regs[op1].v += fpu.regs[op2].v;
+    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v + fpu.regs[op2].v);
  #endif
-    fpu_detail::SetStatusFromHostExceptions();
 #endif
     if (fpu_detail::CheckException()) return;
 }
@@ -373,7 +371,7 @@ void FPU_FCOS()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::cos(input);
  #else
     const auto input = fpu.regs[TOP].v;
@@ -382,7 +380,7 @@ void FPU_FCOS()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.use80[TOP] = false;
     fpu.regs[TOP].v = std::cos(input);
  #endif
@@ -422,14 +420,12 @@ void FPU_FDIV(int op1, int op2)
     FPUD_ARITH3(fdivp);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
-    std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
-    fpu.regs_80[op1].v /= fpu.regs_80[op2].v;
+    FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v / fpu.regs_80[op2].v);
   #else
     fpu.use80[op1] = false;
-    fpu.regs[op1].v /= fpu.regs[op2].v;
+    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v / fpu.regs[op2].v);
   #endif
-    fpu_detail::SetStatusFromHostExceptions();
 #endif
     if (fpu_detail::CheckException()) return;
 }
@@ -469,14 +465,12 @@ void FPU_FDIVR(int op1, int op2)
     FPUD_ARITH3(fdivrp);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
-    std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
-    fpu.regs_80[op1].v = fpu.regs_80[op2].v / fpu.regs_80[op1].v;
+    FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op2].v / fpu.regs_80[op1].v);
   #else
     fpu.use80[op1] = false;
-    fpu.regs[op1].v = fpu.regs[op2].v / fpu.regs[op1].v;
+    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op2].v / fpu.regs[op1].v);
   #endif
-    fpu_detail::SetStatusFromHostExceptions();
 #endif
     if (fpu_detail::CheckException()) return;
 }
@@ -805,14 +799,12 @@ void FPU_FMUL(int op1, int op2)
     FPUD_ARITH1(fmulp);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
-    std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
-    fpu.regs_80[op1].v *= fpu.regs_80[op2].v;
+    FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v * fpu.regs_80[op2].v);
   #else
     fpu.use80[op1] = false;
-    fpu.regs[op1].v *= fpu.regs[op2].v;
+    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v * fpu.regs[op2].v);
   #endif
-    fpu_detail::SetStatusFromHostExceptions();
 #endif
     if (fpu_detail::CheckException()) return;
 }
@@ -846,13 +838,13 @@ void FPU_FPATAN()
     const auto y = fpu.regs_80[STV(1)].v;
     const auto x = fpu.regs_80[TOP].v;
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.regs_80[STV(1)].v = std::atan2(y, x);
   #else
     const auto y = fpu.regs[STV(1)].v;
     const auto x = fpu.regs[TOP].v;
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.use80[STV(1)] = false;
     fpu.regs[STV(1)].v = std::atan2(y, x);
   #endif
@@ -914,7 +906,7 @@ void FPU_FPTAN()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::tan(input);
     fpu_Push(one);
   #else
@@ -924,7 +916,7 @@ void FPU_FPTAN()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.use80[TOP] = false;
     fpu.regs[TOP].v = std::tan(input);
     fpu_Push(one);
@@ -1112,7 +1104,7 @@ void FPU_FSIN()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::sin(input);
   #else
     const auto input = fpu.regs[TOP].v;
@@ -1121,7 +1113,7 @@ void FPU_FSIN()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.use80[TOP] = false;
     fpu.regs[TOP].v = std::sin(input);
   #endif
@@ -1169,7 +1161,7 @@ void FPU_FSINCOS()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     const auto sine = std::sin(input);
     FPU_Reg_80 cosine = {};
     cosine.v = std::cos(input);
@@ -1182,7 +1174,7 @@ void FPU_FSINCOS()
         return;
     }
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     const auto sine = std::sin(input);
     FPU_Reg_64 cosine = {};
     cosine.v = std::cos(input);
@@ -1230,7 +1222,7 @@ void FPU_FSCALE()
         return static_cast<int>(exponent);
     };
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
   #ifdef HAS_LONG_DOUBLE
     fpu.regs_80[TOP].v = std::scalbn(fpu.regs_80[TOP].v,
                                      clamp_exponent(fpu.regs_80[STV(1)].v));
@@ -1266,10 +1258,10 @@ void FPU_FSQRT()
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
   #ifdef HAS_LONG_DOUBLE
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::sqrt(fpu.regs_80[TOP].v);
   #else
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.use80[TOP] = false;
     fpu.regs[TOP].v = std::sqrt(fpu.regs[TOP].v);
   #endif
@@ -1506,14 +1498,12 @@ void FPU_FSUB(int op1, int op2)
     FPUD_ARITH1(fsubp);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
-    std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
-    fpu.regs_80[op1].v -= fpu.regs_80[op2].v;
+    FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v - fpu.regs_80[op2].v);
   #else
     fpu.use80[op1] = false;
-    fpu.regs[op1].v -= fpu.regs[op2].v;
+    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v - fpu.regs[op2].v);
   #endif
-    fpu_detail::SetStatusFromHostExceptions();
 #endif
     if (fpu_detail::CheckException()) return;
 }
@@ -1543,14 +1533,12 @@ void FPU_FSUBR(int op1, int op2)
     FPUD_ARITH1(fsubrp);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
-    std::feclearexcept(FE_ALL_EXCEPT);
   #ifdef HAS_LONG_DOUBLE
-    fpu.regs_80[op1].v = fpu.regs_80[op2].v - fpu.regs_80[op1].v;
+    FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op2].v - fpu.regs_80[op1].v);
   #else
     fpu.use80[op1] = false;
-    fpu.regs[op1].v = fpu.regs[op2].v - fpu.regs[op1].v;
+    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op2].v - fpu.regs[op1].v);
   #endif
-    fpu_detail::SetStatusFromHostExceptions();
 #endif
     if (fpu_detail::CheckException()) return;
 }
@@ -1767,7 +1755,7 @@ void FPU_FYL2X()
     const auto input = fpu.regs_80[x].v;
     const auto multiplier = fpu.regs_80[y].v;
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     const auto logarithm = x_is_zero ? -std::numeric_limits<long double>::infinity()
                                      : std::log2(input);
     fpu.regs_80[y].v = multiplier * logarithm;
@@ -1775,7 +1763,7 @@ void FPU_FYL2X()
     const auto input = fpu.regs[x].v;
     const auto multiplier = fpu.regs[y].v;
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.use80[y] = false;
     const auto logarithm = x_is_zero ? -std::numeric_limits<double>::infinity()
                                      : std::log2(input);
@@ -1820,13 +1808,13 @@ void FPU_FYL2XP1()
     const auto input = fpu.regs_80[x].v;
     const auto multiplier = fpu.regs_80[y].v;
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.regs_80[y].v = multiplier * std::log1p(input) / std::log(2.0L);
   #else
     const auto input = fpu.regs[x].v;
     const auto multiplier = fpu.regs[y].v;
 
-    std::feclearexcept(FE_ALL_EXCEPT);
+    fpu_detail::ClearHostExceptions();
     fpu.use80[y] = false;
     fpu.regs[y].v = multiplier * std::log1p(input) / std::log(2.0);
   #endif
