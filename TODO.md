@@ -358,6 +358,12 @@ cache stubs 4%. Candidates, largest first:
   - [x] BT/BTS/BTR/BTC in dynamic_x86, 2026-12-20 (dyn_bit_test). The Sims (90 s, cycles=300000):
     33.8 -> 31.6 s of host time. Windows 98 boot: no change at cycles=fixed 200000. (At cycles=max
     host time does not compare two builds: the faster one runs more guest instructions.)
+  - [x] INS/OUTS in dynamic_x86, 2026-12-20 (dyn_io_string). The Sims (90 s): 18.3 million INSD
+    elements now take 167,000 calls; 68,000 elements (0.4%) still go to the normal core, written to
+    pages with translated code. Host time 31.6 -> 31.0 s; Windows 98 boot 8.7 -> 8.4 s, within the
+    noise. Test: IOS in src/tools/cputest. Each dword still goes through IO_ReadD and the
+    IDE handler; the cost of that was not measured.
+  - [ ] Next: the BR_Normal exits (20 million in The Sims), then INT.
   - [x] 32-bit x86 hosts, found with the 32-bit build of 2026-12-20: dynamic_rec crashed at MUL/IMUL
     of a dword since f8e8bfbf7 (stack cleanup of a fastcall helper), and dynamic_x86 did not check
     the segment limit of 64/80-bit FPU operands. Run src/tools/cputest/run.sh on a 32-bit build
