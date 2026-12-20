@@ -343,6 +343,22 @@ cache stubs 4%. Candidates, largest first:
     Segs_fast, Segs.phys and Segs.limit (the flat bits stay in Segs_fast); in gen_stack_inline
     check the linear address against Segs_check as risc_x64.h does. The C parts
     (dynrec_seglimit, dynrec_string_range_ok) are shared and done.
+  - [x] STI in dynamic_x86, 2026-12-20. Counted by reason, 71 of 84 million exits from translated
+    code in the Windows 98 boot, and 89 of 142 million in The Sims, were STI going to the normal
+    core for its delay of one instruction. It is translated now: the next instruction is always in
+    the same block, and with an interrupt waiting the normal core runs it alone. Old path kept for
+    STI in the last 16 bytes of a page, in a full block, and after another STI. The Sims (90 s):
+    40.4 -> 37.4 s of host time; the Windows 98 boot: 2%, close to the noise.
+    The test (cputest/stidelay) also found an old bug in the normal, full and dynamic cores: a
+    time slice ending at the STI let an interrupt in without the delay (CPU_STI_SliceEnd).
+  - [ ] Exits left after that (Windows 98 boot / The Sims, millions): INSD (6D) 7.1 / 18, BTS/BT
+    r/m,imm (0F BA) 3.2 / 6.4, BT r/m,r (0F A3) 0.03 / 24, INT (CD) 0.2 / 2.1, OUTSD 0.7 / 0.5.
+    BT and BTS are the next ones to translate. BR_Normal 13 / 20: far transfers and blocks whose
+    target was not in the dispatch table, not looked into.
+  - [ ] Windows 2000 setup from its four boot floppies stops with STOP 7B (INACCESSIBLE_BOOT_DEVICE)
+    when the kernel starts, on dynamic_x86 before and after the STI change alike: second value
+    C0000034 without a floppy controller, C0000167 with "[fdc, primary] enable=true". Not looked
+    into. A Windows XP/2000 disk image would be the better test of STI on dynamic_x86; none here.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
     address instead of the guest's, and FSTENV does not write those fields at all.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
