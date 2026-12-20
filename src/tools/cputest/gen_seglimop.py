@@ -7,7 +7,10 @@ import os,sys
 SEGS=[('up',24,0x3000,False,0),('down16',32,0x3000,True,0xffff),('down32',40,0x3000,True,0xffffffff),
       ('up4k',48,0x10fff,False,0),('down4k',56,0x10fff,True,0xffffffff),('down32ro',64,0x3000,True,0xffffffff)]
 OPS=[('mov al,[fs:edi]',1,0),('mov ax,[fs:edi]',2,0),('mov eax,[fs:edi]',4,0),('fld qword [fs:edi]\n\tfstp st0',8,0),
-     ('mov [fs:edi],al',1,1),('mov [fs:edi],ax',2,1),('mov [fs:edi],eax',4,1),('add [fs:edi],eax',4,1)]
+     ('mov [fs:edi],al',1,1),('mov [fs:edi],ax',2,1),('mov [fs:edi],eax',4,1),('add [fs:edi],eax',4,1),
+     # the bit number moves the operand: -100 is 16 bytes (dword) or 14 bytes (word) down
+     ('mov ecx,-100\n\tbt [fs:edi+16],ecx',4,0),('mov ecx,-100\n\tbts [fs:edi+14],cx',2,1),
+     ('bt dword [fs:edi],5',4,0),('btr word [fs:edi],5',2,1)]
 B=[]; n=0; exp=[]
 for name,sel,lim,down,top in SEGS:
     offs=[lim+d for d in (-9,-7,-4,-3,-2,-1,0,1,2,3,4,8)]+[0,1]

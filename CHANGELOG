@@ -1,6 +1,11 @@
 Next version:
+  - [AI] dynamic_x86: BT, BTS, BTR and BTC run in the translated code. They
+    went to the normal core, one of the most frequent exits in The Sims:
+    about 6% less host CPU time there.
   - [AI] dynamic_rec on 32-bit x86 hosts: fixed a crash at the first MUL or
     IMUL of a dword.
+  - [AI] dynamic_x86 on 32-bit hosts: the segment limit check covers all FPU
+    memory operands (the 64-bit and 80-bit ones had none).
   - [AI] All emulated CPU cores: an interrupt could come directly after STI,
     without the delay of one instruction, when the emulated time slice ended
     at the STI. Rare, and at the wrong moment able to crash a guest OS.

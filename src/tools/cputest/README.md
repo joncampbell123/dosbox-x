@@ -17,10 +17,10 @@ line per case, so two runs are compared by the md5 of the output.
 | SHS8/16/32 | gen_flagedge.py | SHL/SHR/SAR by CL 1-31 on edge values | 386 |
 | IDN8/16/32 | gen_flagedge.py | INC/DEC/NEG with CF 0/1 | 386 |
 | RMW | gen_rmw.py | ADC/SBB/RCL/RCR to memory: plain data, across a 4 KB boundary, on the code page | 386 |
-| PFW | gen_rmwpage.py | the same on a read-only page (paging, CR0.WP), #PF counted | 486, real mode |
+| PFW | gen_rmwpage.py | the same on a read-only page (paging, CR0.WP), #PF counted; the last 48 lines are BTS/BTR/BTC | 486, real mode |
 | STR | gen_strings.py | REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page | 386 |
 | SLM | gen_strlimit.py | REP MOVS/STOS near the limit of expand-up/down segments, #GP and partial progress | 386, real mode |
-| SLO | gen_seglimop.py | ModR/M memory operands (1 to 8 bytes, reads, writes, ADD) and PUSH/POP around the limits of expand-up/down segments in protected mode; prints the number of cases, of #GP, and of wrong results (must be 0000) | 486, real mode |
+| SLO | gen_seglimop.py | ModR/M memory operands (1 to 8 bytes, reads, writes, ADD, BT/BTS/BTR) and PUSH/POP around the limits of expand-up/down segments in protected mode; prints the number of cases, of #GP, and of wrong results (must be 0000) | 486, real mode |
 | ROTNOP | gen_rotnop.py | rotates and shifts to a read-only page whose count changes nothing (CL=0, 32, RCL/RCR byte by 9/18/27, ...) | 486, real mode |
 | IDL | gen_idle.py | loops waiting on the BIOS tick: A latches the PIT right after each tick (timer interrupt latency, "A ok" if all are small), B counts loop passes per tick (speed), C has two more idle loop forms | 386 |
 | UDF1-4 | gen_undef.py | raw flags left undefined by the manuals, each case from all flags clear and all set: MUL/IMUL, BT*, BSF/BSR (UDF1); SHL/SHR/SAR by CL 0-33 (UDF2); ROL/ROR/RCL/RCR by CL 0-33, SHLD/SHRD (UDF3); DAA/DAS/AAA/AAS for all AL, AAM/AAD (UDF4) | 386 |
@@ -70,10 +70,10 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | SHS8 / SHS16 / SHS32 | be0aed3f / 6fd6fd86 / bc30fab8 | same |
 | IDN8 / IDN16 / IDN32 | 4049717c / fec632e4 / db14d426 | same |
 | RMW | 420 9306f643 | same |
-| PFW | 144 50d85554 | same |
+| PFW | 192 59536716 | same |
 | STR | 588 9745c84a | same |
 | SLM | 2160 f8e31065 | same |
-| SLO | 1 3b937083 ("03BE 0224 0000") | same |
+| SLO | 1 24d47796 ("0586 0332 0000") | same |
 | ROTNOP | 158 20bcdc4f | same |
 | LJC1 / LJC2 / LJC3 | 48 d26c4526 / 48 22f2d90e / 48 4f304a25 | same |
 | LJC4 / LJC5 / LJC6 | 48 63cc7faf / 48 d0bebd98 / 48 ab9e9a83 | same |
@@ -102,7 +102,7 @@ signature 00000435, features 00000003 (FPU, VME), CR0 00000010.
 * The same as DOSBox-X at cputype=486 on all cores: LZG, ADS8/16/32, SHS16/32, IDN8/16/32, STR,
   SLM, LJC1-7, IDL ("A ok"; the B calibration counts measure speed), and PFW and ROTNOP's #PF
   column (every rotate or shift to memory faults on a read-only page, also with CL=0, 32 and
-  RCL/RCR by 9/17).
+  RCL/RCR by 9/17). PFW had 144 lines then, without BTS/BTR/BTC.
 * Different only in undefined flags, at first: BTV (SETcc after IMUL), RMW (OF of RCL by 9),
   SHS8 (8-bit shifts by 16 and 24), ROTNOP (OF of RCL by 9/17), UDF1-4. These were the same as
   DOSBox-X's Pentium results except for MUL/IMUL, so cputype=486 now uses the Pentium rules

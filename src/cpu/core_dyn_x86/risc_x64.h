@@ -1039,6 +1039,18 @@ static void gen_shift_word_imm(Bitu op,bool dword,DynReg * dr1,uint8_t imm) {
 	dr1->flags|=DYNFLG_CHANGED;
 }
 
+/* BT, BTS, BTR, BTC (op 0-3) of dr1, the bit number in dr2 or imm */
+static void gen_bit_test(unsigned int op,bool dword,DynReg * dr1,DynReg * dr2) {
+	const int bit = FindDynReg(dr2)->index;
+	opcode(bit,dword).setrm(FindDynReg(dr1)->index).Emit16((uint16_t)(0xA30F+(op<<11)));
+	if (op) dr1->flags|=DYNFLG_CHANGED;
+}
+
+static void gen_bit_test_imm(unsigned int op,bool dword,DynReg * dr1,uint8_t imm) {
+	opcode((int)(4+op),dword).setimm(imm,1).setrm(FindDynReg(dr1)->index).Emit16(0xBA0F);
+	if (op) dr1->flags|=DYNFLG_CHANGED;
+}
+
 static void gen_cbw(bool dword,DynReg * dyn_ax) {
 	if (dword) gen_extend_word(true,dyn_ax,dyn_ax);
 	else gen_extend_byte(true,false,dyn_ax,dyn_ax,0);

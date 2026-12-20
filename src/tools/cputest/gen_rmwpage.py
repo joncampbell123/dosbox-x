@@ -28,6 +28,21 @@ for ro in (1,0):
     a(f'mov{"zx" if sz<32 else ""} eax,{SZ[sz]} [si+{off:#x}]'); a('add ebp,eax')
     a('movzx eax,word [pfcnt]'); a('add ebp,eax'); a('mov word [pfcnt],0')
     a(f'mov [results+{n*4}],ebp'); n+=1
+# BTS/BTR/BTC, the bit number in CL/ECX (also past the operand) or an immediate
+for i in range(48):
+    sz=[16,32][i%2]; op=['bts','btr','btc'][(i//2)%3]; ro=(i//6)%2; imm=(i//12)%2; off=0x800+i*8
+    v=random.getrandbits(sz); bit=random.randrange(sz) if imm else random.randrange(-64,64)
+    a('or dword [bx],2'); a('mov eax,cr3'); a('mov cr3,eax')
+    a(f'mov {SZ[sz]} [si+{off:#x}],{v:#x}')
+    if ro:
+        a('and dword [bx],~2'); a('mov eax,cr3'); a('mov cr3,eax'); a(f'mov eax,[si+{off:#x}]')
+    a(f'mov ecx,{bit&0xffffffff:#x}'); a(random.choice(['stc','clc']))
+    if imm: a(f'{op} {SZ[sz]} [si+{off:#x}],{bit}')
+    else: a(f'{op} [si+{off-(bit//sz)*(sz//8):#x}],{REG[sz]}')
+    a('pushfd'); a('pop eax'); a('and eax,08d5h'); a('rol ebp,5'); a('add ebp,eax')
+    a(f'mov{"zx" if sz<32 else ""} eax,{SZ[sz]} [si+{off:#x}]'); a('add ebp,eax')
+    a('movzx eax,word [pfcnt]'); a('add ebp,eax'); a('mov word [pfcnt],0')
+    a(f'mov [results+{n*4}],ebp'); n+=1
 body='\n'.join(B)
 src=r'''	cpu 586
 	org 100h

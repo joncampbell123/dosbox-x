@@ -2324,6 +2324,63 @@ static void dyn_dshift_ev_gv(bool left,bool immediate) {
 }
 
 
+/* BT, BTS, BTR, BTC (op 0-3) Ev,Gv, or Ev,Ib (imm: the caller has fetched the ModR/M byte, its
+ * reg field is the operation). With a register bit number the offset of a memory operand moves
+ * by the signed bit number / 16 or 32, before the segment base is added, so the limit check sees
+ * the word or dword that is accessed. CF is the tested bit; the host instruction leaves the other
+ * flags alone. On a 486 or Pentium OF is bit n-1 XOR bit n-2 of the operand (BT_Flags): ROR by
+ * n-1, then by 1, which defines OF. The flags are computed again if the write faults. */
+static void dyn_bit_test(unsigned int op,bool imm) {
+	if (!imm) dyn_get_modrm();
+	DynReg * bit_reg=&DynRegs[decode.modrm.reg];
+	DynReg * ea_reg=&DynRegs[decode.modrm.rm];
+	if (decode.modrm.mod<3) {
+		if (imm) {
+			dyn_fill_ea();
+		} else {
+			dyn_ea_segbase=nullptr;
+			dyn_fill_ea_inner(false,DREG(EA));
+			DynReg * seg=decode.segprefix ? decode.segprefix : dyn_ea_segbase;
+			gen_protectflags();
+			if (decode.big_op) gen_dop_word(DOP_MOV,true,DREG(TMPB),bit_reg);
+			else gen_extend_word(true,DREG(TMPB),bit_reg);
+			gen_shift_word_imm(7,true,DREG(TMPB),decode.big_op ? 5 : 4);	// SAR
+			gen_lea(DREG(EA),DREG(EA),DREG(TMPB),decode.big_op ? 2 : 1,0);
+			gen_releasereg(DREG(TMPB));
+			if (!decode.big_addr) gen_extend_word(false,DREG(EA),DREG(EA));
+			gen_lea(DREG(EA),DREG(EA),seg,0,0);
+			decode.ea_seg=dyn_segreg_index(seg);
+			decode.ea_reg=DREG(EA);
+			decode.ea_check=(decode.ea_seg != 0xFFu);
+		}
+		ea_reg=DREG(TMPW);
+		dyn_read_word(DREG(EA),ea_reg,decode.big_op);
+	}
+	const uint8_t bit=imm ? decode_fetchb() : 0;
+	gen_needflags();
+	if (CPU_UndefFlagsP5()) {
+		gen_dop_word(DOP_MOV,true,DREG(TMPD),ea_reg);
+		if (imm) {
+			const uint8_t rot=(uint8_t)((bit-1u) & (decode.big_op ? 31u : 15u));
+			if (rot) gen_shift_word_imm(1,decode.big_op,DREG(TMPD),rot);
+		} else {
+			gen_lea(DREG(TMPB),bit_reg,nullptr,0,-1);
+			gen_shift_word_cl(1,decode.big_op,DREG(TMPD),DREG(TMPB));
+			gen_releasereg(DREG(TMPB));
+		}
+		gen_shift_word_imm(1,decode.big_op,DREG(TMPD),1);
+		gen_releasereg(DREG(TMPD));
+	}
+	if (imm) gen_bit_test_imm(op,decode.big_op,ea_reg,bit);
+	else gen_bit_test(op,decode.big_op,ea_reg,bit_reg);
+	if (decode.modrm.mod<3) {
+		if (op) dyn_write_word_release(DREG(EA),ea_reg,decode.big_op);
+		else gen_releasereg(DREG(EA));
+		gen_releasereg(ea_reg);
+	}
+}
+
+
 static DualOps grp1_table[8]={DOP_ADD,DOP_OR,DOP_ADC,DOP_SBB,DOP_AND,DOP_SUB,DOP_XOR,DOP_CMP};
 static void dyn_grp1_eb_ib(void) {
 	dyn_get_modrm();
@@ -3035,18 +3092,19 @@ static void dyn_larlsl(bool islar) {
 /* FPU escape code (0-7) with a memory operand: check the whole operand right after dyn_fill_ea,
  * before any host FPU instruction (a store pops or reinitializes the host FPU before the memory
  * access), so a fault leaves the FPU state unchanged; the accesses after it are not checked again.
- * Size by FPU_EAOperandSize (fpu.h), as in the normal core. FISTTP is not translated. 32-bit
- * hosts: the x86 code generator checks inside each access (dyn_seglimit_check_x86) only, so
- * there the 16/32-bit operands keep that check and the rest is unchecked. */
+ * Size by FPU_EAOperandSize (fpu.h), as in the normal core. FISTTP is not translated. */
 static void dyn_fpu_ea_limit_check(const unsigned int code) {
-#if C_TARGETCPU == X86_64
 	bool write;
 	const uint32_t size=FPU_EAOperandSize(code,decode.modrm.reg,!decode.big_op,false,write);
+#if C_TARGETCPU == X86_64
 	if (size) dyn_seglimit_check(DREG(EA),size,write);
-	decode.ea_check=false;
 #else
-	(void)code;
+	if (size && decode.ea_check && do_seg_limits) {
+		dyn_read_intro(DREG(EA),false);		// the address in EAX and ECX, flags protected
+		dyn_seglimit_check_x86(DREG(EA),size,write);
+	}
 #endif
+	decode.ea_check=false;
 }
 
 #ifdef X86_DYNFPU_DH_ENABLED
@@ -3227,6 +3285,16 @@ restart_prefix:
 			/* PUSH/POP FS */
 			case 0xa0:dyn_push_seg(fs);break;
 			case 0xa1:dyn_pop_seg(fs);break;
+			/* BT,BTS,BTR,BTC */
+			case 0xa3:dyn_bit_test(0,false);break;
+			case 0xab:dyn_bit_test(1,false);break;
+			case 0xb3:dyn_bit_test(2,false);break;
+			case 0xbb:dyn_bit_test(3,false);break;
+			case 0xba:
+				dyn_get_modrm();
+				if (decode.modrm.reg<4) goto illegalopcode;
+				dyn_bit_test(decode.modrm.reg & 3u,true);
+				break;
 			/* SHLD Imm/cl*/
 			case 0xa4:dyn_dshift_ev_gv(true,true);break;
 			case 0xa5:dyn_dshift_ev_gv(true,false);break;

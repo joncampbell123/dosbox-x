@@ -712,6 +712,25 @@ static void gen_shift_word_imm(Bitu op,bool dword,DynReg * dr1,uint8_t imm) {
 	}
 }
 
+/* BT, BTS, BTR, BTC (op 0-3) of dr1, the bit number in dr2 or imm */
+static void gen_bit_test(unsigned int op,bool dword,DynReg * dr1,DynReg * dr2) {
+	GenReg * gr2=FindDynReg(dr2);
+	GenReg * gr1=FindDynReg(dr1);
+	if (!dword) cache_addb(0x66);
+	cache_addw((uint16_t)(0xa30f+(op<<11)));
+	cache_addb((uint8_t)(0xc0+gr1->index+(gr2->index<<3)));
+	if (op) dr1->flags|=DYNFLG_CHANGED;
+}
+
+static void gen_bit_test_imm(unsigned int op,bool dword,DynReg * dr1,uint8_t imm) {
+	GenReg * gr1=FindDynReg(dr1);
+	if (!dword) cache_addb(0x66);
+	cache_addw(0xba0f);
+	cache_addb((uint8_t)(0xe0+(op<<3)+gr1->index));
+	cache_addb(imm);
+	if (op) dr1->flags|=DYNFLG_CHANGED;
+}
+
 static void gen_cbw(bool dword,DynReg * dyn_ax) {
 	ForceDynReg(x86gen.regs[X86_REG_EAX],dyn_ax);
 	if (!dword) cache_addb(0x66);
