@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# PUSHA/POPA/PUSHAD/POPAD and LEAVE, protected mode with paging (STF.COM)
+# PUSHA/POPA/PUSHAD/POPAD, LEAVE and PUSHF/POPF, protected mode with paging (STF.COM)
 # usage: gen_stackframe.py outdir  (writes the .asm there; build.sh assembles it with nasm)
 #
 # Test area T (64 KB, page aligned, above the program); page 2 of it can be not present or read-only. The
@@ -7,7 +7,9 @@
 # the ESP of the fault to the checksum: the instructions must leave it unchanged. 16-bit and 32-bit
 # stacks, a stack pointer that wraps around at 64 KB, expand-up and expand-down limits at 2FFFh, and
 # PUSHA onto the code page, also onto the next instruction. Prints one checksum for each case: the
-# registers, ESP, the faults and the test area.
+# registers, ESP, the arithmetic flags, the faults and the test area. The data for POPF
+# has TF, IF and ID clear. The last part runs the pushes and pops in ring 3, where the fault frame goes
+# to the ring 0 stack: pushes that stop at the limit or on a page that is not present or read-only.
 import os,sys
 import random
 random.seed(17)
@@ -47,6 +49,19 @@ for op in ('leave','o32_leave'):
             for e in (0x2000,0x1ffe,0x1fff,0x1ffd,0x2ffe,0x2ffc,0x2ffd,0x3000,0xfffc,0xfffe,0xffff,0x10000,0x3001):
                 if sel==32 and e>0x3001: continue
                 run(op,sel,esp,pte,e|(0 if sel in(32,48) else 0x330000))
+for op in ('pushf','pushfd','popf','popfd'):
+    up=op[1]=='u'
+    for sel in (24,32):
+        hi=0x5a0000 if sel==24 else 0
+        for pte in ('',) if up else ('','1','2'):
+            for d in range(-3,6):
+                if pte and d>0: continue	# the fault frame must fit below page 2
+                run(op,sel,hi|((0x3000 if up else 0x2000)+d),pte)
+        run(op,sel,hi|0x2800); run(op,sel,hi|0x2801)
+    for e in ((0,4,5,0xfffe,0xfffd,0xfffc,0xfffb) if op=='pushfd' else (0,2,3,4,5,0xfffe,0xfffd,0xfffc,0xfffb)) if up else (0xfffa,0xfffb,0xfffc,0xfffd,0xfffe,0xffff): run(op,24,0x1230000|e)
+    if not up:
+        for e in (0x2ffa,0x2ffb,0x2ffc,0x2ffd,0x2ffe,0x2fff,0x3000): run(op,40,e)
+        for e in (0xfffa,0xfffb,0xfffc,0xfffd,0xfffe,0xffff,0x10000): run(op,48,e); run(op,56,0x770000|(e&0xffff) if e<0x10000 else 0x77fff0)
 NT=N
 # the stack on this code page: past a jump, and over the immediate of the next instruction
 for op in ('pusha','pushad'):
@@ -56,6 +71,21 @@ for op in ('pusha','pushad'):
         else:
             a('mov ecx,0ba66ba66h\t; CX lands on the opcode bytes 66 BA'); a('nop\n'*20); a(f'mov esp,.h{N}+{6 if n==32 else 4}'); a(op); B.append(f'.h{N}:'); a('mov edx,12345678h'); a('mov [gs:save],eax')
         a('mov [gs:saveesp],esp'); a('mov esp,[gs:mainesp]'); a('call check'); N+=1
+# PUSHF over the immediate of the next instruction
+for op in ('pushf','pushfd'):
+    n=sz(op); a('call setup'); a('mov eax,cr3'); a('mov cr3,eax'); regs(); a('add eax,ebx'); a(f'mov esp,.h{N}+{6 if n==32 else 4}'); a(op); B.append(f'.h{N}:'); a('mov edx,12345678h'); a('mov [gs:save],eax')
+    a('mov [gs:saveesp],esp'); a('mov esp,[gs:mainesp]'); a('call check'); N+=1
+# ring 3: 83: 64 KB, 91: limit 2FFFh, 99: 32-bit stack
+T3=[]
+for op in ALL+['pushf','pushfd','popf','popfd']:
+    up=op[1]=='u'; n=sz(op)//8*(1 if op[-1]=='f' or op.endswith('fd') else 8)
+    for sel in (83,99):
+        for pte in ('','1','2'):
+            for e in sorted({0x2000,0x2001,0x2002,0x3000,0x3001,0x3002,0x3003,0x3004,0x3000+n-1,0x3000+n,0x3000+n+1} if up else {0x2000,0x1fff,0x1ffe,0x1ffd,0x1ffc,0x2000-n-1,0x2000-n,0x2000-n+1,0x2ffc}):
+                T3.append((op,sel,e,pte))
+    for e in (0,1,2,3,4,5,n-1,n,n+1) if up else (0xffff,0xfffe,0xfffd,0xfffc,0x10000-n-1,0x10000-n,0x10001-n): T3.append((op,83,e,''))
+    for e in (0x2fff,0x3000,0x3001,0x3002,0x3003,0x3004,0x3000+n-1,0x3000+n,0x3000+n+1,0) if up else (0x3000,0x2fff,0x2ffe,0x2ffd,0x2ffc,0x3000-n-1,0x3000-n,0x3001-n): T3.append((op,91,e,''))
+N3=N; N+=len(T3)
 src=r'''	cpu 586
 	org 100h
 	bits 16
@@ -76,6 +106,15 @@ src=r'''	cpu 586
 	mov cx,5
 .sb:	call setbase
 	loop .sb
+	mov ecx,eax
+	mov eax,edx
+	call setbase		; 64
+	add eax,tss
+	call setbase		; 72
+	mov eax,ecx
+	call setbase
+	call setbase
+	call setbase
 	shr eax,4
 	mov fs,ax
 	lea eax,[ebp+0c007h]	; page directory at T+B000h, page table at T+C000h
@@ -141,7 +180,9 @@ setup:	mov ax,[gs:pteofs]
 	mov [gs:seed],eax
 	mov di,1000h
 	mov bp,0a00h
-.f:	mov [fs:di],eax
+.f:	mov edx,eax
+	and edx,[gs:fmask]
+	mov [fs:di],edx
 	add eax,9e3779b1h
 	add di,4
 	dec bp
@@ -151,7 +192,9 @@ setup:	mov ax,[gs:pteofs]
 	call .g
 	mov di,0ff00h
 	mov bp,40h
-.g:	mov [fs:di],eax
+.g:	mov edx,eax
+	and edx,[gs:fmask]
+	mov [fs:di],edx
 	add eax,9e3779b1h
 	add di,4
 	dec bp
@@ -201,7 +244,10 @@ main:	mov si,table
 	mov cx,'''+str(NT)+r'''
 .n:	mov [gs:tptr],si
 	mov [gs:left],cx
-	call setup
+	cmp word [gs:si],op_popf	; the last two
+	jb .nm
+	mov dword [gs:fmask],0dcdcdcdch
+.nm:	call setup
 	mov eax,[gs:si+4]
 	and [fs:bx],eax
 	mov eax,cr3
@@ -219,13 +265,20 @@ main:	mov si,table
 	imul edx,eax,3000bh
 	imul esi,eax,4000dh
 	imul edi,eax,50011h
+	add ebx,ecx		; defined flags
 	jmp word [gs:target]
-'''+''.join(f'op_{o}:\t{o.replace("_"," ")}\n\tjmp near after\n' for o in ALL+['leave','o32_leave'])+r'''
+'''+''.join(f'op_{o}:\t{o.replace("_"," ")}\n\tjmp near after\n' for o in ALL+['leave','o32_leave','pushf','pushfd','popf','popfd'])+r'''
 after:	mov [gs:save],eax
 	mov [gs:saveesp],esp
 	mov ax,16
 	mov ss,ax
 	mov esp,[gs:mainesp]
+	pushfd
+	pop ebp
+	and ebp,8d5h
+	rol ebp,9
+	xor [gs:faults],ebp
+	cld
 	call check
 	mov si,[gs:tptr]
 	add si,16
@@ -234,8 +287,98 @@ after:	mov [gs:save],eax
 	jnz near .m
 	jmp near pages
 .m:	jmp near main.n
-pages:
+pages:	mov dword [gs:fmask],-1
 '''+'\n'.join(B)+r'''
+; ring 3
+	mov word [gs:idt+12*8],ss3
+	mov word [gs:idt+13*8],gp3
+	mov word [gs:idt+14*8],pf3
+	mov dword [gs:fmask],0dcdcdcdch
+	mov eax,[gs:mainesp]
+	mov [gs:tss+4],eax
+	mov word [gs:tss+8],16
+	mov ax,72
+	ltr ax
+	mov si,table3
+	mov cx,'''+str(len(T3))+r'''
+r3n:	mov [gs:tptr],si
+	mov [gs:left],cx
+	call setup
+	mov eax,[gs:si+4]
+	and [fs:bx],eax
+	mov eax,cr3
+	mov cr3,eax
+	movzx eax,word [gs:si+2]
+	push eax
+	push dword [gs:si+8]
+	push dword 8d7h		; the arithmetic flags
+	push dword 67
+	movzx eax,word [gs:si]
+	push eax
+	mov eax,[gs:seed]
+	imul ebx,eax,10003h
+	imul ecx,eax,20007h
+	imul edx,eax,3000bh
+	imul esi,eax,4000dh
+	imul edi,eax,50011h
+	imul ebp,eax,60017h
+	iretd
+; the frame after PUSHAD: 32 error code, 34 IP, 36 CS, 38 flags, 40 SP, 42 SS
+rec3:	mov ax,16
+	mov gs,ax
+	mov ax,24
+	mov fs,ax
+	mov eax,[gs:faults]
+	add ax,[bp+32]
+	rol eax,5
+	add ax,[bp+34]
+	rol eax,5
+	add ax,[bp+38]
+	rol eax,5
+	add ax,[bp+40]
+	mov [gs:faults],eax
+	ret
+pf3:	pushad
+	mov bp,sp
+	call rec3
+	mov eax,cr2
+	and eax,0fffh
+	xor [gs:faults],eax
+	mov bx,[gs:pteofs]
+	or dword [fs:bx],3
+	mov eax,cr3
+	mov cr3,eax
+	popad
+	add sp,2
+	iret
+ss3:	pushad			; the registers of a stopped POPA are not compared
+	mov bp,sp
+	call rec3
+	xor dword [gs:faults],5a5a5a5ah
+	xor eax,eax
+	xor ebx,ebx
+	xor ecx,ecx
+	xor edx,edx
+	xor esi,esi
+	xor edi,edi
+	xor ebp,ebp
+	jmp short r3d
+gp3:	pushad			; the HLT after the instruction
+	mov bp,sp
+	call rec3
+	popad
+r3d:	mov [gs:save],eax
+	mov dword [gs:saveesp],0
+	mov esp,[gs:mainesp]
+	call check
+	mov si,[gs:tptr]
+	add si,12
+	mov cx,[gs:left]
+	dec cx
+	jnz near r3n
+	mov ax,16		; IRETD to ring 3 cleared them, real mode needs the 64 KB limits
+	mov ds,ax
+	mov es,ax
 	mov eax,cr0
 	and eax,7ffefffeh
 	mov cr0,eax
@@ -302,6 +445,7 @@ ssh:	call fesp
 	xor esi,esi
 	xor edi,edi
 	xor ebp,ebp
+	cmp eax,eax
 	jmp word [gs:resume]
 bad:	hlt
 	jmp bad
@@ -321,7 +465,17 @@ gdt:	dq 0
 	db 0,96h,40h,0		; 48
 	dw 2fffh,0
 	db 0,96h,0,0		; 56
-gdtr:	dw 63
+	dw 0ffffh,0
+	db 0,0fah,0,0		; 64
+	dw 67h,0
+	db 0,89h,0,0		; 72
+	dw 0ffffh,0
+	db 0,0f2h,0,0		; 80
+	dw 2fffh,0
+	db 0,0f2h,0,0		; 88
+	dw 0ffffh,0
+	db 0,0f2h,40h,0		; 96
+gdtr:	dw 103
 	dd 0
 idtr:	dw 32*8-1
 	dd 0
@@ -334,14 +488,20 @@ saveesp: dd 0
 faults:	dd 0
 pfeax:	dd 0
 seed:	dd 0
+fmask:	dd -1
 pteofs:	dw 0
 resume:	dw 0
 resptr:	dw results
 tptr:	dw 0
 left:	dw 0
 target:	dw 0
+'''+''.join(f'op3_{o}:\t{o}\n\thlt\n' for o in ALL+['pushf','pushfd','popf','popfd'])+r'''
+table3:
+'''+'\n'.join(f'\tdw op3_{o},{s}\n\tdd ~{p or 0},{e:#x}' for o,s,e,p in T3)+r'''
 table:
 '''+'\n'.join(T)+r'''
+	align 8
+tss:	times 68h db 0
 	align 8
 idt:	times 32*8 db 0
 results: times '''+str(N*4)+r''' db 0

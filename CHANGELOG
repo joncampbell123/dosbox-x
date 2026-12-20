@@ -1,4 +1,6 @@
 Next version:
+  - [AI] PUSHF and POPF check the stack segment limit. Dynamic cores: PUSHF that
+    overwrites the instruction after it now takes effect at once.
   - [AI] S3 graphics: the BitBLT command draws a row at a time instead of pixel
     by pixel, for blits with one mix and no color compare. The Sims: about 8%
     less host CPU time.

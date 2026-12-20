@@ -878,12 +878,27 @@ bool CPU_STI_SliceEnd(bool if_before) {
 	return true;
 }
 
+/* stack limit check of PUSHF and POPF, size bytes at offset off (the rules of Core_StackLimitCheck in
+ * core_normal/seglimit.h); true if #SS(0) is to be raised (it is prepared) */
+static bool CPU_StackLimitFaults(const uint32_t off,const uint32_t size) {
+	if (!do_seg_limits) return false;
+	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
+	const uint32_t lim = (uint32_t)SegLimit(ss);
+	bool bad;
+	if (Segs.expanddown[ss])
+		bad = (off <= lim && lim != 0) || last > (cpu.stack.big ? 0xFFFFFFFFull : 0xFFFFull);
+	else
+		bad = last > (uint64_t)lim && lim != 0xFFFFFFFFu;
+	return bad && CPU_PrepareException(EXCEPTION_SS,0);
+}
+
 bool CPU_POPF(Bitu use32) {
 	if (cpu.pmode && GETFLAG(VM) && (GETFLAG(IOPL)!=FLAG_IOPL)) {
 		/* VME: 16-bit POPF sets VIF from the popped IF, leaves IF and IOPL alone. #GP(0) without
 		 * popping if TF is set or IF is set while VIP is pending */
 		if (!use32 && CPU_VME_Active()) {
 			const uint32_t old_esp = reg_esp;
+			if (CPU_StackLimitFaults(reg_esp & cpu.stack.mask,2u)) return true;
 			const Bitu v = CPU_Pop16();
 			if ((v & FLAG_TF) || ((v & FLAG_IF) && (reg_flags & FLAG_VIP))) {
 				reg_esp = old_esp;
@@ -898,6 +913,7 @@ bool CPU_POPF(Bitu use32) {
 		/* Not enough privileges to execute POPF */
 		return CPU_PrepareException(EXCEPTION_GP,0);
 	}
+	if (CPU_StackLimitFaults(reg_esp & cpu.stack.mask,use32 ? 4u : 2u)) return true;
 	Bitu mask=FMASK_ALL;
 	/* IOPL field can only be modified when CPL=0 or in real mode: */
 	if (cpu.pmode && (cpu.cpl>0)) mask &= (~FLAG_IOPL);
@@ -909,22 +925,33 @@ bool CPU_POPF(Bitu use32) {
 	return false;
 }
 
+/* the push of PUSHF, with the stack limit check; true on an exception. In the dynamic cores the write is
+ * also true when it changes the running block: the normal core then runs PUSHF again */
+static bool CPU_PushFlags(const Bitu value,const bool use32) {
+	const uint32_t size = use32 ? 4u : 2u;
+	const uint32_t off = (reg_esp-size) & cpu.stack.mask;
+	if (CPU_StackLimitFaults(off,size)) return true;
+	if (use32) {
+		if (mem_writed_checked(SegPhys(ss)+off,(uint32_t)value)) return true;
+	} else {
+		if (mem_writew_checked(SegPhys(ss)+off,(uint16_t)value)) return true;
+	}
+	reg_esp = (reg_esp & cpu.stack.notmask) | off;
+	return false;
+}
+
 bool CPU_PUSHF(Bitu use32) {
 	if (cpu.pmode && GETFLAG(VM) && (GETFLAG(IOPL)!=FLAG_IOPL)) {
 		/* VME: 16-bit PUSHF pushes VIF as IF, and IOPL 3 */
 		if (!use32 && CPU_VME_Active()) {
 			FillFlags();
-			CPU_Push16((uint16_t)((reg_flags & ~FLAG_IF & 0xffffu) | FLAG_IOPL | ((reg_flags & FLAG_VIF) ? FLAG_IF : 0u)));
-			return false;
+			return CPU_PushFlags((reg_flags & ~FLAG_IF & 0xffffu) | FLAG_IOPL | ((reg_flags & FLAG_VIF) ? FLAG_IF : 0u),false);
 		}
 		/* Not enough privileges to execute PUSHF */
 		return CPU_PrepareException(EXCEPTION_GP,0);
 	}
 	FillFlags();
-	if (use32) 
-		CPU_Push32(reg_flags & 0xfcffff);
-	else CPU_Push16((uint16_t)reg_flags);
-	return false;
+	return CPU_PushFlags(reg_flags & 0xfcffff,use32 != 0);
 }
 
 void CPU_CheckSegment(const enum SegNames segi) {
