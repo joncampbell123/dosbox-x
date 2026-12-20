@@ -397,9 +397,10 @@ static void dh_fpu_store_pop(unsigned int esc,unsigned int bytes) {
 	uint8_t* done=cache.pos-4;
 	gen_im_fill_all(fix);
 	dh_emit_flush();
-	if (esc==3) gen_call_function_R(FPU_FST_F80,FC_ADDR);
-	else if (decode.modrm.reg==6) gen_call_function_R(FPU_FBST,FC_ADDR);
-	else gen_call_function_R(FPU_FST_I64,FC_ADDR);
+	if (esc==3) gen_call_function_R(dyn_pf(FPU_FST_F80),FC_ADDR);
+	else if (decode.modrm.reg==6) gen_call_function_R(dyn_pf(FPU_FBST),FC_ADDR);
+	else gen_call_function_R(dyn_pf(FPU_FST_I64),FC_ADDR);
+	dyn_check_pagefault();
 	gen_call_function_raw(FPU_FPOP);
 	dyn_fpu_post_instruction(opcode,true);
 	gen_im_fill32(done);

@@ -215,6 +215,7 @@ static struct dyn_dh_fpu_struct {
 #endif
 
 extern bool use_dynamic_core_with_paging;
+static bool dyn_translated_with_paging = false;	/* its value when the code in the cache was translated */
 
 #define DYN_PAGEFAULT_CHECK(x) { \
 	try { \
@@ -473,6 +474,12 @@ Bits CPU_Core_Dyn_X86_Run(void) {
 
     /* Determine the linear address of CS:EIP */
 restart_core:
+	/* Code translated without the page fault checks must not run with them expected: a fault would
+	 * throw an exception through it */
+	if (GCC_UNLIKELY(dyn_translated_with_paging != use_dynamic_core_with_paging)) {
+		dyn_translated_with_paging = use_dynamic_core_with_paging;
+		cache_reset();
+	}
 	if (!use_dynamic_core_with_paging) dosbox_allow_nonrecursive_page_fault = false;
 	PhysPt ip_point=SegPhys(cs)+reg_eip;
 #if C_DEBUG

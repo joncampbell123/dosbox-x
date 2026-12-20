@@ -178,10 +178,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 #endif
 	decode.pf_abort=false;
 	decode.pf_restore=0;
-	// where the code of the instruction being translated starts, so it can
-	// be dropped again if the instruction runs into an unusable page
-	uint8_t * insn_cache_pos=nullptr;
-	Bitu insn_save_info=0;
+	decode.pf_eip_set=false;
+	decode.insn_cache_pos=nullptr;
+	decode.insn_save_info=0;
 
 	// every codeblock that is run sets cache.block.running to itself
 	// so the block linking knows the last executed block
@@ -228,8 +227,9 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		}
 		if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
 		decode.pf_restore=0;
-		insn_cache_pos=cache.pos;
-		insn_save_info=used_save_info_dynrec;
+		decode.pf_eip_set=false;
+		decode.insn_cache_pos=cache.pos;
+		decode.insn_save_info=used_save_info_dynrec;
 		sti_shadow=false;
 		op_pos=cache.pos;
 		op_stubs=used_save_info_dynrec;
@@ -466,13 +466,15 @@ restart_prefix:
 			break;
 
 		case 0x60:
-			if (decode.big_op) gen_call_function_raw(dynrec_pusha_dword);
-			else gen_call_function_raw(dynrec_pusha_word);
+			if (decode.big_op) gen_call_function_raw(dyn_pf(dynrec_pusha_dword));
+			else gen_call_function_raw(dyn_pf(dynrec_pusha_word));
+			dyn_check_pagefault();
 			dyn_check_exception(FC_RETOP);
 			break;
 		case 0x61:
-			if (decode.big_op) gen_call_function_raw(dynrec_popa_dword);
-			else gen_call_function_raw(dynrec_popa_word);
+			if (decode.big_op) gen_call_function_raw(dyn_pf(dynrec_popa_dword));
+			else gen_call_function_raw(dyn_pf(dynrec_popa_word));
+			dyn_check_pagefault();
 			dyn_check_exception(FC_RETOP);
 			break;
 
@@ -482,6 +484,8 @@ restart_prefix:
 		case 0x66:decode.big_op=!cpu.code.big;goto restart_prefix;
 		case 0x67:decode.big_addr=!cpu.code.big;goto restart_prefix;
 		case 0xf0:	// lock
+			// the look-ahead must not fault: near the end of the page the normal core runs it
+			if (decode.page.index >= 4096-16) goto illegalopcode;
 			if (CPU_ArchitectureType >= CPU_ARCHTYPE_80186 &&
 				!CPU_LockPrefixValid(decode.code, LockPrefixRead))
 				goto illegalopcode;
@@ -826,20 +830,7 @@ core_close_block:
 	dyn_closeblock();
 	goto finish_block;
 illegalopcode:
-	if (GCC_UNLIKELY(decode.pf_abort)) {
-		// The instruction continues on a page that can't be used as code
-		// (not present, or not code). Drop the code generated for it, so
-		// the block ends before it, and let the normal core run it: that
-		// raises the page fault properly. Flag functions queued for the
-		// simplification may lie in the dropped code, so forget them all.
-		cache.pos=insn_cache_pos;
-		used_save_info_dynrec=insn_save_info;
-		InitFlagsOptimization();
-#ifdef DRC_INLINE_LAZYFLAGS
-		drc_lazy_jcc_at=0;
-#endif
-		decode.pf_restore=0;
-	}
+	if (GCC_UNLIKELY(decode.pf_abort)) dyn_pf_drop_insn();
 	// some unhandled opcode has been encountered
 	dyn_set_eip_last();
 	dyn_reduce_cycles();

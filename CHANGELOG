@@ -1,4 +1,16 @@
 Next version:
+  - [AI] dynamic_rec on x86-64 hosts restarts an instruction after a guest
+    page fault, as dynamic_x86 does, so a page fault handler may switch to
+    another task: Windows 95 and 98 run in dynamic_rec. "use dynamic core
+    with paging on=auto" now turns this on for both dynamic cores the first
+    time the guest enables paging and keeps it on; dynamic_rec on hosts
+    without the restart (32-bit x86 and others) still uses the normal core
+    for a booted guest OS with paging. The Sims under Windows 98 with auto
+    on dynamic_rec: 150 s -> 47 s host CPU. Also fixed (ARM64 too):
+    PUSH/POP, PUSHA/POPA, LEAVE, port I/O and some x87 stores that page
+    faulted, far transfers that restarted at the wrong EIP, and a jump or
+    call crossing into a page that is not present, which was translated with
+    a wrong target. New test PFSWITCH in src/tools/cputest.
   - [AI] dynamic_rec on x86-64 hosts: the table that finds the next
     translated block has 4096 entries instead of 2048. With paging on, The
     Sims left the translated code 1.6 instead of 26.7 million times in 90 s.

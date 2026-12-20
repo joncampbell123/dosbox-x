@@ -244,6 +244,8 @@ CacheBlockDynRec * LinkBlocks(BlockReturnDynRec ret) {
 */
 
 extern bool use_dynamic_core_with_paging;
+extern bool auto_determine_dynamic_core_paging;
+extern bool dos_kernel_disabled;
 extern int dynamic_core_cache_block_size;
 
 static bool paging_warning = true;
@@ -276,24 +278,12 @@ Bits CPU_Core_Dynrec_Run(void) {
     }
 #endif
 
-    /* Dynamic core is NOT compatible with the way page faults
-     * in the guest are handled in this emulator. Do not use
-     * dynamic core if paging is enabled. Do not comment this
-     * out, even if it happens to work for a minute, a half
-     * hour, a day, because it will turn around and cause
-     * Windows 95 to crash when you've become most comfortable
-     * with the idea that it works. This code cannot handle
-     * the sudden context switch of a page fault and it never
-     * will. Don't do it. You have been warned. */
-    if (paging.enabled && !use_dynamic_core_with_paging) {
-        if (paging_warning) {
-            LOG_MSG("Dynamic core warning: The guest OS/Application has just switched on 80386 paging, which is not supported by the dynamic core. The normal core will be used until paging is switched off again.");
-            paging_warning = false;
-        }
-
-        DRC_DH_FPU_FLUSH();
-        return CPU_Core_Normal_Run();
-    }
+    /* A page fault may switch to another task, and the faulting instruction has to be
+     * restarted later. The backends with DRC_PAGING_SAFE (x86-64, ARMv8) leave the block
+     * and restart the instruction. The others take the fault in the middle of the block,
+     * where a task switch does not return to it: Windows 95 crashes sooner or later. With
+     * "use dynamic core with paging on=auto" they use the normal core for a booted guest
+     * system with paging. */
 
 #ifdef DRC_DH_FPU
 	// translate for the host FPU or the common FPU code as the control word asks
@@ -301,6 +291,23 @@ Bits CPU_Core_Dynrec_Run(void) {
 #endif
 
 	for (;;) {
+		// checked for each block: the last one may have switched paging on
+#ifdef DRC_PAGING_SAFE
+		const bool paging_allowed = use_dynamic_core_with_paging;
+#else
+		const bool paging_allowed = use_dynamic_core_with_paging && !(auto_determine_dynamic_core_paging && dos_kernel_disabled);
+#endif
+		if (paging.enabled && !paging_allowed) {
+			if (paging_warning) {
+				LOG_MSG("Dynamic core warning: The guest OS/Application has just switched on 80386 paging, which is not supported by the dynamic core. The normal core will be used until paging is switched off again.");
+				paging_warning = false;
+			}
+
+			/* the normal core can restart an instruction, whatever ran before it */
+			dosbox_allow_nonrecursive_page_fault = true;
+			DRC_DH_FPU_FLUSH();
+			return CPU_Core_Normal_Run();
+		}
 		dosbox_allow_nonrecursive_page_fault = false;
 		// Determine the linear address of CS:EIP
 		PhysPt ip_point=SegPhys(cs)+reg_eip;

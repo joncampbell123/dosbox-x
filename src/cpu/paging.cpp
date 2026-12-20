@@ -35,7 +35,6 @@ extern bool enable_pse;
 extern uint8_t enable_pse_extbits;
 extern uint8_t enable_pse_extmask;
 
-extern bool dos_kernel_disabled;
 PagingBlock paging;
 
 // Pagehandler implementation
@@ -1696,16 +1695,14 @@ void PAGING_SetWP(bool wp) {
 		PAGING_ClearTLB();
 }
 
-int CPU_IsDynamicCore(void);
 
 void PAGING_Enable(bool enabled) {
 	/* If paging is disabled, we work from a default paging table */
 	if (paging.enabled==enabled) return;
 	paging.enabled=enabled;
-	if (auto_determine_dynamic_core_paging) {
-		int coretype=CPU_IsDynamicCore();
-		if (coretype) use_dynamic_core_with_paging = coretype==1?enabled&&dos_kernel_disabled:enabled&&!dos_kernel_disabled;
-	}
+	/* stays on after that: DOS extenders turn paging off and on for each DOS call, and the dynamic_x86
+	 * core has to drop its translated code when this changes */
+	if (auto_determine_dynamic_core_paging && enabled) use_dynamic_core_with_paging = true;
 	if (enabled) {
 //		LOG(LOG_PAGING,LOG_NORMAL)("Enabled");
 		PAGING_SetDirBase(paging.cr3);

@@ -130,6 +130,9 @@ static struct DynDecodeDynRec {
 	// guest page fault handling (see dyn_pf_safe_call)
 	bool pf_safe;			// translate helper calls that can fault through dyn_pf_safe_call
 	Bitu pf_restore;		// DRC_PFR_* state to restore if the current instruction faults
+	bool pf_eip_set;		// the code of the current instruction has set reg_eip to its start
+	uint8_t * insn_cache_pos;	// where the code of the current instruction starts (see dyn_pf_drop_insn)
+	Bitu insn_save_info;		// and its first entry in save_info_dynrec
 	bool pf_abort;			// the instruction stream ran into a page that can't be used as code
 } decode;
 
@@ -544,6 +547,7 @@ static INLINE void dyn_set_eip_last_end(HostReg reg) {
 	gen_mov_word_to_reg(reg,&reg_eip,true);
 	gen_add_imm(reg,(uint32_t)(decode.code-decode.code_start));
 	gen_add_direct_word(&reg_eip,decode.op_start-decode.code_start,decode.big_op);
+	decode.pf_eip_set=true;
 }
 
 // set reg_eip to the start of the current instruction
@@ -910,7 +914,17 @@ static void dyn_fill_blocks(void) {
 }
 
 
+static void dyn_pf_drop_insn(void);
+
 static void dyn_closeblock(void) {
+	// an instruction that ends the block (a jump, a call) ran into a page that can't be used as code:
+	// the normal core runs it instead
+	if (GCC_UNLIKELY(decode.pf_abort)) {
+		dyn_pf_drop_insn();
+		dyn_set_eip_last();
+		dyn_reduce_cycles();
+		dyn_return(BR_Opcode);
+	}
 	//Shouldn't create empty block normally but let's do it like this
 	dyn_fill_blocks();
 	cache_block_before_close();
@@ -941,7 +955,7 @@ static void dyn_check_exception(HostReg reg) {
 template <typename T> static T dyn_pf(const T func) {
 #ifdef DRC_PAGING_SAFE
 	if (decode.pf_safe) {
-		gen_mov_direct_ptr(&dynrec_pf.call_func,(DRC_PTR_SIZE_IM)func);
+		gen_mov_direct_ptr_keep(&dynrec_pf.call_func,(DRC_PTR_SIZE_IM)func);
 		// same registers in, same register out: the wrapper passes them through
 		return reinterpret_cast<T>(reinterpret_cast<uintptr_t>(dyn_pf_safe_call));
 	}
@@ -958,7 +972,7 @@ static void dyn_check_pagefault(void) {
 	if (!decode.cycles) decode.cycles++;
 	save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
 	// the instruction is restarted once the guest handled the fault
-	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
+	save_info_dynrec[used_save_info_dynrec].eip_change=decode.pf_eip_set ? 0 : decode.op_start-decode.code_start;
 	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
 	save_info_dynrec[used_save_info_dynrec].type=page_fault;
 	save_info_dynrec[used_save_info_dynrec].restore=(uint32_t)decode.pf_restore;
@@ -1930,4 +1944,22 @@ static void AcquireFlags(Bitu flags_mask) {
 #ifdef DRC_FLAGS_INVALIDATION
 	mf_functions_num=0;
 #endif
+}
+
+/* The instruction being translated continues on a page that can't be used as code (not present, or
+ * not code): drop the code generated for it, so the block ends before it, and let the normal core run
+ * it, which raises the page fault properly. Flag functions queued for the simplification may lie in the
+ * dropped code, so forget them all. The exits of the block (link sites) belong to its last instruction. */
+static void dyn_pf_drop_insn(void) {
+	cache.pos=decode.insn_cache_pos;
+	used_save_info_dynrec=decode.insn_save_info;
+	decode.block->link[0].site=nullptr;
+	decode.block->link[1].site=nullptr;
+	InitFlagsOptimization();
+#ifdef DRC_INLINE_LAZYFLAGS
+	drc_lazy_jcc_at=0;
+#endif
+	decode.pf_restore=0;
+	decode.pf_eip_set=false;
+	decode.pf_abort=false;
 }

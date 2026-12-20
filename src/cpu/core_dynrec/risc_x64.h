@@ -300,6 +300,12 @@ static void INLINE gen_mov_direct_ptr(void* dest,DRC_PTR_SIZE_IM imm) {
 	gen_mov_word_from_reg(HOST_EAX,dest,true,0x48);		// 0x48 prefixes full 64-bit mov
 }
 
+// the same, all registers keep their values
+static void INLINE gen_mov_direct_ptr_keep(void* dest,DRC_PTR_SIZE_IM imm) {
+	gen_mov_direct_dword(dest,(uint32_t)imm);
+	gen_mov_direct_dword((uint8_t*)dest+4,(uint32_t)(imm>>32u));
+}
+
 
 // add an 8bit constant value to a memory value
 static void gen_add_direct_byte(void* dest,int8_t imm) {
@@ -617,6 +623,19 @@ static uint64_t gen_create_branch_long_nonzero(HostReg reg,bool isdword) {
 	cache_addb(0xc0+reg+(reg<<3));
 
 	cache_addw(0x850f);		// jnz
+	cache_addd(0);
+	return ((uint64_t)cache.pos-4);
+}
+
+// this backend supports translating code that can be restarted after a guest
+// page fault raised inside a helper (see dyn_pf_safe_call in decoder_basic.h)
+#define DRC_PAGING_SAFE
+
+// conditional jump if the byte at flag is nonzero; all registers keep their values
+// the destination is set by gen_fill_branch_long() later
+static uint64_t gen_create_branch_long_on_byte_nonzero(void* flag) {
+	gen_memaddr(0x3c,flag,1,0,0x80);	// cmp byte [flag],0
+	cache_addw(0x850f);			// jnz
 	cache_addd(0);
 	return ((uint64_t)cache.pos-4);
 }

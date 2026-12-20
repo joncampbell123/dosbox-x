@@ -410,8 +410,9 @@ static void dyn_call_push(bool dword) {
 #ifdef DRC_INLINE_MEM
 	uint8_t* done=gen_stack_inline(true,dword ? 4 : 2,FC_OP1);
 #endif
-	if (dword) gen_call_function_raw(dynrec_push_dword);
-	else gen_call_function_raw(dynrec_push_word);
+	if (dword) gen_call_function_raw(dyn_pf(dynrec_push_dword));
+	else gen_call_function_raw(dyn_pf(dynrec_push_word));
+	dyn_check_pagefault();
 	dyn_check_exception(FC_RETOP);
 #ifdef DRC_INLINE_MEM
 	gen_im_fill(done);
@@ -423,8 +424,9 @@ static void dyn_call_pop(bool dword) {
 #ifdef DRC_INLINE_MEM
 	uint8_t* done=gen_stack_inline(false,dword ? 4 : 2,FC_RETOP);
 #endif
-	if (dword) gen_call_function_raw(dynrec_pop_dword);
-	else gen_call_function_raw(dynrec_pop_word);
+	if (dword) gen_call_function_raw(dyn_pf(dynrec_pop_dword));
+	else gen_call_function_raw(dyn_pf(dynrec_pop_word));
+	dyn_check_pagefault();
 	dyn_check_exception(FC_RETOP);
 	gen_mov_word_to_reg(FC_RETOP,&core_dynrec.readdata,true);
 #ifdef DRC_INLINE_MEM
@@ -1542,7 +1544,8 @@ static void dyn_check_nmirequest(void) {
 
 static void dyn_read_port_byte_direct(uint8_t port) {
 	gen_mov_dword_to_reg_imm(FC_OP1,port);
-	gen_call_function_raw(dynrec_io_readB);
+	gen_call_function_raw(dyn_pf(dynrec_io_readB));
+	dyn_check_pagefault();
 	dyn_check_exception(FC_RETOP);
 	dyn_check_nmirequest();
 }
@@ -1550,16 +1553,18 @@ static void dyn_read_port_byte_direct(uint8_t port) {
 static void dyn_read_port_word_direct(uint8_t port) {
     gen_mov_dword_to_reg_imm(FC_OP1, port);
     if(decode.big_op)
-        gen_call_function_raw(dynrec_io_readD);
+        gen_call_function_raw(dyn_pf(dynrec_io_readD));
     else
-        gen_call_function_raw(dynrec_io_readW);
+        gen_call_function_raw(dyn_pf(dynrec_io_readW));
+    dyn_check_pagefault();
     dyn_check_exception(FC_RETOP);
     dyn_check_nmirequest();
 }
 
 static void dyn_write_port_byte_direct(uint8_t port) {
 	gen_mov_dword_to_reg_imm(FC_OP1,port);
-	gen_call_function_raw(dynrec_io_writeB);
+	gen_call_function_raw(dyn_pf(dynrec_io_writeB));
+	dyn_check_pagefault();
 	dyn_check_exception(FC_RETOP);
 	dyn_check_nmirequest();
 }
@@ -1567,9 +1572,10 @@ static void dyn_write_port_byte_direct(uint8_t port) {
 static void dyn_write_port_word_direct(uint8_t port) {
     gen_mov_dword_to_reg_imm(FC_OP1, port);
     if(decode.big_op)
-        gen_call_function_raw(dynrec_io_writeD);
+        gen_call_function_raw(dyn_pf(dynrec_io_writeD));
     else
-        gen_call_function_raw(dynrec_io_writeW);
+        gen_call_function_raw(dyn_pf(dynrec_io_writeW));
+    dyn_check_pagefault();
     dyn_check_exception(FC_RETOP);
     dyn_check_nmirequest();
 }
@@ -1578,7 +1584,8 @@ static void dyn_write_port_word_direct(uint8_t port) {
 static void dyn_read_port_byte(void) {
 	MOV_REG_WORD16_TO_HOST_REG(FC_OP1,DRC_REG_EDX);
 	gen_extend_word(false,FC_OP1);
-	gen_call_function_raw(dynrec_io_readB);
+	gen_call_function_raw(dyn_pf(dynrec_io_readB));
+	dyn_check_pagefault();
 	dyn_check_exception(FC_RETOP);
 	dyn_check_nmirequest();
 }
@@ -1587,9 +1594,10 @@ static void dyn_read_port_word(void) {
     MOV_REG_WORD16_TO_HOST_REG(FC_OP1, DRC_REG_EDX);
     gen_extend_word(false, FC_OP1);
     if(decode.big_op)
-        gen_call_function_raw(dynrec_io_readD);
+        gen_call_function_raw(dyn_pf(dynrec_io_readD));
     else
-        gen_call_function_raw(dynrec_io_readW);
+        gen_call_function_raw(dyn_pf(dynrec_io_readW));
+    dyn_check_pagefault();
     dyn_check_exception(FC_RETOP);
     dyn_check_nmirequest();
 }
@@ -1597,7 +1605,8 @@ static void dyn_read_port_word(void) {
 static void dyn_write_port_byte(void) {
 	MOV_REG_WORD16_TO_HOST_REG(FC_OP1,DRC_REG_EDX);
 	gen_extend_word(false,FC_OP1);
-	gen_call_function_raw(dynrec_io_writeB);
+	gen_call_function_raw(dyn_pf(dynrec_io_writeB));
+	dyn_check_pagefault();
 	dyn_check_exception(FC_RETOP);
 	dyn_check_nmirequest();
 }
@@ -1606,9 +1615,10 @@ static void dyn_write_port_word(void) {
     MOV_REG_WORD16_TO_HOST_REG(FC_OP1, DRC_REG_EDX);
     gen_extend_word(false, FC_OP1);
     if(decode.big_op)
-        gen_call_function_raw(dynrec_io_writeD);
+        gen_call_function_raw(dyn_pf(dynrec_io_writeD));
     else
-        gen_call_function_raw(dynrec_io_writeW);
+        gen_call_function_raw(dyn_pf(dynrec_io_writeW));
+    dyn_check_pagefault();
     dyn_check_exception(FC_RETOP);
     dyn_check_nmirequest();
 }
@@ -1640,8 +1650,9 @@ static bool DRC_CALL_CONV dynrec_leave_dword(void) DRC_FC;
 static bool DRC_CALL_CONV dynrec_leave_dword(void) { return dynrec_leave<uint32_t>(); }
 
 static void dyn_leave(void) {
-	if (decode.big_op) gen_call_function_raw(dynrec_leave_dword);
-	else gen_call_function_raw(dynrec_leave_word);
+	if (decode.big_op) gen_call_function_raw(dyn_pf(dynrec_leave_dword));
+	else gen_call_function_raw(dyn_pf(dynrec_leave_word));
+	dyn_check_pagefault();
 	dyn_check_exception(FC_RETOP);
 }
 
