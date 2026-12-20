@@ -371,7 +371,13 @@ cache stubs 4%. Candidates, largest first:
   - [ ] The same table in dynamic_rec (drc_dispatch, 2048 entries, risc_x64.h and risc_armv8le.h): not
     measured.
   - [ ] Exits left in dynamic_x86 (The Sims / Windows 98 boot, millions): the normal core for one
-    instruction 2.5 / 0.9, IRET 2.2 / 0.7, callbacks 0.8 / 8.4 (the Windows 98 boot: not looked into).
+    instruction 2.5 / 0.9, IRET 2.2 / 0.7, callbacks 0.8 / 0.6.
+  - [x] Callbacks of the Windows 98 boot, 2026-12-20: 7.9 of 8.4 million were CALLBACK_Idle() in
+    RunIdleTime(), the wait of INT 17h AH=01h (IO.SYS initializes the printer), in host time. Now
+    CALLBACK_IdleUntil(). Boot host time 9.2 -> 9.1 s, within the noise. Another 0.5 million are the
+    boot loader polling INT 16h for 50 ms: the guest's own loop, left alone.
+  - [ ] Other waits of the BIOS and DOS that loop on CALLBACK_Idle() could use CALLBACK_IdleUntil()
+    too, where the end time is known: INT 10h (int10_char.cpp), dev_con.h (two).
   - [x] 32-bit x86 hosts, found with the 32-bit build of 2026-12-20: dynamic_rec crashed at MUL/IMUL
     of a dword since f8e8bfbf7 (stack cleanup of a fastcall helper), and dynamic_x86 did not check
     the segment limit of 64/80-bit FPU operands. Run src/tools/cputest/run.sh on a 32-bit build
