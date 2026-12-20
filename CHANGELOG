@@ -1,4 +1,7 @@
 Next version:
+  - [AI] dynamic_rec on x86-64 hosts: the table that finds the next
+    translated block has 4096 entries instead of 2048. With paging on, The
+    Sims left the translated code 1.6 instead of 26.7 million times in 90 s.
   - [AI] dynamic_x86: an FSTP or FISTP to memory whose write page faults or
     modifies its own block no longer loses the value it popped (since the
     inline x87 memory operands), and an FSAVE that page faults no longer

@@ -1319,7 +1319,8 @@ static uint8_t* gen_branchflag_inline(unsigned int cc,Bitu ftype) {
  * the run loop's MakeCodePage + FindCacheBlock would find. Anything else returns BR_Normal
  * as before. As in the dynamic_x86 core (core_dyn_x86/risc_x64.h). */
 #define DRC_DISPATCH
-#define DRC_DISPATCH_SIZE 2048u
+#define DRC_DISPATCH_BITS 12u
+#define DRC_DISPATCH_SIZE (1u << DRC_DISPATCH_BITS)
 static struct DrcDispatchEntry {
 	uint32_t lin;
 	uint32_t unused;
@@ -1328,7 +1329,7 @@ static struct DrcDispatchEntry {
 static uint8_t * drc_dispatch_stub = nullptr;	/* executable address */
 
 static INLINE void gen_dispatch_note(uint32_t lin,CacheBlockDynRec * block) {
-	DrcDispatchEntry &e = drc_dispatch[(lin ^ (lin >> 11u)) & (DRC_DISPATCH_SIZE - 1u)];
+	DrcDispatchEntry &e = drc_dispatch[(lin ^ (lin >> DRC_DISPATCH_BITS)) & (DRC_DISPATCH_SIZE - 1u)];
 	e.lin = lin;
 	e.block = block;
 }
@@ -1343,7 +1344,7 @@ static void gen_dispatch_init(void) {
 	gen_im_memop(0x8b,0,&Segs.phys[cs],0,0);			// mov eax,[cs base]
 	gen_im_memop(0x03,0,&reg_eip,0,0);				// add eax,[eip]
 	cache_addw(0xc189);						// mov ecx,eax
-	cache_addw(0xe9c1);cache_addb(11);				// shr ecx,11
+	cache_addw(0xe9c1);cache_addb(DRC_DISPATCH_BITS);		// shr ecx,DRC_DISPATCH_BITS
 	cache_addw(0xc131);						// xor ecx,eax
 	cache_addw(0xe181);cache_addd(DRC_DISPATCH_SIZE-1u);		// and ecx,size-1
 	cache_addw(0xe1c1);cache_addb(4);				// shl ecx,4
