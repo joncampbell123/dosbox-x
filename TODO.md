@@ -316,8 +316,12 @@ cache stubs 4%. Candidates, largest first:
     the used ones: 4000 FPU mode changes 2.5 -> under 0.05 s (dynamic_x86), 1.3 -> under 0.05 s
     (dynamic_rec). 64 MB saves only another 1% of the time. Also tested with a 0.5 MB cache and
     24 pages (cputest, Windows 98 boot). Not tested: 32-bit, ARM64 and Windows hosts.
-  - [ ] Other direct writes that could load code: look at the remaining phys_write*() users
-    (bios.cpp and int10_memory.cpp write ROM code, mostly before anything has run).
+  - [x] The other direct writes (phys_write*(), MemBase) went through one by one. Code: ATI ROM
+    paging (1320 of 1440 calls ran the wrong page, dmacode/run.sh), LOADROM/BIOSTEST/PCjr
+    cartridges, N88-BASIC ROM, IPX and VCPI blocks, BOOT's memory clearing, all now with
+    MEM_CodeWritten(); the BIOS and VGA BIOS of a reboot: first 1088 KB before each
+    DOSBOX_RunMachine() and at the end of POST. Data only, left alone: page tables, fonts,
+    audio buffers, ACPI/PnP/disk tables. Only DMA and ATI paging have a test of their own.
   - [ ] The perf profile of Windows 98 and a Win32 game (needs kernel.perf_event_paranoid <= 2).
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
   MMX_CoprocessorException) in C before every one, with the register flush of a
