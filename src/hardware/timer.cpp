@@ -889,6 +889,14 @@ static void write_p43(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 			/* Jon C: Oh yeah? Nobody abuses counter == 0 on IBM PC that way, but there is a PC-98
 			 *        game that relies on that behavior: Steel Gun Nyan! */
 
+			/* OUT takes its initial state for the new mode as soon as the control word is written
+			 * (low for mode 0, high for modes 1-5), so set new_mode before reading the output.
+			 * Reading it before would compute OUT from the old count with the new mode, which can
+			 * leave OUT low until the count is written and move the IRQ 0 edge there. Corncob 3D
+			 * (v3.42) reprograms PIT 0 with interrupts disabled and re-arms its music timer right
+			 * after the popf; the late edge put IRQ 0 in that gap (above about 20000 cycles) and
+			 * the music, and the game, waited 3 minutes before the title screen. */
+			pit[latch].new_mode = true;
 			if (latch == 0) {
 				PIC_RemoveEvents(PIT0_Event);
 
@@ -898,7 +906,6 @@ static void write_p43(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 				else
 					PIC_DeActivateIRQ(0);
 			}
-			pit[latch].new_mode = true;
 			if (latch == (IS_PC98_ARCH ? 1 : 2)) {
 				// notify pc speaker code that the control word was written.
 				// until a counter value is written, the PC speaker should

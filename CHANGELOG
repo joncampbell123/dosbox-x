@@ -1,4 +1,10 @@
 Next version:
+  - [AI] PIT: writing a counter 0 control word now sets OUT to the new
+    mode's initial state before IRQ 0 is updated, so the IRQ edge happens at
+    the control word, not at the later count write. Fixes Corncob 3D v3.42
+    waiting about 3 minutes on a black screen after the intro above about
+    20000 cycles (its sound driver re-arms the music timer right after
+    reprogramming the PIT).
   - [AI] dynamic_rec on x86-64 hosts restarts an instruction after a guest
     page fault, as dynamic_x86 does, so a page fault handler may switch to
     another task: Windows 95 and 98 run in dynamic_rec. "use dynamic core
