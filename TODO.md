@@ -363,7 +363,15 @@ cache stubs 4%. Candidates, largest first:
     pages with translated code. Host time 31.6 -> 31.0 s; Windows 98 boot 8.7 -> 8.4 s, within the
     noise. Test: IOS in src/tools/cputest. Each dword still goes through IO_ReadD and the
     IDE handler; the cost of that was not measured.
-  - [ ] Next: the BR_Normal exits (20 million in The Sims), then INT.
+  - [x] BR_Normal exits of dynamic_x86, 2026-12-20: 26.2 of 27.0 million in The Sims (90 s) and 8.3 of
+    8.5 million in the Windows 98 boot were collisions in dyn_dispatch (2048 entries). With 4096:
+    1.1 of 1.9 million in The Sims. Host cycles (perf stat, one run each): 149.6 G with 2048, 148.2 G
+    with 4096, 150.4 G with 16384, 154.9 G with 65536. The rest: 0.75 million with the page not in
+    the TLB.
+  - [ ] The same table in dynamic_rec (drc_dispatch, 2048 entries, risc_x64.h and risc_armv8le.h): not
+    measured.
+  - [ ] Exits left in dynamic_x86 (The Sims / Windows 98 boot, millions): the normal core for one
+    instruction 2.5 / 0.9, IRET 2.2 / 0.7, callbacks 0.8 / 8.4 (the Windows 98 boot: not looked into).
   - [x] 32-bit x86 hosts, found with the 32-bit build of 2026-12-20: dynamic_rec crashed at MUL/IMUL
     of a dword since f8e8bfbf7 (stack cleanup of a fastcall helper), and dynamic_x86 did not check
     the segment limit of 64/80-bit FPU operands. Run src/tools/cputest/run.sh on a 32-bit build
