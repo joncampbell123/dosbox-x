@@ -883,6 +883,20 @@ bool MEM_PageHandlerKnown(Bitu phys_page) {
 	return true;
 }
 
+void MEM_CodeWritten(PhysPt addr,Bitu len) {
+	while (len != 0) {
+		const Bitu start = addr & 4095u,n = std::min(len,(Bitu)4096u - start);
+		const Bitu page = (addr >> 12u) & memory.mem_alias_pagemask_active;
+		/* a page with translated code has its handler in the table (MEM_SetPageHandler()) */
+		if (memory.phandlers != NULL && page < memory.handler_pages) {
+			PageHandler *ph = memory.phandlers[page];
+			if (ph != NULL && (ph->flags & PFLAG_HASCODE)) ph->CodeWritten(start,start + n - 1u);
+		}
+		addr += (PhysPt)n;
+		len -= n;
+	}
+}
+
 PageHandler * MEM_GetPageHandler(Bitu phys_page) {
 	phys_page &= memory.mem_alias_pagemask_active;
 

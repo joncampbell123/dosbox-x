@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic cores (dynamic_x86, dynamic_rec): code loaded by DMA (IDE bus
+    master, ISA DMA) over code that has run before could run as the old code,
+    because DMA writes did not discard the translated code. The same for code
+    that DOSBox-X itself writes into its callback area, such as the disk read
+    stub of the "int13fakev86io" option.
   - [AI] KVM core: flush the guest's TLB when its page tables changed while the
     emulated core ran it (INVLPG, or CR3 loaded with the same value). The guest
     could go on with the old pages after the change back to KVM.

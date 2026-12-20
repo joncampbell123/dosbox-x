@@ -140,6 +140,7 @@ static RealPt CALLBACK_CodeInSlots(uint8_t &cb,CallBack_Handler marker,const uin
 		}
 		const PhysPt p = CALLBACK_PhysPointer(cb);
 		for (size_t i=0;i < size;i++) phys_writeb((PhysPt)(p+i),code[i]);
+		MEM_CodeWritten(p,size); /* the slots held other code before, which may have run */
 	}
 	return CALLBACK_RealPointer(cb);
 }
@@ -865,7 +866,8 @@ Bitu CALLBACK_SetupExtra(Bitu callback, Bitu type, PhysPt physAddress, bool use_
 
 bool CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,const char* descr) {
 	if (callback>=CB_MAX) return false;
-	CALLBACK_SetupExtra(callback,type,CALLBACK_PhysPointer(callback)+0,(handler!=NULL));
+	const Bitu csize=CALLBACK_SetupExtra(callback,type,CALLBACK_PhysPointer(callback)+0,(handler!=NULL));
+	MEM_CodeWritten(CALLBACK_PhysPointer(callback),csize);
 	CallBack_Handlers[callback]=handler;
 	CALLBACK_SetDescription(callback,descr);
 	return true;
@@ -874,6 +876,7 @@ bool CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,const char*
 Bitu CALLBACK_Setup(Bitu callback,CallBack_Handler handler,Bitu type,PhysPt addr,const char* descr) {
 	if (callback>=CB_MAX) return 0;
 	Bitu csize=CALLBACK_SetupExtra(callback,type,addr,(handler!=NULL));
+	MEM_CodeWritten(addr,csize);
 	if (csize>0) {
 		CallBack_Handlers[callback]=handler;
 		CALLBACK_SetDescription(callback,descr);
@@ -890,6 +893,7 @@ void CALLBACK_RemoveSetup(Bitu callback) {
 	for (uint8_t i = 0;i < CB_SIZE;i++) {
 		phys_writeb(CALLBACK_PhysPointer(callback)+i ,(uint8_t) 0x00);
 	}
+	MEM_CodeWritten(CALLBACK_PhysPointer(callback),CB_SIZE);
 }
 
 void CALLBACK_HandlerObject::Uninstall(){

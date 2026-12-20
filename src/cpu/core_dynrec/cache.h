@@ -156,6 +156,11 @@ public:
 		return is_current_block;
 	}
 
+	// memory written directly, not through this handler (MEM_CodeWritten())
+	void CodeWritten(Bitu start,Bitu end) override {
+		if (active_blocks) InvalidateRange(start,end);
+	}
+
 	// the following functions will clean all cache blocks that are invalid now due to the write
 	void writeb(PhysPt addr,uint8_t val) override {
 		// ROM: drop the write, as the page handler it replaced does (and as dynamic_x86 does).

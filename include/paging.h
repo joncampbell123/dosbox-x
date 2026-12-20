@@ -100,6 +100,9 @@ public:
 	virtual bool writeb_checked(PhysPt addr,uint8_t val);
 	virtual bool writew_checked(PhysPt addr,uint16_t val);
 	virtual bool writed_checked(PhysPt addr,uint32_t val);
+	/* bytes start to end (offsets in the page) were written without this handler: a page with
+	 * translated code discards what was made from them (see MEM_CodeWritten()) */
+	virtual void CodeWritten(Bitu start,Bitu end) { (void)start; (void)end; }
 
 	Bitu getFlags() const {
 		return flags;
@@ -454,6 +457,11 @@ extern PagingBlock paging;
 /* Some support functions */
 
 PageHandler * MEM_GetPageHandler(const Bitu phys_page);
+
+/* Call after writing guest memory directly (phys_write*(), DMA), which the page handlers do not
+ * see, when the guest may run code from there: the dynamic cores then discard what they
+ * translated from the old contents. */
+void MEM_CodeWritten(PhysPt addr,Bitu len);
 
 
 /* Unaligned address handlers */

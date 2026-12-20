@@ -111,6 +111,11 @@ public:
 		}
 		return is_current_block;
 	}
+
+	// memory written directly, not through this handler (MEM_CodeWritten())
+	void CodeWritten(Bitu start,Bitu end) override {
+		if (active_blocks) InvalidateRange(start,end);
+	}
 	void writeb(PhysPt addr,uint8_t val) override {
 		if (GCC_UNLIKELY(old_pagehandler->flags&PFLAG_HASROM)) return;
 		if (GCC_UNLIKELY((old_pagehandler->flags&PFLAG_READABLE)!=PFLAG_READABLE)) {

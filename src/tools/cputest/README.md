@@ -36,6 +36,9 @@ stack page not present, reset from the #PF handler, INT on a bad stack), each wi
 real mode through the CMOS shutdown byte and with a full reboot, on all four cores. It prints
 `ok` or what came instead for each case.
 
+`dmacode/run.sh [dosbox-x] [cores]` is separate too: a Sound Blaster DMA write (DSP command E2h)
+changes an instruction that has already run, and the next call must run the new one.
+
 `kvmtlb/run.sh [dosbox-x]` is separate too: page table changes (INVLPG, CR3 reload) made while the
 KVM core has the guest on the emulated core. It prints the number of reads that still showed the old
 page, which must be 0000.

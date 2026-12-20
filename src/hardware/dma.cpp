@@ -132,6 +132,8 @@ template <const unsigned int dma_mode> static void DMA_BlockWrite4KB(PhysPt spag
     PhysPt xfer;
 
     DMA_BlockReadCommonSetup<dma_mode>(/*&*/xfer,/*&*/o_size,spage,offset,size,dma16,DMA16_ADDRMASK);
+    const PhysPt o_xfer = xfer;
+    const unsigned int total = o_size;
     if (!dma16) { // 8-bit
         for ( ; o_size ; o_size--, (dma_mode == DMA_DECREMENT ? (xfer--) : (xfer++)) ) phys_writeb(xfer,*read++);
     }
@@ -140,6 +142,9 @@ template <const unsigned int dma_mode> static void DMA_BlockWrite4KB(PhysPt spag
         assert((xfer   & 1u) == 0);
         for ( ; o_size ; o_size -= 2, (dma_mode == DMA_DECREMENT ? (xfer -= 2) : (xfer += 2)), read += 2 ) phys_writew(xfer,host_readw(read));
     }
+
+    /* code may have been loaded here */
+    if (total != 0) MEM_CodeWritten((dma_mode == DMA_DECREMENT) ? (o_xfer + (PhysPt)((1u << dma16) - total)) : o_xfer,total);
 }
 
 DmaChannel * GetDMAChannel(uint8_t chan) {

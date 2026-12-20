@@ -30,6 +30,7 @@
 #include "inout.h"
 #include "pic.h"
 #include "mem.h"
+#include "paging.h"
 #include "cpu.h"
 #include "ide.h"
 #include "menu.h"
@@ -6214,7 +6215,10 @@ void IDEBusMaster::try_transfer(unsigned int n) {
         }
         Bitu k = total - *pos;
         if (k > c.ent_left) k = c.ent_left;
-        if (to_mem) for (Bitu i=0;i < k;i++) phys_writeb(c.ent_addr + (PhysPt)i,buf[*pos + i]);
+        if (to_mem) {
+            for (Bitu i=0;i < k;i++) phys_writeb(c.ent_addr + (PhysPt)i,buf[*pos + i]);
+            MEM_CodeWritten(c.ent_addr,k); /* code may have been loaded here */
+        }
         else for (Bitu i=0;i < k;i++) buf[*pos + i] = phys_readb(c.ent_addr + (PhysPt)i);
         *pos += k;
         moved += k;
