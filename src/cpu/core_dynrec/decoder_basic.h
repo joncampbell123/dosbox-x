@@ -1097,16 +1097,16 @@ static bool dynrec_seglimit_slow(const PhysPt lin) {
 	return false;
 }
 
-/* true if the access faults (the exception is prepared); the common case, an expand-up
- * segment whose type allows the access and an access within its limit, stays inline */
+/* true if the access faults (the exception is prepared); the common case, a segment whose
+ * type allows the access and an access within its limit (Segs_check), stays inline */
 #define DYNREC_SEG_CHECKED 0xFFu	// dynrec_seg_access: the inline check passed, only the TLB missed
 
 static inline bool dynrec_seglimit(const PhysPt lin) {
 	const unsigned int s = dynrec_seg_access & 0xFFu;
 	if (s == DYNREC_SEG_CHECKED) return false;
-	if (Segs_fast[s] & ((dynrec_seg_access & 0x10000u) ? 2u : 1u)) {
-		const uint64_t last = (uint64_t)(uint32_t)(lin - Segs.phys[s]) + (uint64_t)((dynrec_seg_access >> 8u) & 0xFFu) - 1ull;
-		if (last <= (uint64_t)(uint32_t)Segs.limit[s]) return false;
+	if (Segs_check[s].access & ((dynrec_seg_access & 0x10000u) ? 2u : 1u)) {
+		const uint64_t last = (uint64_t)(uint32_t)(lin - Segs_check[s].base) + (uint64_t)((dynrec_seg_access >> 8u) & 0xFFu) - 1ull;
+		if (last <= (uint64_t)Segs_check[s].limit) return false;
 	}
 	return dynrec_seglimit_slow(lin);
 }

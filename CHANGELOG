@@ -1,4 +1,7 @@
 Next version:
+  - [AI] dynamic_rec on x86-64 hosts: the segment limit check of expand-down
+    segments is done in the translated code too, also for PUSH and POP, and
+    MOVS/LODS/STOS through them no longer go to the normal core.
   - [AI] dynamic_x86: the segment limit check of expand-down data segments is
     done in the translated code instead of by a function call. Windows 95 uses
     such a segment for the data of Win32 programs: The Sims takes about 20%

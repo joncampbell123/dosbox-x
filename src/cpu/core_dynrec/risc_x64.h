@@ -987,15 +987,15 @@ static uint8_t* gen_mem_inline(HostReg addr,HostReg reg,unsigned int size,bool w
 	cache_addb((uint8_t)(0xc0u+(addr<<3u)));
 
 	if (seg!=DRC_IM_NOSEG) {
-		gen_im_memop(0xf6,0,&Segs_fast[seg],1,write?2:1);	// test byte [Segs_fast+seg],read 1 / write 2
+		gen_im_memop(0xf6,0,&Segs_check[seg].access,1,write?2:1);	// test byte [Segs_check.access],read 1 / write 2
 		gen_im_jcc(fix,0x4);					// jz slow
 		cache_addb(0x45);cache_addw(0xc189);			// mov r9d,r8d
-		gen_im_memop(0x2b,9,&Segs.phys[seg],0,0);		// sub r9d,[Segs.phys]: the offset
+		gen_im_memop(0x2b,9,&Segs_check[seg].base,0,0);	// sub r9d,[Segs_check.base]: the offset
 		if (size>1) {
 			cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
 			gen_im_jcc(fix,0x2);				// jc slow: past FFFFFFFFh
 		}
-		gen_im_memop(0x3b,9,&Segs.limit[seg],0,0);		// cmp r9d,[Segs.limit]
+		gen_im_memop(0x3b,9,&Segs_check[seg].limit,0,0);	// cmp r9d,[Segs_check.limit]
 		gen_im_jcc(fix,0x7);					// ja slow
 	}
 	gen_im_tlb_access(fix,reg,size,write,rmw);
@@ -1068,21 +1068,21 @@ static uint8_t* gen_im_read_q(HostReg addr,void* dst) {
 }
 
 /* The segment limit check alone of a size byte operand (up to 108, the FPU's) at the 32-bit
- * linear address in addr through segment seg, for an expand-up Segs_fast segment whose type
+ * linear address in addr through segment seg (Segs_check, regs.h), for a segment whose type
  * allows the access: returns the jump over the C check that follows (fill with gen_im_fill
  * after it); the other cases fall into the C check. Uses r8, r9. */
 static uint8_t* gen_seg_limit_inline(HostReg addr,unsigned int size,bool write,unsigned int seg) {
 	DrcInlineMemFix fix;
 	fix.wide=false;
-	gen_im_memop(0xf6,0,&Segs_fast[seg],1,write?2:1);	// test byte [Segs_fast+seg],read 1 / write 2
+	gen_im_memop(0xf6,0,&Segs_check[seg].access,1,write?2:1);	// test byte [Segs_check.access],read 1 / write 2
 	gen_im_jcc(fix,0x4);					// jz C
 	cache_addb(0x41);					// mov r9d,addr
 	cache_addb(0x89);
 	cache_addb((uint8_t)(0xc1u+(addr<<3u)));
-	gen_im_memop(0x2b,9,&Segs.phys[seg],0,0);		// sub r9d,[Segs.phys]: the offset
+	gen_im_memop(0x2b,9,&Segs_check[seg].base,0,0);	// sub r9d,[Segs_check.base]: the offset
 	cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
 	gen_im_jcc(fix,0x2);					// jc C: past FFFFFFFFh
-	gen_im_memop(0x3b,9,&Segs.limit[seg],0,0);		// cmp r9d,[Segs.limit]
+	gen_im_memop(0x3b,9,&Segs_check[seg].limit,0,0);	// cmp r9d,[Segs_check.limit]
 	gen_im_jcc(fix,0x7);					// ja C
 	cache_addw(0x00eb);					// jmp over the C check
 	uint8_t* done=cache.pos-1;
@@ -1167,8 +1167,8 @@ static void gen_im_lea8(unsigned int dst,unsigned int base,int disp) {
 
 /* Fast path of PUSH (size bytes of val) and POP (into FC_RETOP, zero extended) through SS:ESP,
  * the work of dynrec_push_* / dynrec_pop_*: the new ESP from cpu.stack.mask/notmask at run
- * time, the expand-up SS limit check, the TLB access, then ESP. A stack the fast compare cannot
- * decide (expand-down, past the limit), a page crossing or a page without a direct pointer go
+ * time, the SS limit check (Segs_check), the TLB access, then ESP. A stack the fast compare cannot
+ * decide (past the limit), a page crossing or a page without a direct pointer go
  * to the slow path, the C call that follows. Returns the jump over it. Uses r8-r11 and EAX
  * (push) or FC_OP2 (pop) for the new ESP. */
 static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
@@ -1190,15 +1190,15 @@ static uint8_t* gen_stack_inline(bool push,unsigned int size,HostReg val) {
 		gen_im_rr(0x09,10,e);					// or e,r10d: the new ESP
 		gen_im_memop(0x23,9,&cpu.stack.mask,0,0);		// and r9d,[mask]: offset of the pop
 	}
-	gen_im_memop(0xf6,0,&Segs_fast[ss],1,3);			// test byte [Segs_fast+ss],3: expand-up
+	gen_im_memop(0xf6,0,&Segs_check[ss].access,1,3);		// test byte [Segs_check.access],3
 	gen_im_jcc(fix,0x4);						// jz slow
+	gen_im_memop(0x03,9,&Segs.phys[ss],0,0);			// add r9d,[Segs.phys+ss]: linear
 	gen_im_rr(0x89,9,8);						// mov r8d,r9d
-	cache_addw(0x8341);cache_addb(0xc0);cache_addb((uint8_t)(size-1));	// add r8d,size-1
+	gen_im_memop(0x2b,9,&Segs_check[ss].base,0,0);			// sub r9d,[Segs_check.base]
+	cache_addw(0x8341);cache_addb(0xc1);cache_addb((uint8_t)(size-1));	// add r9d,size-1
 	gen_im_jcc(fix,0x2);						// jc slow
-	gen_im_memop(0x3b,8,&Segs.limit[ss],0,0);			// cmp r8d,[Segs.limit+ss]
+	gen_im_memop(0x3b,9,&Segs_check[ss].limit,0,0);			// cmp r9d,[Segs_check.limit]
 	gen_im_jcc(fix,0x7);						// ja slow
-	gen_im_rr(0x89,9,8);						// mov r8d,r9d
-	gen_im_memop(0x03,8,&Segs.phys[ss],0,0);			// add r8d,[Segs.phys+ss]: linear
 	gen_im_tlb_access(fix,push ? val : (HostReg)HOST_EAX,size,push);
 	gen_im_memop(0x89,e,&reg_esp,0,0);				// mov [reg_esp],e
 

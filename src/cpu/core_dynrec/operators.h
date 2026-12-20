@@ -1870,25 +1870,28 @@ static void DRC_CALL_CONV dynrec_std(void) {
 
 /* Nonzero when the string helpers below may not run a MOVS, LODS or STOS: they do no segment limit
  * checks, so every access the instruction makes (all (E)CX of them with REP) must be inside the
- * limit of a segment that needs no other check (Segs_fast: expand-up, the right type). Else the
+ * limits of a segment that needs no other check (Segs_check: the right type). Else the
  * normal core runs it (string_normal_core), which raises #GP/#SS where the limit is crossed,
  * with (E)SI, (E)DI and (E)CX at that point. Windows 98 gives Win32 programs an expand-down
  * flat data selector, so a NULL pointer access there must fault. info: bits 0-2 the source
  * segment (7 none), bit 3 ES:(E)DI written, bits 4-6 the access size, bit 7 REP, bit 8 a
  * 32-bit address size. */
 static bool dynrec_string_range_ok(unsigned int s,uint32_t start,uint64_t count,unsigned int size,bool big,uint8_t need) {
-	if (!(Segs_fast[s] & need)) return false;
+	const SegCheck &c = Segs_check[s];
+	if (!(c.access & need)) return false;
+	const uint32_t first = c.base - (uint32_t)Segs.phys[s];	// first valid offset: 0, or limit + 1 (expand-down)
 	const uint64_t span = (count - 1u) * size;
 	uint64_t hi;
 	if (cpu.direction > 0) {
+		if (start < first) return false;
 		hi = (uint64_t)start + span + size - 1u;
 	} else {
-		if (span > start) return false;		// runs below offset 0
+		if (span > start || start - span < first) return false;	// runs below the first offset
 		hi = (uint64_t)start + size - 1u;
 	}
 	if (!big && hi > 0xFFFFu) return false;	// wraps or crosses the 64 KB end: let the normal core decide
 	if (hi > 0xFFFFFFFFull) return false;
-	return hi <= (uint64_t)(uint32_t)Segs.limit[s];
+	return hi - first <= (uint64_t)c.limit;
 }
 
 /* called with gen_call_function_I: the default calling convention, not DRC_CALL_CONV/DRC_FC

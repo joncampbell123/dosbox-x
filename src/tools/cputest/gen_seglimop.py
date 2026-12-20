@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# ModR/M memory operands around the limits of expand-up and expand-down segments, 16-bit protected
+# ModR/M memory operands and PUSH/POP around the limits of expand-up and expand-down segments, 16-bit protected
 # mode (SLO.COM): which accesses raise #GP, compared with what the limit rules say.
 # usage: gen_seglimop.py outdir  (writes the .asm there; build.sh assembles it with nasm)
 import os,sys
@@ -21,6 +21,23 @@ for name,sel,lim,down,top in SEGS:
             if name=='down32ro' and wr: bad=True
             B.append(f'\tmov dword [resume],.f{n}\n\tmov edi,{off:#x}\n\tmov eax,[one]\n\t{op}\n\tcall noflt\n\tjmp short .d{n}\n.f{n}:\tcall flt\n.d{n}:')
             exp.append(1 if bad else 0); n+=1
+# the stack: PUSH and POP through SS, where the fault's own frame still fits (expand-down: only
+# past the top, expand-up: only past the limit), and the values. A wrong value counts as a fault.
+REST='mov cx,16\n\tmov ss,cx\n\tmov esp,[savesp]'
+def stk(sel,esp,code,bad):
+    global n
+    B.append(f'\tmov dword [resume],.f{n}\n\tmov [savesp],esp\n\tmov eax,[one]\n\tmov bx,{sel}\n\tmov ss,bx\n\tmov esp,{esp:#x}\n\t{code}\n\t{REST}\n\tcall noflt\n\tjmp short .d{n}\n.f{n}:\t{REST}\n\tcall flt\n.d{n}:')
+    exp.append(1 if bad else 0); n+=1
+PP32='mov eax,{v:#x}\n\tpush eax\n\tpop edx\n\tcmp eax,edx\n\tjne .f{n}\n\tmov edx,[ss:esp-4]\n\tcmp eax,edx\n\tjne .f{n}'
+PP16='mov eax,{v:#x}\n\tpush ax\n\tpop dx\n\tcmp ax,dx\n\tjne .f{n}'
+for d in (-8,-4,-3,-2,-1,0):
+    stk(24,0x3000+d,'pop ax',0x3000+d+1>0x3000); stk(24,0x3000+d,'pop eax',0x3000+d+3>0x3000)
+    stk(32,0xffff+d,'pop ax',0xffff+d+1>0xffff); stk(32,0xffff+d,'pop eax',0xffff+d+3>0xffff)
+v=0x12345678
+for sel,esps in ((24,(0x100,0x2ffe)),(32,(0x3005,0x3009,0x8000,0xfffc)),(40,(0x3005,0x3009,0x8000,0x12344,0xfffffff0))):
+    for esp in esps:
+        for pp in (PP32,PP16):
+            stk(sel,esp,pp.format(v=v,n=n),False); v=(v*5+0x1234567)&0xffffffff
 src=r'''	cpu 586
 	org 100h
 	bits 16
@@ -43,6 +60,9 @@ src=r'''	cpu 586
 	add di,8
 	cmp di,gdt+72
 	jb .sb
+	mov word [idt+12*8],gph
+	mov word [idt+12*8+2],8
+	mov word [idt+12*8+4],8600h
 	mov word [idt+13*8],gph
 	mov word [idt+13*8+2],8
 	mov word [idt+13*8+4],8600h
@@ -159,6 +179,7 @@ ridtr:	dw 3ffh
 base:	dd 0
 one:	dd 1
 resume:	dd 0
+savesp:	dd 0
 idx:	dw 0
 faults:	dw 0
 wrong:	dw 0

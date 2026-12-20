@@ -125,7 +125,7 @@ extern uint8_t Segs_fast[8];
 #define SEGS_FAST_FLAT_READ_BIT 3u
 #define SEGS_FAST_FLAT_WRITE_BIT 4u
 
-/* The limit check of dynamic_x86 as one subtraction and one unsigned comparison, which also covers
+/* The limit check of the dynamic cores as one subtraction and one unsigned comparison, which also covers
  * expand-down data segments (the data segment of Win32 programs in Windows 95): an access of size
  * bytes at a linear address is allowed if (address - base) + size - 1 <= limit without a carry from
  * the addition. Expand-up: base and limit of the segment. Expand-down, where the offsets limit + 1
