@@ -119,6 +119,11 @@ static bool MakeCodePage(LinearPt lin_addr,CodePageHandler * &cph) {
 		cph=nullptr;		return false;
 	}
 	/* Find a free CodePage */
+	if (!cache.free_pages && cache.pages_made<CACHE_PAGES) {
+		cache.free_pages=new CodePageHandler();
+		cache.free_pages->next=nullptr;
+		cache.pages_made++;
+	}
 	if (!cache.free_pages) {
 		if (cache.used_pages!=decode.page.code) cache.used_pages->ClearRelease();
 		else {

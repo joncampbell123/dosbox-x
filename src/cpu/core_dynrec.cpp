@@ -51,9 +51,17 @@ extern bool do_lds_wraparound;
 extern bool enable_fpu;
 
 #define CACHE_MAXSIZE	(4096*3)
-#define CACHE_TOTAL		(1024*1024*8)
-#define CACHE_PAGES		(512)
-#define CACHE_BLOCKS	(128*1024)
+/* Windows 98 needs far more than 8 MB for its code (TODO.md, "Code cache"). Not on 32-bit hosts,
+ * where address space is short and the ARM branches reach 32 MB. */
+#if defined(__LP64__) || defined(_WIN64)
+# define CACHE_TOTAL	(1024*1024*32)
+# define CACHE_PAGES	(2048)
+# define CACHE_BLOCKS	(512*1024)
+#else
+# define CACHE_TOTAL	(1024*1024*8)
+# define CACHE_PAGES	(512)
+# define CACHE_BLOCKS	(128*1024)
+#endif
 #define CACHE_ALIGN		(16)
 #define DYN_HASH_SHIFT	(4)
 #define DYN_PAGE_HASH	(4096>>DYN_HASH_SHIFT)

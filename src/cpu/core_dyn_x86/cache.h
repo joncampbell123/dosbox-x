@@ -58,11 +58,13 @@ static struct {
 		CacheBlock * active;
 		CacheBlock * free;
 		CacheBlock * running;
+		Bitu used;					// blocks taken from cache_blocks[] since the last reset
 	} block;
 	uint8_t * pos;
 	CodePageHandler * free_pages;
 	CodePageHandler * used_pages;
 	CodePageHandler * last_page;
+	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES
 } cache;
 
 static CacheBlock link_blocks[2];
@@ -378,15 +380,24 @@ static inline void dyn_codepage_layout_init(void) {
 #endif
 
 
+static CacheBlock * cache_blocks=NULL;
+
 static INLINE void cache_addunsedblock(CacheBlock * block) {
 	block->cache.next=cache.block.free;
 	cache.block.free=block;
 }
 
 static CacheBlock * cache_getblock(void) {
+	// get a free cache block and advance the free pointer; with none on the free list, take the
+	// next one that was not used since the last reset (which only has to clear the used ones)
 	CacheBlock * ret=cache.block.free;
-	if (!ret) E_Exit("Ran out of CacheBlocks" );
-	cache.block.free=ret->cache.next;
+	if (ret) cache.block.free=ret->cache.next;
+	else {
+		if (cache.block.used>=CACHE_BLOCKS) E_Exit("Ran out of CacheBlocks");
+		ret=&cache_blocks[cache.block.used++];
+		ret->link[0].to=(CacheBlock *)1;
+		ret->link[1].to=(CacheBlock *)1;
+	}
 	ret->cache.next=nullptr;
 	return ret;
 }
@@ -539,7 +550,6 @@ static void gen_dispatch_init(void);
 static uint8_t * cache_code_start_ptr=NULL;
 static uint8_t * cache_code=NULL;
 static uint8_t * cache_code_link_blocks=NULL;
-static CacheBlock * cache_blocks=NULL;
 
 static bool cache_initialized = false;
 
@@ -555,20 +565,15 @@ static void cache_ensure_allocation(void) {
 }
 
 static void cache_init(bool enable) {
-	Bits i;
 	if (enable) {
 		if (cache_initialized) return;
 		cache_initialized = true;
 		if (cache_blocks == NULL) {
-			cache_blocks=(CacheBlock*)malloc(CACHE_BLOCKS*sizeof(CacheBlock));
-			if(!cache_blocks) E_Exit("Allocating cache_blocks has failed");
-			memset(cache_blocks,0,sizeof(CacheBlock)*CACHE_BLOCKS);
-			cache.block.free=&cache_blocks[0];
-			for (i=0;i<CACHE_BLOCKS-1;i++) {
-				cache_blocks[i].link[0].to=(CacheBlock *)1;
-				cache_blocks[i].link[1].to=(CacheBlock *)1;
-				cache_blocks[i].cache.next=&cache_blocks[i+1];
-			}
+			// zeroed, and not touched by the host until used
+			cache_blocks=(CacheBlock*)calloc(CACHE_BLOCKS,sizeof(CacheBlock));
+			if (!cache_blocks) E_Exit("Allocating cache_blocks has failed");
+			cache.block.free=nullptr;
+			cache.block.used=0;
 		}
 		if (cache_code_start_ptr==NULL) {
 			cache_ensure_allocation();
@@ -593,20 +598,6 @@ static void cache_init(bool enable) {
 		cache.pos=&cache_code_link_blocks[512];
 		gen_dispatch_init();
 		perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynx86 runcode+link stubs");
-		/* release the free pages before making a new set, or every reset leaks CACHE_PAGES of them */
-		while (cache.free_pages) {
-			CodePageHandler * npage=cache.free_pages->next;
-			delete cache.free_pages;
-			cache.free_pages=npage;
-		}
-		cache.last_page=nullptr;
-		cache.used_pages=nullptr;
-		/* Setup the code pages */
-		for (i=0;i<CACHE_PAGES;i++) {
-			CodePageHandler * newpage=new CodePageHandler();
-			newpage->next=cache.free_pages;
-			cache.free_pages=newpage;
-		}
 	}
 }
 
@@ -639,17 +630,9 @@ static void cache_reset(void) {
 	if (cache_initialized) {
 		while (cache.used_pages) cache.used_pages->ClearRelease();
 
-		if (cache_blocks == NULL) {
-			cache_blocks=(CacheBlock*)malloc(CACHE_BLOCKS*sizeof(CacheBlock));
-			if(!cache_blocks) E_Exit("Allocating cache_blocks has failed");
-		}
-		memset(cache_blocks,0,sizeof(CacheBlock)*CACHE_BLOCKS);
-		cache.block.free=&cache_blocks[0];
-		for (Bits i=0;i<CACHE_BLOCKS-1;i++) {
-			cache_blocks[i].link[0].to=(CacheBlock *)1;
-			cache_blocks[i].link[1].to=(CacheBlock *)1;
-			cache_blocks[i].cache.next=&cache_blocks[i+1];
-		}
+		memset(cache_blocks,0,sizeof(CacheBlock)*cache.block.used);
+		cache.block.free=nullptr;
+		cache.block.used=0;
 
 		cache_ensure_allocation();
 

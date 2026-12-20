@@ -78,11 +78,13 @@ static struct {
 		CacheBlockDynRec * active;		// the current cache block
 		CacheBlockDynRec * free;		// pointer to the free list
 		CacheBlockDynRec * running;		// the last block that was entered for execution
+		Bitu used;					// blocks taken from cache_blocks[] since the last reset
 	} block;
 	uint8_t * pos;		// position in the cache block
 	CodePageHandlerDynRec * free_pages;		// pointer to the free list
 	CodePageHandlerDynRec * used_pages;		// pointer to the list of used pages
 	CodePageHandlerDynRec * last_page;		// the last used page
+	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES
 } cache;
 
 
@@ -501,14 +503,17 @@ static INLINE void cache_addunusedblock(CacheBlockDynRec * block) {
 }
 
 static CacheBlockDynRec * cache_getblock(void) {
-	// get a free cache block and advance the free pointer
+	// get a free cache block and advance the free pointer; with none on the free list, take the
+	// next one that was not used since the last reset (which only has to clear the used ones)
 	CacheBlockDynRec * ret=cache.block.free;
-    if (!ret)
-        E_Exit("Ran out of CacheBlocks");
-    else {
-        cache.block.free = ret->cache.next;
-        ret->cache.next = nullptr;
-    }
+	if (ret) cache.block.free=ret->cache.next;
+	else {
+		if (cache.block.used>=CACHE_BLOCKS) E_Exit("Ran out of CacheBlocks");
+		ret=&cache_blocks[cache.block.used++];
+		ret->link[0].to=(CacheBlockDynRec *)1;
+		ret->link[1].to=(CacheBlockDynRec *)1;
+	}
+	ret->cache.next=nullptr;
 	return ret;
 }
 
@@ -693,20 +698,12 @@ static void dyn_dispatch_init(void);
 
 static void cache_reset(void) {
 	if (cache_initialized) {
-		// ClearRelease moves the page to the free list, deleted below
+		// ClearRelease moves the page to the free list
 		while (cache.used_pages) cache.used_pages->ClearRelease();
 
-		if (cache_blocks == NULL) {
-			cache_blocks=(CacheBlockDynRec*)malloc(CACHE_BLOCKS*sizeof(CacheBlockDynRec));
-			if(!cache_blocks) E_Exit("Allocating cache_blocks has failed");
-		}
-		memset(cache_blocks,0,sizeof(CacheBlockDynRec)*CACHE_BLOCKS);
-		cache.block.free=&cache_blocks[0];
-		for (Bits i=0;i<CACHE_BLOCKS-1;i++) {
-			cache_blocks[i].link[0].to=(CacheBlockDynRec *)1;
-			cache_blocks[i].link[1].to=(CacheBlockDynRec *)1;
-			cache_blocks[i].cache.next=&cache_blocks[i+1];
-		}
+		memset(cache_blocks,0,sizeof(CacheBlockDynRec)*cache.block.used);
+		cache.block.free=nullptr;
+		cache.block.used=0;
 
 		cache_remap_rw();
 
@@ -733,20 +730,6 @@ static void cache_reset(void) {
 		if (cache.pos>&cache_code_link_blocks[64]) E_Exit("dynrec: link stub larger than 32 bytes");
 		dyn_dispatch_init();
 		perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynrec runcode+link stubs");
-		/* release the free pages before making a new set, or every reset leaks CACHE_PAGES of them */
-		while (cache.free_pages) {
-			CodePageHandlerDynRec * npage=cache.free_pages->next;
-			delete cache.free_pages;
-			cache.free_pages=npage;
-		}
-		cache.last_page=nullptr;
-		cache.used_pages=nullptr;
-		/* Setup the code pages */
-		for (Bitu i=0;i<CACHE_PAGES;i++) {
-			CodePageHandlerDynRec * newpage=new CodePageHandlerDynRec();
-			newpage->next=cache.free_pages;
-			cache.free_pages=newpage;
-		}
 
 		cache_remap_rx();
 	}
@@ -755,26 +738,15 @@ static void cache_reset(void) {
 
 static void cache_init(bool enable) {
 	if (enable) {
-		Bits i;
 		// see if cache is already initialized
 		if (cache_initialized) return;
 		cache_initialized = true;
 		if (cache_blocks == NULL) {
-			// allocate the cache blocks memory
-			cache_blocks=(CacheBlockDynRec*)malloc(CACHE_BLOCKS*sizeof(CacheBlockDynRec));
-            if (!cache_blocks)
-                E_Exit("Allocating cache_blocks has failed");
-            else
-                memset(cache_blocks, 0, sizeof(CacheBlockDynRec) * CACHE_BLOCKS);
-			cache.block.free=&cache_blocks[0];
-			// initialize the cache blocks
-            if (cache_blocks != NULL) {
-                for (i = 0; i < CACHE_BLOCKS - 1; i++) {
-                    cache_blocks[i].link[0].to = (CacheBlockDynRec*)1;
-                    cache_blocks[i].link[1].to = (CacheBlockDynRec*)1;
-                    cache_blocks[i].cache.next = &cache_blocks[i + 1];
-                }
-            }
+			// zeroed, and not touched by the host until used
+			cache_blocks=(CacheBlockDynRec*)calloc(CACHE_BLOCKS,sizeof(CacheBlockDynRec));
+			if (!cache_blocks) E_Exit("Allocating cache_blocks has failed");
+			cache.block.free=nullptr;
+			cache.block.used=0;
 		}
 
 		if (cache_code_start_ptr==NULL) {
@@ -806,16 +778,6 @@ static void cache_init(bool enable) {
 		dyn_run_code();
 		dyn_dispatch_init();
 		perf_jit_code_load(cache_rwtox(cache_code_link_blocks),cache_code_link_blocks,PAGESIZE_TEMP,"dynrec runcode+link stubs");
-
-		cache.free_pages=nullptr;
-		cache.last_page=nullptr;
-		cache.used_pages=nullptr;
-		// setup the code pages
-		for (i=0;i<CACHE_PAGES;i++) {
-			CodePageHandlerDynRec * newpage=new CodePageHandlerDynRec();
-			newpage->next=cache.free_pages;
-			cache.free_pages=newpage;
-		}
 	}
 }
 
