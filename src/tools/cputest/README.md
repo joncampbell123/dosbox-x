@@ -87,7 +87,7 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | VGW | 1 f6ee8d80 (normal and dynamic_rec; dynamic_x86 not run) | same |
 | MLF | 1 5b1c0f76 (normal and dynamic_rec; dynamic_x86 not run) | same |
 | IOS | 252 1132187f | same |
-| STF | 686 99afdfc8 on normal, dynamic_x86 and KVM (the host's CPU); dynamic_rec resets (no stack limit check there, see TODO.md) | same |
+| STF | 686 99afdfc8, also on KVM (the host's CPU) | same |
 | UDF1 | 28: normal and dynamic_x86 0eba2539, dynamic_rec 93ba9aac | 28 d6a94f0b |
 | UDF2 / UDF3 / UDF4 | 72 b896387d / 112 bc092785 / 96 c8f41744 | same |
 

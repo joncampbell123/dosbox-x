@@ -466,14 +466,14 @@ restart_prefix:
 			break;
 
 		case 0x60:
-			dyn_pf_save_state(DRC_PFR_ESP);
 			if (decode.big_op) gen_call_function_raw(dynrec_pusha_dword);
 			else gen_call_function_raw(dynrec_pusha_word);
+			dyn_check_exception(FC_RETOP);
 			break;
 		case 0x61:
-			dyn_pf_save_state(DRC_PFR_ESP);
 			if (decode.big_op) gen_call_function_raw(dynrec_popa_dword);
 			else gen_call_function_raw(dynrec_popa_word);
+			dyn_check_exception(FC_RETOP);
 			break;
 
 //		case 0x62: BOUND missing

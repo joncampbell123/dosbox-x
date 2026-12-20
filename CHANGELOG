@@ -1,7 +1,6 @@
 Next version:
-  - [AI] dynamic_x86: PUSHA, POPA and LEAVE check the stack segment limit. They
-    also run with fewer calls into the emulator, with no measurable change of
-    speed in The Sims.
+  - [AI] dynamic_x86 and dynamic_rec: PUSHA, POPA and LEAVE check the stack
+    segment limit.
   - [AI] Normal core: PUSHA, POPA and LEAVE no longer change ESP when they stop
     at the stack segment limit. The fault then came again with a bad stack
     and could reset the guest.

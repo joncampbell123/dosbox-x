@@ -1621,67 +1621,93 @@ static void dyn_enter(void) {
 	{ gen_call_function_III(dyn_pf(CPU_ENTER),decode.big_op,bytes,level); dyn_check_pagefault(); }
 }
 
-static void dynrec_leave_word(void) {
-	reg_esp&=cpu.stack.notmask;
-	reg_esp|=(reg_ebp&cpu.stack.mask);
-	reg_bp=CPU_Pop16();
+/* LEAVE, PUSHA and POPA return true on a stack limit fault (it is prepared). ESP changes only when all
+ * memory accesses succeeded; the registers POPA has read before a fault keep their new values, as on
+ * a real CPU */
+template <typename T> static INLINE bool dynrec_leave(void) {
+	const uint32_t off = reg_ebp & cpu.stack.mask;
+	const PhysPt lin = SegPhys(ss) + off;
+	if (dynrec_stack_faults(lin,sizeof(T))) return true;
+	if (sizeof(T) == 4) reg_ebp = mem_readd(lin);
+	else reg_bp = mem_readw(lin);
+	reg_esp = (reg_esp & cpu.stack.notmask) | ((off + (uint32_t)sizeof(T)) & cpu.stack.mask);
+	return false;
 }
 
-static void dynrec_leave_dword(void) {
-	reg_esp&=cpu.stack.notmask;
-	reg_esp|=(reg_ebp&cpu.stack.mask);
-	reg_ebp=CPU_Pop32();
-}
+static bool DRC_CALL_CONV dynrec_leave_word(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_leave_word(void) { return dynrec_leave<uint16_t>(); }
+static bool DRC_CALL_CONV dynrec_leave_dword(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_leave_dword(void) { return dynrec_leave<uint32_t>(); }
 
 static void dyn_leave(void) {
-	dyn_pf_save_state(DRC_PFR_ESP);
 	if (decode.big_op) gen_call_function_raw(dynrec_leave_dword);
 	else gen_call_function_raw(dynrec_leave_word);
+	dyn_check_exception(FC_RETOP);
 }
 
 
-static void dynrec_pusha_word(void) {
-	uint16_t old_sp=reg_sp;
-	CPU_Push16(reg_ax);CPU_Push16(reg_cx);CPU_Push16(reg_dx);CPU_Push16(reg_bx);
-	CPU_Push16(old_sp);CPU_Push16(reg_bp);CPU_Push16(reg_si);CPU_Push16(reg_di);
-}
+static const uint8_t dynrec_pusha_order[8] = {REGI_DI,REGI_SI,REGI_BP,REGI_SP,REGI_BX,REGI_DX,REGI_CX,REGI_AX};	// from the lowest address
 
-/* the 32 bytes PUSHAD writes or POPAD reads (lin, the lowest) with a 32-bit stack, when they are
- * in one page that the TLB has a host pointer for (else nullptr): the eight CPU_Push32/CPU_Pop32
- * would access the same bytes there (ESP wraps as theirs, and they do not check the limit either) */
-static HostPt dynrec_pusha_block(PhysPt lin,bool write) {
-	if (cpu.stack.mask!=0xFFFFFFFFu || (lin & 0xfffu)>0xfe0u) return nullptr;
-	const HostPt tlb=write ? get_tlb_write(lin) : get_tlb_read(lin);
+/* the host address of the frame of PUSHA or POPA (off, the lowest offset) when it does not wrap around
+ * and is in one page that the TLB has a pointer for, else nullptr */
+static INLINE HostPt dynrec_pusha_block(const uint32_t off,const uint32_t len,const bool write) {
+	const PhysPt lin = SegPhys(ss) + off;
+	if (off > cpu.stack.mask - (len-1u) || (lin & 0xFFFu) > 0x1000u - len) return nullptr;
+	const HostPt tlb = write ? get_tlb_write(lin) : get_tlb_read(lin);
 	return tlb ? tlb+lin : nullptr;
 }
 
-static void dynrec_pusha_dword(void) {
-	uint32_t tmpesp = reg_esp;
-	const uint32_t new_esp = reg_esp-32u;
-	if (const HostPt p=dynrec_pusha_block((PhysPt)(SegPhys(ss)+new_esp),true)) {
-		host_writed(p+28,reg_eax);host_writed(p+24,reg_ecx);host_writed(p+20,reg_edx);host_writed(p+16,reg_ebx);
-		host_writed(p+12,tmpesp);host_writed(p+8,reg_ebp);host_writed(p+4,reg_esi);host_writed(p,reg_edi);
-		reg_esp=new_esp;
-		return;
+template <typename T> static INLINE bool dynrec_pusha(void) {
+	const uint32_t size = (uint32_t)sizeof(T);
+	const uint32_t off = (reg_esp - 8u*size) & cpu.stack.mask;
+
+	if (const HostPt p = dynrec_pusha_block(off,8u*size,true)) {
+		if (dynrec_stack_faults(SegPhys(ss)+off,8u*size)) return true;
+		for (unsigned int i=0;i < 8;i++) {
+			if (sizeof(T) == 4) host_writed(p+i*4u,reg_32(dynrec_pusha_order[i]));
+			else host_writew(p+i*2u,reg_16(dynrec_pusha_order[i]));
+		}
+	} else {
+		for (unsigned int i=8;i-- > 0;) {
+			const PhysPt a = SegPhys(ss) + ((off + i*size) & cpu.stack.mask);
+			if (dynrec_stack_faults(a,size)) return true;
+			/* true: a page fault, or a write to this block. The instruction starts again. (With
+			 * mem_writed the page fault handler would run inside this loop, and its frame would
+			 * overwrite the registers pushed so far: ESP is still the old one.) */
+			if (sizeof(T) == 4) { if (mem_writed_checked(a,reg_32(dynrec_pusha_order[i]))) return true; }
+			else if (mem_writew_checked(a,reg_16(dynrec_pusha_order[i]))) return true;
+		}
 	}
-	CPU_Push32(reg_eax);CPU_Push32(reg_ecx);CPU_Push32(reg_edx);CPU_Push32(reg_ebx);
-	CPU_Push32(tmpesp);CPU_Push32(reg_ebp);CPU_Push32(reg_esi);CPU_Push32(reg_edi);
+	reg_esp = (reg_esp & cpu.stack.notmask) | off;
+	return false;
 }
 
-static void dynrec_popa_word(void) {
-	reg_di=CPU_Pop16();reg_si=CPU_Pop16();
-	reg_bp=CPU_Pop16();CPU_Pop16();		//Don't save SP
-	reg_bx=CPU_Pop16();reg_dx=CPU_Pop16();
-	reg_cx=CPU_Pop16();reg_ax=CPU_Pop16();
+template <typename T> static INLINE bool dynrec_popa(void) {
+	const uint32_t size = (uint32_t)sizeof(T);
+	const uint32_t off = reg_esp & cpu.stack.mask;
+	const HostPt p = dynrec_pusha_block(off,8u*size,false);
+
+	if (p && dynrec_stack_faults(SegPhys(ss)+off,8u*size)) return true;
+	for (unsigned int i=0;i < 8;i++) {
+		const PhysPt a = SegPhys(ss) + ((off + i*size) & cpu.stack.mask);
+		if (!p && dynrec_stack_faults(a,size)) return true;
+		if (sizeof(T) == 4) {
+			const uint32_t val = p ? host_readd(p+i*4u) : mem_readd(a);
+			if (i != 3) reg_32(dynrec_pusha_order[i]) = val;	// not ESP
+		} else {
+			const uint16_t val = p ? host_readw(p+i*2u) : mem_readw(a);
+			if (i != 3) reg_16(dynrec_pusha_order[i]) = val;
+		}
+	}
+	reg_esp = (reg_esp & cpu.stack.notmask) | ((off + 8u*size) & cpu.stack.mask);
+	return false;
 }
 
-static void dynrec_popa_dword(void) {
-	if (const HostPt p=dynrec_pusha_block((PhysPt)(SegPhys(ss)+reg_esp),false)) {
-		reg_edi=host_readd(p);reg_esi=host_readd(p+4);reg_ebp=host_readd(p+8);
-		reg_ebx=host_readd(p+16);reg_edx=host_readd(p+20);reg_ecx=host_readd(p+24);reg_eax=host_readd(p+28);
-		reg_esp+=32u;
-		return;
-	}
-	reg_edi=CPU_Pop32();reg_esi=CPU_Pop32();reg_ebp=CPU_Pop32();CPU_Pop32();	//Don't save ESP
-	reg_ebx=CPU_Pop32();reg_edx=CPU_Pop32();reg_ecx=CPU_Pop32();reg_eax=CPU_Pop32();
-}
+static bool DRC_CALL_CONV dynrec_pusha_word(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_pusha_word(void) { return dynrec_pusha<uint16_t>(); }
+static bool DRC_CALL_CONV dynrec_pusha_dword(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_pusha_dword(void) { return dynrec_pusha<uint32_t>(); }
+static bool DRC_CALL_CONV dynrec_popa_word(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_popa_word(void) { return dynrec_popa<uint16_t>(); }
+static bool DRC_CALL_CONV dynrec_popa_dword(void) DRC_FC;
+static bool DRC_CALL_CONV dynrec_popa_dword(void) { return dynrec_popa<uint32_t>(); }
