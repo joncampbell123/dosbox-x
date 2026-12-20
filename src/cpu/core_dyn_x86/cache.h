@@ -116,7 +116,19 @@ public:
 
 	// memory written directly, not through this handler (MEM_CodeWritten())
 	void CodeWritten(Bitu start,Bitu end) override {
-		if (active_blocks) InvalidateRange(start,end);
+		if (!active_blocks) return;
+		Bitu ofs=start;
+		while (ofs<=end && write_map[ofs]==0) ofs++;
+		if (ofs>end) return;	// no code there
+		// not InvalidateRange(), which adds up write_map for the whole range at each step
+		for (Bits index=1+(Bits)(end>>DYN_HASH_SHIFT);index>=0 && active_blocks;index--) {
+			CacheBlock * block=hash_map[index];
+			while (block) {
+				CacheBlock * nextblock=block->hash.next;
+				if (start<=block->page.end && end>=block->page.start) block->Clear();
+				block=nextblock;
+			}
+		}
 	}
 	void writeb(PhysPt addr,uint8_t val) override {
 		if (GCC_UNLIKELY(old_pagehandler->flags&PFLAG_HASROM)) return;

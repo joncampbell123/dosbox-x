@@ -285,6 +285,7 @@ typedef enum PROCESS_DPI_AWARENESS {
 #include "vga.h"
 #include "keyboard.h"
 #include "cpu.h"
+#include "paging.h"
 #include "fpu.h"
 #include "logging.h"
 #include "cross.h"
@@ -10420,6 +10421,8 @@ fresh_boot:
 #if C_DEBUG
             if (control->opt_break_start) DEBUG_EnableDebugger();
 #endif
+            /* a reset or reboot wrote ROM code again, the dynamic cores may have code from the last run */
+            MEM_CodeWritten(0,0x110000);
             DOSBOX_RunMachine();
         } catch (int x) {
             if (x == 2) { /* booting a guest OS. "boot" has already done the work to load the image and setup CPU registers */

@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic cores: code that has run could also be run again after
+    something else took its place in these cases: the paged ROM of ATI 28800
+    cards (VGA Wonder Plus/XL), ROMs loaded by LOADROM, BIOSTEST and PCjr
+    cartridges, the PC-98 N88-BASIC ROM, the BIOS written at a reboot, and the
+    small code blocks of IPX and EMM386/VCPI.
   - [AI] Dynamic cores (dynamic_x86, dynamic_rec): the cache of translated code
     is 32 MB instead of 8 MB on 64-bit hosts, so that Windows 98 no longer has
     the same code translated again and again (a boot takes 5 to 9% less host CPU

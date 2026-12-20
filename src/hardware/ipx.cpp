@@ -37,6 +37,7 @@
 #include "callback.h"
 #include "dos_system.h"
 #include "mem.h"
+#include "paging.h"
 #include "ipx.h"
 #include "ipxserver.h"
 #include "timer.h"
@@ -1250,6 +1251,8 @@ public:
 		phys_writeb(w+6,(uint8_t)0x61);    // POPA
 		phys_writeb(w+7,(uint8_t)0xCF);    // IRET: restores flags, CS, IP
  
+		MEM_CodeWritten(phyDospage,32); /* other programs' code may have been there */
+
 		// IPX version 2.12
 		//phys_writeb(phyDospage+27,(uint8_t)0x2);
 		//phys_writeb(phyDospage+28,(uint8_t)0x12);
@@ -1282,6 +1285,7 @@ public:
 			PhysPt phyDospage = PhysMake(dospage,0);
 			for(uint8_t i = 0;i < 32;i++)
 				phys_writeb(phyDospage+i,(uint8_t)0x00);
+			MEM_CodeWritten(phyDospage,32);
 
 			dospage = 0;
 		}

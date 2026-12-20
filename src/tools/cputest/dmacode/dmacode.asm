@@ -105,7 +105,7 @@ code:	mov al,5ah
 old	db 0
 changed	dw 0
 bad	dw 0
-mnosb	db 'DMACODE: no Sound Blaster at 220h',13,10,'$'
-mnochg	db 'DMACODE: the DMA transfers did not write (test not valid)',13,10,'$'
-mfail	db 'DMACODE: FAIL (old code ran after a DMA write)',13,10,'$'
-mpass	db 'DMACODE: PASS',13,10,'$'
+mnosb	db 'no Sound Blaster at 220h',13,10,'$'
+mnochg	db 'the DMA transfers did not write (test not valid)',13,10,'$'
+mfail	db 'FAIL (old code ran after a DMA write)',13,10,'$'
+mpass	db 'PASS',13,10,'$'

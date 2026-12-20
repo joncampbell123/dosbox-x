@@ -1872,6 +1872,7 @@ static void VCPI_SetupServerBlock(Bitu callback) {
 	phys_writed(b + VCPI_SB_IDTR + 2,(uint32_t)vcpi.private_area + 0x2000u);
 	phys_writew(b + VCPI_SB_LDTR,0x08);
 	phys_writew(b + VCPI_SB_TR,0x10);
+	MEM_CodeWritten(b,VCPI_SB_SIZE);
 	vcpi.server_block = b;
 }
 #endif

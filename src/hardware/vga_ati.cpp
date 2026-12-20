@@ -62,6 +62,7 @@
 #include "vga.h"
 #include "inout.h"
 #include "mem.h"
+#include "paging.h"
 #include "../ints/int10.h"
 
 #include <string.h>
@@ -622,8 +623,11 @@ static void ATI_UpdateROMPages(void) {
 		(uint8_t)(ATIReg(0xA4) & 0xFu), (uint8_t)(ATIReg(0xA4) >> 4u),
 		(uint8_t)(ATIReg(0xA5) & 0xFu), (uint8_t)(ATIReg(0xA5) >> 4u)
 	};
-	for (unsigned int slot=0;slot < 4;slot++)
-		memcpy((char*)MemBase+0xC4000+(slot*0x1000u),&ati_rom_image[pages[slot]*0x1000u],0x1000u);
+	for (unsigned int slot=0;slot < 4;slot++) {
+		const PhysPt at = 0xC4000u + (slot*0x1000u);
+		memcpy((char*)MemBase+at,&ati_rom_image[pages[slot]*0x1000u],0x1000u);
+		MEM_CodeWritten(at,0x1000u); /* the BIOS may run code from the page that was there */
+	}
 }
 
 /*----------------------------------------------------------------------------------------------------*/

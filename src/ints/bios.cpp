@@ -20,6 +20,7 @@
 #include "control.h"
 #include "dosbox.h"
 #include "mem.h"
+#include "paging.h"
 #include "cpu.h"
 #include "bios.h"
 #include "regs.h"
@@ -12396,6 +12397,9 @@ private:
 		BuildACPITable();
 	}
 
+        /* all the ROM code written above, over the one of before a reboot */
+        MEM_CodeWritten(0,0x110000);
+
         CPU_STI();
 
         return CBRET_NONE;
@@ -13429,6 +13433,7 @@ startfunction:
 
         for (size_t i=0;i < basic_size;i++)
             phys_writeb((PhysPt)(0xE8000u + i),rom[i]);
+        MEM_CodeWritten(0xE8000u,basic_size); /* over the entry stub, which just ran */
         return true;
     }
     static Bitu cb_pc98_entry__func(void) {

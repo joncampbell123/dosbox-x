@@ -3107,6 +3107,7 @@ public:
                     uint32_t drd=(uint32_t)fread(rombuf, 1, 0xb000, tfile);
                     if (drd==0xb000) {
                         for(i=0;i<0xb000;i++) phys_writeb((PhysPt)(0xf3000+i),rombuf[i]);
+                        MEM_CodeWritten(0xf3000,0xb000);
                     }
                     fclose(tfile);
                 }
@@ -3142,6 +3143,7 @@ public:
 
                     /* write cartridge data into ROM */
                     for(i=0;i<rombytesize_2-pcjr_hdr_length;i++) phys_writeb((PhysPt)((romseg_pt<<4)+i),rombuf[i]);
+                    MEM_CodeWritten((PhysPt)(romseg_pt<<4),rombytesize_2-pcjr_hdr_length);
                 }
 
                 unsigned int romseg=0;
@@ -3174,6 +3176,7 @@ public:
                 //fclose(usefile_1); //usefile_1 is in diskSwap structure which should be deleted to close the file
                 /* write cartridge data into ROM */
                 for(i=0;i<rombytesize_1-pcjr_hdr_length;i++) phys_writeb((PhysPt)((romseg<<4)+i),rombuf[i]);
+                MEM_CodeWritten((PhysPt)(romseg<<4),rombytesize_1-pcjr_hdr_length);
 
                 //Close cardridges
                 for(Bitu dct=0;dct<MAX_SWAPPABLE_DISKS;dct++) {
@@ -3374,6 +3377,7 @@ public:
                 if (b < e) {
                         LOG(LOG_MISC,LOG_DEBUG)("BOOT: Clearing DOS memory %x to %x",(unsigned int)b,(unsigned int)e);
                         for (PhysPt p=b;p < e;p++) phys_writeb(p,0);
+                        MEM_CodeWritten(b,e - b);
                         b = e;
                 }
             }
@@ -3687,10 +3691,12 @@ public:
             if (rom_base) {
                 /* write buffer into ROM */
                 for (Bitu i=0; i<data_read; i++) phys_writeb((PhysPt)(rom_base + i), rom_buffer[i]);
+                MEM_CodeWritten(rom_base,data_read);
 
                 if (rom_base == 0xc0000) {
                     /* initialize video BIOS */
                     phys_writeb(PhysMake(0xf000, 0xf065), 0xcf);
+                    MEM_CodeWritten(PhysMake(0xf000, 0xf065), 1);
                     reg_flags &= ~FLAG_IF;
                     CALLBACK_RunRealFar(0xc000, 0x0003);
                     LOG_MSG("Video BIOS ROM loaded and initialized.");
@@ -3755,6 +3761,7 @@ public:
             uint32_t rom_base = PhysMake(0xf000, 0); // override regular dosbox bios
                     /* write buffer into ROM */
             for (Bitu i = 0; i < data_read; i++) phys_writeb((PhysPt)(rom_base + i), buffer[i]);
+            MEM_CodeWritten(rom_base,data_read);
 
             //Start executing this bios
             memset(&cpu_regs, 0, sizeof(cpu_regs));
