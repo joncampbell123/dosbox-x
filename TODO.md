@@ -878,18 +878,22 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   replaces the hook for EMS mapping.
 - [x] Windows 98's first boot of the unsettled test image (installs hardware and restarts):
   "fatal exception 0E at 015F:BFF72170" (KERNEL32, POP DS). Not a dynamic_x86 bug: the normal
-  core fails the same way, 5 of 192 boots, against 4 of 96 on dynamic_x86 (16 at a time) and
-  8 of 384 (8 at a time, code of before bb4e0edc5 and current). Most likely a race in Windows:
-  in all 17 saved states a new thread of KERNEL32's first process is at its first instruction,
+  core fails the same way, 22 of 768 boots, against 20 of 1056 on dynamic_x86 (192 of those
+  with the code of before bb4e0edc5). Most likely a race in Windows:
+  in the 17 saved states examined a new thread of KERNEL32's first process is at its first instruction,
   its start frame is intact at 50FFB8 in that process's memory context, but the current context
   (VMM's C0015F38) is that of another process with no private memory yet. The page directory
   matches the context VMM has as current, so no page table write was lost. Failures come
   in clusters of boots started together, perhaps from host load (0 of 480 in two other batches).
   Not traced: how Windows gets to start the thread in the wrong context, and so whether
   something all cores share (interrupt timing) makes it more likely than on a real PC.
-- [ ] Same test, other failures seen: a page fault at 015F:BFF80EB6 in 2 of 384 boots on
-  dynamic_x86 (one on the old code, one on the current), and 5 boots of the old code that
-  were still running at the 115 s limit, all in one slow stretch (perhaps only slow).
+- [x] Same test, a page fault at 015F:BFF80EB6 (KERNEL32, module file name lookup): not a
+  dynamic_x86 bug either, 1 of 768 boots on the normal core, 3 of 1056 on dynamic_x86. Two
+  states examined: Explorer looks up its own entry in KERNEL32's module table and the entry
+  was empty. Probably Explorer being ended by the test's forced shutdown right after the
+  desktop appears, while one of its threads still runs. The 5 boots that hit the 115 s limit
+  were probably only slow: none did in 1152 boots with a 160 s limit, where good boots took
+  up to 142 s.
 - [x] A triple fault whose exception frames hit a stack page that is not present aborted DOSBox-X
   on the dynamic cores (C++ exception thrown through generated code), and a reset out of a
   nested page fault (PAGING_NewPageFault()) left its state behind and hung the guest on all
