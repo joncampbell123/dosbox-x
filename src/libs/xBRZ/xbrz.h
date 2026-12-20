@@ -28,6 +28,7 @@ namespace xbrz
 {
     // C++14 retarget: emulate std::clamp
     template<class T>
+    inline
     constexpr const T& clamp(const T& v, const T& vMin, const T& vMax)
     {
         return (v < vMin) ? vMin : ((vMax < v) ? vMax : v);
