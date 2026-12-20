@@ -863,6 +863,21 @@ bool CPU_STI(void) {
 	}
 }
 
+#if C_DEBUG
+bool IsDebuggerActive(void);
+#endif
+/* After CPU_STI(), with the IF from before it: true if the core must run the next instruction although
+ * the time slice is used up. An interrupt enabled by STI waits until after the next instruction, and
+ * the end of the slice is where the main loop raises interrupts. Not for a single step (TF or the
+ * debugger), which is to stop after the STI. */
+bool CPU_STI_SliceEnd(bool if_before) {
+	if (if_before || !GETFLAG(IF) || CPU_Cycles > 0 || GETFLAG(TF)) return false;
+#if C_DEBUG
+	if (IsDebuggerActive()) return false;
+#endif
+	return true;
+}
+
 bool CPU_POPF(Bitu use32) {
 	if (cpu.pmode && GETFLAG(VM) && (GETFLAG(IOPL)!=FLAG_IOPL)) {
 		/* VME: 16-bit POPF sets VIF from the popped IF, leaves IF and IOPL alone. #GP(0) without

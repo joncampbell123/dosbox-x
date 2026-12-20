@@ -1,4 +1,11 @@
 Next version:
+  - [AI] All emulated CPU cores: an interrupt could come directly after STI,
+    without the delay of one instruction, when the emulated time slice ended
+    at the STI. Rare, and at the wrong moment able to crash a guest OS.
+  - [AI] dynamic_x86: STI runs in the translated code again, with the delay of
+    one instruction that Windows XP needs. It went to the normal core, which
+    was 85% of the times translated code was left while Windows 98 booted.
+    The Sims: about 7% less host CPU time.
   - [AI] dynamic_rec on x86-64 hosts: the segment limit check of expand-down
     segments is done in the translated code too, also for PUSH and POP, and
     MOVS/LODS/STOS through them no longer go to the normal core.

@@ -224,6 +224,7 @@ bool CPU_POPF(Bitu use32);
 bool CPU_PUSHF(Bitu use32);
 bool CPU_CLI(void);
 bool CPU_STI(void);
+bool CPU_STI_SliceEnd(bool if_before);
 
 bool CPU_IO_Exception(Bitu port,Bitu size);
 

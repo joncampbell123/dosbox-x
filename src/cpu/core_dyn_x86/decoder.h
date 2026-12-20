@@ -374,7 +374,7 @@ static INLINE void dyn_set_eip_last(void) {
 }
 
 
-enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault, coproc_exception};
+enum save_info_type_dynx86 {db_exception, cycle_check, normal, fpu_restore, trap, page_fault, coproc_exception, sti_irq};
 
 
 static struct {
@@ -564,6 +564,21 @@ static void dyn_check_trapflag(void) {
 	used_save_info++;
 }
 
+/* after STI: if an interrupt is waiting, leave the block and let the normal core run the next
+ * instruction, after which the main loop raises the interrupt */
+static void dyn_check_sti_irq(void) {
+	gen_load_host(&PIC_IRQCheck,DREG(TMPB),4);
+	gen_dop_word(DOP_TEST,true,DREG(TMPB),DREG(TMPB));
+	save_info[used_save_info].branch_pos=gen_create_branch_long(BR_NZ);
+	gen_releasereg(DREG(TMPB));
+	dyn_savestate(&save_info[used_save_info].state);
+	save_info[used_save_info].cycles=decode.cycles;
+	save_info[used_save_info].eip_change=decode.code-decode.code_start;
+	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
+	save_info[used_save_info].type=sti_irq;
+	used_save_info++;
+}
+
 static void dyn_check_pagefault(void) {
 	gen_test_host_byte(&core_dyn.pagefault, 1);
 	save_info[used_save_info].branch_pos=gen_create_branch_long(BR_NZ);
@@ -708,12 +723,13 @@ static void dyn_fill_blocks(void) {
 				gen_return(BR_Cycles);
 				break;
 			case trap:
+			case sti_irq:
 				dyn_loadstate(&save_info[sct].state);
 				decode.cycles=save_info[sct].cycles;
 				dyn_reduce_cycles();
 				gen_dop_word_imm(DOP_ADD,decode.big_op,DREG(EIP),save_info[sct].eip_change);
 				dyn_save_critical_regs();
-				gen_return(BR_Trap);
+				gen_return(save_info[sct].type==trap ? BR_Trap : BR_Opcode);
 				break;
 #ifdef X86_DYNFPU_DH_ENABLED
 			case fpu_restore:
@@ -3117,18 +3133,19 @@ static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bit
 	// Stop while the largest opcodes seen and the stubs owed still fit the cache block; the
 	// reserve is an estimate from this block's own opcodes, not a proof.
 	bool started=false;
+	bool sti_shadow=false;	// the last opcode was an STI: the next one must be in this block
 	Bitu op_bytes_max=0,op_stubs_max=0,op_stubs=0;
 	const uint8_t* op_pos=nullptr;
 	while (max_opcodes--) {
 		// an opcode adds at most six saved entries (an x87 memory op with the exceptions unmasked)
-		if (used_save_info + 7 > 512) break;
+		if (used_save_info + 7 > 512 && !sti_shadow) break;
 		if (started) {
 			const Bitu bytes=(Bitu)(cache.pos-op_pos);
 			if (bytes>op_bytes_max) op_bytes_max=bytes;
 			const Bitu stubs=used_save_info-op_stubs;
 			if (stubs>op_stubs_max) op_stubs_max=stubs;
 			const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
-			if (used+3*op_bytes_max+(used_save_info+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
+			if (used+3*op_bytes_max+(used_save_info+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size && !sti_shadow) break;
 		}
 		op_pos=cache.pos;
 		op_stubs=used_save_info;
@@ -3868,7 +3885,22 @@ restart_prefix:
 			gen_releasereg(DREG(TMPB));
 			break;
 		case 0xfb:		//STI
-			goto illegalopcode2; // signal "illegal" opcode so the core reflects to normal core which can then properly do the STI delay
+			/* The interrupts it enables wait until after the next instruction, which Windows XP
+			 * depends on. Interrupts are only raised outside of translated code, so the next
+			 * instruction must follow in this block, without the checks that end a block before
+			 * it. The normal core runs both if that could go wrong: no room for it (the reserve
+			 * is far more than any opcode takes), it may reach into the next page, or a run of STI. */
+			if (sti_shadow || decode.page.index+16 > 4096 || used_save_info+32 > 512 ||
+				(Bitu)(cache.pos-decode.block->cache.start)+1024+(used_save_info+16)*dyn_stub_bytes_max>decode.block->cache.size)
+				goto illegalopcode2; // the normal core runs two instructions
+			gen_releasereg(DREG(FLAGS));
+			gen_call_function((void *)&CPU_STI,"%Rd",DREG(TMPB));
+			dyn_check_bool_exception(DREG(TMPB));
+			gen_releasereg(DREG(TMPB));
+			dyn_check_sti_irq();
+			sti_shadow=true;
+			if (!max_opcodes) max_opcodes=1;
+			continue;
 		case 0xfc:		//CLD
 			gen_protectflags();
 			gen_dop_word_imm(DOP_AND,true,DREG(FLAGS),~FLAG_DF);
@@ -3973,6 +4005,7 @@ restart_prefix:
 #endif
 			goto illegalopcode;
 		}
+		sti_shadow=false;
 	}
 	// link to next block because the maximum number of opcodes has been reached
 	dyn_set_eip_end();

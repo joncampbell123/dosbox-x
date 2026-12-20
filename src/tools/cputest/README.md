@@ -45,6 +45,12 @@ ATIROM does the same with the paged ROM of an ATI VGA Wonder XL (a made-up ROM):
 KVM core has the guest on the emulated core. It prints the number of reads that still showed the old
 page, which must be 0000.
 
+`stidelay/run.sh [dosbox-x] [cores]` is separate too: interrupts enabled by STI must wait until after
+the next instruction. Many sequences of CLI, filler, STI and an instruction run with IRQ 0 at 20 kHz,
+waiting or coming at any time, also at the end of a page; it prints PASS, or the number of interrupts
+directly after STI, wrong flags, lost interrupts and IF still clear. On the KVM core only
+cycles=max can keep up with the interrupts (the lower settings print "no output").
+
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
 protected mode themselves. Programs whose output has no line break print one checksum.
 

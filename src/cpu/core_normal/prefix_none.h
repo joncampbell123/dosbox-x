@@ -1510,17 +1510,21 @@
 		//      If there isn't enough CPU cycles, then break out of the loop. If CLI follows
 		//      immediately, then it will undo the effects of STI without a chance to process
 		//      interrupts.
+		//
+		//      The same if the STI is the last instruction of the time slice: an event could
+		//      raise an interrupt there (CPU_STI_SliceEnd).
+		{
+		const bool if_before=GETFLAG(IF)!=0;
 		if (CPU_STI()) RUNEXCEPTION();
-		if (GETFLAG(IF) && PIC_IRQCheck) {
+		if ((GETFLAG(IF) && PIC_IRQCheck) || CPU_STI_SliceEnd(if_before)) {
 			// FORCE another instruction decode before allowing interrupt processing
 			CPU_CycleLeft += CPU_Cycles - 1;
 			CPU_Cycles = 1;
 			SAVEIP;
 			continue;
 		}
-		else {
-			break;
 		}
+		break;
 	CASE_B(0xfc)												/* CLD */
 		SETFLAGBIT(DF,false);
 		cpu.direction=1;

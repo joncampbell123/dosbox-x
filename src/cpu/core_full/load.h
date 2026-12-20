@@ -453,7 +453,15 @@ l_M_Ed:
 		if (CPU_CLI()) RunException();
 		goto nextopcode;
 	case D_STI:
-		if (CPU_STI()) RunException();
+		{
+			const bool if_before=GETFLAG(IF)!=0;
+			if (CPU_STI()) RunException();
+			if (CPU_STI_SliceEnd(if_before)) {
+				// the next instruction runs before an interrupt
+				CPU_CycleLeft+=CPU_Cycles-1;
+				CPU_Cycles=1;
+			}
+		}
 		goto nextopcode;
 	case D_STC:
 		FillFlags();SETFLAGBIT(CF,true);
