@@ -866,10 +866,10 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   INVLPG added (scratch build) 0 of 720 boots failed, 6 of 720 without. dynamic_x86: 0 of 240.
   Not tested: an image patched by patcher9x itself. Decision (maintainer): not worked around in DOSBox-X, the
   user patches the disk image with patcher9x; the help text of `core` says so.
-- [ ] KVM core: a debug build with an INT3 in VMM's FlushMappedCacheBlock, handled as a KVM software
-  breakpoint exit, got "fatal exception 0E at 0028:C004E37C in VXD VCACHE(01)" in 24 of 320
-  Windows 98 boots, with and without the INVLPG; 0 of 1440 without the INT3. Either the debug
-  code was wrong or the breakpoint exit has a bug. The callbacks use the same exit.
+- [x] "Fatal exception 0E at 0028:C004E37C in VXD VCACHE(01)" in 24 of 320 Windows 98 boots on KVM with
+  a debug build that had an INT3 in VMM's FlushMappedCacheBlock: a mistake in the debug code, not in
+  the KVM core. It tested reg_flags before CPU_SyncRegisters(), so with old flags the INT3 went to
+  the guest. With the order corrected 0 of 160 failed. KVM_HandleBreakpoint() syncs first.
 - [ ] KVM core: page table changes (INVLPG, CR3 reload with the same value) made while the guest is
   on the emulated core do not flush the vCPU's TLB when it goes back to KVM. A test that
   looks for stale pages found none in 40 changes, so maybe something else flushes it.
