@@ -777,6 +777,24 @@ throttles the guest by duty cycle.
 - **Port I/O exits** cost 5-7 us each in the kernel, so a guest that polls a port (a PIT or
   status port in a tight loop) runs at a fraction of the emulated cores' speed (IOBENCH).
   Port reads always exit; writes that can be queued are (step 18).
+  Skipping ahead to the next change of the value when a guest polls a port was considered and
+  dropped (2026-12-19). At cycles=max emulated time follows host time, so a loop that waits
+  for the retrace or a timer ends when it should however few reads it makes (700 frames of
+  polling 3DAh take 10.5 s, 10.8 s at cycles=fixed 20000, step 29): skipping would only save
+  host CPU time. What exits do slow down is loops that count reads (timeouts, detection) and
+  reads that wait for nothing, where skipping does not help, and advancing the time at each
+  read would make a counted loop slower still. Port exits, one run each, from the log line at exit:
+
+  | Guest | Port I/O exits | Mostly |
+  |---|---|---|
+  | FastDoom mode 13h timedemo | 1674 | palette |
+  | Doom timedemo | 23288 | 70h/71h writes |
+  | Quake, 60 s | 4.7 million | 40h reads, waiting at the console after the timedemo |
+  | Windows 98, boot and shutdown, 39 s | 1.03 million | 40h 303000, 3DAh 242000, A1h writes 97000, 22Eh 66000, 1F7h 54000, 331h 49000 |
+
+  In Windows 98, 22Eh and 331h look like counted loops of 65536 and 3 x 16384 reads (sound card
+  detection), under a second together. The ports other than 40h and 3DAh come to
+  about 490000 exits, 3-4 s at 6-9 us each, spread over many devices.
 - **Exit-heavy guests at low fixed cycle counts** can still run slower than on an emulated
   core: exit costs vary, and the estimate (`KVM_Overhead()`) errs towards charging the guest,
   so that it never gets free time. (Mode 13h no longer exits, step 21.)

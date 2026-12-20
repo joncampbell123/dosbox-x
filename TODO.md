@@ -908,11 +908,10 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   a new process that the test lost. Reset_Decode now resets in-process; Windows 98 boots
   twice and powers off, and a reset test (8042 and port 92h with CMOS shutdown 0Ah, then
   a full reset) passes in one process on normal, dynamic_x86 and dynamic_rec.
-- [ ] Port I/O reads always exit (5-7 us each; IOBENCH 11.0 s against 1.65 s on the
-  dynamic core). Look at guests that poll a port in a tight loop (PIT latch reads,
-  3DAh retrace, 61h, sound card status): detect the loop at the exit (same port, same
-  CS:EIP, nothing else between) and advance emulated time to the next change of the
-  value instead of returning to the guest for every read, as HLT does.
+- [x] Port I/O reads always exit (5-9 us each; IOBENCH 10.6 s against 1.65 s on the
+  dynamic core). The idea was to detect a loop polling a port and advance emulated time to
+  the next change of the value. Measured and not done (KVM-TODO.md, open issues): a guest
+  that waits for something is not slower for it, and the loops that are slower count reads.
 - [ ] Callback round trips (about 10 us, CBBENCH 1.4 s against 0.55 s): most is KVM's
   exit and entry, so fewer exits rather than cheaper ones: `CALLBACK_Idle()` in
   DOSBox-X's own wait loops (keyboard, INT 16h, INT 15h waits) could wait in the host
