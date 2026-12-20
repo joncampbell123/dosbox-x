@@ -3044,6 +3044,97 @@ static bool dyn_io_readD(Bitu port) {
 	return ex;
 }
 
+/* INS and OUTS, with or without REP: the elements run here as in DoString of the normal core, until
+ * the count, the time slice or the next element's checks end the run. Each element stores its
+ * progress in (E)SI, (E)DI and (E)CX, so the instruction can restart after a fault or at the end of
+ * the slice. The destination of INS is made writable before the port is read: a read can not be
+ * repeated. A destination on a page with translated code (maybe of this block), or on a page not in
+ * the TLB yet, goes to the normal core, one element at a time.
+ * flags: element size | segment register index << 8 | DYN_IOSTR_* */
+#define DYN_IOSTR_IN	0x10000u
+#define DYN_IOSTR_REP	0x20000u
+#define DYN_IOSTR_A32	0x40000u
+
+static INLINE bool dyn_io_string_no_target(const PhysPt addr) {
+	return get_tlb_write(addr) == nullptr && (get_tlb_writehandler(addr)->getFlags() & (PFLAG_HASCODE|PFLAG_INIT));
+}
+
+static bool dyn_io_string(Bitu flags) {
+	const unsigned int size = (unsigned int)(flags & 0xFFu);
+	const SegNames seg = (SegNames)((flags >> 8u) & 0xFFu);
+	const bool in = (flags & DYN_IOSTR_IN) != 0;
+	const bool rep = (flags & DYN_IOSTR_REP) != 0;
+	const uint32_t mask = (flags & DYN_IOSTR_A32) ? 0xFFFFFFFFu : 0xFFFFu;
+	const uint32_t step = (uint32_t)cpu.direction * size;
+	const Bitu seginfo = (Bitu)seg | ((Bitu)size << 8u) | (in ? 0x10000u : 0u);
+	uint32_t &index = in ? reg_edi : reg_esi;
+	const Bitu port = reg_dx;
+
+	if (CPU_IO_Exception(port,size)) return true;
+	if (rep && !(reg_ecx & mask)) return false;
+
+	CPU_Cycles = (Bits)((int32_t)CPU_Cycles);	// translated code changes the low 32 bits only
+	bool first = true;
+	do {
+		const PhysPt addr = SegPhys(seg) + (index & mask);
+		if (dyn_seglimit_slow(addr,seginfo)) return true;
+		if (in) {
+			PAGING_PrepareWrite(addr,size);
+			if (dyn_io_string_no_target(addr) || dyn_io_string_no_target(addr+size-1u)) {
+				if (!first) return false;	// restarts here
+				cpu.exception.which = SMC_CURRENT_BLOCK;
+				return true;
+			}
+			switch (size) {
+				case 1: mem_writeb(addr,IO_ReadB(port)); break;
+				case 2: mem_writew(addr,IO_ReadW(port)); break;
+				default: mem_writed(addr,IO_ReadD(port)); break;
+			}
+		} else {
+			switch (size) {
+				case 1: IO_WriteB(port,mem_readb(addr)); break;
+				case 2: IO_WriteW(port,mem_readw(addr)); break;
+				default: IO_WriteD(port,mem_readd(addr)); break;
+			}
+		}
+		index = (index & ~mask) | ((index + step) & mask);
+		if (!rep) return false;
+		reg_ecx = (reg_ecx & ~mask) | ((reg_ecx - 1u) & mask);
+		CPU_Cycles--;
+		first = false;
+	} while ((reg_ecx & mask) && CPU_Cycles > 0 && !CPU_NMI_pending);
+	return false;
+}
+
+static void dyn_ins_outs(bool in,unsigned int size) {
+	DynReg * seg=in ? DREG(ES) : (decode.segprefix ? decode.segprefix : DREG(DS));
+	Bitu flags=size | ((Bitu)dyn_segreg_index(seg) << 8u);
+	if (in) flags|=DYN_IOSTR_IN;
+	if (decode.rep) flags|=DYN_IOSTR_REP;
+	if (decode.big_addr) flags|=DYN_IOSTR_A32;
+
+	gen_protectflags();
+	if (decode.rep) {
+		gen_dop_word_imm(DOP_SUB,true,DREG(CYCLES),decode.cycles);
+		gen_releasereg(DREG(CYCLES));
+		decode.cycles=0;
+	}
+	dyn_save_critical_regs();
+	dyn_call_function_pagefault_check((void*)&dyn_io_string,"%Id",flags);
+	dyn_check_bool_exception_al();
+	if (decode.rep) {
+		/* elements left: leave the block, the instruction restarts */
+		gen_dop_word(DOP_TEST,decode.big_addr,DREG(ECX),DREG(ECX));
+		dyn_savestate(&save_info[used_save_info].state);
+		save_info[used_save_info].branch_pos=gen_create_branch_long(BR_NZ);
+		save_info[used_save_info].eip_change=decode.op_start-decode.code_start;
+		if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
+		save_info[used_save_info].type=normal;
+		used_save_info++;
+	}
+	dyn_check_nmirequest();
+}
+
 static void dyn_xlat(void) {
 	gen_extend_byte(false,true,DREG(TMPW),DREG(EAX),0);
 	gen_lea(DREG(TMPW),DREG(TMPW),DREG(EBX),0,0);
@@ -3494,6 +3585,11 @@ restart_prefix:
 			break;
 		/* Imul Ibx */
 		case 0x6b:dyn_imul_gvev(1);break;
+		/* INSB/W/D, OUTSB/W/D */
+		case 0x6c:dyn_ins_outs(true,1);break;
+		case 0x6d:dyn_ins_outs(true,decode.big_op ? 4 : 2);break;
+		case 0x6e:dyn_ins_outs(false,1);break;
+		case 0x6f:dyn_ins_outs(false,decode.big_op ? 4 : 2);break;
 		/* Short conditional jumps */
 		case 0x70:case 0x71:case 0x72:case 0x73:case 0x74:case 0x75:case 0x76:case 0x77:	
 		case 0x78:case 0x79:case 0x7a:case 0x7b:case 0x7c:case 0x7d:case 0x7e:case 0x7f:	

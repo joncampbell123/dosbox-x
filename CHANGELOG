@@ -1,4 +1,7 @@
 Next version:
+  - [AI] dynamic_x86: INS and OUTS (the port reads and writes of disk drivers)
+    run in the translated code, with REP as one run. They went to the normal
+    core for every element. The Sims: about 2% less host CPU time.
   - [AI] dynamic_x86: BT, BTS, BTR and BTC run in the translated code. They
     went to the normal core, one of the most frequent exits in The Sims:
     about 6% less host CPU time there.
