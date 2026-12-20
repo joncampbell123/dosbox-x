@@ -1,14 +1,18 @@
 Next version:
+  - [AI] dynamic_x86: the segment limit check of expand-down data segments is
+    done in the translated code instead of by a function call. Windows 95 uses
+    such a segment for the data of Win32 programs: The Sims takes about 20%
+    less host CPU time.
   - [AI] Dynamic cores: code that has run could also be run again after
     something else took its place in these cases: the paged ROM of ATI 28800
     cards (VGA Wonder Plus/XL), ROMs loaded by LOADROM, BIOSTEST and PCjr
     cartridges, the PC-98 N88-BASIC ROM, the BIOS written at a reboot, and the
     small code blocks of IPX and EMM386/VCPI.
   - [AI] Dynamic cores (dynamic_x86, dynamic_rec): the cache of translated code
-    is 32 MB instead of 8 MB on 64-bit hosts, so that Windows 98 no longer has
-    the same code translated again and again (a boot takes 5 to 9% less host CPU
-    time). Clearing the cache, which happens when a program changes the FPU
-    exception masks, now only costs what was used of it.
+    is 32 MB instead of 8 MB on 64-bit hosts, so that with dynamic_x86 Windows
+    98 no longer has the same code translated again and again (a boot takes
+    about 9% less host CPU time). Clearing the cache, which happens when a
+    program changes the FPU exception masks, now only costs what was used of it.
   - [AI] Dynamic cores (dynamic_x86, dynamic_rec): code loaded by DMA (IDE bus
     master, ISA DMA) over code that has run before could run as the old code,
     because DMA writes did not discard the translated code. The same for code

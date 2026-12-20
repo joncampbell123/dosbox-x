@@ -20,6 +20,7 @@ line per case, so two runs are compared by the md5 of the output.
 | PFW | gen_rmwpage.py | the same on a read-only page (paging, CR0.WP), #PF counted | 486, real mode |
 | STR | gen_strings.py | REP MOVS/STOS: sizes, a16/a32, DF, overlaps, page crossings, 16-bit wrap, code page | 386 |
 | SLM | gen_strlimit.py | REP MOVS/STOS near the limit of expand-up/down segments, #GP and partial progress | 386, real mode |
+| SLO | gen_seglimop.py | ModR/M memory operands (1 to 8 bytes, reads, writes, ADD) around the limits of expand-up/down segments in protected mode; prints the number of cases, of #GP, and of wrong results (must be 0000) | 486, real mode |
 | ROTNOP | gen_rotnop.py | rotates and shifts to a read-only page whose count changes nothing (CL=0, 32, RCL/RCR byte by 9/18/27, ...) | 486, real mode |
 | IDL | gen_idle.py | loops waiting on the BIOS tick: A latches the PIT right after each tick (timer interrupt latency, "A ok" if all are small), B counts loop passes per tick (speed), C has two more idle loop forms | 386 |
 | UDF1-4 | gen_undef.py | raw flags left undefined by the manuals, each case from all flags clear and all set: MUL/IMUL, BT*, BSF/BSR (UDF1); SHL/SHR/SAR by CL 0-33 (UDF2); ROL/ROR/RCL/RCR by CL 0-33, SHLD/SHRD (UDF3); DAA/DAS/AAA/AAS for all AL, AAM/AAD (UDF4) | 386 |
@@ -66,6 +67,7 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | PFW | 144 50d85554 | same |
 | STR | 588 9745c84a | same |
 | SLM | 2160 f8e31065 | same |
+| SLO | 1 63a87bdf ("0390 021C 0000") | same |
 | ROTNOP | 158 20bcdc4f | same |
 | LJC1 / LJC2 / LJC3 | 48 d26c4526 / 48 22f2d90e / 48 4f304a25 | same |
 | LJC4 / LJC5 / LJC6 | 48 63cc7faf / 48 d0bebd98 / 48 ab9e9a83 | same |

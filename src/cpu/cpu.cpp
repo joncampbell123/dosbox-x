@@ -172,6 +172,7 @@ CPU_Regs cpu_regs;
 CPUBlock cpu;
 Segments Segs;
 uint8_t Segs_fast[8];
+SegCheck Segs_check[8];
 
 uint64_t CPU_fixed_RDTSC_rate = 0;
 

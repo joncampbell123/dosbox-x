@@ -840,7 +840,7 @@ static void dyn_idle_slowread_mark(void) {
 /* Segment limit check of a ModR/M memory operand, 32-bit x86 code generator. Emitted by the
  * memory access functions right after dyn_read_intro/dyn_write_intro, with the linear address in
  * both EAX and ECX and the flags already protected. The fast path is inline: ECX = address -
- * segment base + size-1, compared with the limit of a segment that is not expand-down; a carry
+ * base + size-1, compared with the limit, both from Segs_check (regs.h); a carry
  * (access past offset FFFFFFFFh) or a failed compare calls dyn_seglimit_slow, which decides.
  * EDX may hold a guest register here and is kept. Both EAX and ECX hold the address afterwards.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB limit, so it gets
@@ -851,17 +851,17 @@ static void dyn_seglimit_check_x86(DynReg * addr,const unsigned int size,const b
 
 	const unsigned int s = decode.ea_seg;
 
-	cache_addw(0x05f6);		// test byte [Segs_fast[s]],read 1 / write 2: zero takes the slow path
-	cache_addd((uint32_t)(uintptr_t)&Segs_fast[s]);
+	cache_addw(0x05f6);		// test byte [Segs_check[s].access],read 1 / write 2: zero takes the slow path
+	cache_addd((uint32_t)(uintptr_t)&Segs_check[s].access);
 	cache_addb(write ? 0x02 : 0x01);
 	uint8_t *ed=gen_create_branch(BR_Z);
-	cache_addw(0x0d2b);		// sub ecx,[Segs.phys[s]]: the offset
-	cache_addd((uint32_t)(uintptr_t)&Segs.phys[s]);
+	cache_addw(0x0d2b);		// sub ecx,[Segs_check[s].base]: the offset
+	cache_addd((uint32_t)(uintptr_t)&Segs_check[s].base);
 	cache_addw(0xc183);		// add ecx,size-1: carry when it runs past FFFFFFFFh
 	cache_addb((uint8_t)(size-1u));
 	uint8_t *wrap=gen_create_branch(BR_B);
-	cache_addw(0x0d3b);		// cmp ecx,[Segs.limit[s]]
-	cache_addd((uint32_t)(uintptr_t)&Segs.limit[s]);
+	cache_addw(0x0d3b);		// cmp ecx,[Segs_check[s].limit]
+	cache_addd((uint32_t)(uintptr_t)&Segs_check[s].limit);
 	uint8_t *ok=gen_create_branch(BR_BE);
 	gen_fill_branch(ed);
 	gen_fill_branch(wrap);
@@ -1170,11 +1170,11 @@ static void dyn_write_word(DynReg * addr,DynReg * val,bool dword,bool release=fa
 #else // X86_64
 
 /* Segment limit check of a ModR/M memory operand (see core_normal/seglimit.h).
- * The fast path is inline: offset = addr - segment base, plus size-1, compared with the
- * segment limit, for a segment that is not expand-down. An access that runs past offset
- * FFFFFFFFh (carry from the add) takes the slow path too. Only when it fails does
- * dyn_seglimit_slow decide, which also handles expand-down segments, the unchecked
- * limit FFFFFFFFh and the "segment limits" setting.
+ * The fast path is inline: offset = addr - base, plus size-1, compared with the limit, both
+ * from Segs_check (regs.h), which also covers expand-down segments. An access that runs past
+ * offset FFFFFFFFh (carry from the add) takes the slow path too. Only when it fails does
+ * dyn_seglimit_slow decide, which also handles the unchecked limit FFFFFFFFh and the "segment
+ * limits" setting.
  * A byte access with a 16-bit address in real or V86 mode cannot exceed a 64KB
  * limit, so it gets no check at all. */
 static bool dyn_stack_limit_slow(PhysPt lin,Bitu size);
@@ -1196,13 +1196,13 @@ static void dyn_seglimit_emit(DynReg * addr,const unsigned int size,const bool w
 	x64gen.regs[reg_args[1]]->notusable=false;
 	dyn_savestate(&callstate);
 
-	opcode(0).setea(5,-1,0,(Bits)&Segs_fast[s]-(Bits)&cpu_regs).setimm(write?2:1,1).Emit8(0xF6); // test byte [Segs_fast[s]],read 1 / write 2
+	opcode(0).setea(5,-1,0,(Bits)&Segs_check[s].access-(Bits)&cpu_regs).setimm(write?2:1,1).Emit8(0xF6); // test byte [Segs_check[s].access],read 1 / write 2
 	uint8_t *ed=gen_create_branch(BR_Z);
 	opcode(tmp).setrm(gensrc->index).Emit8(0x8B); // mov tmpd,src
-	opcode(tmp).setea(5,-1,0,(Bits)&Segs.phys[s]-(Bits)&cpu_regs).Emit8(0x2B); // sub tmpd,[Segs.phys[s]]: the offset
+	opcode(tmp).setea(5,-1,0,(Bits)&Segs_check[s].base-(Bits)&cpu_regs).Emit8(0x2B); // sub tmpd,[Segs_check[s].base]: the offset
 	opcode(0).setrm(tmp).setimm(size-1,1).Emit8(0x83); // add tmpd,size-1: carry when it runs past FFFFFFFFh
 	uint8_t *wrap=gen_create_branch(BR_B);
-	opcode(tmp).setea(5,-1,0,(Bits)&Segs.limit[s]-(Bits)&cpu_regs).Emit8(0x3B); // cmp tmpd,[Segs.limit[s]]
+	opcode(tmp).setea(5,-1,0,(Bits)&Segs_check[s].limit-(Bits)&cpu_regs).Emit8(0x3B); // cmp tmpd,[Segs_check[s].limit]
 	uint8_t *ok=gen_create_branch(BR_BE);
 	gen_fill_branch(ed);
 	gen_fill_branch(wrap);
