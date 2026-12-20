@@ -870,9 +870,12 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   a debug build that had an INT3 in VMM's FlushMappedCacheBlock: a mistake in the debug code, not in
   the KVM core. It tested reg_flags before CPU_SyncRegisters(), so with old flags the INT3 went to
   the guest. With the order corrected 0 of 160 failed. KVM_HandleBreakpoint() syncs first.
-- [ ] KVM core: page table changes (INVLPG, CR3 reload with the same value) made while the guest is
-  on the emulated core do not flush the vCPU's TLB when it goes back to KVM. A test that
-  looks for stale pages found none in 40 changes, so maybe something else flushes it.
+- [x] KVM core: page table changes (INVLPG, CR3 reload with the same value) made while the guest is
+  on the emulated core did not flush the vCPU's TLB when it went back to KVM. KVM does not flush
+  it when it gets the same registers again. src/tools/cputest/kvmtlb/run.sh: stale pages in 9 of
+  20 runs with `kvm vga core=normal` before, 0 of 20 now; none with the dynamic core, whose cache
+  reset probably changes the memory slots. KVM_EnterState() compares PAGING_ClearTLBCount, which also
+  replaces the hook for EMS mapping.
 - [ ] Windows 98's first boot of the unsettled test image on dynamic_x86 (installs hardware and
   restarts): "fatal exception 0E at 015F:BFF72170" (KERNEL32, POP DS) in 4 of 176 boots.
   Not from the settled image. A race in Windows like the shutdown one, or a page fault problem.
