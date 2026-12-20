@@ -1,4 +1,9 @@
 Next version:
+  - [AI] INT 17h printer initialization (AH=01h) waits half a second of
+    emulated time, with the CPU halted. It waited in host time, which was up
+    to 19 seconds for the guest in turbo mode and too short on the KVM core,
+    and kept the host CPU busy. Windows 95/98 do this at every boot. Parallel
+    ports of the host (reallpt) and external devices still use host time.
   - [AI] dynamic_x86 on 64-bit hosts: the table that finds the next block of
     translated code is larger. Two blocks could keep replacing each other:
     96% fewer returns to the main loop for that reason in The Sims, about 1%
