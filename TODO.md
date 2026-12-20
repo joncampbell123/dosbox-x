@@ -333,8 +333,16 @@ cache stubs 4%. Candidates, largest first:
     of The Sims (cycles=300000) 53-54 -> 42-45 s. Test: cputest SLO, also right on KVM.
     Tried and dropped: not converting the FPU state back after the normal core when it did not
     change. 2.5% fewer instructions in The Sims, but no less time (in 5 of 5 pairs more).
-  - [ ] The same for dynamic_rec (Segs_fast in risc_x64.h and risc_armv8le.h): matters for
-    Win32s, and for Windows 95 on ARM64 hosts.
+  - [x] The same for dynamic_rec on x86-64, 2026-12-20: operands, PUSH/POP (one more
+    subtraction for every stack access), string range check. A loop through an expand-down
+    segment 1.6 -> 0.58 s, as fast as expand-up (dynamic_x86 1.0 -> 0.5 s). Doom, Quake,
+    FastDoom: medians within 1%. No real Win32 program measured.
+  - [ ] The same for the ARM64 backend, where dynamic_rec runs Windows 95 with "use dynamic
+    core with paging on=true". Not done: no ARM64 compiler or machine here to test with.
+    risc_armv8le.h: in gen_im_seg_check take access, base and limit from Segs_check instead of
+    Segs_fast, Segs.phys and Segs.limit (the flat bits stay in Segs_fast); in gen_stack_inline
+    check the linear address against Segs_check as risc_x64.h does. The C parts
+    (dynrec_seglimit, dynrec_string_range_ok) are shared and done.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
     address instead of the guest's, and FSTENV does not write those fields at all.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
