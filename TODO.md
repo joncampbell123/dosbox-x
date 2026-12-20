@@ -379,8 +379,13 @@ cache stubs 4%. Candidates, largest first:
   - Profile of The Sims (perf, 90 s, dynamic_x86, 2026-12-20): translated code 66%, of which the block
     dispatch stub 7.4% of all time. In C++: S3 blitter 6.9%, mem_readd/mem_writed 6.3% (PUSHA/POPA),
     CPU_PUSHF/CPU_POPF 3.2%, translator about 2%, FPU control word about 0.9%.
-  - [ ] PUSHA/POPA in dynamic_x86: one C call for each of the 8 registers (dyn_push_unchecked, dyn_pop
-    unchecked). One call for all of them, or the inline access of PUSH/POP.
+  - [x] PUSHA/POPA/LEAVE in dynamic_x86, 2026-12-20 (dyn_pusha, dyn_popa, dyn_leave): with the stack limit
+    check, one call for the 8 registers. mem_readd/mem_writed 6.3% -> dyn_pusha/dyn_popa 2.3% in the
+    profile, but host time the same (32.9 -> 32.7 s, noise): most samples were on the first
+    instruction of mem_readd, a wait for earlier work that is now counted elsewhere. Small
+    functions with few instructions in a profile overstate what can be saved.
+  - [ ] dynamic_rec: PUSHA, POPA and LEAVE have no stack limit check (dynrec_pusha_word and so on,
+    decoder_opcodes.h). src/tools/cputest STF ends in a reset there.
   - [ ] XGA_BlitRect (S3): 3-4 calls for each pixel. Plain copies (one mix, source = bitmap, no color
     compare, inside the scissors and the memory) could go a row at a time. Helps every core.
   - [ ] Other waits of the BIOS and DOS that loop on CALLBACK_Idle() could use CALLBACK_IdleUntil()
