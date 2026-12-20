@@ -310,8 +310,9 @@ cache stubs 4%. Candidates, largest first:
     MEM_CodeWritten(), src/tools/cputest/dmacode/run.sh.
   - [x] 32 MB, 2048 pages and four times the block records on 64-bit hosts, both dynamic cores
     (32-bit hosts keep 8 MB). Windows 98 boot to power-off, host user time: dynamic_x86
-    15.3-15.9 -> 14.2-14.3 s, dynamic_rec 15.8-16.1 -> 15.0-15.2 s; resident memory 256 -> 282
-    MB and 265 -> 245 MB. Doom and Quake: no difference above the noise (host not idle).
+    15.3-15.9 -> 14.2-14.3 s; resident memory 256 -> 282 MB. (dynamic_rec runs Windows 98 in the
+    normal core on x86 hosts, 0.4% of samples in translated code, so it was tested with
+    cputest and the DOS games only.) Doom and Quake: no difference above the noise (host not idle).
     Block records and page handlers are made when first needed, so cache_reset() only clears
     the used ones: 4000 FPU mode changes 2.5 -> under 0.05 s (dynamic_x86), 1.3 -> under 0.05 s
     (dynamic_rec). 64 MB saves only another 1% of the time. Also tested with a 0.5 MB cache and
@@ -322,7 +323,20 @@ cache stubs 4%. Candidates, largest first:
     MEM_CodeWritten(); the BIOS and VGA BIOS of a reboot: first 1088 KB before each
     DOSBOX_RunMachine() and at the end of POST. Data only, left alone: page tables, fonts,
     audio buffers, ACPI/PnP/disk tables. Only DMA and ATI paging have a test of their own.
-  - [ ] The perf profile of Windows 98 and a Win32 game (needs kernel.perf_event_paranoid <= 2).
+  - [x] perf profiles with dynamic_x86, 2026-12-20. Windows 98 boot to power-off: translated code
+    53% (VMM and VxDs 30%), CPU_* helpers (segments, flags) 7%, translating 7%, normal core 6%,
+    FPU state 5%, events 5%, paging 3%, host kernel 3%, limit check slow path 2%. The Sims on
+    Windows 95 (120 s from loading to the neighborhood screen): translated code 53%, limit
+    check slow path 28%, S3 blitter 6%.
+    Limit check: the DS of Win32 programs is an expand-down segment in Windows 95, which always
+    took the C call. Now inline with a moved base (Segs_check, regs.h): host user time for 90 s
+    of The Sims (cycles=300000) 53-54 -> 42-45 s. Test: cputest SLO, also right on KVM.
+    Tried and dropped: not converting the FPU state back after the normal core when it did not
+    change. 2.5% fewer instructions in The Sims, but no less time (in 5 of 5 pairs more).
+  - [ ] The same for dynamic_rec (Segs_fast in risc_x64.h and risc_armv8le.h): matters for
+    Win32s, and for Windows 95 on ARM64 hosts.
+  - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
+    address instead of the guest's, and FSTENV does not write those fields at all.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
   MMX_CoprocessorException) in C before every one, with the register flush of a
   call: 0.7% of Quake as the function alone. Done in e115dee0c: dyn_coproc_check_inline
