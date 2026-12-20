@@ -441,6 +441,7 @@ static void dyn_check_bool_exception(DynReg * check) {
 	save_info[used_save_info].eip_change=decode.op_start-decode.code_start;
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=db_exception;
+	save_info[used_save_info].pf_restore=decode.pf_restore;
 	used_save_info++;
 }
 
@@ -453,6 +454,7 @@ static void dyn_check_bool_exception_al(void) {
 	save_info[used_save_info].eip_change=decode.op_start-decode.code_start;
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=db_exception;
+	save_info[used_save_info].pf_restore=decode.pf_restore;
 	used_save_info++;
 }
 
@@ -511,6 +513,7 @@ static void dyn_check_nmirequest(void) {
 }
 
 static void dyn_fpu_post_instruction(uint16_t opcode) {
+	decode.pf_restore.dword = 0;		// the instruction is complete
 	gen_call_function((void *)&FPU_NumericExceptionWithContext, "%Id%Id",
 	                  decode.op_start - decode.code_start, opcode);
 	dyn_check_bool_exception_al();
@@ -684,6 +687,11 @@ static void dyn_fill_blocks(void) {
 				dyn_loadstate(&save_info[sct].state);
 				decode.cycles=save_info[sct].cycles;
 				dyn_save_critical_regs();
+#ifdef X86_DYNFPU_DH_ENABLED
+				// the write of a popping FPU store failed: the instruction runs again and needs the value back
+				if (save_info[sct].pf_restore.data.dh_fpu_inst)
+					dh_fpu_mem_revert(save_info[sct].pf_restore.data.dh_fpu_inst, save_info[sct].pf_restore.data.dh_fpu_group);
+#endif
 				if (cpu.code.big) gen_call_function((void *)&DynRunException,"%Id%Id%F",save_info[sct].eip_change,save_info[sct].cycles);
 				else gen_call_function((void *)&DynRunException,"%Iw%Id%F",save_info[sct].eip_change,save_info[sct].cycles);
 				gen_return_fast(BR_Normal,true);

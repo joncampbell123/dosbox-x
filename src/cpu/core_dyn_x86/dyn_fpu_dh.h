@@ -196,13 +196,16 @@ static void dh_fpu_mem(uint8_t inst, Bitu reg=decode.modrm.reg, void* mem=&dyn_d
 #endif
 }
 
+/* Needed without paging too: a write into the running block makes the normal core run the store again. */
 static void dh_fpu_save_mem_revert(uint8_t inst, uint8_t group) {
 	decode.pf_restore.data.dh_fpu_inst = inst;
 	decode.pf_restore.data.dh_fpu_group = group;
 }
 
 static void dh_fpu_mem_revert(uint8_t inst, uint8_t group) {
-	dh_fpu_mem(inst, group);
+	// FRSTOR undoes FSAVE, the other ones load the value that the store has popped
+	if (inst==0xdd && group==4) dh_fpu_mem(inst, group, &(dyn_dh_fpu.temp_state[0]));
+	else dh_fpu_mem(inst, group);
 }
 
 static void dh_fpu_esc0(){
@@ -241,7 +244,7 @@ static void dh_fpu_esc1(){
 			dh_fpu_write_temp(4);
 			break;
 		case 0x03: /* FSTP float*/
-			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xd9, 0x00);
+			dh_fpu_save_mem_revert(0xd9, 0x00);
 			dh_fpu_mem(0xd9);
 			dh_fpu_write_temp(4);
 			break;
@@ -349,7 +352,7 @@ static void dh_fpu_esc3(){
 			dh_fpu_write_temp(4);
 			break;
 		case 0x03:	/* FISTP */
-			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdb, 0x00);
+			dh_fpu_save_mem_revert(0xdb, 0x00);
 			dh_fpu_mem(0xdb);
 			dh_fpu_write_temp(4);
 			break;
@@ -358,7 +361,7 @@ static void dh_fpu_esc3(){
 			dh_fpu_mem(0xdb);
 			break;
 		case 0x07:	/* FSTP 80 Bits Real */
-			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdb, 0x05);
+			dh_fpu_save_mem_revert(0xdb, 0x05);
 			dh_fpu_mem(0xdb);
 			dyn_call_function_pagefault_check((void*)&FPU_FST_80,"%Drd",DREG(EA));
 			break;
@@ -405,7 +408,7 @@ static void dh_fpu_esc5(){
 			dh_fpu_write_temp64();
 			break;
 		case 0x03:	/* FSTP double real*/
-			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdd, 0x00);
+			dh_fpu_save_mem_revert(0xdd, 0x00);
 			dh_fpu_mem(0xdd);
 			dh_fpu_write_temp64();
 			break;
@@ -415,6 +418,7 @@ static void dh_fpu_esc5(){
 			dyn_dh_fpu_post_instruction();
 			break;
 		case 0x06:	/* FSAVE */
+			dh_fpu_save_mem_revert(0xdd, 0x04);
 			dh_fpu_mem(0xdd, decode.modrm.reg, &(dyn_dh_fpu.temp_state[0]));
 			dyn_call_function_pagefault_check((void*)&FPU_FSAVE_DH,"%Drd%Ib",DREG(EA), !decode.big_op);
 			cache_addw(0xE3DB);
@@ -502,7 +506,7 @@ static void dh_fpu_esc7(){
 			dh_fpu_write_temp(2);
 			break;
 		case 0x03:	/* FISTP int16_t */
-			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdf, 0x00);
+			dh_fpu_save_mem_revert(0xdf, 0x00);
 			dh_fpu_mem(0xdf);
 			dh_fpu_write_temp(2);
 			break;
@@ -515,12 +519,12 @@ static void dh_fpu_esc7(){
 			dh_fpu_mem(0xdf);
 			break;
 		case 0x06:	/* FBSTP packed BCD */
-			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdf, 0x04);
+			dh_fpu_save_mem_revert(0xdf, 0x04);
 			dh_fpu_mem(0xdf);
 			dyn_call_function_pagefault_check((void*)&FPU_FST_80,"%Drd",DREG(EA));
 			break;
 		case 0x07:  /* FISTP Bit64s */
-			if (use_dynamic_core_with_paging) dh_fpu_save_mem_revert(0xdf, 0x05);
+			dh_fpu_save_mem_revert(0xdf, 0x05);
 			dh_fpu_mem(0xdf);
 			dh_fpu_write_temp64();
 			break;
