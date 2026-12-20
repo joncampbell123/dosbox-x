@@ -1644,19 +1644,70 @@ static bool dyn_stack_readd(const LinearPt address,uint32_t * const val) {
 }
 #endif
 
-static void dyn_push_unchecked(DynReg * dynreg) {
-	gen_protectflags();
-	gen_lea(DREG(STACK),DREG(ESP),nullptr,0,decode.big_op?(-4):(-2));
-	gen_dop_word_var(DOP_AND,true,DREG(STACK),&cpu.stack.mask);
-	gen_dop_word_var(DOP_AND,true,DREG(ESP),&cpu.stack.notmask);
-	gen_dop_word(DOP_OR,true,DREG(ESP),DREG(STACK));
-	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
-	if (decode.big_op) {
-		dyn_call_function_pagefault_check((void *)&mem_writed,"%Drd%Dd",DREG(STACK),dynreg);
-	} else {
-		//Can just push the whole 32-bit word as operand
-		dyn_call_function_pagefault_check((void *)&mem_writew,"%Drd%Dd",DREG(STACK),dynreg);
+/* PUSHA and POPA, the registers in memory. The usual case, a stack frame inside one page with a direct
+ * TLB pointer, takes one limit check and no calls. The rest goes element by element, with a stack
+ * that wraps around too. A fault leaves ESP as it was and the instruction restarts (POPA: the registers
+ * already read keep their new values, as on a real CPU). A frame on a page with translated code may
+ * end this block, the normal core then runs PUSHA again. */
+static const uint8_t dyn_pusha_order[8] = {REGI_DI,REGI_SI,REGI_BP,REGI_SP,REGI_BX,REGI_DX,REGI_CX,REGI_AX};	// from the lowest address
+
+static bool dyn_pusha(Bitu big) {
+	const uint32_t size = big ? 4u : 2u;
+	const uint32_t off = (reg_esp - 8u*size) & cpu.stack.mask;
+	const LinearPt lin = SegPhys(ss) + off;
+
+	if (off <= cpu.stack.mask - (8u*size-1u) && (lin & 0xFFFu) <= 0x1000u - 8u*size) {
+		const HostPt tlb = get_tlb_write(lin);
+		if (tlb) {
+			if (dyn_stack_limit_faults(lin,8u*size)) return true;
+			const HostPt p = tlb + lin;
+			for (unsigned int i=0;i < 8;i++) {
+				if (big) host_writed(p+i*4u,reg_32(dyn_pusha_order[i]));
+				else host_writew(p+i*2u,reg_16(dyn_pusha_order[i]));
+			}
+			reg_esp = (reg_esp & cpu.stack.notmask) | off;
+			return false;
+		}
 	}
+	for (unsigned int i=8;i-- > 0;) {
+		const LinearPt a = SegPhys(ss) + ((off + i*size) & cpu.stack.mask);
+		if (dyn_stack_limit_faults(a,size)) return true;
+		if (big) { if (mem_writed_checked(a,reg_32(dyn_pusha_order[i]))) return true; }
+		else if (mem_writew_checked(a,reg_16(dyn_pusha_order[i]))) return true;
+	}
+	reg_esp = (reg_esp & cpu.stack.notmask) | off;
+	return false;
+}
+
+static bool dyn_popa(Bitu big) {
+	const uint32_t size = big ? 4u : 2u;
+	const uint32_t off = reg_esp & cpu.stack.mask;
+	const LinearPt lin = SegPhys(ss) + off;
+
+	const HostPt tlb = (off <= cpu.stack.mask - (8u*size-1u) && (lin & 0xFFFu) <= 0x1000u - 8u*size) ? get_tlb_read(lin) : nullptr;
+	if (tlb && dyn_stack_limit_faults(lin,8u*size)) return true;
+	for (unsigned int i=0;i < 8;i++) {
+		const LinearPt a = SegPhys(ss) + ((off + i*size) & cpu.stack.mask);
+		uint32_t val;
+		if (tlb) {
+			val = big ? host_readd(tlb+a) : host_readw(tlb+a);
+		} else {
+			if (dyn_stack_limit_faults(a,size)) return true;
+			val = big ? mem_readd(a) : mem_readw(a);
+		}
+		if (i == 3) continue;	// not (E)SP
+		if (big) reg_32(dyn_pusha_order[i]) = val;
+		else reg_16(dyn_pusha_order[i]) = (uint16_t)val;
+	}
+	reg_esp = (reg_esp & cpu.stack.notmask) | ((off + 8u*size) & cpu.stack.mask);
+	return false;
+}
+
+static void dyn_pusha_popa(void * func) {
+	gen_protectflags();
+	dyn_save_noncritical_regs();
+	dyn_call_function_pagefault_check(func,"%Id",decode.big_op?1:0);
+	dyn_check_bool_exception_al();
 }
 
 static void dyn_push(DynReg * dynreg) {
@@ -1685,42 +1736,29 @@ static void dyn_push(DynReg * dynreg) {
 	gen_releasereg(DREG(NEWESP));
 }
 
-static void dyn_pop(DynReg * dynreg,bool checked=true) {
+/* read a stack element at linear address DREG(STACK), with the limit check; the register is written only
+ * when the read succeeds */
+static void dyn_stack_read(DynReg * dynreg) {
+#if defined(DYN_INLINE_STACK_ACCESS)
+	dyn_stack_limit_check(DREG(STACK),decode.big_op?4u:2u,false);
+	dyn_read_word(DREG(STACK),dynreg,decode.big_op,true);
+#else
+	if (decode.big_op) {
+		dyn_call_function_pagefault_check((void *)&dyn_stack_readd,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
+	} else {
+		dyn_call_function_pagefault_check((void *)&dyn_stack_readw,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
+	}
+	dyn_check_bool_exception_al();
+	gen_mov_host(&core_dyn.readdata,dynreg,decode.big_op?4:2);
+#endif
+}
+
+static void dyn_pop(DynReg * dynreg) {
 	gen_protectflags();
 	gen_dop_word(DOP_MOV,true,DREG(STACK),DREG(ESP));
 	gen_dop_word_var(DOP_AND,true,DREG(STACK),&cpu.stack.mask);
 	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
-	if (checked) {
-#if defined(DYN_INLINE_STACK_ACCESS)
-		/* the register is written only when the read succeeds */
-		dyn_stack_limit_check(DREG(STACK),decode.big_op?4u:2u,false);
-		dyn_read_word(DREG(STACK),dynreg,decode.big_op,true);
-#else
-		if (decode.big_op) {
-			dyn_call_function_pagefault_check((void *)&dyn_stack_readd,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
-		} else {
-			dyn_call_function_pagefault_check((void *)&dyn_stack_readw,"%Drd%Ip",DREG(STACK),&core_dyn.readdata);
-		}
-		dyn_check_bool_exception_al();
-		gen_mov_host(&core_dyn.readdata,dynreg,decode.big_op?4:2);
-#endif
-	} else if (use_dynamic_core_with_paging) {
-		// Do not commit the helper's result to a guest register until
-		// the page-fault check has succeeded. A caught fault returns zero.
-		if (decode.big_op) {
-			dyn_call_function_pagefault_check((void *)&mem_readd,"%Rd%Drd",DREG(STACK),DREG(STACK));
-		} else {
-			dyn_call_function_pagefault_check((void *)&mem_readw,"%Rd%Drd",DREG(STACK),DREG(STACK));
-		}
-		gen_dop_word(DOP_MOV,decode.big_op,dynreg,DREG(STACK));
-		gen_releasereg(DREG(STACK));
-	} else {
-		if (decode.big_op) {
-			dyn_call_function_pagefault_check((void *)&mem_readd,"%Rd%Drd",dynreg,DREG(STACK));
-		} else {
-			dyn_call_function_pagefault_check((void *)&mem_readw,"%Rw%Drd",dynreg,DREG(STACK));
-		}
-	}
+	dyn_stack_read(dynreg);
 	if (dynreg!=DREG(ESP)) {
 		gen_lea(DREG(STACK),DREG(ESP),nullptr,0,decode.big_op?4:2);
 		gen_dop_word_var(DOP_AND,true,DREG(STACK),&cpu.stack.mask);
@@ -2786,15 +2824,19 @@ static void dyn_enter(void) {
 
 static void dyn_leave(void) {
 	gen_protectflags();
-	if (use_dynamic_core_with_paging) dyn_save_stack_for_pagefault();
-	gen_dop_word_var(DOP_MOV,true,DREG(TMPW),&cpu.stack.mask);
-	gen_sop_word(SOP_NOT,true,DREG(TMPW));
-	gen_dop_word(DOP_AND,true,DREG(ESP),DREG(TMPW));
-	gen_dop_word(DOP_MOV,true,DREG(TMPW),DREG(EBP));
-	gen_dop_word_var(DOP_AND,true,DREG(TMPW),&cpu.stack.mask);
-	gen_dop_word(DOP_OR,true,DREG(ESP),DREG(TMPW));
-	dyn_pop(DREG(EBP),false);
+	/* the frame is at SS:(E)BP, ESP goes past it. Both registers change only after the read */
+	gen_dop_word(DOP_MOV,true,DREG(STACK),DREG(EBP));
+	gen_dop_word_var(DOP_AND,true,DREG(STACK),&cpu.stack.mask);
+	gen_lea(DREG(NEWESP),DREG(STACK),nullptr,0,decode.big_op?4:2);
+	gen_dop_word_var(DOP_AND,true,DREG(NEWESP),&cpu.stack.mask);
+	gen_dop_word(DOP_MOV,true,DREG(TMPW),DREG(ESP));
+	gen_dop_word_var(DOP_AND,true,DREG(TMPW),&cpu.stack.notmask);
+	gen_dop_word(DOP_OR,true,DREG(NEWESP),DREG(TMPW));
 	gen_releasereg(DREG(TMPW));
+	gen_dop_word(DOP_ADD,true,DREG(STACK),DREG(SS));
+	dyn_stack_read(DREG(EBP));
+	gen_dop_word(DOP_MOV,true,DREG(ESP),DREG(NEWESP));
+	gen_releasereg(DREG(NEWESP));
 }
 
 static void dyn_segprefix(SegNames seg) {
@@ -3548,21 +3590,8 @@ restart_prefix:
 		case 0x58:case 0x59:case 0x5a:case 0x5b:case 0x5c:case 0x5d:case 0x5e:case 0x5f:	
 			dyn_pop(&DynRegs[opcode&7]);
 			break;
-		case 0x60:		/* PUSHA */
-			if (use_dynamic_core_with_paging) dyn_save_stack_for_pagefault();
-			gen_dop_word(DOP_MOV,true,DREG(TMPW),DREG(ESP));
-			for (i=G_EAX;i<=G_EDI;i++) {
-				dyn_push_unchecked((i!=G_ESP) ? &DynRegs[i] : DREG(TMPW));
-			}
-			gen_releasereg(DREG(TMPW));
-			break;
-		case 0x61:		/* POPA */
-			if (use_dynamic_core_with_paging) dyn_save_stack_for_pagefault();
-			for (i=G_EDI;i>=G_EAX;i--) {
-				dyn_pop((i!=G_ESP) ? &DynRegs[i] : DREG(TMPW),false);
-			}
-			gen_releasereg(DREG(TMPW));
-			break;
+		case 0x60:dyn_pusha_popa((void*)&dyn_pusha);break;
+		case 0x61:dyn_pusha_popa((void*)&dyn_popa);break;
 		//segprefix FS,GS
 		case 0x64:dyn_segprefix(fs);goto restart_prefix;
 		case 0x65:dyn_segprefix(gs);goto restart_prefix;

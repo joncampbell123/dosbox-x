@@ -160,6 +160,10 @@
 				reg_esp = old_esp;
 				throw;
 			}
+			catch (...) { /* the stack limit */
+				reg_esp = old_esp;
+				throw;
+			}
 		} break;
 	CASE_D(0x61)												/* POPAD */
 		{
@@ -171,6 +175,10 @@
 			catch (GuestPageFaultException &pf) {
 				(void)pf;
 				LOG_MSG("POPAD interrupted by page fault");
+				reg_esp = old_esp;
+				throw;
+			}
+			catch (...) { /* the stack limit */
 				reg_esp = old_esp;
 				throw;
 			}
@@ -547,8 +555,7 @@
 			try {
 				reg_ebp = Pop_32();
 			}
-			catch (GuestPageFaultException &pf) {
-				(void)pf;
+			catch (...) { /* page fault or stack limit */
 				reg_esp = old_esp;
 				throw;
 			}

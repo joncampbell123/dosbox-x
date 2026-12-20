@@ -249,6 +249,10 @@
 				reg_esp = old_esp;
 				throw;
 			}
+			catch (...) { /* the stack limit */
+				reg_esp = old_esp;
+				throw;
+			}
 		} break;
 #endif
 	CASE_W(0x61)												/* POPA */
@@ -264,6 +268,10 @@
 			catch (GuestPageFaultException &pf) {
 				(void)pf;
 				LOG_MSG("POPA interrupted by page fault");
+				reg_esp = old_esp;
+				throw;
+			}
+			catch (...) { /* the stack limit */
 				reg_esp = old_esp;
 				throw;
 			}
@@ -1022,8 +1030,7 @@
 			try {
 				reg_bp = Pop_16();
 			}
-			catch (GuestPageFaultException &pf) {
-				(void)pf;
+			catch (...) { /* page fault or stack limit */
 				reg_esp = old_esp;
 				throw;
 			}

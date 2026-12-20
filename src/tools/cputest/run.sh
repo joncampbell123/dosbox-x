@@ -12,9 +12,12 @@ trap 'rm -rf "$w"' EXIT
 ulimit -c 0
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 # run prog core cputype cycles: prints md5 of the program's output (first 8 hex digits)
+# (STF and IOS have page faults: the dynamic cores need their paging option to get the fault frames right)
 run() {
-	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
-		"$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
+	paging=auto
+	case $1 in IOS.COM|STF.COM) paging=true;; esac
+	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
+		"$paging" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
 	rm -f "$w/OUT.TXT"
 	timeout 600 "$dbx" -conf "$w/run.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 300 >/dev/null 2>&1
 	if [ -e "$w/OUT.TXT" ]; then
@@ -23,7 +26,7 @@ run() {
 		printf 'no-output'
 	fi
 }
-progs="BTV LZG ADS8 ADS16 ADS32 SHS8 SHS16 SHS32 IDN8 IDN16 IDN32 RMW PFW STR SLM SLO ROTNOP LJC1 LJC2 LJC3 LJC4 LJC5 LJC6 LJC7 SMD FPC FPA VGW MLF IOS IDL UDF1 UDF2 UDF3 UDF4"
+progs="BTV LZG ADS8 ADS16 ADS32 SHS8 SHS16 SHS32 IDN8 IDN16 IDN32 RMW PFW STR SLM SLO ROTNOP LJC1 LJC2 LJC3 LJC4 LJC5 LJC6 LJC7 SMD FPC FPA VGW MLF IOS STF IDL UDF1 UDF2 UDF3 UDF4"
 for cpu in 486 pentium; do
 	for p in $progs; do
 		line="$p $cpu:"

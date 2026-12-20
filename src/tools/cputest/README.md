@@ -7,7 +7,8 @@ line per case, so two runs are compared by the md5 of the output.
 * `build.sh [outdir]` generates the .asm files and assembles them with nasm (default `./out`).
 * `run.sh [dosbox-x] [bench]` builds into a temporary directory, runs each program on normal,
   dynamic_x86 and dynamic_rec with cputype=486 and pentium, and prints the line count and the
-  first 8 hex digits of the output's md5 (CR removed). `bench` also times the loops in `bench/`.
+  first 8 hex digits of the output's md5 (CR removed). IOS and STF run with
+  `use dynamic core with paging on=true`: without it the dynamic cores push an old EIP in fault frames. `bench` also times the loops in `bench/`.
 
 | Program | Generator | Tests | Needs |
 |---|---|---|---|
@@ -23,7 +24,8 @@ line per case, so two runs are compared by the md5 of the output.
 | SLO | gen_seglimop.py | ModR/M memory operands (1 to 8 bytes, reads, writes, ADD, BT/BTS/BTR) and PUSH/POP around the limits of expand-up/down segments in protected mode; prints the number of cases, of #GP, and of wrong results (must be 0000) | 486, real mode |
 | ROTNOP | gen_rotnop.py | rotates and shifts to a read-only page whose count changes nothing (CL=0, 32, RCL/RCR byte by 9/18/27, ...) | 486, real mode |
 | IDL | gen_idle.py | loops waiting on the BIOS tick: A latches the PIT right after each tick (timer interrupt latency, "A ok" if all are small), B counts loop passes per tick (speed), C has two more idle loop forms | 386 |
-| IOS | gen_iostring.py | INS/OUTS (byte, word, dword; with and without REP, both directions, a16/a32, FS override) on the VGA palette ports, with paging: across not-present and read-only pages (no byte read from the port may get lost), around segment limits, and INS into the next instruction. Run it with `use dynamic core with paging on=true` too | 486 + VGA, real mode |
+| IOS | gen_iostring.py | INS/OUTS (byte, word, dword; with and without REP, both directions, a16/a32, FS override) on the VGA palette ports, with paging: across not-present and read-only pages (no byte read from the port may get lost), around segment limits, and INS into the next instruction. | 486 + VGA, real mode |
+| STF | gen_stackframe.py | PUSHA/POPA/PUSHAD/POPAD and LEAVE with paging: across not-present and read-only pages, around the stack limits (16-bit and 32-bit stacks, expand-up and expand-down), SP wrapping around, PUSHA onto the code page and the next instruction; ESP at each fault | 486, real mode |
 | UDF1-4 | gen_undef.py | raw flags left undefined by the manuals, each case from all flags clear and all set: MUL/IMUL, BT*, BSF/BSR (UDF1); SHL/SHR/SAR by CL 0-33 (UDF2); ROL/ROR/RCL/RCR by CL 0-33, SHLD/SHRD (UDF3); DAA/DAS/AAA/AAS for all AL, AAM/AAD (UDF4) | 386 |
 | CPUINFO | gen_cpuinfo.py | which of EFLAGS.AC/ID toggle, CPUID leaves 0-3 and 80000000h-80000008h, CR0 | 386 |
 | LJC1-7 | gen_lazyjcc.py | Jcc after an ALU op or INC/DEC that follows another flag-setting op in the same block (all 16 conditions, flags after the op); LJC5/6 with MOV/LEA/PUSH/POP before the Jcc, LJC7 INC/DEC of a dword in memory | 386 |
@@ -85,6 +87,7 @@ Same on all three cores unless noted. `n md5` = output lines and md5 prefix.
 | VGW | 1 f6ee8d80 (normal and dynamic_rec; dynamic_x86 not run) | same |
 | MLF | 1 5b1c0f76 (normal and dynamic_rec; dynamic_x86 not run) | same |
 | IOS | 252 1132187f | same |
+| STF | 686 99afdfc8 on normal, dynamic_x86 and KVM (the host's CPU); dynamic_rec resets (no stack limit check there, see TODO.md) | same |
 | UDF1 | 28: normal and dynamic_x86 0eba2539, dynamic_rec 93ba9aac | 28 d6a94f0b |
 | UDF2 / UDF3 / UDF4 | 72 b896387d / 112 bc092785 / 96 c8f41744 | same |
 
