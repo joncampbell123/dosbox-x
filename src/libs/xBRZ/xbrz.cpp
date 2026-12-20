@@ -32,7 +32,7 @@ namespace
 template <unsigned int M, unsigned int N> inline
 uint32_t gradientRGB(uint32_t pixFront, uint32_t pixBack)
 {
-    static_assert(0 < M && M < N && N <= 1000);
+    static_assert(0 < M && M < N && N <= 1000, "0 < M < N <= 1000 condition not satisfied!");
 
     auto calcColor = [](unsigned char colFront, unsigned char colBack)
     {
@@ -50,7 +50,7 @@ uint32_t gradientRGB(uint32_t pixFront, uint32_t pixBack)
 template <unsigned int M, unsigned int N> inline
 uint32_t gradientARGB(uint32_t pixFront, uint32_t pixBack)
 {
-    static_assert(0 < M && M < N && N <= 1000);
+    static_assert(0 < M && M < N && N <= 1000, "0 < M < N <= 1000 condition not satisfied!");
 
     const unsigned int weightFront = getAlpha(pixFront) * M;
     const unsigned int weightBack  = getAlpha(pixBack) * (N - M);
@@ -367,7 +367,7 @@ inline void addBottomL  (unsigned char& b, BlendType bt) { b |= (bt << 6); } //
 
 inline bool blendingNeeded(unsigned char b)
 {
-    static_assert(BLEND_NONE == 0);
+    static_assert(BLEND_NONE == 0, "BLEND_NONE is not 0!");
     return b != 0;
 }
 
@@ -1181,7 +1181,7 @@ void xbrz::scale(size_t factor, const uint32_t* src, uint32_t* trg, int srcWidth
         return;
     }
 
-    static_assert(SCALE_FACTOR_MAX == 6);
+    static_assert(SCALE_FACTOR_MAX == 6, "SCALE_FACTOR_MAX is not 6!");
     switch (colFmt)
     {
         case ColorFormat::rgb:

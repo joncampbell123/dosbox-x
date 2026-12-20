@@ -21,6 +21,7 @@
 #include <cstddef> //size_t
 #include <cstdint> //uint32_t
 #include <limits>
+#include <climits>
 #include "xbrz_config.h"
 
 namespace xbrz
