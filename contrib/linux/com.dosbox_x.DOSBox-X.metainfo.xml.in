@@ -59,9 +59,9 @@ Compared to DOSBox, DOSBox-X is much more flexible and provides more features.
 <p>DOSBox-X emulates a legacy IBM PC and DOS environment, and has many emulation options which you can find documented on the DOSBox-X website.
 </p>
   </description>
-  <url type="homepage">https://dosbox-x.com</url>
+  <url type="homepage">https://joncampbell123.github.io/dosbox-x/</url>
   <url type="bugtracker">https://github.com/joncampbell123/dosbox-x/issues</url>
-  <url type="help">https://dosbox-x.com/wiki</url>
+  <url type="help">https://joncampbell123.github.io/dosbox-x/wiki</url>
   <recommends>
 	  <control>keyboard</control>
 	  <control>pointing</control>
