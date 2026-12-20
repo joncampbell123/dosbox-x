@@ -23,10 +23,16 @@
 #include <limits>
 #include "xbrz_config.h"
 
-
 namespace xbrz
 {
-/*  -------------------------------------------------------------------------
+    // C++14 retarget: emulate std::clamp
+    template<class T>
+    constexpr const T& clamp(const T& v, const T& vMin, const T& vMax)
+    {
+        return (v < vMin) ? vMin : ((vMax < v) ? vMax : v);
+    }
+
+    /*  -------------------------------------------------------------------------
     | xBRZ: "Scale by rules" - high quality image upscaling filter by Zenju |
     -------------------------------------------------------------------------
     using a modified approach of xBR: https://forums.libretro.com/t/xbr-algorithm-tutorial/123
@@ -38,41 +44,41 @@ namespace xbrz
     - support processing image slices
     - support scaling up to 6xBRZ                                             */
 
-enum class ColorFormat //from high bits -> low bits, 8 bit per channel
-{
-    rgb,  //8 bit for each red, green, blue, upper 8 bits unused
-    argb, //including alpha channel, BGRA byte order on little-endian machines
-    argbUnbuffered, //like ARGB, but without the one-time buffer creation overhead (ca. 100 - 300 ms) at the expense of a slightly slower scaling time
-};
+    enum class ColorFormat //from high bits -> low bits, 8 bit per channel
+    {
+        rgb,  //8 bit for each red, green, blue, upper 8 bits unused
+        argb, //including alpha channel, BGRA byte order on little-endian machines
+        argbUnbuffered, //like ARGB, but without the one-time buffer creation overhead (ca. 100 - 300 ms) at the expense of a slightly slower scaling time
+    };
 
-const int SCALE_FACTOR_MAX = 6;
+    const int SCALE_FACTOR_MAX = 6;
 
-/*
--> map source (srcWidth * srcHeight) to target (scale * width x scale * height) image, optionally processing a half-open slice of rows [yFirst, yLast) only
--> if your emulator changes only a few image slices during each cycle (e.g. DOSBox) then there's no need to run xBRZ on the complete image:
-   Just make sure you enlarge the source image slice by 2 rows on top and 2 on bottom (this is the additional range the xBRZ algorithm is using during analysis)
-   CAVEAT: If there are multiple changed slices, make sure they do not overlap after adding these additional rows in order to avoid a memory race condition
-   in the target image data if you are using multiple threads for processing each enlarged slice!
+    /*
+    -> map source (srcWidth * srcHeight) to target (scale * width x scale * height) image, optionally processing a half-open slice of rows [yFirst, yLast) only
+    -> if your emulator changes only a few image slices during each cycle (e.g. DOSBox) then there's no need to run xBRZ on the complete image:
+       Just make sure you enlarge the source image slice by 2 rows on top and 2 on bottom (this is the additional range the xBRZ algorithm is using during analysis)
+       CAVEAT: If there are multiple changed slices, make sure they do not overlap after adding these additional rows in order to avoid a memory race condition
+       in the target image data if you are using multiple threads for processing each enlarged slice!
 
-THREAD-SAFETY: - parts of the same image may be scaled by multiple threads as long as the [yFirst, yLast) ranges do not overlap!
-               - there is a minor inefficiency for the first row of a slice, so avoid processing single rows only; suggestion: process at least 8-16 rows
-*/
-void scale(size_t factor, //valid range: 2 - SCALE_FACTOR_MAX
-           const uint32_t* src, uint32_t* trg, int srcWidth, int srcHeight,
-           ColorFormat colFmt,
-           const ScalerCfg& cfg = ScalerCfg(),
-           int yFirst = 0, int yLast = std::numeric_limits<int>::max()); //slice of source image
+    THREAD-SAFETY: - parts of the same image may be scaled by multiple threads as long as the [yFirst, yLast) ranges do not overlap!
+                   - there is a minor inefficiency for the first row of a slice, so avoid processing single rows only; suggestion: process at least 8-16 rows
+    */
+    void scale(size_t factor, //valid range: 2 - SCALE_FACTOR_MAX
+               const uint32_t* src, uint32_t* trg, int srcWidth, int srcHeight,
+               ColorFormat colFmt,
+               const ScalerCfg& cfg = ScalerCfg(),
+               int yFirst = 0, int yLast = INT_MAX); //slice of source image
 
-//BGRA byte order
-void bilinearScale(const uint32_t* src, int srcWidth, int srcHeight,
-                   /**/  uint32_t* trg, int trgWidth, int trgHeight);
+    //BGRA byte order
+    void bilinearScale(const uint32_t* src, int srcWidth, int srcHeight,
+                       /**/  uint32_t* trg, int trgWidth, int trgHeight);
 
-void nearestNeighborScale(const uint32_t* src, int srcWidth, int srcHeight,
-                          /**/  uint32_t* trg, int trgWidth, int trgHeight);
+    void nearestNeighborScale(const uint32_t* src, int srcWidth, int srcHeight,
+                              /**/  uint32_t* trg, int trgWidth, int trgHeight);
 
 
-//parameter tuning
-bool equalColorTest2(uint32_t col1, uint32_t col2, ColorFormat colFmt, double equalColorTolerance, double testAttribute);
+    //parameter tuning
+    bool equalColorTest2(uint32_t col1, uint32_t col2, ColorFormat colFmt, double equalColorTolerance, double testAttribute);
 }
 
 #endif

@@ -54,7 +54,7 @@ static int wavetable_pos_global = 0;
 #define EMU8K_DEBUG_REGISTERS
 #endif
 
-const char *PORT_NAMES[][8] = {
+char *PORT_NAMES[][8] = {
     /* Data 0 ( 0x620/0x622) */
     {
         "AWE_CPF",

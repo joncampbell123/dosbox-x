@@ -81,7 +81,6 @@ public:
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN        // Exclude rarely-used stuff from
-#define NOMINMAX                   // Prevent overriding std::min and std::max
 #endif
 
 #include <windows.h>
