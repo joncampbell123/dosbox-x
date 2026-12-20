@@ -368,8 +368,11 @@ cache stubs 4%. Candidates, largest first:
     1.1 of 1.9 million in The Sims. Host cycles (perf stat, one run each): 149.6 G with 2048, 148.2 G
     with 4096, 150.4 G with 16384, 154.9 G with 65536. The rest: 0.75 million with the page not in
     the TLB.
-  - [ ] The same table in dynamic_rec (drc_dispatch, 2048 entries, risc_x64.h and risc_armv8le.h): not
-    measured.
+  - [x] The same table in dynamic_rec (drc_dispatch), 2026-12-20, The Sims 90 s with paging on:
+    BR_Normal exits 26.7 million with 2048 entries (26.4 collisions), 1.63 with 4096 (1.31), 1.03
+    with 16384 (0.54). Host user time over 2-3 runs each: 60.0-63.3 s with 2048, 58.3-63.1 s with
+    4096, 58.4-62.7 s with 16384 (noisy). x86-64 now has 4096 entries; risc_armv8le.h still 2048
+    (not measured there).
   - [ ] Exits left in dynamic_x86 (The Sims / Windows 98 boot, millions): the normal core for one
     instruction 2.5 / 0.9, IRET 2.2 / 0.7, callbacks 0.8 / 0.6.
   - [x] Callbacks of the Windows 98 boot, 2026-12-20: 7.9 of 8.4 million were CALLBACK_Idle() in
@@ -540,7 +543,8 @@ Both give the same Doom result (2134 gametics in 184 realtics). Profile shares (
 
 On x86-64 hosts dynamic_x86 is already faster; dynrec matters mostly on ARM, so the
 inline paths below also need risc_armv8le.h work (not testable on this machine).
-Dynrec also falls back to the normal core when paging is on.
+Dynrec on x86-64 and ARM64 runs paging guests (Windows 9x) since 2026-12-20; the other
+backends fall back to the normal core for a booted OS with paging.
 
   - [x] Inline memory fast path: every guest access calls a C helper (mem_readd_seg_drc
     alone is 14% of Doom). Emit the segment limit compare and the TLB lookup inline,
@@ -875,8 +879,34 @@ Dynrec also falls back to the normal core when paging is on.
     block and left to the normal core. Also covers far CALL/JMP Ep and 0F BA with its
     ModR/M byte on the next page. With "use dynamic core with paging on=true" Windows
     95 reaches the desktop (fatal exception 0E during boot before). cputest unchanged,
-    Doom 10.25 -> 10.29 s. Not done for x86-64 (needs
-    gen_create_branch_long_on_byte_nonzero in risc_x64.h and a Linux/x86 machine to test).
+    Doom 10.25 -> 10.29 s.
+    Done 2026-12-20 for x86-64 (risc_x64.h: DRC_PAGING_SAFE,
+    gen_create_branch_long_on_byte_nonzero, gen_mov_direct_ptr_keep). Found on the way, on
+    ARM64 too: the helpers called with gen_call_function_raw (PUSH/POP, PUSHA/POPA, LEAVE,
+    port I/O) and the x87 FST m80/FBSTP/FISTP m64 slow path were not wrapped; far
+    CALL/JMP/RET/IRET/INT moved EIP to the instruction start twice when they faulted
+    (decode.pf_eip_set); an instruction that ends the block (Jcc, JMP, CALL) and crosses into
+    a page that is not present went past the drop check and was translated with a zero
+    displacement (Windows 98 hung before Explorer: dyn_closeblock now drops it too). The
+    dynrec run loop checks the paging rule for each block (MOV CR0 inside the loop kept
+    translated code running) and lets the normal core fallback restart instructions.
+    "use dynamic core with paging on=auto" now turns paging on for both dynamic cores the
+    first time the guest enables paging and keeps it on (dynamic_x86 flushes its cache
+    once); dynrec backends without DRC_PAGING_SAFE (x86-32, ARMv7, ...) still use the normal
+    core for a booted guest OS with paging, and take faults recursively under DOSBox-X's
+    DOS kernel as before. New test cputest PFSWITCH (pfswitch.asm): the #PF handler switches
+    between two ring 3 tasks. Windows 98 + The Sims 90 s on dynamic_rec with auto: 150 ->
+    47 s host CPU (it ran in the normal core); dynamic_x86 37 s. Windows 95 and 98 boot on
+    both dynamic cores (24 Win98 boots), five CWSDPMI programs run, cputest unchanged.
+    The same test found two dynamic_x86 bugs, fixed too: FSTP/FISTP to memory whose write
+    faults lost the value it popped since 4fad2fb7f (the inline write reports the fault as
+    a db_exception, whose stub did not reload the value), and a faulting FSAVE lost the x87
+    state (it has reset the FPU; the stub reloads the image with FRSTOR).
+  - [ ] Not checked: the ARM64 build of the changes above (gen_mov_direct_ptr_keep wrapper,
+    the wrapped raw helpers, auto now runs Win9x in dynrec there). A dropped instruction
+    may already have made the flags of the one before it unused (InvalidateFlags patches at
+    decode time); the normal core then runs it and sets the flags itself, except for
+    shifts by a count of 0 (not seen). Windows XP/2000 not tried with dynrec.
 
 - [x] Idle loop skipping (both dynamic cores, src/cpu/dyn_idle.h): a block
   that only loads, compares and branches back to its own start (Doom's
