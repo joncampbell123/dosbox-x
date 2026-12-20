@@ -69,11 +69,11 @@ fi
 
 for arch in ${architectures}; do
     declare brew_cmd="${arch}_brew_cmd"
-    if [ -n "${!brew_cmd}" ]; then
-        ${!brew_cmd} list fluid-synth &>/dev/null || ${!brew_cmd} install fluid-synth
-        ${!brew_cmd} list libslirp &>/dev/null || ${!brew_cmd} install libslirp
-        ${!brew_cmd} list pkg-config &>/dev/null || ${!brew_cmd} install pkg-config
-    fi
+    #if [ -n "${!brew_cmd}" ]; then
+    #    ${!brew_cmd} list fluid-synth &>/dev/null || ${!brew_cmd} install fluid-synth
+    #    ${!brew_cmd} list libslirp &>/dev/null || ${!brew_cmd} install libslirp
+    #    ${!brew_cmd} list pkg-config &>/dev/null || ${!brew_cmd} install pkg-config
+    #fi
 
     do_cleanup
 
@@ -133,6 +133,19 @@ for arch in ${architectures}; do
         CPPFLAGS="${CPPFLAGS}${new}"
         CXXFLAGS="${CXXFLAGS}${new}"
         PKG_CONFIG_PATH="${PKG_CONFIG_PATH}:$(${!brew_cmd} --prefix)/lib/pkgconfig"
+        export CFLAGS LDFLAGS CPPFLAGS CXXFLAGS PKG_CONFIG_PATH
+    fi
+
+    # if MacPorts has installed packages, try to use those too
+    if command -v port >/dev/null 2>&1; then
+        echo "MacPorts is installed, I'm going to use its libraries too"
+        new="-I/opt/local/include "
+        nld="-L/opt/local/lib "
+        CFLAGS="${CFLAGS}${new}"
+        LDFLAGS="${LDFLAGS}${nld}"
+        CPPFLAGS="${CPPFLAGS}${new}"
+        CXXFLAGS="${CXXFLAGS}${new}"
+        PKG_CONFIG_PATH="${PKG_CONFIG_PATH}:/opt/local/lib/pkgconfig"
         export CFLAGS LDFLAGS CPPFLAGS CXXFLAGS PKG_CONFIG_PATH
     fi
 

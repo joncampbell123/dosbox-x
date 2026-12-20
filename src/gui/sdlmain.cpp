@@ -8764,7 +8764,11 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
     configfile = "";
     exepath = GetDOSBoxXPath();
     std::string config_path = Cross::GetPlatformConfigDir();
+#if defined(LINUX)
+    std::string workdiropt = "noprompt";
+#else
     std::string workdiropt = "default";
+#endif
     std::string workdirdef = "";
     std::string res_path = Cross::GetPlatformResDir();
     std::string tmp = Cross::GetPlatformConfigName();
@@ -8907,6 +8911,32 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         *  isatty() returns true even though STDIN/STDOUT/STDERR do not exist even if run from the command prompt. */
         if (control->opt_promptfolder < 0)
             control->opt_promptfolder = !default_config ? 1 : 0;
+#elif defined(LINUX)
+	/*
+         * Linux desktop applications should not require the user to select
+         * a working directory on startup.
+         *
+         * Preserve explicitly requested folder prompting, but don't prompt
+         * merely because the working directory option is "default", stdin
+         * is not a terminal, or the current directory is "/".
+         *
+         * Use the user's home directory when the inherited working directory
+         * is unavailable or is the filesystem root.
+         */
+        std::unique_ptr<char[]> cwd(new char[PATH_MAX]);
+
+        if (getcwd(cwd.get(), PATH_MAX) == nullptr ||
+            !strcmp(cwd.get(), "/")) {
+            const char *home = getenv("HOME");
+
+            if (home != nullptr && home[0] != '\0')
+                (void)chdir(home);
+        }
+
+        if (control->opt_promptfolder < 0)
+            control->opt_promptfolder =
+                (workdiropt == "autoprompt") ? 1 : 0;
+
 #else
         std::unique_ptr<char[]> cwd(new char[PATH_MAX]);
         if (control->opt_promptfolder < 0 && getcwd(cwd.get(), PATH_MAX) != nullptr)
