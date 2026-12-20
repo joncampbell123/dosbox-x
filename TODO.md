@@ -308,9 +308,14 @@ cache stubs 4%. Candidates, largest first:
   - [x] A larger cache showed a bug: code written directly to memory (DMA, DOSBox-X's
     callback area) did not discard old translations; Windows 98 ended DOSBox-X with 64 MB.
     MEM_CodeWritten(), src/tools/cputest/dmacode/run.sh.
-  - [ ] Choose a larger cache size. Check the cost of cache_reset() (it clears all
-    CACHE_BLOCKS; runs on save states, FPU mode changes and the KVM core's switch back), the
-    host memory, Doom/Quake/FastDoom speed on an idle host, 32-bit hosts, and dynamic_rec.
+  - [x] 32 MB, 2048 pages and four times the block records on 64-bit hosts, both dynamic cores
+    (32-bit hosts keep 8 MB). Windows 98 boot to power-off, host user time: dynamic_x86
+    15.3-15.9 -> 14.2-14.3 s, dynamic_rec 15.8-16.1 -> 15.0-15.2 s; resident memory 256 -> 282
+    MB and 265 -> 245 MB. Doom and Quake: no difference above the noise (host not idle).
+    Block records and page handlers are made when first needed, so cache_reset() only clears
+    the used ones: 4000 FPU mode changes 2.5 -> under 0.05 s (dynamic_x86), 1.3 -> under 0.05 s
+    (dynamic_rec). 64 MB saves only another 1% of the time. Also tested with a 0.5 MB cache and
+    24 pages (cputest, Windows 98 boot). Not tested: 32-bit, ARM64 and Windows hosts.
   - [ ] Other direct writes that could load code: look at the remaining phys_write*() users
     (bios.cpp and int10_memory.cpp write ROM code, mostly before anything has run).
   - [ ] The perf profile of Windows 98 and a Win32 game (needs kernel.perf_event_paranoid <= 2).
