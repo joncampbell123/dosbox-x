@@ -589,7 +589,7 @@ static uint8_t EMM_MapPage(Bitu phys_page,uint16_t handle,uint16_t log_page) {
 			PAGING_MapPage(EMM_PAGEFRAME4K+phys_page*4u+i,EMM_PAGEFRAME4K+phys_page*4u+i);
 			EMM_SetPTE(EMM_PAGEFRAME4K+phys_page*4u+i,EMM_PAGEFRAME4K+phys_page*4u+i);
 		}
-		PAGING_GuestPageTablesChanged();
+		PAGING_ClearTLB();
 		return EMM_NO_ERROR;
 	}
 	/* Check for valid handle */
@@ -606,7 +606,7 @@ static uint8_t EMM_MapPage(Bitu phys_page,uint16_t handle,uint16_t log_page) {
 			EMM_SetPTE(EMM_PAGEFRAME4K+(unsigned int)phys_page*4u+i,(Bitu)memh);
 			memh=MEM_NextHandle(memh);
 		}
-		PAGING_GuestPageTablesChanged();
+		PAGING_ClearTLB();
 		return EMM_NO_ERROR;
 	} else  {
 		/* Illegal logical page it is */
@@ -652,7 +652,7 @@ static uint8_t EMM_MapSegment(Bitu segment,uint16_t handle,uint16_t log_page) {
 				PAGING_MapPage(segment*16u/4096u+i,segment*16u/4096u+i);
 				EMM_SetPTE(segment*16u/4096u+i,segment*16u/4096u+i);
 			}
-			PAGING_GuestPageTablesChanged();
+			PAGING_ClearTLB();
 			return EMM_NO_ERROR;
 		}
 		/* Check for valid handle */
@@ -674,7 +674,7 @@ static uint8_t EMM_MapSegment(Bitu segment,uint16_t handle,uint16_t log_page) {
 				EMM_SetPTE(segment*16u/4096u+i,(Bitu)memh);
 				memh=MEM_NextHandle(memh);
 			}
-			PAGING_GuestPageTablesChanged();
+			PAGING_ClearTLB();
 			return EMM_NO_ERROR;
 		} else  {
 			/* Illegal logical page it is */

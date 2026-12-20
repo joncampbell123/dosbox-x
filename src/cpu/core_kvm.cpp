@@ -88,7 +88,8 @@ static struct {
 	bool		sync_regs = false;	/* registers through kvm_run (KVM_CAP_SYNC_REGS) */
 	bool		exit_on_emulation_failure = false;	/* KVM_CAP_EXIT_ON_EMULATION_FAILURE is on */
 	bool		emulate_one = false;	/* KVM could not emulate an instruction: the normal core runs it */
-	bool		flush_tlb = false;	/* DOSBox-X changed the guest's page tables (PAGING_GuestPageTablesChanged()) */
+	bool		flush_tlb = false;	/* the vCPU's TLB may be out of date (see KVM_FlushGuestTLB()) */
+	uint32_t	tlb_count = 0;		/* PAGING_ClearTLBCount when the registers were fetched */
 
 	/* Coalesced MMIO: writes to the video memory window are queued in this ring instead of
 	 * each exiting, and applied when KVM_RUN returns (see KVM_FlushWrites()) */
@@ -757,6 +758,7 @@ static bool KVM_GetState(bool regs,bool rest) {
 	 * reloaded CR3 with the same value, which DOSBox-X does not see), so DOSBox-X's own TLB,
 	 * which callbacks and devices use for linear addresses, may be out of date */
 	if (regs && (st.cr0 & CR0_PAGING)) PAGING_ClearTLB();
+	if (regs) kvm.tlb_count = PAGING_ClearTLBCount;
 	return true;
 }
 
@@ -915,14 +917,12 @@ static int32_t KVM_CyclesFloor(void) {
 	return std::max((int32_t)ns,(int32_t)CPU_CYCLES_LOWER_LIMIT);
 }
 
-/* DOSBox-X changed the guest's page tables itself (its EMM386 mapping EMS pages): the vCPU's
- * TLB may still hold the old translations, and nothing the guest does flushes it. Setting the
- * special registers with another CR3 makes KVM reset the vCPU's MMU context and flush the
- * guest's TLB; then they are set as they are. */
-static void KVM_GuestPageTablesHook(void) {
-	kvm.flush_tlb = true;
-}
-
+/* The page tables may change while the registers are in DOSBox-X: an emulated core runs the guest
+ * (INVLPG, a CR3 reload), or DOSBox-X changes them itself (its EMM386 mapping EMS pages). Either
+ * calls PAGING_ClearTLB(), but the vCPU's TLB still holds the old translations, and KVM does not
+ * flush it when it gets the same CR3 again: KVM_EnterState() compares the count of the calls.
+ * Setting the special registers with another CR3 makes KVM reset the vCPU's MMU context and flush
+ * the guest's TLB; then they are set as they are. */
 static bool KVM_FlushGuestTLB(void) {
 	struct kvm_sregs sr;
 	if (kvm.sync_regs) sr = kvm.run->s.regs.sregs; /* the vCPU's, or what goes into it next */
@@ -943,6 +943,7 @@ static bool KVM_EnterState(void) {
 	if (regs) {
 		kvm.guest_if = (reg_flags & FLAG_IF) != 0;
 		kvm.check_shadow = false;
+		if ((cpu.cr0 & CR0_PAGING) && kvm.tlb_count != PAGING_ClearTLBCount) kvm.flush_tlb = true;
 	}
 	kvm.in_kvm = true;
 	kvm.rest_in_kvm = true;
@@ -2103,8 +2104,6 @@ bool KVM_CoreInit(std::string &reason) {
 #endif
 	if (!kvm.exit_on_emulation_failure)
 		LOG_MSG("KVM: the host KVM cannot report instructions it fails to emulate at CPL 3 (KVM_CAP_EXIT_ON_EMULATION_FAILURE): a guest program that uses x87 instructions on device memory gets an invalid opcode exception");
-
-	PAGING_GuestPageTablesHook = KVM_GuestPageTablesHook;
 
 	/* INT3 exits to DOSBox-X (callback instructions, see callback.h) */
 	struct kvm_guest_debug dbg;

@@ -255,10 +255,8 @@ unsigned int PAGING_NestedFaults(void);
 /* they will not be returned to (the CPU was reset): back to the core that ran before them */
 void PAGING_AbandonNestedFaults(void);
 
-/* DOSBox-X changed the guest's page tables itself (its EMM386 mapping EMS pages): the TLB is
- * cleared, DOSBox-X's and, through the hook, that of a CPU core that keeps its own (KVM) */
-void PAGING_GuestPageTablesChanged(void);
-extern void (*PAGING_GuestPageTablesHook)(void);
+/* counts the PAGING_ClearTLB() calls, for a CPU core that has a TLB of its own (KVM) */
+extern uint32_t PAGING_ClearTLBCount;
 
 void PAGING_LinkPage(PageNum lin_page,PageNum phys_page);
 void PAGING_UnlinkPages(PageNum lin_page,PageNum pages);

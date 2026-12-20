@@ -36,6 +36,10 @@ stack page not present, reset from the #PF handler, INT on a bad stack), each wi
 real mode through the CMOS shutdown byte and with a full reboot, on all four cores. It prints
 `ok` or what came instead for each case.
 
+`kvmtlb/run.sh [dosbox-x]` is separate too: page table changes (INVLPG, CR3 reload) made while the
+KVM core has the guest on the emulated core. It prints the number of reads that still showed the old
+page, which must be 0000.
+
 "Real mode" means plain DOS without EMM386 or another V86 monitor: these programs enter
 protected mode themselves. Programs whose output has no line break print one checksum.
 

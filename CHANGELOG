@@ -1,4 +1,7 @@
 Next version:
+  - [AI] KVM core: flush the guest's TLB when its page tables changed while the
+    emulated core ran it (INVLPG, or CR3 loaded with the same value). The guest
+    could go on with the old pages after the change back to KVM.
   - [AI] The help text of the "core" setting says that Windows 95/98 must be
     patched with patcher9x to run with core=kvm.
   - [AI] KVM core: auto-adjusted cycles (cycles=max) do not go so low any
