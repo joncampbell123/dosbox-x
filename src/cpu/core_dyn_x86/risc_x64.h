@@ -1335,8 +1335,11 @@ static void gen_return_fast(BlockReturnDynX86 retcode,bool ret_exception=false) 
  * block when the entry still describes it: the TLB maps the page to the block's code
  * page, the page holds code of the current size (16/32-bit), the block starts at that
  * offset and is in use (Clear() drops page.handler, continuation blocks have no hash
- * index). Anything else returns BR_Normal as before. */
-#define DYN_DISPATCH_SIZE 2048u
+ * index). Anything else returns BR_Normal as before.
+ * The size: with 2048 entries, blocks with the same index replaced each other 26 million times in
+ * 90 seconds of The Sims, with 4096 1 million times. 16384 and 65536 were not faster on the host. */
+#define DYN_DISPATCH_BITS 12u
+#define DYN_DISPATCH_SIZE (1u << DYN_DISPATCH_BITS)
 static struct DynDispatchEntry {
 	uint32_t lin;
 	uint32_t unused;
@@ -1345,7 +1348,7 @@ static struct DynDispatchEntry {
 static uint8_t * dyn_dispatch_stub = nullptr;	/* executable address */
 
 static INLINE Bitu dyn_dispatch_index(uint32_t lin) {
-	return (lin ^ (lin >> 11u)) & (DYN_DISPATCH_SIZE - 1u);
+	return (lin ^ (lin >> DYN_DISPATCH_BITS)) & (DYN_DISPATCH_SIZE - 1u);
 }
 
 static INLINE void gen_dispatch_note(uint32_t lin,CacheBlock * block) {
@@ -1365,7 +1368,7 @@ static void gen_dispatch_lookup(void) {
 	opcode(0).setabsaddr(&Segs.phys[cs]).Emit8(0x8B);		// mov eax,[cs base]
 	opcode(0).setabsaddr(&reg_eip).Emit8(0x03);			// add eax,[eip]
 	opcode(1).setrm(0).Emit8(0x8B);					// mov ecx,eax
-	opcode(5).setrm(1).setimm(11,1).Emit8(0xC1);			// shr ecx,11
+	opcode(5).setrm(1).setimm(DYN_DISPATCH_BITS,1).Emit8(0xC1);	// shr ecx,DYN_DISPATCH_BITS
 	opcode(1).setrm(0).Emit8(0x33);					// xor ecx,eax
 	opcode(4).setrm(1).setimm(DYN_DISPATCH_SIZE-1,4).Emit8(0x81);	// and ecx,size-1
 	opcode(4).setrm(1).setimm(4,1).Emit8(0xC1);			// shl ecx,4
