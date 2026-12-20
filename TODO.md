@@ -860,11 +860,16 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
     when the slice timer stopped the guest there.
 - [x] **Windows 98 on KVM: the desktop stays empty in about 1% of the boots** (2026-12-19): Explorer
   crashes while it starts (C06D007E, SHELL32.DLL not loaded), and the test's typed Enter closed
-  its error box. Very probably the Windows 9x TLB bug: VMM's FlushMappedCacheBlock remaps a page
+  its error box. Cause: the Windows 9x TLB bug. VMM's FlushMappedCacheBlock remaps a page
   and copies from it with no INVLPG (https://blog.stuffedcow.net/2015/08/win9x-tlb-invalidation-bug/).
-  One such copy was caught with all 4 KB wrong, and CDRTC.DLL had code pages without their
-  relocations. dynamic_x86: 0 of 240. Decision (maintainer): not worked around in DOSBox-X, the
+  8 of 1237 such copies took the wrong page, 0 of 1258 with the INVLPG added. With only the
+  INVLPG added (scratch build) 0 of 720 boots failed, 6 of 720 without. dynamic_x86: 0 of 240.
+  Not tested: an image patched by patcher9x itself. Decision (maintainer): not worked around in DOSBox-X, the
   user patches the disk image with patcher9x; the help text of `core` says so.
+- [ ] KVM core: a debug build with an INT3 in VMM's FlushMappedCacheBlock, handled as a KVM software
+  breakpoint exit, got "fatal exception 0E at 0028:C004E37C in VXD VCACHE(01)" in 24 of 320
+  Windows 98 boots, with and without the INVLPG; 0 of 1440 without the INT3. Either the debug
+  code was wrong or the breakpoint exit has a bug. The callbacks use the same exit.
 - [ ] KVM core: page table changes (INVLPG, CR3 reload with the same value) made while the guest is
   on the emulated core do not flush the vCPU's TLB when it goes back to KVM. A test that
   looks for stale pages found none in 40 changes, so maybe something else flushes it.
