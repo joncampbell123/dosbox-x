@@ -386,6 +386,12 @@ cache stubs 4%. Candidates, largest first:
     functions with few instructions in a profile overstate what can be saved.
   - [x] The same stack limit check in dynamic_rec, 2026-12-20 (dynrec_pusha, dynrec_popa, dynrec_leave):
     STF of src/tools/cputest ended in a reset there, now it gives the results of the other cores.
+  - [x] CPU_PUSHF/CPU_POPF (3.2% of The Sims), 2026-12-20: not inlined. 74% and 84% of their samples are
+    on the first instruction, a wait for earlier work. An inline PUSHF saved about 0.7% of the host
+    cycles (best runs, 128.2 -> 127.2 G, close to the noise) and CPU_CLI went from 0.7% to 2.9% of the
+    profile. It would also need a check for V86 mode, which blocks are not keyed on. Found on the way
+    and fixed: no stack limit check, and PUSHF over the next instruction ran the old one in the
+    dynamic cores. STF covers both, also in ring 3.
   - [x] XGA_BlitRect (S3) a row at a time, 2026-12-20 (XGA_BlitRectRows): The Sims 30.7 -> 28.1 s of host
     time, 8%. 2 million random blits (all mixes, overlaps, scissors, 8/15/16/32 bpp) gave the same
     video memory as the pixel loop. Still pixel by pixel: color compare, video memory as the mix
