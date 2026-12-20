@@ -5,7 +5,7 @@
 - [DOSBox-X's website](https://dosbox-x.software)(https://dosbox-x.software) or (https://joncampbell123.github.io/dosbox-x/)
 - [DOSBox-X's Wiki page](https://joncampbell123.github.io/dosbox-x/wiki/)  
 - The DOSBox-X project has a Discord server. Please ask in the discussion tab for a one-time invite link to join.
-- [Releases](https://github.com/joncampbell123/releases)  
+- [Releases](https://github.com/joncampbell123/dosbox-x/releases)  
 - [Development/Nightly builds](https://joncampbell123.github.io/dosbox-x/devel-build.html)  
 - [Install instructions](INSTALL.md)  
 - [Build instructions](BUILD.md)  
