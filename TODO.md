@@ -384,10 +384,12 @@ cache stubs 4%. Candidates, largest first:
     profile, but host time the same (32.9 -> 32.7 s, noise): most samples were on the first
     instruction of mem_readd, a wait for earlier work that is now counted elsewhere. Small
     functions with few instructions in a profile overstate what can be saved.
-  - [ ] dynamic_rec: PUSHA, POPA and LEAVE have no stack limit check (dynrec_pusha_word and so on,
-    decoder_opcodes.h). src/tools/cputest STF ends in a reset there.
-  - [ ] XGA_BlitRect (S3): 3-4 calls for each pixel. Plain copies (one mix, source = bitmap, no color
-    compare, inside the scissors and the memory) could go a row at a time. Helps every core.
+  - [x] The same stack limit check in dynamic_rec, 2026-12-20 (dynrec_pusha, dynrec_popa, dynrec_leave):
+    STF of src/tools/cputest ended in a reset there, now it gives the results of the other cores.
+  - [x] XGA_BlitRect (S3) a row at a time, 2026-12-20 (XGA_BlitRectRows): The Sims 30.7 -> 28.1 s of host
+    time, 8%. 2 million random blits (all mixes, overlaps, scissors, 8/15/16/32 bpp) gave the same
+    video memory as the pixel loop. Still pixel by pixel: color compare, video memory as the mix
+    select, 4 bpp, the 8514/A and Mach8/Mach32, pattern fills, rectangle fills.
   - [ ] Other waits of the BIOS and DOS that loop on CALLBACK_Idle() could use CALLBACK_IdleUntil()
     too, where the end time is known: INT 10h (int10_char.cpp), dev_con.h (two).
   - [x] 32-bit x86 hosts, found with the 32-bit build of 2026-12-20: dynamic_rec crashed at MUL/IMUL
