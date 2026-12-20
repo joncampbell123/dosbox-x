@@ -297,7 +297,23 @@ cache stubs 4%. Candidates, largest first:
   use at fixed cycles: -9% host cycles. Note: at cycles=max the host is busy for
   the whole boot either way, so host cycles there only show waits removed (halts),
   not faster code; the saved time shows up as more guest idle loop (CPU_STI).
-  Still open: segment loads and far CALL/RET in C, the cache-full count.
+  Still open: segment loads and far CALL/RET in C.
+  Code cache, counted 2026-12-19 (dynamic_x86, Windows 98 boot to power-off with 10 s at the
+  desktop, 32-36 s): the 8 MB cache (about 8500 blocks) fills 136-140 times, and 1.01-1.05 of
+  1.16-1.20 million translated blocks had been translated before. Translating takes 11-13% of
+  the run's TSC ticks (14.8-19.1 of 131-144 billion). Doom fills it once, Quake never.
+  With CACHE_TOTAL 32 MB (CACHE_PAGES, CACHE_BLOCKS raised with it): 9 times, 303000 blocks,
+  4.3 billion ticks; 64 MB: 3 times, 202000 blocks, 2.9 billion. The 512 code pages run out
+  too (5552 times at 8 MB, never with 2048).
+  - [x] A larger cache showed a bug: code written directly to memory (DMA, DOSBox-X's
+    callback area) did not discard old translations; Windows 98 ended DOSBox-X with 64 MB.
+    MEM_CodeWritten(), src/tools/cputest/dmacode/run.sh.
+  - [ ] Choose a larger cache size. Check the cost of cache_reset() (it clears all
+    CACHE_BLOCKS; runs on save states, FPU mode changes and the KVM core's switch back), the
+    host memory, Doom/Quake/FastDoom speed on an idle host, 32-bit hosts, and dynamic_rec.
+  - [ ] Other direct writes that could load code: look at the remaining phys_write*() users
+    (bios.cpp and int10_memory.cpp write ROM code, mostly before anything has run).
+  - [ ] The perf profile of Windows 98 and a Win32 game (needs kernel.perf_event_paranoid <= 2).
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
   MMX_CoprocessorException) in C before every one, with the register flush of a
   call: 0.7% of Quake as the function alone. Done in e115dee0c: dyn_coproc_check_inline
