@@ -348,13 +348,20 @@ cache stubs 4%. Candidates, largest first:
     core for its delay of one instruction. It is translated now: the next instruction is always in
     the same block, and with an interrupt waiting the normal core runs it alone. Old path kept for
     STI in the last 16 bytes of a page, in a full block, and after another STI. The Sims (90 s):
-    40.4 -> 37.4 s of host time; the Windows 98 boot: 2%, close to the noise.
+    40.4 -> 37.4 s of host time; the Windows 98 boot: not known (timed at cycles=max).
     The test (cputest/stidelay) also found an old bug in the normal, full and dynamic cores: a
     time slice ending at the STI let an interrupt in without the delay (CPU_STI_SliceEnd).
-  - [ ] Exits left after that (Windows 98 boot / The Sims, millions): INSD (6D) 7.1 / 18, BTS/BT
+  - [ ] Exits left before BT was translated (Windows 98 boot / The Sims, millions): INSD (6D) 7.1 / 18, BTS/BT
     r/m,imm (0F BA) 3.2 / 6.4, BT r/m,r (0F A3) 0.03 / 24, INT (CD) 0.2 / 2.1, OUTSD 0.7 / 0.5.
-    BT and BTS are the next ones to translate. BR_Normal 13 / 20: far transfers and blocks whose
-    target was not in the dispatch table, not looked into.
+    BR_Normal 13 / 20: far transfers and blocks whose target was not in the dispatch table, not
+    looked into.
+  - [x] BT/BTS/BTR/BTC in dynamic_x86, 2026-12-20 (dyn_bit_test). The Sims (90 s, cycles=300000):
+    33.8 -> 31.6 s of host time. Windows 98 boot: no change at cycles=fixed 200000. (At cycles=max
+    host time does not compare two builds: the faster one runs more guest instructions.)
+  - [x] 32-bit x86 hosts, found with the 32-bit build of 2026-12-20: dynamic_rec crashed at MUL/IMUL
+    of a dword since f8e8bfbf7 (stack cleanup of a fastcall helper), and dynamic_x86 did not check
+    the segment limit of 64/80-bit FPU operands. Run src/tools/cputest/run.sh on a 32-bit build
+    after changes to the dynamic cores.
   - [ ] Windows 2000 setup from its four boot floppies stops with STOP 7B (INACCESSIBLE_BOOT_DEVICE)
     when the kernel starts, on dynamic_x86 before and after the STI change alike: second value
     C0000034 without a floppy controller, C0000167 with "[fdc, primary] enable=true". Not looked
