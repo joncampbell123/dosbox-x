@@ -1,4 +1,6 @@
 Next version:
+  - [AI] dynamic_rec on 32-bit x86 hosts: fixed a crash at the first MUL or
+    IMUL of a dword.
   - [AI] All emulated CPU cores: an interrupt could come directly after STI,
     without the delay of one instruction, when the emulated time slice ended
     at the STI. Rare, and at the wrong moment able to crash a guest OS.
