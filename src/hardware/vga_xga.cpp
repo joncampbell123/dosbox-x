@@ -1690,6 +1690,94 @@ void XGA_DrawWait(Bitu val, Bitu len) {
 	}
 }
 
+/* One row of a S3 blit, n pixels from src to dst (the first pixels to do; step is +1 or -1). The mix is a
+ * truth table of source and destination: m[0] where both are 1, m[1] source only, m[2] destination
+ * only, m[3] none. */
+template <typename T> static void XGA_BlitRow(T *dst,const T *src,const uint32_t n,const intptr_t step,const T pixmask,const bool copy,const T m[4],const bool solid,const T color) {
+	if (copy && !solid) {
+		const T *s0 = step > 0 ? src : src-(n-1u);
+		T *d0 = step > 0 ? dst : dst-(n-1u);
+		if (pixmask == (T)~(T)0 && (s0+n <= d0 || d0+n <= s0)) {
+			memcpy(d0,s0,n*sizeof(T));
+			return;
+		}
+		/* overlapping: pixel by pixel in the direction of the blit, as the hardware does */
+		for (uint32_t i=0;i < n;i++,src+=step,dst+=step) *dst = (T)(*src & pixmask);
+		return;
+	}
+	if (solid) {
+		for (uint32_t i=0;i < n;i++,dst+=step) {
+			const T d = *dst;
+			*dst = (T)(((color & d & m[0]) | (color & ~d & m[1]) | (~color & d & m[2]) | (~color & ~d & m[3])) & pixmask);
+		}
+		return;
+	}
+	for (uint32_t i=0;i < n;i++,src+=step,dst+=step) {
+		const T s = *src, d = *dst;
+		*dst = (T)(((s & d & m[0]) | (s & ~d & m[1]) | (~s & d & m[2]) | (~s & ~d & m[3])) & pixmask);
+	}
+}
+
+template <typename T> static bool XGA_BlitRectFast(const Bitu val,const unsigned int mixmode,const T pixmask) {
+	const int64_t w = (int64_t)xga.MAPcount+1, h = (int64_t)xga.MIPcount+1;
+	const bool right = (val & 0x20u) != 0, down = (val & 0x80u) != 0;
+	const int64_t pixels = (int64_t)(XGA_MemSize()/sizeof(T)), pitch = (int64_t)XGA_SCREEN_WIDTH;
+	const bool solid = (mixmode & 0x60u) != 0x60u;
+	const T color = (T)((mixmode & 0x20u) ? xga.forecolor : xga.backcolor);
+
+	/* the part inside the scissors, in steps from the first pixel and row */
+	const int64_t dx = xga.destx, dy = xga.desty;
+	int64_t x0 = right ? (int64_t)xga.scissors.x1-dx : dx-(int64_t)xga.scissors.x2;
+	int64_t x1 = right ? (int64_t)xga.scissors.x2-dx : dx-(int64_t)xga.scissors.x1;
+	int64_t y0 = down ? (int64_t)xga.scissors.y1-dy : dy-(int64_t)xga.scissors.y2;
+	int64_t y1 = down ? (int64_t)xga.scissors.y2-dy : dy-(int64_t)xga.scissors.y1;
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > w-1) x1 = w-1;
+	if (y1 > h-1) y1 = h-1;
+	if (x0 > x1 || y0 > y1) return true;	/* nothing to draw */
+
+	/* all of it in video memory, source and destination, else the pixel loop decides */
+	const int64_t sx = right ? 1 : -1, sy = down ? 1 : -1;
+	const int64_t srcpos = (int64_t)xga.cury*pitch + (int64_t)xga.curx, dstpos = dy*pitch + dx;
+	const int64_t cols[2] = { x0*sx, x1*sx }, rows[2] = { y0*sy*pitch, y1*sy*pitch };
+	for (unsigned int i=0;i < 4;i++) {
+		const int64_t o = cols[i & 1u] + rows[i >> 1u];
+		if (dstpos+o < 0 || dstpos+o >= pixels) return false;
+		if (!solid && (srcpos+o < 0 || srcpos+o >= pixels)) return false;
+	}
+	/* a source left of or above 0: the pixel loop too */
+	if (!solid && ((int64_t)xga.curx+cols[0] < 0 || (int64_t)xga.curx+cols[1] < 0)) return false;
+
+	/* destination bits for source/destination = 1/1, 1/0, 0/1, 0/0 of XGA_GetMixResult() */
+	static const uint8_t table[16] = { 0x5,0x0,0xF,0xA,0x3,0x6,0x9,0xC,0x7,0xB,0xD,0xE,0x8,0x4,0x2,0x1 };
+	const uint8_t t = table[mixmode & 0xFu];
+	const T m[4] = { (T)((t & 8u) ? ~(T)0 : 0), (T)((t & 4u) ? ~(T)0 : 0), (T)((t & 2u) ? ~(T)0 : 0), (T)((t & 1u) ? ~(T)0 : 0) };
+
+	T * const mem = (T*)vga.mem.linear;
+	for (int64_t y=y0;y <= y1;y++) {
+		const int64_t o = x0*sx + y*sy*pitch;
+		XGA_BlitRow<T>(mem+dstpos+o,solid ? nullptr : mem+srcpos+o,(uint32_t)(x1-x0+1),(intptr_t)sx,pixmask,(mixmode & 0xFu) == 7u,m,solid,color);
+	}
+	return true;
+}
+
+/* S3 blits with one mix for all pixels and no color compare, a row at a time: the same result as the pixel
+ * loop of XGA_BlitRect(). Returns false, nothing done, for those that need the loop. */
+static bool XGA_BlitRectRows(const Bitu val) {
+	if (xga_mem_base != NULL || ((xga.pix_cntl >> 6) & 3u) != 0 || (xga.control1 & 0x100u)) return false;
+	if ((xga.curcommand & 0x11u) != 0x11u) return false;
+	const unsigned int mixmode = (unsigned int)xga.foremix;
+	if ((mixmode & 0x60u) == 0x40u) return false;	/* host data */
+	switch (XGA_COLOR_MODE) {
+		case M_LIN8:	return XGA_BlitRectFast<uint8_t>(val,mixmode,0xFFu);
+		case M_LIN15:	return XGA_BlitRectFast<uint16_t>(val,mixmode,0x7FFFu);
+		case M_LIN16:	return XGA_BlitRectFast<uint16_t>(val,mixmode,0xFFFFu);
+		case M_LIN32:	return XGA_BlitRectFast<uint32_t>(val,mixmode,0xFFFFFFFFu);
+		default:	return false;
+	}
+}
+
 void XGA_BlitRect(Bitu val) {
 	uint32_t xat, yat;
 	Bitu srcdata;
@@ -1700,6 +1788,9 @@ void XGA_BlitRect(Bitu val) {
 	Bitu destval;
 
 	Bits srcx, srcy, tarx, tary, dx, dy;
+
+	xga_poly_fill = false;
+	if (XGA_BlitRectRows(val)) return;
 
 	dx = -1;
 	dy = -1;

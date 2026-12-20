@@ -1,4 +1,7 @@
 Next version:
+  - [AI] S3 graphics: the BitBLT command draws a row at a time instead of pixel
+    by pixel, for blits with one mix and no color compare. The Sims: about 8%
+    less host CPU time.
   - [AI] dynamic_x86 and dynamic_rec: PUSHA, POPA and LEAVE check the stack
     segment limit.
   - [AI] Normal core: PUSHA, POPA and LEAVE no longer change ESP when they stop
