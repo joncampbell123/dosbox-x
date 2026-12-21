@@ -1,5 +1,13 @@
 Next version:
-  - 
+  - macOS: Add missing headers to avoid compile error. (maron2000)
+  - midi_synth.h: Prevent soundfont search from choosing a directory. (Leo3418)
+  - localDrive::FindFirst Keep directory search state when returning a volume 
+    label (maron2000)
+  - Find_SoundFont(): Break from loop when soundfont is found. (maron2000)
+  - NE2000: Re-evaluate IRQ when IMR is written. (maron2000)
+  - macOS: Use MacPorts for Intel builds. (maron2000)
+  - Linux: Avoid unnecessary working-directory prompt on startup (rderooy)
+  - Bump ESFMu to ver. 1.3.1 (maron2000)
 
 2026.12.01:
   - Fixed code bug that only enabled EXEPACK handling for OSFREE builds.
