@@ -1226,6 +1226,125 @@ table) through memory. Branch prediction is not the problem.
 - IRQ/DMA routing (which assigned to PCI, which assigned to ISA)
 
 
+# ACPI emulation
+
+Goal: ACPI that Windows 98, 98 SE, ME, 2000 and XP detect, install and use:
+soft power-off, the power button, and PCI interrupt routing. APM stays for
+guests that use it.
+
+What is there (read from the source 2026-12-22, no guest was run with it):
+`acpi=` in [dosbox] (default off), an ACPI table area below FFFF0000h, the
+RSD PTR, RSDT, FACS, FACP and a small DSDT made by BuildACPITable() with the
+experimental AML writer (ACPIAMLWriter), and the PM1a event/control, PM timer
+and SMI_CMD ports at 820h-83Fh. All of it is in `src/ints/bios.cpp`, except
+the table memory in `src/hardware/memory.cpp`.
+
+## Power button
+
+- [ ] Make the mapper shortcut "APM power button" (`pwrbutton`,
+  `src/gui/sdlmain.cpp`) the "APM/ACPI power button". Keep the event name
+  `pwrbutton`, so existing mapper files still work.
+- [ ] One press must reach the interface the guest uses: the ACPI power
+  button event (PWRBTN_STS and the SCI) when the guest has enabled ACPI, the
+  APM event otherwise. PowerManagementEnabledButton() already calls
+  ACPI_PowerButtonEvent() when SCI_EN is set, but then returns the APM state:
+  with ACPI and no APM connection GEN_PowerButton() logs that the guest is
+  not using power management, and with both the press is sent twice.
+- [ ] Test it in the guests: Windows should do what its power button setting
+  says (shut down, standby). Update the help text of `apm power button event`
+  to say that it only applies to APM.
+
+## Known problems in the current code
+
+- [ ] DSDT with PCI enabled: Device (PCI0) is never closed (no DeviceOpEnd()
+  in the pcibus_enable branch). ScopeOpEnd() then closes the device, and
+  Scope (\_SB) keeps its placeholder length, so the table is malformed. Make
+  the AML writer fail when packages are still open at the end.
+- [ ] No \_S5 object, and SLP_TYPx/SLP_EN writes to PM1_CNT are ignored: a
+  guest cannot power off through ACPI. Connect S5 to the same exit path as
+  APM power-off.
+- [ ] The SCI is only ever raised: ACPI_SCI_Check() never lowers IRQ 9 when
+  the status bits are cleared. It should be a level-triggered, shareable
+  interrupt.
+- [ ] TMR_STS is set when the 24-bit PM timer wraps. The specification sets
+  it on every change of the top bit, twice as often.
+- [ ] The ports only answer 16-bit (PM1) and 32-bit (timer) accesses. The
+  specification allows byte accesses to the PM1 registers too.
+- [ ] GBL_RLS is only logged; the global lock and GBL_STS are not emulated.
+- [ ] INT 15h E820h does not report the ACPI tables (type 3, ACPI reclaim)
+  or the FACS (type 4, NVS).
+- [ ] `acpi=` offers versions up to 6.0, but only 1.0 and 1.0b do anything;
+  the others leave ACPI off without a message, see the next section.
+- [ ] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
+  reserved size` are never read. Implement or remove them.
+- [ ] Save states do not contain the ACPI registers or the table memory.
+
+## ACPI version (`acpi=`)
+
+The setting decides which version of the specification is emulated, so
+everything the guest can see has to follow it (ACPI_version, 100h = 1.0,
+10Bh = 1.0b). 1.0 and 1.0b differ only in the log so far.
+
+Reference: `apis/acpi` in the decomp-doc repository, compiled from every
+edition from 1.0 to 6.6. Its "Since" columns say which edition added each
+table, field, flag, object and AML opcode.
+
+- [ ] Do 1.0 and 1.0b first (Windows 98 to XP), then the later versions. Until
+  a version is done, selecting it must log a warning instead of silently
+  leaving ACPI off.
+- [ ] Table layouts per version:
+
+  | `acpi=`      | RSDP revision | Root tables | FADT revision, length |
+  |--------------|---------------|-------------|-----------------------|
+  | 1.0, 1.0b    | 0 (20 bytes)  | RSDT        | 1, 116                |
+  | 2.0 to 2.0c  | 2 (36 bytes)  | RSDT + XSDT | 3, 244                |
+  | 3.0 to 3.0b  | 2             | RSDT + XSDT | 4, 244                |
+  | 4.0, 4.0a    | 2             | RSDT + XSDT | 4, 244                |
+  | 5.0, 5.0a    | 2             | RSDT + XSDT | 5, 268                |
+  | 6.0          | 2             | RSDT + XSDT | 6.0, 276              |
+
+- [ ] FADT flags and fields only from the version that added them: DCK_CAP
+  1.0b, the reset register and the 64-bit X_ fields 2.0, and so on.
+- [ ] AML: the writer must not emit opcodes that the selected version does not
+  have (the opcode enums in bios.cpp already note the version). DSDT revision
+  1 means 32-bit integers, 2 means 64-bit ones (2.0).
+- [ ] Methods: \_OSI is new in 3.0, guests before it are told apart by \_OS.
+- [ ] Test with more than one version: the same guest should work with every
+  version it supports, and a later version should not break older guests.
+
+## Windows 98 to Windows XP
+
+- [ ] Check the tables outside the guest first: dump them and decompile them
+  with iasl (ACPICA), and look at them with a Linux guest, which logs AML
+  errors.
+- [ ] DSDT: describe the machine that is emulated. PCI0 with its bus number,
+  I/O and memory windows in _CRS; the ISA bridge and the motherboard devices
+  (PIC, DMA, PIT, RTC, keyboard, mouse, FPU, COM, LPT, floppy) with the
+  resources of the current settings; the reserved ports of the ACPI
+  registers; \_PR processor object.
+- [ ] PCI interrupt routing: _PRT, and link devices (_CRS/_PRS/_SRS/_DIS) on
+  the PIRQ registers. This depends on the PIIX IRQ routing in the section
+  above.
+- [ ] Put the registers where the chipset has them when PIIX4 is emulated:
+  the PIIX4 power management function (8086:7113) with its PMBASE register.
+  Only the PIIX4 IDE function (7111) exists now.
+- [ ] No duplicate devices: the PnP BIOS reports the same motherboard devices
+  as the DSDT. See which one each Windows version uses in ACPI mode.
+- [ ] Find out how each version decides to use ACPI. As far as known, Windows
+  98 setup needs `setup /p j` (or the BIOS in its list), and Windows 2000/XP
+  choose the HAL during setup and distrust old BIOS dates; the emulated BIOS
+  date is 01/01/92. A date setting may be needed when ACPI is on.
+- [ ] Sleep states after S5 works: S1 first, then possibly S3 (needs the
+  FACS waking vector) and the RTC alarm. S4 (hibernate) of Windows 2000/XP
+  only needs a working power-off.
+- [ ] Test each version, both a new installation with ACPI and an existing
+  APM installation with `acpi=off`: boot, Device Manager without conflicts,
+  shutdown powers off, power button, sound/network/IDE interrupts. Run with
+  the normal, dynamic and KVM cores.
+- [ ] When this works, remove the "very experimental" warning from the
+  `acpi` help text and decide whether the default should change.
+
+
 # S3 emulation
 
 - Add a dosbox.conf setting for the S3 memory clock (MCLK, SR10/SR11), next
