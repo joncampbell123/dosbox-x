@@ -1232,7 +1232,8 @@ Goal: ACPI that Windows 98, 98 SE, ME, 2000 and XP detect, install and use:
 soft power-off, the power button, and PCI interrupt routing. APM stays for
 guests that use it.
 
-What is there (read from the source 2026-12-22, no guest was run with it):
+What is there (no guest that uses ACPI was run with it yet; a Windows 98
+installed with APM boots and powers off with `acpi=1.0b`):
 `acpi=` in [dosbox] (default off), an ACPI table area below FFFF0000h, the
 RSD PTR, RSDT, FACS, FACP and a small DSDT made by BuildACPITable() with the
 experimental AML writer (ACPIAMLWriter), and the PM1a event/control, PM timer
@@ -1241,35 +1242,23 @@ the table memory in `src/hardware/memory.cpp`.
 
 ## Power button
 
-- [ ] Make the mapper shortcut "APM power button" (`pwrbutton`,
-  `src/gui/sdlmain.cpp`) the "APM/ACPI power button". Keep the event name
-  `pwrbutton`, so existing mapper files still work.
-- [ ] One press must reach the interface the guest uses: the ACPI power
-  button event (PWRBTN_STS and the SCI) when the guest has enabled ACPI, the
-  APM event otherwise. PowerManagementEnabledButton() already calls
-  ACPI_PowerButtonEvent() when SCI_EN is set, but then returns the APM state:
-  with ACPI and no APM connection GEN_PowerButton() logs that the guest is
-  not using power management, and with both the press is sent twice.
+- [x] The mapper shortcut `pwrbutton` is the "APM/ACPI power button": a press
+  is an ACPI power button event (PWRBTN_STS and the SCI) when the guest has
+  enabled ACPI, an APM event otherwise. Checked with
+  `src/tools/acpitest` (ACPI) and Windows 98 (APM, suspends).
 - [ ] Test it in the guests: Windows should do what its power button setting
-  says (shut down, standby). Update the help text of `apm power button event`
-  to say that it only applies to APM.
+  says (shut down, standby). Not tested with ACPI in Windows yet.
 
 ## Known problems in the current code
 
-- [ ] DSDT with PCI enabled: Device (PCI0) is never closed (no DeviceOpEnd()
-  in the pcibus_enable branch). ScopeOpEnd() then closes the device, and
-  Scope (\_SB) keeps its placeholder length, so the table is malformed. Make
-  the AML writer fail when packages are still open at the end.
-- [ ] No \_S5 object, and SLP_TYPx/SLP_EN writes to PM1_CNT are ignored: a
-  guest cannot power off through ACPI. Connect S5 to the same exit path as
-  APM power-off.
-- [ ] The SCI is only ever raised: ACPI_SCI_Check() never lowers IRQ 9 when
-  the status bits are cleared. It should be a level-triggered, shareable
-  interrupt.
-- [ ] TMR_STS is set when the 24-bit PM timer wraps. The specification sets
-  it on every change of the top bit, twice as often.
-- [ ] The ports only answer 16-bit (PM1) and 32-bit (timer) accesses. The
-  specification allows byte accesses to the PM1 registers too.
+Fixed 2026-12-22, checked with `src/tools/acpitest` on the normal, dynamic_x86,
+dynamic_rec and KVM cores, and iasl/acpiexec: Device (PCI0) was not closed,
+resource template checksums were wrong, no \_S5 and no power-off, the SCI was
+never released, TMR_STS came half as often as it should, no byte accesses to
+the PM1 registers, and the PM timer returned more than 24 bits.
+
+- [ ] The SCI has IRQ 9 alone: another device on IRQ 9 lowers or raises the line
+  without regard to it. Sharing needs a line state per source in the PIC.
 - [ ] GBL_RLS is only logged; the global lock and GBL_STS are not emulated.
 - [ ] INT 15h E820h does not report the ACPI tables (type 3, ACPI reclaim)
   or the FACS (type 4, NVS).
