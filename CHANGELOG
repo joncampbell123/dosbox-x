@@ -1,4 +1,17 @@
 Next version:
+  - [AI] ACPI (acpi=1.0 and 1.0b): Windows 98 can be installed with ACPI
+    ("setup /p j"), shuts down through S5 and reacts to the ACPI power
+    button. The DSDT now describes the PCI bus with its windows and
+    interrupt routing, the processor, and the motherboard devices with the
+    resources of the current settings, INT 15h E820h reports the ACPI
+    tables, and there is a general purpose event block, without which
+    ACPI.SYS of Windows 98 crashes. acpi=2.0 and later, which are not
+    implemented, log a warning.
+  - [AI] PCI: the ROM BIOS alias at the top of memory (and the ACPI tables)
+    are no longer lost when the guest writes FFFFFFFFh to the base address
+    register of the video card or the Voodoo to get its size. A guest that
+    restarted after that could hang in an endless loop with the dynamic
+    core.
   - [AI] ACPI (acpi=1.0 and 1.0b, still experimental): the guest can power
     off through S5, and the "APM power button" mapper shortcut is now the
     "APM/ACPI power button", an ACPI power button event for guests that have

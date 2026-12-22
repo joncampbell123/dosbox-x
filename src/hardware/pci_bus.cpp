@@ -428,6 +428,16 @@ static void InitializePCI(void) {
 	initialized=true;
 }
 
+/* Interrupt pin (0=none 1=INTA#) and line of a device, for the ACPI tables. False if there is no such device. */
+bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &line) {
+	if (bus >= PCI_MAX_PCIBUSSES || slot >= PCI_MAX_PCIDEVICES) return false;
+	const PCI_Device *dev = pci_devices[bus][slot];
+	if (dev == NULL) return false;
+	pin = dev->config[0x3d];
+	line = dev->config[0x3c];
+	return true;
+}
+
 bool UnregisterPCIDevice(PCI_Device* device) {
 	unsigned int bus,dev;
 

@@ -134,11 +134,8 @@ class ACPIPageHandler : public PageHandler {
 
 static ACPIPageHandler acpi_mem_handler;
 
-PageHandler* acpi_memio_cb(MEM_CalloutObject &co,Bitu phys_page) {
-	(void)co;//UNUSED
-	(void)phys_page;//UNUSED
-
-	if (ACPI_buffer != NULL && ACPI_REGION_SIZE != 0 && phys_page >= (ACPI_BASE/4096) && phys_page < ((ACPI_BASE+ACPI_REGION_SIZE)/4096))
+static PageHandler* acpi_page_handler(Bitu phys_page) {
+	if (acpi_mem_setup && ACPI_buffer != NULL && ACPI_REGION_SIZE != 0 && phys_page >= (ACPI_BASE/4096) && phys_page < ((ACPI_BASE+ACPI_REGION_SIZE)/4096))
 		return &acpi_mem_handler;
 
 	return NULL;
@@ -428,7 +425,24 @@ template <enum MEM_Type_t iotype> static unsigned int MEM_Gen_Callout(Bitu &ret,
     return match;
 }
 
+/* Alias of the ROM BIOS at the top of memory, set by MEM_map_ROM_alias_physmem() */
+static Bitu rom_alias_first_page = 1,rom_alias_last_page = 0;
+
+/* The ROM BIOS alias and the ACPI tables stay where they are, whatever a PCI device decodes. An OS writes FFFFFFFFh to
+ * a PCI base address register to get the size, which puts the device over them for a moment. When it moves away, these
+ * pages have to come back instead of becoming unmapped. */
 static unsigned int MEM_Motherboard_Callout(Bitu &ret,PageHandler* &f,Bitu page) {
+    if (page >= rom_alias_first_page && page <= rom_alias_last_page) {
+        f = &rom_page_alias_handler;
+        return 1;
+    }
+
+    PageHandler *acpi = acpi_page_handler(page);
+    if (acpi != NULL) {
+        f = acpi;
+        return 1;
+    }
+
     return MEM_Gen_Callout<MEM_TYPE_MB>(ret,f,page);
 }
 
@@ -1948,6 +1962,9 @@ bool MEM_map_ROM_alias_physmem(Bitu start,Bitu end) {
 
     for (p=start;p <= end;p++)
         memory.phandlers[p] = &rom_page_alias_handler;
+
+    rom_alias_first_page = start;
+    rom_alias_last_page = end;
 
     MEM_MapChanged(start,end+1-start);
     PAGING_ClearTLB();

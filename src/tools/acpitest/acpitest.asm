@@ -69,6 +69,33 @@
 	mov dx,m_dsdt
 	call result
 
+; INT 15h E820h: the tables must be in ACPI memory (type 3 or 4)
+	xor ebx,ebx
+.e:	mov di,buf
+	mov ecx,20
+	mov edx,'PAMS'
+	mov eax,0E820h
+	int 15h
+	mov al,1
+	jc .edone
+	mov eax,[rsdt]
+	sub eax,[buf]
+	jb .en
+	cmp eax,[buf+8]
+	jae .en
+	cmp dword [buf+4],0
+	jne .en
+	mov al,[buf+16]
+	sub al,3
+	cmp al,1
+	seta al
+	jmp .edone
+.en:	or ebx,ebx
+	jnz .e
+	mov al,1
+.edone:	mov dx,m_e820
+	call result
+
 	call hook
 	cmp byte [mode],'O'
 	je poweroff
@@ -129,6 +156,12 @@
 	add dx,2
 	xor ax,ax
 	out dx,ax
+
+; GPE0 block: Windows 98 needs one. The enable register keeps its value and nothing is signalled
+	mov esi,[facp]
+	call gpeinfo
+	mov dx,m_gpe
+	call result
 
 ; the timer stays in 24 bits and TMR_STS comes about every 2.34 seconds (43 BIOS ticks)
 	mov dx,[evt]
@@ -329,6 +362,28 @@ result:	push ax
 	ret
 
 ; write the table at fs:esi to the file dx
+; al = 0 if the FACP has a GPE0 block with a working enable register and a clear status
+gpeinfo:
+	a32 mov dx,[fs:esi+80]		; GPE0_BLK
+	a32 mov bl,[fs:esi+92]		; GPE0_BLK_LEN
+	mov al,1
+	cmp bl,2
+	jb .done
+	xor bh,bh
+	shr bx,1			; the second half is the enable register
+	in al,dx
+	mov cl,al
+	add dx,bx
+	mov al,5Ah
+	out dx,al
+	in al,dx
+	xor al,5Ah
+	or cl,al
+	xor al,al
+	out dx,al
+	mov al,cl
+.done:	ret
+
 dump:	mov ah,3Ch
 	xor cx,cx
 	int 21h
@@ -386,9 +441,11 @@ m_rsdp	db 'RSD PTR checksum: $'
 m_rsdt	db 'RSDT checksum: $'
 m_facp	db 'FACP checksum: $'
 m_dsdt	db 'DSDT checksum: $'
+m_e820	db 'Tables in ACPI memory (E820h): $'
 m_sci0	db 'SCI_EN off at start: $'
 m_sci1	db 'SCI_EN after ACPI_ENABLE: $'
 m_width	db 'PM1 enable by byte/word/dword: $'
+m_gpe	db 'GPE0 block: $'
 m_tmr	db 'TMR_STS interval: $'
 m_tmr24	db 'PM timer in 24 bits: $'
 m_once	db 'One SCI for each event: $'

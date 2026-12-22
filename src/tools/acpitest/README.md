@@ -1,7 +1,7 @@
 # ACPI test for DOS
 
 `ACPITEST.COM` checks the ACPI 1.0/1.0b emulation (`acpi=1.0` or `1.0b` in [dosbox]) from real mode:
-table checksums, ACPI_ENABLE/SCI_EN, byte, word and dword access to the PM1 registers, the PM timer
+table checksums, the tables in the E820h memory map, ACPI_ENABLE/SCI_EN, the GPE0 block, byte, word and dword access to the PM1 registers, the PM timer
 and TMR_STS, and that the SCI comes once for each event and is released.
 
     nasm -f bin -o ACPITEST.COM acpitest.asm
