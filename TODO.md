@@ -1360,14 +1360,17 @@ table, field, flag, object and AML opcode.
   `acpi=1.0b`. The reason is the BIOS date, not ACPI: with 01/01/92 XP ignores
   the PCI bus and finds the disk by the PnP BIOS (PNP0600); with a newer date
   (12/31/92 is enough, also with `acpi=off`) it finds the PCI bus and no
-  longer the disk. With `enable pci bus=false` it boots with ACPI on (KVM and
-  dynamic_x86) and works as with `acpi=off`: "safe to turn off" at shutdown
-  (seen on dynamic_x86), the power button does nothing. XP installed with ACPI
-  hangs at a black screen with `acpi=off`.
+  longer the disk. With `bios date=01/01/92` (or `enable pci bus=false`) it
+  boots with ACPI on (KVM and dynamic_x86) and works as with `acpi=off`: "safe
+  to turn off" at shutdown, the power button does nothing. XP installed with
+  ACPI hangs at a black screen with `acpi=off`.
 - [ ] With `acpi=off`, XP does not see the PCI bus because of the date
-  01/01/92 (ES1371 and other PCI cards not found). A newer date would break
-  existing installations, so it would have to be a setting. Windows 2000 not
-  checked.
+  01/01/92 (ES1371 and other PCI cards not found). With `bios date=12/31/99`
+  its setup sees the bus, but not the devices of the PnP BIOS: 7Bh, or "did not
+  find a keyboard" with `pci bus master=piix4`. A PCI to ISA bridge is missing:
+  with a minimal one (8086:7110, class 0601h, configuration space only) in a
+  test build, setup got to copying files with and without piix4. An XP that was
+  installed without PCI still stops with 7Bh. Windows 2000 not checked.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
