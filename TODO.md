@@ -1279,8 +1279,11 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   and DMA (normal, dynamic_x86 and KVM cores).
   The contents of the disk image are not in a save state: it has to be the
   image as it was when the state was saved.
-- [ ] Save states: the PCI configuration space of the other devices and the time
-  stamp counter of the KVM vCPU are not saved.
+- [x] Save states: the PCI configuration space of the other devices (component
+  "PCI": the writable bits, for the same device in the same slot) and the time
+  stamp counter as of the moment of saving, also the KVM vCPU's. Test:
+  src/tools/pcistate/pcistate.py (from each core to each core). For the Voodoo
+  only its window is restored: the state of the chip is not in save states.
 
 ## ACPI version (`acpi=`)
 
