@@ -1262,9 +1262,9 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 - [x] INT 15h E820h reports the ACPI region. All of it is type 4 (NVS), also
   the tables: they are in memory of their own, not in RAM that the guest
   could reclaim.
-- [ ] The GPE0 block (82Ch) only has its registers, no device signals an event
-  there. It must exist: ACPI.SYS of Windows 98 allocates 0 bytes for its
-  event table without one and crashes in the VMM.
+- [x] The GPE0 block (82Ch) has events for the keyboard (3) and the mouse (4) as
+  wake-up devices. It must exist in any case: ACPI.SYS of Windows 98 allocates
+  0 bytes for its event table without one and crashes in the VMM.
 - [ ] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
   reserved size` are never read. Implement or remove them.
 - [x] Save states contain the ACPI registers, the PM timer event and the table
@@ -1275,6 +1275,8 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   "IDE"). Checked with Windows XP: saved while it copies files, loaded in
   another session, the copies compared; and with a DOS program that checks
   every sector it reads and writes by bus master DMA and READ/WRITE MULTIPLE.
+  The CD-ROM drive the same way, saved while a DOS program reads sectors by PIO
+  and DMA (normal, dynamic_x86 and KVM cores).
   The contents of the disk image are not in a save state: it has to be the
   image as it was when the state was saved.
 - [ ] Save states: the PCI configuration space of the other devices and the time
@@ -1335,9 +1337,15 @@ table, field, flag, object and AML opcode.
   `setup /p j`. Windows 2000/XP setup want a BIOS date of 01/01/1999 or later
   (ACPIBiosDate in TXTSETUP.SIF) or a BIOS in their list, so the BIOS date is
   12/31/99 instead of 01/01/92 while ACPI is on.
-- [ ] Sleep states after S5 works: S1 first, then possibly S3 (needs the
-  FACS waking vector) and the RTC alarm. S4 (hibernate) of Windows 2000/XP
-  only needs a working power-off.
+- [x] S1 (standby): `ACPITEST B` on the normal, dynamic_x86, dynamic_rec and KVM
+  cores, Windows XP (KVM and dynamic_x86; its S3 driver needs VBE/PM, INT 10h
+  AX=4F10h) and Windows 2000 (KVM). Also saved in standby and loaded in another
+  session.
+- [ ] Windows 2000 wakes by the power button but not by a key: check whether it
+  leaves the keyboard event off by default (Device Manager, power management).
+- [ ] S1 in Windows 98: not tested, needs an installation with ACPI.
+- [ ] Possibly S3 (needs the FACS waking vector) and the RTC alarm. S4
+  (hibernate) of Windows 2000/XP only needs a working power-off.
 - [x] Windows 98 (first edition): new installation with `setup /p j`, Device
   Manager without conflicts, shutdown, power button; KVM and dynamic_x86.
 - [x] Windows XP (new installation) and Windows 2000 (upgrade from Windows 98,
