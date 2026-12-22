@@ -1334,10 +1334,6 @@ table, field, flag, object and AML opcode.
   `cputype=pentium_ii`: both choose the ACPI HAL, Device Manager without
   conflicts, ES1371 on IRQ 11, power button. Both also boot, play sound on the
   ES1371 and shut down from the Start menu on dynamic_x86.
-- [ ] Windows 2000 text mode setup does not find its files on the CD ("Setup
-  was unable to verify drive C:"), with ACPI on or off. `winnt32
-  /makelocalsource` avoids it. Not known yet whether it is the ATAPI
-  emulation or the rebuilt CD image of the test.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
