@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Save states contain CR4, the SYSENTER MSRs and the time stamp
+    counter base, and CR0.WP takes effect after loading. Windows XP crashed
+    with a blue screen (STOP 7F) when its state was loaded in another
+    session.
   - [AI] Save states contain the ACPI registers, the PM timer event and the
     memory with the ACPI tables. A guest that uses ACPI lost its ACPI
     interrupts (timer, power button) when its state was loaded in another

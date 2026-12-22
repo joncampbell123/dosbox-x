@@ -5974,8 +5974,68 @@ void setBytes(std::istream& stream) override
     CPU_Core_Dynrec_Cache_Reset();
 #endif
 
+    // paging has its own copy of CR0.WP
+    if (CPU_ArchitectureType >= CPU_ARCHTYPE_486OLD) PAGING_SetWP((cpu.cr0 & CR0_WRITEPROTECT) != 0);
+
     // the DR0-DR3 breakpoints of the loaded debug registers (with paging loaded, for the watched pages)
     CPU_DebugRegsChanged();
 }
 } dummy;
+
+/* The registers that the "CPU" component does not have. Windows XP crashes without them when its state is loaded in
+ * another session. Optional: states saved before it still load. The name puts it after "CPU" in the loading order. */
+class SerializeCPUSystem : public SerializeGlobalPOD
+{
+public:
+SerializeCPUSystem() : SerializeGlobalPOD("CPU_System")
+{}
+
+bool optional() const override { return true; }
+
+private:
+static const uint8_t version = 1;
+
+void getBytes(std::ostream& stream) override
+{
+    SerializeGlobalPOD::getBytes(stream);
+
+    const uint8_t v = version, psn = p3psn.enabled ? 1 : 0;
+    const uint32_t cr4 = (uint32_t)cpu.cr4;
+    const double tsc_time = (double)rdtsc_pic_base; /* fixed-width on disk */
+    WRITE_POD( &v, v );
+    WRITE_POD( &cr4, cr4 );
+    WRITE_POD( &cpu_sep_cs, cpu_sep_cs );
+    WRITE_POD( &cpu_sep_esp, cpu_sep_esp );
+    WRITE_POD( &cpu_sep_eip, cpu_sep_eip );
+    WRITE_POD( &rdtsc_count_base, rdtsc_count_base );
+    WRITE_POD( &tsc_time, tsc_time );
+    WRITE_POD( &psn, psn );
+}
+
+void setBytes(std::istream& stream) override
+{
+    SerializeGlobalPOD::setBytes(stream);
+
+    uint8_t v = 0, psn = 0;
+    uint32_t cr4 = 0;
+    double tsc_time = 0;
+    READ_POD( &v, v );
+    if (v != version) {
+        LOG_MSG("CPU: save state version %u not supported, CR4 and the MSRs are not loaded",(unsigned int)v);
+        return;
+    }
+    READ_POD( &cr4, cr4 );
+    READ_POD( &cpu_sep_cs, cpu_sep_cs );
+    READ_POD( &cpu_sep_esp, cpu_sep_esp );
+    READ_POD( &cpu_sep_eip, cpu_sep_eip );
+    READ_POD( &rdtsc_count_base, rdtsc_count_base );
+    READ_POD( &tsc_time, tsc_time );
+    READ_POD( &psn, psn );
+    rdtsc_pic_base = (pic_tickindex_t)tsc_time;
+    p3psn.enabled = psn != 0;
+
+    CPU_SET_CRX(4,cr4);
+    PAGING_ClearTLB(); /* CR4.PSE changes how the page tables are read */
+}
+} dummy_system;
 }
