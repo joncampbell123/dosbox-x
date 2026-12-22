@@ -26,6 +26,7 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <sstream>
 #include "dosbox.h"
 #include "inout.h"
 #include "pic.h"
@@ -277,6 +278,7 @@ public:
     bool allow_writing;
     bool irq_signal;
     bool dma_cmd = false;       /* the command in progress transfers its data by DMA (bus master) */
+    bool state_loaded = false;  /* the save state being loaded has this device (IDE_RestoreEvents) */
     bool motor_on;
     bool asleep;
     bool slave;
@@ -10001,4 +10003,337 @@ void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
 		name = std::string(bname) + "_saveimg";
 		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
 	}
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Save states
+ *
+ * The guest sets up the drives once, at boot: a drive that forgets it (the SET MULTIPLE count, the
+ * transfer mode) after a state is loaded in another session takes the guest's writes in the wrong
+ * block size and drops data. The state has the registers, the settings, the buffers and the command
+ * in progress; the events are in the PIC's state, which is loaded after this. Not in it: what comes
+ * from dosbox.conf and the disk image. The contents of the disk image are not in a save state.
+ * ------------------------------------------------------------------------------------------ */
+
+/* save state table (pic.cpp) */
+void *IDE_DelayedCommand_PIC_Event = (void*)((uintptr_t)IDE_DelayedCommand);
+void *IDE_ATA_StandbyTimer_PIC_Event = (void*)((uintptr_t)IDE_ATA_StandbyTimer);
+void *IDE_ATA_FillStep_PIC_Event = (void*)((uintptr_t)IDE_ATA_FillStep);
+void *IDE_ATAPI_SpinDown_PIC_Event = (void*)((uintptr_t)IDE_ATAPI_SpinDown);
+void *IDE_ATAPI_SpinUpComplete_PIC_Event = (void*)((uintptr_t)IDE_ATAPI_SpinUpComplete);
+void *IDE_ATAPI_CDInsertion_PIC_Event = (void*)((uintptr_t)IDE_ATAPI_CDInsertion);
+void *IDE_BM_TransferDone_PIC_Event = (void*)((uintptr_t)IDE_BM_TransferDone);
+
+namespace {
+
+/* One function describes the state for both directions. Numbers have the same size on every host. */
+class IDEStateIO {
+public:
+    explicit IDEStateIO(std::ostream &s) : o(&s) { }
+    explicit IDEStateIO(std::istream &s) : i(&s) { }
+
+    bool loading() const { return i != NULL; }
+    bool good() const { return i != NULL ? !i->fail() : !o->fail(); }
+
+    void raw(void *p,size_t len) {
+        if (o != NULL) o->write((const char*)p,(std::streamsize)len);
+        else i->read((char*)p,(std::streamsize)len);
+    }
+    /* integers, bool, enum */
+    template <class T> void num(T &v) {
+        uint8_t b[8] = {};
+        host_writeq(b,(uint64_t)v);
+        raw(b,8);
+        if (loading() && good()) v = (T)host_readq(b);
+    }
+    void num(double &v) { raw(&v,sizeof(v)); }
+    template <class T,class... R> void num(T &v,R&... rest) { num(v); num(rest...); }
+
+    size_t size(size_t n) {
+        uint64_t v = n;
+        num(v);
+        if (!good() || v > 0x4000000u) {
+            if (loading()) i->setstate(std::ios::failbit);
+            return 0;
+        }
+        return (size_t)v;
+    }
+    /* vectors and maps of plain data */
+    template <class T> void vec(std::vector<T> &v) {
+        const size_t n = size(v.size());
+        if (loading()) { v.clear(); v.resize(n); }
+        if (n != 0) raw(v.data(),n * sizeof(T));
+    }
+    template <class K,class V> void map(std::map<K,V> &m) {
+        size_t n = size(m.size());
+        if (loading()) {
+            m.clear();
+            while (n-- != 0 && good()) {
+                K k = K(); V v = V();
+                num(k); item(v);
+                m[k] = v;
+            }
+        }
+        else {
+            for (auto &e : m) { K k = e.first; num(k); item(e.second); }
+        }
+    }
+private:
+    template <class T> void item(T &v) { num(v); }
+    template <class T> void item(std::vector<T> &v) { vec(v); }
+
+    std::ostream *o = NULL;
+    std::istream *i = NULL;
+};
+
+void IDE_StateDevice(IDEStateIO &s,IDEDevice &d) {
+    s.num(d.feature,d.count,d.lba[0],d.lba[1],d.lba[2]);
+    s.num(d.hob_feature,d.hob_count,d.hob_lba[0],d.hob_lba[1],d.hob_lba[2]);
+    s.num(d.command,d.drivehead,d.status,d.state);
+    s.num(d.faked_command,d.allow_writing,d.irq_signal,d.dma_cmd,d.motor_on,d.asleep);
+}
+
+void IDE_StateATA(IDEStateIO &s,IDEATADevice &d) {
+    IDE_StateDevice(s,d);
+    /* geometry and capacity as the guest set them (INITIALIZE DEVICE PARAMETERS, SET MAX, DCO) */
+    s.num(d.multiple_sector_count,d.heads,d.sects,d.cyls,d.progress_count,d.phys_heads,d.phys_sects,d.phys_cyls);
+    s.num(d.LBA,d.native_LBA,d.geo_translate);
+    s.num(d.dco_mdma,d.dco_udma,d.dco_w7,d.dco_w21,d.dco_maxlba,d.dco_reduced,d.dco_frozen);
+    s.num(d.hpa_nv_max,d.hpa_nv_set,d.hpa_by_ext,d.setmax_state,d.setmax_unlock_count);
+    s.raw(d.setmax_pw,sizeof(d.setmax_pw));
+    /* command in progress */
+    s.raw(d.sector,sizeof(d.sector));
+    s.num(d.sector_i,d.sector_total,d.cur_lba,d.cur_count,d.cur_block,d.cmd_ext,d.cmd_lba);
+    s.num(d.prev_cmd,d.prev_feature,d.prev_ok,d.last_cmd,d.last_feature,d.cmd_count_in_feature);
+    s.num(d.xk,d.xbuf_block,d.fin_err);
+    s.vec(d.xbuf);
+    s.num(d.xbuf_pos);
+    s.num(d.fill_kind,d.fill_lba,d.fill_left,d.fill_done,d.fill_rate,d.fill_background);
+    s.raw(d.fill_data,sizeof(d.fill_data));
+    s.raw(d.rw_buffer,sizeof(d.rw_buffer));
+    /* settings, transfer modes, power management */
+    s.num(d.write_cache,d.read_lookahead,d.revert_defaults,d.heads_unloaded,d.ecc_bytes);
+    s.num(d.pio_mode,d.mwdma_sel,d.udma_sel,d.rel_irq_en,d.serv_irq_en,d.queue_tag);
+    s.num(d.apm_enabled,d.aam_enabled,d.puis_enabled,d.apm_level,d.aam_level);
+    s.num(d.wrv_enabled,d.wrv_mode,d.wrv_sectors,d.wrv_done);
+    s.num(d.power,d.standby_timer_ms,d.last_activity);
+    /* mechanics */
+    s.num(d.spin_origin,d.spinning,d.spin_ready_at,d.head_cyl,d.ra_valid,d.ra_first,d.ra_next,d.ra_limit,d.ra_time);
+    s.num(d.mech_free_at,d.wb_next,d.poweron_time);
+    /* security */
+    s.num(d.sec_enabled,d.sec_locked,d.sec_frozen,d.sec_maxlevel,d.sec_erase_prepared,d.sec_master_id,d.sec_attempts);
+    s.raw(d.sec_user_pw,sizeof(d.sec_user_pw));
+    s.raw(d.sec_master_pw,sizeof(d.sec_master_pw));
+    /* SMART, logs, temperature */
+    s.num(d.smart_enabled,d.smart_autosave,d.smart_offline_status,d.selftest_status,d.selftest_sub,d.selftest_running);
+    s.num(d.selftest_start,d.selftest_end,d.selftest_fail_lba,d.selftest_will_fail,d.offline_end);
+    s.raw(d.selective_log,sizeof(d.selective_log));
+    s.vec(d.selftest_log);
+    s.raw(d.cmd_hist,sizeof(d.cmd_hist));
+    s.num(d.cmd_hist_n);
+    s.vec(d.error_log);
+    s.num(d.error_count,d.spinup_count,d.unload_count,d.poweron_count);
+    s.num(d.temp_c,d.temp_t,d.temp_min,d.temp_max,d.temp_life_min,d.temp_life_max,d.temp_interval,d.temp_hist_idx,d.temp_hist_t);
+    s.raw(d.temp_hist,sizeof(d.temp_hist));
+    s.map(d.host_logs);
+    s.map(d.unc_sectors);
+    /* streaming */
+    s.raw(d.streams,sizeof(d.streams));
+    s.vec(d.rd_stream_err);
+    s.vec(d.wr_stream_err);
+    s.num(d.rd_stream_err_count,d.wr_stream_err_count,d.stream_deadline,d.stream_rc,d.stream_se);
+    /* microcode, NV cache, SCT */
+    s.vec(d.ucode);
+    s.num(d.ucode_next,d.nvc_pm,d.nvc_min_high_s);
+    s.map(d.nvc_pinned);
+    s.num(d.sct_status,d.sct_action,d.sct_function,d.sct_erc_read,d.sct_erc_write,d.sct_wc_state,d.sct_wc_reorder);
+    s.num(d.sct_segment_init,d.sct_xfer,d.sct_lba,d.sct_count,d.sct_pattern,d.sct_ws_background,d.sct_ws_block);
+    s.raw(d.sct_ws_data,sizeof(d.sct_ws_data));
+}
+
+void IDE_StateATAPI(IDEStateIO &s,IDEATAPICDROMDevice &d) {
+    IDE_StateDevice(s,d);
+    /* command in progress */
+    s.raw(d.sector,sizeof(d.sector));
+    s.num(d.sector_i,d.sector_total,d.atapi_to_host,d.host_maximum_byte_count,d.atapi_cmd_i,d.atapi_cmd_total);
+    s.raw(d.atapi_cmd,sizeof(d.atapi_cmd));
+    s.num(d.TransferLengthRemaining,d.LBA,d.LBAnext,d.TransferLength,d.TransferSectorType,d.TransferReadCD9,d.TransferSectorSize);
+    s.num(d.rcd_type,d.rcd_flags,d.rcd_sub,d.play_start,d.play_len);
+    s.raw(d.sense,sizeof(d.sense));
+    s.num(d.sense_length);
+    s.vec(d.cd_buffer);
+    /* settings, disc and tray */
+    s.num(d.rmsn_enabled,d.rmsn_mc,d.rmsn_mcr,d.mwdma_sel,d.udma_sel,d.cur_speed);
+    s.num(d.tray_open,d.tray_moving,d.locked,d.media_event,d.power_event,d.power_state,d.loading_mode,d.has_changed);
+    s.num(d.head_lba,d.rb_valid,d.rb_first,d.rb_next,d.rb_limit,d.rb_time);
+}
+
+void IDE_StateController(IDEStateIO &s,IDEController &c) {
+    s.num(c.select,c.interrupt_enable,c.host_reset,c.hob,c.irq_pending);
+}
+
+void IDE_StateBusMaster(IDEStateIO &s,IDEBusMaster &bm) {
+    for (unsigned int n=0;n < 2;n++) {
+        IDEBusMaster::Channel &c = bm.ch[n];
+        s.num(c.cmd,c.st,c.prd,c.prd_cur,c.ent_addr,c.ent_left,c.ent_valid,c.ent_eot,c.exhausted,c.busy,c.used);
+        int pending = -1;
+        IDEController *ctrl = idecontroller[n];
+        for (int d=0;d < 2;d++)
+            if (ctrl != NULL && c.pending != NULL && c.pending == ctrl->device[d]) pending = d;
+        s.num(pending);
+        if (s.loading()) c.pending = (ctrl != NULL && pending >= 0 && pending < 2) ? ctrl->device[pending] : NULL;
+    }
+    uint8_t config[256] = {};
+    if (bm.pci != NULL) memcpy(config,bm.pci->config,sizeof(config));
+    s.raw(config,sizeof(config));
+    if (s.loading() && s.good() && bm.pci != NULL) {
+        memcpy(bm.pci->config,config,sizeof(config));
+        bm.base = (uint16_t)(host_readd(config+0x20) & 0xFFF0u);
+        bm.io_enabled = (config[0x04] & 0x01) != 0;
+        bm.bm_enabled = (config[0x04] & 0x04) != 0;
+        bm.install_io();
+    }
+}
+
+class SerializeIDE : public SaveState::Component {
+public:
+    SerializeIDE() { SaveState::instance().registerComponent("IDE",*this); }
+
+    bool optional() const override { return true; }
+
+private:
+    static const uint32_t version = 1;
+
+    /* what has to be the same to load a block */
+    struct Key {
+        uint32_t kind = 0;      /* 1 = controller, 2 = hard disk, 3 = CD-ROM, 4 = bus master */
+        uint32_t index = 0;     /* controller * 2 + device */
+        uint64_t id = 0;        /* I/O base, capacity of the disk image, type of the bus master */
+        void io(IDEStateIO &s) { s.num(kind,index,id); }
+        bool operator==(const Key &o) const { return kind == o.kind && index == o.index && id == o.id; }
+    };
+
+    static void block(std::ostream &stream,Key key,const std::ostringstream &data) {
+        IDEStateIO s(stream);
+        const std::string b = data.str();
+        key.io(s);
+        s.size(b.size());
+        stream.write(b.data(),(std::streamsize)b.size());
+    }
+
+    static Key controllerKey(unsigned int i) {
+        Key k; k.kind = 1; k.index = i * 2u; k.id = idecontroller[i]->base_io;
+        return k;
+    }
+    static Key deviceKey(unsigned int i,unsigned int d) {
+        Key k; k.index = i * 2u + d;
+        const IDEDevice *dev = idecontroller[i]->device[d];
+        if (dev->type == IDE_TYPE_HDD) { k.kind = 2; k.id = static_cast<const IDEATADevice*>(dev)->factory_LBA; }
+        else if (dev->type == IDE_TYPE_CDROM) k.kind = 3;
+        return k;
+    }
+    static Key busMasterKey(void) {
+        Key k; k.kind = 4; k.id = ide_busmaster->piix4 ? 2 : 1;
+        return k;
+    }
+
+    void getBytes(std::ostream &stream) override {
+        IDEStateIO s(stream);
+        uint32_t v = version,sel = pc98_ide_select,blocks = 0;
+        std::ostringstream all;
+
+        for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++) {
+            IDEController *c = idecontroller[i];
+            if (c == NULL) continue;
+            { std::ostringstream b; IDEStateIO bs(b); IDE_StateController(bs,*c); block(all,controllerKey(i),b); blocks++; }
+            for (unsigned int d=0;d < 2;d++) {
+                IDEDevice *dev = c->device[d];
+                if (dev == NULL || (dev->type != IDE_TYPE_HDD && dev->type != IDE_TYPE_CDROM)) continue;
+                std::ostringstream b; IDEStateIO bs(b);
+                if (dev->type == IDE_TYPE_HDD) IDE_StateATA(bs,*static_cast<IDEATADevice*>(dev));
+                else IDE_StateATAPI(bs,*static_cast<IDEATAPICDROMDevice*>(dev));
+                block(all,deviceKey(i,d),b); blocks++;
+            }
+        }
+        if (ide_busmaster != NULL) {
+            std::ostringstream b; IDEStateIO bs(b);
+            IDE_StateBusMaster(bs,*ide_busmaster); block(all,busMasterKey(),b); blocks++;
+        }
+
+        s.num(v,sel,blocks);
+        const std::string b = all.str();
+        stream.write(b.data(),(std::streamsize)b.size());
+    }
+
+    void setBytes(std::istream &stream) override {
+        IDEStateIO s(stream);
+        uint32_t v = 0,sel = 0,blocks = 0;
+
+        for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++)
+            for (unsigned int d=0;d < 2;d++)
+                if (idecontroller[i] != NULL && idecontroller[i]->device[d] != NULL) idecontroller[i]->device[d]->state_loaded = false;
+
+        s.num(v,sel,blocks);
+        if (!s.good() || v != version) {
+            LOG_MSG("IDE: save state version %u not supported, IDE state not loaded",(unsigned int)v);
+            return;
+        }
+        if (sel < MAX_IDE_CONTROLLERS) pc98_ide_select = sel;
+
+        for (uint32_t n=0;n < blocks && s.good();n++) {
+            Key key;
+            key.io(s);
+            std::string data(s.size(0),0);
+            if (!data.empty()) stream.read(&data[0],(std::streamsize)data.size());
+            if (!s.good()) break;
+
+            std::istringstream b(data);
+            IDEStateIO bs(b);
+            const unsigned int i = key.index / 2u,d = key.index % 2u;
+            IDEController *c = i < MAX_IDE_CONTROLLERS ? idecontroller[i] : NULL;
+            IDEDevice *dev = c != NULL ? c->device[d] : NULL;
+            const char *what = "?";
+            bool ok = false;
+
+            if (key.kind == 1) {
+                what = "controller";
+                if (c != NULL && key == controllerKey(i)) { IDE_StateController(bs,*c); ok = true; }
+            }
+            else if (key.kind == 2 || key.kind == 3) {
+                what = key.kind == 2 ? "hard disk" : "CD-ROM drive";
+                if (dev != NULL && key == deviceKey(i,d)) {
+                    if (key.kind == 2) IDE_StateATA(bs,*static_cast<IDEATADevice*>(dev));
+                    else IDE_StateATAPI(bs,*static_cast<IDEATAPICDROMDevice*>(dev));
+                    dev->state_loaded = ok = true;
+                }
+            }
+            else if (key.kind == 4) {
+                what = "PCI bus master";
+                if (ide_busmaster != NULL && key == busMasterKey()) { IDE_StateBusMaster(bs,*ide_busmaster); ok = true; }
+            }
+            if (!ok) LOG_MSG("IDE: the save state has a %s (%s) that this machine does not have like that, its state is not loaded",
+                what,i < MAX_IDE_CONTROLLERS ? ideslot[i] : "?");
+            else if (!bs.good()) LOG_MSG("IDE: the save state of the %s is damaged",what);
+        }
+        if (!s.good()) LOG_MSG("IDE: the save state is damaged, IDE state not complete");
+    }
+} dummy_ide;
+
+}
+
+/* the events in the loaded PIC state are for the devices of the state */
+void IDE_RestoreEvents(void) {
+    for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++) {
+        for (unsigned int d=0;d < 2;d++) {
+            const IDEDevice *dev = idecontroller[i] != NULL ? idecontroller[i]->device[d] : NULL;
+            if (dev != NULL && dev->state_loaded) continue;
+            const unsigned int pk = IDEEventPack(i,d).get();
+            PIC_RemoveSpecificEvents(IDE_DelayedCommand,pk);
+            PIC_RemoveSpecificEvents(IDE_ATA_StandbyTimer,pk);
+            PIC_RemoveSpecificEvents(IDE_ATA_FillStep,pk);
+            PIC_RemoveSpecificEvents(IDE_ATAPI_SpinDown,pk);
+            PIC_RemoveSpecificEvents(IDE_ATAPI_SpinUpComplete,pk);
+            PIC_RemoveSpecificEvents(IDE_ATAPI_CDInsertion,pk);
+        }
+    }
 }

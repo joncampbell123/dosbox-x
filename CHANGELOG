@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Save states contain the state of the IDE controllers, hard disks,
+    CD-ROM drives and the PCI bus master, including a command in progress.
+    Before, a guest with its own IDE driver (Windows) could lose disk writes
+    and damage its disk image when a state was loaded in another session.
   - [AI] Save states contain CR4, the SYSENTER MSRs and the time stamp
     counter base, and CR0.WP takes effect after loading. Windows XP crashed
     with a blue screen (STOP 7F) when its state was loaded in another

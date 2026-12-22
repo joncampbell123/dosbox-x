@@ -1213,6 +1213,14 @@ extern void *PC98_Mouse_Tick_PIC_Event;						// Keyboard.cpp
 extern void *AutoType_PIC_Event_PIC_Event;					// sdl_mapper.cpp
 extern void *CALLBACK_IdleUntil_Wake_PIC_Event;				// callback.cpp
 extern void *ACPI_PMTIMER_Event_PIC_Event;					// bios.cpp
+extern void *IDE_DelayedCommand_PIC_Event;				// ide.cpp
+extern void *IDE_ATA_StandbyTimer_PIC_Event;				// ide.cpp
+extern void *IDE_ATA_FillStep_PIC_Event;					// ide.cpp
+extern void *IDE_ATAPI_SpinDown_PIC_Event;				// ide.cpp
+extern void *IDE_ATAPI_SpinUpComplete_PIC_Event;			// ide.cpp
+extern void *IDE_ATAPI_CDInsertion_PIC_Event;				// ide.cpp
+extern void *IDE_BM_TransferDone_PIC_Event;				// ide.cpp
+void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
 void CS4231_RestoreEvents(void);
@@ -1255,6 +1263,13 @@ const void *pic_state_event_table[] = {
 	AutoType_PIC_Event_PIC_Event,	// AUTOTYPE (sdl_mapper.cpp); new entries go after it, for the same reason
 	CALLBACK_IdleUntil_Wake_PIC_Event,	// disk I/O delay wait (callback.cpp)
 	ACPI_PMTIMER_Event_PIC_Event,	// ACPI PM timer status (bios.cpp)
+	IDE_DelayedCommand_PIC_Event,	// IDE controllers (ide.cpp), all of them down to IDE_BM_TransferDone
+	IDE_ATA_StandbyTimer_PIC_Event,
+	IDE_ATA_FillStep_PIC_Event,
+	IDE_ATAPI_SpinDown_PIC_Event,
+	IDE_ATAPI_SpinUpComplete_PIC_Event,
+	IDE_ATAPI_CDInsertion_PIC_Event,
+	IDE_BM_TransferDone_PIC_Event,
 };
 
 
@@ -1574,6 +1589,9 @@ private:
 				GUS_RestoreEvents();
 				CS4231_RestoreEvents();
 				EMU10K1_RestoreEvents();
+
+				// no events for IDE devices whose state was not loaded (they load before this)
+				IDE_RestoreEvents();
     }
 } dummy;
 }
