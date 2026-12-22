@@ -1270,14 +1270,15 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 - [x] Save states contain the ACPI registers, the PM timer event and the table
   memory (`ACPITEST S` in `src/tools/acpitest`, normal, dynamic_x86,
   dynamic_rec and KVM cores).
-- [ ] DATA LOSS: save states do not contain the IDE controllers and drives. A
-  Windows with its own IDE driver, loaded in another session, writes with the
-  SET MULTIPLE count it set at boot, the drive has the default of 1 and drops
-  the rest of each block ("BUSY DROP" in the log): the disk image is damaged.
-  Seen with Windows XP on KVM and dynamic_x86; not when the state is loaded in
-  the session that saved it. Needs the registers, settings, sector buffer and
-  command in progress of the disk and CD-ROM devices, the bus master, and
-  their events (none is in pic_state_event_table).
+- [x] Save states contain the IDE controllers, hard disks, CD-ROM drives and the
+  PCI bus master, with the command in progress and their events (component
+  "IDE"). Checked with Windows XP: saved while it copies files, loaded in
+  another session, the copies compared; and with a DOS program that checks
+  every sector it reads and writes by bus master DMA and READ/WRITE MULTIPLE.
+  The contents of the disk image are not in a save state: it has to be the
+  image as it was when the state was saved.
+- [ ] Save states: the PCI configuration space of the other devices and the time
+  stamp counter of the KVM vCPU are not saved.
 
 ## ACPI version (`acpi=`)
 
