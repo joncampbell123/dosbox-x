@@ -1661,6 +1661,7 @@ public:
 		host_writew(config+0xE0,0x0000);	/* PMCSR: D0 */
 		config_writemask[0xE0] = 0x03;
 	}
+	bool config_saved_elsewhere() const override { return true; } /* with the card's own state */
 	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
 		PCI_Device::config_write(regnum,iolen,value);
 		if (emu10k1 == NULL) return;

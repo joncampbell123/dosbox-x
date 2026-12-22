@@ -38,6 +38,11 @@ Bits CPU_Core_KVM_Run(void);
 
 /* The KVM core is the CPU core and has not given up (fallen back to the normal core) */
 bool KVM_CoreInUse(void);
+
+/* Save states: the guest's time stamp counter, if the vCPU has it (false: CPU_RDTSC() does), and setting it, which
+ * takes effect when the guest runs under KVM again */
+bool KVM_GetTSC(int64_t &tsc);
+void KVM_SetTSC(int64_t tsc);
 #endif
 
 #endif

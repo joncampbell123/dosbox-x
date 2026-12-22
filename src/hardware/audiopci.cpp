@@ -906,6 +906,7 @@ public:
 			if (model == APCI_ES1373) config_writemask[0x40] = 0xFF; /* SubSysID_wen */
 		}
 	}
+	bool config_saved_elsewhere() const override { return true; } /* component "AudioPCI" */
 	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
 		/* ES1373: the subsystem IDs can be written while 40h holds EAh (40h reads 00h) */
 		if (model == APCI_ES1373) {

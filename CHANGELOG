@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Save states: the PCI configuration space (address register, S3,
+    Mach32, DOSBox IG, 3dfx Voodoo and PCI to ISA bridge) and the current
+    time stamp counter are saved, the counter also with the KVM core. A
+    state loaded in another session had the PCI devices as the BIOS set them
+    up, and the counter of the KVM core could go back. States saved before
+    still load.
   - [AI] Loading a save state no longer hangs or crashes when the state has
     a hard disk image at another path than the one mounted now and the guest
     uses paging (Windows). The image also gets its IDE position back (it

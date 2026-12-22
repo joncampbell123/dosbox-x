@@ -6315,6 +6315,7 @@ public:
         host_writew(config+0x42,0x8000);
         for (unsigned int i=0x40;i < 0x4C;i++) config_writemask[i] = 0xFF;
     }
+    bool config_saved_elsewhere() const override { return true; } /* component "IDE" */
     void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
         PCI_Device::config_write(regnum,iolen,value);
         if (ide_busmaster == NULL) return;

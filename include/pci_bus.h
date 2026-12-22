@@ -89,6 +89,11 @@ public:
 
 		return v;
 	}
+
+	/* save states: true if the device's own component has its configuration space (IDE, sound cards) */
+	virtual bool config_saved_elsewhere() const { return false; }
+	/* save states: the writable bits of config[] have been loaded, do what a write to them does */
+	virtual void config_loaded() { }
 };
 
 bool PCI_IsInitialized();

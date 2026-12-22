@@ -90,6 +90,8 @@ static struct {
 	bool		emulate_one = false;	/* KVM could not emulate an instruction: the normal core runs it */
 	bool		flush_tlb = false;	/* the vCPU's TLB may be out of date (see KVM_FlushGuestTLB()) */
 	uint32_t	tlb_count = 0;		/* PAGING_ClearTLBCount when the registers were fetched */
+	bool		set_tsc = false;	/* the vCPU's TSC is to become the host's plus tsc_offset (KVM_SetTSC()) */
+	int64_t		tsc_offset = 0;
 
 	/* Coalesced MMIO: writes to the video memory window are queued in this ring instead of
 	 * each exiting, and applied when KVM_RUN returns (see KVM_FlushWrites()) */
@@ -1304,6 +1306,66 @@ static bool KVM_VGA_RDTSC(int64_t &tsc) {
 	return true;
 }
 
+/* The vCPU's TSC */
+static bool KVM_ReadTSC(int64_t &tsc) {
+	alignas(8) uint8_t buf[sizeof(struct kvm_msrs) + sizeof(struct kvm_msr_entry)];
+	memset(buf,0,sizeof(buf));
+	struct kvm_msrs *msrs = (struct kvm_msrs*)buf;
+	struct kvm_msr_entry *e = (struct kvm_msr_entry*)(buf + sizeof(struct kvm_msrs));
+	msrs->nmsrs = 1;
+	e->index = 0x10; /* IA32_TIME_STAMP_COUNTER */
+	if (ioctl(kvm.vcpu,KVM_GET_MSRS,msrs) != 1) return false;
+	tsc = (int64_t)e->data;
+	return true;
+}
+
+/* Make the vCPU's TSC the host's plus kvm.tsc_offset. By KVM's offset where the kernel has it (5.16): KVM takes a
+ * write to the MSR within a second of what it expects for an attempt to synchronize vCPUs and may ignore it. */
+static bool KVM_WriteTSC(void) {
+#ifdef KVM_VCPU_TSC_CTRL
+	uint64_t offset = 0;
+	struct kvm_device_attr attr;
+	memset(&attr,0,sizeof(attr));
+	attr.group = KVM_VCPU_TSC_CTRL;
+	attr.attr = KVM_VCPU_TSC_OFFSET;
+	attr.addr = (uint64_t)(uintptr_t)&offset;
+	int64_t now;
+	if (ioctl(kvm.vcpu,KVM_GET_DEVICE_ATTR,&attr) == 0 && KVM_ReadTSC(now)) {
+		offset += (uint64_t)((int64_t)__rdtsc() + kvm.tsc_offset - now);
+		if (ioctl(kvm.vcpu,KVM_SET_DEVICE_ATTR,&attr) == 0) return true;
+	}
+#endif
+	alignas(8) uint8_t buf[sizeof(struct kvm_msrs) + sizeof(struct kvm_msr_entry)];
+	memset(buf,0,sizeof(buf));
+	struct kvm_msrs *msrs = (struct kvm_msrs*)buf;
+	struct kvm_msr_entry *e = (struct kvm_msr_entry*)(buf + sizeof(struct kvm_msrs));
+	msrs->nmsrs = 1;
+	e->index = 0x10;
+	e->data = (uint64_t)((int64_t)__rdtsc() + kvm.tsc_offset);
+	return ioctl(kvm.vcpu,KVM_SET_MSRS,msrs) == 1;
+}
+
+bool KVM_GetTSC(int64_t &tsc) {
+	bool CPU_IsHLTed(void);
+	/* also while the guest is halted, which is another decoder */
+	if ((CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder) != &CPU_Core_KVM_Run || kvm.failed) return false;
+	if (kvm_vga.active) {
+		tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
+		return true;
+	}
+	if (kvm.set_tsc) {
+		tsc = (int64_t)__rdtsc() + kvm.tsc_offset;
+		return true;
+	}
+	return KVM_ReadTSC(tsc);
+}
+
+void KVM_SetTSC(int64_t tsc) {
+	kvm.tsc_offset = tsc - (int64_t)__rdtsc();
+	kvm.set_tsc = true;
+	if (kvm_vga.active) kvm_vga.tsc_offset = kvm.tsc_offset;
+}
+
 /* With auto-adjusted cycles, the cycles per millisecond are KVM host time (nanoseconds) under
  * KVM and instructions on the emulated core: each keeps its own, and the cycles left in the
  * current millisecond are scaled. The auto-adjustment starts over. */
@@ -1328,14 +1390,9 @@ static void KVM_VGAStart(void) {
 	if (reg_flags & FLAG_TF) return;
 
 	/* the guest's TSC: KVM's, read with the host's */
-	alignas(8) uint8_t buf[sizeof(struct kvm_msrs) + sizeof(struct kvm_msr_entry)];
-	memset(buf,0,sizeof(buf));
-	struct kvm_msrs *msrs = (struct kvm_msrs*)buf;
-	struct kvm_msr_entry *tsc = (struct kvm_msr_entry*)(buf + sizeof(struct kvm_msrs));
-	msrs->nmsrs = 1;
-	tsc->index = 0x10; /* IA32_TIME_STAMP_COUNTER */
-	if (ioctl(kvm.vcpu,KVM_GET_MSRS,msrs) != 1) return;
-	kvm_vga.tsc_offset = (int64_t)tsc->data - (int64_t)__rdtsc();
+	int64_t tsc;
+	if (!KVM_GetTSC(tsc)) return;
+	kvm_vga.tsc_offset = tsc - (int64_t)__rdtsc();
 
 #if C_DYNAMIC_X86
 	if (kvm_vga.dyn == 1) CPU_Core_Dyn_X86_Cache_Init(true);
@@ -1523,6 +1580,10 @@ static Bits KVM_Run(void) {
 			kvm.flush_tlb = false;
 			if (!KVM_FlushGuestTLB())
 				return KVM_Fail(std::string("cannot flush the guest's TLB: ") + strerror(errno));
+		}
+		if (kvm.set_tsc) {
+			kvm.set_tsc = false;
+			if (!KVM_WriteTSC()) LOG_MSG("KVM: cannot set the guest's time stamp counter: %s",strerror(errno));
 		}
 		if (!KVM_ApplyMapChanges())
 			return KVM_Fail("cannot set up the guest memory");

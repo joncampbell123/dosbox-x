@@ -6001,13 +6001,20 @@ void getBytes(std::ostream& stream) override
 
     const uint8_t v = version, psn = p3psn.enabled ? 1 : 0;
     const uint32_t cr4 = (uint32_t)cpu.cr4;
-    const double tsc_time = (double)rdtsc_pic_base; /* fixed-width on disk */
+    /* the time stamp counter as of now, not its base: the rate can be another one when the state is loaded, and the
+     * KVM core has the counter of its vCPU */
+    int64_t tsc = CPU_RDTSC();
+#if C_KVM
+    KVM_GetTSC(tsc);
+#endif
+    const uint64_t tsc_count = (uint64_t)tsc;
+    const double tsc_time = (double)PIC_FullIndex(); /* fixed-width on disk */
     WRITE_POD( &v, v );
     WRITE_POD( &cr4, cr4 );
     WRITE_POD( &cpu_sep_cs, cpu_sep_cs );
     WRITE_POD( &cpu_sep_esp, cpu_sep_esp );
     WRITE_POD( &cpu_sep_eip, cpu_sep_eip );
-    WRITE_POD( &rdtsc_count_base, rdtsc_count_base );
+    WRITE_POD( &tsc_count, tsc_count );
     WRITE_POD( &tsc_time, tsc_time );
     WRITE_POD( &psn, psn );
 }
@@ -6032,6 +6039,9 @@ void setBytes(std::istream& stream) override
     READ_POD( &tsc_time, tsc_time );
     READ_POD( &psn, psn );
     rdtsc_pic_base = (pic_tickindex_t)tsc_time;
+#if C_KVM
+    KVM_SetTSC((int64_t)rdtsc_count_base);
+#endif
     p3psn.enabled = psn != 0;
 
     CPU_SET_CRX(4,cr4);

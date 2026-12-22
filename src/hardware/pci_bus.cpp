@@ -272,6 +272,9 @@ public:
 		PCI_Device::config_write(regnum,iolen,value);
 		if (regnum < 0x14 && regnum + iolen > 0x04) Mach32_PCIConfigChanged();
 	}
+	void config_loaded() override {
+		Mach32_PCIConfigChanged();
+	}
 	uint32_t ApertureBase(void) {
 		return host_readd(config+0x10) & 0xFFC00000u;
 	}
@@ -352,6 +355,10 @@ public:
 		else {
 			PCI_Device::config_write(regnum,iolen,value); /* which will break down I/O into 8-bit */
 		}
+	}
+	/* the window; the state of the chip itself is not in save states */
+	void config_loaded() override {
+		VOODOO_PCI_SetLFB(host_readd(config+0x10)&0xfffffff0UL);
 	}
 	uint32_t config_read(uint8_t regnum,Bitu iolen) override {
 		if (iolen == 1) {
@@ -703,3 +710,76 @@ void PCIBUS_Init() {
      *      I/O ports for PCI bus control are the SAME on both platforms (0xCF8-0xCFF). */
 }
 
+/* save states: the address register and what the guest wrote to the configuration space of the devices that do not
+ * save it themselves. Only the writable bits are loaded, and only into the same device in the same slot. The name puts
+ * it after "Memory" and before "Vga" in the loading order. */
+namespace {
+class SerializePCI : public SerializeGlobalPOD {
+public:
+	SerializePCI() : SerializeGlobalPOD("PCI") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+
+		const uint8_t v = version;
+		uint16_t count = 0;
+		for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++)
+			for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++)
+				if (pci_devices[bus][slot] != NULL && !pci_devices[bus][slot]->config_saved_elsewhere()) count++;
+
+		WRITE_POD(&v,v);
+		WRITE_POD(&pci_caddress,pci_caddress);
+		WRITE_POD(&count,count);
+		for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++) {
+			for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+				const PCI_Device *dev = pci_devices[bus][slot];
+				if (dev == NULL || dev->config_saved_elsewhere()) continue;
+				const uint8_t where[2] = { (uint8_t)bus,(uint8_t)slot };
+				WRITE_POD(&where,where);
+				WRITE_POD(&dev->config,dev->config);
+			}
+		}
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+
+		uint8_t v = 0;
+		uint16_t count = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("PCI: save state version %u not supported, configuration space not loaded",(unsigned int)v);
+			return;
+		}
+		uint32_t address = 0;
+		READ_POD(&address,address);
+		if (initialized) pci_caddress = address;
+
+		READ_POD(&count,count);
+		for (unsigned int n=0;n < count && stream.good();n++) {
+			uint8_t where[2] = { 0,0 };
+			unsigned char config[256] = {};
+			READ_POD(&where,where);
+			READ_POD(&config,config);
+			if (!stream.good()) break;
+
+			PCI_Device *dev = (where[0] < PCI_MAX_PCIBUSSES && where[1] < PCI_MAX_PCIDEVICES) ? pci_devices[where[0]][where[1]] : NULL;
+			if (dev == NULL || dev->config_saved_elsewhere() || memcmp(dev->config,config,4) != 0) {
+				LOG_MSG("PCI: the save state has a device %04x:%04x at %u:%u that this machine does not have there, its configuration is not loaded",
+					(unsigned int)host_readw(config),(unsigned int)host_readw(config+2),(unsigned int)where[0],(unsigned int)where[1]);
+				continue;
+			}
+			for (unsigned int i=0;i < 256;i++) {
+				const unsigned char mask = dev->config_writemask[i];
+				dev->config[i] = (unsigned char)((dev->config[i] & ~mask) | (config[i] & mask));
+			}
+			dev->config_loaded();
+		}
+	}
+} dummy_pci;
+}
