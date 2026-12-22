@@ -1,4 +1,12 @@
 Next version:
+  - [AI] dynamic_x86: when changes of the x87 exception masks keep switching
+    between the host FPU and the emulated FPU code and so throw away more
+    than 32768 translated blocks in an emulated second, the core keeps the
+    emulated FPU code for a while (1 s, doubling up to 60 s) instead of
+    resetting its code cache on each switch. Colony 28 (unmasked exceptions,
+    a masked control word around each FISTP) reset the cache about 22000
+    times a second in a level and needed 97% host CPU at 60000 cycles; it
+    now needs 12%, like dynamic_nodhfpu.
   - [AI] PIT: writing a counter 0 control word now sets OUT to the new
     mode's initial state before IRQ 0 is updated, so the IRQ edge happens at
     the control word, not at the later count write. Fixes Corncob 3D v3.42

@@ -327,6 +327,60 @@ static bool dh_fpu_exceptions_masked(const uint16_t control_word)
 	return (control_word & FPUStatusWord::exceptionMask) == FPUStatusWord::exceptionMask;
 }
 
+/* Every switch between the host FPU and the common FPU code resets the code cache, because the
+ * translated x87 code depends on the mode. A program that runs with unmasked exceptions and loads
+ * a masked control word around each FIST (the usual float to integer conversion; Colony 28 does
+ * this thousands of times a second) retranslates its whole loop on each conversion and runs far
+ * slower than the normal core. Switching often is cheap when only a few blocks are lost each time,
+ * so count the blocks the mode switches throw away: when they pass DH_FPU_DISCARD_LIMIT in an
+ * emulated second, keep using the common FPU code for a while, as core=dynamic_nodhfpu does.
+ * The pause doubles while the switching goes on. */
+enum : Bitu {
+	DH_FPU_WINDOW_MS = 1000,
+	DH_FPU_DISCARD_LIMIT = 32768,
+	DH_FPU_PAUSE_MIN_MS = 1000,
+	DH_FPU_PAUSE_MAX_MS = 60000
+};
+static Bitu dh_fpu_window_start = 0;
+static Bitu dh_fpu_discarded = 0;		// blocks thrown away by mode switches in this window
+static Bitu dh_fpu_pause_until = 0;
+static Bitu dh_fpu_pause_ms = DH_FPU_PAUSE_MIN_MS;
+static bool dh_fpu_paused = false;
+
+static void dh_fpu_switch_limit_reset()
+{
+	dh_fpu_window_start = PIC_Ticks;
+	dh_fpu_discarded = 0;
+	dh_fpu_pause_ms = DH_FPU_PAUSE_MIN_MS;
+	dh_fpu_paused = false;
+}
+
+/* called before switching the host FPU on: false keeps the common FPU code */
+static bool dh_fpu_switch_on_allowed()
+{
+	if (dh_fpu_paused) {
+		if ((PIC_Ticks - dh_fpu_pause_until) > (Bitu)INT32_MAX) return false; /* not yet */
+		dh_fpu_paused = false;
+		dh_fpu_window_start = PIC_Ticks;
+		dh_fpu_discarded = 0;
+	}
+	if ((PIC_Ticks - dh_fpu_window_start) >= DH_FPU_WINDOW_MS) {
+		/* a quiet window: the next pause starts short again */
+		if (dh_fpu_discarded <= DH_FPU_DISCARD_LIMIT) dh_fpu_pause_ms = DH_FPU_PAUSE_MIN_MS;
+		dh_fpu_window_start = PIC_Ticks;
+		dh_fpu_discarded = 0;
+	}
+	if (dh_fpu_discarded > DH_FPU_DISCARD_LIMIT) {
+		LOG(LOG_CPU,LOG_DEBUG)("dynamic_x86: x87 exception mask changes keep discarding translated code, host FPU paused for %ums",
+		                      (unsigned int)dh_fpu_pause_ms);
+		dh_fpu_paused = true;
+		dh_fpu_pause_until = PIC_Ticks + dh_fpu_pause_ms;
+		dh_fpu_pause_ms = std::min<Bitu>(dh_fpu_pause_ms * 2, DH_FPU_PAUSE_MAX_MS);
+		return false;
+	}
+	return true;
+}
+
 static void dh_fpu_copy_to_common()
 {
 	FPU_SetTag(dyn_dh_fpu.state.tag);
@@ -373,7 +427,8 @@ static bool dh_fpu_update_mode(uint32_t instruction_pointer_offset,
 	}
 
 	if (!dyn_dh_fpu.dh_fpu_allowed ||
-	    !dh_fpu_exceptions_masked(fpu.cw.reg)) {
+	    !dh_fpu_exceptions_masked(fpu.cw.reg) ||
+	    !dh_fpu_switch_on_allowed()) {
 		return false;
 	}
 
@@ -417,7 +472,8 @@ static void dh_fpu_enter_dyn_core (void)
 		using_normal_core = false;
 		const auto was_enabled = dyn_dh_fpu.dh_fpu_enabled != 0;
 		const auto should_enable = dyn_dh_fpu.dh_fpu_allowed &&
-		                           dh_fpu_exceptions_masked(fpu.cw.reg);
+		                           dh_fpu_exceptions_masked(fpu.cw.reg) &&
+		                           (was_enabled || dh_fpu_switch_on_allowed());
 		if (should_enable) {
 			dh_fpu_copy_from_common();
 			dyn_dh_fpu.dh_fpu_enabled = true;
@@ -547,6 +603,7 @@ run_block:
 #if defined(X86_DYNFPU_DH_ENABLED)
 	if (dh_fpu_mode_changed) {
 		dh_fpu_mode_changed = false;
+		dh_fpu_discarded += cache.block.used;
 		cache_reset();
 		if (ret == BR_Cycles) return CBRET_NONE;
 	}
@@ -729,6 +786,7 @@ void CPU_Core_Dyn_X86_Init(void) {
 	/* Init the fpu state */
 	dyn_dh_fpu.dh_fpu_enabled = true;
 	dyn_dh_fpu.dh_fpu_allowed = true;
+	dh_fpu_switch_limit_reset();
 	dyn_dh_fpu.state_used=false;
 	dyn_dh_fpu.state_dirty=true;
 	dyn_dh_fpu.cw=0x37f;
@@ -757,6 +815,7 @@ void CPU_Core_Dyn_X86_Cache_Reset(void) {
 void CPU_Core_Dyn_X86_SetFPUMode(bool dh_fpu) {
 #if defined(X86_DYNFPU_DH_ENABLED)
 	dyn_dh_fpu.dh_fpu_allowed = dh_fpu;
+	dh_fpu_switch_limit_reset();
 	dyn_dh_fpu.dh_fpu_enabled = dh_fpu && dh_fpu_exceptions_masked(fpu.cw.reg);
 	dyn_dh_fpu.state_dirty = true;
 #endif
