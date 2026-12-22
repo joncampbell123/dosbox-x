@@ -1161,7 +1161,10 @@ void FreeBIOSDiskList() {
  * DOS shell keeps the old value of 2 in case DOS programs look at it, while a guest OS that is
  * booted gets the exact count, which can be zero. */
 void BIOS_UpdateHardDiskCount(bool exact) {
+    bool SaveState_IsLoading(void);
+
     if (IS_PC98_ARCH) return;
+    if (SaveState_IsLoading()) return; /* a disk image mounted again by the load: the count is in the saved memory */
 
     unsigned int count = 0;
     for (unsigned int i = 2; i < MAX_DISK_IMAGES; i++) {

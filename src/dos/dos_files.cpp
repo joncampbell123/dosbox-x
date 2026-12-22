@@ -3887,15 +3887,16 @@ void POD_Load_DOS_Files( std::istream& stream )
         READ_POD( &diskname, diskname );
         READ_POD( &opts, opts);
         Bitu sizes[4] = { 0,0,0,0 };
-        ide_slave = false;
-        ide_index = -1;
-        IDE_Auto(ide_index,ide_slave);
         if( imageDiskList[d] && ((opts.mounttype==1 && dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[d])==NULL) || (opts.mounttype!=1 && strcasecmp(imageDiskList[d]->diskname.c_str(), diskname )))) {
             if (d > 1) IDE_Hard_Disk_Detach(d);
             imageDiskList[d]->Release();
             imageDiskList[d] = NULL;
             imageDiskChange[d] = true;
         }
+        /* after the old image is off its controller, so that the new one gets the same place */
+        ide_slave = false;
+        ide_index = -1;
+        IDE_Auto(ide_index,ide_slave);
         if (imageDiskList[d])
             ;
         else if (opts.mounttype==1) {

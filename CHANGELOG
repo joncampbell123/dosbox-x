@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Loading a save state no longer hangs or crashes when the state has
+    a hard disk image at another path than the one mounted now and the guest
+    uses paging (Windows). The image also gets its IDE position back (it
+    became the slave when the old image was the master).
   - [AI] New setting "pci isa bridge" in [dosbox]: the PCI to ISA bridge of
     the Intel PIIX3 or PIIX4 on the PCI bus (default none). With it and
     "bios date = 12/31/99", Windows XP can be installed without ACPI and

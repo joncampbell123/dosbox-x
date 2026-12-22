@@ -618,7 +618,20 @@ bool loadstateconfirm(int ind) {
 	return ret;
 }
 
+/* true while the components of a state are loaded. The CPU comes before the memory, so the guest's memory cannot be
+ * used through the page tables then: a page fault would run the guest in the middle of the load. */
+static bool savestate_loading = false;
+
+bool SaveState_IsLoading(void) {
+	return savestate_loading;
+}
+
 bool SaveState::load(size_t slot) const { //throw (Error)
+	struct LoadingFlag {
+		LoadingFlag() { savestate_loading = true; }
+		~LoadingFlag() { savestate_loading = false; }
+	} loading_flag;
+
 	//	if (isEmpty(slot)) return;
 	CPU_SyncState(); /* the loaded state replaces DOSBox-X's copy, which then counts */
 	bool load_err=false;
