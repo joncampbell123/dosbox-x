@@ -1246,8 +1246,8 @@ the table memory in `src/hardware/memory.cpp`.
   is an ACPI power button event (PWRBTN_STS and the SCI) when the guest has
   enabled ACPI, an APM event otherwise. Checked with
   `src/tools/acpitest` (ACPI) and Windows 98 (APM, suspends).
-- [ ] Test it in the guests: Windows should do what its power button setting
-  says (shut down, standby). Not tested with ACPI in Windows yet.
+- [x] Windows 98 installed with ACPI shuts down and powers off by it
+  (2026-12-22). Other guests, and the standby setting: not tested yet.
 
 ## Known problems in the current code
 
@@ -1260,10 +1260,12 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 - [ ] The SCI has IRQ 9 alone: another device on IRQ 9 lowers or raises the line
   without regard to it. Sharing needs a line state per source in the PIC.
 - [ ] GBL_RLS is only logged; the global lock and GBL_STS are not emulated.
-- [ ] INT 15h E820h does not report the ACPI tables (type 3, ACPI reclaim)
-  or the FACS (type 4, NVS).
-- [ ] `acpi=` offers versions up to 6.0, but only 1.0 and 1.0b do anything;
-  the others leave ACPI off without a message, see the next section.
+- [x] INT 15h E820h reports the ACPI region. All of it is type 4 (NVS), also
+  the tables: they are in memory of their own, not in RAM that the guest
+  could reclaim.
+- [ ] The GPE0 block (82Ch) only has its registers, no device signals an event
+  there. It must exist: ACPI.SYS of Windows 98 allocates 0 bytes for its
+  event table without one and crashes in the VMM.
 - [ ] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
   reserved size` are never read. Implement or remove them.
 - [ ] Save states do not contain the ACPI registers or the table memory.
@@ -1279,8 +1281,7 @@ edition from 1.0 to 6.6. Its "Since" columns say which edition added each
 table, field, flag, object and AML opcode.
 
 - [ ] Do 1.0 and 1.0b first (Windows 98 to XP), then the later versions. Until
-  a version is done, selecting it must log a warning instead of silently
-  leaving ACPI off.
+  a version is done, selecting it leaves ACPI off and logs a warning (done).
 - [ ] Table layouts per version:
 
   | `acpi=`      | RSDP revision | Root tables | FADT revision, length |
@@ -1306,19 +1307,21 @@ table, field, flag, object and AML opcode.
 - [ ] Check the tables outside the guest first: dump them and decompile them
   with iasl (ACPICA), and look at them with a Linux guest, which logs AML
   errors.
-- [ ] DSDT: describe the machine that is emulated. PCI0 with its bus number,
+- [x] DSDT: describe the machine that is emulated. PCI0 with its bus number,
   I/O and memory windows in _CRS; the ISA bridge and the motherboard devices
   (PIC, DMA, PIT, RTC, keyboard, mouse, FPU, COM, LPT, floppy) with the
   resources of the current settings; the reserved ports of the ACPI
   registers; \_PR processor object.
-- [ ] PCI interrupt routing: _PRT, and link devices (_CRS/_PRS/_SRS/_DIS) on
-  the PIRQ registers. This depends on the PIIX IRQ routing in the section
-  above.
+- [x] PCI interrupt routing: _PRT with one link device for each IRQ in use.
+- [ ] The link devices are fixed to the IRQ of dosbox.conf. Real ones
+  (_PRS/_SRS/_DIS on the PIRQ registers) depend on the PIIX IRQ routing in
+  the section above.
 - [ ] Put the registers where the chipset has them when PIIX4 is emulated:
   the PIIX4 power management function (8086:7113) with its PMBASE register.
   Only the PIIX4 IDE function (7111) exists now.
 - [ ] No duplicate devices: the PnP BIOS reports the same motherboard devices
-  as the DSDT. See which one each Windows version uses in ACPI mode.
+  as the DSDT. Windows 98 uses only those of the DSDT (checked); Windows
+  2000/XP are not checked.
 - [ ] Find out how each version decides to use ACPI. As far as known, Windows
   98 setup needs `setup /p j` (or the BIOS in its list), and Windows 2000/XP
   choose the HAL during setup and distrust old BIOS dates; the emulated BIOS
@@ -1326,6 +1329,8 @@ table, field, flag, object and AML opcode.
 - [ ] Sleep states after S5 works: S1 first, then possibly S3 (needs the
   FACS waking vector) and the RTC alarm. S4 (hibernate) of Windows 2000/XP
   only needs a working power-off.
+- [x] Windows 98 (first edition): new installation with `setup /p j`, Device
+  Manager without conflicts, shutdown, power button; KVM and dynamic_x86.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
