@@ -4127,8 +4127,8 @@ static void GUI_StartUp() {
 #endif
 
     void GEN_PowerButton(bool pressed);
-    MAPPER_AddHandler(&GEN_PowerButton,MK_nothing,0,"pwrbutton","APM power button", &item);
-    item->set_text("APM power button");
+    MAPPER_AddHandler(&GEN_PowerButton,MK_nothing,0,"pwrbutton","APM/ACPI power button", &item);
+    item->set_text("APM/ACPI power button");
 
     MAPPER_AddHandler(&HideMenu_mapper_shortcut, MK_escape, MMODHOST, "togmenu", "Toggle menu bar", &item);
     item->set_text("Hide/show menu bar");

@@ -3522,7 +3522,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("apm power button event",Property::Changeable::WhenIdle,"suspend");
     Pstring->Set_values(apmpowerbuttonevent);
-    Pstring->Set_help("When the power button event is triggered from the mapper or the menu, and the guest is using the APM BIOS, which APM BIOS event to send");
+    Pstring->Set_help("When the power button event is triggered from the mapper or the menu, and the guest is using the APM BIOS, which APM BIOS event to send. A guest that has enabled ACPI gets the ACPI power button event instead.");
 
     Pstring = secprop->Add_string("apmbios version",Property::Changeable::WhenIdle,"auto");
     Pstring->Set_values(apmbiosversions);

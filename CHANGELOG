@@ -1,4 +1,11 @@
 Next version:
+  - [AI] ACPI (acpi=1.0 and 1.0b, still experimental): the guest can power
+    off through S5, and the "APM power button" mapper shortcut is now the
+    "APM/ACPI power button", an ACPI power button event for guests that have
+    enabled ACPI and an APM event for the others. Fixed the malformed PCI0
+    device and resource checksums in the DSDT, the SCI that was never
+    released, TMR_STS coming half as often as it should, byte access to the
+    PM1 registers, and the PM timer returning more than 24 bits.
   - [AI] dynamic_x86: when changes of the x87 exception masks keep switching
     between the host FPU and the emulated FPU code and so throw away more
     than 32768 translated blocks in an emulated second, the core keeps the

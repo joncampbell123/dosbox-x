@@ -181,7 +181,7 @@ unsigned long APM_log_cpu_idle = 0;
 
 unsigned long APM_WakeupKeys = 0;
 
-/* APM events (eventually ACPI as well) */
+/* APM events (for ACPI see ACPI_PowerButtonEvent) */
 unsigned long PowerButtonClicks = 0;
 bool APM_ResumeNotificationFromSuspend = false;
 bool APM_ResumeNotificationFromStandby = false;
@@ -208,14 +208,17 @@ uint32_t ACPI_PMTIMER_MASK = 0xFFFFFFu; /* 24-bit mode */
 
 uint32_t ACPI_PMTIMER(void) {
 	pic_tickindex_t pt = PIC_FullIndex() - ACPI_PMTIMER_BASE_TIME;
-	uint32_t ct = (uint32_t)((pt * ACPI_PMTIMER_CLOCK_RATE) / 1000.0);
-	return ct;
+	/* through 64 bits: the count passes 32 bits after 20 minutes */
+	const uint64_t ct = (uint64_t)((pt * ACPI_PMTIMER_CLOCK_RATE) / 1000.0);
+	return (uint32_t)ct & ACPI_PMTIMER_MASK; /* the upper 8 bits of a 24-bit timer read 0 */
 }
 
 void ACPI_PMTIMER_Event(Bitu /*val*/);
 void ACPI_PMTIMER_ScheduleNext(void) {
-	const uint32_t now_ct = ACPI_PMTIMER() & ACPI_PMTIMER_MASK;
-	const uint32_t next_delay_ct = (ACPI_PMTIMER_MASK + 1u) - now_ct;
+	/* TMR_STS is set each time the top bit changes, in either direction, not only when the timer wraps */
+	const uint32_t half = (ACPI_PMTIMER_MASK >> 1u) + 1u;
+	const uint32_t now_ct = ACPI_PMTIMER();
+	const uint32_t next_delay_ct = half - (now_ct & (half - 1u)) + 1u/*not before the change*/;
 	const pic_tickindex_t delay = (1000.0 * next_delay_ct) / (pic_tickindex_t)ACPI_PMTIMER_CLOCK_RATE;
 
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI PM TIMER SCHEDULE: now=0x%x next=0x%x delay=%.3f",now_ct,next_delay_ct,(double)delay);
@@ -265,6 +268,12 @@ Bitu                        rombios_minimum_size = 0x10000;
 
 static bool ACPI_SCI_EN = false;
 static bool ACPI_BM_RLD = false;
+static bool ACPI_SCI_Asserted = false; /* the SCI holds the IRQ line */
+static unsigned char ACPI_SLP_TYP = 0;
+
+/* SLP_TYPx values of the sleep states, the \_Sx objects in the DSDT give them to the guest */
+static constexpr unsigned char ACPI_SLP_TYP_S0 = 0;
+static constexpr unsigned char ACPI_SLP_TYP_S5 = 5;
 
 static IO_Callout_t acpi_iocallout = IO_Callout_t_none;
 
@@ -294,12 +303,16 @@ bool ACPI_GuestEnabled(void) {
 	return ACPI_SCI_EN;
 }
 
+/* The SCI is a level triggered interrupt: asserted as long as an enabled event has its status bit set */
 static void ACPI_SCI_Check(void) {
-	if (ACPI_SCI_EN) {
-		if (ACPI_PM1_Status & ACPI_PM1_Enable) {
-			LOG(LOG_MISC,LOG_DEBUG)("ACPI SCI interrupt");
-			PIC_ActivateIRQ(ACPI_IRQ);
-		}
+	if (ACPI_SCI_EN && (ACPI_PM1_Status & ACPI_PM1_Enable)) {
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI SCI interrupt");
+		ACPI_SCI_Asserted = true;
+		PIC_ActivateIRQ(ACPI_IRQ);
+	}
+	else if (ACPI_SCI_Asserted) {
+		ACPI_SCI_Asserted = false;
+		PIC_DeActivateIRQ(ACPI_IRQ);
 	}
 }
 
@@ -328,6 +341,7 @@ static void acpi_cb_port_debug_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 
 static void acpi_cb_port_smi_cmd_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 	/* 8-bit SMI_CMD port */
+	val &= 0xFFu;
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI SMI_CMD %x",(unsigned int)val);
 
 	if (val == ACPI_ENABLE_CMD) {
@@ -343,82 +357,104 @@ static void acpi_cb_port_smi_cmd_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 			LOG(LOG_MISC,LOG_DEBUG)("Guest disabled ACPI");
 			ACPI_PMTIMER_CHECK();
 			ACPI_SCI_EN = false;
+			ACPI_SCI_Check();
 		}
 	}
 }
 
-static Bitu acpi_cb_port_cnt_blk_r(Bitu port,Bitu /*iolen*/) {
-	/* 16-bit register (PM1_CNT_LEN == 2) */
+void CPU_PowerOff_By_IO();
+
+/* The guest wrote SLP_EN */
+static void ACPI_EnterSleepState(void) {
+	if (ACPI_SLP_TYP == ACPI_SLP_TYP_S5) {
+		LOG_MSG("ACPI: guest powered off (S5)");
+		CPU_PowerOff_By_IO();
+	}
+	else {
+		/* the DSDT has no other sleep state */
+		LOG(LOG_MISC,LOG_WARN)("ACPI: guest asked for an unknown sleep state, SLP_TYP=%u",(unsigned int)ACPI_SLP_TYP);
+	}
+}
+
+/* PM1a event block (status, enable) and control block: three 16-bit registers in a row, that the guest may
+ * access as bytes or words. A dword access to the event block gets the status and enable register. */
+static uint8_t acpi_pm1_read8(const unsigned int ofs) {
+	switch (ofs) {
+		case 0: return (uint8_t)(ACPI_PM1_Status & 0xFFu);
+		case 1: return (uint8_t)(ACPI_PM1_Status >> 8u);
+		case 2: return (uint8_t)(ACPI_PM1_Enable & 0xFFu);
+		case 3: return (uint8_t)(ACPI_PM1_Enable >> 8u);
+		case 4: return (ACPI_SCI_EN ? 0x01u : 0x00u) | (ACPI_BM_RLD ? 0x02u : 0x00u); /* GBL_RLS is write only */
+		case 5: return (uint8_t)(ACPI_SLP_TYP << 2u); /* SLP_EN is write only */
+		default: return 0;
+	}
+}
+
+static Bitu acpi_cb_port_pm1_r(Bitu port,Bitu iolen) {
 	Bitu ret = 0;
-	if (ACPI_SCI_EN) ret |= (1u << 0u);
-	if (ACPI_BM_RLD) ret |= (1u << 1u);
-	/* GBL_RLS is write only */
-	/* TODO: bits 3-8 are "reserved by the ACPI driver"? So are they writeable then? */
-	/* TODO: SLP_TYPx */
-	/* SLP_EN is write-only */
+	for (unsigned int i=0;i < iolen;i++)
+		ret |= (Bitu)acpi_pm1_read8((unsigned int)(port - ACPI_PM1A_EVT_BLK) + i) << (i * 8u);
 
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_CNT_BLK read port %x ret %x",(unsigned int)port,(unsigned int)ret);
+	LOG(LOG_MISC,LOG_DEBUG)("ACPI PM1 read port %x ret %x iolen %x",(unsigned int)port,(unsigned int)ret,(unsigned int)iolen);
 	return ret;
 }
 
-static void acpi_cb_port_cnt_blk_w(Bitu port,Bitu val,Bitu iolen) {
-	/* 16-bit register (PM1_CNT_LEN == 2) */
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_CNT_BLK write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
+static void acpi_cb_port_pm1_w(Bitu port,Bitu val,Bitu iolen) {
+	bool sleep = false;
 
-	/* BIOS controls SCI_EN and therefore guest cannot change it */
-	ACPI_BM_RLD = !!(val & (1u << 1u));
-	/* GLB_RLS is write only and triggers an SMI interrupt to pass execution to the BIOS, usually to indicate a release of the global lock and set of pending bit */
-	if (val & (1u << 2u)/*GBL_RLS*/) ACPI_OnGuestGlobalRelease();
-	/* TODO: bits 3-8 are "reserved by the ACPI driver"? So are they writeable then? */
-	/* TODO: SLP_TYPx */
-	/* SLP_EN is write-only */
-}
+	LOG(LOG_MISC,LOG_DEBUG)("ACPI PM1 write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
 
-static Bitu acpi_cb_port_evtst_blk_r(Bitu port,Bitu /*iolen*/) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	Bitu ret = ACPI_PM1_Status;
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(status) read port %x ret %x",(unsigned int)port,(unsigned int)ret);
-	return ret;
-}
+	for (unsigned int i=0;i < iolen;i++) {
+		const unsigned int b = (unsigned int)(val >> (i * 8u)) & 0xFFu;
 
-static void acpi_cb_port_evtst_blk_w(Bitu port,Bitu val,Bitu iolen) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(status) write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
-	ACPI_PM1_Status &= (~val);
+		switch ((unsigned int)(port - ACPI_PM1A_EVT_BLK) + i) {
+			case 0: /* status: write 1 to clear */
+				ACPI_PM1_Status &= ~b;
+				break;
+			case 1:
+				ACPI_PM1_Status &= ~(b << 8u);
+				break;
+			case 2: /* enable */
+				ACPI_PM1_Enable = (ACPI_PM1_Enable & 0xFF00u) | b;
+				break;
+			case 3:
+				ACPI_PM1_Enable = (ACPI_PM1_Enable & 0x00FFu) | (b << 8u);
+				break;
+			case 4: /* control. BIOS controls SCI_EN and therefore guest cannot change it */
+				ACPI_BM_RLD = !!(b & 0x02u);
+				/* GLB_RLS is write only and triggers an SMI interrupt to pass execution to the BIOS, usually to indicate a release of the global lock and set of pending bit */
+				if (b & 0x04u) ACPI_OnGuestGlobalRelease();
+				break;
+			case 5: /* SLP_TYPx [12:10], SLP_EN [13] */
+				ACPI_SLP_TYP = (b >> 2u) & 7u;
+				if (b & 0x20u) sleep = true;
+				break;
+			default:
+				break;
+		}
+	}
+
 	ACPI_SCI_Check();
+	if (sleep) ACPI_EnterSleepState(); /* last, it may not return */
 }
 
-static Bitu acpi_cb_port_evten_blk_r(Bitu port,Bitu /*iolen*/) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	Bitu ret = ACPI_PM1_Enable;
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(enable) read port %x ret %x",(unsigned int)port,(unsigned int)ret);
-	return ret;
+static Bitu acpi_cb_port_tmr_r(Bitu /*port*/,Bitu /*iolen*/) {
+	/* 24 or 32-bit TMR_VAL (depends on the mask value and whether our ACPI structures tell the OS it's 32-bit wide).
+	 * Not logged, guests read this all the time. */
+	return (Bitu)ACPI_PMTIMER();
 }
 
-static Bitu acpi_cb_port_tmr_r(Bitu port,Bitu /*iolen*/) {
-	/* 24 or 32-bit TMR_VAL (depends on the mask value and whether our ACPI structures tell the OS it's 32-bit wide) */
-	Bitu ret = (Bitu)ACPI_PMTIMER();
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM_TMR read port %x ret %x",(unsigned int)port,(unsigned int)ret);
-	return ret;
-}
-
-static void acpi_cb_port_evten_blk_w(Bitu port,Bitu val,Bitu iolen) {
-	/* 16-bit register (PM1_EVT_LEN/2 == 2) */
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI_PM1_EVT_BLK(enable) write port %x val %x iolen %x",(unsigned int)port,(unsigned int)val,(unsigned int)iolen);
-	ACPI_PM1_Enable = val;
-	ACPI_SCI_Check();
+/* PM1 registers: any width that does not cross a dword */
+static bool acpi_is_pm1(const Bitu port,const Bitu iolen) {
+	return port >= ACPI_PM1A_EVT_BLK && port < (ACPI_PM1A_CNT_BLK+2) && ((port & 3u) + iolen) <= 4u;
 }
 
 static IO_ReadHandler* acpi_cb_port_r(IO_CalloutObject &co,Bitu port,Bitu iolen) {
 	(void)co;
 	(void)iolen;
 
-	if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+0) && iolen >= 2)
-		return acpi_cb_port_evtst_blk_r;
-	else if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+2) && iolen >= 2)
-		return acpi_cb_port_evten_blk_r;
-	else if ((port & (~1u)) == ACPI_PM1A_CNT_BLK && iolen >= 2)
-		return acpi_cb_port_cnt_blk_r;
+	if (acpi_is_pm1(port,iolen))
+		return acpi_cb_port_pm1_r;
 	/* The ACPI specification says nothing about reading SMI_CMD so assume that means write only */
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK && iolen >= 4)
 		return acpi_cb_port_tmr_r;
@@ -430,12 +466,8 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 	(void)co;
 	(void)iolen;
 
-	if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+0) && iolen >= 2)
-		return acpi_cb_port_evtst_blk_w;
-	else if ((port & (~1u)) == (ACPI_PM1A_EVT_BLK+2) && iolen >= 2)
-		return acpi_cb_port_evten_blk_w;
-	else if ((port & (~1u)) == ACPI_PM1A_CNT_BLK && iolen >= 2)
-		return acpi_cb_port_cnt_blk_w;
+	if (acpi_is_pm1(port,iolen))
+		return acpi_cb_port_pm1_w;
 	else if ((port & (~3u)) == ACPI_SMI_CMD)
 		return acpi_cb_port_smi_cmd_w;
 	else if (port == ACPI_DEBUG_IO && iolen >= 4)
@@ -513,19 +545,6 @@ static Bitu APM_SuspendedLoopFunc(void) {
         }
 
         return CBRET_NONE;
-}
-
-bool PowerManagementEnabledButton() {
-	if (IS_PC98_ARCH) /* power management not yet known or implemented */
-		return false;
-
-	if (ACPI_GuestEnabled())
-		ACPI_PowerButtonEvent();
-
-	if (apm_realmode_connected) /* guest has connected to the APM BIOS */
-		return true;
-
-	return false;
 }
 
 void APM_BeginSuspendedMode(void) {
@@ -10602,7 +10621,7 @@ ACPIAMLWriter &ACPIAMLWriter::rtEnd(void) {
 	rtHdrSmall(15/*end tag format*/,1/*length*/);
 	if (rt_start != NULL) {
 		unsigned char sum = 0;
-		for (unsigned char *s=rt_start;s < w;s++) sum += *s++;
+		for (unsigned char *s=rt_start;s < w;s++) sum += *s;
 		*w++ = 0x100 - sum;
 	}
 	else {
@@ -10954,6 +10973,17 @@ void BuildACPITable(void) {
 			aml.FieldOp("DBG",ACPIAMLWriter::MaxPkgSize,ACPIFieldFlag::AccessType::DwordAcc|ACPIFieldFlag::UpdateRule::WriteAsZeros);
 			aml.FieldOpElement("DBGV",32);
 			aml.FieldOpEnd();
+
+			/* sleep states: SLP_TYPa, SLP_TYPb, reserved, reserved */
+			for (unsigned int s=0;s < 2;s++) {
+				const unsigned char slp_typ = s ? ACPI_SLP_TYP_S5 : ACPI_SLP_TYP_S0;
+				aml.NameOp(s ? "_S5" : "_S0").PackageOp();
+				aml.ByteOp(slp_typ).CountElement();
+				aml.ByteOp(slp_typ).CountElement();
+				aml.ByteOp(0).CountElement();
+				aml.ByteOp(0).CountElement();
+				aml.PackageOpEnd();
+			}
 		aml.ScopeOpEnd(); /* } end of Scope(\) */
 
 		aml.ScopeOp().RootCharOp().Name("_SB");
@@ -10968,9 +10998,10 @@ void BuildACPITable(void) {
 						0x0CF8,/*min*/
 						0x0CF8,/*max*/
 						0x01,/*align*/
-						0x4/*number of I/O ports req*/);
+						0x8/*number of I/O ports req*/);
 					aml.rtEnd();
 				aml.BufferOpEnd();
+				aml.DeviceOpEnd();
 			}
 			else {
 				aml.DeviceOp("ISA");
@@ -10982,6 +11013,7 @@ void BuildACPITable(void) {
 			}
 		aml.ScopeOpEnd();
 
+		if (!aml.pkg_stack.empty()) E_Exit("ACPI DSDT: package left open");
 		assert(aml.writeptr() >= (dsdt.getptr()+dsdt.get_tablesize()));
 		assert(aml.writeptr() <= f);
 		dsdt.expandto((size_t)(aml.writeptr() - dsdt.getptr()));
@@ -11012,7 +11044,10 @@ void BuildACPITable(void) {
 		w[89] = 2; // PM1_CNT_LEN
 		w[90] = 0; // PM2_CNT_LEN
 		w[91] = 4; // PM_TM_LEN
-		host_writed(w+112,(1u << 0u)/*WBINVD*/);
+		host_writew(w+96,0xFFFF); // P_LVL2_LAT, more than 100: no C2
+		host_writew(w+98,0xFFFF); // P_LVL3_LAT, more than 1000: no C3
+		/* PWR_BUTTON (bit 4) clear: the power button is the fixed one in the PM1 registers */
+		host_writed(w+112,(1u << 0u)/*WBINVD*/|(1u << 2u)/*PROC_C1*/|(1u << 5u)/*SLP_BUTTON: no fixed sleep button*/|(1u << 6u)/*FIX_RTC: no RTC wake status in PM1*/);
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACP at 0x%lx len 0x%lx",(unsigned long)facp_offset,(unsigned long)facp.get_tablesize());
 		w = facp.finish();
 	}
@@ -11082,6 +11117,9 @@ private:
 	ACPI_BM_RLD = false;
 	ACPI_PM1_Status = 0;
 	ACPI_PM1_Enable = 0;
+	ACPI_SLP_TYP = 0;
+	ACPI_SCI_Check(); /* releases the IRQ */
+	PIC_RemoveEvents(ACPI_PMTIMER_Event);
 
 	E280_table_entries = 0;
 
@@ -14416,7 +14454,14 @@ void GEN_PowerButton(bool pressed) {
     if (!pressed)
         return;
 
-    if (PowerManagementEnabledButton()) {
+    if (IS_PC98_ARCH) {
+        /* power management not yet known or implemented */
+        LOG(LOG_MISC,LOG_WARN)("Power button: Not implemented for PC-98");
+    }
+    else if (ACPI_GuestEnabled()) { /* a guest that enabled ACPI does not use the APM BIOS */
+        ACPI_PowerButtonEvent();
+    }
+    else if (apm_realmode_connected) { /* guest has connected to the APM BIOS */
         PowerButtonClicks++;
     }
     else {
@@ -14432,8 +14477,8 @@ void ROMBIOS_Init() {
     Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
     Bitu oi;
 
-    /* This is GENERIC. Right now it only ties into the APM BIOS emulation.
-     * In the future, it will also tie into the ACPI emulation. We'll have
+    /* This is GENERIC. It ties into the ACPI emulation if the guest has
+     * enabled ACPI, and the APM BIOS emulation otherwise. We'll have
      * menu items to trigger specific APM/ACPI events of course, but for
      * the mapper, we'll try not to confuse the user with APM vs ACPI for
      * the same reason PC manufacturers don't have two power buttons for

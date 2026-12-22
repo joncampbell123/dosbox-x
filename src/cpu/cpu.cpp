@@ -3938,6 +3938,14 @@ void On_Software_CPU_Reset_By_IO() {
 	CPU_QueueReset(0);
 }
 
+/* The guest turned the power off by a port write (ACPI): ends the emulation like the time limit does,
+ * with the same care for generated code as the reset above. */
+void CPU_PowerOff_By_IO() {
+	if (cpudecoder == &Reset_Decode) return;
+	if (cpu_exception_catchers != 0 || !CPU_DecoderIsDynamic(cpudecoder)) throw int(1);
+	CPU_QueueReset(1);
+}
+
 unsigned int cpu_exception_catchers = 0;
 unsigned int cpu_generated_nested = 0;
 

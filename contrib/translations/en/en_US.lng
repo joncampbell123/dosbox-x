@@ -3428,7 +3428,7 @@ Decrease TTF font size
 Reset TTF color scheme
 .
 :MENU:mapper_pwrbutton
-APM power button
+APM/ACPI power button
 .
 :MENU:mapper_togmenu
 Hide/show menu bar
