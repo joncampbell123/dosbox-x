@@ -856,6 +856,20 @@ throttles the guest by duty cycle.
   - Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
     Not seen again in about 40 starts with the bridge, nor in as many without.
-  - 3 of 64 starts (2 with the bridge, 1 without) had not shut down after
-    150 s, normally about 70 s. Up to 11 VMs ran at the same time, the logs
-    were not kept. Repeat and keep them: a hang, or only slow?
+  - [x] 3 of 64 starts (2 with the bridge, 1 without) had not shut down after
+    150 s. **Not a DOSBox-X fault: a program crashes at the start, with the
+    signature of Windows 98's missing TLB flush** (the image is not patched
+    with patcher9x). In most failed starts Explorer stops at 015F:0040A067
+    with exception C06D007E: its load of SHELL32.dll failed (error 31 or 11).
+    That is the crash of 2026-12-19, which was gone with the flush added to
+    Windows (0 of 720). The start is not stuck in the KVM core: the guest
+    takes keys, and the error box waits for an answer.
+    - It is more frequent on a busy host: 1 of 100 starts failed with a host
+      load of 6, 18 of 180 with a load of 20 to 30 (16 cores). Why is not
+      known.
+    - Not a regression: 8 of 60 failed with c836df591 (2026-12-19), 5 of 60
+      with d23348078, run at the same time.
+    - Flushing the vCPU's TLB before every KVM_RUN does not help (4 of 35
+      failed), as expected if Windows uses the page right after it maps it
+      again, without an exit in between.
+    - Not tested: an image patched with patcher9x under load.
