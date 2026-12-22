@@ -14477,6 +14477,109 @@ public:
     }
 };
 
+void *ACPI_PMTIMER_Event_PIC_Event = (void*)((uintptr_t)ACPI_PMTIMER_Event);	/* save state table (pic.cpp) */
+
+/* save states: the ACPI registers and the memory with the tables, where the guest and the BIOS share the FACS (global
+ * lock). The PM timer follows the emulator time, and its event and the level of the IRQ are in the PIC's state, which is
+ * loaded after this. Optional: states saved before it load, but without the ACPI state. */
+namespace {
+class SerializeACPI : public SerializeGlobalPOD {
+public:
+	SerializeACPI() : SerializeGlobalPOD("ACPI") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	struct Registers {
+		uint32_t	pm1_status;
+		uint32_t	pm1_enable;
+		uint32_t	gpe0_enable;
+		uint8_t		sci_en;
+		uint8_t		bm_rld;
+		uint8_t		sci_asserted;
+		uint8_t		slp_typ;
+	};
+
+	static void setRegisters(const Registers &r) {
+		ACPI_PM1_Status = r.pm1_status;
+		ACPI_PM1_Enable = r.pm1_enable;
+		ACPI_GPE0_Enable = r.gpe0_enable;
+		ACPI_SCI_EN = r.sci_en != 0;
+		ACPI_BM_RLD = r.bm_rld != 0;
+		ACPI_SCI_Asserted = r.sci_asserted != 0;
+		ACPI_SLP_TYP = r.slp_typ;
+	}
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+		const uint8_t v = version;
+		WRITE_POD(&v,v);
+		const uint8_t present = (ACPI_enabled && ACPI_buffer != NULL) ? 1 : 0;
+		WRITE_POD(&present,present);
+		if (!present) return;
+
+		const uint32_t base = ACPI_BASE, size = (uint32_t)ACPI_buffer_size, acpiver = ACPI_version;
+		const int32_t irq = ACPI_IRQ;
+		WRITE_POD(&base,base);
+		WRITE_POD(&size,size);
+		WRITE_POD(&acpiver,acpiver);
+		WRITE_POD(&irq,irq);
+
+		Registers r = {};
+		r.pm1_status = ACPI_PM1_Status;
+		r.pm1_enable = ACPI_PM1_Enable;
+		r.gpe0_enable = ACPI_GPE0_Enable;
+		r.sci_en = ACPI_SCI_EN ? 1 : 0;
+		r.bm_rld = ACPI_BM_RLD ? 1 : 0;
+		r.sci_asserted = ACPI_SCI_Asserted ? 1 : 0;
+		r.slp_typ = ACPI_SLP_TYP;
+		WRITE_POD(&r,r);
+		WRITE_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+		uint8_t v = 0, present = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("ACPI: save state version %u not supported, ACPI state not loaded",(unsigned int)v);
+			return;
+		}
+		READ_POD(&present,present);
+
+		const bool have = ACPI_enabled && ACPI_buffer != NULL;
+		if (!present) {
+			if (have) {
+				LOG_MSG("ACPI: the save state is of a machine without ACPI (acpi=off)");
+				setRegisters(Registers());
+			}
+			return;
+		}
+
+		uint32_t base = 0, size = 0, acpiver = 0;
+		int32_t irq = -1;
+		READ_POD(&base,base);
+		READ_POD(&size,size);
+		READ_POD(&acpiver,acpiver);
+		READ_POD(&irq,irq);
+		if (!have || base != ACPI_BASE || size != ACPI_buffer_size || acpiver != ACPI_version || irq != ACPI_IRQ) {
+			LOG_MSG("ACPI: the save state needs acpi=%x.%x%s and the same ACPI settings, ACPI state not loaded",
+				(unsigned int)(acpiver >> 8u),(unsigned int)((acpiver >> 4u) & 0xFu),
+				(acpiver & 0xFu) ? std::string(1,(char)('a' + (acpiver & 0xFu) - 0xA)).c_str() : "");
+			setRegisters(Registers());
+			return;
+		}
+
+		Registers r = {};
+		READ_POD(&r,r);
+		setRegisters(r);
+		READ_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
+	}
+} dummy_acpi;
+}
+
 void BIOS_Enter_Boot_Phase(void) {
     /* direct CS:IP right to the instruction that leads to the boot process */
     /* note that since it's a callback instruction it doesn't really matter

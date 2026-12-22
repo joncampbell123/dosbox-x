@@ -3,6 +3,7 @@
 ;   ACPITEST      run the checks, and write the tables to DSDT.AML and FACP.AML (for iasl -d)
 ;   ACPITEST W    enable ACPI, then wait up to 10 seconds for the power button
 ;   ACPITEST O    power off with S5
+;   ACPITEST S    set registers and the global lock, run for 15 seconds, check them (load a save state meanwhile)
 ; Real mode only (no EMM386): the tables are read through a 4GB segment.
 	cpu 386
 	org 100h
@@ -101,6 +102,8 @@
 	je poweroff
 	cmp byte [mode],'W'
 	je button
+	cmp byte [mode],'S'
+	je state
 
 	mov esi,[facp]
 	mov dx,f_facp
@@ -237,6 +240,82 @@ button:	call acpi_on
 	mov al,ah
 	mov dx,m_sts
 	call result
+	call acpi_off
+	call unhook
+	mov ax,4C00h
+	int 21h
+
+; Every value differs from the one after a reset. A state saved while this runs is loaded into another DOSBox-X,
+; the program goes on there and finds everything as it was.
+state:	call acpi_on
+	mov dx,[cnt]
+	mov ax,(3 << 10) | 2		; SLP_TYP without SLP_EN, BM_RLD
+	out dx,ax
+	mov esi,[facp]
+	a32 mov edx,[fs:esi+80]		; GPE0_BLK
+	add dx,2
+	mov [gpe],dx
+	mov ax,5AA5h
+	out dx,ax
+	a32 mov esi,[fs:esi+36]		; FACS
+	mov [facs],esi
+	a32 mov dword [fs:esi+16],2	; global lock: owned
+	mov dx,[evt]
+	mov ax,1
+	out dx,ax
+	add dx,2
+	mov ax,0101h			; PWRBTN_EN, TMR_EN
+	out dx,ax
+	mov dx,m_save
+	mov ah,9
+	int 21h
+	call waithit
+	mov [t0],eax
+	mov byte [hits],0
+.w:	call ticks
+	sub eax,[t0]
+	cmp eax,43*6+21			; six more TMR_STS, and half of the time to the next
+	jb .w
+	mov al,[hits]
+	sub al,6
+	mov dx,m_shits
+	call result
+	mov dx,[cnt]
+	in ax,dx
+	and ax,1C03h
+	cmp ax,(3 << 10) | 3
+	setne al
+	mov dx,m_scnt
+	call result
+	mov dx,[evt]
+	add dx,2
+	in ax,dx
+	cmp ax,0101h
+	setne al
+	mov dx,m_sen
+	call result
+	mov dx,[gpe]
+	in ax,dx
+	cmp ax,5AA5h
+	setne al
+	mov dx,m_sgpe
+	call result
+	call unreal
+	mov esi,[facs]
+	a32 cmp dword [fs:esi],'FACS'
+	setne bl
+	a32 cmp dword [fs:esi+16],2
+	setne al
+	or al,bl
+	a32 mov dword [fs:esi+16],0
+	mov dx,m_slock
+	call result
+	mov dx,[gpe]
+	xor ax,ax
+	out dx,ax
+	mov dx,[evt]
+	add dx,2
+	out dx,ax
 	call acpi_off
 	call unhook
 	mov ax,4C00h
@@ -455,6 +534,12 @@ m_btn	db 'Power button, one SCI: $'
 m_sts	db 'PWRBTN_STS: $'
 m_off	db 'Powering off',13,10,'$'
 m_still	db 'Power off: FAIL',13,10,'$'
+m_save	db 'Registers set, load a save state within 15 seconds',13,10,'$'
+m_shits	db 'SCI from the PM timer: $'
+m_scnt	db 'PM1 control: $'
+m_sen	db 'PM1 enable: $'
+m_sgpe	db 'GPE0 enable: $'
+m_slock	db 'Global lock in the FACS: $'
 m_ok	db 'OK',13,10,'$'
 m_fail	db 'FAIL',13,10,'$'
 f_facp	db 'FACP.AML',0
@@ -466,9 +551,11 @@ rsdt	resd 1
 facp	resd 1
 dsdt	resd 1
 t0	resd 1
+facs	resd 1
 evt	resw 1
 cnt	resw 1
 tmr	resw 1
+gpe	resw 1
 smip	resw 1
 last	resw 1
 old	resw 2

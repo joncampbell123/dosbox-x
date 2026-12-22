@@ -10,5 +10,8 @@ and TMR_STS, and that the SCI comes once for each event and is released.
   on the host with `iasl -d DSDT.AML FACP.AML` (package acpica-tools).
 - `ACPITEST W` waits up to 10 seconds for the power button (mapper shortcut "APM/ACPI power button").
 - `ACPITEST O` powers off with S5; DOSBox-X must exit.
+- `ACPITEST S` is for save states: it sets the registers and the global lock, runs for 15 seconds and
+  checks them. Save a state meanwhile, load it in another DOSBox-X with the same settings, and the
+  program finishes there.
 
 Every line must end in `OK`. Run it without EMM386.

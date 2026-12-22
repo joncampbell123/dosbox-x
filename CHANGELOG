@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Save states contain the ACPI registers, the PM timer event and the
+    memory with the ACPI tables. A guest that uses ACPI lost its ACPI
+    interrupts (timer, power button) when its state was loaded in another
+    session. The state needs the same acpi= setting; older states load as
+    before, without the ACPI state.
   - [AI] ACPI: the BIOS date is 12/31/99 instead of 01/01/92 while ACPI is
     enabled (acpi=1.0 or 1.0b). Windows 2000 and XP setup use ACPI only if
     the BIOS is from 1999 or later; both now choose the ACPI HAL without
