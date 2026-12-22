@@ -261,7 +261,15 @@ static bool apm_realmode_connected = false;
 /* default bios type/version/date strings */
 const char*       bios_type_string = "IBM COMPATIBLE BIOS for DOSBox-X";
 const char* const bios_version_string = "DOSBox-X BIOS v1.0";
-const char* const bios_date_string = "01/01/92";
+const char* const bios_date_string_default = "01/01/92";
+/* Windows 2000/XP setup chooses ACPI only if the BIOS is from 01/01/1999 or later (ACPIBiosDate in TXTSETUP.SIF) */
+const char* const bios_date_string_acpi = "12/31/99";
+const char*       bios_date_string = bios_date_string_default;
+
+/* system BIOS date at F000:FFF5 */
+static void BIOS_WriteDate(void) {
+	for (size_t i = 0; i < strlen(bios_date_string); i++) phys_writeb((PhysPt)(0xffff5u+i),(uint8_t)bios_date_string[i]);
+}
 
 bool                        APM_inactivity_timer = true;
 
@@ -11732,6 +11740,14 @@ private:
 		memset(ACPI_buffer,0,ACPI_buffer_size);
 	}
 
+	if (!IS_PC98_ARCH) {
+		const char * const date = ACPI_enabled ? bios_date_string_acpi : bios_date_string_default;
+		if (bios_date_string != date) {
+			bios_date_string = date;
+			BIOS_WriteDate();
+		}
+	}
+
         // TODO: Anything we can test in the CPU here?
 
         // initialize registers
@@ -13814,8 +13830,7 @@ public:
         phys_writew(0xffff1,RealOff(BIOS_DEFAULT_RESET_LOCATION));  // offset
         phys_writew(0xffff3,RealSeg(BIOS_DEFAULT_RESET_LOCATION));  // segment
 
-        // write system BIOS date
-        for(Bitu i = 0; i < strlen(bios_date_string); i++) phys_writeb(0xffff5+i,(uint8_t)bios_date_string[i]);
+        BIOS_WriteDate();
 
         /* model byte */
         if (machine==MCH_TANDY || machine==MCH_AMSTRAD) phys_writeb(0xffffe,0xff);  /* Tandy model */

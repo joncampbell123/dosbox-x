@@ -1,4 +1,8 @@
 Next version:
+  - [AI] ACPI: the BIOS date is 12/31/99 instead of 01/01/92 while ACPI is
+    enabled (acpi=1.0 or 1.0b). Windows 2000 and XP setup use ACPI only if
+    the BIOS is from 1999 or later; both now choose the ACPI HAL without
+    help.
   - [AI] ACPI (acpi=1.0 and 1.0b): Windows 98 can be installed with ACPI
     ("setup /p j"), shuts down through S5 and reacts to the ACPI power
     button. The DSDT now describes the PCI bus with its windows and
