@@ -11116,8 +11116,15 @@ static void ACPI_DSDT_ISA(ACPIAMLWriter &aml) {
 	static constexpr uint32_t id_apm = ISAPNP_ID('P','N','P',0x0,0xC,0x0,0x5);
 
 	aml.DeviceOp("ISA");
-		aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0A,0x00,0x00));
-		aml.NameOp("_UID").DwordOp(ACPI_UID);
+		const int bridge = PCI_GetISABridgeSlot();
+		if (bridge >= 0) {
+			/* the PCI to ISA bridge, so that the guest does not find two ISA buses */
+			aml.NameOp("_ADR").DwordOp((uint32_t)bridge << 16u); /* [31:16] device [15:0] function */
+		}
+		else {
+			aml.NameOp("_HID").DwordOp(ISAPNP_ID('P','N','P',0x00,0x0A,0x00,0x00));
+			aml.NameOp("_UID").DwordOp(ACPI_UID);
+		}
 
 		/* the ports of the ACPI registers */
 		aml.DeviceOp("ACIO");

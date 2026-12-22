@@ -2129,8 +2129,8 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("Date of the system BIOS that the guest sees at F000:FFF5, as MM/DD/YY. Not used for PC-98.\n"
             "auto is 01/01/92, or 12/31/99 if ACPI is enabled, because the setup of Windows 2000/XP uses ACPI only if the date is 01/01/99 or later.\n"
             "If Windows XP was installed with acpi=off, set 01/01/92 here to boot it with ACPI enabled, otherwise it stops with a blue screen (7Bh).\n"
-            "Windows XP ignores the PCI bus if the date is 01/01/92. With a later date and acpi=off it does not find the disk or the keyboard,\n"
-            "because there is no PCI to ISA bridge, unless the PCI bus is disabled.");
+            "Windows XP ignores the PCI bus if the date is 01/01/92. With a later date and acpi=off it needs the \"pci isa bridge\" option\n"
+            "to find the disk and the keyboard, unless the PCI bus is disabled.");
 
     // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pstring = secprop->Add_string("acpi rsd ptr location", Property::Changeable::OnlyAtStart,"auto");
@@ -2336,6 +2336,17 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pbool = secprop->Add_bool("enable pci bus",Property::Changeable::OnlyAtStart,true);
     Pbool->Set_help("Enable PCI bus emulation");
+
+    const char *isabridge_choices[] = { "none", "piix3", "piix4", nullptr };
+    Pstring = secprop->Add_string("pci isa bridge",Property::Changeable::OnlyAtStart,"none");
+    Pstring->Set_values(isabridge_choices);
+    Pstring->Set_help("PCI to ISA bridge that the guest sees on the PCI bus. Needs the PCI bus. Not available in PC-98 mode.\n"
+            "  none:  no bridge\n"
+            "  piix3: Intel PIIX3 (8086:7000)\n"
+            "  piix4: Intel PIIX4 (8086:7110)\n"
+            "Windows XP needs it to be installed with acpi=off and a \"bios date\" such as 12/31/99, to find PCI devices without ACPI.\n"
+            "Choose the setting before you install Windows 2000/XP: an installed one stops with a blue screen (7Bh) when the bridge is added later.\n"
+            "Windows 98 finds new hardware and installs it, and may ask for its CD.");
 
     Pstring = secprop->Add_string("monitor socket", Property::Changeable::WhenIdle,"");
     Pstring->Set_help("The console monitor can be used to configure some aspects of a running machine with a CONFIG.COM clone and a command to change an already mounted CD drive.\n"

@@ -1,4 +1,8 @@
 Next version:
+  - [AI] New setting "pci isa bridge" in [dosbox]: the PCI to ISA bridge of
+    the Intel PIIX3 or PIIX4 on the PCI bus (default none). With it and
+    "bios date = 12/31/99", Windows XP can be installed without ACPI and
+    still find PCI devices.
   - [AI] New setting "bios date" in [dosbox]: the BIOS date that the guest
     sees, as MM/DD/YY. The default (auto) is unchanged: 01/01/92, or
     12/31/99 with ACPI. Windows XP ignores the PCI bus with the date

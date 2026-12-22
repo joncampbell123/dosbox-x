@@ -42,6 +42,7 @@ bool has_pcibus_enable(void) {
 static uint32_t pci_caddress=0;			// current PCI addressing
 
 static PCI_Device* pci_devices[PCI_MAX_PCIBUSSES][PCI_MAX_PCIDEVICES]={{NULL}};		// registered PCI devices
+static PCI_Device* ISA_PCI=NULL;		// PCI to ISA bridge
 
 // PCI address
 // 31    - set for a PCI access
@@ -511,11 +512,47 @@ static void Deinitialize(void) {
 	for (Bitu bus=0;bus<PCI_MAX_PCIBUSSES;bus++) {
 		for (Bitu i=0;i < PCI_MAX_PCIDEVICES;i++) {
 			if (pci_devices[bus][i] != NULL) {
+				if (pci_devices[bus][i] == ISA_PCI) ISA_PCI = NULL;
 				delete pci_devices[bus][i];
 				pci_devices[bus][i] = NULL;
 			}
 		}
 	}
+}
+
+/* PCI to ISA bridge of the PIIX3/PIIX4, configuration space only. The ISA bus works without it, but an OS that
+ * finds its devices on the PCI bus looks for the ISA bus behind such a bridge. Windows XP without ACPI does not
+ * use the PnP BIOS devices (IDE, keyboard) without one. */
+class PCI_PIIX_ISA_Device:public PCI_Device {
+public:
+	static constexpr int slot = 6; /* the IDE function of the PIIX is device 7, see ide.cpp */
+
+	PCI_PIIX_ISA_Device(bool piix4):PCI_Device(0x8086,piix4 ? 0x7110 : 0x7000) {
+		config[0x08] = piix4 ? 0x02 : 0x01;	// revision
+		config[0x09] = 0x00;	// interface
+		config[0x0a] = 0x01;	// subclass (ISA bridge)
+		config[0x0b] = 0x06;	// class (bridge)
+		config[0x0e] = 0x00;	// header type (one function)
+
+		/* memory, I/O and bus master are always on */
+		host_writew(config+0x04,0x0007);
+		host_writew(config_writemask+0x04,0x0000);
+		host_writew(config+0x06,0x0280);	// medium DEVSEL, fast back-to-back
+
+		/* registers a BIOS or OS may program, at their power-on values. They have no effect. */
+		config[0x4c] = 0x4d;	// ISA I/O recovery timer
+		config[0x4e] = 0x03;	// X-bus chip select
+		config[0x69] = 0x02;	// top of memory
+		config_writemask[0x4c] = config_writemask[0x4e] = config_writemask[0x4f] = config_writemask[0x69] = 0xff;
+		for (unsigned int i=0x60;i < 0x64;i++) {	// PIRQ route control: not routed
+			config[i] = 0x80;
+			config_writemask[i] = 0x8f;
+		}
+	}
+};
+
+int PCI_GetISABridgeSlot(void) {
+	return (ISA_PCI != NULL) ? PCI_PIIX_ISA_Device::slot : -1;
 }
 
 static PCI_Device *S3_PCI=NULL;
@@ -634,6 +671,13 @@ void PCI_OnPowerOn(Section *sec) {
 
 	pcibus_enable = secprop->Get_bool("enable pci bus");
 	if (pcibus_enable) InitializePCI();
+
+	const std::string bridge = secprop->Get_string("pci isa bridge");
+	if (pcibus_enable && !IS_PC98_ARCH && (bridge == "piix3" || bridge == "piix4")) {
+		ISA_PCI = new PCI_PIIX_ISA_Device(bridge == "piix4");
+		RegisterPCIDevice(ISA_PCI,0,PCI_PIIX_ISA_Device::slot);
+		LOG(LOG_MISC,LOG_DEBUG)("PCI to ISA bridge (%s) is PCI device %d",bridge.c_str(),PCI_PIIX_ISA_Device::slot);
+	}
 }
 
 void PCI_ShutDown(Section* sec) {

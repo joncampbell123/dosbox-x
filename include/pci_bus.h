@@ -93,6 +93,9 @@ public:
 
 bool PCI_IsInitialized();
 
+/* PCI device number of the PCI to ISA bridge on bus 0, -1 if there is none */
+int PCI_GetISABridgeSlot(void);
+
 void PCI_AddSVGAS3_Device(void);
 void PCI_RemoveSVGAS3_Device(void);
 bool PCI_AddSVGAMach32_Device(void);
