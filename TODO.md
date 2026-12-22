@@ -1341,8 +1341,11 @@ table, field, flag, object and AML opcode.
   cores, Windows XP (KVM and dynamic_x86; its S3 driver needs VBE/PM, INT 10h
   AX=4F10h) and Windows 2000 (KVM). Also saved in standby and loaded in another
   session.
-- [ ] Windows 2000 wakes by the power button but not by a key: check whether it
-  leaves the keyboard event off by default (Device Manager, power management).
+  Normal core: both boot, sleep, wake by the power button and power off.
+- [x] Windows 2000 wakes by a key only when "Allow this device to bring the
+  computer out of standby" is checked for the keyboard in Device Manager (off
+  by default). XP wakes by a mouse click. The screen can stay dark until the
+  next key or click.
 - [ ] S1 in Windows 98: not tested, needs an installation with ACPI.
 - [ ] Possibly S3 (needs the FACS waking vector) and the RTC alarm. S4
   (hibernate) of Windows 2000/XP only needs a working power-off.
@@ -1353,6 +1356,18 @@ table, field, flag, object and AML opcode.
   `cputype=pentium_ii`: both choose the ACPI HAL, Device Manager without
   conflicts, ES1371 on IRQ 11, power button. Both also boot, play sound on the
   ES1371 and shut down from the Start menu on dynamic_x86.
+- [x] Windows XP installed with `acpi=off` stops with 7Bh when booted with
+  `acpi=1.0b`. The reason is the BIOS date, not ACPI: with 01/01/92 XP ignores
+  the PCI bus and finds the disk by the PnP BIOS (PNP0600); with a newer date
+  (12/31/92 is enough, also with `acpi=off`) it finds the PCI bus and no
+  longer the disk. With `enable pci bus=false` it boots with ACPI on (KVM and
+  dynamic_x86) and works as with `acpi=off`: "safe to turn off" at shutdown
+  (seen on dynamic_x86), the power button does nothing. XP installed with ACPI
+  hangs at a black screen with `acpi=off`.
+- [ ] With `acpi=off`, XP does not see the PCI bus because of the date
+  01/01/92 (ES1371 and other PCI cards not found). A newer date would break
+  existing installations, so it would have to be a setting. Windows 2000 not
+  checked.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
