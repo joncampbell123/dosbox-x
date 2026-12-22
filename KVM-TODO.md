@@ -851,3 +851,11 @@ throttles the guest by duty cycle.
 
 31. **OS/2** once the floppy controller emulation is complete.
 32. **The other open issues above.**
+
+- [ ] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
+  - Once "E_Exit: BIOS error: POST function called while in protected/vm86
+    mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
+    Not seen again in about 40 starts with the bridge, nor in as many without.
+  - 3 of 64 starts (2 with the bridge, 1 without) had not shut down after
+    150 s, normally about 70 s. Up to 11 VMs ran at the same time, the logs
+    were not kept. Repeat and keep them: a hang, or only slow?

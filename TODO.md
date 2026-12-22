@@ -1364,13 +1364,17 @@ table, field, flag, object and AML opcode.
   boots with ACPI on (KVM and dynamic_x86) and works as with `acpi=off`: "safe
   to turn off" at shutdown, the power button does nothing. XP installed with
   ACPI hangs at a black screen with `acpi=off`.
-- [ ] With `acpi=off`, XP does not see the PCI bus because of the date
+- [x] With `acpi=off`, XP does not see the PCI bus because of the date
   01/01/92 (ES1371 and other PCI cards not found). With `bios date=12/31/99`
-  its setup sees the bus, but not the devices of the PnP BIOS: 7Bh, or "did not
-  find a keyboard" with `pci bus master=piix4`. A PCI to ISA bridge is missing:
-  with a minimal one (8086:7110, class 0601h, configuration space only) in a
-  test build, setup got to copying files with and without piix4. An XP that was
-  installed without PCI still stops with 7Bh. Windows 2000 not checked.
+  its setup sees the bus, but finds the devices of the PnP BIOS (IDE, keyboard)
+  only behind a PCI to ISA bridge: `pci isa bridge=piix3|piix4` (configuration
+  space only, PCI device 6). Installed that way (KVM): PIIX4, and PIIX3 with
+  `pci bus master=piix3`; S3 and ES1371 found, the ES1371 plays. Also installed
+  with ACPI and PIIX4, where the ISA bus in the DSDT has the address of the
+  bridge: sound, power button. An XP or 2000 that was installed without the
+  bridge stops with 7Bh when it is added. Windows 98 installs both bridges.
+- [ ] The PIRQ registers of the bridge have no effect, there is no $PIR table
+  (INT 1Ah AX=B10Eh). Windows 2000 without ACPI not checked.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
