@@ -1,4 +1,7 @@
 Next version:
+  - [AI] VESA VBE/PM (INT 10h AX=4F10h) and the sync control bits of the S3
+    cards (SR0D): the guest can turn the monitor off and on. The S3 driver
+    of Windows XP refused standby without it.
   - [AI] Save states contain the state of the IDE controllers, hard disks,
     CD-ROM drives and the PCI bus master, including a command in progress.
     Before, a guest with its own IDE driver (Windows) could lose disk writes

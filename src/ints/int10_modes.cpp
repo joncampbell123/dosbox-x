@@ -1566,7 +1566,11 @@ static unsigned int S3_ModeRefreshHz(void) {
 	return 70;
 }
 
+void VGA_SetSyncControl(uint8_t val);
+
 bool INT10_SetVideoMode(uint16_t mode) {
+	if (IS_VGA_ARCH) VGA_SetSyncControl(0); /* the monitor comes back on */
+
 	if (IS_EGA_ARCH) {
 		/* "After The War" forces EGA into 200-line CGA 8x8 text mode by
 		 * modifying the 16-bits at 0x487-0x488 to alter the EGA switches

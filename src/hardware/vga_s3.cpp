@@ -39,6 +39,9 @@ void S3_UpdateXGAColorMode(void) {
 	}
 }
 
+extern bool vga_render_on_demand;
+void VGA_RenderOnDemandUpTo(void);
+
 void SVGA_S3_WriteCRTC(Bitu reg,Bitu val,Bitu iolen) {
     (void)iolen;//UNUSED
     switch (reg) {
@@ -628,12 +631,30 @@ Bitu SVGA_S3_ReadCRTC( Bitu reg, Bitu iolen) {
     }
 }
 
+/* Horizontal (bits 5-4) and vertical (bits 7-6) sync control, as in SR0D of the S3 cards: 0 normal, 1 or 2 the signal
+ * stays low or high. The monitor turns its picture off without one of them (VESA DPMS: standby without the horizontal,
+ * suspend without the vertical sync, off without both). Kept in bits 7-4 of vga.attr.disabled, any of which turns the
+ * screen off here. */
+void VGA_SetSyncControl(uint8_t val) {
+    if ((vga.attr.disabled ^ val) & 0xF0u) {
+        if (vga_render_on_demand) VGA_RenderOnDemandUpTo();
+        vga.attr.disabled = (vga.attr.disabled & 0x0Fu) | (val & 0xF0u);
+    }
+}
+
+uint8_t VGA_GetSyncControl(void) {
+    return vga.attr.disabled & 0xF0u;
+}
+
 void SVGA_S3_WriteSEQ(Bitu reg,Bitu val,Bitu iolen) {
     (void)iolen;//UNUSED
     if (reg>0x8 && vga.s3.pll.lock!=0x6) return;
     switch (reg) {
     case 0x08:
         vga.s3.pll.lock=(uint8_t)val;
+        break;
+    case 0x0D:      /* Extended Sequencer D: sync control for DPMS (bits 3-0, feature connector: not emulated) */
+        VGA_SetSyncControl((uint8_t)val);
         break;
     case 0x10:      /* Memory PLL Data Low */
         // NTS: based on C++14 code as shown in the comment
@@ -675,6 +696,8 @@ Bitu SVGA_S3_ReadSEQ(Bitu reg,Bitu iolen) {
     switch (reg) {
     case 0x08:      /* PLL Unlock */
         return vga.s3.pll.lock;
+    case 0x0D:      /* Extended Sequencer D */
+        return VGA_GetSyncControl();
     case 0x10:      /* Memory PLL Data Low */
         return vga.s3.mclk.n | (vga.s3.mclk.r << 5);
     case 0x11:      /* Memory PLL Data High */

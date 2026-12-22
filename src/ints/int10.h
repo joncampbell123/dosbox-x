@@ -266,6 +266,7 @@ uint8_t VESA_GetCPUWindow(uint8_t window,uint16_t & address);
 uint8_t VESA_ScanLineLength(uint8_t subcall, uint16_t val, uint16_t & bytes,uint16_t & pixels,uint16_t & lines);
 uint8_t VESA_SetDisplayStart(uint16_t x,uint16_t y,bool wait);
 uint8_t VESA_GetDisplayStart(uint16_t & x,uint16_t & y);
+uint8_t VESA_PowerManagement(uint8_t func,uint8_t &state,uint8_t &version);
 uint8_t VESA_SetPalette(PhysPt data,Bitu index,Bitu count,bool wait);
 uint8_t VESA_GetPalette(PhysPt data,Bitu index,Bitu count);
 
