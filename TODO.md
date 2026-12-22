@@ -1232,8 +1232,7 @@ Goal: ACPI that Windows 98, 98 SE, ME, 2000 and XP detect, install and use:
 soft power-off, the power button, and PCI interrupt routing. APM stays for
 guests that use it.
 
-What is there (no guest that uses ACPI was run with it yet; a Windows 98
-installed with APM boots and powers off with `acpi=1.0b`):
+What is there (Windows 98, 2000 and XP install and run with `acpi=1.0b`):
 `acpi=` in [dosbox] (default off), an ACPI table area below FFFF0000h, the
 RSD PTR, RSDT, FACS, FACP and a small DSDT made by BuildACPITable() with the
 experimental AML writer (ACPIAMLWriter), and the PM1a event/control, PM timer
@@ -1246,8 +1245,8 @@ the table memory in `src/hardware/memory.cpp`.
   is an ACPI power button event (PWRBTN_STS and the SCI) when the guest has
   enabled ACPI, an APM event otherwise. Checked with
   `src/tools/acpitest` (ACPI) and Windows 98 (APM, suspends).
-- [x] Windows 98 installed with ACPI shuts down and powers off by it
-  (2026-12-22). Other guests, and the standby setting: not tested yet.
+- [x] Windows 98, 2000 and XP installed with ACPI shut down and power off by
+  it (2026-12-22). The standby setting: not tested yet.
 
 ## Known problems in the current code
 
@@ -1319,18 +1318,26 @@ table, field, flag, object and AML opcode.
 - [ ] Put the registers where the chipset has them when PIIX4 is emulated:
   the PIIX4 power management function (8086:7113) with its PMBASE register.
   Only the PIIX4 IDE function (7111) exists now.
-- [ ] No duplicate devices: the PnP BIOS reports the same motherboard devices
-  as the DSDT. Windows 98 uses only those of the DSDT (checked); Windows
-  2000/XP are not checked.
-- [ ] Find out how each version decides to use ACPI. As far as known, Windows
-  98 setup needs `setup /p j` (or the BIOS in its list), and Windows 2000/XP
-  choose the HAL during setup and distrust old BIOS dates; the emulated BIOS
-  date is 01/01/92. A date setting may be needed when ACPI is on.
+- [x] No duplicate devices: the PnP BIOS reports the same motherboard devices
+  as the DSDT, but Windows 98, 2000 and XP list each of them once.
+- [x] How each version decides to use ACPI: Windows 98 setup needs
+  `setup /p j`. Windows 2000/XP setup want a BIOS date of 01/01/1999 or later
+  (ACPIBiosDate in TXTSETUP.SIF) or a BIOS in their list, so the BIOS date is
+  12/31/99 instead of 01/01/92 while ACPI is on.
 - [ ] Sleep states after S5 works: S1 first, then possibly S3 (needs the
   FACS waking vector) and the RTC alarm. S4 (hibernate) of Windows 2000/XP
   only needs a working power-off.
 - [x] Windows 98 (first edition): new installation with `setup /p j`, Device
   Manager without conflicts, shutdown, power button; KVM and dynamic_x86.
+- [x] Windows XP (new installation) and Windows 2000 (upgrade from Windows 98,
+  the CD at hand is an upgrade edition), installed on KVM with
+  `cputype=pentium_ii`: both choose the ACPI HAL, Device Manager without
+  conflicts, ES1371 on IRQ 11, power button. Both also boot, play sound on the
+  ES1371 and shut down from the Start menu on dynamic_x86.
+- [ ] Windows 2000 text mode setup does not find its files on the CD ("Setup
+  was unable to verify drive C:"), with ACPI on or off. `winnt32
+  /makelocalsource` avoids it. Not known yet whether it is the ATAPI
+  emulation or the rebuilt CD image of the test.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
