@@ -285,18 +285,29 @@ static unsigned char ACPI_SLP_TYP = 0;
 
 /* SLP_TYPx values of the sleep states, the \_Sx objects in the DSDT give them to the guest */
 static constexpr unsigned char ACPI_SLP_TYP_S0 = 0;
+static constexpr unsigned char ACPI_SLP_TYP_S1 = 1;
 static constexpr unsigned char ACPI_SLP_TYP_S5 = 5;
+
+static bool ACPI_Sleeping = false; /* in S1, until a wake event */
 
 static IO_Callout_t acpi_iocallout = IO_Callout_t_none;
 
 static unsigned int ACPI_PM1_Enable = 0;
 static unsigned int ACPI_PM1_Status = 0;
 static unsigned int ACPI_GPE0_Enable = 0;
+static unsigned int ACPI_GPE0_Status = 0;
 static constexpr unsigned int ACPI_PM1_Enable_TMR_EN = (1u << 0u);
 static constexpr unsigned int ACPI_PM1_Enable_GBL_EN = (1u << 5u);
 static constexpr unsigned int ACPI_PM1_Enable_PWRBTN_EN = (1u << 8u);
 static constexpr unsigned int ACPI_PM1_Enable_SLPBTN_EN = (1u << 9u);
 static constexpr unsigned int ACPI_PM1_Enable_RTC_EN = (1u << 10u);
+static constexpr unsigned int ACPI_PM1_Status_WAK_STS = (1u << 15u); /* no enable bit, not an SCI */
+static constexpr unsigned int ACPI_PM1_Events = ACPI_PM1_Enable_TMR_EN | ACPI_PM1_Enable_GBL_EN | ACPI_PM1_Enable_PWRBTN_EN |
+	ACPI_PM1_Enable_SLPBTN_EN | ACPI_PM1_Enable_RTC_EN;
+
+/* bits of general purpose event block 0: the devices that wake the machine, see _PRW and \_GPE in the DSDT */
+static constexpr unsigned char ACPI_GPE_KEYBOARD = 3;
+static constexpr unsigned char ACPI_GPE_MOUSE = 4;
 
 unsigned int ACPI_buffer_global_lock = 0;
 
@@ -318,7 +329,7 @@ bool ACPI_GuestEnabled(void) {
 
 /* The SCI is a level triggered interrupt: asserted as long as an enabled event has its status bit set */
 static void ACPI_SCI_Check(void) {
-	if (ACPI_SCI_EN && (ACPI_PM1_Status & ACPI_PM1_Enable)) {
+	if (ACPI_SCI_EN && ((ACPI_PM1_Status & ACPI_PM1_Enable & ACPI_PM1_Events) || (ACPI_GPE0_Status & ACPI_GPE0_Enable))) {
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI SCI interrupt");
 		ACPI_SCI_Asserted = true;
 		PIC_ActivateIRQ(ACPI_IRQ);
@@ -329,13 +340,38 @@ static void ACPI_SCI_Check(void) {
 	}
 }
 
+/* End of S1: the guest waits for WAK_STS */
+static void ACPI_Wake(const char *what) {
+	LOG_MSG("ACPI: the guest wakes up (%s)",what);
+	ACPI_Sleeping = false;
+	ACPI_PM1_Status |= ACPI_PM1_Status_WAK_STS;
+	ACPI_SCI_Check();
+}
+
 void ACPI_PowerButtonEvent(void) {
 	if (ACPI_SCI_EN) {
 		if (!(ACPI_PM1_Status & ACPI_PM1_Enable_PWRBTN_EN)) {
 			ACPI_PM1_Status |= ACPI_PM1_Enable_PWRBTN_EN;
 			ACPI_SCI_Check();
 		}
+		if (ACPI_Sleeping) ACPI_Wake("power button"); /* also without PWRBTN_EN */
 	}
+}
+
+/* A key or mouse button was pressed. It wakes the guest from S1 if the guest enabled the event of the device. */
+static void ACPI_WakeByDevice(const unsigned char gpe,const char *what) {
+	if (ACPI_Sleeping && (ACPI_GPE0_Enable & (1u << gpe))) {
+		ACPI_GPE0_Status |= 1u << gpe;
+		ACPI_Wake(what);
+	}
+}
+
+void ACPI_KeyboardWakeEvent(void) {
+	ACPI_WakeByDevice(ACPI_GPE_KEYBOARD,"keyboard");
+}
+
+void ACPI_MouseWakeEvent(void) {
+	ACPI_WakeByDevice(ACPI_GPE_MOUSE,"mouse");
 }
 
 void ACPI_PMTIMER_Event(Bitu /*val*/) {
@@ -383,6 +419,15 @@ static void ACPI_EnterSleepState(void) {
 		LOG_MSG("ACPI: guest powered off (S5)");
 		CPU_PowerOff_By_IO();
 	}
+	else if (ACPI_SLP_TYP == ACPI_SLP_TYP_S1) {
+		/* The CPU of a real machine stops here and goes on with the next instruction after the wake event. The
+		 * guest cannot rely on where exactly it stops, it reads the status register until WAK_STS is set: the
+		 * CPU goes on here, and those reads leave the host idle (acpi_cb_port_pm1_r). */
+		ACPI_Sleeping = true;
+		LOG_MSG("ACPI: the guest is in standby (S1), the power button wakes it, or a key or mouse button if the guest allows it");
+		/* an event that came before is still pending */
+		if ((ACPI_PM1_Status & ACPI_PM1_Enable & ACPI_PM1_Enable_PWRBTN_EN) || (ACPI_GPE0_Status & ACPI_GPE0_Enable)) ACPI_Wake("pending event");
+	}
 	else {
 		/* the DSDT has no other sleep state */
 		LOG(LOG_MISC,LOG_WARN)("ACPI: guest asked for an unknown sleep state, SLP_TYP=%u",(unsigned int)ACPI_SLP_TYP);
@@ -407,6 +452,15 @@ static Bitu acpi_cb_port_pm1_r(Bitu port,Bitu iolen) {
 	Bitu ret = 0;
 	for (unsigned int i=0;i < iolen;i++)
 		ret |= (Bitu)acpi_pm1_read8((unsigned int)(port - ACPI_PM1A_EVT_BLK) + i) << (i * 8u);
+
+	if (ACPI_Sleeping) {
+		/* waiting for WAK_STS: nothing to do until the next millisecond, like HLT */
+		if (CPU_Cycles > 0) {
+			CPU_IODelayRemoved += CPU_Cycles;
+			CPU_Cycles = 0;
+		}
+		return ret;
+	}
 
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI PM1 read port %x ret %x iolen %x",(unsigned int)port,(unsigned int)ret,(unsigned int)iolen);
 	return ret;
@@ -451,11 +505,11 @@ static void acpi_cb_port_pm1_w(Bitu port,Bitu val,Bitu iolen) {
 	if (sleep) ACPI_EnterSleepState(); /* last, it may not return */
 }
 
-/* General purpose event block 0: status and enable register. No device signals an event here yet, the status is
- * always 0. The block must exist, though: the ACPI specification allows a machine without one, but ACPI.SYS of
- * Windows 98 then allocates 0 bytes for its event table and crashes in the VMM (exception 0E at 0028:C0014F0A). */
+/* General purpose event block 0: status and enable register, for the keyboard and mouse as wake-up devices. The block
+ * must exist in any case: the ACPI specification allows a machine without one, but ACPI.SYS of Windows 98 then
+ * allocates 0 bytes for its event table and crashes in the VMM (exception 0E at 0028:C0014F0A). */
 static Bitu acpi_cb_port_gpe0_r(Bitu port,Bitu iolen) {
-	const Bitu block = (Bitu)ACPI_GPE0_Enable << (ACPI_GPE0_BLK_LEN * 4u);
+	const Bitu block = ((Bitu)ACPI_GPE0_Enable << (ACPI_GPE0_BLK_LEN * 4u)) | ACPI_GPE0_Status;
 	const Bitu ret = block >> ((port - ACPI_GPE0_BLK) * 8u);
 
 	return iolen >= 4 ? ret : (ret & (((Bitu)1u << (iolen * 8u)) - 1u));
@@ -464,12 +518,18 @@ static Bitu acpi_cb_port_gpe0_r(Bitu port,Bitu iolen) {
 static void acpi_cb_port_gpe0_w(Bitu port,Bitu val,Bitu iolen) {
 	for (unsigned int i=0;i < iolen;i++) {
 		const unsigned int ofs = (unsigned int)(port - ACPI_GPE0_BLK) + i;
+		const unsigned int b = (unsigned int)(val >> (i * 8u)) & 0xFFu;
 
 		if (ofs >= (ACPI_GPE0_BLK_LEN / 2u)) {
 			const unsigned int sh = (ofs - (ACPI_GPE0_BLK_LEN / 2u)) * 8u;
-			ACPI_GPE0_Enable = (ACPI_GPE0_Enable & ~(0xFFu << sh)) | (((unsigned int)(val >> (i * 8u)) & 0xFFu) << sh);
+			ACPI_GPE0_Enable = (ACPI_GPE0_Enable & ~(0xFFu << sh)) | (b << sh);
+		}
+		else { /* status: write 1 to clear */
+			ACPI_GPE0_Status &= ~(b << (ofs * 8u));
 		}
 	}
+
+	ACPI_SCI_Check();
 }
 
 static Bitu acpi_cb_port_tmr_r(Bitu /*port*/,Bitu /*iolen*/) {
@@ -10428,6 +10488,7 @@ class ACPIAMLWriter {
 		ACPIAMLWriter &DeviceOpEnd(void);
 		ACPIAMLWriter &MethodOp(const char *name,const unsigned int pred_size,const unsigned int methodflags);
 		ACPIAMLWriter &MethodOpEnd(void);
+		ACPIAMLWriter &NotifyOp(void);
 		ACPIAMLWriter &ReturnOp(void);
 		ACPIAMLWriter &IfOp(const unsigned int pred_size=MaxPkgSize);
 		ACPIAMLWriter &IfOpEnd(void);
@@ -10450,7 +10511,7 @@ class ACPIAMLWriter {
 		ACPIAMLWriter &PkgLength(const unsigned int len,unsigned char* &wp,const unsigned int minlen=1);
 		ACPIAMLWriter &PkgLength(const unsigned int len,const unsigned int minlen=1);
 		ACPIAMLWriter &Name(const char *name);
-		ACPIAMLWriter &MultiNameOp(void);
+		ACPIAMLWriter &MultiNameOp(const unsigned char count);
 		ACPIAMLWriter &DualNameOp(void);
 		ACPIAMLWriter &BeginPkg(const unsigned int pred_length=MaxPkgSize);
 		ACPIAMLWriter &EndPkg(void);
@@ -10798,8 +10859,9 @@ ACPIAMLWriter &ACPIAMLWriter::Name(const char *name) {
 	return *this;
 }
 
-ACPIAMLWriter &ACPIAMLWriter::MultiNameOp(void) {
+ACPIAMLWriter &ACPIAMLWriter::MultiNameOp(const unsigned char count) {
 	*w++ = 0x2F; // MultiNamePrefix
+	*w++ = count; // number of names that follow
 	return *this;
 }
 
@@ -10866,6 +10928,12 @@ ACPIAMLWriter &ACPIAMLWriter::MethodOp(const char *name,const unsigned int pred_
 
 ACPIAMLWriter &ACPIAMLWriter::MethodOpEnd(void) {
 	EndPkg();
+	return *this;
+}
+
+/* Notify (device,value): followed by the name of the device and the value */
+ACPIAMLWriter &ACPIAMLWriter::NotifyOp(void) {
+	*w++ = 0x86;
 	return *this;
 }
 
@@ -11006,6 +11074,19 @@ void ACPIAMLWriter::begin(unsigned char *n_w,unsigned char *n_f) {
 
 static constexpr uint32_t ACPI_UID = 0xD05B0C5;
 
+/* the general purpose event with which a device wakes the machine from S1, 0 if it does not */
+static unsigned char ACPI_WakeGPE(const ISAPNP_SysDevNode *nd) {
+	if (nd != NULL && nd->raw_len >= 9 && nd->raw[4] == 0x09/*type: input device*/) {
+		if (nd->raw[5] == 0x00) return ACPI_GPE_KEYBOARD;
+		if (nd->raw[5] == 0x02) return ACPI_GPE_MOUSE;
+	}
+	return 0;
+}
+
+static void ACPI_ISADeviceName(char (&name)[8],const Bitu i) {
+	snprintf(name,sizeof(name),"D%03X",(unsigned int)i & 0xFFFu);
+}
+
 /* The ISA bus and the devices on the motherboard, from the same list as the PnP BIOS */
 static void ACPI_DSDT_ISA(ACPIAMLWriter &aml) {
 	static constexpr uint32_t id_isa = ISAPNP_ID('P','N','P',0x0,0xA,0x0,0x0);
@@ -11039,7 +11120,7 @@ static void ACPI_DSDT_ISA(ACPIAMLWriter &aml) {
 			if (id == id_isa || id == id_pci || id == id_apm) continue;
 			if (nd->raw[4] == 0x05/*type: memory*/) continue;
 
-			snprintf(name,sizeof(name),"D%03X",(unsigned int)i & 0xFFFu);
+			ACPI_ISADeviceName(name,i);
 			aml.DeviceOp(name);
 				aml.NameOp("_HID").DwordOp(id);
 				aml.NameOp("_UID").DwordOp((unsigned long)i);
@@ -11047,9 +11128,35 @@ static void ACPI_DSDT_ISA(ACPIAMLWriter &aml) {
 					aml.rtPnP(nd->raw+9,nd->raw_len-9);
 					aml.rtEnd();
 				aml.BufferOpEnd();
+				if (ACPI_WakeGPE(nd) != 0) {
+					aml.NameOp("_PRW").PackageOp();
+						aml.ByteOp(ACPI_WakeGPE(nd)).CountElement();
+						aml.ByteOp(1/*S1*/).CountElement();
+					aml.PackageOpEnd();
+				}
 			aml.DeviceOpEnd();
 		}
 	aml.DeviceOpEnd();
+}
+
+/* \_GPE: the methods of the general purpose events tell the guest which device woke the machine */
+static void ACPI_DSDT_GPE(ACPIAMLWriter &aml) {
+	char name[8];
+
+	aml.ScopeOp().RootCharOp().Name("_GPE");
+	for (Bitu i=0;i < ISAPNP_SysDevNodeCount;i++) {
+		const unsigned char gpe = ACPI_WakeGPE(ISAPNP_SysDevNodes[i]);
+		if (gpe == 0) continue;
+
+		snprintf(name,sizeof(name),"_L%02X",gpe);
+		aml.MethodOp(name,ACPIAMLWriter::MaxPkgSize,0/*arguments*/);
+			aml.NotifyOp().RootCharOp().MultiNameOp(pcibus_enable ? 4 : 3).Name("_SB");
+			if (pcibus_enable) aml.Name("PCI0");
+			ACPI_ISADeviceName(name,i);
+			aml.Name("ISA").Name(name).ByteOp(0x02/*device wake*/);
+		aml.MethodOpEnd();
+	}
+	aml.ScopeOpEnd();
 }
 
 /* The PCI bus. The interrupt of each device is fixed by its setting in dosbox.conf, so there is one PCI interrupt
@@ -11211,9 +11318,12 @@ void BuildACPITable(void) {
 			aml.FieldOpEnd();
 
 			/* sleep states: SLP_TYPa, SLP_TYPb, reserved, reserved */
-			for (unsigned int s=0;s < 2;s++) {
-				const unsigned char slp_typ = s ? ACPI_SLP_TYP_S5 : ACPI_SLP_TYP_S0;
-				aml.NameOp(s ? "_S5" : "_S0").PackageOp();
+			static const struct { const char *name; unsigned char slp_typ; } sleep_states[] = {
+				{ "_S0", ACPI_SLP_TYP_S0 }, { "_S1", ACPI_SLP_TYP_S1 }, { "_S5", ACPI_SLP_TYP_S5 }
+			};
+			for (const auto &s : sleep_states) {
+				const unsigned char slp_typ = s.slp_typ;
+				aml.NameOp(s.name).PackageOp();
 				aml.ByteOp(slp_typ).CountElement();
 				aml.ByteOp(slp_typ).CountElement();
 				aml.ByteOp(0).CountElement();
@@ -11232,6 +11342,8 @@ void BuildACPITable(void) {
 			else
 				ACPI_DSDT_ISA(aml);
 		aml.ScopeOpEnd();
+
+		ACPI_DSDT_GPE(aml);
 
 		if (!aml.pkg_stack.empty()) E_Exit("ACPI DSDT: package left open");
 		assert(aml.writeptr() >= (dsdt.getptr()+dsdt.get_tablesize()));
@@ -11340,7 +11452,9 @@ private:
 	ACPI_PM1_Status = 0;
 	ACPI_PM1_Enable = 0;
 	ACPI_GPE0_Enable = 0;
+	ACPI_GPE0_Status = 0;
 	ACPI_SLP_TYP = 0;
+	ACPI_Sleeping = false;
 	ACPI_SCI_Check(); /* releases the IRQ */
 	PIC_RemoveEvents(ACPI_PMTIMER_Event);
 
@@ -14490,7 +14604,7 @@ public:
 	bool optional() const override { return true; }
 
 private:
-	static const uint8_t version = 1;
+	static const uint8_t version = 2; /* 1: without S1 */
 
 	struct Registers {
 		uint32_t	pm1_status;
@@ -14500,7 +14614,11 @@ private:
 		uint8_t		bm_rld;
 		uint8_t		sci_asserted;
 		uint8_t		slp_typ;
+		/* since version 2 */
+		uint32_t	gpe0_status;
+		uint32_t	sleeping;
 	};
+	static const size_t registers_v1 = 4*4;
 
 	static void setRegisters(const Registers &r) {
 		ACPI_PM1_Status = r.pm1_status;
@@ -14510,6 +14628,8 @@ private:
 		ACPI_BM_RLD = r.bm_rld != 0;
 		ACPI_SCI_Asserted = r.sci_asserted != 0;
 		ACPI_SLP_TYP = r.slp_typ;
+		ACPI_GPE0_Status = r.gpe0_status;
+		ACPI_Sleeping = r.sleeping != 0;
 	}
 
 	void getBytes(std::ostream& stream) override {
@@ -14535,6 +14655,8 @@ private:
 		r.bm_rld = ACPI_BM_RLD ? 1 : 0;
 		r.sci_asserted = ACPI_SCI_Asserted ? 1 : 0;
 		r.slp_typ = ACPI_SLP_TYP;
+		r.gpe0_status = ACPI_GPE0_Status;
+		r.sleeping = ACPI_Sleeping ? 1 : 0;
 		WRITE_POD(&r,r);
 		WRITE_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
 	}
@@ -14543,7 +14665,7 @@ private:
 		SerializeGlobalPOD::setBytes(stream);
 		uint8_t v = 0, present = 0;
 		READ_POD(&v,v);
-		if (v != version) {
+		if (v < 1 || v > version) {
 			LOG_MSG("ACPI: save state version %u not supported, ACPI state not loaded",(unsigned int)v);
 			return;
 		}
@@ -14573,7 +14695,7 @@ private:
 		}
 
 		Registers r = {};
-		READ_POD(&r,r);
+		READ_POD_SIZE(&r,v == 1 ? registers_v1 : sizeof(r));
 		setRegisters(r);
 		READ_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
 	}

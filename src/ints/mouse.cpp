@@ -1253,7 +1253,11 @@ void Mouse_Select(int x1, int y1, int x2, int y2, int w, int h, bool select) {
 }
 #endif
 
+void ACPI_MouseWakeEvent(void);
+
 void Mouse_ButtonPressed(uint8_t button) {
+    ACPI_MouseWakeEvent();
+
     if (!IS_PC98_ARCH && KEYBOARD_AUX_Active()) {
         switch (button) {
             case 0:

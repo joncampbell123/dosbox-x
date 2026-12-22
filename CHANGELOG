@@ -1,4 +1,7 @@
 Next version:
+  - [AI] ACPI standby (S1): a guest can put the machine to sleep. The power
+    button wakes it, and a key or mouse button if the guest allows it.
+    Windows XP offers it as Stand By.
   - [AI] VESA VBE/PM (INT 10h AX=4F10h) and the sync control bits of the S3
     cards (SR0D): the guest can turn the monitor off and on. The S3 driver
     of Windows XP refused standby without it.

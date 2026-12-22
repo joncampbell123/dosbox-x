@@ -104,6 +104,8 @@
 	je button
 	cmp byte [mode],'S'
 	je state
+	cmp byte [mode],'B'
+	je standby
 
 	mov esi,[facp]
 	mov dx,f_facp
@@ -337,6 +339,74 @@ poweroff:
 	mov dx,m_still
 	jmp die
 
+; S1 with the interrupts off, as an operating system does it: wake by the power button or the keyboard
+standby:
+	call acpi_on
+	mov dx,m_stby
+	mov ah,9
+	int 21h
+	cli
+	mov dx,[evt]
+	mov eax,0100FFFFh		; clear the status, PWRBTN_EN
+	out dx,eax
+	mov esi,[facp]
+	a32 mov dx,[fs:esi+80]		; GPE0: clear the status, enable the keyboard event (_PRW in the DSDT)
+	mov eax,0008FFFFh
+	out dx,eax
+	mov [gpe],dx
+	mov dx,[cnt]
+	in ax,dx
+	and ax,0C3FFh
+	or ax,(1 << 10) | 2000h		; SLP_TYP of _S1, SLP_EN
+	out dx,ax
+	mov dx,[evt]
+	in ax,dx
+	mov [last],ax			; must not have WAK_STS yet
+.w:	in ax,dx
+	test ah,80h
+	jz .w
+	mov bx,ax
+	out dx,ax			; clear
+	in ax,dx
+	mov cx,ax
+	mov dx,[gpe]
+	in ax,dx
+	mov si,ax
+	out dx,ax
+	xor eax,eax
+	in ax,dx
+	or cx,ax			; all clear now
+	xor eax,eax
+	out dx,eax			; events off
+	sti
+	push cx
+	push si
+	push bx
+	mov al,[last+1]
+	and al,80h
+	mov dx,m_slept
+	call result
+	pop bx
+	pop si
+	mov dx,m_wbtn
+	test bh,1
+	jnz .src
+	mov dx,m_wkey
+	test si,8
+	jnz .src
+	mov dx,m_wnone
+.src:	mov ah,9
+	int 21h
+	pop cx
+	mov al,cl
+	or al,ch
+	mov dx,m_wclr
+	call result
+	call acpi_off
+	call unhook
+	mov ax,4C00h
+	int 21h
+
 die:	mov ah,9
 	int 21h
 	mov ax,4C01h
@@ -540,6 +610,12 @@ m_scnt	db 'PM1 control: $'
 m_sen	db 'PM1 enable: $'
 m_sgpe	db 'GPE0 enable: $'
 m_slock	db 'Global lock in the FACS: $'
+m_stby	db 'Standby (S1), wake with a key or the power button',13,10,'$'
+m_slept	db 'Slept until the wake event: $'
+m_wbtn	db 'Woken by the power button: OK',13,10,'$'
+m_wkey	db 'Woken by the keyboard: OK',13,10,'$'
+m_wnone	db 'Woken by an unknown event: FAIL',13,10,'$'
+m_wclr	db 'Wake status cleared: $'
 m_ok	db 'OK',13,10,'$'
 m_fail	db 'FAIL',13,10,'$'
 f_facp	db 'FACP.AML',0
