@@ -265,6 +265,28 @@ const char* const bios_date_string_default = "01/01/92";
 /* Windows 2000/XP setup chooses ACPI only if the BIOS is from 01/01/1999 or later (ACPIBiosDate in TXTSETUP.SIF) */
 const char* const bios_date_string_acpi = "12/31/99";
 const char*       bios_date_string = bios_date_string_default;
+static char       bios_date_string_user[9] = "";
+
+/* "bios date" in dosbox.conf: MM/DD/YY, or "auto". Returns NULL for auto and for anything that is not a date. */
+static const char *BIOS_GetUserDate(const std::string &s) {
+	if (s.empty() || s == "auto") return NULL;
+
+	bool ok = s.length() == 8;
+	for (size_t i = 0; ok && i < 8; i++)
+		ok = (i == 2 || i == 5) ? (s[i] == '/') : (s[i] >= '0' && s[i] <= '9');
+	if (ok) {
+		const int month = atoi(s.substr(0,2).c_str());
+		const int day = atoi(s.substr(3,2).c_str());
+		ok = month >= 1 && month <= 12 && day >= 1 && day <= 31;
+	}
+	if (!ok) {
+		LOG_MSG("BIOS: '%s' is not a valid BIOS date (MM/DD/YY), using auto",s.c_str());
+		return NULL;
+	}
+
+	memcpy(bios_date_string_user,s.c_str(),9);
+	return bios_date_string_user;
+}
 
 /* system BIOS date at F000:FFF5 */
 static void BIOS_WriteDate(void) {
@@ -11855,7 +11877,8 @@ private:
 	}
 
 	if (!IS_PC98_ARCH) {
-		const char * const date = ACPI_enabled ? bios_date_string_acpi : bios_date_string_default;
+		const char *date = BIOS_GetUserDate(static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("bios date"));
+		if (date == NULL) date = ACPI_enabled ? bios_date_string_acpi : bios_date_string_default;
 		if (bios_date_string != date) {
 			bios_date_string = date;
 			BIOS_WriteDate();

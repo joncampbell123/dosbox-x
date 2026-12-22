@@ -2121,7 +2121,16 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("ACPI emulation, and what version of the specification to follow.\n"
             "WARNING: This option is very experimental at this time and should not be enabled unless you're willing to accept the consequences.\n"
             "         Intended for use with ACPI-aware OSes including Linux and Windows 98/ME. This option will also slightly reduce available\n"
-            "         system memory to make room for the ACPI tables, just as real BIOSes do, and reserve an IRQ for ACPI functions.");
+            "         system memory to make room for the ACPI tables, just as real BIOSes do, and reserve an IRQ for ACPI functions.\n"
+            "         Choose the setting before you install Windows and keep it: Windows 2000/XP may not boot anymore when ACPI is turned on or\n"
+            "         off later. See also the \"bios date\" option.");
+
+    Pstring = secprop->Add_string("bios date", Property::Changeable::OnlyAtStart,"auto");
+    Pstring->Set_help("Date of the system BIOS that the guest sees at F000:FFF5, as MM/DD/YY. Not used for PC-98.\n"
+            "auto is 01/01/92, or 12/31/99 if ACPI is enabled, because the setup of Windows 2000/XP uses ACPI only if the date is 01/01/99 or later.\n"
+            "If Windows XP was installed with acpi=off, set 01/01/92 here to boot it with ACPI enabled, otherwise it stops with a blue screen (7Bh).\n"
+            "Windows XP ignores the PCI bus if the date is 01/01/92. With a later date and acpi=off it does not find the disk or the keyboard,\n"
+            "because there is no PCI to ISA bridge, unless the PCI bus is disabled.");
 
     // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pstring = secprop->Add_string("acpi rsd ptr location", Property::Changeable::OnlyAtStart,"auto");

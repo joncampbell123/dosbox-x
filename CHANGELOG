@@ -1,4 +1,9 @@
 Next version:
+  - [AI] New setting "bios date" in [dosbox]: the BIOS date that the guest
+    sees, as MM/DD/YY. The default (auto) is unchanged: 01/01/92, or
+    12/31/99 with ACPI. Windows XP ignores the PCI bus with the date
+    01/01/92, and does not boot (blue screen 7Bh) if the date changes after
+    it was installed, for example because ACPI was turned on.
   - [AI] ACPI standby (S1): a guest can put the machine to sleep. The power
     button wakes it, and a key or mouse button if the guest allows it.
     Windows XP offers it as Stand By.
