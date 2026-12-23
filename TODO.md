@@ -1400,13 +1400,21 @@ table, field, flag, object and AML opcode.
   the file (correlation 0.998), with and without ACPI, KVM and dynamic_x86
   (Windows 2000). Test: `src/tools/elcrtest`, `src/tools/pcistate`. To record
   with SDL's disk driver set SDL_DISKAUDIODELAY=21, or it runs at 14% speed.
-- [ ] XP with ACPI on `dynamic_x86` stops at some starts with 7Eh (C0000005) in
-  Mup.sys at 17011h, always the same address, in the driver's import table (it
-  runs data). 1 of 15 starts, 3 of 15 with the build from before the level
-  triggered interrupts (2026-12-22, same disk image each time), so older than
-  that. Not seen with KVM (fewer starts). Cause not known.
+- [x] XP with ACPI on `dynamic_x86` stopped at some starts with 7Eh in Mup.sys:
+  a REP MOVSD of ndis.sys at FC3B0011h, interrupted at the end of a time slice,
+  went on at FC3A0011h. The exit code of a block added to EIP with the operand
+  size of the block's last opcode and lost the carry after a 66h prefix; same in
+  dynamic_rec. 0 of 30 starts since, 5 of 36 before. Test:
+  `src/tools/cputest/eipcarry.asm`.
 - [ ] Windows 2000 and XP: keys pressed while Windows starts leave the keyboard
-  dead for the session. Also before the level triggered interrupts.
+  (and the PS/2 mouse) dead for the session. i8042prt.sys reads the 8042 command
+  byte (64h/20h); KEYBOARD_TransferBuffer puts the next waiting scan code over
+  the unread answer (output buffer full), the driver takes the scan code as the
+  command byte, writes it back with IRQ 1 off, sees a wrong byte again when it
+  checks, and gives up. Tried in a scratch copy, works in 2000, XP and 98: hold
+  the next byte until port 60h is read, queue 8042 answers the same way, send
+  only AAh after a keyboard reset (00h overwrites it now), raise IRQ 1 when it
+  is enabled with a byte waiting.
 - [ ] Windows 2000 sometimes takes about 3 minutes to start, with "IDE abort
   dh=0xa0 with error on 0x1f0" in the log. Also before those interrupts.
 - [ ] Test each version, both a new installation with ACPI and an existing
