@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ETHNET: when the connection to the server is lost, the client
+    now reconnects in the background and says so in the log file. It
+    waits 1 to 3 seconds between attempts, until the server is back or
+    ETHNET DISCONNECT is used. ETHNET STOPSERVER tells the clients that
+    the server stops, so they notice immediately.
   - [AI] IPX emulation: DOS programs can use IPX over the NE2000
     Ethernet emulation. With ipx=true, ne2000=true and backend=ethnet,
     IPX packets go to the other DOSBox-X instances that the ETHNET
