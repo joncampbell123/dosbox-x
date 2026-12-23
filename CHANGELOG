@@ -1,4 +1,6 @@
 Next version:
+  - [AI] Configuration tool: the first line of help and message texts is no
+    longer indented by a few pixels.
   - [AI] Configuration tool: settings with non-ASCII characters, such as
     paths and the window title, are shown correctly and can be edited. They
     are converted from UTF-8 to the current code page and back. A setting

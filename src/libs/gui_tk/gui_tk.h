@@ -2641,7 +2641,9 @@ public:
         d.setFont(font);
 
         d.setColumns(true);
-        d.drawText(CurrentTheme.FocusPaddingHorizontal + (width & 1), font->getAscent(), text, interpret, 0);
+        // multiline text has no focus rectangle, and only its first line would be moved
+        const int x = interpret ? 0 : CurrentTheme.FocusPaddingHorizontal + (width & 1);
+        d.drawText(x, font->getAscent(), text, interpret, 0);
 
         if(hasFocus())
         {
