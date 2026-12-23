@@ -1476,6 +1476,9 @@ public:
 	/** By default, most windows are shown when created. Hidden windows do not receive any events. */
 	virtual void setVisible(bool v) { visible = !!v; parent->setDirty(); if (!visible) mouse_in_window = false; }
 
+	/// Returns \c true if this window always draws its entire area, so that nothing below it is visible.
+	virtual bool isOpaque() const { return false; }
+
 	/// Returns \c true if this window is visible.
 	virtual bool isVisible() const { return (!parent || parent->isVisible()) && visible; }
 
@@ -1888,6 +1891,12 @@ protected:
 	/// The part of the surface that was drawn by the last update
 	SDL_Rect drawn;
 
+	/// Convert an area of this screen to the part of the surface that shows it, which is empty if it is not visible
+	SDL_Rect getArea(int x1, int y1, int x2, int y2) const;
+
+	/// Draw a part of the background, or nothing if it is empty. The coordinates are those of the surface.
+	void drawBackground(SDL_Surface *target, int x1, int y1, int x2, int y2) const;
+
 	/// Get the part of the surface that is covered by windows
 	SDL_Rect getCovered() const;
 
@@ -2015,6 +2024,18 @@ protected:
 
 	/// Fill a rectangle with the current color, which is clipped. The current position is neither used nor changed.
 	void fillBlock(int x, int y, int w, int h);
+
+	/// Draw every second pixel of a horizontal or vertical line of \p n pixels, those where x+y is even.
+	/** The current position is neither used nor changed. */
+	void drawDots(int x, int y, int n, bool vertical);
+
+	/// Draw the set bits of a bitmap that is 8 pixels wide with the current color, which is clipped.
+	/** The highest bit is the leftmost pixel. There are \p step bytes from one line to the next.
+	 *  The bits are inverted before if \p invert is set. The current position is neither used nor changed. */
+	void drawBitmap8(const unsigned char *bits, int step, int x, int y, int h, bool invert);
+
+	/// drawBitmap8() for a pixel type, after clipping
+	template <typename T> void drawBits(const unsigned char *bits, int step, int x, int y, int h, unsigned int invert, unsigned int mask);
 
 	friend class BitmapFont;
 
@@ -2740,6 +2761,7 @@ public:
 	void removeCloseHandler(ToplevelWindow_Callback *handler) { closehandlers.remove(handler); }
 
 	void paint(Drawable &d) const override;
+	bool isOpaque() const override { return true; }
 	bool mouseDown(int x, int y, MouseButton button) override;
 	bool mouseDoubleClicked(int x, int y, MouseButton button) override;
 	bool mouseUp(int x, int y, MouseButton button) override {

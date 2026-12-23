@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Configuration GUI: text (including double width characters) and
+    dotted lines are written directly to memory, and areas that are
+    covered anyway are no longer painted first. Drawing takes less than
+    half the time.
   - [AI] Configuration GUI: dragging windows is much smoother. The GUI
     drew at most 25 frames per second, it now draws up to 100 per
     second, only when something changed, and only the part of the window

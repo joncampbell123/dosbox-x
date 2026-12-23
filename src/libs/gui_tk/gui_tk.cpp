@@ -312,6 +312,76 @@ void Drawable::fillBlock(int x, int y, int w, int h)
 	for (int i = 1; i < h; i++) memcpy(first+(ptrdiff_t)i*pitch,first,(size_t)w*format.bytes);
 }
 
+void Drawable::drawDots(int x, int y, int n, bool vertical)
+{
+	int &pos = vertical ? y : x;
+	const int clip1 = vertical ? cy : cx, clip2 = vertical ? ch : cw;
+
+	if (vertical ? (x < cx || x >= cw) : (y < cy || y >= ch)) return;
+	if (pos < clip1) { n -= clip1-pos; pos = clip1; }
+	if (n > clip2-pos) n = clip2-pos;
+	if ((x^y)&1) { pos++; n--; }
+	if (n <= 0 || invisible) return;
+
+	if (format.bytes == 4 && scale == 1) {
+		const ptrdiff_t step = vertical ? (ptrdiff_t)pitch*2 : 8;
+		uint8_t *p = address(x,y);
+		for (; n > 0; n -= 2, p += step) *(uint32_t*)p = pixel;
+	} else {
+		for (; n > 0; n -= 2, pos += 2) fillBlock(x,y,1,1);
+	}
+}
+
+template <typename T> void Drawable::drawBits(const unsigned char *bits, int step, int x, int y, int h, unsigned int invert, unsigned int mask)
+{
+	const T value = (T)pixel;
+	uint8_t *line = address(x,y);
+
+	for (; h > 0; h--, bits += step, line += (ptrdiff_t)pitch*scale) {
+		const unsigned int first = (*bits^invert)&mask;
+
+		if (scale == 1) {
+			T *p = (T*)line;
+			for (unsigned int b = first; b != 0; b = (b<<1)&0xffu, p++) {
+				if (b&0x80u) *p = value;
+			}
+		} else {
+			for (int i = 0; i < scale; i++) {
+				T *p = (T*)(line+(ptrdiff_t)i*pitch);
+				for (unsigned int b = first; b != 0; b = (b<<1)&0xffu, p += scale) {
+					if (b&0x80u) { for (int j = 0; j < scale; j++) p[j] = value; }
+				}
+			}
+		}
+	}
+}
+
+void Drawable::drawBitmap8(const unsigned char *bits, int step, int x, int y, int h, bool invert)
+{
+	const unsigned int inv = invert ? 0xffu : 0u;
+
+	if (y < cy) { h -= cy-y; bits += (ptrdiff_t)(cy-y)*step; y = cy; }
+	if (h > ch-y) h = ch-y;
+	if (h <= 0 || x >= cw || x+8 <= cx || invisible) return;
+
+	unsigned int mask = 0xffu;
+	if (x < cx) mask &= 0xffu>>(cx-x);
+	if (x+8 > cw) mask &= ~(0xffu>>(cw-x));
+
+	switch (format.bytes) {
+	case 4: drawBits<uint32_t>(bits,step,x,y,h,inv,mask); break;
+	case 2: drawBits<uint16_t>(bits,step,x,y,h,inv,mask); break;
+	default:
+		for (; h > 0; h--, bits += step, y++) {
+			const unsigned int b = (*bits^inv)&mask;
+			for (int i = 0; i < 8; i++) {
+				if (b&(0x80u>>i)) fillBlock(x+i,y,1,1);
+			}
+		}
+		break;
+	}
+}
+
 RGB Drawable::getPixel() const
 {
 	if (x < cx || x >= cw || y < cy || y >= ch) return Color::Transparent;
@@ -342,6 +412,14 @@ void Drawable::drawDotLine(int x2, int y2)
 	int x0 = x2, x1 = x, y0 = y2, y1 = y;
 	int dx = x2-x1, dy = y2-y1;
 	drawPixel();
+
+	if (lineWidth == 1 && (dx == 0 || dy == 0)) {
+		/* the ends are always drawn */
+		if (dx != 0) drawDots(imin(x1,x2),y1,abs(dx)+1,false);
+		else if (dy != 0) drawDots(x1,imin(y1,y2),abs(dy)+1,true);
+		drawPixel(x0,y0);
+		return;
+	}
 
 	if (abs(dx) > abs(dy)) {
 		if (x1 > x2) {
@@ -572,22 +650,21 @@ void BitmapFont::drawChar(Drawable *d, const Char c) const {
         prvc = 0;
     dos.loaded_codepage = cpbak;
 
-	if (prvc == 0 && width == 8 && row_step == 8 && col_step == -1 &&
+	if (prvc <= 2 && width == 8 && row_step == 8 && col_step == -1 &&
 		widths == NULL && ascents == NULL && char_position == NULL && (character_step&7) == 0) {
-		/* the layout of the VGA fonts, one byte per line. Draw all pixels of a line that are next to each other at once. */
-		const int x = d->getX(), y = d->getY()-ascent;
+		/* the layout of the VGA fonts, one byte per line, or two for the characters that are twice as wide */
+		const int x = d->getX(), y = d->getY();
 
-		ptr = bitmap+(ptrdiff_t)(character_step/8)*(ptrdiff_t)c;
-		for (int row = 0; row < height; row++) {
-			unsigned int bits = background_set ? (unsigned char)~ptr[row] : ptr[row];
-			for (int col = 0; bits != 0; ) {
-				while (!(bits&0x80u)) { bits = (bits<<1)&0xffu; col++; }
-				const int start = col;
-				while (bits&0x80u) { bits = (bits<<1)&0xffu; col++; }
-				d->fillBlock(x+start,y+row,col-start,1);
-			}
+		if (prvc == 0) {
+			d->drawBitmap8(bitmap+(ptrdiff_t)(character_step/8)*(ptrdiff_t)c,1,x,y-ascent,height,background_set);
+			d->gotoXY(x+8,y);
+		} else {
+			const int h = prvc==1?16:height, a = prvc==1?11:ascent;
+			d->drawBitmap8(optr,2,x,y-a,h,background_set);
+			d->drawBitmap8(optr+1,2,x+8,y-a,h,background_set);
+			d->gotoXY(x+16,y);
+			prvc = 0;
 		}
-		d->gotoXY(x+width,d->getY());
 		return;
 	}
 
@@ -1192,11 +1269,14 @@ void ToplevelWindow::paint(Drawable &d) const
 {
     // window frame (outer)
     d.setColor(DefaultTheme.WindowFrame);
-    d.fillRect(0, 0, width, height);
-    
-    // active border
+    d.drawRect(0, 0, width, height);
+
+    // active border, only what is visible around the inner area
     d.setColor(DefaultTheme.ActiveTitleBar);
-    d.fillRect(1, 1, width - 2, height - 2);
+    d.fillRect(1, 1, width - 2, 3);
+    d.fillRect(1, height - 4, width - 2, 3);
+    d.fillRect(1, 4, 4, height - 8);
+    d.fillRect(width - 5, 4, 4, height - 8);
 
     // window frame (inner)
     d.setColor(DefaultTheme.ApplicationWorkspace);
@@ -2263,16 +2343,9 @@ ScreenSDL::ScreenSDL(SDL_Surface *surface, int scale) : Screen((Size)(surface->w
 	start_abs_time = current_abs_time - current_time;
 }
 
-SDL_Rect ScreenSDL::getCovered() const {
-	int x1 = width, y1 = height, x2 = 0, y2 = 0;
+SDL_Rect ScreenSDL::getArea(int x1, int y1, int x2, int y2) const {
 	SDL_Rect r;
 
-	for (std::list<Window *>::const_iterator i = children.begin(); i != children.end(); ++i) {
-		const Window *w = *i;
-		if (!w->visible) continue;
-		x1 = imin(x1,w->x); x2 = imax(x2,w->x+w->width);
-		y1 = imin(y1,w->y); y2 = imax(y2,w->y+w->height);
-	}
 	x1 = imax(x1,0); x2 = imin(x2,imin(width,surface->w/scale));
 	y1 = imax(y1,0); y2 = imin(y2,imin(height,surface->h/scale));
 
@@ -2282,6 +2355,36 @@ SDL_Rect ScreenSDL::getCovered() const {
 		r.y = y1*scale; r.h = (y2-y1)*scale;
 	}
 	return r;
+}
+
+void ScreenSDL::drawBackground(SDL_Surface *target, int x1, int y1, int x2, int y2) const {
+	SDL_Rect src, dst;
+
+	if (x1 >= x2 || y1 >= y2) return;
+	memset(&src,0,sizeof(src));
+	src.x = x1; src.w = x2-x1;
+	src.y = y1; src.h = y2-y1;
+
+	/* SDL changes the rectangles to the part that was used */
+	dst = src;
+	if (background == NULL || x2 > background->w || y2 > background->h)
+		SDL_FillRect(target,&dst,SDL_MapRGB(target->format,0,0,0));
+	if (background != NULL) {
+		dst = src;
+		SDL_BlitSurface(background,&src,target,&dst);
+	}
+}
+
+SDL_Rect ScreenSDL::getCovered() const {
+	int x1 = width, y1 = height, x2 = 0, y2 = 0;
+
+	for (std::list<Window *>::const_iterator i = children.begin(); i != children.end(); ++i) {
+		const Window *w = *i;
+		if (!w->visible) continue;
+		x1 = imin(x1,w->x); x2 = imax(x2,w->x+w->width);
+		y1 = imin(y1,w->y); y2 = imax(y2,w->y+w->height);
+	}
+	return getArea(x1,y1,x2,y2);
 }
 
 Ticks ScreenSDL::nextUpdate() const
@@ -2344,13 +2447,24 @@ Ticks ScreenSDL::update(Ticks ticks)
 		target = shadow;
 	}
 
-	/* SDL changes the rectangles to the part that was used */
-	SDL_Rect src = drawn, dst = drawn;
-	if (background == NULL || drawn.x+drawn.w > background->w || drawn.y+drawn.h > background->h)
-		SDL_FillRect(target,&dst,SDL_MapRGB(target->format,0,0,0));
-	if (background != NULL) {
-		dst = drawn;
-		SDL_BlitSurface(background,&src,target,&dst);
+	/* The background is not visible below the largest window that covers its entire area */
+	SDL_Rect hidden;
+	memset(&hidden,0,sizeof(hidden));
+	for (std::list<Window *>::const_iterator i = children.begin(); i != children.end(); ++i) {
+		if ((*i)->visible && (*i)->isOpaque()) {
+			const SDL_Rect r = getArea((*i)->x,(*i)->y,(*i)->x+(*i)->width,(*i)->y+(*i)->height);
+			if ((int)r.w*(int)r.h > (int)hidden.w*(int)hidden.h) hidden = r;
+		}
+	}
+
+	if (hidden.w == 0) {
+		drawBackground(target,drawn.x,drawn.y,drawn.x+drawn.w,drawn.y+drawn.h);
+	} else {
+		/* above, below, left, right. All windows are within the area to draw. */
+		drawBackground(target,drawn.x,drawn.y,drawn.x+drawn.w,hidden.y);
+		drawBackground(target,drawn.x,hidden.y+hidden.h,drawn.x+drawn.w,drawn.y+drawn.h);
+		drawBackground(target,drawn.x,hidden.y,hidden.x,hidden.y+hidden.h);
+		drawBackground(target,hidden.x+hidden.w,hidden.y,drawn.x+drawn.w,hidden.y+hidden.h);
 	}
 
 	if (!SDL_MUSTLOCK(target) || SDL_LockSurface(target) == 0) {
@@ -2362,7 +2476,7 @@ Ticks ScreenSDL::update(Ticks ticks)
 	}
 
 	if (target != surface) {
-		src = drawn; dst = drawn;
+		SDL_Rect src = drawn, dst = drawn;
 		SDL_BlitSurface(target,&src,surface,&dst);
 	}
 
