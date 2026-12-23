@@ -119,6 +119,9 @@ unsigned int ACPI_PM1A_CNT_BLK = 0x824;
 unsigned int ACPI_PM_TMR_BLK = 0x830;
 unsigned int ACPI_GPE0_BLK = 0x82C;
 static constexpr unsigned int ACPI_GPE0_BLK_LEN = 4; /* half status, half enable */
+/* reset register, ACPI 2.0 or later */
+static constexpr unsigned int ACPI_RESET_REG = 0x834;
+static constexpr unsigned char ACPI_RESET_VALUE = 0x01;
 /* debug region 0x840-0x84F */
 unsigned int ACPI_DEBUG_IO = 0x840;
 
@@ -434,6 +437,7 @@ static void acpi_cb_port_smi_cmd_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
 }
 
 void CPU_PowerOff_By_IO();
+void On_Software_CPU_Reset_By_IO();
 
 /* The guest wrote SLP_EN */
 static void ACPI_EnterSleepState(void) {
@@ -560,6 +564,14 @@ static Bitu acpi_cb_port_tmr_r(Bitu /*port*/,Bitu /*iolen*/) {
 	return (Bitu)ACPI_PMTIMER();
 }
 
+/* Reset register, for the guests that use it instead of the keyboard controller */
+static void acpi_cb_port_reset_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
+	if ((val & 0xFFu) == ACPI_RESET_VALUE) {
+		LOG_MSG("ACPI: reset register, the guest restarts");
+		On_Software_CPU_Reset_By_IO(); /* last, it may not return */
+	}
+}
+
 /* PM1 registers: any width that does not cross a dword */
 static bool acpi_is_pm1(const Bitu port,const Bitu iolen) {
 	return port >= ACPI_PM1A_EVT_BLK && port < (ACPI_PM1A_CNT_BLK+2) && ((port & 3u) + iolen) <= 4u;
@@ -594,6 +606,8 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 		return acpi_cb_port_gpe0_w;
 	else if ((port & (~3u)) == ACPI_SMI_CMD)
 		return acpi_cb_port_smi_cmd_w;
+	else if (port == ACPI_RESET_REG && ACPI_version >= 0x200)
+		return acpi_cb_port_reset_w;
 	else if (port == ACPI_DEBUG_IO && iolen >= 4)
 		return acpi_cb_port_debug_w;
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK) {
@@ -10817,15 +10831,15 @@ ACPIAMLWriter &ACPIAMLWriter::rtIRQNoFlags(const uint16_t bitmask) {
 
 /* Range that a bus bridge passes on to its bus. type: 0=memory 1=I/O 2=bus number */
 ACPIAMLWriter &ACPIAMLWriter::rtAddressSpace(const unsigned char type,const unsigned char typeflags,const uint32_t minaddr,const uint32_t maxaddr,const bool dword) {
-	const bool has_len = ACPI_version >= 0x10B; /* the length field is new in ACPI 1.0b */
+	/* The layout in the text of ACPI 1.0 has no length field, but the size it gives for the word descriptor (13) includes
+	 * one, and 1.0b corrected the layout. Without it Windows 2000 and XP stop with A5h, BIOS not ACPI compliant. */
 	const uint32_t v[5] = { 0/*granularity*/, minaddr, maxaddr, 0/*translation*/, maxaddr - minaddr + 1u/*length*/ };
-	const unsigned int fields = has_len ? 5 : 4;
 
-	rtHdrLarge(dword ? 7 : 8,3u + fields * (dword ? 4u : 2u));
+	rtHdrLarge(dword ? 7 : 8,3u + 5u * (dword ? 4u : 2u));
 	*w++ = type;
 	*w++ = 0x0C; /* producer, positive decode, minimum and maximum fixed */
 	*w++ = typeflags;
-	for (unsigned int i=0;i < fields;i++) {
+	for (unsigned int i=0;i < 5;i++) {
 		if (dword) { host_writed(w,v[i]); w += 4; }
 		else { host_writew(w,(uint16_t)v[i]); w += 2; }
 	}
@@ -11270,7 +11284,19 @@ static void ACPI_DSDT_PCI(ACPIAMLWriter &aml) {
 	aml.DeviceOpEnd();
 }
 
+/* Generic Address Structure (ACPI 2.0): a register block in I/O space */
+static void ACPI_WriteGASIO(unsigned char *w,const unsigned int port,const unsigned int bytes) {
+	w[0] = 1; // address space: system I/O
+	w[1] = (unsigned char)(bytes * 8u); // register bit width
+	w[2] = 0; // register bit offset
+	w[3] = 0; // reserved, the access size of ACPI 3.0
+	host_writed(w+4,port);
+	host_writed(w+8,0);
+}
+
 void BuildACPITable(void) {
+	const bool acpi2 = ACPI_version >= 0x200; /* 64-bit tables */
+	const unsigned int rsdptr_len = acpi2 ? 36 : 20;
 	uint32_t rsdt_reserved = 16384;
 	unsigned char *w,*f;
 	unsigned int i,c;
@@ -11281,25 +11307,38 @@ void BuildACPITable(void) {
 
 	/* RSDT starts at last 16KB of ACPI buffer because it needs to build up a list of other tables */
 	unsigned char *rsdt = f;
+	/* XSDT (ACPI 2.0): the list for the guests that know ACPI 2.0, with 64-bit addresses. The others use the RSDT. */
+	unsigned char *xsdt = f + (rsdt_reserved / 2u);
 
 	/* RSD PTR is written to the legacy BIOS region, on a 16-byte boundary */
-	Bitu rsdptr = ROMBIOS_GetMemory(20,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
+	Bitu rsdptr = ROMBIOS_GetMemory(rsdptr_len,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
 	if (rsdptr == 0) E_Exit("ACPI BIOS RSD PTR alloc fail");
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI: RSD PTR at 0x%lx",(unsigned long)rsdptr);
 
 	phys_writes(rsdptr +  0,"RSD PTR ",8); // Signature
 	phys_writeb(rsdptr +  8,0); // Checksum (fill in later)
 	phys_writes(rsdptr +  9,"DOSBOX",6); // OEMID
-	phys_writeb(rsdptr + 15,0); // Reserved must be zero
+	phys_writeb(rsdptr + 15,acpi2 ? 2 : 0); // Revision. Reserved and zero in ACPI 1.0
 	phys_writed(rsdptr + 16,acpiofs2phys( acpiptr2ofs( rsdt ) )); // RSDT physical address
 	c=0; for (i=0;i < 20;i++) c += phys_readb(rsdptr+i);
 	phys_writeb(rsdptr +  8,(0u - c)&0xFF); // Checksum
+	if (acpi2) {
+		phys_writed(rsdptr + 20,rsdptr_len); // Length
+		phys_writed(rsdptr + 24,acpiofs2phys( acpiptr2ofs( xsdt ) )); // XSDT physical address
+		phys_writed(rsdptr + 28,0);
+		phys_writed(rsdptr + 32,0); // Extended checksum (fill in later), reserved
+		c=0; for (i=0;i < rsdptr_len;i++) c += phys_readb(rsdptr+i);
+		phys_writeb(rsdptr + 32,(0u - c)&0xFF); // Extended checksum
+	}
 
 	/* RSDT */
 	ACPISysDescTableWriter rsdt_tw;
-	rsdt_tw.begin(rsdt,ACPI_buffer+ACPI_buffer_size).setSig("RSDT").setRev(1);
+	rsdt_tw.begin(rsdt,xsdt).setSig("RSDT").setRev(1);
 	unsigned int rsdt_tw_ofs = 36;
 	// leave open for adding one DWORD per table to the end as we go... this is why RSDT is written to the END of the ACPI region.
+	ACPISysDescTableWriter xsdt_tw;
+	unsigned int xsdt_tw_ofs = 36;
+	if (acpi2) xsdt_tw.begin(xsdt,ACPI_buffer+ACPI_buffer_size).setSig("XSDT").setRev(1);
 
 	/* FACP, which does not have a checksum and does not follow the normal format */
 	unsigned char *facs = w;
@@ -11315,6 +11354,7 @@ void BuildACPITable(void) {
 		ACPI_buffer_global_lock = acpiptr2ofs(facs+0x10);
 		host_writed(facs+0x10,0); // global lock
 		host_writed(facs+0x14,0); // S4BIOS_REQ not supported
+		if (acpi2) facs[0x20] = 1; // version: with the 64-bit waking vector at 0x18
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACS at 0x%lx len 0x%lx",(unsigned long)acpiofs2phys( acpiptr2ofs( facs ) ),(unsigned long)facs_size);
 	}
 
@@ -11323,7 +11363,7 @@ void BuildACPITable(void) {
 		ACPISysDescTableWriter dsdt;
 		ACPIAMLWriter aml;
 
-		dsdt.begin(w,f).setSig("DSDT").setRev(1);
+		dsdt.begin(w,f).setSig("DSDT").setRev(acpi2 ? 2 : 1); /* integers have 64 bits from revision 2 on */
 		aml.begin(dsdt.getptr()+dsdt.get_tablesize(),f);
 
 		/* WARNING: To simplify this code, you are responsible for writing the AML in the syntax required.
@@ -11385,17 +11425,30 @@ void BuildACPITable(void) {
 		w = dsdt.finish();
 	}
 
-	{ /* Fixed ACPI Description Table (FACP) */
+	/* Fixed ACPI Description Table (FACP). With ACPI 2.0 there are two: the RSDT has one as in ACPI 1.0, the XSDT has the
+	 * longer one. The HAL of Windows 2000 needs that: it copies the FACP of the RSDT, however long it is, into a buffer of
+	 * 132 bytes, over pointers that it frees when the machine wakes from standby (blue screen 1Eh). */
+	for (unsigned int pass=0;pass < (acpi2 ? 2u : 1u);pass++) {
+		const bool facp2 = pass != 0;
 		ACPISysDescTableWriter facp;
 		const PhysPt facp_offset = acpiofs2phys( acpiptr2ofs( w ) );
 
-		host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)facp_offset);
-		rsdt_tw_ofs += 4;
+		if (facp2) {
+			unsigned char *entry = xsdt_tw.getptr(xsdt_tw_ofs,8);
+			host_writed(entry,(uint32_t)facp_offset);
+			host_writed(entry+4,0);
+			xsdt_tw_ofs += 8;
+		}
+		else {
+			host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)facp_offset);
+			rsdt_tw_ofs += 4;
+		}
 
-		facp.begin(w,f,116).setSig("FACP").setRev(1);
+		facp.begin(w,f,facp2 ? 244 : 116).setSig("FACP").setRev(facp2 ? 3 : 1);
 		host_writed(w+36,acpiofs2phys( acpiptr2ofs( facs ) ) ); // FIRMWARE_CTRL (FACS table)
 		host_writed(w+40,acpiofs2phys( acpiptr2ofs( dsdt_base ) ) ); // DSDT
-		w[44] = 0; // dual PIC PC-AT type implementation
+		w[44] = 0; // dual PIC PC-AT type implementation, reserved in ACPI 2.0
+		if (facp2) w[45] = 1; // Preferred_PM_Profile: desktop
 		host_writew(w+46,ACPI_IRQ); // SCI_INT
 		host_writed(w+48,ACPI_SMI_CMD); // SCI_CMD (I/O port)
 		w[52] = ACPI_ENABLE_CMD; // what the guest writes to SMI_CMD to disable SMI ownership from BIOS during bootup
@@ -11413,9 +11466,27 @@ void BuildACPITable(void) {
 		host_writew(w+96,0xFFFF); // P_LVL2_LAT, more than 100: no C2
 		host_writew(w+98,0xFFFF); // P_LVL3_LAT, more than 1000: no C3
 		/* PWR_BUTTON (bit 4) clear: the power button is the fixed one in the PM1 registers */
-		host_writed(w+112,(1u << 0u)/*WBINVD*/|(1u << 2u)/*PROC_C1*/|(1u << 5u)/*SLP_BUTTON: no fixed sleep button*/|(1u << 6u)/*FIX_RTC: no RTC wake status in PM1*/);
+		host_writed(w+112,(1u << 0u)/*WBINVD*/|(1u << 2u)/*PROC_C1*/|(1u << 5u)/*SLP_BUTTON: no fixed sleep button*/|(1u << 6u)/*FIX_RTC: no RTC wake status in PM1*/|
+			(facp2 ? (1u << 10u) : 0u)/*RESET_REG_SUP*/);
+		if (facp2) {
+			host_writew(w+109,(1u << 0u)/*LEGACY_DEVICES*/|(1u << 1u)/*8042*/); // IAPC_BOOT_ARCH
+			ACPI_WriteGASIO(w+116,ACPI_RESET_REG,1); // RESET_REG
+			w[128] = ACPI_RESET_VALUE; // RESET_VALUE
+			host_writed(w+132,host_readd(w+36)); // X_FIRMWARE_CTRL
+			host_writed(w+140,host_readd(w+40)); // X_DSDT
+			ACPI_WriteGASIO(w+148,ACPI_PM1A_EVT_BLK,w[88]); // X_PM1a_EVT_BLK
+			ACPI_WriteGASIO(w+172,ACPI_PM1A_CNT_BLK,w[89]); // X_PM1a_CNT_BLK
+			ACPI_WriteGASIO(w+208,ACPI_PM_TMR_BLK,w[91]); // X_PM_TMR_BLK
+			ACPI_WriteGASIO(w+220,ACPI_GPE0_BLK,w[92]); // X_GPE0_BLK
+			/* the blocks that do not exist are all zero */
+		}
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACP at 0x%lx len 0x%lx",(unsigned long)facp_offset,(unsigned long)facp.get_tablesize());
 		w = facp.finish();
+	}
+
+	if (acpi2) {
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI: XSDT at 0x%lx len 0x%lx",(unsigned long)acpiofs2phys( acpiptr2ofs( xsdt ) ),(unsigned long)xsdt_tw.get_tablesize());
+		xsdt_tw.finish();
 	}
 
 	/* Finish RSDT */
@@ -11549,16 +11620,19 @@ private:
 				/* Your 286 does not have ACPI and it never will.
 				 * Your 386 as well, but the 386 is 32-bit and the user might change it to 486 or higher later though, so we'll allow that */
 			}
-			else if (s == "1.0") {
-				ACPI_version = 0x100;
-				ACPI_REGION_SIZE = (256u << 10u); // 256KB
-			}
-			else if (s == "1.0b") {
-				ACPI_version = 0x10B;
-				ACPI_REGION_SIZE = (256u << 10u); // 256KB
-			}
 			else if (s != "off") {
-				LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. Use acpi=1.0b",s.c_str());
+				static const struct { const char *name; uint32_t version; } versions[] = {
+					{ "1.0",  0x100 }, { "1.0b", 0x10B },
+					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C }
+				};
+				for (const auto &v : versions) {
+					if (s == v.name) {
+						ACPI_version = v.version;
+						ACPI_REGION_SIZE = (256u << 10u); // 256KB
+					}
+				}
+				if (ACPI_version == 0)
+					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. The newest one is acpi=2.0c",s.c_str());
 			}
 		}
 

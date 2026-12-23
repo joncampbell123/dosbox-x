@@ -1,8 +1,9 @@
-; ACPI test for DOS (acpi=1.0 or 1.0b): checks the tables, the PM1 registers, the PM timer and the SCI.
+; ACPI test for DOS (acpi=1.0 to 2.0c): checks the tables, the PM1 registers, the PM timer and the SCI.
 ; nasm -f bin -o ACPITEST.COM acpitest.asm
 ;   ACPITEST      run the checks, and write the tables to DSDT.AML and FACP.AML (for iasl -d)
 ;   ACPITEST W    enable ACPI, then wait up to 10 seconds for the power button
 ;   ACPITEST O    power off with S5
+;   ACPITEST R    reset the machine with the reset register (ACPI 2.0)
 ;   ACPITEST S    set registers and the global lock, run for 15 seconds, check them (load a save state meanwhile)
 ; Real mode only (no EMM386): the tables are read through a 4GB segment.
 	cpu 386
@@ -28,7 +29,8 @@
 	jb .f
 	mov dx,m_norsd
 	jmp die
-.got:	mov ecx,20
+.got:	mov [rsdp],esi
+	mov ecx,20
 	call sum
 	mov dx,m_rsdp
 	call result
@@ -97,6 +99,14 @@
 .edone:	mov dx,m_e820
 	call result
 
+	call layout
+	mov dx,m_lay1
+	cmp byte [acpi2],0
+	je .lay
+	mov dx,m_lay2
+.lay:	call result
+	cmp byte [mode],'R'
+	je reset
 	call hook
 	cmp byte [mode],'O'
 	je poweroff
@@ -113,6 +123,18 @@
 	mov esi,[dsdt]
 	mov dx,f_dsdt
 	call dump
+	mov esi,[rsdt]
+	mov dx,f_rsdt
+	call dump
+	mov esi,[xsdt]
+	or esi,esi
+	jz .nox
+	mov dx,f_xsdt
+	call dump
+	mov esi,[facp2]
+	mov dx,f_facp2
+	call dump
+.nox:
 
 ; SCI_EN follows the SMI commands
 	mov dx,[cnt]
@@ -339,6 +361,23 @@ poweroff:
 	mov dx,m_still
 	jmp die
 
+; the reset register: the machine starts again and does not come back here
+reset:	mov dx,m_nors
+	mov esi,[facp2]
+	cmp byte [acpi2],0
+	je die
+	mov dx,m_rst
+	mov ah,9
+	int 21h
+	a32 mov al,[fs:esi+128]		; RESET_VALUE
+	a32 mov dx,[fs:esi+120]		; RESET_REG
+	out dx,al
+	mov cx,100
+.w:	hlt
+	loop .w
+	mov dx,m_norst
+	jmp die
+
 ; S1 with the interrupts off, as an operating system does it: wake by the power button or the keyboard
 standby:
 	call acpi_on
@@ -510,6 +549,144 @@ result:	push ax
 	int 21h
 	ret
 
+; al = 0 if the tables have the layout of their ACPI version. RSD PTR revision 0 is ACPI 1.0: FACP revision 1 with
+; 116 bytes, DSDT revision 1. Revision 2 is ACPI 2.0: a longer RSD PTR, the same FACP in the RSDT, and in the XSDT a FACP
+; revision 3 with 244 bytes, whose 64-bit fields are the same as the 32-bit ones, a reset register, DSDT revision 2, FACS
+; version 1.
+layout:	mov esi,[rsdp]
+	mov ebx,[facp]
+	mov edi,[dsdt]
+	mov byte [acpi2],0
+	mov dword [xsdt],0
+	mov [facp2],ebx
+	a32 cmp byte [fs:ebx+8],1	; FACP of the RSDT
+	jne .bad
+	a32 cmp dword [fs:ebx+4],116
+	jne .bad
+	a32 cmp byte [fs:ebx+45],0	; reserved fields
+	jne .bad
+	a32 cmp word [fs:ebx+109],0
+	jne .bad
+	a32 test dword [fs:ebx+112],0FFFFFC00h
+	jnz .bad
+	a32 cmp byte [fs:esi+15],0
+	jne .v2
+	a32 cmp byte [fs:edi+8],1	; DSDT
+	jne .bad
+	a32 mov ebx,[fs:ebx+36]		; FACS
+	a32 cmp byte [fs:ebx+32],0
+	jne .bad
+	xor al,al
+	ret
+.bad:	mov al,1
+	ret
+.v2:	mov byte [acpi2],1
+	a32 cmp byte [fs:esi+15],2
+	jne .bad
+	a32 mov ecx,[fs:esi+20]
+	cmp ecx,36
+	jne .bad
+	call sum
+	or al,al
+	jnz .bad
+	a32 cmp dword [fs:esi+28],0
+	jne .bad
+	a32 mov esi,[fs:esi+24]
+	mov [xsdt],esi
+	a32 cmp dword [fs:esi],'XSDT'
+	jne .bad
+	a32 mov ecx,[fs:esi+4]
+	call sum
+	or al,al
+	jnz .bad
+	a32 cmp dword [fs:esi+40],0
+	jne .bad
+	a32 mov ebx,[fs:esi+36]		; the first one is the FACP again
+	mov [facp2],ebx
+	a32 cmp dword [fs:ebx],'FACP'
+	jne .bad
+	mov edx,[rsdt]			; the other tables are the same in both lists
+	mov ecx,1
+.t:	lea eax,[ecx*4+36]
+	a32 cmp [fs:edx+4],eax
+	je .tend
+	a32 mov eax,[fs:edx+ecx*4+36]
+	a32 cmp [fs:esi+ecx*8+36],eax
+	jne .bad
+	a32 cmp dword [fs:esi+ecx*8+40],0
+	jne .bad
+	inc ecx
+	cmp ecx,32
+	jb .t
+	jmp .bad
+.tend:	lea eax,[ecx*8+36]
+	a32 cmp [fs:esi+4],eax
+	jne .bad
+	a32 cmp byte [fs:ebx+8],3	; FACP
+	jne .bad
+	a32 mov ecx,[fs:ebx+4]
+	cmp ecx,244
+	jne .bad
+	mov esi,ebx
+	call sum
+	or al,al
+	jnz .bad
+	mov esi,[facp]			; the same up to the flags as the one of ACPI 1.0
+	mov ecx,36
+.s:	cmp ecx,45			; Preferred_PM_Profile
+	je .sn
+	a32 mov al,[fs:esi+ecx]
+	a32 cmp [fs:ebx+ecx],al
+	jne .bad
+.sn:	inc ecx
+	cmp ecx,109
+	jb .s
+	a32 mov eax,[fs:ebx+36]
+	a32 cmp [fs:ebx+132],eax	; FACS
+	jne .bad
+	a32 cmp dword [fs:ebx+136],0
+	jne .bad
+	a32 cmp byte [fs:eax+32],1
+	jne .bad
+	a32 cmp [fs:ebx+140],edi	; DSDT
+	jne .bad
+	a32 cmp dword [fs:ebx+144],0
+	jne .bad
+	a32 cmp byte [fs:edi+8],2
+	jne .bad
+	mov si,gastab
+.g:	lodsw				; the 32-bit field, its length field and the address structure
+	movzx ecx,ax
+	lodsw
+	movzx edx,ax
+	lodsw
+	movzx edi,ax
+	a32 mov eax,[fs:ebx+ecx]
+	a32 cmp [fs:ebx+edi+4],eax
+	jne .bad
+	a32 cmp dword [fs:ebx+edi+8],0
+	jne .bad
+	or eax,eax
+	jz .gnone
+	a32 movzx eax,byte [fs:ebx+edx]
+	shl ax,3+8			; bits, space 1 (I/O)
+	inc ax
+.gnone:	a32 cmp [fs:ebx+edi],eax
+	jne .bad
+	cmp si,gasend
+	jb .g
+	a32 test byte [fs:ebx+113],4	; RESET_REG_SUP
+	jz .bad
+	a32 cmp dword [fs:ebx+116],0801h ; I/O, 8 bits
+	jne .bad
+	a32 cmp word [fs:ebx+120],0
+	je .bad
+	xor al,al
+	ret
+
+gastab	dw 56,88,148, 60,88,160, 64,89,172, 68,89,184, 72,90,196, 76,91,208, 80,92,220, 84,93,232
+gasend:
+
 ; write the table at fs:esi to the file dx
 ; al = 0 if the FACP has a GPE0 block with a working enable register and a clear status
 gpeinfo:
@@ -590,6 +767,11 @@ m_rsdp	db 'RSD PTR checksum: $'
 m_rsdt	db 'RSDT checksum: $'
 m_facp	db 'FACP checksum: $'
 m_dsdt	db 'DSDT checksum: $'
+m_lay1	db 'Table layout of ACPI 1.0: $'
+m_lay2	db 'Table layout of ACPI 2.0: $'
+m_nors	db 'No reset register before ACPI 2.0',13,10,'$'
+m_rst	db 'Resetting',13,10,'$'
+m_norst	db 'Reset: FAIL',13,10,'$'
 m_e820	db 'Tables in ACPI memory (E820h): $'
 m_sci0	db 'SCI_EN off at start: $'
 m_sci1	db 'SCI_EN after ACPI_ENABLE: $'
@@ -620,11 +802,18 @@ m_ok	db 'OK',13,10,'$'
 m_fail	db 'FAIL',13,10,'$'
 f_facp	db 'FACP.AML',0
 f_dsdt	db 'DSDT.AML',0
+f_rsdt	db 'RSDT.AML',0
+f_xsdt	db 'XSDT.AML',0
+f_facp2	db 'FACP2.AML',0
 
 	section .bss
 mode	resb 1
+acpi2	resb 1
+rsdp	resd 1
 rsdt	resd 1
+xsdt	resd 1
 facp	resd 1
+facp2	resd 1
 dsdt	resd 1
 t0	resd 1
 facs	resd 1

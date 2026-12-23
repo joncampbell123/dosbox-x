@@ -1,4 +1,16 @@
 Next version:
+  - [AI] ACPI 2.0: acpi=2.0, 2.0a, 2.0b and 2.0c are implemented (ACPI
+    was off with a warning). They add the longer RSD PTR, the XSDT, the
+    longer FACP with 64-bit addresses and 64-bit integers in the DSDT,
+    and a reset register, with which a guest can restart the machine.
+    Windows 98, 2000 and XP and 32-bit Linux run with it. The RSDT keeps
+    a FACP as in ACPI 1.0, which these Windows versions use: Windows
+    2000 copies it into a buffer that is too small for the longer one,
+    and stopped with a blue screen (1Eh) when it woke from standby.
+  - [AI] ACPI: Windows 2000 and XP stopped with a blue screen (A5h, the
+    BIOS is not fully ACPI compliant) with acpi=1.0. The address ranges
+    of the PCI bus had no length field, as in the text of ACPI 1.0,
+    which 1.0b corrected. acpi=1.0b was not affected.
   - [AI] Keyboard controller: command D3h (write to the mouse output buffer)
     takes one byte. The bytes a program sent to the keyboard after it came
     back as mouse data until the next controller command with data.
