@@ -194,7 +194,10 @@ typedef struct {
   int    base_irq;
   int    tx_timer_index;
   int    tx_timer_active;
-  bool   rtl8019as;     // card type, false is the original NE2000
+  bool   rtl8019as;     // card type: Realtek registers (also RTL8029AS), false is the original NE2000
+  bool   rtl8029as;     // card type: RTL8029AS, on the PCI bus
+  bool   pnp;           // card type: RTL8019AS in ISA Plug & Play mode
+  bool   active;        // the guest has not deactivated it (Plug & Play, PCI I/O enable)
   bool   tx_nolink;     // no link when the transmission started
 } bx_ne2k_t;
 
@@ -212,6 +215,10 @@ public:
 
   /* TODO: Setup SDL */
   //eth_pktmover_c *ethdev;
+
+  bool running(void) const;
+  void raise_irq(void);
+  void lower_irq(void);
 
   BX_NE2K_SMF uint32_t read_cr(void);
   BX_NE2K_SMF void   write_cr(uint32_t value);

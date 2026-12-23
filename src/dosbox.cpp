@@ -1686,7 +1686,7 @@ void DOSBOX_SetupConfigSections(void) {
         "", "none", "blank", "invisible",
         nullptr };
 
-    const char *ne2000cardtypes[] = { "ne2000", "rtl8019as", nullptr };
+    const char *ne2000cardtypes[] = { "ne2000", "rtl8019as", "rtl8019aspnp", "rtl8029as", nullptr };
 
     const char* backendopts[] = {
         "pcap", "slirp", "ethnet", "nothing", "auto", "none",
@@ -5683,13 +5683,18 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring = secprop->Add_string("card type", Property::Changeable::WhenIdle, "ne2000");
     Pstring->Set_values(ne2000cardtypes);
     Pstring->Set_help("The network card to emulate. The guest can use a NE2000 driver for all of them.\n"
-        "  ne2000:     The original NE2000. It has no link status, sending fails if there is no link.\n"
-        "  rtl8019as:  Realtek RTL8019AS, a common NE2000 clone. Its configuration registers show whether there is a link, and can power down the card.\n"
+        "  ne2000:        The original NE2000. It has no link status, what the guest sends without a link is lost.\n"
+        "  rtl8019as:     Realtek RTL8019AS, a common NE2000 clone. Its configuration registers show whether there is a link, and can power down the card.\n"
+        "  rtl8019aspnp:  The same as an ISA Plug & Play card, which Windows detects by itself and can move to another I/O base and IRQ.\n"
+        "                 Needs the ISA Plug & Play emulation (isapnpbios or isapnpport in the [cpu] section).\n"
+        "  rtl8029as:     Realtek RTL8029AS, a PCI card. Windows 98 and later detect it by themselves. Needs enable pci bus=true in the [dosbox] section.\n"
+        "                 Windows 95 has no driver for it, add its NE2000 Compatible adapter with the values of nicbase and nicirq.\n"
+        "                 The IRQ stays at nicirq, so choose one that no other device uses, for example 10.\n"
         "With the ethnet backend there is a link if the ETHNET command has connected it to another DOSBox-X whose network card is in use.");
     Pstring->SetBasic(true);
 
     Phex = secprop->Add_hex("nicbase", Property::Changeable::WhenIdle, 0x300);
-    Phex->Set_help("The base address of the NE2000 board.");
+    Phex->Set_help("The base address of the NE2000 board. ISA cards can use 260, 280, 300, 320, 340 or 380, the PCI card (rtl8029as) any from 200 to FFE0.");
     Phex->SetBasic(true);
 
     Pint = secprop->Add_int("nicirq", Property::Changeable::WhenIdle, 3);

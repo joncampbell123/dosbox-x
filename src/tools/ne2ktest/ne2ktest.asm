@@ -1,10 +1,10 @@
 ; Test of the link status of the NE2000 emulation, for two DOSBox-X instances connected with ETHNET. No driver is loaded.
 ; nasm -f bin -o NE2KTEST.COM ne2ktest.asm
-; NE2KTEST command, for a card at 300h:
+; NE2KTEST command, for a card at 300h. The Realtek cards are RTL8019AS and RTL8029AS.
 ;   S   start the card            P   stop the card
-;   D   power down (RTL8019AS)    W   power up again (RTL8019AS)
-;   U   wait for the link to be up, 20 s (RTL8019AS)
-;   N   wait for the link to be down, 20 s (RTL8019AS)
+;   D   power down (Realtek cards)    W   power up again (Realtek cards)
+;   U   wait for the link to be up, 20 s (Realtek cards)
+;   N   wait for the link to be down, 20 s (Realtek cards)
 ;   T   send a broadcast, has to succeed
 ;   E   send a broadcast without a link, the transmit status has to say "carrier lost"
 ;   R   wait for a broadcast from another card, 20 s
@@ -353,8 +353,10 @@ isrtl:	call	page0			; CF=0: RTL8019AS
 	inc	dx
 	in	al,dx
 	cmp	al,'p'
+	je	.y
+	cmp	al,'C'			; RTL8029AS
 	jne	.n
-	clc
+.y:	clc
 	ret
 .n:	stc
 	ret

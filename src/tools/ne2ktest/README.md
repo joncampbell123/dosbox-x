@@ -14,5 +14,5 @@ counts the frames that come from another card. Both print the time: 200 frames t
 For the link, use two DOSBox-X instances with `ne2000=true` and `backend=ethnet`,
 connected with `ETHNET STARTSERVER` and `ETHNET CONNECT`. The link is up while the
 card in the other instance is started. `D`, `W`, `U` and `N` need
-`card type=rtl8019as`, because the original NE2000 has no link status: there, a
+`card type=rtl8019as` (or `rtl8019aspnp`, `rtl8029as`), because the original NE2000 has no link status: there, a
 missing link shows only as a lost carrier in the transmit status. It has not run on a real card.

@@ -1,4 +1,15 @@
 Next version:
+  - [AI] NE2000: two new values for "card type" in the [ne2000] section.
+    "rtl8019aspnp" is a RTL8019AS as an ISA Plug & Play card,
+    "rtl8029as" is the Realtek RTL8029AS, a PCI card (needs enable pci
+    bus=true). Windows 98, 2000 and XP detect both and use the right I/O
+    base and IRQ, which Windows 98 cannot find out for the original
+    NE2000. Windows 95 detects the Plug & Play card, but has no driver
+    for the PCI card. The default is still the original NE2000.
+  - [AI] NE2000: reading or writing the registers with 16 or 32-bit I/O
+    instructions, or the data port without a remote DMA, no longer makes
+    DOSBox-X exit. The wider accesses are split into bytes. Windows 98
+    does this when it installs the RTL8029AS.
   - [AI] ETHNET: link speed emulation. ETHNET CONNECT and ETHNET
     STARTSERVER have an option -speed (Mbit/s, or for example 56K). The
     connected machines negotiate the lowest speed that is set in one of

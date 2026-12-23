@@ -52,6 +52,10 @@
 // NE2000/ether stuff.
 
 #include "ne2000.h"
+#include "bios.h"
+#include "pci_bus.h"
+
+Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
 
 #if !defined(OSFREE)
 # if C_IPX
@@ -208,6 +212,20 @@ bx_ne2k_c::~bx_ne2k_c(void)
   // nothing for now
 }
 
+// Realtek data sheets: "The STA bit controls nothing. It only reflects the value written to this bit."
+// The RTL8029 driver of Windows 98 writes the command register with both bits clear, to select a page.
+bool bx_ne2k_c::running(void) const {
+  return !s.CR.stop && (s.CR.start || s.rtl8019as);
+}
+
+void bx_ne2k_c::raise_irq(void) {
+  if (s.base_irq > 0 && s.active) PIC_ActivateIRQ((unsigned int)s.base_irq);
+}
+
+void bx_ne2k_c::lower_irq(void) {
+  if (s.base_irq > 0) PIC_DeActivateIRQ((unsigned int)s.base_irq);
+}
+
 //
 // reset - restore state to power-up, cancelling all i/o
 //
@@ -258,7 +276,7 @@ bx_ne2k_c::reset(unsigned type)
     BX_NE2K_THIS s.CR.rdma_cmd  = 4;
   BX_NE2K_THIS s.ISR.reset    = 1;
   BX_NE2K_THIS s.DCR.longaddr = 1;
-  PIC_DeActivateIRQ((unsigned int)s.base_irq);
+  lower_irq();
   //DEV_pic_lower_irq(BX_NE2K_THIS s.base_irq);
 }
 
@@ -303,7 +321,7 @@ bx_ne2k_c::write_cr(uint32_t value)
   
   // If start command issued, the RST bit in the ISR
   // must be cleared
-  if ((value & 0x02) && !BX_NE2K_THIS s.CR.start) {
+  if (((value & 0x02) && !BX_NE2K_THIS s.CR.start) || (BX_NE2K_THIS s.rtl8019as && !(value & 0x01))) {
     BX_NE2K_THIS s.ISR.reset = 0;
   }
 
@@ -336,13 +354,13 @@ bx_ne2k_c::write_cr(uint32_t value)
 			// Generate an interrupt if not masked and not one in progress
 			if (BX_NE2K_THIS s.IMR.tx_inte && !BX_NE2K_THIS s.ISR.pkt_tx) {
 				//LOG_MSG("tx complete interrupt");
-				PIC_ActivateIRQ((unsigned int)s.base_irq);
+				raise_irq();
 			}
 			BX_NE2K_THIS s.ISR.pkt_tx = 1;
 		}
     } else if (value & 0x04) {
 		// start-tx and no loopback
-		if (BX_NE2K_THIS s.CR.stop || !BX_NE2K_THIS s.CR.start)
+		if (!running())
 			BX_PANIC(("CR write - tx start, dev in reset"));
 	    
 		if (BX_NE2K_THIS s.tx_bytes == 0)
@@ -431,11 +449,11 @@ bx_ne2k_c::write_cr(uint32_t value)
   // of 0 bytes with remote-DMA completion interrupts enabled.
   // Detect this here
   if (BX_NE2K_THIS s.CR.rdma_cmd == 0x01 &&
-      BX_NE2K_THIS s.CR.start &&
+      running() &&
       BX_NE2K_THIS s.remote_bytes == 0) {
     BX_NE2K_THIS s.ISR.rdma_done = 1;
     if (BX_NE2K_THIS s.IMR.rdma_inte) {
-		PIC_ActivateIRQ((unsigned int)s.base_irq);
+		raise_irq();
       //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
     }
   }
@@ -549,7 +567,7 @@ bx_ne2k_c::asic_read(uint32_t offset, unsigned int io_len)
 	if (BX_NE2K_THIS s.remote_bytes == 0) {
 	    BX_NE2K_THIS s.ISR.rdma_done = 1;
 	    if (BX_NE2K_THIS s.IMR.rdma_inte) {
-			PIC_ActivateIRQ((unsigned int)s.base_irq);
+			raise_irq();
 		//DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
 		}
 	}
@@ -580,8 +598,10 @@ bx_ne2k_c::asic_write(uint32_t offset, uint32_t value, unsigned io_len)
       break;
     }
 
-    if (BX_NE2K_THIS s.remote_bytes == 0)
-      BX_PANIC(("ne2K: dma write, byte count 0"));
+    if (BX_NE2K_THIS s.remote_bytes == 0) {
+      BX_ERROR("data port write without remote DMA, ignored");
+      break;
+    }
 
     chipmem_write(BX_NE2K_THIS s.remote_dma, value, io_len);
     // is this right ??? asic_read uses DCR.wordsize
@@ -598,7 +618,7 @@ bx_ne2k_c::asic_write(uint32_t offset, uint32_t value, unsigned io_len)
     if (BX_NE2K_THIS s.remote_bytes == 0) {
       BX_NE2K_THIS s.ISR.rdma_done = 1;
       if (BX_NE2K_THIS s.IMR.rdma_inte) {
-	  PIC_ActivateIRQ((unsigned int)s.base_irq);
+	  raise_irq();
 	  //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
       }
     }
@@ -689,6 +709,7 @@ bx_ne2k_c::page0_read(uint32_t offset, unsigned int io_len)
     break;
 
   case 0xb:  // reserved
+    if (BX_NE2K_THIS s.rtl8029as) return 'C'; // RTL8029AS: ID
     return BX_NE2K_THIS s.rtl8019as ? 'p' : 0xff; // RTL8019AS: ID
     break;
     
@@ -793,7 +814,7 @@ bx_ne2k_c::page0_write(uint32_t offset, uint32_t value, unsigned io_len)
               (unsigned int)(BX_NE2K_THIS s.IMR.tx_inte    << 1u) |
               (unsigned int)(BX_NE2K_THIS s.IMR.rx_inte));
     if (value == 0)
-	  PIC_DeActivateIRQ((unsigned int)s.base_irq);
+	  lower_irq();
       //DEV_pic_lower_irq(BX_NE2K_THIS s.base_irq);
     break;
 
@@ -913,10 +934,10 @@ bx_ne2k_c::page0_write(uint32_t offset, uint32_t value, unsigned io_len)
 
       if((value & value2 & 0x7f) != 0) {
           LOG_MSG("NE2000 IMR write: IRQ reasserted");
-          PIC_ActivateIRQ((unsigned int)s.base_irq);
+          raise_irq();
       }
       else
-          PIC_DeActivateIRQ((unsigned int)s.base_irq);
+          lower_irq();
       break;
   }
   default:
@@ -1167,18 +1188,21 @@ bx_ne2k_c::page2_write(uint32_t offset, uint32_t value, unsigned io_len)
   
 //
 // page3_read/page3_write - configuration registers of the RTL8019AS, a
-// common clone. The original NE2000 does not have them, but it cannot tell
+// common clone, and of the RTL8029AS, which has less of them. The original NE2000 does not have them, but it cannot tell
 // whether there is a link.
 //
+#define RTL_CONFIG0_PNPJP   0x10u // Plug & Play mode
 #define RTL_CONFIG0_JP      0x08u // jumper mode
 #define RTL_CONFIG0_BNC     0x04u // 10Base2 selected. With auto detect: no link on 10BaseT
 #define RTL_CONFIG1_IRQEN   0x80u
 #define RTL_CONFIG2_PL      0xC0u // media: 0=auto detect 1=10BaseT without link test 2=10Base5 3=10Base2
 #define RTL_CONFIG2_BSELB   0x20u // boot ROM disabled
+#define RTL_CONFIG3_PNP     0x80u // Plug & Play mode
 #define RTL_CONFIG3_FUDUP   0x40u
 #define RTL_CONFIG3_LEDS0   0x10u // LED0 shows the link
 #define RTL_CONFIG3_SLEEP   0x04u
 #define RTL_CONFIG3_PWRDN   0x02u // power down
+#define RTL_CONFIG3_ACTIVEB 0x01u // not activated by Plug & Play
 
 // Link status that the guest sees
 static bool NE2K_LinkUp(void) {
@@ -1204,7 +1228,11 @@ bx_ne2k_c::page3_read(uint32_t offset, unsigned int io_len)
   {
     const unsigned int pl = (BX_NE2K_THIS s.rtl_config2 & RTL_CONFIG2_PL) >> 6u;
     const bool bnc = (pl == 3) || (pl == 0 && !NE2K_LinkUp());
-    return RTL_CONFIG0_JP | (bnc ? RTL_CONFIG0_BNC : 0u);
+    unsigned int val = bnc ? RTL_CONFIG0_BNC : 0u;
+
+    if (BX_NE2K_THIS s.pnp) val |= RTL_CONFIG0_PNPJP;
+    else if (!BX_NE2K_THIS s.rtl8029as) val |= RTL_CONFIG0_JP;
+    return val;
   }
 
   case 0x4:  // CONFIG1: IRQ, I/O base
@@ -1212,6 +1240,7 @@ bx_ne2k_c::page3_read(uint32_t offset, unsigned int io_len)
     static const uint8_t irqs[8] = {9,3,4,5,10,11,12,15};
     unsigned int val = RTL_CONFIG1_IRQEN;
 
+    if (BX_NE2K_THIS s.rtl8029as) return (0); // does not have it
     for (unsigned int i=0;i < 8;i++) {
       if (irqs[i] == BX_NE2K_THIS s.base_irq) val |= i << 4u;
     }
@@ -1224,7 +1253,8 @@ bx_ne2k_c::page3_read(uint32_t offset, unsigned int io_len)
     return BX_NE2K_THIS s.rtl_config2;
 
   case 0x6:  // CONFIG3
-    return BX_NE2K_THIS s.rtl_config3;
+    return BX_NE2K_THIS s.rtl_config3 | (BX_NE2K_THIS s.pnp ? RTL_CONFIG3_PNP : 0u) |
+      (BX_NE2K_THIS s.active ? 0u : RTL_CONFIG3_ACTIVEB);
 
   default:   // BPAGE, CSNSAV, INTR, CONFIG4, reserved
     return (0);
@@ -1290,7 +1320,7 @@ bx_ne2k_c::tx_timer(void)
   // Generate an interrupt if not masked and not one in progress
   if (BX_NE2K_THIS s.IMR.tx_inte && !BX_NE2K_THIS s.ISR.pkt_tx) {
 		//LOG_MSG("tx complete interrupt");
-	  PIC_ActivateIRQ((unsigned int)s.base_irq);
+	  raise_irq();
     //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
   } //else 	  LOG_MSG("no tx complete interrupt");
   BX_NE2K_THIS s.ISR.pkt_tx = 1;
@@ -1319,6 +1349,15 @@ uint32_t bx_ne2k_c::read(uint32_t address, unsigned io_len)
   BX_DEBUG("read addr %x, len %d", address, io_len);
   uint32_t retval = 0;
   unsigned int offset = (unsigned int)address - (unsigned int)(BX_NE2K_THIS s.base_address);
+
+  // Realtek: 10h-17h is the data port, 18h-1Fh the reset port
+  if (BX_NE2K_THIS s.rtl8019as && offset >= 0x10) offset = (offset < 0x18) ? 0x10 : 0x1f;
+
+  // the registers are 8 bits wide, the bus splits larger accesses
+  if (offset < 0x10 && io_len > 1) {
+    for (unsigned int i=0;i < io_len;i++) retval |= (read(address+i,1) & 0xff) << (i*8u);
+    return retval;
+  }
 
   if (offset >= 0x10) {
     retval = asic_read(offset - 0x10, io_len);
@@ -1374,6 +1413,15 @@ bx_ne2k_c::write(uint32_t address, uint32_t value, unsigned io_len)
 #endif  // !BX_USE_NE2K_SMF
   BX_DEBUG("write with length %d", io_len);
   unsigned int offset = (unsigned int)address - (unsigned int)(BX_NE2K_THIS s.base_address);
+
+  // Realtek: 10h-17h is the data port, 18h-1Fh the reset port
+  if (BX_NE2K_THIS s.rtl8019as && offset >= 0x10) offset = (offset < 0x18) ? 0x10 : 0x1f;
+
+  // the registers are 8 bits wide, the bus splits larger accesses. The last byte can be for the data port.
+  if (offset < 0x10 && io_len > 1) {
+    for (unsigned int i=0;i < io_len;i++) write(address+i,(value >> (i*8u)) & 0xff,1);
+    return;
+  }
 
   //
   // The high 16 bytes of i/o space are for the ne2000 asic -
@@ -1590,7 +1638,7 @@ bx_ne2k_c::rx_frame(const void *buf, unsigned io_len)
 
   if (BX_NE2K_THIS s.IMR.rx_inte) {
 	//LOG_MSG("packet rx interrupt");
-	  PIC_ActivateIRQ((unsigned int)s.base_irq);
+	  raise_irq();
     //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
   } //else LOG_MSG("no packet rx interrupt");
 
@@ -1672,7 +1720,7 @@ static void NE2000_UpdateLink(void) {
 	static unsigned int stopped = 1000; /* ms */
 	static bool lastlink = true;
 	const bx_ne2k_t &s = theNE2kDevice->s;
-	bool use = s.CR.start && !s.CR.stop && !(s.rtl_config3 & RTL_CONFIG3_PWRDN);
+	bool use = theNE2kDevice->running() && !(s.rtl_config3 & RTL_CONFIG3_PWRDN);
 
 #if !defined(OSFREE)
 # if C_IPX
@@ -1786,7 +1834,38 @@ void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned
 extern std::string niclist;
 
 class NE2K: public Module_base {
+public:
+	Bitu base = 0,irq = 0; // settings, as a BIOS or the jumpers assign it
+
+	/* Move the card. The guest can do it with ISA Plug & Play and with the PCI base address register. */
+	void Configure(Bitu newbase,Bitu newirq,bool active,bool map_only=false) {
+		bx_ne2k_t &s = theNE2kDevice->s;
+		const bool map = (active || map_only) && newbase != 0;
+
+		if (s.base_irq != (int)newirq || !active) theNE2kDevice->lower_irq();
+		s.base_irq = (int)newirq;
+		s.active = active;
+
+		if (mapped && (!map || newbase != s.base_address)) {
+			for (Bitu i = 0; i < 0x20; i++) {
+				ReadHandler8[i].Uninstall();
+				WriteHandler8[i].Uninstall();
+			}
+			mapped = false;
+		}
+		s.base_address = (uint32_t)newbase;
+		if (map && !mapped) {
+			for (Bitu i = 0; i < 0x20; i++) {
+				ReadHandler8[i].Install(newbase+i,dosbox_read,IO_MB|IO_MW);
+				WriteHandler8[i].Install(newbase+i,dosbox_write,IO_MB|IO_MW);
+			}
+			mapped = true;
+		}
+	}
+
 private:
+	bool mapped = false;
+
 	// Data
 	IO_ReadHandleObject ReadHandler8[0x20];
 	IO_WriteHandleObject WriteHandler8[0x20];
@@ -1817,14 +1896,25 @@ public:
 			return;
 		}
 
+		const std::string cardtype = section->Get_string("card type");
+		const bool pci = cardtype == "rtl8029as";
+
+		if (pci && !has_pcibus_enable()) {
+			LOG_MSG("NE2000: Card type %s needs the PCI bus ([dosbox] enable pci bus=true)",cardtype.c_str());
+			addne2k = false;
+			load_success = false;
+			return;
+		}
+
 		// get irq and base
-		Bitu irq = (Bitu)section->Get_int("nicirq");
+		irq = (Bitu)section->Get_int("nicirq");
 		if(!(irq==3 || irq==4  || irq==5  || irq==6 ||irq==7 ||
 			irq==9 || irq==10 || irq==11 || irq==12 ||irq==14 ||irq==15)) {
 			irq=3;
 		}
-		Bitu base = (Bitu)section->Get_hex("nicbase");
-		if(!(base==0x260||base==0x280||base==0x300||base==0x320||base==0x340||base==0x380)) {
+		base = (Bitu)section->Get_hex("nicbase");
+		if(pci && base>=0x200 && base<=0xFFE0) base &= ~(Bitu)0x1F;
+		else if(!(base==0x260||base==0x280||base==0x300||base==0x320||base==0x340||base==0x380)) {
 			base=0x300;
 		}
 
@@ -1859,7 +1949,10 @@ public:
 		theNE2kDevice->s.base_address=(uint32_t)base;
 		theNE2kDevice->s.base_irq=(int)irq;
 
-		theNE2kDevice->s.rtl8019as = !strcmp(section->Get_string("card type"),"rtl8019as");
+		theNE2kDevice->s.rtl8019as = cardtype != "ne2000";
+		theNE2kDevice->s.rtl8029as = pci;
+		theNE2kDevice->s.pnp = cardtype == "rtl8019aspnp";
+		theNE2kDevice->s.active = true;
 		theNE2kDevice->s.rtl_eecr = 0;
 		theNE2kDevice->s.rtl_config2 = RTL_CONFIG2_BSELB;
 		theNE2kDevice->s.rtl_config3 = RTL_CONFIG3_LEDS0;
@@ -1867,12 +1960,7 @@ public:
 		theNE2kDevice->init();
 
 		// install I/O-handlers and timer
-		for(Bitu i = 0; i < 0x20; i++) {
-			ReadHandler8[i].Install((i+theNE2kDevice->s.base_address),
-				dosbox_read,IO_MB|IO_MW);
-			WriteHandler8[i].Install((i+theNE2kDevice->s.base_address),
-				dosbox_write,IO_MB|IO_MW);
-		}
+		Configure(base,irq,true);
 		TIMER_AddTickHandler(NE2000_Poller);
 		addne2k = true;
 	}
@@ -1889,6 +1977,142 @@ public:
 };
 
 static NE2K* test = NULL;
+
+/* card type=rtl8019aspnp: the ISA Plug & Play registers of the RTL8019AS. It has one logical device. The I/O port and
+ * IRQ choices are those the chip can do (CONFIG1); the resource data comes from the EEPROM of a card, this is not
+ * a copy of a real one. */
+class NE2K_PnP : public ISAPnPDevice {
+public:
+	uint8_t act = 0;	/* 30h activate */
+	uint8_t rchk = 0;	/* 31h I/O range check */
+	uint16_t io = 0;	/* 60h-61h */
+	uint8_t irqsel = 0;	/* 70h */
+
+	NE2K_PnP() : ISAPnPDevice() {
+		resource_ident = 0;
+		host_writed(ident+0,ISAPNP_ID('R','T','L',0x8,0x0,0x1,0x9)); /* RTL8019 */
+		host_writed(ident+4,0xFFFFFFFFUL);
+		checksum_ident();
+
+		alloc(256 - 9/*ident*/);
+		begin_write_res();
+		write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
+		write_Identifier_String("REALTEK PLUG & PLAY ETHERNET CARD");
+		write_Logical_Device_ID('R','T','L',0x8,0x0,0x1,0x9); // RTL8019
+		write_Compatible_Device_ID('P','N','P',0x8,0x0,0xD,0x6); // PNP80D6: NE2000 compatible
+		write_IRQ_Format(ISAPnPDevice::irq2mask(3,4,5,9) | ISAPnPDevice::irq2mask(10,11,12,15));
+		write_IO_Port(/*min*/0x220,/*max*/0x3E0,/*count*/0x20,/*align*/0x20);
+		end_write_res();        // END
+	}
+	~NE2K_PnP();
+	/* as a PnP BIOS leaves the card: active at the configured resources */
+	void BIOSConfigure() {
+		io = (uint16_t)test->base;
+		irqsel = (uint8_t)test->irq;
+		act = 1;
+		rchk = 0;
+		Apply();
+	}
+	void Apply() {
+		if (test == NULL || theNE2kDevice == NULL) return;
+		const uint8_t irq = (irqsel == 2) ? 9 : irqsel;
+		test->Configure(io,irq,act != 0,/*range check*/(rchk & 2) != 0);
+		LOG(LOG_MISC,LOG_DEBUG)("NE2000 PnP: %s, I/O %03Xh, IRQ %u",act?"active":"inactive",(unsigned)io,(unsigned)irq);
+	}
+	void config(Bitu val) override {
+		if (val & 1) { /* reset the logical device */
+			act = rchk = irqsel = 0;
+			io = 0;
+			Apply();
+			if (theNE2kDevice) theNE2kDevice->reset(BX_RESET_HARDWARE);
+		}
+	}
+	void select_logical_device(Bitu val) override {
+		logical_device = (unsigned char)val;
+	}
+	uint8_t read(Bitu addr) override {
+		if (logical_device != 0) return 0x00;
+		switch (addr) {
+			case 0x30: return act;
+			case 0x31: return rchk;
+			case 0x60: return (uint8_t)(io >> 8);
+			case 0x61: return (uint8_t)io;
+			case 0x70: return irqsel;
+			case 0x71: return 0x02; /* edge, high */
+			case 0x74: case 0x75: return 0x04; /* no DMA */
+			default: return 0x00;
+		}
+	}
+	void write(Bitu addr,Bitu val) override {
+		if (logical_device != 0) return;
+		switch (addr) {
+			case 0x30: act = val & 1; break;
+			case 0x31: rchk = val & 3; break;
+			case 0x60: io = (uint16_t)((io & 0xFF) | ((val & 3) << 8)); return; /* takes effect with the low byte */
+			case 0x61: io = (uint16_t)((io & 0x300) | (val & 0xE0)); break;
+			case 0x70: irqsel = val & 0xF; break;
+			default: return;
+		}
+		Apply();
+	}
+};
+
+/* card type=rtl8029as: the PCI configuration space of the RTL8029AS (datasheet LS009.0) */
+class PCI_RTL8029_Device : public PCI_Device {
+public:
+	PCI_RTL8029_Device() : PCI_Device(0x10EC,0x8029) {
+		host_writew(config+0x06,0x0200);	/* DEVSEL timing 01b */
+		config[0x08] = 0x00;			/* revision */
+		config[0x09] = 0x00;			/* class 020000h: Ethernet controller */
+		config[0x0A] = 0x00;
+		config[0x0B] = 0x02;
+		config[0x0E] = 0x00;			/* header type */
+		config_writemask[0x04] = 0x03;		/* I/O and memory (boot ROM, not emulated) enable */
+		host_writed(config_writemask+0x10,0xFFFFFFE0u); /* BAR0: 32 bytes of I/O space */
+		host_writew(config+0x2C,0x10EC);	/* subsystem vendor */
+		host_writew(config+0x2E,0x8029);	/* subsystem */
+		config_writemask[0x3C] = 0x0F;
+		config[0x3D] = 0x01;			/* INTA# */
+	}
+	~PCI_RTL8029_Device();
+	/* as a BIOS leaves it */
+	void BIOSConfigure() {
+		host_writew(config+0x04,0x0001);	/* I/O space enabled */
+		host_writed(config+0x10,(uint32_t)test->base | 0x01u);
+		config[0x3C] = (uint8_t)test->irq;	/* interrupt line, as the BIOS routed INTA# */
+		Apply();
+	}
+	void Apply() {
+		if (test == NULL || theNE2kDevice == NULL) return;
+		const uint32_t bar = host_readd(config+0x10) & 0xFFFFFFE0u;
+		test->Configure(bar <= 0xFFE0u ? bar : 0,test->irq,(config[0x04] & 1) != 0);
+	}
+	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
+		if (iolen != 1) {
+			PCI_Device::config_write(regnum,iolen,value); /* byte by byte */
+			return;
+		}
+		const unsigned char old = config[regnum];
+		PCI_Device::config_write(regnum,iolen,value);
+		/* the base address takes effect with the last byte, not half written */
+		if ((regnum == 0x04 && config[regnum] != old) || regnum == 0x13) Apply();
+	}
+	void config_loaded() override {
+		Apply();
+	}
+};
+
+/* the ISA PnP and PCI emulation own these */
+static NE2K_PnP *ne2k_pnp = NULL;
+static PCI_RTL8029_Device *ne2k_pci = NULL;
+
+NE2K_PnP::~NE2K_PnP() {
+	ne2k_pnp = NULL;
+}
+
+PCI_RTL8029_Device::~PCI_RTL8029_Device() {
+	ne2k_pci = NULL;
+}
 
 bool NE2K_IsInit(void) {
 	return (test != NULL) && (theNE2kDevice != NULL) && (ethernet != NULL);;
@@ -1928,6 +2152,29 @@ void NE2K_OnReset(Section* sec) {
 			delete test;
 			test = NULL;
 		}
+		else if (theNE2kDevice->s.pnp) {
+			ne2k_pnp = new NE2K_PnP();
+			ISA_PNP_devreg(ne2k_pnp);
+			ne2k_pnp->BIOSConfigure();
+		}
+		else if (theNE2kDevice->s.rtl8029as) {
+			ne2k_pci = new PCI_RTL8029_Device();
+			if (RegisterPCIDevice(ne2k_pci,0,13) < 0 && RegisterPCIDevice(ne2k_pci,-1,-1) < 0) {
+				LOG_MSG("NE2000: No free PCI slot");
+				delete ne2k_pci;
+				delete test;
+				test = NULL;
+			}
+			else {
+				ne2k_pci->BIOSConfigure();
+			}
+		}
+	}
+	else if (test != NULL) {
+		/* the guest may have moved it, or left it running */
+		theNE2kDevice->reset(BX_RESET_HARDWARE);
+		if (ne2k_pnp) ne2k_pnp->BIOSConfigure();
+		if (ne2k_pci) ne2k_pci->BIOSConfigure();
 	}
 }
 
