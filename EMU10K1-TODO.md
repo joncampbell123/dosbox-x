@@ -507,14 +507,22 @@ long messages to each MIDI out):
 - An older Windows 98 installation with the driver installed is fine on a quiet host (desktop within
   46 s after the restart, sound and MIDI work). The build from before the IPR change hangs there when
   a program opens MIDI in.
-- **Open: with the card, Windows 98 does not start properly on a busy host** (DOSBox-X on a CPU
-  shared with two busy loops, 2026-12-22). The desktop stays empty as long as the load lasts (0 of
-  30 starts with icons after 80 s; without the card 6 of 6 on dynamic_x86) and goes on when it ends.
-  9 of 62 starts under load with the card failed for good: "BIOS error: POST function called while in
-  protected/vm86 mode" (DOSBox-X quits) or a fatal exception 0E in Windows. Seen on normal,
-  dynamic_x86 and dynamic_rec, also before the level triggered interrupts, so not from a dynamic
-  core. Idea, not checked: the card's interrupts come at the rate of the emulated time and take all
-  the cycles the slowed down guest gets, then the handler nests or the stack overflows.
+- [x] With the card, Windows 98 did not start properly on a busy host (DOSBox-X on a CPU shared
+  with two busy loops, 2026-12-22): 0 of 30 starts had the desktop icons after 80 s, 9 of 62 failed
+  for good ("BIOS error: POST function called while in protected/vm86 mode" or a fatal exception 0E).
+  - Cause: the driver's DSP program (354 instructions, 65 tank registers) runs all the time, also in
+    silence, and took about 190 ms of host time per second. With cycles=max the guest was left with a
+    few hundred cycles per ms. Windows has the timer at 1000 Hz then, its handler took longer than
+    1 ms, the interrupts nested and the kernel stack ran over (traced: 74h bytes per two ticks).
+  - Fixed: the DSP program is prepared once (dsp_prepare), about 80 ms per second. The same output, bit
+    for bit, as before with 120000 samples of random programs and one second of Windows' program.
+    Under the same load 12 of 12 starts have the full desktop after 70 s.
+  - **Open: the floor of the automatic cycles** (CPU_CYCLES_LOWER_LIMIT, 200 per ms) is still low
+    enough for this on a busier host or with another cause. Tried with 2000: with twice the load 4
+    of 12 starts got to the task bar or icons in 100 s against 0 of 12 (no failures in either); with
+    the old DSP code and the first load no failure in 30 starts. Not in the tree: it changes
+    cycles=max for everything. Going below that saves little, as the rest of the emulation (the card,
+    the display) costs the same then.
 
 Not tested:
 - DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's

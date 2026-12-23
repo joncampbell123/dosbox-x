@@ -856,6 +856,8 @@ throttles the guest by duty cycle.
   - Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
     Not seen again in about 40 starts with the bridge, nor in as many without.
+    Possibly the kernel stack overflow by nested timer interrupts at very few
+    cycles found on 2026-12-22 (see EMU10K1-TODO.md, Windows 98 on a busy host).
   - [x] 3 of 64 starts (2 with the bridge, 1 without) had not shut down after
     150 s. **Not a DOSBox-X fault: a program crashes at the start, with the
     signature of Windows 98's missing TLB flush** (the image is not patched
