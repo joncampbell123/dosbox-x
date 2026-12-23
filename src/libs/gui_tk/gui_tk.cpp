@@ -2015,6 +2015,22 @@ void Radiobox::paint(Drawable &d) const
 	}
 }
 
+bool Menu::mouseDragged(int x, int y, MouseButton button)
+{
+	(void)button;//UNUSED
+
+	if (!visible) return false;
+
+	Menubar *bar = dynamic_cast<Menubar*>(realparent);
+	if (bar != NULL && bar->switchMenu(x+getX(),y+getY())) return true;
+
+	if (x >= 0 && x < width && y >= 0 && y < height)
+		firstMouseUp = false;
+
+	selectItem(x,y);
+	return true;
+}
+
 void Menu::paint(Drawable &d) const
 {
 	d.clear(DefaultTheme.MenuBar);
@@ -2725,6 +2741,17 @@ void ScreenSDL::paint(Drawable &d) const {
 }
 
 bool ScreenSDL::event(SDL_Event &event) {
+	const bool rc = handleEvent(event);
+
+	/* a menu that was closed must not keep the keyboard focus */
+	if (!children.empty() && children.back()->transient && !children.back()->visible) {
+		TransientWindow *w = dynamic_cast<TransientWindow*>(children.back());
+		if (w != NULL) w->raiseOwner();
+	}
+	return rc;
+}
+
+bool ScreenSDL::handleEvent(SDL_Event &event) {
 	bool rc;
 
 	/* The state of the windows only changes by events and timers. The contents of

@@ -1947,6 +1947,12 @@ public:
 
 	/// Process an SDL event. Returns \c true if event was handled.
 	bool event(SDL_Event& event);
+
+protected:
+	/// Pass an event on to the windows.
+	bool handleEvent(SDL_Event &event);
+
+public:
 };
 #endif
 
@@ -3024,6 +3030,13 @@ public:
 		return true;
 	}
 
+	/// Give the focus back to the ToplevelWindow that this window belongs to
+	void raiseOwner() {
+		Window *w = realparent;
+		while (w->parent != NULL && w->parent != parent) w = w->parent;
+		w->raise();
+	}
+
 };
 
 /// A popup menu.
@@ -3194,19 +3207,8 @@ public:
 	}
 
 	/// Highlight current item.
-	bool mouseDragged(int x, int y, MouseButton button) override {
-		(void)button;//UNUSED	
-
-		if (visible) {
-			if (x >= 0 && x < width && y >= 0 && y < height)
-				firstMouseUp = false;
-
-			selectItem(x,y);
-			return true;
-		}
-
-		return false;
-	}
+	/** If this menu belongs to a Menubar, dragging to another name on it opens that menu. */
+	bool mouseDragged(int x, int y, MouseButton button) override;
 
 	bool mouseDown(int x, int y, MouseButton button) override {
 		(void)button;//UNUSED
@@ -3250,7 +3252,7 @@ public:
 	bool keyDown(const Key &key) override {
 		if (visible) {
 			if (key.special == Key::Up) {
-				if (selected == 0)
+				if (selected <= 0)
 					selected = (int)items.size() - 1;
 				else
 					selected--;
@@ -3259,10 +3261,8 @@ public:
 				if ((size_t)(++selected) == items.size())
 					selected = 0;
 			}
-			else if (key.special == Key::Enter) { execute(); return true; }
-			else if (key.special == Key::Escape) { setVisible(false); selected = -1; return true; }
-			else return true;
-			if (items[(unsigned int)selected].size() == 0 && items.size() > 1) return keyDown(key);
+			else return true; /* Enter and Escape: see keyUp() */
+			if ((items[(unsigned int)selected].size() == 0 || items[(unsigned int)selected] == "|") && items.size() > 1) return keyDown(key);
 			if (selected < 0) selected = (int)(items.size()-1);
 			if (selected >= (int)items.size()) selected = 0;
 			return true;
@@ -3271,6 +3271,17 @@ public:
 		return false;
 	}
 
+	/// Handle keyboard input.
+	/** The menu closes when the key is released, or else the window that has the focus next would get the release. */
+	bool keyUp(const Key &key) override {
+		if (visible) {
+			if (key.special == Key::Enter) execute();
+			else if (key.special == Key::Escape) { setVisible(false); selected = -1; }
+			return true;
+		}
+
+		return false;
+	}
 
 	/// Add a menu item at end. An empty string denotes a separator.
 	template <typename T> void addItem(const T item) {
@@ -3288,8 +3299,10 @@ public:
 	}
 
 	void setVisible(bool v) override {
-		if (!visible && v)
+		if (!visible && v) {
 			firstMouseUp = true;
+			selected = -1;
+		}
 
 		TransientWindow::setVisible(v);
 		if (v) {
@@ -3408,6 +3421,14 @@ protected:
 	/// List of Menus.
 	std::vector<Menu*> menus;
 
+	/// Index of the menu whose name is at the given position, or -1.
+	int menuAt(int x) const {
+		if (x < 0 || x >= lastx) return -1;
+		int i = (int)menus.size()-1;
+		while (i > 0 && menus[(unsigned int)i]->getX() > x) i--;
+		return i;
+	}
+
 public:
 	/// Create a menubar with given position and size
 	/** Height is autocalculated from font size */
@@ -3438,27 +3459,32 @@ public:
 		if (selected >= 0 && !menus[(unsigned int)selected]->isVisible()) oldselected = -1;
 		if (selected >= 0) menus[(unsigned int)selected]->setVisible(false);
 		if (x < 0 || x >= lastx) return true;
-		for (selected = (int)(menus.size()-1); menus[(unsigned int)selected]->getX() > x; selected--) {};
+		selected = menuAt(x);
 		if (oldselected == selected) selected = -1;
 		else menus[(unsigned int)selected]->setVisible(true);
 		return true;
 	}
 
-	/// Handle keyboard input.
-	bool keyDown(const Key &key) override {
-        if (key.special == Key::Tab)
-            return false;
+	/// While a menu is open, open the menu at the given position instead. Returns true if the menu was changed.
+	bool switchMenu(int x, int y) {
+		if (selected < 0 || !menus[(unsigned int)selected]->isVisible()) return false;
+		if (y < 0 || y >= height) return false;
+		const int i = menuAt(x);
+		if (i < 0 || i == selected) return false;
+		menus[(unsigned int)selected]->setVisible(false);
+		selected = i;
+		menus[(unsigned int)selected]->setVisible(true);
+		return true;
+	}
 
-        return true;
-    }
+	/// Follow the mouse if a menu is open.
+	bool mouseMoved(int x, int y) override { return switchMenu(x,y); }
 
-    /// Handle keyboard input.
-    bool keyUp(const Key &key) override {
-        if (key.special == Key::Tab)
-            return false;
+	/// The keyboard focus stays where it was, so that keys still work after a menu was used.
+	bool raise() override { return false; }
 
-        return true;
-    }
+	/// The menus stay open as long as the window has the focus.
+	bool hasFocus() const override { return parent->hasFocus(); }
 
 	void actionExecuted(ActionEventSource *src, const String &arg) override {
 		std::list<ActionEventSource_Callback*>::iterator i = actionHandlers.begin();
