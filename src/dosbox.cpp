@@ -1604,6 +1604,7 @@ void DOSBOX_SetupConfigSections(void) {
         "Fluorescent","HotDog Stand", "LCD Default Screen Settings", "LCD Reversed - Dark", "LCD Reversed - Light",
         "Mahogany", "Monochrome", "Ocean", "Pastel", "Patchwork", "Plasma Power Saver", "Rugby", "The Blues",
         "Tweed", "Valentine", "Wingtips", nullptr };
+    const char* configtool_fonts[] = { "system", "monospace", nullptr };
     const char* irqsgus[] = { "5", "3", "7", "9", "10", "11", "12", nullptr };
     const char* irqssb[] = { "7", "5", "3", "9", "10", "11", "12", "0", "-1", nullptr };
     const char* dmasgus[] = { "3", "0", "1", "5", "6", "7", nullptr };
@@ -1820,6 +1821,14 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help(
                       "Theme for the configuration tool.\n"
                       "If not set, host dark mode setting will be followed.\n");
+    Pstring->SetBasic(true);
+
+    Pstring = secprop->Add_string("configuration tool font", Property::Changeable::WhenIdle, "system");
+    Pstring->Set_values(configtool_fonts);
+    Pstring->Set_help(
+                      "Font for the configuration tool.\n"
+                      "system: variable-width font like the one Windows 3.1 uses (default).\n"
+                      "monospace: the VGA text mode font.\n");
     Pstring->SetBasic(true);
 
     Pstring = secprop->Add_string("dpi aware",Property::Changeable::OnlyAtStart,"auto");

@@ -33,6 +33,8 @@
 #include "dosbox.h"
 #include "setup.h"
 #include "jfont.h"
+#include "gui_sysfont.h"
+#include "cross.h"
 #include "dos_inc.h"
 
 #include <SDL.h>
@@ -42,7 +44,12 @@
 #include <math.h> /* floor */
 extern unsigned int maincp;
 extern bool dos_kernel_disabled, isDBCSCP();
+uint8_t *GetDbcsFont(Bitu code);
 uint8_t *GetDbcs14Font(Bitu code, bool &is14);
+bool CodePageGuestToHostUTF16(uint16_t *d/*CROSS_LEN*/,const char *s/*CROSS_LEN*/);
+std::string GetDOSBoxXPath(bool withexe=false);
+extern bool font_16_init;
+extern uint8_t int10_font_16[256 * 16], int10_font_16_init[256 * 16], JPNHN16X[];
 
 namespace GUI {
 
@@ -81,9 +88,17 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 
 		Size wordstart = start;
 		int width = 0;
+		bool prevwide = false;
+		/* position in the line in characters, for text that is arranged in columns with spaces */
+		const int colwidth = columns ? font->getColumnWidth() : 0;
+		int column = 0, spaces = 0;
+		bool wrapped = false;
 
 		while (start < len) {
-			switch (font->toSpecial(text[start])) {
+			Size n = 1;
+			const Font::SpecialChar special = font->toSpecial(text[start]);
+			if (special != Font::Space && special != Font::ESC) spaces = 0;
+			switch (special) {
 			case Font::CR:
 				if (wordstart != start) {
 					drawText(text,false,wordstart,start-wordstart);
@@ -92,6 +107,7 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 				}
 				wordstart++;
 				gotoXY(0,y);
+				column = 0; wrapped = false;
 				break;
 			case Font::LF:
 				if (wordstart != start) {
@@ -101,6 +117,7 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 				}
 				wordstart++;
 				gotoXY(0,y+font->getHeight());
+				column = 0; wrapped = false;
 				break;
 			case Font::BS:
 				if (wordstart != start) {
@@ -118,7 +135,7 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 					width = 0;
 				}
 				wordstart++;
-				gotoXY((((int)(x/font->getWidth()/8))+1)*8*font->getWidth(),y);
+				gotoXY((x/font->getTabWidth()+1)*font->getTabWidth(),y);
 				break;
 			case Font::Space:
 				if (wordstart != start) {
@@ -128,6 +145,9 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 				}
 				wordstart++;
 				font->drawString(this,text,start,1);
+				column++;
+				if (++spaces >= 3 && colwidth > 0 && !wrapped && column*colwidth > x && column*colwidth < (this->fw))
+					gotoXY(column*colwidth,y);
 				break;
 			case Font::ESC: // ignore ANSI sequences except for colors
 				if (wordstart != start) {
@@ -172,11 +192,21 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 						}
 					}
 				} while (0);
+				break;
 			default:
-				width += font->getWidth(text[start]);
-				if (x > 0 && x+width > (this->fw)) gotoXY(0,y+font->getHeight());
+				n = imin(font->charLength(text,start),len-start);
+				/* a line can also be wrapped before and after characters that are not written with spaces */
+				if (wordstart != start && (n > 1 || prevwide) && !font->noBreakBefore(text,start)) {
+					drawText(text,false,wordstart,start-wordstart);
+					wordstart = start;
+					width = 0;
+				}
+				width += n > 1 ? font->getWidth(text,start,n) : font->getWidth(text[start]);
+				column += (int)n;
+				if (x > 0 && x+width > (this->fw)) { gotoXY(0,y+font->getHeight()); wrapped = true; }
 			}
-			start++;
+			prevwide = n > 1;
+			start += n;
 		}
 		if (wordstart != start) drawText(text,false,wordstart,start-wordstart);
 		return;
@@ -620,7 +650,7 @@ void Drawable::drawText(const Char c, bool interpret)
 		case Font::CR: gotoXY(0,y); return;
 		case Font::LF: gotoXY(0,y+font->getHeight()); return;
 		case Font::BS: gotoXY(imax(0,x-font->getWidth()),y); return;
-		case Font::Tab: gotoXY((((int)(x/font->getWidth()/8))+1)*8*font->getWidth(),y); return;
+		case Font::Tab: gotoXY((x/font->getTabWidth()+1)*font->getTabWidth(),y); return;
 		default: break;
 		}
 		if (font->getWidth(c)+x > (this->fw)) gotoXY(0,y+font->getHeight());
@@ -699,6 +729,199 @@ void BitmapFont::drawChar(Drawable *d, const Char c) const {
 	}
 #undef move
 	prvc = 0;
+}
+
+/* WenQuanYi Bitmap Song, for the languages that it is made for. It is read only when a character
+ * of two bytes is needed, and only the characters of the usual size are kept. */
+static const std::map<unsigned int,std::vector<uint16_t> > &wqyGlyphs() {
+	static std::map<unsigned int,std::vector<uint16_t> > glyphs;
+	static bool loaded = false;
+
+	if (loaded) return glyphs;
+	loaded = true;
+
+	const std::string dirs[] = { "", GetDOSBoxXPath(), Cross::GetPlatformConfigDir(), Cross::GetPlatformResDir() };
+	FILE *f = NULL;
+	for (size_t i = 0; i < sizeof(dirs)/sizeof(dirs[0]) && f == NULL; i++)
+		if (i == 0 || !dirs[i].empty()) f = fopen((dirs[i] + "wqy_12pt.bdf").c_str(),"rb");
+	if (f == NULL) return glyphs;
+
+	char line[256];
+	unsigned int code = 0, bits;
+	int w = 0, h = 0, left = 0, bottom = 0, row = -1;
+	std::vector<uint16_t> rows(16);
+	while (fgets(line,sizeof(line),f)) {
+		if (row >= 0) {
+			if (!strncmp(line,"ENDCHAR",7)) {
+				if (code >= 0x100) glyphs[code] = rows;
+				row = -1;
+			} else if (sscanf(line,"%x",&bits) == 1) {
+				/* the lines have as many bytes as the width needs */
+				/* they start one line above the ones of System, and Hangul is a bit smaller */
+				const int y = (code >= 0xac00 && code < 0xd7a4 ? 15 : 14)-bottom-h+row++;
+				if (w <= 8) bits <<= 8;
+				if (y >= 0 && y < 16) rows[(size_t)y] = (uint16_t)(left >= 0 ? (bits&0xffffu)>>left : bits<<-left);
+			}
+		} else if (!strncmp(line,"ENCODING ",9)) {
+			const int c = atoi(line+9);
+			code = c > 0 ? (unsigned int)c : 0u;
+		} else if (!strncmp(line,"BBX ",4)) {
+			if (sscanf(line+4,"%d %d %d %d",&w,&h,&left,&bottom) != 4 || w > 16 || left > 15 || left < -15) code = 0;
+		} else if (!strncmp(line,"BITMAP",6)) {
+			row = 0;
+			rows.assign(16,0);
+		}
+	}
+	fclose(f);
+	return glyphs;
+}
+
+/* Use the code page of the text while this object exists */
+struct TextCodePage {
+	const decltype(dos.loaded_codepage) saved;
+	TextCodePage() : saved(dos.loaded_codepage) { if (dos_kernel_disabled&&maincp) dos.loaded_codepage = maincp; }
+	~TextCodePage() { dos.loaded_codepage = saved; }
+};
+
+/* Unicode character of a character in the current code page, or 0 */
+static unsigned int toUnicode(unsigned int code) {
+	char text[8] = { 0 };
+	uint16_t uni[8] = { 0 };
+	if (code >= 0x100) { text[0] = (char)(code>>8); text[1] = (char)code; }
+	else text[0] = (char)code;
+	return CodePageGuestToHostUTF16(uni,text) && uni[1] == 0 ? uni[0] : 0u;
+}
+
+SystemFont::SystemFont(bool bold) : bold(bold), codepage(0), valid(false) {}
+
+int SystemFont::getHeight() const { return GUI_SYSFONT_HEIGHT; }
+int SystemFont::getAscent() const { return GUI_SYSFONT_ASCENT; }
+
+void SystemFont::update() const {
+	if (valid && codepage == dos.loaded_codepage) return;
+	valid = true;
+	codepage = dos.loaded_codepage;
+	dbl.clear();
+
+	/* half-width Katakana are not part of the VGA font */
+	const bool jis = IS_PC98_ARCH || IS_JEGA_ARCH || codepage == 932;
+	const unsigned char *vga = font_16_init && codepage && codepage != 437 ? int10_font_16_init : int10_font_16;
+	const size_t count = sizeof(gui_sysfont)/sizeof(gui_sysfont[0]);
+	for (unsigned int c = 0; c < 256; c++) {
+		Glyph &g = single[c];
+		const bool kana = jis && c >= 0xa1 && c <= 0xdf;
+		const unsigned int u = c < 0x20 || c == 0x7f || kana ? 0u : c < 0x7f ? c : toUnicode(c);
+		size_t a = 0, b = count;
+		while (a < b) {
+			const size_t m = (a+b)/2;
+			if (gui_sysfont[m].code < u) a = m+1; else b = m;
+		}
+		if (u != 0 && a < count && gui_sysfont[a].code == u) {
+			g.width = gui_sysfont[a].width;
+			g.embolden = false;
+			memcpy(g.rows,gui_sysfont[a].rows,sizeof(g.rows));
+		} else {
+			const unsigned char *p = kana ? JPNHN16X+17+c*16 : vga+c*16;
+			g.width = 8;
+			g.embolden = bold;
+			for (int i = 0; i < 16; i++) g.rows[i] = (uint16_t)(p[i]<<8);
+		}
+	}
+}
+
+const SystemFont::Glyph &SystemFont::getDouble(unsigned int code) const {
+	std::map<unsigned int,Glyph>::iterator i = dbl.find(code);
+	if (i != dbl.end()) return i->second;
+
+	Glyph &g = dbl[code];
+	g.width = 16;
+	g.embolden = bold;
+	if (codepage == 936 || codepage == 949 || codepage == 950 || codepage == 951) {
+		const std::map<unsigned int,std::vector<uint16_t> > &wqy = wqyGlyphs();
+		const std::map<unsigned int,std::vector<uint16_t> >::const_iterator w = wqy.find(toUnicode(code));
+		if (w != wqy.end()) {
+			memcpy(g.rows,&w->second[0],sizeof(g.rows));
+			return g;
+		}
+	}
+	const uint8_t *p = GetDbcsFont(code);
+	for (int y = 0; y < 16; y++) g.rows[y] = (uint16_t)((p[y*2]<<8) | p[y*2+1]);
+	return g;
+}
+
+void SystemFont::drawGlyph(Drawable *d, const Glyph &g) const {
+	const int x = d->getX(), y = d->getY();
+	unsigned char bits[32];
+
+	for (int i = 0; i < 16; i++) { bits[i*2] = (unsigned char)(g.rows[i]>>8); bits[i*2+1] = (unsigned char)g.rows[i]; }
+	for (int i = 0; i < (g.embolden?2:1); i++) {
+		d->drawBitmap8(bits,2,x+i,y-GUI_SYSFONT_ASCENT,16,false);
+		d->drawBitmap8(bits+1,2,x+i+8,y-GUI_SYSFONT_ASCENT,16,false);
+	}
+	d->gotoXY(x+g.width,y);
+}
+
+void SystemFont::drawChar(Drawable *d, const Char c) const {
+	if (c > 255) return;
+	const TextCodePage cp;
+	update();
+	drawGlyph(d,single[c]);
+}
+
+void SystemFont::drawString(Drawable *d, const String &s, Size start, Size len) const {
+	const TextCodePage cp;
+	update();
+	if (len > s.size()-start) len = (Size)(s.size()-start);
+	for (const Size end = start+len; start < end;) {
+		const Size n = imin(charLength(s,start),end-start);
+		if (n > 1) drawGlyph(d,getDouble((unsigned int)(s[start]*0x100+s[start+1])));
+		else if (s[start] < 256) drawGlyph(d,single[s[start]]);
+		start += n;
+	}
+}
+
+int SystemFont::getWidth(Char c) const {
+	if (c > 255) return 0;
+	const TextCodePage cp;
+	update();
+	return single[c].width;
+}
+
+int SystemFont::getWidth(const String &s, Size start, Size len) const {
+	const TextCodePage cp;
+	int width = 0;
+	update();
+	if (start >= s.size()) return 0;
+	if (len > s.size()-start) len = (Size)(s.size()-start);
+	for (const Size end = start+len; start < end;) {
+		const Size n = imin(charLength(s,start),end-start);
+		if (n > 1) width += 16;
+		else if (s[start] < 256) width += single[s[start]].width;
+		start += n;
+	}
+	return width;
+}
+
+Size SystemFont::charLength(const String &s, Size start) const {
+	if (start+1 >= s.size() || s[start] < 0x81 || s[start] > 255 || s[start+1] > 255) return 1;
+	const TextCodePage cp;
+	return (IS_PC98_ARCH || IS_JEGA_ARCH || isDBCSCP()) && isKanji1((uint8_t)s[start]) && isKanji2((uint8_t)s[start+1]) ? 2 : 1;
+}
+
+bool SystemFont::noBreakBefore(const String &s, Size start) const {
+	unsigned int c = (unsigned int)s[start];
+	if (charLength(s,start) > 1) {
+		const TextCodePage cp;
+		c = toUnicode(c*0x100+(unsigned int)s[start+1]);
+	}
+	/* closing punctuation, small Kana and the sign for long vowels */
+	static const uint16_t closing[] = {
+		'!', '%', ')', ',', '.', ':', ';', '?', ']', '}', 0x2019, 0x201d, 0x2026, 0x3001, 0x3002, 0x3009, 0x300b, 0x300d,
+		0x300f, 0x3011, 0x3015, 0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x30a1, 0x30a3,
+		0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3, 0x30e5, 0x30e7, 0x30fb, 0x30fc, 0xff01, 0xff05, 0xff09, 0xff0c, 0xff0e,
+		0xff1a, 0xff1b, 0xff1f, 0xff3d, 0xff5d };
+	for (size_t i = 0; i < sizeof(closing)/sizeof(closing[0]); i++) if (closing[i] == c) return true;
+	return false;
 }
 
 bool Timer::check_to(unsigned int ticks) {
@@ -1329,7 +1552,7 @@ void ToplevelWindow::paint(Drawable &d) const
     const auto titleX = 25 + (titleW / 2 - titleFont->getWidth(title) / 2);
     d.setFont(titleFont);
     d.setColor(active ? DefaultTheme.ActiveTitleBarText : DefaultTheme.InactiveTitleBarText);
-    d.drawText(titleX, 17, title, false, 0);
+    d.drawText(titleX, 5 + (18 - titleFont->getHeight()) / 2 + titleFont->getAscent(), title, false, 0);
 }
 
 void Input::posToEnd(void) {
@@ -1353,11 +1576,12 @@ void Input::paint(Drawable &d) const
 	d.drawLine(1,1,width-3,1);
 	d.drawLine(1,1,1,height-3);
 
-	const Font *f = Font::getFont("input");
+	const Font *f = font;
 	d.setFont(f);
 
-	Drawable d1(d,3,4,width-6,height-8);
-	Drawable dr(d1,(multi?0:-offset),(multi?-offset:0),width-6+(multi?0:offset),height-8+(multi?offset:0));
+	const int pad = padding();
+	Drawable d1(d,3,pad,width-6,height-2*pad);
+	Drawable dr(d1,(multi?0:-offset),(multi?-offset:0),width-6+(multi?0:offset),height-2*pad+(multi?offset:0));
 
 	const Size start = imin(start_sel, end_sel), end = imax(start_sel, end_sel);
 	dr.drawText(0,f->getAscent()+1,text,multi,0,start);
@@ -1384,12 +1608,12 @@ void Input::paint(Drawable &d) const
 
 	if (blink && hasFocus()) {
 		if (insert) dr.drawLine(posx,posy,posx,posy+f->getHeight()+1);
-		else dr.fillRect(posx,posy,f->getWidth(text[pos]),f->getHeight()+1);
+		else dr.fillRect(posx,posy,pos<text.size()?f->getWidth(text,pos,nextPos(pos)-pos):f->getWidth(),f->getHeight()+1);
 	}
 }
 
 Size Input::findPos(int x, int y) {
-	const Font *f = Font::getFont("input");
+	const Font *f = font;
 	if (multi) y += offset;
 	else x += offset;
 	y = (y-4) / f->getHeight();
@@ -1398,12 +1622,14 @@ Size Input::findPos(int x, int y) {
 	while (line < y && pos < text.size()) if (f->toSpecial(text[pos++]) == Font::LF) line++;
 	Drawable d(width-6,1);
 	d.setFont(f);
+	Size prev = pos>0?pos-1:0;
 	while (pos <= text.size() && d.getY() == 0 && x > d.getX()) {
-		d.drawText(String(text), multi, pos, 1);
-		pos++;
+		const Size n = pos<text.size()?f->charLength(text,pos):1;
+		d.drawText(text, multi, pos, n);
+		prev = pos;
+		pos += n;
 	}
-	if (pos > 0) pos--;
-	return pos;
+	return prev;
 }
 
 bool Input::mouseDown(int x, int y, MouseButton button)
@@ -1429,7 +1655,7 @@ bool Input::mouseDragged(int x, int y, MouseButton button)
 
 bool Input::keyDown(const Key &key)
 {
-	const Font *f = Font::getFont("input");
+	const Font *f = font;
 	switch (key.special) {
 		case Key::None:
 			if (key.ctrl) {
@@ -1468,10 +1694,10 @@ bool Input::keyDown(const Key &key)
 			else text[pos++] = key.character;
 			break;
 		case Key::Left:
-			if (pos > 0) pos--;
+			pos = prevPos(pos);
 			break;
 		case Key::Right:
-			if (pos < text.size()) pos++;
+			pos = nextPos(pos);
 			break;
 		case Key::Down:
 			if (multi) pos = findPos(posx+3, posy-offset+f->getHeight()+4);
@@ -1494,7 +1720,9 @@ bool Input::keyDown(const Key &key)
 		case Key::Backspace:
 			if (!key.shift && start_sel != end_sel) clearSelection();
 			else if (pos > 0) {
-				text.erase(text.begin()+int(--pos));
+				const Size old = pos;
+				pos = prevPos(pos);
+				text.erase(text.begin()+int(pos),text.begin()+int(old));
 				if (start_sel > pos) start_sel = pos;
 				if (end_sel > pos) end_sel = pos;
 			}
@@ -1502,7 +1730,7 @@ bool Input::keyDown(const Key &key)
 		case Key::Delete:
 			if (key.shift) cutSelection();
 			else if (start_sel != end_sel) clearSelection();
-			else if (pos < text.size()) text.erase(text.begin()+int(pos));
+			else if (pos < text.size()) text.erase(text.begin()+int(pos),text.begin()+int(nextPos(pos)));
 			break;
 		case Key::Insert:
 			if (key.ctrl) copySelection();
@@ -1853,6 +2081,7 @@ void Menubar::paint(Drawable &d) const
 	d.drawLine(width,height-1);
 
 	int index = 0, x = 0;
+	d.setFont(f);
 	d.gotoXY(x,f->getAscent()+2);
 	for (std::vector<Menu*>::const_iterator i = menus.begin(); i != menus.end(); ++i, ++index) {
 		const int w = f->getWidth((*i)->getName());
@@ -1909,6 +2138,7 @@ void Frame::paint(Drawable &d) const {
 	d.drawLine(width-2,top+1);
 
 	d.setColor(CurrentTheme.TextColor);
+	d.setFont(f);
 	d.drawText(11,f->getAscent()+1,label,false,0);
 }
 

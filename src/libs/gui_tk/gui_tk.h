@@ -1305,7 +1305,7 @@ protected:
 	static void getString(String &dest, const std::string &src) {
 		Size strlen = (Size)src.length();
 		dest.resize(strlen);
-		for (Size i = 0; i< strlen; i++) dest[i] = (unsigned int)src[i];
+		for (Size i = 0; i< strlen; i++) dest[i] = (unsigned char)src[i];
 	}
 	static std::string& getNative(const String &src) {
 		Size strlen = (Size)src.size();
@@ -1992,6 +1992,9 @@ protected:
 	bool invisible;
 	/// Current font.
 	const Font *font;
+
+	/// Arrange text in columns where it has several spaces
+	bool columns = false;
 	/// Current line width.
 	int lineWidth;
 
@@ -2038,6 +2041,7 @@ protected:
 	template <typename T> void drawBits(const unsigned char *bits, int step, int x, int y, int h, unsigned int invert, unsigned int mask);
 
 	friend class BitmapFont;
+	friend class SystemFont;
 
 public:
 	/// Create an empty drawable object with given dimensions.
@@ -2075,6 +2079,9 @@ public:
 	void setColor(RGB c) { color = c; pixel = format.map(c); invisible = !format.hasAlpha() && Color::A(c) == 0; };
 	/// Return the currently selected drawing color.
 	RGB getColor() { return color; };
+
+	/// Arrange text that is wrapped in columns where it has three or more spaces.
+	void setColumns(bool columns) { this->columns = columns; }
 
 	/// Change current drawing font.
 	void setFont(const Font *f) { font = f; };
@@ -2221,6 +2228,7 @@ public:
  *  \li \c default - used if a requested font was not found
  *  \li \c title - GUI::ToplevelWindow title
  *  \li \c input - GUI::Input
+ *  \li \c fixed - fixed-width font for tables and program text
  *
  */
 class Font {
@@ -2303,6 +2311,21 @@ public:
 		while (len--) width += getWidth(s[start++]);
 		return width;
 	}
+
+	/// Number of elements of \p s that make up the character at position \p start.
+	/** This is 1, unless the font knows characters that consist of two bytes. */
+	virtual Size charLength(const String &s, Size start) const { (void)s; (void)start; return 1; }
+
+	/// Return \c true if a line may not start with the character at position \p start.
+	/** Only used for characters of more than one element, between which lines can be wrapped. */
+	virtual bool noBreakBefore(const String &s, Size start) const { (void)s; (void)start; return false; }
+
+	/// Width of a text column in pixels, for text that is arranged in columns with spaces.
+	/** This is 0 for a fixed-width font, where nothing needs to be done. */
+	virtual int getColumnWidth() const { return 0; }
+
+	/// Distance between two tab stops in pixels.
+	virtual int getTabWidth() const { return getWidth()*8; }
 
 	/// Characters with special appearance or meaning.
 	enum SpecialChar { CR = '\r', LF = '\n', BS = '\b', Tab = '\t', Space = ' ', ESC = 27 };
@@ -2401,6 +2424,60 @@ public:
 	/// Convert a character to an equivalent character. See Font::fromSpecial(SpecialChar c).
 	Char fromSpecial(SpecialChar c) const override { if (special == NULL) return Font::fromSpecial(c); Char i = 0; while(special[i] != c) i++; return i; }
 
+};
+
+/** \brief The variable-width "System" font of Windows 3.1.
+ *
+ *  Text is encoded in the code page that DOSBox-X uses. A character that System does not
+ *  have comes from another font: the characters of two bytes (Chinese, Japanese and Korean)
+ *  from WenQuanYi Bitmap Song or the fonts built into DOSBox-X, everything else, such as
+ *  box drawing characters, from the VGA font.
+ */
+class SystemFont : public Font {
+protected:
+	struct Glyph {
+		/// Pixels to the next character
+		int width;
+		/// The highest bit is the leftmost pixel.
+		uint16_t rows[16];
+		/// Draw it twice to make it bold (System is a bold font already).
+		bool embolden;
+	};
+
+	/// Show all characters in bold, not only those of System.
+	const bool bold;
+
+	/// Glyphs of the single bytes, for code page \a codepage.
+	mutable Glyph single[256];
+	mutable unsigned int codepage;
+	mutable bool valid;
+
+	/// Glyphs of the characters of two bytes that were used so far.
+	mutable std::map<unsigned int,Glyph> dbl;
+
+	/// Prepare \a single for the current code page.
+	void update() const;
+
+	/// Return the glyph of a character of two bytes.
+	const Glyph &getDouble(unsigned int code) const;
+
+	/// Draw one glyph and advance the position
+	void drawGlyph(Drawable *d, const Glyph &g) const;
+
+	void drawChar(Drawable *d, const Char c) const override;
+	void drawString(Drawable *d, const String &s, Size start, Size len) const override;
+
+public:
+	SystemFont(bool bold = false);
+
+	int getHeight() const override;
+	int getAscent() const override;
+	int getWidth(Char c = 'M') const override;
+	int getWidth(const String &s, Size start = 0, Size len = (Size)-1) const override;
+	int getColumnWidth() const override { return 7; }
+	int getTabWidth() const override { return 64; }
+	Size charLength(const String &s, Size start) const override;
+	bool noBreakBefore(const String &s, Size start) const override;
 };
 
 class ActionEventSource;
@@ -2534,6 +2611,7 @@ public:
 		else interpret = (w != 0);
 		Drawable d((w?w:1), 1);
 		d.setFont(font);
+		d.setColumns(true);
 		d.drawText(0, font->getAscent(), text, interpret, 0);
 		if (interpret) Window::resize(w, d.getY()-font->getAscent()+font->getHeight());
 		else Window::resize(d.getX(), font->getHeight());
@@ -2548,7 +2626,7 @@ public:
             tw = tw + CurrentTheme.FocusPaddingHorizontal * 2;
             tw = tw & 1 ? tw : tw + 1;
 
-            Window::resize(tw, static_cast<int>(CurrentTheme.ButtonContentHeight));
+            Window::resize(tw, imax(static_cast<int>(CurrentTheme.ButtonContentHeight), font->getHeight() | 1)); // must be odd
         }
     }
 
@@ -2559,7 +2637,9 @@ public:
     void paint(Drawable& d) const override
     {
         d.setColor(color);
+        d.setFont(font);
 
+        d.setColumns(true);
         d.drawText(CurrentTheme.FocusPaddingHorizontal + (width & 1), font->getAscent(), text, interpret, 0);
 
         if(hasFocus())
@@ -2612,10 +2692,31 @@ protected:
     /// Allow user to type Tab into multiline
     bool enable_tab_input;
 
+	/// The Font used
+	const Font *font;
+
+	/// Space between the border and the text, less if the text would not fit otherwise
+	int padding() const { return font->getHeight() > height-9 ? 3 : 4; }
+
+	/// Position of the character before \p p, which can consist of more than one element
+	Size prevPos(Size p) const {
+		Size i = p;
+		while (i > 0 && font->toSpecial(text[i-1]) != Font::LF) i--;
+		if (i == p) return p>0?p-1:0;
+		for (;;) {
+			const Size n = i+font->charLength(text,i);
+			if (n >= p) return i;
+			i = n;
+		}
+	}
+
+	/// Position of the character after \p p
+	Size nextPos(Size p) const { return p < text.size() ? p+font->charLength(text,p) : p; }
+
 	/// Ensure that pos is visible.
 	void checkOffset() {
 		if (lastpos == pos) return;
-		const Font *f = Font::getFont("input");
+		const Font *f = font;
 		if (multi) {
 			Drawable d(width-6,1);
 			d.setFont(f);
@@ -2627,8 +2728,9 @@ protected:
 		} else {
 			posy = 0;
 			posx = f->getWidth(text,0,pos);
-			if (f->getWidth(text,0,pos+1)-offset > width-10) offset = f->getWidth(text,0,pos+1)-width+10;
-			if (f->getWidth(text,0,(pos>0?pos-1:0))-offset < 0) offset = f->getWidth(text,0,(pos>0?pos-1:0));
+			const Size next = pos<text.size()?nextPos(pos):pos+1;
+			if (f->getWidth(text,0,next)-offset > width-10) offset = f->getWidth(text,0,next)-width+10;
+			if (f->getWidth(text,0,prevPos(pos))-offset < 0) offset = f->getWidth(text,0,prevPos(pos));
 		}
 		lastpos = pos;
 		setDirty();
@@ -2638,7 +2740,7 @@ public:
 	/// Create an input with given position and width. If not set, height is calculated from the font and input is single-line.
 	Input(Window *parent, int x, int y, int w, int h = 0) :
 		Window(parent,x,y,w,(h?h:Font::getFont("input")->getHeight()+10)), ActionEventSource("GUI::Input"),
-		text(""), pos(0), lastpos(0), posx(0), posy(0), start_sel(0), end_sel(0), blink(true), insert(true), multi(h != 0), offset(0), enable_tab_input(false)
+		text(""), pos(0), lastpos(0), posx(0), posy(0), start_sel(0), end_sel(0), blink(true), insert(true), multi(h != 0), offset(0), enable_tab_input(false), font(Font::getFont("input"))
 	{ Timer::add(this,blink_time); }
 
 	~Input() {
@@ -2675,6 +2777,9 @@ public:
 
 	/// get character position corresponding to coordinates
 	Size findPos(int x, int y);
+
+	/// Set a new font.
+	void setFont(const Font *font) { this->font = font; setDirty(); }
 
 	/// Set text to be edited.
 	template <typename STR> void setText(const STR text) { this->text = text; setDirty(); }
@@ -3733,13 +3838,13 @@ template <typename STR> ToplevelWindow::ToplevelWindow(Screen *parent, int x, in
 }
 
 template <typename STR> Button::Button(Window *parent, int x, int y, const STR text, int w, int h) :
-	BorderedWindow(parent,x,y,w,h,6,4,6,4), ActionEventSource(text), pressed(0)
+	BorderedWindow(parent,x,y,w,h,6,3,6,3), ActionEventSource(text), pressed(0)
 {
 
 	Label *l = new Label(this,0,0,text);
     l->allow_focus = true;
 	if (width < 0) resize(l->getWidth()+border_left+border_right+10,height);
-	if (height < 0) resize(width,l->getHeight()+border_top+border_bottom+6);
+	if (height < 0) resize(width,l->getHeight()+border_top+border_bottom+8);
 	l->move((width-border_left-border_right-l->getWidth())/2,
 		(height-border_top-border_bottom-l->getHeight())/2);
 }

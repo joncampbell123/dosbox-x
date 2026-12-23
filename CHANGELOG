@@ -1,4 +1,14 @@
 Next version:
+  - [AI] The configuration tool now uses a variable-width font like the one
+    of Windows 3.1 (Wine's "System" font), with bold title bars. All
+    languages are supported: Chinese, Japanese and Korean characters come
+    from WenQuanYi Bitmap Song (wqy_12pt.bdf) or the built-in fonts. Tables,
+    the log and the editors for AUTOEXEC.BAT and CONFIG.SYS keep the
+    fixed-width font. The new setting "configuration tool font" in the
+    [dosbox] section selects the old font (monospace).
+  - [AI] Configuration tool: long Chinese, Japanese and Korean lines are
+    wrapped, text fields edit whole double-byte characters with the new
+    font, and fixed text that lost its non-ASCII characters.
   - [AI] Configuration GUI: text (including double width characters) and
     dotted lines are written directly to memory, and areas that are
     covered anyway are no longer painted first. Drawing takes less than

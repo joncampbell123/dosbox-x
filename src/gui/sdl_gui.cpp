@@ -247,7 +247,20 @@ void RebootLanguage(std::string filename, bool confirm=false) {
 
 /* Prepare screen for UI */
 void GUI_LoadFonts(void) {
-    GUI::Font::addFont("default",new GUI::BitmapFont(font_14_init&&dos.loaded_codepage&&dos.loaded_codepage!=437?int10_font_14_init:int10_font_14,14,10));
+    auto vgaFont = []() {
+        return new GUI::BitmapFont(font_14_init&&dos.loaded_codepage&&dos.loaded_codepage!=437?int10_font_14_init:int10_font_14,14,10);
+    };
+    const Section_prop *section = static_cast<Section_prop *>(control->GetSection("dosbox"));
+    const bool fixed = section != NULL && !strcmp(section->Get_string("configuration tool font"),"monospace");
+
+    GUI::Font::addFont("fixed",vgaFont());
+    if (fixed) {
+        GUI::Font::addFont("default",vgaFont());
+        GUI::Font::addFont("title",vgaFont());
+    } else {
+        GUI::Font::addFont("default",new GUI::SystemFont());
+        GUI::Font::addFont("title",new GUI::SystemFont(true));
+    }
 }
 
 static void getPixel(Bits x, Bits y, int &r, int &g, int &b, int shift)
@@ -313,7 +326,7 @@ static GUI::ScreenSDL *UI_Startup(GUI::ScreenSDL *screen) {
     if (dos_kernel_disabled&&maincp) dos.loaded_codepage = maincp;
     Section_prop *section = static_cast<Section_prop *>(control->GetSection("dosbox"));
     LoadMessageFile(section->Get_string("language"));
-    if (font_14_init) GUI_LoadFonts();
+    GUI_LoadFonts();
     dos.loaded_codepage = cpbak;
 
     // Comparable to the code of intro.com, but not the same! (the code of intro.com is called from within a com file)
@@ -1367,6 +1380,7 @@ public:
     LogWindow(GUI::Screen *parent, int x, int y) :
         MessageBox3(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("LOGGING_OUTPUT"));
+        message->setFont(GUI::Font::getFont("fixed"));
         getlogtext(str);
         setText(str.size()?str:"No logging output available.");
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
@@ -1400,6 +1414,7 @@ public:
     CodeWindow(GUI::Screen *parent, int x, int y) :
         MessageBox3(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("CODE_OVERVIEW"));
+        message->setFont(GUI::Font::getFont("fixed"));
         getcodetext(str);
         setText(str);
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
@@ -1796,6 +1811,7 @@ public:
 
         new GUI::Label(this, 5, button_row_y-height, MSG_Get(title=="Config"?"ADDITION_CONTENT":"CONTENT"));
         content = new GUI::Input(this, 5, button_row_y-height+20, 510 - border_left - border_right, height-25);
+        content->setFont(GUI::Font::getFont("fixed"));
         content->setText(extra_data);
 
         GUI::Button *b = new GUI::Button(this, button_row_cx, button_row_y, MSG_Get("PASTE_CLIPBOARD"), button_w*2);
@@ -1970,6 +1986,7 @@ public:
         setTitle(tmp1);
         new GUI::Label(this, 5, 10, MSG_Get("CONTENT"));
         content = new GUI::Input(this, 5, 30, 550 - 10 - border_left - border_right, 185);
+        content->setFont(GUI::Font::getFont("fixed"));
         content->setText(section->data);
         (pasteButton = new GUI::Button(this, 5, 220, MSG_Get("PASTE_CLIPBOARD")))->addActionHandler(this);
         int last = 25 + pasteButton->getWidth();
@@ -2608,7 +2625,7 @@ public:
             int r=0;
             if (in)	for (std::string line; std::getline(in, line); ) {
                 r+=25;
-                new GUI::Label(this, 40, r, line.c_str());
+                (new GUI::Label(this, 40, r, line.c_str()))->setFont(GUI::Font::getFont("fixed"));
             }
             (new GUI::Button(this, 140, r+30, MSG_Get("CLOSE"), 70))->addActionHandler(this);
             resize(350, r+110);
@@ -2784,13 +2801,13 @@ public:
                     readonly=true;
                 }
                 if (path=="") path="-";
-                new GUI::Label(this, 40, 25, "Drive root: "+std::string(root));
-                new GUI::Label(this, 40, 50, "Drive type: "+type);
-                new GUI::Label(this, 40, 75, "Mounted as: "+path);
-                new GUI::Label(this, 40, 100, "Overlay at: "+overlay);
-                new GUI::Label(this, 40, 125, "Disk label: "+std::string(name));
-                new GUI::Label(this, 40, 150, "Read only : "+std::string(readonly?"Yes":"No"));
-                new GUI::Label(this, 40, 175, "Swap slot : "+swappos);
+                (new GUI::Label(this, 40, 25, "Drive root: "+std::string(root)))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 50, "Drive type: "+type))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 75, "Mounted as: "+path))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 100, "Overlay at: "+overlay))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 125, "Disk label: "+std::string(name)))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 150, "Read only : "+std::string(readonly?"Yes":"No")))->setFont(GUI::Font::getFont("fixed"));
+                (new GUI::Label(this, 40, 175, "Swap slot : "+swappos))->setFont(GUI::Font::getFont("fixed"));
             }
             dos.dta(save_dta);
             (new GUI::Button(this, 165, 205, MSG_Get("CLOSE"), 70))->addActionHandler(this);
@@ -3178,6 +3195,7 @@ public:
     ShowHelpPRT(GUI::Screen *parent, int x, int y) :
         MessageBox2(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("PRINTER_LIST"));
+        message->setFont(GUI::Font::getFont("fixed"));
         setText(prtlist);
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
     };
@@ -3204,6 +3222,7 @@ public:
     ShowHelpNIC(GUI::Screen *parent, int x, int y) :
         MessageBox2(parent, x, y, 630, "", "") { // 740
         setTitle(MSG_Get("NETWORK_LIST"));
+        message->setFont(GUI::Font::getFont("fixed"));
         setText(niclist);
         move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
     };
@@ -3281,7 +3300,7 @@ public:
             int r=0;
             if (in)	for (std::string line; std::getline(in, line); ) {
                 r+=25;
-                new GUI::Label(this, 40, r, line.c_str());
+                (new GUI::Label(this, 40, r, line.c_str()))->setFont(GUI::Font::getFont("fixed"));
             }
             (new GUI::Button(this, 350, r+40, MSG_Get("CLOSE"), 70))->addActionHandler(this);
             resize(750, r+120);
