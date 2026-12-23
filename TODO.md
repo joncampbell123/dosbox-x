@@ -1246,7 +1246,8 @@ the table memory in `src/hardware/memory.cpp`.
   enabled ACPI, an APM event otherwise. Checked with
   `src/tools/acpitest` (ACPI) and Windows 98 (APM, suspends).
 - [x] Windows 98, 2000 and XP installed with ACPI shut down and power off by
-  it (2026-12-22). The standby setting: not tested yet.
+  it (2026-12-22). The power button set to standby:
+  not tested yet.
 
 ## Known problems in the current code
 
@@ -1349,7 +1350,10 @@ table, field, flag, object and AML opcode.
   computer out of standby" is checked for the keyboard in Device Manager (off
   by default). XP wakes by a mouse click. The screen can stay dark until the
   next key or click.
-- [ ] S1 in Windows 98: not tested, needs an installation with ACPI.
+- [x] S1 in Windows 98 (first edition), KVM and dynamic_x86: "Stand by" in the
+  Shut Down dialog; a key, a mouse click (not a movement) and the power button
+  wake it, a key without any setting in Device Manager. Sleeps a second time,
+  powers off afterwards. Also saved in standby and loaded in another session.
 - [ ] Possibly S3 (needs the FACS waking vector) and the RTC alarm. S4
   (hibernate) of Windows 2000/XP only needs a working power-off.
 - [x] Windows 98 (first edition): new installation with `setup /p j`, Device
