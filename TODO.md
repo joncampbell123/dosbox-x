@@ -1293,14 +1293,31 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 
 The setting decides which version of the specification is emulated, so
 everything the guest can see has to follow it (ACPI_version, 100h = 1.0,
-10Bh = 1.0b). 1.0 and 1.0b differ only in the log so far.
+10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c). 1.0 and 1.0b differ only in the log so
+far, and so do 2.0 to 2.0c.
 
 Reference: `apis/acpi` in the decomp-doc repository, compiled from every
 edition from 1.0 to 6.6. Its "Since" columns say which edition added each
 table, field, flag, object and AML opcode.
 
-- [ ] Do 1.0 and 1.0b first (Windows 98 to XP), then the later versions. Until
-  a version is done, selecting it leaves ACPI off and logs a warning (done).
+- [x] 1.0 and 1.0b.
+- [x] 2.0 to 2.0c (2026-12-23): RSD PTR revision 2, XSDT, FACP revision 3 with the
+  X_ fields, PM profile, boot flags and the reset register (port 834h, value 1),
+  FACS version 1, DSDT revision 2.
+- [ ] 3.0 and later. Until a version is done, selecting it leaves ACPI off and
+  logs a warning.
+- With 2.0 there are two FACPs: the RSDT has the one of ACPI 1.0 (116 bytes), the
+  XSDT the one of 2.0 (244 bytes). Keep that for later versions. The HAL of Windows
+  2000 copies the FACP of the RSDT with the length in its header into a global of
+  132 bytes; behind it are pointers that it frees when it wakes from S1 (STOP 1Eh
+  in ExFreePool, every time with the long FACP). 32-bit Windows XP reads only the
+  RSDT too: its NTLDR never sets its XSDT pointer. So Windows 98 to XP see the
+  tables of 1.0 apart from the DSDT revision and the FACS version; Linux uses the
+  XSDT. XP also ran with the 2.0 FACP in the RSDT, and 2000 and XP restarted with
+  the reset register then.
+- The word and dword address space descriptors have a length field in every
+  version. The layout in the text of 1.0 has none, but its size for the word
+  descriptor (13) includes it. Without it Windows 2000 and XP stop with A5h.
 - [ ] Table layouts per version:
 
   | `acpi=`      | RSDP revision | Root tables | FADT revision, length |
@@ -1313,17 +1330,24 @@ table, field, flag, object and AML opcode.
   | 6.0          | 2             | RSDT + XSDT | 6.0, 276              |
 
 - [ ] FADT flags and fields only from the version that added them: DCK_CAP
-  1.0b, the reset register and the 64-bit X_ fields 2.0, and so on.
+  1.0b, the reset register and the 64-bit X_ fields 2.0 (done), and so on.
 - [ ] AML: the writer must not emit opcodes that the selected version does not
   have (the opcode enums in bios.cpp already note the version). DSDT revision
   1 means 32-bit integers, 2 means 64-bit ones (2.0).
 - [ ] Methods: \_OSI is new in 3.0, guests before it are told apart by \_OS.
-- [ ] Test with more than one version: the same guest should work with every
-  version it supports, and a later version should not break older guests.
+- [x] Test with more than one version (2026-12-23), each guest with the same
+  installation, made with `acpi=1.0b`. `acpi=1.0`, `1.0b`, `2.0` and `2.0c`: Windows
+  98, 2000 and XP start and power off by the power button (KVM). `1.0` (KVM) and
+  `2.0` (KVM and dynamic_x86): also standby (S1) and waking. `2.0`: restart (KVM),
+  Device Manager of 2000 and XP without problems.
+  Tiny Core Linux 15 (32 bits, kernel 6.6): `1.0b`, `2.0`, `2.0c` on KVM, `2.0` on
+  dynamic_x86 and normal: no ACPI errors, power-off, and with 2.0 it restarts by the
+  reset register. `ACPITEST` for all six versions, normal, dynamic_x86, KVM.
+  Not tested: a new installation of Windows with 2.0.
 
 ## Windows 98 to Windows XP
 
-- [ ] Check the tables outside the guest first: dump them and decompile them
+- [x] Check the tables outside the guest first: dump them and decompile them
   with iasl (ACPICA), and look at them with a Linux guest, which logs AML
   errors.
 - [x] DSDT: describe the machine that is emulated. PCI0 with its bus number,
