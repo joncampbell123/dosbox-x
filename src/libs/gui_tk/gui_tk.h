@@ -3414,7 +3414,7 @@ public:
 	/// Add a Menu.
 	template <typename STR> void addMenu(const STR name) {
 		const String n(name);
-		menus.push_back(new Menu(this,lastx,height-2,n));
+		menus.push_back(new Menu(this,lastx,height-1,n));
 		menus.back()->addActionHandler(this);
 		lastx += Font::getFont("menu")->getWidth(n)+14;
 	}

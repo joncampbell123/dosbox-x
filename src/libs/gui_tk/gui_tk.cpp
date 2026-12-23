@@ -2088,7 +2088,7 @@ void Menubar::paint(Drawable &d) const
 		const int w = f->getWidth((*i)->getName());
 		if (index == selected && (*i)->isVisible()) {
 			d.setColor(DefaultTheme.Highlight);
-			d.fillRect(x,0,w+14,height-2);
+			d.fillRect(x,0,w+14,height-1);
 			d.setColor(DefaultTheme.HighlightedText);
 		} else {
 			d.setColor(DefaultTheme.MenuText);
