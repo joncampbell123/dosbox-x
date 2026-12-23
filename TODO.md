@@ -1246,8 +1246,11 @@ the table memory in `src/hardware/memory.cpp`.
   enabled ACPI, an APM event otherwise. Checked with
   `src/tools/acpitest` (ACPI) and Windows 98 (APM, suspends).
 - [x] Windows 98, 2000 and XP installed with ACPI shut down and power off by
-  it (2026-12-22). The power button set to standby:
-  not tested yet.
+  it (2026-12-22). With the power button set to standby in the power options,
+  a press puts them in S1 and the next one wakes them, twice in a row, KVM and
+  dynamic_x86; shutdown from the Start menu still powers off afterwards.
+  If a key is pressed while XP is still waking, its welcome screen may ignore
+  the keyboard until a mouse click: XP reads the keys, the screen has no focus.
 
 ## Known problems in the current code
 
