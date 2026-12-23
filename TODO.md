@@ -1406,15 +1406,13 @@ table, field, flag, object and AML opcode.
   size of the block's last opcode and lost the carry after a 66h prefix; same in
   dynamic_rec. 0 of 30 starts since, 5 of 36 before. Test:
   `src/tools/cputest/eipcarry.asm`.
-- [ ] Windows 2000 and XP: keys pressed while Windows starts leave the keyboard
+- [x] Windows 2000 and XP: keys pressed while Windows starts left the keyboard
   (and the PS/2 mouse) dead for the session. i8042prt.sys reads the 8042 command
-  byte (64h/20h); KEYBOARD_TransferBuffer puts the next waiting scan code over
-  the unread answer (output buffer full), the driver takes the scan code as the
-  command byte, writes it back with IRQ 1 off, sees a wrong byte again when it
-  checks, and gives up. Tried in a scratch copy, works in 2000, XP and 98: hold
-  the next byte until port 60h is read, queue 8042 answers the same way, send
-  only AAh after a keyboard reset (00h overwrites it now), raise IRQ 1 when it
-  is enabled with a byte waiting.
+  byte (64h/20h); a waiting scan code was put over the unread answer, the driver
+  took it for the command byte and wrote it back with IRQ 1 off. Now a byte in
+  the output buffer stays until port 60h is read (only an answer still replaces
+  an unread scan code). Tested with a key every second during startup: 2000, XP,
+  98. Test: `src/tools/kbdtest`.
 - [ ] Windows 2000 sometimes takes about 3 minutes to start, with "IDE abort
   dh=0xa0 with error on 0x1f0" in the log. Also before those interrupts.
 - [ ] Test each version, both a new installation with ACPI and an existing
