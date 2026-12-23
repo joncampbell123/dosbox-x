@@ -1413,8 +1413,15 @@ table, field, flag, object and AML opcode.
   the output buffer stays until port 60h is read (only an answer still replaces
   an unread scan code). Tested with a key every second during startup: 2000, XP,
   98. Test: `src/tools/kbdtest`.
-- [ ] Windows 2000 sometimes takes about 3 minutes to start, with "IDE abort
-  dh=0xa0 with error on 0x1f0" in the log. Also before those interrupts.
+- [x] Windows 2000 sometimes took about 3 minutes to start: the load of the host
+  (other jobs, load 20-30 on 16 cores), not the emulation. To the logon on a
+  quiet host: KVM 57-60 s, dynamic_x86 72 s; the same after a killed session;
+  more than 95 s when it shares its host CPU with two other processes. "IDE
+  abort dh=0xa0 with error on 0x1f0" in the log is command DEh (Media Lock),
+  twice at every start; a fixed disk rejects it. Most of a quiet start is
+  waiting (KVM: 17-21 s of CPU time): 13 s for the seeks and the rotation of the
+  emulated disk (`hard disk instant mode=true`: 48 s, dynamic_x86 51 s), 20-25 s
+  in pauses of 0.1 to 4 s without a disk command.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
