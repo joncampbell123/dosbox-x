@@ -4614,6 +4614,7 @@ void DOSBOX_SetupConfigSections(void) {
     {
         const char* audiopcitypes[] = { "none", "es1370", "es1371", "es1373", nullptr };
         Pstring->Set_values(audiopcitypes);
+        Pstring->SetBasic(true);
     }
     Pstring->Set_help("Ensoniq AudioPCI PCI sound card (needs the PCI bus). It is not a Sound Blaster: under DOS, Ensoniq's\n"
                       "drivers provide Sound Blaster compatibility in software. Applies at the next power-on.\n"
@@ -4627,6 +4628,7 @@ void DOSBOX_SetupConfigSections(void) {
     {
         const char* audiopciirqs[] = { "3", "4", "5", "7", "9", "10", "11", "12", "14", "15", nullptr };
         Pint->Set_values(audiopciirqs);
+        Pint->SetBasic(true);
     }
     Pint->Set_help("IRQ the card's PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
 
@@ -4635,6 +4637,7 @@ void DOSBOX_SetupConfigSections(void) {
     {
         const char* sblivetypes[] = { "none", "sblive", nullptr };
         Pstring->Set_values(sblivetypes);
+        Pstring->SetBasic(true);
     }
     Pstring->Set_help("Creative Sound Blaster Live! PCI sound card (EMU10K1, needs the PCI bus). Work in progress: wave playback,\n"
                       "SoundFont MIDI, recording and save states with Creative's Windows 9x driver work (voice engine,\n"
@@ -4647,24 +4650,29 @@ void DOSBOX_SetupConfigSections(void) {
     {
         const char* sbliveirqs[] = { "3", "4", "5", "7", "9", "10", "11", "12", "14", "15", nullptr };
         Pint->Set_values(sbliveirqs);
+        Pint->SetBasic(true);
     }
     Pint->Set_help("IRQ the card's PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
     Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
     Pstring->Set_values(sb_recording_sources);
+    Pstring->SetBasic(true);
     Pstring->Set_help("Audio source for the card's AC'97 codec input when the guest records (Wave In) or monitors it.\n"
                       "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
 
     secprop = control->AddSection_prop("imfc", &Null_Init, Property::Changeable::WhenIdle);
     Pbool = secprop->Add_bool("imfc", Property::Changeable::WhenIdle, false);
     Pbool->Set_help("Enable the IBM Music Feature Card (disabled by default).");
+    Pbool->SetBasic(true);
     Phex = secprop->Add_hex("imfc_base", Property::Changeable::WhenIdle, 0x2A20);
     const char* const bases[] = { "2A20", "2A30", nullptr };
     Phex->Set_values(bases);
     Phex->Set_help("The IO base address of the IBM Music Feature Card (2A20 by default).");
+    Phex->SetBasic(true);
     Pint = secprop->Add_int("imfc_irq", Property::Changeable::WhenIdle, 3);
     const char* const irqs[] = { "2", "3", "4", "5", "6", "7", nullptr };
     Pint->Set_values(irqs);
     Pint->Set_help("The IRQ number of the IBM Music Feature Card (3 by default).");
+    Pint->SetBasic(true);
     Pstring = secprop->Add_string("imfc_filter", Property::Changeable::WhenIdle, "on");
     Pstring->Set_help(
         "Filter for the IBM Music Feature Card output:\n"
