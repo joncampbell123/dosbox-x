@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Save states: the guest's connection to the APM BIOS is saved. After
+    loading a state in a newly started DOSBox-X, Windows 98's idle calls
+    failed, so it used a whole host CPU, and on the KVM core the sound had
+    gaps.
   - [AI] cycles=max no longer lowers the cycles below 2000 per millisecond
     (it was 200) on a busy host, scaled by the percentage for cycles=max N%.
     The emulation runs slower than real time instead. At a few hundred

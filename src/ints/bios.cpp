@@ -14744,6 +14744,63 @@ private:
 		READ_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
 	}
 } dummy_acpi;
+
+/* save states: what the guest set up with the APM BIOS. In a new process the BIOS has no connection yet, and
+ * without it every call fails: Windows 98's idle call returns at once and the guest runs busy all the time.
+ * Optional: states saved before it load, but the connection stays as it is. */
+class SerializeAPM : public SerializeGlobalPOD {
+public:
+	SerializeAPM() : SerializeGlobalPOD("APM") {}
+
+	bool optional() const override { return true; }
+
+private:
+	static const uint8_t version = 1;
+
+	struct State {
+		uint8_t		connected;
+		uint8_t		connect_mode;
+		uint8_t		connected_minor;
+		uint8_t		resume_suspend;
+		uint8_t		resume_standby;
+		uint8_t		inactivity_timer;
+	};
+
+	void getBytes(std::ostream& stream) override {
+		SerializeGlobalPOD::getBytes(stream);
+		const uint8_t v = version;
+		WRITE_POD(&v,v);
+		State s = {};
+		s.connected = apm_realmode_connected ? 1 : 0;
+		s.connect_mode = (uint8_t)APMBIOS_connect_mode;
+		s.connected_minor = (uint8_t)APM_BIOS_connected_minor_version;
+		s.resume_suspend = APM_ResumeNotificationFromSuspend ? 1 : 0;
+		s.resume_standby = APM_ResumeNotificationFromStandby ? 1 : 0;
+		s.inactivity_timer = APM_inactivity_timer ? 1 : 0;
+		WRITE_POD(&s,s);
+	}
+
+	void setBytes(std::istream& stream) override {
+		SerializeGlobalPOD::setBytes(stream);
+		uint8_t v = 0;
+		READ_POD(&v,v);
+		if (v != version) {
+			LOG_MSG("APM BIOS: save state version %u not supported, APM state not loaded",(unsigned int)v);
+			return;
+		}
+		State s = {};
+		READ_POD(&s,s);
+		if (s.connected && !APMBIOS)
+			LOG_MSG("APM BIOS: the save state needs apmbios=true, the guest is not connected to the APM BIOS");
+		apm_realmode_connected = s.connected != 0 && APMBIOS;
+		APMBIOS_connect_mode = s.connect_mode;
+		APM_BIOS_connected_minor_version = s.connected_minor;
+		APM_ResumeNotificationFromSuspend = s.resume_suspend != 0;
+		APM_ResumeNotificationFromStandby = s.resume_standby != 0;
+		APM_inactivity_timer = s.inactivity_timer != 0;
+		PowerButtonClicks = 0; /* a click from before the load is not for this guest */
+	}
+} dummy_apm;
 }
 
 void BIOS_Enter_Boot_Phase(void) {
