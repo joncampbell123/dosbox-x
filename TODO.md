@@ -1379,12 +1379,27 @@ table, field, flag, object and AML opcode.
   its setup sees the bus, but finds the devices of the PnP BIOS (IDE, keyboard)
   only behind a PCI to ISA bridge: `pci isa bridge=piix3|piix4` (configuration
   space only, PCI device 6). Installed that way (KVM): PIIX4, and PIIX3 with
-  `pci bus master=piix3`; S3 and ES1371 found, the ES1371 plays. Also installed
+  `pci bus master=piix3`; S3 and ES1371 found. Also installed
   with ACPI and PIIX4, where the ISA bus in the DSDT has the address of the
   bridge: sound, power button. An XP or 2000 that was installed without the
   bridge stops with 7Bh when it is added. Windows 98 installs both bridges.
 - [ ] The PIRQ registers of the bridge have no effect, there is no $PIR table
-  (INT 1Ah AX=B10Eh). Windows 2000 without ACPI not checked.
+  (INT 1Ah AX=B10Eh). Windows 2000 and XP take the IRQ of the ES1371 from its
+  PCI configuration and do not need it.
+- [x] Windows 2000 with `acpi=off` (upgrade from Windows 98 without ACPI, KVM,
+  HAL "Standard PC") is like XP: with the date 01/01/92 no PCI bus and no
+  ES1371; with `bios date=12/31/99` setup stops with 7Bh, with
+  `pci isa bridge=piix4` too it installs and finds S3 and ES1371. "Safe to turn
+  off" at shutdown, the power button does nothing, no APM tab in the power
+  options. The floppy controller has code 10 unless `[fdc, primary]` has
+  `enable=true`.
+- [x] ES1371 in Windows 2000 and XP without ACPI: the driver's interrupts were
+  lost, because the interrupt controller only knew edge triggered ones (the
+  earlier note that it plays was wrong, only the loudness was checked). With
+  the ELCR and level triggered interrupts a wave file is recorded as it is in
+  the file (correlation 0.998), with and without ACPI, KVM and dynamic_x86
+  (Windows 2000). Test: `src/tools/elcrtest`, `src/tools/pcistate`. To record
+  with SDL's disk driver set SDL_DISKAUDIODELAY=21, or it runs at 14% speed.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
