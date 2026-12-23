@@ -94,6 +94,7 @@ static inline PhysPt CALLBACK_GetBase(void) {
 }
 
 uint8_t CALLBACK_Allocate();
+uint8_t CALLBACK_AllocateLast();
 
 void CALLBACK_Idle(void);
 bool CALLBACK_IdleUntil(double endtime);

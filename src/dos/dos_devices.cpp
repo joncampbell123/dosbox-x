@@ -31,6 +31,7 @@
 #include "dos_inc.h"
 #include "support.h"
 #include "parport.h"
+#include "serialport.h"
 #include "drives.h" //Wildcmp
 #include "render.h"
 /* Include all the devices */
@@ -46,6 +47,8 @@ host_cnv_char_t *CodePageGuestToHost(const char *s);
 #endif
 
 DOS_Device * Devices[DOS_DEVICES] = {NULL};
+// INT 29h emulation needs to keep track of CON
+device_CON *DOS_CON = NULL;
 extern std::map<int, int> lowboxdrawmap;
 extern int dos_clipboard_device_access;
 extern bool morelen, halfwidthkana, showdbcs;
@@ -257,6 +260,298 @@ uint8_t DOS_ExtDevice::GetStatus(bool input_flag) {
 	return 0x00;
 }
 
+/* Headers of the internal devices in the device driver chain of the List of Lists.
+ *
+ * DOS programs that go through the chain find CON, AUX, PRN, COMx, LPTx, the clipboard device and
+ * EMMXXXX0 there, with strategy and interrupt routines that work: these lead back here, to the same
+ * DOS_Device that INT 21h uses. INT 21h itself does not go through the headers. MSCDEX has its own.
+ *
+ * All headers are in one segment, except the one of CON, which stays where Windows 3.x and
+ * Manifest expect it (see DOS_SetupTables). They are linked behind CON in the order below, and only
+ * while the device exists: SERIAL and PARALLEL add and remove ports. Whether one is linked is
+ * always read from guest memory, where DOS programs can add drivers of their own. */
+enum {
+	CHAINDEV_CON=-1,
+	CHAINDEV_AUX=0,
+	CHAINDEV_PRN,
+	CHAINDEV_COM1,
+	CHAINDEV_LPT1=CHAINDEV_COM1+9,
+	CHAINDEV_CLIP=CHAINDEV_LPT1+9,
+	CHAINDEV_EMM,
+	CHAINDEV_MAX
+};
+
+static constexpr unsigned int CHAIN_FIRST = 0x10;   /* strategy routine, then the headers */
+static constexpr unsigned int CHAIN_SIZE = 24;      /* header (18 bytes), interrupt routine (up to 6) */
+static constexpr unsigned int CHAIN_INTERRUPT = 18;
+static constexpr unsigned int CHAIN_CON_STRATEGY = 0x12;
+static constexpr unsigned int CHAIN_CON_INTERRUPT = 0x18;
+
+static uint16_t chain_seg = 0;                      /* 0: there is no chain */
+static uint8_t chain_callback = 0;
+static RealPt chain_request[CHAINDEV_MAX+1] = {};   /* what the strategy routine got, CON is first */
+
+static int DOS_ChainDevice(const char *name) {
+	if (!strcmp(name,"CON")) return CHAINDEV_CON;
+	if (!strcmp(name,"EMMXXXX0")) return CHAINDEV_EMM;
+	if ((!strncmp(name,"COM",3) || !strncmp(name,"LPT",3)) && name[3] >= '1' && name[3] <= '9' && name[4] == 0)
+		return (name[0] == 'C' ? CHAINDEV_COM1 : CHAINDEV_LPT1) + (name[3] - '1');
+	if (dos_clipboard_device_access && dos_clipboard_device_name != NULL && !strcmp(name,dos_clipboard_device_name))
+		return CHAINDEV_CLIP;
+	return CHAINDEV_MAX;
+}
+
+static PhysPt DOS_ChainHeader(const int dev) {
+	if (dev == CHAINDEV_CON) return PhysMake(DOS_CONDRV_SEG,0);
+	return PhysMake(chain_seg,(uint16_t)(CHAIN_FIRST + (unsigned int)dev*CHAIN_SIZE));
+}
+
+/* which internal device a header in the chain belongs to, CHAINDEV_MAX if to none */
+static int DOS_ChainHeaderDevice(const PhysPt header) {
+	if (chain_seg != 0) {
+		for (int dev=CHAINDEV_CON;dev < CHAINDEV_MAX;dev++)
+			if (header == DOS_ChainHeader(dev)) return dev;
+	}
+	return CHAINDEV_MAX;
+}
+
+/* The address of the pointer to this header, 0 if it is not in the chain */
+static PhysPt DOS_ChainFind(const int dev) {
+	const PhysPt header = DOS_ChainHeader(dev);
+	PhysPt at = Real2Phys(dos_infoblock.GetStartOfDeviceChain());
+
+	for (unsigned int links=0;links < 1024;links++) {
+		const RealPt next = mem_readd(at);
+		if (RealOff(next) == 0xFFFF) break;
+		if (Real2Phys(next) == header) return at;
+		at = Real2Phys(next);
+	}
+	return 0;
+}
+
+static void DOS_ChainLink(const int dev) {
+	if (dev <= CHAINDEV_CON || dev >= CHAINDEV_MAX || DOS_ChainFind(dev) != 0) return;
+
+	/* behind the last internal device that comes before it, or the NUL device if a program has removed them */
+	PhysPt after = Real2Phys(dos_infoblock.GetStartOfDeviceChain());
+	for (int prev=dev-1;prev >= CHAINDEV_CON;prev--) {
+		if (DOS_ChainFind(prev) != 0) {
+			after = DOS_ChainHeader(prev);
+			break;
+		}
+	}
+	mem_writed(DOS_ChainHeader(dev),mem_readd(after));
+	mem_writed(after,RealMake(chain_seg,(uint16_t)(CHAIN_FIRST + (unsigned int)dev*CHAIN_SIZE)));
+}
+
+static void DOS_ChainUnlink(const int dev) {
+	if (dev <= CHAINDEV_CON || dev >= CHAINDEV_MAX) return;
+	const PhysPt at = DOS_ChainFind(dev);
+	if (at != 0) mem_writed(at,mem_readd(DOS_ChainHeader(dev)));
+}
+
+static void DOS_ChainAdd(const char *name) {
+	if (chain_seg == 0) return;
+	const int dev = DOS_ChainDevice(name);
+	/* AUX is COM1 and PRN is LPT1, see DOS_FindDevice */
+	if (dev == CHAINDEV_COM1) DOS_ChainLink(CHAINDEV_AUX);
+	if (dev == CHAINDEV_LPT1) DOS_ChainLink(CHAINDEV_PRN);
+	DOS_ChainLink(dev);
+}
+
+static void DOS_ChainRemove(const char *name) {
+	if (chain_seg == 0) return;
+	const int dev = DOS_ChainDevice(name);
+	if (dev == CHAINDEV_COM1) DOS_ChainUnlink(CHAINDEV_AUX);
+	if (dev == CHAINDEV_LPT1) DOS_ChainUnlink(CHAINDEV_PRN);
+	DOS_ChainUnlink(dev);
+}
+
+static constexpr uint16_t CHAIN_DONE = 0x0100;
+static constexpr uint16_t CHAIN_BUSY = 0x0300;
+static constexpr uint16_t CHAIN_ERROR = 0x8100;
+
+/* a character that waits for being read, without taking it */
+static bool DOS_ChainPeek(const int dev,uint8_t &chr) {
+	if (dev == CHAINDEV_CON) return DOS_CON != NULL && DOS_CON->PeekKey(chr);
+	const int com = (dev == CHAINDEV_AUX) ? 0 : (dev - CHAINDEV_COM1);
+	return com >= 0 && com < 9 && serialports[com] != NULL && serialports[com]->PeekReceived(chr);
+}
+
+static uint16_t DOS_ChainCommand(const int dev,DOS_Device * const device,const PhysPt req) {
+	const bool input = dev == CHAINDEV_CON || dev == CHAINDEV_AUX || (dev >= CHAINDEV_COM1 && dev < CHAINDEV_LPT1);
+	const PhysPt buffer = Real2Phys(mem_readd(req+14));
+	uint16_t count = mem_readw(req+18);
+	uint8_t chr = 0;
+
+	switch (mem_readb(req+2)) {
+		case DEVFUNC_IOCTL_READ:
+		case DEVFUNC_IOCTL_WRITE: {
+			uint16_t ret = 0;
+			if (dev != CHAINDEV_EMM) break;
+			if (!(mem_readb(req+2) == DEVFUNC_IOCTL_READ ? device->ReadFromControlChannel(buffer,count,&ret) :
+				device->WriteToControlChannel(buffer,count,&ret))) return CHAIN_ERROR | DOSDEVERR_GENERALFAILURE;
+			mem_writew(req+18,ret);
+			return CHAIN_DONE;
+		}
+		case DEVFUNC_READ: {
+			std::vector<uint8_t> data(count);
+			uint16_t done = 0;
+			bool ok = true;
+			if (dev == CHAINDEV_CON) {
+				/* single characters: line input is done by DOS, not by the driver */
+				while (done < count) {
+					uint16_t one = 1;
+					DOS_CON->Read(&data[done],&one);
+					if (one == 0) break;
+					done++;
+				}
+			}
+			else if (count != 0) {
+				done = count;
+				ok = device->Read(data.data(),&done);
+				if (!ok) done = 0;
+			}
+			if (done != 0) MEM_BlockWrite(buffer,data.data(),done);
+			mem_writew(req+18,done);
+			return ok ? CHAIN_DONE : (CHAIN_ERROR | DOSDEVERR_READFAULT);
+		}
+		case DEVFUNC_NDREAD:
+			if (!DOS_ChainPeek(dev,chr)) return CHAIN_BUSY;
+			mem_writeb(req+13,chr);
+			return CHAIN_DONE;
+		case DEVFUNC_INPUT_STATUS:
+			return (!input || DOS_ChainPeek(dev,chr)) ? CHAIN_DONE : CHAIN_BUSY;
+		case DEVFUNC_INPUT_FLUSH:
+			for (unsigned int i=0;input && i < 65536 && DOS_ChainPeek(dev,chr);i++) {
+				uint16_t one = 1;
+				device->Read(&chr,&one);
+			}
+			return CHAIN_DONE;
+		case DEVFUNC_WRITE:
+		case DEVFUNC_WRITEVERIFY:
+		case DEVFUNC_OUTPUT_UNTIL_BUSY: {
+			std::vector<uint8_t> data(count);
+			uint16_t done = count;
+			if (count == 0) return CHAIN_DONE;
+			MEM_BlockRead(buffer,data.data(),count);
+			if (!device->Write(data.data(),&done)) {
+				if (done >= count) done = 0; /* the device does not say how much it wrote */
+				mem_writew(req+18,done);
+				return CHAIN_ERROR | (dev == CHAINDEV_EMM ? DOSDEVERR_WRITEFAULT : DOSDEVERR_DRIVENOTREADY);
+			}
+			mem_writew(req+18,done);
+			return CHAIN_DONE;
+		}
+		case DEVFUNC_OUTPUT_STATUS:
+		case DEVFUNC_OUTPUT_FLUSH:
+		case DEVFUNC_OPEN:
+		case DEVFUNC_CLOSE:
+			return CHAIN_DONE;
+		default:
+			break;
+	}
+	return CHAIN_ERROR | DOSDEVERR_UNKNOWNCOMMAND;
+}
+
+/* Both routines of all headers. Which one was called shows in the address of the callback instruction,
+ * the linear one, because callers can use different segments for it. */
+static Bitu DOS_ChainHandler(void) {
+	const PhysPt ip = SegPhys(cs) + reg_ip;
+	const PhysPt con = PhysMake(DOS_CONDRV_SEG,0),others = PhysMake(chain_seg,CHAIN_FIRST);
+	int dev = CHAINDEV_MAX;
+
+	if (chain_seg == 0) return CBRET_NONE;
+	if (ip > con && ip <= con+CHAIN_CON_INTERRUPT) {
+		chain_request[0] = RealMake(SegValue(es),reg_bx);
+		return CBRET_NONE;
+	}
+	else if (ip > PhysMake(chain_seg,0) && ip < others) {
+		/* one strategy routine for all of them: the request is for the one whose interrupt routine comes next */
+		for (int i=1;i <= CHAINDEV_MAX;i++) chain_request[i] = RealMake(SegValue(es),reg_bx);
+		return CBRET_NONE;
+	}
+	else if (ip > con+CHAIN_CON_INTERRUPT && ip < con+0x40) dev = CHAINDEV_CON;
+	else if (ip > others && ip < others+CHAINDEV_MAX*CHAIN_SIZE) dev = (int)((ip-others)/CHAIN_SIZE);
+	if (dev == CHAINDEV_MAX || chain_request[dev+1] == 0) return CBRET_NONE;
+
+	const PhysPt req = Real2Phys(chain_request[dev+1]);
+	const int target = (dev == CHAINDEV_AUX) ? (int)CHAINDEV_COM1 : (dev == CHAINDEV_PRN) ? (int)CHAINDEV_LPT1 : dev;
+	DOS_Device *device = NULL;
+	for (unsigned int i=0;i < DOS_DEVICES && device == NULL;i++) {
+		if (Devices[i] != NULL && DOS_ChainDevice(Devices[i]->name) == target &&
+			(dev == CHAINDEV_CON ? Devices[i] == DOS_CON : !(Devices[i]->GetInformation() & DeviceInfoFlags::ExternalDevice)))
+			device = Devices[i];
+	}
+
+	/* drivers preserve the registers, and an error is only in the status */
+	const uint32_t r[7] = { reg_eax,reg_ebx,reg_ecx,reg_edx,reg_esi,reg_edi,reg_ebp };
+	const uint16_t errorcode = dos.errorcode;
+	const bool echo = dos.echo;
+	dos.echo = false;
+	const uint16_t status = (device != NULL) ? DOS_ChainCommand(dev,device,req) : (CHAIN_ERROR | DOSDEVERR_DRIVENOTREADY);
+	dos.echo = echo;
+	dos.errorcode = errorcode;
+	reg_eax = r[0]; reg_ebx = r[1]; reg_ecx = r[2]; reg_edx = r[3]; reg_esi = r[4]; reg_edi = r[5]; reg_ebp = r[6];
+
+	mem_writew(req+3,status);
+	return CBRET_NONE;
+}
+
+static void DOS_ChainRoutine(const uint16_t seg,uint16_t off) {
+	off += (uint16_t)CALLBACK_WriteInstrLinear((LinearPt)PhysMake(seg,off),chain_callback);
+	real_writeb(seg,off,0xCB); /* RETF */
+}
+
+/* When the List of Lists and the CON header exist */
+void DOS_SetupDeviceChain(void) {
+	if (chain_callback == 0 || CallBack_Handlers[chain_callback] != &DOS_ChainHandler) {
+		chain_callback = CALLBACK_AllocateLast();
+		CallBack_Handlers[chain_callback] = &DOS_ChainHandler;
+		CALLBACK_SetDescription(chain_callback,"DOS internal device drivers");
+	}
+	for (auto &r : chain_request) r = 0;
+
+	chain_seg = DOS_GetMemory((uint16_t)((CHAIN_FIRST + CHAINDEV_MAX*CHAIN_SIZE + 15u)/16u),"DOS device driver headers");
+	DOS_ChainRoutine(chain_seg,0);
+
+	for (int dev=0;dev < CHAINDEV_MAX;dev++) {
+		const uint16_t off = (uint16_t)(CHAIN_FIRST + (unsigned int)dev*CHAIN_SIZE);
+		uint16_t attr = DeviceAttributeFlags::CharacterDevice;
+		char name[9] = "AUX";
+
+		if (dev == CHAINDEV_PRN) strcpy(name,"PRN");
+		else if (dev == CHAINDEV_EMM) strcpy(name,"EMMXXXX0");
+		else if (dev == CHAINDEV_CLIP) snprintf(name,sizeof(name),"%s",dos_clipboard_device_name != NULL ? dos_clipboard_device_name : "");
+		else if (dev >= CHAINDEV_LPT1) snprintf(name,sizeof(name),"LPT%c",'1'+dev-CHAINDEV_LPT1);
+		else if (dev >= CHAINDEV_COM1) snprintf(name,sizeof(name),"COM%c",'1'+dev-CHAINDEV_COM1);
+
+		if (dev == CHAINDEV_PRN || (dev >= CHAINDEV_LPT1 && dev < CHAINDEV_CLIP)) attr |= DEVATTRCHR_IOCTL_OUTPUT_UNTIL_BUSY;
+		else if (dev == CHAINDEV_EMM) attr |= DeviceAttributeFlags::SupportsIoctl;
+
+		real_writed(chain_seg,off,0xFFFFFFFFu);
+		real_writew(chain_seg,off+4,attr);
+		real_writew(chain_seg,off+6,0);
+		real_writew(chain_seg,off+8,(uint16_t)(off+CHAIN_INTERRUPT));
+		const size_t len = strlen(name);
+		for (unsigned int i=0;i < 8;i++) real_writeb(chain_seg,off+10+i,i < len ? (uint8_t)name[i] : ' ');
+		DOS_ChainRoutine(chain_seg,(uint16_t)(off+CHAIN_INTERRUPT));
+	}
+
+	/* The entry points of CON are relative to the segment that the chain has for it */
+	const PhysPt at = DOS_ChainFind(CHAINDEV_CON);
+	if (at != 0) {
+		const uint16_t off = RealOff(mem_readd(at));
+		DOS_ChainRoutine(DOS_CONDRV_SEG,CHAIN_CON_STRATEGY);
+		DOS_ChainRoutine(DOS_CONDRV_SEG,CHAIN_CON_INTERRUPT);
+		real_writew(DOS_CONDRV_SEG,6,(uint16_t)(off+CHAIN_CON_STRATEGY));
+		real_writew(DOS_CONDRV_SEG,8,(uint16_t)(off+CHAIN_CON_INTERRUPT));
+	}
+
+	for (unsigned int i=0;i < DOS_DEVICES;i++)
+		if (Devices[i] != NULL) DOS_ChainAdd(Devices[i]->name);
+}
+
 uint32_t DOS_CheckExtDevice(const char *name, bool already_flag) {
 	uint32_t addr = dos_infoblock.GetStartOfDeviceChain();
 	uint16_t seg, off;
@@ -282,7 +577,9 @@ uint32_t DOS_CheckExtDevice(const char *name, bool already_flag) {
 				}
 			}
 			devname[8] = 0;
-			if(!strcmp(name, devname)) {
+			const int internal = DOS_ChainHeaderDevice(PhysMake(seg, off));
+			if(!strcmp(name, devname) && internal == CHAINDEV_CON) return 0;
+			if(!strcmp(name, devname) && internal == CHAINDEV_MAX) {
 				if(already_flag) {
 					for(no = 0 ; no < DOS_DEVICES ; no++) {
 						if(Devices[no]) {
@@ -946,13 +1243,13 @@ uint8_t DOS_FindDevice(char const * name) {
 
 void DOS_AddDevice(DOS_Device * adddev) {
 //Caller creates the device. We store a pointer to it
-//TODO Give the Device a real handler in low memory that responds to calls
 	if (adddev == NULL) E_Exit("DOS_AddDevice() with null ptr");
 	for(Bitu i = 0; i < DOS_DEVICES; i++) {
 		if (Devices[i] == NULL){
 //			LOG_MSG("DOS_AddDevice() %s (%p)",adddev->name,(void*)adddev);
 			Devices[i] = adddev;
 			Devices[i]->SetDeviceNumber(i);
+			DOS_ChainAdd(adddev->name);
 			return;
 		}
 	}
@@ -999,6 +1296,7 @@ void DOS_DelDevice(DOS_Device * dev) {
 		if (Devices[i] != NULL) { /* This code sets Devices[i] to NULL after delete on device name match so don't assume it's non-NULL! */
 			if (!strcmp(Devices[i]->name, dev->name)) {
 //				LOG_MSG("DOS_DelDevice() %s (%p)",dev->name,(void*)dev);
+				DOS_ChainRemove(dev->name);
 				delete Devices[i];
 				Devices[i] = nullptr;
 				return;
@@ -1013,6 +1311,7 @@ void DOS_DelDevice(DOS_Device * dev) {
 }
 
 void DOS_ShutdownDevices(void) {
+	chain_seg = 0; /* the memory belongs to the guest OS now */
 	for (Bitu i=0;i < DOS_DEVICES;i++) {
 		if (Devices[i] != NULL) {
 //			LOG_MSG("DOS: Shutting down device %s (%p)\n",Devices[i]->name,(void*)Devices[i]);
@@ -1024,9 +1323,6 @@ void DOS_ShutdownDevices(void) {
     /* NTS: CON counts as a device */
     if (IS_PC98_ARCH) update_pc98_function_row(0);
 }
-
-// INT 29h emulation needs to keep track of CON
-device_CON *DOS_CON = NULL;
 
 bool ANSI_SYS_installed() {
     if (DOS_CON != NULL)

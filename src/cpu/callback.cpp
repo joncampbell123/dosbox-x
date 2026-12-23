@@ -221,6 +221,19 @@ uint8_t CALLBACK_Allocate(void) {
 	return 0;
 }
 
+/* The highest free callback, for additions: the callbacks allocated after it keep their numbers,
+ * which save states have in memory. */
+uint8_t CALLBACK_AllocateLast(void) {
+	for (unsigned int i=CB_MAX-1u;i != 0;i--) {
+		if (CallBack_Handlers[i]==&illegal_handler) {
+			CallBack_Handlers[i]=nullptr;
+			return (uint8_t)i;
+		}
+	}
+	E_Exit("CALLBACK:Can't allocate handler.");
+	return 0;
+}
+
 void CALLBACK_DeAllocate(Bitu in) {
     assert(in != 0);
     assert(in < CB_MAX);

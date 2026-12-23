@@ -369,7 +369,7 @@ void DOS_SetupTables(void) {
 	seg=DOS_CONDRV_SEG;
  	real_writed(seg,0x00,0xffffffff);	// next ptr
  	real_writew(seg,0x04,0x8013);		// attributes
-  	real_writed(seg,0x06,0xffffffff);	// strategy routine
+  	real_writed(seg,0x06,0xffffffff);	// strategy routine (see DOS_SetupDeviceChain)
 	real_writed(seg,0x0a,0x204e4f43);	// driver name
 	real_writed(seg,0x0e,0x20202020);	// driver name
 	if(!IS_DOSV) {

@@ -108,6 +108,7 @@ public:
 	bool ReadFromControlChannel(PhysPt bufptr,uint16_t size,uint16_t * retcode) override { (void)bufptr; (void)size; (void)retcode; return false; }
 	bool WriteToControlChannel(PhysPt bufptr,uint16_t size,uint16_t * retcode) override { (void)bufptr; (void)size; (void)retcode; return false; }
     bool ANSI_SYS_installed();
+	bool PeekKey(uint8_t &chr);
 	void ClearKeyMap() {
 		key_map.clear();
 	}
@@ -2219,6 +2220,47 @@ bool device_CON::Close() {
 }
 
 extern bool dos_con_use_int16_to_detect_input;
+
+/* The next character that Read() would return, without taking it. False if there is none. */
+bool device_CON::PeekKey(uint8_t &chr) {
+	const uint16_t saved_ax = reg_ax;
+	bool avail = false;
+
+	if (IS_PC98_ARCH) GetInformation(); /* turns keys without a character into the string they type */
+
+	if (readcache) {
+		chr = readcache;
+		return true;
+	}
+	if (dev_con_pos < dev_con_max) {
+		chr = (uint8_t)dev_con_readbuf[dev_con_pos];
+		return true;
+	}
+
+	reg_ah = (IS_EGAVGA_ARCH)?0x11:0x1;
+	if (IS_PC98_ARCH)
+		INT16_Handler_Wrap();
+	else
+		CALLBACK_RunRealInt(0x16);
+
+	if (!GETFLAG(ZF)) {
+		avail = true;
+		if (reg_ax == 0) chr = 0x03; /* CTRL+BREAK */
+		else if (reg_al == 0 || (reg_al == 0xE0 && reg_ah != 0 && reg_ah != 0xF0 && reg_ah != 0xF1)) {
+			chr = 0; /* extended key, the scan code follows */
+			for (const auto &key : key_map)
+				if (reg_al == 0 && key.src == reg_ah << 8) { chr = (uint8_t)key.dst; break; }
+		}
+		else {
+			chr = reg_al;
+			for (const auto &key : key_map)
+				if (key.src == chr) chr = (uint8_t)key.dst;
+		}
+	}
+
+	reg_ax = saved_ax;
+	return avail;
+}
 
 uint16_t device_CON::GetInformation(void) {
     static constexpr auto deviceWord = DeviceInfoFlags::Device | DeviceInfoFlags::Special | DeviceInfoFlags::StdIn |

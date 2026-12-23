@@ -221,6 +221,11 @@ public:
 	void Write_reserved(uint8_t data, uint8_t address);
 
 	Bitu Read_RHR();
+	bool PeekReceived(uint8_t &data) { /* the byte that Read_RHR() returns next */
+		if (rxfifo->isEmpty()) return false;
+		data = rxfifo->probeByte();
+		return true;
+	}
 	Bitu Read_IER();
 	Bitu Read_ISR();
 	Bitu Read_LCR();

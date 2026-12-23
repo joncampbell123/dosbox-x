@@ -5341,6 +5341,9 @@ public:
 			}
 		}
 
+		/* after everything else, so that no other DOS structure moves */
+		DOS_SetupDeviceChain();
+
 		/* move the private segment elsewhere to avoid conflict with the MCB structure.
 		 * either set to 0 to cause the decision making to choose an upper memory address,
 		 * or allocate an additional private area and start the MCB just after that */

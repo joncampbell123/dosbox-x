@@ -1,4 +1,11 @@
 Next version:
+  - [AI] DOS: the device driver chain of the List of Lists now has the
+    devices that DOSBox-X emulates: CON, AUX, PRN, COMx, LPTx, the
+    clipboard device and EMMXXXX0. Programs that go through the chain
+    only found NUL and a CON without entry points. The strategy and
+    interrupt routines of the headers work, so programs can also call
+    these drivers directly. SERIAL and PARALLEL add and remove the
+    headers of their ports.
   - [AI] NE2000: two new values for "card type" in the [ne2000] section.
     "rtl8019aspnp" is a RTL8019AS as an ISA Plug & Play card,
     "rtl8029as" is the Realtek RTL8029AS, a PCI card (needs enable pci
