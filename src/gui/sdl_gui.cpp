@@ -981,6 +981,44 @@ public:
     }
 };
 
+bool CodePageHostToGuestUTF8(char *d/*CROSS_LEN*/,const char *s/*CROSS_LEN*/);
+bool CodePageGuestToHostUTF8(char *d/*CROSS_LEN*/,const char *s/*CROSS_LEN*/);
+
+static bool IsASCII(const std::string &s) {
+    return std::all_of(s.begin(), s.end(), [](char c) { return (unsigned char)c < 0x80; });
+}
+
+/* Convert between UTF-8 and the code page of the GUI. Returns false if that is not possible. */
+static bool ConvertText(std::string &out, const std::string &in, bool from_utf8) {
+    char buf[CROSS_LEN+8] = { 0 };
+    /* one byte can become three */
+    if (in.size() >= (from_utf8 ? CROSS_LEN : CROSS_LEN/3)) return false;
+    const auto cpbak = dos.loaded_codepage;
+    if (dos_kernel_disabled&&maincp) dos.loaded_codepage = maincp;
+    const bool ok = from_utf8 ? CodePageHostToGuestUTF8(buf,in.c_str()) : CodePageGuestToHostUTF8(buf,in.c_str());
+    dos.loaded_codepage = cpbak;
+    if (ok) out = buf;
+    return ok;
+}
+
+/* The text to show for a setting. It is only converted if it can be converted back without loss. */
+static std::string SettingToText(const std::string &value) {
+    std::string text, back;
+    if (IsASCII(value) || !ConvertText(text,value,true) || !ConvertText(back,text,false) || back != value) return value;
+    return text;
+}
+
+/* The setting for a text that was entered. If the old value was not UTF-8, the new one is not either. */
+static std::string TextToSetting(const std::string &text, const std::string &old) {
+    std::string value;
+    if (IsASCII(text)) return text;
+#if defined(WIN32)
+    if (IsASCII(old)) return text; /* most settings are used with the ANSI functions */
+#endif
+    if (!IsASCII(old) && SettingToText(old) == old) return text;
+    return ConvertText(value,text,false) ? value : text;
+}
+
 class PropertyEditorString : public PropertyEditor {
 protected:
     GUI::Input *input;
@@ -996,7 +1034,7 @@ public:
             SetupUI(opts, input, infoButton);
         }
         std::string temps = prop->GetValue().ToString();
-        input->setText(stringify(temps));
+        input->setText(SettingToText(temps));
         label = new GUI::Label(this, 0, 5, prop->propname);
 	scan_tabbing = true;
 
@@ -1028,8 +1066,8 @@ public:
 
     bool prepare(std::string &buffer) override {
         std::string temps = prop->GetValue().ToString();
-        if (input->getText() == GUI::String(temps)) return false;
-        buffer.append(static_cast<const std::string&>(input->getText()));
+        if (input->getText() == GUI::String(SettingToText(temps))) return false;
+        buffer.append(TextToSetting(static_cast<const std::string&>(input->getText()), temps));
         return true;
     }
 
@@ -2557,10 +2595,10 @@ public:
             trim(t2);
             new GUI::Label(this, 5, 10, "Prepend text in title bar:");
             title1 = new GUI::Input(this, 5, 30, 390);
-            title1->setText(t1);
+            title1->setText(SettingToText(t1));
             new GUI::Label(this, 5, 60, "Append text in title bar:");
             title2 = new GUI::Input(this, 5, 80, 390);
-            title2->setText(t2);
+            title2->setText(SettingToText(t2));
             (new GUI::Button(this, 100, 110, MSG_Get("OK"), 90))->addActionHandler(this);
             (new GUI::Button(this, 200, 110, MSG_Get("CANCEL"), 90))->addActionHandler(this);
             move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
@@ -2572,9 +2610,9 @@ public:
     void actionExecuted(GUI::ActionEventSource *b, const GUI::String &arg) override {
         (void)b;//UNUSED
         if (arg == MSG_Get("OK")) {
-            dosbox_title = trim(title1->getText());
+            dosbox_title = TextToSetting(trim(title1->getText()), static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("title"));
             SetVal("dosbox", "title", dosbox_title);
-            SetVal("sdl", "titlebar", trim(title2->getText()));
+            SetVal("sdl", "titlebar", TextToSetting(trim(title2->getText()), static_cast<Section_prop *>(control->GetSection("sdl"))->Get_string("titlebar")));
             GFX_SetTitle(-1,-1,-1,false);
         }
         close();

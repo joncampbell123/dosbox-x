@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Configuration tool: settings with non-ASCII characters, such as
+    paths and the window title, are shown correctly and can be edited. They
+    are converted from UTF-8 to the current code page and back. A setting
+    that is not UTF-8 keeps its encoding.
   - [AI] The configuration tool now uses variable-width fonts like Windows
     3.1 (Wine's "MS Sans Serif", and the bold "System" in title bars and
     menus). All languages are supported: Chinese, Japanese and Korean
