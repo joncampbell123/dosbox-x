@@ -1161,7 +1161,7 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
 	}
 
  	// Branch not taken
-	gen_add_direct_word(&reg_eip,eip_base,decode.big_op);
+	gen_add_direct_word(&reg_eip,eip_base,cpu.code.big);
  	dyn_jmp_link(0);
  	gen_fill_branch(data);
 
@@ -1336,7 +1336,7 @@ static void dyn_loop(LoopTypes type) {
 	}
 	// Branch taken
 	gen_fill_branch(branch2);
-	gen_add_direct_word(&reg_eip,eip_base,decode.big_op);
+	gen_add_direct_word(&reg_eip,eip_base,cpu.code.big);
 	dyn_jmp_link(1);
 	dyn_closeblock();
 }

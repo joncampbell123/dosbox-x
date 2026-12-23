@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Dynamic cores: a string instruction with REP that is interrupted in
+    32-bit code just past a 64 KB boundary continues at the right address.
+    If the translated block ended with a 16-bit instruction, it went on 64
+    KB too low. Windows XP stopped at some starts with a blue screen (7Eh in
+    Mup.sys).
   - [AI] Sound Blaster Live!: works with the driver of Windows XP. The MIDI
     bits of the interrupt status were always set, and that driver then
     ignores the card's interrupts: no sound, and a hang with level triggered

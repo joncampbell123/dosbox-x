@@ -546,7 +546,7 @@ static void dyn_reduce_cycles(void) {
 static INLINE void dyn_set_eip_last_end(HostReg reg) {
 	gen_mov_word_to_reg(reg,&reg_eip,true);
 	gen_add_imm(reg,(uint32_t)(decode.code-decode.code_start));
-	gen_add_direct_word(&reg_eip,decode.op_start-decode.code_start,decode.big_op);
+	gen_add_direct_word(&reg_eip,decode.op_start-decode.code_start,cpu.code.big);
 	decode.pf_eip_set=true;
 }
 
@@ -882,20 +882,20 @@ static void dyn_fill_blocks(void) {
 				break;
 			case string_break:
 				// interrupt looped string instruction, can be continued later
-				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,decode.big_op);
+				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,cpu.code.big);
 				dyn_return(BR_Cycles);
 				break;
 			case trap:
 				// trapflag is set, switch to trap-aware decoder
 				decode.cycles=save_info_dynrec[sct].cycles;
 				dyn_reduce_cycles();
-				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,decode.big_op);
+				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,cpu.code.big);
 				dyn_return(BR_Trap);
 				break;
 			case normal:
 				decode.cycles=save_info_dynrec[sct].cycles;
 				dyn_reduce_cycles();
-				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,decode.big_op);
+				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,cpu.code.big);
 				dyn_return(BR_Cycles);
 				break;
 			case string_normal_core:
@@ -903,7 +903,7 @@ static void dyn_fill_blocks(void) {
 				// (dynrec_string_slow): the normal core runs it, as an untranslated opcode
 				decode.cycles=save_info_dynrec[sct].cycles;
 				dyn_reduce_cycles();
-				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,decode.big_op);
+				gen_add_direct_word(&reg_eip,save_info_dynrec[sct].eip_change,cpu.code.big);
 				dyn_return(BR_Opcode);
 				break;
 		}

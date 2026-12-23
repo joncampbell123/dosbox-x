@@ -351,7 +351,7 @@ static void dyn_save_critical_regs(void) {
 static void dyn_set_eip_last_end(DynReg * endreg) {
 	gen_protectflags();
 	gen_lea(endreg,DREG(EIP),nullptr,0,decode.code-decode.code_start);
-	gen_dop_word_imm(DOP_ADD,decode.big_op,DREG(EIP),decode.op_start-decode.code_start);
+	gen_dop_word_imm(DOP_ADD,cpu.code.big,DREG(EIP),decode.op_start-decode.code_start);
 	decode.eip_location=decode.op_start; // this is the only place where a pagefault can happen after changing eip
 }
 
@@ -678,6 +678,7 @@ static void dh_fpu_mem_revert(uint8_t inst, uint8_t group);
 // the largest stub dyn_fill_blocks has emitted, so the decoder reserves room for the owed ones
 static Bitu dyn_stub_bytes_max=64;
 
+// EIP is changed with the size of the code segment: decode.big_op is that of the last opcode of the block here
 static void dyn_fill_blocks(void) {
 	for (Bitu sct=0; sct<used_save_info; sct++) {
 		const uint8_t* const stub_start=cache.pos;
@@ -726,7 +727,7 @@ static void dyn_fill_blocks(void) {
 				break;
 			case normal:
 				dyn_loadstate(&save_info[sct].state);
-				gen_dop_word_imm(DOP_ADD,decode.big_op,DREG(EIP),save_info[sct].eip_change);
+				gen_dop_word_imm(DOP_ADD,cpu.code.big,DREG(EIP),save_info[sct].eip_change);
 				dyn_save_critical_regs();
 				gen_return(BR_Cycles);
 				break;
@@ -735,7 +736,7 @@ static void dyn_fill_blocks(void) {
 				dyn_loadstate(&save_info[sct].state);
 				decode.cycles=save_info[sct].cycles;
 				dyn_reduce_cycles();
-				gen_dop_word_imm(DOP_ADD,decode.big_op,DREG(EIP),save_info[sct].eip_change);
+				gen_dop_word_imm(DOP_ADD,cpu.code.big,DREG(EIP),save_info[sct].eip_change);
 				dyn_save_critical_regs();
 				gen_return(save_info[sct].type==trap ? BR_Trap : BR_Opcode);
 				break;
@@ -2886,7 +2887,7 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
 
  	/* Branch not taken */
 	dyn_reduce_cycles();
- 	gen_dop_word_imm(DOP_ADD,decode.big_op,DREG(EIP),eip_base);
+ 	gen_dop_word_imm(DOP_ADD,cpu.code.big,DREG(EIP),eip_base);
 	gen_releasereg(DREG(CYCLES));
  	gen_releasereg(DREG(EIP));
  	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlock,cache.xstart));
