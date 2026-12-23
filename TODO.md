@@ -1343,7 +1343,10 @@ table, field, flag, object and AML opcode.
   Tiny Core Linux 15 (32 bits, kernel 6.6): `1.0b`, `2.0`, `2.0c` on KVM, `2.0` on
   dynamic_x86 and normal: no ACPI errors, power-off, and with 2.0 it restarts by the
   reset register. `ACPITEST` for all six versions, normal, dynamic_x86, KVM.
-  Not tested: a new installation of Windows with 2.0.
+  New installations of Windows 98 (`setup /p j`) and XP with `2.0`, KVM and
+  dynamic_x86: they use ACPI, Device Manager without problems, standby (S1) and
+  waking, restart and the power button work.
+  Not tested: a new installation of Windows 2000 with 2.0.
 
 ## Windows 98 to Windows XP
 
