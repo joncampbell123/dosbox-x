@@ -6,7 +6,7 @@
 ;   U   wait for the link to be up, 20 s (RTL8019AS)
 ;   N   wait for the link to be down, 20 s (RTL8019AS)
 ;   T   send a broadcast, has to succeed
-;   E   send a broadcast, has to fail
+;   E   send a broadcast without a link, the transmit status has to say "carrier lost"
 ;   R   wait for a broadcast from another card, 20 s
 ;   B   send 200 frames of 1514 bytes, prints the time
 ;   C   count frames until none comes for 2 s, prints the number and the time from the first to the last
@@ -159,12 +159,12 @@ txok:	call	send
 	ret
 txerr:	call	send
 	and	al,0ah
-	cmp	al,8
+	cmp	al,2			; not a transmit error (DP8390 datasheet)
 	jne	bad
-	mov	dx,BASE+4		; aborted, no carrier, not ok
+	mov	dx,BASE+4		; sent, carrier lost, not aborted
 	in	al,dx
 	and	al,19h
-	cmp	al,18h
+	cmp	al,11h
 	jne	bad
 	clc
 	ret

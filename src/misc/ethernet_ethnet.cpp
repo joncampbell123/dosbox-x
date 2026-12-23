@@ -803,7 +803,11 @@ static void ClientSetRemoteLink(const bool up) {
 	ethnetRemoteLink = up;
 }
 
-static std::deque<L2TPpacket> ethnet_client_recv;
+struct ethnet_recv_t {
+	double		due; /* when the network card has all of it, PIC_FullIndex(). Not used without a limit. */
+	L2TPpacket	pkt;
+};
+static std::deque<ethnet_recv_t> ethnet_client_recv;
 
 /* Link speed in bits per second, 0 = no limit. Like auto negotiation, the link runs at the highest speed that
  * the settings (ETHNET CONNECT, ETHNET STARTSERVER) and the network card can do. It is the same for all machines, as
@@ -963,7 +967,12 @@ static void ETHNET_ClientLoop(void) {
 						be16toh(*((uint16_t*)(r+12))));
 
 					if (ethnet_client_recv.size() < (ethnetLinkSpeed ? ETHNET_SPEED_QUEUE : 256u)) {
-						ethnet_client_recv.push_back(std::move(pkt));
+						double due = 0;
+						if (ethnetLinkSpeed) { /* the card at the other end began to send it now */
+							ethnet_wire_recv.take(size_t(rf-r));
+							due = ethnet_wire_recv.free_at;
+						}
+						ethnet_client_recv.push_back({due,std::move(pkt)});
 						pkt.clear();
 					}
 					else {
@@ -1560,7 +1569,6 @@ static int ClientHandshake(const uint32_t timeout) {
 		ethnetClientState = ETHNET_CLIENT_CONNECTED;
 		ClientSetRemoteLink(remotelink);
 		ethnet_client_send.clear();
-		ethnet_wire_send = ethnet_wire_recv = ethnet_wire_t();
 		ethnetLinkSpeed = 0;
 		ClientSetSpeed(speed);
 		ethnetLinkNext = GetTicks(); /* tell the server now, it may have changed */
@@ -1578,6 +1586,8 @@ static void ClientSetSpeed(uint32_t speed) {
 	if (ethnetLinkSpeed == speed) return;
 
 	ethnetLinkSpeed = speed;
+	ethnet_wire_send = ethnet_wire_recv = ethnet_wire_t();
+	for (auto &r : ethnet_client_recv) r.due = 0;
 	LOG_MSG("ETHNET: Link speed: %s",SpeedToString(speed).c_str());
 }
 
@@ -1664,15 +1674,12 @@ static void DisconnectFromServer(bool unexpected) {
 
 void EthnetEthernetConnection::GetPackets(std::function<void(const uint8_t*, int)> callback)
 {
-	while (!ethnet_client_recv.empty() && (ethnetLinkSpeed == 0 || ethnet_wire_recv.ready())) {
-		L2TPpacket pkt = std::move(ethnet_client_recv.front());
+	while (!ethnet_client_recv.empty() && (ethnetLinkSpeed == 0 || ethnet_client_recv.front().due <= (double)PIC_FullIndex())) {
+		L2TPpacket pkt = std::move(ethnet_client_recv.front().pkt);
 		ethnet_client_recv.pop_front();
 
 		unsigned char *r = pkt.readptr(),*rf = pkt.readfence();
-		if (r < rf) {
-			if (ethnetLinkSpeed) ethnet_wire_recv.take(size_t(rf-r));
-			callback((const uint8_t*)r,(int)(rf-r));
-		}
+		if (r < rf) callback((const uint8_t*)r,(int)(rf-r));
 	}
 }
 

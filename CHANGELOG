@@ -9,8 +9,8 @@ Next version:
   - [AI] ETHNET: both ends tell each other whether their network card is
     in use (L2TP Set-Link-Info message), and the NE2000 emulation shows
     that to the guest as the link status. Without a connection, or if
-    nobody uses the card at the other end, there is no link and sending
-    fails. Other backends always have a link.
+    nobody uses the card at the other end, there is no link and frames
+    that are sent get lost. Other backends always have a link.
   - [AI] NE2000: new option "card type" in the [ne2000] section.
     "rtl8019as" emulates the Realtek RTL8019AS, a NE2000 clone with
     registers for the link status and power down. The default is the

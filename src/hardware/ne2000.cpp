@@ -1282,17 +1282,11 @@ void
 bx_ne2k_c::tx_timer(void)
 {
   BX_DEBUG(("tx_timer"));
-  // no link: transmission aborted, carrier sense lost
-  BX_NE2K_THIS s.TSR.tx_ok = !BX_NE2K_THIS s.tx_nolink;
-  BX_NE2K_THIS s.TSR.aborted = BX_NE2K_THIS s.tx_nolink;
+  BX_NE2K_THIS s.TSR.tx_ok = 1;
+  // No link: carrier sense lost. The DP8390 does not abort the transmission then, and it is not a
+  // transmit error (only excessive collisions and FIFO underrun are). The Windows 98 driver sends
+  // a frame again at once, without end, if there is a transmit error.
   BX_NE2K_THIS s.TSR.no_carrier = BX_NE2K_THIS s.tx_nolink;
-  if (BX_NE2K_THIS s.tx_nolink) {
-    if (BX_NE2K_THIS s.IMR.txerr_inte && !BX_NE2K_THIS s.ISR.tx_err)
-      PIC_ActivateIRQ((unsigned int)s.base_irq);
-    BX_NE2K_THIS s.ISR.tx_err = 1;
-    BX_NE2K_THIS s.tx_timer_active = 0;
-    return;
-  }
   // Generate an interrupt if not masked and not one in progress
   if (BX_NE2K_THIS s.IMR.tx_inte && !BX_NE2K_THIS s.ISR.pkt_tx) {
 		//LOG_MSG("tx complete interrupt");
