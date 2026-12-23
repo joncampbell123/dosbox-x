@@ -76,6 +76,7 @@ static INLINE pic_tickindex_t PIC_FullIndex(void) {
 void PIC_ActivateIRQ(Bitu irq);
 void PIC_DeActivateIRQ(Bitu irq);
 void PIC_EdgeTrigger(Bitu irq,bool set=true);
+void PIC_SetLevelTriggered(unsigned int irq); /* ELCR, for the BIOS */
 
 void PIC_runIRQs(void);
 bool PIC_RunQueue(void);

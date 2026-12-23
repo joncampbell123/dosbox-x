@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Level triggered interrupts: with a PCI bus, the interrupt
+    controller has the edge/level control registers (ports 4D0h/4D1h), and
+    an interrupt set to level comes again as long as the device holds it.
+    The BIOS sets the interrupts of PCI devices and of ACPI to level. The
+    ES1371 repeated the same fraction of a second, or did not play, in
+    Windows 2000 and XP installed without ACPI.
   - [AI] INT 1Ah: reading the RTC time or date no longer turns on the
     daylight saving bit of the RTC, which AH=02h returns in DL. The clock of
     Windows 98 was one hour fast after each boot. AH=03h takes the bit from

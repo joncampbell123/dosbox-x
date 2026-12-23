@@ -11886,6 +11886,17 @@ private:
 		memset(ACPI_buffer,0,ACPI_buffer_size);
 	}
 
+	/* PCI interrupts and the ACPI interrupt are level triggered */
+	if (!IS_PC98_ARCH && pcibus_enable) {
+		bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &line);
+		uint8_t pin,line;
+
+		for (unsigned int slot=0;slot < 32;slot++) {
+			if (PCI_GetInterrupt(0,slot,pin,line) && pin != 0) PIC_SetLevelTriggered(line);
+		}
+		if (ACPI_enabled) PIC_SetLevelTriggered((unsigned int)ACPI_IRQ);
+	}
+
 	if (!IS_PC98_ARCH) {
 		const char *date = BIOS_GetUserDate(static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("bios date"));
 		if (date == NULL) date = ACPI_enabled ? bios_date_string_acpi : bios_date_string_default;

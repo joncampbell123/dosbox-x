@@ -2,8 +2,8 @@
 """pcistate.py [--dosbox PATH] [--from CORES] [--to CORES] [--keep]
 
 Save state test for the PCI configuration space and the time stamp counter. PCISTATE.COM (pcistate.asm, built with
-nasm) moves the S3's and the Voodoo's BAR 0, programs the PIRQ registers of the PIIX4 bridge and the time stamp
-counter, and reads them back in a loop with HLT. The state is saved, then loaded in the same session and in a new
+nasm) moves the S3's and the Voodoo's BAR 0, programs the PIRQ registers of the PIIX4 bridge, the edge/level
+control registers of the interrupt controller (4D0h/4D1h) and the time stamp counter, and reads them back in a loop with HLT. The state is saved, then loaded in the same session and in a new
 one that has not run the program. The registers must be as programmed, the time stamp counter must go on from
 its value (never back, at most a few seconds of the host's counter ahead), also from one CPU core to another. "kvm-vga"
 is the KVM core with a guest that draws in planar VGA memory, which it runs on an emulated core.
@@ -67,10 +67,10 @@ class Session:
         while True:
             i = m.find(b'PCISTATERESULTS:', i + 1)
             if i < 0: break
-            v = struct.unpack_from('<QIII', m, i + 16) + struct.unpack_from('<4xI4xI4xI', m, i + 36)
+            v = struct.unpack_from('<QIII', m, i + 16) + struct.unpack_from('<4xI4xI4xII', m, i + 36)
             if best is None or v[3] > best[3]: best = v
         if best is None: raise IOError('the program is not in the memory')
-        return dict(zip(('tsc', 'back', 'badadr', 'loops', 'isa', 'vga', 'sst'), best))
+        return dict(zip(('tsc', 'back', 'badadr', 'loops', 'isa', 'vga', 'sst', 'elcr'), best))
 
     def close(self):
         self.p.terminate()
@@ -81,7 +81,8 @@ class Session:
 
 def check(before, after):
     bad = []
-    for k, want, mask in (('isa', 0x0a0b0980, 0x8f8f8f8f), ('vga', 0xe8000000, 0xff800000), ('sst', 0xc5000000, 0xff000000)):
+    for k, want, mask in (('isa', 0x0a0b0980, 0x8f8f8f8f), ('vga', 0xe8000000, 0xff800000), ('sst', 0xc5000000, 0xff000000),
+                          ('elcr', 0x0c20, 0xffff)):
         if (after[k] & mask) != (want & mask): bad.append('%s=%08x' % (k, after[k]))
     if after['loops'] <= before['loops']: bad.append('the program does not run')
     if after['back'] != before['back']: bad.append('TSC went back')

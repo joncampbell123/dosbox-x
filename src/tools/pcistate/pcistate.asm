@@ -10,6 +10,13 @@ start:	cli
 	mov	ecx,10h
 	wrmsr
 
+	mov	dx,4d0h			; edge/level control registers: IRQ 5, 10 and 11 level
+	mov	al,20h
+	out	dx,al
+	inc	dx
+	mov	al,0ch
+	out	dx,al
+
 	cmp	byte [80h],0		; any argument: draw in planar VGA memory all the time
 	je	.nodraw
 	mov	ax,0dh
@@ -64,6 +71,13 @@ start:	cli
 	mov	[si+4],eax
 .skip:	add	si,8
 	loop	.dev
+
+	mov	dx,4d0h
+	in	al,dx
+	mov	[elcr],al
+	inc	dx
+	in	al,dx
+	mov	[elcr+1],al
 
 	mov	eax,80003a5ch		; an address register value to be found again
 	mov	dx,0cf8h
@@ -133,3 +147,4 @@ vga:	dw	0ffffh,0
 	dd	0
 sst:	dw	0ffffh,0
 	dd	0
+elcr:	dd	0

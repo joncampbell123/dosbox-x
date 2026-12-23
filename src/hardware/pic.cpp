@@ -26,6 +26,7 @@
 #include "callback.h"
 #include "logging.h"
 #include "pic.h"
+#include "pci_bus.h"
 #include "timer.h"
 #include "setup.h"
 #include "control.h"
@@ -66,7 +67,11 @@ struct PIC_Controller {
 
     void set_imr(uint8_t val);
 
+    // a level triggered input requests again as long as the device holds the line and the IRQ is not in service
+    void update_level_irr();
+
     void check_after_EOI(){
+        update_level_irr();
         //Update the active_irq as an EOI is likely to change that.
         update_active_irq();
         if((irr&imrr)&isrr) check_for_irq();
@@ -115,6 +120,10 @@ struct PIC_Controller {
 
 int master_cascade_irq = -1;
 static PIC_Controller pics[2];
+/* Edge/level control registers (ELCR, ports 4D0h/4D1h) of chipsets with a PCI bus: a bit is set if the IRQ is
+ * level triggered. Not in PIC_Controller, which save states hold as it is in memory. */
+static uint8_t pic_elcr[2] = {0,0};
+static constexpr uint8_t pic_elcr_mask[2] = {0xF8/*not IRQ 0-2*/,0xDE/*not IRQ 8 and 13*/};
 static PIC_Controller& master = pics[0];
 static PIC_Controller& slave  = pics[1];
 Bitu PIC_Ticks = 0;
@@ -122,6 +131,10 @@ Bitu PIC_IRQCheck = 0; //Maybe make it a bool and/or ensure 32bit size (x86 dyna
 Bitu PIC_IRQCheckPending = 0; //Maybe make it a bool and/or ensure 32bit size (x86 dynamic core seems to assume 32 bit variable size)
 bool enable_slave_pic = true; /* if set, emulate slave with cascade to master. if clear, emulate only master, and no cascade (IRQ 2 is open) */
 bool enable_pc_xt_nmi_mask = false;
+
+void PIC_Controller::update_level_irr(){
+    irr |= input & pic_elcr[this == &master ? 0 : 1] & ~isr;
+}
 
 void PIC_Controller::check_for_irq(){
     const uint8_t possible_irq = (irr&imrr)&isrr;
@@ -948,6 +961,31 @@ static IO_WriteHandleObject PCXT_NMI_WriteHandler;
 static IO_ReadHandleObject ReadHandler[4];
 static IO_WriteHandleObject WriteHandler[4];
 
+static IO_ReadHandleObject ELCR_ReadHandler[2];
+static IO_WriteHandleObject ELCR_WriteHandler[2];
+static bool have_elcr = false;
+
+static void pic_set_elcr(const unsigned int n,const uint8_t val) {
+    pic_elcr[n] = val & pic_elcr_mask[n];
+    pics[n].update_level_irr();
+    if (pics[n].irr & pics[n].imrr & pics[n].isrr) pics[n].check_for_irq();
+}
+
+static Bitu read_elcr(Bitu port,Bitu /*iolen*/) {
+    return pic_elcr[port & 1u];
+}
+
+static void write_elcr(Bitu port,Bitu val,Bitu /*iolen*/) {
+    LOG(LOG_PIC,LOG_DEBUG)("ELCR write port %03X val %02X",(unsigned int)port,(unsigned int)val);
+    pic_set_elcr(port & 1u,(uint8_t)val);
+}
+
+/* The BIOS marks the interrupts of PCI devices as level triggered. No effect without a PCI bus. */
+void PIC_SetLevelTriggered(const unsigned int irq) {
+    if (irq < 16u && have_elcr)
+        pic_set_elcr(irq >> 3u,(uint8_t)(pic_elcr[irq >> 3u] | (1u << (irq & 7u))));
+}
+
 void PIC_Reset(Section *sec) {
     (void)sec;//UNUSED
 
@@ -960,6 +998,11 @@ void PIC_Reset(Section *sec) {
     WriteHandler[2].Uninstall();
     WriteHandler[3].Uninstall();
     PCXT_NMI_WriteHandler.Uninstall();
+    for (unsigned int i=0;i < 2;i++) {
+        ELCR_ReadHandler[i].Uninstall();
+        ELCR_WriteHandler[i].Uninstall();
+        pic_elcr[i] = 0;
+    }
 
     /* NTS: Parsing this on reset allows PIC configuration changes on reboot instead of restarting the entire emulator */
     Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
@@ -1099,6 +1142,14 @@ void PIC_Reset(Section *sec) {
     }
     else if (!IS_PC98_ARCH && enable_pc_xt_nmi_mask) {
         PCXT_NMI_WriteHandler.Install(0xa0,pc_xt_nmi_write,IO_MB);
+    }
+
+    have_elcr = enable_slave_pic && !IS_PC98_ARCH && pcibus_enable;
+    if (have_elcr) {
+        for (unsigned int i=0;i < 2;i++) {
+            ELCR_ReadHandler[i].Install(0x4d0+i,read_elcr,IO_MB);
+            ELCR_WriteHandler[i].Install(0x4d0+i,write_elcr,IO_MB);
+        }
     }
 }
 
@@ -1450,6 +1501,9 @@ private:
 				}
 
 
+				// - edge/level control registers, last because older states do not have them
+        stream.write(reinterpret_cast<const char*>(&pic_elcr), sizeof(pic_elcr) );
+
 				// - system (leave alone)
         //stream.write(reinterpret_cast<const char*>(&PIC_benchstart), sizeof(PIC_benchstart) );
         //stream.write(reinterpret_cast<const char*>(&PIC_tickstart), sizeof(PIC_tickstart) );
@@ -1572,6 +1626,18 @@ private:
 				*ticker_tail = host_tickers;
 				firstticker = machine_tickers;
 
+
+				// - edge/level control registers. An older state does not have them, then they stay as
+				//   the BIOS of this session set them.
+				{
+					uint8_t elcr[2];
+					if( stream.read(reinterpret_cast<char*>(&elcr), sizeof(elcr)) ) {
+						for( unsigned int i=0; i<2; i++ ) pic_elcr[i] = elcr[i] & pic_elcr_mask[i];
+					}
+					else {
+						stream.clear();
+					}
+				}
 
 				// - system (leave alone)
         //stream.read(reinterpret_cast<char*>(&PIC_benchstart), sizeof(PIC_benchstart) );
