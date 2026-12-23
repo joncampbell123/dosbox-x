@@ -910,7 +910,7 @@ static int32_t KVM_CyclesFloor(void) {
 	bool CPU_IsHLTed(void);
 	/* the KVM core, or a HLT that came from it */
 	CPU_Decoder * const decoder = CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder;
-	if (decoder != &CPU_Core_KVM_Run) return CPU_CYCLES_LOWER_LIMIT;
+	if (decoder != &CPU_Core_KVM_Run) return CPU_CyclesAutoFloor();
 	if (kvm_vga.active || kvm.failed) return CPU_CYCLES_LOWER_LIMIT;
 	uint64_t ns = kvm_min_guest_ns;
 	const uint64_t all = kvm.ran_ns + kvm.overhead_ns;

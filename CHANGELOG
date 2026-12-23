@@ -1,4 +1,10 @@
 Next version:
+  - [AI] cycles=max no longer lowers the cycles below 2000 per millisecond
+    (it was 200) on a busy host, scaled by the percentage for cycles=max N%.
+    The emulation runs slower than real time instead. At a few hundred
+    cycles Windows 98 could not finish a timer interrupt before the next one
+    and crashed. Fixed cycles are not affected; the KVM core has its own
+    minimum.
   - [AI] Sound Blaster Live!: the card's effects processor (DSP) program
     takes less than half the host CPU time (the driver has it run all the
     time, also in silence; output unchanged). With cycles=max on a busy host

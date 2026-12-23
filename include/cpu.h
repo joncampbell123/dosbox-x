@@ -30,11 +30,6 @@
 #define CPU_AUTODETERMINE_MASK		0x03
 
 #define CPU_CYCLES_LOWER_LIMIT		200
-/* the lowest cycle count the auto-adjustment may set: CPU_CYCLES_LOWER_LIMIT, more with the KVM core */
-extern int32_t (*CPU_CyclesFloorHook)(void);
-static INLINE int32_t CPU_CyclesFloor(void) {
-	return (CPU_CyclesFloorHook != NULL) ? CPU_CyclesFloorHook() : CPU_CYCLES_LOWER_LIMIT;
-}
 
 
 /* NTS: MIXED is not EXPERIMENTAL. Do not enable EXPERIMENTAL level instructions in "auto" aka MIXED mode.
@@ -67,6 +62,22 @@ extern cpu_cycles_count_t CPU_CycleLeft;
 extern cpu_cycles_count_t CPU_CycleMax;
 extern cpu_cycles_count_t CPU_OldCycleMax;
 extern cpu_cycles_count_t CPU_CyclePercUsed;
+
+/* The lowest cycle count the auto-adjustment (cycles=max) may set, at 100%. On a busy host it went
+ * down to a few hundred, where the guest cannot finish a 1000 Hz timer interrupt before the next one
+ * (Windows 98: they nest until the kernel's stack is full). Lower does not save much host time, since
+ * the devices and the display cost the same; the emulation falls behind the host's time instead. */
+#define CPU_CYCLES_AUTO_FLOOR		2000
+static INLINE int32_t CPU_CyclesAutoFloor(void) {
+	const int32_t c = (int32_t)((int64_t)CPU_CYCLES_AUTO_FLOOR * CPU_CyclePercUsed / 100);
+	return (c > CPU_CYCLES_LOWER_LIMIT) ? c : CPU_CYCLES_LOWER_LIMIT;
+}
+/* the same for the current core: the KVM core has its own (its cycles are nanoseconds) */
+extern int32_t (*CPU_CyclesFloorHook)(void);
+static INLINE int32_t CPU_CyclesFloor(void) {
+	return (CPU_CyclesFloorHook != NULL) ? CPU_CyclesFloorHook() : CPU_CyclesAutoFloor();
+}
+
 extern cpu_cycles_count_t CPU_CycleLimit;
 extern cpu_cycles_count_t CPU_IODelayRemoved;
 extern cpu_cycles_count_t CPU_CyclesSet;
