@@ -502,8 +502,9 @@ long messages to each MIDI out):
   SB Live! CD (AUDIO/ENGLISH/WDMDRV) works with and without ACPI on KVM. It also played before
   the IPR change.
 - Windows 98 (ACPI, dynamic_x86) with Creative's driver works, no interrupt loop.
-- About 30 ms of the 3 s are off in most recordings, cause not known (the driver's interrupts
-  were on time in one traced run).
+- [x] About 30 ms of the 3 s off in most recordings: the test setup, not the card. SDL's disk audio
+  takes a block of 1024 samples (21.33 ms) every SDL_DISKAUDIODELAY ms, with 21 it runs dry once
+  every 2 s. With 22 there are no gaps.
 - An older Windows 98 installation with the driver installed is fine on a quiet host (desktop within
   46 s after the restart, sound and MIDI work). The build from before the IPR change hangs there when
   a program opens MIDI in.
@@ -524,6 +525,13 @@ long messages to each MIDI out):
     Blackthorne's setup; normal and dynamic_x86): the same on a quiet host and with 6-9 busy loops per
     CPU, where the cycles stay above the floor. With 14 loops and a forced hq3x scaler the floor is
     reached: 81-86% of real time instead of 87-93%, and the programs get further.
+- Save states while the card plays (Windows 98, 2026-12-22, after the DSP change): a wave file with a
+  tone rising every 0.5 s and a MIDI scale go on at the saved step after loading in the same and in
+  a new process (KVM, dynamic_x86, normal), also with states saved by the build before the DSP change.
+  - [x] Loaded in a new process, Windows 98 used a host CPU all the time (KVM: sound with gaps): the
+    connection to the APM BIOS was not in the state, so the APM idle call failed. Now it is saved
+    (SerializeAPM in bios.cpp). Host time per second after loading: KVM 850 to 230 ms, dynamic_x86
+    860 to 195 ms.
 
 Not tested:
 - DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's
