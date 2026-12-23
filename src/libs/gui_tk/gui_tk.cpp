@@ -70,6 +70,44 @@ Theme CurrentTheme = ThemeLight();
 // NEW theme
 ThemeWindows31 DefaultTheme = ThemeWindows31WindowsDefault();
 
+/* contrast of two colors, from 1 (none) to 21 (black and white), as defined by the WCAG */
+static double colorContrast(RGB a, RGB b) {
+	double l[2] = {0,0};
+	const RGB c[2] = {a,b};
+	const double weight[3] = {0.0722,0.7152,0.2126};
+	for (int i = 0; i < 2; i++) {
+		for (int j = 0; j < 3; j++) {
+			const double v = ((c[i] >> (j*8)) & 0xffu) / 255.0;
+			l[i] += weight[j] * (v <= 0.04045 ? v/12.92 : pow((v+0.055)/1.055,2.4));
+		}
+	}
+	return l[0] > l[1] ? (l[0]+0.05)/(l[1]+0.05) : (l[1]+0.05)/(l[0]+0.05);
+}
+
+/* the text color of the theme, or black or white if that is hard to read */
+static RGB readableColor(RGB text, RGB bg, double min_contrast) {
+	if (colorContrast(text,bg) >= min_contrast) return text;
+	return colorContrast(Color::Black,bg) >= colorContrast(Color::White,bg) ? Color::Black : Color::White;
+}
+
+/* enough for bold text and for the colors in help texts */
+static const double min_contrast = 3.0;
+
+RGB WindowTextColor() {
+	return readableColor(DefaultTheme.WindowText,DefaultTheme.ApplicationWorkspace,4.5);
+}
+
+RGB WindowTextColor(RGB color) {
+	const RGB text = WindowTextColor();
+	for (unsigned int i = 0; i < 8; i++) {
+		RGB c = Color::Black;
+		for (int j = 0; j < 24; j += 8)
+			c |= ((((color >> j) & 0xffu) * (8u-i) + ((text >> j) & 0xffu) * i) / 8u) << j;
+		if (colorContrast(c,DefaultTheme.ApplicationWorkspace) >= min_contrast) return c;
+	}
+	return text;
+}
+
 std::map<const char *,Font *,Font::ltstr> Font::registry;
 
 bool ToplevelWindow::mouseDoubleClicked(int x, int y, MouseButton button) {
@@ -92,6 +130,9 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 		/* position in the line in characters, for text that is arranged in columns with spaces */
 		const int colwidth = columns ? font->getColumnWidth() : 0;
 		int column = 0, spaces = 0;
+		/* the color to return to, and the color that was selected before it is made readable */
+		const RGB basecolor = color;
+		RGB ansicolor = Color::Black;
 		bool wrapped = false;
 
 		while (start < len) {
@@ -175,20 +216,21 @@ void Drawable::drawText(const String& text, bool interpret, Size start, Size len
 								c = font->toSpecial(text[seqstart++]);
 							}
 							const RGB bright = 0x00808080u;
-							const RGB intensity = (color&bright?~0u:~bright);
+							const RGB intensity = (ansicolor&bright?~0u:~bright);
 							switch (param) {
-							case 0: setColor(Color::Black); break;
-							case 1: setColor(color | 0x00808080u); break;
-							case 30: setColor((Color::Black|bright) & intensity); break;
-							case 31: setColor(Color::Red & intensity); break;
-							case 32: setColor(Color::Green & intensity); break;
-							case 33: setColor(Color::Yellow & intensity); break;
-							case 34: setColor(Color::Blue & intensity); break;
-							case 35: setColor(Color::Magenta & intensity); break;
-							case 36: setColor(Color::Cyan & intensity); break;
-							case 37: setColor(Color::White & intensity); break;
+							case 0: ansicolor = Color::Black; break;
+							case 1: ansicolor |= bright; break;
+							case 30: ansicolor = (Color::Black|bright) & intensity; break;
+							case 31: ansicolor = Color::Red & intensity; break;
+							case 32: ansicolor = Color::Green & intensity; break;
+							case 33: ansicolor = Color::Yellow & intensity; break;
+							case 34: ansicolor = Color::Blue & intensity; break;
+							case 35: ansicolor = Color::Magenta & intensity; break;
+							case 36: ansicolor = Color::Cyan & intensity; break;
+							case 37: ansicolor = Color::White & intensity; break;
 							default: break;
 							}
+							setColor(ansicolor == Color::Black ? basecolor : WindowTextColor(ansicolor));
 						}
 					}
 				} while (0);
@@ -1552,7 +1594,8 @@ void ToplevelWindow::paint(Drawable &d) const
     const auto titleW = width - (25 + 6);
     const auto titleX = 25 + (titleW / 2 - titleFont->getWidth(title) / 2);
     d.setFont(titleFont);
-    d.setColor(active ? DefaultTheme.ActiveTitleBarText : DefaultTheme.InactiveTitleBarText);
+    d.setColor(active ? readableColor(DefaultTheme.ActiveTitleBarText,DefaultTheme.ActiveTitleBar,min_contrast)
+                      : readableColor(DefaultTheme.InactiveTitleBarText,DefaultTheme.InactiveTitleBar,min_contrast));
     d.drawText(titleX, 5 + (18 - titleFont->getHeight()) / 2 + titleFont->getAscent(), title, false, 0);
 }
 
@@ -1932,7 +1975,7 @@ void Checkbox::paint(Drawable &d) const
 	d.drawLine(3,(height/2)-6,3,(height/2)+4);
 
 	if (hasFocus()) {
-		d.setColor(Color::Black);
+		d.setColor(WindowTextColor());
 		d.drawDotRect(1,(height/2)-8,14,14);
 	}
 
@@ -2004,7 +2047,7 @@ void Radiobox::paint(Drawable &d) const
 	d.fillRect(6,(height/2)-3,4,8);
 
 	if (hasFocus()) {
-		d.setColor(Color::Black);
+		d.setColor(WindowTextColor());
 		d.drawDotRect(1,(height/2)-6,13,13);
 	}
 
@@ -2075,9 +2118,9 @@ void Menu::paint(Drawable &d) const
 			if (index == selected && hasFocus()) {
 				d.setColor(DefaultTheme.Highlight);
 				d.fillRect(x,y-asc,cwidth,height);
-				d.setColor(DefaultTheme.HighlightedText);
+				d.setColor(readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast));
 			} else {
-				d.setColor(DefaultTheme.MenuText);
+				d.setColor(readableColor(DefaultTheme.MenuText,DefaultTheme.MenuBar,min_contrast));
 			}
 			d.drawText(x+7,y,(*i),false,0);
 			y += height;
@@ -2105,9 +2148,9 @@ void Menubar::paint(Drawable &d) const
 		if (index == selected && (*i)->isVisible()) {
 			d.setColor(DefaultTheme.Highlight);
 			d.fillRect(x,0,w+14,height-1);
-			d.setColor(DefaultTheme.HighlightedText);
+			d.setColor(readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast));
 		} else {
-			d.setColor(DefaultTheme.MenuText);
+			d.setColor(readableColor(DefaultTheme.MenuText,DefaultTheme.MenuBar,min_contrast));
 		}
 		d.gotoXY(x+7,f->getAscent()+2);
 		d.drawText((*i)->getName(),false);
@@ -2154,7 +2197,7 @@ void Frame::paint(Drawable &d) const {
 	d.drawLine(2,height-2,width-2,height-2);
 	d.drawLine(width-2,top+1);
 
-	d.setColor(CurrentTheme.TextColor);
+	d.setColor(WindowTextColor());
 	d.setFont(f);
 	d.drawText(11,f->getAscent()+1,label,false,0);
 }

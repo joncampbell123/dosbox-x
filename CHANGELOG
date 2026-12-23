@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Configuration tool: text is readable with all color themes. It was
+    always black, dark red and dark green, also on the dark backgrounds of
+    themes such as "LCD Reversed - Dark".
   - [AI] Configuration tool: scroll regions have a complete black frame like
     in Windows 3.1. The bottom edge was missing.
   - [AI] Configuration tool: with a menu open, moving or dragging the mouse

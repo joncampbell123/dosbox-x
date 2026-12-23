@@ -336,6 +336,12 @@ struct ThemeWindows31
 
 extern ThemeWindows31 DefaultTheme;
 
+/// The color for text that is drawn on the background of a window.
+RGB WindowTextColor();
+
+/// The given color, changed towards WindowTextColor() as far as needed to be readable on the background of a window.
+RGB WindowTextColor(RGB color);
+
 struct ThemeWindows31WindowsDefault : ThemeWindows31
 {
     static std::string GetName() { return "Windows Default"; };
@@ -2590,6 +2596,9 @@ public:
 
     bool allow_focus = false;
 
+    /// \c true if the label is not drawn on the background of a window, but on a button.
+    bool on_button = false;
+
 	/// Create a text label with given position, \p text, \p font and \p color.
 	/** If \p width is given, the resulting label is a word-wrapped multiline label */
 	template <typename STR> Label(Window *parent, int x, int y, const STR text, int width = 0, const Font *font = Font::getFont("default"), RGB color = CurrentTheme.TextColor) :
@@ -2643,7 +2652,7 @@ public:
     /// Paint label
     void paint(Drawable& d) const override
     {
-        d.setColor(color);
+        d.setColor((color == CurrentTheme.TextColor && !on_button) ? WindowTextColor() : color);
         d.setFont(font);
 
         d.setColumns(true);
@@ -3872,6 +3881,7 @@ template <typename STR> Button::Button(Window *parent, int x, int y, const STR t
 
 	Label *l = new Label(this,0,0,text);
     l->allow_focus = true;
+    l->on_button = true;
 	if (width < 0) resize(l->getWidth()+border_left+border_right+10,height);
 	if (height < 0) resize(width,l->getHeight()+border_top+border_bottom+8);
 	l->move((width-border_left-border_right-l->getWidth())/2,
