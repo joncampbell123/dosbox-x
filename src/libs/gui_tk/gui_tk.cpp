@@ -3012,13 +3012,12 @@ void WindowInWindow::paintAll(Drawable &d) const {
         if (vscroll)
             w -= (vscroll?vscroll_display_width:0);
 
-        dchild.setColor(CurrentTheme.Shadow3D);
+        // Windows 3.1 draws a plain frame, in the same color as the border of the scroll bar
+        dchild.setColor(Color::Black);
         dchild.drawLine(0,0,w,0);
         dchild.drawLine(0,0,0,h);
-
-        dchild.setColor(CurrentTheme.Light3D);
         dchild.drawLine(0,h,w,h);
-        dchild.drawLine(w,0,w,h);
+        if (!vscroll) dchild.drawLine(w,0,w,h); // else the scroll bar has a border there
     }
 
     if (vscroll) {

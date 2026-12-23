@@ -1,4 +1,6 @@
 Next version:
+  - [AI] Configuration tool: scroll regions have a complete black frame like
+    in Windows 3.1. The bottom edge was missing.
   - [AI] Configuration tool: with a menu open, moving or dragging the mouse
     to another name on the menu bar opens that menu, like Windows 3.1. The
     Escape key closes the window also after the menu bar was used.
