@@ -253,7 +253,7 @@ void GUI_LoadFonts(void) {
 static void getPixel(Bits x, Bits y, int &r, int &g, int &b, int shift)
 {
     if (x >= (Bits)render.src.width) x = (Bits)render.src.width-1;
-    if (y >= (Bits)render.src.height) x = (Bits)render.src.height-1;
+    if (y >= (Bits)render.src.height) y = (Bits)render.src.height-1;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
 
@@ -572,8 +572,23 @@ static GUI::ScreenSDL *UI_Startup(GUI::ScreenSDL *screen) {
     }
 #endif
 
+    if (background != NULL) {
+        /* it is drawn often, avoid that it must be converted each time */
+        const SDL_PixelFormat *bf = background->format, *sf = sdlscreen->format;
+
+        if (bf->BytesPerPixel != sf->BytesPerPixel || bf->Rmask != sf->Rmask || bf->Gmask != sf->Gmask || bf->Bmask != sf->Bmask) {
+            SDL_Surface *converted = SDL_ConvertSurface(background, sdlscreen->format, SDL_SWSURFACE);
+
+            if (converted != NULL) {
+                SDL_FreeSurface(background);
+                background = converted;
+            }
+        }
+    }
+
     if (screen) screen->setSurface(sdlscreen);
     else screen = new GUI::ScreenSDL(sdlscreen, scale); // CONF:SCALE
+    screen->setBackground(background);
 
     saved_bpp = (int)render.src.bpp;
     render.src.bpp = 0;
@@ -639,6 +654,7 @@ static void UI_Shutdown(GUI::ScreenSDL *screen) {
     if (mousetoggle) GFX_CaptureMouse();
     SDL_ShowCursor(cursor);
     if (background != NULL) {
+        screen->setBackground(NULL);
         SDL_FreeSurface(background);
         background = NULL;
     }
@@ -3695,17 +3711,15 @@ public:
 /*********************************************************************************************************************/
 /* UI control functions */
 
-static void UI_Execute(GUI::ScreenSDL *screen) {
-    SDL_Surface *sdlscreen;
+/* Run the user interface until it is closed. The screen is only drawn after events and
+ * when timers expire, for example to let the cursor blink. */
+static void UI_EventLoop(GUI::ScreenSDL *screen) {
+    const Uint32 min_frame_time = 10; /* ms, not more than 100 frames per second */
     SDL_Event event;
-    GUI::String configString = GUI::String(MSG_Get("CONFIG_TOOL"));
 
-    sdlscreen = screen->getSurface();
-    auto *cfg_wnd = new ConfigurationWindow(screen, 40, 10, configString);
-    cfg_wnd->raise();
-
-    // event loop
     while (running) {
+        const Uint32 start = SDL_GetTicks();
+
         while (SDL_PollEvent(&event)) {
             switch (event.type) {
 #if defined(_WIN32) && !defined(HX_DOS)
@@ -3739,37 +3753,49 @@ static void UI_Execute(GUI::ScreenSDL *screen) {
             }
         }
 
-        //Selecting keyboard will create a new surface.
-        screen->watchTime();
-        sdlscreen = screen->getSurface();
-
-        if (background)
-            SDL_BlitSurface(background, NULL, sdlscreen, NULL);
-        else
-            SDL_FillRect(sdlscreen, nullptr, 0);
-
-        screen->update(screen->getTime());
-
 #if defined(C_SDL2)
+        /* the surface is replaced if the size of the window changed */
         SDL_Window* GFX_GetSDLWindow(void);
-        SDL_UpdateWindowSurface(GFX_GetSDLWindow());
-#else
-        SDL_UpdateRect(sdlscreen, 0, 0, 0, 0);
+        SDL_Surface *sdlscreen = SDL_GetWindowSurface(GFX_GetSDLWindow());
+        if (sdlscreen != NULL && sdlscreen != screen->getSurface()) screen->setSurface(sdlscreen);
 #endif
 
-        SDL_Delay(40);
+        screen->watchTime();
+        const GUI::Ticks next = screen->update(screen->getTime());
+
+        if (screen->updated().w != 0) {
+            SDL_Rect r = screen->updated();
+#if defined(C_SDL2)
+            SDL_UpdateWindowSurfaceRects(GFX_GetSDLWindow(), &r, 1);
+#else
+            //Selecting keyboard will create a new surface.
+            SDL_UpdateRect(screen->getSurface(), r.x, r.y, (Uint32)r.w, (Uint32)r.h);
+#endif
+        }
+
+        /* wait for the next event or timer */
+        const Uint32 spent = SDL_GetTicks() - start;
+
+        if (spent < min_frame_time) SDL_Delay(min_frame_time - spent);
+        while (running && SDL_PollEvent(NULL) == 0 && (Uint32)(SDL_GetTicks() - start) < next) SDL_Delay(5);
     }
 }
 
+static void UI_Execute(GUI::ScreenSDL *screen) {
+    GUI::String configString = GUI::String(MSG_Get("CONFIG_TOOL"));
+
+    auto *cfg_wnd = new ConfigurationWindow(screen, 40, 10, configString);
+    cfg_wnd->raise();
+
+    UI_EventLoop(screen);
+}
+
 static void UI_Select(GUI::ScreenSDL *screen, int select) {
-    SDL_Surface *sdlscreen = NULL;
     Section_line *section2 = NULL;
     Section_prop *section = NULL;
     Section *sec = NULL;
-    SDL_Event event;
     GUI::String configString = GUI::String(MSG_Get("CONFIG_TOOL"));
 
-    sdlscreen = screen->getSurface();
     switch (select) {
         case 0:
             new GUI::MessageBox2(screen, 200, 150, 280, "", "");
@@ -3979,55 +4005,7 @@ static void UI_Select(GUI::ScreenSDL *screen, int select) {
             break;
     }
 
-    // event loop
-    while (running) {
-        while (SDL_PollEvent(&event)) {
-            switch (event.type) {
-#if defined(_WIN32) && !defined(HX_DOS)
-                case SDL_SYSWMEVENT : {
-                    switch ( event.syswm.msg->
-#if defined(C_SDL2)
-                    msg.win.
-#endif
-                    msg ) {
-                        case WM_COMMAND:
-# if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
-                            if (GetMenu(GetHWND())) {
-# if defined(C_SDL2)
-                                if (guiMenu.mainMenuWM_COMMAND((unsigned int)LOWORD(event.syswm.msg->msg.win.wParam)))
-# else
-                                if (guiMenu.mainMenuWM_COMMAND((unsigned int)LOWORD(event.syswm.msg->wParam)))
-# endif
-                                    return;
-                            }
-# endif
-                            break;
-                    }
-                } break;
-#endif
-                default:
-                    break;
-            }
-
-            if (!screen->event(event)) {
-                if (event.type == SDL_QUIT) running = false;
-            }
-        }
-
-        if (background)
-            SDL_BlitSurface(background, NULL, sdlscreen, NULL);
-        else
-            SDL_FillRect(sdlscreen, nullptr, 0);
-
-        screen->update(4);
-#if defined(C_SDL2)
-        SDL_Window* GFX_GetSDLWindow(void);
-        SDL_UpdateWindowSurface(GFX_GetSDLWindow());
-#else   
-        SDL_UpdateRect(sdlscreen, 0, 0, 0, 0);
-#endif
-        SDL_Delay(20);
-    }
+    UI_EventLoop(screen);
 }
 
 int sel = -1;

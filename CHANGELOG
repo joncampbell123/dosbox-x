@@ -1,4 +1,18 @@
 Next version:
+  - [AI] Configuration GUI: dragging windows is much smoother. The GUI
+    drew at most 25 frames per second, it now draws up to 100 per
+    second, only when something changed, and only the part of the window
+    that changed.
+  - [AI] Configuration GUI: the GUI toolkit draws directly into the SDL
+    surface in the pixel format of that surface, instead of always
+    drawing 32-bit RGB that had to be converted, and draws lines,
+    rectangles and text faster.
+  - [AI] Configuration GUI: fixed timers that stopped working, for
+    example the second time the GUI was opened: the text cursor blinks
+    and holding down the arrows of a scroll bar scrolls. This also fixes
+    dialogs opened directly from the menu.
+  - [AI] Configuration GUI: fixed reading beyond the end of the picture
+    when making the background from the screen of the guest.
   - [AI] DOS: when called through the device driver chain, AUX and COMx
     now return a write fault if a write times out, and an output status
     of busy without DSR or while the transmitter is full, as in MS-DOS.

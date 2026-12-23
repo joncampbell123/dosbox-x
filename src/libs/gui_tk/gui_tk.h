@@ -222,6 +222,50 @@ static inline unsigned int A(RGB val) { return ((val&Color::AlphaMask)>>Color::A
 
 }
 
+/** \brief Describes how the pixels of the memory that a Drawable draws to are stored.
+ *
+ *  Colors are always given as GUI::RGB. They are converted once, when the color is
+ *  selected, so that drawing itself only has to store the resulting pixel value.
+ */
+struct PixelFormat {
+	/// Bytes per pixel (2, 3 or 4).
+	unsigned int bytes;
+	/// Position of the lowest bit of each component.
+	unsigned int rshift, gshift, bshift, ashift;
+	/// Number of bits each component lacks to 8 bits. 8 means that there is no such component.
+	unsigned int rloss, gloss, bloss, aloss;
+
+	/// Default: identical to GUI::RGB.
+	PixelFormat() : bytes(4),
+		rshift(Color::RedShift), gshift(Color::GreenShift), bshift(Color::BlueShift), ashift(Color::AlphaShift),
+		rloss(0), gloss(0), bloss(0), aloss(0) {}
+
+	/// \c true if the pixels have an alpha component
+	bool hasAlpha() const { return aloss < 8; }
+
+	/// Convert a color to a pixel value
+	uint32_t map(RGB c) const {
+		return ((uint32_t)(Color::R(c) >> rloss) << rshift) | ((uint32_t)(Color::G(c) >> gloss) << gshift) |
+			((uint32_t)(Color::B(c) >> bloss) << bshift) | (hasAlpha() ? ((uint32_t)(Color::A(c) >> aloss) << ashift) : 0u);
+	}
+
+	/// Convert a pixel value to a color. Without alpha component the result is opaque.
+	RGB unmap(uint32_t p) const {
+		return Color::rgba(expand(p >> rshift, rloss), expand(p >> gshift, gloss), expand(p >> bshift, bloss),
+			hasAlpha() ? expand(p >> ashift, aloss) : 255u);
+	}
+
+private:
+	/// Extend a component to 8 bits, so that the highest value becomes 255
+	static unsigned int expand(uint32_t v, unsigned int loss) {
+		const unsigned int bits = 8u - loss;
+		unsigned int r = 0;
+		v &= 0xffu >> loss;
+		for (int s = (int)loss; s > -(int)bits; s -= (int)bits) r |= (s >= 0) ? (v << s) : (v >> -s);
+		return r & 0xffu;
+	}
+};
+
 struct Theme
     // TODO gather others colors
 {
@@ -1310,6 +1354,7 @@ protected:
 	friend class TransientWindow;
 	friend class WindowInWindow;
 	friend class Menu;
+	friend class ScreenSDL;
 
 	/// Width of the window.
 	int width;
@@ -1534,11 +1579,10 @@ public:
 };
 
 /** \brief Timing service.
- *  Time is measured in ticks. A tick is about 10 msec.
+ *  Time is measured in ticks. A tick is about 1 msec.
  *
  *  Note that this is not suitable as a high-accuracy timing service. Timer
- *  events can be off by many ticks, and a tick may be slightly more or
- *  slightly less than 10 msec. Because of that, Timers are only intended for
+ *  events can be off by many ticks. Because of that, Timers are only intended for
  *  simple animation effects, input timeouts and similar things.
  *
  */
@@ -1556,9 +1600,9 @@ protected:
 	static std::multimap<Ticks,Timer_Callback*,ltuint> timers;
 
 public:
-	/// Advance time and check for expired timers.
-	static void check(Ticks ticks);
-	static void check_to(Ticks ticks);
+	/// Advance time and check for expired timers. Returns \c true if there were any.
+	static bool check(Ticks ticks);
+	static bool check_to(Ticks ticks);
 
 	/// Add a timed callback. \p ticks is a value relative to now().
 	/** \p cb is not copied. */
@@ -1709,6 +1753,9 @@ protected:
 	/// Create a new screen from the given GUI::Drawable.
 	Screen(Drawable *d);
 
+	/// Create a new screen of the given size without a buffer, for subclasses that draw elsewhere.
+	Screen(Size width, Size height, Drawable *d);
+
 public:
 	/// Destructor.
 	virtual ~Screen();
@@ -1765,10 +1812,15 @@ public:
 #ifdef SDL_MAJOR_VERSION
 /** \brief An SDL surface adapter.
  *
- *  This screen type will draw on an SDL surface (honouring transparency if the
- *  surface is already filled) and react on SDL events. It does not provide an
- *  application event loop, you have to call update() and event() regularly until
- *  you decide to quit the application.
+ *  This screen type will draw on an SDL surface and react on SDL events. It draws
+ *  directly into the surface, in the pixel format of the surface, on top of the
+ *  background given with setBackground(). It does not provide an application event
+ *  loop, you have to call update() and event() regularly until you decide to quit
+ *  the application.
+ *
+ *  Nothing is drawn unless there was an event or a timer expired since the last
+ *  update, and then only the area that is or was covered by windows. updated()
+ *  tells which part of the surface has to be shown.
  *
  *  The implementation of this class could as well have been integrated into
  *  GUI::Screen. That might have been a little more efficient, but this way
@@ -1798,6 +1850,47 @@ protected:
     /// Integer scaling factor.
 	int scale;
 
+	/// What to show where there are no windows, or NULL for black.
+	SDL_Surface *background;
+
+	/// Used instead of the surface if its pixel format is not supported by GUI::Drawable
+	SDL_Surface *shadow;
+
+	/// \c true if something may have changed since the last update
+	bool redraw;
+
+	/// \c true if the entire surface must be drawn
+	bool redraw_all;
+
+	/// Time of the last update of the entire surface
+	Uint32 redraw_all_time;
+
+	/// Time when the surface or the window was changed
+	Uint32 changed_time;
+
+	/// \c true for a while after \a changed_time
+	bool changed;
+
+	/// Draw the entire surface now and repeatedly for a while.
+	/** The window system may need some time until it has applied a change of the
+	 *  window, what is drawn until then can be lost or be at the wrong place. */
+	void setChanged() { redraw_all = changed = true; changed_time = SDL_GetTicks(); }
+
+	/// Get the time until the entire surface must be drawn again, regardless of events
+	Uint32 redrawInterval() const { return changed ? 50u : 1000u; }
+
+	/// Get the number of ticks until update() has something to do, unless there is an event
+	Ticks nextUpdate() const;
+
+	/// The part of the surface that was covered by windows in the last update
+	SDL_Rect covered;
+
+	/// The part of the surface that was drawn by the last update
+	SDL_Rect drawn;
+
+	/// Get the part of the surface that is covered by windows
+	SDL_Rect getCovered() const;
+
 public:
 
 	/** Initialize SDL screen with a surface
@@ -1814,7 +1907,14 @@ public:
 	 *  the screen size will not change. This means that either the screen will
 	 *  not be displayed fully, or there will be borders around the screen.
 	 */
-	void setSurface(SDL_Surface *surface) { this->surface = surface; }
+	void setSurface(SDL_Surface *surface) { this->surface = surface; setChanged(); }
+
+	/** Set the picture to show where there are no windows, NULL for black
+	 *
+	 *  The picture is not copied and not freed. It should have the pixel format of the
+	 *  surface, otherwise it will be converted each time it is drawn.
+	 */
+	void setBackground(SDL_Surface *background) { this->background = background; redraw_all = true; }
 
 	/// Retrieve current surface.
 	SDL_Surface *getSurface() { return surface; }
@@ -1823,7 +1923,12 @@ public:
 	void paint(Drawable &d) const override;
 
 	/// Use this to update the SDL surface. The screen must not be locked.
+	/** \p ticks is the current time as returned by getTime(). Returns the number
+	 *  of ticks until it should be called again if there is no event before. */
 	Ticks update(Ticks ticks);
+
+	/// The part of the surface that was changed by the last update(). The width is 0 if there is none.
+	const SDL_Rect &updated() const { return drawn; }
 
 	/// Process an SDL event. Returns \c true if event was handled.
 	bool event(SDL_Event *ev) { return event(*ev); }
@@ -1860,16 +1965,22 @@ class Drawable {
 protected:
 	friend Ticks Screen::update(void *, Ticks);
 	/// The actual pixel buffer.
-	RGB *const buffer;
-	/// Total width of buffer.
-	const int width;
-	/// Total height of buffer.
-	const int height;
+	uint8_t *const buffer;
+	/// Distance between two lines of the buffer in bytes.
+	const int pitch;
+	/// Format of the pixels in the buffer.
+	const PixelFormat format;
+	/// Each pixel is drawn as a block of scale * scale pixels in the buffer.
+	const int scale;
 	/// \c true if \a buffer must be freed by this instance.
 	const bool owner;
 
 	/// Current color.
 	RGB color;
+	/// Current color in the format of the buffer.
+	uint32_t pixel;
+	/// \c true if drawing with the current color changes nothing.
+	bool invisible;
 	/// Current font.
 	const Font *font;
 	/// Current line width.
@@ -1897,6 +2008,16 @@ protected:
 	/// Current position y coordinate.
 	int y;
 
+	/// Return the address of a pixel in the buffer
+	uint8_t *address(int x, int y) const {
+		return buffer + (ptrdiff_t)(y+ty)*scale*pitch + (ptrdiff_t)(x+tx)*scale*(int)format.bytes;
+	}
+
+	/// Fill a rectangle with the current color, which is clipped. The current position is neither used nor changed.
+	void fillBlock(int x, int y, int w, int h);
+
+	friend class BitmapFont;
+
 public:
 	/// Create an empty drawable object with given dimensions.
 	/** Optionally, the area is cleared with a given color (default: fully transparent). */
@@ -1908,6 +2029,13 @@ public:
 	 *  directly to the source surface. If \p fill is not explicitly set, will
 	 *  copy the original surface's contents */
 	Drawable(Drawable &src, RGB clear = 0);
+
+	/// Create a drawable object for existing memory, which is neither cleared nor freed.
+	/** The dimensions are the ones seen by the user of the object. The memory must hold
+	 *  \p scale times as many pixels in both directions. If the format has no alpha
+	 *  component, drawing with a fully transparent color leaves the memory unchanged,
+	 *  all other colors are opaque. */
+	Drawable(void *pixels, int pitch, const PixelFormat &format, int w, int h, int scale = 1);
 
 	/// Shallow-copying copy constructor with clip & translate. See setClipTranslate(int x, int y, int w, int h).
 	Drawable(Drawable &src, int x, int y, int w, int h);
@@ -1923,7 +2051,7 @@ public:
 	    All drawing operations in this window will unconditionally overwrite
 	    earlier content of this window. Only when combining this window with
 	    it's parent, the alpha channel is fully honoured. */
-	void setColor(RGB c) { color = c; };
+	void setColor(RGB c) { color = c; pixel = format.map(c); invisible = !format.hasAlpha() && Color::A(c) == 0; };
 	/// Return the currently selected drawing color.
 	RGB getColor() { return color; };
 
@@ -1954,12 +2082,12 @@ public:
 	int getClipHeight() { return ch; }
 
 	/// Paint a single pixel at the current position.
-	void drawPixel() { if (x >= cx && x < cw && y >= cy && y < ch) buffer[x+tx+(y+ty)*width] = color; };
+	void drawPixel() { fillBlock(x,y,1,1); };
 	/// Paint a single pixel at the given coordinates.
 	void drawPixel(int x, int y) { gotoXY(x,y); drawPixel(); };
 
 	/// Return the pixel color at the current position.
-	RGB getPixel() { if (x >= cx && x < cw && y >= cy && y < ch) return buffer[x+tx+(y+ty)*width]; return Color::Transparent; };
+	RGB getPixel() const;
 	/// Return the pixel color at the given coordinates.
 	RGB getPixel(int x, int y) { gotoXY(x,y); return getPixel(); };
 
@@ -2430,6 +2558,9 @@ public:
  */
 class Input : public Window, public Timer_Callback, public ActionEventSource {
 protected:
+	/// How long the cursor is visible and invisible while blinking.
+	static const Ticks blink_time = 300;
+
 	/// The text entered.
 	String text;
 
@@ -2487,7 +2618,7 @@ public:
 	Input(Window *parent, int x, int y, int w, int h = 0) :
 		Window(parent,x,y,w,(h?h:Font::getFont("input")->getHeight()+10)), ActionEventSource("GUI::Input"),
 		text(""), pos(0), lastpos(0), posx(0), posy(0), start_sel(0), end_sel(0), blink(true), insert(true), multi(h != 0), offset(0), enable_tab_input(false)
-	{ Timer::add(this,30); }
+	{ Timer::add(this,blink_time); }
 
 	~Input() {
 		Timer::remove(this);
@@ -2540,7 +2671,7 @@ public:
 
 	/// Timer callback function
 	Ticks timerExpired(Ticks time) override
-	{ (void)time; blink = !blink; setDirty(); return 30; }
+	{ (void)time; blink = !blink; setDirty(); return blink_time; }
 
 	/// Move the cursor to the end of the text field
 	virtual void posToEnd(void);

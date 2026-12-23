@@ -204,48 +204,62 @@ bool ToplevelWindow::mouseDown(int x, int y, MouseButton button) {
 }
 
 Drawable::Drawable(int w, int h, RGB clear) :
-	buffer(new RGB[w*h]),
-	width(w), height(h),
+	buffer(new uint8_t[(size_t)w*(size_t)h*4u]),
+	pitch(w*4), format(), scale(1),
 	owner(true),
-	color(Color::Black),
 	font(NULL),
 	lineWidth(1),
 	tx(0), ty(0),
 	cx(0), cy(0),
 	cw(w), ch(h),
-    fw(w), fh(h),
+	fw(w), fh(h),
 	x(0), y(0)
 {
+	setColor(Color::Black);
 	this->clear(clear);
 }
 
 Drawable::Drawable(Drawable &src, RGB clear) :
-	buffer(new RGB[src.cw*src.ch]),
-	width(src.cw), height(src.ch),
+	buffer(new uint8_t[(size_t)src.cw*(size_t)src.scale*src.format.bytes*(size_t)src.ch*(size_t)src.scale]),
+	pitch(src.cw*src.scale*(int)src.format.bytes), format(src.format), scale(src.scale),
 	owner(true),
-	color(src.color),
 	font(src.font),
 	lineWidth(src.lineWidth),
 	tx(0), ty(0),
 	cx(0), cy(0),
 	cw(src.cw), ch(src.ch),
-    fw(src.fw), fh(src.fh),
+	fw(src.fw), fh(src.fh),
 	x(src.x), y(src.y)
 {
+	setColor(src.color);
 	if (clear != 0) {
 		this->clear(clear);
 	} else {
-		for (unsigned int h = 0; (int)h < src.ch; h++) {
-			memcpy(buffer+(size_t)src.cw*h,src.buffer+src.width*(h+(size_t)src.ty)+src.tx,4u*(size_t)src.cw);
-		}
+		const uint8_t *s = src.address(0,0);
+		for (int h = 0; h < ch*scale; h++) memcpy(buffer+(ptrdiff_t)h*pitch,s+(ptrdiff_t)h*src.pitch,(size_t)pitch);
 	}
+}
+
+Drawable::Drawable(void *pixels, int pitch, const PixelFormat &format, int w, int h, int scale) :
+	buffer((uint8_t*)pixels),
+	pitch(pitch), format(format), scale(scale),
+	owner(false),
+	font(NULL),
+	lineWidth(1),
+	tx(0), ty(0),
+	cx(0), cy(0),
+	cw(w), ch(h),
+	fw(w), fh(h),
+	x(0), y(0)
+{
+	setColor(Color::Black);
 }
 
 Drawable::Drawable(Drawable &src, int x, int y, int w, int h) :
 	buffer(src.buffer),
-	width(src.width), height(src.height),
+	pitch(src.pitch), format(src.format), scale(src.scale),
 	owner(false),
-	color(src.color),
+	color(src.color), pixel(src.pixel), invisible(src.invisible),
 	font(src.font),
 	lineWidth(src.lineWidth),
 	tx(src.tx+x), ty(src.ty+y),
@@ -261,13 +275,66 @@ Drawable::~Drawable()
 	if (owner) delete[] buffer;
 }
 
+void Drawable::fillBlock(int x, int y, int w, int h)
+{
+	if (x < cx) { w -= cx-x; x = cx; }
+	if (y < cy) { h -= cy-y; y = cy; }
+	if (w > cw-x) w = cw-x;
+	if (h > ch-y) h = ch-y;
+	if (w <= 0 || h <= 0 || invisible) return;
+
+	uint8_t *const first = address(x,y);
+
+	w *= scale; h *= scale;
+	switch (format.bytes) {
+	case 4: {
+		/* the common case, also used for single pixels */
+		uint8_t *row = first;
+		for (; h > 0; h--, row += pitch) {
+			uint32_t *p = (uint32_t*)row;
+			for (int i = 0; i < w; i++) p[i] = pixel;
+		}
+		return; }
+	case 3:
+		for (int i = 0; i < w; i++) {
+#if defined(WORDS_BIGENDIAN)
+			first[i*3+0] = (uint8_t)(pixel >> 16); first[i*3+1] = (uint8_t)(pixel >> 8); first[i*3+2] = (uint8_t)pixel;
+#else
+			first[i*3+0] = (uint8_t)pixel; first[i*3+1] = (uint8_t)(pixel >> 8); first[i*3+2] = (uint8_t)(pixel >> 16);
+#endif
+		}
+		break;
+	default:
+		for (int i = 0; i < w; i++) ((uint16_t*)first)[i] = (uint16_t)pixel;
+		break;
+	}
+
+	for (int i = 1; i < h; i++) memcpy(first+(ptrdiff_t)i*pitch,first,(size_t)w*format.bytes);
+}
+
+RGB Drawable::getPixel() const
+{
+	if (x < cx || x >= cw || y < cy || y >= ch) return Color::Transparent;
+
+	const uint8_t *const p = address(x,y);
+	switch (format.bytes) {
+	case 4: return format.unmap(*(const uint32_t*)p);
+#if defined(WORDS_BIGENDIAN)
+	case 3: return format.unmap(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]);
+#else
+	case 3: return format.unmap(((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]);
+#endif
+	default: return format.unmap(*(const uint16_t*)p);
+	}
+}
+
 void Drawable::clear(RGB clear)
 {
-	for (int y = cy; y < ch; y++) {
-		for (int x = cx; x < cw; x++) {
-			buffer[(y+ty)*width+x+tx] = clear;
-		}
-	}
+	const RGB old = color;
+
+	setColor(clear);
+	fillBlock(cx,cy,cw-cx,ch-cy);
+	setColor(old);
 }
 
 void Drawable::drawDotLine(int x2, int y2)
@@ -309,6 +376,14 @@ void Drawable::drawLine(int x2, int y2)
 {
 	int x0 = x2, x1 = x, y0 = y2, y1 = y;
 	int dx = x2-x1, dy = y2-y1;
+
+	if (lineWidth == 1 && (dx == 0 || dy == 0)) {
+		/* nearly all lines */
+		fillBlock(imin(x1,x2),imin(y1,y2),abs(dx)+1,abs(dy)+1);
+		gotoXY(x0,y0);
+		return;
+	}
+
 	drawPixel();
 
 	if (abs(dx) > abs(dy)) {
@@ -389,7 +464,8 @@ void Drawable::fill()
 	int x0 = x, xmin;
 	RGB color = getPixel();
 
-	if (color == this->color) return;
+	/* compare as stored, the color may have been rounded */
+	if (invisible || color == format.unmap(pixel)) return;
 
 	for (x--; x >= 0 && getPixel() == color; x--) drawPixel();
 	xmin = ++x;
@@ -428,39 +504,35 @@ void Drawable::fillCircle(int d)
 
 void Drawable::fillRect(int w, int h)
 {
-	int x0 = x, y0 = y, w0 = w;
-	for (; h > 0; h--, y++) {
-		for (x = x0, w = w0; w > 0; w--, x++) {
-			drawPixel();
-		}
-	}
-	gotoXY(x0,y0);
+	fillBlock(x,y,w,h);
 }
 
 void Drawable::drawDrawable(Drawable &d, unsigned char alpha)
 {
 	int scw = d.cw, sch = d.ch, w, h;
-	RGB *src, *dest;
+	const int x0 = x, y0 = y;
+	const RGB old = color;
 
-	for (h = imax(d.cy,-ty-y); h < sch && y+h < ch; h++) {
-		src = d.buffer+d.width*((size_t)h+d.ty)+d.tx;
-		dest = buffer+width*((size_t)y+ty+h)+tx+x;
-		for (w = imax(d.cx,-tx-x); w < scw && x+w < cw; w++) {
-			RGB srcb = src[w], destb = dest[w];
+	for (h = imax(d.cy,cy-y0); h < sch && y0+h < ch; h++) {
+		for (w = imax(d.cx,cx-x0); w < scw && x0+w < cw; w++) {
+			RGB srcb = d.getPixel(w,h), destb = getPixel(x0+w,y0+h);
 			unsigned int sop = Color::A(srcb)*((unsigned int)alpha)/255;
 			unsigned int rop = Color::A(destb) + sop - Color::A(destb)*sop/255;
 			if (rop == 0) {
-				dest[w] = Color::Transparent;
+				setColor(Color::Transparent);
 			} else {
 				unsigned int dop = Color::A(destb)*(255-sop)/255;
 				unsigned int magval = ((destb&Color::MagentaMask)*dop+(srcb&Color::MagentaMask)*sop);
-				dest[w] = (((magval&0xffff)/rop)&Color::BlueMask) |
+				setColor((((magval&0xffff)/rop)&Color::BlueMask) |
 					(((magval&0xffff0000)/rop)&Color::RedMask) |
 					((((destb&Color::GreenMask)*dop+(srcb&Color::GreenMask)*sop)/rop)&Color::GreenMask) |
-					(rop<<Color::AlphaShift);
+					(rop<<Color::AlphaShift));
 			}
+			drawPixel();
 		}
 	}
+	setColor(old);
+	gotoXY(x0,y0);
 }
 
 void Drawable::drawText(const Char c, bool interpret)
@@ -499,6 +571,26 @@ void BitmapFont::drawChar(Drawable *d, const Char c) const {
     } else
         prvc = 0;
     dos.loaded_codepage = cpbak;
+
+	if (prvc == 0 && width == 8 && row_step == 8 && col_step == -1 &&
+		widths == NULL && ascents == NULL && char_position == NULL && (character_step&7) == 0) {
+		/* the layout of the VGA fonts, one byte per line. Draw all pixels of a line that are next to each other at once. */
+		const int x = d->getX(), y = d->getY()-ascent;
+
+		ptr = bitmap+(ptrdiff_t)(character_step/8)*(ptrdiff_t)c;
+		for (int row = 0; row < height; row++) {
+			unsigned int bits = background_set ? (unsigned char)~ptr[row] : ptr[row];
+			for (int col = 0; bits != 0; ) {
+				while (!(bits&0x80u)) { bits = (bits<<1)&0xffu; col++; }
+				const int start = col;
+				while (bits&0x80u) { bits = (bits<<1)&0xffu; col++; }
+				d->fillBlock(x+start,y+row,col-start,1);
+			}
+		}
+		d->gotoXY(x+width,d->getY());
+		return;
+	}
+
 #define move(x) (ptr += (((x)+bit)/8-(((x)+bit)<0))*(prvc==1||prvc==2?2:1), bit = ((x)+bit+(((x)+bit)<0?8:0))%8)
 	int ht = prvc==1?16:height, at = prvc==1?11:ascent;
 	int rs = row_step;
@@ -532,20 +624,22 @@ void BitmapFont::drawChar(Drawable *d, const Char c) const {
 	prvc = 0;
 }
 
-void Timer::check_to(unsigned int ticks) {
-	if (ticks >= Timer::ticks) check(ticks - Timer::ticks);
+bool Timer::check_to(unsigned int ticks) {
+	return (ticks >= Timer::ticks) && check(ticks - Timer::ticks);
 }
 
-void Timer::check(unsigned int ticks)
+bool Timer::check(unsigned int ticks)
 {
+	bool expired = false;
+
 	if (timers.empty()) {
 		Timer::ticks += ticks;
-		return;
+		return false;
 	}
 
 	if (Timer::ticks > (Timer::ticks+ticks)) {
 		ticks -= (unsigned int)(-(int)Timer::ticks) - 1u;
-		check((unsigned int)(-(int)Timer::ticks) - 1u);
+		expired = check((unsigned int)(-(int)Timer::ticks) - 1u);
 	}
 
 	std::multimap<unsigned int,Timer_Callback*,Timer::ltuint>::iterator old, i = timers.lower_bound(Timer::ticks+1);
@@ -557,9 +651,13 @@ void Timer::check(unsigned int ticks)
 		old = i;
 		++i;
 		timers.erase(old);
+		expired = true;
 		unsigned int next = c->timerExpired(time);
-		if (next) add(c, time+next-Timer::ticks);
+		/* do not lose the timer if the next time is already over */
+		if (next) add(c, (time+next > Timer::ticks) ? (time+next-Timer::ticks) : next);
 	}
+
+	return expired;
 }
 
 void Timer::remove(const Timer_Callback *const timer)
@@ -1754,6 +1852,15 @@ Screen::Screen(Drawable *d) :
 	this->height = d->getClipHeight();
 }
 
+Screen::Screen(Size width, Size height, Drawable *d) :
+	Window(),
+	buffer(d),
+	buffer_i_alloc(d != NULL)
+{
+	this->width = (int)width;
+	this->height = (int)height;
+}
+
 Screen::~Screen()
 {
     if (buffer_i_alloc) delete buffer;
@@ -1769,7 +1876,7 @@ unsigned int Screen::update(void *surface, unsigned int ticks)
     return 0; // FIXME
     (void)ticks;//UNUSED
 	paintAll(*buffer);
-	RGB *buf = buffer->buffer;
+	RGB *buf = (RGB*)buffer->buffer;
 	for (y = 0; y < height; y++) {
 		for (x = 0; x < width; x++, buf++) {
 			RGB sval = surfaceToRGB(surface);
@@ -2126,91 +2233,140 @@ static const Key SDL_to_GUI(const SDL_keysym &key)
 #endif
 }
 
-/** \brief Internal class that handles different screen bit depths and layouts the SDL way */
-class SDL_Drawable : public Drawable {
-protected:
-	SDL_Surface *const surface;
+/** \brief Convert an SDL pixel format. Returns \c false if it is one that GUI::Drawable cannot draw to. */
+static bool SDL_to_GUI(PixelFormat &f, const SDL_PixelFormat &s)
+{
+	if (s.BytesPerPixel < 2 || s.BytesPerPixel > 4) return false;
+	/* each color needs 4 to 8 bits */
+	if (s.Rloss > 4 || s.Gloss > 4 || s.Bloss > 4) return false;
+	if ((s.Rmask >> s.Rshift) > 0xffu || (s.Gmask >> s.Gshift) > 0xffu || (s.Bmask >> s.Bshift) > 0xffu) return false;
 
-public:
-	SDL_Drawable(int width, int height, RGB clear = Color::Transparent) : Drawable(width, height, clear), surface(SDL_CreateRGBSurfaceFrom(buffer, width, height, 32, width*4, Color::RedMask, Color::GreenMask, Color::BlueMask, Color::AlphaMask)) {
-#if !defined(C_SDL2)
-	    surface->flags |= SDL_SRCALPHA;
-#endif
-	}
-
-	~SDL_Drawable() {
-	    SDL_FreeSurface(surface);
-	}
-
-    static bool get_dest_pix
-    (   char* sp, SDL_PixelFormat *sf, SDL_PixelFormat *df, Uint32* pix )
-    {   Uint8 r, g, b, a;
-               SDL_GetRGBA( *(Uint32*)sp, sf, &r, &g, &b, &a );
-        *pix = SDL_MapRGBA( df, r, g, b, a );
-        return a>0;
-    }
-
-    void update(SDL_Surface *dest, int scale) const {
-        char            *dp, *sp, *sr0, *dr, *dr0;
-        int              x, y, v, h;
-        uint32_t         pix;
-        SDL_PixelFormat *fmt, *df;
-        bool             is_alpha;
-
-        // Direct blitting for pixel-to-pixel scale:
-        if( scale == 1 )
-        {   SDL_BlitSurface(surface, NULL, dest, NULL);
-            return;
-        }
-
-        fmt  = surface->format;
-        df   = dest   ->format;
-        SDL_LockSurface( dest    );
-        SDL_LockSurface( surface );
-        dr0 = (char*)dest   ->pixels;
-        sr0 = (char*)surface->pixels;
-
-        for( y = 0; y < surface->h; y += 1 )
-        {   dp = dr0;
-            sp = sr0;
-            for( x = 0; x < surface->w; x += 1 )
-            {   is_alpha = get_dest_pix( sp, fmt, df, &pix );
-                for( h = 0; h < scale; h += 1 )
-                {   if( is_alpha )
-                    {   memcpy( dp, &pix, df->BytesPerPixel );  }
-                    dp += df->BytesPerPixel;
-                }
-                sp += fmt->BytesPerPixel;
-            }
-            sr0 = sr0 + surface->pitch;
-            
-            dr = dr0 + dest->pitch;
-            for( v = 0; v < scale - 1; v += 1 )
-            {   memcpy( dr, dr0, scale * surface->w * dest->format->BytesPerPixel );
-                dr = dr + dest->pitch;
-            }
-            dr0 = dr;
-        }
-        SDL_UnlockSurface( dest    );
-        SDL_UnlockSurface( surface );
-    }
-};
-
-ScreenSDL::~ScreenSDL() {
+	f.bytes = s.BytesPerPixel;
+	f.rshift = s.Rshift; f.gshift = s.Gshift; f.bshift = s.Bshift;
+	f.rloss = s.Rloss; f.gloss = s.Gloss; f.bloss = s.Bloss;
+	f.ashift = s.Amask ? s.Ashift : 0; f.aloss = s.Amask ? s.Aloss : 8;
+	return true;
 }
 
-ScreenSDL::ScreenSDL(SDL_Surface *surface, int scale) : Screen(new SDL_Drawable(surface->w/scale, surface->h/scale)), surface(surface), downx(0), downy(0), lastclick(0), lastdown(0), scale(scale) {
-	current_abs_time = start_abs_time = SDL_GetTicks();
-	current_time = 0;
+ScreenSDL::~ScreenSDL() {
+	if (shadow != NULL) SDL_FreeSurface(shadow);
+}
+
+ScreenSDL::ScreenSDL(SDL_Surface *surface, int scale) : Screen((Size)(surface->w/scale), (Size)(surface->h/scale), NULL), surface(surface), downx(0), downy(0), lastclick(0), lastdown(0), scale(scale), background(NULL), shadow(NULL), redraw(true), redraw_all(true), redraw_all_time(0), changed_time(0), changed(false) {
+	setChanged();
+	memset(&covered,0,sizeof(covered));
+	memset(&drawn,0,sizeof(drawn));
+
+	/* the timers do not start at zero again if there was another screen before */
+	current_time = Timer::now();
+	current_abs_time = SDL_GetTicks();
+	start_abs_time = current_abs_time - current_time;
+}
+
+SDL_Rect ScreenSDL::getCovered() const {
+	int x1 = width, y1 = height, x2 = 0, y2 = 0;
+	SDL_Rect r;
+
+	for (std::list<Window *>::const_iterator i = children.begin(); i != children.end(); ++i) {
+		const Window *w = *i;
+		if (!w->visible) continue;
+		x1 = imin(x1,w->x); x2 = imax(x2,w->x+w->width);
+		y1 = imin(y1,w->y); y2 = imax(y2,w->y+w->height);
+	}
+	x1 = imax(x1,0); x2 = imin(x2,imin(width,surface->w/scale));
+	y1 = imax(y1,0); y2 = imin(y2,imin(height,surface->h/scale));
+
+	memset(&r,0,sizeof(r));
+	if (x1 < x2 && y1 < y2) {
+		r.x = x1*scale; r.w = (x2-x1)*scale;
+		r.y = y1*scale; r.h = (y2-y1)*scale;
+	}
+	return r;
+}
+
+Ticks ScreenSDL::nextUpdate() const
+{
+	const Uint32 spent = SDL_GetTicks() - redraw_all_time;
+	const Ticks redraw_ticks = (spent < redrawInterval()) ? (redrawInterval() - spent) : 1u;
+	const Ticks timer_ticks = Timer::next();
+
+	return (timer_ticks != 0 && timer_ticks < redraw_ticks) ? timer_ticks : redraw_ticks;
 }
 
 Ticks ScreenSDL::update(Ticks ticks)
 {
-	Timer::check_to(ticks);
-	paintAll(*buffer);
-	static_cast<SDL_Drawable*>(buffer)->update(surface, scale);
+	drawn.w = drawn.h = 0;
 
-	return Timer::next();
+	if (Timer::check_to(ticks)) redraw = true;
+
+	/* Show everything once in a while, in case that something else damaged the
+	 * contents of the window without an event. */
+	const Uint32 now = SDL_GetTicks();
+	if ((Uint32)(now - redraw_all_time) >= redrawInterval()) redraw_all = true;
+	if (changed && (Uint32)(now - changed_time) >= 1000u) changed = false;
+
+	if (!redraw && !redraw_all) return nextUpdate();
+
+	const SDL_Rect current = getCovered();
+	if (redraw_all) {
+		drawn.x = drawn.y = 0;
+		drawn.w = surface->w; drawn.h = surface->h;
+		redraw_all_time = now;
+	} else if (covered.w == 0) {
+		drawn = current;
+	} else if (current.w == 0) {
+		drawn = covered;
+	} else {
+		/* where the windows are now and where they were before */
+		const int x2 = imax(current.x+current.w,covered.x+covered.w);
+		const int y2 = imax(current.y+current.h,covered.y+covered.h);
+		drawn.x = imin(current.x,covered.x); drawn.w = x2-drawn.x;
+		drawn.y = imin(current.y,covered.y); drawn.h = y2-drawn.y;
+	}
+	covered = current;
+	redraw = redraw_all = false;
+	if (drawn.w == 0) return nextUpdate();
+
+	SDL_Surface *target = surface;
+	PixelFormat fmt;
+
+	if (!SDL_to_GUI(fmt,*surface->format)) {
+		if (shadow != NULL && (shadow->w != surface->w || shadow->h != surface->h)) {
+			SDL_FreeSurface(shadow);
+			shadow = NULL;
+		}
+		if (shadow == NULL)
+			shadow = SDL_CreateRGBSurface(SDL_SWSURFACE,surface->w,surface->h,32,Color::RedMask,Color::GreenMask,Color::BlueMask,0);
+		if (shadow == NULL || !SDL_to_GUI(fmt,*shadow->format)) {
+			drawn.w = drawn.h = 0;
+			return nextUpdate();
+		}
+		target = shadow;
+	}
+
+	/* SDL changes the rectangles to the part that was used */
+	SDL_Rect src = drawn, dst = drawn;
+	if (background == NULL || drawn.x+drawn.w > background->w || drawn.y+drawn.h > background->h)
+		SDL_FillRect(target,&dst,SDL_MapRGB(target->format,0,0,0));
+	if (background != NULL) {
+		dst = drawn;
+		SDL_BlitSurface(background,&src,target,&dst);
+	}
+
+	if (!SDL_MUSTLOCK(target) || SDL_LockSurface(target) == 0) {
+		{
+			Drawable d(target->pixels,target->pitch,fmt,imin(width,target->w/scale),imin(height,target->h/scale),scale);
+			paintAll(d);
+		}
+		if (SDL_MUSTLOCK(target)) SDL_UnlockSurface(target);
+	}
+
+	if (target != surface) {
+		src = drawn; dst = drawn;
+		SDL_BlitSurface(target,&src,surface,&dst);
+	}
+
+	return nextUpdate();
 }
 
 void ScreenSDL::watchTime() {
@@ -2219,12 +2375,21 @@ void ScreenSDL::watchTime() {
 }
 
 void ScreenSDL::paint(Drawable &d) const {
-	d.clear(Color::Transparent);
+	/* the background was already drawn by update() */
 	test(d);
 }
 
 bool ScreenSDL::event(SDL_Event &event) {
 	bool rc;
+
+	/* The state of the windows only changes by events and timers. The contents of
+	 * the real window may be lost if it was covered, hidden or moved. */
+	redraw = true;
+#if defined(C_SDL2)
+	if (event.type == SDL_WINDOWEVENT) setChanged();
+#else
+	if (event.type == SDL_VIDEOEXPOSE || event.type == SDL_ACTIVEEVENT || event.type == SDL_VIDEORESIZE) setChanged();
+#endif
 
 #if defined(C_SDL2)
     /* handle mouse events only if it comes from the mouse.
