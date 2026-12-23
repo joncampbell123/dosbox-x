@@ -517,12 +517,13 @@ long messages to each MIDI out):
   - Fixed: the DSP program is prepared once (dsp_prepare), about 80 ms per second. The same output, bit
     for bit, as before with 120000 samples of random programs and one second of Windows' program.
     Under the same load 12 of 12 starts have the full desktop after 70 s.
-  - **Open: the floor of the automatic cycles** (CPU_CYCLES_LOWER_LIMIT, 200 per ms) is still low
-    enough for this on a busier host or with another cause. Tried with 2000: with twice the load 4
-    of 12 starts got to the task bar or icons in 100 s against 0 of 12 (no failures in either); with
-    the old DSP code and the first load no failure in 30 starts. Not in the tree: it changes
-    cycles=max for everything. Going below that saves little, as the rest of the emulation (the card,
-    the display) costs the same then.
+  - [x] The floor of the automatic cycles was 200 per ms, low enough for this on a busier host or with
+    another cause; now 2000 (CPU_CYCLES_AUTO_FLOOR, times the percentage of cycles=max). With twice
+    the load 4 of 12 starts got to the task bar or icons in 100 s against 0 of 12; with the old DSP
+    code and the first load no failure in 30 starts. DOS (Doom, Quake, Blood, Abuse, Crystal Dream,
+    Blackthorne's setup; normal and dynamic_x86): the same on a quiet host and with 6-9 busy loops per
+    CPU, where the cycles stay above the floor. With 14 loops and a forced hq3x scaler the floor is
+    reached: 81-86% of real time instead of 87-93%, and the programs get further.
 
 Not tested:
 - DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's
