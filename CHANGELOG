@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Sound Blaster Live!: the card's effects processor (DSP) program
+    takes less than half the host CPU time (the driver has it run all the
+    time, also in silence; output unchanged). With cycles=max on a busy host
+    the card left Windows 98 so few cycles that the desktop did not finish
+    loading, or Windows or DOSBox-X stopped with an error during startup. A
+    DSP program that skips past its end can no longer hang DOSBox-X.
   - [AI] Keyboard controller: a key pressed while an answer of the
     controller is unread no longer overwrites it; the next byte waits until
     port 60h is read. In Windows 2000 and XP, a key pressed during startup

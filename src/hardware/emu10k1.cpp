@@ -214,6 +214,15 @@ struct EMU10K1_DSPInstr {
 	uint16_t	r = 0x40, a = 0x40, x = 0x40, y = 0x40;
 };
 
+/* an instruction as dsp_run() executes it (see dsp_prepare) */
+struct EMU10K1_DSPOp {
+	uint8_t		op = DSP_SKIP;
+	bool		result_only = false;		/* nothing sees its accumulator and condition codes */
+	uint16_t	r = 0x40, a = 0x40, x = 0x40, y = 0x40;
+	const uint32_t	*pa = NULL, *px = NULL, *py = NULL;	/* the operands that are plain memory, else NULL */
+	uint32_t	*pr = NULL;
+};
+
 /* the state of a voice's modulation engine (envelopes, LFOs, filter), not visible in registers */
 enum { ENV_OFF = 0, ENV_DELAY, ENV_ATTACK, ENV_HOLD, ENV_DECAY, ENV_RELEASE };
 struct EMU10K1_VoiceState {
@@ -262,6 +271,13 @@ public:
 	/* DSP */
 	EMU10K1_DSPInstr code[512];
 	unsigned int	code_len = 0;		/* instructions up to the last one that does something */
+	EMU10K1_DSPOp	ops[512];		/* the program prepared for dsp_run() */
+	unsigned int	ops_len = 0;
+	bool		ops_dirty = true;	/* the microcode changed since */
+	uint32_t	dsp_sink = 0;		/* takes the results written nowhere */
+	uint8_t		tank_op[2][0xA0];	/* the tank registers that read or clear [0] and write [1] */
+	unsigned int	tank_ops[2] = {};
+	bool		tank_dirty = true;	/* the flags of the tank addresses changed since */
 	uint32_t	io[0x40] = {};		/* FX buses, inputs, outputs, FX capture */
 	int64_t		acc = 0;		/* the accumulator: the last result before saturation */
 	uint32_t	ccr = 0;
@@ -312,7 +328,9 @@ public:
 	void dsp_decode(unsigned int i);
 	uint32_t dsp_rd(unsigned int o);
 	void dsp_wr(unsigned int o,uint32_t v);
+	void dsp_prepare(void);
 	void dsp_run(void);
+	void tram_prepare(void);
 	void tram_step(void);
 	int32_t out_gain(unsigned int side) const;
 	void render(Bitu len);
@@ -402,6 +420,7 @@ void EMU10K1::reset(void) {
 	memset(dsp,0,sizeof(dsp));
 	for (unsigned int i=0;i < 512;i++) code[i] = EMU10K1_DSPInstr();
 	code_len = 0;
+	ops_dirty = tank_dirty = true;
 	memset(io,0,sizeof(io));
 	memset(itram,0,sizeof(itram));
 	acc = 0;
@@ -664,6 +683,7 @@ void EMU10K1::ptr_write(unsigned int reg,unsigned int chn,uint32_t v) {
 	else if (reg >= 0x100 && reg < 0x800) {
 		dsp[reg - 0x100] = v;
 		if (reg >= 0x400) dsp_decode((reg - 0x400u) >> 1u);
+		else if (reg >= 0x300) tank_dirty = true;
 	}
 }
 
@@ -714,6 +734,7 @@ void EMU10K1::dsp_decode(unsigned int i) {
 	d.a = (uint16_t)(hi & 0x3FFu);
 	d.x = (uint16_t)((lo >> 10u) & 0x3FFu);
 	d.y = (uint16_t)(lo & 0x3FFu);
+	ops_dirty = true;
 	/* the program ends after the last instruction that is not a SKIP of nothing */
 	code_len = 0;
 	for (unsigned int n=512;n > 0;n--) {
@@ -847,12 +868,76 @@ static inline uint32_t acc_sat(int64_t acc,uint32_t &cc) {
 	return dsp_sat(acc >> 31,cc);
 }
 
+/* The program runs 48000 times a second, silence or not, so it is prepared after a change of the
+ * microcode: operands that are plain memory get pointers, the SKIPs that skip nothing and store nothing
+ * are left out if no SKIP can skip (it counts instructions), and an instruction is marked result_only if
+ * the next one replaces the condition codes and the accumulator without reading them. A SKIP reads the
+ * condition codes, and after an instruction other than SKIP the next one always runs. */
+void EMU10K1::dsp_prepare(void) {
+	ops_dirty = false;
+	ops_len = 0;
+	bool skips = false;
+	for (unsigned int i=0;i < code_len;i++) {
+		if (code[i].op == DSP_SKIP && code[i].y != 0x40) skips = true;
+	}
+	for (unsigned int i=0;i < code_len;i++) {
+		const EMU10K1_DSPInstr &c = code[i];
+		EMU10K1_DSPOp &d = ops[ops_len];
+		d.op = c.op; d.r = c.r; d.a = c.a; d.x = c.x; d.y = c.y;
+		const auto src = [this](unsigned int o) -> const uint32_t* {
+			if (o < 0x40u) return &io[o];
+			if (o < 0x56u) return &dsp_const[o - 0x40u];
+			if (o >= 0x100u && o < 0x200u) return &dsp[o - 0x100u];
+			return NULL;
+		};
+		d.pa = src(c.a); d.px = src(c.x); d.py = src(c.y);
+		if (c.r < 0x40u) d.pr = &io[c.r];
+		else if (c.r < 0x100u) d.pr = (c.r == 0x5Au) ? NULL : &dsp_sink;
+		else if (c.r < 0x200u) d.pr = &dsp[c.r - 0x100u];
+		else d.pr = NULL;
+		/* (a noise operand gives a new value every read: such a SKIP stays) */
+		if (c.op == DSP_SKIP && !skips && d.pr == &dsp_sink &&
+			c.a != 0x58u && c.a != 0x59u && c.x != 0x58u && c.x != 0x59u) continue;
+		d.result_only = false;
+		ops_len++;
+	}
+	for (unsigned int i=0;i + 1u < ops_len;i++) {
+		const EMU10K1_DSPOp &n = ops[i + 1u];
+		ops[i].result_only = ops[i].op != DSP_SKIP && n.op != DSP_SKIP && n.op != DSP_MACMV &&
+			n.a != 0x56u && n.x != 0x56u && n.y != 0x56u;
+	}
+}
+
 void EMU10K1::dsp_run(void) {
 	if (glob[REG_DBG - 0x40] & DBG_SINGLE_STEP) return;
-	for (unsigned int pc=0;pc < code_len;pc++) {
-		const EMU10K1_DSPInstr &d = code[pc];
-		const uint32_t a = dsp_rd(d.a), x = dsp_rd(d.x), y = dsp_rd(d.y);
+	if (ops_dirty) dsp_prepare();
+	for (unsigned int pc=0;pc < ops_len;pc++) {
+		const EMU10K1_DSPOp &d = ops[pc];
+		const uint32_t a = d.pa ? *d.pa : dsp_rd(d.a), x = d.px ? *d.px : dsp_rd(d.x), y = d.py ? *d.py : dsp_rd(d.y);
 		const int64_t sa = (int32_t)a, sx = (int32_t)x, sy = (int32_t)y;
+		if (d.result_only && d.a != 0x56u) {	/* the same results as below; the sums of 32 bit operands fit in 64 bits */
+			uint32_t r, cc = 0;
+			switch (d.op) {
+				case DSP_MACS:		r = dsp_sat((sa * 2147483648LL + sx * sy) >> 31,cc); break;
+				case DSP_MACS1:		r = dsp_sat((sa * 2147483648LL - sx * sy) >> 31,cc); break;
+				case DSP_MACW:		r = (uint32_t)((sa * 2147483648LL + sx * sy) >> 31); break;
+				case DSP_MACW1:		r = (uint32_t)((sa * 2147483648LL - sx * sy) >> 31); break;
+				case DSP_MACINTS:	r = dsp_sat(sa + sx * sy,cc); break;
+				case DSP_MACINTW:	r = (uint32_t)(sa + sx * sy) & 0x7FFFFFFFu; break;
+				case DSP_ACC3:		r = dsp_sat(sa + sx + sy,cc); break;
+				case DSP_MACMV:		r = a; break;
+				case DSP_ANDXOR:	r = (a & x) ^ y; break;
+				case DSP_TSTNEG:	r = (sa >= sy) ? x : ~x; break;
+				case DSP_LIMIT:		r = (sa >= sy) ? x : y; break;
+				case DSP_LIMIT1:	r = (sa < sy) ? x : y; break;
+				case DSP_LOG:		r = dsp_log(a,x,y); break;
+				case DSP_EXP:		r = dsp_exp(a,x,y); break;
+				default:		r = acc_sat(acc_add(sa * 2147483648LL,sx * (sy - sa)),cc); break; /* INTERP */
+			}
+			if (d.pr) *d.pr = r;
+			else dsp_wr(d.r,r);
+			continue;
+		}
 		const int64_t p = sx * sy;
 		/* A in the accumulator's scale (31 fraction bits below the integer part); the accumulator
 		 * itself as operand A keeps its full precision */
@@ -914,7 +999,7 @@ void EMU10K1::dsp_run(void) {
 				}
 				const bool skip = (mode & 1u) ? (t[0] && t[1] && t[2]) : (t[0] || t[1] || t[2]);
 				dsp_wr(d.r,f);
-				if (skip) pc += y;
+				if (skip) pc += std::min(y,ops_len - pc);	/* past the end: the end */
 				continue;
 			}
 		}
@@ -966,15 +1051,25 @@ static uint32_t emu_tram_decode(uint16_t w) {
  * 80h; ALIGN there is not measured, not done). CLEAR clears the data register: a read with CLEAR reads
  * 0 (the memory kept), a write with CLEAR writes 0. Not emulated: the external memory's write latency
  * (very short delays sometimes read the previous lap on the card). */
+void EMU10K1::tram_prepare(void) {	/* the program itself changes the addresses only, not the flags */
+	tank_dirty = false;
+	tank_ops[0] = tank_ops[1] = 0;
+	for (unsigned int i=0;i < 0xA0u;i++) {
+		const uint32_t t = dsp[0x200u + i];
+		if (t & TRAM_WRITE) tank_op[1][tank_ops[1]++] = (uint8_t)i;
+		else if (t & TRAM_READ) tank_op[0][tank_ops[0]++] = (uint8_t)i;
+	}
+}
+
 void EMU10K1::tram_step(void) {
+	if (tank_dirty) tram_prepare();
 	const uint32_t tcb = glob[REG_TCB - 0x40] & 0xFFFFF000u;
 	const uint32_t esize = (16384u << (glob[REG_TCBS - 0x40] & 7u)) / 2u; /* external, in 16 bit samples */
 	for (unsigned int pass=0;pass < 2;pass++) {
-		const uint32_t want = pass ? TRAM_WRITE : TRAM_READ;
-		for (unsigned int i=0;i < 0xA0u;i++) {
+		for (unsigned int k=0;k < tank_ops[pass];k++) {
+			const unsigned int i = tank_op[pass][k];
 			const uint32_t t = dsp[0x200u + i];
-			if (pass == 0 && !(t & TRAM_WRITE) && (t & TRAM_CLEAR) && (t & TRAM_READ)) { dsp[0x100u + i] = 0; continue; }
-			if ((t & (TRAM_READ | TRAM_WRITE)) == 0 || ((t & TRAM_WRITE) ? TRAM_WRITE : TRAM_READ) != want) continue;
+			if (pass == 0 && (t & TRAM_CLEAR)) { dsp[0x100u + i] = 0; continue; }
 			uint32_t &data = dsp[0x100u + i];
 			if (t & TRAM_CLEAR) data = 0;
 			if (i < 0x80u) {
@@ -984,7 +1079,7 @@ void EMU10K1::tram_step(void) {
 				else data = (uint32_t)itram[pos];
 			}
 			else if (tcb != 0) {
-				const PhysPt pos = (PhysPt)(tcb + (((t & 0xFFFFFu) + dbac) % esize) * 2u);
+				const PhysPt pos = (PhysPt)(tcb + (((t & 0xFFFFFu) + dbac) & (esize - 1u)) * 2u);
 				if (pass) phys_writew(pos,emu_tram_encode(data));
 				else data = emu_tram_decode(phys_readw(pos));
 			}
@@ -1829,6 +1924,7 @@ void POD_Load_EMU10K1(std::istream& stream) {
 	emu_state(in,*e,emu10k1_pci->config);
 
 	for (unsigned int i=0;i < 512;i++) e->dsp_decode(i);
+	e->tank_dirty = true;
 	e->base = (uint16_t)(host_readd(emu10k1_pci->config+0x10) & 0xFFE0u);
 	e->io_enabled = (emu10k1_pci->config[0x04] & 0x01) != 0;
 	e->install_io();
