@@ -504,9 +504,17 @@ long messages to each MIDI out):
 - Windows 98 (ACPI, dynamic_x86) with Creative's driver works, no interrupt loop.
 - About 30 ms of the 3 s are off in most recordings, cause not known (the driver's interrupts
   were on time in one traced run).
-- A copy of an older Windows 98 installation with the driver installed: at the first start the
-  desktop stayed empty for more than 2 minutes, and the build from before the change ended in safe
-  mode. Not investigated; a new installation reaches the desktop with both builds.
+- An older Windows 98 installation with the driver installed is fine on a quiet host (desktop within
+  46 s after the restart, sound and MIDI work). The build from before the IPR change hangs there when
+  a program opens MIDI in.
+- **Open: with the card, Windows 98 does not start properly on a busy host** (DOSBox-X on a CPU
+  shared with two busy loops, 2026-12-22). The desktop stays empty as long as the load lasts (0 of
+  30 starts with icons after 80 s; without the card 6 of 6 on dynamic_x86) and goes on when it ends.
+  9 of 62 starts under load with the card failed for good: "BIOS error: POST function called while in
+  protected/vm86 mode" (DOSBox-X quits) or a fatal exception 0E in Windows. Seen on normal,
+  dynamic_x86 and dynamic_rec, also before the level triggered interrupts, so not from a dynamic
+  core. Idea, not checked: the card's interrupts come at the rate of the emulated time and take all
+  the cycles the slowed down guest gets, then the handler nests or the stack overflows.
 
 Not tested:
 - DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's
