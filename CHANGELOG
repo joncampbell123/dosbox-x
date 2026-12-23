@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Sound Blaster Live!: works with the driver of Windows XP. The MIDI
+    bits of the interrupt status were always set, and that driver then
+    ignores the card's interrupts: no sound, and a hang with level triggered
+    interrupts. They are set only while the MIDI interrupts are enabled.
   - [AI] Level triggered interrupts: with a PCI bus, the interrupt
     controller has the edge/level control registers (ports 4D0h/4D1h), and
     an interrupt set to level comes again as long as the device holds it.

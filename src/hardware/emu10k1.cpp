@@ -305,6 +305,7 @@ public:
 	void ac97_write(unsigned int reg,uint16_t v);
 
 	void uart_command(uint8_t cmd);
+	void midi_int_enable(uint32_t en);
 	void uart_rx_push(uint8_t b);
 	uint8_t uart_rx_pop(void);
 
@@ -392,7 +393,7 @@ void EMU10K1::install_io(void) {
 void EMU10K1::reset(void) {
 	ptr = inte = hcfg = 0;
 	legacy_update();
-	ipr = IPR_MIDITRANSBUFEMPTY;
+	ipr = 0;
 	timer = 0;
 	memset(chreg,0,sizeof(chreg));
 	for (unsigned int v=0;v < 64;v++) vs[v] = EMU10K1_VoiceState();
@@ -551,20 +552,32 @@ void EMU10K1::ac97_write(unsigned int reg,uint16_t v) {
 
 void EMU10K1::uart_rx_push(uint8_t b) {
 	if (rx_count < sizeof(rx_fifo)) rx_fifo[rx_count++] = b;
-	ipr |= IPR_MIDIRECVBUFEMPTY;
+	if (inte & INTE_MIDIRXENABLE) ipr |= IPR_MIDIRECVBUFEMPTY;
 }
 
 uint8_t EMU10K1::uart_rx_pop(void) {
 	if (rx_count == 0) return 0xFF;
 	const uint8_t b = rx_fifo[0];
 	memmove(rx_fifo,rx_fifo + 1,--rx_count);
+	if (rx_count == 0) ipr &= ~IPR_MIDIRECVBUFEMPTY;	/* XP's driver only reads the data */
 	return b;
+}
+
+/* The MIDI bits of IPR are latched on the event, but only while their interrupt is enabled: XP's driver
+ * (emu10k1m.sys) never enables them, and its handler takes an interrupt with one of them set as not its own,
+ * even with its timer interrupt pending. The transmitter is always empty (en: the INTE bits just set). */
+void EMU10K1::midi_int_enable(uint32_t en) {
+	if (en & INTE_MIDITXENABLE) ipr |= IPR_MIDITRANSBUFEMPTY;
+	if ((en & INTE_MIDIRXENABLE) && rx_count != 0) ipr |= IPR_MIDIRECVBUFEMPTY;
+	if (!(inte & INTE_MIDITXENABLE)) ipr &= ~IPR_MIDITRANSBUFEMPTY;
+	if (!(inte & INTE_MIDIRXENABLE)) ipr &= ~IPR_MIDIRECVBUFEMPTY;
 }
 
 void EMU10K1::uart_command(uint8_t cmd) {
 	if (cmd == 0xFF) {		/* reset: back to intelligent mode */
 		uart_mode = false;
 		rx_count = 0;
+		ipr &= ~IPR_MIDIRECVBUFEMPTY;
 		uart_rx_push(0xFE);
 	}
 	else if (cmd == 0x3F) {		/* enter UART mode */
@@ -1590,12 +1603,15 @@ void EMU10K1::write(unsigned int off,unsigned int len,uint32_t v) {
 			}
 			update_irq();
 			break;
-		case EMU_INTE:
+		case EMU_INTE: {
+			const uint32_t old = inte;
 			inte = (inte & ~m) | (v & m);
+			midi_int_enable(inte & ~old);
 			legacy_update();
 			update_timer();
 			update_irq();
 			break;
+		}
 		case EMU_WC:
 			break;
 		case EMU_HCFG:
@@ -1606,12 +1622,12 @@ void EMU10K1::write(unsigned int off,unsigned int len,uint32_t v) {
 		case 0x18:
 			if (m & 0x000000FFu) {		/* MUDATA */
 				if (uart_mode) MIDI_RawOutByte((uint8_t)v);
-				ipr |= IPR_MIDITRANSBUFEMPTY;	/* sent at once */
+				if (inte & INTE_MIDITXENABLE) ipr |= IPR_MIDITRANSBUFEMPTY;	/* sent at once */
 				update_irq();
 			}
 			if (m & 0x0000FF00u) {		/* MUCMD */
 				uart_command((uint8_t)(v >> 8u));
-				ipr |= IPR_MIDITRANSBUFEMPTY;
+				if (inte & INTE_MIDITXENABLE) ipr |= IPR_MIDITRANSBUFEMPTY;
 				update_irq();
 			}
 			if (m & 0xFFFF0000u) {		/* TIMER */
@@ -1817,6 +1833,7 @@ void POD_Load_EMU10K1(std::istream& stream) {
 	e->io_enabled = (emu10k1_pci->config[0x04] & 0x01) != 0;
 	e->install_io();
 	e->legacy_update();
+	e->midi_int_enable(0);	/* older states have the MIDI bits of IPR set always */
 	/* irq_raised is as saved: the PIC restores its own request lines. The timer event is started by
 	 * EMU10K1_RestoreEvents(). */
 	e->timer_running = false;
