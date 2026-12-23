@@ -10501,6 +10501,9 @@ fresh_boot:
                 // kill switch (see instances of throw(0) and throw(1) elsewhere in DOSBox)
                 run_machine = false;
                 dos_kernel_shutdown = false;
+#if C_DEBUG
+                DEBUG_CleanupBegin(); /* until DOSBox-X exits */
+#endif
             }
         }
         catch (...) {

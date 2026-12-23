@@ -200,6 +200,7 @@ extern int debuggerrun;
 int debugrunmode=0;
 bool runnormal=false;
 bool inhibit_int_breakpoint=false;
+static bool debug_cleanup=false; /* see DEBUG_CleanupBegin */
 
 void DEBUG_DrawInput(void) {
     DrawInput();
@@ -1110,6 +1111,7 @@ void CBreakpoint::ShowList(void)
 
 bool DEBUG_Breakpoint(void)
 {
+	if (debug_cleanup) return false;
 	if (inhibit_int_breakpoint) return false; /* or else stepping over INT 21h when BPINT 21h does nothing */
 	/* First get the physical address and check for a set Breakpoint */
 	if (!CBreakpoint::CheckBreakpoint(SegValue(cs),reg_eip)) return false;
@@ -1121,6 +1123,7 @@ bool DEBUG_Breakpoint(void)
 
 bool DEBUG_IntBreakpoint(uint8_t intNum)
 {
+	if (debug_cleanup) return false;
 	if (inhibit_int_breakpoint) return false; /* or else stepping over INT 21h when BPINT 21h does nothing */
 	/* First get the physical address and check for a set Breakpoint */
 	PhysPt where=(PhysPt)GetAddress(SegValue(cs),reg_eip);
@@ -5700,7 +5703,7 @@ void DEBUG_WarnDynamic(void) {
 bool tohide=true;
 static bool hidedebugger=false;
 void DEBUG_Enable_Handler(bool pressed) {
-	if (!pressed || control->opt_display2)
+	if (!pressed || control->opt_display2 || debug_cleanup)
 		return;
 
 	CPU_SyncState();
@@ -6492,8 +6495,37 @@ void DEBUG_CheckExecuteBreakpoint(uint16_t seg, uint32_t off)
 #endif
 }
 
+/* DOSBox-X quits or restarts by an exception, and the code that cleans up can call the guest's BIOS or DOS:
+ * closing a file that was written to reads the date and time with INT 21h. With the machine stopped in the
+ * debugger that call would never return. Until DEBUG_CleanupEnd() the machine runs, and nothing stops it. */
+static bool debug_cleanup_loop = false,debug_cleanup_debugging = false;
+
+void DEBUG_CleanupBegin(void) {
+	if (debug_cleanup) return;
+	debug_cleanup = true;
+	exitLoop = false;
+	debug_cleanup_loop = DOSBOX_GetLoop() == DEBUG_Loop;
+	if (debug_cleanup_loop) DOSBOX_SetNormalLoop();
+	debug_cleanup_debugging = debugging;
+	debugging = false; /* or else PIC_RunQueue() does not let the CPU run */
+#if !C_HEAVY_DEBUG
+	CBreakpoint::DeactivateBreakpoints(); /* they are INT 3 instructions in guest memory */
+#endif
+}
+
+void DEBUG_CleanupEnd(void) {
+	if (!debug_cleanup) return;
+	debug_cleanup = false;
+	if (debug_cleanup_loop) DOSBOX_SetLoop(&DEBUG_Loop);
+	debugging = debug_cleanup_debugging;
+#if !C_HEAVY_DEBUG
+	if (!debugging || debug_running) CBreakpoint::ActivateBreakpoints();
+#endif
+}
+
 Bitu DEBUG_EnableDebugger(void)
 {
+	if (debug_cleanup) return 0;
 	exitLoop = true;
 	CPU_SyncState();
 
@@ -7045,6 +7077,7 @@ bool DEBUG_NeedsEmulatedCore(void) {
 
 #if C_HEAVY_DEBUG
 bool DEBUG_HeavyIsBreakpoint(void) {
+	if (debug_cleanup) return false;
 #if defined(C_DOSBOX_AGENT)
 	const bool agent_trace_was_active = agent_trace_active;
     if (agent_trace_active) {

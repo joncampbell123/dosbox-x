@@ -31,6 +31,7 @@
 #include "menu.h"
 #include "cpu.h"
 #include "callback.h"
+#include "debug.h"
 #include "dos_inc.h"
 #include "support.h"
 #include "mapper.h"
@@ -2578,12 +2579,18 @@ void SHELL_Run() {
 #endif
 	}
 	catch (...) {
+#if C_DEBUG
+		DEBUG_CleanupBegin(); /* the shell closes its files, which can call the guest */
+#endif
 		delete first_shell;
 		first_shell = nullptr;//Make clear that it shouldn't be used anymore
 		prepared = false;
 		dos_shell_running_program = false;
 #if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
 		Reflect_Menu();
+#endif
+#if C_DEBUG
+		DEBUG_CleanupEnd();
 #endif
 		throw;
 	}
@@ -3025,12 +3032,18 @@ void CONFIGSHELL_Run() {
 #endif
 	}
 	catch (...) {
+#if C_DEBUG
+		DEBUG_CleanupBegin(); /* the shell closes its files, which can call the guest */
+#endif
 		delete first_shell;
 		first_shell = nullptr;//Make clear that it shouldn't be used anymore
 		prepared = false;
 		dos_shell_running_program = false;
 #if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU
 		Reflect_Menu();
+#endif
+#if C_DEBUG
+		DEBUG_CleanupEnd();
 #endif
 		throw;
 	}

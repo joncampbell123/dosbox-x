@@ -1,4 +1,8 @@
 Next version:
+  - [AI] Debugger: DOSBox-X no longer hangs when it is closed while the
+    machine is stopped in the debugger and a batch file or command has
+    its output redirected to a file. Breakpoints do not stop the machine
+    while it closes either.
   - [AI] PC-98: the DOS functions to set the date and time (INT 21h
     AH=2Bh/2Dh), and with them the DATE and TIME commands, now set the
     calendar. They had no effect before. Like the clock of the IBM PC
