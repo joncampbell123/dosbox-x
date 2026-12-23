@@ -14875,6 +14875,17 @@ private:
 		PowerButtonClicks = 0; /* a click from before the load is not for this guest */
 	}
 } dummy_apm;
+
+/* save states: the PC-98 calendar as the guest set it, as a difference from the host clock, so that it goes on
+ * while the state is not loaded. Optional: states saved before it load, but the calendar stays as it is. */
+class SerializePC98Calendar : public SerializeGlobalPOD {
+public:
+	SerializePC98Calendar() : SerializeGlobalPOD("PC98_Calendar") {
+		registerPOD(pc98_calendar_offset);
+	}
+
+	bool optional() const override { return true; }
+} dummy_pc98_calendar;
 }
 
 void BIOS_Enter_Boot_Phase(void) {

@@ -1346,6 +1346,31 @@ static void DOS_GetSystemDate(void) {
     }
 }
 
+/* PC-98: the date and time are in the calendar of the BIOS, and only together */
+static void DOS_SetCalendarPC98(const unsigned int year,const unsigned int month,const unsigned int day,
+    const unsigned int hour,const unsigned int minute,const unsigned int second) {
+    static const uint8_t before[12] = {0,3,2,5,0,3,5,1,4,6,2,4};
+    const unsigned int y = (month < 3u) ? (year - 1u) : year;
+    const unsigned int weekday = (y + y/4u - y/100u + y/400u + before[month-1u] + day) % 7u;    /* Sunday=0 */
+    const uint8_t bios[6] = {
+        (uint8_t)BIN2BCD(year % 100u),(uint8_t)((month << 4u) + weekday),(uint8_t)BIN2BCD(day),
+        (uint8_t)BIN2BCD(hour),(uint8_t)BIN2BCD(minute),(uint8_t)BIN2BCD(second) };
+    const uint16_t ax = reg_ax,bx = reg_bx,oldes = SegValue(es);
+
+    reg_sp -= 6;
+    MEM_BlockWrite(SegPhys(ss) + reg_sp,bios,6);
+    reg_ah = 1;     // set time
+    reg_bx = reg_sp;
+    SegSet16(es,SegValue(ss));
+    CALLBACK_RunRealInt(0x1c);
+    reg_sp += 6;
+    SegSet16(es,oldes);
+    reg_bx = bx;
+    reg_ax = ax;
+}
+
+static void DOS_GetSystemTime(void);
+
 /* INT 21h AH=2Bh, Set System Date */
 static void DOS_SetSystemDate(void) {
 #if !defined(OSFREE)
@@ -1365,7 +1390,12 @@ static void DOS_SetSystemDate(void) {
         }
 
         if (IS_PC98_ARCH) {
-            /* TODO! */
+            const uint16_t cx = reg_cx,dx = reg_dx;
+            DOS_GetSystemTime();
+            const uint8_t hour = reg_ch,minute = reg_cl,second = reg_dh;
+            reg_cx = cx;
+            reg_dx = dx;
+            DOS_SetCalendarPC98(reg_cx,reg_dh,reg_dl,hour,minute,second);
         }
         else {
             uint16_t cx = reg_cx;
@@ -1459,7 +1489,14 @@ static void DOS_SetSystemTime(void) {
         }
 
         if (IS_PC98_ARCH) {
-            /* TODO! */
+            const uint16_t cx = reg_cx,dx = reg_dx;
+            DOS_GetSystemDate();
+            const uint16_t year = reg_cx;
+            const uint8_t month = reg_dh,day = reg_dl;
+            reg_cx = cx;
+            reg_dx = dx;
+            DOS_SetCalendarPC98(year,month,day,reg_ch,reg_cl,reg_dh);
+            reg_al = 0;                     // OK
         }
         else {
             // timer ticks every 55ms
@@ -1541,20 +1578,7 @@ bool DOS_WriteClock(const uint8_t (&record)[6]) {
     while (days >= DOS_ClockMonthDays(year,month)) days -= DOS_ClockMonthDays(year,month++);
 
     if (IS_PC98_ARCH) {
-        /* the calendar chip, through the BIOS */
-        const uint16_t es = SegValue(::es);
-        const uint8_t bios[6] = {
-            (uint8_t)BIN2BCD(year % 100u),(uint8_t)((month << 4u) + (all + 2u) % 7u),(uint8_t)BIN2BCD(days + 1u),
-            (uint8_t)BIN2BCD(record[3]),(uint8_t)BIN2BCD(record[2]),(uint8_t)BIN2BCD(record[5]) };
-
-        reg_sp -= 6;
-        MEM_BlockWrite(SegPhys(ss) + reg_sp,bios,6);
-        reg_ah = 1;
-        reg_bx = reg_sp;
-        SegSet16(::es,SegValue(ss));
-        CALLBACK_RunRealInt(0x1c);
-        reg_sp += 6;
-        SegSet16(::es,es);
+        DOS_SetCalendarPC98(year,month,days + 1u,record[3],record[2],record[5]);
         return true;
     }
 

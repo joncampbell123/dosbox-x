@@ -3528,10 +3528,19 @@ void DOS_Shell::CMD_TIME(char * args) {
 		// reg_ah=0x2d; // set system time TODO
 		// CALLBACK_RunRealInt(0x21);
 
+		if (IS_PC98_ARCH) { /* there is no tick counter at 40:6C */
+			reg_ch = (uint8_t)loctime->tm_hour;
+			reg_cl = (uint8_t)loctime->tm_min;
+			reg_dh = (uint8_t)loctime->tm_sec;
+			reg_dl = 0;
+			reg_ah=0x2d; // set system time
+			CALLBACK_RunRealInt(0x21);
+		} else {
 		uint32_t ticks=(uint32_t)(((double)(loctime->tm_hour*3600+
 										loctime->tm_min*60+
 										loctime->tm_sec))*18.206481481);
 		mem_writed(BIOS_TIMER,ticks);
+		}
 		if (sync_time) {manualtime=false;mainMenu.get_item("sync_host_datetime").check(true).refresh_item(mainMenu);}
 		return;
 	}

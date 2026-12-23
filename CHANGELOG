@@ -1,4 +1,9 @@
 Next version:
+  - [AI] PC-98: the DOS functions to set the date and time (INT 21h
+    AH=2Bh/2Dh), and with them the DATE and TIME commands, now set the
+    calendar. They had no effect before. Like the clock of the IBM PC
+    emulation, it starts from the host clock each time DOSBox-X starts.
+    Save states now include it.
   - [AI] DOS: added the clock device CLOCK$, which gets and sets the
     date and time with 6 bytes as in MS-DOS. It is in the device driver
     chain, and the List of Lists points to it. Set "dos clock
