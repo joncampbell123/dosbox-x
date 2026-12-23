@@ -806,7 +806,8 @@ void SystemFont::update() const {
 	/* half-width Katakana are not part of the VGA font */
 	const bool jis = IS_PC98_ARCH || IS_JEGA_ARCH || codepage == 932;
 	const unsigned char *vga = font_16_init && codepage && codepage != 437 ? int10_font_16_init : int10_font_16;
-	const size_t count = sizeof(gui_sysfont)/sizeof(gui_sysfont[0]);
+	const GUISysFontGlyph *font = bold ? gui_sysfont : gui_sansfont;
+	const size_t count = bold ? sizeof(gui_sysfont)/sizeof(gui_sysfont[0]) : sizeof(gui_sansfont)/sizeof(gui_sansfont[0]);
 	for (unsigned int c = 0; c < 256; c++) {
 		Glyph &g = single[c];
 		const bool kana = jis && c >= 0xa1 && c <= 0xdf;
@@ -814,12 +815,12 @@ void SystemFont::update() const {
 		size_t a = 0, b = count;
 		while (a < b) {
 			const size_t m = (a+b)/2;
-			if (gui_sysfont[m].code < u) a = m+1; else b = m;
+			if (font[m].code < u) a = m+1; else b = m;
 		}
-		if (u != 0 && a < count && gui_sysfont[a].code == u) {
-			g.width = gui_sysfont[a].width;
+		if (u != 0 && a < count && font[a].code == u) {
+			g.width = font[a].width;
 			g.embolden = false;
-			memcpy(g.rows,gui_sysfont[a].rows,sizeof(g.rows));
+			memcpy(g.rows,font[a].rows,sizeof(g.rows));
 		} else {
 			const unsigned char *p = kana ? JPNHN16X+17+c*16 : vga+c*16;
 			g.width = 8;

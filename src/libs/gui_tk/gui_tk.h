@@ -2227,6 +2227,7 @@ public:
  *  the relevant GUI item.
  *  \li \c default - used if a requested font was not found
  *  \li \c title - GUI::ToplevelWindow title
+ *  \li \c menu - GUI::Menubar and GUI::Menu
  *  \li \c input - GUI::Input
  *  \li \c fixed - fixed-width font for tables and program text
  *
@@ -2426,9 +2427,9 @@ public:
 
 };
 
-/** \brief The variable-width "System" font of Windows 3.1.
+/** \brief The variable-width fonts of Windows 3.1: MS Sans Serif, or System if it is bold.
  *
- *  Text is encoded in the code page that DOSBox-X uses. A character that System does not
+ *  Text is encoded in the code page that DOSBox-X uses. A character that they do not
  *  have comes from another font: the characters of two bytes (Chinese, Japanese and Korean)
  *  from WenQuanYi Bitmap Song or the fonts built into DOSBox-X, everything else, such as
  *  box drawing characters, from the VGA font.
@@ -2444,7 +2445,7 @@ protected:
 		bool embolden;
 	};
 
-	/// Show all characters in bold, not only those of System.
+	/// Use System, and show the characters of other fonts in bold too.
 	const bool bold;
 
 	/// Glyphs of the single bytes, for code page \a codepage.
@@ -2474,7 +2475,7 @@ public:
 	int getAscent() const override;
 	int getWidth(Char c = 'M') const override;
 	int getWidth(const String &s, Size start = 0, Size len = (Size)-1) const override;
-	int getColumnWidth() const override { return 7; }
+	int getColumnWidth() const override { return 6; }
 	int getTabWidth() const override { return 64; }
 	Size charLength(const String &s, Size start) const override;
 	bool noBreakBefore(const String &s, Size start) const override;

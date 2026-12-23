@@ -257,9 +257,11 @@ void GUI_LoadFonts(void) {
     if (fixed) {
         GUI::Font::addFont("default",vgaFont());
         GUI::Font::addFont("title",vgaFont());
+        GUI::Font::addFont("menu",vgaFont());
     } else {
         GUI::Font::addFont("default",new GUI::SystemFont());
         GUI::Font::addFont("title",new GUI::SystemFont(true));
+        GUI::Font::addFont("menu",new GUI::SystemFont(true));
     }
 }
 
