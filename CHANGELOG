@@ -1,4 +1,7 @@
 Next version:
+  - [AI] Keyboard controller: command D3h (write to the mouse output buffer)
+    takes one byte. The bytes a program sent to the keyboard after it came
+    back as mouse data until the next controller command with data.
   - [AI] Save states: the guest's connection to the APM BIOS is saved. After
     loading a state in a newly started DOSBox-X, Windows 98's idle calls
     failed, so it used a whole host CPU, and on the KVM core the sound had

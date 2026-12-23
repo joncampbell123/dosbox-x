@@ -99,6 +99,39 @@
 	test	al,1
 	mov	si,m_end
 	call	report
+	call	flush
+
+	mov	al,[cmdb]		; D3h: one byte as if from the mouse (IRQ 12 off)
+	and	al,0fdh
+	call	setcmd
+	mov	al,0d3h
+	out	64h,al
+	mov	al,55h
+	out	60h,al
+	call	delay
+	in	al,64h
+	mov	ah,al
+	in	al,60h
+	test	ah,20h			; no mouse port: the byte went to the keyboard
+	jnz	.aux
+	mov	dx,m_skip
+	mov	ah,9
+	int	21h
+	jmp	.noaux
+.aux:	cmp	al,55h
+	mov	si,m_aux
+	call	report
+	mov	al,0eeh			; the next byte is for the keyboard again: echo
+	out	60h,al
+	call	delay
+	in	al,64h
+	mov	ah,al
+	in	al,60h
+	and	ah,21h
+	cmp	ax,1eeh
+	mov	si,m_echo
+	call	report
+.noaux:	call	flush
 
 	mov	al,[cmdb]
 	call	setcmd
@@ -166,5 +199,8 @@ m_on:	db	'IRQ 1 enabled with a scan code waiting: requested',13,10,'$'
 m_ack:	db	'keyboard reset: FAh',13,10,'$'
 m_bat:	db	'keyboard reset: AAh',13,10,'$'
 m_end:	db	'keyboard reset: nothing after AAh',13,10,'$'
+m_aux:	db	'D3h: byte from the mouse port',13,10,'$'
+m_echo:	db	'D3h: the next byte goes to the keyboard',13,10,'$'
+m_skip:	db	'SKIP D3h: no mouse port',13,10,'$'
 failed:	db	0
 cmdb:	db	0

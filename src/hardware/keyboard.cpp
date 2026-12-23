@@ -676,6 +676,7 @@ static void write_p60(Bitu port,Bitu val,Bitu iolen) {
         KEYBOARD_AddBuffer(val);    /* and now you return the byte as if it were typed in */
         break;
     case CMD_WRITEAUXOUT:
+        keyb.command=CMD_NONE;
         KEYBOARD_AddBuffer(AUX|val); /* stuff into AUX output */
         break;
     case CMD_SETOUTPORT:
