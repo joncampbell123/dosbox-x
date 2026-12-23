@@ -5666,7 +5666,9 @@ void DOSBOX_SetupConfigSections(void) {
 
     secprop=control->AddSection_prop("ipx",&Null_Init,true);
     Pbool = secprop->Add_bool("ipx",Property::Changeable::WhenIdle, false);
-    Pbool->Set_help("Enable ipx over UDP/IP emulation.");
+    Pbool->Set_help("Enable ipx over UDP/IP emulation. Use the IPXNET command to connect to other DOSBox-X instances.\n"
+                    "Without an IPXNET connection, DOS programs use IPX over the NE2000 Ethernet emulation if ne2000=true and backend=ethnet\n"
+                    "are set in the [ne2000] section and the ETHNET command has connected it to another DOSBox-X instance.");
     Pbool->SetBasic(true);
 
     secprop=control->AddSection_prop("ne2000",&Null_Init,true);

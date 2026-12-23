@@ -38,6 +38,7 @@ class EthnetEthernetConnection : public EthernetConnection {
 		bool Initialize(Section* config) override;
 		void SendPacket(const uint8_t* packet, int len) override;
 		void GetPackets(std::function<void(const uint8_t*, int)> callback) override;
+		bool IsTunnelConnected() const override;
 };
 
 #endif

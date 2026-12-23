@@ -73,6 +73,13 @@ class EthernetConnection
          * @param callback The function called for each pending packet
          */
         virtual void GetPackets(std::function<void(const uint8_t*, int)> callback) = 0;
+
+        /** Tells whether this is a tunnel to other DOSBox-X instances (ETHNET
+         * command) that is connected now. The IPX emulation of the DOSBox-X
+         * DOS kernel sends its packets over the connection only then.
+         * @return True if connected to an ETHNET server
+         */
+        virtual bool IsTunnelConnected() const { return false; }
 };
 
 /** Opens a virtual Ethernet connection to a backend.

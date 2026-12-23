@@ -57,6 +57,8 @@ extern bool ne2k_ipx_redirect;
 
 bool NE2K_IsInit(void);
 bool NE2K_GetMacAddress(unsigned char *buf);
+bool NE2K_IPXTunnelReady(unsigned char *mac);
+void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned int len);
 
 struct ipxnetaddr {
 	Uint8 netnum[4];   // Both are big endian
@@ -421,6 +423,17 @@ static void IPX_AES_EventHandler(Bitu param)
 
 static void sendPacket(ECBClass* sendecb);
 
+/* Without an IPX tunnel (IPXNET), packets go over the NE2000 Ethernet emulation if that is connected to another
+ * DOSBox-X (ETHNET). The IPX address is then network 0 (this network) and the MAC address of the card. */
+static bool useEthernet(void) {
+	uint8_t mac[6];
+
+	if(incomingPacket.connected || !NE2K_IPXTunnelReady(mac)) return false;
+	memset(localIpxAddr.netnum, 0, sizeof(localIpxAddr.netnum));
+	memcpy(localIpxAddr.netnode, mac, sizeof(localIpxAddr.netnode));
+	return true;
+}
+
 static void handleIpxRequest(void) {
 	ECBClass *tmpECB;
 
@@ -448,7 +461,7 @@ static void handleIpxRequest(void) {
 
 		case 0x0003:		// Send packet
 			tmpECB = new ECBClass(SegValue(es),reg_si);
-			if(!incomingPacket.connected) {
+			if(!incomingPacket.connected && !useEthernet()) {
 				tmpECB->setInUseFlag(USEFLAG_AVAILABLE);
 				tmpECB->setCompletionFlag(COMP_UNDELIVERABLE);
 				delete tmpECB;	// not notify?
@@ -517,6 +530,7 @@ static void handleIpxRequest(void) {
 			break;
 		case 0x0009:		// Get internetwork address
 		{
+			useEthernet(); // updates the address
 			LOG_IPX("IPX: Get internetwork address %2x:%2x:%2x:%2x:%2x:%2x",
 				localIpxAddr.netnode[5], localIpxAddr.netnode[4],
 				localIpxAddr.netnode[3], localIpxAddr.netnode[2],
@@ -636,8 +650,8 @@ static void receivePacket(uint8_t *buffer, int16_t bufSize) {
 		return;
 	}
 
-	// Check to see if ping packet
-	if(useSocket == 0x2) {
+	// Check to see if ping packet (IPXNET PING, tunnel only)
+	if(useSocket == 0x2 && incomingPacket.connected) {
 		// Is this a broadcast?
 		if((tmpHeader->dest.addr.byIP.host == 0xffffffff) &&
 			(tmpHeader->dest.addr.byIP.port == 0xffff)) {
@@ -661,6 +675,27 @@ static void receivePacket(uint8_t *buffer, int16_t bufSize) {
 		useECB = nextECB;
 	}
 	LOG_IPX("IPX: RX Packet loss!");
+}
+
+extern bool addipx;
+
+/* IPX packet from the NE2000 Ethernet emulation */
+void IPX_IncomingEthernet(const unsigned char *destmac,const unsigned char *buf,unsigned int len) {
+	uint8_t packet[IPXBUFFERSIZE];
+	unsigned int ipxlen;
+
+	/* only for the DOSBox-X DOS kernel, and not if there is an IPX tunnel */
+	if(!addipx || dos_kernel_disabled || ne2k_ipx_redirect || !useEthernet()) return;
+	/* broadcasts and packets for this address */
+	if(memcmp(destmac, "\xFF\xFF\xFF\xFF\xFF\xFF", 6) && memcmp(destmac, localIpxAddr.netnode, 6)) return;
+
+	/* small frames are padded, the length is in the IPX header */
+	if(len < sizeof(IPXHeader)) return;
+	ipxlen = ((unsigned int)buf[2] << 8u) + buf[3];
+	if(ipxlen < sizeof(IPXHeader) || ipxlen > len || ipxlen > sizeof(packet)) return;
+
+	memcpy(packet, buf, ipxlen);
+	receivePacket(packet, (int16_t)ipxlen);
 }
 
 static void IPX_ClientLoop(void) {
@@ -787,7 +822,14 @@ static void sendPacket(ECBClass* sendecb) {
 		if(immedAddr[m]!=0xff) islocalbroadcast=false;
 	}
 	LOG_IPX("SEND crc:%2x",packetCRC(&outbuffer[0], packetsize));
-	if(!isloopback) {
+	if(!isloopback && !incomingPacket.connected) {
+		// Nothing routes packets here, so the node address of the destination is the MAC address.
+		// Only for another network it is the address of the router, which the program has to give.
+		const bool othernet = (outbuffer[6] | outbuffer[7] | outbuffer[8] | outbuffer[9]) != 0;
+		NE2K_SendIPX(othernet ? immedAddr : &outbuffer[10], &outbuffer[0], (unsigned int)packetsize);
+		sendecb->setCompletionFlag(COMP_SUCCESS);
+	}
+	else if(!isloopback) {
 		outPacket.channel = UDPChannel;
 		outPacket.data = (Uint8 *)&outbuffer[0];
 		outPacket.len = packetsize;
@@ -1116,6 +1158,8 @@ public:
 					WriteOut("CONNECTED -- Server at %d.%d.%d.%d port %d\n", CONVIP(ipxServConnIp.host), udpPort);
 				} else {
 					WriteOut("DISCONNECTED\n");
+					if(useEthernet())
+						WriteOut("IPX packets use the NE2000 Ethernet emulation, connected with ETHNET.\nNode address: %02X:%02X:%02X:%02X:%02X:%02X\n", CONVIPX(localIpxAddr.netnode));
 				}
 				if(isIpxServer) {
 					WriteOut("List of active connections:\n\n");

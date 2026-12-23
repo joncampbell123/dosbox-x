@@ -60,6 +60,7 @@
 #endif
 
 #include "ethernet.h"
+bool NE2K_GetMacAddress(unsigned char *buf);
 EthernetConnection* ethernet = nullptr;
 
 bool ne2k_ipx_redirect = false;
@@ -68,6 +69,7 @@ unsigned int ne2k_ipx_highest_variant = 0; // Windows 95 likes to try all three 
 #if !defined(OSFREE)
 # if C_IPX
 void ethernetSendToIPX(const unsigned char *outptr, unsigned int outlen, unsigned int vari);
+void IPX_IncomingEthernet(const unsigned char *destmac,const unsigned char *buf,unsigned int len);
 
 bool is_IPX_ethernet_frame(const unsigned char *buf,unsigned int len,const unsigned char **outbuf,unsigned int *outlen,unsigned int *vari) {
 	if (outbuf && outlen) {
@@ -1575,6 +1577,20 @@ static void NE2000_Poller(void) {
 	ethernet->GetPackets([](const uint8_t* packet, int len) {
 		//LOG_MSG("NE2000: Received %d bytes", header->len);
 
+#if !defined(OSFREE)
+# if C_IPX
+		// The IPX emulation of the DOSBox-X DOS kernel listens too. It does not need a driver
+		// for the card, so this comes before the checks of the state of the card.
+		if (ethernet->IsTunnelConnected()) {
+			const unsigned char *ipx = NULL;
+			unsigned int ipxlen = 0,vari = 0;
+
+			if (len > 0 && is_IPX_ethernet_frame(packet,(unsigned int)len,&ipx,&ipxlen,&vari))
+				IPX_IncomingEthernet(packet,ipx,ipxlen);
+		}
+# endif
+#endif
+
 		// don't receive in loopback modes
 		if((theNE2kDevice->s.DCR.loop == 0) || (theNE2kDevice->s.TCR.loop_cntl != 0))
 			return;
@@ -1610,6 +1626,39 @@ void NE2K_IncomingIPX(const unsigned char *buf,unsigned int len) {
 	theNE2kDevice->rx_frame(tmp, len + 17);
 
 	delete[] tmp;
+}
+# endif
+#endif
+
+#if !defined(OSFREE)
+# if C_IPX
+/* True if IPX packets of the DOSBox-X DOS kernel can go over the Ethernet emulation: the card is enabled and
+ * connected to another DOSBox-X with ETHNET. Returns the MAC address, which is the IPX node address. */
+bool NE2K_IPXTunnelReady(unsigned char *mac) {
+	return ethernet != NULL && ethernet->IsTunnelConnected() && NE2K_GetMacAddress(mac);
+}
+
+/* Send an IPX packet of the DOSBox-X DOS kernel. The card itself does not take part. */
+void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned int len) {
+	unsigned char tmp[1514];
+	unsigned int framelen = len + 17u;
+
+	if (len < 30 || framelen > sizeof(tmp) || !NE2K_IPXTunnelReady(tmp+6/*source MAC address*/)) return;
+
+	/* The IPX_OLD_LLC variant, as above */
+	memcpy(tmp,destmac,6); // destination MAC address
+	*((uint16_t*)(tmp+12)) = htobe16((uint16_t)(len + 3u)); // EtherType (as length, LLC header included)
+	memcpy(tmp+14,"\xE0\xE0\x03",3); // LLC header
+	memcpy(tmp+17,buf,len); // payload
+
+	/* smallest Ethernet frame */
+	if (framelen < 60) {
+		memset(tmp+framelen,0,60-framelen);
+		framelen = 60;
+	}
+
+	if (CaptureState & CAPTURE_NETWORK) Capture_WritePacket(true/*send*/,tmp,framelen);
+	ethernet->SendPacket(tmp,(int)framelen);
 }
 # endif
 #endif

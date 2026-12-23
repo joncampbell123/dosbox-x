@@ -1,4 +1,10 @@
 Next version:
+  - [AI] IPX emulation: DOS programs can use IPX over the NE2000
+    Ethernet emulation. With ipx=true, ne2000=true and backend=ethnet,
+    IPX packets go to the other DOSBox-X instances that the ETHNET
+    command has connected, without a driver for the card. An IPX tunnel
+    (IPXNET command) is used instead when there is one. IPXNET STATUS
+    shows which one is used.
   - [AI] ACPI 2.0: acpi=2.0, 2.0a, 2.0b and 2.0c are implemented (ACPI
     was off with a warning). They add the longer RSD PTR, the XSDT, the
     longer FACP with 64-bit addresses and 64-bit integers in the DSDT,

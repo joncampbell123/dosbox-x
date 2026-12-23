@@ -1402,6 +1402,11 @@ void EthnetEthernetConnection::GetPackets(std::function<void(const uint8_t*, int
 	ethnet_client_recv.clear();
 }
 
+bool EthnetEthernetConnection::IsTunnelConnected() const
+{
+	return l2tp_ethpkt_ok && incomingPacket.connected;
+}
+
 void EthnetEthernetConnection::SendPacket(const uint8_t* packet, int len)
 {
 	if (l2tp_ethpkt_ok && len >= 14) {
