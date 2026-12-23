@@ -613,6 +613,7 @@ public:
 	void SetCurDirStruct(uint32_t _curdirstruct);
 	void SetFCBTable(uint32_t _fcbtable);
 	void SetDeviceChainStart(uint32_t _devchain);
+	void SetActiveClock(RealPt header) { sSave(sDIB,activeClock,header); }
 	void SetDiskBufferHeadPt(uint32_t _dbheadpt);
 	void SetStartOfUMBChain(uint16_t _umbstartseg);
 	void SetUMBChainState(uint8_t _umbchaining);

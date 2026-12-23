@@ -171,6 +171,7 @@ int dos_sda_size = 0;
 int dos_clipboard_device_access;
 const char *dos_clipboard_device_name;
 const char dos_clipboard_device_default[]="CLIP$";
+bool dos_clock_device = true;
 
 int maxfcb=100;
 int maxdrive=1;
@@ -1292,6 +1293,284 @@ static bool DOS_PathRefused(char * path,uint8_t ah,uint8_t al) {
     return !uselfn && DOS_PathFail(DOS_PathCallError(path,ah,al));
 }
 
+/* INT 21h AH=2Ah, Get System Date */
+static void DOS_GetSystemDate(void) {
+    // use BIOS to get system date
+    if (IS_PC98_ARCH) {
+        CPU_Push16(reg_ax);
+        CPU_Push16(reg_bx);
+        CPU_Push16(SegValue(es));
+        reg_sp -= 6;
+
+        reg_ah = 0;     // get time
+        reg_bx = reg_sp;
+        SegSet16(es,SegValue(ss));
+        CALLBACK_RunRealInt(0x1c);
+
+        uint32_t memaddr = ((uint32_t)SegValue(es) << 4u) + reg_bx;
+
+        reg_sp += 6;
+        SegSet16(es,CPU_Pop16());
+        reg_bx = CPU_Pop16();
+        reg_ax = CPU_Pop16();
+
+        reg_cx = 1900u + BCD2BIN(mem_readb(memaddr+0u));                  // year
+        if (reg_cx < 1980u) reg_cx += 100u;
+        reg_dh = BCD2BIN((unsigned int)mem_readb(memaddr+1) >> 4u);
+        reg_dl = BCD2BIN(mem_readb(memaddr+2));
+        reg_al = BCD2BIN(mem_readb(memaddr+1) & 0xFu);
+
+        dos.date.year=reg_cx;
+        dos.date.month=reg_dh;
+        dos.date.day=reg_dl;
+    }
+    else {
+        // Real hardware testing: DOS appears to read the CMOS once at startup and then the date
+        // is stored and counted internally. It does not read via INT 1Ah. This means it is possible
+        // for DOS and the BIOS 1Ah/CMOS to have totally different time and date!
+        reg_cx = dos.date.year;
+        reg_dh = dos.date.month;
+        reg_dl = dos.date.day;
+
+        // calculate day of week (we could of course read it from CMOS, but never mind)
+        /* Use Zeller's congruence */
+        uint16_t year = reg_cx, month = reg_dh, day = reg_dl;
+        int8_t weekday;
+        if(month <= 2) {
+            year--;
+            month += 12;
+        }
+        weekday = (year + year / 4u  - year / 100u + year / 400u + (13u * month + 8u) / 5u + day) % 7;
+        reg_al = weekday < 0 ? weekday + 7 : weekday;
+        /* Sunday=0, Monday=1, ... */
+    }
+}
+
+/* INT 21h AH=2Bh, Set System Date */
+static void DOS_SetSystemDate(void) {
+#if !defined(OSFREE)
+    {
+        // unfortunately, BIOS does not return whether succeeded
+        // or not, so do a sanity check first
+
+        int maxday[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; /* cannot be const, see maxday[1]++ increment below! */
+
+        if (reg_cx % 4 == 0 && (reg_cx % 100 != 0 || reg_cx % 400 == 0))
+            maxday[1]++;
+
+        if (reg_cx < 1980 || reg_cx > 9999 || reg_dh < 1 || reg_dh > 12 || reg_dl < 1 || reg_dl > maxday[reg_dh - 1])
+        {
+            reg_al = 0xff;              // error!
+            return;                      // done
+        }
+
+        if (IS_PC98_ARCH) {
+            /* TODO! */
+        }
+        else {
+            uint16_t cx = reg_cx;
+
+            CPU_Push16(reg_ax);
+            CPU_Push16(reg_cx);
+            CPU_Push16(reg_dx);
+
+            reg_ah = 5;
+            reg_ch = BIN2BCD(cx / 100);     // century
+            reg_cl = BIN2BCD(cx % 100);     // year
+            reg_dh = BIN2BCD(reg_dh);       // month
+            reg_dl = BIN2BCD(reg_dl);       // day
+
+            CALLBACK_RunRealInt(0x1a);
+
+            reg_dx = CPU_Pop16();
+            reg_cx = CPU_Pop16();
+            reg_ax = CPU_Pop16();
+
+            reg_al = 0;                     // OK
+        }
+    }
+    dos.date.year=reg_cx;
+    dos.date.month=reg_dh;
+    dos.date.day=reg_dl;
+    reg_al=0;
+    if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
+#endif
+}
+
+/* INT 21h AH=2Ch, Get System Time */
+static void DOS_GetSystemTime(void) {
+    // use BIOS to get RTC time
+    if (IS_PC98_ARCH) {
+        CPU_Push16(reg_ax);
+        CPU_Push16(reg_bx);
+        CPU_Push16(SegValue(es));
+        reg_sp -= 6;
+
+        reg_ah = 0;     // get time
+        reg_bx = reg_sp;
+        SegSet16(es,SegValue(ss));
+        CALLBACK_RunRealInt(0x1c);
+
+        uint32_t memaddr = ((PhysPt)SegValue(es) << 4u) + reg_bx;
+
+        reg_sp += 6;
+        SegSet16(es,CPU_Pop16());
+        reg_bx = CPU_Pop16();
+        reg_ax = CPU_Pop16();
+
+        reg_ch = BCD2BIN(mem_readb(memaddr+3));     // hours
+        reg_cl = BCD2BIN(mem_readb(memaddr+4));     // minutes
+        reg_dh = BCD2BIN(mem_readb(memaddr+5));     // seconds
+
+        reg_dl = 0;
+    }
+    else {
+        // It turns out according to real hardware, that DOS reads the date and time once on startup
+        // and then relies on the BIOS_TIMER counter after that for time, and caches the date. So
+        // the code prior to the April 2023 change was correct after all.
+        reg_ax=0; // get time
+        CALLBACK_RunRealInt(0x1a);
+        if(reg_al) DOS_AddDays(reg_al);
+        reg_ah=0x2c;
+
+        Bitu ticks=((Bitu)reg_cx<<16)|reg_dx;
+        Bitu time=(Bitu)((100.0/((double)PIT_TICK_RATE/65536.0)) * (double)ticks);
+
+        reg_dl=(uint8_t)((Bitu)time % 100); // 1/100 seconds
+        time/=100;
+        reg_dh=(uint8_t)((Bitu)time % 60); // seconds
+        time/=60;
+        reg_cl=(uint8_t)((Bitu)time % 60); // minutes
+        time/=60;
+        reg_ch=(uint8_t)((Bitu)time % 24); // hours
+    }
+}
+
+/* INT 21h AH=2Dh, Set System Time */
+static void DOS_SetSystemTime(void) {
+#if !defined(OSFREE)
+    {
+        // unfortunately, BIOS does not return whether succeeded
+        // or not, so do a sanity check first
+        if (reg_ch > 23 || reg_cl > 59 || reg_dh > 59 || reg_dl > 99)
+        {
+            reg_al = 0xff;      // error!
+            return;              // done
+        }
+
+        if (IS_PC98_ARCH) {
+            /* TODO! */
+        }
+        else {
+            // timer ticks every 55ms
+            const uint32_t csec = (((((reg_ch * 60u) + reg_cl) * 60u + reg_dh) * 100u) + reg_dl);
+            const uint32_t ticks = (uint32_t)((double)csec * ((double)PIT_TICK_RATE/6553600.0));
+
+            CPU_Push16(reg_ax);
+            CPU_Push16(reg_cx);
+            CPU_Push16(reg_dx);
+
+            // use BIOS to set RTC time
+            reg_ah = 3;     // set RTC time
+            reg_ch = BIN2BCD(reg_ch);       // hours
+            reg_cl = BIN2BCD(reg_cl);       // minutes
+            reg_dh = BIN2BCD(reg_dh);       // seconds
+            reg_dl = 0;                     // no DST
+
+            CALLBACK_RunRealInt(0x1a);
+
+            // use BIOS to update clock ticks to sync time
+            // could set directly, but setting is safer to do via dedicated call (at least in theory)
+            reg_ah = 1;     // set system time
+            reg_cx = (uint16_t)(ticks >> 16);
+            reg_dx = (uint16_t)(ticks & 0xffff);
+
+            CALLBACK_RunRealInt(0x1a);
+
+            reg_dx = CPU_Pop16();
+            reg_cx = CPU_Pop16();
+            reg_ax = CPU_Pop16();
+
+            reg_al = 0;                     // OK
+        }
+    }
+    if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
+#endif
+}
+
+/* The record of the CLOCK$ device: days since 1980-01-01 (word), minutes, hours, 1/100 seconds, seconds.
+ * It goes through the same code as the date and time functions of INT 21h, and changes no registers. */
+struct DOS_ClockRegs {
+    const uint32_t eax=reg_eax,ebx=reg_ebx,ecx=reg_ecx,edx=reg_edx;
+    ~DOS_ClockRegs() { reg_eax=eax; reg_ebx=ebx; reg_ecx=ecx; reg_edx=edx; }
+};
+
+static unsigned int DOS_ClockYearDays(const unsigned int year) {
+    return (year % 4u == 0 && (year % 100u != 0 || year % 400u == 0)) ? 366u : 365u;
+}
+
+static unsigned int DOS_ClockMonthDays(const unsigned int year,const unsigned int month) {
+    return (month == 2 && DOS_ClockYearDays(year) == 366u) ? 29u : GetMonthDays((uint8_t)month);
+}
+
+void DOS_ReadClock(uint8_t (&record)[6]) {
+    const DOS_ClockRegs keep;
+
+    /* time first: after midnight it advances the date */
+    DOS_GetSystemTime();
+    record[2] = reg_cl;
+    record[3] = reg_ch;
+    record[4] = reg_dl;
+    record[5] = reg_dh;
+
+    DOS_GetSystemDate();
+    unsigned int days = reg_dl - 1u;
+    for (unsigned int m=1;m < reg_dh;m++) days += DOS_ClockMonthDays(reg_cx,m);
+    for (unsigned int y=1980;y < reg_cx;y++) days += DOS_ClockYearDays(y);
+    record[0] = (uint8_t)days;
+    record[1] = (uint8_t)(days >> 8u);
+}
+
+bool DOS_WriteClock(const uint8_t (&record)[6]) {
+    const DOS_ClockRegs keep;
+    const unsigned int all = record[0] + (record[1] << 8u);
+    unsigned int days = all,year = 1980,month = 1;
+
+    if (record[2] > 59 || record[3] > 23 || record[4] > 99 || record[5] > 59) return false;
+    while (days >= DOS_ClockYearDays(year)) days -= DOS_ClockYearDays(year++);
+    while (days >= DOS_ClockMonthDays(year,month)) days -= DOS_ClockMonthDays(year,month++);
+
+    if (IS_PC98_ARCH) {
+        /* the calendar chip, through the BIOS */
+        const uint16_t es = SegValue(::es);
+        const uint8_t bios[6] = {
+            (uint8_t)BIN2BCD(year % 100u),(uint8_t)((month << 4u) + (all + 2u) % 7u),(uint8_t)BIN2BCD(days + 1u),
+            (uint8_t)BIN2BCD(record[3]),(uint8_t)BIN2BCD(record[2]),(uint8_t)BIN2BCD(record[5]) };
+
+        reg_sp -= 6;
+        MEM_BlockWrite(SegPhys(ss) + reg_sp,bios,6);
+        reg_ah = 1;
+        reg_bx = reg_sp;
+        SegSet16(::es,SegValue(ss));
+        CALLBACK_RunRealInt(0x1c);
+        reg_sp += 6;
+        SegSet16(::es,es);
+        return true;
+    }
+
+    reg_cx = (uint16_t)year;
+    reg_dh = (uint8_t)month;
+    reg_dl = (uint8_t)(days + 1u);
+    DOS_SetSystemDate();
+    if (reg_al != 0) return false;
+    reg_ch = record[3];
+    reg_cl = record[2];
+    reg_dh = record[5];
+    reg_dl = record[4];
+    DOS_SetSystemTime();
+    return reg_al == 0;
+}
+
 static Bitu DOS_21Handler(void) {
     bool unmask_irq0 = false;
 
@@ -1954,206 +2233,20 @@ static Bitu DOS_21Handler(void) {
             LOG(LOG_FCB,LOG_NORMAL)("DOS:29:FCB Parse Filename, result:al=%d",reg_al);
             break;
         case 0x2a:      /* Get System Date */
-            // use BIOS to get system date
-            if (IS_PC98_ARCH) {
-                CPU_Push16(reg_ax);
-                CPU_Push16(reg_bx);
-                CPU_Push16(SegValue(es));
-                reg_sp -= 6;
-
-                reg_ah = 0;     // get time
-                reg_bx = reg_sp;
-                SegSet16(es,SegValue(ss));
-                CALLBACK_RunRealInt(0x1c);
-
-                uint32_t memaddr = ((uint32_t)SegValue(es) << 4u) + reg_bx;
-
-                reg_sp += 6;
-                SegSet16(es,CPU_Pop16());
-                reg_bx = CPU_Pop16();
-                reg_ax = CPU_Pop16();
-
-                reg_cx = 1900u + BCD2BIN(mem_readb(memaddr+0u));                  // year
-                if (reg_cx < 1980u) reg_cx += 100u;
-                reg_dh = BCD2BIN((unsigned int)mem_readb(memaddr+1) >> 4u);
-                reg_dl = BCD2BIN(mem_readb(memaddr+2));
-                reg_al = BCD2BIN(mem_readb(memaddr+1) & 0xFu);
-
-                dos.date.year=reg_cx;
-                dos.date.month=reg_dh;
-                dos.date.day=reg_dl;
-            }
-            else {
-                // Real hardware testing: DOS appears to read the CMOS once at startup and then the date
-                // is stored and counted internally. It does not read via INT 1Ah. This means it is possible
-                // for DOS and the BIOS 1Ah/CMOS to have totally different time and date!
-                reg_cx = dos.date.year;
-                reg_dh = dos.date.month;
-                reg_dl = dos.date.day;
-
-                // calculate day of week (we could of course read it from CMOS, but never mind)
-                /* Use Zeller's congruence */
-                uint16_t year = reg_cx, month = reg_dh, day = reg_dl;
-                int8_t weekday;
-                if(month <= 2) {
-                    year--;
-                    month += 12;
-                }
-                weekday = (year + year / 4u  - year / 100u + year / 400u + (13u * month + 8u) / 5u + day) % 7;
-                reg_al = weekday < 0 ? weekday + 7 : weekday;
-                /* Sunday=0, Monday=1, ... */
-            }
+            DOS_GetSystemDate();
             break;
         case 0x2b:      /* Set System Date */
-#if !defined(OSFREE)
-            {
-                // unfortunately, BIOS does not return whether succeeded
-                // or not, so do a sanity check first
-
-                int maxday[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}; /* cannot be const, see maxday[1]++ increment below! */
-
-                if (reg_cx % 4 == 0 && (reg_cx % 100 != 0 || reg_cx % 400 == 0))
-                    maxday[1]++;
-
-                if (reg_cx < 1980 || reg_cx > 9999 || reg_dh < 1 || reg_dh > 12 || reg_dl < 1 || reg_dl > maxday[reg_dh - 1])
-                {
-                    reg_al = 0xff;              // error!
-                    break;                      // done
-                }
-
-                if (IS_PC98_ARCH) {
-                    /* TODO! */
-                }
-                else {
-                    uint16_t cx = reg_cx;
-
-                    CPU_Push16(reg_ax);
-                    CPU_Push16(reg_cx);
-                    CPU_Push16(reg_dx);
-
-                    reg_ah = 5;
-                    reg_ch = BIN2BCD(cx / 100);     // century
-                    reg_cl = BIN2BCD(cx % 100);     // year
-                    reg_dh = BIN2BCD(reg_dh);       // month
-                    reg_dl = BIN2BCD(reg_dl);       // day
-
-                    CALLBACK_RunRealInt(0x1a);
-
-                    reg_dx = CPU_Pop16();
-                    reg_cx = CPU_Pop16();
-                    reg_ax = CPU_Pop16();
-
-                    reg_al = 0;                     // OK
-                }
-            }
-            dos.date.year=reg_cx;
-            dos.date.month=reg_dh;
-            dos.date.day=reg_dl;
-            reg_al=0;
-            if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
-#endif
+            DOS_SetSystemDate();
             break;
-        case 0x2c: {    /* Get System Time */
-            // use BIOS to get RTC time
-            if (IS_PC98_ARCH) {
-                CPU_Push16(reg_ax);
-                CPU_Push16(reg_bx);
-                CPU_Push16(SegValue(es));
-                reg_sp -= 6;
-
-                reg_ah = 0;     // get time
-                reg_bx = reg_sp;
-                SegSet16(es,SegValue(ss));
-                CALLBACK_RunRealInt(0x1c);
-
-                uint32_t memaddr = ((PhysPt)SegValue(es) << 4u) + reg_bx;
-
-                reg_sp += 6;
-                SegSet16(es,CPU_Pop16());
-                reg_bx = CPU_Pop16();
-                reg_ax = CPU_Pop16();
-
-                reg_ch = BCD2BIN(mem_readb(memaddr+3));     // hours
-                reg_cl = BCD2BIN(mem_readb(memaddr+4));     // minutes
-                reg_dh = BCD2BIN(mem_readb(memaddr+5));     // seconds
-
-                reg_dl = 0;
-            }
-            else {
-                // It turns out according to real hardware, that DOS reads the date and time once on startup
-                // and then relies on the BIOS_TIMER counter after that for time, and caches the date. So
-                // the code prior to the April 2023 change was correct after all.
-                reg_ax=0; // get time
-                CALLBACK_RunRealInt(0x1a);
-                if(reg_al) DOS_AddDays(reg_al);
-                reg_ah=0x2c;
-
-                Bitu ticks=((Bitu)reg_cx<<16)|reg_dx;
-                Bitu time=(Bitu)((100.0/((double)PIT_TICK_RATE/65536.0)) * (double)ticks);
-
-                reg_dl=(uint8_t)((Bitu)time % 100); // 1/100 seconds
-                time/=100;
-                reg_dh=(uint8_t)((Bitu)time % 60); // seconds
-                time/=60;
-                reg_cl=(uint8_t)((Bitu)time % 60); // minutes
-                time/=60;
-                reg_ch=(uint8_t)((Bitu)time % 24); // hours
-            }
+        case 0x2c:      /* Get System Time */
+            DOS_GetSystemTime();
 
             //Simulate DOS overhead for timing-sensitive games
             //Robomaze 2
             overhead();
             break;
-        }
         case 0x2d:      /* Set System Time */
-#if !defined(OSFREE)
-            {
-                // unfortunately, BIOS does not return whether succeeded
-                // or not, so do a sanity check first
-                if (reg_ch > 23 || reg_cl > 59 || reg_dh > 59 || reg_dl > 99)
-                {
-                    reg_al = 0xff;      // error!
-                    break;              // done
-                }
-
-                if (IS_PC98_ARCH) {
-                    /* TODO! */
-                }
-                else {
-                    // timer ticks every 55ms
-                    const uint32_t csec = (((((reg_ch * 60u) + reg_cl) * 60u + reg_dh) * 100u) + reg_dl);
-                    const uint32_t ticks = (uint32_t)((double)csec * ((double)PIT_TICK_RATE/6553600.0));
-
-                    CPU_Push16(reg_ax);
-                    CPU_Push16(reg_cx);
-                    CPU_Push16(reg_dx);
-
-                    // use BIOS to set RTC time
-                    reg_ah = 3;     // set RTC time
-                    reg_ch = BIN2BCD(reg_ch);       // hours
-                    reg_cl = BIN2BCD(reg_cl);       // minutes
-                    reg_dh = BIN2BCD(reg_dh);       // seconds
-                    reg_dl = 0;                     // no DST
-
-                    CALLBACK_RunRealInt(0x1a);
-
-                    // use BIOS to update clock ticks to sync time
-                    // could set directly, but setting is safer to do via dedicated call (at least in theory)
-                    reg_ah = 1;     // set system time
-                    reg_cx = (uint16_t)(ticks >> 16);
-                    reg_dx = (uint16_t)(ticks & 0xffff);
-
-                    CALLBACK_RunRealInt(0x1a);
-
-                    reg_dx = CPU_Pop16();
-                    reg_cx = CPU_Pop16();
-                    reg_ax = CPU_Pop16();
-
-                    reg_al = 0;                     // OK
-                }
-            }
-            if (sync_time) {manualtime=true;mainMenu.get_item("sync_host_datetime").check(false).refresh_item(mainMenu);}
-#endif
+            DOS_SetSystemTime();
             break;
         case 0x2e:      /* Set Verify flag */
             dos.verify=(reg_al==1);
@@ -4987,6 +5080,7 @@ public:
 		const char *dos_clipboard_device_enable = section->Get_string("dos clipboard device enable");
 		dos_clipboard_device_access = !strcasecmp(dos_clipboard_device_enable, "disabled")?0:(!strcasecmp(dos_clipboard_device_enable, "read")?2:(!strcasecmp(dos_clipboard_device_enable, "write")?3:(!strcasecmp(dos_clipboard_device_enable, "full")||!strcasecmp(dos_clipboard_device_enable, "true")?4:1)));
 		dos_clipboard_device_name = section->Get_string("dos clipboard device name");
+		dos_clock_device = section->Get_bool("dos clock device");
 		clipboard_dosapi = section->Get_bool("dos clipboard api");
 		if (control->SecureMode()) clipboard_dosapi = false;
 		dos_utf8names = section->Get_bool("utf8 file names");

@@ -51,6 +51,7 @@ DOS_Device * Devices[DOS_DEVICES] = {NULL};
 device_CON *DOS_CON = NULL;
 extern std::map<int, int> lowboxdrawmap;
 extern int dos_clipboard_device_access;
+extern bool dos_clock_device;
 extern bool morelen, halfwidthkana, showdbcs;
 extern const char * dos_clipboard_device_name;
 bool isDBCSCP(), shiftjis_lead_byte(int c);
@@ -262,8 +263,8 @@ uint8_t DOS_ExtDevice::GetStatus(bool input_flag) {
 
 /* Headers of the internal devices in the device driver chain of the List of Lists.
  *
- * DOS programs that go through the chain find CON, AUX, PRN, COMx, LPTx, the clipboard device and
- * EMMXXXX0 there, with strategy and interrupt routines that work: these lead back here, to the same
+ * DOS programs that go through the chain find CON, AUX, PRN, COMx, LPTx, the clipboard device,
+ * EMMXXXX0 and CLOCK$ there, with strategy and interrupt routines that work: these lead back here, to the same
  * DOS_Device that INT 21h uses. INT 21h itself does not go through the headers. MSCDEX has its own.
  *
  * All headers are in one segment, except the one of CON, which stays where Windows 3.x and
@@ -278,6 +279,7 @@ enum {
 	CHAINDEV_LPT1=CHAINDEV_COM1+9,
 	CHAINDEV_CLIP=CHAINDEV_LPT1+9,
 	CHAINDEV_EMM,
+	CHAINDEV_CLOCK,
 	CHAINDEV_MAX
 };
 
@@ -294,6 +296,7 @@ static RealPt chain_request[CHAINDEV_MAX+1] = {};   /* what the strategy routine
 static int DOS_ChainDevice(const char *name) {
 	if (!strcmp(name,"CON")) return CHAINDEV_CON;
 	if (!strcmp(name,"EMMXXXX0")) return CHAINDEV_EMM;
+	if (!strcmp(name,"CLOCK$")) return CHAINDEV_CLOCK;
 	if ((!strncmp(name,"COM",3) || !strncmp(name,"LPT",3)) && name[3] >= '1' && name[3] <= '9' && name[4] == 0)
 		return (name[0] == 'C' ? CHAINDEV_COM1 : CHAINDEV_LPT1) + (name[3] - '1');
 	if (dos_clipboard_device_access && dos_clipboard_device_name != NULL && !strcmp(name,dos_clipboard_device_name))
@@ -438,7 +441,7 @@ static uint16_t DOS_ChainCommand(const int dev,DOS_Device * const device,const P
 			if (!device->Write(data.data(),&done)) {
 				if (done >= count) done = 0; /* the device does not say how much it wrote */
 				mem_writew(req+18,done);
-				return CHAIN_ERROR | (dev == CHAINDEV_EMM ? DOSDEVERR_WRITEFAULT : DOSDEVERR_DRIVENOTREADY);
+				return CHAIN_ERROR | ((dev == CHAINDEV_EMM || dev == CHAINDEV_CLOCK) ? DOSDEVERR_WRITEFAULT : DOSDEVERR_DRIVENOTREADY);
 			}
 			mem_writew(req+18,done);
 			return CHAIN_DONE;
@@ -522,12 +525,14 @@ void DOS_SetupDeviceChain(void) {
 
 		if (dev == CHAINDEV_PRN) strcpy(name,"PRN");
 		else if (dev == CHAINDEV_EMM) strcpy(name,"EMMXXXX0");
+		else if (dev == CHAINDEV_CLOCK) strcpy(name,"CLOCK$");
 		else if (dev == CHAINDEV_CLIP) snprintf(name,sizeof(name),"%s",dos_clipboard_device_name != NULL ? dos_clipboard_device_name : "");
 		else if (dev >= CHAINDEV_LPT1) snprintf(name,sizeof(name),"LPT%c",'1'+dev-CHAINDEV_LPT1);
 		else if (dev >= CHAINDEV_COM1) snprintf(name,sizeof(name),"COM%c",'1'+dev-CHAINDEV_COM1);
 
 		if (dev == CHAINDEV_PRN || (dev >= CHAINDEV_LPT1 && dev < CHAINDEV_CLIP)) attr |= DEVATTRCHR_IOCTL_OUTPUT_UNTIL_BUSY;
 		else if (dev == CHAINDEV_EMM) attr |= DeviceAttributeFlags::SupportsIoctl;
+		else if (dev == CHAINDEV_CLOCK) attr |= DeviceAttributeFlags::CurrentClock;
 
 		real_writed(chain_seg,off,0xFFFFFFFFu);
 		real_writew(chain_seg,off+4,attr);
@@ -550,6 +555,9 @@ void DOS_SetupDeviceChain(void) {
 
 	for (unsigned int i=0;i < DOS_DEVICES;i++)
 		if (Devices[i] != NULL) DOS_ChainAdd(Devices[i]->name);
+
+	const PhysPt clock = DOS_ChainFind(CHAINDEV_CLOCK);
+	if (clock != 0) dos_infoblock.SetActiveClock(mem_readd(clock));
 }
 
 uint32_t DOS_CheckExtDevice(const char *name, bool already_flag) {
@@ -682,6 +690,56 @@ public:
 	}
 };
 #endif
+
+/* The clock device of MS-DOS: reading and writing 6 bytes gets and sets the date and time */
+class device_CLOCK : public DOS_Device {
+public:
+	device_CLOCK() { SetName("CLOCK$"); }
+	bool Read(uint8_t * data,uint16_t * size) override {
+		if (*size >= sizeof(record)) {
+			DOS_ReadClock(record);
+			memcpy(data,record,sizeof(record));
+			*size = sizeof(record);
+			pos = 0;
+			return true;
+		}
+		/* in smaller pieces: they are all from the same time, and then there is an end of file, for TYPE */
+		if (pos == 0) DOS_ReadClock(record);
+		*size = (uint16_t)std::min<size_t>(*size,sizeof(record) - pos);
+		memcpy(data,record + pos,*size);
+		pos = (*size == 0) ? 0 : (pos + *size);
+		return true;
+	}
+	bool Write(const uint8_t * data,uint16_t * size) override {
+		uint8_t set[6];
+		if (*size == 0) return true;
+		if (*size >= sizeof(set)) {
+			memcpy(set,data,sizeof(set));
+			if (DOS_WriteClock(set)) {
+				*size = sizeof(set);
+				return true;
+			}
+		}
+		*size = 0;
+		DOS_SetError(DOSERR_DATA_INVALID);
+		return false;
+	}
+	bool Seek(uint32_t * position,uint32_t type) override {
+		(void)type;
+		*position = 0;
+		return true;
+	}
+	bool Close() override {
+		pos = 0;
+		return false;
+	}
+	uint16_t GetInformation(void) override {
+		return DeviceInfoFlags::Device | DeviceInfoFlags::Clock | DeviceInfoFlags::Binary;
+	}
+private:
+	uint8_t record[6] = {};
+	size_t pos = 0;
+};
 
 uint16_t cpMap[512] = { // Codepage is standard 437
 	0x0020, 0x263a, 0x263b, 0x2665, 0x2666, 0x2663, 0x2660, 0x2219, 0x25d8, 0x25cb, 0x25d9, 0x2642, 0x2640, 0x266a, 0x266b, 0x263c,
@@ -1388,6 +1446,7 @@ void DOS_SetupDevices(void) {
 		DOS_AddDevice(newdev4);
 	}
 #endif
+	if (dos_clock_device) DOS_AddDevice(new device_CLOCK());
 }
 
 /* PC-98 INT DC CL=0x10 AH=0x00 DL=cjar */

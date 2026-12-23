@@ -1,4 +1,8 @@
 Next version:
+  - [AI] DOS: added the clock device CLOCK$, which gets and sets the
+    date and time with 6 bytes as in MS-DOS. It is in the device driver
+    chain, and the List of Lists points to it. Set "dos clock
+    device=false" in the [dos] section to disable it.
   - [AI] DOS: the device driver chain of the List of Lists now has the
     devices that DOSBox-X emulates: CON, AUX, PRN, COMx, LPTx, the
     clipboard device and EMMXXXX0. Programs that go through the chain

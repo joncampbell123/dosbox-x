@@ -425,6 +425,8 @@ void DOS_AddDevice(DOS_Device * adddev);
 void DOS_DelDevice(DOS_Device * dev);
 
 void DOS_SetupDeviceChain(void);
+void DOS_ReadClock(uint8_t (&record)[6]);
+bool DOS_WriteClock(const uint8_t (&record)[6]);
 bool DOS_DeviceNameExists(const char* name);
 
 void VFILE_Register(const char * name,uint8_t * data,uint32_t size,const char *dir = "");

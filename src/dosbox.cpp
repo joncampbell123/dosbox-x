@@ -5650,6 +5650,10 @@ void DOSBOX_SetupConfigSections(void) {
 			"It has no effect if \"dos clipboard device enable\" is disabled, and it is deactivated if the secure mode is enabled.");
     Pstring->SetBasic(true);
 
+    Pbool = secprop->Add_bool("dos clock device",Property::Changeable::OnlyAtStart, true);
+    Pbool->Set_help("If set, DOS has the clock device CLOCK$ like MS-DOS and PC DOS. DOS programs can read and set the date and time\n"
+            "through it (6 bytes), and find it in the device driver chain. Disable it if a program needs a file with that name.");
+
     Pbool = secprop->Add_bool("dos clipboard api",Property::Changeable::WhenIdle, false);
     Pbool->Set_help("If set, DOS APIs for communications with the Windows clipboard will be enabled for shared clipboard communications.\n"
 		    "Caution: Enabling this API may cause some programs to think they are running under Windows");

@@ -3388,7 +3388,8 @@ static const char * const savestate_devices[] = {
 	"LPT1",
 	"PRN",
 	"AUX",
-	"EMMXXXX0" /* raiden needs this */
+	"EMMXXXX0", /* raiden needs this */
+	"CLOCK$"
 };
 static const uint8_t savestate_device_count = (uint8_t)(sizeof(savestate_devices) / sizeof(savestate_devices[0]));
 static const uint8_t savestate_device_first = 0xf0;

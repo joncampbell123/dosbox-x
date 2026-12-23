@@ -7,7 +7,11 @@
 ; DEVCHAIN R name   read characters from the device through its driver and print them as hex until ESC,
 ;                   using the non-destructive read to wait
 ; DEVCHAIN S name   print the input status (READY or BUSY) of the driver
-; T, W, R: errorlevel 1 if something fails.
+; DEVCHAIN C        read the clock device (attribute bit 3) through its driver and through a file handle, and
+;                   compare with the date and time functions of INT 21h
+; DEVCHAIN X        the same, then set the clock through the driver and through a file handle, check that the
+;                   date changes at midnight, and set the time back that it was
+; T, W, R, C, X: errorlevel 1 if something fails.
 	cpu 8086
 	org 100h
 
@@ -27,6 +31,12 @@
 	jne	.n1
 	jmp	test_all
 .n1:	mov	[mode],al
+	cmp	al,'C'
+	je	.clk
+	cmp	al,'X'
+	jne	.n2
+.clk:	jmp	clock
+.n2:
 	cmp	al,'W'
 	je	named
 	cmp	al,'R'
@@ -132,6 +142,289 @@ rd:	mov	al,5			; non-destructive read
 	jmp	done
 .f:	call	pstat
 	jmp	fail
+
+; ---- C, X
+clock:	les	bx,[first]
+.find:	test	word [es:bx+4],8000h
+	jz	.nx
+	test	word [es:bx+4],8
+	jnz	.found
+.nx:	call	advance
+	jnc	.find
+	mov	dx,m_nf
+	call	puts
+	jmp	fail
+.found:	mov	[dev],bx
+	mov	[dev+2],es
+	call	print_hdr
+	mov	dx,crlf
+	call	puts
+	les	bx,[first]		; the pointer in the List of Lists
+	mov	ax,[es:bx-22h+8]
+	mov	dx,[es:bx-22h+10]
+	mov	cl,4
+	mov	bx,ax			; compare linear addresses
+	and	bx,15
+	shr	ax,cl
+	add	dx,ax
+	mov	ax,[dev]
+	mov	si,ax
+	and	si,15
+	shr	ax,cl
+	add	ax,[dev+2]
+	cmp	ax,dx
+	jne	.badp
+	cmp	bx,si
+	je	.pok
+.badp:	mov	dx,m_ptr
+	jmp	.bad
+.pok:	call	copen			; a file handle
+	mov	dx,m_open
+	jc	.bad
+	call	ccheck
+	jc	.bad
+	cmp	byte [mode],'X'
+	jne	.ok
+	mov	si,rec			; keep the time
+	mov	di,saved
+	call	copy6
+	mov	si,t_midn		; through the driver
+	call	cset_drv
+	mov	dx,m_set
+	jc	.res
+	mov	ah,2ah
+	int	21h
+	mov	bx,dx
+	mov	dx,m_set
+	cmp	cx,2028
+	jne	.res
+	cmp	bx,021dh
+	jne	.res
+	call	ccheck
+	jc	.res
+	; four seconds later it is the next day
+	call	wait_t
+	call	ccheck
+	jc	.res
+	mov	dx,m_midn
+	cmp	word [rec],17592
+	jne	.res
+	cmp	byte [rec+3],0
+	jne	.res
+	mov	si,t_bad		; an hour that does not exist
+	call	cset_drv
+	mov	dx,m_inv
+	jnc	.res
+	mov	si,t_hnd		; through the file handle
+	mov	di,rec
+	call	copy6
+	mov	ah,40h
+	mov	bx,[hnd]
+	mov	cx,6
+	mov	dx,rec
+	int	21h
+	mov	dx,m_seth
+	jc	.res
+	cmp	ax,6
+	jne	.res
+	mov	ah,2ah
+	int	21h
+	mov	bx,dx
+	mov	dx,m_seth
+	cmp	cx,1999
+	jne	.res
+	cmp	bx,0c1fh
+	jne	.res
+	call	ccheck
+	jc	.res
+	xor	dx,dx
+.res:	push	dx
+	mov	si,saved
+	call	cset_drv
+	pop	dx
+	or	dx,dx
+	jnz	.bad
+.ok:	mov	dx,m_pass
+	call	puts
+	jmp	done
+.bad:	call	puts
+	jmp	fail
+
+copy6:	push	cs
+	pop	es
+	mov	cx,3
+	rep	movsw
+	ret
+
+; SI = record; CF = the driver refuses it
+cset_drv:
+	mov	word [r_count],6
+	mov	[r_buf],si
+	mov	al,8
+	call	request
+	test	word [r_stat],8000h
+	jz	.k
+	stc
+.k:	ret
+
+wait_t:	push	es
+	mov	cx,4			; seconds of INT 21h
+.s:	push	cx
+	mov	ah,2ch
+	int	21h
+	mov	[peek],dh
+.w:	mov	ah,2ch
+	int	21h
+	cmp	dh,[peek]
+	je	.w
+	pop	cx
+	loop	.s
+	pop	es
+	ret
+
+copen:	push	ds
+	lds	si,[dev]
+	add	si,10
+	push	cs
+	pop	es
+	mov	di,fname
+	mov	cx,8
+.c:	lodsb
+	cmp	al,' '
+	je	.e
+	stosb
+	loop	.c
+.e:	xor	al,al
+	stosb
+	pop	ds
+	mov	dx,fname
+	mov	ax,3d02h
+	int	21h
+	mov	[hnd],ax
+	ret
+
+; read the clock through the driver and the handle, print it, compare with INT 21h; CF, DX = message: failed
+ccheck:	mov	word [r_count],6
+	mov	word [r_buf],rec
+	mov	al,4
+	call	request
+	mov	dx,m_rd
+	mov	ax,[r_stat]
+	and	ax,8100h
+	cmp	ax,100h
+	jne	.f
+	cmp	word [r_count],6
+	jne	.f
+	mov	ah,3fh
+	mov	bx,[hnd]
+	mov	cx,16
+	mov	dx,rec2
+	int	21h
+	mov	dx,m_rdh
+	jc	.f
+	cmp	ax,6
+	jne	.f
+	mov	ah,2ch
+	int	21h
+	mov	[now+2],cl
+	mov	[now+3],ch
+	mov	[now+4],dl
+	mov	[now+5],dh
+	mov	ah,2ah
+	int	21h
+	call	todays
+	mov	[now],ax
+	mov	si,rec
+	call	prec
+	mov	si,rec2
+	call	prec
+	mov	si,now
+	call	prec
+	mov	dx,crlf
+	call	puts
+	mov	ax,[rec]		; the same day, and at most two seconds later
+	mov	dx,m_day
+	cmp	ax,[rec2]
+	jne	.f
+	cmp	ax,[now]
+	jne	.f
+	mov	si,rec
+	call	secs
+	mov	cx,bx
+	mov	si,rec2
+	call	secs
+	sub	bx,cx
+	mov	dx,m_time
+	cmp	bx,2
+	ja	.f
+	mov	si,now
+	call	secs
+	sub	bx,cx
+	cmp	bx,2
+	ja	.f
+	clc
+	ret
+.f:	stc
+	ret
+
+; SI = record: BX = minutes*60+seconds
+secs:	mov	al,[si+2]
+	mov	ah,60
+	mul	ah
+	mov	bx,ax
+	mov	al,[si+5]
+	xor	ah,ah
+	add	bx,ax
+	ret
+
+; SI = record: print the six bytes as hex
+prec:	mov	al,' '
+	call	putc
+	mov	ax,[si]
+	call	hex4
+	inc	si
+	inc	si
+	mov	cx,4
+.l:	mov	al,' '
+	call	putc
+	lodsb
+	call	hex2
+	loop	.l
+	mov	al,' '
+	call	putc
+	ret
+
+; CX = year, DH = month, DL = day: AX = days since 1980-01-01
+todays:	xor	ax,ax
+	mov	bx,1980
+.y:	cmp	bx,cx
+	je	.m
+	add	ax,365
+	test	bl,3
+	jnz	.y2
+	inc	ax			; up to 2099
+.y2:	inc	bx
+	jmp	.y
+.m:	mov	bx,1
+.m1:	cmp	bl,dh
+	je	.d
+	push	ax
+	mov	al,[mdays+bx]
+	xor	ah,ah
+	mov	si,ax
+	pop	ax
+	add	ax,si
+	cmp	bl,2
+	jne	.m2
+	test	cl,3
+	jnz	.m2
+	inc	ax
+.m2:	inc	bx
+	jmp	.m1
+.d:	xor	dh,dh
+	add	ax,dx
+	dec	ax
+	ret
 
 ; ---- T
 test_all:
@@ -409,6 +702,22 @@ puts:	push	ax
 	ret
 
 crlf	db 13,10,'$'
+mdays	db 0,31,28,31,30,31,30,31,31,30,31,30,31
+t_midn	dw 17591			; 2028-02-29 23:59:58.50
+	db 59,23,50,58
+t_hnd	dw 7304				; 1999-12-31 12:34:56.00
+	db 34,12,0,56
+t_bad	dw 100
+	db 0,24,0,0
+m_ptr	db ' FAIL: not the clock device of the List of Lists',13,10,'$'
+m_rd	db ' FAIL: read through the driver',13,10,'$'
+m_rdh	db ' FAIL: read through the handle',13,10,'$'
+m_day	db ' FAIL: other date than INT 21h',13,10,'$'
+m_time	db ' FAIL: other time than INT 21h',13,10,'$'
+m_set	db ' FAIL: set through the driver',13,10,'$'
+m_seth	db ' FAIL: set through the handle',13,10,'$'
+m_midn	db ' FAIL: date after midnight',13,10,'$'
+m_inv	db ' FAIL: accepts hour 24',13,10,'$'
 m_block	db 'block, units: $'
 m_noent	db ' FAIL: no entry points',13,10,'$'
 m_unk	db ' FAIL: unknown command not refused',13,10,'$'
@@ -445,5 +754,10 @@ dev	resw 2
 entry	resw 2
 mode	resb 1
 peek	resb 1
+hnd	resw 1
+rec	resb 6
+rec2	resb 16
+now	resb 6
+saved	resb 6
 buf	resb 16
 fname	resb 16
