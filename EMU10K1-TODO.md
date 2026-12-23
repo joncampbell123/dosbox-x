@@ -56,8 +56,14 @@ in `src/hardware/emu10k1.cpp`.
   - CLIP/HLIP write 1 to clear; IPR channel loop bit from CLIP & CLIE and HLIP & HLIE.
   - IPR channel loop: the channel number is the highest pending channel; writing IPR with the
     channel loop bit set clears that channel's CLIP/HLIP bits (Creative's driver acknowledges
-    that way, reading IPR until it is 0). The MIDI transmit/receive bits are latched (set at
-    reset and on events), else the driver loops in its interrupt handler.
+    that way, reading IPR until it is 0). The MIDI transmit/receive bits are latched on the
+    event, else the driver loops in its interrupt handler, and only while their interrupt is
+    enabled in INTE; the receive bit goes when the last byte is read (2026-12-22, from the
+    drivers, not measured). XP's emu10k1m.sys (handler at 10C30h) reads IPR and with one of the
+    two bits set takes the interrupt as not its own, also with the timer bit (200h) it waits for.
+    It leaves the MIDI port to the port class driver, which reads the data and never writes IPR.
+    With the bits always set XP was silent, and with level triggered interrupts it hung. Test:
+    `src/tools/sblive/slmidi.asm`.
   - The card sits in fixed PCI slot 12: in the first free slot it took the S3's place and
     Windows detected the video card again and asked for the Windows 98 CD. (`[audiopci]`
     registers with -1,-1 and may do the same.)
@@ -487,6 +493,20 @@ Emulation:
   -1,-1 and may have the same problem.
 - DOSBox-X has one io_snoop_handler: with the AudioPCI's legacy capture also on, the card that set
   it last has it.
+
+Tested in Windows 98, 2000 and XP (2026-12-22, a 441 Hz tone played and recorded, MIDI in opened,
+long messages to each MIDI out):
+- XP has a driver (wdma10k1.inf, emu10k1m.sys): installs and plays with and without ACPI on KVM,
+  with ACPI also on dynamic_x86.
+- Windows 2000's own INF does not list the subsystem 80611102h; Creative's WDM driver from the
+  SB Live! CD (AUDIO/ENGLISH/WDMDRV) works with and without ACPI on KVM. It also played before
+  the IPR change.
+- Windows 98 (ACPI, dynamic_x86) with Creative's driver works, no interrupt loop.
+- About 30 ms of the 3 s are off in most recordings, cause not known (the driver's interrupts
+  were on time in one traced run).
+- A copy of an older Windows 98 installation with the driver installed: at the first start the
+  desktop stayed empty for more than 2 minutes, and the build from before the change ended in safe
+  mode. Not investigated; a new installation reaches the desktop with both builds.
 
 Not tested:
 - DOS games other than DOOM2 and Hexen under SBEINIT, and the DOS boxes of Windows (the VxD's

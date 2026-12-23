@@ -1400,6 +1400,15 @@ table, field, flag, object and AML opcode.
   the file (correlation 0.998), with and without ACPI, KVM and dynamic_x86
   (Windows 2000). Test: `src/tools/elcrtest`, `src/tools/pcistate`. To record
   with SDL's disk driver set SDL_DISKAUDIODELAY=21, or it runs at 14% speed.
+- [ ] XP with ACPI on `dynamic_x86` stops at some starts with 7Eh (C0000005) in
+  Mup.sys at 17011h, always the same address, in the driver's import table (it
+  runs data). 1 of 15 starts, 3 of 15 with the build from before the level
+  triggered interrupts (2026-12-22, same disk image each time), so older than
+  that. Not seen with KVM (fewer starts). Cause not known.
+- [ ] Windows 2000 and XP: keys pressed while Windows starts leave the keyboard
+  dead for the session. Also before the level triggered interrupts.
+- [ ] Windows 2000 sometimes takes about 3 minutes to start, with "IDE abort
+  dh=0xa0 with error on 0x1f0" in the log. Also before those interrupts.
 - [ ] Test each version, both a new installation with ACPI and an existing
   APM installation with `acpi=off`: boot, Device Manager without conflicts,
   shutdown powers off, power button, sound/network/IDE interrupts. Run with
