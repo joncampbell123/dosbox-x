@@ -1,4 +1,11 @@
 Next version:
+  - [AI] ETHNET: link speed emulation. ETHNET CONNECT and ETHNET
+    STARTSERVER have an option -speed (Mbit/s, or for example 56K). The
+    connected machines negotiate the lowest speed that is set in one of
+    them, at most the 10 Mbit/s of the network card, and sending and
+    receiving take as long as on such a link. There is no limit by
+    default. ETHNET HELP CONNECT and ETHNET HELP STARTSERVER show a help
+    text.
   - [AI] ETHNET: both ends tell each other whether their network card is
     in use (L2TP Set-Link-Info message), and the NE2000 emulation shows
     that to the guest as the link status. Without a connection, or if

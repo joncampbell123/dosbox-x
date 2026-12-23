@@ -93,6 +93,12 @@ class EthernetConnection
          * @param up True if the adapter was started
          */
         virtual void SetLinkUp(bool up) { (void)up; }
+
+        /** Speed of the link that was negotiated with the other end.
+         * @return Bits per second, or 0 if there is no limit other than the
+         *         speed of the emulated adapter
+         */
+        virtual uint32_t GetLinkSpeed() const { return 0; }
 };
 
 /** Opens a virtual Ethernet connection to a backend.

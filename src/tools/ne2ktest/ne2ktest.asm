@@ -8,6 +8,8 @@
 ;   T   send a broadcast, has to succeed
 ;   E   send a broadcast, has to fail
 ;   R   wait for a broadcast from another card, 20 s
+;   B   send 200 frames of 1514 bytes, prints the time
+;   C   count frames until none comes for 2 s, prints the number and the time from the first to the last
 ;   O   check that this is an original NE2000, without the registers of the RTL8019AS
 ; Prints PASS or FAIL, errorlevel 1 if it fails.
 	cpu 386
@@ -53,6 +55,10 @@ cmds	db 'S'
 	dw txerr
 	db 'R'
 	dw receive
+	db 'B'
+	dw burst
+	db 'C'
+	dw count
 	db 'O'
 	dw orig
 	db 0
@@ -165,7 +171,135 @@ txerr:	call	send
 bad:	stc
 	ret
 
-send:	outb	7,0ffh			; frame to page 40h
+burst:	call	getmac
+	outb	7,0ffh
+	outb	8,0
+	outb	9,40h
+	outb	0ah,(1514 & 255)
+	outb	0bh,(1514 >> 8)
+	outb	0,12h
+	mov	dx,BASE+10h
+	mov	si,frame
+	mov	cx,757
+	rep	outsw
+	outb	4,40h
+	outb	5,(1514 & 255)
+	outb	6,(1514 >> 8)
+	call	tstart
+	mov	bp,200
+.n:	outb	7,0ah
+	outb	0,26h
+.w:	mov	dx,BASE+7
+	in	al,dx
+	test	al,8
+	jnz	bad
+	test	al,2
+	jz	.w
+	dec	bp
+	jnz	.n
+	call	ticks
+	mov	bx,ax
+	mov	ax,200
+	call	ptime
+	clc
+	ret
+
+count:	xor	bp,bp			; frames
+	mov	byte [next],47h
+	mov	word [last],0
+	call	tstart
+.w:	call	ticks
+	mov	bx,ax
+	mov	ax,364			; 20 s for the first, 2 s for the others
+	or	bp,bp
+	jz	.f
+	mov	ax,[last]
+	add	ax,36
+.f:	cmp	bx,ax
+	jae	.end
+	outb	0,62h			; CURR
+	mov	dx,BASE+7
+	in	al,dx
+	mov	bh,al
+	outb	0,22h
+	cmp	bh,[next]
+	je	.w
+	or	bp,bp
+	jnz	.t
+	call	tstart			; time starts with the first
+.t:	inc	bp
+	call	ticks
+	mov	[last],ax
+	outb	8,1			; next page, from the packet header
+	outb	9,[next]
+	outb	0ah,1
+	outb	0bh,0
+	outb	0,0ah
+	mov	dx,BASE+10h
+	in	al,dx
+	mov	[next],al
+	dec	al
+	cmp	al,46h
+	jae	.b
+	mov	al,7fh
+.b:	mov	dx,BASE+3		; BNRY
+	out	dx,al
+	jmp	.w
+.end:	mov	ax,bp
+	mov	bx,[last]
+	call	ptime
+	cmp	bp,1
+	ret
+
+ticks:	push	es
+	push	40h
+	pop	es
+	mov	ax,[es:6ch]
+	pop	es
+	sub	ax,cx
+	ret
+
+ptime:	push	bx			; AX frames, BX ticks
+	call	dec16
+	mov	si,m_frames
+	call	puts
+	pop	ax
+	mov	bx,55
+	mul	bx
+	call	dec16
+	mov	si,m_ms
+	jmp	puts
+
+dec16:	mov	bx,10
+	xor	cx,cx
+.d:	xor	dx,dx
+	div	bx
+	push	dx
+	inc	cx
+	or	ax,ax
+	jnz	.d
+.p:	pop	dx
+	add	dl,'0'
+	mov	ah,2
+	int	21h
+	loop	.p
+	ret
+
+getmac:	outb	8,0			; source address = address of the card
+	outb	9,0
+	outb	0ah,12
+	outb	0bh,0
+	outb	0,0ah
+	mov	dx,BASE+10h
+	mov	di,frame+6
+	mov	cx,6
+.l:	in	ax,dx
+	stosb
+	loop	.l
+	ret
+
+send:	call	getmac
+	outb	7,0ffh			; frame to page 40h
 	outb	8,0
 	outb	9,40h
 	outb	0ah,60
@@ -270,6 +404,10 @@ puts:	lodsb
 name1	db '? ',0
 m_pass	db 'PASS',13,10,0
 m_fail	db 'FAIL',13,10,0
+m_frames db ' frames ',0
+m_ms	db ' ms ',0
+next	db 0
+last	dw 0
 	align 2
 frame	db 0ffh,0ffh,0ffh,0ffh,0ffh,0ffh, 2,0,0,0,0,1, 88h,0b5h
-	times 46 db 5ah
+	times 1500 db 5ah

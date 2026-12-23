@@ -2,6 +2,7 @@
 ; nasm -f bin -o IPXTEST.COM ipxtest.asm
 ; IPXTEST S  answers each packet with the same data, sent to the node it came from, until a "quit" packet or 60 s
 ; IPXTEST C  finds the other side with a broadcast, then sends packets of 1 to 1024 bytes to it and compares the answers
+; IPXTEST F  sends 50 broadcasts of 1024 bytes without waiting
 ; IPXTEST N  checks that sending fails (not connected)
 ; Prints PASS or FAIL, errorlevel 1 if a check fails.
 	cpu 386
@@ -45,6 +46,8 @@ MAXD	equ 1024
 	je	server
 	cmp	al,'N'
 	je	none
+	cmp	al,'F'
+	je	flood
 
 ; ---- client
 	call	listen
@@ -172,6 +175,23 @@ server:	call	listen
 	jc	fail
 	jmp	.loop
 .quit:	mov	si,m_pass
+	jmp	ok
+
+flood:	mov	di,txhdr+10
+	mov	al,0ffh
+	mov	cx,6
+	rep	stosb
+	mov	di,tximm
+	mov	cx,6
+	rep	stosb
+	mov	word [txlen],MAXD
+	mov	byte [tries],50
+.n:	call	send
+	mov	si,m_send
+	jc	fail
+	dec	byte [tries]
+	jnz	.n
+	mov	si,m_pass
 	jmp	ok
 
 none:	mov	word [txlen],4

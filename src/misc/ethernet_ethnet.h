@@ -41,6 +41,7 @@ class EthnetEthernetConnection : public EthernetConnection {
 		bool IsTunnelConnected() const override;
 		bool IsLinkUp() const override;
 		void SetLinkUp(bool up) override;
+		uint32_t GetLinkSpeed() const override;
 };
 
 #endif

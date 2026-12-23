@@ -39,7 +39,9 @@
 #endif
 
 #include <assert.h>
+#include <algorithm>
 #include <chrono>
+#include <deque>
 
 #define ETHNETBUFFERSIZE 4096
 
@@ -101,6 +103,8 @@ struct l2tp_client_t {
 	bool			link_up = true;		/* what the client says, older versions say nothing */
 	bool			link_sent = false;	/* what the client was told about the others */
 	uint32_t		link_next = 0;		/* when to tell it again */
+	uint32_t		speed = 0;		/* link speed setting of the client, 0 = no limit */
+	uint32_t		speed_sent = 0;		/* negotiated link speed that the client was told */
 };
 
 #define MAX_CLIENTS		(64)
@@ -242,6 +246,7 @@ static void l2tp_avp_end(unsigned char *base,unsigned char* &w,unsigned char *wf
 #define AVP_CTRL_ASSN_LOCAL_SESSION_ID              63
 #define AVP_CTRL_ASSN_REMOTE_SESSION_ID             64
 #define AVP_CTRL_CIRCUIT_STATUS                     71
+#define AVP_CTRL_TX_CONNECT_SPEED                   74
 
 /* L2TP AVPs have a vendor ID field---use it for our extensions */
 #define AVP_VENDOR_ID_DOSBOX                        0xD05B
@@ -555,6 +560,26 @@ struct L2TPpacket {
 		return if_missing;
 	}
 
+	/* [https://www.rfc-editor.org/info/rfc3931/#section-5.4.4] 64 bits, bits per second, for both directions */
+	L2TPpacket &avp_connect_speed(const uint32_t bps) {
+		needsmore(32);
+		unsigned char *w = writeptr(),*ab = w,*wf = writefence();
+		l2tp_avp_begin(w,wf,/*mandatory*/false,/*vendor*/0,/*attribute type*/AVP_CTRL_TX_CONNECT_SPEED);
+		*((uint32_t*)w) = 0;w+=4;
+		*((uint32_t*)w) = htobe32(bps);w+=4;
+		l2tp_avp_end(ab,w,wf);
+		writeptrupdate(w);
+		return *this;
+	}
+	uint32_t avp_connect_speed(void) const { /* 0 = not known */
+		const struct avp_t *avp = recv_lookup_avp(AVP_CTRL_TX_CONNECT_SPEED);
+		if (avp && avp->length >= 8) {
+			if (be32toh(*((uint32_t*)avp->data)) != 0) return 0xFFFFFFFFu;
+			return be32toh(*((uint32_t*)(avp->data+4)));
+		}
+		return 0;
+	}
+
 	L2TPpacket &avp_assigned_control_connection_id(const uint32_t ccid) {
 		needsmore(32);
 		unsigned char *w = writeptr(),*ab = w,*wf = writefence();
@@ -725,6 +750,8 @@ struct L2TPpacket {
 	}
 };
 
+static void ClientSetSpeed(uint32_t speed);
+
 struct l2tp_client_t *lookup_client(const IPaddress &ip,const L2TPpacket &pkt) {
 	size_t i=0;
 
@@ -776,7 +803,50 @@ static void ClientSetRemoteLink(const bool up) {
 	ethnetRemoteLink = up;
 }
 
-static std::vector<L2TPpacket> ethnet_client_recv;
+static std::deque<L2TPpacket> ethnet_client_recv;
+
+/* Link speed in bits per second, 0 = no limit. Like auto negotiation, the link runs at the highest speed that
+ * the settings (ETHNET CONNECT, ETHNET STARTSERVER) and the network card can do. It is the same for all machines, as
+ * with a cable between two or a hub, so nothing gets lost because it is sent too fast. If there is no setting, the emulated network card sends at its own speed and receives without a limit. */
+#define ETHNET_CARD_SPEED 10000000u /* NE2000 and clones */
+#define ETHNET_SPEED_QUEUE 64 /* packets that wait if they come faster than the link can take them */
+
+static uint32_t ethnetClientSpeed = 0; /* setting of the client */
+static uint32_t ethnetServerSpeed = 0; /* setting of the server */
+static uint32_t ethnetLinkSpeed = 0; /* negotiated */
+static std::deque< std::vector<uint8_t> > ethnet_client_send; /* only used with a limit */
+
+static uint32_t LowerSpeed(const uint32_t a,const uint32_t b) {
+	if (a == 0) return b;
+	if (b == 0) return a;
+	return std::min(a,b);
+}
+
+static std::string SpeedToString(const uint32_t bps) {
+	char tmp[48];
+
+	if (bps == 0) return "full speed";
+	if (bps >= 1000000u) snprintf(tmp,sizeof(tmp),"%g Mbit/s",bps/1000000.0);
+	else snprintf(tmp,sizeof(tmp),"%g kbit/s",bps/1000.0);
+	return tmp;
+}
+
+/* When the wire is free for the next packet, one for each direction */
+struct ethnet_wire_t {
+	double free_at = 0;
+
+	/* the loop runs once in a millisecond, so this takes what starts in the next one */
+	bool ready(void) const {
+		return free_at < (double)PIC_FullIndex() + 1.0;
+	}
+	void take(const size_t len) { /* same time as in the NE2000 emulation: preamble, gap, CRC, data */
+		free_at = std::max(free_at,(double)PIC_FullIndex()) + ((64.0 + 96.0 + 32.0 + (len * 8.0)) * 1000.0) / ethnetLinkSpeed;
+	}
+};
+
+static ethnet_wire_t ethnet_wire_send,ethnet_wire_recv;
+
+static void ClientSendQueued(void);
 
 static void ETHNET_ClientLoop(void) {
 	uint32_t now = GetTicks();
@@ -811,6 +881,9 @@ static void ETHNET_ClientLoop(void) {
 		SDLNet_UDP_Send(ethnetClientSocket, outPacket.channel, &outPacket);
 	}
 
+	ClientSendQueued();
+	if (ethnetClientState != ETHNET_CLIENT_CONNECTED) return;
+
 	if (now >= l2tp_cli_hello) {
 		l2tp_cli_hello = now + 2000 + ((int)rand() % 250);
 
@@ -841,8 +914,10 @@ static void ETHNET_ClientLoop(void) {
 				return;
 			}
 
-			if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_SLI && l2tp_cli_control_connection_id == pkt.connection_id())
+			if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_SLI && l2tp_cli_control_connection_id == pkt.connection_id()) {
 				ClientSetRemoteLink(pkt.avp_circuit_status_active(ethnetRemoteLink));
+				if (pkt.recv_lookup_avp(AVP_CTRL_TX_CONNECT_SPEED)) ClientSetSpeed(pkt.avp_connect_speed());
+			}
 
 			if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_HELLO) {
 				if (l2tp_cli_control_connection_id == pkt.connection_id()) {
@@ -887,7 +962,7 @@ static void ETHNET_ClientLoop(void) {
 						r[6],r[7],r[8],r[9],r[10],r[11],
 						be16toh(*((uint16_t*)(r+12))));
 
-					if (ethnet_client_recv.size() < 256) {
+					if (ethnet_client_recv.size() < (ethnetLinkSpeed ? ETHNET_SPEED_QUEUE : 256u)) {
 						ethnet_client_recv.push_back(std::move(pkt));
 						pkt.clear();
 					}
@@ -920,6 +995,17 @@ static bool ServerLinkForClient(const l2tp_client_t &c) {
 	}
 
 	return false;
+}
+
+/* The link speed for all clients */
+static uint32_t ServerLinkSpeed(void) {
+	uint32_t speed = ethnetServerSpeed;
+
+	for (unsigned int ci=0;ci < SOCKETTABLESIZE;ci++) {
+		if (l2tp_client[ci].active && l2tp_client[ci].ethpkt_ok) speed = LowerSpeed(speed,l2tp_client[ci].speed);
+	}
+
+	return speed;
 }
 
 static void ETHNET_ServerLoop() {
@@ -955,13 +1041,15 @@ static void ETHNET_ServerLoop() {
 			}
 		}
 
+		const uint32_t speed = ServerLinkSpeed();
 		for (unsigned int ci=0;ci < SOCKETTABLESIZE;ci++) {
 			struct l2tp_client_t &c = l2tp_client[ci];
 			if (!c.active || !c.ethpkt_ok) continue;
 
 			const bool up = ServerLinkForClient(c);
-			if (up == c.link_sent && (int32_t)(now - c.link_next) < 0) continue;
+			if (up == c.link_sent && speed == c.speed_sent && (int32_t)(now - c.link_next) < 0) continue;
 			c.link_sent = up;
+			c.speed_sent = speed;
 			c.link_next = now + ETHNET_LINK_REPEAT;
 
 			/* SLI [https://www.rfc-editor.org/info/rfc3931/#section-6.14] repeated because packets can get lost */
@@ -970,6 +1058,7 @@ static void ETHNET_ServerLoop() {
 				.avp_local_session_id(c.my_session_id)
 				.avp_remote_session_id(c.their_session_id)
 				.avp_circuit_status(up)
+				.avp_connect_speed(speed)
 				.finishwrite().fillUDPpacket(/*&*/outPacket,-1);
 			outPacket.address = c.clientIP;
 			SDLNet_UDP_Send(ethnetServerSocket, -1, &outPacket);
@@ -1073,6 +1162,8 @@ static void ETHNET_ServerLoop() {
 				if (c && c->my_control_connection_id == pkt.connection_id() && can_ethernet && myid && theirid) {
 					std::vector<uint16_t> pscl = {0x0005/*ethernet*/};
 
+					c->speed = pkt.avp_connect_speed();
+					c->speed_sent = LowerSpeed(ServerLinkSpeed(),c->speed);
 					c->link_up = pkt.avp_circuit_status_active(/*if missing*/true);
 					c->my_session_id = myid;
 					c->their_session_id = theirid;
@@ -1087,6 +1178,7 @@ static void ETHNET_ServerLoop() {
 						.avp_vendor_name("DOSBox-X")
 						.avp_pseudowire_capabilities_list(pscl)
 						.avp_circuit_status(ServerLinkForClient(*c),/*new*/true)
+						.avp_connect_speed(c->speed_sent)
 						.finishwrite()
 						.fillUDPpacket(/*&*/outPacket,UDPChannel);
 					outPacket.address = inPacket.address;
@@ -1413,6 +1505,7 @@ static int ClientHandshake(const uint32_t timeout) {
 			.avp_remote_session_id(l2tp_svr_session_id)
 			.avp_pseudowire_capabilities_list(pscl)
 			.avp_circuit_status(ethnetLocalLink,/*new*/true)
+			.avp_connect_speed(ethnetClientSpeed)
 			.avp_vendor_name("DOSBox-X");
 		pkt.finishwrite().fillUDPpacket(/*&*/regPacket,UDPChannel);
 		LOG_MSG("ETHNET: Starting L2TP call with assigned ctrlconnid=%u local_session=%u remote_session=%u",
@@ -1430,6 +1523,7 @@ static int ClientHandshake(const uint32_t timeout) {
 		uint32_t theirid = pkt.avp_local_session_id();
 		uint32_t myid = pkt.avp_remote_session_id();
 		const bool remotelink = pkt.avp_circuit_status_active(/*if missing, server is an older version*/true);
+		const uint32_t speed = pkt.avp_connect_speed();
 
 		LOG_MSG("remote (client) session id: svr(just recv)=%u",myid);
 		LOG_MSG("local (server) session id: svr(just recv)=%u",theirid);
@@ -1465,12 +1559,26 @@ static int ClientHandshake(const uint32_t timeout) {
 		ethnet_client_recv.clear();
 		ethnetClientState = ETHNET_CLIENT_CONNECTED;
 		ClientSetRemoteLink(remotelink);
+		ethnet_client_send.clear();
+		ethnet_wire_send = ethnet_wire_recv = ethnet_wire_t();
+		ethnetLinkSpeed = 0;
+		ClientSetSpeed(speed);
 		ethnetLinkNext = GetTicks(); /* tell the server now, it may have changed */
 		incomingPacket.connected = true;
 		return 1;
 	}
 
 	return 0;
+}
+
+/* The server tells the speed that was negotiated. An older version does not, then the setting counts. */
+static void ClientSetSpeed(uint32_t speed) {
+	speed = LowerSpeed(speed,ethnetClientSpeed);
+	if (speed) speed = std::min(speed,ETHNET_CARD_SPEED);
+	if (ethnetLinkSpeed == speed) return;
+
+	ethnetLinkSpeed = speed;
+	LOG_MSG("ETHNET: Link speed: %s",SpeedToString(speed).c_str());
 }
 
 /* ETHNET CONNECT. Waits for the result. */
@@ -1537,7 +1645,9 @@ static void DisconnectFromServer(bool unexpected) {
 
 	l2tp_ethpkt_ok = false;
 	ethnetRemoteLink = false;
+	ethnetLinkSpeed = 0;
 	ethnet_client_recv.clear();
+	ethnet_client_send.clear();
 	if(incomingPacket.connected && !unexpected) ClientStopCCN(); // Let the server know!
 	incomingPacket.connected = false;
 	if(ethnetClientSocket) ClientCloseSocket();
@@ -1554,15 +1664,16 @@ static void DisconnectFromServer(bool unexpected) {
 
 void EthnetEthernetConnection::GetPackets(std::function<void(const uint8_t*, int)> callback)
 {
-	std::vector<L2TPpacket> recv = std::move(ethnet_client_recv);
-	ethnet_client_recv.clear();
+	while (!ethnet_client_recv.empty() && (ethnetLinkSpeed == 0 || ethnet_wire_recv.ready())) {
+		L2TPpacket pkt = std::move(ethnet_client_recv.front());
+		ethnet_client_recv.pop_front();
 
-	for (auto &pkt : recv) {
 		unsigned char *r = pkt.readptr(),*rf = pkt.readfence();
-		if (r < rf) callback((const uint8_t*)r,(int)(rf-r));
+		if (r < rf) {
+			if (ethnetLinkSpeed) ethnet_wire_recv.take(size_t(rf-r));
+			callback((const uint8_t*)r,(int)(rf-r));
+		}
 	}
-
-	ethnet_client_recv.clear();
 }
 
 bool EthnetEthernetConnection::IsTunnelConnected() const
@@ -1580,7 +1691,12 @@ void EthnetEthernetConnection::SetLinkUp(bool up)
 	ethnetLocalLink = up; /* ETHNET_ClientLoop() sends it */
 }
 
-void EthnetEthernetConnection::SendPacket(const uint8_t* packet, int len)
+uint32_t EthnetEthernetConnection::GetLinkSpeed() const
+{
+	return ethnetLinkSpeed;
+}
+
+static void ClientSendPacket(const uint8_t* packet, int len)
 {
 	if (l2tp_ethpkt_ok && len >= 14) {
 		/* encapsulate into a data packet and send to server.
@@ -1609,12 +1725,74 @@ void EthnetEthernetConnection::SendPacket(const uint8_t* packet, int len)
 	}
 }
 
+/* The network card sends no faster than the link, so its packets do not wait here. The IPX emulation does not know
+ * about the speed. */
+static void ClientSendQueued(void) {
+	while (!ethnet_client_send.empty() && (ethnetLinkSpeed == 0 || ethnet_wire_send.ready())) {
+		std::vector<uint8_t> pkt = std::move(ethnet_client_send.front());
+		ethnet_client_send.pop_front();
+		if (ethnetLinkSpeed) ethnet_wire_send.take(pkt.size());
+		ClientSendPacket(pkt.data(),(int)pkt.size());
+	}
+}
+
+void EthnetEthernetConnection::SendPacket(const uint8_t* packet, int len)
+{
+	if (ethnetLinkSpeed == 0) {
+		ClientSendPacket(packet,len);
+	}
+	else if (len > 0) {
+		if (ethnet_client_send.size() >= ETHNET_SPEED_QUEUE) {
+			LOG_MSG("ETHNET: Packet dropped, the link is too slow");
+			return;
+		}
+		ethnet_client_send.emplace_back(packet,packet+len);
+		ClientSendQueued();
+	}
+}
+
 class ETHNET : public Program {
 public:
+	/* -speed option. False if it is not valid. */
+	bool GetSpeed(uint32_t &bps) {
+		std::string val;
+
+		bps = 0;
+		if(cmd->FindString("-speed", val, /*remove*/true)) {
+			char *e = NULL;
+			double v = strtod(val.c_str(), &e);
+
+			if(strcasecmp("full", val.c_str()) == 0) return true;
+			if(strcasecmp("k", e) == 0) v *= 1000.0;
+			else if(*e == 0 || strcasecmp("m", e) == 0) v *= 1000000.0;
+			else v = 0;
+			if(v >= 1000.0 && v <= 1000000000.0) {
+				bps = (uint32_t)(v + 0.5);
+				return true;
+			}
+		}
+		else if(!cmd->FindExist("-speed")) {
+			return true;
+		}
+		WriteOut("Link speed not valid.  Use a number in Mbit/s, or with K in kbit/s, or FULL.\n");
+		return false;
+	}
+
+	void HelpSpeed(void) {
+		WriteOut("The link speed is in Mbit/s, for example 10, 2 or 0.5, or in kbit/s, for example\n");
+		WriteOut("56K.  The link runs at the lowest speed that is set in any of the connected\n");
+		WriteOut("DOSBox-X sessions, at most 10 Mbit/s like the network card.  Default is FULL,\n");
+		WriteOut("no limit.\n\n");
+	}
+
 	void HelpCommand(const char *helpStr) {
 		// Help on connect command
 		if(strcasecmp("connect", helpStr) == 0) {
-			// TODO
+			WriteOut("ETHNET CONNECT connects the emulated network card to an ETHNET server running on\n");
+			WriteOut("another DOSBox-X session.  The default UDP port is 11701.\n\n");
+			HelpSpeed();
+			WriteOut("The syntax for ETHNET CONNECT is:\n\n");
+			WriteOut("ETHNET CONNECT address <port> <-speed n>\n\n");
 			return;
 		}
 		// Help on the disconnect command
@@ -1624,7 +1802,11 @@ public:
 		}
 		// Help on the startserver command
 		if(strcasecmp("startserver", helpStr) == 0) {
-			// TODO
+			WriteOut("ETHNET STARTSERVER starts an ETHNET server on this DOSBox-X session and connects\n");
+			WriteOut("the emulated network card to it.  The default UDP port is 11701.\n\n");
+			HelpSpeed();
+			WriteOut("The syntax for ETHNET STARTSERVER is:\n\n");
+			WriteOut("ETHNET STARTSERVER <port> <-speed n>\n\n");
 			return;
 		}
 		// Help on the stop server command
@@ -1674,7 +1856,10 @@ public:
 						WriteOut("ETHNET Tunneling Client already connected to another server.  Disconnect first.\n");
 						return;
 					}
+					uint32_t speed;
+					if(!GetSpeed(speed)) return;
 					DisconnectFromServer(false); // stop reconnecting to another server
+					ethnetServerSpeed = ethnetClientSpeed = speed;
 					bool startsuccess;
 					if(!cmd->FindCommand(1, temp_line, /*remove*/true)) {
 						udpPort = 11701;
@@ -1712,12 +1897,15 @@ public:
 					WriteOut("ETHNET Tunneling Client already connected.\n");
 					return;
 				}
+				uint32_t speed;
+				if(!GetSpeed(speed)) return;
 				if(!cmd->FindCommand(1, temp_line, /*remove*/true)) {
 					WriteOut("ETHNET Server address not specified.\n");
 					return;
 				}
 				strcpy(strHost, temp_line.c_str());
 				DisconnectFromServer(false); // stop reconnecting to the previous server
+				ethnetClientSpeed = speed;
 
 				if(!cmd->FindCommand(1, temp_line, /*remove*/true)) {
 					udpPort = 11701;
@@ -1757,6 +1945,7 @@ public:
 				if(incomingPacket.connected) {
 					WriteOut("CONNECTED -- Server at %d.%d.%d.%d port %d\n", CONVIP(ethnetServConnIp.host), udpPort);
 					WriteOut("Link status: %s here, %s at the other end\n", ethnetLocalLink?"UP":"DOWN", ethnetRemoteLink?"UP":"DOWN");
+					WriteOut("Link speed: %s\n", SpeedToString(ethnetLinkSpeed).c_str());
 				} else if(ClientIsReconnecting()) {
 					WriteOut("CONNECTION LOST -- Reconnecting to server at %d.%d.%d.%d port %d\n", CONVIP(ethnetServConnIp.host), SDLNet_Read16(&ethnetServConnIp.port));
 				} else {

@@ -406,7 +406,12 @@ bx_ne2k_c::write_cr(uint32_t value)
 	//s.tx_timer_index = (64 + 96 + 4*8 + BX_NE2K_THIS s.tx_bytes*8)/10;
 	s.tx_timer_active = 1;
 	s.tx_nolink = !linkup;
-	PIC_AddEvent(NE2000_TX_Event,(float)((64 + 96 + 4*8 + BX_NE2K_THIS s.tx_bytes*8)/10000.0),0);
+	{
+		// 10 Mbit/s, or less if the link is slower
+		uint32_t speed = ethernet->GetLinkSpeed();
+		if (speed == 0 || speed > 10000000u) speed = 10000000u;
+		PIC_AddEvent(NE2000_TX_Event,(float)((64 + 96 + 4*8 + BX_NE2K_THIS s.tx_bytes*8)*1000.0/speed),0);
+	}
     // Schedule a timer to trigger a tx-complete interrupt
     // The number of microseconds is the bit-time / 10.
     // The bit-time is the preamble+sfd (64 bits), the

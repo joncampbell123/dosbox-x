@@ -5,7 +5,7 @@ interface of the DOSBox-X DOS kernel (`ipx=true`). Start `IPXTEST S` in one
 instance and `IPXTEST C` in the other. The client finds the server with a
 broadcast, sends it packets of 1 to 1024 bytes and compares the answers, their
 length, the source node in the ECB and the number of event service routine calls.
-`IPXTEST N` checks that sending fails without a connection. The last line is PASS
+`IPXTEST F` sends 50 broadcasts without waiting. `IPXTEST N` checks that sending fails without a connection. The last line is PASS
 or FAIL, and the errorlevel is 1 for FAIL.
 
 The instances can be connected in two ways:
