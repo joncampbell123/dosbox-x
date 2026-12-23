@@ -1,4 +1,7 @@
 Next version:
+  - [AI] DOS: when called through the device driver chain, AUX and COMx
+    now return a write fault if a write times out, and an output status
+    of busy without DSR or while the transmitter is full, as in MS-DOS.
   - [AI] Debugger: DOSBox-X no longer hangs when it is closed while the
     machine is stopped in the debugger and a batch file or command has
     its output redirected to a file. Breakpoints do not stop the machine

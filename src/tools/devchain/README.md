@@ -10,7 +10,7 @@ strategy and interrupt routines of the drivers itself, without INT 21h.
 - `DEVCHAIN W name` writes a line of text to a device.
 - `DEVCHAIN R name` reads characters until ESC and prints them as hex, waiting with the
   non-destructive read.
-- `DEVCHAIN S name` prints the input status.
+- `DEVCHAIN S name` prints the input status, `DEVCHAIN O name` the output status.
 - `DEVCHAIN C` finds the clock device by its attribute bit, compares it with the pointer in the List
   of Lists, and reads it through the driver and through a file handle. Both have to match the date and
   time functions of INT 21h.

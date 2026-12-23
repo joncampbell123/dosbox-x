@@ -7,6 +7,7 @@
 ; DEVCHAIN R name   read characters from the device through its driver and print them as hex until ESC,
 ;                   using the non-destructive read to wait
 ; DEVCHAIN S name   print the input status (READY or BUSY) of the driver
+; DEVCHAIN O name   print the output status
 ; DEVCHAIN C        read the clock device (attribute bit 3) through its driver and through a file handle, and
 ;                   compare with the date and time functions of INT 21h
 ; DEVCHAIN X        the same, then set the clock through the driver and through a file handle, check that the
@@ -42,6 +43,8 @@
 	cmp	al,'R'
 	je	named
 	cmp	al,'S'
+	je	named
+	cmp	al,'O'
 	je	named
 
 ; ---- list
@@ -90,6 +93,8 @@ named:	push	cs
 	je	rd
 	cmp	byte [mode],'S'
 	je	st
+	cmp	byte [mode],'O'
+	je	ost
 	mov	word [r_count],line_len
 	mov	word [r_buf],line
 	mov	al,8
@@ -102,8 +107,10 @@ named:	push	cs
 	jmp	done
 .f:	jmp	fail
 
+ost:	mov	al,10
+	jmp	stat1
 st:	mov	al,6
-	call	request
+stat1:	call	request
 	mov	dx,m_ready
 	test	word [r_stat],200h
 	jz	.p

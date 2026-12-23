@@ -374,11 +374,17 @@ static constexpr uint16_t CHAIN_DONE = 0x0100;
 static constexpr uint16_t CHAIN_BUSY = 0x0300;
 static constexpr uint16_t CHAIN_ERROR = 0x8100;
 
+/* the serial port of AUX (COM1) and COMx, NULL for the other devices */
+static CSerial *DOS_ChainSerial(const int dev) {
+	const int com = (dev == CHAINDEV_AUX) ? 0 : (dev - CHAINDEV_COM1);
+	return (com >= 0 && com < 9) ? serialports[com] : NULL;
+}
+
 /* a character that waits for being read, without taking it */
 static bool DOS_ChainPeek(const int dev,uint8_t &chr) {
 	if (dev == CHAINDEV_CON) return DOS_CON != NULL && DOS_CON->PeekKey(chr);
-	const int com = (dev == CHAINDEV_AUX) ? 0 : (dev - CHAINDEV_COM1);
-	return com >= 0 && com < 9 && serialports[com] != NULL && serialports[com]->PeekReceived(chr);
+	CSerial * const serial = DOS_ChainSerial(dev);
+	return serial != NULL && serial->PeekReceived(chr);
 }
 
 static uint16_t DOS_ChainCommand(const int dev,DOS_Device * const device,const PhysPt req) {
@@ -441,12 +447,16 @@ static uint16_t DOS_ChainCommand(const int dev,DOS_Device * const device,const P
 			if (!device->Write(data.data(),&done)) {
 				if (done >= count) done = 0; /* the device does not say how much it wrote */
 				mem_writew(req+18,done);
-				return CHAIN_ERROR | ((dev == CHAINDEV_EMM || dev == CHAINDEV_CLOCK) ? DOSDEVERR_WRITEFAULT : DOSDEVERR_DRIVENOTREADY);
+				return CHAIN_ERROR | ((dev == CHAINDEV_EMM || dev == CHAINDEV_CLOCK || DOS_ChainSerial(dev) != NULL) ? DOSDEVERR_WRITEFAULT : DOSDEVERR_DRIVENOTREADY);
 			}
 			mem_writew(req+18,done);
 			return CHAIN_DONE;
 		}
-		case DEVFUNC_OUTPUT_STATUS:
+		case DEVFUNC_OUTPUT_STATUS: {
+			/* as in MS-DOS: a serial port needs DSR and an empty transmit holding register */
+			CSerial * const serial = DOS_ChainSerial(dev);
+			return (serial == NULL || ((serial->Read_MSR() & 0x20) && (serial->Read_LSR() & 0x20))) ? CHAIN_DONE : CHAIN_BUSY;
+		}
 		case DEVFUNC_OUTPUT_FLUSH:
 		case DEVFUNC_OPEN:
 		case DEVFUNC_CLOSE:
