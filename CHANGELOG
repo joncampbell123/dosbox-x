@@ -1,4 +1,9 @@
 Next version:
+  - [AI] Configuration tool: moving through the settings with the Tab key no
+    longer shifts them to the left.
+  - [AI] Configuration tool: settings that are limited to a list of values
+    have a drop-down list like in Windows 3.1, for mouse and keyboard,
+    instead of a text field and a "..." button.
   - [AI] Configuration tool: text is readable with all color themes. It was
     always black, dark red and dark green, also on the dark backgrounds of
     themes such as "LCD Reversed - Dark".

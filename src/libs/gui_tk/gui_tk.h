@@ -1360,6 +1360,7 @@ protected:
 	friend class TransientWindow;
 	friend class WindowInWindow;
 	friend class Menu;
+	friend class DropDownList;
 	friend class ScreenSDL;
 
 	/// Width of the window.
@@ -1646,6 +1647,10 @@ protected:
 public:
 	WindowInWindow(Window *parent, int x, int y, int w, int h) :
 		Window(parent,x,y,w,h) {}
+
+	/// Position of the content on the screen, which depends on how far it is scrolled.
+	int getScreenX() const override { return Window::getScreenX()-scroll_pos_x+(border?1:0); }
+	int getScreenY() const override { return Window::getScreenY()-scroll_pos_y+(border?1:0); }
 
     /// Mouse was moved while a button was pressed. Returns true if event was handled.
 	bool mouseDragged(int x, int y, MouseButton button) override;
@@ -3505,6 +3510,129 @@ public:
 			c->actionExecuted(src,arg);
 		}
 	}
+};
+
+class DropDownList;
+
+/// A drop-down list (a combo box without text input)
+/** Shows the selected item. The list of all items opens if the user clicks on it or presses F4 or Alt+Down.
+ *  The action handlers are called with the text of the item if the user selected another one.
+ */
+class DropDown : public Window, public ActionEventSource {
+protected:
+	friend class DropDownList;
+
+	/// All items.
+	std::vector<String> items;
+
+	/// The selected item, or -1.
+	int selected;
+
+	/// The list, which is created when it is opened for the first time and deleted with the ToplevelWindow.
+	DropDownList *list;
+
+	/// Show the list.
+	void openList(bool by_mouse);
+
+	/// Item to select if \p key is pressed while \p current is selected, or -1 if the key has no function.
+	int findItem(int current, const Key &key, int page) const;
+
+	/// Select an item and call the action handlers if it is another one.
+	void changeSelected(int index);
+
+public:
+	/// Create a drop-down list with given position and size
+	DropDown(Window *parent, int x, int y, int w, int h = static_cast<int>(CurrentTheme.ButtonHeight)) :
+		Window(parent,x,y,w,h), ActionEventSource("GUI::DropDown"), selected(-1), list(NULL) {}
+
+	/// Add an item at the end.
+	template <typename STR> void addItem(const STR text) { items.push_back(String(text)); setDirty(); }
+
+	/// Select an item by its index. Nothing is selected if it is -1.
+	void setSelected(int index) { selected = index; setDirty(); }
+
+	/// Get the index of the selected item, or -1.
+	int getSelected() const { return selected; }
+
+	/// Paint the selected item and the button.
+	void paint(Drawable &d) const override;
+
+	/// Open the list.
+	bool mouseDown(int x, int y, MouseButton button) override;
+
+	/// Select another item or open the list.
+	bool keyDown(const Key &key) override;
+};
+
+/// The list of a DropDown while it is open. Do not use it directly.
+class DropDownList : public TransientWindow, public Timer_Callback {
+protected:
+	friend class DropDown;
+
+	/// Paints the items. It is as large as all of them.
+	class Items : public Window {
+	public:
+		const DropDownList *list;
+		Items(Window *parent, const DropDownList *list) : Window(parent,0,0,1,1), list(list) {}
+		void paint(Drawable &d) const override;
+	};
+
+	/// More items than this need a scroll bar.
+	static const int max_items = 10;
+
+	/// Interval of scrolling while the mouse is above or below the list, in ticks.
+	static const Ticks scroll_time = 50;
+
+	DropDown *owner;
+	WindowInWindow *view;
+	Items *content;
+
+	/// Highlighted item, or -1.
+	int current;
+
+	/// Number of visible items.
+	int rows;
+
+	/// Direction of scrolling by the timer, or 0.
+	int autoscroll;
+
+	/// The mouse button was pressed on the DropDown and is still down.
+	bool held;
+
+	/// The mouse was dragged over the items since the button was pressed.
+	bool entered;
+
+	/// The scroll bar is being used.
+	bool scrollbar;
+
+	/// When the list was closed by pressing the mouse button outside of it.
+	Ticks closed_time;
+	bool closed_outside;
+
+	DropDownList(DropDown *owner);
+
+	static int itemHeight() { return Font::getFont("default")->getHeight(); }
+
+	/// Item at a vertical position, limited to the first and the last one.
+	int itemAt(int y) const;
+	bool inItems(int x, int y) const;
+	void highlight(int index);
+	/// Align the scroll position to whole items.
+	void scrollToItem();
+	void open(bool by_mouse);
+	void close(bool accept);
+
+public:
+	~DropDownList();
+
+	void setVisible(bool v) override;
+	bool mouseDown(int x, int y, MouseButton button) override;
+	bool mouseDragged(int x, int y, MouseButton button) override;
+	bool mouseUp(int x, int y, MouseButton button) override;
+	bool mouseDownOutside(MouseButton button) override;
+	bool keyDown(const Key &key) override;
+	bool keyUp(const Key &key) override;
+	Ticks timerExpired(Ticks time) override;
 };
 
 /// A checkbox

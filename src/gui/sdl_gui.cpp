@@ -1077,6 +1077,55 @@ public:
     }
 };
 
+/* A setting that is limited to a list of values */
+class PropertyEditorList : public PropertyEditor {
+protected:
+    GUI::DropDown *input;
+    GUI::Label *label;
+    std::vector<Value> values;
+
+    /* index of the current value, or -1 */
+    int current() const {
+        const std::string value = prop->GetValue().ToString();
+        for (size_t i = 0; i < values.size(); i++)
+            if (!strcasecmp(values[i].ToString().c_str(), value.c_str())) return (int)i;
+        return -1;
+    }
+public:
+    PropertyEditorList(Window *parent, int x, int y, Section_prop *section, Property *prop, bool opts) :
+        PropertyEditor(parent, x, y, section, prop, opts), values(prop->GetValues()) {
+        const int inputWidth = 235;
+        input = new GUI::DropDown(this, GetHostWindowWidth() - RightMarginText - static_cast<int>(GUI::CurrentTheme.DefaultSpacing) - inputWidth, 0, inputWidth);
+        for (const auto &value : values) input->addItem(SettingToText(value.ToString()));
+        input->setSelected(current());
+        label = new GUI::Label(this, 0, 5, prop->propname);
+        scan_tabbing = true;
+        input->first_tabbable = true;
+        input->last_tabbable = true;
+        input->raise();
+    }
+
+    /* Returns true if the setting only accepts the values of its list */
+    static bool isLimited(Property *prop) {
+        if (dynamic_cast<Prop_multival*>(prop) || dynamic_cast<Prop_double*>(prop) || dynamic_cast<Prop_bool*>(prop)) return false;
+        for (const auto &value : prop->GetValues())
+            if (value.ToString() == "%u") return false; /* any number */
+        return true;
+    }
+
+    bool prepare(std::string &buffer) override {
+        const int i = input->getSelected();
+        if (i < 0 || i == current()) return false;
+        buffer.append(values[(size_t)i].ToString());
+        return true;
+    }
+
+    /// Paint label
+    void paint(GUI::Drawable &d) const override {
+        paintVisGuideLineBetween(d,label,input,this);
+    }
+};
+
 class PropertyEditorFloat : public PropertyEditor {
 protected:
     GUI::Input *input;
@@ -1652,6 +1701,7 @@ public:
 
             PropertyEditor *p;
             if (pbool) p = new PropertyEditorBool(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
+            else if (opts && PropertyEditorList::isLimited(prop)) p = new PropertyEditorList(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
             else if (phex) p = new PropertyEditorHex(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
             else if (pint) p = new PropertyEditorInt(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
             else if (pdouble) p = new PropertyEditorFloat(wiw, column_width*(j/items_per_col), (j%items_per_col)*row_height, section, prop, opts);
@@ -1876,6 +1926,7 @@ public:
 
             PropertyEditor *p;
             if (pbool) p = new PropertyEditorBool(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
+            else if (opts && PropertyEditorList::isLimited(prop)) p = new PropertyEditorList(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
             else if (phex) p = new PropertyEditorHex(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
             else if (pint) p = new PropertyEditorInt(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);
             else if (pdouble) p = new PropertyEditorFloat(wiw, column_width*(i/items_per_col), (i%items_per_col)*row_height, section, prop, opts);

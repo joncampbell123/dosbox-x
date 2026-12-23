@@ -1110,6 +1110,7 @@ void Window::addChild(Window *child)
 void Window::removeChild(Window *child)
 {
 	children.remove(child);
+	if (mouseChild == child) mouseChild = NULL;
 	setDirty();
 }
 
@@ -1273,6 +1274,9 @@ void WindowInWindow::scrollToWindow(Window *child) {
         int ext = (ry+child->getHeight()) - bh;
         if (ext > 0) scroll_pos_y += ext;
     }
+
+    /* the user could not scroll back without a scroll bar */
+    if (!hscroll) scroll_pos_x = 0;
 
     if (scroll_pos_x < 0) scroll_pos_x = 0;
     if (scroll_pos_y < 0) scroll_pos_y = 0;
@@ -2156,6 +2160,352 @@ void Menubar::paint(Drawable &d) const
 		d.drawText((*i)->getName(),false);
 		x += w+14;
 	}
+}
+
+void DropDown::paint(Drawable &d) const
+{
+	const int bw = 17, bx = width-bw;
+
+	d.clear(CurrentTheme.EditableBackground);
+	d.setColor(Color::Black);
+	d.drawRect(0,0,width,height);
+	d.drawRect(bx,0,bw,height);
+
+	/* the button, in the same style as those of a scroll bar */
+	const bool pressed = list != NULL && list->isVisible() && list->held && !list->entered;
+	d.setColor(CurrentTheme.ButtonFiller);
+	d.fillRect(bx+1,1,bw-2,height-2);
+	if (pressed) {
+		d.setColor(CurrentTheme.Shadow3D);
+		d.drawLine(bx+1,1,width-2,1);
+		d.drawLine(bx+1,1,bx+1,height-2);
+	}
+	else {
+		d.setColor(CurrentTheme.Light3D);
+		d.drawLine(bx+1,1,width-3,1);
+		d.drawLine(bx+1,1,bx+1,height-3);
+		d.setColor(CurrentTheme.Shadow3D);
+		d.drawLine(bx+1,height-2,width-2,height-2);
+		d.drawLine(width-2,1,width-2,height-2);
+		d.drawLine(bx+2,height-3,width-2,height-3);
+		d.drawLine(width-3,2,width-3,height-3);
+	}
+
+	/* the arrow of Windows 3.1, 7x9 pixels */
+	const int ax = bx+(bw-7)/2+(pressed?1:0), ay = (height-9)/2+(pressed?1:0);
+	d.setColor(Color::Black);
+	d.fillRect(ax+2,ay,3,3);
+	for (int i = 0; i < 4; i++) d.drawLine(ax+i,ay+3+i,ax+6-i,ay+3+i);
+	d.drawLine(ax,ay+8,ax+6,ay+8);
+
+	const Font *f = Font::getFont("default");
+	const bool focus = hasFocus();
+	if (focus) {
+		d.setColor(DefaultTheme.Highlight);
+		d.fillRect(3,3,bx-6,height-6);
+	}
+	if (selected >= 0 && selected < (int)items.size()) {
+		Drawable dt(d,3,3,bx-6,height-6);
+		dt.setFont(f);
+		dt.setColor(focus ? readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast) : CurrentTheme.TextColor);
+		dt.drawText(2,(height-6-f->getHeight())/2+f->getAscent(),items[(unsigned int)selected],false,0);
+	}
+}
+
+void DropDown::openList(bool by_mouse)
+{
+	if (items.empty()) return;
+	if (list == NULL) list = new DropDownList(this);
+	list->open(by_mouse);
+}
+
+void DropDown::changeSelected(int index)
+{
+	if (index < 0 || index == selected) return;
+	setSelected(index);
+	executeAction(items[(unsigned int)index]);
+}
+
+int DropDown::findItem(int current, const Key &key, int page) const
+{
+	const int count = (int)items.size();
+
+	if (count == 0 || key.ctrl || key.alt || key.windows) return -1;
+	switch (key.special) {
+		case Key::Up:
+		case Key::Left:
+			return imax(current-1,0);
+		case Key::Down:
+		case Key::Right:
+			return imin(current+1,count-1);
+		case Key::PageUp:
+			return imax(current-page,0);
+		case Key::PageDown:
+			return imin(imax(current,0)+page,count-1);
+		case Key::Home:
+			return 0;
+		case Key::End:
+			return count-1;
+		case Key::None:
+			break;
+		default:
+			return -1;
+	}
+
+	/* the next item that starts with this character */
+	if (key.character <= ' ') return -1;
+	for (int i = 1; i <= count; i++) {
+		const int n = (current+i) % count;
+		const String &s = items[(unsigned int)n];
+		if (s.size() > 0 && s[0] < 128 && key.character < 128 && toupper((int)s[0]) == toupper((int)key.character)) return n;
+	}
+	return imax(current,0);
+}
+
+bool DropDown::mouseDown(int x, int y, MouseButton button)
+{
+	(void)x;//UNUSED
+	(void)y;//UNUSED
+
+	if (button != Left) return false;
+	/* this click has just closed the list */
+	if (list != NULL && list->closed_outside && list->closed_time == Timer::now()) return true;
+	openList(true);
+	return true;
+}
+
+bool DropDown::keyDown(const Key &key)
+{
+	if (key.special == Key::F4 || (key.alt && (key.special == Key::Down || key.special == Key::Up))) {
+		openList(false);
+		return true;
+	}
+	const int n = findItem(selected,key,DropDownList::max_items-1);
+	if (n < 0) return false;
+	changeSelected(n);
+	return true;
+}
+
+DropDownList::DropDownList(DropDown *owner) :
+	TransientWindow(owner,0,0,1,1), owner(owner), view(new WindowInWindow(this,0,0,1,1)), content(new Items(view,this)),
+	current(-1), rows(1), autoscroll(0), held(false), entered(false), scrollbar(false), closed_time(0), closed_outside(false)
+{
+	tabbable = false;
+	TransientWindow::setVisible(false);
+	view->enableBorder(true);
+}
+
+DropDownList::~DropDownList()
+{
+	Timer::remove(this);
+	owner->list = NULL;
+}
+
+void DropDownList::Items::paint(Drawable &d) const
+{
+	const Font *f = Font::getFont("default");
+	const int h = itemHeight();
+
+	d.clear(CurrentTheme.EditableBackground);
+	d.setFont(f);
+	for (int i = 0; i < (int)list->owner->items.size(); i++) {
+		if (i == list->current) {
+			d.setColor(DefaultTheme.Highlight);
+			d.fillRect(0,i*h,width,h);
+			d.setColor(readableColor(DefaultTheme.HighlightedText,DefaultTheme.Highlight,min_contrast));
+		}
+		else d.setColor(CurrentTheme.TextColor);
+		d.drawText(4,i*h+f->getAscent(),list->owner->items[(unsigned int)i],false,0);
+	}
+}
+
+int DropDownList::itemAt(int y) const
+{
+	const int i = (y-1+view->scroll_pos_y)/itemHeight();
+	return imax(0,imin(i,(int)owner->items.size()-1));
+}
+
+bool DropDownList::inItems(int x, int y) const
+{
+	return x >= 0 && x < width-(view->vscroll?view->vscroll_display_width:0) && y >= 1 && y < height-1;
+}
+
+void DropDownList::highlight(int index)
+{
+	const int h = itemHeight();
+
+	current = index;
+	if (index >= 0) {
+		if (view->scroll_pos_y > index*h) view->scroll_pos_y = index*h;
+		if (view->scroll_pos_y < (index+1-rows)*h) view->scroll_pos_y = (index+1-rows)*h;
+	}
+	setDirty();
+}
+
+void DropDownList::scrollToItem()
+{
+	const int h = itemHeight();
+
+	view->scroll_pos_y = ((view->scroll_pos_y+h/2)/h)*h;
+	setDirty();
+}
+
+void DropDownList::open(bool by_mouse)
+{
+	const int h = itemHeight();
+	const int count = (int)owner->items.size();
+	const int top = owner->getScreenY();
+	const int above = top, below = parent->getHeight()-(top+owner->getHeight());
+
+	/* below the field, or above it if there is more space */
+	rows = imin(count,max_items);
+	const bool up = rows*h+1 > below && above > below;
+	rows = imax(1,imin(rows,((up?above:below)-1)/h));
+
+	const int w = owner->getWidth();
+	const bool scroll = rows < count;
+	resize(w,rows*h+2);
+	view->scroll_pos_y = 0;
+	content->resize(w-1-(scroll?view->vscroll_display_width:1),count*h);
+	view->enableScrollBars(false,scroll);
+	view->resize(w,rows*h+2);
+	/* the borders overlap */
+	move(0,up?1-height:owner->getHeight()-1);
+
+	held = by_mouse;
+	entered = scrollbar = closed_outside = false;
+	highlight(owner->selected);
+	setVisible(true);
+}
+
+void DropDownList::close(bool accept)
+{
+	setVisible(false);
+	if (accept) owner->changeSelected(current);
+}
+
+void DropDownList::setVisible(bool v)
+{
+	autoscroll = 0;
+	Timer::remove(this);
+	TransientWindow::setVisible(v);
+	if (v) parent->mouseChild = this;
+}
+
+bool DropDownList::mouseDown(int x, int y, MouseButton button)
+{
+	if (!visible) return false;
+	if (button == WheelUp || button == WheelDown) {
+		view->scroll_pos_y = imax(0,imin(view->scroll_pos_y+(button == WheelUp?-3:3)*itemHeight(),view->scroll_pos_h));
+		setDirty();
+	}
+	else if (button == Left) {
+		held = false;
+		if (inItems(x,y)) {
+			entered = true;
+			highlight(itemAt(y));
+		}
+		else if (view->vscroll && x >= width-view->vscroll_display_width) {
+			scrollbar = true;
+			view->mouseDown(x,y,button);
+			if (view->vscroll_dragging) scrollToItem();
+		}
+	}
+	return true;
+}
+
+bool DropDownList::mouseDragged(int x, int y, MouseButton button)
+{
+	if (!visible) return false;
+	if (scrollbar) {
+		view->mouseDragged(x,y,button);
+		if (view->vscroll_dragging) scrollToItem();
+		return true;
+	}
+	if (button != Left) return true;
+	if (inItems(x,y)) entered = true;
+	if (!entered) return true;
+
+	const int dir = y < 1 ? -1 : (y >= height-1 ? 1 : 0);
+	if (dir == 0) highlight(itemAt(y));
+	if (dir != autoscroll) {
+		Timer::remove(this);
+		if (dir != 0) Timer::add(this,scroll_time);
+		autoscroll = dir;
+	}
+	return true;
+}
+
+Ticks DropDownList::timerExpired(Ticks time)
+{
+	(void)time;//UNUSED
+	if (!visible || autoscroll == 0) return 0;
+	highlight(imax(0,imin(current+autoscroll,(int)owner->items.size()-1)));
+	return scroll_time;
+}
+
+bool DropDownList::mouseUp(int x, int y, MouseButton button)
+{
+	if (!visible) return false;
+	if (scrollbar) {
+		scrollbar = false;
+		view->mouseUp(x,y,button);
+		scrollToItem();
+		return true;
+	}
+	if (button != Left) return true;
+
+	autoscroll = 0;
+	Timer::remove(this);
+	held = false;
+	if (entered && inItems(x,y)) {
+		highlight(itemAt(y));
+		close(true);
+	}
+	else if (entered) {
+		/* released somewhere else: nothing was selected */
+		entered = false;
+		highlight(owner->selected);
+	}
+	setDirty();
+	return true;
+}
+
+bool DropDownList::mouseDownOutside(MouseButton button)
+{
+	(void)button;//UNUSED
+	if (visible) {
+		close(false);
+		closed_outside = true;
+		closed_time = Timer::now();
+	}
+	/* the window below gets the click, too */
+	return false;
+}
+
+bool DropDownList::keyDown(const Key &key)
+{
+	if (!visible) return false;
+	if (key.special == Key::F4 || (key.alt && (key.special == Key::Down || key.special == Key::Up))) close(true);
+	else if (key.special == Key::Tab) {
+		close(true);
+		raiseOwner();
+		return parent->keyDown(key);
+	}
+	else {
+		const int n = owner->findItem(current,key,imax(1,rows-1));
+		if (n >= 0) highlight(n);
+	}
+	return true;
+}
+
+/* The list closes when the key is released, or else the window that has the focus next would get the release. */
+bool DropDownList::keyUp(const Key &key)
+{
+	if (!visible) return false;
+	if (key.special == Key::Enter) close(true);
+	else if (key.special == Key::Escape) close(false);
+	return true;
 }
 
 bool Button::keyDown(const Key &key)
