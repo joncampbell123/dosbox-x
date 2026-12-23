@@ -138,6 +138,7 @@ static struct {
     bool auxactive;
     bool scheduled;
     bool p60changed;
+    bool p60is8042;         /* the unread byte in port 60h is an answer of the 8042 */
     bool auxchanged;
     bool pending_key_state;
     /* command byte related */
@@ -262,6 +263,7 @@ void KEYBOARD_SetAUXActive(bool on) {
 static void KEYBOARD_SetPort60(uint16_t val) {
     keyb.auxchanged=(val&AUX)>0;
     keyb.p60changed=true;
+    keyb.p60is8042=false;
     keyb.p60data=(uint8_t)val;
     if (keyb.auxchanged) {
         if (keyb.cb_irq12) {
@@ -280,21 +282,28 @@ static void KEYBOARD_ResetDelay(Bitu val) {
     (void)val;//UNUSED
     keyb.reset=false;
     KEYBOARD_SetLEDs(0);
-    KEYBOARD_Add8042Response(0xAA); /* SELF TEST OK */
-    KEYBOARD_Add8042Response(0x00); /* BAT */
+    KEYBOARD_Add8042Response(0xAA); /* BAT completed (a keyboard sends no ID after it, unlike a mouse) */
 }
 
 static void KEYBOARD_TransferBuffer(Bitu val) {
     (void)val;//UNUSED
+    keyb.scheduled=false;
+
+    /* The output buffer holds one byte. Reading port 60h continues with the next one: a scan code must not take
+     * the place of an answer the host has not read yet. Windows 2000 and XP took a key pressed at startup for the
+     * command byte and left the keyboard interrupt disabled. An answer does replace an unread scan code: it is
+     * what a program that polls after a command expects. */
+    if (keyb.p60changed && machine != MCH_PCJR && (keyb.p60is8042 || keyb.buf8042_len == 0)) return;
+
     /* 8042 responses take priority over the keyboard */
-    if (keyb.enable_aux && keyb.buf8042_len != 0) {
+    if (keyb.buf8042_len != 0) {
         KEYBOARD_SetPort60(keyb.buf8042[keyb.buf8042_pos]);
+        keyb.p60is8042=true;
         if (++keyb.buf8042_pos >= keyb.buf8042_len)
             keyb.buf8042_len = keyb.buf8042_pos = 0;
         return;
     }
 
-    keyb.scheduled=false;
     if (!keyb.used) {
         LOG(LOG_KEYBOARD,LOG_NORMAL)("Transfer started with empty buffer");
         return;
@@ -330,13 +339,16 @@ static void KEYBOARD_Add8042Response(uint8_t data) {
     else if (keyb.buf8042_len == 0)
         keyb.buf8042_pos = 0;
 
-    if (keyb.buf8042_pos >= sizeof(keyb.buf8042)) {
+    if (keyb.buf8042_len >= sizeof(keyb.buf8042)) {
         LOG(LOG_KEYBOARD,LOG_NORMAL)("8042 Buffer full, dropping code");
         KEYBOARD_ClrBuffer(); return;
     }
 
     keyb.buf8042[keyb.buf8042_len++] = data;
-    PIC_AddEvent(KEYBOARD_TransferBuffer,KEYDELAY);
+    if (!keyb.scheduled) {
+        keyb.scheduled=true;
+        PIC_AddEvent(KEYBOARD_TransferBuffer,KEYDELAY);
+    }
 }
 
 void KEYBOARD_AddBuffer(uint16_t data) {
@@ -398,7 +410,7 @@ static Bitu read_p60(Bitu port,Bitu iolen) {
 
     keyb.p60changed=false;
     keyb.auxchanged=false;
-    if (!keyb.scheduled && keyb.used && !(machine == MCH_PCJR)) {
+    if (!keyb.scheduled && (keyb.used || keyb.buf8042_len != 0) && !(machine == MCH_PCJR)) {
         keyb.scheduled=true;
         PIC_AddEvent(KEYBOARD_TransferBuffer,KEYDELAY);
     }
@@ -712,8 +724,16 @@ static void write_p60(Bitu port,Bitu val,Bitu iolen) {
         keyb.auxactive = !((val >> 5) & 1);
         keyb.active = !((val >> 4) & 1);
         keyb.cb_sys = (val >> 2) & 1;
-        keyb.cb_irq12 = (val >> 1) & 1;
-        keyb.cb_irq1 = (val >> 0) & 1;
+        {
+            /* an interrupt enabled with its byte waiting comes now */
+            const bool en12 = !keyb.cb_irq12 && (val & 2), en1 = !keyb.cb_irq1 && (val & 1);
+            keyb.cb_irq12 = (val >> 1) & 1;
+            keyb.cb_irq1 = (val >> 0) & 1;
+            if (keyb.p60changed) {
+                if (keyb.auxchanged) { if (en12) PIC_ActivateIRQ(12); }
+                else if (en1) PIC_ActivateIRQ(1);
+            }
+        }
         if (keyb.used && !keyb.scheduled && !keyb.p60changed && keyb.active) {
             keyb.scheduled=true;
             PIC_AddEvent(KEYBOARD_TransferBuffer,KEYDELAY);
@@ -844,6 +864,7 @@ static void write_p64(Bitu port,Bitu val,Bitu iolen) {
         break;
     case 0xd0:      /* Outport on buffer */
         KEYBOARD_SetPort60((MEM_A20_Enabled() ? 0x02 : 0) | 0x01/*some programs read the output port then write it back*/);
+        keyb.p60is8042=true;
         break;
     case 0xd1:      /* Write to outport */
         keyb.command=CMD_SETOUTPORT;
@@ -3071,6 +3092,7 @@ void KEYBOARD_Reset() {
     keyb.command=CMD_NONE;
     keyb.aux_command=ACMD_NONE;
     keyb.p60changed=false;
+    keyb.p60is8042=false;
     keyb.auxchanged=false;
     keyb.led_state = 0x00;
     keyb.repeat.key=KBD_NONE;

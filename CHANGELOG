@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Keyboard controller: a key pressed while an answer of the
+    controller is unread no longer overwrites it; the next byte waits until
+    port 60h is read. In Windows 2000 and XP, a key pressed during startup
+    left the keyboard and the PS/2 mouse dead. The controller also answers
+    with aux=false, a keyboard reset ends with AAh, and IRQ 1 and 12 are
+    raised when enabled with a byte waiting.
   - [AI] Dynamic cores: a string instruction with REP that is interrupted in
     32-bit code just past a 64 KB boundary continues at the right address.
     If the translated block ended with a 16-bit instruction, it went on 64
