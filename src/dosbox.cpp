@@ -1686,6 +1686,8 @@ void DOSBOX_SetupConfigSections(void) {
         "", "none", "blank", "invisible",
         nullptr };
 
+    const char *ne2000cardtypes[] = { "ne2000", "rtl8019as", nullptr };
+
     const char* backendopts[] = {
         "pcap", "slirp", "ethnet", "nothing", "auto", "none",
         nullptr };
@@ -5677,6 +5679,14 @@ void DOSBOX_SetupConfigSections(void) {
                     "Settings for the pcap and slirp backends can be found in the [ethernet, pcap] and [ethernet, slirp] sections.\n"
                     "Once properly set, load the NE2000 packet driver inside DOSBox-X with base address and interrupt specified below.");
     Pbool->SetBasic(true);
+
+    Pstring = secprop->Add_string("card type", Property::Changeable::WhenIdle, "ne2000");
+    Pstring->Set_values(ne2000cardtypes);
+    Pstring->Set_help("The network card to emulate. The guest can use a NE2000 driver for all of them.\n"
+        "  ne2000:     The original NE2000. It has no link status, sending fails if there is no link.\n"
+        "  rtl8019as:  Realtek RTL8019AS, a common NE2000 clone. Its configuration registers show whether there is a link, and can power down the card.\n"
+        "With the ethnet backend there is a link if the ETHNET command has connected it to another DOSBox-X whose network card is in use.");
+    Pstring->SetBasic(true);
 
     Phex = secprop->Add_hex("nicbase", Property::Changeable::WhenIdle, 0x300);
     Phex->Set_help("The base address of the NE2000 board.");

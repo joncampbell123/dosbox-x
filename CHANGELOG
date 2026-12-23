@@ -1,4 +1,14 @@
 Next version:
+  - [AI] ETHNET: both ends tell each other whether their network card is
+    in use (L2TP Set-Link-Info message), and the NE2000 emulation shows
+    that to the guest as the link status. Without a connection, or if
+    nobody uses the card at the other end, there is no link and sending
+    fails. Other backends always have a link.
+  - [AI] NE2000: new option "card type" in the [ne2000] section.
+    "rtl8019as" emulates the Realtek RTL8019AS, a NE2000 clone with
+    registers for the link status and power down. The default is the
+    original NE2000. Reading or writing register page 3, which the
+    original does not have, no longer makes DOSBox-X exit.
   - [AI] ETHNET: when the connection to the server is lost, the client
     now reconnects in the background and says so in the log file. It
     waits 1 to 3 seconds between attempts, until the server is back or

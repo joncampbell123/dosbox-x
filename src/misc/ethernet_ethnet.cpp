@@ -98,6 +98,9 @@ struct l2tp_client_t {
 	bool			active = false;
 	bool			call_active = false;
 	bool			ethpkt_ok = false;
+	bool			link_up = true;		/* what the client says, older versions say nothing */
+	bool			link_sent = false;	/* what the client was told about the others */
+	uint32_t		link_next = 0;		/* when to tell it again */
 };
 
 #define MAX_CLIENTS		(64)
@@ -110,8 +113,11 @@ EthnetEthernetConnection::EthnetEthernetConnection()
 {
 }
 
+static bool ethnetLocalLink = false; /* the guest uses the network card, see SetLinkUp() */
+
 EthnetEthernetConnection::~EthnetEthernetConnection()
 {
+	ethnetLocalLink = false;
 }
 
 bool EthnetEthernetConnection::Initialize(Section* config)
@@ -159,6 +165,9 @@ enum ethnet_client_state_t {
 };
 
 static ethnet_client_state_t ethnetClientState = ETHNET_CLIENT_IDLE;
+static bool ethnetRemoteLink = false; /* what the server says about the other machines */
+static bool ethnetLinkSent = false; /* what the server was told about this one */
+static uint32_t ethnetLinkNext = 0; /* when to tell it again */
 static uint32_t ethnetClientStart = 0; /* start of the attempt to connect, or when the next one is due */
 
 /* connection lost, ETHNET_ClientLoop() tries to connect again */
@@ -221,6 +230,7 @@ static void l2tp_avp_end(unsigned char *base,unsigned char* &w,unsigned char *wf
 # define AVP_CTRL_MSG_TYPE_ICRQ                     10
 # define AVP_CTRL_MSG_TYPE_ICRP                     11
 # define AVP_CTRL_MSG_TYPE_ICCN                     12
+# define AVP_CTRL_MSG_TYPE_SLI                      16
 # define AVP_CTRL_MSG_TYPE_ACK                      20
 #define AVP_CTRL_FRAMING_CAPS                       3
 #define AVP_CTRL_HOST_NAME                          7
@@ -231,6 +241,7 @@ static void l2tp_avp_end(unsigned char *base,unsigned char* &w,unsigned char *wf
 #define AVP_CTRL_PSW_CAP_LIST                       62
 #define AVP_CTRL_ASSN_LOCAL_SESSION_ID              63
 #define AVP_CTRL_ASSN_REMOTE_SESSION_ID             64
+#define AVP_CTRL_CIRCUIT_STATUS                     71
 
 /* L2TP AVPs have a vendor ID field---use it for our extensions */
 #define AVP_VENDOR_ID_DOSBOX                        0xD05B
@@ -528,6 +539,22 @@ struct L2TPpacket {
 		return 0;
 	}
 
+	/* [https://www.rfc-editor.org/info/rfc3931/#section-5.4.5] bit 0: active, bit 1: new */
+	L2TPpacket &avp_circuit_status(const bool active,const bool isnew=false) {
+		needsmore(32);
+		unsigned char *w = writeptr(),*ab = w,*wf = writefence();
+		l2tp_avp_begin(w,wf,/*mandatory*/false,/*vendor*/0,/*attribute type*/AVP_CTRL_CIRCUIT_STATUS);
+		*((uint16_t*)w) = htobe16((active?1u:0u) | (isnew?2u:0u));w+=2;
+		l2tp_avp_end(ab,w,wf);
+		writeptrupdate(w);
+		return *this;
+	}
+	bool avp_circuit_status_active(const bool if_missing) const {
+		const struct avp_t *avp = recv_lookup_avp(AVP_CTRL_CIRCUIT_STATUS);
+		if (avp && avp->length >= 2) return (be16toh(*((uint16_t*)avp->data)) & 1u) != 0;
+		return if_missing;
+	}
+
 	L2TPpacket &avp_assigned_control_connection_id(const uint32_t ccid) {
 		needsmore(32);
 		unsigned char *w = writeptr(),*ab = w,*wf = writefence();
@@ -742,6 +769,13 @@ struct l2tp_client_t *new_client(const IPaddress &ip,const L2TPpacket &pkt) {
 static void DisconnectFromServer(bool unexpected);
 static void ClientReconnect(void);
 
+#define ETHNET_LINK_REPEAT 5000 /* ms */
+
+static void ClientSetRemoteLink(const bool up) {
+	if (ethnetRemoteLink != up) LOG_MSG("ETHNET: The link is %s at the other end",up?"up":"down");
+	ethnetRemoteLink = up;
+}
+
 static std::vector<L2TPpacket> ethnet_client_recv;
 
 static void ETHNET_ClientLoop(void) {
@@ -760,7 +794,24 @@ static void ETHNET_ClientLoop(void) {
 		DisconnectFromServer(true);
 		return;
 	}
-	else if (now >= l2tp_cli_hello) {
+
+	/* SLI [https://www.rfc-editor.org/info/rfc3931/#section-6.14] repeated because packets can get lost */
+	if (ethnetLinkSent != ethnetLocalLink || (int32_t)(now - ethnetLinkNext) >= 0) {
+		if (ethnetLinkSent != ethnetLocalLink) LOG_MSG("ETHNET: Telling the server that the link is %s",ethnetLocalLink?"up":"down");
+		ethnetLinkSent = ethnetLocalLink;
+		ethnetLinkNext = now + ETHNET_LINK_REPEAT;
+
+		pkt.clear().setseq(l2tp_ns,l2tp_nr).connection_id(l2tp_svr_control_connection_id).begin_control()
+			.avp_message_type(AVP_CTRL_MSG_TYPE_SLI)
+			.avp_local_session_id(l2tp_cli_session_id)
+			.avp_remote_session_id(l2tp_svr_session_id)
+			.avp_circuit_status(ethnetLinkSent);
+		pkt.finishwrite().fillUDPpacket(/*&*/outPacket,UDPChannel);
+		l2tp_ns++;
+		SDLNet_UDP_Send(ethnetClientSocket, outPacket.channel, &outPacket);
+	}
+
+	if (now >= l2tp_cli_hello) {
 		l2tp_cli_hello = now + 2000 + ((int)rand() % 250);
 
 		pkt.clear().setseq(l2tp_ns,l2tp_nr).connection_id(l2tp_svr_control_connection_id).begin_control().avp_message_type(AVP_CTRL_MSG_TYPE_HELLO);
@@ -789,7 +840,11 @@ static void ETHNET_ClientLoop(void) {
 				DisconnectFromServer(true);
 				return;
 			}
-			else if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_HELLO) {
+
+			if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_SLI && l2tp_cli_control_connection_id == pkt.connection_id())
+				ClientSetRemoteLink(pkt.avp_circuit_status_active(ethnetRemoteLink));
+
+			if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_HELLO) {
 				if (l2tp_cli_control_connection_id == pkt.connection_id()) {
 					if (now < l2tp_cli_hello_accept) ignore = true;/*avoid HELLO storms*/
 					l2tp_cli_hello_accept = GetTicks() + 500;
@@ -851,6 +906,22 @@ static void ETHNET_ClientLoop(void) {
 bool NE2K_IsInit(void);
 bool NE2K_GetMacAddress(unsigned char *buf);
 
+/* Status of the link for a client: up if another client has its network card in use. For two machines this is
+ * like a cable between them. */
+static bool ServerLinkForClient(const l2tp_client_t &c) {
+	static const l2tp_ethernet_mac_addr_t nomac;
+
+	for (unsigned int ci=0;ci < SOCKETTABLESIZE;ci++) {
+		const l2tp_client_t &o = l2tp_client[ci];
+		if (&o == &c || !o.active || !o.ethpkt_ok || !o.link_up) continue;
+		/* the old connection of the same machine, if it had to connect again */
+		if (!memcmp(o.their_mac_address.a,c.their_mac_address.a,6) && memcmp(o.their_mac_address.a,nomac.a,6)) continue;
+		return true;
+	}
+
+	return false;
+}
+
 static void ETHNET_ServerLoop() {
 	uint32_t now = GetTicks();
 	UDPpacket inPacket,outPacket;
@@ -883,6 +954,27 @@ static void ETHNET_ServerLoop() {
 				}
 			}
 		}
+
+		for (unsigned int ci=0;ci < SOCKETTABLESIZE;ci++) {
+			struct l2tp_client_t &c = l2tp_client[ci];
+			if (!c.active || !c.ethpkt_ok) continue;
+
+			const bool up = ServerLinkForClient(c);
+			if (up == c.link_sent && (int32_t)(now - c.link_next) < 0) continue;
+			c.link_sent = up;
+			c.link_next = now + ETHNET_LINK_REPEAT;
+
+			/* SLI [https://www.rfc-editor.org/info/rfc3931/#section-6.14] repeated because packets can get lost */
+			pkt.clear().setseq(/*Ns=*/0,/*Nr=*/0).connection_id(c.their_control_connection_id).begin_control()
+				.avp_message_type(AVP_CTRL_MSG_TYPE_SLI)
+				.avp_local_session_id(c.my_session_id)
+				.avp_remote_session_id(c.their_session_id)
+				.avp_circuit_status(up)
+				.finishwrite().fillUDPpacket(/*&*/outPacket,-1);
+			outPacket.address = c.clientIP;
+			SDLNet_UDP_Send(ethnetServerSocket, -1, &outPacket);
+		}
+
 		ethnetServerTimeoutCheck = now + 100.0;
 	}
 
@@ -981,6 +1073,7 @@ static void ETHNET_ServerLoop() {
 				if (c && c->my_control_connection_id == pkt.connection_id() && can_ethernet && myid && theirid) {
 					std::vector<uint16_t> pscl = {0x0005/*ethernet*/};
 
+					c->link_up = pkt.avp_circuit_status_active(/*if missing*/true);
 					c->my_session_id = myid;
 					c->their_session_id = theirid;
 
@@ -993,6 +1086,7 @@ static void ETHNET_ServerLoop() {
 						.avp_remote_session_id(c->their_session_id)
 						.avp_vendor_name("DOSBox-X")
 						.avp_pseudowire_capabilities_list(pscl)
+						.avp_circuit_status(ServerLinkForClient(*c),/*new*/true)
 						.finishwrite()
 						.fillUDPpacket(/*&*/outPacket,UDPChannel);
 					outPacket.address = inPacket.address;
@@ -1002,6 +1096,19 @@ static void ETHNET_ServerLoop() {
 			else if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_ICCN) {
 				if (c && c->my_control_connection_id == pkt.connection_id()) {
 					c->ethpkt_ok = true;
+				}
+			}
+			else if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_SLI) {
+				if (c && c->my_control_connection_id == pkt.connection_id()) {
+					const bool up = pkt.avp_circuit_status_active(c->link_up);
+
+					if (c->link_up != up) {
+						LOG_MSG("ETHNET: Client %02X:%02X:%02X:%02X:%02X:%02X says that its link is %s",
+							CONVIPX(c->their_mac_address.a),up?"up":"down");
+						ethnetServerTimeoutCheck = now; /* tell the others now */
+					}
+					c->link_up = up;
+					ignore = false;
 				}
 			}
 			else if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_HELLO) {
@@ -1305,6 +1412,7 @@ static int ClientHandshake(const uint32_t timeout) {
 			.avp_local_session_id(l2tp_cli_session_id)
 			.avp_remote_session_id(l2tp_svr_session_id)
 			.avp_pseudowire_capabilities_list(pscl)
+			.avp_circuit_status(ethnetLocalLink,/*new*/true)
 			.avp_vendor_name("DOSBox-X");
 		pkt.finishwrite().fillUDPpacket(/*&*/regPacket,UDPChannel);
 		LOG_MSG("ETHNET: Starting L2TP call with assigned ctrlconnid=%u local_session=%u remote_session=%u",
@@ -1321,6 +1429,7 @@ static int ClientHandshake(const uint32_t timeout) {
 		/* ICRP [https://www.rfc-editor.org/info/rfc3931/#section-6.7] */
 		uint32_t theirid = pkt.avp_local_session_id();
 		uint32_t myid = pkt.avp_remote_session_id();
+		const bool remotelink = pkt.avp_circuit_status_active(/*if missing, server is an older version*/true);
 
 		LOG_MSG("remote (client) session id: svr(just recv)=%u",myid);
 		LOG_MSG("local (server) session id: svr(just recv)=%u",theirid);
@@ -1355,6 +1464,8 @@ static int ClientHandshake(const uint32_t timeout) {
 		l2tp_ethpkt_ok = true;
 		ethnet_client_recv.clear();
 		ethnetClientState = ETHNET_CLIENT_CONNECTED;
+		ClientSetRemoteLink(remotelink);
+		ethnetLinkNext = GetTicks(); /* tell the server now, it may have changed */
 		incomingPacket.connected = true;
 		return 1;
 	}
@@ -1425,6 +1536,7 @@ static void DisconnectFromServer(bool unexpected) {
 	if(ethnetClientState == ETHNET_CLIENT_IDLE) return;
 
 	l2tp_ethpkt_ok = false;
+	ethnetRemoteLink = false;
 	ethnet_client_recv.clear();
 	if(incomingPacket.connected && !unexpected) ClientStopCCN(); // Let the server know!
 	incomingPacket.connected = false;
@@ -1456,6 +1568,16 @@ void EthnetEthernetConnection::GetPackets(std::function<void(const uint8_t*, int
 bool EthnetEthernetConnection::IsTunnelConnected() const
 {
 	return l2tp_ethpkt_ok && incomingPacket.connected;
+}
+
+bool EthnetEthernetConnection::IsLinkUp() const
+{
+	return IsTunnelConnected() && ethnetRemoteLink;
+}
+
+void EthnetEthernetConnection::SetLinkUp(bool up)
+{
+	ethnetLocalLink = up; /* ETHNET_ClientLoop() sends it */
 }
 
 void EthnetEthernetConnection::SendPacket(const uint8_t* packet, int len)
@@ -1634,6 +1756,7 @@ public:
 				WriteOut("Client status: ");
 				if(incomingPacket.connected) {
 					WriteOut("CONNECTED -- Server at %d.%d.%d.%d port %d\n", CONVIP(ethnetServConnIp.host), udpPort);
+					WriteOut("Link status: %s here, %s at the other end\n", ethnetLocalLink?"UP":"DOWN", ethnetRemoteLink?"UP":"DOWN");
 				} else if(ClientIsReconnecting()) {
 					WriteOut("CONNECTION LOST -- Reconnecting to server at %d.%d.%d.%d port %d\n", CONVIP(ethnetServConnIp.host), SDLNet_Read16(&ethnetServConnIp.port));
 				} else {

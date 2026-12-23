@@ -679,6 +679,11 @@ static void receivePacket(uint8_t *buffer, int16_t bufSize) {
 
 extern bool addipx;
 
+/* The IPX emulation of the DOSBox-X DOS kernel uses the Ethernet emulation, or will when it is connected */
+bool IPX_WantsEthernet(void) {
+	return addipx && !dos_kernel_disabled && !incomingPacket.connected;
+}
+
 /* IPX packet from the NE2000 Ethernet emulation */
 void IPX_IncomingEthernet(const unsigned char *destmac,const unsigned char *buf,unsigned int len) {
 	uint8_t packet[IPXBUFFERSIZE];

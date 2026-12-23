@@ -39,6 +39,8 @@ class EthnetEthernetConnection : public EthernetConnection {
 		void SendPacket(const uint8_t* packet, int len) override;
 		void GetPackets(std::function<void(const uint8_t*, int)> callback) override;
 		bool IsTunnelConnected() const override;
+		bool IsLinkUp() const override;
+		void SetLinkUp(bool up) override;
 };
 
 #endif

@@ -80,6 +80,19 @@ class EthernetConnection
          * @return True if connected to an ETHNET server
          */
         virtual bool IsTunnelConnected() const { return false; }
+
+        /** Tells whether there is a link, which the emulated adapter shows to
+         * the guest. For ETHNET that is a connection to a server and another
+         * machine there whose network card is in use.
+         * @return True if the link is up
+         */
+        virtual bool IsLinkUp() const { return true; }
+
+        /** Tells the other end whether the guest uses the emulated adapter.
+         * May be called often, only changes matter.
+         * @param up True if the adapter was started
+         */
+        virtual void SetLinkUp(bool up) { (void)up; }
 };
 
 /** Opens a virtual Ethernet connection to a backend.

@@ -70,6 +70,7 @@ unsigned int ne2k_ipx_highest_variant = 0; // Windows 95 likes to try all three 
 # if C_IPX
 void ethernetSendToIPX(const unsigned char *outptr, unsigned int outlen, unsigned int vari);
 void IPX_IncomingEthernet(const unsigned char *destmac,const unsigned char *buf,unsigned int len);
+bool IPX_WantsEthernet(void);
 
 bool is_IPX_ethernet_frame(const unsigned char *buf,unsigned int len,const unsigned char **outbuf,unsigned int *outlen,unsigned int *vari) {
 	if (outbuf && outlen) {
@@ -130,6 +131,7 @@ bool is_IPX_ethernet_frame(const unsigned char *buf,unsigned int len,const unsig
 #endif
 
 static void NE2000_TX_Event(Bitu val);
+static bool NE2K_LinkUp(void);
 void VFILE_Remove(const char *name,const char *dir = "");
 void Capture_WritePacket(bool send,const unsigned char *buf,size_t len);
 
@@ -249,6 +251,8 @@ bx_ne2k_c::reset(unsigned type)
 
   memset( & BX_NE2K_THIS s.mem, 0, sizeof(BX_NE2K_THIS s.mem));
   
+  BX_NE2K_THIS s.tx_nolink = false;
+
   // Set power-up conditions
   BX_NE2K_THIS s.CR.stop      = 1;
     BX_NE2K_THIS s.CR.rdma_cmd  = 4;
@@ -361,6 +365,7 @@ bx_ne2k_c::write_cr(uint32_t value)
     // Send the packet to the system driver
 	/* TODO: Transmit packet */
     //BX_NE2K_THIS ethdev->sendpkt(& BX_NE2K_THIS s.mem[BX_NE2K_THIS s.tx_page_start*256 - BX_NE2K_MEMSTART], BX_NE2K_THIS s.tx_bytes);
+	const bool linkup = NE2K_LinkUp();
 
 	{
 #if !defined(OSFREE)
@@ -380,7 +385,7 @@ bx_ne2k_c::write_cr(uint32_t value)
 		else {
 # endif
 #endif
-			ethernet->SendPacket(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART], s.tx_bytes);
+			if (linkup) ethernet->SendPacket(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART], s.tx_bytes);
 #if !defined(OSFREE)
 # if C_IPX
 		}
@@ -400,6 +405,7 @@ bx_ne2k_c::write_cr(uint32_t value)
 	//LOG_MSG("send packet command");
 	//s.tx_timer_index = (64 + 96 + 4*8 + BX_NE2K_THIS s.tx_bytes*8)/10;
 	s.tx_timer_active = 1;
+	s.tx_nolink = !linkup;
 	PIC_AddEvent(NE2000_TX_Event,(float)((64 + 96 + 4*8 + BX_NE2K_THIS s.tx_bytes*8)/10000.0),0);
     // Schedule a timer to trigger a tx-complete interrupt
     // The number of microseconds is the bit-time / 10.
@@ -674,13 +680,11 @@ bx_ne2k_c::page0_read(uint32_t offset, unsigned int io_len)
     break;
 
   case 0xa:  // reserved
-    BX_INFO(("reserved read - page 0, 0xa"));
-    return (0xff);
+    return BX_NE2K_THIS s.rtl8019as ? 'P' : 0xff; // RTL8019AS: ID
     break;
 
   case 0xb:  // reserved
-    BX_INFO(("reserved read - page 0, 0xb"));
-    return (0xff);
+    return BX_NE2K_THIS s.rtl8019as ? 'p' : 0xff; // RTL8019AS: ID
     break;
     
   case 0xc:  // RSR
@@ -1157,24 +1161,105 @@ bx_ne2k_c::page2_write(uint32_t offset, uint32_t value, unsigned io_len)
 }
   
 //
-// page3_read/page3_write - writes to this page are illegal
+// page3_read/page3_write - configuration registers of the RTL8019AS, a
+// common clone. The original NE2000 does not have them, but it cannot tell
+// whether there is a link.
 //
+#define RTL_CONFIG0_JP      0x08u // jumper mode
+#define RTL_CONFIG0_BNC     0x04u // 10Base2 selected. With auto detect: no link on 10BaseT
+#define RTL_CONFIG1_IRQEN   0x80u
+#define RTL_CONFIG2_PL      0xC0u // media: 0=auto detect 1=10BaseT without link test 2=10Base5 3=10Base2
+#define RTL_CONFIG2_BSELB   0x20u // boot ROM disabled
+#define RTL_CONFIG3_FUDUP   0x40u
+#define RTL_CONFIG3_LEDS0   0x10u // LED0 shows the link
+#define RTL_CONFIG3_SLEEP   0x04u
+#define RTL_CONFIG3_PWRDN   0x02u // power down
+
+// Link status that the guest sees
+static bool NE2K_LinkUp(void) {
+  if (theNE2kDevice->s.rtl_config3 & RTL_CONFIG3_PWRDN) return false;
+  if (ne2k_ipx_redirect) return true; // the IPX tunnel is connected
+  return ethernet->IsLinkUp();
+}
+
 uint32_t
 bx_ne2k_c::page3_read(uint32_t offset, unsigned int io_len)
 {
-    (void)offset;//UNUSED
     (void)io_len;//UNUSED
-  BX_PANIC(("page 3 read attempted"));
-  return (0);
+  if (!BX_NE2K_THIS s.rtl8019as) {
+    BX_DEBUG("page 3 read, this card does not have it");
+    return (0xff);
+  }
+
+  switch (offset) {
+  case 0x1:  // 9346CR
+    return BX_NE2K_THIS s.rtl_eecr;
+
+  case 0x3:  // CONFIG0
+  {
+    const unsigned int pl = (BX_NE2K_THIS s.rtl_config2 & RTL_CONFIG2_PL) >> 6u;
+    const bool bnc = (pl == 3) || (pl == 0 && !NE2K_LinkUp());
+    return RTL_CONFIG0_JP | (bnc ? RTL_CONFIG0_BNC : 0u);
+  }
+
+  case 0x4:  // CONFIG1: IRQ, I/O base
+  {
+    static const uint8_t irqs[8] = {9,3,4,5,10,11,12,15};
+    unsigned int val = RTL_CONFIG1_IRQEN;
+
+    for (unsigned int i=0;i < 8;i++) {
+      if (irqs[i] == BX_NE2K_THIS s.base_irq) val |= i << 4u;
+    }
+    if (BX_NE2K_THIS s.base_address >= 0x300) val |= (BX_NE2K_THIS s.base_address - 0x300u) >> 5u;
+    else val |= 8u | ((BX_NE2K_THIS s.base_address - 0x200u) >> 5u);
+    return val;
+  }
+
+  case 0x5:  // CONFIG2
+    return BX_NE2K_THIS s.rtl_config2;
+
+  case 0x6:  // CONFIG3
+    return BX_NE2K_THIS s.rtl_config3;
+
+  default:   // BPAGE, CSNSAV, INTR, CONFIG4, reserved
+    return (0);
+  }
 }
 
 void
 bx_ne2k_c::page3_write(uint32_t offset, uint32_t value, unsigned io_len)
 {
-    (void)value;//UNUSED
-    (void)offset;//UNUSED
     (void)io_len;//UNUSED
-  BX_PANIC(("page 3 write attempted"));
+  if (!BX_NE2K_THIS s.rtl8019as) {
+    BX_DEBUG("page 3 write, this card does not have it");
+    return;
+  }
+
+  switch (offset) {
+  case 0x1:  // 9346CR
+    if ((value & 0xc0) == 0x40) { // auto-load, back to normal when finished
+      BX_NE2K_THIS s.rtl_config2 = RTL_CONFIG2_BSELB;
+      BX_NE2K_THIS s.rtl_config3 = RTL_CONFIG3_LEDS0;
+      value = 0;
+    }
+    BX_NE2K_THIS s.rtl_eecr = value & 0xce;
+    break;
+
+  case 0x5:  // CONFIG2
+    if ((BX_NE2K_THIS s.rtl_eecr & 0xc0) == 0xc0)
+      BX_NE2K_THIS s.rtl_config2 = (BX_NE2K_THIS s.rtl_config2 & ~RTL_CONFIG2_PL) | (value & RTL_CONFIG2_PL);
+    break;
+
+  case 0x6:  // CONFIG3
+    if ((BX_NE2K_THIS s.rtl_eecr & 0xc0) == 0xc0) {
+      const uint8_t mask = RTL_CONFIG3_FUDUP | RTL_CONFIG3_SLEEP | RTL_CONFIG3_PWRDN;
+      BX_NE2K_THIS s.rtl_config3 = (BX_NE2K_THIS s.rtl_config3 & ~mask) | (value & mask);
+    }
+    break;
+
+  default:   // the others are read only, or for boot ROM and clock
+    break;
+  }
 }
 
 //
@@ -1192,7 +1277,17 @@ void
 bx_ne2k_c::tx_timer(void)
 {
   BX_DEBUG(("tx_timer"));
-  BX_NE2K_THIS s.TSR.tx_ok = 1;
+  // no link: transmission aborted, carrier sense lost
+  BX_NE2K_THIS s.TSR.tx_ok = !BX_NE2K_THIS s.tx_nolink;
+  BX_NE2K_THIS s.TSR.aborted = BX_NE2K_THIS s.tx_nolink;
+  BX_NE2K_THIS s.TSR.no_carrier = BX_NE2K_THIS s.tx_nolink;
+  if (BX_NE2K_THIS s.tx_nolink) {
+    if (BX_NE2K_THIS s.IMR.txerr_inte && !BX_NE2K_THIS s.ISR.tx_err)
+      PIC_ActivateIRQ((unsigned int)s.base_irq);
+    BX_NE2K_THIS s.ISR.tx_err = 1;
+    BX_NE2K_THIS s.tx_timer_active = 0;
+    return;
+  }
   // Generate an interrupt if not masked and not one in progress
   if (BX_NE2K_THIS s.IMR.tx_inte && !BX_NE2K_THIS s.ISR.pkt_tx) {
 		//LOG_MSG("tx complete interrupt");
@@ -1573,7 +1668,31 @@ static void NE2000_TX_Event(Bitu val) {
 	theNE2kDevice->tx_timer();
 }
 
+/* Tell the other end whether the guest uses the card, and write changes of the link to the log file */
+static void NE2000_UpdateLink(void) {
+	static unsigned int stopped = 1000; /* ms */
+	static bool lastlink = true;
+	const bx_ne2k_t &s = theNE2kDevice->s;
+	bool use = s.CR.start && !s.CR.stop && !(s.rtl_config3 & RTL_CONFIG3_PWRDN);
+
+#if !defined(OSFREE)
+# if C_IPX
+	if (IPX_WantsEthernet()) use = true;
+# endif
+#endif
+
+	/* drivers stop the card for a moment, for example if the receive buffer is full. That is not the end of the link. */
+	if (use) stopped = 0;
+	else if (stopped < 1000) stopped++;
+	ethernet->SetLinkUp(stopped < 1000);
+
+	const bool link = NE2K_LinkUp();
+	if (link != lastlink) LOG_MSG("NE2000: Ethernet link is %s",link?"up":"down");
+	lastlink = link;
+}
+
 static void NE2000_Poller(void) {
+	NE2000_UpdateLink();
 	ethernet->GetPackets([](const uint8_t* packet, int len) {
 		//LOG_MSG("NE2000: Received %d bytes", header->len);
 
@@ -1602,6 +1721,8 @@ static void NE2000_Poller(void) {
 			return;
 # endif
 #endif
+
+		if (theNE2kDevice->s.rtl_config3 & RTL_CONFIG3_PWRDN) return;
 
 		theNE2kDevice->rx_frame(packet, len);
 	});
@@ -1708,7 +1829,7 @@ public:
 			base=0x300;
 		}
 
-        LOG_MSG("NE2000: Base=0x%x irq=%u",(unsigned int)base,(unsigned int)irq);
+        LOG_MSG("NE2000: Base=0x%x irq=%u card type=%s",(unsigned int)base,(unsigned int)irq,section->Get_string("card type"));
 
 		// mac address
 		const char* macstring=section->Get_string("macaddr");
@@ -1738,6 +1859,11 @@ public:
 
 		theNE2kDevice->s.base_address=(uint32_t)base;
 		theNE2kDevice->s.base_irq=(int)irq;
+
+		theNE2kDevice->s.rtl8019as = !strcmp(section->Get_string("card type"),"rtl8019as");
+		theNE2kDevice->s.rtl_eecr = 0;
+		theNE2kDevice->s.rtl_config2 = RTL_CONFIG2_BSELB;
+		theNE2kDevice->s.rtl_config3 = RTL_CONFIG3_LEDS0;
 
 		theNE2kDevice->init();
 

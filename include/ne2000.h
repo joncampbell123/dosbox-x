@@ -179,8 +179,11 @@ typedef struct {
   uint16_t address_cnt;  // 06,07h read/write ; address counter
 
     //
-    // Page 3  - should never be modified.
+    // Page 3  - RTL8019AS configuration, not on the original NE2000
     //
+  uint8_t  rtl_eecr;     // 01h read/write ; EEPROM command register, enables writing to CONFIG2, CONFIG3
+  uint8_t  rtl_config2;  // 05h read/write ; media type
+  uint8_t  rtl_config3;  // 06h read/write ; power down
 
     // Novell ASIC state
   uint8_t  macaddr[32];          // ASIC ROM'd MAC address, even bytes
@@ -191,6 +194,8 @@ typedef struct {
   int    base_irq;
   int    tx_timer_index;
   int    tx_timer_active;
+  bool   rtl8019as;     // card type, false is the original NE2000
+  bool   tx_nolink;     // no link when the transmission started
 } bx_ne2k_t;
 
 

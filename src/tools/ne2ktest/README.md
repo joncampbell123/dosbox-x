@@ -1,0 +1,14 @@
+# NE2KTEST: link status of the NE2000 emulation
+
+`ne2ktest.asm` (DOS, `nasm -f bin -o NE2KTEST.COM ne2ktest.asm`) programs the
+registers of a card at 300h directly, without a driver. Each command does one step
+and prints PASS or FAIL (errorlevel 1): start (`S`) and stop (`P`) the card, power
+it down (`D`) and up (`W`), wait for the link to be up (`U`) or down (`N`), send a
+frame that has to succeed (`T`) or fail (`E`), wait for a frame of another card
+(`R`), check that the card is an original NE2000 (`O`).
+
+For the link, use two DOSBox-X instances with `ne2000=true` and `backend=ethnet`,
+connected with `ETHNET STARTSERVER` and `ETHNET CONNECT`. The link is up while the
+card in the other instance is started. `D`, `W`, `U` and `N` need
+`card type=rtl8019as`, because the original NE2000 has no link status: there, a
+missing link shows only as a failed transmission. It has not run on a real card.
