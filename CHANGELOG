@@ -1,4 +1,9 @@
 Next version:
+  - [AI] INT 1Ah: reading the RTC time or date no longer turns on the
+    daylight saving bit of the RTC, which AH=02h returns in DL. The clock of
+    Windows 98 was one hour fast after each boot. AH=03h takes the bit from
+    DL (it used the seconds), and the time is read as BCD also after a
+    program set the RTC to binary mode.
   - [AI] Save states: the PCI configuration space (address register, S3,
     Mach32, DOSBox IG, 3dfx Voodoo and PCI to ISA bridge) and the current
     time stamp counter are saved, the counter also with the KVM core. A

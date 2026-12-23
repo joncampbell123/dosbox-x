@@ -3241,7 +3241,10 @@ static void InitRtc () {
     // pending interrupts, either! The periodic interrupt does not affect reading
     // the RTC clock. The point of this function and INT 15h code calling this
     // function is to read the clock.
-    WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7du/*clear=SET[7]|DM[2]*/) | 0x03u/*set=24/12[1]|DSE[0]*/);
+    //
+    // Nor the daylight saving bit: INT 1Ah AH=02h returns it in DL, and Windows 98's
+    // IO.SYS adds an hour to the time if it is set.
+    WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7bu/*clear=SET[7]|DM[2]*/) | 0x02u/*set=24/12[1]*/);
 }
 
 static Bitu INT1A_Handler(void) {
@@ -3280,7 +3283,7 @@ static Bitu INT1A_Handler(void) {
             WriteCmosByte(0x04, reg_ch);        // hours
             WriteCmosByte(0x02, reg_cl);        // minutes
             WriteCmosByte(0x00, reg_dh);        // seconds
-            WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7eu) | (reg_dh & 0x01u)); // dst + implicitly allow updates
+            WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7eu) | (reg_dl & 0x01u)); // dst + implicitly allow updates
 	    /* 2023/10/06 - Let interrupts and CPU cycles catch up and the RTC clock a chance to tick. This is needed for
 	     * "Pizza Tycoon" which appears to start by running in a loop reading time from the BIOS and writing
 	     * time to INT 21h in a loop until the second value changes. */
