@@ -1954,6 +1954,170 @@ bool NE2K_SendPacket(const unsigned char *buf,unsigned int len) {
 
 extern std::string niclist;
 
+/* PC-98: the card is a Melco (Buffalo) LGY-98 on the C-bus, a DP8390 with these ports, relative to the base address:
+ *   000h-00Fh  registers of the DP8390
+ *   018h       reset (read), as Melco's drivers do it
+ *   200h       data port
+ *   300h       reset (read), as the drivers of Linux and BSD do it
+ *   30Ah-30Ch  00h 40h 26h, the vendor part of Melco's Ethernet addresses
+ *   30Dh       serial EEPROM: bit 3 clock, bit 2 chip select, bit 1 data in, bit 0 data out
+ * It has no jumpers. Melco's LGYSETUP.EXE stores the settings in the EEPROM.
+ *
+ * There is no public documentation. Sources: the LGY-98 emulation of NP2kai (sequences seen on a real card), the one of
+ * MAME, and the ne2k_cbus driver of the Linux PC-9800 patches. Where the EEPROM has the base address is not known. */
+#define LGY98_EE_INT 6u /* EEPROM word: bit n is set for INT n of the C-bus */
+
+static const uint8_t lgy98_int_irq[7] = { 3, 5, 6, 9, 10, 12, 13 }; /* INT 0-6 of the C-bus */
+
+class LGY98_EEPROM { /* 93C46, 64 words of 16 bits */
+public:
+	uint16_t data[64];
+
+	/* words other than LGY98_EE_INT as NP2kai has them */
+	void Init(unsigned int irq) {
+		for (unsigned int i=0;i < 64;i++) data[i] = (i >= 9 && i < 56) ? 0xFFFF : 0x0000;
+		for (unsigned int i=0;i < 7;i++) {
+			if (lgy98_int_irq[i] == irq) data[LGY98_EE_INT] = (uint16_t)(1u << i);
+		}
+	}
+	/* returns 0 if the word is not valid */
+	unsigned int IRQ(void) const {
+		for (unsigned int i=0;i < 7;i++) {
+			if (data[LGY98_EE_INT] == (1u << i)) return lgy98_int_irq[i];
+		}
+		return 0;
+	}
+	/* power on, the contents stay */
+	void Reset(void) {
+		pins = 0;
+		out = true;
+		write_enable = false;
+		Deselect();
+	}
+	uint8_t Read(void) const {
+		return (uint8_t)(pins | (out ? 0x01u : 0x00u)); /* bit 0: data out */
+	}
+	void Write(uint8_t val) {
+		const uint8_t old = pins;
+
+		pins = val & (CLK|CS|DI);
+		if (!(pins & CS)) {
+			if (old & CS) Program();
+			Deselect();
+		}
+		else if ((pins & CLK) && !(old & CLK)) {
+			Clock((pins & DI) != 0);
+		}
+	}
+private:
+	enum : uint8_t { DI=0x02, CS=0x04, CLK=0x08 };
+
+	uint8_t pins = 0;
+	bool out = true;
+	bool write_enable = false;
+	bool started = false;
+	unsigned int bits = 0;		/* received after the start bit */
+	uint32_t shift = 0;		/* opcode (2), address (6), data (16) */
+	uint16_t rdata = 0;
+
+	unsigned int Opcode(void) const { return (shift >> 22u) & 3u; }
+	unsigned int Address(void) const { return (shift >> 16u) & 0x3Fu; }
+
+	void Deselect(void) {
+		started = false;
+		bits = 0;
+		shift = 0;
+		out = true; /* not driven, or ready */
+	}
+	void Clock(bool di) {
+		if (!started) {
+			started = di;
+			return;
+		}
+		if (bits >= 8 && Opcode() == 2) { /* read, runs on into the next word */
+			const unsigned int n = bits - 8u;
+			if ((n & 15u) == 0) rdata = data[(Address() + (n >> 4u)) & 0x3Fu];
+			out = (rdata >> (15u - (n & 15u))) & 1u;
+			bits++;
+			return;
+		}
+		if (bits < 24) {
+			if (di) shift |= 1u << (23u - bits);
+			bits++;
+			if (bits == 8 && Opcode() == 2) out = false; /* dummy bit */
+		}
+	}
+	/* the chip programs after chip select has gone low */
+	void Program(void) {
+		if (!started || bits < 8) return;
+
+		const uint16_t val = (uint16_t)shift;
+		const unsigned int a = Address();
+
+		switch (Opcode()) {
+			case 0:
+				if ((a >> 4u) == 3) write_enable = true;
+				else if ((a >> 4u) == 0) write_enable = false;
+				else if (write_enable && ((a >> 4u) == 2 || bits == 24)) { /* erase or write all */
+					for (uint16_t &w : data) w = ((a >> 4u) == 2) ? 0xFFFF : val;
+				}
+				break;
+			case 1:
+				if (write_enable && bits == 24) data[a] = val;
+				break;
+			case 3:
+				if (write_enable) data[a] = 0xFFFF;
+				break;
+			default:
+				break;
+		}
+	}
+};
+
+static LGY98_EEPROM lgy98_eeprom;
+
+static Bitu lgy98_read(Bitu port,Bitu len) {
+	const Bitu ofs = port - theNE2kDevice->s.base_address;
+
+	if (ofs == 0x200) return theNE2kDevice->asic_read(0x00,(unsigned int)len);
+
+	/* everything else is 8 bits wide, the bus splits larger accesses */
+	if (len > 1) return lgy98_read(port,1) | (IO_ReadB(port+1) << 8u);
+
+	if (ofs < 0x10) return theNE2kDevice->read((uint32_t)port,1) & 0xFFu;
+
+	switch (ofs) {
+		case 0x018:
+		case 0x300:
+			theNE2kDevice->reset(BX_RESET_SOFTWARE);
+			return 0x00;
+		case 0x30A: return 0x00;
+		case 0x30B: return 0x40;
+		case 0x30C: return 0x26;
+		case 0x30D: return lgy98_eeprom.Read();
+		default: break;
+	}
+	return 0xFF;
+}
+
+static void lgy98_write(Bitu port,Bitu val,Bitu len) {
+	const Bitu ofs = port - theNE2kDevice->s.base_address;
+
+	if (ofs == 0x200) {
+		theNE2kDevice->asic_write(0x00,(uint32_t)val,(unsigned int)len);
+	}
+	else if (len > 1) {
+		lgy98_write(port,val & 0xFFu,1);
+		IO_WriteB(port+1,(uint8_t)(val >> 8u));
+	}
+	else if (ofs < 0x10) {
+		theNE2kDevice->write((uint32_t)port,(uint32_t)val & 0xFFu,1);
+	}
+	else if (ofs == 0x30D) {
+		lgy98_eeprom.Write((uint8_t)val);
+	}
+}
+
 class NE2K: public Module_base {
 public:
 	Bitu base = 0,irq = 0; // settings, as a BIOS or the jumpers assign it
@@ -1982,6 +2146,27 @@ public:
 			}
 			mapped = true;
 		}
+	}
+
+	void ConfigureLGY98(void) {
+		bx_ne2k_t &s = theNE2kDevice->s;
+		static const uint16_t ports[] = { 0x018, 0x200, 0x300, 0x30A, 0x30B, 0x30C, 0x30D };
+
+		theNE2kDevice->lower_irq();
+		s.base_irq = (int)irq;
+		s.base_address = (uint32_t)base;
+		s.active = true;
+		if (mapped) return;
+
+		for (Bitu i = 0; i < 0x10; i++) {
+			ReadHandler8[i].Install(base+i,lgy98_read,IO_MB|IO_MW);
+			WriteHandler8[i].Install(base+i,lgy98_write,IO_MB|IO_MW);
+		}
+		for (Bitu i = 0; i < sizeof(ports)/sizeof(ports[0]); i++) {
+			ReadHandler8[0x10+i].Install(base+ports[i],lgy98_read,IO_MB|IO_MW);
+			WriteHandler8[0x10+i].Install(base+ports[i],lgy98_write,IO_MB|IO_MW);
+		}
+		mapped = true;
 	}
 
 private:
@@ -2017,7 +2202,8 @@ public:
 			return;
 		}
 
-		const std::string cardtype = section->Get_string("card type");
+		const bool lgy98 = IS_PC98_ARCH;
+		const std::string cardtype = lgy98 ? "lgy-98" : section->Get_string("card type");
 		const bool pci = cardtype == "rtl8029as";
 
 		if (pci && !has_pcibus_enable()) {
@@ -2034,12 +2220,16 @@ public:
 			irq=3;
 		}
 		base = (Bitu)section->Get_hex("nicbase");
-		if(pci && base>=0x200 && base<=0xFFE0) base &= ~(Bitu)0x1F;
+		if(lgy98) {
+			if(!(irq==3 || irq==5 || irq==12)) irq=3;
+			if((base & 0x8FFF) != 0x00D0) base=0x10D0;
+		}
+		else if(pci && base>=0x200 && base<=0xFFE0) base &= ~(Bitu)0x1F;
 		else if(!(base==0x260||base==0x280||base==0x300||base==0x320||base==0x340||base==0x380)) {
 			base=0x300;
 		}
 
-        LOG_MSG("NE2000: Base=0x%x irq=%u card type=%s",(unsigned int)base,(unsigned int)irq,section->Get_string("card type"));
+        LOG_MSG("NE2000: Base=0x%x irq=%u card type=%s",(unsigned int)base,(unsigned int)irq,cardtype.c_str());
 
 		// mac address
 		const char* macstring=section->Get_string("macaddr");
@@ -2070,7 +2260,7 @@ public:
 		theNE2kDevice->s.base_address=(uint32_t)base;
 		theNE2kDevice->s.base_irq=(int)irq;
 
-		theNE2kDevice->s.rtl8019as = cardtype != "ne2000";
+		theNE2kDevice->s.rtl8019as = !lgy98 && cardtype != "ne2000";
 		theNE2kDevice->s.rtl8029as = pci;
 		theNE2kDevice->s.pnp = cardtype == "rtl8019aspnp";
 		theNE2kDevice->s.active = true;
@@ -2081,7 +2271,14 @@ public:
 		theNE2kDevice->init();
 
 		// install I/O-handlers and timer
-		Configure(base,irq,true);
+		if (lgy98) {
+			lgy98_eeprom.Init((unsigned int)irq);
+			lgy98_eeprom.Reset();
+			ConfigureLGY98();
+		}
+		else {
+			Configure(base,irq,true);
+		}
 		TIMER_AddTickHandler(NE2000_Poller);
 		addne2k = true;
 	}
@@ -2251,6 +2448,12 @@ unsigned int NE2K_GetIRQ(void) {
 	return theNE2kDevice->s.base_irq > 0 ? (unsigned int)theNE2kDevice->s.base_irq : (unsigned int)test->irq;
 }
 
+/* the I/O base that the card uses, or the setting if the guest has deactivated the card */
+unsigned int NE2K_GetIOBase(void) {
+	if (test == NULL || theNE2kDevice == NULL) return 0;
+	return theNE2kDevice->s.base_address != 0 ? (unsigned int)theNE2kDevice->s.base_address : (unsigned int)test->base;
+}
+
 bool NE2K_GetMacAddress(unsigned char *buf) {
 	if (test == NULL || theNE2kDevice == NULL || ethernet == NULL) return false;
 
@@ -2276,7 +2479,7 @@ void NE2K_ShutDown(Section* sec) {
 
 void NE2K_OnReset(Section* sec) {
     (void)sec;//UNUSED
-	if (test == NULL && !IS_PC98_ARCH) {
+	if (test == NULL) {
 		LOG(LOG_MISC,LOG_DEBUG)("Allocating NE2000 emulation");
 		test = new NE2K(control->GetSection("ne2000"));
 
@@ -2306,6 +2509,12 @@ void NE2K_OnReset(Section* sec) {
 	else if (test != NULL) {
 		/* the guest may have moved it, or left it running */
 		theNE2kDevice->reset(BX_RESET_HARDWARE);
+		if (IS_PC98_ARCH) {
+			/* the guest may have changed the settings in the EEPROM */
+			lgy98_eeprom.Reset();
+			if (lgy98_eeprom.IRQ() != 0) test->irq = lgy98_eeprom.IRQ();
+			test->ConfigureLGY98();
+		}
 		if (ne2k_pnp) ne2k_pnp->BIOSConfigure();
 		if (ne2k_pci) ne2k_pci->BIOSConfigure();
 	}

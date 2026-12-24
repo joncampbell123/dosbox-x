@@ -32,7 +32,7 @@ def start(a, work, name, machine, connect, args):
     subprocess.run(['nasm', '-f', 'bin', '-o', os.path.join(d, 'IPXTEST.COM'), os.path.join(HERE, 'ipxtest.asm')], check=True)
     with open(os.path.join(d, 'run.conf'), 'w') as f:
         f.write('[dosbox]\nmachine=%s\n[cpu]\ncore=%s\n[midi]\nmpu401=none\nmididevice=none\n[ipx]\nipx=true\n' % (machine, a.core))
-        if a.link == 'ethnet': f.write('[ne2000]\nne2000=true\nbackend=ethnet\nnicirq=10\n')
+        if a.link == 'ethnet': f.write('[ne2000]\nne2000=true\nbackend=ethnet\nnicirq=%d\n' % (5 if machine == 'pc98' else 10))
         f.write('[autoexec]\nmount c "%s"\nc:\n%s > NET.TXT\nIPXTEST %s > OUT.TXT\nexit\n' % (d, connect, args))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     log = open(os.path.join(d, 'log.txt'), 'w')
@@ -54,7 +54,6 @@ def main():
     p.add_argument('--core', default='auto')
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
-    if a.link == 'ethnet' and 'pc98' in (a.server, a.client): p.error('there is no NE2000 emulation in PC-98 mode')
     a.dosbox = os.path.abspath(a.dosbox)
     work = tempfile.mkdtemp(prefix='ipxtest.')
     procs, good = [], False

@@ -5746,15 +5746,18 @@ void DOSBOX_SetupConfigSections(void) {
         "  rtl8029as:     Realtek RTL8029AS, a PCI card. Windows 98 and later detect it by themselves. Needs enable pci bus=true in the [dosbox] section.\n"
         "                 Windows 95 has no driver for it, add its NE2000 Compatible adapter with the values of nicbase and nicirq.\n"
         "                 The IRQ stays at nicirq, so choose one that no other device uses, for example 10.\n"
+        "In PC-98 mode this setting is not used. The card is a Melco LGY-98, a C-bus card with the same chip, which needs an LGY-98 driver.\n"
         "With the ethnet backend there is a link if the ETHNET command has connected it to another DOSBox-X whose network card is in use.");
     Pstring->SetBasic(true);
 
     Phex = secprop->Add_hex("nicbase", Property::Changeable::WhenIdle, 0x300);
-    Phex->Set_help("The base address of the NE2000 board. ISA cards can use 260, 280, 300, 320, 340 or 380, the PCI card (rtl8029as) any from 200 to FFE0.");
+    Phex->Set_help("The base address of the NE2000 board. ISA cards can use 260, 280, 300, 320, 340 or 380, the PCI card (rtl8029as) any from 200 to FFE0.\n"
+        "PC-98 mode: 00D0, 10D0, 20D0, 30D0, 40D0, 50D0, 60D0 or 70D0. Anything else, also the default, is 10D0.");
     Phex->SetBasic(true);
 
     Pint = secprop->Add_int("nicirq", Property::Changeable::WhenIdle, 3);
-    Pint->Set_help("The interrupt it uses. Note serial2 uses IRQ3 as default.");
+    Pint->Set_help("The interrupt it uses. Note serial2 uses IRQ3 as default.\n"
+        "PC-98 mode: 3 (INT 0 of the C-bus), 5 (INT 1) or 12 (INT 5).");
     Pint->SetBasic(true);
 
     Pstring = secprop->Add_string("macaddr", Property::Changeable::WhenIdle,"random");

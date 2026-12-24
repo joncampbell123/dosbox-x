@@ -26,6 +26,7 @@
 bool NE2K_IsInit(void);
 bool NE2K_GetHardwareAddress(unsigned char *buf);
 unsigned int NE2K_GetIRQ(void);
+unsigned int NE2K_GetIOBase(void);
 uint32_t NE2K_GetSpeed(void);
 bool NE2K_SendPacket(const unsigned char *buf,unsigned int len);
 

@@ -476,7 +476,6 @@ ODI::ODI(const std::vector<Board> &_boards,unsigned int buffer_count,unsigned in
 	};
 	const RealPt long_name = put_name("DOSBox-X NE2000 Ethernet");
 	const RealPt short_name = put_name("NE2000");
-	const Section_prop *section = static_cast<Section_prop *>(control->GetSection("ne2000"));
 
 	for (unsigned int i=0;i < boards.size();i++) {
 		p = Config(i);
@@ -498,8 +497,8 @@ ODI::ODI(const std::vector<Board> &_boards,unsigned int buffer_count,unsigned in
 		phys_writew(p+CFG_LOOKAHEAD,18);
 		phys_writeb(p+CFG_VERSION,1);
 		phys_writew(p+CFG_RETRIES,10);
-		phys_writew(p+CFG_IOADDRESS,(uint16_t)section->Get_hex("nicbase"));
-		phys_writew(p+CFG_IORANGE,0x20);
+		phys_writew(p+CFG_IOADDRESS,(uint16_t)NE2K_GetIOBase());
+		phys_writew(p+CFG_IORANGE,IS_PC98_ARCH ? 0x10 : 0x20);
 		phys_writeb(p+CFG_IRQ,(uint8_t)NE2K_GetIRQ());
 		for (unsigned int b=1;b < 4;b++) phys_writeb(p+CFG_IRQ+b,0xFF);
 	}

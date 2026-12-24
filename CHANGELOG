@@ -1,4 +1,8 @@
 Next version:
+  - [AI] PC-98 mode: the network card of the [ne2000] section is
+    emulated as a Melco LGY-98, a C-bus card with the chip of the
+    NE2000. ETHNET, IPX over Ethernet and the built-in packet driver,
+    ODI and NDIS interfaces work in PC-98 mode too.
   - [AI] PC-98 mode: IPX (ipx=true) receives packets now. It used the
     interrupt controller ports and the interrupt vector of the IBM PC.
     It uses IRQ 14 (INT 16h) on PC-98. The IPX interval marker, which

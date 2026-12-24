@@ -10482,7 +10482,7 @@ void Add_VFiles(bool usecp) {
 
 	if (addne2k) {
 #if !defined(OSFREE)
-		VFILE_RegisterBuiltinFileBlob(bfb_NE2000_COM, "/SYSTEM/");
+		if (!IS_PC98_ARCH) VFILE_RegisterBuiltinFileBlob(bfb_NE2000_COM, "/SYSTEM/"); /* cannot drive the LGY-98 */
 #endif
 #if defined(C_SDL_NET) || defined(C_SDL2_NET)
 		PROGRAMS_MakeFile("ETHNET.COM",ETHNET_ProgramStart,"/SYSTEM/");

@@ -22,8 +22,7 @@ print PASS:
 
     ipxtest.py [--link tunnel|ethnet] [--server MACHINE] [--client MACHINE] [--core CORE]
 
-With `--server pc98` or `--client pc98` it tests PC-98 mode, over the tunnel only (there
-is no NE2000 emulation in that mode).
+With `--server pc98` or `--client pc98` it tests PC-98 mode.
 
 One side can also be a machine with a real IPX driver for the NE2000 card
 (`ipx=false`), connected with ETHNET. Use `IPXTEST D` instead of `C` there. Tested

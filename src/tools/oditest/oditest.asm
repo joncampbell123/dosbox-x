@@ -10,6 +10,7 @@
 ; Prints PASS or FAIL, errorlevel 1 if a check fails.
 	cpu 386
 	org 100h
+%include "../nettime.inc"
 
 MAXD	equ 1492				; data of the largest SNAP packet
 
@@ -455,10 +456,10 @@ functions:
 	say	'Timer of 1 s: calls, status, 10 to 30 ticks '
 	push	word 40h
 	pop	fs
-	mov	ax,[fs:6ch]
+	tick	ax
 	mov	bp,ax
 	call	aes
-.aesw:	mov	ax,[fs:6ch]
+.aesw:	tick	ax
 	sub	ax,bp
 	cmp	ax,36
 	ja	.aesd
@@ -1209,7 +1210,7 @@ send:	mov	dword [tx],0ffffffffh		; an 802.3 packet has to start like this
 	mov	si,m_send
 	push	word 40h
 	pop	fs
-	mov	cx,[fs:6ch]
+	tick	cx
 .w:	cmp	byte [txdone],0
 	jne	.ok
 	push	cx
@@ -1217,7 +1218,7 @@ send:	mov	dword [tx],0ffffffffh		; an 802.3 packet has to start like this
 	lsl	24				; relinquish control
 	sti
 	pop	cx
-	mov	ax,[fs:6ch]
+	tick	ax
 	sub	ax,cx
 	cmp	ax,18
 	jb	.w
@@ -1423,13 +1424,13 @@ esr_rx:	push	ax
 ; CF=1: nothing after TIMEOUT ticks
 wait_rx:push	word 40h
 	pop	fs
-	mov	bx,[fs:6ch]
+	tick	bx
 .w:	call	events
 	cmp	word [rxlen],0
 	jne	.got
 	cmp	byte [lookbad],0
 	jne	.got
-	mov	ax,[fs:6ch]
+	tick	ax
 	sub	ax,bx
 	cmp	ax,[timeout]
 	jb	.w
@@ -1439,9 +1440,9 @@ wait_rx:push	word 40h
 	ret
 delay:	push	word 40h
 	pop	fs
-	mov	bx,[fs:6ch]
+	tick	bx
 .w:	call	events
-	mov	ax,[fs:6ch]
+	tick	ax
 	sub	ax,bx
 	cmp	ax,[timeout]
 	jb	.w

@@ -74,7 +74,7 @@ private:
 	RealPt			old_vector = 0;
 	bool			old_masked = false;
 
-	uint8_t vector(void) const { return (uint8_t)(irq < 8 ? 0x08+irq : 0x68+irq); }
+	uint8_t vector(void) const { return (uint8_t)((irq < 8 || IS_PC98_ARCH) ? 0x08+irq : 0x68+irq); }
 };
 
 CardIRQ *cardirq = NULL;
@@ -124,7 +124,7 @@ void CardIRQ::Add(DOSNET_IRQClient *client) {
 	irq = NE2K_GetIRQ();
 	old_vector = RealGetVec(vector());
 	RealSetVec(vector(),RealMake(seg,OFS_ISR));
-	old_masked = (IO_ReadB(irq < 8 ? 0x21 : 0xA1) & (1u << (irq & 7u))) != 0;
+	old_masked = (IO_ReadB(IS_PC98_ARCH ? (irq < 8 ? 0x02 : 0x0A) : (irq < 8 ? 0x21 : 0xA1)) & (1u << (irq & 7u))) != 0;
 	PIC_SetIRQMask(irq,false);
 	hooked = true;
 }
@@ -147,12 +147,13 @@ void CardIRQ::Remove(DOSNET_IRQClient *client) {
 
 void CardIRQ::Enter(void) {
 	PIC_DeActivateIRQ(irq);
+	const io_port_t master = IS_PC98_ARCH ? 0x00 : 0x20;
 	if (irq >= 8) {
-		IO_WriteB(0xA0,(uint8_t)(0x60u+irq-8u));
-		IO_WriteB(0x20,0x62);
+		IO_WriteB(IS_PC98_ARCH ? 0x08 : 0xA0,(uint8_t)(0x60u+irq-8u));
+		IO_WriteB(master,IS_PC98_ARCH ? 0x67 : 0x62); /* cascade */
 	}
 	else {
-		IO_WriteB(0x20,(uint8_t)(0x60u+irq));
+		IO_WriteB(master,(uint8_t)(0x60u+irq));
 	}
 }
 

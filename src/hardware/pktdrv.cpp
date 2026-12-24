@@ -501,6 +501,18 @@ void PKTDRV_Receive(const unsigned char *buf,unsigned int len) {
 	if (pktdrv) pktdrv->Receive(buf,len);
 }
 
+uint32_t BIOS_get_PC98_INT_STUB(void);
+
+static bool IntUnused(uint8_t intnum) {
+	const RealPt vec = RealGetVec(intnum);
+
+	if (!IS_PC98_ARCH) return vec == 0;
+
+	/* No vector is 0. The unused ones point to a stub in the BIOS, or to the JMP to it in the DOS segment. */
+	const PhysPt p = Real2Phys(vec);
+	return vec == BIOS_get_PC98_INT_STUB() || (mem_readb(p) == 0xEA && mem_readd(p+1) == BIOS_get_PC98_INT_STUB());
+}
+
 /* dosnet.cpp calls these. True if there is a packet driver. */
 bool PKTDRV_Setup(void) {
 	const Section_prop *section = static_cast<Section_prop *>(control->GetSection("ne2000"));
@@ -515,7 +527,7 @@ bool PKTDRV_Setup(void) {
 		LOG_MSG("Packet driver: INT 60h belongs to the J-3100 BIOS, choose another interrupt");
 		return false;
 	}
-	if (RealGetVec((uint8_t)intnum) != 0) {
+	if (!IntUnused((uint8_t)intnum)) {
 		LOG_MSG("Packet driver: INT %02Xh is in use, choose another interrupt",intnum);
 		return false;
 	}

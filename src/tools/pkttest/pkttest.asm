@@ -6,6 +6,7 @@
 ; Prints PASS or FAIL, errorlevel 1 if a check fails.
 	cpu 386
 	org 100h
+%include "../nettime.inc"
 
 HDR	equ 14
 MAXF	equ 1514
@@ -433,10 +434,10 @@ send:	mov	si,mymac
 	jmp	pkt
 
 wait_rx:					; CF=1: nothing came in [timeout] ticks
-	mov	dx,[gs:46ch]
+	tick	dx
 .w:	cmp	word [rxlen],0
 	jne	.ok
-	mov	ax,[gs:46ch]
+	tick	ax
 	sub	ax,dx
 	cmp	ax,[timeout]
 	jb	.w

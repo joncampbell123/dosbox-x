@@ -8,6 +8,7 @@
 ; Prints PASS or FAIL, errorlevel 1 if a check fails. The protocol stays bound: restart the machine afterwards.
 	cpu 386
 	org 100h
+%include "../nettime.inc"
 
 MAXF	equ 1514				; largest frame
 
@@ -764,7 +765,7 @@ send:	mov	byte [confirmed],0
 	mov	[txd+30],ds
 	push	word 40h
 	pop	fs
-	mov	cx,[fs:6ch]
+	tick	cx
 .again:	push	cx
 	push	word [protid]
 	push	word 77h
@@ -781,14 +782,14 @@ send:	mov	byte [confirmed],0
 	cmp	ax,6				; no buffer, try again
 	mov	si,m_send
 	jne	.bad
-	mov	ax,[fs:6ch]
+	tick	ax
 	sub	ax,cx
 	cmp	ax,18
 	jb	.again
 	jmp	.bad
 .w:	cmp	byte [confirmed],0
 	jne	.conf
-	mov	ax,[fs:6ch]
+	tick	ax
 	sub	ax,cx
 	cmp	ax,18
 	jb	.w
@@ -1000,10 +1001,10 @@ statind:enter_ds 0
 ; ---- Waiting. CF=1: nothing after TIMEOUT ticks
 wait_rx:push	word 40h
 	pop	fs
-	mov	bx,[fs:6ch]
+	tick	bx
 .w:	cmp	word [rxlen],0
 	jne	.got
-	mov	ax,[fs:6ch]
+	tick	ax
 	sub	ax,bx
 	cmp	ax,[timeout]
 	jb	.w
@@ -1016,8 +1017,8 @@ delay:	push	ax
 	push	bx
 	push	word 40h
 	pop	fs
-	mov	bx,[fs:6ch]
-.w:	mov	ax,[fs:6ch]
+	tick	bx
+.w:	tick	ax
 	sub	ax,bx
 	cmp	ax,[timeout]
 	jb	.w

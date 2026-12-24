@@ -1,6 +1,6 @@
 ; Test of the link status of the NE2000 emulation, for two DOSBox-X instances connected with ETHNET. No driver is loaded.
 ; nasm -f bin -o NE2KTEST.COM ne2ktest.asm
-; NE2KTEST command, for a card at 300h. The Realtek cards are RTL8019AS and RTL8029AS.
+; NE2KTEST command, for a card at 300h (PC-98: LGY-98 at 10D0h). The Realtek cards are RTL8019AS and RTL8029AS.
 ;   S   start the card            P   stop the card
 ;   D   power down (Realtek cards)    W   power up again (Realtek cards)
 ;   U   wait for the link to be up, 20 s (Realtek cards)
@@ -11,12 +11,24 @@
 ;   B   send 200 frames of 1514 bytes, prints the time
 ;   C   count frames until none comes for 2 s, prints the number and the time from the first to the last
 ;   O   check that this is an original NE2000, without the registers of the RTL8019AS
+; PC-98, for a Melco LGY-98 at 10D0h:
+;   L   check the vendor ID, both reset ports, and reading and writing the EEPROM (it is restored)
+;   I   print word 6 of the EEPROM, bit n is set for INT n of the C-bus
 ; Prints PASS or FAIL, errorlevel 1 if it fails.
 	cpu 386
 	org 100h
-BASE	equ 300h
+%include "../nettime.inc"
 
-	mov	al,[82h]
+	push	word 0ffffh		; PC-98: LGY-98 at 10D0h
+	pop	es
+	cmp	word [es:3],0fd80h
+	push	ds
+	pop	es
+	jne	.ibm
+	mov	word [base],10d0h
+	mov	word [dport],10d0h+200h
+	mov	word [rport],10d0h+18h
+.ibm:	mov	al,[82h]
 	and	al,0dfh
 	mov	[name1],al
 	mov	si,cmds
@@ -61,15 +73,20 @@ cmds	db 'S'
 	dw count
 	db 'O'
 	dw orig
+	db 'L'
+	dw lgy
+	db 'I'
+	dw lgyint
 	db 0
 
 %macro	outb 2
-	mov	dx,BASE+%1
+	mov	dx,[base]
+	add	dx,%1
 	mov	al,%2
 	out	dx,al
 %endmacro
 
-start:	mov	dx,BASE+1fh		; reset
+start:	mov	dx,[rport]		; reset
 	in	al,dx
 	out	dx,al
 	outb	0,21h
@@ -98,7 +115,8 @@ setpwr:	call	isrtl
 	jc	.r
 	call	page3
 	outb	1,0c0h
-	mov	dx,BASE+6
+	mov	dx,[base]
+	add	dx,6
 	in	al,dx
 	and	al,0fdh
 	or	al,bl
@@ -122,7 +140,8 @@ waitl:	call	isrtl
 	jc	.r
 	call	tstart
 .w:	call	page3
-	mov	dx,BASE+3
+	mov	dx,[base]
+	add	dx,3
 	in	al,dx
 	mov	bh,al
 	call	page0
@@ -139,7 +158,8 @@ orig:	call	isrtl
 	cmc
 	jc	.r
 	call	page3			; used to end DOSBox-X
-	mov	dx,BASE+3
+	mov	dx,[base]
+	add	dx,3
 	in	al,dx
 	out	dx,al
 	call	page0
@@ -150,7 +170,8 @@ txok:	call	send
 	and	al,0ah
 	cmp	al,2
 	jne	bad
-	mov	dx,BASE+4		; TSR
+	mov	dx,[base]
+	add	dx,4		; TSR
 	in	al,dx
 	and	al,19h
 	cmp	al,1
@@ -161,7 +182,8 @@ txerr:	call	send
 	and	al,0ah
 	cmp	al,2			; not a transmit error (DP8390 datasheet)
 	jne	bad
-	mov	dx,BASE+4		; sent, carrier lost, not aborted
+	mov	dx,[base]
+	add	dx,4		; sent, carrier lost, not aborted
 	in	al,dx
 	and	al,19h
 	cmp	al,11h
@@ -178,7 +200,7 @@ burst:	call	getmac
 	outb	0ah,(1514 & 255)
 	outb	0bh,(1514 >> 8)
 	outb	0,12h
-	mov	dx,BASE+10h
+	mov	dx,[dport]
 	mov	si,frame
 	mov	cx,757
 	rep	outsw
@@ -189,7 +211,8 @@ burst:	call	getmac
 	mov	bp,200
 .n:	outb	7,0ah
 	outb	0,26h
-.w:	mov	dx,BASE+7
+.w:	mov	dx,[base]
+	add	dx,7
 	in	al,dx
 	test	al,8
 	jnz	bad
@@ -218,7 +241,8 @@ count:	xor	bp,bp			; frames
 .f:	cmp	bx,ax
 	jae	.end
 	outb	0,62h			; CURR
-	mov	dx,BASE+7
+	mov	dx,[base]
+	add	dx,7
 	in	al,dx
 	mov	bh,al
 	outb	0,22h
@@ -235,14 +259,15 @@ count:	xor	bp,bp			; frames
 	outb	0ah,1
 	outb	0bh,0
 	outb	0,0ah
-	mov	dx,BASE+10h
+	mov	dx,[dport]
 	in	al,dx
 	mov	[next],al
 	dec	al
 	cmp	al,46h
 	jae	.b
 	mov	al,7fh
-.b:	mov	dx,BASE+3		; BNRY
+.b:	mov	dx,[base]
+	add	dx,3		; BNRY
 	out	dx,al
 	jmp	.w
 .end:	mov	ax,bp
@@ -251,11 +276,7 @@ count:	xor	bp,bp			; frames
 	cmp	bp,1
 	ret
 
-ticks:	push	es
-	push	40h
-	pop	es
-	mov	ax,[es:6ch]
-	pop	es
+ticks:	tick	ax
 	sub	ax,cx
 	ret
 
@@ -290,7 +311,7 @@ getmac:	outb	8,0			; source address = address of the card
 	outb	0ah,12
 	outb	0bh,0
 	outb	0,0ah
-	mov	dx,BASE+10h
+	mov	dx,[dport]
 	mov	di,frame+6
 	mov	cx,6
 .l:	in	ax,dx
@@ -305,7 +326,7 @@ send:	call	getmac
 	outb	0ah,60
 	outb	0bh,0
 	outb	0,12h
-	mov	dx,BASE+10h
+	mov	dx,[dport]
 	mov	si,frame
 	mov	cx,30
 	rep	outsw
@@ -314,7 +335,8 @@ send:	call	getmac
 	outb	6,0
 	outb	0,26h
 	call	tstart
-.w:	mov	dx,BASE+7
+.w:	mov	dx,[base]
+	add	dx,7
 	in	al,dx
 	test	al,0ah
 	jnz	.r
@@ -325,7 +347,8 @@ send:	call	getmac
 
 receive:
 	call	tstart
-.w:	mov	dx,BASE+7
+.w:	mov	dx,[base]
+	add	dx,7
 	in	al,dx
 	test	al,1
 	jnz	.got
@@ -338,7 +361,7 @@ receive:
 	outb	0ah,2
 	outb	0bh,0
 	outb	0,0ah
-	mov	dx,BASE+10h
+	mov	dx,[dport]
 	in	ax,dx
 	cmp	ax,0b588h
 	jne	bad
@@ -346,7 +369,8 @@ receive:
 	ret
 
 isrtl:	call	page0			; CF=0: RTL8019AS
-	mov	dx,BASE+0ah
+	mov	dx,[base]
+	add	dx,0ah
 	in	al,dx
 	cmp	al,'P'
 	jne	.n
@@ -364,7 +388,7 @@ isrtl:	call	page0			; CF=0: RTL8019AS
 page3:	mov	ah,0c0h
 	jmp	page
 page0:	mov	ah,0
-page:	mov	dx,BASE
+page:	mov	dx,[base]
 	in	al,dx
 	and	al,3bh
 	or	al,20h
@@ -372,23 +396,147 @@ page:	mov	dx,BASE
 	out	dx,al
 	ret
 
-tstart:	push	es
-	push	40h
-	pop	es
-	mov	cx,[es:6ch]
-	pop	es
+tstart:	tick	cx
 	ret
 tover:	mov	ax,1680h		; CF=1 after 20 s
 	int	2fh
-	push	es
-	push	40h
-	pop	es
-	mov	ax,[es:6ch]
-	pop	es
+	tick	ax
 	sub	ax,cx
 	cmp	ax,364
 	cmc
 	ret
+
+lgy:	mov	dx,10d0h+30ah
+	in	al,dx
+	or	al,al
+	jne	bad
+	inc	dx
+	in	al,dx
+	cmp	al,40h
+	jne	bad
+	inc	dx
+	in	al,dx
+	cmp	al,26h
+	jne	bad
+	mov	bx,10d0h+18h		; reset: ISR bit 7
+	call	.rst
+	jnz	bad
+	mov	bx,10d0h+300h
+	call	.rst
+	jnz	bad
+	mov	bx,180h+0fh		; write without write enable: nothing happens
+	call	eeread
+	mov	di,ax
+	mov	cx,1234h
+	mov	bx,140h+0fh
+	call	eewrite
+	mov	bx,180h+0fh
+	call	eeread
+	cmp	ax,di
+	jne	bad
+	mov	bx,130h			; write enable
+	call	eecmd
+	mov	bx,140h+0fh
+	mov	cx,1234h
+	call	eewrite
+	mov	bx,180h+0fh
+	call	eeread
+	push	ax
+	mov	bx,140h+0fh		; restore
+	mov	cx,di
+	call	eewrite
+	mov	bx,100h			; write disable
+	call	eecmd
+	mov	bx,180h+0fh
+	call	eeread
+	pop	bx
+	cmp	bx,1234h
+	jne	bad
+	cmp	ax,di
+	jne	bad
+	clc
+	ret
+.rst:	mov	dx,10d0h		; start, then reset
+	mov	al,22h
+	out	dx,al
+	add	dx,7
+	in	al,dx
+	test	al,80h
+	jnz	.r
+	mov	dx,bx
+	in	al,dx
+	mov	dx,10d7h
+	in	al,dx
+	and	al,80h
+	xor	al,80h
+.r:	ret
+
+lgyint:	mov	bx,180h+6
+	call	eeread
+	mov	si,m_int
+	push	ax
+	call	puts
+	pop	ax
+	call	dec16
+	mov	si,m_nl
+	call	puts
+	clc
+	ret
+
+; EEPROM at 13DDh: bit 3 clock, 2 chip select, 1 data in, 0 data out. BX = start bit, opcode, address (9 bits)
+eebit:	mov	dx,10d0h+30dh		; CF = data in
+	mov	al,4
+	jnc	.z
+	or	al,2
+.z:	out	dx,al
+	or	al,8
+	out	dx,al
+	ret
+eesend:	push	bx			; leaves chip select on
+	push	cx
+	shl	bx,7
+	mov	cx,9
+.b:	shl	bx,1
+	call	eebit
+	loop	.b
+	pop	cx
+	pop	bx
+	ret
+eeoff:	mov	dx,10d0h+30dh
+	push	ax
+	xor	al,al
+	out	dx,al
+	pop	ax
+	ret
+eecmd:	call	eesend
+	jmp	eeoff
+eewrite:call	eesend			; CX = data
+	push	cx
+	push	bx
+	mov	bx,cx
+	mov	cx,16
+.b:	shl	bx,1
+	call	eebit
+	loop	.b
+	pop	bx
+	pop	cx
+	jmp	eeoff
+eeread:	or	bx,100h			; returns AX
+	call	eesend
+	push	cx
+	push	bx
+	mov	cx,17			; the first bit is a zero
+	xor	bx,bx
+.b:	in	al,dx
+	shr	al,1
+	rcl	bx,1
+	clc
+	call	eebit
+	loop	.b
+	mov	ax,bx
+	pop	bx
+	pop	cx
+	jmp	eeoff
 
 result:	push	si
 	mov	si,name1
@@ -403,12 +551,17 @@ puts:	lodsb
 	jmp	puts
 .r:	ret
 
+m_int	db 'EEPROM word 6 = ',0
+m_nl	db 13,10,0
 name1	db '? ',0
 m_pass	db 'PASS',13,10,0
 m_fail	db 'FAIL',13,10,0
 m_frames db ' frames ',0
 m_ms	db ' ms ',0
 next	db 0
+base	dw 300h
+dport	dw 310h
+rport	dw 31fh
 last	dw 0
 	align 2
 frame	db 0ffh,0ffh,0ffh,0ffh,0ffh,0ffh, 2,0,0,0,0,1, 88h,0b5h
