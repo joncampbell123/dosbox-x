@@ -1,4 +1,9 @@
 Next version:
+  - [AI] S3 ViRGE: Windows XP no longer restarts during startup with its
+    own S3 driver (bug check EAh in s3mvirge.dll). INT 10h left the
+    frame buffer address in the BIOS scratch register CR6B, where this
+    driver looks for the flat panel of a laptop chip. The register is 0
+    on the ViRGE cards now.
   - [AI] Windows Vista: fixed Setup and startup staying at "Windows is
     loading files" although Windows was running. Windows Vista runs the
     video BIOS in an x86 emulator of its own, which cannot run

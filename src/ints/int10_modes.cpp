@@ -2654,8 +2654,10 @@ dac_text16:
 		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 24)&0xff));
 		IO_Write(crtc_base,0x5a);
 		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 16)&0xff));
-		IO_Write(crtc_base,0x6b); // BIOS scratchpad
-		IO_Write(crtc_base+1u,(uint8_t)((S3_LFB_BASE >> 24)&0xff));
+		/* BIOS scratchpad (Extended BIOS Flag 3). ViRGE: 0, the Windows XP driver (s3mvirge.dll) takes bit 7 as the flat
+		 * panel of a laptop chip and waits for its second display, long enough to be stopped (bug check EAh) */
+		IO_Write(crtc_base,0x6b);
+		IO_Write(crtc_base+1u,S3_IsViRGE(s3Card) ? 0x00u : (uint8_t)((S3_LFB_BASE >> 24)&0xff));
 
 		/* Setup some remaining S3 registers */
 		if (!(S3_IsViRGE(s3Card))) { /* ViRGE: refresh flags, kept (see S3_ModeRefreshHz) */
