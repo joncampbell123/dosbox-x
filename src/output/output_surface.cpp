@@ -58,7 +58,10 @@ Bitu OUTPUT_SURFACE_SetSize()
     Bitu retFlags = 0;
     (void)bpp;
 
-    SDL_SetWindowMinimumSize(sdl.window, 1, 1); /* NTS: 0 x 0 is not valid */
+    /* SDL2 applies the current window size again in this call. On Wayland that would make a
+     * maximized window's size the size to restore to, so leave maximized windows alone. */
+    if (!(SDL_GetWindowFlags(sdl.window) & SDL_WINDOW_MAXIMIZED))
+        SDL_SetWindowMinimumSize(sdl.window, 1, 1); /* NTS: 0 x 0 is not valid */
 
     sdl.clip.w = sdl.draw.width;
     sdl.clip.h = sdl.draw.height;
