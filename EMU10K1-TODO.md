@@ -502,6 +502,23 @@ long messages to each MIDI out):
   SB Live! CD (AUDIO/ENGLISH/WDMDRV) works with and without ACPI on KVM. It also played before
   the IPR change.
 - Windows 98 (ACPI, dynamic_x86) with Creative's driver works, no interrupt loop.
+- Windows Vista (2026-12-24, KVM) has no driver for the card. XP's installs (with an INF that names its
+  own source files), but nothing plays until Creative's helper devldr32.exe runs: a red X on the
+  speaker, waveOutOpen error 32. Not the emulation:
+  - emu10k1m.sys opens a WAVEFORMATEXTENSIBLE stream as one mono voice per speaker, each with an
+    effect object from sblfx.dll, and refuses it (14A00h, 30BE2h) when the DLL is not loaded. It loads
+    the DLL into the kernel only on request 90012094h from user mode, which devldr32.exe brings about.
+    Plain PCM streams open without it, but Vista's audio engine did not get a format that way.
+  - XP has the helper running (ctwdm32.dll, an aux driver in Drivers32, starts it for the interactive
+    user) and opens the same formats on the same emulated card. In Vista the files and the aux entry
+    are there, but the helper was not running; why is not known.
+  - Workaround in Vista, then log on again:
+    reg add hkcu\software\microsoft\windows\currentversion\run /v devldr /d devldr32.exe
+  - With it 5 of 5 plays of an 8 s sweep were clean with Vista idle. The right channel was 0.08-0.17 ms
+    ahead of the left (the two voices start one after the other; the real card's gap is not known).
+  - [ ] One earlier play slipped by about 0.8 ms once, around when Internet Explorer opened. Not seen
+    again, cause not found.
+  - [ ] Recording and MIDI in Vista are not tested.
 - [x] About 30 ms of the 3 s off in most recordings: the test setup, not the card. SDL's disk audio
   takes a block of 1024 samples (21.33 ms) every SDL_DISKAUDIODELAY ms, with 21 it runs dry once
   every 2 s. With 22 there are no gaps.
