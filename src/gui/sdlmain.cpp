@@ -8020,6 +8020,7 @@ void INNOVA_Init();
 void WSS_Init();
 void AUDIOPCI_Init();
 void EMU10K1_Init();
+void AC97_Init();
 void PCSPEAKER_Init();
 void TANDYSOUND_Init();
 void DISNEY_Init();
@@ -10034,6 +10035,7 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         WSS_Init();
         AUDIOPCI_Init();
         EMU10K1_Init();
+        AC97_Init();
         BIOS_Init();
         INT10_Init();
         SERIAL_Init();

@@ -4659,6 +4659,34 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("Audio source for the card's AC'97 codec input when the guest records (Wave In) or monitors it.\n"
                       "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
 
+    secprop = control->AddSection_prop("ac97",&Null_Init,true);
+    Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
+    {
+        const char* ac97types[] = { "none", "ich", nullptr };
+        Pstring->Set_values(ac97types);
+        Pstring->SetBasic(true);
+    }
+    Pstring->Set_help("AC'97 audio of a PC chipset (needs the PCI bus). Windows XP and Windows Vista come with a driver for it.\n"
+                      "It is not compatible with the Sound Blaster. Applies at the next power-on.\n"
+                      "  none: no AC'97 audio.\n"
+                      "  ich: Intel 82801AA (ICH), PCI 8086h:2415h, with a two channel variable rate codec.");
+    Phex = secprop->Add_hex("mixer iobase",Property::Changeable::WhenIdle,0xE800);
+    Phex->Set_help("I/O base of the 256 bytes of codec (mixer) registers (PCI BAR0), as a BIOS would assign it.");
+    Phex = secprop->Add_hex("iobase",Property::Changeable::WhenIdle,0xEC00);
+    Phex->Set_help("I/O base of the 64 bytes of bus master registers (PCI BAR1), as a BIOS would assign it.");
+    Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,11);
+    {
+        const char* ac97irqs[] = { "3", "4", "5", "7", "9", "10", "11", "12", "14", "15", nullptr };
+        Pint->Set_values(ac97irqs);
+        Pint->SetBasic(true);
+    }
+    Pint->Set_help("IRQ the PCI interrupt (INTB#) is routed to, as a BIOS would route it.");
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->SetBasic(true);
+    Pstring->Set_help("Audio source for the codec's microphone and line inputs when the guest records.\n"
+                      "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+
     secprop = control->AddSection_prop("imfc", &Null_Init, Property::Changeable::WhenIdle);
     Pbool = secprop->Add_bool("imfc", Property::Changeable::WhenIdle, false);
     Pbool->Set_help("Enable the IBM Music Feature Card (disabled by default).");

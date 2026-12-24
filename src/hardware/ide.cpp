@@ -1506,8 +1506,8 @@ void IDEATAPICDROMDevice::mode_sense() {
     if (PAGE == 0x2A || PAGE == 0x3F) { /* CD-ROM mechanical status MMC-3 Section 6.3.11 table 361 */
         unsigned char *p = page_begin(0x2A,20);
         if (PC != 1) {
-            /* Windows Vista uses DMA only for a drive that reads DVDs or writes, according to this page.
-             * (The atapi.sys of XP has the same check, but does not ask for the page during Setup.)
+            /* Windows XP and Vista use DMA only for a drive that reads DVDs or writes, according to this page.
+             * (XP does not ask for it while its Setup runs and uses PIO for every CD-ROM drive then.)
              * DVD-ROM drives came with ATA/ATAPI-4. */
             p[0] = (unsigned char)(0x07 | (ata_level() >= 4 ? 0x08 : 0x00)); /* +2 DVD-RAM read|DVD-R read|DVD-ROM read|Method 2|CD-RW read|CD-R read */
             p[1] = 0x00;    /* +3 (no writing) */

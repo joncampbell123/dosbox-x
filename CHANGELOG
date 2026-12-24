@@ -1,4 +1,8 @@
 Next version:
+  - [AI] New [ac97] section: AC'97 audio of a PC chipset, type=ich
+    (Intel 82801AA, needs the PCI bus), for guests that come with a
+    driver for it, such as Windows XP and Windows Vista. Playback and
+    recording at 4 to 48 kHz, 16-bit stereo.
   - [AI] KVM core: writes to the PIC mask registers (21h, A1h) are
     queued instead of leaving the guest one by one. Windows Vista and XP
     write them tens of thousands of times per second; Windows Vista
