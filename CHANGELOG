@@ -1,4 +1,7 @@
 Next version:
+  - [AI] IDE CD-ROM emulation, MSCDEX: fixed the size of discs with more
+    than 255 minutes (2.35GB), such as DVD images, which wrapped around.
+    Windows Vista Setup said that install.wim was corrupt or missing.
   - [AI] The scalers normal3x, normal4x and normal5x work in 320-pixel
     wide VGA modes, such as the 320x200 256-color mode. With doublescan
     enabled (the default) those modes were always shown at 640x400, and

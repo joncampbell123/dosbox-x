@@ -71,8 +71,9 @@ enum { CDROM_USE_SDL, CDROM_USE_ASPI, CDROM_USE_IOCTL_DIO, CDROM_USE_IOCTL_DX, C
 //!
 //! \description CD-ROM time is represented as minutes, seconds, and frames (75 per second)
 typedef struct SMSF {
-    //! \brief Time, minutes field
-    unsigned char   min = 0;
+    //! \brief Time, minutes field. Not 8 bits as on the disc: a DVD image has more than 255 minutes
+    //!        of sectors (2.35GB), and sector numbers (the capacity) are computed from this
+    unsigned short  min = 0;
     //! \brief Time, seconds field
     unsigned char   sec = 0;
     //! \brief Time, frame field
