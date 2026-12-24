@@ -144,6 +144,13 @@ enum {
 class AudioPCI;
 static AudioPCI *audiopci = NULL;
 
+/* The channels transfer through caches of 64 bytes. The Windows 2000/XP driver of the ES1370 turns the bus master
+ * off for about 10 microseconds whenever it reads the position, the cache keeps the sound going. Playback, which only
+ * reads guest memory, may go on for 1024 bytes (6 ms at 44100 Hz stereo): the emulator's own work, a screen update for
+ * example, can fall into that instant and make it milliseconds long, mostly with core=kvm */
+#define APCI_CACHE_SIZE		64u
+#define APCI_CACHE_SIZE_PLAY	1024u
+
 /* one of DAC1, DAC2, ADC */
 struct AudioPCI_Channel {
 	unsigned int	index = 0;		/* 0 DAC1, 1 DAC2, 2 ADC */
@@ -151,6 +158,7 @@ struct AudioPCI_Channel {
 	uint32_t	byte_pos = 0;		/* position in the buffer */
 	uint16_t	curr_samp_ct = 0;	/* sample frames left until the interrupt */
 	int16_t		last[2] = { 0, 0 };	/* last sample frame played, for pause and stop */
+	uint32_t	cached = 0;		/* bytes the channel can go on without the bus */
 	MixerChannel	*chan = NULL;
 	uint32_t	rate = 0;
 	/* ES1371/ES1373: the sample rate converter's position between the last two input samples
@@ -211,6 +219,11 @@ public:
 	void load_position(unsigned int c);
 	void start_channel(unsigned int c);
 	void update_rates(void);
+	void sync(void);
+	bool bus_ready(unsigned int c) const { return bm_enabled || ch[c].cached != 0; }
+	void bus_transfer(unsigned int c,uint32_t bytes) {
+		if (!bm_enabled) ch[c].cached -= (ch[c].cached < bytes) ? ch[c].cached : bytes;
+	}
 	void update_irq(void);
 	void count_frame(unsigned int c);
 	void render(unsigned int c,Bitu len);
@@ -272,6 +285,12 @@ void AudioPCI::start_channel(unsigned int c) {
 	ch[c].prev[0] = ch[c].prev[1] = 0;
 	ch[c].curr_samp_ct = samp_ct[c];
 	load_position(c);
+}
+
+/* play what is due up to now, before a write changes what the channels do: drivers pause the card or turn off the
+ * bus master for an instant to read its position, which must not count for a whole millisecond of the mixer */
+void AudioPCI::sync(void) {
+	if (ch[0].chan != NULL) ch[0].chan->FillUp(); /* renders all channels */
 }
 
 void AudioPCI::update_rates(void) {
@@ -352,6 +371,7 @@ void AudioPCI::fetch_frame(unsigned int c,int16_t out[2]) {
 		out[0] = (int16_t)(((int)phys_readb(a) - 128) << 8);
 		out[1] = (fmt & 1u) ? (int16_t)(((int)phys_readb(a + 1u) - 128) << 8) : out[0];
 	}
+	bus_transfer(c,bps);
 	h.byte_pos += bps;
 	if (h.byte_pos >= size) h.byte_pos = 0;
 	count_frame(c);
@@ -370,7 +390,7 @@ void AudioPCI::render(unsigned int c,Bitu len) {
 
 	const bool enabled = (ctrl & en[c]) != 0;
 	for (Bitu i=0;i < len;i++) {
-		if (enabled && h.running && bm_enabled && !(sctrl & pause[c])) {
+		if (enabled && h.running && bus_ready(c) && !(sctrl & pause[c])) {
 			fetch_frame(c,h.last);
 		}
 		else if (!enabled && !(c == 1 && (sctrl & APCI_SCTRL_P2_DAC_SEN) && !h.running)) {
@@ -432,9 +452,9 @@ void AudioPCI::render_src(unsigned int c,Bitu len) {
 	const uint32_t step = src_step(c);
 	const int32_t gl = out_gain(c,0), gr = out_gain(c,1);
 	for (Bitu i=0;i < len;i++) {
-		if (enabled && h.running && bm_enabled && src_run && !(sctrl & pause[c])) {
+		if (enabled && h.running && bus_ready(c) && src_run && !(sctrl & pause[c])) {
 			h.acc += step;
-			while (h.acc >= APCI_SRC_STEP_ONE && h.running) {
+			while (h.acc >= APCI_SRC_STEP_ONE && h.running && bus_ready(c)) {
 				h.acc -= APCI_SRC_STEP_ONE;
 				h.prev[0] = h.last[0];
 				h.prev[1] = h.last[1];
@@ -468,14 +488,15 @@ bool AudioPCI::adc_stopped(void) const {
 /* the ADC records silence: frames sample frames */
 void AudioPCI::record_frames(Bitu frames) {
 	AudioPCI_Channel &h = ch[2];
-	if (!(ctrl & APCI_CTRL_ADC_EN) || adc_stopped() || !h.running || !bm_enabled) return;
+	if (!(ctrl & APCI_CTRL_ADC_EN) || adc_stopped() || !h.running || !bus_ready(2)) return;
 
 	const unsigned int fmt = (sctrl >> 4u) & 3u;
 	const unsigned int bps = ((fmt & 2u) ? 2u : 1u) * ((fmt & 1u) ? 2u : 1u);
-	for (Bitu i=0;i < frames && h.running;i++) {
+	for (Bitu i=0;i < frames && h.running && bus_ready(2);i++) {
 		const PhysPt a = (PhysPt)(frame_addr(2) + h.byte_pos);
 		for (unsigned int b=0;b < bps;b++)
 			phys_writeb(a + b,(fmt & 2u) ? 0x00 : 0x80); /* 8 bit samples have the msb inverted */
+		bus_transfer(2,bps);
 		h.byte_pos += bps;
 		if (h.byte_pos >= frame_bytes(2)) h.byte_pos = 0;
 		count_frame(2);
@@ -491,7 +512,7 @@ void AudioPCI::record(Bitu len) {
 		return;
 	}
 	AudioPCI_Channel &h = ch[2];
-	if (!(ctrl & APCI_CTRL_ADC_EN) || adc_stopped() || !h.running || !bm_enabled) return;
+	if (!(ctrl & APCI_CTRL_ADC_EN) || adc_stopped() || !h.running || !bus_ready(2)) return;
 	if ((src_reg & (1u << 22u)) || (src_reg & (1u << 19u))) return; /* SRC_DISABLE, DIS_REC */
 	const uint64_t total = (uint64_t)h.acc + (uint64_t)src_step(2) * len;
 	h.acc = (uint32_t)(total % APCI_SRC_STEP_ONE);
@@ -800,6 +821,7 @@ static Bitu AudioPCI_Read(Bitu port,Bitu iolen) {
 static void AudioPCI_Write(Bitu port,Bitu val,Bitu iolen) {
 	if (audiopci == NULL) return;
 	const unsigned int off = (unsigned int)(port - audiopci->base) & 0x3Fu;
+	if (off < 0x04u || (off >= 0x20u && off < 0x24u)) audiopci->sync(); /* control, serial interface control */
 	const uint32_t old_ctrl = audiopci->ctrl, old_sctrl = audiopci->sctrl;
 	for (unsigned int i=0;i < iolen;i++) audiopci->writeb((off + i) & 0x3Fu,(uint8_t)(val >> (i * 8u)));
 	audiopci->commit(off,(unsigned int)iolen,old_ctrl,old_sctrl);
@@ -922,7 +944,12 @@ public:
 		audiopci->serr_enable = (config[0x05] & 0x01) != 0;
 		const uint16_t nb = (uint16_t)(host_readd(config+0x10) & 0xFFC0u);
 		const bool io = (config[0x04] & 0x01) != 0;
-		audiopci->bm_enabled = (config[0x04] & 0x04) != 0;
+		const bool bm = (config[0x04] & 0x04) != 0;
+		if (bm != audiopci->bm_enabled) {
+			audiopci->sync();
+			audiopci->bm_enabled = bm;
+			for (unsigned int c=0;c < 3;c++) audiopci->ch[c].cached = (c < 2) ? APCI_CACHE_SIZE_PLAY : APCI_CACHE_SIZE;
+		}
 		if (nb != audiopci->base || io != audiopci->io_enabled) {
 			audiopci->base = nb;
 			audiopci->io_enabled = io;

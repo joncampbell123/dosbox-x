@@ -1,4 +1,9 @@
 Next version:
+  - [AI] AudioPCI ES1370: fixed the many short breaks in the sound with
+    the Windows 2000/XP driver. The driver turns the PCI bus master off
+    for an instant to read the position, and the mixer took that for a
+    whole millisecond of silence. Playback now runs on from the card's
+    cache.
   - [AI] S3 ViRGE: Windows XP no longer restarts during startup with its
     own S3 driver (bug check EAh in s3mvirge.dll). INT 10h left the
     frame buffer address in the BIOS scratch register CR6B, where this
