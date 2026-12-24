@@ -2093,6 +2093,21 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - Windows 98 and 98 SE (~/emu/win98, both CDs' CAB INF files checked) have
   no driver for the card: install the Windows 95 driver there too.
 
+# PC-98 network card (Melco LGY-98)
+
+- [x] The [ne2000] card is a Melco LGY-98 in PC-98 mode (src/hardware/ne2000.cpp).
+  Tests: src/tools/nettest.py and src/tools/ipxtest/ipxtest.py with --server pc98
+  --client pc98.
+- There is no public documentation. The ports come from the emulations of NP2kai
+  (network/lgy98.c) and MAME (bus/pc98_cbus/lgy98.cpp) and the ne2k_cbus driver of
+  the Linux PC-9800 patches. The EEPROM is a 93C46. Word 6 selects the interrupt;
+  the words for the base address and the rest are not known.
+- [ ] Not tested with Melco's own software: LGYSETUP.EXE, the packet, ODI and NDIS
+  drivers, and the Windows drivers (Buffalo's "LGY-98 utility" 3.03, lgy98_.exe,
+  which asks to accept a license). LGYSETUP.EXE would show the EEPROM layout.
+- [ ] Changing the interrupt in the EEPROM takes effect at the next reset of the
+  machine. Not tested. It is not saved when DOSBox-X ends.
+
 # AC'97 audio (Intel ICH) emulation
 
 - [x] Emulate the AC'97 audio of a PC chipset for Windows XP and Vista, which come
