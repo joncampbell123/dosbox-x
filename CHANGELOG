@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Windows Vista: fixed Setup and startup staying at "Windows is
+    loading files" although Windows was running. Windows Vista runs the
+    video BIOS in an x86 emulator of its own, which cannot run
+    DOSBox-X's callback instruction, so it could not set a video mode.
+    If ACPI is enabled ("acpi"), INT 10h now points at code in the VGA
+    BIOS that passes such calls to DOSBox-X through an I/O port.
   - [AI] KVM core: fixed Windows Vista stopping at random with a blue
     screen (3Eh, MULTIPROCESSOR_CONFIGURATION_NOT_SUPPORTED) as it
     starts with a CPU type that has SSE. When the guest is run on an

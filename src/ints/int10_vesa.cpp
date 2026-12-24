@@ -646,7 +646,7 @@ uint8_t VESA_SetPalette(PhysPt data,Bitu index,Bitu count,bool wait) {
 	if (index+count>256) return VESA_FAIL;
 	
 	// Wait for retrace if requested
-	if (wait) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
+	if (wait && !INT10_InEmulatedCall) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
 	
 	IO_Write(0x3c8,(uint8_t)index);
 	while (count) {
@@ -921,7 +921,7 @@ uint8_t VESA_SetDisplayStart(uint16_t x,uint16_t y,bool wait) {
 		dosbox_int_pop_save_state();
 
 		// Wait for retrace if requested
-		if (wait) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
+		if (wait && !INT10_InEmulatedCall) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
 
 		return VESA_SUCCESS;
 	}
@@ -977,7 +977,7 @@ uint8_t VESA_SetDisplayStart(uint16_t x,uint16_t y,bool wait) {
 	IO_Write(0x3c0,(uint8_t)new_panning);
 
 	// Wait for retrace if requested
-	if (wait) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
+	if (wait && !INT10_InEmulatedCall) CALLBACK_RunRealFar(RealSeg(int10.rom.wait_retrace),RealOff(int10.rom.wait_retrace));
 
 	return VESA_SUCCESS;
 }

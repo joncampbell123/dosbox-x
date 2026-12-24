@@ -1828,7 +1828,7 @@ static void INT10_TeletypeOutputAttr(uint8_t chr,uint8_t attr,bool useattr,uint8
 				// Idle for 1/3rd of a second
 				double start,dur = BeepDuration();
 				start = PIC_FullIndex();
-				while ((PIC_FullIndex() - start) < dur) CALLBACK_Idle();
+				while (!INT10_InEmulatedCall && (PIC_FullIndex() - start) < dur) CALLBACK_Idle();
 				// Speaker off
 				IO_Write(0x61, IO_Read(0x61) & ~0x3);
 				if (CurMode->type==M_TEXT) {

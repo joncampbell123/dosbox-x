@@ -273,6 +273,8 @@ uint8_t VESA_GetPalette(PhysPt data,Bitu index,Bitu count);
 /* Sub Groups */
 void INT10_SetupRomMemory(void);
 void INT10_SetupRomMemoryChecksum(void);
+void INT10_SetupEmulatedCall(void);
+extern bool INT10_InEmulatedCall;
 void INT10_SetupVESA(void);
 
 /* EGA RIL */

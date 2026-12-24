@@ -581,6 +581,11 @@ static bool acpi_is_gpe0(const Bitu port,const Bitu iolen) {
 	return port >= ACPI_GPE0_BLK && (port + iolen) <= (ACPI_GPE0_BLK + ACPI_GPE0_BLK_LEN);
 }
 
+/* INT 10h for guests that emulate the BIOS (int10_memory.cpp) */
+Bitu INT10_EmuCallRead(Bitu port,Bitu iolen);
+void INT10_EmuCallWrite(Bitu port,Bitu val,Bitu iolen);
+void INT10_SetupEmulatedCall(void);
+
 static IO_ReadHandler* acpi_cb_port_r(IO_CalloutObject &co,Bitu port,Bitu iolen) {
 	(void)co;
 	(void)iolen;
@@ -592,6 +597,8 @@ static IO_ReadHandler* acpi_cb_port_r(IO_CalloutObject &co,Bitu port,Bitu iolen)
 	/* The ACPI specification says nothing about reading SMI_CMD so assume that means write only */
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK && iolen >= 4)
 		return acpi_cb_port_tmr_r;
+	else if (port == (ACPI_IO_BASE+0x18u) && iolen <= 2)
+		return INT10_EmuCallRead;
 
 	return NULL;
 }
@@ -610,6 +617,8 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 		return acpi_cb_port_reset_w;
 	else if (port == ACPI_DEBUG_IO && iolen >= 4)
 		return acpi_cb_port_debug_w;
+	else if (port == (ACPI_IO_BASE+0x18u) && iolen <= 2)
+		return INT10_EmuCallWrite;
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK) {
 		LOG(LOG_MISC,LOG_DEBUG)("write ACPI_PM_TMR_BLK port=0x%x iolen=%u",(unsigned int)port,(unsigned int)iolen);
 	}
@@ -12920,6 +12929,7 @@ private:
 		}
 
 		BuildACPITable();
+		INT10_SetupEmulatedCall();
 	}
 
         /* all the ROM code written above, over the one of before a reboot */
