@@ -1,4 +1,9 @@
 Next version:
+  - [AI] The scalers normal3x, normal4x and normal5x work in 320-pixel
+    wide VGA modes, such as the 320x200 256-color mode. With doublescan
+    enabled (the default) those modes were always shown at 640x400, and
+    "forced" always gave 1280x800. These scalers now get the picture
+    without the doubled scan lines, as with doublescan=false.
   - [AI] The menus that DOSBox-X draws itself (Linux and other builds
     without native menus) no longer stop emulation while they are open:
     the emulated system keeps running underneath, and the menus are

@@ -7799,6 +7799,7 @@ void ChooseRenderOnDemand(void) {
 }
 
 bool RENDER_IsScalerCompatibleWithDoublescan(void);
+bool RENDER_ScalerWantsUndoubledLowRes(void);
 
 void VGA_SetupDrawing(Bitu /*val*/) {
 	if (vga.mode==M_ERROR) {
@@ -8933,6 +8934,16 @@ void VGA_SetupDrawing(Bitu /*val*/) {
 		width *= pix_per_char;
 		/* ATI VGA Wonder XL24 24-bit color: three DAC clocks (bytes) per pixel */
 		if (vga.mode == M_LIN24 && ATI_DACClocksPerPixel() == 3u) width /= 3u;
+	}
+
+	/* The scalers normal3x to normal5x get 320x200 (320x240 etc.) modes without the doubled scan lines, as if doublescan=false.
+	 * This is the same condition as in RENDER_CalcDoubleWidthHeight(). */
+	if (vga.draw.doublescan_effect && vga.draw.doublescan_set && RENDER_ScalerWantsUndoubledLowRes() &&
+		width < 370 && (height / 2) < 280 && (vga.draw.address_line_total & 1) == 0 && vga.draw.render_max == 1 &&
+		(vga.dosboxig.svga || (IS_VGA_ARCH && vga.mode != M_TEXT)) && !Mach8_DisplayActive() && !ET4K_6845Active()) {
+		vga.draw.doublescan_effect = false;
+		vga.draw.render_max = 2;
+		height /= 2;
 	}
 	VGA_CheckScanLength();
 #if defined(USE_TTF)
