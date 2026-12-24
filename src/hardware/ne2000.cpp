@@ -141,8 +141,8 @@ bool is_IPX_ethernet_frame(const unsigned char *buf,unsigned int len,const unsig
 static void NE2000_TX_Event(Bitu val);
 static bool NE2K_LinkUp(void);
 #if !defined(OSFREE)
-bool PKTDRV_IsActive(void);
-void PKTDRV_Receive(const unsigned char *buf,unsigned int len);
+bool DOSNET_IsActive(void);
+void DOSNET_Receive(const unsigned char *buf,unsigned int len);
 #endif
 void VFILE_Remove(const char *name,const char *dir = "");
 void Capture_WritePacket(bool send,const unsigned char *buf,size_t len);
@@ -1732,7 +1732,7 @@ static void NE2000_UpdateLink(void) {
 # if C_IPX
 	if (IPX_WantsEthernet()) use = true;
 # endif
-	if (PKTDRV_IsActive() && !(s.rtl_config3 & RTL_CONFIG3_PWRDN)) use = true;
+	if (DOSNET_IsActive() && !(s.rtl_config3 & RTL_CONFIG3_PWRDN)) use = true;
 #endif
 
 	/* drivers stop the card for a moment, for example if the receive buffer is full. That is not the end of the link. */
@@ -1763,9 +1763,9 @@ static void NE2000_Poller(void) {
 				IPX_IncomingEthernet(packet,ipx,ipxlen);
 		}
 # endif
-		// so does the packet driver of the DOSBox-X DOS kernel
+		// so do the network drivers of the DOSBox-X DOS kernel
 		if (len > 0 && !(theNE2kDevice->s.rtl_config3 & RTL_CONFIG3_PWRDN))
-			PKTDRV_Receive(packet,(unsigned int)len);
+			DOSNET_Receive(packet,(unsigned int)len);
 #endif
 
 		// don't receive in loopback modes

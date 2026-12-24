@@ -5739,13 +5739,31 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pbool = secprop->Add_bool("packet driver", Property::Changeable::WhenIdle, true);
     Pbool->Set_help("Built-in packet driver for DOS programs, which send and receive Ethernet packets with it. No driver for the card is needed.\n"
-        "Set to false to load your own network driver instead, such as NE2000.COM from drive Z:, a Novell ODI or an NDIS driver.\n"
+        "Set to false to load your own network driver instead, such as NE2000.COM from drive Z:, or an NDIS driver.\n"
         "It is not available to a guest operating system.");
     Pbool->SetBasic(true);
 
     Phex = secprop->Add_hex("packet driver interrupt", Property::Changeable::WhenIdle, 0x60);
     Phex->Set_help("The software interrupt of the built-in packet driver, 60 to 7E (hexadecimal). Not 67 (EMS) and 6F to 77. Most programs find it by themselves.");
     Phex->SetBasic(true);
+
+    Pbool = secprop->Add_bool("odi", Property::Changeable::WhenIdle, false);
+    Pbool->Set_help("Built-in Novell ODI interface for DOS protocol stacks, such as Novell's IPXODI.COM. It takes the place of LSL.COM and the ODI driver of the network card, do not load these.\n"
+        "It can be used at the same time as the built-in packet driver. It is not available to a guest operating system.");
+    Pbool->SetBasic(true);
+
+    Pstring = secprop->Add_string("odi frame types", Property::Changeable::WhenIdle, "802.2 802.3 ethernet_ii snap");
+    Pstring->Set_help("The Ethernet frame types of the ODI interface: 802.2, 802.3, ethernet_ii and snap, each one at most once. The order gives the board numbers, the first one is board #1.\n"
+        "Protocol stacks normally use the first board that is suitable. NET.CFG can select another one, for example with \"bind #2\" below \"protocol IPXODI\".");
+    Pstring->SetBasic(true);
+
+    Pint = secprop->Add_int("odi buffers", Property::Changeable::WhenIdle, 0);
+    Pint->SetMinMax(0,64);
+    Pint->Set_help("Number of packet buffers of the ODI interface, which take 1.5 KB of conventional memory each. Some protocol stacks need them (\"Buffers\" below \"Link Support\" in NET.CFG), IPXODI does not.");
+
+    Pint = secprop->Add_int("odi memory pool", Property::Changeable::WhenIdle, 0);
+    Pint->SetMinMax(0,64);
+    Pint->Set_help("Size of the memory pool of the ODI interface for protocol stacks, in KB of conventional memory (\"MemPool\" below \"Link Support\" in NET.CFG). IPXODI does not need it.");
 
     Pstring = secprop->Add_string("backend", Property::Changeable::WhenIdle, "auto");
     Pstring->Set_help("The backend (either pcap or slirp is supported) used for the NE2000 Ethernet emulation.\n"

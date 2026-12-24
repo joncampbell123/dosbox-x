@@ -474,6 +474,12 @@
     <ClCompile Include="..\src\hardware\pktdrv.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\odi.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\dosnet.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\ne2000.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -1951,6 +1957,9 @@
       <Filter>Sources\gui</Filter>
     </ClInclude>
     <ClInclude Include="..\src\hardware\adlib.h">
+      <Filter>Sources\hardware</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\hardware\dosnet.h">
       <Filter>Sources\hardware</Filter>
     </ClInclude>
     <ClInclude Include="..\src\hardware\dbopl.h">

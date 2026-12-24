@@ -43,12 +43,7 @@
 #include "pic.h"
 #include "regs.h"
 #include "setup.h"
-
-bool NE2K_IsInit(void);
-bool NE2K_GetHardwareAddress(unsigned char *buf);
-unsigned int NE2K_GetIRQ(void);
-uint32_t NE2K_GetSpeed(void);
-bool NE2K_SendPacket(const unsigned char *buf,unsigned int len);
+#include "dosnet.h"
 
 namespace {
 
@@ -78,8 +73,8 @@ const uint16_t		DRIVER_VERSION = 11;	/* as the driver for the NE2000 of the Cryn
 const unsigned int	MAX_HANDLES = 16;
 const unsigned int	MAX_TYPE_LEN = 8;
 const unsigned int	MAX_MULTICAST = 16;
-const unsigned int	MAX_FRAME = 1514;
-const unsigned int	MIN_FRAME = 60;
+const unsigned int	MAX_FRAME = DOSNET_MAX_FRAME;
+const unsigned int	MIN_FRAME = DOSNET_MIN_FRAME;
 const unsigned int	MAX_QUEUE = 32;
 
 enum { /* receive modes */
@@ -114,14 +109,12 @@ struct Statistics {
 
 /* offsets in the segment of the driver */
 const unsigned int	OFS_API = 0x00;		/* INT 60h */
-const unsigned int	OFS_ISR = 0x20;
-const unsigned int	OFS_RECEIVER = 0x60;	/* far pointer to the receiver of the current packet */
-const unsigned int	OFS_STATS = 0x64;
-const unsigned int	OFS_NAME = 0x80;
-const unsigned int	OFS_MULTICAST = 0x90;
+const unsigned int	OFS_STATS = 0x14;
+const unsigned int	OFS_NAME = 0x30;
+const unsigned int	OFS_MULTICAST = 0x40;
 const unsigned int	DRIVER_SIZE = OFS_MULTICAST + MAX_MULTICAST*6u;
 
-class PacketDriver {
+class PacketDriver : public DOSNET_IRQClient {
 public:
 	PacketDriver(uint8_t intnum);
 	~PacketDriver();
@@ -129,15 +122,14 @@ public:
 	void Receive(const uint8_t *buf,unsigned int len);
 
 	void Call(void);
-	void IrqEnter(void);
-	void IrqNext(void);
-	void IrqCopy(void);
+	bool IRQCall(RealPt &routine) override;
+	void IRQReturn(void) override;
 
 private:
 	uint8_t			intnum;
 	uint16_t		seg;
 	RealPt			old_int = 0;
-	CALLBACK_HandlerObject	cb_api,cb_enter,cb_next,cb_copy;
+	CALLBACK_HandlerObject	cb_api;
 
 	Handle			handles[MAX_HANDLES];
 	uint8_t			mac[6];
@@ -148,18 +140,11 @@ private:
 
 	std::deque<Packet>	queue;
 	Packet			current;		/* given to the receiver now */
-	bool			in_upcall = false;
+	uint16_t		buf_seg = 0,buf_off = 0;	/* where the receiver wants it */
+	enum { IDLE, ASKING, HAS_BUFFER, GIVING } upcall = IDLE;
 
-	bool			irq_hooked = false;
-	unsigned int		irq = 0;
-	RealPt			old_irq = 0;
-	bool			old_masked = false;
-
-	uint8_t irq_vector(void) const { return (uint8_t)(irq < 8 ? 0x08+irq : 0x68+irq); }
 	unsigned int open_handles(void) const;
 	Handle *find_handle(uint16_t handle);
-	void HookIRQ(void);
-	void UnhookIRQ(void);
 	void WriteStatistics(void);
 	bool WantsAddress(const Handle &h,const uint8_t *dest) const;
 	unsigned int AccessType(uint16_t &handle);
@@ -170,9 +155,6 @@ private:
 PacketDriver *pktdrv = NULL;
 
 Bitu PKTDRV_API(void)	{ if (pktdrv) pktdrv->Call(); return CBRET_NONE; }
-Bitu PKTDRV_Enter(void)	{ if (pktdrv) pktdrv->IrqEnter(); else SETFLAGBIT(ZF,true); return CBRET_NONE; }
-Bitu PKTDRV_Next(void)	{ if (pktdrv) pktdrv->IrqNext(); else SETFLAGBIT(ZF,true); return CBRET_NONE; }
-Bitu PKTDRV_Copy(void)	{ if (pktdrv) pktdrv->IrqCopy(); else SETFLAGBIT(ZF,true); return CBRET_NONE; }
 
 PacketDriver::PacketDriver(uint8_t _intnum) : intnum(_intnum) {
 	memset(handles,0,sizeof(handles));
@@ -180,9 +162,6 @@ PacketDriver::PacketDriver(uint8_t _intnum) : intnum(_intnum) {
 	NE2K_GetHardwareAddress(mac);
 
 	cb_api.Allocate(PKTDRV_API,"Packet driver");
-	cb_enter.Allocate(PKTDRV_Enter,"Packet driver IRQ");
-	cb_next.Allocate(PKTDRV_Next,"Packet driver next packet");
-	cb_copy.Allocate(PKTDRV_Copy,"Packet driver copy packet");
 
 	seg = DOS_GetMemory((uint16_t)((DRIVER_SIZE+15u)/16u),"Packet driver");
 
@@ -207,22 +186,6 @@ PacketDriver::PacketDriver(uint8_t _intnum) : intnum(_intnum) {
 	emit_callback(cb_api.Get_callback());
 	emit({0xCF});					/* IRET */
 
-	p = base+OFS_ISR;
-	emit({0x50,0x53,0x51,0x52,0x56,0x57,0x55,0x1E,0x06}); /* PUSH AX BX CX DX SI DI BP DS ES */
-	emit({0xFC});					/* CLD */
-	emit_callback(cb_enter.Get_callback());			/* EOI. ZF=1: interrupted an upcall */
-	emit({0x74,0x18});				/* JZ done */
-	const PhysPt loop = p;
-	emit_callback(cb_next.Get_callback());				/* ZF=1: no packet */
-	emit({0x74,0x12});				/* JZ done */
-	emit({0x2E,0xFF,0x1E,OFS_RECEIVER,0x00});	/* CALL FAR [CS:receiver], AX=0: returns the buffer in ES:DI */
-	emit_callback(cb_copy.Get_callback());				/* ZF=1: no buffer */
-	emit({0x74,(unsigned int)(loop-(p+2u)) & 0xFFu}); /* JZ loop */
-	emit({0x2E,0xFF,0x1E,OFS_RECEIVER,0x00});	/* CALL FAR [CS:receiver], AX=1 */
-	emit({0xEB,(unsigned int)(loop-(p+2u)) & 0xFFu}); /* JMP loop */
-	/* done: */
-	emit({0x07,0x1F,0x5D,0x5F,0x5E,0x5A,0x59,0x5B,0x58,0xCF}); /* POP ES DS BP DI SI DX CX BX AX, IRET */
-
 	p = base+OFS_NAME;
 	for (const char *s = "NE2000";*s;s++) emit({(unsigned char)*s});
 
@@ -233,7 +196,7 @@ PacketDriver::PacketDriver(uint8_t _intnum) : intnum(_intnum) {
 }
 
 PacketDriver::~PacketDriver() {
-	UnhookIRQ();
+	DOSNET_UnhookIRQ(this);
 	if (RealGetVec(intnum) == RealMake(seg,OFS_API)) RealSetVec(intnum,old_int);
 }
 
@@ -250,34 +213,6 @@ unsigned int PacketDriver::open_handles(void) const {
 Handle *PacketDriver::find_handle(uint16_t handle) {
 	if (handle == 0 || handle > MAX_HANDLES || !handles[handle-1u].used) return NULL;
 	return &handles[handle-1u];
-}
-
-void PacketDriver::HookIRQ(void) {
-	if (irq_hooked) return;
-
-	/* a program can have ended in the middle of an upcall */
-	in_upcall = false;
-	queue.clear();
-
-	irq = NE2K_GetIRQ();
-	old_irq = RealGetVec(irq_vector());
-	RealSetVec(irq_vector(),RealMake(seg,OFS_ISR));
-	old_masked = (IO_ReadB(irq < 8 ? 0x21 : 0xA1) & (1u << (irq & 7u))) != 0;
-	PIC_SetIRQMask(irq,false);
-	irq_hooked = true;
-}
-
-void PacketDriver::UnhookIRQ(void) {
-	if (!irq_hooked) return;
-
-	PIC_DeActivateIRQ(irq);
-	/* not if another program has taken the vector since then */
-	if (RealGetVec(irq_vector()) == RealMake(seg,OFS_ISR)) {
-		if (old_masked) PIC_SetIRQMask(irq,true);
-		RealSetVec(irq_vector(),old_irq);
-	}
-	queue.clear();
-	irq_hooked = false;
 }
 
 void PacketDriver::WriteStatistics(void) {
@@ -309,7 +244,7 @@ bool PacketDriver::WantsAddress(const Handle &h,const uint8_t *dest) const {
 
 /* Frame from the backend */
 void PacketDriver::Receive(const uint8_t *buf,unsigned int len) {
-	if (!irq_hooked || len < 14 || len > MAX_FRAME) return;
+	if (len < 14 || len > MAX_FRAME) return;
 	if (!memcmp(buf+6,mac,6)) return; /* own packet, some backends give it back */
 
 	/* The type is the EtherType, or the 802.2 header if that field is the length. A packet is for one handle only:
@@ -345,65 +280,49 @@ void PacketDriver::Receive(const uint8_t *buf,unsigned int len) {
 	if (len < MIN_FRAME) queue.back().data.resize(MIN_FRAME,0);
 
 	/* the interrupt takes the packets that arrive while it runs, too */
-	if (!in_upcall) PIC_ActivateIRQ(irq);
+	if (upcall == IDLE) DOSNET_RaiseIRQ();
 }
 
-void PacketDriver::IrqEnter(void) {
-	PIC_DeActivateIRQ(irq);
-	if (irq >= 8) {
-		IO_WriteB(0xA0,(uint8_t)(0x60u+irq-8u));
-		IO_WriteB(0x20,0x62);
+/* A packet takes two calls. In the first the program returns the buffer, in the second the packet is in it. */
+bool PacketDriver::IRQCall(RealPt &routine) {
+	if (upcall == HAS_BUFFER) {
+		SegSet16(ds,buf_seg);
+		reg_si = buf_off;
+		reg_ax = 1;
+		upcall = GIVING;
 	}
 	else {
-		IO_WriteB(0x20,(uint8_t)(0x60u+irq));
-	}
-	SETFLAGBIT(ZF,in_upcall);
-}
+		if (upcall != IDLE) return false; /* interrupted a call */
+		do {
+			if (queue.empty()) return false;
+			current = std::move(queue.front());
+			queue.pop_front();
+		} while (!handles[current.handle].used);
 
-/* First upcall: ask the program for a buffer */
-void PacketDriver::IrqNext(void) {
-	while (!queue.empty()) {
-		current = std::move(queue.front());
-		queue.pop_front();
-
-		const Handle &h = handles[current.handle];
-		if (!h.used) continue;
-
-		in_upcall = true;
-		phys_writew(PhysMake(seg,OFS_RECEIVER),h.recv_off);
-		phys_writew(PhysMake(seg,OFS_RECEIVER+2u),h.recv_seg);
-		reg_ax = 0;
-		reg_bx = (uint16_t)(current.handle+1u);
-		reg_cx = (uint16_t)current.data.size();
-		reg_dx = 0;	/* 1.10: no look-ahead data */
-		reg_di = 0;
 		SegSet16(es,0);
-		SETFLAGBIT(ZF,false);
-		return;
+		reg_di = 0;
+		reg_dx = 0;	/* 1.10: no look-ahead data */
+		reg_ax = 0;
+		upcall = ASKING;
 	}
-	in_upcall = false;
-	SETFLAGBIT(ZF,true);
-}
-
-/* Second upcall: the packet is in the buffer of the program */
-void PacketDriver::IrqCopy(void) {
-	const bool buffer = SegValue(es) != 0 || reg_di != 0;
-
-	if (!buffer || !handles[current.handle].used) {
-		if (!buffer) stats.packets_lost++;
-		SETFLAGBIT(ZF,true);
-		return;
-	}
-
-	for (unsigned int i=0;i < current.data.size();i++)
-		mem_writeb(PhysMake(SegValue(es),(uint16_t)(reg_di+i)),current.data[i]);
-
-	SegSet16(ds,SegValue(es));
-	reg_si = reg_di;
-	reg_ax = 1;
 	reg_bx = (uint16_t)(current.handle+1u);
 	reg_cx = (uint16_t)current.data.size();
-	SETFLAGBIT(ZF,false);
+	routine = RealMake(handles[current.handle].recv_seg,handles[current.handle].recv_off);
+	return true;
+}
+
+void PacketDriver::IRQReturn(void) {
+	const bool has_buffer = upcall == ASKING && (SegValue(es) != 0 || reg_di != 0);
+
+	if (upcall == ASKING && !has_buffer) stats.packets_lost++;
+	upcall = IDLE;
+	if (!has_buffer || !handles[current.handle].used) return;
+
+	buf_seg = SegValue(es);
+	buf_off = reg_di;
+	for (unsigned int i=0;i < current.data.size();i++)
+		mem_writeb(PhysMake(buf_seg,(uint16_t)(buf_off+i)),current.data[i]);
+	upcall = HAS_BUFFER;
 }
 
 unsigned int PacketDriver::AccessType(uint16_t &handle) {
@@ -436,7 +355,12 @@ unsigned int PacketDriver::AccessType(uint16_t &handle) {
 	}
 	if (slot == NULL) return NO_SPACE;
 
-	HookIRQ();
+	if (open_handles() == 0) {
+		/* a program can have ended in the middle of a call */
+		upcall = IDLE;
+		queue.clear();
+		DOSNET_HookIRQ(this);
+	}
 	*slot = h;
 	handle = (uint16_t)(slot-handles+1);
 	return 0;
@@ -456,13 +380,13 @@ unsigned int PacketDriver::Send(void) {
 	const unsigned int framelen = len < MIN_FRAME ? MIN_FRAME : len;
 
 	/* A card sends one packet after the other. The driver waits until it can give this one to the card. */
-	while (!in_upcall && PIC_FullIndex() < tx_busy_until) CALLBACK_Idle();
+	while (upcall == IDLE && PIC_FullIndex() < tx_busy_until) CALLBACK_Idle();
 
 	if (!NE2K_SendPacket(frame,framelen)) {
 		stats.errors_out++;
 		return CANT_SEND;
 	}
-	tx_busy_until = PIC_FullIndex() + ((64 + 96 + 4*8 + framelen*8) * 1000.0) / NE2K_GetSpeed();
+	tx_busy_until = PIC_FullIndex() + DOSNET_FrameTime(framelen);
 	stats.packets_out++;
 	stats.bytes_out += framelen;
 	return 0;
@@ -491,7 +415,10 @@ unsigned int PacketDriver::Function(void) {
 		case 3: /* release_type */
 			if ((h=find_handle(reg_bx)) == NULL) return BAD_HANDLE;
 			h->used = false;
-			if (open_handles() == 0) UnhookIRQ();
+			if (open_handles() == 0) {
+				DOSNET_UnhookIRQ(this);
+				queue.clear();
+			}
 			return 0;
 		case 4: /* send_pkt */
 			return Send();
@@ -566,7 +493,6 @@ void PacketDriver::Call(void) {
 
 }
 
-/* The NE2000 emulation asks this to tell whether somebody uses the card */
 bool PKTDRV_IsActive(void) {
 	return pktdrv != NULL;
 }
@@ -575,40 +501,33 @@ void PKTDRV_Receive(const unsigned char *buf,unsigned int len) {
 	if (pktdrv) pktdrv->Receive(buf,len);
 }
 
-/* When the DOS kernel starts */
-void PKTDRV_Setup(void) {
+/* dosnet.cpp calls these. True if there is a packet driver. */
+bool PKTDRV_Setup(void) {
 	const Section_prop *section = static_cast<Section_prop *>(control->GetSection("ne2000"));
 	const unsigned int intnum = (unsigned int)section->Get_hex("packet driver interrupt");
 
-	if (pktdrv != NULL || !NE2K_IsInit() || !section->Get_bool("packet driver")) return;
+	if (pktdrv != NULL || !section->Get_bool("packet driver")) return pktdrv != NULL;
 	if (intnum < 0x60 || intnum > 0x7E || intnum == 0x67/*EMS*/ || intnum == 0x6F || (intnum >= 0x70 && intnum <= 0x77)/*IRQ 8-15*/) {
 		LOG_MSG("Packet driver: INT %02Xh cannot be used, choose 60 to 66, 68 to 6E or 78 to 7E",intnum);
-		return;
+		return false;
 	}
 	if (intnum == 0x60 && IS_J3100) {
 		LOG_MSG("Packet driver: INT 60h belongs to the J-3100 BIOS, choose another interrupt");
-		return;
+		return false;
 	}
 	if (RealGetVec((uint8_t)intnum) != 0) {
 		LOG_MSG("Packet driver: INT %02Xh is in use, choose another interrupt",intnum);
-		return;
+		return false;
 	}
 	pktdrv = new PacketDriver((uint8_t)intnum);
+	return true;
 }
 
-static void PKTDRV_ShutDown(Section *) {
+void PKTDRV_ShutDown(void) {
 	if (pktdrv != NULL) {
 		delete pktdrv;
 		pktdrv = NULL;
 	}
-}
-
-void PKTDRV_Init(void) {
-	AddExitFunction(AddExitFunctionFuncPair(PKTDRV_ShutDown),true);
-	AddVMEventFunction(VM_EVENT_RESET,AddVMEventFunctionFuncPair(PKTDRV_ShutDown));
-	/* a guest OS has its own drivers */
-	AddVMEventFunction(VM_EVENT_DOS_EXIT_KERNEL,AddVMEventFunctionFuncPair(PKTDRV_ShutDown));
-	AddVMEventFunction(VM_EVENT_DOS_EXIT_REBOOT_KERNEL,AddVMEventFunctionFuncPair(PKTDRV_ShutDown));
 }
 
 #endif // !defined(OSFREE)

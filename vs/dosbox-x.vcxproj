@@ -1556,6 +1556,8 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\opl3duoboard\opl3duoboard.cpp" />
     <ClCompile Include="..\src\hardware\ne2000.cpp" />
     <ClCompile Include="..\src\hardware\pktdrv.cpp" />
+    <ClCompile Include="..\src\hardware\odi.cpp" />
+    <ClCompile Include="..\src\hardware\dosnet.cpp" />
     <ClCompile Include="..\src\hardware\nukedopl.cpp" />
     <ClCompile Include="..\src\hardware\opl.cpp" />
     <ClCompile Include="..\src\hardware\parport\directlpt.cpp" />
@@ -1952,6 +1954,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\gui\render_templates_hq3x.h" />
     <ClInclude Include="..\src\gui\render_templates_sai.h" />
     <ClInclude Include="..\src\hardware\adlib.h" />
+    <ClInclude Include="..\src\hardware\dosnet.h" />
     <ClInclude Include="..\src\hardware\cqm.h" />
     <ClInclude Include="..\src\hardware\dbopl.h" />
     <ClInclude Include="..\src\hardware\esfmu\esfm.h" />

@@ -23,6 +23,8 @@ with:
 
 - Novell ODI: `LSL` 2.11, `NE2000` 1.54, `IPXODI` 3.00 in the DOSBox-X DOS kernel,
   with the frame types Ethernet_802.3, Ethernet_802.2 and Ethernet_II in `NET.CFG`
+- `IPXODI` 3.00 on the built-in ODI interface (`odi=true` in `[ne2000]`), with the same
+  frame types
 - `MSIPX` of Windows for Workgroups 3.1 (NDIS) in MS-DOS 5, with MediaType
   Novell/Ethernet and Ethernet_II in `PROTOCOL.INI`. Run `NET START NETBIND` first.
 

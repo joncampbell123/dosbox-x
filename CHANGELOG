@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Built-in Novell ODI interface for DOS protocol stacks, such as
+    IPXODI.COM. With "odi=true" in the [ne2000] section, it takes the
+    place of LSL.COM and the ODI driver of the network card. It supports
+    the frame types 802.2, 802.3, Ethernet II and SNAP ("odi frame
+    types"), and can be used at the same time as the built-in packet
+    driver.
   - [AI] Built-in packet driver (PC/TCP Packet Driver Specification) for
     DOS programs that send and receive Ethernet packets, such as mTCP.
     With ne2000=true, programs can use the network without loading a

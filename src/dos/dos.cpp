@@ -4853,7 +4853,7 @@ static Bitu DOS_29Handler(void)
 
 void AddBPINT3(void);
 void IPX_Setup(Section*);
-void PKTDRV_Setup(void);
+void DOSNET_Setup(void);
 void DOS_SetupIHSEG(void);
 void DOS_CreateDummyDeviceMCB(void);
 void DOS_MemStartChange(uint16_t adjto);
@@ -5543,7 +5543,7 @@ public:
 # if C_IPX
 		IPX_Setup(NULL);
 # endif
-		PKTDRV_Setup();
+		DOSNET_Setup();
 #endif
 
 		DOS_SetupPrograms();
