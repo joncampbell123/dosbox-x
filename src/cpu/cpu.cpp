@@ -5726,6 +5726,8 @@ void CPU_CMPXCHG8B(PhysPt eaa) {
 	}
 }
 
+uint32_t CPU_MXCSRMaskHost = 0;	/* see cpu.h */
+
 bool CPU_LDMXCSR(PhysPt eaa) {
 	const uint32_t v = mem_readd(eaa);
 	if (v & ~CPU_MXCSR_MASK) return false;	/* reserved bits: #GP */

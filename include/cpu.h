@@ -314,8 +314,12 @@ bool MMX_CoprocessorException(void);
 #define EXCEPTION_MF			16u
 #define EXCEPTION_XM			19u
 
-/* MXCSR bits that LDMXCSR and FXRSTOR accept (no DAZ, as on the Pentium III), others #GP */
-#define CPU_MXCSR_MASK			0xFFBFu
+/* MXCSR bits that LDMXCSR and FXRSTOR accept (no DAZ, as on the Pentium III), others #GP.
+ * With the KVM core, which runs the guest on an emulated core now and then, the host CPU's
+ * (CPU_MXCSRMaskHost, otherwise 0): the guest must not see the CPU change. Windows Vista compares
+ * the MXCSR_MASK of two FXSAVEs as it starts, and stops (3Eh) if they are not the same. */
+extern uint32_t CPU_MXCSRMaskHost;
+#define CPU_MXCSR_MASK			(CPU_MXCSRMaskHost != 0u ? CPU_MXCSRMaskHost : 0xFFBFu)
 
 #define CR0_PROTECTION			0x00000001u
 #define CR0_MONITORPROCESSOR	0x00000002u

@@ -2894,8 +2894,9 @@ void CPU_FXSAVE(PhysPt eaa) {
 	mem_writew(eaa+0x016,0x0000);					/* +0x016 reserved */
 	mem_writed(eaa+0x018,fpu.mxcsr);				/* +0x018 MXCSR */
 	/* +0x01C MXCSR_MASK (DAZ not supported). The Pentium III does not write the field (a real one
-	 * leaves the memory as it was); software is told to clear it first and take 0 as FFBFh. */
-	if (CPU_ArchitectureType != CPU_ARCHTYPE_PENTIUMIII) mem_writed(eaa+0x01C,CPU_MXCSR_MASK);
+	 * leaves the memory as it was); software is told to clear it first and take 0 as FFBFh.
+	 * With the KVM core, what the host CPU does (see cpu.h). */
+	if (CPU_ArchitectureType != CPU_ARCHTYPE_PENTIUMIII || CPU_MXCSRMaskHost != 0) mem_writed(eaa+0x01C,CPU_MXCSR_MASK);
 
 	/* NTS: Remember that st(i) TOP pointer is in FPU status word */
 

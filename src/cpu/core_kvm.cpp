@@ -2043,6 +2043,14 @@ bool KVM_CoreInit(std::string &reason) {
 		return false;
 	}
 
+	/* what FXSAVE in the guest says about MXCSR, for when an emulated core runs the guest */
+	{
+		alignas(16) uint8_t fx[512] = {};
+		__asm__ __volatile__ ("fxsave %0" : "=m" (fx));
+		memcpy(&CPU_MXCSRMaskHost,fx+0x1C,4);
+		if (CPU_MXCSRMaskHost == 0) CPU_MXCSRMaskHost = 0xFFBFu;
+	}
+
 	/* No KVM_CREATE_IRQCHIP: DOSBox-X emulates the PIC and PIT itself */
 
 	kvm.vcpu = ioctl(kvm.vm,KVM_CREATE_VCPU,0);

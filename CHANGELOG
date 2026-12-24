@@ -1,4 +1,9 @@
 Next version:
+  - [AI] KVM core: fixed Windows Vista stopping at random with a blue
+    screen (3Eh, MULTIPROCESSOR_CONFIGURATION_NOT_SUPPORTED) as it
+    starts with a CPU type that has SSE. When the guest is run on an
+    emulated core for a while, FXSAVE now stores the same MXCSR_MASK as
+    the host's CPU.
   - [AI] IDE CD-ROM emulation, MSCDEX: fixed the size of discs with more
     than 255 minutes (2.35GB), such as DVD images, which wrapped around.
     Windows Vista Setup said that install.wim was corrupt or missing.
