@@ -1506,7 +1506,10 @@ void IDEATAPICDROMDevice::mode_sense() {
     if (PAGE == 0x2A || PAGE == 0x3F) { /* CD-ROM mechanical status MMC-3 Section 6.3.11 table 361 */
         unsigned char *p = page_begin(0x2A,20);
         if (PC != 1) {
-            p[0] = 0x07;    /* +2 DVD-RAM read|DVD-R read|DVD-ROM read|Method 2|CD-RW read|CD-R read */
+            /* Windows Vista uses DMA only for a drive that reads DVDs or writes, according to this page.
+             * (The atapi.sys of XP has the same check, but does not ask for the page during Setup.)
+             * DVD-ROM drives came with ATA/ATAPI-4. */
+            p[0] = (unsigned char)(0x07 | (ata_level() >= 4 ? 0x08 : 0x00)); /* +2 DVD-RAM read|DVD-R read|DVD-ROM read|Method 2|CD-RW read|CD-R read */
             p[1] = 0x00;    /* +3 (no writing) */
             p[2] = 0x71;    /* +4 Multisession|Mode 2 form 2|Mode 2 form 1|Audio play */
             p[3] = 0x1F;    /* +5 C2 Pointers|R-W deinterleaved|R-W supported|CDDA accurate|CDDA support */
@@ -2347,7 +2350,7 @@ void IDEATAPICDROMDevice::get_event_status_notification() {
     atapi_data_in(MIN(len,AllocationLength));
 }
 
-/* GET CONFIGURATION: a CD-ROM drive (profile 0008h) */
+/* GET CONFIGURATION: a CD-ROM (profile 0008h) in a drive that also reads DVD-ROMs (0010h) */
 void IDEATAPICDROMDevice::get_configuration() {
     const unsigned int AllocationLength = ((unsigned int)atapi_cmd[7] << 8u) + atapi_cmd[8];
     const unsigned int RT = atapi_cmd[1] & 3u;
@@ -2370,7 +2373,8 @@ void IDEATAPICDROMDevice::get_configuration() {
         w += 4u + len;
     };
 
-    const unsigned char profiles[4] = { 0x00, 0x08, (unsigned char)(present ? 0x01 : 0x00), 0x00 };
+    const bool dvd = ata_level() >= 4; /* as mode page 2Ah: it could read a DVD, but the disc counts as a CD */
+    const unsigned char profiles[8] = { 0x00, 0x10, 0x00, 0x00, 0x00, 0x08, (unsigned char)(present ? 0x01 : 0x00), 0x00 };
     const unsigned char core[4] = { 0x00, 0x00, 0x00, 0x02 };              /* ATAPI */
     const unsigned char morphing[4] = { 0x00, 0x00, 0x00, 0x00 };
     const unsigned char removable[4] = { 0x29, 0x00, 0x00, 0x00 };         /* tray, eject, lock */
@@ -2378,12 +2382,13 @@ void IDEATAPICDROMDevice::get_configuration() {
     const unsigned char cd_read[4] = { 0x02, 0x00, 0x00, 0x00 };           /* C2 error pointers */
     const unsigned char cd_audio[4] = { 0x03, 0x00, 0x01, 0x00 };          /* separate volume and mute, 256 levels */
 
-    feature_desc(0x0000,0,true,true,profiles,4);
+    feature_desc(0x0000,0,true,true,dvd ? profiles : profiles + 4,dvd ? 8 : 4);
     feature_desc(0x0001,0,true,true,core,4);
     feature_desc(0x0002,0,true,true,morphing,4);
     feature_desc(0x0003,0,true,true,removable,4);
     feature_desc(0x0010,0,false,present,random_read,8);
     feature_desc(0x001E,0,false,present,cd_read,4);
+    if (dvd) feature_desc(0x001F,0,false,false,NULL,0); /* DVD read */
     feature_desc(0x0100,0,true,true,NULL,0);
     feature_desc(0x0103,0,false,present,cd_audio,4);
     {
@@ -6346,7 +6351,10 @@ static void IDE_BM_Create(bool pci_reset) {
     ide_busmaster = new IDEBusMaster(ide_bm_type == 2);
     for (unsigned int i=0;i < 2;i++) {
         IDEController *c = idecontroller[i];
-        if (c != NULL && c->base_io == IDE_default_bases[i]) c->bm = ide_busmaster;
+        if (c != NULL && c->base_io == IDE_default_bases[i]) {
+            c->bm = ide_busmaster;
+            IO_SetPCIDataPort(i,c->base_io); /* on the PCI bus: no ISA bus delay per word */
+        }
     }
     ide_busmaster->pci = new PCI_PIIX_IDE_Device(ide_busmaster->piix4);
     /* Intel puts the PIIX at PCI device 7 */
@@ -6430,7 +6438,10 @@ static void IDE_BM_Destroy() {
         if (idecontroller[i] != NULL && idecontroller[i]->bm == ide_busmaster) idecontroller[i]->bm = NULL;
     if (ide_busmaster->pci != NULL && UnregisterPCIDevice(ide_busmaster->pci)) delete ide_busmaster->pci;
     ide_busmaster->pci = NULL;
-    for (unsigned int i=0;i < 2;i++) PIC_RemoveSpecificEvents(IDE_BM_TransferDone,i);
+    for (unsigned int i=0;i < 2;i++) {
+        PIC_RemoveSpecificEvents(IDE_BM_TransferDone,i);
+        IO_SetPCIDataPort(i,~(Bitu)0);
+    }
     delete ide_busmaster;
     ide_busmaster = NULL;
 }

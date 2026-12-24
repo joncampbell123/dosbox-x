@@ -130,6 +130,11 @@ static struct {
 	 * handles itself (KVM_MeasureQueuedWrite()). KVM host time: nanoseconds. */
 	uint64_t	queued_write = 0;
 	uint64_t	last_exit_cost = 0;	/* the estimate for the last exit, 0 for a signal */
+	/* requested IRQs that only the PIC masks hold back, and since when (see KVM_MaskedIRQBudget()) */
+	bool		pic_masks_queued = false;
+	unsigned int	masked_irqs = 0;
+	double		masked_since = 0;
+
 	uint64_t	exit_guest = 0;	/* running average of the guest time of a short KVM_RUN, as capped (see KVM_Overhead()) */
 
 	/* statistics, logged when DOSBox-X exits */
@@ -1541,6 +1546,27 @@ Bits CPU_Core_KVM_Run(void) {
 	return r;
 }
 
+/* Writes to the PIC mask registers are queued, so DOSBox-X does not see at once that the guest lets
+ * an IRQ through that was requested while it was masked. While there is such an IRQ, the guest runs
+ * for a short time only before DOSBox-X looks at the queue: half as long as the IRQ has been waiting
+ * already, up to 100 us of emulated time, but not less than 20 us. Many programs never unmask an IRQ
+ * that some device requests, so after 60 ms (more than a period of the timer at its slowest) there is
+ * no limit but the time slice. KVM host time: nanoseconds, CPU_CycleMax per emulated millisecond. */
+static uint64_t KVM_MaskedIRQBudget(uint64_t budget) {
+	const unsigned int irqs = PIC_MaskedRequests();
+	if (irqs != 0) {
+		const double now = PIC_FullIndex(); /* milliseconds */
+		if ((irqs & ~kvm.masked_irqs) != 0) kvm.masked_since = now;
+		const double wait = now - kvm.masked_since;
+		if (wait < 60.0) {
+			const double limit = std::min(wait / 2.0,0.1) * std::min((double)CPU_CycleMax,1000000.0);
+			budget = std::min(budget,(uint64_t)std::max(limit,20000.0));
+		}
+	}
+	kvm.masked_irqs = irqs;
+	return budget;
+}
+
 static Bits KVM_Run(void) {
 #if C_DEBUG
 	/* Stopped in the debugger, or the debugger needs to see every instruction (heavy debugging
@@ -1600,6 +1626,7 @@ static Bits KVM_Run(void) {
 		 * the slice is shorter than going into and out of the guest takes */
 		uint64_t budget = PIC_HostTimeBudget();
 		if (budget == 0) break;
+		if (kvm.pic_masks_queued) budget = KVM_MaskedIRQBudget(budget);
 		if (budget < 2000) budget = 2000;
 
 		/* the timer fired outside KVM_RUN (between core calls, or while KVM_CompletePending()
@@ -2096,6 +2123,8 @@ bool KVM_CoreInit(std::string &reason) {
 	 * same goes for the fourth graphics plane (E0000-E7FFF). */
 	const int ring_page = ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_COALESCED_MMIO);
 	kvm.pio_queue = false;
+	kvm.pic_masks_queued = false;
+	kvm.masked_irqs = 0;
 	kvm.vga_data_queued = false;
 	kvm.voodoo_window = 0;
 	if (ring_page > 0) {
@@ -2137,19 +2166,23 @@ bool KVM_CoreInit(std::string &reason) {
 			 * per word otherwise, since KVM emulates REP OUTSW one element at a time (REP INSW
 			 * it does in batches); a write takes effect at the command register (1F7h, 177h),
 			 * or the guest reads the status, and both exit. Only the IRQ at the end of a sector
-			 * comes at the next exit instead, at most a time slice later. Ports polled most, by kind
+			 * comes at the next exit instead, at most a time slice later. The PIC mask registers
+			 * (21h, A1h): Windows NT, 2000, XP and Vista write both each time the kernel changes
+			 * its interrupt level, tens of thousands of times per second; KVM_MaskedIRQBudget()
+			 * takes care of an IRQ that such a write lets through. Ports polled most, by kind
 			 * of program: PIT channel 0 reads for timing (games, Linux), the MPU-401 status
 			 * port, DMA address/count reads (sound), the PIC, the RTC (see the log at exit). */
 			if (!IS_PC98_ARCH && ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_COALESCED_PIO) > 0) {
 				static const struct { uint16_t port,count; } ports[] = {
 					{0x80,1},{0xED,1},{0x3C6,4},{0x43,1},{0x0C,1},{0xD8,1},
-					{0x3B4,1},{0x3C4,1},{0x3CE,1},{0x3D4,1},{0x1F0,4},{0x170,4}};
+					{0x3B4,1},{0x3C4,1},{0x3CE,1},{0x3D4,1},{0x1F0,4},{0x170,4},{0x21,1},{0xA1,1}};
 				for (const auto &pr : ports) {
 					memset(&zone,0,sizeof(zone));
 					zone.addr = pr.port;
 					zone.size = pr.count;
 					zone.pio = 1;
-					ioctl(kvm.vm,KVM_REGISTER_COALESCED_MMIO,&zone);
+					if (ioctl(kvm.vm,KVM_REGISTER_COALESCED_MMIO,&zone) >= 0 && (pr.port == 0x21 || pr.port == 0xA1))
+						kvm.pic_masks_queued = true;
 				}
 				/* and the sequencer and graphics controller data ports while no video memory
 				 * is mapped directly (see KVM_QueueVGAData()) */

@@ -1,4 +1,16 @@
 Next version:
+  - [AI] KVM core: writes to the PIC mask registers (21h, A1h) are
+    queued instead of leaving the guest one by one. Windows Vista and XP
+    write them tens of thousands of times per second; Windows Vista
+    starts faster, and listing all files in its Windows directory takes
+    less than half the time.
+  - [AI] IDE: with "pci bus master" set, the data ports of the primary
+    and secondary controller no longer have the ISA bus delay for each
+    word, which held PIO transfers to about 3 MB/s (CD-ROM reads in
+    Windows XP and Vista Setup, for example). Setting iodelay16 or
+    iodelay32 still applies to them.
+  - [AI] IDE CD-ROM: the drive reports that it can read DVD-ROMs (from
+    ATA/ATAPI-4 on). Windows Vista then uses DMA for it.
   - [AI] AudioPCI ES1370: fixed the many short breaks in the sound with
     the Windows 2000/XP driver. The driver turns the PCI bus master off
     for an instant to read the position, and the mixer took that for a

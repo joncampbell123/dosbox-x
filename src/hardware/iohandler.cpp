@@ -408,7 +408,21 @@ int io_delay_ns[3] = {-1,-1,-1};
 /* nonzero if we're in a callback */
 extern unsigned int last_callback;
 
-inline void IO_USEC_read_delay(const unsigned int szidx) {
+/* IDE data ports on the PCI bus (a bus master IDE controller): a word does not take the time of an ISA
+ * bus transfer there, which holds PIO to about 3 MB/s. Unless iodelay16 or iodelay32 say otherwise. */
+static Bitu io_pci_data_port[2] = {~(Bitu)0,~(Bitu)0};
+static bool io_delay_auto[3] = {true,true,true};
+
+void IO_SetPCIDataPort(unsigned int n,Bitu port) {
+	if (n < 2) io_pci_data_port[n] = port;
+}
+
+static inline bool IO_NoISADelay(const unsigned int szidx,const Bitu port) {
+	return (port == io_pci_data_port[0] || port == io_pci_data_port[1]) && szidx != 0 && io_delay_auto[szidx];
+}
+
+inline void IO_USEC_read_delay(const unsigned int szidx,const Bitu port) {
+	if (IO_NoISADelay(szidx,port)) return;
 	if (io_delay_ns[szidx] > 0 && last_callback == 0/*NOT running within a callback function*/) {
 		Bits delaycyc = (CPU_CycleMax * io_delay_ns[szidx]) / 1000000;
 		CPU_Cycles -= delaycyc;
@@ -416,7 +430,8 @@ inline void IO_USEC_read_delay(const unsigned int szidx) {
 	}
 }
 
-inline void IO_USEC_write_delay(const unsigned int szidx) {
+inline void IO_USEC_write_delay(const unsigned int szidx,const Bitu port) {
+	if (IO_NoISADelay(szidx,port)) return;
 	if (io_delay_ns[szidx] > 0 && last_callback == 0/*NOT running within a callback function*/) {
 		Bits delaycyc = (CPU_CycleMax * io_delay_ns[szidx] * 3) / (1000000 * 4);
 		CPU_Cycles -= delaycyc;
@@ -498,7 +513,7 @@ void IO_WriteB(Bitu port,uint8_t val) {
 		CPU_ForceV86FakeIO_Out(port,val,1);
 	}
 	else {
-		IO_USEC_write_delay(0);
+		IO_USEC_write_delay(0,port);
 		io_writehandlers[0][port](port,val,1);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,true);
 	}
@@ -510,7 +525,7 @@ void IO_WriteW(Bitu port,uint16_t val) {
 		CPU_ForceV86FakeIO_Out(port,val,2);
 	}
 	else {
-		IO_USEC_write_delay(1);
+		IO_USEC_write_delay(1,port);
 		io_writehandlers[1][port](port,val,2);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,true);
 	}
@@ -522,7 +537,7 @@ void IO_WriteD(Bitu port,uint32_t val) {
 		CPU_ForceV86FakeIO_Out(port,val,4);
 	}
 	else {
-		IO_USEC_write_delay(2);
+		IO_USEC_write_delay(2,port);
 		io_writehandlers[2][port](port,val,4);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,true);
 	}
@@ -534,7 +549,7 @@ uint8_t IO_ReadB(Bitu port) {
 		return (uint8_t)CPU_ForceV86FakeIO_In(port,1);
 	}
 	else {
-		IO_USEC_read_delay(0);
+		IO_USEC_read_delay(0,port);
 		retval = (uint8_t)io_readhandlers[0][port](port,1);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,false);
 	}
@@ -548,7 +563,7 @@ uint16_t IO_ReadW(Bitu port) {
 		return (uint16_t)CPU_ForceV86FakeIO_In(port,2);
 	}
 	else {
-		IO_USEC_read_delay(1);
+		IO_USEC_read_delay(1,port);
 		retval = (uint16_t)io_readhandlers[1][port](port,2);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,false);
 	}
@@ -562,7 +577,7 @@ uint32_t IO_ReadD(Bitu port) {
 		return (uint32_t)CPU_ForceV86FakeIO_In(port,4);
 	}
 	else {
-		IO_USEC_read_delay(2);
+		IO_USEC_read_delay(2,port);
 		retval = (uint32_t)io_readhandlers[2][port](port,4);
 		if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,false);
 	}
@@ -575,27 +590,27 @@ uint32_t IO_ReadD(Bitu port) {
  * exits to DOSBox-X). Like IO_ReadB() and so on, without CPU_IO_Exception(). */
 void IO_WriteB_Checked(Bitu port,uint8_t val) {
 	log_io(0, true, port, val);
-	IO_USEC_write_delay(0);
+	IO_USEC_write_delay(0,port);
 	io_writehandlers[0][port](port,val,1);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,true);
 }
 
 void IO_WriteW_Checked(Bitu port,uint16_t val) {
 	log_io(1, true, port, val);
-	IO_USEC_write_delay(1);
+	IO_USEC_write_delay(1,port);
 	io_writehandlers[1][port](port,val,2);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,true);
 }
 
 void IO_WriteD_Checked(Bitu port,uint32_t val) {
 	log_io(2, true, port, val);
-	IO_USEC_write_delay(2);
+	IO_USEC_write_delay(2,port);
 	io_writehandlers[2][port](port,val,4);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,true);
 }
 
 uint8_t IO_ReadB_Checked(Bitu port) {
-	IO_USEC_read_delay(0);
+	IO_USEC_read_delay(0,port);
 	const uint8_t retval = (uint8_t)io_readhandlers[0][port](port,1);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,1,false);
 	log_io(0, false, port, retval);
@@ -603,7 +618,7 @@ uint8_t IO_ReadB_Checked(Bitu port) {
 }
 
 uint16_t IO_ReadW_Checked(Bitu port) {
-	IO_USEC_read_delay(1);
+	IO_USEC_read_delay(1,port);
 	const uint16_t retval = (uint16_t)io_readhandlers[1][port](port,2);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,2,false);
 	log_io(1, false, port, retval);
@@ -611,7 +626,7 @@ uint16_t IO_ReadW_Checked(Bitu port) {
 }
 
 uint32_t IO_ReadD_Checked(Bitu port) {
-	IO_USEC_read_delay(2);
+	IO_USEC_read_delay(2,port);
 	const uint32_t retval = (uint32_t)io_readhandlers[2][port](port,4);
 	if (GCC_UNLIKELY(io_snoop_handler != NULL)) io_snoop_handler(port,4,false);
 	log_io(2, false, port, retval);
@@ -622,6 +637,7 @@ void IO_Reset(Section * /*sec*/) { // Reset or power on
 	Section_prop * section=static_cast<Section_prop *>(control->GetSection("dosbox"));
 
 	io_delay_ns[0] = section->Get_int("iodelay");
+	io_delay_auto[0] = io_delay_ns[0] < 0;
 	if (io_delay_ns[0] < 0) { // 8-bit transfers are said to have a transfer cycle with 4 wait states
 		// TODO: How can we emulate Intel 440FX chipsets that allow 8-bit PIO with 1 wait state, or zero wait state devices?
 		double t = (1000000000.0 * clockdom_ISA_BCLK.freq_div * 8.5) / clockdom_ISA_BCLK.freq;
@@ -629,6 +645,7 @@ void IO_Reset(Section * /*sec*/) { // Reset or power on
 	}
 
 	io_delay_ns[1] = section->Get_int("iodelay16");
+	io_delay_auto[1] = io_delay_ns[1] < 0;
 	if (io_delay_ns[1] < 0) { // 16-bit transfers are said to have a transfer cycle with 1 wait state
 		// TODO: How can we emulate ISA devices that support zero wait states?
 		double t = (1000000000.0 * clockdom_ISA_BCLK.freq_div * 5.5) / clockdom_ISA_BCLK.freq;
@@ -636,6 +653,7 @@ void IO_Reset(Section * /*sec*/) { // Reset or power on
 	}
 
 	io_delay_ns[2] = section->Get_int("iodelay32");
+	io_delay_auto[2] = io_delay_ns[2] < 0;
 	if (io_delay_ns[2] < 0) { // assume ISA bus details that turn 32-bit PIO into two 16-bit I/O transfers
 		// TODO: If the device is a PCI device, then 32-bit PIO should take the same amount of time as 8/16-bit PIO
 		double t = (1000000000.0 * clockdom_ISA_BCLK.freq_div * (5.5 + 5.5)) / clockdom_ISA_BCLK.freq;

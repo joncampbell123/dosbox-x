@@ -103,6 +103,7 @@ void PIC_SetIRQMask(Bitu irq, bool masked);
  * cycles count throttles the guest to that many nanoseconds per emulated millisecond. Above
  * 1000000 a cycle is less than a nanosecond, so that an emulated millisecond never takes more
  * than a host millisecond of guest execution. */
+unsigned int PIC_MaskedRequests(void);		/* IRQs requested that only the PIC masks hold back, one bit each */
 uint64_t PIC_HostTimeNow(void);			/* KVM: monotonic host time in nanoseconds */
 uint64_t PIC_HostTimeMark(void);		/* KVM: count host time from now (before running the guest),
 						   return now */

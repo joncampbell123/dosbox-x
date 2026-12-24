@@ -73,6 +73,9 @@ uint8_t IO_ReadB_Checked(Bitu port);
 uint16_t IO_ReadW_Checked(Bitu port);
 uint32_t IO_ReadD_Checked(Bitu port);
 
+/* the data port of IDE channel n (0 or 1) on a PCI controller: words without the ISA bus delay. ~0: none */
+void IO_SetPCIDataPort(unsigned int n,Bitu port);
+
 static const Bitu IOMASK_ISA_10BIT = 0x3FFU; /* ISA 10-bit decode */
 static const Bitu IOMASK_ISA_12BIT = 0xFFFU; /* ISA 12-bit decode */
 static const Bitu IOMASK_FULL = 0xFFFFU; /* full 16-bit decode */

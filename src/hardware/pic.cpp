@@ -986,6 +986,13 @@ void PIC_SetLevelTriggered(const unsigned int irq) {
         pic_set_elcr(irq >> 3u,(uint8_t)(pic_elcr[irq >> 3u] | (1u << (irq & 7u))));
 }
 
+/* IRQs that are requested and not in service, and that only the mask registers hold back: bit 0-7 of
+ * the master, 8-15 of the slave PIC (bit 2, the cascade: the slave has an IRQ and the master masks it) */
+unsigned int PIC_MaskedRequests(void) {
+    return (unsigned int)(master.irr & master.imr & master.isrr) |
+        ((unsigned int)(slave.irr & slave.imr & slave.isrr) << 8u);
+}
+
 void PIC_Reset(Section *sec) {
     (void)sec;//UNUSED
 
