@@ -2093,6 +2093,26 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - Windows 98 and 98 SE (~/emu/win98, both CDs' CAB INF files checked) have
   no driver for the card: install the Windows 95 driver there too.
 
+# AC'97 audio (Intel ICH) emulation
+
+- [x] Emulate the AC'97 audio of a PC chipset for Windows XP and Vista, which come
+  with a driver for it: src/hardware/ac97.cpp, [ac97] type=ich, the audio function
+  of the Intel 82801AA (PCI 8086h:2415h). Test: src/tools/ac97test.
+  Tested on 2026-12-24 with the drivers of Windows XP SP3 (in the graphical part
+  of Setup) and Windows Vista (installed), KVM core: playback at 11025, 22050,
+  44100 and 48000 Hz without breaks (mixer capture), recording at 22050 and
+  44100 Hz. For such checks capture the mixer output (Capture menu, "Record audio
+  to WAV"): SDL's disk audio driver loses or repeats samples.
+- Documentation: Intel 290655-003 (82801AA/82801AB data sheet) and 298028-001
+  (AC'97 Programmer's Reference Manual), at
+  https://sunsite.icm.edu.pl/Linux/alsa/manuals/intel/. The ICH4 is described in
+  ~/decomp/decomp-doc/hardware/chipsets/intel-ich4.md.
+- Not emulated: the modem function, a secondary codec, the four and six channel
+  output and the memory mapped registers of the later ICHs, the codec's analog
+  inputs in the output (monitoring), its headphone and S/PDIF outputs.
+- Ideas: an ICH4 type (8086h:24C5h) with six channels and S/PDIF; drivers for
+  Windows 98 and 2000 (Intel's own, not on their CDs) and DOS are not tested.
+
 # Sound Blaster Live! (EMU10K1) emulation
 
 - [x] Emulate the Creative Sound Blaster Live! (EMU10K1, PCI 1102h:0002h, with

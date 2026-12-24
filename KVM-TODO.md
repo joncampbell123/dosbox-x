@@ -871,10 +871,15 @@ throttles the guest by duty cycle.
   out; AUTOTYPE's Enter dismissed one such dialog), or reinstalling the IDE driver and asking
   to restart. Not investigated yet.
 
-- **Windows XP does not use DMA for the CD-ROM drive** (bus master, secondary channel). Its
-  `atapi.sys` has the check for mode page 2Ah (the function at 1AD10h of the SP3 file), but it
-  was not called, neither in Setup from the CD nor in the graphical part: the caller at 1DD72h
-  skips it depending on three flags, whose meaning is not known. Not tested: an installed XP.
+- [x] **Windows XP does not use DMA for the CD-ROM drive during Setup: by design of XP.** Its
+  `atapi.sys` (SP3) checks mode page 2Ah (the function at 1AD10h) at 1DD72h, but skips the
+  check and allows PIO only if the function at 21820h finds Setup running (the key
+  `Services\setupdd`, or `SystemSetupInProgress` or `OobeInProgress` in `HKLM\SYSTEM\Setup`).
+  The other two flags are a table of drives with bad DMA (Toshiba XM-1702B, XM-6202B, Kenwood
+  and so on) and the registry list `DefaultPioAtapiDevice`. Checked in the graphical part of
+  Setup on 2026-12-24: with `SystemSetupInProgress` set to 0 and the channel enumerated again,
+  `MasterDeviceTimingMode` of the CD's channel went from 10h (PIO 4) to 2010h (Ultra DMA 2).
+  Not tested: a completely installed XP.
 - **Not tested with the queued mask writes**: Windows 2000, sound recordings compared.
 
 ## Next steps
