@@ -67,6 +67,7 @@ Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
 
 #include "ethernet.h"
 bool NE2K_GetMacAddress(unsigned char *buf);
+uint32_t NE2K_GetSpeed(void);
 EthernetConnection* ethernet = nullptr;
 
 bool ne2k_ipx_redirect = false;
@@ -139,6 +140,10 @@ bool is_IPX_ethernet_frame(const unsigned char *buf,unsigned int len,const unsig
 
 static void NE2000_TX_Event(Bitu val);
 static bool NE2K_LinkUp(void);
+#if !defined(OSFREE)
+bool PKTDRV_IsActive(void);
+void PKTDRV_Receive(const unsigned char *buf,unsigned int len);
+#endif
 void VFILE_Remove(const char *name,const char *dir = "");
 void Capture_WritePacket(bool send,const unsigned char *buf,size_t len);
 
@@ -429,9 +434,7 @@ bx_ne2k_c::write_cr(uint32_t value)
 	s.tx_nolink = !linkup;
 	{
 		// 10 Mbit/s, or less if the link is slower
-		uint32_t speed = ethernet->GetLinkSpeed();
-		if (speed == 0 || speed > 10000000u) speed = 10000000u;
-		PIC_AddEvent(NE2000_TX_Event,(float)((64 + 96 + 4*8 + BX_NE2K_THIS s.tx_bytes*8)*1000.0/speed),0);
+		PIC_AddEvent(NE2000_TX_Event,(float)((64 + 96 + 4*8 + BX_NE2K_THIS s.tx_bytes*8)*1000.0/NE2K_GetSpeed()),0);
 	}
     // Schedule a timer to trigger a tx-complete interrupt
     // The number of microseconds is the bit-time / 10.
@@ -1729,6 +1732,7 @@ static void NE2000_UpdateLink(void) {
 # if C_IPX
 	if (IPX_WantsEthernet()) use = true;
 # endif
+	if (PKTDRV_IsActive() && !(s.rtl_config3 & RTL_CONFIG3_PWRDN)) use = true;
 #endif
 
 	/* drivers stop the card for a moment, for example if the receive buffer is full. That is not the end of the link. */
@@ -1759,6 +1763,9 @@ static void NE2000_Poller(void) {
 				IPX_IncomingEthernet(packet,ipx,ipxlen);
 		}
 # endif
+		// so does the packet driver of the DOSBox-X DOS kernel
+		if (len > 0 && !(theNE2kDevice->s.rtl_config3 & RTL_CONFIG3_PWRDN))
+			PKTDRV_Receive(packet,(unsigned int)len);
 #endif
 
 		// don't receive in loopback modes
@@ -1928,6 +1935,21 @@ void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned
 	NE2K_SendIPXFrame(destmac,buf,len,default_vari);
 }
 # endif
+#endif
+
+uint32_t NE2K_GetSpeed(void) {
+	const uint32_t speed = ethernet != NULL ? ethernet->GetLinkSpeed() : 0;
+	return (speed == 0 || speed > 10000000u) ? 10000000u : speed;
+}
+
+#if !defined(OSFREE)
+/* For the network drivers of the DOSBox-X DOS kernel, which use the connection without the registers of the card */
+bool NE2K_SendPacket(const unsigned char *buf,unsigned int len) {
+	if (theNE2kDevice == NULL || ethernet == NULL || !NE2K_LinkUp()) return false;
+	if (CaptureState & CAPTURE_NETWORK) Capture_WritePacket(true/*send*/,buf,len);
+	ethernet->SendPacket(buf,(int)len);
+	return true;
+}
 #endif
 
 extern std::string niclist;
@@ -2215,6 +2237,18 @@ PCI_RTL8029_Device::~PCI_RTL8029_Device() {
 
 bool NE2K_IsInit(void) {
 	return (test != NULL) && (theNE2kDevice != NULL) && (ethernet != NULL);;
+}
+
+bool NE2K_GetHardwareAddress(unsigned char *buf) {
+	if (theNE2kDevice == NULL) return false;
+	memcpy(buf,theNE2kDevice->s.physaddr,6);
+	return true;
+}
+
+/* the IRQ that the card uses, or the setting if the guest has deactivated the card */
+unsigned int NE2K_GetIRQ(void) {
+	if (test == NULL || theNE2kDevice == NULL) return 0;
+	return theNE2kDevice->s.base_irq > 0 ? (unsigned int)theNE2kDevice->s.base_irq : (unsigned int)test->irq;
 }
 
 bool NE2K_GetMacAddress(unsigned char *buf) {

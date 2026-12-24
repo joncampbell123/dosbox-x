@@ -1,4 +1,10 @@
 Next version:
+  - [AI] Built-in packet driver (PC/TCP Packet Driver Specification) for
+    DOS programs that send and receive Ethernet packets, such as mTCP.
+    With ne2000=true, programs can use the network without loading a
+    driver for the card. Set "packet driver=false" in the [ne2000]
+    section to load your own driver (packet driver, ODI or NDIS)
+    instead. "packet driver interrupt" sets the interrupt (default 60h).
   - [AI] IPX emulation over the NE2000 Ethernet emulation (ETHNET):
     support all common Ethernet frame types, so that it works with
     machines that run Novell ODI (IPXODI) or Microsoft (MSIPX) IPX

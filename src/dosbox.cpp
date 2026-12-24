@@ -5705,7 +5705,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool = secprop->Add_bool("ne2000", Property::Changeable::WhenIdle, false);
     Pbool->Set_help("Enable NE2000 Ethernet emulation. Either pcap or slirp backend can be used, switchable via \"backend\" option.\n"
                     "Settings for the pcap and slirp backends can be found in the [ethernet, pcap] and [ethernet, slirp] sections.\n"
-                    "Once properly set, load the NE2000 packet driver inside DOSBox-X with base address and interrupt specified below.");
+                    "DOS programs can use the built-in packet driver (see \"packet driver\" below), or a driver for the card with the base address and interrupt specified below.");
     Pbool->SetBasic(true);
 
     Pstring = secprop->Add_string("card type", Property::Changeable::WhenIdle, "ne2000");
@@ -5736,6 +5736,16 @@ void DOSBOX_SetupConfigSections(void) {
         "private use, so modify the last three number blocks, e.g. AC:DE:48:88:99:AB.\n"
         "Default setting is 'random' which randomly chooses a MAC address.");
     Pstring->SetBasic(true);
+
+    Pbool = secprop->Add_bool("packet driver", Property::Changeable::WhenIdle, true);
+    Pbool->Set_help("Built-in packet driver for DOS programs, which send and receive Ethernet packets with it. No driver for the card is needed.\n"
+        "Set to false to load your own network driver instead, such as NE2000.COM from drive Z:, a Novell ODI or an NDIS driver.\n"
+        "It is not available to a guest operating system.");
+    Pbool->SetBasic(true);
+
+    Phex = secprop->Add_hex("packet driver interrupt", Property::Changeable::WhenIdle, 0x60);
+    Phex->Set_help("The software interrupt of the built-in packet driver, 60 to 7E (hexadecimal). Not 67 (EMS) and 6F to 77. Most programs find it by themselves.");
+    Phex->SetBasic(true);
 
     Pstring = secprop->Add_string("backend", Property::Changeable::WhenIdle, "auto");
     Pstring->Set_help("The backend (either pcap or slirp is supported) used for the NE2000 Ethernet emulation.\n"

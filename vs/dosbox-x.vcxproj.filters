@@ -471,6 +471,9 @@
     <ClCompile Include="..\src\hardware\mpu401.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\pktdrv.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\ne2000.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
