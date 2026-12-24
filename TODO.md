@@ -2443,6 +2443,38 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - [ ] Bad sectors in images without whole sectors (ISO, 2048-byte
     tracks, CHD/MDS sub-channel bad-sector maps) are not known.
 
+# Hard disk BIOS
+
+- [ ] updateDPT() (src/ints/bios_disk.cpp) should write both geometries to the
+  drive parameter tables of INT 41h and INT 46h. For a disk with more than 16
+  heads in the BIOS geometry (images over 504 MB) it writes only that one. A
+  BIOS with translation marks the table with A0h at offset 03h and adds the
+  drive's own geometry: sectors at 04h, cylinders at 09h, heads at 0Bh, and a
+  checksum at 0Fh. The drive's geometry has to be the one IDENTIFY DEVICE
+  reports (geo_translate in src/hardware/ide.cpp). Tables of disks without
+  translation stay as they are.
+  Found with Windows NT 3.1: its ATDISK.SYS reads the table and programs the
+  drive with it, so a 700 MB disk (711/32/63, drive 1422/16/63) installs, but
+  then stops at STOP c0000221 for Floppy.SYS, with and without SCSI. A 500 MB
+  disk (1015/16/63) boots. Test with both sizes.
+
+# SCSI host adapter emulation ([scsi])
+
+An Adaptec AHA-1542B with CD-ROM drives (src/hardware/scsi.cpp, issue #4837).
+The drives are the ATAPI ones of ide.cpp, on IDE controllers without registers.
+
+- [ ] Hard disk images, and INT 13h for them (the card's BIOS is not emulated).
+- [ ] The AHA-152x the issue asks for (SPARROW.SYS in Windows NT 3.1). It has
+  no mailboxes: the driver does the SCSI bus phases itself.
+- [ ] BusLogic cards, which are close to the AHA-1542.
+- [ ] The Drive menu has no entries for SCSI drives without a drive letter.
+- [ ] Windows 95/98, OS/2 and later Windows NT versions are not tested.
+- Windows NT 3.1 needs a hard disk of at most 504 MB until updateDPT() is
+  fixed, see "Hard disk BIOS".
+- WINNT.EXE from DOS copies all files to the hard disk, so Setup does not read
+  the CD-ROM afterwards. For an installation from the SCSI CD-ROM the floppy
+  needs the original TXTSETUP.INF of the CD, without [MsDosInitiated].
+
 # DEVICE.COM and network drivers
 
 - [x] Find out why Microsoft's PROTMAN.DOS (NDIS Protocol Manager 2.1, from
