@@ -2410,14 +2410,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # DEVICE.COM and network drivers
 
-- [ ] Find out why Microsoft's PROTMAN.DOS (NDIS Protocol Manager 2.1, from
+- [x] Find out why Microsoft's PROTMAN.DOS (NDIS Protocol Manager 2.1, from
   Windows for Workgroups 3.1) breaks the MCB chain when it is loaded into the
-  DOSBox-X DOS kernel. `DEVICE PROTMAN.DOS /I:C:\WIN` prints the driver's
-  banner, then the next allocation fails with "DOS fatal memory error:
-  Corrupt MCB chain". The dump shows one block at 0475h of size E8F6h, owner
-  0008h, that ends inside the BIOS area (ED6Ch), so the size of the block is
-  already wrong at that point. The same driver loads in MS-DOS 5 booted in
-  DOSBox-X. To check: how DEVICE.COM works out the resident size from the end
-  address that the driver returns (init request, offset 0Eh), and whether the
-  driver finds what it expects from CONFIG.SYS loading (end of available
-  memory in the request, PROTMAN.EXE in the /I: directory).
+  DOSBox-X DOS kernel. It takes the first MCB from the List of Lists and assumes
+  that this one covers all memory, as it does while MS-DOS processes CONFIG.SYS.
+  It moves itself to the top of memory, shrinks the first MCB and adds one for
+  itself (owner 0008h). In the DOSBox-X kernel the first MCB is a small one, so
+  the size underflowed (E8F6h). Now DEVICE.COM makes the List of Lists point at
+  the last MCB in conventional memory while the driver initializes. PROTMAN.DOS,
+  NE2000.DOS and MSIPX work with DEVICE and with LH DEVICE. PROTMAN.DOS keeps
+  about 100 KB of memory until NETBIND has run.
