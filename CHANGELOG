@@ -1,4 +1,7 @@
 Next version:
+  - [AI] DEVICE command: drivers that expect to be loaded by CONFIG.SYS
+    and change the memory chain themselves work. Microsoft's PROTMAN.DOS
+    (NDIS Protocol Manager) stopped DOSBox-X with "Corrupt MCB chain".
   - [AI] Built-in Microsoft NDIS 2.0 interface for DOS protocol drivers,
     such as MSIPX. With "ndis=true" in the [ne2000] section, it takes
     the place of PROTMAN.DOS and the NDIS driver of the network card:
