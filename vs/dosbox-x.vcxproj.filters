@@ -474,6 +474,9 @@
     <ClCompile Include="..\src\hardware\pktdrv.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\ndis.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\odi.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>

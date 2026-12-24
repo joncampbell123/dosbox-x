@@ -37,8 +37,9 @@ class DOSNET_IRQClient {
 public:
 	virtual ~DOSNET_IRQClient() {}
 
-	/* Set the registers and the address of the next routine to call. False if there is nothing to do. A routine can
-	 * enable interrupts, so this can be called again before the routine has returned. */
+	/* Set the registers and the address of the next routine to call, and push the parameters that the routine removes.
+	 * False if there is nothing to do. The interrupt flag is the one that the routine gets, it is clear if nothing is
+	 * done about it. If it is set, this can be called again before the routine has returned. */
 	virtual bool IRQCall(RealPt &routine) = 0;
 	/* The routine has returned */
 	virtual void IRQReturn(void) = 0;

@@ -37,8 +37,7 @@
 
 namespace {
 
-const unsigned int	OFS_ROUTINE = 0x00;	/* far pointer to the routine to call */
-const unsigned int	OFS_ISR = 0x04;
+const unsigned int	OFS_ISR = 0x00;
 const unsigned int	HANDLER_SIZE = 0x40;
 
 class CardIRQ {
@@ -57,6 +56,7 @@ public:
 
 private:
 	uint16_t		seg;
+	uint16_t		return_ofs;	/* where the routines return to */
 	CALLBACK_HandlerObject	cb_enter,cb_next,cb_return;
 	struct Client {
 		DOSNET_IRQClient	*client;
@@ -102,9 +102,10 @@ CardIRQ::CardIRQ() {
 	emit_callback(cb_enter.Get_callback());			/* EOI */
 	const PhysPt loop = p;
 	emit({0xFA,0xFC});					/* CLI, CLD */
-	emit_callback(cb_next.Get_callback());			/* ZF=1: nothing to call. Else pushes the client. */
-	emit({0x74,0x0B});					/* JZ done */
-	emit({0x2E,0xFF,0x1E,OFS_ROUTINE,0x00});		/* CALL FAR [CS:routine] */
+	emit_callback(cb_next.Get_callback());			/* ZF=1: nothing to call. Else pushes the call. */
+	emit({0x74,0x07});					/* JZ done */
+	emit({0xCF});						/* IRET: call the routine */
+	return_ofs = (uint16_t)(p-PhysMake(seg,0));
 	emit_callback(cb_return.Get_callback());		/* pops the client */
 	emit({0xEB,(unsigned int)(loop-(p+2u)) & 0xFFu});	/* JMP loop */
 	/* done: */
@@ -160,11 +161,20 @@ void CardIRQ::Next(void) {
 		const Client c = clients[i];
 		RealPt routine = 0;
 
-		if (!c.client->IRQCall(routine)) continue;
-
-		phys_writew(PhysMake(seg,OFS_ROUTINE),RealOff(routine));
-		phys_writew(PhysMake(seg,OFS_ROUTINE+2u),RealSeg(routine));
 		CPU_Push16(c.id); /* the client can be gone when the routine returns */
+		if (!c.client->IRQCall(routine)) {
+			CPU_Pop16();
+			continue;
+		}
+
+		/* All of the call is on the stack: if the routine wants interrupts enabled, another interrupt of the card can
+		 * come at any time from then on. */
+		CPU_Push16(seg);
+		CPU_Push16(return_ofs);
+		CPU_Push16((uint16_t)reg_flags);
+		CPU_Push16(RealSeg(routine));
+		CPU_Push16(RealOff(routine));
+		SETFLAGBIT(IF,false);
 		SETFLAGBIT(ZF,false);
 		return;
 	}
@@ -208,16 +218,21 @@ bool ODI_Setup(void);
 bool ODI_IsActive(void);
 void ODI_ShutDown(void);
 void ODI_Receive(const unsigned char *buf,unsigned int len);
+bool NDIS_Setup(void);
+bool NDIS_IsActive(void);
+void NDIS_ShutDown(void);
+void NDIS_Receive(const unsigned char *buf,unsigned int len);
 
 /* The NE2000 emulation asks this to tell whether somebody uses the card */
 bool DOSNET_IsActive(void) {
-	return PKTDRV_IsActive() || ODI_IsActive();
+	return PKTDRV_IsActive() || ODI_IsActive() || NDIS_IsActive();
 }
 
 /* Frame from the backend of the NE2000 emulation */
 void DOSNET_Receive(const unsigned char *buf,unsigned int len) {
 	PKTDRV_Receive(buf,len);
 	ODI_Receive(buf,len);
+	NDIS_Receive(buf,len);
 }
 
 /* When the DOS kernel starts */
@@ -226,13 +241,15 @@ void DOSNET_Setup(void) {
 
 	const bool packet_driver = PKTDRV_Setup();
 	const bool odi = ODI_Setup();
+	const bool ndis = NDIS_Setup();
 
-	if (packet_driver || odi) cardirq = new CardIRQ();
+	if (packet_driver || odi || ndis) cardirq = new CardIRQ();
 }
 
 static void DOSNET_ShutDown(Section *) {
 	PKTDRV_ShutDown();
 	ODI_ShutDown();
+	NDIS_ShutDown();
 	if (cardirq != NULL) {
 		delete cardirq;
 		cardirq = NULL;

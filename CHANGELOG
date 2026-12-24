@@ -1,4 +1,12 @@
 Next version:
+  - [AI] Built-in Microsoft NDIS 2.0 interface for DOS protocol drivers,
+    such as MSIPX. With "ndis=true" in the [ne2000] section, it takes
+    the place of PROTMAN.DOS and the NDIS driver of the network card:
+    load the protocol driver with DEVICE, then run the new NETBIND
+    command. "ndis protocol.ini" sets the path of the configuration file
+    with the section of the protocol driver (default C:\PROTOCOL.INI).
+    It can be used at the same time as the built-in packet driver and
+    ODI interface.
   - [AI] Built-in Novell ODI interface for DOS protocol stacks, such as
     IPXODI.COM. With "odi=true" in the [ne2000] section, it takes the
     place of LSL.COM and the ODI driver of the network card. It supports

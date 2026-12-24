@@ -27,6 +27,8 @@ with:
   frame types
 - `MSIPX` of Windows for Workgroups 3.1 (NDIS) in MS-DOS 5, with MediaType
   Novell/Ethernet and Ethernet_II in `PROTOCOL.INI`. Run `NET START NETBIND` first.
+- `MSIPX` on the built-in NDIS interface (`ndis=true` in `[ne2000]`), with the same
+  MediaTypes. Load `MSIPX.SYS` with `DEVICE`, then run `NETBIND` and `MSIPX.COM`.
 
 A driver that has not sent anything only sees packets of its own frame type, so set
 `ethernet frame type` in `[ipx]` if the machine with the driver runs `IPXTEST S`.

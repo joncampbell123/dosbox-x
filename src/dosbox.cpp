@@ -5765,6 +5765,17 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->SetMinMax(0,64);
     Pint->Set_help("Size of the memory pool of the ODI interface for protocol stacks, in KB of conventional memory (\"MemPool\" below \"Link Support\" in NET.CFG). IPXODI does not need it.");
 
+    Pbool = secprop->Add_bool("ndis", Property::Changeable::WhenIdle, false);
+    Pbool->Set_help("Built-in Microsoft NDIS 2.0 interface for DOS protocol drivers, such as MSIPX. It takes the place of PROTMAN.DOS and the NDIS driver of the network card, do not load these.\n"
+        "Load the protocol driver with the DEVICE command, then run NETBIND.\n"
+        "It can be used at the same time as the built-in packet driver and ODI interface. It is not available to a guest operating system.");
+    Pbool->SetBasic(true);
+
+    Pstring = secprop->Add_string("ndis protocol.ini", Property::Changeable::WhenIdle, "C:\\PROTOCOL.INI");
+    Pstring->Set_help("DOS path of the configuration file of the NDIS drivers. It needs the section of the protocol driver.\n"
+        "The section that \"bindings\" of the protocol driver names stands for the network card. It does not have to exist, and its settings are not used.");
+    Pstring->SetBasic(true);
+
     Pstring = secprop->Add_string("backend", Property::Changeable::WhenIdle, "auto");
     Pstring->Set_help("The backend (either pcap or slirp is supported) used for the NE2000 Ethernet emulation.\n"
         "If set to \"auto\", then \"slirp\" is selected when available, otherwise \"pcap\" is selected when available.\n"

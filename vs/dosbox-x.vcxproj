@@ -1556,6 +1556,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\opl3duoboard\opl3duoboard.cpp" />
     <ClCompile Include="..\src\hardware\ne2000.cpp" />
     <ClCompile Include="..\src\hardware\pktdrv.cpp" />
+    <ClCompile Include="..\src\hardware\ndis.cpp" />
     <ClCompile Include="..\src\hardware\odi.cpp" />
     <ClCompile Include="..\src\hardware\dosnet.cpp" />
     <ClCompile Include="..\src\hardware\nukedopl.cpp" />
