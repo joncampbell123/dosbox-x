@@ -317,6 +317,7 @@ static GUI::ScreenSDL *UI_Startup(GUI::ScreenSDL *screen) {
     in_gui = true;
 
     GFX_EndUpdate(nullptr);
+    GFX_MenuPopupClose();
     GFX_SetTitle(-1,-1,-1,true);
     if(!screen) { //Coming from DOSBox. Clean up the keyboard buffer.
         KEYBOARD_ClrBuffer();//Clear buffer

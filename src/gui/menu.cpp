@@ -3641,19 +3641,6 @@ void DOSBoxMenu::item::updateScreenFromItem(DOSBoxMenu &menu) {
     }
 }
 
-void DOSBoxMenu::item::updateScreenFromPopup(DOSBoxMenu &menu) {
-    (void)menu;//UNUSED
-    if (!OpenGL_using()) {
-        SDL_Rect uprect = popupBox;
-
-        uprect.w += DOSBoxMenu::dropshadowX;
-        uprect.h += DOSBoxMenu::dropshadowY;
-        SDL_rect_cliptoscreen(uprect);
-
-        GFX_UpdateWindowSurfaceRects(&uprect, 1);
-    }
-}
-
 void DOSBoxMenu::item::drawBackground(DOSBoxMenu &menu) {
     (void)menu;//UNUSED
     Bitu bordercolor = GFX_GetRGB(31, 31, 31);

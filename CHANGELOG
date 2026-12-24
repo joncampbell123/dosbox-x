@@ -1,4 +1,11 @@
 Next version:
+  - [AI] The menus that DOSBox-X draws itself (Linux and other builds
+    without native menus) no longer stop emulation while they are open:
+    the emulated system keeps running underneath, and the menus are
+    drawn over each frame. The new setting "menu pauses emulation" in
+    the [sdl] section (default false) brings back the old behavior.
+    Emulation still stops with the outputs that do not support this
+    (Direct3D, Game Link, or OpenGL with a GLSL shader).
   - [AI] DEVICE command: drivers that expect to be loaded by CONFIG.SYS
     and change the memory chain themselves work. Microsoft's PROTMAN.DOS
     (NDIS Protocol Manager) stopped DOSBox-X with "Corrupt MCB chain".
