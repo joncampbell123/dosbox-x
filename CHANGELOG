@@ -1,4 +1,13 @@
 Next version:
+  - [AI] SCSI host adapter emulation: the new [scsi] section with
+    type=aha1542b adds an Adaptec AHA-1542B, and "IMGMOUNT D image.iso
+    -t iso -scsi 3" attaches a CD-ROM image to it with that SCSI ID (0
+    to 6). ":scsi:3" instead of the drive letter attaches it without
+    one, like ":ide:2m". For systems without a driver for ATAPI CD-ROM
+    drives: Windows NT 3.1 installs from it, and DOS works with
+    ASPI4DOS.SYS and ASPICD.SYS. Defaults: I/O 334h, IRQ 11, DMA 6. Hard
+    disks cannot be attached yet. Test program: src/tools/scsitest.
+    (issue #4837)
   - [AI] PC-98 mode: the network card of the [ne2000] section is
     emulated as a Melco LGY-98, a C-bus card with the chip of the
     NE2000. ETHNET, IPX over Ethernet and the built-in packet driver,

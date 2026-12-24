@@ -6025,6 +6025,54 @@ void DOSBOX_SetupConfigSections(void) {
                 "Set to 0 for the default (4000ms).");
     }
 
+    /* SCSI host adapter */
+    secprop=control->AddSection_prop("scsi",&Null_Init,false);
+
+    Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
+    {
+        const char* scsitypes[] = { "none", "aha1542b", nullptr };
+        Pstring->Set_values(scsitypes);
+        Pstring->SetBasic(true);
+    }
+    Pstring->Set_help("SCSI host adapter to emulate. IMGMOUNT attaches CD-ROM images to it with -scsi and the SCSI ID (0-6).\n"
+            "Windows NT 3.1 needs this: it supports SCSI CD-ROM drives, but not IDE (ATAPI) ones.\n"
+            "  none: no SCSI host adapter.\n"
+            "  aha1542b: Adaptec AHA-1542B, ISA bus master. Windows NT, Windows 95/98 and OS/2 come with a driver for it,\n"
+            "            the driver for DOS is ASPI4DOS.SYS. Not available in PC-98 mode. The card's BIOS is not emulated.");
+
+    Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,0x334);
+    {
+        const char* scsibases[] = { "330", "334", "230", "234", "130", "134", nullptr };
+        Phex->Set_values(scsibases);
+        Phex->SetBasic(true);
+    }
+    Phex->Set_help("I/O base of the SCSI host adapter. The real card's default is 330, which the MPU-401 MIDI interface uses too.");
+
+    Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
+    {
+        const char* scsiirqs[] = { "9", "10", "11", "12", "14", "15", nullptr };
+        Pint->Set_values(scsiirqs);
+        Pint->SetBasic(true);
+    }
+    Pint->Set_help("IRQ of the SCSI host adapter.");
+
+    Pint = secprop->Add_int("dma",Property::Changeable::OnlyAtStart,6);
+    {
+        const char* scsidmas[] = { "0", "5", "6", "7", nullptr };
+        Pint->Set_values(scsidmas);
+        Pint->SetBasic(true);
+    }
+    Pint->Set_help("DMA channel the SCSI host adapter uses to take the bus. The real card's default is 5, which the\n"
+            "Sound Blaster 16 uses too.");
+
+    Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0);
+    Pint->Set_help("The \"cd-rom\" settings are those of the [ide] sections, for the CD-ROM drives on the SCSI bus.");
+    secprop->Add_int("cd-rom spindown timeout",Property::Changeable::WhenIdle,0);
+    secprop->Add_int("cd-rom insertion delay",Property::Changeable::WhenIdle,0);
+    secprop->Add_bool("cd-rom instant mode",Property::Changeable::WhenIdle,false);
+    secprop->Add_int("cd-rom max speed",Property::Changeable::WhenIdle,0);
+    secprop->Add_int("cd-rom tray time",Property::Changeable::WhenIdle,0);
+
     /* floppy controller emulation options and setup */
     secprop=control->AddSection_prop("fdc, primary",&Null_Init,false);
 

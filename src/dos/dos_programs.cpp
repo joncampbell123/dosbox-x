@@ -41,6 +41,7 @@
 #include "cross.h"
 #include "regs.h"
 #include "ide.h"
+#include "scsi.h"
 #include "cpu.h"
 #include "callback.h"
 #include "cdrom.h"
@@ -735,6 +736,11 @@ void MenuBrowseImageFile(char drive, bool arc, bool boot, bool multiple, const s
 	else if (dev_spec == "ide") {
 		str = dev_spec + ":" + dev_spec_opts;
 		if (IDE_is_CDROM(dev_spec_opts)) cdromreplace = true;
+	}
+	else if (dev_spec == "scsi") {
+		const int id = SCSI_ParseID(dev_spec_opts);
+		str = dev_spec + ":" + dev_spec_opts;
+		if (id >= 0 && IDE_is_CDROM(IDE_SCSI_INDEX(id),IDE_SCSI_SLAVE(id))) cdromreplace = true;
 	}
 	else {
 		return;
@@ -6016,6 +6022,13 @@ class IMGMOUNT : public Program {
 						WriteOut("Unable to detach IDE device\n");
 					}
 				}
+				else if (device_spec == "scsi") {
+					const int id = SCSI_ParseID(device_spec_opts);
+					if (id < 0 || !IDE_CDROM_Detach(IDE_SCSI_INDEX(id),IDE_SCSI_SLAVE(id))) {
+						LOG_MSG("Unable to detach SCSI device");
+						WriteOut("Unable to detach SCSI device\n");
+					}
+				}
 
 				if (!cmd->ExistsCommand(2)) return;
 			}
@@ -6108,6 +6121,32 @@ class IMGMOUNT : public Program {
 			else if (ideattach != "none" && isdigit(ideattach[0]) && ideattach[0] > '0') { /* takes the form [controller]<m/s> such as: 1m for primary master */
 				ide_index = ideattach[0] - '1';
 				if (ideattach.length() >= 2) ide_slave = (ideattach[1] == 's');
+			}
+
+			/* DOSBox-X: "-scsi" attaches a CD-ROM to the SCSI host adapter ([scsi] section) with this SCSI ID, not to IDE */
+			{
+				std::string scsiattach;
+				if (cmd->FindString("-scsi",scsiattach,true)) {
+					const int id = SCSI_ParseID(scsiattach);
+					if (type != "iso") {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_CDROM_ONLY"));
+						return;
+					}
+					if (!SCSI_AdapterPresent()) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_NO_ADAPTER"));
+						return;
+					}
+					if (id < 0) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_BAD_ID"));
+						return;
+					}
+					ide_index = IDE_SCSI_INDEX(id);
+					ide_slave = IDE_SCSI_SLAVE(id);
+					if (!opt_replace && IDE_controller_occupied(ide_index,ide_slave)) {
+						WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SCSI_ID_USED"),(unsigned int)id);
+						return;
+					}
+				}
 			}
 
 			//if floppy, don't attach to ide controller
@@ -7586,6 +7625,13 @@ class IMGMOUNT : public Program {
 			if (ok) {
 				if (device_spec == "ide") {
 					ok = IDE_CDROM_Attach(device_spec_opts,cds,opt_replace);
+				}
+				else if (device_spec == "scsi") {
+					const int id = SCSI_ParseID(device_spec_opts);
+					ok = id >= 0 && IDE_CDROM_Attach(IDE_SCSI_INDEX(id),IDE_SCSI_SLAVE(id),cds,opt_replace);
+				}
+				else {
+					ok = false;
 				}
 			}
 
@@ -10990,6 +11036,10 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_IMGMOUNT_DEFAULT_NOT_FOUND","Image file not found: IMGMAKE.IMG.\n");
     MSG_Add("PROGRAM_IMGMOUNT_MOUNT","To mount directories, use the \033[34;1mMOUNT\033[0m command, not the \033[34;1mIMGMOUNT\033[0m command.\n");
     MSG_Add("PROGRAM_IMGMOUNT_ALREADY_MOUNTED","Drive already mounted at that letter.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_CDROM_ONLY","Only CD-ROM images (-t iso) can be attached to the SCSI host adapter.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_NO_ADAPTER","There is no SCSI host adapter. Set the type in the [scsi] section of the configuration.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_BAD_ID","The SCSI ID of a drive is 0 to 6 (the host adapter has ID 7).\n");
+    MSG_Add("PROGRAM_IMGMOUNT_SCSI_ID_USED","SCSI ID %u is in use already.\n");
     MSG_Add("PROGRAM_IMGMOUNT_ALREADY_MOUNTED_NUMBER","Drive number %d already mounted.\n");
     MSG_Add("PROGRAM_IMGMOUNT_CANT_CREATE","Cannot create drive from file.\n");
     MSG_Add("PROGRAM_IMGMOUNT_CANT_CREATE_PHYSFS","Cannot create PhysFS drive.\n");
@@ -11027,7 +11077,7 @@ void DOS_SetupPrograms(void) {
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-ro] [-t floppy] [-fs fat] [-size ss,s,h,c]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-ro] [-t hdd] [-fs fat] [-size ss,s,h,c] [-ide controller]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdriveNum\033[0m \033[36;1mfile\033[0m [-ro] [-fs none] [-size ss,s,h,c] [-reservecyl #]\n"
-        "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-t iso] [-fs iso]\n"
+        "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-t iso] [-fs iso] [-scsi id]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m [-t floppy] -bootcd cdDrive (or -el-torito cdDrive)\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m -t ram -size size\n"
         "\033[32;1mIMGMOUNT\033[0m -u \033[37;1mdrive|driveNum\033[0m (or \033[32;1mIMGMOUNT\033[0m \033[37;1mdrive|driveNum\033[0m \033[36;1mfile\033[0m [options] -u)\n"
@@ -11041,6 +11091,7 @@ void DOS_SetupPrograms(void) {
         " -fs none            Do not detect filesystem (auto-assumed for drive numbers).\n"
         " -reservecyl #       Report # number of cylinders less than actual in BIOS.\n"
         " -ide controller     Specify IDE controller (1m, 1s, 2m, 2s) to mount drive.\n"
+        " -scsi id            Attach a CD-ROM image to the SCSI adapter with this ID (0-6).\n"
         " -size size|ss,s,h,c Specify the size in KB, or sector size and CHS geometry.\n"
         " -bootcd cdDrive     Specify the CD drive to load the bootable floppy from.\n"
         " -o partidx=#        Specify a hard disk partition number to mount as drive.\n"

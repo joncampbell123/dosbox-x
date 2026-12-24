@@ -600,6 +600,9 @@
     <ClCompile Include="..\src\hardware\ac97.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\scsi.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\voodoo.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -2350,6 +2353,9 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\ide.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\scsi.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\informational.h">

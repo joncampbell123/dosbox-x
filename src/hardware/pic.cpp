@@ -1278,6 +1278,8 @@ extern void *IDE_ATAPI_SpinDown_PIC_Event;				// ide.cpp
 extern void *IDE_ATAPI_SpinUpComplete_PIC_Event;			// ide.cpp
 extern void *IDE_ATAPI_CDInsertion_PIC_Event;				// ide.cpp
 extern void *IDE_BM_TransferDone_PIC_Event;				// ide.cpp
+extern void *AHA_Event_PIC_Event;						// scsi.cpp
+void SCSI_RestoreEvents(void);
 void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
@@ -1328,6 +1330,7 @@ const void *pic_state_event_table[] = {
 	IDE_ATAPI_SpinUpComplete_PIC_Event,
 	IDE_ATAPI_CDInsertion_PIC_Event,
 	IDE_BM_TransferDone_PIC_Event,
+	AHA_Event_PIC_Event,			// SCSI host adapter (scsi.cpp)
 };
 
 
@@ -1665,6 +1668,7 @@ private:
 
 				// no events for IDE devices whose state was not loaded (they load before this)
 				IDE_RestoreEvents();
+				SCSI_RestoreEvents();
     }
 } dummy;
 }

@@ -34,6 +34,7 @@
 #include "paging.h"
 #include "cpu.h"
 #include "ide.h"
+#include "scsi.h"
 #include "menu.h"
 #include "mixer.h"
 #include "timer.h"
@@ -133,6 +134,9 @@ static void ide_baseio_w(Bitu port,Bitu val,Bitu iolen);
 static Bitu ide_baseio_r(Bitu port,Bitu iolen);
 bool GetMSCDEXDrive(unsigned char drive_letter,CDROM_Interface **_cdrom);
 bool IDE_CDROM_Eject(int index,bool slave);
+
+/* the IDE controllers, then those of the SCSI bus (scsi.h) */
+#define MAX_DRIVE_CONTROLLERS   (MAX_IDE_CONTROLLERS + IDE_SCSI_CONTROLLERS)
 
 enum IDEDeviceType {
     IDE_TYPE_NONE,
@@ -776,6 +780,9 @@ public:
     int ata_level() const { return ata_standard != 0 ? ata_standard : (has_pcibus_enable() ? 8 : 3); }
     /* PCI bus master IDE function (DMA), NULL if there is none */
     class IDEBusMaster *bm = NULL;
+    /* SCSI host adapter, if this is a part of a SCSI bus: the drives report to it, there are no IDE registers */
+    SCSIHost *scsi = NULL;
+    unsigned int scsi_id(const IDEDevice *dev) const { return (interface_index - MAX_IDE_CONTROLLERS) * 2u + (dev->slave ? 1u : 0u); }
     void bm_request(IDEDevice *dev);    /* the device has DMA data ready, or wants data */
     void bm_device_irq();               /* a device on this channel raised its interrupt */
     int cd_tray_time;
@@ -785,6 +792,7 @@ public:
     int hd_spinup_time;
 public:
     IDEController(Section* configuration,unsigned char index);
+    IDEController(Section* configuration,unsigned char index,SCSIHost *host);
     void register_isapnp();
     void install_io_port();
     void check_device_irq();
@@ -797,7 +805,13 @@ private:// Sorry, IDE devices and external code don't get to force IDE IRQs anym
 const char* ideslot[] = { "Primary", "Secondary", "Tertiary", "Quaternary", "Quinternary","Sexternary", "Septernary", "Octernary" };
 const char* master_slave[] = { "Master", "Slave" };
 
-static IDEController* idecontroller[MAX_IDE_CONTROLLERS]={NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL};
+static IDEController* idecontroller[MAX_DRIVE_CONTROLLERS]={};
+
+/* where a drive is, for messages */
+static std::string drive_place(int index,bool slave) {
+    if (index >= MAX_IDE_CONTROLLERS) return "SCSI ID " + std::to_string((index - MAX_IDE_CONTROLLERS) * 2 + (slave ? 1 : 0));
+    return std::string("IDE ") + ideslot[index] + " " + master_slave[slave ? 1 : 0];
+}
 
 int IDE_MatchCDROMDrive(char drv) {
 	for (unsigned int c=0;c < MAX_IDE_CONTROLLERS;c++) {
@@ -1455,7 +1469,9 @@ void IDEATAPICDROMDevice::mode_sense() {
     const unsigned char PC = atapi_cmd[2] >> 6;
     const unsigned char PAGE = atapi_cmd[2] & 0x3F;
     const unsigned int AllocationLength = ten ? (((unsigned int)atapi_cmd[7] << 8) + atapi_cmd[8]) : atapi_cmd[4];
-    const unsigned int hdr = ten ? 8u : 4u;
+    /* a SCSI drive returns a block descriptor (number of blocks 0 = all, block length) unless it is told not to (DBD) */
+    const unsigned int bdlen = (controller->scsi != NULL && !(atapi_cmd[1] & 0x08)) ? 8u : 0u;
+    const unsigned int hdr = (ten ? 8u : 4u) + bdlen;
     unsigned char *write;
     unsigned int x;
     bool found = false;
@@ -1525,6 +1541,12 @@ void IDEATAPICDROMDevice::mode_sense() {
             x = 176 * cur_speed;        /* +14 current read speed selected in kB/s (obsolete in MMC-3) */
             p[12] = x >> 8; p[13] = x;
         }
+    }
+
+    if (bdlen != 0) {
+        sector[ten ? 7 : 3] = (unsigned char)bdlen;
+        sector[hdr - 2u] = 2048u >> 8u;
+        if (PAGE == 0x00) found = true; /* only the header and block descriptor */
     }
 
     if (!found) {
@@ -2548,7 +2570,12 @@ IDEATAPICDROMDevice::IDEATAPICDROMDevice(IDEController *c,unsigned char drive_in
     id_model = "DOSBox-X ATAPI CD-ROM";
 
     /* INQUIRY strings */
-    if (IS_PC98_ARCH) {
+    if (c->scsi != NULL) {
+        id_mmc_vendor_id = "DOSBox-X";
+        id_mmc_product_id = "SCSI CD-ROM";
+        id_mmc_product_rev = "1.0";
+    }
+    else if (IS_PC98_ARCH) {
         /* The OAK IDE CD-ROM driver that most PC-98 HDI game images use?
          * It will NOT talk to this emulation unless we report ourself as an NEC CD-ROM drive.
          * Yes, really. It will issue an INQUIRY and then do a REP CMPSW on the first 20 bytes
@@ -2609,6 +2636,7 @@ void IDEATAPICDROMDevice::on_mode_select_io_complete() {
      * header, so ignore it. Nothing in the mode pages is changeable, they are only logged. */
 
     scan = sector + (ten ? 8 : 4);
+    if (controller->scsi != NULL) scan += ten ? (((unsigned int)sector[6] << 8u) + sector[7]) : sector[3]; /* block descriptors */
     fence = sector + MIN((unsigned int)sector_total,(unsigned int)AllocationLength);
 
     while ((scan+2) < fence) {
@@ -4501,6 +4529,10 @@ void IDEATAPICDROMDevice::generate_mmc_inquiry() {
     sector[0] = (0 << 5) | 5;   /* Peripheral qualifier=0   device type=5 (CDROM) */
     sector[1] = 0x80;       /* RMB=1 removable media */
     sector[3] = 0x21;
+    if (controller->scsi != NULL) {
+        sector[2] = 0x02;   /* SCSI-2 */
+        sector[3] = 0x02;   /* SCSI-2 INQUIRY data format */
+    }
     sector[4] = 36 - 5;     /* additional length */
 
     for (i=0;i < 8 && i < id_mmc_vendor_id.length();i++)
@@ -4981,7 +5013,7 @@ void IDE_ATAPI_MediaChangeNotify(signed char index, bool slave, bool immediate) 
 	IDEController *c;
 	IDEDevice *dev;
 
-	if (index < 0 || index >= MAX_IDE_CONTROLLERS)
+	if (index < 0 || index >= MAX_DRIVE_CONTROLLERS)
 		return;
 
 	c = idecontroller[index];
@@ -5007,7 +5039,7 @@ void IDE_ATAPI_MediaChangeNotify(signed char index, bool slave, bool immediate) 
 }
 
 void IDE_ATAPI_MediaChangeNotifyAll(bool immediate) {
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++) {
+	for (unsigned int ide=0;ide < MAX_DRIVE_CONTROLLERS;ide++) {
 		for (unsigned int ms=0;ms < 2;ms++) {
 			IDE_ATAPI_MediaChangeNotify(ide,ms,immediate);
 		}
@@ -5016,7 +5048,7 @@ void IDE_ATAPI_MediaChangeNotifyAll(bool immediate) {
 
 /* drive_index = drive letter 0...A to 25...Z */
 void IDE_ATAPI_MediaChangeNotify(unsigned char drive_index,bool immediate) {
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++) {
+	for (unsigned int ide=0;ide < MAX_DRIVE_CONTROLLERS;ide++) {
 		IDEController *c = idecontroller[ide];
 		if (c == NULL) continue;
 		for (unsigned int ms=0;ms < 2;ms++) {
@@ -5051,7 +5083,7 @@ bool IDE_CDROM_Eject(int index,bool slave) {
 	IDEATAPICDROMDevice *dev;
 	IDEController *c;
 
-	if (index < 0 || index >= MAX_IDE_CONTROLLERS)
+	if (index < 0 || index >= MAX_DRIVE_CONTROLLERS)
 		return false;
 
 	c = idecontroller[index];
@@ -5082,14 +5114,14 @@ bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Inter
 	IDEATAPICDROMDevice *dev;
 	IDEController *c;
 
-	if (index < 0 || index >= MAX_IDE_CONTROLLERS)
+	if (index < 0 || index >= MAX_DRIVE_CONTROLLERS)
 		return false;
 	if (cds.empty())
 		return false;
 
 	c = idecontroller[index];
 	if(c == NULL) {
-		LOG_MSG("IDE: WARNING: IDE %s controller not available. Check setting or specify another controller.", ideslot[index]);
+		LOG_MSG("IDE: WARNING: %s controller not available. Check setting or specify another controller.", drive_place(index,slave).c_str());
 		return false;
 	}
 
@@ -5105,7 +5137,7 @@ bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Inter
 	}
 	else {
 		if (c->device[slave?1:0] != NULL) {
-			LOG_MSG("IDE: WARNING: IDE controller %s %s already occupied, specify another slot.",ideslot[index],master_slave[slave?1:0]);
+			LOG_MSG("IDE: WARNING: %s already occupied, specify another slot.",drive_place(index,slave).c_str());
 			return false;
 		}
 
@@ -5126,7 +5158,7 @@ bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Inter
 	}
 
 	c->device[slave?1:0] = (IDEDevice*)dev;
-	LOG_MSG("IMGMOUNT: CD-ROM image mounted to (IDE %s %s)", ideslot[index], master_slave[slave ? 1 : 0]);
+	LOG_MSG("IMGMOUNT: CD-ROM image mounted to (%s)", drive_place(index,slave).c_str());
 	if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 	DOS_EnableDriveIDEMenu((unsigned char)index,slave);
 	return true;
@@ -5169,7 +5201,7 @@ bool IDE_CDROM_Detach(signed char index,bool slave) {
 	IDEATAPICDROMDevice *dev;
 	IDEController *c;
 
-	if (index < 0 || index >= MAX_IDE_CONTROLLERS)
+	if (index < 0 || index >= MAX_DRIVE_CONTROLLERS)
 		return false;
 
 	c = idecontroller[index];
@@ -5200,7 +5232,7 @@ bool IDE_is_CDROM(signed char index,bool slave) {
 	IDEATAPICDROMDevice *dev;
 	IDEController *c;
 
-	if (index < 0 || index >= MAX_IDE_CONTROLLERS)
+	if (index < 0 || index >= MAX_DRIVE_CONTROLLERS)
 		return false;
 
 	c = idecontroller[index];
@@ -5228,15 +5260,15 @@ void IDE_CDROM_Attach(signed char index,bool slave,unsigned char drive_index) {
     IDEController *c;
     IDEATAPICDROMDevice *dev;
 
-    if (index < 0 || index >= MAX_IDE_CONTROLLERS) return;
+    if (index < 0 || index >= MAX_DRIVE_CONTROLLERS) return;
     c = idecontroller[index];
     if(c == NULL) {
-        LOG_MSG("IDE: WARNING: IDE %s controller not available. Check setting or specify another controller.", ideslot[index]);
+        LOG_MSG("IDE: WARNING: %s controller not available. Check setting or specify another controller.", drive_place(index,slave).c_str());
         return;
     }
 
     if (c->device[slave?1:0] != NULL) {
-        LOG_MSG("IDE: WARNING: IDE controller %s %s already occupied, specify another slot.",ideslot[index],master_slave[slave?1:0]);
+        LOG_MSG("IDE: WARNING: %s already occupied, specify another slot.",drive_place(index,slave).c_str());
         return;
     }
 
@@ -5249,19 +5281,19 @@ void IDE_CDROM_Attach(signed char index,bool slave,unsigned char drive_index) {
 
     dev = new IDEATAPICDROMDevice(c,drive_index,slave,cdrom);
     if(dev == NULL) {
-        LOG_MSG("IMGMOUNT: Failed to allocate CD-ROM drive %c to IDE %s %s", drive_index + 'A', ideslot[index], master_slave[slave ? 1 : 0]);
+        LOG_MSG("IMGMOUNT: Failed to allocate CD-ROM drive %c to %s", drive_index + 'A', drive_place(index,slave).c_str());
         return;
     }
     dev->mscdex = true; /* mark that the cdrom object is attached to MSCDEX emulation */
     cdrom->Release();
     c->device[slave?1:0] = (IDEDevice*)dev;
-    LOG_MSG("IMGMOUNT: CD-ROM image mounted to drive %c (IDE %s %s)", drive_index + 'A', ideslot[index], master_slave[slave ? 1 : 0]);
+    LOG_MSG("IMGMOUNT: CD-ROM image mounted to drive %c (%s)", drive_index + 'A', drive_place(index,slave).c_str());
     if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 }
 
 /* drive_index = drive letter 0...A to 25...Z */
 void IDE_CDROM_Detach(unsigned char drive_index) {
-    for (int index = 0; index < MAX_IDE_CONTROLLERS; index++) {
+    for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {
         IDEController *c = idecontroller[index];
         if (c)
         for (int slave = 0; slave < 2; slave++) {
@@ -5277,7 +5309,7 @@ void IDE_CDROM_Detach(unsigned char drive_index) {
 
 void IDE_CDROM_Detach_Ret(signed char &indexret,bool &slaveret,unsigned char drive_index) {
     indexret = -1;
-    for (int index = 0; index < MAX_IDE_CONTROLLERS; index++) {
+    for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {
         IDEController *c = idecontroller[index];
         if (c)
         for (int slave = 0; slave < 2; slave++) {
@@ -5294,7 +5326,7 @@ void IDE_CDROM_Detach_Ret(signed char &indexret,bool &slaveret,unsigned char dri
 }
 
 void IDE_CDROM_DetachAll() {
-    for (int index = 0; index < MAX_IDE_CONTROLLERS; index++) {
+    for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {
         IDEController *c = idecontroller[index];
         if (c)
         for (int slave = 0; slave < 2; slave++) {
@@ -5374,12 +5406,16 @@ std::string GetIDEPosition(unsigned char bios_disk_index) {
 
 std::string GetIDEInfo() {
     std::string info;
-    for (int index = 0; index < MAX_IDE_CONTROLLERS; index++) {
+    for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {
         IDEController *c = GetIDEController(index);
         if (c)
         for (int slave = 0; slave < 2; slave++) {
             //IDEATADevice *dev = dynamic_cast<IDEATADevice*>(c->device[slave]); UNUSED
-            info+="IDE position "+std::to_string(index+1)+(slave?'s':'m')+": ";
+            if (index >= MAX_IDE_CONTROLLERS) {
+                if (c->device[slave] == NULL) continue;
+                info+=drive_place(index,slave!=0)+": ";
+            }
+            else info+="IDE position "+std::to_string(index+1)+(slave?'s':'m')+": ";
             if (dynamic_cast<IDEATADevice*>(c->device[slave])) info+="disk image";
             else if (dynamic_cast<IDEATAPICDROMDevice*>(c->device[slave])) info+="CD image";
             else info+="none";
@@ -5390,7 +5426,7 @@ std::string GetIDEInfo() {
 }
 
 void Get_IDECD_drives(std::vector<int> &v) {
-    for (int index = 0; index < MAX_IDE_CONTROLLERS; index++) {
+    for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {
         IDEController *c = GetIDEController(index);
         if (c) for (int slave = 0; slave < 2; slave++) {
             IDEATAPICDROMDevice* d = dynamic_cast<IDEATAPICDROMDevice*>(c->device[slave]);
@@ -5400,7 +5436,7 @@ void Get_IDECD_drives(std::vector<int> &v) {
 }
 
 static IDEController* GetIDEController(Bitu idx) {
-    if (idx >= MAX_IDE_CONTROLLERS) return NULL;
+    if (idx >= MAX_DRIVE_CONTROLLERS) return NULL;
     return idecontroller[idx];
 }
 
@@ -6034,6 +6070,10 @@ IDEController *match_ide_controller(Bitu port) {
 }
 
 void IDEDevice::raise_irq() {
+    if (controller->scsi != NULL) {
+        controller->scsi->TargetReady(controller->scsi_id(this));
+        return;
+    }
     if (!irq_signal) {
         irq_signal = true;
         controller->check_device_irq();
@@ -9259,29 +9299,33 @@ void IDEDevice::select(uint8_t ndh,bool switched_to) {
 //  state = IDE_DEV_READY;
 }
 
-IDEController::IDEController(Section* configuration,unsigned char index):Module_base(configuration){
+IDEController::IDEController(Section* configuration,unsigned char index) : IDEController(configuration,index,NULL) {
+}
+
+IDEController::IDEController(Section* configuration,unsigned char index,SCSIHost *host) : Module_base(configuration),scsi(host) {
     Section_prop * section=static_cast<Section_prop *>(configuration);
     int i;
 
-    register_pnp = section->Get_bool("pnp");
-    int13fakeio = section->Get_bool("int13fakeio");
-    int13fakev86io = section->Get_bool("int13fakev86io");
-    enable_pio32 = section->Get_bool("enable pio32");
-    ignore_pio32 = section->Get_bool("ignore pio32");
+    /* the [scsi] section only has the settings of CD-ROM drives */
+    register_pnp = host == NULL && section->Get_bool("pnp");
+    int13fakeio = host == NULL && section->Get_bool("int13fakeio");
+    int13fakev86io = host == NULL && section->Get_bool("int13fakev86io");
+    enable_pio32 = host == NULL && section->Get_bool("enable pio32");
+    ignore_pio32 = host == NULL && section->Get_bool("ignore pio32");
     spinup_time = section->Get_int("cd-rom spinup time");
     spindown_timeout = section->Get_int("cd-rom spindown timeout");
     cd_insertion_time = section->Get_int("cd-rom insertion delay");
     cd_instant = section->Get_bool("cd-rom instant mode");
     cd_max_speed = section->Get_int("cd-rom max speed");
     cd_tray_time = section->Get_int("cd-rom tray time");
-    {
+    if (host == NULL) {
         const std::string st = section->Get_string("ata standard");
         if (st.size() == 4 && st.compare(0,3,"ata") == 0 && st[3] >= '1' && st[3] <= '8') ata_standard = st[3] - '0';
         else ata_standard = 0; /* auto */
     }
-    hd_instant = section->Get_bool("hard disk instant mode");
-    hd_rpm = section->Get_int("hard disk rpm");
-    hd_spinup_time = section->Get_int("hard disk spinup time");
+    hd_instant = host == NULL && section->Get_bool("hard disk instant mode");
+    hd_rpm = host == NULL ? section->Get_int("hard disk rpm") : 0;
+    hd_spinup_time = host == NULL ? section->Get_int("hard disk spinup time") : 0;
 
     host_reset = false;
     hob = false;
@@ -9294,6 +9338,8 @@ IDEController::IDEController(Section* configuration,unsigned char index):Module_
     select = 0;
     alt_io = 0;
     IRQ = -1;
+
+    if (host != NULL) return; /* SCSI bus: no registers, no interrupt */
 
     i = section->Get_int("irq");
     if (i > 0 && i <= 15) IRQ = i;
@@ -9752,7 +9798,7 @@ static void IDE_BM_Destroy();
 static void IDE_Destroy(Section* sec) {
     (void)sec;//UNUSED
     IDE_BM_Destroy();
-    for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++) {
+    for (unsigned int i=0;i < MAX_DRIVE_CONTROLLERS;i++) {
         if (idecontroller[i] != NULL) {
             delete idecontroller[i];
             idecontroller[i] = NULL;
@@ -10018,6 +10064,123 @@ void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
 }
 
 /* ------------------------------------------------------------------------------------------
+ * SCSI bus (scsi.h): packet commands from a SCSI host adapter
+ * ------------------------------------------------------------------------------------------ */
+
+static IDEATAPICDROMDevice *scsi_drive(unsigned int id) {
+    if (id >= SCSI_MAX_TARGETS) return NULL;
+    IDEController *c = idecontroller[MAX_IDE_CONTROLLERS + id / 2u];
+    IDEDevice *dev = c != NULL ? c->device[id & 1u] : NULL;
+    return (dev != NULL && dev->type == IDE_TYPE_CDROM) ? static_cast<IDEATAPICDROMDevice*>(dev) : NULL;
+}
+
+static unsigned int scsi_drive_pk(unsigned int id) {
+    return IDEEventPack(MAX_IDE_CONTROLLERS + id / 2u,id & 1u).get();
+}
+
+void IDE_SCSI_CreateBus(Section *settings,SCSIHost *host) {
+    IDE_SCSI_DestroyBus();
+    for (unsigned int i=0;i < IDE_SCSI_CONTROLLERS;i++)
+        idecontroller[MAX_IDE_CONTROLLERS + i] = new IDEController(settings,(unsigned char)(MAX_IDE_CONTROLLERS + i),host);
+}
+
+void IDE_SCSI_DestroyBus(void) {
+    for (unsigned int i=0;i < IDE_SCSI_CONTROLLERS;i++) {
+        if (idecontroller[MAX_IDE_CONTROLLERS + i] != NULL) {
+            delete idecontroller[MAX_IDE_CONTROLLERS + i];
+            idecontroller[MAX_IDE_CONTROLLERS + i] = NULL;
+        }
+    }
+}
+
+bool IDE_SCSI_Present(unsigned int id) {
+    return scsi_drive(id) != NULL;
+}
+
+void IDE_SCSI_Command(unsigned int id,const uint8_t cdb[12]) {
+    IDEATAPICDROMDevice *d = scsi_drive(id);
+    if (d == NULL) return;
+
+    d->command = 0xA0;              /* a packet command, its data move as with DMA: not in blocks of the host's choice */
+    d->dma_cmd = true;
+    d->atapi_to_host = true;
+    d->host_maximum_byte_count = 0xFFFE;
+    d->faked_command = false;
+    d->sector_i = d->sector_total = 0;
+    d->status = IDE_STATUS_BUSY;
+    d->state = IDE_DEV_ATAPI_BUSY;
+    d->allow_writing = false;
+    d->atapi_cmd_i = d->atapi_cmd_total = 12;
+    memcpy(d->atapi_cmd,cdb,12);
+    d->atapi_cmd_completion();
+}
+
+SCSIPhase IDE_SCSI_Phase(unsigned int id,uint8_t *&buffer,size_t &len) {
+    IDEATAPICDROMDevice *d = scsi_drive(id);
+
+    buffer = NULL;
+    len = 0;
+    if (d == NULL) return SCSIPhase::Status;
+    if (d->state == IDE_DEV_ATAPI_BUSY) return SCSIPhase::Busy;
+    if (d->state != IDE_DEV_DATA_READ && d->state != IDE_DEV_DATA_WRITE) return SCSIPhase::Status;
+
+    buffer = d->sector + d->sector_i;
+    len = (size_t)(d->sector_total - d->sector_i);
+    if (d->state == IDE_DEV_DATA_READ) return SCSIPhase::DataIn;
+
+    /* IDE moves words, the byte count registers have the length without the padding */
+    const size_t exact = ((size_t)(d->lba[2] & 0xFFu) << 8u) | (d->lba[1] & 0xFFu);
+    if (len == exact + 1u) len = exact;
+    return SCSIPhase::DataOut;
+}
+
+void IDE_SCSI_DataDone(unsigned int id) {
+    IDEATAPICDROMDevice *d = scsi_drive(id);
+    if (d == NULL) return;
+    d->sector_i = d->sector_total;
+    d->io_completion();
+}
+
+bool IDE_SCSI_CheckCondition(unsigned int id) {
+    const IDEATAPICDROMDevice *d = scsi_drive(id);
+    return d != NULL && (d->status & IDE_STATUS_ERROR) != 0;
+}
+
+void IDE_SCSI_SetSense(unsigned int id,uint8_t key,uint8_t asc,uint8_t ascq) {
+    IDEATAPICDROMDevice *d = scsi_drive(id);
+    if (d != NULL) d->set_sense(key,asc,ascq);
+}
+
+size_t IDE_SCSI_TakeSense(unsigned int id,uint8_t *p,size_t len) {
+    IDEATAPICDROMDevice *d = scsi_drive(id);
+    if (d == NULL) return 0;
+    if (len > d->sense_length) len = (size_t)d->sense_length;
+    memcpy(p,d->sense,len);
+    d->set_sense(0);
+    return len;
+}
+
+void IDE_SCSI_Abort(unsigned int id) {
+    IDEATAPICDROMDevice *d = scsi_drive(id);
+    if (d == NULL) return;
+    PIC_RemoveSpecificEvents(IDE_DelayedCommand,scsi_drive_pk(id));
+    d->abort_normal();
+    d->sector_i = d->sector_total = 0;
+    d->TransferLengthRemaining = 0;
+}
+
+void IDE_SCSI_ResetDrive(unsigned int id) {
+    IDEATAPICDROMDevice *d = scsi_drive(id);
+    if (d == NULL) return;
+    IDE_SCSI_Abort(id);
+    d->set_sense(0);
+    d->locked = false;
+    d->cur_speed = d->max_speed;
+    CDROM_Interface *cdrom = d->getMSCDEXDrive();
+    if (cdrom != NULL) cdrom->StopAudio();
+}
+
+/* ------------------------------------------------------------------------------------------
  * Save states
  *
  * The guest sets up the drives once, at boot: a drive that forgets it (the SET MULTIPLE count, the
@@ -10254,7 +10417,7 @@ private:
         uint32_t v = version,sel = pc98_ide_select,blocks = 0;
         std::ostringstream all;
 
-        for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++) {
+        for (unsigned int i=0;i < MAX_DRIVE_CONTROLLERS;i++) {
             IDEController *c = idecontroller[i];
             if (c == NULL) continue;
             { std::ostringstream b; IDEStateIO bs(b); IDE_StateController(bs,*c); block(all,controllerKey(i),b); blocks++; }
@@ -10281,7 +10444,7 @@ private:
         IDEStateIO s(stream);
         uint32_t v = 0,sel = 0,blocks = 0;
 
-        for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++)
+        for (unsigned int i=0;i < MAX_DRIVE_CONTROLLERS;i++)
             for (unsigned int d=0;d < 2;d++)
                 if (idecontroller[i] != NULL && idecontroller[i]->device[d] != NULL) idecontroller[i]->device[d]->state_loaded = false;
 
@@ -10302,7 +10465,7 @@ private:
             std::istringstream b(data);
             IDEStateIO bs(b);
             const unsigned int i = key.index / 2u,d = key.index % 2u;
-            IDEController *c = i < MAX_IDE_CONTROLLERS ? idecontroller[i] : NULL;
+            IDEController *c = i < MAX_DRIVE_CONTROLLERS ? idecontroller[i] : NULL;
             IDEDevice *dev = c != NULL ? c->device[d] : NULL;
             const char *what = "?";
             bool ok = false;
@@ -10324,7 +10487,7 @@ private:
                 if (ide_busmaster != NULL && key == busMasterKey()) { IDE_StateBusMaster(bs,*ide_busmaster); ok = true; }
             }
             if (!ok) LOG_MSG("IDE: the save state has a %s (%s) that this machine does not have like that, its state is not loaded",
-                what,i < MAX_IDE_CONTROLLERS ? ideslot[i] : "?");
+                what,i < MAX_IDE_CONTROLLERS ? ideslot[i] : "SCSI bus");
             else if (!bs.good()) LOG_MSG("IDE: the save state of the %s is damaged",what);
         }
         if (!s.good()) LOG_MSG("IDE: the save state is damaged, IDE state not complete");
@@ -10335,7 +10498,7 @@ private:
 
 /* the events in the loaded PIC state are for the devices of the state */
 void IDE_RestoreEvents(void) {
-    for (unsigned int i=0;i < MAX_IDE_CONTROLLERS;i++) {
+    for (unsigned int i=0;i < MAX_DRIVE_CONTROLLERS;i++) {
         for (unsigned int d=0;d < 2;d++) {
             const IDEDevice *dev = idecontroller[i] != NULL ? idecontroller[i]->device[d] : NULL;
             if (dev != NULL && dev->state_loaded) continue;
