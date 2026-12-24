@@ -2407,3 +2407,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     asked for with C2 pointers but without user data/EDC reads clean.
   - [ ] Bad sectors in images without whole sectors (ISO, 2048-byte
     tracks, CHD/MDS sub-channel bad-sector maps) are not known.
+
+# DEVICE.COM and network drivers
+
+- [ ] Find out why Microsoft's PROTMAN.DOS (NDIS Protocol Manager 2.1, from
+  Windows for Workgroups 3.1) breaks the MCB chain when it is loaded into the
+  DOSBox-X DOS kernel. `DEVICE PROTMAN.DOS /I:C:\WIN` prints the driver's
+  banner, then the next allocation fails with "DOS fatal memory error:
+  Corrupt MCB chain". The dump shows one block at 0475h of size E8F6h, owner
+  0008h, that ends inside the BIOS area (ED6Ch), so the size of the block is
+  already wrong at that point. The same driver loads in MS-DOS 5 booted in
+  DOSBox-X. To check: how DEVICE.COM works out the resident size from the end
+  address that the driver returns (init request, offset 0Eh), and whether the
+  driver finds what it expects from CONFIG.SYS loading (end of available
+  memory in the request, PROTMAN.EXE in the /I: directory).
