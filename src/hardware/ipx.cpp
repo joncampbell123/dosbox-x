@@ -214,6 +214,16 @@ void ECBClass::getFragDesc(uint16_t descNum, fragmentDescriptor *fragDesc) {
 	fragDesc->size = real_readw(RealSeg(ECBAddr), memoff);
 }
 
+/* The IRQ that runs the event service routines. No hardware is behind it.
+ * PC-98: IRQ 11 (INT 13h) belongs to the 1MB floppy controller there. IRQ 14 (INT 16h) is not used by anything. */
+static inline unsigned int IPX_ESR_IRQ(void) {
+	return IS_PC98_ARCH ? 14 : 11;
+}
+
+static inline uint8_t IPX_ESR_Vector(void) {
+	return (uint8_t)((IS_PC98_ARCH ? 0x10 : 0x70) + IPX_ESR_IRQ() - 8);
+}
+
 RealPt ECBClass::getESRAddr(void) {
 	assert(!dos_kernel_disabled);//Do NOT touch guest memory if the DOSBox kernel is not running!
 	return RealMake(real_readw(RealSeg(ECBAddr),
@@ -251,7 +261,7 @@ void ECBClass::NotifyESR(void) {
 			prevECB = useECB;
 		}
 		isInESRList = true;
-		PIC_ActivateIRQ(11);
+		PIC_ActivateIRQ(IPX_ESR_IRQ());
 	}
 	// this one does not want to be notified, delete it right away
 	else delete this;
@@ -535,7 +545,10 @@ static void handleIpxRequest(void) {
 			break;
 		}
 		case 0x0008:		// Get interval marker
-			reg_ax = mem_readw(0x46c); // BIOS_TIMER
+			if (IS_PC98_ARCH) // no such counter in the BIOS data area, count at the same rate (18.2 Hz)
+				reg_ax = (uint16_t)((uint64_t)(PIC_FullIndex() * (1193182.0 / 65536.0 / 1000.0)));
+			else
+				reg_ax = mem_readw(0x46c); // BIOS_TIMER
 			break;
 		case 0x0009:		// Get internetwork address
 		{
@@ -1234,8 +1247,9 @@ Bitu IPX_ESRHandler(void) {
 		delete ESRList; //Destructor updates this pointer to the next value or NULL
 	}	// while
 
-	IO_WriteB(0xa0,0x63);	//EOI11
-	IO_WriteB(0x20,0x62);	//EOI2
+	// specific EOI for the IRQ, then for the cascade
+	IO_WriteB(IS_PC98_ARCH ? 0x08 : 0xa0,(uint8_t)(0x60 + IPX_ESR_IRQ() - 8));
+	IO_WriteB(IS_PC98_ARCH ? 0x00 : 0x20,IS_PC98_ARCH ? 0x67 : 0x62);
 	LOG_IPX("ESR: <<<<<<<<<<<<<<<");
 	return CBRET_NONE;
 }
@@ -1251,7 +1265,7 @@ private:
 	CALLBACK_HandlerObject callback_ipx;
 	CALLBACK_HandlerObject callback_esr;
 	CALLBACK_HandlerObject callback_ipxint;
-	RealPt old_73_vector = 0;
+	RealPt old_irq_vector = 0;
 	bool ipx_init;
 public:
 	IPX(Section* configuration):Module_base(configuration) {
@@ -1319,19 +1333,19 @@ public:
 		RealPt ESRRoutineBase = RealMake(dospage, 0);
 
 		// Interrupt enabling
-		RealSetVec(0x73,ESRRoutineBase,old_73_vector);	// IRQ11
-		IO_WriteB(0xa1,IO_ReadB(0xa1)&(~8));			// enable IRQ11
+		RealSetVec(IPX_ESR_Vector(),ESRRoutineBase,old_irq_vector);
+		PIC_SetIRQMask(IPX_ESR_IRQ(),false);
 
 		addipx = true;
 		ipx_init = true;
 	}
 
 	void RemoveISR(void) {
-		if (old_73_vector != 0) {
+		if (old_irq_vector != 0) {
 			LOG(LOG_MISC,LOG_DEBUG)("IPX: Removing ISR handler from interrupt");
-			RealSetVec(0x73,old_73_vector);
-			IO_WriteB(0xa1,IO_ReadB(0xa1)|8);	// disable IRQ11
-			old_73_vector = 0;
+			RealSetVec(IPX_ESR_Vector(),old_irq_vector);
+			PIC_SetIRQMask(IPX_ESR_IRQ(),true);
+			old_irq_vector = 0;
 		}
 
 		/* The ISR was contained in dospage.

@@ -249,13 +249,11 @@ flood:	mov	di,txhdr+10
 	and	al,0dfh
 	cmp	al,'P'
 	jne	.nw
-	push	es
-	push	40h
-	pop	es
-	mov	ax,[es:6ch]
-.t:	cmp	ax,[es:6ch]
+	call	ticks
+	mov	dx,ax
+.t:	call	ticks
+	cmp	ax,dx
 	je	.t
-	pop	es
 .nw:	dec	byte [tries]
 	jnz	.n
 	mov	si,m_pass
@@ -336,20 +334,30 @@ listen:	mov	word [rxecb+4],esr
 	pop	es
 	ret
 
+ticks:					; AX = IPX interval marker (18.2 Hz), also there on PC-98
+	pushad
+	push	ds
+	push	es
+	mov	bx,8
+	call	far [entry]
+	pop	es
+	pop	ds
+	mov	[tickval],ax
+	popad
+	mov	ax,[tickval]
+	ret
+
 wait_rx:				; CF=1: nothing came in [timeout] ticks
 	push	ds			; ES = DS on return, IPX calls can change it
-	push	40h
-	pop	es
-	mov	dx,[es:6ch]
+	call	ticks
+	mov	dx,ax
 .w:	cmp	byte [rxecb+8],0
 	je	.got
 	push	dx
 	mov	bx,10
 	call	far [entry]
 	pop	dx
-	push	40h
-	pop	es
-	mov	ax,[es:6ch]
+	call	ticks
 	sub	ax,dx
 	cmp	ax,[timeout]
 	jb	.w
@@ -439,6 +447,7 @@ m_nofail db 'sent without a connection',13,10,0
 
 entry	dd 0
 timeout	dw 0
+tickval	dw 0
 count	dw 0
 esrs	dw 0
 tries	db 0
