@@ -5694,6 +5694,13 @@ void DOSBOX_SetupConfigSections(void) {
                     "are set in the [ne2000] section and the ETHNET command has connected it to another DOSBox-X instance.");
     Pbool->SetBasic(true);
 
+    const char *ipxframetypes[] = { "802.2", "802.3", "ethernet_ii", nullptr };
+    Pstring = secprop->Add_string("ethernet frame type",Property::Changeable::WhenIdle,"802.2");
+    Pstring->Set_values(ipxframetypes);
+    Pstring->Set_help("Ethernet frame type for IPX over the NE2000 Ethernet emulation (ipx=true without an IPXNET connection).\n"
+                    "Set the type that the IPX drivers of the other machines use. 802.3 is Novell's older type without 802.2 header, the default of MSIPX.\n"
+                    "It is only used until another machine has sent a packet. Each machine then gets the frame type that it uses itself.");
+
     secprop=control->AddSection_prop("ne2000",&Null_Init,true);
     Pbool = secprop->Add_bool("ne2000", Property::Changeable::WhenIdle, false);
     Pbool->Set_help("Enable NE2000 Ethernet emulation. Either pcap or slirp backend can be used, switchable via \"backend\" option.\n"

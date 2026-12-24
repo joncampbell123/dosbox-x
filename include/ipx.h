@@ -160,11 +160,11 @@ void PackIP(IPaddress ipAddr, PackedIP *ipPack);
 #pragma pack()
 #endif
 
-enum {
+enum { // Ethernet frame types
 	IPX_NONE=0,
-	IPX_OLD,
-	IPX_OLD_LLC,
-	IPX_8137
+	IPX_OLD,		// 802.3 without LLC header ("raw 802.3", Novell's ETHERNET_802.3)
+	IPX_OLD_LLC,		// 802.2
+	IPX_8137		// Ethernet II
 };
 
 #endif

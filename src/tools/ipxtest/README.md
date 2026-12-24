@@ -15,4 +15,19 @@ The instances can be connected in two ways:
   `ETHNET STARTSERVER port` and `ETHNET CONNECT host port`. The address that is
   printed ends with the MAC address of the card.
 
-The tunnel is used if both are connected. It has not run with a real IPX driver.
+The tunnel is used if both are connected.
+
+One side can also be a machine with a real IPX driver for the NE2000 card
+(`ipx=false`), connected with ETHNET. Use `IPXTEST D` instead of `C` there. Tested
+with:
+
+- Novell ODI: `LSL` 2.11, `NE2000` 1.54, `IPXODI` 3.00 in the DOSBox-X DOS kernel,
+  with the frame types Ethernet_802.3, Ethernet_802.2 and Ethernet_II in `NET.CFG`
+- `MSIPX` of Windows for Workgroups 3.1 (NDIS) in MS-DOS 5, with MediaType
+  Novell/Ethernet and Ethernet_II in `PROTOCOL.INI`. Run `NET START NETBIND` first.
+
+A driver that has not sent anything only sees packets of its own frame type, so set
+`ethernet frame type` in `[ipx]` if the machine with the driver runs `IPXTEST S`.
+
+`IPXTEST P` on one machine and `IPXTEST L` on others that use different frame types
+check that each gets every broadcast exactly once (32h packets).

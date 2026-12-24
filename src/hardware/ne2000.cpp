@@ -2,6 +2,8 @@
 
 #include "dosbox.h"
 #include <string.h>
+#include <list>
+#include <string>
 #include <stdio.h>
 #include "logging.h"
 #include "support.h"
@@ -75,6 +77,7 @@ unsigned int ne2k_ipx_highest_variant = 0; // Windows 95 likes to try all three 
 void ethernetSendToIPX(const unsigned char *outptr, unsigned int outlen, unsigned int vari);
 void IPX_IncomingEthernet(const unsigned char *destmac,const unsigned char *buf,unsigned int len);
 bool IPX_WantsEthernet(void);
+static bool NE2K_IPXPeerPacket(const unsigned char *frame,const unsigned char *ipx,unsigned int ipxlen,unsigned int vari);
 
 bool is_IPX_ethernet_frame(const unsigned char *buf,unsigned int len,const unsigned char **outbuf,unsigned int *outlen,unsigned int *vari) {
 	if (outbuf && outlen) {
@@ -1751,7 +1754,8 @@ static void NE2000_Poller(void) {
 			const unsigned char *ipx = NULL;
 			unsigned int ipxlen = 0,vari = 0;
 
-			if (len > 0 && is_IPX_ethernet_frame(packet,(unsigned int)len,&ipx,&ipxlen,&vari))
+			if (len > 0 && is_IPX_ethernet_frame(packet,(unsigned int)len,&ipx,&ipxlen,&vari) &&
+				IPX_WantsEthernet() && NE2K_IPXPeerPacket(packet,ipx,ipxlen,vari))
 				IPX_IncomingEthernet(packet,ipx,ipxlen);
 		}
 # endif
@@ -1806,18 +1810,86 @@ bool NE2K_IPXTunnelReady(unsigned char *mac) {
 	return ethernet != NULL && ethernet->IsTunnelConnected() && NE2K_GetMacAddress(mac);
 }
 
-/* Send an IPX packet of the DOSBox-X DOS kernel. The card itself does not take part. */
-void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned int len) {
-	unsigned char tmp[1514];
-	unsigned int framelen = len + 17u;
+/* Frame types that the other machines use for IPX. A driver only sees the frame type that it is set to, so each
+ * machine gets the one that it sends itself. */
+struct IPXEthernetPeer {
+	unsigned char	mac[6];
+	unsigned int	vari;		// frame type of the last packet
+	std::string	broadcast;	// last broadcast, to recognize its copies
+	unsigned int	broadcast_vari;
+	double		broadcast_time;
+};
 
-	if (len < 30 || framelen > sizeof(tmp) || !NE2K_IPXTunnelReady(tmp+6/*source MAC address*/)) return;
+static std::list<IPXEthernetPeer> ipx_ethernet_peers; // the machine heard last is first
 
-	/* The IPX_OLD_LLC variant, as above */
+/* An IPX packet for the DOSBox-X DOS kernel arrived. Returns false if it is another copy of a broadcast. */
+static bool NE2K_IPXPeerPacket(const unsigned char *frame,const unsigned char *ipx,unsigned int ipxlen,unsigned int vari) {
+	const unsigned int max_peers = 64;
+	std::list<IPXEthernetPeer>::iterator i = ipx_ethernet_peers.begin();
+
+	while (i != ipx_ethernet_peers.end() && memcmp(i->mac,frame+6,6) != 0) ++i;
+	if (i == ipx_ethernet_peers.end()) {
+		IPXEthernetPeer n;
+
+		memcpy(n.mac,frame+6,6);
+		n.broadcast_vari = IPX_NONE;
+		n.broadcast_time = 0;
+		if (ipx_ethernet_peers.size() >= max_peers) ipx_ethernet_peers.pop_back();
+		ipx_ethernet_peers.push_front(n);
+	}
+	else {
+		ipx_ethernet_peers.splice(ipx_ethernet_peers.begin(),ipx_ethernet_peers,i);
+	}
+
+	IPXEthernetPeer &peer = ipx_ethernet_peers.front();
+
+	if (memcmp(frame,"\xFF\xFF\xFF\xFF\xFF\xFF",6) != 0) {
+		peer.vari = vari;
+		return true;
+	}
+
+	/* DOSBox-X sends a broadcast once for each frame type in use (see NE2K_SendIPX). The program must see it once.
+	 * If the program sends the same data again, that begins with the same frame type again. */
+	const double now = PIC_FullIndex();
+
+	if (peer.broadcast_vari != IPX_NONE && peer.broadcast_vari != vari && (now - peer.broadcast_time) < 1000.0 &&
+		peer.broadcast.size() == ipxlen && memcmp(peer.broadcast.data(),ipx,ipxlen) == 0) return false;
+
+	peer.vari = vari;
+	peer.broadcast.assign((const char*)ipx,ipxlen);
+	peer.broadcast_vari = vari;
+	peer.broadcast_time = now;
+	return true;
+}
+
+static void NE2K_SendIPXFrame(const unsigned char *destmac,const unsigned char *buf,unsigned int len,unsigned int vari) {
+	unsigned char tmp[1514 + 1];
+	unsigned int hdrlen = 14;
+
+	if (len < 30 || len + 17u > 1514u || !NE2K_IPXTunnelReady(tmp+6/*source MAC address*/)) return;
+
 	memcpy(tmp,destmac,6); // destination MAC address
-	*((uint16_t*)(tmp+12)) = htobe16((uint16_t)(len + 3u)); // EtherType (as length, LLC header included)
-	memcpy(tmp+14,"\xE0\xE0\x03",3); // LLC header
-	memcpy(tmp+17,buf,len); // payload
+	switch (vari) {
+		case IPX_8137:
+			*((uint16_t*)(tmp+12)) = htobe16(0x8137); // EtherType
+			break;
+		case IPX_OLD:
+			*((uint16_t*)(tmp+12)) = htobe16((uint16_t)((len + 1u) & ~1u)); // length, always even as NetWare does it
+			break;
+		default: /* IPX_OLD_LLC */
+			*((uint16_t*)(tmp+12)) = htobe16((uint16_t)(len + 3u)); // length, LLC header included
+			memcpy(tmp+14,"\xE0\xE0\x03",3); // LLC header
+			hdrlen = 17;
+			break;
+	}
+	memcpy(tmp+hdrlen,buf,len); // payload
+
+	/* IPX has no checksum. This also tells a raw 802.3 frame from the others, and not all programs fill it in. */
+	tmp[hdrlen] = tmp[hdrlen+1] = 0xFF;
+
+	unsigned int framelen = hdrlen + len;
+
+	if (vari != IPX_OLD_LLC && (len & 1u)) tmp[framelen++] = 0;
 
 	/* smallest Ethernet frame */
 	if (framelen < 60) {
@@ -1827,6 +1899,33 @@ void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned
 
 	if (CaptureState & CAPTURE_NETWORK) Capture_WritePacket(true/*send*/,tmp,framelen);
 	ethernet->SendPacket(tmp,(int)framelen);
+}
+
+/* Send an IPX packet of the DOSBox-X DOS kernel. The card itself does not take part.
+ * default_vari is the frame type for machines that have not sent anything yet. */
+void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned int len,unsigned int default_vari) {
+	if (memcmp(destmac,"\xFF\xFF\xFF\xFF\xFF\xFF",6) == 0) {
+		/* once for each frame type that somebody uses */
+		bool used[IPX_8137+1] = {false};
+
+		NE2K_SendIPXFrame(destmac,buf,len,default_vari);
+		used[default_vari] = true;
+		for (const auto &peer : ipx_ethernet_peers) {
+			if (!used[peer.vari]) {
+				used[peer.vari] = true;
+				NE2K_SendIPXFrame(destmac,buf,len,peer.vari);
+			}
+		}
+		return;
+	}
+
+	for (const auto &peer : ipx_ethernet_peers) {
+		if (memcmp(peer.mac,destmac,6) == 0) {
+			default_vari = peer.vari;
+			break;
+		}
+	}
+	NE2K_SendIPXFrame(destmac,buf,len,default_vari);
 }
 # endif
 #endif

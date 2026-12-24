@@ -58,7 +58,7 @@ extern bool ne2k_ipx_redirect;
 bool NE2K_IsInit(void);
 bool NE2K_GetMacAddress(unsigned char *buf);
 bool NE2K_IPXTunnelReady(unsigned char *mac);
-void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned int len);
+void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned int len,unsigned int default_vari);
 
 struct ipxnetaddr {
 	Uint8 netnum[4];   // Both are big endian
@@ -432,6 +432,15 @@ static bool useEthernet(void) {
 	memset(localIpxAddr.netnum, 0, sizeof(localIpxAddr.netnum));
 	memcpy(localIpxAddr.netnode, mac, sizeof(localIpxAddr.netnode));
 	return true;
+}
+
+/* Ethernet frame type for machines that have not sent anything yet */
+static unsigned int ethernetFrameType(void) {
+	const std::string type = static_cast<Section_prop *>(control->GetSection("ipx"))->Get_string("ethernet frame type");
+
+	if(type == "802.3") return IPX_OLD;
+	if(type == "ethernet_ii") return IPX_8137;
+	return IPX_OLD_LLC;
 }
 
 static void handleIpxRequest(void) {
@@ -831,7 +840,7 @@ static void sendPacket(ECBClass* sendecb) {
 		// Nothing routes packets here, so the node address of the destination is the MAC address.
 		// Only for another network it is the address of the router, which the program has to give.
 		const bool othernet = (outbuffer[6] | outbuffer[7] | outbuffer[8] | outbuffer[9]) != 0;
-		NE2K_SendIPX(othernet ? immedAddr : &outbuffer[10], &outbuffer[0], (unsigned int)packetsize);
+		NE2K_SendIPX(othernet ? immedAddr : &outbuffer[10], &outbuffer[0], (unsigned int)packetsize, ethernetFrameType());
 		sendecb->setCompletionFlag(COMP_SUCCESS);
 	}
 	else if(!isloopback) {

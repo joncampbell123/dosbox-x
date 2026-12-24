@@ -1,4 +1,11 @@
 Next version:
+  - [AI] IPX emulation over the NE2000 Ethernet emulation (ETHNET):
+    support all common Ethernet frame types, so that it works with
+    machines that run Novell ODI (IPXODI) or Microsoft (MSIPX) IPX
+    drivers. Each machine gets packets with the frame type that it uses
+    itself. The new [ipx] setting "ethernet frame type" (802.2, 802.3 or
+    ethernet_ii) selects the type for machines that have not sent
+    anything yet.
   - [AI] Configuration tool: moving through the settings with the Tab key no
     longer shifts them to the left.
   - [AI] Configuration tool: settings that are limited to a list of values

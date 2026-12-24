@@ -2,7 +2,10 @@
 ; nasm -f bin -o IPXTEST.COM ipxtest.asm
 ; IPXTEST S  answers each packet with the same data, sent to the node it came from, until a "quit" packet or 60 s
 ; IPXTEST C  finds the other side with a broadcast, then sends packets of 1 to 1024 bytes to it and compares the answers
+; IPXTEST D  the same as C, for a real IPX driver, which needs a valid immediate address
 ; IPXTEST F  sends 50 broadcasts of 1024 bytes without waiting
+; IPXTEST P  sends 50 equal broadcasts, one each timer tick
+; IPXTEST L  counts packets until none arrives for 5 s, prints the count, FAIL if it is not 50
 ; IPXTEST N  checks that sending fails (not connected)
 ; Prints PASS or FAIL, errorlevel 1 if a check fails.
 	cpu 386
@@ -30,6 +33,8 @@ MAXD	equ 1024
 	mov	bx,9			; own address
 	mov	si,local
 	call	far [entry]
+	push	ds
+	pop	es
 	mov	si,m_addr
 	call	puts
 	mov	si,local
@@ -48,6 +53,10 @@ MAXD	equ 1024
 	je	none
 	cmp	al,'F'
 	je	flood
+	cmp	al,'P'
+	je	flood
+	cmp	al,'L'
+	je	count50
 
 ; ---- client
 	call	listen
@@ -92,11 +101,19 @@ MAXD	equ 1024
 	mov	si,m_imm
 	je	fail
 	call	reply_to
+	mov	eax,[rximm]
+	mov	[tximm],eax
+	mov	ax,[rximm+4]
+	mov	[tximm+4],ax
+	mov	al,[82h]
+	and	al,0dfh
+	cmp	al,'D'
+	je	.valid
 	mov	di,tximm		; not a valid address, some programs leave it like that
 	xor	al,al
 	mov	cx,6
 	rep	stosb
-	call	listen
+.valid:	call	listen
 
 	mov	word [txlen],1
 .size:	mov	di,data			; pattern that depends on the size
@@ -123,8 +140,7 @@ MAXD	equ 1024
 	mov	di,rxdata
 	mov	cx,[txlen]
 	repe	cmpsb
-	mov	si,m_data
-	jne	fail
+	jne	baddata
 	inc	word [count]
 	call	listen
 	mov	ax,[txlen]
@@ -145,6 +161,46 @@ MAXD	equ 1024
 	jb	fail
 	mov	si,m_pass
 	jmp	ok
+
+baddata:				; size, offset, sent and received bytes from there
+	dec	si
+	dec	di
+	push	si
+	push	di
+	mov	ax,[txlen]
+	call	hexw
+	mov	ax,si
+	sub	ax,data
+	call	hexw
+	pop	di
+	pop	si
+	mov	cx,8
+	call	dump
+	mov	si,di
+	mov	cx,8
+	call	dump
+	mov	si,m_nl
+	call	puts
+	mov	si,m_data
+	jmp	fail
+
+hexw:	push	ax
+	mov	al,ah
+	call	hex
+	pop	ax
+	call	hex
+	mov	dl,' '
+	mov	ah,2
+	int	21h
+	ret
+
+dump:	lodsb
+	call	hex
+	loop	dump
+	mov	dl,' '
+	mov	ah,2
+	int	21h
+	ret
 
 ; ---- server
 server:	call	listen
@@ -189,8 +245,42 @@ flood:	mov	di,txhdr+10
 .n:	call	send
 	mov	si,m_send
 	jc	fail
-	dec	byte [tries]
+	mov	al,[82h]
+	and	al,0dfh
+	cmp	al,'P'
+	jne	.nw
+	push	es
+	push	40h
+	pop	es
+	mov	ax,[es:6ch]
+.t:	cmp	ax,[es:6ch]
+	je	.t
+	pop	es
+.nw:	dec	byte [tries]
 	jnz	.n
+	mov	si,m_pass
+	jmp	ok
+
+count50:
+	call	listen
+	mov	si,m_ready
+	call	puts
+	mov	word [timeout],728		; 40 s for the first one
+.l:	call	wait_rx
+	jc	.end
+	inc	word [count]
+	call	listen
+	mov	word [timeout],91
+	jmp	.l
+.end:	mov	al,[count+1]
+	call	hex
+	mov	al,[count]
+	call	hex
+	mov	si,m_packets
+	call	puts
+	cmp	word [count],50
+	mov	si,m_count
+	jne	fail
 	mov	si,m_pass
 	jmp	ok
 
@@ -242,17 +332,23 @@ listen:	mov	word [rxecb+4],esr
 	push	ds
 	pop	es
 	call	far [entry]
+	push	ds
+	pop	es
 	ret
 
 wait_rx:				; CF=1: nothing came in [timeout] ticks
-	push	es
+	push	ds			; ES = DS on return, IPX calls can change it
 	push	40h
 	pop	es
 	mov	dx,[es:6ch]
 .w:	cmp	byte [rxecb+8],0
 	je	.got
+	push	dx
 	mov	bx,10
 	call	far [entry]
+	pop	dx
+	push	40h
+	pop	es
 	mov	ax,[es:6ch]
 	sub	ax,dx
 	cmp	ax,[timeout]
@@ -283,6 +379,8 @@ send:	mov	word [txhdr+16],SOCK
 	push	ds
 	pop	es
 	call	far [entry]
+	push	ds
+	pop	es
 	or	al,al
 	jnz	.bad
 .w:	cmp	byte [txecb+8],0
@@ -324,6 +422,8 @@ m_addr	db 'Address ',0
 m_found	db 'Found   ',0
 m_nl	db 13,10,0
 m_ready	db 'Waiting for packets',13,10,0
+m_packets db 'h packets',13,10,0
+m_count	db 'number of packets',13,10,0
 m_pass	db 'PASS',13,10,0
 m_fail	db 'FAIL: ',0
 m_noipx	db 'no IPX',13,10,0
