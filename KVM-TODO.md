@@ -693,6 +693,30 @@ throttles the guest by duty cycle.
     every DOSBox-X run, also with `SDL_AUDIODRIVER=dummy`. After some hundred runs the host's
     sound server (PipeWire) stopped answering, and DOSBox-X waited for it forever at start.
 
+- **Windows XP and Vista (2026-12-24)**: measured where the time goes, with statistics per port
+  in a scratch build (host: Ryzen 9 7940HS, Linux 7.0).
+  - Windows' kernel writes both PIC mask registers (21h, A1h) at each change of the interrupt
+    level: 35.6 million port exits in one Vista installation; the next port (the ACPI timer,
+    830h) had 4.5 million. Now queued (coalesced PIO). While an IRQ is requested that only
+    the masks hold back, `KVM_MaskedIRQBudget()` shortens the guest's run, so that DOSBox-X
+    sees soon that the guest let it through: half the time the IRQ has waited, up to 100 us of
+    emulated time, at least 20 us of guest time, no limit after 60 ms. The limit has to be in
+    emulated time: at `cycles=200000` a millisecond is only 200 us of guest time, and with
+    250 us of guest time as the limit an unmasked IRQ came after 0.39 ms on average, not 0.15.
+    `src/tools/pictest` checks this.
+  - Vista, old and new build at the same time: start to the desktop 39 and 31 s, `dir /s /b
+    c:\windows` 25.0 and 9.7 s, again 17.0 and 6.6 s. Idle 3000 and 700 port exits per second
+    (scratch build). Doom and Quake timed demos, Windows 95 and 98: no difference.
+  - CD-ROM reads by PIO were held to about 3 MB/s by the ISA delay of 660 ns per word, with the
+    host mostly idle. The data ports of a PCI bus master controller have no delay now. Vista
+    Setup had the files expanded after about 5 minutes instead of 18.
+  - Vista uses DMA for a CD-ROM drive only if mode page 2Ah says that it reads DVDs or writes;
+    the drive reports DVD-ROM reading now.
+  - An exit to user space costs 4.1 us on this host with a minimal KVM program, one that KVM
+    handles itself 0.8 us. The kernel's VMSCAPE mitigation (an IBPB before the return to user
+    space) is probably a large part of it; not measured (needs `vmscape=off` at boot).
+  - No gain: queuing 1F4h-1F6h and 174h-176h too.
+
 ## Findings to keep in mind
 
 - **Segment access rights** are kept in `Segs.ar[]` now (VMX format, `include/regs.h`): a
@@ -846,6 +870,12 @@ throttles the guest by duty cycle.
   daylight saving time change, the NE2000 card not working (the test configuration leaves it
   out; AUTOTYPE's Enter dismissed one such dialog), or reinstalling the IDE driver and asking
   to restart. Not investigated yet.
+
+- **Windows XP does not use DMA for the CD-ROM drive** (bus master, secondary channel). Its
+  `atapi.sys` has the check for mode page 2Ah (the function at 1AD10h of the SP3 file), but it
+  was not called, neither in Setup from the CD nor in the graphical part: the caller at 1DD72h
+  skips it depending on three flags, whose meaning is not known. Not tested: an installed XP.
+- **Not tested with the queued mask writes**: Windows 2000, sound recordings compared.
 
 ## Next steps
 
