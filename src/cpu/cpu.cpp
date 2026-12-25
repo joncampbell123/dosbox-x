@@ -1371,9 +1371,11 @@ bool CPU_IO_Exception(Bitu port,Bitu size) {
 	if (cpu.pmode && ((GETFLAG_IOPL<cpu.cpl) || GETFLAG(VM))) {
 		cpu.mpl=0;
 		if (!cpu_tss.is386) goto doexception;
+		/* the offset of the bitmap, and always two bytes of the bitmap, must be within the limit */
+		if (cpu_tss.limit<0x67) goto doexception;
 		PhysPt bwhere=cpu_tss.base+0x66;
 		uint16_t ofs=mem_readw(bwhere);
-		if (ofs>cpu_tss.limit) goto doexception;
+		if ((Bitu)ofs+(port/8)+1u>cpu_tss.limit) goto doexception;
 		bwhere=(PhysPt)(cpu_tss.base+ofs+(port/8));
 		uint16_t map=mem_readw(bwhere);
 		uint16_t mask=(0xffffu >> (16u - size)) << (port & 7u);
@@ -1887,7 +1889,7 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 				 * I/O bitmap in the TSS. A clear bit runs the V86 handler from the vector table at
 				 * linear 0 like real mode; with IOPL<3 the pushed FLAGS has IF=VIF and IOPL 3, and VIF
 				 * is cleared instead of IF. A set bit takes the IDT (IOPL 3) or #GP(0) */
-				if (!cpu_tss.is386) {
+				if (!cpu_tss.is386 || cpu_tss.limit<0x67) {
 					CPU_Exception(EXCEPTION_GP,0);
 					return;
 				}

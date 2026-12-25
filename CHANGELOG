@@ -123,6 +123,11 @@ Next version:
   - [AI] An interrupt or call gate to an inner privilege level causes an
     invalid TSS exception if the TSS is too short to hold the stack
     pointer of that level.
+  - [AI] Port I/O that needs the I/O permission bitmap causes a general
+    protection fault if the part of the bitmap for the port is beyond
+    the limit of the TSS. It was allowed if memory after the TSS
+    happened to be zero.
+  - [AI] core=full checks the I/O permission for INS and OUTS.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
