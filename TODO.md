@@ -150,9 +150,11 @@ CPU), 2026-12-24:
 
 - SSE2 double precision instructions do not set the exception flags of MXCSR
   (the results are right, SSE does set them).
-- The SSE2 integer instructions (66h and an MMX opcode) do not check CR0.TS and
-  CR0.EM: no #NM, so an OS that switches the FPU state lazily can mix up the XMM
-  registers of two programs.
+- [x] The SSE2 integer instructions (66h and an MMX opcode) did not check CR0.TS
+  and CR0.EM, 2026-12-24: no #NM, so an OS that switches the FPU state lazily
+  could mix up the XMM registers of two programs. Invalid forms (like the memory
+  form of PSRLW mm,imm8) still give #NM instead of #UD while CR0.TS is set,
+  harmless.
 - 67h after 66h, F2h or F3h makes the normal core forget the mandatory prefix.
 - 66 0F AE /0 runs as FXSAVE, it is #UD on the host's CPU.
 - PUNPCKLBW/WD/DQ read 8 bytes from memory, the MMX forms should read 4 (segment
