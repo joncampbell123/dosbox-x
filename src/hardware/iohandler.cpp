@@ -508,6 +508,7 @@ void log_io(Bitu width, bool write, Bitu port, Bitu val) {
 IO_SnoopHandler io_snoop_handler = NULL;
 
 void IO_WriteB(Bitu port,uint8_t val) {
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,1);
 	log_io(0, true, port, val);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,1)))) {
 		CPU_ForceV86FakeIO_Out(port,val,1);
@@ -520,6 +521,7 @@ void IO_WriteB(Bitu port,uint8_t val) {
 }
 
 void IO_WriteW(Bitu port,uint16_t val) {
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,2);
 	log_io(1, true, port, val);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,2)))) {
 		CPU_ForceV86FakeIO_Out(port,val,2);
@@ -532,6 +534,7 @@ void IO_WriteW(Bitu port,uint16_t val) {
 }
 
 void IO_WriteD(Bitu port,uint32_t val) {
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,4);
 	log_io(2, true, port, val);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,4)))) {
 		CPU_ForceV86FakeIO_Out(port,val,4);
@@ -545,6 +548,7 @@ void IO_WriteD(Bitu port,uint32_t val) {
 
 uint8_t IO_ReadB(Bitu port) {
 	uint8_t retval;
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,1);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,1)))) {
 		return (uint8_t)CPU_ForceV86FakeIO_In(port,1);
 	}
@@ -559,6 +563,7 @@ uint8_t IO_ReadB(Bitu port) {
 
 uint16_t IO_ReadW(Bitu port) {
 	uint16_t retval;
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,2);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,2)))) {
 		return (uint16_t)CPU_ForceV86FakeIO_In(port,2);
 	}
@@ -573,6 +578,7 @@ uint16_t IO_ReadW(Bitu port) {
 
 uint32_t IO_ReadD(Bitu port) {
 	uint32_t retval;
+	if (GCC_UNLIKELY(cpu_dbg_io)) CPU_DebugIOAccess((uint32_t)port,4);
 	if (GCC_UNLIKELY(GETFLAG(VM) && (CPU_IO_Exception(port,4)))) {
 		return (uint32_t)CPU_ForceV86FakeIO_In(port,4);
 	}

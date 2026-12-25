@@ -267,6 +267,7 @@
 	CASE_0F_B(0x31)												/* RDTSC */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegal_opcode;
+			if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
 			/* Use a fixed number when in auto cycles mode as else the reported value changes constantly */
 			int64_t tsc=CPU_RDTSC();
 			reg_edx=(uint32_t)(tsc>>32);
@@ -351,14 +352,9 @@
 	CASE_0F_B(0x33)												/* RDPMC */
 		{
 			/* Pentium MMX and later. #GP(0) outside ring 0 (V86 mode included) unless CR4.PCE
-			 * is set, and for a counter other than 0 or 1. The performance counters are not
-			 * emulated: they read as 0, as an unprogrammed counter does on a real Pentium MMX
-			 * (checked against real hardware, ECX=2 and 3 fault there). */
+			 * is set, and for a counter that the CPU does not have. */
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
-			if (cpu.pmode && cpu.cpl && !(cpu.cr4 & 0x100)) EXCEPTION(EXCEPTION_GP);
-			if (reg_ecx > 1) EXCEPTION(EXCEPTION_GP);
-			reg_eax = 0;
-			reg_edx = 0;
+			if (!CPU_RDPMC()) EXCEPTION(EXCEPTION_GP);
 		}
 		break;
 #if CPU_CORE >= CPU_ARCHTYPE_386

@@ -124,7 +124,8 @@ static void dyn_mmx_op(Bitu op) {
 	if (decode.modrm.mod < 3) {
 		dyn_fill_ea();
         //dyn_call_function_pagefault_check((void*)&gen_mmx_op, "%I%I%I%Ddr", op, decode.modrm.val, imm, DREG(EA));
-		dyn_mmx_load_tmp64();
+		if (op >= 0x60 && op <= 0x62) dyn_mmx_load_tmp32(); /* PUNPCKLBW/WD/DQ read 4 bytes */
+		else dyn_mmx_load_tmp64();
 		dyn_mmx_mem(op);
 	} else {
         //if ((op == 0x71) || (op == 0x72) || (op == 0x73)) decode_fetchb_imm(imm);

@@ -1452,7 +1452,6 @@ void DrawRegistersUpdateOld(void) {
 	oldcpucpl=cpu.cpl;
 }
 
-extern bool do_pse;
 
 bool CPU_IsHLTed(void);
 
@@ -1528,7 +1527,9 @@ static void DrawRegisters(void) {
 		else if (cpu.code.big) mvwprintw(dbg.win_reg,0,76,"Pr32");
 		else mvwprintw(dbg.win_reg,0,76,"Pr16");
 		if (paging.enabled) {
-			if (do_pse)
+			if (do_pae)
+				mvwprintw(dbg.win_reg,2,60,"PAGEPAE");
+			else if (do_pse)
 				mvwprintw(dbg.win_reg,2,60,"PAGEPSE");
 			else
 				mvwprintw(dbg.win_reg,2,60,"PAGE");
@@ -6209,51 +6210,38 @@ static void LogIDT(void) {
     DEBUG_EndPagedContent();
 }
 
+/* one page; the address of a large page is that of the 4 KB in it */
+static void LogPage(const uint32_t page,const bool all) {
+    uint64_t dir,table;
+    bool large;
+
+    if (!PAGING_GetEntries((LinearPt)page << 12u,dir,table,large)) return;
+    if (!(dir & 1u)) {
+        if (!all) DEBUG_ShowMsg("page %05Xxxx: page table not present, entry %llX",page,(unsigned long long)dir);
+        return;
+    }
+    const uint64_t e = large ? dir : table;
+    if (!(e & 1u) && all) return;
+
+    PageNum phys = page;
+    if (!PAGING_MakePhysPage(phys)) phys = (PageNum)((e & 0xFFFFFFFFFull) >> 12u);
+    DEBUG_ShowMsg("page %05Xxxx -> %04lXxxx  flags [puw] %x:%x::%x:%x::%x:%x [d=%x|a=%x]%s",page,(unsigned long)phys,
+        (unsigned int)(e & 1u),(unsigned int)(dir & 1u),(unsigned int)((e >> 2u) & 1u),(unsigned int)((dir >> 2u) & 1u),
+        (unsigned int)((e >> 1u) & 1u),(unsigned int)((dir >> 1u) & 1u),(unsigned int)((e >> 6u) & 1u),
+        (unsigned int)((e >> 5u) & 1u),large ? " large page" : "");
+}
+
 void LogPages(char* selname) {
     DEBUG_BeginPagedContent();
 
     if (paging.enabled) {
-	    char out1[512];
-	    Bitu sel = GetHexValue(selname,selname);
-	    if ((sel==0x00) && ((*selname==0) || (*selname=='*'))) {
-		    for (unsigned int i=0; i<0xfffff; i++) {
-			    Bitu table_addr=(paging.base.page<<12u)+(i >> 10u)*(Bitu)4u;
-			    X86PageEntry table;
-			    table.load=phys_readd((PhysPt)table_addr);
-			    if (table.block.p) {
-				    X86PageEntry entry;
-				    PhysPt entry_addr=(table.block.base<<12u)+(i & 0x3ffu)* 4u;
-				    entry.load=phys_readd(entry_addr);
-				    if (entry.block.p) {
-					    sprintf(out1,"page %05Xxxx -> %04Xxxx  flags [uw] %x:%x::%x:%x [d=%x|a=%x]",
-							    i,entry.block.base,entry.block.us,table.block.us,
-							    entry.block.wr,table.block.wr,entry.block.d,entry.block.a);
-					    DEBUG_ShowMsg("%s",out1);
-				    }
-			    }
-		    }
-	    } else {
-		    Bitu table_addr=(paging.base.page<<12u)+(sel >> 10u)*4u;
-		    X86PageEntry table;
-		    table.load=phys_readd((PhysPt)table_addr);
-		    if (table.block.p) {
-			    X86PageEntry entry;
-			    Bitu entry_addr=((Bitu)table.block.base<<12u)+(sel & 0x3ffu)*4u;
-			    entry.load=phys_readd((PhysPt)entry_addr);
-			    sprintf(out1,"page %05lXxxx -> %04lXxxx  flags [puw] %x:%x::%x:%x::%x:%x",
-					    (unsigned long)sel,
-					    (unsigned long)entry.block.base,
-					    entry.block.p,table.block.p,entry.block.us,table.block.us,entry.block.wr,table.block.wr);
-			    DEBUG_ShowMsg("%s",out1);
-		    } else {
-			    sprintf(out1,"pagetable %03X not present, flags [puw] %x::%x::%x",
-					    (int)(sel >> 10),
-					    (int)table.block.p,
-					    (int)table.block.us,
-					    (int)table.block.wr);
-			    DEBUG_ShowMsg("%s",out1);
-		    }
-	    }
+        const Bitu sel = GetHexValue(selname,selname);
+        if ((sel==0x00) && ((*selname==0) || (*selname=='*'))) {
+            for (uint32_t i=0; i<=0xfffff; i++) LogPage(i,true);
+        }
+        else {
+            LogPage((uint32_t)(sel & 0xfffffu),false);
+        }
     }
 
     DEBUG_EndPagedContent();

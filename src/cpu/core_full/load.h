@@ -614,6 +614,7 @@ l_M_Ed:
 		continue;
 	case D_RDTSC: {
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegalopcode;
+		if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
 		const int64_t tsc=CPU_RDTSC();
 		reg_edx=(uint32_t)(tsc>>32);
 		reg_eax=(uint32_t)(tsc&0xffffffff);
@@ -633,12 +634,8 @@ l_M_Ed:
 		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 		goto nextopcode;
 	case D_RDPMC:
-		/* see the normal core: the counters are not emulated and read as 0 */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-		if (cpu.pmode && cpu.cpl && !(cpu.cr4 & 0x100)) EXCEPTION(EXCEPTION_GP);
-		if (reg_ecx > 1) EXCEPTION(EXCEPTION_GP);
-		reg_eax=0;
-		reg_edx=0;
+		if (!CPU_RDPMC()) EXCEPTION(EXCEPTION_GP);
 		goto nextopcode;
 	case D_SYSENTER:
 	case D_SYSEXIT:

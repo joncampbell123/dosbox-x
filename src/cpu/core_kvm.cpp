@@ -544,9 +544,9 @@ static void KVM_SegmentFromKVM(const struct kvm_segment &k,CPU_FullSegment &f) {
 	f.unusable = k.unusable != 0;
 }
 
-/* The MSRs the state has: SYSENTER CS, ESP, EIP */
+/* The MSRs the state has: SYSENTER CS, ESP, EIP, PAT */
 struct KVM_MSRs {
-	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 3 * sizeof(struct kvm_msr_entry)];
+	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 4 * sizeof(struct kvm_msr_entry)];
 	struct kvm_msrs*	h;
 	struct kvm_msr_entry*	e;
 
@@ -554,8 +554,8 @@ struct KVM_MSRs {
 		memset(buf,0,sizeof(buf));
 		h = (struct kvm_msrs*)buf;
 		e = (struct kvm_msr_entry*)(buf + sizeof(struct kvm_msrs));
-		h->nmsrs = 3;
-		e[0].index = 0x174; e[1].index = 0x175; e[2].index = 0x176;
+		h->nmsrs = 4;
+		e[0].index = 0x174; e[1].index = 0x175; e[2].index = 0x176; e[3].index = 0x277;
 	}
 };
 
@@ -698,7 +698,8 @@ static bool KVM_PutState(bool regs,bool rest) {
 		m.e[0].data = st.sysenter_cs;
 		m.e[1].data = st.sysenter_esp;
 		m.e[2].data = st.sysenter_eip;
-		if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 3) return false;
+		m.e[3].data = st.pat;
+		if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 4) return false;
 	}
 
 	return true;
@@ -753,10 +754,11 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.dr[6] = (uint32_t)d.dr6; st.dr[7] = (uint32_t)d.dr7;
 
 		KVM_MSRs m;
-		if (ioctl(kvm.vcpu,KVM_GET_MSRS,m.h) != 3) return false;
+		if (ioctl(kvm.vcpu,KVM_GET_MSRS,m.h) != 4) return false;
 		st.sysenter_cs = (uint32_t)m.e[0].data;
 		st.sysenter_esp = (uint32_t)m.e[1].data;
 		st.sysenter_eip = (uint32_t)m.e[2].data;
+		st.pat = m.e[3].data;
 	}
 
 	CPU_SetFullState(st);
@@ -836,6 +838,9 @@ static void KVM_TimerDisarm(void) {
 static void KVM_FlushWrites(void);
 static void KVM_HandleIO(void);
 static void KVM_HandleMMIO(void);
+#ifdef KVM_CAP_X86_USER_SPACE_MSR
+static void KVM_HandleMSR(void);
+#endif
 
 /* The I/O or MMIO access of an exit that came when the emulated time had run out (see KVM_Run())
  * is done after the events that were due, before anything else uses the vCPU or the exit data */
@@ -1712,6 +1717,13 @@ static Bits KVM_Run(void) {
 				kvm.pending = true;
 				KVM_HandleMMIO();
 				break;
+#ifdef KVM_CAP_X86_USER_SPACE_MSR
+			case KVM_EXIT_X86_RDMSR:
+			case KVM_EXIT_X86_WRMSR:
+				kvm.pending = true;
+				KVM_HandleMSR();
+				break;
+#endif
 			case KVM_EXIT_INTR:
 				break;
 			case KVM_EXIT_IRQ_WINDOW_OPEN:
@@ -1931,7 +1943,14 @@ static bool KVM_SetCPUID(std::string &reason) {
 	reg_eax = 0; reg_ecx = 0;
 	if (CPU_CPUID()) {
 		const uint32_t max_leaf = reg_eax;
-		for (uint32_t leaf=0;leaf <= max_leaf && leaf < 32;leaf++) {
+		uint32_t max_ext = 0;
+		if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) { /* the only one with extended leaves */
+			reg_eax = 0x80000000u;
+			CPU_CPUID();
+			max_ext = reg_eax;
+		}
+		for (uint32_t leaf=0;(leaf <= max_leaf && leaf < 32) || (leaf >= 0x80000000u && leaf <= max_ext);
+			leaf = (leaf == max_leaf && max_ext != 0) ? 0x80000000u : leaf + 1u) {
 			reg_eax = leaf; reg_ebx = 0; reg_ecx = 0; reg_edx = 0;
 			CPU_CPUID();
 
@@ -1968,6 +1987,58 @@ static bool KVM_SetCPUID(std::string &reason) {
 	}
 
 	return true;
+}
+
+#ifdef KVM_CAP_X86_USER_SPACE_MSR
+/* RDMSR or WRMSR of an MSR that DOSBox-X has and KVM does not (see KVM_SetMSRFilter()) */
+static void KVM_HandleMSR(void) {
+	struct kvm_run *run = kvm.run;
+	const uint32_t save_eax = reg_eax,save_ecx = reg_ecx,save_edx = reg_edx;
+	const bool write = run->exit_reason == KVM_EXIT_X86_WRMSR;
+
+	reg_ecx = run->msr.index;
+	reg_eax = (uint32_t)run->msr.data; reg_edx = (uint32_t)(run->msr.data >> 32u);
+	run->msr.error = (write ? CPU_WRMSR() : CPU_RDMSR()) ? 0 : 1; /* 1: #GP */
+	if (!write) run->msr.data = ((uint64_t)reg_edx << 32u) | reg_eax;
+	reg_eax = save_eax; reg_ecx = save_ecx; reg_edx = save_edx;
+}
+#endif
+
+/* The MSRs KVM does not know, and those of the Pentium 4 that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
+ * the same on all cores and in save states. Without this (Linux before 5.10) KVM raises #GP for what it does not know. */
+static void KVM_SetMSRFilter(void) {
+#ifdef KVM_CAP_X86_USER_SPACE_MSR
+	if (ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_X86_USER_SPACE_MSR) <= 0 ||
+		ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_X86_MSR_FILTER) <= 0) return;
+
+	struct kvm_enable_cap cap;
+	memset(&cap,0,sizeof(cap));
+	cap.cap = KVM_CAP_X86_USER_SPACE_MSR;
+	cap.args[0] = KVM_MSR_EXIT_REASON_UNKNOWN | KVM_MSR_EXIT_REASON_FILTER;
+	if (ioctl(kvm.vm,KVM_ENABLE_CAP,&cap) < 0) return;
+
+	/* a clear bit: exit */
+	static uint8_t bitmap[0x600 / 8];
+	bool any = false;
+	memset(bitmap,0xFF,sizeof(bitmap));
+	for (uint32_t i=0;i < 0x600;i++) {
+		if (CPU_P4_OwnsMSR(i)) {
+			bitmap[i >> 3u] &= (uint8_t)~(1u << (i & 7u));
+			any = true;
+		}
+	}
+	if (!any) return;
+
+	struct kvm_msr_filter filter;
+	memset(&filter,0,sizeof(filter));
+	filter.flags = KVM_MSR_FILTER_DEFAULT_ALLOW;
+	filter.ranges[0].flags = KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE;
+	filter.ranges[0].nmsrs = 0x600;
+	filter.ranges[0].base = 0;
+	filter.ranges[0].bitmap = bitmap;
+	if (ioctl(kvm.vm,KVM_X86_SET_MSR_FILTER,&filter) < 0)
+		LOG_MSG("%s",KVM_Error("KVM_X86_SET_MSR_FILTER").c_str());
+#endif
 }
 
 /* What a write queued in the coalesced MMIO ring costs: an exit that KVM handles itself, which
@@ -2105,6 +2176,14 @@ bool KVM_CoreInit(std::string &reason) {
 	if (!KVM_SetCPUID(reason)) {
 		KVM_CoreShutdown();
 		return false;
+	}
+	KVM_SetMSRFilter();
+
+	/* There is no local APIC. KVM starts with the enable bit of its base register set, and shows an APIC in CPUID then. */
+	struct kvm_sregs apic;
+	if (ioctl(kvm.vcpu,KVM_GET_SREGS,&apic) >= 0 && (apic.apic_base & 0x800u)) {
+		apic.apic_base &= ~(uint64_t)0x800u;
+		if (ioctl(kvm.vcpu,KVM_SET_SREGS,&apic) < 0) LOG_MSG("%s",KVM_Error("KVM_SET_SREGS (APIC base)").c_str());
 	}
 
 	/* the registers through kvm_run if the host can (KVM_CAP_SYNC_REGS), starting from the

@@ -169,6 +169,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 13 MOVLPS r/m, reg */
+				if (rm >= 0xc0) goto illegal_opcode;
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					goto illegal_opcode;
@@ -180,6 +181,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 13 MOVLPD m64, reg */
+				if (rm >= 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
@@ -303,6 +305,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 17 MOVHPS r/m, reg */
+				if (rm >= 0xc0) goto illegal_opcode;
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					goto illegal_opcode;
@@ -312,6 +315,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 17 MOVHPD m64, reg */
+				if (rm >= 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
@@ -466,6 +470,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 2B MOVNTPS r/m, reg */
+				if (rm >= 0xc0) goto illegal_opcode;
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					goto illegal_opcode;
@@ -477,6 +482,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 2B MOVNTPD m128, reg */
+				if (rm >= 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
 				{
@@ -680,6 +686,7 @@
 
 		switch (last_prefix) {
 			case MP_NONE:									/* 0F 50 MOVMSKPS reg, r/m */
+				if (rm < 0xc0) goto illegal_opcode;
 				SSE_PROLOGUE();
 				if (rm >= 0xc0)
 					SSE_MOVMSKPS(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
@@ -687,6 +694,7 @@
 					goto illegal_opcode;
 				break;
 			case MP_66:									/* 66 0F 50 MOVMSKPD reg32, xmm */
+				if (rm < 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0)
 					SSE2_MOVMSKPD(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
@@ -1465,7 +1473,7 @@
 			src.q = reg_mmx[rm&7]->q;
 		} else {
 			GetEAa;
-			src.q = LoadMq(eaa);
+			src.q = LoadMd(eaa);	/* only 4 bytes */
 		}
 		dest->ub.b7 = src.ub.b3;
 		dest->ub.b6 = dest->ub.b3;
@@ -1507,7 +1515,7 @@
 			src.q = reg_mmx[rm&7]->q;
 		} else {
 			GetEAa;
-			src.q = LoadMq(eaa);
+			src.q = LoadMd(eaa);	/* only 4 bytes */
 		}
 		dest->uw.w3 = src.uw.w1;
 		dest->uw.w2 = dest->uw.w1;
@@ -1545,7 +1553,7 @@
 			src.q=reg_mmx[rm&7]->q;
 		} else {
 			GetEAa;
-			src.q = LoadMq(eaa);
+			src.q = LoadMd(eaa);	/* only 4 bytes */
 		}
 		dest->ud.d1 = src.ud.d0;
 		dest->fpu.e = 0xFFFF;
@@ -2054,19 +2062,20 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
-			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
-			if (rm < 0xc0) goto illegal_opcode;
 			const uint8_t shiftop = (rm >> 3) & 7;
+			/* 2: right, 4: arithmetic right, 6: left; 73h has 3 and 7 (bytes) instead of 4 */
+			if (rm < 0xc0 || !((0x54u >> shiftop) & 1u)) goto illegal_opcode;
+			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			const uint8_t shiftn = Fetchb();
 			if (!SSE2_PSHIFTI(0x71,shiftop,fpu.xmmreg[rm & 7],shiftn)) goto illegal_opcode;
 			break;
 		}
-		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 		GetRM;
 		uint8_t op=(rm>>3)&7;
 		/* register operand only, memory forms and the other /reg values are #UD (real Pentium MMX) */
 		if (rm < 0xc0 || (op != 2 && op != 4 && op != 6)) goto illegal_opcode;
+		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 		EnterMMX();
 		uint8_t shift=(uint8_t)Fetchb();
 		MMX_reg* dest=reg_mmx[rm&7];
@@ -2115,19 +2124,20 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
-			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
-			if (rm < 0xc0) goto illegal_opcode;
 			const uint8_t shiftop = (rm >> 3) & 7;
+			/* 2: right, 4: arithmetic right, 6: left; 73h has 3 and 7 (bytes) instead of 4 */
+			if (rm < 0xc0 || !((0x54u >> shiftop) & 1u)) goto illegal_opcode;
+			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			const uint8_t shiftn = Fetchb();
 			if (!SSE2_PSHIFTI(0x72,shiftop,fpu.xmmreg[rm & 7],shiftn)) goto illegal_opcode;
 			break;
 		}
-		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 		GetRM;
 		uint8_t op=(rm>>3)&7;
 		/* register operand only, memory forms and the other /reg values are #UD (real Pentium MMX) */
 		if (rm < 0xc0 || (op != 2 && op != 4 && op != 6)) goto illegal_opcode;
+		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 		EnterMMX();
 		uint8_t shift=(uint8_t)Fetchb();
 		MMX_reg* dest=reg_mmx[rm&7];
@@ -2168,19 +2178,20 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
-			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
-			if (rm < 0xc0) goto illegal_opcode;
 			const uint8_t shiftop = (rm >> 3) & 7;
+			/* 2: right, 4: arithmetic right, 6: left; 73h has 3 and 7 (bytes) instead of 4 */
+			if (rm < 0xc0 || !((0xCCu >> shiftop) & 1u)) goto illegal_opcode;
+			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			const uint8_t shiftn = Fetchb();
 			if (!SSE2_PSHIFTI(0x73,shiftop,fpu.xmmreg[rm & 7],shiftn)) goto illegal_opcode;
 			break;
 		}
-		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 		GetRM;
 		uint8_t op=(rm>>3)&7;
 		/* register operand only, memory forms and the other /reg values are #UD (real Pentium MMX) */
 		if (rm < 0xc0 || (op != 2 && op != 6)) goto illegal_opcode;
+		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 		EnterMMX();
 		uint8_t shift=(uint8_t)Fetchb();
 		MMX_reg* dest=reg_mmx[rm&7];
@@ -2402,6 +2413,9 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 
+			/* 66h, F2h and F3h make other instructions of it, which came later (CLFLUSHOPT, FS.base) */
+			if (last_prefix != MP_NONE) goto illegal_opcode;
+
 			switch (reg) {
 				case 0:
 					if (rm < 0xC0) {							/* 0F AE /0 FXSAVE <m> */
@@ -2575,7 +2589,7 @@
 					MMX_PINSRW(*reg_mmx[reg],cpu_regs.regs[rm & 7].dword[0],imm);
 				} else {
 					GetEAa;
-					src = LoadMd(eaa);
+					src = LoadMw(eaa);
 					imm = Fetchb();
 					MMX_PINSRW(*reg_mmx[reg],src,imm);
 				}
@@ -2587,7 +2601,7 @@
 					SSE_PINSRW(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0],imm);
 				} else {
 					GetEAa;
-					src = LoadMd(eaa);
+					src = LoadMw(eaa);
 					imm = Fetchb();
 					SSE_PINSRW(fpu.xmmreg[reg],src,imm);
 				}
@@ -2605,7 +2619,7 @@
 
 		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F C5 PEXTRW reg, r/m, imm8 */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || rm < 0xc0) goto illegal_opcode;
 				if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 				EnterMMX();
 				if (rm >= 0xc0) {
@@ -2616,6 +2630,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F C5 PEXTRW reg, r/m, imm8 */
+				if (rm < 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
@@ -2863,10 +2878,10 @@
 	CASE_0F_MMX(0xd6)												/* 66 0F D6 MOVQ xmm/m64, reg */
 	{
 		if (last_prefix == MP_F3 || last_prefix == MP_F2) {		/* F3 0F D6 MOVQ2DQ reg, mm; F2 0F D6 MOVDQ2Q mm, r/m */
-			SSE2_PROLOGUE();
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm < 0xc0) goto illegal_opcode;
+			SSE2_PROLOGUE();
 			if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 			EnterMMX();
 			if (last_prefix == MP_F3) {
@@ -2898,7 +2913,7 @@
 
 		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F D7 PMOVMSKB reg, r/m */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || rm < 0xc0) goto illegal_opcode;
 				if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 				EnterMMX();
 				if (rm >= 0xc0)
@@ -2907,6 +2922,7 @@
 					goto illegal_opcode;
 				break;
 			case MP_66:									/* 66 0F D7 PMOVMSKB reg, r/m */
+				if (rm < 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0)
 					SSE_PMOVMSKB(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
@@ -3030,6 +3046,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
 					SSE_PMINUB(fpu.xmmreg[reg],sxmm);
@@ -3180,6 +3197,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg smmx;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					smmx.u64[0] = LoadMq(eaa);
 					smmx.u64[1] = LoadMq(eaa+8u);
 					SSE_PMAXUB(fpu.xmmreg[reg],smmx);
@@ -3250,6 +3268,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg smmx;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					smmx.u64[0] = LoadMq(eaa);
 					smmx.u64[1] = LoadMq(eaa+8u);
 					SSE_PAVGB(fpu.xmmreg[reg],smmx);
@@ -3373,6 +3392,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg smmx;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					smmx.u64[0] = LoadMq(eaa);
 					smmx.u64[1] = LoadMq(eaa+8u);
 					SSE_PAVGW(fpu.xmmreg[reg],smmx);
@@ -3409,6 +3429,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
 					SSE_PMULHUW(fpu.xmmreg[reg],sxmm);
@@ -3516,7 +3537,7 @@
 
 		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F E7 MOVNTQ r/m, reg */
-				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || rm >= 0xc0) goto illegal_opcode;
 				if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 				EnterMMX();
 				if (rm >= 0xc0) {
@@ -3647,6 +3668,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
 					SSE_PMINSW(fpu.xmmreg[reg],sxmm);
@@ -3797,6 +3819,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
 					SSE_PMAXSW(fpu.xmmreg[reg],sxmm);
@@ -4066,6 +4089,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
+					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
 					SSE_PSADBW(fpu.xmmreg[reg],sxmm);
@@ -4084,7 +4108,7 @@
 		switch (CPU_SSE2() ? last_prefix : (uint8_t)MP_NONE) {	/* without SSE2 the CPU ignores 66h/F2h/F3h */
 			case MP_NONE:									/* 0F F7 MASKMOVQ reg, r/m */
 				if (rm >= 0xc0) {
-					if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto illegal_opcode;
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII || rm < 0xc0) goto illegal_opcode;
 					if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 					EnterMMX();
 					/* the MSB of each byte in second operand indicates whether to write the corresponding byte value from the first operand
@@ -4108,6 +4132,7 @@
 				}
 				break;
 			case MP_66:									/* 66 0F F7 MASKMOVDQU reg, r/m */
+				if (rm < 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					PhysPt aa = BaseDS + (reg_edi & AddrMaskTable[TEST_PREFIX_ADDR]);

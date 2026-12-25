@@ -75,6 +75,7 @@ struct CPU_FullState {
 
 	/* model specific registers */
 	uint32_t	sysenter_cs,sysenter_esp,sysenter_eip;
+	uint64_t	pat;		/* page attribute table, only cputype=pentium_4 can change it */
 };
 
 void CPU_GetFullState(CPU_FullState &state);

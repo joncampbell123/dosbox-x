@@ -43,6 +43,11 @@ for cpu in pentium_mmx pentium_iii pentium_4; do
 	done
 	echo "$line"
 done
+line="P4SYS pentium_4:"
+for core in normal dynamic_x86 dynamic_rec full; do
+	line="$line $core=$(run P4SYS.COM $core pentium_4 'fixed 50000')"
+done
+echo "$line"
 for cpu in 486 pentium ppro_slow; do
 	line="CMOV $cpu:"
 	for core in normal dynamic_x86 dynamic_rec full; do

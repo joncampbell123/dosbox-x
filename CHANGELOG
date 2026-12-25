@@ -165,6 +165,31 @@ Next version:
     to lower it lowered it for all, and the interrupt of the other was
     lost. This applies to [ac97], [hdaudio], [sblive], [audiopci],
     [scsi], [ne2000] and the ACPI interrupt.
+  - [AI] Pentium 4 (cputype=pentium_4): the system side of the CPU is
+    emulated now. PAE paging with 4 KB and 2 MB pages and physical
+    addresses up to 64 GB, global pages, the memory type range
+    registers, the page attribute table, the machine check registers and
+    the other MSRs of the Pentium 4, which keep their values without
+    having an effect. Reserved bits in the control registers raise #GP.
+    CPUID reports these features, the caches of a Northwood, and the
+    brand string. Windows 2000 and XP run with /PAE. There is no local
+    APIC. The CPU type is in the menu as well.
+  - [AI] RDTSC at CPL > 0 raises #GP if CR4.TSD is set.
+    cputype=pentium_4 has the debug extensions: breakpoints on I/O
+    ports, and DR4 and DR5 are invalid with CR4.DE set.
+  - [AI] MMX and SSE: an address size prefix (67h) after 66h, F2h or F3h
+    no longer changes the instruction. 66h PMINUB, PMAXUB, PAVGB, PAVGW,
+    PMULHUW, PMINSW, PMAXSW and PSADBW raise #GP for a memory operand
+    that is not aligned. PUNPCKLBW, PUNPCKLWD and PUNPCKLDQ with MMX
+    registers read 4 bytes and PINSRW reads 2 bytes from memory. Invalid
+    forms raise an invalid opcode exception also when CR0.TS is set, and
+    FXSAVE, FXRSTOR, LDMXCSR and STMXCSR with a 66h, F2h or F3h prefix
+    always do.
+  - [AI] KVM core (core=kvm): CPUID no longer shows a local APIC, which
+    is not emulated. MSRs that KVM does not know are handled by DOSBox-X
+    as on the other cores.
+  - [AI] Debugger: the PAGING command shows large pages and page tables
+    with PAE.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

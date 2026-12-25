@@ -209,6 +209,7 @@ void CPU_GetFullState(CPU_FullState &state) {
 	state.sysenter_cs = cpu_sep_cs;
 	state.sysenter_esp = cpu_sep_esp;
 	state.sysenter_eip = cpu_sep_eip;
+	state.pat = CPU_GetPAT();
 }
 
 void CPU_SetFullState(const CPU_FullState &state) {
@@ -279,6 +280,7 @@ void CPU_SetFullState(const CPU_FullState &state) {
 	cpu_sep_cs = (uint16_t)state.sysenter_cs;
 	cpu_sep_esp = state.sysenter_esp;
 	cpu_sep_eip = state.sysenter_eip;
+	CPU_SetPAT(state.pat);
 }
 
 static std::string SegmentToString(const char *name,const CPU_FullSegment &seg) {

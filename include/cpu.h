@@ -188,6 +188,15 @@ extern bool cpu_dbg_active;
 Bits CPU_Debug_Run(void);
 void CPU_DebugRegsChanged(void);
 void CPU_DebugDataAccess(const LinearPt addr,const uint32_t size,const bool write);
+extern bool cpu_dbg_io;		/* a breakpoint on an I/O port is enabled: call CPU_DebugIOAccess() */
+void CPU_DebugIOAccess(const uint32_t port,const uint32_t size);
+/* these return false for #GP */
+bool CPU_RDMSR(void);
+bool CPU_WRMSR(void);
+bool CPU_RDPMC(void);
+uint64_t CPU_GetPAT(void);
+void CPU_SetPAT(const uint64_t pat);
+bool CPU_P4_OwnsMSR(const uint32_t index);
 
 void CPU_Enable_SkipAutoAdjust(void);
 void CPU_Disable_SkipAutoAdjust(void);

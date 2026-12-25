@@ -366,7 +366,6 @@
         goto illegal_opcode;
 #endif
 #if CPU_CORE >= CPU_ARCHTYPE_386
-		REMEMBER_PREFIX(MP_NONE);
 		DO_PREFIX_ADDR();
 #endif
 	CASE_W(0x68)												/* PUSH Iw */

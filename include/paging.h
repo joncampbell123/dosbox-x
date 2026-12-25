@@ -42,6 +42,7 @@ static const Bitu MEMMASK_ISA_20BIT = 0x000000FFU; /* ISA 20-bit decode (20 - 12
 static const Bitu MEMMASK_ISA_24BIT = 0x00000FFFU; /* ISA 24-bit decode (24 - 12 = 12) */
 static const Bitu MEMMASK_FULL      = 0x000FFFFFU; /* full 32-bit decode (32 - 12 = 20) */
 
+extern bool do_pse,do_pae;	/* CR4.PSE, CR4.PAE */
 extern uint8_t enable_pse_extmask;
 
 /* WARNING: Will only produce a correct result if 'x' is a nonzero power of two.
@@ -251,6 +252,8 @@ void PAGING_DebugSetPages(const uint32_t *pages,unsigned int count);
 
 Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
+bool PAGING_CheckPDPTEs(uint32_t cr3);	/* false: MOV to a control register is #GP */
+bool PAGING_GetEntries(LinearPt lin_addr,uint64_t &dir,uint64_t &table,bool &large);
 void PAGING_InitTLB(void);
 void PAGING_ClearTLB(void);
 /* page faults whose handler runs in a nested loop (see PAGING_NewPageFault()) */

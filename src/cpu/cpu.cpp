@@ -101,6 +101,8 @@ void CPU_SetSegNullHidden(SegNames seg) {
 bool do_lds_wraparound = true;
 
 bool do_pse = false;
+bool do_pae = false;
+static bool p4_msr_valid = false; /* false after a reset, see CPU_P4_InitMSRs() */
 bool enable_pse = false;
 uint8_t enable_pse_extbits = 0;
 uint8_t enable_pse_extmask = 0;
@@ -116,6 +118,12 @@ bool enable_vme = true;
  * table; CR4.PVI gives ring 3 protected mode code VIF for CLI and STI. Checked on a real Pentium III. */
 static inline bool CPU_HasVME(void) {
 	return enable_vme && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
+}
+
+/* The parts of the Pentium 4 that only cputype=pentium_4 has: PAE, global pages, the MTRRs and the other MSRs,
+ * machine check, debug extensions, checks of the reserved bits of the control registers. */
+static inline bool CPU_IsPentium4(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4;
 }
 
 static inline bool CPU_VME_Active(void) {
@@ -401,6 +409,9 @@ void menu_update_cputype(void) {
         refresh_item(mainMenu);
     mainMenu.get_item("cputype_pentium_iii").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMIII).
+        refresh_item(mainMenu);
+    mainMenu.get_item("cputype_pentium_4").
+        check(CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4).
         refresh_item(mainMenu);
     mainMenu.get_item("cputype_experimental").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL).
@@ -1451,15 +1462,22 @@ static uint32_t cpu_dbg_pending = 0;
 
 static struct CPU_DebugBP {
 	bool		on;
-	uint8_t		rw;		/* 0 = execute, 1 = write, 3 = read/write (2 = I/O, not emulated) */
+	uint8_t		rw;		/* 0 = execute, 1 = write, 2 = I/O, 3 = read/write */
 	uint32_t	addr,len;
 } cpu_dbg_bp[4];
+
+bool cpu_dbg_io = false; /* a breakpoint on an I/O port is enabled */
+
+/* debug extensions: I/O breakpoints, and DR4 and DR5 are #UD */
+static inline bool CPU_DE_Active(void) {
+	return (cpu.cr4 & 8u) && CPU_IsPentium4();
+}
 
 void CPU_DebugRegsChanged(void) {
 	static const uint32_t lens[4] = { 1,2,8,4 };
 	uint32_t pages[4];
 	unsigned int npages = 0;
-	bool active = false;
+	bool active = false,io = false;
 
 	for (unsigned int i=0;i < 4;i++) {
 		CPU_DebugBP &bp = cpu_dbg_bp[i];
@@ -1468,14 +1486,18 @@ void CPU_DebugRegsChanged(void) {
 		bp.rw = (uint8_t)((cpu.drx[7] >> (16u + i * 4u)) & 3u);
 		bp.len = lens[(cpu.drx[7] >> (18u + i * 4u)) & 3u];
 		bp.addr = cpu.drx[i] & ~(bp.len - 1u);
-		if (bp.on && bp.rw == 2) bp.on = false;
-		if (bp.on) {
+		if (bp.rw == 2) { /* I/O, with CR4.DE. The address is the port */
+			if (!CPU_DE_Active()) bp.on = false;
+			if (bp.on) active = io = true;
+		}
+		else if (bp.on) {
 			active = true;
 			if (bp.rw != 0) pages[npages++] = bp.addr >> 12u;
 		}
 	}
 
 	cpu_dbg_active = active;
+	cpu_dbg_io = io;
 	PAGING_DebugSetPages(pages,npages);
 
 	/* end the decoder's time slice after this instruction, so that the main loop
@@ -1492,6 +1514,17 @@ void CPU_DebugDataAccess(const LinearPt addr,const uint32_t size,const bool writ
 
 		if (bp.on && (bp.rw == 3 || (bp.rw == 1 && write)) &&
 			addr < bp.addr + bp.len && addr + size > bp.addr)
+			cpu_dbg_pending |= 1u << i;
+	}
+}
+
+/* called for an access to an I/O port while cpu_dbg_io is set */
+void CPU_DebugIOAccess(const uint32_t port,const uint32_t size) {
+	if (!cpu_dbg_in_step) return;
+	for (unsigned int i=0;i < 4;i++) {
+		const CPU_DebugBP &bp = cpu_dbg_bp[i];
+
+		if (bp.on && bp.rw == 2 && port < bp.addr + bp.len && port + size > bp.addr)
 			cpu_dbg_pending |= 1u << i;
 	}
 }
@@ -3342,7 +3375,7 @@ void CPU_Snap_Back_To_Real_Mode() {
 	snap_cpu_saved_cr2 = (uint32_t)paging.cr2;
 	snap_cpu_saved_cr3 = (uint32_t)paging.cr3;
 	snap_cpu_saved_cr4 = (uint32_t)cpu.cr4;
-	do_pse = false;
+	do_pse = do_pae = false;
 
 	CPU_SET_CRX(0,0);	/* force CPU to real mode */
 	CPU_SET_CRX(2,0);	/* disable paging */
@@ -3462,8 +3495,15 @@ void CPU_SET_CRX(Bitu cr,Bitu value) {
 			PAGING_SetDirBase(value);
 			break;
 		case 4:
-			if (enable_pse) do_pse = !!(value & 0x10);
-			cpu.cr4=value;
+			{
+				const Bitu changed = cpu.cr4 ^ value;
+				if (enable_pse) do_pse = !!(value & 0x10);
+				do_pae = (value & 0x20) && CPU_IsPentium4();
+				cpu.cr4=value;
+				/* PSE, PAE and PGE flush the TLB */
+				if ((changed & 0xB0u) && CPU_IsPentium4() && paging.enabled) PAGING_ClearTLB();
+				if ((changed & 8u) && CPU_IsPentium4() && (cpu.drx[7] & 0xFFu)) CPU_DebugRegsChanged();
+			}
 			break;
 		default:
 			LOG(LOG_CPU,LOG_ERROR)("Unhandled MOV CR%d,%X",cr,value);
@@ -3478,6 +3518,25 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 	if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) {
 		if (cr==4) return CPU_PrepareException(EXCEPTION_UD,0);
 	}
+	if (CPU_IsPentium4()) {
+		bool load_pdptes = false;
+		if (cr == 0) {
+			/* paging without protected mode, NW without CD */
+			if ((value & 0x80000001u) == 0x80000000u || (value & 0x60000000u) == 0x20000000u)
+				return CPU_PrepareException(EXCEPTION_GP,0);
+			load_pdptes = (value & 0x80000000u) && !paging.enabled && (cpu.cr4 & 0x20u);
+		}
+		else if (cr == 3) {
+			load_pdptes = paging.enabled && (cpu.cr4 & 0x20u);
+		}
+		else if (cr == 4) {
+			/* 7FFh: all bits up to OSXMMEXCPT */
+			if (value & ~(Bitu)0x7FFu) return CPU_PrepareException(EXCEPTION_GP,0);
+			load_pdptes = paging.enabled && (value & 0x20u) && ((value ^ cpu.cr4) & 0xB0u);
+		}
+		if (load_pdptes && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
+			return CPU_PrepareException(EXCEPTION_GP,0);
+	}
 	CPU_SET_CRX(cr,value);
 	return false;
 }
@@ -3491,6 +3550,8 @@ Bitu CPU_GET_CRX(Bitu cr) {
 		case 2:
 			return paging.cr2;
 		case 3:
+			/* with PAE bits 5 to 11 are part of the address */
+			if (CPU_IsPentium4()) return PAGING_GetDirBase();
 			return PAGING_GetDirBase() & 0xfffff000;
 		case 4:
 			return cpu.cr4;
@@ -3515,6 +3576,7 @@ bool CPU_READ_CRX(Bitu cr,uint32_t & retvalue) {
 
 bool CPU_WRITE_DRX(Bitu dr,Bitu value) {
 	/* Check if privileged to access control registers */
+	if ((dr == 4 || dr == 5) && CPU_DE_Active()) return CPU_PrepareException(EXCEPTION_UD,0);
 	if (cpu.pmode && (cpu.cpl>0)) return CPU_PrepareException(EXCEPTION_GP,0);
 	UNBLOCKED_LOG(LOG_CPU,LOG_DEBUG)("386 debug write to DR%d = %X",(unsigned int)dr,(unsigned int)value);
 	switch (dr) {
@@ -3547,6 +3609,7 @@ bool CPU_WRITE_DRX(Bitu dr,Bitu value) {
 }
 
 bool CPU_READ_DRX(Bitu dr,uint32_t & retvalue) {
+	if ((dr == 4 || dr == 5) && CPU_DE_Active()) return CPU_PrepareException(EXCEPTION_UD,0);
 	/* Check if privileged to access control registers */
 	if (cpu.pmode && (cpu.cpl>0)) return CPU_PrepareException(EXCEPTION_GP,0);
 	switch (dr) {
@@ -3952,12 +4015,15 @@ bool CPU_CPUID(void) {
 	 *      the value of reg_eax. */
 	if (CPU_ArchitectureType < CPU_ARCHTYPE_486NEW) return false;
 
+	/* the Pentium 4 answers a leaf that it does not have with the last basic one */
+	if (CPU_IsPentium4() && (reg_eax >= 0x80000000u ? reg_eax > 0x80000004u : reg_eax > 2u)) reg_eax = 2;
+
 	switch (reg_eax) {
 		case 0:	/* Vendor ID String and maximum level? */
 			if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMIII)
 				reg_eax=p3psn.enabled?3:2;  /* Maximum level: 2 when the serial number is disabled, as on a real Pentium III */
 			else if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4)
-				reg_eax=3;  /* Maximum level */
+				reg_eax=2;  /* Maximum level */
 			else
 				reg_eax=1;  /* Maximum level */
 			if (cpu_custom_cpuid[0] != 0) {
@@ -4039,7 +4105,11 @@ bool CPU_CPUID(void) {
 				reg_eax=CPU_Signature();
 				reg_ebx=0x0809;			/* brand id 9, CLFLUSH line size 64 */
 				reg_ecx=0;			/* No SSE3 */
-				reg_edx=0x07888011;	/* FPU+TimeStamp/RDTSC+SSE+SSE2+FXSAVE/FXRESTOR+CLFLUSH */
+				/* A real one has 3FEBFBFFh. Not here, because it is not emulated: local APIC (200h), debug
+				 * store (200000h), clock modulation (400000h), Hyper-Threading (10000000h) and the thermal
+				 * monitor (20000000h). */
+				reg_edx=0x0F88A055|(enable_fpu?1:0);	/* DE+TimeStamp/RDTSC+PAE+PGE+CMOV+CLFLUSH+MMX+FXSAVE/FXRESTOR+SSE+SSE2+self snoop */
+				if (enable_msr) reg_edx |= 0x00015080; /* machine check exception and architecture, MTRR, PAT */
 				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
@@ -4079,10 +4149,12 @@ bool CPU_CPUID(void) {
 					reg_edx=0x0C040882;
 				}
 				else {
-					reg_eax=0x00004301; /* AL=1 desc 43h */
+					/* a real Pentium 4 Northwood: 50h, 5Bh (TLBs), 66h (8KB L1 data), 40h (no L3),
+					 * 70h (12K uops trace cache), 7Bh (512KB L2) */
+					reg_eax=0x665B5001;
 					reg_ebx=0x00000000;
 					reg_ecx=0x00000000;
-					reg_edx=0x00000000;
+					reg_edx=0x007B7040;
 				}
 			}
 			else {
@@ -4100,7 +4172,24 @@ bool CPU_CPUID(void) {
 				reg_edx = p3psn.hi;
 			}
 			break;
+		case 0x80000000: /* the largest extended leaf */
+		case 0x80000001: /* extended features: none */
+			if (!CPU_IsPentium4()) goto unhandled;
+			reg_eax = reg_eax == 0x80000000u ? 0x80000004u : 0;
+			reg_ebx = reg_ecx = reg_edx = 0;
+			break;
+		case 0x80000002: /* the processor brand string, 48 bytes, right-justified */
+		case 0x80000003:
+		case 0x80000004: {
+			if (!CPU_IsPentium4()) goto unhandled;
+			static const char brand[49] = "              Intel(R) Pentium(R) 4 CPU 2.00GHz";
+			uint8_t b[16];
+			memcpy(b,brand + (reg_eax - 0x80000002u) * 16u,16);
+			reg_eax = host_readd(b); reg_ebx = host_readd(b+4); reg_ecx = host_readd(b+8); reg_edx = host_readd(b+12);
+			break;
+		}
 		default:
+		unhandled:
 			LOG(LOG_CPU,LOG_ERROR)("Unhandled CPUID Function %x",reg_eax);
 			reg_eax=0;
 			reg_ebx=0;
@@ -4728,11 +4817,13 @@ public:
 			set_text("Pentium II").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_pentium_iii").
 			set_text("Pentium III").set_callback_function(CpuType_ByName);
+		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_pentium_4").
+			set_text("Pentium 4").set_callback_function(CpuType_ByName);
 
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_experimental").
 			set_text("Experimental").set_callback_function(CpuType_ByName);
 
-		do_pse = false;
+		do_pse = do_pae = false;
 		enable_pse = false;
 
 		CPU::Change_Config(configuration);	
@@ -5245,6 +5336,7 @@ public:
 			do_pse = false;
 			enable_pse = false;
 		}
+		if (!CPU_IsPentium4()) do_pae = false;
 
 		menu_update_core();
 		menu_update_cputype();
@@ -5371,7 +5463,8 @@ void CPU_OnReset(Section* sec) {
 	CPU_Snap_Back_Forget();
 	CPU_SetFlags(0,~0UL);
 
-	do_pse = false;
+	p4_msr_valid = false;
+	do_pse = do_pae = false;
 	if(CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) {
 		cpu.cr4 = 0;
 	}
@@ -5750,9 +5843,164 @@ bool CPU_SYSEXIT() {
 	return true;
 }
 
+/* The MSRs of the Pentium 4 (0F24h) that keep what is written to them, and do nothing else: DOSBox-X has no caches,
+ * finds no machine checks and counts no events. A few are read only. */
+static struct CPU_P4MSR {
+	uint32_t	first,last;
+	uint64_t	mask;		/* the bits that exist */
+	uint8_t		type;
+	uint8_t		step;
+} const p4_msrs[] = {
+	/* type: */
+#define P4_RW	0	/* other bits are ignored */
+#define P4_RO	1	/* writes are #GP */
+#define P4_GP	2	/* other bits are #GP */
+#define P4_TYPE	3	/* and the lowest byte is a memory type */
+#define P4_TYPES 4	/* all bytes are memory types */
+#define P4_PAT	5	/* the same, for the PAT, which also has UC- */
+#define P4_ZERO	6	/* only 0 can be written */
+	{ 0x02B,0x02B,0x7F,P4_RW,1 },				/* EBC_SOFT_POWERON */
+	{ 0x02C,0x02C,0xFFFFFFFFu,P4_RO,1 },			/* EBC_FREQUENCY_ID */
+	{ 0x0FE,0x0FE,0xFFFu,P4_RO,1 },				/* MTRRCAP */
+	{ 0x179,0x179,0xFFFFFFFFu,P4_RO,1 },			/* MCG_CAP */
+	{ 0x17A,0x17A,7,P4_GP,1 },				/* MCG_STATUS */
+	{ 0x19A,0x19A,0x1E,P4_RW,1 },				/* CLOCK_MODULATION */
+	{ 0x19B,0x19B,3,P4_RW,1 },				/* THERM_INTERRUPT */
+	{ 0x19C,0x19C,2,P4_RW,1 },				/* THERM_STATUS */
+	{ 0x1A0,0x1A0,0xFFD,P4_RW,1 },				/* MISC_ENABLE, see CPU_P4_MSR() */
+	{ 0x1D7,0x1D8,0xFFFFFFFFu,P4_RO,1 },			/* LER_FROM_LIP, LER_TO_LIP */
+	{ 0x1D9,0x1D9,0x7F,P4_RW,1 },				/* DEBUGCTLA */
+	{ 0x1DA,0x1DE,0xFFFFFFFFu,P4_RO,1 },			/* LASTBRANCH_TOS, LASTBRANCH_0-3 */
+	{ 0x200,0x20E,0xFFFFFF0FFull,P4_TYPE,2 },		/* MTRR_PHYSBASE0-7 */
+	{ 0x201,0x20F,0xFFFFFF800ull,P4_GP,2 },			/* MTRR_PHYSMASK0-7 */
+	{ 0x250,0x250,~0ull,P4_TYPES,1 },			/* MTRR_FIX64K_00000 */
+	{ 0x258,0x259,~0ull,P4_TYPES,1 },			/* MTRR_FIX16K_80000, A0000 */
+	{ 0x268,0x26F,~0ull,P4_TYPES,1 },			/* MTRR_FIX4K_C0000-F8000 */
+	{ 0x277,0x277,~0ull,P4_PAT,1 },				/* PAT */
+	{ 0x2FF,0x2FF,0xCFF,P4_TYPE,1 },			/* MTRR_DEF_TYPE */
+	{ 0x300,0x311,0xFFFFFFFFFFull,P4_RW,1 },		/* 18 performance counters, 40 bits */
+	{ 0x360,0x371,0xFFFFFFFFu,P4_RW,1 },			/* their CCCRs */
+	{ 0x3A0,0x3BE,0xFFFFFFFFu,P4_RW,1 },			/* ESCRs */
+	{ 0x3C0,0x3C5,0xFFFFFFFFu,P4_RW,1 },
+	{ 0x3C8,0x3CD,0xFFFFFFFFu,P4_RW,1 },
+	{ 0x3E0,0x3E1,0xFFFFFFFFu,P4_RW,1 },
+	{ 0x3F0,0x3F2,0xFFFFFFFFu,P4_RW,1 },			/* TC_PRECISE_EVENT, PEBS_ENABLE, PEBS_MATRIX_VERT */
+	{ 0x400,0x40C,~0ull,P4_RW,4 },				/* MC0-3_CTL */
+	{ 0x401,0x40D,~0ull,P4_ZERO,4 },			/* MC0-3_STATUS */
+	{ 0x402,0x40E,~0ull,P4_ZERO,4 },			/* MC0-3_ADDR (there is no MISC) */
+};
+#define P4_MSR_BASE	0x02Bu
+#define P4_MSR_END	0x410u
+static uint64_t p4_msr[P4_MSR_END - P4_MSR_BASE];
+
+/* what the BIOS leaves in them, set when they are used first */
+static void CPU_P4_InitMSRs(void) {
+#define M(x) p4_msr[(x) - P4_MSR_BASE]
+	memset(p4_msr,0,sizeof(p4_msr));
+	M(0x2C) = 0x14000000;		/* 20 x 100 MHz, as the brand string says */
+	M(0xFE) = 0x508;		/* 8 variable ranges, fixed ranges, write combining */
+	M(0x179) = 4;			/* 4 banks of machine check registers */
+	M(0x1A0) = 0x1801;		/* fast strings; no performance monitoring, BTS and PEBS */
+	M(0x277) = 0x0007040600070406ull;
+	/* memory types: RAM is write back (6), the ROMs write protected (5), all other addresses uncacheable (0) */
+	M(0x250) = M(0x258) = 0x0606060606060606ull;
+	for (unsigned int i=0x268;i <= 0x269;i++) M(i) = 0x0505050505050505ull;
+	for (unsigned int i=0x26E;i <= 0x26F;i++) M(i) = 0x0505050505050505ull;
+	M(0x2FF) = 0xC00;
+	unsigned int n = 0;
+	const uint64_t total = (uint64_t)MEM_TotalPages(),below4g = MEM_TotalPagesAt4GB() ? total - MEM_TotalPagesAt4GB() : total;
+	for (unsigned int part=0;part < 2;part++) {
+		uint64_t start = part ? 0x100000u : 0,left = part ? total - below4g : below4g; /* pages */
+		while (left != 0 && n < 8) {
+			uint64_t size = 1;
+			while ((size << 1u) <= left && (start & size) == 0) size <<= 1u;
+			if (n == 7 && size < left) size <<= 1u; /* the last one: rather too much than not all RAM */
+			M(0x200 + n * 2u) = (start << 12u) | 6u;
+			M(0x201 + n * 2u) = (0xFFFFFF000ull & ~((size << 12u) - 1u)) | 0x800u;
+			start += size;
+			left -= left < size ? left : size;
+			n++;
+		}
+	}
+#undef M
+	p4_msr_valid = true;
+}
+
+/* the value of this MSR, or NULL if it is none of them */
+static uint64_t *CPU_P4_MSR(const uint32_t index,const CPU_P4MSR *&desc) {
+	if (!CPU_IsPentium4()) return NULL;
+	for (const auto &m : p4_msrs) {
+		if (index >= m.first && index <= m.last && (index - m.first) % m.step == 0) {
+			if (!p4_msr_valid) CPU_P4_InitMSRs();
+			desc = &m;
+			return &p4_msr[index - P4_MSR_BASE];
+		}
+	}
+	return NULL;
+}
+
+static bool CPU_P4_WriteMSR(const CPU_P4MSR &m,uint64_t &reg,uint64_t v) {
+	/* bit 1, 2, 3 and 8 and up are no memory types, 7 (UC-) is only one in the PAT */
+	const auto good = [](const uint8_t t,const bool pat) { return t <= 1 || (t >= 4 && t <= 6) || (t == 7 && pat); };
+
+	if (m.type == P4_RO || (m.type == P4_ZERO && v != 0)) return false;
+	if ((m.type == P4_GP || m.type == P4_TYPE) && (v & ~m.mask) != 0) return false;
+	if (m.type == P4_TYPE && !good((uint8_t)v,false)) return false;
+	if (m.type == P4_TYPES || m.type == P4_PAT) {
+		for (unsigned int i=0;i < 64;i += 8) if (!good((uint8_t)(v >> i),m.type == P4_PAT)) return false;
+	}
+	v &= m.mask;
+	if (m.first == 0x1A0) v = (v & ~0x1880ull) | (reg & 0x1880u); /* these say what the CPU has */
+	reg = v;
+	return true;
+}
+
+/* an MSR of the table that DOSBox-X keeps itself with core=kvm. KVM has the PAT: the vCPU uses it */
+bool CPU_P4_OwnsMSR(const uint32_t index) {
+	const CPU_P4MSR *m;
+	return index != 0x277 && CPU_P4_MSR(index,m) != NULL;
+}
+
+uint64_t CPU_GetPAT(void) {
+	const CPU_P4MSR *m;
+	const uint64_t *v = CPU_P4_MSR(0x277,m);
+	return v ? *v : 0x0007040600070406ull;
+}
+void CPU_SetPAT(const uint64_t pat) {
+	const CPU_P4MSR *m;
+	uint64_t *v = CPU_P4_MSR(0x277,m);
+	if (v) *v = pat;
+}
+
+/* RDPMC. The performance counters are not emulated. Those of the Pentium 4 read what was written to them, the others
+ * read as 0, as an unprogrammed counter does on a real Pentium MMX (checked against real hardware, ECX=2 and 3 fault
+ * there). */
+bool CPU_RDPMC(void) {
+	if (cpu.pmode && cpu.cpl && !(cpu.cr4 & 0x100)) return false;
+	if (CPU_IsPentium4()) {
+		const uint32_t n = reg_ecx & 0x7FFFFFFFu; /* bit 31: only the low 32 bits, faster */
+		if (n > 17) return false;
+		if (!p4_msr_valid) CPU_P4_InitMSRs();
+		const uint64_t v = p4_msr[0x300u + n - P4_MSR_BASE];
+		reg_eax = (uint32_t)v;
+		reg_edx = (reg_ecx >> 31u) ? 0 : (uint32_t)(v >> 32u);
+		return true;
+	}
+	if (reg_ecx > 1) return false;
+	reg_eax = reg_edx = 0;
+	return true;
+}
+
 /* pentium machine-specific registers */
 bool CPU_RDMSR() {
 	if (!enable_msr) return false;
+
+	const CPU_P4MSR *desc = NULL;
+	if (const uint64_t *v = CPU_P4_MSR(reg_ecx,desc)) {
+		reg_edx = (uint32_t)(*v >> 32u);
+		reg_eax = (uint32_t)*v;
+		return true;
+	}
 
 	switch (reg_ecx) {
 		case 0x00000010: /* Time stamp counter, as RDTSC returns it (WRMSR 10h sets it) */
@@ -5872,6 +6120,10 @@ undefined:
 
 bool CPU_WRMSR() {
 	if (!enable_msr) return false;
+
+	const CPU_P4MSR *desc = NULL;
+	if (uint64_t *v = CPU_P4_MSR(reg_ecx,desc))
+		return CPU_P4_WriteMSR(*desc,*v,((uint64_t)reg_edx << 32u) | reg_eax);
 
 //	UNBLOCKED_LOG(LOG_CPU,LOG_DEBUG)("WRMSR ECX=%08x EDX:EAX=%08x:%08x",reg_ecx,reg_edx,reg_eax);
 
@@ -6296,6 +6548,19 @@ void setBytes(std::istream& stream) override
     PAGING_ClearTLB(); /* CR4.PSE changes how the page tables are read */
 }
 } dummy_system;
+
+/* the MSRs of the Pentium 4; states saved before they existed do not have them */
+class SerializeCPUP4 : public SerializeGlobalPOD
+{
+public:
+SerializeCPUP4() : SerializeGlobalPOD("CPU_P4")
+{
+    registerPOD(p4_msr_valid);
+    registerPOD(p4_msr);
+}
+
+bool optional() const override { return true; }
+} dummy_p4;
 
 /* the state of the NEC V20 besides its registers; states saved before it existed do not have it */
 class SerializeCPUV20 : public SerializeGlobalPOD
