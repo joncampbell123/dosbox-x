@@ -1992,6 +1992,10 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 				CPU_CHECK_COND(cs_dpl>cpu.cpl,
 					"Interrupt to higher privilege",
 					EXCEPTION_GP,(gate_sel & 0xfffc)+ext)
+				/* virtual 8086 mode can only be left to a nonconforming segment with DPL 0 */
+				CPU_CHECK_COND((reg_flags & FLAG_VM) && ((cs_desc.Type() & 0x1c)!=DESC_CODE_N_NC_A || cs_dpl!=0),
+					"V86 interrupt doesn't change to pl0",
+					EXCEPTION_GP,(gate_sel & 0xfffc)+ext)
 				switch (cs_desc.Type()) {
 				case DESC_CODE_N_NC_A:	case DESC_CODE_N_NC_NA:
 				case DESC_CODE_R_NC_A:	case DESC_CODE_R_NC_NA:
@@ -2000,9 +2004,6 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 						CPU_CHECK_COND(!cs_desc.saved.seg.p,
 							"INT:Inner level:CS segment not present",
 							EXCEPTION_NP,(gate_sel & 0xfffc)+ext)
-						CPU_CHECK_COND((reg_flags & FLAG_VM) && (cs_dpl!=0),
-							"V86 interrupt calling codesegment with DPL>0",
-							EXCEPTION_GP,gate_sel & 0xfffc)
 
 						uint16_t n_ss;
                         uint32_t n_esp;
@@ -2028,7 +2029,9 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 						case DESC_DATA_ED_RW_NA:		case DESC_DATA_ED_RW_A:
 							break;
 						default:
-							E_Exit("INT:Inner level:Stack segment not writable.");		// or #TS(ss_sel+EXT)
+							LOG(LOG_CPU,LOG_ERROR)("INT:Inner level:Stack segment with type %X not writable",(int)n_ss_desc.Type());
+							CPU_Exception(EXCEPTION_TS,(n_ss & 0xfffc)+ext);
+							return;
 						}
 						CPU_CHECK_COND(!n_ss_desc.saved.seg.p,
 							"INT:Inner level with nonpresent SS",
@@ -2064,23 +2067,25 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 							CPU_Push32(o_ss);
 							CPU_Push32(o_esp);
 						} else {					/* 16-bit Gate */
-							if (reg_flags & FLAG_VM) E_Exit("V86 to 16-bit gate");
+							if (reg_flags & FLAG_VM) {
+								CPU_Push16(SegValue(gs));SegSet16(gs,0x0);CPU_SetSegNullHidden(gs);
+								CPU_Push16(SegValue(fs));SegSet16(fs,0x0);CPU_SetSegNullHidden(fs);
+								CPU_Push16(SegValue(ds));SegSet16(ds,0x0);CPU_SetSegNullHidden(ds);
+								CPU_Push16(SegValue(es));SegSet16(es,0x0);CPU_SetSegNullHidden(es);
+							}
 							CPU_Push16(o_ss);
 							CPU_Push16((uint16_t)o_esp);
 						}
 //						LOG_MSG("INT:Gate to inner level SS:%X SP:%X",n_ss,n_esp);
 						goto do_interrupt;
 					} 
-					if (cs_dpl!=cpu.cpl)
-						E_Exit("Non-conforming intra privilege INT with DPL!=CPL");
+					// fallthrough
 				case DESC_CODE_N_C_A:	case DESC_CODE_N_C_NA:
 				case DESC_CODE_R_C_A:	case DESC_CODE_R_C_NA:
 					/* Prepare stack for gate to same privilege */
 					CPU_CHECK_COND(!cs_desc.saved.seg.p,
 							"INT:Same level:CS segment not present",
 						EXCEPTION_NP,(gate_sel & 0xfffc)+ext)
-					if ((reg_flags & FLAG_VM) && (cs_dpl<cpu.cpl))
-						E_Exit("V86 interrupt doesn't change to pl0");	// or #GP(cs_sel)
 
 					// commit point
 do_interrupt:
@@ -2097,7 +2102,9 @@ do_interrupt:
 					}
 					break;		
 				default:
-					E_Exit("INT:Gate Selector points to illegal descriptor with type %x",(int)cs_desc.Type());
+					LOG(LOG_CPU,LOG_ERROR)("INT:Gate Selector points to illegal descriptor with type %X",(int)cs_desc.Type());
+					CPU_Exception(EXCEPTION_GP,(gate_sel & 0xfffc)+ext);
+					return;
 				}
 
 				Segs.val[cs]=(uint16_t)((gate_sel&0xfffc) | cpu.cpl);
@@ -2131,7 +2138,9 @@ do_interrupt:
 			CPU_CheckVirtualIntPending();
 			return;
 		default:
-			E_Exit("Illegal descriptor type %X for int %X",(int)gate.Type(),(int)num);
+			LOG(LOG_CPU,LOG_ERROR)("Illegal descriptor type %X for int %X",(int)gate.Type(),(int)num);
+			CPU_Exception(EXCEPTION_GP,num*8+2+ext);
+			return;
 		}
 		}
 		catch (const GuestPageFaultException &pf) {
@@ -2405,11 +2414,13 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 			case DESC_DATA_ED_RW_NA:		case DESC_DATA_ED_RW_A:
 				break;
 			default:
-				E_Exit("IRET:Outer level:Stack segment not writable");		// or #GP(ss_sel)
+				LOG(LOG_CPU,LOG_ERROR)("IRET:Outer level:Stack segment with type %X not writable",(int)n_ss_desc.Type());
+				CPU_Exception(EXCEPTION_GP,n_ss & 0xfffc);
+				return;
 			}
 			CPU_CHECK_COND(!n_ss_desc.saved.seg.p,
 				"IRET:Outer level:Stack segment not present",
-				EXCEPTION_NP,n_ss & 0xfffc)
+				EXCEPTION_SS,n_ss & 0xfffc)
 
 			// commit point
 
@@ -2771,7 +2782,9 @@ call_code:
 							// writable data segment
 							break;
 						default:
-							E_Exit("Call:Gate:SS no writable data segment");	// or #TS(ss_sel)
+							LOG(LOG_CPU,LOG_ERROR)("CALL:Gate:Stack segment with type %X not writable",(int)n_ss_desc.Type());
+							CPU_Exception(EXCEPTION_TS,n_ss_sel & 0xfffc);
+							return;
 						}
 						CPU_CHECK_COND(!n_ss_desc.saved.seg.p,
 							"CALL:Gate:Stack segment not present",
@@ -2873,8 +2886,8 @@ call_code:
 
 						dosbox_allow_nonrecursive_page_fault = old_allow;
 						break;		
-					} else if (n_cs_dpl > cpu.cpl)
-						E_Exit("CALL:GATE:CS DPL>CPL");		// or #GP(sel)
+					}
+					// fallthrough, the DPL is the CPL
 				case DESC_CODE_N_C_A:case DESC_CODE_N_C_NA:
 				case DESC_CODE_R_C_A:case DESC_CODE_R_C_NA:
 					// zrdx extender
@@ -3017,10 +3030,10 @@ void CPU_RET(bool use32,Bitu bytes,uint32_t oldeip) {
 					"RET to C segment of higher privilege",
 					EXCEPTION_GP,selector & 0xfffc)
 				break;
-			case 0:
-				break;
 			default:
-				E_Exit("RET from illegal descriptor type %X",(int)desc.Type());
+				LOG(LOG_CPU,LOG_ERROR)("RET to illegal descriptor type %X",(int)desc.Type());
+				CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+				return;
 			}
 RET_same_level:
 			if (!desc.saved.seg.p) {
@@ -3077,17 +3090,16 @@ RET_same_level:
 					"RET to outer C segment with DPL>RPL",
 					EXCEPTION_GP,selector & 0xfffc)
 				break;
-			case 0:
-				break;
 			default:
-				E_Exit("RET from illegal descriptor type %X",(int)desc.Type());		// or #GP(selector)
+				LOG(LOG_CPU,LOG_ERROR)("RET to illegal descriptor type %X",(int)desc.Type());
+				CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+				return;
 			}
 
 			CPU_CHECK_COND(!desc.saved.seg.p,
 				"RET:Outer level:CS not present",
 				EXCEPTION_NP,selector & 0xfffc)
 
-			// commit point
 			uint32_t n_esp,n_ss;
 			try {
 			if (use32) {
@@ -3111,6 +3123,9 @@ RET_same_level:
 				throw;
 			}
 
+			/* the exceptions below need the old stack pointer */
+			reg_esp = orig_esp;
+
 			CPU_CHECK_COND((n_ss & 0xfffc)==0,
 				"RET to outer level with SS selector zero",
 				EXCEPTION_GP,0)
@@ -3128,12 +3143,15 @@ RET_same_level:
 			case DESC_DATA_ED_RW_NA:		case DESC_DATA_ED_RW_A:
 				break;
 			default:
-				E_Exit("RET:SS selector type no writable data segment");	// or #GP(selector)
+				LOG(LOG_CPU,LOG_ERROR)("RET:Stack segment with type %X not writable",(int)n_ss_desc.Type());
+				CPU_Exception(EXCEPTION_GP,n_ss & 0xfffc);
+				return;
 			}
 			CPU_CHECK_COND(!n_ss_desc.saved.seg.p,
 				"RET:Stack segment not present",
 				EXCEPTION_SS,n_ss & 0xfffc)
 
+			// commit point
 			CPU_SetCPL(rpl);
 			Segs.expanddown[cs]=desc.GetExpandDown();
 			CPU_SetSegAR(cs,desc.GetAccessRights()); desc.SetAccessed();

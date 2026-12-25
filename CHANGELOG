@@ -110,6 +110,16 @@ Next version:
   - [AI] Task gates no longer refuse a TSS with a privilege level lower
     than that of the program. A call gate to a TSS causes a general
     protection fault.
+  - [AI] Invalid gates, code segments and stack segments in interrupts,
+    call gates, far RET and IRET cause an exception, like a real CPU,
+    instead of ending DOSBox-X. This replaces the workaround for dxdiag
+    in Windows 9x (issue #2414).
+  - [AI] Interrupts in virtual 8086 mode through a 16-bit interrupt gate
+    work instead of ending DOSBox-X. An interrupt in virtual 8086 mode
+    to a code segment that is not at privilege level 0 causes a general
+    protection fault. A far RET that causes an exception because of the
+    new stack segment no longer changes the stack pointer, and IRET to a
+    stack segment that is not present causes a stack fault.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
