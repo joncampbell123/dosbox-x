@@ -99,6 +99,7 @@
 #include "setup.h"
 #include "control.h"
 #include "scsi.h"
+#include "bios.h"
 
 extern int bootdrive;
 extern bool bootguest, bootvm, use_quick_reboot;
@@ -968,9 +969,12 @@ enum {
 	ST1_SELTO = 0x80, ST1_ATN = 0x40, ST1_SCSIRSTI = 0x20, ST1_PHASEMIS = 0x10, ST1_BUSFREE = 0x08,
 	ST1_PHASECHG = 0x02, ST1_REQINIT = 0x01,
 	/* DMACNTRL0 */
-	DC0_INTEN = 0x04, DC0_RSTFIFO = 0x02, DC0_SWINT = 0x01,
+	DC0_ENDMA = 0x80, DC0_DWORDPIO = 0x10, DC0_WRITE = 0x08, DC0_INTEN = 0x04, DC0_RSTFIFO = 0x02, DC0_SWINT = 0x01,
+	/* DMACNTRL1 */
+	DC1_ENSTK32 = 0x40,
 	/* DMASTAT */
-	DS_WORDRDY = 0x40, DS_INTSTAT = 0x20, DS_FULL = 0x10, DS_HALF = 0x04, DS_EMPTY = 0x08
+	DS_WORDRDY = 0x40, DS_INTSTAT = 0x20, DS_FULL = 0x10, DS_HALF = 0x04, DS_EMPTY = 0x08,
+	DS_DWORDRDY = 0x02
 };
 
 #define AIC_FIFO_BYTES		128u
@@ -980,12 +984,15 @@ enum {
 
 class AHA152x : public SCSIAdapter {
 public:
-	AHA152x(uint16_t base_,uint8_t irq_) : SCSIAdapter(base_,irq_) {
+	/* pnp: the Plug & Play card has the AIC-6360, the other one the AIC-6260 */
+	AHA152x(uint16_t base_,uint8_t irq_,bool pnp) : SCSIAdapter(base_,irq_),aic6360(pnp) {
 		AHA152x::power_on();
 	}
 
-	uint8_t kind(void) const override { return 2; }
+	uint8_t kind(void) const override { return aic6360 ? 3 : 2; }
 	void install(void) override;
+	void configure(uint16_t newbase,uint8_t newirq,bool active);
+	void state_configure(uint16_t newbase,uint8_t newirq,bool active);
 	void power_on(void) override;
 	void event(unsigned int v) override;
 	uint8_t read(unsigned int reg) override;
@@ -1007,9 +1014,12 @@ private:
 	uint8_t		sstat0 = 0,sstat1 = 0;	/* the bits that stay until they are cleared */
 	uint8_t		simode0 = 0,simode1 = 0,dmacntrl0 = 0,dmacntrl1 = 0,brstcntrl = 0,test = 0;
 	uint32_t	stcnt = 0;
-	uint8_t		stack[16] = {};
+	uint8_t		stack[32] = {};
+	uint8_t		id_pos = 0;		/* the next byte of the ID register */
 	std::deque<uint8_t> fifo;
 	uint8_t		irq_on = 0;
+	const bool	aic6360;
+	bool		mapped = false;
 
 	/* the bus */
 	uint32_t	bstate = Free;
@@ -1038,6 +1048,11 @@ private:
 		return (stat0() & simode0) != 0 || (stat1() & simode1) != 0 || (dmacntrl0 & DC0_SWINT) != 0;
 	}
 	void update_irq(void);
+	/* the AIC-6360 can have its data port at 18h-1Bh too, for 32-bit accesses */
+	bool data_port32(void) const {
+		return aic6360 && (dmacntrl0 & (DC0_DWORDPIO | DC0_ENDMA)) == (DC0_DWORDPIO | DC0_ENDMA);
+	}
+	uint8_t &stack_byte(void);
 
 	void try_select(void);
 	void bus_free(void);
@@ -1065,7 +1080,7 @@ static unsigned int cdb_length(uint8_t op) {
 }
 
 void AHA152x::update_irq(void) {
-	const uint8_t on = ((dmacntrl0 & DC0_INTEN) != 0 && intstat()) ? 1 : 0;
+	const uint8_t on = (mapped && irq != 0 && (dmacntrl0 & DC0_INTEN) != 0 && intstat()) ? 1 : 0;
 	if (on == irq_on) return;
 	irq_on = on;
 	if (on) PIC_ActivateIRQ(irq);
@@ -1078,6 +1093,7 @@ void AHA152x::power_on(void) {
 	scsiseq = sxfrctl0 = sxfrctl1 = scsirate = scsiid = scsidat = sigout = 0;
 	sstat0 = sstat1 = simode0 = simode1 = dmacntrl0 = dmacntrl1 = brstcntrl = test = 0;
 	stcnt = 0;
+	id_pos = 0;
 	memset(stack,0,sizeof(stack));
 	fifo.clear();
 	bstate = Free;
@@ -1339,9 +1355,18 @@ void AHA152x::data_write(uint32_t v,unsigned int bytes) {
 	update_irq();
 }
 
+/* the byte of the stack at its pointer, which moves on. The upper half is only on the AIC-6360, and has to be enabled. */
+uint8_t &AHA152x::stack_byte(void) {
+	const uint8_t mask = (aic6360 && (dmacntrl1 & DC1_ENSTK32)) ? 31 : 15;
+	uint8_t &v = stack[dmacntrl1 & mask];
+	dmacntrl1 = (uint8_t)((dmacntrl1 & ~mask) | ((dmacntrl1 + 1u) & mask));
+	return v;
+}
+
 uint8_t AHA152x::read(unsigned int reg) {
 	uint8_t v = 0;
 
+	if (reg >= 0x18 && reg <= 0x1B && data_port32()) return (uint8_t)data_read(1);
 	switch (reg) {
 		case 0x00: return scsiseq;
 		case 0x01: return sxfrctl0;
@@ -1380,27 +1405,35 @@ uint8_t AHA152x::read(unsigned int reg) {
 		case 0x14:
 			return (uint8_t)((fifo.size() >= 2 ? DS_WORDRDY : 0) | (intstat() ? DS_INTSTAT : 0) |
 				(fifo.size() >= AIC_FIFO_BYTES / 2 ? DS_HALF : 0) |
-				(fifo.size() >= AIC_FIFO_BYTES ? DS_FULL : 0) | (fifo.empty() ? DS_EMPTY : 0));
+				(fifo.size() >= AIC_FIFO_BYTES ? DS_FULL : 0) | (fifo.empty() ? DS_EMPTY : 0) |
+				((data_port32() && ((dmacntrl0 & DC0_WRITE) ? AIC_FIFO_BYTES - fifo.size() : fifo.size()) >= 4) ?
+					DS_DWORDRDY : 0));
 		case 0x15: return (uint8_t)fifo.size();
 		case 0x16: return (uint8_t)data_read(1);
 		/* the bus terminators on later chips: ASPI2DOS.SYS takes 0 as a chip that cannot measure them */
 		case 0x17: return 0x00;
 		case 0x18: return brstcntrl;
 		/* jumpers: SCSI ID, IRQ (9-12), DMA channel, parity on */
-		case 0x1A: return (uint8_t)(HOST_SCSI_ID | ((irq - 9u) << 3u) | 0x80u);
+		case 0x1A: return (uint8_t)(HOST_SCSI_ID | (((irq - 9u) & 3u) << 3u) | 0x80u);
 		/* no DMA, no synchronous transfers, no disconnection, the BIOS is off */
 		case 0x1B: return 0x00;
-		case 0x1C: return 0x00;
-		case 0x1D:
-			v = stack[dmacntrl1 & 15u];
-			dmacntrl1 = (uint8_t)((dmacntrl1 & 0xF0u) | ((dmacntrl1 + 1u) & 15u));
-			return v;
+		case 0x1C: return aic6360 ? 0x01 : 0x00;
+		case 0x1D: return stack_byte();
 		case 0x1E: return test;
+		case 0x1F:
+			if (!aic6360) return 0xFF;
+			v = (uint8_t)("(C)1991ADAPTECAIC6360           "[id_pos & 31u]);
+			id_pos = (id_pos + 1u) & 31u;
+			return v;
 		default: return 0xFF;
 	}
 }
 
 void AHA152x::write(unsigned int reg,uint8_t v) {
+	if (reg >= 0x18 && reg <= 0x1B && data_port32()) {
+		data_write(v,1);
+		return;
+	}
 	switch (reg) {
 		case 0x00:
 			if ((v & SEQ_SCSIRSTO) && !(scsiseq & SEQ_SCSIRSTO)) bus_reset();
@@ -1446,10 +1479,7 @@ void AHA152x::write(unsigned int reg,uint8_t v) {
 		case 0x13: dmacntrl1 = v; break;
 		case 0x16: data_write(v,1); return;
 		case 0x18: brstcntrl = v; break;
-		case 0x1D:
-			stack[dmacntrl1 & 15u] = v;
-			dmacntrl1 = (uint8_t)((dmacntrl1 & 0xF0u) | ((dmacntrl1 + 1u) & 15u));
-			break;
+		case 0x1D: stack_byte() = v; break;
 		case 0x1E: test = v; break;
 		default: break;
 	}
@@ -1468,18 +1498,161 @@ static void AIC_DataWrite(Bitu port,Bitu val,Bitu iolen) {
 }
 
 void AHA152x::install(void) {
-	rh.Install(base,SCSI_Read,IO_MB,32);
-	wh.Install(base,SCSI_Write,IO_MB,32);
-	rh_data.Install(base + 0x16u,AIC_DataRead,IO_MW,1);
-	wh_data.Install(base + 0x16u,AIC_DataWrite,IO_MW,1);
+	configure(base,irq,true);
+}
+
+/* the Plug & Play card can be moved, or turned off */
+void AHA152x::configure(uint16_t newbase,uint8_t newirq,bool active) {
+	if (irq_on && newirq != irq) {
+		PIC_DeActivateIRQ(irq);
+		irq_on = 0;
+	}
+	irq = newirq;
+	if (mapped) {
+		rh.Uninstall();
+		wh.Uninstall();
+		rh_data.Uninstall();
+		wh_data.Uninstall();
+	}
+	base = newbase;
+	mapped = active && base != 0;
+	if (mapped) {
+		rh.Install(base,SCSI_Read,IO_MB,32);
+		wh.Install(base,SCSI_Write,IO_MB,32);
+		rh_data.Install(base + 0x16u,AIC_DataRead,IO_MW,1);
+		wh_data.Install(base + 0x16u,AIC_DataWrite,IO_MW,1);
+	}
+	update_irq();
+}
+
+/* from a save state: the IRQ line is in the state of the PIC, which is loaded already */
+void AHA152x::state_configure(uint16_t newbase,uint8_t newirq,bool active) {
+	irq_on = 0;
+	dmacntrl0 = 0;
+	configure(newbase,newirq,active);
 }
 
 template <class S> void AHA152x::fields(S &s) {
 	bus.state(s);
 	s(scsiseq); s(sxfrctl0); s(sxfrctl1); s(scsirate); s(scsiid); s(scsidat); s(sigout); s(sstat0); s(sstat1);
-	s(simode0); s(simode1); s(dmacntrl0); s(dmacntrl1); s(brstcntrl); s(test); s(stcnt); s(stack); s.list(fifo); s(irq_on);
+	s(simode0); s(simode1); s(dmacntrl0); s(dmacntrl1); s(brstcntrl); s(test); s(stcnt); s(stack); s(id_pos); s.list(fifo); s(irq_on);
 	s(bstate); s(select_wanted); s(target); s(lun); s(atn); s(req); s(phase); s(resume); s(running); s(waiting); s(done);
 	s.list(msg_out); s.list(cdb); s.list(msg_in);
+}
+
+/* ------------------------------------------------------------------------------------------
+ * type=aha1520pnp: the ISA Plug & Play registers of the card, one logical device. The I/O port and IRQ choices are
+ * those of the jumpers of an AHA-1520; this is not a copy of the resource data of a real card.
+ * ------------------------------------------------------------------------------------------ */
+
+class SCSI_PnP : public ISAPnPDevice {
+public:
+	struct Registers {
+		uint8_t		act = 0;	/* 30h activate */
+		uint8_t		rchk = 0;	/* 31h I/O range check */
+		uint8_t		irqsel = 0;	/* 70h */
+		uint16_t	io = 0;		/* 60h-61h */
+
+		template <class S> void state(S &s) { s(act); s(rchk); s(irqsel); s(io); }
+	} regs;
+
+	SCSI_PnP() : ISAPnPDevice() {
+		resource_ident = 0;
+		host_writed(ident+0,ISAPNP_ID('A','D','P',0x1,0x5,0x2,0x2)); /* ADP1522 */
+		host_writed(ident+4,0xFFFFFFFFUL);
+		checksum_ident();
+
+		alloc(256 - 9/*ident*/);
+		begin_write_res();
+		write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
+		write_Identifier_String("Adaptec AHA-152X Plug and Play SCSI Host Adapter");
+		write_Logical_Device_ID('A','D','P',0x1,0x5,0x2,0x2); // ADP1522
+		write_IRQ_Format(ISAPnPDevice::irq2mask(9,10,11,12));
+		write_Dependent_Function_Start(ISAPnPDevice::DependentFunctionConfig::PreferredDependentConfiguration);
+		write_IO_Port(/*min*/0x340,/*max*/0x340,/*count*/0x20,/*align*/0x20);
+		write_Dependent_Function_Start(ISAPnPDevice::DependentFunctionConfig::AcceptableDependentConfiguration,true);
+		write_IO_Port(/*min*/0x140,/*max*/0x140,/*count*/0x20,/*align*/0x20);
+		write_End_Dependent_Functions();
+		end_write_res();        // END
+	}
+	~SCSI_PnP();
+	/* as a PnP BIOS leaves the card: active at the configured resources */
+	void BIOSConfigure(uint16_t base,uint8_t irq) {
+		regs.io = base;
+		regs.irqsel = irq;
+		regs.act = 1;
+		regs.rchk = 0;
+		Apply();
+	}
+	static AHA152x *card(void) {
+		return (adapter != NULL && adapter->kind() == 3) ? static_cast<AHA152x*>(adapter) : NULL;
+	}
+	uint8_t irq(void) const { return regs.irqsel == 2 ? 9 : regs.irqsel; }
+	void Apply(void) {
+		/* the range check is for a card that is not active: its ports read as 55h or AAh */
+		const bool check = !regs.act && (regs.rchk & 2) != 0 && regs.io != 0;
+
+		if (checking) {
+			rh_check.Uninstall();
+			checking = false;
+		}
+		if (card() == NULL) return;
+		card()->configure(regs.io,irq(),regs.act != 0);
+		if (check) {
+			rh_check.Install(regs.io,(regs.rchk & 1) ? check_55 : check_AA,IO_MB,32);
+			checking = true;
+		}
+		LOG(LOG_MISC,LOG_DEBUG)("SCSI PnP: %s, I/O %03Xh, IRQ %u",regs.act?"active":"inactive",(unsigned)regs.io,(unsigned)irq());
+	}
+	void config(Bitu val) override {
+		if (val & 1) { /* reset the logical device */
+			regs = Registers();
+			if (card()) card()->power_on();
+			Apply();
+		}
+	}
+	void select_logical_device(Bitu val) override {
+		logical_device = (unsigned char)val;
+	}
+	uint8_t read(Bitu addr) override {
+		if (logical_device != 0) return 0x00;
+		switch (addr) {
+			case 0x30: return regs.act;
+			case 0x31: return regs.rchk;
+			case 0x60: return (uint8_t)(regs.io >> 8);
+			case 0x61: return (uint8_t)regs.io;
+			case 0x70: return regs.irqsel;
+			case 0x71: return 0x02; /* edge, high */
+			case 0x74: case 0x75: return 0x04; /* no DMA */
+			default: return 0x00;
+		}
+	}
+	void write(Bitu addr,Bitu val) override {
+		if (logical_device != 0) return;
+		switch (addr) {
+			case 0x30: regs.act = val & 1; break;
+			case 0x31: regs.rchk = val & 3; break;
+			case 0x60: regs.io = (uint16_t)((regs.io & 0xFF) | ((val & 3) << 8)); return; /* takes effect with the low byte */
+			case 0x61: regs.io = (uint16_t)((regs.io & 0x300) | (val & 0xE0)); break;
+			case 0x70: regs.irqsel = val & 0xF; break;
+			default: return;
+		}
+		Apply();
+	}
+
+private:
+	static Bitu check_55(Bitu port,Bitu iolen) { (void)port; (void)iolen; return 0x55; }
+	static Bitu check_AA(Bitu port,Bitu iolen) { (void)port; (void)iolen; return 0xAA; }
+
+	IO_ReadHandleObject	rh_check;
+	bool			checking = false;
+};
+
+/* the ISA PnP emulation owns it */
+static SCSI_PnP *scsi_pnp = NULL;
+
+SCSI_PnP::~SCSI_PnP() {
+	scsi_pnp = NULL;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -1507,24 +1680,30 @@ static void SCSI_Destroy(void) {
 
 /* like the IDE controllers: set up again at a reset, but a guest system that is booted or reboots keeps its drives */
 static void SCSI_OnReset(Section *sec) {
+	static uint16_t base = 0;
+	static uint8_t irq = 0;
+
 	(void)sec;
 	if ((bootguest || (use_quick_reboot && !bootvm)) && bootdrive >= 0) {
 		if (adapter != NULL) adapter->power_on();
+		/* the guest may have moved a Plug & Play card */
+		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) scsi_pnp->BIOSConfigure(base,irq);
 		return;
 	}
 	SCSI_Destroy();
 
 	Section_prop *section = static_cast<Section_prop*>(control->GetSection("scsi"));
 	const std::string type = section != NULL ? section->Get_string("type") : "none";
-	const bool small = type == "aha1520";
+	const bool pnp = type == "aha1520pnp";
+	const bool small = pnp || type == "aha1520";
 	if (!small && type != "aha1542b") return;
-	const char *name = small ? "AHA-1520" : "AHA-1542B";
+	const char *name = pnp ? "AHA-1520 Plug & Play" : (small ? "AHA-1520" : "AHA-1542B");
 	if (IS_PC98_ARCH) {
 		LOG_MSG("SCSI: the %s is an ISA card, not available in PC-98 mode",name);
 		return;
 	}
-	uint16_t base = (uint16_t)section->Get_hex("iobase");
-	uint8_t irq = (uint8_t)section->Get_int("irq");
+	base = (uint16_t)section->Get_hex("iobase");
+	irq = (uint8_t)section->Get_int("irq");
 	const uint8_t dma = (uint8_t)section->Get_int("dma");
 
 	/* each card has its own addresses, 0 = the default one */
@@ -1538,10 +1717,17 @@ static void SCSI_OnReset(Section *sec) {
 		irq = 11;
 	}
 
-	if (small) adapter = new AHA152x(base,irq);
+	if (small) adapter = new AHA152x(base,irq,pnp);
 	else adapter = new AHA1542(base,irq,dma);
 	adapter->install();
 	IDE_SCSI_CreateBus(section,adapter);
+	if (pnp) {
+		if (scsi_pnp == NULL) {
+			scsi_pnp = new SCSI_PnP();
+			ISA_PNP_devreg(scsi_pnp);
+		}
+		scsi_pnp->BIOSConfigure(base,irq);
+	}
 	if (small) LOG_MSG("SCSI: Adaptec %s at I/O %03Xh IRQ %u",name,base,irq);
 	else LOG_MSG("SCSI: Adaptec %s at I/O %03Xh IRQ %u DMA %u",name,base,irq,dma);
 }
@@ -1570,7 +1756,7 @@ public:
 	bool optional() const override { return true; }
 
 private:
-	static const uint8_t version = 2;
+	static const uint8_t version = 3;
 
 	void getBytes(std::ostream& stream) override {
 		SerializeGlobalPOD::getBytes(stream);
@@ -1578,6 +1764,7 @@ private:
 		stream.write(reinterpret_cast<const char*>(head),sizeof(head));
 		if (adapter == NULL) return;
 		SCSIStateOut o = { stream };
+		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) scsi_pnp->regs.state(o);
 		adapter->state(o);
 	}
 
@@ -1602,6 +1789,10 @@ private:
 			return false;
 		}
 		SCSIStateIn i = { stream };
+		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) {
+			scsi_pnp->regs.state(i);
+			if (stream) SCSI_PnP::card()->state_configure(scsi_pnp->regs.io,scsi_pnp->irq(),scsi_pnp->regs.act != 0);
+		}
 		adapter->state(i);
 		if (!stream) {
 			LOG_MSG("SCSI: the save state is damaged, the host adapter is reset");

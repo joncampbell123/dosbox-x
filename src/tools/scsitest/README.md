@@ -7,11 +7,13 @@ time-out, two commands at once, aborts and a bus reset.
 `scsidisk.c` tests the hard disk on the SCSI bus with either card: the commands and their data, sense data,
 the write cache, and that INT 13h sees the same disk. With the Adaptec AHA-1520 it takes the bus through its
 phases itself, and also tests messages, the FIFO, the bit bucket and the interrupt of that card.
+`disk1520pnp` is the Plug & Play card: the program finds it with the ISA Plug & Play protocol, moves it to other
+resources, and moves the data with the 32-bit data port of the AIC-6360.
 
 `scsitest.py` builds one of them with Open Watcom, makes a CD-ROM image with known contents and an empty hard
 disk image, and runs the program in DOSBox-X without a window:
 
-    scsitest.py [--test cdrom|disk1542|disk1520] [--core normal|dynamic|kvm] [--savestate]
+    scsitest.py [--test cdrom|disk1542|disk1520|disk1520pnp] [--core normal|dynamic|kvm] [--savestate]
 
 `--savestate` saves a state while the program moves a lot of data and loads it again (needs a build with the
 debugger). The helper functions are those of `../audiopci/apcitest.py`.

@@ -21,7 +21,9 @@ Next version:
     for ATAPI CD-ROM drives, installs from a SCSI CD-ROM and runs from a
     SCSI hard disk. Windows 98 has drivers for both cards, but the
     AHA-1520 has to be chosen from its list: "Add New Hardware" does not
-    find it. Test programs: src/tools/scsitest. (issue #4837)
+    find it. type=aha1520pnp is the same card with ISA Plug & Play
+    (AIC-6360 chip), which Windows 98 finds and installs by itself. Test
+    programs: src/tools/scsitest. (issue #4837)
   - [AI] PC-98 mode: the network card of the [ne2000] section is
     emulated as a Melco LGY-98, a C-bus card with the chip of the
     NE2000. ETHNET, IPX over Ethernet and the built-in packet driver,

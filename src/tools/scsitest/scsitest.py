@@ -6,7 +6,7 @@ The helpers are those of ../audiopci/apcitest.py.
 
 --dosbox     the DOSBox-X binary (default: src/dosbox-x of this tree)
 --test       cdrom: scsitest.c with [scsi] type=aha1542b (default)
-             disk1542, disk1520: scsidisk.c with type=aha1542b or aha1520
+             disk1542, disk1520, disk1520pnp: scsidisk.c with type=aha1542b, aha1520 or aha1520pnp
 --exe        the built program; without it it is built with Open Watcom
 --core       the CPU core (default: auto)
 --savestate  save a state while the program moves a lot of data, run on, then load it: every block must still be right.
@@ -65,7 +65,7 @@ def savestate(ctl, work, result):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[1])
     p.add_argument('--dosbox', default=os.path.join(ap.ROOT, 'src', 'dosbox-x'))
-    p.add_argument('--test', default='cdrom', choices=('cdrom', 'disk1542', 'disk1520'))
+    p.add_argument('--test', default='cdrom', choices=('cdrom', 'disk1542', 'disk1520', 'disk1520pnp'))
     p.add_argument('--exe')
     p.add_argument('--core', default='auto')
     p.add_argument('--savestate', action='store_true')
@@ -98,7 +98,7 @@ def main():
                     '[midi]\nmpu401=none\nmididevice=none\n'
                     '[autoexec]\nmount c "%s"\nimgmount d "%s" -t iso -scsi 3\n'
                     '%sc:\n%s %s\nexit\n'
-                    % (work, extra, a.core, 'aha1520' if a.test == 'disk1520' else 'aha1542b', work, iso, disk, prog, a.test[4:] if prog == 'scsidisk' else ''))
+                    % (work, extra, a.core, 'aha1542b' if a.test in ('cdrom', 'disk1542') else 'aha' + a.test[4:], work, iso, disk, prog, a.test[4:] if prog == 'scsidisk' else ''))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.txt'), 'wb') as o:
             r = subprocess.run([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=work, env=env, stdout=o, stderr=o, timeout=60)

@@ -2,12 +2,14 @@
  *
  *   SCSIDISK 1542     the Adaptec AHA-1542B at 334h, through mailboxes
  *   SCSIDISK 1520     the Adaptec AHA-1520 at 340h: this program takes the bus through its phases, with programmed I/O
+ *   SCSIDISK 1520PNP  the Plug & Play AHA-1520: the same, after it has found the card and moved it to 140h and IRQ 10
  *
  * scsitest.py gives the machine a hard disk image as SCSI ID 0, which is also INT 13h drive 80h, and the CD-ROM image of
  * SCSITEST as ID 3. Checked are INQUIRY, READ CAPACITY, MODE SENSE and MODE SELECT, sense data, the unit attention after a
  * bus reset, READ and WRITE of 6 and 10 bytes, WRITE AND VERIFY and SYNCHRONIZE CACHE, that INT 13h sees the same data, and
  * reads from the CD-ROM. With the AHA-1520 also the selection time-out, ATN with several messages, MESSAGE REJECT, ABORT,
- * the bit bucket, the transfer count and the interrupt.
+ * the bit bucket, the transfer count and the interrupt. With the Plug & Play card also the ISA Plug & Play registers and
+ * what the AIC-6360 has more than the AIC-6260: the 32-bit data port, the larger stack and the ID register.
  *
  * It writes to the disk. Writes SCSIDISK.LOG (PASSED or FAILED on the last line).
  *
@@ -25,7 +27,7 @@
 typedef unsigned char u8;
 
 static FILE *lg;
-static int ok = 1, small;
+static int ok = 1, small, pnp;
 static unsigned base;
 static u8 far *buf;
 static unsigned long moved;		/* bytes of the last command */
@@ -115,6 +117,12 @@ static u8 msgs[16];
 static int nmsgs = 1;
 static unsigned replies;		/* the messages of the target other than COMMAND COMPLETE, the last two */
 static int bucket;			/* throw the data away */
+
+/* 32-bit port accesses */
+extern unsigned long in32(unsigned port);
+#pragma aux in32 = 0x66 0xED 0x66 0x50 0x58 0x5A parm [dx] value [dx ax] modify exact [ax dx];
+extern void out32(unsigned port,unsigned long v);
+#pragma aux out32 = 0x51 0x53 0x66 0x58 0x66 0xEF parm [dx] [cx bx] modify exact [ax];
 
 static int aic_init(void) {
 	int i;
@@ -216,6 +224,11 @@ static int aic_run(int id,const u8 *cdb,int cdblen,int dir,unsigned long len,u8 
 				else { if (ticks() - t > 180) return 0x300; continue; }
 				if (n > left) { fprintf(lg,"%u bytes too many  WRONG\n",n); ok = 0; return 0x200; }
 				left -= n;
+				if (pnp) {
+					outp(DMACNTRL0,0x90);
+					if (n >= 4 && !(inp(DMASTAT) & 2)) { fprintf(lg,"DWORDRDY is off  WRONG\n"); ok = 0; }
+					for (; n >= 4; n -= 4) { *(unsigned long far *)data = in32(base + 0x18); data += 4; }
+				}
 				outp(DMACNTRL0,0x80);
 				for (; n >= 2; n -= 2) { *(unsigned far *)data = inpw(DATAPORT); data += 2; }
 				if (n) { outp(DMACNTRL0,0xC0); *data++ = (u8)inp(DATAPORT); }
@@ -233,8 +246,13 @@ static int aic_run(int id,const u8 *cdb,int cdblen,int dir,unsigned long len,u8 
 				unsigned n = left > 128 ? 128 : (unsigned)left;
 				if (ticks() - t > 180) return 0x300;
 				if (!(inp(DMASTAT) & 0x08) || n == 0) continue;
-				outp(DMACNTRL0,0x88);
 				left -= n;
+				if (pnp) {
+					outp(DMACNTRL0,0x98);
+					if (!(inp(DMASTAT) & 2)) { fprintf(lg,"DWORDRDY is off  WRONG\n"); ok = 0; }
+					for (; n >= 4; n -= 4) { out32(base + 0x18,*(unsigned long far *)data); data += 4; }
+				}
+				outp(DMACNTRL0,0x88);
 				for (; n >= 2; n -= 2) { outpw(DATAPORT,*(unsigned far *)data); data += 2; }
 				if (n) { outp(DMACNTRL0,0xC8); outp(DATAPORT,*data++); }
 			}
@@ -244,6 +262,116 @@ static int aic_run(int id,const u8 *cdb,int cdblen,int dir,unsigned long len,u8 
 		}
 		outp(SXFRCTL0,0x20);
 	}
+}
+
+/* ---- ISA Plug & Play ---- */
+
+#define PNP_READ	0x277
+
+static void pnp_w(u8 reg,u8 v) { outp(0x279,reg); outp(0xA79,v); }
+static u8 pnp_r(u8 reg) { outp(0x279,reg); return (u8)inp(PNP_READ); }
+
+static void pnp_key(void) {
+	u8 v = 0x6A;
+	int i;
+	outp(0x279,0); outp(0x279,0);
+	for (i = 0; i < 32; i++) {
+		outp(0x279,v);
+		v = (u8)((v >> 1) | (((v ^ (v >> 1)) & 1) << 7));
+	}
+}
+
+/* looks for the card among all Plug & Play cards, returns its number and leaves it selected */
+static int pnp_find(void) {
+	static u8 id[9];
+	int csn, i, found = 0;
+
+	pnp_key();
+	pnp_w(2,4);				/* the cards forget their numbers */
+	pnp_w(3,0);
+	pnp_w(0,PNP_READ >> 2);
+	for (csn = 1; csn < 32; csn++) {
+		u8 sum = 0x6A;
+		pnp_w(3,0);
+		outp(0x279,1);
+		delay(1);
+		memset(id,0,9);
+		for (i = 0; i < 72; i++) {
+			int a = inp(PNP_READ), b = inp(PNP_READ), bit = a == 0x55 && b == 0xAA;
+			if (bit) id[i >> 3] |= 1 << (i & 7);
+			if (i < 64) sum = (u8)((sum >> 1) | (((sum ^ (sum >> 1) ^ bit) & 1) << 7));
+		}
+		if (sum != id[8] || id[0] == 0) break;
+		pnp_w(6,(u8)csn);
+		if (id[0] == 0x04 && id[1] == 0x90 && id[2] == 0x15 && id[3] == 0x22) found = csn;
+	}
+	if (found) { pnp_w(3,(u8)found); pnp_w(7,0); }
+	return found;
+}
+
+static void pnp_set(unsigned io,u8 irq,u8 on) {
+	pnp_w(0x30,0);
+	pnp_w(0x60,(u8)(io >> 8)); pnp_w(0x61,(u8)io);
+	pnp_w(0x70,irq);
+	pnp_w(0x30,on);
+}
+
+/* the resource data: is there a logical device ADP1522, and does it end with the end tag? */
+static int pnp_resources(void) {
+	int i, n, tag, dev = 0;
+	pnp_w(3,(u8)pnp_r(6));			/* from the start */
+	for (i = 0; i < 9; i++) pnp_r(4);
+	for (n = 0; n < 256;) {
+		unsigned len;
+		tag = pnp_r(4); n++;
+		if (tag & 0x80) { len = pnp_r(4); len |= (unsigned)pnp_r(4) << 8; n += 2; }
+		else { len = tag & 7; tag &= 0x78; }
+		n += len;
+		if (tag == 0x78) return dev;
+		for (i = 0; (unsigned)i < len; i++) {
+			static const u8 want[4] = { 0x04,0x90,0x15,0x22 };
+			u8 v = pnp_r(4);
+			if (tag == 0x10 && i < 4) dev = (i == 0 || dev) && v == want[i];
+		}
+	}
+	return -1;
+}
+
+static void pnp_test(void) {
+	static u8 id[33];
+	int i, csn = pnp_find();
+
+	check("the Plug & Play card is found",csn != 0,1);
+	if (!csn) return;
+	check("resource data",pnp_resources(),1);
+	check("active",pnp_r(0x30),1);
+	check("I/O base",((unsigned)pnp_r(0x60) << 8) | pnp_r(0x61),0x340);
+	check("IRQ",pnp_r(0x70),11);
+	check("revision of the chip",inp(0x35C),1);
+	pnp_w(0x30,0);
+	check("not active: nothing at 340h",inp(0x35C),0xFF);
+	pnp_w(0x60,0x01); pnp_w(0x61,0x40);
+	pnp_w(0x31,3);
+	check("range check, 55h",inp(0x140),0x55);
+	pnp_w(0x31,2);
+	check("range check, AAh",inp(0x15F),0xAA);
+	pnp_w(0x31,0);
+	check("no range check",inp(0x140),0xFF);
+	pnp_set(0x140,10,1);
+	base = 0x140;
+	check("moved to 140h",inp(0x15C),1);
+	check("nothing at 340h",inp(0x35C),0xFF);
+	pnp_w(2,2);				/* wait for the key */
+
+	for (i = 0; i < 32; i++) id[i] = (u8)inp(base + 0x1F);
+	check("ID register",strcmp((char *)id,"(C)1991ADAPTECAIC6360           "),0);
+	outp(DMACNTRL1,0x40);
+	for (i = 0; i < 32; i++) outp(STACK,i * 5);
+	outp(DMACNTRL1,0x40 | 20);
+	check("stack, byte 20",inp(STACK),100);
+	outp(DMACNTRL1,0);
+	for (i = 0; i < 16; i++) inp(STACK);
+	check("stack of 16 bytes",inp(STACK),0);
 }
 
 /* ---- both ---- */
@@ -310,12 +438,14 @@ int main(int argc,char **argv) {
 	struct SREGS sr;
 
 	small = argc > 1 && atoi(argv[1]) == 1520;
+	pnp = small && strlen(argv[1]) > 4;
 	base = small ? 0x340 : 0x334;
 	lg = fopen("SCSIDISK.LOG","w");
 	if (!lg) return 1;
 	buf = (u8 far *)_fmalloc(BUFSIZE + 256u);
 	msgs[0] = 0x80;
-	fprintf(lg,"%s\n",small ? "AHA-1520" : "AHA-1542B");
+	fprintf(lg,"%s\n",pnp ? "AHA-1520 Plug & Play" : small ? "AHA-1520" : "AHA-1542B");
+	if (pnp) pnp_test();
 	check("the card is there",small ? aic_init() : aha_init(),0);
 
 	/* a bus reset, and the unit attention after it */
@@ -443,7 +573,7 @@ int main(int argc,char **argv) {
 
 	if (small) {
 		void (__interrupt __far *old)(void);
-		int irq = 9 + ((inp(base + 0x1A) >> 3) & 3);
+		int irq = 9 + ((inp(base + 0x1A) >> 3) & 3);	/* the Plug & Play card: 10, see above */
 		u8 mask = (u8)inp(0xA1);
 
 		msgs[1] = 0x01; msgs[2] = 3; msgs[3] = 1; msgs[4] = 50; msgs[5] = 8;	/* synchronous transfer request */

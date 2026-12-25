@@ -6030,7 +6030,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
     {
-        const char* scsitypes[] = { "none", "aha1542b", "aha1520", nullptr };
+        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", nullptr };
         Pstring->Set_values(scsitypes);
         Pstring->SetBasic(true);
     }
@@ -6042,7 +6042,10 @@ void DOSBOX_SetupConfigSections(void) {
             "            the driver for DOS is ASPI4DOS.SYS. Not available in PC-98 mode. The card's BIOS is not emulated.\n"
             "  aha1520: Adaptec AHA-1520, a simpler ISA card (AIC-6260 chip) whose driver moves the data itself. Windows NT,\n"
             "            Windows 95/98 and Linux (aha152x) come with a driver for it, the driver for DOS is ASPI2DOS.SYS.\n"
-            "            Not available in PC-98 mode. The card's BIOS is not emulated.");
+            "            Not available in PC-98 mode. The card's BIOS is not emulated.\n"
+            "  aha1520pnp: The same as an ISA Plug & Play card (AIC-6360 chip), which Windows 95/98 detects by itself and can\n"
+            "            move to another I/O base and IRQ. Needs the ISA Plug & Play emulation (isapnpbios or isapnpport in the\n"
+            "            [cpu] section).");
 
     Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,0);
     {
@@ -6053,7 +6056,7 @@ void DOSBOX_SetupConfigSections(void) {
     Phex->Set_help("I/O base of the SCSI host adapter, 0 for the default.\n"
             "  aha1542b: 330, 334 (default), 230, 234, 130 or 134. The real card's default is 330, which the MPU-401 MIDI\n"
             "            interface uses too.\n"
-            "  aha1520: 340 (default) or 140.");
+            "  aha1520, aha1520pnp: 340 (default) or 140.");
 
     Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
     {
@@ -6061,7 +6064,7 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->Set_values(scsiirqs);
         Pint->SetBasic(true);
     }
-    Pint->Set_help("IRQ of the SCSI host adapter. The aha1520 can only use 9 to 12.");
+    Pint->Set_help("IRQ of the SCSI host adapter. The aha1520 and aha1520pnp can only use 9 to 12.");
 
     Pint = secprop->Add_int("dma",Property::Changeable::OnlyAtStart,6);
     {
