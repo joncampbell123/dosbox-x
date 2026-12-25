@@ -524,8 +524,14 @@ cache stubs 4%. Candidates, largest first:
     #NP if not present, #TS if too short. Task gates had the checks of call gates and refused a TSS
     with a DPL below the CPL. JMP and CALL to a descriptor of a wrong type ended DOSBox-X as well.
     Test: src/tools/cputest/tssbad.asm.
-  - [ ] Other invalid descriptors still end DOSBox-X: E_Exit in CPU_Interrupt() (gate type, CS or SS
-    of the gate), CPU_RET() and CPU_IRET() (type of CS or SS), SS of a call gate in CPU_CALL().
+  - [x] Other invalid descriptors ended DOSBox-X, 2026-12-25: the gate, CS and SS of interrupts, SS of
+    call gates, CS and SS of far RET and IRET. They raise the exceptions of a real CPU. RET accepted a
+    descriptor of type 0 (workaround for dxdiag in Windows 9x, issue 2414), now #GP. Interrupts in
+    virtual 8086 mode work through 16-bit gates. Test: src/tools/cputest/baddesc.asm, compared with KVM.
+  - [ ] The limit of the TSS is not checked when SS:ESP of an inner level is read from it (#TS).
+  - [ ] Windows 98, core=normal: a batch file in WIN.INI run= that starts a Win32 program (dxdiag of
+    DirectX 7a) sometimes ends with "Insufficient memory" (2 of 19 boots, 2026-12-25). Cause unknown;
+    in a logged failing boot none of the invalid descriptor paths above were taken.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
