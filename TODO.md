@@ -416,10 +416,15 @@ cache stubs 4%. Candidates, largest first:
     page now, as dynamic_rec already did. Test: src/tools/cputest/lockpage.asm. core=kvm uses
     dynamic_x86 while a guest draws; one STOP 8Eh (C000001D, at a CMPXCHG8B) in XP Setup in 3 KVM
     starts before the fix may have been this too, 0 in 6 since, but that is not proven.
-  - [ ] LOCKPAGE on dynamic_rec: FAIL 4, the EIP in the fault frame is the start of the next page
-    instead of the instruction. With another prefix in place of LOCK dynamic_x86 misses faults and
-    dynamic_rec ends with "Illegal descriptor type 0 for int D": a translated block that continues
-    on the next page does not notice that the guest took that page away.
+  - [x] LOCKPAGE failed on dynamic_rec too, 2026-12-24, for another reason: INVLPG did not read the
+    SIB byte and displacement of its operand, so the bytes of the address ran as instructions
+    (INVLPG [reg] was right). dynamic_x86 leaves INVLPG to the normal core.
+  - [ ] dynamic_x86: a translated block that continues on the next page does not notice that the
+    guest took that page away or mapped another one there, and runs on without a page fault.
+    LOCKPAGE shows it (FAIL 6) with another prefix in place of LOCK. Harmless when the page comes
+    back with the same contents. dynamic_rec passes, but may do the same in other cases.
+  - [ ] dynamic_rec: LGDT, LIDT and INVLPG at CPL 1-3 end DOSBox-X ("nonprivileged", from reading
+    dyn_grp7) instead of raising #GP. dynamic_x86 leaves them to the normal core.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
     address instead of the guest's, and FSTENV does not write those fields at all.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
