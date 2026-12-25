@@ -405,10 +405,10 @@ cache stubs 4%. Candidates, largest first:
     of a dword since f8e8bfbf7 (stack cleanup of a fastcall helper), and dynamic_x86 did not check
     the segment limit of 64/80-bit FPU operands. Run src/tools/cputest/run.sh on a 32-bit build
     after changes to the dynamic cores.
-  - [ ] Windows 2000 setup from its four boot floppies stops with STOP 7B (INACCESSIBLE_BOOT_DEVICE)
-    when the kernel starts, on dynamic_x86 before and after the STI change alike: second value
-    C0000034 without a floppy controller, C0000167 with "[fdc, primary] enable=true". Not looked
-    into. A Windows XP/2000 disk image would be the better test of STI on dynamic_x86; none here.
+  - [x] Windows 2000 setup from its four boot floppies stopped with STOP 7B (INACCESSIBLE_BOOT_DEVICE)
+    when the kernel started, second value C0000167 with "[fdc, primary] enable=true": the R=1 result of
+    the floppy controller, see "Floppy controller and Windows". It gets to "Welcome to Setup" now (KVM).
+    Without a floppy controller C0000034 is expected, the kernel reads the disk through it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
     address instead of the guest's, and FSTENV does not write those fields at all.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
@@ -2476,9 +2476,13 @@ controllers without registers.
   installs it. It installs the driver early in the start, when an IDE CD-ROM
   has no drive letter yet: the files of the Windows 98 CD have to be on a hard
   disk, or the file is skipped and the driver installed later.
-- [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542). A PCI card would be a
-  different chip: AMD PCscsi (Am53C974) or Symbios 53C810 are simpler than
-  AIC-78xx.
+- [ ] Add a PCI SCSI card, which Windows 95 and later find by themselves. The
+  drivers of Windows 98 know (SCSI.INF): AMD PCscsi Am53C974 (1022:2020),
+  Symbios/NCR 53C810 (1000:0001) and Adaptec AIC-78xx (9004:xxxx). The first two
+  are simpler: the Adaptec chip runs microcode that its driver loads. Choose one
+  after a look at which drivers Windows 2000, XP and NT 4.0 come with, and the
+  data sheets.
+- [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542).
 - [ ] Windows 95, OS/2 and later Windows NT versions are not tested. Windows 98
   works with both cards. Its hardware detection does not find the AHA-1520 (it
   makes no access that looks for the chip), and it offers I/O 140h for it: set
@@ -2488,6 +2492,39 @@ controllers without registers.
 - WINNT.EXE from DOS copies all files to the hard disk, so Setup does not read
   the CD-ROM afterwards. For an installation from the SCSI CD-ROM the floppy
   needs the original TXTSETUP.INF of the CD, without [MsDosInitiated].
+
+# Floppy controller and Windows
+
+Checked with Windows 98 (with ACPI; with the PnP BIOS only; with neither, found by
+the hardware detection) and Windows XP SP3 Setup (Recovery Console without ACPI,
+command prompt with ACPI), `[fdc, primary] enable=true`.
+
+- [x] Windows 95/98/ME (HSFLOP.PDR): to find which BIOS drives belong to the
+  controller, it traps the DOR port, calls INT 13h AH=03h (write!) in virtual 8086
+  mode, takes the drive from the first write that turns a motor on and never lets
+  the BIOS go on. Without a port write the drive was not found and the boot sector
+  of the disk was overwritten. INT13_FloppyPortWriteV86() makes that port write
+  (int13fakev86io, now on by default).
+- [x] Windows 2000/XP (FLPYDISK.SYS): sets EOT to the last sector it transfers and
+  takes a result other than R=1 for STATUS_FLOPPY_UNKNOWN_ERROR (C0000167).
+- [x] An empty drive at startup had type 0 (no drive) in INT 13h AH=08h and the CMOS,
+  so Windows 2000/XP had no A: at all. Now type 4 (1.44 MB).
+- [x] Data rates are checked, except high density disks at 250/300 kbit/s until the
+  guest has used 500 kbit/s: OS/2 1.0 reads 1.44 MB disks like that.
+- Not bugs of the emulation: Windows 98 learns that the disk change line works only
+  if it was active at the first access, so with a disk in the drive at startup the
+  first access after the first disk change fails once. With an empty drive at
+  startup (`imgmount 0 empty a.img b.img`) all changes work.
+- Windows 2000/XP has no 720 KB drive type and takes such a drive for a 1.2 MB one,
+  where it steps two tracks at a time: only the first track can be read. DOSBox-X
+  reports the drive type that fits the disk in the drive at startup, so a 720 KB
+  image must not be there when Windows starts. A 720 KB disk put into a 1.44 MB
+  drive later works.
+- [ ] Decide whether the drive type should be a setting, or 1.44 MB for all 3.5"
+  disks up to that size: DOS and FORMAT use the type and geometry of INT 13h.
+- [ ] Windows 98 with ACPI: one of the two "Standard IDE/ESDI Hard Disk Controller"
+  entries has code 10. The CD-ROM of the secondary one can not be read while the
+  devices are installed again (copy the W98 folder to C: first).
 
 # DEVICE.COM and network drivers
 
