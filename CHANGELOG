@@ -99,6 +99,10 @@ Next version:
     LDT or IDT causes a general protection fault, like a real CPU.
   - [AI] A task switch to a task without an LDT clears the LDT register,
     and a task switch to a virtual 8086 mode task loads the LDT.
+  - [AI] A task switch to a task with an invalid LDT, CS, SS or data
+    segment selector causes an invalid TSS, segment not present or stack
+    fault exception in the new task, like a real CPU. An invalid CS
+    ended DOSBox-X, the others were ignored.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

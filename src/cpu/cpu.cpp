@@ -1076,7 +1076,9 @@ enum TSwitchType {
 	TSwitch_JMP,TSwitch_CALL_INT,TSwitch_IRET
 };
 
-bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip) {
+/* ext: the EXT bit of an error code, 1 if an exception or a hardware interrupt causes the switch.
+ * false: the switch raised an exception in the new task */
+static bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip,Bitu ext=0) {
 	bool old_allow = dosbox_allow_nonrecursive_page_fault;
 
 	/* this code isn't very easy to make interruptible. so temporarily revert to recursive PF handling method */
@@ -1252,8 +1254,20 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip) {
 			reg_esi=new_esi;
 		}
 	}
+	/* The switch is done now: an invalid selector raises its exception in the new task, before its first
+	 * instruction, and only the first one does. The other registers are loaded all the same. The error
+	 * is #TS, and #NP or #SS for a segment that is not present (#TS for the LDT) */
+	Bitu fault_vec=0,fault_error=0;
+	const auto fault=[&](Bitu vec,Bitu sel) {
+		if (fault_vec!=0) return;
+		fault_vec=vec;
+		fault_error=(sel & 0xfffc) | ext;
+	};
 	/* The LDT, also a null one and that of a virtual 8086 task */
-	CPU_LLDT(new_ldt);
+	if (CPU_LLDT(new_ldt)) {
+		cpu.gdt.SetLDTCache(new_ldt,0,0);
+		fault(EXCEPTION_TS,new_ldt);
+	}
 	/* Load the new selectors */
 	if (reg_flags & FLAG_VM) {
 		SegSet16(cs,new_cs);
@@ -1265,36 +1279,51 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip) {
 		/* Load the new CS*/
 		Descriptor cs_desc;
 		CPU_SetCPL(new_cs & 3);
-		if (!cpu.gdt.GetDescriptor(new_cs,cs_desc))
-			E_Exit("Task switch with CS beyond limits");
-		if (!cs_desc.saved.seg.p)
-			E_Exit("Task switch with non present code-segment");
-		switch (cs_desc.Type()) {
-		case DESC_CODE_N_NC_A:		case DESC_CODE_N_NC_NA:
-		case DESC_CODE_R_NC_A:		case DESC_CODE_R_NC_NA:
-			if (cpu.cpl != cs_desc.DPL()) E_Exit("Task CS RPL != DPL");
-			goto doconforming;
-		case DESC_CODE_N_C_A:		case DESC_CODE_N_C_NA:
-		case DESC_CODE_R_C_A:		case DESC_CODE_R_C_NA:
-			if (cpu.cpl < cs_desc.DPL()) E_Exit("Task CS RPL < DPL");
-doconforming:
+		bool cs_ok=(new_cs & 0xfffc)!=0 && cpu.gdt.GetDescriptor(new_cs,cs_desc);
+		if (cs_ok) {
+			switch (cs_desc.Type()) {
+			case DESC_CODE_N_NC_A:		case DESC_CODE_N_NC_NA:
+			case DESC_CODE_R_NC_A:		case DESC_CODE_R_NC_NA:
+				cs_ok=(cpu.cpl == cs_desc.DPL());
+				break;
+			case DESC_CODE_N_C_A:		case DESC_CODE_N_C_NA:
+			case DESC_CODE_R_C_A:		case DESC_CODE_R_C_NA:
+				cs_ok=(cpu.cpl >= cs_desc.DPL());
+				break;
+			default:
+				cs_ok=false;
+				break;
+			}
+		}
+		if (!cs_ok) {
+			LOG(LOG_CPU,LOG_ERROR)("Task switch with invalid CS %X",(int)new_cs);
+			fault(EXCEPTION_TS,new_cs);
+		} else if (!cs_desc.saved.seg.p) {
+			LOG(LOG_CPU,LOG_ERROR)("Task switch with non present code-segment %X",(int)new_cs);
+			fault(EXCEPTION_NP,new_cs);
+		} else {
 			Segs.expanddown[cs]=cs_desc.GetExpandDown();
 			CPU_SetSegAR(cs,cs_desc.GetAccessRights()); cs_desc.SetAccessed();
 			Segs.limit[cs]=do_seg_limits? (PhysPt)cs_desc.GetLimit():((PhysPt)(~0UL));
 			Segs.phys[cs]=cs_desc.GetBase();
 			CPU_SegUpdateFast(cs);
 			cpu.code.big=cs_desc.Big()>0;
-			Segs.val[cs]=new_cs;
-			break;
-		default:
-			E_Exit("Task switch CS Type %d",(int)cs_desc.Type());
 		}
+		Segs.val[cs]=new_cs;
 	}
-	CPU_SetSegGeneral(es,new_es);
-	CPU_SetSegGeneral(ss,new_ss);
-	CPU_SetSegGeneral(ds,new_ds);
-	CPU_SetSegGeneral(fs,new_fs);
-	CPU_SetSegGeneral(gs,new_gs);
+	const auto load_seg=[&](SegNames seg,uint16_t sel) {
+		if (!CPU_SetSegGeneral(seg,sel)) return;
+		const Bitu which=cpu.exception.which;
+		fault((which==EXCEPTION_NP || which==EXCEPTION_SS) ? which : (Bitu)EXCEPTION_TS,sel);
+		Segs.val[seg]=sel;
+		/* a data segment is not usable, the handler may still need the stack */
+		if (seg!=ss) CPU_SetSegNullHidden(seg);
+	};
+	load_seg(ss,new_ss);
+	load_seg(es,new_es);
+	load_seg(ds,new_ds);
+	load_seg(fs,new_fs);
+	load_seg(gs,new_gs);
 	if (!cpu_tss.SetSelector(new_tss_selector)) {
 		LOG(LOG_CPU,LOG_NORMAL)("TaskSwitch: set tss selector %X failed",new_tss_selector);
 	}
@@ -1303,6 +1332,10 @@ doconforming:
 //	LOG_MSG("Task CPL %X CS:%X IP:%X SS:%X SP:%X eflags %x",cpu.cpl,SegValue(cs),reg_eip,SegValue(ss),reg_esp,reg_flags);
 
 	dosbox_allow_nonrecursive_page_fault = old_allow;
+	if (fault_vec!=0) {
+		CPU_Exception(fault_vec,fault_error);
+		return false;
+	}
 	return true;
 }
 
@@ -2066,7 +2099,7 @@ do_interrupt:
 				"INT:Gate segment not present",
 				EXCEPTION_NP,num*8+2+ext)
 
-			CPU_SwitchTask(gate.GetSelector(),TSwitch_CALL_INT,oldeip);
+			if (!CPU_SwitchTask(gate.GetSelector(),TSwitch_CALL_INT,oldeip,ext)) return;
 			if (type & CPU_INT_HAS_ERROR) {
 				//TODO Be sure about this, seems somewhat unclear
 				if (cpu_tss.is386) CPU_Push32((uint32_t)cpu.exception.error);
@@ -2196,8 +2229,7 @@ void CPU_IRET(bool use32,uint32_t oldeip) {
 				LOG(LOG_CPU,LOG_ERROR)("TASK Iret:TSS not busy");
 			}
 			Bitu back_link=cpu_tss.Get_back();
-			CPU_SwitchTask(back_link,TSwitch_IRET,oldeip);
-			CPU_CheckVirtualIntPending();
+			if (CPU_SwitchTask(back_link,TSwitch_IRET,oldeip)) CPU_CheckVirtualIntPending();
 			return;
 		}
 		uint32_t n_cs_sel,n_eip,n_flags,tempesp;
@@ -2476,8 +2508,7 @@ CODE_jmp:
 				"JMP:TSS:dpl<rpl",
 				EXCEPTION_GP,selector & 0xfffc)
 			LOG(LOG_CPU,LOG_NORMAL)("JMP:TSS to %X",selector);
-			CPU_SwitchTask(selector,TSwitch_JMP,oldeip);
-			CPU_CheckVirtualIntPending();
+			if (CPU_SwitchTask(selector,TSwitch_JMP,oldeip)) CPU_CheckVirtualIntPending();
 			break;
 		case DESC_386_CALL_GATE: /* CAUTION: Copy-pasta from CPU_CALL() with stack switching removed */
 		case DESC_286_CALL_GATE:
@@ -2521,8 +2552,7 @@ CODE_jmp:
 						"JMP:TSS:dpl<rpl",
 						EXCEPTION_GP,n_cs_sel & 0xfffc)
 					LOG(LOG_CPU,LOG_NORMAL)("JMP:TSS to %X",n_cs_sel);
-					CPU_SwitchTask(n_cs_sel,TSwitch_JMP,oldeip);
-					CPU_CheckVirtualIntPending();
+					if (CPU_SwitchTask(n_cs_sel,TSwitch_JMP,oldeip)) CPU_CheckVirtualIntPending();
 					break;
 				case DESC_CODE_N_NC_A:case DESC_CODE_N_NC_NA:
 				case DESC_CODE_R_NC_A:case DESC_CODE_R_NC_NA:
@@ -2691,8 +2721,7 @@ call_code:
 						"CALL:TSS:dpl<rpl",
 						EXCEPTION_GP,n_cs_sel & 0xfffc)
 					LOG(LOG_CPU,LOG_NORMAL)("CALL:TSS to %X",n_cs_sel);
-					CPU_SwitchTask(n_cs_sel,TSwitch_CALL_INT,oldeip);
-					CPU_CheckVirtualIntPending();
+					if (CPU_SwitchTask(n_cs_sel,TSwitch_CALL_INT,oldeip)) CPU_CheckVirtualIntPending();
 					break;
 				case DESC_CODE_N_NC_A:case DESC_CODE_N_NC_NA:
 				case DESC_CODE_R_NC_A:case DESC_CODE_R_NC_NA:
@@ -2879,8 +2908,7 @@ call_code:
 				EXCEPTION_NP,selector & 0xfffc)
 
 			LOG(LOG_CPU,LOG_NORMAL)("CALL:TSS to %X",selector);
-			CPU_SwitchTask(selector,TSwitch_CALL_INT,oldeip);
-			CPU_CheckVirtualIntPending();
+			if (CPU_SwitchTask(selector,TSwitch_CALL_INT,oldeip)) CPU_CheckVirtualIntPending();
 			break;
 		case DESC_DATA_EU_RW_NA:	// vbdos
 		case DESC_INVALID:			// used by some installers

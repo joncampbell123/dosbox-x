@@ -648,7 +648,7 @@ public:
 			return true;
 		}
 		Descriptor desc;
-		if (!GetDescriptor(value,desc)) return !CPU_PrepareException(EXCEPTION_GP,error);
+		if ((value&4) || !GetDescriptor(value,desc)) return !CPU_PrepareException(EXCEPTION_GP,error);
 		if (desc.Type()!=DESC_LDT) return !CPU_PrepareException(EXCEPTION_GP,error);
 		if (!desc.saved.seg.p) return !CPU_PrepareException(EXCEPTION_NP,error);
 		ldt_base=desc.GetBase();
