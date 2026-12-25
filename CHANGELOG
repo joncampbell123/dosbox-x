@@ -103,6 +103,13 @@ Next version:
     segment selector causes an invalid TSS, segment not present or stack
     fault exception in the new task, like a real CPU. An invalid CS
     ended DOSBox-X, the others were ignored.
+  - [AI] A task switch to an invalid TSS (busy, not present, too short,
+    not a TSS), and a far JMP or CALL to a descriptor of an invalid
+    type, cause an exception, like a real CPU, instead of ending
+    DOSBox-X.
+  - [AI] Task gates no longer refuse a TSS with a privilege level lower
+    than that of the program. A call gate to a TSS causes a general
+    protection fault.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

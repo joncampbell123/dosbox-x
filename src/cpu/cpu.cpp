@@ -1077,7 +1077,7 @@ enum TSwitchType {
 };
 
 /* ext: the EXT bit of an error code, 1 if an exception or a hardware interrupt causes the switch.
- * false: the switch raised an exception in the new task */
+ * false: the switch raised an exception, in the old task (invalid TSS) or in the new one (its selectors) */
 static bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip,Bitu ext=0) {
 	bool old_allow = dosbox_allow_nonrecursive_page_fault;
 
@@ -1086,14 +1086,37 @@ static bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old
 
 	FillFlags();
 	TaskStateSegment new_tss;
-	if (!new_tss.SetSelector(new_tss_selector)) 
-		E_Exit("Illegal TSS for switch, selector=%x, switchtype=%lx",(int)new_tss_selector,(unsigned long)tstype);
-	if (tstype==TSwitch_IRET) {
-		if (!new_tss.desc.IsBusy())
-			E_Exit("TSS not busy for IRET");
+	/* An invalid TSS raises an exception in the old task, nothing has changed yet: #GP, for IRET #TS,
+	 * #NP if it is not present and #TS if it is too small */
+	Bitu tss_fault=0;
+	Descriptor tss_desc;
+	if ((new_tss_selector & 0xfffc)==0 || (new_tss_selector & 4) || !cpu.gdt.GetDescriptor(new_tss_selector,tss_desc)) {
+		tss_fault=(tstype==TSwitch_IRET) ? EXCEPTION_TS : EXCEPTION_GP;
 	} else {
-		if (new_tss.desc.IsBusy())
-			E_Exit("TSS busy for JMP/CALL/INT");
+		bool valid;
+		switch (tss_desc.Type()) {
+		case DESC_286_TSS_A:		case DESC_386_TSS_A:
+			valid=(tstype!=TSwitch_IRET);
+			break;
+		case DESC_286_TSS_B:		case DESC_386_TSS_B:
+			valid=(tstype==TSwitch_IRET);
+			break;
+		default:
+			valid=false;
+			break;
+		}
+		if (!valid)
+			tss_fault=(tstype==TSwitch_IRET) ? EXCEPTION_TS : EXCEPTION_GP;
+		else if (!tss_desc.saved.seg.p)
+			tss_fault=EXCEPTION_NP;
+		else if (tss_desc.GetLimit()<((tss_desc.Type() & 8) ? 0x67u : 0x2bu))
+			tss_fault=EXCEPTION_TS;
+	}
+	if (tss_fault!=0 || !new_tss.SetSelector(new_tss_selector)) {
+		LOG(LOG_CPU,LOG_ERROR)("Illegal TSS for switch, selector=%x, switchtype=%x",(int)new_tss_selector,(int)tstype);
+		dosbox_allow_nonrecursive_page_fault = old_allow;
+		CPU_Exception(tss_fault!=0 ? tss_fault : (Bitu)EXCEPTION_GP,(new_tss_selector & 0xfffc) | ext);
+		return false;
 	}
 	Bitu new_cr3=0;
 	uint32_t new_eax,new_ebx,new_ecx,new_edx,new_esp,new_ebp,new_esi,new_edi;
@@ -2523,6 +2546,12 @@ CODE_jmp:
 				CPU_CHECK_COND(!desc.saved.seg.p,
 					"JMP:Gate:Segment not present",
 					EXCEPTION_NP,selector & 0xfffc)
+				if (desc.Type()==DESC_TASK_GATE) {
+					/* only the DPL of the gate counts, not that of the TSS */
+					LOG(LOG_CPU,LOG_NORMAL)("JMP:Task gate to %X",desc.GetSelector());
+					if (CPU_SwitchTask(desc.GetSelector(),TSwitch_JMP,oldeip)) CPU_CheckVirtualIntPending();
+					return;
+				}
 				Descriptor n_cs_desc;
 				Bitu n_cs_sel=desc.GetSelector();
 
@@ -2537,23 +2566,16 @@ CODE_jmp:
 					"JMP:Gate:CS DPL>CPL",
 					EXCEPTION_GP,n_cs_sel & 0xfffc)
 
+				/* checked before the present bit */
+				CPU_CHECK_COND((n_cs_desc.Type() & 0x18)!=0x18,
+					"JMP:Gate:CS no code segment",
+					EXCEPTION_GP,n_cs_sel & 0xfffc)
 				CPU_CHECK_COND(!n_cs_desc.saved.seg.p,
 					"JMP:Gate:CS not present",
 					EXCEPTION_NP,n_cs_sel & 0xfffc)
 
 				Bitu n_eip		= desc.GetOffset();
 				switch (n_cs_desc.Type()) {
-				case DESC_286_TSS_A:
-				case DESC_386_TSS_A:
-					CPU_CHECK_COND(n_cs_desc.DPL()<cpu.cpl,
-						"JMP:TSS:dpl<cpl",
-						EXCEPTION_GP,n_cs_sel & 0xfffc)
-					CPU_CHECK_COND(n_cs_desc.DPL()<rpl,
-						"JMP:TSS:dpl<rpl",
-						EXCEPTION_GP,n_cs_sel & 0xfffc)
-					LOG(LOG_CPU,LOG_NORMAL)("JMP:TSS to %X",n_cs_sel);
-					if (CPU_SwitchTask(n_cs_sel,TSwitch_JMP,oldeip)) CPU_CheckVirtualIntPending();
-					break;
 				case DESC_CODE_N_NC_A:case DESC_CODE_N_NC_NA:
 				case DESC_CODE_R_NC_A:case DESC_CODE_R_NC_NA:
                     CPU_CHECK_COND(n_cs_dpl != cpu.cpl, "JMP:Gate:NC CS DPL!=CPL",
@@ -2576,12 +2598,14 @@ CODE_jmp:
 					if (desc.Type()==DESC_286_CALL_GATE) reg_eip&=0xffff;
 					break;
 				default:
-					E_Exit("JMP:GATE:CS no executable segment");
+					E_Exit("JMP:GATE:CS no executable segment");	/* checked above */
 				}
 			}			/* Call Gates */
 			break;
 		default:
-			E_Exit("JMP Illegal descriptor type %X",(int)desc.Type());
+			LOG(LOG_CPU,LOG_ERROR)("JMP Illegal descriptor type %X",(int)desc.Type());
+			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+			return;
 		}
 	}
 	assert(1);
@@ -2692,6 +2716,12 @@ call_code:
 				CPU_CHECK_COND(!call.saved.seg.p,
 					"CALL:Gate:Segment not present",
 					EXCEPTION_NP,selector & 0xfffc)
+				if (call.Type()==DESC_TASK_GATE) {
+					/* only the DPL of the gate counts, not that of the TSS */
+					LOG(LOG_CPU,LOG_NORMAL)("CALL:Task gate to %X",call.GetSelector());
+					if (CPU_SwitchTask(call.GetSelector(),TSwitch_CALL_INT,oldeip)) CPU_CheckVirtualIntPending();
+					return;
+				}
 				Descriptor n_cs_desc;
 				Bitu n_cs_sel=call.GetSelector();
 
@@ -2706,23 +2736,16 @@ call_code:
 					"CALL:Gate:CS DPL>CPL",
 					EXCEPTION_GP,n_cs_sel & 0xfffc)
 
+				/* checked before the present bit */
+				CPU_CHECK_COND((n_cs_desc.Type() & 0x18)!=0x18,
+					"CALL:Gate:CS no code segment",
+					EXCEPTION_GP,n_cs_sel & 0xfffc)
 				CPU_CHECK_COND(!n_cs_desc.saved.seg.p,
 					"CALL:Gate:CS not present",
 					EXCEPTION_NP,n_cs_sel & 0xfffc)
 
 				Bitu n_eip		= call.GetOffset();
 				switch (n_cs_desc.Type()) {
-				case DESC_286_TSS_A:
-				case DESC_386_TSS_A:
-					CPU_CHECK_COND(n_cs_desc.DPL()<cpu.cpl,
-						"CALL:TSS:dpl<cpl",
-						EXCEPTION_GP,n_cs_sel & 0xfffc)
-					CPU_CHECK_COND(n_cs_desc.DPL()<rpl,
-						"CALL:TSS:dpl<rpl",
-						EXCEPTION_GP,n_cs_sel & 0xfffc)
-					LOG(LOG_CPU,LOG_NORMAL)("CALL:TSS to %X",n_cs_sel);
-					if (CPU_SwitchTask(n_cs_sel,TSwitch_CALL_INT,oldeip)) CPU_CheckVirtualIntPending();
-					break;
 				case DESC_CODE_N_NC_A:case DESC_CODE_N_NC_NA:
 				case DESC_CODE_R_NC_A:case DESC_CODE_R_NC_NA:
 					/* Check if we goto inner privilege */
@@ -2885,7 +2908,7 @@ call_code:
 					if (call.Type()==DESC_286_CALL_GATE) reg_eip&=0xffff;
 					break;
 				default:
-					E_Exit("CALL:GATE:CS no executable segment");
+					E_Exit("CALL:GATE:CS no executable segment");	/* checked above */
 				}
 			}			/* Call Gates */
 			break;
@@ -2915,7 +2938,9 @@ call_code:
 			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
 			return;
 		default:
-			E_Exit("CALL:Descriptor type %x unsupported",(int)call.Type());
+			LOG(LOG_CPU,LOG_ERROR)("CALL:Descriptor type %x unsupported",(int)call.Type());
+			CPU_Exception(EXCEPTION_GP,selector & 0xfffc);
+			return;
 		}
 	}
 	assert(1);
