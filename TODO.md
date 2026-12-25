@@ -419,10 +419,15 @@ cache stubs 4%. Candidates, largest first:
   - [x] LOCKPAGE failed on dynamic_rec too, 2026-12-24, for another reason: INVLPG did not read the
     SIB byte and displacement of its operand, so the bytes of the address ran as instructions
     (INVLPG [reg] was right). dynamic_x86 leaves INVLPG to the normal core.
-  - [ ] dynamic_x86: a translated block that continues on the next page does not notice that the
-    guest took that page away or mapped another one there, and runs on without a page fault.
-    LOCKPAGE shows it (FAIL 6) with another prefix in place of LOCK. Harmless when the page comes
-    back with the same contents. dynamic_rec passes, but may do the same in other cases.
+  - [x] dynamic_x86: a translated block that continues on the next page, and a direct jump or call linked
+    to a block on another page, did not notice that the guest had mapped another page there or none,
+    2026-12-24. A block across two pages is entered through a check of the TLB (gen_crosspage_entry),
+    a link to another page has one too (gen_jmp_link_checked). Links within a page and blocks on one
+    page are as before. Test: src/tools/cputest/pagelink.asm. No difference on Doom, Quake and the
+    Windows XP boot.
+  - [ ] dynamic_rec: the same problem, PAGELINK fails all cases (FAIL 3333333).
+  - [ ] dynamic_rec on 32-bit x86 hosts: PFSWITCH ends DOSBox-X ("Illegal descriptor type 0 for int
+    8"), the page fault restart is only for x86-64 hosts (2ccd0e8e0).
   - [x] dynamic_rec: LGDT, LIDT, INVLPG, LLDT and LTR at CPL 1-3 and undefined forms of 0F 00, 0F 01
     and FE ended DOSBox-X, 2026-12-24. The CPL was checked when the code was translated, not when it
     ran. They go to the normal core now. dynamic_x86 ran the operand of undefined FE forms as code,
