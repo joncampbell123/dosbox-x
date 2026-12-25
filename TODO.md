@@ -125,8 +125,10 @@ Goal: make the full core compatible enough to run Windows 95.
 - RDMSR/WRMSR (0F 32, 0F 30) are missing too: Windows 98 with cputype=pentium_ii
   stops with a "Windows protection error" in NTKERN. With cputype=pentium it
   boots, runs programs and shuts down (2026-12-24).
-- src/tools/cputest: BTV never ends (no output); PFW, SLO, ROTNOP and UDF1 give
-  other checksums than on the normal core.
+- [x] BTV of src/tools/cputest did not end: a bit offset in a register left the
+  64 KB of the segment with 16-bit addressing, 2026-12-24.
+- src/tools/cputest: PFW, SLO and ROTNOP give other checksums than on the normal
+  core.
 - Windows 98 powered off with the "not shut down cleanly" flag of its FAT still
   set in 3 of 13 runs on core=full (0 of 2 on the normal core), not looked into.
 - [x] Handle guest page faults: a page fault during an instruction must raise
