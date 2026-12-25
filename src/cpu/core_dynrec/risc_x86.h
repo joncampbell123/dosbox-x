@@ -370,6 +370,52 @@ static void gen_jmp_ptr(void * ptr,Bits imm=0) {
 }
 
 
+/* code that continues on another page is checked inline, see risc_x64.h */
+#define DRC_PAGE_CHECK
+
+static void gen_jmp_x(uint8_t * xto) {
+	cache_addb(0xe9);			// jmp rel32
+	cache_addd((uint32_t)(xto-((uint8_t*)cache_rwtox(cache.pos)+4)));
+}
+
+// ecx: what the TLB has for the page of CS:EIP, or for the one after it
+static void gen_load_code_tlb(bool next_page) {
+	cache_addw(0x0d8b);			// mov ecx,[cs base]
+	cache_addd((uint32_t)&Segs.phys[cs]);
+	cache_addw(0x0d03);			// add ecx,[eip]
+	cache_addd((uint32_t)&reg_eip);
+	cache_addw(0xe9c1);			// shr ecx,12
+	cache_addb(12);
+	cache_addb(0x8b);			// mov ecx,[ecx*4+readhandler]
+	cache_addw(0x8d0c);
+	cache_addd((uint32_t)&paging.tlb.readhandler[next_page ? 1 : 0]);
+}
+
+static uint8_t * drc_link_check_stub[2] = {nullptr,nullptr};
+static void gen_jmp_link_checked(void * ptr,Bitu index) {
+	gen_mov_word_to_reg(HOST_EAX,ptr,true);
+	gen_jmp_x(drc_link_check_stub[index]);
+}
+
+static void gen_link_check_init(Bitu index) {
+	drc_link_check_stub[index]=(uint8_t*)cache_rwtox(cache.pos);
+	gen_load_code_tlb(false);
+	cache_addw(0x883b);			// cmp ecx,[eax+page.handler]
+	cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.handler));
+	cache_addw(0x0675);			// jne over the jmp
+	cache_addw(0xa0ff);			// jmp [eax+cache.xstart]
+	cache_addd((uint32_t)offsetof(CacheBlockDynRec,cache.xstart));
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+static void gen_jmp_next_page_is(CodePageHandlerDynRec * next_page,uint8_t * xto) {
+	gen_load_code_tlb(true);
+	cache_addw(0xf981);			// cmp ecx,next_page
+	cache_addd((uint32_t)next_page);
+	cache_addw(0x0575);			// jne over the jmp
+	gen_jmp_x(xto);
+}
+
 // short conditional jump (+-127 bytes) if register is zero
 // the destination is set by gen_fill_branch() later
 static uint32_t gen_create_branch_on_zero(HostReg reg,bool dword) {

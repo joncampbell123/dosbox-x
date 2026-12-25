@@ -1433,13 +1433,23 @@ static void gen_load_code_tlb(bool next_page) {
 }
 
 /* gen_jmp_ptr for a link to a block on another page: only while the TLB maps that page to the
- * code page of the block. The run loop handles the rest, and links it anew. */
+ * code page of the block. The run loop handles the rest, and links it anew. The check is in a stub
+ * (gen_link_check_init), short jumps go over the exits of LOOP and Jcc. */
+static uint8_t * dyn_link_check_stub[2] = {nullptr,nullptr};	/* executable addresses */
 static void gen_jmp_link_checked(CacheBlock * block,Bitu index) {
+	opcode(2).set64().setimm((Bitu)&block->link[index].to,8).Emit8Reg(0xB8); // mov rdx,&link.to
+	gen_jmp_x(dyn_link_check_stub[index]);
+}
+
+/* write the stub at cache.pos (in the stub page) */
+static void gen_link_check_init(Bitu index) {
+	dyn_link_check_stub[index] = (uint8_t*)cache_rwtox(cache.pos);
+	x64gen.flagsactive = false;	/* entered like a block: flags saved on the stack */
+	opcode(2).set64().setea(2,-1,0,0).Emit8(0x8B);			// mov rdx,[rdx]
 	gen_load_code_tlb(false);
-	opcode(0).set64().setimm((Bitu)&block->link[index].to,8).Emit8Reg(0xA1); // mov rax,[link.to]
-	opcode(1).set64().setea(0,-1,0,(Bits)offsetof(CacheBlock,page.handler)).Emit8(0x3B); // cmp rcx,[rax+page.handler]
+	opcode(1).set64().setea(2,-1,0,(Bits)offsetof(CacheBlock,page.handler)).Emit8(0x3B); // cmp rcx,[rdx+page.handler]
 	uint8_t * miss = gen_create_branch(BR_NZ);
-	opcode(4).setea(0,-1,0,(Bits)offsetof(CacheBlock,cache.xstart)).Emit8(0xFF); // jmp [rax+cache.xstart]
+	opcode(4).setea(2,-1,0,(Bits)offsetof(CacheBlock,cache.xstart)).Emit8(0xFF); // jmp [rdx+cache.xstart]
 	gen_fill_branch(miss);
 	gen_jmp_x(link_blocks[index].cache.xstart);
 }

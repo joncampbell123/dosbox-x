@@ -1164,10 +1164,17 @@ static void gen_load_code_tlb(bool next_page) {
 	cache_addd((uintptr_t)&paging.tlb.readhandler[next_page ? 1 : 0]);
 }
 
+static uint8_t * dyn_link_check_stub[2] = {nullptr,nullptr};
 static void gen_jmp_link_checked(CacheBlock * block,Bitu index) {
-	gen_load_code_tlb(false);
 	cache_addb(0xa1);			//MOV EAX,[link.to]
 	cache_addd((uintptr_t)&block->link[index].to);
+	gen_jmp_x(dyn_link_check_stub[index]);
+}
+
+static void gen_link_check_init(Bitu index) {
+	dyn_link_check_stub[index] = (uint8_t*)cache_rwtox(cache.pos);
+	x86gen.flagsactive = false;
+	gen_load_code_tlb(false);
 	cache_addw(0x883b);			//CMP ECX,[EAX+page.handler]
 	cache_addd((uint32_t)offsetof(CacheBlock,page.handler));
 	uint8_t * miss = gen_create_branch(BR_NZ);

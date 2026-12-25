@@ -1394,6 +1394,57 @@ static void gen_dispatch_jmp(void) {
 	cache_addd((uint32_t)(drc_dispatch_stub - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
 }
 
+/* code that continues on another page is checked inline (dyn_jmp_link, dyn_check_crosspage in
+ * decoder_basic.h; core_dyn_x86/risc_x64.h has the same) */
+#define DRC_PAGE_CHECK
+
+static void gen_jmp_x(uint8_t * xto) {
+	cache_addb(0xe9);						// jmp rel32
+	cache_addd((uint32_t)(xto - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
+}
+
+/* rcx: what the TLB has for the page of CS:EIP, or for the one after it */
+static void gen_load_code_tlb(bool next_page) {
+	gen_im_memop(0x8b,1,&Segs.phys[cs],0,0);			// mov ecx,[cs base]
+	gen_im_memop(0x03,1,&reg_eip,0,0);				// add ecx,[eip]
+	cache_addw(0xe9c1);cache_addb(12);				// shr ecx,12
+	gen_im_addr(0,&paging.tlb.readhandler[0]);			// mov rax,readhandler
+	cache_addd(0xc84c8b48);cache_addb(next_page ? 8 : 0);		// mov rcx,[rax+rcx*8(+8)]
+}
+
+/* gen_jmp_ptr for a link to a block on another page: only while the TLB maps that page to the
+ * code page of the block. The run loop handles the rest, and links it anew. The check is in a stub,
+ * short jumps go over the exits of LOOP and Jcc. */
+static uint8_t * drc_link_check_stub[2] = {nullptr,nullptr};	/* executable addresses */
+static void gen_jmp_link_checked(void * ptr,Bitu index) {
+	cache_addw(0xba48);cache_addq((uint64_t)ptr);			// mov rdx,&link.to
+	gen_jmp_x(drc_link_check_stub[index]);
+}
+
+/* write the stub at cache.pos (in the link block page) */
+static void gen_link_check_init(Bitu index) {
+	DrcInlineMemFix fix;
+	drc_link_check_stub[index]=(uint8_t*)cache_rwtox(cache.pos);
+	cache_addb(0x48);cache_addw(0x128b);				// mov rdx,[rdx]
+	gen_load_code_tlb(false);
+	cache_addb(0x48);cache_addw(0x8a3b);cache_addd((uint32_t)offsetof(CacheBlockDynRec,page.handler));	// cmp rcx,[rdx+page.handler]
+	gen_im_jcc(fix,0x5);						// jne miss
+	cache_addw(0xa2ff);cache_addd((uint32_t)offsetof(CacheBlockDynRec,cache.xstart));	// jmp [rdx+cache.xstart]
+	gen_im_fill_all(fix);
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+/* jumps to xto when the TLB maps the page after the one of CS:EIP to next_page, else falls through */
+static void gen_jmp_next_page_is(CodePageHandlerDynRec * next_page,uint8_t * xto) {
+	DrcInlineMemFix fix;
+	gen_load_code_tlb(true);
+	cache_addw(0xb848);cache_addq((uint64_t)next_page);		// mov rax,next_page
+	cache_addb(0x48);cache_addw(0xc83b);				// cmp rcx,rax
+	gen_im_jcc(fix,0x5);						// jne miss
+	gen_jmp_x(xto);
+	gen_im_fill_all(fix);
+}
+
 
 /* The checks after each x87 instruction (dyn_fpu_post_instruction) test the pending
  * exception and IRQ state inline instead of calling C every time (decoder.h). */

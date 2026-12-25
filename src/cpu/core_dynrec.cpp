@@ -121,7 +121,8 @@ enum BlockReturnDynRec {
 	BR_Iret,
 	BR_CallBack,
 	BR_SMCBlock,
-	BR_Trap
+	BR_Trap,
+	BR_CrossPage
 };
 
 /* flags types beyond the lazy flags ones, for the flags optimization only (gen_fill_function_ptr):
@@ -224,7 +225,11 @@ CacheBlockDynRec * LinkBlocks(BlockReturnDynRec ret) {
 		if (!block) return NULL;
 
 		// found it, link the current block to
-		cache.block.running->LinkTo(ret==BR_Link2,block);
+		// (a link to another page may lead to the block of a page that was there before)
+		if (cache.block.running->page.handler) {
+			cache.block.running->Unlink(ret==BR_Link2);
+			cache.block.running->LinkTo(ret==BR_Link2,block);
+		}
 		dyn_dispatch_note(temp_ip,block);
 		return block;
 	}
@@ -290,6 +295,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 	dh_fpu_mode_check();
 #endif
 
+	uint8_t * block_entry;
 	for (;;) {
 		// checked for each block: the last one may have switched paging on
 #ifdef DRC_PAGING_SAFE
@@ -367,10 +373,12 @@ Bits CPU_Core_Dynrec_Run(void) {
 		dyn_dispatch_note((uint32_t)ip_point,block);
 
 run_block:
+		block_entry=block->cache.xstart;
+run_block_at:
 		cache.block.running=nullptr;
 		// now we're ready to run the dynamic code block
 //		BlockReturnDynRec ret=((BlockReturnDynRec (*)(void))(block->cache.start))();
-		BlockReturnDynRec ret=core_dynrec.runcode(block->cache.xstart);
+		BlockReturnDynRec ret=core_dynrec.runcode(block_entry);
 
         if (sizeof(CPU_Cycles) > 4) {
             // HACK: All dynrec cores for each processor assume CPU_Cycles is 32-bit wide.
@@ -445,6 +453,32 @@ run_block:
 		case BR_Link2:
 			block=LinkBlocks(ret);
 			if (block) goto run_block;
+			break;
+
+		case BR_CrossPage:
+			// The block continues on the next page, and the TLB does not have the page it was translated
+			// from there: the TLB was flushed, or the guest mapped another page or none. Nothing has run yet.
+			{
+				block=cache.block.running;
+				const PhysPt next_ip=(PhysPt)(((SegPhys(cs)+reg_eip)|0xfffu)+1u);
+				// only a look, the fault belongs to the instruction that gets there
+				const auto saved_cr2=paging.cr2;
+				const auto saved_which=cpu.exception.which;
+				const auto saved_error=cpu.exception.error;
+				CodePageHandlerDynRec * next_page=nullptr;
+				const bool fault=MakeCodePage(next_ip,next_page);
+				paging.cr2=saved_cr2;
+				cpu.exception.which=saved_which;
+				cpu.exception.error=saved_error;
+				// making a code page can release others, and the block with them
+				if (block->page.handler) {
+					if (!fault && next_page && block->crossblock && block->crossblock->page.handler==next_page) {
+						block_entry=block->cache.xbody;
+						goto run_block_at;
+					}
+					block->Clear();
+				}
+			}
 			break;
 
 		case BR_Trap:

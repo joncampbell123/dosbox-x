@@ -800,6 +800,12 @@ static void dh_fpu_init_stubs(void);
 /* the dispatch stub and the host FPU stubs in the link block page, after the link and run
  * code (cache_init/reset) */
 static void dyn_dispatch_init(void) {
+#ifdef DRC_PAGE_CHECK
+	cache.pos=&cache_code_link_blocks[256];
+	gen_link_check_init(0);
+	cache.pos=&cache_code_link_blocks[384];
+	gen_link_check_init(1);
+#endif
 #ifdef DRC_DISPATCH
 	cache.pos=&cache_code_link_blocks[512];
 	gen_dispatch_init();
@@ -831,8 +837,54 @@ static void gen_link_patch(CacheBlockDynRec * from,Bitu index) {
 }
 #endif
 
-// jump to the block linked to exit ind of this block (link_blocks[ind] until linked)
-static void dyn_jmp_link(Bitu ind) {
+// Blocks are found by their physical page, but the guest can map another page behind the one a block
+// starts on, or none, and the same page can have different ones behind it elsewhere in the address
+// space. So a block that continues on the next page is entered through a check of that page, and an exit
+// to another page checks it before it follows a link. Backends with DRC_PAGE_CHECK do both inline, the
+// others that run paging guests use the dispatch stub and a helper. The rest use the normal core for them.
+#if !defined(DRC_PAGE_CHECK) && defined(DRC_PAGING_SAFE)
+#define DRC_PAGE_CHECK_CALL
+
+// the block about to start (cache.block.running) continues on the page it was translated from
+static uint32_t DRC_CALL_CONV dynrec_next_page_ok(void) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_next_page_ok(void) {
+	const CacheBlockDynRec * next=cache.block.running->crossblock;
+	const PhysPt next_ip=(PhysPt)(((SegPhys(cs)+reg_eip)|0xfffu)+1u);
+	return (next && get_tlb_readhandler(next_ip)==(PageHandler*)next->page.handler) ? 1 : 0;
+}
+#endif
+
+static void dyn_check_crosspage(void) {
+#if defined(DRC_PAGE_CHECK) || defined(DRC_PAGE_CHECK_CALL)
+	if (decode.active_block==decode.block) return;
+	uint8_t * entry=(uint8_t*)cache_rwtox(cache.pos);
+#ifdef DRC_PAGE_CHECK
+	gen_jmp_next_page_is(decode.active_block->page.handler,decode.block->cache.xbody);
+	gen_mov_direct_ptr(&cache.block.running,(DRC_PTR_SIZE_IM)decode.block);
+#else
+	gen_mov_direct_ptr(&cache.block.running,(DRC_PTR_SIZE_IM)decode.block);
+	gen_call_function_raw(dynrec_next_page_ok);
+	const DRC_PTR_SIZE_IM miss=gen_create_branch_on_zero(FC_RETOP,true);
+	gen_jmp_ptr(&cache.block.running,offsetof(CacheBlockDynRec,cache.xbody));
+	gen_fill_branch(miss);
+#endif
+	dyn_return(BR_CrossPage);
+	decode.block->cache.xstart=entry;
+#endif
+}
+
+// jump to the block linked to exit ind of this block (link_blocks[ind] until linked), target is
+// where the guest continues
+static void dyn_jmp_link(Bitu ind,PhysPt target) {
+	if ((target^decode.code_start)>>12) {
+#if defined(DRC_PAGE_CHECK)
+		gen_jmp_link_checked(&decode.block->link[ind].to,ind);
+		return;
+#elif defined(DRC_PAGE_CHECK_CALL)
+		dyn_return(BR_Normal);
+		return;
+#endif
+	}
 #ifdef DRC_LINK_PATCH
 	// a no-op until the exit is linked, then a direct branch to the block (gen_link_patch)
 	decode.block->link[ind].site=cache.pos;
@@ -927,6 +979,7 @@ static void dyn_closeblock(void) {
 	}
 	//Shouldn't create empty block normally but let's do it like this
 	dyn_fill_blocks();
+	dyn_check_crosspage();
 	cache_block_before_close();
 	perf_jit_block_done("dynrec",cache_rwtox(decode.block->cache.start),decode.block->cache.start,cache.pos);
 	cache_closeblock();
@@ -1827,7 +1880,8 @@ static void InitFlagsOptimization(void) {
 // the flags are not required before
 static void InvalidateFlags(void) {
 #ifdef DRC_FLAGS_INVALIDATION
-	for (Bitu ct=0; ct<mf_functions_num; ct++) {
+	// (an instruction that is being dropped decodes as something else, and may need the flags)
+	if (GCC_LIKELY(!decode.pf_abort)) for (Bitu ct=0; ct<mf_functions_num; ct++) {
 		if (mf_functions[ct].pos) gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
 	}
 	mf_functions_num=0;
@@ -1839,7 +1893,8 @@ static void InvalidateFlags(void) {
 // the flags are not required before
 template <typename T> static void InvalidateFlags(const T current_simple_function,Bitu flags_type) {
 #ifdef DRC_FLAGS_INVALIDATION
-	for (Bitu ct=0; ct<mf_functions_num; ct++) {
+	// (an instruction that is being dropped decodes as something else, and may need the flags)
+	if (GCC_LIKELY(!decode.pf_abort)) for (Bitu ct=0; ct<mf_functions_num; ct++) {
 		if (mf_functions[ct].pos) gen_fill_function_ptr(mf_functions[ct].pos,mf_functions[ct].fct_ptr,mf_functions[ct].ftype);
 	}
 	mf_functions_num=1;

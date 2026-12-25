@@ -1,7 +1,8 @@
 ; Code that continues on another page, for the dynamic cores: an instruction across the boundary, falling
 ; through, JMP, CALL, Jcc and LOOP. The program maps one of two pages there, or none, and expects the
-; code of the page that is mapped, or a page fault with the right CR2 and EIP. dynamic_x86 trusted the
-; translated block (or the link to the next one) and ran the page that was there before.
+; code of the page that is mapped, or a page fault with the right CR2 and EIP. The dynamic cores trusted the
+; translated block (or the link to the next one) and ran the page that was there before. dynamic_rec also
+; lost the flags of the last instruction on the first page when the next page was not present.
 ; Last, the same first page at two linear addresses with a different page behind each.
 ; nasm -f bin -o PAGELINK.COM pagelink.asm
 ; Plain DOS (real mode, no EMM386), 4 MB. Prints PASS, or FAIL and one digit for each case:
@@ -19,7 +20,7 @@ PTAB	equ 301000h
 IDA	equ 0A1A2A3A4h		; the low word is the same: case 0 has it on page 1
 IDB	equ 0B1B2A3A4h
 PASSES	equ 400
-CASES	equ 7
+CASES	equ 12
 	bits 16
 	in	al,92h			; A20
 	or	al,2
@@ -174,6 +175,7 @@ docode2:
 	mov	[ebx+start],eax
 	xor	eax,eax
 	mov	ecx,2
+	test	ecx,ecx			; not zero, the flag cases set ZF
 	call	far [ebx+start]
 	ret
 
@@ -218,6 +220,38 @@ s5:	nop
 s5e:
 s6:	times	32 nop			; 32 instructions, the most in a block, and into the next
 s6e:
+	%macro	touch 0			; all registers changed: long code before the exit
+	inc	eax
+	dec	eax
+	inc	ecx
+	dec	ecx
+	inc	edx
+	dec	edx
+	inc	ebx
+	dec	ebx
+	inc	ebp
+	dec	ebp
+	inc	esi
+	dec	esi
+	inc	esp
+	dec	esp
+	inc	edi
+	dec	edi
+	%endmacro
+s7:	touch
+	db	0e0h,0			; LOOPNE short
+s7e:
+s8:	touch
+	db	75h,0			; JNZ short
+s8e:
+s9:	cmp	ecx,2			; flags that only the code on page 2 uses
+s9e:
+s10:	cmp	ecx,2			; NOT EDX with the ModRM byte on page 2: leaves the flags as they are
+	db	0f7h
+s10e:
+s11:	cmp	ecx,2			; JZ near with the displacement on page 2
+	db	0fh,84h
+s11e:
 ; the starts of page 2
 a0:	db	0a2h,0a1h
 	retf
@@ -233,6 +267,29 @@ a3:	mov	eax,IDA			; after the CALL: drop its return address
 b3:	mov	eax,IDB
 	add	esp,4
 	retf
+	%macro	flagend 1
+	jz	short %%z
+	xor	eax,eax
+	retf
+%%z:	mov	eax,%1
+	retf
+	%endmacro
+a9:	flagend IDA
+b9:	flagend IDB
+a10:	db	0d2h
+	flagend IDA
+b10:	db	0d2h
+	flagend IDB
+a11:	dd	3			; over the next two instructions
+	xor	eax,eax
+	retf
+	mov	eax,IDA
+	retf
+b11:	dd	3
+	xor	eax,eax
+	retf
+	mov	eax,IDB
+	retf
 	align 4
 ; code, length, page 2 A, page 2 B, bytes of the faulting instruction on page 1
 cases:	dd	s0,s0e-s0,a0,b0,3
@@ -241,6 +298,11 @@ cases:	dd	s0,s0e-s0,a0,b0,3
 	dd	s3,s3e-s3,a3,b3,0
 	dd	s4,s4e-s4,a1,b1,0
 	dd	s5,s5e-s5,a1,b1,0
+	dd	s7,s7e-s7,a1,b1,0
+	dd	s8,s8e-s8,a1,b1,0
+	dd	s9,s9e-s9,a9,b9,0
+	dd	s10,s10e-s10,a10,b10,1
+	dd	s11,s11e-s11,a11,b11,2
 	dd	s6,s6e-s6,a1,b1,0
 
 	bits 16

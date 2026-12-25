@@ -43,13 +43,16 @@ public:
 		toblock->link[index].from=this;				// remember who links me
 		gen_link_patch(this,index);
 	}
+	// take back LinkTo(): the exit goes to the run loop again
+	void Unlink(Bitu index);
 	struct {
 		uint16_t start,end;		// where in the page is the original code
 		CodePageHandlerDynRec * handler;			// page containing this code
 	} page;
 	struct {
 		uint8_t * start;			// where in the cache are we
-		uint8_t * xstart;			// where in the cache are we, executable mapping (because so much of the risc generation points at this pointer!)
+		uint8_t * xbody;			// the code after the check of the next page (dyn_check_crosspage)
+		uint8_t * xstart;			// where to enter the block, executable mapping (because so much of the risc generation points at this pointer!)
 		Bitu size;
 		CacheBlockDynRec * next;
 		// writemap masking maskpointer/start/length
@@ -95,6 +98,16 @@ static uint8_t * cache_code_link_blocks=NULL;
 
 static CacheBlockDynRec * cache_blocks=NULL;
 static CacheBlockDynRec link_blocks[2];		// default linking (specially marked)
+
+void CacheBlockDynRec::Unlink(Bitu index) {
+	if (link[index].to==&link_blocks[index]) return;
+	CacheBlockDynRec * * where=&link[index].to->link[index].from;
+	while (*where && *where!=this) where=&(*where)->link[index].next;
+	if (*where) *where=link[index].next;
+	link[index].next=nullptr;
+	link[index].to=&link_blocks[index];
+	gen_link_patch(this,index);
+}
 
 
 // the CodePageHandlerDynRec class provides access to the contained
@@ -606,6 +619,8 @@ skipresize:
 	block->dispatch_slot=0;
 	block->cache.next=nextblock;
 	cache.pos=block->cache.start;
+	block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);	// dyn_check_crosspage() changes it
+	block->cache.xbody=block->cache.xstart;
 	return block;
 }
 

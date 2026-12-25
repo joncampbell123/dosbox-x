@@ -223,7 +223,7 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 			if (stubs>op_stubs_max) op_stubs_max=stubs;
 			const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
 			// the opcode after an STI is always decoded: the interrupt it enables waits for it
-			if (!sti_shadow && used+3*op_bytes_max+(used_save_info_dynrec+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
+			if (!sti_shadow && used+256/*dyn_check_crosspage*/+3*op_bytes_max+(used_save_info_dynrec+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size) break;
 		}
 		if (GCC_UNLIKELY(decode.pf_abort)) goto illegalopcode;
 		decode.pf_restore=0;
@@ -828,7 +828,7 @@ restart_prefix:
 	// link to next block because the maximum number of opcodes has been reached
 	dyn_set_eip_end();
 	dyn_reduce_cycles();
-	dyn_jmp_link(0);
+	dyn_jmp_link(0,decode.code);
 	dyn_closeblock();
     goto finish_block;
 core_close_block:
