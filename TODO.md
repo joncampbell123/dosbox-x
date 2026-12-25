@@ -178,13 +178,10 @@ CPU), 2026-12-24:
   the host's CPU (360 million random operations).
 - [x] The SSE2 integer instructions (66h and an MMX opcode) did not check CR0.TS
   and CR0.EM, 2026-12-24: no #NM, so an OS that switches the FPU state lazily
-  could mix up the XMM registers of two programs. Invalid forms (like the memory
-  form of PSRLW mm,imm8) still give #NM instead of #UD while CR0.TS is set,
-  harmless.
-- 67h after 66h, F2h or F3h makes the normal core forget the mandatory prefix.
-- 66 0F AE /0 runs as FXSAVE, it is #UD on the host's CPU.
-- PUNPCKLBW/WD/DQ read 8 bytes from memory, the MMX forms should read 4 (segment
-  limit).
+  could mix up the XMM registers of two programs.
+- [x] 2026-12-25: 67h after 66h, F2h or F3h made the normal core forget the mandatory prefix; 66 0F AE /0 ran as
+  FXSAVE; PUNPCKLBW/WD/DQ of MMX read 8 bytes instead of 4, PINSRW 4 instead of 2; eight SSE2 integer
+  instructions did not check the alignment; invalid forms gave #NM instead of #UD with CR0.TS.
 - [x] CMPPD and CMPSD with an immediate above 7 were #UD, 2026-12-24: the CPU
   ignores bits 3-7.
 - [x] dynamic_x86 on the host FPU ignored the pointers to the last x87 instruction
@@ -198,11 +195,21 @@ Planned (user, 2026-12-25). For each one: `cputype=` value, menu entry, CPUID (o
 reset signature, default cycles, all cores or a fallback to one that can run it, test programs in
 src/tools/cputest.
 
-- [ ] Full Pentium 4 emulation with cputype=pentium_4, including all SSE2 instructions.
-  - There is a CPUID (0F24h), and SSE2 runs on the interpreting cores (core_normal/prefix_0f_mmx.h;
-    the dynamic cores leave it to the normal core, see below). First list what is missing against the
-    Intel manual: instructions, CPUID leaves and feature bits, MSRs, PAE, PGE, MTRR, PAT, local APIC.
-  - Compare the instructions with core=kvm, as the MMX test does.
+- [x] Pentium 4 (cputype=pentium_4, 0F24h), 2026-12-25. All SSE2 instructions were there; the system side is new:
+  PAE (paging.cpp; 36-bit addresses), global pages, MTRRs, PAT, machine check and the other MSRs (kept, without an
+  effect), checks of CR0, CR3 and CR4, CR4.TSD and CR4.DE with I/O breakpoints, CPUID with its extended leaves.
+  P4SYS and MMX of src/tools/cputest agree with KVM except for the differences listed in the README there. With /PAE,
+  Windows XP reaches the desktop on kvm, normal and both dynamic cores, Windows 2000 on these and full; without PAE,
+  Windows 7 on kvm and Windows 98 on kvm and dynamic_x86. Not done:
+  - Local APIC and I/O APIC, and with them HT and more than one CPU. CPUID says that there is none.
+  - Debug store, last branch records, performance counters that count, thermal monitor, clock modulation.
+  - The PDPTEs are read at each TLB miss (as AMD does), Intel keeps them from the load of CR3 on. A task switch that
+    loads a CR3 with invalid PDPTEs does not raise an exception.
+  - PAE, PGE, MTRRs and machine check for cputype=ppro_slow, pentium_ii and pentium_iii, whose real CPUs have them too.
+  - SSE and SSE2 are slow on the dynamic cores, see "are not translated" below.
+- [ ] Save states of Windows with a running disk: Windows XP (PIIX4 bus master, KVM) stops with
+  KERNEL_DATA_INPAGE_ERROR or CRITICAL_OBJECT_TERMINATION about 30 s after its state is loaded in a new session, and
+  Windows 2000 did when saved during logon. The build before the Pentium 4 work does the same. Not investigated yet.
 - [x] NEC V20, 2026-12-25: cputype=v20 (src/cpu/core_v20.cpp, its own interpreter), with the 80186 and NEC
   instructions and the 8080 mode. 3125000 instructions recorded from a real V20 (SingleStepTests/v20) give
   the same registers, memory and defined flags; the 8080 mode passes 8080EXM and the other usual 8080 tests.
