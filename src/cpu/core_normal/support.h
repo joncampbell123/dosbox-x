@@ -94,16 +94,17 @@ static INLINE int32_t Fetchds() {
 	continue;							\
 }
 
+/* CMOVcc: a memory operand is read even if the condition is false (it can fault) */
 #define MoveCond16(COND) {							\
 	GetRMrw;										\
 	if (rm >= 0xc0 ) {GetEArw; if (COND) *rmrw=*earw;}\
-	else {GetEAa; if (COND) *rmrw=LoadMw(eaa);}		\
+	else {GetEAa; const uint16_t val=LoadMw(eaa); if (COND) *rmrw=val;}	\
 }
 
 #define MoveCond32(COND) {							\
 	GetRMrd;										\
 	if (rm >= 0xc0 ) {GetEArd; if (COND) *rmrd=*eard;}\
-	else {GetEAa; if (COND) *rmrd=LoadMd(eaa);}		\
+	else {GetEAa; const uint32_t val=LoadMd(eaa); if (COND) *rmrd=val;}	\
 }
 
 #endif // !SUPPORT_SSE_ONLY

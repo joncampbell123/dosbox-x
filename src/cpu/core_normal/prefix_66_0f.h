@@ -512,6 +512,9 @@
             if (((rm >> 3) & 7) == 1) { // CMPXCHG8B /1 r/m
                 if (rm >= 0xc0 ) goto illegal_opcode;
                 GetEAa;
+#ifdef CORE_EA_LIMIT_CHECK
+                Core_EALimitCheck(eaa,8u,true);
+#endif
                 CPU_CMPXCHG8B(eaa);
             }
             else {

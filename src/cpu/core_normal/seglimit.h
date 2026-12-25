@@ -121,6 +121,7 @@ static INLINE void Core_FPUSegLimitCheck(const uint8_t seg,const unsigned int co
 #define EA_SEG_DS		core.ea_seg=(uint8_t)core.base_val_ds;
 #define EA_SEG_SS		core.ea_seg=(uint8_t)core.base_val_ss;
 
+#define CORE_EA_LIMIT_CHECK
 static INLINE void Core_EALimitCheck(const PhysPt lin,const uint32_t size,const bool write=false) {
 	Core_SegLimitCheck(core.ea_seg,lin,size,write);
 }

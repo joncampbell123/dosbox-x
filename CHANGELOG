@@ -64,6 +64,9 @@ Next version:
     and FNSAVE stored the pointers of the host's FPU.
   - [AI] core=full: add CMOVcc (Pentium Pro and later) and CMPXCHG8B
     (Pentium and later), they were invalid opcodes.
+  - [AI] CMOVcc reads its memory operand even if the condition is false,
+    like a real CPU, so page faults and segment limit violations are no
+    longer missed. CMPXCHG8B checks the segment limit.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
