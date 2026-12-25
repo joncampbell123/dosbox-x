@@ -2386,9 +2386,11 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - Not emulated: MSI, PCI power management, wake events, more than two channels,
   S/PDIF and HDMI, a beep generator, unsolicited responses (the jacks never
   change), mixing the inputs into the output.
-- [ ] PCI cards cannot share an IRQ: the first one to lower it lowers it for all.
-  The audio cards and [scsi] all have IRQ 11 as default. The PIC emulation would
-  have to keep the level of each device.
+- [x] PCI cards can share an IRQ (2026-12-25): PIC_SetIRQLine() in src/hardware/pic.cpp
+  keeps which devices hold a line. Test: src/tools/irqshare (AC'97 and HD Audio);
+  Windows 7 with HD Audio on the ACPI interrupt (IRQ 9). ISA cards that call
+  PIC_ActivateIRQ() are not counted: a PCI card on the same IRQ can still lower
+  the line for them, as on a real PC, where the two cannot share.
 
 # Sound Blaster Live! (EMU10K1) emulation
 
