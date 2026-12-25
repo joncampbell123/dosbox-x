@@ -71,6 +71,10 @@ Next version:
     a real CPU, so a read-only page causes a page fault. If the operand
     crosses into a page that is not writable, the page fault comes
     before anything is written; the exchange was lost before.
+  - [AI] Page faults of instructions that read and then write their
+    memory operand (ADD, XCHG, INC, shifts, BTS and so on) have the
+    write bit in the error code even if the page is not present, like on
+    a real CPU.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

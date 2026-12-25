@@ -1495,6 +1495,134 @@ bool always_report_triple_fault = false;
 void On_Software_CPU_Reset();
 static void CPU_QueueReset(int signal);
 
+/* a byte of the instruction that faulted, for CPU_FaultingAccessWrites(): false if it can not be read */
+static bool CPU_PeekCode(uint32_t &ip,uint8_t &val) {
+	const uint32_t off = cpu.code.big ? ip : (ip & 0xffffu);
+	ip++;
+	return !mem_readb_checked(SegPhys(cs) + off,&val);
+}
+
+/* The cores read the operand of instructions like ADD [mem],reg or XCHG before they write it, and the read
+ * raises the page fault. A real CPU checks for a write at once: the error code has the write bit set.
+ * Returns true if the instruction at CS:EIP is one of these and the address lin is in its operand (so not
+ * for a fault on the instruction bytes, the stack, a descriptor, or during the delivery of an exception).
+ * Checked with PFERR of src/tools/cputest on a real CPU (KVM). */
+static bool CPU_FaultingInstructionWrites(const uint32_t lin) {
+	uint32_t ip = reg_eip;
+	uint8_t op = 0,rm = 0,b = 0;
+	bool big_op = cpu.code.big,big_addr = cpu.code.big,ext = false;
+	int seg = -1;
+
+	for (unsigned int i=0;;i++) {
+		if (i == 15u || !CPU_PeekCode(ip,op)) return false;
+		switch (op) {
+		case 0x26: seg = es; continue;
+		case 0x2e: seg = cs; continue;
+		case 0x36: seg = ss; continue;
+		case 0x3e: seg = ds; continue;
+		case 0x64: seg = fs; continue;
+		case 0x65: seg = gs; continue;
+		case 0x66: big_op = !cpu.code.big; continue;
+		case 0x67: big_addr = !cpu.code.big; continue;
+		case 0xf0: case 0xf2: case 0xf3: continue;
+		}
+		break;
+	}
+	if (op == 0x0f) {
+		ext = true;
+		if (!CPU_PeekCode(ip,op)) return false;
+	}
+	if (!CPU_PeekCode(ip,rm) || rm >= 0xc0) return false;
+
+	const unsigned int reg = (rm >> 3u) & 7u;
+	const uint32_t opsize = big_op ? 4u : 2u;
+	uint32_t size = (op & 1u) ? opsize : 1u;	/* bit 0 is the operand size, but not of 0F A4-BB */
+	bool writes = false,bitoffset = false;
+
+	if (!ext) {
+		if (op < 0x38) writes = (op & 7u) < 2u;				/* ADD OR ADC SBB AND SUB XOR r/m,r */
+		else if (op >= 0x80 && op <= 0x83) writes = reg != 7u;		/* the same, immediate (not CMP) */
+		else if (op == 0x86 || op == 0x87) writes = true;		/* XCHG */
+		else if ((op & 0xfeu) == 0xc0 || (op & 0xfcu) == 0xd0) writes = true;	/* shifts */
+		else if (op == 0xf6 || op == 0xf7) writes = reg == 2u || reg == 3u;	/* NOT NEG */
+		else if (op == 0xfe || op == 0xff) writes = reg < 2u;		/* INC DEC */
+	}
+	else {
+		switch (op) {
+		case 0xb0: case 0xb1:						/* CMPXCHG */
+		case 0xc0: case 0xc1:						/* XADD */
+			writes = true;
+			break;
+		case 0xa4: case 0xa5: case 0xac: case 0xad:			/* SHLD SHRD */
+			writes = true;
+			size = opsize;
+			break;
+		case 0xab: case 0xb3: case 0xbb:				/* BTS BTR BTC r/m,r */
+			writes = bitoffset = true;
+			break;
+		case 0xba:							/* the same, immediate (not BT) */
+			writes = reg > 4u;
+			size = opsize;
+			break;
+		}
+	}
+	if (!writes) return false;
+
+	/* the address of the operand */
+	const unsigned int mod = rm >> 6u;
+	unsigned int base = rm & 7u,dispsize = mod == 1u ? 1u : (mod == 2u ? (big_addr ? 4u : 2u) : 0u);
+	uint32_t ea = 0;
+	bool stack = false;
+
+	if (big_addr) {
+		if (base == 4u) {
+			if (!CPU_PeekCode(ip,b)) return false;
+			if (((b >> 3u) & 7u) != 4u) ea = reg_32((b >> 3u) & 7u) << (b >> 6u);
+			base = b & 7u;
+		}
+		if (base == 5u && mod == 0u) dispsize = 4u;
+		else {
+			ea += reg_32(base);
+			stack = base == 4u || base == 5u;
+		}
+	}
+	else {
+		if (base == 6u && mod == 0u) dispsize = 2u;
+		else {
+			if (base < 4u) ea = ((base & 2u) ? reg_bp : reg_bx) + ((base & 1u) ? reg_di : reg_si);
+			else ea = base == 4u ? reg_si : (base == 5u ? reg_di : (base == 6u ? reg_bp : reg_bx));
+			stack = base == 2u || base == 3u || base == 6u;
+		}
+	}
+	uint32_t disp = 0;
+	for (unsigned int i=0;i < dispsize;i++) {
+		if (!CPU_PeekCode(ip,b)) return false;
+		disp |= (uint32_t)b << (i * 8u);
+	}
+	if (dispsize == 1u) disp = (uint32_t)(int32_t)(int8_t)disp;
+	ea += disp;
+	if (bitoffset) {
+		if (big_op) ea += (uint32_t)(((int32_t)reg_32(reg) >> 5) * 4);
+		else ea += (uint32_t)(((int16_t)reg_16(reg) >> 4) * 2);
+	}
+	if (!big_addr) ea &= 0xffffu;
+	if (seg < 0) seg = stack ? ss : ds;
+	return (uint32_t)(lin - (SegPhys((SegNames)seg) + ea)) < size;
+}
+
+/* the page fault with this error code was raised by the read of an instruction that also writes there */
+static bool CPU_FaultingAccessWrites(void) {
+	/* looking at the instruction must not change the page fault that is about to be delivered */
+	const auto old_exception = cpu.exception;
+	const auto old_cr2 = paging.cr2;
+
+	CPU_SyncRegisters();
+	const bool r = CPU_FaultingInstructionWrites((uint32_t)old_cr2);
+	cpu.exception = old_exception;
+	paging.cr2 = old_cr2;
+	return r;
+}
+
 void CPU_Exception(Bitu which, Bitu error)
 {
     assert(which < 0x20);
@@ -1502,6 +1630,8 @@ void CPU_Exception(Bitu which, Bitu error)
 
     if (which >= 0x20)
         E_Exit("CPU_Exception: Exception %d is out of range.", (int)which);
+
+    if (which == EXCEPTION_PF && !(error & 2u) && CPU_FaultingAccessWrites()) error |= 2u;
 
     const bool track_delivery = cpu_double_fault_enable && cpu.pmode && CPU_ArchitectureType >= CPU_ARCHTYPE_286;
     const int first = cpu_exception_delivery;
