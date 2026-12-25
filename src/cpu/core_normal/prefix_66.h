@@ -195,18 +195,18 @@
 			}
 		}
 		break;
-	CASE_D(0x63)												/* ARPL Ed,Rd */
+	CASE_D(0x63)												/* ARPL Ew,Rw (always 16-bit) */
 		{
 			if (((cpu.pmode) && (reg_flags & FLAG_VM)) || (!cpu.pmode)) goto illegal_opcode;
 			GetRMrw;
 			if (rm >= 0xc0 ) {
-				GetEArd;Bitu new_sel=(uint16_t)*eard;
+				GetEArw;Bitu new_sel=*earw;
 				CPU_ARPL(new_sel,*rmrw);
-				*eard=(uint32_t)new_sel;
+				*earw=(uint16_t)new_sel;
 			} else {
 				GetEAa;Bitu new_sel=LoadMw(eaa);
 				CPU_ARPL(new_sel,*rmrw);
-				SaveMd(eaa,(uint32_t)new_sel);
+				if (GETFLAG(ZF)) SaveMw(eaa,(uint16_t)new_sel);	/* no write if it does not change */
 			}
 		}
 		break;

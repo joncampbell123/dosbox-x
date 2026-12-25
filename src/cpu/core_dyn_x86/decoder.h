@@ -2545,17 +2545,17 @@ static void dyn_grp2_eb(grp2_types type) {
 		gen_shift_byte_imm(decode.modrm.reg,src,src_i,1);
 		break;
 	case grp2_imm: {
-		uint8_t imm=decode_fetchb();
-		if ((imm & 0x1f) && dyn_shift_byte_needs_helper(decode.modrm.reg,false,imm & 0x1f)) {
+		/* count 0 (or 32, ...): flags unchanged, but a memory operand is still written */
+		const uint8_t imm=decode_fetchb() & 0x1f;
+		if (!imm) break;
+		if (dyn_shift_byte_needs_helper(decode.modrm.reg,false,imm)) {
 			dyn_shift_byte_helper(decode.modrm.reg,src,src_i,NULL,imm);
-		} else if (dyn_rotc_pre_p5(decode.modrm.reg) && (imm & 0x1f) % 9u == 0) {
-			return;		/* no-op, as imm == 0 */
-		} else if (imm) {
+		} else if (!dyn_rotc_pre_p5(decode.modrm.reg) || imm % 9u != 0) {	/* else a no-op, as imm == 0 */
 			/* rotates (first 4 ops) alter cf/of only; shifts (last 4 ops) alter all flags */
 			if (decode.modrm.reg < 4) gen_needflags();
 			else gen_discardflags();
 			gen_shift_byte_imm(decode.modrm.reg,src,src_i,imm);
-		} else return;
+		}
 		}
 		break;
 	case grp2_cl:
@@ -2609,14 +2609,15 @@ static void dyn_grp2_ev(grp2_types type) {
 			gen_releasereg(DREG(TMPB));
 			break;
 		}
-		uint8_t imm=(uint8_t)val;
-		if (!decode.big_op && dyn_rotc_pre_p5(decode.modrm.reg) && (imm & 0x1f) % 17u == 0) return;	/* no-op */
+		/* count 0 (or 32, ...): flags unchanged, but a memory operand is still written */
+		const uint8_t imm=(uint8_t)val & 0x1f;
+		if (!decode.big_op && dyn_rotc_pre_p5(decode.modrm.reg) && imm % 17u == 0) break;	/* no-op */
 		if (imm) {
 			/* rotates (first 4 ops) alter cf/of only; shifts (last 4 ops) alter all flags */
 			if (decode.modrm.reg < 4) gen_needflags();
 			else gen_discardflags();
 			gen_shift_word_imm(decode.modrm.reg,decode.big_op,src,imm);
-		} else return;
+		}
 		}
 		break;
 	case grp2_cl:

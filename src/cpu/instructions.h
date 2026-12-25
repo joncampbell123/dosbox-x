@@ -1169,9 +1169,10 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 /* let's hope bochs has it correct with the higher than 16 shifts */
 /* double-precision shift left has low bits in second argument */
+/* count 0: flags unchanged, but a memory operand is still read and written */
 #define DSHLW(op1,op2,op3,load,save)									\
 	uint8_t val=op3 & 0x1Fu;												\
-	if (!val) break;													\
+	if (!val) { save(op1,load(op1)); break; }							\
 	lf_var2b=val;lf_var1d=((unsigned int)load(op1)<<16u)|op2;					\
 	uint32_t tempd=lf_var1d << lf_var2b;							\
   	if (lf_var2b>16u) tempd |= ((unsigned int)op2 << (lf_var2b - 16u));			\
@@ -1181,7 +1182,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 #define DSHLD(op1,op2,op3,load,save)									\
 	uint8_t val=op3 & 0x1Fu;												\
-	if (!val) break;													\
+	if (!val) { save(op1,load(op1)); break; }							\
 	lf_var2b=val;lf_var1d=load(op1);							\
 	lf_resd=((unsigned int)lf_var1d << lf_var2b) | ((unsigned int)op2 >> (32u-lf_var2b));	\
 	save(op1,lf_resd);											\
@@ -1190,7 +1191,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 /* double-precision shift right has high bits in second argument */
 #define DSHRW(op1,op2,op3,load,save)									\
 	uint8_t val=op3 & 0x1Fu;												\
-	if (!val) break;													\
+	if (!val) { save(op1,load(op1)); break; }							\
 	lf_var2b=val;lf_var1d=((unsigned int)op2<<16u)|load(op1);					\
 	uint32_t tempd=(unsigned int)lf_var1d >> lf_var2b;							\
   	if (lf_var2b>16u) tempd |= ((unsigned int)op2 << (32u-lf_var2b));			\
@@ -1200,7 +1201,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 #define DSHRD(op1,op2,op3,load,save)									\
 	uint8_t val=op3 & 0x1Fu;												\
-	if (!val) break;													\
+	if (!val) { save(op1,load(op1)); break; }							\
 	lf_var2b=val;lf_var1d=load(op1);							\
 	lf_resd=((unsigned int)lf_var1d >> lf_var2b) | ((unsigned int)op2 << (32u-lf_var2b));	\
 	save(op1,lf_resd);											\

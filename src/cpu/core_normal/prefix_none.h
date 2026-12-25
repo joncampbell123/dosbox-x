@@ -317,7 +317,7 @@
 			} else {
 				GetEAa;Bitu new_sel=LoadMw(eaa);
 				CPU_ARPL(new_sel,*rmrw);
-				SaveMw(eaa,(uint16_t)new_sel);
+				if (GETFLAG(ZF)) SaveMw(eaa,(uint16_t)new_sel);	/* no write if it does not change */
 			}
 		}
 		break;

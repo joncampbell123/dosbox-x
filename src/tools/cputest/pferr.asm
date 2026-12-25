@@ -3,6 +3,8 @@
 ; (2, 3) for an instruction that reads and then writes its operand, and a read (0) if it only reads.
 ; Then the same with 16-bit addresses and a segment prefix, operands across two pages, and code whose
 ; next byte is on the not present page (0, a read).
+; The lines after these are results of instructions that change little: ARPL, and shifts by a count that is
+; a multiple of 32: the dword in memory, EAX, and the flags, with all of them set and clear before.
 ; nasm -f bin -o PFERR.COM pferr.asm. Plain DOS (real mode, no EMM386), 4 MB, 486 or later.
 	cpu 586
 	org 100h
@@ -20,6 +22,16 @@ PTAB	equ 301000h
 %%go:	mov	eax,%%n
 	mov	edx,%%c
 	call	near case
+%endmacro
+
+%macro R 2+			; name, instruction. The operand is 12345670h in memory, EAX is 9ABCDE01h
+	jmp	%%go
+%%n:	db	%1,0
+%%c:	%2
+	ret
+%%go:	mov	eax,%%n
+	mov	edx,%%c
+	call	near rcase
 %endmacro
 
 	bits 16
@@ -142,6 +154,8 @@ pm32:	mov	ax,10h			; flat data
 	shld [ebp],edx,cl
 	ret
 .d36:
+	T "shld [ebp],edx,0",shld [ebp],edx,0
+	T "shrd [ebp],dx,0",shrd [ebp],dx,0
 	T "bt dword [ebp],3",bt dword [ebp],3
 	T "bt [ebp],ecx",bt [ebp],ecx
 	T "bts dword [ebp],3",bts dword [ebp],3
@@ -341,6 +355,104 @@ fetch:	mov	dword [ebx+err],80h
 	mov	dword [edi],m_fetch
 	mov	dword [edi+8],0
 
+	lea	edi,[ebx+results2]
+	R "arpl [ebp],cx",arpl [ebp],cx
+	R "arpl [ebp],dx",arpl [ebp],dx
+	R "arpl ax,cx",arpl ax,cx
+	R "arpl ax,dx",arpl ax,dx
+	R "o16 arpl [ebp],cx",o16 arpl [ebp],cx
+	R "o16 arpl [ebp],dx",o16 arpl [ebp],dx
+	R "o16 arpl ax,cx",o16 arpl ax,cx
+	R "o16 arpl ax,dx",o16 arpl ax,dx
+	R "shl dword [ebp],0",shl dword [ebp],0
+	R "shl dword [ebp],32",shl dword [ebp],32
+	R "shl word [ebp],32",shl word [ebp],32
+	R "shr byte [ebp],32",shr byte [ebp],32
+	R "rol dword [ebp],32",rol dword [ebp],32
+	R "rcr word [ebp],0",rcr word [ebp],0
+	R "shl eax,0",shl eax,0
+	R "shl eax,32",shl eax,32
+	R "sar ax,32",sar ax,32
+	R "shr al,32",shr al,32
+	R "shl ah,32",shl ah,32
+	R "rol eax,32",rol eax,32
+	R "ror ax,32",ror ax,32
+	R "rcl al,32",rcl al,32
+	R "shld eax,ecx,0",shld eax,ecx,0
+	R "shld eax,ecx,32",shld eax,ecx,32
+	R "shrd ax,cx,32",shrd ax,cx,32
+	R "shld [ebp],ecx,32",shld [ebp],ecx,32
+	R "shrd [ebp],cx,0",shrd [ebp],cx,0
+	R "shld [ebp],ecx,cl",shld [ebp],ecx,cl
+	R "shrd ax,cx,cl",shrd ax,cx,cl
+	R "shl dword [ebp],cl",shl dword [ebp],cl
+	R "sar ax,cl",sar ax,cl
+	R "cmp edx,ecx; shl eax,32",call .r31
+	jmp	.s31
+.r31:	cmp edx,ecx
+	shl eax,32
+	ret
+.s31:
+	R "cmp edx,ecx; shl dword [ebp],32",call .r32
+	jmp	.s32
+.r32:	cmp edx,ecx
+	shl dword [ebp],32
+	ret
+.s32:
+	R "add dl,cl; shr ax,0",call .r33
+	jmp	.s33
+.r33:	add dl,cl
+	shr ax,0
+	ret
+.s33:
+	R "inc edx; rol al,32",call .r34
+	jmp	.s34
+.r34:	inc edx
+	rol al,32
+	ret
+.s34:
+	R "cmp edx,ecx; shr al,32",call .r35
+	jmp	.s35
+.r35:	cmp edx,ecx
+	shr al,32
+	ret
+.s35:
+	R "cmp edx,ecx; shld eax,ecx,32",call .r36
+	jmp	.s36
+.r36:	cmp edx,ecx
+	shld eax,ecx,32
+	ret
+.s36:
+	mov	dword [edi],0
+	jmp	finish
+
+; EAX: name, EDX: code
+rcase:	mov	[edi],eax
+	mov	[ebx+target],edx
+	mov	dword [ebx+pte],8D7h	; flags
+	call	near rrun
+	mov	[edi+12],edx
+	mov	dword [ebx+pte],2
+	call	near rrun
+	mov	[edi+14],dx
+	add	edi,16
+	ret
+rrun:	mov	dword [M],12345670h
+	mov	ebp,M
+	mov	eax,9ABCDE01h
+	mov	ecx,60h			; RPL 0, count 0
+	mov	edx,63h			; RPL 3
+	push	dword [ebx+pte]
+	popfd
+	call	near [ebx+target]
+	pushfd
+	pop	edx
+	and	edx,8D5h
+	mov	[edi+8],eax
+	mov	eax,[M]
+	mov	[edi+4],eax
+	ret
+
 finish:	mov	eax,cr0
 	and	eax,7ffeffffh
 	mov	cr0,eax
@@ -390,7 +502,7 @@ real:	mov	ax,cs
 	cld
 .line:	mov	si,[di]
 	test	si,si
-	jz	.end
+	jz	near .second
 	mov	al,[di+5]
 	call	code
 	mov	al,[di+4]
@@ -406,8 +518,48 @@ real:	mov	ax,cs
 	call	chr
 	add	di,8
 	jmp	.line
+.second:
+	mov	di,results2
+.l2:	mov	si,[di]
+	test	si,si
+	jz	near .end
+	mov	eax,[di+4]
+	mov	cx,8
+	call	hex
+	mov	eax,[di+8]
+	mov	cx,8
+	call	hex
+	mov	eax,[di+12]
+	shl	eax,16
+	mov	cx,4
+	call	hex
+	mov	eax,[di+12]
+	mov	cx,4
+	call	hex
+.c2:	lodsb
+	test	al,al
+	jz	.n2
+	call	chr
+	jmp	.c2
+.n2:	mov	al,13
+	call	chr
+	mov	al,10
+	call	chr
+	add	di,16
+	jmp	.l2
 .end:	mov	ax,4c00h
 	int	21h
+hex:	rol	eax,4
+	push	eax
+	and	al,15
+	cmp	al,10
+	sbb	al,69h
+	das
+	call	chr
+	pop	eax
+	loop	hex
+	mov	al,' '
+	jmp	chr
 code:	xor	al,30h
 	cmp	al,0B0h
 	jne	.n
@@ -447,4 +599,5 @@ oldesp:	dd	0
 target:	dd	0
 flat:	dd	PAGE-2
 	dw	20h
+results2 equ $+2048		; name, memory, EAX, flags
 results:			; name, two error codes

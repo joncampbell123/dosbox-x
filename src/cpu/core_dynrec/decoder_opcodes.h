@@ -671,11 +671,11 @@ static void dyn_grp2_eb(grp2_types type) {
 		dyn_shift_byte_gencall((ShiftOps)decode.modrm.reg);
 		break;
 	case grp2_imm: {
-		uint8_t imm=decode_fetchb();
-		if (imm) {
-			gen_mov_byte_to_reg_low_imm_canuseword(FC_OP2,imm&0x1f);
-			dyn_shift_byte_gencall((ShiftOps)decode.modrm.reg);
-		} else return;
+		/* count 0 (or 32, ...): flags unchanged, but a memory operand is still written */
+		const uint8_t imm=decode_fetchb()&0x1f;
+		if (!imm && decode.modrm.mod==3) return;
+		gen_mov_byte_to_reg_low_imm_canuseword(FC_OP2,imm);
+		dyn_shift_byte_gencall((ShiftOps)decode.modrm.reg);
 		}
 		break;
 	case grp2_cl:
@@ -714,11 +714,11 @@ static void dyn_grp2_ev(grp2_types type) {
 			dyn_shift_word_gencall((ShiftOps)decode.modrm.reg,decode.big_op);
 			break;
 		}
-		uint8_t imm=(uint8_t)val;
-		if (imm) {
-			gen_mov_byte_to_reg_low_imm_canuseword(FC_OP2,imm&0x1f);
-			dyn_shift_word_gencall((ShiftOps)decode.modrm.reg,decode.big_op);
-		} else return;
+		/* count 0 (or 32, ...): flags unchanged, but a memory operand is still written */
+		const uint8_t imm=(uint8_t)val&0x1f;
+		if (!imm && decode.modrm.mod==3) return;
+		gen_mov_byte_to_reg_low_imm_canuseword(FC_OP2,imm);
+		dyn_shift_word_gencall((ShiftOps)decode.modrm.reg,decode.big_op);
 		}
 		break;
 	case grp2_cl:

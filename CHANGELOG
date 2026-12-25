@@ -75,6 +75,14 @@ Next version:
     memory operand (ADD, XCHG, INC, shifts, BTS and so on) have the
     write bit in the error code even if the page is not present, like on
     a real CPU.
+  - [AI] ARPL in 32-bit code no longer clears the upper 16 bits of the
+    register, or the two bytes after the operand in memory, and is no
+    longer an invalid opcode with core=full. It does not write its
+    operand if the RPL does not change.
+  - [AI] Shifts, rotates, SHLD and SHRD with a count of 0 or 32 write
+    their memory operand unchanged on all cores, like a real CPU (a
+    read-only page causes a page fault). core=dynamic_x86: a shift by an
+    immediate count of 32 no longer changes the flags.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

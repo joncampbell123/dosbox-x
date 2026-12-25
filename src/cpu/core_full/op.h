@@ -514,6 +514,7 @@ switch (inst.code.op) {
 		{
 			Bitu new_sel=inst_op1_d;
 			CPU_ARPL(new_sel,inst_op2_d);
+			if (!GETFLAG(ZF)) goto nextopcode;	/* no write if it does not change */
 			inst_op1_d=(uint32_t)new_sel;
 		}
 		break;
