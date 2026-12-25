@@ -635,6 +635,12 @@ switch (inst.code.op) {
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
 		BSWAPD(inst_op1_d);
 		break;
+	case O_CMPXCHG8B:	/* 0F C7 /1, memory only */
+		if (!enable_cmpxchg8b || CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegalopcode;
+		if (inst.rm_index != 1 || inst.rm >= 0xc0) goto illegalopcode;
+		Core_SegLimitCheck(inst.rm_seg,inst.rm_eaa,8u,true);
+		CPU_CMPXCHG8B(inst.rm_eaa);
+		break;
 	case O_CMPXCHG:
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_486NEW) goto illegalopcode;
 		{

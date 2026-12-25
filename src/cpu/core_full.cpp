@@ -33,9 +33,11 @@
 extern bool do_lds_wraparound;
 extern bool ignore_opcode_63;
 extern bool enable_msr;
+extern bool enable_cmpxchg8b;
 
 bool CPU_RDMSR();
 bool CPU_WRMSR();
+void CPU_CMPXCHG8B(PhysPt eaa);
 
 #define CPU_OMIT_8086
 #define CPU_CORE CPU_ARCHTYPE_386

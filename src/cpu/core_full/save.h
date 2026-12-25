@@ -38,6 +38,9 @@ switch (inst.code.save) {
 		if (inst.rm<0xc0) SaveMw(inst.rm_eaa,inst_op1_w);
 		else reg_16(inst.rm_eai)=inst_op1_w;
 		break;	
+	case S_C_Gw:	/* CMOVcc: the operand has been read, whatever the condition is */
+		if (inst.cond) reg_16(inst.rm_index)=inst_op1_w;
+		break;
 	case S_Gw:
 		reg_16(inst.rm_index)=inst_op1_w;
 		break;	
@@ -54,6 +57,9 @@ switch (inst.code.save) {
 	case S_EdMw:		/* Special one 16 to memory, 32 zero extend to reg */
 		if (inst.rm<0xc0) SaveMw(inst.rm_eaa,inst_op1_w);
 		else reg_32(inst.rm_eai)=inst_op1_d;
+		break;
+	case S_C_Gd:
+		if (inst.cond) reg_32(inst.rm_index)=inst_op1_d;
 		break;
 	case S_Gd:
 		reg_32(inst.rm_index)=inst_op1_d;

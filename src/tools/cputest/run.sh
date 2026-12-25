@@ -43,6 +43,13 @@ for cpu in pentium_mmx pentium_iii pentium_4; do
 	done
 	echo "$line"
 done
+for cpu in 486 pentium ppro_slow; do
+	line="CMOV $cpu:"
+	for core in normal dynamic_x86 dynamic_rec full; do
+		line="$line $core=$(run CMOV.COM $core $cpu 'fixed 50000')"
+	done
+	echo "$line"
+done
 if [ "$2" = bench ]; then
 	for b in BSB JPB ADB SBL SHB NDB RPB; do
 		for core in dynamic_rec normal; do

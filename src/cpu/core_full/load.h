@@ -28,8 +28,8 @@ switch (inst.code.load) {
 		if ((reg_flags & FLAG_VM) || !cpu.pmode) goto illegalopcode;
 		goto case_L_MODRM;
 	case L_MODRM_P6:
-		/* 0F 18-1F hint/reserved NOPs (and PREFETCHh): Pentium Pro and later, the ModRM operand
-		 * is decoded but nothing is accessed (the table entry has no load, op or save) */
+		/* Pentium Pro and later: CMOVcc, and 0F 18-1F hint/reserved NOPs (and PREFETCHh), whose ModRM
+		 * operand is decoded but not accessed (the table entry has no load, op or save) */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
 		goto case_L_MODRM;
 	case L_MMX:

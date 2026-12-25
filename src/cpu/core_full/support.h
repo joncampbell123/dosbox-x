@@ -115,7 +115,7 @@ enum {
 	O_BSFw,O_BSRw,O_BSFd,O_BSRd,
 
 	O_BSWAPw, O_BSWAPd,
-	O_CMPXCHG,
+	O_CMPXCHG,O_CMPXCHG8B,
 	O_FPU
 
 
@@ -127,6 +127,7 @@ enum {
 	S_Eb,S_Gb,S_EbGb,
 	S_Ew,S_Gw,S_EwGw,
 	S_Ed,S_Gd,S_EdGd,S_EdMw,
+	S_C_Gw,S_C_Gd,
 
 	
 	S_REGb,S_REGw,S_REGd,

@@ -245,15 +245,15 @@ static OpCode OpCodeTable[1024]={
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 
 /* 0x140 - 0x147 */
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
+{L_MODRM_P6	,O_C_O		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NO		,S_C_Gw	,M_Ew	},
+{L_MODRM_P6	,O_C_B		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NB		,S_C_Gw	,M_Ew	},
+{L_MODRM_P6	,O_C_Z		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NZ		,S_C_Gw	,M_Ew	},
+{L_MODRM_P6	,O_C_BE		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NBE		,S_C_Gw	,M_Ew	},
 /* 0x148 - 0x14f */
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
+{L_MODRM_P6	,O_C_S		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NS		,S_C_Gw	,M_Ew	},
+{L_MODRM_P6	,O_C_P		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NP		,S_C_Gw	,M_Ew	},
+{L_MODRM_P6	,O_C_L		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NL		,S_C_Gw	,M_Ew	},
+{L_MODRM_P6	,O_C_LE		,S_C_Gw	,M_Ew	},{L_MODRM_P6	,O_C_NLE		,S_C_Gw	,M_Ew	},
 
 /* 0x150 - 0x157 */
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
@@ -337,7 +337,7 @@ static OpCode OpCodeTable[1024]={
 {L_MODRM		,t_ADDb			,S_EbGb		,M_GbEb		},{L_MODRM		,t_ADDw		,S_EwGw		,M_GwEw	},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
-{L_MMX		,0			,0		,0		},{0		,0			,0		,0		},
+{L_MMX		,0			,0		,0		},{L_MODRM	,O_CMPXCHG8B	,0		,0		},
 /* 0x1c8 - 0x1cf */
 {L_REGw		,O_BSWAPw	,S_REGw	,REGI_AX},{L_REGw	,O_BSWAPw	,S_REGw	,REGI_CX},
 {L_REGw		,O_BSWAPw	,S_REGw	,REGI_DX},{L_REGw	,O_BSWAPw	,S_REGw	,REGI_BX},
@@ -601,15 +601,15 @@ static OpCode OpCodeTable[1024]={
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 
 /* 0x340 - 0x347 */
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
+{L_MODRM_P6	,O_C_O		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NO		,S_C_Gd	,M_Ed	},
+{L_MODRM_P6	,O_C_B		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NB		,S_C_Gd	,M_Ed	},
+{L_MODRM_P6	,O_C_Z		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NZ		,S_C_Gd	,M_Ed	},
+{L_MODRM_P6	,O_C_BE		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NBE		,S_C_Gd	,M_Ed	},
 /* 0x348 - 0x34f */
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
+{L_MODRM_P6	,O_C_S		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NS		,S_C_Gd	,M_Ed	},
+{L_MODRM_P6	,O_C_P		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NP		,S_C_Gd	,M_Ed	},
+{L_MODRM_P6	,O_C_L		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NL		,S_C_Gd	,M_Ed	},
+{L_MODRM_P6	,O_C_LE		,S_C_Gd	,M_Ed	},{L_MODRM_P6	,O_C_NLE		,S_C_Gd	,M_Ed	},
 
 /* 0x350 - 0x357 */
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
@@ -693,7 +693,7 @@ static OpCode OpCodeTable[1024]={
 {L_MODRM		,t_ADDb			,S_EbGb		,M_GbEb		},{L_MODRM		,t_ADDd		,S_EdGd		,M_GdEd	},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
-{L_MMX		,0			,0		,0		},{0		,0			,0		,0		},
+{L_MMX		,0			,0		,0		},{L_MODRM	,O_CMPXCHG8B	,0		,0		},
 /* 0x3c8 - 0x3cf */
 {L_REGd		,O_BSWAPd	,S_REGd	,REGI_AX},{L_REGd	,O_BSWAPd	,S_REGd	,REGI_CX},
 {L_REGd		,O_BSWAPd	,S_REGd	,REGI_DX},{L_REGd	,O_BSWAPd	,S_REGd	,REGI_BX},
