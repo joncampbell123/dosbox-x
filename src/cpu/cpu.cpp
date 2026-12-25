@@ -1000,7 +1000,11 @@ public:
 	void SaveSelector(void) {
 		cpu.gdt.SetDescriptor(selector,desc);
 	}
-	void Get_SSx_ESPx(Bitu level,uint16_t & _ss,uint32_t & _esp) {
+	/* false if the TSS is too short to hold them, which is #TS(selector of the TSS) */
+	bool Get_SSx_ESPx(Bitu level,uint16_t & _ss,uint32_t & _esp) {
+		/* the last byte of SS */
+		const Bitu last=is386 ? (offsetof(TSS_32,esp0)+level*8+5) : (offsetof(TSS_16,sp0)+level*4+3);
+		if (valid && last>limit) return false;
 		cpu.mpl=0;
 		if (is386) {
 			PhysPt where=(PhysPt)(base+offsetof(TSS_32,esp0)+level*8);
@@ -1012,6 +1016,7 @@ public:
 			_ss=mem_readw(where+2);
 		}
 		cpu.mpl=3;
+		return true;
 	}
 	bool SetSelector(Bitu new_sel) {
 		valid=false;
@@ -2011,7 +2016,9 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
                         uint32_t o_esp;
 						o_ss=SegValue(ss);
 						o_esp=reg_esp;
-						cpu_tss.Get_SSx_ESPx(cs_dpl,n_ss,n_esp);
+						CPU_CHECK_COND(!cpu_tss.Get_SSx_ESPx(cs_dpl,n_ss,n_esp),
+							"INT:Inner level:TSS too short",
+							EXCEPTION_TS,(cpu_tss.selector & 0xfffc)+ext)
 						CPU_CHECK_COND((n_ss & 0xfffc)==0,
 							"INT:Gate with SS zero selector",
 							EXCEPTION_TS,ext)
@@ -2765,7 +2772,9 @@ call_code:
                         uint16_t n_ss_sel;
                         uint32_t n_esp;
 						Descriptor n_ss_desc;
-						cpu_tss.Get_SSx_ESPx(n_cs_dpl,n_ss_sel,n_esp);
+						CPU_CHECK_COND(!cpu_tss.Get_SSx_ESPx(n_cs_dpl,n_ss_sel,n_esp),
+							"CALL:Gate:TSS too short",
+							EXCEPTION_TS,cpu_tss.selector & 0xfffc)
 						CPU_CHECK_COND((n_ss_sel & 0xfffc)==0,
 							"CALL:Gate:NC:SS selector zero",
 							EXCEPTION_TS,0)
