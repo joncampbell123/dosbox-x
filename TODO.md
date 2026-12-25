@@ -535,7 +535,8 @@ cache stubs 4%. Candidates, largest first:
     for the offset in the VME interrupt redirection. core=full did not check the permission for INS
     and OUTS. Test: src/tools/cputest/iolim.asm, compared with KVM.
   - [ ] Windows 98, core=normal: a batch file in WIN.INI run= that starts a Win32 program (dxdiag of
-    DirectX 7a) sometimes ends with "Insufficient memory" (2 of 19 boots, 2026-12-25). Cause unknown;
+    DirectX 7a) sometimes ends with "Insufficient memory" (2 of 19 boots, 2026-12-25). Cause unknown (it
+    also runs while Windows is still starting, see the shutdown hang);
     in a logged failing boot none of the invalid descriptor paths above were taken.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
@@ -1294,6 +1295,18 @@ table) through memory. Branch prediction is not the problem.
     before digging further. One 500 s run also logged writes to ROM at C3FFxh
     (lin C129EFFAh..., 20h/07h pairs, a text screen clear through a wrong
     mapping), not seen in any later run; cause unknown.
+  - [x] Windows 98 (2026-12-25): the same kind of hang in the test runs, not a DOSBox-X bug as far as
+    the tests show. The runs shut Windows down as soon as the desktop is there, while its startup is
+    still running. core=kvm (host CPU) hangs as well. ExitWindowsEx() from a program in WIN.INI run=:
+    - at once: 12 of 17 runs hang on kvm; 14 of 15 without the Roxio CD drivers of the image. Page
+      fault at IFSMGR(01)+2977 (CR2=0070048D, a freed entry of its list of network resources); the
+      blue screen waits for a key behind "It's now safe to turn off your computer".
+    - after 25 s: no hang in 20 runs on kvm, 40 on dynamic_x86, 20 on normal.
+    `rundll32 shell32.dll,SHExitWindowsEx 5`, used in earlier tests, is wrong: rundll32 passes a
+    window handle as the flags and four arguments instead of two. It hangs in 2 of 27 runs even after
+    25 s (crash of Rundll32, or an endless wait at "Windows is shutting down").
+    Tests should wait and call ExitWindowsEx(). The Windows 95 hangs above also came from a shutdown
+    right after the start; not repeated with a delay yet.
 - [ ] Lazy flags: get_ZF 1.6%, get_CF/SF/OF smaller. Jcc right after CMP/SUB/TEST
   could test the stored result directly (as dynrec's gen_branchflag_inline does).
   Small here.
