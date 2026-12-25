@@ -528,7 +528,10 @@ cache stubs 4%. Candidates, largest first:
     call gates, CS and SS of far RET and IRET. They raise the exceptions of a real CPU. RET accepted a
     descriptor of type 0 (workaround for dxdiag in Windows 9x, issue 2414), now #GP. Interrupts in
     virtual 8086 mode work through 16-bit gates. Test: src/tools/cputest/baddesc.asm, compared with KVM.
-  - [ ] The limit of the TSS is not checked when SS:ESP of an inner level is read from it (#TS).
+  - [x] The limit of the TSS was not checked when SS:ESP of an inner level is read from it, 2026-12-25:
+    #TS(TSS selector). Test: src/tools/cputest/tsslim.asm, compared with KVM.
+  - [ ] CPU_IO_Exception() only compares the start of the I/O permission bitmap with the limit of the
+    TSS, not the byte of the port, and reads the offset at 66h without a check.
   - [ ] Windows 98, core=normal: a batch file in WIN.INI run= that starts a Win32 program (dxdiag of
     DirectX 7a) sometimes ends with "Insufficient memory" (2 of 19 boots, 2026-12-25). Cause unknown;
     in a logged failing boot none of the invalid descriptor paths above were taken.
