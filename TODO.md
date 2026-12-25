@@ -2472,9 +2472,13 @@ controllers without registers.
   runs at a time, as the jumpers tell the driver.
 - [ ] BusLogic cards, which are close to the AHA-1542.
 - [ ] The Drive menu has no entries for SCSI drives without a drive letter.
-- [ ] Plug & Play versions, which Windows 95/98 find by themselves: ISA AHA-152x
-  (ADP1522, ADP2215) and AHA-1542 (ADP1542). A PCI card would be a different
-  chip: AMD PCscsi (Am53C974) or Symbios 53C810 are simpler than AIC-78xx.
+- [x] type=aha1520pnp: ISA Plug & Play AHA-152x (ADP1522), Windows 98 finds and
+  installs it. It installs the driver early in the start, when an IDE CD-ROM
+  has no drive letter yet: the files of the Windows 98 CD have to be on a hard
+  disk, or the file is skipped and the driver installed later.
+- [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542). A PCI card would be a
+  different chip: AMD PCscsi (Am53C974) or Symbios 53C810 are simpler than
+  AIC-78xx.
 - [ ] Windows 95, OS/2 and later Windows NT versions are not tested. Windows 98
   works with both cards. Its hardware detection does not find the AHA-1520 (it
   makes no access that looks for the chip), and it offers I/O 140h for it: set
