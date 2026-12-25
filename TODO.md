@@ -203,14 +203,30 @@ src/tools/cputest.
     the dynamic cores leave it to the normal core, see below). First list what is missing against the
     Intel manual: instructions, CPUID leaves and feature bits, MSRs, PAE, PGE, MTRR, PAT, local APIC.
   - Compare the instructions with core=kvm, as the MMX test does.
-- [ ] NEC V20 cputype (8086 compatible, 8-bit bus; the V30 is the same with a 16-bit bus), including the
-  8080 emulation mode.
-  - The 80186 instructions, and NEC's own: TEST1/CLR1/SET1/NOT1, ADD4S/SUB4S/CMP4S, ROL4/ROR4, INS/EXT
-    (bit fields), REPC/REPNC, FPO2.
-  - 8080 mode: BRKEM (0F FF) enters it through an interrupt vector and clears the MD flag (bit 15), CALLN
-    (ED ED) calls a native interrupt, RETEM (ED FD) returns. A=AL, BC=CX, DE=DX, HL=BX, SP=BP, PC=IP.
-  - Differences from the 8086 that detection programs use, for example AAD, which ignores its operand.
-    Later perhaps cputype=v30 for the PC-98 machines that had one.
+- [x] NEC V20, 2026-12-25: cputype=v20 (src/cpu/core_v20.cpp, its own interpreter), with the 80186 and NEC
+  instructions and the 8080 mode. 3125000 instructions recorded from a real V20 (SingleStepTests/v20) give
+  the same registers, memory and defined flags; the 8080 mode passes 8080EXM and the other usual 8080 tests.
+  MSD reports "NECV20 or NECV30". See src/tools/v20test. Not done:
+  - The flags that the manual leaves undefined, the time of the instructions and the prefetch queue (the
+    test suite has the bus cycles of each instruction).
+  - Whether the 8080 mode of a real V20 differs from an 8080: undocumented opcodes, ED with other bytes,
+    AC after subtractions. No recorded tests yet (planned as v1_emulation of the suite).
+  - A program for CP/M-80 software that uses the 8080 mode.
+- [ ] cputype=v30, if the V30 (uPD70116) differs from the V20 in any way (user, 2026-12-25).
+  - NEC's manual covers both with one instruction set. Known differences: the 16-bit bus (word accesses at
+    even addresses take one bus cycle), and a prefetch queue of 6 bytes instead of 4, which programs can
+    detect with self-modifying code. Neither shows without the emulation of the queue and of the time of
+    the instructions, so look for others first (the undefined flags, for example).
+  - It is the CPU of many PC-98 machines: what the PC-98 BIOS and its CPU flags report for a V30.
+- [ ] Boot PC-88 games with cputype=v20 and a PC-98 machine type (user, 2026-12-25).
+  - The 8080 mode of the V20 is not enough: the PC-8801 has a Z80 compatible CPU (uPD780C-1, later
+    uPD70008), and its games use Z80 instructions (JR, DJNZ, LDIR, EX, IX/IY, bit operations), which the V20
+    does not have. It was meant for CP/M-80 programs. NEC's own machines that run software for both
+    have more than a V30: the PC-88VA the uPD9002, which is compatible with the V30 and the Z80, and the
+    PC-98DO a PC-88 mode of its own (find out with which CPU).
+  - So it needs a Z80 core (perhaps from the 8080 decoder of core_v20.cpp) and the hardware of the
+    PC-8801: its ROMs, text and graphics video, keyboard, YM2203/YM2608 at its ports and the disk
+    subsystem, which has a Z80 of its own. Closest to that: a machine type for the PC-98DO or a PC-8801.
 - [ ] AMD K6 and K6-2 cputypes, the K6-2 with 3DNow!.
   - K6: MMX, no CMOV, AMD's CPUID (vendor, extended leaves 80000000h and up). K6-2: 3DNow! (0F 0F
     with the opcode in the last byte), FEMMS, PREFETCH/PREFETCHW, SYSCALL/SYSRET.
