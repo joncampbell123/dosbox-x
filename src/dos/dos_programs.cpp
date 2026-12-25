@@ -3279,6 +3279,7 @@ public:
                             signed char ide_index = -1;
                             IDE_Auto(ide_index,ide_slave);
                             IDE_Hard_Disk_Attach((signed char)ide_index, ide_slave, nextdrv);
+                            updateDPT();
                         } else if (imagedrv)
                             delete imagedrv;
                     }

@@ -16,6 +16,7 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -1115,6 +1116,7 @@ DOS_DTA *imgDTA;
 static bool swapping_requested;
 
 void CMOS_SetRegister(Bitu regNr, uint8_t val); //For setting equipment word
+bool IDE_GetPhysGeometry(unsigned char disk,uint32_t &heads,uint32_t &cyl,uint32_t &sect,uint32_t &size, uint64_t &LBA);
 
 /* 2 floppies and 2 harddrives, max */
 bool imageDiskChange[MAX_DISK_IMAGES]={false};
@@ -1175,25 +1177,40 @@ void BIOS_UpdateHardDiskCount(bool exact) {
     mem_writeb(BIOS_HARDDISK_COUNT,(uint8_t)count);
 }
 
+/* Fixed disk parameter tables of the first two hard disks (INT 41h, INT 46h). A disk with more than 16 heads in the BIOS
+ * geometry has another geometry on the IDE bus. Then this is the "translated" table of the Enhanced Disk Drive
+ * specification: signature A0h, the BIOS geometry in the usual fields, and the one of IDENTIFY DEVICE. Windows NT 3.1's
+ * ATDISK.SYS programs the drive with it. */
 void updateDPT(void) {
-    uint32_t tmpheads, tmpcyl, tmpsect, tmpsize;
     PhysPt dpphysaddr[2] = { CALLBACK_PhysPointer(diskparm0), CALLBACK_PhysPointer(diskparm1) };
     for (int i = 0; i < 2; i++) {
-        tmpheads = 0; tmpcyl = 0; tmpsect = 0; tmpsize = 0;
+        uint32_t tmpheads = 0, tmpcyl = 0, tmpsect = 0, tmpsize = 0;
+        uint32_t ideheads = 0, idecyl = 0, idesect = 0, idesize = 0;
+        uint64_t idelba = 0;
+        bool translated = false;
         if (imageDiskList[i + 2] != NULL) {
             imageDiskList[i + 2]->Get_Geometry(&tmpheads, &tmpcyl, &tmpsect, &tmpsize);
+            translated = tmpheads > 16 && IDE_GetPhysGeometry((unsigned char)(i + 2), ideheads, idecyl, idesect, idesize, idelba);
         }
-        phys_writew(dpphysaddr[i], (uint16_t)tmpcyl);
-        phys_writeb(dpphysaddr[i] + 0x2, (uint8_t)tmpheads);
-        phys_writew(dpphysaddr[i] + 0x3, 0);
-        phys_writew(dpphysaddr[i] + 0x5, tmpcyl == 0 ? 0 : (uint16_t)-1);
-        phys_writeb(dpphysaddr[i] + 0x7, 0);
-        phys_writeb(dpphysaddr[i] + 0x8, tmpcyl == 0 ? 0 : (0xc0 | ((tmpheads > 8) << 3)));
-        phys_writeb(dpphysaddr[i] + 0x9, 0);
-        phys_writeb(dpphysaddr[i] + 0xa, 0);
-        phys_writeb(dpphysaddr[i] + 0xb, 0);
-        phys_writew(dpphysaddr[i] + 0xc, (uint16_t)tmpcyl);
-        phys_writeb(dpphysaddr[i] + 0xe, (uint8_t)tmpsect);
+
+        uint8_t dpt[16] = {};
+        const uint32_t cyl = translated ? std::min(tmpcyl, (uint32_t)1024) : tmpcyl;
+        host_writew(dpt + 0x0, (uint16_t)cyl);
+        dpt[0x2] = (uint8_t)tmpheads;
+        host_writew(dpt + 0x5, tmpcyl == 0 ? 0 : (uint16_t)-1);
+        dpt[0x8] = tmpcyl == 0 ? 0 : (0xc0 | ((tmpheads > 8) << 3));
+        host_writew(dpt + 0xc, (uint16_t)cyl);
+        dpt[0xe] = (uint8_t)tmpsect;
+        if (translated) {
+            dpt[0x3] = 0xa0;
+            dpt[0x4] = (uint8_t)idesect;
+            host_writew(dpt + 0x9, (uint16_t)std::min(idecyl, (uint32_t)16383)); /* as in IDENTIFY DEVICE */
+            dpt[0xb] = (uint8_t)ideheads;
+            uint8_t sum = 0;
+            for (unsigned int j = 0; j < 15; j++) sum = (uint8_t)(sum + dpt[j]);
+            dpt[0xf] = (uint8_t)(0x100u - sum); /* all 16 bytes add up to 0 */
+        }
+        for (unsigned int j = 0; j < 16; j++) phys_writeb(dpphysaddr[i] + j, dpt[j]);
     }
 
     BIOS_UpdateHardDiskCount(false);
