@@ -2458,15 +2458,29 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # SCSI host adapter emulation ([scsi])
 
-An Adaptec AHA-1542B with CD-ROM drives (src/hardware/scsi.cpp, issue #4837).
-The drives are the ATAPI ones of ide.cpp, on IDE controllers without registers.
+An Adaptec AHA-1542B or an AHA-1520 (AIC-6260) with CD-ROM drives and hard disks
+(src/hardware/scsi.cpp, issue #4837). The drives are those of ide.cpp, on IDE
+controllers without registers.
 
-- [ ] Hard disk images, and INT 13h for them (the card's BIOS is not emulated).
-- [ ] The AHA-152x the issue asks for (SPARROW.SYS in Windows NT 3.1). It has
-  no mailboxes: the driver does the SCSI bus phases itself.
+- [x] Hard disk images. They need a BIOS drive number or a drive letter, and
+  512-byte sectors. INT 13h goes to the image directly: the BIOS of the cards is
+  not emulated. FORMAT UNIT is refused.
+- [x] The AHA-1520 (SPARROW.SYS in Windows NT 3.1). It has no mailboxes: the
+  driver takes the SCSI bus through its phases itself.
+- [ ] AHA-1520: DMA, synchronous transfers and disconnection. The targets of both
+  cards never disconnect from the bus, so with the AHA-1520 only one command
+  runs at a time, as the jumpers tell the driver.
 - [ ] BusLogic cards, which are close to the AHA-1542.
 - [ ] The Drive menu has no entries for SCSI drives without a drive letter.
-- [ ] Windows 95/98, OS/2 and later Windows NT versions are not tested.
+- [ ] Plug & Play versions, which Windows 95/98 find by themselves: ISA AHA-152x
+  (ADP1522, ADP2215) and AHA-1542 (ADP1542). A PCI card would be a different
+  chip: AMD PCscsi (Am53C974) or Symbios 53C810 are simpler than AIC-78xx.
+- [ ] Windows 95, OS/2 and later Windows NT versions are not tested. Windows 98
+  works with both cards. Its hardware detection does not find the AHA-1520 (it
+  makes no access that looks for the chip), and it offers I/O 140h for it: set
+  iobase=140, or change it in the Device Manager.
+- The registers of the AHA-1520 follow Adaptec's AIC-6360 Data Book, as far as
+  the AIC-6260 has them, and what ASPI2DOS.SYS and SPARROW.SYS expect.
 - WINNT.EXE from DOS copies all files to the hard disk, so Setup does not read
   the CD-ROM afterwards. For an installation from the SCSI CD-ROM the floppy
   needs the original TXTSETUP.INF of the CD, without [MsDosInitiated].
