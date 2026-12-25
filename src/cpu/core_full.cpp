@@ -25,6 +25,7 @@
 #include "lazyflags.h"
 #include "paging.h"
 #include "fpu.h"
+#include "mmx.h"
 #include "debug.h"
 #include "inout.h"
 #include "callback.h"
@@ -78,6 +79,30 @@ static INLINE uint8_t LockPrefixRead(PhysPt address) {
 		continue;											\
 	}
 
+#if C_FPU
+/* MMX and SSE run the code of the normal core (core_normal/prefix_0f_mmx.h, included in
+ * core_full/load.h). These are the names it uses, the ModR/M byte is already decoded there. */
+#define SUPPORT_SSE_ONLY
+#include "core_normal/support.h"
+#include "modrm.h"
+
+#undef GetRM
+#define GetRM			const uint8_t rm=(uint8_t)inst.rm
+#define GetEAa			const PhysPt eaa=inst.rm_eaa; (void)eaa
+#define LoadMq(off) (Core_SegLimitCheck(inst.rm_seg,off,8u),mem_readq_inline(off))
+#define SaveMq(off,val)	(Core_SegLimitCheck(inst.rm_seg,off,8u,true),mem_writeq_inline(off,(uint64_t)(val)))
+#define SSE_LoadMq		LoadMq
+#define SSE_SaveMq		SaveMq
+#define CASE_0F_MMX(x)	case x:
+#define RUNEXCEPTION()	RunException()
+#define illegal_opcode	illegalopcode
+#define last_prefix		inst.opt_prefix
+#define BaseDS			((inst.prefix & PREFIX_SEG) ? inst.seg.base : SegBase(ds))
+#define TEST_PREFIX_ADDR	(inst.prefix & PREFIX_ADDR)
+
+static const uint32_t AddrMaskTable[2]={0x0000ffffu,0xffffffffu};
+#endif
+
 Bits CPU_Core_Normal_Trap_Run(void);
 
 Bits CPU_Core_Full_Run(void) {
@@ -118,6 +143,7 @@ Bits CPU_Core_Full_Run(void) {
 		LoadIP();
 		inst.entry=cpu.code.big*(Bitu)0x200u;
 		inst.prefix=cpu.code.big;
+		inst.opt_prefix=MP_NONE;
 		inst.rm_seg=CORE_EA_NONE;
 restartopcode:
 		inst.entry=(inst.entry & 0xffffff00u) | Fetchb();

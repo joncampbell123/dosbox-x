@@ -32,6 +32,21 @@ switch (inst.code.load) {
 		 * is decoded but nothing is accessed (the table entry has no load, op or save) */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
 		goto case_L_MODRM;
+	case L_MMX:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
+#if C_FPU
+		if ((inst.entry & 0xffu) == 0x77u) goto l_MMX;		/* EMMS has no ModR/M byte */
+		goto case_L_MODRM;
+l_MMX:
+		switch (inst.entry & 0xffu) {
+		#include "core_normal/prefix_0f_mmx.h"
+		default:
+			goto illegalopcode;
+		}
+		goto nextopcode;
+#else
+		goto illegalopcode;
+#endif
 case_L_MODRM:
 	case L_MODRM:
 		if (inst.code.op == O_FPU && FPU_CoprocessorException()) EXCEPTION(EXCEPTION_NM);
@@ -45,6 +60,9 @@ case_L_MODRM:
 			#include "ea_lookup.h"
 		}
 		if (inst.code.op == O_FPU) break;	/* the FPU loads its operand, "extra" is the operand size */
+#if C_FPU
+		if (inst.code.load == L_MMX) goto l_MMX;
+#endif
 l_MODRMswitch:
 		switch (inst.code.extra) {	
 /* Byte */
@@ -313,12 +331,15 @@ l_M_Ed:
 	case L_PREREPNE:
 		inst.prefix|=PREFIX_REP;
 		inst.repz=false;
+		inst.opt_prefix=MP_F2;
 		goto restartopcode;
 	case L_PREREP:
 		inst.prefix|=PREFIX_REP;
 		inst.repz=true;
+		inst.opt_prefix=MP_F3;
 		goto restartopcode;
 	case L_PREOP:
+		inst.opt_prefix=MP_66;
 		inst.entry=(cpu.code.big ^ 1u) * 0x200u;
 		goto restartopcode;
 	case L_PREADD:

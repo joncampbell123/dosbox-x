@@ -21,6 +21,10 @@
 #include "lock.h"
 #include "sse_fp.h"
 
+/* the full core (core_full.cpp) has its own versions of everything but the SSE part, it defines
+ * SUPPORT_SSE_ONLY */
+#ifndef SUPPORT_SSE_ONLY
+
 #define LoadMbs(off) (int8_t)(LoadMb(off))
 #define LoadMws(off) (int16_t)(LoadMw(off))
 #define LoadMds(off) (int32_t)(LoadMd(off))
@@ -101,6 +105,8 @@ static INLINE int32_t Fetchds() {
 	if (rm >= 0xc0 ) {GetEArd; if (COND) *rmrd=*eard;}\
 	else {GetEAa; if (COND) *rmrd=LoadMd(eaa);}		\
 }
+
+#endif // !SUPPORT_SSE_ONLY
 
 #if CPU_CORE >= CPU_ARCHTYPE_80386
 
@@ -1126,17 +1132,19 @@ static INLINE void SSE_PSADBW(XMM_Reg &d,XMM_Reg &s) {
 
 #endif // 386+
 
+void CPU_FXSAVE(PhysPt eaa);
+void CPU_FXRSTOR(PhysPt eaa);
+bool CPU_LDMXCSR(PhysPt eaa);
+bool CPU_STMXCSR(PhysPt eaa);
+
+#ifndef SUPPORT_SSE_ONLY
+
 #define SETcc(cc)							\
 	{								\
 		GetRM;							\
 		if (rm >= 0xc0 ) {GetEArb;*earb=(cc) ? 1 : 0;}		\
 		else {GetEAa;SaveMb(eaa,(cc) ? 1 : 0);}			\
 	}
-
-void CPU_FXSAVE(PhysPt eaa);
-void CPU_FXRSTOR(PhysPt eaa);
-bool CPU_LDMXCSR(PhysPt eaa);
-bool CPU_STMXCSR(PhysPt eaa);
 
 typedef PhysPt (*EA_LookupHandler)(void);
 
@@ -1151,3 +1159,4 @@ typedef PhysPt (*EA_LookupHandler)(void);
 # include "table_ea.h"
 #endif
 #include "../modrm.h"
+#endif // !SUPPORT_SSE_ONLY

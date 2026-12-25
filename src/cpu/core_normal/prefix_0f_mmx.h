@@ -4041,7 +4041,7 @@
 					 * location is DS:EDI (DS can be overridden by a segment prefix). */
 					/* On real hardware, this controls the byte enables on the wide data path from the processor.
 					 * We don't have that here, so we have to break up the writes */
-					PhysPt aa = BaseDS + (reg_edi & AddrMaskTable[core.prefixes & PREFIX_ADDR]);
+					PhysPt aa = BaseDS + (reg_edi & AddrMaskTable[TEST_PREFIX_ADDR]);
 					const MMX_reg *data = reg_mmx[reg];
 					const MMX_reg *msk = reg_mmx[rm & 7];
 					if (msk->ub.b0 & 0x80) SaveMb(aa+0,data->ub.b0);
@@ -4059,7 +4059,7 @@
 			case MP_66:									/* 66 0F F7 MASKMOVDQU reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					PhysPt aa = BaseDS + (reg_edi & AddrMaskTable[core.prefixes & PREFIX_ADDR]);
+					PhysPt aa = BaseDS + (reg_edi & AddrMaskTable[TEST_PREFIX_ADDR]);
 					const XMM_Reg &data = fpu.xmmreg[reg];
 					const XMM_Reg &msk = fpu.xmmreg[rm & 7];
 					for (unsigned int i=0;i < 16;i++) if (msk.u8[i] & 0x80) SaveMb(aa+i,data.u8[i]);

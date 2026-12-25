@@ -40,6 +40,7 @@ enum {
 	L_DOUBLE,
 	L_PREOP,L_PREADD,L_PREREP,L_PREREPNE,
 	L_STRING,
+	L_MMX,						//MMX and SSE, core_normal/prefix_0f_mmx.h
 
 /* Direct ones */
 	D_IRETw,D_IRETd,
@@ -212,6 +213,7 @@ struct FullData {
 	Bitu cond;
 	bool repz;
 	Bitu prefix;
+	uint8_t opt_prefix;			/* MP_*, selects the form of an MMX or SSE instruction */
 };
 
 /* Some defines to get the names correct. */

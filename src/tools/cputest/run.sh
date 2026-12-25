@@ -36,6 +36,13 @@ for cpu in 486 pentium; do
 		echo "$line"
 	done
 done
+for cpu in pentium_mmx pentium_iii pentium_4; do
+	line="MMX $cpu:"
+	for core in normal dynamic_x86 dynamic_rec full; do
+		line="$line $core=$(run MMX.COM $core $cpu 'fixed 50000')"
+	done
+	echo "$line"
+done
 if [ "$2" = bench ]; then
 	for b in BSB JPB ADB SBL SHB NDB RPB; do
 		for core in dynamic_rec normal; do
