@@ -192,6 +192,40 @@ CPU), 2026-12-24:
   not write them, FLDENV and FRSTOR did not load them, and FNSAVE stored those of
   the host FPU. Test: X87PTR.
 
+## CPU types to add or complete
+
+Planned (user, 2026-12-25). For each one: `cputype=` value, menu entry, CPUID (or none),
+reset signature, default cycles, all cores or a fallback to one that can run it, test programs in
+src/tools/cputest.
+
+- [ ] Full Pentium 4 emulation with cputype=pentium_4, including all SSE2 instructions.
+  - There is a CPUID (0F24h), and SSE2 runs on the interpreting cores (core_normal/prefix_0f_mmx.h;
+    the dynamic cores leave it to the normal core, see below). First list what is missing against the
+    Intel manual: instructions, CPUID leaves and feature bits, MSRs, PAE, PGE, MTRR, PAT, local APIC.
+  - Compare the instructions with core=kvm, as the MMX test does.
+- [ ] NEC V20 cputype (8086 compatible, 8-bit bus; the V30 is the same with a 16-bit bus), including the
+  8080 emulation mode.
+  - The 80186 instructions, and NEC's own: TEST1/CLR1/SET1/NOT1, ADD4S/SUB4S/CMP4S, ROL4/ROR4, INS/EXT
+    (bit fields), REPC/REPNC, FPO2.
+  - 8080 mode: BRKEM (0F FF) enters it through an interrupt vector and clears the MD flag (bit 15), CALLN
+    (ED ED) calls a native interrupt, RETEM (ED FD) returns. A=AL, BC=CX, DE=DX, HL=BX, SP=BP, PC=IP.
+  - Differences from the 8086 that detection programs use, for example AAD, which ignores its operand.
+    Later perhaps cputype=v30 for the PC-98 machines that had one.
+- [ ] AMD K6 and K6-2 cputypes, the K6-2 with 3DNow!.
+  - K6: MMX, no CMOV, AMD's CPUID (vendor, extended leaves 80000000h and up). K6-2: 3DNow! (0F 0F
+    with the opcode in the last byte), FEMMS, PREFETCH/PREFETCHW, SYSCALL/SYSRET.
+  - The AMD MSRs (EFER, STAR, WHCR and the later ones of the K6-2).
+  - core=kvm: current AMD CPUs have no 3DNow! any more, so it raises #UD there and has to be emulated.
+  - Windows 95 has a known problem with a fast K6-2 (AMDK6UPD.EXE, see KVM-TODO.md).
+- [ ] AMD Opteron emulation, including 64-bit long mode.
+  - Long mode: 64-bit registers and R8-R15, XMM8-XMM15, REX prefixes, RIP-relative addressing, 4-level
+    paging with NX, 64-bit IDT and TSS (IST), compatibility mode, SYSCALL/SYSRET with SWAPGS, EFER,
+    more than 4 GB of memory. Needs PAE first.
+  - The cores, the TLB and the register file are 32-bit throughout. Plan it in steps: core=kvm (the host
+    runs long mode itself; DOSBox-X has to keep and save the 64-bit state) or a separate interpreting
+    core first, the dynamic cores last.
+  - References: ~/decomp/decomp-doc/x86 (AMD64 differences, paging, system registers, MSRs).
+
 ## Dynamic x86 core (core=dynamic_x86) speed
 
 Profiling: DOSBOX_X_PERF=jitdump and scripts/perf-dyn-x86.sh (6e58bdbf6).
@@ -563,8 +597,14 @@ cache stubs 4%. Candidates, largest first:
       not run at fixed times. Not seen on a real machine or compared with one.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
-  - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
-    address instead of the guest's, and FSTENV does not write those fields at all.
+  - [x] The x87 instruction and operand pointers (FIP, FCS, FDP, FDS, FOP), 2026-12-25: only an unmasked
+    exception updated them, now every x87 instruction except the control ones does, on all cores. The
+    dynamic cores store the operand address for each memory operand, the rest once per block (fpu_last
+    in include/fpu.h). Cost: about 1% of Quake (dynamic_x86, 6 runs each, best runs equal), up to 9% of
+    loops that only have x87 instructions. The formats in real mode are fixed too. Test:
+    src/tools/cputest/x87last.asm, the same as on the host CPU with KVM.
+  - [x] dynamic_x86, 2026-12-25 (found with that test): an exception that was unmasked, then masked by
+    FNSTENV or FLDCW, moved the FPU state to the host FPU, whose FNCLEX and FNINIT do not lower IRQ 13.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
   MMX_CoprocessorException) in C before every one, with the register flush of a
   call: 0.7% of Quake as the function alone. Done in e115dee0c: dyn_coproc_check_inline
