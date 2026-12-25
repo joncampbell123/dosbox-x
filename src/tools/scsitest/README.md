@@ -1,13 +1,17 @@
-# scsitest: the SCSI host adapter ([scsi] type=aha1542b)
+# scsitest: the SCSI host adapters ([scsi] section)
 
 `scsitest.c` is a DOS program that programs the Adaptec AHA-1542B directly: adapter commands, mailboxes,
 SCSI commands with and without scatter/gather lists, errors with automatic sense data, the selection
 time-out, two commands at once, aborts and a bus reset.
 
-`scsitest.py` builds it with Open Watcom, makes a CD-ROM image with known contents, and runs the program in
-DOSBox-X without a window:
+`scsidisk.c` tests the hard disk on the SCSI bus with either card: the commands and their data, sense data,
+the write cache, and that INT 13h sees the same disk. With the Adaptec AHA-1520 it takes the bus through its
+phases itself, and also tests messages, the FIFO, the bit bucket and the interrupt of that card.
 
-    scsitest.py [--core normal|dynamic|kvm] [--savestate]
+`scsitest.py` builds one of them with Open Watcom, makes a CD-ROM image with known contents and an empty hard
+disk image, and runs the program in DOSBox-X without a window:
 
-`--savestate` saves a state while the program reads from the disc and loads it again (needs a build with the
+    scsitest.py [--test cdrom|disk1542|disk1520] [--core normal|dynamic|kvm] [--savestate]
+
+`--savestate` saves a state while the program moves a lot of data and loads it again (needs a build with the
 debugger). The helper functions are those of `../audiopci/apcitest.py`.

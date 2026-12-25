@@ -357,7 +357,7 @@ public:
     virtual void io_completion();
     void host_reset_complete() override;
     void set_signature() override;
-    void delayed_command();
+    virtual void delayed_command();
 public:
     /* command execution: the address and count of the command are taken from the registers when
      * the command starts, and the registers are updated from them when it ends */
@@ -619,6 +619,37 @@ enum {
     LOAD_DISC_LOADING,      /* disc is "spinning up" */
     LOAD_DISC_READIED,      /* disc just "became ready" */
     LOAD_READY
+};
+
+/* A hard disk on the SCSI bus (scsi.h): the disk image, mechanics and timing of the ATA drive, with SCSI commands */
+class SCSIDiskDevice:public IDEATADevice {
+public:
+    SCSIDiskDevice(IDEController *c,unsigned char disk_index,bool _slave) : IDEATADevice(c,disk_index,_slave) { }
+    void delayed_command() override;
+    void scsi_command(const uint8_t *c);
+    void scsi_data_done();
+    void scsi_abort();
+    void scsi_reset();
+    void set_sense(uint8_t key,uint8_t asc,uint8_t ascq);
+public:
+    uint8_t scdb[12] = {};
+    SCSIPhase phase = SCSIPhase::Status;    /* what the drive waits for */
+    SCSIPhase next = SCSIPhase::Status;     /* and what comes after the busy phase */
+    bool check = false;                     /* CHECK CONDITION */
+    uint8_t ssense[18] = {};
+    std::vector<uint8_t> xfer;              /* the data phase */
+    uint64_t xfer_lba = 0;                  /* the sectors that are in it */
+    uint32_t xfer_left = 0;                 /* sectors to go, with those */
+private:
+    void then(SCSIPhase p,double at) { phase = SCSIPhase::Busy; next = p; schedule(at); }
+    void good(double at) { check = false; then(SCSIPhase::Status,at); }
+    void good();
+    void fail(uint8_t key,uint8_t asc,uint8_t ascq);
+    void data_in(size_t allocated);
+    void data_out(size_t len);
+    void next_sectors();
+    void mode_sense(bool ten);
+    void mode_select(bool ten);
 };
 
 class IDEATAPICDROMDevice:public IDEDevice {
@@ -5347,15 +5378,15 @@ void IDE_Hard_Disk_Attach(signed char index,bool slave,unsigned char bios_disk_i
     IDEController *c;
     IDEATADevice *dev;
 
-    if (index < 0 || index >= MAX_IDE_CONTROLLERS) return;
+    if (index < 0 || index >= MAX_DRIVE_CONTROLLERS) return;
     c = idecontroller[index];
     if(c == NULL) {
-        LOG_MSG("IDE: WARNING: IDE %s controller not available. Check setting or specify another controller.", ideslot[index]);
+        LOG_MSG("IDE: WARNING: %s controller not available. Check setting or specify another controller.", drive_place(index,slave).c_str());
         return;
     }
 
     if (c->device[slave?1:0] != NULL) {
-        LOG_MSG("IDE: WARNING: IDE controller %s %s already occupied, specify another slot.", ideslot[index], master_slave[slave ? 1 : 0]);
+        LOG_MSG("IDE: WARNING: %s already occupied, specify another slot.", drive_place(index,slave).c_str());
         return;
     }
 
@@ -5364,17 +5395,23 @@ void IDE_Hard_Disk_Attach(signed char index,bool slave,unsigned char bios_disk_i
         return;
     }
 
-    dev = new IDEATADevice(c,bios_disk_index,slave);
-    if (dev == NULL) return;
+    if (c->scsi != NULL) {
+        if (imageDiskList[bios_disk_index]->getSectSize() != 512) {
+            LOG_MSG("SCSI: only hard disk images with 512 bytes per sector can be attached");
+            return;
+        }
+        dev = new SCSIDiskDevice(c,bios_disk_index,slave);
+    }
+    else dev = new IDEATADevice(c,bios_disk_index,slave);
     dev->update_from_biosdisk();
     c->device[slave?1:0] = (IDEDevice*)dev;
-    LOG_MSG("IMGMOUNT: HDD image mounted to drive no. %d (IDE %s %s)", bios_disk_index, ideslot[index], master_slave[slave?1:0]);
+    LOG_MSG("IMGMOUNT: HDD image mounted to drive no. %d (%s)", bios_disk_index, drive_place(index,slave).c_str());
     if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 }
 
 /* bios_disk_index = index into BIOS INT 13h disk array: imageDisk *imageDiskList[MAX_DISK_IMAGES]; */
 void IDE_Hard_Disk_Detach(unsigned char bios_disk_index) {
-    for (int index = 0; index < MAX_IDE_CONTROLLERS; index++) {
+    for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {
         IDEController *c = idecontroller[index];
         if (c)
         for (int slave = 0; slave < 2; slave++) {
@@ -5391,12 +5428,13 @@ void IDE_Hard_Disk_Detach(unsigned char bios_disk_index) {
 
 std::string GetIDEPosition(unsigned char bios_disk_index) {
     std::string idepos;
-    for (int index = 0; index < MAX_IDE_CONTROLLERS; index++) {
+    for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {
         IDEController *c = GetIDEController(index);
         if (c)
         for (int slave = 0; slave < 2; slave++) {
             IDEATADevice *dev = dynamic_cast<IDEATADevice*>(c->device[slave]);
             if (dev && dev->bios_disk_index == bios_disk_index) {
+                if (index >= MAX_IDE_CONTROLLERS) return drive_place(index,slave != 0);
                 idepos = std::to_string(index + 1) + (slave ? 's' : 'm');
                 return idepos;
             }
@@ -5837,7 +5875,7 @@ void IDE_EmuINT13DiskReadByBIOS(unsigned char disk,unsigned int cyl,unsigned int
 
 /* BIOS hard disk access to a disk attached to IDE emulation (see ide.h) */
 static IDEATADevice *IDE_FindBIOSDisk(unsigned int disk_index) {
-    for (unsigned int idx=0;idx < MAX_IDE_CONTROLLERS;idx++) {
+    for (unsigned int idx=0;idx < MAX_DRIVE_CONTROLLERS;idx++) {
         IDEController *ide = GetIDEController(idx);
         if (ide == NULL) continue;
 
@@ -5855,6 +5893,11 @@ static IDEATADevice *IDE_FindBIOSDisk(unsigned int disk_index) {
 
 bool IDE_BIOS_DiskAttached(unsigned int disk_index) {
     return IDE_FindBIOSDisk(disk_index) != NULL;
+}
+
+bool IDE_BIOS_DiskIsSCSI(unsigned int disk_index) {
+    const IDEATADevice *ata = IDE_FindBIOSDisk(disk_index);
+    return ata != NULL && ata->controller->scsi != NULL;
 }
 
 bool IDE_HardDiskAttached(unsigned int index) {
@@ -9308,7 +9351,7 @@ IDEController::IDEController(Section* configuration,unsigned char index,SCSIHost
     Section_prop * section=static_cast<Section_prop *>(configuration);
     int i;
 
-    /* the [scsi] section only has the settings of CD-ROM drives */
+    /* the [scsi] section only has the settings of the drives */
     register_pnp = host == NULL && section->Get_bool("pnp");
     int13fakeio = host == NULL && section->Get_bool("int13fakeio");
     int13fakev86io = host == NULL && section->Get_bool("int13fakev86io");
@@ -9325,8 +9368,8 @@ IDEController::IDEController(Section* configuration,unsigned char index,SCSIHost
         if (st.size() == 4 && st.compare(0,3,"ata") == 0 && st[3] >= '1' && st[3] <= '8') ata_standard = st[3] - '0';
         else ata_standard = 0; /* auto */
     }
-    hd_instant = host == NULL && section->Get_bool("hard disk instant mode");
-    hd_rpm = host == NULL ? section->Get_int("hard disk rpm") : 0;
+    hd_instant = section->Get_bool("hard disk instant mode");
+    hd_rpm = section->Get_int("hard disk rpm");
     hd_spinup_time = host == NULL ? section->Get_int("hard disk spinup time") : 0;
 
     host_reset = false;
@@ -10066,6 +10109,329 @@ void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
 }
 
 /* ------------------------------------------------------------------------------------------
+ * SCSI hard disk: the direct access device commands of SCSI-2
+ *
+ * Not there: FORMAT UNIT (a real drive erases the disk), the buffer commands, linked and queued commands, defects.
+ * ------------------------------------------------------------------------------------------ */
+
+#define SCSI_HD_CHUNK_SECTORS 128u  /* the most data in one part: the buffer of the drive */
+
+void SCSIDiskDevice::set_sense(uint8_t key,uint8_t asc,uint8_t ascq) {
+    memset(ssense,0,sizeof(ssense));
+    ssense[0] = 0x70;
+    ssense[2] = key;
+    ssense[7] = 10;
+    ssense[12] = asc;
+    ssense[13] = ascq;
+}
+
+void SCSIDiskDevice::good() {
+    good(PIC_FullIndex() + (instant ? 0 : IDE_HD_COMMAND_MS));
+}
+
+void SCSIDiskDevice::fail(uint8_t key,uint8_t asc,uint8_t ascq) {
+    good();
+    check = true;
+    set_sense(key,asc,ascq);
+}
+
+/* the answer is in xfer, the host wants up to this many bytes */
+void SCSIDiskDevice::data_in(size_t allocated) {
+    good();
+    if (xfer.size() > allocated) xfer.resize(allocated);
+    if (!xfer.empty()) next = SCSIPhase::DataIn;
+}
+
+void SCSIDiskDevice::data_out(size_t len) {
+    good();
+    xfer.assign(len,0);
+    if (len != 0) next = SCSIPhase::DataOut;
+}
+
+void SCSIDiskDevice::delayed_command() {
+    if (phase != SCSIPhase::Busy) return;
+    if (next == SCSIPhase::DataIn && xfer_left != 0) {
+        /* the sectors came off the disk */
+        imageDisk *disk = getBIOSdisk();
+        const uint32_t n = (std::min)(xfer_left,SCSI_HD_CHUNK_SECTORS);
+        xfer.assign((size_t)n * 512u,0);
+        for (uint32_t i=0;i < n;i++) {
+            if (disk == NULL || disk->Read_AbsoluteSector((uint32_t)(xfer_lba + i),xfer.data() + i * 512u) != Int13Status::NoError) {
+                set_sense(0x03,0x11,0x00); /* medium error, unrecovered read error */
+                check = true;
+                xfer_left = 0;
+                xfer.resize(i * 512u);
+                if (i == 0) next = SCSIPhase::Status;
+                break;
+            }
+        }
+    }
+    phase = next;
+    controller->scsi->TargetReady(controller->scsi_id(this));
+}
+
+/* start on the next part of READ or WRITE */
+void SCSIDiskDevice::next_sectors() {
+    const double now = PIC_FullIndex();
+    const uint32_t n = (std::min)(xfer_left,SCSI_HD_CHUNK_SECTORS);
+
+    if (scdb[0] == 0x08 || scdb[0] == 0x28 || scdb[0] == 0xA8) {
+        then(SCSIPhase::DataIn,bios_access(xfer_lba,n,IDEBiosDiskOp::Read,now));
+    }
+    else {
+        xfer.assign((size_t)n * 512u,0);
+        then(SCSIPhase::DataOut,now + (instant ? 0 : IDE_HD_COMMAND_MS));
+    }
+}
+
+void SCSIDiskDevice::scsi_data_done() {
+    const double now = PIC_FullIndex();
+
+    switch (scdb[0]) {
+        case 0x08: case 0x28: case 0xA8: /* READ */
+            if (xfer_left == 0) { phase = SCSIPhase::Status; return; } /* it ended with an error */
+            {
+                const uint32_t n = (uint32_t)(xfer.size() / 512u);
+                xfer_lba += n;
+                xfer_left -= n;
+            }
+            if (xfer_left != 0) next_sectors();
+            else phase = SCSIPhase::Status;
+            return;
+        case 0x0A: case 0x2A: case 0xAA: case 0x2E: { /* WRITE, WRITE AND VERIFY */
+            imageDisk *disk = getBIOSdisk();
+            const uint32_t n = (uint32_t)(xfer.size() / 512u);
+            for (uint32_t i=0;i < n;i++) {
+                if (disk == NULL || disk->Write_AbsoluteSector((uint32_t)(xfer_lba + i),xfer.data() + i * 512u) != Int13Status::NoError) {
+                    xfer_left = 0;
+                    fail(0x03,0x0C,0x00); /* medium error, write error */
+                    return;
+                }
+            }
+            /* without the write cache only the end of the command waits for the disk */
+            const bool cache = write_cache;
+            if (n < xfer_left) write_cache = true;
+            double done = bios_access(xfer_lba,n,IDEBiosDiskOp::Write,now);
+            write_cache = cache;
+            xfer_lba += n;
+            xfer_left -= n;
+            if (xfer_left != 0) {
+                next_sectors();
+                if (done > now) then(SCSIPhase::DataOut,done);
+                return;
+            }
+            /* force unit access, verify: the command ends when the data are on the disk */
+            const bool verify = scdb[0] == 0x2E;
+            if ((verify || (scdb[0] != 0x0A && (scdb[1] & 0x08))) && !instant) {
+                if (done < mech_free_at) done = mech_free_at;
+                if (verify) mech_free_at = done += rev_ms;
+            }
+            good(done);
+            return;
+        }
+        case 0x15: mode_select(false); return;
+        case 0x55: mode_select(true); return;
+        default: phase = SCSIPhase::Status; return;
+    }
+}
+
+void SCSIDiskDevice::scsi_abort() {
+    PIC_RemoveSpecificEvents(IDE_DelayedCommand,IDEEventPack(controller->interface_index,slave ? 1u : 0u).get());
+    phase = next = SCSIPhase::Status;
+    check = false;
+    xfer.clear();
+    xfer_left = 0;
+}
+
+void SCSIDiskDevice::scsi_reset() {
+    scsi_abort();
+    set_sense(0,0,0);
+    write_cache = true;
+}
+
+void SCSIDiskDevice::mode_sense(bool ten) {
+    const uint8_t code = scdb[2] & 0x3F;
+    const unsigned int pc = scdb[2] >> 6u;  /* 0 = current, 1 = what can be changed, 2 = default, 3 = saved values */
+    const size_t head = ten ? 8u : 4u,bd = (scdb[1] & 0x08) ? 0u : 8u;
+    const imageDisk *disk = getBIOSdisk();
+    const uint32_t g_heads = (disk != NULL && disk->heads != 0) ? disk->heads : 16u;
+    const uint32_t g_sects = (disk != NULL && disk->sectors != 0) ? disk->sectors : 63u;
+    const uint32_t g_cyls = (uint32_t)(LBA / ((uint64_t)g_heads * g_sects));
+    bool found = false;
+
+    if (pc == 3) { fail(0x05,0x39,0x00); return; } /* saving parameters not supported */
+
+    xfer.assign(head + bd,0);
+    const auto page = [&](uint8_t n,uint8_t len) -> uint8_t* {
+        if (code != n && code != 0x3F) return NULL;
+        found = true;
+        const size_t at = xfer.size();
+        xfer.resize(at + 2u + len,0);
+        xfer[at] = n;
+        xfer[at + 1u] = len;
+        return &xfer[at];
+    };
+    uint8_t *p;
+
+    page(0x01,0x0A); /* error recovery */
+    page(0x02,0x0E); /* disconnect-reconnect */
+    if ((p = page(0x03,0x16)) != NULL && pc != 1) { /* format */
+        p[3] = 1;                               /* tracks per zone */
+        p[10] = (uint8_t)(g_sects >> 8u);
+        p[11] = (uint8_t)g_sects;
+        p[12] = 0x02;                           /* 512 bytes per sector */
+        p[15] = 1;                              /* interleave */
+        p[20] = 0x40;                           /* hard sectored */
+    }
+    if ((p = page(0x04,0x16)) != NULL && pc != 1) { /* geometry */
+        p[2] = (uint8_t)(g_cyls >> 16u);
+        p[3] = (uint8_t)(g_cyls >> 8u);
+        p[4] = (uint8_t)g_cyls;
+        p[5] = (uint8_t)g_heads;
+        p[20] = (uint8_t)((unsigned int)rpm >> 8u);
+        p[21] = (uint8_t)(unsigned int)rpm;
+    }
+    if ((p = page(0x08,0x0A)) != NULL) { /* caching: the write cache can be turned off */
+        if (pc != 0 || write_cache) p[2] = 0x04;
+    }
+    if (!found) { xfer.clear(); fail(0x05,0x24,0x00); return; }
+
+    if (ten) {
+        xfer[0] = (uint8_t)((xfer.size() - 2u) >> 8u);
+        xfer[1] = (uint8_t)(xfer.size() - 2u);
+        xfer[3] = 0x10;                         /* force unit access is supported */
+        xfer[7] = (uint8_t)bd;
+    }
+    else {
+        xfer[0] = (uint8_t)(xfer.size() - 1u);
+        xfer[2] = 0x10;
+        xfer[3] = (uint8_t)bd;
+    }
+    if (bd != 0) {
+        const uint32_t blocks = LBA > 0xFFFFFFu ? 0u : (uint32_t)LBA;
+        xfer[head + 1u] = (uint8_t)(blocks >> 16u);
+        xfer[head + 2u] = (uint8_t)(blocks >> 8u);
+        xfer[head + 3u] = (uint8_t)blocks;
+        xfer[head + 6u] = 0x02;
+    }
+    data_in(ten ? (((size_t)scdb[7] << 8u) | scdb[8]) : scdb[4]);
+}
+
+void SCSIDiskDevice::mode_select(bool ten) {
+    const size_t head = ten ? 8u : 4u;
+    if (xfer.size() < head) { fail(0x05,0x1A,0x00); return; } /* parameter list length */
+    size_t at = head + (ten ? (((size_t)xfer[6] << 8u) | xfer[7]) : xfer[3]);
+
+    while (at + 2u <= xfer.size()) {
+        const size_t len = xfer[at + 1u];
+        if (at + 2u + len > xfer.size()) { fail(0x05,0x1A,0x00); return; }
+        if ((xfer[at] & 0x3F) == 0x08 && len >= 1) write_cache = (xfer[at + 2u] & 0x04) != 0;
+        at += 2u + len;
+    }
+    /* what is still in the cache is written before the command ends */
+    const double now = PIC_FullIndex() + (instant ? 0 : IDE_HD_COMMAND_MS);
+    good((!write_cache && mech_free_at > now) ? mech_free_at : now);
+}
+
+void SCSIDiskDevice::scsi_command(const uint8_t *c) {
+    const double now = PIC_FullIndex();
+
+    memcpy(scdb,c,sizeof(scdb));
+    xfer.clear();
+    xfer_left = 0;
+    check = false;
+    if (c[0] != 0x03) set_sense(0,0,0);
+
+    uint64_t lba = 0;
+    uint32_t n = 0;
+    switch (c[0] >> 5u) {
+        case 0:
+            lba = ((uint32_t)(c[1] & 0x1Fu) << 16u) | ((uint32_t)c[2] << 8u) | c[3];
+            n = c[4] != 0 ? c[4] : 256u;
+            break;
+        case 5:
+            lba = ((uint32_t)c[2] << 24u) | ((uint32_t)c[3] << 16u) | ((uint32_t)c[4] << 8u) | c[5];
+            n = ((uint32_t)c[6] << 24u) | ((uint32_t)c[7] << 16u) | ((uint32_t)c[8] << 8u) | c[9];
+            break;
+        default:
+            lba = ((uint32_t)c[2] << 24u) | ((uint32_t)c[3] << 16u) | ((uint32_t)c[4] << 8u) | c[5];
+            n = ((uint32_t)c[7] << 8u) | c[8];
+            break;
+    }
+
+    switch (c[0]) {
+        case 0x00: /* TEST UNIT READY */
+        case 0x1D: /* SEND DIAGNOSTIC */
+        case 0x1E: /* PREVENT ALLOW MEDIUM REMOVAL */
+            good();
+            return;
+        case 0x01: /* REZERO UNIT */
+            good(bios_access(0,1,IDEBiosDiskOp::Recalibrate,now));
+            return;
+        case 0x03: /* REQUEST SENSE */
+            if (ssense[0] == 0) set_sense(0,0,0);
+            xfer.assign(ssense,ssense + sizeof(ssense));
+            set_sense(0,0,0);
+            data_in(c[4]);
+            return;
+        case 0x12: { /* INQUIRY */
+            if (c[1] & 0x01) { fail(0x05,0x24,0x00); return; } /* no vital product data */
+            static const char id[] = "DOSBox-XSCSI HARD DISK  1.00";
+            xfer.assign(36,0);
+            xfer[2] = xfer[3] = 0x02; /* SCSI-2 */
+            xfer[4] = 31;
+            memcpy(&xfer[8],id,28);
+            data_in(c[4]);
+            return;
+        }
+        case 0x08: case 0x28: case 0xA8: /* READ */
+        case 0x0A: case 0x2A: case 0xAA: case 0x2E: /* WRITE, WRITE AND VERIFY */
+            if (lba + n > LBA) { fail(0x05,0x21,0x00); return; } /* address out of range */
+            if (n == 0) { good(); return; }
+            xfer_lba = lba;
+            xfer_left = n;
+            next_sectors();
+            return;
+        case 0x2F: /* VERIFY */
+            if (c[1] & 0x02) { fail(0x05,0x24,0x00); return; } /* comparing with data from the host */
+            if (lba + n > LBA) { fail(0x05,0x21,0x00); return; }
+            good(n != 0 ? bios_access(lba,n,IDEBiosDiskOp::Verify,now) : now);
+            return;
+        case 0x0B: case 0x2B: /* SEEK */
+            if (lba >= LBA) { fail(0x05,0x21,0x00); return; }
+            good(bios_access(lba,1,IDEBiosDiskOp::Seek,now));
+            return;
+        case 0x25: { /* READ CAPACITY */
+            const uint32_t last = LBA > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)(LBA - 1u);
+            xfer = { (uint8_t)(last >> 24u),(uint8_t)(last >> 16u),(uint8_t)(last >> 8u),(uint8_t)last,0,0,0x02,0 };
+            data_in(8);
+            return;
+        }
+        case 0x1B: /* START STOP UNIT: a stopped disk spins up again when it is used */
+            if (c[4] & 0x01) {
+                const double up = spin_up(now);
+                good((c[1] & 0x01) || up < now ? now : up);
+            }
+            else {
+                good(mech_free_at > now ? mech_free_at : now);
+                spin_down(now,false);
+            }
+            return;
+        case 0x35: /* SYNCHRONIZE CACHE */
+            good(mech_free_at > now ? mech_free_at : now);
+            return;
+        case 0x1A: mode_sense(false); return;
+        case 0x5A: mode_sense(true); return;
+        case 0x15: data_out(c[4]); return;
+        case 0x55: data_out(((size_t)c[7] << 8u) | c[8]); return;
+        default:
+            LOG(LOG_MISC,LOG_DEBUG)("SCSI: hard disk command %02Xh is not supported",c[0]);
+            fail(0x05,0x20,0x00); /* illegal request, invalid operation code */
+            return;
+    }
+}
+
+/* ------------------------------------------------------------------------------------------
  * SCSI bus (scsi.h): packet commands from a SCSI host adapter
  * ------------------------------------------------------------------------------------------ */
 
@@ -10074,6 +10440,13 @@ static IDEATAPICDROMDevice *scsi_drive(unsigned int id) {
     IDEController *c = idecontroller[MAX_IDE_CONTROLLERS + id / 2u];
     IDEDevice *dev = c != NULL ? c->device[id & 1u] : NULL;
     return (dev != NULL && dev->type == IDE_TYPE_CDROM) ? static_cast<IDEATAPICDROMDevice*>(dev) : NULL;
+}
+
+static SCSIDiskDevice *scsi_disk(unsigned int id) {
+    if (id >= SCSI_MAX_TARGETS) return NULL;
+    IDEController *c = idecontroller[MAX_IDE_CONTROLLERS + id / 2u];
+    IDEDevice *dev = c != NULL ? c->device[id & 1u] : NULL;
+    return (dev != NULL && dev->type == IDE_TYPE_HDD) ? static_cast<SCSIDiskDevice*>(dev) : NULL;
 }
 
 static unsigned int scsi_drive_pk(unsigned int id) {
@@ -10096,12 +10469,29 @@ void IDE_SCSI_DestroyBus(void) {
 }
 
 bool IDE_SCSI_Present(unsigned int id) {
-    return scsi_drive(id) != NULL;
+    return scsi_drive(id) != NULL || scsi_disk(id) != NULL;
 }
 
-void IDE_SCSI_Command(unsigned int id,const uint8_t cdb[12]) {
+void IDE_SCSI_Command(unsigned int id,const uint8_t in[12]) {
+    if (scsi_disk(id) != NULL) { scsi_disk(id)->scsi_command(in); return; }
+
     IDEATAPICDROMDevice *d = scsi_drive(id);
     if (d == NULL) return;
+
+    /* ATAPI does not have the 6 byte forms of READ and SEEK */
+    uint8_t cdb[12];
+    memcpy(cdb,in,sizeof(cdb));
+    if (in[0] == 0x08 || in[0] == 0x0B) {
+        memset(cdb,0,sizeof(cdb));
+        cdb[0] = in[0] == 0x08 ? 0x28 : 0x2B;
+        cdb[3] = in[1] & 0x1F;
+        cdb[4] = in[2];
+        cdb[5] = in[3];
+        if (in[0] == 0x08) {
+            cdb[7] = in[4] == 0 ? 1 : 0;
+            cdb[8] = in[4];
+        }
+    }
 
     d->command = 0xA0;              /* a packet command, its data move as with DMA: not in blocks of the host's choice */
     d->dma_cmd = true;
@@ -10119,9 +10509,17 @@ void IDE_SCSI_Command(unsigned int id,const uint8_t cdb[12]) {
 
 SCSIPhase IDE_SCSI_Phase(unsigned int id,uint8_t *&buffer,size_t &len) {
     IDEATAPICDROMDevice *d = scsi_drive(id);
+    SCSIDiskDevice *hd = scsi_disk(id);
 
     buffer = NULL;
     len = 0;
+    if (hd != NULL) {
+        if (hd->phase == SCSIPhase::DataIn || hd->phase == SCSIPhase::DataOut) {
+            buffer = hd->xfer.data();
+            len = hd->xfer.size();
+        }
+        return hd->phase;
+    }
     if (d == NULL) return SCSIPhase::Status;
     if (d->state == IDE_DEV_ATAPI_BUSY) return SCSIPhase::Busy;
     if (d->state != IDE_DEV_DATA_READ && d->state != IDE_DEV_DATA_WRITE) return SCSIPhase::Status;
@@ -10137,6 +10535,7 @@ SCSIPhase IDE_SCSI_Phase(unsigned int id,uint8_t *&buffer,size_t &len) {
 }
 
 void IDE_SCSI_DataDone(unsigned int id) {
+    if (scsi_disk(id) != NULL) { scsi_disk(id)->scsi_data_done(); return; }
     IDEATAPICDROMDevice *d = scsi_drive(id);
     if (d == NULL) return;
     d->sector_i = d->sector_total;
@@ -10144,16 +10543,25 @@ void IDE_SCSI_DataDone(unsigned int id) {
 }
 
 bool IDE_SCSI_CheckCondition(unsigned int id) {
+    if (scsi_disk(id) != NULL) return scsi_disk(id)->check;
     const IDEATAPICDROMDevice *d = scsi_drive(id);
     return d != NULL && (d->status & IDE_STATUS_ERROR) != 0;
 }
 
 void IDE_SCSI_SetSense(unsigned int id,uint8_t key,uint8_t asc,uint8_t ascq) {
+    if (scsi_disk(id) != NULL) { scsi_disk(id)->set_sense(key,asc,ascq); return; }
     IDEATAPICDROMDevice *d = scsi_drive(id);
     if (d != NULL) d->set_sense(key,asc,ascq);
 }
 
 size_t IDE_SCSI_TakeSense(unsigned int id,uint8_t *p,size_t len) {
+    SCSIDiskDevice *hd = scsi_disk(id);
+    if (hd != NULL) {
+        if (len > sizeof(hd->ssense)) len = sizeof(hd->ssense);
+        memcpy(p,hd->ssense,len);
+        hd->set_sense(0,0,0);
+        return len;
+    }
     IDEATAPICDROMDevice *d = scsi_drive(id);
     if (d == NULL) return 0;
     if (len > d->sense_length) len = (size_t)d->sense_length;
@@ -10163,6 +10571,7 @@ size_t IDE_SCSI_TakeSense(unsigned int id,uint8_t *p,size_t len) {
 }
 
 void IDE_SCSI_Abort(unsigned int id) {
+    if (scsi_disk(id) != NULL) { scsi_disk(id)->scsi_abort(); return; }
     IDEATAPICDROMDevice *d = scsi_drive(id);
     if (d == NULL) return;
     PIC_RemoveSpecificEvents(IDE_DelayedCommand,scsi_drive_pk(id));
@@ -10172,6 +10581,7 @@ void IDE_SCSI_Abort(unsigned int id) {
 }
 
 void IDE_SCSI_ResetDrive(unsigned int id) {
+    if (scsi_disk(id) != NULL) { scsi_disk(id)->scsi_reset(); return; }
     IDEATAPICDROMDevice *d = scsi_drive(id);
     if (d == NULL) return;
     IDE_SCSI_Abort(id);
@@ -10328,6 +10738,20 @@ void IDE_StateATA(IDEStateIO &s,IDEATADevice &d) {
     s.raw(d.sct_ws_data,sizeof(d.sct_ws_data));
 }
 
+void IDE_StateSCSIDisk(IDEStateIO &s,SCSIDiskDevice &d) {
+    IDE_StateATA(s,d);
+    s.raw(d.scdb,sizeof(d.scdb));
+    s.num(d.phase,d.next,d.check);
+    s.raw(d.ssense,sizeof(d.ssense));
+    s.vec(d.xfer);
+    s.num(d.xfer_lba,d.xfer_left);
+}
+
+void IDE_StateHardDisk(IDEStateIO &s,IDEDevice &d) {
+    if (d.controller->scsi != NULL) IDE_StateSCSIDisk(s,static_cast<SCSIDiskDevice&>(d));
+    else IDE_StateATA(s,static_cast<IDEATADevice&>(d));
+}
+
 void IDE_StateATAPI(IDEStateIO &s,IDEATAPICDROMDevice &d) {
     IDE_StateDevice(s,d);
     /* command in progress */
@@ -10427,7 +10851,7 @@ private:
                 IDEDevice *dev = c->device[d];
                 if (dev == NULL || (dev->type != IDE_TYPE_HDD && dev->type != IDE_TYPE_CDROM)) continue;
                 std::ostringstream b; IDEStateIO bs(b);
-                if (dev->type == IDE_TYPE_HDD) IDE_StateATA(bs,*static_cast<IDEATADevice*>(dev));
+                if (dev->type == IDE_TYPE_HDD) IDE_StateHardDisk(bs,*dev);
                 else IDE_StateATAPI(bs,*static_cast<IDEATAPICDROMDevice*>(dev));
                 block(all,deviceKey(i,d),b); blocks++;
             }
@@ -10479,7 +10903,7 @@ private:
             else if (key.kind == 2 || key.kind == 3) {
                 what = key.kind == 2 ? "hard disk" : "CD-ROM drive";
                 if (dev != NULL && key == deviceKey(i,d)) {
-                    if (key.kind == 2) IDE_StateATA(bs,*static_cast<IDEATADevice*>(dev));
+                    if (key.kind == 2) IDE_StateHardDisk(bs,*dev);
                     else IDE_StateATAPI(bs,*static_cast<IDEATAPICDROMDevice*>(dev));
                     dev->state_loaded = ok = true;
                 }

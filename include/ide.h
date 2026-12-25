@@ -40,8 +40,11 @@ enum class IDEBiosDiskOp {
 	Recalibrate
 };
 
-/* disk_index: index into imageDiskList[] (2 = first hard disk). True if the disk is attached to IDE. */
+/* disk_index: index into imageDiskList[] (2 = first hard disk). True if the disk is attached to IDE or SCSI. */
 bool IDE_BIOS_DiskAttached(unsigned int disk_index);
+
+/* True if it is attached to the SCSI host adapter (scsi.h) */
+bool IDE_BIOS_DiskIsSCSI(unsigned int disk_index);
 
 /* True if IDE controller (interface) "index" has a hard disk (not a CD-ROM) attached as master or slave.
  * On PC-98 the controllers are the IDE banks: 0 = primary, 1 = secondary. */

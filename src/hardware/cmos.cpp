@@ -27,6 +27,7 @@
 #include "inout.h"
 #include "mem.h"
 #include "bios_disk.h"
+#include "ide.h"
 #include "setup.h"
 #include "cross.h" //fmod on certain platforms
 #include "control.h"
@@ -389,6 +390,11 @@ unsigned char CMOS_GetShutdownByte() {
  *                                 Here at DOSBox-X, as many DOSBox forks are, we're not that stingy.
  */
 
+/* the hard disks the setup program of a real PC would list: not those on a SCSI host adapter */
+static bool cmos_has_disk(unsigned int n) {
+    return imageDiskList[n] != NULL && !IDE_BIOS_DiskIsSCSI(n);
+}
+
 static Bitu cmos_readreg(Bitu port,Bitu iolen) {
     (void)port;//UNUSED
     (void)iolen;//UNUSED
@@ -463,66 +469,66 @@ static Bitu cmos_readreg(Bitu port,Bitu iolen) {
            the lower nibble is the second hard disk. It makes a big difference to stupid OS's like
            Windows 95. */
         hdparm = 0;
-        if(imageDiskList[3] != NULL) hdparm |= 0xf;
-        if(imageDiskList[2] != NULL) hdparm |= 0xf0;
+        if(cmos_has_disk(3)) hdparm |= 0xf;
+        if(cmos_has_disk(2)) hdparm |= 0xf0;
 //      hdparm = 0;
         return hdparm;
     case 0x19:
-        if(imageDiskList[2] != NULL) return 47; /* User defined type */
+        if(cmos_has_disk(2)) return 47; /* User defined type */
         return 0;
     case 0x1b:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->cylinders & 0xff);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->cylinders & 0xff);
         return 0;
     case 0x1c:
-        if(imageDiskList[2] != NULL) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(2)) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
         return 0;
     case 0x1d:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->heads);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->heads);
         return 0;
     case 0x1e:
     case 0x1f:
-        if(imageDiskList[2] != NULL) return 0xff;
+        if(cmos_has_disk(2)) return 0xff;
         return 0;
     case 0x20:
-        if(imageDiskList[2] != NULL) return (0xc0 | (((imageDiskList[2]->heads) > 8) << 3));
+        if(cmos_has_disk(2)) return (0xc0 | (((imageDiskList[2]->heads) > 8) << 3));
         return 0;
     case 0x21:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->cylinders & 0xff);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->cylinders & 0xff);
         return 0;
     case 0x22:
-        if(imageDiskList[2] != NULL) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(2)) return ((imageDiskList[2]->cylinders & 0xff00)>>8);
         return 0;
     case 0x23:
-        if(imageDiskList[2] != NULL) return (imageDiskList[2]->sectors);
+        if(cmos_has_disk(2)) return (imageDiskList[2]->sectors);
         return 0;
     /* Second harddrive info */
     case 0x1a:
-        if(imageDiskList[3] != NULL) return 47; /* User defined type */
+        if(cmos_has_disk(3)) return 47; /* User defined type */
         return 0;
     case 0x24:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->cylinders & 0xff);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->cylinders & 0xff);
         return 0;
     case 0x25:
-        if(imageDiskList[3] != NULL) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(3)) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
         return 0;
     case 0x26:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->heads);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->heads);
         return 0;
     case 0x27:
     case 0x28:
-        if(imageDiskList[3] != NULL) return 0xff;
+        if(cmos_has_disk(3)) return 0xff;
         return 0;
     case 0x29:
-        if(imageDiskList[3] != NULL) return (0xc0 | (((imageDiskList[3]->heads) > 8) << 3));
+        if(cmos_has_disk(3)) return (0xc0 | (((imageDiskList[3]->heads) > 8) << 3));
         return 0;
     case 0x2a:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->cylinders & 0xff);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->cylinders & 0xff);
         return 0;
     case 0x2b:
-        if(imageDiskList[3] != NULL) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
+        if(cmos_has_disk(3)) return ((imageDiskList[3]->cylinders & 0xff00)>>8);
         return 0;
     case 0x2c:
-        if(imageDiskList[3] != NULL) return (imageDiskList[3]->sectors);
+        if(cmos_has_disk(3)) return (imageDiskList[3]->sectors);
         return 0;
     case 0x39:
         return 0;

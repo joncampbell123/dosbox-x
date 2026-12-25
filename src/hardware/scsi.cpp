@@ -14,9 +14,11 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-/* SCSI host adapters. The CD-ROM drives on the bus are those of ide.cpp (see scsi.h).
+/* SCSI host adapters. The drives on the bus are those of ide.cpp (see scsi.h).
  *
- * Adaptec AHA-1542B (ISA). Windows NT from 3.1, Windows 95/98 and OS/2 come with a driver for it, for DOS there is
+ * ---- Adaptec AHA-1542B (ISA) ----
+ *
+ * Windows NT from 3.1, Windows 95/98 and OS/2 come with a driver for it, for DOS there is
  * Adaptec's ASPI4DOS.SYS. The card is a bus master: the driver puts the address of a command control block (CCB) in a
  * mailbox, and the card carries out the whole SCSI command, moves the data and returns the CCB in another mailbox.
  *
@@ -44,7 +46,43 @@
  * interrupt.
  *
  * Not emulated: the card's BIOS (INT 13h), target mode, linked commands, and the DMA channel, which on the real card only
- * arbitrates the bus: the driver programs it for cascade mode, here transfers do not depend on that. */
+ * arbitrates the bus: the driver programs it for cascade mode, here transfers do not depend on that.
+ *
+ * ---- Adaptec AHA-1520 (ISA) ----
+ *
+ * A card with little more than the AIC-6260 SCSI chip on it: the driver takes the bus through its phases (selection,
+ * message out, command, data, status, message in) and moves the bytes. Windows NT from 3.1 (SPARROW.SYS), Windows 95/98
+ * and Linux (aha152x) come with a driver for it, for DOS there is Adaptec's ASPI2DOS.SYS.
+ *
+ * Registers, from the base (340h or 140h):
+ *   00 SCSISEQ    40h select a target, 08h with ATN, 10h take part in reselections, 01h reset the bus
+ *   01 SXFRCTL0   80h SCSI FIFO on, 40h move data between SCSI and the FIFO, 20h channel 1, 10h clear the transfer
+ *                 count, 08h programmed I/O (SCSIDAT), 02h clear the SCSI FIFO
+ *   02 SXFRCTL1   80h bit bucket: throw data away, send zeros, 20h parity, 18h selection time-out, 04h time-out on
+ *   03 SCSISIG    read the bus signals (80h C/D, 40h I/O, 20h MSG, 10h ATN, 08h SEL, 04h BSY, 02h REQ, 01h ACK),
+ *                 write the phase the driver expects, 10h raises ATN
+ *   04 SCSIRATE   synchronous transfers
+ *   05 SCSIID     bits 6-4 own ID, 2-0 target
+ *   06 SCSIDAT    data with REQ/ACK handshake, 07 SCSIBUS the data lines
+ *   08-0A STCNT   bytes transferred on the SCSI bus
+ *   0B SSTAT0     40h selection done, 20h reselected, 10h selection started, 08h STCNT wrapped, 04h done (only set
+ *                 by writing 80h here), 02h SCSIDAT is ready
+ *   0C SSTAT1     80h selection time-out, 20h bus reset, 10h not the expected phase, 08h bus free, 04h parity error,
+ *                 02h the phase changed, 01h REQ
+ *   0D SSTAT2     SCSI FIFO (10h empty), 0E SSTAT3, 0F SSTAT4 FIFO errors; writing SSTAT0, 1 and 4 clears bits
+ *   10, 11        SIMODE0 and 1: which bits of SSTAT0 and 1 interrupt
+ *   12 DMACNTRL0  80h data FIFO on, 40h byte transfers, 08h to the SCSI bus, 04h interrupts on, 02h clear the FIFO,
+ *                 01h software interrupt
+ *   13 DMACNTRL1  80h power down, 0-15 position in the stack
+ *   14 DMASTAT    40h a word is there, 20h interrupt, 10h the FIFO (128 bytes) is full, 08h empty
+ *   15 FIFOSTAT   bytes in the FIFO, 16 DATAPORT the FIFO
+ *   1A, 1B        PORTA, PORTB: the jumpers of the card (AHA152x::read())
+ *   1C REV        0 = AIC-6260, 1D STACK 16 bytes of memory for the driver
+ *
+ * Data go straight between the target and the 128 byte FIFO, the 8 byte SCSI FIFO before it is always empty. Targets do
+ * not disconnect while they work, and refuse synchronous transfers (as SCSI allows). Not emulated: the card's BIOS (the
+ * BIOS of DOSBox-X has the hard disks with an INT 13h number), DMA (the jumpers say programmed I/O), target mode, the
+ * handshake by hand with SCSISIG. */
 
 #include <string.h>
 
@@ -65,6 +103,211 @@
 extern int bootdrive;
 extern bool bootguest, bootvm, use_quick_reboot;
 
+/* SCSI status of a target */
+enum { SCSI_GOOD = 0x00, SCSI_CHECK_CONDITION = 0x02 };
+
+#define HOST_SCSI_ID		7u	/* the SCSI ID of the host adapters */
+
+/* what a save state writes and reads: the same function describes both */
+struct SCSIStateOut {
+	std::ostream &f;
+	template <class T> void operator()(T &v) { f.write(reinterpret_cast<const char*>(&v),sizeof(v)); }
+	template <class L> void list(L &l) {
+		uint32_t n = (uint32_t)l.size();
+		(*this)(n);
+		for (auto &v : l) (*this)(v);
+	}
+};
+struct SCSIStateIn {
+	std::istream &f;
+	template <class T> void operator()(T &v) { f.read(reinterpret_cast<char*>(&v),sizeof(v)); }
+	template <class L> void list(L &l) {
+		uint32_t n = 0;
+		(*this)(n);
+		l.clear();
+		if (n > 0x10000u) f.setstate(std::ios::failbit);
+		while (f && n-- != 0) {
+			typename L::value_type v;
+			(*this)(v);
+			l.push_back(v);
+		}
+	}
+};
+
+/* ------------------------------------------------------------------------------------------
+ * The targets as the host adapters see them: the drives, and what is the same for every target
+ * ------------------------------------------------------------------------------------------ */
+
+class SCSIBus {
+public:
+	void reset(void) {
+		for (unsigned int i=0;i < SCSI_MAX_TARGETS;i++) IDE_SCSI_ResetDrive(i);
+		for (Local &l : local) l = Local();
+		attention = 0xFF;
+	}
+	void power_on(void) {
+		reset();
+		attention = 0;
+	}
+	void reset_drive(unsigned int id) {
+		IDE_SCSI_ResetDrive(id);
+		local[id] = Local();
+		attention |= (uint8_t)(1u << id);
+	}
+	void abort(unsigned int id) {
+		IDE_SCSI_Abort(id);
+		local[id] = Local();
+	}
+	/* give the target a command. True: the answer is there already. False: the drive calls TargetReady() */
+	bool command(unsigned int id,unsigned int lun,const uint8_t *cdb);
+
+	SCSIPhase phase(unsigned int id,uint8_t *&p,size_t &len) {
+		Local &l = local[id];
+		if (!l.active) return IDE_SCSI_Phase(id,p,len);
+		p = l.answer.data();
+		len = l.answer.size();
+		return l.answer.empty() ? SCSIPhase::Status : SCSIPhase::DataIn;
+	}
+	void data_done(unsigned int id) {
+		if (local[id].active) local[id].answer.clear();
+		else IDE_SCSI_DataDone(id);
+	}
+	uint8_t status(unsigned int id) {
+		if (local[id].active) return local[id].status;
+		return IDE_SCSI_CheckCondition(id) ? SCSI_CHECK_CONDITION : SCSI_GOOD;
+	}
+	size_t take_sense(unsigned int id,uint8_t *p,size_t len) {
+		std::vector<uint8_t> &s = local[id].sense;
+		if (s.empty()) return IDE_SCSI_TakeSense(id,p,len);
+		len = (std::min)(len,s.size());
+		memcpy(p,s.data(),len);
+		s.clear();
+		return len;
+	}
+	template <class S> void state(S &s) {
+		s(attention);
+		for (Local &l : local) { s(l.active); s.list(l.answer); s(l.status); s.list(l.sense); }
+	}
+private:
+	/* an answer that does not come from the drive */
+	struct Local {
+		uint8_t active = 0;
+		std::vector<uint8_t> answer;
+		uint8_t status = SCSI_GOOD;
+		std::vector<uint8_t> sense;
+	};
+	Local local[SCSI_MAX_TARGETS];
+	uint8_t attention = 0;		/* bit mask of targets that have a unit attention (reset) to report */
+};
+
+bool SCSIBus::command(unsigned int id,unsigned int lun,const uint8_t *in) {
+	const uint8_t op = in[0];
+	Local &l = local[id];
+
+	l = Local();
+	l.active = 1;
+
+	/* the drive is logical unit 0. SCSI-2: INQUIRY of another unit says that there is none, REQUEST SENSE too */
+	if (lun != 0) {
+		if (op == 0x12) {
+			l.answer.assign(36,0x20);
+			l.answer[0] = 0x7F;
+			l.answer[1] = 0x00;
+			l.answer[2] = l.answer[3] = 0x02;
+			l.answer[4] = 31;
+			l.answer[5] = l.answer[6] = l.answer[7] = 0x00;
+			if (l.answer.size() > in[4]) l.answer.resize(in[4]);
+		}
+		else {
+			std::vector<uint8_t> s(18,0);
+			s[0] = 0x70;
+			s[2] = 0x05;	/* illegal request */
+			s[7] = 10;
+			s[12] = 0x25;	/* logical unit not supported */
+			if (op == 0x03) {
+				l.answer = s;
+				if (l.answer.size() > in[4]) l.answer.resize(in[4]);
+			}
+			else {
+				l.sense = s;
+				l.status = SCSI_CHECK_CONDITION;
+			}
+		}
+		return true;
+	}
+
+	/* after a reset the first command other than INQUIRY gets a unit attention, or REQUEST SENSE returns it */
+	if ((attention & (1u << id)) && op != 0x12) {
+		attention &= (uint8_t)~(1u << id);
+		IDE_SCSI_SetSense(id,0x06,0x29,0x00);
+		if (op != 0x03) {
+			l.status = SCSI_CHECK_CONDITION; /* the drive has the sense data */
+			return true;
+		}
+	}
+
+	if (op == 0x16 || op == 0x17) return true; /* RESERVE, RELEASE: there is only one host */
+
+	uint8_t cdb[12];
+	memcpy(cdb,in,sizeof(cdb));
+	cdb[1] &= 0x1F; /* SCSI-1 and 2 have the logical unit in the command too */
+	l.active = 0;
+	IDE_SCSI_Command(id,cdb);
+	return false;
+}
+
+/* event values 0-7 are the SCSI IDs, the others belong to the card */
+static void AHA_Event(Bitu val);
+
+class SCSIAdapter : public SCSIHost {
+public:
+	uint16_t	base;
+	uint8_t		irq;
+	SCSIBus		bus;
+
+	SCSIAdapter(uint16_t base_,uint8_t irq_) : base(base_),irq(irq_) {}
+	~SCSIAdapter() {
+		PIC_RemoveEvents(AHA_Event);
+		PIC_DeActivateIRQ(irq);
+	}
+	virtual uint8_t kind(void) const = 0;		/* in the save state */
+	virtual void install(void) = 0;
+	virtual void power_on(void) = 0;
+	virtual void event(unsigned int v) = 0;
+	virtual uint8_t read(unsigned int reg) = 0;
+	virtual void write(unsigned int reg,uint8_t v) = 0;
+	virtual void state(SCSIStateOut &s) = 0;
+	virtual void state(SCSIStateIn &s) = 0;
+
+protected:
+	static void schedule(unsigned int v,double ms) {
+		PIC_RemoveSpecificEvents(AHA_Event,v);
+		PIC_AddEvent(AHA_Event,ms,v);
+	}
+	IO_ReadHandleObject  rh,rh_data;
+	IO_WriteHandleObject wh,wh_data;
+};
+
+static SCSIAdapter *adapter = NULL;
+
+static void AHA_Event(Bitu val) {
+	if (adapter != NULL) adapter->event((unsigned int)val);
+}
+
+static Bitu SCSI_Read(Bitu port,Bitu iolen) {
+	(void)iolen;
+	return adapter != NULL ? adapter->read((unsigned int)(port - adapter->base)) : 0xFF;
+}
+
+static void SCSI_Write(Bitu port,Bitu val,Bitu iolen) {
+	(void)iolen;
+	if (adapter != NULL) adapter->write((unsigned int)(port - adapter->base),(uint8_t)val);
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Adaptec AHA-1542B
+ * ------------------------------------------------------------------------------------------ */
+
 enum {
 	/* status */
 	AHA_STST = 0x80, AHA_INIT = 0x20, AHA_IDLE = 0x10, AHA_DF = 0x04, AHA_INVDCMD = 0x01,
@@ -80,11 +323,8 @@ enum {
 	AHA_HS_BADDIR = 0x18, AHA_HS_BADCCB = 0x1A
 };
 
-/* SCSI status of a target */
-enum { SCSI_GOOD = 0x00, SCSI_CHECK_CONDITION = 0x02 };
 
 #define AHA_MAX_SEGMENTS	17u
-#define AHA_SCSI_ID		7u
 #define AHA_RESET_MS		50.0	/* self-test after a hard reset */
 #define AHA_COMMAND_MS		0.05	/* the card takes a CCB, or returns one */
 
@@ -100,7 +340,7 @@ struct AHA_Segment {
 
 /* the command that a SCSI ID works on */
 struct AHA_Command {
-	enum Kind { None = 0, Drive, Answer, NoTarget };
+	enum Kind { None = 0, Drive, Done, NoTarget };
 
 	uint32_t	kind = None;
 	uint32_t	ccb = 0;		/* address */
@@ -109,10 +349,6 @@ struct AHA_Command {
 	uint8_t		overrun = 0;		/* the target had more data than the buffer */
 	uint8_t		moving = 0;		/* the data phase waits for the end of the transfer */
 	std::vector<AHA_Segment> seg;
-	/* Answer: the card or a logical unit that does not exist answers, not the drive */
-	std::vector<uint8_t> answer;
-	uint8_t		status = SCSI_GOOD;
-	std::vector<uint8_t> sense;
 };
 
 struct AHA_Answer {
@@ -120,12 +356,9 @@ struct AHA_Answer {
 	uint8_t		code;
 };
 
-static void AHA_Event(Bitu val);
-
-class AHA1542 : public SCSIHost {
+class AHA1542 : public SCSIAdapter {
 public:
-	uint16_t	base;
-	uint8_t		irq,dma;
+	uint8_t		dma;
 
 	uint8_t		status = 0;
 	uint8_t		intr = 0;		/* interrupt flags the guest sees */
@@ -153,36 +386,26 @@ public:
 	AHA_Command	active[SCSI_MAX_TARGETS];
 	std::deque<uint32_t> waiting;		/* CCBs whose target is busy */
 	uint8_t		signature = 0;		/* next letter at port +3 */
-	uint8_t		attention = 0;		/* bit mask of targets that have a unit attention (reset) to report */
 
-	IO_ReadHandleObject  rh;
-	IO_WriteHandleObject wh;
-
-	AHA1542(uint16_t base_,uint8_t irq_,uint8_t dma_) : base(base_),irq(irq_),dma(dma_) {
-		power_on();
-	}
-	~AHA1542() {
-		PIC_RemoveEvents(AHA_Event);
-		PIC_DeActivateIRQ(irq);
+	AHA1542(uint16_t base_,uint8_t irq_,uint8_t dma_) : SCSIAdapter(base_,irq_),dma(dma_) {
+		AHA1542::power_on();
 	}
 
-	void install(void);
-	void power_on(void);
+	uint8_t kind(void) const override { return 1; }
+	void install(void) override;
+	void power_on(void) override;
 	void reset(bool hard);
-	void bus_reset(void);
-	void event(unsigned int v);
-	uint8_t read(unsigned int reg);
-	void write(unsigned int reg,uint8_t v);
+	void event(unsigned int v) override;
+	uint8_t read(unsigned int reg) override;
+	void write(unsigned int reg,uint8_t v) override;
 
 	void TargetReady(unsigned int id) override { schedule(id,AHA_COMMAND_MS); }
 
-	template <class S> void state(S &s);
+	void state(SCSIStateOut &s) override { fields(s); }
+	void state(SCSIStateIn &s) override { fields(s); }
 
 private:
-	static void schedule(unsigned int v,double ms) {
-		PIC_RemoveSpecificEvents(AHA_Event,v);
-		PIC_AddEvent(AHA_Event,ms,v);
-	}
+	template <class S> void fields(S &s);
 	void interrupt(uint8_t reason);
 	void clear_interrupt(void);
 	void forget_commands(void);
@@ -194,7 +417,6 @@ private:
 
 	void scan_mailboxes(void);
 	void start(uint32_t ccb);
-	void execute(unsigned int id,const uint8_t *cdb);
 	void abort(uint32_t ccb);
 	void go_on(unsigned int id);
 	void finish(unsigned int id,uint8_t host,uint8_t target);
@@ -203,8 +425,6 @@ private:
 	void start_waiting(void);
 	size_t move(AHA_Command &c,uint8_t *p,size_t len,bool to_host);
 };
-
-static AHA1542 *aha = NULL;
 
 static uint32_t addr3(PhysPt p) {
 	return ((uint32_t)phys_readb(p) << 16u) | ((uint32_t)phys_readb(p + 1u) << 8u) | phys_readb(p + 2u);
@@ -241,7 +461,7 @@ void AHA1542::clear_interrupt(void) {
 
 void AHA1542::forget_commands(void) {
 	for (unsigned int i=0;i < SCSI_MAX_TARGETS;i++) {
-		if (active[i].kind == AHA_Command::Drive) IDE_SCSI_Abort(i);
+		if (active[i].kind == AHA_Command::Drive) bus.abort(i);
 		active[i] = AHA_Command();
 	}
 	waiting.clear();
@@ -249,15 +469,10 @@ void AHA1542::forget_commands(void) {
 	PIC_RemoveEvents(AHA_Event);
 }
 
-void AHA1542::bus_reset(void) {
-	for (unsigned int i=0;i < SCSI_MAX_TARGETS;i++) IDE_SCSI_ResetDrive(i);
-	attention = 0xFF;
-}
-
 void AHA1542::power_on(void) {
 	reset(true);
 	PIC_RemoveEvents(AHA_Event);
-	attention = 0;
+	bus.power_on();
 	status = AHA_INIT | AHA_IDLE;
 }
 
@@ -278,7 +493,7 @@ void AHA1542::reset(bool hard) {
 	bus_off = 4;
 	speed = 0;
 	if (hard) {
-		bus_reset();
+		bus.reset();
 		status = AHA_STST;
 		schedule(AHA_EV_RESET_DONE,AHA_RESET_MS);
 	}
@@ -361,7 +576,7 @@ void AHA1542::command_run(void) {
 		case 0x0B:
 			out.push_back((uint8_t)(1u << dma));
 			out.push_back((uint8_t)(1u << (irq - 9u)));
-			out.push_back(AHA_SCSI_ID);
+			out.push_back(HOST_SCSI_ID);
 			break;
 		case 0x0D: {
 			std::vector<uint8_t> d(256,0);
@@ -420,7 +635,7 @@ uint8_t AHA1542::read(unsigned int reg) {
 void AHA1542::write(unsigned int reg,uint8_t v) {
 	if (reg == 0) {
 		if (v & (AHA_HRST | AHA_SRST)) { reset((v & AHA_HRST) != 0); return; }
-		if (v & AHA_SCRST) { forget_commands(); bus_reset(); }
+		if (v & AHA_SCRST) { forget_commands(); bus.reset(); }
 		if (v & AHA_IRST) clear_interrupt();
 		return;
 	}
@@ -508,7 +723,7 @@ void AHA1542::start(uint32_t ccb) {
 
 	AHA_Command &c = active[id];
 	c = AHA_Command();
-	c.kind = AHA_Command::Answer;
+	c.kind = AHA_Command::Done;
 	c.ccb = ccb;
 	c.op = read_guest(ccb);
 	c.ctrl = read_guest(ccb + 1u);
@@ -520,10 +735,7 @@ void AHA1542::start(uint32_t ccb) {
 
 	if (c.op == 0x81) { /* bus device reset */
 		if (!IDE_SCSI_Present(id)) c.kind = AHA_Command::NoTarget;
-		else {
-			IDE_SCSI_ResetDrive(id);
-			attention |= (uint8_t)(1u << id);
-		}
+		else bus.reset_drive(id);
 		schedule(id,c.kind == AHA_Command::NoTarget ? (double)selto_ms : AHA_COMMAND_MS);
 		return;
 	}
@@ -556,7 +768,7 @@ void AHA1542::start(uint32_t ccb) {
 	}
 
 	/* nobody answers the selection. (The card does not wait forever even if the time-out is turned off.) */
-	if (id == AHA_SCSI_ID || !IDE_SCSI_Present(id)) {
+	if (id == HOST_SCSI_ID || !IDE_SCSI_Present(id)) {
 		c.kind = AHA_Command::NoTarget;
 		schedule(id,(selto_on && selto_ms != 0) ? (double)selto_ms : 250.0);
 		return;
@@ -564,91 +776,8 @@ void AHA1542::start(uint32_t ccb) {
 
 	uint8_t cdb[12] = {};
 	for (unsigned int i=0;i < c.cdblen;i++) cdb[i] = read_guest(ccb + 18u + i);
-	execute(id,cdb);
-}
-
-/* the target has the command */
-void AHA1542::execute(unsigned int id,const uint8_t *in) {
-	AHA_Command &c = active[id];
-	const uint8_t op = in[0];
-	const unsigned int lun = c.ctrl & 7u;
-	uint8_t cdb[12];
-
-	memcpy(cdb,in,sizeof(cdb));
-
-	/* the drive is logical unit 0. SCSI-2: INQUIRY of another unit says that there is none, REQUEST SENSE too */
-	if (lun != 0) {
-		if (op == 0x12) {
-			c.answer.assign(36,0x20);
-			c.answer[0] = 0x7F;
-			c.answer[1] = 0x00;
-			c.answer[2] = c.answer[3] = 0x02;
-			c.answer[4] = 31;
-			c.answer[5] = c.answer[6] = c.answer[7] = 0x00;
-			if (c.answer.size() > cdb[4]) c.answer.resize(cdb[4]);
-		}
-		else {
-			std::vector<uint8_t> s(18,0);
-			s[0] = 0x70;
-			s[2] = 0x05;	/* illegal request */
-			s[7] = 10;
-			s[12] = 0x25;	/* logical unit not supported */
-			if (op == 0x03) {
-				c.answer = s;
-				if (c.answer.size() > cdb[4]) c.answer.resize(cdb[4]);
-			}
-			else {
-				c.sense = s;
-				c.status = SCSI_CHECK_CONDITION;
-			}
-		}
-		schedule(id,AHA_COMMAND_MS);
-		return;
-	}
-
-	/* after a reset the first command other than INQUIRY gets a unit attention, or REQUEST SENSE returns it */
-	if ((attention & (1u << id)) && op != 0x12) {
-		attention &= (uint8_t)~(1u << id);
-		IDE_SCSI_SetSense(id,0x06,0x29,0x00);
-		if (op != 0x03) {
-			c.status = SCSI_CHECK_CONDITION; /* the drive has the sense data */
-			schedule(id,AHA_COMMAND_MS);
-			return;
-		}
-	}
-
-	switch (op) {
-		case 0x16: /* RESERVE */
-		case 0x17: /* RELEASE */
-			schedule(id,AHA_COMMAND_MS);
-			return;
-		case 0x08: /* READ(6) */
-			cdb[0] = 0x28;
-			cdb[1] = 0;
-			cdb[2] = 0;
-			cdb[3] = in[1] & 0x1F;
-			cdb[4] = in[2];
-			cdb[5] = in[3];
-			cdb[6] = 0;
-			cdb[7] = in[4] == 0 ? 1 : 0;
-			cdb[8] = in[4];
-			cdb[9] = 0;
-			break;
-		case 0x0B: /* SEEK(6) */
-			cdb[0] = 0x2B;
-			cdb[1] = 0;
-			cdb[2] = 0;
-			cdb[3] = in[1] & 0x1F;
-			cdb[4] = in[2];
-			cdb[5] = in[3];
-			break;
-		default:
-			cdb[1] &= 0x1F; /* SCSI-1 and 2 have the logical unit in the command too */
-			break;
-	}
-
 	c.kind = AHA_Command::Drive;
-	IDE_SCSI_Command(id,cdb);
+	if (bus.command(id,c.ctrl & 7u,cdb)) schedule(id,AHA_COMMAND_MS);
 }
 
 /* move data between the target and the host's buffer, returns how many bytes */
@@ -685,9 +814,8 @@ void AHA1542::go_on(unsigned int id) {
 		case AHA_Command::NoTarget:
 			finish(id,AHA_HS_SELTO,SCSI_GOOD);
 			return;
-		case AHA_Command::Answer:
-			if (!c.answer.empty()) move(c,c.answer.data(),c.answer.size(),true);
-			finish(id,AHA_HS_OK,c.status);
+		case AHA_Command::Done:
+			finish(id,AHA_HS_OK,SCSI_GOOD);
 			return;
 		case AHA_Command::Drive:
 			break;
@@ -702,17 +830,17 @@ void AHA1542::go_on(unsigned int id) {
 
 	uint8_t *p;
 	size_t len;
-	const SCSIPhase ph = IDE_SCSI_Phase(id,p,len);
+	const SCSIPhase ph = bus.phase(id,p,len);
 
 	if (ph == SCSIPhase::Busy) return;
 	if (ph == SCSIPhase::Status) {
-		finish(id,AHA_HS_OK,IDE_SCSI_CheckCondition(id) ? SCSI_CHECK_CONDITION : SCSI_GOOD);
+		finish(id,AHA_HS_OK,bus.status(id));
 		return;
 	}
 
 	const bool to_host = ph == SCSIPhase::DataIn;
 	if (c.total != 0 && (c.ctrl & (to_host ? 0x10 : 0x08)) != 0) {
-		IDE_SCSI_Abort(id);
+		bus.abort(id);
 		finish(id,AHA_HS_BADDIR,SCSI_GOOD);
 		return;
 	}
@@ -725,7 +853,8 @@ void AHA1542::go_on(unsigned int id) {
 	c.moving = 0;
 	const size_t k = move(c,p,len,to_host);
 	if (!to_host && k < len) memset(p + k,0,len - k);
-	IDE_SCSI_DataDone(id); /* TargetReady() follows */
+	bus.data_done(id);
+	schedule(id,AHA_COMMAND_MS);
 }
 
 void AHA1542::finish(unsigned int id,uint8_t host,uint8_t target) {
@@ -738,12 +867,7 @@ void AHA1542::finish(unsigned int id,uint8_t host,uint8_t target) {
 	if (target == SCSI_CHECK_CONDITION && c.senselen != 1) {
 		/* automatic REQUEST SENSE, to the room after the SCSI command */
 		uint8_t s[256];
-		size_t n = c.senselen != 0 ? c.senselen : 14u;
-		if (!c.sense.empty()) {
-			n = (std::min)(n,c.sense.size());
-			memcpy(s,c.sense.data(),n);
-		}
-		else n = IDE_SCSI_TakeSense(id,s,n);
+		const size_t n = bus.take_sense(id,s,c.senselen != 0 ? c.senselen : 14u);
 		for (size_t i=0;i < n;i++) write_guest(c.ccb + 18u + c.cdblen + (uint32_t)i,s[i]);
 	}
 
@@ -784,7 +908,7 @@ void AHA1542::abort(uint32_t ccb) {
 	}
 	for (unsigned int i=0;i < SCSI_MAX_TARGETS;i++) {
 		if (active[i].kind == AHA_Command::None || active[i].ccb != ccb) continue;
-		if (active[i].kind == AHA_Command::Drive) IDE_SCSI_Abort(i);
+		if (active[i].kind == AHA_Command::Drive) bus.abort(i);
 		active[i] = AHA_Command();
 		PIC_RemoveSpecificEvents(AHA_Event,i);
 		return_ccb(ccb,2);
@@ -805,23 +929,557 @@ void AHA1542::event(unsigned int v) {
 	}
 }
 
-static void AHA_Event(Bitu val) {
-	if (aha != NULL) aha->event((unsigned int)val);
-}
-
-static Bitu AHA_Read(Bitu port,Bitu iolen) {
-	(void)iolen;
-	return aha != NULL ? aha->read((unsigned int)(port - aha->base)) : 0xFF;
-}
-
-static void AHA_Write(Bitu port,Bitu val,Bitu iolen) {
-	(void)iolen;
-	if (aha != NULL) aha->write((unsigned int)(port - aha->base),(uint8_t)val);
-}
-
 void AHA1542::install(void) {
-	rh.Install(base,AHA_Read,IO_MB,4);
-	wh.Install(base,AHA_Write,IO_MB,4);
+	rh.Install(base,SCSI_Read,IO_MB,4);
+	wh.Install(base,SCSI_Write,IO_MB,4);
+}
+
+template <class S> void AHA1542::fields(S &s) {
+	bus.state(s);
+	s(status); s(intr); s.list(intr_wait);
+	s(cmd); s(cmd_need); s(cmd_active); s.list(param); s.list(out);
+	s(mb_count); s(mb_addr); s(mbo_pos); s(mbi_pos); s(mbo_interrupt); s.list(answers);
+	s(selto_on); s(selto_ms); s(bus_on); s(bus_off); s(speed); s(ram); s(fifo);
+	for (AHA_Command &c : active) {
+		s(c.kind); s(c.ccb); s(c.op); s(c.ctrl); s(c.cdblen); s(c.senselen);
+		s(c.total); s(c.moved); s(c.overrun); s(c.moving);
+		s.list(c.seg);
+	}
+	s.list(waiting);
+	s(signature);
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Adaptec AHA-1520: AIC-6260
+ * ------------------------------------------------------------------------------------------ */
+
+enum {
+	/* bus phases, the bits of SCSISIG */
+	PH_DATAOUT = 0x00, PH_DATAIN = 0x40, PH_COMMAND = 0x80, PH_STATUS = 0xC0, PH_MSGOUT = 0xA0, PH_MSGIN = 0xE0,
+	PH_MASK = 0xE0,
+	PH_NONE = 0xFF,		/* after the messages the target leaves the bus */
+	/* SCSISEQ */
+	SEQ_ENSELO = 0x40, SEQ_ENAUTOATNO = 0x08, SEQ_SCSIRSTO = 0x01,
+	/* SXFRCTL0, 1 */
+	SX0_SCSIEN = 0x80, SX0_DMAEN = 0x40, SX0_CLRSTCNT = 0x10, SX0_SPIOEN = 0x08, SX0_CLRCH1 = 0x02,
+	SX1_BITBUCKET = 0x80, SX1_ENSTIMER = 0x04,
+	/* SSTAT0, 1 */
+	ST0_SELDO = 0x40, ST0_SELINGO = 0x10, ST0_SWRAP = 0x08, ST0_SDONE = 0x04, ST0_SPIORDY = 0x02,
+	ST1_SELTO = 0x80, ST1_ATN = 0x40, ST1_SCSIRSTI = 0x20, ST1_PHASEMIS = 0x10, ST1_BUSFREE = 0x08,
+	ST1_PHASECHG = 0x02, ST1_REQINIT = 0x01,
+	/* DMACNTRL0 */
+	DC0_INTEN = 0x04, DC0_RSTFIFO = 0x02, DC0_SWINT = 0x01,
+	/* DMASTAT */
+	DS_WORDRDY = 0x40, DS_INTSTAT = 0x20, DS_FULL = 0x10, DS_HALF = 0x04, DS_EMPTY = 0x08
+};
+
+#define AIC_FIFO_BYTES		128u
+#define AIC_EV_SELECT		8u	/* event: the next step of a selection */
+#define AIC_ARBITRATION_MS	0.003
+#define AIC_SELECTION_MS	0.002
+
+class AHA152x : public SCSIAdapter {
+public:
+	AHA152x(uint16_t base_,uint8_t irq_) : SCSIAdapter(base_,irq_) {
+		AHA152x::power_on();
+	}
+
+	uint8_t kind(void) const override { return 2; }
+	void install(void) override;
+	void power_on(void) override;
+	void event(unsigned int v) override;
+	uint8_t read(unsigned int reg) override;
+	void write(unsigned int reg,uint8_t v) override;
+	uint32_t data_read(unsigned int bytes);
+	void data_write(uint32_t v,unsigned int bytes);
+
+	void TargetReady(unsigned int id) override { schedule(id,0.001); }
+
+	void state(SCSIStateOut &s) override { fields(s); }
+	void state(SCSIStateIn &s) override { fields(s); }
+
+private:
+	enum BusState { Free = 0, Arbitration, Selection, Connected };
+
+	/* registers */
+	uint8_t		scsiseq = 0,sxfrctl0 = 0,sxfrctl1 = 0,scsirate = 0,scsiid = 0,scsidat = 0;
+	uint8_t		sigout = 0;		/* the phase the driver expects */
+	uint8_t		sstat0 = 0,sstat1 = 0;	/* the bits that stay until they are cleared */
+	uint8_t		simode0 = 0,simode1 = 0,dmacntrl0 = 0,dmacntrl1 = 0,brstcntrl = 0,test = 0;
+	uint32_t	stcnt = 0;
+	uint8_t		stack[16] = {};
+	std::deque<uint8_t> fifo;
+	uint8_t		irq_on = 0;
+
+	/* the bus */
+	uint32_t	bstate = Free;
+	uint8_t		select_wanted = 0;	/* waits for a free bus */
+	uint8_t		target = 0,lun = 0;
+	uint8_t		atn = 0,req = 0;
+	uint8_t		phase = PH_DATAOUT;
+	uint8_t		resume = PH_COMMAND;	/* the phase after the message */
+	uint8_t		running = 0;		/* the target has a command */
+	uint8_t		waiting = 0;		/* and works on it */
+	uint32_t	done = 0;		/* bytes of its data that went over the bus */
+	std::vector<uint8_t> msg_out,cdb;
+	std::deque<uint8_t> msg_in;
+
+	template <class S> void fields(S &s);
+
+	bool phase_ok(void) const { return bstate == Connected && req && (sigout & PH_MASK) == phase; }
+	uint8_t stat0(void) const {
+		return (uint8_t)(sstat0 | (((sxfrctl0 & SX0_SPIOEN) && phase_ok()) ? ST0_SPIORDY : 0));
+	}
+	uint8_t stat1(void) const {
+		return (uint8_t)(sstat1 | (bstate == Free ? ST1_BUSFREE : 0) |
+			((bstate == Connected && req && (sigout & PH_MASK) != phase) ? ST1_PHASEMIS : 0));
+	}
+	bool intstat(void) const {
+		return (stat0() & simode0) != 0 || (stat1() & simode1) != 0 || (dmacntrl0 & DC0_SWINT) != 0;
+	}
+	void update_irq(void);
+
+	void try_select(void);
+	void bus_free(void);
+	void bus_reset(void);
+	void ask(void) { req = 1; sstat1 |= ST1_REQINIT; }
+	void unask(void) { req = 0; sstat1 &= (uint8_t)~ST1_REQINIT; }
+	void enter(uint8_t p);
+	void want(uint8_t p);
+	void advance(void);
+	void byte_out(uint8_t v);
+	uint8_t byte_in(bool take);
+	void data_moved(size_t len);
+	void messages(void);
+	void execute(void);
+	void pump(void);
+};
+
+/* the length of a SCSI command is in its group */
+static unsigned int cdb_length(uint8_t op) {
+	switch (op >> 5u) {
+		case 0: return 6;
+		case 5: return 12;
+		default: return 10;
+	}
+}
+
+void AHA152x::update_irq(void) {
+	const uint8_t on = ((dmacntrl0 & DC0_INTEN) != 0 && intstat()) ? 1 : 0;
+	if (on == irq_on) return;
+	irq_on = on;
+	if (on) PIC_ActivateIRQ(irq);
+	else PIC_DeActivateIRQ(irq);
+}
+
+void AHA152x::power_on(void) {
+	PIC_RemoveEvents(AHA_Event);
+	bus.power_on();
+	scsiseq = sxfrctl0 = sxfrctl1 = scsirate = scsiid = scsidat = sigout = 0;
+	sstat0 = sstat1 = simode0 = simode1 = dmacntrl0 = dmacntrl1 = brstcntrl = test = 0;
+	stcnt = 0;
+	memset(stack,0,sizeof(stack));
+	fifo.clear();
+	bstate = Free;
+	select_wanted = running = waiting = atn = req = 0;
+	phase = PH_DATAOUT;
+	update_irq();
+}
+
+/* ---- the bus ---- */
+
+void AHA152x::try_select(void) {
+	if (!select_wanted || bstate != Free) return;
+	select_wanted = 0;
+	sstat0 &= (uint8_t)~(ST0_SELDO | ST0_SELINGO);
+	bstate = Arbitration;
+	schedule(AIC_EV_SELECT,AIC_ARBITRATION_MS);
+}
+
+void AHA152x::bus_free(void) {
+	PIC_RemoveSpecificEvents(AHA_Event,AIC_EV_SELECT);
+	bstate = Free;
+	running = waiting = 0;
+	atn = 0;
+	unask();
+	phase = PH_DATAOUT;
+	sstat0 &= (uint8_t)~ST0_SELDO;
+	sstat1 |= ST1_BUSFREE;
+	try_select();
+}
+
+void AHA152x::bus_reset(void) {
+	PIC_RemoveEvents(AHA_Event);
+	bus.reset();
+	select_wanted = 0;
+	bus_free();
+	sstat1 |= ST1_SCSIRSTI;
+}
+
+void AHA152x::event(unsigned int v) {
+	if (v == AIC_EV_SELECT) {
+		if (bstate == Arbitration) {
+			bstate = Selection;
+			sstat0 |= ST0_SELINGO;
+			sstat1 &= (uint8_t)~ST1_BUSFREE;
+			target = scsiid & 7u;
+			if (scsiseq & SEQ_ENAUTOATNO) atn = 1;
+			if (target != HOST_SCSI_ID && IDE_SCSI_Present(target)) schedule(AIC_EV_SELECT,AIC_SELECTION_MS);
+			else if (sxfrctl1 & SX1_ENSTIMER) schedule(AIC_EV_SELECT,256.0 / (double)(1u << ((sxfrctl1 >> 3u) & 3u)));
+		}
+		else if (bstate == Selection) {
+			if (target != HOST_SCSI_ID && IDE_SCSI_Present(target)) {
+				bstate = Connected;
+				sstat0 = (uint8_t)((sstat0 & ~ST0_SELINGO) | ST0_SELDO);
+				lun = 0;
+				running = waiting = 0;
+				cdb.clear();
+				want(PH_COMMAND);
+			}
+			else {
+				bus_free();
+				sstat1 |= ST1_SELTO;
+			}
+		}
+	}
+	else if (v < SCSI_MAX_TARGETS && bstate == Connected && waiting && v == target) {
+		advance();
+		pump();
+	}
+	update_irq();
+}
+
+/* the target changes the phase and asks for the first byte */
+void AHA152x::enter(uint8_t p) {
+	if (p == PH_NONE) { bus_free(); return; }
+	if (p != phase) sstat1 |= ST1_PHASECHG;
+	phase = p;
+	ask();
+}
+
+/* the target would go to this phase, but if the initiator has a message (ATN) that comes first */
+void AHA152x::want(uint8_t p) {
+	if (atn) {
+		resume = p;
+		msg_out.clear();
+		enter(PH_MSGOUT);
+	}
+	else enter(p);
+}
+
+/* the command goes on */
+void AHA152x::advance(void) {
+	uint8_t *p;
+	size_t len;
+
+	if (!IDE_SCSI_Present(target)) { bus_free(); return; } /* detached in the meantime */
+	done = 0;
+	waiting = 0;
+	switch (bus.phase(target,p,len)) {
+		case SCSIPhase::Busy: waiting = 1; break;
+		case SCSIPhase::DataIn: want(PH_DATAIN); break;
+		case SCSIPhase::DataOut: want(PH_DATAOUT); break;
+		case SCSIPhase::Status: want(PH_STATUS); break;
+	}
+}
+
+void AHA152x::execute(void) {
+	uint8_t c[12] = {};
+	memcpy(c,cdb.data(),(std::min)(cdb.size(),sizeof(c)));
+	running = waiting = 1;
+	if (bus.command(target,lun != 0 ? lun : (c[1] >> 5u),c)) advance();
+}
+
+/* the initiator's messages, when it has no more */
+void AHA152x::messages(void) {
+	bool reject = false;
+
+	for (size_t i=0;i < msg_out.size();i++) {
+		const uint8_t m = msg_out[i];
+		if (m & 0x80) lun = m & 7u;		/* IDENTIFY */
+		else if (m == 0x01) {			/* extended: transfer rate, width. Refused: asynchronous, 8 bits */
+			i += i + 1u < msg_out.size() ? (msg_out[i + 1u] != 0 ? msg_out[i + 1u] : 256u) + 1u : 0u;
+			reject = true;
+		}
+		else if (m >= 0x20 && m <= 0x2F) {	/* queue tag */
+			i++;
+			reject = true;
+		}
+		else if (m == 0x06 || m == 0x0D || m == 0x0E) { /* ABORT, ABORT TAG, CLEAR QUEUE */
+			if (running) bus.abort(target);
+			bus_free();
+			return;
+		}
+		else if (m == 0x0C) {			/* BUS DEVICE RESET */
+			bus.reset_drive(target);
+			bus_free();
+			return;
+		}
+		else if (m != 0x05 && m != 0x07 && m != 0x08 && m != 0x09) reject = true; /* (error, reject, no operation) */
+	}
+	msg_out.clear();
+	if (reject) {
+		msg_in = { 0x07 };			/* MESSAGE REJECT */
+		enter(PH_MSGIN);
+	}
+	else enter(resume);
+}
+
+/* so many bytes of the target's data have moved: is this part complete */
+void AHA152x::data_moved(size_t len) {
+	if (++done < len) { ask(); return; }
+	unask();
+	bus.data_done(target);
+	advance();
+}
+
+/* a byte from the initiator */
+void AHA152x::byte_out(uint8_t v) {
+	uint8_t *p;
+	size_t len;
+
+	switch (phase) {
+		case PH_MSGOUT:
+			msg_out.push_back(v);
+			if (atn && msg_out.size() < 256) ask();
+			else { unask(); messages(); }
+			break;
+		case PH_COMMAND:
+			cdb.push_back(v);
+			if (cdb.size() < cdb_length(cdb[0])) ask();
+			else { unask(); execute(); }
+			break;
+		case PH_DATAOUT:
+			bus.phase(target,p,len);
+			if (done < len) p[done] = v;
+			data_moved(len);
+			break;
+		default:
+			break;
+	}
+}
+
+/* the byte on the bus from the target; take: with the handshake */
+uint8_t AHA152x::byte_in(bool take) {
+	uint8_t *p,v = 0;
+	size_t len;
+
+	switch (phase) {
+		case PH_DATAIN:
+			bus.phase(target,p,len);
+			if (done < len) v = p[done];
+			if (take) data_moved(len);
+			break;
+		case PH_STATUS:
+			v = bus.status(target);
+			if (take) {
+				unask();
+				running = 0;
+				resume = PH_NONE;
+				msg_in = { 0x00 };	/* COMMAND COMPLETE */
+				want(PH_MSGIN);
+			}
+			break;
+		case PH_MSGIN:
+			if (!msg_in.empty()) v = msg_in.front();
+			if (take) {
+				if (!msg_in.empty()) msg_in.pop_front();
+				unask();
+				if (!msg_in.empty()) ask();
+				else want(resume);
+			}
+			break;
+		default:
+			break;
+	}
+	return v;
+}
+
+/* between the bus and the FIFO, as far as it goes */
+void AHA152x::pump(void) {
+	while ((sxfrctl0 & (SX0_SCSIEN | SX0_DMAEN)) == (SX0_SCSIEN | SX0_DMAEN) && phase_ok()) {
+		const bool bucket = (sxfrctl1 & SX1_BITBUCKET) != 0;
+		if (phase & PH_DATAIN) { /* the I/O signal: from the target */
+			if (!bucket && fifo.size() >= AIC_FIFO_BYTES) break;
+			const uint8_t v = byte_in(true);
+			if (!bucket) fifo.push_back(v);
+		}
+		else if (bucket) byte_out(0);
+		else {
+			if (fifo.empty()) break;
+			const uint8_t v = fifo.front();
+			fifo.pop_front();
+			byte_out(v);
+		}
+		stcnt = (stcnt + 1u) & 0xFFFFFFu;
+		if (stcnt == 0) sstat0 |= ST0_SWRAP;
+	}
+}
+
+/* ---- registers ---- */
+
+uint32_t AHA152x::data_read(unsigned int bytes) {
+	uint32_t v = 0;
+	for (unsigned int i=0;i < bytes;i++) {
+		if (fifo.empty()) pump();
+		if (fifo.empty()) break;
+		v |= (uint32_t)fifo.front() << (i * 8u);
+		fifo.pop_front();
+	}
+	pump();
+	update_irq();
+	return v;
+}
+
+void AHA152x::data_write(uint32_t v,unsigned int bytes) {
+	for (unsigned int i=0;i < bytes;i++) {
+		if (fifo.size() < AIC_FIFO_BYTES) fifo.push_back((uint8_t)(v >> (i * 8u)));
+	}
+	pump();
+	update_irq();
+}
+
+uint8_t AHA152x::read(unsigned int reg) {
+	uint8_t v = 0;
+
+	switch (reg) {
+		case 0x00: return scsiseq;
+		case 0x01: return sxfrctl0;
+		case 0x02: return sxfrctl1;
+		case 0x03:
+			if (bstate == Connected) v = (uint8_t)(phase | 0x04 | (req ? 0x02 : 0));
+			else if (bstate == Selection) v = 0x08;
+			return (uint8_t)(v | (atn ? 0x10 : 0));
+		case 0x04: return scsirate;
+		case 0x05: return (uint8_t)(1u << HOST_SCSI_ID);	/* the IDs of a reselection */
+		case 0x06:
+			/* reading makes a handshake in the output phases too: ASPI2DOS.SYS writes the byte before it turns
+			 * programmed I/O on, and then sends it with a read */
+			if (stat0() & ST0_SPIORDY) {
+				if (phase & PH_DATAIN) scsidat = byte_in(true);
+				else byte_out(scsidat);
+				update_irq();
+			}
+			/* without programmed I/O the byte that the target has on the bus, no handshake */
+			else if (bstate == Connected && req && (phase & PH_DATAIN)) return byte_in(false);
+			return scsidat;
+		case 0x07: return (bstate == Connected && req && (phase & PH_DATAIN)) ? byte_in(false) : scsidat;
+		case 0x08: return (uint8_t)stcnt;
+		case 0x09: return (uint8_t)(stcnt >> 8u);
+		case 0x0A: return (uint8_t)(stcnt >> 16u);
+		/* writing the selection done bit clears its interrupt; it reads as set as long as the target is connected
+		 * (ASPI2DOS.SYS acknowledges it and then looks whether the target is still there) */
+		case 0x0B: return (uint8_t)(stat0() | (bstate == Connected ? ST0_SELDO : 0));
+		case 0x0C: return stat1();
+		case 0x0D: return 0x10;
+		case 0x0E: case 0x0F: return 0x00;
+		case 0x10: return simode0;
+		case 0x11: return simode1;
+		case 0x12: return dmacntrl0;
+		case 0x13: return dmacntrl1;
+		case 0x14:
+			return (uint8_t)((fifo.size() >= 2 ? DS_WORDRDY : 0) | (intstat() ? DS_INTSTAT : 0) |
+				(fifo.size() >= AIC_FIFO_BYTES / 2 ? DS_HALF : 0) |
+				(fifo.size() >= AIC_FIFO_BYTES ? DS_FULL : 0) | (fifo.empty() ? DS_EMPTY : 0));
+		case 0x15: return (uint8_t)fifo.size();
+		case 0x16: return (uint8_t)data_read(1);
+		/* the bus terminators on later chips: ASPI2DOS.SYS takes 0 as a chip that cannot measure them */
+		case 0x17: return 0x00;
+		case 0x18: return brstcntrl;
+		/* jumpers: SCSI ID, IRQ (9-12), DMA channel, parity on */
+		case 0x1A: return (uint8_t)(HOST_SCSI_ID | ((irq - 9u) << 3u) | 0x80u);
+		/* no DMA, no synchronous transfers, no disconnection, the BIOS is off */
+		case 0x1B: return 0x00;
+		case 0x1C: return 0x00;
+		case 0x1D:
+			v = stack[dmacntrl1 & 15u];
+			dmacntrl1 = (uint8_t)((dmacntrl1 & 0xF0u) | ((dmacntrl1 + 1u) & 15u));
+			return v;
+		case 0x1E: return test;
+		default: return 0xFF;
+	}
+}
+
+void AHA152x::write(unsigned int reg,uint8_t v) {
+	switch (reg) {
+		case 0x00:
+			if ((v & SEQ_SCSIRSTO) && !(scsiseq & SEQ_SCSIRSTO)) bus_reset();
+			scsiseq = v;
+			select_wanted = (v & SEQ_ENSELO) ? 1 : 0;
+			if (!select_wanted && (bstate == Arbitration || bstate == Selection)) bus_free();
+			else if (bstate == Free) try_select();
+			else select_wanted = 0;
+			break;
+		case 0x01:
+			if (v & SX0_CLRSTCNT) stcnt = 0;
+			sxfrctl0 = v & (uint8_t)~(SX0_CLRSTCNT | SX0_CLRCH1);
+			break;
+		case 0x02: sxfrctl1 = v; break;
+		case 0x03:
+			sigout = v;
+			/* only SSTAT1 takes ATN back */
+			if ((v & 0x10) && bstate == Connected) atn = 1;
+			break;
+		case 0x04: scsirate = v; break;
+		case 0x05: scsiid = v; break;
+		case 0x06:
+			scsidat = v;
+			if ((stat0() & ST0_SPIORDY) && !(phase & PH_DATAIN)) byte_out(v);
+			break;
+		case 0x08: stcnt = (stcnt & 0xFFFF00u) | v; break;
+		case 0x09: stcnt = (stcnt & 0xFF00FFu) | ((uint32_t)v << 8u); break;
+		case 0x0A: stcnt = (stcnt & 0x00FFFFu) | ((uint32_t)v << 16u); break;
+		case 0x0B:
+			sstat0 &= (uint8_t)~(v & 0x7Fu);
+			if (v & 0x80) sstat0 |= ST0_SDONE;	/* the self-test of ASPI2DOS.SYS wants to see it */
+			break;
+		case 0x0C:
+			sstat1 &= (uint8_t)~v;
+			if (v & ST1_ATN) atn = 0;
+			break;
+		case 0x10: simode0 = v; break;
+		case 0x11: simode1 = v; break;
+		case 0x12:
+			if (v & DC0_RSTFIFO) fifo.clear();
+			dmacntrl0 = v & (uint8_t)~DC0_RSTFIFO;
+			break;
+		case 0x13: dmacntrl1 = v; break;
+		case 0x16: data_write(v,1); return;
+		case 0x18: brstcntrl = v; break;
+		case 0x1D:
+			stack[dmacntrl1 & 15u] = v;
+			dmacntrl1 = (uint8_t)((dmacntrl1 & 0xF0u) | ((dmacntrl1 + 1u) & 15u));
+			break;
+		case 0x1E: test = v; break;
+		default: break;
+	}
+	pump();
+	update_irq();
+}
+
+static Bitu AIC_DataRead(Bitu port,Bitu iolen) {
+	(void)port;
+	return static_cast<AHA152x*>(adapter)->data_read((unsigned int)iolen);
+}
+
+static void AIC_DataWrite(Bitu port,Bitu val,Bitu iolen) {
+	(void)port;
+	static_cast<AHA152x*>(adapter)->data_write((uint32_t)val,(unsigned int)iolen);
+}
+
+void AHA152x::install(void) {
+	rh.Install(base,SCSI_Read,IO_MB,32);
+	wh.Install(base,SCSI_Write,IO_MB,32);
+	rh_data.Install(base + 0x16u,AIC_DataRead,IO_MW,1);
+	wh_data.Install(base + 0x16u,AIC_DataWrite,IO_MW,1);
+}
+
+template <class S> void AHA152x::fields(S &s) {
+	bus.state(s);
+	s(scsiseq); s(sxfrctl0); s(sxfrctl1); s(scsirate); s(scsiid); s(scsidat); s(sigout); s(sstat0); s(sstat1);
+	s(simode0); s(simode1); s(dmacntrl0); s(dmacntrl1); s(brstcntrl); s(test); s(stcnt); s(stack); s.list(fifo); s(irq_on);
+	s(bstate); s(select_wanted); s(target); s(lun); s(atn); s(req); s(phase); s(resume); s(running); s(waiting); s(done);
+	s.list(msg_out); s.list(cdb); s.list(msg_in);
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -829,11 +1487,11 @@ void AHA1542::install(void) {
  * ------------------------------------------------------------------------------------------ */
 
 bool SCSI_AdapterPresent(void) {
-	return aha != NULL;
+	return adapter != NULL;
 }
 
 bool SCSI_ValidDriveID(int id) {
-	return id >= 0 && id < SCSI_MAX_TARGETS && id != (int)AHA_SCSI_ID;
+	return id >= 0 && id < SCSI_MAX_TARGETS && id != (int)HOST_SCSI_ID;
 }
 
 int SCSI_ParseID(const std::string &s) {
@@ -841,34 +1499,51 @@ int SCSI_ParseID(const std::string &s) {
 }
 
 static void SCSI_Destroy(void) {
-	if (aha == NULL) return;
+	if (adapter == NULL) return;
 	IDE_SCSI_DestroyBus();
-	delete aha;
-	aha = NULL;
+	delete adapter;
+	adapter = NULL;
 }
 
 /* like the IDE controllers: set up again at a reset, but a guest system that is booted or reboots keeps its drives */
 static void SCSI_OnReset(Section *sec) {
 	(void)sec;
 	if ((bootguest || (use_quick_reboot && !bootvm)) && bootdrive >= 0) {
-		if (aha != NULL) aha->power_on();
+		if (adapter != NULL) adapter->power_on();
 		return;
 	}
 	SCSI_Destroy();
 
 	Section_prop *section = static_cast<Section_prop*>(control->GetSection("scsi"));
-	if (section == NULL || std::string(section->Get_string("type")) != "aha1542b") return;
+	const std::string type = section != NULL ? section->Get_string("type") : "none";
+	const bool small = type == "aha1520";
+	if (!small && type != "aha1542b") return;
+	const char *name = small ? "AHA-1520" : "AHA-1542B";
 	if (IS_PC98_ARCH) {
-		LOG_MSG("SCSI: the AHA-1542B is an ISA card, not available in PC-98 mode");
+		LOG_MSG("SCSI: the %s is an ISA card, not available in PC-98 mode",name);
 		return;
 	}
-	const uint16_t base = (uint16_t)section->Get_hex("iobase");
-	const uint8_t irq = (uint8_t)section->Get_int("irq"),dma = (uint8_t)section->Get_int("dma");
+	uint16_t base = (uint16_t)section->Get_hex("iobase");
+	uint8_t irq = (uint8_t)section->Get_int("irq");
+	const uint8_t dma = (uint8_t)section->Get_int("dma");
 
-	aha = new AHA1542(base,irq,dma);
-	aha->install();
-	IDE_SCSI_CreateBus(section,aha);
-	LOG_MSG("SCSI: Adaptec AHA-1542B at I/O %03Xh IRQ %u DMA %u",base,irq,dma);
+	/* each card has its own addresses, 0 = the default one */
+	const bool fits = small ? (base == 0x340 || base == 0x140) : (base != 0x340 && base != 0x140);
+	if (base == 0 || !fits) {
+		if (base != 0) LOG_MSG("SCSI: the %s cannot be at I/O %03Xh",name,base);
+		base = small ? 0x340 : 0x334;
+	}
+	if (small && (irq < 9 || irq > 12)) {
+		LOG_MSG("SCSI: the %s cannot use IRQ %u",name,irq);
+		irq = 11;
+	}
+
+	if (small) adapter = new AHA152x(base,irq);
+	else adapter = new AHA1542(base,irq,dma);
+	adapter->install();
+	IDE_SCSI_CreateBus(section,adapter);
+	if (small) LOG_MSG("SCSI: Adaptec %s at I/O %03Xh IRQ %u",name,base,irq);
+	else LOG_MSG("SCSI: Adaptec %s at I/O %03Xh IRQ %u DMA %u",name,base,irq,dma);
 }
 
 static void SCSI_ShutDown(Section *sec) {
@@ -887,54 +1562,7 @@ void SCSI_Init() {
 
 void *AHA_Event_PIC_Event = (void*)((uintptr_t)AHA_Event);
 
-static bool aha_state_loaded = false;
-
-/* the events in the loaded PIC state belong to the card of the state */
-void SCSI_RestoreEvents(void) {
-	if (!aha_state_loaded) PIC_RemoveEvents(AHA_Event);
-	aha_state_loaded = false;
-}
-
-template <class S> void AHA1542::state(S &s) {
-	s(status); s(intr); s.list(intr_wait);
-	s(cmd); s(cmd_need); s(cmd_active); s.list(param); s.list(out);
-	s(mb_count); s(mb_addr); s(mbo_pos); s(mbi_pos); s(mbo_interrupt); s.list(answers);
-	s(selto_on); s(selto_ms); s(bus_on); s(bus_off); s(speed); s(ram); s(fifo);
-	for (AHA_Command &c : active) {
-		s(c.kind); s(c.ccb); s(c.op); s(c.ctrl); s(c.cdblen); s(c.senselen);
-		s(c.total); s(c.moved); s(c.overrun); s(c.moving);
-		s.list(c.seg); s.list(c.answer); s(c.status); s.list(c.sense);
-	}
-	s.list(waiting);
-	s(signature); s(attention);
-}
-
 namespace {
-struct SCSIStateOut {
-	std::ostream &f;
-	template <class T> void operator()(T &v) { f.write(reinterpret_cast<const char*>(&v),sizeof(v)); }
-	template <class L> void list(L &l) {
-		uint32_t n = (uint32_t)l.size();
-		(*this)(n);
-		for (auto &v : l) (*this)(v);
-	}
-};
-struct SCSIStateIn {
-	std::istream &f;
-	template <class T> void operator()(T &v) { f.read(reinterpret_cast<char*>(&v),sizeof(v)); }
-	template <class L> void list(L &l) {
-		uint32_t n = 0;
-		(*this)(n);
-		l.clear();
-		if (n > 0x10000u) f.setstate(std::ios::failbit);
-		while (f && n-- != 0) {
-			typename L::value_type v;
-			(*this)(v);
-			l.push_back(v);
-		}
-	}
-};
-
 class SerializeSCSI : public SerializeGlobalPOD {
 public:
 	SerializeSCSI() : SerializeGlobalPOD("SCSI") {}
@@ -942,39 +1570,44 @@ public:
 	bool optional() const override { return true; }
 
 private:
-	static const uint8_t version = 1;
+	static const uint8_t version = 2;
 
 	void getBytes(std::ostream& stream) override {
 		SerializeGlobalPOD::getBytes(stream);
-		const uint8_t head[2] = { version,(uint8_t)(aha != NULL ? 1 : 0) };
+		const uint8_t head[2] = { version,(uint8_t)(adapter != NULL ? adapter->kind() : 0) };
 		stream.write(reinterpret_cast<const char*>(head),sizeof(head));
-		if (aha == NULL) return;
+		if (adapter == NULL) return;
 		SCSIStateOut o = { stream };
-		aha->state(o);
+		adapter->state(o);
 	}
 
 	void setBytes(std::istream& stream) override {
 		SerializeGlobalPOD::setBytes(stream);
-		aha_state_loaded = false;
+		if (load(stream)) return;
+		/* the PIC's state is loaded before this one: its events for the card belong to the card of the state */
+		PIC_RemoveEvents(AHA_Event);
+		if (adapter != NULL) adapter->power_on();
+	}
+
+	bool load(std::istream& stream) {
 		uint8_t head[2] = { 0,0 };
 		stream.read(reinterpret_cast<char*>(head),sizeof(head));
 		if (!stream || head[0] != version) {
 			LOG_MSG("SCSI: save state version %u not supported, state not loaded",(unsigned int)head[0]);
-			return;
+			return false;
 		}
-		if (!head[1]) return;
-		if (aha == NULL) {
-			LOG_MSG("SCSI: the save state has the host adapter but this machine does not, state not loaded");
-			return;
+		if (!head[1]) return adapter == NULL;
+		if (adapter == NULL || adapter->kind() != head[1]) {
+			LOG_MSG("SCSI: the save state has a host adapter that this machine does not have, state not loaded");
+			return false;
 		}
 		SCSIStateIn i = { stream };
-		aha->state(i);
+		adapter->state(i);
 		if (!stream) {
 			LOG_MSG("SCSI: the save state is damaged, the host adapter is reset");
-			aha->power_on();
-			return;
+			return false;
 		}
-		aha_state_loaded = true;
+		return true;
 	}
 } dummy_scsi;
 }

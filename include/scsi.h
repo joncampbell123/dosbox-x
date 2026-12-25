@@ -2,8 +2,9 @@
  * SCSI host adapter emulation
  *
  * The host adapters are in scsi.cpp. The CD-ROM drives on the SCSI bus are the drives of ide.cpp: ATAPI is the SCSI
- * command set in IDE packets, so the same drive executes the commands of both. A SCSI bus is a number of internal IDE
- * controllers without registers, whose drives report to the host adapter and not to an IDE interrupt.
+ * command set in IDE packets, so the same drive executes the commands of both. The hard disks are there too: the disk
+ * image, mechanics and timing of the IDE disk, with SCSI commands. A SCSI bus is a number of internal IDE controllers
+ * without registers, whose drives report to the host adapter and not to an IDE interrupt.
  */
 
 #ifndef DOSBOX_SCSI_H
@@ -47,7 +48,7 @@ public:
 };
 
 /* ide.cpp: the bus with its drives, for the host adapter */
-void IDE_SCSI_CreateBus(class Section *settings,SCSIHost *host);	/* [scsi] has the "cd-rom" settings of [ide] */
+void IDE_SCSI_CreateBus(class Section *settings,SCSIHost *host);	/* [scsi] has the drive settings of [ide] */
 void IDE_SCSI_DestroyBus(void);
 bool IDE_SCSI_Present(unsigned int id);
 void IDE_SCSI_Command(unsigned int id,const uint8_t cdb[12]);

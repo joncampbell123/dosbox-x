@@ -9,15 +9,19 @@ Next version:
     also have the geometry of the IDE drive, as the Enhanced Disk Drive
     specification describes it. Windows NT 3.1 stopped with c0000221
     (Floppy.SYS) on such disks after the first part of Setup.
-  - [AI] SCSI host adapter emulation: the new [scsi] section with
-    type=aha1542b adds an Adaptec AHA-1542B, and "IMGMOUNT D image.iso
-    -t iso -scsi 3" attaches a CD-ROM image to it with that SCSI ID (0
-    to 6). ":scsi:3" instead of the drive letter attaches it without
-    one, like ":ide:2m". For systems without a driver for ATAPI CD-ROM
-    drives: Windows NT 3.1 installs from it, and DOS works with
-    ASPI4DOS.SYS and ASPICD.SYS. Defaults: I/O 334h, IRQ 11, DMA 6. Hard
-    disks cannot be attached yet. Test program: src/tools/scsitest.
-    (issue #4837)
+  - [AI] SCSI host adapter emulation: the new [scsi] section adds a card
+    for CD-ROM and hard disk images. "IMGMOUNT D image.iso -t iso -scsi
+    3" attaches a CD-ROM image to it with that SCSI ID (0 to 6), and
+    "IMGMOUNT 2 disk.img -fs none -scsi 0" a hard disk image, which INT
+    13h can use too. For a CD-ROM, ":scsi:3" instead of the drive letter
+    attaches it without one, like ":ide:2m". type=aha1542b is an Adaptec
+    AHA-1542B (I/O 334h, IRQ 11, DMA 6; ASPI4DOS.SYS in DOS),
+    type=aha1520 an Adaptec AHA-1520 with the AIC-6260 chip (I/O 340h,
+    IRQ 11; ASPI2DOS.SYS in DOS). Windows NT 3.1, which has no driver
+    for ATAPI CD-ROM drives, installs from a SCSI CD-ROM and runs from a
+    SCSI hard disk. Windows 98 has drivers for both cards, but the
+    AHA-1520 has to be chosen from its list: "Add New Hardware" does not
+    find it. Test programs: src/tools/scsitest. (issue #4837)
   - [AI] PC-98 mode: the network card of the [ne2000] section is
     emulated as a Melco LGY-98, a C-bus card with the chip of the
     NE2000. ETHNET, IPX over Ethernet and the built-in packet driver,

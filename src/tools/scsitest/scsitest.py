@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""scsitest.py [--dosbox PATH] [--exe SCSITEST.EXE] [--core CORE] [--savestate] [--keep]
+"""scsitest.py [--dosbox PATH] [--test TEST] [--exe PROGRAM.EXE] [--core CORE] [--savestate] [--keep]
 
-Runs scsitest.c in DOSBox-X with [scsi] type=aha1542b and a CD-ROM image it makes as SCSI ID 3. The helpers are those of
-../audiopci/apcitest.py.
+Runs one of the test programs in DOSBox-X, with a CD-ROM image it makes as SCSI ID 3 and for the disk tests an empty hard disk image as ID 0.
+The helpers are those of ../audiopci/apcitest.py.
 
 --dosbox     the DOSBox-X binary (default: src/dosbox-x of this tree)
---exe        a built SCSITEST.EXE; without it scsitest.c is built with Open Watcom
+--test       cdrom: scsitest.c with [scsi] type=aha1542b (default)
+             disk1542, disk1520: scsidisk.c with type=aha1542b or aha1520
+--exe        the built program; without it it is built with Open Watcom
 --core       the CPU core (default: auto)
---savestate  save a state while the program reads 4 MB, run on, then load it: every block must still be right.
+--savestate  save a state while the program moves a lot of data, run on, then load it: every block must still be right.
              Needs a build with the debugger.
 --keep       keep the work directory and print its path (it is deleted otherwise)
 
@@ -63,6 +65,7 @@ def savestate(ctl, work, result):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[1])
     p.add_argument('--dosbox', default=os.path.join(ap.ROOT, 'src', 'dosbox-x'))
+    p.add_argument('--test', default='cdrom', choices=('cdrom', 'disk1542', 'disk1520'))
     p.add_argument('--exe')
     p.add_argument('--core', default='auto')
     p.add_argument('--savestate', action='store_true')
@@ -72,8 +75,13 @@ def main():
     work = tempfile.mkdtemp(prefix='scsitest.')
     good = False
     try:
-        if a.exe: shutil.copy(a.exe, os.path.join(work, 'scsitest.exe'))
-        else: ap.build(work, 'scsitest.c', 'scsitest.exe')
+        prog = 'scsitest' if a.test == 'cdrom' else 'scsidisk'
+        if a.exe: shutil.copy(a.exe, os.path.join(work, prog + '.exe'))
+        else: ap.build(work, prog + '.c', prog + '.exe')
+        hdd = os.path.join(work, 'disk.img')
+        with open(hdd, 'wb') as f: f.truncate(40 * 16 * 63 * 512)
+        # scsitest.c wants nobody at ID 0
+        disk = '' if a.test == 'cdrom' else 'imgmount 2 "%s" -fs none -size 512,63,16,40 -scsi 0\n' % hdd
         iso = os.path.join(work, 'test.iso')
         make_iso(iso)
         extra, result, th = '', [], None
@@ -86,14 +94,15 @@ def main():
         with open(conf, 'w') as f:
             f.write('[dosbox]\nmachine=svga_s3\nmemsize=16\ncaptures=%s\n%s'
                     '[cpu]\ncore=%s\ncputype=pentium\ncycles=50000\n'
-                    '[scsi]\ntype=aha1542b\n[sblaster]\nsbtype=none\noplmode=none\n'
+                    '[scsi]\ntype=%s\n[sblaster]\nsbtype=none\noplmode=none\n'
                     '[midi]\nmpu401=none\nmididevice=none\n'
-                    '[autoexec]\nmount c "%s"\nimgmount d "%s" -t iso -scsi 3\nc:\nscsitest\nexit\n'
-                    % (work, extra, a.core, work, iso))
+                    '[autoexec]\nmount c "%s"\nimgmount d "%s" -t iso -scsi 3\n'
+                    '%sc:\n%s %s\nexit\n'
+                    % (work, extra, a.core, 'aha1520' if a.test == 'disk1520' else 'aha1542b', work, iso, disk, prog, a.test[4:] if prog == 'scsidisk' else ''))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'dosbox.txt'), 'wb') as o:
             r = subprocess.run([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=work, env=env, stdout=o, stderr=o, timeout=60)
-        logs = glob.glob(os.path.join(work, '[Ss][Cc][Ss][Ii][Tt][Ee][Ss][Tt].[Ll][Oo][Gg]'))
+        logs = glob.glob(os.path.join(work, ''.join('[%s%s]' % (c.upper(), c) for c in prog) + '.[Ll][Oo][Gg]'))
         log = open(logs[0], errors='replace').read() if logs else '(no log, exit status %d)' % r.returncode
         print(log)
         good = log.rstrip().endswith('PASSED')

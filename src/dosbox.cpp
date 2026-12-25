@@ -6030,23 +6030,30 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
     {
-        const char* scsitypes[] = { "none", "aha1542b", nullptr };
+        const char* scsitypes[] = { "none", "aha1542b", "aha1520", nullptr };
         Pstring->Set_values(scsitypes);
         Pstring->SetBasic(true);
     }
-    Pstring->Set_help("SCSI host adapter to emulate. IMGMOUNT attaches CD-ROM images to it with -scsi and the SCSI ID (0-6).\n"
+    Pstring->Set_help("SCSI host adapter to emulate. IMGMOUNT attaches CD-ROM and hard disk images to it with -scsi and\n"
+            "the SCSI ID (0-6).\n"
             "Windows NT 3.1 needs this: it supports SCSI CD-ROM drives, but not IDE (ATAPI) ones.\n"
             "  none: no SCSI host adapter.\n"
             "  aha1542b: Adaptec AHA-1542B, ISA bus master. Windows NT, Windows 95/98 and OS/2 come with a driver for it,\n"
-            "            the driver for DOS is ASPI4DOS.SYS. Not available in PC-98 mode. The card's BIOS is not emulated.");
+            "            the driver for DOS is ASPI4DOS.SYS. Not available in PC-98 mode. The card's BIOS is not emulated.\n"
+            "  aha1520: Adaptec AHA-1520, a simpler ISA card (AIC-6260 chip) whose driver moves the data itself. Windows NT,\n"
+            "            Windows 95/98 and Linux (aha152x) come with a driver for it, the driver for DOS is ASPI2DOS.SYS.\n"
+            "            Not available in PC-98 mode. The card's BIOS is not emulated.");
 
-    Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,0x334);
+    Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,0);
     {
-        const char* scsibases[] = { "330", "334", "230", "234", "130", "134", nullptr };
+        const char* scsibases[] = { "0", "340", "140", "330", "334", "230", "234", "130", "134", nullptr };
         Phex->Set_values(scsibases);
         Phex->SetBasic(true);
     }
-    Phex->Set_help("I/O base of the SCSI host adapter. The real card's default is 330, which the MPU-401 MIDI interface uses too.");
+    Phex->Set_help("I/O base of the SCSI host adapter, 0 for the default.\n"
+            "  aha1542b: 330, 334 (default), 230, 234, 130 or 134. The real card's default is 330, which the MPU-401 MIDI\n"
+            "            interface uses too.\n"
+            "  aha1520: 340 (default) or 140.");
 
     Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
     {
@@ -6054,7 +6061,7 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->Set_values(scsiirqs);
         Pint->SetBasic(true);
     }
-    Pint->Set_help("IRQ of the SCSI host adapter.");
+    Pint->Set_help("IRQ of the SCSI host adapter. The aha1520 can only use 9 to 12.");
 
     Pint = secprop->Add_int("dma",Property::Changeable::OnlyAtStart,6);
     {
@@ -6062,7 +6069,7 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->Set_values(scsidmas);
         Pint->SetBasic(true);
     }
-    Pint->Set_help("DMA channel the SCSI host adapter uses to take the bus. The real card's default is 5, which the\n"
+    Pint->Set_help("DMA channel the aha1542b uses to take the bus. The real card's default is 5, which the\n"
             "Sound Blaster 16 uses too.");
 
     Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0);
@@ -6072,6 +6079,9 @@ void DOSBOX_SetupConfigSections(void) {
     secprop->Add_bool("cd-rom instant mode",Property::Changeable::WhenIdle,false);
     secprop->Add_int("cd-rom max speed",Property::Changeable::WhenIdle,0);
     secprop->Add_int("cd-rom tray time",Property::Changeable::WhenIdle,0);
+    Pbool = secprop->Add_bool("hard disk instant mode",Property::Changeable::WhenIdle,false);
+    Pbool->Set_help("The \"hard disk\" settings are those of the [ide] sections, for the hard disks on the SCSI bus.");
+    secprop->Add_int("hard disk rpm",Property::Changeable::WhenIdle,0);
 
     /* floppy controller emulation options and setup */
     secprop=control->AddSection_prop("fdc, primary",&Null_Init,false);
