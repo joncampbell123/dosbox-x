@@ -3340,23 +3340,25 @@ void IDEATADevice::io_completion() {
         {
             const double now = PIC_FullIndex();
             const bool last = (cur_count <= cur_block);
-            /* written to the media before completion: FUA, WRITE VERIFY, Write-Read-Verify, write cache off,
-             * a stream write with Flush on its last block */
+            /* written to the media before the command completes: FUA, WRITE VERIFY, Write-Read-Verify, write cache off,
+             * a stream write with Flush on its last block. The other blocks of the command only have to be in the
+             * sector buffer before the drive asks for the next one: if each had to be on the disk first, each would
+             * miss its sector and wait for a revolution (Windows NT 3.1 turns the write cache off) */
             const bool verify = (fl & ATAC_WVERIFY) || wrv_applies(cur_block);
             const bool through = (fl & ATAC_FUA) || verify || !write_cache_on() ||
                 ((fl & ATAC_STREAM) && (feature & 0x20u) && last);
             double written = media_access(cur_lba,cur_block,true,now + (instant ? 0 : IDE_HD_COMMAND_MS));
-            if (verify && !instant) written += rev_ms; /* read back on the next revolution */
+            if (verify && last && !instant) written += rev_ms; /* read back on the next revolution */
             double done = written;
 
-            if (!through && !instant) {
-                /* write behind: done when the data is in the cache, unless the cache is full */
+            if (!(through && last) && !instant) {
+                /* write behind: done when the data is in the cache (or sector buffer), unless it is full */
                 mech_free_at = written;
                 done = written - IDE_HD_WRITE_CACHE_SECTORS * sector_ms;
                 if (done < now + IDE_HD_COMMAND_MS) done = now + IDE_HD_COMMAND_MS;
             }
-            else if (through) {
-                if (mech_free_at < written) mech_free_at = written;
+            else if (mech_free_at < written) {
+                mech_free_at = written;
             }
             schedule(done);
         }

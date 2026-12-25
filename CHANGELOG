@@ -1,4 +1,9 @@
 Next version:
+  - [AI] IDE hard disk emulation: a write command of several sectors no
+    longer waits for a revolution of the disk after each sector if the
+    guest has turned off the write cache of the drive. Only the end of
+    the command waits for the disk. Windows NT 3.1 turns the write cache
+    off and wrote at about 45 KB/s.
   - [AI] Hard disk images with more than 16 heads in the BIOS geometry
     (over 504 MB): the drive parameter tables of INT 41h and INT 46h now
     also have the geometry of the IDE drive, as the Enhanced Disk Drive
