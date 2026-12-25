@@ -520,8 +520,12 @@ cache stubs 4%. Candidates, largest first:
     as the Intel and AMD manuals say. LLDT accepted a selector of the LDT itself. Test:
     src/tools/cputest/tsfault.asm. KVM is no reference for this: it emulates task switches in software,
     raises #GP, and core=kvm stays in a loop if a CALL switches to such a task.
-  - [ ] An invalid TSS still ends DOSBox-X (E_Exit in CPU_SwitchTask()): not a TSS, busy for JMP, CALL
-    and INT (#GP), not busy or a wrong back link for IRET (#TS). The limit of the TSS is not checked.
+  - [x] An invalid TSS ended DOSBox-X (E_Exit in CPU_SwitchTask()), 2026-12-25: #GP, #TS for IRET,
+    #NP if not present, #TS if too short. Task gates had the checks of call gates and refused a TSS
+    with a DPL below the CPL. JMP and CALL to a descriptor of a wrong type ended DOSBox-X as well.
+    Test: src/tools/cputest/tssbad.asm.
+  - [ ] Other invalid descriptors still end DOSBox-X: E_Exit in CPU_Interrupt() (gate type, CS or SS
+    of the gate), CPU_RET() and CPU_IRET() (type of CS or SS), SS of a call gate in CPU_CALL().
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
