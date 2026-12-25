@@ -165,8 +165,10 @@ CPU), 2026-12-24:
   limit).
 - [x] CMPPD and CMPSD with an immediate above 7 were #UD, 2026-12-24: the CPU
   ignores bits 3-7.
-- FNINIT on dynamic_x86 does not clear the pointers to the last x87 instruction
-  (FOP, FIP, FCS, FDP, FDS), which a later FXSAVE stores: the AE row of MMX.
+- [x] dynamic_x86 on the host FPU ignored the pointers to the last x87 instruction
+  (FOP, FIP, FCS, FDP, FDS), 2026-12-24: FNINIT did not clear them, FNSTENV did
+  not write them, FLDENV and FRSTOR did not load them, and FNSAVE stored those of
+  the host FPU. Test: X87PTR.
 
 ## Dynamic x86 core (core=dynamic_x86) speed
 
