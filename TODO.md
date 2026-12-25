@@ -423,8 +423,16 @@ cache stubs 4%. Candidates, largest first:
     guest took that page away or mapped another one there, and runs on without a page fault.
     LOCKPAGE shows it (FAIL 6) with another prefix in place of LOCK. Harmless when the page comes
     back with the same contents. dynamic_rec passes, but may do the same in other cases.
-  - [ ] dynamic_rec: LGDT, LIDT and INVLPG at CPL 1-3 end DOSBox-X ("nonprivileged", from reading
-    dyn_grp7) instead of raising #GP. dynamic_x86 leaves them to the normal core.
+  - [x] dynamic_rec: LGDT, LIDT, INVLPG, LLDT and LTR at CPL 1-3 and undefined forms of 0F 00, 0F 01
+    and FE ended DOSBox-X, 2026-12-24. The CPL was checked when the code was translated, not when it
+    ran. They go to the normal core now. dynamic_x86 ran the operand of undefined FE forms as code,
+    and the normal core raised no #UD for 0F 01 /5. Test: src/tools/cputest/privop.asm, the same
+    result on KVM.
+  - [ ] core=full differs in PRIVOP: no #UD for the undefined forms of FE and 0F 01, #GP for
+    INVLPG [ebx+esi*2+disp32] at CPL 0 (it seems to access the operand).
+  - [ ] LTR with a null selector must raise #GP(0) (Intel manual), CPU_LTR() accepts it.
+  - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
+    Old software has no reason to use it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
     address instead of the guest's, and FSTENV does not write those fields at all.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
