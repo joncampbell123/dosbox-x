@@ -534,10 +534,18 @@ cache stubs 4%. Candidates, largest first:
     TSS, not the bytes of the port, and read the offset at 66h without a check, 2026-12-25. The same
     for the offset in the VME interrupt redirection. core=full did not check the permission for INS
     and OUTS. Test: src/tools/cputest/iolim.asm, compared with KVM.
-  - [ ] Windows 98, core=normal: a batch file in WIN.INI run= that starts a Win32 program (dxdiag of
-    DirectX 7a) sometimes ends with "Insufficient memory" (2 of 19 boots, 2026-12-25). Cause unknown (it
-    also runs while Windows is still starting, see the shutdown hang);
-    in a logged failing boot none of the invalid descriptor paths above were taken.
+  - [x] Windows 98: a batch file in WIN.INI run= that starts a Win32 program sometimes ends with
+    "Insufficient memory" (first seen with dxdiag of DirectX 7a). Found 2026-12-25: a race in Windows
+    during its startup, no memory problem and no sign of a DOSBox-X bug.
+    - 8 of 245 boots on core=normal and dynamic_x86 with the start as first command of the batch file,
+      none of about 77 on kvm, where the first start came later (22 s instead of 17 s after the boot).
+    - A DOS window starts a Win32 program through CONAGENT.EXE. VCOND gives it a console number from
+      its table of console records (one per DOS window, C032D6D8 in this image). If the window has no
+      record yet, VCOND passes FFh and CONAGENT prints "Insufficient memory".
+    - Logged INT 21h calls and that table: in both failing boots with this log there was no record at
+      the failed starts, and the next start worked as soon as there was one (about 20 ms after the last
+      failure). The free DOS memory is the same in good and bad boots.
+    - Workaround: wait in the batch file (choice /c:y /t:y,25) before the first Win32 program.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
