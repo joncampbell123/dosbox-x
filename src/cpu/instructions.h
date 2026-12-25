@@ -569,11 +569,27 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 /* DAA, AAA, AAS, AAD on a Pentium and cputype=486 (checked on a real Pentium MMX and 486DX2): DAA sets OF as the add of
  * the adjustment to AL; AAA/AAS set ZF/SF/OF/PF as the 16-bit add/subtract of 106h (or 0) to AX;
  * AAD sets all flags as the add of AH*imm to AL. */
+/* Differences of the 8086 (checked on a real one):
+ * DAA and DAS: with AF set AL is compared with 9Fh, and DAS does not set CF for the borrow of AL-6.
+ * AAA and AAS: AH changes by 1 without the carry or borrow of AL.
+ * MUL, IMUL, IDIV: a REP prefix negates the product or the quotient. */
+#if CPU_CORE == CPU_ARCHTYPE_8086
+#define BCD_LIMIT_AF (get_AF() ? 0x9f : 0x99)
+#define AAA_ADD() { reg_al=(uint8_t)(reg_al+6u); reg_ah=(uint8_t)(reg_ah+1u); }
+#define AAS_SUB() { reg_al=(uint8_t)(reg_al-6u); reg_ah=(uint8_t)(reg_ah-1u); }
+#define REP_NEGATES (TEST_PREFIX_REP != 0u)
+#else
+#define BCD_LIMIT_AF 0x99
+#define AAA_ADD() { reg_ax += 0x106; }
+#define AAS_SUB() { reg_ax -= 0x106; }
+#define REP_NEGATES false
+#endif
+
 #define DAA()												\
 {	const uint8_t daa_old_al=reg_al;						\
 	FillFlags();											\
 	if (((reg_al & 0x0F)>0x09) || get_AF()) {				\
-		if ((reg_al > 0x99) || get_CF()) {					\
+		if ((reg_al > BCD_LIMIT_AF) || get_CF()) {			\
 			reg_al+=0x60;									\
 			SETFLAGBIT(CF,true);							\
 		} else {											\
@@ -605,11 +621,11 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 {															\
 	uint8_t osigned=reg_al & 0x80;							\
 	if (((reg_al & 0x0f) > 9) || get_AF()) {				\
-		if ((reg_al>0x99) || get_CF()) {					\
+		if ((reg_al>BCD_LIMIT_AF) || get_CF()) {			\
 			reg_al-=0x60;									\
 			SETFLAGBIT(CF,true);							\
 		} else {											\
-			SETFLAGBIT(CF,(reg_al<=0x05));					\
+			SETFLAGBIT(CF,(reg_al<=0x05) && CPU_CORE != CPU_ARCHTYPE_8086);	\
 		}													\
 		reg_al-=6;											\
 		SETFLAGBIT(AF,true);								\
@@ -644,12 +660,12 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		SETFLAGBIT(SF,((reg_al>=0x7a) && (reg_al<=0xf9)));		\
 		if ((reg_al & 0xf) > 9) {								\
 			SETFLAGBIT(OF,(reg_al&0xf0)==0x70);					\
-			reg_ax += 0x106;									\
+			AAA_ADD();									\
 			SETFLAGBIT(CF,true);								\
 			SETFLAGBIT(ZF,(reg_al == 0));						\
 			SETFLAGBIT(AF,true);								\
 		} else if (get_AF()) {									\
-			reg_ax += 0x106;									\
+			AAA_ADD();									\
 			SETFLAGBIT(OF,false);								\
 			SETFLAGBIT(CF,true);								\
 			SETFLAGBIT(ZF,false);								\
@@ -678,14 +694,14 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	} else {												\
 		if ((reg_al & 0x0f)>9) {								\
 			SETFLAGBIT(SF,(reg_al>0x85));						\
-			reg_ax -= 0x106;									\
+			AAS_SUB();									\
 			SETFLAGBIT(OF,false);								\
 			SETFLAGBIT(CF,true);								\
 			SETFLAGBIT(AF,true);								\
 		} else if (get_AF()) {									\
 			SETFLAGBIT(OF,((reg_al>=0x80) && (reg_al<=0x85)));	\
 			SETFLAGBIT(SF,(reg_al<0x06) || (reg_al>0x85));		\
-			reg_ax -= 0x106;									\
+			AAS_SUB();									\
 			SETFLAGBIT(CF,true);								\
 			SETFLAGBIT(AF,true);								\
 		} else {												\
@@ -713,7 +729,17 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		SETFLAGBIT(OF,false);								\
 		SETFLAGBIT(AF,false);								\
 		lflags.type=t_UNKNOWN;								\
-	} else EXCEPTION(0);									\
+	} else {												\
+		if (CPU_CORE == CPU_ARCHTYPE_8086) {	/* the flags pushed are those of a zero result */	\
+			FillFlags();									\
+			reg_flags=(reg_flags & ~FMASK_TEST) | FLAG_ZF | FLAG_PF;	\
+		}													\
+		if (CPU_CORE == CPU_ARCHTYPE_286 && CPU_ArchitectureType == CPU_ARCHTYPE_286) {	\
+			FillFlags();									\
+			reg_flags=(reg_flags & ~FMASK_TEST) | FLAG_PF;	\
+		}													\
+		EXCEPTION(0);										\
+	}														\
 }
 
 
@@ -746,6 +772,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 
 #define MULB(op1,load,save)									\
 	reg_ax=reg_al*load(op1);								\
+	if (REP_NEGATES) reg_ax=(uint16_t)(0u-reg_ax);			\
 	FillFlagsNoCFOF();										\
 	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
 		SETFLAGBIT(ZF,reg_al == 0 && CPU_CORE >= CPU_ARCHTYPE_286);			\
@@ -760,6 +787,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 #define MULW(op1,load,save)									\
 {															\
 	Bitu tempu=(Bitu)reg_ax*(Bitu)(load(op1));				\
+	if (REP_NEGATES) tempu=0u-tempu;						\
 	reg_ax=(uint16_t)(tempu);									\
 	reg_dx=(uint16_t)(tempu >> 16);							\
 	FillFlagsNoCFOF();										\
@@ -895,6 +923,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	int8_t rem=(int8_t)((int16_t)reg_ax % val);				\
 	int8_t quo8s=(int8_t)(quo&0xff);							\
 	if (CPU_CORE == CPU_ARCHTYPE_8086 && (quo == -0x80 || quo == 0x80)) EXCEPTION(0);				\
+	if (REP_NEGATES) quo=-quo, quo8s=(int8_t)(quo&0xff);	\
 	if (quo!=(int16_t)quo8s) EXCEPTION(0);					\
 	reg_ah=(uint8_t)rem;												\
 	reg_al=(uint8_t)quo8s;											\
@@ -924,6 +953,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 	int16_t rem=(int16_t)(num % val);							\
 	int16_t quo16s=(int16_t)(quo&0xffff);								\
 	if (CPU_CORE == CPU_ARCHTYPE_8086 && (quo == -0x8000 || quo == 0x8000)) EXCEPTION(0);				\
+	if (REP_NEGATES) quo=-quo, quo16s=(int16_t)quo;			\
 	if (quo!=(int32_t)quo16s) EXCEPTION(0);					\
 	reg_dx=(uint16_t)rem;												\
 	reg_ax=(uint16_t)quo16s;											\
@@ -966,6 +996,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 #define IMULB(op1,load,save)								\
 {															\
 	reg_ax=((int8_t)reg_al) * ((int8_t)(load(op1)));			\
+	if (REP_NEGATES) reg_ax=(uint16_t)(0u-reg_ax);			\
 	FillFlagsNoCFOF();										\
 	if (!CPU_IsPentiumP5()) {	/* the Pentium leaves SF/ZF/AF/PF unchanged */	\
 		SETFLAGBIT(ZF,reg_al == 0);							\
@@ -983,6 +1014,7 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 #define IMULW(op1,load,save)								\
 {															\
 	Bits temps=((int16_t)reg_ax)*((int16_t)(load(op1)));		\
+	if (REP_NEGATES) temps=-temps;							\
 	reg_ax=(uint16_t)(temps);									\
 	reg_dx=(uint16_t)(temps >> 16);							\
 	FillFlagsNoCFOF();										\
@@ -1062,6 +1094,16 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
  *        or for SAR, that all bits become copies of the sign bit. When emulating the 8086 we want DOS programs to be able to
  *        test that we are an 8086 by executing shl ax,cl with cl == 32 and to get AX == 0 as a result instead of AX unchanged.
  *        the shift count mask test is one of the several tests DOS programs may do to differentiate 8086 from 80186. */
+/* D0h-D3h /6: SETMO and SETMOC on the 8086 (all bits set, the flags those of an OR), else the same as SHL */
+#if CPU_CORE == CPU_ARCHTYPE_8086
+#define SETMO_FLAGS() { FillFlags(); reg_flags=(reg_flags & ~FMASK_TEST) | FLAG_SF | FLAG_PF; }
+#define SHL6B(op1,op2,load,save) { save(op1,0xff); SETMO_FLAGS(); }
+#define SHL6W(op1,op2,load,save) { save(op1,0xffff); SETMO_FLAGS(); }
+#else
+#define SHL6B(op1,op2,load,save) SHLB(op1,op2,load,save)
+#define SHL6W(op1,op2,load,save) SHLW(op1,op2,load,save)
+#endif
+
 #define GRP2B(blah)											\
 {															\
 	GetRM;Bitu which=(rm>>3)&7;								\
@@ -1074,8 +1116,8 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		case 0x01:RORB(*earb,val,LoadRb,SaveRb);break;		\
 		case 0x02:RCLB(*earb,val,LoadRb,SaveRb);break;		\
 		case 0x03:RCRB(*earb,val,LoadRb,SaveRb);break;		\
-		case 0x04:/* SHL and SAL are the same */			\
-		case 0x06:SHLB(*earb,val,LoadRb,SaveRb);break;		\
+		case 0x04:SHLB(*earb,val,LoadRb,SaveRb);break;	\
+		case 0x06:SHL6B(*earb,val,LoadRb,SaveRb);break;	\
 		case 0x05:SHRB(*earb,val,LoadRb,SaveRb);break;		\
 		case 0x07:SARB(*earb,val,LoadRb,SaveRb);break;		\
 		}													\
@@ -1088,8 +1130,8 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		case 0x01:RORB(eaa,val,LoadMb,SaveMb);break;		\
 		case 0x02:RCLB(eaa,val,LoadMb,SaveMb);break;		\
 		case 0x03:RCRB(eaa,val,LoadMb,SaveMb);break;		\
-		case 0x04:/* SHL and SAL are the same */			\
-		case 0x06:SHLB(eaa,val,LoadMb,SaveMb);break;		\
+		case 0x04:SHLB(eaa,val,LoadMb,SaveMb);break;	\
+		case 0x06:SHL6B(eaa,val,LoadMb,SaveMb);break;	\
 		case 0x05:SHRB(eaa,val,LoadMb,SaveMb);break;		\
 		case 0x07:SARB(eaa,val,LoadMb,SaveMb);break;		\
 		}													\
@@ -1110,8 +1152,8 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		case 0x01:RORW(*earw,val,LoadRw,SaveRw);break;		\
 		case 0x02:RCLW(*earw,val,LoadRw,SaveRw);break;		\
 		case 0x03:RCRW(*earw,val,LoadRw,SaveRw);break;		\
-		case 0x04:/* SHL and SAL are the same */			\
-		case 0x06:SHLW(*earw,val,LoadRw,SaveRw);break;		\
+		case 0x04:SHLW(*earw,val,LoadRw,SaveRw);break;	\
+		case 0x06:SHL6W(*earw,val,LoadRw,SaveRw);break;	\
 		case 0x05:SHRW(*earw,val,LoadRw,SaveRw);break;		\
 		case 0x07:SARW(*earw,val,LoadRw,SaveRw);break;		\
 		}													\
@@ -1124,8 +1166,8 @@ static inline void BT_Flags(uint32_t value,uint32_t mask,unsigned int bits) {
 		case 0x01:RORW(eaa,val,LoadMw,SaveMw);break;		\
 		case 0x02:RCLW(eaa,val,LoadMw,SaveMw);break;		\
 		case 0x03:RCRW(eaa,val,LoadMw,SaveMw);break;		\
-		case 0x04:/* SHL and SAL are the same */			\
-		case 0x06:SHLW(eaa,val,LoadMw,SaveMw);break;		\
+		case 0x04:SHLW(eaa,val,LoadMw,SaveMw);break;	\
+		case 0x06:SHL6W(eaa,val,LoadMw,SaveMw);break;	\
 		case 0x05:SHRW(eaa,val,LoadMw,SaveMw);break;		\
 		case 0x07:SARW(eaa,val,LoadMw,SaveMw);break;		\
 		}													\

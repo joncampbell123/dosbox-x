@@ -122,6 +122,7 @@ static GetEAHandler EATable8086[512]={
 #if CPU_CORE <= CPU_ARCHTYPE_8086
 #define GetEADirect(sz)						\
 	PhysPt eaa;						\
-	eaa=Fetchw();						\
+	last_ea86_offset=Fetchw();				\
+	eaa=last_ea86_offset;					\
 	eaa += BaseDS;
 #endif

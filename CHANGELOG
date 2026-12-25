@@ -143,6 +143,17 @@ Next version:
     strings, REPC and REPNC) and the mode that runs 8080 code (BRKEM,
     CALLN, RETEM). Results and flags match 3 million instructions
     recorded from a real V20.
+  - [AI] cputype=8086 and cputype=286: checked against tests recorded
+    from a real 8086 and a real 286 (SingleStepTests by Daniel Balsom),
+    and most of the differences are fixed. 8086: a word at offset FFFFh
+    of the stack segment wraps around in the segment; DAA, DAS, AAA and
+    AAS, the undocumented instructions SETMO/SETMOC and PUSH (FF /7),
+    MOV CS, a REP prefix before MUL, IMUL and IDIV, and the flags of AAM
+    0 are like those of the real one. 286: a word at offset FFFFh raises
+    an exception, in real mode always INT 13; LOCK is allowed before
+    every instruction; invalid forms of POP, MOV and segment register
+    moves raise INT 6. ENTER no longer writes 64KB too low when SP wraps
+    around (all CPU types).
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

@@ -768,9 +768,19 @@ void Descriptor:: Save(PhysPt address) {
 }
 
 
+/* Up to the 80186 a word at offset FFFFh has its high byte at offset 0 of the segment */
+static INLINE bool CPU_StackWordWraps(const uint32_t off) {
+	return GCC_UNLIKELY(off == 0xffffu) && CPU_ArchitectureType < CPU_ARCHTYPE_286;
+}
+
 void CPU_Push16(uint16_t value) {
 	uint32_t new_esp=(reg_esp&cpu.stack.notmask)|((reg_esp-2)&cpu.stack.mask);
-	mem_writew(SegPhys(ss) + (new_esp & cpu.stack.mask) ,value);
+	if (CPU_StackWordWraps(new_esp & cpu.stack.mask)) {
+		mem_writeb(SegPhys(ss)+0xffffu,(uint8_t)value);
+		mem_writeb(SegPhys(ss),(uint8_t)(value>>8));
+	}
+	else
+		mem_writew(SegPhys(ss) + (new_esp & cpu.stack.mask) ,value);
 	reg_esp=new_esp;
 }
 
@@ -780,8 +790,16 @@ void CPU_Push32(uint32_t value) {
 	reg_esp=new_esp;
 }
 
+/* the word at SS:SP */
+static uint16_t CPU_StackTop16(void) {
+	const uint32_t off=reg_esp & cpu.stack.mask;
+	if (CPU_StackWordWraps(off))
+		return (uint16_t)(mem_readb(SegPhys(ss)+off) | (mem_readb(SegPhys(ss)) << 8));
+	return mem_readw(SegPhys(ss)+off);
+}
+
 uint16_t CPU_Pop16(void) {
-	uint16_t val=mem_readw(SegPhys(ss) + (reg_esp & cpu.stack.mask));
+	uint16_t val=CPU_StackTop16();
 	reg_esp=(reg_esp&cpu.stack.notmask)|((reg_esp+2)&cpu.stack.mask);
 	return val;
 }
@@ -899,7 +917,7 @@ bool CPU_STI_SliceEnd(bool if_before) {
 /* stack limit check of PUSHF and POPF, size bytes at offset off (the rules of Core_StackLimitCheck in
  * core_normal/seglimit.h); true if #SS(0) is to be raised (it is prepared) */
 static bool CPU_StackLimitFaults(const uint32_t off,const uint32_t size) {
-	if (!do_seg_limits) return false;
+	if (!do_seg_limits || CPU_ArchitectureType < CPU_ARCHTYPE_286) return false;
 	const uint64_t last = (uint64_t)off + (uint64_t)size - 1ull;
 	const uint32_t lim = (uint32_t)SegLimit(ss);
 	bool bad;
@@ -907,7 +925,9 @@ static bool CPU_StackLimitFaults(const uint32_t off,const uint32_t size) {
 		bad = (off <= lim && lim != 0) || last > (cpu.stack.big ? 0xFFFFFFFFull : 0xFFFFull);
 	else
 		bad = last > (uint64_t)lim && lim != 0xFFFFFFFFu;
-	return bad && CPU_PrepareException(EXCEPTION_SS,0);
+	/* the 286 has only INT 13 for this in real mode */
+	const bool real286 = CPU_ArchitectureType == CPU_ARCHTYPE_286 && !cpu.pmode;
+	return bad && CPU_PrepareException(real286 ? EXCEPTION_GP : EXCEPTION_SS,0);
 }
 
 bool CPU_POPF(Bitu use32) {
@@ -1884,6 +1904,10 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 	}
 #endif
 	if (!cpu.pmode) {
+		/* The 8086 reads the vector before the pushes, which can overwrite it (SS=0 and a small SP) */
+		const PhysPt vector=(PhysPt)(cpu.idt.GetBase()+(num << 2));
+		const bool vector_first=CPU_ArchitectureType < CPU_ARCHTYPE_286;
+		const uint32_t first=vector_first ? mem_readd(vector) : 0;
 		/* Save everything on a 16-bit stack */
 		CPU_Push16(reg_flags & 0xffff);
 		CPU_Push16(SegValue(cs));
@@ -1892,9 +1916,8 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 		SETFLAGBIT(TF,false);
 		if (CPU_ArchitectureType == CPU_ARCHTYPE_V20) reg_flags |= 0x8000u;	/* from 8080 to native mode */
 		/* Get the new CS:IP from vector table */
-		PhysPt base=cpu.idt.GetBase();
-		reg_eip=mem_readw((PhysPt)(base+(num << 2)));
-		Segs.val[cs]=mem_readw((PhysPt)(base+(num << 2)+2));
+		reg_eip=vector_first ? (first & 0xffffu) : mem_readw(vector);
+		Segs.val[cs]=vector_first ? (first >> 16u) : mem_readw(vector+2);
 		Segs.phys[cs]=(PhysPt)Segs.val[cs] << 4u;
 		CPU_SegUpdateFast(cs);
 		if (!cpu_allow_big16) cpu.code.big=false;
@@ -3891,7 +3914,7 @@ bool CPU_SetSegGeneral(SegNames seg,uint16_t value) {
 }
 
 bool CPU_PopSeg(SegNames seg,bool use32) {
-	Bitu val=mem_readw(SegPhys(ss) + (reg_esp & cpu.stack.mask));
+	Bitu val=CPU_StackTop16();
 	Bitu addsp = use32 ? 0x04 : 0x02;
 	//Calculate this beforehand since the stack mask might change
 	uint32_t new_esp  = (reg_esp&cpu.stack.notmask) | ((reg_esp + addsp)&cpu.stack.mask);
@@ -4240,22 +4263,23 @@ void CPU_HLT(uint32_t oldeip) {
 
 void CPU_ENTER(bool use32,Bitu bytes,Bitu level) {
 	level&=0x1f;
-	uint32_t sp_index=reg_esp&cpu.stack.mask;
-	uint32_t bp_index=reg_ebp&cpu.stack.mask;
+	const uint32_t mask=cpu.stack.mask;	/* the offsets wrap at the top and the bottom of the stack segment */
+	uint32_t sp_index=reg_esp&mask;
+	uint32_t bp_index=reg_ebp&mask;
 	if (!use32) {
-		sp_index-=2;
+		sp_index=(sp_index-2)&mask;
 		mem_writew(SegPhys(ss)+sp_index,reg_bp);
 		reg_bp=(uint16_t)(reg_esp-2);
 		if (level) {
 			for (Bitu i=1;i<level;i++) {	
-				sp_index-=2;bp_index-=2;
+				sp_index=(sp_index-2)&mask;bp_index=(bp_index-2)&mask;
 				mem_writew(SegPhys(ss)+sp_index,mem_readw(SegPhys(ss)+bp_index));
 			}
-			sp_index-=2;
+			sp_index=(sp_index-2)&mask;
 			mem_writew(SegPhys(ss)+sp_index,reg_bp);
 		}
 	} else {
-		sp_index-=4;
+		sp_index=(sp_index-4)&mask;
 		mem_writed(SegPhys(ss)+sp_index,reg_ebp);
 
 		/* If 16-bit real mode or stack is 16-bit, even with 66h prefix, mask EBP by 0xFFFF (Fix for Finster by Mad Scientists, 1996).
@@ -4265,10 +4289,10 @@ void CPU_ENTER(bool use32,Bitu bytes,Bitu level) {
 
 		if (level) {
 			for (Bitu i=1;i<level;i++) {	
-				sp_index-=4;bp_index-=4;
+				sp_index=(sp_index-4)&mask;bp_index=(bp_index-4)&mask;
 				mem_writed(SegPhys(ss)+sp_index,mem_readd(SegPhys(ss)+bp_index));
 			}
-			sp_index-=4;
+			sp_index=(sp_index-4)&mask;
 			mem_writed(SegPhys(ss)+sp_index,reg_ebp);
 		}
 	}

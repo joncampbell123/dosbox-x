@@ -31,8 +31,8 @@
  * the start of the instruction. Real mode and V86 mode use the limits held
  * in the segment descriptor cache (64KB, or 4GB after "unreal" mode).
  *
- * A limit of EANoSegmentLimitMagic (FFFFFFFFh, FFFFh on the 286 core) turns
- * the check off, as table_ea.h explains: a 386 with a 4GB segment does not
+ * A limit of EANoSegmentLimitMagic (FFFFFFFFh) turns the check off, as
+ * table_ea.h explains: a 386 with a 4GB segment does not
  * fault an access that wraps past FFFFFFFFh. The Pentium does fault a data
  * access there (CPU_SegLimitWrapFaults); the stack check keeps the 386 rule.
  *
@@ -46,11 +46,15 @@
 /* same definition as in core_normal/helpers.h, which is included later.
  * A core that does not define CPU_CORE (the full core) defines it before this file */
 #ifndef EANoSegmentLimitMagic
-#if CPU_CORE <= CPU_ARCHTYPE_286
-#define EANoSegmentLimitMagic 0xFFFFul
-#else
 #define EANoSegmentLimitMagic 0xFFFFFFFFul
 #endif
+
+/* The exception for a limit violation in segment register s. The 286 has only INT 13 for this in real
+ * mode, also for the stack segment (checked on a real one). */
+#if CPU_CORE == CPU_ARCHTYPE_286
+#define CORE_LIMIT_FAULT_VECTOR(s)	(((s) == ss && cpu.pmode) ? EXCEPTION_SS : EXCEPTION_GP)
+#else
+#define CORE_LIMIT_FAULT_VECTOR(s)	(((s) == ss) ? EXCEPTION_SS : EXCEPTION_GP)
 #endif
 
 struct CoreSegLimitFault {
@@ -89,7 +93,7 @@ static CORE_NOINLINE void Core_SegLimitCheckSlow(const uint8_t seg,const PhysPt 
 
 	if (GCC_UNLIKELY(bad)) {
 		CoreSegLimitFault f;
-		f.vector = (s == ss) ? EXCEPTION_SS : EXCEPTION_GP;
+		f.vector = CORE_LIMIT_FAULT_VECTOR(s);
 		throw f;
 	}
 }
@@ -149,11 +153,27 @@ static INLINE void Core_StackLimitCheck(const uint32_t off,const uint32_t size) 
 
 		if (GCC_UNLIKELY(bad)) {
 			CoreSegLimitFault f;
-			f.vector = EXCEPTION_SS;
+			f.vector = CORE_LIMIT_FAULT_VECTOR(ss);
 			throw f;
 		}
 	}
 }
+
+#if CPU_CORE == CPU_ARCHTYPE_286
+/* the instructions that pop n words through cpu.cpp (POP Sreg, POPF, RETF, IRET) */
+static INLINE void Core_StackPopCheck286(const unsigned int n) {
+	for (unsigned int i=0;i < n;i++) Core_StackLimitCheck((uint32_t)((reg_esp + i*2u) & cpu.stack.mask),2u);
+}
+/* ENTER: the pushes and the reads of the frame pointers. Only an odd SP or BP can get to a word at FFFFh. */
+static INLINE void Core_EnterCheck286(const unsigned int level) {
+	if (!((reg_sp | reg_bp) & 1u)) return;
+	for (unsigned int i=0;i <= level;i++) {
+		Core_StackLimitCheck((uint32_t)((reg_esp - 2u - i*2u) & cpu.stack.mask),2u);
+		if (i != 0 && i < level) Core_StackLimitCheck((uint32_t)((reg_ebp - i*2u) & cpu.stack.mask),2u);
+	}
+}
+#define STACK_POP_CHECK_286(n)	Core_StackPopCheck286(n)
+#endif
 
 static INLINE void Core_Push16(const uint16_t v) {
 	Core_StackLimitCheck((uint32_t)((reg_esp - 2u) & cpu.stack.mask),2u);

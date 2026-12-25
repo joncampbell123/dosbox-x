@@ -31,6 +31,7 @@
 	CASE_W(0x06)												/* PUSH ES */		
 		Push_16(SegValue(es));break;
 	CASE_W(0x07)												/* POP ES */
+		STACK_POP_CHECK_286(1);
 		if (CPU_PopSeg(es,false)) RUNEXCEPTION();
 		break;
 	CASE_B(0x08)												/* OR Eb,Gb */
@@ -80,6 +81,7 @@
 	CASE_W(0x16)												/* PUSH SS */		
 		Push_16(SegValue(ss));break;
 	CASE_W(0x17)												/* POP SS */
+		STACK_POP_CHECK_286(1);
 		if (CPU_PopSeg(ss,false)) RUNEXCEPTION();
 		CPU_Cycles++; //Always do another instruction
 		break;
@@ -98,6 +100,7 @@
 	CASE_W(0x1e)												/* PUSH DS */		
 		Push_16(SegValue(ds));break;
 	CASE_W(0x1f)												/* POP DS */
+		STACK_POP_CHECK_286(1);
 		if (CPU_PopSeg(ds,false)) RUNEXCEPTION();
 		break;
 	CASE_B(0x20)												/* AND Eb,Gb */
@@ -287,7 +290,7 @@
 			if (rm < 0xc0) { // r/m = memory
 				GetEAa;
 				bound_min=(int16_t)LoadMw(eaa);
-				bound_max=(int16_t)LoadMw(eaa+2u);
+				bound_max=(int16_t)LoadMw(EASecondWord(eaa));
 				if ( (((int16_t)*rmrw) < bound_min) || (((int16_t)*rmrw) > bound_max) ) {
 					EXCEPTION(5);
 				}
@@ -607,6 +610,11 @@
 	CASE_W(0x8c)												/* Mov Ew,Sw */
 		{
 			GetRM;uint16_t val;Bitu which=(rm>>3)&7;
+#if CPU_CORE == CPU_ARCHTYPE_8086
+			which&=3;					/* the 8086 ignores the highest bit */
+#elif CPU_CORE == CPU_ARCHTYPE_286
+			if (which > 3) goto illegal_opcode;
+#endif
 			switch (which) {
 			case 0x00:					/* MOV Ew,ES */
 				val=SegValue(es);break;
@@ -644,6 +652,10 @@
 	CASE_B(0x8e)												/* MOV Sw,Ew */
 		{
 			GetRM;uint16_t val;Bitu which=(rm>>3)&7;
+#if CPU_CORE == CPU_ARCHTYPE_286
+			/* before the operand is read, which can raise an exception as well */
+			if (CPU_ArchitectureType == CPU_ARCHTYPE_286 && (which == 1 || which > 3)) goto illegal_opcode;
+#endif
 			if (rm >= 0xc0 ) {GetEArw;val=*earw;}
 			else {GetEAa;val=LoadMw(eaa);}
 			switch (which) {
@@ -653,14 +665,18 @@
 #if CPU_CORE == CPU_ARCHTYPE_8086
             case 0x01:                  /* MOV CS,Ew (8086) */
                 CPU_Cycles++; //Always do another instruction
+                SAVEIP; /* goes on at the same IP in the new segment */
                 if(CPU_SetSegGeneral((SegNames)which, val)) RUNEXCEPTION();
+                LOADIP;
                 break;
 #else
 #if CPU_CORE == CPU_ARCHTYPE_286
             case 0x01:                  /* MOV CS,Ew (186) */
                 if(CPU_ArchitectureType == CPU_ARCHTYPE_286) goto illegal_opcode;
                 CPU_Cycles++; //Always do another instruction
+                SAVEIP; /* goes on at the same IP in the new segment */
                 if(CPU_SetSegGeneral((SegNames)which, val)) RUNEXCEPTION();
+                LOADIP;
                 break;
 #endif
 #endif
@@ -691,7 +707,9 @@
             case 0x05:                  /* Alias of MOV CS,Ew (8086) */
                 which = 1;
                 CPU_Cycles++; //Always do another instruction
+                SAVEIP;
                 if(CPU_SetSegGeneral((SegNames)which, val)) RUNEXCEPTION();
+                LOADIP;
                 break;
 #else
 #if CPU_CORE == CPU_ARCHTYPE_286
@@ -699,7 +717,9 @@
                 if(CPU_ArchitectureType == CPU_ARCHTYPE_286) goto illegal_opcode;
                 which = 1;
                 CPU_Cycles++; //Always do another instruction
+                SAVEIP;
                 if(CPU_SetSegGeneral((SegNames)which, val)) RUNEXCEPTION();
+                LOADIP;
                 break;
 #else
             case 0x05:                  /* MOV FS,Ew (386+) */
@@ -747,6 +767,9 @@
 			uint32_t old_esp = reg_esp;
 
 			try {
+#if CPU_CORE == CPU_ARCHTYPE_286
+				if (CPU_ArchitectureType >= CPU_ARCHTYPE_286 && (FetchPeekb() & 0x38)) goto illegal_opcode;
+#endif
 				uint16_t val=Pop_16();
 				GetRM;
 				if (rm >= 0xc0 ) {GetEArw;*earw=val;}
@@ -809,6 +832,7 @@
 		if (CPU_PUSHF(false)) RUNEXCEPTION();
 		break;
 	CASE_W(0x9d)												/* POPF */
+		STACK_POP_CHECK_286(1);
 		if (CPU_POPF(false)) RUNEXCEPTION();
 #if CPU_TRAP_CHECK
 		if (GETFLAG(TF)) {	
@@ -950,7 +974,7 @@
 			GetEAaNDEF;
 			GetRMrw;
 			if (rm >= 0xc0) goto illegal_opcode;
-#ifndef CPU_OMIT_8086
+#if !defined(CPU_OMIT_8086) && CPU_CORE >= CPU_ARCHTYPE_386	/* EASecondWord does it for the others */
 			if (do_lds_wraparound && !TEST_PREFIX_ADDR/*8086 table is missing latter half for 32-bit!*/) {
 				/* stack underflow 64KB wraparound? [https://github.com/joncampbell123/dosbox-x/issues/5621] */
 				GetEAaN8086; /* 8086 version that also sets last_ea86_offset */
@@ -967,7 +991,7 @@
 			GetEAaN;
 #endif
 			/* read both words first: the operand may be addressed through the segment being loaded */
-			{ const uint16_t lxs_off=LoadMw(eaa); const uint16_t lxs_sel=LoadMw(eaa+2);
+			{ const uint16_t lxs_off=LoadMw(eaa); const uint16_t lxs_sel=LoadMw(EASecondWord(eaa));
 			if (CPU_SetSegGeneral(es,lxs_sel)) RUNEXCEPTION();
 			*rmrw=lxs_off; }
 			break;
@@ -977,7 +1001,7 @@
 			GetEAaNDEF;
 			GetRMrw;
 			if (rm >= 0xc0) goto illegal_opcode;
-#ifndef CPU_OMIT_8086
+#if !defined(CPU_OMIT_8086) && CPU_CORE >= CPU_ARCHTYPE_386	/* EASecondWord does it for the others */
 			if (do_lds_wraparound && !TEST_PREFIX_ADDR/*8086 table is missing latter half for 32-bit!*/) {
 				/* stack underflow 64KB wraparound? [https://github.com/joncampbell123/dosbox-x/issues/5621] */
 				GetEAaN8086; /* 8086 version that also sets last_ea86_offset */
@@ -994,7 +1018,7 @@
 			GetEAaN;
 #endif
 			/* read both words first: the operand may be addressed through the segment being loaded */
-			{ const uint16_t lxs_off=LoadMw(eaa); const uint16_t lxs_sel=LoadMw(eaa+2);
+			{ const uint16_t lxs_off=LoadMw(eaa); const uint16_t lxs_sel=LoadMw(EASecondWord(eaa));
 			if (CPU_SetSegGeneral(ds,lxs_sel)) RUNEXCEPTION();
 			*rmrw=lxs_off; }
 			break;
@@ -1002,6 +1026,9 @@
 	CASE_B(0xc6)												/* MOV Eb,Ib */
 		{
 			GetRM;
+#if CPU_CORE == CPU_ARCHTYPE_286
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_286 && (rm & 0x38)) goto illegal_opcode;
+#endif
 			if (rm >= 0xc0) {GetEArb;*earb=Fetchb();}
 			else {GetEAa;SaveMb(eaa,Fetchb());}
 			break;
@@ -1009,6 +1036,9 @@
 	CASE_W(0xc7)												/* MOV EW,Iw */
 		{
 			GetRM;
+#if CPU_CORE == CPU_ARCHTYPE_286
+			if (CPU_ArchitectureType >= CPU_ARCHTYPE_286 && (rm & 0x38)) goto illegal_opcode;
+#endif
 			if (rm >= 0xc0) {GetEArw;*earw=Fetchw();}
 			else {GetEAa;SaveMw(eaa,Fetchw());}
 			break;
@@ -1018,6 +1048,9 @@
 		{
 			Bitu bytes=Fetchw();
 			Bitu level=Fetchb();
+#if CPU_CORE == CPU_ARCHTYPE_286
+			Core_EnterCheck286((unsigned int)level & 0x1fu);
+#endif
 			CPU_ENTER(false,bytes,level);
 		}
 		break;
@@ -1047,6 +1080,7 @@
         opcode_ca:
 #endif
 			Bitu words=Fetchw();
+			STACK_POP_CHECK_286(2);
 			FillFlags();
 			CPU_RET(false,words,GETIP);
 			continue;
@@ -1055,6 +1089,7 @@
 #if CPU_CORE < CPU_ARCHTYPE_80186
         opcode_cb:
 #endif
+		STACK_POP_CHECK_286(2);
 		FillFlags();
 		CPU_RET(false,0,GETIP);
 		continue;
@@ -1110,6 +1145,7 @@
 		break;
 	CASE_W(0xcf)												/* IRET */
 		{
+			STACK_POP_CHECK_286(3);
 			CPU_IRET(false,GETIP);
 #if CPU_TRAP_CHECK
 			if (GETFLAG(TF)) {	
@@ -1404,7 +1440,6 @@
 				}
 			case 0x03:											/* NEG Eb */
 				{
-					lflags.type=t_NEGb;
 					if (rm >= 0xc0 ) {
 						GetEArb;lf_var1b=*earb;lf_resb=0-lf_var1b;
 						*earb=lf_resb;
@@ -1412,6 +1447,7 @@
 						GetEAa;lf_var1b=LoadMb(eaa);lf_resb=0-lf_var1b;
  						SaveMb(eaa,lf_resb);
 					}
+					lflags.type=t_NEGb;	/* after the operand access: a fault leaves the flags as they were */
 					break;
 				}
 			case 0x04:											/* MUL AL,Eb */
@@ -1448,7 +1484,6 @@
 				}
 			case 0x03:											/* NEG Ew */
 				{
-					lflags.type=t_NEGw;
 					if (rm >= 0xc0 ) {
 						GetEArw;lf_var1w=*earw;lf_resw=0-lf_var1w;
 						*earw=lf_resw;
@@ -1456,6 +1491,7 @@
 						GetEAa;lf_var1w=LoadMw(eaa);lf_resw=0-lf_var1w;
  						SaveMw(eaa,lf_resw);
 					}
+					lflags.type=t_NEGw;	/* after the operand access: a fault leaves the flags as they were */
 					break;
 				}
 			case 0x04:											/* MUL AX,Ew */
@@ -1586,7 +1622,7 @@
 					if (rm >= 0xc0) goto illegal_opcode;
 					GetEAa;
 					uint16_t newip=LoadMw(eaa);
-					uint16_t newcs=LoadMw(eaa+2);
+					uint16_t newcs=LoadMw(EASecondWord(eaa));
 					FillFlags();
 					CPU_CALL(false,newcs,newip,GETIP);
 #if CPU_TRAP_CHECK
@@ -1607,7 +1643,7 @@
 					if (rm >= 0xc0) goto illegal_opcode;
 					GetEAa;
 					uint16_t newip=LoadMw(eaa);
-					uint16_t newcs=LoadMw(eaa+2);
+					uint16_t newcs=LoadMw(EASecondWord(eaa));
 					FillFlags();
 					CPU_JMP(false,newcs,newip,GETIP);
 #if CPU_TRAP_CHECK
@@ -1619,7 +1655,13 @@
 					continue;
 				}
 				break;
+#if CPU_CORE == CPU_ARCHTYPE_8086
+			case 0x07:										/* Alias of PUSH Ev (8086) */
+#endif
 			case 0x06:										/* PUSH Ev */
+#if CPU_CORE == CPU_ARCHTYPE_8086
+				if (rm == 0xf4 || rm == 0xfc) {Push_16(reg_sp-2u);break;}	/* PUSH SP, see 54h */
+#endif
 				if (rm >= 0xc0 ) {GetEArw;Push_16(*earw);}
 				else {GetEAa;Push_16(LoadMw(eaa));}
 				break;

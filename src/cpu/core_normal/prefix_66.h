@@ -694,7 +694,6 @@
 				}
 			case 0x03:											/* NEG Ed */
 				{
-					lflags.type=t_NEGd;
 					if (rm >= 0xc0 ) {
 							GetEArd;lf_var1d=*eard;lf_resd=0-lf_var1d;
 						*eard=lf_resd;
@@ -702,6 +701,7 @@
 						GetEAa;lf_var1d=LoadMd(eaa);lf_resd=0-lf_var1d;
 							SaveMd(eaa,lf_resd);
 					}
+					lflags.type=t_NEGd;	/* after the operand access: a fault leaves the flags as they were */
 					break;
 				}
 			case 0x04:											/* MUL EAX,Ed */

@@ -20,6 +20,9 @@ static INLINE uint8_t ModRmReg(uint8_t modrm) { return (modrm>>3)&7; }
 
 template <typename Address, typename ReadByte>
 static INLINE bool CPU_LockPrefixValid(Address ip, ReadByte read_byte) {
+	/* up to the 286, LOCK is allowed with any instruction (checked on a real 286) */
+	if (CPU_ArchitectureType < CPU_ARCHTYPE_386) return true;
+
 	uint8_t opcode;
 	do {
 		opcode=read_byte(ip++);

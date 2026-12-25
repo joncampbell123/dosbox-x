@@ -1103,7 +1103,7 @@ typedef PhysPt (*EA_LookupHandler)(void);
 # define EATable EATable8086
 # include "table_ea_8086.h"
 #else
-# ifndef CPU_OMIT_8086
+# if !defined(CPU_OMIT_8086) && CPU_CORE >= CPU_ARCHTYPE_386
 #  include "table_ea_8086.h"
 # endif
 # include "table_ea.h"

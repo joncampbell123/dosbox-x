@@ -16,14 +16,14 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-/* Magic limit value that disables segment limit checks */
-/* 8086/80186/286 cores: Magic limit is 64KB - 1 */
-/* All other cores (386 and up): Magic limit is 4GB - 1 */
-#if CPU_CORE <= CPU_ARCHTYPE_286
-#define EANoSegmentLimitMagic 0xFFFFul
-#else
-#define EANoSegmentLimitMagic 0xFFFFFFFFul
+#ifndef STACK_POP_CHECK_286
+#define STACK_POP_CHECK_286(n)	((void)0)
 #endif
+
+/* Magic limit value that disables segment limit checks */
+/* 4GB - 1. There is none for the 286: a real one raises the exception for a word at offset FFFFh
+ * (a 286 segment never has a limit of 4GB - 1). */
+#define EANoSegmentLimitMagic 0xFFFFFFFFul
 
 #define GetEAa												\
 	PhysPt eaa=EALookupTable[rm]();									\
@@ -32,6 +32,21 @@
 #define GetEAa8086												\
 	PhysPt eaa=EATable8086[rm]();									\
 	(void)eaa
+
+/* Address of the second word of a memory operand of two words (far pointers, BOUND), eaa is the first.
+ * Up to the 286 the offset wraps from FFFEh to 0 (checked on a real 8086 and 286). */
+#if CPU_CORE == CPU_ARCHTYPE_8086
+static INLINE PhysPt EASecondWord(const PhysPt eaa) {
+	last_ea86_offset+=2;		/* LoadMw checks it for a word at FFFFh */
+	return last_ea86_offset < 2 ? (PhysPt)(eaa+2u-0x10000u) : (PhysPt)(eaa+2u);
+}
+#elif CPU_CORE == CPU_ARCHTYPE_286
+static INLINE PhysPt EASecondWord(const PhysPt eaa) {
+	return (core.ea_seg != CORE_EA_NONE && (uint32_t)(eaa-SegPhys((SegNames)core.ea_seg)) >= 0xfffeu) ? (PhysPt)(eaa+2u-0x10000u) : (PhysPt)(eaa+2u);
+}
+#else
+#define EASecondWord(eaa) ((eaa)+2u)
+#endif
 
 #define GetEAaNDEF											\
 	PhysPt eaa;											\

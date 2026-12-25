@@ -167,7 +167,7 @@ static INLINE uint8_t Fetchb() {
 }
 
 static INLINE uint16_t Fetchw() {
-	uint16_t temp=LoadMw(core.cseip);
+	uint16_t temp=mem_readw_inline(core.cseip);	/* not LoadMw: last_ea86_offset belongs to the operand */
 	core.cseip+=2;
 	return temp;
 }
