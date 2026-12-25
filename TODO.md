@@ -135,6 +135,8 @@ Goal: make the full core compatible enough to run Windows 95.
   (IDL depends on timing).
 - Windows 98 powered off with the "not shut down cleanly" flag of its FAT still
   set in 3 of 13 runs on core=full (0 of 2 on the normal core), not looked into.
+  Not only the full core: also 3 of 10 runs on dynamic_x86 with the computer busy
+  (cputype=pentium_iii). One of 25 runs there hung while shutting down.
 - [x] Handle guest page faults: a page fault during an instruction must raise
   #PF in the guest and restart the instruction, as the normal core does.
   Done in c869b10c6: on a page fault the full core restores EFLAGS with the
@@ -148,8 +150,10 @@ Goal: make the full core compatible enough to run Windows 95.
 Found with MMX of src/tools/cputest, normal core compared with KVM (the host's
 CPU), 2026-12-24:
 
-- SSE2 double precision instructions do not set the exception flags of MXCSR
-  (the results are right, SSE does set them).
+- [x] SSE2 double precision instructions did not set the exception flags of MXCSR,
+  2026-12-24. They also ignored its rounding mode and FTZ and never raised #XM.
+  The software arithmetic of sse_fp.cpp does double as well now, checked against
+  the host's CPU (360 million random operations).
 - [x] The SSE2 integer instructions (66h and an MMX opcode) did not check CR0.TS
   and CR0.EM, 2026-12-24: no #NM, so an OS that switches the FPU state lazily
   could mix up the XMM registers of two programs. Invalid forms (like the memory
@@ -159,7 +163,10 @@ CPU), 2026-12-24:
 - 66 0F AE /0 runs as FXSAVE, it is #UD on the host's CPU.
 - PUNPCKLBW/WD/DQ read 8 bytes from memory, the MMX forms should read 4 (segment
   limit).
-- CMPPD and CMPSD with an immediate above 7 are #UD, the CPU ignores bits 3-7.
+- [x] CMPPD and CMPSD with an immediate above 7 were #UD, 2026-12-24: the CPU
+  ignores bits 3-7.
+- FNINIT on dynamic_x86 does not clear the pointers to the last x87 instruction
+  (FOP, FIP, FCS, FDP, FDS), which a later FXSAVE stores: the AE row of MMX.
 
 ## Dynamic x86 core (core=dynamic_x86) speed
 
