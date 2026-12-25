@@ -1217,6 +1217,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\cpu\core_normal.cpp" />
     <ClCompile Include="..\src\cpu\core_normal_286.cpp" />
     <ClCompile Include="..\src\cpu\core_normal_8086.cpp" />
+    <ClCompile Include="..\src\cpu\core_v20.cpp" />
     <ClCompile Include="..\src\cpu\core_prefetch.cpp" />
     <ClCompile Include="..\src\cpu\core_prefetch_286.cpp" />
     <ClCompile Include="..\src\cpu\core_prefetch_8086.cpp" />

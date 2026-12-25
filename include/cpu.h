@@ -39,6 +39,7 @@
 #define CPU_ARCHTYPE_MIXED			0xfe
 #define CPU_ARCHTYPE_8086			0x05
 #define CPU_ARCHTYPE_80186			0x15
+#define CPU_ARCHTYPE_V20			0x16	/* NEC V20: 80186 instructions, 8086 bus and flags (core_v20.cpp) */
 #define CPU_ARCHTYPE_286			0x25
 #define CPU_ARCHTYPE_386			0x35
 #define CPU_ARCHTYPE_486OLD			0x40
@@ -55,6 +56,10 @@
 #define FPU_ARCHTYPE_387			0x30
 #define FPU_ARCHTYPE_BEST			0xfe
 #define FPH_ARCHTYPE_EXPERIMENTAL		0xff
+
+/* NEC V20: IRET and POPF may change the mode flag (MD, bit 15 of the flags: 0 in 8080 mode). Only from
+ * BRKEM to RETEM, otherwise MD stays 1. */
+extern bool CPU_V20_MDWriteEnable;
 
 /* CPU Cycle Timing */
 extern cpu_cycles_count_t CPU_Cycles;
@@ -170,6 +175,8 @@ Bits CPU_Core286_Normal_Trap_Run(void);
 
 Bits CPU_Core8086_Normal_Run(void);
 Bits CPU_Core8086_Normal_Trap_Run(void);
+Bits CPU_CoreV20_Run(void);
+Bits CPU_CoreV20_Trap_Run(void);
 
 Bits CPU_Core286_Prefetch_Run(void);
 
@@ -237,6 +244,7 @@ bool CPU_PUSHF(Bitu use32);
 bool CPU_CLI(void);
 bool CPU_STI(void);
 bool CPU_STI_SliceEnd(bool if_before);
+bool CPU_IsHLTed(void);
 
 bool CPU_IO_Exception(Bitu port,Bitu size);
 

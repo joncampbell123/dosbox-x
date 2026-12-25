@@ -12563,7 +12563,7 @@ private:
             config |= 0x40;
 
             // Bit 12 is "game I/O attached" for PCJr, Tandy and PC/XT, and 0 (not used) for PC/AT
-            if ((CPU_ArchitectureType == CPU_ARCHTYPE_8086) && (joytype != JOY_NONE))
+            if ((CPU_ArchitectureType == CPU_ARCHTYPE_8086 || CPU_ArchitectureType == CPU_ARCHTYPE_V20) && (joytype != JOY_NONE))
                 config |= 0x1000;
 
             mem_writew(BIOS_CONFIGURATION,config);
@@ -13462,6 +13462,9 @@ startfunction:
             switch (CPU_ArchitectureType) {
                 case CPU_ARCHTYPE_8086:
                     cpuType = "8086";
+                    break;
+                case CPU_ARCHTYPE_V20:
+                    cpuType = "NEC V20";
                     break;
                 case CPU_ARCHTYPE_80186:
                     cpuType = "80186";

@@ -138,6 +138,11 @@ Next version:
     exception that it had left unmasked before (for example with
     FNSTENV) and then cleared it with FNCLEX or FNINIT: IRQ 13 stayed
     raised.
+  - [AI] Added cputype=v20, the NEC V20: an 8086 with the instructions
+    of the 80186, NEC's own (bit operations, bit fields, packed BCD
+    strings, REPC and REPNC) and the mode that runs 8080 code (BRKEM,
+    CALLN, RETEM). Results and flags match 3 million instructions
+    recorded from a real V20.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

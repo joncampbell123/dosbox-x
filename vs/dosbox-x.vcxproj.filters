@@ -270,6 +270,9 @@
     <ClCompile Include="..\src\cpu\core_normal_8086.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\cpu\core_v20.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\cpu\core_prefetch.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>

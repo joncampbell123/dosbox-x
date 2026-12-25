@@ -167,6 +167,7 @@ src/cpu/core_simple.cpp     Simple CPU core (core=simple). Uses normal core head
                             from memory outside the valid range of system memory.
 
 src/cpu/core_prefetch.cpp   Prefetch CPU core (cputype=*_prefetch). Uses normal core header files.
+src/cpu/core_v20.cpp        NEC V20 CPU core (cputype=v20), including its 8080 mode. Does not use the normal core header files.
                             This core should be used for any application that is dependent
                             on CPU prefetch including anti-debugger, copy protection, or
                             self modifying code.

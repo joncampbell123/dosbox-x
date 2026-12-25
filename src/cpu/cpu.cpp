@@ -339,6 +339,10 @@ void menu_update_cputype(void) {
         check(CPU_ArchitectureType == CPU_ARCHTYPE_8086 && (cpudecoder == &CPU_Core8086_Prefetch_Run)).
         enable(allow_prefetch && allow_pre386).
         refresh_item(mainMenu);
+    mainMenu.get_item("cputype_v20").
+        check(CPU_ArchitectureType == CPU_ARCHTYPE_V20).
+        enable(allow_pre386).
+        refresh_item(mainMenu);
     mainMenu.get_item("cputype_80186").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_80186 && (cpudecoder != &CPU_Core286_Prefetch_Run)).
         enable(allow_pre386).
@@ -408,6 +412,8 @@ const char *GetCPUType() {
         return "8086";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_8086 && (cpudecoder == &CPU_Core8086_Prefetch_Run))
         return "8086 Prefetch";
+    else if (CPU_ArchitectureType == CPU_ARCHTYPE_V20)
+        return "NEC V20";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_80186 && (cpudecoder != &CPU_Core286_Prefetch_Run))
         return "80186";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_80186 && (cpudecoder == &CPU_Core286_Prefetch_Run))
@@ -512,6 +518,7 @@ void menu_update_core(void) {
         check(cpudecoder == &CPU_Core_Normal_Run ||
               cpudecoder == &CPU_Core286_Normal_Run ||
               cpudecoder == &CPU_Core8086_Normal_Run ||
+              cpudecoder == &CPU_CoreV20_Run ||
               cpudecoder == &CPU_Core_Prefetch_Run ||
               cpudecoder == &CPU_Core286_Prefetch_Run ||
               cpudecoder == &CPU_Core8086_Prefetch_Run).
@@ -523,6 +530,7 @@ void menu_update_core(void) {
                (cpudecoder != &CPU_Core286_Prefetch_Run) &&
                (cpudecoder != &CPU_Core8086_Prefetch_Run) &&
                (cpudecoder != &CPU_Core286_Normal_Run) &&
+               (cpudecoder != &CPU_CoreV20_Run) &&
                (cpudecoder != &CPU_Core8086_Normal_Run)).
         refresh_item(mainMenu);
     mainMenu.get_item("mapper_full").
@@ -531,6 +539,7 @@ void menu_update_core(void) {
                (cpudecoder != &CPU_Core286_Prefetch_Run) &&
                (cpudecoder != &CPU_Core8086_Prefetch_Run) &&
                (cpudecoder != &CPU_Core286_Normal_Run) &&
+               (cpudecoder != &CPU_CoreV20_Run) &&
                (cpudecoder != &CPU_Core8086_Normal_Run)).
         refresh_item(mainMenu);
 #endif
@@ -543,6 +552,7 @@ void menu_update_core(void) {
                (cpudecoder != &CPU_Core286_Prefetch_Run) &&
                (cpudecoder != &CPU_Core8086_Prefetch_Run) &&
                (cpudecoder != &CPU_Core286_Normal_Run) &&
+               (cpudecoder != &CPU_CoreV20_Run) &&
                (cpudecoder != &CPU_Core8086_Normal_Run)).
         refresh_item(mainMenu);
 #endif
@@ -555,6 +565,7 @@ void menu_update_core(void) {
                (cpudecoder != &CPU_Core286_Prefetch_Run) &&
                (cpudecoder != &CPU_Core8086_Prefetch_Run) &&
                (cpudecoder != &CPU_Core286_Normal_Run) &&
+               (cpudecoder != &CPU_CoreV20_Run) &&
                (cpudecoder != &CPU_Core8086_Normal_Run)).
         refresh_item(mainMenu);
 #endif
@@ -806,8 +817,15 @@ void CPU_SetFlags(Bitu word,Bitu mask) {
 	 * For more information read about the Intel CPU detection algorithm and other bits of info:
 	 * [http://www.rcollins.org/ddj/Sep96/Sep96.html] */
 
+	/* NEC V20: bits 12-14 are always set, bit 15 is the mode flag */
+	if (CPU_ArchitectureType == CPU_ARCHTYPE_V20) {
+		const Bitu md = (CPU_V20_MDWriteEnable && (mask & 0x8000U)) ? (word & 0x8000U) :
+			(CPU_V20_MDWriteEnable ? (reg_flags & 0x8000U) : 0x8000U);
+		word = (word & ~0x8000U) | 0x7000U | md;
+		mask |= 0xF000U;
+	}
 	/* 8086: bits 12-15 cannot be zeroed */
-	if (CPU_ArchitectureType <= CPU_ARCHTYPE_80186) {
+	else if (CPU_ArchitectureType <= CPU_ARCHTYPE_80186) {
 		/* update mask and word to ensure bits 12-15 are set */
 		word |= 0xF000U;
 		mask |= 0xF000U;
@@ -1872,6 +1890,7 @@ void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 		CPU_Push16(oldeip);
 		SETFLAGBIT(IF,false);
 		SETFLAGBIT(TF,false);
+		if (CPU_ArchitectureType == CPU_ARCHTYPE_V20) reg_flags |= 0x8000u;	/* from 8080 to native mode */
 		/* Get the new CS:IP from vector table */
 		PhysPt base=cpu.idt.GetBase();
 		reg_eip=mem_readw((PhysPt)(base+(num << 2)));
@@ -4652,6 +4671,8 @@ public:
 			set_text("8086").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_8086_prefetch").
 			set_text("8086 with prefetch").set_callback_function(CpuType_ByName);
+		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_v20").
+			set_text("NEC V20").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_80186").
 			set_text("80186").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_80186_prefetch").
@@ -4913,6 +4934,9 @@ public:
 			} else {
 				E_Exit("prefetch queue emulation requires the normal core setting.");
 			}
+		} else if (cputype == "v20") {
+			CPU_ArchitectureType = CPU_ARCHTYPE_V20;
+			cpudecoder=&CPU_CoreV20_Run;
 		} else if (cputype == "80186") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_80186;
 			cpudecoder=&CPU_Core286_Normal_Run;
@@ -5144,6 +5168,8 @@ public:
 			}
 		}
 
+		if (CPU_ArchitectureType != CPU_ARCHTYPE_V20) CPU_V20_MDWriteEnable = false;
+
 		pcpu_type = CPU_ArchitectureType;
 
 		if (CPU_ArchitectureType>=CPU_ARCHTYPE_486NEW) CPU_extflags_toggle=(FLAG_ID|FLAG_AC);
@@ -5310,6 +5336,8 @@ void CPU_ShutDown(Section* sec) {
 
 void CPU_OnReset(Section* sec) {
     (void)sec;//UNUSED
+
+	CPU_V20_MDWriteEnable=false;
 	CPU_SyncState();
 	CPU_Exception_Level_Reset();
 
@@ -5458,6 +5486,8 @@ uint16_t CPU_FindDecoderType( CPU_Decoder *decoder )
 #if(C_DYNREC)
 	else if( cpudecoder == &CPU_Core_Dynrec_Trap_Run ) decoder_idx = 102;
 #endif
+	else if( cpudecoder == &CPU_CoreV20_Run ) decoder_idx = 6;
+	else if( cpudecoder == &CPU_CoreV20_Trap_Run ) decoder_idx = 103;
 	else if( cpudecoder == &HLT_Decode ) decoder_idx = 200;
 
 
@@ -6242,4 +6272,16 @@ void setBytes(std::istream& stream) override
     PAGING_ClearTLB(); /* CR4.PSE changes how the page tables are read */
 }
 } dummy_system;
+
+/* the state of the NEC V20 besides its registers; states saved before it existed do not have it */
+class SerializeCPUV20 : public SerializeGlobalPOD
+{
+public:
+SerializeCPUV20() : SerializeGlobalPOD("CPU_V20")
+{
+    registerPOD(CPU_V20_MDWriteEnable);
+}
+
+bool optional() const override { return true; }
+} dummy_v20;
 }
