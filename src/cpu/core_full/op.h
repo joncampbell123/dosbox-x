@@ -642,21 +642,27 @@ switch (inst.code.op) {
 		Core_SegLimitCheck(inst.rm_seg,inst.rm_eaa,8u,true);
 		CPU_CMPXCHG8B(inst.rm_eaa);
 		break;
-	case O_CMPXCHG:
-		if (CPU_ArchitectureType<CPU_ARCHTYPE_486NEW) goto illegalopcode;
-		{
-			/* the flags are those of CMP EAX,dest (all arithmetic flags, not just ZF) */
-			const uint32_t dest=inst_op1_d;
-			if (dest==reg_eax) {
-				inst_op1_d=reg_32(inst.rm_index);
-				if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
-			} else {
-				if (inst.rm<0xc0) SaveMd(inst.rm_eaa,inst_op1_d);	// early write-pf
-			}
-			lf_var1d=reg_eax;lf_var2d=dest;lf_resd=lf_var1d-lf_var2d;lflags.type=t_CMPd;
-			if (dest!=reg_eax) reg_eax=dest;
-		}
-		break;
+	/* CMPXCHG: the flags are those of CMP accumulator,dest (all arithmetic flags, not just ZF). The
+	 * destination is written in any case, and first: a page fault restarts the instruction. */
+#define FULL_CMPXCHG(sz,bits,acc,save,arch)										\
+		if (CPU_ArchitectureType<arch) goto illegalopcode;							\
+		{																			\
+			const uint##bits##_t dest=inst_op1_##sz;								\
+			const uint##bits##_t val=(dest==acc) ? reg_##bits(inst.rm_index) : dest;	\
+			if (inst.rm<0xc0) save(inst.rm_eaa,val);								\
+			lf_var1##sz=acc;lf_var2##sz=dest;										\
+			lf_res##sz=(uint##bits##_t)(lf_var1##sz-lf_var2##sz);lflags.type=t_CMP##sz;	\
+			if (dest!=acc) acc=dest;												\
+			else if (inst.rm>=0xc0) reg_##bits(inst.rm_eai)=val;					\
+		}																			\
+		goto nextopcode
+	case O_CMPXCHGb:
+		FULL_CMPXCHG(b,8,reg_al,SaveMb,CPU_ARCHTYPE_486OLD);
+	case O_CMPXCHGw:
+		FULL_CMPXCHG(w,16,reg_ax,SaveMw,CPU_ARCHTYPE_486OLD);
+	case O_CMPXCHGd:
+		FULL_CMPXCHG(d,32,reg_eax,SaveMd,CPU_ARCHTYPE_486NEW);
+#undef FULL_CMPXCHG
 	case O_FPU:
 #if C_FPU
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(inst.code.save,inst.rm)) goto illegalopcode;

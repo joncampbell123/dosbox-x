@@ -3,8 +3,8 @@
 ; (2, 3) for an instruction that reads and then writes its operand, and a read (0) if it only reads.
 ; Then the same with 16-bit addresses and a segment prefix, operands across two pages, and code whose
 ; next byte is on the not present page (0, a read).
-; The lines after these are results of instructions that change little: ARPL, and shifts by a count that is
-; a multiple of 32: the dword in memory, EAX, and the flags, with all of them set and clear before.
+; The lines after these are results of ARPL, shifts by a count that is a multiple of 32, and CMPXCHG:
+; the dword in memory, EAX, and the flags, with all of them set and clear before.
 ; nasm -f bin -o PFERR.COM pferr.asm. Plain DOS (real mode, no EMM386), 4 MB, 486 or later.
 	cpu 586
 	org 100h
@@ -423,6 +423,96 @@ fetch:	mov	dword [ebx+err],80h
 	shld eax,ecx,32
 	ret
 .s36:
+	R "cmpxchg [ebp],cl",cmpxchg [ebp],cl
+	R "mov al,70h; cmpxchg [ebp],cl",call .r101
+	jmp	.s101
+.r101:	mov al,70h
+	cmpxchg [ebp],cl
+	ret
+.s101:
+	R "cmpxchg [ebp],cx",cmpxchg [ebp],cx
+	R "mov ax,5670h; cmpxchg [ebp],cx",call .r103
+	jmp	.s103
+.r103:	mov ax,5670h
+	cmpxchg [ebp],cx
+	ret
+.s103:
+	R "cmpxchg [ebp],ecx",cmpxchg [ebp],ecx
+	R "mov eax,[ebp]; cmpxchg [ebp],ecx",call .r105
+	jmp	.s105
+.r105:	mov eax,[ebp]
+	cmpxchg [ebp],ecx
+	ret
+.s105:
+	R "mov al,70h; cmpxchg [ebp],ah",call .r106
+	jmp	.s106
+.r106:	mov al,70h
+	cmpxchg [ebp],ah
+	ret
+.s106:
+	R "cmpxchg ah,cl",cmpxchg ah,cl
+	R "cmpxchg al,cl",cmpxchg al,cl
+	R "cmpxchg ax,cx",cmpxchg ax,cx
+	R "cmpxchg eax,ecx",cmpxchg eax,ecx
+	R "cmpxchg cl,dl; mov [ebp],ecx",call .r111
+	jmp	.s111
+.r111:	cmpxchg cl,dl
+	mov [ebp],ecx
+	ret
+.s111:
+	R "mov al,cl; cmpxchg cl,dl; mov [ebp],ecx",call .r112
+	jmp	.s112
+.r112:	mov al,cl
+	cmpxchg cl,dl
+	mov [ebp],ecx
+	ret
+.s112:
+	R "mov al,ch; cmpxchg ch,dl; mov [ebp],ecx",call .r113
+	jmp	.s113
+.r113:	mov al,ch
+	cmpxchg ch,dl
+	mov [ebp],ecx
+	ret
+.s113:
+	R "cmpxchg cx,dx; mov [ebp],ecx",call .r114
+	jmp	.s114
+.r114:	cmpxchg cx,dx
+	mov [ebp],ecx
+	ret
+.s114:
+	R "mov ax,cx; cmpxchg cx,dx; mov [ebp],ecx",call .r115
+	jmp	.s115
+.r115:	mov ax,cx
+	cmpxchg cx,dx
+	mov [ebp],ecx
+	ret
+.s115:
+	R "cmpxchg ecx,edx; mov [ebp],ecx",call .r116
+	jmp	.s116
+.r116:	cmpxchg ecx,edx
+	mov [ebp],ecx
+	ret
+.s116:
+	R "mov eax,ecx; cmpxchg ecx,edx; mov [ebp],ecx",call .r117
+	jmp	.s117
+.r117:	mov eax,ecx
+	cmpxchg ecx,edx
+	mov [ebp],ecx
+	ret
+.s117:
+	R "lock cmpxchg [ebp],cl",lock cmpxchg [ebp],cl
+	R "mov ax,5670h; lock cmpxchg [ebp],dx",call .r119
+	jmp	.s119
+.r119:	mov ax,5670h
+	lock cmpxchg [ebp],dx
+	ret
+.s119:
+	R "mov al,56h; cmpxchg [ebp+1],dl",call .r120
+	jmp	.s120
+.r120:	mov al,56h
+	cmpxchg [ebp+1],dl
+	ret
+.s120:
 	mov	dword [edi],0
 	jmp	finish
 
