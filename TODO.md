@@ -511,9 +511,12 @@ cache stubs 4%. Candidates, largest first:
   - [x] LTR with a null selector must raise #GP(0) (Intel manual), CPU_LTR() accepted it, 2026-12-25.
     The error codes of LTR and LLDT had the RPL bits, and SLDT gave 0 after LLDT with selector 1 to 3.
     Test: src/tools/cputest/ltrsel.asm, the same result on KVM.
-  - [ ] From reading the code: GetDescriptor() (cpu.h) only compares the first byte of a descriptor
-    with the limit of the GDT or LDT, the CPU raises #GP if any of the 8 bytes is beyond it. A task
-    switch to a TSS with a null LDT selector keeps the old LDT.
+  - [x] GetDescriptor() (cpu.h) only compared the first byte of a descriptor with the limit of the
+    GDT, IDT or LDT, the CPU raises #GP if any of the 8 bytes is beyond it, 2026-12-25. A task switch
+    to a TSS with a null LDT selector kept the old LDT, and one to a virtual 8086 task never loaded
+    the LDT. Test: src/tools/cputest/dtlimit.asm, the same result on KVM.
+  - [ ] A task switch to a TSS with an invalid LDT selector must raise #TS in the new task, the
+    emulated cores keep the old LDT. Invalid CS, SS and so on end DOSBox-X (E_Exit) instead of #TS.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
