@@ -515,8 +515,13 @@ cache stubs 4%. Candidates, largest first:
     GDT, IDT or LDT, the CPU raises #GP if any of the 8 bytes is beyond it, 2026-12-25. A task switch
     to a TSS with a null LDT selector kept the old LDT, and one to a virtual 8086 task never loaded
     the LDT. Test: src/tools/cputest/dtlimit.asm, the same result on KVM.
-  - [ ] A task switch to a TSS with an invalid LDT selector must raise #TS in the new task, the
-    emulated cores keep the old LDT. Invalid CS, SS and so on end DOSBox-X (E_Exit) instead of #TS.
+  - [x] A task switch to a TSS with an invalid LDT, SS or data segment selector ignored the error, and
+    one with an invalid CS ended DOSBox-X, 2026-12-25. They raise #TS, #NP or #SS in the new task now,
+    as the Intel and AMD manuals say. LLDT accepted a selector of the LDT itself. Test:
+    src/tools/cputest/tsfault.asm. KVM is no reference for this: it emulates task switches in software,
+    raises #GP, and core=kvm stays in a loop if a CALL switches to such a task.
+  - [ ] An invalid TSS still ends DOSBox-X (E_Exit in CPU_SwitchTask()): not a TSS, busy for JMP, CALL
+    and INT (#GP), not busy or a wrong back link for IRET (#TS). The limit of the TSS is not checked.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
