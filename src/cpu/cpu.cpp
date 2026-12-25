@@ -5693,34 +5693,24 @@ undefined:
 /* NTS: Hopefully by implementing this Windows ME can stop randomly crashing when cputype=pentium */
 /* NTS: Linux kernels compiled for "i686" rely on this instruction too. */
 void CPU_CMPXCHG8B(PhysPt eaa) {
-	uint32_t hi,lo;
+	/* The operand is written in any case, with the old value if the comparison fails: a read-only page
+	 * faults even then. Check the page or both pages first, a page fault must not come between the two
+	 * writes: the instruction restarts, and would compare with the half that is already exchanged. */
+	PAGING_CheckWritable(eaa,false);
+	if ((eaa & 0xfffu) > 0xff8u) PAGING_CheckWritable((eaa & ~0xfffu) + 0x1000u,false);
 
-	/* NTS: We assume that, if reading doesn't cause a page fault, writing won't either */
-	lo = (uint32_t)mem_readd(eaa);
-	hi = (uint32_t)mem_readd(eaa+(PhysPt)4);
-
-#if 0 // it works, shut up now
-	LOG_MSG("Experimental CMPXCHG8B implementation executed. EDX:EAX=0x%08lx%08lx ECX:EBX=0x%08lx%08lx EA=0x%08lx MEM64=0x%08lx%08lx",
-		(unsigned long)reg_edx,
-		(unsigned long)reg_eax,
-		(unsigned long)reg_ecx,
-		(unsigned long)reg_ebx,
-		(unsigned long)eaa,
-		(unsigned long)hi,
-		(unsigned long)lo);
-#endif
+	const uint32_t lo = (uint32_t)mem_readd(eaa);
+	const uint32_t hi = (uint32_t)mem_readd(eaa+(PhysPt)4);
 
 	/* Compare EDX:EAX with 64-bit DWORD at memaddr 'eaa'.
 	 * if they match, ZF=1 and write ECX:EBX to memaddr 'eaa'.
 	 * else, ZF=0 and load memaddr 'eaa' into EDX:EAX */
+	const bool equal = (reg_edx == hi && reg_eax == lo);
+	mem_writed(eaa,          equal ? reg_ebx : lo);
+	mem_writed(eaa+(PhysPt)4,equal ? reg_ecx : hi);
 	FillFlags();
-	if (reg_edx == hi && reg_eax == lo) {
-		mem_writed(eaa,          reg_ebx);
-		mem_writed(eaa+(PhysPt)4,reg_ecx);
-		SETFLAGBIT(ZF,true);
-	}
-	else {
-		SETFLAGBIT(ZF,false);
+	SETFLAGBIT(ZF,equal);
+	if (!equal) {
 		reg_eax = lo;
 		reg_edx = hi;
 	}

@@ -67,6 +67,10 @@ Next version:
   - [AI] CMOVcc reads its memory operand even if the condition is false,
     like a real CPU, so page faults and segment limit violations are no
     longer missed. CMPXCHG8B checks the segment limit.
+  - [AI] CMPXCHG8B writes its operand back when the values differ, like
+    a real CPU, so a read-only page causes a page fault. If the operand
+    crosses into a page that is not writable, the page fault comes
+    before anything is written; the exchange was lost before.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
