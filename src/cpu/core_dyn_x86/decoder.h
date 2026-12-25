@@ -57,6 +57,9 @@ static struct DynDecodeDynX86 {
 	bool big_addr;
 	bool ea_check;			/* dyn_fill_ea added a segment base: memory accesses through ea_reg get a limit check */
 	uint8_t ea_seg;			/* segment register of that operand */
+	uint32_t fpu_last_insn;	/* fpu_last.insn after the last x87 instruction, 0: none in this block */
+	bool fpu_last_ip;		/* this block has stored the CS:EIP of fpu_last */
+	uint8_t fpu_last_seg;	/* the segment in fpu_last.ds and ds_base, 0xFF: not stored by this block */
 	DynReg * ea_reg;
 	REP_Type rep;
 	Bitu cycles;
@@ -314,7 +317,13 @@ static bool decode_fetchd_imm(Bitu & val) {
 }
 
 
+/* store fpu_last.insn (dyn_fpu_last_instruction), on every way out of the block */
+static void dyn_fpu_last_flush(void) {
+	if (decode.fpu_last_insn) gen_save_host_direct(&fpu_last.insn,decode.fpu_last_insn);
+}
+
 static void dyn_reduce_cycles(void) {
+	dyn_fpu_last_flush();
 	gen_protectflags();
 	if (!decode.cycles) decode.cycles++;
 	gen_dop_word_imm(DOP_SUB,true,DREG(CYCLES),decode.cycles);
@@ -384,6 +393,7 @@ static struct {
 	uint32_t eip_change;
 	Bitu cycles;
 	uint8_t * return_pos;
+	uint32_t fpu_last_insn;		// decode.fpu_last_insn here
 	void * coproc_check;		// coproc_exception: the C check that sets cpu.exception
 	pagefault_restore pf_restore;
 #ifdef DYN_DEBUG_PAGEFAULT
@@ -442,7 +452,7 @@ static void dyn_check_bool_exception(DynReg * check) {
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=db_exception;
 	save_info[used_save_info].pf_restore=decode.pf_restore;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
 static void dyn_check_bool_exception_al(void) {
@@ -455,7 +465,7 @@ static void dyn_check_bool_exception_al(void) {
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=db_exception;
 	save_info[used_save_info].pf_restore=decode.pf_restore;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
 #ifdef X86_DYNFPU_DH_ENABLED
@@ -468,12 +478,11 @@ static void dyn_check_bool_normal_al(void) {
 	save_info[used_save_info].eip_change=decode.code-decode.code_start;
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=normal;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
-static void dyn_dh_fpu_post_instruction(uint16_t opcode = 0) {
-	gen_call_function((void *)&dh_fpu_update_mode, "%Id%Id",
-	                  decode.op_start - decode.code_start, opcode);
+static void dyn_dh_fpu_post_instruction(void) {
+	gen_call_function((void *)&dh_fpu_update_mode, "");
 	gen_call_function((void *)&dh_fpu_take_numeric_exception, "");
 	dyn_check_bool_exception_al();
 	gen_call_function((void *)&dh_fpu_mode_change_pending, "");
@@ -494,7 +503,7 @@ static void dyn_check_irqrequest(void) {
 	save_info[used_save_info].eip_change=decode.code-decode.code_start;
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=normal;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
 /* end the block after an IN or OUT instruction that raised an NMI (CPU_Raise_NMI()), so the NMI
@@ -509,16 +518,15 @@ static void dyn_check_nmirequest(void) {
 	save_info[used_save_info].eip_change=decode.code-decode.code_start;
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=normal;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
-static void dyn_fpu_post_instruction(uint16_t opcode) {
+static void dyn_fpu_post_instruction(void) {
 	decode.pf_restore.dword = 0;		// the instruction is complete
-	gen_call_function((void *)&FPU_NumericExceptionWithContext, "%Id%Id",
-	                  decode.op_start - decode.code_start, opcode);
+	gen_call_function((void *)&FPU_NumericException, "");
 	dyn_check_bool_exception_al();
 #ifdef X86_DYNFPU_DH_ENABLED
-	if (dyn_dh_fpu.dh_fpu_allowed) dyn_dh_fpu_post_instruction(opcode);
+	if (dyn_dh_fpu.dh_fpu_allowed) dyn_dh_fpu_post_instruction();
 #endif
 	dyn_check_irqrequest();
 }
@@ -542,7 +550,7 @@ static void dyn_coproc_check_inline(void * check) {
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].coproc_check=check;
 	save_info[used_save_info].type=coproc_exception;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
 static void dyn_fpu_pre_instruction(void) {
@@ -564,7 +572,7 @@ static void dyn_check_trapflag(void) {
 	save_info[used_save_info].eip_change=decode.code-decode.code_start;
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=trap;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
 /* after STI: if an interrupt is waiting, leave the block and let the normal core run the next
@@ -579,7 +587,7 @@ static void dyn_check_sti_irq(void) {
 	save_info[used_save_info].eip_change=decode.code-decode.code_start;
 	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 	save_info[used_save_info].type=sti_irq;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
 static void dyn_check_pagefault(void) {
@@ -595,7 +603,7 @@ static void dyn_check_pagefault(void) {
 #ifdef DYN_DEBUG_PAGEFAULT
 	save_info[used_save_info].debug_message=decode.debug_message;
 #endif
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 }
 
 static void dyn_save_stack_for_pagefault(void) {
@@ -683,6 +691,11 @@ static void dyn_fill_blocks(void) {
 	for (Bitu sct=0; sct<used_save_info; sct++) {
 		const uint8_t* const stub_start=cache.pos;
 		gen_fill_branch_long(save_info[sct].branch_pos);
+		if (save_info[sct].type != fpu_restore) {	// that one returns to the block
+			decode.fpu_last_insn=save_info[sct].fpu_last_insn;
+			dyn_fpu_last_flush();
+		}
+		decode.fpu_last_insn=0;
 		switch (save_info[sct].type) {
 			case db_exception:
 				dyn_loadstate(&save_info[sct].state);
@@ -1784,6 +1797,60 @@ static INLINE void dyn_get_modrm(void) {
 	decode.modrm.rm=(decode.modrm.val & 7);
 }
 
+/* fpu_last (fpu.h), the last x87 instruction and memory operand. The opcode and the offset of the
+ * instruction are only noted here and stored on the way out of the block (dyn_fpu_last_flush); the
+ * address of an operand is stored at once; CS:EIP of the block and the segment of the operand only when
+ * the block has not done so since the last instruction that reads or replaces them. This comes before
+ * the instruction: when that has a page fault, the record is already the one of the instruction that
+ * will be run again. */
+static INLINE void dyn_fpu_last_forget(void) {
+	decode.fpu_last_insn=0;
+	decode.fpu_last_ip=false;
+	decode.fpu_last_seg=0xFFu;
+}
+
+static INLINE void dyn_fpu_last_forget_seg(const unsigned int seg) {
+	if (decode.fpu_last_seg == seg) decode.fpu_last_seg=0xFFu;
+}
+
+static void dyn_fpu_last_instruction(const unsigned int esc) {
+	if (FPU_AccessesPointers(esc,decode.modrm.val)) {
+		dyn_fpu_last_flush();
+		dyn_fpu_last_forget();
+	}
+	if (!FPU_UpdatesPointers(esc,decode.modrm.val)) return;
+	if (!decode.fpu_last_ip) {
+		gen_load_host(&reg_eip,DREG(TMPB),4);
+		gen_save_host(&fpu_last.eip,DREG(TMPB),4);
+		gen_load_host(&Segs.val[cs],DREG(TMPB),2);
+		gen_save_host(&fpu_last.cs,DREG(TMPB),4);
+		gen_releasereg(DREG(TMPB));
+		decode.fpu_last_ip=true;
+	}
+	decode.fpu_last_insn=((uint32_t)(decode.op_start-decode.code_start) << FPU_LAST_OFFSET_SHIFT) |
+		FPU_LAST_VALID | (cpu.code.big ? FPU_LAST_BIG : 0u) | (esc << 8u) | (uint32_t)decode.modrm.val;
+}
+
+/* the memory operand in DREG(EA) */
+static void dyn_fpu_last_operand(const unsigned int esc) {
+	if (!FPU_UpdatesPointers(esc,decode.modrm.val) || decode.ea_seg == 0xFFu) return;
+	if (decode.fpu_last_seg != decode.ea_seg) {
+		gen_load_host(&Segs.val[decode.ea_seg],DREG(TMPB),2);
+		gen_save_host(&fpu_last.ds,DREG(TMPB),4);
+		gen_load_host(&Segs.phys[decode.ea_seg],DREG(TMPB),4);
+		gen_save_host(&fpu_last.ds_base,DREG(TMPB),4);
+		gen_releasereg(DREG(TMPB));
+		decode.fpu_last_seg=decode.ea_seg;
+	}
+	gen_save_host(&fpu_last.ea,DREG(EA),4);
+}
+
+/* the ModR/M byte of an x87 instruction */
+static void dyn_fpu_get_modrm(const unsigned int esc) {
+	dyn_get_modrm();
+	if (decode.modrm.val >= 0xc0) dyn_fpu_last_instruction(esc);
+}
+
 static DynReg * dyn_ea_segbase;		/* default segment of the last dyn_fill_ea_inner */
 
 static void dyn_fill_ea_inner(bool addseg, DynReg * reg_ea) {
@@ -2760,6 +2827,7 @@ static void dyn_mov_ev_seg(void) {
 }
 
 static void dyn_load_seg(SegNames seg,DynReg * src) {
+	dyn_fpu_last_forget_seg(seg);
 	dyn_call_function_pagefault_check((void *)&CPU_SetSegGeneral,"%Rd%Id%Drw",DREG(TMPB),seg,src);
 	dyn_check_bool_exception(DREG(TMPB));
 	gen_releasereg(DREG(TMPB));
@@ -2802,6 +2870,7 @@ static void dyn_push_seg(SegNames seg) {
 
 static void dyn_pop_seg(SegNames seg) {
 	gen_releasereg(DREG(ESP));
+	dyn_fpu_last_forget_seg(seg);
 	dyn_call_function_pagefault_check((void *)&CPU_PopSeg,"%Rd%Id%Id",DREG(TMPB),seg,decode.big_op);
 	dyn_check_bool_exception(DREG(TMPB));
 	gen_releasereg(DREG(TMPB));
@@ -3199,7 +3268,7 @@ static void dyn_ins_outs(bool in,unsigned int size) {
 		save_info[used_save_info].eip_change=decode.op_start-decode.code_start;
 		if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
 		save_info[used_save_info].type=normal;
-		used_save_info++;
+		save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 	}
 	dyn_check_nmirequest();
 }
@@ -3265,6 +3334,8 @@ static void dyn_fpu_ea_limit_check(const unsigned int code) {
 	}
 #endif
 	decode.ea_check=false;
+	dyn_fpu_last_instruction(code);
+	dyn_fpu_last_operand(code);
 }
 
 #ifdef X86_DYNFPU_DH_ENABLED
@@ -3279,7 +3350,7 @@ static void dyn_fpu_ea_limit_check(const unsigned int code) {
 	dyn_savestate(&save_info[used_save_info].state);	\
 	save_info[used_save_info].return_pos=cache.pos;		\
 	save_info[used_save_info].type=fpu_restore;			\
-	used_save_info++;									\
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;									\
 }
 #endif
 #include "dyn_fpu.h"
@@ -3337,9 +3408,10 @@ static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bit
 	gen_dop_word(DOP_TEST,true,DREG(CYCLES),DREG(CYCLES));
 	save_info[used_save_info].branch_pos=gen_create_branch_long(BR_LE);
 	save_info[used_save_info].type=cycle_check;
-	used_save_info++;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 	gen_releasereg(DREG(CYCLES));
 	decode.cycles=0;
+	dyn_fpu_last_forget();
 #ifdef DYN_IDLE_SKIP
 	dyn_idle.next=0;
 	dyn_idle.active=dyn_idle_scan(start);
@@ -3861,8 +3933,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc0();
-				dyn_fpu_post_instruction((0 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 		case 0xd9:
@@ -3879,8 +3950,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc1();
-				dyn_fpu_post_instruction((1 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 		case 0xda:
@@ -3898,8 +3968,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc2();
-				dyn_fpu_post_instruction((2 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 		case 0xdb:
@@ -3917,8 +3986,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc3();
-				dyn_fpu_post_instruction((3 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 		case 0xdc:
@@ -3935,8 +4003,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc4();
-				dyn_fpu_post_instruction((4 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 		case 0xdd:
@@ -3953,8 +4020,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc5();
-				dyn_fpu_post_instruction((5 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 		case 0xde:
@@ -3971,8 +4037,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc6();
-				dyn_fpu_post_instruction((6 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 		case 0xdf:
@@ -3990,8 +4055,7 @@ restart_prefix:
 #endif
 			{
 				dyn_fpu_esc7();
-				dyn_fpu_post_instruction((7 << 8) | (decode.modrm.mod << 6) |
-				                         (decode.modrm.reg << 3) | decode.modrm.rm);
+				dyn_fpu_post_instruction();
 			}
 			break;
 #endif

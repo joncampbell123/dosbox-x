@@ -99,7 +99,7 @@ static void dyn_eatree() {
 
 
 static void dyn_fpu_esc0(){
-	dyn_get_modrm(); 
+	dyn_fpu_get_modrm(0);
 	if (decode.modrm.mod == 3) { 
 		dyn_fpu_top();
 		switch (decode.modrm.reg){
@@ -144,7 +144,7 @@ static void dyn_fpu_esc0(){
 
 
 static void dyn_fpu_esc1(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(1);
 	if (decode.modrm.mod == 3) {
 		switch (decode.modrm.reg){
 		case 0x00: /* FLD STi */
@@ -333,7 +333,7 @@ static void dyn_fpu_esc1(){
 }
 
 static void dyn_fpu_esc2(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(2);
 	if (decode.modrm.mod == 3) {
 		switch(decode.modrm.reg){
 		case 0x00: /* FCMOVB STi */
@@ -387,7 +387,7 @@ static void dyn_fpu_esc2(){
 }
 
 static void dyn_fpu_esc3(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(3);
 	if (decode.modrm.mod == 3) {
 		switch (decode.modrm.reg) {
 		case 0x00: /* FCMOVNB STi */
@@ -486,7 +486,7 @@ static void dyn_fpu_esc3(){
 }
 
 static void dyn_fpu_esc4(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(4);
 	if (decode.modrm.mod == 3) {
 		switch(decode.modrm.reg){
 		case 0x00:	/* FADD STi,ST*/
@@ -537,7 +537,7 @@ static void dyn_fpu_esc4(){
 }
 
 static void dyn_fpu_esc5(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(5);
 	if (decode.modrm.mod == 3) {
 		dyn_fpu_top();
 		switch(decode.modrm.reg){
@@ -615,7 +615,7 @@ static void dyn_fpu_esc5(){
 }
 
 static void dyn_fpu_esc6(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(6);
 	if (decode.modrm.mod == 3) {
 		switch(decode.modrm.reg){
 		case 0x00:	/*FADDP STi,ST*/
@@ -677,7 +677,7 @@ static void dyn_fpu_esc6(){
 }
 
 static void dyn_fpu_esc7(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(7);
 	if (decode.modrm.mod == 3) {
 		switch (decode.modrm.reg){
 		case 0x00: /* FFREEP STi */

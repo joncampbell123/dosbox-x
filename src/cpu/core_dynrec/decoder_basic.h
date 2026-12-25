@@ -104,6 +104,11 @@ static struct DynDecodeDynRec {
 	bool seg_prefix_used;	// segment overridden
 	uint8_t seg_prefix;		// segment prefix (if seg_prefix_used==true)
 	uint8_t ea_seg;			// segment of the memory operand in FC_ADDR (DRC_EA_SEG_NONE: no limit check)
+	struct {
+		uint32_t insn;		// fpu_last.insn after the last x87 instruction, 0: none in this block
+		bool ip;			// this block has stored the CS:EIP of fpu_last
+		uint8_t seg;		// the segment in fpu_last.ds and ds_base (DRC_EA_SEG_NONE: not stored by this block)
+	} fpu_last,insn_fpu_last;	// now, and before the current instruction (see dyn_pf_drop_insn)
 
 	// block that contains the first instruction translated
 	CacheBlockDynRec * block;
@@ -534,8 +539,14 @@ static void INLINE dyn_get_modrm(void) {
 
 
 
+// store fpu_last.insn (dyn_fpu_last_instruction), on every way out of the block
+static void dyn_fpu_last_flush(void) {
+	if (decode.fpu_last.insn) gen_mov_direct_dword(&fpu_last.insn,decode.fpu_last.insn);
+}
+
 // adjust CPU_Cycles value
 static void dyn_reduce_cycles(void) {
+	dyn_fpu_last_flush();
 	if (!decode.cycles) decode.cycles++;
 	gen_sub_direct_word(&CPU_Cycles,(uint32_t)decode.cycles,true);
 }
@@ -773,6 +784,7 @@ static struct {
 	uint32_t eip_change;
 	Bitu cycles;
 	uint32_t restore;	// DRC_PFR_* state to restore (db_exception, page_fault)
+	uint32_t fpu_last_insn;			// decode.fpu_last.insn here
 } save_info_dynrec[512];
 
 Bitu used_save_info_dynrec=0;
@@ -912,6 +924,9 @@ static void dyn_fill_blocks(void) {
 	for (Bitu sct=0; sct<used_save_info_dynrec; sct++) {
 		const uint8_t* const stub_start=cache.pos;
 		gen_fill_branch_long(save_info_dynrec[sct].branch_pos);
+		decode.fpu_last.insn=save_info_dynrec[sct].fpu_last_insn;
+		dyn_fpu_last_flush();
+		decode.fpu_last.insn=0;
 		switch (save_info_dynrec[sct].type) {
 			case db_exception:
 				// code for exception handling, load cycles and call DynRunException
@@ -997,7 +1012,7 @@ static void dyn_check_exception(HostReg reg) {
 	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
 	save_info_dynrec[used_save_info_dynrec].type=db_exception;
 	save_info_dynrec[used_save_info_dynrec].restore=(uint32_t)decode.pf_restore;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 }
 
 // Helpers that can raise a guest page fault are called as
@@ -1029,7 +1044,7 @@ static void dyn_check_pagefault(void) {
 	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
 	save_info_dynrec[used_save_info_dynrec].type=page_fault;
 	save_info_dynrec[used_save_info_dynrec].restore=(uint32_t)decode.pf_restore;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 #endif
 }
 
@@ -1059,7 +1074,7 @@ static void dyn_check_trapflag(void) {
 	save_info_dynrec[used_save_info_dynrec].eip_change=decode.code-decode.code_start;
 	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
 	save_info_dynrec[used_save_info_dynrec].type=trap;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 }
 
 
@@ -1255,6 +1270,59 @@ bool DRC_CALL_CONV mem_check_seg_drc(PhysPt address) {
  * the FPU operation, so a fault leaves the FPU state unchanged and a store writes nothing;
  * the accesses that follow (the C FPU code or the host FPU path's dword pieces) are not
  * checked again. */
+/* fpu_last (fpu.h), the last x87 instruction and memory operand, as in core_dyn_x86/decoder.h: the
+ * opcode and offset of the instruction are only noted, and stored on the way out of the block
+ * (dyn_fpu_last_flush); the address of an operand is stored at once; CS:EIP of the block and the
+ * segment only when the block has not stored them since the last instruction that reads or replaces
+ * fpu_last. Before the instruction, so a page fault finds the record of the one that is run again. */
+static INLINE void dyn_fpu_last_forget(void) {
+	decode.fpu_last.insn=0;
+	decode.fpu_last.ip=false;
+	decode.fpu_last.seg=DRC_EA_SEG_NONE;
+}
+
+static INLINE void dyn_fpu_last_forget_seg(const unsigned int seg) {
+	if (decode.fpu_last.seg == seg) decode.fpu_last.seg=DRC_EA_SEG_NONE;
+}
+
+// uses FC_OP1
+static void dyn_fpu_last_instruction(const unsigned int esc) {
+	const uint32_t modrm=(uint32_t)((decode.modrm.mod << 6) | (decode.modrm.reg << 3) | decode.modrm.rm);
+	if (FPU_AccessesPointers(esc,modrm)) {
+		dyn_fpu_last_flush();
+		dyn_fpu_last_forget();
+	}
+	if (!FPU_UpdatesPointers(esc,modrm)) return;
+	if (!decode.fpu_last.ip) {
+		gen_mov_word_to_reg(FC_OP1,&reg_eip,true);
+		gen_mov_word_from_reg(FC_OP1,&fpu_last.eip,true);
+		gen_mov_word_to_reg(FC_OP1,DRCD_SEG_VAL(cs),true);	// Segs.val is a Bitu, the upper half is 0
+		gen_mov_word_from_reg(FC_OP1,&fpu_last.cs,true);
+		decode.fpu_last.ip=true;
+	}
+	decode.fpu_last.insn=((uint32_t)(decode.op_start-decode.code_start) << FPU_LAST_OFFSET_SHIFT) |
+		FPU_LAST_VALID | (cpu.code.big ? FPU_LAST_BIG : 0u) | (esc << 8u) | modrm;
+}
+
+// the memory operand in FC_ADDR (kept), uses FC_OP1
+static void dyn_fpu_last_operand(const unsigned int esc,const uint8_t seg) {
+	if (seg == DRC_EA_SEG_NONE || !FPU_UpdatesPointers(esc,decode.modrm.reg << 3)) return;
+	if (decode.fpu_last.seg != seg) {
+		gen_mov_word_to_reg(FC_OP1,DRCD_SEG_VAL(seg),true);
+		gen_mov_word_from_reg(FC_OP1,&fpu_last.ds,true);
+		MOV_SEG_PHYS_TO_HOST_REG(FC_OP1,seg);
+		gen_mov_word_from_reg(FC_OP1,&fpu_last.ds_base,true);
+		decode.fpu_last.seg=seg;
+	}
+	gen_mov_word_from_reg(FC_ADDR,&fpu_last.ea,true);
+}
+
+// the ModR/M byte of an x87 instruction
+static void dyn_fpu_get_modrm(const unsigned int esc) {
+	dyn_get_modrm();
+	if (decode.modrm.mod == 3) dyn_fpu_last_instruction(esc);
+}
+
 static void dyn_fpu_ea_limit_check(const unsigned int esc) {
 	bool write;
 	const uint32_t size=FPU_EAOperandSize(esc,decode.modrm.reg,!decode.big_op,
@@ -1271,6 +1339,8 @@ static void dyn_fpu_ea_limit_check(const unsigned int esc) {
 		gen_im_fill(done);
 #endif
 	}
+	dyn_fpu_last_instruction(esc);
+	dyn_fpu_last_operand(esc,decode.ea_seg);
 	decode.ea_seg=DRC_EA_SEG_NONE;
 }
 
@@ -2008,6 +2078,7 @@ static void AcquireFlags(Bitu flags_mask) {
 static void dyn_pf_drop_insn(void) {
 	cache.pos=decode.insn_cache_pos;
 	used_save_info_dynrec=decode.insn_save_info;
+	decode.fpu_last=decode.insn_fpu_last;
 	decode.block->link[0].site=nullptr;
 	decode.block->link[1].site=nullptr;
 	InitFlagsOptimization();

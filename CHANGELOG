@@ -128,6 +128,16 @@ Next version:
     the limit of the TSS. It was allowed if memory after the TSS
     happened to be zero.
   - [AI] core=full checks the I/O permission for INS and OUTS.
+  - [AI] The x87 instruction and operand pointers and the opcode that
+    FNSTENV, FNSAVE and FXSAVE store are now those of the last x87
+    instruction, as on a real CPU, on all cores. They were only updated
+    when an unmasked exception was raised. Their format in real and
+    virtual 8086 mode was wrong: the upper address bits and the opcode
+    were in the wrong places.
+  - [AI] Fixed a hang with core=dynamic_x86 when a program masked an x87
+    exception that it had left unmasked before (for example with
+    FNSTENV) and then cleared it with FNCLEX or FNINIT: IRQ 13 stayed
+    raised.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

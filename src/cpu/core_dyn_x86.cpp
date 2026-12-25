@@ -313,8 +313,7 @@ static void dyn_restoreregister(DynReg * src_reg, DynReg * dst_reg) {
 static bool using_normal_core = false;
 static bool dh_fpu_mode_changed = false;
 static bool dh_fpu_exception_pending = false;
-static bool dh_fpu_update_mode(uint32_t instruction_pointer_offset,
-                               uint16_t opcode);
+static bool dh_fpu_update_mode();
 static bool dh_fpu_take_numeric_exception(void);
 static bool dh_fpu_mode_change_pending(void);
 #endif
@@ -359,6 +358,9 @@ static void dh_fpu_switch_limit_reset()
 /* called before switching the host FPU on: false keeps the common FPU code */
 static bool dh_fpu_switch_on_allowed()
 {
+	/* An unmasked exception that FNSTENV or FLDCW has masked since still has IRQ 13 raised. Only the
+	 * common FPU code lowers it (FNCLEX, FNINIT), so stay there until then. */
+	if (fpu.sw.ES) return false;
 	if (dh_fpu_paused) {
 		if ((PIC_Ticks - dh_fpu_pause_until) > (Bitu)INT32_MAX) return false; /* not yet */
 		dh_fpu_paused = false;
@@ -406,8 +408,7 @@ static void dh_fpu_copy_from_common()
 	dyn_dh_fpu.state_dirty = false;
 }
 
-static bool dh_fpu_update_mode(uint32_t instruction_pointer_offset,
-                               uint16_t opcode)
+static bool dh_fpu_update_mode()
 {
 	dh_fpu_exception_pending = false;
 
@@ -416,11 +417,7 @@ static bool dh_fpu_update_mode(uint32_t instruction_pointer_offset,
 
 		if (dyn_dh_fpu.state_used) gen_dh_fpu_save();
 		dh_fpu_copy_to_common();
-		if (FPU_UnmaskedExceptionPending()) {
-			FPU_RecordExceptionContextFromDynCPU(instruction_pointer_offset,
-			                                          opcode);
-			dh_fpu_exception_pending = FPU_NumericExceptionPending();
-		}
+		dh_fpu_exception_pending = FPU_NumericExceptionPending();
 		dyn_dh_fpu.dh_fpu_enabled = false;
 		using_normal_core = true;
 		dh_fpu_mode_changed = true;
@@ -474,7 +471,7 @@ static void dh_fpu_enter_dyn_core (void)
 		const auto was_enabled = dyn_dh_fpu.dh_fpu_enabled != 0;
 		const auto should_enable = dyn_dh_fpu.dh_fpu_allowed &&
 		                           dh_fpu_exceptions_masked(fpu.cw.reg) &&
-		                           (was_enabled || dh_fpu_switch_on_allowed());
+		                           ((was_enabled && !fpu.sw.ES) || dh_fpu_switch_on_allowed());
 		if (should_enable) {
 			dh_fpu_copy_from_common();
 			dyn_dh_fpu.dh_fpu_enabled = true;

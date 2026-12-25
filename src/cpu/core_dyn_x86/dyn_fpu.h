@@ -91,7 +91,7 @@ static void dyn_eatree() {
 
 
 static void dyn_fpu_esc0(){
-	dyn_get_modrm(); 
+	dyn_fpu_get_modrm(0);
 	if (decode.modrm.mod == 3) {
 		dyn_fpu_top();
 		switch (decode.modrm.reg) {
@@ -135,7 +135,7 @@ static void dyn_fpu_esc0(){
 }
 
 static void dyn_fpu_esc1(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(1);
 	if (decode.modrm.mod == 3) {
 		auto group=decode.modrm.reg;
 		auto sub=decode.modrm.rm;
@@ -317,7 +317,7 @@ static void dyn_fpu_esc1(){
 }
 
 static void dyn_fpu_esc2(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(2);
 	if (decode.modrm.mod == 3) {
 		auto group=decode.modrm.reg;
 		auto sub=decode.modrm.rm;
@@ -382,7 +382,7 @@ static void dyn_fpu_esc2(){
 }
 
 static void dyn_fpu_esc3(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(3);
 	if (decode.modrm.mod == 3) {
 		auto group=decode.modrm.reg;
 		auto sub=decode.modrm.rm;
@@ -481,7 +481,7 @@ static void dyn_fpu_esc3(){
 }
 
 static void dyn_fpu_esc4(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(4);
 	auto group=decode.modrm.reg;
 	if (decode.modrm.mod == 3) {
 		dyn_fpu_top();
@@ -526,7 +526,7 @@ static void dyn_fpu_esc4(){
 }
 
 static void dyn_fpu_esc5(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(5);
 	auto group=decode.modrm.reg;
 	auto sub=decode.modrm.rm;
 	if (decode.modrm.mod == 3) {
@@ -598,7 +598,7 @@ static void dyn_fpu_esc5(){
 }
 
 static void dyn_fpu_esc6(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(6);
 	auto group=decode.modrm.reg;
 	auto sub=decode.modrm.rm;
 	if (decode.modrm.mod == 3) {
@@ -653,7 +653,7 @@ static void dyn_fpu_esc6(){
 }
 
 static void dyn_fpu_esc7(){
-	dyn_get_modrm();
+	dyn_fpu_get_modrm(7);
 	auto group=decode.modrm.reg;
 	auto sub=decode.modrm.rm;
 	if (decode.modrm.mod == 3) {

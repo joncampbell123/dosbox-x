@@ -205,7 +205,7 @@ static void dh_fpu_mem_revert(uint8_t inst, uint8_t group) {
 }
 
 static void dh_fpu_esc0(){
-	dyn_get_modrm(); 
+	dyn_fpu_get_modrm(0);
 	if (decode.modrm.val >= 0xc0) {
 		cache_addb(0xd8);
 		cache_addb((uint8_t)decode.modrm.val);
@@ -218,7 +218,7 @@ static void dh_fpu_esc0(){
 }
 
 static void dh_fpu_esc1(){
-	dyn_get_modrm();  
+	dyn_fpu_get_modrm(1);
 	if (decode.modrm.val >= 0xc0) {
 		cache_addb(0xd9);
 		cache_addb((uint8_t)decode.modrm.val);
@@ -269,7 +269,7 @@ static void dh_fpu_esc1(){
 }
 
 static void dh_fpu_esc2(){
-	dyn_get_modrm();  
+	dyn_fpu_get_modrm(2);
 	if (decode.modrm.val >= 0xc0) { 
 		const Bitu group = (decode.modrm.val >> 3) & 7;
 		if (group <= 3) gen_needflags(); /* FCMOVcc reads EFLAGS */
@@ -284,7 +284,7 @@ static void dh_fpu_esc2(){
 }
 
 static void dh_fpu_esc3(){
-	dyn_get_modrm();  
+	dyn_fpu_get_modrm(3);
 	if (decode.modrm.val >= 0xc0) { 
 		Bitu group=(decode.modrm.val >> 3) & 7;
 		Bitu sub=(decode.modrm.val & 7);
@@ -369,7 +369,7 @@ static void dh_fpu_esc3(){
 }
 
 static void dh_fpu_esc4(){
-	dyn_get_modrm();  
+	dyn_fpu_get_modrm(4);
 	if (decode.modrm.val >= 0xc0) { 
 		cache_addb(0xdc);
 		cache_addb((uint8_t)decode.modrm.val);
@@ -382,7 +382,7 @@ static void dh_fpu_esc4(){
 }
 
 static void dh_fpu_esc5(){
-	dyn_get_modrm();  
+	dyn_fpu_get_modrm(5);
 	if (decode.modrm.val >= 0xc0) { 
 		cache_addb(0xdd);
 		cache_addb((uint8_t)decode.modrm.val);
@@ -432,7 +432,7 @@ static void dh_fpu_esc5(){
 }
 
 static void dh_fpu_esc6(){
-	dyn_get_modrm();  
+	dyn_fpu_get_modrm(6);
 	if (decode.modrm.val >= 0xc0) { 
 		cache_addb(0xde);
 		cache_addb((uint8_t)decode.modrm.val);
@@ -445,7 +445,7 @@ static void dh_fpu_esc6(){
 }
 
 static void dh_fpu_esc7(){
-	dyn_get_modrm();  
+	dyn_fpu_get_modrm(7);
 	Bitu group=(decode.modrm.val >> 3) & 7;
 	Bitu sub=(decode.modrm.val & 7);
 	if (decode.modrm.val >= 0xc0) { 

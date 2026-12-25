@@ -191,13 +191,72 @@ void FPU_LOG_WARN(Bitu tree, bool ea, Bitu group, Bitu sub);
 bool FPU_NumericExceptionPending();
 bool FPU_UnmaskedExceptionPending();
 
-// Record x87 pointer/opcode state after an unmasked exception has been
-// detected. These functions must not be called for normal instructions.
-void FPU_RecordExceptionContext(Bitu escape, Bitu rm,
-                                bool has_data_pointer = false,
-                                PhysPt data_pointer = 0);
-void FPU_RecordExceptionContextFromDynCPU(uint32_t instruction_pointer_offset,
-                                          uint16_t opcode);
+/* The last x87 instruction and its memory operand, as the CPU cores record them for every x87
+ * instruction except the control ones (FPU_UpdatesPointers()). That must be cheap, so this only holds
+ * what the core has at hand; FPU_ResolvePointers() turns it into fpu.fip, fcs, fdp, fds and fop when
+ * something reads those (FNSTENV, FNSAVE, FXSAVE, save states).
+ *
+ * The dynamic cores store ea for each memory operand, and the other fields, which do not change within
+ * a block or matter only for its last x87 instruction, once per block (and segment): insn on the way
+ * out of the block and before an instruction that reads it. */
+struct FPU_LastInstruction {
+	uint32_t insn = 0;          // FPU_LAST_*, 0: nothing recorded since the last FPU_ResolvePointers()
+	uint32_t pad = 0;           // gen_save_host_direct() of core=dynamic_x86 writes 8 bytes on x86-64
+	uint32_t eip = 0;           // EIP of the instruction, minus the offset in insn
+	uint32_t cs = 0;            // selector
+	uint32_t ea = 0;            // linear address of the last memory operand
+	uint32_t ds_base = 0;       // base of its segment
+	uint32_t ds = 0xffffffffu;  // selector of its segment, FPU_LAST_NO_OPERAND: none recorded
+};
+extern FPU_LastInstruction fpu_last;
+
+enum : uint32_t {
+	FPU_LAST_FOP          = 0x07ffu,   // the opcode: low 3 bits of the ESC byte, ModR/M byte
+	FPU_LAST_BIG          = 0x0800u,   // 32-bit code segment
+	FPU_LAST_VALID        = 0x8000u,
+	FPU_LAST_OFFSET_SHIFT = 16u,       // offset of the instruction from FPU_LastInstruction::eip
+	FPU_LAST_NO_OPERAND   = 0xffffffffu
+};
+
+void FPU_ResolvePointers();
+
+/* false for the instructions that leave the instruction and operand pointers alone: FLDENV, FLDCW,
+ * FNSTENV, FNSTCW, FRSTOR, FNSAVE, FNSTSW, FNCLEX, FNINIT, FNENI, FNDISI, FNSETPM */
+static INLINE bool FPU_UpdatesPointers(const Bitu escape, const Bitu rm)
+{
+	if (rm < 0xc0) {
+		const Bitu reg = (rm >> 3u) & 7u;
+		if (escape == 1) return reg < 4;
+		if (escape == 5) return reg != 4 && reg != 6 && reg != 7;
+		return true;
+	}
+	if (escape == 3) return (rm & 0xf8u) != 0xe0u;
+	if (escape == 7) return rm != 0xe0u;
+	return true;
+}
+
+/* FLDENV, FNSTENV, FRSTOR, FNSAVE and FNINIT: read or replace the pointers */
+static INLINE bool FPU_AccessesPointers(const Bitu escape, const Bitu rm)
+{
+	if (rm < 0xc0) return (escape == 1 || escape == 5) && (rm & 0x28u) == 0x20u;
+	return escape == 3 && rm == 0xe3u;
+}
+
+/* for the interpreting cores, after the instruction */
+static INLINE void FPU_RecordInstruction(const Bitu escape, const Bitu rm)
+{
+	fpu_last.insn = FPU_LAST_VALID | (cpu.code.big ? FPU_LAST_BIG : 0u) |
+	                static_cast<uint32_t>((escape << 8u) | rm);
+	fpu_last.eip = reg_eip;
+	fpu_last.cs  = SegValue(cs);
+}
+
+static INLINE void FPU_RecordOperand(const SegNames seg, const PhysPt ea)
+{
+	fpu_last.ea      = ea;
+	fpu_last.ds_base = SegPhys(seg);
+	fpu_last.ds      = SegValue(seg);
+}
 
 /* FPU exception flags */
 enum {

@@ -730,6 +730,7 @@ void FPU_FLDCW(PhysPt addr)
 
 void FPU_ClearPointers()
 {
+    fpu_last = {};
     fpu.fip = 0;
     fpu.fdp = 0;
     fpu.fcs = 0;
@@ -737,15 +738,23 @@ void FPU_ClearPointers()
     fpu.fop = 0;
 }
 
+/* The real mode (and virtual 8086 mode) formats have 32-bit linear addresses (20-bit ones in the
+ * 16-bit format) instead of selectors and offsets, their upper bits in bits 12 and up of the second
+ * word or dword, and the opcode in bits 0-10 below those of the instruction address. */
 void FPU_StorePointers(PhysPt addr, bool op16)
 {
+    FPU_ResolvePointers();
+
+    const auto fip_linear = (static_cast<uint32_t>(fpu.fcs) << 4u) + fpu.fip;
+    const auto fdp_linear = (static_cast<uint32_t>(fpu.fds) << 4u) + fpu.fdp;
+
     if (op16) {
         if (fpu_detail::UsesPacked16BitRealEnvironment()) {
-            mem_writew(addr + 6, static_cast<uint16_t>(fpu.fip));
-            mem_writew(addr + 8, static_cast<uint16_t>((fpu.fop & 0x7ffu) << 5u) |
-                                   static_cast<uint16_t>((fpu.fip >> 16u) & 0x0fu));
-            mem_writew(addr + 10, static_cast<uint16_t>(fpu.fdp));
-            mem_writew(addr + 12, static_cast<uint16_t>((fpu.fdp >> 16u) & 0x0fu));
+            mem_writew(addr + 6, static_cast<uint16_t>(fip_linear));
+            mem_writew(addr + 8, static_cast<uint16_t>(((fip_linear >> 4u) & 0xf000u) |
+                                                       (fpu.fop & 0x7ffu)));
+            mem_writew(addr + 10, static_cast<uint16_t>(fdp_linear));
+            mem_writew(addr + 12, static_cast<uint16_t>((fdp_linear >> 4u) & 0xf000u));
         } else {
             mem_writew(addr + 6, static_cast<uint16_t>(fpu.fip));
             mem_writew(addr + 8, fpu.fcs);
@@ -755,23 +764,30 @@ void FPU_StorePointers(PhysPt addr, bool op16)
         return;
     }
 
-    mem_writed(addr + 12, fpu.fip);
-    mem_writed(addr + 16, (fpu_detail::IsRealMode() ? 0u : fpu.fcs) |
-                                (static_cast<uint32_t>(fpu.fop & 0x7ffu) << 16u));
-    mem_writed(addr + 20, fpu.fdp);
-    mem_writed(addr + 24, fpu_detail::IsRealMode() ? 0u : fpu.fds);
+    // the CPU sets the reserved upper halves
+    if (fpu_detail::IsRealMode()) {
+        mem_writed(addr + 12, 0xffff0000u | (fip_linear & 0xffffu));
+        mem_writed(addr + 16, ((fip_linear >> 4u) & 0x0ffff000u) | (fpu.fop & 0x7ffu));
+        mem_writed(addr + 20, 0xffff0000u | (fdp_linear & 0xffffu));
+        mem_writed(addr + 24, (fdp_linear >> 4u) & 0x0ffff000u);
+    } else {
+        mem_writed(addr + 12, fpu.fip);
+        mem_writed(addr + 16, fpu.fcs | (static_cast<uint32_t>(fpu.fop & 0x7ffu) << 16u));
+        mem_writed(addr + 20, fpu.fdp);
+        mem_writed(addr + 24, 0xffff0000u | fpu.fds);
+    }
 }
 
 void FPU_LoadPointers(PhysPt addr, bool op16)
 {
+    fpu_last = {};
     if (op16) {
         if (fpu_detail::UsesPacked16BitRealEnvironment()) {
-            const auto fip_high_and_fop = mem_readw(addr + 8);
-            fpu.fip = mem_readw(addr + 6) |
-                      ((static_cast<uint32_t>(fip_high_and_fop) & 0x0fu) << 16u);
-            fpu.fop = (fip_high_and_fop >> 5u) & 0x7ffu;
+            const auto fip_high_and_fop = static_cast<uint32_t>(mem_readw(addr + 8));
+            fpu.fip = mem_readw(addr + 6) | ((fip_high_and_fop & 0xf000u) << 4u);
+            fpu.fop = fip_high_and_fop & 0x7ffu;
             fpu.fdp = mem_readw(addr + 10) |
-                      ((static_cast<uint32_t>(mem_readw(addr + 12)) & 0x0fu) << 16u);
+                      ((static_cast<uint32_t>(mem_readw(addr + 12)) & 0xf000u) << 4u);
             fpu.fcs = 0;
             fpu.fds = 0;
         } else {
@@ -784,12 +800,20 @@ void FPU_LoadPointers(PhysPt addr, bool op16)
         return;
     }
 
-    fpu.fip = mem_readd(addr + 12);
     const auto fcs_and_fop = mem_readd(addr + 16);
-    fpu.fcs = fpu_detail::IsRealMode() ? 0 : static_cast<uint16_t>(fcs_and_fop);
-    fpu.fop = static_cast<uint16_t>((fcs_and_fop >> 16u) & 0x7ffu);
-    fpu.fdp = mem_readd(addr + 20);
-    fpu.fds = fpu_detail::IsRealMode() ? 0 : static_cast<uint16_t>(mem_readd(addr + 24));
+    if (fpu_detail::IsRealMode()) {
+        fpu.fip = (mem_readd(addr + 12) & 0xffffu) | ((fcs_and_fop & 0x0ffff000u) << 4u);
+        fpu.fop = static_cast<uint16_t>(fcs_and_fop & 0x7ffu);
+        fpu.fdp = (mem_readd(addr + 20) & 0xffffu) | ((mem_readd(addr + 24) & 0x0ffff000u) << 4u);
+        fpu.fcs = 0;
+        fpu.fds = 0;
+    } else {
+        fpu.fip = mem_readd(addr + 12);
+        fpu.fcs = static_cast<uint16_t>(fcs_and_fop);
+        fpu.fop = static_cast<uint16_t>((fcs_and_fop >> 16u) & 0x7ffu);
+        fpu.fdp = mem_readd(addr + 20);
+        fpu.fds = static_cast<uint16_t>(mem_readd(addr + 24));
+    }
 }
 
 namespace {
@@ -2899,6 +2923,8 @@ static uint8_t FPU_GetAbridgedTag()
 void CPU_FXSAVE(PhysPt eaa) {
 	unsigned int i;
 
+	FPU_ResolvePointers();
+
 	/* Ref: [https://www.felixcloutier.com/x86/fxsave] */
 	mem_writew(eaa+0x000,fpu.cw);					/* +0x000 FPU control word */
 	mem_writew(eaa+0x002,fpu.sw);					/* +0x002 FPU status word */
@@ -2938,6 +2964,7 @@ void CPU_FXSAVE(PhysPt eaa) {
 
 void CPU_FXRSTOR(PhysPt eaa) {
 	/* Ref: [https://www.felixcloutier.com/x86/fxsave] */
+	fpu_last = {};
 	fpu.cw = mem_readw(eaa+0x000);					/* +0x000 FPU control word */
 	fpu.sw = mem_readw(eaa+0x002);					/* +0x002 FPU status word */
 	fpu.fop = mem_readw(eaa+0x006) & 0x7ffu;
@@ -3019,6 +3046,19 @@ public:
     SerializeFpu() : SerializeGlobalPOD("FPU")
     {
         registerPOD(fpu);
+    }
+
+protected:
+    void getBytes(std::ostream& stream) override
+    {
+        FPU_ResolvePointers();
+        SerializeGlobalPOD::getBytes(stream);
+    }
+
+    void setBytes(std::istream& stream) override
+    {
+        fpu_last = {};
+        SerializeGlobalPOD::setBytes(stream);
     }
 } dummy;
 }

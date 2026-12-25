@@ -22,7 +22,6 @@ enum class RemainderMode {
 
 bool IsRealMode();
 bool UsesPacked16BitRealEnvironment();
-bool UsesLinearRealModePointers();
 void SetStatusFromHostExceptions();
 void ClearHostExceptions();
 

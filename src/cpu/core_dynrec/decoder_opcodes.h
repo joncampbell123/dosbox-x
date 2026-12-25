@@ -443,6 +443,7 @@ static void dyn_push_seg(uint8_t seg) {
 }
 
 static void dyn_pop_seg(uint8_t seg) {
+	dyn_fpu_last_forget_seg(seg);
 	{ gen_call_function_II(dyn_pf(CPU_PopSeg),seg,decode.big_op); dyn_check_pagefault(); }
 	dyn_check_exception(FC_RETOP);
 }
@@ -517,6 +518,7 @@ static void dyn_segprefix(uint8_t seg) {
 	} else {
 		MOV_REG_WORD16_TO_HOST_REG(FC_RETOP,decode.modrm.rm);
 	}
+	dyn_fpu_last_forget_seg((unsigned int)decode.modrm.reg);
 	{ gen_call_function_IR(dyn_pf(CPU_SetSegGeneral),decode.modrm.reg,FC_RETOP); dyn_check_pagefault(); }
 	dyn_check_exception(FC_RETOP);
 }
@@ -532,6 +534,7 @@ static void dyn_load_seg_off_ea(uint8_t seg) {
 		gen_add_imm(FC_ADDR,decode.big_op ? 4:2);
 		dyn_read_word(FC_ADDR,FC_RETOP,false);
 
+		dyn_fpu_last_forget_seg(seg);
 		{ gen_call_function_IR(dyn_pf(CPU_SetSegGeneral),seg,FC_RETOP); dyn_check_pagefault(); }
 		dyn_check_exception(FC_RETOP);
 
@@ -1403,7 +1406,7 @@ static uint32_t dyn_string_limit_check(StringOps op) {
 		save_info_dynrec[used_save_info_dynrec].cycles=decode.cycles;
 		save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 		save_info_dynrec[used_save_info_dynrec].type=string_normal_core;
-		used_save_info_dynrec++;
+		save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 		return info;
 	}
 }
@@ -1419,7 +1422,7 @@ static void dyn_string_compare(StringOps op) {
 	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,true);
 	save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 	save_info_dynrec[used_save_info_dynrec].type=string_break;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 }
 
 static void dyn_string(StringOps op) {
@@ -1480,7 +1483,7 @@ static void dyn_string(StringOps op) {
 		save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_nonzero(FC_RETOP,true);
 		save_info_dynrec[used_save_info_dynrec].eip_change=decode.op_start-decode.code_start;
 		save_info_dynrec[used_save_info_dynrec].type=string_break;
-		used_save_info_dynrec++;
+		save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 	}
 }
 
@@ -1501,7 +1504,7 @@ static void dyn_check_nmirequest(void) {
 	save_info_dynrec[used_save_info_dynrec].eip_change=decode.code-decode.code_start;
 	if (!cpu.code.big) save_info_dynrec[used_save_info_dynrec].eip_change&=0xffff;
 	save_info_dynrec[used_save_info_dynrec].type=normal;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 }
 
 static void dyn_read_port_byte_direct(uint8_t port) {

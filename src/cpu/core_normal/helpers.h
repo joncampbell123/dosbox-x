@@ -159,25 +159,47 @@
 /* the segment limit check of FPU memory operands, in the cores with limit checks (seglimit.h) */
 #ifdef CORE_FPU_EA_LIMIT_CHECK
 #define FPU_EA_LIMIT(code,rm,eaa,op16) Core_FPUEALimitCheck(code,rm,eaa,op16)
+#define FPU_EA_SEG(rm,next) ((SegNames)core.ea_seg)
 #else
 #define FPU_EA_LIMIT(code,rm,eaa,op16)
+static INLINE uint8_t Core_FPUPeekCode(const PhysPt pt) { return mem_readb(pt); }
+static INLINE uint8_t Core_FPUPeekCode(const HostPt pt) { return host_readb(pt); }
+/* the segment of an FPU memory operand, in the cores that do not keep it: next is the address (guest
+ * or host, as in core.cseip) of the byte after the ModR/M byte. A segment prefix sets the bases of
+ * both default segments to its own. */
+template <typename T> static INLINE SegNames Core_FPUEASeg(const uint8_t rm,const T next) {
+	if (core.base_val_ds != ds) return core.base_val_ds;
+	if (BaseSS != SegBase(ss)) return ds;
+	const unsigned int mod=rm>>6u,base=rm&7u;
+#if CPU_CORE >= CPU_ARCHTYPE_386
+	if (TEST_PREFIX_ADDR) {
+		if (base != 4) return (base == 5 && mod != 0) ? ss : ds;
+		const unsigned int sib_base=Core_FPUPeekCode(next)&7u;
+		return (sib_base == 4 || (sib_base == 5 && mod != 0)) ? ss : ds;
+	}
 #endif
+	(void)next;
+	return (base == 2 || base == 3 || (base == 6 && mod != 0)) ? ss : ds;
+}
+#define FPU_EA_SEG(rm,next) Core_FPUEASeg(rm,next)
+#endif
+
+#define FPU_ESC_RECORD(code,rm) if (FPU_UpdatesPointers(code,rm)) FPU_RecordInstruction(code,rm)
+#define FPU_ESC_RECORD_EA(code,rm,eaa,next) \
+	if (FPU_UpdatesPointers(code,rm)) { FPU_RecordInstruction(code,rm); FPU_RecordOperand(FPU_EA_SEG(rm,next),eaa); }
 
 #define FPU_ESC(code) {														\
 	uint8_t rm=Fetchb();														\
 	if (rm >= 0xc0) {															\
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(code,rm)) goto illegal_opcode; \
 		FPU_ESC ## code ## _Normal(rm);										\
-		if (FPU_UnmaskedExceptionPending()) {\
-			FPU_RecordExceptionContext(code,rm);\
-			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
-		}\
+		FPU_ESC_RECORD(code,rm);												\
+		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	} else {																\
+		const auto next=core.cseip;(void)next;								\
 		GetEAa;FPU_EA_LIMIT(code,rm,eaa,true);FPU_ESC ## code ## _EA(rm,eaa);								\
-		if (FPU_UnmaskedExceptionPending()) {\
-			FPU_RecordExceptionContext(code,rm,true,eaa);\
-			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
-		}\
+		FPU_ESC_RECORD_EA(code,rm,eaa,next);									\
+		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	}																		\
 }
 
@@ -185,16 +207,13 @@
 	uint8_t rm=Fetchb();														\
 	if (rm >= 0xc0) {															\
 		FPU_ESC ## code ## _Normal(rm);										\
-		if (FPU_UnmaskedExceptionPending()) {\
-			FPU_RecordExceptionContext(code,rm);\
-			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
-		}\
+		FPU_ESC_RECORD(code,rm);												\
+		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	} else {																\
+		const auto next=core.cseip;(void)next;								\
 		GetEAa;FPU_EA_LIMIT(code,rm,eaa,op16);FPU_ESC ## code ## _EA(rm,eaa,op16);								\
-		if (FPU_UnmaskedExceptionPending()) {\
-			FPU_RecordExceptionContext(code,rm,true,eaa);\
-			if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);\
-		}\
+		FPU_ESC_RECORD_EA(code,rm,eaa,next);									\
+		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);			\
 	}																		\
 }
 

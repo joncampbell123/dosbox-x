@@ -200,8 +200,9 @@ struct FPU
 	FPUStatusWord       sw;
 
 	// The x87 environment also contains the instruction and operand pointers.
-	// They describe the instruction that raised the saved x87 exception, not the instruction
-    // that happens to be executing when FSTENV/FSAVE is issued.
+	// They describe the last x87 instruction other than the control instructions (FNSTENV, FLDCW, ...)
+	// and the last memory operand of such an instruction. The CPU cores record them in fpu_last
+	// (fpu.h): call FPU_ResolvePointers() before reading them.
 	uint32_t            fip = 0;
 	uint32_t            fdp = 0;
 	uint16_t            fcs = 0;

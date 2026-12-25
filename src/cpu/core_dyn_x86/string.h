@@ -199,7 +199,7 @@ static void dyn_string(STRING_OP_DYNX86 op) {
 		save_info[used_save_info].branch_pos=gen_create_branch_long(BR_LE);
 		save_info[used_save_info].eip_change=decode.op_start-decode.code_start;
 		save_info[used_save_info].type=normal;
-		used_save_info++;
+		save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
 
 		/* Jump back to start of ECX check */
 		dyn_synchstate(&rep_state);

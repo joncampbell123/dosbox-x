@@ -43,7 +43,7 @@ template <typename B> static void dyn_fpu_exit_after(B branch)
 	if (!cpu.code.big)
 		save_info_dynrec[used_save_info_dynrec].eip_change &= 0xffff;
 	save_info_dynrec[used_save_info_dynrec].type = normal;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 }
 
 static void dyn_fpu_check_irqrequest()
@@ -64,15 +64,14 @@ static void dh_emit_mode_exit(void);
 
 // dh_mode: the block is translated for the host FPU (dyn_fpu_dh.h), and this instruction
 // ran in the common FPU code and may have unmasked an exception
-static void dyn_fpu_post_instruction(uint16_t opcode,bool dh_mode=false)
+static void dyn_fpu_post_instruction(bool dh_mode=false)
 {
 #ifdef DRC_INLINE_FPU_CHECKS
-	// FPU_NumericExceptionWithContext does nothing unless an unmasked exception is
+	// FPU_NumericException does nothing unless an unmasked exception is
 	// pending: (sw & ~cw & 3Fh) != 0
 	uint8_t* none=gen_fpu_no_unmasked_exception();
 #endif
-	gen_call_function_II(FPU_NumericExceptionWithContext,
-	                     decode.op_start - decode.code_start, opcode);
+	gen_call_function_raw(FPU_NumericException);
 	dyn_check_exception(FC_RETOP);
 #ifdef DRC_INLINE_FPU_CHECKS
 	gen_im_fill(none);
@@ -116,8 +115,7 @@ static void dyn_fpu_pre_instruction()
 				break;												\
 			}														\
 			dyn_fpu_esc##n();										\
-			dyn_fpu_post_instruction((n << 8) | (decode.modrm.mod << 6) | \
-			                         (decode.modrm.reg << 3) | decode.modrm.rm); \
+			dyn_fpu_post_instruction();								\
 			break;
 #else
 #define DYN_FPU_ESC(n,p6)											\
@@ -125,8 +123,7 @@ static void dyn_fpu_pre_instruction()
 			if (p6 && dyn_fpu_is_p6_instruction(n)) goto let_normal_core_handle_it; \
 			dyn_fpu_pre_instruction();								\
 			dyn_fpu_esc##n();										\
-			dyn_fpu_post_instruction((n << 8) | (decode.modrm.mod << 6) | \
-			                         (decode.modrm.reg << 3) | decode.modrm.rm); \
+			dyn_fpu_post_instruction();								\
 			break;
 #endif
 
@@ -192,9 +189,11 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	gen_mov_word_to_reg(FC_RETOP,&CPU_Cycles,true);
 	save_info_dynrec[used_save_info_dynrec].branch_pos=gen_create_branch_long_leqzero(FC_RETOP);
 	save_info_dynrec[used_save_info_dynrec].type=cycle_check;
-	used_save_info_dynrec++;
+	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 
 	decode.cycles=0;
+	dyn_fpu_last_forget();
+	decode.insn_fpu_last=decode.fpu_last;
 #ifdef DYN_IDLE_SKIP
 	dyn_idle.next=0;
 	dyn_idle.active=dyn_idle_scan(start,true);
@@ -230,6 +229,7 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 		decode.pf_eip_set=false;
 		decode.insn_cache_pos=cache.pos;
 		decode.insn_save_info=used_save_info_dynrec;
+		decode.insn_fpu_last=decode.fpu_last;
 		sti_shadow=false;
 		op_pos=cache.pos;
 		op_stubs=used_save_info_dynrec;
