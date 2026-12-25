@@ -123,10 +123,13 @@ Goal: make the full core compatible enough to run Windows 95.
   r/m8 (0F B0) and r/m16 (0F B1), INVD, WBINVD (0F 08, 09), RDPMC (0F 33),
   SYSENTER, SYSEXIT (0F 34, 35).
 - [x] CMOVcc and CMPXCHG8B, 2026-12-24. CMOV of src/tools/cputest gives the same
-  result as on the host's CPU (KVM). The normal core (and the dynamic cores, which
-  use it for these) does not: CMOVcc does not read its memory operand when the
-  condition is false, so a page fault or #GP is missing, and CMPXCHG8B has no
-  segment limit check.
+  result as on the host's CPU (KVM).
+- [x] Normal core (and the dynamic cores, which use it for these), 2026-12-24:
+  CMOVcc did not read its memory operand when the condition was false, so a page
+  fault or #GP was missing, and CMPXCHG8B had no segment limit check.
+- CMPXCHG8B does not write its operand when the values differ. Intel's manual says
+  that it writes the old value back, so a read-only page would give #PF. Not
+  checked on a real CPU.
 - [x] RDMSR/WRMSR, 2026-12-24.
 - [x] MMX, SSE, SSE2 and FXSAVE/FXRSTOR, 2026-12-24: the full core includes
   core_normal/prefix_0f_mmx.h. MMX of src/tools/cputest gives the same result as
