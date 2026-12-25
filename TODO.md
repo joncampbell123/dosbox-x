@@ -2451,9 +2451,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   Enhanced Disk Drive specification, signature A0h at offset 03h. Windows NT
   3.1's ATDISK.SYS programs the drive with it; a 700 MB disk (711/32/63, drive
   1422/16/63) stopped at STOP c0000221 for Floppy.SYS before.
-- [ ] Windows NT 3.1 writes to an IDE hard disk at about 45 KB/s while the CPU
-  is idle (about 11 ms per sector), so the graphical part of Setup is slow.
-  The cause is not known.
+- [x] Windows NT 3.1 wrote to an IDE hard disk at about 45 KB/s while the CPU
+  was idle. Its ATDISK.SYS turns the write cache of the drive off, and the
+  drive model then waited for the disk after each sector of a write command,
+  a revolution (11 ms) each time. Now only the last one waits.
 
 # SCSI host adapter emulation ([scsi])
 
