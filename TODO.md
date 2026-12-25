@@ -2372,22 +2372,23 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # HD Audio (Intel High Definition Audio) emulation
 
-- [ ] Emulate an HD Audio controller and codec (user, 2026-12-25). Windows 7 has no
-  driver for AC'97 audio, so [ac97] is of no use there; Windows Vista and later
-  come with a class driver for HD Audio that works with any codec that describes
-  itself properly.
-  - Controller: PCI class 0403h, for example the one of the Intel ICH6 (8086h:2668h).
-    Memory mapped registers (16 KB), CORB and RIRB (the command rings), stream
-    descriptors with buffer descriptor lists in guest memory, position buffer,
-    wall clock. Specification: Intel High Definition Audio Specification 1.0a.
-  - Codec: a minimal one of our own, with the audio function group, a DAC and an
-    ADC, a line out and a line in pin with their default configuration, volume and
-    mute. The class driver builds its devices from these.
-  - Windows XP needs an update (the UAA bus driver, KB888111) and a driver for the
-    codec, so it stays with AC'97 or a Sound Blaster.
-  - Test with Windows 7 and Vista, and with Linux (snd-hda-intel), and extend
-    src/tools/ac97test or add a DOS test program like it. First see whether
-    Windows 7 installs and runs at all.
+- [x] Emulate an HD Audio controller and codec (user, 2026-12-25), because Windows 7
+  has no driver for AC'97: src/hardware/hdaudio.cpp, [hdaudio] type=ich6, the
+  controller of the Intel ICH6 (PCI 8086h:2668h) and a codec of our own (vendor
+  D05Bh). Test: src/tools/hdatest.
+  Tested on 2026-12-25 with Windows 7 (installed), KVM core: it installs its own
+  driver and has Speakers, Microphone and Line In; playback (mixer capture against
+  the wave file) and recording are without breaks.
+- Documentation: Intel High Definition Audio Specification 1.0a, and the ICH6
+  manual at https://people.freebsd.org/~chuckr/audiotech/hdarefman-ich6.pdf.
+- Not tested: Windows Vista, Linux (snd-hda-intel), and Windows XP, which needs an
+  update (the UAA bus driver, KB888111).
+- Not emulated: MSI, PCI power management, wake events, more than two channels,
+  S/PDIF and HDMI, a beep generator, unsolicited responses (the jacks never
+  change), mixing the inputs into the output.
+- [ ] PCI cards cannot share an IRQ: the first one to lower it lowers it for all.
+  The audio cards and [scsi] all have IRQ 11 as default. The PIC emulation would
+  have to keep the level of each device.
 
 # Sound Blaster Live! (EMU10K1) emulation
 
