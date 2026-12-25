@@ -3142,21 +3142,23 @@ void CPU_TSS_ForceBusy(bool busy) {
 	}
 }
 
+void CPU_ClearTR(void) {
+	cpu_tss.SetSelector(0);
+}
+
 bool CPU_LTR(Bitu selector) {
-	if ((selector & 0xfffc)==0) {
-		cpu_tss.SetSelector(selector);
-		return false;
-	}
+	const Bitu error=selector & 0xfffc;	/* without the RPL */
+	if (error==0) return CPU_PrepareException(EXCEPTION_GP,0);
 	TSS_Descriptor desc;
 	if ((selector & 4) || (!cpu.gdt.GetDescriptor(selector,desc))) {
 		LOG(LOG_CPU,LOG_ERROR)("LTR failed, selector=%X",selector);
-		return CPU_PrepareException(EXCEPTION_GP,selector);
+		return CPU_PrepareException(EXCEPTION_GP,error);
 	}
 
 	if ((desc.Type()==DESC_286_TSS_A) || (desc.Type()==DESC_386_TSS_A)) {
 		if (!desc.saved.seg.p) {
 			LOG(LOG_CPU,LOG_ERROR)("LTR failed, selector=%X (not present)",selector);
-			return CPU_PrepareException(EXCEPTION_NP,selector);
+			return CPU_PrepareException(EXCEPTION_NP,error);
 		}
 		if (!cpu_tss.SetSelector(selector)) E_Exit("LTR failed, selector=%X",(int)selector);
 		cpu_tss.desc.SetBusy(true);
@@ -3164,7 +3166,7 @@ bool CPU_LTR(Bitu selector) {
 	} else {
 		/* Descriptor was no available TSS descriptor */ 
 		LOG(LOG_CPU,LOG_NORMAL)("LTR failed, selector=%X (type=%X)",selector,desc.Type());
-		return CPU_PrepareException(EXCEPTION_GP,selector);
+		return CPU_PrepareException(EXCEPTION_GP,error);
 	}
 	return false;
 }

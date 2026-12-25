@@ -1407,7 +1407,8 @@ static Bitu INT67_Handler(void) {
 				CPU_LGDT(new_gdt_limit, new_gdt_base);
 				CPU_LIDT(new_idt_limit, new_idt_base);
 				if (CPU_LLDT(new_ldt)) LOG_MSG("VCPI:Could not load LDT with %x",new_ldt);
-				if (CPU_LTR(new_tr)) LOG_MSG("VCPI:Could not load TR with %x",new_tr);
+				if ((new_tr&0xfffc)==0) CPU_ClearTR();
+				else if (CPU_LTR(new_tr)) LOG_MSG("VCPI:Could not load TR with %x",new_tr);
 
 				CPU_SetSegGeneral(ds,0);
 				CPU_SetSegGeneral(es,0);
@@ -1566,7 +1567,7 @@ static Bitu WinVM86Ctl() {
 				CPU_SetSegGeneral(es,SegValue(es));
 				CPU_SetSegGeneral(ss,SegValue(ss));
 				CPU_TSS_ForceBusy(false);//HACK
-				CPU_LTR(0);
+				CPU_ClearTR();
 				CPU_LLDT(0);
 				CPU_SET_CRX(0, 0);
 				CPU_SET_CRX(3, 0);

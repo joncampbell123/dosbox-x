@@ -91,6 +91,10 @@ Next version:
   - [AI] SYSENTER and SYSEXIT cause a general protection fault instead
     of an invalid opcode exception if the SYSENTER CS MSR is 0, in real
     mode, and SYSEXIT outside ring 0, like a real CPU.
+  - [AI] LTR with a null selector causes a general protection fault,
+    like a real CPU, instead of clearing the task register. The error
+    code of LTR and LLDT exceptions no longer has the RPL bits, and SLDT
+    returns a null selector with the RPL that LLDT loaded.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

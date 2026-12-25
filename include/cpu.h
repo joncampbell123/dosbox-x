@@ -194,6 +194,7 @@ extern uint16_t parity_lookup[256];
 void CPU_SetCPL(Bitu newcpl);
 bool CPU_LLDT(Bitu selector);
 bool CPU_LTR(Bitu selector);
+void CPU_ClearTR(void);			/* no task register, as after a reset (LTR with a null selector is #GP) */
 void CPU_LIDT(Bitu limit,Bitu base);
 void CPU_LGDT(Bitu limit,Bitu base);
 
@@ -638,16 +639,18 @@ public:
 		return ldt_value;
 	}
 	bool LLDT(Bitu value) {
-		if ((value&0xfffc)==0) {
-			ldt_value=0;
+		/* the RPL bits stay in the register, but are not part of an error code */
+		const Bitu error=value&0xfffc;
+		if (error==0) {
+			ldt_value=value;
 			ldt_base=0;
 			ldt_limit=0;
 			return true;
 		}
 		Descriptor desc;
-		if (!GetDescriptor(value,desc)) return !CPU_PrepareException(EXCEPTION_GP,value);
-		if (desc.Type()!=DESC_LDT) return !CPU_PrepareException(EXCEPTION_GP,value);
-		if (!desc.saved.seg.p) return !CPU_PrepareException(EXCEPTION_NP,value);
+		if (!GetDescriptor(value,desc)) return !CPU_PrepareException(EXCEPTION_GP,error);
+		if (desc.Type()!=DESC_LDT) return !CPU_PrepareException(EXCEPTION_GP,error);
+		if (!desc.saved.seg.p) return !CPU_PrepareException(EXCEPTION_NP,error);
 		ldt_base=desc.GetBase();
 		ldt_limit=desc.GetLimit();
 		ldt_value=value;
