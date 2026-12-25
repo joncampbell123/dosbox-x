@@ -212,6 +212,16 @@ src/tools/cputest.
   - Whether the 8080 mode of a real V20 differs from an 8080: undocumented opcodes, ED with other bytes,
     AC after subtractions. No recorded tests yet (planned as v1_emulation of the suite).
   - A program for CP/M-80 software that uses the 8080 mode.
+- [x] cputype=8086 and cputype=286 compared with SingleStepTests, 2026-12-25 (8086 v2, 80286 v1_real_mode; undefined flags
+  not compared). A temporary hook in a copy of DOSBox-X set registers and memory and ran one instruction in the core.
+  8086: 1356116 tests, 28600 were wrong, now 153. 286: 1478000 tests, 36004 were wrong, now 2401. The prefetch cores give
+  the same totals. Left:
+  - 8086: an instruction that runs over the end of its code segment (IP FFFFh to 0) is fetched from the next 64 KB.
+  - 286: MOVSW, CMPSW, LODSW, STOSW, SCASW, INSW and OUTSW with a word at FFFFh: SI, DI and CX in the exception handler are
+    those of before the instruction, a real 286 has changed them already (about 2080 of the 2401).
+  - 286: no INT 13 for an instruction longer than 10 bytes; a shift by a masked count of 0 and an ESC without an FPU do
+    not check a word at FFFFh; a few cases of ENTER; the division bug of the 286 (4 tests of F6.7).
+  - Not compared: timing, bus cycles, the trap and interrupt sets, 286 protected mode, a real 80186.
 - [ ] cputype=v30, if the V30 (uPD70116) differs from the V20 in any way (user, 2026-12-25).
   - NEC's manual covers both with one instruction set. Known differences: the 16-bit bus (word accesses at
     even addresses take one bus cycle), and a prefetch queue of 6 bytes instead of 4, which programs can
@@ -2359,6 +2369,25 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   inputs in the output (monitoring), its headphone and S/PDIF outputs.
 - Ideas: an ICH4 type (8086h:24C5h) with six channels and S/PDIF; drivers for
   Windows 98 and 2000 (Intel's own, not on their CDs) and DOS are not tested.
+
+# HD Audio (Intel High Definition Audio) emulation
+
+- [ ] Emulate an HD Audio controller and codec (user, 2026-12-25). Windows 7 has no
+  driver for AC'97 audio, so [ac97] is of no use there; Windows Vista and later
+  come with a class driver for HD Audio that works with any codec that describes
+  itself properly.
+  - Controller: PCI class 0403h, for example the one of the Intel ICH6 (8086h:2668h).
+    Memory mapped registers (16 KB), CORB and RIRB (the command rings), stream
+    descriptors with buffer descriptor lists in guest memory, position buffer,
+    wall clock. Specification: Intel High Definition Audio Specification 1.0a.
+  - Codec: a minimal one of our own, with the audio function group, a DAC and an
+    ADC, a line out and a line in pin with their default configuration, volume and
+    mute. The class driver builds its devices from these.
+  - Windows XP needs an update (the UAA bus driver, KB888111) and a driver for the
+    codec, so it stays with AC'97 or a Sound Blaster.
+  - Test with Windows 7 and Vista, and with Linux (snd-hda-intel), and extend
+    src/tools/ac97test or add a DOS test program like it. First see whether
+    Windows 7 installs and runs at all.
 
 # Sound Blaster Live! (EMU10K1) emulation
 
