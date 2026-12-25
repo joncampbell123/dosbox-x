@@ -409,6 +409,17 @@ cache stubs 4%. Candidates, largest first:
     when the kernel started, second value C0000167 with "[fdc, primary] enable=true": the R=1 result of
     the floppy controller, see "Floppy controller and Windows". It gets to "Welcome to Setup" now (KVM).
     Without a floppy controller C0000034 is expected, the kernel reads the disk through it.
+  - [x] dynamic_x86: DOSBox-X crashed (jump to address 0) in the graphical part of XP Setup, in 2 of 2
+    starts, 2026-12-24. The check of what follows a LOCK prefix (92d57ece6) read past the end of the
+    page; when that page is not present, the page fault left the translation, and the half made
+    block stayed in the cache and ran later. The normal core runs the instruction near the end of a
+    page now, as dynamic_rec already did. Test: src/tools/cputest/lockpage.asm. core=kvm uses
+    dynamic_x86 while a guest draws; one STOP 8Eh (C000001D, at a CMPXCHG8B) in XP Setup in 3 KVM
+    starts before the fix may have been this too, 0 in 6 since, but that is not proven.
+  - [ ] LOCKPAGE on dynamic_rec: FAIL 4, the EIP in the fault frame is the start of the next page
+    instead of the instruction. With another prefix in place of LOCK dynamic_x86 misses faults and
+    dynamic_rec ends with "Illegal descriptor type 0 for int D": a translated block that continues
+    on the next page does not notice that the guest took that page away.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
     address instead of the guest's, and FSTENV does not write those fields at all.
 - [x] FPU instructions called FPU_CoprocessorException (MMX:
@@ -2458,7 +2469,7 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # SCSI host adapter emulation ([scsi])
 
-An Adaptec AHA-1542B or an AHA-1520 (AIC-6260) with CD-ROM drives and hard disks
+An Adaptec AHA-1542B, an AHA-1520 (AIC-6260) or an AMD Am53C974 with CD-ROM drives and hard disks
 (src/hardware/scsi.cpp, issue #4837). The drives are those of ide.cpp, on IDE
 controllers without registers.
 
@@ -2476,12 +2487,22 @@ controllers without registers.
   installs it. It installs the driver early in the start, when an IDE CD-ROM
   has no drive letter yet: the files of the Windows 98 CD have to be on a hard
   disk, or the file is skipped and the driver installed later.
-- [ ] Add a PCI SCSI card, which Windows 95 and later find by themselves. The
-  drivers of Windows 98 know (SCSI.INF): AMD PCscsi Am53C974 (1022:2020),
-  Symbios/NCR 53C810 (1000:0001) and Adaptec AIC-78xx (9004:xxxx). The first two
-  are simpler: the Adaptec chip runs microcode that its driver loads. Choose one
-  after a look at which drivers Windows 2000, XP and NT 4.0 come with, and the
-  data sheets.
+- [x] type=am53c974: AMD PCscsi Am53C974, PCI 1022:2020 (slot 11, I/O D800h). It was
+  chosen because Windows 98, 2000 and XP all have a driver for it (amsint, also in
+  the text mode part of Setup), and its SCSI core works phase by phase like the
+  AHA-1520; the 53C810 (1000:0001) needs an interpreter for its SCRIPTS, and the
+  Adaptec AIC-78xx one for the microcode its driver loads.
+  Tested on KVM: Windows 98 (installs the driver, files copied from CD to disk compare
+  equal), XP SP3 Setup without any IDE (boots from the SCSI CD, installs to the SCSI disk
+  and starts from it; stopped at the regional options; 5878 files copied from CD to disk
+  compare equal), also with dynamic_x86 in the graphical part. Windows 2000 Setup from its
+  four floppies, with ACPI 1.0b and without: finds the disk and reads the CD, stopped at the
+  license. Without ACPI it needs `bios date=12/31/99` and `pci isa bridge=piix4`, or it sees
+  no PCI bus and so no CD-ROM. Test: src/tools/scsitest, `--test disk974`.
+- [ ] Am53C974: synchronous transfers and disconnection, the interrupt after each
+  page of a page list, the EEPROM of the Tekram DC-390 (read through the PCI
+  configuration space). Revision 10h is reported: for older ones the driver of
+  Windows works around chip errors that are not emulated. Not tested: a DOS driver.
 - [ ] A Plug & Play AHA-1542 (AHA-1542CP, ADP1542).
 - [ ] Windows 95, OS/2 and later Windows NT versions are not tested. Windows 98
   works with both cards. Its hardware detection does not find the AHA-1520 (it
