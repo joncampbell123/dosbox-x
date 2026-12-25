@@ -127,8 +127,10 @@ Goal: make the full core compatible enough to run Windows 95.
   boots, runs programs and shuts down (2026-12-24).
 - [x] BTV of src/tools/cputest did not end: a bit offset in a register left the
   64 KB of the segment with 16-bit addressing, 2026-12-24.
-- src/tools/cputest: PFW, SLO and ROTNOP give other checksums than on the normal
-  core.
+- [x] src/tools/cputest: PFW, SLO and ROTNOP gave other checksums than on the
+  normal core, 2026-12-24: no write for shifts with count 0, no segment limit
+  check of FPU operands. All programs of run.sh give the same result now
+  (IDL depends on timing).
 - Windows 98 powered off with the "not shut down cleanly" flag of its FAT still
   set in 3 of 13 runs on core=full (0 of 2 on the normal core), not looked into.
 - [x] Handle guest page faults: a page fault during an instruction must raise
