@@ -441,19 +441,23 @@ switch (inst.code.op) {
 	case O_GRP7d:
 		switch (inst.rm_index) {
 		case 0:		/* SGDT */
+			if (inst.rm>=0xc0) goto illegalopcode;
 			SaveMw(inst.rm_eaa,(uint16_t)CPU_SGDT_limit());
 			SaveMd(inst.rm_eaa+2,(uint32_t)CPU_SGDT_base());
 			goto nextopcode;
 		case 1:		/* SIDT */
+			if (inst.rm>=0xc0) goto illegalopcode;
 			SaveMw(inst.rm_eaa,(uint16_t)CPU_SIDT_limit());
 			SaveMd(inst.rm_eaa+2,(uint32_t)CPU_SIDT_base());
 			goto nextopcode;
 		case 2:		/* LGDT */
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+			if (inst.rm>=0xc0) goto illegalopcode;
 			CPU_LGDT(LoadMw(inst.rm_eaa),LoadMd(inst.rm_eaa+2)&((inst.code.op == O_GRP7w) ? 0xFFFFFF : 0xFFFFFFFF));
 			goto nextopcode;
 		case 3:		/* LIDT */
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+			if (inst.rm>=0xc0) goto illegalopcode;
 			CPU_LIDT(LoadMw(inst.rm_eaa),LoadMd(inst.rm_eaa+2)&((inst.code.op == O_GRP7w) ? 0xFFFFFF : 0xFFFFFFFF));
 			goto nextopcode;
 		case 4:		/* SMSW */
@@ -464,6 +468,7 @@ switch (inst.code.op) {
 			if (CPU_LMSW(inst_op1_w)) RunException();
 			goto nextopcode;
 		case 7:		/* INVLPG */
+			if (inst.rm>=0xc0 || CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 			FillFlags();
 			PAGING_ClearTLB();

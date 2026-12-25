@@ -1,4 +1,4 @@
-; Privileged and undefined forms of the opcode groups 0F 00, 0F 01 and FE, at CPL 0 and then at CPL 3 from
+; Privileged and undefined forms of the opcode groups 0F 00, 0F 01, 0F BA, FE and FF, at CPL 0 and then at CPL 3 from
 ; the same code page: dynamic_rec ended DOSBox-X ("lgdt nonprivileged", "dyn_grp7_1", ...) where the CPU
 ; raises #GP or #UD, and checked the CPL only when it translated the code.
 ; Prints a line for each CPL with one character per instruction: '-' none, 'U' #UD, 'G' #GP.
@@ -136,6 +136,12 @@ i19:	verr	ax
 i20:	inc	byte [scratch]
 	dec	byte [scratch]
 	ret
+i21:	clts
+	ret
+i22:	db	0ffh,0f8h		; FF /7
+	ret
+i23:	db	0fh,0bah,0c0h,1		; 0F BA /0
+	ret
 
 ; exceptions: note the letter and leave the instruction with its RET
 ud:	mov	byte [ebx],'U'
@@ -159,7 +165,8 @@ ret_from:
 	add	esp,12			; EIP, CS, EFLAGS; the return address is next
 	ret
 
-table:	dd	i0,i1,i2,i3,i4,i5,i6,i7,i8,i9,i10,i11,i12,i13,i14,i15,i16,i17,i18,i19,i20,0
+table:	dd	i0,i1,i2,i3,i4,i5,i6,i7,i8,i9,i10,i11,i12,i13,i14,i15,i16,i17,i18,i19,i20
+	dd	i21,i22,i23,0
 
 	bits 16
 rm16:	mov	ax,30h			; real mode limits
@@ -186,9 +193,9 @@ real:	mov	ax,cs
 	int	21h
 
 msg:	db	'CPL 0: '
-res0:	times 21 db '?'
+res0:	times 24 db '?'
 	db	13,10,'CPL 3: '
-res3:	times 21 db '?'
+res3:	times 24 db '?'
 	db	13,10,'$'
 	align 8
 gdt:	dq	0

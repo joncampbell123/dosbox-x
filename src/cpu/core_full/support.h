@@ -166,7 +166,7 @@ enum {
 
 
 	M_SEG,M_EA,
-	M_GRP,
+	M_GRP,M_GRP6,M_GRP7,
 	//Special shift groups
 	M_SHIFT_1, M_SHIFT_Ib, M_SHIFT_CL,
 

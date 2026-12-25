@@ -190,8 +190,16 @@ l_M_Ed:
 		case M_POPd:
 			inst_op1_d = Pop_32();
 			break;
+		/* 0F 00 and 0F 01: only some of the instructions read their operand (INVLPG [address] must not) */
+		case M_GRP6:	/* LLDT, LTR, VERR, VERW */
+			if (inst.rm_index>=2 && inst.rm_index<=5) goto l_M_Ew;
+			break;
+		case M_GRP7:	/* LMSW */
+			if (inst.rm_index==6) goto l_M_Ew;
+			break;
 		case M_GRP:
 			inst.code=Groups[inst.code.op][inst.rm_index];
+			if (!inst.code.extra) goto illegalopcode;	/* undefined: FE /2-6, FF /7, 0F BA /0-3 */
 			goto l_MODRMswitch;
 		case M_SHIFT_Ib:
 			inst_op2_d = Fetchb() & 0x1f;
@@ -572,7 +580,7 @@ l_M_Ed:
 		CPU_HLT(GetIP());
 		return CBRET_NONE;
 	case D_CLTS:
-		if (cpu.pmode && cpu.cpl) goto illegalopcode;
+		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 		cpu.cr0&=(~CR0_TASKSWITCH);
 		goto nextopcode;
 	case D_ICEBP:

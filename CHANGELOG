@@ -25,6 +25,12 @@ Next version:
     could be lost when the next page was not present and the page fault
     was raised for the instruction there, for example a CMP at the end
     of a page with its conditional jump on the next one.
+  - [AI] Full core (core=full): undefined forms of the opcode groups FE,
+    FF, 0F 01 and 0F BA raise an invalid opcode exception instead of
+    doing nothing, INVLPG no longer reads the memory at its address, and
+    CLTS at CPL > 0 raises #GP.
+  - [AI] The undefined instructions 0F BA /0 to /3 raise an invalid
+    opcode exception, they ended DOSBox-X before.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

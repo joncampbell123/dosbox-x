@@ -613,6 +613,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_386) goto illegal_opcode;
 		{
 			FillFlags();GetRM;
+			if ((rm & 0x38) < 0x20) goto illegal_opcode;	/* /0 to /3 are undefined */
 			if (rm >= 0xc0 ) {
 				GetEArw;
 				uint16_t mask=1 << (Fetchb() & 15);
@@ -629,8 +630,6 @@
 				case 0x38:										/* BTC */
 					*earw^=mask;
 					break;
-				default:
-					E_Exit("CPU:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			} else {
 				GetEAa;uint16_t old=LoadMw(eaa);
@@ -648,8 +647,6 @@
 				case 0x38:										/* BTC */
 					SaveMw(eaa,old ^ mask);
 					break;
-				default:
-					E_Exit("CPU:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			}
 			break;

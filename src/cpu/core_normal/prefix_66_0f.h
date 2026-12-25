@@ -379,6 +379,7 @@
 	CASE_0F_D(0xba)												/* GRP8 Ed,Ib */
 		{
 			FillFlags();GetRM;
+			if ((rm & 0x38) < 0x20) goto illegal_opcode;	/* /0 to /3 are undefined */
 			if (rm >= 0xc0 ) {
 				GetEArd;
 				uint32_t mask=1u << (Fetchb() & 31u);
@@ -396,8 +397,6 @@
 					if (GETFLAG(CF)) *eard&=~mask;
 					else *eard|=mask;
 					break;
-				default:
-					E_Exit("CPU:66:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			} else {
 				GetEAa;uint32_t old=LoadMd(eaa);
@@ -417,8 +416,6 @@
 					else old|=mask;
 					SaveMd(eaa,old);
 					break;
-				default:
-					E_Exit("CPU:66:0F:BA:Illegal subfunction %X",rm & 0x38);
 				}
 			}
 			break;
