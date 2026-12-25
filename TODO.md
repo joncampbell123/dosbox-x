@@ -119,8 +119,10 @@ with defined results matches cputype=486 on all three cores. The rest:
 
 Goal: make the full core compatible enough to run Windows 95.
 
-- Support every instruction the normal core supports. Still missing: INVD,
-  WBINVD (0F 08, 09), RDPMC (0F 33), SYSENTER, SYSEXIT (0F 34, 35).
+- [x] Support every instruction the normal core supports, 2026-12-25: INVD, WBINVD,
+  RDPMC, SYSENTER and SYSEXIT were the last ones (compared by opcode table).
+  SYSENTER and SYSEXIT raised #UD instead of #GP on all cores. SYSENT of
+  src/tools/cputest gives the same result as on the host's CPU (KVM).
 - [x] CMPXCHG r/m8 and r/m16, 2026-12-25.
 - [x] CMOVcc and CMPXCHG8B, 2026-12-24. CMOV of src/tools/cputest gives the same
   result as on the host's CPU (KVM).
