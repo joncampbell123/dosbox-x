@@ -313,7 +313,7 @@ static OpCode OpCodeTable[1024]={
 
 /* 0x1a0 - 0x1a7 */
 {L_SEG		,0		,S_PUSHw	,fs		},{D_POPSEGw,0		,0		,fs			},
-{D_CPUID	,0			,0		,0		},{L_MODRM	,O_BTw		,S_Ew	,M_EwGwt	},
+{D_CPUID	,0			,0		,0		},{L_MODRM	,O_BTw		,0		,M_EwGwt	},
 {L_MODRM	,O_DSHLw	,S_Ew,M_EwGwIb	},{L_MODRM	,O_DSHLw	,S_Ew	,M_EwGwCL	},
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 /* 0x1a8 - 0x1af */
@@ -669,7 +669,7 @@ static OpCode OpCodeTable[1024]={
 
 /* 0x3a0 - 0x3a7 */
 {L_SEG		,0		,S_PUSHd	,fs		},{D_POPSEGd,0			,0		,fs			},
-{D_CPUID	,0			,0		,0		},{L_MODRM	,O_BTd		,S_Ed	,M_EdGdt	},
+{D_CPUID	,0			,0		,0		},{L_MODRM	,O_BTd		,0		,M_EdGdt	},
 {L_MODRM	,O_DSHLd	,S_Ed,M_EdGdIb	},{L_MODRM	,O_DSHLd	,S_Ed	,M_EdGdCL	},
 {0			,0			,0		,0		},{0		,0			,0		,0		},
 /* 0x3a8 - 0x3af */
@@ -815,12 +815,12 @@ static OpCode Groups[16][8]={
 },{	/* 0x0e Group 8 Ew */
 {0		,0			,0		,0			},{0	,0			,0		,0			},
 {0		,0			,0		,0			},{0	,0			,0		,0			},
-{0		,O_BTw		,S_Ew	,M_EwIb		},{0	,O_BTSw		,S_Ew	,M_EwIb		},
+{0		,O_BTw		,0		,M_EwIb		},{0	,O_BTSw		,S_Ew	,M_EwIb		},
 {0		,O_BTRw		,S_Ew	,M_EwIb		},{0	,O_BTCw		,S_Ew	,M_EwIb		},
 },{	/* 0x0f Group 8 Ed */
 {0		,0			,0		,0			},{0	,0			,0		,0			},
 {0		,0			,0		,0			},{0	,0			,0		,0			},
-{0		,O_BTd		,S_Ed	,M_EdIb		},{0	,O_BTSd		,S_Ed	,M_EdIb		},
+{0		,O_BTd		,0		,M_EdIb		},{0	,O_BTSd		,S_Ed	,M_EdIb		},
 {0		,O_BTRd		,S_Ed	,M_EdIb		},{0	,O_BTCd		,S_Ed	,M_EdIb		},
 
 

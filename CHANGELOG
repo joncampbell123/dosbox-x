@@ -31,6 +31,11 @@ Next version:
     CLTS at CPL > 0 raises #GP.
   - [AI] The undefined instructions 0F BA /0 to /3 raise an invalid
     opcode exception, they ended DOSBox-X before.
+  - [AI] Full core (core=full): BT, BTS, BTR and BTC with 16-bit
+    addressing and a bit offset in a register stay in the 64 KB of the
+    segment, they could write to memory outside of it. BT no longer
+    writes to its operand. BT, BTS, BTR, BTC, BSF and BSR leave the same
+    undefined flags as the normal core.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

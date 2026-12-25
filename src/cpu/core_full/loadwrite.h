@@ -50,6 +50,14 @@ static INLINE uint32_t the_Fetchd(EAPoint & loc) {
 #define Fetchws() (int16_t)the_Fetchw(inst.cseip)
 #define Fetchds() (int32_t)the_Fetchd(inst.cseip)
 
+/* BT, BTS, BTR, BTC with the bit offset in a register: the operand can be far from the address of the
+ * ModR/M byte. With 16-bit addressing the offset stays in the segment's 64 KB. */
+#define AddBitOffset(add) {									\
+	uint32_t bt_off=(uint32_t)inst.rm_off+(add);			\
+	if (!(inst.prefix & PREFIX_ADDR)) bt_off&=0xffffu;		\
+	inst.rm_eaa+=(PhysPt)(bt_off-(uint32_t)inst.rm_off);	\
+}
+
 #define Push_16 Core_Push16				/* with the stack limit check, core_normal/seglimit.h */
 #define Push_32 Core_Push32
 #define Pop_16 Core_Pop16

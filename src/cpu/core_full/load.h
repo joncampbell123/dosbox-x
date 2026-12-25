@@ -105,7 +105,7 @@ l_M_Ewx:
 			goto l_M_EwGw;
 		case M_EwGwt:
 			inst_op2_d=reg_16(inst.rm_index);
-			inst.rm_eaa+=(Bitu)(((int16_t)inst_op2_d >> 4) * 2);
+			AddBitOffset((uint32_t)(((int16_t)inst_op2_d >> 4) * 2));
 			goto l_M_Ew;
 l_M_EwGw:			
 		case M_EwGw:
@@ -145,7 +145,7 @@ l_M_Ew:
 			goto l_M_EdGd;
 		case M_EdGdt:
 			inst_op2_d=reg_32(inst.rm_index);
-			inst.rm_eaa+=(uint32_t)(((int32_t)inst_op2_d >> 5) * 4);
+			AddBitOffset((uint32_t)(((int32_t)inst_op2_d >> 5) * 4));
 			goto l_M_Ed;
 		case M_EdGdIb:
 			inst_imm_d=Fetchb();

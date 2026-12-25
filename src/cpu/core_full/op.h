@@ -520,6 +520,7 @@ switch (inst.code.op) {
 	case O_BSFw:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_w,16,false);	/* the Pentium's undefined flags */
 			if (!inst_op1_w) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -537,6 +538,7 @@ switch (inst.code.op) {
 	case O_BSFd:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_d,32,false);	/* the Pentium's undefined flags */
 			if (!inst_op1_d) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -554,6 +556,7 @@ switch (inst.code.op) {
 	case O_BSRw:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_w,16,true);	/* the Pentium's undefined flags */
 			if (!inst_op1_w) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -571,6 +574,7 @@ switch (inst.code.op) {
 	case O_BSRd:
 		{
 			FillFlags();
+			if (CPU_UndefFlagsP5()) P5_BitScanFlags(inst_op1_d,32,true);	/* the Pentium's undefined flags */
 			if (!inst_op1_d) {
 				SETFLAGBIT(ZF,true);
 				goto nextopcode;
@@ -587,40 +591,40 @@ switch (inst.code.op) {
 		break;
 	case O_BTw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		break;
 	case O_BTSw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		inst_op1_d|=(1u << (inst_op2_d & 15u));
 		break;
 	case O_BTCw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		inst_op1_d^=(1u << (inst_op2_d & 15u));
 		break;
 	case O_BTRw:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 15u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 15u),16);
 		inst_op1_d&=~(1u << (inst_op2_d & 15u));
 		break;
 	case O_BTd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		break;
 	case O_BTSd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		inst_op1_d|=(1u << (inst_op2_d & 31u));
 		break;
 	case O_BTCd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		inst_op1_d^=(1u << (inst_op2_d & 31u));
 		break;
 	case O_BTRd:
 		FillFlags();
-		SETFLAGBIT(CF,(inst_op1_d & (1u << (inst_op2_d & 31u))));
+		BT_Flags(inst_op1_d,1u << (inst_op2_d & 31u),32);
 		inst_op1_d&=~(1u << (inst_op2_d & 31u));
 		break;
 	case O_BSWAPw:
