@@ -30,6 +30,7 @@
 #include "ide.h"
 #include "int13.h"
 #include "mem.h"
+#include "paging.h"
 #include "regs.h"
 
 extern bool int13_disk_change_detect_enable;
@@ -468,7 +469,7 @@ static Bitu INT13_ReadSectors(uint8_t drivenum)
     return CBRET_NONE;
 }
 
-static Bitu INT13_DiskHandler(void) {
+static Bitu INT13_DiskService(void) {
     uint16_t segat, bufptr;
     uint8_t sectbuf[2048/*CD-ROM support*/];
     uint8_t  drivenum;
@@ -1043,6 +1044,61 @@ static Bitu INT13_DiskHandler(void) {
     return CBRET_NONE;
 }
 
+/* The motor-on port write of a floppy access from virtual 8086 mode, as guest code.
+ *
+ * To find out which BIOS drive is which drive of the floppy controller, the 32-bit floppy driver of
+ * Windows 95/98/ME (HSFLOP.PDR) traps the digital output register of the controller and calls INT 13h
+ * to WRITE a sector. A BIOS turns the motor on first, so the driver sees the drive and motor bits, and
+ * then returns from the INT 13h itself: the BIOS never gets to run on and nothing is written. Without
+ * the port write the driver does not find the drive, and the write overwrites the boot sector of the
+ * disk with whatever the buffer has in it.
+ *
+ * Because the BIOS call may end in the middle this cannot be a nested call into the guest
+ * (CPU_ForceV86FakeIO_Out). INT 13h goes on in this code instead, which has a callback of its own for
+ * the disk access after the port write. */
+static Bitu call_int13_floppy = 0;
+
+static bool INT13_FloppyPortWriteV86(void) {
+    uint16_t port;
+    uint8_t value;
+
+    if (!(cpu.pmode && GETFLAG(VM))) return false;
+    if (reg_ah < 0x02 || reg_ah > 0x05 || !INT13_IsFloppyDrive(reg_dl)) return false;
+    if (!FLOPPY_INT13_FakeV86IO(reg_dl, port, value)) return false;
+
+    if (call_int13_floppy == 0) {
+        /* the highest free callback: the other callbacks keep their numbers (save states) */
+        call_int13_floppy = CALLBACK_AllocateLast();
+        CALLBACK_Setup(call_int13_floppy, &INT13_DiskService, CB_IRET, "Int 13 floppy access from virtual 8086 mode");
+    }
+
+    const uint8_t before[] = {
+        0x50,                                                   /* PUSH AX */
+        0x52,                                                   /* PUSH DX */
+        0xBA, (uint8_t)(port & 0xFF), (uint8_t)(port >> 8),     /* MOV DX,port */
+        0xB0, value,                                            /* MOV AL,value */
+        0xEE,                                                   /* OUT DX,AL */
+        0x5A,                                                   /* POP DX */
+        0x58                                                    /* POP AX */
+    };
+    const PhysPt p = CALLBACK_PhysPointer(call_int13_floppy);
+    PhysPt w = p;
+    for (const uint8_t b : before) phys_writeb(w++, b);
+    w += (PhysPt)CALLBACK_WriteInstr(w, call_int13_floppy);
+    phys_writeb(w++, 0xCF);                                     /* IRET */
+    MEM_CodeWritten(p, w - p);
+
+    const RealPt entry = CALLBACK_RealPointer(call_int13_floppy);
+    SegSet16(cs, RealSeg(entry));
+    reg_ip = RealOff(entry);
+    return true;
+}
+
+static Bitu INT13_DiskHandler(void) {
+    if (INT13_FloppyPortWriteV86()) return CBRET_NONE;
+    return INT13_DiskService();
+}
+
 void CALLBACK_DeAllocate(Bitu in);
 
 Bitu BIOS_GetINT13Callback()
@@ -1056,6 +1112,10 @@ void BIOS_UnsetupINT13()
         CALLBACK_DeAllocate(call_int13);
         RealSetVec(0x13,0); /* zero INT 13h for now */
         call_int13 = 0;
+    }
+    if (call_int13_floppy != 0) {
+        CALLBACK_DeAllocate(call_int13_floppy);
+        call_int13_floppy = 0;
     }
 }
 

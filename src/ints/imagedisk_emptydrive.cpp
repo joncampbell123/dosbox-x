@@ -36,6 +36,12 @@ Int13Status imageDiskEmptyDrive::Write_AbsoluteSector(uint32_t /*sectnum*/, cons
 	return Int13Status::DriveNotReady;
 }
 
+/* a 1.44MB drive, as the geometry below. Type 0 would mean that there is no drive: Windows 2000/XP
+ * then has no drive A: until the next start with a disk in the drive. */
+uint8_t imageDiskEmptyDrive::GetBiosType(void) {
+	return 4;
+}
+
 imageDiskEmptyDrive::imageDiskEmptyDrive() : imageDisk(ID_EMPTY_DRIVE) {
 	active = true;
 	sector_size = 512;

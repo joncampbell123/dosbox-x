@@ -1,4 +1,22 @@
 Next version:
+  - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
+    driver of Windows 95/98/ME now finds its drives. The start of the
+    driver used to overwrite the boot sector of the disk in the drive,
+    and access to A: failed. The setting int13fakev86io, which this
+    driver needs, is now on by default.
+  - [AI] Floppy controller emulation: Windows 2000 and XP can read and
+    write floppy disks. A transfer that ends on the end of track sector
+    given in the command now reports sector 1 as the next one, as the
+    controller data sheet says; the driver of Windows 2000/XP takes
+    anything else for an error.
+  - [AI] Floppy controller emulation: a read or write at the wrong data
+    rate now fails, so that Windows recognizes a disk of another size
+    after a disk change. A command to a drive without a disk now waits,
+    as there are no index pulses, and Windows 98 says that the drive is
+    not ready.
+  - [AI] An empty floppy drive (IMGMOUNT 0 empty) is now reported as a
+    1.44MB drive by INT 13h and the CMOS, not as no drive. Windows 2000
+    and XP did not have a drive A: if it was empty when they started.
   - [AI] IDE hard disk emulation: a write command of several sectors no
     longer waits for a revolution of the disk after each sector if the
     guest has turned off the write cache of the drive. Only the end of

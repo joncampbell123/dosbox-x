@@ -6114,11 +6114,12 @@ void DOSBOX_SetupConfigSections(void) {
         "WARNING: Setting the DMA channel to non-standard values will not work unless the guest OS is using the ISA PnP BIOS to detect the IDE controller.\n"
         "         Standard DMA channel is 2.");
 
-    Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::WhenIdle,false);
+    Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::WhenIdle,true);
     Pbool->Set_help(
-        "If set, certain INT 13h commands will cause floppy emulation to issue fake CPU I/O\n"
-        "traps (GPF) in virtual 8086 mode and a fake IRQ signal. You must enable this\n"
-        "option if you want 32-bit floppy access in Windows 95 to work with DOSBox-X.");
+        "If set, INT 13h floppy access from virtual 8086 mode turns the drive motor on with a port write\n"
+        "that the guest OS can trap, as a BIOS does. The 32-bit floppy driver of Windows 95/98/ME needs\n"
+        "this to find its drives. If not set, the test this driver makes at startup overwrites the boot\n"
+        "sector of the disk in the drive.");
 
     Pbool = secprop->Add_bool("instant mode",Property::Changeable::WhenIdle,false);
     Pbool->Set_help(

@@ -27,6 +27,7 @@ public:
 	Int13Status Write_Sector(uint32_t head,uint32_t cylinder,uint32_t sector,const void * data,unsigned int req_sector_size=0) override;
 	Int13Status Read_AbsoluteSector(uint32_t sectnum, void * data) override;
 	Int13Status Write_AbsoluteSector(uint32_t sectnum, const void * data) override;
+	uint8_t GetBiosType(void) override;
 
 	imageDiskEmptyDrive();
 	virtual ~imageDiskEmptyDrive();

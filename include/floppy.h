@@ -32,6 +32,11 @@ bool FLOPPY_InstantMode(void);
 void FLOPPY_INT13_Access(unsigned char drive,unsigned int cylinder,unsigned int head,unsigned int sector,
 	unsigned int transferred,bool failed,FloppyInt13Op op);
 
+/* The write to the digital output register with which a BIOS starts an access to a floppy drive (motor
+ * on, drive selected). False if INT 13h does not have to do it as guest code in virtual 8086 mode: no
+ * controller, or [fdc, primary] "int13fakev86io" is off. */
+bool FLOPPY_INT13_FakeV86IO(unsigned char drive,uint16_t &port,uint8_t &value);
+
 /* INT 13h AH=00h for a floppy drive: the BIOS resets the FDC, after which drives must be recalibrated */
 void FLOPPY_INT13_Reset(void);
 

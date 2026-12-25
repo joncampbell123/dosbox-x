@@ -378,7 +378,7 @@ public:
 	uint8_t digital_output_register;
 	FDCMode mode;
 	FDCChip chip;
-	bool int13fakev86io;		/* on certain INT 13h calls in virtual 8086 mode, trigger fake CPU I/O traps */
+	bool int13fakev86io;		/* INT 13h from virtual 8086 mode writes the digital output register with guest code */
 	bool instant_mode;		/* make floppy operations instantaneous if true */
 	bool data_register_ready;	/* 0x3F4 bit 7 */
 	bool data_read_expected;	/* 0x3F4 bit 6 (DIO) if set CPU is expected to read from the controller */
@@ -462,6 +462,8 @@ public:
 	void on_dor_change(unsigned char b);
 	void set_dor(unsigned char b);
 	void set_data_rate(uint8_t rate);
+	bool guest_set_rate = false;	/* the data rate was selected by the guest, not by INT 13h */
+	bool guest_hd_rate = false;	/* the guest read high density media at the data rate it selected for it */
 	void invalid_command_code();
 	bool command_supported(uint8_t cmd);
 	void on_fdc_in_command();
@@ -1366,11 +1368,26 @@ bool FloppyController::exec_media_ok(bool check_cylinder) {
 	(void)check_cylinder;
 
 	if (dev == NULL || image == NULL) return false;
-	/* NTS: On real hardware a data rate that does not match the media means the data separator never
-	 *      locks on and no ID is ever found. That is not enforced, because OS/2 1.x accesses the 1.44MB
-	 *      images it is commonly distributed on at 250Kbps as if they were 720K disks. */
-	if (!IS_PC98_ARCH && !floppy_rate_matches(image,data_rate))
-		LOG(LOG_MISC,LOG_DEBUG)("FDC: Data rate %u does not match the media (%u), accessing it anyway",data_rate,floppy_media_rate(image));
+
+	/* At a data rate that does not match the media the data separator never locks on, and no ID is ever
+	 * found. Windows 95 and later try the data rates to find out what disk is in the drive.
+	 *
+	 * NTS: OS/2 1.x accesses the 1.44MB images it is commonly distributed on at 250Kbps as if they were
+	 *      720K disks. This is let through as long as the guest has not read high density media at
+	 *      500Kbps, selected by itself (not by INT 13h). */
+	if (!IS_PC98_ARCH) {
+		const unsigned int media = floppy_media_rate(image);
+
+		if (floppy_rate_matches(image,data_rate)) {
+			if (media == 0 && guest_set_rate) guest_hd_rate = true;
+		}
+		else {
+			const bool allow = media == 0 && (data_rate == 1 || data_rate == 2) && !guest_hd_rate;
+			LOG(LOG_MISC,LOG_DEBUG)("FDC: Data rate %u does not match the media (%u), %s",data_rate,media,
+				allow ? "accessing it anyway" : "nothing found on the disk");
+			if (!allow) return false;
+		}
+	}
 	return true;
 }
 
@@ -1496,8 +1513,10 @@ void FloppyController::exec_begin() {
 		t += steps * step_ms();
 	}
 
-	/* the disk has to turn. If the motor is off, nothing happens until it is turned on. */
-	if (!m.motor) {
+	/* The disk has to turn. If the motor is off, or there is no disk in the drive, there are no index
+	 * pulses for the controller to count and nothing happens until there are. The guest times out, resets
+	 * the controller and knows that the drive is not ready. */
+	if (!m.motor || image == NULL) {
 		exec_schedule(EXEC_WAIT_MOTOR,t + 100.0);
 		return;
 	}
@@ -1799,8 +1818,11 @@ void FloppyController::exec_sector_done() {
 		tc = exec_tc;
 	}
 
-	/* ID for the next sector, also the result phase ID (82077AA datasheet table 5-6) */
-	if (at_eot) {
+	/* ID for the next sector, also the result phase ID (82077AA datasheet table 5-6).
+	 * A transfer that ends on the sector the command gives as the end of track reports R=1, also when the
+	 * track has more sectors. Windows 2000/XP (FLPYDISK.SYS) always gives the last sector it transfers as
+	 * the end of track, and takes any other R for an error. */
+	if (at_eot || (tc && cmd != 0x02 && exec_R == in_cmd[6])) {
 		exec_R = 1;
 		if (mt) {
 			if (exec_H & 1) exec_C++;
@@ -2624,6 +2646,7 @@ static void fdc_baseio_w(Bitu port,Bitu val,Bitu iolen) {
 		case 4: /* data rate select (DSR) */
 			if (fdc->mode == FDC_MODE_XT) break;
 			fdc->set_data_rate(val&3);
+			fdc->guest_set_rate = true;
 			/* software reset, which clears itself */
 			if (val & 0x80) {
 				LOG_MSG("FDC: Reset (DSR)\n");
@@ -2644,6 +2667,7 @@ static void fdc_baseio_w(Bitu port,Bitu val,Bitu iolen) {
 			break;
 		case 7: /* configuration control register (CCR) */
 			fdc->set_data_rate(val&3);
+			fdc->guest_set_rate = true;
 			break;
 		default:
 			LOG_MSG("DEBUG: FDC write port %03xh val %02xh len=%u\n",(int)port,(int)val,(int)iolen);
@@ -2730,6 +2754,7 @@ void FloppyController::int13_sync(unsigned char drive,uint8_t cylinder,uint8_t r
 	drive &= 3;
 	current_cylinder[drive] = cylinder;
 	set_data_rate(rate);
+	guest_set_rate = false;
 	spec_srt = spec1 >> 4;
 	spec_hut = spec1 & 15;
 	spec_hlt = spec2 >> 1;
@@ -2753,6 +2778,17 @@ void FloppyController::int13_reset() {
 	if (!lock) reset_configure();
 	reset_io();
 	lower_irq();
+}
+
+bool FLOPPY_INT13_FakeV86IO(unsigned char drive,uint16_t &port,uint8_t &value) {
+	const FloppyController *fdc = floppycontroller[0];
+
+	if (fdc == NULL || !fdc->int13fakev86io || drive >= 2 || fdc->device[drive] == NULL) return false;
+
+	/* motor of the drive on, DMA and interrupt enabled, not in reset, drive selected */
+	port = (uint16_t)(fdc->base_io + 2u);
+	value = (uint8_t)((0x10u << drive) | 0x0Cu | drive);
+	return true;
 }
 
 static void floppy_wait_until(double t) {
