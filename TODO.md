@@ -425,7 +425,18 @@ cache stubs 4%. Candidates, largest first:
     a link to another page has one too (gen_jmp_link_checked). Links within a page and blocks on one
     page are as before. Test: src/tools/cputest/pagelink.asm. No difference on Doom, Quake and the
     Windows XP boot.
-  - [ ] dynamic_rec: the same problem, PAGELINK fails all cases (FAIL 3333333).
+  - [x] dynamic_rec: the same problem, 2026-12-24. x86-64 and x86 check inline as dynamic_x86 does
+    (DRC_PAGE_CHECK; the check of a link is in a stub, in both cores, because short jumps go over the
+    exits of LOOP and Jcc). Other backends with DRC_PAGING_SAFE (ARM64) leave to another page through
+    the dispatch stub and check a block across two pages with dynrec_next_page_ok().
+  - [x] dynamic_rec: an instruction dropped at a page that is not present was still decoded (as zeros,
+    an ADD) and removed the flags of the instructions before it: CMP | JZ in ntdll.dll, XP restarted
+    during its boot once the check above made this path common. InvalidateFlags() leaves the code alone now.
+  - [ ] 32-bit hosts: dynamic_rec has no page fault restart, PAGELINK fails at the EIP of the fault
+    (the start of the block). The page checks work there (passes without the EIP check).
+  - [ ] Not checked: the ARM64 build of this. The code it uses passed PAGELINK on x86-64 without
+    DRC_PAGE_CHECK. ARMv4-v7 and MIPS are unchanged, with "use dynamic core with paging=auto" they
+    use the normal core for a booted guest with paging.
   - [ ] dynamic_rec on 32-bit x86 hosts: PFSWITCH ends DOSBox-X ("Illegal descriptor type 0 for int
     8"), the page fault restart is only for x86-64 hosts (2ccd0e8e0).
   - [x] dynamic_rec: LGDT, LIDT, INVLPG, LLDT and LTR at CPL 1-3 and undefined forms of 0F 00, 0F 01
