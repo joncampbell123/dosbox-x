@@ -1146,6 +1146,48 @@ static void gen_dispatch_init(void) { }
 static void gen_dispatch_return(void) { gen_return(BR_Normal); }
 static void gen_dispatch_return_fast(void) { gen_return_fast(BR_Normal); }
 
+static void gen_jmp_x(uint8_t * xto) {
+	cache_addb(0xe9);			//JMP rel32
+	cache_addd((uint32_t)(xto-((uint8_t*)cache_rwtox(cache.pos)+4)));
+}
+
+/* see risc_x64.h. ECX: what the TLB has for the page of CS:EIP, or for the one after it */
+static void gen_load_code_tlb(bool next_page) {
+	cache_addw(0x0d8b);			//MOV ECX,[CS base]
+	cache_addd((uintptr_t)&Segs.phys[cs]);
+	cache_addw(0x0d03);			//ADD ECX,[EIP]
+	cache_addd((uintptr_t)&reg_eip);
+	cache_addw(0xe9c1);			//SHR ECX,12
+	cache_addb(12);
+	cache_addb(0x8b);			//MOV ECX,[ECX*4+readhandler]
+	cache_addw(0x8d0c);
+	cache_addd((uintptr_t)&paging.tlb.readhandler[next_page ? 1 : 0]);
+}
+
+static void gen_jmp_link_checked(CacheBlock * block,Bitu index) {
+	gen_load_code_tlb(false);
+	cache_addb(0xa1);			//MOV EAX,[link.to]
+	cache_addd((uintptr_t)&block->link[index].to);
+	cache_addw(0x883b);			//CMP ECX,[EAX+page.handler]
+	cache_addd((uint32_t)offsetof(CacheBlock,page.handler));
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	cache_addw(0xa0ff);			//JMP [EAX+cache.xstart]
+	cache_addd((uint32_t)offsetof(CacheBlock,cache.xstart));
+	gen_fill_branch(miss);
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+static void gen_crosspage_entry(CacheBlock * block,CodePageHandler * next_page) {
+	gen_load_code_tlb(true);
+	cache_addw(0xf981);			//CMP ECX,next_page
+	cache_addd((uintptr_t)next_page);
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	gen_jmp_x((uint8_t*)cache_rwtox(block->cache.start));
+	gen_fill_branch(miss);
+	gen_save_host_direct(&cache.block.running,(uintptr_t)block);
+	gen_return(BR_CrossPage);
+}
+
 static void gen_init(void) {
 	x86gen.regs[X86_REG_EAX]=new GenReg(0);
 	x86gen.regs[X86_REG_ECX]=new GenReg(1);

@@ -1423,6 +1423,40 @@ static void gen_jmp_x(uint8_t * xto) {
 	cache_addd((uint32_t)(xto - ((uint8_t*)cache_rwtox(cache.pos) + 4)));
 }
 
+/* rcx: what the TLB has for the page of CS:EIP, or for the one after it. The registers are stored. */
+static void gen_load_code_tlb(bool next_page) {
+	opcode(1).setabsaddr(&Segs.phys[cs]).Emit8(0x8B);		// mov ecx,[cs base]
+	opcode(1).setabsaddr(&reg_eip).Emit8(0x03);			// add ecx,[eip]
+	opcode(5).setrm(1).setimm(12,1).Emit8(0xC1);			// shr ecx,12
+	opcode(0).set64().setimm((Bitu)&paging.tlb.readhandler[0],8).Emit8Reg(0xB8); // mov rax,readhandler
+	opcode(1).set64().setea(0,1,3,next_page ? 8 : 0).Emit8(0x8B);	// mov rcx,[rax+8*rcx(+8)]
+}
+
+/* gen_jmp_ptr for a link to a block on another page: only while the TLB maps that page to the
+ * code page of the block. The run loop handles the rest, and links it anew. */
+static void gen_jmp_link_checked(CacheBlock * block,Bitu index) {
+	gen_load_code_tlb(false);
+	opcode(0).set64().setimm((Bitu)&block->link[index].to,8).Emit8Reg(0xA1); // mov rax,[link.to]
+	opcode(1).set64().setea(0,-1,0,(Bits)offsetof(CacheBlock,page.handler)).Emit8(0x3B); // cmp rcx,[rax+page.handler]
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	opcode(4).setea(0,-1,0,(Bits)offsetof(CacheBlock,cache.xstart)).Emit8(0xFF); // jmp [rax+cache.xstart]
+	gen_fill_branch(miss);
+	gen_jmp_x(link_blocks[index].cache.xstart);
+}
+
+/* the entry of a block that continues on the next page: BR_CrossPage unless the TLB maps that
+ * page to the code page it was translated from */
+static void gen_crosspage_entry(CacheBlock * block,CodePageHandler * next_page) {
+	gen_load_code_tlb(true);
+	opcode(0).set64().setimm((Bitu)next_page,8).Emit8Reg(0xB8);	// mov rax,next_page
+	opcode(1).set64().setrm(0).Emit8(0x3B);				// cmp rcx,rax
+	uint8_t * miss = gen_create_branch(BR_NZ);
+	gen_jmp_x((uint8_t*)cache_rwtox(block->cache.start));
+	gen_fill_branch(miss);
+	gen_save_host_direct(&cache.block.running,(uintptr_t)block);
+	gen_return(BR_CrossPage);
+}
+
 /* gen_return(BR_Normal) through the dispatch stub (emitting the lookup at each exit
  * instead, for one indirect jump per exit, measured the same on Doom) */
 static void gen_dispatch_return(void) {

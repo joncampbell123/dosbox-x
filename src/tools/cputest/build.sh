@@ -9,7 +9,7 @@ for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit seglimop rotno
 	python3 "$here/gen_$g.py" "$out" >/dev/null
 done
 for f in "$here"/bench/*.asm; do cp "$f" "$out/"; done
-cp "$here/pfswitch.asm" "$here/eipcarry.asm" "$here/lockpage.asm" "$here/privop.asm" "$out/"
+cp "$here/pfswitch.asm" "$here/eipcarry.asm" "$here/lockpage.asm" "$here/privop.asm" "$here/pagelink.asm" "$out/"
 for a in "$out"/*.asm; do
 	n=$(basename "$a" .asm | tr a-z A-Z)
 	nasm -f bin -w-number-overflow -o "$out/$n.COM" "$a"

@@ -27,13 +27,15 @@ public:
 		link[index].next=toblock->link[index].from;
 		toblock->link[index].from=this;
 	}
+	// take back LinkTo(): the exit goes to the run loop again
+	void Unlink(Bitu index);
 	struct {
 		uint16_t start,end;				//Where the page is the original code
 		CodePageHandler * handler;		//Page containing this code
 	} page;
 	struct {
 		uint8_t * start;					//Where in the cache are we
-		uint8_t * xstart;					//Where in the cache are we
+		uint8_t * xstart;					//Where to enter it, an executable address
 		Bitu size;
 		CacheBlock * next;
 		uint8_t * wmapmask;
@@ -68,6 +70,15 @@ static struct {
 } cache;
 
 static CacheBlock link_blocks[2];
+
+void CacheBlock::Unlink(Bitu index) {
+	if (link[index].to==&link_blocks[index]) return;
+	CacheBlock * * where=&link[index].to->link[index].from;
+	while (*where && *where!=this) where=&(*where)->link[index].next;
+	if (*where) *where=link[index].next;
+	link[index].next=nullptr;
+	link[index].to=&link_blocks[index];
+}
 
 class CodePageHandler : public PageHandler {
 public:
@@ -476,6 +487,7 @@ skipresize:
 	block->cache.size=size;
 	block->cache.next=nextblock;
 	cache.pos=block->cache.start;
+	block->cache.xstart=(uint8_t*)cache_rwtox(block->cache.start);	// dyn_check_crosspage() changes it
 	return block;
 }
 

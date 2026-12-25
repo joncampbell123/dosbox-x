@@ -2853,10 +2853,27 @@ static void dyn_segprefix(SegNames seg) {
 	decode.segprefix=&DynRegs[G_ES+seg];
 }
 
+// The guest can map another page behind the one a block starts on, or none, and the same page can have
+// different ones behind it elsewhere in the address space: blocks are found by their physical page.
+// Check the next page before a block that continues there.
+static void dyn_check_crosspage(void) {
+	if (decode.active_block==decode.block) return;
+	uint8_t * entry=(uint8_t*)cache_rwtox(cache.pos);
+	gen_crosspage_entry(decode.block,decode.active_block->page.handler);
+	decode.block->cache.xstart=entry;
+}
+
+// jump to the block linked to this exit, target is where the guest continues
+static void dyn_jmp_link(Bitu index,PhysPt target) {
+	if ((target^decode.code_start)>>12) gen_jmp_link_checked(decode.block,index);
+	else gen_jmp_ptr(&decode.block->link[index].to,offsetof(CacheBlock,cache.xstart));
+}
+
 static void dyn_closeblock(void) {
 	//Shouldn't create empty block normally but let's do it like this
 	gen_protectflags();
 	dyn_fill_blocks();
+	dyn_check_crosspage();
 	perf_jit_block_done("dynx86",cache_rwtox(cache.block.active->cache.start),cache.block.active->cache.start,cache.pos);
 	cache_closeblock();
 }
@@ -2866,7 +2883,7 @@ static void dyn_exit_link(Bits eip_change) {
 	gen_dop_word_imm(DOP_ADD,decode.big_op,DREG(EIP),(decode.code-decode.code_start)+eip_change);
 	dyn_reduce_cycles();
 	dyn_save_critical_regs();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlock,cache.xstart));
+	dyn_jmp_link(0,(PhysPt)(decode.code+eip_change));
 	dyn_closeblock();
 }
 
@@ -2890,7 +2907,7 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
  	gen_dop_word_imm(DOP_ADD,cpu.code.big,DREG(EIP),eip_base);
 	gen_releasereg(DREG(CYCLES));
  	gen_releasereg(DREG(EIP));
- 	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlock,cache.xstart));
+	dyn_jmp_link(0,decode.code);
  	gen_fill_branch(data);
 
  	/* Branch taken */
@@ -2907,7 +2924,7 @@ static void dyn_branched_exit(BranchTypes btype,int32_t eip_add) {
 	if (dyn_idle_backedge((uint32_t)(eip_base+(uint32_t)eip_add))) gen_call_function((void *)&dyn_idle_skip,"");
 	dyn_idle.active=false;
 #endif
- 	gen_jmp_ptr(&decode.block->link[1].to,offsetof(CacheBlock,cache.xstart));
+	dyn_jmp_link(1,(PhysPt)(decode.code+eip_add));
  	dyn_closeblock();
 }
 
@@ -2956,7 +2973,7 @@ static void dyn_loop(LoopTypes type) {
 	DynState st;
 	dyn_savestate(&st);
 	dyn_save_critical_regs();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlock,cache.xstart));
+	dyn_jmp_link(0,(PhysPt)(decode.code+eip_add));
 	dyn_loadstate(&st);
 	if (branch1) {
 		gen_fill_branch(branch1);
@@ -2967,7 +2984,7 @@ static void dyn_loop(LoopTypes type) {
 	dyn_reduce_cycles();
 	dyn_set_eip_end();
 	dyn_save_critical_regs();
-	gen_jmp_ptr(&decode.block->link[1].to,offsetof(CacheBlock,cache.xstart));
+	dyn_jmp_link(1,decode.code);
 	dyn_closeblock();
 }
 
@@ -2993,7 +3010,7 @@ static void dyn_call_near_imm(void) {
 	else gen_extend_word(false,DREG(EIP),DREG(TMPW));
 	dyn_reduce_cycles();
 	dyn_save_critical_regs();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlock,cache.xstart));
+	dyn_jmp_link(0,(PhysPt)(decode.code+imm));
 	dyn_closeblock();
 }
 
@@ -3345,7 +3362,7 @@ static CacheBlock * CreateCacheBlock(CodePageHandler * codepage,PhysPt start,Bit
 			const Bitu stubs=used_save_info-op_stubs;
 			if (stubs>op_stubs_max) op_stubs_max=stubs;
 			const Bitu used=(Bitu)(cache.pos-decode.block->cache.start);
-			if (used+3*op_bytes_max+(used_save_info+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size && !sti_shadow) break;
+			if (used+256/*links, dyn_check_crosspage*/+3*op_bytes_max+(used_save_info+op_stubs_max+1)*dyn_stub_bytes_max>decode.block->cache.size && !sti_shadow) break;
 		}
 		op_pos=cache.pos;
 		op_stubs=used_save_info;
@@ -4218,7 +4235,7 @@ restart_prefix:
 	dyn_set_eip_end();
 	dyn_reduce_cycles();
 	dyn_save_critical_regs();
-	gen_jmp_ptr(&decode.block->link[0].to,offsetof(CacheBlock,cache.xstart));
+	dyn_jmp_link(0,decode.code);
 	dyn_closeblock();
 	goto finish_block;
 core_close_block:

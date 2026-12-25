@@ -16,6 +16,11 @@ Next version:
     the exception now. dynamic_x86 ran the operand bytes of undefined FE
     forms as code. Undefined 0F 01 /5 raises #UD on the normal and
     dynamic cores.
+  - [AI] dynamic_x86 core: code that continues on another page, by
+    running into it or by a direct jump or call, could go on in the page
+    that was there before when the guest had mapped another page or
+    taken it away. The next page is checked now, and a missing one
+    raises the page fault.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
