@@ -530,8 +530,10 @@ cache stubs 4%. Candidates, largest first:
     virtual 8086 mode work through 16-bit gates. Test: src/tools/cputest/baddesc.asm, compared with KVM.
   - [x] The limit of the TSS was not checked when SS:ESP of an inner level is read from it, 2026-12-25:
     #TS(TSS selector). Test: src/tools/cputest/tsslim.asm, compared with KVM.
-  - [ ] CPU_IO_Exception() only compares the start of the I/O permission bitmap with the limit of the
-    TSS, not the byte of the port, and reads the offset at 66h without a check.
+  - [x] CPU_IO_Exception() only compared the start of the I/O permission bitmap with the limit of the
+    TSS, not the bytes of the port, and read the offset at 66h without a check, 2026-12-25. The same
+    for the offset in the VME interrupt redirection. core=full did not check the permission for INS
+    and OUTS. Test: src/tools/cputest/iolim.asm, compared with KVM.
   - [ ] Windows 98, core=normal: a batch file in WIN.INI run= that starts a Win32 program (dxdiag of
     DirectX 7a) sometimes ends with "Insufficient memory" (2 of 19 boots, 2026-12-25). Cause unknown;
     in a logged failing boot none of the invalid descriptor paths above were taken.
