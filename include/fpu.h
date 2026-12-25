@@ -126,6 +126,10 @@ void FPU_FLD_I64_EA(PhysPt addr);
 void FPU_FLD1();
 void FPU_FLDCW(PhysPt addr);
 void FPU_FLDENV(PhysPt addr, bool op16);
+/* the last instruction and operand pointers (FIP, FCS, FDP, FDS, FOP), addr is the start of the environment */
+void FPU_ClearPointers();
+void FPU_StorePointers(PhysPt addr, bool op16);
+void FPU_LoadPointers(PhysPt addr, bool op16);
 void FPU_FLDL2E();
 void FPU_FLDL2T();
 void FPU_FLDLG2();

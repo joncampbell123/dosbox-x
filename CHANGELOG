@@ -58,6 +58,10 @@ Next version:
     unmasked exceptions (#XM), like the SSE instructions. CMPPD and
     CMPSD ignore the reserved bits of the immediate byte, they were
     invalid opcodes with a value above 7.
+  - [AI] core=dynamic_x86: FNSTENV, FNSAVE, FLDENV, FRSTOR and FNINIT
+    handle the pointers to the last FPU instruction and operand like the
+    other cores. FNSTENV left that part of its memory operand unchanged,
+    and FNSAVE stored the pointers of the host's FPU.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

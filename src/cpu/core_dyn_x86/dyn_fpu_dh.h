@@ -53,8 +53,11 @@ static void FPU_FNSTCW_DH(PhysPt addr){
 	mem_writew(addr,(uint16_t)(dyn_dh_fpu.cw&0xffff));
 }
 
+/* The pointers to the last instruction and operand (FIP, FCS, FDP, FDS, FOP) are the ones of the
+ * common FPU state here too: those of the host FPU are addresses of the translated code. */
 static void FPU_FNINIT_DH(void){
 	dyn_dh_fpu.cw = 0x37f;
+	FPU_ClearPointers();
 }
 
 static void FPU_FSTENV_DH(PhysPt addr, bool op16){
@@ -68,6 +71,7 @@ static void FPU_FSTENV_DH(PhysPt addr, bool op16){
 		mem_writed(addr+4,dyn_dh_fpu.temp.m2);
 		mem_writed(addr+8,dyn_dh_fpu.temp.m3);
 	}
+	FPU_StorePointers(addr,op16);
 }
 
 static void FPU_FLDENV_DH(PhysPt addr, bool op16){
@@ -83,9 +87,11 @@ static void FPU_FLDENV_DH(PhysPt addr, bool op16){
 		dyn_dh_fpu.temp.m3 = mem_readw(addr+8);
 		dyn_dh_fpu.temp.d1 = mem_readw(addr+10);
 	}
+	FPU_LoadPointers(addr,op16);
 }
 
 static void FPU_FSAVE_DH(PhysPt addr, bool op16){
+	FPU_StorePointers(addr,op16);
 	if (op16) {
 		mem_writew(addr,(uint16_t)dyn_dh_fpu.cw);
 		addr+=2;
@@ -93,23 +99,19 @@ static void FPU_FSAVE_DH(PhysPt addr, bool op16){
 		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x05]);
 		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x08]);
 		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x09]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x0c]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x0d]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x10]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x11]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x14]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x15]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x18]);
-		mem_writeb(addr++,dyn_dh_fpu.temp_state[0x19]);
+		addr+=8; // pointers
 		for(Bitu i=28;i<108;i++) mem_writeb(addr++,dyn_dh_fpu.temp_state[i]);
 	} else {
 		mem_writew(addr,(uint16_t)dyn_dh_fpu.cw);
 		addr+=2;
-		for(Bitu i=2;i<108;i++) mem_writeb(addr++,dyn_dh_fpu.temp_state[i]);
+		for(Bitu i=2;i<12;i++) mem_writeb(addr++,dyn_dh_fpu.temp_state[i]);
+		addr+=16; // pointers
+		for(Bitu i=28;i<108;i++) mem_writeb(addr++,dyn_dh_fpu.temp_state[i]);
 	}
 }
 
 static void FPU_FRSTOR_DH(PhysPt addr, bool op16){
+	const PhysPt env = addr;
 	if (op16) {
 		dyn_dh_fpu.cw = (uint32_t)mem_readw(addr);
 		dyn_dh_fpu.temp_state[0x00] = mem_readb(addr++)|0x3f;
@@ -118,20 +120,14 @@ static void FPU_FRSTOR_DH(PhysPt addr, bool op16){
 		dyn_dh_fpu.temp_state[0x05] = mem_readb(addr++);
 		dyn_dh_fpu.temp_state[0x08] = mem_readb(addr++);
 		dyn_dh_fpu.temp_state[0x09] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x0c] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x0d] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x10] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x11] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x14] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x15] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x18] = mem_readb(addr++);
-		dyn_dh_fpu.temp_state[0x19] = mem_readb(addr++);
+		addr+=8; // pointers
 		for(Bitu i=28;i<108;i++) dyn_dh_fpu.temp_state[i] = mem_readb(addr++);
 	} else {
 		dyn_dh_fpu.cw = (uint32_t)mem_readw(addr);
 		for(Bitu i=0;i<108;i++) dyn_dh_fpu.temp_state[i] = mem_readb(addr++);
 		dyn_dh_fpu.temp_state[0]|=0x3f;
 	}
+	FPU_LoadPointers(env,op16);
 }
 
 /* 16 and 32-bit memory operands: the memory access of the translated code (dyn_read_word and

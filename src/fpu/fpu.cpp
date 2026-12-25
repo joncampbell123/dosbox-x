@@ -521,12 +521,7 @@ void FPU_FINIT()
     fpu.regvalid = {};
     fpu.regvalid[8] = true; // the 9th register is always valid, it's used for temporary storage
     fpu.ea_denormal = false;
-    fpu.fip = 0;
-    fpu.fdp = 0;
-    fpu.fcs = 0;
-    fpu.fds = 0;
-    fpu.fop = 0;
-
+    FPU_ClearPointers();
 }
 
 void FPU_FLD(int src)
@@ -733,17 +728,18 @@ void FPU_FLDCW(PhysPt addr)
 	fpu.cw = mem_readw(addr);
 }
 
-namespace {
-
-void fpu_store_environment(PhysPt addr, bool op16)
+void FPU_ClearPointers()
 {
-    const auto tag = fpu_detail::GetTag();
+    fpu.fip = 0;
+    fpu.fdp = 0;
+    fpu.fcs = 0;
+    fpu.fds = 0;
+    fpu.fop = 0;
+}
 
+void FPU_StorePointers(PhysPt addr, bool op16)
+{
     if (op16) {
-        mem_writew(addr + 0, static_cast<uint16_t>(fpu.cw));
-        mem_writew(addr + 2, static_cast<uint16_t>(fpu.sw));
-        mem_writew(addr + 4, tag);
-
         if (fpu_detail::UsesPacked16BitRealEnvironment()) {
             mem_writew(addr + 6, static_cast<uint16_t>(fpu.fip));
             mem_writew(addr + 8, static_cast<uint16_t>((fpu.fop & 0x7ffu) << 5u) |
@@ -759,9 +755,6 @@ void fpu_store_environment(PhysPt addr, bool op16)
         return;
     }
 
-    mem_writed(addr + 0, static_cast<uint16_t>(fpu.cw));
-    mem_writed(addr + 4, static_cast<uint16_t>(fpu.sw));
-    mem_writed(addr + 8, tag);
     mem_writed(addr + 12, fpu.fip);
     mem_writed(addr + 16, (fpu_detail::IsRealMode() ? 0u : fpu.fcs) |
                                 (static_cast<uint32_t>(fpu.fop & 0x7ffu) << 16u));
@@ -769,14 +762,9 @@ void fpu_store_environment(PhysPt addr, bool op16)
     mem_writed(addr + 24, fpu_detail::IsRealMode() ? 0u : fpu.fds);
 }
 
-void fpu_load_environment(PhysPt addr, bool op16)
+void FPU_LoadPointers(PhysPt addr, bool op16)
 {
-    uint16_t tag = 0;
     if (op16) {
-        fpu.cw = mem_readw(addr + 0);
-        fpu.sw = mem_readw(addr + 2);
-        tag = mem_readw(addr + 4);
-
         if (fpu_detail::UsesPacked16BitRealEnvironment()) {
             const auto fip_high_and_fop = mem_readw(addr + 8);
             fpu.fip = mem_readw(addr + 6) |
@@ -793,17 +781,48 @@ void fpu_load_environment(PhysPt addr, bool op16)
             fpu.fds = mem_readw(addr + 12);
             fpu.fop = 0;
         }
+        return;
+    }
+
+    fpu.fip = mem_readd(addr + 12);
+    const auto fcs_and_fop = mem_readd(addr + 16);
+    fpu.fcs = fpu_detail::IsRealMode() ? 0 : static_cast<uint16_t>(fcs_and_fop);
+    fpu.fop = static_cast<uint16_t>((fcs_and_fop >> 16u) & 0x7ffu);
+    fpu.fdp = mem_readd(addr + 20);
+    fpu.fds = fpu_detail::IsRealMode() ? 0 : static_cast<uint16_t>(mem_readd(addr + 24));
+}
+
+namespace {
+
+void fpu_store_environment(PhysPt addr, bool op16)
+{
+    const auto tag = fpu_detail::GetTag();
+
+    if (op16) {
+        mem_writew(addr + 0, static_cast<uint16_t>(fpu.cw));
+        mem_writew(addr + 2, static_cast<uint16_t>(fpu.sw));
+        mem_writew(addr + 4, tag);
+    } else {
+        mem_writed(addr + 0, static_cast<uint16_t>(fpu.cw));
+        mem_writed(addr + 4, static_cast<uint16_t>(fpu.sw));
+        mem_writed(addr + 8, tag);
+    }
+    FPU_StorePointers(addr, op16);
+}
+
+void fpu_load_environment(PhysPt addr, bool op16)
+{
+    uint16_t tag = 0;
+    if (op16) {
+        fpu.cw = mem_readw(addr + 0);
+        fpu.sw = mem_readw(addr + 2);
+        tag = mem_readw(addr + 4);
     } else {
         fpu.cw = static_cast<uint16_t>(mem_readd(addr + 0));
         fpu.sw = static_cast<uint16_t>(mem_readd(addr + 4));
         tag = static_cast<uint16_t>(mem_readd(addr + 8));
-        fpu.fip = mem_readd(addr + 12);
-        const auto fcs_and_fop = mem_readd(addr + 16);
-        fpu.fcs = fpu_detail::IsRealMode() ? 0 : static_cast<uint16_t>(fcs_and_fop);
-        fpu.fop = static_cast<uint16_t>((fcs_and_fop >> 16u) & 0x7ffu);
-        fpu.fdp = mem_readd(addr + 20);
-        fpu.fds = fpu_detail::IsRealMode() ? 0 : static_cast<uint16_t>(mem_readd(addr + 24));
     }
+    FPU_LoadPointers(addr, op16);
     FPU_SetTag(tag);
 }
 
