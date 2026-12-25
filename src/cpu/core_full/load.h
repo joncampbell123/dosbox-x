@@ -44,6 +44,7 @@ case_L_MODRM:
 			if (!(inst.prefix & PREFIX_ADDR))
 			#include "ea_lookup.h"
 		}
+		if (inst.code.op == O_FPU) break;	/* the FPU loads its operand, "extra" is the operand size */
 l_MODRMswitch:
 		switch (inst.code.extra) {	
 /* Byte */
@@ -203,15 +204,19 @@ l_M_Ed:
 			goto l_MODRMswitch;
 		case M_SHIFT_Ib:
 			inst_op2_d = Fetchb() & 0x1f;
-			if (!inst_op2_d)		/* count 0: no operation, flags unchanged */
-				goto nextopcode;
 			inst.code=Groups[inst.code.op][inst.rm_index];
+			if (!inst_op2_d) {		/* count 0: flags unchanged, but memory is still written */
+				if (inst.rm>=0xc0) goto nextopcode;
+				inst.code.op=0;
+			}
 			goto l_MODRMswitch;
 		case M_SHIFT_CL:
 			inst_op2_d = reg_cl & 0x1f;
-			if (!inst_op2_d)		/* count 0: no operation, flags unchanged */
-				goto nextopcode;
 			inst.code=Groups[inst.code.op][inst.rm_index];
+			if (!inst_op2_d) {		/* count 0: flags unchanged, but memory is still written */
+				if (inst.rm>=0xc0) goto nextopcode;
+				inst.code.op=0;
+			}
 			goto l_MODRMswitch;
 		case M_SHIFT_1:
 			inst_op2_d=1;
