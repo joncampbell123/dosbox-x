@@ -122,6 +122,13 @@ Goal: make the full core compatible enough to run Windows 95.
 - Support every instruction the normal core supports. For example it has no
   MMX at all: MMX.EXE on core=full stops at the first MMX instruction and
   DOSBox-X logs "Unhandled code 0 opcode 17f" over and over.
+- RDMSR/WRMSR (0F 32, 0F 30) are missing too: Windows 98 with cputype=pentium_ii
+  stops with a "Windows protection error" in NTKERN. With cputype=pentium it
+  boots, runs programs and shuts down (2026-12-24).
+- src/tools/cputest: BTV never ends (no output); PFW, SLO, ROTNOP and UDF1 give
+  other checksums than on the normal core.
+- Windows 98 powered off with the "not shut down cleanly" flag of its FAT still
+  set in 3 of 13 runs on core=full (0 of 2 on the normal core), not looked into.
 - [x] Handle guest page faults: a page fault during an instruction must raise
   #PF in the guest and restart the instruction, as the normal core does.
   Done in c869b10c6: on a page fault the full core restores EFLAGS with the
@@ -444,8 +451,8 @@ cache stubs 4%. Candidates, largest first:
     ran. They go to the normal core now. dynamic_x86 ran the operand of undefined FE forms as code,
     and the normal core raised no #UD for 0F 01 /5. Test: src/tools/cputest/privop.asm, the same
     result on KVM.
-  - [ ] core=full differs in PRIVOP: no #UD for the undefined forms of FE and 0F 01, #GP for
-    INVLPG [ebx+esi*2+disp32] at CPL 0 (it seems to access the operand).
+  - [x] core=full differed in PRIVOP: no #UD for the undefined forms of FE, FF, 0F 01 and 0F BA, and it
+    read the operand of INVLPG, 2026-12-24. The other cores ended DOSBox-X at 0F BA /0 to /3.
   - [ ] LTR with a null selector must raise #GP(0) (Intel manual), CPU_LTR() accepts it.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
