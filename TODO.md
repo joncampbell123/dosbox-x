@@ -122,9 +122,10 @@ Goal: make the full core compatible enough to run Windows 95.
 - Support every instruction the normal core supports. For example it has no
   MMX at all: MMX.EXE on core=full stops at the first MMX instruction and
   DOSBox-X logs "Unhandled code 0 opcode 17f" over and over.
-- RDMSR/WRMSR (0F 32, 0F 30) are missing too: Windows 98 with cputype=pentium_ii
-  stops with a "Windows protection error" in NTKERN. With cputype=pentium it
-  boots, runs programs and shuts down (2026-12-24).
+- [x] RDMSR/WRMSR, 2026-12-24: Windows 98 boots, runs programs and shuts down with
+  cputype=pentium, pentium_mmx, pentium_pro and pentium_ii.
+- FXSAVE/FXRSTOR (0F AE) and SSE are missing: Windows 98 with
+  cputype=pentium_iii stops during startup.
 - [x] BTV of src/tools/cputest did not end: a bit offset in a register left the
   64 KB of the segment with 16-bit addressing, 2026-12-24.
 - [x] src/tools/cputest: PFW, SLO and ROTNOP gave other checksums than on the
