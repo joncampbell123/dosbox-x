@@ -127,9 +127,14 @@ Goal: make the full core compatible enough to run Windows 95.
 - [x] Normal core (and the dynamic cores, which use it for these), 2026-12-24:
   CMOVcc did not read its memory operand when the condition was false, so a page
   fault or #GP was missing, and CMPXCHG8B had no segment limit check.
-- CMPXCHG8B does not write its operand when the values differ. Intel's manual says
-  that it writes the old value back, so a read-only page would give #PF. Not
-  checked on a real CPU.
+- [x] CMPXCHG8B did not write its operand when the values differ, 2026-12-25: the
+  CPU does (checked with KVM), so a read-only page gives #PF and the page gets
+  dirty. With equal values and an operand across two pages, a fault on the second
+  page came after the first half was written, and the exchange was lost. Test:
+  CX8PAGE.
+- Instructions that read and then write their operand (seen with CMPXCHG, ADD and
+  the like should be the same) raise #PF for a not present page with error code 0
+  or 4 (reading), the CPU gives 2 or 6 (writing). All cores.
 - [x] RDMSR/WRMSR, 2026-12-24.
 - [x] MMX, SSE, SSE2 and FXSAVE/FXRSTOR, 2026-12-24: the full core includes
   core_normal/prefix_0f_mmx.h. MMX of src/tools/cputest gives the same result as
