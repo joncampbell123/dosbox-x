@@ -5527,9 +5527,9 @@ bool Clear_SYSENTER_Debug() {
 /* pentium II fast system call */
 /* NTS: Windows XP does not set MSR 0x175, which means the SYSENTER entry point begins to run with ESP == 0. But it loads ESP right away. */
 /* FIXME: Why does this occasionally cause Windows XP to crash? */
+/* false: #GP(0), the caller has checked that the CPU has the instruction (#UD) */
 bool CPU_SYSENTER() {
-	if (!enable_syscall) return false;
-	if (!cpu.pmode || cpu_sep_cs == 0) return false; /* CS != 0 and not real mode */
+	if (!cpu.pmode || (cpu_sep_cs & 0xFFFC) == 0) return false; /* CS != 0 and not real mode */
 
 #if !defined(HX_DOS) && C_DEBUG
 	if (break_sysenter)
@@ -5573,8 +5573,7 @@ bool CPU_SYSENTER() {
 
 /* FIXME: Why does this occasionally cause Windows XP to crash? */
 bool CPU_SYSEXIT() {
-	if (!enable_syscall) return false;
-	if (!cpu.pmode || cpu_sep_cs == 0 || cpu.cpl != 0) return false; /* CS != 0 and not real mode, or not ring 0 */
+	if (!cpu.pmode || (cpu_sep_cs & 0xFFFC) == 0 || cpu.cpl != 0) return false; /* CS != 0 and not real mode, or not ring 0 */
 
 #if !defined(HX_DOS) && C_DEBUG
 	if (break_sysexit)

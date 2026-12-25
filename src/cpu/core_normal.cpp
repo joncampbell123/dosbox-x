@@ -30,6 +30,7 @@ extern bool do_lds_wraparound;
 bool CPU_RDMSR();
 bool CPU_WRMSR();
 extern bool enable_msr;
+extern bool enable_syscall;
 bool CPU_SYSENTER();
 bool CPU_SYSEXIT();
 

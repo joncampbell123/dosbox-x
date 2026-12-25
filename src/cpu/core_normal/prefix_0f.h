@@ -276,13 +276,15 @@
 	CASE_0F_B(0x34)												/* SYSENTER */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto illegal_opcode;
-			if (!CPU_SYSENTER()) goto illegal_opcode;
+			if (!enable_syscall) goto illegal_opcode;
+			if (!CPU_SYSENTER()) EXCEPTION(EXCEPTION_GP);
 		}
 		continue;
 	CASE_0F_B(0x35)												/* SYSEXIT */
 		{
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII) goto illegal_opcode;
-			if (!CPU_SYSEXIT()) goto illegal_opcode;
+			if (!enable_syscall) goto illegal_opcode;
+			if (!CPU_SYSEXIT()) EXCEPTION(EXCEPTION_GP);
 		}
 		continue;
 

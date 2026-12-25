@@ -628,6 +628,23 @@ l_M_Ed:
 		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 		if (!(inst.code.load == D_RDMSR ? CPU_RDMSR() : CPU_WRMSR())) EXCEPTION(EXCEPTION_GP);
 		goto nextopcode;
+	case D_INVD:	/* and WBINVD */
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+		goto nextopcode;
+	case D_RDPMC:
+		/* see the normal core: the counters are not emulated and read as 0 */
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
+		if (cpu.pmode && cpu.cpl && !(cpu.cr4 & 0x100)) EXCEPTION(EXCEPTION_GP);
+		if (reg_ecx > 1) EXCEPTION(EXCEPTION_GP);
+		reg_eax=0;
+		reg_edx=0;
+		goto nextopcode;
+	case D_SYSENTER:
+	case D_SYSEXIT:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto illegalopcode;
+		if (!(inst.code.load == D_SYSENTER ? CPU_SYSENTER() : CPU_SYSEXIT())) EXCEPTION(EXCEPTION_GP);
+		continue;	/* they set EIP */
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("LOAD:Unhandled code %d opcode %lx",inst.code.load,(unsigned long)inst.entry);
 		goto illegalopcode;

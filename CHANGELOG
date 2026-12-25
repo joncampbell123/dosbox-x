@@ -86,6 +86,11 @@ Next version:
   - [AI] core=full: add CMPXCHG with 8-bit and 16-bit operands, they
     were invalid opcodes. The 32-bit form no longer writes a memory
     operand twice.
+  - [AI] core=full: add INVD, WBINVD, RDPMC, SYSENTER and SYSEXIT. It
+    now has every instruction the normal core has.
+  - [AI] SYSENTER and SYSEXIT cause a general protection fault instead
+    of an invalid opcode exception if the SYSENTER CS MSR is 0, in real
+    mode, and SYSEXIT outside ring 0, like a real CPU.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
