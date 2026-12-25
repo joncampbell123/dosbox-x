@@ -49,6 +49,10 @@ Next version:
     FXRSTOR, with the code of the normal core. Programs that use MMX got
     an invalid opcode exception, and Windows 98 stopped during startup
     with cputype=pentium_iii.
+  - [AI] The SSE2 integer instructions check CR0.TS and CR0.EM like the
+    other SSE instructions. An operating system that switches the FPU
+    state lazily was not told about their use, so the XMM registers of
+    two programs could get mixed up.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

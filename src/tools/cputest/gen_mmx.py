@@ -3,7 +3,8 @@
 66h, F2h and F3h, with a register and with a memory operand (three addressing modes), on edge values
 and random values. One line per opcode with a checksum for each of the 8 forms, made from the
 registers (MMX, XMM, EAX, EDX), the memory operand, the flags and the FPU tag word, or from the
-exception number if the instruction faults."""
+exception number if the instruction faults. Everything runs three times: normally, with CR0.TS and with
+CR0.EM set."""
 import os, random, sys
 random.seed(1542)
 
@@ -60,8 +61,6 @@ one("prefix", [[db(p+[0x0f,0x6f,0x06]),"\tdw buf"] for p in ([0x26],[0x66,0xf3],
 one("limit", [[db(p+[0x0f,o,0x06]),"\tdw 0%04xh" % a] for p,o,a in (([],0x6f,0xfffc),([],0x7f,0xfffc),([],0x6e,0xfffc),
     ([],0x6e,0xfffd),([],0xfc,0xfff9),([0xf3],0x6f,0xfff4),([],0x10,0xfff8),([],0x60,0xfffa))])
 one("align", [[db(p+[0x0f,o,0x06]),"\tdw buf+4"] for p,o in (([],0x6f),([],0x28),([],0x10),([0x66],0x6f),([0xf3],0x6f),([],0x58),([0xf3],0x58),([0x66],0xfc))])
-def cr0(bit, code): return ["\tmov ecx,cr0","\tor cl,%d" % bit,"\tmov cr0,ecx"] + code
-one("TS EM", [cr0(b,[db(c)]) for b in (8,4) for c in ([0x0f,0xfc,0xc1],[0x0f,0x58,0xc1],[0x66,0x0f,0xfc,0xc1],[0x0f,0x77])])
 
 edge = [0,0x7fffffffffffffff,0x8000000000000000,0xffffffffffffffff,0x8000800080008000,0x7fff7fff7fff7fff,
         0x0001000100010001,0x80808080807f7f7f,0x3f8000003f800000,0xbf800000c0000000,0x7f8000007fc00001,0x0000000000000005,
@@ -108,10 +107,22 @@ nosse:	popfd
 	int	21h
 	jmp	done
 havemmx:
-	mov	bp,tests
+	mov	eax,[oldcr0]		; all three times: CR0 as it is, with TS, with EM
+	mov	[newcr0],eax
+	call	all
+	or	byte [newcr0],8
+	mov	dx,tsname
+	call	all0
+	xor	byte [newcr0],0ch
+	mov	dx,emname
+	call	all0
+	jmp	done
+all0:	mov	ah,9
+	int	21h
+all:	mov	bp,tests
 nextt:	mov	dx,[bp]			; name
 	or	dx,dx
-	jz	done
+	jz	allret
 	mov	ah,9
 	int	21h
 	mov	cx,[bp+2]
@@ -132,6 +143,7 @@ nextp:	call	run
 	mov	ah,9
 	int	21h
 	jmp	nextt
+allret:	ret
 done:	mov	ax,4c00h
 	int	21h
 
@@ -174,6 +186,10 @@ run:	mov	di,buf			; memory operand: second value, then a fixed fill
 	mov	edi,buf
 	push	word 0202h
 	popf
+	push	eax
+	mov	eax,[newcr0]
+	mov	cr0,eax
+	pop	eax
 	call	[bp]
 	pushf
 	pop	word [flg]
@@ -247,11 +263,14 @@ hex:	mov	cx,8
 	ret
 num:	db "00000000 $"
 crlf:	db 13,10,"$"
+tsname:	db "CR0.TS",13,10,"$"
+emname:	db "CR0.EM",13,10,"$"
 nommx:	db "no MMX",13,10,"$"
 sse:	db 0
 	align 4
 mxcsr:	dd 1f80h
 oldcr0:	dd 0
+newcr0:	dd 0
 savesp:	dw 0
 savebp:	dw 0
 pat:	dw 0

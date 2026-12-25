@@ -1441,6 +1441,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1482,6 +1483,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1519,6 +1521,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1553,6 +1556,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1594,6 +1598,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1635,6 +1640,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1672,6 +1678,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1707,6 +1714,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1748,6 +1756,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1789,6 +1798,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1826,6 +1836,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1861,6 +1872,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1896,6 +1908,7 @@
 	CASE_0F_MMX(0x6C)												/* 66 0F 6C PUNPCKLQDQ reg, r/m */
 	{
 		if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+		if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
@@ -1913,6 +1926,7 @@
 	CASE_0F_MMX(0x6D)												/* 66 0F 6D PUNPCKHQDQ reg, r/m */
 	{
 		if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+		if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
@@ -1932,6 +1946,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -1964,6 +1979,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if ((last_prefix != MP_66 && last_prefix != MP_F3) || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2038,6 +2054,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			if (rm < 0xc0) goto illegal_opcode;
 			const uint8_t shiftop = (rm >> 3) & 7;
@@ -2098,6 +2115,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			if (rm < 0xc0) goto illegal_opcode;
 			const uint8_t shiftop = (rm >> 3) & 7;
@@ -2150,6 +2168,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			if (rm < 0xc0) goto illegal_opcode;
 			const uint8_t shiftop = (rm >> 3) & 7;
@@ -2186,6 +2205,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2227,6 +2247,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2264,6 +2285,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2307,6 +2329,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if ((last_prefix != MP_66 && last_prefix != MP_F3) || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (last_prefix == MP_66) {
@@ -2345,6 +2368,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if ((last_prefix != MP_66 && last_prefix != MP_F3) || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2652,6 +2676,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2692,6 +2717,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2730,6 +2756,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2780,6 +2807,7 @@
 			break;
 		}
 		if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+		if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
@@ -2799,6 +2827,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2850,6 +2879,7 @@
 			break;
 		}
 		if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+		if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
@@ -2893,6 +2923,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -2937,6 +2968,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3013,6 +3045,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3046,6 +3079,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3087,6 +3121,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3160,6 +3195,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3230,6 +3266,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3274,6 +3311,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3386,6 +3424,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3489,6 +3528,7 @@
 				break;
 			case MP_66:									/* 66 0F E7 MOVNTDQ m128, reg */
 				if (!CPU_SSE2() || rm >= 0xc0) goto illegal_opcode;
+				if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 				{
 					GetEAa;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
@@ -3506,6 +3546,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3547,6 +3588,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3620,6 +3662,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3653,6 +3696,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3694,6 +3738,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3767,6 +3812,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3800,6 +3846,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3840,6 +3887,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3878,6 +3926,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -3928,6 +3977,7 @@
 			break;
 		}
 		if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+		if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
@@ -3947,6 +3997,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -4077,6 +4128,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -4118,6 +4170,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -4155,6 +4208,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -4205,6 +4259,7 @@
 			break;
 		}
 		if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+		if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
@@ -4224,6 +4279,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -4265,6 +4321,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
@@ -4302,6 +4359,7 @@
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;
 		if (last_prefix != MP_NONE && CPU_SSE2()) {	/* without SSE2 the CPU ignores 66h/F2h/F3h (real Pentium MMX) */
 			if (last_prefix != MP_66 || !CPU_SSE2()) goto illegal_opcode;
+			if (MMX_CoprocessorException()) RUNEXCEPTION();	/* CR0.EM: #UD, CR0.TS: #NM */
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
