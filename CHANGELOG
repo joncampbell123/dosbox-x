@@ -41,6 +41,10 @@ Next version:
     byte at the operand before the FPU instruction runs, and shifts and
     rotates of memory with a count of 0 write the operand as a real CPU
     does (page fault on a read-only page).
+  - [AI] Full core (core=full): added RDMSR and WRMSR, Windows 98
+    stopped with a protection error with cputype=pentium_ii. RDTSC
+    returns the same counter as on the other cores, also after the guest
+    changed it with WRMSR.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

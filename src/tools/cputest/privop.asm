@@ -146,6 +146,13 @@ i24:	bt	[cs:zero],eax		; the code segment is read-only, BT only reads
 	ret
 i25:	bts	[cs:zero],eax
 	ret
+i26:	mov	ecx,10h			; RDMSR and WRMSR of the TSC: #UD on a 486
+	db	0fh,32h
+	ret
+i27:	mov	ecx,10h
+	xor	edx,edx
+	db	0fh,30h
+	ret
 
 ; exceptions: note the letter and leave the instruction with its RET
 ud:	mov	byte [ebx],'U'
@@ -170,7 +177,7 @@ ret_from:
 	ret
 
 table:	dd	i0,i1,i2,i3,i4,i5,i6,i7,i8,i9,i10,i11,i12,i13,i14,i15,i16,i17,i18,i19,i20
-	dd	i21,i22,i23,i24,i25,0
+	dd	i21,i22,i23,i24,i25,i26,i27,0
 
 	bits 16
 rm16:	mov	ax,30h			; real mode limits
@@ -197,9 +204,9 @@ real:	mov	ax,cs
 	int	21h
 
 msg:	db	'CPL 0: '
-res0:	times 26 db '?'
+res0:	times 28 db '?'
 	db	13,10,'CPL 3: '
-res3:	times 26 db '?'
+res3:	times 28 db '?'
 	db	13,10,'$'
 	align 8
 gdt:	dq	0

@@ -31,6 +31,10 @@
 
 extern bool do_lds_wraparound;
 extern bool ignore_opcode_63;
+extern bool enable_msr;
+
+bool CPU_RDMSR();
+bool CPU_WRMSR();
 
 #define CPU_OMIT_8086
 #define CPU_CORE CPU_ARCHTYPE_386

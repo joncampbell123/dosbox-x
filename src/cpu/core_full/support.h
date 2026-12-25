@@ -64,7 +64,7 @@ enum {
 	D_CPUID,
 	D_HLT,D_CLTS,
 	D_LOCK,D_ICEBP,
-	D_RDTSC,
+	D_RDTSC,D_RDMSR,D_WRMSR,
 	L_ERROR
 };
 

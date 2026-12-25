@@ -593,11 +593,20 @@ l_M_Ed:
 		continue;
 	case D_RDTSC: {
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegalopcode;
-		int64_t tsc=(int64_t)(PIC_FullIndex()*(double)(CPU_CycleAutoAdjust?70000:CPU_CycleMax));
+		const int64_t tsc=CPU_RDTSC();
 		reg_edx=(uint32_t)(tsc>>32);
 		reg_eax=(uint32_t)(tsc&0xffffffff);
 		break;
 		}
+	case D_RDMSR:
+	case D_WRMSR:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUM) goto illegalopcode;
+		/* #UD if the CPU has no MSRs ("enable msr" off), #GP(0) outside ring 0 (V86 mode included)
+		 * and for an MSR the CPU does not have */
+		if (!enable_msr) goto illegalopcode;
+		if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
+		if (!(inst.code.load == D_RDMSR ? CPU_RDMSR() : CPU_WRMSR())) EXCEPTION(EXCEPTION_GP);
+		goto nextopcode;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("LOAD:Unhandled code %d opcode %lx",inst.code.load,(unsigned long)inst.entry);
 		goto illegalopcode;
