@@ -8,6 +8,8 @@ Next version:
     instruction with a LOCK prefix crossed into a page that was not
     present, for example during Windows XP Setup. The half translated
     block stayed in the cache and ran later.
+  - [AI] Dynamic core (dynamic_rec): INVLPG with a displacement or SIB
+    byte in its address ran the bytes of the address as instructions.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

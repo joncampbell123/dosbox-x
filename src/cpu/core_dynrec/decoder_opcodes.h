@@ -1038,6 +1038,7 @@ static bool dyn_grp7(void) {
 			case 0x07:	// INVLPG
 //				if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 				if (cpu.pmode && cpu.cpl) IllegalOptionDynrec("invlpg nonprivileged");
+				dyn_fill_ea(FC_ADDR);		// not used, but its SIB byte and displacement must be read
 				gen_call_function_raw(PAGING_ClearTLB);
 				break;
 			default: IllegalOptionDynrec("dyn_grp7_1");
