@@ -19,7 +19,7 @@
 
 #include <stdint.h>
 
-/* SSE single precision arithmetic as a Pentium III does it, in software: the MXCSR rounding
+/* SSE and SSE2 floating point arithmetic as a Pentium III does it, in software: the MXCSR rounding
  * control, FTZ, the six exception flags, the default NaN and NaN propagation, tininess detected
  * after rounding, and the rules for unmasked exceptions (nothing is written, #XM). The results do
  * not depend on the host FPU. Checked against a real Pentium III (family 6 model 8) with SSE.EXE
@@ -41,16 +41,26 @@ enum {
 	SSEFP_RSQRT
 };
 
-/* d[i] = d[i] op s[i] for i < lanes (1 for the SS forms, 4 for the PS forms), imm = CMP predicate */
+/* d[i] = d[i] op s[i] for i < lanes (1 for the SS and SD forms, 2 for PD, 4 for PS), imm = CMP predicate.
+ * uint32_t: the bits of a float, uint64_t: the bits of a double */
 bool SSEFP_Arith(unsigned op,uint32_t *d,const uint32_t *s,unsigned lanes,unsigned imm);
+bool SSEFP_Arith(unsigned op,uint64_t *d,const uint64_t *s,unsigned lanes,unsigned imm);
 
-/* COMISS (quiet = false) and UCOMISS (quiet = true): *zpc gets ZF, PF and CF in their EFLAGS positions */
-bool SSEFP_Comiss(uint32_t a,uint32_t b,bool quiet,uint32_t *zpc);
+/* COMISS, COMISD (quiet = false) and UCOMISS, UCOMISD (quiet = true): *zpc gets ZF, PF and CF in their
+ * EFLAGS positions */
+bool SSEFP_Comis(uint32_t a,uint32_t b,bool quiet,uint32_t *zpc);
+bool SSEFP_Comis(uint64_t a,uint64_t b,bool quiet,uint32_t *zpc);
 
-/* int32 to float (CVTPI2PS, CVTSI2SS) */
+/* int32 to float (CVTPI2PS, CVTSI2SS, CVTDQ2PS) and to double (CVTPI2PD, CVTSI2SD, CVTDQ2PD: always exact) */
 bool SSEFP_FromInt(uint32_t *d,const uint32_t *s,unsigned lanes);
+bool SSEFP_FromInt(uint64_t *d,const uint32_t *s,unsigned lanes);
 
-/* float to int32 (CVTPS2PI, CVTSS2SI, trunc: CVTTPS2PI, CVTTSS2SI) */
+/* float or double to int32 (CVTPS2PI, CVTSS2SI, CVTPS2DQ, CVTPD2PI, CVTSD2SI, CVTPD2DQ, trunc: the CVTT forms) */
 bool SSEFP_ToInt(uint32_t *d,const uint32_t *s,unsigned lanes,bool trunc);
+bool SSEFP_ToInt(uint32_t *d,const uint64_t *s,unsigned lanes,bool trunc);
+
+/* float to double (CVTPS2PD, CVTSS2SD) and double to float (CVTPD2PS, CVTSD2SS), lanes <= 2 */
+bool SSEFP_Convert(uint64_t *d,const uint32_t *s,unsigned lanes);
+bool SSEFP_Convert(uint32_t *d,const uint64_t *s,unsigned lanes);
 
 #endif

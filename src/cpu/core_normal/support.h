@@ -116,26 +116,27 @@ static INLINE bool SSE_REQUIRE_ALIGNMENT(const PhysPt v) {
 	return ((unsigned int)v & 15u) == 0; /* 16 bytes * 8 bits = 128 bits */
 }
 
+/* The exceptions of the MMX and SSE instructions are raised in one place each, at the end of
+ * prefix_0f_mmx.h: with a copy of the code at every use the core gets too big for the 32-bit
+ * compilers of the lowend MinGW and HX-DOS builds. */
+
 /* Throw GPF on SSE misalignment [https://c9x.me/x86/html/file_module_x86_id_180.html] */
 /* NTS: This macro intended for use in normal core */
-#define SSE_ALIGN_EXCEPTION() EXCEPTION(EXCEPTION_GP)
+#define SSE_ALIGN_EXCEPTION() goto sse_align_exception
 
 /* SSE instructions: #UD without CR4.OSFXSR (or SSE) or with CR0.EM, #NM with CR0.TS */
 #define SSE_PROLOGUE() {										\
 	if (!CPU_SSE() || (cpu.cr0 & CR0_FPUEMULATION)) goto illegal_opcode;				\
-	if (cpu.cr0 & CR0_TASKSWITCH) EXCEPTION(EXCEPTION_NM);						\
+	if (cpu.cr0 & CR0_TASKSWITCH) goto sse_nm_exception;						\
 }
 
 #define SSE2_PROLOGUE() {										\
 	if (!CPU_SSE2() || (cpu.cr0 & CR0_FPUEMULATION)) goto illegal_opcode;				\
-	if (cpu.cr0 & CR0_TASKSWITCH) EXCEPTION(EXCEPTION_NM);						\
+	if (cpu.cr0 & CR0_TASKSWITCH) goto sse_nm_exception;						\
 }
 
 /* unmasked SIMD floating point exception: #XM, or #UD if CR4.OSXMMEXCPT is clear */
-#define SSE_SIMD_EXCEPTION() {										\
-	if (cpu.cr4 & 0x400u) EXCEPTION(EXCEPTION_XM);							\
-	goto illegal_opcode;										\
-}
+#define SSE_SIMD_EXCEPTION() goto sse_simd_exception
 
 static INLINE bool SSE_MULPS(XMM_Reg &d,const XMM_Reg &s) {
 	return SSEFP_Arith(SSEFP_MUL,d.u32,s.u32,4,0);
@@ -322,7 +323,7 @@ static INLINE bool SSE_CVTSS2SI(uint32_t &d,const XMM_Reg &s) {
 /* ZF PF CF from the compare, OF SF AF cleared */
 static INLINE bool SSE_COMISS_common(const XMM_Reg &d,const XMM_Reg &s,const bool quiet) {
 	uint32_t zpc;
-	if (SSEFP_Comiss(d.u32[0],s.u32[0],quiet,&zpc)) return true;
+	if (SSEFP_Comis(d.u32[0],s.u32[0],quiet,&zpc)) return true;
 	FillFlags();
 	reg_flags &= ~(FLAG_CF|FLAG_PF|FLAG_AF|FLAG_ZF|FLAG_SF|FLAG_OF);
 	reg_flags |= zpc;
@@ -464,23 +465,23 @@ SSE2_HELPER void SSE_SaveMq(const PhysPt off,const uint64_t val) {
 }
 #endif
 
-//// SSE2: double precision
+//// SSE2: double precision (the arithmetic is in sse_fp.cpp, true: unmasked exception, SSE_SIMD_EXCEPTION)
 
-#define SSE2_ARITH(NAME,EXPR) \
-SSE2_HELPER void SSE2_##NAME##PD(XMM_Reg &d,const XMM_Reg &s) { \
-	for (unsigned int i=0;i < 2;i++) { const double a = d.f64[i].v, b = s.f64[i].v; (void)a; (void)b; d.f64[i].v = (EXPR); } \
+#define SSE2_ARITH(NAME) \
+SSE2_HELPER bool SSE2_##NAME##PD(XMM_Reg &d,const XMM_Reg &s) { \
+	return SSEFP_Arith(SSEFP_##NAME,d.u64,s.u64,2,0); \
 } \
-SSE2_HELPER void SSE2_##NAME##SD(XMM_Reg &d,const XMM_Reg &s) { \
-	const double a = d.f64[0].v, b = s.f64[0].v; (void)a; (void)b; d.f64[0].v = (EXPR); \
+SSE2_HELPER bool SSE2_##NAME##SD(XMM_Reg &d,const XMM_Reg &s) { \
+	return SSEFP_Arith(SSEFP_##NAME,d.u64,s.u64,1,0); \
 }
 
-SSE2_ARITH(ADD,a + b)
-SSE2_ARITH(SUB,a - b)
-SSE2_ARITH(MUL,a * b)
-SSE2_ARITH(DIV,a / b)
-SSE2_ARITH(SQRT,sqrt(b))
-SSE2_ARITH(MIN,(a < b) ? a : b)	/* NaN or both zero: the second (source) operand, as the SDM says */
-SSE2_ARITH(MAX,(a > b) ? a : b)
+SSE2_ARITH(ADD)
+SSE2_ARITH(SUB)
+SSE2_ARITH(MUL)
+SSE2_ARITH(DIV)
+SSE2_ARITH(SQRT)
+SSE2_ARITH(MIN)
+SSE2_ARITH(MAX)
 #undef SSE2_ARITH
 
 SSE2_HELPER void SSE2_ANDPD(XMM_Reg &d,const XMM_Reg &s) {
@@ -523,90 +524,55 @@ SSE2_HELPER void SSE2_MOVMSKPD(uint32_t &d,const XMM_Reg &s) {
 	d = (uint32_t)(s.u64[0] >> 63u) | ((uint32_t)(s.u64[1] >> 63u) << 1u);
 }
 
-SSE2_HELPER void SSE2_COMISD(const XMM_Reg &d,const XMM_Reg &s) {
+SSE2_HELPER bool SSE2_COMISD_common(const XMM_Reg &d,const XMM_Reg &s,const bool quiet) {
+	uint32_t zpc;
+	if (SSEFP_Comis(d.u64[0],s.u64[0],quiet,&zpc)) return true;
 	FillFlags();
 	reg_flags &= ~(FLAG_CF|FLAG_PF|FLAG_AF|FLAG_ZF|FLAG_SF|FLAG_OF);
-
-	if (isnan(d.f64[0].v) || isnan(s.f64[0].v))
-		reg_flags |= FLAG_ZF|FLAG_PF|FLAG_CF; /* unordered compare */
-	else if (d.f64[0].v == s.f64[0].v)
-		reg_flags |= FLAG_ZF;
-	else if (d.f64[0].v > s.f64[0].v)
-		{ /* no change */ }
-	else /* d < s */
-		reg_flags |= FLAG_CF;
+	reg_flags |= zpc;
+	return false;
 }
 
-SSE2_HELPER uint64_t SSE2_CMP_i(const double a,const double b,const uint8_t cf) {
-	bool r = false;
-	switch (cf) {
-		case 0:/*EQ*/	r = (a == b); break;
-		case 1:/*LT*/	r = (a <  b); break;
-		case 2:/*LE*/	r = (a <= b); break;
-		case 3:/*UNORD*/r = isnan(a) || isnan(b); break;
-		case 4:/*NEQ*/	r = !(a == b); break;
-		case 5:/*NLT*/	r = !(a <  b); break;
-		case 6:/*NLE*/	r = !(a <= b); break;
-		case 7:/*ORD*/	r = !isnan(a) && !isnan(b); break;
-	}
-	return r ? ~(uint64_t)0 : (uint64_t)0;
+SSE2_HELPER bool SSE2_COMISD(const XMM_Reg &d,const XMM_Reg &s) { return SSE2_COMISD_common(d,s,false); }
+SSE2_HELPER bool SSE2_UCOMISD(const XMM_Reg &d,const XMM_Reg &s) { return SSE2_COMISD_common(d,s,true); }
+
+SSE2_HELPER bool SSE2_CMPPD(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
+	return SSEFP_Arith(SSEFP_CMP,d.u64,s.u64,2,cf);
 }
 
-SSE2_HELPER void SSE2_CMPPD(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
-	d.u64[0] = SSE2_CMP_i(d.f64[0].v,s.f64[0].v,cf);
-	d.u64[1] = SSE2_CMP_i(d.f64[1].v,s.f64[1].v,cf);
-}
-
-SSE2_HELPER void SSE2_CMPSD(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
-	d.u64[0] = SSE2_CMP_i(d.f64[0].v,s.f64[0].v,cf);
+SSE2_HELPER bool SSE2_CMPSD(XMM_Reg &d,const XMM_Reg &s,const uint8_t cf) {
+	return SSEFP_Arith(SSEFP_CMP,d.u64,s.u64,1,cf);
 }
 
 SSE2_HELPER void SSE2_CVTSI2SD(XMM_Reg &d,const uint32_t s) {
-	d.f64[0].v = (double)(int32_t)s;
+	SSEFP_FromInt(d.u64,&s,1);	/* exact */
 }
 
-/* double -> int32; NaN and out of range give the "integer indefinite" 0x80000000;
- * CVTSD2SI rounds as MXCSR.RC says (0 nearest even, 1 down, 2 up, 3 toward zero), CVTTSD2SI truncates */
-SSE2_HELPER void SSE2_CVT_i32(uint32_t &d,const double v,const bool truncate) {
-	double r;
-	if (truncate) r = trunc(v);
-	else switch ((fpu.mxcsr >> 13u) & 3u) {
-		case 1:		r = floor(v); break;
-		case 2:		r = ceil(v); break;
-		case 3:		r = trunc(v); break;
-		default:	r = nearbyint(v); break;
-	}
-	if (isnan(r) || r >= 2147483648.0 || r < -2147483648.0) d = 0x80000000u;
-	else d = (uint32_t)(int32_t)r;
+/* CVTSD2SI rounds as MXCSR.RC says, CVTTSD2SI truncates */
+SSE2_HELPER bool SSE2_CVTTSD2SI(uint32_t &d,const XMM_Reg &s) {
+	return SSEFP_ToInt(&d,s.u64,1,true);
 }
 
-SSE2_HELPER void SSE2_CVTTSD2SI(uint32_t &d,const XMM_Reg &s) {
-	SSE2_CVT_i32(d,s.f64[0].v,true);
+SSE2_HELPER bool SSE2_CVTSD2SI(uint32_t &d,const XMM_Reg &s) {
+	return SSEFP_ToInt(&d,s.u64,1,false);
 }
 
-SSE2_HELPER void SSE2_CVTSD2SI(uint32_t &d,const XMM_Reg &s) {
-	SSE2_CVT_i32(d,s.f64[0].v,false);
+SSE2_HELPER bool SSE2_CVTSS2SD(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Convert(d.u64,s.u32,1);
 }
 
-SSE2_HELPER void SSE2_CVTSS2SD(XMM_Reg &d,const XMM_Reg &s) {
-	d.f64[0].v = (double)s.f32[0].v;
+SSE2_HELPER bool SSE2_CVTSD2SS(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Convert(d.u32,s.u64,1);
 }
 
-SSE2_HELPER void SSE2_CVTSD2SS(XMM_Reg &d,const XMM_Reg &s) {
-	d.f32[0].v = (float)s.f64[0].v;
+SSE2_HELPER bool SSE2_CVTPS2PD(XMM_Reg &d,const XMM_Reg &s) {
+	return SSEFP_Convert(d.u64,s.u32,2);
 }
 
-SSE2_HELPER void SSE2_CVTPS2PD(XMM_Reg &d,const XMM_Reg &s) {
-	const double a = (double)s.f32[0].v, b = (double)s.f32[1].v;
-	d.f64[0].v = a;
-	d.f64[1].v = b;
-}
-
-SSE2_HELPER void SSE2_CVTPD2PS(XMM_Reg &d,const XMM_Reg &s) {
-	const float a = (float)s.f64[0].v, b = (float)s.f64[1].v;
-	d.f32[0].v = a;
-	d.f32[1].v = b;
+SSE2_HELPER bool SSE2_CVTPD2PS(XMM_Reg &d,const XMM_Reg &s) {
+	if (SSEFP_Convert(d.u32,s.u64,2)) return true;
 	d.u64[1] = 0;
+	return false;
 }
 
 ////
@@ -784,53 +750,36 @@ SSE2_HELPER void SSE2_PSHUFHW(XMM_Reg &d,const XMM_Reg &s,const uint8_t i) {
 
 //// SSE2: integer <-> floating point conversions of XMM and MMX registers
 
-SSE2_HELPER void SSE2_CVTDQ2PS(XMM_Reg &d,const XMM_Reg &s) {
-	for (unsigned int i=0;i < 4;i++) d.f32[i].v = (float)s.i32[i];
-}
+SSE2_HELPER bool SSE2_CVTDQ2PS(XMM_Reg &d,const XMM_Reg &s) { return SSEFP_FromInt(d.u32,s.u32,4); }
+SSE2_HELPER bool SSE2_CVTPS2DQ(XMM_Reg &d,const XMM_Reg &s) { return SSEFP_ToInt(d.u32,s.u32,4,false); }
+SSE2_HELPER bool SSE2_CVTTPS2DQ(XMM_Reg &d,const XMM_Reg &s) { return SSEFP_ToInt(d.u32,s.u32,4,true); }
+SSE2_HELPER void SSE2_CVTDQ2PD(XMM_Reg &d,const XMM_Reg &s) { SSEFP_FromInt(d.u64,s.u32,2);	/* exact */ }
 
-SSE2_HELPER void SSE2_CVTPS2DQ_i(XMM_Reg &d,const XMM_Reg &s,const bool truncate) {
-	uint32_t r[4];
-	for (unsigned int i=0;i < 4;i++) SSE2_CVT_i32(r[i],(double)s.f32[i].v,truncate);
-	for (unsigned int i=0;i < 4;i++) d.u32[i] = r[i];
-}
-
-SSE2_HELPER void SSE2_CVTPS2DQ(XMM_Reg &d,const XMM_Reg &s) { SSE2_CVTPS2DQ_i(d,s,false); }
-SSE2_HELPER void SSE2_CVTTPS2DQ(XMM_Reg &d,const XMM_Reg &s) { SSE2_CVTPS2DQ_i(d,s,true); }
-
-SSE2_HELPER void SSE2_CVTDQ2PD(XMM_Reg &d,const XMM_Reg &s) {
-	const double a = (double)s.i32[0], b = (double)s.i32[1];
-	d.f64[0].v = a;
-	d.f64[1].v = b;
-}
-
-SSE2_HELPER void SSE2_CVTPD2DQ_i(XMM_Reg &d,const XMM_Reg &s,const bool truncate) {
-	uint32_t a,b;
-	SSE2_CVT_i32(a,s.f64[0].v,truncate);
-	SSE2_CVT_i32(b,s.f64[1].v,truncate);
-	d.u32[0] = a;
-	d.u32[1] = b;
+SSE2_HELPER bool SSE2_CVTPD2DQ_i(XMM_Reg &d,const XMM_Reg &s,const bool truncate) {
+	if (SSEFP_ToInt(d.u32,s.u64,2,truncate)) return true;
 	d.u64[1] = 0;
+	return false;
 }
 
-SSE2_HELPER void SSE2_CVTPD2DQ(XMM_Reg &d,const XMM_Reg &s) { SSE2_CVTPD2DQ_i(d,s,false); }
-SSE2_HELPER void SSE2_CVTTPD2DQ(XMM_Reg &d,const XMM_Reg &s) { SSE2_CVTPD2DQ_i(d,s,true); }
+SSE2_HELPER bool SSE2_CVTPD2DQ(XMM_Reg &d,const XMM_Reg &s) { return SSE2_CVTPD2DQ_i(d,s,false); }
+SSE2_HELPER bool SSE2_CVTTPD2DQ(XMM_Reg &d,const XMM_Reg &s) { return SSE2_CVTPD2DQ_i(d,s,true); }
 
 SSE2_HELPER void SSE2_CVTPI2PD(XMM_Reg &d,const MMX_reg &s) {
-	d.f64[0].v = (double)s.sd.d0;
-	d.f64[1].v = (double)s.sd.d1;
+	const uint32_t src[2] = { (uint32_t)s.sd.d0,(uint32_t)s.sd.d1 };
+	SSEFP_FromInt(d.u64,src,2);	/* exact */
 }
 
-SSE2_HELPER void SSE2_CVTPD2PI_i(MMX_reg &d,const XMM_Reg &s,const bool truncate) {
-	uint32_t a,b;
-	SSE2_CVT_i32(a,s.f64[0].v,truncate);
-	SSE2_CVT_i32(b,s.f64[1].v,truncate);
-	d.ud.d0 = a;
-	d.ud.d1 = b;
+SSE2_HELPER bool SSE2_CVTPD2PI_i(MMX_reg &d,const XMM_Reg &s,const bool truncate) {
+	uint32_t r[2];
+	if (SSEFP_ToInt(r,s.u64,2,truncate)) return true;
+	d.ud.d0 = r[0];
+	d.ud.d1 = r[1];
 	d.fpu.e = 0xFFFF;
+	return false;
 }
 
-SSE2_HELPER void SSE2_CVTPD2PI(MMX_reg &d,const XMM_Reg &s) { SSE2_CVTPD2PI_i(d,s,false); }
-SSE2_HELPER void SSE2_CVTTPD2PI(MMX_reg &d,const XMM_Reg &s) { SSE2_CVTPD2PI_i(d,s,true); }
+SSE2_HELPER bool SSE2_CVTPD2PI(MMX_reg &d,const XMM_Reg &s) { return SSE2_CVTPD2PI_i(d,s,false); }
+SSE2_HELPER bool SSE2_CVTTPD2PI(MMX_reg &d,const XMM_Reg &s) { return SSE2_CVTPD2PI_i(d,s,true); }
 #undef SSE2_HELPER
 
 ////

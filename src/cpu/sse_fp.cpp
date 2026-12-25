@@ -14,9 +14,10 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-/* SSE single precision arithmetic in software, see sse_fp.h.
+/* SSE and SSE2 floating point arithmetic in software, see sse_fp.h. The templates work on the bits of a
+ * float (uint32_t) or a double (uint64_t).
  *
- * Rules (all checked on a Pentium III):
+ * Rules (all checked on a Pentium III with single precision, "24 bits" is 53 bits for double):
  * - Pre-computation exceptions (IE, DE, ZE) of all lanes are found first. If one of them is unmasked
  *   the flags of all lanes are set and nothing is written; the post-computation flags (OE, UE, PE)
  *   are not set.
@@ -57,30 +58,41 @@ struct Mode {
 	bool		om;		/* overflow masked */
 };
 
-inline unsigned SGN(uint32_t x) { return (unsigned)(x >> 31u); }
-inline unsigned EXPF(uint32_t x) { return (unsigned)(x >> 23u) & 0xFFu; }
-inline uint32_t MANF(uint32_t x) { return x & 0x7FFFFFu; }
+template <typename T> struct FT;
+template <> struct FT<uint32_t> { enum { P = 24, BIAS = 127, EMAX = 255, SB = 31 }; };	/* P: significand bits, SB: sign bit */
+template <> struct FT<uint64_t> { enum { P = 53, BIAS = 1023, EMAX = 2047, SB = 63 }; };
 
-inline bool f_isnan(uint32_t x) { return EXPF(x) == 0xFFu && MANF(x) != 0; }
-inline bool f_issnan(uint32_t x) { return f_isnan(x) && !(x & 0x400000u); }
-inline bool f_isinf(uint32_t x) { return (x & 0x7FFFFFFFu) == 0x7F800000u; }
-inline bool f_iszero(uint32_t x) { return (x & 0x7FFFFFFFu) == 0; }
-inline bool f_isden(uint32_t x) { return EXPF(x) == 0 && MANF(x) != 0; }
+template <typename T> inline T c_hid(void) { return (T)1u << (FT<T>::P - 1); }			/* the hidden bit of the significand */
+template <typename T> inline T c_quiet(void) { return (T)1u << (FT<T>::P - 2); }		/* set in a QNaN */
+template <typename T> inline T c_sign(void) { return (T)1u << FT<T>::SB; }
+template <typename T> inline T c_inf(void) { return (T)FT<T>::EMAX << (FT<T>::P - 1); }
+template <typename T> inline T c_qnan(void) { return c_sign<T>() | c_inf<T>() | c_quiet<T>(); }	/* default NaN */
 
-/* value = m * 2^e, m < 2^24 */
-inline void f_unp(uint32_t x,int &e,uint32_t &m) {
+template <typename T> inline unsigned SGN(T x) { return (unsigned)(x >> FT<T>::SB); }
+template <typename T> inline unsigned EXPF(T x) { return (unsigned)(x >> (FT<T>::P - 1)) & (unsigned)FT<T>::EMAX; }
+template <typename T> inline T MANF(T x) { return x & (c_hid<T>() - 1u); }
+
+template <typename T> inline bool f_isnan(T x) { return EXPF(x) == (unsigned)FT<T>::EMAX && MANF(x) != 0; }
+template <typename T> inline bool f_issnan(T x) { return f_isnan(x) && !(x & c_quiet<T>()); }
+template <typename T> inline bool f_isinf(T x) { return (x & ~c_sign<T>()) == c_inf<T>(); }
+template <typename T> inline bool f_iszero(T x) { return (x & ~c_sign<T>()) == 0; }
+template <typename T> inline bool f_isden(T x) { return EXPF(x) == 0 && MANF(x) != 0; }
+
+/* value = m * 2^e, m < 2^P */
+template <typename T> inline void f_unp(T x,int &e,T &m) {
+	const int off = FT<T>::BIAS + FT<T>::P - 1;
 	if (EXPF(x)) {
-		m = MANF(x) | 0x800000u;
-		e = (int)EXPF(x) - 150;
+		m = MANF(x) | c_hid<T>();
+		e = (int)EXPF(x) - off;
 	}
 	else {
 		m = MANF(x);
-		e = -149;
+		e = 1 - off;
 	}
 }
 
-inline void f_norm(int &e,uint32_t &m) {
-	while (!(m & 0x800000u)) { m <<= 1u; e--; }
+template <typename T> inline void f_norm(int &e,T &m) {
+	while (!(m & c_hid<T>())) { m <<= 1u; e--; }
 }
 
 /* round m right by sh bits */
@@ -107,8 +119,10 @@ uint64_t rnd(const Mode &md,uint64_t m,unsigned sh,unsigned sign,bool &inx) {
 }
 
 /* round and pack sign * m * 2^e */
-uint32_t rpack(const Mode &md,unsigned sign,int e,uint64_t m,unsigned &post) {
-	const uint32_t s = (uint32_t)sign << 31u;
+template <typename T> T rpack(const Mode &md,unsigned sign,int e,uint64_t m,unsigned &post) {
+	const T s = (T)sign << FT<T>::SB;
+	const unsigned rs = 63u - (unsigned)FT<T>::P;		/* from bit 62 down to P bits */
+	const uint64_t carry = uint64_t(1) << FT<T>::P;
 	uint64_t q;
 	bool inx;
 
@@ -118,14 +132,14 @@ uint32_t rpack(const Mode &md,unsigned sign,int e,uint64_t m,unsigned &post) {
 		else { m <<= 1u; e--; }
 	}
 	/* value = (m / 2^62) * 2^(e+62) */
-	long E = (long)e + 62l + 127l;
+	long E = (long)e + 62l + (long)FT<T>::BIAS;
 	bool tiny = false;
 	if (E < 1) {
 		tiny = true;
 		if (E == 0) {
-			/* tininess after rounding: round to 24 bits with an unbounded exponent */
-			q = rnd(md,m,39,sign,inx);
-			if (q >= 0x1000000ull) tiny = false;
+			/* tininess after rounding: round to P bits with an unbounded exponent */
+			q = rnd(md,m,rs,sign,inx);
+			if (q >= carry) tiny = false;
 		}
 	}
 	if (tiny) {
@@ -134,89 +148,123 @@ uint32_t rpack(const Mode &md,unsigned sign,int e,uint64_t m,unsigned &post) {
 			return s;
 		}
 		if (!md.um) {
-			rnd(md,m,39,sign,inx);
+			rnd(md,m,rs,sign,inx);
 			post |= F_UE | (inx ? F_PE : 0u);
 			return s;
 		}
-		const long sh = 39l + 1l - E;
+		const long sh = (long)rs + 1l - E;
 		q = rnd(md,m,sh > 64l ? 64u : (unsigned)sh,sign,inx);
 		if (inx) post |= F_UE | F_PE;
-		return s | (uint32_t)q;		/* q = 800000h is the smallest normal */
+		return s | (T)q;		/* q = 2^(P-1) is the smallest normal */
 	}
-	q = rnd(md,m,39,sign,inx);
-	if (q >= 0x1000000ull) { q >>= 1u; E++; }
+	q = rnd(md,m,rs,sign,inx);
+	if (q >= carry) { q >>= 1u; E++; }
 	if (inx) post |= F_PE;
-	if (E >= 255l) {
+	if (E >= (long)FT<T>::EMAX) {
 		post |= F_OE | (md.om ? F_PE : 0u);
-		if (md.rc == 3 || (md.rc == 1 && !sign) || (md.rc == 2 && sign)) return s | 0x7F7FFFFFu;
-		return s | 0x7F800000u;
+		if (md.rc == 3 || (md.rc == 1 && !sign) || (md.rc == 2 && sign)) return s | (c_inf<T>() - 1u);
+		return s | c_inf<T>();
 	}
-	return s | ((uint32_t)E << 23u) | ((uint32_t)q & 0x7FFFFFu);
+	return s | ((T)E << (FT<T>::P - 1)) | MANF((T)q);
 }
 
-uint32_t nan2(uint32_t a,uint32_t b,unsigned &pre) {
+template <typename T> T nan2(T a,T b,unsigned &pre) {
 	if (f_issnan(a) || f_issnan(b)) pre |= F_IE;
-	if (f_isnan(a)) return a | 0x400000u;
-	return b | 0x400000u;
+	if (f_isnan(a)) return a | c_quiet<T>();
+	return b | c_quiet<T>();
 }
 
-uint32_t f_add(const Mode &md,uint32_t a,uint32_t b,bool sub,unsigned &pre,unsigned &post) {
+template <typename T> T f_add(const Mode &md,T a,T b,bool sub,unsigned &pre,unsigned &post) {
 	if (f_isnan(a) || f_isnan(b)) return nan2(a,b,pre);
-	if (sub) b ^= 0x80000000u;
+	if (sub) b ^= c_sign<T>();
 	if (f_isden(a) || f_isden(b)) pre |= F_DE;
 	unsigned sa = SGN(a),sb = SGN(b);
-	if (f_isinf(a) && f_isinf(b) && sa != sb) { pre |= F_IE; return QNAN_DEF; }
+	if (f_isinf(a) && f_isinf(b) && sa != sb) { pre |= F_IE; return c_qnan<T>(); }
 	if (f_isinf(a)) return a;
 	if (f_isinf(b)) return b;
 	if (f_iszero(a) && f_iszero(b)) {
 		if (sa == sb) return a;
-		return md.rc == 1 ? 0x80000000u : 0;
+		return md.rc == 1 ? c_sign<T>() : 0;
 	}
 	int ea,eb;
-	uint32_t ma,mb;
+	T ma,mb;
+	const int sh = 62 - FT<T>::P;		/* top bit of the significands to bit 61 */
 	f_unp(a,ea,ma); f_unp(b,eb,mb);
 	if (ea < eb || (ea == eb && ma < mb)) {
 		std::swap(ma,mb); std::swap(ea,eb); std::swap(sa,sb);
 	}
-	const uint64_t A = (uint64_t)ma << 38u;
-	uint64_t B = (uint64_t)mb << 38u;
+	const uint64_t A = (uint64_t)ma << sh;
+	uint64_t B = (uint64_t)mb << sh;
 	const int d = ea - eb;
 	if (d >= 63) B = B ? 1 : 0;
 	else if (d > 0) B = (B >> d) | ((B & ((uint64_t(1) << d) - 1u)) ? 1 : 0);
 	const uint64_t S = (sa == sb) ? A + B : A - B;
-	if (S == 0) return md.rc == 1 ? 0x80000000u : 0;
-	return rpack(md,sa,ea - 38,S,post);
+	if (S == 0) return md.rc == 1 ? c_sign<T>() : 0;
+	return rpack<T>(md,sa,ea - sh,S,post);
 }
 
-uint32_t f_mul(const Mode &md,uint32_t a,uint32_t b,unsigned &pre,unsigned &post) {
-	if (f_isnan(a) || f_isnan(b)) return nan2(a,b,pre);
-	const unsigned s = SGN(a) ^ SGN(b);
-	if ((f_isinf(a) && f_iszero(b)) || (f_iszero(a) && f_isinf(b))) { pre |= F_IE; return QNAN_DEF; }
-	if (f_isden(a) || f_isden(b)) pre |= F_DE;
-	if (f_isinf(a) || f_isinf(b)) return ((uint32_t)s << 31u) | 0x7F800000u;
-	if (f_iszero(a) || f_iszero(b)) return (uint32_t)s << 31u;
-	int ea,eb;
-	uint32_t ma,mb;
-	f_unp(a,ea,ma); f_unp(b,eb,mb);
-	return rpack(md,s,ea + eb,(uint64_t)ma * (uint64_t)mb,post);
+/* a = the upper 64 bits of ma * mb (normalized) * 2^21, bit 0 set if any bit below is set */
+uint64_t mulhi_sticky(uint64_t ma,uint64_t mb) {
+	ma <<= 11u; mb <<= 10u;
+	const uint64_t al = ma & 0xFFFFFFFFu,ah = ma >> 32u,bl = mb & 0xFFFFFFFFu,bh = mb >> 32u;
+	const uint64_t ll = al * bl,m1 = ah * bl + (ll >> 32u),m2 = al * bh + (m1 & 0xFFFFFFFFu);
+	const uint64_t hi = ah * bh + (m1 >> 32u) + (m2 >> 32u);
+	return hi | (((m2 & 0xFFFFFFFFu) | (ll & 0xFFFFFFFFu)) ? 1u : 0u);
 }
 
-uint32_t f_div(const Mode &md,uint32_t a,uint32_t b,unsigned &pre,unsigned &post) {
-	if (f_isnan(a) || f_isnan(b)) return nan2(a,b,pre);
-	const unsigned s = SGN(a) ^ SGN(b);
-	if ((f_isinf(a) && f_isinf(b)) || (f_iszero(a) && f_iszero(b))) { pre |= F_IE; return QNAN_DEF; }
-	if (f_iszero(b) && !f_isinf(a)) { pre |= F_ZE; return ((uint32_t)s << 31u) | 0x7F800000u; }	/* no DE for a denormal dividend */
-	if (f_isden(a) || f_isden(b)) pre |= F_DE;
-	if (f_isinf(a)) return ((uint32_t)s << 31u) | 0x7F800000u;
-	if (f_isinf(b)) return (uint32_t)s << 31u;
-	if (f_iszero(a)) return (uint32_t)s << 31u;
-	int ea,eb;
-	uint32_t ma,mb;
-	f_unp(a,ea,ma); f_unp(b,eb,mb);
-	f_norm(ea,ma); f_norm(eb,mb);
+uint32_t mul_sig(const Mode &md,unsigned s,int e,uint32_t ma,uint32_t mb,unsigned &post) {
+	return rpack<uint32_t>(md,s,e,(uint64_t)ma * (uint64_t)mb,post);
+}
+
+uint64_t mul_sig(const Mode &md,unsigned s,int e,uint64_t ma,uint64_t mb,unsigned &post) {
+	f_norm(e,ma); f_norm(e,mb);
+	return rpack<uint64_t>(md,s,e + 64 - 21,mulhi_sticky(ma,mb),post);
+}
+
+/* ma and mb are normalized */
+uint32_t div_sig(const Mode &md,unsigned s,int e,uint32_t ma,uint32_t mb,unsigned &post) {
 	const uint64_t q = ((uint64_t)ma << 39u) / (uint64_t)mb;
 	const uint64_t r = ((uint64_t)ma << 39u) % (uint64_t)mb;
-	return rpack(md,s,ea - 40 - eb,(q << 1u) | (r ? 1u : 0u),post);
+	return rpack<uint32_t>(md,s,e - 40,(q << 1u) | (r ? 1u : 0u),post);
+}
+
+uint64_t div_sig(const Mode &md,unsigned s,int e,uint64_t ma,uint64_t mb,unsigned &post) {
+	uint64_t q = ma / mb,r = ma % mb;
+	for (unsigned i=0;i < 5;i++) {		/* 11 more bits each, r < 2^53 */
+		r <<= 11u;
+		q = (q << 11u) | (r / mb);
+		r %= mb;
+	}
+	return rpack<uint64_t>(md,s,e - 56,(q << 1u) | (r ? 1u : 0u),post);
+}
+
+template <typename T> T f_mul(const Mode &md,T a,T b,unsigned &pre,unsigned &post) {
+	if (f_isnan(a) || f_isnan(b)) return nan2(a,b,pre);
+	const unsigned s = SGN(a) ^ SGN(b);
+	if ((f_isinf(a) && f_iszero(b)) || (f_iszero(a) && f_isinf(b))) { pre |= F_IE; return c_qnan<T>(); }
+	if (f_isden(a) || f_isden(b)) pre |= F_DE;
+	if (f_isinf(a) || f_isinf(b)) return ((T)s << FT<T>::SB) | c_inf<T>();
+	if (f_iszero(a) || f_iszero(b)) return (T)s << FT<T>::SB;
+	int ea,eb;
+	T ma,mb;
+	f_unp(a,ea,ma); f_unp(b,eb,mb);
+	return mul_sig(md,s,ea + eb,ma,mb,post);
+}
+
+template <typename T> T f_div(const Mode &md,T a,T b,unsigned &pre,unsigned &post) {
+	if (f_isnan(a) || f_isnan(b)) return nan2(a,b,pre);
+	const unsigned s = SGN(a) ^ SGN(b);
+	if ((f_isinf(a) && f_isinf(b)) || (f_iszero(a) && f_iszero(b))) { pre |= F_IE; return c_qnan<T>(); }
+	if (f_iszero(b) && !f_isinf(a)) { pre |= F_ZE; return ((T)s << FT<T>::SB) | c_inf<T>(); }	/* no DE for a denormal dividend */
+	if (f_isden(a) || f_isden(b)) pre |= F_DE;
+	if (f_isinf(a)) return ((T)s << FT<T>::SB) | c_inf<T>();
+	if (f_isinf(b)) return (T)s << FT<T>::SB;
+	if (f_iszero(a)) return (T)s << FT<T>::SB;
+	int ea,eb;
+	T ma,mb;
+	f_unp(a,ea,ma); f_unp(b,eb,mb);
+	f_norm(ea,ma); f_norm(eb,mb);
+	return div_sig(md,s,ea - eb,ma,mb,post);
 }
 
 uint32_t isqrt64(uint64_t v,bool &exact) {
@@ -232,33 +280,48 @@ uint32_t isqrt64(uint64_t v,bool &exact) {
 	return (uint32_t)res;
 }
 
-uint32_t f_sqrt(const Mode &md,uint32_t a,unsigned &pre,unsigned &post) {
-	if (f_isnan(a)) { if (f_issnan(a)) pre |= F_IE; return a | 0x400000u; }
+/* m is normalized and maybe shifted left by one, e is even */
+uint32_t sqrt_sig(const Mode &md,int e,uint32_t m,unsigned &post) {
+	bool ex;
+	const uint32_t r = isqrt64((uint64_t)m << 38u,ex);
+	return rpack<uint32_t>(md,0,(e - 38) / 2 - 1,((uint64_t)r << 1u) | (ex ? 0u : 1u),post);
+}
+
+uint64_t sqrt_sig(const Mode &md,int e,uint64_t m,unsigned &post) {
+	uint64_t root = 0,rem = 0;
+	for (int i=54;i >= 0;i--) {		/* the root of m * 2^56, two bits of it at a time */
+		rem = (rem << 2u) | (i >= 28 ? (m >> (unsigned)(2 * (i - 28))) & 3u : 0u);
+		const uint64_t t = (root << 2u) | 1u;
+		root <<= 1u;
+		if (rem >= t) { rem -= t; root |= 1u; }
+	}
+	return rpack<uint64_t>(md,0,(e - 56) / 2 - 1,(root << 1u) | (rem ? 1u : 0u),post);
+}
+
+template <typename T> T f_sqrt(const Mode &md,T a,unsigned &pre,unsigned &post) {
+	if (f_isnan(a)) { if (f_issnan(a)) pre |= F_IE; return a | c_quiet<T>(); }
 	if (f_iszero(a)) return a;
-	if (SGN(a)) { pre |= F_IE; return QNAN_DEF; }
+	if (SGN(a)) { pre |= F_IE; return c_qnan<T>(); }
 	if (f_isinf(a)) return a;
 	if (f_isden(a)) pre |= F_DE;
 	int e;
-	uint32_t m;
-	bool ex;
+	T m;
 	f_unp(a,e,m);
 	f_norm(e,m);
 	if (e & 1) { m <<= 1u; e--; }
-	const uint32_t r = isqrt64((uint64_t)m << 38u,ex);
-	e -= 38;
-	return rpack(md,0,e / 2 - 1,((uint64_t)r << 1u) | (ex ? 0u : 1u),post);
+	return sqrt_sig(md,e,m,post);
 }
 
 /* 0 lt, 1 eq, 2 gt, 3 unordered */
-unsigned f_cmp(uint32_t a,uint32_t b) {
+template <typename T> unsigned f_cmp(T a,T b) {
 	if (f_isnan(a) || f_isnan(b)) return 3;
 	if (f_iszero(a) && f_iszero(b)) return 1;
-	const int64_t ia = SGN(a) ? -(int64_t)(a & 0x7FFFFFFFu) : (int64_t)a;
-	const int64_t ib = SGN(b) ? -(int64_t)(b & 0x7FFFFFFFu) : (int64_t)b;
+	const int64_t ia = SGN(a) ? -(int64_t)(a & ~c_sign<T>()) : (int64_t)a;
+	const int64_t ib = SGN(b) ? -(int64_t)(b & ~c_sign<T>()) : (int64_t)b;
 	return ia < ib ? 0 : (ia == ib ? 1 : 2);
 }
 
-uint32_t f_minmax(uint32_t a,uint32_t b,bool max,unsigned &pre) {
+template <typename T> T f_minmax(T a,T b,bool max,unsigned &pre) {
 	if (f_isnan(a) || f_isnan(b)) { pre |= F_IE; return b; }
 	if (f_isden(a) || f_isden(b)) pre |= F_DE;
 	const unsigned c = f_cmp(a,b);
@@ -266,7 +329,7 @@ uint32_t f_minmax(uint32_t a,uint32_t b,bool max,unsigned &pre) {
 	return c == 0 ? a : b;
 }
 
-uint32_t f_cmpp(uint32_t a,uint32_t b,unsigned pred,unsigned &pre) {
+template <typename T> T f_cmpp(T a,T b,unsigned pred,unsigned &pre) {
 	const unsigned c = f_cmp(a,b);
 	bool t = false;
 
@@ -284,7 +347,7 @@ uint32_t f_cmpp(uint32_t a,uint32_t b,unsigned pred,unsigned &pre) {
 		case 6: t = !(c == 0 || c == 1); break;		/* NLE */
 		case 7: t = (c != 3); break;			/* ORD */
 	}
-	return t ? 0xFFFFFFFFu : 0;
+	return t ? (T)~(T)0 : (T)0;
 }
 
 /* RCPPS/RSQRTPS: no flags, denormal inputs are zero, results below 2^-126 are zero.
@@ -356,15 +419,16 @@ bool resolve(unsigned pre,unsigned post) {
 	return (post & um) != 0;
 }
 
-}
+inline uint32_t rcp_lane(uint32_t x,bool rsq) { return f_rcp(x,rsq); }
+inline uint64_t rcp_lane(uint64_t x,bool) { return x; }		/* SSE2 has no RCPPD, RSQRTPD */
 
-bool SSEFP_Arith(unsigned op,uint32_t *d,const uint32_t *s,unsigned lanes,unsigned imm) {
+template <typename T> bool arith(unsigned op,T *d,const T *s,unsigned lanes,unsigned imm) {
 	const Mode md = mode_now();
 	unsigned pre = 0,post = 0;
-	uint32_t res[4];
+	T res[4];
 
 	for (unsigned k=0;k < lanes;k++) {
-		const uint32_t a = d[k],b = s[k];
+		const T a = d[k],b = s[k];
 		switch (op) {
 			case SSEFP_ADD:		res[k] = f_add(md,a,b,false,pre,post); break;
 			case SSEFP_SUB:		res[k] = f_add(md,a,b,true,pre,post); break;
@@ -374,8 +438,8 @@ bool SSEFP_Arith(unsigned op,uint32_t *d,const uint32_t *s,unsigned lanes,unsign
 			case SSEFP_MAX:		res[k] = f_minmax(a,b,true,pre); break;
 			case SSEFP_SQRT:	res[k] = f_sqrt(md,b,pre,post); break;
 			case SSEFP_CMP:		res[k] = f_cmpp(a,b,imm,pre); break;
-			case SSEFP_RCP:		res[k] = f_rcp(b,false); break;
-			case SSEFP_RSQRT:	res[k] = f_rcp(b,true); break;
+			case SSEFP_RCP:		res[k] = rcp_lane(b,false); break;
+			case SSEFP_RSQRT:	res[k] = rcp_lane(b,true); break;
 			default:		res[k] = a; break;
 		}
 	}
@@ -384,7 +448,7 @@ bool SSEFP_Arith(unsigned op,uint32_t *d,const uint32_t *s,unsigned lanes,unsign
 	return false;
 }
 
-bool SSEFP_Comiss(uint32_t a,uint32_t b,bool quiet,uint32_t *zpc) {
+template <typename T> bool comis(T a,T b,bool quiet,uint32_t *zpc) {
 	const unsigned c = f_cmp(a,b);
 	unsigned pre = 0;
 
@@ -398,33 +462,33 @@ bool SSEFP_Comiss(uint32_t a,uint32_t b,bool quiet,uint32_t *zpc) {
 	return false;
 }
 
-bool SSEFP_FromInt(uint32_t *d,const uint32_t *s,unsigned lanes) {
+template <typename T> bool from_int(T *d,const uint32_t *s,unsigned lanes) {
 	const Mode md = mode_now();
 	unsigned post = 0;
-	uint32_t res[2];
+	T res[4];
 
 	for (unsigned k=0;k < lanes;k++) {
 		const int32_t v = (int32_t)s[k];
 		if (v == 0) res[k] = 0;
-		else if (v < 0) res[k] = rpack(md,1,0,(uint64_t)(0u - (uint32_t)v),post);
-		else res[k] = rpack(md,0,0,(uint64_t)v,post);
+		else if (v < 0) res[k] = rpack<T>(md,1,0,(uint64_t)(0u - (uint32_t)v),post);
+		else res[k] = rpack<T>(md,0,0,(uint64_t)v,post);
 	}
 	if (resolve(0,post)) return true;
 	for (unsigned k=0;k < lanes;k++) d[k] = res[k];
 	return false;
 }
 
-bool SSEFP_ToInt(uint32_t *d,const uint32_t *s,unsigned lanes,bool trunc) {
+template <typename T> bool to_int(uint32_t *d,const T *s,unsigned lanes,bool trunc) {
 	Mode md = mode_now();
 	unsigned pre = 0,post = 0;
-	uint32_t res[2];
+	uint32_t res[4];
 
 	if (trunc) md.rc = 3;
 	for (unsigned k=0;k < lanes;k++) {
-		const uint32_t a = s[k];
+		const T a = s[k];
 		const unsigned sg = SGN(a);
 		int e;
-		uint32_t m;
+		T m;
 		uint64_t q;
 		bool inx = false;
 
@@ -446,3 +510,53 @@ bool SSEFP_ToInt(uint32_t *d,const uint32_t *s,unsigned lanes,bool trunc) {
 	for (unsigned k=0;k < lanes;k++) d[k] = res[k];
 	return false;
 }
+
+/* a NaN keeps the upper bits of its payload */
+inline void nan_cvt(uint64_t &d,uint32_t s) { d = ((uint64_t)SGN(s) << 63u) | c_inf<uint64_t>() | c_quiet<uint64_t>() | ((uint64_t)MANF(s) << 29u); }
+inline void nan_cvt(uint32_t &d,uint64_t s) { d = ((uint32_t)SGN(s) << 31u) | c_inf<uint32_t>() | c_quiet<uint32_t>() | (uint32_t)(MANF(s) >> 29u); }
+
+/* float to double and double to float */
+template <typename D,typename S> bool convert(D *d,const S *s,unsigned lanes) {
+	const Mode md = mode_now();
+	unsigned pre = 0,post = 0;
+	D res[2];
+
+	for (unsigned k=0;k < lanes;k++) {
+		const S a = s[k];
+		const D sg = (D)SGN(a) << FT<D>::SB;
+
+		if (f_isnan(a)) {
+			if (f_issnan(a)) pre |= F_IE;
+			nan_cvt(res[k],a);
+		}
+		else if (f_isinf(a)) res[k] = sg | c_inf<D>();
+		else if (f_iszero(a)) res[k] = sg;
+		else {
+			int e;
+			S m;
+			if (f_isden(a)) pre |= F_DE;
+			f_unp(a,e,m);
+			res[k] = rpack<D>(md,SGN(a),e,(uint64_t)m,post);
+		}
+	}
+	if (resolve(pre,post)) return true;
+	for (unsigned k=0;k < lanes;k++) d[k] = res[k];
+	return false;
+}
+
+}
+
+bool SSEFP_Arith(unsigned op,uint32_t *d,const uint32_t *s,unsigned lanes,unsigned imm) { return arith(op,d,s,lanes,imm); }
+bool SSEFP_Arith(unsigned op,uint64_t *d,const uint64_t *s,unsigned lanes,unsigned imm) { return arith(op,d,s,lanes,imm); }
+
+bool SSEFP_Comis(uint32_t a,uint32_t b,bool quiet,uint32_t *zpc) { return comis(a,b,quiet,zpc); }
+bool SSEFP_Comis(uint64_t a,uint64_t b,bool quiet,uint32_t *zpc) { return comis(a,b,quiet,zpc); }
+
+bool SSEFP_FromInt(uint32_t *d,const uint32_t *s,unsigned lanes) { return from_int(d,s,lanes); }
+bool SSEFP_FromInt(uint64_t *d,const uint32_t *s,unsigned lanes) { return from_int(d,s,lanes); }
+
+bool SSEFP_ToInt(uint32_t *d,const uint32_t *s,unsigned lanes,bool trunc) { return to_int(d,s,lanes,trunc); }
+bool SSEFP_ToInt(uint32_t *d,const uint64_t *s,unsigned lanes,bool trunc) { return to_int(d,s,lanes,trunc); }
+
+bool SSEFP_Convert(uint64_t *d,const uint32_t *s,unsigned lanes) { return convert(d,s,lanes); }
+bool SSEFP_Convert(uint32_t *d,const uint64_t *s,unsigned lanes) { return convert(d,s,lanes); }

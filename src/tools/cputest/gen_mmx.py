@@ -3,8 +3,8 @@
 66h, F2h and F3h, with a register and with a memory operand (three addressing modes), on edge values
 and random values. One line per opcode with a checksum for each of the 8 forms, made from the
 registers (MMX, XMM, EAX, EDX), the memory operand, the flags and the FPU tag word, or from the
-exception number if the instruction faults. Everything runs three times: normally, with CR0.TS and with
-CR0.EM set."""
+exception number if the instruction faults. Everything runs normally, with CR0.TS
+and with CR0.EM set, and with SSE for some more MXCSR values (rounding, FTZ, unmasked exceptions)."""
 import os, random, sys
 random.seed(1542)
 
@@ -67,6 +67,13 @@ edge = [0,0x7fffffffffffffff,0x8000000000000000,0xffffffffffffffff,0x80008000800
         0x3ff0000000000000,0x4008000000000000]
 def q(): return random.choice(edge) if random.random() < .5 else random.getrandbits(64)
 pats = [[q() for _ in range(4)] for _ in range(20)]
+# doubles: around the limits of double, float and int32, denormals, SNaN, and values with few and many bits
+dbl = [0x7fefffffffffffff,0x0010000000000000,0x000fffffffffffff,1,0x7ff0000000000001,0x7ff8000012345678,0x7ff0000000000000,
+       0x47efffffefffffff,0x47effffff0000000,0x380fffffffffffff,0x36a0000000000000,0x3690000000000001,0x41dfffffffc00000,
+       0x41e0000000000000,0x41dfffffffe00000,0x3fe0000000000000,0x4004000000000000,0x3ff0000000000000,0x3ca0000000000000,0,
+       0x2000000000000001,0x5fefffffffffffff,0x3ff5555555555555]
+def dq(): return random.choice(dbl) ^ (random.getrandbits(1) << 63)
+pats += [[dq() for _ in range(4)] for _ in range(40)]
 
 out_asm = []
 def emit(s): out_asm.append(s)
@@ -116,7 +123,46 @@ havemmx:
 	xor	byte [newcr0],0ch
 	mov	dx,emname
 	call	all0
+	mov	eax,[oldcr0]
+	mov	[newcr0],eax
+	cmp	byte [sse],0
+	je	done
+	xor	ax,ax			; #XM is INT 19 (13h is the BIOS disk interrupt, put back at the end)
+	mov	es,ax
+	mov	eax,[es:19*4]
+	mov	[old13],eax
+	mov	word [es:19*4],e19
+	mov	[es:19*4+2],cs
+	push	cs
+	pop	es
+	mov	eax,cr4
+	or	eax,400h
+	mov	cr4,eax
+	mov	si,modes		; other MXCSR values
+.m:	lodsd
+	or	eax,eax
+	jz	.x
+	mov	[mxcsr],eax
+	push	si
+	call	hexout
+	call	all
+	pop	si
+	jmp	.m
+.x:	xor	ax,ax
+	mov	es,ax
+	mov	eax,[old13]
+	mov	[es:19*4],eax
 	jmp	done
+hexout:	push	eax
+	mov	dx,mxname
+	mov	ah,9
+	int	21h
+	pop	eax
+	call	hex
+	mov	dx,crlf
+	mov	ah,9
+	int	21h
+	ret
 all0:	mov	ah,9
 	int	21h
 all:	mov	bp,tests
@@ -227,6 +273,8 @@ e6:	mov	eax,6
 e7:	mov	eax,7
 	jmp	fault
 e13:	mov	eax,13
+	jmp	fault
+e19:	mov	eax,19
 fault:	mov	sp,[cs:savesp]
 	mov	bp,[cs:savebp]
 	push	word 0202h
@@ -265,12 +313,16 @@ num:	db "00000000 $"
 crlf:	db 13,10,"$"
 tsname:	db "CR0.TS",13,10,"$"
 emname:	db "CR0.EM",13,10,"$"
+mxname:	db "MXCSR ",36
 nommx:	db "no MMX",13,10,"$"
 sse:	db 0
 	align 4
 mxcsr:	dd 1f80h
 oldcr0:	dd 0
 newcr0:	dd 0
+old13:	dd 0
+modes:	dd 3f80h,5f80h,0ff80h,9f80h	; round down, up, to zero with FTZ, nearest with FTZ
+	dd 0f80h,1700h,1b80h,1d80h,1e80h,1e00h,8700h,0	; PE, UE, OE, ZE, IE DE unmasked in turn, some with others
 savesp:	dw 0
 savebp:	dw 0
 pat:	dw 0
