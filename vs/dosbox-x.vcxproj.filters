@@ -603,6 +603,9 @@
     <ClCompile Include="..\src\hardware\ac97.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\hdaudio.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\scsi.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>

@@ -1628,6 +1628,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\audiopci.cpp" />
     <ClCompile Include="..\src\hardware\emu10k1.cpp" />
     <ClCompile Include="..\src\hardware\ac97.cpp" />
+    <ClCompile Include="..\src\hardware\hdaudio.cpp" />
     <ClCompile Include="..\src\hardware\scsi.cpp" />
     <ClCompile Include="..\src\hardware\voodoo.cpp" />
     <ClCompile Include="..\src\hardware\voodoo_emu.cpp" />

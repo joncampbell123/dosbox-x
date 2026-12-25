@@ -154,6 +154,13 @@ Next version:
     every instruction; invalid forms of POP, MOV and segment register
     moves raise INT 6. ENTER no longer writes 64KB too low when SP wraps
     around (all CPU types).
+  - [AI] HD Audio emulation ([hdaudio] type=ich6): the Intel High
+    Definition Audio controller of the ICH6 chipset (PCI 8086h:2668h)
+    with a codec that has a line output, a line input and a microphone.
+    Windows 7 has a driver for it and none for AC'97. [hdaudio] membase
+    and irq set its resources, "recording source" what the inputs record
+    (silence, hiss, a 1 kHz tone or the Windows microphone). Give it an
+    IRQ that no other enabled PCI card uses.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

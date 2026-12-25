@@ -4689,6 +4689,33 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("Audio source for the codec's microphone and line inputs when the guest records.\n"
                       "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
 
+    secprop = control->AddSection_prop("hdaudio",&Null_Init,true);
+    Pstring = secprop->Add_string("type",Property::Changeable::WhenIdle,"none");
+    {
+        const char* hdatypes[] = { "none", "ich6", nullptr };
+        Pstring->Set_values(hdatypes);
+        Pstring->SetBasic(true);
+    }
+    Pstring->Set_help("High Definition Audio of a PC chipset (needs the PCI bus). Windows Vista and later come with a driver for it.\n"
+                      "It is not compatible with the Sound Blaster. Applies at the next power-on.\n"
+                      "  none: no High Definition Audio.\n"
+                      "  ich6: Intel ICH6, PCI 8086h:2668h, with a codec that has a line output, a line input and a microphone.");
+    Phex = secprop->Add_hex("membase",Property::Changeable::WhenIdle,0xF0000000);
+    Phex->Set_help("Memory address of the 16 KB of registers (PCI BAR0), as a BIOS would assign it.");
+    Pint = secprop->Add_int("irq",Property::Changeable::WhenIdle,11);
+    {
+        const char* hdairqs[] = { "3", "4", "5", "7", "9", "10", "11", "12", "14", "15", nullptr };
+        Pint->Set_values(hdairqs);
+        Pint->SetBasic(true);
+    }
+    Pint->Set_help("IRQ the PCI interrupt (INTA#) is routed to, as a BIOS would route it.\n"
+                   "PCI cards cannot share an IRQ in DOSBox-X: use one that no other enabled device has.");
+    Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
+    Pstring->Set_values(sb_recording_sources);
+    Pstring->SetBasic(true);
+    Pstring->Set_help("Audio source for the line input and the microphone when the guest records.\n"
+                      "Options: silence, hiss, 1khz tone, or microphone (Windows WASAPI input).");
+
     secprop = control->AddSection_prop("imfc", &Null_Init, Property::Changeable::WhenIdle);
     Pbool = secprop->Add_bool("imfc", Property::Changeable::WhenIdle, false);
     Pbool->Set_help("Enable the IBM Music Feature Card (disabled by default).");
