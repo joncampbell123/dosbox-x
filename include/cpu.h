@@ -595,7 +595,7 @@ public:
 
     bool GetDescriptor  (Bitu selector, Descriptor& desc) {
         selector&=~7U;
-        if (selector>=table_limit) return false;
+        if (selector+7U>table_limit) return false;	/* all 8 bytes must be within the limit */
         desc.Load((LinearPt)(table_base+selector));
         return true;
     }
@@ -614,11 +614,11 @@ public:
 	bool GetDescriptor(Bitu selector, Descriptor& desc) {
 		Bitu address=selector & ~7U;
 		if (selector & 4U) {
-			if (address>=ldt_limit) return false;
+			if (address+7U>ldt_limit) return false;
 			desc.Load((LinearPt)(ldt_base+address));
 			return true;
 		} else {
-			if (address>=table_limit) return false;
+			if (address+7U>table_limit) return false;
 			desc.Load((LinearPt)(table_base+address));
 			return true;
 		}
@@ -626,11 +626,11 @@ public:
 	bool SetDescriptor(Bitu selector, Descriptor& desc) {
 		Bitu address=selector & ~7U;
 		if (selector & 4U) {
-			if (address>=ldt_limit) return false;
+			if (address+7U>ldt_limit) return false;
 			desc.Save((LinearPt)(ldt_base+address));
 			return true;
 		} else {
-			if (address>=table_limit) return false;
+			if (address+7U>table_limit) return false;
 			desc.Save((LinearPt)(table_base+address));
 			return true;
 		}

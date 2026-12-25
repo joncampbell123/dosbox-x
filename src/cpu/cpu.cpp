@@ -1252,6 +1252,8 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip) {
 			reg_esi=new_esi;
 		}
 	}
+	/* The LDT, also a null one and that of a virtual 8086 task */
+	CPU_LLDT(new_ldt);
 	/* Load the new selectors */
 	if (reg_flags & FLAG_VM) {
 		SegSet16(cs,new_cs);
@@ -1260,7 +1262,6 @@ bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old_eip) {
 		CPU_SetCPL(3);			//We don't have segment caches so this will do
 	} else {
 		/* Protected mode task */
-		if (new_ldt!=0) CPU_LLDT(new_ldt);
 		/* Load the new CS*/
 		Descriptor cs_desc;
 		CPU_SetCPL(new_cs & 3);

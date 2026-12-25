@@ -95,6 +95,10 @@ Next version:
     like a real CPU, instead of clearing the task register. The error
     code of LTR and LLDT exceptions no longer has the RPL bits, and SLDT
     returns a null selector with the RPL that LLDT loaded.
+  - [AI] A descriptor that is only partly within the limit of the GDT,
+    LDT or IDT causes a general protection fault, like a real CPU.
+  - [AI] A task switch to a task without an LDT clears the LDT register,
+    and a task switch to a virtual 8086 mode task loads the LDT.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
