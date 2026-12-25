@@ -357,11 +357,11 @@ static void ACPI_SCI_Check(void) {
 	if (ACPI_SCI_EN && ((ACPI_PM1_Status & ACPI_PM1_Enable & ACPI_PM1_Events) || (ACPI_GPE0_Status & ACPI_GPE0_Enable))) {
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI SCI interrupt");
 		ACPI_SCI_Asserted = true;
-		PIC_ActivateIRQ(ACPI_IRQ);
+		PIC_SetIRQLine(ACPI_IRQ,PIC_LINE_ACPI_SCI,true);
 	}
 	else if (ACPI_SCI_Asserted) {
 		ACPI_SCI_Asserted = false;
-		PIC_DeActivateIRQ(ACPI_IRQ);
+		PIC_SetIRQLine(ACPI_IRQ,PIC_LINE_ACPI_SCI,false);
 	}
 }
 
@@ -11230,8 +11230,6 @@ static void ACPI_DSDT_PCI(ACPIAMLWriter &aml) {
 	for (unsigned int slot=0;slot < 32;slot++) {
 		if (PCI_GetInterrupt(0,slot,pin,line)) {
 			irqs |= 1u << route(pin,line);
-			if (pin != 0 && line == ACPI_IRQ)
-				LOG(LOG_MISC,LOG_WARN)("ACPI: PCI device %u has IRQ %u, which is the ACPI interrupt. Use another one.",slot,(unsigned int)line);
 		}
 	}
 
@@ -14758,6 +14756,7 @@ private:
 		ACPI_SCI_EN = r.sci_en != 0;
 		ACPI_BM_RLD = r.bm_rld != 0;
 		ACPI_SCI_Asserted = r.sci_asserted != 0;
+		PIC_RestoreIRQLine(ACPI_IRQ,PIC_LINE_ACPI_SCI,ACPI_SCI_Asserted);
 		ACPI_SLP_TYP = r.slp_typ;
 		ACPI_GPE0_Status = r.gpe0_status;
 		ACPI_Sleeping = r.sleeping != 0;

@@ -415,6 +415,15 @@ void PIC_EdgeTrigger(Bitu irq,bool set) {
     else pic->edge &= ~(1u << (unsigned char)t);
 }
 
+/* the devices that hold each IRQ line, see PIC_SetIRQLine(): one bit each. Not in a save state, the devices restore it */
+static uint32_t pic_line_holders[16] = {};
+
+static unsigned int PIC_LineNumber(const Bitu irq) {
+    /* IRQ 2 and 9 are the same one, see PIC_ActivateIRQ() */
+    if ((irq == 2 || irq == 9) && !IS_PC98_ARCH) return 9u;
+    return (unsigned int)(irq & 15u);
+}
+
 /* FIXME: This should be called something else that's true to the ISA bus, like PIC_PulseIRQ, not Activate IRQ.
  *        ISA interrupts are edge triggered, not level triggered. */
 void PIC_ActivateIRQ(Bitu irq) {
@@ -443,6 +452,9 @@ void PIC_ActivateIRQ(Bitu irq) {
 }
 
 void PIC_DeActivateIRQ(Bitu irq) {
+    /* another device keeps it up */
+    if (pic_line_holders[PIC_LineNumber(irq)] != 0) return;
+
     /* Remember what was once IRQ 2 on PC/XT is IRQ 9 on PC/AT */
     if (IS_PC98_ARCH) {
         if (irq == 7) return;
@@ -461,6 +473,24 @@ void PIC_DeActivateIRQ(Bitu irq) {
     Bitu t = irq>7 ? (irq - 8): irq;
     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
     pic->lower_irq(t);
+}
+
+void PIC_SetIRQLine(Bitu irq,unsigned int device,bool level) {
+    uint32_t &holders = pic_line_holders[PIC_LineNumber(irq)];
+
+    if (level) {
+        holders |= 1u << device;
+        PIC_ActivateIRQ(irq);
+    }
+    else {
+        holders &= ~(1u << device);
+        PIC_DeActivateIRQ(irq); /* does nothing if there are others */
+    }
+}
+
+void PIC_RestoreIRQLine(Bitu irq,unsigned int device,bool level) {
+    for (auto &holders : pic_line_holders) holders &= ~(1u << device);
+    if (level) pic_line_holders[PIC_LineNumber(irq)] |= 1u << device;
 }
 
 unsigned int PIC_IRQ_hax[16] = { PIC_irq_hack_none };

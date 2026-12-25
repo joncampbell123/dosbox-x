@@ -227,11 +227,11 @@ bool bx_ne2k_c::running(void) const {
 }
 
 void bx_ne2k_c::raise_irq(void) {
-  if (s.base_irq > 0 && s.active) PIC_ActivateIRQ((unsigned int)s.base_irq);
+  if (s.base_irq > 0 && s.active) PIC_SetIRQLine((unsigned int)s.base_irq,PIC_LINE_NE2000,true);
 }
 
 void bx_ne2k_c::lower_irq(void) {
-  if (s.base_irq > 0) PIC_DeActivateIRQ((unsigned int)s.base_irq);
+  if (s.base_irq > 0) PIC_SetIRQLine((unsigned int)s.base_irq,PIC_LINE_NE2000,false);
 }
 
 //
@@ -2286,7 +2286,10 @@ public:
 	~NE2K() {
 		if (ethernet) delete ethernet;
 		ethernet = nullptr;
-		if (theNE2kDevice) delete theNE2kDevice;
+		if (theNE2kDevice) {
+			theNE2kDevice->lower_irq(); // it may share the line with another device
+			delete theNE2kDevice;
+		}
 		theNE2kDevice = nullptr;
 		TIMER_DelTickHandler(NE2000_Poller);
 		PIC_RemoveEvents(NE2000_TX_Event);

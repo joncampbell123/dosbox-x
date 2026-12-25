@@ -326,8 +326,8 @@ void AudioPCI::update_rates(void) {
 void AudioPCI::update_irq(void) {
 	const bool pending = (status & (APCI_STAT_UART | APCI_STAT_DAC1 | APCI_STAT_DAC2 | APCI_STAT_ADC | 0x10u)) != 0;
 	if (pending) status |= APCI_STAT_INTR; else status &= ~APCI_STAT_INTR;
-	if (pending && !irq_raised) PIC_ActivateIRQ(irq);
-	else if (!pending && irq_raised) PIC_DeActivateIRQ(irq);
+	if (pending && !irq_raised) PIC_SetIRQLine(irq,PIC_LINE_AUDIOPCI,true);
+	else if (!pending && irq_raised) PIC_SetIRQLine(irq,PIC_LINE_AUDIOPCI,false);
 	irq_raised = pending;
 }
 
@@ -880,7 +880,7 @@ AudioPCI::AudioPCI(AudioPCI_Model model_,uint16_t iobase,unsigned int irq_) : mo
 
 AudioPCI::~AudioPCI() {
 	io_snoop_handler = NULL;
-	if (irq_raised) PIC_DeActivateIRQ(irq);
+	if (irq_raised) PIC_SetIRQLine(irq,PIC_LINE_AUDIOPCI,false);
 	rh.Uninstall();
 	wh.Uninstall();
 }
@@ -1187,6 +1187,7 @@ private:
 		}
 		a.legacy_int = lint != 0;
 		a.irq_raised = raised != 0; /* the PIC state has the line level */
+		PIC_RestoreIRQLine(a.irq,PIC_LINE_AUDIOPCI,a.irq_raised);
 
 		host_writew(audiopci_pci->config+0x04,command);
 		host_writed(audiopci_pci->config+0x10,bar0);

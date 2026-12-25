@@ -75,6 +75,21 @@ static INLINE pic_tickindex_t PIC_FullIndex(void) {
 
 void PIC_ActivateIRQ(Bitu irq);
 void PIC_DeActivateIRQ(Bitu irq);
+
+/* Interrupt lines that several devices share, as the INTx# lines of PCI: the line is up as long as one of them holds
+ * it. The devices are known by a number of their own. A device calls it with its own level, as often as it likes. */
+enum {
+	PIC_LINE_ACPI_SCI=0,
+	PIC_LINE_NE2000,
+	PIC_LINE_SCSI,
+	PIC_LINE_AUDIOPCI,
+	PIC_LINE_EMU10K1,
+	PIC_LINE_AC97,
+	PIC_LINE_HDAUDIO
+};
+void PIC_SetIRQLine(Bitu irq,unsigned int device,bool level);
+/* after a save state load: what the device holds, the PIC itself has its state already */
+void PIC_RestoreIRQLine(Bitu irq,unsigned int device,bool level);
 void PIC_EdgeTrigger(Bitu irq,bool set=true);
 void PIC_SetLevelTriggered(unsigned int irq); /* ELCR, for the BIOS */
 

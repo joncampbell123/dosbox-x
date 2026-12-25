@@ -267,8 +267,8 @@ uint32_t AC97::status(void) const {
 
 void AC97::update_irq(void) {
 	const bool pending = (status() & (ICH_GS_PIINT | ICH_GS_POINT | ICH_GS_MINT)) != 0;
-	if (pending && !irq_raised) PIC_ActivateIRQ(irq);
-	else if (!pending && irq_raised) PIC_DeActivateIRQ(irq);
+	if (pending && !irq_raised) PIC_SetIRQLine(irq,PIC_LINE_AC97,true);
+	else if (!pending && irq_raised) PIC_SetIRQLine(irq,PIC_LINE_AC97,false);
 	irq_raised = pending;
 }
 
@@ -644,7 +644,7 @@ AC97::AC97(uint16_t nam_,uint16_t nabm_,unsigned int irq_) : nam(nam_), nabm(nab
 }
 
 AC97::~AC97() {
-	if (irq_raised) PIC_DeActivateIRQ(irq);
+	if (irq_raised) PIC_SetIRQLine(irq,PIC_LINE_AC97,false);
 	for (unsigned int i=0;i < 2;i++) {
 		rh[i].Uninstall();
 		wh[i].Uninstall();
@@ -825,6 +825,7 @@ private:
 		}
 		In i = { stream };
 		state(i);
+		PIC_RestoreIRQLine(ac97->irq,PIC_LINE_AC97,ac97->irq_raised);
 		ac97_pci->config_changed();
 		ac97->rate = ac97->recording() ? 48000u : ac97->dac_rate();
 		ac97->chan->SetFreq(ac97->rate);

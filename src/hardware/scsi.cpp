@@ -307,11 +307,12 @@ public:
 	SCSIAdapter(uint16_t base_,uint8_t irq_) : base(base_),irq(irq_) {}
 	~SCSIAdapter() {
 		PIC_RemoveEvents(AHA_Event);
-		PIC_DeActivateIRQ(irq);
+		PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 	}
 	virtual uint8_t kind(void) const = 0;		/* in the save state */
 	virtual void install(void) = 0;
 	virtual void power_on(void) = 0;
+	virtual bool irq_level(void) const = 0;		/* whether it holds its IRQ line */
 	virtual void event(unsigned int v) = 0;
 	virtual uint8_t read(unsigned int reg) = 0;
 	virtual void write(unsigned int reg,uint8_t v) = 0;
@@ -432,6 +433,7 @@ public:
 
 	uint8_t kind(void) const override { return 1; }
 	void install(void) override;
+	bool irq_level(void) const override { return intr != 0; }
 	void power_on(void) override;
 	void reset(bool hard);
 	void event(unsigned int v) override;
@@ -487,14 +489,14 @@ void AHA1542::interrupt(uint8_t reason) {
 		return;
 	}
 	intr = (uint8_t)(AHA_ANYINTR | reason);
-	PIC_ActivateIRQ(irq);
+	PIC_SetIRQLine(irq,PIC_LINE_SCSI,true);
 }
 
 void AHA1542::clear_interrupt(void) {
 	status &= (uint8_t)~AHA_INVDCMD;
 	if (intr == 0) return;
 	intr = 0;
-	PIC_DeActivateIRQ(irq);
+	PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 	if (!intr_wait.empty()) schedule(AHA_EV_INTERRUPT,0.01);
 }
 
@@ -519,7 +521,7 @@ void AHA1542::reset(bool hard) {
 	forget_commands();
 	intr_wait.clear();
 	intr = 0;
-	PIC_DeActivateIRQ(irq);
+	PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 	cmd_active = false;
 	cmd_need = 0;
 	param.clear();
@@ -964,7 +966,7 @@ void AHA1542::event(unsigned int v) {
 	else if (v == AHA_EV_INTERRUPT && intr == 0 && !intr_wait.empty()) {
 		intr = (uint8_t)(AHA_ANYINTR | intr_wait.front());
 		intr_wait.pop_front();
-		PIC_ActivateIRQ(irq);
+		PIC_SetIRQLine(irq,PIC_LINE_SCSI,true);
 	}
 }
 
@@ -1263,6 +1265,7 @@ private:
 	uint8_t		id_pos = 0;		/* the next byte of the ID register */
 	std::deque<uint8_t> fifo;
 	uint8_t		irq_on = 0;
+	bool irq_level(void) const override { return irq_on != 0; }
 	const bool	aic6360;
 	bool		mapped = false;
 
@@ -1301,8 +1304,8 @@ void AHA152x::update_irq(void) {
 	const uint8_t on = (mapped && irq != 0 && (dmacntrl0 & DC0_INTEN) != 0 && intstat()) ? 1 : 0;
 	if (on == irq_on) return;
 	irq_on = on;
-	if (on) PIC_ActivateIRQ(irq);
-	else PIC_DeActivateIRQ(irq);
+	if (on) PIC_SetIRQLine(irq,PIC_LINE_SCSI,true);
+	else PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 }
 
 void AHA152x::power_on(void) {
@@ -1572,7 +1575,7 @@ void AHA152x::install(void) {
 /* the Plug & Play card can be moved, or turned off */
 void AHA152x::configure(uint16_t newbase,uint8_t newirq,bool active) {
 	if (irq_on && newirq != irq) {
-		PIC_DeActivateIRQ(irq);
+		PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 		irq_on = 0;
 	}
 	irq = newirq;
@@ -1793,6 +1796,7 @@ private:
 	uint32_t	dcount = 0,daddr = 0,dleft = 0,dcur = 0,dlist = 0,dlistpos = 0,sbac = 0;
 
 	uint8_t		irq_on = 0;
+	bool irq_level(void) const override { return irq_on != 0; }
 	bool		mapped = false,bus_master = true;
 
 	template <class S> void fields(S &s);
@@ -1826,8 +1830,8 @@ void AM53C974::update_irq(void) {
 	const uint8_t on = (intr != 0 || dma_int) ? 1 : 0;
 	if (on == irq_on) return;
 	irq_on = on;
-	if (on) PIC_ActivateIRQ(irq);
-	else PIC_DeActivateIRQ(irq);
+	if (on) PIC_SetIRQLine(irq,PIC_LINE_SCSI,true);
+	else PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 }
 
 /* reset of the SCSI core: pin, or command */
@@ -2538,6 +2542,7 @@ private:
 			LOG_MSG("SCSI: the save state is damaged, the host adapter is reset");
 			return false;
 		}
+		PIC_RestoreIRQLine(adapter->irq,PIC_LINE_SCSI,adapter->irq_level());
 		return true;
 	}
 } dummy_scsi;

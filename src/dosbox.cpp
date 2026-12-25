@@ -4708,8 +4708,7 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->Set_values(hdairqs);
         Pint->SetBasic(true);
     }
-    Pint->Set_help("IRQ the PCI interrupt (INTA#) is routed to, as a BIOS would route it.\n"
-                   "PCI cards cannot share an IRQ in DOSBox-X: use one that no other enabled device has.");
+    Pint->Set_help("IRQ the PCI interrupt (INTA#) is routed to, as a BIOS would route it.");
     Pstring = secprop->Add_string("recording source",Property::Changeable::WhenIdle,"silence");
     Pstring->Set_values(sb_recording_sources);
     Pstring->SetBasic(true);

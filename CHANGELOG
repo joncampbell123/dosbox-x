@@ -159,8 +159,12 @@ Next version:
     with a codec that has a line output, a line input and a microphone.
     Windows 7 has a driver for it and none for AC'97. [hdaudio] membase
     and irq set its resources, "recording source" what the inputs record
-    (silence, hiss, a 1 kHz tone or the Windows microphone). Give it an
-    IRQ that no other enabled PCI card uses.
+    (silence, hiss, a 1 kHz tone or the Windows microphone).
+  - [AI] PCI cards can share an IRQ. The interrupt line now stays up
+    until every device that holds it has let go; before, the first one
+    to lower it lowered it for all, and the interrupt of the other was
+    lost. This applies to [ac97], [hdaudio], [sblive], [audiopci],
+    [scsi], [ne2000] and the ACPI interrupt.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

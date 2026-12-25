@@ -437,8 +437,8 @@ uint32_t HDAudio::intsts(void) const {
 
 void HDAudio::update_irq(void) {
 	const bool pending = intx_enabled && (intctl & HDA_INT_GIE) && (intsts() & intctl & ~HDA_INT_GIE);
-	if (pending && !irq_raised) PIC_ActivateIRQ(irq);
-	else if (!pending && irq_raised) PIC_DeActivateIRQ(irq);
+	if (pending && !irq_raised) PIC_SetIRQLine(irq,PIC_LINE_HDAUDIO,true);
+	else if (!pending && irq_raised) PIC_SetIRQLine(irq,PIC_LINE_HDAUDIO,false);
 	irq_raised = pending;
 }
 
@@ -940,7 +940,7 @@ HDAudio::HDAudio(uint32_t membase_,unsigned int irq_) : membase(membase_), irq(i
 }
 
 HDAudio::~HDAudio() {
-	if (irq_raised) PIC_DeActivateIRQ(irq);
+	if (irq_raised) PIC_SetIRQLine(irq,PIC_LINE_HDAUDIO,false);
 	if (mem_cb != MEM_Callout_t_none) MEM_FreeCallout(mem_cb);
 }
 
@@ -1137,6 +1137,7 @@ private:
 		}
 		In i = { stream };
 		state(i);
+		PIC_RestoreIRQLine(hda->irq,PIC_LINE_HDAUDIO,hda->irq_raised);
 		hda_pci->config_changed();
 		{
 			const int n = hda->dac_stream();

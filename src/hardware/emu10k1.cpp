@@ -395,7 +395,7 @@ EMU10K1::~EMU10K1() {
 	if (io_snoop_handler == EMU10K1_Snoop) io_snoop_handler = NULL;
 	PIC_RemoveEvents(EMU10K1_TimerEvent);
 	PIC_RemoveEvents(EMU10K1_LoopEvent);
-	if (irq_raised) PIC_DeActivateIRQ(irq);
+	if (irq_raised) PIC_SetIRQLine(irq,PIC_LINE_EMU10K1,false);
 	rh.Uninstall();
 	wh.Uninstall();
 }
@@ -466,8 +466,8 @@ void EMU10K1::update_irq(void) {
 	if (inte & INTE_MIDITXENABLE) mask |= IPR_MIDITRANSBUFEMPTY;
 	if (inte & INTE_MIDIRXENABLE) mask |= IPR_MIDIRECVBUFEMPTY;
 	const bool pending = (p & mask) != 0 || (inte & INTE_FORCEINT) != 0;
-	if (pending && !irq_raised) PIC_ActivateIRQ(irq);
-	else if (!pending && irq_raised) PIC_DeActivateIRQ(irq);
+	if (pending && !irq_raised) PIC_SetIRQLine(irq,PIC_LINE_EMU10K1,true);
+	else if (!pending && irq_raised) PIC_SetIRQLine(irq,PIC_LINE_EMU10K1,false);
 	irq_raised = pending;
 }
 
@@ -1930,6 +1930,7 @@ void POD_Load_EMU10K1(std::istream& stream) {
 	e->install_io();
 	e->legacy_update();
 	e->midi_int_enable(0);	/* older states have the MIDI bits of IPR set always */
+	PIC_RestoreIRQLine(e->irq,PIC_LINE_EMU10K1,e->irq_raised);
 	/* irq_raised is as saved: the PIC restores its own request lines. The timer event is started by
 	 * EMU10K1_RestoreEvents(). */
 	e->timer_running = false;
