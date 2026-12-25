@@ -119,13 +119,14 @@ with defined results matches cputype=486 on all three cores. The rest:
 
 Goal: make the full core compatible enough to run Windows 95.
 
-- Support every instruction the normal core supports. For example it has no
-  MMX at all: MMX.EXE on core=full stops at the first MMX instruction and
-  DOSBox-X logs "Unhandled code 0 opcode 17f" over and over.
-- [x] RDMSR/WRMSR, 2026-12-24: Windows 98 boots, runs programs and shuts down with
-  cputype=pentium, pentium_mmx, pentium_pro and pentium_ii.
-- FXSAVE/FXRSTOR (0F AE) and SSE are missing: Windows 98 with
-  cputype=pentium_iii stops during startup.
+- Support every instruction the normal core supports. Still missing: CMOVcc
+  (0F 40-4F), CMPXCHG r/m8 (0F B0) and r/m16 (0F B1), CMPXCHG8B (0F C7), INVD,
+  WBINVD (0F 08, 09), RDPMC (0F 33), SYSENTER, SYSEXIT (0F 34, 35).
+- [x] RDMSR/WRMSR, 2026-12-24.
+- [x] MMX, SSE, SSE2 and FXSAVE/FXRSTOR, 2026-12-24: the full core includes
+  core_normal/prefix_0f_mmx.h. MMX of src/tools/cputest gives the same result as
+  on the normal core. Windows 98 boots, runs programs and shuts down with
+  cputype=pentium, pentium_mmx, ppro_slow, pentium_ii and pentium_iii.
 - [x] BTV of src/tools/cputest did not end: a bit offset in a register left the
   64 KB of the segment with 16-bit addressing, 2026-12-24.
 - [x] src/tools/cputest: PFW, SLO and ROTNOP gave other checksums than on the
@@ -141,6 +142,22 @@ Goal: make the full core compatible enough to run Windows 95.
   (ADC/SBB/INC/DEC, XADD) and the dynamic cores (ADC/SBB, RCL/RCR to memory).
   Checked with the "PF restart" group of doslib 386.EXE (2c3702cba) and
   Windows 95 at 4 MB RAM, which did not reach the desktop on core=full before.
+
+## MMX and SSE (core_normal/prefix_0f_mmx.h, all cores)
+
+Found with MMX of src/tools/cputest, normal core compared with KVM (the host's
+CPU), 2026-12-24:
+
+- SSE2 double precision instructions do not set the exception flags of MXCSR
+  (the results are right, SSE does set them).
+- The SSE2 integer instructions (66h and an MMX opcode) do not check CR0.TS and
+  CR0.EM: no #NM, so an OS that switches the FPU state lazily can mix up the XMM
+  registers of two programs.
+- 67h after 66h, F2h or F3h makes the normal core forget the mandatory prefix.
+- 66 0F AE /0 runs as FXSAVE, it is #UD on the host's CPU.
+- PUNPCKLBW/WD/DQ read 8 bytes from memory, the MMX forms should read 4 (segment
+  limit).
+- CMPPD and CMPSD with an immediate above 7 are #UD, the CPU ignores bits 3-7.
 
 ## Dynamic x86 core (core=dynamic_x86) speed
 
