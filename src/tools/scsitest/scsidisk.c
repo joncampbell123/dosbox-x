@@ -1,8 +1,9 @@
-/* SCSIDISK: test of a hard disk on DOSBox-X's SCSI host adapters under DOS, and of the AHA-1520 itself.
+/* SCSIDISK: test of a hard disk on DOSBox-X's SCSI host adapters under DOS, and of the AHA-1520 and Am53C974 themselves.
  *
  *   SCSIDISK 1542     the Adaptec AHA-1542B at 334h, through mailboxes
  *   SCSIDISK 1520     the Adaptec AHA-1520 at 340h: this program takes the bus through its phases, with programmed I/O
  *   SCSIDISK 1520PNP  the Plug & Play AHA-1520: the same, after it has found the card and moved it to 140h and IRQ 10
+ *   SCSIDISK 974      the AMD Am53C974 on the PCI bus: a command and an interrupt (polled) for each phase, bus master DMA
  *
  * scsitest.py gives the machine a hard disk image as SCSI ID 0, which is also INT 13h drive 80h, and the CD-ROM image of
  * SCSITEST as ID 3. Checked are INQUIRY, READ CAPACITY, MODE SENSE and MODE SELECT, sense data, the unit attention after a
@@ -10,6 +11,9 @@
  * reads from the CD-ROM. With the AHA-1520 also the selection time-out, ATN with several messages, MESSAGE REJECT, ABORT,
  * the bit bucket, the transfer count and the interrupt. With the Plug & Play card also the ISA Plug & Play registers and
  * what the AIC-6360 has more than the AIC-6260: the 32-bit data port, the larger stack and the ID register.
+ *
+ * With the Am53C974 the PCI configuration space, the selection commands, a transfer in parts, with a list of pages, with
+ * programmed I/O and with padding, messages, invalid commands, resets and the interrupt.
  *
  * It writes to the disk. Writes SCSIDISK.LOG (PASSED or FAILED on the last line).
  *
@@ -27,7 +31,7 @@
 typedef unsigned char u8;
 
 static FILE *lg;
-static int ok = 1, small, pnp;
+static int ok = 1, small, pnp, pcs;
 static unsigned base;
 static u8 far *buf;
 static unsigned long moved;		/* bytes of the last command */
@@ -374,10 +378,241 @@ static void pnp_test(void) {
 	check("stack of 16 bytes",inp(STACK),0);
 }
 
+/* ---- Am53C974 ---- */
+
+#define R_COUNT0	(base + 0x00)
+#define R_COUNT1	(base + 0x04)
+#define R_FIFO		(base + 0x08)
+#define R_CMD		(base + 0x0C)
+#define R_STAT		(base + 0x10)		/* written: SCSI ID */
+#define R_INTR		(base + 0x14)		/* written: time-out */
+#define R_STEP		(base + 0x18)
+#define R_FLAGS		(base + 0x1C)
+#define R_CONTROL1	(base + 0x20)
+#define R_CLOCK		(base + 0x24)
+#define R_CONTROL2	(base + 0x2C)
+#define R_COUNT2	(base + 0x38)
+#define D_CMD		(base + 0x40)
+#define D_COUNT		(base + 0x44)
+#define D_ADDR		(base + 0x48)
+#define D_LEFT		(base + 0x4C)
+#define D_CUR		(base + 0x50)
+#define D_STAT		(base + 0x54)
+#define D_LIST		(base + 0x58)
+#define D_LISTPOS	(base + 0x5C)
+
+enum { M_DMA, M_PARTS, M_LIST, M_PIO, M_PAD, M_DMASELECT };
+static int mode = M_DMA;
+static unsigned pci_bdf;
+static u8 p_stat, p_step, p_intr;	/* registers of the last interrupt */
+static u8 far *list;			/* page list, and a command in memory */
+
+static unsigned long pci_read(u8 reg) {
+	union REGS r;
+	unsigned long v;
+	r.x.ax = 0xB109; r.x.bx = pci_bdf; r.x.di = reg;
+	int86(0x1A,&r,&r);
+	v = r.x.cx;
+	r.x.ax = 0xB109; r.x.bx = pci_bdf; r.x.di = reg + 2;
+	int86(0x1A,&r,&r);
+	return v | ((unsigned long)r.x.cx << 16);
+}
+
+static void pci_write(u8 reg,unsigned long v) {
+	unsigned long a = 0x80000000ul | ((unsigned long)pci_bdf << 8) | reg;
+	out32(0xCF8,a);
+	out32(0xCFC,v);
+}
+
+static void pcs_count(unsigned long n) {
+	outp(R_COUNT0,(u8)n);
+	outp(R_COUNT1,(u8)(n >> 8));
+	outp(R_COUNT2,(u8)(n >> 16));
+}
+
+/* the next interrupt, 0 = none came */
+static int pcs_wait(void) {
+	unsigned long t = ticks();
+	while (!(in32(D_STAT) & 0x10)) if (ticks() - t > 180) return 0;
+	p_stat = (u8)inp(R_STAT);
+	p_step = (u8)inp(R_STEP);
+	p_intr = (u8)inp(R_INTR);
+	if (!(p_stat & 0x80)) { fprintf(lg,"interrupt without the status bit  WRONG\n"); ok = 0; }
+	return p_intr;
+}
+
+static int pcs_init(void) {
+	union REGS r;
+	r.x.ax = 0xB102; r.x.cx = 0x2020; r.x.dx = 0x1022; r.x.si = 0;
+	int86(0x1A,&r,&r);
+	if (r.x.cflag || r.h.ah) return -1;
+	pci_bdf = r.x.bx;
+	check("PCI: class and revision",pci_read(0x08),0x01000010ul);
+	check("PCI: I/O and bus master are on",pci_read(0x04) & 5,5);
+	check("PCI: interrupt pin and line",pci_read(0x3C) & 0xFFFF,0x010B);
+	check("PCI: I/O space",pci_read(0x10) & 0x7F,1);
+	base = (unsigned)pci_read(0x10) & ~3u;
+	pci_write(0x10,0xFFFFFFFFul);
+	check("PCI: size of the I/O space",pci_read(0x10),0xFFFFFF81ul);
+	check("nothing at the old place",inp(R_STAT),0xFF);
+	pci_write(0x10,0xD001ul);
+	base = 0xD000;
+	pci_write(0x4C,0x12345678ul);
+	check("PCI: memory for the driver",pci_read(0x4C),0x12345678ul);
+
+	outp(R_CMD,0x02);
+	outp(R_CMD,0x80);
+	check("ID of the chip",inp(R_COUNT2),0x12);
+	outp(R_CONTROL1,7);
+	outp(R_CONTROL2,0x40);
+	outp(R_CLOCK,0);
+	outp(R_INTR,20);			/* time-out after 33 ms */
+	{
+		int i, bad = 0;
+		for (i = 0; i < 16; i++) outp(R_FIFO,i * 7);
+		check("16 bytes in the FIFO",inp(R_FLAGS) & 0x1F,16);
+		for (i = 0; i < 16; i++) if (inp(R_FIFO) != i * 7) bad++;
+		check("wrong bytes",bad,0);
+		outp(R_FIFO,1);
+		outp(R_CMD,0x01);
+		check("cleared",inp(R_FLAGS) & 0x1F,0);
+	}
+	list = (u8 far *)_fmalloc(256);
+	if (FP_OFF(list) & 3) list += 4 - (FP_OFF(list) & 3);
+	return 0;
+}
+
+static unsigned long pcs_left(void) { return inp(R_COUNT0) | ((unsigned)inp(R_COUNT1) << 8) | ((unsigned long)inp(R_COUNT2) << 16); }
+
+/* a data phase, or a part of it. False: it did not work */
+static int pcs_data(int in,unsigned long left,u8 far **data) {
+	unsigned long a = phys(*data), n = left, rest, got = 0;
+	int cmd = in ? 0x80 : 0;
+
+	if (mode == M_PARTS && n > 777) n = 777;
+	if (mode == M_PIO) {
+		if (!in) for (; got < 16 && got < left; got++) outp(R_FIFO,(*data)[(unsigned)got]);
+		outp(R_CMD,0x10);
+		if (!pcs_wait()) return 0;
+		if (in) while (inp(R_FLAGS) & 0x1F) (*data)[(unsigned)got++] = (u8)inp(R_FIFO);
+	}
+	else {
+		pcs_count(n);
+		out32(D_CMD,cmd);
+		if (mode == M_LIST) {
+			unsigned i;
+			for (i = 0; i < 16; i++) ((unsigned long far *)list)[i] = (a & ~0xFFFul) + 4096ul * i;
+			out32(D_LIST,phys(list));
+			out32(D_ADDR,a & 0xFFF);
+			cmd |= 0x10;
+		}
+		else out32(D_ADDR,a);
+		out32(D_COUNT,n);
+		outp(R_CMD,mode == M_PAD ? 0x98 : 0x90);
+		if (mode != M_PAD) out32(D_CMD,cmd | 3);
+		if (!pcs_wait()) return 0;
+		rest = pcs_left();
+		if (((p_stat & 0x10) != 0) != (rest == 0)) { fprintf(lg,"terminal count bit, %lu left  WRONG\n",rest); ok = 0; }
+		if (mode != M_PAD && in32(D_LEFT) != rest) { fprintf(lg,"DMA %lu left, SCSI %lu  WRONG\n",in32(D_LEFT),rest); ok = 0; }
+		if (mode != M_PAD && in32(D_CUR) != a + n - rest) { fprintf(lg,"DMA address %lx  WRONG\n",in32(D_CUR)); ok = 0; }
+		out32(D_CMD,cmd & 0x80);
+		got = n - rest;
+	}
+	moved += got;
+	*data = (u8 far *)MK_FP(FP_SEG(*data) + (unsigned)((FP_OFF(*data) + got) >> 4),(unsigned)((FP_OFF(*data) + got) & 15));
+	return 1;
+}
+
+/* what comes after the selection, until the bus is free */
+static int pcs_phases(const u8 *cdb,int cdblen,unsigned long len,u8 far *data) {
+	int st = 0x200, m = 1, i;
+	for (;;) {
+		switch (p_stat & 7) {
+			case 0: case 1:
+				if (len == moved) { fprintf(lg,"more data than expected  WRONG\n"); ok = 0; return 0x200; }
+				if (!pcs_data(p_stat & 1,len - moved,&data)) return 0x300;
+				break;
+			case 2:
+				outp(R_CMD,1);
+				for (i = 0; i < cdblen; i++) outp(R_FIFO,cdb[i]);
+				outp(R_CMD,0x10);
+				if (!pcs_wait()) return 0x300;
+				break;
+			case 3:
+				outp(R_CMD,1);
+				outp(R_CMD,0x11);
+				if (!pcs_wait()) return 0x300;
+				if (p_intr != 8 || (inp(R_FLAGS) & 0x1F) != 2) { fprintf(lg,"status: interrupt %02xh  WRONG\n",p_intr); ok = 0; }
+				st = inp(R_FIFO);
+				i = inp(R_FIFO);
+				if (i) replies = (replies << 8) | i;
+				goto accept;
+			case 6:
+				outp(R_CMD,1);
+				while (m < nmsgs) outp(R_FIFO,msgs[m++]);
+				outp(R_CMD,0x10);
+				if (!pcs_wait()) return 0x300;
+				break;
+			case 7:
+				outp(R_CMD,1);
+				outp(R_CMD,0x10);
+				if (!pcs_wait()) return 0x300;
+				if (p_intr != 8) { fprintf(lg,"message: interrupt %02xh  WRONG\n",p_intr); ok = 0; }
+				i = inp(R_FIFO);
+				if (i) replies = (replies << 8) | i;
+			accept:
+				outp(R_CMD,0x12);
+				if (!pcs_wait()) return 0x300;
+				break;
+			default: return 0x200;
+		}
+		if (p_intr & 0x20) return st;
+		if (p_intr & 0x40) { fprintf(lg,"invalid command  WRONG\n"); ok = 0; return 0x200; }
+	}
+}
+
+static int pcs_run(int id,const u8 *cdb,int cdblen,int dir,unsigned long len,u8 far *data) {
+	int i;
+	(void)dir;
+	moved = 0;
+	replies = 0;
+	outp(R_STAT,id);
+	outp(R_CMD,1);
+	if (mode == M_DMASELECT) {		/* message and command from memory */
+		list[0] = msgs[0];
+		for (i = 0; i < cdblen; i++) list[1 + i] = cdb[i];
+		pcs_count(1 + cdblen);
+		out32(D_CMD,0);
+		out32(D_ADDR,phys(list));
+		out32(D_COUNT,1 + cdblen);
+		outp(R_CMD,0xC2);
+		out32(D_CMD,3);
+	}
+	else {
+		outp(R_FIFO,msgs[0]);
+		if (nmsgs == 1) for (i = 0; i < cdblen; i++) outp(R_FIFO,cdb[i]);
+		outp(R_CMD,nmsgs == 1 ? 0x42 : 0x43);
+	}
+	if (!pcs_wait()) return 0x300;
+	if (p_intr == 0x20) return p_step == 0 ? 0x100 : 0x200;
+	if (p_intr != 0x18) return 0x400;
+	if (p_step != (nmsgs == 1 ? 4 : 1)) { fprintf(lg,"selection: step %u  WRONG\n",p_step); ok = 0; }
+	return pcs_phases(cdb,cdblen,len,data);
+}
+
+static void __interrupt __far pcs_irq(void) {
+	irqs++;
+	p_stat = (u8)inp(R_STAT);
+	p_intr = (u8)inp(R_INTR);
+	if ((inp(D_STAT) & 0x08) && !p_intr) p_stat = 0xDD;	/* the DMA engine alone */
+	outp(0xA0,0x20);
+	outp(0x20,0x20);
+}
+
 /* ---- both ---- */
 
 static int run(int id,const u8 *cdb,int cdblen,int dir,unsigned long len,u8 far *data) {
-	return small ? aic_run(id,cdb,cdblen,dir,len,data) : aha_run(id,cdb,cdblen,dir,len,data);
+	return pcs ? pcs_run(id,cdb,cdblen,dir,len,data) : small ? aic_run(id,cdb,cdblen,dir,len,data) : aha_run(id,cdb,cdblen,dir,len,data);
 }
 
 static unsigned long sense(int id) {
@@ -430,6 +665,137 @@ static void __interrupt __far irq_handler(void) {
 	outp(0x20,0x20);
 }
 
+static void pcs_test(void) {
+	static u8 cdb[12];
+	static const u8 modes[5] = { M_PARTS, M_LIST, M_DMASELECT, M_PIO, M_PAD };
+	static const char *const names[5] = { "READ(10) in parts", "READ(10) with a page list", "READ(10), selection with DMA",
+		"READ(10), programmed I/O", "READ(10), padding" };
+	void (__interrupt __far *old)(void);
+	u8 mask = (u8)inp(0xA1), mask1 = (u8)inp(0x21);
+	unsigned i, n;
+	unsigned long t;
+
+	for (i = 0; i < 5; i++) {
+		n = modes[i] == M_PIO ? 2 : 60;
+		mode = modes[i];
+		_fmemset(buf,0,BUFSIZE);
+		check(names[i],rw(0,0x28,10000,n,512),0);
+		check("    bytes",moved,n * 512ul);
+		mode = M_DMA;
+		if (modes[i] == M_PAD) check("    nothing in memory",*(unsigned far *)buf,0);
+		else check("    wrong words",differ(10000,n,99),0);
+	}
+	mode = M_PARTS;
+	write_read("WRITE(10) in parts",0x2A,0x28,20000,40,66);
+	mode = M_LIST;
+	write_read("WRITE(10) with a page list",0x2A,0x28,20100,40,77);
+	mode = M_PIO;
+	write_read("WRITE(10), programmed I/O",0x2A,0x28,20200,2,88);
+	mode = M_DMA;
+
+	msgs[1] = 0x01; msgs[2] = 3; msgs[3] = 1; msgs[4] = 50; msgs[5] = 8;	/* synchronous transfer request */
+	nmsgs = 6;
+	memset(cdb,0,12);
+	check("a request for synchronous transfers",run(0,cdb,6,0,0,NULL),0);
+	check("MESSAGE REJECT",replies,0x07);
+	msgs[1] = 0x06;
+	nmsgs = 2;
+	check("ABORT: the bus is free",run(0,cdb,6,0,0,NULL),0x200);
+	msgs[1] = 0x0C;
+	check("BUS DEVICE RESET",run(0,cdb,6,0,0,NULL),0x200);
+	nmsgs = 1;
+	check("TEST UNIT READY after it",run(0,cdb,6,0,0,NULL),2);
+	check("sense: unit attention",sense(0),0x062900ul);
+
+	/* select with 3 messages: the target refuses the queue tag, and then wants the command */
+	outp(R_STAT,0);
+	outp(R_FIFO,0x80); outp(R_FIFO,0x20); outp(R_FIFO,5);
+	for (i = 0; i < 6; i++) outp(R_FIFO,0);
+	outp(R_CMD,0x46);
+	pcs_wait();
+	check("select with a queue tag, interrupt",p_intr,0x18);
+	check("    step",p_step,2);
+	check("    message in",p_stat & 7,7);
+	replies = 0;
+	check("    and the command",pcs_phases(cdb,6,0,NULL),0);
+	check("    MESSAGE REJECT",replies,0x07);
+
+	/* without ATN, and without enough bytes for the command */
+	outp(R_FIFO,0); outp(R_FIFO,0);
+	outp(R_CMD,0x41);
+	pcs_wait();
+	check("select without ATN, 2 bytes, interrupt",p_intr,0x18);
+	check("    step",p_step,3);
+	check("    command phase",p_stat & 7,2);
+	outp(R_CMD,0x42);
+	pcs_wait();
+	check("a selection while connected",p_intr,0x40);
+	check("    status bit",p_stat & 0x40,0x40);
+	outp(R_CMD,3);
+	pcs_wait();
+	check("bus reset",p_intr,0x80);
+	outp(R_CMD,0x90);
+	pcs_wait();
+	check("a transfer without a target",p_intr,0x40);
+	run(0,cdb,6,0,0,NULL);
+	sense(0);
+
+	/* the chip sees the bus reset, but is told not to interrupt */
+	outp(R_CONTROL1,0x47);
+	outp(R_CMD,3);
+	delay(2);
+	check("bus reset without an interrupt",inp(R_STAT) & 0x80,0);
+	outp(R_CONTROL1,7);
+	run(0,cdb,6,0,0,NULL);
+	sense(0);
+
+	/* the interrupt line: IRQ 11, level triggered */
+	old = _dos_getvect(0x73);
+	_dos_setvect(0x73,pcs_irq);
+	outp(0xA1,mask & ~0x08);
+	outp(0x21,mask1 & ~4);
+	irqs = 0;
+	outp(R_INTR,150);			/* time-out after 246 ms, 4.5 timer ticks */
+	outp(R_STAT,5);
+	t = ticks();
+	while (ticks() == t);
+	t = ticks();
+	outp(R_CMD,0x41);
+	while (ticks() - t < 3);
+	check("selection: not yet",irqs,0);
+	while (ticks() - t < 6);
+	check("the time-out interrupts",irqs,1);
+	check("    disconnected",p_intr,0x20);
+	/* DMA done: a transfer whose DMA count is smaller than the SCSI one */
+	irqs = 0;
+	outp(R_STAT,0);
+	outp(R_CMD,1);
+	outp(R_FIFO,0x80);
+	outp(R_FIFO,0x12); outp(R_FIFO,0); outp(R_FIFO,0); outp(R_FIFO,0); outp(R_FIFO,36); outp(R_FIFO,0);
+	outp(R_CMD,0x42);
+	delay(20);
+	check("INQUIRY, data phase",irqs == 1 && (p_stat & 7) == 1,1);
+	pcs_count(36);
+	out32(D_COUNT,20);
+	out32(D_ADDR,phys(buf));
+	outp(R_CMD,0x90);
+	_fmemset(buf,0xEE,36);
+	out32(D_CMD,0xC3);
+	delay(20);
+	check("DMA done interrupts",irqs == 2 && p_stat == 0xDD,1);
+	check("    20 bytes",pcs_left() == 16 && buf[19] != 0xEE && buf[20] == 0xEE,1);
+	out32(D_COUNT,16);
+	out32(D_ADDR,phys(buf) + 20);
+	out32(D_CMD,0x83);
+	delay(20);
+	check("the rest, then the status phase",irqs == 3 && (p_stat & 7) == 3,1);
+	outp(0xA1,mask);
+	outp(0x21,mask1);
+	_dos_setvect(0x73,old);
+	p_intr = 0;
+	check("INQUIRY, status",pcs_phases(cdb,6,0,NULL),0);
+}
+
 int main(int argc,char **argv) {
 	static u8 cdb[12];
 	unsigned long t, total, lba;
@@ -439,14 +805,15 @@ int main(int argc,char **argv) {
 
 	small = argc > 1 && atoi(argv[1]) == 1520;
 	pnp = small && strlen(argv[1]) > 4;
+	pcs = argc > 1 && atoi(argv[1]) == 974;
 	base = small ? 0x340 : 0x334;
 	lg = fopen("SCSIDISK.LOG","w");
 	if (!lg) return 1;
 	buf = (u8 far *)_fmalloc(BUFSIZE + 256u);
 	msgs[0] = 0x80;
-	fprintf(lg,"%s\n",pnp ? "AHA-1520 Plug & Play" : small ? "AHA-1520" : "AHA-1542B");
+	fprintf(lg,"%s\n",pcs ? "Am53C974" : pnp ? "AHA-1520 Plug & Play" : small ? "AHA-1520" : "AHA-1542B");
 	if (pnp) pnp_test();
-	check("the card is there",small ? aic_init() : aha_init(),0);
+	check("the card is there",pcs ? pcs_init() : small ? aic_init() : aha_init(),0);
 
 	/* a bus reset, and the unit attention after it */
 	if (small) {
@@ -455,6 +822,11 @@ int main(int argc,char **argv) {
 		check("SSTAT1: SCSI reset",inp(SSTAT1) & 0x20,0x20);
 		outp(SCSISEQ,0);
 		outp(SSTAT1,0xFF);
+	}
+	else if (pcs) {
+		outp(R_CMD,3);
+		pcs_wait();
+		check("bus reset interrupts",p_intr,0x80);
 	}
 	else outp(base,0x10);
 	memset(cdb,0,12);
@@ -476,7 +848,7 @@ int main(int argc,char **argv) {
 	check("bytes",moved,5);
 	cdb[1] = 0x20; cdb[4] = 36;
 	msgs[0] = 0x81;
-	if (small) {
+	if (small || pcs) {
 		check("INQUIRY of logical unit 1",run(0,cdb,6,1,36,buf),0);
 		check("not there",buf[0],0x7F);
 	}
@@ -571,6 +943,7 @@ int main(int argc,char **argv) {
 	}
 	check("1 MB from the CD-ROM, bad blocks",n,0);
 
+	if (pcs) pcs_test();
 	if (small) {
 		void (__interrupt __far *old)(void);
 		int irq = 9 + ((inp(base + 0x1A) >> 3) & 3);	/* the Plug & Play card: 10, see above */

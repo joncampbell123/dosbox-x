@@ -82,7 +82,42 @@
  * Data go straight between the target and the 128 byte FIFO, the 8 byte SCSI FIFO before it is always empty. Targets do
  * not disconnect while they work, and refuse synchronous transfers (as SCSI allows). Not emulated: the card's BIOS (the
  * BIOS of DOSBox-X has the hard disks with an INT 13h number), DMA (the jumpers say programmed I/O), target mode, the
- * handshake by hand with SCSISIG. */
+ * handshake by hand with SCSISIG.
+ *
+ * ---- AMD PCscsi Am53C974 (PCI 1022:2020) ----
+ *
+ * A PCI bus master with the SCSI core of the NCR 53C9x family. Windows 98, 2000 and XP come with a driver for it
+ * (AMSINT), and so does Linux (am53c974). As with the AHA-1520 the driver takes the bus through its phases, but with one
+ * command and one interrupt for each. The register descriptions are those of AMD's Am79C974 data sheet (18681), the same
+ * SCSI controller together with an Ethernet one.
+ *
+ * SCSI registers, 4 bytes apart:
+ *   00, 04, 38  transfer count (24 bits; 16 without the "features" bit 40h of control register two). Written: the count
+ *               a DMA command starts with, read: what is left. 38 reads as the chip's ID (12h) until it is written
+ *   08 FIFO     16 bytes
+ *   0C command  80h = with DMA. 00 no operation, 01 clear the FIFO, 02 reset the chip, 03 reset the bus, 10 transfer in
+ *               the current phase, 11 get status and message, 12 message accepted, 18 transfer padding, 1A and 1B set and
+ *               clear ATN, 41, 42, 43 and 46 select (without ATN, with it, with it and stop after the first message
+ *               byte, with 3 message bytes), 44 and 45 reselection on and off
+ *   10 read     status: 80h interrupt, 40h illegal operation, 20h parity error, 10h the transfer count is 0, phase (04h
+ *               MSG, 02h C/D, 01h I/O). Written: SCSI ID to select
+ *   14 read     interrupt: 80h bus reset, 40h illegal command, 20h disconnected (or nobody answered), 10h bus service
+ *               (the target asks for the next phase), 08h done, 04h reselected. Reading clears it. Written: selection
+ *               time-out
+ *   18 read     how far a selection command got, written: synchronous transfer period
+ *   1C read     bytes in the FIFO, written: synchronous offset
+ *   20 control register one: 40h no interrupt for a bus reset, 07h own ID. 24 clock factor, 2C, 30, 34 more control
+ *
+ * DMA registers, 32 bits:
+ *   40 command  0 idle, 1 blast (write out the FIFO), 2 abort, 3 start, 80h to memory, 40h interrupt when done, 10h with
+ *               a list of pages
+ *   44 count, 48 address, 4C bytes left, 50 current address, 58 address of the page list, 5C position in it
+ *   54 status   01h power down pin, 02h error, 04h aborted, 08h done, 10h SCSI interrupt, 20h blast complete
+ *   70          of the later chips (revision 10h and up): 01000000h = reading 54 does not clear it. Not in the data sheet
+ *
+ * Bytes go straight between the target and memory, nothing waits in the FIFOs. The rest as with the AHA-1520: no
+ * disconnection, no synchronous transfers, no BIOS. Not emulated: the interrupt after each page, power down, and the
+ * EEPROM that some cards have (Tekram DC-390). */
 
 #include <string.h>
 
@@ -100,9 +135,12 @@
 #include "control.h"
 #include "scsi.h"
 #include "bios.h"
+#include "pci_bus.h"
 
 extern int bootdrive;
 extern bool bootguest, bootvm, use_quick_reboot;
+
+Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
 
 /* SCSI status of a target */
 enum { SCSI_GOOD = 0x00, SCSI_CHECK_CONDITION = 0x02 };
@@ -951,14 +989,225 @@ template <class S> void AHA1542::fields(S &s) {
 }
 
 /* ------------------------------------------------------------------------------------------
+ * The SCSI bus with its phases, for the cards whose driver sees them: one target is connected, and asks for (or offers)
+ * one byte after the other
+ * ------------------------------------------------------------------------------------------ */
+
+enum {
+	/* 80h C/D, 40h I/O, 20h MSG, as in SCSISIG of the AIC-6260 */
+	PH_DATAOUT = 0x00, PH_DATAIN = 0x40, PH_COMMAND = 0x80, PH_STATUS = 0xC0, PH_MSGOUT = 0xA0, PH_MSGIN = 0xE0,
+	PH_MASK = 0xE0,
+	PH_NONE = 0xFF		/* after the messages the target leaves the bus */
+};
+
+class SCSIPhaseAdapter : public SCSIAdapter {
+public:
+	SCSIPhaseAdapter(uint16_t base_,uint8_t irq_) : SCSIAdapter(base_,irq_) {}
+
+	void TargetReady(unsigned int id) override { schedule(id,0.001); }
+
+protected:
+	enum BusState { Free = 0, Arbitration, Selection, Connected };
+
+	uint32_t	bstate = Free;
+	uint8_t		target = 0,lun = 0;
+	uint8_t		atn = 0,req = 0;
+	uint8_t		phase = PH_DATAOUT;
+	uint8_t		resume = PH_COMMAND;	/* the phase after the message */
+	uint8_t		running = 0;		/* the target has a command */
+	uint8_t		waiting = 0;		/* and works on it */
+	uint32_t	done = 0;		/* bytes of its data that went over the bus */
+	std::vector<uint8_t> msg_out,cdb;
+	std::deque<uint8_t> msg_in;
+
+	/* what the chip does then */
+	virtual void bus_free(void) = 0;
+	virtual void ask(void) { req = 1; }
+	virtual void unask(void) { req = 0; }
+	virtual void phase_changed(void) {}
+
+	bool selectable(void) const { return target != HOST_SCSI_ID && IDE_SCSI_Present(target); }
+	void connected(void);
+	void enter(uint8_t p);
+	void want(uint8_t p);
+	void advance(void);
+	void byte_out(uint8_t v);
+	uint8_t byte_in(bool take);
+	void data_moved(size_t len,size_t n = 1);
+	void messages(void);
+	void execute(void);
+};
+
+/* the length of a SCSI command is in its group */
+static unsigned int cdb_length(uint8_t op) {
+	switch (op >> 5u) {
+		case 0: return 6;
+		case 5: return 12;
+		default: return 10;
+	}
+}
+
+/* the target answered to the selection */
+void SCSIPhaseAdapter::connected(void) {
+	bstate = Connected;
+	lun = 0;
+	running = waiting = 0;
+	cdb.clear();
+	want(PH_COMMAND);
+}
+
+/* the target changes the phase and asks for the first byte */
+void SCSIPhaseAdapter::enter(uint8_t p) {
+	if (p == PH_NONE) { bus_free(); return; }
+	if (p != phase) phase_changed();
+	phase = p;
+	ask();
+}
+
+/* the target would go to this phase, but if the initiator has a message (ATN) that comes first */
+void SCSIPhaseAdapter::want(uint8_t p) {
+	if (atn) {
+		resume = p;
+		msg_out.clear();
+		enter(PH_MSGOUT);
+	}
+	else enter(p);
+}
+
+/* the command goes on */
+void SCSIPhaseAdapter::advance(void) {
+	uint8_t *p;
+	size_t len;
+
+	if (!IDE_SCSI_Present(target)) { bus_free(); return; } /* detached in the meantime */
+	done = 0;
+	waiting = 0;
+	switch (bus.phase(target,p,len)) {
+		case SCSIPhase::Busy: waiting = 1; break;
+		case SCSIPhase::DataIn: want(PH_DATAIN); break;
+		case SCSIPhase::DataOut: want(PH_DATAOUT); break;
+		case SCSIPhase::Status: want(PH_STATUS); break;
+	}
+}
+
+void SCSIPhaseAdapter::execute(void) {
+	uint8_t c[12] = {};
+	memcpy(c,cdb.data(),(std::min)(cdb.size(),sizeof(c)));
+	running = waiting = 1;
+	if (bus.command(target,lun != 0 ? lun : (c[1] >> 5u),c)) advance();
+}
+
+/* the initiator's messages, when it has no more */
+void SCSIPhaseAdapter::messages(void) {
+	bool reject = false;
+
+	for (size_t i=0;i < msg_out.size();i++) {
+		const uint8_t m = msg_out[i];
+		if (m & 0x80) lun = m & 7u;		/* IDENTIFY */
+		else if (m == 0x01) {			/* extended: transfer rate, width. Refused: asynchronous, 8 bits */
+			i += i + 1u < msg_out.size() ? (msg_out[i + 1u] != 0 ? msg_out[i + 1u] : 256u) + 1u : 0u;
+			reject = true;
+		}
+		else if (m >= 0x20 && m <= 0x2F) {	/* queue tag */
+			i++;
+			reject = true;
+		}
+		else if (m == 0x06 || m == 0x0D || m == 0x0E) { /* ABORT, ABORT TAG, CLEAR QUEUE */
+			if (running) bus.abort(target);
+			bus_free();
+			return;
+		}
+		else if (m == 0x0C) {			/* BUS DEVICE RESET */
+			bus.reset_drive(target);
+			bus_free();
+			return;
+		}
+		else if (m != 0x05 && m != 0x07 && m != 0x08 && m != 0x09) reject = true; /* (error, reject, no operation) */
+	}
+	msg_out.clear();
+	if (reject) {
+		msg_in = { 0x07 };			/* MESSAGE REJECT */
+		enter(PH_MSGIN);
+	}
+	else enter(resume);
+}
+
+/* n bytes of the target's data, a part of len bytes, have moved: is the part complete */
+void SCSIPhaseAdapter::data_moved(size_t len,size_t n) {
+	done += (uint32_t)n;
+	if (done < len) { ask(); return; }
+	unask();
+	bus.data_done(target);
+	advance();
+}
+
+/* a byte from the initiator */
+void SCSIPhaseAdapter::byte_out(uint8_t v) {
+	uint8_t *p;
+	size_t len;
+
+	switch (phase) {
+		case PH_MSGOUT:
+			msg_out.push_back(v);
+			if (atn && msg_out.size() < 256) ask();
+			else { unask(); messages(); }
+			break;
+		case PH_COMMAND:
+			cdb.push_back(v);
+			if (cdb.size() < cdb_length(cdb[0])) ask();
+			else { unask(); execute(); }
+			break;
+		case PH_DATAOUT:
+			bus.phase(target,p,len);
+			if (done < len) p[done] = v;
+			data_moved(len);
+			break;
+		default:
+			break;
+	}
+}
+
+/* the byte on the bus from the target; take: with the handshake */
+uint8_t SCSIPhaseAdapter::byte_in(bool take) {
+	uint8_t *p,v = 0;
+	size_t len;
+
+	switch (phase) {
+		case PH_DATAIN:
+			bus.phase(target,p,len);
+			if (done < len) v = p[done];
+			if (take) data_moved(len);
+			break;
+		case PH_STATUS:
+			v = bus.status(target);
+			if (take) {
+				unask();
+				running = 0;
+				resume = PH_NONE;
+				msg_in = { 0x00 };	/* COMMAND COMPLETE */
+				want(PH_MSGIN);
+			}
+			break;
+		case PH_MSGIN:
+			if (!msg_in.empty()) v = msg_in.front();
+			if (take) {
+				if (!msg_in.empty()) msg_in.pop_front();
+				unask();
+				if (!msg_in.empty()) ask();
+				else want(resume);
+			}
+			break;
+		default:
+			break;
+	}
+	return v;
+}
+
+/* ------------------------------------------------------------------------------------------
  * Adaptec AHA-1520: AIC-6260
  * ------------------------------------------------------------------------------------------ */
 
 enum {
-	/* bus phases, the bits of SCSISIG */
-	PH_DATAOUT = 0x00, PH_DATAIN = 0x40, PH_COMMAND = 0x80, PH_STATUS = 0xC0, PH_MSGOUT = 0xA0, PH_MSGIN = 0xE0,
-	PH_MASK = 0xE0,
-	PH_NONE = 0xFF,		/* after the messages the target leaves the bus */
 	/* SCSISEQ */
 	SEQ_ENSELO = 0x40, SEQ_ENAUTOATNO = 0x08, SEQ_SCSIRSTO = 0x01,
 	/* SXFRCTL0, 1 */
@@ -982,10 +1231,10 @@ enum {
 #define AIC_ARBITRATION_MS	0.003
 #define AIC_SELECTION_MS	0.002
 
-class AHA152x : public SCSIAdapter {
+class AHA152x : public SCSIPhaseAdapter {
 public:
 	/* pnp: the Plug & Play card has the AIC-6360, the other one the AIC-6260 */
-	AHA152x(uint16_t base_,uint8_t irq_,bool pnp) : SCSIAdapter(base_,irq_),aic6360(pnp) {
+	AHA152x(uint16_t base_,uint8_t irq_,bool pnp) : SCSIPhaseAdapter(base_,irq_),aic6360(pnp) {
 		AHA152x::power_on();
 	}
 
@@ -1000,14 +1249,10 @@ public:
 	uint32_t data_read(unsigned int bytes);
 	void data_write(uint32_t v,unsigned int bytes);
 
-	void TargetReady(unsigned int id) override { schedule(id,0.001); }
-
 	void state(SCSIStateOut &s) override { fields(s); }
 	void state(SCSIStateIn &s) override { fields(s); }
 
 private:
-	enum BusState { Free = 0, Arbitration, Selection, Connected };
-
 	/* registers */
 	uint8_t		scsiseq = 0,sxfrctl0 = 0,sxfrctl1 = 0,scsirate = 0,scsiid = 0,scsidat = 0;
 	uint8_t		sigout = 0;		/* the phase the driver expects */
@@ -1021,18 +1266,7 @@ private:
 	const bool	aic6360;
 	bool		mapped = false;
 
-	/* the bus */
-	uint32_t	bstate = Free;
 	uint8_t		select_wanted = 0;	/* waits for a free bus */
-	uint8_t		target = 0,lun = 0;
-	uint8_t		atn = 0,req = 0;
-	uint8_t		phase = PH_DATAOUT;
-	uint8_t		resume = PH_COMMAND;	/* the phase after the message */
-	uint8_t		running = 0;		/* the target has a command */
-	uint8_t		waiting = 0;		/* and works on it */
-	uint32_t	done = 0;		/* bytes of its data that went over the bus */
-	std::vector<uint8_t> msg_out,cdb;
-	std::deque<uint8_t> msg_in;
 
 	template <class S> void fields(S &s);
 
@@ -1055,29 +1289,13 @@ private:
 	uint8_t &stack_byte(void);
 
 	void try_select(void);
-	void bus_free(void);
+	void bus_free(void) override;
 	void bus_reset(void);
-	void ask(void) { req = 1; sstat1 |= ST1_REQINIT; }
-	void unask(void) { req = 0; sstat1 &= (uint8_t)~ST1_REQINIT; }
-	void enter(uint8_t p);
-	void want(uint8_t p);
-	void advance(void);
-	void byte_out(uint8_t v);
-	uint8_t byte_in(bool take);
-	void data_moved(size_t len);
-	void messages(void);
-	void execute(void);
+	void ask(void) override { req = 1; sstat1 |= ST1_REQINIT; }
+	void unask(void) override { req = 0; sstat1 &= (uint8_t)~ST1_REQINIT; }
+	void phase_changed(void) override { sstat1 |= ST1_PHASECHG; }
 	void pump(void);
 };
-
-/* the length of a SCSI command is in its group */
-static unsigned int cdb_length(uint8_t op) {
-	switch (op >> 5u) {
-		case 0: return 6;
-		case 5: return 12;
-		default: return 10;
-	}
-}
 
 void AHA152x::update_irq(void) {
 	const uint8_t on = (mapped && irq != 0 && (dmacntrl0 & DC0_INTEN) != 0 && intstat()) ? 1 : 0;
@@ -1140,17 +1358,13 @@ void AHA152x::event(unsigned int v) {
 			sstat1 &= (uint8_t)~ST1_BUSFREE;
 			target = scsiid & 7u;
 			if (scsiseq & SEQ_ENAUTOATNO) atn = 1;
-			if (target != HOST_SCSI_ID && IDE_SCSI_Present(target)) schedule(AIC_EV_SELECT,AIC_SELECTION_MS);
+			if (selectable()) schedule(AIC_EV_SELECT,AIC_SELECTION_MS);
 			else if (sxfrctl1 & SX1_ENSTIMER) schedule(AIC_EV_SELECT,256.0 / (double)(1u << ((sxfrctl1 >> 3u) & 3u)));
 		}
 		else if (bstate == Selection) {
-			if (target != HOST_SCSI_ID && IDE_SCSI_Present(target)) {
-				bstate = Connected;
+			if (selectable()) {
 				sstat0 = (uint8_t)((sstat0 & ~ST0_SELINGO) | ST0_SELDO);
-				lun = 0;
-				running = waiting = 0;
-				cdb.clear();
-				want(PH_COMMAND);
+				connected();
 			}
 			else {
 				bus_free();
@@ -1163,152 +1377,6 @@ void AHA152x::event(unsigned int v) {
 		pump();
 	}
 	update_irq();
-}
-
-/* the target changes the phase and asks for the first byte */
-void AHA152x::enter(uint8_t p) {
-	if (p == PH_NONE) { bus_free(); return; }
-	if (p != phase) sstat1 |= ST1_PHASECHG;
-	phase = p;
-	ask();
-}
-
-/* the target would go to this phase, but if the initiator has a message (ATN) that comes first */
-void AHA152x::want(uint8_t p) {
-	if (atn) {
-		resume = p;
-		msg_out.clear();
-		enter(PH_MSGOUT);
-	}
-	else enter(p);
-}
-
-/* the command goes on */
-void AHA152x::advance(void) {
-	uint8_t *p;
-	size_t len;
-
-	if (!IDE_SCSI_Present(target)) { bus_free(); return; } /* detached in the meantime */
-	done = 0;
-	waiting = 0;
-	switch (bus.phase(target,p,len)) {
-		case SCSIPhase::Busy: waiting = 1; break;
-		case SCSIPhase::DataIn: want(PH_DATAIN); break;
-		case SCSIPhase::DataOut: want(PH_DATAOUT); break;
-		case SCSIPhase::Status: want(PH_STATUS); break;
-	}
-}
-
-void AHA152x::execute(void) {
-	uint8_t c[12] = {};
-	memcpy(c,cdb.data(),(std::min)(cdb.size(),sizeof(c)));
-	running = waiting = 1;
-	if (bus.command(target,lun != 0 ? lun : (c[1] >> 5u),c)) advance();
-}
-
-/* the initiator's messages, when it has no more */
-void AHA152x::messages(void) {
-	bool reject = false;
-
-	for (size_t i=0;i < msg_out.size();i++) {
-		const uint8_t m = msg_out[i];
-		if (m & 0x80) lun = m & 7u;		/* IDENTIFY */
-		else if (m == 0x01) {			/* extended: transfer rate, width. Refused: asynchronous, 8 bits */
-			i += i + 1u < msg_out.size() ? (msg_out[i + 1u] != 0 ? msg_out[i + 1u] : 256u) + 1u : 0u;
-			reject = true;
-		}
-		else if (m >= 0x20 && m <= 0x2F) {	/* queue tag */
-			i++;
-			reject = true;
-		}
-		else if (m == 0x06 || m == 0x0D || m == 0x0E) { /* ABORT, ABORT TAG, CLEAR QUEUE */
-			if (running) bus.abort(target);
-			bus_free();
-			return;
-		}
-		else if (m == 0x0C) {			/* BUS DEVICE RESET */
-			bus.reset_drive(target);
-			bus_free();
-			return;
-		}
-		else if (m != 0x05 && m != 0x07 && m != 0x08 && m != 0x09) reject = true; /* (error, reject, no operation) */
-	}
-	msg_out.clear();
-	if (reject) {
-		msg_in = { 0x07 };			/* MESSAGE REJECT */
-		enter(PH_MSGIN);
-	}
-	else enter(resume);
-}
-
-/* so many bytes of the target's data have moved: is this part complete */
-void AHA152x::data_moved(size_t len) {
-	if (++done < len) { ask(); return; }
-	unask();
-	bus.data_done(target);
-	advance();
-}
-
-/* a byte from the initiator */
-void AHA152x::byte_out(uint8_t v) {
-	uint8_t *p;
-	size_t len;
-
-	switch (phase) {
-		case PH_MSGOUT:
-			msg_out.push_back(v);
-			if (atn && msg_out.size() < 256) ask();
-			else { unask(); messages(); }
-			break;
-		case PH_COMMAND:
-			cdb.push_back(v);
-			if (cdb.size() < cdb_length(cdb[0])) ask();
-			else { unask(); execute(); }
-			break;
-		case PH_DATAOUT:
-			bus.phase(target,p,len);
-			if (done < len) p[done] = v;
-			data_moved(len);
-			break;
-		default:
-			break;
-	}
-}
-
-/* the byte on the bus from the target; take: with the handshake */
-uint8_t AHA152x::byte_in(bool take) {
-	uint8_t *p,v = 0;
-	size_t len;
-
-	switch (phase) {
-		case PH_DATAIN:
-			bus.phase(target,p,len);
-			if (done < len) v = p[done];
-			if (take) data_moved(len);
-			break;
-		case PH_STATUS:
-			v = bus.status(target);
-			if (take) {
-				unask();
-				running = 0;
-				resume = PH_NONE;
-				msg_in = { 0x00 };	/* COMMAND COMPLETE */
-				want(PH_MSGIN);
-			}
-			break;
-		case PH_MSGIN:
-			if (!msg_in.empty()) v = msg_in.front();
-			if (take) {
-				if (!msg_in.empty()) msg_in.pop_front();
-				unask();
-				if (!msg_in.empty()) ask();
-				else want(resume);
-			}
-			break;
-		default:
-			break;
-	}
-	return v;
 }
 
 /* between the bus and the FIFO, as far as it goes */
@@ -1656,6 +1724,653 @@ SCSI_PnP::~SCSI_PnP() {
 }
 
 /* ------------------------------------------------------------------------------------------
+ * AMD PCscsi Am53C974
+ * ------------------------------------------------------------------------------------------ */
+
+enum {
+	/* status */
+	PCS_INT = 0x80, PCS_ILLEGAL = 0x40, PCS_COUNT0 = 0x10,
+	/* interrupt */
+	PCN_RESET = 0x80, PCN_ILLEGAL = 0x40, PCN_DISCONNECT = 0x20, PCN_SERVICE = 0x10, PCN_DONE = 0x08,
+	/* commands */
+	PCC_NOP = 0x00, PCC_CLEARFIFO = 0x01, PCC_RESET = 0x02, PCC_BUSRESET = 0x03, PCC_TRANSFER = 0x10, PCC_COMPLETE = 0x11,
+	PCC_ACCEPT = 0x12, PCC_PAD = 0x18, PCC_SETATN = 0x1A, PCC_CLEARATN = 0x1B, PCC_SELECT = 0x41, PCC_SELECT_ATN = 0x42,
+	PCC_SELECT_STOP = 0x43, PCC_RESEL_ON = 0x44, PCC_RESEL_OFF = 0x45, PCC_SELECT_ATN3 = 0x46,
+	/* DMA command, status */
+	PCD_START = 0x03, PCD_LIST = 0x10, PCD_INTDONE = 0x40, PCD_TOMEM = 0x80,
+	PCDS_ERROR = 0x02, PCDS_ABORT = 0x04, PCDS_DONE = 0x08, PCDS_SCSIINT = 0x10, PCDS_BLAST = 0x20
+};
+
+#define PCS_FIFO_BYTES		16u
+#define PCS_CHIP_ID		0x12u
+#define PCS_REVISION		0x10u
+#define PCS_EV_SELECT		8u	/* event: the next step of a selection */
+#define PCS_EV_INTERRUPT	9u	/* event: the command is done */
+#define PCS_COMMAND_MS		0.001
+#define PCS_BYTES_PER_MS	10000.0	/* Fast SCSI */
+#define PCS_CLOCK_KHZ		40000.0
+#define PCS_IOBASE		0xD800u
+
+class AM53C974 : public SCSIPhaseAdapter {
+public:
+	AM53C974(uint16_t base_,uint8_t irq_) : SCSIPhaseAdapter(base_,irq_) {
+		AM53C974::power_on();
+	}
+
+	uint8_t kind(void) const override { return 4; }
+	void install(void) override {}		/* its PCI device does */
+	void configure(uint16_t newbase,bool io,bool master);
+	void power_on(void) override;
+	void event(unsigned int v) override;
+	uint8_t read(unsigned int reg) override;
+	void write(unsigned int reg,uint8_t v) override;
+	uint32_t dma_read(unsigned int reg);
+	void dma_write(unsigned int reg,uint32_t v,uint32_t mask);
+
+	void state(SCSIStateOut &s) override { fields(s); }
+	void state(SCSIStateIn &s) override { fields(s); }
+
+private:
+	/* SCSI core */
+	std::deque<uint8_t> fifo;
+	uint8_t		cmdreg = 0;		/* as written last */
+	uint8_t		cmd = 0;		/* the command in progress, 0 = none */
+	uint8_t		cmd_next = 0;		/* and the one after it */
+	uint8_t		in_reset = 0;		/* after a chip reset, until the next command */
+	uint8_t		step = 0;		/* how far a command got */
+	uint8_t		cmd_phase = PH_NONE;	/* phase of a transfer */
+	uint32_t	moved = 0;		/* bytes this command has moved */
+	uint8_t		ack = 0;		/* the last message byte is not acknowledged yet */
+	uint32_t	count_start = 0,count = 0;
+	uint8_t		show_id = 1;
+	uint8_t		stat = 0,intr = 0,pending = 0;	/* pending: the interrupt that comes with the event */
+	uint8_t		seqstep = 0,int_phase = 0;	/* the registers that belong to the interrupt */
+	uint8_t		destid = 0,timeout = 0,period = 0,offset = 0,clock = 2;
+	uint8_t		control[4] = {};
+	uint32_t	cost = 0;		/* bytes that take time on the bus */
+	/* DMA */
+	uint8_t		dcmd = 0,dstat = 0;
+	uint32_t	dcount = 0,daddr = 0,dleft = 0,dcur = 0,dlist = 0,dlistpos = 0,sbac = 0;
+
+	uint8_t		irq_on = 0;
+	bool		mapped = false,bus_master = true;
+
+	template <class S> void fields(S &s);
+
+	bool dma(void) const { return (cmd & 0x80) != 0; }
+	uint8_t op(void) const { return cmd & 0x7F; }
+	bool dma_ready(void) const { return bus_master && (dcmd & 3) == PCD_START && dleft != 0; }
+	uint8_t phase_bits(void) const {
+		if (bstate != Connected) return 0;
+		return (uint8_t)(((phase & 0x80) >> 6u) | ((phase & 0x40) >> 6u) | ((phase & 0x20) >> 3u));
+	}
+	void update_irq(void);
+	void bus_free(void) override;
+	void chip_reset(void);
+	void command(uint8_t v);
+	void complete(uint8_t bits);
+	void moved_count(uint32_t n);
+	size_t dma_move(uint8_t *p,size_t n,bool to_memory);
+	bool room(void) const { return dma() ? dma_ready() : fifo.size() < PCS_FIFO_BYTES; }
+	void put(uint8_t v);
+	bool exhausted(void) const { return dma() ? count == 0 : fifo.empty(); }
+	bool get(uint8_t &v);
+	bool step_select(void);
+	bool step_transfer(void);
+	bool step_complete(void);
+	void pump(void);
+};
+
+void AM53C974::update_irq(void) {
+	const bool dma_int = (dcmd & PCD_INTDONE) != 0 && (dstat & (PCDS_DONE | PCDS_ERROR)) != 0;
+	const uint8_t on = (intr != 0 || dma_int) ? 1 : 0;
+	if (on == irq_on) return;
+	irq_on = on;
+	if (on) PIC_ActivateIRQ(irq);
+	else PIC_DeActivateIRQ(irq);
+}
+
+/* reset of the SCSI core: pin, or command */
+void AM53C974::chip_reset(void) {
+	PIC_RemoveSpecificEvents(AHA_Event,PCS_EV_SELECT);
+	PIC_RemoveSpecificEvents(AHA_Event,PCS_EV_INTERRUPT);
+	if (running) bus.abort(target);
+	bstate = Free;
+	running = waiting = atn = req = 0;
+	phase = PH_DATAOUT;
+	fifo.clear();
+	cmd = cmd_next = step = ack = 0;
+	stat = intr = pending = seqstep = int_phase = 0;
+	count_start = count = 0;
+	show_id = 1;
+	destid = timeout = period = offset = 0;
+	clock = 2;
+	memset(control,0,sizeof(control));
+	cost = 0;
+}
+
+void AM53C974::power_on(void) {
+	PIC_RemoveEvents(AHA_Event);
+	bus.power_on();
+	running = 0;
+	chip_reset();
+	cmdreg = in_reset = 0;
+	dcmd = dstat = 0;
+	dcount = daddr = dleft = dcur = dlist = dlistpos = sbac = 0;
+	update_irq();
+}
+
+/* the command in progress is over, its interrupt comes when the bytes have passed over the bus */
+void AM53C974::complete(uint8_t bits) {
+	cmd = 0;
+	pending |= bits;
+	schedule(PCS_EV_INTERRUPT,PCS_COMMAND_MS + (double)cost / PCS_BYTES_PER_MS);
+	cost = 0;
+}
+
+void AM53C974::bus_free(void) {
+	PIC_RemoveSpecificEvents(AHA_Event,PCS_EV_SELECT);
+	bstate = Free;
+	running = waiting = 0;
+	atn = ack = 0;
+	unask();
+	phase = PH_DATAOUT;
+	cmd_next = 0;
+	complete(PCN_DISCONNECT);
+}
+
+void AM53C974::event(unsigned int v) {
+	if (v == PCS_EV_SELECT) {
+		if (bstate == Arbitration) {
+			bstate = Selection;
+			target = destid & 7u;
+			if (op() != PCC_SELECT) atn = 1;
+			schedule(PCS_EV_SELECT,selectable() ? 0.002 :
+				(std::max)(1u,(unsigned int)timeout) * 8192.0 * ((clock & 7u) ? (clock & 7u) : 8u) / PCS_CLOCK_KHZ);
+		}
+		else if (bstate == Selection) {
+			if (selectable()) connected();
+			else bus_free();
+		}
+	}
+	else if (v == PCS_EV_INTERRUPT) {
+		intr |= pending;
+		pending = 0;
+		int_phase = phase_bits();
+		seqstep = step;
+	}
+	else if (v < SCSI_MAX_TARGETS && bstate == Connected && waiting && v == target) advance();
+	pump();
+	update_irq();
+}
+
+/* ---- data ---- */
+
+/* bytes of a DMA command are done */
+void AM53C974::moved_count(uint32_t n) {
+	count -= (std::min)(n,count);
+	if (count == 0) stat |= PCS_COUNT0;
+}
+
+/* as much as the DMA engine takes in one go (up to the end of a page) */
+size_t AM53C974::dma_move(uint8_t *p,size_t n,bool to_memory) {
+	if (!dma_ready()) return 0;
+	n = (std::min)(n,(size_t)(std::min)(dleft,4096u - (dcur & 4095u)));
+	if (to_memory) {
+		for (size_t i=0;i < n;i++) phys_writeb((PhysPt)(dcur + i),p[i]);
+		MEM_CodeWritten((PhysPt)dcur,n); /* code may have been loaded here */
+	}
+	else {
+		for (size_t i=0;i < n;i++) p[i] = phys_readb((PhysPt)(dcur + i));
+	}
+	dcur += (uint32_t)n;
+	dleft -= (uint32_t)n;
+	if (dleft == 0) dstat |= PCDS_DONE;
+	else if ((dcmd & PCD_LIST) && (dcur & 4095u) == 0) {
+		dcur = phys_readd((PhysPt)dlistpos) & 0xFFFFF000u;
+		dlistpos += 4u;
+	}
+	return n;
+}
+
+/* a byte from the target. There is room(). */
+void AM53C974::put(uint8_t v) {
+	if (dma()) {
+		dma_move(&v,1,true);
+		moved_count(1);
+	}
+	else fifo.push_back(v);
+}
+
+/* a byte for the target, false: none (yet, unless exhausted()) */
+bool AM53C974::get(uint8_t &v) {
+	if (!fifo.empty()) {
+		v = fifo.front();
+		fifo.pop_front();
+	}
+	else if (!dma() || count == 0 || dma_move(&v,1,false) == 0) return false;
+	if (dma()) moved_count(1);
+	return true;
+}
+
+/* ---- commands ---- */
+
+/* the parts of a command, each is called while the target asks for a byte. False: nothing to do now. */
+
+bool AM53C974::step_select(void) {
+	uint8_t v = 0;
+
+	if (step == 0) {	/* messages */
+		const uint32_t n = op() == PCC_SELECT ? 0u : (op() == PCC_SELECT_ATN3 ? 3u : 1u);
+		if (moved < n) {
+			if (phase != PH_MSGOUT) { complete(PCN_DONE | PCN_SERVICE); return false; }
+			if (exhausted()) { complete(PCN_DONE | PCN_SERVICE); return false; }
+			if (!get(v)) return false;
+			if (++moved == n && op() != PCC_SELECT_STOP) atn = 0;
+			byte_out(v);
+			return true;
+		}
+		if (op() == PCC_SELECT_STOP) {
+			step = 1;
+			complete(PCN_DONE | PCN_SERVICE);
+			return false;
+		}
+		step = 2;
+	}
+	if (phase == PH_COMMAND) {
+		if (exhausted()) { complete(PCN_DONE | PCN_SERVICE); return false; }
+		if (!get(v)) return false;
+		step = 3;
+		byte_out(v);
+		if (phase != PH_COMMAND || !req) step = 4;	/* the target has the whole command */
+		return true;
+	}
+	complete(PCN_DONE | PCN_SERVICE);
+	return false;
+}
+
+bool AM53C974::step_transfer(void) {
+	const bool pad = op() == PCC_PAD;
+	uint8_t v = 0;
+
+	if (cmd_phase == PH_NONE) cmd_phase = phase;
+	else if (phase != cmd_phase) { complete(PCN_SERVICE); return false; }
+
+	if (phase == PH_DATAIN || phase == PH_DATAOUT) {
+		if (dma() ? count == 0 : (phase == PH_DATAIN ? moved != 0 : (moved != 0 && fifo.empty()))) {
+			complete(PCN_SERVICE);
+			return false;
+		}
+		if (dma() && (pad || fifo.empty())) { /* all at once */
+			uint8_t *p;
+			size_t len;
+			bus.phase(target,p,len);
+			size_t n = (std::min)(len - (std::min)(len,(size_t)done),(size_t)count);
+			if (pad) {
+				if (phase == PH_DATAOUT) memset(p + done,0,n);
+			}
+			else {
+				n = dma_move(p + done,n,phase == PH_DATAIN);
+				if (n == 0) return false;
+			}
+			moved += (uint32_t)n;
+			cost += (uint32_t)n;
+			moved_count((uint32_t)n);
+			data_moved(len,n);
+			return true;
+		}
+	}
+
+	if (phase & PH_DATAIN) {	/* the I/O signal: from the target */
+		if (dma() ? count == 0 : moved != 0) { complete(PCN_SERVICE); return false; }
+		if (!pad && !room()) return false;
+		v = byte_in(false);
+		if (pad) moved_count(1);
+		else put(v);
+		moved++;
+		if (phase == PH_MSGIN && !pad && (!dma() || count == 0)) {
+			ack = 1;	/* the driver looks at the message before it is acknowledged */
+			complete(PCN_DONE);
+			return false;
+		}
+		byte_in(true);
+	}
+	else {
+		if (dma() ? count == 0 : fifo.empty()) { complete(PCN_SERVICE); return false; }
+		if (pad) moved_count(1);
+		else if (!get(v)) return false;
+		moved++;
+		if (phase == PH_MSGOUT && exhausted()) atn = 0;
+		byte_out(v);
+	}
+	return true;
+}
+
+bool AM53C974::step_complete(void) {
+	if (phase != (moved == 0 ? PH_STATUS : PH_MSGIN)) { complete(PCN_SERVICE); return false; }
+	if (!room()) return false;
+	put(byte_in(false));
+	if (moved++ == 0) {
+		byte_in(true);
+		return true;
+	}
+	ack = 1;
+	complete(PCN_DONE);
+	return false;
+}
+
+/* go on with the command as far as it goes */
+void AM53C974::pump(void) {
+	for (;;) {
+		if (cmd == 0) {
+			/* the next command starts when the interrupt of the one before has been read */
+			if (cmd_next == 0 || pending || intr) break;
+			const uint8_t c = cmd_next;
+			cmd_next = 0;
+			command(c);
+			continue;
+		}
+		if (bstate != Connected || !req || ack) break;
+		bool go = false;
+		switch (op()) {
+			case PCC_SELECT: case PCC_SELECT_ATN: case PCC_SELECT_STOP: case PCC_SELECT_ATN3: go = step_select(); break;
+			case PCC_TRANSFER: case PCC_PAD: go = step_transfer(); break;
+			case PCC_COMPLETE: go = step_complete(); break;
+			case PCC_ACCEPT: complete(PCN_SERVICE); break;
+			default: cmd = 0; break;
+		}
+		if (!go && cmd != 0) break;
+	}
+}
+
+void AM53C974::command(uint8_t v) {
+	const uint8_t c = v & 0x7F;
+
+	if (c == PCC_RESET) {
+		chip_reset();
+		in_reset = 1;
+		return;
+	}
+	if (in_reset) { /* takes a no operation command */
+		if (c != PCC_NOP) return;
+		in_reset = 0;
+	}
+
+	/* these do not wait for the command in progress */
+	switch (c) {
+		case PCC_NOP: break;
+		case PCC_CLEARFIFO: fifo.clear(); return;
+		case PCC_BUSRESET:
+			PIC_RemoveEvents(AHA_Event);
+			bus.reset();
+			running = 0;
+			bus_free();
+			PIC_RemoveSpecificEvents(AHA_Event,PCS_EV_INTERRUPT);
+			fifo.clear();
+			pending = (control[0] & 0x40) ? 0 : PCN_RESET;
+			if (pending) schedule(PCS_EV_INTERRUPT,0.025);
+			return;
+		case PCC_SETATN: if (bstate == Connected) { atn = 1; return; } break;
+		case PCC_CLEARATN: if (bstate == Connected) { atn = 0; return; } break;
+		case PCC_RESEL_ON: return; /* no target disconnects, so none comes back */
+		default: break;
+	}
+	if (cmd != 0 || pending) { cmd_next = v; return; }
+
+	if (v & 0x80) {
+		const uint32_t max = (control[1] & 0x40) ? 0x1000000u : 0x10000u;
+		count = count_start & (max - 1u);
+		if (count == 0) count = max;
+		stat &= (uint8_t)~PCS_COUNT0;
+	}
+	if (c == PCC_NOP) return;
+
+	bool ok = false;
+	switch (c) {
+		case PCC_TRANSFER: case PCC_COMPLETE: ok = bstate == Connected && !ack; break;
+		case PCC_PAD: ok = bstate == Connected && !ack && (v & 0x80); break;
+		case PCC_ACCEPT: ok = bstate == Connected && !(v & 0x80); break;
+		case PCC_SELECT: case PCC_SELECT_ATN: case PCC_SELECT_STOP: case PCC_SELECT_ATN3: ok = bstate == Free; break;
+		case PCC_RESEL_OFF: ok = bstate == Free; break;
+		default: break;
+	}
+	if (!ok) {
+		stat |= PCS_ILLEGAL;
+		complete(PCN_ILLEGAL);
+		return;
+	}
+
+	cmd = v;
+	step = 0;
+	moved = 0;
+	cmd_phase = PH_NONE;
+	switch (c) {
+		case PCC_RESEL_OFF: complete(PCN_DONE); break;
+		case PCC_ACCEPT:
+			if (ack) {
+				ack = 0;
+				byte_in(true); /* the target may leave the bus now, which ends the command */
+			}
+			break;
+		case PCC_SELECT: case PCC_SELECT_ATN: case PCC_SELECT_STOP: case PCC_SELECT_ATN3:
+			bstate = Arbitration;
+			schedule(PCS_EV_SELECT,0.003);
+			break;
+		default: break;
+	}
+}
+
+/* ---- registers ---- */
+
+uint8_t AM53C974::read(unsigned int reg) {
+	uint8_t v = 0;
+
+	switch (reg) {
+		case 0x0: return (uint8_t)count;
+		case 0x1: return (uint8_t)(count >> 8u);
+		case 0x2:
+			if (!fifo.empty()) {
+				v = fifo.front();
+				fifo.pop_front();
+				pump();
+				update_irq();
+			}
+			return v;
+		case 0x3: return cmdreg;
+		/* with the "features" bit the phase of the interrupt stays until the interrupt is read */
+		case 0x4: return (uint8_t)(stat | (intr ? PCS_INT : 0) | ((intr && (control[1] & 0x40)) ? int_phase : phase_bits()));
+		case 0x5:
+			v = intr;
+			intr = 0;
+			stat &= (uint8_t)~PCS_ILLEGAL;
+			seqstep = 0;
+			pump();
+			update_irq();
+			return v;
+		case 0x6: return seqstep;
+		case 0x7: return (uint8_t)(fifo.size() | ((unsigned int)seqstep << 5u));
+		case 0x8: return control[0];
+		case 0xB: case 0xC: case 0xD: return control[reg - 0xA];
+		case 0xE: return show_id ? PCS_CHIP_ID : (uint8_t)(count >> 16u);
+		default: return 0x00;
+	}
+}
+
+void AM53C974::write(unsigned int reg,uint8_t v) {
+	switch (reg) {
+		case 0x0: count_start = (count_start & 0xFFFF00u) | v; break;
+		case 0x1: count_start = (count_start & 0xFF00FFu) | ((uint32_t)v << 8u); break;
+		case 0x2: if (fifo.size() < PCS_FIFO_BYTES) fifo.push_back(v); break;
+		case 0x3: cmdreg = v; command(v); break;
+		case 0x4: destid = v; break;
+		case 0x5: timeout = v; break;
+		case 0x6: period = v; break;
+		case 0x7: offset = v; break;
+		case 0x8: control[0] = v; break;
+		case 0x9: clock = v; break;
+		case 0xB: case 0xC: case 0xD: control[reg - 0xA] = v; break;
+		case 0xE:
+			count_start = (count_start & 0x00FFFFu) | ((uint32_t)v << 16u);
+			show_id = 0;
+			break;
+		default: break;
+	}
+	pump();
+	update_irq();
+}
+
+uint32_t AM53C974::dma_read(unsigned int reg) {
+	uint32_t v;
+
+	switch (reg) {
+		case 0x40: return dcmd;
+		case 0x44: return dcount;
+		case 0x48: return daddr;
+		case 0x4C: return dleft;
+		case 0x50: return dcur;
+		case 0x54:
+			v = (uint32_t)dstat | (intr ? (uint32_t)PCDS_SCSIINT : 0u);
+			if (!(sbac & 0x01000000u)) dstat &= (uint8_t)~(PCDS_ERROR | PCDS_ABORT | PCDS_DONE);
+			update_irq();
+			return v;
+		case 0x58: return dlist;
+		case 0x5C: return dlistpos;
+		case 0x70: return sbac | 0x00080000u;	/* the driver of Windows takes this bit as a 40 MHz clock */
+		default: return 0;
+	}
+}
+
+/* mask: the bytes of the register that are written */
+void AM53C974::dma_write(unsigned int reg,uint32_t v,uint32_t mask) {
+	v &= mask;
+	switch (reg) {
+		case 0x40:
+			if (!(mask & 0xFFu)) break;
+			switch (v & 3u) {
+				case 1: dstat |= PCDS_BLAST; break;	/* the bytes are in memory already */
+				case 2: if ((dcmd & 3u) == PCD_START) dstat |= PCDS_ABORT; break;
+				case PCD_START:
+					dstat &= (uint8_t)~(PCDS_ERROR | PCDS_ABORT | PCDS_DONE | PCDS_BLAST);
+					dleft = dcount;
+					dcur = daddr;
+					if (v & PCD_LIST) {
+						dcur = (phys_readd((PhysPt)dlist) & 0xFFFFF000u) | (daddr & 4095u);
+						dlistpos = dlist + 4u;
+					}
+					break;
+				default: break;
+			}
+			dcmd = (uint8_t)v;
+			break;
+		case 0x44: dcount = ((dcount & ~mask) | v) & 0xFFFFFFu; break;
+		case 0x48: daddr = (daddr & ~mask) | v; break;
+		case 0x54: if (sbac & 0x01000000u) dstat &= (uint8_t)~(v & (PCDS_ERROR | PCDS_ABORT | PCDS_DONE)); break;
+		case 0x58: dlist = ((dlist & ~mask) | v) & ~3u; dlistpos = dlist; break;
+		case 0x70: sbac = (sbac & ~mask) | v; break;
+		default: break;
+	}
+	pump();
+	update_irq();
+}
+
+static uint32_t PCscsi_Mask(Bitu iolen) {
+	return iolen >= 4 ? 0xFFFFFFFFu : ((1u << (iolen * 8u)) - 1u);
+}
+
+static Bitu PCscsi_Read(Bitu port,Bitu iolen) {
+	AM53C974 *c = static_cast<AM53C974*>(adapter);
+	const unsigned int off = (unsigned int)(port - adapter->base),shift = (off & 3u) * 8u;
+	if (off < 0x40) return shift ? 0u : c->read(off >> 2u);
+	return (c->dma_read(off & ~3u) >> shift) & PCscsi_Mask(iolen);
+}
+
+static void PCscsi_Write(Bitu port,Bitu val,Bitu iolen) {
+	AM53C974 *c = static_cast<AM53C974*>(adapter);
+	const unsigned int off = (unsigned int)(port - adapter->base),shift = (off & 3u) * 8u;
+	if (off < 0x40) { if (!shift) c->write(off >> 2u,(uint8_t)val); }
+	else c->dma_write(off & ~3u,(uint32_t)val << shift,PCscsi_Mask(iolen) << shift);
+}
+
+/* from the PCI configuration space */
+void AM53C974::configure(uint16_t newbase,bool io,bool master) {
+	if (mapped) {
+		rh.Uninstall();
+		wh.Uninstall();
+	}
+	base = newbase;
+	mapped = io && base != 0;
+	if (mapped) {
+		rh.Install(base,PCscsi_Read,IO_MA,128);
+		wh.Install(base,PCscsi_Write,IO_MA,128);
+	}
+	bus_master = master;
+}
+
+template <class S> void AM53C974::fields(S &s) {
+	bus.state(s);
+	s.list(fifo); s(cmdreg); s(cmd); s(cmd_next); s(in_reset); s(step); s(cmd_phase); s(moved); s(ack);
+	s(count_start); s(count); s(show_id); s(stat); s(intr); s(pending); s(seqstep); s(int_phase);
+	s(destid); s(timeout); s(period); s(offset); s(clock); s(control); s(cost);
+	s(dcmd); s(dstat); s(dcount); s(daddr); s(dleft); s(dcur); s(dlist); s(dlistpos); s(sbac); s(irq_on);
+	s(bstate); s(target); s(lun); s(atn); s(req); s(phase); s(resume); s(running); s(waiting); s(done);
+	s.list(msg_out); s.list(cdb); s.list(msg_in);
+}
+
+/* PCI configuration space. Its save state is the one of the PCI bus. */
+class PCI_AM53C974_Device : public PCI_Device {
+public:
+	PCI_AM53C974_Device() : PCI_Device(0x1022,0x2020) {
+		host_writew(config+0x06,0x0200);	/* DEVSEL timing 01b */
+		config[0x08] = PCS_REVISION;
+		config[0x09] = 0x00;			/* class 010000h: SCSI controller */
+		config[0x0A] = 0x00;
+		config[0x0B] = 0x01;
+		config[0x0E] = 0x00;			/* header type */
+		config_writemask[0x04] = 0x05;		/* I/O, bus master */
+		host_writed(config_writemask+0x10,0xFFFFFF80u); /* BAR0: 128 bytes of I/O space */
+		config_writemask[0x3C] = 0xFF;
+		config[0x3D] = 0x01;			/* INTA# */
+		memset(config_writemask+0x40,0xFF,16);	/* memory for the driver */
+	}
+	~PCI_AM53C974_Device();
+	static AM53C974 *card(void) {
+		return (adapter != NULL && adapter->kind() == 4) ? static_cast<AM53C974*>(adapter) : NULL;
+	}
+	/* as a BIOS leaves it */
+	void BIOSConfigure(uint16_t base,uint8_t irq) {
+		host_writew(config+0x04,0x0005);	/* I/O space and bus master enabled */
+		host_writed(config+0x10,(uint32_t)base | 0x01u);
+		config[0x3C] = irq;			/* interrupt line, as the BIOS routed INTA# */
+		memset(config+0x40,0,16);
+		Apply();
+	}
+	void Apply(void) {
+		const uint32_t bar = host_readd(config+0x10) & 0xFFFFFF80u;
+		if (card() != NULL) card()->configure((uint16_t)(bar <= 0xFF80u ? bar : 0),(config[0x04] & 1) != 0,(config[0x04] & 4) != 0);
+	}
+	void config_write(uint8_t regnum,Bitu iolen,uint32_t value) override {
+		if (iolen != 1) {
+			PCI_Device::config_write(regnum,iolen,value); /* byte by byte */
+			return;
+		}
+		const unsigned char old = config[regnum];
+		PCI_Device::config_write(regnum,iolen,value);
+		/* the base address takes effect with the last byte, not half written */
+		if ((regnum == 0x04 && config[regnum] != old) || regnum == 0x13) Apply();
+	}
+	void config_loaded() override {
+		Apply();
+	}
+};
+
+/* the PCI bus emulation owns it */
+static PCI_AM53C974_Device *scsi_pci = NULL;
+
+PCI_AM53C974_Device::~PCI_AM53C974_Device() {
+	scsi_pci = NULL;
+}
+
+/* ------------------------------------------------------------------------------------------
  * Configuration
  * ------------------------------------------------------------------------------------------ */
 
@@ -1686,8 +2401,9 @@ static void SCSI_OnReset(Section *sec) {
 	(void)sec;
 	if ((bootguest || (use_quick_reboot && !bootvm)) && bootdrive >= 0) {
 		if (adapter != NULL) adapter->power_on();
-		/* the guest may have moved a Plug & Play card */
+		/* the guest may have moved a Plug & Play or PCI card */
 		if (scsi_pnp != NULL && SCSI_PnP::card() != NULL) scsi_pnp->BIOSConfigure(base,irq);
+		if (scsi_pci != NULL && PCI_AM53C974_Device::card() != NULL) scsi_pci->BIOSConfigure(base,irq);
 		return;
 	}
 	SCSI_Destroy();
@@ -1696,15 +2412,39 @@ static void SCSI_OnReset(Section *sec) {
 	const std::string type = section != NULL ? section->Get_string("type") : "none";
 	const bool pnp = type == "aha1520pnp";
 	const bool small = pnp || type == "aha1520";
-	if (!small && type != "aha1542b") return;
-	const char *name = pnp ? "AHA-1520 Plug & Play" : (small ? "AHA-1520" : "AHA-1542B");
+	const bool pci = type == "am53c974";
+	if (!small && !pci && type != "aha1542b") return;
+	const char *name = pci ? "Am53C974" : pnp ? "AHA-1520 Plug & Play" : (small ? "AHA-1520" : "AHA-1542B");
 	if (IS_PC98_ARCH) {
-		LOG_MSG("SCSI: the %s is an ISA card, not available in PC-98 mode",name);
+		LOG_MSG("SCSI: the %s is not available in PC-98 mode",name);
+		return;
+	}
+	if (pci && !has_pcibus_enable()) {
+		LOG_MSG("SCSI: the %s needs the PCI bus ([dosbox] enable pci bus=true)",name);
 		return;
 	}
 	base = (uint16_t)section->Get_hex("iobase");
 	irq = (uint8_t)section->Get_int("irq");
 	const uint8_t dma = (uint8_t)section->Get_int("dma");
+
+	if (pci) {
+		if (scsi_pci == NULL) {
+			PCI_AM53C974_Device *d = new PCI_AM53C974_Device();
+			/* a slot of its own, see AC97_OnPowerOn() */
+			if (RegisterPCIDevice(d,0,11) < 0) {
+				delete d;
+				return;
+			}
+			scsi_pci = d;
+		}
+		if (base != 0) LOG_MSG("SCSI: iobase does not apply to the %s",name);
+		base = PCS_IOBASE;
+		adapter = new AM53C974(base,irq);
+		scsi_pci->BIOSConfigure(base,irq);
+		IDE_SCSI_CreateBus(section,adapter);
+		LOG_MSG("SCSI: AMD %s (PCI) at I/O %04Xh IRQ %u",name,base,irq);
+		return;
+	}
 
 	/* each card has its own addresses, 0 = the default one */
 	const bool fits = small ? (base == 0x340 || base == 0x140) : (base != 0x340 && base != 0x140);

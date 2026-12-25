@@ -1,4 +1,9 @@
 Next version:
+  - [AI] SCSI host adapter emulation: type=am53c974 is an AMD PCscsi
+    (Am53C974) on the PCI bus. Windows 98, 2000 and XP find it by
+    themselves and come with a driver for it, also for Setup of Windows
+    2000 and XP: XP installs from a SCSI CD-ROM to a SCSI hard disk with
+    it. It needs the PCI bus emulation (enable pci bus=true).
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

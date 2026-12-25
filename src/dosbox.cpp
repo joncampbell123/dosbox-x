@@ -6030,7 +6030,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
     {
-        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", nullptr };
+        const char* scsitypes[] = { "none", "aha1542b", "aha1520", "aha1520pnp", "am53c974", nullptr };
         Pstring->Set_values(scsitypes);
         Pstring->SetBasic(true);
     }
@@ -6045,7 +6045,10 @@ void DOSBOX_SetupConfigSections(void) {
             "            Not available in PC-98 mode. The card's BIOS is not emulated.\n"
             "  aha1520pnp: The same as an ISA Plug & Play card (AIC-6360 chip), which Windows 95/98 detects by itself and can\n"
             "            move to another I/O base and IRQ. Needs the ISA Plug & Play emulation (isapnpbios or isapnpport in the\n"
-            "            [cpu] section).");
+            "            [cpu] section).\n"
+            "  am53c974: AMD PCscsi, a PCI bus master. Windows 98, 2000 and XP detect it by themselves, during their\n"
+            "            installation too, and come with a driver, as does Linux. Needs the PCI bus (enable pci bus in the\n"
+            "            [dosbox] section). Not available in PC-98 mode. The card's BIOS is not emulated.");
 
     Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,0);
     {
@@ -6056,7 +6059,8 @@ void DOSBOX_SetupConfigSections(void) {
     Phex->Set_help("I/O base of the SCSI host adapter, 0 for the default.\n"
             "  aha1542b: 330, 334 (default), 230, 234, 130 or 134. The real card's default is 330, which the MPU-401 MIDI\n"
             "            interface uses too.\n"
-            "  aha1520, aha1520pnp: 340 (default) or 140.");
+            "  aha1520, aha1520pnp: 340 (default) or 140.\n"
+            "  am53c974: always the default, the guest can move the card.");
 
     Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
     {
