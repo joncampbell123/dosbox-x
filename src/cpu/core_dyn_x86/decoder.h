@@ -4060,6 +4060,9 @@ restart_prefix:
 			dyn_check_nmirequest();
 			break;
 		case 0xf0:		//LOCK
+			// the look-ahead must not fault, it would leave a half translated block behind:
+			// near the end of the page the normal core runs the instruction
+			if (decode.page.index >= 4096-16) goto illegalopcode;
 			if (CPU_ArchitectureType >= CPU_ARCHTYPE_80186 &&
 				!CPU_LockPrefixValid(decode.code, LockPrefixRead))
 				goto illegalopcode;

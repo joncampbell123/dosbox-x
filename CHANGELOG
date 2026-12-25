@@ -4,6 +4,10 @@ Next version:
     themselves and come with a driver for it, also for Setup of Windows
     2000 and XP: XP installs from a SCSI CD-ROM to a SCSI hard disk with
     it. It needs the PCI bus emulation (enable pci bus=true).
+  - [AI] Dynamic core (dynamic_x86): DOSBox-X crashed when an
+    instruction with a LOCK prefix crossed into a page that was not
+    present, for example during Windows XP Setup. The half translated
+    block stayed in the cache and ran later.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
