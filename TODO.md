@@ -546,6 +546,21 @@ cache stubs 4%. Candidates, largest first:
       the failed starts, and the next start worked as soon as there was one (about 20 ms after the last
       failure). The free DOS memory is the same in good and bad boots.
     - Workaround: wait in the batch file (choice /c:y /t:y,25) before the first Win32 program.
+  - [x] Windows 98: rare blue screen during startup, "fatal exception 0E at 015F:BFF72170" (first seen on
+    dynamic_x86). Found 2026-12-25: a race in the startup code of KERNEL32, no sign of a DOSBox-X bug.
+    - 2 of 398 logged boots, on a busy host: 1 of 257 on dynamic_x86, 1 of 141 on normal.
+    - BFF72170 is the first instruction of a new thread (POP DS from its own stack). The stack is in
+      the private memory of the process, but the thread runs in another memory context: the page
+      directory entry is 00005000 (not present) in the guest's own tables.
+    - The init code (BFFC67DD) creates the memory context of the first process and switches to it
+      (VxD calls 00010006h and 0001000Bh), then calls BFF86411, which is not in memory yet: page
+      fault and disk read. VWIN32 is told the context of the main thread only later (002A000Ch). If
+      another thread runs in between and switches to the system context, VWIN32 can not switch back.
+    - That happened in 5 of 170 boots where the log covers it. In 4 of them a later thread switch
+      put the right context back in time; in the crash there was none before the first CreateThread
+      (stack allocated in the wrong context, thread started in the right one).
+    - Making that disk read 400 ms slower did not cause the crash in 8 boots: the other threads do
+      not run at fixed times. Not seen on a real machine or compared with one.
   - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
     Old software has no reason to use it.
   - [ ] dynamic_x86 (dyn_fpu_dh.h): FSAVE stores the host's last FPU instruction and operand
