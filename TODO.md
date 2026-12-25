@@ -136,10 +136,12 @@ Goal: make the full core compatible enough to run Windows 95.
   raised #PF for a not present page with error code 0 or 4 (reading), the CPU
   gives 2 or 6 (writing), 2026-12-25. CPU_Exception() looks at the instruction.
   Test: PFERR.
-- Found with PFERR: SHLD and SHRD with count 0 do not access their operand on the
-  normal core, the CPU reads and writes it. SHL and the like by an immediate 0 do
-  not write it on the dynamic cores. ARPL writes its operand even if it does not
-  change it, the CPU does not. ARPL in 32-bit code is #UD on core=full.
+- [x] Found with PFERR, 2026-12-25: SHLD and SHRD with count 0 did not access
+  their operand on the normal core, the CPU reads and writes it. SHL and the like
+  by an immediate 0 did not write it on the dynamic cores, and by an immediate 32
+  lost the flags on dynamic_x86. ARPL wrote its operand even if it did not change
+  it, and with a 32-bit operand size cleared the 16 bits above it. ARPL in 32-bit
+  code was #UD on core=full.
 - [x] RDMSR/WRMSR, 2026-12-24.
 - [x] MMX, SSE, SSE2 and FXSAVE/FXRSTOR, 2026-12-24: the full core includes
   core_normal/prefix_0f_mmx.h. MMX of src/tools/cputest gives the same result as
