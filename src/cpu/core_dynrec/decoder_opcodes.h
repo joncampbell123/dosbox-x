@@ -835,8 +835,8 @@ static void dyn_grp3_ev(void) {
 }
 
 
+// the caller has read the ModR/M byte, and leaves the undefined forms to the normal core
 static bool dyn_grp4_eb(void) {
-	dyn_get_modrm();
 	switch (decode.modrm.reg) {
 	case 0x0://INC Eb
 	case 0x1://DEC Eb
@@ -926,8 +926,8 @@ static Bitu dyn_grp4_ev(void) {
 }
 
 
+// the caller has read the ModR/M byte, and leaves LLDT, LTR and the undefined forms to the normal core
 static bool dyn_grp6(void) {
-	dyn_get_modrm();
 	switch (decode.modrm.reg) {
 		case 0x00:	// SLDT
 		case 0x01:	// STR
@@ -940,8 +940,6 @@ static bool dyn_grp6(void) {
 				MOV_REG_WORD16_FROM_HOST_REG(FC_RETOP,decode.modrm.rm);
 			}
 			break;
-		case 0x02:	// LLDT
-		case 0x03:	// LTR
 		case 0x04:	// VERR
 		case 0x05:	// VERW
 			if (decode.modrm.mod<3) {
@@ -952,18 +950,6 @@ static bool dyn_grp6(void) {
 			}
 			gen_extend_word(false,FC_RETOP);
 			switch (decode.modrm.reg) {
-				case 0x02:	// LLDT
-//					if (cpu.cpl) return CPU_PrepareException(EXCEPTION_GP,0);
-					if (cpu.cpl) E_Exit("lldt cpl>0");
-					{ gen_call_function_R(dyn_pf(CPU_LLDT),FC_RETOP); dyn_check_pagefault(); }
-					dyn_check_exception(FC_RETOP);
-					break;
-				case 0x03:	// LTR
-//					if (cpu.cpl) return CPU_PrepareException(EXCEPTION_GP,0);
-					if (cpu.cpl) E_Exit("ltr cpl>0");
-					{ gen_call_function_R(dyn_pf(CPU_LTR),FC_RETOP); dyn_check_pagefault(); }
-					dyn_check_exception(FC_RETOP);
-					break;
 				case 0x04:	// VERR
 					{ gen_call_function_R(dyn_pf(CPU_VERR),FC_RETOP); dyn_check_pagefault(); }
 					break;
@@ -977,8 +963,8 @@ static bool dyn_grp6(void) {
 	return false;
 }
 
+// the caller has read the ModR/M byte, and leaves LGDT, LIDT, INVLPG and the undefined forms to the normal core
 static bool dyn_grp7(void) {
-	dyn_get_modrm();
 	if (decode.modrm.mod<3) {
 		switch (decode.modrm.reg) {
 			case 0x00:	// SGDT
@@ -1001,25 +987,6 @@ static bool dyn_grp7(void) {
 				gen_add_imm(FC_ADDR,2);
 				dyn_write_word(FC_ADDR,FC_RETOP,true);
 				break;
-			case 0x02:	// LGDT
-			case 0x03:	// LIDT
-//				if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
-				if (cpu.pmode && cpu.cpl) IllegalOptionDynrec("lgdt nonprivileged");
-				dyn_fill_ea(FC_ADDR);
-				gen_protect_addr_reg();
-				dyn_read_word(FC_ADDR,FC_OP1,false);
-				gen_extend_word(false,FC_OP1);
-				gen_protect_reg(FC_OP1);
-
-				gen_restore_addr_reg();
-				gen_add_imm(FC_ADDR,2);
-				dyn_read_word(FC_ADDR,FC_OP2,true);
-				if (!decode.big_op) gen_and_imm(FC_OP2,0xffffff);
-
-				gen_restore_reg(FC_OP1);
-				if (decode.modrm.reg==2) gen_call_function_RR(CPU_LGDT,FC_OP1,FC_OP2);
-				else gen_call_function_RR(CPU_LIDT,FC_OP1,FC_OP2);
-				break;
 			case 0x04:	// SMSW
 				gen_call_function_raw(CPU_SMSW);
 				dyn_fill_ea(FC_ADDR);
@@ -1035,12 +1002,6 @@ static bool dyn_grp7(void) {
 				dyn_return(BR_Normal);
 				dyn_closeblock();
 				return true;
-			case 0x07:	// INVLPG
-//				if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
-				if (cpu.pmode && cpu.cpl) IllegalOptionDynrec("invlpg nonprivileged");
-				dyn_fill_ea(FC_ADDR);		// not used, but its SIB byte and displacement must be read
-				gen_call_function_raw(PAGING_ClearTLB);
-				break;
 			default: IllegalOptionDynrec("dyn_grp7_1");
 		}
 	} else {

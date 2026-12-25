@@ -4142,6 +4142,8 @@ restart_prefix:
 				gen_return(BR_CallBack);
 				dyn_closeblock();
 				goto finish_block;
+			default:		// undefined: #UD
+				goto illegalopcode;
 			}
 			break;
 

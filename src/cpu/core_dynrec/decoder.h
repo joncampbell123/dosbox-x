@@ -354,9 +354,15 @@ restart_prefix:
 			switch (dual_code) {
 				case 0x00:
 					if ((reg_flags & FLAG_VM) || (!cpu.pmode)) goto illegalopcode;
+					dyn_get_modrm();
+					// LLDT and LTR check the CPL, which blocks are not keyed on; /6 and /7 are undefined
+					if (decode.modrm.reg==2 || decode.modrm.reg==3 || decode.modrm.reg>5) goto illegalopcode;
 					dyn_grp6();
 					break;
 				case 0x01:
+					dyn_get_modrm();
+					// LGDT, LIDT and INVLPG check the CPL too; /5 and the other register forms are undefined
+					if (decode.modrm.reg!=4 && decode.modrm.reg!=6 && (decode.modrm.reg>1 || decode.modrm.mod==3)) goto illegalopcode;
 					if (dyn_grp7()) goto finish_block;
 					break;
 /*				case 0x02:
@@ -793,6 +799,8 @@ restart_prefix:
 			break;
 
 		case 0xfe:
+			dyn_get_modrm();
+			if (decode.modrm.reg>1 && decode.modrm.reg!=7) goto illegalopcode;	// undefined
 			if (dyn_grp4_eb()) goto finish_block;
 			break;
 		case 0xff:

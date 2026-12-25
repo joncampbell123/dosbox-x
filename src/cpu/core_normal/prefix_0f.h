@@ -100,6 +100,8 @@
 					if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 					PAGING_ClearTLB();
 					break;
+				default:
+					goto illegal_opcode;
 				}
 			} else {
 				GetEArw;

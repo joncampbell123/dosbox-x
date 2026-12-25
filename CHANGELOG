@@ -10,6 +10,12 @@ Next version:
     block stayed in the cache and ran later.
   - [AI] Dynamic core (dynamic_rec): INVLPG with a displacement or SIB
     byte in its address ran the bytes of the address as instructions.
+  - [AI] Dynamic cores: LGDT, LIDT, LLDT, LTR and INVLPG at CPL 1 to 3
+    (for example in virtual 8086 mode) and undefined forms of the opcode
+    groups 0F 00, 0F 01 and FE ended DOSBox-X on dynamic_rec, they raise
+    the exception now. dynamic_x86 ran the operand bytes of undefined FE
+    forms as code. Undefined 0F 01 /5 raises #UD on the normal and
+    dynamic cores.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
