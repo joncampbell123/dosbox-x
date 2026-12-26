@@ -295,6 +295,9 @@ static const char* UnmountHelper(char umount) {
     if (i_drive <= 1)
         FDC_UnassignINT13Disk(i_drive);
 
+    /* A letter from C on is not the BIOS hard disk with the same index: that one may belong to another drive letter */
+    const bool other_disk = i_drive >= 2 && isalpha((unsigned char)umount) && Drives[i_drive] != NULL;
+
     msgget=MSG_Get("PROGRAM_MOUNT_UMOUNT_SUCCESS");
     if (Drives[i_drive]) {
 	const bool partitionMount = Drives[i_drive]->partitionMount;
@@ -328,7 +331,7 @@ static const char* UnmountHelper(char umount) {
 #endif
     }
 
-    if (i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
+    if (!other_disk && i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
         imageDiskList[i_drive]->Release();
         imageDiskList[i_drive] = NULL;
     }
@@ -6720,7 +6723,8 @@ class IMGMOUNT : public Program {
 											}
 										}
 #endif
-								if (i_drive < MAX_DISK_IMAGES && imageDiskList[i_drive]) {
+								/* only A: and B: are the BIOS drives with the same index. Hard disk 3 is not drive D: */
+								if (i_drive < 2 && imageDiskList[i_drive]) {
 									delete imageDiskList[i_drive];
 									imageDiskList[i_drive] = NULL;
 								}
