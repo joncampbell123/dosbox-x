@@ -730,6 +730,32 @@ void IO_CalloutObject::Uninstall() {
     installed=false;
 }
 
+/* Check whether any emulated device responds to the given range of I/O ports.
+ *
+ * A port is claimed if a device installed a handler directly, or if an installed callout covers it.
+ * Callout devices are asked by port only. Whether the callout would decline a specific I/O width is
+ * not considered, since only the device can know what its handlers do when called. */
+bool IO_IsRangeUnclaimed(Bitu port,Bitu range) {
+    assert((port+range) <= IO_MAX);
+    for (Bitu p=port;p < (port+range);p++) {
+        for (unsigned int i=0;i < 3;i++) {
+            const IO_ReadHandler *r = io_readhandlers[i][p];
+            const IO_WriteHandler *w = io_writehandlers[i][p];
+
+            if (r != IO_ReadSlowPath && r != IO_ReadDefault && r != IO_ReadBlocked) return false;
+            if (w != IO_WriteSlowPath && w != IO_WriteDefault && w != IO_WriteBlocked) return false;
+        }
+
+        for (auto &vec : IO_callouts) {
+            for (auto &obj : vec) {
+                if (obj.isInstalled() && obj.MatchPort((uint16_t)p)) return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 void IO_InitCallouts(void) {
     /* make sure each vector has enough for a typical load */
     IO_callouts[IO_callouts_index(IO_TYPE_ISA)].resize(64);

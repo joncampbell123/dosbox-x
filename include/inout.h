@@ -168,6 +168,9 @@ enum IO_Type_t {
 
 void IO_InitCallouts(void);
 
+/* returns true if no emulated device responds to any port in the range */
+bool IO_IsRangeUnclaimed(Bitu port,Bitu range);
+
 typedef uint32_t IO_Callout_t;
 
 static inline constexpr uint32_t IO_Callout_t_comb(const enum IO_Type_t t,const uint32_t idx) {

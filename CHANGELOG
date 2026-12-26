@@ -8,6 +8,16 @@ Next version:
   - macOS: Use MacPorts for Intel builds. (maron2000)
   - Linux: Avoid unnecessary working-directory prompt on startup (rderooy)
   - Bump ESFMu to ver. 1.3.1 (maron2000)
+  - NE2000: The card is now an ISA Plug & Play device, so that Windows 95/98/ME
+    can detect it automatically. It starts with the nicbase and nicirq settings,
+    and the guest OS can move it to other resources if there is a conflict. Can
+    be disabled with "isapnp=false" in the [ne2000] section. If Windows already
+    has a manually added NE2000, remove it in Device Manager first, or set
+    "isapnp=false" to keep using it. (rderooy)
+  - ISA PnP: Fixed the I/O read port remaining at its old address when the guest
+    OS moves it, only accept a new read port in the isolation state, and reset
+    the read port and card select numbers on reboot. Added debug logging.
+    (rderooy)
 
 2026.12.01:
   - Fixed code bug that only enabled EXEPACK handling for OSFREE builds.

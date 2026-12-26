@@ -1951,6 +1951,39 @@ void ISA_PNP_devreg(ISAPnPDevice *x) {
     }
 }
 
+/* The BIOS reports the read port and number of CSNs it assigned at POST through PnP BIOS function 40h.
+ * If the guest OS changed either one and then rebooted, put them back so that the report is correct. */
+static void ISA_PNP_POST_Assign(void) {
+    if (ISA_PNP_WPORT_BIOS != 0) ISA_PNP_WPORT = ISA_PNP_WPORT_BIOS;
+
+    ISA_PNP_selected = NULL;
+    ISA_PNP_KEYMATCH = 0;
+    ISA_PNP_CUR_ADDR = 0;
+    ISA_PNP_CUR_STATE = ISA_PNP_WAIT_FOR_KEY;
+    for (Bitu i=0;i < ISA_PNP_devnext;i++) {
+        if (ISA_PNP_devs[i] != NULL) ISA_PNP_devs[i]->CSN = (unsigned char)(i + 1);
+    }
+}
+
+/* Trace of the ISA PnP configuration sequence, visible with misc=debug in the [log] section */
+static unsigned int ISA_PNP_res_read = 0; /* bytes of resource data read since the last wake or control command */
+
+static void ISA_PNP_trace(const char *what,const unsigned int val) {
+    char card[40] = "no card";
+
+    if (ISA_PNP_selected != NULL) {
+        const unsigned char *id = ISA_PNP_selected->ident;
+        snprintf(card,sizeof(card),"card %02x%02x%02x%02x CSN=%u",id[0],id[1],id[2],id[3],(unsigned int)ISA_PNP_selected->CSN);
+    }
+
+    if (ISA_PNP_res_read != 0) {
+        LOG(LOG_MISC,LOG_DEBUG)("ISA PnP: guest read %u bytes of resource data",ISA_PNP_res_read);
+        ISA_PNP_res_read = 0;
+    }
+
+    LOG(LOG_MISC,LOG_DEBUG)("ISA PnP: %s %02x (%s)",what,val,card);
+}
+
 static Bitu isapnp_read_port(Bitu port,Bitu /*iolen*/) {
     (void)port;//UNUSED
     Bitu ret=0xff;
@@ -1976,6 +2009,7 @@ static Bitu isapnp_read_port(Bitu port,Bitu /*iolen*/) {
                break;
         case 0x04:  /* read resource data */
                if (ISA_PNP_selected) {
+                   ISA_PNP_res_read++;
                    if (ISA_PNP_selected->resource_ident < 9)
                        ret = ISA_PNP_selected->ident[ISA_PNP_selected->resource_ident++];              
                    else {
@@ -2043,10 +2077,16 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
         switch (ISA_PNP_CUR_ADDR) {
             case 0x00: {    /* RD_DATA */
                 unsigned int np = ((val & 0xFF) << 2) | 3;
-                if (np != ISA_PNP_WPORT) {
+                ISA_PNP_trace("set read port",(unsigned int)val);
+                /* The specification only allows this in the isolation state. Cards ignore it otherwise. */
+                if (ISA_PNP_CUR_STATE != ISA_PNP_ISOLATE || ISA_PNP_selected == NULL) {
+                    if (np != ISA_PNP_WPORT)
+                        LOG(LOG_MISC,LOG_DEBUG)("ISA PnP: read port change to 0x%03X ignored, no card in isolation state",np);
+                }
+                else if (np != ISA_PNP_WPORT) {
                     if (ISAPNP_PNP_READ_PORT != NULL) {
-                        ISAPNP_PNP_READ_PORT = NULL;
                         delete ISAPNP_PNP_READ_PORT;
+                        ISAPNP_PNP_READ_PORT = NULL;
                     }
 
                     if (np >= 0x200 && np <= 0x3FF) { /* allowable port I/O range according to spec */
@@ -2070,6 +2110,7 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
                 }
             } break;
             case 0x02:  /* config control */
+                   ISA_PNP_trace("config control",(unsigned int)val);
                    if (val & 4) {
                        /* ALL CARDS RESET CSN to 0 */
                        for (i=0;i < MAX_ISA_PNP_DEVICES;i++) {
@@ -2087,6 +2128,9 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
                            ISA_PNP_devs[i]->resource_data_pos = 0;
                        }
                    }
+                   /* Cards waiting for the key ignore everything until the key is sent and they are woken up again.
+                    * Without this, stray writes to A79h could reconfigure the last card that was selected. */
+                   if (val & 2) ISA_PNP_selected = NULL;
                    break;
             case 0x03: {    /* wake[CSN] */
                 ISA_PNP_selected = NULL;
@@ -2098,13 +2142,18 @@ void isapnp_write_port(Bitu port,Bitu val,Bitu /*iolen*/) {
                         ISA_PNP_selected->wakecsn(val);
                     }
                 }
+                ISA_PNP_trace("wake",(unsigned int)val);
                 if (val == 0)
                     ISA_PNP_CUR_STATE = ISA_PNP_ISOLATE;
                 else
                     ISA_PNP_CUR_STATE = ISA_PNP_CONFIG;
                 } break;
             case 0x06:  /* card select number */
-                if (ISA_PNP_selected) ISA_PNP_selected->CSN = val;
+                ISA_PNP_trace("assign CSN",(unsigned int)val);
+                if (ISA_PNP_selected) {
+                    ISA_PNP_selected->CSN = val;
+                    ISA_PNP_CUR_STATE = ISA_PNP_CONFIG; /* isolated card moves to configuration state */
+                }
                 break;
             case 0x07:  /* logical device number */
                 if (ISA_PNP_selected) ISA_PNP_selected->select_logical_device(val);
@@ -10927,6 +10976,7 @@ private:
 
         // ISA Plug & Play I/O ports
         if (!IS_PC98_ARCH && ISAPNPPORT) {
+            ISA_PNP_POST_Assign();
             ISAPNP_PNP_ADDRESS_PORT = new IO_WriteHandleObject;
             ISAPNP_PNP_ADDRESS_PORT->Install(0x279,isapnp_write_port,IO_MB);
             ISAPNP_PNP_DATA_PORT = new IO_WriteHandleObject;

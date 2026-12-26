@@ -188,7 +188,8 @@ typedef struct {
 
     // ne2k internal state
   uint32_t base_address;
-  int    base_irq;
+  int    base_irq;               // 0 = none assigned
+  bool   active;                 // false = deactivated through ISA PnP
   int    tx_timer_index;
   int    tx_timer_active;
 } bx_ne2k_t;
@@ -201,6 +202,11 @@ public:
   virtual ~bx_ne2k_c(void);
   virtual void init(void);
   virtual void reset(unsigned type);
+
+  void raise_irq(void);
+  void lower_irq(void);
+  bool irq_pending(void) const;
+  void set_resources(uint32_t base, int irq, bool active);
 
 public:
   bx_ne2k_t s;

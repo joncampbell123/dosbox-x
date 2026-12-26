@@ -14,6 +14,8 @@
 #include "setup.h"
 #include "control.h"
 #include "hardware.h"
+#include "bios.h"
+#include "mem.h"
 
 #ifdef WIN32
 # include <winsock.h>
@@ -195,6 +197,7 @@ bx_ne2k_c* theNE2kDevice = NULL;
   
 bx_ne2k_c::bx_ne2k_c(void)
 {
+  memset(&s, 0, sizeof(s)); // no interrupts pending, not active
   s.tx_timer_index = BX_NULL_TIMER_HANDLE;
 }
 
@@ -202,6 +205,49 @@ bx_ne2k_c::bx_ne2k_c(void)
 bx_ne2k_c::~bx_ne2k_c(void)
 {
   // nothing for now
+}
+
+//
+// IRQ line. A card that is deactivated through ISA PnP, or that has
+// not been assigned an IRQ, is not connected to the interrupt controller.
+//
+void
+bx_ne2k_c::raise_irq(void)
+{
+  if (s.active && s.base_irq != 0) PIC_ActivateIRQ((unsigned int)s.base_irq);
+}
+
+void
+bx_ne2k_c::lower_irq(void)
+{
+  if (s.active && s.base_irq != 0) PIC_DeActivateIRQ((unsigned int)s.base_irq);
+}
+
+// true if there is an interrupt condition that is not masked
+bool
+bx_ne2k_c::irq_pending(void) const
+{
+  return (s.ISR.pkt_rx    && s.IMR.rx_inte)    ||
+         (s.ISR.pkt_tx    && s.IMR.tx_inte)    ||
+         (s.ISR.rx_err    && s.IMR.rxerr_inte) ||
+         (s.ISR.tx_err    && s.IMR.txerr_inte) ||
+         (s.ISR.overwrite && s.IMR.overw_inte) ||
+         (s.ISR.cnt_oflow && s.IMR.cofl_inte)  ||
+         (s.ISR.rdma_done && s.IMR.rdma_inte);
+}
+
+// Change resources. The IRQ line is only touched if this card is driving it,
+// because the IRQ being moved away from may be in use by another device.
+void
+bx_ne2k_c::set_resources(uint32_t base, int irq, bool active)
+{
+  const bool pending = irq_pending();
+
+  if (pending) lower_irq();
+  s.base_address = base;
+  s.base_irq = irq;
+  s.active = active;
+  if (pending) raise_irq();
 }
 
 //
@@ -252,7 +298,7 @@ bx_ne2k_c::reset(unsigned type)
     BX_NE2K_THIS s.CR.rdma_cmd  = 4;
   BX_NE2K_THIS s.ISR.reset    = 1;
   BX_NE2K_THIS s.DCR.longaddr = 1;
-  PIC_DeActivateIRQ((unsigned int)s.base_irq);
+  lower_irq();
   //DEV_pic_lower_irq(BX_NE2K_THIS s.base_irq);
 }
 
@@ -330,7 +376,7 @@ bx_ne2k_c::write_cr(uint32_t value)
 			// Generate an interrupt if not masked and not one in progress
 			if (BX_NE2K_THIS s.IMR.tx_inte && !BX_NE2K_THIS s.ISR.pkt_tx) {
 				//LOG_MSG("tx complete interrupt");
-				PIC_ActivateIRQ((unsigned int)s.base_irq);
+				raise_irq();
 			}
 			BX_NE2K_THIS s.ISR.pkt_tx = 1;
 		}
@@ -422,7 +468,7 @@ bx_ne2k_c::write_cr(uint32_t value)
       BX_NE2K_THIS s.remote_bytes == 0) {
     BX_NE2K_THIS s.ISR.rdma_done = 1;
     if (BX_NE2K_THIS s.IMR.rdma_inte) {
-		PIC_ActivateIRQ((unsigned int)s.base_irq);
+		raise_irq();
       //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
     }
   }
@@ -536,7 +582,7 @@ bx_ne2k_c::asic_read(uint32_t offset, unsigned int io_len)
 	if (BX_NE2K_THIS s.remote_bytes == 0) {
 	    BX_NE2K_THIS s.ISR.rdma_done = 1;
 	    if (BX_NE2K_THIS s.IMR.rdma_inte) {
-			PIC_ActivateIRQ((unsigned int)s.base_irq);
+			raise_irq();
 		//DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
 		}
 	}
@@ -585,7 +631,7 @@ bx_ne2k_c::asic_write(uint32_t offset, uint32_t value, unsigned io_len)
     if (BX_NE2K_THIS s.remote_bytes == 0) {
       BX_NE2K_THIS s.ISR.rdma_done = 1;
       if (BX_NE2K_THIS s.IMR.rdma_inte) {
-	  PIC_ActivateIRQ((unsigned int)s.base_irq);
+	  raise_irq();
 	  //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
       }
     }
@@ -782,7 +828,7 @@ bx_ne2k_c::page0_write(uint32_t offset, uint32_t value, unsigned io_len)
               (unsigned int)(BX_NE2K_THIS s.IMR.tx_inte    << 1u) |
               (unsigned int)(BX_NE2K_THIS s.IMR.rx_inte));
     if (value == 0)
-	  PIC_DeActivateIRQ((unsigned int)s.base_irq);
+	  lower_irq();
       //DEV_pic_lower_irq(BX_NE2K_THIS s.base_irq);
     break;
 
@@ -902,10 +948,10 @@ bx_ne2k_c::page0_write(uint32_t offset, uint32_t value, unsigned io_len)
 
       if((value & value2 & 0x7f) != 0) {
           LOG_MSG("NE2000 IMR write: IRQ reasserted");
-          PIC_ActivateIRQ((unsigned int)s.base_irq);
+          raise_irq();
       }
       else
-          PIC_DeActivateIRQ((unsigned int)s.base_irq);
+          lower_irq();
       break;
   }
   default:
@@ -1160,19 +1206,19 @@ bx_ne2k_c::page2_write(uint32_t offset, uint32_t value, unsigned io_len)
 uint32_t
 bx_ne2k_c::page3_read(uint32_t offset, unsigned int io_len)
 {
-    (void)offset;//UNUSED
     (void)io_len;//UNUSED
-  BX_PANIC(("page 3 read attempted"));
-  return (0);
+  // Not a page that the DP8390 has, but the RTL8019 does, and the ISA PnP ID may
+  // cause the guest to load a driver or utility that looks there. Do not halt emulation.
+  BX_INFO("page 3 read attempted, offset %0x", offset);
+  return (0xff);
 }
 
 void
 bx_ne2k_c::page3_write(uint32_t offset, uint32_t value, unsigned io_len)
 {
     (void)value;//UNUSED
-    (void)offset;//UNUSED
     (void)io_len;//UNUSED
-  BX_PANIC(("page 3 write attempted"));
+  BX_INFO("page 3 write attempted, offset %0x", offset); // see page3_read
 }
 
 //
@@ -1194,7 +1240,7 @@ bx_ne2k_c::tx_timer(void)
   // Generate an interrupt if not masked and not one in progress
   if (BX_NE2K_THIS s.IMR.tx_inte && !BX_NE2K_THIS s.ISR.pkt_tx) {
 		//LOG_MSG("tx complete interrupt");
-	  PIC_ActivateIRQ((unsigned int)s.base_irq);
+	  raise_irq();
     //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
   } //else 	  LOG_MSG("no tx complete interrupt");
   BX_NE2K_THIS s.ISR.pkt_tx = 1;
@@ -1376,6 +1422,8 @@ bx_ne2k_c::rx_frame(const void *buf, unsigned io_len)
   unsigned char *startptr;
   static unsigned char bcast_addr[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
 
+  if (!BX_NE2K_THIS s.active) return; // deactivated through ISA PnP
+
   if (CaptureState & CAPTURE_NETWORK) Capture_WritePacket(false/*send*/,pktbuf,io_len);
 
   if(io_len != 60) {
@@ -1494,7 +1542,7 @@ bx_ne2k_c::rx_frame(const void *buf, unsigned io_len)
 
   if (BX_NE2K_THIS s.IMR.rx_inte) {
 	//LOG_MSG("packet rx interrupt");
-	  PIC_ActivateIRQ((unsigned int)s.base_irq);
+	  raise_irq();
     //DEV_pic_raise_irq(BX_NE2K_THIS s.base_irq);
   } //else LOG_MSG("no packet rx interrupt");
 
@@ -1615,17 +1663,146 @@ void NE2K_IncomingIPX(const unsigned char *buf,unsigned int len) {
 #endif
 
 extern std::string niclist;
+extern bool ISAPNPPORT;
+
+/* 32-bit I/O is declined, so that it is carried out as two 16-bit I/O cycles like any other ISA device */
+static IO_ReadHandler* ne2k_cb_port_r(IO_CalloutObject &co,Bitu port,Bitu iolen) {
+	(void)co;
+	(void)port;
+	return iolen <= 2 ? dosbox_read : NULL;
+}
+
+static IO_WriteHandler* ne2k_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen) {
+	(void)co;
+	(void)port;
+	return iolen <= 2 ? dosbox_write : NULL;
+}
 
 class NE2K: public Module_base {
+public:
+	static constexpr unsigned int io_count = 0x20;
+
+	/* I/O base addresses offered through ISA PnP: every multiple of 20h in this range that is not in use
+	 * by another emulated device at power on. The guest OS cannot be relied on to avoid the other devices
+	 * by itself, because it may not have detected the non-PnP ones yet, especially during installation. */
+	static constexpr unsigned int pnp_io_min = 0x220;
+	static constexpr unsigned int pnp_io_max = 0x380;
+
+	/* IRQs offered through ISA PnP. This is the set that the RTL8019 supports, split up so that the
+	 * ones normally taken by COM ports, sound cards, PS/2 mouse and IDE are considered last. */
+	static constexpr uint16_t pnp_irq_first = (1u << 9) | (1u << 10) | (1u << 11);
+	static constexpr uint16_t pnp_irq_last = (1u << 3) | (1u << 4) | (1u << 5) | (1u << 12) | (1u << 15);
+
 private:
 	// Data
-	IO_ReadHandleObject ReadHandler8[0x20];
-	IO_WriteHandleObject WriteHandler8[0x20];
-	IO_ReadHandleObject ReadHandler16[0x10];
-	IO_WriteHandleObject WriteHandler16[0x10];
+	IO_Callout_t iocallout = IO_Callout_t_none;
+	uint32_t io_installed = 0;	// base address that currently responds to I/O, 0 if none
+
+	// resources from dosbox-x.conf, used at power on
+	uint32_t cfg_base = 0;
+	int cfg_irq = 0;
+
+	// resources as programmed into the ISA PnP registers, not necessarily valid
+	uint32_t pnp_base = 0;
+	int pnp_irq = 0;
+	bool pnp_active = true;
+	uint32_t pnp_io_free = 0;	// bit N: pnp_io_min + (N * 20h) can be used
+
+	void unmap_io(void) {
+		if (iocallout != IO_Callout_t_none) IO_FreeCallout(iocallout);
+		iocallout = IO_Callout_t_none;
+		io_installed = 0;
+	}
+
+	void map_io(const uint32_t base) {
+		if (base == io_installed) return;
+
+		unmap_io();
+		if (base == 0) return;
+
+		iocallout = IO_AllocateCallout(IO_TYPE_ISA);
+		if (iocallout == IO_Callout_t_none) E_Exit("Failed to get NE2000 IO callout handle");
+
+		IO_CalloutObject *obj = IO_GetCallout(iocallout);
+		if (obj == NULL) E_Exit("Failed to get NE2000 IO callout");
+		obj->Install(base,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(io_count)),ne2k_cb_port_r,ne2k_cb_port_w);
+		IO_PutCallout(obj);
+		io_installed = base;
+	}
+
+	void find_free_io(void) {
+		pnp_io_free = 0;
+		for (unsigned int i=0,base=pnp_io_min;base <= pnp_io_max;i++,base += io_count) {
+			if (base == 0x260) continue; // contains 279h, the ISA PnP address port
+			if (IO_IsRangeUnclaimed(base,io_count)) pnp_io_free |= 1u << i;
+		}
+	}
+
+	/* connect the card to the bus according to the ISA PnP registers */
+	void apply_resources(void) {
+		const bool io_ok = pnp_active && valid_base(pnp_base);
+		const bool irq_ok = valid_irq(pnp_irq);
+
+		map_io(io_ok ? pnp_base : 0);
+		theNE2kDevice->set_resources(pnp_base,irq_ok ? pnp_irq : 0,pnp_active);
+	}
 
 public:
 	bool load_success;
+
+	bool valid_base(const uint32_t base) const {
+		if (base == cfg_base) return true;
+		if (base < pnp_io_min || base > pnp_io_max || (base % io_count) != 0) return false;
+		return (pnp_io_free >> ((base - pnp_io_min) / io_count)) & 1u;
+	}
+
+	bool valid_irq(const int irq) const {
+		return irq == cfg_irq || ((((unsigned int)pnp_irq_first | pnp_irq_last) >> irq) & 1u);
+	}
+
+	uint32_t get_cfg_base(void) const { return cfg_base; }
+	int get_cfg_irq(void) const { return cfg_irq; }
+
+	uint32_t get_base(void) const { return pnp_base; }
+	int get_irq(void) const { return pnp_irq; }
+	bool get_active(void) const { return pnp_active; }
+
+	void set_base(const uint32_t base) {
+		pnp_base = base;
+		apply_resources();
+	}
+
+	void set_irq(const int irq) {
+		pnp_irq = (irq == 2) ? 9 : irq; // same pin of the ISA slot
+		apply_resources();
+	}
+
+	void set_active(const bool active) {
+		if (active)
+			LOG_MSG("NE2000: ISA PnP activated card, Base=0x%x irq=%d%s",(unsigned int)pnp_base,pnp_irq,
+				(valid_base(pnp_base) && valid_irq(pnp_irq)) ? "" : " (not supported)");
+		else
+			LOG_MSG("NE2000: ISA PnP deactivated card, it does not respond until it is activated again");
+
+		pnp_active = active;
+		apply_resources();
+	}
+
+	/* go back to the resources in dosbox-x.conf */
+	void restore_resources(void) {
+		pnp_base = cfg_base;
+		pnp_irq = cfg_irq;
+		pnp_active = true;
+		apply_resources();
+	}
+
+	/* the reset line of the ISA bus */
+	void bus_reset(void) {
+		PIC_RemoveEvents(NE2000_TX_Event);
+		theNE2kDevice->reset(BX_RESET_HARDWARE);
+		restore_resources();
+	}
+
 	NE2K(Section* configuration):Module_base(configuration) {
 		Section_prop * section=static_cast<Section_prop *>(configuration);
 
@@ -1687,23 +1864,22 @@ public:
 		theNE2kDevice = new bx_ne2k_c ();
 		memcpy(theNE2kDevice->s.physaddr, mac, 6);
 
-		theNE2kDevice->s.base_address=(uint32_t)base;
-		theNE2kDevice->s.base_irq=(int)irq;
+		cfg_base = (uint32_t)base;
+		cfg_irq = (int)irq;
 
+		find_free_io(); // must happen before the card itself takes any I/O ports
+
+		theNE2kDevice->set_resources(cfg_base,cfg_irq,true);
 		theNE2kDevice->init();
 
 		// install I/O-handlers and timer
-		for(Bitu i = 0; i < 0x20; i++) {
-			ReadHandler8[i].Install((i+theNE2kDevice->s.base_address),
-				dosbox_read,IO_MB|IO_MW);
-			WriteHandler8[i].Install((i+theNE2kDevice->s.base_address),
-				dosbox_write,IO_MB|IO_MW);
-		}
+		restore_resources();
 		TIMER_AddTickHandler(NE2000_Poller);
 		addne2k = true;
 	}
 	
 	~NE2K() {
+		unmap_io();
 		if (ethernet) delete ethernet;
 		ethernet = nullptr;
 		if (theNE2kDevice) delete theNE2kDevice;
@@ -1715,6 +1891,111 @@ public:
 };
 
 static NE2K* test = NULL;
+
+/* ISA Plug & Play interface of the card. The card itself owns the resources, this only provides access to them.
+ *
+ * The identity is that of the Realtek RTL8019, an ISA PnP NE2000 clone. NETNOVEL.INF of Windows 95 lists that
+ * ID and installs the regular NE2000 driver for it. An OS that does not know the ID can use the compatible ID,
+ * PNP80D6 "NE2000 Compatible".
+ *
+ * Only the ISA PnP side of the RTL8019 is present. There are no RTL8019 specific registers. */
+class NE2K_PnP : public ISAPnPDevice {
+	public:
+		NE2K_PnP() : ISAPnPDevice() {
+			host_writed(ident+0,ISAPNP_ID('R','T','L',0x8,0x0,0x1,0x9)); /* RTL8019 */
+			/* No serial number. Do not use the MAC address, which by default is different on every run,
+			 * and would cause Windows to install the card as new hardware every time. */
+			host_writed(ident+4,0xFFFFFFFFUL);
+			checksum_ident();
+
+			alloc(512 - 9/*ident*/);
+			begin_write_res();
+			write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
+			write_Identifier_String("NE2000 PLUG & PLAY ETHERNET CARD");
+			write_Logical_Device_ID('R','T','L',0x8,0x0,0x1,0x9);
+			write_Compatible_Device_ID('P','N','P',0x8,0x0,0xD,0x6); /* NE2000 compatible */
+
+			/* first choice: exactly what dosbox-x.conf says. If only the IRQ is a problem, keep the I/O base. */
+			const uint16_t base = (uint16_t)test->get_cfg_base();
+			write_choice(DependentFunctionConfig::PreferredDependentConfiguration,irq2mask(test->get_cfg_irq()),base,base);
+			write_choice(DependentFunctionConfig::AcceptableDependentConfiguration,NE2K::pnp_irq_first,base,base);
+			/* otherwise, anything else that is possible */
+			write_choices(DependentFunctionConfig::AcceptableDependentConfiguration,NE2K::pnp_irq_first);
+			write_choices(DependentFunctionConfig::SubOptimalDependentConfiguration,NE2K::pnp_irq_last);
+			write_End_Dependent_Functions();
+			end_write_res();
+		}
+
+		void config(Bitu val) override {
+			if ((val & 1) && test != NULL) test->restore_resources();
+		}
+
+		uint8_t read(Bitu addr) override {
+			if (test == NULL) return 0x00;
+
+			switch (addr) {
+				case 0x30: return test->get_active() ? 0x01 : 0x00;
+				case 0x60: return (uint8_t)(test->get_base() >> 8u);
+				case 0x61: return (uint8_t)(test->get_base() & 0xFFu);
+				case 0x70: return (uint8_t)test->get_irq();
+				case 0x71: return test->get_irq() != 0 ? 0x02 : 0x00; /* active high, edge triggered */
+				case 0x74: case 0x75: return 0x04; /* no DMA channel */
+				default: break;
+			}
+
+			return 0x00;
+		}
+
+		void write(Bitu addr,Bitu val) override {
+			if (test == NULL) return;
+
+			LOG(LOG_MISC,LOG_DEBUG)("NE2000: ISA PnP register %02x = %02x",(unsigned int)addr,(unsigned int)val);
+
+			switch (addr) {
+				case 0x30: test->set_active((val & 1) != 0); break;
+				case 0x60: test->set_base((test->get_base() & 0x00FFu) | (uint32_t)((val & 0xFFu) << 8u)); break;
+				case 0x61: test->set_base((test->get_base() & 0xFF00u) | (uint32_t)(val & 0xE0u)); break;
+				case 0x70: test->set_irq((int)(val & 0x0Fu)); break;
+				default: break;
+			}
+		}
+
+	private:
+		void write_choice(const DependentFunctionConfig cfg,const uint16_t irqs,const uint16_t io_min,const uint16_t io_max) {
+			write_Dependent_Function_Start(cfg,true);
+			write_IO_Port(io_min,io_max,/*count*/NE2K::io_count,/*align*/NE2K::io_count);
+			write_IRQ_Format(irqs,IRQFormatInfo_HighTrueEdgeSensitive);
+		}
+
+		/* one choice for each run of consecutive I/O base addresses that are available */
+		void write_choices(const DependentFunctionConfig cfg,const uint16_t irqs) {
+			unsigned int base = NE2K::pnp_io_min;
+
+			while (base <= NE2K::pnp_io_max) {
+				if (!test->valid_base(base)) {
+					base += NE2K::io_count;
+					continue;
+				}
+
+				const unsigned int first = base;
+				while (base <= NE2K::pnp_io_max && test->valid_base(base)) base += NE2K::io_count;
+				write_choice(cfg,irqs,(uint16_t)first,(uint16_t)(base - NE2K::io_count));
+			}
+		}
+};
+
+static void NE2K_RegisterPnP(void) {
+	const Section_prop *section = static_cast<Section_prop *>(control->GetSection("ne2000"));
+
+	if (!ISAPNPPORT || !section->Get_bool("isapnp")) return;
+
+	if (test->get_cfg_base() == 0x260) {
+		LOG_MSG("NE2000: ISA PnP is not available with nicbase=260 because it overlaps the ISA PnP port 279h");
+		return;
+	}
+
+	ISA_PNP_devreg(new NE2K_PnP()); // freed by the ISA PnP emulation
+}
 
 bool NE2K_IsInit(void) {
 	return (test != NULL) && (theNE2kDevice != NULL) && (ethernet != NULL);;
@@ -1754,6 +2035,13 @@ void NE2K_OnReset(Section* sec) {
 			delete test;
 			test = NULL;
 		}
+		else {
+			NE2K_RegisterPnP();
+		}
+	}
+	else if (test != NULL) {
+		/* Guest reboot. The guest OS may have moved the card. */
+		test->bus_reset();
 	}
 }
 

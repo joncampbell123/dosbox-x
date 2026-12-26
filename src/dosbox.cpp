@@ -5276,6 +5276,12 @@ void DOSBOX_SetupConfigSections(void) {
     Pint->Set_help("The interrupt it uses. Note serial2 uses IRQ3 as default.");
     Pint->SetBasic(true);
 
+    Pbool = secprop->Add_bool("isapnp", Property::Changeable::WhenIdle, true);
+    Pbool->Set_help("Make the NE2000 board an ISA Plug & Play device, so that Windows 95/98/ME can detect it automatically.\n"
+        "The board starts with the base address and interrupt specified above. A Plug & Play OS can move it elsewhere if there is\n"
+        "a resource conflict, until the next reboot. This requires isapnpport to be enabled in the [cpu] section.");
+    Pbool->SetBasic(true);
+
     Pstring = secprop->Add_string("macaddr", Property::Changeable::WhenIdle,"random");
     Pstring->Set_help("The MAC address the emulator will use for its network adapter.\n"
         "If you have multiple DOSBox-Xes running on the same network,\n"
