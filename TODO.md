@@ -287,8 +287,7 @@ src/tools/cputest.
     KVM_INTERRUPT (CPU_QueuedIRQ until KVM takes it), so the CPU itself uses the 64-bit IDT, the TSS and the IST.
     Linear accesses of DOSBox-X below 4 GB go through the 4-level tables (PAGING_LoadPDPTEs), PAGING_LongTranslate
     does any address. Checked with LONG.COM and Linux 6.18 (64-bit, with 32-bit programs) against QEMU.
-    Left for later stages: 3DNow! is #UD in long mode on a host without it although CPUID has it, and the debugger
-    shows only the low halves of the registers and wrong code (it can stop, step one instruction and go on). Planar VGA
+    Left for later stages: 3DNow! is #UD in long mode on a host without it although CPUID has it. Planar VGA
     stays on KVM in long mode.
     Not tested: 64-bit Windows (no install medium here), an Intel host.
   - [x] Stage 3: an interpreter for 64-bit code, src/cpu/core_long.cpp and core_long/. It is the decoder while EFER.LMA
@@ -301,7 +300,14 @@ src/tools/cputest.
     chain RIP -> TLB -> fetch pointer -> length of the instruction, no single hot spot is left.
     Not there: SYSENTER frames for Intel CPUs, PCIDs, 1 GB pages, CMPXCHG16B, LAHF/SAHF in 64-bit code (the first
     Opteron does not have them; under KVM a later host does).
-  - [ ] Stage 4: the debugger, stage 5: local APIC and I/O APIC, stage 6: dynamic core for x86-64 hosts.
+  - [x] Stage 4: the debugger, src/debug/debug_long.h: everything that is different while EFER.LMA is set is in LongMode()
+    parts, addresses are 64-bit in all of debug.cpp. Stepping, breakpoints and logs run in the 64-bit interpreter on all
+    cores, with core=kvm also (the vCPU's own single step ran over INT n and exceptions instead of into them).
+    Checked on normal, dynamic_x86 and kvm, with and without heavy debugging, and in 64-bit Linux.
+    Not there: debugger variables (IV) above 4 GB, a call stack or symbols, CPUSTATE shows the low halves.
+    KVM only sets bits in interrupt_bitmap of the synchronized registers (kvm_run->s.regs), and never clears them:
+    registers written back delivered an old interrupt again. KVM_ClearIRQBitmap() is needed at every read of them.
+  - [ ] Stage 5: local APIC and I/O APIC, stage 6: dynamic core for x86-64 hosts.
   - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
     reads it on every AMD CPU so early that a #GP ends in a double fault (bug check 7F, 8).
   - KVM on a host without 3DNow!: a guest that loads a new interrupt table and runs 3DNow! instructions before
