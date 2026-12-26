@@ -2687,7 +2687,8 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring = secprop->Add_path("pc-88 rom",Property::Changeable::WhenIdle,"");
     Pstring->Set_help("Path to a file with the ROMs of a PC-8801 (112KB: N88-BASIC, N-BASIC, the four extension ROMs and the disk\n"
                       "unit's ROM, as PC88.ROM of PC-88 emulators). It is for BOOT with PC-88 disk images (2D .D88), which\n"
-                      "needs machine=pc98 and cputype=v20. If empty, PC88.ROM in the current directory is used if there is one.");
+                      "needs machine=pc98 and cputype=v20. If empty, PC88.ROM in the current directory is used if there is one,\n"
+                      "or else the ROMs that are built in. These have no BASIC, but run most games that do not need it.");
 
     Pstring = secprop->Add_string("pc-88 mode",Property::Changeable::WhenIdle,"v2");
     Pstring->Set_values(pc88modes);

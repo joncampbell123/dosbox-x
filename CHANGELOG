@@ -288,9 +288,14 @@ Next version:
     ROM, YM2203, beeper, keyboard, joysticks and save states. If BOOT
     gets several images, the second one goes into the other drive.
   - [AI] New settings in [pc98]: "pc-88 rom" is the path to a file with
-    the ROMs of a PC-8801, which are needed (default: PC88.ROM in the
-    current directory), and "pc-88 mode" is its mode switch (v2, v1h,
-    v1s, n). The speed does not depend on "cycles".
+    the ROMs of a PC-8801 (default: PC88.ROM in the current directory),
+    and "pc-88 mode" is its mode switch (v2, v1h, v1s, n). The speed
+    does not depend on "cycles".
+  - [AI] PC-88 games: without a file with the ROMs of a PC-8801, BOOT
+    uses ROMs that are built into DOSBox-X. They start the disk and have
+    the routines that games use, but not the BASIC of the machine. About
+    half of the games run with them. Those that need BASIC end with a
+    message, and need the file.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

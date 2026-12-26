@@ -11117,7 +11117,7 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_BOOT_SWAP_ALREADY","Multiple disk images specified and another drive is already connected to the swap list");
     MSG_Add("PROGRAM_BOOT_NOT_SPECIFIED","No images specified");
     MSG_Add("PROGRAM_BOOT_IS_PC88","The D88 image appears to target PC-88 and cannot be booted.\nPC-88 disks boot with machine=pc98 and cputype=v20.\n");
-    MSG_Add("PROGRAM_BOOT_PC88_ROM","This is a PC-88 disk. It needs the ROMs of a PC-8801 in one file of 112KB:\nset \"pc-88 rom\" in the [pc98] section to its path.\n");
+    MSG_Add("PROGRAM_BOOT_PC88_ROM","The file with the ROMs of a PC-8801 cannot be used: \"pc-88 rom\" in the [pc98]\nsection has to be the path of a file of 112KB, or empty for the built-in ROMs.\n");
     MSG_Add("PROGRAM_BOOT_PC88","Booting PC-88 disk from drive %c...\n");
     MSG_Add("PROGRAM_BOOT_BPS_TOOLARGE","Bytes/sector too large");
     MSG_Add("PROGRAM_BOOT_DRIVE_READERROR","Error reading drive");

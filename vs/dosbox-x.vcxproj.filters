@@ -2403,6 +2403,9 @@
     <ClInclude Include="..\include\pc88.h">
       <Filter>Includes</Filter>
     </ClInclude>
+    <ClInclude Include="..\include\pc88_rom.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
     <ClInclude Include="..\include\z80.h">
       <Filter>Includes</Filter>
     </ClInclude>

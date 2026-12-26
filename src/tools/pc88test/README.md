@@ -4,13 +4,13 @@ Runs a PC-88 disk in the PC-8801 of DOSBox-X (`src/hardware/pc88.cpp`) without D
 window, about 25 times as fast as the real machine, and writes the picture to a file.
 
     g++ -O3 -std=c++11 -I../../../include pc88test.cpp ../../hardware/pc88.cpp ../../cpu/core_z80.cpp -o pc88test
-    ./pc88test -rom PC88.ROM -font ANEX86.BMP -frames 2800 -out game disk1.d88 disk2.d88
+    ./pc88test -font ANEX86.BMP -frames 2800 -out game disk1.d88 disk2.d88
 
 `disk.d88#1` is the second image of a file with several. Nothing is written to the image files.
 
 | Option | |
 |---|---|
-| -rom file | the ROMs, 112 KB, see below (not included) |
+| -rom file | the ROMs, 112 KB, see below. Without: the built-in ROMs, which have no BASIC |
 | -font file | the PC-98 font as an Anex86 bitmap, for text and as kanji ROM |
 | -mode v2, v1h, v1s, n | the mode switch |
 | -frames n | how long to run, 62 frames are about a second |

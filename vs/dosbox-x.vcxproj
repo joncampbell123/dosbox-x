@@ -1827,6 +1827,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\include\ahci.h" />
     <ClInclude Include="..\include\usb.h" />
     <ClInclude Include="..\include\pc88.h" />
+    <ClInclude Include="..\include\pc88_rom.h" />
     <ClInclude Include="..\include\z80.h" />
     <ClInclude Include="..\include\informational.h" />
     <ClInclude Include="..\include\inout.h" />

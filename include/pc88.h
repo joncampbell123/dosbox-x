@@ -250,4 +250,7 @@ private:
 	uint64_t cal_data = 0;
 };
 
+/* our own ROMs (src/tools/pc88rom), for programs that do not need BASIC. Fills the PC88_ROM_SIZE bytes */
+void PC88_BuiltInROM(uint8_t *rom);
+
 #endif

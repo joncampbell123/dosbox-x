@@ -115,13 +115,14 @@ int main(int argc,char **argv) {
 	const char *dump = NULL,*out = "pc88",*disk[2] = { NULL,NULL };
 	unsigned int disks = 0,frames = 600,every = 0,state_at = 0;
 	PC88::Mode mode = PC88::V2;
+	bool rom = false;
 	struct Key { unsigned int frame,row,bit; };
 	std::vector<Key> keys;
 
 	for (int i=1;i < argc;i++) {
 		const std::string a = argv[i];
 		const char *v = i + 1 < argc ? argv[i + 1] : "";
-		if (a == "-rom") { if (!load(v,m.rom,sizeof(m.rom))) return 2; i++; }
+		if (a == "-rom") { if (!load(v,m.rom,sizeof(m.rom))) return 2; rom = true; i++; }
 		else if (a == "-font") {
 			bitmap.resize(62u + 2048u * 256u);
 			if (!load(v,bitmap.data(),bitmap.size())) return 2;
@@ -149,6 +150,7 @@ int main(int argc,char **argv) {
 	}
 	if (log_calls || log_all) m.trace = trace;
 	m.sound = [](uint64_t,unsigned int,uint8_t) { opn_writes++; };
+	if (!rom) PC88_BuiltInROM(m.rom);
 	m.reset(mode);
 	uint32_t last = 0;
 	while (m.frames < frames) {

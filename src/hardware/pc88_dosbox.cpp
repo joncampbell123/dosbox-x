@@ -213,14 +213,22 @@ void show(void) {
 	RENDER_EndUpdate(false);
 }
 
-/* rom=NULL: only looks whether it is there */
+/* The file with the ROMs, or our own ones if none is set. rom=NULL: only looks whether that works */
 bool load_rom(uint8_t *rom) {
 	std::string path = static_cast<Section_prop *>(control->GetSection("pc98"))->Get_path("pc-88 rom")->realpath;
+	const bool set = !path.empty();
 
-	if (path.empty()) path = "PC88.ROM";	/* in the current directory, as FONT.ROM */
+	if (!set) path = "PC88.ROM";	/* in the current directory, as FONT.ROM */
 	ResolvePath(path);
 	FILE *fp = fopen(path.c_str(),"rb");
-	if (fp == NULL) return false;
+	if (fp == NULL) {
+		if (set) { LOG_MSG("PC-88: cannot open the ROM file \"%s\"",path.c_str()); return false; }
+		if (rom != NULL) {
+			LOG_MSG("PC-88: no ROM file, using the built-in ROMs (without BASIC)");
+			PC88_BuiltInROM(rom);
+		}
+		return true;
+	}
 	std::vector<uint8_t> data(PC88_ROM_SIZE + 1u);
 	const size_t got = fread(data.data(),1,data.size(),fp);
 	fclose(fp);

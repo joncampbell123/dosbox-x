@@ -892,6 +892,18 @@ bool PC88FDC::state(PC88State &s) {
 	return true;
 }
 
+#include "pc88_rom.h"
+
+void PC88_BuiltInROM(uint8_t *rom) {
+	const uint8_t *p = pc88_rom;
+	memset(rom,0xFF,PC88_ROM_SIZE);
+	while (p[2] != 0xFF) {
+		const size_t at = (size_t)p[0] | (size_t)p[1] << 8 | (size_t)p[2] << 16,size = (size_t)p[3] | (size_t)p[4] << 8;
+		memcpy(rom + at,p + 5,size);
+		p += 5 + size;
+	}
+}
+
 bool PC88::state(PC88State &s) {
 	s(mode);
 	z80_state(s,cpu); s(cpu.clock);
