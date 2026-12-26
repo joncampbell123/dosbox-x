@@ -22,6 +22,7 @@ static const bool CALLBACK_Int3Prefix = false;
 static struct { bool enabled; } paging = { false };
 static inline bool CPU_IsNEC(void) { return CPU_ArchitectureType == CPU_ARCHTYPE_V20 || CPU_ArchitectureType == CPU_ARCHTYPE_V30; }
 static inline bool CPU_HasSSE2(void) { return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4; }
-bool mem_readb_checked(PhysPt address,uint8_t *val);	/* true = page fault */
+bool DEBUG_ReadByte(uint64_t address,uint8_t *val);	/* true = page fault */
 Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32);
+Bitu DasmLong(char* buffer, uint64_t pc, uint64_t cur_ip);
 #endif

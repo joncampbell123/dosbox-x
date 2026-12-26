@@ -350,6 +350,19 @@ Next version:
   - [AI] The BIOS memory list (INT 15h AX=E820h) clears the carry flag.
     Linux took the list as missing, and did not find the memory above
     4GB.
+  - [AI] The debugger in the 64-bit mode of cputype=opteron: it
+    disassembles 64-bit code, shows RAX to R15 and 64-bit addresses, and
+    its commands take them. That goes for breakpoints (also on memory
+    and interrupts), stepping, setting registers and memory, memory
+    dumps and searches, the CPU logs, the interrupt and descriptor
+    tables, XMM8 to XMM15, and the four levels of page tables. It works
+    on all cores, with core=kvm as well.
+  - [AI] KVM core: a guest in 64-bit mode could get an interrupt a
+    second time, also with interrupts disabled, after an instruction
+    that DOSBox-X ran for it.
+  - [AI] The debugger's disassembler shows the right size (byte, word)
+    of a memory operand that has a 32-bit address and an operand of 8 or
+    16 bits; it said dword.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

@@ -1,5 +1,5 @@
 /* The debugger's disassembler (src/debug/debug_disasm.cpp) as a program, see README.md.
- * usage: disasmtest 8086|v20|8080|286|386|p3|p4 16|32 < lines of hex bytes
+ * usage: disasmtest 8086|v20|8080|286|386|p3|p4 16|32|64 < lines of hex bytes
  * Prints for each line the length and the text of the first instruction. */
 #include "dosbox.h"
 #include <cstdio>
@@ -9,7 +9,7 @@ unsigned char CPU_ArchitectureType = CPU_ARCHTYPE_PENTIUM4;
 uint32_t reg_flags = 0x8000u;
 static uint8_t mem[64];
 
-bool mem_readb_checked(PhysPt address,uint8_t *val) {
+bool DEBUG_ReadByte(uint64_t address,uint8_t *val) {
 	*val = address < sizeof(mem) ? mem[address] : 0;
 	return false;
 }
@@ -28,7 +28,7 @@ int main(int argc,char **argv) {
 		int used;
 		memset(mem,0,sizeof(mem));
 		for (const char *p = line;n < sizeof(mem) && sscanf(p,"%2x%n",&b,&used) == 1;p += used) mem[n++] = (uint8_t)b;
-		const Bitu size = DasmI386(text,0,0x100,!strcmp(argv[2],"32"));
+		const Bitu size = !strcmp(argv[2],"64") ? DasmLong(text,0,0x100) : DasmI386(text,0,0x100,!strcmp(argv[2],"32"));
 		printf("%u %s\n",(unsigned int)size,text);
 	}
 	return 0;

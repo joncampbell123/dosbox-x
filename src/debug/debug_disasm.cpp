@@ -68,6 +68,7 @@ Any comments/updates/bug reports to:
 #include <cstring>
 #include <cstdarg>
 #include <cstdlib>
+#include <string>
 
 #include "cpu.h"
 #include "logging.h"
@@ -109,7 +110,7 @@ static int wordop;           /* dealing with word or byte operand */
 
 static uint8_t last_c = 0;
 
-static uint32_t instruction_offset;
+static uint64_t instruction_offset;
 //static UINT16 instruction_segment;
 
 static char* ubufs;           /* start of buffer */
@@ -125,6 +126,21 @@ static int sibv;              /* flag for getting sib byte   */
 static int opsize;            /* just like it says ...       */
 static int addrsize;
 static bool code32=false;     /* 32-bit code segment */
+static bool code64=false;     /* 64-bit code (long mode): opsize and addrsize can be 64 then */
+static int rex;               /* REX prefix, 0 = none */
+static bool rip_relative;     /* there is a RIP_MARK in the text, to be replaced by an address */
+static INT32 rip_disp;
+
+#define RIP_MARK '\x01'
+
+/* bits of the REX prefix */
+#define REX_W 8
+#define REX_R 4
+#define REX_X 2
+#define REX_B 1
+
+/* debug.cpp: a byte at a linear address, 64 bits in long mode. true = nothing there */
+bool DEBUG_ReadByte(uint64_t address,uint8_t *val);
 
 /* some defines for extracting instruction bit fields from bytes */
 
@@ -153,6 +169,7 @@ static bool code32=false;     /* 32-bit code segment */
 	T - reg of r/m picks test register
 	X - DS:ESI
 	Y - ES:EDI
++       r - the lower three bits of the opcode pick a register (64-bit code)
 	2 - prefix of two-byte opcode
 +       e - put in 'e' if use32 (second char is part of reg name)
 +           put in 'w' for use16 or 'd' for use32 (second char is 'w')
@@ -169,8 +186,9 @@ static bool code32=false;     /* 32-bit code segment */
 	a - two words in memory (BOUND)
 	b - byte
 	c - byte or word
-	d - dword
+	d - dword, qword with REX.W
 +       f - far call/jmp
++       l - dword, also with REX.W
 +       n - near call/jmp
         p - 32 or 48 bit pointer
 +       q - byte/word thingy
@@ -381,7 +399,7 @@ static const SSEOp sse_ops[] = {
   { 0x2d, { "cvtps2pi %GM,%EX", "cvtpd2pi %GM,%EX", "cvtsd2si %Gd,%EX", "cvtss2si %Gd,%EX" } },
   { 0x2e, { "ucomiss %GX,%EX", "ucomisd %GX,%EX", nullptr, nullptr } },
   { 0x2f, { "comiss %GX,%EX", "comisd %GX,%EX", nullptr, nullptr } },
-  { 0x50, { "!movmskps %Gd,%EX", "!movmskpd %Gd,%EX", nullptr, nullptr } },
+  { 0x50, { "!movmskps %Gl,%EX", "!movmskpd %Gl,%EX", nullptr, nullptr } },
   { 0x51, { "sqrtps %GX,%EX", "sqrtpd %GX,%EX", "sqrtsd %GX,%EX", "sqrtss %GX,%EX" } },
   { 0x52, { "rsqrtps %GX,%EX", nullptr, nullptr, "rsqrtss %GX,%EX" } },
   { 0x53, { "rcpps %GX,%EX", nullptr, nullptr, "rcpss %GX,%EX" } },
@@ -425,8 +443,8 @@ static const SSEOp sse_ops[] = {
   { 0x7f, { "movq %EM,%GM", "movdqa %EX,%GX", nullptr, "movdqu %EX,%GX" } },
   { 0xc2, { "ps", "pd", "sd", "ss" } },
   { 0xc3, { "@movnti %Ed,%Gd", nullptr, nullptr, nullptr } },
-  { 0xc4, { "pinsrw %GM,%Ed,%Ib", "pinsrw %GX,%Ed,%Ib", nullptr, nullptr } },
-  { 0xc5, { "!pextrw %Gd,%RM,%Ib", "!pextrw %Gd,%RX,%Ib", nullptr, nullptr } },
+  { 0xc4, { "pinsrw %GM,%El,%Ib", "pinsrw %GX,%El,%Ib", nullptr, nullptr } },
+  { 0xc5, { "!pextrw %Gl,%RM,%Ib", "!pextrw %Gl,%RX,%Ib", nullptr, nullptr } },
   { 0xc6, { "shufps %GX,%EX,%Ib", "shufpd %GX,%EX,%Ib", nullptr, nullptr } },
   { 0xd1, { "psrlw %GM,%EM", "psrlw %GX,%EX", nullptr, nullptr } },
   { 0xd2, { "psrld %GM,%EM", "psrld %GX,%EX", nullptr, nullptr } },
@@ -434,7 +452,7 @@ static const SSEOp sse_ops[] = {
   { 0xd4, { "paddq %GM,%EM", "paddq %GX,%EX", nullptr, nullptr } },
   { 0xd5, { "pmullw %GM,%EM", "pmullw %GX,%EX", nullptr, nullptr } },
   { 0xd6, { nullptr, "movq %EX,%GX", "!movdq2q %GM,%EX", "!movq2dq %GX,%EM" } },
-  { 0xd7, { "!pmovmskb %Gd,%EM", "!pmovmskb %Gd,%EX", nullptr, nullptr } },
+  { 0xd7, { "!pmovmskb %Gl,%EM", "!pmovmskb %Gl,%EX", nullptr, nullptr } },
   { 0xd8, { "psubusb %GM,%EM", "psubusb %GX,%EX", nullptr, nullptr } },
   { 0xd9, { "psubusw %GM,%EM", "psubusw %GX,%EX", nullptr, nullptr } },
   { 0xda, { "pminub %GM,%EM", "pminub %GX,%EX", nullptr, nullptr } },
@@ -646,13 +664,14 @@ static char *addr_to_hex(UINT32 addr, int splitup) {
   return buffer;
 }
 
-static PhysPt getbyte_mac;
-static PhysPt startPtr;
+static uint64_t getbyte_mac;
+static uint64_t startPtr;
 
 static UINT8 getbyte(void) {
     uint8_t c = 0xFF;
 
-	if (!mem_readb_checked(getbyte_mac++,&c))
+	const uint64_t address = getbyte_mac++;
+	if (!DEBUG_ReadByte(code64 ? address : (uint64_t)(uint32_t)address,&c))
         return c;
 
     return 0xFF;
@@ -721,12 +740,33 @@ static int bytes(char c)
   case 'd':
        return 4;
   case 'v':
-       if (opsize == 32)
+       if (opsize >= 32)
          return 4;
        else
          return 2;
   }
   return 0;
+}
+
+/* 64-bit code: numbers have 8 digits, or 16 if they need more */
+static void outhex64(uint64_t v)
+{
+  uprintf("%08llX", (unsigned long long)v);
+}
+
+/* a sign extended immediate */
+static void out_signed(INT32 v)
+{
+  if (opsize == 64) outhex64((uint64_t)(int64_t)v);
+  else if (opsize == 32) uprintf("%08lX", (unsigned long)(UINT32)v);
+  else uprintf("%04X", (unsigned int)(UINT16)v);
+}
+
+static uint64_t getqword(void)
+{
+  uint64_t v = 0;
+  for (unsigned int i=0;i < 64;i += 8) v |= (uint64_t)getbyte() << i;
+  return v;
 }
 
 /*------------------------------------------------------------------------*/
@@ -770,13 +810,13 @@ static void outhex(char subtype, int extend, int optional, int defsize, int sign
        break;
   case 'c':
   case 'v':
-       if (defsize == 32)
+       if (defsize >= 32)
          n = 4;
        else
          n = 2;
        break;
   case 'p':
-       if (defsize == 32)
+       if (defsize >= 32)
          n = 6;
        else
          n = 4;
@@ -811,11 +851,17 @@ static void outhex(char subtype, int extend, int optional, int defsize, int sign
         signchar = '+';
       if (delta || !optional)
 		uprintf("%c%0*lX", signchar, extend, (long)delta);
+    } else if (code64 && delta<0) {
+      out_signed(delta);
     } else {
       if (extend==2)
         delta = (UINT16)delta;
 	  uprintf("%0.*lX", (2*extend), (long)delta );
     }
+    return;
+  }
+  if (n == 4 && !sign && opsize == 64) {
+    out_signed(delta);
     return;
   }
   if ((n == 4) && !sign) {
@@ -872,14 +918,23 @@ static void reg_name(int regnum, char size)
     return;
   }
   if (size == 'M') { /* MMX register */
-    uprintf("mm%d", regnum);
+    uprintf("mm%d", regnum & 7);
     return;
   }
   if (size == 'X') { /* SSE register */
     uprintf("xmm%d", regnum);
     return;
   }
-  if ((((size == 'c' && wordop) || (size == 'q' && wordop) || (size == 'v')) && (opsize == 32)) || (size == 'd'))
+  if (code64) {
+    const bool byte = size == 'b' || ((size == 'q' || size == 'c') && !wordop);
+    const int bits = byte ? 8 : size == 'w' ? 16 : size == 'l' ? 32 : size == 'd' ? ((rex & REX_W) ? 64 : 32) : opsize;
+    if (byte && !rex && regnum < 8) uprintf("%c%c", "acdbacdb"[regnum], "llllhhhh"[regnum]);
+    else if (regnum >= 8) uprintf("r%d%s", regnum, bits == 8 ? "b" : bits == 16 ? "w" : bits == 32 ? "d" : "");
+    else if (byte) uprintf(regnum < 4 ? "%cl" : "%c%cl", "acdbsbsd"[regnum], "xxxxppii"[regnum]);
+    else uprintf("%s%c%c", bits == 64 ? "r" : bits == 32 ? "e" : "", "acdbsbsd"[regnum], "xxxxppii"[regnum]);
+    return;
+  }
+  if ((((size == 'c' && wordop) || (size == 'q' && wordop) || (size == 'v')) && (opsize == 32)) || (size == 'd') || (size == 'l'))
     uputchar('e');
   if (size == 'b' || ((size=='q' || size=='c') && !wordop)) {
     uputchar("acdbacdb"[regnum]);
@@ -894,6 +949,55 @@ static void reg_name(int regnum, char size)
 /*------------------------------------------------------------------------*/
 
 static void ua_str(char const *str);
+
+/* [base+index*scale+displacement] of 64-bit code, and [address] */
+static void address_reg(int regnum)
+{
+  if (regnum >= 8) uprintf("r%d%s", regnum, addrsize == 64 ? "" : "d");
+  else uprintf("%c%c%c", addrsize == 64 ? 'r' : 'e', "acdbsbsd"[regnum], "xxxxppii"[regnum]);
+}
+
+static INT32 getdisp32(void)
+{
+  UINT32 v = 0;
+  for (unsigned int i=0;i < 32;i += 8) v |= (UINT32)getbyte() << i;
+  return (INT32)v;
+}
+
+static void address64(void)
+{
+  const int mod = MOD(modrm()), rm = RM(modrm());
+  bool any = false;
+
+  ua_str("%p:[");
+  if (rm == 4) {
+    const int index = INDEX(sib()) | ((rex & REX_X) ? 8 : 0);
+    if (mod != 0 || BASE(sib()) != 5) {
+      address_reg(BASE(sib()) | ((rex & REX_B) ? 8 : 0));
+      any = true;
+    }
+    if (index != 4) {
+      if (any) uputchar('+');
+      address_reg(index);
+      if (SCALE(sib())) uprintf("*%d", 1 << SCALE(sib()));
+      any = true;
+    }
+    if (mod == 0 && BASE(sib()) == 5) {
+      const INT32 disp = getdisp32();
+      if (!any) outhex64(addrsize == 64 ? (uint64_t)(int64_t)disp : (uint64_t)(UINT32)disp);
+      else uprintf("%c%08lX", disp < 0 ? '-' : '+', (unsigned long)(disp < 0 ? 0u-(UINT32)disp : (UINT32)disp));
+    }
+  }
+  else if (mod == 0 && rm == 5) {      /* relative to the next instruction. Where that is is only known at the end */
+    rip_disp = getdisp32();
+    rip_relative = true;
+    uputchar(RIP_MARK);
+  }
+  else address_reg(rm | ((rex & REX_B) ? 8 : 0));
+  if (mod == 1) outhex('b', 4, 1, 32, 0);
+  else if (mod == 2) outhex('v', 4, 1, 32, 1);
+  uputchar(']');
+}
 
 static void do_sib(int m)
 {
@@ -953,6 +1057,7 @@ static void do_modrm(char subtype)
     return;
   }
   if (mod == 3) { /* specifies two registers */
+    if ((rex & REX_B) && subtype != 'F') rm |= 8;
     reg_name(rm, subtype);
     return;
   }
@@ -960,8 +1065,16 @@ static void do_modrm(char subtype)
     if (subtype == 'Q') {
 	  ua_str("qword ");
     }
+    else if (subtype == 'b') {
+	  ua_str("byte ");
+    }
+    else if (subtype == 'w') {
+	  ua_str("word ");
+    }
     else if (wordop) {
-      if (addrsize==32 || opsize==32) {       /* then must specify size */
+      if (opsize==64) {
+		ua_str("qword ");
+      } else if (opsize==32) {                /* then must specify size */
 		ua_str("dword ");
       } else {
 		ua_str("word ");
@@ -969,6 +1082,10 @@ static void do_modrm(char subtype)
     } else {
 	  ua_str("byte ");
     }
+  }
+  if (code64) {
+    address64();
+    return;
   }
   if ((mod == 0) && (rm == 5) && (addrsize == 32)) {/* mem operand with 32 bit ofs */
     ua_str("%p:[");
@@ -1041,23 +1158,28 @@ static void floating_point(int e1)
 /*------------------------------------------------------------------------*/
 /* Main table driver                                                      */
 
-#define INSTRUCTION_SIZE ( (int)getbyte_mac - (int)startPtr )
+#define INSTRUCTION_SIZE ( (int)(getbyte_mac - startPtr) )
 
-static UINT32 jump_target(INT32 vofs)
+static uint64_t jump_target(INT32 vofs)
 {
-  const UINT32 to = (UINT32)vofs+instruction_offset+(UINT32)INSTRUCTION_SIZE;
+  if (code64) {
+    const uint64_t to = instruction_offset+(uint64_t)INSTRUCTION_SIZE+(uint64_t)(int64_t)vofs;
+    return (opsize == 16) ? (to & 0xFFFFu) : to;
+  }
+  const UINT32 to = (UINT32)vofs+(UINT32)instruction_offset+(UINT32)INSTRUCTION_SIZE;
   return (opsize == 32) ? to : (to & 0xFFFFu);
 }
 
 static bool nec_cpu(void);
+static void second64(UINT8 c);
 static void nec_0f(UINT8 c);
 static void sse_percent(char subtype);
 static void one_byte(void);
+static void opcode(UINT8 c);
 
 static void percent(char type, char subtype)
 {
   INT32 vofs = 0;
-  char *name=nullptr;
   int extend = (addrsize == 32) ? 4 : 2;
   UINT8 c;
 
@@ -1067,12 +1189,12 @@ static void percent(char type, char subtype)
        break;
 
   case 'C':                          /* reg(r/m) picks control reg */
-       uprintf("CR%d", REG(modrm()));
+       uprintf("CR%d", REG(modrm()) | ((rex & REX_R) ? 8 : 0));
        must_do_size = 0;
        break;
 
   case 'D':                          /* reg(r/m) picks debug reg */
-       uprintf("DR%d", REG(modrm()));
+       uprintf("DR%d", REG(modrm()) | ((rex & REX_R) ? 8 : 0));
        must_do_size = 0;
        break;
 
@@ -1084,8 +1206,12 @@ static void percent(char type, char subtype)
        if (subtype == 'F')                 /* 80*87 operand?   */
          reg_name(RM(modrm()), subtype);
        else
-         reg_name(REG(modrm()), subtype);
+         reg_name(REG(modrm()) | ((rex & REX_R) ? 8 : 0), subtype);
        must_do_size = 0;
+       break;
+
+  case 'r':                            /* the opcode picks the register */
+       reg_name((last_c & 7) | ((rex & REX_B) ? 8 : 0), subtype);
        break;
 
   case 'I':                            /* immed data */
@@ -1096,13 +1222,11 @@ static void percent(char type, char subtype)
        switch (bytes(subtype)) {              /* sizeof offset value */
        case 1:
             vofs = (INT8)getbyte();
-			name = addr_to_hex(jump_target(vofs),0);
             break;
        case 2:
             vofs  = (INT32)((UINT32)getbyte());
             vofs |= (INT32)((UINT32)getbyte() << 8);
             vofs  = (INT16)vofs;
-			name  = addr_to_hex(jump_target(vofs),0);
             break;
 			/* i386 */
        case 4:
@@ -1110,13 +1234,9 @@ static void percent(char type, char subtype)
             vofs |= (INT32)((UINT32)getbyte() << 8);
             vofs |= (INT32)((UINT32)getbyte() << 16);
             vofs |= (INT32)((UINT32)getbyte() << 24);
-			name = addr_to_hex(jump_target(vofs),0);
             break;
        }
-	   if (vofs<0)
-		   uprintf("%s ($-%x)", name, -vofs);
-	   else
-		   uprintf("%s ($+%x)", name, vofs);
+	   uprintf("%08llX ($%c%x)", (unsigned long long)jump_target(vofs), vofs<0 ? '-' : '+', vofs<0 ? 0u-(UINT32)vofs : (UINT32)vofs);
        break;
 
   case 'K':
@@ -1140,7 +1260,8 @@ static void percent(char type, char subtype)
 
   case 'O':                            /* offset only */
        ua_str("%p:[");
-       outhex(subtype, extend, 0, addrsize, 0);
+       if (addrsize == 64) outhex64(getqword());
+       else outhex(subtype, extend, 0, addrsize, 0);
        uputchar(']');
        break;
 
@@ -1149,7 +1270,7 @@ static void percent(char type, char subtype)
        break;
 
   case 'R':                            /* mod(r/m) picks register */
-       reg_name(RM(modrm()), subtype);      /* rh */
+       reg_name(RM(modrm()) | ((rex & REX_B) ? 8 : 0), subtype);      /* rh */
        must_do_size = 0;
        break;
 
@@ -1184,6 +1305,7 @@ static void percent(char type, char subtype)
        wordop = c & 1;
        if (nec_cpu()) nec_0f(c);
        else if (CPU_ArchitectureType < CPU_ARCHTYPE_80186) { getbyte_mac--; ua_str("pop cs"); }
+       else if (code64) second64(c);
        else ua_str(second[c]);         /* instructions in 386/486   */
        break;
 
@@ -1196,13 +1318,15 @@ static void percent(char type, char subtype)
        break;
 
   case 'd':                             /* sizeof operand==dword? */
-       if (opsize == 32)
-         uputchar('d');
+       if (opsize >= 32)
+         uputchar(opsize == 64 ? 'q' : 'd');
        uputchar(subtype);
        break;
 
   case 'w':                             /* insert explicit size specifier */
-       if (opsize == 32)
+       if (opsize == 64)
+         uputchar('q');
+       else if (opsize == 32)
          uputchar('d');
        else
          uputchar('w');
@@ -1210,11 +1334,11 @@ static void percent(char type, char subtype)
        break;
 
   case 'e':                         /* extended reg name */
-       if (opsize == 32) {
+       if (opsize >= 32) {
          if (subtype == 'w')
            uputchar('d');
          else {
-           uputchar('e');
+           uputchar(opsize == 64 ? 'r' : 'e');
            uputchar(subtype);
          }
        } else
@@ -1226,8 +1350,8 @@ static void percent(char type, char subtype)
        break;
 
   case 'j':
-       if (addrsize==32)
-         uputchar('e');
+       if (addrsize>=32)
+         uputchar(addrsize == 64 ? 'r' : 'e');
        break;
 
   case 'p':                    /* prefix byte */
@@ -1240,7 +1364,7 @@ static void percent(char type, char subtype)
        case 'f':
        case 'g':
        case 's':
-            prefix = subtype;
+            if (!code64 || subtype == 'f' || subtype == 'g') prefix = subtype; /* the others do nothing in 64-bit code */
             one_byte();
             break;
        case ':':
@@ -1255,7 +1379,8 @@ static void percent(char type, char subtype)
 
   case 's':                           /* size override */
        if (last_c == 0x66 && last_prefix == MP_NONE) last_prefix = MP_66;   /* F2h and F3h go first */
-       if (subtype == 'a') addrsize = (code32 ? 16 : 32);       /* not a toggle: more than one is the same as one */
+       if (code64) { if (subtype == 'a') addrsize = 32; else opsize = 16; }
+       else if (subtype == 'a') addrsize = (code32 ? 16 : 32);       /* not a toggle: more than one is the same as one */
        else opsize = (code32 ? 16 : 32);
        one_byte();
        break;
@@ -1344,6 +1469,11 @@ static void sse_op(void)
 		else sprintf(text,"cmp%s %s,%02X",format,args,imm);
 		ua_str(text);
 	}
+	else if ((op == 0x6e || (op == 0x7e && mp != MP_F3)) && (rex & REX_W)) {
+		char text[32] = "movq ";
+		strcat(text,format+5);
+		ua_str(text);
+	}
 	else if (op == 0x12 && mp == MP_NONE && MOD(modrm()) == 3) ua_str("movhlps %GX,%EX");
 	else if (op == 0x16 && mp == MP_NONE && MOD(modrm()) == 3) ua_str("movlhps %GX,%EX");
 	else ua_str(format);
@@ -1397,7 +1527,7 @@ static void sse_percent(char subtype)
 		ua_str(CPU_ArchitectureType < CPU_ARCHTYPE_386 ? "[loadall]" : "syscall");
 		break;
 	case 'r':			/* 0F 07 */
-		ua_str(CPU_ArchitectureType < CPU_ARCHTYPE_486OLD ? "[loadall]" : "sysret");
+		ua_str(CPU_ArchitectureType < CPU_ARCHTYPE_486OLD ? "[loadall]" : (rex & REX_W) ? "sysretq" : "sysret");
 		break;
 	default:
 		ua_str(nullptr);
@@ -1430,11 +1560,98 @@ static void nec_0f(UINT8 c)
 	}
 }
 
+/* 0F xx in 64-bit code: what is not as in 32-bit code */
+static void second64(UINT8 c)
+{
+	switch (c) {
+	case 0x01:
+		if (modrm() == 0xf8) { ua_str("swapgs"); return; }
+		break;
+	case 0x20: case 0x21: case 0x22: case 0x23:	/* MOV from and to CRn, DRn. The mod field is ignored */
+		opsize = 64;
+		ua_str(c == 0x20 ? "mov %Rv,%Cd" : c == 0x21 ? "mov %Rv,%Dd" : c == 0x22 ? "mov %Cd,%Rv" : "mov %Dd,%Rv");
+		return;
+	case 0x24: case 0x26:
+	case 0x34: case 0x35:				/* AMD: no SYSENTER and SYSEXIT in long mode */
+		ua_str(nullptr);
+		return;
+	case 0x80: case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
+	case 0x88: case 0x89: case 0x8a: case 0x8b: case 0x8c: case 0x8d: case 0x8e: case 0x8f:
+	case 0xa0: case 0xa1: case 0xa8: case 0xa9:
+		if (opsize == 32) opsize = 64;
+		break;
+	case 0xc7:
+		if (rex & REX_W) { ua_str(nullptr); return; }	/* CMPXCHG16B came later than this CPU */
+		break;
+	case 0xc8: case 0xc9: case 0xca: case 0xcb: case 0xcc: case 0xcd: case 0xce: case 0xcf:
+		ua_str("bswap %rv");
+		return;
+	}
+	ua_str(second[c]);
+}
+
+/* 64-bit code: prefixes, and the opcodes that are not as in 32-bit code. true = done */
+static bool opcode64(UINT8 c)
+{
+	if ((c & 0xf0) == 0x40) {			/* REX: only directly in front of the opcode */
+		const UINT8 next = getbyte();
+		switch (next) {
+		case 0x26: case 0x2e: case 0x36: case 0x3e: case 0x64: case 0x65: case 0x66: case 0x67: case 0xf0: case 0xf2: case 0xf3:
+		case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
+		case 0x48: case 0x49: case 0x4a: case 0x4b: case 0x4c: case 0x4d: case 0x4e: case 0x4f:
+			break;
+		default:
+			rex = c;
+			if (c & REX_W) opsize = 64;
+			break;
+		}
+		opcode(next);
+		return true;
+	}
+
+	switch (c) {	/* not in 64-bit code */
+	case 0x06: case 0x07: case 0x0e: case 0x16: case 0x17: case 0x1e: case 0x1f: case 0x27: case 0x2f: case 0x37: case 0x3f:
+	case 0x60: case 0x61: case 0x62: case 0x82: case 0x9a: case 0xc4: case 0xc5: case 0xce: case 0xd4: case 0xd5: case 0xd6: case 0xea:
+		ua_str(nullptr);
+		return true;
+	}
+
+	if (opsize == 64 && (c == 0xe5 || c == 0xe7 || c == 0xed || c == 0xef)) opsize = 32; /* IN and OUT have no 64-bit form */
+
+	/* 64-bit operands without REX.W: the stack and near jumps */
+	if (opsize == 32 && ((c & 0xf0) == 0x50 || (c & 0xf0) == 0x70 || c == 0x68 || c == 0x6a || c == 0x8f || c == 0x9c || c == 0x9d ||
+		c == 0xc2 || c == 0xc3 || c == 0xc8 || c == 0xc9 || (c >= 0xe0 && c <= 0xe3) || c == 0xe8 || c == 0xe9 || c == 0xeb ||
+		(c == 0xff && (REG(modrm()) == 2 || REG(modrm()) == 4 || REG(modrm()) == 6)))) opsize = 64;
+
+	switch (c & 0xf8) {
+	case 0x50: ua_str("push %rv"); return true;
+	case 0x58: ua_str("pop %rv"); return true;
+	case 0x90:
+		if (c == 0x90 && !(rex & REX_B)) break;
+		ua_str("xchg %rv,%eax");
+		return true;
+	case 0xb0: ua_str("mov %rb,%Ib"); return true;
+	case 0xb8:
+		if (opsize == 64) { ua_str("mov %rv,"); outhex64(getqword()); }
+		else ua_str("mov %rv,%Iv");
+		return true;
+	}
+	switch (c) {
+	case 0x63: ua_str("movsxd %Gv,%El"); return true;
+	case 0x98: if (opsize == 64) { ua_str("cdqe"); return true; } break;
+	case 0x99: if (opsize == 64) { ua_str("cqo"); return true; } break;
+	case 0xcf: if (opsize == 64) { ua_str("iretq"); return true; } break;
+	}
+	return false;
+}
+
 /* The opcode byte after the prefixes, where it depends on the CPU or on the prefixes */
 static void opcode(UINT8 c)
 {
 	last_c = c;
 	wordop = c & 1;
+
+	if (code64 && opcode64(c)) return;
 
 	if (nec_cpu()) {
 		switch (c) {
@@ -1570,7 +1787,7 @@ static Bitu dasm_8080(void)
 	return getbyte_mac - startPtr;
 }
 
-Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
+static Bitu dasm(char* buffer, uint64_t pc, uint64_t cur_ip, int bits)
 {
   	Bitu c;
 
@@ -1587,20 +1804,23 @@ Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
 
 	prefix = 0;
 	modrmv = sibv = -1;     /* set modrm and sib flags */
-	if (bit32) opsize = addrsize = 32;
-	else opsize = addrsize = 16;
-	code32 = bit32;
+	opsize = bits == 16 ? 16 : 32;
+	addrsize = bits;
+	code32 = bits == 32;
+	code64 = bits == 64;
+	rex = 0;
+	rip_relative = false;
 	is_simd = false;
-	if (DasmIs8080()) return dasm_8080();
+	if (!code64 && DasmIs8080()) return dasm_8080();
 
 	c = getbyte();
-	if (c == 0xCC && CALLBACK_Int3Prefix) {
+	if (c == 0xCC && CALLBACK_Int3Prefix && !code64) {
 		/* INT3 prefix of a callback instruction (see callback.h): show it as the callback
 		 * instruction, the INT3 still among its bytes, when the CPU core would run it as
 		 * one (see CALLBACK_Int3PrefixFollows) */
 		uint8_t b0,b1;
-		if (!(paging.enabled && (((getbyte_mac - 1u) ^ (getbyte_mac + 1u)) & ~(PhysPt)0xFFFu) != 0) &&
-			!mem_readb_checked(getbyte_mac,&b0) && !mem_readb_checked(getbyte_mac+1u,&b1) &&
+		if (!(paging.enabled && (((getbyte_mac - 1u) ^ (getbyte_mac + 1u)) & ~(uint64_t)0xFFFu) != 0) &&
+			!DEBUG_ReadByte((PhysPt)getbyte_mac,&b0) && !DEBUG_ReadByte((PhysPt)(getbyte_mac+1u),&b1) &&
 			b0 == 0xFE && b1 == 0x38)
 			c = getbyte();
 	}
@@ -1617,7 +1837,29 @@ Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
 		return 1;
 	}
 
-	return getbyte_mac-pc;
+	if (rip_relative) {
+		char *const mark = strchr(buffer,RIP_MARK);
+		uint64_t to = cur_ip + (getbyte_mac - pc) + (uint64_t)(int64_t)rip_disp;
+		if (addrsize == 32) to = (uint32_t)to;
+		if (mark != nullptr) {
+			const std::string rest(mark+1);
+			sprintf(mark,"%08llX%s",(unsigned long long)to,rest.c_str());
+		}
+	}
+
+	return (Bitu)(getbyte_mac-pc);
+}
+
+/* One instruction of 16-bit or 32-bit code */
+Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
+{
+	return dasm(buffer,pc,cur_ip,bit32 ? 32 : 16);
+}
+
+/* One instruction of 64-bit code. pc is its linear address */
+Bitu DasmLong(char* buffer, uint64_t pc, uint64_t cur_ip)
+{
+	return dasm(buffer,pc,cur_ip,64);
 }
 
 int DasmLastOperandSize()

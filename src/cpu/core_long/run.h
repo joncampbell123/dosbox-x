@@ -107,10 +107,30 @@ Bits CPU_Core_Long_Run(void) {
 		CPU_QueuedIRQ = -1;
 		Raise(num,0,EVENT_EXTERNAL);
 	}
+#if C_DEBUG
+	m.debug_stop = false;
+	m.debugger = DEBUG_NeedsEmulatedCore();
+#endif
 	for (;;) {
 		try {
+#if C_DEBUG
+			if (GCC_UNLIKELY(m.debugger)) {
+				while (cpu_long.active && (CPU_Cycles-- > 0 || m.shadow)) {
+#if C_HEAVY_DEBUG
+					Leave_();
+					if (DEBUG_HeavyIsBreakpoint()) return (Bits)debugCallback;
+#endif
+					Step();
+					if (m.debug_stop) { Leave_(); return (Bits)debugCallback; }
+				}
+			}
+			else
+#endif
 			while (CPU_Cycles-- > 0 || m.shadow) {
 				Step();
+#if C_DEBUG && !C_HEAVY_DEBUG
+				if (GCC_UNLIKELY(m.debug_stop)) { Leave_(); return (Bits)debugCallback; }
+#endif
 			}
 			if (GCC_UNLIKELY(!cpu_long.active)) return CBRET_NONE;
 			break;
@@ -124,12 +144,27 @@ Bits CPU_Core_Long_Run(void) {
 	return CBRET_NONE;
 }
 
+/* A time slice for the KVM core: the debugger has to see each instruction */
+Bits CPU_LongRun(void) {
+	m.new_state = true; /* the guest ran under KVM since the last time */
+	const Bits ret = CPU_Core_Long_Run();
+	if (cpu_long.active & CPU_LONG_HALTED) {
+		cpu_long.active &= ~(uint64_t)CPU_LONG_HALTED;
+		CPU_HLT(reg_eip); /* the KVM core's way to wait */
+	}
+	return ret;
+}
+
 /* one instruction, for the KVM core */
 void CPU_LongStep(void) {
 	const cpu_cycles_count_t cycles = CPU_Cycles;
 	m.new_state = true; /* the guest ran under KVM since the last time */
 	Enter_();
 	CPU_Cycles = 1;
+#if C_DEBUG
+	m.debugger = false;
+	m.debug_stop = false;
+#endif
 	try {
 		Step();
 	}

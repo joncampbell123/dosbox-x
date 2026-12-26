@@ -355,7 +355,7 @@ void DEBUG_ScrollToEndOutput(void) {
     DEBUG_RefreshPage(0);
 }
 
-static void Draw_RegisterLayout(void) {
+void DEBUG_DrawRegisterLayout(void) {
 	if (dbg.win_main == NULL)
 		return;
 
@@ -537,7 +537,7 @@ static void MakeSubWindows(void) {
     }
 
 	DrawBars();
-	Draw_RegisterLayout();
+	DEBUG_DrawRegisterLayout();
 	refresh();
 }
 

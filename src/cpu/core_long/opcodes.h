@@ -98,7 +98,7 @@ template <typename T> void PortElement(const bool out) {
 }
 
 /* with REP the count goes down with every element, so that a fault or an interrupt can stop it: RIP stays then */
-inline bool StringStops() { return CPU_Cycles <= 0 || m.slow || ((cpu_long.rflags & FLAG_IF) && PIC_IRQCheck); }
+inline bool StringStops() { return (CPU_Cycles <= 0 && !mustCompleteInstruction) || m.slow || ((cpu_long.rflags & FLAG_IF) && PIC_IRQCheck); }
 
 template <typename T> bool String(const uint8_t op) {
 	const bool fill = (op & 0xFEu) == 0xA4 || (op & 0xFEu) == 0xAA,compare = (op & 0xFEu) == 0xA6 || (op & 0xFEu) == 0xAE;
@@ -607,6 +607,21 @@ CORE_NOINLINE uint8_t TakePrefixes(uint8_t op) {
 	return op;
 }
 
+/* The debugger stops at a software interrupt, or at an INT3 it has put there: the instruction is not run */
+#if C_DEBUG
+void Leave_();
+CORE_NOINLINE bool DebugStop(const uint8_t num,const bool int3) {
+	Leave_();
+	if (!(int3 && !C_HEAVY_DEBUG && DEBUG_Breakpoint()) && !DEBUG_IntBreakpoint(num)) return false;
+	m.debug_stop = true;
+	m.no_trap = true;
+	return true;
+}
+#define DEBUG_STOP_AT_INT(num,int3) if (GCC_UNLIKELY(m.debugger || ((int3) && !C_HEAVY_DEBUG)) && DebugStop(num,int3)) return true
+#else
+#define DEBUG_STOP_AT_INT(num,int3) do { } while (0)
+#endif
+
 bool Execute() {
 	m.pre = m.no_prefix;
 	uint8_t op = Fetchb();
@@ -781,8 +796,10 @@ bool Execute() {
 			return false;
 		case 0xCA: { const uint16_t extra = Fetch<uint16_t>(); Retf(extra); return true; }
 		case 0xCB: Retf(0); return true;
-		case 0xCC: Deliver(3,EVENT_SOFTWARE,0,NextIP()); return true;
-		case 0xCD: { const uint8_t n = Fetchb(); Deliver(n,EVENT_SOFTWARE,0,NextIP()); return true; }
+		case 0xCC:
+			DEBUG_STOP_AT_INT(3,true);
+			Deliver(3,EVENT_SOFTWARE,0,NextIP()); return true;
+		case 0xCD: { const uint8_t n = Fetchb(); DEBUG_STOP_AT_INT(n,false); Deliver(n,EVENT_SOFTWARE,0,NextIP()); return true; }
 		case 0xCF: Iret(); return true;
 		case 0xD7: { /* XLAT */
 			const uint8_t v = Read<uint8_t>(SourceSegment(),(R()[RBX] + (R()[RAX] & 0xFFu)) & SizeMask(m.pre.as));

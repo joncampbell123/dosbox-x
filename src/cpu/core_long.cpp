@@ -22,7 +22,7 @@
  * CPU_Core_Long_Run() instead of the core that the settings select. That core is back when the guest leaves long mode, so
  * the 32-bit cores know nothing of all this. Compatibility mode is run here as well, because the descriptor tables, the
  * interrupt table and the stacks are at 64-bit addresses, which the 32-bit cores cannot hold. The KVM core uses
- * CPU_LongStep() for the instructions that KVM cannot run.
+ * CPU_LongStep() for the instructions that KVM cannot run, and CPU_LongRun() while the debugger has to see each instruction.
  *
  * Linear addresses go through a small direct mapped TLB, separate for reads, writes and instruction fetches and for user and
  * supervisor accesses. A page of memory has the host address in its entry, a device is accessed at its physical address.
@@ -37,6 +37,9 @@
 #include "callback.h"
 #include "cpu.h"
 #include "cpu_state.h"
+#if C_DEBUG
+#include "debug.h"
+#endif
 #include "fpu.h"
 #include "inout.h"
 #include "lazyflags.h"
@@ -63,6 +66,11 @@
 # endif
 #endif
 
+#if C_DEBUG
+extern bool mustCompleteInstruction;	/* the debugger steps: a string instruction runs to its end */
+#else
+# define mustCompleteInstruction (0)
+#endif
 extern bool cpu_triple_fault_reset;
 extern bool ignore_opcode_63;
 extern uint8_t lastint;
@@ -151,6 +159,10 @@ struct {
 	bool		watch;			/* data breakpoints */
 	bool		no_trap;		/* INT and the like: no single step trap after it */
 	uint32_t	dr_hit;
+#if C_DEBUG
+	bool		debugger;		/* the debugger has breakpoints or writes a log */
+	bool		debug_stop;		/* one of its breakpoints is here */
+#endif
 	bool		new_state;		/* cpu_long is not from this core */
 	bool		new_core;		/* another one ran before */
 	uint64_t	cr3_low;		/* what paging.cr3 has been set from */
@@ -919,6 +931,7 @@ void CheckIRQ() {
 #else
 
 Bits CPU_Core_Long_Run(void) { return CBRET_NONE; }
+Bits CPU_LongRun(void) { return CBRET_NONE; }
 void CPU_LongStep(void) { }
 void CPU_LongInterrupt(uint8_t) { }
 void CPU_LongCheckCore(void) { }

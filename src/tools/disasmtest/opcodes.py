@@ -2,8 +2,8 @@
 """opcodes.py DISASMTEST
 
 Checks the disassembly of all 256 8080 opcodes against a table (Intel 8080 Assembly Language Programming Manual;
-the undocumented ones as 8080 CPUs run them), and of the NEC V20 instructions and the prefixes and names that ndisasm
-does not have or that depend on the CPU against lists."""
+the undocumented ones as 8080 CPUs run them), and of the NEC V20 instructions, of 64-bit code, and the prefixes and names
+that ndisasm does not have or that depend on the CPU against lists."""
 import subprocess, sys
 
 T8080 = '''nop|lxi b,W|stax b|inx b|inr b|dcr b|mvi b,B|rlc|*nop|dad b|ldax b|dcx b|inr c|dcr c|mvi c,B|rrc
@@ -39,6 +39,80 @@ LISTS = {
     'p4': [('f3260f1007', 5, 'movss xmm0,es:[bx]'), ('66f20f5807', 5, 'addsd xmm0,[bx]'), ('f2660f5807', 5, 'addsd xmm0,[bx]'),
            ('0fc2c100', 4, 'cmpeqps xmm0,xmm1'), ('660fc2c107', 5, 'cmpordpd xmm0,xmm1'), ('0fc2c108', 4, 'cmpps xmm0,xmm1,08'),
            ('ebfe', 2, 'jmp short 00000100 ($-2)'), ('e9fdee', 3, 'jmp 0000F000 ($-1103)'), ('6667e300', 4, 'jecxz 00000104 ($+0)')],
+    '64': [
+        ('488b0511000000', 7, 'mov rax,[00000118]'),
+        ('4883e4f0', 4, 'and rsp,FFFFFFFFFFFFFFF0'),
+        ('81051000000044332211', 10, 'add dword [0000011A],11223344'),
+        ('4c89e0', 3, 'mov rax,r12'),
+        ('4154', 2, 'push r12'),
+        ('4088f7', 3, 'mov dil,sil'),
+        ('4488e6', 3, 'mov sil,r12b'),
+        ('88f4', 2, 'mov ah,dh'),
+        ('48b88877665544332211', 10, 'mov rax,1122334455667788'),
+        ('41bc44332291', 6, 'mov r12d,91223344'),
+        ('48a18877665544332291', 10, 'mov rax,[9122334455667788]'),
+        ('67a144332291', 6, 'mov eax,[91223344]'),
+        ('65488b042528000000', 9, 'mov rax,gs:[00000028]'),
+        ('2e488b00', 4, 'mov rax,[rax]'),
+        ('ff1510000000', 6, 'call near qword [00000116]'),
+        ('41ffe3', 3, 'jmp near r11'),
+        ('e8f0ffffff', 5, 'call 000000F5 ($-10)'),
+        ('66e8f0ff', 4, 'call 000000F4 ($-10)'),
+        ('0f01f8', 3, 'swapgs'),
+        ('0f0138', 3, 'invlpg [rax]'),
+        ('480f07', 3, 'sysretq'),
+        ('4a8b44a5f8', 5, 'mov rax,[rbp+r12*4-0008]'),
+        ('438d446d00', 5, 'lea eax,[r13+r13*2]'),
+        ('678b00', 3, 'mov eax,[eax]'),
+        ('67418b05fcffffff', 8, 'mov eax,[00000104]'),
+        ('8b042500000080', 7, 'mov eax,[FFFFFFFF80000000]'),
+        ('8b04ed00100000', 7, 'mov eax,[rbp*8+00001000]'),
+        ('428b0420', 4, 'mov eax,[rax+r12]'),
+        ('48cf', 2, 'iretq'),
+        ('4898', 2, 'cdqe'),
+        ('4899', 2, 'cqo'),
+        ('6698', 2, 'cbw'),
+        ('e3fe', 2, 'jrcxz 00000100 ($-2)'),
+        ('67e3fe', 3, 'jecxz 00000101 ($-2)'),
+        ('66440f6fc1', 5, 'movdqa xmm8,xmm1'),
+        ('66480f6ec0', 5, 'movq xmm0,rax'),
+        ('664c0f7ec0', 5, 'movq rax,xmm8'),
+        ('0f6ec0', 3, 'movd mm0,eax'),
+        ('f348a5', 3, 'repe movsq'),
+        ('4863c1', 3, 'movsxd rax,ecx'),
+        ('486307', 3, 'movsxd rax,[rdi]'),
+        ('f390', 2, 'pause'),
+        ('90', 1, 'nop'),
+        ('4190', 2, 'xchg r8d,eax'),
+        ('4987c0', 3, 'xchg r8,rax'),
+        ('662e0f1f840000000000', 10, 'nop word [rax+rax+00000000]'),
+        ('6aff', 2, 'push FFFFFFFFFFFFFFFF'),
+        ('6800000080', 5, 'push FFFFFFFF80000000'),
+        ('440f20c0', 4, 'mov rax,CR8'),
+        ('410f22dc', 4, 'mov CR3,r12'),
+        ('48c7c0ffffffff', 7, 'mov rax,FFFFFFFFFFFFFFFF'),
+        ('66c7030100', 5, 'mov word [rbx],0001'),
+        ('490fc8', 3, 'bswap r8'),
+        ('0fc8', 2, 'bswap eax'),
+        ('f2490f2ac4', 5, 'cvtsi2sd xmm0,r12'),
+        ('f3480f2dc1', 5, 'cvtss2si rax,xmm1'),
+        ('480fc307', 4, 'movnti [rdi],rax'),
+        ('c407', 1, 'db C4'),
+        ('06', 1, 'db 06'),
+        ('9a', 1, 'db 9A'),
+        ('480fc70f', 1, 'db 48'),
+        ('0f34', 1, 'db 0F'),
+        ('484089c0', 4, 'mov eax,eax'),
+        ('486689c0', 4, 'mov ax,ax'),
+        ('9c', 1, 'pushfq'),
+        ('669c', 2, 'pushf'),
+        ('0fa8', 2, 'push gs'),
+        ('8f00', 2, 'pop qword [rax]'),
+        ('48ed', 2, 'in eax,dx'),
+        ('0fc2051000000002', 8, 'cmpleps xmm0,[00000118]'),
+        ('0f0f05100000009e', 8, 'pfadd mm0,[00000118]'),
+        ('dd0510000000', 6, 'fldq [00000116]'),
+    ],
 }
 D3 = {0x0c: 'pi2fw', 0x1c: 'pf2iw', 0x8a: 'pfnacc', 0x8e: 'pfpnacc', 0xbb: 'pswapd', 0x0d: 'pi2fd', 0x1d: 'pf2id', 0x90: 'pfcmpge', 0x94: 'pfmin', 0x96: 'pfrcp', 0x97: 'pfrsqrt', 0x9a: 'pfsub', 0x9e: 'pfadd', 0xa0: 'pfcmpgt',
       0xa4: 'pfmax', 0xa6: 'pfrcpit1', 0xa7: 'pfrsqit1', 0xaa: 'pfsubr', 0xae: 'pfacc', 0xb0: 'pfcmpeq', 0xb4: 'pfmul', 0xb6: 'pfrcpit2',
@@ -53,7 +127,7 @@ LISTS['p4'] += [('0f0f4005b4', 5, 'pfmul mm0,[bx+si+05]'), ('0f0f0634129e', 6, '
 
 wrong = total = 0
 for cpu, tests in LISTS.items():
-    out = subprocess.run([sys.argv[1], cpu, '16'], input=''.join(t[0] + '\n' for t in tests), stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines()
+    out = subprocess.run([sys.argv[1]] + (['p4', '64'] if cpu == '64' else [cpu, '16']), input=''.join(t[0] + '\n' for t in tests), stdout=subprocess.PIPE, universal_newlines=True).stdout.splitlines()
     for (code, size, text), l in zip(tests, out):
         total += 1
         if l.split() != [str(size)] + text.split():

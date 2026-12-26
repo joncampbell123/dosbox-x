@@ -126,6 +126,7 @@ void CPU_LeaveLongMode(void);
  * with the KVM core. */
 Bits CPU_Core_Long_Run(void);
 void CPU_LongStep(void);			/* one instruction, for the KVM core. The state has to be here (CPU_SyncState()) */
+Bits CPU_LongRun(void);			/* a time slice, for the KVM core while the debugger has to see each instruction */
 void CPU_LongInterrupt(uint8_t num);		/* from the PIC, or an NMI */
 CPU_Decoder *CPU_LongOuterCore(void);		/* cpudecoder, or what it is outside of long mode */
 void CPU_LongCheckCore(void);			/* in long mode: make cpudecoder the 64-bit core, if it is not the KVM core */

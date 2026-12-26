@@ -635,11 +635,19 @@ struct KVM_MSRs {
 	}
 };
 
+/* An interrupt that was being delivered at an exit has its bit set in the special registers there, and KVM never clears
+ * the bits of kvm_run->s.regs again. Registers that go back into the vCPU with one would deliver it once more, with IF clear
+ * or not. What is in flight is in the events: KVM_TakeBackIRQ() and KVM_DropEvent(). */
+static void KVM_ClearIRQBitmap(void) {
+	memset(kvm.run->s.regs.sregs.interrupt_bitmap,0,sizeof(kvm.run->s.regs.sregs.interrupt_bitmap));
+}
+
 /* The general registers and segment registers. With KVM_CAP_SYNC_REGS they go through
  * kvm_run->s.regs: KVM stores them there on every return from KVM_RUN and loads what
  * kvm_dirty_regs marks before the next, so no ioctl is needed. */
 static bool KVM_ReadRegs(struct kvm_regs &r,struct kvm_sregs &sr) {
 	if (kvm.sync_regs) {
+		KVM_ClearIRQBitmap();
 		r = kvm.run->s.regs.regs;
 		sr = kvm.run->s.regs.sregs;
 		return true;
@@ -659,16 +667,6 @@ static bool KVM_WriteRegs(const struct kvm_regs &r,const struct kvm_sregs &sr) {
 		return true;
 	}
 	return ioctl(kvm.vcpu,KVM_SET_SREGS,&sr) >= 0 && ioctl(kvm.vcpu,KVM_SET_REGS,&r) >= 0;
-}
-
-/* The registers that wait for the next KVM_RUN go into the vCPU now. A single step needs that: KVM sets TF for the
- * address the vCPU has when the step is asked for, and takes it away again if the registers bring another one later. */
-static bool KVM_FlushRegs(void) {
-	if (!kvm.sync_regs) return true;
-	if ((kvm.run->kvm_dirty_regs & KVM_SYNC_X86_SREGS) && ioctl(kvm.vcpu,KVM_SET_SREGS,&kvm.run->s.regs.sregs) < 0) return false;
-	if ((kvm.run->kvm_dirty_regs & KVM_SYNC_X86_REGS) && ioctl(kvm.vcpu,KVM_SET_REGS,&kvm.run->s.regs.regs) < 0) return false;
-	kvm.run->kvm_dirty_regs &= ~(uint64_t)(KVM_SYNC_X86_SREGS | KVM_SYNC_X86_REGS);
-	return true;
 }
 
 /* An event the vCPU was delivering when KVM_RUN returned: a software interrupt or an exception
@@ -1117,6 +1115,7 @@ static int32_t KVM_CyclesFloor(void) {
  * the guest's TLB; then they are set as they are. */
 static bool KVM_FlushGuestTLB(void) {
 	struct kvm_sregs sr;
+	if (kvm.sync_regs) KVM_ClearIRQBitmap();
 	if (kvm.sync_regs) sr = kvm.run->s.regs.sregs; /* the vCPU's, or what goes into it next */
 	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&sr) < 0) return false;
 	struct kvm_sregs other = sr;
@@ -2050,56 +2049,6 @@ static bool KVM_LongException(const uint8_t nr) {
 	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
 }
 
-/* The debugger wants to run one instruction in long mode: the vCPU does it */
-static Bits KVM_LongStep(void) {
-	KVM_CompletePending();
-	if (!KVM_EnterState() || !KVM_ApplyMapChanges() || !KVM_FlushRegs() || !KVM_SetDebug(true))
-		return KVM_Fail(std::string("cannot run one instruction: ") + strerror(errno));
-	KVM_TimerDisarm();
-	kvm.plain_debug = false; /* set again before the guest runs on */
-	kvm.run->request_interrupt_window = 0;
-	CPU_Cycles = 0;
-	std::string why;
-	for (unsigned int tries=0;;tries++) {
-		const int r = ioctl(kvm.vcpu,KVM_RUN,0);
-		const uint32_t reason = kvm.run->exit_reason;
-		kvm.pending = false;
-		KVM_FlushWrites();
-		kvm.event_in_flight = r < 0;
-		if (r < 0) {
-			kvm.run->immediate_exit = 0;
-			if ((errno == EINTR || errno == EAGAIN) && tries < 100) continue;
-			why = std::string("KVM_RUN: ") + strerror(errno);
-		}
-		else if (reason == KVM_EXIT_IO) { KVM_HandleIO(); continue; } /* the next KVM_RUN finishes it, and is the step */
-		else if (reason == KVM_EXIT_MMIO) { KVM_HandleMMIO(); continue; }
-#ifdef KVM_CAP_X86_USER_SPACE_MSR
-		else if (reason == KVM_EXIT_X86_RDMSR || reason == KVM_EXIT_X86_WRMSR) { KVM_HandleMSR(); continue; }
-#endif
-		else if (reason == KVM_EXIT_SET_TPR || reason == KVM_EXIT_INTR) continue;
-		else if (reason == KVM_EXIT_DEBUG && kvm.run->debug.arch.exception == EXCEPTION_DB) {
-			/* the step, and maybe a breakpoint of the guest as well */
-			if ((kvm.run->debug.arch.dr6 & 0xFu) != 0 && !KVM_LongException(EXCEPTION_DB)) why = "cannot give the guest a #DB";
-		}
-		else if (reason == KVM_EXIT_DEBUG) {
-			if (!KVM_LongException(3)) why = "cannot give the guest a #BP";
-		}
-		else if (reason == KVM_EXIT_HLT) {
-			KVM_SetDebug(false);
-			CPU_SyncRegisters();
-			CPU_HLT(reg_eip);
-			return CBRET_NONE;
-		}
-		else why = "unexpected exit reason " + std::to_string(reason) + " in a single step";
-		break;
-	}
-	if (!KVM_SetDebug(false)) why = "KVM_SET_GUEST_DEBUG";
-	kvm.guest_if = false;
-	if (!why.empty()) return KVM_Fail(why);
-	CPU_SyncState();
-	return CBRET_NONE;
-}
-
 /* #DB: a breakpoint on the guest's #UD handler, or something of the guest's own */
 static Bits KVM_HandleDebug(void) {
 	const uint32_t dr6 = (uint32_t)kvm.run->debug.arch.dr6;
@@ -2141,7 +2090,11 @@ static Bits KVM_Run(void) {
 	bool IsDebuggerActive(void), IsDebuggerRunwatch(void);
 	extern bool inhibit_int_breakpoint;
 	if ((IsDebuggerActive() && !IsDebuggerRunwatch()) || inhibit_int_breakpoint || DEBUG_NeedsEmulatedCore()) {
-		if (KVM_InLongMode()) return KVM_LongStep();
+		if (KVM_InLongMode()) {
+			CPU_SyncState();
+			if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+			return CPU_LongRun();
+		}
 		CPU_SyncState();
 		return CPU_Core_Normal_Run();
 	}
@@ -2322,6 +2275,15 @@ static Bits KVM_Run(void) {
 					/* a breakpoint on the #UD handler from before the guest entered long mode: gone from now on */
 					if (run->debug.arch.exception == EXCEPTION_DB && kvm_dnow.active && !kvm.plain_debug &&
 						(run->debug.arch.dr6 & 0xE000u) == 0 && (kvm_dnow.guest_dr7 & 0xFFu) == 0) break;
+#if C_DEBUG && !C_HEAVY_DEBUG
+					if (run->debug.arch.exception == 3) { /* the debugger's breakpoint? */
+						CPU_SyncState();
+						if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+						if (DEBUG_Breakpoint()) return (Bits)debugCallback;
+						CPU_LongStep(); /* no, the guest's INT3 */
+						return CBRET_NONE;
+					}
+#endif
 					if (!KVM_LongException((uint8_t)run->debug.arch.exception))
 						return KVM_Fail(std::string("cannot give the guest its exception: ") + strerror(errno));
 					break;

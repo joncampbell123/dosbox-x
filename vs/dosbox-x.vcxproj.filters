@@ -2214,6 +2214,9 @@
     <ClInclude Include="..\src\debug\debug_inc.h">
       <Filter>Sources\debug</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\debug\debug_long.h">
+      <Filter>Sources\debug</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\debug\debug_mcp.h">
       <Filter>Sources\debug</Filter>
     </ClInclude>

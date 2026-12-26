@@ -2,7 +2,8 @@
 """ndisasm.py DISASMTEST
 
 Compares disasmtest (cputype=pentium_4) with ndisasm: all one byte and 0F opcodes, without a prefix and with 66h, F2h and
-F3h, every reg field with a register and memory operand, 16-bit and 32-bit code. The length, the name of the
+F3h, every reg field with a register and memory operand, 16-bit, 32-bit and 64-bit code (there also with REX
+prefixes). The length, the name of the
 instruction and its registers and immediates must be the same. Prints the differences that are not in the lists of
 known ones."""
 import re, subprocess, sys
@@ -22,18 +23,23 @@ jmpe paveb pdistib pmagw pmvlzb psubsiw pmvzb pmvnzb pmvgezb pmulhriw pmachriw p
 ptwrite rdpid rdrand rdseed rstorssp setssbsy vmclear vmptrld vmptrst vmread vmwrite vmxon xresldtrk xrstors xsavec xsaves xrstor xsave
 ud0 ud1 rdfsbase rdgsbase wrfsbase wrgsbase mwait monitor rdtscp vmcall vmmcall vmgexit xsetbv xgetbv vmovupd xsave xrstor xsaveopt cldemote clwb clflushopt tpause umonitor umwait incsspd clrssbsy'''.split())
 FPU = {'fst', 'fist', 'fldcw', 'fxsave', 'ftst', 'fsqrt', 'fprem', 'frndint', 'fbld', 'fcmovb'}
-PREFIXES = {'rep', 'repe', 'repne', 'lock', 'o16', 'o32', 'a16', 'a32', 'bnd', 'xacquire', 'xrelease'}
-REG = re.compile(r'\b(?:e?[abcd]x|[abcd][lh]|e?[sb]p|e?[sd]i|[cdefgs]s|xmm[0-7]|mm[0-7]|st\(?[0-7]\)?|[cdt]r[0-7])\b')
+PREFIX64 = ((), (0x66,), (0xf2,), (0xf3,), (0x40,), (0x41,), (0x44,), (0x48,), (0x4d,), (0x66, 0x4c), (0x66, 0x41), (0xf2, 0x49), (0xf3, 0x4c))
+PREFIXES = {'rep', 'repe', 'repne', 'lock', 'o16', 'o32', 'o64', 'a16', 'a32', 'bnd', 'xacquire', 'xrelease'}
+REG = re.compile(r'\b(?:r(?:8|9|1[0-5])[dwb]?|xmm1[0-5]|cr8|[sb]pl|[sd]il|r[abcd]x|r[sbi]p|r[sd]i|e?[abcd]x|[abcd][lh]|e?[sb]p|e?[sd]i|[cdefgs]s|xmm[0-7]|mm[0-7]|st\(?[0-7]\)?|[cdt]r[0-7])\b')
 
 # valid for the emulation, but not for ndisasm, or shown in another way, seen and right
 KNOWN = [r'0f(1[89a-f])', r'82', r'0f(b7|bf)', r'0fc[89a-f]', r'fe(f|3|7)', r'dc[cdef]|dcc', r'dcd', r'dd(c[89a-f])', r'd9d[89a-f]', r'9b', r'c[67]', r'cf',
          r'0fae[ef]', r'0f(bc|bd)', r'8c', r'0f77', r'8e|63', r'(de|df)d', r'ff[de]', r'0fae', r'dbe', r'dfc',
          r'0f2[0-6]', r'90', r'0fc4', r'8f', r'6[01]|9[cd]', r'0f0d', r'c2|c3|ca', r'0f9', r'c[01][37f]', r'cb', r'0f0[019]', r'f[67][04c][89a-f]', r'd[0-3](3|7|f)']
 
+# 64-bit code: as AMD's CPUs do it. Near jumps with 66h have a 16-bit offset, no SYSENTER and SYSEXIT, no CMPXCHG16B on the first
+# Opterons. REX.W does nothing for IN, OUT, INS and OUTS, and ndisasm takes some SSE instructions with it for Cyrix ones
+KNOWN64 = [r'e[89]|0f8', r'd6', r'0f3[45]', r'0fc7', r'e[57]|e[df]|6[df]', r'0f5[1259d]', r'0f50', r'0f07']
+
 def norm(t):
     t = t.lower().split(';')[0].strip()
     w = t.replace(',', ', ').split()
-    while w and w[0] in PREFIXES: w.pop(0)
+    while w and (w[0] in PREFIXES or w[0].startswith('rex')): w.pop(0)
     if not w or w[0] == 'db': return 'db', ()
     name, rest = w[0], ''.join(w[1:])
     if name.startswith('fn') and name != 'fnop': name = 'f' + name[2:]
@@ -53,12 +59,13 @@ def m_is_mem(t):
 def main():
     diff = {}
     total = known = 0
-    for bits in (16, 32):
+    for bits in (16, 32, 64):
         tests = []
         for page in ((), (0x0f,)):
             for op in range(256):
                 if not page and op in (0x0f, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0xf0, 0xf2, 0xf3): continue
-                for p in ((), (0x66,), (0xf2,), (0xf3,)):
+                if not page and bits == 64 and op in range(0x40, 0x50): continue
+                for p in PREFIX64 if bits == 64 else ((), (0x66,), (0xf2,), (0xf3,)):
                     for reg in range(8):
                         for m in (0xc1, 0x07, 0x41):
                             tests.append(bytes(p) + bytes(page) + bytes([op, m | reg << 3]) + bytes(TAIL))
@@ -82,7 +89,7 @@ def main():
             a, b = norm(text), norm(tt)
             if a[0] == 'db' and (b[0] == 'db' or b[0] in LATER): continue
             if int(n) == tn and a == b: continue
-            if any(re.match(r'(66|f2|f3)?(%s)' % k, t.hex()) for k in KNOWN): known += 1; continue
+            if any(re.match((r'(66|f2|f3)?(4[0-9a-f])?(%s)' if bits == 64 else r'(66|f2|f3)?(%s)') % k, t.hex()) for k in KNOWN + (KNOWN64 if bits == 64 else [])): known += 1; continue
             if 'mm12' in tt and m_is_mem(t): known += 1; continue    # an operand in memory, or registers only: ndisasm shows xmm12
             key = (a[0], b[0], 'length' if int(n) != tn else 'operands' if a[0] == b[0] else 'name')
             diff.setdefault(key, []).append('%d-bit %-24s %s %-32s| %d %s' % (bits, t.hex(), n, text, tn, tt))
