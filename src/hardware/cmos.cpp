@@ -153,11 +153,9 @@ static void cmos_checkalarm(void) {
 static void cmos_timerevent(Bitu val) {
     (void)val;//UNUSED
     {
-        double index = PIC_FullIndex();
-        //double remd = fma((index/(double)cmos.timer.delay), -(double)cmos.timer.delay, index); // no, this doesn't work
-        double remd = fmod(index, (double)cmos.timer.delay); // original delay calculation
-        //double remd = index - trunc(index / (double)cmos.timer.delay) * (double)cmos.timer.delay; // alternative fix
-        //LOG_MSG("cmos timerevent: index=%f, interval=%f", index, cmos.timer.delay - remd);
+        /* The time this event was meant for, not the time now: PIC_AddEvent() counts from there as well. With the time now, an
+         * event that came late made the next one early by as much, and that one was followed by an extra one at once. */
+        double index = PIC_GetCurrentEventTime();
 
         // Periodic Interrupt Flag (PF)
         if (cmos.regs[0xb] & 0x40) cmos.regs[0xc] |= 0x40;
@@ -181,7 +179,7 @@ static void cmos_timerevent(Bitu val) {
         }
 
         if (cmos.regs[0xb] & 0x40) { /* PIE */
-            PIC_AddEvent(cmos_timerevent, (float)((double)cmos.timer.delay - remd));
+            PIC_AddEvent(cmos_timerevent, cmos.timer.delay); /* cmos_checktimer() put the first one on a whole period */
         }
         else { /* UIE, or the RTC always ticks once a second anyway */
             double delay = (double)cmos.last.ended + 1000 - index;
