@@ -390,7 +390,7 @@ unsigned char CMOS_GetShutdownByte() {
  *                                 Here at DOSBox-X, as many DOSBox forks are, we're not that stingy.
  */
 
-/* the hard disks the setup program of a real PC would list: not those on a SCSI host adapter */
+/* the hard disks the setup program of a real PC would list: not those on a SCSI host adapter or a SATA controller */
 static bool cmos_has_disk(unsigned int n) {
     return imageDiskList[n] != NULL && !IDE_BIOS_DiskIsSCSI(n);
 }

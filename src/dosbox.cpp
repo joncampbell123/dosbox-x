@@ -6118,6 +6118,49 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool->Set_help("The \"hard disk\" settings are those of the [ide] sections, for the hard disks on the SCSI bus.");
     secprop->Add_int("hard disk rpm",Property::Changeable::WhenIdle,0);
 
+    /* Serial ATA controller */
+    secprop=control->AddSection_prop("sata",&Null_Init,false);
+
+    Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
+    {
+        const char* satatypes[] = { "none", "ich9", nullptr };
+        Pstring->Set_values(satatypes);
+        Pstring->SetBasic(true);
+    }
+    Pstring->Set_help("Serial ATA controller to emulate. IMGMOUNT attaches CD-ROM and hard disk images to it with -sata and\n"
+            "the port number (0-5).\n"
+            "  none: no SATA controller.\n"
+            "  ich9: Intel ICH9 in AHCI mode. Windows Vista and later and Linux come with a driver for it, Windows 2000 and XP\n"
+            "        need one from a floppy disk (F6 in Setup). There is no BIOS support but that of DOSBox-X itself: hard\n"
+            "        disks 2 to 5 of IMGMOUNT can be read with INT 13h and booted from, as with the other controllers.\n"
+            "        Needs the PCI bus (enable pci bus in the [dosbox] section). Not available in PC-98 mode.");
+
+    Pint = secprop->Add_int("ports",Property::Changeable::OnlyAtStart,6);
+    Pint->SetMinMax(1,6);
+    Pint->Set_help("Number of SATA ports, for one drive each.");
+
+    Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
+    {
+        const char* satairqs[] = { "5", "9", "10", "11", "12", "14", "15", nullptr };
+        Pint->Set_values(satairqs);
+        Pint->SetBasic(true);
+    }
+    Pint->Set_help("IRQ of the SATA controller. It can share it with other PCI devices.");
+
+    Phex = secprop->Add_hex("membase",Property::Changeable::OnlyAtStart,0xF0100000);
+    Phex->Set_help("Memory address of the SATA controller's registers. The guest can move them.");
+
+    Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0);
+    Pint->Set_help("The \"cd-rom\" settings are those of the [ide] sections, for the CD-ROM drives on the SATA ports.");
+    secprop->Add_int("cd-rom spindown timeout",Property::Changeable::WhenIdle,0);
+    secprop->Add_int("cd-rom insertion delay",Property::Changeable::WhenIdle,0);
+    secprop->Add_bool("cd-rom instant mode",Property::Changeable::WhenIdle,false);
+    secprop->Add_int("cd-rom max speed",Property::Changeable::WhenIdle,0);
+    secprop->Add_int("cd-rom tray time",Property::Changeable::WhenIdle,0);
+    Pbool = secprop->Add_bool("hard disk instant mode",Property::Changeable::WhenIdle,false);
+    Pbool->Set_help("The \"hard disk\" settings are those of the [ide] sections, for the hard disks on the SATA ports.");
+    secprop->Add_int("hard disk rpm",Property::Changeable::WhenIdle,0);
+
     /* floppy controller emulation options and setup */
     secprop=control->AddSection_prop("fdc, primary",&Null_Init,false);
 

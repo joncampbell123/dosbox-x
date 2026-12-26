@@ -207,6 +207,13 @@ Next version:
     memory, and can damage the files on the disk if they do not fit any
     more. With "forceloadstate" (No warning when loading state) it only
     writes that to the log, as it does for DOSBox-X's own DOS.
+  - [AI] SATA emulation ([sata] type=ich9): the AHCI controller of the
+    Intel ICH9 with up to 6 ports, as a PCI device. IMGMOUNT attaches
+    hard disk and CD-ROM images to it with -sata and the port number
+    (0-5). Native Command Queuing, ATAPI and save states are supported,
+    the drive settings are those of the [ide] sections. Windows Vista
+    and later and Linux come with a driver for it. Windows 2000 and XP
+    need a driver from a floppy disk. Test: src/tools/ahcitest.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

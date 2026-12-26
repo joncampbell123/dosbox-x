@@ -85,7 +85,8 @@ enum {
 	PIC_LINE_AUDIOPCI,
 	PIC_LINE_EMU10K1,
 	PIC_LINE_AC97,
-	PIC_LINE_HDAUDIO
+	PIC_LINE_HDAUDIO,
+	PIC_LINE_AHCI
 };
 void PIC_SetIRQLine(Bitu irq,unsigned int device,bool level);
 /* after a save state load: what the device holds, the PIC itself has its state already */

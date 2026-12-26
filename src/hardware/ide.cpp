@@ -35,6 +35,7 @@
 #include "cpu.h"
 #include "ide.h"
 #include "scsi.h"
+#include "ahci.h"
 #include "menu.h"
 #include "mixer.h"
 #include "timer.h"
@@ -135,8 +136,8 @@ static Bitu ide_baseio_r(Bitu port,Bitu iolen);
 bool GetMSCDEXDrive(unsigned char drive_letter,CDROM_Interface **_cdrom);
 bool IDE_CDROM_Eject(int index,bool slave);
 
-/* the IDE controllers, then those of the SCSI bus (scsi.h) */
-#define MAX_DRIVE_CONTROLLERS   (MAX_IDE_CONTROLLERS + IDE_SCSI_CONTROLLERS)
+/* the IDE controllers, then those of the SCSI bus (scsi.h) and the SATA ports (ahci.h) */
+#define MAX_DRIVE_CONTROLLERS   (MAX_IDE_CONTROLLERS + IDE_SCSI_CONTROLLERS + SATA_MAX_PORTS)
 
 enum IDEDeviceType {
     IDE_TYPE_NONE,
@@ -463,7 +464,8 @@ public:
     bool f_errlog() const { return (dco_w7 & 0x0004) != 0 && ata_level() >= 5; }
     bool f_security() const { return (dco_w7 & 0x0008) != 0 && ata_level() >= 3; }
     bool f_puis() const { return (dco_w7 & 0x0010) != 0 && ata_level() >= 5; }
-    bool f_tcq() const { return (dco_w7 & 0x0020) != 0 && has_dma() && ata_level() >= 4; }
+    bool f_ncq() const;                 /* Native Command Queuing, for a SATA drive */
+    bool f_tcq() const { return (dco_w7 & 0x0020) != 0 && has_dma() && !f_ncq() && ata_level() >= 4; }
     bool f_aam() const { return (dco_w7 & 0x0040) != 0 && ata_level() >= 7; }
     bool f_hpa() const { return (dco_w7 & 0x0080) != 0 && ata_level() >= 4; }
     bool f_lba48() const { return (dco_w7 & 0x0100) != 0 && int13_enable_48bitLBA && ata_level() >= 6; }
@@ -559,6 +561,8 @@ public:
     double dma_mb_per_s() const;
     /* TCQ (queue depth 1, the device does not release the bus) */
     bool rel_irq_en = false,serv_irq_en = false;
+    /* NCQ: the queued command that failed, log page 10h */
+    uint8_t ncq_error_log[512] = { 0x80 };
     uint8_t queue_tag = 0;
     /* Write-Read-Verify */
     bool wrv_enabled = false;
@@ -814,6 +818,10 @@ public:
     /* SCSI host adapter, if this is a part of a SCSI bus: the drives report to it, there are no IDE registers */
     SCSIHost *scsi = NULL;
     unsigned int scsi_id(const IDEDevice *dev) const { return (interface_index - MAX_IDE_CONTROLLERS) * 2u + (dev->slave ? 1u : 0u); }
+    /* SATA controller, if this is one of its ports: the drive reports to it, there are no IDE registers */
+    SATAHost *sata = NULL;
+    unsigned int sata_port() const { return interface_index - (unsigned int)IDE_SATA_FIRST; }
+    void drive_changed() { if (sata != NULL) sata->DriveChanged(sata_port()); }
     void bm_request(IDEDevice *dev);    /* the device has DMA data ready, or wants data */
     void bm_device_irq();               /* a device on this channel raised its interrupt */
     int cd_tray_time;
@@ -823,7 +831,7 @@ public:
     int hd_spinup_time;
 public:
     IDEController(Section* configuration,unsigned char index);
-    IDEController(Section* configuration,unsigned char index,SCSIHost *host);
+    IDEController(Section* configuration,unsigned char index,SCSIHost *scsi_host,SATAHost *sata_host);
     void register_isapnp();
     void install_io_port();
     void check_device_irq();
@@ -840,6 +848,7 @@ static IDEController* idecontroller[MAX_DRIVE_CONTROLLERS]={};
 
 /* where a drive is, for messages */
 static std::string drive_place(int index,bool slave) {
+    if (index >= IDE_SATA_FIRST) return "SATA port " + std::to_string(index - IDE_SATA_FIRST);
     if (index >= MAX_IDE_CONTROLLERS) return "SCSI ID " + std::to_string((index - MAX_IDE_CONTROLLERS) * 2 + (slave ? 1 : 0));
     return std::string("IDE ") + ideslot[index] + " " + master_slave[slave ? 1 : 0];
 }
@@ -3799,7 +3808,7 @@ bool IDEATAPICDROMDevice::read_cd_sectors(Bitu lba,Bitu count,Bitu &bytes) {
  * ------------------------------------------------------------------------------------------ */
 
 bool IDEATAPICDROMDevice::has_dma() const {
-    return controller != NULL && controller->bm != NULL;
+    return controller != NULL && (controller->bm != NULL || controller->sata != NULL);
 }
 
 void IDEATAPICDROMDevice::execute_device_diagnostic() {
@@ -4648,6 +4657,11 @@ void IDEATAPICDROMDevice::generate_identify_device() {
     host_writew(sector+(93*2),slave ? 0x6300 : 0x600B); /* hardware reset result, 80-conductor cable */
     host_writew(sector+(127*2),0x0001); /* Removable Media Status Notification feature set supported */
     host_writew(sector+(222*2),0x0001); /* parallel transport, ATA8-APT */
+    if (controller->sata != NULL) {
+        host_writew(sector+(76*2),0x0006);  /* 1.5 and 3 Gbps */
+        host_writew(sector+(93*2),0x0000);
+        host_writew(sector+(222*2),0x100E); /* serial transport, up to SATA 2.5 */
+    }
 
     /* only what the ATA standard the device follows defines (packet devices are in the standard from ATA/ATAPI-4) */
     {
@@ -4817,6 +4831,12 @@ void IDEATADevice::generate_identify_device() {
         host_writew(sector+(219*2),(uint16_t)((spinup_ms + 999.0) / 1000.0)); /* estimated spin-up time, seconds */
     }
     host_writew(sector+(222*2),0x0001); /* parallel transport, ATA8-APT */
+    if (controller->sata != NULL) {
+        host_writew(sector+(75*2),f_ncq() ? 31 : 0);                /* 32 queued commands */
+        host_writew(sector+(76*2),(uint16_t)(0x0006 | (f_ncq() ? 0x0100 : 0))); /* 1.5 and 3 Gbps, NCQ */
+        host_writew(sector+(93*2),0x0000);
+        host_writew(sector+(222*2),0x100E); /* serial transport, up to SATA 2.5 */
+    }
     host_writew(sector+(234*2),1);      /* DOWNLOAD MICROCODE mode 3: 1 to 128 blocks per command */
     host_writew(sector+(235*2),128);
 
@@ -5191,6 +5211,7 @@ bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Inter
 	}
 
 	c->device[slave?1:0] = (IDEDevice*)dev;
+	c->drive_changed();
 	LOG_MSG("IMGMOUNT: CD-ROM image mounted to (%s)", drive_place(index,slave).c_str());
 	if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 	DOS_EnableDriveIDEMenu((unsigned char)index,slave);
@@ -5248,6 +5269,7 @@ bool IDE_CDROM_Detach(signed char index,bool slave) {
 	if (dev) {
 		delete dev;
 		c->device[slave] = NULL;
+		c->drive_changed();
 	}
 
 	DOS_EnableDriveIDEMenu((unsigned char)index,slave);
@@ -5320,6 +5342,7 @@ void IDE_CDROM_Attach(signed char index,bool slave,unsigned char drive_index) {
     dev->mscdex = true; /* mark that the cdrom object is attached to MSCDEX emulation */
     cdrom->Release();
     c->device[slave?1:0] = (IDEDevice*)dev;
+    c->drive_changed();
     LOG_MSG("IMGMOUNT: CD-ROM image mounted to drive %c (%s)", drive_index + 'A', drive_place(index,slave).c_str());
     if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 }
@@ -5335,6 +5358,7 @@ void IDE_CDROM_Detach(unsigned char drive_index) {
             if (dev && dev->drive_index == drive_index) {
                 delete dev;
                 c->device[slave] = NULL;
+                c->drive_changed();
             }
         }
     }
@@ -5351,6 +5375,7 @@ void IDE_CDROM_Detach_Ret(signed char &indexret,bool &slaveret,unsigned char dri
             if (dev && dev->drive_index == drive_index) {
                 delete dev;
                 c->device[slave] = NULL;
+                c->drive_changed();
                 slaveret = slave;
                 indexret = index;
             }
@@ -5368,6 +5393,7 @@ void IDE_CDROM_DetachAll() {
             if (dev) {
                 delete dev;
                 c->device[slave] = NULL;
+                c->drive_changed();
             }
         }
     }
@@ -5405,6 +5431,7 @@ void IDE_Hard_Disk_Attach(signed char index,bool slave,unsigned char bios_disk_i
     else dev = new IDEATADevice(c,bios_disk_index,slave);
     dev->update_from_biosdisk();
     c->device[slave?1:0] = (IDEDevice*)dev;
+    c->drive_changed();
     LOG_MSG("IMGMOUNT: HDD image mounted to drive no. %d (%s)", bios_disk_index, drive_place(index,slave).c_str());
     if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 }
@@ -5436,6 +5463,7 @@ void IDE_Hard_Disk_Detach(unsigned char bios_disk_index) {
             if (dev && dev->bios_disk_index == bios_disk_index) {
                 delete dev;
                 c->device[slave] = NULL;
+                c->drive_changed();
             }
         }
     }
@@ -5913,7 +5941,7 @@ bool IDE_BIOS_DiskAttached(unsigned int disk_index) {
 
 bool IDE_BIOS_DiskIsSCSI(unsigned int disk_index) {
     const IDEATADevice *ata = IDE_FindBIOSDisk(disk_index);
-    return ata != NULL && ata->controller->scsi != NULL;
+    return ata != NULL && (ata->controller->scsi != NULL || ata->controller->sata != NULL);
 }
 
 bool IDE_HardDiskAttached(unsigned int index) {
@@ -6076,6 +6104,9 @@ static void IDE_DelayedCommand(Bitu pk/*which IDE device*/) {
         dev->abort_error();
         dev->raise_irq();
     }
+
+    /* some phases begin without an interrupt: the packet of a PACKET command */
+    if (ctrl->sata != NULL) ctrl->sata->DriveReady(ctrl->sata_port());
 }
 
 void PC98_IDE_UpdateIRQ(void);
@@ -6133,6 +6164,10 @@ IDEController *match_ide_controller(Bitu port) {
 void IDEDevice::raise_irq() {
     if (controller->scsi != NULL) {
         controller->scsi->TargetReady(controller->scsi_id(this));
+        return;
+    }
+    if (controller->sata != NULL) {
+        controller->sata->DriveReady(controller->sata_port());
         return;
     }
     if (!irq_signal) {
@@ -7011,7 +7046,11 @@ unsigned int IDEATADevice::sector_cmd_flags(uint8_t cmd) const {
 }
 
 bool IDEATADevice::has_dma() const {
-    return controller != NULL && controller->bm != NULL;
+    return controller != NULL && (controller->bm != NULL || controller->sata != NULL);
+}
+
+bool IDEATADevice::f_ncq() const {
+    return controller != NULL && controller->sata != NULL && f_lba48();
 }
 
 /* ---- generic data transfers ---- */
@@ -7445,6 +7484,7 @@ unsigned int IDEATADevice::log_blocks(uint8_t addr,bool gpl) {
         case 0x06: return (!gpl && f_smart() && f_selftest()) ? 1 : 0;
         case 0x07: return (gpl && f_selftest()) ? 1 : 0;
         case 0x09: return (!gpl && f_smart() && f_selective()) ? 1 : 0;
+        case 0x10: return (gpl && f_ncq()) ? 1 : 0;
         case 0x21: case 0x22: return (gpl && f_stream()) ? 1 : 0;
         case 0xE0: return ata_level() >= 8 ? 1 : 0;
         case 0xE1: return ata_level() >= 8 ? 1 : 0;
@@ -7480,6 +7520,10 @@ bool IDEATADevice::make_log(uint8_t addr,bool gpl,std::vector<uint8_t> &out) {
                 if (gpl) host_writew(p+a*2,(uint16_t)n);
                 else p[a*2] = (uint8_t)n;
             }
+            break;
+        case 0x10: /* NCQ command error log */
+            memcpy(p,ncq_error_log,512);
+            ata_checksum(p);
             break;
         case 0x01: /* summary SMART error log: the last five errors */
         case 0x02: /* comprehensive SMART error log: 28-bit, five per block */
@@ -9360,33 +9404,34 @@ void IDEDevice::select(uint8_t ndh,bool switched_to) {
 //  state = IDE_DEV_READY;
 }
 
-IDEController::IDEController(Section* configuration,unsigned char index) : IDEController(configuration,index,NULL) {
+IDEController::IDEController(Section* configuration,unsigned char index) : IDEController(configuration,index,NULL,NULL) {
 }
 
-IDEController::IDEController(Section* configuration,unsigned char index,SCSIHost *host) : Module_base(configuration),scsi(host) {
+IDEController::IDEController(Section* configuration,unsigned char index,SCSIHost *scsi_host,SATAHost *sata_host) : Module_base(configuration),scsi(scsi_host),sata(sata_host) {
     Section_prop * section=static_cast<Section_prop *>(configuration);
+    const bool ide = scsi_host == NULL && sata_host == NULL;
     int i;
 
-    /* the [scsi] section only has the settings of the drives */
-    register_pnp = host == NULL && section->Get_bool("pnp");
-    int13fakeio = host == NULL && section->Get_bool("int13fakeio");
-    int13fakev86io = host == NULL && section->Get_bool("int13fakev86io");
-    enable_pio32 = host == NULL && section->Get_bool("enable pio32");
-    ignore_pio32 = host == NULL && section->Get_bool("ignore pio32");
+    /* the [scsi] and [sata] sections only have the settings of the drives */
+    register_pnp = ide && section->Get_bool("pnp");
+    int13fakeio = ide && section->Get_bool("int13fakeio");
+    int13fakev86io = ide && section->Get_bool("int13fakev86io");
+    enable_pio32 = ide && section->Get_bool("enable pio32");
+    ignore_pio32 = ide && section->Get_bool("ignore pio32");
     spinup_time = section->Get_int("cd-rom spinup time");
     spindown_timeout = section->Get_int("cd-rom spindown timeout");
     cd_insertion_time = section->Get_int("cd-rom insertion delay");
     cd_instant = section->Get_bool("cd-rom instant mode");
     cd_max_speed = section->Get_int("cd-rom max speed");
     cd_tray_time = section->Get_int("cd-rom tray time");
-    if (host == NULL) {
+    if (ide) {
         const std::string st = section->Get_string("ata standard");
         if (st.size() == 4 && st.compare(0,3,"ata") == 0 && st[3] >= '1' && st[3] <= '8') ata_standard = st[3] - '0';
         else ata_standard = 0; /* auto */
     }
     hd_instant = section->Get_bool("hard disk instant mode");
     hd_rpm = section->Get_int("hard disk rpm");
-    hd_spinup_time = host == NULL ? section->Get_int("hard disk spinup time") : 0;
+    hd_spinup_time = ide ? section->Get_int("hard disk spinup time") : 0;
 
     host_reset = false;
     hob = false;
@@ -9400,7 +9445,7 @@ IDEController::IDEController(Section* configuration,unsigned char index,SCSIHost
     alt_io = 0;
     IRQ = -1;
 
-    if (host != NULL) return; /* SCSI bus: no registers, no interrupt */
+    if (!ide) return; /* SCSI bus, SATA port: no registers, no interrupt */
 
     i = section->Get_int("irq");
     if (i > 0 && i <= 15) IRQ = i;
@@ -10472,7 +10517,7 @@ static unsigned int scsi_drive_pk(unsigned int id) {
 void IDE_SCSI_CreateBus(Section *settings,SCSIHost *host) {
     IDE_SCSI_DestroyBus();
     for (unsigned int i=0;i < IDE_SCSI_CONTROLLERS;i++)
-        idecontroller[MAX_IDE_CONTROLLERS + i] = new IDEController(settings,(unsigned char)(MAX_IDE_CONTROLLERS + i),host);
+        idecontroller[MAX_IDE_CONTROLLERS + i] = new IDEController(settings,(unsigned char)(MAX_IDE_CONTROLLERS + i),host,NULL);
 }
 
 void IDE_SCSI_DestroyBus(void) {
@@ -10606,6 +10651,196 @@ void IDE_SCSI_ResetDrive(unsigned int id) {
     d->cur_speed = d->max_speed;
     CDROM_Interface *cdrom = d->getMSCDEXDrive();
     if (cdrom != NULL) cdrom->StopAudio();
+}
+
+/* ------------------------------------------------------------------------------------------
+ * SATA ports (ahci.h): the drive's side of the link
+ * ------------------------------------------------------------------------------------------ */
+
+static IDEDevice *sata_drive(unsigned int port) {
+    IDEController *c = port < SATA_MAX_PORTS ? idecontroller[IDE_SATA_FIRST + port] : NULL;
+    return c != NULL ? c->device[0] : NULL;
+}
+
+void IDE_SATA_CreatePorts(Section *settings,SATAHost *host,unsigned int ports) {
+    IDE_SATA_DestroyPorts();
+    for (unsigned int i=0;i < ports && i < SATA_MAX_PORTS;i++)
+        idecontroller[IDE_SATA_FIRST + i] = new IDEController(settings,(unsigned char)(IDE_SATA_FIRST + i),NULL,host);
+}
+
+void IDE_SATA_DestroyPorts(void) {
+    for (unsigned int i=0;i < SATA_MAX_PORTS;i++) {
+        if (idecontroller[IDE_SATA_FIRST + i] != NULL) {
+            delete idecontroller[IDE_SATA_FIRST + i];
+            idecontroller[IDE_SATA_FIRST + i] = NULL;
+        }
+    }
+}
+
+bool IDE_SATA_StateLoaded(unsigned int port) {
+    const IDEDevice *d = sata_drive(port);
+    return d != NULL && d->state_loaded;
+}
+
+SATADrive IDE_SATA_Type(unsigned int port) {
+    const IDEDevice *d = sata_drive(port);
+    if (d == NULL) return SATADrive::None;
+    return d->type == IDE_TYPE_CDROM ? SATADrive::Packet : SATADrive::Disk;
+}
+
+bool IDE_SATA_IsQueued(unsigned int port,const uint8_t fis[20]) {
+    const IDEDevice *d = sata_drive(port);
+    if (d == NULL || d->type != IDE_TYPE_HDD || (fis[2] != 0x60 && fis[2] != 0x61)) return false;
+    return static_cast<const IDEATADevice*>(d)->f_ncq();
+}
+
+void IDE_SATA_Command(unsigned int port,const uint8_t fis[20]) {
+    IDEDevice *d = sata_drive(port);
+    if (d == NULL) return;
+
+    if (d->state != IDE_DEV_READY) IDE_SATA_Abort(port); /* the host gave up on it */
+
+    uint8_t cmd = fis[2];
+    d->feature = fis[3];       d->hob_feature = fis[11];
+    d->lba[0] = fis[4];        d->hob_lba[0] = fis[8];
+    d->lba[1] = fis[5];        d->hob_lba[1] = fis[9];
+    d->lba[2] = fis[6];        d->hob_lba[2] = fis[10];
+    d->drivehead = fis[7] & 0xEFu;
+    d->count = fis[12];        d->hob_count = fis[13];
+    d->faked_command = false;
+
+    if (IDE_SATA_IsQueued(port,fis)) {
+        /* a queued command, now that it is its turn, is a DMA command with its sector count in the Features register and
+         * force unit access in bit 7 of the Device register */
+        d->count = fis[3];
+        d->hob_count = fis[11];
+        d->feature = d->hob_feature = 0;
+        d->drivehead = 0x40;
+        cmd = cmd == 0x60 ? 0x25 : ((fis[7] & 0x80u) ? 0x3D : 0x35);
+    }
+
+    if (cmd == 0x90) {
+        d->execute_device_diagnostic();
+        d->raise_irq();
+    }
+    else d->writecommand(cmd);
+}
+
+void IDE_SATA_Packet(unsigned int port,const uint8_t cdb[12]) {
+    IDEDevice *d = sata_drive(port);
+    if (d == NULL || d->type != IDE_TYPE_CDROM) return;
+    for (unsigned int i=0;i < 12 && d->state == IDE_DEV_ATAPI_PACKET_COMMAND;i += 2) d->data_write(host_readw(cdb + i),2);
+}
+
+SATAPhase IDE_SATA_Phase(unsigned int port,uint8_t *&buffer,size_t &len) {
+    IDEDevice *d = sata_drive(port);
+
+    buffer = NULL;
+    len = 0;
+    if (d == NULL) return SATAPhase::Idle;
+    if (d->state == IDE_DEV_ATAPI_PACKET_COMMAND) return SATAPhase::Packet;
+    if (d->state != IDE_DEV_DATA_READ && d->state != IDE_DEV_DATA_WRITE)
+        return (d->state == IDE_DEV_READY && !(d->status & IDE_STATUS_BUSY)) ? SATAPhase::Idle : SATAPhase::Busy;
+
+    if (d->type == IDE_TYPE_HDD) {
+        IDEATADevice *hd = static_cast<IDEATADevice*>(d);
+        buffer = hd->sector + hd->sector_i;
+        len = (size_t)(hd->sector_total - hd->sector_i);
+    }
+    else {
+        IDEATAPICDROMDevice *cd = static_cast<IDEATAPICDROMDevice*>(d);
+        buffer = cd->sector + cd->sector_i;
+        len = (size_t)(cd->sector_total - cd->sector_i);
+    }
+    return d->state == IDE_DEV_DATA_READ ? SATAPhase::DataIn : SATAPhase::DataOut;
+}
+
+void IDE_SATA_DataDone(unsigned int port) {
+    IDEDevice *d = sata_drive(port);
+    if (d == NULL || (d->state != IDE_DEV_DATA_READ && d->state != IDE_DEV_DATA_WRITE)) return;
+    if (d->type == IDE_TYPE_HDD) {
+        IDEATADevice *hd = static_cast<IDEATADevice*>(d);
+        hd->sector_i = hd->sector_total;
+        hd->io_completion();
+    }
+    else {
+        IDEATAPICDROMDevice *cd = static_cast<IDEATAPICDROMDevice*>(d);
+        cd->sector_i = cd->sector_total;
+        cd->io_completion();
+    }
+}
+
+void IDE_SATA_Registers(unsigned int port,SATARegisters &r) {
+    const IDEDevice *d = sata_drive(port);
+    memset(&r,0,sizeof(r));
+    if (d == NULL) { r.status = 0x7F; return; }
+    r.status = d->status;
+    /* the Error register is only written by an error, and by a reset or the diagnostics (01h = passed) */
+    r.error = ((d->status & IDE_STATUS_ERROR) || d->command == 0x90 || d->command == 0x08 || d->command == 0) ? (uint8_t)d->feature : 0;
+    r.device = d->drivehead;
+    r.count = (uint8_t)d->count;
+    r.count_exp = d->hob_count;
+    for (unsigned int i=0;i < 3;i++) {
+        r.lba[i] = (uint8_t)d->lba[i];
+        r.lba[i + 3u] = d->hob_lba[i];
+    }
+    r.dma = d->dma_cmd;
+}
+
+void IDE_SATA_QueuedError(unsigned int port,unsigned int tag) {
+    IDEDevice *d = sata_drive(port);
+    if (d == NULL || d->type != IDE_TYPE_HDD) return;
+    SATARegisters r;
+    IDE_SATA_Registers(port,r);
+    uint8_t *p = static_cast<IDEATADevice*>(d)->ncq_error_log;
+    memset(p,0,512);
+    p[0] = (uint8_t)tag;
+    p[2] = r.status;
+    p[3] = r.error;
+    memcpy(p + 4,r.lba,3);
+    p[7] = r.device;
+    memcpy(p + 8,r.lba + 3,3);
+    p[12] = r.count;
+    p[13] = r.count_exp;
+}
+
+double IDE_SATA_TransferTime(unsigned int port,size_t len) {
+    const IDEDevice *d = sata_drive(port);
+    if (d == NULL) return 0;
+    const bool instant = d->type == IDE_TYPE_HDD ? static_cast<const IDEATADevice*>(d)->instant : static_cast<const IDEATAPICDROMDevice*>(d)->instant;
+    return instant ? 0 : (double)len / 300000.0; /* 3 Gbps */
+}
+
+void IDE_SATA_Abort(unsigned int port) {
+    IDEDevice *d = sata_drive(port);
+    if (d == NULL) return;
+    const unsigned int pk = IDEEventPack(IDE_SATA_FIRST + port,0).get();
+    if (d->type == IDE_TYPE_HDD) {
+        IDEATADevice *hd = static_cast<IDEATADevice*>(d);
+        if (hd->fill_kind != IDEATADevice::FILL_NONE && !hd->fill_background) hd->host_reset_complete(); /* it ends the fill */
+        hd->xk = IDEATADevice::XK_NONE;
+        hd->sector_i = hd->sector_total = 0;
+    }
+    else {
+        IDEATAPICDROMDevice *cd = static_cast<IDEATAPICDROMDevice*>(d);
+        cd->sector_i = cd->sector_total = 0;
+        cd->TransferLengthRemaining = 0;
+    }
+    PIC_RemoveSpecificEvents(IDE_DelayedCommand,pk);
+    d->abort_normal();
+}
+
+void IDE_SATA_Reset(unsigned int port,bool hard) {
+    IDEDevice *d = sata_drive(port);
+    if (d == NULL) return;
+    IDE_SATA_Abort(port);
+    if (d->type == IDE_TYPE_HDD) {
+        if (hard) static_cast<IDEATADevice*>(d)->hardware_reset();
+        memset(static_cast<IDEATADevice*>(d)->ncq_error_log,0,512);
+        static_cast<IDEATADevice*>(d)->ncq_error_log[0] = 0x80;
+    }
+    d->host_reset_complete();
+    d->drivehead = 0;
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -10766,6 +11001,7 @@ void IDE_StateSCSIDisk(IDEStateIO &s,SCSIDiskDevice &d) {
 void IDE_StateHardDisk(IDEStateIO &s,IDEDevice &d) {
     if (d.controller->scsi != NULL) IDE_StateSCSIDisk(s,static_cast<SCSIDiskDevice&>(d));
     else IDE_StateATA(s,static_cast<IDEATADevice&>(d));
+    if (d.controller->sata != NULL) s.raw(static_cast<IDEATADevice&>(d).ncq_error_log,512);
 }
 
 void IDE_StateATAPI(IDEStateIO &s,IDEATAPICDROMDevice &d) {
@@ -10929,7 +11165,7 @@ private:
                 if (ide_busmaster != NULL && key == busMasterKey()) { IDE_StateBusMaster(bs,*ide_busmaster); ok = true; }
             }
             if (!ok) LOG_MSG("IDE: the save state has a %s (%s) that this machine does not have like that, its state is not loaded",
-                what,i < MAX_IDE_CONTROLLERS ? ideslot[i] : "SCSI bus");
+                what,i < MAX_IDE_CONTROLLERS ? ideslot[i] : (i < IDE_SATA_FIRST ? "SCSI bus" : "SATA port"));
             else if (!bs.good()) LOG_MSG("IDE: the save state of the %s is damaged",what);
         }
         if (!s.good()) LOG_MSG("IDE: the save state is damaged, IDE state not complete");
@@ -10953,4 +11189,5 @@ void IDE_RestoreEvents(void) {
             PIC_RemoveSpecificEvents(IDE_ATAPI_CDInsertion,pk);
         }
     }
+    AHCI_StateLoaded();
 }
