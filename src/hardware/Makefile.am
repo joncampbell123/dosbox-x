@@ -4,6 +4,7 @@ SUBDIRS = serialport parport reSID mame
 
 EXTRA_DIST = opl.cpp opl.h adlib.h dbopl.h hardopl.h pci_devices.h voodoo_types.h voodoo_def.h voodoo_data.h \
              voodoo_interface.h voodoo_emu.h voodoo_vogl.h voodoo_opengl.h voodoo_vulkan.h voodoo_d3d.h voodoo_d3d11.h voodoo_metal.h voodoo_hw.h mic_input_win32.h
+EXTRA_DIST += pc98_c86ctl.h
 
 noinst_LIBRARIES = libhardware.a
 

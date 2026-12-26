@@ -2556,6 +2556,12 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("In PC-98 mode, selects the FM music board to emulate.");
     Pstring->SetBasic(true);
 
+#if defined(WIN32) && !defined(HX_DOS)
+    Pbool = secprop->Add_bool("pc-98 c86ctl", Property::Changeable::OnlyAtStart, false);
+    Pbool->Set_help("Use an OPNA or OPN3L for FM, SSG and rhythm on the 86 or 86C (Windows only).\n"
+                    "Place c86ctl.dll next to DOSBox-X. PCM86 and ADPCM stay in the emulator.");
+#endif
+
     Pint = secprop->Add_int("pc-98 fm board irq", Property::Changeable::WhenIdle,0);
     Pint->Set_help("If set, helps to determine the IRQ of the FM board. A setting of zero means to auto-determine the IRQ.");
 
