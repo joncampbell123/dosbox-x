@@ -1140,7 +1140,16 @@ static bool StepOver()
 	char dline[200];Bitu size;
 	size=DasmI386(dline, start, reg_eip, cpu.code.big);
 
-	if (strstr(dline,"call") || strstr(dline,"int") || strstr(dline,"loop") || strstr(dline,"rep")) {
+	bool over = false;
+	if (DasmIs8080()) {	/* CALL, Ccc, RST and CALLN */
+		uint8_t op = 0;
+		if (!mem_readb_checked(start,&op))
+			over = (op & 0xC7) == 0xC4 || (op & 0xCF) == 0xCD || (op & 0xC7) == 0xC7;
+		if (strncmp(dline,"retem",5) == 0) over = false;
+	}
+	else over = strstr(dline,"call") || strstr(dline,"int") || strstr(dline,"loop") || strstr(dline,"rep");
+
+	if (over) {
 		// Don't add a temporary breakpoint if there's already one here
 		if (!CBreakpoint::FindPhysBreakpoint(SegValue(cs), (uint32_t)(reg_eip+size), true))
 			CBreakpoint::AddBreakpoint(SegValue(cs),(uint32_t)(reg_eip+size), true);
@@ -1538,7 +1547,7 @@ static void DrawRegisters(void) {
 			mvwprintw(dbg.win_reg,2,60,"NOPG");
 		}
 	} else {
-		mvwprintw(dbg.win_reg,0,76,"Real");
+		mvwprintw(dbg.win_reg,0,76,DasmIs8080() ? "8080" : "Real");
 		mvwprintw(dbg.win_reg,2,62,"NOPG");
 	}
 
@@ -4691,8 +4700,46 @@ bool DEBUG_ExecuteCommand(const char* command)
 	return false;
 }
 
+/* The 8080 mode of the NEC V20 and V30: the operand in memory, or whether a condition is true. A=AL, BC=CX, DE=DX,
+ * HL=BX, SP=BP, all in DS */
+static void Analyze8080(const char *inst, char *result) {
+	static const char *const conds[8] = { "nz", "z", "nc", "c", "po", "pe", "p", "m" };
+	char name[8] = "", args[16] = "";
+
+	result[0] = 0;
+	if (sscanf(inst,"%7s %15s",name,args) < 1) return;
+	const std::string n(name[0] == '*' ? name + 1 : name), a(args);
+
+	if (strchr("jcr",n[0]) != NULL) {
+		for (unsigned int i=0;i < 8;i++) {
+			if (n.compare(1,std::string::npos,conds[i]) != 0) continue;
+			const bool flags[4] = { get_ZF() != 0, get_CF() != 0, get_PF() != 0, get_SF() != 0 };
+			strcpy(result,flags[i >> 1] == ((i & 1) != 0) ? "(jmp)" : "(no jmp)");
+			return;
+		}
+	}
+
+	uint16_t adr;
+	if (n == "sta" || n == "lda" || n == "shld" || n == "lhld") adr = (uint16_t)strtoul(args,NULL,16);
+	else if (n == "stax" || n == "ldax") adr = a == "b" ? reg_cx : (a == "d" ? reg_dx : reg_bx);
+	else if (n == "xthl") adr = reg_bp;
+	else if (a == "m" || a.compare(0,2,"m,") == 0 || (a.length() == 3 && a.compare(1,2,",m") == 0)) adr = reg_bx;
+	else return;
+
+	const PhysPt address = (PhysPt)GetAddress(SegValue(ds),adr);
+	uint8_t lo = 0, hi = 0;
+	if (mem_readb_checked(address,&lo) || mem_readb_checked(address+1u,&hi)) strcpy(result,"[illegal]");
+	else if (DasmLastOperandSize() == 16) sprintf(result,"ds:[%04X]=%02X%02X",adr,hi,lo);
+	else sprintf(result,"ds:[%04X]=%02X",adr,lo);
+}
+
 char* AnalyzeInstruction(char* inst, bool saveSelector) {
 	static char result[256];
+
+	if (DasmIs8080()) {
+		Analyze8080(inst,result);
+		return result;
+	}
 
 	char instu[256];
 
@@ -4826,7 +4873,11 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 							jmp = get_CF()?true:false; // JC
 						}
 					}	break;
-		case 'E' :	{	jmp = get_ZF()?true:false; // JE
+		case 'E' :	{	if (instu[2] == 'C') {
+							jmp = reg_ecx == 0; // JECXZ
+						} else {
+							jmp = get_ZF()?true:false; // JE
+						}
 					}	break;
 		case 'G' :	{	if (instu[2] == 'E') {
 							jmp = (get_SF()?true:false)==(get_OF()?true:false); // JGE
@@ -4863,7 +4914,7 @@ char* AnalyzeInstruction(char* inst, bool saveSelector) {
 		case 'P' :	{	if (instu[2] == 'O') {
 							jmp = get_PF()?false:true; // JPO
 						} else {
-							jmp = get_SF()?true:false; // JP / JPE
+							jmp = get_PF()?true:false; // JP / JPE
 						}
 					}	break;
 		case 'S' :	{	jmp = get_SF()?true:false; // JS

@@ -16,7 +16,8 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-/* NEC V20 (uPD70108), cputype=v20.
+/* NEC V20 (uPD70108), cputype=v20, and V30 (uPD70116), cputype=v30: the same CPU with the 16-bit bus of the 8086.
+ * The queue of code bytes read ahead (4 bytes in the V20, 6 in the V30) and the bus cycles are not emulated.
  *
  * An 8086 with the instructions of the 80186, some of NEC's own (bit operations, bit fields, packed BCD
  * strings, REPC/REPNC) and a mode that runs 8080 code. This core has its own instruction decoder: the
@@ -621,9 +622,17 @@ inline bool cond8080(const unsigned int cc) {
 	return flag(f[cc >> 1u]) == ((cc & 1u) != 0);
 }
 
-/* returns false when the core has to leave its loop (HLT) */
+#if C_DEBUG && !defined(V20_STANDALONE)
+bool breakpoint8080;
+#endif
+
+/* returns false when the core has to leave its loop (HLT, breakpoint) */
 bool step8080(void) {
 	const uint8_t op = fetch8();
+#if C_DEBUG && !defined(V20_STANDALONE)
+	/* a breakpoint of the debugger is INT3 here too. As 8080 code CCh is CZ. */
+	if (op == 0xcc && DEBUG_Breakpoint()) { v20.ip = v20.start; breakpoint8080 = true; return false; }
+#endif
 	if (op >= 0x40 && op < 0x80) {
 		if (op == 0x76) return false;
 		set8080((op >> 3u) & 7u,get8080(op & 7u));
@@ -798,7 +807,13 @@ static int V20_Step(void) {
 	v20.override_seg = NO_OVERRIDE;
 
 	if (!(reg_flags & FLAG_MD)) {
-		if (!step8080()) { CPU_HLT(v20.ip); return LEAVE; }
+		if (!step8080()) {
+#if C_DEBUG && !defined(V20_STANDALONE)
+			if (breakpoint8080) { breakpoint8080 = false; v20_callback = debugCallback; return LEAVE_CALLBACK; }
+#endif
+			CPU_HLT(v20.ip);
+			return LEAVE;
+		}
 		if (flag(F_IF) && PIC_IRQCheck) return LEAVE;
 		return NEXT;
 	}

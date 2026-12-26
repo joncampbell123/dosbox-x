@@ -303,6 +303,7 @@ static const char *def_menu_cpu_type[] =
     "cputype_8086",
     "cputype_8086_prefetch",
     "cputype_v20",
+    "cputype_v30",
     "cputype_80186",
     "cputype_80186_prefetch",
     "cputype_286",

@@ -117,13 +117,14 @@ static char* ubufp;           /* last position of buffer */
 static int invalid_opcode = 0;
 static int first_space = 1;
 static uint8_t last_prefix = MP_NONE;
+static bool is_simd = false;     /* MMX, SSE or 3DNow! instruction */
 
 static int prefix;            /* segment override prefix byte */
 static int modrmv;            /* flag for getting modrm byte */
 static int sibv;              /* flag for getting sib byte   */
 static int opsize;            /* just like it says ...       */
 static int addrsize;
-static int addr32bit=0;
+static bool code32=false;     /* 32-bit code segment */
 
 /* some defines for extracting instruction bit fields from bytes */
 
@@ -185,8 +186,6 @@ static int addr32bit=0;
 
 /* watch out for aad && aam with odd operands */
 
-static char const* (*opmap1)[256];
-
 static char const * op386map1[256] = {
 /* 0 */
   "add %Eb,%Gb",      "add %Ev,%Gv",     "add %Gb,%Eb",    "add %Gv,%Ev",
@@ -219,9 +218,9 @@ static char const * op386map1[256] = {
   "pop %eax",         "pop %ecx",        "pop %edx",       "pop %ebx",
   "pop %esp",         "pop %ebp",        "pop %esi",       "pop %edi",
 /* 6 */
-  "pusha%d ",         "popa%d ",         "bound %Gv,%Ma",  "arpl %Ew,%Rw",
+  "pusha%d ",         "popa%d ",         "bound %Gv,%Ma",  "arpl %Ew,%Gw",
   "%pf",              "%pg",             "%so",            "%sa",
-  "push %Iv",         "imul %Gv,%Ev,%Iv","push %Ix",       "imul %Gv,%Ev,%Ib",
+  "push %Iv",         "imul %Gv,%Ev,%Iv","push %Ix",       "imul %Gv,%Ev,%Ix",
   "insb",             "ins%ew",          "outsb",          "outs%ew",
 /* 7 */
   "jo %Jb",           "jno %Jb",         "jc %Jb",         "jnc %Jb",
@@ -240,7 +239,7 @@ static char const * op386map1[256] = {
   "pushf%d ",         "popf%d ",         "sahf",           "lahf",
 /* a */
   "mov al,%Oc",       "mov %eax,%Ov",    "mov %Oc,al",     "mov %Ov,%eax",
-  "%P movsb",         "%P movs%w",       "%P cmpsb",       "%P cmps%w ",
+  "%P movsb",         "%P movs%w ",      "%P cmpsb",       "%P cmps%w ",
   "test al,%Ib",      "test %eax,%Iv",   "%P stosb",       "%P stos%w ",
   "%P lodsb",         "%P lods%w ",      "%P scasb",       "%P scas%w ",
 /* b */
@@ -275,24 +274,25 @@ static char const * op386map1[256] = {
   "cld",              "std",             "%g3",            "%g4"
 };
 
+/* 0Fh without the MMX, SSE and 3DNow! instructions, which are in sse_ops below. %x0 = look there */
 static char const *second[] = {
 /* 0 */
   "%g5",              "%g6",             "lar %Gv,%Ew",    "lsl %Gv,%Ew",
-  nullptr,            "[loadall]",       "clts",           "[loadall]",
-  "invd",             "wbinvd",          nullptr,          "UD2",
-  nullptr,            nullptr,           nullptr,          nullptr,
+  nullptr,            "%xs",             "clts",           "%xr",
+  "invd",             "wbinvd",          nullptr,          "ud2",
+  nullptr,            "%xp",             "femms",          "%x3",
 /* 1 */
   "%x0",              "%x0",             "%x0",            "%x0",
   "%x0",              "%x0",             "%x0",            "%x0",
-  "%g=",              nullptr,           nullptr,          nullptr,
-  nullptr,            nullptr,           nullptr,          nullptr,
+  "%xh",              "nop %Ev",         "nop %Ev",        "nop %Ev",
+  "nop %Ev",          "nop %Ev",         "nop %Ev",        "nop %Ev",
 /* 2 */
   "mov %Rd,%Cd",      "mov %Rd,%Dd",     "mov %Cd,%Rd",    "mov %Dd,%Rd",
   "mov %Rd,%Td",      nullptr,           "mov %Td,%Rd",    nullptr,
   "%x0",              "%x0",             "%x0",            "%x0",
   "%x0",              "%x0",             "%x0",            "%x0",
 /* 3 */
-  "wrmsr",            "rdtsc",           "rdmsr",          nullptr,
+  "wrmsr",            "rdtsc",           "rdmsr",          "rdpmc",
   "sysenter",         "sysexit",         nullptr,          nullptr,
   nullptr,            nullptr,           nullptr,          nullptr,
   nullptr,            nullptr,           nullptr,          nullptr,
@@ -302,18 +302,20 @@ static char const *second[] = {
   "cmovs %Gv,%Ev",    "cmovns %Gv,%Ev",  "cmovp %Gv,%Ev",  "cmovnp %Gv,%Ev",
   "cmovl %Gv,%Ev",    "cmovge %Gv,%Ev",  "cmovle %Gv,%Ev", "cmovg %Gv,%Ev",
 /* 5 */
-  "%x0", "%x0", "%x0",   "%x0",   "%x0", "%x0", "%x0", "%x0",
-  "%x0", "%x0", nullptr, nullptr, "%x0", "%x0", "%x0", "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
 /* 6 */
-  "punpcklbw %GM,%EM","punpcklwd %GM,%EM","punpckldq %GM,%EM","packsswb %GM,%EM",
-  "pcmpgtb %GM,%EM",  "pcmpgtw %GM,%EM", "pcmpgtd %GM,%EM","packuswb %GM,%EM",
-  "punpckhbw %GM,%EM","punpckhwd %GM,%EM","punpckhdq %GM,%EM","packssdw %GM,%EM",
-  nullptr,            nullptr,           "movd %GM,%Ed",   "movq %GM,%EM",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
 /* 7 */
-  "pshufw %GM,%EM,%Ib","%g;",            "%g:",            "%g9",
-  "pcmpeqb %GM,%EM",  "pcmpeqw %GM,%EM", "pcmpeqd %GM,%EM","emms",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
   nullptr,            nullptr,           nullptr,          nullptr,
-  nullptr,            nullptr,           "movd %Ed,%GM",   "movq %EM,%GM",
+  nullptr,            nullptr,           "%x0",            "%x0",
 /* 8 */
   "jo %Jv",           "jno %Jv",         "jb %Jv",         "jnb %Jv",
   "jz %Jv",           "jnz %Jv",         "jbe %Jv",        "ja %Jv",
@@ -328,177 +330,171 @@ static char const *second[] = {
   "push fs",          "pop fs",          "cpuid",          "bt %Ev,%Gv",
   "shld %Ev,%Gv,%Ib", "shld %Ev,%Gv,cl", nullptr,          nullptr,
   "push gs",          "pop gs",          nullptr,          "bts %Ev,%Gv",
-  "shrd %Ev,%Gv,%Ib", "shrd %Ev,%Gv,cl", "%g<",            "imul %Gv,%Ev",
+  "shrd %Ev,%Gv,%Ib", "shrd %Ev,%Gv,cl", "%xf",            "imul %Gv,%Ev",
 /* b */
-  "cmpxchg %Eb,%Gb",  "cmpxchg %Ev,%Gv", "lss %Mp",        "btr %Ev,%Gv",
-  "lfs %Mp",          "lgs %Mp",         "movzx %Gv,%Eb",  "movzx %Gv,%Ew",
+  "cmpxchg %Eb,%Gb",  "cmpxchg %Ev,%Gv", "lss %Gv,%Mp",        "btr %Ev,%Gv",
+  "lfs %Gv,%Mp",      "lgs %Gv,%Mp",         "movzx %Gv,%Eb",  "movzx %Gv,%Ew",
   nullptr,            nullptr,           "%g7 %Ev,%Ib",    "btc %Ev,%Gv",
   "bsf %Gv,%Ev",      "bsr %Gv,%Ev",     "movsx %Gv,%Eb",  "movsx %Gv,%Ew",
 /* c */
-  "xadd %Eb,%Gb",     "xadd %Ev,%Gv",    "%x0",            nullptr,
+  "xadd %Eb,%Gb",     "xadd %Ev,%Gv",    "%x0",            "%x0",
   "%x0",              "%x0",             "%x0",            "%g8",
   "bswap eax",        "bswap ecx",       "bswap edx",      "bswap ebx",
   "bswap esp",        "bswap ebp",       "bswap esi",      "bswap edi",
 /* d */
-  nullptr,            "psrlw %GM,%EM",   "psrld %GM,%EM",  "psrlq %GM,%EM",
-  "paddq %GM,%EM",    "pmullw %GM,%EM",  nullptr,          "%x0",
-  "psubusb %GM,%EM",  "psubusw %GM,%EM", "%x0",            "%x0",
-  "paddusb %GM,%EM",  "paddusw %GM,%EM", "%x0",            "pandn %GM,%EM",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
 /* e */
-  "%x0",              "psraw %GM,%EM",   "psrad %GM,%EM",  "%x0",
-  "%x0",              "%x0",             nullptr,          "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
   "%x0",              "%x0",             "%x0",            "%x0",
   "%x0",              "%x0",             "%x0",            "%x0",
 /* f */
-  nullptr,            "psllw %GM,%EM",   "pslld %GM,%EM",  "psllq %GM,%EM",
-  nullptr,            "pmaddwd %GM,%EM", "%x0",            "%x0",
-  "psubb %GM,%EM",    "psubw %GM,%EM",   "psubd %GM,%EM",  nullptr,
-  "paddb %GM,%EM",    "paddw %GM,%EM",   "paddd %GM,%EM",  nullptr
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
+  "%x0",              "%x0",             "%x0",            "%x0",
 };
 
-#define NULLPTRS { nullptr, nullptr, nullptr, nullptr }
-static char const *mpgroups[][256][4] = { /* mandatory prefix groups SSE instructions, then within NP, 66, F2, F3 */
-/* group 0 */
-  {
-    /* 0x00 */ NULLPTRS, /* 0x01 */ NULLPTRS, /* 0x02 */ NULLPTRS, /* 0x03 */ NULLPTRS,
-    /* 0x04 */ NULLPTRS, /* 0x05 */ NULLPTRS, /* 0x06 */ NULLPTRS, /* 0x07 */ NULLPTRS,
-    /* 0x08 */ NULLPTRS, /* 0x09 */ NULLPTRS, /* 0x0A */ NULLPTRS, /* 0x0B */ NULLPTRS,
-    /* 0x0C */ NULLPTRS, /* 0x0D */ NULLPTRS, /* 0x0E */ NULLPTRS, /* 0x0F */ NULLPTRS,
-
-    /* 0x10 */ { "movups %GX,%EX", "movupd %GX,%EX", "movsd %GX,%EX", "movss %GX,%EX" },
-    /* 0x11 */ { "movups %EX,%GX", "movupd %EX,%GX", "movsd %EX,%GX", "movss %EX,%GX" },
-    /* 0x12 */ { "movlps %GX,%EX", nullptr, nullptr, nullptr }, // FIXME: The design of this disassembler does not allow changing opcode name based on r/m = memory or r/m = reg
-    /* 0x13 */ { "movlps %EX,%GX", nullptr, nullptr, nullptr },
-    /* 0x14 */ { "unpcklps %GX,%EX", nullptr, nullptr, nullptr },
-    /* 0x15 */ { "unpckhps %GX,%EX", nullptr, nullptr, nullptr },
-    /* 0x16 */ { "movhps %GX,%EX", nullptr, nullptr, nullptr }, // FIXME: The design of this disassembler does not allow changing opcode name based on r/m = memory or r/m = reg
-    /* 0x17 */ { "movhps %EX,%GX", nullptr, nullptr, nullptr },
-    /* 0x18 */ NULLPTRS, /* 0x19 */ NULLPTRS, /* 0x1A */ NULLPTRS, /* 0x1B */ NULLPTRS,
-    /* 0x1C */ NULLPTRS, /* 0x1D */ NULLPTRS, /* 0x1E */ NULLPTRS, /* 0x1F */ NULLPTRS,
-
-    /* 0x20 */ NULLPTRS, /* 0x21 */ NULLPTRS, /* 0x22 */ NULLPTRS, /* 0x23 */ NULLPTRS,
-    /* 0x24 */ NULLPTRS, /* 0x25 */ NULLPTRS, /* 0x26 */ NULLPTRS, /* 0x27 */ NULLPTRS,
-    /* 0x28 */ { "movaps %GX,%EX", "movapd %GX,%EX", nullptr, nullptr },
-    /* 0x29 */ { "movaps %EX,%GX", "movapd %EX,%GX", nullptr, nullptr },
-    /* 0x2A */ { "cvtpi2ps %GX,%EM", nullptr, nullptr, "cvtsi2ss %GX,%Ed" },
-    /* 0x2B */ { "movntps %EX,%GX", nullptr, nullptr, nullptr },
-    /* 0x2C */ { "cvttps2pi %GM,%EX", nullptr, nullptr, "cvttss2si %Gd,%EX" },
-    /* 0x2D */ { "cvtps2pi %GM,%EX", nullptr, nullptr, "cvtss2si %Gd,%EX" },
-    /* 0x2E */ { "ucomiss %GX,%EX", nullptr, nullptr, nullptr },
-    /* 0x2F */ { "comiss %GX,%EX", nullptr, nullptr, nullptr },
-
-    /* 0x30 */ NULLPTRS, /* 0x31 */ NULLPTRS, /* 0x32 */ NULLPTRS, /* 0x33 */ NULLPTRS,
-    /* 0x34 */ NULLPTRS, /* 0x35 */ NULLPTRS, /* 0x36 */ NULLPTRS, /* 0x37 */ NULLPTRS,
-    /* 0x38 */ NULLPTRS, /* 0x39 */ NULLPTRS, /* 0x3A */ NULLPTRS, /* 0x3B */ NULLPTRS,
-    /* 0x3C */ NULLPTRS, /* 0x3D */ NULLPTRS, /* 0x3E */ NULLPTRS, /* 0x3F */ NULLPTRS,
-
-    /* 0x40 */ NULLPTRS, /* 0x41 */ NULLPTRS, /* 0x42 */ NULLPTRS, /* 0x43 */ NULLPTRS,
-    /* 0x44 */ NULLPTRS, /* 0x45 */ NULLPTRS, /* 0x46 */ NULLPTRS, /* 0x47 */ NULLPTRS,
-    /* 0x48 */ NULLPTRS, /* 0x49 */ NULLPTRS, /* 0x4A */ NULLPTRS, /* 0x4B */ NULLPTRS,
-    /* 0x4C */ NULLPTRS, /* 0x4D */ NULLPTRS, /* 0x4E */ NULLPTRS, /* 0x4F */ NULLPTRS,
-
-    /* 0x50 */ { "movmskps %Gd,%EX", nullptr, nullptr, nullptr },
-    /* 0x51 */ { "sqrtps %GX,%EX", "sqrtpd %GX,%EX", "sqrtsd %GX,%EX", "sqrtss %GX,%EX" },
-    /* 0x52 */ { "rqsrtps %GX,%EX", nullptr, nullptr, "rsqrtss %GX,%EX" },
-    /* 0x53 */ { "rcpps %GX,%EX", nullptr, nullptr, "rcpss %GX,%EX" },
-    /* 0x54 */ { "andps %GX,%EX", "andpd %GX,%EX", nullptr, nullptr },
-    /* 0x55 */ { "andnps %GX,%EX", "andnpd %GX,%EX", nullptr, nullptr },
-    /* 0x56 */ { "orps %GX,%EX", "orpd %GX,%EX", nullptr, nullptr },
-    /* 0x57 */ { "xorps %GX,%EX", "xorpd %GX,%EX", nullptr, nullptr },
-    /* 0x58 */ { "addps %GX,%EX", "addpd %GX,%EX", "addsd %GX,%EX", "addss %GX,%EX" },
-    /* 0x59 */ { "mulps %GX,%EX", "mulpd %GX,%EX", "mulsd %GX,%EX", "mulss %GX,%EX" },
-    /* 0x5A */ NULLPTRS,
-    /* 0x5B */ NULLPTRS,
-    /* 0x5C */ { "subps %GX,%EX", "subpd %GX,%EX", "subsd %GX,%EX", "subss %GX,%EX" },
-    /* 0x5D */ { "minps %GX,%EX", "minpd %GX,%EX", "minsd %GX,%EX", "minss %GX,%EX" },
-    /* 0x5E */ { "divps %GX,%EX", "divpd %GX,%EX", "divsd %GX,%EX", "divss %GX,%EX" },
-    /* 0x5F */ { "maxps %GX,%EX", "maxpd %GX,%EX", "maxsd %GX,%EX", "maxss %GX,%EX" },
-
-    /* 0x60 */ NULLPTRS, /* 0x61 */ NULLPTRS, /* 0x62 */ NULLPTRS, /* 0x63 */ NULLPTRS,
-    /* 0x64 */ NULLPTRS, /* 0x65 */ NULLPTRS, /* 0x66 */ NULLPTRS, /* 0x67 */ NULLPTRS,
-    /* 0x68 */ NULLPTRS, /* 0x69 */ NULLPTRS, /* 0x6A */ NULLPTRS, /* 0x6B */ NULLPTRS,
-    /* 0x6C */ NULLPTRS, /* 0x6D */ NULLPTRS, /* 0x6E */ NULLPTRS, /* 0x6F */ NULLPTRS,
-
-    /* 0x70 */ NULLPTRS, /* 0x71 */ NULLPTRS, /* 0x72 */ NULLPTRS, /* 0x73 */ NULLPTRS,
-    /* 0x74 */ NULLPTRS, /* 0x75 */ NULLPTRS, /* 0x76 */ NULLPTRS, /* 0x77 */ NULLPTRS,
-    /* 0x78 */ NULLPTRS, /* 0x79 */ NULLPTRS, /* 0x7A */ NULLPTRS, /* 0x7B */ NULLPTRS,
-    /* 0x7C */ NULLPTRS, /* 0x7D */ NULLPTRS, /* 0x7E */ NULLPTRS, /* 0x7F */ NULLPTRS,
-
-    /* 0x80 */ NULLPTRS, /* 0x81 */ NULLPTRS, /* 0x82 */ NULLPTRS, /* 0x83 */ NULLPTRS,
-    /* 0x84 */ NULLPTRS, /* 0x85 */ NULLPTRS, /* 0x86 */ NULLPTRS, /* 0x87 */ NULLPTRS,
-    /* 0x88 */ NULLPTRS, /* 0x89 */ NULLPTRS, /* 0x8A */ NULLPTRS, /* 0x8B */ NULLPTRS,
-    /* 0x8C */ NULLPTRS, /* 0x8D */ NULLPTRS, /* 0x8E */ NULLPTRS, /* 0x8F */ NULLPTRS,
-
-    /* 0x90 */ NULLPTRS, /* 0x91 */ NULLPTRS, /* 0x92 */ NULLPTRS, /* 0x93 */ NULLPTRS,
-    /* 0x94 */ NULLPTRS, /* 0x95 */ NULLPTRS, /* 0x96 */ NULLPTRS, /* 0x97 */ NULLPTRS,
-    /* 0x98 */ NULLPTRS, /* 0x99 */ NULLPTRS, /* 0x9A */ NULLPTRS, /* 0x9B */ NULLPTRS,
-    /* 0x9C */ NULLPTRS, /* 0x9D */ NULLPTRS, /* 0x9E */ NULLPTRS, /* 0x9F */ NULLPTRS,
-
-    /* 0xA0 */ NULLPTRS, /* 0xA1 */ NULLPTRS, /* 0xA2 */ NULLPTRS, /* 0xA3 */ NULLPTRS,
-    /* 0xA4 */ NULLPTRS, /* 0xA5 */ NULLPTRS, /* 0xA6 */ NULLPTRS, /* 0xA7 */ NULLPTRS,
-    /* 0xA8 */ NULLPTRS, /* 0xA9 */ NULLPTRS, /* 0xAA */ NULLPTRS, /* 0xAB */ NULLPTRS,
-    /* 0xAC */ NULLPTRS, /* 0xAD */ NULLPTRS, /* 0xAE */ NULLPTRS, /* 0xAF */ NULLPTRS,
-
-    /* 0xB0 */ NULLPTRS, /* 0xB1 */ NULLPTRS, /* 0xB2 */ NULLPTRS, /* 0xB3 */ NULLPTRS,
-    /* 0xB4 */ NULLPTRS, /* 0xB5 */ NULLPTRS, /* 0xB6 */ NULLPTRS, /* 0xB7 */ NULLPTRS,
-    /* 0xB8 */ NULLPTRS, /* 0xB9 */ NULLPTRS, /* 0xBA */ NULLPTRS, /* 0xBB */ NULLPTRS,
-    /* 0xBC */ NULLPTRS, /* 0xBD */ NULLPTRS, /* 0xBE */ NULLPTRS, /* 0xBF */ NULLPTRS,
-
-    /* 0xC0 */ NULLPTRS,
-    /* 0xC1 */ NULLPTRS,
-    /* 0xC2 */ { "cmpps %GX,%EX,%Ib", "cmppd %GX,%EX,%Ib", "cmpsd %GX,%EX,%Ib", "cmpss %GX,%EX,%Ib" }, // FIXME: The immediate byte specifies a comparison operator
-    /* 0xC3 */ NULLPTRS,
-    /* 0xC4 */ { "pinsrw %GM,%Ed,%Ib", "pinsrw %GX,%Ed,%Ib", nullptr, nullptr },
-    /* 0xC5 */ { "pextrw %Ed,%GM,%Ib", "pextrw %Ed,%GX,%Ib", nullptr, nullptr },
-    /* 0xC6 */ { "shufps %GX,%EX,%Ib", "shufpd %GX,%EX,%Ib", nullptr, nullptr },
-    /* 0xC7 */ NULLPTRS,
-    /* 0xC8 */ NULLPTRS, /* 0xC9 */ NULLPTRS, /* 0xCA */ NULLPTRS, /* 0xCB */ NULLPTRS,
-    /* 0xCC */ NULLPTRS, /* 0xCD */ NULLPTRS, /* 0xCE */ NULLPTRS, /* 0xCF */ NULLPTRS,
-
-    /* 0xD0 */ NULLPTRS,
-    /* 0xD1 */ NULLPTRS,
-    /* 0xD2 */ NULLPTRS,
-    /* 0xD3 */ NULLPTRS,
-    /* 0xD4 */ NULLPTRS,
-    /* 0xD5 */ NULLPTRS,
-    /* 0xD6 */ NULLPTRS,
-    /* 0xD7 */ { "pmovmskb %Gd,%EM", "pmovmskb %Gd,%EX", nullptr, nullptr },
-    /* 0xD8 */ NULLPTRS,
-    /* 0xD9 */ NULLPTRS,
-    /* 0xDA */ { "pminub %GM,%EM", "pminub %GX,%EX", nullptr, nullptr },
-    /* 0xDB */ { "pand %GM,%EM", "pand %GX,%EX", nullptr, nullptr },
-    /* 0xDC */ NULLPTRS,
-    /* 0xDD */ NULLPTRS,
-    /* 0xDE */ { "pmaxub %GM,%EM", "pmaxub %GX,%EX", nullptr, nullptr },
-    /* 0xDF */ NULLPTRS,
-
-    /* 0xE0 */ { "pavgb %GM,%EM", "pavgb %GX,%EX", nullptr, nullptr },
-    /* 0xE1 */ NULLPTRS,
-    /* 0xE2 */ NULLPTRS,
-    /* 0xE3 */ { "pavgw %GM,%EM", "pavgw %GX,%EX", nullptr, nullptr },
-    /* 0xE4 */ { "pmulhuw %GM,%EM", "pmulhuw %GX,%EX", nullptr, nullptr },
-    /* 0xE5 */ { "pmulhw %GM,%EM", "pmulhw %GX,%EX", nullptr, nullptr },
-    /* 0xE6 */ NULLPTRS,
-    /* 0xE7 */ { "movntq %EM,%GM", "movntdq %EX,%GX", nullptr, nullptr },
-    /* 0xE8 */ { "psubsb %GM,%EM", "psubsb %GX,%EX", nullptr, nullptr },
-    /* 0xE9 */ { "psubsw %GM,%EM", "psubsw %GX,%EX", nullptr, nullptr },
-    /* 0xEA */ { "pminsw %GM,%EM", "pminsw %GX,%EX", nullptr, nullptr },
-    /* 0xEB */ { "por %GM,%EM", "por %GX,%EX", nullptr, nullptr },
-    /* 0xEC */ { "paddsb %GM,%EM", "paddsb %GX,%EX", nullptr, nullptr },
-    /* 0xED */ { "paddsw %GM,%EM", "paddsw %GX,%EX", nullptr, nullptr },
-    /* 0xEE */ { "pmaxsw %GM,%EM", "pmaxsw %GX,%EX", nullptr, nullptr },
-    /* 0xEF */ { "pxor %GM,%EM", "pxor %GX,%EX", nullptr, nullptr },
-
-    /* 0xF0 */ NULLPTRS, /* 0xF1 */ NULLPTRS, /* 0xF2 */ NULLPTRS, /* 0xF3 */ NULLPTRS,
-    /* 0xF4 */ NULLPTRS,
-    /* 0xF5 */ NULLPTRS,
-    /* 0xF6 */ { "psadbw %GM,%EM", "psadbw %GX,%EX", nullptr, nullptr },
-    /* 0xF7 */ { "maskmovq %GM,%EM", "maskmovdqu %GX,%EX", nullptr, nullptr },
-    /* 0xF8 */ NULLPTRS, /* 0xF9 */ NULLPTRS, /* 0xFA */ NULLPTRS, /* 0xFB */ NULLPTRS,
-    /* 0xFC */ NULLPTRS, /* 0xFD */ NULLPTRS, /* 0xFE */ NULLPTRS, /* 0xFF */ NULLPTRS
-  }
+/* MMX, SSE and SSE2: the instruction without a prefix, and with the mandatory prefixes 66h, F2h and F3h (MP_NONE,
+ * MP_66, MP_F2, MP_F3). '!' in front = registers only, '@' = memory only. */
+struct SSEOp {
+	uint8_t		op;
+	char const*	name[4];
 };
-#undef NULLPTRS
+static const SSEOp sse_ops[] = {
+  { 0x10, { "movups %GX,%EX", "movupd %GX,%EX", "movsd %GX,%EX", "movss %GX,%EX" } },
+  { 0x11, { "movups %EX,%GX", "movupd %EX,%GX", "movsd %EX,%GX", "movss %EX,%GX" } },
+  { 0x12, { "movlps %GX,%EX", "@movlpd %GX,%EX", nullptr, nullptr } },
+  { 0x13, { "@movlps %EX,%GX", "@movlpd %EX,%GX", nullptr, nullptr } },
+  { 0x14, { "unpcklps %GX,%EX", "unpcklpd %GX,%EX", nullptr, nullptr } },
+  { 0x15, { "unpckhps %GX,%EX", "unpckhpd %GX,%EX", nullptr, nullptr } },
+  { 0x16, { "movhps %GX,%EX", "@movhpd %GX,%EX", nullptr, nullptr } },
+  { 0x17, { "@movhps %EX,%GX", "@movhpd %EX,%GX", nullptr, nullptr } },
+  { 0x28, { "movaps %GX,%EX", "movapd %GX,%EX", nullptr, nullptr } },
+  { 0x29, { "movaps %EX,%GX", "movapd %EX,%GX", nullptr, nullptr } },
+  { 0x2a, { "cvtpi2ps %GX,%EM", "cvtpi2pd %GX,%EM", "cvtsi2sd %GX,%Ed", "cvtsi2ss %GX,%Ed" } },
+  { 0x2b, { "@movntps %EX,%GX", "@movntpd %EX,%GX", nullptr, nullptr } },
+  { 0x2c, { "cvttps2pi %GM,%EX", "cvttpd2pi %GM,%EX", "cvttsd2si %Gd,%EX", "cvttss2si %Gd,%EX" } },
+  { 0x2d, { "cvtps2pi %GM,%EX", "cvtpd2pi %GM,%EX", "cvtsd2si %Gd,%EX", "cvtss2si %Gd,%EX" } },
+  { 0x2e, { "ucomiss %GX,%EX", "ucomisd %GX,%EX", nullptr, nullptr } },
+  { 0x2f, { "comiss %GX,%EX", "comisd %GX,%EX", nullptr, nullptr } },
+  { 0x50, { "!movmskps %Gd,%EX", "!movmskpd %Gd,%EX", nullptr, nullptr } },
+  { 0x51, { "sqrtps %GX,%EX", "sqrtpd %GX,%EX", "sqrtsd %GX,%EX", "sqrtss %GX,%EX" } },
+  { 0x52, { "rsqrtps %GX,%EX", nullptr, nullptr, "rsqrtss %GX,%EX" } },
+  { 0x53, { "rcpps %GX,%EX", nullptr, nullptr, "rcpss %GX,%EX" } },
+  { 0x54, { "andps %GX,%EX", "andpd %GX,%EX", nullptr, nullptr } },
+  { 0x55, { "andnps %GX,%EX", "andnpd %GX,%EX", nullptr, nullptr } },
+  { 0x56, { "orps %GX,%EX", "orpd %GX,%EX", nullptr, nullptr } },
+  { 0x57, { "xorps %GX,%EX", "xorpd %GX,%EX", nullptr, nullptr } },
+  { 0x58, { "addps %GX,%EX", "addpd %GX,%EX", "addsd %GX,%EX", "addss %GX,%EX" } },
+  { 0x59, { "mulps %GX,%EX", "mulpd %GX,%EX", "mulsd %GX,%EX", "mulss %GX,%EX" } },
+  { 0x5a, { "cvtps2pd %GX,%EX", "cvtpd2ps %GX,%EX", "cvtsd2ss %GX,%EX", "cvtss2sd %GX,%EX" } },
+  { 0x5b, { "cvtdq2ps %GX,%EX", "cvtps2dq %GX,%EX", nullptr, "cvttps2dq %GX,%EX" } },
+  { 0x5c, { "subps %GX,%EX", "subpd %GX,%EX", "subsd %GX,%EX", "subss %GX,%EX" } },
+  { 0x5d, { "minps %GX,%EX", "minpd %GX,%EX", "minsd %GX,%EX", "minss %GX,%EX" } },
+  { 0x5e, { "divps %GX,%EX", "divpd %GX,%EX", "divsd %GX,%EX", "divss %GX,%EX" } },
+  { 0x5f, { "maxps %GX,%EX", "maxpd %GX,%EX", "maxsd %GX,%EX", "maxss %GX,%EX" } },
+  { 0x60, { "punpcklbw %GM,%EM", "punpcklbw %GX,%EX", nullptr, nullptr } },
+  { 0x61, { "punpcklwd %GM,%EM", "punpcklwd %GX,%EX", nullptr, nullptr } },
+  { 0x62, { "punpckldq %GM,%EM", "punpckldq %GX,%EX", nullptr, nullptr } },
+  { 0x63, { "packsswb %GM,%EM", "packsswb %GX,%EX", nullptr, nullptr } },
+  { 0x64, { "pcmpgtb %GM,%EM", "pcmpgtb %GX,%EX", nullptr, nullptr } },
+  { 0x65, { "pcmpgtw %GM,%EM", "pcmpgtw %GX,%EX", nullptr, nullptr } },
+  { 0x66, { "pcmpgtd %GM,%EM", "pcmpgtd %GX,%EX", nullptr, nullptr } },
+  { 0x67, { "packuswb %GM,%EM", "packuswb %GX,%EX", nullptr, nullptr } },
+  { 0x68, { "punpckhbw %GM,%EM", "punpckhbw %GX,%EX", nullptr, nullptr } },
+  { 0x69, { "punpckhwd %GM,%EM", "punpckhwd %GX,%EX", nullptr, nullptr } },
+  { 0x6a, { "punpckhdq %GM,%EM", "punpckhdq %GX,%EX", nullptr, nullptr } },
+  { 0x6b, { "packssdw %GM,%EM", "packssdw %GX,%EX", nullptr, nullptr } },
+  { 0x6c, { nullptr, "punpcklqdq %GX,%EX", nullptr, nullptr } },
+  { 0x6d, { nullptr, "punpckhqdq %GX,%EX", nullptr, nullptr } },
+  { 0x6e, { "movd %GM,%Ed", "movd %GX,%Ed", nullptr, nullptr } },
+  { 0x6f, { "movq %GM,%EM", "movdqa %GX,%EX", nullptr, "movdqu %GX,%EX" } },
+  { 0x70, { "pshufw %GM,%EM,%Ib", "pshufd %GX,%EX,%Ib", "pshuflw %GX,%EX,%Ib", "pshufhw %GX,%EX,%Ib" } },
+  { 0x71, { "!%xa%RM,%Ib", "!%xa%RX,%Ib", nullptr, nullptr } },
+  { 0x72, { "!%xb%RM,%Ib", "!%xb%RX,%Ib", nullptr, nullptr } },
+  { 0x73, { "!%xc%RM,%Ib", "!%xc%RX,%Ib", nullptr, nullptr } },
+  { 0x74, { "pcmpeqb %GM,%EM", "pcmpeqb %GX,%EX", nullptr, nullptr } },
+  { 0x75, { "pcmpeqw %GM,%EM", "pcmpeqw %GX,%EX", nullptr, nullptr } },
+  { 0x76, { "pcmpeqd %GM,%EM", "pcmpeqd %GX,%EX", nullptr, nullptr } },
+  { 0x77, { "emms", nullptr, nullptr, nullptr } },
+  { 0x7e, { "movd %Ed,%GM", "movd %Ed,%GX", nullptr, "movq %GX,%EX" } },
+  { 0x7f, { "movq %EM,%GM", "movdqa %EX,%GX", nullptr, "movdqu %EX,%GX" } },
+  { 0xc2, { "ps", "pd", "sd", "ss" } },
+  { 0xc3, { "@movnti %Ed,%Gd", nullptr, nullptr, nullptr } },
+  { 0xc4, { "pinsrw %GM,%Ed,%Ib", "pinsrw %GX,%Ed,%Ib", nullptr, nullptr } },
+  { 0xc5, { "!pextrw %Gd,%RM,%Ib", "!pextrw %Gd,%RX,%Ib", nullptr, nullptr } },
+  { 0xc6, { "shufps %GX,%EX,%Ib", "shufpd %GX,%EX,%Ib", nullptr, nullptr } },
+  { 0xd1, { "psrlw %GM,%EM", "psrlw %GX,%EX", nullptr, nullptr } },
+  { 0xd2, { "psrld %GM,%EM", "psrld %GX,%EX", nullptr, nullptr } },
+  { 0xd3, { "psrlq %GM,%EM", "psrlq %GX,%EX", nullptr, nullptr } },
+  { 0xd4, { "paddq %GM,%EM", "paddq %GX,%EX", nullptr, nullptr } },
+  { 0xd5, { "pmullw %GM,%EM", "pmullw %GX,%EX", nullptr, nullptr } },
+  { 0xd6, { nullptr, "movq %EX,%GX", "!movdq2q %GM,%EX", "!movq2dq %GX,%EM" } },
+  { 0xd7, { "!pmovmskb %Gd,%EM", "!pmovmskb %Gd,%EX", nullptr, nullptr } },
+  { 0xd8, { "psubusb %GM,%EM", "psubusb %GX,%EX", nullptr, nullptr } },
+  { 0xd9, { "psubusw %GM,%EM", "psubusw %GX,%EX", nullptr, nullptr } },
+  { 0xda, { "pminub %GM,%EM", "pminub %GX,%EX", nullptr, nullptr } },
+  { 0xdb, { "pand %GM,%EM", "pand %GX,%EX", nullptr, nullptr } },
+  { 0xdc, { "paddusb %GM,%EM", "paddusb %GX,%EX", nullptr, nullptr } },
+  { 0xdd, { "paddusw %GM,%EM", "paddusw %GX,%EX", nullptr, nullptr } },
+  { 0xde, { "pmaxub %GM,%EM", "pmaxub %GX,%EX", nullptr, nullptr } },
+  { 0xdf, { "pandn %GM,%EM", "pandn %GX,%EX", nullptr, nullptr } },
+  { 0xe0, { "pavgb %GM,%EM", "pavgb %GX,%EX", nullptr, nullptr } },
+  { 0xe1, { "psraw %GM,%EM", "psraw %GX,%EX", nullptr, nullptr } },
+  { 0xe2, { "psrad %GM,%EM", "psrad %GX,%EX", nullptr, nullptr } },
+  { 0xe3, { "pavgw %GM,%EM", "pavgw %GX,%EX", nullptr, nullptr } },
+  { 0xe4, { "pmulhuw %GM,%EM", "pmulhuw %GX,%EX", nullptr, nullptr } },
+  { 0xe5, { "pmulhw %GM,%EM", "pmulhw %GX,%EX", nullptr, nullptr } },
+  { 0xe6, { nullptr, "cvttpd2dq %GX,%EX", "cvtpd2dq %GX,%EX", "cvtdq2pd %GX,%EX" } },
+  { 0xe7, { "@movntq %EM,%GM", "@movntdq %EX,%GX", nullptr, nullptr } },
+  { 0xe8, { "psubsb %GM,%EM", "psubsb %GX,%EX", nullptr, nullptr } },
+  { 0xe9, { "psubsw %GM,%EM", "psubsw %GX,%EX", nullptr, nullptr } },
+  { 0xea, { "pminsw %GM,%EM", "pminsw %GX,%EX", nullptr, nullptr } },
+  { 0xeb, { "por %GM,%EM", "por %GX,%EX", nullptr, nullptr } },
+  { 0xec, { "paddsb %GM,%EM", "paddsb %GX,%EX", nullptr, nullptr } },
+  { 0xed, { "paddsw %GM,%EM", "paddsw %GX,%EX", nullptr, nullptr } },
+  { 0xee, { "pmaxsw %GM,%EM", "pmaxsw %GX,%EX", nullptr, nullptr } },
+  { 0xef, { "pxor %GM,%EM", "pxor %GX,%EX", nullptr, nullptr } },
+  { 0xf1, { "psllw %GM,%EM", "psllw %GX,%EX", nullptr, nullptr } },
+  { 0xf2, { "pslld %GM,%EM", "pslld %GX,%EX", nullptr, nullptr } },
+  { 0xf3, { "psllq %GM,%EM", "psllq %GX,%EX", nullptr, nullptr } },
+  { 0xf4, { "pmuludq %GM,%EM", "pmuludq %GX,%EX", nullptr, nullptr } },
+  { 0xf5, { "pmaddwd %GM,%EM", "pmaddwd %GX,%EX", nullptr, nullptr } },
+  { 0xf6, { "psadbw %GM,%EM", "psadbw %GX,%EX", nullptr, nullptr } },
+  { 0xf7, { "!maskmovq %GM,%EM", "!maskmovdqu %GX,%EX", nullptr, nullptr } },
+  { 0xf8, { "psubb %GM,%EM", "psubb %GX,%EX", nullptr, nullptr } },
+  { 0xf9, { "psubw %GM,%EM", "psubw %GX,%EX", nullptr, nullptr } },
+  { 0xfa, { "psubd %GM,%EM", "psubd %GX,%EX", nullptr, nullptr } },
+  { 0xfb, { "psubq %GM,%EM", "psubq %GX,%EX", nullptr, nullptr } },
+  { 0xfc, { "paddb %GM,%EM", "paddb %GX,%EX", nullptr, nullptr } },
+  { 0xfd, { "paddw %GM,%EM", "paddw %GX,%EX", nullptr, nullptr } },
+  { 0xfe, { "paddd %GM,%EM", "paddd %GX,%EX", nullptr, nullptr } },
+};
+
+/* 0F 71, 0F 72 and 0F 73: the shifts by an immediate, by the reg field. Those of whole bytes are only for XMM registers */
+static char const *sse_shifts[3][8] = {
+  { nullptr, nullptr, "psrlw ", nullptr, "psraw ", nullptr, "psllw ", nullptr },
+  { nullptr, nullptr, "psrld ", nullptr, "psrad ", nullptr, "pslld ", nullptr },
+  { nullptr, nullptr, "psrlq ", "psrldq ", nullptr, nullptr, "psllq ", "pslldq " }
+};
+
+static char const *sse_compares[8] = { "eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord" };
+
+/* 3DNow!: 0F 0F, the ModR/M byte with its displacement, then the byte that says which instruction */
+static const struct {
+	uint8_t		suffix;
+	char const*	name;
+} amd3dnow_ops[] = {
+  { 0x0d, "pi2fd" },    { 0x1d, "pf2id" },    { 0x90, "pfcmpge" },  { 0x94, "pfmin" },
+  { 0x96, "pfrcp" },    { 0x97, "pfrsqrt" },  { 0x9a, "pfsub" },    { 0x9e, "pfadd" },
+  { 0xa0, "pfcmpgt" },  { 0xa4, "pfmax" },    { 0xa6, "pfrcpit1" }, { 0xa7, "pfrsqit1" },
+  { 0xaa, "pfsubr" },   { 0xae, "pfacc" },    { 0xb0, "pfcmpeq" },  { 0xb4, "pfmul" },
+  { 0xb6, "pfrcpit2" }, { 0xb7, "pmulhrw" },  { 0xbf, "pavgusb" }
+};
 
 static char const *groups[][8] = {   /* group 0 is group 3 for %Ev set */
 /* 0 */
@@ -521,27 +517,12 @@ static char const *groups[][8] = {   /* group 0 is group 3 for %Ev set */
     "verr %Ew",       "verw %Ew",        nullptr,          nullptr         },
 /* 6 */
   { "sgdt %Ms",       "sidt %Ms",        "lgdt %Ms",       "lidt %Ms",
-    "smsw %Ew",       nullptr,           "lmsw %Ew",       "invlpg"        },
+    "smsw %Ew",       nullptr,           "lmsw %Ew",       "invlpg %M "        },
 /* 7 */
   { nullptr,          nullptr,           nullptr,          nullptr,
     "bt",             "bts",             "btr",            "btc"           },
 /* 8 */
   { nullptr,          "cmpxchg8b %EQ",   nullptr,          nullptr,
-    nullptr,          nullptr,           nullptr,          nullptr         },
-/* 9 */
-  { nullptr,          nullptr,           "psrlq %EM,%Ib",  nullptr,
-    nullptr,          nullptr,           "psllq %EM,%Ib",  nullptr         },
-/* : (NTS: this is '0'+10 in ASCII) */
-  { nullptr,          nullptr,           "psrld %EM,%Ib",  nullptr,
-    "psrad %EM,%Ib",  nullptr,           "pslld %EM,%Ib",  nullptr         },
-/* ; (NTS: this is '0'+11 in ASCII) */
-  { nullptr,          nullptr,           "psrlw %EM,%Ib",  nullptr,
-    "psraw %EM,%Ib",  nullptr,           "psllw %EM,%Ib",  nullptr         },
-/* < (NTS: this is '0'+12 in ASCII) */
-  { "fxsave %EM",     "fxrstor %EM",     "ldmxcsr %EM",    "stmxcsr %EM",
-    nullptr,          nullptr,           nullptr,          "sfence"        },
-/* = (NTS: this is '0'+13 in ASCII) */
-  { "prefetchnta %EM","prefetch0 %EM",   "prefetch1 %EM",  "prefetch2 %EM",
     nullptr,          nullptr,           nullptr,          nullptr         }
 };
 
@@ -562,6 +543,14 @@ static char const *fop_14[] = { "f2xm1", "fyl2x", "fptan", "fpatan",
                                 "fxtract", "fprem1", "fdecstp", "fincstp" };
 static char const *fop_15[] = { "fprem", "fyl2xp1", "fsqrt", "fsincos",
                                 "frndint", "fscale", "fsin", "fcos" };
+static char const *fop_16[] = { "*fcmovb st,%GF" };
+static char const *fop_17[] = { "*fcmove st,%GF" };
+static char const *fop_18[] = { "*fcmovbe st,%GF" };
+static char const *fop_19[] = { "*fcmovu st,%GF" };
+static char const *fop_24[] = { "*fcmovnb st,%GF" };
+static char const *fop_25[] = { "*fcmovne st,%GF" };
+static char const *fop_26[] = { "*fcmovnbe st,%GF" };
+static char const *fop_27[] = { "*fcmovnu st,%GF" };
 static char const *fop_21[] = { nullptr, "fucompp", nullptr, nullptr,
                                 nullptr, nullptr, nullptr, nullptr };
 static char const *fop_28[] = { "[fneni]", "[fndisi]", "fclex", "finit",
@@ -603,8 +592,8 @@ static char const* fop_62[] = { "*fcomip %GF" };
 static char const **fspecial[] = { /* 0=use st(i), 1=undefined 0 in fop_* means undefined */
   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
   fop_8, fop_9, fop_10, fop_11, fop_12, fop_13, fop_14, fop_15,
-  f0, f0, f0, f0, f0, fop_21, f0, f0,
-  f0, f0, f0, f0, fop_28, fop_29, fop_30, f0,
+  fop_16, fop_17, fop_18, fop_19, f0, fop_21, f0, f0,
+  fop_24, fop_25, fop_26, fop_27, fop_28, fop_29, fop_30, f0,
   fop_32, fop_33, fop_34, fop_35, fop_36, fop_37, fop_38, fop_39,
   fop_40, fop_41, fop_42, fop_43, fop_44, fop_45, f0, f0,
   fop_48, fop_49, fop_50, fop_51, fop_52, fop_53, fop_54, fop_55,
@@ -658,7 +647,7 @@ static PhysPt getbyte_mac;
 static PhysPt startPtr;
 
 static UINT8 getbyte(void) {
-    uint8_t c;
+    uint8_t c = 0xFF;
 
 	if (!mem_readb_checked(getbyte_mac++,&c))
         return c;
@@ -710,11 +699,10 @@ static void ua_backspace_repe(void) {
   while (s >= ubufs && (*s != ' ')) s--;
   s++;
 
-  if (s < ubufs) return;
-
   if (!strncmp(s,"repe ",5) || !strncmp(s,"repne ",6)) {
     /* set write pointer here, to overwrite it */
     *s = 0; ubufp = s;
+    if (s == ubufs) first_space = 1;
   }
 }
 
@@ -888,7 +876,7 @@ static void reg_name(int regnum, char size)
     uprintf("xmm%d", regnum);
     return;
   }
-  if ((((size == 'c') || (size == 'v')) && (opsize == 32)) || (size == 'd'))
+  if ((((size == 'c' && wordop) || (size == 'q' && wordop) || (size == 'v')) && (opsize == 32)) || (size == 'd'))
     uputchar('e');
   if (size == 'b' || ((size=='q' || size=='c') && !wordop)) {
     uputchar("acdbacdb"[regnum]);
@@ -957,6 +945,10 @@ static void do_modrm(char subtype)
   int rm = RM(modrm());
   int extend = (addrsize == 32) ? 4 : 2;
 
+  if (mod == 3 && strchr("apsQ ", subtype) != nullptr) { /* only in memory */
+    invalid_opcode = 1;
+    return;
+  }
   if (mod == 3) { /* specifies two registers */
     reg_name(rm, subtype);
     return;
@@ -1048,6 +1040,17 @@ static void floating_point(int e1)
 
 #define INSTRUCTION_SIZE ( (int)getbyte_mac - (int)startPtr )
 
+static UINT32 jump_target(INT32 vofs)
+{
+  const UINT32 to = (UINT32)vofs+instruction_offset+(UINT32)INSTRUCTION_SIZE;
+  return (opsize == 32) ? to : (to & 0xFFFFu);
+}
+
+static bool nec_cpu(void);
+static void nec_0f(UINT8 c);
+static void sse_percent(char subtype);
+static void one_byte(void);
+
 static void percent(char type, char subtype)
 {
   INT32 vofs = 0;
@@ -1090,13 +1093,13 @@ static void percent(char type, char subtype)
        switch (bytes(subtype)) {              /* sizeof offset value */
        case 1:
             vofs = (INT8)getbyte();
-			name = addr_to_hex((UINT32)vofs+instruction_offset+(UINT32)INSTRUCTION_SIZE,0);
+			name = addr_to_hex(jump_target(vofs),0);
             break;
        case 2:
             vofs  = (INT32)((UINT32)getbyte());
             vofs |= (INT32)((UINT32)getbyte() << 8);
             vofs  = (INT16)vofs;
-			name  = addr_to_hex((UINT32)vofs+instruction_offset+(UINT32)INSTRUCTION_SIZE,0);
+			name  = addr_to_hex(jump_target(vofs),0);
             break;
 			/* i386 */
        case 4:
@@ -1104,7 +1107,7 @@ static void percent(char type, char subtype)
             vofs |= (INT32)((UINT32)getbyte() << 8);
             vofs |= (INT32)((UINT32)getbyte() << 16);
             vofs |= (INT32)((UINT32)getbyte() << 24);
-			name = addr_to_hex((UINT32)vofs+instruction_offset+(UINT32)INSTRUCTION_SIZE,(addrsize == 32)?0:1);
+			name = addr_to_hex(jump_target(vofs),0);
             break;
        }
 	   if (vofs<0)
@@ -1128,6 +1131,7 @@ static void percent(char type, char subtype)
        break;
 
   case 'M':                            /* r/m picks memory */
+       if (subtype == ' ') must_do_size = 0;
        do_modrm(subtype);
        break;
 
@@ -1175,13 +1179,13 @@ static void percent(char type, char subtype)
        c = getbyte();
        last_c = c;
        wordop = c & 1;
-       ua_str(second[c]);              /* instructions in 386/486   */
+       if (nec_cpu()) nec_0f(c);
+       else if (CPU_ArchitectureType < CPU_ARCHTYPE_80186) { getbyte_mac--; ua_str("pop cs"); }
+       else ua_str(second[c]);         /* instructions in 386/486   */
        break;
 
   case 'x':
-       /* problem: for SSE opcodes with REPE/REPNE mandatory prefix this code will have already written repne/repe so that needs to be wiped out of the buffer */
-       if (last_prefix == MP_F2 || last_prefix == MP_F3) ua_backspace_repe();
-       ua_str(mpgroups[subtype-'0'][last_c][last_prefix]);
+       sse_percent(subtype);
        break;
 
   case 'g':                            /* modrm group `subtype' (0--7) */
@@ -1219,16 +1223,13 @@ static void percent(char type, char subtype)
        break;
 
   case 'j':
-       if (addrsize==32 || opsize==32) /* both of them?! */
+       if (addrsize==32)
          uputchar('e');
        break;
 
   case 'p':                    /* prefix byte */
-       switch (last_c) {
-         case 0xF2: last_prefix = MP_F2; break;
-         case 0xF3: last_prefix = MP_F3; break;
-         default:   last_prefix = MP_NONE; break;
-       };
+       if (last_c == 0xF2) last_prefix = MP_F2;       /* they stay, whatever other prefixes follow */
+       else if (last_c == 0xF3) last_prefix = MP_F3;
        switch (subtype)  {
        case 'c':
        case 'd':
@@ -1237,47 +1238,23 @@ static void percent(char type, char subtype)
        case 'g':
        case 's':
             prefix = subtype;
-            c = getbyte();
-	    last_c = c;
-	    wordop = c & 1;
-            ua_str((*opmap1)[c]);
+            one_byte();
             break;
        case ':':
             if (prefix)
               uprintf("%cs:", prefix);
             break;
        case ' ':
-            c = getbyte();
-	    last_c = c;
-            wordop = c & 1;
-            ua_str((*opmap1)[c]);
+            one_byte();
             break;
        }
        break;
 
   case 's':                           /* size override */
-       switch (last_c) {
-         case 0x66: last_prefix = MP_66; break;
-         default:   last_prefix = MP_NONE; break;
-       };
-       switch (subtype) {
-       case 'a':
-            addrsize = 48 - addrsize;
-            c = getbyte();
-	    last_c = c;
-            wordop = c & 1;
-            ua_str((*opmap1)[c]);
-/*            ua_str(opmap1[getbyte()]); */
-            break;
-       case 'o':
-            opsize = 48 - opsize;
-            c = getbyte();
-	    last_c = c;
-	    wordop = c & 1;
-            ua_str((*opmap1)[c]);
-/*            ua_str(opmap1[getbyte()]); */
-            break;
-       }
+       if (last_c == 0x66 && last_prefix == MP_NONE) last_prefix = MP_66;   /* F2h and F3h go first */
+       if (subtype == 'a') addrsize = (code32 ? 16 : 32);       /* not a toggle: more than one is the same as one */
+       else opsize = (code32 ? 16 : 32);
+       one_byte();
        break;
    }
 }
@@ -1308,13 +1285,287 @@ static void ua_str(char const *str)
 	else
     if (c == '%') {
       c = *str++;
-      percent(c, *str++);
+      percent(c, *str ? *str++ : ' ');
     } else {
       uputchar(c);
     }
   }
 }
 
+
+/*------------------------------------------------------------------------*/
+
+static bool nec_cpu(void)
+{
+	return CPU_IsNEC();
+}
+
+/* Disassemble operands into a buffer, for instructions whose name depends on a byte after them */
+static void operands_to(char *out, char const *format)
+{
+	char *const old_ubufs = ubufs, *const old_ubufp = ubufp;
+
+	ubufs = ubufp = out;
+	*out = 0;
+	ua_str(format);
+	ubufs = old_ubufs;
+	ubufp = old_ubufp;
+}
+
+/* MMX, SSE and SSE2 */
+static void sse_op(void)
+{
+	const UINT8 op = last_c;
+	char const *format = nullptr;
+	uint8_t mp = last_prefix;
+
+	for (const auto &e : sse_ops) {
+		if (e.op != op) continue;
+		/* CPUs without SSE2 ignore the prefixes, except F3h where it makes an SSE instruction */
+		if (!CPU_HasSSE2() && e.name[MP_NONE] != nullptr && (mp != MP_F3 || e.name[MP_F3] == nullptr || op == 0x5a || op == 0x5b || op >= 0xd0 ||
+			(op >= 0x60 && op < 0x80))) mp = MP_NONE;
+		format = e.name[mp];
+		break;
+	}
+	if (format != nullptr && ((*format == '!' && MOD(modrm()) != 3) || (*format == '@' && MOD(modrm()) == 3))) format = nullptr;
+	if (format == nullptr) { ua_str(nullptr); return; }
+	if (*format == '!' || *format == '@') format++;
+	if (mp == MP_F2 || mp == MP_F3) ua_backspace_repe(); /* the prefix is part of the instruction */
+	is_simd = true;
+
+	if (op == 0xc2) { /* CMPPS...: the immediate is the comparison */
+		char args[80],text[100];
+		operands_to(args,"%GX,%EX");
+		const UINT8 imm = getbyte();
+		if (imm < 8) sprintf(text,"cmp%s%s %s",sse_compares[imm],format,args);
+		else sprintf(text,"cmp%s %s,%02X",format,args,imm);
+		ua_str(text);
+	}
+	else if (op == 0x12 && mp == MP_NONE && MOD(modrm()) == 3) ua_str("movhlps %GX,%EX");
+	else if (op == 0x16 && mp == MP_NONE && MOD(modrm()) == 3) ua_str("movlhps %GX,%EX");
+	else ua_str(format);
+}
+
+static void sse_percent(char subtype)
+{
+	switch (subtype) {
+	case '0':
+		sse_op();
+		break;
+	case 'a': case 'b': case 'c': {	/* the shifts of 0F 71, 0F 72 and 0F 73 */
+		const int reg = REG(modrm());
+		if ((reg & 3) == 3 && !(last_prefix == MP_66 && CPU_HasSSE2())) ua_str(nullptr);
+		else ua_str(sse_shifts[subtype-'a'][reg]);
+		break;
+	}
+	case '3': {			/* 3DNow! */
+		char args[80],text[100];
+		char const *name = nullptr;
+		operands_to(args,"%GM,%EM");
+		const UINT8 suffix = getbyte();
+		for (const auto &e : amd3dnow_ops)
+			if (e.suffix == suffix) name = e.name;
+		if (name == nullptr) { ua_str(nullptr); break; }
+		is_simd = true;
+		sprintf(text,"%s %s",name,args);
+		ua_str(text);
+		break;
+	}
+	case 'p':			/* 0F 0D */
+		must_do_size = 0;
+		if (MOD(modrm()) == 3) ua_str(nullptr);
+		else ua_str(REG(modrm()) == 1 ? "prefetchw %M " : "prefetch %M ");
+		break;
+	case 'h': {			/* 0F 18 */
+		static char const *names[4] = { "prefetchnta %M ", "prefetcht0 %M ", "prefetcht1 %M ", "prefetcht2 %M " };
+		if (MOD(modrm()) == 3 || REG(modrm()) > 3) ua_str("nop %Ev");
+		else { must_do_size = 0; ua_str(names[REG(modrm())]); }
+		break;
+	}
+	case 'f': {			/* 0F AE */
+		static char const *mem[8] = { "fxsave %M ", "fxrstor %M ", "ldmxcsr %Ed", "stmxcsr %Ed", nullptr, nullptr, nullptr, "clflush %M " };
+		static char const *reg[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, "lfence", "mfence", "sfence" };
+		must_do_size = 0;
+		if (MOD(modrm()) == 3) ua_str(reg[REG(modrm())]);
+		else ua_str(mem[REG(modrm())]);
+		break;
+	}
+	case 's':			/* 0F 05 */
+		ua_str(CPU_ArchitectureType < CPU_ARCHTYPE_386 ? "[loadall]" : "syscall");
+		break;
+	case 'r':			/* 0F 07 */
+		ua_str(CPU_ArchitectureType < CPU_ARCHTYPE_486OLD ? "[loadall]" : "sysret");
+		break;
+	default:
+		ua_str(nullptr);
+		break;
+	}
+}
+
+/* 0F xx on the NEC V20 and V30, by NEC's names */
+static void nec_0f(UINT8 c)
+{
+	if (c >= 0x10 && c <= 0x1f) {
+		static char const *names[4] = { "test1", "clr1", "set1", "not1" };
+		char text[32];
+		sprintf(text,"%s %%E%c,%s",names[(c >> 1) & 3],(c & 1) ? 'v' : 'b',(c & 8) ? "%Ib" : "cl");
+		ua_str(text);
+		return;
+	}
+	switch (c) {
+	case 0x20: ua_str("add4s"); break;
+	case 0x22: ua_str("sub4s"); break;
+	case 0x26: ua_str("cmp4s"); break;
+	case 0x28: ua_str("rol4 %Eb"); break;
+	case 0x2a: ua_str("ror4 %Eb"); break;
+	case 0x31: ua_str(MOD(modrm()) == 3 ? "ins %Rb,%Gb" : nullptr); break;
+	case 0x33: ua_str(MOD(modrm()) == 3 ? "ext %Rb,%Gb" : nullptr); break;
+	case 0x39: ua_str(MOD(modrm()) == 3 ? "ins %Rb,%Ib" : nullptr); break;
+	case 0x3b: ua_str(MOD(modrm()) == 3 ? "ext %Rb,%Ib" : nullptr); break;
+	case 0xff: ua_str("brkem %Ib"); break;
+	default:   ua_str(nullptr); break;
+	}
+}
+
+/* The opcode byte after the prefixes, where it depends on the CPU or on the prefixes */
+static void opcode(UINT8 c)
+{
+	last_c = c;
+	wordop = c & 1;
+
+	if (nec_cpu()) {
+		switch (c) {
+		case 0x63: ua_str(nullptr); return;
+		case 0x64: ua_str("repnc %p "); return;
+		case 0x65: ua_str("repc %p "); return;
+		case 0x66: case 0x67: {		/* a coprocessor instruction */
+			char text[32];
+			sprintf(text,"fpo2 %02X,%%Ew",(unsigned int)(((c & 1) << 3) | REG(modrm())));
+			wordop = 1;
+			ua_str(text);
+			return;
+		}
+		case 0xd6: ua_str("%P xlat"); return;
+		case 0xf1: ua_str("lock %p "); return;
+		}
+	}
+	else if (CPU_ArchitectureType < CPU_ARCHTYPE_80186) {	/* the 8086 does not decode all bits of the opcode */
+		if ((c & 0xf0) == 0x60) c += 0x10;
+		else if ((c & 0xf6) == 0xc0) c += 2;
+		else if (c == 0xf1) c = 0xf0;
+		wordop = c & 1;
+	}
+	else if (CPU_ArchitectureType < CPU_ARCHTYPE_386) {
+		if (c >= 0x64 && c <= 0x67) { ua_str(nullptr); return; }
+	}
+
+	if (opsize == 32) {
+		if (c == 0x98) { ua_str("cwde"); return; }
+		if (c == 0x99) { ua_str("cdq"); return; }
+		if (c == 0xcf) { ua_str("iretd"); return; }
+	}
+	if (c == 0x90 && last_prefix == MP_F3) {
+		ua_backspace_repe();
+		ua_str("pause");
+		return;
+	}
+	ua_str(op386map1[c]);
+}
+
+static void one_byte(void)
+{
+	opcode(getbyte());
+}
+
+/* The V20 and V30 run 8080 code while the mode flag, bit 15 of the flags, is 0 */
+bool DasmIs8080(void)
+{
+	return nec_cpu() && !(reg_flags & 0x8000u);
+}
+
+/* One 8080 instruction, by Intel's names. A * marks undocumented opcodes that do the same as another one. */
+static Bitu dasm_8080(void)
+{
+	static char const *const regs[8] = { "b", "c", "d", "e", "h", "l", "m", "a" };
+	static char const *const pairs[4] = { "b", "d", "h", "sp" };
+	static char const *const conds[8] = { "nz", "z", "nc", "c", "po", "pe", "p", "m" };
+	static char const *const alu[8] = { "add", "adc", "sub", "sbb", "ana", "xra", "ora", "cmp" };
+	static char const *const alu_imm[8] = { "adi", "aci", "sui", "sbi", "ani", "xri", "ori", "cpi" };
+	static char const *const shifts[8] = { "rlc", "rrc", "ral", "rar", "daa", "cma", "stc", "cmc" };
+	const UINT8 op = getbyte();
+	const int r = (op >> 3) & 7, rp = (op >> 4) & 3;
+	char name[8] = "", args[12] = "";
+	enum { NONE=0, IMM8, IMM16 } imm = NONE;
+
+	opsize = 8;	/* of the operand in memory */
+	if (op >= 0x40 && op < 0x80) {
+		if (op == 0x76) strcpy(name,"hlt");
+		else { strcpy(name,"mov"); sprintf(args,"%s,%s",regs[r],regs[op & 7]); }
+	}
+	else if (op >= 0x80 && op < 0xc0) { strcpy(name,alu[r]); strcpy(args,regs[op & 7]); }
+	else if (op < 0x40) {
+		switch (op & 7) {
+		case 0: strcpy(name,op ? "*nop" : "nop"); break;
+		case 1:
+			strcpy(name,(op & 8) ? "dad" : "lxi"); strcpy(args,pairs[rp]);
+			if (!(op & 8)) { strcat(args,","); imm = IMM16; }
+			break;
+		case 2: {
+			static char const *const names[8] = { "stax", "ldax", "stax", "ldax", "shld", "lhld", "sta", "lda" };
+			strcpy(name,names[r]);
+			if (r < 4) strcpy(args,pairs[rp]);
+			else imm = IMM16;
+			if (r == 4 || r == 5) opsize = 16;
+			break;
+		}
+		case 3: strcpy(name,(op & 8) ? "dcx" : "inx"); strcpy(args,pairs[rp]); break;
+		case 4: strcpy(name,"inr"); strcpy(args,regs[r]); break;
+		case 5: strcpy(name,"dcr"); strcpy(args,regs[r]); break;
+		case 6: strcpy(name,"mvi"); sprintf(args,"%s,",regs[r]); imm = IMM8; break;
+		case 7: strcpy(name,shifts[r]); break;
+		}
+	}
+	else {
+		switch (op & 7) {
+		case 0: sprintf(name,"r%s",conds[r]); break;
+		case 1:
+			if (!(op & 8)) { strcpy(name,"pop"); strcpy(args,rp == 3 ? "psw" : pairs[rp]); }
+			else { static char const *const names[4] = { "ret", "*ret", "pchl", "sphl" }; strcpy(name,names[rp]); }
+			break;
+		case 2: sprintf(name,"j%s",conds[r]); imm = IMM16; break;
+		case 3: {
+			static char const *const names[8] = { "jmp", "*jmp", "out", "in", "xthl", "xchg", "di", "ei" };
+			strcpy(name,names[r]);
+			if (r < 2) imm = IMM16;
+			else if (r < 4) imm = IMM8;
+			else if (r == 4) opsize = 16;
+			break;
+		}
+		case 4: sprintf(name,"c%s",conds[r]); imm = IMM16; break;
+		case 5:
+			if (!(op & 8)) { strcpy(name,"push"); strcpy(args,rp == 3 ? "psw" : pairs[rp]); break; }
+			if (op == 0xed) {	/* NEC's two ways back to native code */
+				const UINT8 op2 = getbyte();
+				if (op2 == 0xed) { strcpy(name,"calln"); imm = IMM8; break; }
+				if (op2 == 0xfd) { strcpy(name,"retem"); break; }
+				getbyte_mac--;
+			}
+			strcpy(name,op == 0xcd ? "call" : "*call");
+			imm = IMM16;
+			break;
+		case 6: strcpy(name,alu_imm[r]); imm = IMM8; break;
+		case 7: strcpy(name,"rst"); sprintf(args,"%d",r); break;
+		}
+	}
+	if (args[0] || imm != NONE) uprintf("%-4s %s",name,args);
+	else uprintf("%s",name);
+	if (imm == IMM8) uprintf("%02X",(unsigned int)getbyte());
+	else if (imm == IMM16) {
+		const unsigned int lo = getbyte();
+		uprintf("%04X",lo | ((unsigned int)getbyte() << 8u));
+	}
+	return getbyte_mac - startPtr;
+}
 
 Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
 {
@@ -1331,12 +1582,14 @@ Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
 	ubufp = buffer;
 	first_space = 1;
 
-	addr32bit=1;
-
 	prefix = 0;
 	modrmv = sibv = -1;     /* set modrm and sib flags */
 	if (bit32) opsize = addrsize = 32;
 	else opsize = addrsize = 16;
+	code32 = bit32;
+	is_simd = false;
+	if (DasmIs8080()) return dasm_8080();
+
 	c = getbyte();
 	if (c == 0xCC && CALLBACK_Int3Prefix) {
 		/* INT3 prefix of a callback instruction (see callback.h): show it as the callback
@@ -1348,13 +1601,10 @@ Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
 			b0 == 0xFE && b1 == 0x38)
 			c = getbyte();
 	}
-	last_c = c;
-	wordop = c & 1;
 	must_do_size = 1;
 	invalid_opcode = 0;
 	last_prefix = MP_NONE;
-	opmap1=&op386map1;
-	ua_str(op386map1[c]);
+	opcode((UINT8)c);
 
   	if (invalid_opcode) {
 		/* restart output buffer */
@@ -1369,7 +1619,7 @@ Bitu DasmI386(char* buffer, PhysPt pc, uint32_t cur_ip, bool bit32)
 
 int DasmLastOperandSize()
 {
-	return opsize;
+	return is_simd ? 32 : opsize;
 }
 
 

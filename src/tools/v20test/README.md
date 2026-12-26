@@ -1,4 +1,4 @@
-# NEC V20 tests (cputype=v20)
+# NEC V20 and V30 tests (cputype=v20, v30)
 
 `src/cpu/core_v20.cpp` has everything of the V20 core that does not depend on DOSBox-X above a thin layer
 of macros. With `V20_STANDALONE` defined it takes that layer from `v20_standalone.h` (1 MB of memory, the

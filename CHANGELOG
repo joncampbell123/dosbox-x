@@ -253,6 +253,22 @@ Next version:
     FPU and MMX registers of the guest. With dynamic_x86, saving a state
     without the debugger, and changing the CPU core, could use old FPU
     registers.
+  - [AI] Debugger: the code window and the CPU logs now show all
+    instructions that DOSBox-X emulates, by the cputype. New are 3DNow!,
+    SYSCALL and SYSRET, FCMOVcc, RDPMC, the SSE2 integer instructions
+    and many of the other SSE2 ones, which were shown as MMX or SSE
+    instructions or as data. Wrong operands and lengths of some older
+    instructions, such as IMUL, ARPL, LSS and JCXZ, are fixed as well.
+  - [AI] Debugger: NEC's own instructions with cputype=v20 and v30. In
+    the 8080 mode of these CPUs the code window shows 8080 instructions,
+    and stepping over a CALL and breakpoints work.
+  - [AI] Debugger: the "(jmp)" hint of JP, JPE, JNP and JPO tested the
+    sign flag instead of the parity flag.
+  - [AI] Added cputype=v30, the NEC V30. It runs the same instructions
+    as the V20. In PC-98 mode the BIOS data area (0000:0501h bit 6) and
+    port 42h (bit 1) now report a V30, with cputype=v20 as well. The
+    prefetch queue, 6 bytes in the V30 and 4 in the V20, is not
+    emulated, so programs that tell them apart by it cannot do so.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

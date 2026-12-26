@@ -40,6 +40,7 @@
 #define CPU_ARCHTYPE_8086			0x05
 #define CPU_ARCHTYPE_80186			0x15
 #define CPU_ARCHTYPE_V20			0x16	/* NEC V20: 80186 instructions, 8086 bus and flags (core_v20.cpp) */
+#define CPU_ARCHTYPE_V30			0x17	/* NEC V30: a V20 with a 16-bit bus */
 #define CPU_ARCHTYPE_286			0x25
 #define CPU_ARCHTYPE_386			0x35
 #define CPU_ARCHTYPE_486OLD			0x40
@@ -119,6 +120,10 @@ static inline bool CPU_UndefFlagsP5(void) {
  * types (Pentium Pro, II, III) check it. cputype=486_old (no CPUID) keeps the 386 rule. */
 static inline bool CPU_SegLimitWrapFaults(void) {
 	return CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW && CPU_ArchitectureType <= CPU_ARCHTYPE_PENTIUMIII;
+}
+
+static inline bool CPU_IsNEC(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_V20 || CPU_ArchitectureType == CPU_ARCHTYPE_V30;
 }
 
 /* cputype k6 or k6_2 */
@@ -773,6 +778,11 @@ static INLINE bool CPU_SSE(void) {
 // SSE2 instructions: SSE plus the "enable sse2" option (SSE2 is being added step by step, so it is opt-in)
 static INLINE bool CPU_SSE2(void) {
 	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) && CPU_SSE();
+}
+
+// the CPU has SSE2, whether CR4 enables it or not (for the debugger's disassembler)
+static INLINE bool CPU_HasSSE2(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
 }
 
 // SSE exceptions enabled by bit 10

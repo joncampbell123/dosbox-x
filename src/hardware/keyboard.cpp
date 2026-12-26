@@ -2060,11 +2060,11 @@ public:
     uint8_t inPortB(void) const override {
         return      0x80 +                                                          /* bits [7:6]   10 = other model */
                     ((PIT_TICK_RATE == PIT_TICK_RATE_PC98_8MHZ) ? 0x20 : 0x00) +    /* bit  [5:5]   1 = 8MHz  0 = 5/10MHz */
+                    (CPU_IsNEC() ? 0x02 : 0x00) +                                   /* bit  [1:1]   1 = V30  0 = Intel processor */
                     0x10 +                                                          /* bit  [4:4]   1 = LCD plasma display usage cond. not used */
                     0x04;                                                           /* bit  [2:2]   printer busy signal (1=inactive) */
         /* NTS: also returns:
          *       bit  [3:3]     0 = HGC graphics extension function extended mode
-         *       bit  [1:1]     0 = 80x86 processor (not V30)
          *       bit  [0:0]     0 = other models (?) */
     }
 };

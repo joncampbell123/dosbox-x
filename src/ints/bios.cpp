@@ -11809,7 +11809,7 @@ private:
              *      DOSBox-X does not yet emulate super high resolution nor does it emulate the 15khz 200-line "standard" mode.
              *      ref: https://github.com/joncampbell123/dosbox-x/issues/906#issuecomment-434513930
              *      ref: https://jisho.org/search?utf8=%E2%9C%93&keyword=%E8%B6%85 */
-            mem_writeb(0x501,0x20 | memsize_real_code);
+            mem_writeb(0x501,0x20 | (CPU_IsNEC() ? 0x40 : 0x00) | memsize_real_code);
 
             /* floppy mode bytes: all drives double sided, 80 cylinders for 640KB media (INT 1Bh DA 1xh/7xh),
              * 05CBh = 96h, as the BIOS sets them at boot (PC-9821 BIOS ROM) */
@@ -12561,7 +12561,7 @@ private:
             config |= 0x40;
 
             // Bit 12 is "game I/O attached" for PCJr, Tandy and PC/XT, and 0 (not used) for PC/AT
-            if ((CPU_ArchitectureType == CPU_ARCHTYPE_8086 || CPU_ArchitectureType == CPU_ARCHTYPE_V20) && (joytype != JOY_NONE))
+            if ((CPU_ArchitectureType == CPU_ARCHTYPE_8086 || CPU_IsNEC()) && (joytype != JOY_NONE))
                 config |= 0x1000;
 
             mem_writew(BIOS_CONFIGURATION,config);
@@ -13463,6 +13463,9 @@ startfunction:
                     break;
                 case CPU_ARCHTYPE_V20:
                     cpuType = "NEC V20";
+                    break;
+                case CPU_ARCHTYPE_V30:
+                    cpuType = "NEC V30";
                     break;
                 case CPU_ARCHTYPE_80186:
                     cpuType = "80186";
