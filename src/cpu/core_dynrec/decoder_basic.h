@@ -145,6 +145,7 @@ static struct DynDecodeDynRec {
 static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
 	uint8_t rdval;
 	//Ensure page contains memory:
+	if (GCC_UNLIKELY(PAGING_CheckFetch((LinearPt)lin_addr,true))) return true;
 	if (GCC_UNLIKELY(mem_readb_checked((PhysPt)lin_addr,&rdval))) return true;
 
 	PageHandler * handler=get_tlb_readhandler((PhysPt)lin_addr);
@@ -245,6 +246,7 @@ static void decode_advancepage(void) {
 	// trigger possible page fault here
 	decode.page.first++;
 	Bitu faddr=decode.page.first << 12;
+	PAGING_FetchNX((LinearPt)faddr,1);
 	mem_readb((PhysPt)faddr);
 	MakeCodePage(faddr,decode.page.code);
 	}

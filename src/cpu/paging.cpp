@@ -346,9 +346,24 @@ static INLINE PageNum GetLargePageBase(const X86PageEntry &dir_entry,const PhysP
 }
 
 /* With PAE a present entry with a reserved bit set gives a page fault with bit 3 of the error code: bits 63-36, and
- * bits 20-13 of a 2 MB page. */
+ * bits 20-13 of a 2 MB page. Bit 63 is NX (no execute) if EFER.NXE is set. */
 static INLINE bool HasReservedBits(const X86PageEntry &entry,const PhysPt64 addr,const bool large) {
-	return do_pae && ((PT_Read(addr + 4u) & ~0xFu) != 0 || (large && (entry.load & 0x1FE000u) != 0));
+	return do_pae && ((PT_Read(addr + 4u) & (do_nxe ? 0x7FFFFFF0u : 0xFFFFFFF0u)) != 0 || (large && (entry.load & 0x1FE000u) != 0));
+}
+
+/* No instruction may be fetched from the pages of this entry */
+static INLINE bool IsNoExecute(const PhysPt64 addr) {
+	return GCC_UNLIKELY(do_nxe) && do_pae && (PT_Read(addr + 4u) & 0x80000000u) != 0;
+}
+
+/* Bit 4 of the error code while PAGING_CheckFetch() reads a byte: the page handler that raises a page fault takes it.
+ * It is 0 for all other accesses. */
+static Bitu paging_fetch_error = 0;
+
+static INLINE Bitu TakeFetchError(void) {
+	const Bitu e = paging_fetch_error;
+	paging_fetch_error = 0;
+	return e;
 }
 
 /* The entries for a linear address, for the debugger. Returns false if paging is off. */
@@ -606,6 +621,7 @@ private:
 	void Exception(PhysPt addr, bool writing, bool checked) {
 		//PrintPageInfo("XCEPT",addr,writing, checked);
 		//LOG_MSG("XCEPT LIN% 8x wr%d, ch%d, cpl%d, mpl%d",addr, writing, checked, cpu.cpl, cpu.mpl);
+		const Bitu fetch = TakeFetchError();
 		PhysPt64 tableaddr = 0;
 		if (!checked) {
 			X86PageEntry dir_entry;
@@ -624,7 +640,7 @@ private:
 			//tableaddr=(paging.base.page<<12) | (d_index<<2);
 		} 
 		PAGING_NewPageFault(addr, tableaddr, checked,
-			1u | (writing ? 2u : 0u) | (((cpu.cpl&cpu.mpl) == 3u) ? 4u : 0u));
+			1u | (writing ? 2u : 0u) | (((cpu.cpl&cpu.mpl) == 3u) ? 4u : 0u) | fetch);
 		
 		PAGING_ClearTLB(); // TODO got a better idea?
 	}
@@ -780,7 +796,7 @@ public:
 	}
 };
 
-static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_t linkmode, bool dirty);
+static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_t linkmode, bool dirty, bool nx);
 
 static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEntry& table,X86PageEntry& entry) {
 	const PhysPt64 table_addr=GetPageDirectoryEntryAddr(lin_addr);
@@ -910,6 +926,7 @@ public:
 	bool InitPage(PhysPt lin_addr, bool writing, bool prepare_only) {
 		const PageNum lin_page = PageNum(lin_addr >> 12);
 		PageNum phys_page;
+		const Bitu fetch = TakeFetchError();
 
 		if (paging.enabled) {
 initpage_retry:
@@ -927,7 +944,7 @@ initpage_retry:
 			if (!dir_entry.dirblock.p) {
 				// table pointer is not present, do a page fault
 				PAGING_NewPageFault(lin_addr, dirEntryAddr, prepare_only,
-					(writing ? 2u : 0u) | (isUser ? 4u : 0u));
+					(writing ? 2u : 0u) | (isUser ? 4u : 0u) | fetch);
 
 				if (prepare_only) return true;
 				else goto initpage_retry; // TODO maybe E_Exit after a few loops
@@ -935,7 +952,7 @@ initpage_retry:
 
 			if (HasReservedBits(dir_entry, dirEntryAddr, dir_entry.dirblock.ps)) {
 				PAGING_NewPageFault(lin_addr, dirEntryAddr, prepare_only,
-					9u | (writing ? 2u : 0u) | (isUser ? 4u : 0u));
+					9u | (writing ? 2u : 0u) | (isUser ? 4u : 0u) | fetch);
 
 				if (prepare_only) return true;
 				else goto initpage_retry;
@@ -948,9 +965,11 @@ initpage_retry:
 				// the accessed/dirty bits are set (the CPU doesn't set them on a faulting access).
 				const uint8_t ft_index = result | (writing ? 8u : 0u) | (isUser ? 4u : 0u) | (paging.wp ? 16u : 0u);
 
-				if (GCC_UNLIKELY(fault_table[ft_index])) {
+				const bool nx = IsNoExecute(dirEntryAddr);
+
+				if (GCC_UNLIKELY(fault_table[ft_index] || (nx && fetch))) {
 					PAGING_NewPageFault(lin_addr, dirEntryAddr, prepare_only,
-						1u | (writing ? 2u : 0u) | (isUser ? 4u : 0u));
+						1u | (writing ? 2u : 0u) | (isUser ? 4u : 0u) | fetch);
 
 					if (prepare_only) return true;
 					else goto initpage_retry; // unlikely to happen?
@@ -979,7 +998,7 @@ initpage_retry:
 					(unsigned int)dir_entry.dirblock4mb.base22,
 					(unsigned int)dir_entry.dirblock4mb.base32); */
 				// finally install the new page
-				PAGING_LinkPageNew(lin_page, GetLargePageBase(dir_entry, dirEntryAddr, lin_page), result, dirty);
+				PAGING_LinkPageNew(lin_page, GetLargePageBase(dir_entry, dirEntryAddr, lin_page), result, dirty, nx);
 			}
 			else {
 				const PhysPt64 tableEntryAddr = GetPageTableEntryAddr(lin_addr, dir_entry, dirEntryAddr);
@@ -997,7 +1016,7 @@ initpage_retry:
 				if (!table_entry.block.p) {
 					// physpage pointer is not present, do a page fault
 					PAGING_NewPageFault(lin_addr, tableEntryAddr, prepare_only,
-						(writing ? 2u : 0u) | (isUser ? 4u : 0u));
+						(writing ? 2u : 0u) | (isUser ? 4u : 0u) | fetch);
 
 					if (prepare_only) return true;
 					else goto initpage_retry;
@@ -1006,7 +1025,7 @@ initpage_retry:
 
 				if (HasReservedBits(table_entry, tableEntryAddr, false)) {
 					PAGING_NewPageFault(lin_addr, tableEntryAddr, prepare_only,
-						9u | (writing ? 2u : 0u) | (isUser ? 4u : 0u));
+						9u | (writing ? 2u : 0u) | (isUser ? 4u : 0u) | fetch);
 
 					if (prepare_only) return true;
 					else goto initpage_retry;
@@ -1019,11 +1038,13 @@ initpage_retry:
 				// an additional handler that sets the 'a' bit - idea - foiler read?
 				const uint8_t ft_index = result | (writing ? 8u : 0u) | (isUser ? 4u : 0u) | (paging.wp ? 16u : 0u);
 
-				if (GCC_UNLIKELY(fault_table[ft_index])) {
+				const bool nx = IsNoExecute(dirEntryAddr) || IsNoExecute(tableEntryAddr);
+
+				if (GCC_UNLIKELY(fault_table[ft_index] || (nx && fetch))) {
 					// exception error code format: 
-					// bit0 - protection violation, bit1 - writing, bit2 - user mode
+					// bit0 - protection violation, bit1 - writing, bit2 - user mode, bit4 - instruction fetch
 					PAGING_NewPageFault(lin_addr, tableEntryAddr, prepare_only,
-						1u | (writing ? 2u : 0u) | (isUser ? 4u : 0u));
+						1u | (writing ? 2u : 0u) | (isUser ? 4u : 0u) | fetch);
 
 					if (prepare_only) return true;
 					else goto initpage_retry; // unlikely to happen?
@@ -1054,7 +1075,7 @@ initpage_retry:
 				   dirEntryAddr, tableEntryAddr, table_entry.load);
 				   */
 				// finally install the new page
-				PAGING_LinkPageNew(lin_page, GetEntryBase(table_entry, tableEntryAddr), result, dirty);
+				PAGING_LinkPageNew(lin_page, GetEntryBase(table_entry, tableEntryAddr), result, dirty, nx);
 			}
 
 		} else { // paging off
@@ -1287,6 +1308,57 @@ void PAGING_DebugSetPages(const uint32_t *pages,unsigned int count) {
 static ExceptionPageHandler exception_handler;
 static PageFoilHandler foiling_handler;
 
+/* The read handler of a page that is mapped with NX set, in place of the page's own. The dynamic cores find translated
+ * code by the read handler of its page, also in the generated code: with this one they never run code from the page, and
+ * MakeCodePage() raises the page fault. Reads go directly to memory (tlb.read) if the page's handler allows that. */
+class NoExecutePageHandler : public PageHandler {
+public:
+	NoExecutePageHandler() : PageHandler(PFLAG_NOCODE) {}
+	uint8_t readb(PhysPt addr) override { return Handler(addr)->readb(addr); }
+	uint16_t readw(PhysPt addr) override { return Handler(addr)->readw(addr); }
+	uint32_t readd(PhysPt addr) override { return Handler(addr)->readd(addr); }
+	bool readb_checked(PhysPt addr,uint8_t * val) override { return Handler(addr)->readb_checked(addr,val); }
+	bool readw_checked(PhysPt addr,uint16_t * val) override { return Handler(addr)->readw_checked(addr,val); }
+	bool readd_checked(PhysPt addr,uint32_t * val) override { return Handler(addr)->readd_checked(addr,val); }
+private:
+	static PageHandler *Handler(const PhysPt addr) {
+		return MEM_GetPageHandler(PAGING_GetPhysicalPageNumber(addr));
+	}
+};
+
+static NoExecutePageHandler nx_handler;
+
+/* the read handler for a page whose TLB entry has phys_page set */
+static INLINE PageHandler *ReadHandler(const PageNum lin_page,PageHandler * const handler) {
+	return GCC_UNLIKELY(paging.tlb.phys_page[lin_page] & PHYSPAGE_NX) ? &nx_handler : handler;
+}
+
+bool PAGING_CheckFetch(const LinearPt lin_addr,const bool prepare_only) {
+	if (!do_nxe || !do_pae || !paging.enabled) return false;
+
+	for (;;) {
+		if (!(get_tlb_readhandler(lin_addr)->getFlags() & PFLAG_INIT)) {
+			if (!(paging.tlb.phys_page[lin_addr >> 12u] & PHYSPAGE_NX)) return false;
+
+			/* The page was read before. A fault removes the translation from the TLB: the page tables may be others
+			 * by now, with NX cleared and no INVLPG. The read below looks at them. */
+			PAGING_ClearTLB();
+		}
+
+		/* not in the TLB, or not for this CPL */
+		paging_fetch_error = 0x10;
+		if (prepare_only) {
+			uint8_t val;
+			const bool fault = mem_readb_checked(lin_addr,&val);
+			paging_fetch_error = 0;
+			return fault;
+		}
+		mem_readb(lin_addr);
+		paging_fetch_error = 0;
+		/* the guest handled the page fault, if there was one (recursive mode): check again */
+	}
+}
+
 uint32_t paging_fetch_page = 0xFFFFFFFFu;
 HostPt paging_fetch_host = NULL;
 
@@ -1356,7 +1428,7 @@ void PAGING_MapPage(PageNum lin_page,PageNum phys_page) {
 	}
 }
 
-static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_t linkmode, bool dirty) {
+static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_t linkmode, bool dirty, bool nx) {
 	PAGING_FetchCacheInvalidate();
 	const uint8_t xlat_index = linkmode | (paging.wp? 8:0) | ((cpu.cpl==3)? 4:0);
 	const uint8_t outcome = xlat_mapping[xlat_index];
@@ -1380,8 +1452,9 @@ static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_
 	// needed in the exception handler and foiler so they can replace themselves appropriately
 	// bit31-30 ACMAP_
 	// bit29	dirty
+	// bit28	no execute
 	// these bits are shifted off at the places paging.tlb.phys_page is read
-	paging.tlb.phys_page[lin_page]= (uint32_t)(phys_page | (linkmode << 30u) | (dirty ? PHYSPAGE_DIRTY : 0));
+	paging.tlb.phys_page[lin_page]= (uint32_t)(phys_page | (linkmode << 30u) | (dirty ? PHYSPAGE_DIRTY : 0) | (nx ? PHYSPAGE_NX : 0));
 	switch(outcome) {
 	case ACMAP_RW:
 		// read
@@ -1389,7 +1462,7 @@ static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_
 			handler->GetHostReadPt(phys_page)-lin_base;
 		else
 			paging.tlb.read[lin_page]=nullptr;
-		paging.tlb.readhandler[lin_page]=handler;
+		paging.tlb.readhandler[lin_page]=ReadHandler(lin_page,handler);
 
 		// write
 		if (dirty) { // in case it is already dirty we don't need to check
@@ -1409,7 +1482,7 @@ static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_
 			handler->GetHostReadPt(phys_page)-lin_base;
 		else
 			paging.tlb.read[lin_page]=nullptr;
-		paging.tlb.readhandler[lin_page]=handler;
+		paging.tlb.readhandler[lin_page]=ReadHandler(lin_page,handler);
 		// exception
 		paging.tlb.writehandler[lin_page]= &exception_handler;
 		paging.tlb.write[lin_page]=nullptr;
@@ -1497,7 +1570,7 @@ void PAGING_SwitchCPL(bool isUser) {
 			PageHandler* const handler = MEM_GetPageHandler(phys_page);
 			
 			// map read handler
-			paging.tlb.readhandler[tlb_index] = handler;
+			paging.tlb.readhandler[tlb_index] = ReadHandler(tlb_index,handler);
 			if (handler->getFlags()&PFLAG_READABLE)
 				paging.tlb.read[tlb_index] = handler->GetHostReadPt(phys_page)-lin_base;
 			else
@@ -1535,7 +1608,7 @@ void PAGING_SwitchCPL(bool isUser) {
 				const PageNum phys_page = paging.tlb.phys_page[tlb_index] & PHYSPAGE_ADDR;
 				PageHandler* const handler = MEM_GetPageHandler(phys_page);
 
-				paging.tlb.readhandler[tlb_index] = handler;
+				paging.tlb.readhandler[tlb_index] = ReadHandler(tlb_index,handler);
 				if (handler->getFlags()&PFLAG_READABLE)
 					paging.tlb.read[tlb_index] = handler->GetHostReadPt(phys_page)-lin_base;
 				else
@@ -1908,6 +1981,7 @@ void POD_Load_CPU_Paging( std::istream& stream )
 
 	READ_POD( &pf_queue, pf_queue );
 	paging.pdpte_valid = false; /* until the component "CPU_SystemPAE" is loaded, see cpu.cpp */
+	do_nxe = false; /* the same, "CPU_SystemNX" */
 
 	// reset all information
 	paging.links.used = PAGING_LINKS;

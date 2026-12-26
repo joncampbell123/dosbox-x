@@ -210,10 +210,15 @@ void CPU_GetFullState(CPU_FullState &state) {
 	state.sysenter_esp = cpu_sep_esp;
 	state.sysenter_eip = cpu_sep_eip;
 	state.pat = CPU_GetPAT();
+	state.nxe = do_nxe;
 }
 
 void CPU_SetFullState(const CPU_FullState &state) {
 	/* control registers first: CR3 before CR0 enables paging, paging before the CPL */
+	if (do_nxe != state.nxe) {
+		do_nxe = state.nxe;
+		PAGING_ClearTLB();
+	}
 	if (paging.cr3 != state.cr3) CPU_SET_CRX(3,state.cr3);
 	paging.pdpte_valid = false; /* KVM can have loaded others. It does not tell on all hosts, so read them again */
 	CPU_SET_CRX(2,state.cr2);

@@ -313,6 +313,11 @@ Next version:
     real Pentium III does not have it: set it to false to emulate one
     exactly. MOVLPD and MOVHPD with a register raise #UD also when
     CR0.TS is set.
+  - [AI] New option "enable nx" in [cpu], default false: emulates the NX
+    (no execute) bit of the page tables with PAE, on the CPU types that
+    have PAE, on all cores. Windows 8 Setup starts with it
+    (cputype=pentium_4), without it it stops with error 5Dh. Windows XP
+    SP2 and later and Linux use it to keep data from being run as code.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

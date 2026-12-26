@@ -102,6 +102,7 @@ bool do_lds_wraparound = true;
 
 bool do_pse = false;
 bool do_pae = false;
+bool do_nxe = false;
 static bool p4_msr_valid = false; /* false after a reset, see CPU_P4_InitMSRs() */
 
 /* The MSRs of the AMD K6 and K6-2, besides the time stamp counter. Only EFER.SCE and STAR do anything (SYSCALL). */
@@ -128,6 +129,7 @@ bool enable_syscall = true;
 bool enable_cmpxchg8b = true;
 bool enable_vme = true;
 bool enable_pae = true;
+bool enable_nx = false;
 
 /* VME and PVI (Pentium and later): CR4.VME gives V86 code a virtual interrupt flag (VIF) for CLI, STI,
  * PUSHF, POPF, IRET and redirects INT n through the TSS interrupt redirection bitmap to the V86 vector
@@ -140,6 +142,17 @@ static inline bool CPU_HasVME(void) {
  * see paging.cpp */
 static inline bool CPU_HasPAE(void) {
 	return enable_pae && CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
+}
+
+/* The NX (no execute) bit of PAE page table entries, enabled with EFER.NXE. No real CPU of these types has it, the last
+ * ones of the Pentium 4 family do. */
+static inline bool CPU_HasNX(void) {
+	return enable_nx && enable_msr && CPU_HasPAE();
+}
+
+/* CPUID has leaves from 80000000h on: core=kvm copies them */
+bool CPU_HasExtendedCPUID(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsK6() || CPU_HasNX();
 }
 
 /* The parts of the Pentium 4 that only cputype=pentium_4 has: global pages, the MTRRs and the other MSRs,
@@ -1831,7 +1844,7 @@ void CPU_Exception(Bitu which, Bitu error)
     if (which >= 0x20)
         E_Exit("CPU_Exception: Exception %d is out of range.", (int)which);
 
-    if (which == EXCEPTION_PF && !(error & 2u) && CPU_FaultingAccessWrites()) error |= 2u;
+    if (which == EXCEPTION_PF && !(error & 0x12u) && CPU_FaultingAccessWrites()) error |= 2u;
 
     const bool track_delivery = cpu_double_fault_enable && cpu.pmode && CPU_ArchitectureType >= CPU_ARCHTYPE_286;
     const int first = cpu_exception_delivery;
@@ -4274,9 +4287,15 @@ bool CPU_CPUID(void) {
 				reg_ebx = reg_ecx = 0;
 				break;
 			}
-			if (!CPU_IsPentium4()) goto unhandled;
-			reg_eax = reg_eax == 0x80000000u ? 0x80000004u : 0;
+			if (!CPU_HasExtendedCPUID()) goto unhandled;
 			reg_ebx = reg_ecx = reg_edx = 0;
+			if (reg_eax == 0x80000000u) {
+				reg_eax = CPU_IsPentium4() ? 0x80000004u : 0x80000001u;
+			}
+			else {
+				reg_eax = 0;
+				if (CPU_HasNX()) reg_edx |= 0x00100000; /* no execute */
+			}
 			break;
 		case 0x80000002: /* the processor brand string, 48 bytes, right-justified */
 		case 0x80000003:
@@ -5080,6 +5099,7 @@ public:
 		enable_cmpxchg8b=section->Get_bool("enable cmpxchg8b");
 		enable_vme=section->Get_bool("enable vme");
 		enable_pae=section->Get_bool("enable pae");
+		enable_nx=section->Get_bool("enable nx");
 		enable_sse2=section->Get_bool("enable sse2");
 		CPU_CycleUp=section->Get_int("cycleup");
 		CPU_CycleDown=section->Get_int("cycledown");
@@ -5467,6 +5487,7 @@ public:
 			enable_pse = false;
 		}
 		if (CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUM) do_pae = false;
+		if (CPU_ArchitectureType < CPU_ARCHTYPE_PPROSLOW || CPU_ArchitectureType == CPU_ARCHTYPE_MIXED || CPU_IsK6()) do_nxe = false;
 
 		menu_update_core();
 		menu_update_cputype();
@@ -5595,7 +5616,7 @@ void CPU_OnReset(Section* sec) {
 
 	p4_msr_valid = false;
 	CPU_K6_ResetMSRs();
-	do_pse = do_pae = false;
+	do_pse = do_pae = do_nxe = false;
 	if(CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) {
 		cpu.cr4 = 0;
 	}
@@ -6327,6 +6348,11 @@ bool CPU_RDMSR() {
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Attempt to read MSR_P6_EVNTSEL1");
 			reg_edx = reg_eax = 0;
 			return true;
+		case 0xC0000080: /* EFER: only NXE. The K6 has its own, see above */
+			if (!CPU_HasNX() && !do_nxe) goto not_present;
+			reg_edx = 0;
+			reg_eax = do_nxe ? 0x800 : 0;
+			return true;
 		default:
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Unknown register 0x%08lx",(unsigned long)reg_ecx);
 			goto undefined;
@@ -6431,6 +6457,12 @@ bool CPU_WRMSR() {
 		case 0x00000187: /* MSR_P6_EVNTSEL1? */
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMIII) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Attempt to read MSR_P6_EVNTSEL1 EDX:EAX=%08x:%08x",reg_edx,reg_eax);
+			return true;
+		case 0xC0000080: /* EFER: only NXE. If it was turned off in the settings while the guest uses it, it stays */
+			if (!CPU_HasNX() && !do_nxe) goto not_present;
+			if (reg_edx != 0 || (reg_eax & ~0x800u) != 0) return false;
+			do_nxe = (reg_eax & 0x800u) != 0;
+			PAGING_ClearTLB();
 			return true;
 		default:
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Unknown register 0x%08lx (write 0x%08lx:0x%08lx)",(unsigned long)reg_ecx,(unsigned long)reg_edx,(unsigned long)reg_eax);
@@ -6799,6 +6831,18 @@ SerializeCPUPAE() : SerializeGlobalPOD("CPU_SystemPAE")
 
 bool optional() const override { return true; }
 } dummy_pae;
+
+/* EFER.NXE; states saved before it existed do not have it */
+class SerializeCPUNX : public SerializeGlobalPOD
+{
+public:
+SerializeCPUNX() : SerializeGlobalPOD("CPU_SystemNX")
+{
+    registerPOD(do_nxe);
+}
+
+bool optional() const override { return true; }
+} dummy_nx;
 
 /* the MSRs of the Pentium 4; states saved before they existed do not have them */
 class SerializeCPUP4 : public SerializeGlobalPOD

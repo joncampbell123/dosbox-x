@@ -43,6 +43,7 @@ static const Bitu MEMMASK_ISA_24BIT = 0x00000FFFU; /* ISA 24-bit decode (24 - 12
 static const Bitu MEMMASK_FULL      = 0x000FFFFFU; /* full 32-bit decode (32 - 12 = 20) */
 
 extern bool do_pse,do_pae;	/* CR4.PSE, CR4.PAE */
+extern bool do_nxe;		/* EFER.NXE: bit 63 of the page table entries of PAE is NX (no execute) */
 extern uint8_t enable_pse_extmask;
 
 /* WARNING: Will only produce a correct result if 'x' is a nonzero power of two.
@@ -289,7 +290,9 @@ static constexpr tlbentry_t PHYSPAGE_ACCESS_BITS = bitop::bitcount2masklsb<2u,PH
 /* bit 29: dirty bit */
 static constexpr tlbentry_t PHYSPAGE_DIRTY_SHIFT = tlbentry_bits - 3u;
 static constexpr tlbentry_t PHYSPAGE_DIRTY = bitop::bit2mask<PHYSPAGE_DIRTY_SHIFT,tlbentry_t>();
-/* bits 28: not defined */
+/* bit 28: no execute */
+static constexpr tlbentry_t PHYSPAGE_NX_SHIFT = tlbentry_bits - 4u;
+static constexpr tlbentry_t PHYSPAGE_NX = bitop::bit2mask<PHYSPAGE_NX_SHIFT,tlbentry_t>();
 /* bits 27-0: physical page. 40-bit addresses, that's as far as we can go, and the limits of PSE anyway */
 static constexpr tlbentry_t PHYSPAGE_ADDR =
 	build_memlimit_32bit() ?
@@ -485,6 +488,20 @@ bool mem_unalignedwrited_checked(const LinearPt address,uint32_t const val);
 /* raise (or with prepare_only, prepare) the page fault a write to lin_addr would cause, without
  * writing. For writes that cross a page boundary, see paging.cpp */
 bool PAGING_CheckWritable(const LinearPt lin_addr,const bool prepare_only);
+
+/* raise (or with prepare_only, prepare: then it returns true) the page fault that fetching an instruction byte from
+ * lin_addr would cause, with NX (no execute) enabled */
+bool PAGING_CheckFetch(const LinearPt lin_addr,const bool prepare_only);
+
+/* The same for the len bytes at lin_addr. The cores call this when they fetch without knowing that the page is a code
+ * page. Other faults than those of NX come from the read that follows. */
+static INLINE void PAGING_FetchNX(const LinearPt lin_addr,const unsigned int len) {
+	if (GCC_UNLIKELY(do_nxe) && do_pae && paging.enabled) {
+		PAGING_CheckFetch(lin_addr,false);
+		const LinearPt last = lin_addr + len - 1u;
+		if (((lin_addr ^ last) & ~(LinearPt)0xFFFu) != 0) PAGING_CheckFetch(last & ~(LinearPt)0xFFFu,false);
+	}
+}
 
 /* The normal core's instruction fetch cache: the read TLB entry of the code page it last fetched from
  * (host address = paging_fetch_host + linear address). Every change of the read TLB invalidates it. */

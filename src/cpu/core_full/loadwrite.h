@@ -26,17 +26,20 @@
 }
 
 static INLINE uint8_t the_Fetchb(EAPoint & loc) {
+	PAGING_FetchNX(loc,1);
 	uint8_t temp=mem_readb_inline(loc);
 	loc+=1;
 	return temp;
 }
 	
 static INLINE uint16_t the_Fetchw(EAPoint & loc) {
+	PAGING_FetchNX(loc,2);
 	uint16_t temp=mem_readw_inline(loc);
 	loc+=2;
 	return temp;
 }
 static INLINE uint32_t the_Fetchd(EAPoint & loc) {
+	PAGING_FetchNX(loc,4);
 	uint32_t temp=mem_readd_inline(loc);
 	loc+=4;
 	return temp;

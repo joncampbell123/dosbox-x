@@ -140,6 +140,7 @@ static INLINE void FetchDiscardb() {
 /* instruction fetch: through the fetch cache (the read TLB entry of the current code page, see
  * paging.h) while the bytes are inside that page, else through the TLB, refilling the cache */
 static CORE_NOINLINE uint8_t FetchSlowb(const LinearPt a) {
+	PAGING_FetchNX(a,1);
 	const HostPt tlb_addr=get_tlb_read(a);
 	if (tlb_addr) {
 		paging_fetch_page=(uint32_t)(a>>12u);
@@ -176,7 +177,7 @@ static INLINE uint16_t Fetchw() {
 	const LinearPt a=core.cseip;
 	uint16_t temp;
 	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page && (a&0xfffu) < 0xfffu)) temp=host_readw(paging_fetch_host+a);
-	else temp=mem_readw_inline(a);
+	else { PAGING_FetchNX(a,2); temp=mem_readw_inline(a); }
 	core.cseip=a+2;
 	return temp;
 }
@@ -185,7 +186,7 @@ static INLINE uint32_t Fetchd() {
 	const LinearPt a=core.cseip;
 	uint32_t temp;
 	if (GCC_LIKELY((uint32_t)(a>>12u) == paging_fetch_page && (a&0xfffu) < 0xffdu)) temp=host_readd(paging_fetch_host+a);
-	else temp=mem_readd_inline(a);
+	else { PAGING_FetchNX(a,4); temp=mem_readd_inline(a); }
 	core.cseip=a+4;
 	return temp;
 }

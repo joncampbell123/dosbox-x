@@ -714,6 +714,7 @@ static bool KVM_PutState(bool regs,bool rest) {
 		sr.gdt.base = st.gdt.base; sr.gdt.limit = st.gdt.limit;
 		sr.idt.base = st.idt.base; sr.idt.limit = st.idt.limit;
 		sr.cr0 = st.cr0; sr.cr2 = st.cr2; sr.cr3 = st.cr3; sr.cr4 = st.cr4;
+		if (!CPU_IsK6()) sr.efer = (sr.efer & ~(uint64_t)0x800u) | (st.nxe ? 0x800u : 0u);
 
 		memset(&r,0,sizeof(r));
 		r.rax = st.eax; r.rcx = st.ecx; r.rdx = st.edx; r.rbx = st.ebx;
@@ -775,6 +776,7 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.gdt.base = (uint32_t)sr.gdt.base; st.gdt.limit = sr.gdt.limit;
 		st.idt.base = (uint32_t)sr.idt.base; st.idt.limit = sr.idt.limit;
 		st.cr0 = (uint32_t)sr.cr0; st.cr2 = (uint32_t)sr.cr2; st.cr3 = (uint32_t)sr.cr3; st.cr4 = (uint32_t)sr.cr4;
+		if (!CPU_IsK6()) st.nxe = (sr.efer & 0x800u) != 0;
 		if (!(st.cr0 & 1u)) st.cpl = 0;
 		else if (st.eflags & FLAG_VM) st.cpl = 3;
 		else st.cpl = sr.ss.dpl;
@@ -2229,6 +2231,7 @@ static uint32_t KVM_FindSupported(const struct kvm_cpuid2 *sup,uint32_t function
 /* Give the vCPU the CPUID of the emulated CPU type (DOSBox-X's own CPUID instruction), without
  * the features the host cannot provide */
 static bool KVM_SetCPUID(std::string &reason) {
+	bool CPU_HasExtendedCPUID(void);
 	kvm_dnow.active = false;
 	std::vector<uint8_t> supbuf;
 	struct kvm_cpuid2 *sup = NULL;
@@ -2252,7 +2255,7 @@ static bool KVM_SetCPUID(std::string &reason) {
 	if (CPU_CPUID()) {
 		const uint32_t max_leaf = reg_eax;
 		uint32_t max_ext = 0;
-		if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsK6()) { /* the only ones with extended leaves */
+		if (CPU_HasExtendedCPUID()) {
 			reg_eax = 0x80000000u;
 			CPU_CPUID();
 			max_ext = reg_eax;
@@ -2281,6 +2284,10 @@ static bool KVM_SetCPUID(std::string &reason) {
 					LOG_MSG("KVM: the host CPU has no SYSCALL and SYSRET in 32-bit mode, the guest will not see them");
 					e.edx &= ~0xC00u;
 				}
+			}
+			if (leaf == 0x80000001u && (e.edx & 0x100000u) && !(KVM_FindSupported(sup,0x80000001u,3) & 0x100000u)) {
+				LOG_MSG("KVM: the host CPU has no NX bit, or it is disabled, the guest will not see it");
+				e.edx &= ~0x100000u;
 			}
 			entries.push_back(e);
 		}

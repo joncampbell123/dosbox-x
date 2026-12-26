@@ -3464,6 +3464,12 @@ void DOSBOX_SetupConfigSections(void) {
             "4KB, see also memsize, memory file and memalias. If changed while the guest uses PAE, it goes on until\n"
             "the guest turns it off.");
 
+    Pbool = secprop->Add_bool("enable nx",Property::Changeable::Always,false);
+    Pbool->Set_help("Emulate the NX (no execute) bit of the page tables with PAE and report it in CPUID (80000001h EDX bit 20),\n"
+            "on the CPU types that have PAE. It needs \"enable pae\" and \"enable msr\". The guest enables it with EFER.NXE\n"
+            "(MSR C0000080h). The real CPUs of these types do not have it, only the last ones of the Pentium 4 family.\n"
+            "Windows XP SP2 and later use it for Data Execution Prevention, Windows 8 and later do not start without it.");
+
     Pbool = secprop->Add_bool("enable cmpxchg8b",Property::Changeable::Always,true);
     Pbool->Set_help("Enable Pentium CMPXCHG8B instruction. Enable this explicitly if using software that uses this instruction.\n"
             "You must enable this option to run Windows ME because portions of the kernel rely on this instruction.");

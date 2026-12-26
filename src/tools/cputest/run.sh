@@ -16,8 +16,10 @@ export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 run() {
 	paging=auto
 	case $1 in IOS.COM|STF.COM) paging=true;; esac
-	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
-		"$paging" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
+	nx=false
+	case $1 in NX.COM) nx=true;; esac
+	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\nenable nx=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
+		"$paging" "$nx" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
 	rm -f "$w/OUT.TXT"
 	timeout 600 "$dbx" -conf "$w/run.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 300 >/dev/null 2>&1
 	if [ -e "$w/OUT.TXT" ]; then
@@ -49,11 +51,13 @@ for core in normal dynamic_x86 dynamic_rec full; do
 done
 echo "$line"
 for cpu in pentium ppro_slow pentium_ii pentium_iii pentium_4; do
-	line="PAE $cpu:"
-	for core in normal dynamic_x86 dynamic_rec full; do
-		line="$line $core=$(run PAE.COM $core $cpu 'fixed 50000')"
+	for p in PAE NX; do
+		line="$p $cpu:"
+		for core in normal dynamic_x86 dynamic_rec full; do
+			line="$line $core=$(run $p.COM $core $cpu 'fixed 50000')"
+		done
+		echo "$line"
 	done
-	echo "$line"
 done
 for t in "3DNOW k6" "3DNOW k6_2" "K6SYS k6" "K6SYS k6_2" "FPUSTATE pentium_iii"; do
 	set -- "$1" "$2" $t
