@@ -9,6 +9,8 @@
  *   - bulk-only transport: INQUIRY, REQUEST SENSE, READ CAPACITY, reads and writes, short data, halted endpoints, a command
  *     that fails, the host and the drive disagreeing (phase error), invalid command wrapper, reset recovery
  *   - unplugging the CD-ROM drive (IMGMOUNT -u) and plugging it in again
+ *   - the USB tablet on port 4 of the OHCI controller: descriptors, HID requests, reports, mouse buttons (sent with the
+ *     integration device) that go to the tablet and not to the PS/2 mouse while it is in use, and to that one otherwise
  *   - 4 seconds of reads from both drives, all data checked (for save states), with the speed
  *
  * Writes USBTEST.LOG (PASSED or FAILED on the last line).
@@ -453,6 +455,101 @@ static void both(void) {
 	if (t0 < 100 || t0 > 1300) { fprintf(lg,"  WRONG\n"); ok = 0; }
 }
 
+/* ---- the tablet, address 4 ---- */
+
+static void integration(u32 reg,u32 v) {
+	outp(0x2A,0); outpd(0x28,reg);
+	outp(0x2A,0); outpd(0x29,v);
+	outp(0x2A,1);
+}
+
+static void button(unsigned n,int down) { integration(0x804200UL,0x800UL | (down ? 0x80 : 0) | n); }
+
+/* bytes of the PS/2 mouse since the last call. The keyboard controller holds them, IRQ 12 is off */
+static unsigned ps2_bytes(void) {
+	unsigned n = 0;
+	u32 t = ticks();
+	while (ticks() - t < 3) if ((inp(0x64) & 0x21) == 0x21) { inp(0x60); n++; }
+	return n;
+}
+
+static void aux(u8 cmd) {
+	while (inp(0x64) & 2);
+	outp(0x64,0xD4);
+	while (inp(0x64) & 2);
+	outp(0x60,cmd);
+	ps2_bytes();
+}
+
+/* waits for a report: buttons | position is valid << 8 | bytes << 16, or 0 */
+static u32 report(void) {
+	u16 x, y;
+	memset(buf,0xEE,8);
+	if (xfer(4,1,1,NULL,buf,6) != OK) return 0;
+	x = *(u16 *)(buf + 1); y = *(u16 *)(buf + 3);
+	return buf[0] | (x >= 1 && x <= 0x7FFF && y >= 1 && y <= 0x7FFF ? 0x100UL : 0) | (done_bytes << 16);
+}
+
+static void tablet(void) {
+	unsigned m1 = inp(0x21), m2 = inp(0xA1), i;
+	u32 t0;
+
+	port_reset(3);
+	check("tablet: first 8 bytes of the descriptor",request(0,0x80,6,0x0100,0,8,buf),OK);
+	check("SET ADDRESS",request(0,0x00,5,4,0,0,NULL),OK);
+	check("device descriptor",request(4,0x80,6,0x0100,0,18,buf),OK);
+	check("configuration descriptor",request(4,0x80,6,0x0200,0,255,buf),OK);
+	check("  length, total length",done_bytes | ((u32)buf[2] << 16),34 | (34UL << 16));
+	check("  class: HID",buf[14] | ((u32)buf[15] << 8) | ((u32)buf[16] << 16),3);
+	check("  HID descriptor",*(u16 *)(buf + 18),0x2109);
+	i = *(u16 *)(buf + 25);
+	check("  endpoint, type, size",buf[29] | ((u32)buf[30] << 8) | ((u32)buf[31] << 16),0x060381UL);
+	check("report descriptor",request(4,0x81,6,0x2200,0,255,buf),OK);
+	check("  length",done_bytes,i);
+	check("  a mouse",*(u32 *)buf,0x02090105UL);
+	check("  its last bytes",*(u16 *)(buf + i - 2),0xC0C0);
+	check("boot protocol: STALL",request(4,0x21,11,0,0,0,NULL),STALL);
+
+	/* interrupts off for IRQ 12 and the keyboard: this reads the mouse itself */
+	outp(0x21,m1 | 2); outp(0xA1,m2 | 0x10);
+	while (inp(0x64) & 2);
+	outp(0x64,0xA8);
+	aux(0xF4);
+	button(0,1); check("PS/2 mouse before the tablet is used",ps2_bytes() >= 3,1);
+	button(0,0); check("  released",ps2_bytes() >= 3,1);
+
+	check("SET CONFIGURATION",request(4,0x00,9,1,0,0,NULL),OK);
+	check("SET IDLE 40 ms",request(4,0x21,10,0x0A00,0,0,NULL),OK);
+	check("  GET IDLE",ask(4,0xA1,2,0,1),0x0A00);
+	t0 = R32(0x3C);
+	for (i = 0; i < 5; i++) if ((report() & 0xFF00FFUL) != 0x60000UL) break; /* it may not know a position yet */
+	check("5 reports without a change",i,5);
+	t0 = (R32(0x3C) - t0) & 0xFFFF;
+	fprintf(lg,"  after %lu ms\n",t0);
+	check("  about 200 ms",t0 >= 160 && t0 < 400,1);
+	check("SET IDLE 0",request(4,0x21,10,0,0,0,NULL),OK);
+	button(0,1); button(1,1); button(1,0); button(0,0);
+	check("left pressed",report(),0x60101UL);
+	check("  right pressed",report(),0x60103UL);
+	check("  right released",report(),0x60101UL);
+	check("  left released",report(),0x60100UL);
+	check("  nothing for the PS/2 mouse",ps2_bytes(),0);
+	button(2,1);
+	check("middle pressed",report(),0x60104UL);
+	check("  GET REPORT, no type: STALL",ask(4,0xA1,1,0,1),STALL);
+	check("  GET REPORT, input",request(4,0xA1,1,0x0100,0,6,buf),OK);
+	check("  its buttons",buf[0],4);
+	button(2,0);
+	check("  released",report(),0x60100UL);
+
+	wait_ticks(45);
+	button(0,1); check("PS/2 mouse, the tablet not used for 2.5 s",ps2_bytes() >= 3,1);
+	button(0,0); check("  released",ps2_bytes() >= 3,1);
+	aux(0xF5);
+	outp(0x21,m1); outp(0xA1,m2);
+	check("SET IDLE 200 ms",request(4,0x21,10,0x3200,0,0,NULL),OK);
+}
+
 static int controller(unsigned devfn) {
 	union REGS r;
 	u32 bar, t0, a, b;
@@ -484,7 +581,7 @@ static int controller(unsigned devfn) {
 		check("  HcFmInterval",R32(0x34),0x2EDF);
 		check("  HcInterruptEnable",R32(0x10),0);
 		ports_n = (int)(R32(0x48) & 0xFF);
-		check("ports",(u32)ports_n,3);
+		check("ports",(u32)ports_n,4);
 		R32(0x18) = (u32)hcca; R32(0x34) = 0xA7782EDFUL; R32(0x40) = 0x2A2F;
 		R32(0x20) = R32(0x28) = 0;
 		R32(0x0C) = 0x7F;
@@ -528,7 +625,10 @@ static int controller(unsigned devfn) {
 	hotplug();
 	cdrom();
 	fflush(lg);
+	if (ohci) tablet();
+	fflush(lg);
 	both();
+	if (ohci) check("the tablet keeps its idle rate",ask(4,0xA1,2,0,1),0x3200);
 	if (ohci) {
 		R32(0x58) = 4; check("suspend port 2",port_get(1),0x107);
 		R32(0x58) = 8;

@@ -4,12 +4,14 @@
 controller (OHCI and UHCI) and for USB storage devices. It checks the registers, port reset, suspend and frame
 counter, the control requests and descriptors, requests that a device does not support, an address without a device,
 the bulk-only transport with all its error cases (short data, halted endpoints, failed commands, phase errors, reset
-recovery), and unplugging a drive and plugging it in again. At the end it reads from both drives for 4 seconds and
+recovery), unplugging a drive and plugging it in
+again, and the USB tablet: its descriptors, HID requests and reports, and that mouse buttons go either to it or to the
+PS/2 mouse, depending on whether the program uses it. At the end it reads from both drives for 4 seconds and
 compares all data.
 
 `usbtest.py` builds it with Open Watcom, makes hard disk and CD-ROM images whose sectors contain their number, and
 runs it in DOSBox-X without a window, with an OHCI controller, a UHCI controller, and a hard disk and a CD-ROM on
-each:
+each, and the tablet on the first:
 
     usbtest.py [--core normal|full|dynamic_x86|dynamic_rec|kvm] [--savestate | --newprocess]
 

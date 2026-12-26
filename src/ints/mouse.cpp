@@ -41,6 +41,7 @@
 #include "support.h"
 #include "setup.h"
 #include "control.h"
+#include "usb.h"
 #include "SDL.h"
 
 #if defined(_MSC_VER)
@@ -1005,6 +1006,8 @@ static bool Mouse_ReportsMotion(void) {
  * Unlike Mouse_CursorMoved it does not depend on the host cursor or window. */
 void Mouse_AgentMoved(int dx, int dy) {
     agent_mouse_active = true;
+    USB_TabletMovedBy((double)dx / user_cursor_sw,(double)dy / user_cursor_sh);
+    if (USB_TabletExclusive()) return;
     if (!IS_PC98_ARCH && KEYBOARD_AUX_Active()) {
         KEYBOARD_AUX_Event((float)dx, (float)dy, mouse.buttons, 0);
         return;
@@ -1255,8 +1258,25 @@ void Mouse_Select(int x1, int y1, int x2, int y2, int w, int h, bool select) {
 
 void ACPI_MouseWakeEvent(void);
 
+/* the buttons that the PS/2 mouse and the others know to be pressed: they get the release too, even if the guest started to
+ * use the USB tablet since then */
+static uint8_t buttons_without_tablet = 0;
+
 void Mouse_ButtonPressed(uint8_t button) {
     ACPI_MouseWakeEvent();
+
+    if (button < 3) {
+        USB_TabletButton(button,true);
+        if (USB_TabletExclusive()) {
+            mouse.buttons |= 1u << button;
+            return;
+        }
+        buttons_without_tablet |= 1u << button;
+    }
+    else if (button == 100-1 || button == 100+1) { /* scroll wheel, SDL 1 */
+        USB_TabletWheel(button < 100 ? 1 : -1);
+        if (USB_TabletExclusive()) return;
+    }
 
     if (!IS_PC98_ARCH && KEYBOARD_AUX_Active()) {
         switch (button) {
@@ -1315,6 +1335,16 @@ void Mouse_ButtonPressed(uint8_t button) {
 }
 
 void Mouse_ButtonReleased(uint8_t button) {
+    if (button < 3) {
+        USB_TabletButton(button,false);
+        if (!(buttons_without_tablet & (1u << button)) && USB_TabletExclusive()) {
+            mouse.buttons &= ~(1u << button);
+            return;
+        }
+        buttons_without_tablet &= ~(1u << button);
+    }
+    else if ((button == 100-1 || button == 100+1) && USB_TabletExclusive()) return;
+
     if (!IS_PC98_ARCH && KEYBOARD_AUX_Active()) {
         switch (button) {
             case 0:
@@ -1378,6 +1408,8 @@ void Mouse_ButtonReleased(uint8_t button) {
 }
 
 void Mouse_WheelMoved(int32_t scroll) {
+	USB_TabletWheel(-scroll);
+	if (USB_TabletExclusive()) return;
 	mouse.wheel = clamp(scroll + mouse.wheel, -0x7FFF, 0x7FFF); /* limit is -0x8000,0x7FFF, but let's keep it symmetric */
 	Mouse_AddEvent(MOUSE_WHEEL_MOVED);
 	mouse.last_scrolled_x=POS_X;

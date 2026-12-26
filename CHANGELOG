@@ -228,6 +228,17 @@ Next version:
     they come with. Windows 98 only comes with a driver for the
     controllers. Speeds are those of USB 1.1, about 1 MB per second. It
     needs the PCI bus emulation (enable pci bus=true).
+  - [AI] USB tablet: "tablet port" in [usb1] and [usb2] attaches a
+    pointing device with absolute coordinates to a port of the USB host
+    controller at startup (0, the default: none). While the guest's USB
+    driver uses it, the cursor of the guest is where the cursor of the
+    host is over the window, without capturing the mouse and without a
+    driver for DOSBox-X, as in VirtualBox. Works with the drivers of
+    Windows ME, XP and 7, and in the Setup of Windows 7. The PS/2 mouse
+    and the other emulated mice get no events then, unless "tablet
+    disables other mice" is false; they work as before until the guest
+    uses the tablet, and if it has the mouse driver for the DOSBox-X
+    integration device.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

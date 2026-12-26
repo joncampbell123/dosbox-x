@@ -2,7 +2,7 @@
 """usbtest.py [--dosbox PATH] [--exe USBTEST.EXE] [--core CORE] [--savestate] [--newprocess] [--keep]
 
 Runs usbtest.c in DOSBox-X with an OHCI controller ([usb1]) and a UHCI controller ([usb2]), each with a hard disk image and
-a CD-ROM image. The program checks everything and
+a CD-ROM image, and the USB tablet on the OHCI controller. The program checks everything and
 logs PASSED or FAILED. The helpers are those of ../audiopci/apcitest.py.
 
 --dosbox     the DOSBox-X binary (default: src/dosbox-x of this tree)
@@ -89,8 +89,8 @@ def main():
             conf = os.path.join(work, 'test.conf')
             with open(conf, 'w') as f:
                 f.write('[dosbox]\nmachine=svga_s3\nmemsize=16\nenable pci bus=true\n%s'
-                        '[cpu]\ncore=%s\ncputype=pentium\ncycles=50000\n[usb1]\ntype=ohci\nports=3\n[usb2]\ntype=uhci\n'
-                        '[sblaster]\nsbtype=none\noplmode=none\n[midi]\nmpu401=none\nmididevice=none\n'
+                        '[cpu]\ncore=%s\ncputype=pentium\ncycles=50000\nintegration device=true\n[usb1]\ntype=ohci\nports=4\ntablet port=4\n[usb2]\ntype=uhci\n'
+                        '[dos]\nint33=false\n[sblaster]\nsbtype=none\noplmode=none\n[midi]\nmpu401=none\nmididevice=none\n'
                         '[autoexec]\nmount c "%s"\n' % (extra, a.core, work))
                 for n in '12':
                     f.write('imgmount %d "%s/%s%s.img" -fs none -size 512,%d,%d,%d -usb %s:1\nimgmount %s "%s/cd%s.iso" -t iso -usb %s:2\n'

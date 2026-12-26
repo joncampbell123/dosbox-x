@@ -45,7 +45,6 @@ extern bool bootguest, bootvm, use_quick_reboot;
 
 bool SaveState_IsLoading(void);
 
-#define USB_VENDOR		0xD05Bu		/* not a registered one */
 #define USB_PCI_SLOT		8		/* and the next one */
 #define USB_MEM_SIZE		4096u
 #define USB_IO_SIZE		32u
@@ -435,16 +434,25 @@ USBDevice *USBController::find(uint8_t address) const {
 	return NULL;
 }
 
+uint8_t USBController::kind_on(unsigned int port) const {
+	if ((int)port == tablet_port) return USBDevice::KIND_TABLET;
+	return IDE_SCSI_Present(USB_DRIVE_ID(index * USB_MAX_PORTS + port)) ? USBDevice::KIND_STORAGE : USBDevice::KIND_NONE;
+}
+
+void USBController::plug(unsigned int port,uint8_t kind) {
+	const unsigned int place = index * USB_MAX_PORTS + port;
+
+	delete device[port];
+	device[port] = NULL;
+	if (kind == USBDevice::KIND_STORAGE) device[port] = new USBStorage(place,high_speed());
+	else if (kind == USBDevice::KIND_TABLET) device[port] = USB_CreateTablet(place);
+}
+
 void USBController::check_ports(void) {
 	for (unsigned int p=0;p < ports;p++) {
-		const unsigned int place = index * USB_MAX_PORTS + p;
-		const bool present = IDE_SCSI_Present(USB_DRIVE_ID(place));
-		if (present == (device[p] != NULL)) continue;
-		if (present) device[p] = new USBStorage(place,high_speed());
-		else {
-			delete device[p];
-			device[p] = NULL;
-		}
+		const uint8_t kind = kind_on(p);
+		if (kind == (device[p] != NULL ? device[p]->kind() : (uint8_t)USBDevice::KIND_NONE)) continue;
+		plug(p,kind);
 		port_changed(p);
 	}
 }
@@ -457,17 +465,15 @@ void USBController::TargetChanged(unsigned int id) {
 
 void USBController::state_devices(USBState &s) {
 	for (unsigned int p=0;p < ports;p++) {
-		uint8_t present = device[p] != NULL ? 1 : 0;
-		s.num(present);
+		const uint8_t now = device[p] != NULL ? device[p]->kind() : (uint8_t)USBDevice::KIND_NONE;
+		uint8_t kind = now;
+		s.num(kind);
 		if (s.loading()) {
+			if (kind > USBDevice::KIND_TABLET) s.fail();
 			if (!s.good()) return;
-			if (present && device[p] == NULL) device[p] = new USBStorage(index * USB_MAX_PORTS + p,high_speed());
-			else if (!present && device[p] != NULL) {
-				delete device[p];
-				device[p] = NULL;
-			}
+			if (kind != now) plug(p,kind);
 		}
-		if (present) device[p]->state(s);
+		if (device[p] != NULL) device[p]->state(s);
 	}
 }
 
@@ -631,6 +637,22 @@ int USB_ParsePort(const std::string &s) {
 	return (int)(c * USB_MAX_PORTS + p);
 }
 
+bool USB_PortTaken(int place) {
+	const unsigned int c = (unsigned int)place / USB_MAX_PORTS;
+	return place >= 0 && c < USB_MAX_CONTROLLERS && controllers[c] != NULL && controllers[c]->tablet_port == place % USB_MAX_PORTS;
+}
+
+extern unsigned int mouse_notify_mode;
+
+bool USB_TabletExclusive(void) {
+	/* the guest has the mouse driver for DOSBox-X's integration device, which needs the PS/2 mouse and ignores the others */
+	if (mouse_notify_mode != 0) return false;
+	if (!USB_TabletActive()) return false;
+	for (unsigned int c=0;c < USB_MAX_CONTROLLERS;c++)
+		if (controllers[c] != NULL && controllers[c]->tablet_port >= 0 && !controllers[c]->tablet_exclusive) return false;
+	return true;
+}
+
 struct USBType {
 	const char *name;
 	const char *chip;
@@ -704,11 +726,17 @@ static void USB_OnReset(Section *sec) {
 			pci_devices_usb[c] = d;
 		}
 		controllers[c] = type->create(c,irq,ports);
-		IDE_USB_CreatePorts(section,controllers[c],c,ports);
+		const int tablet = section->Get_int("tablet port");
+		if (tablet > (int)ports) LOG_MSG("USB: controller %u has no port %d for the tablet",c + 1u,tablet);
+		else if (tablet > 0) controllers[c]->tablet_port = tablet - 1;
+		controllers[c]->tablet_exclusive = section->Get_bool("tablet disables other mice");
+		IDE_USB_CreatePorts(section,controllers[c],c,ports,tablet > 0 ? 1u << (tablet - 1) : 0u);
+		controllers[c]->check_ports();
 		controllers[c]->reset();
 		pci_devices_usb[c]->BIOSConfigure(base[c],irq);
 		LOG_MSG("USB: controller %u: %s with %u port%s at %s %Xh IRQ %u",c + 1u,type->chip,ports,ports == 1 ? "" : "s",
 			type->interface_ == 0x00 ? "I/O" : "memory",(unsigned int)base[c],irq);
+		if (controllers[c]->tablet_port >= 0) LOG_MSG("USB: tablet on port %u:%d",c + 1u,controllers[c]->tablet_port + 1);
 	}
 }
 

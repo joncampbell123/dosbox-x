@@ -6232,7 +6232,7 @@ class IMGMOUNT : public Program {
 				}
 				ide_index = IDE_USB_INDEX(place);
 				ide_slave = false;
-				if (!opt_replace && IDE_controller_occupied(ide_index,ide_slave)) {
+				if (USB_PortTaken(place) || (!opt_replace && IDE_controller_occupied(ide_index,ide_slave))) {
 					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_PORT_USED"),usbattach.c_str());
 					return;
 				}

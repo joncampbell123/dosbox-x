@@ -6184,6 +6184,18 @@ void DOSBOX_SetupConfigSections(void) {
         Pint->SetMinMax(1,8);
         Pint->Set_help("Number of USB ports, for one device each. uhci: at most 2.");
 
+        Pint = secprop->Add_int("tablet port",Property::Changeable::OnlyAtStart,0);
+        Pint->SetMinMax(0,8);
+        Pint->Set_help("Port of this controller, from 1, to attach a USB tablet to. 0 = no tablet. The tablet is a pointing device with\n"
+                "absolute coordinates: the guest's cursor is where the host's cursor is over the window, without capturing the\n"
+                "mouse and without a driver for DOSBox-X, also in the graphical part of Windows XP Setup.\n"
+                "Before the guest's USB driver uses it the mouse works as without it.");
+        Pint->SetBasic(true);
+
+        Pbool = secprop->Add_bool("tablet disables other mice",Property::Changeable::OnlyAtStart,true);
+        Pbool->Set_help("If set, mouse events go to the USB tablet only while the guest uses it, not to the PS/2 mouse or the other\n"
+                "emulated mice too. A guest that listens to both would move its cursor twice.");
+
         Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
         {
             const char* usbirqs[] = { "5", "9", "10", "11", "12", "14", "15", nullptr };

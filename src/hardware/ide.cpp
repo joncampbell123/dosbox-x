@@ -10544,10 +10544,11 @@ void IDE_SCSI_DestroyBus(void) {
     }
 }
 
-void IDE_USB_CreatePorts(Section *settings,SCSIHost *host,unsigned int controller,unsigned int ports) {
+void IDE_USB_CreatePorts(Section *settings,SCSIHost *host,unsigned int controller,unsigned int ports,unsigned int not_a_drive) {
     IDE_USB_DestroyPorts(controller);
     for (unsigned int i=0;i < ports && i < USB_MAX_PORTS;i++) {
         const unsigned int n = IDE_USB_FIRST + controller * USB_MAX_PORTS + i;
+        if (not_a_drive & (1u << i)) continue;
         idecontroller[n] = new IDEController(settings,(unsigned char)n,host,NULL);
     }
 }

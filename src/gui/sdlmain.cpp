@@ -146,6 +146,7 @@ char* revert_escape_newlines(const char* aMessage);
 #include "bitop.h"
 #include "ptrop.h"
 #include "mapper.h"
+#include "usb.h"
 #include "sdlmain.h"
 #include "zipfile.h"
 #include "glidedef.h"
@@ -2744,6 +2745,11 @@ void GFX_ReleaseMouse(void) {
         GFX_CaptureMouse();
 }
 
+/* with the USB tablet the guest's cursor follows the host's: give the mouse back */
+void GFX_TabletUsed(void) {
+    if (USB_TabletExclusive()) GFX_ReleaseMouse();
+}
+
 void GFX_CaptureMouse(void) {
     GFX_CaptureMouse(!sdl.mouse.locked);
 }
@@ -4833,7 +4839,33 @@ void UpdateUserCursorScreenDimensions(void) {
 	}
 }
 
+/* the middle of the pixel, so that it is the same one in the guest whether that rounds up or down. The first and the last
+ * one reach the edge of the guest's screen even if that has more pixels */
+static double tablet_part(int at,int size) {
+    if (at <= 0) return 0.0;
+    if (at >= size - 1) return 1.0;
+    return (at + 0.5) / size;
+}
+
+/* The guest that uses the USB tablet draws the cursor where the host's is: hide that one over its screen, but not over the
+ * menu or around the screen */
+static void TabletCursor(const SDL_MouseMotionEvent *motion) {
+    static bool hidden = false;
+
+    if (sdl.mouse.locked) { /* GFX_CaptureMouse() and GFX_ReleaseMouse() do it */
+        hidden = false;
+        return;
+    }
+    const bool over = motion->x >= sdl.clip.x && motion->x < sdl.clip.x + sdl.clip.w && motion->y >= sdl.clip.y && motion->y < sdl.clip.y + sdl.clip.h;
+    const bool hide = USB_TabletExclusive() && !is_paused && (over || Mouse_GetButtonState() != 0);
+    if (hide) SDL_ShowCursor(SDL_DISABLE); /* always, others show it again, such as a new video mode */
+    else if (hidden) SDL_ShowCursor(SDL_ENABLE);
+    hidden = hide;
+}
+
 static void HandleMouseMotion(SDL_MouseMotionEvent * motion) {
+    TabletCursor(motion);
+
     bool inputToScreen = false;
 
     /* limit mouse input to whenever the cursor is on the screen, or near the edge of the screen. */
@@ -4914,6 +4946,14 @@ static void HandleMouseMotion(SDL_MouseMotionEvent * motion) {
     user_cursor_emulation = sdl.mouse.emulation;
 
     UpdateUserCursorScreenDimensions();
+
+    /* USB tablet: the position in the guest's screen. If the user captures the mouse nevertheless, it moves on from there */
+    if (sdl.mouse.locked)
+        USB_TabletMovedBy((motion->xrel * sdl.mouse.xsensitivity) / (100.0 * user_cursor_sw),
+                          (motion->yrel * sdl.mouse.ysensitivity) / (100.0 * user_cursor_sh));
+    else
+        USB_TabletMoved(tablet_part(user_cursor_x,user_cursor_sw),tablet_part(user_cursor_y,user_cursor_sh));
+    if (USB_TabletExclusive()) return;
 
     auto xrel = static_cast<float>(motion->xrel) * sdl.mouse.xsensitivity / 100.0f;
     auto yrel = static_cast<float>(motion->yrel) * sdl.mouse.ysensitivity / 100.0f;
@@ -5566,14 +5606,14 @@ static void HandleMouseButton(SDL_MouseButtonEvent * button, SDL_MouseMotionEven
 			break;
 		} else
 #endif
-        if (sdl.mouse.requestlock && !vmware_mouse && !sdl.mouse.locked && mouse_notify_mode == 0) {
+        if (sdl.mouse.requestlock && !vmware_mouse && !USB_TabletExclusive() && !sdl.mouse.locked && mouse_notify_mode == 0) {
             CaptureMouseNotify();
             GFX_CaptureMouse();
             // Don't pass click to mouse handler
             break;
         }
         munlock = section->Get_string("middle_unlock");
-        if (((munlock == "manual" && !sdl.mouse.autoenable) || (munlock == "auto" && sdl.mouse.autoenable) || munlock == "both") && mouse_notify_mode == 0 && button->button == SDL_BUTTON_MIDDLE) {
+        if (((munlock == "manual" && !sdl.mouse.autoenable) || (munlock == "auto" && sdl.mouse.autoenable) || munlock == "both") && mouse_notify_mode == 0 && !USB_TabletExclusive() && button->button == SDL_BUTTON_MIDDLE) {
             GFX_CaptureMouse();
             break;
         }

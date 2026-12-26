@@ -24,6 +24,8 @@
 #define USB_MAX_CONTROLLERS	2
 #define USB_MAX_PORTS		8
 
+#define USB_VENDOR		0xD05Bu		/* not a registered one */
+
 /* The place of a USB port (both count from 0 here) in the IDE drive functions (IDE_CDROM_Attach() and so on): the
  * controllers after the SATA ports, one drive each, always the master */
 #define IDE_USB_FIRST		(IDE_SATA_FIRST + SATA_MAX_PORTS)
@@ -36,9 +38,24 @@
  * -1 = there is no such port */
 bool USB_ControllerPresent(void);
 int USB_ParsePort(const std::string &s);
+/* a device that is not a drive is on this port */
+bool USB_PortTaken(int place);
+
+/* usb_tablet.cpp: pointing device with absolute coordinates. Active: a driver of the guest uses it, it gets the mouse
+ * events. Exclusive: and the PS/2 mouse and the others do not (usb.cpp).
+ * x, y: 0 to 1, a part of the guest's screen. button: 0 left, 1 right, 2 middle */
+bool USB_TabletActive(void);
+bool USB_TabletExclusive(void);
+void USB_TabletMoved(double x,double y);
+void USB_TabletMovedBy(double dx,double dy);
+void USB_TabletButton(unsigned int button,bool pressed);
+void USB_TabletWheel(int up);
+/* sdlmain.cpp: a driver starts to use it, the mouse need not be captured any more */
+void GFX_TabletUsed(void);
 
 /* ide.cpp */
-void IDE_USB_CreatePorts(class Section *settings,SCSIHost *host,unsigned int controller,unsigned int ports);
+/* not_a_drive: a bit for each port that has another device */
+void IDE_USB_CreatePorts(class Section *settings,SCSIHost *host,unsigned int controller,unsigned int ports,unsigned int not_a_drive);
 void IDE_USB_DestroyPorts(unsigned int controller);
 
 /* a save state, both ways */
@@ -97,6 +114,9 @@ public:
 	void bus_reset(void);
 	virtual void state(USBState &s);
 
+	enum : uint8_t { KIND_NONE = 0, KIND_STORAGE, KIND_TABLET };	/* also in save states */
+	virtual uint8_t kind(void) const = 0;
+
 	const bool high_speed;		/* 480 Mbit/s, otherwise 12 */
 	uint8_t address = 0;
 
@@ -135,6 +155,7 @@ class USBStorage : public USBDevice {
 public:
 	USBStorage(unsigned int place_,bool high) : USBDevice(high),place(place_) {}
 
+	uint8_t kind(void) const override { return KIND_STORAGE; }
 	void state(USBState &s) override;
 
 protected:
@@ -191,12 +212,16 @@ public:
 	bool bus_master = true;
 	bool intx_enabled = true;
 	bool irq_raised = false;
+	int tablet_port = -1;				/* from 0, -1 = none */
+	bool tablet_exclusive = true;
 	USBDevice *device[USB_MAX_PORTS] = {};
 
 protected:
 	void schedule(unsigned int kind,double ms);
 	void unschedule(unsigned int kind);
 	virtual bool port_enabled(unsigned int port) const = 0;
+	uint8_t kind_on(unsigned int port) const;	/* the kind of device that belongs on this port */
+	void plug(unsigned int port,uint8_t kind);
 	USBDevice *find(uint8_t address) const;		/* the device that listens to this address */
 
 	static const unsigned int FRAME = 0;		/* kinds of events */
@@ -205,6 +230,7 @@ protected:
 	static const unsigned int KINDS = 48;
 };
 
+USBDevice *USB_CreateTablet(unsigned int place);
 USBController *USB_CreateOHCI(unsigned int index,unsigned int irq,unsigned int ports);
 USBController *USB_CreateUHCI(unsigned int index,unsigned int irq,unsigned int ports);
 
