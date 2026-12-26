@@ -2446,12 +2446,23 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Windows ignores a report of zeros, so the coordinates start at 1.
   - Windows 98/ME with the mouse driver for the integration device (dboxmpi.drv, `mouse=` empty in SYSTEM.INI) cannot
     use the tablet: the mouse stays with that driver (mouse_notify_mode).
-- [ ] Add the types ehci (USB 2.0, 480 Mbit/s) and xhci (USB 3) (user, 2026-12-25). The device layer of usb.cpp has
-  the descriptors for high speed already. EHCI 1.0 specification: at Intel's site. Windows 2000 SP4 and XP SP1 and
-  later have a driver for EHCI, Windows 8 and later and Linux for xHCI. An EHCI controller is one function of a
-  chip that has UHCI or OHCI controllers for the slower devices.
+- [x] type=ehci (user, 2026-12-25): USB 2.0, 480 Mbit/s, src/hardware/usb_ehci.cpp, the EHCI part of the Intel ICH4
+  (PCI 8086h:24CDh, up to 8 ports). There are no companion controllers for slower devices: every device of the
+  emulation is a high speed one on it, the tablet too. Written with the EHCI 1.0 specification from Intel's site.
+  A micro-frame has room for 13 packets of 512 bytes; without work the event comes once per ms. Tested on 2026-12-25:
+  - usbtest --ehci on the cores normal, full, dynamic_x86, dynamic_rec and kvm, and with a save state during the
+    reads, in the same (normal) and in another process (dynamic_x86, kvm). 5 MB/s with its transfers of 30 KB, 13 on
+    kvm; type=ohci without a change.
+  - Linux 6.18 (i386) on normal, dynamic_x86 and kvm: disk and CD-ROM on both controllers at once, also with two EHCI
+    controllers; reads with 8 to 40 MB/s, next to 1 MB/s on UHCI and OHCI.
+  - Windows 7 Setup (its command prompt) on kvm: files copied from the CD-ROM to the disk, 60 MB in 3 s, and compared
+    on the host; the cursor follows the host's with the tablet. Windows Vista Setup: starts, not used further.
+  - Windows XP SP3 Setup (recovery console) on kvm: the same with a file of 5 MB, and a save state while it copied
+    60 MB, loaded in a new process.
+- [ ] Add the type xhci (USB 3) (user, 2026-12-25). Windows 8 and later and Linux have a driver for it.
 - [ ] USB, left:
   - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
+  - EHCI: installed Windows systems (only their Setup was used), Windows 2000 SP4, and unplugging in Windows or Linux.
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
     `pci isa bridge=piix4` is added, with and without USB.
   - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
