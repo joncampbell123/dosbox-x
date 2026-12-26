@@ -292,8 +292,17 @@ static const uint8_t fault_table[] = {
 // tblent       *((uint64_t*)((dirent[35:12] << 12) + (tidx * 8)))
 //
 // The low 32 bits of an entry are as without PAE, so that X86PageEntry holds these, and the functions below look at the
-// high ones. The CPU keeps the four PDPTEs in registers from the load of CR3 on; here they are read from memory each
-// time the TLB misses, as AMD processors do with nested paging.
+// high ones. The CPU keeps the four PDPTEs in registers from the load of CR3 on (paging.pdpte): a change in memory does
+// nothing before the next load.
+
+/* Done by MOV to CR3, by MOV to CR0 and CR4 if it changes a bit that has to do with paging, and by task switches */
+void PAGING_LoadPDPTEs(void) {
+	for (unsigned int i=0;i < 4;i++) {
+		const PhysPt addr = (paging.cr3 & ~0x1Fu) + i * 8u;
+		paging.pdpte[i] = phys_readd(addr) | ((uint64_t)phys_readd(addr + 4u) << 32u);
+	}
+	paging.pdpte_valid = true;
+}
 
 /* The physical page in an entry. addr is where the entry comes from. */
 static INLINE PageNum GetEntryBase(const X86PageEntry &entry,const PhysPt64 addr) {
@@ -302,17 +311,24 @@ static INLINE PageNum GetEntryBase(const X86PageEntry &entry,const PhysPt64 addr
 	return base;
 }
 
-/* Where the page directory entry is. If the PDPTE is not present the walk ends there: then its address, and
- * whoever reads the entry finds it not present. */
+static INLINE uint64_t GetPDPTE(const LinearPt lin_addr) {
+	if (GCC_UNLIKELY(!paging.pdpte_valid)) PAGING_LoadPDPTEs();
+	return paging.pdpte[(uint32_t)lin_addr >> 30u];
+}
+
+/* Where the page directory entry is. If the PDPTE is not present the walk ends there: then the address of the PDPTE.
+ * Read the entry with ReadDirEntry(), which knows that. */
 static INLINE PhysPt64 GetPageDirectoryEntryAddr(LinearPt lin_addr) {
 	if (GCC_UNLIKELY(do_pae)) {
-		const PhysPt64 addr = (paging.cr3 & ~0x1Fu) + (((uint32_t)lin_addr >> 30u) * 8u);
-		X86PageEntry pdpte;
-		pdpte.load = PT_Read(addr);
-		if (!pdpte.block.p) return addr;
-		return ((PhysPt64)GetEntryBase(pdpte,addr) << 12u) + (((lin_addr >> 21u) & 0x1FFu) * 8u);
+		const uint64_t pdpte = GetPDPTE(lin_addr);
+		if (!(pdpte & 1u)) return (paging.cr3 & ~0x1Fu) + (((uint32_t)lin_addr >> 30u) * 8u);
+		return ((PhysPt64)((pdpte >> 12u) & 0xFFFFFFu & PHYSPAGE_ADDR) << 12u) + (((lin_addr >> 21u) & 0x1FFu) * 8u);
 	}
 	return PhysPt(paging.base.addr + ((lin_addr >> 20u) & 0xffcu)); /* equiv: ((lin_addr >> 22) & 0x3ff) * 4 */
+}
+static INLINE uint32_t ReadDirEntry(const LinearPt lin_addr,const PhysPt64 dir_addr) {
+	if (GCC_UNLIKELY(do_pae) && !(GetPDPTE(lin_addr) & 1u)) return 0; /* not present, whatever is in memory now */
+	return PT_Read(dir_addr);
 }
 static INLINE PhysPt64 GetPageTableEntryAddr(LinearPt lin_addr, const X86PageEntry& dir_entry, const PhysPt64 dir_addr) {
 	if (GCC_UNLIKELY(do_pae))
@@ -343,7 +359,7 @@ bool PAGING_GetEntries(const LinearPt lin_addr,uint64_t &dir,uint64_t &table,boo
 
 	const PhysPt64 dir_addr = GetPageDirectoryEntryAddr(lin_addr);
 	X86PageEntry d;
-	d.load = PT_Read(dir_addr);
+	d.load = ReadDirEntry(lin_addr,dir_addr);
 	dir = d.load;
 	if (do_pae) dir |= (uint64_t)PT_Read(dir_addr + 4u) << 32u;
 	if (!d.dirblock.p) return true;
@@ -454,7 +470,7 @@ private:
 
 		// mark the page table entry dirty
 		const PhysPt64 dirEntryAddr = GetPageDirectoryEntryAddr(addr);
-		dir_entry.load = PT_Read(dirEntryAddr);
+		dir_entry.load = ReadDirEntry(addr,dirEntryAddr);
 		if (!dir_entry.dirblock.p) E_Exit("PageFoilHandler unexpected directory entry not present (line %d)",__LINE__);
 
 		if (IsLargePage(dir_entry)) {
@@ -594,7 +610,7 @@ private:
 		if (!checked) {
 			X86PageEntry dir_entry;
 			const PhysPt64 dirEntryAddr = GetPageDirectoryEntryAddr(addr);
-			dir_entry.load = PT_Read(dirEntryAddr);
+			dir_entry.load = ReadDirEntry(addr,dirEntryAddr);
 			if (!dir_entry.dirblock.p) E_Exit("Undesired situation 1 in exception handler.");
 
 			if (IsLargePage(dir_entry)) {
@@ -768,12 +784,12 @@ static void PAGING_LinkPageNew(PageNum lin_page, PageNum phys_page, const uint8_
 
 static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEntry& table,X86PageEntry& entry) {
 	const PhysPt64 table_addr=GetPageDirectoryEntryAddr(lin_addr);
-	table.load=PT_Read(table_addr);
+	table.load=ReadDirEntry(lin_addr,table_addr);
 	if (!table.block.p) {
 		LOG(LOG_PAGING,LOG_NORMAL)("NP Table");
 		PAGING_PageFault(lin_addr,table_addr,
 			(writing?0x02:0x00) | (((cpu.cpl&cpu.mpl)==0)?0x00:0x04));
-		table.load=PT_Read(GetPageDirectoryEntryAddr(lin_addr));
+		table.load=ReadDirEntry(lin_addr,GetPageDirectoryEntryAddr(lin_addr));
 		if (GCC_UNLIKELY(!table.block.p))
 			E_Exit("Pagefault didn't correct table");
 	}
@@ -797,7 +813,7 @@ static INLINE void InitPageCheckPresence(PhysPt lin_addr,bool writing,X86PageEnt
 
 static INLINE bool InitPageCheckPresence_CheckOnly(PhysPt lin_addr,bool writing,X86PageEntry& table,X86PageEntry& entry) {
 	const PhysPt64 table_addr=GetPageDirectoryEntryAddr(lin_addr);
-	table.load=PT_Read(table_addr);
+	table.load=ReadDirEntry(lin_addr,table_addr);
 	if (!table.block.p) {
 		paging.cr2=lin_addr;
 		cpu.exception.which=EXCEPTION_PF;
@@ -906,7 +922,7 @@ initpage_retry:
 			// Range check to avoid emulator segfault: phys_readd() reads from MemBase+addr and does NOT range check.
 			// Needed to avoid segfault when running 1999 demo "Void Main" in a bootable Windows 95 image in pure DOS mode.
 			// 2024/12/22: phys_readx() does range checking now
-			dir_entry.load = PT_Read(dirEntryAddr);
+			dir_entry.load = ReadDirEntry(lin_addr,dirEntryAddr);
 
 			if (!dir_entry.dirblock.p) {
 				// table pointer is not present, do a page fault
@@ -1089,7 +1105,7 @@ bool PAGING_MakePhysPage(PageNum &page) {
 		// check the page directory entry for this address
 		X86PageEntry dir_entry;
 		const PhysPt64 dir_addr = GetPageDirectoryEntryAddr((PhysPt)(page<<12));
-		dir_entry.load = PT_Read(dir_addr);
+		dir_entry.load = ReadDirEntry((PhysPt)(page<<12),dir_addr);
 		if (!dir_entry.dirblock.p) return false;
 
 		if (IsLargePage(dir_entry)) {
@@ -1743,7 +1759,7 @@ bool PAGING_CheckWritable(const LinearPt lin_addr,const bool prepare_only) {
 		Bitu faultcode = 2u | (isUser ? 4u : 0u); /* not present, writing */
 		bool fault = false;
 
-		dir_entry.load = PT_Read(dirEntryAddr);
+		dir_entry.load = ReadDirEntry(lin_addr,dirEntryAddr);
 		if (!dir_entry.dirblock.p) {
 			fault = true;
 		}
@@ -1797,7 +1813,8 @@ bool PAGING_ForcePageInit(LinearPt lin_addr) {
 
 void PAGING_SetDirBase(Bitu cr3) {
 	paging.cr3=cr3;
-	
+	paging.pdpte_valid=false;
+
 	paging.base.page=cr3 >> 12U;
 	paging.base.addr=cr3 & ~0xFFFU;
 //	LOG(LOG_PAGING,LOG_NORMAL)("CR3:%X Base %X",cr3,paging.base.page);
@@ -1890,6 +1907,7 @@ void POD_Load_CPU_Paging( std::istream& stream )
 	READ_POD( &paging.enabled, paging.enabled );
 
 	READ_POD( &pf_queue, pf_queue );
+	paging.pdpte_valid = false; /* until the component "CPU_SystemPAE" is loaded, see cpu.cpp */
 
 	// reset all information
 	paging.links.used = PAGING_LINKS;

@@ -48,6 +48,13 @@ for core in normal dynamic_x86 dynamic_rec full; do
 	line="$line $core=$(run P4SYS.COM $core pentium_4 'fixed 50000')"
 done
 echo "$line"
+for cpu in pentium ppro_slow pentium_ii pentium_iii pentium_4; do
+	line="PAE $cpu:"
+	for core in normal dynamic_x86 dynamic_rec full; do
+		line="$line $core=$(run PAE.COM $core $cpu 'fixed 50000')"
+	done
+	echo "$line"
+done
 for t in "3DNOW k6" "3DNOW k6_2" "K6SYS k6" "K6SYS k6_2" "FPUSTATE pentium_iii"; do
 	set -- "$1" "$2" $t
 	line="$3 $4:"

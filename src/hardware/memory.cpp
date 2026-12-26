@@ -454,6 +454,26 @@ static unsigned int MEM_ISA_Callout(Bitu &ret,PageHandler* &f,Bitu page) {
     return MEM_Gen_Callout<MEM_TYPE_ISA>(ret,f,page);
 }
 
+class Mem4GBPageHandler : public PageHandler {
+	public:
+		Mem4GBPageHandler() : PageHandler(PFLAG_READABLE|PFLAG_WRITEABLE) {}
+		Mem4GBPageHandler(Bitu flags) : PageHandler(flags) {}
+		HostPt GetHostReadPt(PageNum phys_page) override {
+			assert(memory_file_base != NULL);
+			const size_t ofs = size_t(phys_page) * size_t(4096u);
+			assert(ofs < memory_file_size);
+			return (unsigned char*)memory_file_base + ofs;
+		}
+		HostPt GetHostWritePt(PageNum phys_page) override {
+			assert(memory_file_base != NULL);
+			const size_t ofs = size_t(phys_page) * size_t(4096u);
+			assert(ofs < memory_file_size);
+			return (unsigned char*)memory_file_base + ofs;
+		}
+};
+
+static Mem4GBPageHandler mem4gb_handler;
+
 static PageHandler *MEM_SlowPath(Bitu page) {
     PageHandler *f = &unmapped_page_handler;
     unsigned int match = 0;
@@ -461,6 +481,10 @@ static PageHandler *MEM_SlowPath(Bitu page) {
 
     if (page >= memory.handler_pages)
         return &illegal_page_handler;
+
+    /* above 4GB there is only RAM, and no device to ask */
+    if (page >= 0x100000ul)
+        return memory.phandlers[page] = &mem4gb_handler;
 
     /* TEMPORARY, REMOVE LATER. SHOULD NOT HAPPEN. */
     if (page < memory.reported_pages) {
@@ -870,26 +894,6 @@ void MEM_SetLFB(Bitu page, Bitu pages, PageHandler *handler, PageHandler *mmioha
     PAGING_ClearTLB();
 }
 
-class Mem4GBPageHandler : public PageHandler {
-	public:
-		Mem4GBPageHandler() : PageHandler(PFLAG_READABLE|PFLAG_WRITEABLE) {}
-		Mem4GBPageHandler(Bitu flags) : PageHandler(flags) {}
-		HostPt GetHostReadPt(PageNum phys_page) override {
-			assert(memory_file_base != NULL);
-			const size_t ofs = size_t(phys_page) * size_t(4096u);
-			assert(ofs < memory_file_size);
-			return (unsigned char*)memory_file_base + ofs;
-		}
-		HostPt GetHostWritePt(PageNum phys_page) override {
-			assert(memory_file_base != NULL);
-			const size_t ofs = size_t(phys_page) * size_t(4096u);
-			assert(ofs < memory_file_size);
-			return (unsigned char*)memory_file_base + ofs;
-		}
-};
-
-static Mem4GBPageHandler mem4gb_handler;
-
 bool MEM_PageHandlerKnown(Bitu phys_page) {
 	phys_page &= memory.mem_alias_pagemask_active;
 	if (phys_page < memory.handler_pages && !(glide.enabled && (phys_page>=(GLIDE_LFB>>12)) && (phys_page<(GLIDE_LFB>>12)+GLIDE_PAGES)))
@@ -922,11 +926,6 @@ PageHandler * MEM_GetPageHandler(Bitu phys_page) {
 			return memory.phandlers[phys_page];
 
 		return MEM_SlowPath(phys_page); /* will also fill in phandlers[] if zero or one matches, so the next access is very fast */
-	}
-
-	if (phys_page >= 0x100000ul && phys_page < (0x100000ul+(unsigned long)memory.reported_pages_4gb)) {
-		assert(memory_file_base != NULL);
-		return &mem4gb_handler;
 	}
 
 	return &illegal_page_handler;
@@ -2092,10 +2091,10 @@ void Init_AddressLimitAndGateMask() {
 
     if (memory.address_bits == 0) {
         /* TODO: We don't know the memsize yet. If memsize is 60GB or more, 40 bits, else 36 bits.
-         *       Pentium II/III systems are PSE-36 type PSE extensions.
+         *       Pentium II/III systems are PSE-36 type PSE extensions, the Pentium Pro has PAE.
          *       For similar reasons for 486, if 60MB or more, 32 bits, else 26 bits.
          *       For similar reasons for 386, if 14mB or more, 32 bits, else 24 bits. */
-        if (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMII)
+        if (CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW)
             memory.address_bits = 36;
         else if (CPU_ArchitectureType >= CPU_ARCHTYPE_386)
             memory.address_bits = 32; /* NTS: 26 is also valid for 486SX emulation, 24 for 386SX emulation */
@@ -2542,6 +2541,12 @@ void Init_RAM() {
         MemBase = new(std::nothrow) uint8_t[memory.pages*4096];
 #endif // C_GAMELINK
     }
+    /* page handlers for the memory above 4GB too: the dynamic cores put theirs there for pages with translated code */
+    if (memory.reported_pages_4gb != 0 && memory.handler_pages < 0x100000ul+memory.reported_pages_4gb) {
+        delete [] memory.phandlers;
+        memory.handler_pages = 0x100000ul+memory.reported_pages_4gb;
+        memory.phandlers = new PageHandler* [memory.handler_pages];
+    }
     MemSize = size_t(memory.pages*4096);
     if (!MemBase) E_Exit("Can't allocate main memory of %d KB",(int)memsizekb);
     /* Clear the memory, as new doesn't always give zeroed memory
@@ -2835,6 +2840,8 @@ uint8_t physdev_readb(const PhysPt64 addr) {
 	if (ph->flags & PFLAG_READABLE)
 		return *((uint8_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu)));
 
+	if (pagenum >= TLB_SIZE) return 0xFFu; /* above 4GB there is only RAM */
+
 	/* This hack is necessary because of the weird way that CPU linear addresses
 	 * make their way down to the hardware read/write callbacks */
 	const uint32_t orig = paging.tlb.phys_page[pagenum];
@@ -2851,6 +2858,8 @@ uint16_t physdev_readw(const PhysPt64 addr) {
 
 		if (ph->flags & PFLAG_READABLE)
 			return *((uint16_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu)));
+
+		if (pagenum >= TLB_SIZE) return 0xFFFFu; /* above 4GB there is only RAM */
 
 		/* This hack is necessary because of the weird way that CPU linear addresses
 		 * make their way down to the hardware read/write callbacks */
@@ -2873,6 +2882,8 @@ uint32_t physdev_readd(const PhysPt64 addr) {
 
 		if (ph->flags & PFLAG_READABLE)
 			return *((uint32_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu)));
+
+		if (pagenum >= TLB_SIZE) return 0xFFFFFFFFu; /* above 4GB there is only RAM */
 
 		/* This hack is necessary because of the weird way that CPU linear addresses
 		 * make their way down to the hardware read/write callbacks */
@@ -2898,6 +2909,8 @@ void physdev_writeb(const PhysPt64 addr,const uint8_t val) {
 		*((uint8_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 	}
 	else {
+		if (pagenum >= TLB_SIZE) return; /* above 4GB there is only RAM */
+
 		/* This hack is necessary because of the weird way that CPU linear addresses
 		 * make their way down to the hardware read/write callbacks */
 		const uint32_t orig = paging.tlb.phys_page[pagenum];
@@ -2916,6 +2929,8 @@ void physdev_writew(const PhysPt64 addr,const uint16_t val) {
 			*((uint16_t*)(ph->GetHostWritePt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 		}
 		else {
+			if (pagenum >= TLB_SIZE) return; /* above 4GB there is only RAM */
+
 			/* This hack is necessary because of the weird way that CPU linear addresses
 			 * make their way down to the hardware read/write callbacks */
 			const uint32_t orig = paging.tlb.phys_page[pagenum];
@@ -2939,6 +2954,8 @@ void physdev_writed(const PhysPt64 addr,const uint32_t val) {
 			*((uint32_t*)(ph->GetHostWritePt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 		}
 		else {
+			if (pagenum >= TLB_SIZE) return; /* above 4GB there is only RAM */
+
 			/* This hack is necessary because of the weird way that CPU linear addresses
 			 * make their way down to the hardware read/write callbacks */
 			const uint32_t orig = paging.tlb.phys_page[pagenum];

@@ -296,6 +296,23 @@ Next version:
     the routines that games use, but not the BASIC of the machine. About
     half of the games run with them. Those that need BASIC end with a
     message, and need the file.
+  - [AI] PAE (36-bit physical addresses) for cputype=ppro_slow,
+    pentium_ii and pentium_iii too, not only pentium_4 and experimental.
+    New option "enable pae" in [cpu], default true. With core=kvm, false
+    only removes PAE from CPUID.
+  - [AI] PAE: the page directory pointers are loaded when CR3, CR0 or
+    CR4 is written and in task switches, as Intel CPUs do, and not read
+    again at each TLB miss. A task switch to a CR3 with reserved bits
+    set in them raises #GP. Linux with PAE runs on all cores.
+  - [AI] Memory above 4GB: core=kvm can use it, the dynamic cores no
+    longer write past the end of the page handler table when they run
+    code there, and the MTRRs of cputype=pentium_4 cover all of it,
+    which Linux needs to start.
+  - [AI] "enable sse2" is true by default. It matters for
+    cputype=pentium_iii and experimental, pentium_4 always has SSE2. A
+    real Pentium III does not have it: set it to false to emulate one
+    exactly. MOVLPD and MOVHPD with a register raise #UD also when
+    CR0.TS is set.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

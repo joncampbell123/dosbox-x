@@ -252,7 +252,8 @@ void PAGING_DebugSetPages(const uint32_t *pages,unsigned int count);
 
 Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
-bool PAGING_CheckPDPTEs(uint32_t cr3);	/* false: MOV to a control register is #GP */
+bool PAGING_CheckPDPTEs(uint32_t cr3);	/* false: MOV to a control register, or a task switch, is #GP */
+void PAGING_LoadPDPTEs(void);		/* from memory at CR3 */
 bool PAGING_GetEntries(LinearPt lin_addr,uint64_t &dir,uint64_t &table,bool &large);
 void PAGING_InitTLB(void);
 void PAGING_ClearTLB(void);
@@ -453,6 +454,8 @@ struct PagingBlock {
 	uint32_t	firstmb[LINK_START]; /* does not use flags and does not reach beyond 1MB, does not need more than 32 bits */
 	bool		enabled;
 	bool		wp;
+	uint64_t	pdpte[4];	/* with PAE: the CPU's copy of the page directory pointers, see PAGING_LoadPDPTEs() */
+	bool		pdpte_valid;	/* false: read them from memory when they are needed */
 };
 
 extern PagingBlock paging; 

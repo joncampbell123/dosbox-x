@@ -127,6 +127,7 @@ bool enable_msr = true;
 bool enable_syscall = true;
 bool enable_cmpxchg8b = true;
 bool enable_vme = true;
+bool enable_pae = true;
 
 /* VME and PVI (Pentium and later): CR4.VME gives V86 code a virtual interrupt flag (VIF) for CLI, STI,
  * PUSHF, POPF, IRET and redirects INT n through the TSS interrupt redirection bitmap to the V86 vector
@@ -135,7 +136,13 @@ static inline bool CPU_HasVME(void) {
 	return enable_vme && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
 }
 
-/* The parts of the Pentium 4 that only cputype=pentium_4 has: PAE, global pages, the MTRRs and the other MSRs,
+/* Physical address extension: Pentium Pro and later, not the AMD K6. CR4.PAE set: page tables with 64-bit entries,
+ * see paging.cpp */
+static inline bool CPU_HasPAE(void) {
+	return enable_pae && CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
+}
+
+/* The parts of the Pentium 4 that only cputype=pentium_4 has: global pages, the MTRRs and the other MSRs,
  * machine check, debug extensions, checks of the reserved bits of the control registers. */
 static inline bool CPU_IsPentium4(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4;
@@ -147,13 +154,15 @@ static inline bool CPU_HasDE(void) {
 }
 
 /* the bits of CR4 that exist, for the CPU types that raise #GP for the others: VME, PVI, TSD, DE, PSE, MCE
- * and PGE (K6-2), all up to OSXMMEXCPT (Pentium 4) */
+ * and PGE (K6-2), all up to OSXMMEXCPT (Pentium 4). PAE only if there is PAE, on all types; if it was turned off in the
+ * settings while the guest uses it, the guest can still write CR4 as it is. */
 static inline uint32_t CPU_CR4Mask(void) {
+	const uint32_t pae = (CPU_HasPAE() || (cpu.cr4 & 0x20u)) ? 0x20u : 0u;
 	switch (CPU_ArchitectureType) {
 		case CPU_ARCHTYPE_K6:		return 0x5Fu;
 		case CPU_ARCHTYPE_K6_2:		return 0xDFu;
-		case CPU_ARCHTYPE_PENTIUM4:	return 0x7FFu;
-		default:			return 0xFFFFFFFFu;
+		case CPU_ARCHTYPE_PENTIUM4:	return 0x7DFu | pae;
+		default:			return 0xFFFFFFDFu | pae;
 	}
 }
 
@@ -173,7 +182,7 @@ static void CPU_CheckVirtualIntPending(void) {
 	if ((reg_flags & FLAG_VM) ? CPU_VME_Active() : (cpu.cpl == 3 && CPU_PVI_Active()))
 		CPU_Exception(EXCEPTION_GP,0);
 }
-bool enable_sse2 = false;
+bool enable_sse2 = true;
 bool ignore_undefined_msr = true;
 bool report_fdiv_bug = false;
 
@@ -1269,6 +1278,13 @@ static bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old
 		new_ldt=mem_readw(new_tss.base+offsetof(TSS_16,ldt));
 	}
 
+	/* With PAE a new CR3 loads the PDPTEs. A reserved bit in one is #GP(0), here in the old task, as KVM does. */
+	if (do_pae && paging.enabled && new_cr3 != paging.cr3 && !PAGING_CheckPDPTEs((uint32_t)new_cr3)) {
+		dosbox_allow_nonrecursive_page_fault = old_allow;
+		CPU_Exception(EXCEPTION_GP,0);
+		return false;
+	}
+
 	/* Check if we need to clear busy bit of old TASK */
 	if (tstype==TSwitch_JMP || tstype==TSwitch_IRET) {
 		cpu_tss.desc.SetBusy(false);
@@ -1345,10 +1361,12 @@ static bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old
 	} else {
 	
 		/* Setup the new cr3 */
-		if (paging.cr3 != new_cr3)
+		if (paging.cr3 != new_cr3) {
 			// if they are the same it is not flushed
 			// according to the 386 manual
-		PAGING_SetDirBase(new_cr3);
+			PAGING_SetDirBase(new_cr3);
+			if (do_pae && paging.enabled) PAGING_LoadPDPTEs();
+		}
 
 		/* Load new context */
 		if (new_tss.is386) {
@@ -3545,10 +3563,10 @@ void CPU_SET_CRX(Bitu cr,Bitu value) {
 			{
 				const Bitu changed = cpu.cr4 ^ value;
 				if (enable_pse) do_pse = !!(value & 0x10);
-				do_pae = (value & 0x20) && CPU_IsPentium4();
+				do_pae = (value & 0x20) && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM; /* see CPU_CR4Mask() */
 				cpu.cr4=value;
 				/* PSE, PAE and PGE flush the TLB */
-				if ((changed & 0xB0u) && (CPU_IsPentium4() || CPU_IsK6()) && paging.enabled) PAGING_ClearTLB();
+				if ((changed & 0xB0u) && (CPU_IsPentium4() || CPU_IsK6() || (changed & 0x20u) || do_pae) && paging.enabled) PAGING_ClearTLB();
 				if ((changed & 8u) && CPU_HasDE() && (cpu.drx[7] & 0xFFu)) CPU_DebugRegsChanged();
 			}
 			break;
@@ -3566,24 +3584,20 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 		if (cr==4) return CPU_PrepareException(EXCEPTION_UD,0);
 	}
 	if (cr == 4 && (value & ~(Bitu)CPU_CR4Mask()) != 0) return CPU_PrepareException(EXCEPTION_GP,0);
-	if (CPU_IsPentium4()) {
-		bool load_pdptes = false;
-		if (cr == 0) {
-			/* paging without protected mode, NW without CD */
-			if ((value & 0x80000001u) == 0x80000000u || (value & 0x60000000u) == 0x20000000u)
-				return CPU_PrepareException(EXCEPTION_GP,0);
-			load_pdptes = (value & 0x80000000u) && !paging.enabled && (cpu.cr4 & 0x20u);
-		}
-		else if (cr == 3) {
-			load_pdptes = paging.enabled && (cpu.cr4 & 0x20u);
-		}
-		else if (cr == 4) {
-			load_pdptes = paging.enabled && (value & 0x20u) && ((value ^ cpu.cr4) & 0xB0u);
-		}
-		if (load_pdptes && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
-			return CPU_PrepareException(EXCEPTION_GP,0);
-	}
+	/* paging without protected mode, NW without CD */
+	if (CPU_IsPentium4() && cr == 0 && ((value & 0x80000001u) == 0x80000000u || (value & 0x60000000u) == 0x20000000u))
+		return CPU_PrepareException(EXCEPTION_GP,0);
+
+	/* with PAE: the PDPTEs are loaded by a write to CR3, by one to CR0 that changes PG, CD or NW, and by one to CR4 that
+	 * changes PSE, PAE or PGE */
+	bool load_pdptes = false;
+	if (cr == 0) load_pdptes = (value & 0x80000001u) == 0x80000001u && do_pae && ((value ^ cpu.cr0) & 0xE0000000u);
+	else if (cr == 3) load_pdptes = paging.enabled && do_pae;
+	else if (cr == 4) load_pdptes = paging.enabled && (value & 0x20u) && ((value ^ cpu.cr4) & 0xB0u);
+	if (load_pdptes && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
+		return CPU_PrepareException(EXCEPTION_GP,0);
 	CPU_SET_CRX(cr,value);
+	if (load_pdptes) PAGING_LoadPDPTEs();
 	return false;
 }
 
@@ -3597,7 +3611,7 @@ Bitu CPU_GET_CRX(Bitu cr) {
 			return paging.cr2;
 		case 3:
 			/* with PAE bits 5 to 11 are part of the address */
-			if (CPU_IsPentium4()) return PAGING_GetDirBase();
+			if (CPU_IsPentium4() || CPU_HasPAE()) return PAGING_GetDirBase();
 			return PAGING_GetDirBase() & 0xfffff000;
 		case 4:
 			return cpu.cr4;
@@ -4138,6 +4152,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00008011;	/* FPU+TimeStamp/RDTSC */
+				if (CPU_HasPAE()) reg_edx |= 0x40; /* Physical Address Extension */
 				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
@@ -4163,6 +4178,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0;			/* Not Supported */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x00808011;	/* FPU+TimeStamp/RDTSC */
+				if (CPU_HasPAE()) reg_edx |= 0x40; /* Physical Address Extension */
 				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
@@ -4176,7 +4192,8 @@ bool CPU_CPUID(void) {
 				/* A real one has 3FEBFBFFh. Not here, because it is not emulated: local APIC (200h), debug
 				 * store (200000h), clock modulation (400000h), Hyper-Threading (10000000h) and the thermal
 				 * monitor (20000000h). */
-				reg_edx=0x0F88A055|(enable_fpu?1:0);	/* DE+TimeStamp/RDTSC+PAE+PGE+CMOV+CLFLUSH+MMX+FXSAVE/FXRESTOR+SSE+SSE2+self snoop */
+				reg_edx=0x0F88A015|(enable_fpu?1:0);	/* DE+TimeStamp/RDTSC+PGE+CMOV+CLFLUSH+MMX+FXSAVE/FXRESTOR+SSE+SSE2+self snoop */
+				if (CPU_HasPAE()) reg_edx |= 0x40; /* Physical Address Extension */
 				if (enable_msr) reg_edx |= 0x00015080; /* machine check exception and architecture, MTRR, PAT */
 				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
@@ -4189,6 +4206,7 @@ bool CPU_CPUID(void) {
 				reg_ebx=0x0002;			/* brand */
 				reg_ecx=0;			/* No features */
 				reg_edx=0x03808011;	/* FPU+TimeStamp/RDTSC+SSE+FXSAVE/FXRESTOR */
+				if (CPU_HasPAE()) reg_edx |= 0x40; /* Physical Address Extension */
 				if (CPU_HasVME()) reg_edx |= 0x02; /* VME */
 				if (enable_msr) reg_edx |= 0x20; /* ModelSpecific/MSR */
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
@@ -5061,6 +5079,7 @@ public:
 		enable_syscall=section->Get_bool("enable syscall");
 		enable_cmpxchg8b=section->Get_bool("enable cmpxchg8b");
 		enable_vme=section->Get_bool("enable vme");
+		enable_pae=section->Get_bool("enable pae");
 		enable_sse2=section->Get_bool("enable sse2");
 		CPU_CycleUp=section->Get_int("cycleup");
 		CPU_CycleDown=section->Get_int("cycledown");
@@ -5442,13 +5461,12 @@ public:
 		if(CPU_CycleDown <= 0) CPU_CycleDown = 20;
 
 		if (enable_cmpxchg8b && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM) LOG_MSG("Pentium CMPXCHG8B emulation is enabled");
-		if (enable_sse2 && CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUMIII) LOG_MSG("enable sse2 has no effect below cputype=pentium_iii");
 
 		if (CPU_ArchitectureType < CPU_ARCHTYPE_486NEW) {
 			do_pse = false;
 			enable_pse = false;
 		}
-		if (!CPU_IsPentium4()) do_pae = false;
+		if (CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUM) do_pae = false;
 
 		menu_update_core();
 		menu_update_cputype();
@@ -6071,9 +6089,8 @@ static void CPU_P4_InitMSRs(void) {
 	for (unsigned int i=0x26E;i <= 0x26F;i++) M(i) = 0x0505050505050505ull;
 	M(0x2FF) = 0xC00;
 	unsigned int n = 0;
-	const uint64_t total = (uint64_t)MEM_TotalPages(),below4g = MEM_TotalPagesAt4GB() ? total - MEM_TotalPagesAt4GB() : total;
 	for (unsigned int part=0;part < 2;part++) {
-		uint64_t start = part ? 0x100000u : 0,left = part ? total - below4g : below4g; /* pages */
+		uint64_t start = part ? 0x100000u : 0,left = part ? MEM_TotalPagesAt4GB() : MEM_TotalPages(); /* pages */
 		while (left != 0 && n < 8) {
 			uint64_t size = 1;
 			while ((size << 1u) <= left && (start & size) == 0) size <<= 1u;
@@ -6768,6 +6785,20 @@ void setBytes(std::istream& stream) override
     PAGING_ClearTLB(); /* CR4.PSE changes how the page tables are read */
 }
 } dummy_system;
+
+/* The PDPTEs of PAE that are loaded, they can be others than those in memory. States saved before this do not have them:
+ * then they are read from memory. The name puts it after "CPU" and "CPU_System", which load CR3 and CR4. */
+class SerializeCPUPAE : public SerializeGlobalPOD
+{
+public:
+SerializeCPUPAE() : SerializeGlobalPOD("CPU_SystemPAE")
+{
+    registerPOD(paging.pdpte);
+    registerPOD(paging.pdpte_valid);
+}
+
+bool optional() const override { return true; }
+} dummy_pae;
 
 /* the MSRs of the Pentium 4; states saved before they existed do not have them */
 class SerializeCPUP4 : public SerializeGlobalPOD

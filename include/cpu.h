@@ -775,7 +775,7 @@ static INLINE bool CPU_SSE(void) {
 	return (cpu.cr4 & 0x200u) && (CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
 }
 
-// SSE2 instructions: SSE plus the "enable sse2" option (SSE2 is being added step by step, so it is opt-in)
+// SSE2 instructions: SSE plus the "enable sse2" option, or a Pentium 4
 static INLINE bool CPU_SSE2(void) {
 	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) && CPU_SSE();
 }

@@ -150,8 +150,8 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 12 MOVLPD reg, m64 */
-				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				{
 					GetEAa;
 					fpu.xmmreg[reg].u64[0] = SSE_LoadMq(eaa);
@@ -182,8 +182,8 @@
 				break;
 			case MP_66:									/* 66 0F 13 MOVLPD m64, reg */
 				if (rm >= 0xc0) goto illegal_opcode;
-				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				{
 					GetEAa;
 					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
@@ -286,8 +286,8 @@
 				}
 				break;
 			case MP_66:									/* 66 0F 16 MOVHPD reg, m64 */
-				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				{
 					GetEAa;
 					fpu.xmmreg[reg].u64[1] = SSE_LoadMq(eaa);
@@ -316,8 +316,8 @@
 				break;
 			case MP_66:									/* 66 0F 17 MOVHPD m64, reg */
 				if (rm >= 0xc0) goto illegal_opcode;
-				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				{
 					GetEAa;
 					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[1]);
@@ -483,8 +483,8 @@
 				break;
 			case MP_66:									/* 66 0F 2B MOVNTPD m128, reg */
 				if (rm >= 0xc0) goto illegal_opcode;
-				SSE2_PROLOGUE();
 				if (rm >= 0xc0) goto illegal_opcode;
+				SSE2_PROLOGUE();
 				{
 					GetEAa;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();

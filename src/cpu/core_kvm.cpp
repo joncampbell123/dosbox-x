@@ -378,9 +378,9 @@ static inline bool KVM_VideoDevice(PhysPt64 a) {
 }
 
 static bool KVM_ApplyMapChanges(void) {
-	/* everything the address lines reach, up to 4GB */
+	/* everything the address lines reach, up to 4GB, and the RAM above */
 	Bitu pages = MEM_PageMask() + 1u;
-	if (pages == 0 || pages > 0x100000u) pages = 0x100000u;
+	if (pages == 0 || pages > 0x100000u) pages = 0x100000u + MEM_TotalPagesAt4GB();
 	if (kvm_mem.pages != pages) {
 		kvm_mem.pages = pages;
 		KVM_MarkDirty(0,~(Bitu)0);
@@ -423,7 +423,7 @@ static bool KVM_ApplyMapChanges(void) {
 	 * whose handler is the last one seen that is not readable is not looked at further. */
 	PageHandler *no_memory = NULL;
 	for (Bitu page = lo;page <= hi;page++) {
-		if (page >= LINK_START) {
+		if (page >= LINK_START && page < 0x100000u) {
 			const uint64_t bit = (uint64_t)1u << (page & 63u);
 			if (!MEM_PageHandlerKnown(page)) {
 				kvm_mem.deferred[page >> 6u] |= bit;

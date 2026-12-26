@@ -3457,13 +3457,21 @@ void DOSBOX_SetupConfigSections(void) {
             "and the interrupt redirection bitmap) and report them in CPUID, on cputype=pentium and later.\n"
             "Disable if a guest operating system or memory manager misbehaves with them.");
 
+    Pbool = secprop->Add_bool("enable pae",Property::Changeable::Always,true);
+    Pbool->Set_help("Emulate PAE (Physical Address Extension: CR4 bit 5, page tables with 64-bit entries and 36-bit\n"
+            "physical addresses) and report it in CPUID, on cputype=ppro_slow, pentium_ii, pentium_iii, pentium_4\n"
+            "and experimental. Other CPU types do not have it. A guest needs it to use memory above 4GB in pages of\n"
+            "4KB, see also memsize, memory file and memalias. If changed while the guest uses PAE, it goes on until\n"
+            "the guest turns it off.");
+
     Pbool = secprop->Add_bool("enable cmpxchg8b",Property::Changeable::Always,true);
     Pbool->Set_help("Enable Pentium CMPXCHG8B instruction. Enable this explicitly if using software that uses this instruction.\n"
             "You must enable this option to run Windows ME because portions of the kernel rely on this instruction.");
 
-    Pbool = secprop->Add_bool("enable sse2",Property::Changeable::Always,false);
-    Pbool->Set_help("Report and allow SSE2 (CPUID.1:EDX bit 26, LFENCE, MFENCE, CLFLUSH, and the SSE2 instructions that are implemented). Experimental: SSE2 is added step by step.\n"
-            "Only meaningful when cputype=pentium_iii or experimental. CR4.OSFXSR must be set by the guest, as for SSE.");
+    Pbool = secprop->Add_bool("enable sse2",Property::Changeable::Always,true);
+    Pbool->Set_help("Emulate SSE2 and report it in CPUID on cputype=pentium_iii and experimental. cputype=pentium_4 always\n"
+            "has it, other CPU types never. A real Pentium III does not have SSE2: disable it to emulate one exactly.\n"
+            "As for SSE, the guest must set CR4.OSFXSR.");
 
     Pbool = secprop->Add_bool("enable syscall",Property::Changeable::Always,true);
     Pbool->Set_help("Allow SYSENTER/SYSEXIT instructions, and SYSCALL/SYSRET. This option is only meaningful when cputype=pentium_ii or higher, or k6 and k6_2.\n");
