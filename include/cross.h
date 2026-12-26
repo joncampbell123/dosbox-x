@@ -133,4 +133,6 @@ void close_directory(dir_information* dirp);
 FILE* fopen_wrap(const char* path, const char* mode);
 
 const char* get_time(void);
+
+int Cross_CPU_Count(void); /* the number of CPUs (logical ones) the host has */
 #endif

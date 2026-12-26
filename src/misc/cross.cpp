@@ -40,6 +40,7 @@ std::string MacOSXResPath;
 #include <shlobj.h>
 typedef wchar_t host_cnv_char_t;
 #else
+#include <unistd.h>
 typedef char host_cnv_char_t;
 #endif
 extern std::string prefix_local;
@@ -659,4 +660,18 @@ const char* get_time(void)
     loctime = localtime(&curtime);
     strftime(buf, sizeof(buf), "%H:%M:%S", loctime);
     return buf;
+}
+
+/* the number of CPUs (logical ones) the host has */
+int Cross_CPU_Count(void) {
+#if defined(WIN32)
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	return si.dwNumberOfProcessors > 0 ? (int)si.dwNumberOfProcessors : 1;
+#elif defined(_SC_NPROCESSORS_ONLN)
+	const long n = sysconf(_SC_NPROCESSORS_ONLN);
+	return n > 0 ? (int)n : 1;
+#else
+	return 1;
+#endif
 }

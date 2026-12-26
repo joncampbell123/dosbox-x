@@ -10308,7 +10308,7 @@ int flagged_backup(char *zip)
 
 					zip_fileinfo zi; zipSetCurrentTime(zi);
 					if (zipOutOpenFile(zf,g_flagged_files[i],zi,compresssaveparts) == ZIP_OK) {
-						zip_ostreambuf zos(zf);
+						zip_ostreambuf zos(zf,compresssaveparts);
 
 						do {
 							uint16_t n = sizeof(buffer);

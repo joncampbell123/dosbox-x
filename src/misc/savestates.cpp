@@ -424,12 +424,11 @@ int flagged_backup(char *zip);
 int flagged_restore(char* zip);
 
 int zipOutOpenFile(zipFile zf,const char *zfname,zip_fileinfo &zi,const bool compress) {
-	const int opt_compress_level = compress ? 9 : 0;
-
+	/* raw: zip_ostreambuf compresses the data itself, on more than one thread */
 	return zipOpenNewFileInZip3_64(zf,zfname,&zi,
 		NULL,0,NULL,0,NULL/* comment*/,
-		(opt_compress_level != 0) ? Z_DEFLATED : 0,
-		opt_compress_level,0,
+		compress ? Z_DEFLATED : 0,
+		compress ? zip_ostreambuf::level : 0,compress ? 1 : 0/*raw*/,
 		-MAX_WBITS, DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY,
 		NULL/*password*/,0/*crcFile*/,1/*zip64*/);
 }
@@ -507,7 +506,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"DOSBox-X_Version",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream emulatorversion(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream emulatorversion(&zos);
 
 		emulatorversion << "DOSBox-X " << VERSION << " (" << SDL_STRING << ")" << std::endl << GetPlatform(true) << std::endl << UPDATED_STR;
 		/* 2025/01/12: Backwards compat: The old code compressed data to zlib, even though the ZIP support code
@@ -520,7 +519,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Program_Name",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream programname(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream programname(&zos);
 
 		programname << RunningProgram;
 
@@ -529,7 +528,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Memory_Size",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream memorysize(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream memorysize(&zos);
 
 		memorysize << std::to_string( MEM_TotalPages());
 
@@ -538,7 +537,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Memory_Size_4GB",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream memorysize(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream memorysize(&zos);
 
 		memorysize << std::to_string( MEM_TotalPagesAt4GB());
 
@@ -547,7 +546,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Machine_Type",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream machinetype(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream machinetype(&zos);
 
 		machinetype << getType();
 
@@ -556,7 +555,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Callback_Encoding",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream callbackencoding(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream callbackencoding(&zos);
 
 		callbackencoding << CallbackEncodingName(CALLBACK_Int3Prefix);
 
@@ -565,7 +564,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Time_Stamp",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream timestamp(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream timestamp(&zos);
 
 		timestamp << getTime(true);
 
@@ -574,7 +573,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Save_Remark",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream saveremark(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream saveremark(&zos);
 
 		saveremark << std::string(save_remark);
 
@@ -583,7 +582,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Disk_Images",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream diskimages(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream diskimages(&zos);
 
 		DiskImages_Save(diskimages);
 
@@ -592,7 +591,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	for (CompEntry::iterator i = components.begin(); i != components.end(); ++i) {
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,i->first.c_str(),zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
-		zip_ostreambuf zos(zf); std::ostream ss(&zos);
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream ss(&zos);
 
 		i->second.comp.getBytes(ss);
 

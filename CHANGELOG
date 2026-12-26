@@ -325,6 +325,10 @@ Next version:
   - [AI] Voodoo emulation: with more than 3.25GB of memory the base
     address register of the PCI device has the address where the card
     really is. It had D0000000h, which is system memory then.
+  - [AI] Save states are saved much faster: they are compressed on
+    several threads, and with a level that makes the same size in half
+    the time. Windows 8 with 2GB of memory takes 2 seconds instead of
+    21. The files are normal ZIP files as before.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

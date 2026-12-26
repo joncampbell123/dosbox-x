@@ -29,31 +29,13 @@
 #include "render.h"
 
 #include "control.h"
+#include "cross.h"
 #include "voodoo.h"
 #include "voodoo_interface.h"
-
-#if defined(WIN32)
-#include <windows.h>
-#else
-#include <unistd.h>
-#endif
 
 void voodoo_sw_wait(void);
 void voodoo_sw_set_threads(int threads);
 
-/* the number of CPUs (logical ones) the host has */
-static int Voodoo_CPU_Count(void) {
-#if defined(WIN32)
-	SYSTEM_INFO si;
-	GetSystemInfo(&si);
-	return si.dwNumberOfProcessors > 0 ? (int)si.dwNumberOfProcessors : 1;
-#elif defined(_SC_NPROCESSORS_ONLN)
-	const long n = sysconf(_SC_NPROCESSORS_ONLN);
-	return n > 0 ? (int)n : 1;
-#else
-	return 1;
-#endif
-}
 #include "voodoo_emu.h"
 
 
@@ -343,7 +325,7 @@ void Voodoo_Initialize(Bits emulation_type, Bits card_type, bool max_voodoomem) 
 		const char *s = section != NULL ? section->Get_string("voodoo_threads") : "auto";
 		threads = atoi(s);
 		if (threads <= 0) {
-			threads = Voodoo_CPU_Count() / 2;
+			threads = Cross_CPU_Count() / 2;
 			if (threads > 8) threads = 8;
 		}
 	}
