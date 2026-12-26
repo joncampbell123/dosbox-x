@@ -13506,6 +13506,9 @@ startfunction:
 		case CPU_ARCHTYPE_PENTIUM4:
 		    cpuType = "Pentium 4";
 		    break;
+		case CPU_ARCHTYPE_OPTERON:
+		    cpuType = "AMD Opteron";
+		    break;
                 case CPU_ARCHTYPE_MIXED:
                     cpuType = "Auto (mixed)";
                     break;

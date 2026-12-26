@@ -305,9 +305,14 @@ void PAGING_LoadPDPTEs(void) {
 }
 
 /* The physical page in an entry. addr is where the entry comes from. */
+/* bits 32 and up of a physical address: the CPU types with PAE have 36 bits, the Opteron 40 */
+static INLINE uint32_t PhysHighMask(void) {
+	return CPU_IsOpteron() ? 0xFFu : 0xFu;
+}
+
 static INLINE PageNum GetEntryBase(const X86PageEntry &entry,const PhysPt64 addr) {
 	PageNum base = entry.block.base;
-	if (GCC_UNLIKELY(do_pae)) base |= PageNum((PT_Read(addr + 4u) & 0xFu) << 20u) & PHYSPAGE_ADDR;
+	if (GCC_UNLIKELY(do_pae)) base |= PageNum((PT_Read(addr + 4u) & PhysHighMask()) << 20u) & PHYSPAGE_ADDR;
 	return base;
 }
 
@@ -345,10 +350,10 @@ static INLINE PageNum GetLargePageBase(const X86PageEntry &dir_entry,const PhysP
 	return dir_entry.dirblock4mb.getBase(lin_page);
 }
 
-/* With PAE a present entry with a reserved bit set gives a page fault with bit 3 of the error code: bits 63-36, and
- * bits 20-13 of a 2 MB page. Bit 63 is NX (no execute) if EFER.NXE is set. */
+/* With PAE a present entry with a reserved bit set gives a page fault with bit 3 of the error code: bits 63-36 (Opteron:
+ * 63-40), and bits 20-13 of a 2 MB page. Bit 63 is NX (no execute) if EFER.NXE is set. */
 static INLINE bool HasReservedBits(const X86PageEntry &entry,const PhysPt64 addr,const bool large) {
-	return do_pae && ((PT_Read(addr + 4u) & (do_nxe ? 0x7FFFFFF0u : 0xFFFFFFF0u)) != 0 || (large && (entry.load & 0x1FE000u) != 0));
+	return do_pae && ((PT_Read(addr + 4u) & (do_nxe ? 0x7FFFFFFFu : 0xFFFFFFFFu) & ~PhysHighMask()) != 0 || (large && (entry.load & 0x1FE000u) != 0));
 }
 
 /* No instruction may be fetched from the pages of this entry */
@@ -388,12 +393,12 @@ bool PAGING_GetEntries(const LinearPt lin_addr,uint64_t &dir,uint64_t &table,boo
 }
 
 /* CR3 points to four PDPTEs with PAE: loading CR3, or turning paging or PAE on, is #GP if a present one has reserved
- * bits set (bits 1, 2, 5 to 8 and 63 to 36) */
+ * bits set (bits 1, 2, 5 to 8 and 63 to 36, Opteron: 63 to 40) */
 bool PAGING_CheckPDPTEs(const uint32_t cr3) {
 	for (unsigned int i=0;i < 4;i++) {
 		const PhysPt addr = (cr3 & ~0x1Fu) + i * 8u;
 		const uint32_t lo = phys_readd(addr);
-		if ((lo & 1u) && ((lo & 0x1E6u) != 0 || (phys_readd(addr + 4u) & ~0xFu) != 0)) return false;
+		if ((lo & 1u) && ((lo & 0x1E6u) != 0 || (phys_readd(addr + 4u) & ~PhysHighMask()) != 0)) return false;
 	}
 	return true;
 }

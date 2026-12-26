@@ -104,8 +104,10 @@ bool do_pse = false;
 bool do_pae = false;
 bool do_nxe = false;
 static bool p4_msr_valid = false; /* false after a reset, see CPU_P4_InitMSRs() */
+static bool k8_msr_valid = false; /* the same for the Opteron */
 
-/* The MSRs of the AMD K6 and K6-2, besides the time stamp counter. Only EFER.SCE and STAR do anything (SYSCALL). */
+/* The MSRs of the AMD K6 and K6-2, besides the time stamp counter. Only EFER.SCE and STAR do anything (SYSCALL).
+ * The Opteron uses those two as well. */
 static struct {
 	uint64_t	mcar,mctr;	/* 0, 1: machine check address and type */
 	uint64_t	tr12;		/* 0Eh: bit 3 disables the caches */
@@ -129,7 +131,7 @@ bool enable_syscall = true;
 bool enable_cmpxchg8b = true;
 bool enable_vme = true;
 bool enable_pae = true;
-bool enable_nx = false;
+int enable_nx = -1;	/* -1: with the CPU types whose real CPUs have it */
 
 /* VME and PVI (Pentium and later): CR4.VME gives V86 code a virtual interrupt flag (VIF) for CLI, STI,
  * PUSHF, POPF, IRET and redirects INT n through the TSS interrupt redirection bitmap to the V86 vector
@@ -144,15 +146,15 @@ static inline bool CPU_HasPAE(void) {
 	return enable_pae && CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
 }
 
-/* The NX (no execute) bit of PAE page table entries, enabled with EFER.NXE. No real CPU of these types has it, the last
- * ones of the Pentium 4 family do. */
+/* The NX (no execute) bit of PAE page table entries, enabled with EFER.NXE. The Opteron has it. No real CPU of the other
+ * types does, only the last ones of the Pentium 4 family. */
 static inline bool CPU_HasNX(void) {
-	return enable_nx && enable_msr && CPU_HasPAE();
+	return (enable_nx > 0 || (enable_nx < 0 && CPU_IsOpteron())) && enable_msr && CPU_HasPAE();
 }
 
 /* CPUID has leaves from 80000000h on: core=kvm copies them */
 bool CPU_HasExtendedCPUID(void) {
-	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsK6() || CPU_HasNX();
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsK6() || CPU_IsOpteron() || CPU_HasNX();
 }
 
 /* The parts of the Pentium 4 that only cputype=pentium_4 has: global pages, the MTRRs and the other MSRs,
@@ -161,20 +163,26 @@ static inline bool CPU_IsPentium4(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4;
 }
 
+/* family 15, both Intel's and AMD's: what the Pentium 4 and the Opteron have in common there */
+static inline bool CPU_IsFamily15(void) {
+	return CPU_IsPentium4() || CPU_IsOpteron();
+}
+
 /* CR4.DE: I/O breakpoints, #UD for DR4 and DR5 */
 static inline bool CPU_HasDE(void) {
-	return CPU_IsPentium4() || CPU_IsK6();
+	return CPU_IsFamily15() || CPU_IsK6();
 }
 
 /* the bits of CR4 that exist, for the CPU types that raise #GP for the others: VME, PVI, TSD, DE, PSE, MCE
- * and PGE (K6-2), all up to OSXMMEXCPT (Pentium 4). PAE only if there is PAE, on all types; if it was turned off in the
+ * and PGE (K6-2), all up to OSXMMEXCPT (Pentium 4, Opteron). PAE only if there is PAE, on all types; if it was turned off in the
  * settings while the guest uses it, the guest can still write CR4 as it is. */
 static inline uint32_t CPU_CR4Mask(void) {
 	const uint32_t pae = (CPU_HasPAE() || (cpu.cr4 & 0x20u)) ? 0x20u : 0u;
 	switch (CPU_ArchitectureType) {
 		case CPU_ARCHTYPE_K6:		return 0x5Fu;
 		case CPU_ARCHTYPE_K6_2:		return 0xDFu;
-		case CPU_ARCHTYPE_PENTIUM4:	return 0x7DFu | pae;
+		case CPU_ARCHTYPE_PENTIUM4:
+		case CPU_ARCHTYPE_OPTERON:	return 0x7DFu | pae;
 		default:			return 0xFFFFFFDFu | pae;
 	}
 }
@@ -476,6 +484,9 @@ void menu_update_cputype(void) {
     mainMenu.get_item("cputype_pentium_4").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4).
         refresh_item(mainMenu);
+    mainMenu.get_item("cputype_opteron").
+        check(CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON).
+        refresh_item(mainMenu);
     mainMenu.get_item("cputype_experimental").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL).
         refresh_item(mainMenu);
@@ -526,6 +537,8 @@ const char *GetCPUType() {
         return "Pentium III";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4)
         return "Pentium 4";
+    else if (CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON)
+        return "AMD Opteron";
     else
         return "Mixed/other x86";
 }
@@ -3579,7 +3592,7 @@ void CPU_SET_CRX(Bitu cr,Bitu value) {
 				do_pae = (value & 0x20) && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUM; /* see CPU_CR4Mask() */
 				cpu.cr4=value;
 				/* PSE, PAE and PGE flush the TLB */
-				if ((changed & 0xB0u) && (CPU_IsPentium4() || CPU_IsK6() || (changed & 0x20u) || do_pae) && paging.enabled) PAGING_ClearTLB();
+				if ((changed & 0xB0u) && (CPU_IsFamily15() || CPU_IsK6() || (changed & 0x20u) || do_pae) && paging.enabled) PAGING_ClearTLB();
 				if ((changed & 8u) && CPU_HasDE() && (cpu.drx[7] & 0xFFu)) CPU_DebugRegsChanged();
 			}
 			break;
@@ -3598,7 +3611,7 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 	}
 	if (cr == 4 && (value & ~(Bitu)CPU_CR4Mask()) != 0) return CPU_PrepareException(EXCEPTION_GP,0);
 	/* paging without protected mode, NW without CD */
-	if (CPU_IsPentium4() && cr == 0 && ((value & 0x80000001u) == 0x80000000u || (value & 0x60000000u) == 0x20000000u))
+	if (CPU_IsFamily15() && cr == 0 && ((value & 0x80000001u) == 0x80000000u || (value & 0x60000000u) == 0x20000000u))
 		return CPU_PrepareException(EXCEPTION_GP,0);
 
 	/* with PAE: the PDPTEs are loaded by a write to CR3, by one to CR0 that changes PG, CD or NW, and by one to CR4 that
@@ -3624,7 +3637,7 @@ Bitu CPU_GET_CRX(Bitu cr) {
 			return paging.cr2;
 		case 3:
 			/* with PAE bits 5 to 11 are part of the address */
-			if (CPU_IsPentium4() || CPU_HasPAE()) return PAGING_GetDirBase();
+			if (CPU_IsFamily15() || CPU_HasPAE()) return PAGING_GetDirBase();
 			return PAGING_GetDirBase() & 0xfffff000;
 		case 4:
 			return cpu.cr4;
@@ -4078,6 +4091,7 @@ uint32_t CPU_Signature(void) {
 		case CPU_ARCHTYPE_PPROSLOW:	return 0x612; /* intel pentium pro */
 		case CPU_ARCHTYPE_PENTIUMII:	return enable_syscall?0x633:0x631; /* intel pentium II */
 		case CPU_ARCHTYPE_PENTIUM4:	return 0xF24; /* intel pentium 4 (Northwood): family 15, model 2, stepping 4 */
+		case CPU_ARCHTYPE_OPTERON:	return 0xF58; /* AMD Opteron, revision C0: family 15, model 5, stepping 8 */
 		case CPU_ARCHTYPE_PENTIUMIII:
 		case CPU_ARCHTYPE_EXPERIMENTAL:	return 0x686; /* intel pentium III (Coppermine): family 6, model 8, stepping 6 */
 		default:			return 0;
@@ -4095,11 +4109,86 @@ static uint32_t CPU_K6_Features(void) {
 	return f;
 }
 
+/* CPUID features of the Opteron, those that the leaves 1 and 80000001h have in common. A real one has 0183FBFFh.
+ * Not here, because it is not emulated: the local APIC (200h). */
+static uint32_t CPU_K8_Features(void) {
+	uint32_t f = 0x0180A014u | (enable_fpu ? 1u : 0u);	/* DE, TSC, PGE, CMOV, MMX, FXSAVE */
+	if (CPU_HasVME()) f |= 0x02; /* VME */
+	if (enable_msr) f |= 0x000150A0u; /* MSRs, machine check exception and architecture, MTRR, PAT */
+	if (enable_pse) f |= 0x08; /* Page Size Extension */
+	if (enable_pse_extbits) f |= 0x20000; /* PSE 36-bit */
+	if (CPU_HasPAE()) f |= 0x40; /* Physical Address Extension */
+	if (enable_cmpxchg8b) f |= 0x100; /* CMPXCHG8B */
+	return f;
+}
+
+/* CPUID of the Opteron. The extended leaves go to 80000008h on revision C0 and to 80000018h on others, where those above
+ * 80000008h are reserved. Long mode (80000001h EDX bit 29) is not reported, because it is not emulated. */
+static void CPU_K8_CPUID(void) {
+	static const char brand[49] = "AMD Opteron(tm) Processor 246"; /* left-justified */
+	const uint32_t leaf = reg_eax;
+
+	reg_eax = reg_ebx = reg_ecx = reg_edx = 0;
+	switch (leaf) {
+		case 0:
+		case 0x80000000u:
+			reg_eax = leaf ? 0x80000008u : 1u;
+			reg_ebx = 'A' | ('u' << 8) | ('t' << 16) | ('h'<< 24);
+			reg_edx = 'e' | ('n' << 8) | ('t' << 16) | ('i'<< 24);
+			reg_ecx = 'c' | ('A' << 8) | ('M' << 16) | ('D'<< 24);
+			break;
+		case 1:
+			reg_eax = CPU_Signature();
+			reg_ebx = 0x0800;		/* CLFLUSH line size 64 */
+			reg_edx = CPU_K8_Features() | 0x06080000u;	/* CLFLUSH, SSE, SSE2 */
+			if (enable_syscall) reg_edx |= 0x800; /* SYSENTER, SYSEXIT */
+			break;
+		case 0x80000001u:
+			reg_eax = CPU_Signature();
+			reg_edx = CPU_K8_Features() | 0xC0400000u;	/* extensions to MMX, 3DNow! and its extensions */
+			if (CPU_HasSYSCALL()) reg_edx |= 0x800;
+			if (CPU_HasNX()) reg_edx |= 0x00100000; /* no execute */
+			break;
+		case 0x80000002u: /* the processor brand string, 48 bytes */
+		case 0x80000003u:
+		case 0x80000004u: {
+			uint8_t b[16];
+			memcpy(b,brand + (leaf - 0x80000002u) * 16u,16);
+			reg_eax = host_readd(b); reg_ebx = host_readd(b+4); reg_ecx = host_readd(b+8); reg_edx = host_readd(b+12);
+			break;
+		}
+		case 0x80000005u: /* L1 TLBs and caches */
+			reg_eax = 0xFF08FF08u;		/* 2 MB pages: 8 entries each for data and code, fully associative */
+			reg_ebx = 0xFF20FF20u;		/* 4 KB pages: 32 */
+			reg_ecx = reg_edx = 0x40020140u; /* 64 KB each for data and code, 2-way, 64 bytes per line */
+			break;
+		case 0x80000006u: /* L2 TLBs and cache */
+			reg_ebx = 0x42004200u;		/* 4 KB pages: 512 entries each, 4-way */
+			reg_ecx = 0x04008140u;		/* 1 MB, 16-way, 64 bytes per line */
+			break;
+		case 0x80000008u:
+			reg_eax = 0x3028u;		/* 40 bits of physical and 48 of linear address */
+			break;
+		default: /* 80000007h, power management: nothing */
+			break;
+	}
+}
+
 bool CPU_CPUID(void) {
 	/* NTS: This function must return false ONLY if CPUID is not supported.
 	 *      Otherwise, it must always return true even if it doesn't recognize
 	 *      the value of reg_eax. */
 	if (CPU_ArchitectureType < CPU_ARCHTYPE_486NEW) return false;
+
+	if (CPU_IsOpteron()) {
+		CPU_K8_CPUID();
+		if (reg_ecx == ('c' | ('A' << 8) | ('M' << 16) | ('D'<< 24)) && cpu_custom_cpuid[0] != 0) {
+			reg_ebx=cpu_custom_cpuid[0] | (cpu_custom_cpuid[1] << 8) | (cpu_custom_cpuid[ 2] << 16) | (cpu_custom_cpuid[ 3] << 24);
+			reg_edx=cpu_custom_cpuid[4] | (cpu_custom_cpuid[5] << 8) | (cpu_custom_cpuid[ 6] << 16) | (cpu_custom_cpuid[ 7] << 24);
+			reg_ecx=cpu_custom_cpuid[8] | (cpu_custom_cpuid[9] << 8) | (cpu_custom_cpuid[10] << 16) | (cpu_custom_cpuid[11] << 24);
+		}
+		return true;
+	}
 
 	/* the Pentium 4 answers a leaf that it does not have with the last basic one */
 	if (CPU_IsPentium4() && (reg_eax >= 0x80000000u ? reg_eax > 0x80000004u : reg_eax > 2u)) reg_eax = 2;
@@ -4953,6 +5042,8 @@ public:
 			set_text("Pentium III").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_pentium_4").
 			set_text("Pentium 4").set_callback_function(CpuType_ByName);
+		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_opteron").
+			set_text("AMD Opteron").set_callback_function(CpuType_ByName);
 
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_experimental").
 			set_text("Experimental").set_callback_function(CpuType_ByName);
@@ -5099,7 +5190,10 @@ public:
 		enable_cmpxchg8b=section->Get_bool("enable cmpxchg8b");
 		enable_vme=section->Get_bool("enable vme");
 		enable_pae=section->Get_bool("enable pae");
-		enable_nx=section->Get_bool("enable nx");
+		{
+			const std::string nx = section->Get_string("enable nx");
+			enable_nx = (nx == "true" || nx == "1") ? 1 : (nx == "false" || nx == "0") ? 0 : -1;
+		}
 		enable_sse2=section->Get_bool("enable sse2");
 		CPU_CycleUp=section->Get_int("cycleup");
 		CPU_CycleDown=section->Get_int("cycledown");
@@ -5290,8 +5384,14 @@ public:
 			CPU_ArchitectureType = CPU_ARCHTYPE_PENTIUMIII;
 		} else if (cputype == "pentium_4") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_PENTIUM4;
+		} else if (cputype == "opteron") {
+#if C_FPU
+			CPU_ArchitectureType = CPU_ARCHTYPE_OPTERON;
+#else
+			E_Exit("AMD Opteron emulation requires FPU emulation, which was not compiled into this binary");
+#endif
 		}
-		if (CPU_IsK6() && CPU_ArchitectureType != old_type) CPU_K6_ResetMSRs(); /* another CPU: its reset values */
+		if ((CPU_IsK6() || CPU_IsOpteron()) && CPU_ArchitectureType != old_type) CPU_K6_ResetMSRs(); /* another CPU: its reset values */
 
 		cpu_custom_cpuid[0] = 0;
 
@@ -5614,7 +5714,7 @@ void CPU_OnReset(Section* sec) {
 	CPU_Snap_Back_Forget();
 	CPU_SetFlags(0,~0UL);
 
-	p4_msr_valid = false;
+	p4_msr_valid = k8_msr_valid = false;
 	CPU_K6_ResetMSRs();
 	do_pse = do_pae = do_nxe = false;
 	if(CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) {
@@ -5974,7 +6074,7 @@ static void CPU_FlatSegments(const uint16_t cs_sel,const unsigned int dpl) {
 
 /* AMD's fast system call */
 bool CPU_HasSYSCALL(void) {
-	return CPU_IsK6() && enable_syscall && enable_msr;
+	return (CPU_IsK6() || CPU_IsOpteron()) && enable_syscall && enable_msr;
 }
 
 /* false: #UD. STAR: EIP in the low half, then CS and SS for SYSCALL, then those for SYSRET */
@@ -6127,8 +6227,100 @@ static void CPU_P4_InitMSRs(void) {
 	p4_msr_valid = true;
 }
 
-/* the value of this MSR, or NULL if it is none of them */
+/* The MSRs of the Opteron, in the same way. EFER, STAR and the bases of FS and GS are not here. */
+static struct CPU_P4MSR const k8_msrs[] = {
+	{ 0x08B,0x08B,0,P4_RW,1 },				/* PATCH_LEVEL: no microcode was loaded */
+	{ 0x0FE,0x0FE,0xFFFu,P4_RO,1 },				/* MTRRCAP */
+	{ 0x179,0x179,0xFFFFFFFFu,P4_RO,1 },			/* MCG_CAP */
+	{ 0x17A,0x17A,7,P4_GP,1 },				/* MCG_STAT */
+	{ 0x17B,0x17B,~0ull,P4_RW,1 },				/* MCG_CTL */
+	{ 0x1D9,0x1D9,0x3F,P4_RW,1 },				/* DEBUGCTL */
+	{ 0x1DB,0x1DE,~0ull,P4_RO,1 },				/* LASTBRANCH_FROM, _TO, LASTEXCEPTION_FROM, _TO */
+	{ 0x200,0x20E,0xFFFFFFF0FFull,P4_TYPE,2 },		/* MTRR_PHYSBASE0-7 */
+	{ 0x201,0x20F,0xFFFFFFF800ull,P4_GP,2 },		/* MTRR_PHYSMASK0-7 */
+	{ 0x250,0x250,~0ull,P4_TYPES,1 },			/* MTRR_FIX64K_00000 */
+	{ 0x258,0x259,~0ull,P4_TYPES,1 },			/* MTRR_FIX16K_80000, A0000 */
+	{ 0x268,0x26F,~0ull,P4_TYPES,1 },			/* MTRR_FIX4K_C0000-F8000 */
+	{ 0x277,0x277,~0ull,P4_PAT,1 },				/* PAT */
+	{ 0x2FF,0x2FF,0xCFF,P4_TYPE,1 },			/* MTRR_DEF_TYPE */
+	{ 0x400,0x410,~0ull,P4_RW,4 },				/* MC0-4_CTL */
+	{ 0x401,0x411,~0ull,P4_ZERO,4 },			/* MC0-4_STATUS */
+	{ 0x402,0x412,~0ull,P4_ZERO,4 },			/* MC0-4_ADDR */
+	{ 0x403,0x413,~0ull,P4_ZERO,4 },			/* MC0-4_MISC */
+	{ 0xC0000082,0xC0000083,~0ull,P4_RW,1 },		/* LSTAR, CSTAR: only used in long mode */
+	{ 0xC0000084,0xC0000084,0xFFFFFFFFu,P4_RW,1 },		/* SF_MASK */
+	{ 0xC0000102,0xC0000102,~0ull,P4_RW,1 },		/* KernelGSbase */
+	{ 0xC0010000,0xC0010003,0xFFFFFFFFu,P4_RW,1 },		/* PerfEvtSel0-3 */
+	{ 0xC0010004,0xC0010007,0xFFFFFFFFFFFFull,P4_RW,1 },	/* PerfCtr0-3, 48 bits */
+	{ 0xC0010010,0xC0010010,0x3F0000,P4_RW,1 },		/* SYSCFG */
+	{ 0xC0010015,0xC0010015,0xFFFFFFFFu,P4_RW,1 },		/* HWCR */
+	{ 0xC0010016,0xC0010018,0xFFFFFFF018ull,P4_RW,2 },	/* IORRBase0-1 */
+	{ 0xC0010017,0xC0010019,0xFFFFFFF800ull,P4_RW,2 },	/* IORRMask0-1 */
+	{ 0xC001001A,0xC001001A,0xFFFF800000ull,P4_RW,1 },	/* TOP_MEM */
+	{ 0xC001001D,0xC001001D,0xFFFF800000ull,P4_RW,1 },	/* TOP_MEM2 */
+	{ 0xC001001E,0xC001001E,0xFFFFFFFFu,P4_RO,1 },		/* MANID */
+	{ 0xC001001F,0xC001001F,~0ull,P4_RW,1 },		/* NB_CFG */
+	{ 0xC0010020,0xC0010020,0,P4_RW,1 },			/* PATCH_LOADER */
+	{ 0xC0010022,0xC0010022,0xFFFFFFFFu,P4_RW,1 },		/* MCE redirection */
+	{ 0xC0010030,0xC0010035,~0ull,P4_RW,1 },		/* the processor name string */
+	{ 0xC0010044,0xC0010048,~0ull,P4_RW,1 },		/* MC0-4_CTL_MASK */
+	{ 0xC0010050,0xC0010055,~0ull,P4_RW,1 },		/* I/O traps for SMIs, interrupt pending message */
+	{ 0xC0010111,0xC0010113,~0ull,P4_RW,1 },		/* SMM_BASE, SMM_ADDR, SMM_MASK */
+	{ 0xC0010114,0xC0010114,0x17,P4_RW,1 },			/* VM_CR: documented with SVM, which came later, but Windows 8
+								 * reads it on all of AMD's CPUs, before it can handle a #GP */
+	{ 0xC0011020,0xC0011023,~0ull,P4_RW,1 },		/* LS_CFG, IC_CFG, DC_CFG, BU_CFG */
+};
+static uint64_t k8_msr[160]; /* in the order of the table, see CPU_K8_MSR() */
+
+static uint64_t *CPU_K8_MSR(const uint32_t index,const CPU_P4MSR *&desc) {
+	size_t n = 0;
+	for (const auto &m : k8_msrs) {
+		if (index >= m.first && index <= m.last && (index - m.first) % m.step == 0) {
+			desc = &m;
+			return &k8_msr[n + (index - m.first) / m.step];
+		}
+		n += (m.last - m.first) / m.step + 1u;
+		assert(n <= sizeof(k8_msr) / sizeof(k8_msr[0]));
+	}
+	return NULL;
+}
+
+/* what the BIOS leaves in them. The memory types are those of the Pentium 4 */
+static void CPU_K8_InitMSRs(void) {
+	const CPU_P4MSR *m;
+	const auto set = [&m](const uint32_t index,const uint64_t v) { *CPU_K8_MSR(index,m) = v; };
+
+	memset(k8_msr,0,sizeof(k8_msr));
+	CPU_P4_InitMSRs();
+	for (uint32_t i=0x200;i <= 0x2FF;i++) {
+		if (CPU_K8_MSR(i,m) == NULL) continue;
+		uint64_t v = p4_msr[i - P4_MSR_BASE];
+		if (i <= 0x20F && (i & 1u) && v != 0) v |= 0xF000000000ull; /* the masks have 40 bits */
+		set(i,v);
+	}
+	set(0x0FE,0x508);			/* 8 variable ranges, fixed ranges, write combining */
+	set(0x179,0x105);			/* 5 banks of machine check registers, MCG_CTL */
+	const uint64_t mb8 = 0x7FFFFFu,above = MEM_TotalPagesAt4GB();
+	set(0xC001001A,((uint64_t)MEM_TotalPages() * 4096u + mb8) & ~mb8);
+	if (above != 0) set(0xC001001D,(0x100000000ull + above * 4096u + mb8) & ~mb8);
+	set(0xC0010010,0x100000u | (above != 0 ? 0x200000u : 0)); /* the variable MTRRs and TOP_MEM, TOP_MEM2 are used */
+	for (unsigned int i=0;i < 3;i++) {
+		const uint32_t a = reg_eax,b = reg_ebx,c = reg_ecx,d = reg_edx;
+		reg_eax = 0x80000002u + i;
+		CPU_K8_CPUID();
+		set(0xC0010030 + i * 2u,((uint64_t)reg_ebx << 32u) | reg_eax);
+		set(0xC0010031 + i * 2u,((uint64_t)reg_edx << 32u) | reg_ecx);
+		reg_eax = a; reg_ebx = b; reg_ecx = c; reg_edx = d;
+	}
+	k8_msr_valid = true;
+}
+
+/* the value of this MSR of the Pentium 4 or the Opteron, or NULL if it is none of them */
 static uint64_t *CPU_P4_MSR(const uint32_t index,const CPU_P4MSR *&desc) {
+	if (CPU_IsOpteron()) {
+		if (!k8_msr_valid) CPU_K8_InitMSRs();
+		return CPU_K8_MSR(index,desc);
+	}
 	if (!CPU_IsPentium4()) return NULL;
 	for (const auto &m : p4_msrs) {
 		if (index >= m.first && index <= m.last && (index - m.first) % m.step == 0) {
@@ -6156,10 +6348,32 @@ static bool CPU_P4_WriteMSR(const CPU_P4MSR &m,uint64_t &reg,uint64_t v) {
 	return true;
 }
 
-/* an MSR of the table that DOSBox-X keeps itself with core=kvm. KVM has the PAT: the vCPU uses it */
+/* the MSRs of the Opteron that the CPU itself uses, for moving the state between the cores */
+bool CPU_K8_GetState(uint64_t (&v)[5],bool &sce) {
+	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };
+	const CPU_P4MSR *m;
+	memset(v,0,sizeof(v));
+	sce = false;
+	if (!CPU_IsOpteron()) return false;
+	v[0] = k6_msr.star;
+	for (unsigned int i=0;i < 4;i++) v[i + 1] = *CPU_P4_MSR(index[i],m);
+	sce = (k6_msr.efer & 1u) != 0;
+	return true;
+}
+void CPU_K8_SetState(const uint64_t (&v)[5],const bool sce) {
+	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };
+	const CPU_P4MSR *m;
+	if (!CPU_IsOpteron()) return;
+	k6_msr.star = v[0];
+	for (unsigned int i=0;i < 4;i++) *CPU_P4_MSR(index[i],m) = v[i + 1];
+	k6_msr.efer = sce ? 1u : 0u;
+}
+
+/* an MSR of the table that DOSBox-X keeps itself with core=kvm. KVM has the PAT and those of SYSCALL and SWAPGS: the
+ * vCPU uses them */
 bool CPU_P4_OwnsMSR(const uint32_t index) {
 	const CPU_P4MSR *m;
-	return index != 0x277 && CPU_P4_MSR(index,m) != NULL;
+	return index != 0x277 && (index & 0xFFFFFE00u) != 0xC0000000u && CPU_P4_MSR(index,m) != NULL;
 }
 
 uint64_t CPU_GetPAT(void) {
@@ -6221,9 +6435,59 @@ bool CPU_RDPMC(void) {
 		reg_edx = (reg_ecx >> 31u) ? 0 : (uint32_t)(v >> 32u);
 		return true;
 	}
+	if (CPU_IsOpteron()) {
+		const CPU_P4MSR *m;
+		if (reg_ecx > 3) return false;
+		const uint64_t v = *CPU_P4_MSR(0xC0010004u + reg_ecx,m);
+		reg_eax = (uint32_t)v;
+		reg_edx = (uint32_t)(v >> 32u);
+		return true;
+	}
 	if (reg_ecx > 1) return false;
 	reg_eax = reg_edx = 0;
 	return true;
+}
+
+/* MSRs that Intel's CPUs from the Pentium Pro on have, or are taken to have here, and AMD's do not */
+static bool CPU_IntelOnlyMSR(const uint32_t index) {
+	switch (index) {
+		case 0x17: case 0x2A: case 0x79: case 0xCE: case 0x119: case 0x11E: case 0x140: case 0x186: case 0x187:
+			return true;
+		default:
+			return false;
+	}
+}
+
+/* EFER, STAR and the bases of FS and GS of the Opteron: 1 done, 0 not one of them, -1 #GP. Long mode is not emulated,
+ * so EFER.LME is one of the bits that do not exist. */
+static int CPU_K8_AccessMSR(const uint32_t index,uint64_t &v,const bool write) {
+	if (!CPU_IsOpteron()) return 0;
+	switch (index) {
+		case 0xC0000080:
+			if (!write) v = (k6_msr.efer & 1u) | (do_nxe ? 0x800u : 0u);
+			else {
+				if ((v & ~((CPU_HasNX() || do_nxe) ? 0x801ull : 1ull)) != 0) return -1;
+				k6_msr.efer = v & 1u;
+				if (do_nxe != ((v & 0x800u) != 0)) {
+					do_nxe = !do_nxe;
+					PAGING_ClearTLB();
+				}
+			}
+			return 1;
+		case 0xC0000081:
+			if (write) k6_msr.star = v;
+			else v = k6_msr.star;
+			return 1;
+		case 0xC0000100:
+		case 0xC0000101: {
+			const SegNames s = (index & 1u) ? gs : fs;
+			if (write) Segs.phys[s] = (PhysPt)v;
+			else v = Segs.phys[s];
+			return 1;
+		}
+		default:
+			return 0;
+	}
 }
 
 /* pentium machine-specific registers */
@@ -6236,6 +6500,14 @@ bool CPU_RDMSR() {
 		reg_eax = (uint32_t)*v;
 		return true;
 	}
+
+	uint64_t k8 = 0;
+	if (CPU_K8_AccessMSR(reg_ecx,k8,false)) {
+		reg_edx = (uint32_t)(k8 >> 32u);
+		reg_eax = (uint32_t)k8;
+		return true;
+	}
+	if (CPU_IsOpteron() && CPU_IntelOnlyMSR(reg_ecx)) goto not_present;
 
 	uint64_t k6_mask;
 	if (const uint64_t *v = CPU_K6_MSR(reg_ecx,k6_mask)) {
@@ -6377,6 +6649,10 @@ bool CPU_WRMSR() {
 	const CPU_P4MSR *desc = NULL;
 	if (uint64_t *v = CPU_P4_MSR(reg_ecx,desc))
 		return CPU_P4_WriteMSR(*desc,*v,((uint64_t)reg_edx << 32u) | reg_eax);
+
+	uint64_t k8 = ((uint64_t)reg_edx << 32u) | reg_eax;
+	if (const int r = CPU_K8_AccessMSR(reg_ecx,k8,true)) return r > 0;
+	if (CPU_IsOpteron() && CPU_IntelOnlyMSR(reg_ecx)) goto not_present;
 
 	uint64_t k6_mask;
 	if (uint64_t *v = CPU_K6_MSR(reg_ecx,k6_mask)) {
@@ -6856,6 +7132,19 @@ SerializeCPUP4() : SerializeGlobalPOD("CPU_P4")
 
 bool optional() const override { return true; }
 } dummy_p4;
+
+/* the MSRs of the Opteron, besides those it shares with the K6; states saved before they existed do not have them */
+class SerializeCPUK8 : public SerializeGlobalPOD
+{
+public:
+SerializeCPUK8() : SerializeGlobalPOD("CPU_K8")
+{
+    registerPOD(k8_msr_valid);
+    registerPOD(k8_msr);
+}
+
+bool optional() const override { return true; }
+} dummy_k8;
 
 /* the MSRs of the AMD K6; states saved before they existed do not have them */
 class SerializeCPUK6 : public SerializeGlobalPOD

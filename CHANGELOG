@@ -329,6 +329,15 @@ Next version:
     several threads, and with a level that makes the same size in half
     the time. Windows 8 with 2GB of memory takes 2 seconds instead of
     21. The files are normal ZIP files as before.
+  - [AI] AMD Opteron emulation, cputype=opteron, so far without its
+    64-bit mode (long mode): CPUID, SSE2, 3DNow! with the five
+    instructions that came with the Athlon (PI2FW, PF2IW, PFNACC,
+    PFPNACC, PSWAPD), PAE with 40-bit physical addresses, NX, SYSCALL
+    and SYSRET, and the MSRs, on all cores. Windows 8 Setup starts with
+    it.
+  - [AI] The option "enable nx" in [cpu] has the new default auto: the
+    NX bit is there with cputype=opteron, as in the real CPU, and not
+    with the other types. true and false work as before.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

@@ -53,6 +53,7 @@
 #define CPU_ARCHTYPE_PENTIUMII			0x65
 #define CPU_ARCHTYPE_PENTIUMIII			0x6A
 #define CPU_ARCHTYPE_PENTIUM4			0x6F
+#define CPU_ARCHTYPE_OPTERON			0x7F	/* AMD Opteron (K8): SSE2, 3DNow! with its extensions, SYSCALL, NX */
 
 #define FPU_ARCHTYPE_8087			0x00
 #define FPU_ARCHTYPE_287			0x20
@@ -131,9 +132,13 @@ static inline bool CPU_IsK6(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_K6 || CPU_ArchitectureType == CPU_ARCHTYPE_K6_2;
 }
 
+static inline bool CPU_IsOpteron(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON;
+}
+
 /* 3DNow!, FEMMS, PREFETCH and PREFETCHW */
 static inline bool CPU_Has3DNow(void) {
-	return CPU_ArchitectureType == CPU_ARCHTYPE_K6_2;
+	return CPU_ArchitectureType == CPU_ARCHTYPE_K6_2 || CPU_IsOpteron();
 }
 
 /* one 3DNow! instruction (cpu/amd3dnow.cpp): the byte after its operands, the destination and the source.
@@ -223,6 +228,8 @@ int CPU_SYSRET(void);
 uint64_t CPU_GetPAT(void);
 void CPU_SetPAT(const uint64_t pat);
 bool CPU_P4_OwnsMSR(const uint32_t index);
+bool CPU_K8_GetState(uint64_t (&v)[5],bool &sce);
+void CPU_K8_SetState(const uint64_t (&v)[5],const bool sce);
 bool CPU_K6_OwnsMSR(const uint32_t index);
 
 void CPU_Enable_SkipAutoAdjust(void);
@@ -777,12 +784,12 @@ static INLINE bool CPU_SSE(void) {
 
 // SSE2 instructions: SSE plus the "enable sse2" option, or a Pentium 4
 static INLINE bool CPU_SSE2(void) {
-	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) && CPU_SSE();
+	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsOpteron()) && CPU_SSE();
 }
 
 // the CPU has SSE2, whether CR4 enables it or not (for the debugger's disassembler)
 static INLINE bool CPU_HasSSE2(void) {
-	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsOpteron() || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
 }
 
 // SSE exceptions enabled by bit 10

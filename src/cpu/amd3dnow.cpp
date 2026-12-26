@@ -207,7 +207,9 @@ bool AMD3DNow_Valid(const uint8_t suffix) {
 		case 0xA0: case 0xA4: case 0xA6: case 0xA7: case 0xAA: case 0xAE:
 		case 0xB0: case 0xB4: case 0xB6: case 0xB7: case 0xBF:
 			return true;
-		default: /* also those that came with the Athlon: PI2FW, PF2IW, PFNACC, PFPNACC, PSWAPD */
+		case 0x0C: case 0x1C: case 0x8A: case 0x8E: case 0xBB: /* came with the Athlon */
+			return CPU_IsOpteron();
+		default:
 			return false;
 	}
 }
@@ -223,6 +225,16 @@ void AMD3DNow(const uint8_t suffix,uint64_t &d,const uint64_t src) {
 	AMD3DNow_Count++;
 #define EACH(x) for (unsigned int i=0;i < 2;i++) r[i] = (x)
 	switch (suffix) {
+		case 0x0C: EACH(from_int((uint32_t)(int32_t)(int16_t)b[i])); break;		/* PI2FW */
+		case 0x1C:									/* PF2IW */
+			for (unsigned int i=0;i < 2;i++) {
+				const int32_t v = (int32_t)to_int(b[i]);
+				r[i] = v > 0x7FFF ? 0x7FFFu : v < -0x8000 ? 0xFFFF8000u : (uint32_t)v;
+			}
+			break;
+		case 0x8A: r[0] = add(a[0],negate(a[1])); r[1] = add(b[0],negate(b[1])); break;	/* PFNACC */
+		case 0x8E: r[0] = add(a[0],negate(a[1])); r[1] = add(b[0],b[1]); break;		/* PFPNACC */
+		case 0xBB: r[0] = b[1]; r[1] = b[0]; break;					/* PSWAPD */
 		case 0x0D: EACH(from_int(b[i])); break;						/* PI2FD */
 		case 0x1D: EACH(to_int(b[i])); break;						/* PF2ID */
 		case 0x90: EACH(order(a[i]) >= order(b[i]) ? 0xFFFFFFFFu : 0); break;		/* PFCMPGE */

@@ -211,6 +211,9 @@ void CPU_GetFullState(CPU_FullState &state) {
 	state.sysenter_eip = cpu_sep_eip;
 	state.pat = CPU_GetPAT();
 	state.nxe = do_nxe;
+	uint64_t k8[5];
+	CPU_K8_GetState(k8,state.sce);
+	state.star = k8[0]; state.lstar = k8[1]; state.cstar = k8[2]; state.sfmask = k8[3]; state.kernel_gs_base = k8[4];
 }
 
 void CPU_SetFullState(const CPU_FullState &state) {
@@ -287,6 +290,8 @@ void CPU_SetFullState(const CPU_FullState &state) {
 	cpu_sep_esp = state.sysenter_esp;
 	cpu_sep_eip = state.sysenter_eip;
 	CPU_SetPAT(state.pat);
+	const uint64_t k8[5] = { state.star,state.lstar,state.cstar,state.sfmask,state.kernel_gs_base };
+	CPU_K8_SetState(k8,state.sce);
 }
 
 static std::string SegmentToString(const char *name,const CPU_FullSegment &seg) {

@@ -493,7 +493,10 @@ static const struct {
   { 0x96, "pfrcp" },    { 0x97, "pfrsqrt" },  { 0x9a, "pfsub" },    { 0x9e, "pfadd" },
   { 0xa0, "pfcmpgt" },  { 0xa4, "pfmax" },    { 0xa6, "pfrcpit1" }, { 0xa7, "pfrsqit1" },
   { 0xaa, "pfsubr" },   { 0xae, "pfacc" },    { 0xb0, "pfcmpeq" },  { 0xb4, "pfmul" },
-  { 0xb6, "pfrcpit2" }, { 0xb7, "pmulhrw" },  { 0xbf, "pavgusb" }
+  { 0xb6, "pfrcpit2" }, { 0xb7, "pmulhrw" },  { 0xbf, "pavgusb" },
+  /* came with the Athlon */
+  { 0x0c, "pi2fw" },    { 0x1c, "pf2iw" },    { 0x8a, "pfnacc" },   { 0x8e, "pfpnacc" },
+  { 0xbb, "pswapd" }
 };
 
 static char const *groups[][8] = {   /* group 0 is group 3 for %Ev set */

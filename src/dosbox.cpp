@@ -1552,7 +1552,8 @@ void DOSBOX_SetupConfigSections(void) {
     const char* capturechromaformats[] = { "auto", "4:4:4", "4:2:2", "4:2:0", nullptr };
     const char* controllertypes[] = { "auto", "at", "xt", "pcjr", "pc98", nullptr }; // Future work: Tandy(?) and USB
     const char* auxdevices[] = {"none","2button","3button","intellimouse","intellimouse45",nullptr};
-    const char* cputype_values[] = {"auto", "8086", "8086_prefetch", "v20", "v30", "80186", "80186_prefetch", "286", "286_prefetch", "386", "386_prefetch", "486old", "486old_prefetch", "486", "486_prefetch", "pentium", "pentium_mmx", "k6", "k6_2", "ppro_slow", "pentium_ii", "pentium_iii", "pentium_4", "experimental", nullptr };
+    const char* nxopts[] = { "auto", "true", "false", "1", "0", nullptr };
+    const char* cputype_values[] = {"auto", "8086", "8086_prefetch", "v20", "v30", "80186", "80186_prefetch", "286", "286_prefetch", "386", "386_prefetch", "486old", "486old_prefetch", "486", "486_prefetch", "pentium", "pentium_mmx", "k6", "k6_2", "ppro_slow", "pentium_ii", "pentium_iii", "pentium_4", "opteron", "experimental", nullptr };
     const char* rates[] = {  "49716", "48000", "44100", "32000","22050", "16000", "11025", "8000", nullptr };
     const char* pcrates[] = {  "65536", "49716", "48000", "44100", "32000","22050", "16000", "11025", "8000", nullptr };
 #if C_FLUIDSYNTH || defined(WIN32) && !defined(HX_DOS)
@@ -3459,15 +3460,17 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pbool = secprop->Add_bool("enable pae",Property::Changeable::Always,true);
     Pbool->Set_help("Emulate PAE (Physical Address Extension: CR4 bit 5, page tables with 64-bit entries and 36-bit\n"
-            "physical addresses) and report it in CPUID, on cputype=ppro_slow, pentium_ii, pentium_iii, pentium_4\n"
-            "and experimental. Other CPU types do not have it. A guest needs it to use memory above 4GB in pages of\n"
+            "physical addresses, 40-bit with opteron) and report it in CPUID, on cputype=ppro_slow, pentium_ii,\n"
+            "pentium_iii, pentium_4, opteron and experimental. Other CPU types do not have it. A guest needs it to use memory above 4GB in pages of\n"
             "4KB, see also memsize, memory file and memalias. If changed while the guest uses PAE, it goes on until\n"
             "the guest turns it off.");
 
-    Pbool = secprop->Add_bool("enable nx",Property::Changeable::Always,false);
-    Pbool->Set_help("Emulate the NX (no execute) bit of the page tables with PAE and report it in CPUID (80000001h EDX bit 20),\n"
+    Pstring = secprop->Add_string("enable nx",Property::Changeable::Always,"auto");
+    Pstring->Set_values(nxopts);
+    Pstring->Set_help("Emulate the NX (no execute) bit of the page tables with PAE and report it in CPUID (80000001h EDX bit 20),\n"
             "on the CPU types that have PAE. It needs \"enable pae\" and \"enable msr\". The guest enables it with EFER.NXE\n"
-            "(MSR C0000080h). The real CPUs of these types do not have it, only the last ones of the Pentium 4 family.\n"
+            "(MSR C0000080h). \"auto\" enables it for cputype=opteron, which has it. The real CPUs of the other types do\n"
+            "not, only the last ones of the Pentium 4 family.\n"
             "Windows XP SP2 and later use it for Data Execution Prevention, Windows 8 and later do not start without it.");
 
     Pbool = secprop->Add_bool("enable cmpxchg8b",Property::Changeable::Always,true);
@@ -3475,8 +3478,8 @@ void DOSBOX_SetupConfigSections(void) {
             "You must enable this option to run Windows ME because portions of the kernel rely on this instruction.");
 
     Pbool = secprop->Add_bool("enable sse2",Property::Changeable::Always,true);
-    Pbool->Set_help("Emulate SSE2 and report it in CPUID on cputype=pentium_iii and experimental. cputype=pentium_4 always\n"
-            "has it, other CPU types never. A real Pentium III does not have SSE2: disable it to emulate one exactly.\n"
+    Pbool->Set_help("Emulate SSE2 and report it in CPUID on cputype=pentium_iii and experimental. cputype=pentium_4 and opteron always\n"
+            "have it, other CPU types never. A real Pentium III does not have SSE2: disable it to emulate one exactly.\n"
             "As for SSE, the guest must set CR4.OSFXSR.");
 
     Pbool = secprop->Add_bool("enable syscall",Property::Changeable::Always,true);
@@ -3515,7 +3518,8 @@ void DOSBOX_SetupConfigSections(void) {
             "\"v20\" is the NEC V20, an 8086 with the 80186 instructions, some of its own and an 8080 mode. It has its own core,\n"
             "the core setting has no effect on it. \"v30\" is the NEC V30, which runs the same instructions on the 16-bit bus\n"
             "of the 8086. In PC-98 mode the BIOS and port 42h report a V30 with either of them.\n"
-            "\"k6\" and \"k6_2\" are the AMD K6 and K6-2: a Pentium MMX with SYSCALL, and 3DNow! in the K6-2.");
+            "\"k6\" and \"k6_2\" are the AMD K6 and K6-2: a Pentium MMX with SYSCALL, and 3DNow! in the K6-2.\n"
+            "\"opteron\" is the first AMD Opteron, without its 64-bit mode: SSE2, 3DNow! with its extensions, SYSCALL and NX.");
     Pstring->SetBasic(true);
 
     Pmulti_remain = secprop->Add_multiremain("cycles",Property::Changeable::Always," ");

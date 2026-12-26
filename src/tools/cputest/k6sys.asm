@@ -345,7 +345,9 @@ pm32:	mov	ax,10h
 	mov	esp,[savesp32]
 	call	pcrlf
 
-	; 3DNow! at CPL 0, CPL 3, and with a 16-bit gate
+	; 3DNow! at CPL 0, CPL 3, and with a 16-bit gate. KVM finds a new #UD handler when DOSBox-X gets control, which
+	; is up to a millisecond later if there is no I/O.
+	in	al,21h
 	call	now0
 	mov	dword [ucode],u_now
 	call	user
@@ -353,12 +355,14 @@ pm32:	mov	ax,10h
 	mov	eax,e6_16
 	mov	[idt+6*8],ax
 	mov	word [idt+6*8+2],50h
+	in	al,21h
 	call	now0
 	call	user
 	mov	eax,e6
 	mov	[idt+6*8],ax
 	mov	word [idt+6*8+2],8
 	mov	dword [idt+6*8+4],0000ee00h
+	in	al,21h
 	; virtual 8086 mode
 	mov	dword [cont32],.v86
 	mov	[savesp32],esp

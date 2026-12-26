@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""3DNow! (cputype=k6_2): every instruction with a register and a memory operand on edge values and random values. The
+"""3DNow! (cputype=k6_2, and opteron with five more instructions): every instruction with a register and a memory operand on edge values and random values. The
 expected results are computed here with exact fractions, after AMD's 3DNow! Technology Manual, so the program itself says
 what is wrong. Then FEMMS, PREFETCH(W), prefixes, opcodes that do not exist, CR0.EM and CR0.TS, and the tag word."""
 import os, random, sys
@@ -83,6 +83,13 @@ OPS = [
  ("PFMUL",0xb4,"f",lanes(mul)), ("PFRCPIT2",0xb6,"2",lanes(step2)), ("PMULHRW",0xb7,"i",lanes(words)),
  ("PAVGUSB",0xbf,"i",lanes(bytewise))]
 assert len(OPS) == 19
+# the extensions that came with the Athlon
+def s16(u): return (u & 0xffff) - ((u & 0x8000) << 1)
+OPSX = [
+ ("PI2FW",0x0c,"i",lanes(lambda d,s: enc(F(s16(s))))),
+ ("PF2IW",0x1c,"w",lanes(lambda d,s: max(-32768,min(32767,s32(toint(s)))) & 0xffffffff)),
+ ("PFNACC",0x8a,"f",lambda d,s: (add(d[0],neg(d[1])),add(s[0],neg(s[1])))),
+ ("PFPNACC",0x8e,"f",lambda d,s: (add(d[0],neg(d[1])),add(*s))), ("PSWAPD",0xbb,"i",lambda d,s: (s[1],s[0]))]
 
 EDGE = [0,0x80000000,0x3f800000,0xbf800000,0x7f7fffff,0xff7fffff,0x00800000,0x80800000,0x3f800001,0x33800000,0x4b7fffff,
         0x4effffff,0x4f000000,0xcf000000,0xcf000001,0x3f7fffff,0xbf7fffff,0x00ffffff,0x40490fdb,0x7e800000,0x3fc00000,0x00000001]
@@ -103,6 +110,10 @@ for i in range(60):
     d = [min(0x3fffffff,max(0x3f000000,random.randint(0x3f7ff000,0x3f800800))) for _ in "ab"]
     P["n"].append((tuple(b),tuple(x))); P["n"].append((tuple(d),(0x3f800000,0x3f800000)))
     P["2"].append(((step(b[0],x[0],False),step(b[1],x[1],False)),tuple(x)))
+
+R = random.Random(1999)
+P["w"] = [((a,b),(b,a)) for a in EDGE[:12] for b in (0x46fffe00,0x47000000,0xc7000000,0xc7000100,0xbf000000,0x46ffffff)]
+P["w"] += [((0,0),tuple(enc(F(R.randint(-9000000,9000000),R.choice((1,64,256)))) for _ in "ab")) for i in range(40)]
 
 # the whole sequence must give 1/x and 1/sqrt(x) to the last bit or one next to it
 for i in range(3000):
@@ -135,6 +146,7 @@ emit("""	cpu p4
 	ja	none
 	mov	eax,80000001h
 	cpuid
+	mov	[feat],edx
 	test	edx,edx
 	js	have
 none:	mov	dx,nono
@@ -144,8 +156,12 @@ have:	mov	word [tp],tests
 next:	mov	si,[tp]
 	mov	dx,[si]
 	or	dx,dx
-	jz	misc
-	call	puts
+	jnz	.go
+	btr	dword [feat],30		; the extensions, if it has them
+	jnc	misc
+	mov	word [tp],testsx
+	jmp	next
+.go:	call	puts
 	mov	ax,[si+2]		; the two routines, pairs, results, count
 	mov	[op1],ax
 	mov	ax,[si+4]
@@ -313,6 +329,7 @@ cr0s:	db 0,8,4
 what:	db 0
 	align 4
 oldcr0:	dd 0
+feat:	dd 0
 tp:	dw 0
 op1:	dw 0
 op2:	dw 0
@@ -329,7 +346,8 @@ for k in P:
     emit("\talign 8\np%s:" % k)
     for d, s in P[k]: emit("\tdq %s,%s" % (q(d),q(s)))
 t = ["tests:"]
-for name, suf, k, f in OPS:
+for name, suf, k, f in OPS + OPSX:
+    if name == OPSX[0][0]: t.append("\tdw 0\ntestsx:")
     emit("r%02x:\tdb 0fh,0fh,0cah,0%02xh\n\tret\nm%02x:\tdb 0fh,0fh,4ch,8,0%02xh\n\tret\nn%02x:\tdb '%s: $'" % (suf,suf,suf,suf,suf,name))
     emit("e%02x:" % suf)
     for d, s in P[k]: emit("\tdq " + q(f(d,s)))

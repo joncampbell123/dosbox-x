@@ -40,7 +40,7 @@ LISTS = {
            ('0fc2c100', 4, 'cmpeqps xmm0,xmm1'), ('660fc2c107', 5, 'cmpordpd xmm0,xmm1'), ('0fc2c108', 4, 'cmpps xmm0,xmm1,08'),
            ('ebfe', 2, 'jmp short 00000100 ($-2)'), ('e9fdee', 3, 'jmp 0000F000 ($-1103)'), ('6667e300', 4, 'jecxz 00000104 ($+0)')],
 }
-D3 = {0x0d: 'pi2fd', 0x1d: 'pf2id', 0x90: 'pfcmpge', 0x94: 'pfmin', 0x96: 'pfrcp', 0x97: 'pfrsqrt', 0x9a: 'pfsub', 0x9e: 'pfadd', 0xa0: 'pfcmpgt',
+D3 = {0x0c: 'pi2fw', 0x1c: 'pf2iw', 0x8a: 'pfnacc', 0x8e: 'pfpnacc', 0xbb: 'pswapd', 0x0d: 'pi2fd', 0x1d: 'pf2id', 0x90: 'pfcmpge', 0x94: 'pfmin', 0x96: 'pfrcp', 0x97: 'pfrsqrt', 0x9a: 'pfsub', 0x9e: 'pfadd', 0xa0: 'pfcmpgt',
       0xa4: 'pfmax', 0xa6: 'pfrcpit1', 0xa7: 'pfrsqit1', 0xaa: 'pfsubr', 0xae: 'pfacc', 0xb0: 'pfcmpeq', 0xb4: 'pfmul', 0xb6: 'pfrcpit2',
       0xb7: 'pmulhrw', 0xbf: 'pavgusb'}
 

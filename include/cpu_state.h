@@ -76,7 +76,11 @@ struct CPU_FullState {
 	/* model specific registers */
 	uint32_t	sysenter_cs,sysenter_esp,sysenter_eip;
 	bool		nxe;		/* EFER.NXE */
-	uint64_t	pat;		/* page attribute table, only cputype=pentium_4 can change it */
+	uint64_t	pat;		/* page attribute table, only cputype=pentium_4 and opteron can change it */
+
+	/* cputype=opteron only */
+	bool		sce;		/* EFER.SCE */
+	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base;
 };
 
 void CPU_GetFullState(CPU_FullState &state);

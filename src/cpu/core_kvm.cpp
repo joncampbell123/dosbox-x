@@ -546,7 +546,7 @@ static void KVM_SegmentFromKVM(const struct kvm_segment &k,CPU_FullSegment &f) {
 
 /* The MSRs the state has: SYSENTER CS, ESP, EIP, PAT */
 struct KVM_MSRs {
-	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 4 * sizeof(struct kvm_msr_entry)];
+	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 5 * sizeof(struct kvm_msr_entry)];
 	struct kvm_msrs*	h;
 	struct kvm_msr_entry*	e;
 
@@ -608,6 +608,13 @@ static bool KVM_DropEvent(void) {
 	}
 
 	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
+}
+
+/* those of the Opteron for SYSCALL and SWAPGS */
+static void KVM_K8_MSRs(KVM_MSRs &m) {
+	static const uint32_t index[5] = { 0xC0000081u,0xC0000082u,0xC0000083u,0xC0000084u,0xC0000102u };
+	m.h->nmsrs = 5;
+	for (unsigned int i=0;i < 5;i++) { m.e[i].index = index[i]; m.e[i].data = 0; }
 }
 
 /* SYSCALL and SYSRET of the AMD K6 run in the vCPU, their MSRs are DOSBox-X's (see KVM_SetMSRFilter()) */
@@ -714,7 +721,7 @@ static bool KVM_PutState(bool regs,bool rest) {
 		sr.gdt.base = st.gdt.base; sr.gdt.limit = st.gdt.limit;
 		sr.idt.base = st.idt.base; sr.idt.limit = st.idt.limit;
 		sr.cr0 = st.cr0; sr.cr2 = st.cr2; sr.cr3 = st.cr3; sr.cr4 = st.cr4;
-		if (!CPU_IsK6()) sr.efer = (sr.efer & ~(uint64_t)0x800u) | (st.nxe ? 0x800u : 0u);
+		if (!CPU_IsK6()) sr.efer = (sr.efer & ~(uint64_t)0x801u) | (st.nxe ? 0x800u : 0u) | (st.sce ? 1u : 0u);
 
 		memset(&r,0,sizeof(r));
 		r.rax = st.eax; r.rcx = st.ecx; r.rdx = st.edx; r.rbx = st.ebx;
@@ -744,6 +751,12 @@ static bool KVM_PutState(bool regs,bool rest) {
 		m.e[3].data = st.pat;
 		if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 4) return false;
 		if (CPU_IsK6() && !KVM_PutSyscallMSRs()) return false;
+		if (CPU_IsOpteron()) {
+			KVM_K8_MSRs(m);
+			m.e[0].data = st.star; m.e[1].data = st.lstar; m.e[2].data = st.cstar;
+			m.e[3].data = st.sfmask; m.e[4].data = st.kernel_gs_base;
+			if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 5) return false;
+		}
 	}
 
 	return true;
@@ -777,6 +790,7 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.idt.base = (uint32_t)sr.idt.base; st.idt.limit = sr.idt.limit;
 		st.cr0 = (uint32_t)sr.cr0; st.cr2 = (uint32_t)sr.cr2; st.cr3 = (uint32_t)sr.cr3; st.cr4 = (uint32_t)sr.cr4;
 		if (!CPU_IsK6()) st.nxe = (sr.efer & 0x800u) != 0;
+		if (CPU_IsOpteron()) st.sce = (sr.efer & 1u) != 0;
 		if (!(st.cr0 & 1u)) st.cpl = 0;
 		else if (st.eflags & FLAG_VM) st.cpl = 3;
 		else st.cpl = sr.ss.dpl;
@@ -796,6 +810,12 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.sysenter_esp = (uint32_t)m.e[1].data;
 		st.sysenter_eip = (uint32_t)m.e[2].data;
 		st.pat = m.e[3].data;
+		if (CPU_IsOpteron()) {
+			KVM_K8_MSRs(m);
+			if (ioctl(kvm.vcpu,KVM_GET_MSRS,m.h) != 5) return false;
+			st.star = m.e[0].data; st.lstar = m.e[1].data; st.cstar = m.e[2].data;
+			st.sfmask = m.e[3].data; st.kernel_gs_base = m.e[4].data;
+		}
 	}
 
 	CPU_SetFullState(st);
@@ -2277,7 +2297,7 @@ static bool KVM_SetCPUID(std::string &reason) {
 				e.edx &= sup_edx;
 				e.ecx &= sup_ecx;
 			}
-			if (leaf == 0x80000001u && CPU_IsK6()) {
+			if (leaf == 0x80000001u && CPU_HasSYSCALL()) {
 				/* "Auth", "Hygo": others have no SYSCALL outside 64-bit mode */
 				const uint32_t vendor = KVM_FindSupported(sup,0,1);
 				if (vendor != 0x68747541u && vendor != 0x6F677948u) {
@@ -2328,7 +2348,7 @@ static void KVM_HandleMSR(void) {
 }
 #endif
 
-/* The MSRs KVM does not know, and those of the Pentium 4 and the AMD K6 that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
+/* The MSRs KVM does not know, and those of the Pentium 4, the AMD K6 and the Opteron that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
  * the same on all cores and in save states. Without this (Linux before 5.10) KVM raises #GP for what it does not know. */
 static void KVM_SetMSRFilter(void) {
 #ifdef KVM_CAP_X86_USER_SPACE_MSR
@@ -2346,7 +2366,9 @@ static void KVM_SetMSRFilter(void) {
 	bool any = false;
 	memset(bitmap,0xFF,sizeof(bitmap));
 	for (uint32_t i=0;i < 0x600;i++) {
-		if (CPU_P4_OwnsMSR(i) || CPU_K6_OwnsMSR(i)) {
+		/* Opteron: all but those that the vCPU uses, so that those of the host's CPU are not there */
+		const bool k8 = CPU_IsOpteron() && i != 0x10 && (i < 0x174 || i > 0x176) && i != 0x277;
+		if (CPU_P4_OwnsMSR(i) || CPU_K6_OwnsMSR(i) || k8) {
 			bitmap[i >> 3u] &= (uint8_t)~(1u << (i & 7u));
 			any = true;
 		}
@@ -2369,6 +2391,16 @@ static void KVM_SetMSRFilter(void) {
 		filter.ranges[1].nmsrs = 64;
 		filter.ranges[1].base = 0xC0000080u;
 		filter.ranges[1].bitmap = amd_bitmap;
+	}
+	static uint8_t k8_bitmap[2][0x200 / 8]; /* C0010000h-C00101FFh, C0011000h-C00111FFh */
+	if (CPU_IsOpteron()) {
+		memset(k8_bitmap,0,sizeof(k8_bitmap));
+		for (unsigned int n=0;n < 2;n++) {
+			filter.ranges[1 + n].flags = KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE;
+			filter.ranges[1 + n].nmsrs = 0x200;
+			filter.ranges[1 + n].base = 0xC0010000u + n * 0x1000u;
+			filter.ranges[1 + n].bitmap = k8_bitmap[n];
+		}
 	}
 	if (ioctl(kvm.vm,KVM_X86_SET_MSR_FILTER,&filter) < 0)
 		LOG_MSG("%s",KVM_Error("KVM_X86_SET_MSR_FILTER").c_str());
