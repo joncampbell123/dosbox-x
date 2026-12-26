@@ -2429,13 +2429,22 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     too (IMGMOUNT 3 ... -usb 1:1) appears once.
   - Windows 98 on kvm: installs both controllers and root hubs from its CD, finds the hard disk, and asks for a
     driver for it, as it has none for storage devices. The hard disk is D: from the BIOS, so its CD is E:.
+- [x] USB tablet (user, 2026-12-25): `tablet port` in [usb1]/[usb2], a HID pointing device with absolute coordinates
+  (usb_tablet.cpp). It counts as in use while it is configured and the guest asked for a report in the last 2 s; the
+  other mice get no events then (`tablet disables other mice`). Results, position of the guest's cursor compared with
+  the host's at 44 points:
+  - Windows XP (OHCI and UHCI), 7 (UHCI), ME (UHCI): the same pixel everywhere, within 1 pixel in a scaled window.
+    Clicks do not capture the mouse, a capture from before is released, Ctrl+F10 still captures.
+  - Windows 7 Setup: from its first page on. Windows XP Setup has the drivers for it in TXTSETUP.SIF/HIVESYS.INF.
+  - Windows ignores a report of zeros, so the coordinates start at 1.
+  - Windows 98/ME with the mouse driver for the integration device (dboxmpi.drv, `mouse=` empty in SYSTEM.INI) cannot
+    use the tablet: the mouse stays with that driver (mouse_notify_mode).
 - [ ] Add the types ehci (USB 2.0, 480 Mbit/s) and xhci (USB 3) (user, 2026-12-25). The device layer of usb.cpp has
   the descriptors for high speed already. EHCI 1.0 specification: at Intel's site. Windows 2000 SP4 and XP SP1 and
   later have a driver for EHCI, Windows 8 and later and Linux for xHCI. An EHCI controller is one function of a
   chip that has UHCI or OHCI controllers for the slower devices.
 - [ ] USB, left:
-  - An absolute pointing device (HID tablet), so that the host's cursor position reaches the guest without a guest
-    driver, also in the graphical part of Windows XP Setup.
+  - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
     `pci isa bridge=piix4` is added, with and without USB.
   - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
