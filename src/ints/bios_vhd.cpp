@@ -432,6 +432,7 @@ bool imageDiskVHD::is_block_allocated(uint32_t blockNumber) {
 }
 
 Int13Status imageDiskVHD::Write_AbsoluteSector(uint32_t sectnum, const void * data) {
+    write_count++;
     if(vhdType == VHD_TYPE_FIXED) return fixedDisk->Write_AbsoluteSector(sectnum, data);
 	uint32_t blockNumber = sectnum / sectorsPerBlock;
 	uint32_t sectorOffset = sectnum % sectorsPerBlock;

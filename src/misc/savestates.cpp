@@ -52,6 +52,7 @@ extern bool use_save_file, clearline, dos_kernel_disabled;
 bool auto_save_state=false;
 bool noremark_save_state = false;
 bool force_load_state = false;
+void DiskImages_Save(std::ostream &stream); /* dos_files.cpp */
 std::string saveloaderr="";
 void refresh_slots(void);
 void GFX_LosingFocus(void), GFX_ReleaseMouse(void), MAPPER_ReleaseAllKeys(void), resetFontSize(void);
@@ -575,6 +576,15 @@ bool SaveState::save(size_t slot) { //throw (Error)
 
 		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
 	}
+	{
+		zip_fileinfo zi; zipSetCurrentTime(zi);
+		if ((errclose=zipOutOpenFile(zf,"Disk_Images",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
+		zip_ostreambuf zos(zf); std::ostream diskimages(&zos);
+
+		DiskImages_Save(diskimages);
+
+		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
+	}
 	for (CompEntry::iterator i = components.begin(); i != components.end(); ++i) {
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,i->first.c_str(),zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
@@ -605,14 +615,18 @@ void savestatecorrupt(const char* part) {
 	systemmessagebox("Error", MSG_Get("SAVE_CORRUPTED"),"ok","error", 1);
 }
 
+/* dos_files.cpp */
+void DiskImages_Forget(void);
+std::string DiskImages_Check(std::istream &stream, bool &guest);
+
 bool confres=false;
 std::string loadstate_detail_saved;
 std::string loadstate_detail_current;
 bool loadstateconfirm(int ind) {
-	if (ind<0||ind>4) return false;
+	if (ind<0||ind>5) return false;
 	if (unattended_save_state) return false;
 	confres=true;
-	GUI_Shortcut(23+ind);
+	GUI_Shortcut(ind==5?45:23+ind);
 	bool ret=confres;
 	confres=false;
 	return ret;
@@ -831,6 +845,30 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 				"restart DOSBox-X, then load the state again.");
 			load_err=true;
 			goto done;
+		}
+	}
+
+	/* the last question: nothing has been changed yet */
+	DiskImages_Forget();
+	if (unzLocateFile(zf,"Disk_Images",1/*case sensitive*/) == UNZ_OK) {
+		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
+		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+		zip_istreambuf zis(zf); std::istream ss(&zis);
+
+		bool guest = false;
+		const std::string problems = DiskImages_Check(ss,guest);
+
+		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
+
+		if (!problems.empty()) {
+			LOG_MSG("The hard disk images are not as they were when the state was saved:\n%s",problems.c_str());
+			/* DOSBox-X's own DOS reads the disk again, and programs save files all the time: no question there */
+			loadstate_detail_saved = problems;
+			if (guest && !force_load_state && !loadstateconfirm(5)) {
+				LOG_MSG("Aborted. The guest system would damage the file system on the disk");
+				load_err=true;
+				goto done;
+			}
 		}
 	}
 

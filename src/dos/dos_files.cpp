@@ -23,6 +23,10 @@
 #include <stdlib.h>
 #include <time.h>
 #include <ctype.h>
+#include <sys/stat.h>
+#if defined(WIN32)
+#include <io.h>
+#endif
 #if defined(WIN32) && defined(__MINGW32__)
 # include <malloc.h>
 #endif
@@ -3626,9 +3630,13 @@ static imageDisk *OpenSavedImage(const char *diskname, int mounttype, uint32_t b
 }
 #endif
 
-/* Save state component "Boot_Sectors": a checksum of the first sector of each BIOS hard disk (boot code, partition
- * table and Windows' disk signature). With it, POD_Load_DOS_Files() knows whether a mounted disk is a copy of the disk
- * of the state, or another one that the guest must not write to. The name puts it before "Dos" in the loading order. */
+/* The hard disk images are not in a save state, only their names. The entry "Disk_Images" of the state tells in what
+ * condition they were, SaveState::load() checks that before it loads anything:
+ *  - A checksum of the first sector (boot code, partition table and Windows' disk signature). With it,
+ *    POD_Load_DOS_Files() knows whether a mounted disk is a copy of the disk of the state, or another one that the
+ *    guest must not write to.
+ *  - Whether the image was written to after saving: the guest has parts of the file system in its memory, which do not
+ *    fit then, and damages it with its next writes. */
 static uint64_t saved_boot_sector[MAX_DISK_IMAGES]; /* 0 = not known */
 
 static uint64_t BootSectorSum(imageDisk *disk) {
@@ -3640,27 +3648,108 @@ static uint64_t BootSectorSum(imageDisk *disk) {
     return sum != 0 ? sum : 1;
 }
 
-namespace {
-class SerializeBootSectors : public SerializeGlobalPOD {
-public:
-    SerializeBootSectors() : SerializeGlobalPOD("Boot_Sectors") {}
-    bool optional() const override { return true; }
-private:
-    void getBytes(std::ostream& stream) override {
-        SerializeGlobalPOD::getBytes(stream);
-        for (int d=0; d < MAX_DISK_IMAGES; d++) {
-            const uint64_t sum = BootSectorSum(imageDiskList[d]);
-            WRITE_POD( &sum, sum );
-        }
+/* time of the last write to the file, false if there is no such file */
+static bool ImageFileTime(const std::string &name, imageDisk *open_image, int64_t &sec, uint32_t &nsec) {
+    nsec = 0;
+    /* what the C library still has in its buffer would change the time later */
+    if (open_image != NULL && open_image->diskimg != NULL) fflush(open_image->diskimg);
+#if defined(WIN32)
+    /* Windows may update the time only when the file is closed or flushed */
+    if (open_image != NULL && open_image->diskimg != NULL) _commit(_fileno(open_image->diskimg));
+    struct _stati64 st;
+    if (_stati64(name.c_str(), &st) != 0) return false;
+#else
+    struct stat st;
+    if (stat(name.c_str(), &st) != 0) return false;
+# if defined(LINUX)
+    nsec = (uint32_t)st.st_mtim.tv_nsec;
+# endif
+#endif
+    sec = (int64_t)st.st_mtime;
+    return true;
+}
+
+static const uint32_t disk_images_version = 1;
+
+void DiskImages_Save(std::ostream &stream) {
+    const uint32_t version = disk_images_version;
+    const uint8_t guest = dos_kernel_disabled ? 1 : 0; /* an operating system was booted */
+    WRITE_POD( &version, version );
+    WRITE_POD( &guest, guest );
+    for (int d=0; d < MAX_DISK_IMAGES; d++) {
+        imageDisk *disk = imageDiskList[d];
+        const uint64_t sum = BootSectorSum(disk);
+        int64_t sec = 0;
+        uint32_t nsec = 0;
+        const uint8_t known = (d > 1 && disk != NULL && disk->hardDrive && disk->ffdd == NULL && !disk->diskname.empty() &&
+            ImageFileTime(disk->diskname, disk, sec, nsec)) ? 1 : 0;
+        WRITE_POD( &sum, sum );
+        WRITE_POD( &known, known );
+        if (!known) continue;
+        const uint32_t len = (uint32_t)disk->diskname.size();
+        WRITE_POD( &len, len );
+        stream.write(disk->diskname.data(), (std::streamsize)len);
+        WRITE_POD( &sec, sec );
+        WRITE_POD( &nsec, nsec );
+        WRITE_POD( &disk->instance, disk->instance );
+        WRITE_POD( &disk->write_count, disk->write_count );
     }
-    void setBytes(std::istream& stream) override {
-        SerializeGlobalPOD::setBytes(stream);
-        for (int d=0; d < MAX_DISK_IMAGES; d++) {
-            READ_POD( &saved_boot_sector[d], saved_boot_sector[d] );
-            if (!stream.good()) saved_boot_sector[d] = 0;
+}
+
+/* nothing is known about the images of the state (it is older) */
+void DiskImages_Forget(void) {
+    for (int d=0; d < MAX_DISK_IMAGES; d++) saved_boot_sector[d] = 0;
+}
+
+/* Compare the images with those of the state. An empty string if all is well. */
+std::string DiskImages_Check(std::istream &stream, bool &guest) {
+    std::string problems;
+    uint32_t version = 0;
+    uint8_t g = 0;
+
+    DiskImages_Forget();
+    READ_POD( &version, version );
+    READ_POD( &g, g );
+    guest = g != 0;
+    if (!stream.good() || version != disk_images_version) return problems;
+
+    for (int d=0; d < MAX_DISK_IMAGES; d++) {
+        uint64_t sum = 0, instance = 0, writes = 0;
+        int64_t sec = 0, now_sec = 0;
+        uint32_t nsec = 0, now_nsec = 0, len = 0;
+        uint8_t known = 0;
+        READ_POD( &sum, sum );
+        READ_POD( &known, known );
+        if (!stream.good()) break;
+        saved_boot_sector[d] = sum;
+        if (!known) continue;
+        READ_POD( &len, len );
+        if (!stream.good() || len > 65536) break;
+        std::string name(len, 0);
+        stream.read(&name[0], (std::streamsize)len);
+        READ_POD( &sec, sec );
+        READ_POD( &nsec, nsec );
+        READ_POD( &instance, instance );
+        READ_POD( &writes, writes );
+        if (!stream.good()) break;
+
+        /* the image that POD_Load_DOS_Files() is going to use */
+        imageDisk *disk = imageDiskList[d];
+        if (disk != NULL && !SameImageFile(disk->diskname, name)) {
+            if (ImageFileTime(name, NULL, now_sec, now_nsec)) disk = NULL;
+            else if (sum != 0 && sum == BootSectorSum(disk)) name = disk->diskname;
+            else disk = NULL;
         }
+        bool changed;
+        if (disk != NULL && disk->instance == instance) changed = disk->write_count != writes;
+        else if (!ImageFileTime(name, disk, now_sec, now_nsec)) {
+            problems += "Disk " + std::to_string(d) + " is missing: " + name + "\n";
+            continue;
+        }
+        else changed = now_sec != sec || now_nsec != nsec || (disk != NULL && disk->write_count != 0);
+        if (changed) problems += "Disk " + std::to_string(d) + " was changed after saving: " + name + "\n";
     }
-} dummy_boot_sectors;
+    return problems;
 }
 
 void POD_Load_DOS_Files( std::istream& stream )
@@ -4027,5 +4116,4 @@ void POD_Load_DOS_Files( std::istream& stream )
                 if (ide_index >= 0) IDE_CDROM_Attach(ide_index, ide_slave, it);
             }
     }
-    for (int d=0; d < MAX_DISK_IMAGES; d++) saved_boot_sector[d] = 0; /* the next state may not have them */
 }

@@ -3012,6 +3012,30 @@ public:
     }
 };
 
+/* the hard disk images are not as they were when the state was saved. Closing the window means no. */
+class ShowDiskWarning : public GUI::ToplevelWindow {
+public:
+    ShowDiskWarning(GUI::Screen *parent, int x, int y, const std::vector<std::string> &lines) :
+        ToplevelWindow(parent, x, y, 600, 100 + 20 * (int)lines.size(), MSG_Get("WARNING")) {
+            int dy = 20;
+            for (const std::string &line : lines) {
+                new GUI::Label(this, 20, dy, line.c_str());
+                dy += 20;
+            }
+            (new GUI::Button(this, 220, dy + 10, MSG_Get("YES"), 70))->addActionHandler(this);
+            (new GUI::Button(this, 310, dy + 10, MSG_Get("NO"), 70))->addActionHandler(this);
+            move(parent->getWidth()>this->getWidth()?(parent->getWidth()-this->getWidth())/2:0,parent->getHeight()>this->getHeight()?(parent->getHeight()-this->getHeight())/2:0);
+            confres = false;
+    }
+
+    void actionExecuted(GUI::ActionEventSource *b, const GUI::String &arg) override {
+        (void)b;//UNUSED
+        confres = arg == MSG_Get("YES");
+        close();
+        if (shortcut) running = false;
+    }
+};
+
 class MakeDiskImage : public GUI::ToplevelWindow {
 protected:
     GUI::Input *name;
@@ -4040,6 +4064,28 @@ static void UI_Select(GUI::ScreenSDL *screen, int select) {
             } break;
         case 27: {
             auto *np7 = new ShowLoadWarning(screen, 150, 120, "Are you sure to remove the state in this slot?");
+            np7->raise();
+            } break;
+        case 45: {
+            extern std::string loadstate_detail_saved;
+            const size_t width = 68;
+            std::vector<std::string> lines;
+            std::istringstream problems(loadstate_detail_saved);
+            std::string line;
+            while (lines.size() < 8 && std::getline(problems, line)) {
+                /* the end of a long path says more than its start */
+                if (line.size() > width) {
+                    const size_t p = line.find(": ") + 2;
+                    if (p < width) line = line.substr(0, p) + "..." + line.substr(line.size() - (width - p - 3));
+                }
+                lines.push_back(line);
+            }
+            lines.push_back("");
+            lines.push_back("The state only fits the disk as it was when the state was saved.");
+            lines.push_back("The guest system may crash and damage the files on the disk.");
+            lines.push_back("");
+            lines.push_back("Load the state anyway?");
+            auto *np7 = new ShowDiskWarning(screen, 150, 120, lines);
             np7->raise();
             } break;
         case 28: {

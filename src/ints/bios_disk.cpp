@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1570,7 +1572,17 @@ Int13Status imageDisk::Write_Sector(uint32_t head,uint32_t cylinder,uint32_t sec
 }
 
 
+uint64_t imageDisk::NewInstance(void) {
+	static uint64_t next = 0;
+	if (next == 0) {
+		std::random_device rd;
+		next = (((uint64_t)rd() << 32u) ^ rd() ^ ((uint64_t)time(NULL) << 20u)) | 1u;
+	}
+	return next++;
+}
+
 Int13Status imageDisk::Write_AbsoluteSector(uint32_t sectnum, const void *data) {
+	write_count++;
 	if (ffdd) return ffdd->WriteSector(sectnum, data);
 
     uint64_t bytenum;

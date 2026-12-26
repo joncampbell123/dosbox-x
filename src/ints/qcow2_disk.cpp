@@ -457,5 +457,6 @@ using namespace std;
 
 //Public function to a write a sector.
 	Int13Status QCow2Disk::Write_AbsoluteSector(uint32_t sectnum,const void* data){
+		write_count++;
 		return qcowImage.write_sector(sectnum, (const uint8_t*)data) ? Int13Status::ControllerFailure : Int13Status::NoError;
 	}
