@@ -2409,6 +2409,47 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Not emulated: IDE mode of the chip, index/data pair, link power management, port multipliers,
     command completion coalescing, MSI (needs a local APIC).
 
+# USB emulation
+
+- [x] USB host controllers (user, 2026-12-25): two sections [usb1] and [usb2] in the configuration, each with a
+  type setting for the kind of controller, and IMGMOUNT attaching hard disks and CD-ROM drives as USB storage
+  devices to a given port: -usb <controller>:<port>, or :usb:<controller>:<port> as the device. Types: uhci
+  (Intel PIIX4, PCI 8086h:7112h, 2 ports) and ohci (NEC uPD9210, 1033h:0035h, up to 8 ports), PCI slots 8 and 9.
+  Files: src/hardware/usb.cpp (devices, bulk-only storage, PCI, configuration), usb_uhci.cpp, usb_ohci.cpp,
+  include/usb.h. The drives are those of ide.cpp, each port is an internal IDE controller as for SATA. Written with
+  the UHCI 1.1 and OHCI 1.0a specifications in ~/doc/usb. Test: src/tools/usbtest. Tested on 2026-12-25:
+  - usbtest on the cores normal, full, dynamic_x86, dynamic_rec and kvm, and with a save state during the reads,
+    in the same and in another process.
+  - Linux 6.18 (i386) on normal, dynamic_x86 and kvm: disk and CD-ROM on both controllers at once, 8 processes,
+    a SCSI command that fails, about 1050 KB/s.
+  - Windows 7 on kvm (disk on OHCI, CD-ROM on UHCI): its own drivers, files copied from the CD-ROM to the disk
+    and compared on the host.
+  - Windows XP on kvm: the same, and a save state during copying, loaded in a new process.
+  - Windows ME on kvm (disk on UHCI, CD-ROM on OHCI): the same without a save state. The disk that the BIOS shows
+    too (IMGMOUNT 3 ... -usb 1:1) appears once.
+  - Windows 98 on kvm: installs both controllers and root hubs from its CD, finds the hard disk, and asks for a
+    driver for it, as it has none for storage devices. The hard disk is D: from the BIOS, so its CD is E:.
+- [ ] Add the types ehci (USB 2.0, 480 Mbit/s) and xhci (USB 3) (user, 2026-12-25). The device layer of usb.cpp has
+  the descriptors for high speed already. EHCI 1.0 specification: at Intel's site. Windows 2000 SP4 and XP SP1 and
+  later have a driver for EHCI, Windows 8 and later and Linux for xHCI. An EHCI controller is one function of a
+  chip that has UHCI or OHCI controllers for the slower devices.
+- [ ] USB, left:
+  - An absolute pointing device (HID tablet), so that the host's cursor position reaches the guest without a guest
+    driver, also in the graphical part of Windows XP Setup.
+  - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
+    `pci isa bridge=piix4` is added, with and without USB.
+  - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
+  - Not emulated: isochronous transfers, hubs, keyboards and mice, legacy support (SMI), PC-98.
+
+# Loading a save state writes through the guest's paging
+
+- [ ] Found on 2026-12-25 with Linux, not related to USB: loading a state that was saved while the guest had paging on
+  ends DOSBox-X (terminate after a triple fault) or resets the machine, if the guest does not map the low memory
+  that DOSBox-X's DOS uses. The CPU component is loaded before the DOS one, and POD_Load_DOS_Files()
+  (src/dos/dos_files.cpp) writes to guest memory with paging; so does ~DOS(), called from SerializeDos::setBytes()
+  when the state is loaded while DOSBox-X's own DOS still runs. Windows 7 and XP map that memory. To repeat: boot any
+  Linux, SAVESTATE and LOADSTATE.
+
 # HD Audio (Intel High Definition Audio) emulation
 
 - [x] Emulate an HD Audio controller and codec (user, 2026-12-25), because Windows 7
