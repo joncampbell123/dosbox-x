@@ -190,6 +190,17 @@ Next version:
     as on the other cores.
   - [AI] Debugger: the PAGING command shows large pages and page tables
     with PAE.
+  - [AI] Save states: a state loaded in a new session maps the linear
+    framebuffer and the memory mapped registers of the S3 cards where
+    the guest had them. Windows with an S3 driver did not react any more
+    after the state was loaded.
+  - [AI] Save states: hard disk images without a FAT file system
+    (Windows NT, 2000 and XP on NTFS) are mounted again when a state is
+    loaded while another image is mounted. Before, the guest lost its
+    disk and Windows stopped with a blue screen. If the image file of
+    the state is gone, the mounted image is used if it has the same boot
+    sector, so an image may be renamed or moved. The image must still be
+    as it was when the state was saved.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

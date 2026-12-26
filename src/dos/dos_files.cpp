@@ -3573,6 +3573,8 @@ void DOS_EnableDriveMenu(char drv);
 void IDE_Auto(signed char &index,bool &slave);
 bool AttachToBiosByLetter(imageDisk* image, const char drive);
 bool AttachToBiosAndIdeByLetter(imageDisk* image, const char drive, const unsigned char ide_index, const bool ide_slave);
+bool AttachToBiosAndIdeByIndex(imageDisk* image, const unsigned char bios_drive_index, const unsigned char ide_index, const bool ide_slave);
+bool IDE_Hard_Disk_Place(unsigned char bios_disk_index,signed char &index,bool &slave);
 #if !defined(OSFREE)
 imageDiskMemory* CreateRamDrive(Bitu sizes[], const int reserved_cylinders, const bool forceFloppy, Program* obj);
 #endif
@@ -3586,6 +3588,79 @@ void unmount(int lcv) {
         DOS_EnableDriveMenu('A'+lcv);
         mem_writeb(Real2Phys(dos.tables.mediaid)+lcv*dos.tables.dpb_size,0);
     }
+}
+
+/* Two names of the same image file, for example one relative and one absolute */
+static bool SameImageFile(const std::string &a, const std::string &b) {
+    if (a.empty() || b.empty()) return false;
+    if (!strcasecmp(a.c_str(), b.c_str())) return true;
+#if defined(WIN32)
+    char pa[_MAX_PATH], pb[_MAX_PATH];
+    return _fullpath(pa, a.c_str(), sizeof(pa)) != NULL && _fullpath(pb, b.c_str(), sizeof(pb)) != NULL && !_stricmp(pa, pb);
+#else
+    struct stat sa, sb;
+    return stat(a.c_str(), &sa) == 0 && stat(b.c_str(), &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+}
+
+#if !defined(OSFREE)
+/* Open the image file of a BIOS disk as the save state describes it. The fatDrive constructor knows the image formats.
+ * The disk is there and usable for INT 13h and IDE also if there is no FAT file system on it (Windows NT's NTFS, a
+ * booter, an empty disk), so this does not ask for one. The caller releases the image. NULL if it cannot be opened. */
+static imageDisk *OpenSavedImage(const char *diskname, int mounttype, uint32_t bytesector, uint32_t cylsector, uint32_t headscyl, uint32_t cylinders) {
+    imageDisk *image = NULL;
+    if (mounttype == 3) {
+        if (imageDiskVHD::Open(diskname, false, &image) != imageDiskVHD::OPEN_SUCCESS) return NULL;
+        image->Addref();
+        return image;
+    }
+    std::vector<std::string> options;
+    fatDrive *drive = new fatDrive(diskname, bytesector, cylsector, headscyl, cylinders, options);
+    if (drive->loadedDisk != NULL && (drive->created_successfully ||
+        (drive->loadedDisk->heads != 0 && drive->loadedDisk->sectors != 0 && drive->loadedDisk->cylinders != 0))) {
+        image = drive->loadedDisk;
+        image->Addref();
+    }
+    delete drive;
+    return image;
+}
+#endif
+
+/* Save state component "Boot_Sectors": a checksum of the first sector of each BIOS hard disk (boot code, partition
+ * table and Windows' disk signature). With it, POD_Load_DOS_Files() knows whether a mounted disk is a copy of the disk
+ * of the state, or another one that the guest must not write to. The name puts it before "Dos" in the loading order. */
+static uint64_t saved_boot_sector[MAX_DISK_IMAGES]; /* 0 = not known */
+
+static uint64_t BootSectorSum(imageDisk *disk) {
+    if (disk == NULL || !disk->hardDrive || disk->getSectSize() == 0 || disk->getSectSize() > 4096) return 0;
+    uint8_t sector[4096];
+    if (disk->Read_AbsoluteSector(0, sector) != Int13Status::NoError) return 0;
+    uint64_t sum = 0xCBF29CE484222325ull; /* FNV-1a, 64 bits */
+    for (uint32_t i=0; i < disk->getSectSize(); i++) sum = (sum ^ sector[i]) * 0x100000001B3ull;
+    return sum != 0 ? sum : 1;
+}
+
+namespace {
+class SerializeBootSectors : public SerializeGlobalPOD {
+public:
+    SerializeBootSectors() : SerializeGlobalPOD("Boot_Sectors") {}
+    bool optional() const override { return true; }
+private:
+    void getBytes(std::ostream& stream) override {
+        SerializeGlobalPOD::getBytes(stream);
+        for (int d=0; d < MAX_DISK_IMAGES; d++) {
+            const uint64_t sum = BootSectorSum(imageDiskList[d]);
+            WRITE_POD( &sum, sum );
+        }
+    }
+    void setBytes(std::istream& stream) override {
+        SerializeGlobalPOD::setBytes(stream);
+        for (int d=0; d < MAX_DISK_IMAGES; d++) {
+            READ_POD( &saved_boot_sector[d], saved_boot_sector[d] );
+            if (!stream.good()) saved_boot_sector[d] = 0;
+        }
+    }
+} dummy_boot_sectors;
 }
 
 void POD_Load_DOS_Files( std::istream& stream )
@@ -3888,16 +3963,39 @@ void POD_Load_DOS_Files( std::istream& stream )
         READ_POD( &diskname, diskname );
         READ_POD( &opts, opts);
         Bitu sizes[4] = { 0,0,0,0 };
-        if( imageDiskList[d] && ((opts.mounttype==1 && dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[d])==NULL) || (opts.mounttype!=1 && strcasecmp(imageDiskList[d]->diskname.c_str(), diskname )))) {
-            if (d > 1) IDE_Hard_Disk_Detach(d);
-            imageDiskList[d]->Release();
-            imageDiskList[d] = NULL;
-            imageDiskChange[d] = true;
-        }
-        /* after the old image is off its controller, so that the new one gets the same place */
         ide_slave = false;
         ide_index = -1;
-        IDE_Auto(ide_index,ide_slave);
+        const bool is_file = (!opts.mounttype || opts.mounttype==3) && *diskname;
+        imageDisk *image_file = NULL;
+        if( imageDiskList[d] && ((opts.mounttype==1 && dynamic_cast<imageDiskElToritoFloppy *>(imageDiskList[d])==NULL) || (opts.mounttype!=1 && !SameImageFile(imageDiskList[d]->diskname, diskname)))) {
+            /* another image is mounted: open the one of the save state first, so that there is still a disk if it is gone */
+            bool keep = false;
+#if !defined(OSFREE)
+            if (is_file) {
+                image_file = OpenSavedImage(diskname, opts.mounttype, opts.bytesector, opts.cylsector, opts.headscyl, opts.cylinders);
+                keep = image_file == NULL && saved_boot_sector[d] != 0 && saved_boot_sector[d] == BootSectorSum(imageDiskList[d]);
+            }
+#endif
+            if (keep)
+                LOG_MSG("Save state: the image file %s of BIOS disk %d cannot be opened. The mounted image %s has the same boot sector and is used instead. It must be as it was when the state was saved",
+                    diskname, d, imageDiskList[d]->diskname.c_str());
+            else {
+                /* the new disk goes where the old one was */
+                if (d > 1) {
+                    if (!IDE_Hard_Disk_Place(d, ide_index, ide_slave)) ide_index = -1;
+                    IDE_Hard_Disk_Detach(d);
+                }
+                if (image_file != NULL)
+                    LOG_MSG("Save state: BIOS disk %d is the image file %s again, instead of %s", d, diskname, imageDiskList[d]->diskname.c_str());
+                imageDiskList[d]->Release();
+                imageDiskList[d] = NULL;
+                imageDiskChange[d] = true;
+            }
+        }
+        if (ide_index < 0) {
+            ide_slave = false;
+            IDE_Auto(ide_index,ide_slave);
+        }
         if (imageDiskList[d])
             ;
         else if (opts.mounttype==1) {
@@ -3909,25 +4007,18 @@ void POD_Load_DOS_Files( std::istream& stream )
             imageDiskMemory* image = CreateRamDrive(sizes, 0, d < 2 && sizes[0] == 0, NULL);
             if (image != NULL && image->Format() == 0x00) AttachToBiosAndIdeByLetter(image, d, (unsigned char)ide_index, ide_slave);
 #endif
-        } else if (opts.mounttype==3 && *diskname) {
-            imageDisk* image = NULL;
-            if (imageDiskVHD::Open(diskname, false, &image)==imageDiskVHD::OPEN_SUCCESS)
-                AttachToBiosAndIdeByLetter(image, 'A'+d, (unsigned char)ide_index, ide_slave);
-            else
-                LOG_MSG("Warning: Cannot restore drive number from image file %s\n", diskname);
-            image = NULL;
-        } else if (!opts.mounttype && *diskname) {
+        } else if (is_file) {
 #if !defined(OSFREE)
-            std::vector<std::string> options;
-            fatDrive* newDrive = new fatDrive(diskname, opts.bytesector, opts.cylsector, opts.headscyl, opts.cylinders, options);
-            if (newDrive->created_successfully) {
-                imageDisk* image = newDrive->loadedDisk;
-                AttachToBiosAndIdeByLetter(image, 'A'+d, (unsigned char)ide_index, ide_slave);
-            } else
-                LOG_MSG("Warning: Cannot restore drive number from image file %s\n", diskname);
-            if (newDrive) delete newDrive;
+            if (image_file == NULL) image_file = OpenSavedImage(diskname, opts.mounttype, opts.bytesector, opts.cylsector, opts.headscyl, opts.cylinders);
+            if (image_file == NULL)
+                LOG_MSG("Save state: cannot open the image file %s of BIOS disk %d, the guest has no such disk now", diskname, d);
+            else if (d > 1 && image_file->hardDrive)
+                AttachToBiosAndIdeByIndex(image_file, (unsigned char)d, (unsigned char)ide_index, ide_slave);
+            else
+                AttachToBiosAndIdeByLetter(image_file, 'A'+d, (unsigned char)ide_index, ide_slave);
 #endif
         }
+        if (image_file != NULL) image_file->Release();
         if (i==MAX_DISK_IMAGES-1)
             for (auto &it : clist) {
                 ide_slave = false;
@@ -3936,4 +4027,5 @@ void POD_Load_DOS_Files( std::istream& stream )
                 if (ide_index >= 0) IDE_CDROM_Attach(ide_index, ide_slave, it);
             }
     }
+    for (int d=0; d < MAX_DISK_IMAGES; d++) saved_boot_sector[d] = 0; /* the next state may not have them */
 }

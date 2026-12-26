@@ -5409,6 +5409,22 @@ void IDE_Hard_Disk_Attach(signed char index,bool slave,unsigned char bios_disk_i
     if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 }
 
+/* where the disk is attached (as IDE_Hard_Disk_Attach takes it), false if it is on no controller */
+bool IDE_Hard_Disk_Place(unsigned char bios_disk_index,signed char &index,bool &slave) {
+    for (int i = 0; i < MAX_DRIVE_CONTROLLERS; i++) {
+        if (idecontroller[i] == NULL) continue;
+        for (int d = 0; d < 2; d++) {
+            const IDEATADevice *dev = dynamic_cast<IDEATADevice*>(idecontroller[i]->device[d]);
+            if (dev != NULL && dev->bios_disk_index == bios_disk_index) {
+                index = (signed char)i;
+                slave = d != 0;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* bios_disk_index = index into BIOS INT 13h disk array: imageDisk *imageDiskList[MAX_DISK_IMAGES]; */
 void IDE_Hard_Disk_Detach(unsigned char bios_disk_index) {
     for (int index = 0; index < MAX_DRIVE_CONTROLLERS; index++) {

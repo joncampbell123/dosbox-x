@@ -2349,6 +2349,14 @@ private:
 		// variants and the load-side switch has no default, so without this the renderer can be
 		// left pointing at a stale function (mode 13h → vertical colour bands).
 		VGA_SetupDrawing(0);
+
+		/* Map the video memory, the linear framebuffer and its registers where the loaded registers put them.
+		 * Otherwise that only happens when the guest writes to these registers, and a session that has just
+		 * started has them elsewhere (Windows with an S3 card waited for the card forever). */
+		if (IS_VGA_ARCH) {
+			VGA_StartUpdateLFB();
+			VGA_SetupHandlers();
+		}
 	}
 } dummy;
 }
