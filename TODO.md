@@ -282,8 +282,15 @@ src/tools/cputest.
     ran). True for all types; the vCPU would have to be created again.
 - [ ] AMD Opteron emulation, including 64-bit long mode.
   - [x] Stage 1: cputype=opteron without long mode, on all cores (CPUID does not report it, EFER.LME is #GP).
-  - [ ] Stage 2: long mode with core=kvm. LSTAR, CSTAR, SFMASK and KernelGSbase are already kept, saved and
-    given to KVM (CPU_FullState).
+  - [x] Stage 2: long mode with core=kvm (cpu_long in cpu_state.h). The state counts in cpu_long while EFER.LMA is
+    set, the 32-bit registers are its low halves, for reading only. Interrupts from the PIC go into the vCPU with
+    KVM_INTERRUPT (CPU_QueuedIRQ until KVM takes it), so the CPU itself uses the 64-bit IDT, the TSS and the IST.
+    Linear accesses of DOSBox-X below 4 GB go through the 4-level tables (PAGING_LoadPDPTEs), PAGING_LongTranslate
+    does any address. Checked with LONG.COM and Linux 6.18 (64-bit, with 32-bit programs) against QEMU.
+    Left for later stages: an x87 store to video memory or another device stops DOSBox-X with a message, 3DNow! is
+    #UD in long mode on a host without it although CPUID has it, and the debugger shows only the low halves of the
+    registers and wrong code (it can stop, step one instruction and go on). Planar VGA stays on KVM in long mode.
+    Not tested: 64-bit Windows (no install medium here), an Intel host.
   - [ ] Stage 3: an interpreter for 64-bit code, stage 4: the debugger, stage 5: local APIC and I/O APIC,
     stage 6: dynamic core for x86-64 hosts.
   - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
