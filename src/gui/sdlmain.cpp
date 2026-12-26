@@ -6252,7 +6252,18 @@ void GFX_Events() {
 		case SDL_MOUSEWHEEL:
             if (sdl.desktop.type == SCREEN_GAMELINK) break;
 			if (wheel_key && (wheel_guest || !dos_kernel_disabled)) {
-				if(event.wheel.y > 0) {
+                if (wheel_key == 8) {
+                    if (event.wheel.x != 0) {
+                        const KBD_KEYS key = event.wheel.x < 0 ? KBD_left : KBD_right;
+                        KEYBOARD_AddKey(key, true);
+                        KEYBOARD_AddKey(key, false);
+                    }
+                    if (event.wheel.y != 0) {
+                        const KBD_KEYS key = event.wheel.y > 0 ? KBD_up : KBD_down;
+                        KEYBOARD_AddKey(key, true);
+                        KEYBOARD_AddKey(key, false);
+                    }
+                } else if (event.wheel.y > 0) {
 #if defined (WIN32) && !defined(HX_DOS)
                     if (wheel_key<4) {
                         INPUT ip = {0};
@@ -7034,11 +7045,18 @@ void SDL_SetupConfigSection() {
     Pstring->SetBasic(true);
 
     Pint = sdl_sec->Add_int("mouse_wheel_key", Property::Changeable::WhenIdle, -1);
+#if defined(C_SDL2)
+    Pint->SetMinMax(-8,8);
+#else
     Pint->SetMinMax(-7,7);
+#endif
     Pint->Set_help("Convert mouse wheel movements into keyboard presses such as arrow keys.\n"
         "0: disabled; 1: up/down arrows; 2: left/right arrows; 3: PgUp/PgDn keys.\n"
         "4: Ctrl+up/down arrows; 5: Ctrl+left/right arrows; 6: Ctrl+PgUp/PgDn keys.\n"
         "7: Ctrl+W/Z, as supported by text editors like WordStar and MS-DOS EDIT.\n"
+#if defined(C_SDL2)
+        "8: Convert vertical and horizontal scrolling to the corresponding arrow keys.\n"
+#endif
         "Putting a minus sign in front will disable the conversion for guest systems.");
     Pint->SetBasic(true);
 
@@ -10041,6 +10059,9 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
         }
         mainMenu.get_item("wheel_updown").check(wheel_key==1).refresh_item(mainMenu);
         mainMenu.get_item("wheel_leftright").check(wheel_key==2).refresh_item(mainMenu);
+#if defined(C_SDL2)
+        mainMenu.get_item("wheel_fourway").check(wheel_key==8).refresh_item(mainMenu);
+#endif
         mainMenu.get_item("wheel_pageupdown").check(wheel_key==3).refresh_item(mainMenu);
         mainMenu.get_item("wheel_ctrlupdown").check(wheel_key==4).refresh_item(mainMenu);
         mainMenu.get_item("wheel_ctrlleftright").check(wheel_key==5).refresh_item(mainMenu);
