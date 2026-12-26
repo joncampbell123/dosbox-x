@@ -2,7 +2,8 @@
  * USB host controller emulation
  *
  * Up to two host controllers ([usb1], [usb2]), each with a number of ports. usb.cpp has the ports, the PCI devices, the
- * configuration and the USB devices, the host controllers are in usb_ohci.cpp and usb_uhci.cpp. A host controller goes through the lists the guest has in memory and does one transaction after another with the devices:
+ * configuration and the USB devices, the host controllers are in usb_ohci.cpp, usb_uhci.cpp and usb_ehci.cpp. A host
+ * controller goes through the lists the guest has in memory and does one transaction after another with the devices:
  * USBDevice::transaction() is a packet to or from an endpoint with its handshake.
  *
  * The CD-ROM drives and hard disks are the SCSI drives of ide.cpp (scsi.h), behind the mass storage class.
@@ -230,8 +231,9 @@ protected:
 	static const unsigned int KINDS = 48;
 };
 
-USBDevice *USB_CreateTablet(unsigned int place);
+USBDevice *USB_CreateTablet(unsigned int place,bool high);
 USBController *USB_CreateOHCI(unsigned int index,unsigned int irq,unsigned int ports);
 USBController *USB_CreateUHCI(unsigned int index,unsigned int irq,unsigned int ports);
+USBController *USB_CreateEHCI(unsigned int index,unsigned int irq,unsigned int ports);
 
 #endif

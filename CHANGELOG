@@ -269,6 +269,12 @@ Next version:
     port 42h (bit 1) now report a V30, with cputype=v20 as well. The
     prefetch queue, 6 bytes in the V30 and 4 in the V20, is not
     emulated, so programs that tell them apart by it cannot do so.
+  - [AI] USB 2.0: type=ehci in [usb1] and [usb2] is a controller with
+    480 Mbit/s (EHCI, as in the Intel ICH4) with up to 8 ports, for hard
+    disks and CD-ROM drives attached with IMGMOUNT and for the USB
+    tablet. Drives on it are many times faster than on the USB 1.1
+    controllers. Windows XP SP1, 2000 SP4 and later and Linux come with
+    drivers for it.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

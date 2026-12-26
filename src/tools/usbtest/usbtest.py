@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""usbtest.py [--dosbox PATH] [--exe USBTEST.EXE] [--core CORE] [--savestate] [--newprocess] [--keep]
+"""usbtest.py [--dosbox PATH] [--exe USBTEST.EXE] [--core CORE] [--ehci] [--savestate] [--newprocess] [--keep]
 
-Runs usbtest.c in DOSBox-X with an OHCI controller ([usb1]) and a UHCI controller ([usb2]), each with a hard disk image and
-a CD-ROM image, and the USB tablet on the OHCI controller. The program checks everything and
-logs PASSED or FAILED. The helpers are those of ../audiopci/apcitest.py.
+Runs usbtest.c in DOSBox-X with an OHCI or EHCI controller ([usb1]) and a UHCI controller ([usb2]), each with a hard disk
+image and a CD-ROM image, and the USB tablet on the first one. The program checks everything and logs PASSED or FAILED. The helpers are those of ../audiopci/apcitest.py.
 
 --dosbox     the DOSBox-X binary (default: src/dosbox-x of this tree)
 --exe        a built USBTEST.EXE; without it usbtest.c is built with Open Watcom
 --core       the CPU core (default: auto)
---savestate  save a state during the reads from the OHCI controller, run on, then load it. Needs the debugger.
+--ehci       [usb1] is an EHCI controller instead of an OHCI one
+--savestate  save a state during the reads from the first controller, run on, then load it. Needs the debugger.
 --newprocess load the state in another DOSBox-X that has copies of the hard disk images under other names
 --keep       keep the work directory and print its path (it is deleted otherwise)
 
@@ -68,6 +68,7 @@ def main():
     p.add_argument('--dosbox', default=os.path.join(ap.ROOT, 'src', 'dosbox-x'))
     p.add_argument('--exe')
     p.add_argument('--core', default='auto')
+    p.add_argument('--ehci', action='store_true')
     p.add_argument('--savestate', action='store_true')
     p.add_argument('--newprocess', action='store_true')
     p.add_argument('--keep', action='store_true')
@@ -89,9 +90,10 @@ def main():
             conf = os.path.join(work, 'test.conf')
             with open(conf, 'w') as f:
                 f.write('[dosbox]\nmachine=svga_s3\nmemsize=16\nenable pci bus=true\n%s'
-                        '[cpu]\ncore=%s\ncputype=pentium\ncycles=50000\nintegration device=true\n[usb1]\ntype=ohci\nports=4\ntablet port=4\n[usb2]\ntype=uhci\n'
+                        '[cpu]\ncore=%s\ncputype=pentium\ncycles=50000\nintegration device=true\n[usb1]\ntype=%s\nports=4\ntablet port=4\n[usb2]\ntype=uhci\n'
                         '[dos]\nint33=false\n[sblaster]\nsbtype=none\noplmode=none\n[midi]\nmpu401=none\nmididevice=none\n'
-                        '[autoexec]\nmount c "%s"\n' % (extra, a.core, work))
+                        '[autoexec]\nmount c "%s"\n' % (extra, a.core, # without the times of the drives the speed is that of the controller
+                           'ehci\ncd-rom instant mode=true\nhard disk instant mode=true' if a.ehci else 'ohci', work))
                 for n in '12':
                     f.write('imgmount %d "%s/%s%s.img" -fs none -size 512,%d,%d,%d -usb %s:1\nimgmount %s "%s/cd%s.iso" -t iso -usb %s:2\n'
                             % (int(n) + 1, work, disk, n, SECTORS, HEADS, CYLINDERS, n, 'xde'[int(n)], work, n, n))

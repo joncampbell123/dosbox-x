@@ -6169,7 +6169,7 @@ void DOSBOX_SetupConfigSections(void) {
 
         Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
         {
-            const char* usbtypes[] = { "none", "uhci", "ohci", nullptr };
+            const char* usbtypes[] = { "none", "uhci", "ohci", "ehci", nullptr };
             Pstring->Set_values(usbtypes);
             Pstring->SetBasic(true);
         }
@@ -6178,6 +6178,8 @@ void DOSBOX_SetupConfigSections(void) {
                 "  none: no USB controller.\n"
                 "  uhci: USB 1.1, as in the Intel PIIX4, with 2 ports. The guest's driver has more work with it.\n"
                 "  ohci: USB 1.1, NEC uPD9210, with up to 8 ports.\n"
+                "  ehci: USB 2.0, as in the Intel ICH4, with up to 8 ports. Much faster than the others, if the guest has a driver:\n"
+                "        Windows XP SP1, 2000 SP4 and later, and Linux.\n"
                 "USB 1.1 moves about 1 MB per second. Windows ME, 2000 and later and Linux come with the drivers, Windows 98 only\n"
                 "with those of the controllers, not with one for storage devices. Needs the PCI bus (enable pci bus in the\n"
                 "[dosbox] section). Not available in PC-98 mode.");
@@ -6210,7 +6212,7 @@ void DOSBOX_SetupConfigSections(void) {
         Phex->Set_help("uhci: I/O base of the 32 registers. The guest can move them.");
 
         Phex = secprop->Add_hex("membase",Property::Changeable::OnlyAtStart,usb == 0 ? 0xF0110000 : 0xF0111000);
-        Phex->Set_help("ohci: memory address of the registers. The guest can move them.");
+        Phex->Set_help("ohci, ehci: memory address of the registers. The guest can move them.");
 
         Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0);
         Pint->Set_help("The \"cd-rom\" settings are those of the [ide] sections, for the CD-ROM drives on the USB ports.");

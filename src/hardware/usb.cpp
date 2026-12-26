@@ -445,7 +445,7 @@ void USBController::plug(unsigned int port,uint8_t kind) {
 	delete device[port];
 	device[port] = NULL;
 	if (kind == USBDevice::KIND_STORAGE) device[port] = new USBStorage(place,high_speed());
-	else if (kind == USBDevice::KIND_TABLET) device[port] = USB_CreateTablet(place);
+	else if (kind == USBDevice::KIND_TABLET) device[port] = USB_CreateTablet(place,high_speed());
 }
 
 void USBController::check_ports(void) {
@@ -526,7 +526,7 @@ public:
 	PCI_USB_Device(unsigned int c_,uint16_t vendor,uint16_t dev,uint8_t interface_,uint8_t revision,uint8_t usb) :
 		PCI_Device(vendor,dev),c(c_),io(interface_ == 0x00) {
 		config[0x08] = revision;
-		config[0x09] = interface_;		/* class 0C03xxh: serial bus, USB, 00h UHCI, 10h OHCI */
+		config[0x09] = interface_;		/* class 0C03xxh: serial bus, USB, 00h UHCI, 10h OHCI, 20h EHCI */
 		config[0x0A] = 0x03;
 		config[0x0B] = 0x0C;
 		config[0x0E] = 0x00;			/* header type */
@@ -545,6 +545,10 @@ public:
 		config_writemask[0x3C] = 0xFF;
 		config[0x3D] = 0x01;			/* INTA# */
 		if (usb != 0) config[0x60] = usb;	/* release of the USB specification */
+		if (interface_ == 0x20) {
+			config[0x61] = 0x20;		/* frame length adjustment: 60000 bit times */
+			config_writemask[0x61] = 0x3F;
+		}
 	}
 	~PCI_USB_Device() {
 		uninstall();
@@ -665,6 +669,7 @@ struct USBType {
 static const USBType usb_types[] = {
 	{ "uhci","Intel PIIX4 (UHCI, USB 1.1)",USB_CreateUHCI,2,0x8086,0x7112,0x00,0x01,0x10 },
 	{ "ohci","NEC uPD9210 (OHCI, USB 1.1)",USB_CreateOHCI,8,0x1033,0x0035,0x10,0x41,0x00 },
+	{ "ehci","Intel 82801DB ICH4 (EHCI, USB 2.0)",USB_CreateEHCI,8,0x8086,0x24CD,0x20,0x01,0x20 },
 };
 
 static void USB_Destroy(unsigned int c) {

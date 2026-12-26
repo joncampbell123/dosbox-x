@@ -1,6 +1,6 @@
 /* USBTEST: test of the USB host controllers and of the storage devices on them under DOS, for DOSBox-X's [usb1] and [usb2].
  *
- * Expects what usbtest.py sets up: an OHCI and a UHCI controller, each with a hard disk on port 1 whose sectors have their
+ * Expects what usbtest.py sets up: an OHCI (or EHCI, usbtest.py --ehci) and a UHCI controller, each with a hard disk on port 1 whose sectors have their
  * number in each dword (plus the dword's index << 24), and a CD-ROM on port 2 with the same per 2048 byte sector.
  *
  *   - PCI configuration, controller registers, reset and suspend, frame counter, ports: connected, reset, enabled
@@ -9,13 +9,13 @@
  *   - bulk-only transport: INQUIRY, REQUEST SENSE, READ CAPACITY, reads and writes, short data, halted endpoints, a command
  *     that fails, the host and the drive disagreeing (phase error), invalid command wrapper, reset recovery
  *   - unplugging the CD-ROM drive (IMGMOUNT -u) and plugging it in again
- *   - the USB tablet on port 4 of the OHCI controller: descriptors, HID requests, reports, mouse buttons (sent with the
+ *   - the USB tablet on port 4 of the OHCI or EHCI controller: descriptors, HID requests, reports, mouse buttons (sent with the
  *     integration device) that go to the tablet and not to the PS/2 mouse while it is in use, and to that one otherwise
  *   - 4 seconds of reads from both drives, all data checked (for save states), with the speed
  *
  * Writes USBTEST.LOG (PASSED or FAILED on the last line).
  *
- * Build (Open Watcom, 32 bit code because the OHCI registers are above 1 MB): wcl386 -bt=dos -l=causeway usbtest.c */
+ * Build (Open Watcom, 32 bit code because the OHCI and EHCI registers are above 1 MB): wcl386 -bt=dos -l=causeway usbtest.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +33,7 @@ typedef unsigned char u8;
 enum { OK = 0, STALL = 1, NOANSWER = 2, TIMEOUT = 3 };
 
 static FILE *lg;
-static int ohci, irq_line, ok = 1, ports_n;
+static int ohci, ehci, first, irq_line, ok = 1, ports_n;	/* first: the one of [usb1], OHCI or EHCI */
 static volatile unsigned irqs, other_irqs;
 static volatile u32 seen;
 static volatile u8 *mm;
@@ -42,6 +42,7 @@ static u8 *hcca, *lists, *buf, *wrap;
 static u8 toggles[8][16][2];
 
 #define R32(o)		(*(volatile u32 *)(mm + (o)))
+#define E32(o)		R32(0x20 + (o))		/* operational registers of EHCI */
 
 static u32 cfg_read(unsigned devfn,unsigned reg) {
 	outpd(0xCF8,0x80000000UL | ((u32)devfn << 8) | (reg & 0xFC));
@@ -75,6 +76,10 @@ static void __interrupt __far irq_handler(void) {
 	if (ohci) {
 		is = R32(0x0C) & R32(0x10) & 0x7F;
 		if (is) R32(0x0C) = is;
+	}
+	else if (ehci) {
+		is = E32(0x04) & E32(0x08) & 0x3F;
+		if (is) E32(0x04) = is;
 	}
 	else {
 		is = inpw(io + 2) & 0x1F;
@@ -199,7 +204,79 @@ again:
 	return r;
 }
 
+/* The ring has a queue head that is always there, and this one goes behind it. The endpoint of the tablet is in the periodic
+ * schedule */
+static int ehci_xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,u8 *mem,u32 len) {
+	volatile u32 *head = (volatile u32 *)lists, *qh = head + 16, *td = (volatile u32 *)(lists + 0x100), *last;
+	const int periodic = !setup && addr == 4;
+	u32 at, n, t0;
+	unsigned i = 0, k, r = OK;
+
+	/* pid: 0 out, 1 in, 2 setup. The one behind the last is not active, short packets of the bulk endpoint go there */
+#define ETD(pid,p,l,tog,ioc) { td[i * 8] = (u32)(td + i * 8 + 8); td[i * 8 + 1] = 1; \
+	td[i * 8 + 2] = ((u32)(tog) << 31) | ((u32)(l) << 16) | ((ioc) ? 0x8000UL : 0) | 0xC80UL | ((u32)(pid) << 8); \
+	td[i * 8 + 3] = (u32)(p); for (k = 1; k < 5; k++) td[i * 8 + 3 + k] = ((u32)(p) & ~0xFFFUL) + k * 4096UL; i++; }
+	if (setup) {
+		memcpy(wrap + 0x100,setup,8);
+		ETD(2,wrap + 0x100,8,0,0)
+		if (len) ETD(dir,mem,len,1,0)
+		ETD(len && dir ? 0 : 1,0,0,1,1)
+		if (len) td[8 + 1] = (u32)(td + 16);
+	}
+	else for (at = 0; at < len; at += n) {
+		n = len - at < 16384u ? len - at : 16384u;
+		ETD(dir,mem + at,n,0,at + n >= len)
+	}
+	last = td + (i - 1) * 8;
+	td[i * 8] = 1; td[i * 8 + 1] = 1; td[i * 8 + 2] = 0;
+	if (!setup) for (k = 0; k < i; k++) td[k * 8 + 1] = (u32)(td + i * 8);
+
+	for (k = 0; k < 12; k++) qh[k] = 0;
+	qh[1] = addr | ((u32)ep << 8) | 0x2000UL | (setup ? 0x4000UL : 0) | ((setup || periodic ? 64UL : 512UL) << 16) | (periodic ? 0 : 0x40000000UL);
+	qh[2] = 0x40000000UL | (periodic ? 0x04 : 0);
+	qh[4] = (u32)td; qh[5] = 1;
+	qh[6] = !setup && toggles[addr][ep][dir] ? 0x80000000UL : 0;
+	seen = 0;
+	if (periodic) {
+		qh[0] = 1;
+		for (k = 0; k < 1024; k += 8) ((volatile u32 *)hcca)[k] = (u32)qh | 2;
+	}
+	else {
+		qh[0] = (u32)head | 2;
+		head[0] = (u32)qh | 2;
+	}
+	for (t0 = ticks(); !(qh[6] & 0x40) && (last[2] & 0x80);) {
+		for (k = 0; !setup && k < i; k++) if (!(td[k * 8 + 2] & 0x80) && (td[k * 8 + 2] & 0x7FFF0000UL)) break;
+		if (!setup && k < i) break;
+		if (ticks() - t0 > 90) { r = TIMEOUT; break; }
+	}
+	if (r == OK) {
+		for (t0 = ticks(); !(seen & 3) && ticks() - t0 < 4;);
+		if (!(seen & 3)) { fprintf(lg,"no interrupt  WRONG\n"); ok = 0; }
+	}
+	if (periodic) {
+		for (k = 0; k < 1024; k += 8) ((volatile u32 *)hcca)[k] = 1;
+		t0 = E32(0x0C) >> 3; while (E32(0x0C) >> 3 == t0);
+	}
+	else {	/* out of the ring, and the doorbell */
+		head[0] = (u32)head | 2;
+		seen = 0;
+		E32(0) |= 0x40;
+		for (t0 = ticks(); !(seen & 0x20) && ticks() - t0 < 4;);
+		if (!(seen & 0x20) || (E32(0) & 0x40)) { fprintf(lg,"no answer to the doorbell  WRONG\n"); ok = 0; }
+	}
+	if (qh[6] & 0x40) r = (qh[6] & 0x10) ? 16 : ((qh[6] & 0x08) ? NOANSWER : STALL);
+	if (!setup) toggles[addr][ep][dir] = (u8)(qh[6] >> 31);
+	done_bytes = 0;
+	for (k = setup ? 1 : 0; k < i - (setup ? 1 : 0); k++) {
+		n = setup ? len : (len - k * 16384UL < 16384UL ? len - k * 16384UL : 16384UL);
+		if (!(td[k * 8 + 2] & 0x80)) done_bytes += n - ((td[k * 8 + 2] >> 16) & 0x7FFF);
+	}
+	return r;
+}
+
 static int xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,void *mem,u32 len) {
+	if (ehci) return ehci_xfer(addr,ep,dir,setup,(u8 *)mem,len);
 	return ohci ? ohci_xfer(addr,ep,dir,setup,(u8 *)mem,len) : uhci_xfer(addr,ep,dir,setup,(u8 *)mem,len);
 }
 
@@ -220,7 +297,9 @@ static u32 ask(unsigned addr,u8 type,u8 req,u16 index,u16 len) {
 /* ---- ports ---- */
 
 static void enumerate(unsigned addr);
-static u32 port_get(unsigned p) { return ohci ? R32(0x54 + p * 4) : inpw(io + 0x10 + p * 2); }
+/* the number of the frame, 11 bits */
+static u32 frame(void) { return ehci ? (E32(0x0C) >> 3) & 0x7FF : (ohci ? R32(0x3C) : inpw(io + 6)) & 0x7FF; }
+static u32 port_get(unsigned p) { return ehci ? E32(0x44 + p * 4) : ohci ? R32(0x54 + p * 4) : inpw(io + 0x10 + p * 2); }
 
 static void port_reset(unsigned p) {
 	u32 t = ticks();
@@ -232,6 +311,16 @@ static void port_reset(unsigned p) {
 		check("  enabled after the reset",port_get(p),0x00110103UL);
 		R32(0x54 + p * 4) = 0x001F0000UL;
 		check("  changes cleared",port_get(p),0x00000103UL);
+	}
+	else if (ehci) {
+		check("port: connected, power, change",port_get(p),0x1803);
+		E32(0x44 + p * 4) = 0x1100;
+		check("  in reset",port_get(p),0x1103);
+		wait_ticks(1);
+		E32(0x44 + p * 4) = 0x1000;
+		check("  enabled after the reset",port_get(p),0x1007);
+		E32(0x44 + p * 4) = 0x1006;
+		check("  changes cleared",port_get(p),0x1005);
 	}
 	else {
 		check("port: connected, D+, change",port_get(p),0x0093);
@@ -306,23 +395,25 @@ static u32 sense(unsigned addr) {
 	return ((u32)(buf[2] & 15) << 16) | ((u32)buf[12] << 8) | buf[13];
 }
 
-/* the CD-ROM of the OHCI controller is drive D, the one of the UHCI controller drive E */
+/* the CD-ROM of the OHCI or EHCI controller is drive D, the one of the UHCI controller drive E */
 static void hotplug(void) {
 	char cmd[64];
 	static const u8 tur[6] = { 0 };
 	u32 t0;
 
-	sprintf(cmd,"imgmount -u %c >NUL",ohci ? 'd' : 'e');
+	sprintf(cmd,"imgmount -u %c >NUL",first ? 'd' : 'e');
 	seen = 0;
 	system(cmd);
 	for (t0 = ticks(); ticks() - t0 < 4;);
-	check("unplugged: port 2",port_get(1),ohci ? 0x00030100UL : 0x008A);
+	check("unplugged: port 2",port_get(1),ehci ? 0x1002UL : (ohci ? 0x00030100UL : 0x008A));
 	if (ohci) check("  interrupt",(R32(0x0C) >> 6) & 1,1);
+	if (ehci) check("  port change in the status",(E32(0x04) >> 2) & 1,1);
 	check("  a transfer to the drive",command(2,tur,6,NULL,0,0),100);
 	if (ohci) { R32(0x58) = 0x001F0000UL; R32(0x0C) = 0x40; }
+	else if (ehci) { E32(0x48) = 0x1002; E32(0x04) = 0x04; }
 	else outpw(io + 0x12,0x000A);
-	check("  changes cleared",port_get(1),ohci ? 0x100 : 0x80);
-	sprintf(cmd,"imgmount %c c:\\cd%c.iso -t iso -usb %c:2 >NUL",ohci ? 'd' : 'e',ohci ? '1' : '2',ohci ? '1' : '2');
+	check("  changes cleared",port_get(1),ehci ? 0x1000 : (ohci ? 0x100 : 0x80));
+	sprintf(cmd,"imgmount %c c:\\cd%c.iso -t iso -usb %c:2 >NUL",first ? 'd' : 'e',first ? '1' : '2',first ? '1' : '2');
 	system(cmd);
 	enumerate(2);
 }
@@ -339,16 +430,23 @@ static void enumerate(unsigned addr) {
 	memset(buf,0,64);
 	check("device descriptor, 64 bytes asked for",request(addr,0x80,6,0x0100,0,64,buf),OK);
 	check("  length",done_bytes,18);
-	check("  USB 1.1",*(u32 *)buf,0x01100112UL);
+	check(ehci ? "  USB 2.0" : "  USB 1.1",*(u32 *)buf,ehci ? 0x02000112UL : 0x01100112UL);
 	check("nobody at address 0 any more",request(0,0x80,6,0x0100,0,8,buf),NOANSWER);
 	check("configuration descriptor",request(addr,0x80,6,0x0200,0,255,buf),OK);
 	check("  length",done_bytes,32);
 	check("  class: storage, SCSI, bulk-only",(buf[14] | ((u32)buf[15] << 8) | ((u32)buf[16] << 16)),0x500608UL);
+	check("  packet size of the bulk endpoints",*(u16 *)(buf + 22) | ((u32)*(u16 *)(buf + 29) << 16),ehci ? 0x02000200UL : 0x00400040UL);
 	check("string descriptor 2",request(addr,0x80,6,0x0302,0x0409,255,buf),OK);
 	fprintf(lg,"  ");
 	for (n = 2; n < buf[0]; n += 2) fputc(buf[n],lg);
 	fputc('\n',lg);
-	check("device qualifier: STALL",request(addr,0x80,6,0x0600,0,10,buf),STALL);
+	if (ehci) {
+		check("device qualifier",request(addr,0x80,6,0x0600,0,10,buf),OK);
+		check("  length, type, version",*(u32 *)buf,0x0200060AUL);
+		check("configuration for the other speed",request(addr,0x80,6,0x0700,0,255,buf),OK);
+		check("  type, packet size",buf[1] | ((u32)*(u16 *)(buf + 22) << 16),0x00400007UL);
+	}
+	else check("device qualifier: STALL",request(addr,0x80,6,0x0600,0,10,buf),STALL);
 	check("bulk endpoint before SET CONFIGURATION",xfer(addr,1,1,NULL,buf,13),NOANSWER);
 	check("SET CONFIGURATION",request(addr,0x00,9,1,0,0,NULL),OK);
 	check("GET CONFIGURATION",ask(addr,0x80,8,0,1),0x100);
@@ -435,7 +533,7 @@ static void both(void) {
 	unsigned bad = 0, n = 0;
 	char name[] = "READ0.TXT";
 	FILE *f;
-	name[4] = ohci ? 'O' : 'U';
+	name[4] = first ? 'O' : 'U';
 	if ((f = fopen(name,"w")) != NULL) fclose(f);	/* usbtest.py waits for it */
 	for (t0 = ticks(); ticks() - t0 < 73 && bad < 3; n++) {
 		if (n % 4 == 3) {
@@ -452,7 +550,7 @@ static void both(void) {
 	check("4 s of reads: errors",bad,0);
 	t0 = bytes / 4015u; /* 73 ticks */
 	fprintf(lg,"  %u commands, %lu KB/s\n",n,t0);
-	if (t0 < 100 || t0 > 1300) { fprintf(lg,"  WRONG\n"); ok = 0; }
+	if (t0 < 100 || (!ehci && t0 > 1300) || (ehci && t0 < 2000)) { fprintf(lg,"  WRONG\n"); ok = 0; }
 }
 
 /* ---- the tablet, address 4 ---- */
@@ -521,10 +619,10 @@ static void tablet(void) {
 	check("SET CONFIGURATION",request(4,0x00,9,1,0,0,NULL),OK);
 	check("SET IDLE 40 ms",request(4,0x21,10,0x0A00,0,0,NULL),OK);
 	check("  GET IDLE",ask(4,0xA1,2,0,1),0x0A00);
-	t0 = R32(0x3C);
+	t0 = frame();
 	for (i = 0; i < 5; i++) if ((report() & 0xFF00FFUL) != 0x60000UL) break; /* it may not know a position yet */
 	check("5 reports without a change",i,5);
-	t0 = (R32(0x3C) - t0) & 0xFFFF;
+	t0 = (frame() - t0) & 0x7FF;
 	fprintf(lg,"  after %lu ms\n",t0);
 	check("  about 200 ms",t0 >= 160 && t0 < 400,1);
 	check("SET IDLE 0",request(4,0x21,10,0,0,0,NULL),OK);
@@ -553,26 +651,59 @@ static void tablet(void) {
 static int controller(unsigned devfn) {
 	union REGS r;
 	u32 bar, t0, a, b;
-	const unsigned reg = ohci ? 0x10 : 0x20;
+	const unsigned reg = first ? 0x10 : 0x20;
 	unsigned i;
 
 	bar = cfg_read(devfn,reg);
 	irq_line = (int)(cfg_read(devfn,0x3C) & 0xFF);
-	fprintf(lg,"---- device %u: %s, registers at %08lxh, IRQ %d\n",devfn >> 3,ohci ? "OHCI" : "UHCI",bar,irq_line);
+	fprintf(lg,"---- device %u: %s, registers at %08lxh, IRQ %d\n",devfn >> 3,ehci ? "EHCI" : (ohci ? "OHCI" : "UHCI"),bar,irq_line);
 	check("interrupt pin",(cfg_read(devfn,0x3C) >> 8) & 0xFF,1);
 	cfg_write(devfn,reg,0xFFFFFFFFUL);
-	check("BAR size mask",cfg_read(devfn,reg),ohci ? 0xFFFFF000UL : 0x0000FFE1UL);
+	check("BAR size mask",cfg_read(devfn,reg),first ? 0xFFFFF000UL : 0x0000FFE1UL);
 	cfg_write(devfn,reg,bar);
 	memset(toggles,0,sizeof(toggles));
 	memset(hcca,0,4096);
 	irqs = other_irqs = 0;
 
-	if (ohci) {
+	if (first) {
 		memset(&r,0,sizeof(r));
 		r.w.ax = 0x800; r.w.bx = (u16)(bar >> 16); r.w.cx = (u16)bar; r.w.si = 0; r.w.di = 0x1000;
 		int386(0x31,&r,&r);
 		if (r.w.cflag) { fprintf(lg,"cannot map the registers\n"); return 0; }
 		mm = (volatile u8 *)(((u32)r.w.bx << 16) | r.w.cx);
+	}
+	if (ehci) {
+		volatile u32 *head = (volatile u32 *)lists;
+		check("USB release, frame length",cfg_read(devfn,0x60) & 0xFFFF,0x2020);
+		check("EHCI version, capability length",R32(0),0x01000020UL);
+		check("ports, no companion controllers",R32(4),4);
+		E32(0) = 2;
+		for (t0 = ticks(); (E32(0) & 2) && ticks() - t0 < 18;);
+		check("after the reset: command",E32(0),0x00080000UL);
+		check("  status: halted",E32(4),0x1000);
+		check("  a port is not this controller's yet",port_get(0),0x3000);
+		for (i = 0; i < 1024; i++) ((u32 *)hcca)[i] = 1;
+		for (i = 0; i < 12; i++) head[i] = 0;
+		head[0] = (u32)head | 2; head[1] = 0xA000UL; head[2] = 0x40000000UL;
+		head[4] = 1; head[5] = 1; head[6] = 0x40;
+		E32(0x14) = (u32)hcca; E32(0x18) = (u32)lists; E32(0x0C) = 0;
+		check("  frame list, ring",E32(0x14) == (u32)hcca && E32(0x18) == (u32)lists,1);
+		E32(0x04) = 0x3F;
+		E32(0x08) = 0x23;
+		E32(0x00) = 0x00010031UL;
+		E32(0x40) = 1;
+		check("runs, both schedules",E32(0x04) & 0xF000,0xC000);
+		check("  a port changed",E32(0x04) & 0x3F,0x04);
+		E32(0x04) = 0x04;
+		wait_ticks(1); t0 = frame(); wait_ticks(4); b = (frame() - t0) & 0x7FF;
+		fprintf(lg,"%lu frames in 4 ticks\n",b);
+		check("  about 220",b > 150 && b < 235,1);
+		wait_ticks(16);
+		check("  the frame list started again",E32(0x04) & 0x08,0x08);
+		E32(0x04) = 0x08;
+		check("port 3: nothing there",port_get(2),0x1000);
+	}
+	else if (ohci) {
 		check("HcRevision",R32(0),0x10);
 		R32(0x34) = 0x27782EDFUL;
 		R32(0x08) = 1;
@@ -625,10 +756,10 @@ static int controller(unsigned devfn) {
 	hotplug();
 	cdrom();
 	fflush(lg);
-	if (ohci) tablet();
+	if (first) tablet();
 	fflush(lg);
 	both();
-	if (ohci) check("the tablet keeps its idle rate",ask(4,0xA1,2,0,1),0x3200);
+	if (first) check("the tablet keeps its idle rate",ask(4,0xA1,2,0,1),0x3200);
 	if (ohci) {
 		R32(0x58) = 4; check("suspend port 2",port_get(1),0x107);
 		R32(0x58) = 8;
@@ -637,6 +768,16 @@ static int controller(unsigned devfn) {
 		R32(0x14) = 0xFFFFFFFFUL;
 		R32(0x04) = 0;
 		check("bus reset: the ports are off",port_get(0) & 0x103,0x101);
+	}
+	else if (ehci) {
+		E32(0x48) = 0x1084; check("suspend port 2",port_get(1),0x1085);
+		E32(0x48) = 0x10C4; check("  resume",port_get(1),0x10C5);
+		E32(0x48) = 0x1004; check("  resumed",port_get(1),0x1005);
+		E32(0x08) = 0;
+		E32(0x00) &= ~1UL;
+		for (t0 = ticks(); !(E32(0x04) & 0x1000) && ticks() - t0 < 18;);
+		check("stopped",E32(0x04) & 0xF000,0x1000);
+		E32(0x40) = 0; check("  the ports given back",port_get(1),0x3000);
 	}
 	else {
 		outpw(io,0);
@@ -662,8 +803,8 @@ int main(void) {
 
 	for (devfn = 0; devfn < 256; devfn += 8) {
 		const u32 cls = cfg_read(devfn,0x08) >> 8;
-		if (cls != 0x0C0300UL && cls != 0x0C0310UL) continue;
-		ohci = cls == 0x0C0310UL;
+		if (cls != 0x0C0300UL && cls != 0x0C0310UL && cls != 0x0C0320UL) continue;
+		ohci = cls == 0x0C0310UL; ehci = cls == 0x0C0320UL; first = ohci || ehci;
 		irq_line = (int)(cfg_read(devfn,0x3C) & 0xFF);
 		vec = irq_line < 8 ? 0x08 + irq_line : 0x70 + irq_line - 8;
 		old = _dos_getvect(vec);
@@ -673,7 +814,7 @@ int main(void) {
 		if (irq_line >= 8) { outp(0xA1,m2 & ~(1u << (irq_line - 8))); outp(0x21,m1 & ~0x04u); }
 		else outp(0x21,m1 & ~(1u << irq_line));
 		_enable();
-		if (controller(devfn)) found |= ohci ? 1 : 2;
+		if (controller(devfn)) found |= first ? 1 : 2;
 		_disable();
 		outp(0x21,m1); outp(0xA1,m2);
 		_dos_setvect(vec,old);
