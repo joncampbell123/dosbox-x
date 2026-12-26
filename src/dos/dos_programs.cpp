@@ -43,6 +43,7 @@
 #include "ide.h"
 #include "scsi.h"
 #include "ahci.h"
+#include "usb.h"
 #include "cpu.h"
 #include "callback.h"
 #include "cdrom.h"
@@ -750,6 +751,11 @@ void MenuBrowseImageFile(char drive, bool arc, bool boot, bool multiple, const s
 		const int port = SATA_ParsePort(dev_spec_opts);
 		str = dev_spec + ":" + dev_spec_opts;
 		if (port >= 0 && IDE_is_CDROM(IDE_SATA_INDEX(port),false)) cdromreplace = true;
+	}
+	else if (dev_spec == "usb") {
+		const int place = USB_ParsePort(dev_spec_opts);
+		str = dev_spec + ":" + dev_spec_opts;
+		if (place >= 0 && IDE_is_CDROM(IDE_USB_INDEX(place),false)) cdromreplace = true;
 	}
 	else {
 		return;
@@ -6046,6 +6052,13 @@ class IMGMOUNT : public Program {
 						WriteOut("Unable to detach SATA device\n");
 					}
 				}
+				else if (device_spec == "usb") {
+					const int place = USB_ParsePort(device_spec_opts);
+					if (place < 0 || !IDE_CDROM_Detach(IDE_USB_INDEX(place),false)) {
+						LOG_MSG("Unable to detach USB device");
+						WriteOut("Unable to detach USB device\n");
+					}
+				}
 
 				if (!cmd->ExistsCommand(2)) return;
 			}
@@ -6196,6 +6209,35 @@ class IMGMOUNT : public Program {
 				}
 			}
 
+			std::string usbattach;
+
+			/* DOSBox-X: "-usb" attaches a CD-ROM or hard disk to this port of a USB controller ([usb1], [usb2] section) */
+			if (cmd->FindString("-usb",usbattach,true)) {
+				const int place = USB_ParsePort(usbattach);
+				if (type != "iso" && type != "hdd") {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_TYPES"));
+					return;
+				}
+				if (!scsiattach.empty() || !sataattach.empty()) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_ONLY"));
+					return;
+				}
+				if (!USB_ControllerPresent()) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_NO_CONTROLLER"));
+					return;
+				}
+				if (place < 0) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_BAD_PORT"));
+					return;
+				}
+				ide_index = IDE_USB_INDEX(place);
+				ide_slave = false;
+				if (!opt_replace && IDE_controller_occupied(ide_index,ide_slave)) {
+					WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_PORT_USED"),usbattach.c_str());
+					return;
+				}
+			}
+
 			//if floppy, don't attach to ide controller
 			//if cdrom, file system is iso
 			if (type=="floppy") {
@@ -6288,7 +6330,7 @@ class IMGMOUNT : public Program {
 						if (!strcasecmp(ext, ".iso")||!strcasecmp(ext, ".cue")||!strcasecmp(ext, ".bin")||!strcasecmp(ext, ".chd")||!strcasecmp(ext, ".mdf")||!strcasecmp(ext, ".gog")||!strcasecmp(ext, ".ins")||!strcasecmp(ext, ".ccd")||!strcasecmp(ext, ".inst")) {
 							type="iso";
 							fstype="iso";
-							if(scsiattach.empty() && sataattach.empty() && (ide_index < 0 || ideattach == "auto")) {
+							if(scsiattach.empty() && sataattach.empty() && usbattach.empty() && (ide_index < 0 || ideattach == "auto")) {
 								if(!IDE_controller_occupied(1, false)) { // check if secondary master is already occupied
 									ide_index = 1;
 									ide_slave = false;
@@ -6309,6 +6351,10 @@ class IMGMOUNT : public Program {
 			}
 			if (type == "hdd" && drive < 0 && device_spec == "sata") {
 				WriteOut(MSG_Get("PROGRAM_IMGMOUNT_SATA_HDD_DRIVE"));
+				return;
+			}
+			if (type == "hdd" && drive < 0 && device_spec == "usb") {
+				WriteOut(MSG_Get("PROGRAM_IMGMOUNT_USB_HDD_DRIVE"));
 				return;
 			}
 
@@ -7690,6 +7736,10 @@ class IMGMOUNT : public Program {
 				else if (device_spec == "sata") {
 					const int port = SATA_ParsePort(device_spec_opts);
 					ok = port >= 0 && IDE_CDROM_Attach(IDE_SATA_INDEX(port),false,cds,opt_replace);
+				}
+				else if (device_spec == "usb") {
+					const int place = USB_ParsePort(device_spec_opts);
+					ok = place >= 0 && IDE_CDROM_Attach(IDE_USB_INDEX(place),false,cds,opt_replace);
 				}
 				else {
 					ok = false;
@@ -11108,6 +11158,12 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_IMGMOUNT_SATA_NO_CONTROLLER","There is no SATA controller. Set the type in the [sata] section of the configuration.\n");
     MSG_Add("PROGRAM_IMGMOUNT_SATA_BAD_PORT","The SATA port of a drive is 0 to %u.\n");
     MSG_Add("PROGRAM_IMGMOUNT_SATA_PORT_USED","SATA port %u is in use already.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_TYPES","Only CD-ROM and hard disk images can be attached to a USB controller.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_ONLY","A drive is attached to only one of the SCSI host adapter, the SATA controller and a USB controller.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_HDD_DRIVE","A hard disk on a USB controller needs a drive letter or number too: IMGMOUNT 2 image -fs none -usb 1:1\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_NO_CONTROLLER","There is no USB controller. Set the type in the [usb1] or [usb2] section of the configuration.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_BAD_PORT","There is no such USB port. It is given as controller:port, both from 1, for example 1:2.\n");
+    MSG_Add("PROGRAM_IMGMOUNT_USB_PORT_USED","USB port %s is in use already.\n");
     MSG_Add("PROGRAM_IMGMOUNT_ALREADY_MOUNTED_NUMBER","Drive number %d already mounted.\n");
     MSG_Add("PROGRAM_IMGMOUNT_CANT_CREATE","Cannot create drive from file.\n");
     MSG_Add("PROGRAM_IMGMOUNT_CANT_CREATE_PHYSFS","Cannot create PhysFS drive.\n");
@@ -11145,7 +11201,7 @@ void DOS_SetupPrograms(void) {
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-ro] [-t floppy] [-fs fat] [-size ss,s,h,c]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-ro] [-t hdd] [-fs fat] [-size ss,s,h,c] [-ide controller]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdriveNum\033[0m \033[36;1mfile\033[0m [-ro] [-fs none] [-size ss,s,h,c] [-reservecyl #]\n"
-        "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-t iso] [-fs iso] [-scsi id|-sata port]\n"
+        "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m \033[36;1mfile\033[0m [-t iso] [-fs iso] [-scsi id|-sata port|-usb port]\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m [-t floppy] -bootcd cdDrive (or -el-torito cdDrive)\n"
         "\033[32;1mIMGMOUNT\033[0m \033[37;1mdrive\033[0m -t ram -size size\n"
         "\033[32;1mIMGMOUNT\033[0m -u \033[37;1mdrive|driveNum\033[0m (or \033[32;1mIMGMOUNT\033[0m \033[37;1mdrive|driveNum\033[0m \033[36;1mfile\033[0m [options] -u)\n"
@@ -11161,6 +11217,7 @@ void DOS_SetupPrograms(void) {
         " -ide controller     Specify IDE controller (1m, 1s, 2m, 2s) to mount drive.\n"
         " -scsi id            Attach a CD-ROM or hard disk image to the SCSI adapter with this ID (0-6).\n"
         " -sata port          Attach a CD-ROM or hard disk image to this port (0-5) of the SATA controller.\n"
+        " -usb port           Attach a CD-ROM or hard disk image to this port of a USB controller, 1:1 to 2:8.\n"
         " -size size|ss,s,h,c Specify the size in KB, or sector size and CHS geometry.\n"
         " -bootcd cdDrive     Specify the CD drive to load the bootable floppy from.\n"
         " -o partidx=#        Specify a hard disk partition number to mount as drive.\n"

@@ -36,6 +36,7 @@
 #include "ide.h"
 #include "scsi.h"
 #include "ahci.h"
+#include "usb.h"
 #include "menu.h"
 #include "mixer.h"
 #include "timer.h"
@@ -136,8 +137,8 @@ static Bitu ide_baseio_r(Bitu port,Bitu iolen);
 bool GetMSCDEXDrive(unsigned char drive_letter,CDROM_Interface **_cdrom);
 bool IDE_CDROM_Eject(int index,bool slave);
 
-/* the IDE controllers, then those of the SCSI bus (scsi.h) and the SATA ports (ahci.h) */
-#define MAX_DRIVE_CONTROLLERS   (MAX_IDE_CONTROLLERS + IDE_SCSI_CONTROLLERS + SATA_MAX_PORTS)
+/* the IDE controllers, then those of the SCSI bus (scsi.h), the SATA ports (ahci.h) and the USB ports (usb.h) */
+#define MAX_DRIVE_CONTROLLERS   (MAX_IDE_CONTROLLERS + IDE_SCSI_CONTROLLERS + SATA_MAX_PORTS + IDE_USB_CONTROLLERS)
 
 enum IDEDeviceType {
     IDE_TYPE_NONE,
@@ -815,13 +816,21 @@ public:
     int ata_level() const { return ata_standard != 0 ? ata_standard : (has_pcibus_enable() ? 8 : 3); }
     /* PCI bus master IDE function (DMA), NULL if there is none */
     class IDEBusMaster *bm = NULL;
-    /* SCSI host adapter, if this is a part of a SCSI bus: the drives report to it, there are no IDE registers */
+    /* SCSI host adapter, if this is a part of a SCSI bus, or USB controller, if it is one of its ports: the drives report
+     * to it, there are no IDE registers */
     SCSIHost *scsi = NULL;
-    unsigned int scsi_id(const IDEDevice *dev) const { return (interface_index - MAX_IDE_CONTROLLERS) * 2u + (dev->slave ? 1u : 0u); }
+    bool usb() const { return interface_index >= IDE_USB_FIRST; }
+    unsigned int scsi_id(const IDEDevice *dev) const {
+        if (usb()) return USB_DRIVE_ID(interface_index - IDE_USB_FIRST);
+        return (interface_index - MAX_IDE_CONTROLLERS) * 2u + (dev->slave ? 1u : 0u);
+    }
     /* SATA controller, if this is one of its ports: the drive reports to it, there are no IDE registers */
     SATAHost *sata = NULL;
     unsigned int sata_port() const { return interface_index - (unsigned int)IDE_SATA_FIRST; }
-    void drive_changed() { if (sata != NULL) sata->DriveChanged(sata_port()); }
+    void drive_changed() {
+        if (sata != NULL) sata->DriveChanged(sata_port());
+        else if (usb() && scsi != NULL) scsi->TargetChanged(USB_DRIVE_ID(interface_index - IDE_USB_FIRST));
+    }
     void bm_request(IDEDevice *dev);    /* the device has DMA data ready, or wants data */
     void bm_device_irq();               /* a device on this channel raised its interrupt */
     int cd_tray_time;
@@ -848,6 +857,7 @@ static IDEController* idecontroller[MAX_DRIVE_CONTROLLERS]={};
 
 /* where a drive is, for messages */
 static std::string drive_place(int index,bool slave) {
+    if (index >= IDE_USB_FIRST) return "USB port " + std::to_string((index - IDE_USB_FIRST) / USB_MAX_PORTS + 1) + ":" + std::to_string((index - IDE_USB_FIRST) % USB_MAX_PORTS + 1);
     if (index >= IDE_SATA_FIRST) return "SATA port " + std::to_string(index - IDE_SATA_FIRST);
     if (index >= MAX_IDE_CONTROLLERS) return "SCSI ID " + std::to_string((index - MAX_IDE_CONTROLLERS) * 2 + (slave ? 1 : 0));
     return std::string("IDE ") + ideslot[index] + " " + master_slave[slave ? 1 : 0];
@@ -10442,6 +10452,7 @@ void SCSIDiskDevice::scsi_command(const uint8_t *c) {
             xfer[2] = xfer[3] = 0x02; /* SCSI-2 */
             xfer[4] = 31;
             memcpy(&xfer[8],id,28);
+            if (controller->usb()) memcpy(&xfer[16],"USB ",4);
             data_in(c[4]);
             return;
         }
@@ -10496,22 +10507,26 @@ void SCSIDiskDevice::scsi_command(const uint8_t *c) {
  * SCSI bus (scsi.h): packet commands from a SCSI host adapter
  * ------------------------------------------------------------------------------------------ */
 
+/* where the drive with this ID is: on the SCSI bus, or on a USB port (usb.h) */
+static unsigned int scsi_drive_pk(unsigned int id) {
+    if (id >= SCSI_MAX_TARGETS) return IDEEventPack(IDE_USB_FIRST + id - SCSI_MAX_TARGETS,0).get();
+    return IDEEventPack(MAX_IDE_CONTROLLERS + id / 2u,id & 1u).get();
+}
+
+static IDEDevice *scsi_device(unsigned int id) {
+    const IDEEventPack at(scsi_drive_pk(id));
+    IDEController *c = at.interface() < MAX_DRIVE_CONTROLLERS ? idecontroller[at.interface()] : NULL;
+    return c != NULL ? c->device[at.device()] : NULL;
+}
+
 static IDEATAPICDROMDevice *scsi_drive(unsigned int id) {
-    if (id >= SCSI_MAX_TARGETS) return NULL;
-    IDEController *c = idecontroller[MAX_IDE_CONTROLLERS + id / 2u];
-    IDEDevice *dev = c != NULL ? c->device[id & 1u] : NULL;
+    IDEDevice *dev = scsi_device(id);
     return (dev != NULL && dev->type == IDE_TYPE_CDROM) ? static_cast<IDEATAPICDROMDevice*>(dev) : NULL;
 }
 
 static SCSIDiskDevice *scsi_disk(unsigned int id) {
-    if (id >= SCSI_MAX_TARGETS) return NULL;
-    IDEController *c = idecontroller[MAX_IDE_CONTROLLERS + id / 2u];
-    IDEDevice *dev = c != NULL ? c->device[id & 1u] : NULL;
+    IDEDevice *dev = scsi_device(id);
     return (dev != NULL && dev->type == IDE_TYPE_HDD) ? static_cast<SCSIDiskDevice*>(dev) : NULL;
-}
-
-static unsigned int scsi_drive_pk(unsigned int id) {
-    return IDEEventPack(MAX_IDE_CONTROLLERS + id / 2u,id & 1u).get();
 }
 
 void IDE_SCSI_CreateBus(Section *settings,SCSIHost *host) {
@@ -10525,6 +10540,24 @@ void IDE_SCSI_DestroyBus(void) {
         if (idecontroller[MAX_IDE_CONTROLLERS + i] != NULL) {
             delete idecontroller[MAX_IDE_CONTROLLERS + i];
             idecontroller[MAX_IDE_CONTROLLERS + i] = NULL;
+        }
+    }
+}
+
+void IDE_USB_CreatePorts(Section *settings,SCSIHost *host,unsigned int controller,unsigned int ports) {
+    IDE_USB_DestroyPorts(controller);
+    for (unsigned int i=0;i < ports && i < USB_MAX_PORTS;i++) {
+        const unsigned int n = IDE_USB_FIRST + controller * USB_MAX_PORTS + i;
+        idecontroller[n] = new IDEController(settings,(unsigned char)n,host,NULL);
+    }
+}
+
+void IDE_USB_DestroyPorts(unsigned int controller) {
+    for (unsigned int i=0;i < USB_MAX_PORTS;i++) {
+        const unsigned int n = IDE_USB_FIRST + controller * USB_MAX_PORTS + i;
+        if (idecontroller[n] != NULL) {
+            delete idecontroller[n];
+            idecontroller[n] = NULL;
         }
     }
 }
@@ -11165,7 +11198,7 @@ private:
                 if (ide_busmaster != NULL && key == busMasterKey()) { IDE_StateBusMaster(bs,*ide_busmaster); ok = true; }
             }
             if (!ok) LOG_MSG("IDE: the save state has a %s (%s) that this machine does not have like that, its state is not loaded",
-                what,i < MAX_IDE_CONTROLLERS ? ideslot[i] : (i < IDE_SATA_FIRST ? "SCSI bus" : "SATA port"));
+                what,i < MAX_IDE_CONTROLLERS ? ideslot[i] : (i < IDE_SATA_FIRST ? "SCSI bus" : (i < IDE_USB_FIRST ? "SATA port" : "USB port")));
             else if (!bs.good()) LOG_MSG("IDE: the save state of the %s is damaged",what);
         }
         if (!s.good()) LOG_MSG("IDE: the save state is damaged, IDE state not complete");

@@ -612,6 +612,15 @@
     <ClCompile Include="..\src\hardware\ahci.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\usb.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\usb_ohci.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\usb_uhci.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\voodoo.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -2368,6 +2377,9 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\ahci.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\usb.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\informational.h">

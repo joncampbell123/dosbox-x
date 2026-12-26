@@ -218,6 +218,16 @@ Next version:
     release the BIOS hard disk with the same index (D: and hard disk 3,
     for example). If another drive letter used that disk, DOSBox-X
     crashed at the next access to it.
+  - [AI] USB emulation: up to two host controllers on the PCI bus, set
+    up in the new sections [usb1] and [usb2] with type=uhci (Intel
+    PIIX4) or type=ohci (NEC, with up to 8 ports). IMGMOUNT attaches
+    CD-ROM and hard disk images to their ports as USB storage devices
+    with -usb <controller>:<port>, for example -usb 1:2, and they can be
+    plugged in and unplugged while the guest runs. Windows ME, XP and 7
+    and Linux find the controllers and the drives with the drivers that
+    they come with. Windows 98 only comes with a driver for the
+    controllers. Speeds are those of USB 1.1, about 1 MB per second. It
+    needs the PCI bus emulation (enable pci bus=true).
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

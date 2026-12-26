@@ -45,6 +45,8 @@ public:
 	/* the drive left the busy phase. Called from inside the drive's command execution: the host adapter looks at the
 	 * phase later, from an event of its own */
 	virtual void TargetReady(unsigned int id) = 0;
+	/* a drive was attached or detached: only a USB port notices */
+	virtual void TargetChanged(unsigned int id) { (void)id; }
 };
 
 /* ide.cpp: the bus with its drives, for the host adapter */

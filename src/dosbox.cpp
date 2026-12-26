@@ -6161,6 +6161,55 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool->Set_help("The \"hard disk\" settings are those of the [ide] sections, for the hard disks on the SATA ports.");
     secprop->Add_int("hard disk rpm",Property::Changeable::WhenIdle,0);
 
+    /* USB host controllers */
+    for (unsigned int usb=0;usb < 2;usb++) {
+        secprop=control->AddSection_prop(usb == 0 ? "usb1" : "usb2",&Null_Init,false);
+
+        Pstring = secprop->Add_string("type",Property::Changeable::OnlyAtStart,"none");
+        {
+            const char* usbtypes[] = { "none", "uhci", "ohci", nullptr };
+            Pstring->Set_values(usbtypes);
+            Pstring->SetBasic(true);
+        }
+        Pstring->Set_help("USB host controller to emulate. IMGMOUNT attaches CD-ROM and hard disk images to it as USB storage devices\n"
+                "with -usb, the number of the controller (1 for [usb1], 2 for [usb2]) and that of the port, from 1: -usb 1:2\n"
+                "  none: no USB controller.\n"
+                "  uhci: USB 1.1, as in the Intel PIIX4, with 2 ports. The guest's driver has more work with it.\n"
+                "  ohci: USB 1.1, NEC uPD9210, with up to 8 ports.\n"
+                "USB 1.1 moves about 1 MB per second. Windows ME, 2000 and later and Linux come with the drivers, Windows 98 only\n"
+                "with those of the controllers, not with one for storage devices. Needs the PCI bus (enable pci bus in the\n"
+                "[dosbox] section). Not available in PC-98 mode.");
+
+        Pint = secprop->Add_int("ports",Property::Changeable::OnlyAtStart,2);
+        Pint->SetMinMax(1,8);
+        Pint->Set_help("Number of USB ports, for one device each. uhci: at most 2.");
+
+        Pint = secprop->Add_int("irq",Property::Changeable::OnlyAtStart,11);
+        {
+            const char* usbirqs[] = { "5", "9", "10", "11", "12", "14", "15", nullptr };
+            Pint->Set_values(usbirqs);
+            Pint->SetBasic(true);
+        }
+        Pint->Set_help("IRQ of the USB controller. It can share it with other PCI devices.");
+
+        Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,usb == 0 ? 0xD400 : 0xD420);
+        Phex->Set_help("uhci: I/O base of the 32 registers. The guest can move them.");
+
+        Phex = secprop->Add_hex("membase",Property::Changeable::OnlyAtStart,usb == 0 ? 0xF0110000 : 0xF0111000);
+        Phex->Set_help("ohci: memory address of the registers. The guest can move them.");
+
+        Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0);
+        Pint->Set_help("The \"cd-rom\" settings are those of the [ide] sections, for the CD-ROM drives on the USB ports.");
+        secprop->Add_int("cd-rom spindown timeout",Property::Changeable::WhenIdle,0);
+        secprop->Add_int("cd-rom insertion delay",Property::Changeable::WhenIdle,0);
+        secprop->Add_bool("cd-rom instant mode",Property::Changeable::WhenIdle,false);
+        secprop->Add_int("cd-rom max speed",Property::Changeable::WhenIdle,0);
+        secprop->Add_int("cd-rom tray time",Property::Changeable::WhenIdle,0);
+        Pbool = secprop->Add_bool("hard disk instant mode",Property::Changeable::WhenIdle,false);
+        Pbool->Set_help("The \"hard disk\" settings are those of the [ide] sections, for the hard disks on the USB ports.");
+        secprop->Add_int("hard disk rpm",Property::Changeable::WhenIdle,0);
+    }
+
     /* floppy controller emulation options and setup */
     secprop=control->AddSection_prop("fdc, primary",&Null_Init,false);
 

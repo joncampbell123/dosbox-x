@@ -1,0 +1,586 @@
+/* USBTEST: test of the USB host controllers and of the storage devices on them under DOS, for DOSBox-X's [usb1] and [usb2].
+ *
+ * Expects what usbtest.py sets up: an OHCI and a UHCI controller, each with a hard disk on port 1 whose sectors have their
+ * number in each dword (plus the dword's index << 24), and a CD-ROM on port 2 with the same per 2048 byte sector.
+ *
+ *   - PCI configuration, controller registers, reset and suspend, frame counter, ports: connected, reset, enabled
+ *   - control transfers: SET ADDRESS, descriptors, short answers, GET STATUS, requests that are not supported (STALL)
+ *   - a device address that nobody listens to
+ *   - bulk-only transport: INQUIRY, REQUEST SENSE, READ CAPACITY, reads and writes, short data, halted endpoints, a command
+ *     that fails, the host and the drive disagreeing (phase error), invalid command wrapper, reset recovery
+ *   - unplugging the CD-ROM drive (IMGMOUNT -u) and plugging it in again
+ *   - 4 seconds of reads from both drives, all data checked (for save states), with the speed
+ *
+ * Writes USBTEST.LOG (PASSED or FAILED on the last line).
+ *
+ * Build (Open Watcom, 32 bit code because the OHCI registers are above 1 MB): wcl386 -bt=dos -l=causeway usbtest.c */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <conio.h>
+#include <dos.h>
+#include <i86.h>
+
+typedef unsigned long u32;
+typedef unsigned short u16;
+typedef unsigned char u8;
+
+#define BUFSIZE		0x10000UL
+#define MAXTD		600
+
+enum { OK = 0, STALL = 1, NOANSWER = 2, TIMEOUT = 3 };
+
+static FILE *lg;
+static int ohci, irq_line, ok = 1, ports_n;
+static volatile unsigned irqs, other_irqs;
+static volatile u32 seen;
+static volatile u8 *mm;
+static unsigned io;
+static u8 *hcca, *lists, *buf, *wrap;
+static u8 toggles[8][16][2];
+
+#define R32(o)		(*(volatile u32 *)(mm + (o)))
+
+static u32 cfg_read(unsigned devfn,unsigned reg) {
+	outpd(0xCF8,0x80000000UL | ((u32)devfn << 8) | (reg & 0xFC));
+	return inpd(0xCFC);
+}
+
+static void cfg_write(unsigned devfn,unsigned reg,u32 v) {
+	outpd(0xCF8,0x80000000UL | ((u32)devfn << 8) | (reg & 0xFC));
+	outpd(0xCFC,v);
+}
+
+static u32 ticks(void) { return *((volatile u32 *)0x46C); } /* 55 ms */
+static void wait_ticks(u32 n) { u32 t = ticks(); while (ticks() - t < n); }
+
+static void check(const char *what,u32 got,u32 want) {
+	fprintf(lg,"%-44s %08lxh%s\n",what,got,got == want ? "" : "  WRONG");
+	if (got != want) { fprintf(lg,"%-44s %08lxh\n","  expected",want); ok = 0; }
+}
+
+static void *dos_alloc(u32 bytes,u32 align) {
+	union REGS r;
+	memset(&r,0,sizeof(r));
+	r.w.ax = 0x100; r.w.bx = (u16)((bytes + align + 15u) >> 4);
+	int386(0x31,&r,&r);
+	if (r.w.cflag) return NULL;
+	return (void *)((((u32)r.w.ax << 4) + align - 1u) & ~(align - 1u));
+}
+
+static void __interrupt __far irq_handler(void) {
+	u32 is;
+	if (ohci) {
+		is = R32(0x0C) & R32(0x10) & 0x7F;
+		if (is) R32(0x0C) = is;
+	}
+	else {
+		is = inpw(io + 2) & 0x1F;
+		if (is) outpw(io + 2,(u16)is);
+	}
+	seen |= is;
+	if (is) irqs++;
+	else other_irqs++;
+	if (irq_line >= 8) outp(0xA0,0x20);
+	outp(0x20,0x20);
+}
+
+/* ---- one transfer. dir: 0 = out, 1 = in, setup: control transfer ---- */
+
+static u32 done_bytes;
+
+static int ohci_xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,u8 *mem,u32 len) {
+	volatile u32 *ed = (volatile u32 *)lists, *td = (volatile u32 *)(lists + 0x100);
+	const unsigned head = setup ? 0x20 : 0x28;
+	u32 at = 0, t0, n;
+	unsigned i = 0, r = OK;
+
+#define TD(flags,p,l,more) { td[i * 4] = 0xF0000000UL | (flags); td[i * 4 + 1] = (l) ? (u32)(p) : 0; \
+	td[i * 4 + 2] = (u32)(td + i * 4 + 4); td[i * 4 + 3] = (l) ? (u32)(p) + (l) - 1u : 0; i++; }
+	if (setup) {
+		memcpy(wrap + 0x100,setup,8);
+		TD(0x02E00000UL,wrap + 0x100,8,1)
+		if (len) TD(0x03E40000UL | (dir ? 0x100000UL : 0x80000UL),mem,len,1)
+		TD(0x03000000UL | (len && dir ? 0x80000UL : 0x100000UL),0,0,0)
+	}
+	else for (at = 0; at < len || (len == 0 && at == 0); at += n) {
+		n = len - at < 4096u ? len - at : 4096u;
+		TD((at + n >= len ? 0x40000UL : 0xE00000UL) | (dir ? 0x100000UL : 0x80000UL),mem + at,n,at + n < len)
+		if (len == 0) break;
+	}
+	ed[0] = addr | ((u32)ep << 7) | (64UL << 16);
+	ed[1] = (u32)(td + i * 4);
+	ed[2] = (u32)td | (!setup && toggles[addr][ep][dir] ? 2 : 0);
+	ed[3] = 0;
+	seen = 0;
+	R32(head) = (u32)ed;
+	R32(0x08) = setup ? 2 : 4;
+	R32(0x04) |= setup ? 0x10UL : 0x20UL;
+	for (t0 = ticks(); !(ed[2] & 1) && (ed[2] & ~15UL) != ed[1];) if (ticks() - t0 > 90) { r = TIMEOUT; break; }
+	if (r == OK) { /* the interrupt with the done queue comes later */
+		for (t0 = ticks(); !(seen & 2) && ticks() - t0 < 4;);
+		if (!(seen & 2)) { fprintf(lg,"no done queue interrupt  WRONG\n"); ok = 0; }
+	}
+	R32(0x04) &= ~0x30UL;
+	t0 = R32(0x3C); while (R32(0x3C) == t0);
+	if (ed[2] & 1) {
+		volatile u32 *f = td;
+		while ((u32)(f + 4) < (ed[2] & ~15UL) || (f[0] >> 28) == 0) { if ((f[0] >> 28) != 0) break; f += 4; }
+		n = f[0] >> 28;
+		r = n == 4 ? STALL : (n == 5 ? NOANSWER : 16 + (int)n);
+	}
+	if (!setup) toggles[addr][ep][dir] = (ed[2] & 2) ? 1 : 0;
+	/* what is left of the buffers */
+	done_bytes = 0;
+	for (n = 0; n < i; n++) {
+		u32 start = setup ? (u32)(n == 0 ? wrap + 0x100 : mem) : (u32)mem + n * 4096u, all, left;
+		if (td[n * 4 + 3] == 0 || (setup && n == 0)) continue;
+		all = td[n * 4 + 3] - start + 1u;
+		left = td[n * 4 + 1] ? td[n * 4 + 3] - td[n * 4 + 1] + 1u : 0;
+		done_bytes += all - left;
+	}
+	R32(head) = 0; R32(head + 4) = 0;
+	return r;
+}
+
+static int uhci_xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,u8 *mem,u32 len) {
+	volatile u32 *qh = (volatile u32 *)lists, *td = (volatile u32 *)(lists + 0x100);
+	u32 at, n, t0;
+	unsigned i = 0, t = setup ? 0 : toggles[addr][ep][dir], r = OK, k;
+	const u32 to = ((u32)ep << 15) | ((u32)addr << 8);
+
+#define UTD(pid,p,l,tog,spd) { td[i * 8] = (u32)(td + i * 8 + 8) | 4; td[i * 8 + 1] = 0x18800000UL | (spd); \
+	td[i * 8 + 2] = ((((l) - 1UL) & 0x7FF) << 21) | ((u32)(tog) << 19) | to | (pid); td[i * 8 + 3] = (u32)(p); i++; }
+	if (setup) {
+		memcpy(wrap + 0x100,setup,8);
+		UTD(0x2D,wrap + 0x100,8,0,0)
+		t = 1;
+	}
+	for (at = 0; at < len; at += n) {
+		n = len - at < 64u ? len - at : 64u;
+		UTD(dir ? 0x69 : 0xE1,mem + at,n,t,dir ? 0x20000000UL : 0)
+		t ^= 1;
+	}
+	if (setup) UTD(len && dir ? 0xE1 : 0x69,0,0,1,0)
+	td[(i - 1) * 8] = 1;
+	td[(i - 1) * 8 + 1] |= 0x01000000UL;
+	seen = 0;
+	qh[0] = (u32)qh | 2;	/* round and round */
+	qh[1] = (u32)td;
+again:
+	for (t0 = ticks(); !(qh[1] & 1) && (((volatile u32 *)(qh[1] & ~15UL))[1] & 0x00800000UL);) if (ticks() - t0 > 90) { r = TIMEOUT; break; }
+	if (r == OK && !(qh[1] & 1)) {
+		volatile u32 *f = (volatile u32 *)(qh[1] & ~15UL);
+		if (f[1] & 0x00400000UL) r = (f[1] & 0x00040000UL) ? NOANSWER : STALL;
+		else if (setup && f != td + (i - 1) * 8) {	/* a short packet: on to the status stage */
+			seen = 0;
+			qh[1] = (u32)(td + (i - 1) * 8);
+			goto again;
+		}
+	}
+	if (r != TIMEOUT) {
+		for (t0 = ticks(); !(seen & 3) && ticks() - t0 < 4;);
+		if (!(seen & 3)) { fprintf(lg,"no interrupt  WRONG\n"); ok = 0; }
+	}
+	qh[1] = 1;
+	t0 = inpw(io + 6); while (inpw(io + 6) == t0);
+	qh[0] = 1;
+	done_bytes = 0;
+	t = toggles[addr][ep][dir];
+	for (k = setup ? 1 : 0; k < i - (setup ? 1 : 0); k++) {
+		if (td[k * 8 + 1] & 0x00C00000UL) break;
+		done_bytes += (td[k * 8 + 1] + 1u) & 0x7FF;
+		t ^= 1;
+		if (dir && ((td[k * 8 + 1] + 1u) & 0x7FF) < ((td[k * 8 + 2] >> 21) + 1u)) break;
+	}
+	if (!setup) toggles[addr][ep][dir] = (u8)t;
+	return r;
+}
+
+static int xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,void *mem,u32 len) {
+	return ohci ? ohci_xfer(addr,ep,dir,setup,(u8 *)mem,len) : uhci_xfer(addr,ep,dir,setup,(u8 *)mem,len);
+}
+
+static int request(unsigned addr,u8 type,u8 req,u16 value,u16 index,u16 len,void *mem) {
+	u8 s[8];
+	s[0] = type; s[1] = req; *(u16 *)(s + 2) = value; *(u16 *)(s + 4) = index; *(u16 *)(s + 6) = len;
+	return xfer(addr,0,type >> 7,s,mem,len);
+}
+
+/* a request with a short answer: result | answer << 8 */
+static u32 ask(unsigned addr,u8 type,u8 req,u16 index,u16 len) {
+	u32 r;
+	memset(buf,0,4);
+	r = (u32)request(addr,type,req,0,index,len,buf);
+	return r | (*(u32 *)buf << 8);
+}
+
+/* ---- ports ---- */
+
+static void enumerate(unsigned addr);
+static u32 port_get(unsigned p) { return ohci ? R32(0x54 + p * 4) : inpw(io + 0x10 + p * 2); }
+
+static void port_reset(unsigned p) {
+	u32 t = ticks();
+	if (ohci) {
+		check("port: connected, power, change",port_get(p),0x00010101UL);
+		R32(0x54 + p * 4) = 0x10;
+		check("  in reset",port_get(p),0x00010111UL);
+		while (!(port_get(p) & 0x100000UL) && ticks() - t < 18);
+		check("  enabled after the reset",port_get(p),0x00110103UL);
+		R32(0x54 + p * 4) = 0x001F0000UL;
+		check("  changes cleared",port_get(p),0x00000103UL);
+	}
+	else {
+		check("port: connected, D+, change",port_get(p),0x0093);
+		outpw(io + 0x10 + p * 2,0x0200);
+		wait_ticks(1);
+		check("  in reset",port_get(p),0x0293);
+		outpw(io + 0x10 + p * 2,0x0000);
+		outpw(io + 0x10 + p * 2,0x0006);
+		check("  enabled after the reset",port_get(p),0x0095);
+	}
+}
+
+/* ---- bulk-only transport ---- */
+
+static u32 tag = 0x1234, residue;
+
+static void clear_halt(unsigned addr,unsigned ep,int dir) {
+	if (request(addr,0x02,1,0,(u16)(ep | (dir ? 0x80 : 0)),0,NULL) != OK) { fprintf(lg,"CLEAR FEATURE failed  WRONG\n"); ok = 0; }
+	toggles[addr][ep][dir] = 0;
+}
+
+static int data_result;
+
+/* returns the status of the status wrapper, 100 = something else is wrong */
+static int command(unsigned addr,const u8 *cdb,unsigned cdblen,void *mem,u32 len,int dir) {
+	int r;
+	memset(wrap,0,31);
+	*(u32 *)wrap = 0x43425355UL; *(u32 *)(wrap + 4) = ++tag; *(u32 *)(wrap + 8) = len;
+	wrap[12] = dir ? 0x80 : 0; wrap[14] = (u8)cdblen; memcpy(wrap + 15,cdb,cdblen);
+	if (xfer(addr,2,0,NULL,wrap,31) != OK) return 100;
+	data_result = OK;
+	if (len) {
+		data_result = xfer(addr,dir ? 1 : 2,dir,NULL,mem,len);
+		if (data_result == STALL) clear_halt(addr,dir ? 1 : 2,dir);
+		else if (data_result != OK) return 101;
+	}
+	len = done_bytes;
+	memset(wrap,0,13);
+	r = xfer(addr,1,1,NULL,wrap,13);
+	if (r == STALL) { clear_halt(addr,1,1); r = xfer(addr,1,1,NULL,wrap,13); }
+	if (r != OK || done_bytes != 13 || *(u32 *)wrap != 0x53425355UL || *(u32 *)(wrap + 4) != tag) return 102;
+	residue = *(u32 *)(wrap + 8);
+	done_bytes = len;
+	return wrap[12];
+}
+
+static u32 pattern(u32 sector,u32 dword) { return sector ^ (dword << 24); }
+
+static int good(const void *mem,u32 sector,unsigned count,unsigned size) {
+	const u32 *p = (const u32 *)mem;
+	unsigned i, k;
+	for (i = 0; i < count; i++) for (k = 0; k < size / 4u; k++, p++) if (*p != pattern(sector + i,k)) return 0;
+	return 1;
+}
+
+static void fill(void *mem,u32 sector,unsigned count) {
+	u32 *p = (u32 *)mem;
+	unsigned i, k;
+	for (i = 0; i < count; i++) for (k = 0; k < 128u; k++) *p++ = pattern(sector + i,k);
+}
+
+static int rw(unsigned addr,u8 op,u32 lba,unsigned blocks,unsigned size,void *mem) {
+	u8 c[10] = { 0 };
+	c[0] = op; c[2] = (u8)(lba >> 24); c[3] = (u8)(lba >> 16); c[4] = (u8)(lba >> 8); c[5] = (u8)lba;
+	c[7] = (u8)(blocks >> 8); c[8] = (u8)blocks;
+	return command(addr,c,10,mem,(u32)blocks * size,op == 0x28);
+}
+
+static u32 sense(unsigned addr) {
+	static const u8 c[6] = { 0x03,0,0,0,18,0 };
+	if (command(addr,c,6,buf,18,1) != 0) return 0xFFFFFFFFUL;
+	return ((u32)(buf[2] & 15) << 16) | ((u32)buf[12] << 8) | buf[13];
+}
+
+/* the CD-ROM of the OHCI controller is drive D, the one of the UHCI controller drive E */
+static void hotplug(void) {
+	char cmd[64];
+	static const u8 tur[6] = { 0 };
+	u32 t0;
+
+	sprintf(cmd,"imgmount -u %c >NUL",ohci ? 'd' : 'e');
+	seen = 0;
+	system(cmd);
+	for (t0 = ticks(); ticks() - t0 < 4;);
+	check("unplugged: port 2",port_get(1),ohci ? 0x00030100UL : 0x008A);
+	if (ohci) check("  interrupt",(R32(0x0C) >> 6) & 1,1);
+	check("  a transfer to the drive",command(2,tur,6,NULL,0,0),100);
+	if (ohci) { R32(0x58) = 0x001F0000UL; R32(0x0C) = 0x40; }
+	else outpw(io + 0x12,0x000A);
+	check("  changes cleared",port_get(1),ohci ? 0x100 : 0x80);
+	sprintf(cmd,"imgmount %c c:\\cd%c.iso -t iso -usb %c:2 >NUL",ohci ? 'd' : 'e',ohci ? '1' : '2',ohci ? '1' : '2');
+	system(cmd);
+	enumerate(2);
+}
+
+static u32 rnd_state = 12345;
+static u32 rnd(void) { rnd_state = rnd_state * 1103515245UL + 12345UL; return (rnd_state >> 8) & 0xFFFFFFUL; }
+
+static void enumerate(unsigned addr) {
+	unsigned n;
+	port_reset(addr - 1u);
+	check("first 8 bytes of the device descriptor",request(0,0x80,6,0x0100,0,8,buf),OK);
+	check("  packet size of the control pipe",*(u32 *)(buf + 4),0x40000000UL);
+	check("SET ADDRESS",request(0,0x00,5,(u16)addr,0,0,NULL),OK);
+	memset(buf,0,64);
+	check("device descriptor, 64 bytes asked for",request(addr,0x80,6,0x0100,0,64,buf),OK);
+	check("  length",done_bytes,18);
+	check("  USB 1.1",*(u32 *)buf,0x01100112UL);
+	check("nobody at address 0 any more",request(0,0x80,6,0x0100,0,8,buf),NOANSWER);
+	check("configuration descriptor",request(addr,0x80,6,0x0200,0,255,buf),OK);
+	check("  length",done_bytes,32);
+	check("  class: storage, SCSI, bulk-only",(buf[14] | ((u32)buf[15] << 8) | ((u32)buf[16] << 16)),0x500608UL);
+	check("string descriptor 2",request(addr,0x80,6,0x0302,0x0409,255,buf),OK);
+	fprintf(lg,"  ");
+	for (n = 2; n < buf[0]; n += 2) fputc(buf[n],lg);
+	fputc('\n',lg);
+	check("device qualifier: STALL",request(addr,0x80,6,0x0600,0,10,buf),STALL);
+	check("bulk endpoint before SET CONFIGURATION",xfer(addr,1,1,NULL,buf,13),NOANSWER);
+	check("SET CONFIGURATION",request(addr,0x00,9,1,0,0,NULL),OK);
+	check("GET CONFIGURATION",ask(addr,0x80,8,0,1),0x100);
+	check("GET MAX LUN",ask(addr,0xA1,0xFE,0,1),0);
+	check("SET FEATURE: halt the bulk in endpoint",request(addr,0x02,3,0,0x81,0,NULL),OK);
+	check("  GET STATUS",ask(addr,0x82,0,0x81,2),0x100);
+	check("  the endpoint",xfer(addr,1,1,NULL,buf,13),STALL);
+	clear_halt(addr,1,1);
+}
+
+static void disk(void) {
+	static const u8 inq[6] = { 0x12,0,0,0,36,0 }, inq96[6] = { 0x12,0,0,0,96,0 }, cap[10] = { 0x25 };
+	static const u8 tur[6] = { 0 };
+	u8 c[10];
+	u32 total;
+
+	check("INQUIRY",command(1,inq,6,buf,36,1),0);
+	fprintf(lg,"  %.28s\n",buf + 8);
+	check("  bytes, residue",done_bytes | (residue << 16),36);
+	check("INQUIRY, the host wants 96 bytes",command(1,inq96,6,buf,96,1),0);
+	check("  bytes, residue",done_bytes | (residue << 16),36 | (60UL << 16));
+	check("READ CAPACITY",command(1,cap,10,buf,8,1),0);
+	total = (((u32)buf[0] << 24) | ((u32)buf[1] << 16) | ((u32)buf[2] << 8) | buf[3]) + 1u;
+	fprintf(lg,"  %lu sectors\n",total);
+	check("TEST UNIT READY",command(1,tur,6,NULL,0,0),0);
+
+	memset(buf,0,BUFSIZE);
+	check("READ(10), 64 sectors",rw(1,0x28,1000,64,512,buf),0);
+	check("  bytes",done_bytes,32768UL);
+	check("  data",good(buf,1000,64,512),1);
+	fill(buf,500000UL,40);
+	check("WRITE(10), 40 sectors",rw(1,0x2A,3000,40,512,buf),0);
+	check("  residue",residue,0);
+	memset(buf,0,BUFSIZE);
+	check("  read back, 42 sectors",rw(1,0x28,2999,42,512,buf),0);
+	check("  data",good(buf,2999,1,512) && good(buf + 512,500000UL,40,512) && good(buf + 41 * 512,3040,1,512),1);
+
+	check("read behind the end: command failed",rw(1,0x28,total,1,512,buf),1);
+	check("  the endpoint halted, residue",(u32)data_result | (residue << 8),STALL | (512UL << 8));
+	check("  sense: address out of range",sense(1),0x052100UL);
+	check("write behind the end: command failed",rw(1,0x2A,total,8,512,buf),1);
+	check("  residue",residue,4096);
+	check("  sense",sense(1),0x052100UL);
+
+	/* the host asks for less than the drive has: phase error, reset recovery */
+	memset(c,0,10); c[0] = 0x28; c[4] = 4; c[8] = 2;
+	check("2 sectors, but data for 1: phase error",command(1,c,10,buf,512,1),2);
+	check("  reset recovery",request(1,0x21,0xFF,0,0,0,NULL),OK);
+	clear_halt(1,1,1); clear_halt(1,2,0);
+	check("a read, but the host wants to send",command(1,c,10,buf,1024,0),2);
+	check("  reset recovery",request(1,0x21,0xFF,0,0,0,NULL),OK);
+	clear_halt(1,1,1); clear_halt(1,2,0);
+	memset(wrap,0x55,31);
+	check("invalid command wrapper: accepted",xfer(1,2,0,NULL,wrap,31),OK);
+	check("  bulk in",xfer(1,1,1,NULL,wrap,13),STALL);
+	check("  bulk out",xfer(1,2,0,NULL,wrap,31),STALL);
+	check("  reset recovery",request(1,0x21,0xFF,0,0,0,NULL),OK);
+	clear_halt(1,1,1); clear_halt(1,2,0);
+	check("  next command",rw(1,0x28,7000,8,512,buf),0);
+	check("  data",good(buf,7000,8,512),1);
+}
+
+static void cdrom(void) {
+	static const u8 tur[6] = { 0 }, inq[6] = { 0x12,0,0,0,36,0 };
+	unsigned i;
+	u32 s;
+	check("CD-ROM: INQUIRY",command(2,inq,6,buf,36,1),0);
+	check("  type, removable",buf[0] | ((u32)buf[1] << 8),0x8005);
+	fprintf(lg,"  %.28s\n",buf + 8);
+	for (i = 0; i < 100 && command(2,tur,6,NULL,0,0) != 0; i++) {
+		s = sense(2);
+		if (i < 3) fprintf(lg,"  not ready: %06lx\n",s);
+		wait_ticks(1);
+	}
+	check("TEST UNIT READY",i < 100,1);
+	check("READ(10), 16 blocks",rw(2,0x28,300,16,2048,buf),0);
+	check("  data",good(buf,300,16,2048),1);
+	check("READ(10) behind the end: command failed",rw(2,0x28,0x7F000000UL,1,2048,buf),1);
+	check("  sense",sense(2),0x052100UL);
+}
+
+static void both(void) {
+	u32 t0, bytes = 0, lba;
+	unsigned bad = 0, n = 0;
+	char name[] = "READ0.TXT";
+	FILE *f;
+	name[4] = ohci ? 'O' : 'U';
+	if ((f = fopen(name,"w")) != NULL) fclose(f);	/* usbtest.py waits for it */
+	for (t0 = ticks(); ticks() - t0 < 73 && bad < 3; n++) {
+		if (n % 4 == 3) {
+			lba = 20 + rnd() % 960;
+			if (rw(2,0x28,lba,8,2048,buf) != 0 || !good(buf,lba,8,2048)) bad++;
+			bytes += 16384;
+		}
+		else {
+			lba = 4000 + rnd() % 100000UL;
+			if (rw(1,0x28,lba,60,512,buf) != 0 || !good(buf,lba,60,512)) bad++;
+			bytes += 30720;
+		}
+	}
+	check("4 s of reads: errors",bad,0);
+	t0 = bytes / 4015u; /* 73 ticks */
+	fprintf(lg,"  %u commands, %lu KB/s\n",n,t0);
+	if (t0 < 100 || t0 > 1300) { fprintf(lg,"  WRONG\n"); ok = 0; }
+}
+
+static int controller(unsigned devfn) {
+	union REGS r;
+	u32 bar, t0, a, b;
+	const unsigned reg = ohci ? 0x10 : 0x20;
+	unsigned i;
+
+	bar = cfg_read(devfn,reg);
+	irq_line = (int)(cfg_read(devfn,0x3C) & 0xFF);
+	fprintf(lg,"---- device %u: %s, registers at %08lxh, IRQ %d\n",devfn >> 3,ohci ? "OHCI" : "UHCI",bar,irq_line);
+	check("interrupt pin",(cfg_read(devfn,0x3C) >> 8) & 0xFF,1);
+	cfg_write(devfn,reg,0xFFFFFFFFUL);
+	check("BAR size mask",cfg_read(devfn,reg),ohci ? 0xFFFFF000UL : 0x0000FFE1UL);
+	cfg_write(devfn,reg,bar);
+	memset(toggles,0,sizeof(toggles));
+	memset(hcca,0,4096);
+	irqs = other_irqs = 0;
+
+	if (ohci) {
+		memset(&r,0,sizeof(r));
+		r.w.ax = 0x800; r.w.bx = (u16)(bar >> 16); r.w.cx = (u16)bar; r.w.si = 0; r.w.di = 0x1000;
+		int386(0x31,&r,&r);
+		if (r.w.cflag) { fprintf(lg,"cannot map the registers\n"); return 0; }
+		mm = (volatile u8 *)(((u32)r.w.bx << 16) | r.w.cx);
+		check("HcRevision",R32(0),0x10);
+		R32(0x34) = 0x27782EDFUL;
+		R32(0x08) = 1;
+		for (t0 = ticks(); (R32(0x08) & 1) && ticks() - t0 < 18;);
+		check("after the software reset: suspend",R32(0x04),0xC0);
+		check("  HcFmInterval",R32(0x34),0x2EDF);
+		check("  HcInterruptEnable",R32(0x10),0);
+		ports_n = (int)(R32(0x48) & 0xFF);
+		check("ports",(u32)ports_n,3);
+		R32(0x18) = (u32)hcca; R32(0x34) = 0xA7782EDFUL; R32(0x40) = 0x2A2F;
+		R32(0x20) = R32(0x28) = 0;
+		R32(0x0C) = 0x7F;
+		R32(0x10) = 0x80000002UL;
+		R32(0x04) = 0x83;
+		a = R32(0x38) & 0x3FFF;
+		wait_ticks(1); t0 = R32(0x3C); wait_ticks(4); b = R32(0x3C) - t0;
+		fprintf(lg,"%lu frames in 4 ticks\n",b);
+		check("  about 220",b > 150 && b < 235,1);
+		check("  frame number in the HCCA",*(volatile u16 *)(hcca + 0x80) - R32(0x3C) + 1u < 3u,1);
+		check("  bit times left",a <= 0x2EDF && a > 0,1);
+		check("port 3: nothing there",port_get(2),0x100);
+	}
+	else {
+		io = (unsigned)(bar & 0xFFE0);
+		outpw(io,2);
+		for (t0 = ticks(); (inpw(io) & 2) && ticks() - t0 < 18;);
+		check("after the controller reset: command",inpw(io),0);
+		check("  status: halted",inpw(io + 2),0x20);
+		check("  SOF, port 3",inp(io + 0x0C) | ((u32)inpw(io + 0x14) << 16),0x40);
+		for (i = 0; i < 1024; i++) ((u32 *)hcca)[i] = (u32)lists | 2;
+		((u32 *)lists)[0] = ((u32 *)lists)[1] = 1;
+		outpd(io + 8,(u32)hcca);
+		check("frame list address",inpd(io + 8),(u32)hcca);
+		outpw(io + 6,0);
+		outpw(io + 4,0x0F);
+		outpw(io,0xC1);
+		wait_ticks(1); t0 = inpw(io + 6); wait_ticks(4); b = (inpw(io + 6) - t0) & 0x7FF;
+		fprintf(lg,"%lu frames in 4 ticks\n",b);
+		check("  about 220",b > 150 && b < 235,1);
+		check("  status: runs",inpw(io + 2),0);
+		ports_n = 2;
+	}
+	enumerate(1);
+	enumerate(2);
+	fflush(lg);
+	disk();
+	fflush(lg);
+	cdrom();
+	fflush(lg);
+	hotplug();
+	cdrom();
+	fflush(lg);
+	both();
+	if (ohci) {
+		R32(0x58) = 4; check("suspend port 2",port_get(1),0x107);
+		R32(0x58) = 8;
+		for (t0 = ticks(); (port_get(1) & 4) && ticks() - t0 < 18;);
+		check("  resumed",port_get(1),0x40103UL);
+		R32(0x14) = 0xFFFFFFFFUL;
+		R32(0x04) = 0;
+		check("bus reset: the ports are off",port_get(0) & 0x103,0x101);
+	}
+	else {
+		outpw(io,0);
+		check("stopped",inpw(io + 2) & 0x20,0x20);
+		outpw(io + 4,0);
+	}
+	fprintf(lg,"%u interrupts, %u without a cause\n",irqs,other_irqs);
+	if (irqs < 50 || other_irqs) { fprintf(lg,"  WRONG\n"); ok = 0; }
+	return 1;
+}
+
+int main(void) {
+	unsigned devfn, vec, m1, m2, found = 0;
+	void (__interrupt __far *old)(void);
+
+	lg = fopen("USBTEST.LOG","w");
+	if (lg == NULL) return 2;
+	hcca = (u8 *)dos_alloc(4096,4096);
+	lists = (u8 *)dos_alloc(0x100 + (MAXTD + 1) * 32UL,4096);
+	buf = (u8 *)dos_alloc(BUFSIZE,4096);
+	wrap = (u8 *)dos_alloc(0x200,4096);
+	if (!hcca || !lists || !buf || !wrap) { fprintf(lg,"out of memory\nFAILED\n"); fclose(lg); return 1; }
+
+	for (devfn = 0; devfn < 256; devfn += 8) {
+		const u32 cls = cfg_read(devfn,0x08) >> 8;
+		if (cls != 0x0C0300UL && cls != 0x0C0310UL) continue;
+		ohci = cls == 0x0C0310UL;
+		irq_line = (int)(cfg_read(devfn,0x3C) & 0xFF);
+		vec = irq_line < 8 ? 0x08 + irq_line : 0x70 + irq_line - 8;
+		old = _dos_getvect(vec);
+		m1 = inp(0x21); m2 = inp(0xA1);
+		_disable();
+		_dos_setvect(vec,irq_handler);
+		if (irq_line >= 8) { outp(0xA1,m2 & ~(1u << (irq_line - 8))); outp(0x21,m1 & ~0x04u); }
+		else outp(0x21,m1 & ~(1u << irq_line));
+		_enable();
+		if (controller(devfn)) found |= ohci ? 1 : 2;
+		_disable();
+		outp(0x21,m1); outp(0xA1,m2);
+		_dos_setvect(vec,old);
+		_enable();
+	}
+	check("controllers tested",found,3);
+	fprintf(lg,ok ? "PASSED\n" : "FAILED\n");
+	fclose(lg);
+	return ok ? 0 : 1;
+}

@@ -1631,6 +1631,9 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\hdaudio.cpp" />
     <ClCompile Include="..\src\hardware\scsi.cpp" />
     <ClCompile Include="..\src\hardware\ahci.cpp" />
+    <ClCompile Include="..\src\hardware\usb.cpp" />
+    <ClCompile Include="..\src\hardware\usb_ohci.cpp" />
+    <ClCompile Include="..\src\hardware\usb_uhci.cpp" />
     <ClCompile Include="..\src\hardware\voodoo.cpp" />
     <ClCompile Include="..\src\hardware\voodoo_emu.cpp" />
     <ClCompile Include="..\src\hardware\voodoo_interface.cpp" />
@@ -1815,6 +1818,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\include\ide.h" />
     <ClInclude Include="..\include\scsi.h" />
     <ClInclude Include="..\include\ahci.h" />
+    <ClInclude Include="..\include\usb.h" />
     <ClInclude Include="..\include\informational.h" />
     <ClInclude Include="..\include\inout.h" />
     <ClInclude Include="..\include\ioapi.h" />
