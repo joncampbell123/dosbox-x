@@ -5,7 +5,7 @@ noinst_LIBRARIES = libcpu.a
 libcpu_a_SOURCES = amd3dnow.cpp callback.cpp core_kvm.cpp cpu.cpp cpu_state.cpp flags.cpp modrm.cpp modrm.h instructions.h	\
 		   paging.cpp lazyflags.h core_normal.cpp core_normal_8086.cpp core_normal_286.cpp core_prefetch.cpp \
 		   core_dyn_x86.cpp core_dynrec.cpp perf_jit.cpp perf_jit.h dyn_idle.h mmx.cpp sse_fp.cpp core_prefetch_286.cpp core_prefetch_8086.cpp \
-		   core_v20.cpp
+		   core_v20.cpp core_z80.cpp
 
 if !EMSCRIPTEN
 libcpu_a_SOURCES += core_full.cpp core_simple.cpp

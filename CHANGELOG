@@ -280,6 +280,17 @@ Next version:
     8 ports. Hard disks and CD-ROM drives attached with IMGMOUNT are
     SuperSpeed devices on it. Linux, and Windows 8 and later, come with
     a driver for it.
+  - [AI] PC-88 games: BOOT runs PC-88 disk images (2D .D88) with
+    machine=pc98 and cputype=v20. The PC-8801 is emulated as a machine
+    of its own, because the 8080 mode of the V20 is not enough for its
+    Z80 programs: two Z80s (the computer's and the one of the disk
+    unit), N88-BASIC V1 and V2 and N-BASIC modes, graphics, text, kanji
+    ROM, YM2203, beeper, keyboard, joysticks and save states. If BOOT
+    gets several images, the second one goes into the other drive.
+  - [AI] New settings in [pc98]: "pc-88 rom" is the path to a file with
+    the ROMs of a PC-8801, which are needed (default: PC88.ROM in the
+    current directory), and "pc-88 mode" is its mode switch (v2, v1h,
+    v1s, n). The speed does not depend on "cycles".
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

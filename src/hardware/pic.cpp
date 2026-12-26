@@ -585,8 +585,11 @@ static void inline master_startIRQ(Bitu i){
     CPU_HW_Interrupt(master.vector_base + i);
 }
 
+extern bool pc88_running; /* pc88_dosbox.cpp */
+
 void PIC_runIRQs(void) {
     if (GCC_UNLIKELY(!PIC_IRQCheck)) return;
+    if (GCC_UNLIKELY(pc88_running)) return; /* the x86 CPU stands still */
     if (GCC_UNLIKELY(cpudecoder==CPU_Core_Normal_Trap_Run)) return; // FIXME: Why?
     if (GCC_UNLIKELY(CPU_NMI_pending && CPU_NMI_gate && !CPU_NMI_active)) {
         CPU_NMI_Interrupt(); // converts pending to active

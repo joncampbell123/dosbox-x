@@ -258,6 +258,25 @@ UINT8 board26k_encodeirqidx(const unsigned char idx) {
     return  (idx << 6);
 }
 
+/* The YM2203 of the PC-88 (pc88_dosbox.cpp) uses the synthesis of this board, not its timers and ports */
+void PC98_FM_OPN_Reset(void) {
+    if (pc98_mixer == NULL) return;
+    pc98_mixer->FillUp();
+    opngen_reset();
+    psggen_reset(&psg1);
+    opngen_setcfg(3, OPN_MONORAL | 0x007);
+}
+
+void PC98_FM_OPN_Write(unsigned int reg,unsigned char v) {
+    if (pc98_mixer == NULL) return;
+    if (reg < 0x0E) psggen_setreg(&psg1, reg, v);
+    else if (reg == 0x27) opnch[2].extop = v & 0xc0;
+    else if (reg == 0x28) {
+        if ((v & 3) < 3) opngen_keyon(v & 3, v);
+    }
+    else if (reg >= 0x30 && reg < 0xB4) opngen_setreg(0, reg, v);
+}
+
 void PC98_FM_Destroy(Section *sec) {
     (void)sec;//UNUSED
     if (pc98fm_init) {

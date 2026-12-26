@@ -273,6 +273,9 @@
     <ClCompile Include="..\src\cpu\core_normal_8086.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\cpu\core_z80.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\cpu\core_v20.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
@@ -622,6 +625,12 @@
       <Filter>Sources\hardware</Filter>
     </ClCompile>
     <ClCompile Include="..\src\hardware\usb_ohci.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\pc88.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\hardware\pc88_dosbox.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
     <ClCompile Include="..\src\hardware\usb_tablet.cpp">
@@ -2389,6 +2398,12 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\ahci.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\pc88.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\z80.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\usb.h">

@@ -2958,6 +2958,23 @@ public:
         // we probably CAN boot the image.
         //
         // It depends on the fd_type field of the image.
+        bool PC88_CanBoot(unsigned int drive);
+        if (!force && PC88_CanBoot(drive-65u)) {
+            void PC88_RequestBoot(unsigned int drive);
+            bool PC88_HasROM(void);
+            if (!PC88_HasROM()) {
+                if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_PC88_ROM"));
+                return;
+            }
+            if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_PC88"),drive);
+            PC88_RequestBoot(drive-65u);
+            boot_code_image.clear();
+            bootguest=false;
+            bootdrive=drive-65;
+            RunningProgram = "PC-88";
+            /* leaves the shell and the DOS kernel. The PC-88 starts at VM_EVENT_GUEST_OS_BOOT */
+            throw int(2);
+        }
         if (!force && imageDiskList[drive-65]->class_id == imageDisk::ID_D88) {
             if (reinterpret_cast<imageDiskD88*>(imageDiskList[drive-65])->fd_type_major == imageDiskD88::DISKTYPE_2D) {
                 if (!quiet) WriteOut(MSG_Get("PROGRAM_BOOT_IS_PC88"));
@@ -11099,7 +11116,9 @@ void DOS_SetupPrograms(void) {
     MSG_Add("PROGRAM_BOOT_UNSUPPORTED", "Unsupported boot mode");
     MSG_Add("PROGRAM_BOOT_SWAP_ALREADY","Multiple disk images specified and another drive is already connected to the swap list");
     MSG_Add("PROGRAM_BOOT_NOT_SPECIFIED","No images specified");
-    MSG_Add("PROGRAM_BOOT_IS_PC88","The D88 image appears to target PC-88 and cannot be booted.");
+    MSG_Add("PROGRAM_BOOT_IS_PC88","The D88 image appears to target PC-88 and cannot be booted.\nPC-88 disks boot with machine=pc98 and cputype=v20.\n");
+    MSG_Add("PROGRAM_BOOT_PC88_ROM","This is a PC-88 disk. It needs the ROMs of a PC-8801 in one file of 112KB:\nset \"pc-88 rom\" in the [pc98] section to its path.\n");
+    MSG_Add("PROGRAM_BOOT_PC88","Booting PC-88 disk from drive %c...\n");
     MSG_Add("PROGRAM_BOOT_BPS_TOOLARGE","Bytes/sector too large");
     MSG_Add("PROGRAM_BOOT_DRIVE_READERROR","Error reading drive");
     MSG_Add("PROGRAM_BOOT_UNKNOWN_BOOTHAX","Unknown boothax mode");

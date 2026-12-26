@@ -1219,6 +1219,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\cpu\core_normal_286.cpp" />
     <ClCompile Include="..\src\cpu\core_normal_8086.cpp" />
     <ClCompile Include="..\src\cpu\core_v20.cpp" />
+    <ClCompile Include="..\src\cpu\core_z80.cpp" />
     <ClCompile Include="..\src\cpu\core_prefetch.cpp" />
     <ClCompile Include="..\src\cpu\core_prefetch_286.cpp" />
     <ClCompile Include="..\src\cpu\core_prefetch_8086.cpp" />
@@ -1635,6 +1636,8 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\usb.cpp" />
     <ClCompile Include="..\src\hardware\usb_ehci.cpp" />
     <ClCompile Include="..\src\hardware\usb_ohci.cpp" />
+    <ClCompile Include="..\src\hardware\pc88.cpp" />
+    <ClCompile Include="..\src\hardware\pc88_dosbox.cpp" />
     <ClCompile Include="..\src\hardware\usb_tablet.cpp" />
     <ClCompile Include="..\src\hardware\usb_uhci.cpp" />
     <ClCompile Include="..\src\hardware\usb_xhci.cpp" />
@@ -1823,6 +1826,8 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\include\scsi.h" />
     <ClInclude Include="..\include\ahci.h" />
     <ClInclude Include="..\include\usb.h" />
+    <ClInclude Include="..\include\pc88.h" />
+    <ClInclude Include="..\include\z80.h" />
     <ClInclude Include="..\include\informational.h" />
     <ClInclude Include="..\include\inout.h" />
     <ClInclude Include="..\include\ioapi.h" />
