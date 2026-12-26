@@ -287,12 +287,21 @@ src/tools/cputest.
     KVM_INTERRUPT (CPU_QueuedIRQ until KVM takes it), so the CPU itself uses the 64-bit IDT, the TSS and the IST.
     Linear accesses of DOSBox-X below 4 GB go through the 4-level tables (PAGING_LoadPDPTEs), PAGING_LongTranslate
     does any address. Checked with LONG.COM and Linux 6.18 (64-bit, with 32-bit programs) against QEMU.
-    Left for later stages: an x87 store to video memory or another device stops DOSBox-X with a message, 3DNow! is
-    #UD in long mode on a host without it although CPUID has it, and the debugger shows only the low halves of the
-    registers and wrong code (it can stop, step one instruction and go on). Planar VGA stays on KVM in long mode.
+    Left for later stages: 3DNow! is #UD in long mode on a host without it although CPUID has it, and the debugger
+    shows only the low halves of the registers and wrong code (it can stop, step one instruction and go on). Planar VGA
+    stays on KVM in long mode.
     Not tested: 64-bit Windows (no install medium here), an Intel host.
-  - [ ] Stage 3: an interpreter for 64-bit code, stage 4: the debugger, stage 5: local APIC and I/O APIC,
-    stage 6: dynamic core for x86-64 hosts.
+  - [x] Stage 3: an interpreter for 64-bit code, src/cpu/core_long.cpp and core_long/. It is the decoder while EFER.LMA
+    is set with every core but kvm (CPU_LongCheckCore; the core of the settings comes back after that), and core=kvm uses
+    it for single instructions (video memory with x87, SSE and so on) and when KVM fails. Compatibility mode runs in it
+    as well, not in the 32-bit cores as planned: these have 32-bit descriptor table and TSS addresses. It has a TLB of
+    its own (1024 entries per kind of access), 32-bit paging structures are not used. HLT is a flag in cpu_long.active.
+    Checked with LONGI.COM (1904 instructions) and LONG.COM against KVM, Linux 6.18 on all cores, save states of Linux
+    from and to KVM. Speed: about half of what the normal core has for the same loop in 32-bit code. Most of it is the
+    chain RIP -> TLB -> fetch pointer -> length of the instruction, no single hot spot is left.
+    Not there: SYSENTER frames for Intel CPUs, PCIDs, 1 GB pages, CMPXCHG16B, LAHF/SAHF in 64-bit code (the first
+    Opteron does not have them; under KVM a later host does).
+  - [ ] Stage 4: the debugger, stage 5: local APIC and I/O APIC, stage 6: dynamic core for x86-64 hosts.
   - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
     reads it on every AMD CPU so early that a #GP ends in a double fault (bug check 7F, 8).
   - KVM on a host without 3DNow!: a guest that loads a new interrupt table and runs 3DNow! instructions before
@@ -300,9 +309,6 @@ src/tools/cputest.
   - Long mode: 64-bit registers and R8-R15, XMM8-XMM15, REX prefixes, RIP-relative addressing, 4-level
     paging with NX, 64-bit IDT and TSS (IST), compatibility mode, SYSCALL/SYSRET with SWAPGS, EFER,
     more than 4 GB of memory. Needs PAE first.
-  - The cores, the TLB and the register file are 32-bit throughout. Plan it in steps: core=kvm (the host
-    runs long mode itself; DOSBox-X has to keep and save the 64-bit state) or a separate interpreting
-    core first, the dynamic cores last.
   - References: ~/decomp/decomp-doc/x86 (AMD64 differences, paging, system registers, MSRs).
 
 ## Dynamic x86 core (core=dynamic_x86) speed
