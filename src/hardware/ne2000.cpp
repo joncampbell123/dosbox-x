@@ -2118,9 +2118,23 @@ static void lgy98_write(Bitu port,Bitu val,Bitu len) {
 	}
 }
 
+extern bool ISAPNPPORT;
+
 class NE2K: public Module_base {
 public:
 	Bitu base = 0,irq = 0; // settings, as a BIOS or the jumpers assign it
+
+	/* card type=ne2000 with ISA Plug & Play: I/O base addresses offered to the guest are the multiples of 20h
+	 * in this range that no other emulated device uses. The guest cannot be relied on to avoid these by itself,
+	 * it may not have detected the non-PnP ones yet, especially during installation of Windows. */
+	static constexpr Bitu pnp_io_min = 0x220;
+	static constexpr Bitu pnp_io_max = 0x380;
+
+	bool PnPBaseAllowed(Bitu port) const {
+		if (port == base) return true;
+		if (port < pnp_io_min || port > pnp_io_max || (port & 0x1F) != 0) return false;
+		return ((pnp_io_free >> ((port - pnp_io_min) >> 5u)) & 1u) != 0;
+	}
 
 	/* Move the card. The guest can do it with ISA Plug & Play and with the PCI base address register. */
 	void Configure(Bitu newbase,Bitu newirq,bool active,bool map_only=false) {
@@ -2171,6 +2185,15 @@ public:
 
 private:
 	bool mapped = false;
+	uint32_t pnp_io_free = 0; // bit N: pnp_io_min + (N * 20h) is not used by another device
+
+	void FindFreeIO(void) {
+		pnp_io_free = 0;
+		for (Bitu port = pnp_io_min; port <= pnp_io_max; port += 0x20) {
+			if (port == 0x260) continue; // has the ISA PnP address port 279h
+			if (IO_IsRangeUnclaimed(port,0x20)) pnp_io_free |= 1u << ((port - pnp_io_min) >> 5u);
+		}
+	}
 
 	// Data
 	IO_ReadHandleObject ReadHandler8[0x20];
@@ -2263,6 +2286,12 @@ public:
 		theNE2kDevice->s.rtl8019as = !lgy98 && cardtype != "ne2000";
 		theNE2kDevice->s.rtl8029as = pci;
 		theNE2kDevice->s.pnp = cardtype == "rtl8019aspnp";
+		if (cardtype == "ne2000" && ISAPNPPORT && section->Get_bool("isapnp")) {
+			if (base == 0x260)
+				LOG_MSG("NE2000: No ISA Plug & Play with nicbase=260, it overlaps the ISA PnP address port 279h");
+			else
+				theNE2kDevice->s.pnp = true;
+		}
 		theNE2kDevice->s.active = true;
 		theNE2kDevice->s.rtl_eecr = 0;
 		theNE2kDevice->s.rtl_config2 = RTL_CONFIG2_BSELB;
@@ -2277,6 +2306,7 @@ public:
 			ConfigureLGY98();
 		}
 		else {
+			FindFreeIO(); // before the card itself takes any
 			Configure(base,irq,true);
 		}
 		TIMER_AddTickHandler(NE2000_Poller);
@@ -2301,7 +2331,11 @@ static NE2K* test = NULL;
 
 /* card type=rtl8019aspnp: the ISA Plug & Play registers of the RTL8019AS. It has one logical device. The I/O port and
  * IRQ choices are those the chip can do (CONFIG1); the resource data comes from the EEPROM of a card, this is not
- * a copy of a real one. */
+ * a copy of a real one.
+ *
+ * card type=ne2000 with isapnp=true: the same registers and IDs, so that Windows 95/98/ME use their own NE2000 driver.
+ * The original NE2000 is not a Plug & Play card. It prefers the configured resources, and only moves if the guest
+ * wants it to, to a base address that no other emulated device uses. */
 class NE2K_PnP : public ISAPnPDevice {
 public:
 	uint8_t act = 0;	/* 30h activate */
@@ -2309,21 +2343,51 @@ public:
 	uint16_t io = 0;	/* 60h-61h */
 	uint8_t irqsel = 0;	/* 70h */
 
+	/* IRQs of the RTL8019AS. The second group is normally used by COM ports, sound cards, PS/2 mouse and IDE. */
+	static constexpr uint16_t irqs_first = (1u << 9) | (1u << 10) | (1u << 11);
+	static constexpr uint16_t irqs_last = (1u << 3) | (1u << 4) | (1u << 5) | (1u << 12) | (1u << 15);
+
 	NE2K_PnP() : ISAPnPDevice() {
 		resource_ident = 0;
 		host_writed(ident+0,ISAPNP_ID('R','T','L',0x8,0x0,0x1,0x9)); /* RTL8019 */
 		host_writed(ident+4,0xFFFFFFFFUL);
 		checksum_ident();
 
-		alloc(256 - 9/*ident*/);
+		const bool rtl = theNE2kDevice->s.rtl8019as;
+
+		alloc((rtl ? 256 : 512) - 9/*ident*/);
 		begin_write_res();
 		write_ISAPnP_version(/*version*/1,0,/*vendor*/0x10);
-		write_Identifier_String("REALTEK PLUG & PLAY ETHERNET CARD");
+		write_Identifier_String(rtl ? "REALTEK PLUG & PLAY ETHERNET CARD" : "NE2000 PLUG & PLAY ETHERNET CARD");
 		write_Logical_Device_ID('R','T','L',0x8,0x0,0x1,0x9); // RTL8019
 		write_Compatible_Device_ID('P','N','P',0x8,0x0,0xD,0x6); // PNP80D6: NE2000 compatible
-		write_IRQ_Format(ISAPnPDevice::irq2mask(3,4,5,9) | ISAPnPDevice::irq2mask(10,11,12,15));
-		write_IO_Port(/*min*/0x220,/*max*/0x3E0,/*count*/0x20,/*align*/0x20);
+		if (rtl) {
+			write_IRQ_Format(ISAPnPDevice::irq2mask(3,4,5,9) | ISAPnPDevice::irq2mask(10,11,12,15));
+			write_IO_Port(/*min*/0x220,/*max*/0x3E0,/*count*/0x20,/*align*/0x20);
+		}
+		else {
+			/* the settings come first. If only the IRQ is a problem, keep the I/O base */
+			write_choice(PreferredDependentConfiguration,irq2mask((int)test->irq),test->base,test->base);
+			write_choice(AcceptableDependentConfiguration,irqs_first,test->base,test->base);
+			write_choices(AcceptableDependentConfiguration,irqs_first);
+			write_choices(SubOptimalDependentConfiguration,irqs_last);
+			write_End_Dependent_Functions();
+		}
 		end_write_res();        // END
+	}
+	void write_choice(const DependentFunctionConfig cfg,const uint16_t irqs,const Bitu io_min,const Bitu io_max) {
+		write_Dependent_Function_Start(cfg,true);
+		write_IO_Port((uint16_t)io_min,(uint16_t)io_max,/*count*/0x20,/*align*/0x20);
+		write_IRQ_Format(irqs);
+	}
+	/* one choice for each run of consecutive I/O base addresses that can be used */
+	void write_choices(const DependentFunctionConfig cfg,const uint16_t irqs) {
+		for (Bitu port = NE2K::pnp_io_min; port <= NE2K::pnp_io_max; port += 0x20) {
+			if (!test->PnPBaseAllowed(port)) continue;
+			const Bitu first = port;
+			while (port + 0x20 <= NE2K::pnp_io_max && test->PnPBaseAllowed(port + 0x20)) port += 0x20;
+			write_choice(cfg,irqs,first,port);
+		}
 	}
 	~NE2K_PnP();
 	/* as a PnP BIOS leaves the card: active at the configured resources */
@@ -2336,15 +2400,25 @@ public:
 	}
 	void Apply() {
 		if (test == NULL || theNE2kDevice == NULL) return;
-		const uint8_t irq = (irqsel == 2) ? 9 : irqsel;
-		test->Configure(io,irq,act != 0,/*range check*/(rchk & 2) != 0);
-		LOG(LOG_MISC,LOG_DEBUG)("NE2000 PnP: %s, I/O %03Xh, IRQ %u",act?"active":"inactive",(unsigned)io,(unsigned)irq);
+		uint8_t irq = (irqsel == 2) ? 9 : irqsel;
+		uint16_t port = io;
+		if (!theNE2kDevice->s.rtl8019as) { /* only what the resource data offers, do not take the ports of other devices */
+			if (!test->PnPBaseAllowed(port)) port = 0;
+			if (irq != test->irq && !(((irqs_first | irqs_last) >> irq) & 1)) irq = 0;
+		}
+		test->Configure(port,irq,act != 0,/*range check*/(rchk & 2) != 0);
+		LOG(LOG_MISC,LOG_DEBUG)("NE2000 PnP: %s, I/O %03Xh, IRQ %u",act?"active":"inactive",(unsigned)port,(unsigned)irq);
 	}
 	void config(Bitu val) override {
 		if (val & 1) { /* reset the logical device */
-			act = rchk = irqsel = 0;
-			io = 0;
-			Apply();
+			if (theNE2kDevice && !theNE2kDevice->s.rtl8019as) {
+				BIOSConfigure(); /* back to the settings */
+			}
+			else {
+				act = rchk = irqsel = 0;
+				io = 0;
+				Apply();
+			}
 			if (theNE2kDevice) theNE2kDevice->reset(BX_RESET_HARDWARE);
 		}
 	}
@@ -2367,7 +2441,12 @@ public:
 	void write(Bitu addr,Bitu val) override {
 		if (logical_device != 0) return;
 		switch (addr) {
-			case 0x30: act = val & 1; break;
+			case 0x30:
+				act = val & 1;
+				Apply();
+				LOG_MSG("NE2000: ISA PnP %s card, Base=0x%x irq=%u",act?"activated":"deactivated",
+					(unsigned int)theNE2kDevice->s.base_address,(unsigned int)theNE2kDevice->s.base_irq);
+				return;
 			case 0x31: rchk = val & 3; break;
 			case 0x60: io = (uint16_t)((io & 0xFF) | ((val & 3) << 8)); return; /* takes effect with the low byte */
 			case 0x61: io = (uint16_t)((io & 0x300) | (val & 0xE0)); break;

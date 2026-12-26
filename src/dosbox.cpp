@@ -5823,6 +5823,13 @@ void DOSBOX_SetupConfigSections(void) {
         "PC-98 mode: 3 (INT 0 of the C-bus), 5 (INT 1) or 12 (INT 5).");
     Pint->SetBasic(true);
 
+    Pbool = secprop->Add_bool("isapnp", Property::Changeable::WhenIdle, true);
+    Pbool->Set_help("Make card type=ne2000 an ISA Plug & Play card, so that Windows 95/98/ME can detect it automatically.\n"
+        "The card starts with the base address and interrupt specified above. A Plug & Play OS can move it elsewhere if there is\n"
+        "a resource conflict, until the next reboot. Needs the ISA Plug & Play emulation (isapnpbios or isapnpport in the [cpu] section).\n"
+        "If Windows already has a manually added NE2000, remove it in Device Manager first, or set this to false.");
+    Pbool->SetBasic(true);
+
     Pstring = secprop->Add_string("macaddr", Property::Changeable::WhenIdle,"random");
     Pstring->Set_help("The MAC address the emulator will use for its network adapter.\n"
         "If you have multiple DOSBox-Xes running on the same network,\n"

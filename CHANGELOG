@@ -1,4 +1,10 @@
 Next version:
+  - [AI] NE2000: card type=ne2000, the default, is an ISA Plug & Play card
+    now, so that Windows 95/98/ME detect it by themselves. It starts with
+    the nicbase and nicirq settings, and the guest OS can move it if there
+    is a conflict. If Windows already has a manually added NE2000, remove
+    it in Device Manager first, or set "isapnp=false" in the [ne2000]
+    section. (rderooy)
   - [AI] ISA PnP: the I/O read port no longer stays at its old address as
     well when the guest OS moves it. A new read port is only accepted in
     the isolation state, cards ignore everything until they get the
