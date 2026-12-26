@@ -207,9 +207,6 @@ src/tools/cputest.
     loads a CR3 with invalid PDPTEs does not raise an exception.
   - PAE, PGE, MTRRs and machine check for cputype=ppro_slow, pentium_ii and pentium_iii, whose real CPUs have them too.
   - SSE and SSE2 are slow on the dynamic cores, see "are not translated" below.
-- [ ] Save states of Windows with a running disk: Windows XP (PIIX4 bus master, KVM) stops with
-  KERNEL_DATA_INPAGE_ERROR or CRITICAL_OBJECT_TERMINATION about 30 s after its state is loaded in a new session, and
-  Windows 2000 did when saved during logon. The build before the Pentium 4 work does the same. Not investigated yet.
 - [x] NEC V20, 2026-12-25: cputype=v20 (src/cpu/core_v20.cpp, its own interpreter), with the 80186 and NEC
   instructions and the 8080 mode. 3125000 instructions recorded from a real V20 (SingleStepTests/v20) give
   the same registers, memory and defined flags; the 8080 mode passes 8080EXM and the other usual 8080 tests.
@@ -1538,6 +1535,16 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   src/tools/pcistate/pcistate.py (from each core to each core). For the Voodoo
   only its window is restored: the state of the chip is not in save states.
 
+- [x] Windows XP and 2000 crashed or stood still after their state was loaded in a new session, 2026-12-25. Two
+  causes: the disk image was opened again as a FAT drive, which fails with NTFS, and the guest had no disk; and the
+  S3's linear framebuffer and registers were not mapped until the guest wrote to CR58-CR5A. Test:
+  src/tools/statedisk. Windows XP on kvm, dynamic_x86 and dynamic_rec, chkdsk after loading finds no errors. Windows 2000 was not tested again. Open:
+  - A state loaded with a disk image that was changed after saving (the guest ran on, also in the same session) can
+    damage the file system in the image, and nothing warns about it. Save the time of the last write to the image?
+  - If the image file is gone and no copy is mounted, only the log says so. Refuse to load the state?
+  - Drive letters in DOS (Drives[]) whose image file is gone are still dropped with only a message in the log.
+  - A state saved during a ViRGE image transfer loses the rest of the transfer.
+
 ## ACPI version (`acpi=`)
 
 The setting decides which version of the specification is emulated, so
@@ -2376,6 +2383,17 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   inputs in the output (monitoring), its headphone and S/PDIF outputs.
 - Ideas: an ICH4 type (8086h:24C5h) with six channels and S/PDIF; drivers for
   Windows 98 and 2000 (Intel's own, not on their CDs) and DOS are not tested.
+
+# SATA AHCI emulation
+
+- [ ] Emulate a SATA AHCI host controller on the PCI bus, and let IMGMOUNT attach hard disks and
+  CD-ROM drives to it (user, 2026-12-25), like it does for IDE and SCSI.
+  - Controller: PCI class 01h/06h/01h, ABAR (BAR 5), ports with command lists, FIS receive areas,
+    NCQ. The disk and ATAPI code of ide.cpp can be behind it, as for the SCSI drives (scsi.cpp).
+  - Drivers to test with: Windows Vista and 7 have one (msahci.sys), Windows XP and 2000 need the
+    chipset maker's from a floppy disk (F6 in Setup), DOS and Windows 98 only see the BIOS (INT 13h).
+  - A setting for the controller, its IRQ and the number of ports; IMGMOUNT -ide or an option of its
+    own for the port; save states.
 
 # HD Audio (Intel High Definition Audio) emulation
 
