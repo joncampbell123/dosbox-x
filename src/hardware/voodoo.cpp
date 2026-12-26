@@ -263,6 +263,11 @@ bool VOODOO_PCI_CheckLFBPage(Bitu page) {
 	return false;
 }
 
+/* where the window is, also while the card is still being set up */
+uint32_t VOODOO_PCI_GetLFB(void) {
+	return voodoo_current_lfb;
+}
+
 uint32_t VOODOO_PCI_GetWindow(void) {
 	if (!voodoo_pci_enabled || VOODOO_GetPageHandler() == NULL) return 0;
 	return voodoo_current_lfb;

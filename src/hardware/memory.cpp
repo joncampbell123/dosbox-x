@@ -3003,6 +3003,26 @@ extern bool dos_kernel_disabled;
 
 namespace
 {
+/* Read guest memory from a save state. Pages that are already the same are not written: the host gives memory (or, with
+ * a memory file, disk space) only to pages that were written, and most of a large guest memory is often still zero. */
+void read_guest_memory(std::istream& stream,uint8_t *dst,size_t len)
+{
+	std::vector<char> buf(1024u*1024u);
+
+	while (len > 0) {
+		const size_t n = std::min(len,buf.size());
+
+		stream.read(buf.data(),(std::streamsize)n);
+		if ((size_t)stream.gcount() != n) return;
+		for (size_t i=0;i < n;i += 4096u) {
+			const size_t c = std::min(size_t(4096u),n-i);
+			if (memcmp(dst+i,buf.data()+i,c) != 0) memcpy(dst+i,buf.data()+i,c);
+		}
+		dst += n;
+		len -= n;
+	}
+}
+
 class SerializeMemory : public SerializeGlobalPOD
 {
 public:
@@ -3010,13 +3030,16 @@ public:
 	{}
 
 private:
+	/* one byte for each page, and always at least the 1GB that the table had when that was the limit */
+	static size_t pagehandler_idx_size(void) {
+		return std::max(size_t(0x40000),size_t(memory.pages));
+	}
+
 	void getBytes(std::ostream& stream) override
 	{
-		uint8_t pagehandler_idx[0x40000] = {0};
+		std::vector<uint8_t> pagehandler_idx(pagehandler_idx_size(),0);
 		unsigned int size_table;
 
-		// Assume 1GB maximum memory size
-		// FIXME: Memory size can be even larger! Up to 3.5GB on 64-bit builds!
 		size_table = sizeof(Memory_PageHandler_table) / sizeof(void *);
 		for( unsigned int lcv=0; lcv<memory.pages; lcv++ ) {
 			pagehandler_idx[lcv] = 0xff;
@@ -3053,13 +3076,13 @@ private:
 				WRITE_POD_SIZE( &m, sizeof(MemHandle) );
 			}
 		}
-		WRITE_POD( &pagehandler_idx, pagehandler_idx );
+		WRITE_POD_SIZE( pagehandler_idx.data(), pagehandler_idx.size() );
 	}
 
 	void setBytes(std::istream& stream) override
 	{
-		uint8_t pagehandler_idx[0x40000];
 		void *old_ptrs[4];
+		const Bitu old_handler_pages = memory.handler_pages; /* the size of phandlers[], which stays */
 
 		old_ptrs[0] = (void *) memory.phandlers;
 		old_ptrs[1] = (void *) memory.mhandles;
@@ -3076,11 +3099,12 @@ private:
 		READ_POD( &memory, memory );
 
 		// - static 'new' ptr
-		READ_POD_SIZE( MemBase, memory.pages*4096 );
+		read_guest_memory( stream, MemBase, memory.pages*4096 );
 
 		//***********************************************
 		//***********************************************
 
+		memory.handler_pages = old_handler_pages;
 		memory.phandlers = (PageHandler **) old_ptrs[0];
 		memory.mhandles = (MemHandle *) old_ptrs[1];
 		memory.lfb.handler = (PageHandler *) old_ptrs[2];
@@ -3097,7 +3121,8 @@ private:
 				READ_POD_SIZE( &m, sizeof(MemHandle) );
 			}
 		}
-		READ_POD( &pagehandler_idx, pagehandler_idx );
+		std::vector<uint8_t> pagehandler_idx(pagehandler_idx_size(),0);
+		READ_POD_SIZE( pagehandler_idx.data(), pagehandler_idx.size() );
 
 		MEM_MapChanged(0,0);
 
@@ -3111,4 +3136,31 @@ private:
 		}
 	}
 } dummy;
+
+/* The memory above 4GB, which is only there with a memory file. The name puts it after "Memory", which has its size.
+ * Optional: states saved before it have no such memory. */
+class SerializeMemory4GB : public SerializeGlobalPOD
+{
+public:
+	SerializeMemory4GB() : SerializeGlobalPOD("Memory_4GB")
+	{}
+	bool optional() const override { return true; }
+
+private:
+	static uint8_t *base(void) {
+		return (uint8_t*)memory_file_base + (size_t(0x100000ul) * size_t(4096u));
+	}
+
+	void getBytes(std::ostream& stream) override
+	{
+		SerializeGlobalPOD::getBytes(stream);
+		if (memory.reported_pages_4gb != 0) WRITE_POD_SIZE( base(), memory.reported_pages_4gb*4096 );
+	}
+
+	void setBytes(std::istream& stream) override
+	{
+		SerializeGlobalPOD::setBytes(stream);
+		if (memory.reported_pages_4gb != 0) read_guest_memory( stream, base(), memory.reported_pages_4gb*4096 );
+	}
+} dummy_4gb;
 }

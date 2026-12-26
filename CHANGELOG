@@ -318,6 +318,13 @@ Next version:
     have PAE, on all cores. Windows 8 Setup starts with it
     (cputype=pentium_4), without it it stops with error 5Dh. Windows XP
     SP2 and later and Linux use it to keep data from being run as code.
+  - [AI] Save states work with more than 1GB of memory, including the
+    memory above 4GB. They were refused before. A state with more memory
+    than the running session is refused with a message, also if loading
+    is forced: it was written past the end of the guest memory.
+  - [AI] Voodoo emulation: with more than 3.25GB of memory the base
+    address register of the PCI device has the address where the card
+    really is. It had D0000000h, which is system memory then.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

@@ -312,7 +312,8 @@ public:
 		host_writew(config_writemask+0x04,0x0123);	/* allow changing mem/io enable, B2B enable, and VGA palette snoop */
 
 		host_writed(config_writemask+0x10,0xFF000000);	/* BAR0: memory resource 16MB aligned */
-		host_writed(config+0x10,(((uint32_t)VOODOO_INITIAL_LFB)&0xfffffff0) | 0x8);
+		/* not VOODOO_INITIAL_LFB: with more than 3.25GB of memory the window is above that */
+		host_writed(config+0x10,(VOODOO_PCI_GetLFB()&0xfffffff0) | 0x8);
 
 		if (getDeviceID() >= 2) {
 			config[0x40] = 0x00;

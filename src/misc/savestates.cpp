@@ -443,11 +443,6 @@ bool SaveState::save(size_t slot) { //throw (Error)
         SDL_PauseAudio(0);
 #endif
 	bool save_err=false;
-	if((MEM_TotalPages()*4096/1024/1024)>1024) {
-		LOG_MSG("Stopped. 1 GB is the maximum memory size for saving/loading states.");
-		notifyError("Unsupported memory size for saving states.", false);
-		return false;
-	}
 	bool compresssaveparts = static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_bool("compresssaveparts");
 	const char *save_remark = "";
 #if !defined(HX_DOS)
@@ -537,6 +532,15 @@ bool SaveState::save(size_t slot) { //throw (Error)
 		zip_ostreambuf zos(zf); std::ostream memorysize(&zos);
 
 		memorysize << std::to_string( MEM_TotalPages());
+
+		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
+	}
+	{
+		zip_fileinfo zi; zipSetCurrentTime(zi);
+		if ((errclose=zipOutOpenFile(zf,"Memory_Size_4GB",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
+		zip_ostreambuf zos(zf); std::ostream memorysize(&zos);
+
+		memorysize << std::to_string( MEM_TotalPagesAt4GB());
 
 		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
 	}
@@ -649,11 +653,6 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 	//	if (isEmpty(slot)) return;
 	CPU_SyncState(); /* the loaded state replaces DOSBox-X's copy, which then counts */
 	bool load_err=false;
-	if((MEM_TotalPages()*4096/1024/1024)>1024) {
-		LOG_MSG("Stopped. 1 GB is the maximum memory size for saving/loading states.");
-		notifyError("Unsupported memory size for loading states.", false);
-		return false;
-	}
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
 #else
@@ -762,36 +761,44 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 	}
 
 	{
-		if ((err=unzLocateFile(zf,"Memory_Size",1/*case sensitive*/)) != UNZ_OK) { load_err=true; goto done; }
-		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
-		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
-		zip_istreambuf zis(zf);
+		/* pages below and above 4GB, states saved before there was the second entry have none above */
+		unsigned long long saved_pages[2] = {0,0};
+		const unsigned long long current_pages[2] = {MEM_TotalPages(),MEM_TotalPagesAt4GB()};
+		static const char * const entries[2] = {"Memory_Size","Memory_Size_4GB"};
 
-		char buffer[4096];
-		size_t length = (size_t)zis.xsgetn((zip_istreambuf::char_type*)buffer,sizeof(buffer)-1); buffer[length] = 0;
+		for (unsigned int i=0;i < 2;i++) {
+			if ((err=unzLocateFile(zf,entries[i],1/*case sensitive*/)) != UNZ_OK) {
+				if (i == 1) break;
+				load_err=true; goto done;
+			}
+			if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
+			if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+			zip_istreambuf zis(zf);
 
-		char str[10];
-		itoa((int)MEM_TotalPages(), str, 10);
-		if(!length||(size_t)length!=strlen(str)||strncmp(buffer,str,length)) {
-			buffer[length]='\0';
-			{
-				char tmp[32];
-				int saved_mb = length ? (atoi(buffer)*4096/1024/1024) : 0;
-				int current_mb = (int)MEM_TotalPages()*4096/1024/1024;
-				snprintf(tmp,sizeof(tmp),"%d MB",saved_mb);
-				loadstate_detail_saved = tmp;
-				snprintf(tmp,sizeof(tmp),"%d MB",current_mb);
-				loadstate_detail_current = tmp;
+			char buffer[64];
+			size_t length = (size_t)zis.xsgetn((zip_istreambuf::char_type*)buffer,sizeof(buffer)-1); buffer[length] = 0;
+			saved_pages[i] = strtoull(buffer,NULL,10);
+
+			if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
+		}
+
+		if (saved_pages[0] != current_pages[0] || saved_pages[1] != current_pages[1]) {
+			loadstate_detail_saved = std::to_string((saved_pages[0]+saved_pages[1])/256u) + " MB";
+			loadstate_detail_current = std::to_string((current_pages[0]+current_pages[1])/256u) + " MB";
+			/* The saved memory would not fit into the memory of this session, so this is refused even if loading is forced. */
+			if (saved_pages[0] > current_pages[0] || saved_pages[1] > current_pages[1]) {
+				notifyError("This state cannot be loaded. It was saved with " + loadstate_detail_saved + " of memory, more than the " +
+					loadstate_detail_current + " of this session. Set \"memsize\" in the [dosbox] section to the size of the state, "
+					"restart DOSBox-X, then load the state again.");
+				load_err=true;
+				goto done;
 			}
 			if(!force_load_state&&!loadstateconfirm(2)) {
-				int size=atoi(buffer)*4096/1024/1024;
-				LOG_MSG("Aborted. Check your memory size: %d MB", size);
+				LOG_MSG("Aborted. Check your memory size: %s", loadstate_detail_saved.c_str());
 				load_err=true;
 				goto done;
 			}
 		}
-
-		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
 	}
 
 	{

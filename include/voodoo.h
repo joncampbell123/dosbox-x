@@ -52,6 +52,7 @@ void VOODOO_PCI_InitEnable(Bitu val);
 void VOODOO_PCI_Enable(bool enable);
 void VOODOO_PCI_SetLFB(uint32_t lfbaddr);
 bool VOODOO_PCI_CheckLFBPage(Bitu page);
+uint32_t VOODOO_PCI_GetLFB(void);
 uint32_t VOODOO_PCI_GetWindow(void); /* where its registers and memory (VOODOO_LFB_SIZE bytes) are, 0 if nowhere */
 bool Voodoo_OGL_Active();
 

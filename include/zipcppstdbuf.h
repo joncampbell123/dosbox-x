@@ -7,6 +7,8 @@
 #include "ioapi.h"
 
 #include <assert.h>
+#include <algorithm>
+#include <streambuf>
 
 /* std::streambuf for writing to ZIP archive directly.
  * ZIP archive writer can only write one file at a time, do not
@@ -15,6 +17,8 @@
 class zip_ostreambuf : public std::streambuf {
 public:
 	using Base = std::streambuf;
+	/* minizip takes the length as unsigned int, and returns the length of a read as int */
+	static constexpr std::streamsize max_piece = 0x40000000;
 public:
 	zip_ostreambuf(zipFile &n_zf) : basic_streambuf(), zf(n_zf) { }
 	virtual ~zip_ostreambuf() { close(); }
@@ -28,10 +32,15 @@ public:
 		 * written and left a save state whose file failed its CRC check on load. */
 		if (count <= 0) return 0;
 
-		const int err = zipWriteInFileInZip(zf, (void*)s, count);
-		if (err != ZIP_OK) {
-			zf_err = err;
-			return 0;
+		std::streamsize done = 0;
+		while (done < count) {
+			const std::streamsize n = std::min(count-done,std::streamsize(max_piece));
+			const int err = zipWriteInFileInZip(zf, (void*)(s+done), (unsigned int)n);
+			if (err != ZIP_OK) {
+				zf_err = err;
+				return 0;
+			}
+			done += n;
 		}
 
 		return count;
@@ -52,6 +61,7 @@ private:
 class zip_istreambuf : public std::streambuf {
 public:
 	using Base = std::streambuf;
+	static constexpr std::streamsize max_piece = 0x40000000;
 public:
 	zip_istreambuf(unzFile &n_zf) : basic_streambuf(), zf(n_zf) { }
 	virtual ~zip_istreambuf() { close(); }
@@ -59,13 +69,19 @@ public:
 	virtual std::streamsize xsgetn(Base::char_type *s, std::streamsize count) override {
 		assert(zf != NULL);
 
-		const int err = unzReadCurrentFile(zf, (void*)s, count);
-		if (err < 0) {
-			zf_err = err;
-			return 0;
+		std::streamsize done = 0;
+		while (done < count) {
+			const std::streamsize n = std::min(count-done,std::streamsize(max_piece));
+			const int err = unzReadCurrentFile(zf, (void*)(s+done), (unsigned int)n);
+			if (err < 0) {
+				zf_err = err;
+				return 0;
+			}
+			done += err;
+			if (err < n) break; /* end of the file */
 		}
 
-		return std::streamsize(err);
+		return done;
 	}
 public:
 	int close(void) {
