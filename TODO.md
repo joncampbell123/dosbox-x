@@ -2387,14 +2387,27 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # SATA AHCI emulation
 
-- [ ] Emulate a SATA AHCI host controller on the PCI bus, and let IMGMOUNT attach hard disks and
-  CD-ROM drives to it (user, 2026-12-25), like it does for IDE and SCSI.
-  - Controller: PCI class 01h/06h/01h, ABAR (BAR 5), ports with command lists, FIS receive areas,
-    NCQ. The disk and ATAPI code of ide.cpp can be behind it, as for the SCSI drives (scsi.cpp).
-  - Drivers to test with: Windows Vista and 7 have one (msahci.sys), Windows XP and 2000 need the
-    chipset maker's from a floppy disk (F6 in Setup), DOS and Windows 98 only see the BIOS (INT 13h).
-  - A setting for the controller, its IRQ and the number of ports; IMGMOUNT -ide or an option of its
-    own for the port; save states.
+- [x] Emulate a SATA AHCI host controller on the PCI bus, and let IMGMOUNT attach hard disks and
+  CD-ROM drives to it (user, 2026-12-25): src/hardware/ahci.cpp, [sata] type=ich9, the controller of
+  the Intel ICH9 (PCI 8086h:2922h, slot 10); IMGMOUNT -sata <port>, or :sata:<port> as the device. The
+  drives are those of ide.cpp (IDE_SATA_*(), include/ahci.h), each port is an internal IDE controller
+  as for SCSI. Written with the AHCI 1.3 and SATA 2.5 specifications. Test: src/tools/ahcitest.
+  Tested on 2026-12-25:
+  - ahcitest on the cores normal, full, dynamic_x86, dynamic_rec and kvm, also with a save state
+    during queued reads, in the same and in another process.
+  - Linux 6.18 (i386, ahci driver) on normal, dynamic_x86, dynamic_rec and kvm: 12 processes with
+    queued reads and writes, the CD-ROM, a failing ATAPI command.
+  - Windows 7 on kvm: installs its driver ("Standard AHCI 1.0 Serial ATA Controller") when the disk is
+    on IDE, then boots from SATA alone; files copied from the CD-ROM and compared; a save state during
+    copying, loaded in a new process; restart; Setup starts from the SATA CD-ROM.
+  - A save state attaches the images again after the controller is restored. That is no hot plug:
+    AHCI::DriveChanged() ignores it, AHCI_StateLoaded() compares at the end.
+- [ ] SATA, left:
+  - Windows XP and 2000 with the chipset maker's driver (F6 in Setup), Vista: not tested. A whole
+    installation of Windows 7 on a SATA disk: not tested.
+  - DOS drivers for AHCI CD-ROM drives: not tested. INT 13h and MSCDEX are DOSBox-X's own.
+  - Not emulated: IDE mode of the chip, index/data pair, link power management, port multipliers,
+    command completion coalescing, MSI (needs a local APIC).
 
 # HD Audio (Intel High Definition Audio) emulation
 
