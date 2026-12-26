@@ -119,7 +119,7 @@ throttles the guest by duty cycle.
   - **Interrupts (10):** DOSBox-X delivers them, with `CPU_HW_Interrupt()` in `PIC_runIRQs()`,
     to the state in DOSBox-X (real mode IVT, protected mode IDT and gates, V86). When an IRQ is
     pending and the guest's IF is clear, `request_interrupt_window` ends the slice as soon as it
-    can take it. `KVM_INTERRUPT` is not used. NMI is not handled.
+    can take it. `KVM_INTERRUPT` is not used. NMIs use KVM_NMI.
   - **State sync (11), lazy:** the state stays in the vCPU from slice to slice. Code outside a
     CPU core that reads or changes the CPU state calls `CPU_SyncState()` (`cpu.h`) first, which
     fetches it into DOSBox-X; the core puts it back before the next `KVM_RUN`, also when an exit
@@ -869,7 +869,8 @@ throttles the guest by duty cycle.
   MXCSR and ignore the XSAVE header: parts with initial values were read as old values, and writes to them
   were lost. States saved before have MXCSR 0; loading takes 1F80h instead. Also, an EFER set with KVM_SET_MSRS
   has to go into kvm_run's sregs too, or the next KVM_RUN sets the old one again.
-- **NMI** is not passed on.
+- **NMI (2026-12-26):** goes into the vCPU with KVM_NMI, which also holds back another one until the IRET. Before,
+  DOSBox-X delivered it with an EIP that was not up to date and, since it never saw the IRET, only once.
 - **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
   of CacheBlocks" partway through the test, also with the build from before this session; the
   normal core and KVM run it. A dynamic core problem, not investigated.

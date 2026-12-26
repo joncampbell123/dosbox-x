@@ -201,7 +201,7 @@ src/tools/cputest.
   P4SYS and MMX of src/tools/cputest agree with KVM except for the differences listed in the README there. With /PAE,
   Windows XP reaches the desktop on kvm, normal and both dynamic cores, Windows 2000 on these and full; without PAE,
   Windows 7 on kvm and Windows 98 on kvm and dynamic_x86. Not done:
-  - Local APIC and I/O APIC, and with them HT and more than one CPU. CPUID says that there is none.
+  - HT and more than one CPU. The local APIC and the I/O APIC are there with "enable apic=true" (apic.cpp).
   - Debug store, last branch records, performance counters that count, thermal monitor, clock modulation.
   - PGE, MTRRs and machine check for cputype=ppro_slow, pentium_ii and pentium_iii, whose real CPUs have them too.
   - SSE and SSE2 are slow on the dynamic cores, see "are not translated" below.
@@ -307,7 +307,19 @@ src/tools/cputest.
     Not there: debugger variables (IV) above 4 GB, a call stack or symbols, CPUSTATE shows the low halves.
     KVM only sets bits in interrupt_bitmap of the synchronized registers (kvm_run->s.regs), and never clears them:
     registers written back delivered an old interrupt again. KVM_ClearIRQBitmap() is needed at every read of them.
-  - [ ] Stage 5: local APIC and I/O APIC, stage 6: dynamic core for x86-64 hosts.
+  - [x] Stage 5: local APIC and I/O APIC, src/hardware/apic.cpp, "enable apic" (auto: only opteron). DOSBox-X emulates
+    them under KVM too (no in-kernel irqchip). The BIOS leaves virtual wire mode, so the 8259 pair works as before
+    until the guest masks LINT0. Test: src/tools/cputest APIC. Checked with 64-bit Linux (I/O APIC, noapic, nolapic,
+    without ACPI, SATA, save states between kvm and normal) and with the text and first graphical part of the Setup of
+    Windows XP SP3 and Windows 8, 32-bit. 64-bit Windows is not tested yet, it needs acpi=2.0 or later.
+    Not there: other CPUs, x2APIC, MSI, SMI messages, NMI through LINT1, the MP table (without ACPI Linux stays in
+    virtual wire mode).
+    Under KVM each write that lowers CR8 exits (KVM_EXIT_SET_TPR), and each EOI is an MMIO exit. If that is too slow for
+    64-bit Windows: KVM_CAP_SPLIT_IRQCHIP has the local APIC in the kernel, with the I/O APIC in DOSBox-X.
+  - [ ] Stage 6: dynamic core for x86-64 hosts.
+  - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
+    ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
+    more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
   - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
     reads it on every AMD CPU so early that a #GP ends in a double fault (bug check 7F, 8).
   - KVM on a host without 3DNow!: a guest that loads a new interrupt table and runs 3DNow! instructions before
@@ -2468,7 +2480,7 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     installation of Windows 7 on a SATA disk: not tested.
   - DOS drivers for AHCI CD-ROM drives: not tested. INT 13h and MSCDEX are DOSBox-X's own.
   - Not emulated: IDE mode of the chip, index/data pair, link power management, port multipliers,
-    command completion coalescing, MSI (needs a local APIC).
+    command completion coalescing, MSI (apic.cpp has no messages from devices yet).
 
 # USB emulation
 
