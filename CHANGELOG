@@ -1,4 +1,9 @@
 Next version:
+  - [AI] ISA PnP: the I/O read port no longer stays at its old address as
+    well when the guest OS moves it. A new read port is only accepted in
+    the isolation state, cards ignore everything until they get the
+    initiation key and are woken up, and a reboot resets the read port and
+    card select numbers. Added debug logging. (rderooy)
   - [AI] SCSI host adapter emulation: type=am53c974 is an AMD PCscsi
     (Am53C974) on the PCI bus. Windows 98, 2000 and XP find it by
     themselves and come with a driver for it, also for Setup of Windows
