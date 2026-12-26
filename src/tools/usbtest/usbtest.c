@@ -1,6 +1,6 @@
 /* USBTEST: test of the USB host controllers and of the storage devices on them under DOS, for DOSBox-X's [usb1] and [usb2].
  *
- * Expects what usbtest.py sets up: an OHCI (or EHCI, usbtest.py --ehci) and a UHCI controller, each with a hard disk on port 1 whose sectors have their
+ * Expects what usbtest.py sets up: an OHCI (or EHCI or xHCI, usbtest.py --ehci, --xhci) and a UHCI controller, each with a hard disk on port 1 whose sectors have their
  * number in each dword (plus the dword's index << 24), and a CD-ROM on port 2 with the same per 2048 byte sector.
  *
  *   - PCI configuration, controller registers, reset and suspend, frame counter, ports: connected, reset, enabled
@@ -9,13 +9,13 @@
  *   - bulk-only transport: INQUIRY, REQUEST SENSE, READ CAPACITY, reads and writes, short data, halted endpoints, a command
  *     that fails, the host and the drive disagreeing (phase error), invalid command wrapper, reset recovery
  *   - unplugging the CD-ROM drive (IMGMOUNT -u) and plugging it in again
- *   - the USB tablet on port 4 of the OHCI or EHCI controller: descriptors, HID requests, reports, mouse buttons (sent with the
+ *   - the USB tablet on port 4 of the first controller: descriptors, HID requests, reports, mouse buttons (sent with the
  *     integration device) that go to the tablet and not to the PS/2 mouse while it is in use, and to that one otherwise
  *   - 4 seconds of reads from both drives, all data checked (for save states), with the speed
  *
  * Writes USBTEST.LOG (PASSED or FAILED on the last line).
  *
- * Build (Open Watcom, 32 bit code because the OHCI and EHCI registers are above 1 MB): wcl386 -bt=dos -l=causeway usbtest.c */
+ * Build (Open Watcom, 32 bit code because the registers of all but UHCI are above 1 MB): wcl386 -bt=dos -l=causeway usbtest.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +33,7 @@ typedef unsigned char u8;
 enum { OK = 0, STALL = 1, NOANSWER = 2, TIMEOUT = 3 };
 
 static FILE *lg;
-static int ohci, ehci, first, irq_line, ok = 1, ports_n;	/* first: the one of [usb1], OHCI or EHCI */
+static int ohci, ehci, xhci, first, irq_line, ok = 1, ports_n;	/* first: the one of [usb1], not UHCI */
 static volatile unsigned irqs, other_irqs;
 static volatile u32 seen;
 static volatile u8 *mm;
@@ -80,6 +80,10 @@ static void __interrupt __far irq_handler(void) {
 	else if (ehci) {
 		is = E32(0x04) & E32(0x08) & 0x3F;
 		if (is) E32(0x04) = is;
+	}
+	else if (xhci) {
+		is = E32(0x04) & 0x08;
+		if (is) { E32(0x04) = 0x08; R32(0x820) = 3; is = 3; }
 	}
 	else {
 		is = inpw(io + 2) & 0x1F;
@@ -275,7 +279,183 @@ static int ehci_xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,u8 *mem,u
 	return r;
 }
 
+/* ---- xHCI: hcca has the device context pointers, the event ring and its table, the input context and the command ring,
+ * lists the contexts of 3 devices and a ring of 16 TRBs for each of their 3 endpoints ---- */
+
+#define XT(p)		((volatile u32 *)(p))
+#define X_ERST		(hcca + 0x200)
+#define X_INPUT		(hcca + 0x240)
+#define X_EVENTS	(hcca + 0x800)	/* 2 segments of 16 */
+#define X_COMMANDS	(hcca + 0xC00)	/* 64 */
+#define X_CONTEXT(s)	(lists + ((s) - 1) * 0x400)
+#define X_RING(s,k)	(lists + 0x1000 + ((s) - 1) * 0x300 + (k) * 0x100)
+
+static u32 x_cycle, x_event, x_ccycle, x_cmd, x_ports, x_fulls;
+static u32 x_ev[4];
+static unsigned x_slot[8], x_configured[8], x_fresh;	/* slot of an address, the one with address 0 */
+static struct { unsigned at, cycle; } x_pos[4][3];
+static int x_dataevent;
+
+/* the next event that is not about a port, 0 = none came */
+static int x_next(u32 most) {
+	u32 t0 = ticks();
+	for (;;) {
+		volatile u32 *e = XT(X_EVENTS + x_event * 16);
+		unsigned type, i;
+		if ((e[3] & 1) != x_cycle) { if (ticks() - t0 > most) return 0; continue; }
+		for (i = 0; i < 4; i++) x_ev[i] = e[i];
+		if (++x_event == 32) { x_event = 0; x_cycle ^= 1; }
+		R32(0x838) = (u32)(X_EVENTS + x_event * 16) | 8;
+		type = (unsigned)(x_ev[3] >> 10) & 63;
+		if (type == 34) x_ports |= 1UL << (x_ev[0] >> 24);
+		else if (type == 37 && (x_ev[2] >> 24) == 21) x_fulls++;
+		else return (int)type;
+	}
+}
+
+static void x_queue(u32 d0,u32 d2,u32 d3) {
+	volatile u32 *c = XT(X_COMMANDS + x_cmd * 16);
+	c[0] = d0; c[1] = 0; c[2] = d2; c[3] = d3 | x_ccycle;
+	if (++x_cmd == 63) {
+		c += 4; c[0] = (u32)X_COMMANDS; c[1] = 0; c[2] = 0; c[3] = (6UL << 10) | 2 | x_ccycle;
+		x_cmd = 0; x_ccycle ^= 1;
+	}
+}
+
+/* a command, returns the completion code */
+static unsigned x_command(u32 d0,unsigned type,unsigned slot,unsigned ep) {
+	const u32 at = (u32)(X_COMMANDS + x_cmd * 16);
+	int t;
+	x_queue(d0,0,((u32)type << 10) | ((u32)ep << 16) | ((u32)slot << 24));
+	R32(0xA00) = 0;
+	while ((t = x_next(18)) != 0) {
+		if (t == 33 && x_ev[0] == at) return (unsigned)(x_ev[2] >> 24);
+		fprintf(lg,"event of type %d code %lu before a command is done  WRONG\n",t,x_ev[2] >> 24); ok = 0;
+	}
+	return 0;
+}
+
+static unsigned x_dci(unsigned k) { return k == 0 ? 1 : k + 2; }	/* control, 1 in, 2 out */
+
+static void x_endpoint(volatile u32 *c,unsigned slot,unsigned k,unsigned type,unsigned packet,unsigned interval) {
+	memset((void *)X_RING(slot,k),0,0x100);
+	x_pos[slot][k].at = 0; x_pos[slot][k].cycle = 1;
+	c[0] = (u32)interval << 16;
+	c[1] = ((u32)packet << 16) | (type << 3) | 6;
+	c[2] = (u32)X_RING(slot,k) | 1; c[3] = 0;
+	c[4] = 1024;
+}
+
+/* a new device: a slot, and address 0 for it */
+static void x_device(unsigned p) {
+	volatile u32 *in = XT(X_INPUT);
+	unsigned code = x_command(0,9,0,0);
+	x_fresh = (unsigned)(x_ev[3] >> 24);
+	check("Enable Slot",code,1);
+	if (code != 1 || x_fresh > 3) { x_fresh = 0; ok = 0; return; }
+	memset((void *)X_INPUT,0,0x440);
+	memset(X_CONTEXT(x_fresh),0,0x400);
+	((u32 *)hcca)[x_fresh * 2] = (u32)X_CONTEXT(x_fresh);
+	in[1] = 3;
+	in[8] = (1UL << 27) | ((p == 3 ? 3UL : 4UL) << 20);
+	in[9] = (u32)(p == 3 ? 4 : p + 5) << 16;
+	x_endpoint(in + 16,x_fresh,0,4,p == 3 ? 64 : 512,0);
+	check("Address Device, only the slot",x_command((u32)X_INPUT | 0,11,x_fresh,0) == 1,1);
+	check("  slot state: addressed",XT(X_CONTEXT(x_fresh))[3] >> 27,2);
+}
+
+static void x_put(unsigned slot,unsigned k,u32 d0,u32 d1,u32 d2,u32 d3) {
+	volatile u32 *t = XT(X_RING(slot,k) + x_pos[slot][k].at * 16);
+	t[0] = d0; t[1] = d1; t[2] = d2; t[3] = d3 | x_pos[slot][k].cycle;
+	if (++x_pos[slot][k].at == 15) { /* chained: the link may be in the middle of a transfer */
+		t += 4; t[0] = (u32)X_RING(slot,k); t[1] = 0; t[2] = 0;
+		t[3] = (6UL << 10) | 2 | (d3 & 0x10) | x_pos[slot][k].cycle;
+		x_pos[slot][k].at = 0; x_pos[slot][k].cycle ^= 1;
+	}
+}
+
+static u32 x_here(unsigned slot,unsigned k) { return (u32)(X_RING(slot,k) + x_pos[slot][k].at * 16); }
+
+static int xhci_xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,u8 *mem,u32 len) {
+	unsigned slot = addr ? x_slot[addr] : x_fresh, k = setup ? 0 : (ep == 1 ? 1 : 2), n = 0, i, code = 0, r = OK;
+	const unsigned dci = x_dci(k);
+	u32 part, at, last, trbs[16], bytes[16];
+	int t, eventdata = 0;
+
+	done_bytes = 0;
+	if (slot == 0 || (!setup && !x_configured[slot])) return NOANSWER;
+	if (addr == 0 && setup && setup[1] == 5) { /* the controller does this. It is not an ordinary request here */
+		x_slot[setup[2]] = slot;
+		x_fresh = 0;
+		return OK;
+	}
+	seen = 0;
+	if (setup) {
+		x_put(slot,0,*(u32 *)setup,*(u32 *)(setup + 4),8,(2UL << 10) | 0x40 | (len ? (dir ? 3UL : 2UL) << 16 : 0));
+		if (len) {
+			trbs[n] = x_here(slot,0); bytes[n++] = len;
+			x_put(slot,0,(u32)mem,0,len,(3UL << 10) | 4 | (dir ? 0x10000UL : 0));
+		}
+		last = x_here(slot,0);
+		x_put(slot,0,0,0,0,(4UL << 10) | 0x20 | (len && dir ? 0 : 0x10000UL));
+	}
+	else {
+		eventdata = dir && len >= 4096 && (x_dataevent ^= 1);
+		for (at = 0; at < len; at += part) {
+			part = 0x10000UL - (((u32)mem + at) & 0xFFFF);
+			if (part > 0x3000) part = 0x3000;
+			if (part > len - at) part = len - at;
+			last = trbs[n] = x_here(slot,k); bytes[n++] = part;
+			x_put(slot,k,(u32)mem + at,0,part,(1UL << 10) | (eventdata || at + part < len ? 0x10 : 0x20) | (dir && !eventdata ? 4 : 0));
+		}
+		if (eventdata) { last = x_here(slot,k); x_put(slot,k,0x12345678UL,0x9ABCDEF0UL,0,(7UL << 10) | 0x20); }
+	}
+	R32(0xA00 + slot * 4) = dci;
+	done_bytes = len;
+	for (;;) {
+		if ((t = x_next(90)) == 0) { r = TIMEOUT; break; }
+		if (t != 32 || (x_ev[3] >> 24) != slot || ((x_ev[3] >> 16) & 31) != dci) { fprintf(lg,"unexpected event %d  WRONG\n",t); ok = 0; continue; }
+		code = (unsigned)(x_ev[2] >> 24);
+		if (x_ev[3] & 4) {
+			if (x_ev[0] != 0x12345678UL || x_ev[1] != 0x9ABCDEF0UL) { fprintf(lg,"event data  WRONG\n"); ok = 0; }
+			done_bytes = x_ev[2] & 0xFFFFFF;
+			break;
+		}
+		for (i = 0; i < n && trbs[i] != x_ev[0]; i++);
+		if (code != 1 && i < n) { /* short, or an error: what was before it is there */
+			done_bytes = bytes[i] - (x_ev[2] & 0xFFFFFF);
+			while (i-- > 0) done_bytes += bytes[i];
+		}
+		if (code != 1 && code != 13) break;
+		if (x_ev[0] == last) break;
+	}
+	if (r == OK) {
+		for (at = ticks(); !(seen & 3) && ticks() - at < 4;);
+		if (!(seen & 3)) { fprintf(lg,"no interrupt  WRONG\n"); ok = 0; }
+	}
+	if (r == OK && code != 1 && code != 13) {
+		r = code == 6 ? STALL : (code == 4 ? NOANSWER : 16 + code);
+		if ((XT(X_CONTEXT(slot) + dci * 32)[0] & 7) != 2) { fprintf(lg,"the endpoint is not halted  WRONG\n"); ok = 0; }
+		if (x_command(0,14,slot,dci) != 1 || (XT(X_CONTEXT(slot) + dci * 32)[0] & 7) != 3) { fprintf(lg,"Reset Endpoint  WRONG\n"); ok = 0; }
+		if (x_command(x_here(slot,k) | x_pos[slot][k].cycle,16,slot,dci) != 1) { fprintf(lg,"Set TR Dequeue Pointer  WRONG\n"); ok = 0; }
+	}
+	if (r == OK && setup && setup[0] == 0 && setup[1] == 9) { /* SET CONFIGURATION: the endpoints */
+		volatile u32 *in = XT(X_INPUT);
+		memset((void *)X_INPUT,0,0x440);
+		in[1] = addr == 4 ? 0x9 : 0x19;
+		for (i = 0; i < 3; i++) in[8 + i] = XT(X_CONTEXT(slot))[i];
+		in[8] = (in[8] & 0x7FFFFFFUL) | ((addr == 4 ? 3UL : 4UL) << 27);
+		x_endpoint(in + 32,slot,1,addr == 4 ? 7 : 6,addr == 4 ? 6 : 1024,addr == 4 ? 6 : 0);
+		if (addr != 4) x_endpoint(in + 40,slot,2,2,1024,0);
+		check("  Configure Endpoint",x_command((u32)X_INPUT,12,slot,0),1);
+		check("  slot state: configured",XT(X_CONTEXT(slot))[3] >> 27,3);
+		x_configured[slot] = 1;
+	}
+	return r;
+}
+
 static int xfer(unsigned addr,unsigned ep,int dir,const u8 *setup,void *mem,u32 len) {
+	if (xhci) return xhci_xfer(addr,ep,dir,setup,(u8 *)mem,len);
 	if (ehci) return ehci_xfer(addr,ep,dir,setup,(u8 *)mem,len);
 	return ohci ? ohci_xfer(addr,ep,dir,setup,(u8 *)mem,len) : uhci_xfer(addr,ep,dir,setup,(u8 *)mem,len);
 }
@@ -298,8 +478,10 @@ static u32 ask(unsigned addr,u8 type,u8 req,u16 index,u16 len) {
 
 static void enumerate(unsigned addr);
 /* the number of the frame, 11 bits */
-static u32 frame(void) { return ehci ? (E32(0x0C) >> 3) & 0x7FF : (ohci ? R32(0x3C) : inpw(io + 6)) & 0x7FF; }
-static u32 port_get(unsigned p) { return ehci ? E32(0x44 + p * 4) : ohci ? R32(0x54 + p * 4) : inpw(io + 0x10 + p * 2); }
+static u32 frame(void) { return xhci ? (R32(0x800) >> 3) & 0x7FF : ehci ? (E32(0x0C) >> 3) & 0x7FF : (ohci ? R32(0x3C) : inpw(io + 6)) & 0x7FF; }
+/* the drives are on the USB 3.0 ports, the tablet on a USB 2.0 one */
+#define XPORT(p)	R32(0x420 + ((p) == 3 ? 3 : (p) + 4) * 16)
+static u32 port_get(unsigned p) { return xhci ? XPORT(p) : ehci ? E32(0x44 + p * 4) : ohci ? R32(0x54 + p * 4) : inpw(io + 0x10 + p * 2); }
 
 static void port_reset(unsigned p) {
 	u32 t = ticks();
@@ -311,6 +493,20 @@ static void port_reset(unsigned p) {
 		check("  enabled after the reset",port_get(p),0x00110103UL);
 		R32(0x54 + p * 4) = 0x001F0000UL;
 		check("  changes cleared",port_get(p),0x00000103UL);
+	}
+	else if (xhci) {
+		check("port: connected, speed, change",port_get(p),p == 3 ? 0x20EE1UL : 0x21203UL);
+		check("  an event for it",(x_ports >> (p == 3 ? 4 : p + 5)) & 1,1);
+		x_ports &= ~(1UL << (p == 3 ? 4 : p + 5));
+		XPORT(p) = 0x210;
+		check("  in reset",port_get(p),p == 3 ? 0x20EF1UL : 0x21211UL);
+		while ((port_get(p) & 0x10) && ticks() - t < 18);
+		check("  enabled after the reset",port_get(p),p == 3 ? 0x220E03UL : 0x221203UL);
+		XPORT(p) = 0xFE0200UL;
+		check("  changes cleared",port_get(p),p == 3 ? 0xE03 : 0x1203);
+		check("  no other event, as the change was not cleared",x_next(2) || ((x_ports >> (p == 3 ? 4 : p + 5)) & 1),0);
+		if (x_slot[p + 1]) { check("  Disable Slot",x_command(0,10,x_slot[p + 1],0),1); x_configured[x_slot[p + 1]] = 0; x_slot[p + 1] = 0; }
+		x_device(p);
 	}
 	else if (ehci) {
 		check("port: connected, power, change",port_get(p),0x1803);
@@ -405,16 +601,19 @@ static void hotplug(void) {
 	seen = 0;
 	system(cmd);
 	for (t0 = ticks(); ticks() - t0 < 4;);
-	check("unplugged: port 2",port_get(1),ehci ? 0x1002UL : (ohci ? 0x00030100UL : 0x008A));
+	check("unplugged: port 2",port_get(1),xhci ? 0x202A0UL : ehci ? 0x1002UL : (ohci ? 0x00030100UL : 0x008A));
 	if (ohci) check("  interrupt",(R32(0x0C) >> 6) & 1,1);
+	if (xhci) { x_next(2); check("  an event for it",(x_ports >> 6) & 1,1); x_ports &= ~(1UL << 6); }
 	if (ehci) check("  port change in the status",(E32(0x04) >> 2) & 1,1);
 	check("  a transfer to the drive",command(2,tur,6,NULL,0,0),100);
 	if (ohci) { R32(0x58) = 0x001F0000UL; R32(0x0C) = 0x40; }
+	else if (xhci) XPORT(1) = 0xFE0200UL;
 	else if (ehci) { E32(0x48) = 0x1002; E32(0x04) = 0x04; }
 	else outpw(io + 0x12,0x000A);
-	check("  changes cleared",port_get(1),ehci ? 0x1000 : (ohci ? 0x100 : 0x80));
+	check("  changes cleared",port_get(1),xhci ? 0x2A0 : ehci ? 0x1000 : (ohci ? 0x100 : 0x80));
 	sprintf(cmd,"imgmount %c c:\\cd%c.iso -t iso -usb %c:2 >NUL",first ? 'd' : 'e',first ? '1' : '2',first ? '1' : '2');
 	system(cmd);
+	if (xhci) x_next(2);
 	enumerate(2);
 }
 
@@ -425,17 +624,17 @@ static void enumerate(unsigned addr) {
 	unsigned n;
 	port_reset(addr - 1u);
 	check("first 8 bytes of the device descriptor",request(0,0x80,6,0x0100,0,8,buf),OK);
-	check("  packet size of the control pipe",*(u32 *)(buf + 4),0x40000000UL);
+	check("  packet size of the control pipe",*(u32 *)(buf + 4),xhci ? 0x09000000UL : 0x40000000UL);
 	check("SET ADDRESS",request(0,0x00,5,(u16)addr,0,0,NULL),OK);
 	memset(buf,0,64);
 	check("device descriptor, 64 bytes asked for",request(addr,0x80,6,0x0100,0,64,buf),OK);
 	check("  length",done_bytes,18);
-	check(ehci ? "  USB 2.0" : "  USB 1.1",*(u32 *)buf,ehci ? 0x02000112UL : 0x01100112UL);
+	check(xhci ? "  USB 3.0" : ehci ? "  USB 2.0" : "  USB 1.1",*(u32 *)buf,xhci ? 0x03000112UL : ehci ? 0x02000112UL : 0x01100112UL);
 	check("nobody at address 0 any more",request(0,0x80,6,0x0100,0,8,buf),NOANSWER);
 	check("configuration descriptor",request(addr,0x80,6,0x0200,0,255,buf),OK);
-	check("  length",done_bytes,32);
+	check("  length",done_bytes,xhci ? 44 : 32);
 	check("  class: storage, SCSI, bulk-only",(buf[14] | ((u32)buf[15] << 8) | ((u32)buf[16] << 16)),0x500608UL);
-	check("  packet size of the bulk endpoints",*(u16 *)(buf + 22) | ((u32)*(u16 *)(buf + 29) << 16),ehci ? 0x02000200UL : 0x00400040UL);
+	check("  packet size of the bulk endpoints",*(u16 *)(buf + 22) | ((u32)*(u16 *)(buf + (xhci ? 35 : 29)) << 16),xhci ? 0x04000400UL : ehci ? 0x02000200UL : 0x00400040UL);
 	check("string descriptor 2",request(addr,0x80,6,0x0302,0x0409,255,buf),OK);
 	fprintf(lg,"  ");
 	for (n = 2; n < buf[0]; n += 2) fputc(buf[n],lg);
@@ -445,6 +644,12 @@ static void enumerate(unsigned addr) {
 		check("  length, type, version",*(u32 *)buf,0x0200060AUL);
 		check("configuration for the other speed",request(addr,0x80,6,0x0700,0,255,buf),OK);
 		check("  type, packet size",buf[1] | ((u32)*(u16 *)(buf + 22) << 16),0x00400007UL);
+	}
+	else if (xhci) {
+		check("BOS descriptor",request(addr,0x80,6,0x0F00,0,255,buf),OK);
+		check("  length, capabilities",done_bytes | ((u32)buf[4] << 16),22 | (2UL << 16));
+		check("SET SEL",request(addr,0x00,0x30,0,0,6,buf),OK);
+		check("device qualifier: STALL",request(addr,0x80,6,0x0600,0,10,buf),STALL);
 	}
 	else check("device qualifier: STALL",request(addr,0x80,6,0x0600,0,10,buf),STALL);
 	check("bulk endpoint before SET CONFIGURATION",xfer(addr,1,1,NULL,buf,13),NOANSWER);
@@ -550,7 +755,7 @@ static void both(void) {
 	check("4 s of reads: errors",bad,0);
 	t0 = bytes / 4015u; /* 73 ticks */
 	fprintf(lg,"  %u commands, %lu KB/s\n",n,t0);
-	if (t0 < 100 || (!ehci && t0 > 1300) || (ehci && t0 < 2000)) { fprintf(lg,"  WRONG\n"); ok = 0; }
+	if (t0 < 100 || (!ehci && !xhci && t0 > 1300) || ((ehci || xhci) && t0 < 2000)) { fprintf(lg,"  WRONG\n"); ok = 0; }
 }
 
 /* ---- the tablet, address 4 ---- */
@@ -656,7 +861,7 @@ static int controller(unsigned devfn) {
 
 	bar = cfg_read(devfn,reg);
 	irq_line = (int)(cfg_read(devfn,0x3C) & 0xFF);
-	fprintf(lg,"---- device %u: %s, registers at %08lxh, IRQ %d\n",devfn >> 3,ehci ? "EHCI" : (ohci ? "OHCI" : "UHCI"),bar,irq_line);
+	fprintf(lg,"---- device %u: %s, registers at %08lxh, IRQ %d\n",devfn >> 3,xhci ? "xHCI" : ehci ? "EHCI" : (ohci ? "OHCI" : "UHCI"),bar,irq_line);
 	check("interrupt pin",(cfg_read(devfn,0x3C) >> 8) & 0xFF,1);
 	cfg_write(devfn,reg,0xFFFFFFFFUL);
 	check("BAR size mask",cfg_read(devfn,reg),first ? 0xFFFFF000UL : 0x0000FFE1UL);
@@ -672,7 +877,50 @@ static int controller(unsigned devfn) {
 		if (r.w.cflag) { fprintf(lg,"cannot map the registers\n"); return 0; }
 		mm = (volatile u8 *)(((u32)r.w.bx << 16) | r.w.cx);
 	}
-	if (ehci) {
+	if (xhci) {
+		check("USB release",cfg_read(devfn,0x60) & 0xFF,0x30);
+		check("xHCI version, capability length",R32(0),0x00960020UL);
+		check("slots, interrupters, ports",R32(4),0x08000120UL);
+		check("ports for USB 2.0",R32(0x608),0x0401); check("  and USB 3.0",R32(0x618),0x0405);
+		E32(0) = 2;
+		for (t0 = ticks(); (E32(0) & 2) && ticks() - t0 < 18;);
+		check("after the reset: command",E32(0),0);
+		check("  status: halted, a port changed",E32(4),0x11);
+		x_event = x_cmd = x_ports = x_fulls = 0; x_cycle = x_ccycle = 1; x_fresh = 0;
+		memset(x_slot,0,sizeof(x_slot)); memset(x_configured,0,sizeof(x_configured));
+		((u32 *)X_ERST)[0] = (u32)X_EVENTS; ((u32 *)X_ERST)[2] = 16;
+		((u32 *)X_ERST)[4] = (u32)X_EVENTS + 0x100; ((u32 *)X_ERST)[6] = 16;
+		E32(0x38) = 8;
+		E32(0x30) = (u32)hcca; E32(0x34) = 0;
+		E32(0x18) = (u32)X_COMMANDS | 1; E32(0x1C) = 0;
+		R32(0x828) = 2; R32(0x838) = (u32)X_EVENTS; R32(0x83C) = 0; R32(0x830) = (u32)X_ERST; R32(0x834) = 0;
+		R32(0x824) = 0; R32(0x820) = 3;
+		E32(4) = 0x18;
+		E32(0) = 5;
+		check("runs",E32(4) & 1,0);
+		x_next(2);
+		check("  events for ports 4, 5 and 6",x_ports,0x70);
+		wait_ticks(1); t0 = frame(); wait_ticks(4); b = (frame() - t0) & 0x7FF;
+		fprintf(lg,"%lu frames in 4 ticks\n",b);
+		check("  about 220",b > 150 && b < 235,1);
+		check("port 7: nothing there",R32(0x420 + 6 * 16),0x2A0);
+		for (i = 0; i < 40; i++) x_queue(0,0,23UL << 10);
+		R32(0xA00) = 0;
+		wait_ticks(2);
+		for (i = 0; x_next(2) == 33 && (x_ev[2] >> 24) == 1; i++);
+		check("40 commands, and room for 31 events",i,40);
+		check("  the event for a full ring",x_fulls > 0,1);
+		R32(0x824) = 40000UL; /* 10 ms between interrupts */
+		wait_ticks(1); t0 = ticks(); b = irqs;
+		for (i = 0; ticks() - t0 < 4; i++) x_command(0,23,0,0);
+		b = irqs - b;
+		R32(0x824) = 0;
+		fprintf(lg,"%u commands with %lu interrupts in 4 ticks\n",i,b);
+		check("  at most one each 10 ms",b > 5 && b < 25 && i > b,1);
+		check("a command for a slot that is not there",x_command(0,10,3,0),11);
+		check("a command that does not exist",x_command(0,30,0,0),5);
+	}
+	else if (ehci) {
 		volatile u32 *head = (volatile u32 *)lists;
 		check("USB release, frame length",cfg_read(devfn,0x60) & 0xFFFF,0x2020);
 		check("EHCI version, capability length",R32(0),0x01000020UL);
@@ -757,6 +1005,28 @@ static int controller(unsigned devfn) {
 	cdrom();
 	fflush(lg);
 	if (first) tablet();
+	if (xhci) { /* a report that does not come: the endpoint is stopped, and goes on later */
+		const unsigned slot = x_slot[4];
+		u32 at = x_here(slot,1);
+		int type;
+		request(4,0x21,10,0,0,0,NULL);
+		while (x_next(1));
+		x_put(slot,1,(u32)buf,0,6,(1UL << 10) | 0x24);
+		R32(0xA00 + slot * 4) = 3;
+		while (x_next(2)) { at = x_here(slot,1); x_put(slot,1,(u32)buf,0,6,(1UL << 10) | 0x24); R32(0xA00 + slot * 4) = 3; }
+		x_queue(0,0,(15UL << 10) | (3UL << 16) | ((u32)slot << 24));
+		R32(0xA00) = 0;
+		type = x_next(18);
+		check("Stop Endpoint: a transfer event",type,32);
+		check("  stopped, 6 bytes left",x_ev[2],(26UL << 24) | 6);
+		check("  its TRB",x_ev[0],at);
+		type = x_next(18);
+		check("  then the end of the command",type == 33 && (x_ev[2] >> 24) == 1,1);
+		check("  the context: stopped there",(XT(X_CONTEXT(slot) + 96)[0] & 7) == 3 && (XT(X_CONTEXT(slot) + 96)[2] & ~15UL) == at,1);
+		check("  Set TR Dequeue Pointer",x_command(x_here(slot,1) | x_pos[slot][1].cycle,16,slot,3),1);
+		check("SET IDLE 200 ms",request(4,0x21,10,0x3200,0,0,NULL),OK);
+		check("  and it runs again",(report() & 0xFF0000UL),0x60000UL);
+	}
 	fflush(lg);
 	both();
 	if (first) check("the tablet keeps its idle rate",ask(4,0xA1,2,0,1),0x3200);
@@ -768,6 +1038,16 @@ static int controller(unsigned devfn) {
 		R32(0x14) = 0xFFFFFFFFUL;
 		R32(0x04) = 0;
 		check("bus reset: the ports are off",port_get(0) & 0x103,0x101);
+	}
+	else if (xhci) {
+		XPORT(1) = 0x10260UL; check("suspend port 2",port_get(1),0x1263);
+		XPORT(1) = 0x10200UL; check("  resumed",port_get(1),0x401203UL);
+		XPORT(1) = 0xFE0200UL;
+		check("Reset Device",x_command(0,17,x_slot[2],0),1);
+		check("  slot state: default",XT(X_CONTEXT(x_slot[2]))[3] >> 27,1);
+		R32(0x820) = 1;
+		E32(0) = 0;
+		check("stopped",E32(4) & 1,1);
 	}
 	else if (ehci) {
 		E32(0x48) = 0x1084; check("suspend port 2",port_get(1),0x1085);
@@ -803,8 +1083,8 @@ int main(void) {
 
 	for (devfn = 0; devfn < 256; devfn += 8) {
 		const u32 cls = cfg_read(devfn,0x08) >> 8;
-		if (cls != 0x0C0300UL && cls != 0x0C0310UL && cls != 0x0C0320UL) continue;
-		ohci = cls == 0x0C0310UL; ehci = cls == 0x0C0320UL; first = ohci || ehci;
+		if (cls != 0x0C0300UL && cls != 0x0C0310UL && cls != 0x0C0320UL && cls != 0x0C0330UL) continue;
+		ohci = cls == 0x0C0310UL; ehci = cls == 0x0C0320UL; xhci = cls == 0x0C0330UL; first = ohci || ehci || xhci;
 		irq_line = (int)(cfg_read(devfn,0x3C) & 0xFF);
 		vec = irq_line < 8 ? 0x08 + irq_line : 0x70 + irq_line - 8;
 		old = _dos_getvect(vec);

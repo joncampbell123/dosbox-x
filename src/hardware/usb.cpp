@@ -61,6 +61,8 @@ bool SaveState_IsLoading(void);
 #define REQ_SET_CONFIGURATION	0x09
 #define REQ_GET_INTERFACE	0x0A
 #define REQ_SET_INTERFACE	0x0B
+#define REQ_SET_SEL		0x30	/* USB 3.0: exit latencies, delay */
+#define REQ_SET_ISOCH_DELAY	0x31
 
 /* ---- the default control pipe ---- */
 
@@ -104,6 +106,8 @@ bool USBDevice::standard(std::vector<uint8_t> &data) {
 			return true;
 		case REQ_CLEAR_FEATURE:
 		case REQ_SET_FEATURE:
+			/* USB 3.0: power management of the device and its interface, without a function here */
+			if (speed == USBSpeed::Super && ((recipient == 0 && value >= 48 && value <= 50) || (recipient == 1 && value == 0))) return true;
 			if (recipient != 2 || value != 0) return false; /* only ENDPOINT_HALT */
 			if (setup[1] == REQ_SET_FEATURE) halted |= bit;
 			else halted &= (uint16_t)~bit;
@@ -129,6 +133,9 @@ bool USBDevice::standard(std::vector<uint8_t> &data) {
 			if (value != 0) return false;
 			halted_in = halted_out = 0;
 			return true;
+		case REQ_SET_SEL:
+		case REQ_SET_ISOCH_DELAY:
+			return speed == USBSpeed::Super;
 		default:
 			return false;
 	}
@@ -192,17 +199,25 @@ int USBDevice::transaction(USBPid pid,unsigned int ep,uint8_t *data,size_t len) 
 
 bool USBStorage::descriptor(uint8_t type,uint8_t index,std::vector<uint8_t> &d) {
 	const bool cdrom = IDE_is_CDROM(IDE_USB_INDEX(place),false);
-	const uint16_t version = high_speed ? 0x0200 : 0x0110;
+	const bool high = speed == USBSpeed::High,super = speed == USBSpeed::Super;
+	const uint16_t version = super ? 0x0300 : (high ? 0x0200 : 0x0110);
 
 	switch (type) {
 		case 1: /* device */
-			d = { 18,1,(uint8_t)version,(uint8_t)(version >> 8u),0,0,0,64,
+			d = { 18,1,(uint8_t)version,(uint8_t)(version >> 8u),0,0,0,(uint8_t)(super ? 9 : 64), /* 9: 2^9 */
 				(uint8_t)USB_VENDOR,(uint8_t)(USB_VENDOR >> 8u),(uint8_t)(cdrom ? 2 : 1),0,0x00,0x01,1,2,3,1 };
 			return true;
 		case 2: /* configuration, with the interface and its endpoints */
 		case 7: { /* the same for the other speed */
-			if (index != 0 || (type == 7 && !high_speed)) return false;
-			const uint8_t packet = (high_speed && type == 2) ? 0x02 : 0x00; /* 512 or 64 */
+			if (index != 0 || (type == 7 && !high)) return false;
+			if (super) { /* packets of 1024 bytes, and a companion descriptor for each endpoint: bursts of 16 */
+				d = { 9,2,44,0,1,1,0,0xC0,1,
+					9,4,0,0,2,0x08,0x06,0x50,0,
+					7,5,0x81,2,0x00,0x04,0, 6,0x30,15,0,0,0,
+					7,5,0x02,2,0x00,0x04,0, 6,0x30,15,0,0,0 };
+				return true;
+			}
+			const uint8_t packet = (high && type == 2) ? 0x02 : 0x00; /* 512 or 64 */
 			const uint8_t low = packet ? 0x00 : 0x40;
 			d = { 9,type,32,0,1,1,0,0xC0,1,
 				9,4,0,0,2,0x08,0x06,0x50,0,	/* mass storage, SCSI, bulk-only */
@@ -223,8 +238,14 @@ bool USBStorage::descriptor(uint8_t type,uint8_t index,std::vector<uint8_t> &d) 
 			else return false;
 			return true;
 		case 6: /* device qualifier */
-			if (!high_speed) return false;
+			if (!high) return false;
 			d = { 10,6,0x00,0x02,0,0,0,64,1,0 };
+			return true;
+		case 15: /* what the device can do (BOS): USB 2.0 extension, USB 3.0 with 5 Gbit/s */
+			if (!super) return false;
+			d = { 5,15,22,0,2,
+				7,16,2,0,0,0,0,
+				10,16,3,0,0x0E,0x00,1,10,0xFF,0x00 }; /* exit latencies, us */
 			return true;
 		default:
 			return false;
@@ -434,6 +455,37 @@ USBDevice *USBController::find(uint8_t address) const {
 	return NULL;
 }
 
+/* most of the data are at dword addresses */
+void USBController::read_guest(uint32_t from,uint8_t *data,uint32_t n) {
+	while (n != 0) {
+		if ((from & 3u) == 0 && n >= 4u) {
+			host_writed(data,physdev_readd(from));
+			from += 4u;
+			data += 4;
+			n -= 4u;
+		}
+		else {
+			*data++ = physdev_readb(from++);
+			n--;
+		}
+	}
+}
+
+void USBController::write_guest(uint32_t to,const uint8_t *data,uint32_t n) {
+	while (n != 0) {
+		if ((to & 3u) == 0 && n >= 4u) {
+			physdev_writed(to,host_readd(data));
+			to += 4u;
+			data += 4;
+			n -= 4u;
+		}
+		else {
+			physdev_writeb(to++,*data++);
+			n--;
+		}
+	}
+}
+
 uint8_t USBController::kind_on(unsigned int port) const {
 	if ((int)port == tablet_port) return USBDevice::KIND_TABLET;
 	return IDE_SCSI_Present(USB_DRIVE_ID(index * USB_MAX_PORTS + port)) ? USBDevice::KIND_STORAGE : USBDevice::KIND_NONE;
@@ -444,8 +496,8 @@ void USBController::plug(unsigned int port,uint8_t kind) {
 
 	delete device[port];
 	device[port] = NULL;
-	if (kind == USBDevice::KIND_STORAGE) device[port] = new USBStorage(place,high_speed());
-	else if (kind == USBDevice::KIND_TABLET) device[port] = USB_CreateTablet(place,high_speed());
+	if (kind == USBDevice::KIND_STORAGE) device[port] = new USBStorage(place,speed_of(kind));
+	else if (kind == USBDevice::KIND_TABLET) device[port] = USB_CreateTablet(place,speed_of(kind));
 }
 
 void USBController::check_ports(void) {
@@ -526,7 +578,7 @@ public:
 	PCI_USB_Device(unsigned int c_,uint16_t vendor,uint16_t dev,uint8_t interface_,uint8_t revision,uint8_t usb) :
 		PCI_Device(vendor,dev),c(c_),io(interface_ == 0x00) {
 		config[0x08] = revision;
-		config[0x09] = interface_;		/* class 0C03xxh: serial bus, USB, 00h UHCI, 10h OHCI, 20h EHCI */
+		config[0x09] = interface_;		/* class 0C03xxh: serial bus, USB, 00h UHCI, 10h OHCI, 20h EHCI, 30h xHCI */
 		config[0x0A] = 0x03;
 		config[0x0B] = 0x0C;
 		config[0x0E] = 0x00;			/* header type */
@@ -545,7 +597,7 @@ public:
 		config_writemask[0x3C] = 0xFF;
 		config[0x3D] = 0x01;			/* INTA# */
 		if (usb != 0) config[0x60] = usb;	/* release of the USB specification */
-		if (interface_ == 0x20) {
+		if (interface_ >= 0x20) {
 			config[0x61] = 0x20;		/* frame length adjustment: 60000 bit times */
 			config_writemask[0x61] = 0x3F;
 		}
@@ -670,6 +722,7 @@ static const USBType usb_types[] = {
 	{ "uhci","Intel PIIX4 (UHCI, USB 1.1)",USB_CreateUHCI,2,0x8086,0x7112,0x00,0x01,0x10 },
 	{ "ohci","NEC uPD9210 (OHCI, USB 1.1)",USB_CreateOHCI,8,0x1033,0x0035,0x10,0x41,0x00 },
 	{ "ehci","Intel 82801DB ICH4 (EHCI, USB 2.0)",USB_CreateEHCI,8,0x8086,0x24CD,0x20,0x01,0x20 },
+	{ "xhci","NEC uPD720200 (xHCI, USB 3.0)",USB_CreateXHCI,8,0x1033,0x0194,0x30,0x03,0x30 },
 };
 
 static void USB_Destroy(unsigned int c) {

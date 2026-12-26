@@ -630,6 +630,9 @@
     <ClCompile Include="..\src\hardware\usb_uhci.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\usb_xhci.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\voodoo.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>

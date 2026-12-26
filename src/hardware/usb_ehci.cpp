@@ -116,7 +116,7 @@ class EHCI : public USBController {
 public:
 	EHCI(unsigned int index_,unsigned int irq_,unsigned int ports_) : USBController(index_,irq_,ports_) {}
 
-	bool high_speed(void) const override { return true; }
+	USBSpeed speed_of(uint8_t kind) const override { (void)kind; return USBSpeed::High; }
 	void reset(void) override;
 	uint32_t read(unsigned int reg) override;
 	void write(unsigned int reg,uint32_t v,uint32_t mask) override;
@@ -140,12 +140,13 @@ private:
 	void microframe(uint32_t n);
 	void async(void);
 	void to_head(void);
+	static void transfer(const uint32_t *buffer,uint32_t page,uint32_t offset,uint8_t *data,uint32_t n,bool to_guest);
 	Result service(uint32_t qh,const uint32_t info,unsigned int most);
 
 	uint32_t command,status,int_enable,frame_index,periodic_list,async_list;
 	uint32_t pending;		/* bits for the status register at the next interrupt threshold */
 	uint32_t port[USB_MAX_PORTS];
-	bool configured;		/* the ports are this controller's */
+	bool configured = false;	/* the ports are this controller's */
 	bool reclamation;
 	double start;			/* of the micro-frame in frame_index */
 	uint32_t idle;			/* micro-frames without work */
@@ -444,27 +445,16 @@ void EHCI::async(void) {
 }
 
 /* memory of a qTD: 5 pages, the offset in the first one counts for all */
-static void transfer(const uint32_t *buffer,uint32_t page,uint32_t offset,uint8_t *data,uint32_t n,bool to_guest) {
+void EHCI::transfer(const uint32_t *buffer,uint32_t page,uint32_t offset,uint8_t *data,uint32_t n,bool to_guest) {
 	while (n != 0) {
 		const uint32_t a = page < 5u ? (buffer[page] & 0xFFFFF000u) | offset : 0u;
-		uint32_t part = (std::min)(n,0x1000u - offset);
+		const uint32_t part = (std::min)(n,0x1000u - offset);
 		offset = 0;
+		if (to_guest) write_guest(a,data,part);
+		else read_guest(a,data,part);
+		data += part;
 		n -= part;
 		page++;
-		for (uint32_t i=0;i < part;) {
-			if (((a + i) & 3u) == 0 && part - i >= 4u) {
-				if (to_guest) physdev_writed(a + i,host_readd(data));
-				else host_writed(data,physdev_readd(a + i));
-				i += 4u;
-				data += 4;
-			}
-			else {
-				if (to_guest) physdev_writeb(a + i,*data);
-				else *data = physdev_readb(a + i);
-				i++;
-				data++;
-			}
-		}
 	}
 }
 

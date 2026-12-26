@@ -275,6 +275,11 @@ Next version:
     tablet. Drives on it are many times faster than on the USB 1.1
     controllers. Windows XP SP1, 2000 SP4 and later and Linux come with
     drivers for it.
+  - [AI] USB 3.0: type=xhci in [usb1] and [usb2] is a controller with
+    the eXtensible Host Controller Interface (NEC uPD720200), with up to
+    8 ports. Hard disks and CD-ROM drives attached with IMGMOUNT are
+    SuperSpeed devices on it. Linux, and Windows 8 and later, come with
+    a driver for it.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

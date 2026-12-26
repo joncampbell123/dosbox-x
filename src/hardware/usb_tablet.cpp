@@ -70,7 +70,7 @@ static const uint8_t report_descriptor[] = {
 
 class USBTablet : public USBDevice {
 public:
-	USBTablet(unsigned int place_,bool high) : USBDevice(high),place(place_) { all[place / USB_MAX_PORTS] = this; }
+	USBTablet(unsigned int place_,USBSpeed speed_) : USBDevice(speed_),place(place_) { all[place / USB_MAX_PORTS] = this; }
 	~USBTablet() { if (all[place / USB_MAX_PORTS] == this) all[place / USB_MAX_PORTS] = NULL; }
 
 	uint8_t kind(void) const override { return KIND_TABLET; }
@@ -118,8 +118,8 @@ static void make_report(uint8_t *r,int wheel) {
 	r[5] = (uint8_t)wheel;
 }
 
-USBDevice *USB_CreateTablet(unsigned int place,bool high) {
-	return new USBTablet(place,high);
+USBDevice *USB_CreateTablet(unsigned int place,USBSpeed speed) {
+	return new USBTablet(place,speed);
 }
 
 /* ---- the device ---- */
@@ -134,21 +134,23 @@ void USBTablet::configured(void) {
 bool USBTablet::descriptor(uint8_t type,uint8_t index,std::vector<uint8_t> &d) {
 	static const uint8_t hid[] = { 9,0x21,0x11,0x01,0,1,0x22,(uint8_t)sizeof(report_descriptor),0 };
 
+	const bool high = speed == USBSpeed::High;
+
 	switch (type) {
 		case 1:
-			d = { 18,1,(uint8_t)(high_speed ? 0x00 : 0x10),(uint8_t)(high_speed ? 0x02 : 0x01),0,0,0,64,(uint8_t)USB_VENDOR,(uint8_t)(USB_VENDOR >> 8u),3,0,0x00,0x01,1,2,3,1 };
+			d = { 18,1,(uint8_t)(high ? 0x00 : 0x10),(uint8_t)(high ? 0x02 : 0x01),0,0,0,64,(uint8_t)USB_VENDOR,(uint8_t)(USB_VENDOR >> 8u),3,0,0x00,0x01,1,2,3,1 };
 			return true;
 		case 2:
 		case 7:		/* the same for the other speed */
-			if (index != 0 || (type == 7 && !high_speed)) return false;
+			if (index != 0 || (type == 7 && !high)) return false;
 			d = { 9,type,34,0,1,1,0,0xC0,0,
 				9,4,0,0,1,0x03,0x00,0x00,0 };		/* HID, not a boot device */
 			d.insert(d.end(),hid,hid + sizeof(hid));
 			/* interrupt, every 8 ms: 8, or 7 for 2^6 micro-frames of 125 us */
-			d.insert(d.end(),{ 7,5,0x81,3,REPORT_SIZE,0,(uint8_t)(high_speed && type == 2 ? 7 : 8) });
+			d.insert(d.end(),{ 7,5,0x81,3,REPORT_SIZE,0,(uint8_t)(high && type == 2 ? 7 : 8) });
 			return true;
 		case 6:		/* device qualifier */
-			if (!high_speed) return false;
+			if (!high) return false;
 			d = { 10,6,0x00,0x02,0,0,0,64,1,0 };
 			return true;
 		case 3:

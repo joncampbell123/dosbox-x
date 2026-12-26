@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""usbtest.py [--dosbox PATH] [--exe USBTEST.EXE] [--core CORE] [--ehci] [--savestate] [--newprocess] [--keep]
+"""usbtest.py [--dosbox PATH] [--exe USBTEST.EXE] [--core CORE] [--ehci | --xhci] [--savestate] [--newprocess] [--keep]
 
-Runs usbtest.c in DOSBox-X with an OHCI or EHCI controller ([usb1]) and a UHCI controller ([usb2]), each with a hard disk
+Runs usbtest.c in DOSBox-X with an OHCI, EHCI or xHCI controller ([usb1]) and a UHCI controller ([usb2]), each with a hard disk
 image and a CD-ROM image, and the USB tablet on the first one. The program checks everything and logs PASSED or FAILED. The helpers are those of ../audiopci/apcitest.py.
 
 --dosbox     the DOSBox-X binary (default: src/dosbox-x of this tree)
 --exe        a built USBTEST.EXE; without it usbtest.c is built with Open Watcom
 --core       the CPU core (default: auto)
 --ehci       [usb1] is an EHCI controller instead of an OHCI one
+--xhci       or an xHCI controller
 --savestate  save a state during the reads from the first controller, run on, then load it. Needs the debugger.
 --newprocess load the state in another DOSBox-X that has copies of the hard disk images under other names
 --keep       keep the work directory and print its path (it is deleted otherwise)
@@ -69,6 +70,7 @@ def main():
     p.add_argument('--exe')
     p.add_argument('--core', default='auto')
     p.add_argument('--ehci', action='store_true')
+    p.add_argument('--xhci', action='store_true')
     p.add_argument('--savestate', action='store_true')
     p.add_argument('--newprocess', action='store_true')
     p.add_argument('--keep', action='store_true')
@@ -93,7 +95,7 @@ def main():
                         '[cpu]\ncore=%s\ncputype=pentium\ncycles=50000\nintegration device=true\n[usb1]\ntype=%s\nports=4\ntablet port=4\n[usb2]\ntype=uhci\n'
                         '[dos]\nint33=false\n[sblaster]\nsbtype=none\noplmode=none\n[midi]\nmpu401=none\nmididevice=none\n'
                         '[autoexec]\nmount c "%s"\n' % (extra, a.core, # without the times of the drives the speed is that of the controller
-                           'ehci\ncd-rom instant mode=true\nhard disk instant mode=true' if a.ehci else 'ohci', work))
+                           ('xhci' if a.xhci else 'ehci') + '\ncd-rom instant mode=true\nhard disk instant mode=true' if a.ehci or a.xhci else 'ohci', work))
                 for n in '12':
                     f.write('imgmount %d "%s/%s%s.img" -fs none -size 512,%d,%d,%d -usb %s:1\nimgmount %s "%s/cd%s.iso" -t iso -usb %s:2\n'
                             % (int(n) + 1, work, disk, n, SECTORS, HEADS, CYLINDERS, n, 'xde'[int(n)], work, n, n))

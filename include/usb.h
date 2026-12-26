@@ -2,9 +2,9 @@
  * USB host controller emulation
  *
  * Up to two host controllers ([usb1], [usb2]), each with a number of ports. usb.cpp has the ports, the PCI devices, the
- * configuration and the USB devices, the host controllers are in usb_ohci.cpp, usb_uhci.cpp and usb_ehci.cpp. A host
- * controller goes through the lists the guest has in memory and does one transaction after another with the devices:
- * USBDevice::transaction() is a packet to or from an endpoint with its handshake.
+ * configuration and the USB devices, the host controllers are in usb_uhci.cpp, usb_ohci.cpp, usb_ehci.cpp and
+ * usb_xhci.cpp. A host controller goes through the lists the guest has in memory and does one transaction after another
+ * with the devices: USBDevice::transaction() is a packet to or from an endpoint with its handshake.
  *
  * The CD-ROM drives and hard disks are the SCSI drives of ide.cpp (scsi.h), behind the mass storage class.
  */
@@ -97,6 +97,9 @@ private:
 
 enum class USBPid { Setup, In, Out };
 
+/* 12 Mbit/s, 480, and 5000 */
+enum class USBSpeed { Full, High, Super };
+
 /* transaction(): what the device answers instead of a number of bytes */
 enum { USB_NAK = -1, USB_STALL = -2, USB_NO_ANSWER = -3 };
 
@@ -106,7 +109,7 @@ enum { USB_NAK = -1, USB_STALL = -2, USB_NO_ANSWER = -3 };
  * packet gets lost here. */
 class USBDevice {
 public:
-	explicit USBDevice(bool high) : high_speed(high) {}
+	explicit USBDevice(USBSpeed speed_) : speed(speed_) {}
 	virtual ~USBDevice() {}
 
 	/* Setup, Out: len bytes of data for the device. In: at most len bytes for the host, which is the packet size of the
@@ -118,7 +121,7 @@ public:
 	enum : uint8_t { KIND_NONE = 0, KIND_STORAGE, KIND_TABLET };	/* also in save states */
 	virtual uint8_t kind(void) const = 0;
 
-	const bool high_speed;		/* 480 Mbit/s, otherwise 12 */
+	const USBSpeed speed;
 	uint8_t address = 0;
 
 protected:
@@ -154,7 +157,7 @@ class USBController;
 /* CD-ROM drive or hard disk: mass storage class, SCSI commands, bulk-only transport */
 class USBStorage : public USBDevice {
 public:
-	USBStorage(unsigned int place_,bool high) : USBDevice(high),place(place_) {}
+	USBStorage(unsigned int place_,USBSpeed speed_) : USBDevice(speed_),place(place_) {}
 
 	uint8_t kind(void) const override { return KIND_STORAGE; }
 	void state(USBState &s) override;
@@ -194,7 +197,7 @@ public:
 	void TargetReady(unsigned int id) override { (void)id; }
 	void TargetChanged(unsigned int id) override;
 
-	virtual bool high_speed(void) const { return false; }
+	virtual USBSpeed speed_of(uint8_t kind) const { (void)kind; return USBSpeed::Full; }	/* of a device of this kind */
 	virtual void reset(void) = 0;			/* power on: all registers */
 	virtual uint32_t read(unsigned int reg) = 0;	/* 32-bit registers */
 	virtual void write(unsigned int reg,uint32_t v,uint32_t mask) = 0;
@@ -224,6 +227,8 @@ protected:
 	uint8_t kind_on(unsigned int port) const;	/* the kind of device that belongs on this port */
 	void plug(unsigned int port,uint8_t kind);
 	USBDevice *find(uint8_t address) const;		/* the device that listens to this address */
+	static void read_guest(uint32_t from,uint8_t *data,uint32_t n);	/* physical memory */
+	static void write_guest(uint32_t to,const uint8_t *data,uint32_t n);
 
 	static const unsigned int FRAME = 0;		/* kinds of events */
 	static const unsigned int PORT_RESET = 16;	/* + port */
@@ -231,9 +236,10 @@ protected:
 	static const unsigned int KINDS = 48;
 };
 
-USBDevice *USB_CreateTablet(unsigned int place,bool high);
+USBDevice *USB_CreateTablet(unsigned int place,USBSpeed speed);
 USBController *USB_CreateOHCI(unsigned int index,unsigned int irq,unsigned int ports);
 USBController *USB_CreateUHCI(unsigned int index,unsigned int irq,unsigned int ports);
 USBController *USB_CreateEHCI(unsigned int index,unsigned int irq,unsigned int ports);
+USBController *USB_CreateXHCI(unsigned int index,unsigned int irq,unsigned int ports);
 
 #endif
