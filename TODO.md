@@ -281,6 +281,15 @@ src/tools/cputest.
   - Changing cputype while DOSBox-X runs ends core=kvm (the kernel does not take another CPUID after the vCPU
     ran). True for all types; the vCPU would have to be created again.
 - [ ] AMD Opteron emulation, including 64-bit long mode.
+  - [x] Stage 1: cputype=opteron without long mode, on all cores (CPUID does not report it, EFER.LME is #GP).
+  - [ ] Stage 2: long mode with core=kvm. LSTAR, CSTAR, SFMASK and KernelGSbase are already kept, saved and
+    given to KVM (CPU_FullState).
+  - [ ] Stage 3: an interpreter for 64-bit code, stage 4: the debugger, stage 5: local APIC and I/O APIC,
+    stage 6: dynamic core for x86-64 hosts.
+  - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
+    reads it on every AMD CPU so early that a #GP ends in a double fault (bug check 7F, 8).
+  - KVM on a host without 3DNow!: a guest that loads a new interrupt table and runs 3DNow! instructions before
+    DOSBox-X gets control (at most 1 ms) gets #UD.
   - Long mode: 64-bit registers and R8-R15, XMM8-XMM15, REX prefixes, RIP-relative addressing, 4-level
     paging with NX, 64-bit IDT and TSS (IST), compatibility mode, SYSCALL/SYSRET with SWAPGS, EFER,
     more than 4 GB of memory. Needs PAE first.
