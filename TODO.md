@@ -214,10 +214,13 @@ src/tools/cputest.
   - Save states do not contain the memory above 4 GB, and with more than 1 GB of memory SerializeMemory
     (src/hardware/memory.cpp) writes past the end of pagehandler_idx[0x40000]. Found by reading the code, not tested.
   - EMMS with a 66h, F2h or F3h prefix runs as EMMS; the host CPU raises #UD.
-- [ ] NX (No eXecute) bit when PAE is enabled (user, 2026-12-26): bit 63 of the PAE page table entries, EFER.NXE (MSR
-  C0000080h), CPUID 80000001h EDX bit 20, page fault error code bit 4 for instruction fetches; bit 63 is reserved
-  when NXE is clear. The TLB has to tell fetches from reads, also in the dynamic cores; KVM needs the CPUID bit and EFER.
-- [ ] dosbox.conf option in [cpu] to enable or disable the NX bit (user, 2026-12-26), for CPU types with PAE.
+- [x] NX (No eXecute) bit with PAE and the option "enable nx" (user, 2026-12-26), done the same day. EFER.NXE
+  (MSR C0000080h), CPUID 80000001h EDX bit 20, bit 4 of the page fault error code. A page with NX has
+  `NoExecutePageHandler` as its read handler in the TLB, so the dynamic cores never find code in it; the
+  interpreters call `PAGING_FetchNX()` where they do not know the page yet. Off by default, because the real CPUs of
+  these types do not have it. Test: NX of src/tools/cputest, the same as the host CPU under KVM. Windows 8 Setup
+  starts (error 5Dh without NX). A Linux 6.18 PAE kernel protects itself with it on all cores; its user programs only
+  with a fix, `vm_get_page_prot()` keeps the 64-bit value in an `unsigned long` and loses the bit.
 - [x] NEC V20, 2026-12-25: cputype=v20 (src/cpu/core_v20.cpp, its own interpreter), with the 80186 and NEC
   instructions and the 8080 mode. 3125000 instructions recorded from a real V20 (SingleStepTests/v20) give
   the same registers, memory and defined flags; the 8080 mode passes 8080EXM and the other usual 8080 tests.
