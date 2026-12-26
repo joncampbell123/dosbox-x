@@ -311,7 +311,9 @@ src/tools/cputest.
     them under KVM too (no in-kernel irqchip). The BIOS leaves virtual wire mode, so the 8259 pair works as before
     until the guest masks LINT0. Test: src/tools/cputest APIC. Checked with 64-bit Linux (I/O APIC, noapic, nolapic,
     without ACPI, SATA, save states between kvm and normal) and with the text and first graphical part of the Setup of
-    Windows XP SP3 and Windows 8, 32-bit. 64-bit Windows is not tested yet, it needs acpi=2.0 or later.
+    Windows XP SP3 and Windows 8, 32-bit. 64-bit Windows Vista SP1: Setup up to the product key page with core=kvm
+    (acpi=2.0c, "pci bus master=piix4" in [ide, primary], otherwise Vista has no driver for the CD-ROM drive), and to the
+    start of Setup on the normal core. Without the APIC its loader stops with 0xc0000225. An installation is not tested.
     Not there: other CPUs, x2APIC, MSI, SMI messages, NMI through LINT1, the MP table (without ACPI Linux stays in
     virtual wire mode).
     Under KVM each write that lowers CR8 exits (KVM_EXIT_SET_TPR), and each EOI is an MMIO exit. If that is too slow for
