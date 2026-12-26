@@ -51,7 +51,7 @@ void CPU_EnterLongMode(void) {
 	CPU_GetFullState(st);
 
 	const uint32_t r[8] = { st.eax,st.ecx,st.edx,st.ebx,st.esp,st.ebp,st.esi,st.edi };
-	for (unsigned int i=0;i < 16;i++) cpu_long.reg[i] = i < 8 ? r[i] : 0;
+	for (unsigned int i=0;i < 8;i++) cpu_long.reg[i] = r[i]; /* R8-R15 are still there from the last time */
 	cpu_long.rip = st.eip;
 	cpu_long.rflags = st.eflags;
 	for (unsigned int i=0;i < 6;i++) SegmentToLong(st.seg[i],cpu_long.seg[i]);

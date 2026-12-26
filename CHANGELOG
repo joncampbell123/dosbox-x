@@ -372,6 +372,10 @@ Next version:
     The debugger command PIC shows their state, and save states have it.
   - [AI] KVM core: a non-maskable interrupt returned to a wrong address,
     and a second one was never delivered.
+  - [AI] The registers R8 to R15 keep their values while the guest is
+    outside of the 64-bit mode of cputype=opteron, for example in real
+    mode for a BIOS call. The boot loader of 64-bit Windows Vista
+    stopped with error 0xc000000d.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

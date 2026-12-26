@@ -762,6 +762,9 @@ static void KVM_LegacyToKVM(const CPU_FullState &st,struct kvm_regs &r,struct kv
 	memset(&r,0,sizeof(r));
 	r.rax = st.eax; r.rcx = st.ecx; r.rdx = st.edx; r.rbx = st.ebx;
 	r.rsp = st.esp; r.rbp = st.ebp; r.rsi = st.esi; r.rdi = st.edi;
+	if (CPU_HasLongMode) {
+		for (unsigned int i=8;i < 16;i++) *KVM_RegOrder(r,i) = cpu_long.reg[i];
+	}
 	r.rip = st.eip;
 	r.rflags = st.eflags | 2u;
 
@@ -878,6 +881,9 @@ static bool KVM_GetState(bool regs,bool rest) {
 		if (cpu_long.active) {
 			KVM_LongFromKVM(r,sr);
 			if (kvm.event_in_flight && !KVM_TakeBackIRQ()) return false;
+		}
+		else if (CPU_HasLongMode) {
+			for (unsigned int i=8;i < 16;i++) cpu_long.reg[i] = *KVM_RegOrder(r,i);
 		}
 
 		st.eax = (uint32_t)r.rax; st.ecx = (uint32_t)r.rcx; st.edx = (uint32_t)r.rdx; st.ebx = (uint32_t)r.rbx;

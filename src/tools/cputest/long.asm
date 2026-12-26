@@ -101,6 +101,8 @@ haslm:	mov	al,[82h]			; option S
 	add	[j32],ebx
 	add	[j64],ebx
 	add	[jback],ebx
+	add	[rj32],ebx
+	add	[rj64],ebx
 	mov	eax,ebx
 	mov	[gdt+48h+2],ax			; 16-bit segments with the base of this one
 	mov	[gdt+50h+2],ax
@@ -108,6 +110,7 @@ haslm:	mov	al,[82h]			; option S
 	mov	[gdt+48h+4],al
 	mov	[gdt+50h+4],al
 	mov	[realcs],cs
+	mov	[rcs],cs
 	mov	[realsp],sp
 	o32 lgdt [gdtr]
 	mov	eax,cr4
@@ -460,6 +463,33 @@ c32ret:	mov	rsp,[rsp0]			; INT 41h came here
 	mov	eax,[c32v+4]
 	call	hex8
 	call	crlf
+
+; R8-R15 and XMM0-XMM15 stay while the CPU is in real mode for a BIOS call. The loader of 64-bit Windows Vista does this
+	mov	byte [what],'R'
+	call	setregs
+	mov	[tsp],rsp
+	mov	ebx,[base]
+	lea	rax,[rbx+gdt]			; there the base has 32 bits
+	mov	[gdtr+2],rax
+	lgdt	[gdtr]
+	mov	esp,STK
+	lea	rax,[rbx+trip32]
+	push	40h
+	push	rax
+	o64 retf
+tripup:	mov	rsp,[tsp]
+	lidt	[idtr]
+	lea	rax,[gdt]
+	mov	[gdtr+2],rax
+	lgdt	[gdtr]
+	mov	rax,[pat]			; these have 32 bits there
+	mov	rcx,[pat+8]
+	mov	rdx,[pat+16]
+	mov	rbx,[pat+24]
+	mov	rbp,[pat+40]
+	mov	rsi,[pat+48]
+	mov	rdi,[pat+56]
+	call	chkregs
 
 leave:	mov	ebx,[base]			; back: compatibility mode, protected mode, real mode
 	lea	rax,[rbx+gdt]			; there the base has 32 bits
@@ -832,6 +862,58 @@ c32:	call	.eip				; compatibility mode in ring 0
 	mov	[eax+c32v+4],ecx
 	int	41h
 
+trip32:	mov	eax,cr0
+	and	eax,7fffffffh
+	mov	cr0,eax				; EFER.LME stays
+	mov	ax,50h
+	mov	ds,ax
+	mov	es,ax
+	mov	ss,ax
+	jmp	48h:trip16
+	bits 16
+trip16:	lidt	[ridt]
+	mov	eax,cr0
+	and	al,0feh
+	mov	cr0,eax
+	db	0eah
+	dw	tripr
+rcs:	dw	0
+tripr:	mov	ax,cs
+	mov	ds,ax
+	mov	es,ax
+	mov	ss,ax
+	mov	sp,[realsp]
+	mov	ah,0
+	int	1ah
+	in	al,61h
+	cli
+	o32 lgdt [gdtr]
+	mov	eax,cr0
+	or	al,1
+	mov	cr0,eax
+	db	66h,0eah
+rj32:	dd	tripp
+	dw	40h
+	bits 32
+tripp:	mov	ax,10h
+	mov	ds,ax
+	mov	es,ax
+	mov	ss,ax
+	mov	esp,STK
+	mov	eax,cr0
+	or	eax,80000000h
+	mov	cr0,eax
+	db	0eah
+rj64:	dd	trip64
+	dw	8
+	bits 64
+	default rel
+trip64:	mov	rax,[kbase]
+	add	rax,tripup
+	jmp	rax
+
+	bits 32
+	default abs
 back32:	mov	ax,10h
 	mov	ds,ax
 	mov	es,ax
@@ -1008,6 +1090,7 @@ rsp0	dq 0
 rsp0u	dq 0
 rsp0k	dq 0
 resume	dq 0
+tsp	dq 0
 tmp	dq 0,0
 tss	times 68h db 0
 	align 16

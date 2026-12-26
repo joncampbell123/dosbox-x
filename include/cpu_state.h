@@ -99,7 +99,8 @@ struct CPU_LongSegment {
 
 struct CPU_LongState {
 	uint64_t	active;		/* bit 0: EFER.LMA, bit 1: CPU_LONG_HALTED */
-	uint64_t	reg[16];	/* RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8-R15 */
+	uint64_t	reg[16];	/* RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8-R15. R8-R15 stay when the CPU leaves long mode:
+				 * the loader of 64-bit Windows Vista needs that for its BIOS calls */
 	uint64_t	rip,rflags;
 	CPU_LongSegment	seg[6];		/* indexed by SegNames */
 	CPU_LongSegment	tr,ldt;
