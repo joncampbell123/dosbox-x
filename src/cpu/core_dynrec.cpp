@@ -39,6 +39,7 @@
 #include "regs.h"
 #include "mem.h"
 #include "cpu.h"
+#include "cpu_state.h"
 #include "debug.h"
 #include "paging.h"
 #include "inout.h"
@@ -410,6 +411,7 @@ run_block_at:
 			// modifying instruction (like ret) or some nontrivial cpu state
 			// changing instruction (for example switch to/from pmode),
 			// or the maximum number of instructions to translate was reached
+			if (GCC_UNLIKELY(cpu_long.active)) return CBRET_NONE; // the guest just entered long mode: the KVM core goes on
 #if C_DEBUG
 #if C_HEAVY_DEBUG
 			if (DEBUG_HeavyIsBreakpoint()) return (Bits)debugCallback;

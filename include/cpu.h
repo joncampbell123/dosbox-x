@@ -176,9 +176,12 @@ static INLINE void CPU_SyncRegisters(void) {
  * interrupt can be delivered needs, so that a core that keeps the state (KVM) is not made to
  * hand it over while the guest runs with interrupts disabled */
 extern bool (*CPU_StateIFHook)(void);
+/* In long mode the KVM core lets the CPU deliver the interrupts, which needs the 64-bit interrupt table: the vector the PIC
+ * gave, until the vCPU has it. -1: none */
+extern int32_t CPU_QueuedIRQ;
 static INLINE bool CPU_InterruptFlag(void) {
 	if (GCC_UNLIKELY(CPU_StateIFHook != NULL)) return CPU_StateIFHook();
-	return GETFLAG(IF) != 0;
+	return GETFLAG(IF) != 0 && CPU_QueuedIRQ < 0;
 }
 
 /* The time stamp counter for RDTSC from a hook, if it sets one and returns true: the KVM core
@@ -228,8 +231,8 @@ int CPU_SYSRET(void);
 uint64_t CPU_GetPAT(void);
 void CPU_SetPAT(const uint64_t pat);
 bool CPU_P4_OwnsMSR(const uint32_t index);
-bool CPU_K8_GetState(uint64_t (&v)[5],bool &sce);
-void CPU_K8_SetState(const uint64_t (&v)[5],const bool sce);
+bool CPU_K8_GetState(uint64_t (&v)[5],uint32_t &efer);
+void CPU_K8_SetState(const uint64_t (&v)[5],const uint32_t efer);
 bool CPU_K6_OwnsMSR(const uint32_t index);
 
 void CPU_Enable_SkipAutoAdjust(void);

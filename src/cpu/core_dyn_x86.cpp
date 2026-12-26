@@ -37,6 +37,7 @@
 
 #include "callback.h"
 #include "cpu.h"
+#include "cpu_state.h"
 #include "debug.h"
 #include "logging.h"
 #include "paging.h"
@@ -645,6 +646,7 @@ run_block_at:
 		cpudecoder=CPU_Core_Dyn_X86_Trap_Run;
 		return CBRET_NONE;
 	case BR_Normal:
+		if (GCC_UNLIKELY(cpu_long.active)) return CBRET_NONE; /* the guest just entered long mode: the KVM core goes on */
 		/* Maybe check if we staying in the same page? */
 #if C_DEBUG
 #if C_HEAVY_DEBUG

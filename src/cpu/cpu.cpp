@@ -22,6 +22,7 @@
 #include <stddef.h>
 
 #include "cpu.h"
+#include "cpu_state.h"
 #include "debug.h"
 #include "mapper.h"
 #include "paging.h"
@@ -1938,10 +1939,18 @@ void CPU_Exception(Bitu which, Bitu error)
 uint8_t lastint;
 void (*CPU_StateSyncHook)(bool full) = NULL;
 bool (*CPU_StateIFHook)(void) = NULL;
+int32_t CPU_QueuedIRQ = -1;
 int32_t (*CPU_CyclesFloorHook)(void) = NULL;
 
 void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 	CPU_SyncRegisters();
+	if (GCC_UNLIKELY(cpu_long.active)) {
+		/* only from the PIC, or an NMI: exceptions and INT n stay in the vCPU */
+#if C_KVM
+		KVM_LongInterrupt((uint8_t)num);
+#endif
+		return;
+	}
     if (num == EXCEPTION_DB && (type&CPU_INT_EXCEPTION) == 0) {
       CPU_DebugException(0,oldeip); // DR6 bits need updating
       return;
@@ -3501,6 +3510,9 @@ void CPU_Snap_Back_Forget() {
 	cpu.idt.SetBase(0);         /* or ELSE weird things will happen when INTerrupts are run */
 	cpu.idt.SetLimit(1023);
 
+	cpu_long.active = 0;
+	CPU_QueuedIRQ = -1;
+
 	/* reboot from OS/2 causes boot process to fail unless we do this */
 	Segs.limit[cs] = 0xFFFF;
 	Segs.limit[ds] = 0xFFFF;
@@ -3620,9 +3632,17 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 	if (cr == 0) load_pdptes = (value & 0x80000001u) == 0x80000001u && do_pae && ((value ^ cpu.cr0) & 0xE0000000u);
 	else if (cr == 3) load_pdptes = paging.enabled && do_pae;
 	else if (cr == 4) load_pdptes = paging.enabled && (value & 0x20u) && ((value ^ cpu.cr4) & 0xB0u);
-	if (load_pdptes && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
+	if (load_pdptes && !(cr == 0 && CPU_IsOpteron() && (k6_msr.efer & 0x100u)) && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
 		return CPU_PrepareException(EXCEPTION_GP,0);
+	const bool enter_long = cr == 0 && CPU_IsOpteron() && (k6_msr.efer & 0x100u) && !paging.enabled && (value & 0x80000001u) == 0x80000001u;
+	if (enter_long && !do_pae) return CPU_PrepareException(EXCEPTION_GP,0);
 	CPU_SET_CRX(cr,value);
+	if (GCC_UNLIKELY(enter_long)) {
+		/* the KVM core lets an emulated core run the guest at times: it goes on from here, so end the time slice */
+		CPU_EnterLongMode();
+		CPU_CycleLeft += CPU_Cycles;
+		CPU_Cycles = 0;
+	}
 	if (load_pdptes) PAGING_LoadPDPTEs();
 	return false;
 }
@@ -4123,7 +4143,7 @@ static uint32_t CPU_K8_Features(void) {
 }
 
 /* CPUID of the Opteron. The extended leaves go to 80000008h on revision C0 and to 80000018h on others, where those above
- * 80000008h are reserved. Long mode (80000001h EDX bit 29) is not reported, because it is not emulated. */
+ * 80000008h are reserved. Long mode (80000001h EDX bit 29) is reported where it can be used, on the KVM core. */
 static void CPU_K8_CPUID(void) {
 	static const char brand[49] = "AMD Opteron(tm) Processor 246"; /* left-justified */
 	const uint32_t leaf = reg_eax;
@@ -4148,6 +4168,7 @@ static void CPU_K8_CPUID(void) {
 			reg_edx = CPU_K8_Features() | 0xC0400000u;	/* extensions to MMX, 3DNow! and its extensions */
 			if (CPU_HasSYSCALL()) reg_edx |= 0x800;
 			if (CPU_HasNX()) reg_edx |= 0x00100000; /* no execute */
+			if (CPU_HasLongMode) reg_edx |= 0x20000000; /* long mode */
 			break;
 		case 0x80000002u: /* the processor brand string, 48 bytes */
 		case 0x80000003u:
@@ -5198,6 +5219,11 @@ public:
 		CPU_CycleUp=section->Get_int("cycleup");
 		CPU_CycleDown=section->Get_int("cycledown");
 		std::string core(section->Get_string("core"));
+		CPU_SyncRegisters();
+		if (cpu_long.active && core != "kvm") {
+			LOG_MSG("CPU: the guest runs in 64-bit mode, which only the KVM core has: it stays core=kvm");
+			core = "kvm";
+		}
 		cpudecoder=&CPU_Core_Normal_Run;
 		safe_strncpy(core_mode,core.c_str(),15);
 #if C_KVM
@@ -5265,6 +5291,10 @@ public:
 		const unsigned char old_type = CPU_ArchitectureType;
 		CPU_ArchitectureType = CPU_ARCHTYPE_MIXED;
 		std::string cputype(section->Get_string("cputype"));
+		if (cpu_long.active && cputype != "opteron") {
+			LOG_MSG("CPU: the guest runs in 64-bit mode: it stays cputype=opteron");
+			cputype = "opteron";
+		}
 		if (cputype == "auto") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_MIXED;
 		} else if (cputype == "experimental") {
@@ -5633,6 +5663,7 @@ public:
 			lmsw_allow_clear_pe_bit = false;
 		}
 
+		CPU_HasLongMode = false; /* the KVM core sets it */
 #if C_KVM
 		/* core=kvm: the KVM core when it can run here, otherwise the core the CPU type
 		 * selected above (normally the normal core), saying why */
@@ -6349,24 +6380,24 @@ static bool CPU_P4_WriteMSR(const CPU_P4MSR &m,uint64_t &reg,uint64_t v) {
 }
 
 /* the MSRs of the Opteron that the CPU itself uses, for moving the state between the cores */
-bool CPU_K8_GetState(uint64_t (&v)[5],bool &sce) {
+bool CPU_K8_GetState(uint64_t (&v)[5],uint32_t &efer) {
 	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };
 	const CPU_P4MSR *m;
 	memset(v,0,sizeof(v));
-	sce = false;
+	efer = 0;
 	if (!CPU_IsOpteron()) return false;
 	v[0] = k6_msr.star;
 	for (unsigned int i=0;i < 4;i++) v[i + 1] = *CPU_P4_MSR(index[i],m);
-	sce = (k6_msr.efer & 1u) != 0;
+	efer = (uint32_t)(k6_msr.efer & 0x101u);
 	return true;
 }
-void CPU_K8_SetState(const uint64_t (&v)[5],const bool sce) {
+void CPU_K8_SetState(const uint64_t (&v)[5],const uint32_t efer) {
 	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };
 	const CPU_P4MSR *m;
 	if (!CPU_IsOpteron()) return;
 	k6_msr.star = v[0];
 	for (unsigned int i=0;i < 4;i++) *CPU_P4_MSR(index[i],m) = v[i + 1];
-	k6_msr.efer = sce ? 1u : 0u;
+	k6_msr.efer = efer & 0x101u;
 }
 
 /* an MSR of the table that DOSBox-X keeps itself with core=kvm. KVM has the PAT and those of SYSCALL and SWAPGS: the
@@ -6458,16 +6489,30 @@ static bool CPU_IntelOnlyMSR(const uint32_t index) {
 	}
 }
 
-/* EFER, STAR and the bases of FS and GS of the Opteron: 1 done, 0 not one of them, -1 #GP. Long mode is not emulated,
- * so EFER.LME is one of the bits that do not exist. */
+bool CPU_CanHaveLongMode(void) {
+	return CPU_IsOpteron() && enable_msr && CPU_HasPAE();
+}
+
+/* EFER, STAR and the bases of FS and GS of the Opteron: 1 done, 0 not one of them, -1 #GP. Only the KVM core has long
+ * mode, EFER.LME is one of the bits that do not exist on the others. */
 static int CPU_K8_AccessMSR(const uint32_t index,uint64_t &v,const bool write) {
 	if (!CPU_IsOpteron()) return 0;
 	switch (index) {
 		case 0xC0000080:
-			if (!write) v = (k6_msr.efer & 1u) | (do_nxe ? 0x800u : 0u);
+			if (!write) v = (k6_msr.efer & 0x101u) | (cpu_long.active ? 0x400u : 0u) | (do_nxe ? 0x800u : 0u);
 			else {
-				if ((v & ~((CPU_HasNX() || do_nxe) ? 0x801ull : 1ull)) != 0) return -1;
-				k6_msr.efer = v & 1u;
+				if ((v & 0x100u) && !CPU_HasLongMode) {
+					static bool told = false;
+					if (!told) LOG_MSG("CPU: the guest tried to switch to 64-bit mode (long mode). This needs cputype=opteron "
+						"and core=kvm on a host that has it, the emulated CPU cores do not have it. It gets a general protection fault.");
+					told = true;
+				}
+				/* LMA (bit 10) is read-only, a write may have it as it is */
+				uint64_t bits = 1u | (CPU_HasLongMode ? 0x100u : 0u) | ((CPU_HasNX() || do_nxe) ? 0x800u : 0u);
+				if (cpu_long.active) bits |= 0x400u;
+				if ((v & ~bits) != 0) return -1;
+				if (paging.enabled && ((v ^ k6_msr.efer) & 0x100u)) return -1; /* not while paging is on */
+				k6_msr.efer = v & 0x101u;
 				if (do_nxe != ((v & 0x800u) != 0)) {
 					do_nxe = !do_nxe;
 					PAGING_ClearTLB();
@@ -6922,6 +6967,9 @@ void setBytes(std::istream& stream) override
 
     SerializeGlobalPOD::setBytes(stream);
 
+    /* until the component "CPU_SystemLong" is loaded, which is there if the guest was in long mode */
+    cpu_long.active = 0;
+    CPU_QueuedIRQ = -1;
 
     // - pure data
     READ_POD( &cpu_regs, cpu_regs );
@@ -7119,6 +7167,19 @@ SerializeCPUNX() : SerializeGlobalPOD("CPU_SystemNX")
 
 bool optional() const override { return true; }
 } dummy_nx;
+
+/* the 64-bit state of long mode; states saved before it existed do not have it. The guest's EFER.LME is with the MSRs of the K6 */
+class SerializeCPULong : public SerializeGlobalPOD
+{
+public:
+SerializeCPULong() : SerializeGlobalPOD("CPU_SystemLong")
+{
+    registerPOD(cpu_long);
+    registerPOD(CPU_QueuedIRQ);
+}
+
+bool optional() const override { return true; }
+} dummy_long;
 
 /* the MSRs of the Pentium 4; states saved before they existed do not have them */
 class SerializeCPUP4 : public SerializeGlobalPOD

@@ -24,6 +24,7 @@
 #include "paging.h"
 #include "lazyflags.h"
 #include "cpu.h"
+#include "cpu_state.h"
 #include "logging.h"
 
 /* debug register data breakpoints: the pages that hold one, see PAGING_DebugSetPages */
@@ -103,6 +104,11 @@ bool PageHandler::writed_checked(PhysPt addr,uint32_t val) {
 static INLINE uint32_t PT_Read(const PhysPt64 addr) {
 	return (addr >> 32u) ? physdev_readd(addr) : phys_readd((PhysPt)addr);
 }
+static INLINE uint64_t PT_Read64(const PhysPt64 addr) {
+	return PT_Read(addr) | ((uint64_t)PT_Read(addr + 4u) << 32u);
+}
+/* the address in an entry of long mode: the Opteron has 40 bits of it */
+static const uint64_t LONG_PT_ADDR = 0xFFFFFFF000ull;
 static INLINE void PT_Write(const PhysPt64 addr,const uint32_t val) {
 	if (addr >> 32u) physdev_writed(addr,val);
 	else phys_writed((PhysPt)addr,val);
@@ -297,11 +303,36 @@ static const uint8_t fault_table[] = {
 
 /* Done by MOV to CR3, by MOV to CR0 and CR4 if it changes a bit that has to do with paging, and by task switches */
 void PAGING_LoadPDPTEs(void) {
+	if (GCC_UNLIKELY(cpu_long.active)) {
+		/* long mode has them in a table, and one more level above. For the first 4 GB of linear addresses these are the
+		 * first four entries, the rest is as with PAE. */
+		const uint64_t top = PT_Read64(cpu_long.cr3 & LONG_PT_ADDR);
+		for (unsigned int i=0;i < 4;i++) paging.pdpte[i] = (top & 1u) ? PT_Read64((top & LONG_PT_ADDR) + i * 8u) : 0;
+		paging.pdpte_valid = true;
+		return;
+	}
 	for (unsigned int i=0;i < 4;i++) {
 		const PhysPt addr = (paging.cr3 & ~0x1Fu) + i * 8u;
 		paging.pdpte[i] = phys_readd(addr) | ((uint64_t)phys_readd(addr + 4u) << 32u);
 	}
 	paging.pdpte_valid = true;
+}
+
+/* The physical address of a linear one in long mode, by walking the four levels of page tables. Without the access rights:
+ * for DOSBox-X itself. false: not present */
+bool PAGING_LongTranslate(const uint64_t lin,uint64_t &phys) {
+	uint64_t entry = cpu_long.cr3;
+	for (int level=3;level >= 0;level--) {
+		const unsigned int shift = 12u + (unsigned int)level * 9u;
+		entry = PT_Read64((entry & LONG_PT_ADDR) + ((lin >> shift) & 0x1FFu) * 8u);
+		if (!(entry & 1u)) return false;
+		if (level == 0 || (level < 3 && (entry & 0x80u))) { /* the last one, or a page of 1 GB or 2 MB */
+			const uint64_t offset = ((uint64_t)1u << shift) - 1u;
+			phys = (entry & LONG_PT_ADDR & ~offset) | (lin & offset);
+			return true;
+		}
+	}
+	return false;
 }
 
 /* The physical page in an entry. addr is where the entry comes from. */

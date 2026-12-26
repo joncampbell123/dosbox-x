@@ -79,9 +79,44 @@ struct CPU_FullState {
 	uint64_t	pat;		/* page attribute table, only cputype=pentium_4 and opteron can change it */
 
 	/* cputype=opteron only */
-	bool		sce;		/* EFER.SCE */
+	bool		sce,lme;	/* EFER.SCE, EFER.LME */
 	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base;
 };
+
+/* What the CPU state has in long mode (cputype=opteron, core=kvm) and the rest of DOSBox-X cannot hold. While 'active' is
+ * set, this is the state that counts: the registers, segments and tables are here in their full size, and the 32-bit ones
+ * (CPU_FullState and what it is made from) are the low halves, for reading only. Compatibility mode is long mode too. */
+struct CPU_LongSegment {
+	uint64_t	base;
+	uint32_t	limit;		/* in bytes, after granularity */
+	uint16_t	selector;
+	uint8_t		type;		/* descriptor type, 4 bits */
+	uint8_t		dpl;
+	uint8_t		s,present,db,l,g,avl,unusable;
+	uint8_t		padding;
+};
+
+struct CPU_LongState {
+	uint64_t	active;		/* EFER.LMA */
+	uint64_t	reg[16];	/* RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8-R15 */
+	uint64_t	rip,rflags;
+	CPU_LongSegment	seg[6];		/* indexed by SegNames */
+	CPU_LongSegment	tr,ldt;
+	uint64_t	gdt_base,idt_base;
+	uint32_t	gdt_limit,idt_limit;
+	uint64_t	cr0,cr2,cr3,cr4,cr8;
+	uint64_t	dr[4];
+	uint64_t	sysenter_esp,sysenter_eip;
+	uint8_t		xmm[8][16];	/* XMM8-XMM15. These stay when the CPU leaves long mode */
+};
+extern CPU_LongState cpu_long;
+
+/* Long mode can be used: cputype=opteron on core=kvm, and the host has it. The guest sees it in CPUID then */
+extern bool CPU_HasLongMode;
+bool CPU_CanHaveLongMode(void);		/* the CPU type and the settings allow it */
+
+/* The guest switched paging on with EFER.LME set while DOSBox-X ran it: the state as it is, but in long mode */
+void CPU_EnterLongMode(void);
 
 void CPU_GetFullState(CPU_FullState &state);
 void CPU_SetFullState(const CPU_FullState &state);

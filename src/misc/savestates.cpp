@@ -18,6 +18,7 @@
 #include "build_timestamp.h"
 #include "callback.h"
 #include "cpu.h"
+#include "cpu_state.h"
 #ifdef WIN32
 #include "direct.h"
 #endif
@@ -561,6 +562,16 @@ bool SaveState::save(size_t slot) { //throw (Error)
 
 		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
 	}
+	if (cpu_long.active) {
+		/* the guest runs in 64-bit mode, which not every session can continue (see load()) */
+		zip_fileinfo zi; zipSetCurrentTime(zi);
+		if ((errclose=zipOutOpenFile(zf,"CPU_Long_Mode",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
+		zip_ostreambuf zos(zf,compresssaveparts); std::ostream longmode(&zos);
+
+		longmode << "1";
+
+		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
+	}
 	{
 		zip_fileinfo zi; zipSetCurrentTime(zi);
 		if ((errclose=zipOutOpenFile(zf,"Time_Stamp",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
@@ -852,6 +863,14 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 			load_err=true;
 			goto done;
 		}
+	}
+
+	/* Only the KVM core has the 64-bit mode of the CPU: refused elsewhere, even if loading is forced */
+	if (!CPU_HasLongMode && unzLocateFile(zf,"CPU_Long_Mode",1/*case sensitive*/) == UNZ_OK) {
+		notifyError("This state cannot be loaded. The guest was in the 64-bit mode of the CPU when it was saved, which only the KVM CPU "
+			"core has.\n\nSet \"core\" to \"kvm\" and \"cputype\" to \"opteron\" in the [cpu] section, restart DOSBox-X, then load the state again.");
+		load_err=true;
+		goto done;
 	}
 
 	/* the last question: nothing has been changed yet */

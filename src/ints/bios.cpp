@@ -9149,6 +9149,7 @@ static Bitu INT15_Handler(void) {
                             /* return EBX pointing to next entry. wrap around, as most BIOSes do.
                              * the program is supposed to stop on CF=1 or when we return EBX == 0 */
                             if (++reg_ebx >= E280_table_entries) reg_ebx = 0;
+                            CALLBACK_SCF(false); /* Linux calls it with CF=1, and takes the list as missing if it stays */
                         }
                         else {
                             CALLBACK_SCF(true);

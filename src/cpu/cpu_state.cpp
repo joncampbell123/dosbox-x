@@ -35,6 +35,41 @@ extern uint32_t cpu_sep_esp,cpu_sep_eip;
 void CPU_GetTaskRegister(Bitu &selector,Descriptor &desc,PhysPt &base,Bitu &limit,bool &is386,bool &valid);
 void CPU_SetTaskRegister(Bitu selector,const Descriptor &desc,PhysPt base,Bitu limit,bool is386,bool valid);
 
+CPU_LongState cpu_long;
+bool CPU_HasLongMode = false;
+
+static void SegmentToLong(const CPU_FullSegment &f,CPU_LongSegment &l) {
+	memset(&l,0,sizeof(l));
+	l.base = f.base; l.limit = f.limit; l.selector = f.selector;
+	l.type = f.type; l.dpl = f.dpl;
+	l.s = f.s; l.present = f.present; l.db = f.db; l.g = f.g; l.avl = f.avl; l.unusable = f.unusable;
+	if (f.s && !f.unusable) l.type |= 1; /* accessed */
+}
+
+void CPU_EnterLongMode(void) {
+	CPU_FullState st;
+	CPU_GetFullState(st);
+
+	const uint32_t r[8] = { st.eax,st.ecx,st.edx,st.ebx,st.esp,st.ebp,st.esi,st.edi };
+	for (unsigned int i=0;i < 16;i++) cpu_long.reg[i] = i < 8 ? r[i] : 0;
+	cpu_long.rip = st.eip;
+	cpu_long.rflags = st.eflags;
+	for (unsigned int i=0;i < 6;i++) SegmentToLong(st.seg[i],cpu_long.seg[i]);
+	SegmentToLong(st.tr,cpu_long.tr);
+	if (st.tr.unusable) {
+		/* no task register loaded: a busy TSS, as after reset */
+		cpu_long.tr.base = 0; cpu_long.tr.limit = 0xFFFF; cpu_long.tr.type = 0xB; cpu_long.tr.present = 1;
+		cpu_long.tr.unusable = 0;
+	}
+	SegmentToLong(st.ldt,cpu_long.ldt);
+	cpu_long.gdt_base = st.gdt.base; cpu_long.gdt_limit = st.gdt.limit;
+	cpu_long.idt_base = st.idt.base; cpu_long.idt_limit = st.idt.limit;
+	cpu_long.cr0 = st.cr0; cpu_long.cr2 = st.cr2; cpu_long.cr3 = st.cr3; cpu_long.cr4 = st.cr4; cpu_long.cr8 = 0;
+	for (unsigned int i=0;i < 4;i++) cpu_long.dr[i] = st.dr[i];
+	cpu_long.sysenter_esp = st.sysenter_esp; cpu_long.sysenter_eip = st.sysenter_eip;
+	cpu_long.active = 1;
+}
+
 static void GetSegment(const SegNames sr,CPU_FullSegment &seg,const bool v86) {
 	seg.selector = (uint16_t)Segs.val[sr];
 	seg.base = (uint32_t)Segs.phys[sr];
@@ -212,7 +247,9 @@ void CPU_GetFullState(CPU_FullState &state) {
 	state.pat = CPU_GetPAT();
 	state.nxe = do_nxe;
 	uint64_t k8[5];
-	CPU_K8_GetState(k8,state.sce);
+	uint32_t efer;
+	CPU_K8_GetState(k8,efer);
+	state.sce = (efer & 1u) != 0; state.lme = (efer & 0x100u) != 0;
 	state.star = k8[0]; state.lstar = k8[1]; state.cstar = k8[2]; state.sfmask = k8[3]; state.kernel_gs_base = k8[4];
 }
 
@@ -291,7 +328,7 @@ void CPU_SetFullState(const CPU_FullState &state) {
 	cpu_sep_eip = state.sysenter_eip;
 	CPU_SetPAT(state.pat);
 	const uint64_t k8[5] = { state.star,state.lstar,state.cstar,state.sfmask,state.kernel_gs_base };
-	CPU_K8_SetState(k8,state.sce);
+	CPU_K8_SetState(k8,(state.sce ? 1u : 0u) | (state.lme ? 0x100u : 0u));
 }
 
 static std::string SegmentToString(const char *name,const CPU_FullSegment &seg) {

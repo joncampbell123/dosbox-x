@@ -85,6 +85,7 @@ static struct {
 	 * in_kvm for the registers, rest_in_kvm for the FPU, debug registers and MSRs */
 	bool		in_kvm = false;
 	bool		rest_in_kvm = false;
+	bool		plain_debug = false;	/* long mode: KVM_SET_GUEST_DEBUG without the breakpoints of kvm_dnow */
 	bool		sync_regs = false;	/* registers through kvm_run (KVM_CAP_SYNC_REGS) */
 	bool		exit_on_emulation_failure = false;	/* KVM_CAP_EXIT_ON_EMULATION_FAILURE is on */
 	bool		emulate_one = false;	/* KVM could not emulate an instruction: the normal core runs it */
@@ -544,6 +545,81 @@ static void KVM_SegmentFromKVM(const struct kvm_segment &k,CPU_FullSegment &f) {
 	f.unusable = k.unusable != 0;
 }
 
+/* Long mode: all of the segment registers in their full size (cpu_long, see cpu_state.h) */
+static void KVM_LongSegmentToKVM(const CPU_LongSegment &l,struct kvm_segment &k) {
+	k.base = l.base; k.limit = l.limit; k.selector = l.selector;
+	k.type = l.type; k.dpl = l.dpl;
+	k.s = l.s; k.present = l.present; k.db = l.db; k.l = l.l; k.g = l.g; k.avl = l.avl; k.unusable = l.unusable;
+}
+
+static void KVM_LongSegmentFromKVM(const struct kvm_segment &k,CPU_LongSegment &l) {
+	l.base = k.base; l.limit = k.limit; l.selector = k.selector;
+	l.type = k.type; l.dpl = k.dpl;
+	l.s = k.s; l.present = k.present; l.db = k.db; l.l = k.l; l.g = k.g; l.avl = k.avl; l.unusable = k.unusable;
+	l.padding = 0;
+}
+
+/* EFER.LMA */
+static const uint64_t kvm_efer_lma = 0x400u;
+
+/* The guest is in long mode, wherever its state is. The vCPU's needs KVM_CAP_SYNC_REGS, without it there is no long mode. */
+static inline bool KVM_InLongMode(void) {
+	if (kvm.in_kvm) return kvm.sync_regs && (kvm.run->s.regs.sregs.efer & kvm_efer_lma) != 0;
+	return cpu_long.active != 0;
+}
+
+/* cpu_long into the vCPU's registers, in the order of the general registers (REGI_) */
+static uint64_t *KVM_RegOrder(struct kvm_regs &r,const unsigned int i) {
+	uint64_t * const p[16] = {
+		(uint64_t*)&r.rax,(uint64_t*)&r.rcx,(uint64_t*)&r.rdx,(uint64_t*)&r.rbx,(uint64_t*)&r.rsp,(uint64_t*)&r.rbp,(uint64_t*)&r.rsi,(uint64_t*)&r.rdi,
+		(uint64_t*)&r.r8,(uint64_t*)&r.r9,(uint64_t*)&r.r10,(uint64_t*)&r.r11,(uint64_t*)&r.r12,(uint64_t*)&r.r13,(uint64_t*)&r.r14,(uint64_t*)&r.r15 };
+	return p[i];
+}
+
+static void KVM_LongToKVM(struct kvm_regs &r,struct kvm_sregs &sr) {
+	for (unsigned int i=0;i < 16;i++) *KVM_RegOrder(r,i) = cpu_long.reg[i];
+	r.rip = cpu_long.rip;
+	r.rflags = cpu_long.rflags | 2u;
+
+	static const unsigned int order[6] = {es,cs,ss,ds,fs,gs};
+	struct kvm_segment * const k[6] = {&sr.es,&sr.cs,&sr.ss,&sr.ds,&sr.fs,&sr.gs};
+	for (unsigned int i=0;i < 6;i++) KVM_LongSegmentToKVM(cpu_long.seg[order[i]],*k[i]);
+	KVM_LongSegmentToKVM(cpu_long.tr,sr.tr);
+	KVM_LongSegmentToKVM(cpu_long.ldt,sr.ldt);
+	sr.gdt.base = cpu_long.gdt_base; sr.gdt.limit = (uint16_t)cpu_long.gdt_limit;
+	sr.idt.base = cpu_long.idt_base; sr.idt.limit = (uint16_t)cpu_long.idt_limit;
+	sr.cr0 = cpu_long.cr0; sr.cr2 = cpu_long.cr2; sr.cr3 = cpu_long.cr3; sr.cr4 = cpu_long.cr4;
+	sr.cr8 = cpu_long.cr8;
+	kvm.run->cr8 = cpu_long.cr8; /* without KVM's APIC the vCPU takes it from here */
+}
+
+static void KVM_LongFromKVM(struct kvm_regs &r,const struct kvm_sregs &sr) {
+	for (unsigned int i=0;i < 16;i++) cpu_long.reg[i] = *KVM_RegOrder(r,i);
+	cpu_long.rip = r.rip;
+	cpu_long.rflags = r.rflags;
+
+	static const unsigned int order[6] = {es,cs,ss,ds,fs,gs};
+	const struct kvm_segment * const k[6] = {&sr.es,&sr.cs,&sr.ss,&sr.ds,&sr.fs,&sr.gs};
+	for (unsigned int i=0;i < 6;i++) KVM_LongSegmentFromKVM(*k[i],cpu_long.seg[order[i]]);
+	KVM_LongSegmentFromKVM(sr.tr,cpu_long.tr);
+	KVM_LongSegmentFromKVM(sr.ldt,cpu_long.ldt);
+	cpu_long.gdt_base = sr.gdt.base; cpu_long.gdt_limit = sr.gdt.limit;
+	cpu_long.idt_base = sr.idt.base; cpu_long.idt_limit = sr.idt.limit;
+	cpu_long.cr0 = sr.cr0; cpu_long.cr2 = sr.cr2; cpu_long.cr3 = sr.cr3; cpu_long.cr4 = sr.cr4;
+	cpu_long.cr8 = kvm.run->cr8;
+}
+
+/* An interrupt that the vCPU was delivering when a signal ended KVM_RUN goes back to DOSBox-X with the state: it is not in
+ * the registers, and the PIC does not have it any more */
+static bool KVM_TakeBackIRQ(void) {
+	struct kvm_vcpu_events ev;
+	if (ioctl(kvm.vcpu,KVM_GET_VCPU_EVENTS,&ev) < 0) return false;
+	if (!ev.interrupt.injected || ev.interrupt.soft) return true;
+	CPU_QueuedIRQ = ev.interrupt.nr;
+	ev.interrupt.injected = 0;
+	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
+}
+
 /* The MSRs the state has: SYSENTER CS, ESP, EIP, PAT */
 struct KVM_MSRs {
 	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 5 * sizeof(struct kvm_msr_entry)];
@@ -648,6 +724,7 @@ static bool KVM_PutFPU(const CPU_FullState &st) {
 	for (unsigned int i=0;i < 8;i++) {
 		memcpy(p+32+i*16,st.st[i],10);
 		memcpy(p+160+i*16,st.xmm[i],16);
+		if (CPU_HasLongMode) memcpy(p+288+i*16,cpu_long.xmm[i],16); /* XMM8-XMM15 */
 	}
 	memcpy(p+512,&parts,8);
 	return ioctl(kvm.vcpu,KVM_SET_XSAVE,&x) >= 0;
@@ -663,8 +740,62 @@ static bool KVM_FetchFPU(CPU_FullState &st) {
 	for (unsigned int i=0;i < 8;i++) {
 		memcpy(st.st[i],p+32+i*16,10);
 		memcpy(st.xmm[i],p+160+i*16,16);
+		if (CPU_HasLongMode) memcpy(cpu_long.xmm[i],p+288+i*16,16);
 	}
 	return true;
+}
+
+/* The registers outside long mode. r and sr come with what the vCPU has. */
+static void KVM_LegacyToKVM(const CPU_FullState &st,struct kvm_regs &r,struct kvm_sregs &sr) {
+	const struct kvm_regs old_r = r;
+	const struct kvm_sregs old_sr = sr;
+
+	memset(&r,0,sizeof(r));
+	r.rax = st.eax; r.rcx = st.ecx; r.rdx = st.edx; r.rbx = st.ebx;
+	r.rsp = st.esp; r.rbp = st.ebp; r.rsi = st.esi; r.rdi = st.edi;
+	r.rip = st.eip;
+	r.rflags = st.eflags | 2u;
+
+	for (unsigned int i=0;i < 6;i++) {
+		static const unsigned int order[6] = {es,cs,ss,ds,fs,gs};
+		struct kvm_segment *k[6] = {&sr.es,&sr.cs,&sr.ss,&sr.ds,&sr.fs,&sr.gs};
+		KVM_SegmentToKVM(st.seg[order[i]],*k[i]);
+		/* virtual 8086 mode: the CPU requires what loading the selector gives (VM entry checks) */
+		if (st.eflags & FLAG_VM) {
+			k[i]->base = (uint64_t)k[i]->selector << 4u;
+			k[i]->limit = 0xFFFF;
+			k[i]->type = 3; k[i]->s = 1; k[i]->dpl = 3; k[i]->present = 1;
+			k[i]->db = 0; k[i]->g = 0; k[i]->avl = 0; k[i]->unusable = 0;
+		}
+	}
+	KVM_SegmentToKVM(st.tr,sr.tr);
+	if (st.tr.unusable) {
+		/* no task register loaded: the CPU still needs a usable busy TSS there */
+		sr.tr.base = 0; sr.tr.limit = 0xFFFF; sr.tr.type = 0xB; sr.tr.present = 1;
+		sr.tr.s = 0; sr.tr.unusable = 0;
+	}
+	KVM_SegmentToKVM(st.ldt,sr.ldt);
+
+	/* Where DOSBox-X has not loaded a segment register since the state was fetched (same
+	 * selector, base and limit, same mode), keep the vCPU's own descriptor cache. DOSBox-X
+	 * does not keep the access rights and rebuilds them from the mode and the descriptor
+	 * tables, which is wrong where the cache does not match them: between setting or
+	 * clearing CR0.PE and the far jump after it (a real mode CS became a not present
+	 * segment, and the guest triple faulted), or after the guest changed a descriptor that
+	 * is loaded. Not when DOSBox-X changed the mode itself (its EMM386 entering virtual 8086
+	 * mode loads the same selectors), and not in virtual 8086 mode, where the normalised
+	 * segments above are exact. */
+	if (!(old_sr.efer & kvm_efer_lma) && (old_sr.cr0 & 1u) == (st.cr0 & 1u) && (old_r.rflags & FLAG_VM) == (st.eflags & FLAG_VM) && !(st.eflags & FLAG_VM)) {
+		struct kvm_segment *n[8] = {&sr.es,&sr.cs,&sr.ss,&sr.ds,&sr.fs,&sr.gs,&sr.tr,&sr.ldt};
+		const struct kvm_segment *o[8] = {&old_sr.es,&old_sr.cs,&old_sr.ss,&old_sr.ds,&old_sr.fs,&old_sr.gs,&old_sr.tr,&old_sr.ldt};
+		for (unsigned int i=0;i < 8;i++) {
+			if (n[i]->selector == o[i]->selector && n[i]->base == o[i]->base && n[i]->limit == o[i]->limit)
+				*n[i] = *o[i];
+		}
+	}
+	sr.gdt.base = st.gdt.base; sr.gdt.limit = st.gdt.limit;
+	sr.idt.base = st.idt.base; sr.idt.limit = st.idt.limit;
+	sr.cr0 = st.cr0; sr.cr2 = st.cr2; sr.cr3 = st.cr3; sr.cr4 = st.cr4;
 }
 
 /* Put the state into the vCPU: the registers (general, segment, control, flags) and/or the rest
@@ -681,56 +812,17 @@ static bool KVM_PutState(bool regs,bool rest) {
 		const struct kvm_regs old_r = r;
 		const struct kvm_sregs old_sr = sr;
 
-		for (unsigned int i=0;i < 6;i++) {
-			static const unsigned int order[6] = {es,cs,ss,ds,fs,gs};
-			struct kvm_segment *k[6] = {&sr.es,&sr.cs,&sr.ss,&sr.ds,&sr.fs,&sr.gs};
-			KVM_SegmentToKVM(st.seg[order[i]],*k[i]);
-			/* virtual 8086 mode: the CPU requires what loading the selector gives (VM entry checks) */
-			if (st.eflags & FLAG_VM) {
-				k[i]->base = (uint64_t)k[i]->selector << 4u;
-				k[i]->limit = 0xFFFF;
-				k[i]->type = 3; k[i]->s = 1; k[i]->dpl = 3; k[i]->present = 1;
-				k[i]->db = 0; k[i]->g = 0; k[i]->avl = 0; k[i]->unusable = 0;
+		if (cpu_long.active) KVM_LongToKVM(r,sr);
+		else KVM_LegacyToKVM(st,r,sr);
+		if (!CPU_IsK6()) sr.efer = (sr.efer & ~(uint64_t)0xD01u) | (st.nxe ? 0x800u : 0u) | (st.sce ? 1u : 0u) |
+			(st.lme ? 0x100u : 0u) | (cpu_long.active ? kvm_efer_lma : 0u);
+		if (memcmp(&r,&old_r,sizeof(r)) != 0 || memcmp(&sr,&old_sr,sizeof(sr)) != 0) {
+			if (kvm.event_in_flight) {
+				if (!KVM_DropEvent()) return false;
+				kvm.event_in_flight = false;
 			}
-		}
-		KVM_SegmentToKVM(st.tr,sr.tr);
-		if (st.tr.unusable) {
-			/* no task register loaded: the CPU still needs a usable busy TSS there */
-			sr.tr.base = 0; sr.tr.limit = 0xFFFF; sr.tr.type = 0xB; sr.tr.present = 1;
-			sr.tr.s = 0; sr.tr.unusable = 0;
-		}
-		KVM_SegmentToKVM(st.ldt,sr.ldt);
-
-		/* Where DOSBox-X has not loaded a segment register since the state was fetched (same
-		 * selector, base and limit, same mode), keep the vCPU's own descriptor cache. DOSBox-X
-		 * does not keep the access rights and rebuilds them from the mode and the descriptor
-		 * tables, which is wrong where the cache does not match them: between setting or
-		 * clearing CR0.PE and the far jump after it (a real mode CS became a not present
-		 * segment, and the guest triple faulted), or after the guest changed a descriptor that
-		 * is loaded. Not when DOSBox-X changed the mode itself (its EMM386 entering virtual 8086
-		 * mode loads the same selectors), and not in virtual 8086 mode, where the normalised
-		 * segments above are exact. */
-		if ((old_sr.cr0 & 1u) == (st.cr0 & 1u) && (old_r.rflags & FLAG_VM) == (st.eflags & FLAG_VM) && !(st.eflags & FLAG_VM)) {
-			struct kvm_segment *n[8] = {&sr.es,&sr.cs,&sr.ss,&sr.ds,&sr.fs,&sr.gs,&sr.tr,&sr.ldt};
-			const struct kvm_segment *o[8] = {&old_sr.es,&old_sr.cs,&old_sr.ss,&old_sr.ds,&old_sr.fs,&old_sr.gs,&old_sr.tr,&old_sr.ldt};
-			for (unsigned int i=0;i < 8;i++) {
-				if (n[i]->selector == o[i]->selector && n[i]->base == o[i]->base && n[i]->limit == o[i]->limit)
-					*n[i] = *o[i];
-			}
-		}
-		sr.gdt.base = st.gdt.base; sr.gdt.limit = st.gdt.limit;
-		sr.idt.base = st.idt.base; sr.idt.limit = st.idt.limit;
-		sr.cr0 = st.cr0; sr.cr2 = st.cr2; sr.cr3 = st.cr3; sr.cr4 = st.cr4;
-		if (!CPU_IsK6()) sr.efer = (sr.efer & ~(uint64_t)0x801u) | (st.nxe ? 0x800u : 0u) | (st.sce ? 1u : 0u);
-
-		memset(&r,0,sizeof(r));
-		r.rax = st.eax; r.rcx = st.ecx; r.rdx = st.edx; r.rbx = st.ebx;
-		r.rsp = st.esp; r.rbp = st.ebp; r.rsi = st.esi; r.rdi = st.edi;
-		r.rip = st.eip;
-		r.rflags = st.eflags | 2u;
-		if (kvm.event_in_flight && (memcmp(&r,&old_r,sizeof(r)) != 0 || memcmp(&sr,&old_sr,sizeof(sr)) != 0)) {
-			if (!KVM_DropEvent()) return false;
-			kvm.event_in_flight = false;
+			/* what KVM said about interrupts was for the old state */
+			kvm.run->if_flag = kvm.run->ready_for_interrupt_injection = (r.rflags & FLAG_IF) ? 1 : 0;
 		}
 		if (!KVM_WriteRegs(r,sr)) return false;
 	}
@@ -740,14 +832,14 @@ static bool KVM_PutState(bool regs,bool rest) {
 
 		struct kvm_debugregs d;
 		memset(&d,0,sizeof(d));
-		for (unsigned int i=0;i < 4;i++) d.db[i] = st.dr[i];
+		for (unsigned int i=0;i < 4;i++) d.db[i] = cpu_long.active ? cpu_long.dr[i] : st.dr[i];
 		d.dr6 = st.dr[6]; d.dr7 = st.dr[7];
 		if (ioctl(kvm.vcpu,KVM_SET_DEBUGREGS,&d) < 0) return false;
 
 		KVM_MSRs m;
 		m.e[0].data = st.sysenter_cs;
-		m.e[1].data = st.sysenter_esp;
-		m.e[2].data = st.sysenter_eip;
+		m.e[1].data = cpu_long.active ? cpu_long.sysenter_esp : st.sysenter_esp;
+		m.e[2].data = cpu_long.active ? cpu_long.sysenter_eip : st.sysenter_eip;
 		m.e[3].data = st.pat;
 		if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 4) return false;
 		if (CPU_IsK6() && !KVM_PutSyscallMSRs()) return false;
@@ -772,6 +864,13 @@ static bool KVM_GetState(bool regs,bool rest) {
 		struct kvm_sregs sr;
 		if (!KVM_ReadRegs(r,sr)) return false;
 
+		/* in long mode the full state goes there, and the low halves below are for reading only */
+		cpu_long.active = (CPU_HasLongMode && (sr.efer & kvm_efer_lma)) ? 1 : 0;
+		if (cpu_long.active) {
+			KVM_LongFromKVM(r,sr);
+			if (kvm.event_in_flight && !KVM_TakeBackIRQ()) return false;
+		}
+
 		st.eax = (uint32_t)r.rax; st.ecx = (uint32_t)r.rcx; st.edx = (uint32_t)r.rdx; st.ebx = (uint32_t)r.rbx;
 		st.esp = (uint32_t)r.rsp; st.ebp = (uint32_t)r.rbp; st.esi = (uint32_t)r.rsi; st.edi = (uint32_t)r.rdi;
 		st.eip = (uint32_t)r.rip;
@@ -790,7 +889,10 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.idt.base = (uint32_t)sr.idt.base; st.idt.limit = sr.idt.limit;
 		st.cr0 = (uint32_t)sr.cr0; st.cr2 = (uint32_t)sr.cr2; st.cr3 = (uint32_t)sr.cr3; st.cr4 = (uint32_t)sr.cr4;
 		if (!CPU_IsK6()) st.nxe = (sr.efer & 0x800u) != 0;
-		if (CPU_IsOpteron()) st.sce = (sr.efer & 1u) != 0;
+		if (CPU_IsOpteron()) {
+			st.sce = (sr.efer & 1u) != 0;
+			st.lme = (sr.efer & 0x100u) != 0;
+		}
 		if (!(st.cr0 & 1u)) st.cpl = 0;
 		else if (st.eflags & FLAG_VM) st.cpl = 3;
 		else st.cpl = sr.ss.dpl;
@@ -801,7 +903,10 @@ static bool KVM_GetState(bool regs,bool rest) {
 		if (!KVM_FetchFPU(st)) return false;
 		if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
 
-		for (unsigned int i=0;i < 4;i++) st.dr[i] = (uint32_t)d.db[i];
+		for (unsigned int i=0;i < 4;i++) {
+			st.dr[i] = (uint32_t)d.db[i];
+			cpu_long.dr[i] = d.db[i];
+		}
 		st.dr[6] = (uint32_t)d.dr6; st.dr[7] = (uint32_t)d.dr7;
 
 		KVM_MSRs m;
@@ -809,6 +914,8 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.sysenter_cs = (uint32_t)m.e[0].data;
 		st.sysenter_esp = (uint32_t)m.e[1].data;
 		st.sysenter_eip = (uint32_t)m.e[2].data;
+		cpu_long.sysenter_esp = m.e[1].data;
+		cpu_long.sysenter_eip = m.e[2].data;
 		st.pat = m.e[3].data;
 		if (CPU_IsOpteron()) {
 			KVM_K8_MSRs(m);
@@ -955,6 +1062,12 @@ static void KVM_SyncHook(bool full) {
 
 /* The guest's interrupt flag while the registers are in the vCPU (see CPU_InterruptFlag()) */
 static bool KVM_IFHook(void) {
+	if (KVM_InLongMode()) {
+		/* the vCPU delivers it (KVM_LongInterrupt()), and KVM says when it takes one */
+		KVM_CompletePending();
+		kvm.guest_if = CPU_QueuedIRQ < 0 && kvm.run->if_flag != 0 && kvm.run->ready_for_interrupt_injection != 0;
+		return kvm.guest_if;
+	}
 	/* The timer's signal may have stopped the guest right after an STI, MOV SS or POP SS, where
 	 * the CPU takes no interrupt until the next instruction is done: one delivered there can use
 	 * a new SS with the old ESP. As with IF clear, KVM_RUN returns when the guest can take it. */
@@ -1023,8 +1136,20 @@ static bool KVM_EnterState(void) {
 
 /* Give up: log why, and run the normal core from now on */
 static Bits KVM_Fail(const std::string &why) {
-	LOG_MSG("KVM: %s. Switching to the normal core.",why.c_str());
 	CPU_SyncState();
+	if (cpu_long.active) {
+		char tmp[160],code[3*16+1] = "";
+		for (unsigned int i=0;i < 16;i++) {
+			uint64_t pa;
+			if (!PAGING_LongTranslate(cpu_long.seg[cs].l ? cpu_long.rip + i : (uint32_t)(cpu_long.seg[cs].base + cpu_long.rip + i),pa)) break;
+			sprintf(code+i*3,"%02x ",(pa >> 32u) ? physdev_readb((PhysPt64)pa) : phys_readb((PhysPt)pa));
+		}
+		snprintf(tmp,sizeof(tmp)," At %04x:%016llx, code %s",(unsigned int)cpu_long.seg[cs].selector,(unsigned long long)cpu_long.rip,code);
+		E_Exit("The guest runs in 64-bit mode, and the KVM core cannot go on: %s. The other CPU cores do not have 64-bit mode, so the emulation ends here.%s",
+			why.c_str(),tmp);
+	}
+	LOG_MSG("KVM: %s. Switching to the normal core.",why.c_str());
+	CPU_HasLongMode = false;
 	if (!kvm.failed) {
 		char code[3*16+1] = "";
 		for (unsigned int i=0;i < 16;i++) {
@@ -1290,6 +1415,7 @@ static Bits KVM_EmulateOne(void) {
 	}
 	CPU_SyncState();
 	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+	if (cpu_long.active) return KVM_Fail("an instruction that accesses a device is one that KVM does not emulate");
 	kvm.emulated++;
 	/* it is a device access (video memory or the Voodoo). KVM host time: nanoseconds */
 	kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
@@ -1452,7 +1578,7 @@ static void KVM_VGASwapCycles(cpu_cycles_count_t &save,cpu_cycles_count_t to) {
 
 static void KVM_VGAStart(void) {
 	CPU_SyncState();
-	if (kvm.failed) return;
+	if (kvm.failed || cpu_long.active) return; /* long mode only under KVM */
 	/* the trap flag single steps natively under KVM */
 	if (reg_flags & FLAG_TF) return;
 
@@ -1527,6 +1653,7 @@ static Bits KVM_VGARun(void) {
 		throw;
 	}
 	KVM_VGAFixDecoder();
+	if (cpu_long.active) KVM_VGAEnd(); /* the guest just entered long mode */
 	if (!kvm_vga.active) return ret;
 
 	/* mode 13h runs better under KVM, with the shadow */
@@ -1581,7 +1708,7 @@ static Bits KVM_VGARun(void) {
  * of the guest's time */
 static void KVM_VGACheck(void) {
 	if (kvm_vga.core == NULL || kvm.failed || kvm_vga.win_ns < kvm_vga_window_ns) return;
-	if (kvm_vga.vga_ns * 100u >= kvm_vga.win_ns * kvm_vga_switch_percent) KVM_VGAStart();
+	if (!KVM_InLongMode() && kvm_vga.vga_ns * 100u >= kvm_vga.win_ns * kvm_vga_switch_percent) KVM_VGAStart();
 	kvm_vga.win_ns = 0;
 	kvm_vga.vga_ns = 0;
 }
@@ -1683,6 +1810,14 @@ static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt &phys,ui
 	return true;
 }
 
+/* INT3 exits to DOSBox-X (callback instructions, see callback.h), without breakpoints. step: also after an instruction */
+static bool KVM_SetDebug(const bool step) {
+	struct kvm_guest_debug dbg;
+	memset(&dbg,0,sizeof(dbg));
+	dbg.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP | (step ? KVM_GUESTDBG_SINGLESTEP : 0);
+	return ioctl(kvm.vcpu,KVM_SET_GUEST_DEBUG,&dbg) >= 0;
+}
+
 /* the breakpoints of the guest and those on the handlers, in the registers the guest does not use */
 static bool KVM_DnowSetBreakpoints(void) {
 	struct kvm_guest_debug dbg;
@@ -1721,6 +1856,17 @@ static bool KVM_DnowSetBreakpoints(void) {
 
 /* before each KVM_RUN: find the guest's #UD handler */
 static bool KVM_DnowUpdate(void) {
+	if (KVM_InLongMode()) {
+		/* the normal core could not run the instructions: the guest gets the #UD */
+		if (kvm.plain_debug) return true;
+		kvm.plain_debug = true;
+		return KVM_SetDebug(false);
+	}
+	if (kvm.plain_debug) {
+		kvm.plain_debug = false;
+		kvm_dnow.reset();
+	}
+
 	struct kvm_sregs own;
 	const struct kvm_sregs *sr = &own;
 	if (kvm.sync_regs) sr = &kvm.run->s.regs.sregs;
@@ -1862,6 +2008,85 @@ static Bits KVM_DnowRun(void) {
 	return ret;
 }
 
+/* An interrupt from the PIC (or an NMI) in long mode: the vCPU delivers it at the next KVM_RUN, so that the CPU does what
+ * the 64-bit interrupt table, the stack table and the privilege levels ask for */
+void KVM_LongInterrupt(uint8_t num) {
+	if (num == 2 && CPU_NMI_active) {
+		CPU_NMI_active = false; /* the vCPU keeps track of it: it holds another one back until the IRET */
+		if (ioctl(kvm.vcpu,KVM_NMI,0) < 0) LOG_MSG("KVM: cannot give the guest an NMI: %s",strerror(errno));
+	}
+	else CPU_QueuedIRQ = num;
+	/* the guest was in HLT: go on after it */
+	if (CPU_IsHLTed()) cpudecoder = cpu.hlt.old_decoder;
+}
+
+/* #DB or #BP in long mode: the guest's own, which it gets */
+static bool KVM_LongException(const uint8_t nr) {
+	struct kvm_vcpu_events ev;
+	if (nr == EXCEPTION_DB) {
+		struct kvm_debugregs d;
+		if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
+		d.dr6 = kvm.run->debug.arch.dr6;
+		if (ioctl(kvm.vcpu,KVM_SET_DEBUGREGS,&d) < 0) return false;
+	}
+	if (ioctl(kvm.vcpu,KVM_GET_VCPU_EVENTS,&ev) < 0) return false;
+	ev.exception.injected = 1;
+	ev.exception.pending = 0;
+	ev.exception.nr = nr;
+	ev.exception.has_error_code = 0;
+	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
+}
+
+/* The debugger wants to run one instruction in long mode: the vCPU does it */
+static Bits KVM_LongStep(void) {
+	KVM_CompletePending();
+	if (!KVM_EnterState() || !KVM_ApplyMapChanges() || !KVM_SetDebug(true))
+		return KVM_Fail(std::string("cannot run one instruction: ") + strerror(errno));
+	KVM_TimerDisarm();
+	kvm.plain_debug = false; /* set again before the guest runs on */
+	kvm.run->request_interrupt_window = 0;
+	CPU_Cycles = 0;
+	std::string why;
+	for (unsigned int tries=0;;tries++) {
+		const int r = ioctl(kvm.vcpu,KVM_RUN,0);
+		const uint32_t reason = kvm.run->exit_reason;
+		kvm.pending = false;
+		KVM_FlushWrites();
+		kvm.event_in_flight = r < 0;
+		if (r < 0) {
+			kvm.run->immediate_exit = 0;
+			if ((errno == EINTR || errno == EAGAIN) && tries < 100) continue;
+			why = std::string("KVM_RUN: ") + strerror(errno);
+		}
+		else if (reason == KVM_EXIT_IO) { KVM_HandleIO(); continue; } /* the next KVM_RUN finishes it, and is the step */
+		else if (reason == KVM_EXIT_MMIO) { KVM_HandleMMIO(); continue; }
+#ifdef KVM_CAP_X86_USER_SPACE_MSR
+		else if (reason == KVM_EXIT_X86_RDMSR || reason == KVM_EXIT_X86_WRMSR) { KVM_HandleMSR(); continue; }
+#endif
+		else if (reason == KVM_EXIT_SET_TPR || reason == KVM_EXIT_INTR) continue;
+		else if (reason == KVM_EXIT_DEBUG && kvm.run->debug.arch.exception == EXCEPTION_DB) {
+			/* the step, and maybe a breakpoint of the guest as well */
+			if ((kvm.run->debug.arch.dr6 & 0xFu) != 0 && !KVM_LongException(EXCEPTION_DB)) why = "cannot give the guest a #DB";
+		}
+		else if (reason == KVM_EXIT_DEBUG) {
+			if (!KVM_LongException(3)) why = "cannot give the guest a #BP";
+		}
+		else if (reason == KVM_EXIT_HLT) {
+			KVM_SetDebug(false);
+			CPU_SyncRegisters();
+			CPU_HLT(reg_eip);
+			return CBRET_NONE;
+		}
+		else why = "unexpected exit reason " + std::to_string(reason) + " in a single step";
+		break;
+	}
+	if (!KVM_SetDebug(false)) why = "KVM_SET_GUEST_DEBUG";
+	kvm.guest_if = false;
+	if (!why.empty()) return KVM_Fail(why);
+	CPU_SyncState();
+	return CBRET_NONE;
+}
+
 /* #DB: a breakpoint on the guest's #UD handler, or something of the guest's own */
 static Bits KVM_HandleDebug(void) {
 	const uint32_t dr6 = (uint32_t)kvm.run->debug.arch.dr6;
@@ -1903,6 +2128,7 @@ static Bits KVM_Run(void) {
 	bool IsDebuggerActive(void), IsDebuggerRunwatch(void);
 	extern bool inhibit_int_breakpoint;
 	if ((IsDebuggerActive() && !IsDebuggerRunwatch()) || inhibit_int_breakpoint || DEBUG_NeedsEmulatedCore()) {
+		if (KVM_InLongMode()) return KVM_LongStep();
 		CPU_SyncState();
 		return CPU_Core_Normal_Run();
 	}
@@ -1935,6 +2161,16 @@ static Bits KVM_Run(void) {
 		}
 		if (kvm_dnow.active && !KVM_DnowUpdate())
 			return KVM_Fail(std::string("cannot set the breakpoints for the 3DNow! emulation: ") + strerror(errno));
+		if (CPU_QueuedIRQ >= 0 && run->if_flag && run->ready_for_interrupt_injection) {
+			/* long mode, see KVM_LongInterrupt(). If KVM cannot take it now, after the interrupt window opens */
+			struct kvm_interrupt irq;
+			memset(&irq,0,sizeof(irq));
+			irq.irq = (uint32_t)CPU_QueuedIRQ;
+			if (ioctl(kvm.vcpu,KVM_INTERRUPT,&irq) < 0)
+				return KVM_Fail(std::string("KVM_INTERRUPT: ") + strerror(errno));
+			CPU_QueuedIRQ = -1;
+			kvm.guest_if = false; /* no other one until the guest has it: the interrupt window tells */
+		}
 		if (kvm.set_tsc) {
 			kvm.set_tsc = false;
 			if (!KVM_WriteTSC()) LOG_MSG("KVM: cannot set the guest's time stamp counter: %s",strerror(errno));
@@ -1948,7 +2184,7 @@ static Bits KVM_Run(void) {
 		}
 
 		/* an IRQ the guest cannot take yet: come back as soon as it can (DOSBox-X delivers it) */
-		run->request_interrupt_window = (PIC_IRQCheck && !kvm.guest_if) ? 1 : 0;
+		run->request_interrupt_window = ((PIC_IRQCheck && !kvm.guest_if) || CPU_QueuedIRQ >= 0) ? 1 : 0;
 
 		/* KVM host time: nanoseconds, at least 2 us so that the guest gets somewhere even when
 		 * the slice is shorter than going into and out of the guest takes */
@@ -1998,6 +2234,10 @@ static Bits KVM_Run(void) {
 		KVM_FlushWrites();
 		kvm.guest_if = run->if_flag != 0;
 		kvm.check_shadow = r < 0;
+		if (KVM_InLongMode()) {
+			kvm.guest_if = kvm.guest_if && run->ready_for_interrupt_injection != 0;
+			kvm.check_shadow = false;
+		}
 		if (r < 0 || (kvm.runs & 63u) == 0) kvm_dnow.check_all = true;
 
 		if (r < 0) {
@@ -2050,9 +2290,12 @@ static Bits KVM_Run(void) {
 #endif
 			case KVM_EXIT_INTR:
 				break;
+			case KVM_EXIT_SET_TPR:
+				break; /* a lower CR8 in long mode, there is no APIC that it would be for */
 			case KVM_EXIT_IRQ_WINDOW_OPEN:
 				/* the guest can take the IRQ now: return so that DOSBox-X delivers it */
 				kvm.windows++;
+				if (CPU_QueuedIRQ >= 0) break; /* it has one to deliver already */
 				return CBRET_NONE;
 			case KVM_EXIT_HLT:
 				/* the emulated HLT waits for the interrupt (see HLT_Decode) and comes back here */
@@ -2062,6 +2305,14 @@ static Bits KVM_Run(void) {
 				CPU_HLT(reg_eip);
 				return CBRET_NONE;
 			case KVM_EXIT_DEBUG:
+				if (KVM_InLongMode()) {
+					/* a breakpoint on the #UD handler from before the guest entered long mode: gone from now on */
+					if (run->debug.arch.exception == EXCEPTION_DB && kvm_dnow.active && !kvm.plain_debug &&
+						(run->debug.arch.dr6 & 0xE000u) == 0 && (kvm_dnow.guest_dr7 & 0xFFu) == 0) break;
+					if (!KVM_LongException((uint8_t)run->debug.arch.exception))
+						return KVM_Fail(std::string("cannot give the guest its exception: ") + strerror(errno));
+					break;
+				}
 				if (kvm_dnow.active && run->debug.arch.exception == 1)
 					return KVM_HandleDebug();
 				if (run->debug.arch.exception == 3)
@@ -2070,7 +2321,8 @@ static Bits KVM_Run(void) {
 			case KVM_EXIT_SHUTDOWN:
 				/* triple fault */
 				CPU_SyncState();
-				LOG_MSG("KVM: triple fault at %04x:%08x",(unsigned int)SegValue(cs),(unsigned int)reg_eip);
+				if (cpu_long.active) LOG_MSG("KVM: triple fault in 64-bit mode at %04x:%016llx",(unsigned int)SegValue(cs),(unsigned long long)cpu_long.rip);
+				else LOG_MSG("KVM: triple fault at %04x:%08x",(unsigned int)SegValue(cs),(unsigned int)reg_eip);
 				if (cpu_triple_fault_reset) {
 					On_Software_CPU_Reset();
 					E_Exit("Triple fault reset call unexpectedly returned");
@@ -2266,6 +2518,14 @@ static bool KVM_SetCPUID(std::string &reason) {
 		}
 	}
 
+	/* long mode: needs the host's, and the registers through kvm_run to know when the guest is in it */
+	CPU_HasLongMode = false;
+	if (CPU_CanHaveLongMode()) {
+		if (!(KVM_FindSupported(sup,0x80000001u,3) & 0x20000000u) || ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_SYNC_REGS) <= 0)
+			LOG_MSG("KVM: the host has no 64-bit mode for guests, the guest will not see it");
+		else CPU_HasLongMode = true;
+	}
+
 	kvm_dnow.active = CPU_Has3DNow() && !(KVM_FindSupported(sup,0x80000001u,3) & 0x80000000u);
 
 	std::vector<struct kvm_cpuid_entry2> entries;
@@ -2301,8 +2561,9 @@ static bool KVM_SetCPUID(std::string &reason) {
 				/* "Auth", "Hygo": others have no SYSCALL outside 64-bit mode */
 				const uint32_t vendor = KVM_FindSupported(sup,0,1);
 				if (vendor != 0x68747541u && vendor != 0x6F677948u) {
-					LOG_MSG("KVM: the host CPU has no SYSCALL and SYSRET in 32-bit mode, the guest will not see them");
-					e.edx &= ~0xC00u;
+					LOG_MSG("KVM: the host CPU has no SYSCALL and SYSRET in 32-bit mode%s",CPU_HasLongMode ?
+						", only in 64-bit mode" : ", the guest will not see them");
+					if (!CPU_HasLongMode) e.edx &= ~0xC00u;
 				}
 			}
 			if (leaf == 0x80000001u && (e.edx & 0x100000u) && !(KVM_FindSupported(sup,0x80000001u,3) & 0x100000u)) {
@@ -2654,10 +2915,8 @@ bool KVM_CoreInit(std::string &reason) {
 
 	/* INT3 exits to DOSBox-X (callback instructions, see callback.h) */
 	kvm_dnow.reset();
-	struct kvm_guest_debug dbg;
-	memset(&dbg,0,sizeof(dbg));
-	dbg.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP;
-	if (ioctl(kvm.vcpu,KVM_SET_GUEST_DEBUG,&dbg) < 0) {
+	kvm.plain_debug = false;
+	if (!KVM_SetDebug(false)) {
 		reason = KVM_Error("KVM_SET_GUEST_DEBUG");
 		KVM_CoreShutdown();
 		return false;
