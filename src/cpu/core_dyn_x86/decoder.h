@@ -3606,6 +3606,25 @@ restart_prefix:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
 				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
 				dyn_mmx_check(); dyn_mmx_movq_qqpq(); break;
+			/* PREFETCH, PREFETCHW (AMD): decode the operand bytes, access nothing */
+			case 0x0d:
+				if (!CPU_Has3DNow() || (decode.page.index < 4096 && mem_readb(decode.code) >= 0xc0)) goto illegalopcode;
+				dyn_get_modrm();
+				if (decode.modrm.mod == 3) goto illegalopcode;
+				dyn_fill_ea(false);
+				gen_releasereg(DREG(EA));
+				break;
+			/* 3DNow! mm, mm/m64 */
+			case 0x0f: {
+				if (!CPU_Has3DNow() || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;
+				const int suffix = dyn_3dnow_suffix();
+				if (suffix < 0 || !AMD3DNow_Valid((uint8_t)suffix)) goto illegalopcode;
+				dyn_mmx_check(); dyn_mmx_3dnow(); break;
+			}
+			/* FEMMS */
+			case 0x0e:
+				if (!CPU_Has3DNow()) goto illegalopcode;
+				dyn_mmx_check(); dyn_mmx_emms(); break;
 			/* EMMS */
 			case 0x77:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;

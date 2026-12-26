@@ -202,13 +202,13 @@ static OpCode OpCodeTable[1024]={
 /* 0x100 - 0x107 */
 {L_MODRM	,O_GRP6w	,S_Ew	,M_GRP6	},{L_MODRM	,O_GRP7w	,S_Ew	,M_GRP7	},
 {L_MODRM_NVM	,O_LAR		,S_Gw	,M_EwGw	},{L_MODRM_NVM	,O_LSL		,S_Gw	,M_EwGw	},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{D_CLTS		,0			,0		,0		},{0		,0			,0		,0		},
+{0			,0			,0		,0		},{D_SYSCALL	,0			,0		,0		},
+{D_CLTS		,0			,0		,0		},{D_SYSRET	,0			,0		,0		},
 /* 0x108 - 0x10f */
 {D_INVD		,0			,0		,0		},{D_INVD	,0			,0		,0		},
 {0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
+{0			,0			,0		,0		},{L_MMX	,0			,0		,0		},
+{L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 
 /* 0x110 - 0x117 */
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
@@ -558,13 +558,13 @@ static OpCode OpCodeTable[1024]={
 /* 0x300 - 0x307 */
 {L_MODRM	,O_GRP6d	,S_Ew	,M_GRP6	},{L_MODRM	,O_GRP7d	,S_Ew	,M_GRP7	},
 {L_MODRM_NVM	,O_LAR		,S_Gd	,M_EdGd	},{L_MODRM_NVM	,O_LSL		,S_Gd	,M_EdGd	},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{D_CLTS		,0			,0		,0		},{0		,0			,0		,0		},
+{0			,0			,0		,0		},{D_SYSCALL	,0			,0		,0		},
+{D_CLTS		,0			,0		,0		},{D_SYSRET	,0			,0		,0		},
 /* 0x308 - 0x30f */
 {D_INVD		,0			,0		,0		},{D_INVD	,0			,0		,0		},
 {0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
-{0			,0			,0		,0		},{0		,0			,0		,0		},
+{0			,0			,0		,0		},{L_MMX	,0			,0		,0		},
+{L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 
 /* 0x310 - 0x317 */
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},

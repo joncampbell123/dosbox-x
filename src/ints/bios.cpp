@@ -13485,6 +13485,12 @@ startfunction:
                 case CPU_ARCHTYPE_PMMXSLOW:
                     cpuType = "Pentium MMX";
                     break;
+                case CPU_ARCHTYPE_K6:
+                    cpuType = "AMD K6";
+                    break;
+                case CPU_ARCHTYPE_K6_2:
+                    cpuType = "AMD K6-2";
+                    break;
                 case CPU_ARCHTYPE_PPROSLOW:
                     cpuType = "Pentium Pro";
 		    break;
@@ -13493,6 +13499,9 @@ startfunction:
 		    break;
 		case CPU_ARCHTYPE_PENTIUMIII:
 		    cpuType = "Pentium III";
+		    break;
+		case CPU_ARCHTYPE_PENTIUM4:
+		    cpuType = "Pentium 4";
 		    break;
                 case CPU_ARCHTYPE_MIXED:
                     cpuType = "Auto (mixed)";

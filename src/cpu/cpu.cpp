@@ -103,6 +103,21 @@ bool do_lds_wraparound = true;
 bool do_pse = false;
 bool do_pae = false;
 static bool p4_msr_valid = false; /* false after a reset, see CPU_P4_InitMSRs() */
+
+/* The MSRs of the AMD K6 and K6-2, besides the time stamp counter. Only EFER.SCE and STAR do anything (SYSCALL). */
+static struct {
+	uint64_t	mcar,mctr;	/* 0, 1: machine check address and type */
+	uint64_t	tr12;		/* 0Eh: bit 3 disables the caches */
+	uint64_t	efer;		/* C0000080h: SCE enables SYSCALL. K6-2: also data prefetch, write merging */
+	uint64_t	star;		/* C0000081h: EIP and segments of SYSCALL and SYSRET */
+	uint64_t	whcr;		/* C0000082h: write allocation */
+	uint64_t	uwccr;		/* C0000085h, K6-2: two uncacheable or write combining ranges */
+} k6_msr;
+
+static void CPU_K6_ResetMSRs(void) {
+	memset(&k6_msr,0,sizeof(k6_msr));
+	if (CPU_ArchitectureType == CPU_ARCHTYPE_K6_2) k6_msr.efer = 2; /* data prefetch */
+}
 bool enable_pse = false;
 uint8_t enable_pse_extbits = 0;
 uint8_t enable_pse_extmask = 0;
@@ -124,6 +139,22 @@ static inline bool CPU_HasVME(void) {
  * machine check, debug extensions, checks of the reserved bits of the control registers. */
 static inline bool CPU_IsPentium4(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4;
+}
+
+/* CR4.DE: I/O breakpoints, #UD for DR4 and DR5 */
+static inline bool CPU_HasDE(void) {
+	return CPU_IsPentium4() || CPU_IsK6();
+}
+
+/* the bits of CR4 that exist, for the CPU types that raise #GP for the others: VME, PVI, TSD, DE, PSE, MCE
+ * and PGE (K6-2), all up to OSXMMEXCPT (Pentium 4) */
+static inline uint32_t CPU_CR4Mask(void) {
+	switch (CPU_ArchitectureType) {
+		case CPU_ARCHTYPE_K6:		return 0x5Fu;
+		case CPU_ARCHTYPE_K6_2:		return 0xDFu;
+		case CPU_ARCHTYPE_PENTIUM4:	return 0x7FFu;
+		default:			return 0xFFFFFFFFu;
+	}
 }
 
 static inline bool CPU_VME_Active(void) {
@@ -401,6 +432,12 @@ void menu_update_cputype(void) {
         enable(false).
         refresh_item(mainMenu);
 #endif
+    mainMenu.get_item("cputype_k6").
+        check(CPU_ArchitectureType == CPU_ARCHTYPE_K6).
+        refresh_item(mainMenu);
+    mainMenu.get_item("cputype_k6_2").
+        check(CPU_ArchitectureType == CPU_ARCHTYPE_K6_2).
+        refresh_item(mainMenu);
     mainMenu.get_item("cputype_ppro_slow").
         check(CPU_ArchitectureType == CPU_ARCHTYPE_PPROSLOW).
         refresh_item(mainMenu);
@@ -449,6 +486,10 @@ const char *GetCPUType() {
         return "Pentium";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_PMMXSLOW)
         return "Pentium MMX";
+    else if (CPU_ArchitectureType == CPU_ARCHTYPE_K6)
+        return "AMD K6";
+    else if (CPU_ArchitectureType == CPU_ARCHTYPE_K6_2)
+        return "AMD K6-2";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_PPROSLOW)
         return "Pentium Pro";
     else if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMII)
@@ -1470,7 +1511,7 @@ bool cpu_dbg_io = false; /* a breakpoint on an I/O port is enabled */
 
 /* debug extensions: I/O breakpoints, and DR4 and DR5 are #UD */
 static inline bool CPU_DE_Active(void) {
-	return (cpu.cr4 & 8u) && CPU_IsPentium4();
+	return (cpu.cr4 & 8u) && CPU_HasDE();
 }
 
 void CPU_DebugRegsChanged(void) {
@@ -3501,8 +3542,8 @@ void CPU_SET_CRX(Bitu cr,Bitu value) {
 				do_pae = (value & 0x20) && CPU_IsPentium4();
 				cpu.cr4=value;
 				/* PSE, PAE and PGE flush the TLB */
-				if ((changed & 0xB0u) && CPU_IsPentium4() && paging.enabled) PAGING_ClearTLB();
-				if ((changed & 8u) && CPU_IsPentium4() && (cpu.drx[7] & 0xFFu)) CPU_DebugRegsChanged();
+				if ((changed & 0xB0u) && (CPU_IsPentium4() || CPU_IsK6()) && paging.enabled) PAGING_ClearTLB();
+				if ((changed & 8u) && CPU_HasDE() && (cpu.drx[7] & 0xFFu)) CPU_DebugRegsChanged();
 			}
 			break;
 		default:
@@ -3518,6 +3559,7 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 	if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) {
 		if (cr==4) return CPU_PrepareException(EXCEPTION_UD,0);
 	}
+	if (cr == 4 && (value & ~(Bitu)CPU_CR4Mask()) != 0) return CPU_PrepareException(EXCEPTION_GP,0);
 	if (CPU_IsPentium4()) {
 		bool load_pdptes = false;
 		if (cr == 0) {
@@ -3530,8 +3572,6 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 			load_pdptes = paging.enabled && (cpu.cr4 & 0x20u);
 		}
 		else if (cr == 4) {
-			/* 7FFh: all bits up to OSXMMEXCPT */
-			if (value & ~(Bitu)0x7FFu) return CPU_PrepareException(EXCEPTION_GP,0);
 			load_pdptes = paging.enabled && (value & 0x20u) && ((value ^ cpu.cr4) & 0xB0u);
 		}
 		if (load_pdptes && !PAGING_CheckPDPTEs((uint32_t)(cr == 3 ? value : paging.cr3)))
@@ -4000,6 +4040,8 @@ uint32_t CPU_Signature(void) {
 		case CPU_ARCHTYPE_MIXED:	return enable_fpu?0x402:0x422; /* intel 486dx or 486sx */
 		case CPU_ARCHTYPE_PENTIUM:	return report_fdiv_bug?0x513:0x517; /* intel pentium */
 		case CPU_ARCHTYPE_PMMXSLOW:	return 0x543; /* intel pentium mmx (PMMX) */
+		case CPU_ARCHTYPE_K6:		return 0x570; /* AMD K6: family 5, model 7 */
+		case CPU_ARCHTYPE_K6_2:		return 0x58C; /* AMD K6-2 (the later "CXT"): family 5, model 8, stepping 12 */
 		case CPU_ARCHTYPE_PPROSLOW:	return 0x612; /* intel pentium pro */
 		case CPU_ARCHTYPE_PENTIUMII:	return enable_syscall?0x633:0x631; /* intel pentium II */
 		case CPU_ARCHTYPE_PENTIUM4:	return 0xF24; /* intel pentium 4 (Northwood): family 15, model 2, stepping 4 */
@@ -4007,6 +4049,17 @@ uint32_t CPU_Signature(void) {
 		case CPU_ARCHTYPE_EXPERIMENTAL:	return 0x686; /* intel pentium III (Coppermine): family 6, model 8, stepping 6 */
 		default:			return 0;
 	}
+}
+
+/* CPUID features of the K6 and K6-2, those that the leaves 1 and 80000001h have in common */
+static uint32_t CPU_K6_Features(void) {
+	uint32_t f = 0x00800014u | (enable_fpu ? 1u : 0u);	/* FPU, DE, TSC, MMX */
+	if (CPU_HasVME()) f |= 0x02; /* VME */
+	if (enable_msr) f |= 0xA0; /* MSRs, machine check exception */
+	if (enable_pse) f |= 0x08; /* Page Size Extension */
+	if (enable_cmpxchg8b) f |= 0x100; /* CMPXCHG8B */
+	if (CPU_ArchitectureType == CPU_ARCHTYPE_K6_2) f |= 0x2000; /* global pages */
+	return f;
 }
 
 bool CPU_CPUID(void) {
@@ -4030,6 +4083,11 @@ bool CPU_CPUID(void) {
 				reg_ebx=cpu_custom_cpuid[0] | (cpu_custom_cpuid[1] << 8) | (cpu_custom_cpuid[ 2] << 16) | (cpu_custom_cpuid[ 3] << 24);
 				reg_edx=cpu_custom_cpuid[4] | (cpu_custom_cpuid[5] << 8) | (cpu_custom_cpuid[ 6] << 16) | (cpu_custom_cpuid[ 7] << 24);
 				reg_ecx=cpu_custom_cpuid[8] | (cpu_custom_cpuid[9] << 8) | (cpu_custom_cpuid[10] << 16) | (cpu_custom_cpuid[11] << 24);
+			}
+			else if (CPU_IsK6()) {
+				reg_ebx='A' | ('u' << 8) | ('t' << 16) | ('h'<< 24);
+				reg_edx='e' | ('n' << 8) | ('t' << 16) | ('i'<< 24);
+				reg_ecx='c' | ('A' << 8) | ('M' << 16) | ('D'<< 24);
 			}
 			else {
 				reg_ebx='G' | ('e' << 8) | ('n' << 16) | ('u'<< 24);
@@ -4065,6 +4123,10 @@ bool CPU_CPUID(void) {
 				if (enable_pse) reg_edx |= 0x08; /* Page Size Extension */
 				if (enable_pse_extbits) reg_edx |= 0x20000; /* PSE 36-bit */
 				if (enable_cmpxchg8b) reg_edx |= 0x100; /* CMPXCHG8B */
+			} else if (CPU_IsK6()) {
+				reg_eax=CPU_Signature();
+				reg_ebx=reg_ecx=0;
+				reg_edx=CPU_K6_Features();
 			} else if (CPU_ArchitectureType == CPU_ARCHTYPE_PPROSLOW) {
 				reg_eax=CPU_Signature();
 				reg_ebx=0;			/* Not Supported */
@@ -4173,7 +4235,21 @@ bool CPU_CPUID(void) {
 			}
 			break;
 		case 0x80000000: /* the largest extended leaf */
-		case 0x80000001: /* extended features: none */
+		case 0x80000001: /* extended features */
+			if (CPU_IsK6()) {
+				if (reg_eax == 0x80000000u) {
+					reg_eax = 0x80000005u;
+					reg_edx = 0;
+				}
+				else {
+					reg_eax = CPU_Signature() + 0x100u; /* "generation 6" */
+					reg_edx = CPU_K6_Features();
+					if (CPU_HasSYSCALL()) reg_edx |= (CPU_ArchitectureType == CPU_ARCHTYPE_K6) ? 0x400 : 0x800; /* the bit moved */
+					if (CPU_Has3DNow()) reg_edx |= 0x80000000u;
+				}
+				reg_ebx = reg_ecx = 0;
+				break;
+			}
 			if (!CPU_IsPentium4()) goto unhandled;
 			reg_eax = reg_eax == 0x80000000u ? 0x80000004u : 0;
 			reg_ebx = reg_ecx = reg_edx = 0;
@@ -4181,13 +4257,22 @@ bool CPU_CPUID(void) {
 		case 0x80000002: /* the processor brand string, 48 bytes, right-justified */
 		case 0x80000003:
 		case 0x80000004: {
-			if (!CPU_IsPentium4()) goto unhandled;
-			static const char brand[49] = "              Intel(R) Pentium(R) 4 CPU 2.00GHz";
+			if (!CPU_IsPentium4() && !CPU_IsK6()) goto unhandled;
+			static const char p4_brand[49] = "              Intel(R) Pentium(R) 4 CPU 2.00GHz";
+			static const char k6_brand[49] = "AMD-K6tm w/ multimedia extensions"; /* left-justified */
+			static const char k6_2_brand[49] = "AMD-K6(tm) 3D processor";
+			const char *brand = CPU_IsPentium4() ? p4_brand : CPU_Has3DNow() ? k6_2_brand : k6_brand;
 			uint8_t b[16];
 			memcpy(b,brand + (reg_eax - 0x80000002u) * 16u,16);
 			reg_eax = host_readd(b); reg_ebx = host_readd(b+4); reg_ecx = host_readd(b+8); reg_edx = host_readd(b+12);
 			break;
 		}
+		case 0x80000005: /* TLBs and L1 caches */
+			if (!CPU_IsK6()) goto unhandled;
+			reg_eax = 0;
+			reg_ebx = 0x02800140;	/* TLBs: 128 entries (2-way) for data, 64 for code */
+			reg_ecx = reg_edx = 0x20020220;	/* 32 KB each for data and code, 2-way, 2 lines per tag, 32 bytes per line */
+			break;
 		default:
 		unhandled:
 			LOG(LOG_CPU,LOG_ERROR)("Unhandled CPUID Function %x",reg_eax);
@@ -4811,6 +4896,10 @@ public:
 			set_text("Pentium").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_pentium_mmx").
 			set_text("Pentium MMX").set_callback_function(CpuType_ByName);
+		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_k6").
+			set_text("AMD K6").set_callback_function(CpuType_ByName);
+		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_k6_2").
+			set_text("AMD K6-2").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_ppro_slow").
 			set_text("Pentium Pro").set_callback_function(CpuType_ByName);
 		mainMenu.alloc_item(DOSBoxMenu::item_type_id,"cputype_pentium_ii").
@@ -4837,6 +4926,10 @@ public:
 	bool Change_Config(Section* newconfig) override {
 		const Section_prop * section=static_cast<Section_prop *>(newconfig);
 		CPU_SyncState(); /* the CPU core may change */
+#if (C_DYNAMIC_X86)
+		void dyn_core_dh_debug_flush(void);
+		dyn_core_dh_debug_flush();
+#endif
 		CPU_AutoDetermineMode=CPU_AUTODETERMINE_NONE;
 		//CPU_CycleLeft=0;//needed ?
 		CPU_Cycles=0;
@@ -5028,6 +5121,7 @@ public:
 		CPU_Core_Dynrec_Cache_Init((core == "dynamic" && GetDynamicType()==2) || (core == "dynamic_rec"));
 #endif
 
+		const unsigned char old_type = CPU_ArchitectureType;
 		CPU_ArchitectureType = CPU_ARCHTYPE_MIXED;
 		std::string cputype(section->Get_string("cputype"));
 		if (cputype == "auto") {
@@ -5132,6 +5226,12 @@ public:
 #else
 			E_Exit("Pentium MMX emulation requires FPU emulation, which was not compiled into this binary");
 #endif
+		} else if (cputype == "k6" || cputype == "k6_2") {
+#if C_FPU
+			CPU_ArchitectureType = (cputype == "k6") ? CPU_ARCHTYPE_K6 : CPU_ARCHTYPE_K6_2;
+#else
+			E_Exit("AMD K6 emulation requires FPU emulation, which was not compiled into this binary");
+#endif
 		} else if (cputype == "ppro_slow") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_PPROSLOW;
 		} else if (cputype == "pentium_ii") {
@@ -5141,6 +5241,7 @@ public:
 		} else if (cputype == "pentium_4") {
 			CPU_ArchitectureType = CPU_ARCHTYPE_PENTIUM4;
 		}
+		if (CPU_IsK6() && CPU_ArchitectureType != old_type) CPU_K6_ResetMSRs(); /* another CPU: its reset values */
 
 		cpu_custom_cpuid[0] = 0;
 
@@ -5464,6 +5565,7 @@ void CPU_OnReset(Section* sec) {
 	CPU_SetFlags(0,~0UL);
 
 	p4_msr_valid = false;
+	CPU_K6_ResetMSRs();
 	do_pse = do_pae = false;
 	if(CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW) {
 		cpu.cr4 = 0;
@@ -5803,6 +5905,56 @@ bool CPU_SYSENTER() {
 	return true;
 }
 
+/* a 32-bit flat code and stack segment, as SYSCALL and SYSRET set them */
+static void CPU_FlatSegments(const uint16_t cs_sel,const unsigned int dpl) {
+	Segs.val[cs] = cs_sel;
+	CPU_SetSegAR(cs,(uint16_t)(0xC09Bu | (dpl << 5u))); /* 4GB, 32-bit, present, execute/read, accessed */
+	Segs.val[ss] = (uint16_t)(cs_sel + 8u);
+	CPU_SetSegAR(ss,(uint16_t)(0xC093u | (dpl << 5u))); /* 4GB, 32-bit, present, read/write, accessed */
+	for (const unsigned int s : { (unsigned int)cs,(unsigned int)ss }) {
+		Segs.phys[s] = 0;
+		Segs.limit[s] = 0xFFFFFFFF;
+		Segs.expanddown[s] = false;
+	}
+	cpu.code.big = true;
+	cpu.stack.big = true;
+	cpu.stack.mask = 0xffffffff;
+	cpu.stack.notmask = 0x00000000;
+}
+
+/* AMD's fast system call */
+bool CPU_HasSYSCALL(void) {
+	return CPU_IsK6() && enable_syscall && enable_msr;
+}
+
+/* false: #UD. STAR: EIP in the low half, then CS and SS for SYSCALL, then those for SYSRET */
+bool CPU_SYSCALL(const uint32_t next_eip) {
+	if (!(k6_msr.efer & 1u)) return false; /* the only condition: it works in real mode too */
+
+	CPU_SetCPL(0);
+	FillFlags();
+	SETFLAGBIT(VM,false);
+	SETFLAGBIT(IF,false);
+	SETFLAGBIT(RF,false);
+	reg_ecx = next_eip;
+	reg_eip = (uint32_t)k6_msr.star;
+	CPU_FlatSegments((uint16_t)(k6_msr.star >> 32u) & 0xFFFCu,0);
+	return true;
+}
+
+/* 1: done, 0: #UD, -1: #GP(0). ESP stays as it is */
+int CPU_SYSRET(void) {
+	if (!(k6_msr.efer & 1u)) return 0;
+	if (!cpu.pmode || (reg_flags & FLAG_VM) || cpu.cpl != 0) return -1;
+
+	FillFlags();
+	SETFLAGBIT(IF,true);
+	reg_eip = reg_ecx;
+	CPU_FlatSegments((uint16_t)(k6_msr.star >> 48u) | 3u,3);
+	CPU_SetCPL(3);
+	return 1;
+}
+
 /* FIXME: Why does this occasionally cause Windows XP to crash? */
 bool CPU_SYSEXIT() {
 	if (!cpu.pmode || (cpu_sep_cs & 0xFFFC) == 0 || cpu.cpl != 0) return false; /* CS != 0 and not real mode, or not ring 0 */
@@ -5972,6 +6124,40 @@ void CPU_SetPAT(const uint64_t pat) {
 	if (v) *v = pat;
 }
 
+/* The MSRs of the K6 and K6-2: NULL if it is none of them. The bits that exist are in mask, writing others to EFER
+ * is #GP (they are ignored in the others). */
+static uint64_t *CPU_K6_MSR(const uint32_t index,uint64_t &mask) {
+	const bool k6_2 = CPU_ArchitectureType == CPU_ARCHTYPE_K6_2;
+	if (!CPU_IsK6()) return NULL;
+	mask = ~0ull;
+	switch (index) {
+		case 0x00000000: return &k6_msr.mcar;
+		case 0x00000001: return &k6_msr.mctr;
+		case 0x0000000E: mask = 8; return &k6_msr.tr12;
+		case 0xC0000080: mask = k6_2 ? 0xF : 1; return &k6_msr.efer;
+		case 0xC0000081: return &k6_msr.star;
+		case 0xC0000082: mask = 0xFFFFFFFFu; return &k6_msr.whcr;
+		case 0xC0000085: return k6_2 ? &k6_msr.uwccr : NULL;
+		default:         return NULL;
+	}
+}
+
+/* the processor state observability register and the page flush/invalidate register of the K6-2 */
+#define K6_MSR_PSOR	0xC0000087u
+#define K6_MSR_PFIR	0xC0000088u
+
+/* an MSR that DOSBox-X keeps itself with core=kvm. Those of SYSCALL go into the vCPU too */
+bool CPU_K6_OwnsMSR(const uint32_t index) {
+	uint64_t mask;
+	return CPU_K6_MSR(index,mask) != NULL ||
+		(CPU_ArchitectureType == CPU_ARCHTYPE_K6_2 && (index == K6_MSR_PSOR || index == K6_MSR_PFIR));
+}
+
+void CPU_K6_GetSyscallMSRs(uint64_t &efer,uint64_t &star) {
+	efer = enable_syscall ? (k6_msr.efer & 1u) : 0;
+	star = k6_msr.star;
+}
+
 /* RDPMC. The performance counters are not emulated. Those of the Pentium 4 read what was written to them, the others
  * read as 0, as an unprogrammed counter does on a real Pentium MMX (checked against real hardware, ECX=2 and 3 fault
  * there). */
@@ -5999,6 +6185,18 @@ bool CPU_RDMSR() {
 	if (const uint64_t *v = CPU_P4_MSR(reg_ecx,desc)) {
 		reg_edx = (uint32_t)(*v >> 32u);
 		reg_eax = (uint32_t)*v;
+		return true;
+	}
+
+	uint64_t k6_mask;
+	if (const uint64_t *v = CPU_K6_MSR(reg_ecx,k6_mask)) {
+		reg_edx = (uint32_t)(*v >> 32u);
+		reg_eax = (uint32_t)*v;
+		return true;
+	}
+	if (CPU_K6_OwnsMSR(reg_ecx)) {
+		reg_edx = 0;
+		reg_eax = (reg_ecx == K6_MSR_PSOR) ? 0xCAu : 0; /* stepping 12, no L2 cache, bus clock x 4 */
 		return true;
 	}
 
@@ -6036,6 +6234,7 @@ bool CPU_RDMSR() {
 		case 0x0000008b: /* Intel microcode revision... Windows ME insists on reading this at startup if Pentium II and stepping 3 */
 			/* NTS: Windows 98 will also read this register on boot up if emulating a Pentium Pro */
 			/* NTS: On a Pentium it reads 0, see WRMSR 8Bh (Windows XP/Server 2003 update.sys) */
+			if (CPU_IsK6()) goto not_present;
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) {
 				reg_edx = reg_eax = 0;
 				return true;
@@ -6125,6 +6324,15 @@ bool CPU_WRMSR() {
 	if (uint64_t *v = CPU_P4_MSR(reg_ecx,desc))
 		return CPU_P4_WriteMSR(*desc,*v,((uint64_t)reg_edx << 32u) | reg_eax);
 
+	uint64_t k6_mask;
+	if (uint64_t *v = CPU_K6_MSR(reg_ecx,k6_mask)) {
+		const uint64_t n = ((uint64_t)reg_edx << 32u) | reg_eax;
+		if (v == &k6_msr.efer && (n & ~k6_mask) != 0) return false;
+		*v = n & k6_mask;
+		return true;
+	}
+	if (CPU_K6_OwnsMSR(reg_ecx)) return true; /* there is no cache to flush, PSOR is read only */
+
 //	UNBLOCKED_LOG(LOG_CPU,LOG_DEBUG)("WRMSR ECX=%08x EDX:EAX=%08x:%08x",reg_ecx,reg_edx,reg_eax);
 
 	switch (reg_ecx) {
@@ -6153,6 +6361,7 @@ bool CPU_WRMSR() {
 			 *      (update.sys, loaded on every install) writes 0 to it and reads it back on any GenuineIntel CPU,
 			 *      Pentium included, with no exception handler. These versions of Windows run on Pentium systems,
 			 *      so a Pentium must take the write without a fault: it is ignored there, and reads return 0. */
+			if (CPU_IsK6()) goto not_present;
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) {
 				UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Ignoring write to MSR 8Bh (microcode revision) on a Pentium EDX:EAX=%08x:%08x",reg_edx,reg_eax);
 				return true;
@@ -6561,6 +6770,18 @@ SerializeCPUP4() : SerializeGlobalPOD("CPU_P4")
 
 bool optional() const override { return true; }
 } dummy_p4;
+
+/* the MSRs of the AMD K6; states saved before they existed do not have them */
+class SerializeCPUK6 : public SerializeGlobalPOD
+{
+public:
+SerializeCPUK6() : SerializeGlobalPOD("CPU_K6")
+{
+    registerPOD(k6_msr);
+}
+
+bool optional() const override { return true; }
+} dummy_k6;
 
 /* the state of the NEC V20 besides its registers; states saved before it existed do not have it */
 class SerializeCPUV20 : public SerializeGlobalPOD

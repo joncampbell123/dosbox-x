@@ -315,6 +315,8 @@ static const char *def_menu_cpu_type[] =
     "cputype_486_prefetch",
     "cputype_pentium",
     "cputype_pentium_mmx",
+    "cputype_k6",
+    "cputype_k6_2",
     "cputype_ppro_slow",
     "cputype_pentium_ii",
     "cputype_pentium_iii",

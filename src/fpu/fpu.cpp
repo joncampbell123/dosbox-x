@@ -3037,6 +3037,10 @@ void FPU_SetFullState(const CPU_FullState &state) {
 
 #endif
 
+#if (C_DYNAMIC_X86)
+void dyn_core_dh_debug_flush(void);
+#endif
+
 //save state support
 namespace
 {
@@ -3051,14 +3055,23 @@ public:
 protected:
     void getBytes(std::ostream& stream) override
     {
+#if (C_DYNAMIC_X86)
+        dyn_core_dh_debug_flush(); /* core=dynamic_x86 has the registers */
+#endif
         FPU_ResolvePointers();
         SerializeGlobalPOD::getBytes(stream);
     }
 
     void setBytes(std::istream& stream) override
     {
+#if (C_DYNAMIC_X86)
+        dyn_core_dh_debug_flush(); /* the loaded registers count from now on, not those of the core */
+#endif
         fpu_last = {};
         SerializeGlobalPOD::setBytes(stream);
+        /* states saved with core=kvm had 0 here whatever the guest's MXCSR was. No program unmasks
+         * all the exceptions, so take the value after a reset. */
+        if (fpu.mxcsr == 0) fpu.mxcsr = 0x1F80;
     }
 } dummy;
 }

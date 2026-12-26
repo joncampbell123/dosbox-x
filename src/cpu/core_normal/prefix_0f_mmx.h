@@ -2327,6 +2327,38 @@
 		dest->fpu.e = 0xFFFF;
 		break;
 	}
+	/* AMD K6-2. 66h, F2h and F3h have no effect on these. */
+	CASE_0F_MMX(0x0d)												/* PREFETCH, PREFETCHW */
+	{
+		if (!CPU_Has3DNow()) goto illegal_opcode;
+		GetRM;
+		if (rm >= 0xc0) goto illegal_opcode;
+		GetEAa; (void)eaa;
+		break;
+	}
+	CASE_0F_MMX(0x0f)												/* 3DNow! Pq,Qq,suffix */
+	{
+		if (!CPU_Has3DNow()) goto illegal_opcode;
+		GetRM;
+		PhysPt addr = 0;
+		if (rm < 0xc0) { GetEAa; addr = eaa; }
+		const uint8_t suffix = Fetchb();
+		if (!AMD3DNow_Valid(suffix)) goto illegal_opcode;
+		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
+		MMX_reg src;
+		if (rm >= 0xc0) src.q = reg_mmx[rm&7]->q;
+		else src.q = LoadMq(addr);
+		EnterMMX();
+		MMX_reg *dest = lookupRMregMM[rm];
+		uint64_t d = dest->q;
+		AMD3DNow(suffix,d,src.q);
+		dest->q = d;
+		dest->fpu.e = 0xFFFF;
+		break;
+	}
+	CASE_0F_MMX(0x0e)												/* FEMMS */
+		if (!CPU_Has3DNow()) goto illegal_opcode;
+		/* fall through */
 	CASE_0F_MMX(0x77)												/* EMMS */
 	{
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegal_opcode;

@@ -310,7 +310,9 @@ static void dyn_restoreregister(DynReg * src_reg, DynReg * dst_reg) {
 }
 
 #if defined(X86_DYNFPU_DH_ENABLED)
-static bool using_normal_core = false;
+/* The common FPU (fpu) has the guest's registers, not dyn_dh_fpu. So it is until translated code runs: with false here,
+ * the debugger cleared the FPU of a guest that never ran on this core */
+static bool using_normal_core = true;
 static bool dh_fpu_mode_changed = false;
 static bool dh_fpu_exception_pending = false;
 static bool dh_fpu_update_mode();
@@ -494,6 +496,7 @@ static BlockReturnDynX86 safe_gen_runcode(uint8_t* code)
 	return gen_runcode(code);
 }
 
+/* give the guest's FPU registers to the common FPU: for the debugger, and before the CPU core changes */
 void dyn_core_dh_debug_flush (void) {
 	dh_fpu_enter_normal_core();
 }

@@ -289,6 +289,18 @@
 		}
 		continue;
 
+	CASE_0F_B(0x05)												/* SYSCALL, AMD */
+		if (!CPU_HasSYSCALL()) goto illegal_opcode;
+		if (!CPU_SYSCALL((uint32_t)GETIP)) goto illegal_opcode;
+		continue;
+	CASE_0F_B(0x07)												/* SYSRET, AMD */
+		if (!CPU_HasSYSCALL()) goto illegal_opcode;
+		switch (CPU_SYSRET()) {
+			case 0: goto illegal_opcode;
+			case -1: EXCEPTION(EXCEPTION_GP);
+		}
+		continue;
+
 	// Pentium Pro Conditional Moves
 	CASE_0F_W(0x40)												/* CMOVO */
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegal_opcode;

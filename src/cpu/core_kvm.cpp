@@ -610,6 +610,56 @@ static bool KVM_DropEvent(void) {
 	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
 }
 
+/* SYSCALL and SYSRET of the AMD K6 run in the vCPU, their MSRs are DOSBox-X's (see KVM_SetMSRFilter()) */
+static bool KVM_PutSyscallMSRs(void) {
+	void CPU_K6_GetSyscallMSRs(uint64_t &efer,uint64_t &star);
+	uint64_t efer,star;
+	CPU_K6_GetSyscallMSRs(efer,star);
+	KVM_MSRs m;
+	m.h->nmsrs = 2;
+	m.e[0].index = 0xC0000080u; m.e[0].data = efer;
+	m.e[1].index = 0xC0000081u; m.e[1].data = star;
+	/* also in the registers that may go into the vCPU at the next KVM_RUN, they would set the old one again */
+	if (kvm.sync_regs) kvm.run->s.regs.sregs.efer = efer;
+	return ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) == 2;
+}
+
+/* The x87 and SSE registers. Not with KVM_GET_FPU and KVM_SET_FPU: those do not have MXCSR, and they use
+ * the registers' memory without looking at the XSAVE header that says which parts are in it. The CPU does
+ * not write a part that has its initial values (all XMM registers 0, for example), KVM_GET_FPU returned the
+ * old values then, and what KVM_SET_FPU wrote into such a part never got into the CPU.
+ * The region is the XSAVE area: the FXSAVE layout, and the header at 512. */
+static bool KVM_PutFPU(const CPU_FullState &st) {
+	struct kvm_xsave x;
+	uint8_t *p = (uint8_t*)x.region;
+	const uint16_t ftw = st.ftw;
+	const uint64_t parts = 3; /* x87 and SSE */
+
+	memset(&x,0,sizeof(x));
+	memcpy(p,&st.fcw,2); memcpy(p+2,&st.fsw,2); memcpy(p+4,&ftw,2);
+	memcpy(p+24,&st.mxcsr,4);
+	for (unsigned int i=0;i < 8;i++) {
+		memcpy(p+32+i*16,st.st[i],10);
+		memcpy(p+160+i*16,st.xmm[i],16);
+	}
+	memcpy(p+512,&parts,8);
+	return ioctl(kvm.vcpu,KVM_SET_XSAVE,&x) >= 0;
+}
+
+static bool KVM_FetchFPU(CPU_FullState &st) {
+	struct kvm_xsave x;
+	const uint8_t *p = (const uint8_t*)x.region;
+
+	if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
+	memcpy(&st.fcw,p,2); memcpy(&st.fsw,p+2,2); st.ftw = p[4];
+	memcpy(&st.mxcsr,p+24,4);
+	for (unsigned int i=0;i < 8;i++) {
+		memcpy(st.st[i],p+32+i*16,10);
+		memcpy(st.xmm[i],p+160+i*16,16);
+	}
+	return true;
+}
+
 /* Put the state into the vCPU: the registers (general, segment, control, flags) and/or the rest
  * (FPU, debug registers, MSRs), which only changes when DOSBox-X itself runs the guest or
  * replaces the state, so it is moved only when needed */
@@ -678,15 +728,7 @@ static bool KVM_PutState(bool regs,bool rest) {
 	}
 
 	if (rest) {
-		struct kvm_fpu f;
-		memset(&f,0,sizeof(f));
-		f.fcw = st.fcw; f.fsw = st.fsw; f.ftwx = st.ftw;
-		for (unsigned int i=0;i < 8;i++) {
-			memcpy(f.fpr[i],st.st[i],10);
-			memcpy(f.xmm[i],st.xmm[i],16);
-		}
-		f.mxcsr = st.mxcsr;
-		if (ioctl(kvm.vcpu,KVM_SET_FPU,&f) < 0) return false;
+		if (!KVM_PutFPU(st)) return false;
 
 		struct kvm_debugregs d;
 		memset(&d,0,sizeof(d));
@@ -700,6 +742,7 @@ static bool KVM_PutState(bool regs,bool rest) {
 		m.e[2].data = st.sysenter_eip;
 		m.e[3].data = st.pat;
 		if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 4) return false;
+		if (CPU_IsK6() && !KVM_PutSyscallMSRs()) return false;
 	}
 
 	return true;
@@ -738,17 +781,9 @@ static bool KVM_GetState(bool regs,bool rest) {
 	}
 
 	if (rest) {
-		struct kvm_fpu f;
 		struct kvm_debugregs d;
-		if (ioctl(kvm.vcpu,KVM_GET_FPU,&f) < 0) return false;
+		if (!KVM_FetchFPU(st)) return false;
 		if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
-
-		st.fcw = f.fcw; st.fsw = f.fsw; st.ftw = f.ftwx;
-		for (unsigned int i=0;i < 8;i++) {
-			memcpy(st.st[i],f.fpr[i],10);
-			memcpy(st.xmm[i],f.xmm[i],16);
-		}
-		st.mxcsr = f.mxcsr;
 
 		for (unsigned int i=0;i < 4;i++) st.dr[i] = (uint32_t)d.db[i];
 		st.dr[6] = (uint32_t)d.dr6; st.dr[7] = (uint32_t)d.dr7;
@@ -1572,6 +1607,270 @@ static uint64_t KVM_MaskedIRQBudget(uint64_t budget) {
 	return budget;
 }
 
+/* 3DNow! (cputype=k6_2) on a host CPU without it, which is every one since 2011: the instructions raise #UD in the guest,
+ * and KVM gives that to the guest without telling DOSBox-X. So there is a hardware breakpoint on the guest's #UD handler
+ * (KVM_GUESTDBG_USE_HW_BP). When it is reached because of a 3DNow! instruction, DOSBox-X returns from the exception and
+ * runs the instruction on the normal core, and what follows it for as long as there are more of them.
+ *
+ * The guest does not see the breakpoints, its own debug registers are kept apart by KVM. Its own breakpoints take
+ * precedence, and work as long as they are here: DOSBox-X looks for changes of DR7 at the end of a time slice.
+ *
+ * The handler's address comes from the interrupt table. That is looked up before each KVM_RUN, so a guest that loads
+ * another one and runs a 3DNow! instruction with no exit in between (at most a millisecond) gets the #UD. The last
+ * addresses are remembered, for DOS extenders that switch between real and protected mode. */
+static struct {
+	bool		active = false;
+	bool		check_all = true;	/* look everything up again: at the end of a time slice */
+	struct Handler {
+		LinearPt	addr = 0;	/* 0: free */
+		bool		use32 = false;	/* the gate pushes 32 bits */
+		uint32_t	used = 0;	/* when it was looked up last */
+		int		reg = -1;	/* debug register */
+	} handler[4];
+	uint32_t	clock = 0;
+	uint32_t	guest_dr7 = 0;		/* the guest's breakpoints */
+	/* what the last lookup was made from */
+	uint64_t	idt_base = 0,cr0 = 0,cr3 = 0;
+	PhysPt		gate = 0;		/* the address of the table entry, 0: none */
+	uint64_t	entry = 0;
+
+	void reset(void) {
+		for (auto &h : handler) h = Handler();
+		guest_dr7 = 0;
+		gate = 0;
+		check_all = true;
+	}
+} kvm_dnow;
+
+/* 8 bytes of guest RAM by linear address, with the vCPU's page tables. false: not present, or no RAM */
+static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt &phys,uint64_t &value) {
+	uint64_t pa = lin;
+	if ((lin & 0xFFFu) > 0xFF8u) return false; /* tables are aligned, this does not happen */
+	if (paging) {
+		struct kvm_translation t;
+		memset(&t,0,sizeof(t));
+		t.linear_address = lin;
+		if (ioctl(kvm.vcpu,KVM_TRANSLATE,&t) < 0 || !t.valid) return false;
+		pa = t.physical_address;
+	}
+	if (!MEM_A20_Enabled()) pa &= ~(uint64_t)0x100000u;
+	if (pa == 0 && paging) return false;
+	if (pa + 8u > ((uint64_t)MEM_TotalPages() << 12u)) return false;
+	phys = (PhysPt)pa;
+	value = (uint64_t)phys_readd(phys) | ((uint64_t)phys_readd(phys + 4u) << 32u);
+	return true;
+}
+
+/* the breakpoints of the guest and those on the handlers, in the registers the guest does not use */
+static bool KVM_DnowSetBreakpoints(void) {
+	struct kvm_guest_debug dbg;
+	memset(&dbg,0,sizeof(dbg));
+	dbg.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP | KVM_GUESTDBG_USE_HW_BP;
+
+	uint64_t dr7 = 0x400;
+	bool busy[4];
+	struct kvm_debugregs d;
+	if ((kvm_dnow.guest_dr7 & 0xFFu) != 0 && ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
+	for (unsigned int i=0;i < 4;i++) {
+		busy[i] = (kvm_dnow.guest_dr7 & (3u << (i * 2u))) != 0;
+		if (busy[i]) {
+			dbg.arch.debugreg[i] = d.db[i];
+			dr7 |= kvm_dnow.guest_dr7 & ((3u << (i * 2u)) | (0xFu << (16u + i * 4u)));
+		}
+	}
+	/* the ones used last first */
+	typedef decltype(kvm_dnow.handler[0]) HandlerRef;
+	std::remove_reference<HandlerRef>::type *order[4];
+	for (unsigned int i=0;i < 4;i++) { order[i] = &kvm_dnow.handler[i]; order[i]->reg = -1; }
+	std::sort(order,order + 4,[](const auto *a,const auto *b) { return (int32_t)(a->used - b->used) > 0; });
+	unsigned int r = 0;
+	for (auto *h : order) {
+		if (h->addr == 0) continue;
+		while (r < 4 && busy[r]) r++;
+		if (r == 4) break;
+		h->reg = (int)r;
+		dbg.arch.debugreg[r] = h->addr;
+		dr7 |= 1u << (r * 2u);
+		r++;
+	}
+	dbg.arch.debugreg[7] = dr7;
+	return ioctl(kvm.vcpu,KVM_SET_GUEST_DEBUG,&dbg) >= 0;
+}
+
+/* before each KVM_RUN: find the guest's #UD handler */
+static bool KVM_DnowUpdate(void) {
+	struct kvm_sregs own;
+	const struct kvm_sregs *sr = &own;
+	if (kvm.sync_regs) sr = &kvm.run->s.regs.sregs;
+	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&own) < 0) return false;
+
+	bool changed = false;
+	const bool slice_end = kvm_dnow.check_all;
+	if (slice_end) {
+		kvm_dnow.check_all = false;
+		struct kvm_debugregs d;
+		if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
+		/* with a breakpoint set also always, its address may be another one */
+		if ((uint32_t)d.dr7 != kvm_dnow.guest_dr7 || (d.dr7 & 0xFFu) != 0) {
+			kvm_dnow.guest_dr7 = (uint32_t)d.dr7;
+			changed = true;
+		}
+	}
+
+	const bool pmode = (sr->cr0 & 1u) != 0,paging = (sr->cr0 & CR0_PAGING) != 0;
+	uint64_t entry = 0;
+	const uint64_t at = sr->idt.base + EXCEPTION_UD * (pmode ? 8u : 4u);
+	if (slice_end || sr->idt.base != kvm_dnow.idt_base || sr->cr0 != kvm_dnow.cr0 || sr->cr3 != kvm_dnow.cr3) {
+		kvm_dnow.idt_base = sr->idt.base; kvm_dnow.cr0 = sr->cr0; kvm_dnow.cr3 = sr->cr3;
+		if (!KVM_ReadLinear8(at,paging,kvm_dnow.gate,entry)) kvm_dnow.gate = 0;
+	}
+	else if (kvm_dnow.gate != 0) {
+		entry = (uint64_t)phys_readd(kvm_dnow.gate) | ((uint64_t)phys_readd(kvm_dnow.gate + 4u) << 32u);
+		if (entry == kvm_dnow.entry) return !changed || KVM_DnowSetBreakpoints();
+	}
+	if (kvm_dnow.gate == 0) return !changed || KVM_DnowSetBreakpoints();
+	kvm_dnow.entry = entry;
+
+	LinearPt addr = 0;
+	bool use32 = false;
+	if (!pmode) addr = (LinearPt)((((entry >> 16u) & 0xFFFFu) << 4u) + (entry & 0xFFFFu));
+	else {
+		/* a present interrupt or trap gate */
+		const uint32_t type = (uint32_t)(entry >> 40u) & 0x97u,sel = (uint32_t)(entry >> 16u) & 0xFFFFu;
+		if (type != 0x86u && type != 0x87u) return !changed || KVM_DnowSetBreakpoints();
+		use32 = ((entry >> 43u) & 1u) != 0;
+		PhysPt p;
+		uint64_t desc;
+		if (!KVM_ReadLinear8(((sel & 4u) ? sr->ldt.base : sr->gdt.base) + (sel & 0xFFF8u),paging,p,desc))
+			return !changed || KVM_DnowSetBreakpoints();
+		addr = (LinearPt)(((desc >> 16u) & 0xFFFFFFu) | ((desc >> 32u) & 0xFF000000u));
+		addr += (LinearPt)((entry & 0xFFFFu) | (use32 ? ((entry >> 32u) & 0xFFFF0000u) : 0u));
+	}
+	if (addr == 0) return !changed || KVM_DnowSetBreakpoints();
+
+	auto *slot = &kvm_dnow.handler[0];
+	for (auto &h : kvm_dnow.handler) {
+		if (h.addr == addr) { slot = &h; break; }
+		if ((int32_t)(h.used - slot->used) < 0) slot = &h;
+	}
+	slot->used = ++kvm_dnow.clock;
+	if (slot->addr != addr || slot->reg < 0) changed = true;
+	slot->addr = addr;
+	slot->use32 = use32;
+	return !changed || KVM_DnowSetBreakpoints();
+}
+
+/* At the first instruction of the guest's #UD handler: was it a 3DNow! instruction or FEMMS? */
+static bool KVM_DnowFrame(const bool use32) {
+	uint32_t f[3]; /* EIP, CS, EFLAGS */
+	for (unsigned int i=0;i < 3;i++) {
+		const LinearPt at = (LinearPt)(SegPhys(ss) + ((reg_esp + i * (use32 ? 4u : 2u)) & cpu.stack.mask));
+		uint16_t w = 0;
+		if (use32 ? mem_readd_checked(at,&f[i]) : mem_readw_checked(at,&w)) return false;
+		if (!use32) f[i] = w;
+	}
+	f[1] &= 0xFFFFu;
+
+	LinearPt pc = (LinearPt)f[1] << 4u;
+	if (cpu.pmode && !(use32 && (f[2] & FLAG_VM))) {
+		Descriptor desc;
+		if (!cpu.gdt.GetDescriptor(f[1],desc)) return false;
+		pc = (LinearPt)desc.GetBase();
+	}
+	pc += f[0];
+	for (unsigned int i=0;i < 14;i++) {
+		uint8_t b = 0;
+		if (mem_readb_checked(pc + i,&b)) return false;
+		switch (b) {
+			case 0x26: case 0x2E: case 0x36: case 0x3E: case 0x64: case 0x65: case 0x66: case 0x67: case 0xF2: case 0xF3:
+				continue;
+			case 0x0F:
+				if (mem_readb_checked(pc + i + 1u,&b)) return false;
+				return b == 0x0E || b == 0x0F;
+			default:
+				return false;
+		}
+	}
+	return false;
+}
+
+/* Run the guest on the normal core until there was no 3DNow! instruction for a while: an exit for each of them takes as
+ * long as some hundred instructions there */
+static Bits KVM_DnowRun(void) {
+	/* only the one instruction if the guest has breakpoints: those are the vCPU's */
+	const bool one = (cpu.drx[7] & 0xFFu) != 0;
+	const cpu_cycles_count_t chunk = one ? 1 : 400;
+	CPU_Decoder * const old_decoder = cpudecoder;
+	const uint64_t start = PIC_HostTimeNow(); /* KVM host time: nanoseconds */
+	const Bits before = (Bits)CPU_CycleLeft + (Bits)CPU_Cycles;	/* the emulated time stays right for the devices */
+	Bits left = before,ret = CBRET_NONE;
+
+	const auto finish = [&](void) {
+		if (cpudecoder == &CPU_Core_Normal_Run || cpudecoder == &CPU_Core_Normal_Trap_Run) cpudecoder = old_decoder;
+		/* The normal core counted a cycle for each instruction. The time it took counts, as in KVM_Run().
+		 * KVM host time: nanoseconds, CPU_CycleMax per emulated millisecond. */
+		left = (Bits)CPU_CycleLeft + (Bits)CPU_Cycles;
+		const Bits took = (Bits)((double)(PIC_HostTimeNow() - start) * (double)CPU_CycleMax / 1000000.0);
+		if (left > before - took) left = std::max(before - took,(Bits)0);
+		CPU_CycleLeft = (cpu_cycles_count_t)left;
+		CPU_Cycles = 0;
+		kvm.guest_if = (reg_flags & FLAG_IF) != 0;
+	};
+	try {
+		for (;;) {
+			const uint32_t count = AMD3DNow_Count;
+			CPU_CycleLeft = (cpu_cycles_count_t)(left - chunk);
+			CPU_Cycles = chunk;
+			if (reg_flags & FLAG_TF) {
+				ret = CPU_Core_Normal_Trap_Run();
+				break;
+			}
+			ret = CPU_Core_Normal_Run();
+			const Bits now = (Bits)CPU_CycleLeft + (Bits)CPU_Cycles;
+			const bool all = now <= left - chunk; /* not stopped early, for an event or an interrupt */
+			left = now;
+			if (one || ret != CBRET_NONE || !all || left <= 0 || cpudecoder != old_decoder || AMD3DNow_Count == count) break;
+		}
+	}
+	catch (...) {
+		finish(); /* a guest page fault, handled by the main loop */
+		throw;
+	}
+	finish();
+	return ret;
+}
+
+/* #DB: a breakpoint on the guest's #UD handler, or something of the guest's own */
+static Bits KVM_HandleDebug(void) {
+	const uint32_t dr6 = (uint32_t)kvm.run->debug.arch.dr6;
+	CPU_SyncState();
+	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+
+	const LinearPt pc = (LinearPt)(SegPhys(cs) + reg_eip);
+	uint32_t own = 0;
+	for (const auto &h : kvm_dnow.handler) {
+		if (h.reg < 0 || h.addr != pc || !(dr6 & (1u << (unsigned int)h.reg))) continue;
+		own |= 1u << (unsigned int)h.reg;
+		if (KVM_DnowFrame(h.use32)) {
+			kvm.emulated++;
+			CPU_IRET(h.use32,reg_eip);
+			const Bits ret = KVM_DnowRun();
+			/* it was a #UD after all (CR0.EM is set): not again */
+			for (const auto &n : kvm_dnow.handler)
+				if (n.reg >= 0 && n.addr == (LinearPt)(SegPhys(cs) + reg_eip)) reg_flags |= FLAG_RF;
+			return ret;
+		}
+	}
+
+	/* the guest's: its breakpoints, single step, task switch, ICEBP (no bit) */
+	uint32_t guest = dr6 & 0xE000u;
+	for (unsigned int i=0;i < 4;i++)
+		if ((kvm_dnow.guest_dr7 & (3u << (i * 2u))) != 0) guest |= dr6 & (1u << i);
+	if (guest != 0 || own == 0) CPU_DebugException(guest,reg_eip);
+	else reg_flags |= FLAG_RF; /* go on in the handler */
+	return CBRET_NONE;
+}
+
 static Bits KVM_Run(void) {
 #if C_DEBUG
 	/* Stopped in the debugger, or the debugger needs to see every instruction (heavy debugging
@@ -1612,6 +1911,8 @@ static Bits KVM_Run(void) {
 			if (!KVM_FlushGuestTLB())
 				return KVM_Fail(std::string("cannot flush the guest's TLB: ") + strerror(errno));
 		}
+		if (kvm_dnow.active && !KVM_DnowUpdate())
+			return KVM_Fail(std::string("cannot set the breakpoints for the 3DNow! emulation: ") + strerror(errno));
 		if (kvm.set_tsc) {
 			kvm.set_tsc = false;
 			if (!KVM_WriteTSC()) LOG_MSG("KVM: cannot set the guest's time stamp counter: %s",strerror(errno));
@@ -1675,6 +1976,7 @@ static Bits KVM_Run(void) {
 		KVM_FlushWrites();
 		kvm.guest_if = run->if_flag != 0;
 		kvm.check_shadow = r < 0;
+		if (r < 0 || (kvm.runs & 63u) == 0) kvm_dnow.check_all = true;
 
 		if (r < 0) {
 			if (err == EINTR || err == EAGAIN) {
@@ -1738,6 +2040,8 @@ static Bits KVM_Run(void) {
 				CPU_HLT(reg_eip);
 				return CBRET_NONE;
 			case KVM_EXIT_DEBUG:
+				if (kvm_dnow.active && run->debug.arch.exception == 1)
+					return KVM_HandleDebug();
 				if (run->debug.arch.exception == 3)
 					return KVM_HandleBreakpoint();
 				return KVM_Fail("unexpected debug exit, exception " + std::to_string(run->debug.arch.exception));
@@ -1882,6 +2186,7 @@ static bool KVM_CheckHost(std::string &reason) {
 		{ KVM_CAP_READONLY_MEM,		"read-only memory slots (KVM_CAP_READONLY_MEM)" },
 		{ KVM_CAP_SET_GUEST_DEBUG,	"guest debugging (KVM_CAP_SET_GUEST_DEBUG), for callback instructions" },
 		{ KVM_CAP_EXT_CPUID,		"setting the CPUID (KVM_CAP_EXT_CPUID)" },
+		{ KVM_CAP_XSAVE,		"the FPU registers through KVM_GET_XSAVE (KVM_CAP_XSAVE)" },
 		{ KVM_CAP_SET_TSS_ADDR,		"KVM_CAP_SET_TSS_ADDR" },
 	};
 	for (const auto &n : needed) {
@@ -1916,7 +2221,7 @@ static uint32_t KVM_FindSupported(const struct kvm_cpuid2 *sup,uint32_t function
 	for (uint32_t i=0;i < sup->nent;i++) {
 		const struct kvm_cpuid_entry2 &e = sup->entries[i];
 		if (e.function == function && e.index == 0)
-			return reg == 2 ? e.ecx : e.edx;
+			return reg == 1 ? e.ebx : reg == 2 ? e.ecx : e.edx;
 	}
 	return 0;
 }
@@ -1924,6 +2229,7 @@ static uint32_t KVM_FindSupported(const struct kvm_cpuid2 *sup,uint32_t function
 /* Give the vCPU the CPUID of the emulated CPU type (DOSBox-X's own CPUID instruction), without
  * the features the host cannot provide */
 static bool KVM_SetCPUID(std::string &reason) {
+	kvm_dnow.active = false;
 	std::vector<uint8_t> supbuf;
 	struct kvm_cpuid2 *sup = NULL;
 	for (uint32_t nent=64;;nent*=2) {
@@ -1937,6 +2243,8 @@ static bool KVM_SetCPUID(std::string &reason) {
 		}
 	}
 
+	kvm_dnow.active = CPU_Has3DNow() && !(KVM_FindSupported(sup,0x80000001u,3) & 0x80000000u);
+
 	std::vector<struct kvm_cpuid_entry2> entries;
 	const uint32_t save_eax = reg_eax,save_ebx = reg_ebx,save_ecx = reg_ecx,save_edx = reg_edx;
 
@@ -1944,7 +2252,7 @@ static bool KVM_SetCPUID(std::string &reason) {
 	if (CPU_CPUID()) {
 		const uint32_t max_leaf = reg_eax;
 		uint32_t max_ext = 0;
-		if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) { /* the only one with extended leaves */
+		if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsK6()) { /* the only ones with extended leaves */
 			reg_eax = 0x80000000u;
 			CPU_CPUID();
 			max_ext = reg_eax;
@@ -1965,6 +2273,14 @@ static bool KVM_SetCPUID(std::string &reason) {
 						(unsigned int)(e.edx & ~sup_edx),(unsigned int)(e.ecx & ~sup_ecx));
 				e.edx &= sup_edx;
 				e.ecx &= sup_ecx;
+			}
+			if (leaf == 0x80000001u && CPU_IsK6()) {
+				/* "Auth", "Hygo": others have no SYSCALL outside 64-bit mode */
+				const uint32_t vendor = KVM_FindSupported(sup,0,1);
+				if (vendor != 0x68747541u && vendor != 0x6F677948u) {
+					LOG_MSG("KVM: the host CPU has no SYSCALL and SYSRET in 32-bit mode, the guest will not see them");
+					e.edx &= ~0xC00u;
+				}
 			}
 			entries.push_back(e);
 		}
@@ -2000,11 +2316,12 @@ static void KVM_HandleMSR(void) {
 	reg_eax = (uint32_t)run->msr.data; reg_edx = (uint32_t)(run->msr.data >> 32u);
 	run->msr.error = (write ? CPU_WRMSR() : CPU_RDMSR()) ? 0 : 1; /* 1: #GP */
 	if (!write) run->msr.data = ((uint64_t)reg_edx << 32u) | reg_eax;
+	else if (CPU_IsK6() && !KVM_PutSyscallMSRs()) LOG_MSG("KVM: cannot set the MSRs of SYSCALL: %s",strerror(errno));
 	reg_eax = save_eax; reg_ecx = save_ecx; reg_edx = save_edx;
 }
 #endif
 
-/* The MSRs KVM does not know, and those of the Pentium 4 that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
+/* The MSRs KVM does not know, and those of the Pentium 4 and the AMD K6 that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
  * the same on all cores and in save states. Without this (Linux before 5.10) KVM raises #GP for what it does not know. */
 static void KVM_SetMSRFilter(void) {
 #ifdef KVM_CAP_X86_USER_SPACE_MSR
@@ -2022,7 +2339,7 @@ static void KVM_SetMSRFilter(void) {
 	bool any = false;
 	memset(bitmap,0xFF,sizeof(bitmap));
 	for (uint32_t i=0;i < 0x600;i++) {
-		if (CPU_P4_OwnsMSR(i)) {
+		if (CPU_P4_OwnsMSR(i) || CPU_K6_OwnsMSR(i)) {
 			bitmap[i >> 3u] &= (uint8_t)~(1u << (i & 7u));
 			any = true;
 		}
@@ -2036,6 +2353,16 @@ static void KVM_SetMSRFilter(void) {
 	filter.ranges[0].nmsrs = 0x600;
 	filter.ranges[0].base = 0;
 	filter.ranges[0].bitmap = bitmap;
+	static uint8_t amd_bitmap[8]; /* C0000080h-C00000BFh */
+	if (CPU_IsK6()) {
+		memset(amd_bitmap,0xFF,sizeof(amd_bitmap));
+		for (uint32_t i=0;i < 64;i++)
+			if (CPU_K6_OwnsMSR(0xC0000080u + i)) amd_bitmap[i >> 3u] &= (uint8_t)~(1u << (i & 7u));
+		filter.ranges[1].flags = KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE;
+		filter.ranges[1].nmsrs = 64;
+		filter.ranges[1].base = 0xC0000080u;
+		filter.ranges[1].bitmap = amd_bitmap;
+	}
 	if (ioctl(kvm.vm,KVM_X86_SET_MSR_FILTER,&filter) < 0)
 		LOG_MSG("%s",KVM_Error("KVM_X86_SET_MSR_FILTER").c_str());
 #endif
@@ -2287,6 +2614,7 @@ bool KVM_CoreInit(std::string &reason) {
 		LOG_MSG("KVM: the host KVM cannot report instructions it fails to emulate at CPL 3 (KVM_CAP_EXIT_ON_EMULATION_FAILURE): a guest program that uses x87 instructions on device memory gets an invalid opcode exception");
 
 	/* INT3 exits to DOSBox-X (callback instructions, see callback.h) */
+	kvm_dnow.reset();
 	struct kvm_guest_debug dbg;
 	memset(&dbg,0,sizeof(dbg));
 	dbg.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP;

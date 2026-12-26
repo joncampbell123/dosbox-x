@@ -46,6 +46,8 @@
 #define CPU_ARCHTYPE_486NEW			0x45
 #define CPU_ARCHTYPE_PENTIUM			0x50
 #define CPU_ARCHTYPE_PMMXSLOW			0x55
+#define CPU_ARCHTYPE_K6				0x56	/* AMD K6: a Pentium MMX with SYSCALL/SYSRET */
+#define CPU_ARCHTYPE_K6_2			0x58	/* AMD K6-2: and 3DNow!, global pages */
 #define CPU_ARCHTYPE_PPROSLOW			0x60
 #define CPU_ARCHTYPE_PENTIUMII			0x65
 #define CPU_ARCHTYPE_PENTIUMIII			0x6A
@@ -118,6 +120,22 @@ static inline bool CPU_UndefFlagsP5(void) {
 static inline bool CPU_SegLimitWrapFaults(void) {
 	return CPU_ArchitectureType >= CPU_ARCHTYPE_486NEW && CPU_ArchitectureType <= CPU_ARCHTYPE_PENTIUMIII;
 }
+
+/* cputype k6 or k6_2 */
+static inline bool CPU_IsK6(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_K6 || CPU_ArchitectureType == CPU_ARCHTYPE_K6_2;
+}
+
+/* 3DNow!, FEMMS, PREFETCH and PREFETCHW */
+static inline bool CPU_Has3DNow(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_K6_2;
+}
+
+/* one 3DNow! instruction (cpu/amd3dnow.cpp): the byte after its operands, the destination and the source.
+ * AMD3DNow_Valid: whether there is an instruction with this byte */
+bool AMD3DNow_Valid(const uint8_t suffix);
+void AMD3DNow(const uint8_t suffix,uint64_t &d,const uint64_t src);
+extern uint32_t AMD3DNow_Count;	/* how many were run, for core=kvm */
 
 extern unsigned int CPU_PrefetchQueueSize;
 
@@ -194,9 +212,13 @@ void CPU_DebugIOAccess(const uint32_t port,const uint32_t size);
 bool CPU_RDMSR(void);
 bool CPU_WRMSR(void);
 bool CPU_RDPMC(void);
+bool CPU_HasSYSCALL(void);
+bool CPU_SYSCALL(const uint32_t next_eip);
+int CPU_SYSRET(void);
 uint64_t CPU_GetPAT(void);
 void CPU_SetPAT(const uint64_t pat);
 bool CPU_P4_OwnsMSR(const uint32_t index);
+bool CPU_K6_OwnsMSR(const uint32_t index);
 
 void CPU_Enable_SkipAutoAdjust(void);
 void CPU_Disable_SkipAutoAdjust(void);

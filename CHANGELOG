@@ -239,6 +239,20 @@ Next version:
     disables other mice" is false; they work as before until the guest
     uses the tablet, and if it has the mouse driver for the DOSBox-X
     integration device.
+  - [AI] New CPU types k6 and k6_2: AMD K6 (model 7) and K6-2 with
+    3DNow!, FEMMS, PREFETCH, SYSCALL and SYSRET, AMD's CPUID leaves and
+    MSRs, on all CPU cores. dynamic_x86 translates 3DNow!. With
+    core=kvm, where current AMD CPUs do not have 3DNow! any more,
+    DOSBox-X runs these instructions itself.
+  - [AI] KVM CPU core: MXCSR and FPU registers with their initial values
+    were lost when the CPU state went between KVM and DOSBox-X. A save
+    state had the wrong MXCSR, and one loaded in a new DOSBox-X lost the
+    FPU, MMX and SSE registers.
+  - [AI] Save states and the debugger: with other cores than
+    dynamic_x86, stopping in the debugger the first time cleared the
+    FPU and MMX registers of the guest. With dynamic_x86, saving a state
+    without the debugger, and changing the CPU core, could use old FPU
+    registers.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

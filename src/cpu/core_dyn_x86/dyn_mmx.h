@@ -224,3 +224,53 @@ static void dyn_mmx_emms() {
     //gen_call_function((void*)&setFPUTagEmpty, "");
 	cache_addw(0x770F);
 }
+
+/* 3DNow! (AMD K6-2): the byte after the operands, or -1 if the instruction goes on in the next page. That is
+ * looked up before anything is translated, the normal core raises #UD for bytes that are no instruction */
+static int dyn_3dnow_suffix(void) {
+	if (decode.page.index >= 4096) return -1;
+	const uint8_t modrm = mem_readb(decode.code);
+	const uint8_t mod = modrm >> 6u,rm = modrm & 7u;
+	unsigned int n = 1;
+	if (mod != 3) {
+		if (decode.big_addr) {
+			if (rm == 4) {
+				if (decode.page.index + 1u >= 4096) return -1;
+				if (mod == 0 && (mem_readb(decode.code + 1u) & 7u) == 5) n += 4;
+				n++;
+			}
+			else if (mod == 0 && rm == 5) n += 4;
+			if (mod == 1) n++;
+			else if (mod == 2) n += 4;
+		}
+		else {
+			if (mod == 0 && rm == 6) n += 2;
+			else n += mod;
+		}
+	}
+	if (decode.page.index + n >= 4096) return -1;
+	return mem_readb(decode.code + n);
+}
+
+static uint64_t mmx3dnow_dest;
+
+static void dyn_3dnow_call(const uint32_t suffix) {
+	AMD3DNow((uint8_t)suffix,mmx3dnow_dest,mmxtmp.q);
+}
+
+// 0F 0F - 3DNow! mm, mm/m64
+static void dyn_mmx_3dnow(void) {
+	dyn_get_modrm();
+
+	if (decode.modrm.mod < 3) {
+		dyn_fill_ea();
+		dyn_mmx_load_tmp64();
+	}
+	else {
+		dyn_mmx_mem(0x7F,decode.modrm.rm); // movq mmxtmp, mm
+	}
+	const uint8_t suffix = decode_fetchb();
+	dyn_mmx_mem(0x7F,decode.modrm.reg,&mmx3dnow_dest);
+	gen_call_function((void*)&dyn_3dnow_call,"%Id",(uint32_t)suffix);
+	dyn_mmx_mem(0x6F,decode.modrm.reg,&mmx3dnow_dest);
+}

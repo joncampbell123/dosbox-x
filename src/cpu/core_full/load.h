@@ -35,7 +35,7 @@ switch (inst.code.load) {
 	case L_MMX:
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
 #if C_FPU
-		if ((inst.entry & 0xffu) == 0x77u) goto l_MMX;		/* EMMS has no ModR/M byte */
+		if ((inst.entry & 0xffu) == 0x77u || (inst.entry & 0xffu) == 0x0eu) goto l_MMX;	/* EMMS and FEMMS have no ModR/M byte */
 		goto case_L_MODRM;
 l_MMX:
 		switch (inst.entry & 0xffu) {
@@ -642,6 +642,16 @@ l_M_Ed:
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII || !enable_syscall) goto illegalopcode;
 		if (!(inst.code.load == D_SYSENTER ? CPU_SYSENTER() : CPU_SYSEXIT())) EXCEPTION(EXCEPTION_GP);
 		continue;	/* they set EIP */
+	case D_SYSCALL:
+		if (!CPU_HasSYSCALL() || !CPU_SYSCALL((uint32_t)(inst.cseip-SegBase(cs)))) goto illegalopcode;
+		continue;
+	case D_SYSRET:
+		if (!CPU_HasSYSCALL()) goto illegalopcode;
+		switch (CPU_SYSRET()) {
+			case 0: goto illegalopcode;
+			case -1: EXCEPTION(EXCEPTION_GP);
+		}
+		continue;
 	default:
 		LOG(LOG_CPU,LOG_ERROR)("LOAD:Unhandled code %d opcode %lx",inst.code.load,(unsigned long)inst.entry);
 		goto illegalopcode;

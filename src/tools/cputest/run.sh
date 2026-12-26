@@ -36,7 +36,7 @@ for cpu in 486 pentium; do
 		echo "$line"
 	done
 done
-for cpu in pentium_mmx pentium_iii pentium_4; do
+for cpu in pentium_mmx pentium_iii pentium_4 k6_2; do
 	line="MMX $cpu:"
 	for core in normal dynamic_x86 dynamic_rec full; do
 		line="$line $core=$(run MMX.COM $core $cpu 'fixed 50000')"
@@ -48,6 +48,14 @@ for core in normal dynamic_x86 dynamic_rec full; do
 	line="$line $core=$(run P4SYS.COM $core pentium_4 'fixed 50000')"
 done
 echo "$line"
+for t in "3DNOW k6" "3DNOW k6_2" "K6SYS k6" "K6SYS k6_2" "FPUSTATE pentium_iii"; do
+	set -- "$1" "$2" $t
+	line="$3 $4:"
+	for core in normal dynamic_x86 dynamic_rec full; do
+		line="$line $core=$(run $3.COM $core $4 'fixed 50000')"
+	done
+	echo "$line"
+done
 for cpu in 486 pentium ppro_slow; do
 	line="CMOV $cpu:"
 	for core in normal dynamic_x86 dynamic_rec full; do

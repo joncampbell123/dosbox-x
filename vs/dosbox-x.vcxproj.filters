@@ -249,6 +249,9 @@
     <ClCompile Include="..\src\builtin\device_com.cpp">
       <Filter>Sources\builtin</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\cpu\amd3dnow.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\cpu\callback.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>

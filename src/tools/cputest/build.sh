@@ -5,11 +5,11 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/out}
 mkdir -p "$out"
-for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit seglimop rotnop lazyjcc idle cpuinfo undef smcdisp fpuconv fpuarith vgawrite mulflags iostring stackframe mmx; do
+for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit seglimop rotnop lazyjcc idle cpuinfo undef smcdisp fpuconv fpuarith vgawrite mulflags iostring stackframe mmx 3dnow; do
 	python3 "$here/gen_$g.py" "$out" >/dev/null
 done
 for f in "$here"/bench/*.asm; do cp "$f" "$out/"; done
-cp "$here/pfswitch.asm" "$here/eipcarry.asm" "$here/lockpage.asm" "$here/privop.asm" "$here/pagelink.asm" "$here/x87ptr.asm" "$here/x87last.asm" "$here/cmov.asm" "$here/cx8page.asm" "$here/pferr.asm" "$here/sysent.asm" "$here/ltrsel.asm" "$here/dtlimit.asm" "$here/tsfault.asm" "$here/tssbad.asm" "$here/baddesc.asm" "$here/tsslim.asm" "$here/iolim.asm" "$here/p4sys.asm" "$out/"
+cp "$here/pfswitch.asm" "$here/eipcarry.asm" "$here/lockpage.asm" "$here/privop.asm" "$here/pagelink.asm" "$here/x87ptr.asm" "$here/x87last.asm" "$here/cmov.asm" "$here/cx8page.asm" "$here/pferr.asm" "$here/sysent.asm" "$here/ltrsel.asm" "$here/dtlimit.asm" "$here/tsfault.asm" "$here/tssbad.asm" "$here/baddesc.asm" "$here/tsslim.asm" "$here/iolim.asm" "$here/p4sys.asm" "$here/k6sys.asm" "$here/fpustate.asm" "$out/"
 for a in "$out"/*.asm; do
 	n=$(basename "$a" .asm | tr a-z A-Z)
 	nasm -f bin -w-number-overflow -o "$out/$n.COM" "$a"
