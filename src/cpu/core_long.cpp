@@ -48,6 +48,7 @@
 #include "mmx.h"
 #include "paging.h"
 #include "pic.h"
+#include "apic.h"
 #include "regs.h"
 
 #if C_FPU

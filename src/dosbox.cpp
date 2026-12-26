@@ -3473,6 +3473,15 @@ void DOSBOX_SetupConfigSections(void) {
             "not, only the last ones of the Pentium 4 family.\n"
             "Windows XP SP2 and later use it for Data Execution Prevention, Windows 8 and later do not start without it.");
 
+    Pstring = secprop->Add_string("enable apic",Property::Changeable::OnlyAtStart,"auto");
+    Pstring->Set_values(nxopts);
+    Pstring->Set_help("Emulate the local APIC of the CPU, its timer and an I/O APIC with 24 inputs, and report them in CPUID and, if ACPI\n"
+            "is enabled (see \"acpi\"), in the ACPI tables. \"auto\" enables them for cputype=opteron. \"true\" also enables them for\n"
+            "ppro_slow, pentium_ii, pentium_iii, pentium_4 and experimental. They need \"enable msr\" and memalias=32 or more,\n"
+            "and PC-98 mode does not have them.\n"
+            "64-bit Windows needs them and ACPI. 32-bit Windows 2000 and later installs another kernel or HAL if it finds them:\n"
+            "choose the setting before you install it and keep it.");
+
     Pbool = secprop->Add_bool("enable cmpxchg8b",Property::Changeable::Always,true);
     Pbool->Set_help("Enable Pentium CMPXCHG8B instruction. Enable this explicitly if using software that uses this instruction.\n"
             "You must enable this option to run Windows ME because portions of the kernel rely on this instruction.");

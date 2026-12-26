@@ -29,8 +29,8 @@
  * has the command, the one in PxSACT when it has carried it out. This drive does them in the order it got them.
  *
  * The drives are in ide.cpp, see ahci.h. Not there: power management of the link (the bits can be written), port
- * multipliers, command completion coalescing, enclosure management, message signaled interrupts (DOSBox-X has no local
- * APIC), and the index/data pair and the IDE mode of the real chip. */
+ * multipliers, command completion coalescing, enclosure management, message signaled interrupts (the APIC of
+ * apic.cpp does not take them), and the index/data pair and the IDE mode of the real chip. */
 
 #include <assert.h>
 #include <string.h>

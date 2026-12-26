@@ -30,6 +30,7 @@
 #include "callback.h"
 #include "inout.h"
 #include "pic.h"
+#include "apic.h"
 #include "hardware.h"
 #include "pci_bus.h"
 #include "joystick.h"
@@ -11267,9 +11268,10 @@ static void ACPI_DSDT_PCI(ACPIAMLWriter &aml) {
 			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000A0000,0x000BFFFF,true);
 			aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,0x000C0000,0x000DFFFF,true);
 			{
-				/* everything from the end of RAM to the ACPI tables */
+				/* everything from the end of RAM to the ACPI tables, or to the APICs */
 				const uint64_t top = (uint64_t)MEM_TotalPages() * 4096u;
-				if (top < ACPI_BASE) aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,(uint32_t)top,ACPI_BASE-1u,true);
+				const uint32_t end = apic_present ? IOAPIC_BASE : ACPI_BASE;
+				if (top < end) aml.rtAddressSpace(0/*memory*/,0x01/*read/write*/,(uint32_t)top,end-1u,true);
 			}
 			aml.rtEnd();
 		aml.BufferOpEnd();
@@ -11290,6 +11292,51 @@ static void ACPI_DSDT_PCI(ACPIAMLWriter &aml) {
 
 		ACPI_DSDT_ISA(aml);
 	aml.DeviceOpEnd();
+}
+
+/* Multiple APIC Description Table (MADT). The I/O APIC has the IRQs of the 8259 pair on the pins with the same numbers, so
+ * that the interrupt numbers in the DSDT are right for both, but IRQ 0 is on pin 2. */
+static unsigned char *ACPI_MADT(unsigned char *w,unsigned char *f) {
+	static constexpr unsigned int madt_len = 36+8+8+12+10+10+6;
+	ACPISysDescTableWriter madt;
+
+	madt.begin(w,f,madt_len).setSig("APIC").setRev(1);
+	host_writed(w+36,LAPIC_DEFAULT_BASE);
+	host_writed(w+40,1); // PCAT_COMPAT: there is a pair of 8259 too
+	unsigned char *p = w+44;
+
+	p[0] = 0; p[1] = 8; // processor local APIC
+	p[2] = 0; // ACPI processor ID, CPU0 in the DSDT
+	p[3] = 0; // APIC ID
+	host_writed(p+4,1); // enabled
+	p += 8;
+
+	p[0] = 1; p[1] = 12; // I/O APIC
+	p[2] = IOAPIC_ID;
+	host_writed(p+4,IOAPIC_BASE);
+	host_writed(p+8,0); // first interrupt number
+	p += 12;
+
+	p[0] = 2; p[1] = 10; // interrupt source override
+	p[2] = 0; p[3] = 0; // ISA IRQ 0
+	host_writed(p+4,IOAPIC_PIN_IRQ0);
+	host_writew(p+8,0); // as usual for ISA: edge triggered
+	p += 10;
+
+	p[0] = 2; p[1] = 10; // interrupt source override: the SCI is level triggered
+	p[2] = 0; p[3] = (unsigned char)ACPI_IRQ;
+	host_writed(p+4,ACPI_IRQ);
+	host_writew(p+8,0x000F); // level triggered, active low, as those of PCI
+	p += 10;
+
+	p[0] = 4; p[1] = 6; // local APIC NMI
+	p[2] = 0xFF; // all processors
+	host_writew(p+3,0);
+	p[5] = 1; // LINT1
+	p += 6;
+
+	assert(p == w+madt_len);
+	return madt.finish();
 }
 
 /* Generic Address Structure (ACPI 2.0): a register block in I/O space */
@@ -11492,6 +11539,20 @@ void BuildACPITable(void) {
 		w = facp.finish();
 	}
 
+	if (apic_present) {
+		const PhysPt madt_offset = acpiofs2phys( acpiptr2ofs( w ) );
+		host_writed(rsdt_tw.getptr(rsdt_tw_ofs,4),(uint32_t)madt_offset);
+		rsdt_tw_ofs += 4;
+		if (acpi2) {
+			unsigned char *entry = xsdt_tw.getptr(xsdt_tw_ofs,8);
+			host_writed(entry,(uint32_t)madt_offset);
+			host_writed(entry+4,0);
+			xsdt_tw_ofs += 8;
+		}
+		LOG(LOG_MISC,LOG_DEBUG)("ACPI: MADT at 0x%lx",(unsigned long)madt_offset);
+		w = ACPI_MADT(w,f);
+	}
+
 	if (acpi2) {
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: XSDT at 0x%lx len 0x%lx",(unsigned long)acpiofs2phys( acpiptr2ofs( xsdt ) ),(unsigned long)xsdt_tw.get_tablesize());
 		xsdt_tw.finish();
@@ -11568,6 +11629,8 @@ private:
 	ACPI_Sleeping = false;
 	ACPI_SCI_Check(); /* releases the IRQ */
 	PIC_RemoveEvents(ACPI_PMTIMER_Event);
+
+	APIC_BIOSInit();
 
 	E280_table_entries = 0;
 
@@ -11939,6 +12002,15 @@ private:
         adapter_scan_start = 0xC0000;
         bios_has_exec_vga_bios = false;
         LOG(LOG_MISC,LOG_DEBUG)("BIOS: executing POST routine");
+
+	if (apic_present && E280_table_entries+2 <= MAX_E280) {
+		for (const uint32_t base : { IOAPIC_BASE, LAPIC_DEFAULT_BASE }) {
+			BIOS_E280_entry &ent = E280_table[E280_table_entries++];
+			ent.base = base;
+			ent.length = 0x1000;
+			ent.type = 2;/*Reserved*/
+		}
+	}
 
 	if (ACPI_REGION_SIZE != 0 && !IS_PC98_ARCH) {
 		// place it just below the mirror of the BIOS at FFFF0000

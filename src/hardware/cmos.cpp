@@ -24,6 +24,7 @@
 #include "timer.h"
 #include "cpu.h"
 #include "pic.h"
+#include "apic.h"
 #include "inout.h"
 #include "mem.h"
 #include "bios_disk.h"
@@ -444,6 +445,9 @@ static Bitu cmos_readreg(Bitu port,Bitu iolen) {
     case 0x0c:      /* Status register C */
     {
         cmos.timer.acknowledged=true;
+        /* The line goes down. Only for the I/O APIC, where it can be level triggered: the 8259 keeps a request that it has
+         * not passed on yet, which programs may depend on */
+        if (apic_present) IOAPIC_Lower(8);
         uint8_t val = cmos.regs[0xc];
         if(((cmos.regs[0xb] & 0x40) > 0) && ((cmos.regs[0xc] & 0x40) > 0)) { // If both PF and PIE are 1
             val |= 0x80 | 0x40; // Set Interrupt Request Flag (IRQF) to 1, PF = 1

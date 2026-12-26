@@ -27,6 +27,7 @@
 #include "logging.h"
 #include "pic.h"
 #include "pci_bus.h"
+#include "apic.h"
 #include "timer.h"
 #include "setup.h"
 #include "control.h"
@@ -448,6 +449,8 @@ void PIC_ActivateIRQ(Bitu irq) {
     Bitu t = irq>7 ? (irq - 8): irq;
     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
 
+    /* what raise_irq() filters is no pulse for the I/O APIC either */
+    if (apic_present && !(pic->edge & pic->input & (1u << t))) IOAPIC_Raise((unsigned int)irq);
     pic->raise_irq(t);
 }
 
@@ -473,6 +476,7 @@ void PIC_DeActivateIRQ(Bitu irq) {
     Bitu t = irq>7 ? (irq - 8): irq;
     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
     pic->lower_irq(t);
+    if (apic_present) IOAPIC_Lower((unsigned int)irq);
 }
 
 void PIC_SetIRQLine(Bitu irq,unsigned int device,bool level) {
@@ -598,6 +602,14 @@ void PIC_runIRQs(void) {
     if (!CPU_InterruptFlag()) return;
     CPU_SyncRegisters(); /* the interrupt is delivered to the CPU state */
 
+    if (GCC_UNLIKELY(apic_present) && !APIC_PICConnected()) {
+        /* the guest uses the APIC and not this one */
+        const int vector = APIC_Acknowledge();
+        if (vector >= 0) CPU_HW_Interrupt((unsigned int)vector);
+        PIC_IRQCheck = APIC_HasInterrupt() ? 1 : 0;
+        return;
+    }
+
     const uint8_t p = (master.irr & master.imrr)&master.isrr;
     uint8_t max = master.special?8:master.active_irq;
     uint8_t i,s;
@@ -633,6 +645,12 @@ void PIC_runIRQs(void) {
             PIC_AddEvent(PIC_IRQCheckDelayed,(double)PIC_irq_delay_ns / 1000000,0);
         }
     }
+    else if (GCC_UNLIKELY(apic_present)) {
+        /* nothing from the 8259 pair, which comes first */
+        const int vector = APIC_Acknowledge();
+        if (vector >= 0) CPU_HW_Interrupt((unsigned int)vector);
+    }
+    if (GCC_UNLIKELY(apic_present) && APIC_HasInterrupt()) PIC_IRQCheck = 1;
 }
 
 void PIC_SetIRQMask(Bitu irq, bool masked) {
@@ -1022,6 +1040,7 @@ void PIC_SetLevelTriggered(const unsigned int irq) {
 /* IRQs that are requested and not in service, and that only the mask registers hold back: bit 0-7 of
  * the master, 8-15 of the slave PIC (bit 2, the cascade: the slave has an IRQ and the master masks it) */
 unsigned int PIC_MaskedRequests(void) {
+    if (GCC_UNLIKELY(apic_present) && !APIC_PICConnected()) return 0; /* the guest does not use it */
     return (unsigned int)(master.irr & master.imr & master.isrr) |
         ((unsigned int)(slave.irr & slave.imr & slave.isrr) << 8u);
 }
@@ -1090,6 +1109,8 @@ void PIC_Reset(Section *sec) {
         master_cascade_irq = IS_PC98_ARCH ? 7 : 2;
     else
         master_cascade_irq = -1;
+
+    APIC_PowerOff(); /* until the BIOS starts */
 
     // LOG
     LOG(LOG_MISC,LOG_DEBUG)("PIC_Reset(): reinitializing PIC controller (cascade=%d)",master_cascade_irq);
@@ -1252,6 +1273,7 @@ void DEBUG_LogPIC_C(PIC_Controller &pic) {
 void DEBUG_LogPIC(void) {
     DEBUG_LogPIC_C(master);
     if (enable_slave_pic) DEBUG_LogPIC_C(slave);
+    APIC_LogState();
 }
 #endif
 
@@ -1282,6 +1304,7 @@ extern void *VGA_SetupDrawing_PIC_Event;
 extern void *VGA_VertInterrupt_PIC_Event;
 extern void *VGA_VerticalTimer_PIC_Event;
 extern void *PIC_IRQCheckDelayed_PIC_Event;
+extern void *APIC_TimerEvent_PIC_Event;			// Apic.cpp
 
 //extern void *NE2000_TX_Event_PIC_Event;						// Ne2000.cpp
 
@@ -1367,6 +1390,7 @@ const void *pic_state_event_table[] = {
 	AHA_Event_PIC_Event,			// SCSI host adapter (scsi.cpp)
 	AHCI_Event_PIC_Event,			// SATA controller (ahci.cpp)
 	USB_Event_PIC_Event,			// USB controllers (usb.cpp)
+	APIC_TimerEvent_PIC_Event,		// timer of the local APIC (apic.cpp)
 };
 
 

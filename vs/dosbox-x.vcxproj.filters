@@ -624,6 +624,9 @@
     <ClCompile Include="..\src\hardware\ahci.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\apic.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\usb.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -2407,6 +2410,9 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\ahci.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\apic.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\pc88.h">

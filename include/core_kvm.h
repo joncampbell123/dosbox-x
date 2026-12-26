@@ -42,6 +42,11 @@ bool KVM_CoreInUse(void);
 /* Long mode: an interrupt from the PIC (or an NMI, vector 2) that the vCPU has to deliver */
 void KVM_LongInterrupt(uint8_t num);
 
+/* This core runs the guest, or waits in HLT for it */
+bool KVM_IsCore(void);
+/* An NMI for the guest while its registers are in the vCPU, which delivers it. False: DOSBox-X has to do it */
+bool KVM_GiveNMI(void);
+
 /* Save states: the guest's time stamp counter, if the vCPU has it (false: CPU_RDTSC() does), and setting it, which
  * takes effect when the guest runs under KVM again */
 bool KVM_GetTSC(int64_t &tsc);

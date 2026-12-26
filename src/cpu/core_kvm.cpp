@@ -51,6 +51,7 @@
 #include "mem.h"
 #include "paging.h"
 #include "pic.h"
+#include "apic.h"
 #include "regs.h"
 #include "setup.h"
 #include "vga.h"
@@ -133,6 +134,7 @@ static struct {
 	uint64_t	last_exit_cost = 0;	/* the estimate for the last exit, 0 for a signal */
 	/* requested IRQs that only the PIC masks hold back, and since when (see KVM_MaskedIRQBudget()) */
 	bool		pic_masks_queued = false;
+	uint64_t	apic_base = 0;		/* what the vCPU has in this MSR */
 	unsigned int	masked_irqs = 0;
 	double		masked_since = 0;
 
@@ -590,7 +592,6 @@ static void KVM_LongToKVM(struct kvm_regs &r,struct kvm_sregs &sr) {
 	sr.idt.base = cpu_long.idt_base; sr.idt.limit = (uint16_t)cpu_long.idt_limit;
 	sr.cr0 = cpu_long.cr0; sr.cr2 = cpu_long.cr2; sr.cr3 = cpu_long.cr3; sr.cr4 = cpu_long.cr4;
 	sr.cr8 = cpu_long.cr8;
-	kvm.run->cr8 = cpu_long.cr8; /* without KVM's APIC the vCPU takes it from here */
 }
 
 static void KVM_LongFromKVM(struct kvm_regs &r,const struct kvm_sregs &sr) {
@@ -606,7 +607,7 @@ static void KVM_LongFromKVM(struct kvm_regs &r,const struct kvm_sregs &sr) {
 	cpu_long.gdt_base = sr.gdt.base; cpu_long.gdt_limit = sr.gdt.limit;
 	cpu_long.idt_base = sr.idt.base; cpu_long.idt_limit = sr.idt.limit;
 	cpu_long.cr0 = sr.cr0; cpu_long.cr2 = sr.cr2; cpu_long.cr3 = sr.cr3; cpu_long.cr4 = sr.cr4;
-	cpu_long.cr8 = kvm.run->cr8;
+	/* cpu_long.cr8 is up to date, see KVM_Run() */
 }
 
 /* An interrupt that the vCPU was delivering when a signal ended KVM_RUN goes back to DOSBox-X with the state: it is not in
@@ -2032,6 +2033,17 @@ void KVM_LongInterrupt(uint8_t num) {
 	if (CPU_IsHLTed()) cpudecoder = cpu.hlt.old_decoder;
 }
 
+/* This core runs the guest, or waits in HLT for it */
+bool KVM_IsCore(void) {
+	CPU_Decoder * const decoder = CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder;
+	return decoder == &CPU_Core_KVM_Run && kvm.vcpu >= 0 && !kvm.failed;
+}
+
+/* An NMI for the guest while its registers are in the vCPU */
+bool KVM_GiveNMI(void) {
+	return kvm.in_kvm && KVM_IsCore() && ioctl(kvm.vcpu,KVM_NMI,0) >= 0;
+}
+
 /* #DB or #BP in long mode: the guest's own, which it gets */
 static bool KVM_LongException(const uint8_t nr) {
 	struct kvm_vcpu_events ev;
@@ -2078,6 +2090,21 @@ static Bits KVM_HandleDebug(void) {
 	if (guest != 0 || own == 0) CPU_DebugException(guest,reg_eip);
 	else reg_flags |= FLAG_RF; /* go on in the handler */
 	return CBRET_NONE;
+}
+
+/* The enable bit of the APIC base MSR: KVM shows a local APIC in CPUID if it is set. The APIC itself is DOSBox-X's (apic.cpp) */
+static bool KVM_PutAPICBase(void) {
+	const uint64_t base = APIC_GetBase();
+	kvm.apic_base = base;
+	struct kvm_sregs sr;
+	KVM_CompletePending();
+	if (kvm.sync_regs) KVM_ClearIRQBitmap();
+	if (kvm.sync_regs) sr = kvm.run->s.regs.sregs; /* the vCPU's, or what goes into it next */
+	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&sr) < 0) return false;
+	sr.apic_base = base;
+	if (ioctl(kvm.vcpu,KVM_SET_SREGS,&sr) < 0) return false;
+	if (kvm.sync_regs) kvm.run->s.regs.sregs.apic_base = base;
+	return true;
 }
 
 static Bits KVM_Run(void) {
@@ -2137,6 +2164,9 @@ static Bits KVM_Run(void) {
 			CPU_QueuedIRQ = -1;
 			kvm.guest_if = false; /* no other one until the guest has it: the interrupt window tells */
 		}
+		if (kvm.apic_base != APIC_GetBase() && !KVM_PutAPICBase())
+			return KVM_Fail(std::string("cannot set the APIC base: ") + strerror(errno));
+		run->cr8 = cpu_long.cr8; /* without KVM's APIC the vCPU takes it from here */
 		if (kvm.set_tsc) {
 			kvm.set_tsc = false;
 			if (!KVM_WriteTSC()) LOG_MSG("KVM: cannot set the guest's time stamp counter: %s",strerror(errno));
@@ -2170,6 +2200,8 @@ static Bits KVM_Run(void) {
 		const uint64_t mark = PIC_HostTimeMark(); /* KVM host time: nanoseconds */
 		const int r = ioctl(kvm.vcpu,KVM_RUN,0);
 		const int err = errno;
+		const bool new_cr8 = run->cr8 != cpu_long.cr8;
+		cpu_long.cr8 = run->cr8;
 		kvm.runs++;
 		kvm.pending = false;
 		kvm.event_in_flight = r < 0 || run->exit_reason == KVM_EXIT_INTR;
@@ -2205,6 +2237,7 @@ static Bits KVM_Run(void) {
 			kvm.check_shadow = false;
 		}
 		if (r < 0 || (kvm.runs & 63u) == 0) kvm_dnow.check_all = true;
+		if (new_cr8) APIC_CR8Changed(); /* this may end the time slice, for an interrupt that waited for it */
 
 		if (r < 0) {
 			if (err == EINTR || err == EAGAIN) {
@@ -2257,7 +2290,7 @@ static Bits KVM_Run(void) {
 			case KVM_EXIT_INTR:
 				break;
 			case KVM_EXIT_SET_TPR:
-				break; /* a lower CR8 in long mode, there is no APIC that it would be for */
+				break; /* a lower CR8 in long mode, see APIC_CR8Changed() above */
 			case KVM_EXIT_IRQ_WINDOW_OPEN:
 				/* the guest can take the IRQ now: return so that DOSBox-X delivers it */
 				kvm.windows++;
@@ -2587,6 +2620,7 @@ static void KVM_HandleMSR(void) {
 /* The MSRs KVM does not know, and those of the Pentium 4, the AMD K6 and the Opteron that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
  * the same on all cores and in save states. Without this (Linux before 5.10) KVM raises #GP for what it does not know. */
 static void KVM_SetMSRFilter(void) {
+	bool CPU_CanHaveAPIC(void);
 #ifdef KVM_CAP_X86_USER_SPACE_MSR
 	if (ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_X86_USER_SPACE_MSR) <= 0 ||
 		ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_X86_MSR_FILTER) <= 0) return;
@@ -2604,7 +2638,7 @@ static void KVM_SetMSRFilter(void) {
 	for (uint32_t i=0;i < 0x600;i++) {
 		/* Opteron: all but those that the vCPU uses, so that those of the host's CPU are not there */
 		const bool k8 = CPU_IsOpteron() && i != 0x10 && (i < 0x174 || i > 0x176) && i != 0x277;
-		if (CPU_P4_OwnsMSR(i) || CPU_K6_OwnsMSR(i) || k8) {
+		if (CPU_P4_OwnsMSR(i) || CPU_K6_OwnsMSR(i) || k8 || (i == 0x1B && CPU_CanHaveAPIC())) {
 			bitmap[i >> 3u] &= (uint8_t)~(1u << (i & 7u));
 			any = true;
 		}
@@ -2781,7 +2815,8 @@ bool KVM_CoreInit(std::string &reason) {
 	}
 	KVM_SetMSRFilter();
 
-	/* There is no local APIC. KVM starts with the enable bit of its base register set, and shows an APIC in CPUID then. */
+	/* KVM starts with the enable bit of the APIC base register set. KVM_PutAPICBase() sets it if there is an APIC. */
+	kvm.apic_base = 0;
 	struct kvm_sregs apic;
 	if (ioctl(kvm.vcpu,KVM_GET_SREGS,&apic) >= 0 && (apic.apic_base & 0x800u)) {
 		apic.apic_base &= ~(uint64_t)0x800u;

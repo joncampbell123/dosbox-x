@@ -344,9 +344,8 @@ Next version:
     has that mode. With the other cores a new interpreter for 64-bit
     code takes over while the guest is in 64-bit mode, so it works on
     any host, but much slower; there is no dynamic core for it yet. The
-    core can be changed while the guest runs. There is no local APIC.
-    With core=kvm 3DNow! instructions are invalid in 64-bit mode on
-    hosts without them.
+    core can be changed while the guest runs. With core=kvm 3DNow!
+    instructions are invalid in 64-bit mode on hosts without them.
   - [AI] The BIOS memory list (INT 15h AX=E820h) clears the carry flag.
     Linux took the list as missing, and did not find the memory above
     4GB.
@@ -363,6 +362,16 @@ Next version:
   - [AI] The debugger's disassembler shows the right size (byte, word)
     of a memory operand that has a 32-bit address and an operand of 8 or
     16 bits; it said dword.
+  - [AI] Local APIC with its timer, and an I/O APIC with 24 inputs,
+    which 64-bit Windows needs. The new option "enable apic" in [cpu]
+    has the default auto: they are there with cputype=opteron. true adds
+    them to ppro_slow, pentium_ii, pentium_iii and pentium_4. They are
+    in the ACPI tables if "acpi" is enabled; 64-bit Linux and the Setup
+    of Windows XP and Windows 8 use them then. Programs that do not know
+    them get their interrupts as before. There is still one CPU only.
+    The debugger command PIC shows their state, and save states have it.
+  - [AI] KVM core: a non-maskable interrupt returned to a wrong address,
+    and a second one was never delivered.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

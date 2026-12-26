@@ -295,6 +295,7 @@ void WriteCR(const unsigned int n,const uint64_t v) {
 		case 8:
 			if (v & ~(uint64_t)15u) Fault(EXCEPTION_GP);
 			cpu_long.cr8 = v;
+			APIC_CR8Changed();
 			break;
 		default: Fault(EXCEPTION_UD);
 	}

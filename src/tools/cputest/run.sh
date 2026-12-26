@@ -18,8 +18,10 @@ run() {
 	case $1 in IOS.COM|STF.COM) paging=true;; esac
 	nx=auto
 	case $1 in NX.COM) nx=true;; esac
-	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\nenable nx=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
-		"$paging" "$nx" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
+	apic=auto
+	case $1 in APIC.COM) apic=true;; esac
+	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\nenable nx=%s\nenable apic=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
+		"$paging" "$nx" "$apic" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
 	rm -f "$w/OUT.TXT"
 	timeout 600 "$dbx" -conf "$w/run.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 300 >/dev/null 2>&1
 	if [ -e "$w/OUT.TXT" ]; then
@@ -60,7 +62,7 @@ for cpu in pentium ppro_slow pentium_ii pentium_iii pentium_4; do
 	done
 done
 for t in "3DNOW k6" "3DNOW k6_2" "K6SYS k6" "K6SYS k6_2" "FPUSTATE pentium_iii" "3DNOW opteron" "K6SYS opteron" "K8SYS opteron" \
-	"P4SYS opteron" "PAE opteron" "NX opteron" "MMX opteron" "LONG opteron" "LONGI opteron"; do
+	"P4SYS opteron" "PAE opteron" "NX opteron" "MMX opteron" "LONG opteron" "LONGI opteron" "APIC pentium_iii" "APIC pentium_4" "APIC opteron"; do
 	set -- "$1" "$2" $t
 	line="$3 $4:"
 	for core in normal dynamic_x86 dynamic_rec full; do

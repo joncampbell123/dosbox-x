@@ -64,7 +64,7 @@ void CPU_EnterLongMode(void) {
 	SegmentToLong(st.ldt,cpu_long.ldt);
 	cpu_long.gdt_base = st.gdt.base; cpu_long.gdt_limit = st.gdt.limit;
 	cpu_long.idt_base = st.idt.base; cpu_long.idt_limit = st.idt.limit;
-	cpu_long.cr0 = st.cr0; cpu_long.cr2 = st.cr2; cpu_long.cr3 = st.cr3; cpu_long.cr4 = st.cr4; cpu_long.cr8 = 0;
+	cpu_long.cr0 = st.cr0; cpu_long.cr2 = st.cr2; cpu_long.cr3 = st.cr3; cpu_long.cr4 = st.cr4;
 	for (unsigned int i=0;i < 4;i++) cpu_long.dr[i] = st.dr[i];
 	cpu_long.sysenter_esp = st.sysenter_esp; cpu_long.sysenter_eip = st.sysenter_eip;
 	cpu_long.active = 1;

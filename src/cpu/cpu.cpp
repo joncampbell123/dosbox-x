@@ -32,6 +32,7 @@
 #include "control.h"
 #include "logging.h"
 #include "pic.h"
+#include "apic.h"
 
 // TODO: #ifdef FPU...
 #include "fpu.h"
@@ -132,6 +133,7 @@ bool enable_syscall = true;
 bool enable_cmpxchg8b = true;
 bool enable_vme = true;
 bool enable_pae = true;
+int enable_apic = -1;	/* -1: with cputype=opteron, which 64-bit guests use */
 int enable_nx = -1;	/* -1: with the CPU types whose real CPUs have it */
 
 /* VME and PVI (Pentium and later): CR4.VME gives V86 code a virtual interrupt flag (VIF) for CLI, STI,
@@ -151,6 +153,22 @@ static inline bool CPU_HasPAE(void) {
  * types does, only the last ones of the Pentium 4 family. */
 static inline bool CPU_HasNX(void) {
 	return (enable_nx > 0 || (enable_nx < 0 && CPU_IsOpteron())) && enable_msr && CPU_HasPAE();
+}
+
+/* a local APIC, see apic.cpp */
+bool CPU_CanHaveAPIC(void) {
+	return (enable_apic > 0 || (enable_apic < 0 && CPU_IsOpteron())) && enable_msr &&
+		CPU_ArchitectureType >= CPU_ARCHTYPE_PPROSLOW && CPU_ArchitectureType != CPU_ARCHTYPE_MIXED;
+}
+
+/* its version register: the version and the number of the last entry in its local vector table */
+unsigned int CPU_APICVersion(void) {
+	if (CPU_IsOpteron()) return 0x50010u;
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 ? 0x50014u : 0x40011u;
+}
+
+unsigned int CPU_PhysicalAddressBits(void) {
+	return CPU_IsOpteron() ? 40u : 36u;
 }
 
 /* CPUID has leaves from 80000000h on: core=kvm copies them */
@@ -774,9 +792,16 @@ void menu_update_autocycle(void) {
 void CPU_NMI_Interrupt() {
     /* WARNING: Do not call while running inside a CPU core loop */
 	if (CPU_NMI_active) E_Exit("CPU_NMI_Interrupt() called while NMI already active");
-	CPU_NMI_active = true;
 	CPU_NMI_pending = false;
+#if C_KVM
+	if (KVM_GiveNMI()) return; /* the vCPU delivers it, and holds back another one until the IRET */
+#endif
+	CPU_NMI_active = true;
+	CPU_SyncRegisters(); /* reg_eip below */
     CPU_Interrupt(2/*INT 2 = NMI*/,0,reg_eip);
+#if C_KVM
+	if (KVM_IsCore()) CPU_NMI_active = false; /* the IRET runs in the vCPU, DOSBox-X does not see it */
+#endif
 }
 
 void CPU_Raise_NMI() {
@@ -4143,7 +4168,7 @@ static uint32_t CPU_K6_Features(void) {
 }
 
 /* CPUID features of the Opteron, those that the leaves 1 and 80000001h have in common. A real one has 0183FBFFh.
- * Not here, because it is not emulated: the local APIC (200h). */
+ * The local APIC (200h) is there if it is emulated and enabled. */
 static uint32_t CPU_K8_Features(void) {
 	uint32_t f = 0x0180A014u | (enable_fpu ? 1u : 0u);	/* DE, TSC, PGE, CMOV, MMX, FXSAVE */
 	if (CPU_HasVME()) f |= 0x02; /* VME */
@@ -4152,6 +4177,7 @@ static uint32_t CPU_K8_Features(void) {
 	if (enable_pse_extbits) f |= 0x20000; /* PSE 36-bit */
 	if (CPU_HasPAE()) f |= 0x40; /* Physical Address Extension */
 	if (enable_cmpxchg8b) f |= 0x100; /* CMPXCHG8B */
+	if (APIC_InCPUID()) f |= 0x200;
 	return f;
 }
 
@@ -4325,7 +4351,7 @@ bool CPU_CPUID(void) {
 				reg_eax=CPU_Signature();
 				reg_ebx=0x0809;			/* brand id 9, CLFLUSH line size 64 */
 				reg_ecx=0;			/* No SSE3 */
-				/* A real one has 3FEBFBFFh. Not here, because it is not emulated: local APIC (200h), debug
+				/* A real one has 3FEBFBFFh. Not here, because it is not emulated: debug
 				 * store (200000h), clock modulation (400000h), Hyper-Threading (10000000h) and the thermal
 				 * monitor (20000000h). */
 				reg_edx=0x0F88A015|(enable_fpu?1:0);	/* DE+TimeStamp/RDTSC+PGE+CMOV+CLFLUSH+MMX+FXSAVE/FXRESTOR+SSE+SSE2+self snoop */
@@ -4356,6 +4382,7 @@ bool CPU_CPUID(void) {
 					reg_ebx |= 0x0800;		/* CLFLUSH line size: 8 * 8 = 64 bytes */
 				}
 			}
+			if (APIC_InCPUID()) reg_edx |= 0x200; /* local APIC */
 			break;
 		case 2: /* Processor Configuration Descriptor(s) */
 			if (CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUMIII || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4) {
@@ -5227,6 +5254,8 @@ public:
 		{
 			const std::string nx = section->Get_string("enable nx");
 			enable_nx = (nx == "true" || nx == "1") ? 1 : (nx == "false" || nx == "0") ? 0 : -1;
+			const std::string apic = section->Get_string("enable apic");
+			enable_apic = (apic == "true" || apic == "1") ? 1 : (apic == "false" || apic == "0") ? 0 : -1;
 		}
 		enable_sse2=section->Get_bool("enable sse2");
 		CPU_CycleUp=section->Get_int("cycleup");
@@ -6613,6 +6642,11 @@ bool CPU_RDMSR() {
 			/* NTS: Windows ME assumes this MSR is present if we report ourself as a Pentium II or Pentium Pro,
 			 *      instead of, you know, using CPUID */
 			/* NTS: Apparently the Linux kernel also assumes this register is present. */
+			if (apic_present) {
+				reg_edx = (uint32_t)(APIC_GetBase() >> 32u);
+				reg_eax = (uint32_t)APIC_GetBase();
+				return true;
+			}
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) goto not_present;
 			reg_edx = reg_eax = 0;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("RDMSR: Faking Local APIC");
@@ -6746,9 +6780,10 @@ bool CPU_WRMSR() {
 			 *      this register was 0x00000000 when it booted. Fortunately, Windows ME still
 			 *      runs properly if we silently ignore the write and leave it 0x00000000. */
 			/* NTS: Apparently the Linux kernel also assumes this register is present. */
+			if (apic_present) return APIC_SetBase(((uint64_t)reg_edx << 32u) | reg_eax);
 			if (CPU_ArchitectureType<CPU_ARCHTYPE_PENTIUMII && !(CPU_ArchitectureType==CPU_ARCHTYPE_PPROSLOW)) goto not_present;
 			UNBLOCKED_LOG(LOG_CPU,LOG_NORMAL)("WRMSR: Faking Local APIC");
-			if (reg_eax & 0x800) UNBLOCKED_LOG(LOG_CPU,LOG_WARN)("Guest OS is attempting to enable the Local APIC which we do not emulate yet");
+			if (reg_eax & 0x800) UNBLOCKED_LOG(LOG_CPU,LOG_WARN)("Guest OS is attempting to enable the Local APIC, which is off in this machine (see the setting \"enable apic\")");
 			return true;
 		case 0x00000079: /* Intel microcode update (EDX:EAX contains a virtual memory address of a microcode blob) */
 			/* NTS: Windows ME, if it sees a Pentium II stepping 3 or higher, will attempt to do a microcode update at startup. Why? */
