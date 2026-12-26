@@ -214,7 +214,10 @@ src/tools/cputest.
   - Save states with more than 1 GB of memory and with memory above 4 GB: done, 2026-12-26. Before, SaveState
     refused more than 1 GB. Tested with a program that fills and checks all memory (8000 MB on kvm, 6000 MB on
     dynamic_rec, 3900 MB on dynamic_x86, 1500 MB on normal and full) and with Windows 8 Setup at 2048 MB on kvm.
-    Saving takes 5 to 10 s per GB, during which the emulation stands still.
+    Saving takes about 1 s per GB on 8 threads (`zip_ostreambuf`, 2026-12-26), loading about 2 s per GB on one
+    thread.
+  - LOADSTATE of the debugger hangs if files are flagged with FLAGSAVE: closing a file runs INT 21h in the guest, which
+    does not run while the debugger has stopped it. Not tested from the menu, where the guest is not stopped.
   - EMMS with a 66h, F2h or F3h prefix runs as EMMS; the host CPU raises #UD.
 - [x] NX (No eXecute) bit with PAE and the option "enable nx" (user, 2026-12-26), done the same day. EFER.NXE
   (MSR C0000080h), CPUID 80000001h EDX bit 20, bit 4 of the page fault error code. A page with NX has
