@@ -203,10 +203,21 @@ src/tools/cputest.
   Windows 7 on kvm and Windows 98 on kvm and dynamic_x86. Not done:
   - Local APIC and I/O APIC, and with them HT and more than one CPU. CPUID says that there is none.
   - Debug store, last branch records, performance counters that count, thermal monitor, clock modulation.
-  - The PDPTEs are read at each TLB miss (as AMD does), Intel keeps them from the load of CR3 on. A task switch that
-    loads a CR3 with invalid PDPTEs does not raise an exception.
-  - PAE, PGE, MTRRs and machine check for cputype=ppro_slow, pentium_ii and pentium_iii, whose real CPUs have them too.
+  - PGE, MTRRs and machine check for cputype=ppro_slow, pentium_ii and pentium_iii, whose real CPUs have them too.
   - SSE and SSE2 are slow on the dynamic cores, see "are not translated" below.
+- [x] PAE completed, 2026-12-26: also on cputype=ppro_slow, pentium_ii and pentium_iii, option "enable pae", PDPTEs
+  loaded and checked when Intel CPUs do it, memory above 4 GB on kvm and the dynamic cores. "enable sse2" is on by
+  default. Test: PAE of src/tools/cputest. A Linux 6.18 PAE kernel with processes that fork, copy on write and map
+  memory runs on all cores, with up to 8000 MB on kvm; Windows 2000 with /PAE reaches the desktop on kvm
+  (pentium_iii, pentium_4) and dynamic_x86 (pentium_ii). Not done:
+  - With core=kvm "enable pae=false" only removes PAE from CPUID: KVM still accepts CR4.PAE.
+  - Save states do not contain the memory above 4 GB, and with more than 1 GB of memory SerializeMemory
+    (src/hardware/memory.cpp) writes past the end of pagehandler_idx[0x40000]. Found by reading the code, not tested.
+  - EMMS with a 66h, F2h or F3h prefix runs as EMMS; the host CPU raises #UD.
+- [ ] NX (No eXecute) bit when PAE is enabled (user, 2026-12-26): bit 63 of the PAE page table entries, EFER.NXE (MSR
+  C0000080h), CPUID 80000001h EDX bit 20, page fault error code bit 4 for instruction fetches; bit 63 is reserved
+  when NXE is clear. The TLB has to tell fetches from reads, also in the dynamic cores; KVM needs the CPUID bit and EFER.
+- [ ] dosbox.conf option in [cpu] to enable or disable the NX bit (user, 2026-12-26), for CPU types with PAE.
 - [x] NEC V20, 2026-12-25: cputype=v20 (src/cpu/core_v20.cpp, its own interpreter), with the 80186 and NEC
   instructions and the 8080 mode. 3125000 instructions recorded from a real V20 (SingleStepTests/v20) give
   the same registers, memory and defined flags; the 8080 mode passes 8080EXM and the other usual 8080 tests.

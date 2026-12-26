@@ -790,8 +790,8 @@ throttles the guest by duty cycle.
   `CPU_FullState`).
 - **Prefetch CPU types** (`*_prefetch`) stop DOSBox-X with an error unless the core is normal
   or auto, which includes kvm.
-- **Pages above 4GB** (`memory file` + `Mem4GBPageHandler`) are plain RAM in the memory file;
-  they need a slot of their own when PSE-36/PAE guests use them.
+- **Pages above 4GB** (`memory file` + `Mem4GBPageHandler`) are plain RAM in the memory file
+  and have a slot of their own since 2026-12-26 (`KVM_ApplyMapChanges()`), for PSE-36 and PAE guests.
 
 ## Open issues of the KVM core
 
