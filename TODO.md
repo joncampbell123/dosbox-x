@@ -2459,9 +2459,19 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     on the host; the cursor follows the host's with the tablet. Windows Vista Setup: starts, not used further.
   - Windows XP SP3 Setup (recovery console) on kvm: the same with a file of 5 MB, and a save state while it copied
     60 MB, loaded in a new process.
-- [ ] Add the type xhci (USB 3) (user, 2026-12-25). Windows 8 and later and Linux have a driver for it.
+- [x] type=xhci (user, 2026-12-25): USB 3.0, 5 Gbit/s, src/hardware/usb_xhci.cpp, the NEC uPD720200 (PCI 1033h:0194h,
+  up to 8 sockets, each with a USB 2.0 and a USB 3.0 port). Hard disks and CD-ROM drives are SuperSpeed devices, the
+  tablet a high speed one. Written with the xHCI 1.2 specification from Intel's site; version 0.96, one interrupter,
+  no MSI, streams, scratchpad or saved state (a restore reports an error, so that the driver starts over). Of NEC's own
+  commands only the one for the firmware version is there. Tested on 2026-12-25:
+  - usbtest --xhci on the cores normal, full, dynamic_x86, dynamic_rec and kvm, and with a save state during the
+    reads, in the same (normal) and in another process (dynamic_x86, kvm). The other types without a change.
+  - Linux 6.18 (i386) on normal, dynamic_x86 and kvm: disk and CD-ROM on both controllers at once, next to EHCI, OHCI
+    and another xHCI controller; disk reads with 70 to 250 MB/s.
+  - Windows: not tested. There was no Windows 8 or later at hand, and no NEC driver for Windows XP to 7.
 - [ ] USB, left:
   - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
+  - xHCI: Windows 8 and later, NEC's driver with Windows XP to 7, and suspend in a guest.
   - EHCI: installed Windows systems (only their Setup was used), Windows 2000 SP4, and unplugging in Windows or Linux.
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
     `pci isa bridge=piix4` is added, with and without USB.
