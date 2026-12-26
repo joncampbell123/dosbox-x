@@ -16,6 +16,9 @@
     <Filter Include="Sources\cpu\core_full">
       <UniqueIdentifier>{67311e9a-8aab-49c8-bb25-b1d7160c8f85}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Sources\cpu\core_long">
+      <UniqueIdentifier>{5b0c6f0e-3d57-4c43-9a1b-7e2d8c41f6a9}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Sources\cpu\core_normal">
       <UniqueIdentifier>{98d08d67-dcae-4d80-bfa1-15472da792d4}</UniqueIdentifier>
     </Filter>
@@ -256,6 +259,9 @@
       <Filter>Sources\cpu</Filter>
     </ClCompile>
     <ClCompile Include="..\src\cpu\core_kvm.cpp">
+      <Filter>Sources\cpu</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\cpu\core_long.cpp">
       <Filter>Sources\cpu</Filter>
     </ClCompile>
     <ClCompile Include="..\src\cpu\cpu_state.cpp">
@@ -2786,6 +2792,21 @@
     </ClInclude>
     <ClInclude Include="..\src\cpu\core_full\support.h">
       <Filter>Sources\cpu\core_full</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\arith.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\fpu_sse.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\opcodes.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\run.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\system.h">
+      <Filter>Sources\cpu\core_long</Filter>
     </ClInclude>
     <ClInclude Include="..\src\cpu\core_normal\helpers.h">
       <Filter>Sources\cpu\core_normal</Filter>

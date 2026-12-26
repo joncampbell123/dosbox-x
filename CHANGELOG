@@ -338,13 +338,15 @@ Next version:
   - [AI] The option "enable nx" in [cpu] has the new default auto: the
     NX bit is there with cputype=opteron, as in the real CPU, and not
     with the other types. true and false work as before.
-  - [AI] The 64-bit mode (long mode) of cputype=opteron, with core=kvm
-    on a host that has it: 64-bit Linux runs, also with more than 4GB of
-    memory and with 32-bit programs, and save states work. The other CPU
-    cores do not have it: the guest does not see it there, and loading a
-    state that was saved in 64-bit mode is refused. There is no local
-    APIC, and 3DNow! instructions are invalid in 64-bit mode on hosts
-    without them.
+  - [AI] The 64-bit mode (long mode) of cputype=opteron: 64-bit Linux
+    runs, also with more than 4GB of memory and with 32-bit programs,
+    and save states work. With core=kvm the host's CPU does it, if it
+    has that mode. With the other cores a new interpreter for 64-bit
+    code takes over while the guest is in 64-bit mode, so it works on
+    any host, but much slower; there is no dynamic core for it yet. The
+    core can be changed while the guest runs. There is no local APIC.
+    With core=kvm 3DNow! instructions are invalid in 64-bit mode on
+    hosts without them.
   - [AI] The BIOS memory list (INT 15h AX=E820h) clears the carry flag.
     Linux took the list as missing, and did not find the memory above
     4GB.

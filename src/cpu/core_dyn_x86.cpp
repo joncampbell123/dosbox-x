@@ -582,6 +582,7 @@ restart_core:
 			if (!use_dynamic_core_with_paging) dosbox_allow_nonrecursive_page_fault = true;
 			Bits nc_retcode=Safe_CPU_Core_Normal_Run();
 			if (!nc_retcode) {
+				if (GCC_UNLIKELY(cpu_long.active)) return CBRET_NONE; /* the guest just entered long mode */
 				CPU_Cycles=old_cycles-1;
 				CPU_CycleLeft-=old_cycles;
 				/* the instruction raised an NMI (an I/O access the Ensoniq AudioPCI captures): take it now */
@@ -646,7 +647,11 @@ run_block_at:
 		cpudecoder=CPU_Core_Dyn_X86_Trap_Run;
 		return CBRET_NONE;
 	case BR_Normal:
-		if (GCC_UNLIKELY(cpu_long.active)) return CBRET_NONE; /* the guest just entered long mode: the KVM core goes on */
+		if (GCC_UNLIKELY(cpu_long.active)) {
+			/* the guest just entered long mode: another core goes on, with the EIP as it is now */
+			CPU_EnterLongMode();
+			return CBRET_NONE;
+		}
 		/* Maybe check if we staying in the same page? */
 #if C_DEBUG
 #if C_HEAVY_DEBUG

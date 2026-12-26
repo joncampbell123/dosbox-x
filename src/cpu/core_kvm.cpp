@@ -661,6 +661,16 @@ static bool KVM_WriteRegs(const struct kvm_regs &r,const struct kvm_sregs &sr) {
 	return ioctl(kvm.vcpu,KVM_SET_SREGS,&sr) >= 0 && ioctl(kvm.vcpu,KVM_SET_REGS,&r) >= 0;
 }
 
+/* The registers that wait for the next KVM_RUN go into the vCPU now. A single step needs that: KVM sets TF for the
+ * address the vCPU has when the step is asked for, and takes it away again if the registers bring another one later. */
+static bool KVM_FlushRegs(void) {
+	if (!kvm.sync_regs) return true;
+	if ((kvm.run->kvm_dirty_regs & KVM_SYNC_X86_SREGS) && ioctl(kvm.vcpu,KVM_SET_SREGS,&kvm.run->s.regs.sregs) < 0) return false;
+	if ((kvm.run->kvm_dirty_regs & KVM_SYNC_X86_REGS) && ioctl(kvm.vcpu,KVM_SET_REGS,&kvm.run->s.regs.regs) < 0) return false;
+	kvm.run->kvm_dirty_regs &= ~(uint64_t)(KVM_SYNC_X86_SREGS | KVM_SYNC_X86_REGS);
+	return true;
+}
+
 /* An event the vCPU was delivering when KVM_RUN returned: a software interrupt or an exception
  * whose delivery was cut short (for example by a page fault on the stack, after which KVM saw the
  * timer signal). KVM delivers it again at the next KVM_RUN, on top of whatever state is there.
@@ -1145,12 +1155,10 @@ static Bits KVM_Fail(const std::string &why) {
 			sprintf(code+i*3,"%02x ",(pa >> 32u) ? physdev_readb((PhysPt64)pa) : phys_readb((PhysPt)pa));
 		}
 		snprintf(tmp,sizeof(tmp)," At %04x:%016llx, code %s",(unsigned int)cpu_long.seg[cs].selector,(unsigned long long)cpu_long.rip,code);
-		E_Exit("The guest runs in 64-bit mode, and the KVM core cannot go on: %s. The other CPU cores do not have 64-bit mode, so the emulation ends here.%s",
-			why.c_str(),tmp);
+		LOG_MSG("KVM: the guest is in 64-bit mode.%s",tmp);
 	}
 	LOG_MSG("KVM: %s. Switching to the normal core.",why.c_str());
-	CPU_HasLongMode = false;
-	if (!kvm.failed) {
+	if (!kvm.failed && !cpu_long.active) {
 		char code[3*16+1] = "";
 		for (unsigned int i=0;i < 16;i++) {
 			uint8_t b = 0;
@@ -1168,6 +1176,7 @@ static Bits KVM_Fail(const std::string &why) {
 	CPU_StateSyncHook = NULL;
 	CPU_StateIFHook = NULL;
 	cpudecoder = &CPU_Core_Normal_Run;
+	if (cpu_long.active) CPU_LongCheckCore();
 	void menu_update_core(void);
 	menu_update_core(); /* the CPU core menu shows the normal core now */
 	return CBRET_NONE;
@@ -1415,7 +1424,11 @@ static Bits KVM_EmulateOne(void) {
 	}
 	CPU_SyncState();
 	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
-	if (cpu_long.active) return KVM_Fail("an instruction that accesses a device is one that KVM does not emulate");
+	if (cpu_long.active) {
+		kvm.emulated++;
+		CPU_LongStep();
+		return CBRET_NONE;
+	}
 	kvm.emulated++;
 	/* it is a device access (video memory or the Voodoo). KVM host time: nanoseconds */
 	kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
@@ -1578,7 +1591,7 @@ static void KVM_VGASwapCycles(cpu_cycles_count_t &save,cpu_cycles_count_t to) {
 
 static void KVM_VGAStart(void) {
 	CPU_SyncState();
-	if (kvm.failed || cpu_long.active) return; /* long mode only under KVM */
+	if (kvm.failed || cpu_long.active) return; /* in long mode there is no core for a while of video memory */
 	/* the trap flag single steps natively under KVM */
 	if (reg_flags & FLAG_TF) return;
 
@@ -1857,7 +1870,7 @@ static bool KVM_DnowSetBreakpoints(void) {
 /* before each KVM_RUN: find the guest's #UD handler */
 static bool KVM_DnowUpdate(void) {
 	if (KVM_InLongMode()) {
-		/* the normal core could not run the instructions: the guest gets the #UD */
+		/* not emulated in long mode, where nothing uses these instructions: the guest gets the #UD */
 		if (kvm.plain_debug) return true;
 		kvm.plain_debug = true;
 		return KVM_SetDebug(false);
@@ -2040,7 +2053,7 @@ static bool KVM_LongException(const uint8_t nr) {
 /* The debugger wants to run one instruction in long mode: the vCPU does it */
 static Bits KVM_LongStep(void) {
 	KVM_CompletePending();
-	if (!KVM_EnterState() || !KVM_ApplyMapChanges() || !KVM_SetDebug(true))
+	if (!KVM_EnterState() || !KVM_ApplyMapChanges() || !KVM_FlushRegs() || !KVM_SetDebug(true))
 		return KVM_Fail(std::string("cannot run one instruction: ") + strerror(errno));
 	KVM_TimerDisarm();
 	kvm.plain_debug = false; /* set again before the guest runs on */

@@ -70,6 +70,33 @@ void CPU_EnterLongMode(void) {
 	cpu_long.active = 1;
 }
 
+static void SegmentFromLong(const CPU_LongSegment &l,CPU_FullSegment &f) {
+	f.base = (uint32_t)l.base; f.limit = l.limit; f.selector = l.selector;
+	f.type = l.type; f.dpl = l.dpl;
+	f.s = l.s; f.present = l.present; f.db = l.db; f.g = l.g; f.avl = l.avl; f.unusable = l.unusable;
+}
+
+void CPU_LeaveLongMode(void) {
+	CPU_FullState st;
+	CPU_GetFullState(st);
+	uint32_t * const r[8] = { &st.eax,&st.ecx,&st.edx,&st.ebx,&st.esp,&st.ebp,&st.esi,&st.edi };
+	for (unsigned int i=0;i < 8;i++) *r[i] = (uint32_t)cpu_long.reg[i];
+	st.eip = (uint32_t)cpu_long.rip;
+	st.eflags = (uint32_t)cpu_long.rflags;
+	for (unsigned int i=0;i < 6;i++) SegmentFromLong(cpu_long.seg[i],st.seg[i]);
+	SegmentFromLong(cpu_long.tr,st.tr);
+	SegmentFromLong(cpu_long.ldt,st.ldt);
+	st.gdt.base = (uint32_t)cpu_long.gdt_base; st.gdt.limit = (uint16_t)cpu_long.gdt_limit;
+	st.idt.base = (uint32_t)cpu_long.idt_base; st.idt.limit = (uint16_t)cpu_long.idt_limit;
+	st.cr0 = (uint32_t)cpu_long.cr0; st.cr2 = (uint32_t)cpu_long.cr2; st.cr3 = (uint32_t)cpu_long.cr3; st.cr4 = (uint32_t)cpu_long.cr4;
+	st.cpl = cpu_long.seg[ss].dpl;
+	for (unsigned int i=0;i < 4;i++) st.dr[i] = (uint32_t)cpu_long.dr[i];
+	st.sysenter_esp = (uint32_t)cpu_long.sysenter_esp; st.sysenter_eip = (uint32_t)cpu_long.sysenter_eip;
+	cpu_long.active = 0;
+	CPU_SetFullState(st);
+	CPU_DebugRegsChanged();
+}
+
 static void GetSegment(const SegNames sr,CPU_FullSegment &seg,const bool v86) {
 	seg.selector = (uint16_t)Segs.val[sr];
 	seg.base = (uint32_t)Segs.phys[sr];

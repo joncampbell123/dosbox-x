@@ -511,6 +511,44 @@ template <typename T> bool to_int(uint32_t *d,const T *s,unsigned lanes,bool tru
 	return false;
 }
 
+template <typename T> bool from_int64(T *d,const uint64_t s) {
+	const Mode md = mode_now();
+	const unsigned sg = (unsigned)(s >> 63u);
+	uint64_t m = sg ? 0u - s : s;
+	int e = 0;
+	unsigned post = 0;
+
+	if (m >> 63u) { m >>= 1u; e = 1; }	/* only -2^63: rpack() takes 63 bits */
+	const T res = rpack<T>(md,m ? sg : 0u,e,m,post);
+	if (resolve(0,post)) return true;
+	*d = res;
+	return false;
+}
+
+template <typename T> bool to_int64(uint64_t &d,const T a,bool trunc) {
+	Mode md = mode_now();
+	const unsigned sg = SGN(a);
+	unsigned pre = 0,post = 0;
+	uint64_t q = 0;
+	int e;
+	T m;
+
+	if (trunc) md.rc = 3;
+	f_unp(a,e,m);
+	if (f_isnan(a) || f_isinf(a) || e > 64 - (int)FT<T>::P) pre |= F_IE;
+	else if (e >= 0) q = (uint64_t)m << e;
+	else {
+		bool inx = false;
+		q = rnd(md,(uint64_t)m,(unsigned)(-e) > 64u ? 64u : (unsigned)(-e),sg,inx);
+		if (inx) post |= F_PE;
+	}
+	if (q > (sg ? 0x8000000000000000ull : 0x7FFFFFFFFFFFFFFFull)) pre |= F_IE;
+	if (pre) post = 0;
+	if (resolve(pre,post)) return true;
+	d = pre ? 0x8000000000000000ull : sg ? 0u - q : q;
+	return false;
+}
+
 /* a NaN keeps the upper bits of its payload */
 inline void nan_cvt(uint64_t &d,uint32_t s) { d = ((uint64_t)SGN(s) << 63u) | c_inf<uint64_t>() | c_quiet<uint64_t>() | ((uint64_t)MANF(s) << 29u); }
 inline void nan_cvt(uint32_t &d,uint64_t s) { d = ((uint32_t)SGN(s) << 31u) | c_inf<uint32_t>() | c_quiet<uint32_t>() | (uint32_t)(MANF(s) >> 29u); }
@@ -557,6 +595,12 @@ bool SSEFP_FromInt(uint64_t *d,const uint32_t *s,unsigned lanes) { return from_i
 
 bool SSEFP_ToInt(uint32_t *d,const uint32_t *s,unsigned lanes,bool trunc) { return to_int(d,s,lanes,trunc); }
 bool SSEFP_ToInt(uint32_t *d,const uint64_t *s,unsigned lanes,bool trunc) { return to_int(d,s,lanes,trunc); }
+
+bool SSEFP_FromInt64(uint32_t *d,uint64_t s) { return from_int64(d,s); }
+bool SSEFP_FromInt64(uint64_t *d,uint64_t s) { return from_int64(d,s); }
+
+bool SSEFP_ToInt64(uint64_t &d,uint32_t s,bool trunc) { return to_int64(d,s,trunc); }
+bool SSEFP_ToInt64(uint64_t &d,uint64_t s,bool trunc) { return to_int64(d,s,trunc); }
 
 bool SSEFP_Convert(uint64_t *d,const uint32_t *s,unsigned lanes) { return convert(d,s,lanes); }
 bool SSEFP_Convert(uint32_t *d,const uint64_t *s,unsigned lanes) { return convert(d,s,lanes); }

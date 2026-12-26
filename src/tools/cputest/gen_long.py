@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""LONGI.COM: the instructions of 64-bit mode (and of compatibility mode, 32-bit code) on random and edge values, for
+comparing the 64-bit core with core=kvm, which runs them on the host CPU. One line per instruction: its number and a checksum
+over 48 runs, made from the registers, the flags that are defined, the memory around the operand, the stack, XMM0 to XMM15
+and MXCSR, and the exception with its error code and address. The comments in longi.asm say which instruction a number is.
+cputype=opteron, plain DOS. Memory from 2 MB to 4 MB is overwritten."""
+import os, random, sys
+random.seed(6464)
+out = sys.argv[1] if len(sys.argv) > 1 else "."
+
+N64 = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15".split()
+N32 = "eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d".split()
+N16 = "ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w".split()
+N8 = "al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b".split()
+NAMES = {1: N8, 2: N16, 4: N32, 8: N64}
+SIZE = {1: "byte", 2: "word", 4: "dword", 8: "qword", 10: "tword", 16: "oword"}
+CF, PF, AF, ZF, SF, OF = 1, 4, 0x10, 0x40, 0x80, 0x800
+ALL = CF | PF | AF | ZF | SF | OF
+# flags of a test
+COMPAT, SSE, FLOAT, HIGH, DF, SMALLC = 1, 2, 4, 8, 16, 32
+tests = []
+
+def T(text, undef=0, flags=0, base=(), index=()):
+    a = sum(1 << r for r in set(base)); s = sum(1 << r for r in set(index) - set(base))
+    tests.append((text, undef, flags, a, s))
+
+def reg(size, no=(4,)):
+    while True:
+        r = random.randrange(16)
+        if r not in no: return r
+
+def mem(kind=None, no=()):
+    """an address: text, base registers, index registers, flags"""
+    kind = random.randrange(10) if kind is None else kind
+    no = tuple(no)
+    b = reg(8, no + (4,)); i = reg(8, no + (4, b)); s = random.choice((1, 2, 4, 8)); d = random.randrange(-60, 60)
+    if kind == 0: return "[%s]" % N64[b], (b,), (), 0
+    if kind == 1: return "[%s%+d]" % (N64[b], d), (b,), (), 0
+    if kind == 2: return "[%s%+d]" % (N64[b], random.randrange(128, 160)), (b,), (), 0
+    if kind == 3: return "[%s+%s*%d%+d]" % (N64[b], N64[i], s, d), (b,), (i,), 0
+    if kind == 4: return "[nosplit %s*%d+BUF+%d]" % (N64[i], s, d + 60), (), (i,), 0
+    if kind == 5: return "[abs BUF+%d]" % (d + 60), (), (), 0
+    if kind == 6: return "[rel $+%d]" % (0x140 + d), (), (), 0
+    if kind == 7: return "[%s%+d]" % (N32[b], d), (b,), (), HIGH
+    if kind == 8: return "[%s+%s*%d%+d]" % (N32[b], N32[i], s, d), (b,), (i,), HIGH
+    return "[%s+%d]" % (N64[4], d + 60), (), (), 0
+
+def M(fmt, size, undef=0, flags=0, kind=None, no=()):
+    """fmt with %s for the memory operand, without its size for the instructions with an XMM register"""
+    m, b, i, f = mem(kind, no)
+    if flags & SSE and size < 16: T(fmt % m, undef, flags | f, b, i); return
+    T(fmt % (SIZE[size] + " " + m), undef, flags | f, b, i)
+
+def imm(size):
+    v = random.choice((random.getrandbits(8), random.getrandbits(32), 0x7f, 0x80, 1, 0xffffffff))
+    if size == 1: return str(v & 0xff)
+    if size == 2: return str(v & 0xffff)
+    v &= 0xffffffff
+    return str(v - (1 << 32) if v >> 31 else v)
+
+# arithmetic
+for op in "add or adc sbb and sub xor cmp".split():
+    u = AF if op in ("or", "and", "xor") else 0
+    for z in (1, 2, 4, 8):
+        n = NAMES[z]
+        for k in range(2): T("%s %s,%s" % (op, n[reg(z)], n[reg(z)]), u)
+        M("%s %%s,%s" % (op, n[reg(z)]), z, u); M("%s %s,%%s" % (op, n[reg(z)]), z, u)
+        T("%s %s,%s" % (op, n[reg(z)], imm(z)), u); T("%s %s,%s" % (op, n[0], imm(z)), u)
+        M("%s %%s,%s" % (op, imm(z)), z, u)
+        if z > 1: M("%s %%s,byte %d" % (op, random.randrange(-128, 128)), z, u, kind=6); T("%s %s,byte %d" % (op, n[reg(z)], random.randrange(-128, 128)), u)
+    T("%s ah,ch" % op, u); T("%s dl,bh" % op, u)
+for z in (1, 2, 4, 8):
+    n = NAMES[z]
+    T("test %s,%s" % (n[reg(z)], n[reg(z)]), AF); M("test %%s,%s" % n[reg(z)], z, AF); T("test %s,%s" % (n[0], imm(z)), AF)
+    M("test %%s,%s" % imm(z), z, AF, kind=6); T("test %s,%s" % (n[reg(z)], imm(z)), AF)
+    for op in ("inc", "dec", "neg", "not"): T("%s %s" % (op, n[reg(z)])); M("%s %%s" % op, z)
+    for op in ("lock inc", "lock neg"): M("%s %%s" % op, z)
+    for op in "rol ror rcl rcr shl shr sar".split():
+        shift = op in ("shl", "shr", "sar"); u = AF if shift else 0
+        T("%s %s,1" % (op, n[reg(z)]), u); M("%s %%s,1" % op, z, u)
+        for k in range(2):
+            c = random.randrange(2, 70); T("%s %s,%d" % (op, n[reg(z)], c), u | OF); M("%s %%s,%d" % (op, c), z, u | OF)
+        T("%s %s,cl" % (op, n[reg(z, (4, 1))]), u | OF); M("%s %%s,cl" % op, z, u | OF, no=(1,))
+    for op in ("mul", "imul"):
+        for k in range(2): T("%s %s" % (op, n[reg(z)]), SF | ZF | AF | PF); M("%s %%s" % op, z, SF | ZF | AF | PF)
+    for op in ("div", "idiv"):
+        for k in range(2):
+            T("%s %s" % (op, n[reg(z)]), ALL); M("%s %%s" % op, z, ALL)
+            wide = {1: "cbw", 2: "cwd", 4: "cdq", 8: "cqo"}[z] if op == "idiv" else ("mov ah,0" if z == 1 else "xor edx,edx")
+            T("%s\n\t%s %s" % (wide, op, n[reg(z, (0, 2, 4))]), ALL)
+    T("xchg %s,%s" % (n[reg(z)], n[reg(z)])); M("xchg %%s,%s" % n[reg(z)], z)
+    T("xadd %s,%s" % (n[reg(z)], n[reg(z)])); M("xadd %%s,%s" % n[reg(z)], z); M("lock xadd %%s,%s" % n[reg(z)], z)
+    T("cmpxchg %s,%s" % (n[reg(z)], n[reg(z)])); M("cmpxchg %%s,%s" % n[reg(z)], z)
+    T("mov %s,%s\n\tcmpxchg %s,%s" % (n[3], n[0], n[3], n[reg(z)]))
+    M("mov %s,%%s" % n[reg(z)], z); M("mov %%s,%s" % n[reg(z)], z); T("mov %s,%s" % (n[reg(z)], n[reg(z)]))
+    M("mov %%s,%s" % imm(z), z); T("mov %s,%s" % (n[reg(z)], imm(z)))
+    T("mov %s,[qword BUF+8]" % n[0]); T("mov [qword BUF+8],%s" % n[0])
+T("mov r11,0x123456789abcdef0"); T("mov rax,0xfedcba9876543210")
+T("mov ah,bl"); T("mov ch,dh"); T("mov dh,[abs BUF+1]"); T("add bh,ah"); T("db 0x40\n\tadd bh,ah"); T("movzx eax,bh"); T("movsx edx,ch")
+for z in (2, 4, 8):
+    n = NAMES[z]
+    for k in range(3): T("imul %s,%s" % (n[reg(z)], n[reg(z)]), SF | ZF | AF | PF)
+    M("imul %s,%%s" % n[reg(z)], z, SF | ZF | AF | PF)
+    T("imul %s,%s,%s" % (n[reg(z)], n[reg(z)], imm(z)), SF | ZF | AF | PF); T("imul %s,%s,byte %d" % (n[reg(z)], n[reg(z)], random.randrange(-128, 128)), SF | ZF | AF | PF)
+    M("imul %s,%%s,%s" % (n[reg(z)], imm(z)), z, SF | ZF | AF | PF, kind=6); M("imul %s,%%s,byte -7" % n[reg(z)], z, SF | ZF | AF | PF, kind=6)
+    for op in ("bt", "bts", "btr", "btc"):
+        u = OF | SF | AF | PF
+        T("%s %s,%s" % (op, n[reg(z)], n[reg(z)]), u); T("%s %s,%d" % (op, n[reg(z)], random.randrange(256)), u)
+        M("%s %%s,%d" % (op, random.randrange(256)), z, u)
+        r = reg(z, (4, 5, 3))
+        T("movsx %s,%s\n\t%s [rbx],%s" % (N32[r] if z == 2 else n[r], N8[r], op, n[r]), u, 0, (3,))
+    for op in ("bsf", "bsr"): T("%s %s,%s" % (op, n[reg(z)], n[reg(z)]), ALL & ~ZF); M("%s %s,%%s" % (op, n[reg(z)]), z, ALL & ~ZF)
+    for op in ("shld", "shrd"):
+        for k in range(2):
+            c = random.randrange(2, 16 if z == 2 else 70); u = AF | OF
+            T("%s %s,%s,%d" % (op, n[reg(z)], n[reg(z)], c), u); M("%s %%s,%s,%d" % (op, n[reg(z)], c), z, u)
+        T("%s %s,%s,1" % (op, n[reg(z)], n[reg(z)]), AF)
+        if z > 2: T("%s %s,%s,cl" % (op, n[reg(z)], n[reg(z)]), AF | OF); M("%s %%s,%s,cl" % (op, n[reg(z)]), z, AF | OF, no=(1,))
+    for op in ("movzx", "movsx"):
+        for y in (1, 2):
+            if y < z: T("%s %s,%s" % (op, n[reg(z)], NAMES[y][reg(y)])); M("%s %s,%%s" % (op, n[reg(z)]), y)
+    for k in range(8):
+        m, b, i, f = mem(random.choice((1, 2, 3, 4, 6, 7, 8))); T("lea %s,%s" % (n[reg(z)], m), 0, f, b if k < 5 else (), i if k < 5 else ())
+    T("lea %s,[rbp+r13*8+0x12345678]" % n[reg(z)]); T("lea %s,[r12+rbp]" % n[reg(z)]); T("lea %s,[rsp+rax*2-5]" % n[reg(z)])
+for a, b in ((8, 4), (4, 4), (2, 2)):
+    T("db %s0x63,0xc%d" % ({8: "0x4d,", 4: "0x45,", 2: "0x66,0x45,"}[a], reg(8, (4,)) & 7)); T("db %s0x63,0x03" % {8: "0x48,", 4: "", 2: "0x66,"}[a], 0, 0, (3,))
+for t in "cbw cwde cdqe cwd cdq cqo".split(): T(t)
+for r in (1, 6, 9, 13): T("bswap %s" % N32[r]); T("bswap %s" % N64[r]); T("xchg eax,%s" % N32[r]); T("xchg rax,%s" % N64[r]); T("xchg ax,%s" % N16[r])
+T("cmpxchg8b [rbx]", 0, 0, (3,)); T("mov eax,[rdi]\n\tmov edx,[rdi+4]\n\tcmpxchg8b [rdi]", 0, 0, (7,))
+T("xlatb", 0, 0, (3,)); T("db 0x67\n\txlatb", 0, HIGH, (3,))
+for t in "clc stc cmc cld std nop pause".split(): T(t)
+for c in range(16):
+    T("cmov%s %s,%s" % ("o no b nb z nz be nbe s ns p np l nl le nle".split()[c], N64[reg(8)], N64[reg(8)])); T("db 0x0f,0x%02x,0xd1" % (0x40 + c)); M("cmov%s %s,%%s" % ("o no b nb z nz be nbe s ns p np l nl le nle".split()[c], N16[reg(2)]), 2)
+    T("db 0x40,0x0f,0x%02x,0xc7" % (0x90 + c)); T("db 0x%02x,2,0xb0,0x5a" % (0x70 + c)); T("db 0x0f,0x%02x,2,0,0,0,0xb0,0x5a" % (0x80 + c))
+    for a, b in (("add", 1), ("sub", 8), ("xor", 4), ("shl", 8)): T("%s %s,%s\n\tdb 0x40,0x0f,0x%02x,0xc7" % (a, "%s" % NAMES[b][2], NAMES[b][1] if a != "shl" else "1", 0x90 + c), AF)
+for op in (0xe0, 0xe1, 0xe2, 0xe3): T("db 0x%02x,2,0xb0,0x5a" % op, 0, SMALLC); T("db 0x67,0x%02x,2,0xb0,0x5a" % op, 0, SMALLC)
+
+# the stack, and near branches
+for r in (0, 4, 5, 9, 12): T("push %s" % N64[r]); T("push %s" % N16[r]); T("pop %s" % N64[r]); T("pop %s" % N16[r])
+M("push %s", 8); M("push %s", 2); M("pop %s", 8); M("pop %s", 2); T("pop qword [rsp]"); T("pop qword [rsp+8]"); T("push qword [rsp+8]")
+T("push -5"); T("push 0x12345678"); T("push word 0x1234"); T("push -0x12345678"); T("pushfq\n\tpop rax\n\tand eax,0x8ff"); T("pushfw\n\tpop cx\n\tand ecx,0xff")
+T("and dword [rsp],0x8d5\n\tpopfq"); T("push fs"); T("push gs"); T("mov eax,ds"); T("mov rax,cs"); T("mov r9w,ss"); T("mov [rdi],cs", 0, 0, (7,))
+T("db 0xe8,2,0,0,0,0xeb,1,0xc3"); T("db 0xe8,2,0,0,0,0xeb,3,0xc2,8,0"); T("lea rax,[rel $+9]\n\tcall rax"); T("lea r9,[rel $+10]\n\tjmp r9") ; T("enter 16,0"); T("enter 32,1")
+T("mov rbp,rsp\n\tenter 8,3"); T("mov rbp,rsp\n\tleave"); T("db 0x66\n\tenter 16,0"); T("lea rbp,[rsp+8]\n\tdb 0x66,0xc9")
+T("jmp short $+4\n\tmov al,1"); T("db 0xe9,2,0,0,0,0xb0,1")
+T("bts rcx,40\n\tpush rcx\n\tret"); T("bts rcx,40\n\tjmp rcx"); T("bts rdx,40\n\tcall rdx")
+
+# strings
+for z, c in ((1, "b"), (2, "w"), (4, "d"), (8, "q")):
+    for op in ("movs", "stos", "lods", "scas", "cmps"):
+        b = [r for r in (6, 7) if not (r == 6 and op in ("stos", "scas")) and not (r == 7 and op == "lods")]
+        T(op + c, 0, DF, b); T("rep " + op + c if op in ("movs", "stos", "lods") else "repe " + op + c, 0, DF | SMALLC, b)
+        T("db 0x67\n\trep " + op + c if op in ("movs", "stos", "lods") else "db 0x67\n\trepne " + op + c, 0, DF | SMALLC | HIGH, b)
+        if op == "movs": T("lea rdi,[rsi+%d]\n\trep movs%s" % (z, c), 0, SMALLC, b)
+        if op == "scas": T("mov %s,[rdi+%d]\n\trepne scas%s" % (NAMES[z][0], z * 3, c), 0, SMALLC, b)
+        if op == "cmps": T("push rsi\n\tpush rdi\n\tmov ecx,4\n\trep movsq\n\tpop rdi\n\tpop rsi\n\tmov ecx,3\n\trepe cmps%s" % c, 0, 0, b)
+
+# faults (bit 40 makes an address one that is not mapped, or not canonical), and instructions that do not exist
+for t in ("bts rcx,40\n\tmov al,[rcx]", "bts rdx,40\n\tmov [rdx],r8", "bts r9,40\n\tadd [r9],eax", "db 0x6", "db 0x27", "db 0x37", "db 0x60", "db 0x62,0xc0", "db 0x82,0xc0,1", "db 0x9a,0,0,0,0,0,0", "db 0xce", "db 0xd4,10",
+          "db 0xea,0,0,0,0,0,0", "db 0xc4,0xc0", "ud2", "int3", "int 0x21", "db 0xf0,0x90", "db 0xf0,0x01,0xc0", "db 0xf0,0x8b,0x07", "db 0xf0,0x0f,0xa3,0x07", "db 0x0f,0xff,0xc0",
+          "db 0xc6,0xc8,0", "db 0xfe,0xd0", "db 0xff,0xf8", "db 0x8e,0xc8", "db 0x8c,0xf0", "db 0x8d,0xc0", "db 0x0f,0xba,0xc0,1", "mov eax,0xfff8\n\tmov ds,eax", "mov eax,8\n\tmov ss,eax",
+          "mov eax,0x10\n\tmov es,eax", "mov eax,0\n\tmov ss,eax", "mov eax,3\n\tmov ss,eax", "verr ax", "verw cx", "mov eax,8\n\tlar ebx,ax", "mov eax,8\n\tlsl rbx,ax", "mov eax,0x30\n\tlar ebx,ax",
+          "mov eax,0x10\n\tverw ax", "mov eax,8\n\tverw ax", "mov eax,8\n\tverr ax", "mov eax,0x40\n\tlsl ecx,ax", "str eax", "sldt eax", "smsw eax", "smsw rax", "smsw ax",
+          "push 0\n\tpush 0\n\to64 retf", "push 0x13\n\tpush 0\n\to64 retf", "db 0x0f,0x20,0xc8", "mov rax,cr4\n\tor eax,0x4000\n\tmov cr4,rax",
+          "mov rax,cr0\n\tbts rax,32\n\tmov cr0,rax", "mov eax,0x10\n\tmov cr8,rax", "bts rax,33\n\tmov dr7,rax", "mov ecx,0x12345678\n\trdmsr", "db 0x0f,0x34",
+          "mov ecx,0xc0000100\n\tmov edx,0x8000\n\twrmsr", "mov ecx,0xc0000100\n\txor eax,eax\n\tmov edx,0xffffff\n\twrmsr"):
+    T(t, ALL if t.startswith(("lar", "verr", "verw")) else 0)
+for r in range(8): T("bts rcx,40\n\tmov %s,[rcx+8]" % N64[r + 8])
+T("mov ax,[rbx+0x7fffffff]", 0, 0, (3,)); T("mov eax,[rsp+rcx]"); T("bts rbp,40\n\tmov eax,[rbp]"); T("db 0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x90"); T("db 0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x90")
+
+# REX in places where it does not count, prefixes in another order, segment prefixes
+for t in ("db 0x48,0x66,0x01,0xc8", "db 0x66,0x48,0x01,0xc8", "db 0x4f,0x2e,0x01,0xc8", "db 0x41,0x90", "db 0x49,0x90", "db 0x48,0x90", "db 0x48,0x40,0x01,0xc8", "db 0xf2,0x48,0x01,0xc8", "db 0x44,0x88,0xe0",
+          "db 0x2e,0x74,2,0xb0,0x5a", "db 0x26,0x8b,0x07", "db 0x36,0x8b,0x07", "db 0x67,0x48,0x8b,0x07", "db 0x4b,0x8b,0x04,0x27", "db 0x43,0x8b,0x44,0x25,0"):
+    T(t, 0, 0, (7, 15, 13), (12,))
+for t in ("mov rax,[fs:rdi]", "add [gs:rdi],ecx", "mov eax,[fs:edi+4]", "lea rax,[fs:rdi]", "fs lodsq", "push qword [gs:rdi]"): T(t, 0, 0, (6, 7))
+
+# SSE and SSE2 with the upper registers and REX.W
+X = lambda: "xmm%d" % random.randrange(16)
+def S(fmt, size, f=0):
+    T(fmt % X(), 0, SSE | f); m, b, i, fl = mem(); T(fmt % m, 0, SSE | f | fl, b, i)
+for op, z in [(o + p, {"ps": 16, "pd": 16, "ss": 4, "sd": 8}[p]) for o in ("add", "sub", "mul", "div", "min", "max", "sqrt") for p in ("ps", "pd", "ss", "sd")]:
+    for k in range(2): S("%s %s,%%s" % (op, X()), z, FLOAT)
+for op in ("andps", "xorpd", "andnps", "orpd", "unpcklps", "unpckhpd", "pand", "pxor", "por", "pandn", "paddb", "paddq", "psubd", "psubusw", "pmullw", "pmuludq", "pmaddwd", "psadbw", "pcmpeqd", "pcmpgtb", "punpcklqdq",
+           "punpckhbw", "packssdw", "packuswb", "pminub", "pmaxsw", "pavgb", "psllw", "psrlq", "psrad"): S("%s %s,%%s" % (op, X()), 16)
+for op in ("shufps", "shufpd", "pshufd", "pshuflw", "pshufhw"): S("%s %s,%%s,%d" % (op, X(), random.randrange(256)), 16)
+for op, z in (("cmpps", 16), ("cmppd", 16), ("cmpss", 4), ("cmpsd", 8)):
+    for k in range(4): S("%s %s,%%s,%d" % (op, X(), random.randrange(8)), z, FLOAT)
+for op, z in (("comiss", 4), ("ucomiss", 4), ("comisd", 8), ("ucomisd", 8)): S("%s %s,%%s" % (op, X()), z, FLOAT)
+for op, z in (("cvtps2pd", 8), ("cvtpd2ps", 16), ("cvtss2sd", 4), ("cvtsd2ss", 8), ("cvtdq2ps", 16), ("cvtps2dq", 16), ("cvttps2dq", 16), ("cvtdq2pd", 8), ("cvtpd2dq", 16), ("cvttpd2dq", 16)): S("%s %s,%%s" % (op, X()), z, FLOAT)
+for g, z in ((N32, 4), (N64, 8)):
+    for op in ("cvtsi2ss", "cvtsi2sd"):
+        for k in range(3): T("%s %s,%s" % (op, X(), g[reg(8)]), 0, SSE | (FLOAT if k else 0))
+        m, b, i, f = mem(); T("%s %s,%s %s" % (op, X(), SIZE[z], m), 0, SSE | f, b, i)
+    for op, y in (("cvtss2si", 4), ("cvtsd2si", 8), ("cvttss2si", 4), ("cvttsd2si", 8)):
+        for k in range(3): S("%s %s,%%s" % (op, g[reg(8)]), y, FLOAT)
+    for t in ("mov%s %%s,%s", "mov%s %s,%%s"):
+        w = "d" if z == 4 else "q"; T(t % (w, X()) % g[reg(8)], 0, SSE); M(t % (w, X()), z, 0, SSE)
+    T("movmskps %s,%s" % (N32[reg(4)], X()), 0, SSE); T("movmskpd %s,%s" % (N32[reg(4)], X()), 0, SSE); T("pmovmskb %s,%s" % (N32[reg(4)], X()), 0, SSE)
+    T("pextrw %s,%s,%d" % (N32[reg(4)], X(), random.randrange(256)), 0, SSE); T("pinsrw %s,%s,%d" % (X(), N32[reg(4)], random.randrange(256)), 0, SSE); M("pinsrw %s,%%s,%d" % (X(), random.randrange(256)), 2, 0, SSE)
+    M("movnti %%s,%s" % g[reg(8)], z)
+for op, z in (("movups", 16), ("movaps", 16), ("movupd", 16), ("movapd", 16), ("movdqa", 16), ("movdqu", 16), ("movss", 4), ("movsd", 8), ("movq", 8)):
+    S("%s %s,%%s" % (op, X()), z); S("%s %%s,%s" % (op, X()), z)
+for op, z in (("movlps", 8), ("movhps", 8), ("movlpd", 8), ("movhpd", 8)): M("%s %s,%%s" % (op, X()), z, 0, SSE); M("%s %%s,%s" % (op, X()), z, 0, SSE)
+for op in ("movntps", "movntpd", "movntdq"): M("%s %%s,%s" % (op, X()), 16, 0, SSE)
+T("movhlps xmm9,xmm3", 0, SSE); T("movlhps xmm2,xmm12", 0, SSE); T("maskmovdqu xmm3,xmm11", 0, SSE, (7,)); T("maskmovdqu xmm13,xmm1", 0, SSE, (7,))
+for op in ("psllw", "psrld", "psraw", "psrlq", "pslldq", "psrldq"): T("%s xmm%d,%d" % (op, random.randrange(8, 16), random.randrange(20)), 0, SSE)
+T("stmxcsr [rdi]", 0, SSE, (7,)); T("and dword [rdi],0xffbf\n\tldmxcsr [rdi]", 0, SSE, (7,)); T("and dword [rdi],~0x20040\n\tldmxcsr [rdi]", 0, SSE, (7,)); T("lfence"); T("mfence"); T("sfence"); T("clflush [rdi]", 0, 0, (7,)); T("prefetchnta [rcx]"); T("prefetchw [rcx]"); T("nop dword [rcx+rdx]")
+# MMX: into XMM registers for the checksum
+for op in ("paddw", "pmulhw", "psubsb", "pxor", "pcmpeqw", "punpckhwd", "pmuludq", "pavgw"):
+    T("movdq2q mm3,xmm%d\n\tmovdq2q mm5,xmm9\n\t%s mm3,mm5\n\tmovq2dq xmm12,mm3\n\temms" % (random.randrange(16), op), 0, SSE)
+    T("movdq2q mm3,xmm%d\n\t%s mm3,[r9]\n\tmovq2dq xmm12,mm3\n\temms" % (random.randrange(16), op), 0, SSE, (9,))
+for t in ("movd mm1,r8d\n\tmovd r9d,mm1\n\temms", "movq mm1,r8\n\tmovq r9,mm1\n\temms", "movq mm1,[r8]\n\tmovq [r9],mm1\n\temms", "movq mm2,r8\n\tpmovmskb r10d,mm2\n\temms", "movq mm2,r8\n\tpextrw r10d,mm2,3\n\temms",
+          "movq mm2,r8\n\tpinsrw mm2,r15d,2\n\tmovq rax,mm2\n\temms", "movq mm2,rax\n\tmovntq [r8],mm2\n\temms", "movq mm2,rax\n\tmovq mm7,rcx\n\tmaskmovq mm2,mm7\n\temms", "movq mm2,rax\n\tcvtpi2ps xmm9,mm2\n\temms", "cvttpd2pi mm1,xmm10\n\tmovq rax,mm1\n\temms"):
+    T(t, 0, SSE, (7, 9) if "r8]" not in t else (7, 8, 9))
+# x87
+for op in ("fadd", "fmul", "fsub", "fsubr", "fdiv", "fdivr"):
+    for z in (4, 8): m, b, i, f = mem(random.choice((0, 1, 3, 6, 7))); T("fld1\n\tfldpi\n\t%s %s %s\n\tfstp tword [r15+16]\n\tfninit" % (op, SIZE[z], m), 0, FLOAT | f, tuple(b) + (15,), i)
+for z in (2, 4, 8):
+    m, b, i, f = mem(random.choice((0, 1, 3, 6, 7))); T("fild %s %s\n\tfstp tword [r15+16]\n\tfninit" % (SIZE[z], m), 0, f, tuple(b) + (15,), i)
+    T("fldpi\n\tfistp %s [r8+rcx*2]\n\tfninit" % SIZE[z], 0, 0, (8,), (1,)); T("fld qword [r14]\n\tfistp %s [r8]\n\tfnstsw ax\n\tand eax,0x7f\n\tfninit" % SIZE[z], 0, FLOAT, (8, 14))
+for t in ("fld qword [r14]\n\tfst dword [r8]\n\tfstp qword [r8+8]\n\tfninit", "fld tword [r14]\n\tfstp tword [r8+32]\n\tfninit", "fldpi\n\tfbstp [r8+32]\n\tfninit", "fnstcw [r8]", "fnstsw [r8]\n\tand word [r8],0xff\n\tfninit",
+          "fld1\n\tfldpi\n\tfcomip st1\n\tfninit", "fld qword [r14]\n\tfld qword [r8]\n\tfucomi st1\n\tfninit", "stc\n\tfld1\n\tfldpi\n\tfcmovb st1\n\tfstp qword [r8]\n\tfninit", "fldpi\n\tfsin\n\tfstp dword [r8]\n\tfninit"):
+    T(t, OF | SF | AF if "comi" in t else 0, FLOAT, (8, 14))
+for t in ("fldpi\n\tdb 0x48\n\tfxsave [rdi+512]\n\tfninit\n\tmov rax,[rdi+512]\n\tmov rbx,[rdi+544]", "fxsave [rdi+512]\n\tmov rax,[rdi+512+416-8]\n\tmov rbx,[rdi+512+288]", "fxsave [rdi+512]\n\tpxor xmm9,xmm9\n\txorps xmm2,xmm2\n\tfxrstor [rdi+512]", "fxsave [rdi+513]"):
+    T(t, 0, SSE, (7,))
+
+# compatibility mode: the encodings of 32-bit code
+C32 = N32[:8]
+def C(t, undef=0, flags=0, base=(), index=()): T(t, undef, flags | COMPAT, base, index)
+for op in "add sbb xor cmp".split():
+    u = AF if op == "xor" else 0
+    for z in (1, 2, 4):
+        n = "al cl dl bl ah ch dh bh".split() if z == 1 else NAMES[z][:8]
+        C("%s %s,%s" % (op, n[random.randrange(4)], n[random.randrange(4)]), u); C("%s %s [edi+ecx*4-8],%s" % (op, SIZE[z], n[2]), u, 0, (7,), (1,)); C("%s %s,[esi+0x70]" % (op, n[3]), u, 0, (6,)); C("%s %s,%s" % (op, n[0], imm(z)), u)
+for t in ("inc eax", "dec esi", "inc cx", "dec bp", "db 0x48,0x01,0xc8", "db 0x41,0x90", "daa", "das", "aaa", "aas", "aam", "aad", "aam 7", "db 0xd6", "lahf", "sahf", "push es", "push cs", "pushad", "pushaw", "pushfd\n\tpop eax\n\tand eax,0x8ff",
+          "popad", "popaw", "push eax", "push ax", "pop ecx", "pop cx", "push -3", "mov ebp,esp\n\tenter 8,2", "mov ebp,esp\n\tleave", "lea ebp,[esp+8]\n\tdb 0x66,0xc9", "call $+5", "db 0xe8,2,0,0,0,0xeb,1,0xc3", "into", "mov eax,ss", "db 0x82,0xc0,5", "shl edx,cl", "imul ecx,edx,77", "cdq",
+          "bswap esi", "movzx eax,dh", "mov eax,[esp+4]", "jecxz $+4\n\tmov al,1", "loop $+4\n\tmov al,1", "mov eax,0\n\tmov es,eax\n\tmov al,[es:edi]", "mov eax,8\n\tmov ds,eax", "mov [cs:edi],al", "mov al,[cs:edi]", "arpl ax,cx", "arpl cx,ax",
+          "mov eax,0\n\tmov ss,eax", "db 0x67,0x8d,0x07", "db 0x67,0x8d,0x40,4", "db 0x67,0x8d,0xb6,0,1", "db 0x67,0x8d,3", "sgdt [edi]", "bound eax,[edi]", "int 0x21", "ud2", "mov eax,cr0\n\tand eax,1", "movq xmm1,[edi]", "cmpxchg8b [edi]", "lds eax,[edi]"):
+    u = {"daa": OF, "das": OF, "aaa": OF | SF | ZF | PF, "aas": OF | SF | ZF | PF}.get(t, OF | AF | CF if t.startswith("aa") and t[2] in "md" else 0)
+    if t.startswith("shl"): u = AF | OF
+    if t.startswith("imul"): u = SF | ZF | AF | PF
+    C(t, u, 0, (7,))
+C("mov eax,[ebp]", 0, 0, (5,)); C("mov eax,[ebp+ecx*2+4]", 0, 0, (5,), (1,))
+for t in ("movsd", "stosb", "lodsd", "scasb", "cmpsw", "rep movsb", "rep stosd", "repne scasb", "repe cmpsb"): C(t, 0, DF | (SMALLC if " " in t else 0), (6, 7))
+
+lines = []
+for k, (text, undef, flags, a, s) in enumerate(tests):
+    first = text.split("\n\t")
+    lines.append("; %d: %s" % (k, "; ".join(first)))
+    lines.append("\tdb .e%d-.s%d,%d\n\tdw %d,%d,%d\n\tbits %d\n.s%d:\t%s\n.e%d:" % (k, k, flags, undef, a, s, 32 if flags & COMPAT else 64, k, text, k))
+here = os.path.dirname(os.path.abspath(__file__))
+src = open(os.path.join(here, "long_run.inc")).read()
+open(os.path.join(out, "longi.asm"), "w").write(src.replace("%TESTS%", "COUNT\tequ %d\ntable:\n%s" % (len(tests), "\n".join(lines))))
+print(len(tests), "instructions")

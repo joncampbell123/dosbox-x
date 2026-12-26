@@ -358,6 +358,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 				dh_fpu_mode_check();
 #endif
 				if (!nc_retcode) {
+					if (GCC_UNLIKELY(cpu_long.active)) return CBRET_NONE; // the guest just entered long mode
 					CPU_Cycles=old_cycles-1;
 					CPU_CycleLeft-=old_cycles;
 					/* the instruction raised an NMI (an I/O access the Ensoniq AudioPCI captures): take it now */
@@ -411,7 +412,11 @@ run_block_at:
 			// modifying instruction (like ret) or some nontrivial cpu state
 			// changing instruction (for example switch to/from pmode),
 			// or the maximum number of instructions to translate was reached
-			if (GCC_UNLIKELY(cpu_long.active)) return CBRET_NONE; // the guest just entered long mode: the KVM core goes on
+			if (GCC_UNLIKELY(cpu_long.active)) {
+				// the guest just entered long mode: another core goes on, with the EIP as it is now
+				CPU_EnterLongMode();
+				return CBRET_NONE;
+			}
 #if C_DEBUG
 #if C_HEAVY_DEBUG
 			if (DEBUG_HeavyIsBreakpoint()) return (Bits)debugCallback;

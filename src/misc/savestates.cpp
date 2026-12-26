@@ -865,10 +865,10 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 		}
 	}
 
-	/* Only the KVM core has the 64-bit mode of the CPU: refused elsewhere, even if loading is forced */
+	/* Only cputype=opteron has the 64-bit mode of the CPU: refused elsewhere, even if loading is forced */
 	if (!CPU_HasLongMode && unzLocateFile(zf,"CPU_Long_Mode",1/*case sensitive*/) == UNZ_OK) {
-		notifyError("This state cannot be loaded. The guest was in the 64-bit mode of the CPU when it was saved, which only the KVM CPU "
-			"core has.\n\nSet \"core\" to \"kvm\" and \"cputype\" to \"opteron\" in the [cpu] section, restart DOSBox-X, then load the state again.");
+		notifyError("This state cannot be loaded. The guest was in the 64-bit mode of the CPU when it was saved, which this CPU "
+			"type does not have.\n\nSet \"cputype\" to \"opteron\" in the [cpu] section, restart DOSBox-X, then load the state again.");
 		load_err=true;
 		goto done;
 	}

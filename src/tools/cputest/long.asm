@@ -344,7 +344,6 @@ upper:	mov	rsp,KSTK+STK
 	mov	rbx,rax
 	try	mov	cr4,rbx
 %endif
-	try	{db 0fh,0fh,0c1h,9eh}		; 3DNow!: PFADD MM0,MM1, may exist
 	emms
 	pushfq					; single step
 	or	dword [rsp],100h

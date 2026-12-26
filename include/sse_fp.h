@@ -59,6 +59,12 @@ bool SSEFP_FromInt(uint64_t *d,const uint32_t *s,unsigned lanes);
 bool SSEFP_ToInt(uint32_t *d,const uint32_t *s,unsigned lanes,bool trunc);
 bool SSEFP_ToInt(uint32_t *d,const uint64_t *s,unsigned lanes,bool trunc);
 
+/* the same with one int64, in 64-bit mode */
+bool SSEFP_FromInt64(uint32_t *d,uint64_t s);
+bool SSEFP_FromInt64(uint64_t *d,uint64_t s);
+bool SSEFP_ToInt64(uint64_t &d,uint32_t s,bool trunc);
+bool SSEFP_ToInt64(uint64_t &d,uint64_t s,bool trunc);
+
 /* float to double (CVTPS2PD, CVTSS2SD) and double to float (CVTPD2PS, CVTSD2SS), lanes <= 2 */
 bool SSEFP_Convert(uint64_t *d,const uint32_t *s,unsigned lanes);
 bool SSEFP_Convert(uint32_t *d,const uint64_t *s,unsigned lanes);

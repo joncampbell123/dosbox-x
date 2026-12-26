@@ -20,6 +20,12 @@
  *      prefixes repurposed by Intel as a way to expand the opcode space.
  *      Yes, really. They're called "mandatory opcodes". */
 
+/* the SSE registers of the ModR/M byte. The 64-bit core (core_long/fpu_sse.h) has its own: a REX prefix selects XMM8-XMM15 */
+#ifndef XMM_G
+# define XMM_G(i)	fpu.xmmreg[i]
+# define XMM_E(i)	fpu.xmmreg[i]
+#endif
+
 	CASE_0F_MMX(0x10)
 	{
 		GetRM;
@@ -29,49 +35,49 @@
 			case MP_NONE:									/* 0F 10 MOVUPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVUPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_MOVUPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_MOVUPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_MOVUPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_F3:									/* F3 0F 10 MOVSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_MOVSS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					SSE_MOVSS(fpu.xmmreg[reg],xmmsrc);
-                    fpu.xmmreg[reg].u32[1] = 0;
-                    fpu.xmmreg[reg].u32[2] = 0;
-                    fpu.xmmreg[reg].u32[3] = 0;
+					SSE_MOVSS(XMM_G(reg),xmmsrc);
+                    XMM_G(reg).u32[1] = 0;
+                    XMM_G(reg).u32[2] = 0;
+                    XMM_G(reg).u32[3] = 0;
 				}
 				break;
 			case MP_66:									/* 66 0F 10 MOVUPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVUPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_MOVUPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE_MOVUPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_MOVUPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_F2:									/* F2 0F 10 MOVSD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					fpu.xmmreg[reg].u64[0] = fpu.xmmreg[rm & 7].u64[0];
+					XMM_G(reg).u64[0] = XMM_E(rm & 7).u64[0];
 				} else {
 					GetEAa;
-					fpu.xmmreg[reg].u64[0] = SSE_LoadMq(eaa);
-					fpu.xmmreg[reg].u64[1] = 0;
+					XMM_G(reg).u64[0] = SSE_LoadMq(eaa);
+					XMM_G(reg).u64[1] = 0;
 				}
 				break;
 			default:
@@ -88,11 +94,11 @@
 			case MP_NONE:									/* 0F 11 MOVUPS r/m, reg */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVUPS(fpu.xmmreg[rm & 7],fpu.xmmreg[reg]);
+					SSE_MOVUPS(XMM_E(rm & 7),XMM_G(reg));
 				} else {
 					GetEAa;
 					XMM_Reg xmmdst;
-					SSE_MOVUPS(xmmdst,fpu.xmmreg[reg]);
+					SSE_MOVUPS(xmmdst,XMM_G(reg));
 					SaveMq(eaa,xmmdst.u64[0]);
 					SaveMq(eaa+8u,xmmdst.u64[1]);
 				}
@@ -100,31 +106,31 @@
 			case MP_F3:									/* F3 0F 11 MOVSS r/m, reg */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVSS(fpu.xmmreg[rm & 7],fpu.xmmreg[reg]);
+					SSE_MOVSS(XMM_E(rm & 7),XMM_G(reg));
 				} else {
 					GetEAa;
 					XMM_Reg xmmdst;
-					SSE_MOVSS(xmmdst,fpu.xmmreg[reg]);
+					SSE_MOVSS(xmmdst,XMM_G(reg));
 					SaveMd(eaa,xmmdst.u32[0]);
 				}
 				break;
 			case MP_66:									/* 66 0F 11 MOVUPD r/m, reg */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					fpu.xmmreg[rm & 7] = fpu.xmmreg[reg];
+					XMM_E(rm & 7) = XMM_G(reg);
 				} else {
 					GetEAa;
-					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
-					SSE_SaveMq(eaa+8u,fpu.xmmreg[reg].u64[1]);
+					SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
+					SSE_SaveMq(eaa+8u,XMM_G(reg).u64[1]);
 				}
 				break;
 			case MP_F2:									/* F2 0F 11 MOVSD r/m, reg */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					fpu.xmmreg[rm & 7].u64[0] = fpu.xmmreg[reg].u64[0];
+					XMM_E(rm & 7).u64[0] = XMM_G(reg).u64[0];
 				} else {
 					GetEAa;
-					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
+					SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
 				}
 				break;
 			default:
@@ -141,12 +147,12 @@
 			case MP_NONE:									/* 0F 12 MOVHLPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVHLPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_MOVHLPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {								/* 0F 12 MOVLPS reg, r/m */
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = LoadMq(eaa);
-					SSE_MOVLPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_MOVLPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 12 MOVLPD reg, m64 */
@@ -154,7 +160,7 @@
 				SSE2_PROLOGUE();
 				{
 					GetEAa;
-					fpu.xmmreg[reg].u64[0] = SSE_LoadMq(eaa);
+					XMM_G(reg).u64[0] = SSE_LoadMq(eaa);
 				}
 				break;
 			default:
@@ -176,7 +182,7 @@
 				} else {
 					GetEAa;
 					XMM_Reg xmmdst;
-					SSE_MOVLPS(xmmdst,fpu.xmmreg[reg]);
+					SSE_MOVLPS(xmmdst,XMM_G(reg));
 					SaveMq(eaa,xmmdst.u64[0]);
 				}
 				break;
@@ -186,7 +192,7 @@
 				SSE2_PROLOGUE();
 				{
 					GetEAa;
-					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
+					SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
 				}
 				break;
 			default:
@@ -203,27 +209,27 @@
 			case MP_NONE:									/* 0F 14 UNPCKLPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_UNPCKLPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_UNPCKLPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_UNPCKLPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_UNPCKLPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 14 UNPCKLPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_UNPCKLPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE2_UNPCKLPD(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE2_UNPCKLPD(fpu.xmmreg[reg],xmmsrc);
+					SSE2_UNPCKLPD(XMM_G(reg),xmmsrc);
 				}
 				break;
 			default:
@@ -240,27 +246,27 @@
 			case MP_NONE:									/* 0F 15 UNPCKHPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_UNPCKHPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_UNPCKHPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_UNPCKHPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_UNPCKHPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 15 UNPCKHPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_UNPCKHPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE2_UNPCKHPD(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE2_UNPCKHPD(fpu.xmmreg[reg],xmmsrc);
+					SSE2_UNPCKHPD(XMM_G(reg),xmmsrc);
 				}
 				break;
 			default:
@@ -277,12 +283,12 @@
 			case MP_NONE:									/* 0F 16 MOVLHPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVLHPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_MOVLHPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {								/* 0F 16 MOVHPS reg, r/m */
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = LoadMq(eaa);
-					SSE_MOVHPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_MOVHPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 16 MOVHPD reg, m64 */
@@ -290,7 +296,7 @@
 				SSE2_PROLOGUE();
 				{
 					GetEAa;
-					fpu.xmmreg[reg].u64[1] = SSE_LoadMq(eaa);
+					XMM_G(reg).u64[1] = SSE_LoadMq(eaa);
 				}
 				break;
 			default:
@@ -311,7 +317,7 @@
 					goto illegal_opcode;
 				} else {
 					GetEAa;
-					SaveMq(eaa,fpu.xmmreg[reg].u64[1]);	/* the high quadword */
+					SaveMq(eaa,XMM_G(reg).u64[1]);	/* the high quadword */
 				}
 				break;
 			case MP_66:									/* 66 0F 17 MOVHPD m64, reg */
@@ -320,7 +326,7 @@
 				SSE2_PROLOGUE();
 				{
 					GetEAa;
-					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[1]);
+					SSE_SaveMq(eaa,XMM_G(reg).u64[1]);
 				}
 				break;
 			default:
@@ -348,27 +354,27 @@
 			case MP_NONE:									/* 0F 28 MOVAPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVAPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_MOVAPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_MOVAPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_MOVAPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 28 MOVAPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVAPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_MOVAPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE_MOVAPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_MOVAPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			default:
@@ -385,12 +391,12 @@
 			case MP_NONE:									/* 0F 29 MOVAPS r/m, reg */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_MOVAPS(fpu.xmmreg[rm & 7],fpu.xmmreg[reg]);
+					SSE_MOVAPS(XMM_E(rm & 7),XMM_G(reg));
 				} else {
 					GetEAa;
 					XMM_Reg xmmdst;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
-					SSE_MOVAPS(xmmdst,fpu.xmmreg[reg]);
+					SSE_MOVAPS(xmmdst,XMM_G(reg));
 					SaveMq(eaa,xmmdst.u64[0]);
 					SaveMq(eaa+8u,xmmdst.u64[1]);
 				}
@@ -398,12 +404,12 @@
 			case MP_66:									/* 66 0F 29 MOVAPD r/m, reg */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					fpu.xmmreg[rm & 7] = fpu.xmmreg[reg];
+					XMM_E(rm & 7) = XMM_G(reg);
 				} else {
 					GetEAa;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
-					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
-					SSE_SaveMq(eaa+8u,fpu.xmmreg[reg].u64[1]);
+					SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
+					SSE_SaveMq(eaa+8u,XMM_G(reg).u64[1]);
 				}
 				break;
 			default:
@@ -421,41 +427,41 @@
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					EnterMMX();
-					if (SSE_CVTPI2PS(fpu.xmmreg[reg],*reg_mmx[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTPI2PS(XMM_G(reg),*reg_mmx[rm & 7])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					MMX_reg mmxsrc;
 					mmxsrc.q = LoadMq(eaa);
-					if (SSE_CVTPI2PS(fpu.xmmreg[reg],mmxsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTPI2PS(XMM_G(reg),mmxsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 2A CVTSI2SS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_CVTSI2SS(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0])) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTSI2SS(XMM_G(reg),cpu_regs.regs[rm & 7].dword[0])) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
-					if (SSE_CVTSI2SS(fpu.xmmreg[reg],LoadMd(eaa))) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTSI2SS(XMM_G(reg),LoadMd(eaa))) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 2A CVTSI2SD reg, r/m32 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_CVTSI2SD(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0]);
+					SSE2_CVTSI2SD(XMM_G(reg),cpu_regs.regs[rm & 7].dword[0]);
 				} else {
 					GetEAa;
-					SSE2_CVTSI2SD(fpu.xmmreg[reg],LoadMd(eaa));
+					SSE2_CVTSI2SD(XMM_G(reg),LoadMd(eaa));
 				}
 				break;
 			case MP_66:									/* 66 0F 2A CVTPI2PD reg, mm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_CVTPI2PD(fpu.xmmreg[reg],*reg_mmx[rm & 7]);
+					SSE2_CVTPI2PD(XMM_G(reg),*reg_mmx[rm & 7]);
 				} else {
 					GetEAa;
 					MMX_reg mmxsrc;
 					mmxsrc.q = SSE_LoadMq(eaa);
-					SSE2_CVTPI2PD(fpu.xmmreg[reg],mmxsrc);
+					SSE2_CVTPI2PD(XMM_G(reg),mmxsrc);
 				}
 				break;
 			default:
@@ -477,8 +483,8 @@
 				} else {
 					GetEAa;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
-					SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
-					SaveMq(eaa+8,fpu.xmmreg[reg].u64[1]);
+					SaveMq(eaa,XMM_G(reg).u64[0]);
+					SaveMq(eaa+8,XMM_G(reg).u64[1]);
 				}
 				break;
 			case MP_66:									/* 66 0F 2B MOVNTPD m128, reg */
@@ -488,8 +494,8 @@
 				{
 					GetEAa;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
-					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
-					SSE_SaveMq(eaa+8u,fpu.xmmreg[reg].u64[1]);
+					SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
+					SSE_SaveMq(eaa+8u,XMM_G(reg).u64[1]);
 				}
 				break;
 			default:
@@ -507,7 +513,7 @@
 				SSE_PROLOGUE();
 				EnterMMX();
 				if (rm >= 0xc0) {
-					if (SSE_CVTTPS2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTTPS2PI(*reg_mmx[reg],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -518,7 +524,7 @@
 			case MP_F3:									/* F3 0F 2C CVTTSS2SI reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_CVTTSS2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTTSS2SI(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -529,7 +535,7 @@
 			case MP_F2:									/* F2 0F 2C CVTTSD2SI reg32, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTTSD2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTTSD2SI(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -540,7 +546,7 @@
 			case MP_66:									/* 66 0F 2C CVTTPD2PI mm, xmm/m128 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTTPD2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTTPD2PI(*reg_mmx[reg],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -565,7 +571,7 @@
 				SSE_PROLOGUE();
 				EnterMMX();
 				if (rm >= 0xc0) {
-					if (SSE_CVTPS2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTPS2PI(*reg_mmx[reg],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -576,7 +582,7 @@
 			case MP_F3:									/* F3 0F 2D CVTSS2SI reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_CVTSS2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_CVTSS2SI(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -587,7 +593,7 @@
 			case MP_F2:									/* F2 0F 2D CVTSD2SI reg32, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTSD2SI(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTSD2SI(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -598,7 +604,7 @@
 			case MP_66:									/* 66 0F 2D CVTPD2PI mm, xmm/m128 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTPD2PI(*reg_mmx[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPD2PI(*reg_mmx[reg],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -622,23 +628,23 @@
 			case MP_NONE:									/* 0F 2E UCOMISS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_UCOMISS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_UCOMISS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_UCOMISS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_UCOMISS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 2E UCOMISD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_UCOMISD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_UCOMISD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_UCOMISD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_UCOMISD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -655,23 +661,23 @@
 			case MP_NONE:									/* 0F 2F COMISS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_COMISS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_COMISS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_COMISS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_COMISS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 2F COMISD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_COMISD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_COMISD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_COMISD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_COMISD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -689,7 +695,7 @@
 				if (rm < 0xc0) goto illegal_opcode;
 				SSE_PROLOGUE();
 				if (rm >= 0xc0)
-					SSE_MOVMSKPS(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
+					SSE_MOVMSKPS(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7));
 				else
 					goto illegal_opcode;
 				break;
@@ -697,7 +703,7 @@
 				if (rm < 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0)
-					SSE2_MOVMSKPD(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
+					SSE2_MOVMSKPD(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7));
 				else
 					goto illegal_opcode;
 				break;
@@ -715,49 +721,49 @@
 			case MP_NONE:									/* 0F 51 SQRTPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_SQRTPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_SQRTPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_SQRTPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_SQRTPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 51 SQRTSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_SQRTSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_SQRTSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_SQRTSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_SQRTSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 51 SQRTPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_SQRTPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_SQRTPD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_SQRTPD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_SQRTPD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 51 SQRTSD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_SQRTSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_SQRTSD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_SQRTSD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_SQRTSD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -774,25 +780,25 @@
 			case MP_NONE:									/* 0F 52 RSQRTPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_RSQRTPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_RSQRTPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_RSQRTPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_RSQRTPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 52 RSQRTSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_RSQRTSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_RSQRTSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_RSQRTSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_RSQRTSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -809,25 +815,25 @@
 			case MP_NONE:									/* 0F 53 RCPPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_RCPPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_RCPPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_RCPPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_RCPPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 53 RCPSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_RCPSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_RCPSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_RCPSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_RCPSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -844,27 +850,27 @@
 			case MP_NONE:									/* 0F 54 ANDPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_ANDPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_ANDPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_ANDPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_ANDPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 54 ANDPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_ANDPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE2_ANDPD(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE2_ANDPD(fpu.xmmreg[reg],xmmsrc);
+					SSE2_ANDPD(XMM_G(reg),xmmsrc);
 				}
 				break;
 			default:
@@ -881,27 +887,27 @@
 			case MP_NONE:									/* 0F 55 ANDNPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_ANDNPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_ANDNPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_ANDNPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_ANDNPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 55 ANDNPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_ANDNPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE2_ANDNPD(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE2_ANDNPD(fpu.xmmreg[reg],xmmsrc);
+					SSE2_ANDNPD(XMM_G(reg),xmmsrc);
 				}
 				break;
 			default:
@@ -918,27 +924,27 @@
 			case MP_NONE:									/* 0F 56 ORPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_ORPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_ORPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_ORPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_ORPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 56 ORPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_ORPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE2_ORPD(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE2_ORPD(fpu.xmmreg[reg],xmmsrc);
+					SSE2_ORPD(XMM_G(reg),xmmsrc);
 				}
 				break;
 			default:
@@ -955,27 +961,27 @@
 			case MP_NONE:									/* 0F 57 XORPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_XORPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_XORPS(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					SSE_XORPS(fpu.xmmreg[reg],xmmsrc);
+					SSE_XORPS(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_66:									/* 66 0F 57 XORPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_XORPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE2_XORPD(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					SSE2_XORPD(fpu.xmmreg[reg],xmmsrc);
+					SSE2_XORPD(XMM_G(reg),xmmsrc);
 				}
 				break;
 			default:
@@ -992,49 +998,49 @@
 			case MP_NONE:									/* 0F 58 ADDPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_ADDPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_ADDPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_ADDPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_ADDPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 58 ADDSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_ADDSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_ADDSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_ADDSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_ADDSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 58 ADDPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_ADDPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_ADDPD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_ADDPD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_ADDPD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 58 ADDSD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_ADDSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_ADDSD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_ADDSD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_ADDSD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1051,49 +1057,49 @@
 			case MP_NONE:									/* 0F 59 MULPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_MULPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_MULPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_MULPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_MULPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 59 MULSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_MULSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_MULSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_MULSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_MULSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 59 MULPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_MULPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_MULPD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_MULPD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_MULPD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 59 MULSD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_MULSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_MULSD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_MULSD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_MULSD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1110,47 +1116,47 @@
 			case MP_NONE:									/* 0F 5A CVTPS2PD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTPS2PD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPS2PD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_CVTPS2PD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPS2PD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5A CVTPD2PS reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTPD2PS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPD2PS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_CVTPD2PS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPD2PS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 5A CVTSD2SS reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTSD2SS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTSD2SS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_CVTSD2SS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTSD2SS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5A CVTSS2SD reg, xmm/m32 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTSS2SD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTSS2SD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE2_CVTSS2SD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTSS2SD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1167,40 +1173,40 @@
 			case MP_NONE:									/* 0F 5B CVTDQ2PS reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTDQ2PS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTDQ2PS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_CVTDQ2PS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTDQ2PS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5B CVTPS2DQ reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTPS2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPS2DQ(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_CVTPS2DQ(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPS2DQ(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5B CVTTPS2DQ reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTTPS2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTTPS2DQ(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_CVTTPS2DQ(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTTPS2DQ(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1217,49 +1223,49 @@
 			case MP_NONE:									/* 0F 5C SUBPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_SUBPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_SUBPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_SUBPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_SUBPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5C SUBSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_SUBSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_SUBSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_SUBSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_SUBSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5C SUBPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_SUBPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_SUBPD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_SUBPD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_SUBPD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 5C SUBSD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_SUBSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_SUBSD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_SUBSD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_SUBSD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1276,49 +1282,49 @@
 			case MP_NONE:									/* 0F 5D MINPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_MINPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_MINPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_MINPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_MINPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5D MINSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_MINSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_MINSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_MINSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_MINSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5D MINPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_MINPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_MINPD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_MINPD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_MINPD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 5D MINSD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_MINSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_MINSD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_MINSD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_MINSD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1335,49 +1341,49 @@
 			case MP_NONE:									/* 0F 5E DIVPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_DIVPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_DIVPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_DIVPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_DIVPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5E DIVSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_DIVSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_DIVSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_DIVSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_DIVSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5E DIVPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_DIVPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_DIVPD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_DIVPD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_DIVPD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 5E DIVSD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_DIVSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_DIVSD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_DIVSD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_DIVSD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1394,49 +1400,49 @@
 			case MP_NONE:									/* 0F 5F MAXPS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_MAXPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_MAXPS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
-					if (SSE_MAXPS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_MAXPS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F 5F MAXSS reg, r/m */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE_MAXSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE_MAXSS(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
-					if (SSE_MAXSS(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE_MAXSS(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F 5F MAXPD reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_MAXPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_MAXPD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_MAXPD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_MAXPD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F 5F MAXSD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_MAXSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_MAXSD(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					if (SSE2_MAXSD(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_MAXSD(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -1453,14 +1459,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x60,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x60,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x60,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x60,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1495,14 +1501,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x61,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x61,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x61,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x61,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1533,14 +1539,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x62,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x62,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x62,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x62,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1568,14 +1574,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x63,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x63,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x63,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x63,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1610,14 +1616,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x64,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x64,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x64,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x64,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1652,14 +1658,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x65,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x65,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x65,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x65,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1690,14 +1696,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x66,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x66,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x66,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x66,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1726,14 +1732,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x67,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x67,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x67,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x67,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1768,14 +1774,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x68,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x68,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x68,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x68,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1810,14 +1816,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x69,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x69,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x69,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x69,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1848,14 +1854,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x6A,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x6A,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x6A,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x6A,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1884,14 +1890,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x6B,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x6B,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x6B,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x6B,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -1920,14 +1926,14 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
-			SSE2_PINT(0x6C,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+			SSE2_PINT(0x6C,XMM_G(reg),XMM_E(rm & 7));
 		} else {
 			GetEAa;
 			XMM_Reg xmmsrc;
 			if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 			xmmsrc.u64[0] = SSE_LoadMq(eaa);
 			xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-			SSE2_PINT(0x6C,fpu.xmmreg[reg],xmmsrc);
+			SSE2_PINT(0x6C,XMM_G(reg),xmmsrc);
 		}
 		break;
 	}
@@ -1938,14 +1944,14 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
-			SSE2_PINT(0x6D,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+			SSE2_PINT(0x6D,XMM_G(reg),XMM_E(rm & 7));
 		} else {
 			GetEAa;
 			XMM_Reg xmmsrc;
 			if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 			xmmsrc.u64[0] = SSE_LoadMq(eaa);
 			xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-			SSE2_PINT(0x6D,fpu.xmmreg[reg],xmmsrc);
+			SSE2_PINT(0x6D,XMM_G(reg),xmmsrc);
 		}
 		break;
 	}
@@ -1958,12 +1964,12 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				fpu.xmmreg[reg].u64[0] = cpu_regs.regs[rm & 7].dword[0];
+				XMM_G(reg).u64[0] = cpu_regs.regs[rm & 7].dword[0];
 			} else {
 				GetEAa;
-				fpu.xmmreg[reg].u64[0] = LoadMd(eaa);
+				XMM_G(reg).u64[0] = LoadMd(eaa);
 			}
-			fpu.xmmreg[reg].u64[1] = 0;
+			XMM_G(reg).u64[1] = 0;
 			break;
 		}
 		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
@@ -1991,14 +1997,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				fpu.xmmreg[reg] = fpu.xmmreg[rm & 7];
+				XMM_G(reg) = XMM_E(rm & 7);
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (last_prefix == MP_66 && !SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				fpu.xmmreg[reg] = xmmsrc;
+				XMM_G(reg) = xmmsrc;
 			}
 			break;
 		}
@@ -2025,7 +2031,7 @@
 			const unsigned char reg = (rm >> 3) & 7;
 			XMM_Reg xmmsrc;
 			if (rm >= 0xc0) {
-				xmmsrc = fpu.xmmreg[rm & 7];
+				xmmsrc = XMM_E(rm & 7);
 			} else {
 				GetEAa;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
@@ -2033,9 +2039,9 @@
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
 			}
 			const uint8_t imm8 = Fetchb();
-			if (last_prefix == MP_66) SSE2_PSHUFD(fpu.xmmreg[reg],xmmsrc,imm8);
-			else if (last_prefix == MP_F2) SSE2_PSHUFLW(fpu.xmmreg[reg],xmmsrc,imm8);
-			else SSE2_PSHUFHW(fpu.xmmreg[reg],xmmsrc,imm8);
+			if (last_prefix == MP_66) SSE2_PSHUFD(XMM_G(reg),xmmsrc,imm8);
+			else if (last_prefix == MP_F2) SSE2_PSHUFLW(XMM_G(reg),xmmsrc,imm8);
+			else SSE2_PSHUFHW(XMM_G(reg),xmmsrc,imm8);
 			break;
 		}
 		if (MMX_CoprocessorException()) goto mmx_cr0_exception;
@@ -2068,7 +2074,7 @@
 			if (rm < 0xc0 || !((0x54u >> shiftop) & 1u)) goto illegal_opcode;
 			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			const uint8_t shiftn = Fetchb();
-			if (!SSE2_PSHIFTI(0x71,shiftop,fpu.xmmreg[rm & 7],shiftn)) goto illegal_opcode;
+			if (!SSE2_PSHIFTI(0x71,shiftop,XMM_E(rm & 7),shiftn)) goto illegal_opcode;
 			break;
 		}
 		GetRM;
@@ -2130,7 +2136,7 @@
 			if (rm < 0xc0 || !((0x54u >> shiftop) & 1u)) goto illegal_opcode;
 			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			const uint8_t shiftn = Fetchb();
-			if (!SSE2_PSHIFTI(0x72,shiftop,fpu.xmmreg[rm & 7],shiftn)) goto illegal_opcode;
+			if (!SSE2_PSHIFTI(0x72,shiftop,XMM_E(rm & 7),shiftn)) goto illegal_opcode;
 			break;
 		}
 		GetRM;
@@ -2184,7 +2190,7 @@
 			if (rm < 0xc0 || !((0xCCu >> shiftop) & 1u)) goto illegal_opcode;
 			if (MMX_CoprocessorException()) goto mmx_cr0_exception;	/* CR0.EM: #UD, CR0.TS: #NM */
 			const uint8_t shiftn = Fetchb();
-			if (!SSE2_PSHIFTI(0x73,shiftop,fpu.xmmreg[rm & 7],shiftn)) goto illegal_opcode;
+			if (!SSE2_PSHIFTI(0x73,shiftop,XMM_E(rm & 7),shiftn)) goto illegal_opcode;
 			break;
 		}
 		GetRM;
@@ -2220,14 +2226,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x74,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x74,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x74,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x74,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -2262,14 +2268,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x75,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x75,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x75,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x75,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -2300,14 +2306,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0x76,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0x76,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0x76,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0x76,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -2377,19 +2383,19 @@
 			const unsigned char reg = (rm >> 3) & 7;
 			if (last_prefix == MP_66) {
 				if (rm >= 0xc0) {
-					cpu_regs.regs[rm & 7].dword[0] = fpu.xmmreg[reg].u32[0];
+					cpu_regs.regs[rm & 7].dword[0] = XMM_G(reg).u32[0];
 				} else {
 					GetEAa;
-					SaveMd(eaa,fpu.xmmreg[reg].u32[0]);
+					SaveMd(eaa,XMM_G(reg).u32[0]);
 				}
 			} else {
 				if (rm >= 0xc0) {
-					fpu.xmmreg[reg].u64[0] = fpu.xmmreg[rm & 7].u64[0];
+					XMM_G(reg).u64[0] = XMM_E(rm & 7).u64[0];
 				} else {
 					GetEAa;
-					fpu.xmmreg[reg].u64[0] = SSE_LoadMq(eaa);
+					XMM_G(reg).u64[0] = SSE_LoadMq(eaa);
 				}
-				fpu.xmmreg[reg].u64[1] = 0;
+				XMM_G(reg).u64[1] = 0;
 			}
 			break;
 		}
@@ -2415,12 +2421,12 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				fpu.xmmreg[rm & 7] = fpu.xmmreg[reg];
+				XMM_E(rm & 7) = XMM_G(reg);
 			} else {
 				GetEAa;
 				if (last_prefix == MP_66 && !SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
-				SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
-				SSE_SaveMq(eaa+8u,fpu.xmmreg[reg].u64[1]);
+				SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
+				SSE_SaveMq(eaa+8u,XMM_G(reg).u64[1]);
 			}
 			break;
 		}
@@ -2537,7 +2543,7 @@
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
-					if (SSE_CMPPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf)) SSE_SIMD_EXCEPTION();
+					if (SSE_CMPPS(XMM_G(reg),XMM_E(rm & 7),cf)) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -2545,27 +2551,27 @@
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
-					if (SSE_CMPPS(fpu.xmmreg[reg],xmmsrc,cf)) SSE_SIMD_EXCEPTION();
+					if (SSE_CMPPS(XMM_G(reg),xmmsrc,cf)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F3:									/* F3 0F C2 CMPSS reg, r/m, imm8 */
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
-					if (SSE_CMPSS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf)) SSE_SIMD_EXCEPTION();
+					if (SSE_CMPSS(XMM_G(reg),XMM_E(rm & 7),cf)) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u32[0] = LoadMd(eaa);
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored (Pentium III) */
-					if (SSE_CMPSS(fpu.xmmreg[reg],xmmsrc,cf)) SSE_SIMD_EXCEPTION();
+					if (SSE_CMPSS(XMM_G(reg),xmmsrc,cf)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F C2 CMPPD reg, r/m, imm8 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored */
-					if (SSE2_CMPPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CMPPD(XMM_G(reg),XMM_E(rm & 7),cf)) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -2573,20 +2579,20 @@
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored */
-					if (SSE2_CMPPD(fpu.xmmreg[reg],xmmsrc,cf)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CMPPD(XMM_G(reg),xmmsrc,cf)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_F2:									/* F2 0F C2 CMPSD reg, xmm/m64, imm8 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored */
-					if (SSE2_CMPSD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],cf)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CMPSD(XMM_G(reg),XMM_E(rm & 7),cf)) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					cf = Fetchb() & 7u;	/* reserved bits 3-7 are ignored */
-					if (SSE2_CMPSD(fpu.xmmreg[reg],xmmsrc,cf)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CMPSD(XMM_G(reg),xmmsrc,cf)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -2630,12 +2636,12 @@
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
-					SSE_PINSRW(fpu.xmmreg[reg],cpu_regs.regs[rm & 7].dword[0],imm);
+					SSE_PINSRW(XMM_G(reg),cpu_regs.regs[rm & 7].dword[0],imm);
 				} else {
 					GetEAa;
 					src = LoadMw(eaa);
 					imm = Fetchb();
-					SSE_PINSRW(fpu.xmmreg[reg],src,imm);
+					SSE_PINSRW(XMM_G(reg),src,imm);
 				}
 				break;
 			default:
@@ -2666,7 +2672,7 @@
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
-					SSE_PEXTRW(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7],imm);
+					SSE_PEXTRW(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7),imm);
 				} else {
 					goto illegal_opcode;
 				}
@@ -2688,21 +2694,21 @@
 				SSE_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
-					SSE_SHUFPS(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],imm);
+					SSE_SHUFPS(XMM_G(reg),XMM_E(rm & 7),imm);
 				} else {
 					GetEAa;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = LoadMq(eaa);
 					xmmsrc.u64[1] = LoadMq(eaa+8u);
 					imm = Fetchb();
-					SSE_SHUFPS(fpu.xmmreg[reg],xmmsrc,imm);
+					SSE_SHUFPS(XMM_G(reg),xmmsrc,imm);
 				}
 				break;
 			case MP_66:									/* 66 0F C6 SHUFPD reg, r/m, imm8 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					imm = Fetchb();
-					SSE2_SHUFPD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7],imm);
+					SSE2_SHUFPD(XMM_G(reg),XMM_E(rm & 7),imm);
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
@@ -2710,7 +2716,7 @@
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
 					imm = Fetchb();
-					SSE2_SHUFPD(fpu.xmmreg[reg],xmmsrc,imm);
+					SSE2_SHUFPD(XMM_G(reg),xmmsrc,imm);
 				}
 				break;
 			default:
@@ -2727,14 +2733,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xD1,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xD1,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xD1,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xD1,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -2768,14 +2774,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xD2,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xD2,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xD2,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xD2,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -2807,14 +2813,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xD3,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xD3,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xD3,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xD3,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -2858,14 +2864,14 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
-			SSE2_PINT(0xD4,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+			SSE2_PINT(0xD4,XMM_G(reg),XMM_E(rm & 7));
 		} else {
 			GetEAa;
 			XMM_Reg xmmsrc;
 			if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 			xmmsrc.u64[0] = SSE_LoadMq(eaa);
 			xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-			SSE2_PINT(0xD4,fpu.xmmreg[reg],xmmsrc);
+			SSE2_PINT(0xD4,XMM_G(reg),xmmsrc);
 		}
 		break;
 	}
@@ -2878,14 +2884,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xD5,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xD5,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xD5,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xD5,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -2917,10 +2923,10 @@
 			if (MMX_CoprocessorException()) goto mmx_cr0_exception;
 			EnterMMX();
 			if (last_prefix == MP_F3) {
-				fpu.xmmreg[reg].u64[0] = reg_mmx[rm & 7]->q;
-				fpu.xmmreg[reg].u64[1] = 0;
+				XMM_G(reg).u64[0] = reg_mmx[rm & 7]->q;
+				XMM_G(reg).u64[1] = 0;
 			} else {
-				reg_mmx[reg]->q = fpu.xmmreg[rm & 7].u64[0];
+				reg_mmx[reg]->q = XMM_E(rm & 7).u64[0];
 				reg_mmx[reg]->fpu.e = 0xFFFF;
 			}
 			break;
@@ -2930,11 +2936,11 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
-			fpu.xmmreg[rm & 7].u64[0] = fpu.xmmreg[reg].u64[0];
-			fpu.xmmreg[rm & 7].u64[1] = 0;
+			XMM_E(rm & 7).u64[0] = XMM_G(reg).u64[0];
+			XMM_E(rm & 7).u64[1] = 0;
 		} else {
 			GetEAa;
-			SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
+			SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
 		}
 		break;
 	}
@@ -2957,7 +2963,7 @@
 				if (rm < 0xc0) goto illegal_opcode;
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0)
-					SSE_PMOVMSKB(cpu_regs.regs[reg].dword[0],fpu.xmmreg[rm & 7]);
+					SSE_PMOVMSKB(cpu_regs.regs[reg].dword[0],XMM_E(rm & 7));
 				else
 					goto illegal_opcode;
 				break;
@@ -2975,14 +2981,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xD8,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xD8,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xD8,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xD8,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3020,14 +3026,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xD9,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xD9,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xD9,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xD9,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3074,14 +3080,14 @@
 			case MP_66:									/* 66 0F DA PMINUB reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PMINUB(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PMINUB(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
-					SSE_PMINUB(fpu.xmmreg[reg],sxmm);
+					SSE_PMINUB(XMM_G(reg),sxmm);
 				}
 				break;
 			default:
@@ -3098,14 +3104,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xDB,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xDB,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xDB,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xDB,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3132,14 +3138,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xDC,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xDC,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xDC,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xDC,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3174,14 +3180,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xDD,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xDD,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xDD,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xDD,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3225,14 +3231,14 @@
 			case MP_66:									/* 66 0F DE PMAXUB reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PMAXUB(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PMAXUB(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg smmx;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					smmx.u64[0] = LoadMq(eaa);
 					smmx.u64[1] = LoadMq(eaa+8u);
-					SSE_PMAXUB(fpu.xmmreg[reg],smmx);
+					SSE_PMAXUB(XMM_G(reg),smmx);
 				}
 				break;
 			default:
@@ -3249,14 +3255,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xDF,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xDF,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xDF,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xDF,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3296,14 +3302,14 @@
 			case MP_66:									/* 66 0F E0 PAVGB reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PAVGB(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PAVGB(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg smmx;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					smmx.u64[0] = LoadMq(eaa);
 					smmx.u64[1] = LoadMq(eaa+8u);
-					SSE_PAVGB(fpu.xmmreg[reg],smmx);
+					SSE_PAVGB(XMM_G(reg),smmx);
 				}
 				break;
 
@@ -3321,14 +3327,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xE1,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xE1,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xE1,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xE1,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3366,14 +3372,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xE2,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xE2,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xE2,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xE2,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3420,14 +3426,14 @@
 			case MP_66:									/* 66 0F E3 PAVGW reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PAVGW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PAVGW(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg smmx;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					smmx.u64[0] = LoadMq(eaa);
 					smmx.u64[1] = LoadMq(eaa+8u);
-					SSE_PAVGW(fpu.xmmreg[reg],smmx);
+					SSE_PAVGW(XMM_G(reg),smmx);
 				}
 				break;
 			default:
@@ -3457,14 +3463,14 @@
 			case MP_66:									/* 66 0F E4 PMULHUW reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PMULHUW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PMULHUW(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
-					SSE_PMULHUW(fpu.xmmreg[reg],sxmm);
+					SSE_PMULHUW(XMM_G(reg),sxmm);
 				}
 				break;
 			default:
@@ -3481,14 +3487,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xE5,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xE5,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xE5,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xE5,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3523,38 +3529,38 @@
 			case MP_F3:									/* F3 0F E6 CVTDQ2PD reg, xmm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE2_CVTDQ2PD(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE2_CVTDQ2PD(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
-					SSE2_CVTDQ2PD(fpu.xmmreg[reg],xmmsrc);
+					SSE2_CVTDQ2PD(XMM_G(reg),xmmsrc);
 				}
 				break;
 			case MP_F2:									/* F2 0F E6 CVTPD2DQ reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTPD2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPD2DQ(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_CVTPD2DQ(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTPD2DQ(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			case MP_66:									/* 66 0F E6 CVTTPD2DQ reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					if (SSE2_CVTTPD2DQ(fpu.xmmreg[reg],fpu.xmmreg[rm & 7])) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTTPD2DQ(XMM_G(reg),XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
 					GetEAa;
 					XMM_Reg xmmsrc;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					xmmsrc.u64[0] = SSE_LoadMq(eaa);
 					xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-					if (SSE2_CVTTPD2DQ(fpu.xmmreg[reg],xmmsrc)) SSE_SIMD_EXCEPTION();
+					if (SSE2_CVTTPD2DQ(XMM_G(reg),xmmsrc)) SSE_SIMD_EXCEPTION();
 				}
 				break;
 			default:
@@ -3585,8 +3591,8 @@
 				{
 					GetEAa;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
-					SSE_SaveMq(eaa,fpu.xmmreg[reg].u64[0]);
-					SSE_SaveMq(eaa+8u,fpu.xmmreg[reg].u64[1]);
+					SSE_SaveMq(eaa,XMM_G(reg).u64[0]);
+					SSE_SaveMq(eaa+8u,XMM_G(reg).u64[1]);
 				}
 				break;
 			default:
@@ -3603,14 +3609,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xE8,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xE8,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xE8,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xE8,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3645,14 +3651,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xE9,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xE9,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xE9,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xE9,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3696,14 +3702,14 @@
 			case MP_66:									/* 66 0F EA PMINSW reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PMINSW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PMINSW(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
-					SSE_PMINSW(fpu.xmmreg[reg],sxmm);
+					SSE_PMINSW(XMM_G(reg),sxmm);
 				}
 				break;
 			default:
@@ -3720,14 +3726,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xEB,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xEB,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xEB,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xEB,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3754,14 +3760,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xEC,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xEC,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xEC,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xEC,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3796,14 +3802,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xED,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xED,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xED,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xED,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3847,14 +3853,14 @@
 			case MP_66:									/* 66 0F EE PMAXSW reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PMAXSW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PMAXSW(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
-					SSE_PMAXSW(fpu.xmmreg[reg],sxmm);
+					SSE_PMAXSW(XMM_G(reg),sxmm);
 				}
 				break;
 			default:
@@ -3871,14 +3877,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xEF,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xEF,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xEF,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xEF,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3905,14 +3911,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xF1,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xF1,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xF1,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xF1,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3946,14 +3952,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xF2,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xF2,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xF2,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xF2,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -3985,14 +3991,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xF3,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xF3,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xF3,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xF3,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -4036,14 +4042,14 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
-			SSE2_PINT(0xF4,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+			SSE2_PINT(0xF4,XMM_G(reg),XMM_E(rm & 7));
 		} else {
 			GetEAa;
 			XMM_Reg xmmsrc;
 			if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 			xmmsrc.u64[0] = SSE_LoadMq(eaa);
 			xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-			SSE2_PINT(0xF4,fpu.xmmreg[reg],xmmsrc);
+			SSE2_PINT(0xF4,XMM_G(reg),xmmsrc);
 		}
 		break;
 	}
@@ -4056,14 +4062,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xF5,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xF5,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xF5,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xF5,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -4117,14 +4123,14 @@
 			case MP_66:									/* 66 0F F6 PSADBW reg, r/m */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
-					SSE_PSADBW(fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+					SSE_PSADBW(XMM_G(reg),XMM_E(rm & 7));
 				} else {
 					GetEAa;
 					XMM_Reg sxmm;
 					if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 					sxmm.u64[0] = LoadMq(eaa);
 					sxmm.u64[1] = LoadMq(eaa+8u);
-					SSE_PSADBW(fpu.xmmreg[reg],sxmm);
+					SSE_PSADBW(XMM_G(reg),sxmm);
 				}
 				break;
 			default:
@@ -4168,8 +4174,8 @@
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
 					PhysPt aa = BaseDS + (reg_edi & AddrMaskTable[TEST_PREFIX_ADDR]);
-					const XMM_Reg &data = fpu.xmmreg[reg];
-					const XMM_Reg &msk = fpu.xmmreg[rm & 7];
+					const XMM_Reg &data = XMM_G(reg);
+					const XMM_Reg &msk = XMM_E(rm & 7);
 					for (unsigned int i=0;i < 16;i++) if (msk.u8[i] & 0x80) SaveMb(aa+i,data.u8[i]);
 				} else {
 					goto illegal_opcode;
@@ -4189,14 +4195,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xF8,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xF8,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xF8,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xF8,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -4231,14 +4237,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xF9,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xF9,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xF9,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xF9,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -4269,14 +4275,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xFA,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xFA,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xFA,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xFA,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -4320,14 +4326,14 @@
 		GetRM;
 		const unsigned char reg = (rm >> 3) & 7;
 		if (rm >= 0xc0) {
-			SSE2_PINT(0xFB,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+			SSE2_PINT(0xFB,XMM_G(reg),XMM_E(rm & 7));
 		} else {
 			GetEAa;
 			XMM_Reg xmmsrc;
 			if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 			xmmsrc.u64[0] = SSE_LoadMq(eaa);
 			xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-			SSE2_PINT(0xFB,fpu.xmmreg[reg],xmmsrc);
+			SSE2_PINT(0xFB,XMM_G(reg),xmmsrc);
 		}
 		break;
 	}
@@ -4340,14 +4346,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xFC,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xFC,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xFC,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xFC,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -4382,14 +4388,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xFD,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xFD,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xFD,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xFD,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}
@@ -4420,14 +4426,14 @@
 			GetRM;
 			const unsigned char reg = (rm >> 3) & 7;
 			if (rm >= 0xc0) {
-				SSE2_PINT(0xFE,fpu.xmmreg[reg],fpu.xmmreg[rm & 7]);
+				SSE2_PINT(0xFE,XMM_G(reg),XMM_E(rm & 7));
 			} else {
 				GetEAa;
 				XMM_Reg xmmsrc;
 				if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
 				xmmsrc.u64[0] = SSE_LoadMq(eaa);
 				xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
-				SSE2_PINT(0xFE,fpu.xmmreg[reg],xmmsrc);
+				SSE2_PINT(0xFE,XMM_G(reg),xmmsrc);
 			}
 			break;
 		}

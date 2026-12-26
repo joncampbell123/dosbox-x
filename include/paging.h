@@ -255,6 +255,8 @@ Bitu PAGING_GetDirBase(void);
 void PAGING_SetDirBase(Bitu cr3);
 bool PAGING_CheckPDPTEs(uint32_t cr3);	/* false: MOV to a control register, or a task switch, is #GP */
 void PAGING_LoadPDPTEs(void);		/* from memory at CR3 */
+uint64_t PAGING_ReadEntry64(const PhysPt64 addr);
+void PAGING_WriteEntry(const PhysPt64 addr,const uint32_t low);	/* the low half: accessed, dirty */
 bool PAGING_LongTranslate(const uint64_t lin,uint64_t &phys);	/* long mode, see cpu_state.h */
 bool PAGING_GetEntries(LinearPt lin_addr,uint64_t &dir,uint64_t &table,bool &large);
 void PAGING_InitTLB(void);

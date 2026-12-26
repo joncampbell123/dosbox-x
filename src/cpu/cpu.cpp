@@ -188,6 +188,10 @@ static inline uint32_t CPU_CR4Mask(void) {
 	}
 }
 
+uint32_t CPU_GetCR4Mask(void) {
+	return CPU_CR4Mask();
+}
+
 static inline bool CPU_VME_Active(void) {
 	return (cpu.cr4 & 1u) && CPU_HasVME();
 }
@@ -1621,7 +1625,7 @@ void CPU_DebugIOAccess(const uint32_t port,const uint32_t size) {
 	}
 }
 
-static bool CPU_IsTrapDecoder(void) {
+bool CPU_IsTrapDecoder(void) {
 	return cpudecoder == &CPU_Core_Normal_Trap_Run || cpudecoder == &CPU_Core_Simple_Trap_Run
 #if C_DYNAMIC_X86
 		|| cpudecoder == &CPU_Core_Dyn_X86_Trap_Run
@@ -1633,6 +1637,9 @@ static bool CPU_IsTrapDecoder(void) {
 }
 
 Bits CPU_Debug_Run(void) {
+	/* the 64-bit core does it itself */
+	if (cpudecoder == &CPU_Core_Long_Run)
+		return (*cpudecoder)();
 #if C_KVM
 	if (cpudecoder == &CPU_Core_KVM_Run)
 		return (*cpudecoder)();
@@ -1945,10 +1952,14 @@ int32_t (*CPU_CyclesFloorHook)(void) = NULL;
 void CPU_Interrupt(Bitu num,Bitu type,uint32_t oldeip) {
 	CPU_SyncRegisters();
 	if (GCC_UNLIKELY(cpu_long.active)) {
-		/* only from the PIC, or an NMI: exceptions and INT n stay in the vCPU */
+		/* only from the PIC, or an NMI: exceptions and INT n stay in the 64-bit core or the vCPU */
 #if C_KVM
-		KVM_LongInterrupt((uint8_t)num);
+		if (cpudecoder != &CPU_Core_Long_Run) {
+			KVM_LongInterrupt((uint8_t)num);
+			return;
+		}
 #endif
+		CPU_LongInterrupt((uint8_t)num);
 		return;
 	}
     if (num == EXCEPTION_DB && (type&CPU_INT_EXCEPTION) == 0) {
@@ -3638,8 +3649,10 @@ bool CPU_WRITE_CRX(Bitu cr,Bitu value) {
 	if (enter_long && !do_pae) return CPU_PrepareException(EXCEPTION_GP,0);
 	CPU_SET_CRX(cr,value);
 	if (GCC_UNLIKELY(enter_long)) {
-		/* the KVM core lets an emulated core run the guest at times: it goes on from here, so end the time slice */
+		/* The 64-bit core goes on from here, or the KVM core, which lets an emulated core run the guest at times: end the
+		 * time slice */
 		CPU_EnterLongMode();
+		CPU_LongCheckCore();
 		CPU_CycleLeft += CPU_Cycles;
 		CPU_Cycles = 0;
 	}
@@ -4451,7 +4464,7 @@ Bits HLT_Decode(void) {
 }
 
 bool CPU_IsHLTed(void) {
-	return (cpudecoder == &HLT_Decode);
+	return cpudecoder == &HLT_Decode || (cpu_long.active & CPU_LONG_HALTED) != 0;
 }
 
 /* A reset requested by a port write (keyboard controller, port 92h, PC-98 port F0h) while a dynamic core
@@ -5220,10 +5233,7 @@ public:
 		CPU_CycleDown=section->Get_int("cycledown");
 		std::string core(section->Get_string("core"));
 		CPU_SyncRegisters();
-		if (cpu_long.active && core != "kvm") {
-			LOG_MSG("CPU: the guest runs in 64-bit mode, which only the KVM core has: it stays core=kvm");
-			core = "kvm";
-		}
+		if (cpu_long.active) CPU_SyncState(); /* the next core may be another one */
 		cpudecoder=&CPU_Core_Normal_Run;
 		safe_strncpy(core_mode,core.c_str(),15);
 #if C_KVM
@@ -5663,7 +5673,7 @@ public:
 			lmsw_allow_clear_pe_bit = false;
 		}
 
-		CPU_HasLongMode = false; /* the KVM core sets it */
+		CPU_HasLongMode = CPU_CanHaveLongMode() || cpu_long.active; /* the KVM core clears it if the host has none */
 #if C_KVM
 		/* core=kvm: the KVM core when it can run here, otherwise the core the CPU type
 		 * selected above (normally the normal core), saying why */
@@ -5676,7 +5686,11 @@ public:
 					"(set [cpu] callback int3 prefix=true, or start DOSBox-X with core=kvm)";
 			else if (CPU_ArchitectureType < CPU_ARCHTYPE_386)
 				reason = "it needs cputype 386 or later";
-			else if (KVM_CoreInit(reason)) {
+			else if (KVM_CoreInit(reason) && cpu_long.active && !CPU_HasLongMode) {
+				reason = "the guest runs in 64-bit mode, which the host does not have for guests";
+				CPU_HasLongMode = true;
+			}
+			else if (reason.empty()) {
 				cpudecoder=&CPU_Core_KVM_Run;
 				strcpy(core_mode,"kvm");
 				LOG_MSG("CPU: using the KVM core (experimental)");
@@ -5703,6 +5717,7 @@ public:
 				LOG_MSG("CPU: core=kvm is not used: %s. Using the %s core.",reason.c_str(),
 					cpudecoder == &CPU_Core_Normal_Run ? "normal" : "emulated");
 				strcpy(core_mode,"normal");
+				CPU_HasLongMode = CPU_CanHaveLongMode() || cpu_long.active;
 			}
 
 			menu_update_core(); /* the core is chosen after the menu was updated above */
@@ -5713,6 +5728,7 @@ public:
 		else GFX_SetTitle((int32_t)CPU_CycleMax,-1,-1,false);
 		// savestate support
 		cpu.hlt.old_decoder=cpudecoder;
+		if (cpu_long.active) CPU_LongCheckCore();
 		return true;
 	}
 	~CPU(){ /* empty */};
@@ -5864,6 +5880,7 @@ uint16_t CPU_FindDecoderType( CPU_Decoder *decoder )
 
 	decoder_idx = 0xffff;
 
+	CPU_Decoder * const cpudecoder = CPU_LongOuterCore(); /* the 64-bit core is not one of them, see "CPU_SystemLong" */
 
 	if(0) {}
 	else if( cpudecoder == &CPU_Core_Normal_Run ) decoder_idx = 0;
@@ -6379,6 +6396,14 @@ static bool CPU_P4_WriteMSR(const CPU_P4MSR &m,uint64_t &reg,uint64_t v) {
 	return true;
 }
 
+/* where EFER, STAR and the MSRs of the table are, for the 64-bit core. do_nxe has EFER.NXE and cpu_long.active EFER.LMA */
+uint64_t *CPU_K8_MSRPointer(const uint32_t index) {
+	const CPU_P4MSR *m;
+	if (index == 0xC0000080) return &k6_msr.efer;
+	if (index == 0xC0000081) return &k6_msr.star;
+	return CPU_P4_MSR(index,m);
+}
+
 /* the MSRs of the Opteron that the CPU itself uses, for moving the state between the cores */
 bool CPU_K8_GetState(uint64_t (&v)[5],uint32_t &efer) {
 	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };
@@ -6493,8 +6518,8 @@ bool CPU_CanHaveLongMode(void) {
 	return CPU_IsOpteron() && enable_msr && CPU_HasPAE();
 }
 
-/* EFER, STAR and the bases of FS and GS of the Opteron: 1 done, 0 not one of them, -1 #GP. Only the KVM core has long
- * mode, EFER.LME is one of the bits that do not exist on the others. */
+/* EFER, STAR and the bases of FS and GS of the Opteron: 1 done, 0 not one of them, -1 #GP. EFER.LME is one of the bits that
+ * do not exist without long mode. */
 static int CPU_K8_AccessMSR(const uint32_t index,uint64_t &v,const bool write) {
 	if (!CPU_IsOpteron()) return 0;
 	switch (index) {
@@ -6503,8 +6528,8 @@ static int CPU_K8_AccessMSR(const uint32_t index,uint64_t &v,const bool write) {
 			else {
 				if ((v & 0x100u) && !CPU_HasLongMode) {
 					static bool told = false;
-					if (!told) LOG_MSG("CPU: the guest tried to switch to 64-bit mode (long mode). This needs cputype=opteron "
-						"and core=kvm on a host that has it, the emulated CPU cores do not have it. It gets a general protection fault.");
+					if (!told) LOG_MSG("CPU: the guest tried to switch to 64-bit mode (long mode), which %s. It gets a general protection fault.",
+						CPU_CanHaveLongMode() ? "the host does not have for core=kvm" : "needs the setting \"enable pae\"");
 					told = true;
 				}
 				/* LMA (bit 10) is read-only, a write may have it as it is */
@@ -6957,7 +6982,8 @@ void setBytes(std::istream& stream) override
 
 
 
-
+    // the 64-bit core is chosen again when "CPU_SystemLong" is loaded
+    if( cpudecoder == &CPU_Core_Long_Run ) cpudecoder = CPU_LongOuterCore();
 
     decoder_old = CPU_FindDecoderType( cpudecoder );
 
@@ -7179,6 +7205,13 @@ SerializeCPULong() : SerializeGlobalPOD("CPU_SystemLong")
 }
 
 bool optional() const override { return true; }
+
+private:
+void setBytes(std::istream& stream) override
+{
+    SerializeGlobalPOD::setBytes(stream);
+    if (cpu_long.active) CPU_LongCheckCore();
+}
 } dummy_long;
 
 /* the MSRs of the Pentium 4; states saved before they existed do not have them */

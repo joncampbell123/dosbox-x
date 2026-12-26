@@ -3519,8 +3519,9 @@ void DOSBOX_SetupConfigSections(void) {
             "the core setting has no effect on it. \"v30\" is the NEC V30, which runs the same instructions on the 16-bit bus\n"
             "of the 8086. In PC-98 mode the BIOS and port 42h report a V30 with either of them.\n"
             "\"k6\" and \"k6_2\" are the AMD K6 and K6-2: a Pentium MMX with SYSCALL, and 3DNow! in the K6-2.\n"
-            "\"opteron\" is the first AMD Opteron: SSE2, 3DNow! with its extensions, SYSCALL and NX. Its 64-bit mode is there\n"
-            "with core=kvm only, on a host that has it.");
+            "\"opteron\" is the first AMD Opteron: SSE2, 3DNow! with its extensions, SYSCALL and NX, and the 64-bit mode.\n"
+            "In 64-bit mode an interpreter of its own runs the guest with any core setting but kvm, which needs a host with\n"
+            "that mode and is much faster.");
     Pstring->SetBasic(true);
 
     Pmulti_remain = secprop->Add_multiremain("cycles",Property::Changeable::Always," ");

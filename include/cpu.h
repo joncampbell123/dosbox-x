@@ -225,6 +225,9 @@ void CPU_DebugIOAccess(const uint32_t port,const uint32_t size);
 bool CPU_RDMSR(void);
 bool CPU_WRMSR(void);
 bool CPU_RDPMC(void);
+uint32_t CPU_GetCR4Mask(void);				/* the bits of CR4 that this CPU type has */
+uint64_t *CPU_K8_MSRPointer(const uint32_t index);	/* cputype=opteron, NULL: not one of the MSRs that are just stored */
+bool CPU_IsTrapDecoder(void);
 bool CPU_HasSYSCALL(void);
 bool CPU_SYSCALL(const uint32_t next_eip);
 int CPU_SYSRET(void);

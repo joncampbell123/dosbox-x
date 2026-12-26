@@ -335,6 +335,10 @@ bool PAGING_LongTranslate(const uint64_t lin,uint64_t &phys) {
 	return false;
 }
 
+/* page table entries, for the 64-bit core */
+uint64_t PAGING_ReadEntry64(const PhysPt64 addr) { return PT_Read64(addr); }
+void PAGING_WriteEntry(const PhysPt64 addr,const uint32_t low) { PT_Write(addr,low); }
+
 /* The physical page in an entry. addr is where the entry comes from. */
 /* bits 32 and up of a physical address: the CPU types with PAE have 36 bits, the Opteron 40 */
 static INLINE uint32_t PhysHighMask(void) {

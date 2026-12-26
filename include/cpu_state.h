@@ -21,6 +21,7 @@
 
 #include <stdint.h>
 #include <string>
+#include "cpu.h"
 
 /* The complete architectural state of the emulated x86 CPU, in a form that does not depend on
  * how DOSBox-X keeps it, for moving the state between the emulated CPU cores and a hardware
@@ -83,7 +84,7 @@ struct CPU_FullState {
 	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base;
 };
 
-/* What the CPU state has in long mode (cputype=opteron, core=kvm) and the rest of DOSBox-X cannot hold. While 'active' is
+/* What the CPU state has in long mode (cputype=opteron) and the rest of DOSBox-X cannot hold. While 'active' is
  * set, this is the state that counts: the registers, segments and tables are here in their full size, and the 32-bit ones
  * (CPU_FullState and what it is made from) are the low halves, for reading only. Compatibility mode is long mode too. */
 struct CPU_LongSegment {
@@ -97,7 +98,7 @@ struct CPU_LongSegment {
 };
 
 struct CPU_LongState {
-	uint64_t	active;		/* EFER.LMA */
+	uint64_t	active;		/* bit 0: EFER.LMA, bit 1: CPU_LONG_HALTED */
 	uint64_t	reg[16];	/* RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8-R15 */
 	uint64_t	rip,rflags;
 	CPU_LongSegment	seg[6];		/* indexed by SegNames */
@@ -110,13 +111,24 @@ struct CPU_LongState {
 	uint8_t		xmm[8][16];	/* XMM8-XMM15. These stay when the CPU leaves long mode */
 };
 extern CPU_LongState cpu_long;
+#define CPU_LONG_HALTED	2u		/* the 64-bit core waits for an interrupt after HLT */
 
-/* Long mode can be used: cputype=opteron on core=kvm, and the host has it. The guest sees it in CPUID then */
+/* Long mode can be used: cputype=opteron, and with core=kvm the host has it. The guest sees it in CPUID then */
 extern bool CPU_HasLongMode;
 bool CPU_CanHaveLongMode(void);		/* the CPU type and the settings allow it */
 
 /* The guest switched paging on with EFER.LME set while DOSBox-X ran it: the state as it is, but in long mode */
 void CPU_EnterLongMode(void);
+/* The guest switched paging off in compatibility mode: back to 32-bit protected mode. Without the decoder */
+void CPU_LeaveLongMode(void);
+
+/* The 64-bit core (core_long.cpp). cpudecoder is this while the guest is in long mode, whatever [cpu] core selects, except
+ * with the KVM core. */
+Bits CPU_Core_Long_Run(void);
+void CPU_LongStep(void);			/* one instruction, for the KVM core. The state has to be here (CPU_SyncState()) */
+void CPU_LongInterrupt(uint8_t num);		/* from the PIC, or an NMI */
+CPU_Decoder *CPU_LongOuterCore(void);		/* cpudecoder, or what it is outside of long mode */
+void CPU_LongCheckCore(void);			/* in long mode: make cpudecoder the 64-bit core, if it is not the KVM core */
 
 void CPU_GetFullState(CPU_FullState &state);
 void CPU_SetFullState(const CPU_FullState &state);
