@@ -234,17 +234,19 @@ src/tools/cputest.
     core_v20.cpp needs one of its own.
   - The 16-bit bus: a word at an even address takes one bus cycle.
   - PC-98 machines with an 80286 or 386 and a V30 switch between them with port F0h bit 0.
-- [ ] Boot PC-88 games with cputype=v20 and a PC-98 machine type (user, 2026-12-25). Works with a ROM file.
+- [ ] Boot PC-88 games with cputype=v20 and a PC-98 machine type (user, 2026-12-25). Works; games that need BASIC want a ROM file.
   - The 8080 mode of the V20 is not enough: games use Z80 instructions. So BOOT starts a PC-8801 of its own
     (core_z80.cpp, pc88.cpp, connected by pc88_dosbox.cpp), and the x86 CPU stands still.
   - Tested with the first disk of 969 game archives in src/tools/pc88test, V2 mode, 45 seconds, no key pressed: 870 show
     something of their own, 38 only the BASIC screen, 60 nothing, one has no image. Of these 98, most are still
     loading, are not the first disk of the game, or need V1 or N mode or a key. Not explained: about ten that are
     blank in all modes (Chikyuu Boueigun, 1986, jumps into data), Godzilla and Holy Grail (back to BASIC).
-  - [ ] Replacements for the ROMs, so that no file is needed, as for N88-BASIC(86). Boot sectors call the ROM at
-    fixed addresses, most often 37D2h, 37C9h, 3847h (disk unit), 369Ah, 6F6Bh, 428Bh, 3E0Dh (screen); code that
-    games load into the disk unit calls its ROM too (02D5h, 06D9h, 0196h, 035Bh, 0375h, 06CCh, 029Ah).
-    Games written in BASIC need the whole interpreter.
+  - [x] Replacements for the ROMs, so that no file is needed (2026-12-26). See src/tools/pc88rom/README.md: about 450
+    of 968 disks go the same way as with the real ROMs, 482 end with the message that they need BASIC.
+  - [ ] N88-BASIC for them: an interpreter for the Z80 side. The boot sector of these disks loads DISK BASIC code
+    that patches the ROM's hooks (ECBBh-EE0Dh) and calls into the interpreter (4FA9h first), so the addresses of the
+    real ROM matter, not only the language. Survey first what the disks call. N-BASIC (N mode) is wanted by about 12.
+  - [ ] Smaller things missing in the ROMs: calls into the extension ROMs through 3AB4h (sound BIOS, 16 disks), 392Dh.
   - [ ] Sound board II (YM2608 at ports 44h-47h, or A8h-ADh): its rhythm sounds need the samples.
   - [ ] Not there: wait states and the 8 MHz mode of the later models, 2HD disks (PC-8801MH/MA), the debugger
     shows the x86 CPU, FORMAT only clears the sectors that the image has.
