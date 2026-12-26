@@ -226,12 +226,14 @@ src/tools/cputest.
   - 286: no INT 13 for an instruction longer than 10 bytes; a shift by a masked count of 0 and an ESC without an FPU do
     not check a word at FFFFh; a few cases of ENTER; the division bug of the 286 (4 tests of F6.7).
   - Not compared: timing, bus cycles, the trap and interrupt sets, 286 protected mode, a real 80186.
-- [ ] cputype=v30, if the V30 (uPD70116) differs from the V20 in any way (user, 2026-12-25).
-  - NEC's manual covers both with one instruction set. Known differences: the 16-bit bus (word accesses at
-    even addresses take one bus cycle), and a prefetch queue of 6 bytes instead of 4, which programs can
-    detect with self-modifying code. Neither shows without the emulation of the queue and of the time of
-    the instructions, so look for others first (the undefined flags, for example).
-  - It is the CPU of many PC-98 machines: what the PC-98 BIOS and its CPU flags report for a V30.
+- [x] cputype=v30, 2026-12-25: the core of the V20 under its own name. NEC's manual covers both with one instruction
+  set, and no test suite recorded from a V30 was found. In PC-98 mode both report a V30 in 0000:0501h bit 6 and port
+  42h bit 1. What a real V30 has and DOSBox-X does not:
+  - A prefetch queue of 6 bytes (V20: 4), which programs can find with self-modifying code. As with the 8086, that
+    would be cputype=v20_prefetch and v30_prefetch; the queue of core_prefetch.cpp works in units of 4 bytes, so
+    core_v20.cpp needs one of its own.
+  - The 16-bit bus: a word at an even address takes one bus cycle.
+  - PC-98 machines with an 80286 or 386 and a V30 switch between them with port F0h bit 0.
 - [ ] Boot PC-88 games with cputype=v20 and a PC-98 machine type (user, 2026-12-25).
   - The 8080 mode of the V20 is not enough: the PC-8801 has a Z80 compatible CPU (uPD780C-1, later
     uPD70008), and its games use Z80 instructions (JR, DJNZ, LDIR, EX, IX/IY, bit operations), which the V20
@@ -241,12 +243,17 @@ src/tools/cputest.
   - So it needs a Z80 core (perhaps from the 8080 decoder of core_v20.cpp) and the hardware of the
     PC-8801: its ROMs, text and graphics video, keyboard, YM2203/YM2608 at its ports and the disk
     subsystem, which has a Z80 of its own. Closest to that: a machine type for the PC-98DO or a PC-8801.
-- [ ] AMD K6 and K6-2 cputypes, the K6-2 with 3DNow!.
-  - K6: MMX, no CMOV, AMD's CPUID (vendor, extended leaves 80000000h and up). K6-2: 3DNow! (0F 0F
-    with the opcode in the last byte), FEMMS, PREFETCH/PREFETCHW, SYSCALL/SYSRET.
-  - The AMD MSRs (EFER, STAR, WHCR and the later ones of the K6-2).
-  - core=kvm: current AMD CPUs have no 3DNow! any more, so it raises #UD there and has to be emulated.
-  - Windows 95 has a known problem with a fast K6-2 (AMDK6UPD.EXE, see KVM-TODO.md).
+- [x] AMD K6 and K6-2 cputypes (k6, k6_2), the K6-2 with 3DNow! (2026-12-25). See 3DNOW and K6SYS in
+  src/tools/cputest. Windows 95, 98 and ME start with k6_2 on KVM, Windows 98 on both dynamic cores, XP Setup on
+  KVM and dynamic_x86; a Win32 3DNow! program gets the right results. Windows 2000 with k6 on KVM was still
+  starting after 95 s, about as far as with pentium_mmx. Not done or not known:
+  - The tables of PFRCP and PFRSQRT are not documented. DOSBox-X's estimates are the correctly rounded values (14
+    and 15 bits); the results after the Newton steps match AMD's documented accuracy.
+  - The undefined flags of a real K6 (after shifts, multiplications...): as for the other non-Pentium types.
+  - dynamic_rec leaves 3DNow! (and MMX) to the normal core.
+  - KVM: see KVM-TODO.md.
+  - Changing cputype while DOSBox-X runs ends core=kvm (the kernel does not take another CPUID after the vCPU
+    ran). True for all types; the vCPU would have to be created again.
 - [ ] AMD Opteron emulation, including 64-bit long mode.
   - Long mode: 64-bit registers and R8-R15, XMM8-XMM15, REX prefixes, RIP-relative addressing, 4-level
     paging with NX, 64-bit IDT and TSS (IST), compatibility mode, SYSCALL/SYSRET with SWAPGS, EFER,

@@ -859,6 +859,16 @@ throttles the guest by duty cycle.
   350 MHz and up (AMDK6UPD.EXE replaces NDIS.VXD) and the unofficial FIX95CPU (patches both
   drivers) apply to guests under KVM too. Nothing to fix in DOSBox-X: slowing LOOP down is
   not something KVM can do.
+- **3DNow! (cputype=k6_2, 2026-12-25):** current CPUs raise #UD for it, which goes to the guest without an exit.
+  So a hardware breakpoint sits on the guest's #UD handler (up to 4 handlers are remembered, looked up in
+  the IDT before each KVM_RUN). If the instruction was a 3DNow! one, the exception is undone and the normal
+  core runs it and what follows, 400 instructions at a time while there is more 3DNow!. Limits: a guest that loads another
+  IDT and runs 3DNow! without an exit in between (1 ms at most) gets the #UD; only debug registers the guest
+  does not use are available.
+- **The FPU state goes through KVM_GET_XSAVE and KVM_SET_XSAVE (2026-12-25).** KVM_GET_FPU and KVM_SET_FPU have no
+  MXCSR and ignore the XSAVE header: parts with initial values were read as old values, and writes to them
+  were lost. States saved before have MXCSR 0; loading takes 1F80h instead. Also, an EFER set with KVM_SET_MSRS
+  has to go into kvm_run's sregs too, or the next KVM_RUN sets the old one again.
 - **NMI** is not passed on.
 - **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
   of CacheBlocks" partway through the test, also with the build from before this session; the
