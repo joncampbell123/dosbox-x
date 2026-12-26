@@ -1538,10 +1538,11 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 - [x] Windows XP and 2000 crashed or stood still after their state was loaded in a new session, 2026-12-25. Two
   causes: the disk image was opened again as a FAT drive, which fails with NTFS, and the guest had no disk; and the
   S3's linear framebuffer and registers were not mapped until the guest wrote to CR58-CR5A. Test:
-  src/tools/statedisk. Windows XP on kvm, dynamic_x86 and dynamic_rec, chkdsk after loading finds no errors. Windows 2000 was not tested again. Open:
-  - A state loaded with a disk image that was changed after saving (the guest ran on, also in the same session) can
-    damage the file system in the image, and nothing warns about it. Save the time of the last write to the image?
-  - If the image file is gone and no copy is mounted, only the log says so. Refuse to load the state?
+  src/tools/statedisk. Windows XP on kvm, dynamic_x86 and dynamic_rec, chkdsk after loading finds no
+  errors. Windows 2000 was not tested again. A state only fits the disk image as it was when saved: DOSBox-X asks
+  before loading if the image was changed after that or is missing (entry "Disk_Images" of the state: time of the last
+  write, and a write counter for the same session). Only hard disk images; for floppies and VHD parents it does not
+  look. Open:
   - Drive letters in DOS (Drives[]) whose image file is gone are still dropped with only a message in the log.
   - A state saved during a ViRGE image transfer loses the rest of the transfer.
 
