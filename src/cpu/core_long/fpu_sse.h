@@ -36,9 +36,10 @@ unsigned int OperandSizeX87(const unsigned int esc,const unsigned int n,bool &st
 	static const uint8_t size[8][8] = {
 		{ 4,4,4,4,4,4,4,4 },{ 4,0,4,4,28,2,28,2 },{ 4,4,4,4,4,4,4,4 },{ 4,0,4,4,0,10,0,10 },
 		{ 8,8,8,8,8,8,8,8 },{ 8,0,8,8,108,0,108,2 },{ 2,2,2,2,2,2,2,2 },{ 2,0,2,2,10,8,10,8 } };
-	static const uint8_t stores[8] = { 0,0xCC,0,0x8C,0,0xCC,0,0xCC };
+	static const uint8_t stores[8] = { 0,0xCC,0,0x8E,0,0xCE,0,0xCE };
 	store = (stores[esc] >> n) & 1u;
 	unsigned int s = size[esc][n];
+	if (n == 1 && (esc == 3 || esc == 5 || esc == 7) && CPU_HasFISTTP()) return esc == 3 ? 4 : esc == 5 ? 8 : 2;
 	if (m.pre.os == 2 && s == 28) s = 14;
 	if (m.pre.os == 2 && s == 108) s = 94;
 	return s;
@@ -333,6 +334,7 @@ inline uint64_t MediaOffset(const uint64_t off) {
 #undef LoadMd
 #undef LoadMq
 #undef SaveMb
+#undef SaveMw
 #undef SaveMd
 #undef SaveMq
 #undef SSE_LoadMq
@@ -347,6 +349,7 @@ inline uint64_t MediaOffset(const uint64_t off) {
 #define LoadMd(off)		Read<uint32_t>(m.ea_seg,MediaOffset(off))
 #define LoadMq(off)		Read<uint64_t>(m.ea_seg,MediaOffset(off))
 #define SaveMb(off,val)		Write<uint8_t>(m.ea_seg,MediaOffset(off),(uint8_t)(val))
+#define SaveMw(off,val)		Write<uint16_t>(m.ea_seg,MediaOffset(off),(uint16_t)(val))
 #define SaveMd(off,val)		Write<uint32_t>(m.ea_seg,MediaOffset(off),(uint32_t)(val))
 #define SaveMq(off,val)		Write<uint64_t>(m.ea_seg,MediaOffset(off),(uint64_t)(val))
 #define SSE_LoadMq		LoadMq
@@ -358,14 +361,32 @@ inline uint64_t MediaOffset(const uint64_t off) {
 #define TEST_PREFIX_ADDR	1
 #define XMM_G(i)		Xmm(((void)(i),m.reg))
 #define XMM_E(i)		Xmm(((void)(i),m.rm))
+#define MEDIA_ADDRESS		uint64_t
+#define MEDIA_OPCODE3()	op3
+#define MEDIA_IMMEDIATE()	Fetchb()
+#define MEDIA_SIZE()		m.pre.os
+#define MEDIA_GET_E(v,size)	WITH_SIZE(size,(v) = Reg<T>(m.rm))
+#define MEDIA_SET_E(v,size)	SetReg(m.rm,(size) == 8 ? (uint64_t)(v) : (uint64_t)(uint32_t)(v))
+#define MEDIA_G32()		((uint32_t)R()[m.reg])
+#define MEDIA_SET_G(v,size)	do { if ((size) == 2) SetReg(m.reg,(uint16_t)(v)); else SetReg(m.reg,(uint32_t)(v)); } while (0)
+#define MEDIA_LENGTH(n,r)	(m.pre.os == 8 ? R()[n] : (uint64_t)(int64_t)(int32_t)R()[n])
+#define MEDIA_SET_ECX(v)	SetReg(RCX,(uint32_t)(v))
+#define MEDIA_SET_FLAGS(f)	SetFlagBits(FLAGS_ARITH,(f))
 
 const uint32_t AddrMaskTable[2] = { 0x0000ffffu,0xffffffffu };
 
-inline bool HasImm8(const uint8_t op) { return (op >= 0x70 && op <= 0x73) || op == 0xC2 || op == 0xC6 || op == 0x0F; }
+inline bool HasImm8(const uint8_t op) { return (op >= 0x70 && op <= 0x73) || op == 0xC2 || op == 0xC6 || op == 0x0F || op == 0x3A; }
 
 void SSE(const uint8_t op) {
 	if (SSEWithRegister(op)) return;
 	const uint8_t last_prefix = m.pre.rep == 0xF3 ? MP_F3 : m.pre.rep == 0xF2 ? MP_F2 : m.pre.p66 ? MP_66 : MP_NONE;
+	uint8_t op3 = 0;
+	bool mmx = op >= 0x60 && op != 0xC2 && op != 0xC6;
+	if (op == 0x38 || op == 0x3A) {
+		if (!CPU_HasSSE4()) Fault(EXCEPTION_UD);
+		op3 = Fetchb();
+		mmx = op == 0x3A ? op3 == 0x0F : op3 <= 0x0B || (op3 >= 0x1C && op3 <= 0x1E);	/* SSSE3 */
+	}
 	if (op != 0x77 && op != 0x0E) DecodeModRM(HasImm8(op) ? 1u : 0u);
 	if (m.mod != 3 && (op == 0x11 || op == 0x7F)) { /* unaligned stores: the fault of the second page comes first */
 		const unsigned int size = op == 0x7F ? (last_prefix == MP_NONE ? 8u : 16u) : last_prefix == MP_F3 ? 4u : last_prefix == MP_F2 ? 8u : 16u;
@@ -374,7 +395,7 @@ void SSE(const uint8_t op) {
 			CheckWrite(la,size,m.user,m.ea_seg);
 	}
 	/* the MMX instructions wait for x87 exceptions */
-	if (last_prefix == MP_NONE && op >= 0x60 && op != 0xC2 && op != 0xC6 && !(cpu.cr0 & (CR0_FPUEMULATION | CR0_TASKSWITCH)) &&
+	if (last_prefix == MP_NONE && mmx && !(cpu.cr0 & (CR0_FPUEMULATION | CR0_TASKSWITCH)) &&
 		FPU_NumericExceptionPending()) Fault(EXCEPTION_MF);
 
 	switch (op) {

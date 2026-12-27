@@ -93,6 +93,7 @@ struct Translator : Emitter {
 			return op == 0x63 || op == 0x69 || op == 0x6B || (op >= 0x80 && op <= 0x8F) || op == 0xC0 || op == 0xC1 || op == 0xC6 || op == 0xC7 ||
 				(op >= 0xD0 && op <= 0xD3) || (op >= 0xD8 && op <= 0xDF) || op == 0xF6 || op == 0xF7 || op == 0xFE || op == 0xFF;
 		}
+		if (op >= 0x200u) return true;
 		return !((op >= 0x180 && op <= 0x18F) || (op >= 0x1C8 && op <= 0x1CF) || op == 0x177 || op == 0x10E);
 	}
 	/* false: only the interpreter knows what this is, and where the next one starts */
@@ -103,6 +104,7 @@ struct Translator : Emitter {
 				(op >= 0x8F && op <= 0x99) || op == 0x9B || op == 0x9C || (op >= 0xA0 && op <= 0xC3) || (op >= 0xC6 && op <= 0xC9) ||
 				(op >= 0xD0 && op <= 0xD3) || (op >= 0xD7 && op <= 0xDF) || (op >= 0xE8 && op <= 0xE9) || op == 0xEB || (op >= 0xF5 && op <= 0xFF);
 		}
+		if (op >= 0x200u) return true;
 		return op == 0x10D || op == 0x10E || (op >= 0x110 && op <= 0x11F) || (op >= 0x128 && op <= 0x12F) || (op >= 0x140 && op <= 0x17F) || (op >= 0x180 && op <= 0x19F) ||
 			(op >= 0x1A3 && op <= 0x1A5) || (op >= 0x1AB && op <= 0x1B1) || op == 0x1B3 || op == 0x1B6 || op == 0x1B7 || (op >= 0x1BA && op <= 0x1FE);
 	}
@@ -151,6 +153,10 @@ struct Translator : Emitter {
 		if (i.op == 0x0F) {
 			if (n == avail) return false;
 			i.op = (uint16_t)(0x100u | p[n++]);
+			if ((i.op == 0x138 || i.op == 0x13A) && CPU_HasSSE4()) { /* 0F 38 xx is 2xx here, 0F 3A xx is 3xx */
+				if (n == avail) return false;
+				i.op = (uint16_t)((i.op == 0x138 ? 0x200u : 0x300u) | p[n++]);
+			}
 		}
 		if (c32) {
 			const auto done = [&]() { i.len = (uint8_t)n; if (n > 15u) i.end = true; else Classify(i); return true; };
@@ -168,7 +174,8 @@ struct Translator : Emitter {
 			if (i.op == 0x63) { i.end = true; return true; } /* ARPL */
 		}
 		const unsigned int op = i.op;
-		if (!IsKnown(op)) { i.end = true; return true; }
+		const bool newer = CPU_HasSSE4() ? ((op == 0x9E || op == 0x9F) || (op == 0x1B8 && i.rep == 0xF3)) : (c32 && (op == 0x9E || op == 0x9F)); /* LAHF, SAHF, POPCNT */
+		if (!IsKnown(op) && !newer) { i.end = true; return true; }
 		if (HasModRM(op)) {
 			if (n == avail) return false;
 			i.modrm = p[n++];
@@ -220,6 +227,7 @@ struct Translator : Emitter {
 			case 0x170: case 0x171: case 0x172: case 0x173: case 0x1A4: case 0x1AC: case 0x1BA: case 0x1C2: case 0x1C4: case 0x1C5: case 0x1C6: case 0x10F: return 1;
 			default: break;
 		}
+		if (op >= 0x300u) return 1;
 		if ((op >= 0x70 && op < 0x80) || (op >= 0xB0 && op < 0xB8)) return 1;
 		if (op >= 0xB8 && op < 0xC0) return i.os;
 		if (op >= 0x180 && op < 0x190) return wide;
@@ -279,7 +287,10 @@ struct Translator : Emitter {
 				if (((unsigned int)i.imm & (i.os == 8 ? 63u : 31u)) != 0) flags(0,DF_ALL);
 				break;
 			case 0x1A5: case 0x1AD: flags(DF_ALL,0,DF_ALL); break;
-			case 0x1AF: case 0x1BC: case 0x1BD: case 0x1B0: case 0x1B1: case 0x1C0: case 0x1C1: case 0x12E: case 0x12F: flags(0,DF_ALL); break;
+			case 0x1AF: case 0x1BC: case 0x1BD: case 0x1B0: case 0x1B1: case 0x1C0: case 0x1C1: case 0x12E: case 0x12F:
+			case 0x1B8: case 0x217: case 0x360: case 0x361: case 0x362: case 0x363: flags(0,DF_ALL); break; /* POPCNT, PTEST, PCMPESTRI... */
+			case 0x9E: flags(0,DF_CF | DF_REST); break;
+			case 0x9F: flags(DF_CF | DF_REST,0); break;
 			case 0x1AE: /* LDMXCSR and FXRSTOR change the mode */
 				if (i.mod != 3 && (n == 1u || n == 2u)) i.end = true;
 				flags(0,0); break;
@@ -1353,7 +1364,8 @@ struct Translator : Emitter {
 			return true;
 		}
 		static const uint8_t sizes[4][8] = { { 4,0,4,4,0,0,0,0 },{ 4,0,4,4,0,10,0,10 },{ 8,0,8,8,0,0,0,0 },{ 2,0,2,2,0,8,0,8 } };
-		const unsigned int size = sizes[esc >> 1u][n];
+		unsigned int size = sizes[esc >> 1u][n];
+		if (n == 1u && esc != 1u && CPU_HasFISTTP() && dc.sse4) size = esc == 3u ? 4u : esc == 5u ? 8u : 2u;	/* FISTTP */
 		if (size == 0) return false;
 		const bool load = n == 0 || n == 5u;
 		X87Start();
@@ -1584,7 +1596,20 @@ struct Translator : Emitter {
 				StoreXmm(store ? in->rm : in->reg,0);
 				return true;
 			}
+			case 0xF0: /* LDDQU */
+				if (prefix != 0xF2 || !memory || !CPU_HasSSE4()) return false;
+				Memory(16,DYN_READ);
+				RM(0,false,0x0F10,0,HAX,-1,0,0);
+				StoreXmm(in->reg,0);
+				return true;
 			case 0x12: case 0x16: /* MOVLPS, MOVHPS, MOVHLPS, MOVLHPS */
+				if (prefix == 0xF3 || (prefix == 0xF2 && op == 0x12)) { /* MOVSLDUP, MOVSHDUP, MOVDDUP */
+					if (!CPU_HasSSE4() || !dc.sse4) return false;
+					if (memory) { Memory(prefix == 0xF2 ? 8u : 16u,DYN_READ,prefix == 0xF3); RM(prefix,false,code,0,HAX,-1,0,0); }
+					else { LoadXmm(1,in->rm); RR(prefix,false,code,0,1); }
+					StoreXmm(in->reg,0);
+					return true;
+				}
 				if (in->rep || (!memory && !none)) return false;
 				if (memory) { Memory(8,DYN_READ); LoadXmm(0,in->reg); RM(0,false,code,0,HAX,-1,0,0); }
 				else { LoadXmm(1,in->rm); LoadXmm(0,in->reg); RR(0,false,code,0,1); }
@@ -1685,6 +1710,15 @@ struct Translator : Emitter {
 		if (!(mode & DYN_FP)) return false;
 		const bool memory = in->mod != 3,scalar = in->rep != 0;
 		const unsigned int single = prefix == 0xF3 ? 4u : 8u,code = 0x0F00u | op;
+		if (op == 0x7C || op == 0x7D || op == 0xD0) { /* HADDPS, HSUBPS, ADDSUBPS and those with doubles */
+			if (!CPU_HasSSE4() || !dc.sse4 || prefix == 0 || prefix == 0xF3) return false;
+			if (memory) { Memory(16,DYN_READ,true); RM(0,false,0x0F10,1,HAX,-1,0,0); } else LoadXmm(1,in->rm);
+			LoadXmm(0,in->reg);
+			GuestMXCSR(true);
+			RR(prefix,false,code,0,1);
+			StoreXmm(in->reg,0);
+			return true;
+		}
 		switch (op) {
 			case 0x51: case 0x58: case 0x59: case 0x5C: case 0x5D: case 0x5E: case 0x5F: case 0xC2: case 0x5A: {
 				if (op == 0x5A && !scalar) return false;
@@ -1734,6 +1768,109 @@ struct Translator : Emitter {
 		}
 	}
 
+	/* 0F 38 and 0F 3A: SSSE3, SSE4.1 and SSE4.2 with XMM registers, and CRC32. The interpreter does those with MMX registers */
+	bool Sse4() {
+		if (!dc.sse4) return false;
+		const bool memory = in->mod != 3,third = in->op >= 0x300u;
+		const unsigned int op = in->op & 0xFFu,code = (third ? 0x0F3A00u : 0x0F3800u) | op;
+		if (in->rep) {
+			if (in->rep != 0xF2 || third || (op != 0xF0 && op != 0xF1) || in->p66) return false;
+			const bool bytes = op == 0xF0; /* CRC32 */
+			if (memory) Memory(bytes ? 1u : in->os,DYN_READ);
+			else if (bytes && IsHigh(in->rm)) return false;
+			const int from = memory ? (int)HAX : Get(in->rm,H15),r = Get(in->reg,H14);
+			if (memory) RM(0xF2,in->os == 8,code,r,HAX,-1,0,0); else RR(0xF2,in->os == 8,code,r,from,bytes);
+			if (home[in->reg] < 0) Store(Var(in->reg),r);
+			return true;
+		}
+		if (!in->p66 || !(mode & DYN_SSE)) return false;
+
+		SSE4_Operand o;
+		o.map = third ? 0x3A : 0x38; o.op = (uint8_t)op; o.wide = in->os == 8;
+		const SSE4_Kind kind = SSE4_Decode(o,MP_66,in->os);
+		uint8_t imm = (uint8_t)in->imm;
+		switch (kind) {
+			case SSE4_LOAD:
+				if (!memory) return false;
+				Memory(16,DYN_READ,true);
+				RM(0,false,0x0F10,0,HAX,-1,0,0);
+				StoreXmm(in->reg,0);
+				return true;
+			case SSE4_FROM:
+				if (memory) Memory(o.size,DYN_READ);
+				LoadXmm(0,in->reg);
+				if (memory) RM(0x66,o.size == 8,code,0,HAX,-1,0,0); else RR(0x66,o.size == 8,code,0,Get(in->rm,H15));
+				B(imm);
+				StoreXmm(in->reg,0);
+				return true;
+			case SSE4_TO:
+				if (memory) Memory(o.size,DYN_WRITE);
+				LoadXmm(0,in->reg);
+				if (memory) RM(0x66,o.size == 8,code,0,HAX,-1,0,0); else RR(0x66,o.size == 8,code,0,HAX);
+				B(imm);
+				if (!memory) Put(in->rm,HAX);
+				return true;
+			case SSE4_XMM:
+			case SSE4_UNALIGNED:
+				break;
+			default:
+				return false;
+		}
+		const bool fp = third && ((op >= 0x08 && op <= 0x0B) || op == 0x40 || op == 0x41); /* ROUNDPS and so on, DPPS, DPPD */
+		if (fp && !(mode & DYN_FP)) return false;
+		if (memory) {
+			Memory(o.size,DYN_READ,o.size == 16 && kind == SSE4_XMM);
+			if (o.size == 16) RM(0,false,0x0F10,1,HAX,-1,0,0);
+			else if (o.size == 8) RM(0xF3,false,0x0F7E,1,HAX,-1,0,0);
+			else if (o.size == 4) RM(0x66,false,0x0F6E,1,HAX,-1,0,0);
+			else { RM(0,false,0x0FB7,HAX,HAX,-1,0,0); RR(0x66,false,0x0F6E,1,HAX); }
+			if (third && op == 0x21) imm &= 0x3Fu; /* INSERTPS takes element 0 */
+		}
+		else LoadXmm(1,in->rm);
+		LoadXmm(2,in->reg);
+		if (fp) GuestMXCSR(true);
+		if (!third && (op == 0x10 || op == 0x14 || op == 0x15)) LoadXmm(0,0); /* PBLENDVB, BLENDVPS, BLENDVPD */
+		const bool text = kind == SSE4_UNALIGNED;
+		if (text && op < 0x62) Move(HAX,home[RAX]); /* the lengths are in RAX and RDX, RDX and RCX are the same in the host */
+		RR(0x66,text && op < 0x62 && in->os == 8,code,2,1);
+		if (third) B(imm);
+		if (text) {
+			SaveFlags();
+			if (!(op & 1u)) StoreXmm(0,0);
+		}
+		else if (!third && op == 0x17) SaveFlags(); /* PTEST */
+		else StoreXmm(in->reg,2);
+		return true;
+	}
+	bool PopCount() {
+		if (!dc.sse4 || in->p66) return false;
+		const bool w = in->os == 8;
+		if (in->mod != 3) { Memory(in->os,DYN_READ); RM(0xF3,w,0x0FB8,HAX,HAX,-1,0,0); }
+		else RR(0xF3,w,0x0FB8,H14,Get(in->rm,H15));
+		if (in->mod != 3) Move(H14,HAX);
+		SaveFlags();
+		Put(in->reg,H14);
+		return true;
+	}
+	/* LAHF and SAHF: AH and the low byte of the guest's flags, which has the same bits */
+	bool FlagsAH(const bool load) {
+		if (load) {
+			RV(0,false,0x0FB6,HAX,&cpu_long.rflags);
+			GroupImm8(false,0xC1,4,HAX,8);
+			RR(0,true,0x81,4,home[RAX]); D(0xFFFF00FFu);
+			RR(0,true,0x0B,home[RAX],HAX);
+		}
+		else {
+			RR(0,false,0x8B,HAX,home[RAX]);
+			GroupImm8(false,0xC1,5,HAX,8);
+			B(0x24); B(FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF);	/* AND AL */
+			B(0x0C); B(2);							/* OR AL */
+			RV(0,false,0x88,HAX,&cpu_long.rflags);
+		}
+		host_flags = 0;
+		return true;
+	}
+
 	/**************************************************************** */
 
 	/* false: nothing for this one, the interpreter runs it */
@@ -1753,6 +1890,8 @@ struct Translator : Emitter {
 		if (op >= 0x1C8 && op < 0x1D0) return ByteSwap();
 		switch (op) {
 			case 0x63: return in->os != 2 && Extend(0x63,4);
+			case 0x9E: case 0x9F: return FlagsAH(op == 0x9F);
+			case 0x1B8: return PopCount();
 			case 0x68: case 0x6A: return PushImmediate();
 			case 0x69: case 0x6B: case 0x1AF: return Multiply2();
 			case 0x84: case 0x85: return Test(size);
@@ -1806,6 +1945,7 @@ struct Translator : Emitter {
 			case 0x1BC: case 0x1BD: return BitScan_();
 			default: break;
 		}
+		if (op >= 0x200) return Sse4();
 		if (op >= 0x110 && op != 0x1C3 && op != 0x1C7) return Sse();
 		return false;
 	}

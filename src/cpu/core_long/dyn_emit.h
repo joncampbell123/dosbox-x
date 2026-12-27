@@ -20,6 +20,7 @@ struct Emitter {
 		if (prefix) B(prefix);
 		const unsigned int rex = 0x40u | (w ? 8u : 0u) | ((reg & 8) ? 4u : 0u) | ((index & 8) ? 2u : 0u) | ((rm & 8) ? 1u : 0u);
 		if (rex != 0x40u || bytes) B(rex); /* with REX the byte registers 4 to 7 are SPL to DIL */
+		if (op > 0xFFFFu) B(op >> 16u); /* 0F 38 and 0F 3A */
 		if (op > 0xFFu) B(op >> 8u);
 		B(op);
 	}

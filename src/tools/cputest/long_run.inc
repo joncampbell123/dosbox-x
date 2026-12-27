@@ -1,7 +1,7 @@
 ; LONGI.COM, see gen_long.py, which puts the instructions in place of the line with TESTS below.
 ; nasm -dONLY=n: the registers after each run of instruction n instead (20 qwords: RAX to R15 in the order of the CPU, flags,
 ; error code and vector, RIP, checksum so far). -dSTATE as well: FNSAVE's x87 state and six that are 0
-	cpu x64
+	cpu default
 	org 100h
 	bits 16
 	default rel

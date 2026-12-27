@@ -95,6 +95,7 @@ struct {
 	const uint8_t		*slow,*exit,*exit_saved,*dispatch,*x87_begin,*x87_conditions;	/* these run there */
 	bool			setting;	/* a page handler, from here */
 	bool			failed;
+	bool			sse4;		/* the host has SSE3, SSSE3, SSE4.1, SSE4.2 and POPCNT */
 } dc;
 
 /* before and after a change of the code, for hosts where memory is never writable and executable at the same time */
@@ -388,6 +389,13 @@ bool DynInit() {
 #else
 	__get_cpuid(0x80000001u,&r[0],&r[1],&r[2],&r[3]);
 #endif
+	uint32_t f[4] = { 0,0,0,0 };
+#if defined(_MSC_VER)
+	__cpuid((int*)f,1);
+#else
+	__get_cpuid(1u,&f[0],&f[1],&f[2],&f[3]);
+#endif
+	dc.sse4 = (f[2] & 0x00980201u) == 0x00980201u;
 	bool ok = (r[2] & 1u) != 0; /* LAHF, which the first x86-64 CPUs do not have in 64-bit code */
 	const void * const vars[] = { &tlb,&tlb + 1,&m,&m + 1,&dyn,&dyn + 1,dyn_jump,dyn_jump + DYN_JUMPS,&fpu,&fpu + 1,&fpu_last,&CPU_Cycles,&cpu_regs };
 	for (const void *v : vars) if (std::abs(Emitter::Distance(v)) > 0x7FFF0000) ok = false;

@@ -341,7 +341,10 @@ static void dh_fpu_esc3(){
 			dh_fpu_mem(0xdb);
 			break;
 		case 0x01:	/* FISTTP */
-			FPU_LOG_WARN(3,true,1,sub);
+			if (!CPU_HasFISTTP()) { FPU_LOG_WARN(3,true,1,sub); break; }
+			dh_fpu_save_mem_revert(0xdb, 0x00);
+			dh_fpu_mem(0xdb);
+			dh_fpu_write_temp(4);
 			break;
 		case 0x02:	/* FIST */
 			dh_fpu_mem(0xdb);
@@ -397,7 +400,10 @@ static void dh_fpu_esc5(){
 			dh_fpu_mem(0xdd);
 			break;
 		case 0x01:  /* FISTTP longint*/
-			FPU_LOG_WARN(5,true,1,sub);
+			if (!CPU_HasFISTTP()) { FPU_LOG_WARN(5,true,1,sub); break; }
+			dh_fpu_save_mem_revert(0xdf, 0x05);
+			dh_fpu_mem(0xdd);
+			dh_fpu_write_temp64();
 			break;
 		case 0x02:   /* FST double real*/
 			dh_fpu_mem(0xdd);
@@ -495,7 +501,11 @@ static void dh_fpu_esc7(){
 			dh_fpu_mem(0xdf);
 			break;
 		case 0x01:
-			FPU_LOG_WARN(7,true,1,sub);
+			/* FISTTP */
+			if (!CPU_HasFISTTP()) { FPU_LOG_WARN(7,true,1,sub); break; }
+			dh_fpu_save_mem_revert(0xdf, 0x00);
+			dh_fpu_mem(0xdf);
+			dh_fpu_write_temp(2);
 			break;
 		case 0x02:   /* FIST int16_t */
 			dh_fpu_mem(0xdf);

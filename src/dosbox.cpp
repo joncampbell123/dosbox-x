@@ -3613,8 +3613,8 @@ void DOSBOX_SetupConfigSections(void) {
             "of the 8086. In PC-98 mode the BIOS and port 42h report a V30 with either of them.\n"
             "\"k6\" and \"k6_2\" are the AMD K6 and K6-2: a Pentium MMX with SYSCALL, and 3DNow! in the K6-2.\n"
             "\"opteron\" is the first AMD Opteron: SSE2, 3DNow! with its extensions, SYSCALL and NX, and the 64-bit mode.\n"
-            "\"core_i7\" is the first Intel Core i7, a 64-bit CPU with SSE2. With core=kvm it also has what later 64-bit\n"
-            "systems need: SSE3 to SSE4.2, POPCNT and CMPXCHG16B. The other cores do not have these instructions.\n"
+            "\"core_i7\" is the first Intel Core i7, a 64-bit CPU with SSE up to SSE4.2, POPCNT and CMPXCHG16B, which\n"
+            "later 64-bit systems need.\n"
             "In 64-bit mode core=kvm is the fastest, it needs a host with that mode. On 64-bit x86 hosts the dynamic cores\n"
             "translate 64-bit code. With other settings, and on other hosts, a slow interpreter runs it.");
     Pstring->SetBasic(true);

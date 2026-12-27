@@ -1377,7 +1377,7 @@ static void dyn_fpu_get_modrm(const unsigned int esc) {
 static void dyn_fpu_ea_limit_check(const unsigned int esc) {
 	bool write;
 	const uint32_t size=FPU_EAOperandSize(esc,decode.modrm.reg,!decode.big_op,
-	                                      CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL,write);
+	                                      CPU_HasFISTTP(),write);
 	if (size && dyn_seg_checked(FC_ADDR)) {
 #ifdef DRC_INLINE_MEM
 		uint8_t* done=gen_seg_limit_inline(FC_ADDR,size,write,decode.ea_seg);

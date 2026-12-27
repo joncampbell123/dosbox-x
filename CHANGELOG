@@ -490,12 +490,17 @@ Next version:
     instruction are kept when DOSBox-X changes the registers of the
     guest.
   - [AI] cputype=core_i7: the first Intel Core i7 (Nehalem), a 64-bit
-    CPU. With core=kvm it also has what Windows 11 needs and the Opteron
-    does not have: SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B,
-    RDTSCP, and LAHF and SAHF in 64-bit mode. Setup of Windows 11 25H2
-    starts with it (core=kvm, no HPET is needed because the CPU reports
-    that its local APIC timer never stops). The other cores do not have
-    these instructions, but run the 64-bit mode of this type as well.
+    CPU. It has what Windows 11 needs and the Opteron does not have:
+    SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, and LAHF
+    and SAHF in 64-bit mode, on all cores. The dynamic cores translate
+    most of them in 64-bit code if the host CPU has them. Setup of
+    Windows 11 25H2 starts with it, with core=kvm and more slowly with
+    core=dynamic_x86 (no HPET is needed because the CPU reports that its
+    local APIC timer never stops).
+  - [AI] The debugger disassembles SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT,
+    CRC32, CMPXCHG16B and RDTSCP with cputype=core_i7.
+  - [AI] MMX and SSE instructions with a 66h prefix after F2h or F3h:
+    the F2h or F3h counts, in any order, as on the real CPUs.
   - [AI] A save state of a guest in 64-bit mode can only be loaded with
     the cputype it was saved with, opteron or core_i7.
   - [AI] With more than 3840MB of RAM (memsize=4000, for example), the

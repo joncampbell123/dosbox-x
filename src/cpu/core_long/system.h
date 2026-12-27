@@ -473,6 +473,12 @@ void Group7() { /* 0F 01 */
 			m.base[gs] = cpu_long.seg[gs].base;
 			return;
 		}
+		if (m.modrm == 0xF9 && CPU_HasSSE4()) { /* RDTSCP */
+			if ((cpu_long.cr4 & 4u) && m.cpl != 0) Fault(EXCEPTION_GP);
+			const uint64_t t = (uint64_t)CPU_RDTSC();
+			SetReg(RAX,(uint32_t)t); SetReg(RDX,(uint32_t)(t >> 32u)); SetReg(RCX,CPU_TSC_AUX());
+			return;
+		}
 		Fault(EXCEPTION_UD);
 	}
 	switch (n) {

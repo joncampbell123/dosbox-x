@@ -113,6 +113,16 @@
 				case 0x06:										/* LMSW */
 					if (CPU_LMSW(*eard)) RUNEXCEPTION();
 					break;
+				case 0x07:										/* RDTSCP */
+					if (rm != 0xF9 || !CPU_HasSSE4()) goto illegal_opcode;
+					if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
+					{
+						const int64_t tsc=CPU_RDTSC();
+						reg_edx=(uint32_t)(tsc>>32);
+						reg_eax=(uint32_t)(tsc&0xffffffff);
+						reg_ecx=CPU_TSC_AUX();
+					}
+					break;
 				default:
 					LOG(LOG_CPU,LOG_ERROR)("Illegal group 7 RM subfunction %d",(int)which);
 					goto illegal_opcode;

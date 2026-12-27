@@ -2301,7 +2301,7 @@ void FPU_ESC3_EA(Bitu rm,PhysPt addr) {
         FPU_FLD_I32(addr);
 		break;
 	case 0x01:	/* FISTTP */
-        if(CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL)
+        if(CPU_HasFISTTP())
             FPU_FISTTP_I32(addr);
         else
             FPU_LOG_WARN(3, true, group, sub);
@@ -2432,7 +2432,7 @@ void FPU_ESC5_EA(Bitu rm,PhysPt addr, bool op16) {
         FPU_FLD_F64(addr);
 		break;
 	case 0x01:  /* FISTTP longint*/
-        if(CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL)
+        if(CPU_HasFISTTP())
             FPU_FISTTP_I64(addr);
         else
             FPU_LOG_WARN(5, true, group, sub);
@@ -2545,7 +2545,7 @@ void FPU_ESC7_EA(Bitu rm,PhysPt addr) {
         FPU_FLD_I16(addr);
 		break;
 	case 0x01:  /* FISTTP int16_t */
-        if(CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL)
+        if(CPU_HasFISTTP())
             FPU_FISTTP_I16(addr);
         else
             FPU_LOG_WARN(7, true, group, sub);

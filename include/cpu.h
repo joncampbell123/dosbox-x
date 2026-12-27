@@ -53,7 +53,7 @@
 #define CPU_ARCHTYPE_PENTIUMII			0x65
 #define CPU_ARCHTYPE_PENTIUMIII			0x6A
 #define CPU_ARCHTYPE_PENTIUM4			0x6F
-#define CPU_ARCHTYPE_COREI7			0x7D	/* Intel Core i7 (Nehalem): 64-bit mode, SSE2, on core=kvm also up to SSE4.2 */
+#define CPU_ARCHTYPE_COREI7			0x7D	/* Intel Core i7 (Nehalem): 64-bit mode, SSE up to SSE4.2 */
 #define CPU_ARCHTYPE_OPTERON			0x7F	/* AMD Opteron (K8): SSE2, 3DNow! with its extensions, SYSCALL, NX */
 
 #define FPU_ARCHTYPE_8087			0x00
@@ -139,6 +139,16 @@ static inline bool CPU_IsOpteron(void) {
 
 static inline bool CPU_IsCoreI7(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_COREI7;
+}
+
+/* SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, and LAHF and SAHF in 64-bit mode */
+static inline bool CPU_HasSSE4(void) {
+	return CPU_IsCoreI7();
+}
+
+/* FISTTP came with SSE3 */
+static inline bool CPU_HasFISTTP(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_EXPERIMENTAL || CPU_HasSSE4();
 }
 
 /* the types with long mode, NX, a local APIC and the MSRs of SYSCALL and SWAPGS */
@@ -862,6 +872,7 @@ extern dyncore_flags_t      dyncore_flags;
 extern dyncore_method_t     dyncore_method;
 
 int64_t CPU_RDTSC();
+uint32_t CPU_TSC_AUX(void); /* what RDTSCP has in ECX */
 void RDTSC_rebase();
 void EnterMMX(void);
 

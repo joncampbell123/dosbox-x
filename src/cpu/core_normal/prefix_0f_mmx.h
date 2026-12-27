@@ -32,6 +32,90 @@
 # define MMX_ENTER()	do { MMX_WAIT(); EnterMMX(); } while (0)
 #endif
 
+/* what 0F 38, 0F 3A and 0F B8 need of a core. core_full.cpp and core_long/fpu_sse.h have their own */
+#ifndef MEDIA_ADDRESS
+# define MEDIA_ADDRESS		PhysPt
+# define MEDIA_OPCODE3()	Fetchb()
+# define MEDIA_IMMEDIATE()	Fetchb()
+# define MEDIA_SIZE()		((core.opcode_index & 0x200u) ? 4u : 2u)
+#endif
+#ifndef MEDIA_GET_E
+/* the general registers of the ModR/M byte, size in bytes */
+# define MEDIA_GET_E(v,size)	do { if ((size) == 1) (v) = *lookupRMEAregb[rm]; else if ((size) == 2) (v) = *lookupRMEAregw[rm]; else (v) = *lookupRMEAregd[rm]; } while (0)
+# define MEDIA_SET_E(v,size)	(*lookupRMEAregd[rm] = (uint32_t)(v))
+# define MEDIA_G32()		((uint32_t)*lookupRMregd[rm])
+# define MEDIA_SET_G(v,size)	do { if ((size) == 2) *lookupRMregw[rm] = (uint16_t)(v); else *lookupRMregd[rm] = (uint32_t)(v); } while (0)
+# define MEDIA_LENGTH(n,r)	((uint64_t)(int64_t)(int32_t)(r))
+# define MEDIA_SET_ECX(v)	(reg_ecx = (v))
+# define MEDIA_SET_FLAGS(f)	do { FillFlags(); reg_flags = (reg_flags & ~(FLAG_CF|FLAG_PF|FLAG_AF|FLAG_ZF|FLAG_SF|FLAG_OF)) | (f); } while (0)
+#endif
+
+	CASE_0F_MMX(0x38)
+#define SSE4_MAP	0x38
+#include "prefix_0f_sse4.h"
+#undef SSE4_MAP
+	CASE_0F_MMX(0x3A)
+#define SSE4_MAP	0x3A
+#include "prefix_0f_sse4.h"
+#undef SSE4_MAP
+	CASE_0F_MMX(0xB8)										/* F3 0F B8 POPCNT Gv,Ev */
+	{
+		if (!CPU_HasSSE4() || last_prefix != MP_F3) goto illegal_opcode;
+		GetRM;
+		uint64_t v;
+		const unsigned int size = MEDIA_SIZE();
+		if (rm >= 0xc0) MEDIA_GET_E(v,size);
+		else {
+			GetEAa;
+			if (size == 2) v = LoadMw(eaa);
+			else if (size == 4) v = LoadMd(eaa);
+			else v = LoadMq(eaa);
+		}
+		const uint32_t count = SSE4_PopCount(v);
+		MEDIA_SET_G(count,size);
+		MEDIA_SET_FLAGS(count == 0 ? (uint32_t)FLAG_ZF : 0u);
+		break;
+	}
+/* 66: two doubles, F2: four floats */
+#define SSE3_ARITHMETIC(of_doubles,of_floats) \
+	{ \
+		if (!CPU_HasSSE4() || (last_prefix != MP_66 && last_prefix != MP_F2)) goto illegal_opcode; \
+		SSE_PROLOGUE(); \
+		GetRM; \
+		const unsigned char reg = (rm >> 3) & 7; \
+		XMM_Reg s; \
+		if (rm >= 0xc0) s = XMM_E(rm & 7); \
+		else { \
+			GetEAa; \
+			if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION(); \
+			s.u64[0] = SSE_LoadMq(eaa); \
+			s.u64[1] = SSE_LoadMq(eaa+8u); \
+		} \
+		XMM_Reg &d = XMM_G(reg); \
+		if (last_prefix == MP_66 ? of_doubles : of_floats) SSE_SIMD_EXCEPTION(); \
+		break; \
+	}
+	CASE_0F_MMX(0x7C)										/* 66 0F 7C HADDPD, F2 0F 7C HADDPS */
+		SSE3_ARITHMETIC(SSEFP_Horizontal(d.u64,s.u64,false),SSEFP_Horizontal(d.u32,s.u32,false))
+	CASE_0F_MMX(0x7D)										/* 66 0F 7D HSUBPD, F2 0F 7D HSUBPS */
+		SSE3_ARITHMETIC(SSEFP_Horizontal(d.u64,s.u64,true),SSEFP_Horizontal(d.u32,s.u32,true))
+	CASE_0F_MMX(0xD0)										/* 66 0F D0 ADDSUBPD, F2 0F D0 ADDSUBPS */
+		SSE3_ARITHMETIC(SSEFP_AddSub(d.u64,s.u64),SSEFP_AddSub(d.u32,s.u32))
+#undef SSE3_ARITHMETIC
+	CASE_0F_MMX(0xF0)										/* F2 0F F0 LDDQU reg, m128 */
+	{
+		if (!CPU_HasSSE4() || last_prefix != MP_F2) goto illegal_opcode;
+		GetRM;
+		const unsigned char reg = (rm >> 3) & 7;
+		if (rm >= 0xc0) goto illegal_opcode;
+		SSE_PROLOGUE();
+		GetEAa;
+		XMM_Reg xmmsrc;
+		xmmsrc.u64[0] = SSE_LoadMq(eaa);
+		xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
+		XMM_G(reg) = xmmsrc;
+		break;
+	}
 	CASE_0F_MMX(0x10)
 	{
 		GetRM;
@@ -169,6 +253,31 @@
 					XMM_G(reg).u64[0] = SSE_LoadMq(eaa);
 				}
 				break;
+			case MP_F2:									/* F2 0F 12 MOVDDUP reg, r/m64 */
+				if (!CPU_HasSSE4()) goto illegal_opcode;
+				SSE_PROLOGUE();
+				{
+					uint64_t v;
+					if (rm >= 0xc0) v = XMM_E(rm & 7).u64[0];
+					else { GetEAa; v = SSE_LoadMq(eaa); }
+					XMM_G(reg).u64[0] = XMM_G(reg).u64[1] = v;
+				}
+				break;
+			case MP_F3:									/* F3 0F 12 MOVSLDUP reg, r/m */
+				if (!CPU_HasSSE4()) goto illegal_opcode;
+				SSE_PROLOGUE();
+				{
+					XMM_Reg xmmsrc;
+					if (rm >= 0xc0) xmmsrc = XMM_E(rm & 7);
+					else {
+						GetEAa;
+						if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
+						xmmsrc.u64[0] = SSE_LoadMq(eaa);
+						xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
+					}
+					for (unsigned int i=0;i < 4;i++) XMM_G(reg).u32[i] = xmmsrc.u32[i & 2u];
+				}
+				break;
 			default:
 				goto illegal_opcode;
 		};
@@ -303,6 +412,21 @@
 				{
 					GetEAa;
 					XMM_G(reg).u64[1] = SSE_LoadMq(eaa);
+				}
+				break;
+			case MP_F3:									/* F3 0F 16 MOVSHDUP reg, r/m */
+				if (!CPU_HasSSE4()) goto illegal_opcode;
+				SSE_PROLOGUE();
+				{
+					XMM_Reg xmmsrc;
+					if (rm >= 0xc0) xmmsrc = XMM_E(rm & 7);
+					else {
+						GetEAa;
+						if (!SSE_REQUIRE_ALIGNMENT(eaa)) SSE_ALIGN_EXCEPTION();
+						xmmsrc.u64[0] = SSE_LoadMq(eaa);
+						xmmsrc.u64[1] = SSE_LoadMq(eaa+8u);
+					}
+					for (unsigned int i=0;i < 4;i++) XMM_G(reg).u32[i] = xmmsrc.u32[i | 1u];
 				}
 				break;
 			default:

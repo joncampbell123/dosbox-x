@@ -467,7 +467,15 @@ switch (inst.code.op) {
 			FillFlags();
 			if (CPU_LMSW(inst_op1_w)) RunException();
 			goto nextopcode;
-		case 7:		/* INVLPG */
+		case 7:		/* INVLPG, RDTSCP */
+			if (inst.rm==0xf9 && CPU_HasSSE4()) {
+				if ((cpu.cr4 & 4u) && cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP); /* CR4.TSD */
+				const int64_t tsc=CPU_RDTSC();
+				reg_edx=(uint32_t)(tsc>>32);
+				reg_eax=(uint32_t)(tsc&0xffffffff);
+				reg_ecx=CPU_TSC_AUX();
+				goto nextopcode;
+			}
 			if (inst.rm>=0xc0 || CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
 			if (cpu.pmode && cpu.cpl) EXCEPTION(EXCEPTION_GP);
 			FillFlags();

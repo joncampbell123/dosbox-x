@@ -108,7 +108,7 @@ bool do_nxe = false;
 static bool p4_msr_valid = false; /* false after a reset, see CPU_P4_InitMSRs() */
 static bool k8_msr_valid = false; /* the same for the Opteron */
 static bool i7_msr_valid = false; /* and the Core i7 */
-bool CPU_CPUIDForKVM = false; /* CPUID also reports what the emulated cores do not have, see CPU_I7_CPUID() */
+bool CPU_CPUIDForKVM = false; /* CPUID reports SYSCALL also outside of 64-bit code, see CPU_I7_CPUID() */
 
 /* The MSRs of the AMD K6 and K6-2, besides the time stamp counter. Only EFER.SCE and STAR do anything (SYSCALL).
  * The Opteron uses those two as well. */
@@ -4260,9 +4260,8 @@ static uint32_t CPU_I7_Features(void) {
 	return f;
 }
 
-/* CPUID of the Core i7 920. The values are those of a real one, for one core without hyper-threading. The emulated cores
- * do not have SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP and the LAHF and SAHF of 64-bit mode, so these are
- * only reported on the KVM core. MONITOR, VMX, SpeedStep, thermal and performance monitoring are not there at all. */
+/* CPUID of the Core i7 920. The values are those of a real one, for one core without hyper-threading. MONITOR,
+ * VMX, SpeedStep, thermal and performance monitoring are not there. */
 static void CPU_I7_CPUID(void) {
 	static const char brand[49] = "Intel(R) Core(TM) i7 CPU         920  @ 2.67GHz"; /* as on the real one */
 	uint32_t leaf = reg_eax;
@@ -4285,7 +4284,7 @@ static void CPU_I7_CPUID(void) {
 			reg_eax = CPU_Signature();
 			reg_ebx = 0x00010800;		/* one logical processor, CLFLUSH line size 64 */
 			/* SSE3, SSSE3, CMPXCHG16B, SSE4.1, SSE4.2, POPCNT */
-			if (CPU_CPUIDForKVM) reg_ecx = 0x00982201u;
+			reg_ecx = 0x00982201u;
 			reg_edx = CPU_I7_Features();
 			break;
 		case 2: /* TLBs and caches: 32 KB L1 each, 256 KB L2, 8 MB L3 */
@@ -4311,11 +4310,11 @@ static void CPU_I7_CPUID(void) {
 			reg_eax = 0x80000008u;
 			break;
 		case 0x80000001u:
-			if (CPU_CPUIDForKVM) reg_ecx = 1; /* LAHF and SAHF in 64-bit mode */
+			reg_ecx = 1; /* LAHF and SAHF in 64-bit mode */
 			/* SYSCALL is only there in 64-bit mode, and reported only there. KVM cannot do that */
 			if (CPU_HasLongMode && (CPU_CPUIDForKVM || (cpu_long.active && cpu_long.seg[cs].l))) reg_edx |= 0x800;
 			if (CPU_HasNX()) reg_edx |= 0x00100000; /* no execute */
-			if (CPU_CPUIDForKVM) reg_edx |= 0x08000000; /* RDTSCP */
+			reg_edx |= 0x08000000; /* RDTSCP */
 			if (CPU_HasLongMode) reg_edx |= 0x20000000; /* long mode */
 			break;
 		case 0x80000002u: /* the processor brand string, 48 bytes */
@@ -6662,6 +6661,10 @@ bool CPU_K8_GetState(uint64_t (&v)[6],uint32_t &efer) {
 	if (CPU_IsCoreI7()) v[5] = *CPU_P4_MSR(0xC0000103,m);
 	efer = (uint32_t)(k6_msr.efer & 0x101u);
 	return true;
+}
+uint32_t CPU_TSC_AUX(void) {
+	const CPU_P4MSR *m;
+	return CPU_IsCoreI7() ? (uint32_t)*CPU_P4_MSR(0xC0000103,m) : 0u;
 }
 void CPU_K8_SetState(const uint64_t (&v)[6],const uint32_t efer) {
 	static const uint32_t index[4] = { 0xC0000082,0xC0000083,0xC0000084,0xC0000102 };

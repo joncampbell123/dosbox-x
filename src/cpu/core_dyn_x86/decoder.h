@@ -3330,10 +3330,10 @@ static void dyn_larlsl(bool islar) {
 /* FPU escape code (0-7) with a memory operand: check the whole operand right after dyn_fill_ea,
  * before any host FPU instruction (a store pops or reinitializes the host FPU before the memory
  * access), so a fault leaves the FPU state unchanged; the accesses after it are not checked again.
- * Size by FPU_EAOperandSize (fpu.h), as in the normal core. FISTTP is not translated. */
+ * Size by FPU_EAOperandSize (fpu.h), as in the normal core. */
 static void dyn_fpu_ea_limit_check(const unsigned int code) {
 	bool write;
-	const uint32_t size=FPU_EAOperandSize(code,decode.modrm.reg,!decode.big_op,false,write);
+	const uint32_t size=FPU_EAOperandSize(code,decode.modrm.reg,!decode.big_op,CPU_HasFISTTP(),write);
 #if C_TARGETCPU == X86_64
 	if (size) dyn_seglimit_check(DREG(EA),size,write);
 #else

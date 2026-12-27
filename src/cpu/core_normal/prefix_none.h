@@ -354,7 +354,7 @@
         goto illegal_opcode;
 #endif
 #if CPU_CORE >= CPU_ARCHTYPE_386
-		REMEMBER_PREFIX(MP_66);
+		if (last_prefix != MP_F2 && last_prefix != MP_F3) REMEMBER_PREFIX(MP_66); /* those count more, in any order */
 		core.opcode_index=(cpu.code.big^0x1u)*0x200u;
 		goto restart_opcode;
 #endif

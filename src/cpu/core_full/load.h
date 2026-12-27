@@ -36,6 +36,10 @@ switch (inst.code.load) {
 		if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
 #if C_FPU
 		if ((inst.entry & 0xffu) == 0x77u || (inst.entry & 0xffu) == 0x0eu) goto l_MMX;	/* EMMS and FEMMS have no ModR/M byte */
+		if ((inst.entry & 0xffu) == 0x38u || (inst.entry & 0xffu) == 0x3au) {
+			if (!CPU_HasSSE4()) goto illegalopcode;
+			inst.opcode3=Fetchb();
+		}
 		goto case_L_MODRM;
 l_MMX:
 		switch (inst.entry & 0xffu) {
@@ -339,7 +343,7 @@ l_M_Ed:
 		inst.opt_prefix=MP_F3;
 		goto restartopcode;
 	case L_PREOP:
-		inst.opt_prefix=MP_66;
+		if (inst.opt_prefix != MP_F2 && inst.opt_prefix != MP_F3) inst.opt_prefix=MP_66;	/* those count more, in any order */
 		inst.entry=(cpu.code.big ^ 1u) * 0x200u;
 		goto restartopcode;
 	case L_PREADD:

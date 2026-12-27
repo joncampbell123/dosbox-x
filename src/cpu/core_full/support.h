@@ -216,6 +216,7 @@ struct FullData {
 	bool repz;
 	Bitu prefix;
 	uint8_t opt_prefix;			/* MP_*, selects the form of an MMX or SSE instruction */
+	uint8_t opcode3;			/* the byte after 0F 38 and 0F 3A */
 };
 
 /* Some defines to get the names correct. */

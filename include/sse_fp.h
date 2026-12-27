@@ -69,4 +69,16 @@ bool SSEFP_ToInt64(uint64_t &d,uint64_t s,bool trunc);
 bool SSEFP_Convert(uint64_t *d,const uint32_t *s,unsigned lanes);
 bool SSEFP_Convert(uint32_t *d,const uint64_t *s,unsigned lanes);
 
+/* SSE3: HADDPS, HADDPD, HSUBPS, HSUBPD (sub) and ADDSUBPS, ADDSUBPD */
+bool SSEFP_Horizontal(uint32_t *d,const uint32_t *s,bool sub);
+bool SSEFP_Horizontal(uint64_t *d,const uint64_t *s,bool sub);
+bool SSEFP_AddSub(uint32_t *d,const uint32_t *s);
+bool SSEFP_AddSub(uint64_t *d,const uint64_t *s);
+
+/* SSE4.1: ROUNDPS, ROUNDSS, ROUNDPD, ROUNDSD and DPPS, DPPD with their immediate byte */
+bool SSEFP_Round(uint32_t *d,const uint32_t *s,unsigned lanes,unsigned imm);
+bool SSEFP_Round(uint64_t *d,const uint64_t *s,unsigned lanes,unsigned imm);
+bool SSEFP_Dot(uint32_t *d,const uint32_t *s,unsigned lanes,unsigned imm);
+bool SSEFP_Dot(uint64_t *d,const uint64_t *s,unsigned lanes,unsigned imm);
+
 #endif

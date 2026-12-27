@@ -102,6 +102,10 @@ static INLINE uint8_t LockPrefixRead(PhysPt address) {
 #define RUNEXCEPTION()	RunException()
 #define illegal_opcode	illegalopcode
 #define last_prefix		inst.opt_prefix
+#define MEDIA_ADDRESS		PhysPt
+#define MEDIA_OPCODE3()	inst.opcode3
+#define MEDIA_IMMEDIATE()	Fetchb()
+#define MEDIA_SIZE()		((inst.entry & 0x200u) ? 4u : 2u)
 #define BaseDS			((inst.prefix & PREFIX_SEG) ? inst.seg.base : SegBase(ds))
 #define TEST_PREFIX_ADDR	(inst.prefix & PREFIX_ADDR)
 

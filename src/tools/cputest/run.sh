@@ -63,7 +63,7 @@ for cpu in pentium ppro_slow pentium_ii pentium_iii pentium_4; do
 done
 for t in "3DNOW k6" "3DNOW k6_2" "K6SYS k6" "K6SYS k6_2" "FPUSTATE pentium_iii" "3DNOW opteron" "K6SYS opteron" "K8SYS opteron" \
 	"P4SYS opteron" "PAE opteron" "NX opteron" "MMX opteron" "X87WAIT pentium_mmx" "X87IRQ pentium_mmx" "X87INT2 pentium_mmx" "X87CMP pentium_mmx" "X87CMP opteron" "LONG opteron" "LONGI opteron" "LONG3D opteron" "LONGX opteron" "LONGU opteron" "LONGS opteron" "LONGC opteron" "APIC pentium_iii" "APIC pentium_4" "APIC opteron" \
-	"I7SYS core_i7" "PAE core_i7" "NX core_i7" "LONG core_i7" "LONGI core_i7" "LONGX core_i7" "LONGU core_i7" "LONGS core_i7" "LONGC core_i7" "APIC core_i7"; do
+	"I7SYS core_i7" "PAE core_i7" "NX core_i7" "LONG core_i7" "LONGI core_i7" "LONGX core_i7" "LONGU core_i7" "LONGS core_i7" "LONGC core_i7" "LONG4 core_i7" "SSE4 core_i7" "MMX core_i7" "APIC core_i7"; do
 	set -- "$1" "$2" $t
 	line="$3 $4:"
 	for core in normal dynamic_x86 dynamic_rec full; do

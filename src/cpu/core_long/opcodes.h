@@ -179,6 +179,18 @@ template <typename T> void CompareExchange() {
 		else SetReg(RAX,old);
 	}
 }
+/* with REX.W. It writes in any case, as the CPUs do */
+void CompareExchange16() {
+	const uint64_t la = Linear(m.ea_seg,m.ea,16,true);
+	if (la & 15u) Fault(EXCEPTION_GP);
+	CheckWrite(la,16,m.user,m.ea_seg);
+	const uint64_t low = ReadLinear<uint64_t>(la,m.user,m.ea_seg),high = ReadLinear<uint64_t>(la + 8u,m.user,m.ea_seg);
+	const bool same = low == R()[RAX] && high == R()[RDX];
+	WriteLinear<uint64_t>(la,same ? R()[RBX] : low,m.user,m.ea_seg);
+	WriteLinear<uint64_t>(la + 8u,same ? R()[RCX] : high,m.user,m.ea_seg);
+	if (!same) { R()[RAX] = low; R()[RDX] = high; }
+	SetFlagBits(FLAG_ZF,same ? (uint32_t)FLAG_ZF : 0u);
+}
 template <typename T> void ExchangeAdd() {
 	const T s = Reg<T>(m.reg);
 	T old = 0;
@@ -315,9 +327,10 @@ bool Opcode0F() {
 		case 0xBD: DecodeModRM(0); WITH_OS(BitScan<T>(op == 0xBD)); return false;
 		case 0xC0: DecodeModRM(0); ExchangeAdd<uint8_t>(); return false;
 		case 0xC1: DecodeModRM(0); WITH_OS(ExchangeAdd<T>()); return false;
-		case 0xC7: { /* CMPXCHG8B. CMPXCHG16B came later than this CPU */
+		case 0xC7: { /* CMPXCHG8B, CMPXCHG16B. The latter came later than the Opteron */
 			DecodeModRM(0);
-			if (m.mod == 3 || (m.reg & 7u) != 1 || m.pre.os == 8) Fault(EXCEPTION_UD);
+			if (m.mod == 3 || (m.reg & 7u) != 1 || (m.pre.os == 8 && !CPU_HasSSE4())) Fault(EXCEPTION_UD);
+			if (m.pre.os == 8) { CompareExchange16(); return false; }
 			const uint64_t a = (uint32_t)R()[RAX] | (R()[RDX] << 32u),b = (uint32_t)R()[RBX] | (R()[RCX] << 32u);
 			uint64_t old = 0;
 			ModifyRM<uint64_t>([&](const uint64_t v) { old = v; return v == a ? b : v; });
@@ -752,12 +765,12 @@ bool Execute() {
 			return false;
 		case 0x9C: Pushf(); return false;
 		case 0x9D: Popf(); return false;
-		case 0x9E: /* SAHF, LAHF: this CPU does not have them in 64-bit code */
-			if (m.l64) Fault(EXCEPTION_UD);
+		case 0x9E: /* SAHF, LAHF: the Opteron does not have them in 64-bit code */
+			if (m.l64 && !CPU_HasSSE4()) Fault(EXCEPTION_UD);
 			SetFlagBits(FLAGS_ARITH & ~(uint32_t)FLAG_OF,(uint32_t)(R()[RAX] >> 8u) & (FLAGS_ARITH & ~(uint32_t)FLAG_OF));
 			return false;
 		case 0x9F:
-			if (m.l64) Fault(EXCEPTION_UD);
+			if (m.l64 && !CPU_HasSSE4()) Fault(EXCEPTION_UD);
 			R()[RAX] = (R()[RAX] & ~(uint64_t)0xFF00u) | ((Flags() & 0xFFu) << 8u);
 			return false;
 		case 0xA0: case 0xA1: case 0xA2: case 0xA3: { /* MOV with an address of full size */

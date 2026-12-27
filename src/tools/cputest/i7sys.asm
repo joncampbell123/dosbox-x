@@ -144,6 +144,37 @@ efer:	xor	ebx,ebx
 	mov	gs,ax
 	call	crlf
 
+; RDTSCP with and without 66h: TSC_AUX in ECX, and a counter that is not before the one of RDTSC (the last two digits 00)
+	mov	eax,5a5a1234h
+	xor	edx,edx
+	mov	ecx,0c0000103h
+	call	wr
+	mov	bp,2
+.p:	rdtsc
+	mov	esi,eax
+	mov	edi,edx
+	or	ecx,-1
+	cmp	bp,2
+	jne	.p6
+	db	0fh,01h,0f9h
+	jmp	.pd
+.p6:	db	66h,0fh,01h,0f9h
+.pd:	cmp	eax,esi
+	sbb	edx,edi
+	sbb	bl,bl
+	mov	eax,ecx
+	mov	al,bl
+	push	bp
+	call	hex8
+	pop	bp
+	dec	bp
+	jnz	.p
+	xor	eax,eax
+	xor	edx,edx
+	mov	ecx,0c0000103h
+	call	wr
+	call	crlf
+
 	lds	dx,[old6]
 	mov	ax,2506h
 	int	21h

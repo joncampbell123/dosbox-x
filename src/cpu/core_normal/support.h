@@ -20,6 +20,7 @@
 #include <string.h>
 #include "lock.h"
 #include "sse_fp.h"
+#include "sse4.h"
 
 /* the full core (core_full.cpp) has its own versions of everything but the SSE part, it defines
  * SUPPORT_SSE_ONLY */

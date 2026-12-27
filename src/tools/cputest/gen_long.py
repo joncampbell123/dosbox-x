@@ -4,7 +4,7 @@ comparing the 64-bit core with core=kvm, which runs them on the host CPU. One li
 over 48 runs, made from the registers, the flags that are defined, the memory around the operand, the stack, XMM0 to XMM15
 and MXCSR, and the exception with its error code and address. The comments in longi.asm say which instruction a number is.
 LONGS.COM: the same for sequences of 6 to 20 or so random instructions with jumps, for what a dynamic core keeps from one
-to the next. LONGC.COM: such sequences in 32-bit code. LONG3D.COM: 3DNow!. cputype=opteron, plain DOS. Memory from 2 MB to 4 MB is overwritten."""
+to the next. LONGC.COM: such sequences in 32-bit code. LONG3D.COM: 3DNow!. LONG4.COM: SSE3 to SSE4.2 (cputype=core_i7). The others: cputype=opteron, plain DOS. Memory from 2 MB to 4 MB is overwritten."""
 import os, random, re, sys
 random.seed(6464)
 out = sys.argv[1] if len(sys.argv) > 1 else "."
@@ -480,9 +480,80 @@ tests = []
 for n in range(700): x87(n % 3 == 2)
 longx = tests
 
+# LONG4.COM: SSE3 to SSE4.2, CRC32, POPCNT, CMPXCHG16B, RDTSCP, LAHF, SAHF and FISTTP (cputype=core_i7), one by one and in sequences
+XMM4 = [(o, 16) for o in """pshufb phaddw phaddd phaddsw pmaddubsw phsubw phsubd phsubsw psignb psignw psignd pmulhrsw pabsb pabsw pabsd pblendvb blendvps
+    blendvpd ptest pmuldq pcmpeqq packusdw pminsb pminsd pminuw pminud pmaxsb pmaxsd pmaxuw pmaxud pmulld phminposuw pcmpgtq haddps haddpd hsubps hsubpd
+    addsubps addsubpd movsldup movshdup""".split()] + [("movddup", 8)] + [
+    ("pmov%sx%s" % (s, w), z) for s in "sz" for w, z in (("bw", 8), ("bd", 4), ("bq", 2), ("wd", 8), ("wq", 4), ("dq", 8))]
+IMM4 = [(o, 16) for o in "roundps roundpd blendps blendpd pblendw palignr dpps dppd mpsadbw pcmpestrm pcmpestri pcmpistrm pcmpistri".split()] + [("roundss", 4), ("roundsd", 8), ("insertps", 4)]
+FLOAT4 = "haddps haddpd hsubps hsubpd addsubps addsubpd roundps roundpd dpps dppd roundss roundsd".split()
+def one4(X, G, E):
+    """a random one: text, size of the operand in memory, floating point. X: an XMM register, G: a general one, E: an address, with True an aligned one"""
+    k = random.randrange(20)
+    if k < 10:
+        op, z = random.choice(XMM4); return "%s %s,%s" % (op, X(), X() if random.randrange(2) else E(z == 16)), op in FLOAT4
+    if k < 15:
+        op, z = random.choice(IMM4); return "%s %s,%s,%d" % (op, X(), X() if random.randrange(2) else E(z == 16 and op[:4] != "pcmp"), random.randrange(128 if op[:4] == "pcmp" else 256)), op in FLOAT4
+    if k < 16: k = random.randrange(2); return ("lddqu %s,%s", "movntdqa %s,%s")[k] % (X(), E(k)), False
+    g32 = lambda: G(4); w = random.choice((4, 8)); n = random.randrange(256)
+    if k < 17:
+        op, z = random.choice((("pextrb", 1), ("pextrw", 2), ("pextrd", 4), ("pextrq", 8), ("extractps", 4)))
+        return "%s %s,%s,%d" % (op, G(8 if z == 8 else 4) if random.randrange(2) else SIZE[z] + " " + E(), X(), n), False
+    if k < 18:
+        op, z = random.choice((("pinsrb", 1), ("pinsrd", 4), ("pinsrq", 8)))
+        return "%s %s,%s,%d" % (op, X(), G(8 if z == 8 else 4) if random.randrange(2) else SIZE[z] + " " + E(), n), False
+    if k < 19:
+        z = random.choice((1, 2, 4, 8)); return "crc32 %s,%s" % (G(8 if z == 8 or (z == 1 and random.randrange(2)) else 4), G(z) if random.randrange(2) else SIZE[z] + " " + E()), False
+    z = random.choice((2, 4, 8)); return "popcnt %s,%s" % (G(z), G(z) if random.randrange(2) else SIZE[z] + " " + E()), False
+tests = []
+X4 = lambda: "xmm%d" % random.randrange(16)
+for ops, tail in ((XMM4, 0), (IMM4, 1)):
+    for op, z in ops:
+        for k in range(8 if op[:4] == "pcmp" and tail else 2 if tail else 1):
+            t = ",%d" % random.randrange(128 if op[:4] == "pcmp" else 256) if tail else ""; f = SSE | (FLOAT if op in FLOAT4 else 0)
+            T("%s %s,%s%s" % (op, X4(), X4(), t), 0, f)
+            if op[:5] in ("pcmpe", "pcmpi") and tail: T("pcmpeqb xmm3,xmm3\n\tpsrldq xmm3,%d\n\tpand xmm9,xmm3\n\tpand xmm3,xmm5\n\tdb 0x66,0x%02x,0x0f,0x3a,0x%02x,0xd9,%d" % (random.randrange(1, 14), random.choice((0x41, 0x49)), 0x60 + "estrm estri istrm istri".split().index(op[4:]), int(t[1:])), 0, f)
+            m, b, i, fl = mem(); T("%s %s,%s%s" % (op, X4(), m, t), 0, f | fl, b, i)
+            m, b, i, fl = mem(); T("movups %s,%s\n\tand r8,-16\n\t%s %s,[r8+16]%s" % (X4(), "xmm4", op, X4(), t), 0, f, (8,)) # aligned
+for n in range(250):
+    m, b, i, fl = mem(); t, f = one4(X4, lambda z: NAMES[z][reg(z)], lambda aligned=0: m); T(t, 0, SSE | fl | (FLOAT if f else 0), b if m in t else (), i if m in t else ())
+for t in ("cmpxchg16b [rdi]", "and rdi,-16\n\tcmpxchg16b [rdi]", "and rdi,-16\n\tmov rax,[rdi]\n\tmov rdx,[rdi+8]\n\tlock cmpxchg16b [rdi]", "and rdi,-16\n\tmov rax,[rdi]\n\tcmpxchg16b [rdi]", "bts rdi,40\n\tand rdi,-16\n\tcmpxchg16b [rdi]",
+          "db 0x66\n\tcmpxchg16b [rdi]", "db 0x48,0x0f,0xc7,0xcf", "lahf", "sahf", "mov ah,0xd5\n\tsahf\n\tsetc cl\n\tsetp dl\n\tlahf", "sub ecx,edx\n\tlahf\n\tsahf\n\tsbb ebx,ebx", "add al,0x70\n\tsahf\n\tseto bl", "db 0x4f,0x9f", "db 0x66,0x9e",
+          "mov ecx,0xc0000103\n\tmov eax,0x12345678\n\txor edx,edx\n\twrmsr\n\trdtscp\n\tmov eax,0\n\tmov edx,0", "mov rax,cr4\n\tor al,4\n\tmov cr4,rax\n\trdtscp\n\tmov eax,0\n\tmov edx,0\n\tmov rbx,cr4\n\tand bl,0xfb\n\tmov cr4,rbx",
+          "db 0x0f,0xb8,0xc1", "db 0x66,0x0f,0xb8,0xc1", "db 0xf2,0x0f,0xb8,0xc1", "db 0x66,0xf3,0x0f,0xb8,0xc1", "db 0xf3,0x66,0x48,0x0f,0xb8,0xc1", "db 0x66,0xf2,0x0f,0x38,0xf1,0xc1", "db 0xf2,0x66,0x0f,0x38,0xf1,0xc1", "db 0xf0,0xf2,0x0f,0x38,0xf1,0x07",
+          "db 0x0f,0x38,0x20,0xc1", "db 0x66,0x0f,0x38,0x80,0x07", "db 0x66,0x0f,0x38,0x2a,0xc1", "db 0xf3,0x0f,0x38,0x00,0xc1", "db 0x66,0x0f,0x3a,0x10,0xc1,0", "db 0xf2,0x0f,0xf0,0xc1", "db 0x66,0x40,0x0f,0x3a,0x14,0xc7,3", "db 0x66,0x48,0x0f,0x3a,0x14,0xc3,3", "db 0x66,0x49,0x0f,0x3a,0x17,0xc3,3"):
+    T(t, OF if "sahf" in t and "seto" not in t else 0, SSE, (7,) if "rdi" in t or "0x07" in t else ())
+for t in ("pshufb mm3,mm5", "palignr mm3,mm5,3", "palignr mm3,mm5,11", "phaddw mm3,mm5", "psignd mm3,mm5", "pabsb mm3,mm5", "db 0x4f,0x0f,0x38,0x04,0xdd"): T("movdq2q mm3,xmm7\n\tmovdq2q mm5,xmm9\n\t%s\n\tmovq2dq xmm12,mm3\n\temms" % t, 0, SSE)
+for t in ("phsubsw mm3,[r9]", "pmulhrsw mm3,[r9+3]", "palignr mm3,[r9],5"): T("movdq2q mm3,xmm7\n\t%s\n\tmovq2dq xmm12,mm3\n\temms" % t, 0, SSE, (9,))
+for z in (2, 4, 8): T("fld qword [r14]\n\tfisttp %s [r8]\n\tfnstsw ax\n\tand eax,0x27f\n\tfninit" % SIZE[z], 0, FLOAT, (8, 14)); T("fldpi\n\tfchs\n\tfld1\n\tfisttp %s [r8+rcx*2]\n\tfisttp %s [r8]\n\tfninit" % (SIZE[z], SIZE[z]), 0, 0, (8,), (1,))
+def sequence4(compat):
+    base = random.sample([3, 6, 7] if compat else [3, 6, 7, 9, 13, 14, 15], 2); index = random.choice([r for r in ((1, 2, 0) if compat else (1, 2, 8, 10, 11)) if r not in base]); keep = base + [index, 4]
+    N = N32[:8] if compat else N64
+    def E(aligned=False): # not aligned: a #GP. The dynamic core has not stored flags then that a later instruction sets
+        b = N[random.choice(base)]; d = random.randrange(-56, 56)
+        return ("[%s%+d]" % (b, d), "[%s+%s*%d%+d]" % (b, N[index], random.choice((1, 2, 4)), d), "[%s]" % N[4], "[%s+16]" % N[4], "[abs (BUF+%d)&-16]" % (d + 60))[random.randrange(2, 5) if aligned else random.randrange(5)]
+    def G(z): return NAMES[z][random.choice([r for r in range(4 if compat and z == 1 else 8 if compat else 16) if r not in keep])]
+    lines = ["and %s,-16" % N[4]]; undef = 0; float4 = 0; k = len(tests)
+    for n in range(random.randrange(5, 14)):
+        what = random.randrange(20)
+        if what < 14:
+            t = "q"
+            while compat and "q" in t.split(",")[0].replace("pcmpeqq", "").replace("pcmpgtq", "").replace("qdq", ""): t, f = one4(lambda: "xmm%d" % random.randrange(8), G, E)
+            if not compat: t, f = one4(X4, G, E)
+            if compat and re.search(r"\br\w+", t): continue
+            lines.append(t); float4 |= f; undef = 0 if t[:5] in ("ptest", "popcn", "pcmpe", "pcmpi") and "eqq" not in t else undef
+        elif what < 16: lines.append("%s %s,%s" % (random.choice("add sub cmp adc".split()), G(4), G(4)))
+        elif what < 18: lines.append("set%s %s" % (random.choice(CC), G(1)))
+        elif what < 19: lines.append("j%s .q%d_%d\n\tnot %s\n.q%d_%d:" % (random.choice(CC), k, n, G(4), k, n))
+        elif 0 not in keep: lines.append("lahf")
+        else: lines.append("%s xmm3,xmm%d" % (random.choice(("paddd", "movaps", "addps")), random.randrange(8))); float4 = 1
+    T("\n\t".join(lines), 0, SSE | FLOAT | (COMPAT if compat else 0), base, (index,))
+for n in range(500): sequence4(n % 4 == 3)
+long4 = tests
+
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "long_run.inc")).read()
-for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs), ("longc", longc), ("longx", longx), ("longu", longx)):
+for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs), ("longc", longc), ("longx", longx), ("longu", longx), ("long4", long4)):
     lines = []
     for k, (text, undef, flags, a, s) in enumerate(tests):
         lines.append("; %d: %s" % (k, "; ".join(text.split("\n\t")).replace("\n", " ")))

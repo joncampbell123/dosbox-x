@@ -549,6 +549,88 @@ template <typename T> bool to_int64(uint64_t &d,const T a,bool trunc) {
 	return false;
 }
 
+/* SSE3 */
+
+/* HADDPS, HADDPD, HSUBPS, HSUBPD */
+template <typename T> bool horizontal(T *d,const T *s,const unsigned lanes,const bool sub) {
+	const Mode md = mode_now();
+	unsigned pre = 0,post = 0;
+	T res[4];
+
+	for (unsigned k=0;k < lanes;k++) {
+		const T *from = k < lanes / 2u ? d : s;
+		const unsigned i = (k % (lanes / 2u)) * 2u;
+		res[k] = f_add(md,from[i],from[i + 1u],sub,pre,post);
+	}
+	if (resolve(pre,post)) return true;
+	for (unsigned k=0;k < lanes;k++) d[k] = res[k];
+	return false;
+}
+
+/* ADDSUBPS, ADDSUBPD: subtracts in the even lanes */
+template <typename T> bool addsub(T *d,const T *s,const unsigned lanes) {
+	const Mode md = mode_now();
+	unsigned pre = 0,post = 0;
+	T res[4];
+
+	for (unsigned k=0;k < lanes;k++) res[k] = f_add(md,d[k],s[k],(k & 1u) == 0,pre,post);
+	if (resolve(pre,post)) return true;
+	for (unsigned k=0;k < lanes;k++) d[k] = res[k];
+	return false;
+}
+
+/* SSE4.1 */
+
+/* ROUNDPS and the like. imm: bits 0 and 1 the rounding, bit 2: the one of the MXCSR, bit 3: no PE. Denormals do not set DE */
+template <typename T> bool round_int(T *d,const T *s,const unsigned lanes,const unsigned imm) {
+	Mode md = mode_now();
+	unsigned pre = 0,post = 0;
+	T res[4];
+
+	if (!(imm & 4u)) md.rc = imm & 3u;
+	for (unsigned k=0;k < lanes;k++) {
+		const T a = s[k];
+		const unsigned sg = SGN(a);
+		int e;
+		T m;
+
+		res[k] = a;
+		if (f_isnan(a)) {
+			if (f_issnan(a)) pre |= F_IE;
+			res[k] = a | c_quiet<T>();
+			continue;
+		}
+		if (f_isinf(a) || f_iszero(a)) continue;
+		f_unp(a,e,m);
+		if (e >= 0) continue; /* it has no fraction */
+		bool inx;
+		const uint64_t q = rnd(md,(uint64_t)m,(unsigned)(-e) > 64u ? 64u : (unsigned)(-e),sg,inx);
+		if (inx && !(imm & 8u)) post |= F_PE;
+		unsigned exact = 0;
+		res[k] = rpack<T>(md,sg,0,q,exact);
+	}
+	if (resolve(pre,post)) return true;
+	for (unsigned k=0;k < lanes;k++) d[k] = res[k];
+	return false;
+}
+
+/* DPPS, DPPD: the products, then their sums. Each step has its exceptions */
+template <typename T> bool dot(T *d,const T *s,const unsigned lanes,const unsigned imm) {
+	const Mode md = mode_now();
+	unsigned pre = 0,post = 0;
+	T v[4];
+
+	for (unsigned k=0;k < lanes;k++) v[k] = ((imm >> (4u + k)) & 1u) ? f_mul(md,d[k],s[k],pre,post) : (T)0;
+	if (resolve(pre,post)) return true;
+	for (unsigned n=lanes / 2u;n != 0;n /= 2u) {
+		pre = post = 0;
+		for (unsigned k=0;k < n;k++) v[k] = f_add(md,v[k * 2u],v[k * 2u + 1u],false,pre,post);
+		if (resolve(pre,post)) return true;
+	}
+	for (unsigned k=0;k < lanes;k++) d[k] = ((imm >> k) & 1u) ? v[0] : (T)0;
+	return false;
+}
+
 /* a NaN keeps the upper bits of its payload */
 inline void nan_cvt(uint64_t &d,uint32_t s) { d = ((uint64_t)SGN(s) << 63u) | c_inf<uint64_t>() | c_quiet<uint64_t>() | ((uint64_t)MANF(s) << 29u); }
 inline void nan_cvt(uint32_t &d,uint64_t s) { d = ((uint32_t)SGN(s) << 31u) | c_inf<uint32_t>() | c_quiet<uint32_t>() | (uint32_t)(MANF(s) >> 29u); }
@@ -604,3 +686,15 @@ bool SSEFP_ToInt64(uint64_t &d,uint64_t s,bool trunc) { return to_int64(d,s,trun
 
 bool SSEFP_Convert(uint64_t *d,const uint32_t *s,unsigned lanes) { return convert(d,s,lanes); }
 bool SSEFP_Convert(uint32_t *d,const uint64_t *s,unsigned lanes) { return convert(d,s,lanes); }
+
+bool SSEFP_Horizontal(uint32_t *d,const uint32_t *s,bool sub) { return horizontal(d,s,4,sub); }
+bool SSEFP_Horizontal(uint64_t *d,const uint64_t *s,bool sub) { return horizontal(d,s,2,sub); }
+
+bool SSEFP_AddSub(uint32_t *d,const uint32_t *s) { return addsub(d,s,4); }
+bool SSEFP_AddSub(uint64_t *d,const uint64_t *s) { return addsub(d,s,2); }
+
+bool SSEFP_Round(uint32_t *d,const uint32_t *s,unsigned lanes,unsigned imm) { return round_int(d,s,lanes,imm); }
+bool SSEFP_Round(uint64_t *d,const uint64_t *s,unsigned lanes,unsigned imm) { return round_int(d,s,lanes,imm); }
+
+bool SSEFP_Dot(uint32_t *d,const uint32_t *s,unsigned lanes,unsigned imm) { return dot(d,s,lanes,imm); }
+bool SSEFP_Dot(uint64_t *d,const uint64_t *s,unsigned lanes,unsigned imm) { return dot(d,s,lanes,imm); }
