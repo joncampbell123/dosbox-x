@@ -430,6 +430,13 @@ Next version:
   - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
     mixer now follow their level and that of the input mixer, and IRQ 14
     can be selected.
+  - [AI] Save states now contain the Pro AudioSpectrum cards. Loading a
+    state with such a card also no longer leaves an invalid DMA callback
+    behind.
+  - [AI] Save states now contain the transfer direction of the DMA
+    channels. A state that was saved while a sound card was playing, a
+    Sound Blaster for example, could be silent when it was loaded after
+    DOSBox-X was started again.
   - [AI] core=kvm: 3DNow! instructions also work in 64-bit guests
     (cputype=opteron) on host CPUs without them. Breakpoints that the
     guest sets in the debug registers now take effect at once with

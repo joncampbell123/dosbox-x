@@ -1340,6 +1340,7 @@ extern void *USB_Event_PIC_Event;						// usb.cpp
 extern void *RTL8139_TxEvent_PIC_Event;					// rtl8139.cpp
 extern void *RTL8139_RxEvent_PIC_Event;					// rtl8139.cpp
 extern void *RTL8139_TimerEvent_PIC_Event;				// rtl8139.cpp
+extern void *PAS_YM3802TimerEvent_PIC_Event;				// pas.cpp
 void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
@@ -1397,6 +1398,7 @@ const void *pic_state_event_table[] = {
 	RTL8139_TxEvent_PIC_Event,		// network card (rtl8139.cpp)
 	RTL8139_RxEvent_PIC_Event,
 	RTL8139_TimerEvent_PIC_Event,
+	PAS_YM3802TimerEvent_PIC_Event,	// MIDI chip of the Pro AudioSpectrum (pas.cpp)
 };
 
 

@@ -172,13 +172,14 @@ public:
 	void Function(unsigned int n);
 	bool Multiplex(void);
 	void Tick(void);
+	void Loaded(const State &state);	/* from a save state */
 
 	State			st;
 
 private:
 	friend class Parser;
 
-	const PASCard		card;
+	PASCard			card;
 	uint16_t		seg;
 	CALLBACK_HandlerObject	cb_strategy,cb_interrupt,cb_function[FUNCTIONS];
 
@@ -949,6 +950,14 @@ void PASDriver::Tick(void) {
 	if (!busy) st.running = st.changes = 0;
 }
 
+/* The state of the card is loaded before this one. Its IRQ and DMA channel can be others than this session started with. */
+void PASDriver::Loaded(const State &state) {
+	PASCard c;
+
+	st = state;
+	if (PAS_GetCard(c)) card = c;
+}
+
 /* ---- */
 
 void PASDriver_ShutDown(Section *) {
@@ -992,7 +1001,7 @@ private:
 			st.unmuted_filter > 6) return;
 		st.reply[sizeof(st.reply) - 1] = 0;
 		for (Change &c : st.change) c.channel &= c.volume ? 7 : 15;
-		driver->st = st;
+		driver->Loaded(st);
 	}
 } dummy_pasdriver;
 

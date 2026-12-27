@@ -12,6 +12,10 @@ with its commands, and plays a sound with the IRQ and DMA channel that the drive
 it, `functions` or `device` runs one part. It writes PASTEST.LOG. Lines with "info" may differ between the drivers. The
 runner starts both parts at the same time.
 
+`--savestate` tests save states instead. The program plays a tone and sets unusual registers, the runner saves a state, and
+the program changes everything. The state is loaded in the same DOSBox-X, and in a new one that was started with another IRQ
+and DMA channel. Registers, interrupts and the level of the sound have to be as before.
+
 ## Results with MVSOUND.SYS (not part of DOSBox-X)
 
 - 3.15 on the PAS 16: no errors.

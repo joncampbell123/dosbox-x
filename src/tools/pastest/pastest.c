@@ -49,6 +49,9 @@ static int errors;
 static u8 far *state;
 static u32 far *table;
 static u16 dma,irq,card_base = 0x388;
+static unsigned type;			/* 1 the original card, 2 Plus, 3 PAS 16 */
+static char text[4000];			/* the output, while there is no file */
+static unsigned text_used;
 static union REGS r;
 static struct SREGS s;
 
@@ -59,6 +62,7 @@ static void out(const char *fmt,...) {
 	va_start(va,fmt); vsprintf(line,fmt,va); va_end(va);
 	printf("%s\n",line);
 	if (lf) { fprintf(lf,"%s\n",line); fflush(lf); }
+	else if (text_used + strlen(line) + 2 < sizeof(text)) text_used += sprintf(text + text_used,"%s\n",line);
 }
 
 static void check(int ok,const char *what) {
@@ -130,6 +134,7 @@ static int int2f(void) {
 	mv(1);
 	out("info BC01: version %c%c.%c%c, hardware %04X",r.h.bh,r.h.bl,r.h.ch,r.h.cl,r.w.dx);
 	check(r.w.ax == MV && r.w.bx >= 0x3031 && r.w.bx <= 0x3039,"version");
+	type = r.h.bl & 15;
 
 	mv(2);
 	check(r.w.ax == MV && r.w.dx != 0,"state table");
@@ -400,7 +405,85 @@ static void __interrupt __far on_irq(void) {
 	outp(0x20,0x20);
 }
 
-static void play(void) {
+/* For save states. Sound is running and the registers have unusual values when the runner saves the state, at the file
+ * SAVE.NOW. Then everything is changed, and at LOAD.NOW the runner loads the state: the program goes on after SAVE.NOW, and
+ * has to find it all as it was. */
+static u16 regs[32];
+static unsigned nregs;
+
+static void mark(const char *name) {
+	int h;
+
+	if (_dos_creat(name,0,&h) == 0) _dos_close(h);
+}
+
+static void read_regs(u16 *to) {
+	/* PAS Plus and 16: what can be read and does not change by itself */
+	static const u16 ports[] = { 0x802,0x803,0xC02,0x1401,0x8000,0x8001,0x8002,0x8003,0xBC00,0xBC02,0xF000,0xF001,0xF002,0xF003,
+		0xF400,0xF401,0xF802 };
+	unsigned i;
+
+	nregs = 0;
+	for (i=type == 1 ? 2 : 0;i < sizeof(ports) / sizeof(ports[0]);i++) {
+		if (type == 1 && ports[i] != 0xC02 && ports[i] != 0xBC00 && ports[i] != 0xBC02) continue;
+		to[nregs++] = ports[i] == 0xF400 ? (u8)inp(card_base + 0xF400) & 0xF3 : (u8)inp(card_base + ports[i]);
+	}
+}
+
+/* the timer of the MIDI chip of the original card, a YM3802: 8 us * 6250 = 50 ms */
+static int midi_timer(int start) {
+	if (type != 1) return 1;
+	if (start) {
+		outp(card_base + 0x1401,0x80); outp(card_base + 0x1401,0);
+		outp(card_base + 0x1802,0x80);
+		outp(card_base + 0x1401,8);
+		outp(card_base + 0x1800,6250 & 0xFF); outp(card_base + 0x1801,0x80 | (6250 >> 8));
+	}
+	outp(card_base + 0x1403,0x80);
+	outp(card_base + 0x801,0x10);
+	delay(200);
+	return (inp(card_base + 0x801) & 0x10) != 0;
+}
+
+static void save_state(void) {
+	static u16 now[32];
+	const u16 level = func(F_GETMIXER,0,OUTPUT_MIXER,6);
+	const int timer = midi_timer(1);
+	unsigned i,first;
+	int timer_after;
+
+	outp(card_base + 0xBC00,5);
+	if (type != 1) { outp(card_base + 0x8003,0x12); outp(card_base + 0xF401,0x34); outp(card_base + 0xF802,0x98); }
+	read_regs(regs);
+	mark("SAVE.NOW");
+	delay(1000);
+
+	i = irqs; delay(1000); first = irqs - i;
+	timer_after = midi_timer(0);
+	read_regs(now);
+	check(timer && timer_after,"MIDI timer");
+	out("info %u interrupts in a second",first);
+	check(first >= 9 && first <= 12,"interrupts");
+	for (i=0;i < nregs;i++) if (regs[i] != now[i]) { out("FAIL register %u: %02X, was %02X",i,now[i],regs[i]); errors++; }
+	i = func(F_GETMIXER,0,OUTPUT_MIXER,6);
+	out("info PCM level %04X",i);
+	check(i == level,"level");
+	mv(4);
+	out("info DMA %u, IRQ %u",r.w.bx,r.w.cx);
+	check(r.w.bx == dma && r.w.cx == irq,"IRQ and DMA channel of the driver");
+}
+
+static void change_all(void) {
+	func(F_SETMIXER,0,OUTPUT_MIXER,6); func(F_SETMIXER,0,OUTPUT_MIXER,13);
+	outp(card_base + 0xBC00,1);
+	if (type == 1) { outp(card_base + 0x1401,0x80); outp(card_base + 0x1401,0); }
+	else {
+		outp(card_base + 0x8003,0); outp(card_base + 0xF401,0x32); outp(card_base + 0xF802,0);
+		outp(card_base + 0xF001,1); outp(card_base + 0xF002,5);
+	}
+}
+
+static void play(int state_test) {
 	static const u8 page_port[8] = { 0x87,0x83,0x81,0x82,0x8F,0x8B,0x89,0x8A };
 	u8 far *mem = (u8 far*)_fmalloc(16384);
 	const u8 vec = (u8)(irq < 8 ? 8 + irq : 0x68 + irq);
@@ -450,7 +533,8 @@ static void play(void) {
 	outp(card_base + 0x803,inp(card_base + 0x803) | 8);
 	outp(card_base + 0xC02,state[ST_CROSS] |= 0xC0);
 	outp(card_base + 0x802,state[ST_FILTER] |= 0xC0);
-	delay(1000);
+	if (state_test) save_state();
+	else delay(1000);
 	i = irqs;
 	outp(card_base + 0x802,state[ST_FILTER] &= 0x3F);
 	outp(card_base + 0xC02,state[ST_CROSS] &= 0x3F);
@@ -458,14 +542,34 @@ static void play(void) {
 
 	outp(mask_port,old_mask);
 	_dos_setvect(vec,old_irq);
+	if (state_test) {
+		change_all();
+		mark("LOAD.NOW");
+		delay(1500);
+		return;
+	}
 	out("info %u interrupts in a second (10 or 11 expected)",i);
 	check(i >= 9 && i <= 12,"sound with the IRQ and DMA channel of the driver");
 }
 
-/* no argument: all, D: the device, F: functions and sound */
+/* no argument: all, D: the device, F: functions and sound. S: save state, W: wait for a state to be loaded, both for the
+ * runner. */
 int main(int argc,char **argv) {
 	const char part = argc > 1 ? argv[1][0] & 0xDF : 0;
 
+	if (part == 'W') { mark("WAIT.NOW"); delay(15000); return 1; }
+	if (part == 'S') {	/* no open files, and the output in memory until the end */
+		lf = NULL;
+		if (!int2f()) return 1;
+		text_used = 0; errors = 0;
+		func(F_SETMIXER,25,OUTPUT_MIXER,6); func(F_SETMIXER,25,OUTPUT_MIXER,13);
+		play(1);
+		lf = fopen("PASTEST.LOG","w");
+		fputs(text,lf);
+		fprintf(lf,errors ? "FAILED\n" : "PASSED\n");
+		fclose(lf);
+		return errors ? 1 : 0;
+	}
 	lf = fopen("PASTEST.LOG","w");
 	if (int2f()) {
 		initial("info at the start");
@@ -473,7 +577,7 @@ int main(int argc,char **argv) {
 		if (part != 'D') {
 			functions();
 			int2f_functions();
-			play();
+			play(0);
 		}
 		mv(2);
 		hex("info state",state,0x23);

@@ -1054,3 +1054,129 @@ void PAS_ShutDown(void) {
     delete pas;
     pas = nullptr;
 }
+
+/* ---- save states ---- */
+
+void *PAS_YM3802TimerEvent_PIC_Event = (void*)((uintptr_t)PAS_YM3802TimerEvent); /* for the event table of pic.cpp */
+
+namespace {
+
+/* Loaded after the DMA controllers, the mixer and the Sound Blaster (both in "Mixer"), and before the DOS driver and the PIC:
+ * the components are in alphabetical order. The PIC's state has the level of the IRQ line and the MIDI timer event. */
+class SerializePAS : public SerializeGlobalPOD {
+public:
+    SerializePAS() : SerializeGlobalPOD("PAS") {}
+
+    bool optional() const override { return true; }
+
+    /* The DMA state has no callback for this card. One that is there belongs to another card on the same channel. */
+    void missing() override {
+        if (pas && pas->dma_chan && pas->dma_chan->callback == nullptr) PAS_SetDMA(pas->dma);
+    }
+
+private:
+    static const uint8_t version = 1;
+
+    struct Out {
+        std::ostream &f;
+        template <class T> void operator()(T &v) {
+            const int32_t n = (int32_t)v;
+            f.write(reinterpret_cast<const char*>(&n), sizeof(n));
+        }
+        void real(pic_tickindex_t &v) {
+            const double n = (double)v;
+            f.write(reinterpret_cast<const char*>(&n), sizeof(n));
+        }
+        void bytes(void *p, size_t n) { f.write(static_cast<const char*>(p), (std::streamsize)n); }
+    };
+    struct In {
+        std::istream &f;
+        template <class T> void operator()(T &v) {
+            int32_t n = 0;
+            f.read(reinterpret_cast<char*>(&n), sizeof(n));
+            v = (T)n;
+        }
+        void real(pic_tickindex_t &v) {
+            double n = 0;
+            f.read(reinterpret_cast<char*>(&n), sizeof(n));
+            v = (pic_tickindex_t)n;
+        }
+        void bytes(void *p, size_t n) { f.read(static_cast<char*>(p), (std::streamsize)n); }
+    };
+
+    /* the registers, in one direction or the other */
+    template <class S> static void state(S &s) {
+        PAS_State &p = *pas;
+
+        s(p.base); s(p.new_base); s(p.board_id); s(p.master_ff);
+        s(p.audiofilt); s(p.audio_mixer); s(p.irq_stat); s(p.irq_ena); s(p.pcm_ctrl);
+        s(p.prescale_div); s(p.waitstates); s(p.enhancedscsi); s(p.timeout_count); s(p.timeout_status);
+        s.bytes(p.sys_conf, sizeof(p.sys_conf)); s.bytes(p.io_conf, sizeof(p.io_conf));
+        s(p.compat); s(p.compat_base); s(p.sb_irqdma); s(p.sb_base); s(p.sb_irq); s(p.sb_dma);
+        s(p.irq); s(p.dma); s(p.stereo_lr); s(p.dma8_ff); s(p.dma8_dat); s(p.pcm_l); s(p.pcm_r);
+        for (PasCounter &c : p.pit) {
+            s(c.reload); s(c.count); s(c.latch); s(c.mode); s(c.rw); s(c.wlow); s(c.write_hi); s(c.read_hi); s(c.latched);
+        }
+        s.real(p.c0_start);
+        s(p.midi_ctrl); s(p.midi_stat); s(p.midi_data); s(p.fifo_stat); s(p.midi_uart_out); s(p.midi_uart_in);
+        s(p.ym_ivr); s(p.ym_rgr); s(p.ym_isr); s(p.ym_idx); s.bytes(p.ym_reg, sizeof(p.ym_reg)); s(p.ym_gen_timer);
+        s.bytes(p.lmc1982, sizeof(p.lmc1982)); s.bytes(p.lmc835, sizeof(p.lmc835)); s(p.im_state);
+        for (uint16_t &d : p.im_data) s(d);
+        s(p.mv_index); s.bytes(p.mv_regs, sizeof(p.mv_regs));
+        for (bool &i : p.mv_input) s(i);
+    }
+
+    void getBytes(std::ostream &stream) override {
+        SerializeGlobalPOD::getBytes(stream);
+        const uint8_t head[2] = { version, (uint8_t)(pas ? pas->type : 0) };
+        stream.write(reinterpret_cast<const char*>(head), sizeof(head));
+        if (!pas) return;
+        Out o = { stream };
+        state(o);
+        bool owner = pas->dma_chan && pas->dma_chan->callback == PAS_DMA_CallBack;
+        o(owner);
+        pas->chan->SaveState(stream);
+    }
+
+    void setBytes(std::istream &stream) override {
+        SerializeGlobalPOD::setBytes(stream);
+        uint8_t head[2] = { 0, 0 };
+        stream.read(reinterpret_cast<char*>(head), sizeof(head));
+        if (head[0] != version || head[1] != (pas ? pas->type : 0)) {
+            LOG_MSG("Pro AudioSpectrum: the save state is from a machine with another sound card, state not loaded");
+            missing();
+            return;
+        }
+        if (!pas) return;
+
+        PAS_InstallPorts(false);
+        In i = { stream };
+        state(i);
+        bool owner = false;
+        i(owner);
+
+        /* these are used as indexes or divisors */
+        for (PasCounter &c : pas->pit) {
+            if (c.reload == 0 || c.reload > 0x10000) c.reload = 0x10000;
+            if (c.count == 0 || c.count > 0x10000) c.count = 0x10000;
+        }
+        pas->ym_idx &= 0x0f;
+        pas->mv_index &= 0x7f;
+        if (pas->irq < -1 || pas->irq > 15) pas->irq = -1;
+        if (pas->dma < 0 || pas->dma > 7) pas->dma = 4;
+
+        PAS_InstallPorts(true);
+        if (owner) PAS_SetDMA(pas->dma);
+        else pas->dma_chan = (pas->dma == 4) ? nullptr : GetDMAChannel((uint8_t)pas->dma);
+        if (pas->type != PAS_ORIGINAL) PAS_ApplySBCompat();
+
+        const bool enabled = pas->chan->enabled;
+        pas->chan->LoadState(stream);
+        pas->chan->enabled = enabled; /* PAS_UpdateChannel() starts or stops it */
+        PAS_UpdateFilter();
+        PAS_UpdateChannel();
+        PAS_ApplyMixer();
+    }
+} dummy_pas;
+
+}

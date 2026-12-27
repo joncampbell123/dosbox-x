@@ -11,16 +11,91 @@ The helpers are those of ../audiopci/apcitest.py.
 --irq, --dma [sblaster] pas irq and pas dma
 --core       the CPU core (default: auto)
 --exe        the built program; without it it is built with Open Watcom
+--savestate  test save states instead: a state is loaded in the same process, and in a new one that was started with
+             another IRQ and DMA channel. The sound has to have the same level afterwards.
 --set        more lines for [sblaster], separated by ;
 --keep       keep the work directory and print its path (it is deleted otherwise)
 
 Exit status 0 if the test passes."""
-import argparse, glob, os, shutil, subprocess, sys, tempfile, time
+import argparse, array, glob, os, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True  # no __pycache__ in the source tree
 sys.path.insert(0, os.path.join(HERE, '..', 'audiopci'))
 import apcitest as ap
+
+def config(a, d, card, load, command, dosbox=''):
+    return ('[dosbox]\nmachine=svga_s3\nmemsize=16\ncaptures=%s\n%s'
+            '[cpu]\ncore=%s\ncputype=pentium\ncycles=20000\n'
+            '[sblaster]\nsbtype=%s\n%s'
+            '[midi]\nmpu401=none\nmididevice=none\n'
+            '[autoexec]\nmount c "%s"\nc:\n%s%s\nexit\n' % (d, dosbox, a.core, a.type, card, d, load, command))
+
+def find(d, name):
+    return next((os.path.join(d, f) for f in os.listdir(d) if f.lower() == name), None)
+
+def level(name):
+    """the usual amplitude of the test tone, a square wave"""
+    s = array.array('h')
+    with open(name, 'rb') as f: b = f.read()
+    s.frombytes(b[:len(b) // 4 * 4])
+    loud = sorted(abs(x) for x in s[::2] if abs(x) > 200)
+    return loud[len(loud) // 2] if len(loud) > 10000 else 0
+
+def savestate(a, work, load, card):
+    """run 1 saves a state and loads it, run 2 is a new process that loads it"""
+    good, levels, d, sav = True, [], work, os.path.join(work, 'test.sav')
+    other = '' if a.type == 'pas' else 'pas irq=11\npas dma=1\n'
+    if a.driver: shutil.copy(a.driver, os.path.join(d, 'MVSOUND.SYS'))
+    for run in 1, 2:
+        ctl = ap.Control()
+        conf, raw = os.path.join(d, 'run%d.conf' % run), os.path.join(d, 'run%d.raw' % run)
+        with open(conf, 'w') as f:
+            f.write(config(a, d, card if run == 1 else other, load if run == 1 else '', 'pastest ' + ('s' if run == 1 else 'w'),
+                           'mcp_server=%d\ndebugger headless=true\n' % ctl.port))
+        env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE=raw, SDL_DISKAUDIODELAY='22')
+        with open(os.path.join(d, 'run%d.txt' % run), 'wb') as o:
+            proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=d, env=env, stdout=o, stderr=o)
+        def wait_for(name):
+            end = time.time() + a.timeout
+            while not find(d, name):
+                if time.time() > end or proc.poll() is not None: raise IOError('no ' + name)
+                time.sleep(0.02)
+        def debugger(*commands):
+            for c in commands:
+                ok, _ = ctl.req(c)
+                if not ok: raise IOError(c + ' failed')
+                if c == 'BREAK': time.sleep(0.2)
+        try:
+            ctl.accept(a.timeout)
+            if run == 1:
+                wait_for('save.now')
+                time.sleep(0.4)
+                debugger('BREAK', 'EXEC SAVESTATE ' + sav, 'EXEC RUN')
+                wait_for('load.now')
+            else:
+                wait_for('wait.now')
+            time.sleep(0.3)
+            debugger('BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
+            proc.wait(a.timeout)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print('run %d: %s' % (run, e))
+            good = False
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        log = find(d, 'pastest.log')
+        print('Save state, %s:' % ('the same process' if run == 1 else 'a new process'))
+        text = open(log, errors='replace').read() if log else '(no log)'
+        print(text)
+        if not text.rstrip().endswith('PASSED'): good = False
+        if log: os.rename(log, os.path.join(d, 'run%d.log' % run))
+        levels.append(level(raw))
+        if not os.path.exists(sav): break
+    print('level of the sound:', levels)
+    if len(levels) != 2 or 0 in levels or abs(levels[0] - levels[1]) > levels[0] // 20: good = False
+    return good
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[1])
@@ -33,6 +108,7 @@ def main():
     p.add_argument('--core', default='auto')
     p.add_argument('--exe')
     p.add_argument('--set', default='')
+    p.add_argument('--savestate', action='store_true')
     p.add_argument('--timeout', type=int, default=60)
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
@@ -47,6 +123,10 @@ def main():
         card = ''.join(l + '\n' for l in a.set.split(';') if l)
         if a.irq: card += 'pas irq=%s\n' % a.irq
         if a.dma: card += 'pas dma=%s\n' % a.dma
+        if a.savestate:
+            good = savestate(a, work, load, card)
+            print('PASSED' if good else 'FAILED')
+            return 0 if good else 1
         runs = []
         for part in 'functions', 'device':      # both at once
             d = os.path.join(work, part)
@@ -55,11 +135,7 @@ def main():
             if a.driver: shutil.copy(a.driver, os.path.join(d, 'MVSOUND.SYS'))
             conf = os.path.join(d, 'test.conf')
             with open(conf, 'w') as f:
-                f.write('[dosbox]\nmachine=svga_s3\nmemsize=16\ncaptures=%s\n'
-                        '[cpu]\ncore=%s\ncputype=pentium\ncycles=20000\n'
-                        '[sblaster]\nsbtype=%s\n%s'
-                        '[midi]\nmpu401=none\nmididevice=none\n'
-                        '[autoexec]\nmount c "%s"\nc:\n%spastest %s\nexit\n' % (d, a.core, a.type, card, d, load, part))
+                f.write(config(a, d, card, load, 'pastest ' + part))
             env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
             o = open(os.path.join(d, 'dosbox.txt'), 'wb')
             runs.append((d, subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'], cwd=d, env=env, stdout=o, stderr=o)))
