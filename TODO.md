@@ -334,7 +334,22 @@ src/tools/cputest.
   - [x] 3DNow! in long mode with core=kvm on a host without it (2026-12-26): as in 32-bit guests, by a breakpoint on the
     guest's #UD handler, see KVM-TODO.md. Test: LONG3D of src/tools/cputest, and a program on 64-bit Linux (Ubuntu's kernel
     6.14, 64-bit and 32-bit, with SIGILL and a debugger's hardware breakpoints).
-  - [ ] Stage 6: dynamic core for x86-64 hosts.
+  - [x] Stage 6: a dynamic core for 64-bit code on x86-64 hosts (2026-12-27), src/cpu/core_long/dyn.h, dyn_emit.h and
+    dyn_translate.h. It runs in place of the interpreter with core=dynamic_x86 and dynamic_rec, and calls it for single
+    instructions that it does not translate. Eleven guest registers are always in host registers, the flags are kept
+    only if something reads them, blocks (one page, up to 48 instructions) jump to each other directly within a page and
+    through a table otherwise. SSE and SSE2 are native unless an SSE exception is unmasked. Pages with translated code
+    have the handler DynPage; a page whose code changes more than 64 times in a second is interpreted.
+    Speed, interpreter / translator / KVM in seconds: start of 64-bit Linux 25.4 / 3.0 / 0.6, sorting 1.45 / 0.07 /
+    0.03, floating point 2.72 / 0.05 / 0.02, system calls 0.83 / 0.18 / 0.01, fork 1.10 / 0.15 / 0.01.
+    Checked: LONG, LONGI, LONG3D, LONGS (new: random sequences), K8SYS and APIC equal to the interpreter and KVM; 64-bit
+    Linux with checksums of sorting, SSE2, string functions, self-modifying code, signals, fork, exec, threads, 32-bit
+    programs, 5 GB of memory; a cache of 300 KB that is full all the time; hosts where memory cannot be writable and
+    executable; save states between all cores in the middle of it; breakpoints and single steps.
+    Not done: compatibility mode (32-bit programs in a 64-bit system) is interpreted; x87, MMX, 3DNow!, RCL and RCR,
+    string instructions and most system instructions are run by the interpreter one at a time. When an instruction
+    faults, the arithmetic flags in the frame can be old ones if a later instruction in the block sets them anyway. Not
+    tested: a Windows or macOS host.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
     more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
