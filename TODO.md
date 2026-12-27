@@ -2454,6 +2454,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [ ] Changing the interrupt in the EEPROM takes effect at the next reset of the
   machine. Not tested. It is not saved when DOSBox-X ends.
 
+# Windows 10 Setup
+
+- [x] The CD of Windows 10 22H2 (32-bit) seemed not to boot (user, 2026-12-26, core=kvm, cputype=opteron). It did, but
+  its boot manager loads boot.wim (509 MB) through INT 13h with a black text screen, also in QEMU. That took 20 s,
+  because these reads waited at the hard drive data rate also with `cd-rom instant mode=true`. Now 3 s, and Setup is
+  there after about 30 s. Windows Vista, 7 and 8.1 boot from their CDs as well. Not tested: the installation.
+
 # RTL8139 network card
 
 - [x] [ne2000] card type=rtl8139 (user, 2026-12-26): Realtek RTL8139C, src/hardware/rtl8139.cpp. ne2000.cpp keeps the
