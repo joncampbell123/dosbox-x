@@ -402,9 +402,11 @@ dynamic_rec x64 code generation, from the Quake profile (2026-12-17):
 - Done in 178f770c9: helper calls are "call rel32" + 7 byte nop (12 bytes, the size the
   flags optimization rewrites), TLB/dispatch table addresses via lea [rip]. Quake
   about 1.5%.
-- [ ] 32-bit Linux build (i386, 2026-12-27): some cputest programs differ from the 64-bit build. dynamic_rec: PFSWITCH and
-  PAGELINK hang (486, pentium), NX hangs or stops (ppro_slow and later). dynamic_x86: MMX and IDL give other results.
-  PAE prints values above 4 GB, the 64-bit build "none", on all cores. Not looked into yet.
+- 32-bit Linux build (i386): since 2026-12-27 all cputest programs give the results of the 64-bit build, except IDL (the
+  first tick is one PIT count shorter, x87 instead of SSE rounding in the timer code). The 32-bit x86 backend of
+  dynamic_rec has DRC_PAGING_SAFE now; its helpers are cdecl or fastcall, so the wrapper that catches the page fault is a
+  template with the type of the helper. Windows 98 checked (14 starts, x87 exceptions). Not compiled: 32-bit Windows
+  (the wrappers alone were tried with mingw32 under Wine) and Visual C++.
 - Found with a 32-bit build (615a99c66): helpers declared DRC_FC must be called with
   the fastcall forms (gen_call_function_raw, _R3, _m, _mm); _I/_R/_II etc. push
   the parameters on 32-bit x86.
