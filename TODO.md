@@ -2563,9 +2563,16 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [ ] Windows 11 Setup then refuses the PC: "The processor needs to have two or more cores", "The PC must support TPM 2.0",
   "The PC must support Secure Boot" (that means UEFI). It does not complain about the CPU type itself and 4 GB of RAM; the
   disk was not checked, there was none. DOSBox-X has none of the three. Not tested: the installed system.
-- [ ] core_i7 on the emulated cores: SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, LAHF/SAHF in 64-bit mode.
-  They are only reported with core=kvm. With a guest that uses them, the core cannot be changed.
-- [ ] core_i7 is not tested on an Intel host, and with 64-bit Linux.
+- [x] core_i7 on the emulated cores: SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, LAHF/SAHF in 64-bit mode,
+  FISTTP. sse4.cpp and sse_fp.cpp have the arithmetic, core_normal/prefix_0f_sse4.h and prefix_0f_mmx.h the instructions
+  for all interpreters, Sse4() in core_long/dyn_translate.h emits them for a host that has them (x86-64-v2). The 32-bit
+  dynamic cores leave them to the normal core. Tests: SSE4 and LONG4 in src/tools/cputest, the same as under KVM.
+  - The interpreter runs CMPXCHG16B, RDTSCP and the SSSE3 instructions with MMX registers, also in the dynamic core.
+- [x] core_i7 with 64-bit Linux (6.14, Ubuntu's kernel, own init with glibc's SSE4.2 string functions): boots on the
+  dynamic core and on KVM, all results of the programs are the same.
+- [x] Windows 11 25H2 on the dynamic core (core=dynamic_x86, memsize=3000, acpi=2.0): Setup is at its first page, the
+  language settings, after 200 seconds. Not tested further, and not with the interpreters, which are too slow for it.
+- [ ] core_i7 is not tested on an Intel host.
 - [ ] HPET.
 - [x] More than 3840 MB of RAM: HD Audio, SATA, USB and RTL8139 have their registers at F0000000h to F012xxxxh, where there
   was RAM then (up to F8000000h). 64-bit Vista stopped with C000021A, Windows 11 restarted again and again. They move to
