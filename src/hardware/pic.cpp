@@ -1337,6 +1337,9 @@ extern void *IDE_BM_TransferDone_PIC_Event;				// ide.cpp
 extern void *AHA_Event_PIC_Event;						// scsi.cpp
 extern void *AHCI_Event_PIC_Event;						// ahci.cpp
 extern void *USB_Event_PIC_Event;						// usb.cpp
+extern void *RTL8139_TxEvent_PIC_Event;					// rtl8139.cpp
+extern void *RTL8139_RxEvent_PIC_Event;					// rtl8139.cpp
+extern void *RTL8139_TimerEvent_PIC_Event;				// rtl8139.cpp
 void IDE_RestoreEvents(void);
 void PC98_Mouse_RestoreTick(void);
 void GUS_RestoreEvents(void);
@@ -1391,6 +1394,9 @@ const void *pic_state_event_table[] = {
 	AHCI_Event_PIC_Event,			// SATA controller (ahci.cpp)
 	USB_Event_PIC_Event,			// USB controllers (usb.cpp)
 	APIC_TimerEvent_PIC_Event,		// timer of the local APIC (apic.cpp)
+	RTL8139_TxEvent_PIC_Event,		// network card (rtl8139.cpp)
+	RTL8139_RxEvent_PIC_Event,
+	RTL8139_TimerEvent_PIC_Event,
 };
 
 

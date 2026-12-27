@@ -196,6 +196,7 @@ typedef struct {
   int    tx_timer_active;
   bool   rtl8019as;     // card type: Realtek registers (also RTL8029AS), false is the original NE2000
   bool   rtl8029as;     // card type: RTL8029AS, on the PCI bus
+  bool   rtl8139;       // card type: RTL8139, on the PCI bus. rtl8139.cpp emulates it, this has only the address and IRQ
   bool   pnp;           // card type: RTL8019AS in ISA Plug & Play mode
   bool   active;        // the guest has not deactivated it (Plug & Play, PCI I/O enable)
   bool   tx_nolink;     // no link when the transmission started

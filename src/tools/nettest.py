@@ -4,6 +4,7 @@
 Runs one of the network test programs in two DOSBox-X instances without a window, which are connected with ETHNET.
 
 test      card  ne2ktest: the registers of the card, without a driver
+          rtl   rtl8139test: the registers of the RTL8139 (not on PC-98)
           pkt   pkttest: the built-in packet driver
           odi   oditest: the built-in ODI interface
           ndis  ndistest: the built-in NDIS interface
@@ -23,6 +24,7 @@ ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 # test: (source, extra settings, server commands, client commands). LGY: only on PC-98.
 TESTS = {
     'card': ('ne2ktest', 'packet driver=false\n', ['S', 'R', 'T'], ['LGY L', 'LGY I', 'O', 'S', 'T', 'R', 'P']),
+    'rtl':  ('rtl8139test', 'card type=rtl8139\npacket driver=false\n', ['S', 'U', 'R', 'T'], ['S', 'U', 'T', 'R', 'A']),
     'pkt':  ('pkttest', '', ['S'], ['C']),
     'odi':  ('oditest', 'odi=true\n', ['S'], ['C']),
     'ndis': ('ndistest', 'ndis=true\n', ['S'], ['C']),
@@ -98,19 +100,21 @@ def main():
     for t in a.test:
         if t not in TESTS: p.error('unknown test ' + t)
     a.dosbox = os.path.abspath(a.dosbox)
+    # PC-98 has no RTL8139
+    if not a.test: a.test = [t for t in TESTS if t != 'rtl' or 'pc98' not in (a.server, a.client)]
     work = tempfile.mkdtemp(prefix='nettest.')
     result = {}
     try:
-        th = [threading.Thread(target=run, args=(a, work, t, result)) for t in (a.test or TESTS)]
+        th = [threading.Thread(target=run, args=(a, work, t, result)) for t in a.test]
         for t in th: t.start()
         for t in th: t.join()
     finally:
         if a.keep: print(work)
         else: shutil.rmtree(work)
-    for t in (a.test or TESTS):
+    for t in a.test:
         good, notes = result.get(t, (False, 'did not run\n'))
         print('%s: %s' % (t, 'PASSED' if good else 'FAILED'))
         if notes: print('  ' + notes.rstrip().replace('\n', '\n  '))
-    return 0 if len(result) == len(a.test or TESTS) and all(r[0] for r in result.values()) else 1
+    return 0 if len(result) == len(a.test) and all(r[0] for r in result.values()) else 1
 
 if __name__ == '__main__': sys.exit(main())

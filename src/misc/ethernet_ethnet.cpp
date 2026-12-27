@@ -812,7 +812,6 @@ static std::deque<ethnet_recv_t> ethnet_client_recv;
 /* Link speed in bits per second, 0 = no limit. Like auto negotiation, the link runs at the highest speed that
  * the settings (ETHNET CONNECT, ETHNET STARTSERVER) and the network card can do. It is the same for all machines, as
  * with a cable between two or a hub, so nothing gets lost because it is sent too fast. If there is no setting, the emulated network card sends at its own speed and receives without a limit. */
-#define ETHNET_CARD_SPEED 10000000u /* NE2000 and clones */
 #define ETHNET_SPEED_QUEUE 64 /* packets that wait if they come faster than the link can take them */
 
 static uint32_t ethnetClientSpeed = 0; /* setting of the client */
@@ -852,11 +851,13 @@ static ethnet_wire_t ethnet_wire_send,ethnet_wire_recv;
 
 static void ClientSendQueued(void);
 
+static bool ClientReceive(const uint32_t now);
+uint32_t NE2K_GetCardSpeed(void);
+
 static void ETHNET_ClientLoop(void) {
 	uint32_t now = GetTicks();
-	UDPpacket inPacket,outPacket;
+	UDPpacket outPacket;
 	L2TPpacket pkt;
-	Bits result;
 
 	if (ethnetClientState != ETHNET_CLIENT_CONNECTED) {
 		ClientReconnect();
@@ -893,19 +894,34 @@ static void ETHNET_ClientLoop(void) {
 
 		pkt.clear().setseq(l2tp_ns,l2tp_nr).connection_id(l2tp_svr_control_connection_id).begin_control().avp_message_type(AVP_CTRL_MSG_TYPE_HELLO);
 		pkt.finishwrite().fillUDPpacket(/*&*/outPacket,UDPChannel);
-		result = SDLNet_UDP_Send(ethnetClientSocket, outPacket.channel, &outPacket);
+		SDLNet_UDP_Send(ethnetClientSocket, outPacket.channel, &outPacket);
 
 		LOG_MSG("ETHNET: Hello client to server");
 	}
 
+	/* This runs once in a millisecond. One packet each time is what a card for 10 Mbit/s can take, and it keeps its small
+	 * receive buffer from running over. The rest waits in the socket. */
+	const unsigned int max_packets = NE2K_GetCardSpeed() > 10000000u ? 32u : 1u;
+	for (unsigned int i=0;i < max_packets;i++) {
+		if (!ClientReceive(now) || ethnetClientState != ETHNET_CLIENT_CONNECTED) break;
+	}
+}
+
+/* One packet from the server. False if there is none. */
+static bool ClientReceive(const uint32_t now) {
+	UDPpacket inPacket,outPacket;
+	L2TPpacket pkt;
+	Bits result;
+
 	pkt.clear().fillUDPpacketForRecv(/*&*/inPacket,4096);
 	result = SDLNet_UDP_Recv(ethnetClientSocket, &inPacket);
-	if (result) {
+	if (result <= 0) return false;
+	{
 		bool ignore = true;
 
 		pkt.didRecv(/*&*/inPacket);
 
-		LOG_MSG("Client in: ctrl=%u ver=%u length=%u Ns=%u Nr=%u conn=%u myConnection=%u theirConnection=%u messagetype=%u",
+		if (pkt.iscontrol) LOG_MSG("Client in: ctrl=%u ver=%u length=%u Ns=%u Nr=%u conn=%u myConnection=%u theirConnection=%u messagetype=%u",
 			pkt.iscontrol,pkt.ver,pkt.length,pkt.Ns,pkt.Nr,pkt.connection_id(),
 			l2tp_cli_control_connection_id,l2tp_svr_control_connection_id,pkt.avp_message_type());
 
@@ -915,7 +931,7 @@ static void ETHNET_ClientLoop(void) {
 			if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_StopCCN && l2tp_cli_control_connection_id == pkt.connection_id()) {
 				LOG_MSG("ETHNET: The server was stopped");
 				DisconnectFromServer(true);
-				return;
+				return false;
 			}
 
 			if (pkt.avp_message_type() == AVP_CTRL_MSG_TYPE_SLI && l2tp_cli_control_connection_id == pkt.connection_id()) {
@@ -959,7 +975,7 @@ static void ETHNET_ClientLoop(void) {
 					/* bytes 0-5: destination Ethernet MAC
 					 * bytes 6-11: source Ethernet MAC
 					 * bytes 12-13: EtherType (or length if less than 1536) */
-					LOG_MSG("Client: Incoming data packet ofs=%u len=%u dest=%02X:%02X:%02X:%02X:%02X:%02X src=%02X:%02X:%02X:%02X:%02X:%02X type=0x%04x",
+					LOG(LOG_MISC,LOG_DEBUG)("Client: Incoming data packet ofs=%u len=%u dest=%02X:%02X:%02X:%02X:%02X:%02X src=%02X:%02X:%02X:%02X:%02X:%02X type=0x%04x",
 						(unsigned int)pkt.read,
 						(unsigned int)(rf-r),
 						r[0],r[1],r[2],r[3],r[4],r[5],
@@ -985,6 +1001,7 @@ static void ETHNET_ClientLoop(void) {
 		l2tp_cli_timeout = GetTicks() + 15000;
 		l2tp_cli_hello = GetTicks() + 3000;
 	}
+	return true;
 }
 
 bool NE2K_IsInit(void);
@@ -1017,11 +1034,12 @@ static uint32_t ServerLinkSpeed(void) {
 	return speed;
 }
 
+static bool ServerReceive(const uint32_t now);
+
 static void ETHNET_ServerLoop() {
 	uint32_t now = GetTicks();
-	UDPpacket inPacket,outPacket;
+	UDPpacket outPacket;
 	L2TPpacket pkt;
-	Bits result;
 
 	if (now >= ethnetServerTimeoutCheck) {
 		for (unsigned int ci=0;ci < SOCKETTABLESIZE;ci++) {
@@ -1043,7 +1061,7 @@ static void ETHNET_ServerLoop() {
 						.finishwrite()
 						.fillUDPpacket(/*&*/outPacket,UDPChannel);
 					outPacket.address = c->clientIP;
-					result = SDLNet_UDP_Send(ethnetServerSocket, -1, &outPacket);
+					SDLNet_UDP_Send(ethnetServerSocket, -1, &outPacket);
 
 					LOG_MSG("ETHNET: Hello server to client");
 				}
@@ -1076,16 +1094,29 @@ static void ETHNET_ServerLoop() {
 		ethnetServerTimeoutCheck = now + 100.0;
 	}
 
+	for (unsigned int i=0;i < 128;i++) {
+		if (!ServerReceive(now)) break;
+		if (now >= ethnetServerTimeoutCheck) break; /* a link has changed: the others hear about it before the next frame */
+	}
+}
+
+/* One packet from a client. False if there is none. */
+static bool ServerReceive(const uint32_t now) {
+	UDPpacket inPacket,outPacket;
+	L2TPpacket pkt;
+	Bits result;
+
 	pkt.clear().fillUDPpacketForRecv(/*&*/inPacket,4096);
 	result = SDLNet_UDP_Recv(ethnetServerSocket, &inPacket);
-	if (result) {
+	if (result <= 0) return false;
+	{
 		pkt.didRecv(/*&*/inPacket);
 
 		struct l2tp_client_t *c = lookup_client(inPacket.address,pkt);
 		bool disconnect = false;
 		bool ignore = true;
 
-		LOG_MSG("Server in: ctrl=%u data=%u ver=%u length=%u Ns=%u Nr=%u conn=%u knownConnection=%u myConnection=%u theirConnection=%u messagetype=%u session_id=%u mysession=%u theirsession=%u ofs=%u",
+		if (pkt.iscontrol) LOG_MSG("Server in: ctrl=%u data=%u ver=%u length=%u Ns=%u Nr=%u conn=%u knownConnection=%u myConnection=%u theirConnection=%u messagetype=%u session_id=%u mysession=%u theirsession=%u ofs=%u",
 			pkt.iscontrol,pkt.isdata,pkt.ver,pkt.length,pkt.Ns,pkt.Nr,pkt.connection_id(),c?1:0,
 			c?c->my_control_connection_id:0,c?c->their_control_connection_id:0,pkt.avp_message_type(),
 			pkt.session_id(),c?c->my_session_id:0,c?c->their_session_id:0,(unsigned int)pkt.read);
@@ -1262,7 +1293,7 @@ static void ETHNET_ServerLoop() {
 					/* bytes 0-5: destination Ethernet MAC
 					 * bytes 6-11: source Ethernet MAC
 					 * bytes 12-13: EtherType (or length if less than 1536) */
-					LOG_MSG("Server: Incoming data packet ofs=%u len=%u dest=%02X:%02X:%02X:%02X:%02X:%02X src=%02X:%02X:%02X:%02X:%02X:%02X type=0x%04x",
+					LOG(LOG_MISC,LOG_DEBUG)("Server: Incoming data packet ofs=%u len=%u dest=%02X:%02X:%02X:%02X:%02X:%02X src=%02X:%02X:%02X:%02X:%02X:%02X type=0x%04x",
 						(unsigned int)pkt.read,
 						(unsigned int)(rf-r),
 						r[0],r[1],r[2],r[3],r[4],r[5],
@@ -1288,7 +1319,7 @@ static void ETHNET_ServerLoop() {
 								pkt.session_id(c.their_session_id).rewrite_session_id().fillUDPpacket(/*&*/outPacket,UDPChannel);
 								outPacket.address = c.clientIP;
 								result = SDLNet_UDP_Send(ethnetServerSocket, -1, &outPacket);
-								LOG_MSG("Server: Relaying packet to connection=%u theirconnection=%u",
+								LOG(LOG_MISC,LOG_DEBUG)("Server: Relaying packet to connection=%u theirconnection=%u",
 									ci,c.their_control_connection_id);
 							}
 						}
@@ -1302,7 +1333,7 @@ static void ETHNET_ServerLoop() {
 									pkt.session_id(c.their_session_id).rewrite_session_id().fillUDPpacket(/*&*/outPacket,UDPChannel);
 									outPacket.address = c.clientIP;
 									result = SDLNet_UDP_Send(ethnetServerSocket, -1, &outPacket);
-									LOG_MSG("Server: Relaying packet to connection=%u theirconnection=%u",
+									LOG(LOG_MISC,LOG_DEBUG)("Server: Relaying packet to connection=%u theirconnection=%u",
 										ci,c.their_control_connection_id);
 									/* no break: a client that lost the connection and connected again
 									 * is listed twice until the old connection times out */
@@ -1319,6 +1350,7 @@ static void ETHNET_ServerLoop() {
 			c->hello = GetTicks() + 4000;
 		}
 	}
+	return true;
 }
 
 void ETHNET_StopServer() {
@@ -1582,7 +1614,7 @@ static int ClientHandshake(const uint32_t timeout) {
 /* The server tells the speed that was negotiated. An older version does not, then the setting counts. */
 static void ClientSetSpeed(uint32_t speed) {
 	speed = LowerSpeed(speed,ethnetClientSpeed);
-	if (speed) speed = std::min(speed,ETHNET_CARD_SPEED);
+	if (speed) speed = std::min(speed,NE2K_GetCardSpeed());
 	if (ethnetLinkSpeed == speed) return;
 
 	ethnetLinkSpeed = speed;
@@ -1728,7 +1760,7 @@ static void ClientSendPacket(const uint8_t* packet, int len)
 		result = SDLNet_UDP_Send(ethnetClientSocket, outPacket.channel, &outPacket);
 		if (!result) DisconnectFromServer(true);
 
-		LOG_MSG("SendPacket ethlen=%u pktlen=%u",(unsigned int)len,(unsigned int)pkt.write);
+		LOG(LOG_MISC,LOG_DEBUG)("SendPacket ethlen=%u pktlen=%u",(unsigned int)len,(unsigned int)pkt.write);
 	}
 }
 

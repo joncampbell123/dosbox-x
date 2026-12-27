@@ -135,6 +135,7 @@ inline bool CodePageHostToGuestUTF16(char *d/*CROSS_LEN*/,const char16_t *s/*CRO
     return CodePageHostToGuestUTF16(d, reinterpret_cast<const uint16_t *>(s));
 }
 extern bool systemmessagebox(char const * aTitle, char const * aMessage, char const * aDialogType, char const * aIconType, int aDefaultButton);
+bool NE2K_HasDOSDriver(void);
 extern bool addovl, addipx, addne2k, prepared, inshell, usecon, uao, loadlang, morelen, mountfro[26], mountiro[26], resetcolor, staycolors, printfont, notrycp, internal_program;
 extern bool clear_screen(), OpenGL_using(void), DOS_SetAnsiAttr(uint8_t attr), isDBCSCP();
 extern int lastcp, lastmsgcp, tryconvertcp, FileDirExistCP(const char *name), FileDirExistUTF8(std::string &localname, const char *name);
@@ -10656,7 +10657,7 @@ void Add_VFiles(bool usecp) {
 
 	if (addne2k) {
 #if !defined(OSFREE)
-		if (!IS_PC98_ARCH) VFILE_RegisterBuiltinFileBlob(bfb_NE2000_COM, "/SYSTEM/"); /* cannot drive the LGY-98 */
+		if (NE2K_HasDOSDriver()) VFILE_RegisterBuiltinFileBlob(bfb_NE2000_COM, "/SYSTEM/");
 #endif
 #if defined(C_SDL_NET) || defined(C_SDL2_NET)
 		PROGRAMS_MakeFile("ETHNET.COM",ETHNET_ProgramStart,"/SYSTEM/");

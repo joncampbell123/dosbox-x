@@ -56,6 +56,8 @@
 #include "ne2000.h"
 #include "bios.h"
 #include "pci_bus.h"
+#include "eeprom93c46.h"
+#include "rtl8139.h"
 
 Bits RegisterPCIDevice(PCI_Device* device, Bits bus, Bits slot);
 
@@ -386,38 +388,12 @@ bx_ne2k_c::write_cr(uint32_t value)
     printf("");
 #endif
 
-    if (CaptureState & CAPTURE_NETWORK) Capture_WritePacket(true/*send*/,&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART],s.tx_bytes);
-
     // Send the packet to the system driver
 	/* TODO: Transmit packet */
     //BX_NE2K_THIS ethdev->sendpkt(& BX_NE2K_THIS s.mem[BX_NE2K_THIS s.tx_page_start*256 - BX_NE2K_MEMSTART], BX_NE2K_THIS s.tx_bytes);
 	const bool linkup = NE2K_LinkUp();
 
-	{
-#if !defined(OSFREE)
-# if C_IPX
-		const unsigned char *outptr = NULL;
-		unsigned int outlen = 0;
-		unsigned int vari = 0;
-# endif
-#endif
-
-#if !defined(OSFREE)
-# if C_IPX
-		if (ne2k_ipx_redirect && is_IPX_ethernet_frame(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART], s.tx_bytes, &outptr, &outlen, &vari)) {
-			if (ne2k_ipx_highest_variant < vari) ne2k_ipx_highest_variant = vari;
-			if (vari == IPX_OLD_LLC/*TODO: Make configurable*//*Best for Windows 95*/) ethernetSendToIPX(outptr, outlen, vari);
-		}
-		else {
-# endif
-#endif
-			if (linkup) ethernet->SendPacket(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART], s.tx_bytes);
-#if !defined(OSFREE)
-# if C_IPX
-		}
-# endif
-#endif
-	}
+	NE2K_TransmitFrame(&s.mem[s.tx_page_start*256 - BX_NE2K_MEMSTART], s.tx_bytes);
 
 	// A DP8390 ignores TXP while a transmission is still in progress; it does
 	// not finish the previous frame early. Completing it here raised a second
@@ -1217,6 +1193,26 @@ static bool NE2K_LinkUp(void) {
   return ethernet->IsLinkUp();
 }
 
+/* A frame that the card sends goes to the network, or to the IPX tunnel */
+void NE2K_TransmitFrame(const unsigned char *buf,unsigned int len) {
+	if (CaptureState & CAPTURE_NETWORK) Capture_WritePacket(true/*send*/,buf,len);
+
+#if !defined(OSFREE)
+# if C_IPX
+	const unsigned char *outptr = NULL;
+	unsigned int outlen = 0;
+	unsigned int vari = 0;
+
+	if (ne2k_ipx_redirect && is_IPX_ethernet_frame(buf, len, &outptr, &outlen, &vari)) {
+		if (ne2k_ipx_highest_variant < vari) ne2k_ipx_highest_variant = vari;
+		if (vari == IPX_OLD_LLC/*TODO: Make configurable*//*Best for Windows 95*/) ethernetSendToIPX(outptr, outlen, vari);
+		return;
+	}
+# endif
+#endif
+	if (NE2K_LinkUp()) ethernet->SendPacket(buf, (int)len);
+}
+
 uint32_t
 bx_ne2k_c::page3_read(uint32_t offset, unsigned int io_len)
 {
@@ -1726,7 +1722,7 @@ static void NE2000_UpdateLink(void) {
 	static unsigned int stopped = 1000; /* ms */
 	static bool lastlink = true;
 	const bx_ne2k_t &s = theNE2kDevice->s;
-	bool use = theNE2kDevice->running() && !(s.rtl_config3 & RTL_CONFIG3_PWRDN);
+	bool use = s.rtl8139 ? RTL8139_Running() : (theNE2kDevice->running() && !(s.rtl_config3 & RTL_CONFIG3_PWRDN));
 
 #if !defined(OSFREE)
 # if C_IPX
@@ -1743,6 +1739,13 @@ static void NE2000_UpdateLink(void) {
 	const bool link = NE2K_LinkUp();
 	if (link != lastlink) LOG_MSG("NE2000: Ethernet link is %s",link?"up":"down");
 	lastlink = link;
+	if (s.rtl8139) RTL8139_UpdateLink(link);
+}
+
+/* what arrives goes to the card that is emulated */
+static void NE2K_ReceiveFrame(const unsigned char *buf,unsigned int len) {
+	if (theNE2kDevice->s.rtl8139) RTL8139_ReceiveFrame(buf,len);
+	else theNE2kDevice->rx_frame(buf,len);
 }
 
 static void NE2000_Poller(void) {
@@ -1769,7 +1772,7 @@ static void NE2000_Poller(void) {
 #endif
 
 		// don't receive in loopback modes
-		if((theNE2kDevice->s.DCR.loop == 0) || (theNE2kDevice->s.TCR.loop_cntl != 0))
+		if(!theNE2kDevice->s.rtl8139 && ((theNE2kDevice->s.DCR.loop == 0) || (theNE2kDevice->s.TCR.loop_cntl != 0)))
 			return;
 
 #if !defined(OSFREE)
@@ -1782,7 +1785,7 @@ static void NE2000_Poller(void) {
 
 		if (theNE2kDevice->s.rtl_config3 & RTL_CONFIG3_PWRDN) return;
 
-		theNE2kDevice->rx_frame(packet, len);
+		NE2K_ReceiveFrame(packet, (unsigned int)len);
 	});
 }
 
@@ -1802,7 +1805,7 @@ void NE2K_IncomingIPX(const unsigned char *buf,unsigned int len) {
 	memcpy(tmp+14,"\xE0\xE0\x03",3); // LLC header
 	memcpy(tmp+17,buf,len); // payload
 
-	theNE2kDevice->rx_frame(tmp, len + 17);
+	NE2K_ReceiveFrame(tmp, len + 17);
 
 	delete[] tmp;
 }
@@ -1937,9 +1940,20 @@ void NE2K_SendIPX(const unsigned char *destmac,const unsigned char *buf,unsigned
 # endif
 #endif
 
+/* what the card can do */
+uint32_t NE2K_GetCardSpeed(void) {
+	return (theNE2kDevice != NULL && theNE2kDevice->s.rtl8139) ? 100000000u : 10000000u;
+}
+
 uint32_t NE2K_GetSpeed(void) {
 	const uint32_t speed = ethernet != NULL ? ethernet->GetLinkSpeed() : 0;
-	return (speed == 0 || speed > 10000000u) ? 10000000u : speed;
+	const uint32_t card = NE2K_GetCardSpeed();
+	return (speed == 0 || speed > card) ? card : speed;
+}
+
+/* the DOS driver on drive Z: is for the DP8390, and cannot drive the LGY-98 */
+bool NE2K_HasDOSDriver(void) {
+	return !IS_PC98_ARCH && theNE2kDevice != NULL && !theNE2kDevice->s.rtl8139;
 }
 
 #if !defined(OSFREE)
@@ -1969,10 +1983,8 @@ extern std::string niclist;
 
 static const uint8_t lgy98_int_irq[7] = { 3, 5, 6, 9, 10, 12, 13 }; /* INT 0-6 of the C-bus */
 
-class LGY98_EEPROM { /* 93C46, 64 words of 16 bits */
+class LGY98_EEPROM : public EEPROM_93C46 {
 public:
-	uint16_t data[64];
-
 	/* words other than LGY98_EE_INT as NP2kai has them */
 	void Init(unsigned int irq) {
 		for (unsigned int i=0;i < 64;i++) data[i] = (i >= 9 && i < 56) ? 0xFFFF : 0x0000;
@@ -1987,91 +1999,21 @@ public:
 		}
 		return 0;
 	}
-	/* power on, the contents stay */
-	void Reset(void) {
-		pins = 0;
-		out = true;
-		write_enable = false;
-		Deselect();
-	}
 	uint8_t Read(void) const {
-		return (uint8_t)(pins | (out ? 0x01u : 0x00u)); /* bit 0: data out */
+		return (uint8_t)(pins | (DataOut() ? 0x01u : 0x00u)); /* bit 0: data out */
 	}
 	void Write(uint8_t val) {
-		const uint8_t old = pins;
-
 		pins = val & (CLK|CS|DI);
-		if (!(pins & CS)) {
-			if (old & CS) Program();
-			Deselect();
-		}
-		else if ((pins & CLK) && !(old & CLK)) {
-			Clock((pins & DI) != 0);
-		}
+		SetPins((pins & CS) != 0,(pins & CLK) != 0,(pins & DI) != 0);
+	}
+	void Reset(void) {
+		pins = 0;
+		EEPROM_93C46::Reset();
 	}
 private:
 	enum : uint8_t { DI=0x02, CS=0x04, CLK=0x08 };
 
 	uint8_t pins = 0;
-	bool out = true;
-	bool write_enable = false;
-	bool started = false;
-	unsigned int bits = 0;		/* received after the start bit */
-	uint32_t shift = 0;		/* opcode (2), address (6), data (16) */
-	uint16_t rdata = 0;
-
-	unsigned int Opcode(void) const { return (shift >> 22u) & 3u; }
-	unsigned int Address(void) const { return (shift >> 16u) & 0x3Fu; }
-
-	void Deselect(void) {
-		started = false;
-		bits = 0;
-		shift = 0;
-		out = true; /* not driven, or ready */
-	}
-	void Clock(bool di) {
-		if (!started) {
-			started = di;
-			return;
-		}
-		if (bits >= 8 && Opcode() == 2) { /* read, runs on into the next word */
-			const unsigned int n = bits - 8u;
-			if ((n & 15u) == 0) rdata = data[(Address() + (n >> 4u)) & 0x3Fu];
-			out = (rdata >> (15u - (n & 15u))) & 1u;
-			bits++;
-			return;
-		}
-		if (bits < 24) {
-			if (di) shift |= 1u << (23u - bits);
-			bits++;
-			if (bits == 8 && Opcode() == 2) out = false; /* dummy bit */
-		}
-	}
-	/* the chip programs after chip select has gone low */
-	void Program(void) {
-		if (!started || bits < 8) return;
-
-		const uint16_t val = (uint16_t)shift;
-		const unsigned int a = Address();
-
-		switch (Opcode()) {
-			case 0:
-				if ((a >> 4u) == 3) write_enable = true;
-				else if ((a >> 4u) == 0) write_enable = false;
-				else if (write_enable && ((a >> 4u) == 2 || bits == 24)) { /* erase or write all */
-					for (uint16_t &w : data) w = ((a >> 4u) == 2) ? 0xFFFF : val;
-				}
-				break;
-			case 1:
-				if (write_enable && bits == 24) data[a] = val;
-				break;
-			case 3:
-				if (write_enable) data[a] = 0xFFFF;
-				break;
-			default:
-				break;
-		}
-	}
 };
 
 static LGY98_EEPROM lgy98_eeprom;
@@ -2204,7 +2146,8 @@ public:
 
 		const bool lgy98 = IS_PC98_ARCH;
 		const std::string cardtype = lgy98 ? "lgy-98" : section->Get_string("card type");
-		const bool pci = cardtype == "rtl8029as";
+		const bool rtl8139 = cardtype == "rtl8139";
+		const bool pci = cardtype == "rtl8029as" || rtl8139;
 
 		if (pci && !has_pcibus_enable()) {
 			LOG_MSG("NE2000: Card type %s needs the PCI bus ([dosbox] enable pci bus=true)",cardtype.c_str());
@@ -2223,6 +2166,11 @@ public:
 		if(lgy98) {
 			if(!(irq==3 || irq==5 || irq==12)) irq=3;
 			if((base & 0x8FFF) != 0x00D0) base=0x10D0;
+		}
+		else if(rtl8139) {
+			/* 256 ports, which do not fit in the range of the ISA cards */
+			base &= ~(Bitu)0xFF;
+			if(base<0x1000 || base>0xFF00) base=RTL8139_DEFAULT_IO;
 		}
 		else if(pci && base>=0x200 && base<=0xFFE0) base &= ~(Bitu)0x1F;
 		else if(!(base==0x260||base==0x280||base==0x300||base==0x320||base==0x340||base==0x380)) {
@@ -2261,7 +2209,8 @@ public:
 		theNE2kDevice->s.base_irq=(int)irq;
 
 		theNE2kDevice->s.rtl8019as = !lgy98 && cardtype != "ne2000";
-		theNE2kDevice->s.rtl8029as = pci;
+		theNE2kDevice->s.rtl8029as = pci && !rtl8139;
+		theNE2kDevice->s.rtl8139 = rtl8139;
 		theNE2kDevice->s.pnp = cardtype == "rtl8019aspnp";
 		theNE2kDevice->s.active = true;
 		theNE2kDevice->s.rtl_eecr = 0;
@@ -2276,7 +2225,7 @@ public:
 			lgy98_eeprom.Reset();
 			ConfigureLGY98();
 		}
-		else {
+		else if (!rtl8139) { /* rtl8139.cpp has the registers of that one */
 			Configure(base,irq,true);
 		}
 		TIMER_AddTickHandler(NE2000_Poller);
@@ -2286,6 +2235,7 @@ public:
 	~NE2K() {
 		if (ethernet) delete ethernet;
 		ethernet = nullptr;
+		RTL8139_Destroy();
 		if (theNE2kDevice) {
 			theNE2kDevice->lower_irq(); // it may share the line with another device
 			delete theNE2kDevice;
@@ -2454,6 +2404,7 @@ unsigned int NE2K_GetIRQ(void) {
 /* the I/O base that the card uses, or the setting if the guest has deactivated the card */
 unsigned int NE2K_GetIOBase(void) {
 	if (test == NULL || theNE2kDevice == NULL) return 0;
+	if (theNE2kDevice->s.rtl8139) return RTL8139_GetIOBase() != 0 ? RTL8139_GetIOBase() : (unsigned int)test->base;
 	return theNE2kDevice->s.base_address != 0 ? (unsigned int)theNE2kDevice->s.base_address : (unsigned int)test->base;
 }
 
@@ -2508,6 +2459,12 @@ void NE2K_OnReset(Section* sec) {
 				ne2k_pci->BIOSConfigure();
 			}
 		}
+		else if (theNE2kDevice->s.rtl8139) {
+			if (!RTL8139_Create((uint32_t)test->base,RTL8139_MEMBASE,(unsigned int)test->irq,theNE2kDevice->s.physaddr)) {
+				delete test;
+				test = NULL;
+			}
+		}
 	}
 	else if (test != NULL) {
 		/* the guest may have moved it, or left it running */
@@ -2520,6 +2477,7 @@ void NE2K_OnReset(Section* sec) {
 		}
 		if (ne2k_pnp) ne2k_pnp->BIOSConfigure();
 		if (ne2k_pci) ne2k_pci->BIOSConfigure();
+		if (theNE2kDevice->s.rtl8139) RTL8139_Reset((uint32_t)test->base,RTL8139_MEMBASE);
 	}
 }
 

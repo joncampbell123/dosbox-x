@@ -387,6 +387,16 @@ Next version:
     breakpoint exception (INT3) got lost, and with it all interrupts of
     the same or a lower priority. Linux uses INT3 to change its own
     code, and stopped now and then while it started.
+  - [AI] New network card: "card type=rtl8139" in the [ne2000] section
+    is a Realtek RTL8139C, a PCI card for 10 and 100 Mbit/s. Windows
+    2000 and later, including 64-bit Windows Vista, and Linux come with
+    a driver for it. It needs enable pci bus=true. The built-in packet
+    driver, ODI, NDIS and IPX of DOSBox-X work with it as with the other
+    cards.
+  - [AI] ETHNET: the server passes on all packets that have arrived, not
+    only one in each millisecond, which had limited a connection to
+    about 1 MB/s. The messages for each Ethernet frame are only in the
+    log file if debug messages are enabled.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

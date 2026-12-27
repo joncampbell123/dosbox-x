@@ -1559,6 +1559,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\hardware\opl2board\opl2board.cpp" />
     <ClCompile Include="..\src\hardware\opl3duoboard\opl3duoboard.cpp" />
     <ClCompile Include="..\src\hardware\ne2000.cpp" />
+    <ClCompile Include="..\src\hardware\rtl8139.cpp" />
     <ClCompile Include="..\src\hardware\pktdrv.cpp" />
     <ClCompile Include="..\src\hardware\ndis.cpp" />
     <ClCompile Include="..\src\hardware\odi.cpp" />
@@ -1850,7 +1851,9 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\include\mmx.h" />
     <ClInclude Include="..\include\mouse.h" />
     <ClInclude Include="..\include\mztools.h" />
+    <ClInclude Include="..\include\eeprom93c46.h" />
     <ClInclude Include="..\include\ne2000.h" />
+    <ClInclude Include="..\src\hardware\rtl8139.h" />
     <ClInclude Include="..\include\np2glue.h" />
     <ClInclude Include="..\include\paging.h" />
     <ClInclude Include="..\include\parport.h" />

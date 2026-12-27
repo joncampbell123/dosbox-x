@@ -501,6 +501,9 @@
     <ClCompile Include="..\src\hardware\ne2000.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\rtl8139.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\nukedopl.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -2481,7 +2484,13 @@
     <ClInclude Include="..\include\mztools.h">
       <Filter>Includes</Filter>
     </ClInclude>
+    <ClInclude Include="..\include\eeprom93c46.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
     <ClInclude Include="..\include\ne2000.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\hardware\rtl8139.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\np2glue.h">

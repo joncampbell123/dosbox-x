@@ -1693,7 +1693,7 @@ void DOSBOX_SetupConfigSections(void) {
         "", "none", "blank", "invisible",
         nullptr };
 
-    const char *ne2000cardtypes[] = { "ne2000", "rtl8019as", "rtl8019aspnp", "rtl8029as", nullptr };
+    const char *ne2000cardtypes[] = { "ne2000", "rtl8019as", "rtl8019aspnp", "rtl8029as", "rtl8139", nullptr };
 
     const char* backendopts[] = {
         "pcap", "slirp", "ethnet", "nothing", "auto", "none",
@@ -4718,7 +4718,7 @@ void DOSBOX_SetupConfigSections(void) {
         Pstring->Set_values(ac97types);
         Pstring->SetBasic(true);
     }
-    Pstring->Set_help("AC'97 audio of a PC chipset (needs the PCI bus). Windows XP and Windows Vista come with a driver for it.\n"
+    Pstring->Set_help("AC'97 audio of a PC chipset (needs the PCI bus). Windows XP and the 32-bit Windows Vista come with a driver for it.\n"
                       "It is not compatible with the Sound Blaster. Applies at the next power-on.\n"
                       "  none: no AC'97 audio.\n"
                       "  ich: Intel 82801AA (ICH), PCI 8086h:2415h, with a two channel variable rate codec.");
@@ -5816,7 +5816,7 @@ void DOSBOX_SetupConfigSections(void) {
 
     Pstring = secprop->Add_string("card type", Property::Changeable::WhenIdle, "ne2000");
     Pstring->Set_values(ne2000cardtypes);
-    Pstring->Set_help("The network card to emulate. The guest can use a NE2000 driver for all of them.\n"
+    Pstring->Set_help("The network card to emulate. The guest can use a NE2000 driver for all of them but the rtl8139.\n"
         "  ne2000:        The original NE2000. It has no link status, what the guest sends without a link is lost.\n"
         "  rtl8019as:     Realtek RTL8019AS, a common NE2000 clone. Its configuration registers show whether there is a link, and can power down the card.\n"
         "  rtl8019aspnp:  The same as an ISA Plug & Play card, which Windows detects by itself and can move to another I/O base and IRQ.\n"
@@ -5824,12 +5824,16 @@ void DOSBOX_SetupConfigSections(void) {
         "  rtl8029as:     Realtek RTL8029AS, a PCI card. Windows 98 and later detect it by themselves. Needs enable pci bus=true in the [dosbox] section.\n"
         "                 Windows 95 has no driver for it, add its NE2000 Compatible adapter with the values of nicbase and nicirq.\n"
         "                 The IRQ stays at nicirq, so choose one that no other device uses, for example 10.\n"
+        "  rtl8139:       Realtek RTL8139C, a PCI card for 10 and 100 Mbit/s. Windows 2000 and later come with a driver, also the 64-bit versions, which\n"
+        "                 have none for the others. Windows 98 needs the driver from Realtek. Also needs enable pci bus=true and a free IRQ.\n"
+        "                 The built-in network drivers for DOS (see \"packet driver\" below) work with it, NE2000.COM does not.\n"
         "In PC-98 mode this setting is not used. The card is a Melco LGY-98, a C-bus card with the same chip, which needs an LGY-98 driver.\n"
         "With the ethnet backend there is a link if the ETHNET command has connected it to another DOSBox-X whose network card is in use.");
     Pstring->SetBasic(true);
 
     Phex = secprop->Add_hex("nicbase", Property::Changeable::WhenIdle, 0x300);
-    Phex->Set_help("The base address of the NE2000 board. ISA cards can use 260, 280, 300, 320, 340 or 380, the PCI card (rtl8029as) any from 200 to FFE0.\n"
+    Phex->Set_help("The base address of the NE2000 board. ISA cards can use 260, 280, 300, 320, 340 or 380, the PCI card rtl8029as any from 200 to FFE0.\n"
+        "The rtl8139 has 256 ports and can use 1000 to FF00. Below that, also with the default, it is at DC00.\n"
         "PC-98 mode: 00D0, 10D0, 20D0, 30D0, 40D0, 50D0, 60D0 or 70D0. Anything else, also the default, is 10D0.");
     Phex->SetBasic(true);
 
