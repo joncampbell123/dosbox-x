@@ -350,12 +350,17 @@ src/tools/cputest.
     base and a limit; writes with a CS prefix go to the interpreter for the #GP. Test: LONGC (random sequences in
     32-bit code). 32-bit programs in 64-bit Linux, interpreter /
     translator / KVM in seconds: sorting 2.03 / 0.12 / 0.04, hash 3.11 / 0.22 / 0.16, string functions 10.98 / 1.41 / 0.08,
-    the "long" test (long double and 64-bit integers) 0.78 / 0.11 / 0.01, but x87 floating point 3.41 / 2.85 / 0.02.
-    Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; x87, MMX,
+    the "long" test (long double and 64-bit integers) 0.78 / 0.11 / 0.01, x87 floating point 3.41 / 0.12 / 0.02.
+    x87 instructions are native too (2026-12-27) while the guest masks all exceptions: guest registers stay in the host's
+    x87 within a block, TOP is known when a block is translated and checked once in it, stack faults go to the
+    interpreter. FPTAN, FSINCOS, FXTRACT, FDECSTP, FINCSTP, FBLD, FBSTP and FNSTENV are interpreted. Popped registers are
+    not written to memory, so the contents of empty registers differ from the interpreter. Test: LONGX, which also
+    showed several differences between fpu.cpp and the CPU, now fixed. Left there: with an unmasked underflow or
+    precision exception the CPU stores the result and pops, fpu.cpp does not.
+    Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; MMX,
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
-    at a time. x87 is what 32-bit programs would gain most from, they use it for all floating point. When an instruction
-    faults, the arithmetic flags in the frame can be old ones if a later instruction in the block sets them anyway. Not
-    tested: a Windows or macOS host.
+    at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
+    the block sets them anyway. Not tested: a Windows or macOS host.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
     more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
