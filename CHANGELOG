@@ -459,6 +459,11 @@ Next version:
     get them (they got none), and do not hang on core=kvm any more. This
     needs an AMD host for core=kvm. An instruction that such an
     exception stops does not pop the register stack.
+  - [AI] BIOS: INT 75h (IRQ 13) handler as on a PC/AT, for x87
+    exceptions that are not masked: it writes to port F0h, ends the
+    interrupt and calls INT 2. The vector was 0000:0000, so a DOS
+    program that unmasked an exception without a handler for INT 75h
+    crashed.
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys

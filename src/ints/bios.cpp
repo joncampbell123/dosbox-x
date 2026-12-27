@@ -12712,6 +12712,16 @@ private:
             callback[13].Set_RealVec(0x0E,/*reinstall*/true);
             callback[15].Set_RealVec(0x18,/*reinstall*/true);
             callback[19].Set_RealVec(0x1B,/*reinstall*/true);
+
+            /* INT 75h: IRQ 13, an x87 exception. As the PC/AT BIOS does it, INT 2, where programs
+             * for the PC/XT expect the exceptions of the 8087 */
+            if (enable_slave_pic) {
+                static Bitu call_irq13 = 0;
+                /* the highest free callback: the other callbacks keep their numbers (save states) */
+                if (call_irq13 == 0) call_irq13 = CALLBACK_AllocateLast();
+                CALLBACK_Setup(call_irq13,NULL,CB_IRQ13,"irq 13 fpu");
+                RealSetVec(0x75,CALLBACK_RealPointer(call_irq13));
+            }
         }
 
         // FIXME: We're using IBM PC memory size storage even in PC-98 mode.
