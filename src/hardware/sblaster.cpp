@@ -80,6 +80,7 @@
 #include "logging.h"
 #include "mixer.h"
 #include "dma.h"
+#include "pas.h"
 #include "pic.h"
 #include "bios.h"
 #include "hardware.h"
@@ -4865,8 +4866,11 @@ class SBLASTER: public Module_base {
 				CMS_Init(section);
 			}
 
-			if (sb[ci].pas_type != 0)
+			if (sb[ci].pas_type != 0) {
+				const std::string pirq = section->Get_string("pas irq"),pdma = section->Get_string("pas dma");
+				PAS_SetDefaults(pirq == "auto" ? -1 : atoi(pirq.c_str()),pdma == "auto" ? -1 : atoi(pdma.c_str()));
 				PAS_Init(sb[ci].pas_type, sb[ci].hw.base, sb[ci].hw.irq, sb[ci].hw.dma8, sb[ci].mixer.enabled);
+			}
 
 			if (sb[ci].type==SBT_NONE || sb[ci].type==SBT_GB) return;
 

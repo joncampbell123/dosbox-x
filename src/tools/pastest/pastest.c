@@ -1,0 +1,484 @@
+/* PASTEST: test of the DOS driver of the Pro AudioSpectrum cards: the one built into DOSBox-X ([sblaster] pas driver),
+ * or Media Vision's MVSOUND.SYS loaded with DEVICE.
+ *
+ * Checked are
+ *   - INT 2Fh AX=BC00h-BC10h: installation check, version, state table, function table, DMA and IRQ, messages, path
+ *   - the functions of the table: mixers, volume, filter, cross channel, real sound, FM split. Set, then get. No register
+ *     other than BX may change.
+ *   - the state table: what the functions write to the filter and cross channel registers must be there
+ *   - the device MVPROAS: commands, the answers to GET, wrong commands
+ *   - a sound with the DMA channel and IRQ that the driver reports, with registers written as games do it: from the state
+ *     table
+ * All results are printed, so that the outputs of two drivers can be compared. Lines with "info" may differ.
+ *
+ * Writes PASTEST.LOG (PASSED or FAILED on the last line).
+ *
+ * Build (Open Watcom): wcl -bt=dos -ml pastest.c */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <conio.h>
+#include <dos.h>
+#include <fcntl.h>
+#include <io.h>
+#include <malloc.h>
+
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned long u32;
+
+#define MV		0x4D56
+
+#define OUTPUT_MIXER	0x00
+#define INPUT_MIXER	0x40
+
+/* the state table */
+#define ST_MIXER	0x0C		/* B88h */
+#define ST_FILTER	0x0E		/* B8Ah */
+#define ST_CROSS	0x12		/* F8Ah */
+#define ST_RATE		0x14		/* 1388h */
+#define ST_COUNT	0x16		/* 1389h */
+#define ST_TIMER	0x1A		/* 138Bh */
+
+/* the function table */
+enum { F_SETMIXER, F_SETVOLUME, F_SETFILTER, F_SETCROSS, F_GETMIXER, F_GETVOLUME, F_GETFILTER, F_GETCROSS, F_REALSOUND, F_FMSPLIT };
+
+static FILE *lf;
+static int errors;
+static u8 far *state;
+static u32 far *table;
+static u16 dma,irq,card_base = 0x388;
+static union REGS r;
+static struct SREGS s;
+
+static void out(const char *fmt,...) {
+	va_list va;
+	char line[256];
+
+	va_start(va,fmt); vsprintf(line,fmt,va); va_end(va);
+	printf("%s\n",line);
+	if (lf) { fprintf(lf,"%s\n",line); fflush(lf); }
+}
+
+static void check(int ok,const char *what) {
+	if (!ok) errors++;
+	out("%s %s",ok ? "ok  " : "FAIL",what);
+}
+
+static void mv(u8 function) {
+	r.w.ax = 0xBC00 | function;
+	segread(&s);
+	int86x(0x2F,&r,&r,&s);
+}
+
+/* a function of the table. The other registers may not change. */
+extern u32 call_reg(void far *function,u16 b,u16 c,u16 d);
+#pragma aux call_reg = \
+	"push bp" \
+	"push cx" \
+	"push dx" \
+	"push si" \
+	"push ax" \
+	"mov bp,sp" \
+	"mov ax,1234h" \
+	"mov si,5678h" \
+	"mov di,9ABCh" \
+	"call dword ptr [bp]" \
+	"add sp,4" \
+	"xor ax,1234h" \
+	"xor si,5678h" \
+	"xor di,9ABCh" \
+	"or ax,si" \
+	"or ax,di" \
+	"pop si" \
+	"xor dx,si" \
+	"or ax,dx" \
+	"pop si" \
+	"xor cx,si" \
+	"or ax,cx" \
+	"mov dx,bx" \
+	"pop bp" \
+	__parm [si ax] [bx] [cx] [dx] __value [dx ax] __modify [bx cx si di];
+
+static u16 func(int n,u16 b,u16 c,u16 d) {
+	const u32 v = call_reg((void far*)table[n],b,c,d);
+
+	if ((u16)v != 0) { out("FAIL function %d changes registers",n); errors++; }
+	return (u16)(v >> 16);
+}
+
+static void hex(const char *what,const u8 far *p,unsigned n) {
+	char line[200];
+	unsigned i,o = sprintf(line,"%s",what);
+
+	for (i=0;i < n && o < 190;i++) o += sprintf(line + o," %02X",p[i]);
+	out("%s",line);
+}
+
+/* ---- INT 2Fh */
+
+static int int2f(void) {
+	u16 n,i;
+
+	r.w.bx = 0x3F3F; r.w.cx = r.w.dx = 0;
+	mv(0);
+	out("BC00: BX=%04X CX=%04X DX=%04X",r.w.bx,r.w.cx,r.w.dx);
+	if ((r.w.bx ^ r.w.cx ^ r.w.dx) != MV) { out("The driver is not there"); errors++; return 0; }
+
+	r.w.bx = 0x6D20; r.w.cx = 0x2076; r.w.dx = 0x2020;
+	mv(1);
+	out("info BC01: version %c%c.%c%c, hardware %04X",r.h.bh,r.h.bl,r.h.ch,r.h.cl,r.w.dx);
+	check(r.w.ax == MV && r.w.bx >= 0x3031 && r.w.bx <= 0x3039,"version");
+
+	mv(2);
+	check(r.w.ax == MV && r.w.dx != 0,"state table");
+	out("BC02: CX=%u",r.w.cx);
+	state = (u8 far*)MK_FP(r.w.dx,r.w.bx);
+	hex("info state",state,r.w.cx < 0x23 ? r.w.cx : 0x23);
+
+	r.w.cx = 0;
+	mv(3);
+	check(r.w.ax == MV && r.w.dx != 0 && r.w.cx >= 10,"function table");
+	out("BC03: CX=%u",n = r.w.cx);
+	table = (u32 far*)MK_FP(r.w.dx,r.w.bx);
+	for (i=0;i < n;i++) if ((u16)(table[i] >> 16) == 0) { check(0,"address in the function table"); return 0; }
+
+	mv(4);
+	out("info BC04: DMA %u, IRQ %u, DX=%u",r.w.bx,r.w.cx,r.w.dx);
+	check(r.w.ax == MV && r.w.bx < 8 && r.w.cx < 16 && r.w.bx != 4 && r.w.cx > 1,"DMA and IRQ");
+	dma = r.w.bx; irq = r.w.cx;
+
+	mv(6);
+	out("BC06: \"%.40Fs\"",(char far*)MK_FP(r.w.dx,r.w.bx));
+	check(r.w.ax == MV,"message");
+
+	/* save the registers, change them, restore them */
+	mv(7);
+	i = r.w.bx; n = r.h.ch;
+	out("info BC07: AX=%04X cross %02X mixer %02X filter %02X",r.w.ax,r.h.bh,r.h.bl,r.h.ch);
+	check(r.w.ax == MV && state[0x12] == (u8)(i >> 8) && state[0x0E] == (u8)n,"save the registers");
+	r.w.bx = (i & 0xFF) | 0x0600; r.h.ch = 0x24;
+	mv(8);
+	check(r.w.ax == MV && state[0x12] == 6 && state[0x0E] == 0x24,"change the registers");
+	r.w.bx = i; r.h.ch = (u8)n;
+	mv(8);
+	check(state[0x12] == (u8)(i >> 8) && state[0x0E] == (u8)n,"restore the registers");
+
+	mv(0x0A);	/* AX is the number of the key, so none */
+	out("BC0A: AX=%04X",r.w.ax);
+
+	mv(0x0B);
+	out("info BC0B: AX=%04X path \"%.60Fs\"",r.w.ax,(char far*)MK_FP(r.w.dx,r.w.bx));
+	mv(0x0C);
+	out("BC0C: AX=%04X features %04X CX=%04X base %04X",r.w.ax,r.w.bx,r.w.cx,r.w.dx ^ 0x388);
+	if (r.w.ax == MV) card_base = r.w.dx ^ 0x388;
+	mv(0x10);
+	out("info BC10: AX=%04X BX=%04X CX=%04X DX=%04X",r.w.ax,r.w.bx,r.w.cx,r.w.dx);
+	for (i=0x11;i < 0x14;i++) { r.w.bx = 1; r.w.cx = 2; r.w.dx = 3; mv((u8)i); out("BC%02X: AX=%04X BX=%04X CX=%04X DX=%04X",i,r.w.ax,r.w.bx,r.w.cx,r.w.dx); }
+	return 1;
+}
+
+/* what the driver has set when it was loaded */
+static void initial(const char *when) {
+	char line[200];
+	unsigned c,o,m;
+
+	for (m=0;m <= 0x40;m += 0x40) {
+		o = sprintf(line,"%s, mixer %02X:",when,m);
+		for (c=0;c < 16;c++) o += sprintf(line + o," %04X",func(F_GETMIXER,0,m,c));
+		out("%s",line);
+	}
+	o = sprintf(line,"%s, volume:",when);
+	for (c=0;c < 6;c++) o += sprintf(line + o," %u",func(F_GETVOLUME,0,c,0));
+	out("%s, filter %u, cross channel %X, real sound %u, FM split %u",line,func(F_GETFILTER,0,0,0),func(F_GETCROSS,0,0,0),
+		func(F_REALSOUND,0,0,0),func(F_FMSPLIT,0,0,0));
+}
+
+/* INT 2Fh AX=BC0Fh: the functions once more, with BX as the number */
+static void int2f_functions(void) {
+	u16 i;
+
+	for (i=1;i <= 4;i++) {	/* the others change what is not to be changed here, or are none: MVSOUND.SYS 3.15 crashes */
+		r.w.bx = i; r.w.cx = 0x32; r.w.dx = 0x0001;
+		mv(0x0F);
+		out("info BC0F/%u: AX=%04X BX=%04X CX=%04X DX=%04X",i,r.w.ax,r.w.bx,r.w.cx,r.w.dx);
+	}
+}
+
+/* ---- functions */
+
+static void functions(void) {
+	static const u8 levels[] = { 0,1,10,33,50,75,99,100 };
+	char line[200];
+	unsigned c,i,o,m;
+
+	out("filter:");
+	for (i=0;i <= 100;i += 10) {
+		func(F_SETFILTER,i,0,0);
+		o = func(F_GETFILTER,0,0,0);
+		out("  %u -> %u, B8Ah %02X",i,o,state[ST_FILTER]);
+		/* on the original card the driver mutes the mixers instead of the filter */
+		if (inp(card_base + 0x802) != 0xFF && inp(card_base + 0x802) != state[ST_FILTER]) check(0,"B8Ah and the state table");
+	}
+	check(func(F_GETFILTER,0,0,0) == 100,"filter");
+
+	out("cross channel:");
+	for (i=0;i < 16;i++) {
+		func(F_SETCROSS,i,0,0);
+		if (func(F_GETCROSS,0,0,0) != i || (state[ST_CROSS] & 15) != i) check(0,"cross channel setting");
+	}
+	func(F_SETCROSS,9,0,0);
+	check(func(F_GETCROSS,0xFFFF,0,0) == 9,"cross channel");
+
+	out("volume:");
+	for (c=0x40;c < 0x46;c++) {
+		o = sprintf(line,"  %02X:",c);
+		for (i=0;i < sizeof(levels);i++) {
+			func(F_SETVOLUME,levels[i],c,0);
+			o += sprintf(line + o," %u->%u",levels[i],func(F_GETVOLUME,0xFFFF,c,0));
+		}
+		out("%s",line);
+	}
+	check(func(F_GETVOLUME,0,0x44,0) == 100 && func(F_GETVOLUME,0,0x45,0) == 100,"volume");
+	func(F_SETVOLUME,0,0x40,0); func(F_SETVOLUME,0,0x41,0);
+	func(F_SETVOLUME,50,0x42,0); func(F_SETVOLUME,50,0x43,0);
+
+	/* a source is on one of the mixers */
+	for (m=0;m < 2;m++) {
+		const u16 mixer = m ? OUTPUT_MIXER : INPUT_MIXER,other = m ? INPUT_MIXER : OUTPUT_MIXER;
+		out("%s mixer:",m ? "output" : "input");
+		for (c=0;c < 16;c++) {
+			o = sprintf(line,"  %02X:",c);
+			for (i=0;i < sizeof(levels);i++) {
+				func(F_SETMIXER,levels[i],mixer,c);
+				o += sprintf(line + o," %u->%04X/%04X",levels[i],func(F_GETMIXER,0,mixer,c),func(F_GETMIXER,0,other,c));
+			}
+			out("%s",line);
+		}
+	}
+	/* as it was: everything goes to the output mixer, the microphone and the input mixer are off */
+	func(F_SETMIXER,0,INPUT_MIXER,5); func(F_SETMIXER,0,INPUT_MIXER,12);
+	check(func(F_GETMIXER,0,OUTPUT_MIXER,1) == 0xFF64,"mixer");
+
+	out("switches:");
+	func(F_REALSOUND,100,1,0);
+	out("  real sound on: %u, B88h %02X",func(F_REALSOUND,7,0,0),state[ST_MIXER] & 0x40);
+	func(F_REALSOUND,0,1,0);
+	out("  real sound off: %u, B88h %02X",func(F_REALSOUND,7,0,0),state[ST_MIXER] & 0x40);
+	func(F_FMSPLIT,100,1,0);
+	out("  FM split on: %u, B88h %02X",func(F_FMSPLIT,7,0,0),state[ST_MIXER] & 0x80);
+	func(F_FMSPLIT,0,1,0);
+	out("  FM split off: %u, B88h %02X",func(F_FMSPLIT,7,0,0),state[ST_MIXER] & 0x80);
+}
+
+/* ---- the device */
+
+static void write_device(int h,const char *text,unsigned n) {
+	unsigned done = 0;
+
+	if (_dos_write(h,text,n,&done) != 0 || done != n) { out("FAIL %u of %u written",done,n); errors++; }
+}
+
+/* A message ends with a carriage return, the next read gives the line feed and has to be made. MVSOUND.SYS returns the
+ * size that was asked for, not the one of the message. */
+static void read_device(int h,char *to,unsigned max) {
+	unsigned i,n = 0;
+	char lf[100];
+
+	memset(to,0,max);
+	if (_dos_read(h,to,max - 1,&n) != 0) { out("FAIL reading the device"); errors++; n = 0; }
+	to[n] = 0;
+	for (i=0;to[i] && to[i] != '\r';i++) if (to[i] == '\t') to[i] = '_';
+	if (to[i] != '\r') { out("FAIL no end of the message"); errors++; }
+	to[i] = 0;
+	memset(lf,0,sizeof(lf));
+	if (_dos_read(h,lf,sizeof(lf) - 1,&n) != 0 || lf[0] != '\n') { out("FAIL no line feed after the message"); errors++; }
+}
+
+/* MVSOUND.SYS executes the commands at the next timer interrupts */
+static void wait_done(void) {
+	unsigned i;
+
+	for (i=0;i < 100;i++) {
+		delay(60);
+		mv(6);
+		if (*(char far*)MK_FP(r.w.dx,r.w.bx) != 'B') break;
+	}
+}
+
+static void command(int h,const char *text,int wait) {
+	char answer[100],message[100];
+
+	write_device(h,text,strlen(text));
+	write_device(h,"\r\n",2);
+	mv(6);
+	sprintf(message,"%.80Fs",(char far*)MK_FP(r.w.dx,r.w.bx));
+	read_device(h,answer,sizeof(answer));
+	if (wait) wait_done();
+	out("  %s: \"%s\", read \"%s\"",text,message,answer);
+}
+
+static void device(void) {
+	static const char *const commands[] = {
+		"RESET",
+		"SET VOLUME LEVEL TO 50%", "GET VOLUME LEFT LEVEL", "GET VOLUME LEVEL",
+		"SET VOLUME LEFT LEVEL TO 20", "GET VOLUME LEFT LEVEL", "GET VOLUME RIGHT LEVEL",
+		"SET THE VOLUME BASS TO 75 PERCENT.", "GET VOLUME BASS", "SET VOLUME TREBLE TO 25%", "GET THE VOLUME TREBLE",
+		"SET VOLUME LOUDNESS ON", "GET VOLUME LOUDNESS", "SET VOLUME LOUDNESS OFF", "GET VOLUME LOUDNESS",
+		"SET VOLUME ENHANCED ON", "GET VOLUME ENHANCED", "SET VOLUME ENHANCED OFF",
+		"SET OUTPUT MIXER LEFT PCM TO 040%", "GET OUTPUT MIXER LEFT PCM", "GET OUTPUT MIXER RIGHT PCM",
+		"SET OUTPUT MIXER FM TO 60", "GET OUTPUT MIXER FM", "TURN OUTPUT MIXER FM UP 20", "GET OUTPUT MIXER FM",
+		"FADE OUTPUT MIXER FM DOWN 50%", "GET OUTPUT MIXER FM", "TURN THE INPUT MIXER FOR THE MIC TO 80%", "GET INPUT MIXER MIC",
+		"SET OUTPUT MIXER INT TO 70", "GET OUTPUT MIXER INT", "SET OUTPUT MIXER EXT TO 71", "GET OUTPUT MIXER EXT",
+		"SET OUTPUT MIXER SPEAKER TO 72", "GET OUTPUT MIXER SPEAKER", "SET OUTPUT MIXER INPUT TO 73", "GET OUTPUT MIXER INPUT",
+		"SET OUTPUT MIXER SB TO 74", "GET OUTPUT MIXER SB", "SET OUTPUT MIXER SYNTH TO 75", "GET OUTPUT MIXER SYNTH",
+		"set output mixer fm from 10 to 30", "GET OUTPUT MIXER FM",
+		"SET OUTPUT MIXER FM TO 10+20", "GET OUTPUT MIXER FM", "SET OUTPUT MIXER FM TO 300", "GET OUTPUT MIXER FM",
+		"SET MUTE ON", "GET MUTE", "SET MUTE OFF", "GET MUTE",
+		"SET FILTER TO 50%", "GET FILTER", "SET FILTER TO 100%", "GET FILTER",
+		"SET CROSS CHANNEL LEFT TO RIGHT ON", "GET CROSS LEFT TO RIGHT", "GET CROSS CHANNEL",
+		"SET CROSS LEFT TO RIGHT OFF", "GET CROSS CHANNEL LEFT TO RIGHT", "SET CROSS CHANNEL TO ON", "GET CROSS LEFT TO LEFT",
+		"SET CROSS CHANNEL TO OFF", "GET CROSS LEFT TO LEFT", "SET CROSS LEFT TO LEFT TO ON", "SET CROSS RIGHT TO RIGHT ON",
+		"SET REALSOUND ON", "GET REALSOUND", "SET REALSOUND TO OFF", "GET REALSOUND",
+		"SET OUTPUT MIXER", "SET", "NONSENSE", "GET", "SET OUTPUT MIXER FM TO", "SET MIXER FM TO 5", "SET OUTPUT MIXER FM TO X",
+		"RESET","GET OUTPUT MIXER FM","GET OUTPUT MIXER PCM","GET INPUT MIXER MIC","GET VOLUME LEVEL","GET FILTER",
+	};
+	char b[100];
+	unsigned i;
+	int h;
+
+	if (_dos_open("MVPROAS",O_RDWR,&h) != 0) { check(0,"device MVPROAS"); return; }
+	r.w.ax = 0x4400; r.w.bx = h;
+	intdos(&r,&r);
+	out("device MVPROAS: %04X",r.w.dx & 0x80DF);
+	read_device(h,b,sizeof(b));
+	out("  read \"%s\"",b);
+	for (i=0;i < sizeof(commands) / sizeof(commands[0]);i++) command(h,commands[i],1);
+
+	initial("info after RESET");
+	command(h,"SET VOLUME LEVEL TO 30%",1);
+	out("  volume %u %u",func(F_GETVOLUME,0,0x44,0),func(F_GETVOLUME,0,0x45,0));
+	check(func(F_GETVOLUME,0,0x44,0) >= 28 && func(F_GETVOLUME,0,0x44,0) <= 31,"SET VOLUME LEVEL");
+	command(h,"SET VOLUME LEVEL TO 100",1);
+	/* in two pieces, as redirected output comes */
+	write_device(h,"SET OUTPUT MIXER LEFT F",23); write_device(h,"M TO 0%\r",8); wait_done();
+	out("  FM %04X %04X",func(F_GETMIXER,0,OUTPUT_MIXER,1),func(F_GETMIXER,0,OUTPUT_MIXER,8));
+	check(func(F_GETMIXER,0,OUTPUT_MIXER,1) == 0xFF00 && func(F_GETMIXER,0,OUTPUT_MIXER,8) != 0xFF00,"SET OUTPUT MIXER LEFT FM");
+	command(h,"SET OUTPUT MIXER FM TO 100%",1);
+
+	/* over time, and a queue */
+	command(h,"HOLD",0);
+	command(h,"SET OUTPUT MIXER PCM FROM 0% TO 100% IN 1 SECOND",0);
+	command(h,"SET OUTPUT MIXER FM FROM 100% TO 0% IN 1 SECONDS",0);
+	delay(200);
+	out("  held: PCM %u",func(F_GETMIXER,0,OUTPUT_MIXER,6) & 0xFF);
+	command(h,"RELEASE",0);
+	delay(500);
+	i = func(F_GETMIXER,0,OUTPUT_MIXER,6) & 0xFF;
+	out("info   under way: PCM %u, FM %u",i,func(F_GETMIXER,0,OUTPUT_MIXER,1) & 0xFF);
+	read_device(h,b,sizeof(b));
+	out("info   read \"%s\"",b);
+	delay(1500);
+	out("  done: PCM %u, FM %u",func(F_GETMIXER,0,OUTPUT_MIXER,6) & 0xFF,func(F_GETMIXER,0,OUTPUT_MIXER,1) & 0xFF);
+	check(i > 5 && i < 95 && (func(F_GETMIXER,0,OUTPUT_MIXER,6) & 0xFF) == 100 && (func(F_GETMIXER,0,OUTPUT_MIXER,1) & 0xFF) == 0,"FROM, TO, IN");
+	command(h,"SET OUTPUT MIXER FM TO 100%",1);
+	_dos_close(h);
+}
+
+/* ---- sound */
+
+static volatile unsigned irqs;
+static void (__interrupt __far *old_irq)(void);
+
+static void __interrupt __far on_irq(void) {
+	const u8 st = (u8)inp(card_base + 0x801);
+
+	outp(card_base + 0x801,st);
+	if (st & 8) irqs++;
+	if (irq >= 8) outp(0xA0,0x20);
+	outp(0x20,0x20);
+}
+
+static void play(void) {
+	static const u8 page_port[8] = { 0x87,0x83,0x81,0x82,0x8F,0x8B,0x89,0x8A };
+	u8 far *mem = (u8 far*)_fmalloc(16384);
+	const u8 vec = (u8)(irq < 8 ? 8 + irq : 0x68 + irq);
+	const u16 mask_port = irq < 8 ? 0x21 : 0xA1;
+	const u8 mask_bit = (u8)(1 << (irq & 7));
+	u32 lin;
+	u8 old_mask;
+	unsigned i;
+
+	if (mem == NULL) { check(0,"memory"); return; }
+	lin = ((u32)FP_SEG(mem) << 4) + FP_OFF(mem);
+	if ((lin & 0xFFFF) > 0x10000UL - 8192) { mem += 8192; lin += 8192; }
+	if (lin & 1) { mem++; lin++; }
+	for (i=0;i < 4096;i++) mem[i] = (i & 32) ? 0xA0 : 0x60;	/* 22050 / 64 = 345 Hz */
+
+	old_irq = _dos_getvect(vec);
+	_dos_setvect(vec,on_irq);
+	old_mask = (u8)inp(mask_port);
+	outp(mask_port,old_mask & ~mask_bit);
+
+	/* 4096 bytes, again and again */
+	if (dma < 4) {
+		outp(0x0A,4 | dma); outp(0x0C,0); outp(0x0B,0x58 | dma);
+		outp(dma * 2,(u8)lin); outp(dma * 2,(u8)(lin >> 8));
+		outp(dma * 2 + 1,0xFF); outp(dma * 2 + 1,0x0F);
+		outp(page_port[dma],(u8)(lin >> 16));
+		outp(0x0A,dma);
+	}
+	else {
+		outp(0xD4,dma); outp(0xD8,0); outp(0xD6,0x58 | (dma & 3));
+		outp(0xC0 + (dma & 3) * 4,(u8)(lin >> 1)); outp(0xC0 + (dma & 3) * 4,(u8)(lin >> 9));
+		outp(0xC2 + (dma & 3) * 4,0xFF); outp(0xC2 + (dma & 3) * 4,0x07);
+		outp(page_port[dma],(u8)(lin >> 16) & 0xFE);
+		outp(0xD4,dma & 3);
+	}
+
+	/* as the drivers of the games do it: what they do not know comes from the state table */
+	outp(card_base + 0x802,state[ST_FILTER] &= 0x3F);
+	outp(card_base + 0xC02,state[ST_CROSS] = (state[ST_CROSS] & 0x0F) | 0x30);	/* mono, output */
+	outp(card_base + 0x1003,state[ST_TIMER] = 0x36);
+	*(u16 far*)(state + ST_RATE) = 1193180UL / 22050;
+	outp(card_base + 0x1000,state[ST_RATE]); outp(card_base + 0x1000,state[ST_RATE + 1]);
+	outp(card_base + 0x1003,state[ST_TIMER] = 0x74);
+	*(u16 far*)(state + ST_COUNT) = dma < 4 ? 2048 : 1024;
+	outp(card_base + 0x1001,state[ST_COUNT]); outp(card_base + 0x1001,state[ST_COUNT + 1]);
+	outp(card_base + 0x801,inp(card_base + 0x801));
+	outp(card_base + 0x803,inp(card_base + 0x803) | 8);
+	outp(card_base + 0xC02,state[ST_CROSS] |= 0xC0);
+	outp(card_base + 0x802,state[ST_FILTER] |= 0xC0);
+	delay(1000);
+	i = irqs;
+	outp(card_base + 0x802,state[ST_FILTER] &= 0x3F);
+	outp(card_base + 0xC02,state[ST_CROSS] &= 0x3F);
+	outp(card_base + 0x803,inp(card_base + 0x803) & ~8);
+
+	outp(mask_port,old_mask);
+	_dos_setvect(vec,old_irq);
+	out("info %u interrupts in a second (10 or 11 expected)",i);
+	check(i >= 9 && i <= 12,"sound with the IRQ and DMA channel of the driver");
+}
+
+/* no argument: all, D: the device, F: functions and sound */
+int main(int argc,char **argv) {
+	const char part = argc > 1 ? argv[1][0] & 0xDF : 0;
+
+	lf = fopen("PASTEST.LOG","w");
+	if (int2f()) {
+		initial("info at the start");
+		if (part != 'F') device();
+		if (part != 'D') {
+			functions();
+			int2f_functions();
+			play();
+		}
+		mv(2);
+		hex("info state",state,0x23);
+	}
+	out(errors ? "%d errors\nFAILED" : "PASSED",errors);
+	fclose(lf);
+	return errors ? 1 : 0;
+}

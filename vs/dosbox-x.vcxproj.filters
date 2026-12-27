@@ -621,6 +621,9 @@
     <ClCompile Include="..\src\hardware\hdaudio.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\hardware\pasdrv.cpp">
+      <Filter>Sources\hardware</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\hardware\aspi.cpp">
       <Filter>Sources\hardware</Filter>
     </ClCompile>
@@ -2410,6 +2413,9 @@
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\ide.h">
+      <Filter>Includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\pas.h">
       <Filter>Includes</Filter>
     </ClInclude>
     <ClInclude Include="..\include\scsi.h">

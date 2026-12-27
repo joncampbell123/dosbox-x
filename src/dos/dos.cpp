@@ -4855,6 +4855,7 @@ void AddBPINT3(void);
 void IPX_Setup(Section*);
 void DOSNET_Setup(void);
 void ASPI_Setup(void);
+void PASDriver_Setup(void);
 void DOS_SetupIHSEG(void);
 void DOS_CreateDummyDeviceMCB(void);
 void DOS_MemStartChange(uint16_t adjto);
@@ -5546,6 +5547,7 @@ public:
 # endif
 		DOSNET_Setup();
 		ASPI_Setup();
+		PASDriver_Setup();
 #endif
 
 		DOS_SetupPrograms();

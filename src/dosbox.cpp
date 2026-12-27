@@ -1613,6 +1613,8 @@ void DOSBOX_SetupConfigSections(void) {
     const char* irqsgus[] = { "5", "3", "7", "9", "10", "11", "12", nullptr };
     const char* irqssb[] = { "7", "5", "3", "9", "10", "11", "12", "0", "-1", nullptr };
     const char* dmasgus[] = { "3", "0", "1", "5", "6", "7", nullptr };
+    const char* irqspas[] = { "auto", "2", "3", "4", "5", "6", "7", "9", "10", "11", "12", "14", "15", nullptr };
+    const char* dmaspas[] = { "auto", "0", "1", "2", "3", "5", "6", "7", nullptr };
     const char* dmassb[] = { "1", "5", "0", "3", "6", "7", "-1", nullptr };
     const char* oplemus[] = { "default", "compat", "fast", "nuked", "mame", "opl2board", "opl3duoboard", "retrowave_opl3", "esfmu", "cqm", nullptr};
     const char *qualityno[] = { "0", "1", "2", "3", nullptr };
@@ -4199,7 +4201,7 @@ void DOSBOX_SetupConfigSections(void) {
 					"'pas', 'pasplus' and 'pas16' are the Media Vision Pro AudioSpectrum, Pro AudioSpectrum Plus and\n"
 					"Pro AudioSpectrum 16 (first card only). The original PAS has no Sound Blaster mode; it uses irq= and dma=\n"
 					"for its own PCM. The Plus and 16 start their Sound Blaster 2.0 emulation at sbbase=, irq= and dma=,\n"
-					"and MVSOUND.SYS can move it.");
+					"and MVSOUND.SYS can move it. See also 'pas driver', 'pas irq' and 'pas dma'.");
 			Pstring->SetBasic(true);
 
 			Phex = secprop->Add_hex("sbbase",Property::Changeable::WhenIdle,def_sbbase[ci]);//0x220
@@ -4267,6 +4269,28 @@ void DOSBOX_SetupConfigSections(void) {
 			Pint->Set_values(dmassb);
 			Pint->Set_help("The High DMA number of the Sound Blaster. Set to -1 to start DOSBox-X with the High DMA unassigned.");
 			Pint->SetBasic(true);
+
+			if (ci == 0) {
+				Pstring = secprop->Add_string("pas driver",Property::Changeable::OnlyAtStart,"auto");
+				Pstring->Set_values(truefalseautoopt);
+				Pstring->Set_help("Built-in DOS driver for the Pro AudioSpectrum cards, in place of Media Vision's MVSOUND.SYS. Many DOS games only\n"
+						"find the card with it. \"auto\" is \"true\" if sbtype= is 'pas', 'pasplus' or 'pas16'.\n"
+						"If you load MVSOUND.SYS as well, it takes the place of the built-in driver. The built-in driver does not have\n"
+						"its volume keys. It is not available to a guest operating system.");
+				Pstring->SetBasic(true);
+
+				Pstring = secprop->Add_string("pas irq",Property::Changeable::OnlyAtStart,"auto");
+				Pstring->Set_values(irqspas);
+				Pstring->Set_help("The IRQ of the Pro AudioSpectrum Plus and 16 for their own sound, which is not the one of their Sound Blaster (irq=).\n"
+						"\"auto\" is 5 for 'pasplus' and 10 for 'pas16'. 'pas' uses irq=. MVSOUND.SYS sets its own (option Q:).");
+				Pstring->SetBasic(true);
+
+				Pstring = secprop->Add_string("pas dma",Property::Changeable::OnlyAtStart,"auto");
+				Pstring->Set_values(dmaspas);
+				Pstring->Set_help("The DMA channel of the Pro AudioSpectrum Plus and 16 for their own sound, which is not the one of their Sound Blaster\n"
+						"(dma=). \"auto\" is 3. 'pas' uses dma=. MVSOUND.SYS sets its own (option D:).");
+				Pstring->SetBasic(true);
+			}
 
 			Pbool = secprop->Add_bool("dsp command aliases",Property::Changeable::WhenIdle,true);
 			Pbool->Set_help("If set (on by default), emulation will support known undocumented aliases\n"

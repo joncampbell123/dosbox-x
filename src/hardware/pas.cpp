@@ -45,14 +45,13 @@
 #include "logging.h"
 #include "mixer.h"
 #include "dma.h"
+#include "pas.h"
 #include "pic.h"
 #include "timer.h"
 
 void MIDI_RawOutByte(uint8_t data);
 void SB_PAS_SetCompat(bool enable, Bitu base, Bitu irq, Bitu dma);
 bool SB_PAS_IRQPending(void);
-
-enum { PAS_ORIGINAL = 1, PAS_PLUS = 2, PAS_16 = 3 };
 
 enum { INT_SAMP = 0x04, INT_PCM = 0x08, INT_MIDI = 0x10 };                 /* B89h/B8Bh */
 enum { PCM_MONO = 0x20, PCM_ENA = 0x40, PCM_DMA_ENA = 0x80 };             /* F8Ah */
@@ -81,6 +80,7 @@ enum { IM_1982_ADDR = 0, IM_1982_DATA = 1, IM_835_ADDR = 2, IM_835_DATA = 3 };
 
 /* MV508 (PAS 16) register indices: bit 4 = mixer input, 20h = left, 40h = right */
 enum { MV_MASTER_L = 0x21, MV_MASTER_R = 0x41, MV_FM_L = 0x30, MV_FM_R = 0x50,
+       MV_IMIXER_L = 0x31, MV_IMIXER_R = 0x51,
        MV_PCM_L = 0x35, MV_PCM_R = 0x55, MV_SB_L = 0x37, MV_SB_R = 0x57 };
 
 static const int pas_dmas[8]    = { 4, 1, 2, 3, 0, 5, 6, 7 };
@@ -174,6 +174,7 @@ struct PAS_State {
     /* MV508 (PAS 16): bank 0 output mix, bank 1 input mix, bank 2 volumes */
     uint8_t mv_index = 0;
     uint8_t mv_regs[3][128] = {};
+    bool mv_input[128] = {};   /* the source is on the input mix */
 
     bool use_mixer = true;
     float fm_scale = 1.0f;
@@ -202,6 +203,14 @@ static void PAS_Sync(void) {
 
 /* ---- mixer ------------------------------------------------------------------ */
 
+/* A source of the MV508 is either on the output mix or on the input mix, the last write to it decides. The input mix is
+ * a source of the output mix. MVSOUND.SYS has FM on the input mix. */
+static float PAS_MV508Level(unsigned int reg) {
+    const float level = mv508_att_2db_5bit[pas->mv_regs[pas->mv_input[reg] ? 1 : 0][reg] & 0x1f] / 32767.0f;
+    if (!pas->mv_input[reg]) return level;
+    return level * mv508_att_2db_5bit[pas->mv_regs[0][(reg & 0x40) ? MV_IMIXER_R : MV_IMIXER_L] & 0x1f] / 32767.0f;
+}
+
 static void PAS_ApplyMixer(void) {
     if (!pas->use_mixer) return;
 
@@ -209,12 +218,12 @@ static void PAS_ApplyMixer(void) {
     if (pas->type == PAS_16) {
         master_l = mv508_att_1db_6bit[pas->mv_regs[2][MV_MASTER_L] & 0x3f] / 32767.0f;
         master_r = mv508_att_1db_6bit[pas->mv_regs[2][MV_MASTER_R] & 0x3f] / 32767.0f;
-        pcm_l = mv508_att_2db_5bit[pas->mv_regs[0][MV_PCM_L] & 0x1f] / 32767.0f;
-        pcm_r = mv508_att_2db_5bit[pas->mv_regs[0][MV_PCM_R] & 0x1f] / 32767.0f;
-        fm_l  = mv508_att_2db_5bit[pas->mv_regs[0][MV_FM_L] & 0x1f] / 32767.0f;
-        fm_r  = mv508_att_2db_5bit[pas->mv_regs[0][MV_FM_R] & 0x1f] / 32767.0f;
-        sb_l  = mv508_att_2db_5bit[pas->mv_regs[0][MV_SB_L] & 0x1f] / 32767.0f;
-        sb_r  = mv508_att_2db_5bit[pas->mv_regs[0][MV_SB_R] & 0x1f] / 32767.0f;
+        pcm_l = PAS_MV508Level(MV_PCM_L);
+        pcm_r = PAS_MV508Level(MV_PCM_R);
+        fm_l  = PAS_MV508Level(MV_FM_L);
+        fm_r  = PAS_MV508Level(MV_FM_R);
+        sb_l  = PAS_MV508Level(MV_SB_L);
+        sb_r  = PAS_MV508Level(MV_SB_R);
     }
     else {
         /* LMC1982CIN: the Windows 95 driver says left and right are swapped in the wiring. */
@@ -256,6 +265,7 @@ static void PAS_ResetMixer(void) {
     pas->im_state = ST_IDLE;
 
     memset(pas->mv_regs, 0, sizeof(pas->mv_regs));
+    memset(pas->mv_input, 0, sizeof(pas->mv_input));
     for (unsigned int i = 0x30; i <= 0x37; i++) pas->mv_regs[0][i] = pas->mv_regs[0][i + 0x20] = 0x1f;
     pas->mv_regs[2][MV_MASTER_L] = pas->mv_regs[2][MV_MASTER_R] = 0x3f;
 
@@ -350,10 +360,12 @@ static void PAS_MV508Write(uint8_t val) {
     if (pas->mv_index & 0x10) { bank = (val & 0x20) ? 1 : 0; mask = 0x1f; }
     else                      { bank = 2; mask = 0x3f; }
 
-    if (pas->mv_index & 0x60)
-        pas->mv_regs[bank][pas->mv_index] = val & mask;
-    else
-        pas->mv_regs[bank][pas->mv_index | 0x20] = pas->mv_regs[bank][pas->mv_index | 0x40] = val & mask;
+    for (const unsigned int side : { 0x20u, 0x40u }) { /* neither bit set means both sides */
+        unsigned int reg = pas->mv_index;
+        if (!(reg & 0x60)) reg |= side;
+        pas->mv_regs[bank][reg] = val & mask;
+        pas->mv_input[reg] = bank == 1;
+    }
 
     PAS_ApplyMixer();
 }
@@ -721,8 +733,9 @@ static void PAS_ResetRegs(void) {
 static int PAS_IRQConvert(unsigned int code) {
     if (code == 0) return -1;
     if (code <= 6) return (int)code + 1;
-    if (code < 0x0b) return (int)code + 3;
-    return (int)code + 4;
+    if (code <= 9) return (int)code + 3;
+    if (code <= 0x0b) return (int)code + 4; /* 14, 15: there is no code for 13 */
+    return -1;
 }
 
 static Bitu PAS_Read(Bitu port, Bitu /*iolen*/) {
@@ -939,6 +952,13 @@ static void PAS_Write9A01(Bitu /*port*/, Bitu val, Bitu /*iolen*/) {
 
 /* ---- init --------------------------------------------------------------------- */
 
+static int pas_def_irq = -1, pas_def_dma = -1;
+
+void PAS_SetDefaults(int irq, int dma) {
+    pas_def_irq = irq;
+    pas_def_dma = dma;
+}
+
 /* irq/dma are the [sblaster] values: the original PAS's jumpered native IRQ/DMA, or
  * the Sound Blaster emulation's starting IRQ/DMA on the PAS Plus/16. */
 void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixer) {
@@ -960,10 +980,12 @@ void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixe
     }
     else {
         /* 86Box defaults; MVSOUND.SYS reprograms them through F389h/F38Ah */
-        pas->irq = (type == PAS_16) ? 10 : 5;
-        pas->io_conf[2] = (type == PAS_16) ? 0x07 : 0x04;
-        pas->io_conf[1] = 0x03;
-        PAS_SetDMA(3);
+        const int def_irq = pas_def_irq >= 0 ? pas_def_irq : ((type == PAS_16) ? 10 : 5);
+        const int def_dma = pas_def_dma >= 0 ? pas_def_dma : 3;
+        for (uint8_t i = 1; i <= 0x0b; i++) if (PAS_IRQConvert(i) == (def_irq == 9 ? 2 : def_irq)) pas->io_conf[2] = i;
+        for (uint8_t i = 0; i < 8; i++) if (pas_dmas[i] == def_dma) pas->io_conf[1] = i;
+        pas->irq = PAS_IRQConvert(pas->io_conf[2]);
+        PAS_SetDMA(pas_dmas[pas->io_conf[1]]);
 
         pas->sb_base = sb_base;
         pas->sb_irq = irq;
@@ -982,6 +1004,40 @@ void PAS_Init(unsigned int type, Bitu sb_base, Bitu irq, Bitu dma, bool use_mixe
 
     LOG(LOG_SB, LOG_NORMAL)("Pro AudioSpectrum%s at %03Xh, IRQ %d, DMA %d",
         type == PAS_16 ? " 16" : (type == PAS_PLUS ? " Plus" : ""), (unsigned int)pas->base, pas->irq, pas->dma);
+}
+
+/* ---- for the built-in DOS driver, pasdrv.cpp ---- */
+
+bool PAS_GetCard(PASCard &card) {
+    if (!pas) return false;
+    card.type = pas->type;
+    card.base = (unsigned int)pas->base;
+    card.irq = pas->irq;
+    card.dma = pas->dma;
+    card.sb_irq = (unsigned int)pas->sb_irq;
+    card.sb_dma = (unsigned int)pas->sb_dma;
+    return true;
+}
+
+uint8_t PAS_ReadPort(unsigned int port) {
+    return pas ? (uint8_t)PAS_Read(port - 0x388 + pas->base, 1) : 0xff;
+}
+
+void PAS_WritePort(unsigned int port, uint8_t val) {
+    if (pas) PAS_Write(port - 0x388 + pas->base, val, 1);
+}
+
+void PAS_SetSerialSource(unsigned int channel, uint8_t code) {
+    if (!pas || channel < 0x01 || channel > 0x0e) return;
+    pas->lmc835[LMC835_MODE] = 0; /* 1 dB steps */
+    pas->lmc835[channel] = code & 0x7f;
+    PAS_ApplyMixer();
+}
+
+void PAS_SetSerialVolume(unsigned int reg, uint8_t val) {
+    if (!pas || reg > 7) return;
+    pas->lmc1982[reg] = val;
+    PAS_ApplyMixer();
 }
 
 /* adlib.cpp: does 388h drive only the left OPL2 (FM split on, B88h bit 7 clear)? */

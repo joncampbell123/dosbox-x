@@ -3393,12 +3393,14 @@ static const char * const savestate_devices[] = {
 	"PRN",
 	"AUX",
 	"EMMXXXX0", /* raiden needs this */
-	"CLOCK$"
+	"CLOCK$",
+	"MVPROAS" /* the built-in Pro AudioSpectrum driver, pasdrv.cpp */
 };
 static const uint8_t savestate_device_count = (uint8_t)(sizeof(savestate_devices) / sizeof(savestate_devices[0]));
 static const uint8_t savestate_device_first = 0xf0;
 
 static DOS_File *OpenSaveStateDevice( const char *name ) {
+	DOS_FindDevice( name ); /* a device driver of the guest is only in Devices[] after a program has opened it */
 	for( unsigned int i=0; i<DOS_DEVICES; i++ ) {
 		if( Devices[i] == NULL || !Devices[i]->IsName( name ) ) continue;
 		if( Devices[i]->GetInformation() & DeviceInfoFlags::ExternalDevice )

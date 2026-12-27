@@ -8099,6 +8099,7 @@ void NE2K_Init();
 #if !defined(OSFREE)
 void DOSNET_Init();
 void ASPI_Init();
+void PASDriver_Init();
 #endif
 void FDC_Primary_Init();
 void AUTOEXEC_Init();
@@ -10099,6 +10100,7 @@ int main(int argc, char* argv[]) SDL_MAIN_NOEXCEPT {
 #if !defined(OSFREE)
         DOSNET_Init();
         ASPI_Init();
+        PASDriver_Init();
 #endif
 
 #if DOSBOXMENU_TYPE == DOSBOXMENU_HMENU

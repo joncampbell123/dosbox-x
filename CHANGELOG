@@ -419,6 +419,17 @@ Next version:
     there when ACPI is enabled. Setup of Windows 10 22H2 crashed without
     them ("Windows Setup could not configure Windows to run on this
     computer's hardware").
+  - [AI] Added a built-in MS-DOS driver for the Pro AudioSpectrum cards
+    (sbtype=pas, pasplus and pas16) in place of Media Vision's
+    MVSOUND.SYS, which many DOS games need to find the card, such as
+    DOOM, Heretic and Duke Nukem 3D. It is on by default with these
+    cards, see "pas driver" in [sblaster]. If you load MVSOUND.SYS, it
+    takes the place of the built-in driver. New settings "pas irq" and
+    "pas dma" select the IRQ and DMA channel of the Plus and the 16 for
+    their own sound.
+  - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
+    mixer now follow their level and that of the input mixer, and IRQ 14
+    can be selected.
   - [AI] core=kvm: 3DNow! instructions also work in 64-bit guests
     (cputype=opteron) on host CPUs without them. Breakpoints that the
     guest sets in the debug registers now take effect at once with
