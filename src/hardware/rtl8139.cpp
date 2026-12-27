@@ -63,6 +63,14 @@ enum {
 	RTL_SEND_MAX = 1792,		/* largest size in TSD */
 	RTL_RX_QUEUE = 256		/* frames that wait, more are lost */
 };
+/* The CPU can be too slow to read frames as fast as they come from the network, and the ring of a driver can be as small
+ * as 16 KB (Windows 2000). When the ring is full, a frame waits up to 50 ms for the driver, as if a switch with flow
+ * control held it back, and is lost after that. It looks for room every 0.05 ms. */
+static const float RTL_RX_WAIT_STEP = 0.05f;	/* ms */
+enum {
+	RTL_RX_WAIT_STEPS = 1000,
+	RTL_RX_WAIT_IRQ = 20		/* steps from one interrupt to the next */
+};
 
 /* PCI clock, which TCTR counts */
 static const double RTL_CLOCKS_PER_MS = 33333.333;
@@ -188,6 +196,7 @@ public:
 	std::vector<uint8_t>	txbuf;
 	std::deque< std::vector<uint8_t> > rxqueue;	/* frames that are still on the wire */
 	bool			receiving = false;	/* the wire is busy, RTL8139_RxEvent comes when it is free */
+	unsigned int		rx_waited = 0;		/* steps that the first frame of the queue has waited for room in the ring */
 
 	bool			io_mapped = false;
 	uint32_t		io_mapped_at = 0;
@@ -347,6 +356,13 @@ public:
 	uint32_t ring_used(void) const {
 		return ((uint32_t)cbr - ((uint32_t)capr + 16u)) & (ring_size() - 1u);
 	}
+	/* bytes that a frame needs in the ring: header, frame with at least 60 bytes, CRC, alignment */
+	static uint32_t ring_need(size_t len) {
+		return (uint32_t)((4u + std::max(len,(size_t)60) + 4u + 3u) & ~(size_t)3u);
+	}
+	bool ring_room(size_t len) const {	/* a frame that fills the ring up would make it look empty */
+		return ring_need(len) < ring_size() - ring_used();
+	}
 	/* a frame from the network */
 	void arrive(const uint8_t *buf,size_t len) {
 		if (receiving) {
@@ -354,6 +370,14 @@ public:
 			return;
 		}
 		receiving = true;
+		if (!rx_on() || ring_room(len)) rx_waited = 0;
+		else if (rx_waited < RTL_RX_WAIT_STEPS) {
+			/* A driver that stops with frames in the ring counts on the next one for an interrupt (Linux). */
+			if (rx_waited++ % RTL_RX_WAIT_IRQ == 0) interrupt(INT_ROK);
+			rxqueue.push_front(std::vector<uint8_t>(buf,buf+len));
+			PIC_AddEvent(RTL8139_RxEvent,RTL_RX_WAIT_STEP);
+			return;
+		}
 		PIC_AddEvent(RTL8139_RxEvent,wire_time(len));
 		receive(buf,len);
 	}
@@ -386,12 +410,11 @@ public:
 
 		if (CaptureState & CAPTURE_NETWORK) Capture_WritePacket(false/*send*/,buf,len);
 
-		/* header, frame with at least 60 bytes, CRC, alignment */
 		const size_t flen = std::max(len,(size_t)60);
-		const uint32_t total = (uint32_t)((4u + flen + 4u + 3u) & ~(size_t)3u);
+		const uint32_t total = ring_need(len);
 		const uint32_t size = ring_size();
 
-		if (total >= size - ring_used()) {	/* one that fills it up would make it look empty */
+		if (!ring_room(len)) {
 			mpc = (mpc + 1u) & 0xFFFFFFu;
 			interrupt(INT_RXOVW);
 			return;
@@ -979,6 +1002,7 @@ private:
 		PIC_RemoveEvents(RTL8139_RxEvent);	/* frames on the wire are lost */
 		rtl->rxqueue.clear();
 		rtl->receiving = false;
+		rtl->rx_waited = 0;
 		if (rtl->queued > 4) rtl->queued = 0;
 		if (rtl->queued == 0) rtl->sending = false;
 		for (uint8_t &q : rtl->queue) q &= 3u;
