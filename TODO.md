@@ -369,6 +369,12 @@ src/tools/cputest.
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
     at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
     the block sets them anyway. Not tested: a Windows or macOS host.
+  - [ ] Test IRQ 13 for x87 exceptions with core=kvm on an Intel host (user, 2026-12-27: an Intel laptop will be connected
+    over the serial port). It needs Linux, read and write access to /dev/kvm and a DOSBox-X build with the KVM core. Build
+    the test with src/tools/cputest/build.sh and run X87IRQ.COM > OUT.TXT with core=kvm and with core=normal,
+    cputype=pentium_mmx, cycles=fixed 50000: both should give 30 lines, md5 faceb8f5 without the CRs. If the guest gets
+    INT 10h or hangs instead, core=kvm has to find the exception in another way there. X87WAIT (CR0.NE set, 252 lines,
+    39311664) is worth a run too, then a Win32 program with unmasked exceptions on Windows 98.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
     more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
