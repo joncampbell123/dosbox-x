@@ -1,18 +1,23 @@
 /* Program for savestatetest.py, see README.md. Build: wcl -bt=dos -ml savestat.c
- * The time that delay() reads comes from INT 21h AH=2Ch, for which the DOS kernel of DOSBox-X runs INT 1Ah in an
- * emulation loop of its own. The input calls of DOS do the same with INT 16h, until there is a key.
- * Argument: two letters for what it does while the state is saved, and while it is loaded:
- *   d  delay()
+ * For the time (INT 21h AH=2Ch) the DOS kernel of DOSBox-X runs INT 1Ah (INT 1Ch on a PC-98) in an emulation loop of
+ * its own. The input calls of DOS do the same with INT 16h (PC-98: its built-in one), until there is a key.
+ * Argument: two letters for what it does while the state is saved, and while it is loaded, and 9 on a PC-98:
+ *   d  read the time again and again
  *   8  INT 21h AH=08h     1  AH=01h     3  AH=3Fh (stdin)     a  AH=0Ah     c  AH=0Ch, AL=08h
  *   p  as 3, and b as a, but one key has been typed already
+ *   e  PC-98, AH=0Ah: one character has been copied from the template, the rest will be
+ *   f  PC-98, AH=0Ah: ESC has been typed, the letter of the template command will be
+ *   g  PC-98, AH=0Ah: ESC T has been typed (copy up to a character), the character will be
  *   w  as the first letter: only wait for a state to be loaded */
 #include <conio.h>
 #include <dos.h>
 #include <io.h>
 #include <string.h>
 
-static void (__interrupt __far *old_1c)(void);
+static int pc98;
+static void (__interrupt __far *old_tick)(void);
 static volatile unsigned ticks; /* until the keys come */
+static volatile unsigned count;
 static volatile char typed[4];
 
 static void mark(const char *name) {
@@ -21,18 +26,42 @@ static void mark(const char *name) {
 }
 
 static void put_key(char c) {
+	if (pc98) {
+		unsigned __far *tail = (unsigned __far*)MK_FP(0,0x526);
+		*(unsigned __far*)MK_FP(0,*tail) = (unsigned char)c;
+		*tail = *tail + 2 >= 0x522 ? 0x502 : *tail + 2;
+		(*(unsigned char __far*)MK_FP(0,0x528))++;
+	}
+	else {
 	unsigned __far *bda = (unsigned __far*)MK_FP(0x40,0);
 	const unsigned tail = bda[0x1C/2];
 	bda[tail/2] = (unsigned char)c;
 	bda[0x1C/2] = tail + 2 >= 0x3E ? 0x1E : tail + 2;
+	}
 }
 
-static void __interrupt __far new_1c(void) {
+/* INT 1Ch, 18.2 times a second. PC-98: IRQ 2, the vertical retrace, 56.4 times a second */
+static void __interrupt __far tick(void) {
+	count++;
 	if (ticks != 0 && --ticks == 0) {
 		unsigned i;
 		for (i=0;typed[i] != 0;i++) put_key(typed[i]);
 	}
-	old_1c();
+	if (pc98) {
+		outp(0x64,0); /* the next one */
+		outp(0x00,0x20);
+	}
+	else old_tick();
+}
+
+static unsigned rate(unsigned tenths) {
+	return pc98 ? tenths * 56U / 10U : tenths * 18U / 10U;
+}
+
+static void read_time(unsigned tenths) {
+	const unsigned start = count,n = rate(tenths);
+	struct dostime_t t;
+	while (count - start < n) _dos_gettime(&t);
 }
 
 static void keys_after(unsigned n,const char *keys) {
@@ -65,6 +94,17 @@ static int input(char how) {
 		if (how == 'b') return buf[1] == 2 && buf[2] == '\t' && buf[3] == 'x' && buf[4] == '\r';
 		return buf[1] == 1 && buf[2] == 'x' && buf[3] == '\r';
 	}
+	if (how >= 'e' && how <= 'g') {
+		static const unsigned char line[7] = { 6, 3, 'a', 'b', 'c', '\r', 0 };
+		memcpy(buf,line,sizeof(line));
+		put_key(0x1B);
+		if (how == 'e') put_key('S');
+		if (how == 'g') put_key('T');
+		r.x.dx = FP_OFF(buf); r.h.ah = 0x0A;
+		intdosx(&r,&r,&s);
+		if (how == 'g') return buf[1] == 2 && memcmp(buf + 2,"ab\r",3) == 0;
+		return buf[1] == 3 && memcmp(buf + 2,"abc\r",4) == 0;
+	}
 	r.x.ax = how == 'c' ? 0x0C08 : how == '1' ? 0x0100 : 0x0800;
 	r.x.bx = 0x1234; r.x.si = 0x5678;
 	intdos(&r,&r);
@@ -78,9 +118,9 @@ static int run(char first,char second) {
 	}
 	else {
 		mark("SAVE.NOW");
-		if (first == 'd') delay(1000);
+		if (first == 'd') read_time(10);
 		else {
-			keys_after(30,(first == '3' || first == 'a' || first == 'b' || first == 'p') ? "x\r" : "x");
+			keys_after(rate(16),first == 'e' ? "\x1BU\r" : first == 'f' ? "U\r" : first == 'g' ? "c\r" : (first == '3' || first == 'a' || first == 'b' || first == 'p') ? "x\r" : "x");
 			if (!input(first)) {
 				mark("BAD.NOW");
 				return 1;
@@ -92,17 +132,26 @@ static int run(char first,char second) {
 		}
 		mark("LOAD.NOW");
 	}
-	if (second == 'd') delay(10000);
+	if (second == 'd') read_time(100);
 	else input(second); /* the keys do not come */
 	return 1;
 }
 
 int main(int argc,char **argv) {
 	int ret;
+	const int vec = argc > 2 ? 0x0A : 0x1C;
 	if (argc < 2 || strlen(argv[1]) != 2) return 2;
-	old_1c = _dos_getvect(0x1C);
-	_dos_setvect(0x1C,new_1c);
+	pc98 = argc > 2;
+	old_tick = _dos_getvect(vec);
+	_dos_setvect(vec,tick);
+	if (pc98) {
+		_disable();
+		outp(0x02,inp(0x02) & ~4);
+		outp(0x64,0);
+		_enable();
+	}
 	ret = run(argv[1][0],argv[1][1]);
-	_dos_setvect(0x1C,old_1c);
+	if (pc98) outp(0x02,inp(0x02) | 4);
+	_dos_setvect(vec,old_tick);
 	return ret;
 }

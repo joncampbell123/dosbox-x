@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""savestatetest.py [--dosbox PATH] [--core CORE ...] [--what XY ...] [--extra LINES] [--keep]
+"""savestatetest.py [--dosbox PATH] [--core CORE ...] [--what XY ...] [--extra LINES] [--pc98] [--keep]
 
 Saves and loads a state at random times while a DOS program reads the DOS time or waits for
 a key (see README.md). Needs a
@@ -15,10 +15,10 @@ def machine(a, d, core, letter):
     ctl = ap.Control()
     conf = os.path.join(d, letter + '.conf')
     with open(conf, 'w') as f:
-        f.write('[dosbox]\nmemsize=8\ncaptures=%s\nmcp_server=%d\ndebugger headless=true\n[cpu]\ncore=%s\ncputype=pentium\n'
+        f.write('[dosbox]\nmachine=%s\nmemsize=8\ncaptures=%s\nmcp_server=%d\ndebugger headless=true\n[cpu]\ncore=%s\ncputype=pentium\n'
                 'cycles=20000\n[midi]\nmpu401=none\nmididevice=none\n[sblaster]\nsbtype=none\n'
                 '%s\n[autoexec]\nmount c "%s"\nc:\nsavestat %s\nexit\n' %
-                (d, ctl.port, core, a.extra.replace('\\n', '\n'), d, letter))
+                ('pc98' if a.pc98 else 'svga_s3', d, ctl.port, core, a.extra.replace('\\n', '\n'), d, letter + (' 9' if a.pc98 else '')))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     with open(os.path.join(d, letter + '.log'), 'w') as log:
         proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'],
@@ -73,11 +73,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--dosbox', default=os.path.join(here, '..', '..', 'dosbox-x'))
     p.add_argument('--core', nargs='+', default=['kvm', 'normal', 'dynamic_x86'])
-    p.add_argument('--what', nargs='+', default=['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb'])
+    p.add_argument('--what', nargs='+', help='default: a dozen that cover all')
+    p.add_argument('--pc98', action='store_true')
     p.add_argument('--extra', default='', help='more lines for the configuration, \\n between them')
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
     a.dosbox = os.path.abspath(a.dosbox)
+    if not a.what: a.what = ['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb'] + (['ed', '8e', 'fd', 'gd'] if a.pc98 else [])
     work = tempfile.mkdtemp(prefix='savestatetest.')
     good = True
     try:

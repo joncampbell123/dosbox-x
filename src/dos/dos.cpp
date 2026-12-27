@@ -1613,6 +1613,8 @@ struct InputLine {
     uint32_t tlen, tpos;
     uint8_t read;
     bool insert;                        /* PC-98: INS mode */
+    bool esc;                           /* PC-98: ESC was typed, the rest of the template command comes */
+    uint8_t cmd;                        /* PC-98: ESC T or ESC W was, the character comes */
 };
 static InputLine input_line = {};
 
@@ -2012,14 +2014,19 @@ static Bitu DOS_21Handler(void) {
                     mem_writeb(data+read+2,ch);
                     read++;
                 };
-                for(;;) {
-                    if (!DOS_BreakTest()) return CBRET_NONE;
+                /* a save state can be one of this wait, with the line as it is now */
+                auto ReadKey = [&](uint8_t &key) {
                     if (mine) {
                         input_line = line;
                         input_call.valid = input_call.line = true;
                     }
-                    DOS_ReadFile(STDIN,&c,&n);
+                    DOS_ReadFile(STDIN,&key,&n);
                     if (mine) input_call.valid = false; /* the key is not in the line yet */
+                };
+                for(;;) {
+                    if (!DOS_BreakTest()) return CBRET_NONE;
+                    if (line.esc) c = 0x1B; /* only after a save state was loaded */
+                    else ReadKey(c);
                     if (n == 0)				// End of file
                         E_Exit("DOS:0x0a:Redirected input reached EOF");
                     if (c == 10) {			// Line feed: not stored; PC-98 MS-DOS goes to a new line
@@ -2038,7 +2045,15 @@ static Bitu DOS_21Handler(void) {
                         bool new_template = false;
                         if (c == 0x1B) {
                             uint8_t cmd = 0, ch = 0;
-                            DOS_ReadFile(STDIN,&cmd,&n);
+                            line.esc = true;
+                            if (line.cmd != 0) cmd = line.cmd;
+                            else ReadKey(cmd);
+                            if (cmd == 'T' || cmd == 'W') {
+                                line.cmd = cmd;
+                                ReadKey(ch);
+                            }
+                            line.esc = false;
+                            line.cmd = 0;
                             if (cmd == 'S') { /* copy one character */
                                 if (tpos < tlen && read < free) CopyChar(tmpl[tpos++]);
                                 continue;
@@ -2048,7 +2063,6 @@ static Bitu DOS_21Handler(void) {
                                 continue;
                             }
                             else if (cmd == 'T' || cmd == 'W') { /* copy or skip up to a character */
-                                DOS_ReadFile(STDIN,&ch,&n);
                                 unsigned int j = tpos + 1;
                                 while (j < tlen && tmpl[j] != ch) j++;
                                 if (j < tlen) {

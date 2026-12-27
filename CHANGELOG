@@ -434,7 +434,7 @@ Next version:
     key in a DOS call (INT 21h AH=01h, 07h, 08h, 0Ah, 0Ch or 3Fh) can be
     loaded at any point of the program, and any state can be loaded
     while the program waits for a key. A line that is typed in part is
-    kept.
+    kept, in PC-98 mode with the state of the line template.
   - [AI] Save states: a state that was saved or loaded while the DOS
     kernel or BIOS of DOSBox-X was in the middle of a call (reading the
     DOS time, for example) could end the program at once, or not come

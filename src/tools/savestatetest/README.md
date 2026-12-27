@@ -5,12 +5,14 @@ its own, on the host's stack, which a save state does not contain. Short calls h
 loaded. A call that waits for a key is saved as it was before the call, with the part of a line that has been typed, and
 loading a state leaves the calls of the program it replaces.
 
-    savestatetest.py [--dosbox PATH] [--core CORE ...] [--what XY ...] [--extra LINES] [--keep]
+    savestatetest.py [--dosbox PATH] [--core CORE ...] [--what XY ...] [--extra LINES] [--pc98] [--keep]
 
 Each run saves a state at a random time, loads it in the same DOSBox-X and in a new one, and checks that the program goes on
 where it was saved, that its input call returns the right keys, and that DOSBox-X comes back to the DOS prompt. X is what
 `savestat.c` does while the state is saved, Y while it is loaded: `d` reads the time in a loop, `8`, `1`, `3`, `a` and `c`
-wait for a key in INT 21h AH=08h, 01h, 3Fh, 0Ah and 0Ch, `p` and `b` are `3` and `a` with one key typed already. `--extra`
+wait for a key in INT 21h AH=08h, 01h, 3Fh, 0Ah and 0Ch, `p` and `b` are `3` and `a` with one key typed already. `--pc98`
+runs it in PC-98 mode, with three more letters for the line template of AH=0Ah: `e` after ESC S (F1), `f` after ESC, `g`
+after ESC T (F2), which waits for a character. `--extra`
 adds configuration lines, for example `'[dos]\ndos idle api=true'` or `'[dos]\nems=emm386'`. Four runs at a time, about 15
 seconds for each four.
 
