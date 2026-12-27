@@ -357,11 +357,14 @@ src/tools/cputest.
     not written to memory, so the contents of empty registers differ from the interpreter. Test: LONGX, which also
     showed several differences between fpu.cpp and the CPU, now fixed. Unmasked overflow, underflow and precision
     exceptions store the result and pop as on the CPU too (2026-12-27; tests LONGU and X87POST). #MF with CR0.NE
-    comes at the next x87 or MMX instruction that waits on all cores (2026-12-27; test X87WAIT). Left there: with CR0.NE
-    clear (IRQ 13, DOS) FPU_FPOP always pops. Windows 98 runs with CR0.NE clear too, and a Win32 program that unmasks
-    zero divide or underflow gets no exception there on dynamic_x86 (also before these changes) and dynamic_rec: ES is
-    set, but IRQ 13 does not become an exception. On core=kvm it hangs at the first one. Not looked into yet. Hosts
-    without the x86 FPU code do not change the exponent of the result.
+    comes at the next x87 or MMX instruction that waits on all cores (2026-12-27; test X87WAIT). With CR0.NE
+    clear (DOS, Windows 98) the CPU stops at such an instruction until IRQ 13 comes (2026-12-27; test X87IRQ, and a Win32
+    program on Windows 98, whose VMCPD counts on that: it sets CR0.TS in its IRQ 13 handler and raises the exception at
+    the #NM of the instruction). On core=kvm the vCPU just stays at the instruction, so KVM_X87Stopped() looks for that at
+    the end of a time slice, and the normal core runs the guest until the exception is dealt with. Not tested: an Intel
+    host, where KVM keeps CR0.NE set for the CPU and the guest would get #MF (INT 10h) instead of IRQ 13. The BIOS has no
+    INT 75h handler that calls INT 2 as on a PC/AT. After an FCOM of a signaling NaN with invalid unmasked an AMD CPU sets
+    C3, C2 and C0, the emulation does not. Hosts without the x86 FPU code do not change the exponent of the result.
     Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; MMX,
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
     at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
