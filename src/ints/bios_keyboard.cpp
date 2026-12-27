@@ -1352,6 +1352,14 @@ extern bool INT28_AllowOnce;
 bool int16_unmask_irq1_on_read = true;
 bool int16_ah_01_cf_undoc = true;
 
+/* true if the CPU is in the stub of INT 16h: waiting in its loop for a key, or, with polled, also at the IRET with
+ * the answer to AH=01h or 11h. At the IRET after AH=00h or 10h the key is gone from the buffer. */
+bool INT16_InStub(bool polled) {
+    if (SegValue(cs) != CB_SEG) return false;
+    const uint32_t start = CB_SOFFSET + (uint32_t)call_int16*CB_SIZE,iret = start + 1u + (uint32_t)CALLBACK_InstrLength();
+    return reg_eip >= start && reg_eip < start + CB_SIZE && (polled || reg_eip != iret);
+}
+
 Bitu INT16_Handler(void) {
     uint16_t temp=0;
     switch (reg_ah) {

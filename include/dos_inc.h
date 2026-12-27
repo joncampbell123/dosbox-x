@@ -1011,6 +1011,35 @@ struct DOS_Block {
 
 extern DOS_Block dos;
 
+/* true while a program's INT 21h call waits for a key: a save state can then be one of just before the call. What has been
+ * typed of a line already is saved with it (DOS_SaveInputLine()). DOS_RestartInputCall puts the registers there while a
+ * state is saved; the program does the call again after loading. */
+bool DOS_InputCallWaits(void);
+/* CON waits for a key in INT 16h, called with this stack, and has read this many bytes to data */
+struct DOS_ConWait {
+	bool active, polls;
+	uint16_t ss, sp;
+	const uint8_t *data;
+	uint16_t count;
+};
+/* the bytes that INT 21h AH=3Fh had read from CON when the state was saved, already echoed: false if there are none */
+bool DOS_ResumeConRead(uint8_t *data,uint16_t size,uint16_t &count);
+void DOS_SaveInputLine(std::ostream &stream,bool restart);
+void DOS_LoadInputLine(std::istream &stream);
+void DOS_ForgetInputLine(void);
+extern DOS_ConWait dos_con_wait;
+class DOS_RestartInputCall {
+public:
+	DOS_RestartInputCall();
+	~DOS_RestartInputCall();
+	DOS_RestartInputCall(const DOS_RestartInputCall&) = delete;
+	DOS_RestartInputCall& operator=(const DOS_RestartInputCall&) = delete;
+	const bool active;
+private:
+	void Swap(void);
+	bool echo;
+};
+
 static INLINE uint8_t RealHandle(uint16_t handle) {
 	DOS_PSP psp(dos.psp());	
 	return psp.GetFileHandle(handle);

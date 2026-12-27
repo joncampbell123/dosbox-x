@@ -1595,7 +1595,142 @@ bool DOS_WriteClock(const uint8_t (&record)[6]) {
     return reg_al == 0;
 }
 
+/* The registers a program's INT 21h was called with, if it can read from CON, see DOS_InputCallWaits() */
+static struct {
+    bool valid;
+    bool line;      /* in the loop of AH=0Ah, input_line is up to date */
+    uint8_t ah;
+    CPU_Regs regs;
+    Segments segs;
+    bool pmode;
+} input_call = {};
+static Bitu DOS_21Callback = 0;
+
+/* INT 21h AH=0Ah: the line so far, whose text is in the program's buffer */
+struct InputLine {
+    std::array<uint8_t, 256> tab_width; /* the columns that each TAB takes */
+    std::array<uint8_t, 256> tmpl;      /* PC-98: the template, its length and position */
+    uint32_t tlen, tpos;
+    uint8_t read;
+    bool insert;                        /* PC-98: INS mode */
+};
+static InputLine input_line = {};
+
+/* From a save state: how far the input call was that the program does again now */
+static struct {
+    uint8_t ah = 0;                     /* 0 if there is none */
+    bool has_line = false;
+    InputLine line = {};                /* AH=0Ah */
+    std::vector<uint8_t> con;           /* AH=3Fh */
+} input_resume;
+
+void DOS_ForgetInputLine(void) {
+    input_resume.ah = 0;
+    input_resume.has_line = false;
+    input_resume.con.clear();
+}
+
+bool DOS_ResumeConRead(uint8_t *data,uint16_t size,uint16_t &count) {
+    if (input_resume.ah != 0x3f || DOSBOX_InNestedCall()) return false;
+    const std::vector<uint8_t> con = input_resume.con;
+    DOS_ForgetInputLine();
+    if (con.empty() || con.size() >= size) return false;
+    memcpy(data,con.data(),con.size());
+    count = (uint16_t)con.size();
+    return true;
+}
+Bitu FillFlags(void);
+
+/* the callback instruction before CS:IP is that of INT 21h, not that of another entry into DOS_21Handler() */
+static bool DOS_CalledByInt21(void) {
+    const Bitu len = CALLBACK_InstrLength();
+    if (reg_eip < len) return false;
+    const PhysPt at = SegPhys(cs) + reg_eip - 4u;
+    return mem_readb(at) == 0xFE && mem_readb(at+1u) == 0x38 && mem_readw(at+2u) == DOS_21Callback;
+}
+
+class InputCall {
+public:
+    InputCall() : mine(!input_call.valid && !DOSBOX_InNestedCall() && (reg_ah == 0x01 || reg_ah == 0x07 || reg_ah == 0x08 ||
+        reg_ah == 0x0a || reg_ah == 0x0c || reg_ah == 0x3f) && DOS_CalledByInt21()) {
+        if (!mine) return;
+        if (input_resume.ah != reg_ah) DOS_ForgetInputLine();
+        FillFlags();
+        input_call.ah = reg_ah;
+        input_call.line = false;
+        input_call.regs = cpu_regs;
+        input_call.regs.ip.dword[DW_INDEX] -= (uint32_t)CALLBACK_InstrLength();
+        input_call.segs = Segs;
+        input_call.pmode = cpu.pmode;
+        input_call.valid = true;
+    }
+    ~InputCall() { if (mine) input_call.valid = false; }
+private:
+    const bool mine;
+};
+
+bool DOS_InputCallWaits(void) {
+    bool INT16_InStub(bool polled);
+    if (!input_call.valid || !dos_con_wait.active || dos_kernel_disabled) return false;
+    if (dos_con_wait.count != 0 && input_call.ah != 0x3f) return false;
+    CPU_SyncState();
+    /* Not in an interrupt handler, nor in a program that one started: they use more of the stack, or another one. 6 bytes
+     * are INT 16h itself, a resident program that hooks INT 16h takes a few more. */
+    const unsigned int used = (uint16_t)(dos_con_wait.sp - reg_sp);
+    return SegValue(ss) == dos_con_wait.ss && used >= 6 && used <= 40 && INT16_InStub(dos_con_wait.polls) &&
+        cpu.pmode == input_call.pmode && ((reg_flags ^ input_call.regs.flags) & FLAG_VM) == 0;
+}
+
+DOS_RestartInputCall::DOS_RestartInputCall() : active(DOSBOX_InNestedCall() && DOS_InputCallWaits()), echo(dos.echo) {
+    if (!active) return;
+    FillFlags();
+    Swap();
+    dos.echo = false;
+}
+
+DOS_RestartInputCall::~DOS_RestartInputCall() {
+    if (!active) return;
+    Swap();
+    dos.echo = echo;
+}
+
+void DOS_RestartInputCall::Swap(void) {
+    std::swap(cpu_regs, input_call.regs);
+    std::swap(Segs, input_call.segs);
+    CPU_SegUpdateFastAll();
+}
+
+void DOS_SaveInputLine(std::ostream &stream,bool restart) {
+    const uint8_t ah = restart ? input_call.ah : 0;
+    const uint8_t has_line = restart && input_call.line ? 1 : 0;
+    const uint16_t count = restart && ah == 0x3f ? dos_con_wait.count : 0;
+    WRITE_POD( &ah, ah );
+    WRITE_POD( &has_line, has_line );
+    if (has_line) WRITE_POD( &input_line, input_line );
+    WRITE_POD( &count, count );
+    if (count != 0) stream.write((const char*)dos_con_wait.data,count);
+}
+
+void DOS_LoadInputLine(std::istream &stream) {
+    uint8_t ah = 0,has_line = 0;
+    uint16_t count = 0;
+    DOS_ForgetInputLine();
+    READ_POD( &ah, ah );
+    READ_POD( &has_line, has_line );
+    if (has_line) READ_POD( &input_resume.line, input_resume.line );
+    READ_POD( &count, count );
+    input_resume.con.resize(count);
+    if (count != 0) stream.read((char*)input_resume.con.data(),count);
+    if (!stream) {
+        DOS_ForgetInputLine();
+        return;
+    }
+    input_resume.ah = ah;
+    input_resume.has_line = has_line != 0;
+}
+
 static Bitu DOS_21Handler(void) {
+    const InputCall input_call_here;
     bool unmask_irq0 = false;
 
     /* the SDA is where programs for the reported DOS version expect it, and so are the SFT entries */
@@ -1838,18 +1973,25 @@ static Bitu DOS_21Handler(void) {
                 //TODO ADD Break checkin in STDIN but can't care that much for it
                 PhysPt data=SegPhys(ds)+reg_dx;
                 uint8_t free=mem_readb(data);
-                uint8_t read=0;uint8_t c;uint16_t n=1;
-                std::array<uint8_t, 256> tab_width = {};
+                uint8_t c;uint16_t n=1;
                 if (!free) break;
+                /* not for a call of an interrupt handler while another call waits */
+                const bool mine = input_call.valid && !DOSBOX_InNestedCall();
+                const bool resume = mine && input_resume.has_line;
+                InputLine line = {};
+                if (resume) line = input_resume.line;
+                if (mine) DOS_ForgetInputLine();
+                uint8_t &read = line.read;
+                auto &tab_width = line.tab_width;
                 free--;
                 /* PC-98: a stored ESC (template command ESC R) is shown as ^[ like the other control codes */
                 auto LineHat = [](uint8_t b) { return CheckHat(b) || (IS_PC98_ARCH && b == 0x1B); };
                 /* PC-98 MS-DOS template editing: the buffer contents are the template when the byte
                  * after them is CR. tpos is the template position, insert is the INS mode. */
-                std::array<uint8_t, 256> tmpl = {};
-                unsigned int tlen = 0, tpos = 0;
-                bool insert = false;
-                if (IS_PC98_ARCH) {
+                auto &tmpl = line.tmpl;
+                uint32_t &tlen = line.tlen, &tpos = line.tpos;
+                bool &insert = line.insert;
+                if (IS_PC98_ARCH && !resume) {
                     tlen = mem_readb(data+1);
                     if (tlen > free || mem_readb(data+2+tlen) != 13) tlen = 0;
                     for (unsigned int i=0;i < tlen;i++) tmpl[i] = mem_readb(data+2+i);
@@ -1872,7 +2014,12 @@ static Bitu DOS_21Handler(void) {
                 };
                 for(;;) {
                     if (!DOS_BreakTest()) return CBRET_NONE;
+                    if (mine) {
+                        input_line = line;
+                        input_call.valid = input_call.line = true;
+                    }
                     DOS_ReadFile(STDIN,&c,&n);
+                    if (mine) input_call.valid = false; /* the key is not in the line yet */
                     if (n == 0)				// End of file
                         E_Exit("DOS:0x0a:Redirected input reached EOF");
                     if (c == 10) {			// Line feed: not stored; PC-98 MS-DOS goes to a new line
@@ -5338,6 +5485,7 @@ public:
 		callback[0].Set_RealVec(0x20);
 
 		callback[1].Install(DOS_21Handler,CB_INT21,"DOS Int 21");
+		DOS_21Callback = callback[1].Get_callback();
 		callback[1].Set_RealVec(0x21);
 		//Pseudo code for int 21
 		// sti

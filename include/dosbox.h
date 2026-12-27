@@ -241,7 +241,13 @@ void					DOSBOX_RunMachine();
  * of its own, called from the callback. A save state does not contain the host's stack: one that is saved in such a call
  * and loaded outside of it, or the other way round, continues in the wrong loop. */
 bool					DOSBOX_InNestedCall(void);
-/* Calls fn as soon as no such call is running. Most take microseconds; one that waits (for a key, for example) is not
+/* false if a state saved now would be one of the middle of such a call. A DOS call that waits for a key is no problem,
+ * see DOS_InputCallWaits() */
+bool					DOSBOX_CanSaveState(void);
+/* A state from outside of such calls was loaded: leave those of the replaced program, with an exception from the next turn
+ * of their loops. false if that is not possible */
+bool					DOSBOX_LeaveNestedCalls(void);
+/* Calls fn as soon as DOSBOX_CanSaveState(). Most take microseconds; one that waits for something is not
  * waited for longer than 100 ms of host time. At once if there is no such call, or the machine does not run. */
 void					DOSBOX_WhenSettled(void (*fn)(void));
 /* While it exists, the next DOSBOX_RunMachine() runs a program of the shell and does not count as a nested call */

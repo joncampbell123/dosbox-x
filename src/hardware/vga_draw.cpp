@@ -7142,9 +7142,9 @@ static void VGA_VerticalTimer(Bitu /*val*/) {
 	// NTS: To be moved
 	if (autosave_second>0&&enable_autosave) {
 		uint32_t ticksNew=GetTicks();
-		/* not inside a call of DOSBox-X that is over in a moment (see DOSBOX_InNestedCall()): a later frame does it */
+		/* not inside a call of DOSBox-X that is over in a moment (see DOSBOX_CanSaveState()): a later frame does it */
 		static unsigned int nested_frames=0;
-		if (ticksNew-ticksPrev>(unsigned int)autosave_second*1000&&(!DOSBOX_InNestedCall()||++nested_frames>=30)) {
+		if (ticksNew-ticksPrev>(unsigned int)autosave_second*1000&&(DOSBOX_CanSaveState()||++nested_frames>=30)) {
 			nested_frames=0;
 			auto_save_state=true;
 			int index=0;

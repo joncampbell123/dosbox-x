@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""savestatetest.py [--dosbox PATH] [--core CORE ...] [--runs N] [--keep]
+"""savestatetest.py [--dosbox PATH] [--core CORE ...] [--what XY ...] [--extra LINES] [--keep]
 
-Saves and loads a state at random times while a DOS program reads the DOS time all the time (see README.md). Needs a
+Saves and loads a state at random times while a DOS program reads the DOS time or waits for
+a key (see README.md). Needs a
 DOSBox-X with the debugger, and Open Watcom (WATCOM). The helpers are those of ../audiopci/apcitest.py."""
 import argparse, os, random, shutil, subprocess, sys, tempfile, threading, time
 
@@ -16,7 +17,8 @@ def machine(a, d, core, letter):
     with open(conf, 'w') as f:
         f.write('[dosbox]\nmemsize=8\ncaptures=%s\nmcp_server=%d\ndebugger headless=true\n[cpu]\ncore=%s\ncputype=pentium\n'
                 'cycles=20000\n[midi]\nmpu401=none\nmididevice=none\n[sblaster]\nsbtype=none\n'
-                '[autoexec]\nmount c "%s"\nc:\nsavestat %s\nexit\n' % (d, ctl.port, core, d, letter))
+                '%s\n[autoexec]\nmount c "%s"\nc:\nsavestat %s\nexit\n' %
+                (d, ctl.port, core, a.extra.replace('\\n', '\n'), d, letter))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     with open(os.path.join(d, letter + '.log'), 'w') as log:
         proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'],
@@ -44,27 +46,18 @@ def ends(d, proc):
     if not end: raise IOError('the program ended early')
     os.remove(os.path.join(d, end[0]))
 
-def test(a, d, core, key):
+def test(a, d, core, what):
     os.mkdir(d)
     shutil.copy(a.exe, os.path.join(d, 'SAVESTAT.EXE'))
     sav, proc = os.path.join(d, 'test.sav'), None
     try:
-        ctl, proc = machine(a, d, core, 'k' if key else 's')
+        ctl, proc = machine(a, d, core, what)
         wait_for(d, 'save.now', proc)
-        if key: # the call never ends: BREAK must not wait for it, and the state must load while it waits
-            t = time.time()
-            commands(ctl, 'BREAK')
-            t = time.time() - t
-            if t > 2: raise IOError('BREAK took %.1f s' % t)
-            commands(ctl, 'EXEC SAVESTATE ' + sav, 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
-            time.sleep(0.5)
-            if proc.poll() is not None: raise IOError('ended')
-            return 'ok'
         commands(ctl, 'BREAK', 'EXEC SAVESTATE ' + sav, 'EXEC RUN')
         wait_for(d, 'load.now', proc)
         commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
         ends(d, proc)
-        ctl, proc = machine(a, d, core, 'w')
+        ctl, proc = machine(a, d, core, 'w' + what[1])
         wait_for(d, 'wait.now', proc)
         commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
         ends(d, proc)
@@ -80,7 +73,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--dosbox', default=os.path.join(here, '..', '..', 'dosbox-x'))
     p.add_argument('--core', nargs='+', default=['kvm', 'normal', 'dynamic_x86'])
-    p.add_argument('--runs', type=int, default=4)
+    p.add_argument('--what', nargs='+', default=['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb'])
+    p.add_argument('--extra', default='', help='more lines for the configuration, \\n between them')
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
     a.dosbox = os.path.abspath(a.dosbox)
@@ -92,17 +86,17 @@ def main():
                    PATH=os.pathsep.join([os.path.join(watcom, 'binl64'), os.path.join(watcom, 'binl'), os.environ['PATH']]))
         subprocess.run(['wcl', '-bt=dos', '-ml', '-q', os.path.join(here, 'savestat.c')], cwd=work, env=env, check=True)
         a.exe = os.path.join(work, 'savestat.exe')
-        jobs = [(c, i) for c in a.core for i in range(a.runs + 1)] # the last one is the key test
+        jobs = [(c, i) for c in a.core for i in range(len(a.what))]
         for start in range(0, len(jobs), 4): # four at a time
             results = {}
             def run(job):
-                results[job] = test(a, os.path.join(work, '%s%d' % job), job[0], job[1] == a.runs)
+                results[job] = test(a, os.path.join(work, '%s%d' % job), job[0], a.what[job[1]])
             threads = [threading.Thread(target=run, args=(j,)) for j in jobs[start:start + 4]]
             for t in threads: t.start()
             for t in threads: t.join()
             for j in jobs[start:start + 4]:
                 r = results.get(j, 'FAIL')
-                print('%s %s: %s' % (j[0], 'key' if j[1] == a.runs else j[1] + 1, r), flush=True)
+                print('%s %s: %s' % (j[0], a.what[j[1]], r), flush=True)
                 if r != 'ok': good = False
     finally:
         if a.keep: print('work directory:', work)

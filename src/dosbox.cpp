@@ -449,9 +449,24 @@ bool DOSBOX_InNestedCall(void) {
 DOSBOX_ProgramLevel::DOSBOX_ProgramLevel() : before(run_program_depth) { run_program_depth = run_depth + 1; }
 DOSBOX_ProgramLevel::~DOSBOX_ProgramLevel() { run_program_depth = before; }
 
+bool DOSBOX_CanSaveState(void) {
+    bool DOS_InputCallWaits(void);
+    return !DOSBOX_InNestedCall() || DOS_InputCallWaits();
+}
+
+struct LeaveNestedCalls {}; /* the exception */
+static bool leave_nested_calls = false;
+
+bool DOSBOX_LeaveNestedCalls(void) {
+    if (!DOSBOX_InNestedCall()) return true;
+    if (cpu_generated_nested != 0) return false; /* no exception can pass generated code */
+    leave_nested_calls = true;
+    return true;
+}
+
 /* false if there is nothing to do yet */
 static bool DOSBOX_RunSettled(void) {
-    if (DOSBOX_InNestedCall() && GetTicks() - settle_since < 100) return false;
+    if (!DOSBOX_CanSaveState() && GetTicks() - settle_since < 100) return false;
     std::vector<void (*)(void)> calls;
     calls.swap(settle_calls);
     for (auto fn : calls) (*fn)();
@@ -789,7 +804,7 @@ volatile int runmachine_recursion = 0;
 #endif
 
 void DOSBOX_WhenSettled(void (*fn)(void)) {
-    if (!DOSBOX_InNestedCall() || loop != Normal_Loop || DOSBox_Paused()) {
+    if (loop != Normal_Loop || DOSBOX_CanSaveState() || DOSBox_Paused()) {
         (*fn)();
         return;
     }
@@ -815,8 +830,22 @@ void DOSBOX_RunMachine(void){
         LOG_MSG("RunMachine recursion");
 #endif
 
+    const bool allow = dosbox_allow_nonrecursive_page_fault;
     do {
-        ret=(*loop)();
+        try {
+            if (GCC_UNLIKELY(leave_nested_calls)) {
+                if (DOSBOX_InNestedCall()) throw LeaveNestedCalls();
+                leave_nested_calls = false;
+            }
+            ret=(*loop)();
+        }
+        catch (const LeaveNestedCalls&) {
+            if (DOSBOX_InNestedCall()) throw;
+            leave_nested_calls = false;
+            dosbox_allow_nonrecursive_page_fault = allow;
+            last_callback = 0;
+            ret = 0;
+        }
     } while (!ret);
 
 #ifdef DEBUG_RECURSION

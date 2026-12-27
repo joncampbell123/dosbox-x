@@ -1,13 +1,18 @@
 # Save states during calls of DOSBox-X's DOS kernel and BIOS
 
-`savestat.c` reads the DOS time in a loop (`delay()`). For each call the DOS kernel of DOSBox-X runs INT 1Ah in an emulation
-loop of its own, on the host's stack, which a save state does not contain. DOSBox-X has to save and load outside of such calls.
+For some calls the DOS kernel of DOSBox-X runs guest code (INT 1Ah for the time, INT 16h for a key) in an emulation loop of
+its own, on the host's stack, which a save state does not contain. Short calls have to be over before a state is saved or
+loaded. A call that waits for a key is saved as it was before the call, with the part of a line that has been typed, and
+loading a state leaves the calls of the program it replaces.
 
-    savestatetest.py [--dosbox PATH] [--core CORE ...] [--runs N] [--keep]
+    savestatetest.py [--dosbox PATH] [--core CORE ...] [--what XY ...] [--extra LINES] [--keep]
 
 Each run saves a state at a random time, loads it in the same DOSBox-X and in a new one, and checks that the program goes on
-where it was saved and that DOSBox-X comes back to the DOS prompt after it. The run "key" saves while the program waits for a
-key, a call that does not end: BREAK must stop the guest anyway. Four runs at a time, about 15 seconds for each four.
+where it was saved, that its input call returns the right keys, and that DOSBox-X comes back to the DOS prompt. X is what
+`savestat.c` does while the state is saved, Y while it is loaded: `d` reads the time in a loop, `8`, `1`, `3`, `a` and `c`
+wait for a key in INT 21h AH=08h, 01h, 3Fh, 0Ah and 0Ch, `p` and `b` are `3` and `a` with one key typed already. `--extra`
+adds configuration lines, for example `'[dos]\ndos idle api=true'` or `'[dos]\nems=emm386'`. Four runs at a time, about 15
+seconds for each four.
 
 Needs a DOSBox-X with the debugger and Open Watcom (`WATCOM`, default `~/src/open-watcom-v2/rel`).
 

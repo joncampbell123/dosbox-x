@@ -430,6 +430,11 @@ Next version:
   - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
     mixer now follow their level and that of the input mixer, and IRQ 14
     can be selected.
+  - [AI] Save states: a state that is saved while a program waits for a
+    key in a DOS call (INT 21h AH=01h, 07h, 08h, 0Ah, 0Ch or 3Fh) can be
+    loaded at any point of the program, and any state can be loaded
+    while the program waits for a key. A line that is typed in part is
+    kept.
   - [AI] Save states: a state that was saved or loaded while the DOS
     kernel or BIOS of DOSBox-X was in the middle of a call (reading the
     DOS time, for example) could end the program at once, or not come

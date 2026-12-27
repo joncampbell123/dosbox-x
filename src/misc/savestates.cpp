@@ -444,16 +444,51 @@ int zipOutOpenFile(zipFile zf,const char *zfname,zip_fileinfo &zi,const bool com
 }
 
 /* see DOSBOX_InNestedCall() */
-static void nested_call_note(const char *what) {
-	if (DOSBOX_InNestedCall())
-		LOG_MSG("Save state: %s inside a DOS or BIOS call that DOSBox-X runs. If a state is loaded in another such call, or "
-			"in none, the program may not continue correctly.", what);
+static bool saving_nested = false, saving_restart = false;
+static int loaded_nested = -1; /* -1 for a state without the information */
+
+namespace {
+class SerializeNestedCall : public SerializeGlobalPOD {
+public:
+	SerializeNestedCall() : SerializeGlobalPOD("NestedCall") {}
+	bool optional() const override { return true; }
+	void missing() override {
+		loaded_nested = -1;
+		DOS_ForgetInputLine();
+	}
+private:
+	void getBytes(std::ostream& stream) override {
+		const uint8_t nested = saving_nested ? 1 : 0;
+		SerializeGlobalPOD::getBytes(stream);
+		WRITE_POD( &nested, nested );
+		DOS_SaveInputLine(stream,saving_restart);
+	}
+	void setBytes(std::istream& stream) override {
+		uint8_t nested = 0;
+		SerializeGlobalPOD::setBytes(stream);
+		READ_POD( &nested, nested );
+		loaded_nested = nested != 0 ? 1 : 0;
+		DOS_LoadInputLine(stream);
+	}
+} dummy_nested_call;
+}
+
+/* A state was loaded: the program in it goes on in the emulation loop that it needs */
+static void nested_call_loaded(void) {
+	if (loaded_nested == 0 && DOSBOX_LeaveNestedCalls()) return;
+	if (loaded_nested == (DOSBOX_InNestedCall() ? 1 : 0)) return;
+	if (loaded_nested < 0 && !DOSBOX_InNestedCall()) return;
+	LOG_MSG("Save state: %s inside a DOS or BIOS call that DOSBox-X runs. The program may not continue correctly.",
+		loaded_nested > 0 ? "the state was saved" : "loaded");
 }
 
 bool SaveState::save(size_t slot) { //throw (Error)
 	if (slot >= SLOT_COUNT*MAX_PAGE)  return false;
 	CPU_SyncState();
-	nested_call_note("saving");
+	/* the program waits for a key in a DOS call: save it before the call */
+	const DOS_RestartInputCall restart;
+	saving_nested = DOSBOX_InNestedCall() && !restart.active;
+	saving_restart = restart.active;
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
 #else
@@ -679,7 +714,6 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 
 	//	if (isEmpty(slot)) return;
 	CPU_SyncState(); /* the loaded state replaces DOSBox-X's copy, which then counts */
-	nested_call_note("loading");
 	bool load_err=false;
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
@@ -939,6 +973,7 @@ done:
 	}
 
 	if (!dos_kernel_disabled) flagged_restore((char *)save.c_str());
+	if (!load_err) nested_call_loaded();
 	if (!load_err) LOG_MSG("[%s]: Loaded. (Slot %d)", getTime().c_str(), (int)slot+1);
 	return !load_err;
 }

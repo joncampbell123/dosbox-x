@@ -1244,12 +1244,26 @@ public:
 // Section 4-8.
 //
 // The PDF documents ANSI codes defined on PC-98, which may or may not be a complete listing.
+DOS_ConWait dos_con_wait = {};
+
 bool device_CON::Read(uint8_t * data,uint16_t * size) {
+	struct Wait {
+		const DOS_ConWait before = dos_con_wait; /* a program's interrupt handler can call DOS too */
+		void Set(bool active, bool polls) { dos_con_wait = { active, polls, SegValue(ss), reg_sp, data, count }; }
+		const uint8_t * const data;
+		const uint16_t &count;
+		Wait(const uint8_t *d,const uint16_t &c) : data(d), count(c) {}
+		~Wait() { dos_con_wait = before; }
+	};
 	uint16_t oldax=reg_ax;
 	uint16_t count=0;
+	Wait wait(data,count);
 	auto defattr=DefaultANSIAttr();
 	INT10_SetCurMode();
-	if ((readcache) && (*size)) {
+	if (DOS_ResumeConRead(data,*size,count)) {
+		/* the rest of a line, after a save state was loaded */
+	}
+	else if ((readcache) && (*size)) {
 		data[count++]=readcache;
 		if (dos.echo) {
 #if defined(USE_TTF)
@@ -1280,10 +1294,12 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
             // timeslice to host system.
             while (true) {
                 reg_ah=int16_poll_function;
+                wait.Set(true,true);
                 if (IS_PC98_ARCH)
                     INT16_Handler_Wrap();
                 else
                     CALLBACK_RunRealInt(0x16);
+                wait.Set(false,false);
                 if (GETFLAG(ZF) == 0) {
                     break;
                 } else {
@@ -1294,6 +1310,7 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
         }
 
 		reg_ah=int16_read_function;
+		wait.Set(true,false);
 
         /* FIXME: PC-98 emulation should eventually use CONIO emulation that
          *        better emulates the actual platform. The purpose of this
@@ -1303,6 +1320,8 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
             INT16_Handler_Wrap();
         else
             CALLBACK_RunRealInt(0x16);
+
+		wait.Set(false,false);
 
         /* hack for DOSKEY emulation */
         last_int16_code = reg_ax;
