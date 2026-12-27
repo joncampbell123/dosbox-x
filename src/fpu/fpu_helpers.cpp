@@ -161,8 +161,15 @@ void StateReplaced()
 
 void UpdateSummary()
 {
-    // without CR0.NE, ES also says that IRQ 13 is raised, until FNCLEX or FNINIT
-    if (cpu.cr0 & CR0_NUMERICERROR) fpu.sw.ES = fpu.sw.B = FPU_UnmaskedExceptionPending();
+    // Without CR0.NE an exception that is not masked any more raises IRQ 13, and one that is masked now lowers it
+    // (checked on a Pentium MMX and a Zen 4)
+    if (FPU_UnmaskedExceptionPending()) {
+        RaiseUnmaskedException();
+        exception_new = false;
+    } else {
+        LowerIRQ();
+        fpu.sw.ES = fpu.sw.B = false;
+    }
 }
 
 bool StoreStops(unsigned int exceptions)
@@ -332,7 +339,8 @@ bool RemainderIsDividend(int dividend, int divisor)
 {
     if (InputIsZero(dividend)) return true;
 #if C_FPU_X86
-    if (InputIsSubnormal(dividend)) return false; // an underflow if that is not masked
+    // an underflow if that is not masked, but not on a Pentium MMX
+    if (CPU_IsOpteron() && InputIsSubnormal(dividend)) return false;
 #endif
     return InputIsInfinity(divisor);
 }
@@ -466,8 +474,13 @@ void RaiseLoadExceptions(bool denormal, bool signaling_nan)
 bool Compare(int op1, int op2, bool ordered)
 {
     const auto has_nan = CheckInputs(op1, op2, false);
-    if (has_nan && CheckException()) return true;
-    if (!has_nan && CheckInputDenormals(op1, op2)) return true;
+    // The condition codes are set also with an exception that is not masked (checked on a Pentium MMX and a
+    // Zen 4; Intel's manual says otherwise)
+    if (has_nan && CheckException()) {
+        SetComparisonFlags(true, false, false);
+        return true;
+    }
+    if (!has_nan && (InputIsSubnormal(op1) || InputIsSubnormal(op2))) fpu.sw.DE = 1;
 
     // An 8087/287 compares infinities as equal regardless of their signs.
     if (FPU_ArchitectureType < FPU_ARCHTYPE_387 &&
@@ -516,13 +529,7 @@ void CompareToCpuFlags(int op1, int op2, bool ordered)
     const bool old_c2 = fpu.sw.C2;
     const bool old_c3 = fpu.sw.C3;
 
-    if (Compare(op1, op2, ordered)) {
-        fpu.sw.C0 = old_c0;
-        fpu.sw.C1 = new_c1;
-        fpu.sw.C2 = old_c2;
-        fpu.sw.C3 = old_c3;
-        return;
-    }
+    Compare(op1, op2, ordered); // the flags are set also with an exception that is not masked
 
     const bool compare_c0 = fpu.sw.C0;
     const bool compare_c2 = fpu.sw.C2;

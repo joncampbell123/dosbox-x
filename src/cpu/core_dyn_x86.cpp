@@ -359,8 +359,7 @@ static void dh_fpu_switch_limit_reset()
 /* called before switching the host FPU on: false keeps the common FPU code */
 static bool dh_fpu_switch_on_allowed()
 {
-	/* An unmasked exception that FNSTENV or FLDCW has masked since still has IRQ 13 raised. Only the
-	 * common FPU code lowers it (FNCLEX, FNINIT), so stay there until then. */
+	/* an exception is pending: the common FPU code handles it and IRQ 13 */
 	if (fpu.sw.ES) return false;
 	if (dh_fpu_paused) {
 		if ((PIC_Ticks - dh_fpu_pause_until) > (Bitu)INT32_MAX) return false; /* not yet */

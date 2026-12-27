@@ -62,7 +62,7 @@ bool RaiseUnmaskedException();
 void LowerIRQ();
 // the whole state is another one now (a save state, or what the guest did under KVM)
 void StateReplaced();
-// after the masks have changed, with CR0.NE: ES and B say whether an exception is pending now
+// after the masks or the flags have changed: ES, B and, without CR0.NE, IRQ 13 say whether an exception is pending now
 void UpdateSummary();
 // The last store of a float or integer to memory that raised something stopped at it: nothing is written, and nothing popped
 extern bool store_stopped;

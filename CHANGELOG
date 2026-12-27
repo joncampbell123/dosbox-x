@@ -464,6 +464,14 @@ Next version:
     interrupt and calls INT 2. The vector was 0000:0000, so a DOS
     program that unmasked an exception without a handler for INT 75h
     crashed.
+  - [AI] FPU emulation, compared with a real Pentium MMX: the compare
+    instructions set the condition codes (FCOMI and FUCOMI the flags)
+    also when their exception is not masked; without CR0.NE, FLDCW and
+    FLDENV raise IRQ 13 for an exception that they unmask, and clear ES
+    and B when they mask it; FPREM of a denormal by infinity raises no
+    underflow, except with cputype=opteron.
+  - [AI] core=dynamic_x86: FCOMI, FCOMIP, FUCOMI and FUCOMIP did not
+    change the flags while an x87 exception was not masked.
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys

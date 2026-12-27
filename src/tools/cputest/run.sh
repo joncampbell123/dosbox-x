@@ -30,7 +30,7 @@ run() {
 		printf 'no-output'
 	fi
 }
-progs="BTV LZG ADS8 ADS16 ADS32 SHS8 SHS16 SHS32 IDN8 IDN16 IDN32 RMW PFW STR SLM SLO ROTNOP LJC1 LJC2 LJC3 LJC4 LJC5 LJC6 LJC7 SMD FPC FPA VGW MLF IOS STF PFSWITCH IDL UDF1 UDF2 UDF3 UDF4 EIPCARRY LOCKPAGE PRIVOP PAGELINK X87PTR X87LAST X87POST X87WAIT X87IRQ X87INT2 CX8PAGE PFERR SYSENT LTRSEL DTLIMIT TSFAULT TSSBAD BADDESC TSSLIM IOLIM"
+progs="BTV LZG ADS8 ADS16 ADS32 SHS8 SHS16 SHS32 IDN8 IDN16 IDN32 RMW PFW STR SLM SLO ROTNOP LJC1 LJC2 LJC3 LJC4 LJC5 LJC6 LJC7 SMD FPC FPA VGW MLF IOS STF PFSWITCH IDL UDF1 UDF2 UDF3 UDF4 EIPCARRY LOCKPAGE PRIVOP PAGELINK X87PTR X87LAST X87POST X87WAIT X87IRQ X87INT2 X87CMP CX8PAGE PFERR SYSENT LTRSEL DTLIMIT TSFAULT TSSBAD BADDESC TSSLIM IOLIM"
 for cpu in 486 pentium; do
 	for p in $progs; do
 		line="$p $cpu:"
@@ -62,7 +62,7 @@ for cpu in pentium ppro_slow pentium_ii pentium_iii pentium_4; do
 	done
 done
 for t in "3DNOW k6" "3DNOW k6_2" "K6SYS k6" "K6SYS k6_2" "FPUSTATE pentium_iii" "3DNOW opteron" "K6SYS opteron" "K8SYS opteron" \
-	"P4SYS opteron" "PAE opteron" "NX opteron" "MMX opteron" "X87WAIT pentium_mmx" "X87IRQ pentium_mmx" "X87INT2 pentium_mmx" "LONG opteron" "LONGI opteron" "LONG3D opteron" "LONGX opteron" "LONGU opteron" "LONGS opteron" "LONGC opteron" "APIC pentium_iii" "APIC pentium_4" "APIC opteron"; do
+	"P4SYS opteron" "PAE opteron" "NX opteron" "MMX opteron" "X87WAIT pentium_mmx" "X87IRQ pentium_mmx" "X87INT2 pentium_mmx" "X87CMP pentium_mmx" "X87CMP opteron" "LONG opteron" "LONGI opteron" "LONG3D opteron" "LONGX opteron" "LONGU opteron" "LONGS opteron" "LONGC opteron" "APIC pentium_iii" "APIC pentium_4" "APIC opteron"; do
 	set -- "$1" "$2" $t
 	line="$3 $4:"
 	for core in normal dynamic_x86 dynamic_rec full; do

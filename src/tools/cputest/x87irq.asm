@@ -2,7 +2,8 @@
 ; comes (INT 75h). The handler reads the status word, writes to port F0h, from where on the CPU ignores the exception,
 ; runs FNOP, and FNCLEX in the first pass; in the second one (number + 80h) the program does that itself. Each line has
 ; the number of the case, how many interrupts came, the return address of the first one (offset from the instruction that
-; waits), the status word there and the status word after the case.
+; waits), the status word there and the status word after the case. No case has FNSTSW or another instruction that does
+; not wait right after the exception: a Pentium MMX takes the interrupt before it, a Zen 4 does not.
 	org 100h
 	cpu 386
 	bits 16
@@ -66,8 +67,6 @@ tests:
 	T {fdiv st1,st0},nop,fld1
 	T {fdiv st1,st0},nop,{fldcw [cwall]}
 	T {fdiv st1,st0},nop,{fstp st1}
-	T {fdiv st1,st0},{fnstsw ax},fwait
-	T {fdiv st1,st0},{fnstcw [temp]},fwait
 	T {fdivp st1,st0},nop,fwait
 	T {fdivp st1,st0},{jmp short $+2},fwait
 	T {fdiv dword [zero]},nop,fwait
@@ -76,6 +75,15 @@ tests:
 	T {fstp dword [temp]},nop,fwait
 	T {fmul st1,st0},nop,fwait
 	T {faddp st1,st0},nop,fwait
+	T {call pend},{fldcw [cwnone]},fwait
+	T {call pend},{fldcw [cwnone]},{fldcw [cwall]}
+	T {call pend},{fldenv [envun]},fwait
+	T {call pend},{fldenv [envun]},{fldenv [envok]}
+	ret
+
+; a zero divide that is masked, for the cases that unmask it later
+pend:	fldcw	[cwall]
+	fdiv	st1,st0
 	ret
 
 ; ST0 = 0, ST1 = 1, or what the case needs
@@ -86,15 +94,15 @@ prepare:
 	fninit
 	mov	al,[num]
 	and	al,7Fh
-	cmp	al,10
+	cmp	al,8
 	je	.neg
+	cmp	al,9
+	je	.big
+	cmp	al,10
+	je	.big
 	cmp	al,11
-	je	.big
-	cmp	al,12
-	je	.big
-	cmp	al,13
 	je	.max
-	cmp	al,14
+	cmp	al,12
 	je	.nan
 	fld1
 	fldz
@@ -186,6 +194,8 @@ putc:	push	dx
 oldcr0:	dd	0
 oldint:	dd	0
 zero:	dd	0
+envun:	dw	360h,3004h,0AFFh,0,0,0,0
+envok:	dw	37Fh,3000h,0AFFh,0,0,0,0
 temp:	dd	0
 count:	dw	0
 first:	dw	0,0
