@@ -3178,7 +3178,7 @@ dosbox.conf option, so that the user can choose between floating point precision
 Yes to both. ARMv8 has no 80-bit format in hardware, and `long double` does not help: on macOS it is a 64-bit double, on
 ARM64 Linux a 128-bit format that the compiler's library calculates in software. So HAS_LONG_DOUBLE is not defined there
 (include/dosbox.h), nor with Visual Studio, and fpu.cpp uses doubles (FPU_HOST_DOUBLE): 53 bits of mantissa instead of
-64, 11 bits of exponent instead of 15, and the precision and rounding control are ignored.
+64, 11 bits of exponent instead of 15, and the precision control is ignored (the rounding control was too, see below).
 
 - [x] Software arithmetic with integers, src/fpu/fpu_soft80.cpp: FADD, FSUB, FMUL, FDIV, FSQRT, FPREM/FPREM1, FRNDINT,
   FSCALE, FXTRACT and the compares, with precision and rounding control, denormals, exception flags and C1. The same
@@ -3196,6 +3196,10 @@ ARM64 Linux a 128-bit format that the compiler's library calculates in software.
   src/tools/cputest print exactly what the x86-64 build as on ARM prints. Host CPU time with core=dynamic_rec: Quake as
   above 12.0 to 12.5 s with double and 12.5 to 12.7 s with extended. Worst case, loops of nothing but x87 instructions:
   2.5 times for FMUL and FADD, 2.3 with an FDIV, 5 times for FSIN. So auto is extended on Apple Silicon.
+- [x] double follows the rounding direction: when the program does not round to nearest, FADD, FSUB, FMUL, FDIV and FSQRT
+  use the software arithmetic. The demo Explora (Hornet 1996/e/explora.zip) rounds up for its polygon edges and drew stray
+  lines with double. On the M1 5233 of 5241 frames are now the same as with the x87, as with extended; before it were 446.
+  To switch the rounding mode of the host for each operation instead took 2.7 s in a loop where the software needs 1.7.
 - [ ] Measure it on other ARM hosts (Raspberry Pi) and in 64-bit Visual Studio builds, where auto is still double.
 - [ ] If it has to be faster: a double gives the same result as the x87 if the operands are exact doubles and the
   result is exact, or if the program has set the precision control to 53 bits and the exponent stays in the range
