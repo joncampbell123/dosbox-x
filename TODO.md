@@ -2979,11 +2979,16 @@ controllers without registers.
 - [ ] AHA-1520: DMA, synchronous transfers and disconnection. The targets of both
   cards never disconnect from the bus, so with the AHA-1520 only one command
   runs at a time, as the jumpers tell the driver.
-- [ ] ASPI for MS-DOS, built into DOSBox-X (user, 2026-12-26): if a SCSI host adapter is emulated and a new setting in
-  [scsi] is on or `auto`, provide the ASPI manager while the DOS kernel of DOSBox-X is active, so that DOS and Windows
-  3.1 programs can talk to the SCSI devices without ASPI4DOS.SYS or ASPI2DOS.SYS. DOS programs open the device
-  "SCSIMGR$" and get the entry point with IOCTL read (INT 21h AX=4402h, 4 bytes). It has to go away when a guest OS is
-  booted, and must not get in the way of a real ASPI driver loaded from CONFIG.SYS or with DEVICE.
+- [x] ASPI for MS-DOS, built into DOSBox-X (user, 2026-12-26): src/hardware/aspi.cpp, [scsi] `aspi=auto|true|false`, with
+  every type of card. The device SCSIMGR$ is a header in the device chain, a real driver loaded later is found first. It
+  goes away when a guest OS is booted.
+  - Compared with Adaptec's ASPI4DOS.SYS 3.22 and ASPI2DOS.SYS 3.22: `scsitest.py --test aspi [--driver FILE]`, all CPU
+    cores, save states; ASPICD.SYS 4.01a finds the CD-ROM. (ASPI4DOS.SYS needs /p334: it looks for the card at 330h.)
+  - Windows 3.1, standard and enhanced mode: aspiwin.c with WINASPI.DLL 1.0 and VASPID.386 1.0, and aspitest in a DOS
+    window. What these need is not in Adaptec's specification, see the comments in aspi.cpp: the fifth byte of the IOCTL,
+    SRB command 7Fh, routines for protected mode, INT 2Fh AX=1605h, 1683h and 1685h.
+- [ ] ASPI, left: scatter/gather and the residual length (neither driver above has them, later ones do), CDBs longer than
+  12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups 3.11 (not tested).
 - [ ] BusLogic cards, which are close to the AHA-1542.
 - [ ] The Drive menu has no entries for SCSI drives without a drive letter.
 - [x] type=aha1520pnp: ISA Plug & Play AHA-152x (ADP1522), Windows 98 finds and
