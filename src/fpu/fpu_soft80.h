@@ -44,6 +44,22 @@ int compare(Value a, Value b);
 // FXTRACT of a finite number that is not zero
 void extract(Value a, Value& significand, int& exponent);
 
+
+/* The transcendental instructions, always rounded to 64 bits. The results are the correctly rounded ones, those of real
+ * CPUs can differ from them in the last bit. The special cases are those of an AMD CPU (Zen 4). As in all of Intel's and
+ * AMD's CPUs, large angles are reduced with a pi of 66 bits. */
+
+// too large for FSIN, FCOS, FSINCOS and FPTAN, which set C2 then
+bool angleTooLarge(Value a);
+Result sine(Value a, uint16_t cw);                      // these three: finite and not too large
+Result cosine(Value a, uint16_t cw);
+Result tangent(Value a, uint16_t cw);
+Result arctangent(Value y, Value x, uint16_t cw);       // FPATAN
+Result exponential(Value a, uint16_t cw);               // F2XM1. Not defined above 1, where a itself comes back
+// FYL2X, x is not negative. These two also find the invalid operations and the division by zero
+Result logarithm(Value y, Value x, uint16_t cw);
+Result logarithm1p(Value y, Value x, uint16_t cw);      // FYL2XP1. Not defined for x of -1 and below, x comes back
+
 } // namespace soft80
 
 #endif

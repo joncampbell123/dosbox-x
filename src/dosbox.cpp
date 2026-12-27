@@ -3478,8 +3478,7 @@ void DOSBOX_SetupConfigSections(void) {
             "computers the x87 of the CPU is used, always with 80 bits, and this setting does nothing.\n"
             "  double: With the 64-bit numbers of the host CPU. Fast, but the last digits of a result can differ from\n"
             "    a real FPU, and the precision and rounding set by the program are not used. Enough for most games.\n"
-            "  extended: In software with 80 bits, the results of a real FPU, but slower. Sine, tangent, logarithm\n"
-            "    and the like still use 64-bit numbers.\n"
+            "  extended: In software with 80 bits, the results of a real FPU, but slower.\n"
             "  auto: double.");
 
     Pstring = secprop->Add_string("cpuid string",Property::Changeable::Always,"");

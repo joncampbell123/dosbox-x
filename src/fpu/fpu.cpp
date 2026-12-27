@@ -231,6 +231,13 @@ void FPU_F2XM1()
     FPUD_TRIG(f2xm1);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
+  #ifdef FPU_HOST_DOUBLE
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(TOP, soft80::exponential(fpu_detail::SoftValue(TOP), fpu.cw.reg));
+        (void)fpu_detail::CheckException();
+        return;
+    }
+  #endif
     fpu_detail::ClearHostExceptions();
   #ifdef HAS_LONG_DOUBLE
     fpu.regs_80[TOP].v = std::expm1(fpu.regs_80[TOP].v * std::log(2.0L));
@@ -458,6 +465,16 @@ void FPU_FCOS()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::cos(input);
  #else
+    if (fpu_detail::extended_precision) {
+        const auto angle = fpu_detail::SoftValue(TOP);
+        if (soft80::angleTooLarge(angle)) {
+            fpu.sw.C2 = 1;
+            return;
+        }
+        fpu_SetResult80(TOP, soft80::cosine(angle, fpu.cw.reg));
+        (void)fpu_detail::CheckException();
+        return;
+    }
     fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
@@ -1064,6 +1081,12 @@ void FPU_FPATAN()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[STV(1)].v = std::atan2(y, x);
   #else
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(STV(1), soft80::arctangent(fpu_detail::SoftValue(STV(1)), fpu_detail::SoftValue(TOP), fpu.cw.reg));
+        (void)fpu_detail::CheckException(); // FPU_FPOP() needs it
+        FPU_FPOP();
+        return;
+    }
     fpu_NeedDouble(STV(1));
     fpu_NeedDouble(TOP);
     const auto y = fpu.regs[STV(1)].v;
@@ -1142,6 +1165,17 @@ void FPU_FPTAN()
     fpu.regs_80[TOP].v = std::tan(input);
     fpu_Push(one);
   #else
+    if (fpu_detail::extended_precision) {
+        const auto angle = fpu_detail::SoftValue(TOP);
+        if (soft80::angleTooLarge(angle)) {
+            fpu.sw.C2 = 1;
+            return;
+        }
+        fpu_SetResult80(TOP, soft80::tangent(angle, fpu.cw.reg));
+        fpu_Push(one);
+        (void)fpu_detail::CheckException();
+        return;
+    }
     fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
@@ -1360,6 +1394,16 @@ void FPU_FSIN()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::sin(input);
   #else
+    if (fpu_detail::extended_precision) {
+        const auto angle = fpu_detail::SoftValue(TOP);
+        if (soft80::angleTooLarge(angle)) {
+            fpu.sw.C2 = 1;
+            return;
+        }
+        fpu_SetResult80(TOP, soft80::sine(angle, fpu.cw.reg));
+        (void)fpu_detail::CheckException();
+        return;
+    }
     fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
@@ -1423,6 +1467,23 @@ void FPU_FSINCOS()
     fpu.regs_80[TOP].v = sine;
     fpu_Push(cosine);
   #else
+    if (fpu_detail::extended_precision) {
+        const auto angle = fpu_detail::SoftValue(TOP);
+        if (soft80::angleTooLarge(angle)) {
+            fpu.sw.C2 = 1;
+            return;
+        }
+        const auto sine = soft80::sine(angle, fpu.cw.reg);
+        const auto cosine = soft80::cosine(angle, fpu.cw.reg);
+        FPU_Reg_80 cosine_80 = {};
+        cosine_80.raw.l = cosine.v.m;
+        cosine_80.raw.h = cosine.v.se;
+        fpu.sw.reg |= cosine.exceptions;
+        fpu_SetResult80(TOP, sine);
+        fpu_Push(cosine_80);
+        (void)fpu_detail::CheckException();
+        return;
+    }
     fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
@@ -2040,6 +2101,12 @@ void FPU_FYL2X()
                                      : std::log2(input);
     fpu.regs_80[y].v = multiplier * logarithm;
   #else
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(y, soft80::logarithm(fpu_detail::SoftValue(y), fpu_detail::SoftValue(x), fpu.cw.reg));
+        (void)fpu_detail::CheckException(); // FPU_FPOP() needs it
+        FPU_FPOP();
+        return;
+    }
     fpu_NeedDouble(x);
     fpu_NeedDouble(y);
     const auto input = fpu.regs[x].v;
@@ -2080,7 +2147,7 @@ void FPU_FYL2XP1()
         return;
     }
 
-    if (fpu_detail::CheckInputDenormals(x)) return;
+    if (fpu_detail::CheckInputDenormals(y, x)) return;
 
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
@@ -2095,6 +2162,12 @@ void FPU_FYL2XP1()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[y].v = multiplier * std::log1p(input) / std::log(2.0L);
   #else
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(y, soft80::logarithm1p(fpu_detail::SoftValue(y), fpu_detail::SoftValue(x), fpu.cw.reg));
+        (void)fpu_detail::CheckException(); // FPU_FPOP() needs it
+        FPU_FPOP();
+        return;
+    }
     fpu_NeedDouble(x);
     fpu_NeedDouble(y);
     const auto input = fpu.regs[x].v;

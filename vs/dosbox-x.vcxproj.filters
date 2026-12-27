@@ -1971,6 +1971,9 @@
     <ClInclude Include="..\src\fpu\fpu_soft80.h">
       <Filter>Sources\fpu</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\fpu\fpu_soft80_tables.h">
+      <Filter>Sources\fpu</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\fpu\fpu_helpers.h">
       <Filter>Sources\fpu</Filter>
     </ClInclude>

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <quadmath.h>
 #include "fpu_soft80.h"
 
 using soft80::Value;
@@ -171,6 +172,219 @@ static const Operation operations[] = {
     {"FXTRACT exponent", h_xtracte, s_xtracte, ExtractOK, EX},
 };
 
+/* ---- The transcendental functions ---- */
+
+HOST2(h_sin, "fsin")
+HOST2(h_cos, "fcos")
+HOST2(h_tan, "fptan\n fstp %%st(0)")
+HOST2(h_2xm1, "f2xm1")
+// ST(0) = x, ST(1) = y: the arguments are changed so that a is y here too, and one more number makes up for the pop
+#define HOSTPOP(NAME, INSN)                                                             \
+    static Host NAME(Value y, Value x, uint16_t cw) {                                   \
+        Memory a = Mem(y), b = Mem(x), r; uint16_t sw, old;                             \
+        __asm__ volatile("fnstcw %1\n fldcw %5\n fldt %3\n fldt %4\n fnclex\n" INSN "\n" \
+                         "fnstsw %2\n fnclex\n fstpt %0\n fnclex\n fldcw %1\n"           \
+                         : "=m"(r), "=m"(old), "=m"(sw) : "m"(a), "m"(b), "m"(cw)       \
+                         : "st", "st(1)");                                              \
+        return {{r.m, r.se}, sw};                                                       \
+    }
+HOSTPOP(h_atan, "fpatan")
+HOSTPOP(h_yl2x, "fyl2x")
+HOSTPOP(h_yl2xp1, "fyl2xp1")
+
+static Host s_sin(Value a, Value, uint16_t cw) { return Soft(soft80::sine(a, cw)); }
+static Host s_cos(Value a, Value, uint16_t cw) { return Soft(soft80::cosine(a, cw)); }
+static Host s_tan(Value a, Value, uint16_t cw) { return Soft(soft80::tangent(a, cw)); }
+static Host s_2xm1(Value a, Value, uint16_t cw) { return Soft(soft80::exponential(a, cw)); }
+static Host s_atan(Value y, Value x, uint16_t cw) { return Soft(soft80::arctangent(y, x, cw)); }
+static Host s_yl2x(Value y, Value x, uint16_t cw) { return Soft(soft80::logarithm(y, x, cw)); }
+static Host s_yl2xp1(Value y, Value x, uint16_t cw) { return Soft(soft80::logarithm1p(y, x, cw)); }
+
+typedef __float128 Quad;
+static Quad ToQuad(Value a)
+{
+    const int e = a.se & 0x7FFF;
+    const Quad v = ldexpq(static_cast<Quad>(a.m), (e ? e : 1) - 16383 - 63);
+    return Negative(a) ? -v : v;
+}
+
+// with the pi of 66 bits. fmodq is exact
+static Quad Reduced(Quad x, int& quadrant)
+{
+    const Quad half_pi = ldexpq(static_cast<Quad>(0xC90FDAA22168C234ULL), -63) + ldexpq(static_cast<Quad>(3), -65);
+    const Quad rest = fmodq(x, 4 * half_pi);
+    const Quad n = rintq(rest / half_pi);
+    quadrant = static_cast<int>(n) & 3;
+    return rest - n * half_pi;
+}
+static Quad q_sin(Value a, Value)
+{
+    int q; const Quad r = Reduced(ToQuad(a), q);
+    const Quad v = (q & 1) ? cosq(r) : sinq(r);
+    return (q & 2) ? -v : v;
+}
+static Quad q_cos(Value a, Value)
+{
+    int q; const Quad r = Reduced(ToQuad(a), q);
+    const Quad v = (q & 1) ? -sinq(r) : cosq(r);
+    return (q & 2) ? -v : v;
+}
+static Quad q_tan(Value a, Value)
+{
+    int q; const Quad r = Reduced(ToQuad(a), q);
+    return (q & 1) ? -cosq(r) / sinq(r) : sinq(r) / cosq(r);
+}
+static Quad q_2xm1(Value a, Value) { return expm1q(ToQuad(a) * M_LN2q); }
+static Quad q_atan(Value y, Value x) { return atan2q(ToQuad(y), ToQuad(x)); }
+static Quad q_yl2x(Value y, Value x)
+{
+    const Quad v = ToQuad(x);
+    return ToQuad(y) * ((v > 0.5Q && v < 2 ? log1pq(v - 1) : logq(v)) / M_LN2q);
+}
+static Quad q_yl2xp1(Value y, Value x) { return ToQuad(y) * log1pq(ToQuad(x)) / M_LN2q; }
+
+// v rounded to 64 bits; false: too near to a border to say, or not in the normal range. up: 0, 1, or -1 if it cannot say
+static bool RoundQuad(Quad v, uint16_t cw, Value& result, int& up)
+{
+    if (!finiteq(v) || v == 0) return false;
+    const bool sign = v < 0;
+    int e;
+    const Quad m = ldexpq(frexpq(sign ? -v : v, &e), 64);
+    if (e < -16300 || e > 16380) return false;
+    const Quad below = floorq(m), rest = m - below, near = 1e-11Q;
+    const int rounding = (cw >> 10) & 3;
+    if (rounding == 0 ? fabsq(rest - 0.5Q) < near : (rest < near || rest > 1 - near)) return false;
+    up = rounding == 0 ? rest > 0.5Q : rounding == (sign ? 1 : 2);
+    const bool unknown = rest < near || rest > 1 - near;
+    uint64_t bits = static_cast<uint64_t>(below);
+    int exponent = e + 16382;
+    if (up && ++bits == 0) { bits = 0x8000000000000000ULL; ++exponent; }
+    result = {bits, static_cast<uint16_t>(exponent | (sign ? 0x8000 : 0))};
+    if (unknown) up = -1;
+    return true;
+}
+
+static Value WithExponent(int e) { return {RandomSignificand(), static_cast<uint16_t>((e + 16383) | ((Random() & 1) ? 0x8000 : 0))}; }
+static int Range(int from, int to) { return from + static_cast<int>(Random() % static_cast<unsigned>(to - from + 1)); }
+
+static void AngleArguments(Value& a, Value&)
+{
+    switch (Random() % 8) {
+    case 0: a = WithExponent(Range(-70, -1)); break;
+    case 1: a = WithExponent(Range(2, 62)); break;
+    case 2: case 3: { // near a multiple of pi/2
+        const Quad v = static_cast<Quad>(1 + Random() % (Random() % 2 ? 12 : 100000)) * M_PI_2q;
+        int up;
+        if (!RoundQuad(v, 0x37F, a, up)) a = {0, 0};
+        a.m += Random() % 3;
+        break;
+    }
+    case 4: a = RandomValue(1); if ((a.se & 0x7FFF) >= 16383 + 63) a.se = 0x3FFF; break;
+    default: a = WithExponent(Range(-4, 5)); break;
+    }
+}
+static void ExponentialArguments(Value& a, Value&)
+{
+    switch (Random() % 8) {
+    case 0: a = RandomValue(0x3FFE); break;
+    case 1: a = WithExponent(Range(-80, -1)); break;
+    case 2: a = {static_cast<uint64_t>(1 + Random() % 31) << 59, 0x3FFF}; // k/16 +- a little
+        while (!(a.m >> 63)) { a.m <<= 1; --a.se; }
+        a.m += Random() % 3; if (Random() & 1) a.se |= 0x8000;
+        break;
+    default: a = WithExponent(Range(-6, -1)); break;
+    }
+}
+static void ArctangentArguments(Value& y, Value& x)
+{
+    if (Random() % 6 == 0) { y = RandomValue(0x3FFF); x = RandomValue(0x3FFF); return; }
+    const int e = Range(-8000, 8000);
+    y = WithExponent(e);
+    x = WithExponent(e + (Random() % 4 ? Range(-7, 7) : Range(-130, 130)));
+    if (Random() % 16 == 0) x.m = y.m;
+}
+static void LogarithmArguments(Value& y, Value& x)
+{
+    y = Random() % 8 ? WithExponent(Range(-20, 20)) : RandomValue(0x3FFF);
+    switch (Random() % 8) {
+    case 0: x = RandomValue(0x3FFF); break;
+    case 1: x = {0x8000000000000000ULL + (Random() >> Range(1, 63)), 0x3FFF}; break;        // a little above 1
+    case 2: x = {~(Random() >> Range(1, 63)), 0x3FFE}; break;                               // and below
+    case 3: x = WithExponent(Range(-16000, 16000)); break;
+    case 4: x = {Random() | 0x8000000000000000ULL, static_cast<uint16_t>(0x3FFE + Random() % 2)}; break;
+    default: x = WithExponent(Range(-10, 10)); break;
+    }
+    x.se &= 0x7FFF;
+}
+static void Logarithm1pArguments(Value& y, Value& x)
+{
+    y = Random() % 8 ? WithExponent(Range(-20, 20)) : RandomValue(0x3FFF);
+    switch (Random() % 8) {
+    case 0: x = RandomValue(0x3FFF); break;
+    case 1: x = WithExponent(Range(-16000, 16000)); break;
+    case 2: x = WithExponent(Range(-130, 130)); break;
+    default: x = WithExponent(Range(-10, -1)); break;
+    }
+}
+
+struct Function {
+    const char* name;
+    Host (*host)(Value, Value, uint16_t);
+    Host (*soft)(Value, Value, uint16_t);
+    Quad (*exact)(Value, Value);
+    void (*arguments)(Value&, Value&);
+};
+static const Function functions[] = {
+    {"FSIN", h_sin, s_sin, q_sin, AngleArguments},
+    {"FCOS", h_cos, s_cos, q_cos, AngleArguments},
+    {"FPTAN", h_tan, s_tan, q_tan, AngleArguments},
+    {"F2XM1", h_2xm1, s_2xm1, q_2xm1, ExponentialArguments},
+    {"FPATAN", h_atan, s_atan, q_atan, ArctangentArguments},
+    {"FYL2X", h_yl2x, s_yl2x, q_yl2x, LogarithmArguments},
+    {"FYL2XP1", h_yl2xp1, s_yl2xp1, q_yl2xp1, Logarithm1pArguments},
+};
+
+/* Two checks: the result has to be the correctly rounded one of the 113-bit function (where that can say it), and not more
+ * than one unit in the last place from the one of the CPU, with the same exception flags */
+static unsigned long TestFunctions(unsigned long count, const char* only)
+{
+    unsigned long wrong_all = 0;
+    for (const auto& f : functions) {
+        if (only && strcmp(only, f.name)) continue;
+        unsigned long rounded = 0, wrong = 0, same = 0, near = 0, far = 0, flags = 0;
+        for (unsigned long i = 0; i < count; i++) {
+            Value a = {0, 0}, b = {0, 0};
+            f.arguments(a, b);
+            const uint16_t cw = 0x37F | static_cast<uint16_t>((Random() & 3) << 10);
+            const Host s = f.soft(a, b, cw), h = f.host(a, b, cw);
+            const auto print = [&](const char* what, Value v, unsigned sw) {
+                printf("%s cw=%04X  %04X:%016llX  %04X:%016llX  %s %04X:%016llX %04X  soft %04X:%016llX %04X\n", f.name, cw,
+                       a.se, (unsigned long long)a.m, b.se, (unsigned long long)b.m, what, v.se, (unsigned long long)v.m, sw,
+                       s.v.se, (unsigned long long)s.v.m, s.sw);
+            };
+            Value v; int up;
+            const bool defined = !(f.soft == s_2xm1 && (a.se & 0x7FFF) >= 0x3FFF) && !(f.soft == s_yl2xp1 && b.se >= 0xBFFF);
+            if (defined && (s.sw & 0x20) && !Infinite(a) && !Infinite(b) && RoundQuad(f.exact(a, b), cw, v, up)) {
+                ++rounded;
+                if (v.m != s.v.m || v.se != s.v.se || (up >= 0 && up != ((s.sw & C1) != 0))) {
+                    if (++wrong <= 5) print("exact", v, up > 0 ? C1 : 0);
+                }
+            }
+            const int64_t distance = static_cast<int64_t>(h.v.m - s.v.m);
+            if (h.v.m == s.v.m && h.v.se == s.v.se) ++same;
+            else if ((h.v.se == s.v.se && (distance == 1 || distance == -1)) ||
+                     (h.v.m == ~0ULL && s.v.m == 1ULL << 63 && s.v.se == h.v.se + 1) ||
+                     (s.v.m == ~0ULL && h.v.m == 1ULL << 63 && h.v.se == s.v.se + 1)) ++near;
+            else if (++far <= 5) print("x87", h.v, h.sw & EX);
+            if ((h.sw ^ s.sw) & EX && ++flags <= 5) print("x87 flags", h.v, h.sw & EX);
+        }
+        printf("%-8s %lu tests: %lu checked with 113 bits, %lu wrong; x87: %lu the same, %lu one bit apart, %lu more, "
+               "%lu with other flags\n", f.name, count, rounded, wrong, same, near, far, flags);
+        wrong_all += wrong + far;
+    }
+    return wrong_all;
+}
+
 int main(int argc, char** argv)
 {
     unsigned long count = argc > 1 ? strtoul(argv[1], nullptr, 0) : 2000000;
@@ -189,6 +403,17 @@ int main(int argc, char** argv)
                 for (int i = 0; i < 5000000; i++) sum += f(table[i & 1023], table[(i * 7 + 1) & 1023], 0x37F).v.m;
                 printf("%-17s %-4s %6.1f ns%s", op.name, host ? "x87" : "soft",
                        double(clock() - start) / CLOCKS_PER_SEC / 5000000 * 1e9, host ? (sum ? "\n" : " \n") : "   ");
+            }
+        }
+        for (const auto& f : functions) {
+            for (int host = 0; host < 2; host++) {
+                const auto function = host ? f.host : f.soft;
+                for (auto& v : table) v = {RandomSignificand(), static_cast<uint16_t>(0x3FFE - Random() % 4)};
+                uint64_t sum = 0;
+                const clock_t start = clock();
+                for (int i = 0; i < 1000000; i++) sum += function(table[i & 1023], table[(i * 7 + 1) & 1023], 0x37F).v.m;
+                printf("%-17s %-4s %6.1f ns%s", f.name, host ? "x87" : "soft",
+                       double(clock() - start) / CLOCKS_PER_SEC / 1000000 * 1e9, host ? (sum ? "\n" : " \n") : "   ");
             }
         }
         return 0;
@@ -216,5 +441,6 @@ int main(int argc, char** argv)
         printf("%-17s %lu tests, %lu wrong\n", op.name, tests, wrong);
         wrong_all += wrong;
     }
+    wrong_all += TestFunctions(count, only);
     return wrong_all != 0;
 }
