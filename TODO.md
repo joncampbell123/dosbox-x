@@ -314,12 +314,18 @@ src/tools/cputest.
     Windows XP SP3 and Windows 8, 32-bit. 64-bit Windows Vista SP1 with core=kvm: installed in 30 minutes, shutdown,
     start from the hard disk, 32-bit programs (acpi=2.0c, "pci bus master=piix4" in [ide, primary], otherwise Vista has
     no driver for the CD-ROM drive). On the normal core only to the start of Setup. Without the APIC its loader stops with
-    0xc0000225. Its clock counts the RTC interrupts, and falls behind when the host is too busy. Not tested: sound,
-    network, USB.
+    0xc0000225. Its clock counts the RTC interrupts, and falls behind when the host is too busy.
+    Devices in 64-bit Vista (2026-12-26), all with its own drivers: HD Audio (playing and recording, 64-bit and 32-bit
+    programs), USB on OHCI, EHCI and UHCI (disk, CD-ROM, tablet), SATA (disk, CD-ROM), and the RTL8139 network card. It
+    has none for AC'97, the RTL8029AS and the Voodoo. Not tested: xHCI (it has no driver), the Sound Blaster cards.
     Not there: other CPUs, x2APIC, MSI, SMI messages, NMI through LINT1, the MP table (without ACPI Linux stays in
     virtual wire mode).
     Under KVM each write that lowers CR8 exits (KVM_EXIT_SET_TPR), and each EOI is an MMIO exit. If that is too slow for
     64-bit Windows: KVM_CAP_SPLIT_IRQCHIP has the local APIC in the kernel, with the I/O APIC in DOSBox-X.
+    KVM delivers one event at a time: an interrupt (KVM_INTERRUPT) on top of an exception that DOSBox-X gives back
+    (KVM_SET_VCPU_EVENTS) is forgotten without an error, and so is one on top of another interrupt. In the APIC it then
+    stays in service for ever and blocks its priority and the lower ones. Linux did this in about 1 of 30 starts on a
+    busy host, when it patched its code with INT3 ("Marking TSC unstable"). Test: src/tools/cputest LONG.
   - [ ] Stage 6: dynamic core for x86-64 hosts.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
@@ -2439,8 +2445,23 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [ ] Not tested with Melco's own software: LGYSETUP.EXE, the packet, ODI and NDIS
   drivers, and the Windows drivers (Buffalo's "LGY-98 utility" 3.03, lgy98_.exe,
   which asks to accept a license). LGYSETUP.EXE would show the EEPROM layout.
+- [ ] src/tools/nettest.py --irq 5 --server pc98 --client pc98 card fails in about 1 of 5
+  runs: T on the server and R on the client. Also before 2026-12-26. Cause not known.
 - [ ] Changing the interrupt in the EEPROM takes effect at the next reset of the
   machine. Not tested. It is not saved when DOSBox-X ends.
+
+# RTL8139 network card
+
+- [x] [ne2000] card type=rtl8139 (user, 2026-12-26): Realtek RTL8139C, src/hardware/rtl8139.cpp. ne2000.cpp keeps the
+  connection to the backends, the IPX tunnel and what the network drivers of the DOS kernel use.
+  Data sheet: https://people.freebsd.org/~wpaul/RealTek/spec-8139c(160).pdf (RTL8139C(L), revision 1.6). It calls bits 10
+  and 11 of CSCR reserved; the driver of Linux needs them to see that the link has changed.
+  Tests: src/tools/rtl8139test on all cores, src/tools/nettest.py, Linux 6.18 (8139too, 64-bit) and 64-bit Windows Vista
+  SP1 (its own driver, 5.640.630.2006) with core=kvm: 20 MB in each direction over TCP without a wrong byte, 6 to 8 MB/s.
+- DOSBox-X looks for packets once in a millisecond, so they come in groups. The card has a queue that lets them arrive
+  one after the other at the speed of the link, otherwise the receive ring of the guest runs over.
+- [ ] Not tested: Windows 98, 2000 and XP, pcap and slirp.
+- Not emulated: early interrupts, wake-up, boot ROM, flow control, C+ mode (that is the RTL8139C+, revision 20h).
 
 # AC'97 audio (Intel ICH) emulation
 
