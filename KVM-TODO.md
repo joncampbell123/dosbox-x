@@ -879,6 +879,10 @@ throttles the guest by duty cycle.
   core runs it and what follows, 400 instructions at a time while there is more 3DNow!. Limits: a guest that loads another
   IDT and runs 3DNow! without an exit in between (1 ms at most) gets the #UD; only debug registers the guest
   does not use are available.
+  In long mode too (2026-12-26), with the 64-bit core. KVM ignores the guest's own breakpoints while DOSBox-X has some
+  (KVM_GUESTDBG_USE_HW_BP), so DR7.GD is set: each MOV with a debug register exits and DOSBox-X runs it. The CPU clears
+  GD with every #DB, also with one that KVM delivers to the guest: it is set again after each debug exit, and
+  DOSBox-X delivers the guest's #DB itself.
 - **The FPU state goes through KVM_GET_XSAVE and KVM_SET_XSAVE (2026-12-25).** KVM_GET_FPU and KVM_SET_FPU have no
   MXCSR and ignore the XSAVE header: parts with initial values were read as old values, and writes to them
   were lost. States saved before have MXCSR 0; loading takes 1F80h instead. Also, an EFER set with KVM_SET_MSRS

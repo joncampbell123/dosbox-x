@@ -287,7 +287,7 @@ src/tools/cputest.
     KVM_INTERRUPT (CPU_QueuedIRQ until KVM takes it), so the CPU itself uses the 64-bit IDT, the TSS and the IST.
     Linear accesses of DOSBox-X below 4 GB go through the 4-level tables (PAGING_LoadPDPTEs), PAGING_LongTranslate
     does any address. Checked with LONG.COM and Linux 6.18 (64-bit, with 32-bit programs) against QEMU.
-    Left for later stages: 3DNow! is #UD in long mode on a host without it although CPUID has it. Planar VGA
+    Left for later stages: Planar VGA
     stays on KVM in long mode.
     Not tested: 64-bit Windows (no install medium here), an Intel host.
   - [x] Stage 3: an interpreter for 64-bit code, src/cpu/core_long.cpp and core_long/. It is the decoder while EFER.LMA
@@ -330,9 +330,10 @@ src/tools/cputest.
     K6-2, FEMMS and PREFETCH(W), and the five that came with the Athlon (PF2IW, PI2FW, PFNACC, PFPNACC, PSWAPD). CPUID
     80000001h reports both (EDX bits 31 and 30) and the MMX extensions (bit 22). Test: 3DNOW of src/tools/cputest with
     cputype=opteron, the same on the four emulated cores. With core=kvm on a host without 3DNow! DOSBox-X emulates them
-    in 16-bit and 32-bit guests.
-  - [ ] 3DNow! in long mode: with core=kvm on a host without it (all CPUs of today) the guest gets #UD, although CPUID
-    has it (KVM_DnowUpdate()). The 64-bit interpreter has the instructions, but no test covers them there.
+    too.
+  - [x] 3DNow! in long mode with core=kvm on a host without it (2026-12-26): as in 32-bit guests, by a breakpoint on the
+    guest's #UD handler, see KVM-TODO.md. Test: LONG3D of src/tools/cputest, and a program on 64-bit Linux (Ubuntu's kernel
+    6.14, 64-bit and 32-bit, with SIGILL and a debugger's hardware breakpoints).
   - [ ] Stage 6: dynamic core for x86-64 hosts.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
@@ -2037,6 +2038,14 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   14h (FFh for text) and 12h bit 6 do, how long a load takes on the real
   hardware (the BIOS polls bit 7), how many scan lines it loads (16 here),
   and whether attribute bit 3 is what selects the half with 512 characters.
+
+# Pro AudioSpectrum emulation
+
+- [ ] Built-in MS-DOS driver (user, 2026-12-26): when sbtype= is one of the Pro AudioSpectrum cards (pas, pasplus, pas16;
+  src/hardware/pas.cpp) and a new setting in [sblaster] asks for it, emulate the card's DOS device driver, MVSOUND.SYS.
+  As the user understands it, DOS games need that driver to work with these cards. Test setup of the user:
+  ~/emu/dostest/box/doom, where the copy of DOOM in DOOM19S is set to the Pro AudioSpectrum (read only, copy it to
+  scratch).
 
 # Sound Blaster 16 emulation
 
