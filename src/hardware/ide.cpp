@@ -887,6 +887,21 @@ static void IDE_DelayedCommand(Bitu pk/*which IDE device*/);
 static void IDE_ATA_FillStep(Bitu pk);
 static IDEController* GetIDEController(Bitu idx);
 
+/* Is the CD-ROM drive of a DOS drive letter one with "cd-rom instant mode"? For the reads of the BIOS */
+bool IDE_CDROMInstantMode(char drv) {
+	for (unsigned int c=0;c < MAX_DRIVE_CONTROLLERS;c++) {
+		IDEController *cnt = GetIDEController(c);
+		if (cnt == NULL) continue;
+		for (IDEDevice *dev : cnt->device) {
+			if (dev == NULL || dev->type != IDE_TYPE_CDROM) continue;
+			const IDEATAPICDROMDevice *atapi = static_cast<const IDEATAPICDROMDevice*>(dev);
+			if (atapi->drive_index == (unsigned char)(drv - 'A')) return atapi->instant;
+		}
+	}
+
+	return false;
+}
+
 /* ------------------------------------------------------------------------------------------
  * ATAPI CD-ROM: drive mechanics
  *

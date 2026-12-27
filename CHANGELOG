@@ -410,6 +410,10 @@ Next version:
     timer in a few milliseconds no longer gets a value that is far too
     high with cycles=max. 64-bit Linux saw 18 GHz on a 4 GHz CPU in most
     starts, and its clock was then too slow.
+  - [AI] BOOT --el-torito: the BIOS reads of a CD-ROM drive with "cd-rom
+    instant mode=true" no longer wait at the hard drive data rate. The
+    Windows 10 22H2 CD showed a black screen for 20 seconds while it
+    loaded, now 3.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

@@ -202,9 +202,10 @@ static Bitu INT13_ReadElToritoSectors(const DiskAddressPacket &packet,
     auto *const cdrom = INT13_ElTorito_cdrom;
     std::array<uint8_t, int13_cdrom_sector_size> sector_buffer = {};
     auto buffer_offset = packet.buffer_offset;
+    const bool instant = IDE_CDROMInstantMode(INT13_ElTorito_NoEmuCDROMDrive);
 
     for (uint32_t sector_index = 0; sector_index < packet.sector_count; ++sector_index) {
-        diskio_delay(int13_edd_sector_size);
+        if (!instant) diskio_delay(int13_edd_sector_size);
         if (killRead || !cdrom->ReadSectorsHost(sector_buffer.data(),
                                                 false,
                                                 packet.sector + sector_index,
@@ -221,8 +222,14 @@ static Bitu INT13_ReadElToritoSectors(const DiskAddressPacket &packet,
             return CBRET_NONE;
         }
 
-        for (const auto byte : sector_buffer)
-            real_writeb(packet.buffer_segment, buffer_offset++, byte);
+        if (buffer_offset <= 0x10000u - int13_cdrom_sector_size) {
+            MEM_BlockWrite(PhysMake(packet.buffer_segment, buffer_offset), sector_buffer.data(), sector_buffer.size());
+            buffer_offset = static_cast<uint16_t>(buffer_offset + int13_cdrom_sector_size);
+        }
+        else {	/* the offset goes on at 0 in the middle of the sector */
+            for (const auto byte : sector_buffer)
+                real_writeb(packet.buffer_segment, buffer_offset++, byte);
+        }
     }
 
     last_status = Int13Status::NoError;

@@ -42,6 +42,7 @@ enum class IDEBiosDiskOp {
 
 /* disk_index: index into imageDiskList[] (2 = first hard disk). True if the disk is attached to IDE, SCSI or SATA. */
 bool IDE_BIOS_DiskAttached(unsigned int disk_index);
+bool IDE_CDROMInstantMode(char drv);		/* "cd-rom instant mode" of the drive with this letter */
 
 /* True if it is attached to the SCSI host adapter (scsi.h) or the SATA controller (ahci.h), not to IDE */
 bool IDE_BIOS_DiskIsSCSI(unsigned int disk_index);
