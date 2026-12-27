@@ -479,6 +479,16 @@ Next version:
   - [AI] 32-bit builds: core=dynamic_x86 checks the segment limit for
     8-byte MMX memory operands, and PAE page table entries for addresses
     above 4 GB do not point to low memory any more.
+  - [AI] core=kvm on Intel hosts: an x87 exception that is not masked
+    reaches DOS and Windows 95/98 programs through IRQ 13 when CR0.NE is
+    clear. The guest got INT 10h instead, which could clear AL or hang
+    the program.
+  - [AI] core=kvm on Intel hosts: does not switch to the normal core any
+    more because KVM refused the CPU state after a callback
+    (KVM_EXIT_FAIL_ENTRY).
+  - [AI] core=kvm: the instruction and operand pointers of the last x87
+    instruction are kept when DOSBox-X changes the registers of the
+    guest.
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys

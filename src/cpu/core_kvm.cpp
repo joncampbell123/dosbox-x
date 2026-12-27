@@ -27,6 +27,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <cpuid.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -126,6 +127,10 @@ static struct {
 	 * and an interrupt window opens only when nothing is being delivered), and after a full
 	 * state fetch, whose state DOSBox-X may replace entirely (save states, the debugger) */
 	bool		event_in_flight = true;
+	/* The guest stopped where it takes no interrupt although IF is set, after an STI for example (a callback's INT3 can
+	 * follow one). That goes when DOSBox-X replaces the registers: an Intel CPU does not enter a guest that has it with
+	 * IF clear (KVM_EXIT_FAIL_ENTRY), as in an interrupt that DOSBox-X has given to the guest. */
+	bool		in_shadow = false;
 
 	/* KVM host time, nanoseconds: what going into the guest and out again costs, which is not
 	 * charged to the guest (see KVM_Overhead()): for port I/O, MMIO, callback (debug) and HLT
@@ -695,6 +700,8 @@ static bool KVM_DropEvent(void) {
 
 	ev.exception.injected = 0;
 	ev.interrupt.injected = 0;
+	ev.interrupt.shadow = 0;
+	ev.flags |= KVM_VCPUEVENT_VALID_SHADOW;
 	if (ev.nmi.injected) {
 		ev.nmi.injected = 0;
 		ev.nmi.pending = 1;
@@ -730,6 +737,16 @@ static bool KVM_PutSyscallMSRs(void) {
  * not write a part that has its initial values (all XMM registers 0, for example), KVM_GET_FPU returned the
  * old values then, and what KVM_SET_FPU wrote into such a part never got into the CPU.
  * The region is the XSAVE area: the FXSAVE layout, and the header at 512. */
+/* The opcode and the instruction and operand pointers of the last x87 instruction are not part of CPU_FullState. They go back
+ * to the vCPU as they were if the x87 state is still the same, else they are those of DOSBox-X's own x87 code. */
+static struct {
+	bool		valid = false;
+	uint8_t		state[6 + 128];	/* the x87 state that they came with */
+	uint8_t		ptr[18];	/* the opcode, the pointers: 64-bit offsets */
+
+	static void get_state(uint8_t *to,const uint8_t *x) { memcpy(to,x,6); memcpy(to+6,x+32,128); }
+} kvm_x87_last;
+
 static bool KVM_PutFPU(const CPU_FullState &st) {
 	struct kvm_xsave x;
 	uint8_t *p = (uint8_t*)x.region;
@@ -744,6 +761,14 @@ static bool KVM_PutFPU(const CPU_FullState &st) {
 		memcpy(p+160+i*16,st.xmm[i],16);
 		if (CPU_HasLongMode) memcpy(p+288+i*16,cpu_long.xmm[i],16); /* XMM8-XMM15 */
 	}
+	uint8_t now[sizeof(kvm_x87_last.state)];
+	kvm_x87_last.get_state(now,p);
+	if (!kvm_x87_last.valid || memcmp(now,kvm_x87_last.state,sizeof(now)) != 0) {
+		FPU_ResolvePointers();
+		memset(kvm_x87_last.ptr,0,sizeof(kvm_x87_last.ptr));
+		memcpy(kvm_x87_last.ptr,&fpu.fop,2); memcpy(kvm_x87_last.ptr+2,&fpu.fip,4); memcpy(kvm_x87_last.ptr+10,&fpu.fdp,4);
+	}
+	memcpy(p+6,kvm_x87_last.ptr,18);
 	memcpy(p+512,&parts,8);
 	return ioctl(kvm.vcpu,KVM_SET_XSAVE,&x) >= 0;
 }
@@ -754,12 +779,21 @@ static bool KVM_FetchFPU(CPU_FullState &st) {
 
 	if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
 	memcpy(&st.fcw,p,2); memcpy(&st.fsw,p+2,2); st.ftw = p[4];
+	memcpy(kvm_x87_last.ptr,p+6,18);
 	memcpy(&st.mxcsr,p+24,4);
 	for (unsigned int i=0;i < 8;i++) {
 		memcpy(st.st[i],p+32+i*16,10);
 		memcpy(st.xmm[i],p+160+i*16,16);
 		if (CPU_HasLongMode) memcpy(cpu_long.xmm[i],p+288+i*16,16);
 	}
+	/* as KVM_PutFPU() writes it */
+	uint8_t image[160];
+	const uint16_t ftw = st.ftw;
+	memset(image,0,sizeof(image));
+	memcpy(image,p,4); memcpy(image+4,&ftw,2);
+	for (unsigned int i=0;i < 8;i++) memcpy(image+32+i*16,st.st[i],10);
+	kvm_x87_last.get_state(kvm_x87_last.state,image);
+	kvm_x87_last.valid = true;
 	return true;
 }
 
@@ -838,9 +872,9 @@ static bool KVM_PutState(bool regs,bool rest) {
 		if (!CPU_IsK6()) sr.efer = (sr.efer & ~(uint64_t)0xD01u) | (st.nxe ? 0x800u : 0u) | (st.sce ? 1u : 0u) |
 			(st.lme ? 0x100u : 0u) | (cpu_long.active ? kvm_efer_lma : 0u);
 		if (memcmp(&r,&old_r,sizeof(r)) != 0 || memcmp(&sr,&old_sr,sizeof(sr)) != 0) {
-			if (kvm.event_in_flight) {
+			if (kvm.event_in_flight || kvm.in_shadow) {
 				if (!KVM_DropEvent()) return false;
-				kvm.event_in_flight = false;
+				kvm.event_in_flight = kvm.in_shadow = false;
 			}
 			/* what KVM said about interrupts was for the old state */
 			kvm.run->if_flag = kvm.run->ready_for_interrupt_injection = (r.rflags & FLAG_IF) ? 1 : 0;
@@ -1768,7 +1802,7 @@ static void KVM_VGACheck(void) {
 /* An x87 exception that the guest has not masked, without CR0.NE (DOS, Windows 9x). The CPU then does
  * not raise #MF at the next x87 instruction that waits but stops there until an interrupt comes: on a
  * PC, IRQ 13. KVM does not tell about it. The timer's signal ends KVM_RUN and the guest stops at the
- * same instruction again, for ever. */
+ * same instruction again, for ever. That is an AMD host; on an Intel host see kvm_dnow. */
 static bool KVM_X87Stopped(void) {
 	if (KVM_InLongMode()) return false;
 	/* it is still where the time slice before this one ended: reading the FPU state each time takes
@@ -1792,6 +1826,7 @@ static bool KVM_X87Stopped(void) {
 /* IRQ 13 for it, and the normal core runs the guest until the exception is dealt with: the handler
  * writes to port F0h, from where on the CPU ignores the exception until FNCLEX, FNINIT or FNSAVE.
  * KVM has nothing for that. */
+static bool kvm_dnow_watch_gp = false; /* an exception came: the next one may do it in ring 0, see kvm_dnow */
 static void KVM_X87Start(void) {
 	int64_t tsc;
 	if (!KVM_GetTSC(tsc)) return;
@@ -1802,6 +1837,7 @@ static void KVM_X87Start(void) {
 	kvm.x87 = true;
 	kvm.x87_ts = -1;
 	kvm.x87s++;
+	kvm_dnow_watch_gp = true;
 	FPU_RaiseIRQ();
 }
 
@@ -1894,13 +1930,25 @@ static uint64_t KVM_MaskedIRQBudget(uint64_t budget) {
  * another one and runs a 3DNow! instruction with no exit in between (at most a millisecond) gets the #UD. The last
  * addresses are remembered, for DOS extenders that switch between real and protected mode.
  *
- * In long mode it is the same with the 64-bit interrupt table and the 64-bit core (core_long.cpp). */
+ * In long mode it is the same with the 64-bit interrupt table and the 64-bit core (core_long.cpp).
+ *
+ * x87 exceptions without CR0.NE on an Intel host are found in the same way: VMX keeps CR0.NE set for the CPU whatever the
+ * guest has there, so the guest gets #MF (INT 10h, the video BIOS in DOS) instead of stopping at the instruction until
+ * IRQ 13 comes. DOSBox-X returns from it and goes on as KVM_X87Stopped() would. Windows 9x has a gate to ring 3 there, for
+ * INT 10h. From ring 0 and V86 mode the CPU cannot use that one for an exception, which becomes #GP. The breakpoint on the
+ * #GP handler is there only while the guest has unmasked x87 exceptions (looked up at the end of a time slice), because
+ * V86 mode causes many #GP. */
 static struct {
-	bool		active = false;
+	bool		dnow = false;		/* 3DNow! has to be emulated */
+	bool		x87 = false;		/* an Intel host */
+	bool		active = false;		/* there are breakpoints now */
 	bool		check_all = true;	/* look everything up again: at the end of a time slice */
 	struct Handler {
+		uint8_t		vector = 0;
 		uint64_t	addr = 0;	/* linear, 0: free */
 		bool		use32 = false;	/* the gate pushes 32 bits */
+		uint16_t	sel = 0;	/* protected mode: the segment of the handler, */
+		bool		ring3 = false;	/* and it is not ring 0 */
 		uint32_t	used = 0;	/* when it was looked up last */
 		int		reg = -1;	/* debug register */
 	} handler[4];
@@ -1908,16 +1956,22 @@ static struct {
 	uint32_t	guest_dr7 = 0;		/* the guest's breakpoints */
 	/* what the last lookup was made from */
 	uint64_t	idt_base = 0,cr0 = 0,cr3 = 0;
-	PhysPt64	gate = 0;		/* the address of the table entry, 0: none */
-	PhysPt64	gate_high = 0;		/* long mode: of its second half */
-	uint64_t	entry = 0,entry_high = 0;
+	struct Gate {
+		uint8_t		vector;
+		bool		wanted;
+		PhysPt64	at,at_high;	/* the address of the table entry, 0: none; long mode: of its second half */
+		uint64_t	entry,entry_high;
+	} gate[3] = {{EXCEPTION_UD,false,0,0,0,0},{EXCEPTION_MF,false,0,0,0,0},{EXCEPTION_GP,false,0,0,0,0}};
+	unsigned int	unmasked = 0;		/* time slices for which to watch #GP */
 	bool		long_mode = false;	/* all this is for long mode */
+	uint64_t	int10_return = 0;	/* see KVM_X87Undo() */
 	bool		set_again = false;	/* the breakpoints: the CPU clears DR7.GD with the exception */
 
 	void reset(void) {
 		for (auto &h : handler) h = Handler();
 		guest_dr7 = 0;
-		gate = 0;
+		for (auto &g : gate) g.at = 0;
+		int10_return = 0;
 		check_all = true;
 	}
 } kvm_dnow;
@@ -1992,7 +2046,64 @@ static bool KVM_DnowSetBreakpoints(void) {
 	return ioctl(kvm.vcpu,KVM_SET_GUEST_DEBUG,&dbg) >= 0;
 }
 
-/* before each KVM_RUN: find the guest's #UD handler */
+/* Look up the handler of one exception. again: the table may be another one. true: the breakpoints have to change */
+static bool KVM_DnowFindHandler(decltype(kvm_dnow.gate[0]) &g,const struct kvm_sregs *sr,const bool again) {
+	const bool long_mode = kvm_dnow.long_mode;
+	const bool pmode = (sr->cr0 & 1u) != 0,paging = (sr->cr0 & CR0_PAGING) != 0;
+	uint64_t entry = 0,high = 0;
+	const uint64_t at = sr->idt.base + g.vector * (long_mode ? 16u : pmode ? 8u : 4u);
+	if (again) {
+		if (!KVM_ReadLinear8(at,paging,g.at,entry) ||
+			(long_mode && !KVM_ReadLinear8(at + 8u,paging,g.at_high,high))) g.at = 0;
+	}
+	else if (g.at != 0) {
+		entry = KVM_ReadRAM8(g.at);
+		if (long_mode) high = KVM_ReadRAM8(g.at_high);
+		if (entry == g.entry && high == g.entry_high) return false;
+	}
+	if (g.at == 0) return false;
+	g.entry = entry;
+	g.entry_high = high;
+
+	uint64_t addr = 0;
+	bool use32 = false,ring3 = false;
+	uint16_t cs_sel = 0;
+	if (!pmode) addr = (LinearPt)((((entry >> 16u) & 0xFFFFu) << 4u) + (entry & 0xFFFFu));
+	else {
+		/* a present interrupt or trap gate */
+		const uint32_t type = (uint32_t)(entry >> 40u) & 0x97u,sel = (uint32_t)(entry >> 16u) & 0xFFFFu;
+		if (type != 0x86u && type != 0x87u) return false;
+		use32 = ((entry >> 43u) & 1u) != 0;
+		PhysPt64 p;
+		uint64_t desc;
+		if (long_mode) addr = (entry & 0xFFFFu) | ((entry >> 32u) & 0xFFFF0000u) | (high << 32u); /* the segment has no base */
+		else if (!KVM_ReadLinear8(((sel & 4u) ? sr->ldt.base : sr->gdt.base) + (sel & 0xFFF8u),paging,p,desc))
+			return false;
+		else {
+			cs_sel = (uint16_t)sel;
+			ring3 = ((desc >> 45u) & 3u) != 0;
+			addr = ((desc >> 16u) & 0xFFFFFFu) | ((desc >> 32u) & 0xFF000000u);
+			addr = (LinearPt)(addr + ((entry & 0xFFFFu) | (use32 ? ((entry >> 32u) & 0xFFFF0000u) : 0u)));
+		}
+	}
+	if (addr == 0) return false;
+
+	auto *slot = &kvm_dnow.handler[0];
+	for (auto &h : kvm_dnow.handler) {
+		if (h.addr == addr && h.vector == g.vector) { slot = &h; break; }
+		if ((int32_t)(h.used - slot->used) < 0) slot = &h;
+	}
+	slot->used = ++kvm_dnow.clock;
+	const bool changed = slot->addr != addr || slot->vector != g.vector || slot->reg < 0;
+	slot->addr = addr;
+	slot->vector = g.vector;
+	slot->use32 = use32;
+	slot->sel = cs_sel;
+	slot->ring3 = ring3;
+	return changed;
+}
+
+/* before each KVM_RUN: find the guest's handlers */
 static bool KVM_DnowUpdate(void) {
 	const bool long_mode = KVM_InLongMode();
 	bool changed = kvm_dnow.set_again;
@@ -2008,9 +2119,42 @@ static bool KVM_DnowUpdate(void) {
 	if (kvm.sync_regs) sr = &kvm.run->s.regs.sregs;
 	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&own) < 0) return false;
 
-	const bool slice_end = kvm_dnow.check_all;
-	if (slice_end) {
+	const bool want_x87 = kvm_dnow.x87 && !long_mode && !(sr->cr0 & CR0_NUMERICERROR);
+	bool want_gp = false;
+	if (kvm_dnow_watch_gp) kvm_dnow.unmasked = 1000;
+	kvm_dnow_watch_gp = false;
+	/* Windows switches between two interrupt tables, and in one of them it is a ring 0 gate: any that was found counts */
+	bool ring3 = false;
+	for (const auto &h : kvm_dnow.handler) if (h.addr != 0 && h.vector == EXCEPTION_MF && h.ring3) ring3 = true;
+	if (want_x87 && (sr->cr0 & 1u) && ring3) {
+		if (kvm_dnow.check_all) {
+			struct kvm_xsave x;
+			if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
+			if ((x.region[0] & 0x3Fu) != 0x3Fu) kvm_dnow.unmasked = 1000; /* Windows switches between programs */
+			else if (kvm_dnow.unmasked != 0) kvm_dnow.unmasked--;
+		}
+		want_gp = kvm_dnow.unmasked != 0;
+	}
+	bool again = false;
+	const bool want[3] = {kvm_dnow.dnow,want_x87,want_gp};
+	for (unsigned int i=0;i < 3;i++) {
+		auto &g = kvm_dnow.gate[i];
+		if (g.wanted == want[i]) continue;
+		g.wanted = want[i];
+		for (auto &h : kvm_dnow.handler)
+			if (h.vector == g.vector && !g.wanted) h.addr = 0;
+		changed = again = true;
+	}
+	if (!kvm_dnow.dnow && !want_x87) {
+		if (!kvm_dnow.active) return true;
+		kvm_dnow.active = false;
+		return KVM_SetDebug(false);
+	}
+	if (!kvm_dnow.active) kvm_dnow.active = changed = again = true;
+
+	if (kvm_dnow.check_all || again) {
 		kvm_dnow.check_all = false;
+		again = true;
 		struct kvm_debugregs d;
 		if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
 		/* with a breakpoint set also always, its address may be another one */
@@ -2019,88 +2163,123 @@ static bool KVM_DnowUpdate(void) {
 			changed = true;
 		}
 	}
-
-	const bool pmode = (sr->cr0 & 1u) != 0,paging = (sr->cr0 & CR0_PAGING) != 0;
-	uint64_t entry = 0,high = 0;
-	const uint64_t at = sr->idt.base + EXCEPTION_UD * (long_mode ? 16u : pmode ? 8u : 4u);
-	if (slice_end || sr->idt.base != kvm_dnow.idt_base || sr->cr0 != kvm_dnow.cr0 || sr->cr3 != kvm_dnow.cr3) {
+	if (sr->idt.base != kvm_dnow.idt_base || sr->cr0 != kvm_dnow.cr0 || sr->cr3 != kvm_dnow.cr3) {
 		kvm_dnow.idt_base = sr->idt.base; kvm_dnow.cr0 = sr->cr0; kvm_dnow.cr3 = sr->cr3;
-		if (!KVM_ReadLinear8(at,paging,kvm_dnow.gate,entry) ||
-			(long_mode && !KVM_ReadLinear8(at + 8u,paging,kvm_dnow.gate_high,high))) kvm_dnow.gate = 0;
+		again = true;
 	}
-	else if (kvm_dnow.gate != 0) {
-		entry = KVM_ReadRAM8(kvm_dnow.gate);
-		if (long_mode) high = KVM_ReadRAM8(kvm_dnow.gate_high);
-		if (entry == kvm_dnow.entry && high == kvm_dnow.entry_high) return !changed || KVM_DnowSetBreakpoints();
-	}
-	if (kvm_dnow.gate == 0) return !changed || KVM_DnowSetBreakpoints();
-	kvm_dnow.entry = entry;
-	kvm_dnow.entry_high = high;
-
-	uint64_t addr = 0;
-	bool use32 = false;
-	if (!pmode) addr = (LinearPt)((((entry >> 16u) & 0xFFFFu) << 4u) + (entry & 0xFFFFu));
-	else {
-		/* a present interrupt or trap gate */
-		const uint32_t type = (uint32_t)(entry >> 40u) & 0x97u,sel = (uint32_t)(entry >> 16u) & 0xFFFFu;
-		if (type != 0x86u && type != 0x87u) return !changed || KVM_DnowSetBreakpoints();
-		use32 = ((entry >> 43u) & 1u) != 0;
-		PhysPt64 p;
-		uint64_t desc;
-		if (long_mode) addr = (entry & 0xFFFFu) | ((entry >> 32u) & 0xFFFF0000u) | (high << 32u); /* the segment has no base */
-		else if (!KVM_ReadLinear8(((sel & 4u) ? sr->ldt.base : sr->gdt.base) + (sel & 0xFFF8u),paging,p,desc))
-			return !changed || KVM_DnowSetBreakpoints();
-		else {
-			addr = ((desc >> 16u) & 0xFFFFFFu) | ((desc >> 32u) & 0xFF000000u);
-			addr = (LinearPt)(addr + ((entry & 0xFFFFu) | (use32 ? ((entry >> 32u) & 0xFFFF0000u) : 0u)));
-		}
-	}
-	if (addr == 0) return !changed || KVM_DnowSetBreakpoints();
-
-	auto *slot = &kvm_dnow.handler[0];
-	for (auto &h : kvm_dnow.handler) {
-		if (h.addr == addr) { slot = &h; break; }
-		if ((int32_t)(h.used - slot->used) < 0) slot = &h;
-	}
-	slot->used = ++kvm_dnow.clock;
-	if (slot->addr != addr || slot->reg < 0) changed = true;
-	slot->addr = addr;
-	slot->use32 = use32;
+	for (auto &g : kvm_dnow.gate)
+		if (g.wanted && KVM_DnowFindHandler(g,sr,again)) changed = true;
 	return !changed || KVM_DnowSetBreakpoints();
 }
 
-/* At the first instruction of the guest's #UD handler: was it a 3DNow! instruction or FEMMS? */
-static bool KVM_DnowFrame(const bool use32) {
-	uint32_t f[3]; /* EIP, CS, EFLAGS */
+/* At the first instruction of an exception handler: what the CPU pushed (EIP, CS, EFLAGS), from ESP + skip, and the linear
+ * address of the instruction that the handler returns to. big: a 16-bit gate has cut off the high half of a 32-bit EIP */
+static bool KVM_ReadFrame(const bool use32,const uint32_t skip,uint32_t f[3],LinearPt &pc,bool &big) {
 	for (unsigned int i=0;i < 3;i++) {
-		const LinearPt at = (LinearPt)(SegPhys(ss) + ((reg_esp + i * (use32 ? 4u : 2u)) & cpu.stack.mask));
+		const LinearPt at = (LinearPt)(SegPhys(ss) + ((reg_esp + skip + i * (use32 ? 4u : 2u)) & cpu.stack.mask));
 		uint16_t w = 0;
 		if (use32 ? mem_readd_checked(at,&f[i]) : mem_readw_checked(at,&w)) return false;
 		if (!use32) f[i] = w;
 	}
 	f[1] &= 0xFFFFu;
 
-	LinearPt pc = (LinearPt)f[1] << 4u;
+	big = false;
+	pc = (LinearPt)f[1] << 4u;
 	if (cpu.pmode && !(use32 && (f[2] & FLAG_VM))) {
 		Descriptor desc;
 		if (!cpu.gdt.GetDescriptor(f[1],desc)) return false;
 		pc = (LinearPt)desc.GetBase();
+		big = !use32 && desc.Big() != 0;
 	}
 	pc += f[0];
+	return true;
+}
+
+/* the opcode after the prefixes, and the byte after it */
+static bool KVM_ReadOpcode(LinearPt pc,uint8_t &op,uint8_t &next) {
 	for (unsigned int i=0;i < 14;i++) {
-		uint8_t b = 0;
-		if (mem_readb_checked(pc + i,&b)) return false;
-		switch (b) {
+		if (mem_readb_checked(pc + i,&op)) return false;
+		switch (op) {
 			case 0x26: case 0x2E: case 0x36: case 0x3E: case 0x64: case 0x65: case 0x66: case 0x67: case 0xF2: case 0xF3:
 				continue;
-			case 0x0F:
-				if (mem_readb_checked(pc + i + 1u,&b)) return false;
-				return b == 0x0E || b == 0x0F;
+			case 0x0F: case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF:
+				return !mem_readb_checked(pc + i + 1u,&next);
 			default:
-				return false;
+				next = 0;
+				return true;
 		}
 	}
 	return false;
+}
+
+/* At the first instruction of the guest's #UD handler: was it a 3DNow! instruction or FEMMS? */
+static bool KVM_DnowFrame(const bool use32) {
+	uint32_t f[3];
+	LinearPt pc;
+	bool big;
+	uint8_t op = 0,next = 0;
+	return KVM_ReadFrame(use32,0,f,pc,big) && KVM_ReadOpcode(pc,op,next) && op == 0x0F && (next == 0x0E || next == 0x0F);
+}
+
+/* an x87 or MMX instruction that waits for exceptions, or FWAIT */
+static bool KVM_X87Waits(const LinearPt pc) {
+	uint8_t op = 0,next = 0;
+	if (!KVM_ReadOpcode(pc,op,next)) return false;
+	const unsigned int reg = (next >> 3u) & 7u;
+	switch (op) {
+		case 0x9B: case 0x0F: case 0xD8: case 0xDA: case 0xDC: case 0xDE: return true;
+		case 0xD9: return next >= 0xC0 || reg < 6u;		/* not FNSTENV and FNSTCW */
+		case 0xDB: return next < 0xE0 || next > 0xE4;	/* not FNENI, FNDISI, FNCLEX, FNINIT and FNSETPM */
+		case 0xDD: return next >= 0xC0 || reg < 6u;		/* not FNSAVE and FNSTSW */
+		case 0xDF: return next != 0xE0;			/* not FNSTSW AX */
+		default: return false;
+	}
+}
+
+/* At the first instruction of the guest's #MF handler, without CR0.NE: if it was an x87 exception and not INT 10h, go back
+ * to the instruction that has stopped. The same for the #GP handler, if the CPU could not use the gate for #MF. */
+static bool KVM_X87Undo(const uint8_t vector,const bool use32) {
+	if ((cpu.cr0 & (CR0_NUMERICERROR|CR0_TASKSWITCH|CR0_FPUEMULATION)) || !FPU_UnmaskedExceptionPending()) return false;
+	const uint32_t skip = vector == EXCEPTION_GP ? (use32 ? 4u : 2u) : 0u;
+	uint32_t f[3];
+	LinearPt pc;
+	bool big;
+	if (!KVM_ReadFrame(use32,skip,f,pc,big)) return false;
+	uint32_t high = 0;
+	if (skip != 0) {
+		uint16_t code = 0;
+		if (big || mem_readw_checked((LinearPt)(SegPhys(ss) + (reg_esp & cpu.stack.mask)),&code)) return false;
+		bool found = false;
+		for (const auto &h : kvm_dnow.handler)
+			if (h.addr != 0 && h.vector == EXCEPTION_MF && h.ring3 && code == ((h.sel & 0xFFFCu) | 1u)) found = true;
+		if (!found || !KVM_X87Waits(pc)) return false;
+	}
+	else {
+		if (big) {
+			/* the high half of EIP: near the instruction that had the exception */
+			struct kvm_xsave x;
+			if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
+			const uint32_t fip = x.region[2];
+			high = fip & 0xFFFF0000u;
+			if (f[0] < (fip & 0xFFFFu) && (fip & 0xFFFFu) - f[0] > 0x8000u) high += 0x10000u;
+			else if (f[0] > (fip & 0xFFFFu) && f[0] - (fip & 0xFFFFu) > 0x8000u) high -= 0x10000u;
+			pc += high;
+		}
+		if (!KVM_X87Waits(pc)) return false;
+		/* INT 10h with an x87 instruction after it: the first time it is the INT, then the exception */
+		uint8_t b[2] = {0,0};
+		if (!mem_readb_checked(pc - 2u,&b[0]) && !mem_readb_checked(pc - 1u,&b[1]) && b[0] == 0xCD && b[1] == 0x10 &&
+			kvm_dnow.int10_return != pc) {
+			kvm_dnow.int10_return = pc;
+			return false;
+		}
+		kvm_dnow.int10_return = 0;
+	}
+	reg_esp = (reg_esp & cpu.stack.notmask) | ((reg_esp + skip) & cpu.stack.mask);
+	CPU_IRET(use32,reg_eip);
+	reg_eip |= high;
+	reg_flags |= f[2] & FLAG_IF; /* IRET leaves it alone if the handler has no right to it */
+	return true;
 }
 
 /* Run the guest on the normal core (in long mode the 64-bit core) until there was no 3DNow! instruction for a while: an exit for each of them takes as
@@ -2196,7 +2375,7 @@ static bool KVM_LongException(const uint8_t nr) {
 	return true;
 }
 
-/* #DB: a breakpoint on the guest's #UD handler, or something of the guest's own */
+/* #DB: a breakpoint on a handler of the guest (kvm_dnow), or something of the guest's own */
 static Bits KVM_HandleDebug(void) {
 	const uint32_t dr6 = (uint32_t)kvm.run->debug.arch.dr6;
 	CPU_SyncState();
@@ -2207,7 +2386,13 @@ static Bits KVM_HandleDebug(void) {
 	for (const auto &h : kvm_dnow.handler) {
 		if (h.reg < 0 || h.addr != pc || !(dr6 & (1u << (unsigned int)h.reg))) continue;
 		own |= 1u << (unsigned int)h.reg;
-		if (KVM_DnowFrame(h.use32)) {
+		if (h.vector != EXCEPTION_UD) {
+			if (KVM_X87Undo(h.vector,h.use32)) {
+				KVM_X87Start();
+				return CBRET_NONE;
+			}
+		}
+		else if (KVM_DnowFrame(h.use32)) {
 			kvm.emulated++;
 			CPU_IRET(h.use32,reg_eip);
 			const Bits ret = KVM_DnowRun();
@@ -2310,8 +2495,8 @@ static Bits KVM_Run(void) {
 			if (!KVM_FlushGuestTLB())
 				return KVM_Fail(std::string("cannot flush the guest's TLB: ") + strerror(errno));
 		}
-		if (kvm_dnow.active && !KVM_DnowUpdate())
-			return KVM_Fail(std::string("cannot set the breakpoints for the 3DNow! emulation: ") + strerror(errno));
+		if ((kvm_dnow.dnow || kvm_dnow.x87) && !KVM_DnowUpdate())
+			return KVM_Fail(std::string("cannot set the breakpoints for the 3DNow! emulation and x87 exceptions: ") + strerror(errno));
 		if (CPU_QueuedIRQ >= 0 && run->if_flag && run->ready_for_interrupt_injection) {
 			/* long mode, see KVM_LongInterrupt(). If KVM cannot take it now, after the interrupt window opens */
 			struct kvm_interrupt irq;
@@ -2364,6 +2549,7 @@ static Bits KVM_Run(void) {
 		kvm.runs++;
 		kvm.pending = false;
 		kvm.event_in_flight = r < 0 || run->exit_reason == KVM_EXIT_INTR;
+		kvm.in_shadow = run->if_flag != 0 && run->ready_for_interrupt_injection == 0;
 		/* KVM host time: nanoseconds since PIC_HostTimeMark(), less the cost of the exit */
 		const uint64_t elapsed = PIC_HostTimeNow() - mark; /* KVM host time: nanoseconds */
 		kvm_vga.win_ns += elapsed;
@@ -2408,8 +2594,11 @@ static Bits KVM_Run(void) {
 					kvm_timer.deadline = 0;
 					kvm_timer.fired = 0;
 				}
-				if (KVM_X87Stopped()) {
-					KVM_X87Start();
+				if (!kvm_dnow.x87 && KVM_X87Stopped()) {
+					/* or is it a loop that does something else? */
+					CPU_SyncState();
+					if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+					if (KVM_X87Waits((LinearPt)(SegPhys(cs) + reg_eip))) KVM_X87Start();
 					return CBRET_NONE;
 				}
 				if (CPU_Cycles <= 0) break;
@@ -2693,7 +2882,11 @@ static uint32_t KVM_FindSupported(const struct kvm_cpuid2 *sup,uint32_t function
  * the features the host cannot provide */
 static bool KVM_SetCPUID(std::string &reason) {
 	bool CPU_HasExtendedCPUID(void);
-	kvm_dnow.active = false;
+	kvm_dnow.dnow = false;
+	{
+		uint32_t a,b,c = 0,d;
+		kvm_dnow.x87 = __get_cpuid(1,&a,&b,&c,&d) && (c & 0x20u) != 0; /* VMX */
+	}
 	std::vector<uint8_t> supbuf;
 	struct kvm_cpuid2 *sup = NULL;
 	for (uint32_t nent=64;;nent*=2) {
@@ -2715,7 +2908,7 @@ static bool KVM_SetCPUID(std::string &reason) {
 		else CPU_HasLongMode = true;
 	}
 
-	kvm_dnow.active = CPU_Has3DNow() && !(KVM_FindSupported(sup,0x80000001u,3) & 0x80000000u);
+	kvm_dnow.dnow = CPU_Has3DNow() && !(KVM_FindSupported(sup,0x80000001u,3) & 0x80000000u);
 
 	std::vector<struct kvm_cpuid_entry2> entries;
 	const uint32_t save_eax = reg_eax,save_ebx = reg_ebx,save_ecx = reg_ecx,save_edx = reg_edx;
@@ -2860,18 +3053,18 @@ static void KVM_SetMSRFilter(void) {
 
 /* What a write queued in the coalesced MMIO ring costs: an exit that KVM handles itself, which
  * the time accounting must not charge to the guest (KVM_Overhead()). Measured once in a VM of
- * its own: real mode code writing 100 bytes one instruction at a time, then OUT, into RAM and
+ * its own: real mode code writing 80 bytes one instruction at a time, then OUT, into RAM and
  * into a coalesced MMIO zone; the difference of the shortest KVM_RUNs, per write. About 1.4 us
  * on an AMD Ryzen 9 7940HS (a string instruction's writes cost about 300 ns each). Returns 0
  * when it cannot be measured. KVM host time: nanoseconds. */
 static uint64_t KVM_MeasureQueuedWrite(int ring_page) {
-	const unsigned int writes = 100;
+	const unsigned int writes = 80; /* the ring holds 169, but Linux 6.1 sometimes takes it as full with 85 */
 	uint64_t result = 0;
 	const int vm = ioctl(kvm.dev,KVM_CREATE_VM,0);
 	if (vm < 0) return 0;
 
 	/* RAM 0-1FFFFh, the coalesced zone at 20000h; the code at 1000h:
-	 * start: XOR DI,DI; MOV CX,100; STOSB; LOOP -3; OUT 80h,AL; JMP start */
+	 * start: XOR DI,DI; MOV CX,80; STOSB; LOOP -3; OUT 80h,AL; JMP start */
 	const size_t ram_size = 0x20000;
 	void *ram = mmap(NULL,ram_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	int vcpu = -1;
@@ -3108,6 +3301,8 @@ bool KVM_CoreInit(std::string &reason) {
 	/* INT3 exits to DOSBox-X (callback instructions, see callback.h) */
 	kvm_dnow.reset();
 	kvm_dnow.long_mode = false;
+	kvm_dnow.active = false;
+	for (auto &g : kvm_dnow.gate) g.wanted = false;
 	if (!KVM_SetDebug(false)) {
 		reason = KVM_Error("KVM_SET_GUEST_DEBUG");
 		KVM_CoreShutdown();
