@@ -320,6 +320,12 @@ bool SSEWithRegister(const uint8_t op) {
 	}
 }
 
+/* the second half of an operand can be beyond 4 GB in compatibility mode. It does not go on at 0 */
+inline uint64_t MediaOffset(const uint64_t off) {
+	if (GCC_UNLIKELY(!m.l64 && off > 0xFFFFFFFFu)) Fault(m.ea_seg == ss ? EXCEPTION_SS : EXCEPTION_GP);
+	return off;
+}
+
 /* The other ones run the code of the normal core (core_normal/prefix_0f_mmx.h) with the names that it uses */
 #undef EXCEPTION
 #undef RUNEXCEPTION
@@ -339,13 +345,13 @@ bool SSEWithRegister(const uint8_t op) {
 #define GetRM			const uint8_t rm = m.modrm
 #define GetEAa			const uint64_t eaa = m.ea; (void)eaa
 #define GetEArd			uint32_t unused_ear = 0,*eard = &unused_ear	/* see SSEWithRegister() */
-#define LoadMb(off)		Read<uint8_t>(m.ea_seg,off)
-#define LoadMw(off)		Read<uint16_t>(m.ea_seg,off)
-#define LoadMd(off)		Read<uint32_t>(m.ea_seg,off)
-#define LoadMq(off)		Read<uint64_t>(m.ea_seg,off)
-#define SaveMb(off,val)		Write<uint8_t>(m.ea_seg,off,(uint8_t)(val))
-#define SaveMd(off,val)		Write<uint32_t>(m.ea_seg,off,(uint32_t)(val))
-#define SaveMq(off,val)		Write<uint64_t>(m.ea_seg,off,(uint64_t)(val))
+#define LoadMb(off)		Read<uint8_t>(m.ea_seg,MediaOffset(off))
+#define LoadMw(off)		Read<uint16_t>(m.ea_seg,MediaOffset(off))
+#define LoadMd(off)		Read<uint32_t>(m.ea_seg,MediaOffset(off))
+#define LoadMq(off)		Read<uint64_t>(m.ea_seg,MediaOffset(off))
+#define SaveMb(off,val)		Write<uint8_t>(m.ea_seg,MediaOffset(off),(uint8_t)(val))
+#define SaveMd(off,val)		Write<uint32_t>(m.ea_seg,MediaOffset(off),(uint32_t)(val))
+#define SaveMq(off,val)		Write<uint64_t>(m.ea_seg,MediaOffset(off),(uint64_t)(val))
 #define SSE_LoadMq		LoadMq
 #define SSE_SaveMq		SaveMq
 #undef SSE_REQUIRE_ALIGNMENT

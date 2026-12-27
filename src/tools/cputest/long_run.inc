@@ -372,8 +372,9 @@ saved:	mov	[regs+8],rcx
 	mov	[rfl],rax
 	test	byte [flags],1
 	jz	.n32
+	lea	rdx,[regs]
 	mov	ecx,15				; compatibility mode: what the upper halves have then is not defined
-.c:	and	dword [regs+rcx*8+4],0
+.c:	and	dword [rdx+rcx*8+4],0
 	dec	ecx
 	jns	.c
 .n32:	mov	r8,[hash]

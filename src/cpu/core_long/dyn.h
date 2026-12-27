@@ -1,7 +1,8 @@
 /* Dynamic translation of 64-bit code, for x86-64 hosts (core_long.cpp). It runs in place of the interpreter if the settings
  * select one of the dynamic cores: translated blocks of the code that is easy, which call the interpreter for single
  * instructions that are not (see DynInterpret()), or for accesses to memory that is not in the TLB or not memory at all.
- * Compatibility mode, single steps, breakpoints and so on are left to the interpreter.
+ * 32-bit code of compatibility mode is translated if its segments are flat, FS and GS can be others. 16-bit code, other
+ * segments, single steps, breakpoints and so on are left to the interpreter.
  *
  * A block is one piece of code in one page, from its first instruction to the first one that always goes somewhere else. It can
  * be left before that by conditional jumps. It belongs to a physical address, to the RIP it was made for, and to the mode of the
@@ -58,9 +59,12 @@ struct {
 	uint32_t	code;		/* from the start of the cache */
 } dyn_jump[DYN_JUMPS];
 
+/* what of the CPU's mode is in the translated code. DYN_32: 32-bit code with flat segments, in compatibility mode */
+enum : uint32_t { DYN_USER = 1,DYN_SSE = 2,DYN_FP = 4,DYN_32 = 8,DYN_MODES = 16 };
+
 void DynForgetJumps() {
-	dyn.gen += 8u;
-	if (dyn.gen < 8u) { memset(dyn_jump,0,sizeof(dyn_jump)); dyn.gen += 8u; }
+	dyn.gen += DYN_MODES;
+	if (dyn.gen < DYN_MODES) { memset(dyn_jump,0,sizeof(dyn_jump)); dyn.gen += DYN_MODES; }
 }
 
 class DynPage;
@@ -111,17 +115,16 @@ void DynPatch(uint8_t *at,const uint8_t *to) {
 
 inline const uint8_t *DynExec(const uint8_t *p) { return p + dc.exec; }
 
-/* what of the CPU's mode is in the translated code */
-enum { DYN_USER = 1,DYN_SSE = 2,DYN_FP = 4 };
 inline uint32_t DynMode() {
 	uint32_t r = m.user ? (uint32_t)DYN_USER : 0u;
+	if (!m.l64) r |= DYN_32;
 	if (CPU_SSE() && !(cpu.cr0 & (CR0_FPUEMULATION | CR0_TASKSWITCH))) {
 		r |= DYN_SSE;
 		if ((fpu.mxcsr & 0x1F80u) == 0x1F80u) r |= DYN_FP; /* no SSE exceptions */
 	}
 	return r;
 }
-inline void DynSetMode() { dyn.gen = (dyn.gen & ~7u) | DynMode(); }
+inline void DynSetMode() { dyn.gen = (dyn.gen & ~(DYN_MODES - 1u)) | DynMode(); }
 
 /************************************************************************ pages and blocks */
 
@@ -304,7 +307,7 @@ inline void DynGiveBack(const int32_t left) {
 }
 /* nothing that the interpreter or the main loop has to look at */
 inline bool DynCanContinue() {
-	if (cpu_long.active != 1 || !m.l64 || m.slow || m.shadow) return false;
+	if (cpu_long.active != 1 || !(m.l64 || m.flat32) || m.slow || m.shadow) return false;
 #if C_DEBUG
 	if (m.debug_stop) return false;
 #endif
@@ -401,7 +404,7 @@ const uint8_t *DynFind() {
 	const TLBEntry e = Lookup(rip,TLB_EXEC,m.user,cs);
 	if (e.host == NULL) return NULL;
 	const uint64_t phys = e.phys | (rip & 0xFFFu);
-	const uint32_t mode = dyn.gen & 7u,h = (uint32_t)(phys ^ (phys >> 14u)) & (DYN_HASH - 1u);
+	const uint32_t mode = dyn.gen & (DYN_MODES - 1u),h = (uint32_t)(phys ^ (phys >> 14u)) & (DYN_HASH - 1u);
 	DynBlock *b = dc.hash[h];
 	while (b != NULL && (b->phys != phys || b->rip != rip || b->mode != mode)) b = b->hash_next;
 	if (b == NULL) {
@@ -411,6 +414,7 @@ const uint8_t *DynFind() {
 			DynReset();
 		}
 		Translator t;
+		t.c32 = (mode & DYN_32) != 0;
 		if (!t.Decode(rip,e.host,(unsigned int)rip & 0xFFFu)) { dc.visits[h] = 0; return NULL; }
 		DynPage *page = DynGetPage(e.phys >> 12u,e.host);
 		if (page == NULL) return NULL;

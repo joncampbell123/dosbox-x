@@ -18,17 +18,20 @@ struct DynInsn {
 	bool		relative;	/* to RIP */
 	int32_t		disp;
 	uint64_t	imm;
+	bool		c32;		/* in 32-bit code */
 	bool		end;		/* the interpreter runs it, and the block ends */
 	uint8_t		reads,sets,changes;	/* DF_*: sets are always set, changes maybe */
 	uint8_t		need;		/* what has to be stored */
 
-	uint64_t Next() const { return ip + len; }
+	uint64_t Cut(const uint64_t a) const { return c32 ? (uint32_t)a : a; }
+	uint64_t Next() const { return Cut(ip + len); }
 };
 
 struct Translator : Emitter {
 	DynInsn		insns[DYN_MAX_INSNS];
 	unsigned int	count;
 	uint32_t	mode;
+	bool		c32;		/* DYN_32 */
 	const DynInsn	*in;		/* the one that is translated */
 	unsigned int	number;
 	uint8_t		host_flags;	/* DF_*: these are in the flags of the host now */
@@ -91,12 +94,12 @@ struct Translator : Emitter {
 	bool DecodeOne(DynInsn &i,const uint8_t * const p,const unsigned int avail,const uint64_t ip) {
 		unsigned int n = 0;
 		memset(&i,0,sizeof(i));
-		i.ip = ip; i.bytes = p; i.os = 4; i.as = 8; i.seg = NO_SEG; i.mod = 3; i.base = i.index = -1;
+		i.ip = ip; i.bytes = p; i.c32 = c32; i.os = 4; i.as = c32 ? 4 : 8; i.seg = NO_SEG; i.mod = 3; i.base = i.index = -1;
 		i.reads = DF_ALL;
 		for (;;) {
 			if (n == avail) return false;
 			const uint8_t b = p[n++];
-			if ((b & 0xF0u) == 0x40u) {
+			if (!c32 && (b & 0xF0u) == 0x40u) {
 				if (n == avail) return false;
 				const uint8_t next = p[n];
 				if (IsPrefix(next)) continue; /* it does not count */
@@ -106,17 +109,33 @@ struct Translator : Emitter {
 				break;
 			}
 			if (b == 0x66) { i.p66 = true; i.os = 2; }
-			else if (b == 0x67) i.as = 4;
+			else if (b == 0x67) { if (c32) { i.end = true; return true; } i.as = 4; } /* 16-bit addresses: rare */
 			else if (b == 0x64) i.seg = fs;
 			else if (b == 0x65) i.seg = gs;
 			else if (b == 0xF0) i.lock = true;
 			else if (b == 0xF2 || b == 0xF3) i.rep = b;
 			else if (b != 0x26 && b != 0x2E && b != 0x36 && b != 0x3E) { i.op = b; break; }
+			else if (c32) i.seg = b == 0x2E ? (uint8_t)cs : (uint8_t)NO_SEG; /* they are flat. In 64-bit code these do not count */
 			if (n > 14u) { i.end = true; return true; }
 		}
 		if (i.op == 0x0F) {
 			if (n == avail) return false;
 			i.op = (uint16_t)(0x100u | p[n++]);
+		}
+		if (c32) {
+			const auto done = [&]() { i.len = (uint8_t)n; if (n > 15u) i.end = true; else Classify(i); return true; };
+			if ((i.op & 0xFFF0u) == 0x40u) { /* INC and DEC, as FF /0 and /1 */
+				i.reg = (i.op >> 3u) & 1u; i.rm = i.op & 7u; i.op = 0xFF;
+				return done();
+			}
+			if (i.op >= 0xA0 && i.op <= 0xA3) { /* as 8A, 8B, 88 and 89 with only a displacement */
+				if (n + 4u > avail) return false;
+				i.disp = (int32_t)host_readd(p + n); n += 4u;
+				i.mod = 0; i.reg = RAX; i.op = (uint16_t)(0x88u | (i.op & 1u) | (i.op < 0xA2u ? 2u : 0u));
+				return done();
+			}
+			if (i.op == 0x60 || i.op == 0x61) return done(); /* PUSHA, POPA: interpreted */
+			if (i.op == 0x63) { i.end = true; return true; } /* ARPL */
 		}
 		const unsigned int op = i.op;
 		if (!IsKnown(op)) { i.end = true; return true; }
@@ -136,7 +155,7 @@ struct Translator : Emitter {
 					else i.base = (int8_t)((sib & 7u) | ((i.rex & 1u) << 3u));
 					if (index != 4u) { i.index = (int8_t)index; i.scale = sib >> 6u; }
 				}
-				else if ((i.modrm & 7u) == 5u && i.mod == 0) { size = 4; i.relative = true; }
+				else if ((i.modrm & 7u) == 5u && i.mod == 0) { size = 4; i.relative = !c32; }
 				else i.base = (int8_t)i.rm;
 				if (n + size > avail) return false;
 				if (size == 1) i.disp = (int8_t)p[n];
@@ -237,7 +256,7 @@ struct Translator : Emitter {
 			case 0x1C7: break;
 			case 0x10D: if (i.mod == 3) i.end = true; flags(0,0); break;
 			default:
-				if ((op >= 0x50 && op <= 0x5F) || (op >= 0x90 && op <= 0x97) || (op >= 0xB0 && op <= 0xBF)) flags(0,0);
+				if ((op >= 0x50 && op <= 0x61) || (op >= 0x90 && op <= 0x97) || (op >= 0xB0 && op <= 0xBF)) flags(0,0);
 				else if (op >= 0x140 && op < 0x150) flags(ConditionReads(op & 15u),0);
 				else if (op >= 0x190 && op < 0x1A0) flags(ConditionReads(op & 15u),0);
 				else if (op >= 0x100 && !(op >= 0x180 && op < 0x190) && !(op >= 0x1A3 && op < 0x1C0)) flags(0,0); /* SSE, NOP, BSWAP */
@@ -250,7 +269,7 @@ struct Translator : Emitter {
 		return op == 0xC2 || op == 0xC3 || op == 0xE8 || op == 0xE9 || op == 0xEB || op == 0xFF || IsConditional(op);
 	}
 	static bool IsConditional(const unsigned int op) { return (op >= 0x70 && op < 0x80) || (op >= 0x180 && op < 0x190); }
-	static uint64_t Target(const DynInsn &i) { return i.Next() + i.imm; }
+	static uint64_t Target(const DynInsn &i) { return i.Cut(i.Next() + i.imm); }
 	/* the block goes on after this one */
 	static bool GoesOn(const DynInsn &i) {
 		if (i.end) return false;
@@ -413,15 +432,26 @@ struct Translator : Emitter {
 	}
 	void Memory(const unsigned int size,const uint8_t kind,const bool aligned=false) {
 		Address(HAX);
-		if (in->seg != NO_SEG) RV(0,true,0x03,HAX,&m.base[in->seg]);
+		if (in->seg != NO_SEG && !(in->seg == cs && kind == DYN_READ)) {
+			if (c32) { /* the interpreter knows what is wrong beyond the limit, or with a write to CS (last is -1) */
+				Load(H14,&m.last[in->seg]);
+				if (size > 1u) GroupImm8(true,0x83,5,H14,size - 1u);
+				RR(0,true,0x3B,HAX,H14);
+				InterpretIf(CC_G);
+			}
+			RV(0,!c32,0x03,HAX,&m.base[in->seg]);
+		}
 		Host(size,kind,aligned);
 	}
 	/* below or at the top of the stack */
 	void Stack(const int32_t offset,const uint8_t kind) {
-		if (offset) Lea(HAX,home[RSP],offset); else Move(HAX,home[RSP]);
-		Host(8,kind);
+		if (offset) RM(0,!c32,0x8D,HAX,home[RSP],-1,0,offset); else RR(0,!c32,0x8B,HAX,home[RSP]);
+		Host(Word(),kind);
 	}
-	void AddRSP(const int32_t n) { Lea(home[RSP],home[RSP],n); }
+	unsigned int Word() const { return c32 ? 4u : 8u; }	/* what PUSH, CALL and so on store */
+	void AddRSP(const int32_t n) { RM(0,!c32,0x8D,home[RSP],home[RSP],-1,0,n); }
+	void StackPush() { Stack(-(int32_t)Word(),DYN_WRITE); }
+	void PushDone() { AddRSP(-(int32_t)Word()); }
 
 	/* the interpreter has to do it in this case */
 	void InterpretIf(const unsigned int cc) {
@@ -847,60 +877,60 @@ struct Translator : Emitter {
 	}
 	bool PushRegister(const unsigned int g) {
 		if (in->os == 2) return false;
-		Stack(-8,DYN_WRITE);
-		RM(0,true,0x89,Get(g,H14),HAX,-1,0,0);
-		AddRSP(-8);
+		StackPush();
+		RM(0,!c32,0x89,Get(g,H14),HAX,-1,0,0);
+		PushDone();
 		return true;
 	}
 	bool PushImmediate() {
 		if (in->os == 2) return false;
-		Stack(-8,DYN_WRITE);
-		RM(0,true,0xC7,0,HAX,-1,0,0);
+		StackPush();
+		RM(0,!c32,0xC7,0,HAX,-1,0,0);
 		D((uint32_t)in->imm);
-		AddRSP(-8);
+		PushDone();
 		return true;
 	}
 	bool PushMemory() {
 		if (in->os == 2) return false;
 		if (in->mod == 3) return PushRegister(in->rm);
-		Memory(8,DYN_READ);
-		RM(0,true,0x8B,HAX,HAX,-1,0,0);
+		Memory(Word(),DYN_READ);
+		RM(0,!c32,0x8B,HAX,HAX,-1,0,0);
 		Store(&dyn.temp,HAX);
-		Stack(-8,DYN_WRITE);
+		StackPush();
 		Load(H14,&dyn.temp);
-		RM(0,true,0x89,H14,HAX,-1,0,0);
-		AddRSP(-8);
+		RM(0,!c32,0x89,H14,HAX,-1,0,0);
+		PushDone();
 		return true;
 	}
 	bool PopRegister() {
 		if (in->os == 2) return false;
 		const unsigned int g = (in->op & 7u) | ((in->rex & 1u) << 3u);
 		Stack(0,DYN_READ);
-		if (g == RSP) { RM(0,true,0x8B,home[RSP],HAX,-1,0,0); return true; }
+		if (g == RSP) { RM(0,!c32,0x8B,home[RSP],HAX,-1,0,0); return true; }
 		const int d = home[g] >= 0 ? (int)home[g] : (int)H14;
-		RM(0,true,0x8B,d,HAX,-1,0,0);
+		RM(0,!c32,0x8B,d,HAX,-1,0,0);
 		if (home[g] < 0) Store(Var(g),d);
-		AddRSP(8);
+		AddRSP((int32_t)Word());
 		return true;
 	}
 	bool Leave() {
 		if (in->os == 2) return false;
-		Move(HAX,home[RBP]);
-		Host(8,DYN_READ);
-		Lea(home[RSP],home[RBP],8);
-		RM(0,true,0x8B,home[RBP],HAX,-1,0,0);
+		RR(0,!c32,0x8B,HAX,home[RBP]);
+		Host(Word(),DYN_READ);
+		RM(0,!c32,0x8D,home[RSP],home[RBP],-1,0,(int32_t)Word());
+		RM(0,!c32,0x8B,home[RBP],HAX,-1,0,0);
 		return true;
 	}
 	bool Pushf_() {
 		if (in->os == 2) return false;
-		Stack(-8,DYN_WRITE);
+		StackPush();
 		Load32(H15,&cpu_long.rflags);
 		RR(0,false,0x81,4,H15); D(~(uint32_t)(FLAG_OF | FLAG_RF | FLAG_VM));
 		RV(0,false,0x0FB6,H14,&dyn.of);
 		GroupImm8(false,0xC1,4,H14,11);
 		RR(0,false,0x0B,H15,H14);
-		RM(0,true,0x89,H15,HAX,-1,0,0);
-		AddRSP(-8);
+		RM(0,!c32,0x89,H15,HAX,-1,0,0);
+		PushDone();
 		return true;
 	}
 	bool ConditionalMove() {
@@ -1005,32 +1035,32 @@ struct Translator : Emitter {
 		return true;
 	}
 	bool Call() { /* E8 */
-		Stack(-8,DYN_WRITE);
+		StackPush();
 		const uint64_t next = in->Next();
-		if (next == Sext<uint32_t>((uint32_t)next)) { RM(0,true,0xC7,0,HAX,-1,0,0); D((uint32_t)next); }
-		else { Constant(H14,next); RM(0,true,0x89,H14,HAX,-1,0,0); }
-		AddRSP(-8);
+		if (c32 || next == Sext<uint32_t>((uint32_t)next)) { RM(0,!c32,0xC7,0,HAX,-1,0,0); D((uint32_t)next); }
+		else { Constant(H14,next); RM(0,!c32,0x89,H14,HAX,-1,0,0); }
+		PushDone();
 		Go(Target(*in));
 		return true;
 	}
 	bool Return() {
 		Stack(0,DYN_READ);
-		RM(0,true,0x8B,HAX,HAX,-1,0,0);
+		RM(0,!c32,0x8B,HAX,HAX,-1,0,0);
 		FindOrInterpret();
-		AddRSP(8 + (in->op == 0xC2 ? (int32_t)(uint16_t)in->imm : 0));
+		AddRSP((int32_t)Word() + (in->op == 0xC2 ? (int32_t)(uint16_t)in->imm : 0));
 		JmpReg(H14);
 		return true;
 	}
 	bool JumpIndirect(const bool call) { /* FF /2, /4 */
-		if (in->mod != 3) { Memory(8,DYN_READ); RM(0,true,0x8B,HAX,HAX,-1,0,0); }
-		else Move(HAX,Get(in->rm,HAX));
+		if (in->mod != 3) { Memory(Word(),DYN_READ); RM(0,!c32,0x8B,HAX,HAX,-1,0,0); }
+		else RR(0,!c32,0x8B,HAX,Get(in->rm,HAX));
 		FindOrInterpret();
 		if (call) {
 			Store(&dyn.temp,H14);
-			Stack(-8,DYN_WRITE);
+			StackPush();
 			Constant(H14,in->Next());
-			RM(0,true,0x89,H14,HAX,-1,0,0);
-			AddRSP(-8);
+			RM(0,!c32,0x89,H14,HAX,-1,0,0);
+			PushDone();
 			Load(H14,&dyn.temp);
 		}
 		JmpReg(H14);

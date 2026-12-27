@@ -168,6 +168,8 @@ struct {
 	uint8_t		sp_size;
 	uint64_t	base[6];		/* 64-bit code: segment bases */
 	bool		flat[6][2];		/* compatibility mode: no limit or type to check for [write] */
+	bool		flat32;			/* 32-bit code, and CS, DS, ES and SS are all of the 4 GB: it can be translated */
+	int64_t		last[6];		/* there: the last byte that needs no check, or -1 */
 
 	/* the instruction */
 	uint64_t	ip;			/* its RIP */
@@ -205,7 +207,7 @@ struct {
 #if LONG_DYNAMIC
 /* the translated code and what calls it, see core_long/dyn.h */
 struct {
-	uint32_t	gen;			/* bits 0 to 2: DynMode(), the others count up when dyn_jump[] is not valid any more */
+	uint32_t	gen;			/* bits 0 to 3: DynMode(), the others count up when dyn_jump[] is not valid any more */
 	uint8_t		of;			/* OF while translated code runs */
 	bool		changed;		/* blocks were discarded */
 	bool		fault;			/* LongFault */
@@ -769,7 +771,10 @@ void UpdateMode() {
 		const bool ok = !s.unusable && s.present && s.limit == 0xFFFFFFFFu && (s.type & 0xCu) != 4u;
 		m.flat[i][0] = ok && (!(s.type & 8u) || (s.type & 2u));
 		m.flat[i][1] = ok && !(s.type & 8u) && (s.type & 2u);
+		m.last[i] = (!s.unusable && s.present && (s.type & 0xEu) == 2u) ? (int64_t)s.limit : -1; /* data, writable */
 	}
+	const auto all = [](const unsigned int i,const bool write) { return m.flat[i][write] && cpu_long.seg[i].base == 0; };
+	m.flat32 = !m.l64 && c.db && cpu_long.seg[ss].db && all(cs,false) && all(ds,true) && all(es,true) && all(ss,true);
 }
 void SetCPL(const unsigned int cpl) {
 	m.cpl = cpl;

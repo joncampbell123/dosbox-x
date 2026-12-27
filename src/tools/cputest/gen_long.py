@@ -4,7 +4,7 @@ comparing the 64-bit core with core=kvm, which runs them on the host CPU. One li
 over 48 runs, made from the registers, the flags that are defined, the memory around the operand, the stack, XMM0 to XMM15
 and MXCSR, and the exception with its error code and address. The comments in longi.asm say which instruction a number is.
 LONGS.COM: the same for sequences of 6 to 20 or so random instructions with jumps, for what a dynamic core keeps from one
-to the next. LONG3D.COM: 3DNow!. cputype=opteron, plain DOS. Memory from 2 MB to 4 MB is overwritten."""
+to the next. LONGC.COM: such sequences in 32-bit code. LONG3D.COM: 3DNow!. cputype=opteron, plain DOS. Memory from 2 MB to 4 MB is overwritten."""
 import os, random, re, sys
 random.seed(6464)
 out = sys.argv[1] if len(sys.argv) > 1 else "."
@@ -304,10 +304,16 @@ dnow = tests
 tests = []
 CC = "o no b ae e ne be a s ns p np l ge le g".split()
 READS = [OF, CF, ZF, CF | ZF, SF, PF, SF | OF, ZF | SF | OF]
-def sequence(sse):
-    base = random.sample([3, 5, 6, 7, 9, 13, 14, 15], 2); index = random.choice([r for r in (1, 2, 8, 10, 11, 12) if r not in base])
+def sequence(sse, compat=False):
+    # 32-bit code is made as 64-bit code with less registers and sizes, and then rewritten
+    base = random.sample([3, 5, 6, 7] if compat else [3, 5, 6, 7, 9, 13, 14, 15], 2)
+    index = random.choice([r for r in ((1, 2) if compat else (1, 2, 8, 10, 11, 12)) if r not in base])
     keep = tuple(base) + (4, index); lines = []; undef = 0; labels = []; k = len(tests); loop = False
     def g(size, no=()): return reg(size, keep + tuple(no))
+    def reg(size, no=(4,)):
+        while True:
+            r = random.randrange(8 if compat else 16)
+            if r not in no and not (compat and size == 1 and r > 3): return r
     def N(size, no=()):
         if size == 1 and random.randrange(3) == 0:
             h = [r for r in range(4) if r not in keep and r not in no]
@@ -320,13 +326,13 @@ def sequence(sse):
     def E(): # an address
         b = N64[random.choice(base)]; d = random.randrange(-56, 56)
         return ("[%s%+d]" % (b, d), "[%s+%s*%d%+d]" % (b, N64[index], random.choice((1, 2, 4)), d), "[%s]" % b, "[rsp+%d]" % (d + 60), "[abs BUF+%d]" % (d + 60))[random.randrange(5)]
-    def plain(name): return name if name[1:] != "h" else random.choice([NAMES[1][r] for r in range(16) if r not in keep])
+    def plain(name): return name if name[1:] != "h" or compat else random.choice([NAMES[1][r] for r in range(16) if r not in keep])
     count = random.randrange(6, 15)
     if random.randrange(8) == 0 and index != 1 and 1 not in base:
         loop = True; keep += (1,); lines += ["mov ecx,%d" % random.randrange(2, 5), ".l%d:" % k]
     for n in range(count):
         for x in [x for x in labels if x[0] == n]: lines.append(x[1] + ":"); labels.remove(x); undef |= x[2] # from the jump
-        z = random.choice((1, 2, 4, 4, 4, 8, 8, 8)); w = random.choice((2, 4, 4, 8, 8)); c = random.randrange(16); what = random.randrange(34 if sse else 25)
+        z = random.choice((1, 2, 4, 4, 4) if compat else (1, 2, 4, 4, 4, 8, 8, 8)); w = random.choice((2, 4, 4) if compat else (2, 4, 4, 8, 8)); c = random.randrange(16); what = random.randrange(34 if sse else 25)
         sized = SIZE[z] + " "
         if what < 6:
             op = random.choice("add or adc sbb and sub xor cmp".split() + ["cmp", "test"])
@@ -362,7 +368,7 @@ def sequence(sse):
         elif what < 20:
             a, b = low(z); f = random.randrange(7)
             lines.append(("mov %s,%s" % (a, b), "mov %s,%s" % (plain(a), E()), "mov %s,%s" % (E(), plain(b)), "xchg %s,%s" % (a, b), "mov %s,%s" % (a, imm(z)),
-                          "movzx %s,%s" % (N32[g(4)], random.choice(("al", "ah", "dh", "r12b"))) if not {0, 2, 12} & set(base) else "nop", "xchg %s,%s" % (E(), plain(b)))[f])
+                          "movzx %s,%s" % (N32[g(4)], random.choice(("al", "ah", "dh", "dl" if compat else "r12b"))) if not {0, 2, 12} & set(base) else "nop", "xchg %s,%s" % (E(), plain(b)))[f])
         elif what == 20: lines.append(random.choice(("lea %s,%s" % (NAMES[w][g(w)], E()), "movsx %s,%s %s" % (NAMES[w][g(w)], "byte", E()), "bswap %s" % N64[g(8)], "movsxd %s,%s" % (N64[g(8)], N32[reg(4)]), "movzx %s,word %s" % (N32[g(4)], E()))))
         elif what == 21: r = N64[g(8)]; lines.append(random.choice(("push %s" % N64[reg(8)], "push qword " + E(), "push -7", "call .c%d_%d\n.c%d_%d:" % (k, n, k, n)))); lines.append("pop %s" % r if random.randrange(3) or lines[-1].endswith(":") else "pop qword " + E().replace("rsp", "rsp+0"))
         elif what == 22:
@@ -394,14 +400,25 @@ def sequence(sse):
     if loop: lines += ["stc"] * (undef & CF) + ["dec ecx", "jnz .l%d" % k]; undef = 0
     lines = [re.sub(r"movq (xmm\d+),(r\d+d)", r"movd \1,\2", x) for x in lines] # movd with one of R8D to R15D is right as it is
     lines = [re.sub(r"\b([a-d])h\b", r"\1l", x) if re.search(r"\b(r\d|[sd]il|[sb]pl)", x) else x for x in lines] # AH is not there with REX
-    T("\n\t".join(lines), undef, (SSE | FLOAT) if sse else 0, base, (index,))
+    if compat:
+        for a, b in ((r"movsxd (\w+),(\w+)", r"mov \1,\2"), (r"movq (xmm\d+),([re]\w\w)\b", r"movd \1,\2"), (r"\br([a-ds][xpi])\b", r"e\1"),
+                     (r"^(push|pop) qword", r"\1 dword"), (r"pushfq", "pushfd"), (r"cqo", "cdq"), (r"cdqe", "cwde")):
+            lines = [re.sub(a, b, x) for x in lines]
+        lines = [re.sub(r"xmm(\d+)", lambda x: "xmm%d" % (int(x.group(1)) & 7), x) for x in lines]
+        lines = [re.sub(r"\[(?=e|abs)", lambda x: "[" + random.choice(("es:", "ds:", "ss:")), x) if x[:3] != "lea" and random.randrange(4) == 0 else x for x in lines]
+    T("\n\t".join(lines), undef, ((SSE | FLOAT) if sse else 0) | (COMPAT if compat else 0), base, (index,))
 if "--seed" in sys.argv: random.seed(int(sys.argv[sys.argv.index("--seed") + 1])) # other ones
 for n in range(900): sequence(n % 3 == 2)
 longs = tests
 
+# LONGC.COM: the same in 32-bit code
+tests = []
+for n in range(900): sequence(n % 3 == 2, True)
+longc = tests
+
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "long_run.inc")).read()
-for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs)):
+for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs), ("longc", longc)):
     lines = []
     for k, (text, undef, flags, a, s) in enumerate(tests):
         lines.append("; %d: %s" % (k, "; ".join(text.split("\n\t")).replace("\n", " ")))
