@@ -925,8 +925,11 @@ throttles the guest by duty cycle.
 - [x] Left of it: a state of a program that waits for a key in INT 21h. It now holds the machine as it was just before the
   call, with what has been typed of a line (`DOS_RestartInputCall`, dos.cpp), and loading a state from outside of such
   calls leaves those of the replaced program with an exception (`DOSBOX_LeaveNestedCalls()`, dosbox.cpp).
-- [ ] Still open: SAVESTATE at a breakpoint in the middle of another nested call, and after the agent bridge's pause or the
-  debugger's hotkey, which stop at once. The log says so when such a state is loaded where it does not fit.
+- [x] SAVESTATE at a breakpoint (or after the debugger's hotkey or the agent's pause) in the middle of a nested call: the
+  state is of exactly that stop. If the program's call can be done again (input calls that wait, the time and date calls,
+  AH=06h/0Bh), its registers are in the state too, and `DOS_FinishLostCall()` does it again when the nested call returns.
+  Others (screen output, disk delays, a second nested call in the first) still fit in the same call only: SAVESTATE says so,
+  and loading them outside of a nested call is refused, unless `forceloadstate=true`.
 - [ ] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
   - Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
