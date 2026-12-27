@@ -326,6 +326,13 @@ src/tools/cputest.
     (KVM_SET_VCPU_EVENTS) is forgotten without an error, and so is one on top of another interrupt. In the APIC it then
     stays in service for ever and blocks its priority and the lower ones. Linux did this in about 1 of 30 starts on a
     busy host, when it patched its code with INT3 ("Marking TSC unstable"). Test: src/tools/cputest LONG.
+  - [x] Does cputype=opteron include 3DNow! and "extended" 3DNow! (user, 2026-12-26)? Yes: the 21 instructions of the
+    K6-2, FEMMS and PREFETCH(W), and the five that came with the Athlon (PF2IW, PI2FW, PFNACC, PFPNACC, PSWAPD). CPUID
+    80000001h reports both (EDX bits 31 and 30) and the MMX extensions (bit 22). Test: 3DNOW of src/tools/cputest with
+    cputype=opteron, the same on the four emulated cores. With core=kvm on a host without 3DNow! DOSBox-X emulates them
+    in 16-bit and 32-bit guests.
+  - [ ] 3DNow! in long mode: with core=kvm on a host without it (all CPUs of today) the guest gets #UD, although CPUID
+    has it (KVM_DnowUpdate()). The 64-bit interpreter has the instructions, but no test covers them there.
   - [ ] Stage 6: dynamic core for x86-64 hosts.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
@@ -2459,7 +2466,16 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [x] The CD of Windows 10 22H2 (32-bit) seemed not to boot (user, 2026-12-26, core=kvm, cputype=opteron). It did, but
   its boot manager loads boot.wim (509 MB) through INT 13h with a black text screen, also in QEMU. That took 20 s,
   because these reads waited at the hard drive data rate also with `cd-rom instant mode=true`. Now 3 s, and Setup is
-  there after about 30 s. Windows Vista, 7 and 8.1 boot from their CDs as well. Not tested: the installation.
+  there after about 30 s. Windows Vista, 7 and 8.1 boot from their CDs as well.
+- [x] Installed (32-bit Pro, core=kvm, cputype=opteron, memsize=4000, acpi=2.0, HD Audio, OHCI with the tablet, no
+  network, no product key), in about 20 minutes: desktop, shutdown with power off, start from the hard disk. No driver
+  for the Voodoo card and AC'97. Before there was SMBIOS, it stopped after the first restart with "could not configure
+  Windows to run on this computer's hardware": RdpSysPrepRestoreOnline of tssysprep.dll takes the ID of the machine from
+  the SMBIOS tables, and reads past its buffer if GetSystemFirmwareTable() returns 0 (setuperr.log: 0xc0000005).
+- SMBIOS 2.4 tables, BuildSMBIOSTable() in bios.cpp, option `smbios`. To check them: MEMDUMPBIN F000:0 10000 in the
+  debugger, put 960 KB of zeros before it, `dmidecode -d file`. Linux 6.18 reads them too.
+- [ ] Not tested: 64-bit Windows 10, sound and network in Windows 10, other CPU cores, updates.
+- [ ] SMBIOS: no structures for the slots and the devices on the board. The structure for the CPU has no clock speed.
 
 # RTL8139 network card
 
@@ -2963,6 +2979,11 @@ controllers without registers.
 - [ ] AHA-1520: DMA, synchronous transfers and disconnection. The targets of both
   cards never disconnect from the bus, so with the AHA-1520 only one command
   runs at a time, as the jumpers tell the driver.
+- [ ] ASPI for MS-DOS, built into DOSBox-X (user, 2026-12-26): if a SCSI host adapter is emulated and a new setting in
+  [scsi] is on or `auto`, provide the ASPI manager while the DOS kernel of DOSBox-X is active, so that DOS and Windows
+  3.1 programs can talk to the SCSI devices without ASPI4DOS.SYS or ASPI2DOS.SYS. DOS programs open the device
+  "SCSIMGR$" and get the entry point with IOCTL read (INT 21h AX=4402h, 4 bytes). It has to go away when a guest OS is
+  booted, and must not get in the way of a real ASPI driver loaded from CONFIG.SYS or with DEVICE.
 - [ ] BusLogic cards, which are close to the AHA-1542.
 - [ ] The Drive menu has no entries for SCSI drives without a drive letter.
 - [x] type=aha1520pnp: ISA Plug & Play AHA-152x (ADP1522), Windows 98 finds and
