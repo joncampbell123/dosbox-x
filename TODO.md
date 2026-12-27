@@ -3183,7 +3183,7 @@ ARM64 Linux a 128-bit format that the compiler's library calculates in software.
 - [x] Software arithmetic with integers, src/fpu/fpu_soft80.cpp: FADD, FSUB, FMUL, FDIV, FSQRT, FPREM/FPREM1, FRNDINT,
   FSCALE, FXTRACT and the compares, with precision and rounding control, denormals, exception flags and C1. The same
   bits as the x87 of a Zen 4 in 60 million random tests of each (src/tools/fpu80test).
-- [x] "fpu precision" in [cpu]: auto (= double), double, extended. Only for the builds that calculate with doubles.
+- [x] "fpu precision" in [cpu]: auto, double, extended. Only for the builds that calculate with doubles.
   Checked on x86-64 with a build as on ARM (--disable-fpu-x86 and FPU_NO_LONG_DOUBLE), core=normal, full and
   dynamic_rec: the x87 test programs are the same as with the host's x87 but for last bits, see below.
 - [x] Speed on x86-64 (Zen 4), Quake timedemo demo1, core=dynamic_rec, fixed 150000 cycles, host CPU time: old code
@@ -3192,7 +3192,11 @@ ARM64 Linux a 128-bit format that the compiler's library calculates in software.
   Real CPUs differ from each other in the last bit, so the results are the correctly rounded ones: 0 wrong of 4 million
   each against libquadmath, and never more than one last bit from a Zen 4. 60 to 135 ns each on a Zen 4, whose x87
   needs 80 to 100. Of the 700 sequences of LONGX 11 still differ from the host's x87, and 13 of LONGU, by such bits.
-- [ ] Build and measure it on an ARM64 machine, then decide if auto should be extended there.
+- [x] On a MacBook Pro with an M1 (macOS 26, core=normal, full and dynamic_rec): the 15 x87, MMX and 3DNow! programs of
+  src/tools/cputest print exactly what the x86-64 build as on ARM prints. Host CPU time with core=dynamic_rec: Quake as
+  above 12.0 to 12.5 s with double and 12.5 to 12.7 s with extended. Worst case, loops of nothing but x87 instructions:
+  2.5 times for FMUL and FADD, 2.3 with an FDIV, 5 times for FSIN. So auto is extended on Apple Silicon.
+- [ ] Measure it on other ARM hosts (Raspberry Pi) and in 64-bit Visual Studio builds, where auto is still double.
 - [ ] If it has to be faster: a double gives the same result as the x87 if the operands are exact doubles and the
   result is exact, or if the program has set the precision control to 53 bits and the exponent stays in the range
   of a double. Then the host FPU can be used, with the software only for the rest.
