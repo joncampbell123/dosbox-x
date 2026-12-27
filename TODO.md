@@ -2550,15 +2550,26 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - SMBIOS 2.4 tables, BuildSMBIOSTable() in bios.cpp, option `smbios`. To check them: MEMDUMPBIN F000:0 10000 in the
   debugger, put 960 KB of zeros before it, `dmidecode -d file`. Linux 6.18 reads them too.
 - [ ] Not tested: 64-bit Windows 10, sound and network in Windows 10, other CPU cores, updates.
-- [ ] Windows 11 25H2 (64-bit only) does not boot (user, 2026-12-27). cputype=pentium_4: "needs a 64-bit processor".
-  cputype=opteron: triple fault after the logo, again and again.
-  - The kernel needs CPU features that the Opteron does not have. It looks for CMPXCHG16B, LAHF/SAHF in 64-bit mode and
-    SSE4.2 in CPUID (core=kvm: with any one of them missing it resets the PC) and uses POPCNT without looking (first #UD
-    on core=dynamic, before it has an interrupt table). It needs a newer CPU type: with core=kvm mostly CPUID bits, on
-    the emulated cores also SSE3, SSSE3, SSE4.1 and SSE4.2.
-  - With those bits reported (a test, core=kvm) the kernel stops with 5C HAL_INITIALIZATION_FAILED (110, 5250631, 14,
-    C0000001), too early for a blue screen: the logo stays. The cause is not known. The HAL's mapping of the local APIC
-    (registers C0h, 300h) is on the stack.
+- [x] Windows 11 25H2 (64-bit only) did not boot (user, 2026-12-27). Its kernel looks for CMPXCHG16B, LAHF/SAHF in 64-bit
+  mode and SSE4.2 in CPUID and uses POPCNT without looking, which the Opteron does not have (triple fault after the logo).
+  New: cputype=core_i7, the first Core i7 (Nehalem). It has no AVX, and AMD's CPUs with SSE4.2 do. Setup starts with
+  core=kvm (memsize=2000 to 4096, acpi=2.0).
+  - 5C HAL_INITIALIZATION_FAILED (110, 5250631, 14, C0000001), with the logo on the screen: the fourth number is a problem
+    code of the HAL's timers, 14h: no clock source (HalpTimerSelectRoles). It does not use the PIT and the RTC. It takes
+    the timer of the local APIC if CPUID leaf 6 EAX bit 2 (ARAT) says that it never stops, or an HPET. The real first
+    Core i7 has an HPET and no ARAT, ours the other way round.
+  - Method: the debugger over mcp_server, `EXEC MEMDUMPBIN 0:address length FILE` with 64-bit addresses; the names of the
+    functions from the .pdb of ntoskrnl.exe (Microsoft's symbol server; the kernel is in sources/boot.wim, image 2).
+- [ ] Windows 11 Setup then refuses the PC: "The processor needs to have two or more cores", "The PC must support TPM 2.0",
+  "The PC must support Secure Boot" (that means UEFI). It does not complain about the CPU type itself and 4 GB of RAM; the
+  disk was not checked, there was none. DOSBox-X has none of the three. Not tested: the installed system.
+- [ ] core_i7 on the emulated cores: SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B, RDTSCP, LAHF/SAHF in 64-bit mode.
+  They are only reported with core=kvm. With a guest that uses them, the core cannot be changed.
+- [ ] core_i7 is not tested on an Intel host, and with 64-bit Linux.
+- [ ] HPET.
+- [x] More than 3840 MB of RAM: HD Audio, SATA, USB and RTL8139 have their registers at F0000000h to F012xxxxh, where there
+  was RAM then (up to F8000000h). 64-bit Vista stopped with C000021A, Windows 11 restarted again and again. They move to
+  FE8xxxxxh and up in that case (MEM_DeviceBaseOutsideRAM()). RAM above 4 GB needs `memory file`.
 - [ ] SMBIOS: no structures for the slots and the devices on the board. The structure for the CPU has no clock speed.
 
 # RTL8139 network card
