@@ -383,6 +383,10 @@ Next version:
   - [AI] The interrupt of the ACPI timer no longer comes too early after
     one that was late (core=kvm). The performance counter of Windows
     Vista went 4.7 seconds ahead now and then.
+  - [AI] KVM core, 64-bit guests: an interrupt that came together with a
+    breakpoint exception (INT3) got lost, and with it all interrupts of
+    the same or a lower priority. Linux uses INT3 to change its own
+    code, and stopped now and then while it started.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

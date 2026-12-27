@@ -544,6 +544,11 @@ handle:	cmp	[cs:nest],al
 	pop	ebx
 	dec	byte [cs:level]
 	jnz	.2
+	push	ebx				; that is all: with the next tick of the RTC it would come for ever
+	mov	bl,20h
+	mov	eax,100a1h
+	call	iowr
+	pop	ebx
 	mov	al,0ch
 	out	70h,al
 	in	al,71h

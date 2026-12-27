@@ -288,6 +288,39 @@ upper:	mov	rsp,KSTK+STK
 	jb	.w
 	cli
 	call	chkregs
+; IRQ 0 every millisecond while INT3 goes on: none may get lost (it would stay in service, and no other one comes)
+	mov	al,34h
+	out	43h,al
+	mov	al,0a9h
+	out	40h,al
+	mov	al,4
+	out	40h,al
+	mov	rbx,[idt+3*16]
+	lea	rax,[int3n]
+	mov	[idt+3*16],ax
+	shr	rax,16
+	mov	[idt+3*16+6],ax
+	xor	ecx,ecx
+	and	dword [ticks],0
+	sti
+.n:	int3
+	cmp	dword [ticks],300
+	jae	.ne
+	cmp	ecx,3000000
+	jb	.n
+.ne:	cli
+	mov	[idt+3*16],rbx
+	xor	eax,eax
+	cmp	dword [ticks],300
+	jae	.nok
+	mov	al,20h
+	out	20h,al
+	mov	eax,1
+.nok:	call	hex8				; 0
+	call	crlf
+	xor	eax,eax
+	out	40h,al
+	out	40h,al
 	mov	byte [what],'V'			; device memory, 8 bytes at a time
 	call	setregs
 	push	rax
@@ -656,6 +689,9 @@ irq0:	push	rax
 	mov	al,20h
 	out	20h,al
 	pop	rax
+	iretq
+
+int3n:	inc	ecx
 	iretq
 
 exception:					; the stack: vector, error code, RIP, CS, RFLAGS, RSP, SS

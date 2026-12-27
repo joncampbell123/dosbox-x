@@ -2064,7 +2064,12 @@ static bool KVM_LongException(const uint8_t nr) {
 	ev.exception.pending = 0;
 	ev.exception.nr = nr;
 	ev.exception.has_error_code = 0;
-	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
+	if (ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) < 0) return false;
+	/* No interrupt before the guest has the exception: KVM delivers one event at a time, and forgets an interrupt that
+	 * it gets on top of one. What it said about interrupts at the exit was before the exception. */
+	kvm.run->ready_for_interrupt_injection = 0;
+	kvm.guest_if = false;
+	return true;
 }
 
 /* #DB: a breakpoint on the guest's #UD handler, or something of the guest's own */
@@ -2168,6 +2173,7 @@ static Bits KVM_Run(void) {
 			if (ioctl(kvm.vcpu,KVM_INTERRUPT,&irq) < 0)
 				return KVM_Fail(std::string("KVM_INTERRUPT: ") + strerror(errno));
 			CPU_QueuedIRQ = -1;
+			run->ready_for_interrupt_injection = 0; /* KVM would replace this one with another */
 			kvm.guest_if = false; /* no other one until the guest has it: the interrupt window tells */
 		}
 		if (kvm.apic_base != APIC_GetBase() && !KVM_PutAPICBase())
