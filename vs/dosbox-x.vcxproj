@@ -1935,6 +1935,9 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\cpu\core_full\string.h" />
     <ClInclude Include="..\src\cpu\core_full\support.h" />
     <ClInclude Include="..\src\cpu\core_long\arith.h" />
+    <ClInclude Include="..\src\cpu\core_long\dyn.h" />
+    <ClInclude Include="..\src\cpu\core_long\dyn_emit.h" />
+    <ClInclude Include="..\src\cpu\core_long\dyn_translate.h" />
     <ClInclude Include="..\src\cpu\core_long\fpu_sse.h" />
     <ClInclude Include="..\src\cpu\core_long\opcodes.h" />
     <ClInclude Include="..\src\cpu\core_long\run.h" />

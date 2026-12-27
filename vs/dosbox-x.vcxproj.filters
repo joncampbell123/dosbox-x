@@ -2823,6 +2823,15 @@
     <ClInclude Include="..\src\cpu\core_long\arith.h">
       <Filter>Sources\cpu\core_long</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\dyn.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\dyn_emit.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\cpu\core_long\dyn_translate.h">
+      <Filter>Sources\cpu\core_long</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\cpu\core_long\fpu_sse.h">
       <Filter>Sources\cpu\core_long</Filter>
     </ClInclude>

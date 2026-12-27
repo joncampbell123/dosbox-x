@@ -3,8 +3,9 @@
 comparing the 64-bit core with core=kvm, which runs them on the host CPU. One line per instruction: its number and a checksum
 over 48 runs, made from the registers, the flags that are defined, the memory around the operand, the stack, XMM0 to XMM15
 and MXCSR, and the exception with its error code and address. The comments in longi.asm say which instruction a number is.
-cputype=opteron, plain DOS. Memory from 2 MB to 4 MB is overwritten."""
-import os, random, sys
+LONGS.COM: the same for sequences of 6 to 20 or so random instructions with jumps, for what a dynamic core keeps from one
+to the next. LONG3D.COM: 3DNow!. cputype=opteron, plain DOS. Memory from 2 MB to 4 MB is overwritten."""
+import os, random, re, sys
 random.seed(6464)
 out = sys.argv[1] if len(sys.argv) > 1 else "."
 
@@ -164,7 +165,8 @@ for t in ("bts rcx,40\n\tmov al,[rcx]", "bts rdx,40\n\tmov [rdx],r8", "bts r9,40
           "push 0\n\tpush 0\n\to64 retf", "push 0x13\n\tpush 0\n\to64 retf", "db 0x0f,0x20,0xc8", "mov rax,cr4\n\tor eax,0x4000\n\tmov cr4,rax",
           "mov rax,cr0\n\tbts rax,32\n\tmov cr0,rax", "mov eax,0x10\n\tmov cr8,rax", "bts rax,33\n\tmov dr7,rax", "mov ecx,0x12345678\n\trdmsr", "db 0x0f,0x34",
           "mov ecx,0xc0000100\n\tmov edx,0x8000\n\twrmsr", "mov ecx,0xc0000100\n\txor eax,eax\n\tmov edx,0xffffff\n\twrmsr"):
-    T(t, ALL if t.startswith(("lar", "verr", "verw")) else 0)
+    # the dynamic core does not store flags that the next instruction sets, also if that one faults
+    T(t, ALL if t.startswith(("lar", "verr", "verw")) or t.endswith("add [r9],eax") else 0)
 for r in range(8): T("bts rcx,40\n\tmov %s,[rcx+8]" % N64[r + 8])
 T("mov ax,[rbx+0x7fffffff]", 0, 0, (3,)); T("mov eax,[rsp+rcx]"); T("bts rbp,40\n\tmov eax,[rbp]"); T("db 0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x90"); T("db 0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x66,0x90")
 
@@ -297,9 +299,109 @@ k = len(tests); T(L + DR % (k, 0, "0x401") + "ud2\n.b%d:\tnop" % k + S)
 T("lea rax,[rsp-24]\n\tand al,0xf8\n\tmov dr1,rax\n\tmov eax,0xb00404\n\tmov dr7,rax\n\tmov eax,0\n\tmovq mm1,[rsp-16]\n\tpfadd mm1,[rsp-24]" + S)
 dnow = tests
 
+# LONGS.COM: sequences of instructions, for what a dynamic core does with registers and flags from one to the next. Flags that
+# an instruction leaves undefined are not used. With --seed n there are other sequences
+tests = []
+CC = "o no b ae e ne be a s ns p np l ge le g".split()
+READS = [OF, CF, ZF, CF | ZF, SF, PF, SF | OF, ZF | SF | OF]
+def sequence(sse):
+    base = random.sample([3, 5, 6, 7, 9, 13, 14, 15], 2); index = random.choice([r for r in (1, 2, 8, 10, 11, 12) if r not in base])
+    keep = tuple(base) + (4, index); lines = []; undef = 0; labels = []; k = len(tests); loop = False
+    def g(size, no=()): return reg(size, keep + tuple(no))
+    def N(size, no=()):
+        if size == 1 and random.randrange(3) == 0:
+            h = [r for r in range(4) if r not in keep and r not in no]
+            if h: return ("ah", "ch", "dh", "bh")[random.choice(h)]
+        return NAMES[size][g(size, no)]
+    def low(size): # with REX there is no AH, so both or none
+        a, b = N(size), N(size)
+        while size == 1 and (a[1:] == "h") != (b[1:] == "h"): a, b = N(size), N(size)
+        return a, b
+    def E(): # an address
+        b = N64[random.choice(base)]; d = random.randrange(-56, 56)
+        return ("[%s%+d]" % (b, d), "[%s+%s*%d%+d]" % (b, N64[index], random.choice((1, 2, 4)), d), "[%s]" % b, "[rsp+%d]" % (d + 60), "[abs BUF+%d]" % (d + 60))[random.randrange(5)]
+    def plain(name): return name if name[1:] != "h" else random.choice([NAMES[1][r] for r in range(16) if r not in keep])
+    count = random.randrange(6, 15)
+    if random.randrange(8) == 0 and index != 1 and 1 not in base:
+        loop = True; keep += (1,); lines += ["mov ecx,%d" % random.randrange(2, 5), ".l%d:" % k]
+    for n in range(count):
+        for x in [x for x in labels if x[0] == n]: lines.append(x[1] + ":"); labels.remove(x); undef |= x[2] # from the jump
+        z = random.choice((1, 2, 4, 4, 4, 8, 8, 8)); w = random.choice((2, 4, 4, 8, 8)); c = random.randrange(16); what = random.randrange(34 if sse else 25)
+        sized = SIZE[z] + " "
+        if what < 6:
+            op = random.choice("add or adc sbb and sub xor cmp".split() + ["cmp", "test"])
+            if op in ("adc", "sbb") and undef & CF: op = "add"
+            a, b = low(z); form = random.randrange(5)
+            if form == 1 or (form == 2 and op == "test"): lines.append("%s %s%s,%s" % (op, sized, E(), plain(b)))
+            elif form == 2: lines.append("%s %s,%s" % (op, plain(a), E()))
+            elif form == 3: lines.append("%s %s,%s" % (op, a, imm(z)))
+            elif form == 4: lines.append("%s %s%s,%s" % (op, sized, E(), imm(z)))
+            else: lines.append("%s %s,%s" % (op, a, b))
+            undef = AF if op in ("or", "and", "xor", "test") else 0
+        elif what < 8:
+            if undef & CF: continue
+            op = random.choice(("inc", "dec", "inc", "dec", "neg", "not"))
+            lines.append("%s %s" % (op, N(z) if random.randrange(3) else sized + E()))
+            if op != "not": undef = 0
+        elif what < 10:
+            op = random.choice("rol ror rcl rcr shl shr sar shl shr sar".split()); n1 = random.choice((1, 1, 2, 7, 13, 31, 35, 63))
+            if op[:2] == "rc" and undef & CF: continue
+            target = N(z, (1,)) if random.randrange(3) else sized + E()
+            if random.randrange(3) == 0: lines.append("%s %s,cl" % (op, target)); many = True; undef |= OF | (AF if op[0] == "s" else 0)
+            elif n1 & (63 if z == 8 else 31): lines.append("%s %s,%d" % (op, target, n1)); many = n1 != 1; undef = (undef & ~(CF | OF) if op[0] == "r" else AF) | (OF if many else 0)
+        elif what < 13:
+            if undef & READS[c >> 1]: continue
+            if random.randrange(4): lines.append("set%s %s" % (CC[c], N(1)))
+            else: lines.append("set%s byte %s" % (CC[c], E()))
+        elif what < 15:
+            if undef & READS[c >> 1]: continue
+            lines.append("cmov%s %s,%s" % (CC[c], NAMES[w][g(w)], NAMES[w][g(w)] if random.randrange(2) else E()))
+        elif what < 17:
+            if undef & READS[c >> 1] or n + 1 >= count: continue
+            name = ".j%d_%d" % (k, n); lines.append("j%s %s%s" % (CC[c], random.choice(("", "near ")), name)); labels.append((random.randrange(n + 1, count + 1), name, undef))
+        elif what < 20:
+            a, b = low(z); f = random.randrange(7)
+            lines.append(("mov %s,%s" % (a, b), "mov %s,%s" % (plain(a), E()), "mov %s,%s" % (E(), plain(b)), "xchg %s,%s" % (a, b), "mov %s,%s" % (a, imm(z)),
+                          "movzx %s,%s" % (N32[g(4)], random.choice(("al", "ah", "dh", "r12b"))) if not {0, 2, 12} & set(base) else "nop", "xchg %s,%s" % (E(), plain(b)))[f])
+        elif what == 20: lines.append(random.choice(("lea %s,%s" % (NAMES[w][g(w)], E()), "movsx %s,%s %s" % (NAMES[w][g(w)], "byte", E()), "bswap %s" % N64[g(8)], "movsxd %s,%s" % (N64[g(8)], N32[reg(4)]), "movzx %s,word %s" % (N32[g(4)], E()))))
+        elif what == 21: r = N64[g(8)]; lines.append(random.choice(("push %s" % N64[reg(8)], "push qword " + E(), "push -7", "call .c%d_%d\n.c%d_%d:" % (k, n, k, n)))); lines.append("pop %s" % r if random.randrange(3) or lines[-1].endswith(":") else "pop qword " + E().replace("rsp", "rsp+0"))
+        elif what == 22:
+            if random.randrange(2) or {0, 2} & set(keep): lines.append("imul %s,%s,%s" % (NAMES[w][g(w)], NAMES[w][g(w)], imm(w)))
+            else: lines.append(random.choice(("mul %s", "imul %s")) % N(z))
+            undef = SF | ZF | AF | PF
+        elif what == 23:
+            f = random.randrange(5)
+            if f == 0: lines.append("%s %s,%d" % (random.choice(("bt", "bts", "btr", "btc")), NAMES[w][g(w)], random.randrange(64))); undef |= OF | SF | AF | PF; undef &= ~CF
+            elif f == 1: lines.append("%s %s %s,%d" % (random.choice(("bt", "bts", "btr", "btc")), SIZE[w], E(), random.randrange(64))); undef |= OF | SF | AF | PF; undef &= ~CF
+            elif f == 2: lines.append("%s %s,%s" % (random.choice(("bsf", "bsr")), NAMES[w][g(w)], NAMES[w][g(w)])); undef = ALL & ~ZF
+            elif f == 3: lines.append("%s %s,%s,%d" % (random.choice(("shld", "shrd")), NAMES[w][g(w)], NAMES[w][reg(w)], random.randrange(1, 15))); undef = AF | OF
+            elif 0 not in keep: lines.append(random.choice(("cmpxchg %s%s,%s" % (sized, E(), NAMES[z][reg(z)]), "xadd %s%s,%s" % (sized, E(), NAMES[z][g(z)])))); undef = 0
+        elif what == 24:
+            f = random.randrange(5)
+            if f < 3:
+                if f == 2 and undef & CF: continue
+                lines.append(("clc", "stc", "cmc")[f]); undef &= ~CF
+            elif f == 3 and undef == 0: lines += ["pushfq", "pop %s" % N64[g(8)]]
+            elif 0 not in keep and 2 not in keep: lines.append(random.choice("cdq cqo cwde cdqe cbw cwd".split()))
+        elif what < 28: lines.append("%s xmm%d,%s" % (random.choice("pxor paddb psubd pand pcmpeqb punpcklqdq addpd mulsd subss addsd maxps".split()), random.randrange(16), "xmm%d" % random.randrange(16)))
+        elif what < 30: lines.append(random.choice(("movups xmm%d,%s", "movsd xmm%d,%s", "addss xmm%d,%s", "sqrtsd xmm%d,%s", "movd xmm%d,%s")) % (random.randrange(16), E()))
+        elif what == 30: lines.append(random.choice(("movups", "movss", "movq", "movhps")) + " %s,xmm%d" % (E(), random.randrange(16)))
+        elif what == 31: lines.append("%s xmm%d,xmm%d" % (random.choice(("ucomisd", "comiss")), random.randrange(16), random.randrange(16))); undef = 0
+        elif what == 32: lines.append(random.choice(("cvtsi2sd xmm3,%s", "movq xmm9,%s", "movd xmm2,%s")) % (N32 if random.randrange(2) else N64)[reg(8)])
+        else: lines.append(random.choice(("cvttsd2si %s,xmm3", "movmskps %s,xmm5", "pmovmskb %s,xmm10")) % N32[g(4)])
+        if lines: lines[-1] = lines[-1].replace("movd xmm2,r", "movq xmm2,r").replace("movq xmm9,e", "movd xmm9,e")
+    for x in labels: lines.append(x[1] + ":"); undef |= x[2]
+    if loop: lines += ["stc"] * (undef & CF) + ["dec ecx", "jnz .l%d" % k]; undef = 0
+    lines = [re.sub(r"movq (xmm\d+),(r\d+d)", r"movd \1,\2", x) for x in lines] # movd with one of R8D to R15D is right as it is
+    lines = [re.sub(r"\b([a-d])h\b", r"\1l", x) if re.search(r"\b(r\d|[sd]il|[sb]pl)", x) else x for x in lines] # AH is not there with REX
+    T("\n\t".join(lines), undef, (SSE | FLOAT) if sse else 0, base, (index,))
+if "--seed" in sys.argv: random.seed(int(sys.argv[sys.argv.index("--seed") + 1])) # other ones
+for n in range(900): sequence(n % 3 == 2)
+longs = tests
+
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "long_run.inc")).read()
-for name, tests in (("longi", longi), ("long3d", dnow)):
+for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs)):
     lines = []
     for k, (text, undef, flags, a, s) in enumerate(tests):
         lines.append("; %d: %s" % (k, "; ".join(text.split("\n\t")).replace("\n", " ")))

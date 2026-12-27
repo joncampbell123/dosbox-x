@@ -421,14 +421,17 @@ static bool KVM_ApplyMapChanges(void) {
 	KVM_Slot run = {0,0,0,NULL,false,false};
 	/* Above the first MB: a page whose handler is not known yet (MEM_PageHandlerKnown()) is not
 	 * looked up, which would ask every device about it and makes the first build of all 4GB
-	 * slow; it is MMIO until the guest touches it (see KVM_HandleMMIO()). Most of the rest is one
+	 * slow; it is MMIO until the guest touches it (see KVM_HandleMMIO()). Not so for RAM, where it is
+	 * a page that had translated code when the state was saved that is now loaded: the guest may only
+	 * run code there, which is no MMIO access, and each instruction would be emulated. Most of the rest is one
 	 * handler that has no memory behind it (nothing there, or a device that is all I/O): a page
 	 * whose handler is the last one seen that is not readable is not looked at further. */
 	PageHandler *no_memory = NULL;
+	const Bitu ram = MEM_TotalPages();
 	for (Bitu page = lo;page <= hi;page++) {
 		if (page >= LINK_START && page < 0x100000u) {
 			const uint64_t bit = (uint64_t)1u << (page & 63u);
-			if (!MEM_PageHandlerKnown(page)) {
+			if (page >= ram && !MEM_PageHandlerKnown(page)) {
 				kvm_mem.deferred[page >> 6u] |= bit;
 				if (run.pages != 0) runs.push_back(run);
 				run.pages = 0;

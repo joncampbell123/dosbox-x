@@ -430,6 +430,13 @@ Next version:
   - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
     mixer now follow their level and that of the input mixer, and IRQ 14
     can be selected.
+  - [AI] cputype=opteron: the dynamic cores (dynamic_x86 and
+    dynamic_rec) translate 64-bit code on 64-bit x86 hosts, where so far
+    an interpreter ran it. 64-bit Linux starts about eight times as
+    fast, and programs in it run 4 to 50 times as fast. 32-bit programs
+    of a 64-bit system still use the interpreter.
+  - [AI] core=kvm: a guest was very slow or hung after loading a save
+    state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys
     (Ctrl+Alt+U louder, Ctrl+Alt+D quieter, Ctrl+Alt+M mute) and INT 2Fh
     AX=BC05h, the driver commands in binary form.

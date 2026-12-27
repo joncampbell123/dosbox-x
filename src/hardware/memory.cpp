@@ -2909,7 +2909,10 @@ void physdev_writeb(const PhysPt64 addr,const uint8_t val) {
 		*((uint8_t*)(ph->GetHostReadPt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 	}
 	else {
-		if (pagenum >= TLB_SIZE) return; /* above 4GB there is only RAM */
+		if (pagenum >= TLB_SIZE) { /* above 4GB there is only RAM, or RAM with translated code. That handler looks at the offset only */
+			if (ph->flags & PFLAG_HASCODE) ph->writeb((PhysPt)addr,val);
+			return;
+		}
 
 		/* This hack is necessary because of the weird way that CPU linear addresses
 		 * make their way down to the hardware read/write callbacks */
@@ -2929,7 +2932,10 @@ void physdev_writew(const PhysPt64 addr,const uint16_t val) {
 			*((uint16_t*)(ph->GetHostWritePt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 		}
 		else {
-			if (pagenum >= TLB_SIZE) return; /* above 4GB there is only RAM */
+			if (pagenum >= TLB_SIZE) { /* above 4GB there is only RAM, or RAM with translated code. That handler looks at the offset only */
+				if (ph->flags & PFLAG_HASCODE) ph->writew((PhysPt)addr,val);
+				return;
+			}
 
 			/* This hack is necessary because of the weird way that CPU linear addresses
 			 * make their way down to the hardware read/write callbacks */
@@ -2954,7 +2960,10 @@ void physdev_writed(const PhysPt64 addr,const uint32_t val) {
 			*((uint32_t*)(ph->GetHostWritePt(pagenum)+((unsigned int)addr&0xFFFu))) = val;
 		}
 		else {
-			if (pagenum >= TLB_SIZE) return; /* above 4GB there is only RAM */
+			if (pagenum >= TLB_SIZE) { /* above 4GB there is only RAM, or RAM with translated code. That handler looks at the offset only */
+				if (ph->flags & PFLAG_HASCODE) ph->writed((PhysPt)addr,val);
+				return;
+			}
 
 			/* This hack is necessary because of the weird way that CPU linear addresses
 			 * make their way down to the hardware read/write callbacks */

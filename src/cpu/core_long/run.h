@@ -34,6 +34,12 @@ inline void Step() {
 	if (!Execute()) cpu_long.rip = NextIP();
 }
 
+#if LONG_DYNAMIC
+}
+#include "dyn.h"
+namespace {
+#endif
+
 /* cpu_long counts, also if something else than this core changed it */
 void Enter_() {
 	FillFlags(); /* no lazy flags of the 32-bit cores */
@@ -50,6 +56,7 @@ void Enter_() {
 		m.new_state = false;
 		FindMSRs();
 		FlushTLB();
+		DynReset(); /* the memory can be another one */
 		UpdateWatch();
 		m.cr3_low = ~(uint64_t)0u;
 	}
@@ -82,6 +89,7 @@ void Leave_() {
 Bits CPU_Core_Long_Run(void) {
 	if (!cpu_long.active) {
 		/* the guest left long mode, or the CPU was reset */
+		DynReset();
 		if (cpudecoder == &CPU_Core_Long_Run) cpudecoder = CPU_LongOuterCore();
 		return CBRET_NONE;
 	}
@@ -111,6 +119,10 @@ Bits CPU_Core_Long_Run(void) {
 	m.debug_stop = false;
 	m.debugger = DEBUG_NeedsEmulatedCore();
 #endif
+#if LONG_DYNAMIC
+	const bool dynamic = cpudecoder == &CPU_Core_Long_Run && DynSelected() && DynInit();
+	if (!dynamic) DynReset();
+#endif
 	for (;;) {
 		try {
 #if C_DEBUG
@@ -123,6 +135,15 @@ Bits CPU_Core_Long_Run(void) {
 					Step();
 					if (m.debug_stop) { Leave_(); return (Bits)debugCallback; }
 				}
+			}
+			else
+#endif
+#if LONG_DYNAMIC
+			if (dynamic) {
+				DynRun();
+#if C_DEBUG && !C_HEAVY_DEBUG
+				if (GCC_UNLIKELY(m.debug_stop)) { Leave_(); return (Bits)debugCallback; }
+#endif
 			}
 			else
 #endif

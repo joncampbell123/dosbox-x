@@ -16,7 +16,8 @@
  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-/* The CPU in long mode (cputype=opteron), interpreted: 64-bit code, and the 16-bit and 32-bit code of compatibility mode.
+/* The CPU in long mode (cputype=opteron): 64-bit code, and the 16-bit and 32-bit code of compatibility mode. This is an
+ * interpreter. With a dynamic core on an x86-64 host core_long/dyn.h translates 64-bit code and uses it for the rest.
  *
  * While the guest is in long mode, cpu_long (cpu_state.h) has the registers, segments and tables, and cpudecoder is
  * CPU_Core_Long_Run() instead of the core that the settings select. That core is back when the guest leaves long mode, so
@@ -31,7 +32,37 @@
  * change a register. The arithmetic flags are lazy: the result, the carries out of each bit, and the auxiliary carry. */
 
 #include <algorithm>
+#include <assert.h>
+#include <errno.h>
 #include <string.h>
+
+#include "config.h"
+
+/* translation instead of interpreting, see core_long/dyn.h */
+#if ((C_DYNAMIC_X86) || (C_DYNREC)) && (defined(__x86_64__) || defined(_M_X64))
+# define LONG_DYNAMIC 1
+#else
+# define LONG_DYNAMIC 0
+#endif
+#if LONG_DYNAMIC
+# include <exception>
+# if defined(_MSC_VER)
+#  include <intrin.h>
+# else
+#  include <cpuid.h>
+# endif
+# include <xmmintrin.h>
+# if defined(WIN32)
+#  include <windows.h>
+# endif
+# if (C_HAVE_MPROTECT)
+#  include <sys/mman.h>
+#  include <limits.h>
+#  ifndef PAGESIZE
+#   define PAGESIZE 4096
+#  endif
+# endif
+#endif
 
 #include "dosbox.h"
 #include "callback.h"
@@ -171,6 +202,32 @@ struct {
 	CPU_Decoder	*outer;			/* the core that the settings select */
 } m;
 
+#if LONG_DYNAMIC
+/* the translated code and what calls it, see core_long/dyn.h */
+struct {
+	uint32_t	gen;			/* bits 0 to 2: DynMode(), the others count up when dyn_jump[] is not valid any more */
+	uint8_t		of;			/* OF while translated code runs */
+	bool		changed;		/* blocks were discarded */
+	bool		fault;			/* LongFault */
+	uint8_t		fault_vector;
+	uint32_t	fault_error;
+	uint32_t	host_mxcsr;
+	uint8_t		*pointer;		/* where the operand is, from DynSlow() */
+	uint64_t	temp;
+	uint64_t	link;			/* the DynLink that the block was left by */
+	uint64_t	code;			/* the start of the cache */
+	struct DynBlock *block;			/* that DynFind() found */
+	std::exception_ptr other;		/* any other exception */
+} dyn;
+void DynForgetJumps();
+void DynMapChanged(MEM_MapChangeKind kind,Bitu page,Bitu pages);
+void DynReset();
+#else
+inline void DynForgetJumps() { }
+inline void DynMapChanged(MEM_MapChangeKind,Bitu,Bitu) { }
+inline void DynReset() { }
+#endif
+
 inline uint64_t *R() { return cpu_long.reg; }
 
 template <typename T> struct SignedOf;
@@ -274,12 +331,17 @@ void FlushTLB() {
 		tlb.gen = (uint64_t)1u << 52u;
 	}
 	memset(tlb.large,0,sizeof(tlb.large));
+	DynForgetJumps();
 }
-void MapChanged(MEM_MapChangeKind,Bitu,Bitu) { FlushTLB(); }
+void MapChanged(MEM_MapChangeKind kind,Bitu page,Bitu pages) {
+	FlushTLB();
+	DynMapChanged(kind,page,pages);
+}
 
 inline unsigned int LargeHash(const uint64_t la) { return (unsigned int)((la >> 21u) ^ (la >> 33u)) & 0xFFFu; }
 
 void InvalidatePage(const uint64_t la) {
+	DynForgetJumps();
 	const unsigned int h = LargeHash(la);
 	const bool large = (tlb.large[h >> 6u] >> (h & 63u)) & 1u;
 	const uint64_t tag = (la >> 12u) | tlb.gen;
