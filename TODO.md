@@ -2041,11 +2041,21 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
 
 # Pro AudioSpectrum emulation
 
-- [ ] Built-in MS-DOS driver (user, 2026-12-26): when sbtype= is one of the Pro AudioSpectrum cards (pas, pasplus, pas16;
-  src/hardware/pas.cpp) and a new setting in [sblaster] asks for it, emulate the card's DOS device driver, MVSOUND.SYS.
-  As the user understands it, DOS games need that driver to work with these cards. Test setup of the user:
-  ~/emu/dostest/box/doom, where the copy of DOOM in DOOM19S is set to the Pro AudioSpectrum (read only, copy it to
-  scratch).
+- [x] Built-in MS-DOS driver (user, 2026-12-26): `src/hardware/pasdrv.cpp`, `[sblaster]` `pas driver` = auto (on with
+  sbtype=pas, pasplus, pas16), `pas irq` and `pas dma`. INT 2Fh AH=BCh, state table, function table, device MVPROAS with
+  the command language. Test: `src/tools/pastest`, compared with MVSOUND.SYS 3.15 and 3.24. Without a driver the user's
+  DOOM (DOOM19S) has music but no sound effects, with it both, as loud as with sbtype=sb16. Also checked: Heretic, Duke
+  Nukem 3D ("MVSOUND.SYS not loaded." without it), Inca (device commands), DOS boxes of Windows 3.1 in standard and
+  enhanced mode, save states, guest MS-DOS 3.3 with the real driver.
+  - Mixer select 0 is the output mixer and 40h the input mixer (78Bh data bit 5). Media Vision's C header COMMON.H has it
+    the other way round, the assembler headers, MVSOUND.SYS 3.15 and the Windows NT driver agree on this.
+  - A level of 50% is half the amplitude, not half the steps of the chip as with MVSOUND.SYS: Inca sets three controls in
+    a row to 88%, 55% and 50%, about -68 dB with the attenuation tables of pas.cpp. With the real driver it is nearly
+    silent here. So those tables (from 86Box) may fall too fast, a measurement on a real card would tell.
+- [ ] Pro AudioSpectrum leftovers: the volume keys (Ctrl+Alt+U/D/M) and INT 2Fh AX=BC05h of the DOS driver are not there.
+  The card itself (pas.cpp) is not in save states, only the DOS driver. FM music on `pas` and `pasplus` is about 9 dB
+  louder than on `pas16` and `sb16` in DOOM (FM scale 8230 instead of 32767 in PAS_ApplyMixer(), 7f7f3de92), with and
+  without a driver. MVSOUND.SYS 3.24 oddities in the emulation: see `src/tools/pastest/README.md`.
 
 # Sound Blaster 16 emulation
 
