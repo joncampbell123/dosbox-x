@@ -33,6 +33,7 @@
 #include "fpu.h"
 #include "fpu_float80.h"
 #include "fpu_helpers.h"
+#include "fpu_soft80.h"
 #include "logging.h"
 #include "mem.h"
 #include "pic.h"
@@ -60,6 +61,22 @@ static void fpu_GetRegister80(int reg, FPU_Reg_80& value)
         source.raw = fpu.regs[reg].raw;
         float80::convertFrom(value, source);
     }
+#endif
+}
+
+void FPU_GetRegister80(int reg, FPU_Reg_80& value)
+{
+    fpu_GetRegister80(reg, value);
+}
+
+void FPU_SetPrecision(const char* setting)
+{
+#ifdef FPU_HOST_DOUBLE
+    // auto is double
+    fpu_detail::extended_precision = !strcmp(setting, "extended");
+    LOG(LOG_FPU, LOG_DEBUG)("x87 arithmetic: %s", fpu_detail::extended_precision ? "80-bit, in software" : "64-bit, by the host");
+#else
+    (void)setting; // the host has 80 bits
 #endif
 }
 
@@ -93,17 +110,48 @@ void fpu_Push(const FPU_Reg_80& input)
     fpu.regvalid[TOP] = true;
 #ifndef HAS_LONG_DOUBLE
     fpu.use80[TOP] = true;
-    fpu.regs[TOP].v = float80::convertToDouble(val);
 #endif
 }
 
-#if !defined(HAS_LONG_DOUBLE) && !C_FPU_X86
-/* Without an x87 long double the registers hold a host double (use80 false, as the arithmetic
- * leaves its results) or an 80-bit value. A load whose value the double holds exactly and that
+#ifdef FPU_HOST_DOUBLE
+/* The register as a double in regs[], for a calculation with the host's doubles */
+static inline void fpu_NeedDouble(int reg)
+{
+    if (fpu.use80[reg]) fpu.regs[reg].v = float80::convertToDouble(fpu.regs_80[reg]);
+}
+
+static inline void fpu_SetRegister80(int reg, soft80::Value value)
+{
+    fpu.regs_80[reg].raw.l = value.m;
+    fpu.regs_80[reg].raw.h = value.se;
+    fpu.use80[reg] = true;
+}
+
+/* A result of the 80-bit arithmetic in software. An operation that is invalid and not masked changes nothing */
+static void fpu_SetResult80(int reg, const soft80::Result& result)
+{
+    fpu.sw.reg |= result.exceptions;
+    fpu.sw.C1 = result.c1;
+    if (result.exceptions & ~fpu.cw.reg & FPU_EX_INVALID) return;
+    fpu_SetRegister80(reg, result.v);
+}
+
+static void fpu_Remainder80(bool nearest)
+{
+    const auto result = soft80::remainder(fpu_detail::SoftValue(TOP), fpu_detail::SoftValue(STV(1)), nearest, fpu.cw.reg);
+    fpu.sw.reg |= result.exceptions;
+    fpu.sw.C0 = (result.quotient & 4) != 0;
+    fpu.sw.C3 = (result.quotient & 2) != 0;
+    fpu.sw.C1 = (result.quotient & 1) != 0;
+    fpu.sw.C2 = result.partial;
+    fpu_SetRegister80(TOP, result.v);
+}
+
+/* The registers hold a host double (use80 false, as the arithmetic with doubles leaves its results) or an 80-bit
+ * value. A load whose value the double holds exactly and that
  * raises nothing (a finite normal or zero float or double, a 16- or 32-bit integer) pushes the
  * double without the 80-bit conversion; false when the push overflows the stack (then the full
  * path). */
-#define FPU_FAST_DOUBLE_LOADS 1
 static bool fpu_PushExactDouble(double v)
 {
     const auto top = (TOP - 1) & 7;
@@ -187,6 +235,7 @@ void FPU_F2XM1()
   #ifdef HAS_LONG_DOUBLE
     fpu.regs_80[TOP].v = std::expm1(fpu.regs_80[TOP].v * std::log(2.0L));
   #else
+    fpu_NeedDouble(TOP);
     fpu.use80[TOP] = false;
     fpu.regs[TOP].v = std::expm1(fpu.regs[TOP].v * std::log(2.0));
   #endif
@@ -222,8 +271,14 @@ ordinary:
  #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v + fpu.regs_80[op2].v);
  #else
-    fpu.use80[op1] = false;
-    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v + fpu.regs[op2].v);
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(op1, soft80::add(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
+    } else {
+        fpu_NeedDouble(op1);
+        fpu_NeedDouble(op2);
+        fpu.use80[op1] = false;
+        FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v + fpu.regs[op2].v);
+    }
  #endif
 #endif
     if (fpu_detail::CheckException()) return;
@@ -403,6 +458,7 @@ void FPU_FCOS()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::cos(input);
  #else
+    fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
         fpu.sw.C2 = 1;
@@ -455,8 +511,14 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v / fpu.regs_80[op2].v);
   #else
-    fpu.use80[op1] = false;
-    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v / fpu.regs[op2].v);
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(op1, soft80::div(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
+    } else {
+        fpu_NeedDouble(op1);
+        fpu_NeedDouble(op2);
+        fpu.use80[op1] = false;
+        FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v / fpu.regs[op2].v);
+    }
   #endif
 #endif
     if (fpu_detail::CheckException()) return;
@@ -503,8 +565,14 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op2].v / fpu.regs_80[op1].v);
   #else
-    fpu.use80[op1] = false;
-    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op2].v / fpu.regs[op1].v);
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(op1, soft80::div(fpu_detail::SoftValue(op2), fpu_detail::SoftValue(op1), fpu.cw.reg));
+    } else {
+        fpu_NeedDouble(op1);
+        fpu_NeedDouble(op2);
+        fpu.use80[op1] = false;
+        FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op2].v / fpu.regs[op1].v);
+    }
   #endif
 #endif
     if (fpu_detail::CheckException()) return;
@@ -534,7 +602,7 @@ void FPU_FINIT()
 void FPU_FLD(int src)
 {
     fpu.sw.C1 = 0;
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     // a register held as a double: push the double (the full path converts it to 80 bits and back)
     if (fpu.regvalid[src] && !fpu.use80[src] && fpu_PushExactDouble(fpu.regs[src].v)) return;
 #endif
@@ -550,7 +618,7 @@ void FPU_FLD_F32_V(uint32_t raw)
     FPU_Reg_32 val;
     val.raw = raw;
     fpu.sw.C1 = 0;
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     if ((std::isnormal(val.v) || val.v == 0.0f) && fpu_PushExactDouble(val.v)) return;
 #endif
     fpu_PushReal(val);
@@ -573,6 +641,11 @@ void FPU_FLD_F32_EA_V(uint32_t raw)
     fpu.use80[8] = false;
 #if C_FPU_X86
     float80::convertFrom(fpu.regs_80[8], val); // the C_FPU_X86 core computes from the 80-bit copy
+#else
+    if (IsSNaN(val)) { // stays signaling, for the choice between two NaNs
+        float80::convertFrom(fpu.regs_80[8], val);
+        fpu.use80[8] = true;
+    }
 #endif
 #endif
     if (IsSNaN(val)) {
@@ -590,7 +663,7 @@ void FPU_FLD_F64(PhysPt addr)
     FPU_Reg_64 val;
     val.raw = mem_readq(addr);
     fpu.sw.C1 = 0;
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     if ((std::isnormal(val.v) || val.v == 0.0) && fpu_PushExactDouble(val.v)) return;
 #endif
     fpu_PushReal(val);
@@ -630,7 +703,7 @@ void FPU_FLD_I16_V(uint32_t raw)
 {
     FPU_Reg_80 val;
     int64_t integer = static_cast<int16_t>(static_cast<uint16_t>(raw));
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     if (fpu_PushExactDouble(static_cast<double>(integer))) {
         fpu.sw.C1 = 0;
         return;
@@ -649,13 +722,12 @@ void FPU_FLD_I16_EA_V(uint32_t raw)
 {
     int64_t integer = static_cast<int16_t>(static_cast<uint16_t>(raw));
     fpu.ea_denormal = false;
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     fpu.regs[8].v = static_cast<double>(integer);
     fpu.use80[8] = false;
 #else
     float80::convertFrom(fpu.regs_80[8], integer);
 #ifndef HAS_LONG_DOUBLE
-    fpu.regs[8].v = float80::convertToDouble(fpu.regs_80[8]);
     fpu.use80[8] = true;
 #endif
 #endif
@@ -669,7 +741,7 @@ void FPU_FLD_I32_V(uint32_t raw)
 {
     FPU_Reg_80 val;
     int64_t integer = static_cast<int32_t>(raw);
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     if (fpu_PushExactDouble(static_cast<double>(integer))) {
         fpu.sw.C1 = 0;
         return;
@@ -688,13 +760,12 @@ void FPU_FLD_I32_EA_V(uint32_t raw)
 {
     int64_t integer = static_cast<int32_t>(raw);
     fpu.ea_denormal = false;
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     fpu.regs[8].v = static_cast<double>(integer);
     fpu.use80[8] = false;
 #else
     float80::convertFrom(fpu.regs_80[8], integer);
 #ifndef HAS_LONG_DOUBLE
-    fpu.regs[8].v = float80::convertToDouble(fpu.regs_80[8]);
     fpu.use80[8] = true;
 #endif
 #endif
@@ -719,7 +790,6 @@ void FPU_FLD_I64_EA(PhysPt addr)
     fpu.ea_denormal = false;
     float80::convertFrom(fpu.regs_80[8], integer);
 #ifndef HAS_LONG_DOUBLE
-    fpu.regs[8].v = float80::convertToDouble(fpu.regs_80[8]);
     fpu.use80[8] = true;
 #endif
 }
@@ -948,8 +1018,14 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v * fpu.regs_80[op2].v);
   #else
-    fpu.use80[op1] = false;
-    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v * fpu.regs[op2].v);
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(op1, soft80::mul(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
+    } else {
+        fpu_NeedDouble(op1);
+        fpu_NeedDouble(op2);
+        fpu.use80[op1] = false;
+        FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v * fpu.regs[op2].v);
+    }
   #endif
 #endif
     if (fpu_detail::CheckException()) return;
@@ -988,6 +1064,8 @@ void FPU_FPATAN()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[STV(1)].v = std::atan2(y, x);
   #else
+    fpu_NeedDouble(STV(1));
+    fpu_NeedDouble(TOP);
     const auto y = fpu.regs[STV(1)].v;
     const auto x = fpu.regs[TOP].v;
 
@@ -1064,6 +1142,7 @@ void FPU_FPTAN()
     fpu.regs_80[TOP].v = std::tan(input);
     fpu_Push(one);
   #else
+    fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
         fpu.sw.C2 = 1;
@@ -1112,10 +1191,16 @@ void FPU_FPREM()
                                  fpu.regs_80[STV(1)].v,
                                  fpu_detail::RemainderMode::Truncate);
   #else
-    fpu.use80[TOP] = false;
-    fpu_detail::PartialRemainder(fpu.regs[TOP].v,
-                                 fpu.regs[STV(1)].v,
-                                 fpu_detail::RemainderMode::Truncate);
+    if (fpu_detail::extended_precision) {
+        fpu_Remainder80(false);
+    } else {
+        fpu_NeedDouble(TOP);
+        fpu_NeedDouble(STV(1));
+        fpu.use80[TOP] = false;
+        fpu_detail::PartialRemainder(fpu.regs[TOP].v,
+                                     fpu.regs[STV(1)].v,
+                                     fpu_detail::RemainderMode::Truncate);
+    }
   #endif
 #endif
 
@@ -1153,10 +1238,16 @@ void FPU_FPREM1()
                                  fpu.regs_80[STV(1)].v,
                                  fpu_detail::RemainderMode::Nearest);
   #else
-    fpu.use80[TOP] = false;
-    fpu_detail::PartialRemainder(fpu.regs[TOP].v,
-                                 fpu.regs[STV(1)].v,
-                                 fpu_detail::RemainderMode::Nearest);
+    if (fpu_detail::extended_precision) {
+        fpu_Remainder80(true);
+    } else {
+        fpu_NeedDouble(TOP);
+        fpu_NeedDouble(STV(1));
+        fpu.use80[TOP] = false;
+        fpu_detail::PartialRemainder(fpu.regs[TOP].v,
+                                     fpu.regs[STV(1)].v,
+                                     fpu_detail::RemainderMode::Nearest);
+    }
   #endif
 #endif
 
@@ -1175,6 +1266,14 @@ void FPU_FRNDINT()
     FPUD_ARITH2(frndint);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
+  #ifdef FPU_HOST_DOUBLE
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(TOP, soft80::roundToInteger(fpu_detail::SoftValue(TOP), fpu.cw.reg));
+        (void)fpu_detail::CheckException();
+        return;
+    }
+    fpu_NeedDouble(TOP);
+  #endif
     const auto round_to_integer = [](const auto input) {
         if (!std::isfinite(input)) return input;
 
@@ -1224,7 +1323,6 @@ void FPU_FRSTOR(PhysPt addr, bool op16)
 		fpu.regs_80[STV(i)].raw.l = mem_readq(addr+start);
 		fpu.regs_80[STV(i)].raw.h = mem_readw(addr+start+8);
 #ifndef HAS_LONG_DOUBLE
-        fpu.regs[STV(i)].v = float80::convertToDouble(fpu.regs_80[STV(i)]);
 		fpu.use80[STV(i)] = true;
 #endif
 		start += 10;
@@ -1262,6 +1360,7 @@ void FPU_FSIN()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::sin(input);
   #else
+    fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
         fpu.sw.C2 = 1;
@@ -1324,6 +1423,7 @@ void FPU_FSINCOS()
     fpu.regs_80[TOP].v = sine;
     fpu_Push(cosine);
   #else
+    fpu_NeedDouble(TOP);
     const auto input = fpu.regs[TOP].v;
     if (std::fabs(input) >= X87_TRIG_ARG_LIMIT) {
         fpu.sw.C2 = 1;
@@ -1366,6 +1466,15 @@ void FPU_FSCALE()
     FPUD_REMAINDER(fscale);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
+  #ifdef FPU_HOST_DOUBLE
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(TOP, soft80::scale(fpu_detail::SoftValue(TOP), fpu_detail::SoftValue(STV(1)), fpu.cw.reg));
+        (void)fpu_detail::CheckException();
+        return;
+    }
+    fpu_NeedDouble(TOP);
+    fpu_NeedDouble(STV(1));
+  #endif
     const auto clamp_exponent = [](const auto input) {
         const auto exponent = std::trunc(input);
         const auto max_exponent = static_cast<decltype(exponent)>(
@@ -1417,6 +1526,12 @@ void FPU_FSQRT()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::sqrt(fpu.regs_80[TOP].v);
   #else
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(TOP, soft80::sqrt(fpu_detail::SoftValue(TOP), fpu.cw.reg));
+        (void)fpu_detail::CheckException();
+        return;
+    }
+    fpu_NeedDouble(TOP);
     fpu_detail::ClearHostExceptions();
     fpu.use80[TOP] = false;
     fpu.regs[TOP].v = std::sqrt(fpu.regs[TOP].v);
@@ -1465,7 +1580,7 @@ void FPU_FST_F32(PhysPt addr)
 {
     fpu_detail::StackValid(TOP);
 
-#ifdef FPU_FAST_DOUBLE_LOADS
+#ifdef FPU_HOST_DOUBLE
     /* a double that rounds to nearest into a finite normal float (or is zero): the host
      * conversion (round to nearest even, the host mode is never changed) gives the x87 result;
      * neither overflow nor underflow (tininess) can happen there, only precision */
@@ -1657,8 +1772,14 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v - fpu.regs_80[op2].v);
   #else
-    fpu.use80[op1] = false;
-    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v - fpu.regs[op2].v);
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(op1, soft80::sub(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
+    } else {
+        fpu_NeedDouble(op1);
+        fpu_NeedDouble(op2);
+        fpu.use80[op1] = false;
+        FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op1].v - fpu.regs[op2].v);
+    }
   #endif
 #endif
     if (fpu_detail::CheckException()) return;
@@ -1695,8 +1816,14 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op2].v - fpu.regs_80[op1].v);
   #else
-    fpu.use80[op1] = false;
-    FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op2].v - fpu.regs[op1].v);
+    if (fpu_detail::extended_precision) {
+        fpu_SetResult80(op1, soft80::sub(fpu_detail::SoftValue(op2), fpu_detail::SoftValue(op1), fpu.cw.reg));
+    } else {
+        fpu_NeedDouble(op1);
+        fpu_NeedDouble(op2);
+        fpu.use80[op1] = false;
+        FPU_HOST_OP(fpu.regs[op1].v, fpu.regs[op2].v - fpu.regs[op1].v);
+    }
   #endif
 #endif
     if (fpu_detail::CheckException()) return;
@@ -1832,7 +1959,6 @@ void FPU_FXTRACT()
         float80::convertFrom(value, static_cast<int64_t>(exponent));
         fpu.regs_80[TOP] = value;
 #ifndef HAS_LONG_DOUBLE
-        fpu.regs[TOP].v = float80::convertToDouble(value);
         fpu.use80[TOP] = true;
 #endif
     };
@@ -1846,13 +1972,11 @@ void FPU_FXTRACT()
     significand_value.v = significand;
   #else
     int exponent = 0;
-    const auto significand = std::frexp(fpu.regs[TOP].v, &exponent) * 2;
-    --exponent;
-
-    FPU_Reg_64 significand_64 = {};
-    significand_64.v = significand;
+    soft80::Value significand = {};
+    soft80::extract(fpu_detail::SoftValue(TOP), significand, exponent);
     FPU_Reg_80 significand_value = {};
-    float80::convertFrom(significand_value, significand_64);
+    significand_value.raw.l = significand.m;
+    significand_value.raw.h = significand.se;
   #endif
 
     set_exponent(exponent);
@@ -1916,6 +2040,8 @@ void FPU_FYL2X()
                                      : std::log2(input);
     fpu.regs_80[y].v = multiplier * logarithm;
   #else
+    fpu_NeedDouble(x);
+    fpu_NeedDouble(y);
     const auto input = fpu.regs[x].v;
     const auto multiplier = fpu.regs[y].v;
 
@@ -1969,6 +2095,8 @@ void FPU_FYL2XP1()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[y].v = multiplier * std::log1p(input) / std::log(2.0L);
   #else
+    fpu_NeedDouble(x);
+    fpu_NeedDouble(y);
     const auto input = fpu.regs[x].v;
     const auto multiplier = fpu.regs[y].v;
 
@@ -1991,15 +2119,13 @@ void EnterMMX(void) {
 	fpu.sw.top = 0;
 	FPU_SetTag(0);
 #if !defined(HAS_LONG_DOUBLE)
-	fpu.use80[0] = true;
-	fpu.use80[1] = true;
-	fpu.use80[2] = true;
-	fpu.use80[3] = true;
-	fpu.use80[4] = true;
-	fpu.use80[5] = true;
-	fpu.use80[6] = true;
-	fpu.use80[7] = true;
-	fpu.use80[8] = true;
+	for (int i = 0; i < 8; i++) { /* the MMX registers are the significands of the 80-bit values */
+		if (fpu.use80[i]) continue;
+		FPU_Reg_80 value;
+		fpu_GetRegister80(i, value);
+		fpu.regs_80[i] = value;
+		fpu.use80[i] = true;
+	}
 #endif
 }
 
@@ -2984,7 +3110,6 @@ void CPU_FXRSTOR(PhysPt eaa) {
 #else
         fpu.regs_80[STV(i)].raw.l = mem_readq(eaa+0x020+(i*16));
         fpu.regs_80[STV(i)].raw.h = mem_readw(eaa+0x020+(i*16)+8);
-        fpu.regs[STV(i)].v = float80::convertToDouble(fpu.regs_80[STV(i)]);
 		fpu.use80[STV(i)] = true;
 #endif
 	}
@@ -3027,7 +3152,6 @@ void FPU_SetFullState(const CPU_FullState &state) {
 		memcpy(&fpu.regs_80[reg].raw.l, &state.st[i][0], 8);
 		memcpy(&fpu.regs_80[reg].raw.h, &state.st[i][8], 2);
 #ifndef HAS_LONG_DOUBLE
-		fpu.regs[reg].v = float80::convertToDouble(fpu.regs_80[reg]);
 		fpu.use80[reg] = true;
 #endif
 	}

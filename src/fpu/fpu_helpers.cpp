@@ -125,6 +125,35 @@ void CalculatePartialRemainder(T& dividend, T divisor, RemainderMode mode)
 
 } // namespace
 
+#ifdef FPU_HOST_DOUBLE
+bool extended_precision = false;
+
+soft80::Value SoftValue(int op)
+{
+    if (!fpu.use80[op]) {
+        FPU_Reg_64 source = {};
+        FPU_Reg_80 value = {};
+        source.raw = fpu.regs[op].raw;
+        float80::convertFrom(value, source);
+        return {value.raw.l, value.raw.h};
+    }
+
+    soft80::Value value = {fpu.regs_80[op].raw.l, fpu.regs_80[op].raw.h};
+    if (IsUnsupported(fpu.regs_80[op])) {
+        // only the 8087 and 287 calculate with an unnormal
+        const uint16_t sign = value.se & 0x8000U;
+        auto exponent = value.se & 0x7FFFU;
+        if (value.m == 0) return {0, sign};
+        while (!(value.m >> 63) && exponent > 1) {
+            value.m <<= 1;
+            --exponent;
+        }
+        value.se = static_cast<uint16_t>(sign | ((value.m >> 63) ? exponent : 0));
+    }
+    return value;
+}
+#endif
+
 bool store_stopped = false;
 
 // IRQ 13 was raised for the exception that is pending now. The flags stay set until FNCLEX, and the
@@ -341,6 +370,8 @@ bool RemainderIsDividend(int dividend, int divisor)
 #if C_FPU_X86
     // an underflow if that is not masked, but not on a Pentium MMX
     if (CPU_IsOpteron() && InputIsSubnormal(dividend)) return false;
+#elif defined(FPU_HOST_DOUBLE)
+    if (extended_precision && CPU_IsOpteron() && InputIsSubnormal(dividend)) return false;
 #endif
     return InputIsInfinity(divisor);
 }
@@ -500,6 +531,19 @@ bool Compare(int op1, int op2, bool ordered)
     const auto a = fpu.regs_80[op1].v;
     const auto b = fpu.regs_80[op2].v;
  #else
+    if (extended_precision) {
+        if (has_nan) {
+            if (ordered)
+                fpu.sw.IE = 1;
+            SetComparisonFlags(true, false, false);
+        } else {
+            const auto order = soft80::compare(SoftValue(op1), SoftValue(op2));
+            SetComparisonFlags(false, order == 0, order < 0);
+        }
+        return CheckException();
+    }
+    if (fpu.use80[op1]) fpu.regs[op1].v = float80::convertToDouble(fpu.regs_80[op1]);
+    if (fpu.use80[op2]) fpu.regs[op2].v = float80::convertToDouble(fpu.regs_80[op2]);
     const auto a = fpu.regs[op1].v;
     const auto b = fpu.regs[op2].v;
  #endif

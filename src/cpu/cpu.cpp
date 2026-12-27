@@ -5585,6 +5585,9 @@ public:
 		CPU_fixed_RDTSC_rate = section->Get_int("rdtsc rate");
 
 		const char *fpus = section->Get_string("fpu");
+#if C_FPU
+		FPU_SetPrecision(section->Get_string("fpu precision"));
+#endif
 
 		{
 			size_t o=0;

@@ -1707,6 +1707,7 @@ void DOSBOX_SetupConfigSections(void) {
     const char* pc98rs232cboards[] = { "none", "pc-9861k", "pc-9801-101", nullptr };
     const char* aspectmodes[] = { "false", "true", "0", "1", "yes", "no", "nearest", "bilinear", nullptr };
     const char *vga_ac_mapping_settings[] = { "", "auto", "4x4", "4low", "first16", nullptr };
+    const char* fpu_precision_settings[] = { "auto", "double", "extended", nullptr };
     const char* fpu_settings[] = { "true", "false", "1", "0", "auto", "8087", "287", "387", nullptr };
     const char* sb_recording_sources[] = { "silence", "hiss", "1khz tone", "microphone", nullptr };
     const char* int10usevp[] = { "auto", "true", "false", "1", "0", nullptr };
@@ -3469,6 +3470,17 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("Enable FPU emulation");
     Pstring->Set_values(fpu_settings);
     Pstring->SetBasic(true);
+
+    Pstring = secprop->Add_string("fpu precision",Property::Changeable::Always,"auto");
+    Pstring->Set_values(fpu_precision_settings);
+    Pstring->Set_help("Only for computers whose own FPU has no 80-bit numbers, such as those with an ARM CPU (Apple Silicon Macs,\n"
+            "Raspberry Pi), and 64-bit builds with Visual Studio: how to calculate for the x87 of the guest. On other x86\n"
+            "computers the x87 of the CPU is used, always with 80 bits, and this setting does nothing.\n"
+            "  double: With the 64-bit numbers of the host CPU. Fast, but the last digits of a result can differ from\n"
+            "    a real FPU, and the precision and rounding set by the program are not used. Enough for most games.\n"
+            "  extended: In software with 80 bits, the results of a real FPU, but slower. Sine, tangent, logarithm\n"
+            "    and the like still use 64-bit numbers.\n"
+            "  auto: double.");
 
     Pstring = secprop->Add_string("cpuid string",Property::Changeable::Always,"");
     Pstring->Set_help("If set, changes the string returned by the CPUID instruction. Normally by default the string is 'GenuineIntel'.\n"

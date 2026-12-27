@@ -393,6 +393,9 @@
     <ClCompile Include="..\src\fpu\fpu_float80.cpp">
       <Filter>Sources\fpu</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\fpu\fpu_soft80.cpp">
+      <Filter>Sources\fpu</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\fpu\fpu_helpers.cpp">
       <Filter>Sources\fpu</Filter>
     </ClCompile>
@@ -1963,6 +1966,9 @@
       <Filter>Sources\dos</Filter>
     </ClInclude>
     <ClInclude Include="..\src\fpu\fpu_float80.h">
+      <Filter>Sources\fpu</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\fpu\fpu_soft80.h">
       <Filter>Sources\fpu</Filter>
     </ClInclude>
     <ClInclude Include="..\src\fpu\fpu_helpers.h">

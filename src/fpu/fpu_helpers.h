@@ -4,7 +4,22 @@
 #include <cmath>
 #include <limits>
 
+#include "fpu_soft80.h"
+
+/* The host has no x87 and its long double is not the 80-bit format of one (ARMv8, for example): the registers hold a
+ * double or an 80-bit value (fpu.use80), and the arithmetic uses the host's doubles or, with "fpu precision=extended",
+ * the 80-bit arithmetic in software of fpu_soft80.cpp. */
+#if !defined(HAS_LONG_DOUBLE) && !C_FPU_X86
+#define FPU_HOST_DOUBLE 1
+#endif
+
 namespace fpu_detail {
+
+#ifdef FPU_HOST_DOUBLE
+extern bool extended_precision;
+// register op as an operand of the arithmetic in software
+soft80::Value SoftValue(int op);
+#endif
 
 enum class InputClass {
     Unsupported,
@@ -90,7 +105,7 @@ inline bool StackValid(int pos)
  * register is not zero either. Always false with an 80-bit host format. */
 inline bool InputsOrdinary(int op1, int op2, int nonzero = -1)
 {
-#if !defined(HAS_LONG_DOUBLE) && !C_FPU_X86
+#ifdef FPU_HOST_DOUBLE
     if (!fpu.regvalid[op1] || !fpu.regvalid[op2] || fpu.use80[op1] || fpu.use80[op2]) return false;
     if (op2 == 8 && fpu.ea_denormal) return false;
     const auto ordinary = [](uint64_t raw) {

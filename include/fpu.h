@@ -128,6 +128,10 @@ void FPU_FLDCW(PhysPt addr);
 void FPU_FLDENV(PhysPt addr, bool op16);
 /* the last instruction and operand pointers (FIP, FCS, FDP, FDS, FOP), addr is the start of the environment */
 void FPU_ClearPointers();
+// "fpu precision" of dosbox.conf: only for hosts whose FPU has no 80-bit numbers
+void FPU_SetPrecision(const char* setting);
+// register reg (not relative to TOP) as an 80-bit number
+void FPU_GetRegister80(int reg, FPU_Reg_80& value);
 void FPU_StorePointers(PhysPt addr, bool op16);
 void FPU_LoadPointers(PhysPt addr, bool op16);
 void FPU_FLDL2E();
