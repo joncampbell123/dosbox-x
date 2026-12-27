@@ -356,10 +356,12 @@ src/tools/cputest.
     interpreter. FPTAN, FSINCOS, FXTRACT, FDECSTP, FINCSTP, FBLD, FBSTP and FNSTENV are interpreted. Popped registers are
     not written to memory, so the contents of empty registers differ from the interpreter. Test: LONGX, which also
     showed several differences between fpu.cpp and the CPU, now fixed. Unmasked overflow, underflow and precision
-    exceptions store the result and pop as on the CPU too (2026-12-27; tests LONGU and X87POST). Left there: with CR0.NE
-    the 16-bit and 32-bit cores raise #MF at the instruction that has the exception, the CPU (and the 64-bit code here)
-    at the next x87 instruction that waits, so FNSAVE or FNSTSW can come first there. With CR0.NE clear (IRQ 13, DOS)
-    FPU_FPOP always pops. Hosts without the x86 FPU code do not change the exponent of the result.
+    exceptions store the result and pop as on the CPU too (2026-12-27; tests LONGU and X87POST). #MF with CR0.NE
+    comes at the next x87 or MMX instruction that waits on all cores (2026-12-27; test X87WAIT). Left there: with CR0.NE
+    clear (IRQ 13, DOS) FPU_FPOP always pops. Windows 98 runs with CR0.NE clear too, and a Win32 program that unmasks
+    zero divide or underflow gets no exception there on dynamic_x86 (also before these changes) and dynamic_rec: ES is
+    set, but IRQ 13 does not become an exception. On core=kvm it hangs at the first one. Not looked into yet. Hosts
+    without the x86 FPU code do not change the exponent of the result.
     Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; MMX,
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
     at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
