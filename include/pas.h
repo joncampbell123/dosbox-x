@@ -33,6 +33,7 @@ void PAS_SetSerialVolume(unsigned int reg,uint8_t val);		/* LMC1982 */
 /* ---- pasdrv.cpp: the DOS driver */
 
 void PASDriver_Init(void);
+void PASDriver_Key(uint8_t scancode);			/* INT 9 is done with a key */
 void PASDriver_Setup(void);				/* when the DOS kernel starts */
 
 #endif

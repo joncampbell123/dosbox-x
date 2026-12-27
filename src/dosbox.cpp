@@ -4352,8 +4352,8 @@ void DOSBOX_SetupConfigSections(void) {
 				Pstring->Set_values(truefalseautoopt);
 				Pstring->Set_help("Built-in DOS driver for the Pro AudioSpectrum cards, in place of Media Vision's MVSOUND.SYS. Many DOS games only\n"
 						"find the card with it. \"auto\" is \"true\" if sbtype= is 'pas', 'pasplus' or 'pas16'.\n"
-						"If you load MVSOUND.SYS as well, it takes the place of the built-in driver. The built-in driver does not have\n"
-						"its volume keys. It is not available to a guest operating system.");
+						"If you load MVSOUND.SYS as well, it takes the place of the built-in driver. Volume keys, as with MVSOUND.SYS:\n"
+						"Ctrl+Alt+U louder, Ctrl+Alt+D quieter, Ctrl+Alt+M mute. The driver is not available to a guest operating system.");
 				Pstring->SetBasic(true);
 
 				Pstring = secprop->Add_string("pas irq",Property::Changeable::OnlyAtStart,"auto");

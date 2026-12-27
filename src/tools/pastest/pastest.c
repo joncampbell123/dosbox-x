@@ -9,6 +9,9 @@
  *   - the device MVPROAS: commands, the answers to GET, wrong commands
  *   - a sound with the DMA channel and IRQ that the driver reports, with registers written as games do it: from the state
  *     table
+ *   - INT 2Fh AX=BC05h: the commands in binary form
+ *   - the volume keys, Ctrl+Alt+U, D and M, and INT 2Fh AX=BC0Ah that changes them
+ *   - how loud FM music and digital sound are (the runner measures it)
  * All results are printed, so that the outputs of two drivers can be compared. Lines with "info" may differ.
  *
  * Writes PASTEST.LOG (PASSED or FAILED on the last line).
@@ -391,6 +394,202 @@ static void device(void) {
 	_dos_close(h);
 }
 
+/* ---- the binary commands, BINARY.H of the SDK */
+
+enum { B_RESET, B_SET, B_GET, B_HOLD, B_RELEASE };
+enum { D_CROSS, D_FILTER, D_MIXER, D_REALSOUND, D_VOLUME };
+#define T_NUMBER	1
+#define T_PERCENT	2
+#define YES		0xFFFF
+#define UP		0xFFFE
+#define DOWN		0xFFFD
+
+static struct Block {
+	u16 command,device,select;
+	u16 from_flag,from_type,from;
+	u16 to_flag,to_type,to;
+	u16 reserved1;
+	u16 left_flag,left,right_flag,right;
+	u16 seconds_flag,seconds;
+	u16 reserved2;
+	u16 error;
+	const char far *message;
+} b;
+
+static void block(u16 command,u16 device,u16 select) {
+	b.command = command; b.device = device; b.select = select;
+	b.message = NULL;
+	r.w.ax = 0xBC05;
+	segread(&s);
+	s.ds = FP_SEG(&b); r.w.dx = FP_SEG(&b); r.w.bx = FP_OFF(&b);
+	int86x(0x2F,&r,&r,&s);
+	if (r.w.ax != MV || b.error != 0) check(0,"AX or the error number");
+}
+
+static void set(u16 device,u16 select,u16 flag,u16 type,u16 value) {
+	b.to_flag = flag; b.to_type = type; b.to = value;
+	block(B_SET,device,select);
+	wait_done();
+}
+
+static u16 get(u16 device,u16 select) {
+	block(B_GET,device,select);
+	return b.left_flag;
+}
+
+static void sides(u16 left,u16 right) {
+	b.left_flag = left; b.right_flag = right;
+	b.left = b.right = 0;
+}
+
+static void blocks(void) {
+	unsigned v,w;
+
+	memset(&b,0,sizeof(b));
+	block(B_RESET,0,0);
+	wait_done();
+	check(func(F_GETVOLUME,0,0x44,0) == func(F_GETVOLUME,0,0x45,0),"RESET");
+
+	sides(YES,0); set(D_VOLUME,4,YES,T_PERCENT,50);
+	v = func(F_GETVOLUME,0,0x44,0); w = func(F_GETVOLUME,0,0x45,0);
+	out("  left volume 50%%: %u",v);
+	check(v >= 48 && v <= 51 && w != v,"left volume");
+	sides(YES,YES); set(D_VOLUME,4,YES,T_NUMBER,20);
+	v = func(F_GETVOLUME,0,0x44,0); w = func(F_GETVOLUME,0,0x45,0);
+	out("  both volumes 20: %u %u",v,w);
+	check(v == w && v != 0 && v < 60,"both volumes");
+	sides(YES,0); get(D_VOLUME,4);
+	out("  volume: %u, \"%.40Fs\"",b.left,b.message);
+	check(b.left == 20 && atoi(b.message) == v,"GET volume");
+	sides(YES,YES); set(D_VOLUME,4,UP,T_NUMBER,5); get(D_VOLUME,4); v = b.left;
+	sides(YES,YES); set(D_VOLUME,4,DOWN,T_NUMBER,8); get(D_VOLUME,4);
+	out("  up 5: %u, down 8: %u",v,b.left);
+	check(v == 25 && b.left == 17,"up and down");
+	sides(0,0); set(D_VOLUME,2,YES,T_NUMBER,9); set(D_VOLUME,3,YES,T_PERCENT,25);
+	out("  bass %u treble %u",func(F_GETVOLUME,0,0x42,0),func(F_GETVOLUME,0,0x43,0));
+	check(func(F_GETVOLUME,0,0x42,0) / 2 == 38 && func(F_GETVOLUME,0,0x43,0) / 2 == 13,"bass and treble");
+	set(D_VOLUME,1,YES,T_NUMBER,YES); v = func(F_GETVOLUME,0,0x41,0); w = func(F_GETVOLUME,0,0x40,0);
+	set(D_VOLUME,1,YES,T_NUMBER,0);
+	check(v == 100 && w == 0 && func(F_GETVOLUME,0,0x41,0) == 0,"enhanced stereo");
+
+	set(D_CROSS,2,YES,T_NUMBER,YES);
+	v = get(D_CROSS,0);
+	out("  cross channel %X, \"%.4Fs\"",v,b.message);
+	check(v == 0x0B && func(F_GETCROSS,0,0,0) == 0x0B,"cross channel on");
+	set(D_CROSS,2,YES,T_NUMBER,0);
+	check(func(F_GETCROSS,0,0,0) == 9,"cross channel off");
+	set(D_REALSOUND,0,YES,T_NUMBER,YES);
+	v = get(D_REALSOUND,0); w = state[ST_MIXER] & 0x40;
+	set(D_REALSOUND,0,YES,T_NUMBER,0);
+	check(v == 0xFF && w == 0x40 && get(D_REALSOUND,0) == 0,"real sound");
+	set(D_FILTER,0,YES,T_NUMBER,3);
+	v = func(F_GETFILTER,0,0,0); w = get(D_FILTER,0);
+	set(D_FILTER,0,YES,T_NUMBER,0);
+	out("  filter 3: %u, mute %X, then %X",v,w,get(D_FILTER,0));
+	check(v == 50 && w == 0 && get(D_FILTER,0) == 0xFF,"filter");
+	set(D_FILTER,0,YES,T_NUMBER,6);
+
+	b.left_flag = b.right_flag = YES; b.left = 6; b.right = 13;
+	set(D_MIXER,OUTPUT_MIXER,YES,T_PERCENT,50);
+	v = func(F_GETMIXER,0,OUTPUT_MIXER,6); w = func(F_GETMIXER,0,OUTPUT_MIXER,13);
+	out("  PCM on the output mixer 50%%: %04X %04X",v,w);
+	check(v == w && (v & 0xFF) > 45 && (v & 0xFF) < 52,"mixer");
+	b.left_flag = b.right_flag = YES; b.left = 6; b.right = 13;
+	set(D_MIXER,0xFF,YES,T_NUMBER,31);
+	check(func(F_GETMIXER,0,OUTPUT_MIXER,6) == 0xFF64,"mixer that the source is on");
+	b.left_flag = b.right_flag = YES; b.left = 6; b.right = 13;
+	get(D_MIXER,INPUT_MIXER);
+	out("  PCM on the input mixer: %X %u %X %u",b.left_flag,b.left,b.right_flag,b.right);
+	check(b.left_flag == 0 && b.right_flag == 0,"GET input mixer");
+	b.left_flag = b.right_flag = YES; b.left = 6; b.right = 13;
+	get(D_MIXER,OUTPUT_MIXER);
+	out("  PCM on the output mixer: %X %u %X %u",b.left_flag,b.left,b.right_flag,b.right);
+	check(b.left_flag == 0xFF && b.left == 31 && b.right_flag == 0xFF && b.right == 31,"GET output mixer");
+
+	/* over time, after HOLD and RELEASE */
+	block(B_HOLD,0,0);
+	sides(YES,YES);
+	b.from_flag = YES; b.from_type = T_PERCENT; b.from = 0;
+	b.to_flag = YES; b.to_type = T_PERCENT; b.to = 100;
+	b.seconds_flag = YES; b.seconds = 1;
+	block(B_SET,D_VOLUME,4);
+	delay(300); v = func(F_GETVOLUME,0,0x44,0);
+	block(B_RELEASE,0,0);
+	delay(500); w = func(F_GETVOLUME,0,0x44,0);
+	delay(1500);
+	out("  held %u, under way %u, done %u",v,w,func(F_GETVOLUME,0,0x44,0));
+	check(v < 50 && w > 10 && w < 95 && func(F_GETVOLUME,0,0x44,0) == 100,"FROM, TO, IN");
+	memset(&b,0,sizeof(b));
+}
+
+/* ---- the keys: the keyboard controller gives the bytes as if they came from the keyboard */
+
+static void key_byte(u8 v) {
+	while (inp(0x64) & 2) { }
+	outp(0x64,0xD2);
+	while (inp(0x64) & 2) { }
+	outp(0x60,v);
+	delay(30);
+}
+
+static void ctrl_alt(u8 scan) {
+	key_byte(0x1D); key_byte(0x38);
+	key_byte(scan); key_byte(scan | 0x80);
+	key_byte(0xB8); key_byte(0x9D);
+}
+
+static unsigned key_waits(void) {	/* the key code, or 0 */
+	const u16 far *const bios = (const u16 far*)MK_FP(0x40,0);
+	unsigned v = 0;
+
+	while (bios[0x1A / 2] != bios[0x1C / 2]) {
+		r.h.ah = 0;
+		int86(0x16,&r,&r);
+		v = r.w.ax;
+	}
+	return v;
+}
+
+static void hot_key(unsigned n,unsigned v) {
+	r.w.ax = 0xBC0A; r.w.bx = n; r.w.cx = v;
+	int86(0x2F,&r,&r);
+}
+
+static void keys(void) {
+	unsigned i,v,w;
+
+	memset(&b,0,sizeof(b));
+	block(B_RESET,0,0);
+	sides(YES,YES); set(D_VOLUME,4,YES,T_NUMBER,30);
+	key_waits();
+	for (i=0;i < 3;i++) ctrl_alt(0x20);
+	sides(YES,YES); get(D_VOLUME,4); v = b.left;
+	ctrl_alt(0x16);
+	sides(YES,YES); get(D_VOLUME,4);
+	out("  volume 30, three times down: %u, up: %u",v,b.left);
+	check(v == 27 && b.left == 28,"volume keys");
+	check(key_waits() == 0,"the keys are not in the buffer");
+	ctrl_alt(0x32); v = get(D_FILTER,0);
+	sides(YES,YES); get(D_VOLUME,4); w = b.left;
+	ctrl_alt(0x32);
+	check(v == 0xFF && w == 28 && get(D_FILTER,0) == 0,"mute key");
+	check(key_waits() == 0,"the key is not in the buffer");
+
+	hot_key(0,0xFF); v = r.w.cx;
+	hot_key(0,0x2D0C);		/* Ctrl+Alt+X */
+	hot_key(0,0xFF); w = r.w.cx;
+	out("  key for down: %04X, now %04X",v,w);
+	check(v == 0x200C && w == 0x2D0C,"INT 2Fh AX=BC0Ah");
+	ctrl_alt(0x20);
+	check(key_waits() == 0x2000,"the old key is a normal one");
+	ctrl_alt(0x2D);
+	sides(YES,YES); get(D_VOLUME,4);
+	check(b.left == 27 && key_waits() == 0,"the new key");
+	block(B_RESET,0,0);
+	hot_key(0,0xFF);
+	check(r.w.cx == 0x200C,"RESET of the keys");
+}
+
 /* ---- sound */
 
 static volatile unsigned irqs;
@@ -483,6 +682,46 @@ static void change_all(void) {
 	}
 }
 
+/* ---- how loud: a tone at 100%, one at 50%, none at 0%. The runner measures them. */
+
+static void opl(u8 reg,u8 v) {
+	unsigned i;
+
+	outp(0x388,reg); for (i=0;i < 6;i++) inp(0x388);
+	outp(0x389,v); for (i=0;i < 35;i++) inp(0x388);
+}
+
+static void both(unsigned source,unsigned percent) {
+	const u16 mixer = source == 1 ? INPUT_MIXER : OUTPUT_MIXER;	/* where MVSOUND.SYS has them */
+
+	func(F_SETMIXER,percent,mixer,source);
+	func(F_SETMIXER,percent,mixer,source + 7);
+}
+
+static void levels(unsigned source) {
+	both(source,100); delay(500);
+	both(source,0); delay(400);
+	both(source,50); delay(500);
+	both(source,0); delay(400);
+}
+
+static void fm_levels(void) {
+	both(1,0); both(6,0);
+	func(F_SETVOLUME,100,0x44,0); func(F_SETVOLUME,100,0x45,0);
+	opl(1,0x20);
+	opl(0x20,0x21); opl(0x40,0x3F); opl(0x60,0xF0); opl(0x80,0x00);	/* only the second operator is heard */
+	opl(0x23,0x21); opl(0x43,0x00); opl(0x63,0xF0); opl(0x83,0x00);
+	opl(0xC0,0x31);
+	opl(0xA0,0xC5); opl(0xB0,0x20 | (3 << 2) | 1);
+	delay(400);
+	levels(1);
+	/* the mute key: silent, then as before */
+	ctrl_alt(0x32); both(1,100); delay(400);
+	ctrl_alt(0x32); delay(500);
+	opl(0xB0,0); both(1,0);
+	delay(400);
+}
+
 static void play(int state_test) {
 	static const u8 page_port[8] = { 0x87,0x83,0x81,0x82,0x8F,0x8B,0x89,0x8A };
 	u8 far *mem = (u8 far*)_fmalloc(16384);
@@ -533,7 +772,8 @@ static void play(int state_test) {
 	outp(card_base + 0x803,inp(card_base + 0x803) | 8);
 	outp(card_base + 0xC02,state[ST_CROSS] |= 0xC0);
 	outp(card_base + 0x802,state[ST_FILTER] |= 0xC0);
-	if (state_test) save_state();
+	if (state_test == 1) save_state();
+	else if (state_test) levels(6);
 	else delay(1000);
 	i = irqs;
 	outp(card_base + 0x802,state[ST_FILTER] &= 0x3F);
@@ -542,6 +782,7 @@ static void play(int state_test) {
 
 	outp(mask_port,old_mask);
 	_dos_setvect(vec,old_irq);
+	if (state_test == 2) return;
 	if (state_test) {
 		change_all();
 		mark("LOAD.NOW");
@@ -552,7 +793,7 @@ static void play(int state_test) {
 	check(i >= 9 && i <= 12,"sound with the IRQ and DMA channel of the driver");
 }
 
-/* no argument: all, D: the device, F: functions and sound. S: save state, W: wait for a state to be loaded, both for the
+/* no argument: all, D: the device, F: functions and sound, B: binary commands, K: keys, L: levels. S: save state, W: wait for a state to be loaded, both for the
  * runner. */
 int main(int argc,char **argv) {
 	const char part = argc > 1 ? argv[1][0] & 0xDF : 0;
@@ -573,8 +814,11 @@ int main(int argc,char **argv) {
 	lf = fopen("PASTEST.LOG","w");
 	if (int2f()) {
 		initial("info at the start");
-		if (part != 'F') device();
-		if (part != 'D') {
+		if (part == 'L') { fm_levels(); both(6,0); play(2); }
+		if (part == 'B' || part == 0) blocks();
+		if (part == 'K' || part == 0) keys();
+		if (part == 'D' || part == 0) device();
+		if (part == 'F' || part == 0) {
 			functions();
 			int2f_functions();
 			play(0);

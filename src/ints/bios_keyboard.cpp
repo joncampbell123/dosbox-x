@@ -32,6 +32,7 @@
 #include "int10.h"
 #include "jfont.h"
 #include "render.h"
+#include "pas.h"
 
 extern bool kana_input;
 
@@ -629,7 +630,10 @@ static Bitu IRQ1_Handler(void) {
     flags2&=~(0x40+0x20);//remove numlock/capslock pressed (hack for sdl only reporting states)
 #endif
 #if !defined(OSFREE)
-    if (DOS_LayoutKey(scancode,flags1,flags2,flags3)) return CBRET_NONE;
+    if (DOS_LayoutKey(scancode,flags1,flags2,flags3)) {
+        if (!(scancode & 0x80)) PASDriver_Key((uint8_t)scancode);
+        return CBRET_NONE;
+    }
 #endif
 //LOG_MSG("key input %d %d %d %d",scancode,flags1,flags2,flags3);
     switch (scancode) {
@@ -880,6 +884,9 @@ irq1_end:
     mem_writeb(BIOS_KEYBOARD_FLAGS2,flags2);
     mem_writeb(BIOS_KEYBOARD_FLAGS3,flags3);
     mem_writeb(BIOS_KEYBOARD_LEDS,leds);
+#if !defined(OSFREE)
+    if (!(scancode & 0x80)) PASDriver_Key((uint8_t)scancode); /* the volume keys of the Pro AudioSpectrum driver */
+#endif
 
     /* update LEDs on keyboard */
     if (leds_orig != leds) KEYBOARD_SetLEDs(leds);

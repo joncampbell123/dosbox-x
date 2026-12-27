@@ -13,6 +13,9 @@ The helpers are those of ../audiopci/apcitest.py.
 --exe        the built program; without it it is built with Open Watcom
 --savestate  test save states instead: a state is loaded in the same process, and in a new one that was started with
              another IRQ and DMA channel. The sound has to have the same level afterwards.
+--levels     measure how loud FM music and digital sound are, on all three cards. They have to be the same on all of them,
+             50% has to be less than 100%, and 0% silent.
+--parts      the parts to run (default: functions device blocks keys)
 --set        more lines for [sblaster], separated by ;
 --keep       keep the work directory and print its path (it is deleted otherwise)
 
@@ -41,6 +44,59 @@ def level(name):
     s.frombytes(b[:len(b) // 4 * 4])
     loud = sorted(abs(x) for x in s[::2] if abs(x) > 200)
     return loud[len(loud) // 2] if len(loud) > 10000 else 0
+
+def bursts(name):
+    """the sounds in a recording: (length in ms, effective level)"""
+    s = array.array('h')
+    with open(name, 'rb') as f: b = f.read()
+    s.frombytes(b[:len(b) // 4 * 4])
+    n, found, quiet = 441 * 2, [], 99                       # 20 ms, left
+    for i in range(0, len(s) - 2 * n, 2 * n):
+        w = s[i:i + 2 * n:2]
+        mean = sum(w) / len(w)
+        rms = (sum((x - mean) ** 2 for x in w) / len(w)) ** 0.5
+        if rms < 60:
+            quiet += 1
+            continue
+        if quiet > 7: found.append([])                      # shorter gaps are from the recording
+        quiet = 0
+        found[-1].append(rms)
+    return [(len(f) * 20, round(sorted(f)[len(f) // 2])) for f in found if len(f) > 8]
+
+def levels(a, work, load, card):
+    good, runs, table = True, [], {}
+    for card_type in ('pas', 'pasplus', 'pas16'):
+        d = os.path.join(work, card_type)
+        os.mkdir(d)
+        shutil.copy(os.path.join(work, 'pastest.exe'), d)
+        if a.driver: shutil.copy(a.driver, os.path.join(d, 'MVSOUND.SYS'))
+        conf, raw = os.path.join(d, 'test.conf'), os.path.join(d, 'sound.raw')
+        a.type = card_type
+        with open(conf, 'w') as f:
+            f.write(config(a, d, card, load, 'pastest levels') + '[mixer]\nrate=44100\n')
+        env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='disk', SDL_DISKAUDIOFILE=raw, SDL_DISKAUDIODELAY='22')
+        o = open(os.path.join(d, 'dosbox.txt'), 'wb')
+        runs.append((card_type, raw, d, subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'],
+                     cwd=d, env=env, stdout=o, stderr=o)))
+    end = time.time() + a.timeout
+    for card_type, raw, d, proc in runs:
+        try:
+            proc.wait(max(1, end - time.time()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            print('DOSBox-X did not finish')
+            good = False
+        b = bursts(raw) if os.path.exists(raw) else []
+        print('%-8s %s' % (card_type, '  '.join('%d ms: %d' % x for x in b)))
+        table[card_type] = [x[1] for x in b]
+    # FM 100%, FM 50%, FM 100% after the mute key was pressed twice, digital sound 100% and 50%
+    for card_type, v in table.items():
+        if len(v) != 5: print(card_type, 'has %d sounds instead of 5' % len(v)); good = False
+        elif not (v[1] < v[0] * 0.8 and abs(v[2] - v[0]) < v[0] * 0.05 and v[4] < v[3] * 0.8): print(card_type, 'has wrong levels'); good = False
+        elif len(table['pas16']) == 5 and any(abs(x - y) > y * 0.1 for x, y in zip(v[::3], table['pas16'][::3])):
+            print(card_type, 'is not as loud as pas16'); good = False
+    return good
 
 def savestate(a, work, load, card):
     """run 1 saves a state and loads it, run 2 is a new process that loads it"""
@@ -109,6 +165,8 @@ def main():
     p.add_argument('--exe')
     p.add_argument('--set', default='')
     p.add_argument('--savestate', action='store_true')
+    p.add_argument('--levels', action='store_true')
+    p.add_argument('--parts', nargs='*', default=['functions', 'device', 'blocks', 'keys'])
     p.add_argument('--timeout', type=int, default=60)
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
@@ -123,12 +181,12 @@ def main():
         card = ''.join(l + '\n' for l in a.set.split(';') if l)
         if a.irq: card += 'pas irq=%s\n' % a.irq
         if a.dma: card += 'pas dma=%s\n' % a.dma
-        if a.savestate:
-            good = savestate(a, work, load, card)
+        if a.savestate or a.levels:
+            good = (levels if a.levels else savestate)(a, work, load, card)
             print('PASSED' if good else 'FAILED')
             return 0 if good else 1
         runs = []
-        for part in 'functions', 'device':      # both at once
+        for part in a.parts:                    # all at once
             d = os.path.join(work, part)
             os.mkdir(d)
             shutil.copy(os.path.join(work, 'pastest.exe'), d)

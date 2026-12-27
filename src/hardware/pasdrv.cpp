@@ -34,7 +34,9 @@
  * mixer of the PAS 16, and a sound can go through three such controls. Games that set all of them, like Inca, would be
  * silent next to the other sound cards here. The levels that programs read back are the same as with MVSOUND.SYS.
  *
- * Not there: the volume keys (Ctrl+Alt+U, D, M) and INT 2Fh AX=BC05h, a binary form of the commands. */
+ * The volume keys (Ctrl+Alt+U, D, M) work like those of MVSOUND.SYS, after the INT 9 handler of the BIOS: a program that has
+ * its own handler and does not call the old one gets them as normal keys. INT 2Fh AX=BC05h, the commands in binary form,
+ * follows BINARY.H of the SDK. In MVSOUND.SYS 3.24 those for the mixer do not work. */
 
 #include "config.h"
 
@@ -47,6 +49,7 @@
 #include <string.h>
 
 #include "dosbox.h"
+#include "bios.h"
 #include "callback.h"
 #include "control.h"
 #include "cpu.h"
@@ -84,7 +87,9 @@ enum { MIX_OUTPUT = 0x00, MIX_INPUT = 0x40 };
 enum { SRC_SB, SRC_FM, SRC_IMIXER, SRC_EXT, SRC_INT, SRC_MIC, SRC_PCM, SRC_SPEAKER, SRC_RIGHT = 7, SOURCES = 16 };
 
 /* The volume control: CX in the functions, 40h can be added */
-enum { VOL_LOUDNESS, VOL_ENHANCED, VOL_BASS, VOL_TREBLE, VOL_LEFT, VOL_RIGHT, VOL_MODE, VOLUMES = 8 };
+enum { VOL_LOUDNESS, VOL_ENHANCED, VOL_BASS, VOL_TREBLE, VOL_LEFT, VOL_RIGHT, VOL_MODE,
+	VOL_MUTED,			/* not one of the chip: the mute key was pressed */
+	VOLUMES };
 
 /* offsets in the segment of the driver */
 enum {
@@ -106,10 +111,9 @@ const char MSG_OKAY[] = "Okay",MSG_ERROR[] = "Stop, there is an error in that la
 const uint8_t filter_code[7] = { 0x00,0x24,0x39,0x31,0x29,0x22,0x21 };
 const uint8_t filter_percent[7] = { 0,17,34,50,67,84,100 };
 
-/* The levels of the serial mixer (LMC835), from -24 dB in steps of 1 dB. MVSOUND.SYS uses only the 13 of one half, bit 6
- * depends on the mixer that the source is on. */
-const uint8_t lmc835_code[25] = {
-	0x00,0x20,0x10,0x08,0x04,0x02,0x12,0x2A,0x16,0x01,0x29,0x2D,0x40,0x60,0x50,0x48,0x44,0x42,0x52,0x6A,0x56,0x41,0x69,0x6D,0x6F
+/* The 12 levels of the serial mixer (LMC835), see pas.cpp. 0 is off. Bit 6 is for the input mixer. */
+const uint8_t lmc835_code[13] = {
+	0x00,0x20,0x10,0x08,0x04,0x02,0x12,0x2A,0x16,0x01,0x29,0x2D,0x2F
 };
 
 /* The sources on the MV508 (78Bh) */
@@ -155,6 +159,24 @@ struct State {
 	Change		change[HELD_MAX];
 };
 
+/* INT 2Fh AX=BC05h, DX:BX is the address of these words */
+enum {
+	BC_COMMAND,			/* reset, set, get, hold, release */
+	BC_DEVICE,			/* cross channel, filter, mixer, real sound, volume */
+	BC_SELECT,			/* the mixer, volume control or cross channel bits */
+	BC_FROMFLAG, BC_FROMTYPE, BC_FROM,
+	BC_TOFLAG,			/* -1: to, -2: up, -3: down */
+	BC_TOTYPE,			/* 1: units of the chip, 2: percent */
+	BC_TO,
+	BC_RESERVED1,
+	BC_LEFTFLAG, BC_LEFT,		/* the source */
+	BC_RIGHTFLAG, BC_RIGHT,
+	BC_SECONDSFLAG, BC_SECONDS,
+	BC_RESERVED2,
+	BC_ERROR,
+	BC_MESSAGE			/* the address of the answer */
+};
+
 struct Token {
 	std::string	word;			/* upper case, or one other character */
 	int		number = -1;
@@ -173,6 +195,7 @@ public:
 	bool Multiplex(void);
 	void Tick(void);
 	void Loaded(const State &state);	/* from a save state */
+	void Key(uint8_t scancode);
 
 	State			st;
 
@@ -204,6 +227,13 @@ private:
 	uint16_t GetMixer(unsigned int mixer,unsigned int channel) const;
 	uint16_t GetVolume(unsigned int device) const;
 
+	std::string MixerText(unsigned int mixer_left,unsigned int mixer_right,unsigned int left,unsigned int right) const;
+	std::string CrossText(void) const;
+	bool Muted(void) const { return st.filter == 0 || st.volume[VOL_MUTED] != 0; }
+	void MuteKey(bool on);
+	void Block(PhysPt b);
+	void SetReply(const std::string &s);
+	uint16_t Message(const std::string &s);
 	void Command(const std::string &line);
 	void Write(PhysPt from,unsigned int size);
 	void Read(PhysPt to,unsigned int size);
@@ -228,9 +258,6 @@ const CallBack_Handler function_handler[FUNCTIONS] = {
 
 PASDriver::PASDriver(const PASCard &c) : card(c) {
 	memset(&st,0,sizeof(st));
-	st.hotkey[0] = 0x200C;		/* Ctrl+Alt+D, U, M */
-	st.hotkey[1] = 0x160C;
-	st.hotkey[2] = 0x320C;
 
 	cb_strategy.Allocate(PASDriver_Strategy,"MVPROAS strategy");
 	cb_interrupt.Allocate(PASDriver_Interrupt,"MVPROAS interrupt");
@@ -309,13 +336,17 @@ void PASDriver::SetSource(unsigned int channel,unsigned int mixer,unsigned int l
 		PAS_WritePort(0x78B,(uint8_t)((mixer ? 0x20u : 0x00u) | Steps(level,MixerMax(),2.0,31)));
 	}
 	else if (channel != 0 && channel != 15) {	/* there is no input for the Sound Blaster */
-		PAS_SetSerialSource(channel,lmc835_code[Steps(level,MixerMax(),1.0,24)]);
+		/* the inverse of what pas.cpp does for a step */
+		unsigned int step = 0;
+		if (level != 0) step = (std::max)(1u,(unsigned int)(20.0 * log10(1.0 + (double)level / MixerMax() * 2.981) + 0.5));
+		PAS_SetSerialSource(channel,(uint8_t)(lmc835_code[(std::min)(step,12u)] | (mixer ? 0x40u : 0x00u)));
 	}
 }
 
 void PASDriver::SetVolume(unsigned int device,unsigned int v) {
 	if (device > VOL_RIGHT) return;
 	st.volume[device] = (uint8_t)(v = (std::min)(v,VolumeMax(device)));
+	if (device >= VOL_LEFT && st.volume[VOL_MUTED]) v = 0;
 
 	const unsigned int switches = st.volume[VOL_LOUDNESS] | (st.volume[VOL_ENHANCED] << 1u);
 	if (card.type == PAS_16) {
@@ -330,8 +361,41 @@ void PASDriver::SetVolume(unsigned int device,unsigned int v) {
 	else PAS_SetSerialVolume(device,(uint8_t)(40u - Steps(v,VolumeMax(device),2.0,40)));	/* an attenuation */
 }
 
+/* The mute key turns the volume off, but the level that programs read stays */
+void PASDriver::MuteKey(bool on) {
+	st.volume[VOL_MUTED] = on ? 1 : 0;
+	SetVolume(VOL_LEFT,st.volume[VOL_LEFT]);
+	SetVolume(VOL_RIGHT,st.volume[VOL_RIGHT]);
+}
+
+/* INT 9 may have put a key into the buffer of the BIOS: one of the three? Then take it out. */
+void PASDriver::Key(uint8_t scancode) {
+	const uint16_t tail = mem_readw(BIOS_KEYBOARD_BUFFER_TAIL);
+	if (tail == mem_readw(BIOS_KEYBOARD_BUFFER_HEAD)) return;
+
+	uint16_t start = mem_readw(BIOS_KEYBOARD_BUFFER_START),end = mem_readw(BIOS_KEYBOARD_BUFFER_END);
+	if (machine == MCH_PCJR || machine == MCH_CGA || machine == MCH_OLIVETTI || machine == MCH_3270PC) { start = 0x1E; end = 0x3E; }
+	const uint16_t last = (uint16_t)(tail <= start ? end - 2u : tail - 2u);
+	const uint16_t code = (uint16_t)((real_readw(0x40,last) & 0xFF00u) | (mem_readb(BIOS_KEYBOARD_FLAGS1) & 0x0Fu));
+
+	if ((code >> 8) != scancode) return;	/* an older one that nobody has read */
+	if (code == st.hotkey[2]) {
+		if (st.filter == 0) SetFilter(st.unmuted_filter);	/* it was SET MUTE ON */
+		else MuteKey(!st.volume[VOL_MUTED]);
+	}
+	else if (code == st.hotkey[0] || code == st.hotkey[1]) {
+		for (unsigned int d=VOL_LEFT;d <= VOL_RIGHT;d++) {
+			const unsigned int v = st.volume[d];
+			SetVolume(d,code == st.hotkey[1] ? v + 1u : (v != 0 ? v - 1u : 0));
+		}
+	}
+	else return;
+	mem_writew(BIOS_KEYBOARD_BUFFER_TAIL,last);
+}
+
 /* Bits 7 and 6 start the timers of the card, programs set them */
 void PASDriver::SetFilter(unsigned int n) {
+	if (n != 0 && st.volume[VOL_MUTED]) MuteKey(false);
 	st.filter = (uint8_t)n;
 	if (n != 0) st.unmuted_filter = st.filter;
 	const uint8_t v = (uint8_t)((Reg(ST_FILTER) & 0xC0u) | filter_code[n]);
@@ -377,6 +441,9 @@ uint16_t PASDriver::GetVolume(unsigned int device) const {
  * through the input mixer, so that they can be recorded, and with it to the output. */
 void PASDriver::Reset(void) {
 	st.changes = st.held = st.running = 0;
+	st.hotkey[0] = 0x200C;		/* Ctrl+Alt+D, U, M */
+	st.hotkey[1] = 0x160C;
+	st.hotkey[2] = 0x320C;
 
 	/* B88h: on the PAS 16 the chips are not held in reset. On the original card both FM chips play the same, for programs
 	 * that know only one. */
@@ -482,13 +549,12 @@ bool PASDriver::Multiplex(void) {
 			reg_cx = card.irq < 0 ? 0 : (uint16_t)card.irq;
 			reg_dx = 0x65;
 			break;
-		case 0x06: {	/* the message that a read of the device would give */
-			const char *m = Status();
-			unsigned int i = 0;
-			do phys_writeb(Mem(OFS_MESSAGE + i),(uint8_t)m[i]); while (m[i++] != 0);
-			reg_dx = seg; reg_bx = OFS_MESSAGE;
+		case 0x05:
+			Block(PhysMake(reg_dx,reg_bx));
 			break;
-		}
+		case 0x06:	/* the message that a read of the device would give */
+			reg_dx = seg; reg_bx = Message(Status());
+			break;
 		case 0x07:	/* save the registers. A program can have changed them without the table. */
 			if (card.type != PAS_ORIGINAL) {
 				SetReg(ST_CROSS,PAS_ReadPort(0xF8A));
@@ -502,7 +568,7 @@ bool PASDriver::Multiplex(void) {
 			SetReg(ST_MIXER,reg_bl); PAS_WritePort(0xB88,reg_bl);
 			SetReg(ST_FILTER,reg_ch); PAS_WritePort(0xB8A,reg_ch);
 			break;
-		case 0x0A:	/* volume keys: only remembered */
+		case 0x0A:	/* volume keys */
 			if (reg_bx < 3) {
 				const uint16_t old = st.hotkey[reg_bx];
 				if (reg_cl != 0xFF) st.hotkey[reg_bx] = (uint16_t)(reg_cx & 0xFF0Fu);
@@ -623,6 +689,148 @@ void PASDriver::Write(PhysPt from,unsigned int size) {
 }
 
 /* ---- commands */
+
+/* the answers to GET */
+std::string PASDriver::MixerText(unsigned int mixer_left,unsigned int mixer_right,unsigned int left,unsigned int right) const {
+	const uint16_t l = GetMixer(mixer_left,left),r = GetMixer(mixer_right,right);
+	return std::to_string(l & 0xFF) + "\t" + ((l >> 8) ? "+" : "-") + "\t" + std::to_string(r & 0xFF) + "\t" + ((r >> 8) ? "+" : "-");
+}
+
+std::string PASDriver::CrossText(void) const {		/* always all four */
+	std::string s;
+	for (unsigned int i=0;i < 4;i++) s += std::string(i ? "\t" : "") + ((Reg(ST_CROSS) & (1u << i)) ? "+" : "-");
+	return s;
+}
+
+/* what the next read of the device gives. The line feed of the last message still comes first, a message that nobody read is
+ * gone. */
+void PASDriver::SetReply(const std::string &s) {
+	st.reading = 0;
+	st.reply_pos = 0;
+	strncpy(st.reply,s.c_str(),sizeof(st.reply) - 1);
+}
+
+/* a message in the memory of the driver, returns its offset */
+uint16_t PASDriver::Message(const std::string &s) {
+	unsigned int i = 0;
+	for (;i < s.size() && OFS_MESSAGE + i < DRIVER_SIZE - 1u;i++) phys_writeb(Mem(OFS_MESSAGE + i),(uint8_t)s[i]);
+	phys_writeb(Mem(OFS_MESSAGE + i),0);
+	return OFS_MESSAGE;
+}
+
+/* INT 2Fh AX=BC05h. GET gives the answer as text, and in the words for the channels. A source has its level in the units of the
+ * chip there, and the flag says whether it is on this mixer. For a switch it is in the flag of the left channel. */
+void PASDriver::Block(PhysPt b) {
+	const auto word = [b](unsigned int n) { return mem_readw(b + n * 2u); };
+	const auto put = [b](unsigned int n,unsigned int v) { mem_writew(b + n * 2u,(uint16_t)v); };
+	const unsigned int command = word(BC_COMMAND),device = word(BC_DEVICE);
+	unsigned int select = word(BC_SELECT),left = word(BC_LEFT) & 15u,right = word(BC_RIGHT) & 15u;
+	const bool on_left = word(BC_LEFTFLAG) != 0,on_right = word(BC_RIGHTFLAG) != 0;
+	const uint16_t to = word(BC_TO);
+	bool ok = true;
+	std::string answer;
+
+	/* the setting for a control with this many steps */
+	Change c = Change();
+	const auto setting = [&](unsigned int max) {
+		const auto level = [max](unsigned int type,unsigned int v) { return type == 2 ? FromPercent(v,max) : (std::min)(v,max); };
+		c.from = word(BC_FROMFLAG) != 0 ? (int16_t)level(word(BC_FROMTYPE),word(BC_FROM)) : (int16_t)-1;
+		c.to = (uint8_t)level(word(BC_TOTYPE),to);
+		c.relative = word(BC_TOFLAG) == 0xFFFE ? 1 : (word(BC_TOFLAG) == 0xFFFD ? 2 : 0);
+		c.time = word(BC_SECONDSFLAG) != 0 ? word(BC_SECONDS) * 1000u : 0u;
+	};
+
+	if (command == 0) Reset();
+	else if (command == 3) st.held = 1;
+	else if (command == 4) {
+		st.held = 0;
+		st.running = st.changes != 0;
+	}
+	else if (command == 1) {
+		switch (device) {
+			case 0: {
+				const unsigned int now = Reg(ST_CROSS) & 0x0Fu;
+				SetCross(to != 0 ? (now | select) : (now & ~select));
+				break;
+			}
+			case 1:
+				if (word(BC_TOTYPE) == 2) SetFilter(FromPercent(to,6));
+				else if (to <= 6) SetFilter(to);
+				else ok = false;
+				break;
+			case 2:
+				setting(MixerMax());
+				for (const unsigned int channel : { on_left ? left : 255u,on_right ? right : 255u }) {
+					if (channel == 255) continue;
+					c.mixer = select == 0xFF ? st.mixer[channel] : (uint8_t)(select == MIX_INPUT ? MIX_INPUT : MIX_OUTPUT);
+					c.channel = (uint8_t)channel;
+					ok = Add(c) && ok;
+				}
+				break;
+			case 3:
+				SetRealSound(to != 0);
+				break;
+			case 4:
+				if (select > VOL_RIGHT) { ok = false; break; }
+				if (select <= VOL_ENHANCED) { SetVolume(select,to != 0 ? 1 : 0); break; }
+				setting(VolumeMax(select));
+				c.volume = 1;
+				/* for the left volume the flags select the channels */
+				for (unsigned int d=select;d <= (select == VOL_LEFT ? (unsigned int)VOL_RIGHT : select);d++) {
+					if (select == VOL_LEFT && !(d == VOL_LEFT ? on_left : on_right)) continue;
+					c.channel = (uint8_t)d;
+					ok = Add(c) && ok;
+				}
+				break;
+			default:
+				ok = false;
+				break;
+		}
+	}
+	else if (command == 2) {
+		switch (device) {
+			case 0:
+				put(BC_LEFTFLAG,Reg(ST_CROSS) & 0x0Fu);
+				answer = CrossText();
+				break;
+			case 1:
+				put(BC_LEFTFLAG,Muted() ? 0xFF : 0);
+				answer = Muted() ? "+" : "-";
+				break;
+			case 2:
+				if (select == 0xFF) select = st.mixer[on_left ? left : right];
+				select = select == MIX_INPUT ? MIX_INPUT : MIX_OUTPUT;
+				put(BC_LEFTFLAG,st.mixer[left] == select ? 0xFF : 0);
+				put(BC_LEFT,st.level[select ? 1 : 0][left]);
+				put(BC_RIGHTFLAG,st.mixer[right] == select ? 0xFF : 0);
+				put(BC_RIGHT,st.level[select ? 1 : 0][right]);
+				answer = MixerText(select,select,left,right);
+				break;
+			case 3: {
+				const bool on = (Reg(ST_MIXER) & 0x40) != 0;
+				put(BC_LEFTFLAG,on ? 0xFF : 0);
+				answer = on ? "+" : "-";
+				break;
+			}
+			case 4:
+				if (select > VOL_RIGHT) { ok = false; break; }
+				if (select == VOL_LEFT && on_right && !on_left) select = VOL_RIGHT;
+				put(BC_LEFTFLAG,0xFF);
+				put(BC_LEFT,st.volume[select]);
+				answer = select <= VOL_ENHANCED ? std::string(st.volume[select] ? "+" : "-") : std::to_string((int)GetVolume(select));
+				break;
+			default:
+				ok = false;
+				break;
+		}
+	}
+	else ok = false;
+
+	if (!answer.empty()) SetReply(answer);
+	put(BC_ERROR,ok ? 0 : 1);
+	put(BC_MESSAGE,Message(!ok ? MSG_ERROR : (answer.empty() ? Status() : answer)));
+	put(BC_MESSAGE + 1,seg);
+}
 
 /* The language of chapter 21 of the Toolkit Reference. THE, FOR, OF and punctuation may be anywhere. MVSOUND.SYS compares only the
  * first letters, this takes every beginning of a word with at least the letters that MVSOUND.SYS needs. */
@@ -772,8 +980,7 @@ bool Parser::Mixer(std::string &reply,bool get) {
 	const uint8_t ml = mixer < 0 ? d.st.mixer[channel] : (uint8_t)mixer,mr = mixer < 0 ? d.st.mixer[other] : (uint8_t)mixer;
 
 	if (get) {
-		const uint16_t l = d.GetMixer(ml,channel),r = d.GetMixer(mr,other);
-		reply = std::to_string(l & 0xFF) + "\t" + ((l >> 8) ? "+" : "-") + "\t" + std::to_string(r & 0xFF) + "\t" + ((r >> 8) ? "+" : "-");
+		reply = d.MixerText(ml,mr,channel,other);
 		return End();
 	}
 	Change c = Change();
@@ -837,8 +1044,8 @@ bool Parser::Cross(std::string &reply,bool get) {
 		bits = from_left ? (to_left ? 8u : 2u) : (to_left ? 4u : 1u);
 	}
 	const unsigned int now = d.Reg(ST_CROSS) & 0x0Fu;
-	if (get) {				/* always all of them */
-		for (unsigned int i=0;i < 4;i++) reply += std::string(i ? "\t" : "") + ((now & (1u << i)) ? "+" : "-");
+	if (get) {
+		reply = d.CrossText();
 		return End();
 	}
 	if (!OnOff(on)) return false;
@@ -850,7 +1057,7 @@ bool Parser::Mute(std::string &reply,bool get) {
 	bool on;
 
 	if (get) {
-		reply = d.st.filter == 0 ? "+" : "-";
+		reply = d.Muted() ? "+" : "-";
 		return End();
 	}
 	if (!OnOff(on)) return false;
@@ -904,10 +1111,7 @@ void PASDriver::Command(const std::string &line) {
 	std::string answer;
 	if (!p.Run(answer)) reply = MSG_ERROR;
 	else if (!answer.empty()) reply = answer;
-	/* the line feed of the last message still comes first, a message that nobody read is gone */
-	st.reading = 0;
-	st.reply_pos = 0;
-	strncpy(st.reply,reply.c_str(),sizeof(st.reply) - 1);
+	SetReply(reply);
 }
 
 /* A change takes place at once, over a time, or waits for RELEASE */
@@ -1005,6 +1209,10 @@ private:
 	}
 } dummy_pasdriver;
 
+}
+
+void PASDriver_Key(uint8_t scancode) {
+	if (driver) driver->Key(scancode);
 }
 
 /* When the DOS kernel starts */

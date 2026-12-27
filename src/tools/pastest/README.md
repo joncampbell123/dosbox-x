@@ -9,8 +9,12 @@ Test of the DOS driver for the Pro AudioSpectrum cards that is built into DOSBox
 
 `pastest.c` is the DOS program (Open Watcom). It calls INT 2Fh AX=BC00h and up, the function table, and the device MVPROAS
 with its commands, and plays a sound with the IRQ and DMA channel that the driver reports. Without arguments it runs all of
-it, `functions` or `device` runs one part. It writes PASTEST.LOG. Lines with "info" may differ between the drivers. The
-runner starts both parts at the same time.
+it. The parts are `functions`, `device`, `blocks` (INT 2Fh AX=BC05h, the commands in binary form) and `keys` (the volume keys
+Ctrl+Alt+U, D and M, given to the keyboard controller). It writes PASTEST.LOG. Lines with "info" may differ between the
+drivers. The runner starts all parts at the same time, or those after `--parts`.
+
+`--levels` plays FM music and digital sound at 100%, 50% and 0% on all three cards and records them. The cards have to be
+equally loud, 0% and the mute key silent. With MVSOUND.SYS the levels differ, it has other defaults and steps.
 
 `--savestate` tests save states instead. The program plays a tone and sets unusual registers, the runner saves a state, and
 the program changes everything. The state is loaded in the same DOSBox-X, and in a new one that was started with another IRQ
@@ -21,5 +25,7 @@ and DMA channel. Registers, interrupts and the level of the sound have to be as 
 - 3.15 on the PAS 16: no errors.
 - 3.24: in the emulation all mixer commands of the device go to the left Sound Blaster input whatever source they name, so
   "SET OUTPUT MIXER LEFT FM" and "FROM, TO, IN" fail. The functions of the table are right.
+- 3.24: AX=BC05h works, except for the mixer: SET always sets 0, and GET does not return. So the part `blocks` stops there.
 - 3.24 on the original card and the Plus: "GET VOLUME LEVEL" after "RESET" does not return. The reason is not known. The
-  part `functions` passes.
+  part `functions` passes. The options have to be those of the card: the original one has jumpers, so its `D:` and `Q:` are
+  `dma=` and `irq=` of `[sblaster]`.

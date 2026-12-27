@@ -430,6 +430,13 @@ Next version:
   - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
     mixer now follow their level and that of the input mixer, and IRQ 14
     can be selected.
+  - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys
+    (Ctrl+Alt+U louder, Ctrl+Alt+D quieter, Ctrl+Alt+M mute) and INT 2Fh
+    AX=BC05h, the driver commands in binary form.
+  - [AI] Pro AudioSpectrum and Pro AudioSpectrum Plus: corrected the
+    levels of the mixer chip. FM music was about 9 dB louder than on the
+    other cards and could be heard at a level of 0%, digital sound was
+    too quiet with MVSOUND.SYS.
   - [AI] Save states: SAVESTATE of the debugger at a breakpoint in an
     interrupt handler gives a state that can be loaded at any point,
     also if the handler interrupted a DOS call that waits for a key or

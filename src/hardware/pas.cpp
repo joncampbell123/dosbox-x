@@ -75,7 +75,7 @@ enum {
 };
 
 enum { LMC1982_ISELECT = 0, LMC1982_BASS = 2, LMC1982_TREBLE = 3, LMC1982_VOL_L = 4, LMC1982_VOL_R = 5, LMC1982_MODE = 6 };
-enum { LMC835_MODE = 0, LMC835_FM_L = 1, LMC835_PCM_L = 6, LMC835_FM_R = 8, LMC835_PCM_R = 0x0d };
+enum { LMC835_MODE = 0, LMC835_FM_L = 1, LMC835_IMIXER_L = 2, LMC835_PCM_L = 6, LMC835_FM_R = 8, LMC835_IMIXER_R = 9, LMC835_PCM_R = 0x0d };
 enum { IM_1982_ADDR = 0, IM_1982_DATA = 1, IM_835_ADDR = 2, IM_835_DATA = 3 };
 
 /* MV508 (PAS 16) register indices: bit 4 = mixer input, 20h = left, 40h = right */
@@ -103,26 +103,22 @@ static const uint16_t lmc1982_att_2db_6bit[64] = {
        20,    16,    13,    10,     8,     6,     5,     4,     3,     3,     3,     3,     3,     3,     3,     3,
         3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3,     3
 };
-/* LMC835N: sparse, 7-bit code -> level for the 1 dB and the 0.5 dB step modes. The
- * 12 dB input cut is baked in, so the maximum boost is 0 dB (see 86Box). */
-static uint16_t lmc835_att_1db[128], lmc835_att_05db[128];
+/* LMC835N: a stereo equalizer that these cards use as a mixer. A band connects its source through a resistor to one of two
+ * points: with "boost" (bit 6 of the code) that is the input mixer, with "cut" the output mixer. Bits 5-0 select the
+ * resistor, from "flat" (not connected, no sound) to 12 dB. A band with a gain of n dB adds 10^(n/20)-1 times its signal.
+ * The loudest step is 1.0 here. */
+static float lmc835_level[2][64]; /* steps of 1 dB and of 0.5 dB */
 
 static void PAS_BuildLMC835Tables(void) {
-    static const struct { uint8_t code; uint16_t db1, db05; } t[] = {
-        {0x40, 8230, 8230}, {0x60, 9234, 8718}, {0x50,10362, 9234}, {0x48,11626, 9782},
-        {0x44,13044,10362}, {0x42,14636,10975}, {0x52,16422,11626}, {0x6a,18426,12315},
-        {0x56,20674,13044}, {0x41,23197,13817}, {0x69,26027,14636}, {0x6d,29204,15503},
-        {0x5d,29204,15503}, {0x6f,32767,16422}, {0x00, 2067, 4125}, {0x20, 2319, 4369},
-        {0x10, 2602, 4628}, {0x08, 2920, 4920}, {0x04, 3276, 5192}, {0x02, 3676, 5500},
-        {0x12, 4125, 5826}, {0x2a, 4628, 6172}, {0x16, 5192, 6537}, {0x01, 5826, 6925},
-        {0x29, 6537, 7335}, {0x2d, 7335, 7770}, {0x1d, 7335, 7770}, {0x2f, 8230, 8230}
-    };
-    memset(lmc835_att_1db, 0, sizeof(lmc835_att_1db));
-    memset(lmc835_att_05db, 0, sizeof(lmc835_att_05db));
-    for (const auto &e : t) {
-        lmc835_att_1db[e.code] = e.db1;
-        lmc835_att_05db[e.code] = e.db05;
+    /* the codes for 0 to 12 dB, from the datasheet. Media Vision's software has 1Dh for 11 dB. */
+    static const uint8_t code[13] = { 0x00, 0x20, 0x10, 0x08, 0x04, 0x02, 0x12, 0x2a, 0x16, 0x01, 0x29, 0x2d, 0x2f };
+    const double full = pow(10.0, 12 / 20.0) - 1.0;
+    memset(lmc835_level, 0, sizeof(lmc835_level));
+    for (unsigned int i = 0; i < 13; i++) {
+        lmc835_level[0][code[i]] = (float)((pow(10.0, i / 20.0) - 1.0) / full);
+        lmc835_level[1][code[i]] = (float)((pow(10.0, i / 40.0) - 1.0) / full);
     }
+    for (auto &l : lmc835_level) l[0x1d] = l[0x2d];
 }
 
 struct PasCounter {
@@ -211,6 +207,15 @@ static float PAS_MV508Level(unsigned int reg) {
     return level * mv508_att_2db_5bit[pas->mv_regs[0][(reg & 0x40) ? MV_IMIXER_R : MV_IMIXER_L] & 0x1f] / 32767.0f;
 }
 
+/* What a source on the input mixer sounds like depends on the level of the input mixer too */
+static float PAS_LMC835Level(unsigned int reg) {
+    const bool right = reg >= LMC835_FM_R;
+    const float *t = lmc835_level[(pas->lmc835[LMC835_MODE] & (right ? 0x08 : 0x20)) ? 1 : 0];
+    const float level = t[pas->lmc835[reg] & 0x3f];
+    if (!(pas->lmc835[reg] & 0x40)) return level;
+    return level * t[pas->lmc835[right ? LMC835_IMIXER_R : LMC835_IMIXER_L] & 0x3f];
+}
+
 static void PAS_ApplyMixer(void) {
     if (!pas->use_mixer) return;
 
@@ -237,12 +242,10 @@ static void PAS_ApplyMixer(void) {
                 case 6: case 7: master_l = master_r = vl; break;  /* right mono */
             }
         }
-        const uint16_t *a = (pas->lmc835[LMC835_MODE] & 0x20) ? lmc835_att_05db : lmc835_att_1db;
-        const uint16_t *b = (pas->lmc835[LMC835_MODE] & 0x08) ? lmc835_att_05db : lmc835_att_1db;
-        pcm_l = a[pas->lmc835[LMC835_PCM_L] & 0x7f] / 32767.0f;
-        fm_l  = a[pas->lmc835[LMC835_FM_L] & 0x7f] / 8230.0f;
-        pcm_r = b[pas->lmc835[LMC835_PCM_R] & 0x7f] / 32767.0f;
-        fm_r  = b[pas->lmc835[LMC835_FM_R] & 0x7f] / 8230.0f;
+        pcm_l = PAS_LMC835Level(LMC835_PCM_L);
+        pcm_r = PAS_LMC835Level(LMC835_PCM_R);
+        fm_l  = PAS_LMC835Level(LMC835_FM_L);
+        fm_r  = PAS_LMC835Level(LMC835_FM_R);
         sb_l = sb_r = 1.0f; /* the LMC835N has no Sound Blaster input; only master applies */
     }
 
@@ -260,7 +263,7 @@ static void PAS_ResetMixer(void) {
     pas->lmc1982[LMC1982_ISELECT] = 0x01;
     pas->lmc1982[LMC1982_BASS] = pas->lmc1982[LMC1982_TREBLE] = 0x06;
     pas->lmc1982[LMC1982_MODE] = 0x05;
-    memset(pas->lmc835, 0x6f, sizeof(pas->lmc835));
+    memset(pas->lmc835, 0x2f, sizeof(pas->lmc835));
     pas->lmc835[LMC835_MODE] = 0x00;
     pas->im_state = ST_IDLE;
 
