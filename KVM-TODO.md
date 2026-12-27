@@ -922,9 +922,11 @@ throttles the guest by duty cycle.
   once, and the other way round the program ended into a loop that nothing left. With KVM most of the time goes into
   callbacks, so it hit often. Now `DOSBOX_WhenSettled()` (dosbox.h) delays the hotkey, menu and BREAK until no such call
   runs, 100 ms at most. Test: `src/tools/savestatetest`.
-- [ ] Left of it: a state saved while a program waits for a key in INT 21h (the wait never ends in 100 ms) still has to be
-  loaded in the same situation; the log says so ("Save state: loading inside a DOS or BIOS call"). The same for
-  SAVESTATE at a breakpoint inside such a call, the pause of the agent bridge and the debugger's hotkey, which stop at once.
+- [x] Left of it: a state of a program that waits for a key in INT 21h. It now holds the machine as it was just before the
+  call, with what has been typed of a line (`DOS_RestartInputCall`, dos.cpp), and loading a state from outside of such
+  calls leaves those of the replaced program with an exception (`DOSBOX_LeaveNestedCalls()`, dosbox.cpp).
+- [ ] Still open: SAVESTATE at a breakpoint in the middle of another nested call, and after the agent bridge's pause or the
+  debugger's hotkey, which stop at once. The log says so when such a state is loaded where it does not fit.
 - [ ] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
   - Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
