@@ -916,12 +916,15 @@ throttles the guest by duty cycle.
 31. **OS/2** once the floppy controller emulation is complete.
 32. **The other open issues above.**
 
-- [ ] Loading a save state while a DOS program waits in Open Watcom's delay() fails in most runs (2026-12-27): the program
-  ends at once without an error, or does not come back to the DOS prompt afterwards ("Illegal Unhandled Interrupt Called
-  8" in the log of one run). 4 of 6 runs with core=kvm, sbtype=none, cycles=20000, saved and loaded with BREAK, SAVESTATE
-  or LOADSTATE, RUN over mcp_server, in the same process and in a new one. None of 2 with core=normal. The program makes
-  about 100000 callbacks a second, so the state is probably saved or loaded in the middle of one (not checked).
-  `src/tools/pastest/pastest.py --savestate --core kvm` shows it too.
+- [x] Loading a save state while a DOS program waits in Open Watcom's delay() failed in most runs. Not the KVM core:
+  delay() reads the DOS time, for which `DOS_GetSystemTime()` runs INT 1Ah in a `DOSBOX_RunMachine()` of its own. The
+  host's stack is not in the state, so a state saved in that call and loaded outside of it ended the shell's loop at
+  once, and the other way round the program ended into a loop that nothing left. With KVM most of the time goes into
+  callbacks, so it hit often. Now `DOSBOX_WhenSettled()` (dosbox.h) delays the hotkey, menu and BREAK until no such call
+  runs, 100 ms at most. Test: `src/tools/savestatetest`.
+- [ ] Left of it: a state saved while a program waits for a key in INT 21h (the wait never ends in 100 ms) still has to be
+  loaded in the same situation; the log says so ("Save state: loading inside a DOS or BIOS call"). The same for
+  SAVESTATE at a breakpoint inside such a call, the pause of the agent bridge and the debugger's hotkey, which stop at once.
 - [ ] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
   - Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
