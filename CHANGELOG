@@ -406,6 +406,10 @@ Next version:
     receive buffer of the guest is full, instead of being lost at once.
     Windows 2000 lost most of the large pings on the dynamic and normal
     cores.
+  - [AI] KVM core: a guest that measures the speed of its CPU with the
+    timer in a few milliseconds no longer gets a value that is far too
+    high with cycles=max. 64-bit Linux saw 18 GHz on a 4 GHz CPU in most
+    starts, and its clock was then too slow.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

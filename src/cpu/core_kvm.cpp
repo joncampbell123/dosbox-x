@@ -1412,6 +1412,28 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 	return overhead;
 }
 
+/* The guest's TSC is the host's and goes on during the exits, which are not the guest's time. With auto-adjusted cycles
+ * from a time when the guest ran without exits, a guest that then polls a port gets a fraction of the emulated time that
+ * passes for the host, until the adjustment follows after up to 250 ms. Linux measures its TSC with the PIT in 5 ms: it
+ * saw 18 GHz on a CPU with 4 GHz. So the emulated time goes on at least as fast as the host's while the guest runs:
+ * CPU_CycleMax cycles are an emulated millisecond (or less of the host's time with cycles=max 50%, for example).
+ * KVM host time: nanoseconds, ran is KVM_RUN with the exit. */
+static void KVM_KeepUp(uint64_t mark,uint64_t ran,cpu_cycles_count_t charged) {
+	static uint64_t last = 0; /* KVM host time: nanoseconds, the end of the last KVM_RUN */
+	/* the handling of the last exit too, but not the work of a device or the renderer. KVM host time: nanoseconds */
+	const uint64_t between = (mark > last && mark - last < 10000u) ? (mark - last) : 0;
+	last = PIC_HostTimeNow();
+	/* the cycles that the last access took as the delay of the I/O port count too */
+	static Bits last_delay = 0;
+	const Bits delay = (Bits)CPU_IODelayRemoved - last_delay;
+	last_delay = (Bits)CPU_IODelayRemoved;
+	if (delay > 0) charged += (cpu_cycles_count_t)delay;
+	if (!CPU_CycleAutoAdjust || CPU_CyclePercUsed <= 0) return;
+	/* KVM host time, nanoseconds to cycles */
+	const cpu_cycles_count_t least = (cpu_cycles_count_t)(((ran + between) * (uint64_t)CPU_CycleMax) / (10000u * (uint64_t)CPU_CyclePercUsed));
+	if (charged < least) CPU_Cycles -= least - charged;
+}
+
 /* Run the instruction that KVM could not emulate on the normal core, which accesses MMIO
  * through the page handlers, then go on in KVM. Without KVM_CAP_EXIT_ON_EMULATION_FAILURE, KVM
  * has queued a #UD for the guest, which is taken back first. (Without the capability KVM exits
@@ -2233,7 +2255,8 @@ static Bits KVM_Run(void) {
 		 * nanoseconds. */
 		max_ran = std::min(max_ran,budget + kvm_preempt_margin);
 		const uint64_t overhead = KVM_Overhead(r,elapsed,max_ran); /* KVM host time: nanoseconds */
-		PIC_HostTimeAccount(overhead);
+		const cpu_cycles_count_t charged = PIC_HostTimeAccount(overhead);
+		KVM_KeepUp(mark,std::min(elapsed,budget + kvm_preempt_margin),charged);
 		/* for KVM_CyclesFloor(), without the time the host ran something else. KVM host time: nanoseconds */
 		kvm.ran_ns += elapsed - std::min(elapsed,overhead);
 		kvm.overhead_ns += std::min(overhead,budget + kvm_preempt_margin);
