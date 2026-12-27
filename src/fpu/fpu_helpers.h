@@ -19,6 +19,13 @@ namespace fpu_detail {
 extern bool extended_precision;
 // register op as an operand of the arithmetic in software
 soft80::Value SoftValue(int op);
+/* If add, subtract, multiply, divide and square root have to be done in software: also with "fpu precision=double" when
+ * the guest does not round to nearest. Programs do that for ceil() and floor(), and count on the direction. To change the
+ * rounding direction of the host for each operation is slower (Apple M1), and the rest of the emulator needs nearest. */
+inline bool SoftArithmetic()
+{
+    return extended_precision || fpu.cw.roundMode() != FPUControlWord::RoundMode::Nearest;
+}
 #endif
 
 enum class InputClass {

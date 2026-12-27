@@ -3477,7 +3477,7 @@ void DOSBOX_SetupConfigSections(void) {
             "Raspberry Pi), and 64-bit builds with Visual Studio: how to calculate for the x87 of the guest. On other x86\n"
             "computers the x87 of the CPU is used, always with 80 bits, and this setting does nothing.\n"
             "  double: With the 64-bit numbers of the host CPU. Fast, but the last digits of a result can differ from\n"
-            "    a real FPU, and the precision and rounding set by the program are not used. Enough for most games.\n"
+            "    a real FPU, and the precision set by the program is not used. Enough for most games.\n"
             "  extended: In software with 80 bits, the results of a real FPU, but slower.\n"
             "  auto: extended on Apple Silicon Macs, where games such as Quake are hardly slower with it, else double.");
 

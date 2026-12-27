@@ -523,6 +523,11 @@ Next version:
     memory operand, FXTRACT of a number that a double cannot hold was
     wrong, and MMX instructions after x87 instructions could see old
     register contents.
+  - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
+    Visual Studio builds): "fpu precision=double" ignored the rounding
+    direction set by the program when it added, subtracted, multiplied,
+    divided or took a square root. The demo Explora drew stray lines at
+    the sides of objects.
   - [AI] FPU: FYL2XP1 did not see that its second operand (Y) is a
     denormal number: the exception flag was missing on hosts without an
     x87, and an unmasked exception came after the calculation instead of

@@ -281,7 +281,7 @@ ordinary:
  #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v + fpu.regs_80[op2].v);
  #else
-    if (fpu_detail::extended_precision) {
+    if (fpu_detail::SoftArithmetic()) {
         fpu_SetResult80(op1, soft80::add(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
     } else {
         fpu_NeedDouble(op1);
@@ -531,7 +531,7 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v / fpu.regs_80[op2].v);
   #else
-    if (fpu_detail::extended_precision) {
+    if (fpu_detail::SoftArithmetic()) {
         fpu_SetResult80(op1, soft80::div(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
     } else {
         fpu_NeedDouble(op1);
@@ -585,7 +585,7 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op2].v / fpu.regs_80[op1].v);
   #else
-    if (fpu_detail::extended_precision) {
+    if (fpu_detail::SoftArithmetic()) {
         fpu_SetResult80(op1, soft80::div(fpu_detail::SoftValue(op2), fpu_detail::SoftValue(op1), fpu.cw.reg));
     } else {
         fpu_NeedDouble(op1);
@@ -1038,7 +1038,7 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v * fpu.regs_80[op2].v);
   #else
-    if (fpu_detail::extended_precision) {
+    if (fpu_detail::SoftArithmetic()) {
         fpu_SetResult80(op1, soft80::mul(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
     } else {
         fpu_NeedDouble(op1);
@@ -1590,7 +1590,7 @@ void FPU_FSQRT()
     fpu_detail::ClearHostExceptions();
     fpu.regs_80[TOP].v = std::sqrt(fpu.regs_80[TOP].v);
   #else
-    if (fpu_detail::extended_precision) {
+    if (fpu_detail::SoftArithmetic()) {
         fpu_SetResult80(TOP, soft80::sqrt(fpu_detail::SoftValue(TOP), fpu.cw.reg));
         (void)fpu_detail::CheckException();
         return;
@@ -1836,7 +1836,7 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op1].v - fpu.regs_80[op2].v);
   #else
-    if (fpu_detail::extended_precision) {
+    if (fpu_detail::SoftArithmetic()) {
         fpu_SetResult80(op1, soft80::sub(fpu_detail::SoftValue(op1), fpu_detail::SoftValue(op2), fpu.cw.reg));
     } else {
         fpu_NeedDouble(op1);
@@ -1880,7 +1880,7 @@ ordinary:
   #ifdef HAS_LONG_DOUBLE
     FPU_HOST_OP(fpu.regs_80[op1].v, fpu.regs_80[op2].v - fpu.regs_80[op1].v);
   #else
-    if (fpu_detail::extended_precision) {
+    if (fpu_detail::SoftArithmetic()) {
         fpu_SetResult80(op1, soft80::sub(fpu_detail::SoftValue(op2), fpu_detail::SoftValue(op1), fpu.cw.reg));
     } else {
         fpu_NeedDouble(op1);
