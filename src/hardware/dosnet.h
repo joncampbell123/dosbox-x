@@ -51,6 +51,10 @@ void DOSNET_HookIRQ(DOSNET_IRQClient *client);
 void DOSNET_UnhookIRQ(DOSNET_IRQClient *client);
 void DOSNET_RaiseIRQ(void);
 
+/* Milliseconds: as good as now. A driver that waits until a time has to allow for this, because the sums are not exact:
+ * an event that finds itself 1e-13 ms early and waits for the rest would run again and again, while the time stands still. */
+const double DOSNET_TIME_ERROR = 0.0001;
+
 /* Milliseconds that a card needs to send a frame */
 double DOSNET_FrameTime(unsigned int len);
 

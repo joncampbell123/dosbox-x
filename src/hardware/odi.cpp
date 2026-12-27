@@ -1233,7 +1233,7 @@ void ODI::MLIDSend(RealPt ecb) {
 void ODI::PumpTransmit(void) {
 	const double now = PIC_FullIndex(),max = DOSNET_FrameTime(DOSNET_MAX_FRAME);
 
-	while (!tx_queue.empty() && tx_busy_until-now <= max) {
+	while (!tx_queue.empty() && tx_busy_until-now <= max+DOSNET_TIME_ERROR) {
 		const Transmit tx = std::move(tx_queue.front());
 
 		tx_queue.pop_front();

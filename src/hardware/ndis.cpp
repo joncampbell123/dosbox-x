@@ -1193,7 +1193,7 @@ unsigned int NDIS::Transmit(void) {
 void NDIS::PumpTransmit(void) {
 	const double now = PIC_FullIndex(),max = DOSNET_FrameTime(DOSNET_MAX_FRAME);
 
-	while (!tx_queue.empty() && tx_busy_until-now <= max) {
+	while (!tx_queue.empty() && tx_busy_until-now <= max+DOSNET_TIME_ERROR) {
 		const std::vector<uint8_t> f = std::move(tx_queue.front());
 		const unsigned int size = (unsigned int)f.size();
 
