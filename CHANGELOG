@@ -514,9 +514,10 @@ Next version:
     floating point (ARM CPUs such as those of Apple Silicon Macs, and
     64-bit Visual Studio builds). "extended" calculates in software with
     the 80 bits of a real x87, with its precision and rounding control,
-    also sine, tangent, logarithm and the like. "double" is as before,
-    and the default. In Quake "extended" needed 18 to 34 percent more
-    CPU time on an x86-64 host.
+    also sine, tangent, logarithm and the like. "double" is as before.
+    The default "auto" is "extended" on Apple Silicon Macs, where Quake
+    needs about 2 percent more CPU time with it, and "double" on other
+    hosts (18 to 34 percent more on an x86-64 host).
   - [AI] FPU on hosts without 80-bit floating point: of two NaNs the
     wrong one was the result if one was a signaling NaN in a 32-bit
     memory operand, FXTRACT of a number that a double cannot hold was

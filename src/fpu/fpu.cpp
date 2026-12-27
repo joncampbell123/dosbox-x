@@ -72,8 +72,11 @@ void FPU_GetRegister80(int reg, FPU_Reg_80& value)
 void FPU_SetPrecision(const char* setting)
 {
 #ifdef FPU_HOST_DOUBLE
-    // auto is double
     fpu_detail::extended_precision = !strcmp(setting, "extended");
+#if defined(__APPLE__) && defined(__aarch64__)
+    // Apple Silicon is fast enough: Quake needs about 2% more CPU time. Other hosts were not measured, auto is double there
+    if (!strcmp(setting, "auto")) fpu_detail::extended_precision = true;
+#endif
     LOG(LOG_FPU, LOG_DEBUG)("x87 arithmetic: %s", fpu_detail::extended_precision ? "80-bit, in software" : "64-bit, by the host");
 #else
     (void)setting; // the host has 80 bits

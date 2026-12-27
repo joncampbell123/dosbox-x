@@ -3479,7 +3479,7 @@ void DOSBOX_SetupConfigSections(void) {
             "  double: With the 64-bit numbers of the host CPU. Fast, but the last digits of a result can differ from\n"
             "    a real FPU, and the precision and rounding set by the program are not used. Enough for most games.\n"
             "  extended: In software with 80 bits, the results of a real FPU, but slower.\n"
-            "  auto: double.");
+            "  auto: extended on Apple Silicon Macs, where games such as Quake are hardly slower with it, else double.");
 
     Pstring = secprop->Add_string("cpuid string",Property::Changeable::Always,"");
     Pstring->Set_help("If set, changes the string returned by the CPUID instruction. Normally by default the string is 'GenuineIntel'.\n"
