@@ -88,7 +88,8 @@ enum {
 	PIC_LINE_HDAUDIO,
 	PIC_LINE_AHCI,
 	PIC_LINE_USB1,		/* and the second USB controller */
-	PIC_LINE_USB2
+	PIC_LINE_USB2,
+	PIC_LINE_ASPI		/* the SCSI card for the ASPI manager (aspi.cpp) */
 };
 void PIC_SetIRQLine(Bitu irq,unsigned int device,bool level);
 /* after a save state load: what the device holds, the PIC itself has its state already */

@@ -419,6 +419,11 @@ Next version:
     there when ACPI is enabled. Setup of Windows 10 22H2 crashed without
     them ("Windows Setup could not configure Windows to run on this
     computer's hardware").
+  - [AI] Added a built-in ASPI manager, with which DOS programs and
+    Windows 3.1 programs talk to the emulated SCSI devices without
+    ASPI4DOS.SYS or ASPI2DOS.SYS. It is there when a SCSI host adapter
+    is emulated, see "aspi" in the [scsi] section. Windows programs need
+    WINASPI.DLL and VASPID.386, which come with SCSI cards and programs.
   - [AI] Built-in packet driver, ODI and NDIS drivers: they did not work
     with core=kvm.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy

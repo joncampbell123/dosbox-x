@@ -6137,6 +6137,15 @@ void DOSBOX_SetupConfigSections(void) {
             "            installation too, and come with a driver, as does Linux. Needs the PCI bus (enable pci bus in the\n"
             "            [dosbox] section). Not available in PC-98 mode. The card's BIOS is not emulated.");
 
+    Pstring = secprop->Add_string("aspi",Property::Changeable::OnlyAtStart,"auto");
+    Pstring->Set_values(truefalseautoopt);
+    Pstring->SetBasic(true);
+    Pstring->Set_help("Built-in ASPI manager, with which DOS and Windows 3.1 programs talk to the SCSI devices. It takes the place of\n"
+            "ASPI4DOS.SYS or ASPI2DOS.SYS, do not load these. \"auto\" is \"true\" if there is a host adapter (see \"type\").\n"
+            "It works with every type of host adapter. It is not available to a guest operating system.\n"
+            "Windows programs also need WINASPI.DLL and, in 386 enhanced mode, VASPID.386 in the SYSTEM directory of Windows.\n"
+            "They come with SCSI cards and programs. Windows loads VASPID.386 by itself, as with the DOS drivers.");
+
     Phex = secprop->Add_hex("iobase",Property::Changeable::OnlyAtStart,0);
     {
         const char* scsibases[] = { "0", "340", "140", "330", "334", "230", "234", "130", "134", nullptr };

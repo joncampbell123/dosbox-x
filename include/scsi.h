@@ -30,6 +30,15 @@ bool SCSI_ValidDriveID(int id);
 /* parse the ID of IMGMOUNT ("3"), -1 if it is not one */
 int SCSI_ParseID(const std::string &s);
 
+/* ------------------------------------------------------------------------------------------
+ * aspi.cpp: the ASPI manager of the DOSBox-X DOS kernel
+ * ------------------------------------------------------------------------------------------ */
+
+void ASPI_Init(void);
+void ASPI_Setup(void);		/* when the DOS kernel starts */
+/* Windows 3.x starts (INT 2Fh AX=1605h). In enhanced mode this adds VASPID.386 to the list of virtual device drivers in ES:BX */
+void ASPI_WindowsStart(bool enhanced);
+
 /* what a drive waits for (IDE_SCSI_Phase()) */
 enum class SCSIPhase {
 	Busy,		/* it works on the command */
@@ -37,6 +46,43 @@ enum class SCSIPhase {
 	DataOut,	/* it wants the buffer filled */
 	Status		/* the command is done */
 };
+
+/* ------------------------------------------------------------------------------------------
+ * scsi.cpp: the bus of the emulated card without its registers, for the ASPI manager. The card must exist, except for
+ * SCSI_DirectAttach(), SCSI_DirectDetach() and SCSI_DirectCard().
+ * ------------------------------------------------------------------------------------------ */
+
+#define SCSI_DIRECT_COMMAND_MS	0.05	/* from the drive to the host */
+
+class SCSIDirectUser {
+public:
+	virtual ~SCSIDirectUser() {}
+	/* the drive goes on with the command, or the time of SCSI_DirectSchedule() is over */
+	virtual void Event(unsigned int id) = 0;
+};
+
+struct SCSIDirectCard {
+	uint16_t	base = 0;
+	uint8_t		irq = 0;
+	uint8_t		id = 7;			/* its own SCSI ID */
+	const char	*name = "";
+};
+
+bool SCSI_DirectAttach(SCSIDirectUser *user);
+void SCSI_DirectDetach(void);
+SCSIDirectCard SCSI_DirectCard(void);
+void SCSI_DirectSchedule(unsigned int id,double ms);
+/* true: the answer is there already. False: Event() comes */
+bool SCSI_DirectCommand(unsigned int id,unsigned int lun,const uint8_t cdb[12]);
+SCSIPhase SCSI_DirectPhase(unsigned int id,uint8_t *&buffer,size_t &len);
+void SCSI_DirectDataDone(unsigned int id);
+uint8_t SCSI_DirectEnd(unsigned int id);	/* in the status phase: the status, and the target is free again */
+size_t SCSI_DirectSense(unsigned int id,uint8_t *p,size_t len);
+void SCSI_DirectAbort(unsigned int id);
+void SCSI_DirectReset(unsigned int id);
+void SCSI_DirectIRQ(bool level);		/* the interrupt of the card */
+uint8_t SCSI_DirectTargets(void);		/* for save states */
+void SCSI_DirectRestore(uint8_t targets,bool level);
 
 /* the host adapter of the bus */
 class SCSIHost {
@@ -53,6 +99,8 @@ public:
 void IDE_SCSI_CreateBus(class Section *settings,SCSIHost *host);	/* [scsi] has the drive settings of [ide] */
 void IDE_SCSI_DestroyBus(void);
 bool IDE_SCSI_Present(unsigned int id);
+bool IDE_SCSI_IsDisk(unsigned int id);
+int IDE_SCSI_BIOSDrive(unsigned int id);				/* INT 13h number of a hard disk, or -1 */
 void IDE_SCSI_Command(unsigned int id,const uint8_t cdb[12]);
 SCSIPhase IDE_SCSI_Phase(unsigned int id,uint8_t *&buffer,size_t &len);
 void IDE_SCSI_DataDone(unsigned int id);				/* the data phase is over */

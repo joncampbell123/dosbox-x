@@ -295,7 +295,12 @@ bool SCSIBus::command(unsigned int id,unsigned int lun,const uint8_t *in) {
 	return false;
 }
 
-/* event values 0-7 are the SCSI IDs, the others belong to the card */
+/* Who uses the bus without the registers of the card: the ASPI manager for DOS (aspi.cpp), or NULL. A target that works
+ * on a command of it is in the bit mask. */
+static SCSIDirectUser *direct_user = NULL;
+static uint8_t direct_targets = 0;
+
+/* event values 0-7 are the SCSI IDs, those from 100h on are SCSI IDs of the direct user, the others belong to the card */
 static void AHA_Event(Bitu val);
 
 class SCSIAdapter : public SCSIHost {
@@ -310,10 +315,23 @@ public:
 		PIC_SetIRQLine(irq,PIC_LINE_SCSI,false);
 	}
 	virtual uint8_t kind(void) const = 0;		/* in the save state */
+	const char *name(void) const {
+		switch (kind()) {
+			case 1: return "AHA-1542";
+			case 2: case 3: return "AHA-1520";
+			case 4: return "Am53C974";
+			default: return "SCSI";
+		}
+	}
 	virtual void install(void) = 0;
 	virtual void power_on(void) = 0;
 	virtual bool irq_level(void) const = 0;		/* whether it holds its IRQ line */
 	virtual void event(unsigned int v) = 0;
+	virtual void target_ready(unsigned int id) = 0;	/* TargetReady() for a command of the card */
+	void TargetReady(unsigned int id) final {
+		if (direct_targets & (1u << id)) SCSI_DirectSchedule(id,SCSI_DIRECT_COMMAND_MS);
+		else target_ready(id);
+	}
 	virtual uint8_t read(unsigned int reg) = 0;
 	virtual void write(unsigned int reg,uint8_t v) = 0;
 	virtual void state(SCSIStateOut &s) = 0;
@@ -331,7 +349,10 @@ protected:
 static SCSIAdapter *adapter = NULL;
 
 static void AHA_Event(Bitu val) {
-	if (adapter != NULL) adapter->event((unsigned int)val);
+	if (val >= 0x100u) {
+		if (direct_user != NULL) direct_user->Event((unsigned int)val - 0x100u);
+	}
+	else if (adapter != NULL) adapter->event((unsigned int)val);
 }
 
 static Bitu SCSI_Read(Bitu port,Bitu iolen) {
@@ -440,7 +461,7 @@ public:
 	uint8_t read(unsigned int reg) override;
 	void write(unsigned int reg,uint8_t v) override;
 
-	void TargetReady(unsigned int id) override { schedule(id,AHA_COMMAND_MS); }
+	void target_ready(unsigned int id) override { schedule(id,AHA_COMMAND_MS); }
 
 	void state(SCSIStateOut &s) override { fields(s); }
 	void state(SCSIStateIn &s) override { fields(s); }
@@ -1006,7 +1027,7 @@ class SCSIPhaseAdapter : public SCSIAdapter {
 public:
 	SCSIPhaseAdapter(uint16_t base_,uint8_t irq_) : SCSIAdapter(base_,irq_) {}
 
-	void TargetReady(unsigned int id) override { schedule(id,0.001); }
+	void target_ready(unsigned int id) override { schedule(id,0.001); }
 
 protected:
 	enum BusState { Free = 0, Arbitration, Selection, Connected };
@@ -2381,6 +2402,78 @@ PCI_AM53C974_Device::~PCI_AM53C974_Device() {
 bool SCSI_AdapterPresent(void) {
 	return adapter != NULL;
 }
+
+/* ------------------------------------------------------------------------------------------
+ * The bus for the ASPI manager
+ * ------------------------------------------------------------------------------------------ */
+
+bool SCSI_DirectAttach(SCSIDirectUser *user) {
+	if (adapter == NULL) return false;
+	direct_user = user;
+	direct_targets = 0;
+	return true;
+}
+
+void SCSI_DirectDetach(void) {
+	if (direct_user == NULL) return;
+	for (unsigned int i=0;i <= SCSI_MAX_TARGETS;i++) { /* the last one is not a target */
+		if (i < SCSI_MAX_TARGETS && (direct_targets & (1u << i))) SCSI_DirectAbort(i);
+		PIC_RemoveSpecificEvents(AHA_Event,0x100u + i);
+	}
+	direct_user = NULL;
+}
+
+void SCSI_DirectSchedule(unsigned int id,double ms) {
+	PIC_RemoveSpecificEvents(AHA_Event,0x100u + id);
+	PIC_AddEvent(AHA_Event,ms,0x100u + id);
+}
+
+SCSIDirectCard SCSI_DirectCard(void) {
+	SCSIDirectCard c;
+	if (adapter == NULL) return c;
+	c.base = adapter->base;
+	c.irq = adapter->irq;
+	c.id = HOST_SCSI_ID;
+	c.name = adapter->name();
+	return c;
+}
+
+bool SCSI_DirectCommand(unsigned int id,unsigned int lun,const uint8_t cdb[12]) {
+	if (adapter == NULL) return true;
+	direct_targets |= (uint8_t)(1u << id);
+	return adapter->bus.command(id,lun,cdb);
+}
+
+SCSIPhase SCSI_DirectPhase(unsigned int id,uint8_t *&p,size_t &len) { return adapter->bus.phase(id,p,len); }
+void SCSI_DirectDataDone(unsigned int id) { adapter->bus.data_done(id); }
+
+uint8_t SCSI_DirectEnd(unsigned int id) {
+	direct_targets &= (uint8_t)~(1u << id);
+	return adapter->bus.status(id);
+}
+
+size_t SCSI_DirectSense(unsigned int id,uint8_t *p,size_t len) { return adapter->bus.take_sense(id,p,len); }
+
+void SCSI_DirectAbort(unsigned int id) {
+	direct_targets &= (uint8_t)~(1u << id);
+	if (adapter != NULL) adapter->bus.abort(id);
+}
+
+void SCSI_DirectReset(unsigned int id) {
+	direct_targets &= (uint8_t)~(1u << id);
+	if (adapter != NULL) adapter->bus.reset_drive(id);
+}
+
+void SCSI_DirectIRQ(bool level) {
+	if (adapter != NULL) PIC_SetIRQLine(adapter->irq,PIC_LINE_ASPI,level);
+}
+
+void SCSI_DirectRestore(uint8_t targets,bool level) {
+	direct_targets = targets;
+	if (adapter != NULL) PIC_RestoreIRQLine(adapter->irq,PIC_LINE_ASPI,level);
+}
+
+uint8_t SCSI_DirectTargets(void) { return direct_targets; }
 
 bool SCSI_ValidDriveID(int id) {
 	return id >= 0 && id < SCSI_MAX_TARGETS && id != (int)HOST_SCSI_ID;

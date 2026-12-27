@@ -10578,6 +10578,15 @@ void IDE_USB_DestroyPorts(unsigned int controller) {
     }
 }
 
+bool IDE_SCSI_IsDisk(unsigned int id) {
+    return scsi_disk(id) != NULL;
+}
+
+int IDE_SCSI_BIOSDrive(unsigned int id) {
+    const IDEATADevice *disk = scsi_disk(id);
+    return (disk != NULL && disk->bios_disk_index >= 2 && disk->bios_disk_index < MAX_DISK_IMAGES) ? 0x80 + (int)disk->bios_disk_index - 2 : -1;
+}
+
 bool IDE_SCSI_Present(unsigned int id) {
     return scsi_drive(id) != NULL || scsi_disk(id) != NULL;
 }
