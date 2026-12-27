@@ -472,6 +472,36 @@ static uint32_t gen_create_branch_long_leqzero(HostReg reg) {
 	return ((uint32_t)cache.pos-4);
 }
 
+// this backend supports translating code that can be restarted after a guest
+// page fault raised inside a helper (see dyn_pf_safe_call in decoder_basic.h)
+#define DRC_PAGING_SAFE
+
+// some helpers take their parameters on the stack and some are fastcall functions, so
+// the call wrapper needs the type of the helper; a pointer to a fastcall function
+#define DRC_PF_TYPED_CALL
+#if defined (WIN32)
+#define DRC_FC_PTR _fastcall *
+#else
+#define DRC_FC_PTR DRC_FC *
+#endif
+
+// move an address into memory, all registers keep their values
+static void INLINE gen_mov_direct_ptr_keep(void* dest,DRC_PTR_SIZE_IM imm) {
+	gen_mov_direct_dword(dest,(uint32_t)imm);
+}
+
+// conditional jump if the byte at flag is nonzero; all registers keep their values
+// the destination is set by gen_fill_branch_long() later
+static uint32_t gen_create_branch_long_on_byte_nonzero(void* flag) {
+	cache_addw(0x3d80);		// cmp byte [flag],0
+	cache_addd((uint32_t)flag);
+	cache_addb(0x00);
+
+	cache_addw(0x850f);		// jnz
+	cache_addd(0);
+	return ((uint32_t)cache.pos-4);
+}
+
 // calculate long relative offset and fill it into the location pointed to by data
 static void gen_fill_branch_long(uint32_t data) {
 	*(uint32_t*)data=((uint32_t)cache.pos-data-4);

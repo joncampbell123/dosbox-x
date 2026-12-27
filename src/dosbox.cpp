@@ -3435,7 +3435,7 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_values(cores);
     Pstring->Set_help("CPU Core used in emulation. auto will switch to dynamic if available and appropriate.\n"
             "For the dynamic core, both dynamic_x86 and dynamic_rec are supported (dynamic_x86 is preferred).\n"
-            "dynamic_rec runs Windows 95/98 on 64-bit x86 and ARM hosts; on other hosts it switches to the normal core while a\n"
+            "dynamic_rec runs Windows 95/98 on x86 and 64-bit ARM hosts; on other hosts it switches to the normal core while a\n"
             "booted guest OS has paging enabled (see \"use dynamic core with paging on\").\n"
             "kvm runs guest code with hardware virtualization (Linux KVM). It is experimental and only in builds made with --enable-kvm.\n"
             "Windows 95/98 must be patched with patcher9x (https://github.com/JHRobotics/patcher9x) to run with the kvm setting: they have\n"
@@ -3673,7 +3673,7 @@ void DOSBOX_SetupConfigSections(void) {
                     "If set to true, page faults are handled properly, which Windows 9x/ME needs, but this may somewhat decrease the performance.\n"
                     "If set to false, the dynamic_rec core uses the normal core while 386 paging is enabled.\n"
                     "If set to auto, this option is enabled when 386 paging is used for the first time. On hosts where dynamic_rec cannot handle\n"
-                    "page faults properly (other than x86-64 and 64-bit ARM), it uses the normal core when a guest system with paging is running.");
+                    "page faults properly (other than x86 and 64-bit ARM), it uses the normal core when a guest system with paging is running.");
 
     Pbool = secprop->Add_bool("ignore opcode 63",Property::Changeable::Always,true);
     Pbool->Set_help("When debugging, do not report illegal opcode 0x63.\n"

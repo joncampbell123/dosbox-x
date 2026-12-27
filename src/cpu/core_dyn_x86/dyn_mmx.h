@@ -15,6 +15,17 @@ static void MMX_STORE_64(PhysPt addr) {
 }
 #endif
 
+#if C_TARGETCPU != X86_64
+/* the segment limit check of the memory access functions for an 8-byte operand in C */
+static void dyn_mmx_seglimit_check(const bool write) {
+	if (!decode.ea_check || !do_seg_limits) return;
+	gen_protectflags();
+	gen_call_function((void*)&dyn_seglimit_slow, "%Dd%Id", DREG(EA),
+		(uint32_t)decode.ea_seg | (8u << 8u) | (write ? 0x10000u : 0u));
+	dyn_check_bool_exception_al();
+}
+#endif
+
 /* Memory operands: the memory access of the translated code (dyn_read_word/dyn_write_word: TLB
  * fast path inline, the segment limit check, page faults as for other accesses) moves the value
  * between guest memory and mmxtmp, which the host MMX instruction reads or wrote. A 64-bit operand
@@ -51,6 +62,7 @@ static void dyn_mmx_load_tmp64(void) {
 	gen_releasereg(DREG(TMPB));
 	decode.ea_check=ea_check;
 #else
+	dyn_mmx_seglimit_check(false);
 	dyn_call_function_pagefault_check((void*)&MMX_LOAD_64, "%Ddr", DREG(EA));
 #endif
 }
@@ -68,6 +80,7 @@ static void dyn_mmx_store_tmp64(void) {
 	gen_releasereg(DREG(TMPW));
 	decode.ea_check=ea_check;
 #else
+	dyn_mmx_seglimit_check(true);
 	dyn_call_function_pagefault_check((void*)&MMX_STORE_64, "%Ddr", DREG(EA));
 #endif
 }

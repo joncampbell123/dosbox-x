@@ -472,6 +472,13 @@ Next version:
     underflow, except with cputype=opteron.
   - [AI] core=dynamic_x86: FCOMI, FCOMIP, FUCOMI and FUCOMIP did not
     change the flags while an x87 exception was not masked.
+  - [AI] core=dynamic_rec on 32-bit x86 hosts restarts the instruction
+    after a page fault, as on 64-bit hosts: guests that switch tasks in
+    the page fault handler do not hang any more, and Windows 95/98 use
+    the dynamic core instead of the normal core.
+  - [AI] 32-bit builds: core=dynamic_x86 checks the segment limit for
+    8-byte MMX memory operands, and PAE page table entries for addresses
+    above 4 GB do not point to low memory any more.
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys

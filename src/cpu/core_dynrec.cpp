@@ -285,7 +285,7 @@ Bits CPU_Core_Dynrec_Run(void) {
 #endif
 
     /* A page fault may switch to another task, and the faulting instruction has to be
-     * restarted later. The backends with DRC_PAGING_SAFE (x86-64, ARMv8) leave the block
+     * restarted later. The backends with DRC_PAGING_SAFE (x86, x86-64, ARMv8) leave the block
      * and restart the instruction. The others take the fault in the middle of the block,
      * where a task switch does not return to it: Windows 95 crashes sooner or later. With
      * "use dynamic core with paging on=auto" they use the normal core for a booted guest

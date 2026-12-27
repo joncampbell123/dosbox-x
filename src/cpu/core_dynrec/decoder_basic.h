@@ -737,6 +737,38 @@ static BlockReturnDynRec DynRunException(uint32_t eip_add,uint32_t cycle_sub,uin
 }
 
 #ifdef DRC_PAGING_SAFE
+#ifdef DRC_PF_TYPED_CALL
+// call dynrec_pf.call_func, a helper of type FUNC, catching guest faults
+template <typename R, typename FUNC, typename... A> static INLINE R dyn_pf_catch(A... a) {
+	const bool saved_allow=dosbox_allow_nonrecursive_page_fault;
+	struct Restore {
+		const bool allow;
+		~Restore() { dosbox_allow_nonrecursive_page_fault=allow; }
+	} restore={saved_allow};
+	dosbox_allow_nonrecursive_page_fault=true;
+	try {
+		return ((FUNC)dynrec_pf.call_func)(a...);
+	} catch (const GuestPageFaultException &pf) {
+		dynrec_pf.faultcode=pf.faultcode;
+		dynrec_pf.pagefault=1;
+	} catch (const GuestGenFaultException &) {
+		dynrec_pf.pagefault=2;
+	}
+	return R();
+}
+
+// the wrappers have the type of the helper, which says where the parameters are and who removes them
+template <typename R, typename... A> static R dyn_pf_safe_call_std(A... a) {
+	return dyn_pf_catch<R,R (*)(A...),A...>(a...);
+}
+// a class, because GCC forgets the fastcall attribute of a function template
+template <typename R, typename... A> struct dyn_pf_safe_call_fc {
+	static R DRC_CALL_CONV call(A... a) DRC_FC;
+};
+template <typename R, typename... A> R DRC_CALL_CONV dyn_pf_safe_call_fc<R,A...>::call(A... a) {
+	return dyn_pf_catch<R,R (DRC_FC_PTR)(A...),A...>(a...);
+}
+#else
 // call dynrec_pf.call_func with up to four arguments, catching guest faults
 static Bitu DRC_CALL_CONV dyn_pf_safe_call(Bitu a1,Bitu a2,Bitu a3,Bitu a4) DRC_FC;
 static Bitu DRC_CALL_CONV dyn_pf_safe_call(Bitu a1,Bitu a2,Bitu a3,Bitu a4) {
@@ -756,6 +788,7 @@ static Bitu DRC_CALL_CONV dyn_pf_safe_call(Bitu a1,Bitu a2,Bitu a3,Bitu a4) {
 	}
 	return 0;
 }
+#endif
 
 // called from generated code when a helper called through dyn_pf_safe_call faulted
 static BlockReturnDynRec DynRunPageFault(uint32_t eip_add,uint32_t cycle_sub,uint32_t restore) {
@@ -1022,6 +1055,18 @@ static void dyn_check_exception(HostReg reg) {
 // In paging-safe translations dyn_pf() stores the helper in dynrec_pf.call_func
 // and returns dyn_pf_safe_call to call instead. Must be used before the
 // parameters are loaded (it is an argument of the gen_call_function_ call).
+#ifdef DRC_PF_TYPED_CALL
+template <typename R, typename... A> static auto dyn_pf(R (*func)(A...)) -> R (*)(A...) {
+	if (!decode.pf_safe) return func;
+	gen_mov_direct_ptr_keep(&dynrec_pf.call_func,(DRC_PTR_SIZE_IM)func);
+	return &dyn_pf_safe_call_std<R,A...>;
+}
+template <typename R, typename... A> static auto dyn_pf(R (DRC_FC_PTR func)(A...)) -> R (DRC_FC_PTR)(A...) {
+	if (!decode.pf_safe) return func;
+	gen_mov_direct_ptr_keep(&dynrec_pf.call_func,(DRC_PTR_SIZE_IM)func);
+	return &dyn_pf_safe_call_fc<R,A...>::call;
+}
+#else
 template <typename T> static T dyn_pf(const T func) {
 #ifdef DRC_PAGING_SAFE
 	if (decode.pf_safe) {
@@ -1032,6 +1077,7 @@ template <typename T> static T dyn_pf(const T func) {
 #endif
 	return func;
 }
+#endif
 
 // after a call through dyn_pf(): branch to the page fault handling if the
 // helper faulted. Keeps FC_RETOP.
