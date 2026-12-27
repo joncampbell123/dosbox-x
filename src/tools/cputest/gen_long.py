@@ -243,12 +243,67 @@ for t in ("inc eax", "dec esi", "inc cx", "dec bp", "db 0x48,0x01,0xc8", "db 0x4
 C("mov eax,[ebp]", 0, 0, (5,)); C("mov eax,[ebp+ecx*2+4]", 0, 0, (5,), (1,))
 for t in ("movsd", "stosb", "lodsd", "scasb", "cmpsw", "rep movsb", "rep stosd", "repne scasb", "repe cmpsb"): C(t, 0, DF | (SMALLC if " " in t else 0), (6, 7))
 
-lines = []
-for k, (text, undef, flags, a, s) in enumerate(tests):
-    first = text.split("\n\t")
-    lines.append("; %d: %s" % (k, "; ".join(first)))
-    lines.append("\tdb .e%d-.s%d,%d\n\tdw %d,%d,%d\n\tbits %d\n.s%d:\t%s\n.e%d:" % (k, k, flags, undef, a, s, 32 if flags & COMPAT else 64, k, text, k))
+# LONG3D.COM: 3DNow!. The operands are MM1 and an operand in memory or MM2, the result goes below the stack pointer.
+# With --registers the operand is always loaded with MOVQ before: the output has to be the same.
+longi, tests = tests, []
+registers = "--registers" in sys.argv
+def D(suffix, m, flags=0, base=(), index=()):
+    code = "0x%02x" % suffix
+    load = "movq mm1,[rsp-16]\n\t"
+    if m is None: op = "movq mm2,[rsp-24]\n\tdb 0x0f,0x0f,0xca,%s" % code
+    elif registers: op = "movq mm2,%s\n\tdb 0x0f,0x0f,0xca,%s" % (m, code)
+    else: op = NAMED[suffix] + " mm1," + m
+    text = load + op + "\n\tmovq [rsp-8],mm1\n\tfemms"
+    T(text.replace("rsp", "esp") if flags & COMPAT else text, 0, flags, base, index)
+NAMED = {0x0c: "pi2fw", 0x0d: "pi2fd", 0x1c: "pf2iw", 0x1d: "pf2id", 0x8a: "pfnacc", 0x8e: "pfpnacc", 0x90: "pfcmpge", 0x94: "pfmin",
+         0x96: "pfrcp", 0x97: "pfrsqrt", 0x9a: "pfsub", 0x9e: "pfadd", 0xa0: "pfcmpgt", 0xa4: "pfmax", 0xa6: "pfrcpit1",
+         0xa7: "pfrsqit1", 0xaa: "pfsubr", 0xae: "pfacc", 0xb0: "pfcmpeq", 0xb4: "pfmul", 0xb6: "pfrcpit2", 0xb7: "pmulhrwa",
+         0xbb: "pswapd", 0xbf: "pavgusb"}
+for n, x in enumerate(sorted(NAMED)):
+    D(x, None)
+    for kind in (n % 10, (n + 5) % 10):
+        m, b, i, f = mem(kind)
+        if kind == 6: m = "[rel .s%d+0x140]" % len(tests) # from the start: the same in both versions
+        D(x, m, f | FLOAT, b, i)
+    D(x, "[edi+ecx*4-8]", COMPAT | FLOAT, (7,), (1,))
+L = "movq mm1,[rsp-16]\n\tmovq mm2,[rsp-24]\n\t"; S = "\n\tmovq [rsp-8],mm1\n\tfemms"; ADD = "db 0x0f,0x0f,0xca,0x9e"
+T(L + "db 0x4f,0x0f,0x0f,0xca,0x9e" + S) # REX does not change the number of an MMX register
+T(L + "db 0x66,0x0f,0x0f,0xca,0x9e" + S); T(L + "db 0xf3,0x0f,0x0f,0xca,0x9e" + S)
+T(L + "db 0x0f,0x0f,0xca,0x00" + S); T(L + "db 0x0f,0x0f,0xca,0xff" + S) # there are no such instructions
+T(L + "db 0xf0,0x0f,0x0f,0xca,0x9e" + S) # LOCK
+T("ud2"); C("ud2")
+T("mov eax,5\n\tdb 0x0f,0x0f,0x04,0x25,0,0,0x50,0,0x9e" + S) # page fault
+T("mov rax,1<<63\n\tpfadd mm1,[rax]" + S); T("mov rax,1<<60\n\tpfadd mm1,[rax]" + S) # #GP
+# operands above 4 GB, also of the other MMX and SSE instructions that share code with the 32-bit cores
+UP = "mov rax,0xffff800000000000+BUF-16\n\tmovq mm1,[rax]\n\t"
+for t in ("pfadd mm1,[rax+24]", "pfadd mm1,[rax+r9*2+8]", "pavgusb mm1,[rax-7]", "paddb mm1,[rax+24]", "pshufw mm1,[rax+24],0x1b", "movd mm1,[rax+4]", "movq [rax+8],mm1", "movntq [rax+8],mm1"):
+    T(UP + ("mov r9d,40\n\t" if "r9" in t else "") + t + S)
+for t in ("fxsave [rax+16]\n\tand dword [rax+44],0", "stmxcsr [rax+16]", "ldmxcsr [rel .m%d]\n\tstmxcsr [rax+20]\n\tjmp $+6\n.m%d:\tdd 0x1f80" % ((len(tests) + 2,) * 2)): T(UP + t + S)
+for t in ("movups xmm1,[rax+24]", "addps xmm1,[rax+32]", "cvtpi2ps xmm1,[rax+24]", "cvtsi2ss xmm1,dword [rax+24]", "movups [rax+24],xmm3", "movhps [rax+24],xmm3", "shufps xmm1,[rax+32],0x93", "movntps [rax+32],xmm5", "movdqa xmm2,[rax+32]", "punpcklqdq xmm2,[rax+32]", "cvtpd2pi mm2,[rax+32]"):
+    T("mov rax,0xffff800000000000+BUF-16\n\t" + t + "\n\temms", 0, SSE)
+T("push -1\n\tpfadd mm1,[rsp]\n\tpfmul mm1,[rsp]\n\tpop rax" + S)
+T(L + "mov ecx,900\n.l:\tpfadd mm1,mm2\n\tadd rax,rcx\n\tdec ecx\n\tjnz .l" + S) # more than one time slice of the 64-bit core
+T(L + ADD + "\n\tud2" + S); T(L + "ud2\n\t" + ADD + S)
+T("mov rax,cr0\n\tor al,8\n\tmov cr0,rax\n\tmov eax,0\n\t" + ADD) # #NM
+T("mov rax,cr0\n\tor al,4\n\tmov cr0,rax\n\tmov eax,0\n\t" + ADD) # #UD
+T("mov rax,cr0\n\tor al,4\n\tmov cr0,rax\n\tmov eax,0\n\tfemms")
+T(L + "pushfq\n\tor dword [rsp],0x100\n\tpopfq\n\t" + ADD + S, 0) # single step: #DB after it
+T(L + "pushfq\n\tor dword [rsp],0x10000\n\tpopfq\n\t" + ADD + S, 0)
+DR = "lea rax,[rel .b%d]\n\tmov dr%d,rax\n\tmov eax,%s\n\tmov dr7,rax\n\tmov eax,0\n\t"
+for n in range(4): # an instruction breakpoint on it, on the next one, and a data breakpoint
+    k = len(tests); T(L + DR % (k, n, hex(0x400 | 1 << 2 * n)) + "\n.b%d:\t" % k + ADD + S)
+k = len(tests); T(L + DR % (k, 0, "0x401") + ADD + "\n.b%d:\tnop" % k + S)
+k = len(tests); T(L + DR % (k, 0, "0x401") + "ud2\n.b%d:\tnop" % k + S)
+T("lea rax,[rsp-24]\n\tand al,0xf8\n\tmov dr1,rax\n\tmov eax,0xb00404\n\tmov dr7,rax\n\tmov eax,0\n\tmovq mm1,[rsp-16]\n\tpfadd mm1,[rsp-24]" + S)
+dnow = tests
+
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "long_run.inc")).read()
-open(os.path.join(out, "longi.asm"), "w").write(src.replace("%TESTS%", "COUNT\tequ %d\ntable:\n%s" % (len(tests), "\n".join(lines))))
-print(len(tests), "instructions")
+for name, tests in (("longi", longi), ("long3d", dnow)):
+    lines = []
+    for k, (text, undef, flags, a, s) in enumerate(tests):
+        lines.append("; %d: %s" % (k, "; ".join(text.split("\n\t")).replace("\n", " ")))
+        lines.append("\tdb .e%d-.s%d,%d\n\tdw %d,%d,%d\n\tbits %d\n.s%d:\t%s\n.e%d:" % (k, k, flags, undef, a, s, 32 if flags & COMPAT else 64, k, text, k))
+    head = "COUNT\tequ %d\n" % len(tests)
+    open(os.path.join(out, name + ".asm"), "w").write(("%define DNOW\n" if name == "long3d" else "") + src.replace("%TESTS%", "%s\ntable:\n%s" % (head, "\n".join(lines))))
+    print(len(tests), "instructions in", name)

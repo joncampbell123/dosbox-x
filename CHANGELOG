@@ -419,6 +419,16 @@ Next version:
     there when ACPI is enabled. Setup of Windows 10 22H2 crashed without
     them ("Windows Setup could not configure Windows to run on this
     computer's hardware").
+  - [AI] core=kvm: 3DNow! instructions also work in 64-bit guests
+    (cputype=opteron) on host CPUs without them. Breakpoints that the
+    guest sets in the debug registers now take effect at once with
+    cputype=k6_2 and opteron.
+  - [AI] 64-bit mode: 3DNow! operands above 4 GB were read from the
+    wrong address, and an interrupt could make the guest see an
+    instruction breakpoint twice.
+  - [AI] Fixed "CPU_HLT attempted to set HLT_Decode" errors, and HLT
+    that did not wait, while a program has breakpoints in the debug
+    registers.
   - [AI] Added a built-in ASPI manager, with which DOS programs and
     Windows 3.1 programs talk to the emulated SCSI devices without
     ASPI4DOS.SYS or ASPI2DOS.SYS. It is there when a SCSI host adapter

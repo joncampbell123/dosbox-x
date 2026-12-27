@@ -1661,9 +1661,11 @@ bool CPU_IsTrapDecoder(void) {
 		|| cpudecoder == &CPU_Core_Prefetch_Trap_Run;
 }
 
+Bits HLT_Decode(void);
+static Bits Reset_Decode(void);
 Bits CPU_Debug_Run(void) {
-	/* the 64-bit core does it itself */
-	if (cpudecoder == &CPU_Core_Long_Run)
+	/* the 64-bit core does it itself, and there is no instruction to run in HLT or before a reset */
+	if (cpudecoder == &CPU_Core_Long_Run || cpudecoder == &HLT_Decode || cpudecoder == &Reset_Decode)
 		return (*cpudecoder)();
 #if C_KVM
 	if (cpudecoder == &CPU_Core_KVM_Run)

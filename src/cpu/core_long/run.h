@@ -176,6 +176,46 @@ void CPU_LongStep(void) {
 	CPU_Cycles = cycles - 1;
 }
 
+/* #DB of the guest, for the KVM core. dr6: the reason */
+void CPU_LongDebugException(const uint32_t dr6) {
+	m.new_state = true;
+	Enter_();
+	RaiseDebug(dr6);
+	if (cpu_long.active) Leave_();
+}
+
+/* The guest is at the first instruction of its #UD handler, where the KVM core stopped it. If the exception is from a 3DNow!
+ * instruction or FEMMS, return from it, to run the instruction here. Otherwise nothing changes */
+bool CPU_LongUndo3DNow(void) {
+	const CPU_LongState saved = cpu_long;
+	const bool nmi = CPU_NMI_active;
+	bool found = false;
+	m.new_state = true; /* the guest ran under KVM since the last time */
+	Enter_();
+	try {
+		m.pre = m.no_prefix;
+		m.pre.os = 8; /* IRETQ */
+		Iret();
+		FetchStart();
+		uint8_t op = Fetchb();
+		while (IsPrefix(op) && (m.l64 || (op & 0xF0u) != 0x40)) op = Fetchb();
+		if (op == 0x0F) {
+			op = Fetchb();
+			found = op == 0x0E || op == 0x0F;
+		}
+	}
+	catch (const LongFault &) {
+		found = false;
+	}
+	CPU_NMI_active = nmi; /* that was no IRET of the guest */
+	if (!found) {
+		cpu_long = saved;
+		Enter_();
+	}
+	Leave_();
+	return found;
+}
+
 /* an interrupt from the PIC, or an NMI */
 void CPU_LongInterrupt(const uint8_t num) {
 	cpu_long.active &= ~(uint64_t)CPU_LONG_HALTED;

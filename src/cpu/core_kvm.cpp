@@ -86,10 +86,10 @@ static struct {
 	 * in_kvm for the registers, rest_in_kvm for the FPU, debug registers and MSRs */
 	bool		in_kvm = false;
 	bool		rest_in_kvm = false;
-	bool		plain_debug = false;	/* long mode: KVM_SET_GUEST_DEBUG without the breakpoints of kvm_dnow */
 	bool		sync_regs = false;	/* registers through kvm_run (KVM_CAP_SYNC_REGS) */
 	bool		exit_on_emulation_failure = false;	/* KVM_CAP_EXIT_ON_EMULATION_FAILURE is on */
 	bool		emulate_one = false;	/* KVM could not emulate an instruction: the normal core runs it */
+	bool		emulate_dr = false;	/* the same for an access to a debug register, see kvm_dnow */
 	bool		flush_tlb = false;	/* the vCPU's TLB may be out of date (see KVM_FlushGuestTLB()) */
 	uint32_t	tlb_count = 0;		/* PAGING_ClearTLBCount when the registers were fetched */
 	bool		set_tsc = false;	/* the vCPU's TSC is to become the host's plus tsc_offset (KVM_SetTSC()) */
@@ -1459,7 +1459,7 @@ static Bits KVM_EmulateOne(void) {
 	}
 	kvm.emulated++;
 	/* it is a device access (video memory or the Voodoo). KVM host time: nanoseconds */
-	kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
+	if (!kvm.emulate_dr) kvm_vga.vga_ns += std::max(kvm.exit_cost[1].avg,(uint64_t)1000u);
 
 	/* one instruction, and the single step trap after it if TF is set. The normal core may
 	 * change cpudecoder (the trap decoder after a POPF that sets TF), which KVM does itself. */
@@ -1762,9 +1762,9 @@ Bits CPU_Core_KVM_Run(void) {
 	if (kvm_vga.active) return KVM_VGARun();
 	Bits r = KVM_Run();
 	KVM_ShadowStore(); /* what the guest wrote to mode 13h memory, for DOSBox-X */
-	if (kvm.emulate_one) {
-		kvm.emulate_one = false;
+	if (kvm.emulate_one || kvm.emulate_dr) {
 		if (r == CBRET_NONE) r = KVM_EmulateOne();
+		kvm.emulate_one = kvm.emulate_dr = false;
 	}
 	if (r == CBRET_NONE) KVM_VGACheck();
 	/* The slice timer stays armed: the core is mostly called again within microseconds (a
@@ -1803,16 +1803,19 @@ static uint64_t KVM_MaskedIRQBudget(uint64_t budget) {
  * runs the instruction on the normal core, and what follows it for as long as there are more of them.
  *
  * The guest does not see the breakpoints, its own debug registers are kept apart by KVM. Its own breakpoints take
- * precedence, and work as long as they are here: DOSBox-X looks for changes of DR7 at the end of a time slice.
+ * precedence. KVM does not use them while DOSBox-X has some, so they are set together with these: DR7.GD makes KVM exit when
+ * the guest uses a debug register, and the instruction is run by DOSBox-X.
  *
  * The handler's address comes from the interrupt table. That is looked up before each KVM_RUN, so a guest that loads
  * another one and runs a 3DNow! instruction with no exit in between (at most a millisecond) gets the #UD. The last
- * addresses are remembered, for DOS extenders that switch between real and protected mode. */
+ * addresses are remembered, for DOS extenders that switch between real and protected mode.
+ *
+ * In long mode it is the same with the 64-bit interrupt table and the 64-bit core (core_long.cpp). */
 static struct {
 	bool		active = false;
 	bool		check_all = true;	/* look everything up again: at the end of a time slice */
 	struct Handler {
-		LinearPt	addr = 0;	/* 0: free */
+		uint64_t	addr = 0;	/* linear, 0: free */
 		bool		use32 = false;	/* the gate pushes 32 bits */
 		uint32_t	used = 0;	/* when it was looked up last */
 		int		reg = -1;	/* debug register */
@@ -1821,8 +1824,11 @@ static struct {
 	uint32_t	guest_dr7 = 0;		/* the guest's breakpoints */
 	/* what the last lookup was made from */
 	uint64_t	idt_base = 0,cr0 = 0,cr3 = 0;
-	PhysPt		gate = 0;		/* the address of the table entry, 0: none */
-	uint64_t	entry = 0;
+	PhysPt64	gate = 0;		/* the address of the table entry, 0: none */
+	PhysPt64	gate_high = 0;		/* long mode: of its second half */
+	uint64_t	entry = 0,entry_high = 0;
+	bool		long_mode = false;	/* all this is for long mode */
+	bool		set_again = false;	/* the breakpoints: the CPU clears DR7.GD with the exception */
 
 	void reset(void) {
 		for (auto &h : handler) h = Handler();
@@ -1832,8 +1838,13 @@ static struct {
 	}
 } kvm_dnow;
 
+static uint64_t KVM_ReadRAM8(const PhysPt64 addr) {
+	if ((addr >> 32u) != 0) return (uint64_t)physdev_readd(addr) | ((uint64_t)physdev_readd(addr + 4u) << 32u);
+	return (uint64_t)phys_readd((PhysPt)addr) | ((uint64_t)phys_readd((PhysPt)addr + 4u) << 32u);
+}
+
 /* 8 bytes of guest RAM by linear address, with the vCPU's page tables. false: not present, or no RAM */
-static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt &phys,uint64_t &value) {
+static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt64 &phys,uint64_t &value) {
 	uint64_t pa = lin;
 	if ((lin & 0xFFFu) > 0xFF8u) return false; /* tables are aligned, this does not happen */
 	if (paging) {
@@ -1845,9 +1856,10 @@ static bool KVM_ReadLinear8(const uint64_t lin,const bool paging,PhysPt &phys,ui
 	}
 	if (!MEM_A20_Enabled()) pa &= ~(uint64_t)0x100000u;
 	if (pa == 0 && paging) return false;
-	if (pa + 8u > ((uint64_t)MEM_TotalPages() << 12u)) return false;
-	phys = (PhysPt)pa;
-	value = (uint64_t)phys_readd(phys) | ((uint64_t)phys_readd(phys + 4u) << 32u);
+	const uint64_t from = (pa >> 32u) != 0 ? (uint64_t)1u << 32u : 0; /* RAM is also above 4 GB */
+	if (pa - from + 8u > ((uint64_t)(from ? MEM_TotalPagesAt4GB() : MEM_TotalPages()) << 12u)) return false;
+	phys = pa;
+	value = KVM_ReadRAM8(pa);
 	return true;
 }
 
@@ -1865,10 +1877,11 @@ static bool KVM_DnowSetBreakpoints(void) {
 	memset(&dbg,0,sizeof(dbg));
 	dbg.control = KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP | KVM_GUESTDBG_USE_HW_BP;
 
-	uint64_t dr7 = 0x400;
+	uint64_t dr7 = 0x2400; /* GD */
 	bool busy[4];
 	struct kvm_debugregs d;
-	if ((kvm_dnow.guest_dr7 & 0xFFu) != 0 && ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
+	if (ioctl(kvm.vcpu,KVM_GET_DEBUGREGS,&d) < 0) return false;
+	kvm_dnow.guest_dr7 = (uint32_t)d.dr7;
 	for (unsigned int i=0;i < 4;i++) {
 		busy[i] = (kvm_dnow.guest_dr7 & (3u << (i * 2u))) != 0;
 		if (busy[i]) {
@@ -1897,15 +1910,13 @@ static bool KVM_DnowSetBreakpoints(void) {
 
 /* before each KVM_RUN: find the guest's #UD handler */
 static bool KVM_DnowUpdate(void) {
-	if (KVM_InLongMode()) {
-		/* not emulated in long mode, where nothing uses these instructions: the guest gets the #UD */
-		if (kvm.plain_debug) return true;
-		kvm.plain_debug = true;
-		return KVM_SetDebug(false);
-	}
-	if (kvm.plain_debug) {
-		kvm.plain_debug = false;
+	const bool long_mode = KVM_InLongMode();
+	bool changed = kvm_dnow.set_again;
+	kvm_dnow.set_again = false;
+	if (long_mode != kvm_dnow.long_mode) {
 		kvm_dnow.reset();
+		kvm_dnow.long_mode = long_mode;
+		changed = true;
 	}
 
 	struct kvm_sregs own;
@@ -1913,7 +1924,6 @@ static bool KVM_DnowUpdate(void) {
 	if (kvm.sync_regs) sr = &kvm.run->s.regs.sregs;
 	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&own) < 0) return false;
 
-	bool changed = false;
 	const bool slice_end = kvm_dnow.check_all;
 	if (slice_end) {
 		kvm_dnow.check_all = false;
@@ -1927,20 +1937,23 @@ static bool KVM_DnowUpdate(void) {
 	}
 
 	const bool pmode = (sr->cr0 & 1u) != 0,paging = (sr->cr0 & CR0_PAGING) != 0;
-	uint64_t entry = 0;
-	const uint64_t at = sr->idt.base + EXCEPTION_UD * (pmode ? 8u : 4u);
+	uint64_t entry = 0,high = 0;
+	const uint64_t at = sr->idt.base + EXCEPTION_UD * (long_mode ? 16u : pmode ? 8u : 4u);
 	if (slice_end || sr->idt.base != kvm_dnow.idt_base || sr->cr0 != kvm_dnow.cr0 || sr->cr3 != kvm_dnow.cr3) {
 		kvm_dnow.idt_base = sr->idt.base; kvm_dnow.cr0 = sr->cr0; kvm_dnow.cr3 = sr->cr3;
-		if (!KVM_ReadLinear8(at,paging,kvm_dnow.gate,entry)) kvm_dnow.gate = 0;
+		if (!KVM_ReadLinear8(at,paging,kvm_dnow.gate,entry) ||
+			(long_mode && !KVM_ReadLinear8(at + 8u,paging,kvm_dnow.gate_high,high))) kvm_dnow.gate = 0;
 	}
 	else if (kvm_dnow.gate != 0) {
-		entry = (uint64_t)phys_readd(kvm_dnow.gate) | ((uint64_t)phys_readd(kvm_dnow.gate + 4u) << 32u);
-		if (entry == kvm_dnow.entry) return !changed || KVM_DnowSetBreakpoints();
+		entry = KVM_ReadRAM8(kvm_dnow.gate);
+		if (long_mode) high = KVM_ReadRAM8(kvm_dnow.gate_high);
+		if (entry == kvm_dnow.entry && high == kvm_dnow.entry_high) return !changed || KVM_DnowSetBreakpoints();
 	}
 	if (kvm_dnow.gate == 0) return !changed || KVM_DnowSetBreakpoints();
 	kvm_dnow.entry = entry;
+	kvm_dnow.entry_high = high;
 
-	LinearPt addr = 0;
+	uint64_t addr = 0;
 	bool use32 = false;
 	if (!pmode) addr = (LinearPt)((((entry >> 16u) & 0xFFFFu) << 4u) + (entry & 0xFFFFu));
 	else {
@@ -1948,12 +1961,15 @@ static bool KVM_DnowUpdate(void) {
 		const uint32_t type = (uint32_t)(entry >> 40u) & 0x97u,sel = (uint32_t)(entry >> 16u) & 0xFFFFu;
 		if (type != 0x86u && type != 0x87u) return !changed || KVM_DnowSetBreakpoints();
 		use32 = ((entry >> 43u) & 1u) != 0;
-		PhysPt p;
+		PhysPt64 p;
 		uint64_t desc;
-		if (!KVM_ReadLinear8(((sel & 4u) ? sr->ldt.base : sr->gdt.base) + (sel & 0xFFF8u),paging,p,desc))
+		if (long_mode) addr = (entry & 0xFFFFu) | ((entry >> 32u) & 0xFFFF0000u) | (high << 32u); /* the segment has no base */
+		else if (!KVM_ReadLinear8(((sel & 4u) ? sr->ldt.base : sr->gdt.base) + (sel & 0xFFF8u),paging,p,desc))
 			return !changed || KVM_DnowSetBreakpoints();
-		addr = (LinearPt)(((desc >> 16u) & 0xFFFFFFu) | ((desc >> 32u) & 0xFF000000u));
-		addr += (LinearPt)((entry & 0xFFFFu) | (use32 ? ((entry >> 32u) & 0xFFFF0000u) : 0u));
+		else {
+			addr = ((desc >> 16u) & 0xFFFFFFu) | ((desc >> 32u) & 0xFF000000u);
+			addr = (LinearPt)(addr + ((entry & 0xFFFFu) | (use32 ? ((entry >> 32u) & 0xFFFF0000u) : 0u)));
+		}
 	}
 	if (addr == 0) return !changed || KVM_DnowSetBreakpoints();
 
@@ -2003,11 +2019,12 @@ static bool KVM_DnowFrame(const bool use32) {
 	return false;
 }
 
-/* Run the guest on the normal core until there was no 3DNow! instruction for a while: an exit for each of them takes as
+/* Run the guest on the normal core (in long mode the 64-bit core) until there was no 3DNow! instruction for a while: an exit for each of them takes as
  * long as some hundred instructions there */
 static Bits KVM_DnowRun(void) {
 	/* only the one instruction if the guest has breakpoints: those are the vCPU's */
 	const bool one = (cpu.drx[7] & 0xFFu) != 0;
+	const bool long_mode = KVM_InLongMode();
 	const cpu_cycles_count_t chunk = one ? 1 : 400;
 	CPU_Decoder * const old_decoder = cpudecoder;
 	const uint64_t start = PIC_HostTimeNow(); /* KVM host time: nanoseconds */
@@ -2030,15 +2047,16 @@ static Bits KVM_DnowRun(void) {
 			const uint32_t count = AMD3DNow_Count;
 			CPU_CycleLeft = (cpu_cycles_count_t)(left - chunk);
 			CPU_Cycles = chunk;
-			if (reg_flags & FLAG_TF) {
+			if ((reg_flags & FLAG_TF) && !long_mode) {
 				ret = CPU_Core_Normal_Trap_Run();
 				break;
 			}
-			ret = CPU_Core_Normal_Run();
+			ret = long_mode ? CPU_LongRun() : CPU_Core_Normal_Run();
 			const Bits now = (Bits)CPU_CycleLeft + (Bits)CPU_Cycles;
 			const bool all = now <= left - chunk; /* not stopped early, for an event or an interrupt */
 			left = now;
-			if (one || ret != CBRET_NONE || !all || left <= 0 || cpudecoder != old_decoder || AMD3DNow_Count == count) break;
+			if (one || ret != CBRET_NONE || !all || left <= 0 || cpudecoder != old_decoder || AMD3DNow_Count == count ||
+				KVM_InLongMode() != long_mode) break;
 		}
 	}
 	catch (...) {
@@ -2123,6 +2141,29 @@ static Bits KVM_HandleDebug(void) {
 	if (guest != 0 || own == 0) CPU_DebugException(guest,reg_eip);
 	else reg_flags |= FLAG_RF; /* go on in the handler */
 	return CBRET_NONE;
+}
+
+/* The same in long mode, for a breakpoint of DOSBox-X */
+static Bits KVM_HandleLongDebug(void) {
+	CPU_SyncState();
+	if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+	if (!KVM_InLongMode()) return CBRET_NONE;
+
+	const auto at_handler = [](void) {
+		if (!kvm_dnow.long_mode) return false; /* the breakpoints are from before the guest entered long mode */
+		for (const auto &h : kvm_dnow.handler)
+			if (h.reg >= 0 && h.addr == cpu_long.rip) return true;
+		return false;
+	};
+	Bits ret = CBRET_NONE;
+	if (at_handler() && CPU_LongUndo3DNow()) {
+		kvm.emulated++;
+		ret = KVM_DnowRun();
+		if (!KVM_InLongMode() || !at_handler()) return ret;
+		/* it was a #UD after all (CR0.EM is set): not again */
+	}
+	cpu_long.rflags |= FLAG_RF; /* go on in the handler */
+	return ret;
 }
 
 /* The enable bit of the APIC base MSR: KVM shows a local APIC in CPUID if it is set. The APIC itself is DOSBox-X's (apic.cpp) */
@@ -2339,10 +2380,27 @@ static Bits KVM_Run(void) {
 				CPU_HLT(reg_eip);
 				return CBRET_NONE;
 			case KVM_EXIT_DEBUG:
+				if (run->debug.arch.exception == EXCEPTION_DB) kvm_dnow.set_again = true;
+				if (kvm_dnow.active && run->debug.arch.exception == EXCEPTION_DB && (run->debug.arch.dr6 & 0x2000u) != 0 &&
+					(kvm_dnow.guest_dr7 & 0x2000u) == 0) { /* MOV with a debug register */
+					kvm.emulate_dr = true;
+					kvm_dnow.check_all = true;
+					return CBRET_NONE;
+				}
 				if (KVM_InLongMode()) {
-					/* a breakpoint on the #UD handler from before the guest entered long mode: gone from now on */
-					if (run->debug.arch.exception == EXCEPTION_DB && kvm_dnow.active && !kvm.plain_debug &&
-						(run->debug.arch.dr6 & 0xE000u) == 0 && (kvm_dnow.guest_dr7 & 0xFFu) == 0) break;
+					if (run->debug.arch.exception == EXCEPTION_DB && kvm_dnow.active) {
+						/* breakpoints that the guest has not set are those on its #UD handler */
+						uint64_t own = 0;
+						for (unsigned int i=0;i < 4;i++)
+							if (!(kvm_dnow.guest_dr7 & (3u << (i * 2u)))) own |= run->debug.arch.dr6 & ((uint64_t)1u << i);
+						const uint64_t dr6 = run->debug.arch.dr6 & ~own;
+						if (own != 0 && (dr6 & 0xE00Fu) == 0) return KVM_HandleLongDebug();
+						/* by KVM it would clear DR7.GD, see KVM_DnowSetBreakpoints() */
+						CPU_SyncState();
+						if (kvm.failed) return KVM_Fail("cannot read the vCPU state");
+						if (cpu_long.active) CPU_LongDebugException((uint32_t)dr6 & 0xE00Fu);
+						return CBRET_NONE;
+					}
 #if C_DEBUG && !C_HEAVY_DEBUG
 					if (run->debug.arch.exception == 3) { /* the debugger's breakpoint? */
 						CPU_SyncState();
@@ -2960,7 +3018,7 @@ bool KVM_CoreInit(std::string &reason) {
 
 	/* INT3 exits to DOSBox-X (callback instructions, see callback.h) */
 	kvm_dnow.reset();
-	kvm.plain_debug = false;
+	kvm_dnow.long_mode = false;
 	if (!KVM_SetDebug(false)) {
 		reason = KVM_Error("KVM_SET_GUEST_DEBUG");
 		KVM_CoreShutdown();

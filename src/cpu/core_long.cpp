@@ -849,7 +849,9 @@ void Deliver(const uint8_t vector,const EventKind kind,const uint32_t error,cons
 	sp &= ~(uint64_t)15u;
 
 	const bool has_error = kind == EVENT_FAULT && (vector == 8 || (vector >= 10 && vector <= 14) || vector == 17);
-	const uint64_t frame[6] = { error,ip,cpu_long.seg[cs].selector,(Flags() & ~(uint64_t)FLAG_RF) | (kind == EVENT_FAULT ? (uint64_t)FLAG_RF : 0u),
+	/* RF: the instruction starts again after a fault. An interrupt can come between the IRET that sets RF and the instruction */
+	const uint64_t rf = kind == EVENT_FAULT ? (uint64_t)FLAG_RF : kind == EVENT_EXTERNAL ? (cpu_long.rflags & FLAG_RF) : 0u;
+	const uint64_t frame[6] = { error,ip,cpu_long.seg[cs].selector,(Flags() & ~(uint64_t)FLAG_RF) | rf,
 		R()[RSP],cpu_long.seg[ss].selector };
 	const bool user = cpl == 3;
 	sp -= has_error ? 48u : 40u;

@@ -76,6 +76,9 @@ prot:	mov	ax,10h
 	rep stosd
 	mov	dword [PT],PT+1007h
 	mov	dword [PT+1000h],PT+2007h
+%ifdef DNOW
+	mov	dword [PT+800h],PT+1007h	; and again from 0ffff800000000000h
+%endif
 	mov	dword [PT+1008h],PT+3007h
 	mov	dword [PT+1010h],PT+4007h
 	mov	dword [PT+1018h],PT+5007h
@@ -126,6 +129,9 @@ long64:	mov	esp,STK
 	lea	rax,[idt]
 	mov	[idtr+2],rax
 	lidt	[idtr]
+%ifdef DNOW
+	in	al,21h				; core=kvm: DOSBox-X looks for the #UD handler when it has control
+%endif
 	lea	rax,[tss]
 	mov	[gdt+30h+2],ax
 	shr	rax,16
@@ -333,6 +339,14 @@ back:	mov	[regs],rax
 	pop	rax
 	mov	[rfl],rax
 saved:	mov	[regs+8],rcx
+%ifdef DNOW
+	mov	rax,cr0				; LONG3D.COM changes these
+	and	al,0f3h
+	or	al,2
+	mov	cr0,rax
+	xor	eax,eax
+	mov	dr7,rax
+%endif
 	mov	[regs+16],rdx
 	mov	[regs+24],rbx
 	mov	[regs+40],rbp

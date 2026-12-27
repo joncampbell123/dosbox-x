@@ -2346,7 +2346,7 @@
 	{
 		if (!CPU_Has3DNow()) goto illegal_opcode;
 		GetRM;
-		PhysPt addr = 0;
+		uint64_t addr = 0;	/* the 64-bit core has 64-bit addresses */
 		if (rm < 0xc0) { GetEAa; addr = eaa; }
 		const uint8_t suffix = Fetchb();
 		if (!AMD3DNow_Valid(suffix)) goto illegal_opcode;
