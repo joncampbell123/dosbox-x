@@ -769,6 +769,14 @@ throttles the guest by duty cycle.
   (device handlers, events) also needs `CPU_SyncRegisters()` for the current CR3.
 - **RDTSC** reads the host's TSC (with KVM's offset), not a count derived from emulated
   cycles. Its rate is the host CPU's.
+  It also goes on during the exits, which are not the guest's time. With cycles=max a guest that began to poll a port
+  got only a fifth of the emulated time that passed for the host until the cycles were adjusted (up to 250 ms), so a TSC
+  measured with the PIT in 5 ms came out at 18 GHz instead of 4 (Linux). Since 2026-12-26 `KVM_KeepUp()` charges at least
+  the host's time of each KVM_RUN with its exit (the delay of I/O ports included), only with auto-adjusted cycles. Test:
+  src/tools/cputest/tscpit.asm (18700 MHz before, 4050 after, 3985 over 0.9 s). Linux then reads 3.4 to 4.1 GHz. Quake
+  415 -> 455 fps, Doom and kvmbench the same, polling 3DAh for the retrace steadier.
+- [ ] Windows 98 (the image of w98run2.sh in ~/.cache/dosbox-x-ai-kvm-tools) does not get to the end of the run in about
+  1 of 10 starts: 2 of 17 before `KVM_KeepUp()`, 1 of 21 after. It was at 800x600 then. Cause not known.
 - **`MEM_SlowPath` conflicts**: when two devices claim a page, the handler table entry is left
   empty and resolved on every access. `MEM_ClassifyPage` returns whichever handler won.
 - **Guest physical 0xfffbc000-0xfffbffff is KVM's** (identity map page and the TSS set with

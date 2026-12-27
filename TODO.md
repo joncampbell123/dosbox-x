@@ -2473,9 +2473,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   and pciidex.sys from driver.cab, set the Start value of pci, pciide and intelide to 0, and add *PNP0A03, PCI#CC_0601,
   PCI#CC_0101, PCI#VEN_8086&DEV_7110/7111 and Primary/Secondary_IDE_Channel to CriticalDeviceDatabase. Otherwise 7Bh.
 - [ ] Not tested: Windows 98 and XP, pcap and slirp.
-- [ ] Linux (core=kvm, cputype=opteron, cycles=max) sometimes measures its TSC much too fast at the start ("Fast TSC
-  calibration using PIT", 18 GHz on a host with 3.8 GHz) and its seconds are then too long. Seen in 2 of 10 starts, each time
-  that this fast calibration did not fail.
+- [x] Linux (core=kvm, cputype=opteron, cycles=max) measured its TSC much too fast at the start ("Fast TSC calibration
+  using PIT", 18 to 22 GHz on a host with 4 GHz, in 10 of 12 starts on an idle host). See "RDTSC" in KVM-TODO.md.
 - Not emulated: early interrupts, wake-up, boot ROM, flow control, C+ mode (that is the RTL8139C+, revision 20h).
 
 # AC'97 audio (Intel ICH) emulation
