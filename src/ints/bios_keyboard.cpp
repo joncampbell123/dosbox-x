@@ -1352,6 +1352,26 @@ extern bool INT28_AllowOnce;
 bool int16_unmask_irq1_on_read = true;
 bool int16_ah_01_cf_undoc = true;
 
+/* the key that INT 16h AH=00h or 10h just returned is the next one again */
+void INT16_PutBackKey(uint16_t code) {
+    uint16_t start = 0x1e, end = 0x3e;
+    if (IS_PC98_ARCH) {
+        start = 0x502;
+        end = 0x522;
+    }
+    else if (!(machine==MCH_PCJR || machine==MCH_CGA || machine==MCH_OLIVETTI || machine==MCH_3270PC)) {
+        start = mem_readw(BIOS_KEYBOARD_BUFFER_START);
+        end = mem_readw(BIOS_KEYBOARD_BUFFER_END);
+    }
+    const PhysPt headp = IS_PC98_ARCH ? 0x524 : BIOS_KEYBOARD_BUFFER_HEAD, tailp = IS_PC98_ARCH ? 0x526 : BIOS_KEYBOARD_BUFFER_TAIL;
+    uint16_t head = mem_readw(headp);
+    head = (uint16_t)((head <= start ? end : head) - 2u);
+    if (head == mem_readw(tailp)) return; /* full */
+    real_writew(IS_PC98_ARCH ? 0 : 0x40,head,code);
+    mem_writew(headp,head);
+    if (IS_PC98_ARCH) mem_writeb(0x528,mem_readb(0x528) + 1u);
+}
+
 /* true if the CPU is in the stub of INT 16h: waiting in its loop for a key, or, with polled, also at the IRET with
  * the answer to AH=01h or 11h. At the IRET after AH=00h or 10h the key is gone from the buffer. */
 bool INT16_InStub(bool polled) {

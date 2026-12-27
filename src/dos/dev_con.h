@@ -1299,7 +1299,6 @@ bool device_CON::Read(uint8_t * data,uint16_t * size) {
                     INT16_Handler_Wrap();
                 else
                     CALLBACK_RunRealInt(0x16);
-                wait.Set(false,false);
                 if (GETFLAG(ZF) == 0) {
                     break;
                 } else {

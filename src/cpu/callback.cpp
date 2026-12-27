@@ -359,7 +359,10 @@ static Bitu default_handler(void) {
 	return CBRET_NONE;
 }
 
+bool DOS_FinishLostCall(void);
+
 static Bitu stop_handler(void) {
+	if (DOS_FinishLostCall()) return CBRET_NONE;
 	return CBRET_STOP;
 }
 

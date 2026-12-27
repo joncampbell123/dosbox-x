@@ -1012,7 +1012,7 @@ struct DOS_Block {
 extern DOS_Block dos;
 
 /* true while a program's INT 21h call waits for a key: a save state can then be one of just before the call. What has been
- * typed of a line already is saved with it (DOS_SaveInputLine()). DOS_RestartInputCall puts the registers there while a
+ * typed of a line already is saved with it (DOS_SaveInputCall()). DOS_RestartInputCall puts the registers there while a
  * state is saved; the program does the call again after loading. */
 bool DOS_InputCallWaits(void);
 /* CON waits for a key in INT 16h, called with this stack, and has read this many bytes to data */
@@ -1024,9 +1024,15 @@ struct DOS_ConWait {
 };
 /* the bytes that INT 21h AH=3Fh had read from CON when the state was saved, already echoed: false if there are none */
 bool DOS_ResumeConRead(uint8_t *data,uint16_t size,uint16_t &count);
-void DOS_SaveInputLine(std::ostream &stream,bool restart);
-void DOS_LoadInputLine(std::istream &stream);
+/* The same if the program is somewhere else in the call that DOSBox-X runs, in an interrupt handler for example: a state is
+ * saved exactly there, and DOS_FinishLostCall() does the program's INT 21h call again when that call returns after loading.
+ * For input calls and those that only read the time or look for a key. */
+bool DOS_NestedCallRestarts(void);
+bool DOS_FinishLostCall(void);
+void DOS_SaveInputCall(std::ostream &stream,bool restart,bool lost);
+void DOS_LoadInputCall(std::istream &stream);
 void DOS_ForgetInputLine(void);
+void DOS_ForgetLostCalls(void);
 extern DOS_ConWait dos_con_wait;
 class DOS_RestartInputCall {
 public:

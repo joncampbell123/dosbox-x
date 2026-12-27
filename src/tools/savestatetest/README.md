@@ -12,7 +12,10 @@ where it was saved, that its input call returns the right keys, and that DOSBox-
 `savestat.c` does while the state is saved, Y while it is loaded: `d` reads the time in a loop, `8`, `1`, `3`, `a` and `c`
 wait for a key in INT 21h AH=08h, 01h, 3Fh, 0Ah and 0Ch, `p` and `b` are `3` and `a` with one key typed already. `--pc98`
 runs it in PC-98 mode, with three more letters for the line template of AH=0Ah: `e` after ESC S (F1), `f` after ESC, `g`
-after ESC T (F2), which waits for a character. `--extra`
+after ESC T (F2), which waits for a character. With `i` as a third letter the state is saved at a breakpoint in the
+program's timer interrupt handler. `odi` saves at one in an INT 10h hook during screen output, where the call cannot be done
+again: that state must only load at that stop. With `P` for Y the new DOSBox-X loads the state at the DOS prompt, with
+`forceloadstate=true`. `--extra`
 adds configuration lines, for example `'[dos]\ndos idle api=true'` or `'[dos]\nems=emm386'`. Four runs at a time, about 15
 seconds for each four.
 

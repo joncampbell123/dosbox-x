@@ -430,6 +430,12 @@ Next version:
   - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
     mixer now follow their level and that of the input mixer, and IRQ 14
     can be selected.
+  - [AI] Save states: SAVESTATE of the debugger at a breakpoint in an
+    interrupt handler gives a state that can be loaded at any point,
+    also if the handler interrupted a DOS call that waits for a key or
+    reads the time. In the middle of other calls, such as DOS screen
+    output, SAVESTATE warns that the state can only be loaded in the
+    same call, and loading it elsewhere is refused.
   - [AI] Save states: a state that is saved while a program waits for a
     key in a DOS call (INT 21h AH=01h, 07h, 08h, 0Ah, 0Ch or 3Fh) can be
     loaded at any point of the program, and any state can be loaded

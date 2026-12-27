@@ -17,8 +17,9 @@ def machine(a, d, core, letter):
     with open(conf, 'w') as f:
         f.write('[dosbox]\nmachine=%s\nmemsize=8\ncaptures=%s\nmcp_server=%d\ndebugger headless=true\n[cpu]\ncore=%s\ncputype=pentium\n'
                 'cycles=20000\n[midi]\nmpu401=none\nmididevice=none\n[sblaster]\nsbtype=none\n'
-                '%s\n[autoexec]\nmount c "%s"\nc:\nsavestat %s\nexit\n' %
-                ('pc98' if a.pc98 else 'svga_s3', d, ctl.port, core, a.extra.replace('\\n', '\n'), d, letter + (' 9' if a.pc98 else '')))
+                '%s\n[dosbox]\nforceloadstate=%s\n[autoexec]\nmount c "%s"\nc:\n%s\n' %
+                ('pc98' if a.pc98 else 'svga_s3', d, ctl.port, core, a.extra.replace('\\n', '\n'), 'true' if letter == 'wP' else 'false', d, '' if letter == 'wP' else
+                 'savestat ' + letter.replace('P', 'd') + (' 9' if a.pc98 else '') + '\nexit'))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     with open(os.path.join(d, letter + '.log'), 'w') as log:
         proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'],
@@ -53,11 +54,39 @@ def test(a, d, core, what):
     try:
         ctl, proc = machine(a, d, core, what)
         wait_for(d, 'save.now', proc)
-        commands(ctl, 'BREAK', 'EXEC SAVESTATE ' + sav, 'EXEC RUN')
+        if what[2:] == 'i': # stop at the breakpoint, in the middle of the call
+            with open([os.path.join(d, f) for f in os.listdir(d) if f.lower() == 'addr.txt'][0]) as f: addr = f.read().strip()
+            commands(ctl, 'BREAK', 'EXEC BP ' + addr, 'EXEC RUN')
+            end = time.time() + 5
+            while True:
+                ok, lines = ctl.req('EXEC SAVESTATE ' + sav)
+                if ok: break
+                if time.time() > end: raise IOError('no stop at the breakpoint')
+                time.sleep(0.01)
+            if what[0] == 'o':
+                if 'only in the same call' not in ' '.join(lines): raise IOError('SAVESTATE says nothing about the call')
+                commands(ctl, 'EXEC LOADSTATE ' + sav) # here it fits
+            commands(ctl, 'EXEC BPDEL *', 'EXEC RUN')
+        else:
+            commands(ctl, 'BREAK', 'EXEC SAVESTATE ' + sav, 'EXEC RUN')
         wait_for(d, 'load.now', proc)
+        if what[0] == 'o':
+            commands(ctl, 'BREAK')
+            if ctl.req('EXEC LOADSTATE ' + sav)[0]: raise IOError('the state was loaded where it does not fit')
+            commands(ctl, 'EXEC RUN')
+            time.sleep(0.5)
+            if proc.poll() is not None: raise IOError('ended')
+            return 'ok'
         commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
         ends(d, proc)
-        ctl, proc = machine(a, d, core, 'w' + what[1])
+        ctl, proc = machine(a, d, core, 'w' + what[1:2])
+        if what[1] == 'P': # at the DOS prompt, which has to stay after the program
+            time.sleep(1.5)
+            commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
+            wait_for(d, 'end.now', proc)
+            time.sleep(0.5)
+            if proc.poll() is not None: raise IOError('the DOS prompt is gone')
+            return 'ok'
         wait_for(d, 'wait.now', proc)
         commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
         ends(d, proc)
@@ -79,7 +108,7 @@ def main():
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
     a.dosbox = os.path.abspath(a.dosbox)
-    if not a.what: a.what = ['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb'] + (['ed', '8e', 'fd', 'gd'] if a.pc98 else [])
+    if not a.what: a.what = ['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb', '8di', 'd8i', 'pbi', 'dP'] + (['ed', '8e', 'fd', 'gdi'] if a.pc98 else ['odi'])
     work = tempfile.mkdtemp(prefix='savestatetest.')
     good = True
     try:

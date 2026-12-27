@@ -446,6 +446,14 @@ bool DOSBOX_InNestedCall(void) {
     return run_depth > run_program_depth;
 }
 
+unsigned int DOSBOX_NestedCalls(void) {
+    return DOSBOX_InNestedCall() ? run_depth - run_program_depth : 0;
+}
+
+bool DOSBOX_ProgramRuns(void) {
+    return run_program_depth > 1;
+}
+
 DOSBOX_ProgramLevel::DOSBOX_ProgramLevel() : before(run_program_depth) { run_program_depth = run_depth + 1; }
 DOSBOX_ProgramLevel::~DOSBOX_ProgramLevel() { run_program_depth = before; }
 

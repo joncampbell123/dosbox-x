@@ -3312,6 +3312,9 @@ bool ParseCommand(char* str) {
 			return false;
 		}
 		DEBUG_ShowMsg("DEBUG: %s %s\n", load ? "Loaded" : "Saved", target.c_str());
+		bool SaveState_SavedNested(void);
+		if (!load && SaveState_SavedNested())
+			DEBUG_ShowMsg("DEBUG: The stop is in the middle of a DOS or BIOS call that DOSBox-X runs: load this state only in the same call\n");
 		if (load) {
 			/* the machine was replaced: show the loaded one, as the F10/F11 keys would */
 			DrawRegistersUpdateOld();

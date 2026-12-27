@@ -8,10 +8,13 @@
  *   e  PC-98, AH=0Ah: one character has been copied from the template, the rest will be
  *   f  PC-98, AH=0Ah: ESC has been typed, the letter of the template command will be
  *   g  PC-98, AH=0Ah: ESC T has been typed (copy up to a character), the character will be
+ *   o  first letter only: write text in INT 21h AH=09h, with INT 10h hooked
  *   w  as the first letter: only wait for a state to be loaded */
+/* With a third letter, i, the file ADDR.TXT has the address of an interrupt handler for a breakpoint. */
 #include <conio.h>
 #include <dos.h>
 #include <io.h>
+#include <stdio.h>
 #include <string.h>
 
 static int pc98;
@@ -52,6 +55,18 @@ static void __interrupt __far tick(void) {
 		outp(0x00,0x20);
 	}
 	else old_tick();
+}
+
+static void (__interrupt __far *old_10)(void);
+
+static void __interrupt __far video(void) {
+	_chain_intr(old_10);
+}
+
+static void address(void (__interrupt __far *handler)(void)) {
+	FILE *f = fopen("ADDR.TXT","w");
+	fprintf(f,"%04X:%04X\n",FP_SEG(handler),FP_OFF(handler));
+	fclose(f);
 }
 
 static unsigned rate(unsigned tenths) {
@@ -118,7 +133,20 @@ static int run(char first,char second) {
 	}
 	else {
 		mark("SAVE.NOW");
-		if (first == 'd') read_time(10);
+		if (first == 'o') {
+			const unsigned start = count;
+			while (count - start < rate(10)) {
+				union REGS r;
+				static const char __far text[] = "text $";
+				struct SREGS s;
+				segread(&s);
+				s.ds = FP_SEG(text);
+				r.h.ah = 0x09;
+				r.x.dx = FP_OFF(text);
+				intdosx(&r,&r,&s);
+			}
+		}
+		else if (first == 'd') read_time(10);
 		else {
 			keys_after(rate(16),first == 'e' ? "\x1BU\r" : first == 'f' ? "U\r" : first == 'g' ? "c\r" : (first == '3' || first == 'a' || first == 'b' || first == 'p') ? "x\r" : "x");
 			if (!input(first)) {
@@ -140,7 +168,10 @@ static int run(char first,char second) {
 int main(int argc,char **argv) {
 	int ret;
 	const int vec = argc > 2 ? 0x0A : 0x1C;
-	if (argc < 2 || strlen(argv[1]) != 2) return 2;
+	if (argc < 2 || strlen(argv[1]) < 2) return 2;
+	old_10 = _dos_getvect(0x10);
+	if (argv[1][0] == 'o') _dos_setvect(0x10,video);
+	if (argv[1][2] == 'i') address(argv[1][0] == 'o' ? video : tick);
 	pc98 = argc > 2;
 	old_tick = _dos_getvect(vec);
 	_dos_setvect(vec,tick);
@@ -153,5 +184,6 @@ int main(int argc,char **argv) {
 	ret = run(argv[1][0],argv[1][1]);
 	if (pc98) outp(0x02,inp(0x02) | 4);
 	_dos_setvect(vec,old_tick);
+	_dos_setvect(0x10,old_10);
 	return ret;
 }

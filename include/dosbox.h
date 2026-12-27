@@ -241,6 +241,10 @@ void					DOSBOX_RunMachine();
  * of its own, called from the callback. A save state does not contain the host's stack: one that is saved in such a call
  * and loaded outside of it, or the other way round, continues in the wrong loop. */
 bool					DOSBOX_InNestedCall(void);
+/* how many of them are in progress, one in the other */
+unsigned int			DOSBOX_NestedCalls(void);
+/* true if the shell has started a program (or itself again), false at its first prompt and without a shell */
+bool					DOSBOX_ProgramRuns(void);
 /* false if a state saved now would be one of the middle of such a call. A DOS call that waits for a key is no problem,
  * see DOS_InputCallWaits() */
 bool					DOSBOX_CanSaveState(void);

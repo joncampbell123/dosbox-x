@@ -444,7 +444,8 @@ int zipOutOpenFile(zipFile zf,const char *zfname,zip_fileinfo &zi,const bool com
 }
 
 /* see DOSBOX_InNestedCall() */
-static bool saving_nested = false, saving_restart = false;
+static bool saving_nested = false, saving_restart = false, saving_lost = false;
+static int loaded_program = -1; /* DOSBOX_ProgramRuns() of the state */
 static int loaded_nested = -1; /* -1 for a state without the information */
 
 namespace {
@@ -453,29 +454,35 @@ public:
 	SerializeNestedCall() : SerializeGlobalPOD("NestedCall") {}
 	bool optional() const override { return true; }
 	void missing() override {
-		loaded_nested = -1;
+		loaded_nested = loaded_program = -1;
 		DOS_ForgetInputLine();
+		DOS_ForgetLostCalls();
 	}
 private:
 	void getBytes(std::ostream& stream) override {
-		const uint8_t nested = saving_nested ? 1 : 0;
+		const uint8_t nested = saving_nested ? 1 : 0, program = DOSBOX_ProgramRuns() ? 1 : 0;
 		SerializeGlobalPOD::getBytes(stream);
 		WRITE_POD( &nested, nested );
-		DOS_SaveInputLine(stream,saving_restart);
+		WRITE_POD( &program, program );
+		DOS_SaveInputCall(stream,saving_restart,saving_lost);
 	}
 	void setBytes(std::istream& stream) override {
-		uint8_t nested = 0;
+		uint8_t nested = 0, program = 0;
 		SerializeGlobalPOD::setBytes(stream);
 		READ_POD( &nested, nested );
 		loaded_nested = nested != 0 ? 1 : 0;
-		DOS_LoadInputLine(stream);
+		READ_POD( &program, program );
+		loaded_program = program != 0 ? 1 : 0;
+		DOS_LoadInputCall(stream);
 	}
 } dummy_nested_call;
 }
 
 /* A state was loaded: the program in it goes on in the emulation loop that it needs */
 static void nested_call_loaded(void) {
-	if (loaded_nested == 0 && DOSBOX_LeaveNestedCalls()) return;
+	/* not at the prompt of the shell, which goes on there after the program of the state */
+	const bool same = loaded_program == (DOSBOX_ProgramRuns() ? 1 : 0);
+	if (loaded_nested == 0 && same && DOSBOX_LeaveNestedCalls()) return;
 	if (loaded_nested == (DOSBOX_InNestedCall() ? 1 : 0)) return;
 	if (loaded_nested < 0 && !DOSBOX_InNestedCall()) return;
 	LOG_MSG("Save state: %s inside a DOS or BIOS call that DOSBox-X runs. The program may not continue correctly.",
@@ -487,8 +494,12 @@ bool SaveState::save(size_t slot) { //throw (Error)
 	CPU_SyncState();
 	/* the program waits for a key in a DOS call: save it before the call */
 	const DOS_RestartInputCall restart;
-	saving_nested = DOSBOX_InNestedCall() && !restart.active;
 	saving_restart = restart.active;
+	saving_lost = !restart.active && DOS_NestedCallRestarts();
+	saving_nested = DOSBOX_InNestedCall() && !saving_restart && !saving_lost;
+	if (saving_nested && DOSBOX_ProgramRuns())
+		LOG_MSG("Save state: the program is in the middle of a DOS or BIOS call that DOSBox-X runs. The state can only be loaded "
+			"while it is in the same call.");
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
 #else
@@ -949,6 +960,20 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 		}
 	}
 
+	/* saved in the middle of a call that DOSBox-X runs, and there is none now: the program would end at once */
+	if (!DOSBOX_InNestedCall() && !force_load_state && unzLocateFile(zf,"NestedCall",1) == UNZ_OK) {
+		uint8_t nested = 0;
+		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+		if (unzReadCurrentFile(zf,&nested,1) != 1) nested = 0;
+		unzCloseCurrentFile(zf);
+		if (nested != 0) {
+			LOG_MSG("Save state: not loaded. It was saved in the middle of a DOS or BIOS call that DOSBox-X runs, and can only be "
+				"loaded while the program is in the same call.");
+			load_err=true;
+			goto done;
+		}
+	}
+
 	for (CompEntry::const_iterator i = components.begin(); i != components.end(); ++i) {
 		if ((err=unzLocateFile(zf,i->first.c_str(),1/*case sensitive*/)) != UNZ_OK) {
 			if (i->second.comp.optional()) { /* saved before the component existed */
@@ -976,6 +1001,11 @@ done:
 	if (!load_err) nested_call_loaded();
 	if (!load_err) LOG_MSG("[%s]: Loaded. (Slot %d)", getTime().c_str(), (int)slot+1);
 	return !load_err;
+}
+
+/* the state that was saved last can only be loaded in the same call, see above */
+bool SaveState_SavedNested(void) {
+	return saving_nested && DOSBOX_ProgramRuns();
 }
 
 bool SaveState_Unattended(bool load, size_t slot, const std::string &file) {

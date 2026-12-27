@@ -1599,6 +1599,7 @@ bool DOS_WriteClock(const uint8_t (&record)[6]) {
 static struct {
     bool valid;
     bool line;      /* in the loop of AH=0Ah, input_line is up to date */
+    bool query;
     uint8_t ah;
     CPU_Regs regs;
     Segments segs;
@@ -1619,12 +1620,22 @@ struct InputLine {
 static InputLine input_line = {};
 
 /* From a save state: how far the input call was that the program does again now */
-static struct {
+struct InputResume {
     uint8_t ah = 0;                     /* 0 if there is none */
     bool has_line = false;
     InputLine line = {};                /* AH=0Ah */
     std::vector<uint8_t> con;           /* AH=3Fh */
-} input_resume;
+};
+static InputResume input_resume;
+
+/* From a save state: calls of a program that nothing on the host's stack continues, see DOS_NestedCallRestarts() */
+struct LostCall {
+    CPU_Regs regs = {};
+    Segments segs = {};
+    bool key = false;                   /* it returns with a key from INT 16h */
+    InputResume resume;
+};
+static std::vector<LostCall> lost_calls;
 
 void DOS_ForgetInputLine(void) {
     input_resume.ah = 0;
@@ -1654,9 +1665,10 @@ static bool DOS_CalledByInt21(void) {
 class InputCall {
 public:
     InputCall() : mine(!input_call.valid && !DOSBOX_InNestedCall() && (reg_ah == 0x01 || reg_ah == 0x07 || reg_ah == 0x08 ||
-        reg_ah == 0x0a || reg_ah == 0x0c || reg_ah == 0x3f) && DOS_CalledByInt21()) {
+        reg_ah == 0x0a || reg_ah == 0x0c || reg_ah == 0x3f || IsQuery()) && DOS_CalledByInt21()) {
         if (!mine) return;
         if (input_resume.ah != reg_ah) DOS_ForgetInputLine();
+        input_call.query = IsQuery();
         FillFlags();
         input_call.ah = reg_ah;
         input_call.line = false;
@@ -1668,13 +1680,38 @@ public:
     }
     ~InputCall() { if (mine) input_call.valid = false; }
 private:
+    /* these can be done again at any time */
+    static bool IsQuery(void) { return reg_ah == 0x0b || reg_ah == 0x2a || reg_ah == 0x2c || (reg_ah == 0x06 && reg_dl == 0xff); }
     const bool mine;
 };
 
+bool DOS_NestedCallRestarts(void) {
+    if (!input_call.valid || dos_kernel_disabled || DOSBOX_NestedCalls() != 1) return false;
+    return input_call.query || (dos_con_wait.active && (dos_con_wait.count == 0 || input_call.ah == 0x3f));
+}
+
+/* At the end of a call that DOSBox-X ran when the state was saved */
+bool DOS_FinishLostCall(void) {
+    void INT16_PutBackKey(uint16_t code);
+    if (lost_calls.empty() || DOSBOX_InNestedCall()) return false;
+    const LostCall &call = lost_calls.back();
+    /* the stack is where it was, except for a few words that DOSBox-X itself had pushed. The end of a program comes here
+     * too, on the stack of the shell */
+    const unsigned int used = (uint16_t)(call.regs.regs[REGI_SP].word[W_INDEX] - reg_sp);
+    if (SegValue(ss) != call.segs.val[ss] || used > 64) return false;
+    if (call.key) INT16_PutBackKey(reg_ax);
+    FillFlags();
+    cpu_regs = call.regs;
+    Segs = call.segs;
+    CPU_SegUpdateFastAll();
+    input_resume = call.resume;
+    lost_calls.pop_back();
+    return true;
+}
+
 bool DOS_InputCallWaits(void) {
     bool INT16_InStub(bool polled);
-    if (!input_call.valid || !dos_con_wait.active || dos_kernel_disabled) return false;
-    if (dos_con_wait.count != 0 && input_call.ah != 0x3f) return false;
+    if (!DOS_NestedCallRestarts() || input_call.query) return false;
     CPU_SyncState();
     /* Not in an interrupt handler, nor in a program that one started: they use more of the stack, or another one. 6 bytes
      * are INT 16h itself, a resident program that hooks INT 16h takes a few more. */
@@ -1702,33 +1739,84 @@ void DOS_RestartInputCall::Swap(void) {
     CPU_SegUpdateFastAll();
 }
 
-void DOS_SaveInputLine(std::ostream &stream,bool restart) {
-    const uint8_t ah = restart ? input_call.ah : 0;
-    const uint8_t has_line = restart && input_call.line ? 1 : 0;
-    const uint16_t count = restart && ah == 0x3f ? dos_con_wait.count : 0;
-    WRITE_POD( &ah, ah );
-    WRITE_POD( &has_line, has_line );
-    if (has_line) WRITE_POD( &input_line, input_line );
-    WRITE_POD( &count, count );
-    if (count != 0) stream.write((const char*)dos_con_wait.data,count);
+/* what is there now of the call that input_call is about */
+static InputResume DOS_InputProgress(void) {
+    InputResume r;
+    r.ah = input_call.ah;
+    r.has_line = input_call.line;
+    if (r.has_line) r.line = input_line;
+    if (r.ah == 0x3f && dos_con_wait.active && dos_con_wait.count != 0)
+        r.con.assign(dos_con_wait.data,dos_con_wait.data + dos_con_wait.count);
+    return r;
 }
 
-void DOS_LoadInputLine(std::istream &stream) {
-    uint8_t ah = 0,has_line = 0;
+static void SaveInputResume(std::ostream &stream,const InputResume &r) {
+    const uint8_t has_line = r.has_line ? 1 : 0;
+    const uint16_t count = (uint16_t)r.con.size();
+    WRITE_POD( &r.ah, r.ah );
+    WRITE_POD( &has_line, has_line );
+    if (has_line) WRITE_POD( &r.line, r.line );
+    WRITE_POD( &count, count );
+    if (count != 0) stream.write((const char*)r.con.data(),count);
+}
+
+static void LoadInputResume(std::istream &stream,InputResume &r) {
+    uint8_t has_line = 0;
     uint16_t count = 0;
-    DOS_ForgetInputLine();
-    READ_POD( &ah, ah );
+    READ_POD( &r.ah, r.ah );
     READ_POD( &has_line, has_line );
-    if (has_line) READ_POD( &input_resume.line, input_resume.line );
+    r.has_line = has_line != 0;
+    if (has_line) READ_POD( &r.line, r.line );
     READ_POD( &count, count );
-    input_resume.con.resize(count);
-    if (count != 0) stream.read((char*)input_resume.con.data(),count);
-    if (!stream) {
-        DOS_ForgetInputLine();
-        return;
+    r.con.resize(count);
+    if (count != 0) stream.read((char*)r.con.data(),count);
+    if (!stream) r = InputResume();
+}
+
+void DOS_SaveInputCall(std::ostream &stream,bool restart,bool lost) {
+    std::vector<LostCall> calls = lost_calls;
+    if (lost) {
+        LostCall call;
+        call.regs = input_call.regs;
+        call.segs = input_call.segs;
+        call.key = !input_call.query && !dos_con_wait.polls;
+        call.resume = DOS_InputProgress();
+        calls.push_back(call);
     }
-    input_resume.ah = ah;
-    input_resume.has_line = has_line != 0;
+    const uint32_t count = (uint32_t)calls.size();
+    SaveInputResume(stream,restart ? DOS_InputProgress() : input_resume);
+    WRITE_POD( &count, count );
+    for (const LostCall &call : calls) {
+        const uint8_t key = call.key ? 1 : 0;
+        WRITE_POD( &call.regs, call.regs );
+        WRITE_POD( &call.segs, call.segs );
+        WRITE_POD( &key, key );
+        SaveInputResume(stream,call.resume);
+    }
+}
+
+void DOS_ForgetLostCalls(void) {
+    lost_calls.clear();
+}
+
+void DOS_LoadInputCall(std::istream &stream) {
+    uint32_t count = 0;
+    lost_calls.clear();
+    DOS_ForgetInputLine();
+    LoadInputResume(stream,input_resume);
+    READ_POD( &count, count );
+    if (!stream) return;
+    for (uint32_t i=0;i < count;i++) {
+        LostCall call;
+        uint8_t key = 0;
+        READ_POD( &call.regs, call.regs );
+        READ_POD( &call.segs, call.segs );
+        READ_POD( &key, key );
+        call.key = key != 0;
+        LoadInputResume(stream,call.resume);
+        if (!stream) return;
+        lost_calls.push_back(call);
+    }
 }
 
 static Bitu DOS_21Handler(void) {
