@@ -363,18 +363,22 @@ src/tools/cputest.
     the #NM of the instruction). On core=kvm the vCPU just stays at the instruction, so KVM_X87Stopped() looks for that at
     the end of a time slice, and the normal core runs the guest until the exception is dealt with. Not tested: an Intel
     host, where KVM keeps CR0.NE set for the CPU and the guest would get #MF (INT 10h) instead of IRQ 13. The BIOS
-    handler of INT 75h calls INT 2 as on a PC/AT (2026-12-27; test X87INT2). After an FCOM of a signaling NaN with invalid unmasked an AMD CPU sets
-    C3, C2 and C0, the emulation does not. Hosts without the x86 FPU code do not change the exponent of the result.
+    handler of INT 75h calls INT 2 as on a PC/AT (2026-12-27; test X87INT2). Compared with a real Pentium MMX on 2026-12-27
+    (src/tools/cputest/README.md; FCOM, FLDCW, FLDENV and FPREM fixed after that). Different there and not emulated: the
+    instructions that do not wait take a pending IRQ 13 first, FERR# also with CR0.NE set, x87 instructions without
+    an operand set the operand pointer to DS:0, and the rounding of FSIN. Hosts without the x86 FPU code do not
+    change the exponent of the result.
     Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; MMX,
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
     at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
     the block sets them anyway. Not tested: a Windows or macOS host.
-  - [ ] Test IRQ 13 for x87 exceptions with core=kvm on an Intel host (user, 2026-12-27: an Intel laptop will be connected
-    over the serial port). It needs Linux, read and write access to /dev/kvm and a DOSBox-X build with the KVM core. Build
-    the test with src/tools/cputest/build.sh and run X87IRQ.COM > OUT.TXT with core=kvm and with core=normal,
-    cputype=pentium_mmx, cycles=fixed 50000: both should give 30 lines, md5 faceb8f5 without the CRs. If the guest gets
-    INT 10h or hangs instead, core=kvm has to find the exception in another way there. X87WAIT (CR0.NE set, 252 lines,
-    39311664) is worth a run too, then a Win32 program with unmasked exceptions on Windows 98.
+  - [ ] Test IRQ 13 for x87 exceptions with core=kvm on an Intel host. The Pentium MMX laptop on the serial port has
+    no virtualization, so it was only good for a comparison with the real CPU. It needs an Intel CPU with VT-x, Linux,
+    read and write access to /dev/kvm and a DOSBox-X build with the KVM core. Build the test with
+    src/tools/cputest/build.sh and run X87IRQ.COM > OUT.TXT with core=kvm and with core=normal, cputype=pentium_mmx,
+    cycles=fixed 50000: both should give 34 lines, md5 25ddf691 without the CRs. If the guest gets INT 10h or hangs
+    instead, core=kvm has to find the exception in another way there. X87WAIT (CR0.NE set, 252 lines, 39311664) is
+    worth a run too, then a Win32 program with unmasked exceptions on Windows 98.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
     more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
@@ -398,6 +402,9 @@ dynamic_rec x64 code generation, from the Quake profile (2026-12-17):
 - Done in 178f770c9: helper calls are "call rel32" + 7 byte nop (12 bytes, the size the
   flags optimization rewrites), TLB/dispatch table addresses via lea [rip]. Quake
   about 1.5%.
+- [ ] 32-bit Linux build (i386, 2026-12-27): some cputest programs differ from the 64-bit build. dynamic_rec: PFSWITCH and
+  PAGELINK hang (486, pentium), NX hangs or stops (ppro_slow and later). dynamic_x86: MMX and IDL give other results.
+  PAE prints values above 4 GB, the 64-bit build "none", on all cores. Not looked into yet.
 - Found with a 32-bit build (615a99c66): helpers declared DRC_FC must be called with
   the fastcall forms (gen_call_function_raw, _R3, _m, _mm); _I/_R/_II etc. push
   the parameters on 32-bit x86.
