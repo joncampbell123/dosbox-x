@@ -2,6 +2,10 @@
 
 /************************************************************************ string instructions */
 
+#ifndef C_HEAVY_DEBUG
+#define C_HEAVY_DEBUG 0
+#endif
+
 inline uint64_t Index(const unsigned int r) { return R()[r] & SizeMask(m.pre.as); }
 inline void SetIndex(const unsigned int r,const uint64_t v) {
 	if (m.pre.as == 8) R()[r] = v;
@@ -612,7 +616,7 @@ CORE_NOINLINE uint8_t TakePrefixes(uint8_t op) {
 void Leave_();
 CORE_NOINLINE bool DebugStop(const uint8_t num,const bool int3) {
 	Leave_();
-	if (!(int3 && !C_HEAVY_DEBUG && DEBUG_Breakpoint()) && !DEBUG_IntBreakpoint(num)) return false;
+    if (!(int3 && !C_HEAVY_DEBUG && DEBUG_Breakpoint()) && !DEBUG_IntBreakpoint(num)) return false;
 	m.debug_stop = true;
 	m.no_trap = true;
 	return true;

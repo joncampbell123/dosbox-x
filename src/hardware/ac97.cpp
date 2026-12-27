@@ -51,6 +51,10 @@
  * codec's DAC. While a channel records, the mixer channel runs at 48 kHz and clocks the recording as well; the playback
  * is then interpolated to 48 kHz here. */
 
+#ifdef _MSC_VER
+#define _USE_MATH_DEFINES
+#endif
+
 #include <string.h>
 #include <math.h>
 
@@ -441,7 +445,7 @@ void AC97::record_input(double in[2]) {
 }
 
 static uint16_t ac97_s16(double v) {
-	return (uint16_t)(int16_t)std::max(-32768.0,std::min(32767.0,v * 32768.0));
+	return (uint16_t)(int16_t)(std::max)(-32768.0,(std::min)(32767.0,v * 32768.0));
 }
 
 /* the recording channels, for one frame at 48 kHz: in is the input, mix what the codec plays, before the master
