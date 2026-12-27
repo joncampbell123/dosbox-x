@@ -2,6 +2,10 @@
 
 /************************************************************************ string instructions */
 
+#ifndef C_HEAVY_DEBUG
+#define C_HEAVY_DEBUG 0
+#endif
+
 inline uint64_t Index(const unsigned int r) { return R()[r] & SizeMask(m.pre.as); }
 inline void SetIndex(const unsigned int r,const uint64_t v) {
 	if (m.pre.as == 8) R()[r] = v;
