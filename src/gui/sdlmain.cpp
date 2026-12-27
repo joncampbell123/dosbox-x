@@ -7828,14 +7828,18 @@ bool DOSBOX_parse_argv() {
         size_t argpos = std::string::npos;
         size_t p = 0;
         while((p = tmp.find('.', p)) != std::string::npos) {
-            size_t end = p + 4;
-            if((end == tmp.size() || tmp[end] == ' ') &&
-                (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
-                    !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
-                argpos = end;
+            if(tmp.size() - p >= 4) {
+                size_t end = p + 4;
+                if((end == tmp.size() || tmp[end] == ' ') &&
+                    (!strcasecmp(tmp.substr(p, 4).c_str(), ".bat") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".exe") ||
+                        !strcasecmp(tmp.substr(p, 4).c_str(), ".com"))) {
+                    argpos = end;
+                }
+                p = end;
             }
-            p = end;
+            else
+                break;
         }
         if(argpos != std::string::npos && argpos < tmp.size()) {
             args = tmp.substr(argpos);
