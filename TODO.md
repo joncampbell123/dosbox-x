@@ -3185,11 +3185,13 @@ ARM64 Linux a 128-bit format that the compiler's library calculates in software.
   bits as the x87 of a Zen 4 in 60 million random tests of each (src/tools/fpu80test).
 - [x] "fpu precision" in [cpu]: auto (= double), double, extended. Only for the builds that calculate with doubles.
   Checked on x86-64 with a build as on ARM (--disable-fpu-x86 and FPU_NO_LONG_DOUBLE), core=normal, full and
-  dynamic_rec: the x87 test programs are the same as with the host's x87 but for the transcendental instructions.
+  dynamic_rec: the x87 test programs are the same as with the host's x87 but for last bits, see below.
 - [x] Speed on x86-64 (Zen 4), Quake timedemo demo1, core=dynamic_rec, fixed 150000 cycles, host CPU time: old code
   11.6 s, double 11.6 s, extended 14.6 s, host x87 8.5 s. On the busy host two more runs gave 18 and 34% for extended.
-- [ ] The transcendental instructions (FSIN, FCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1) with more than 64 bits inside.
-  Real CPUs differ from each other in the last bit, so there is no single right result to compare with.
+- [x] The transcendental instructions (FSIN, FCOS, FSINCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1) with 128 bits inside.
+  Real CPUs differ from each other in the last bit, so the results are the correctly rounded ones: 0 wrong of 4 million
+  each against libquadmath, and never more than one last bit from a Zen 4. 60 to 135 ns each on a Zen 4, whose x87
+  needs 80 to 100. Of the 700 sequences of LONGX 11 still differ from the host's x87, and 13 of LONGU, by such bits.
 - [ ] Build and measure it on an ARM64 machine, then decide if auto should be extended there.
 - [ ] If it has to be faster: a double gives the same result as the x87 if the operands are exact doubles and the
   result is exact, or if the program has set the precision control to 53 bits and the exponent stays in the range
