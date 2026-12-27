@@ -392,8 +392,8 @@ ODI::ODI(const std::vector<Board> &_boards,unsigned int buffer_count,unsigned in
 	const auto emit = [&p](std::initializer_list<unsigned int> bytes) {
 		for (const unsigned int b : bytes) phys_writeb(p++,(uint8_t)b);
 	};
-	const auto emit_callback = [&emit](unsigned int cb) {
-		emit({0xFE,0x38,cb & 0xFFu,cb >> 8u});
+	const auto emit_callback = [&p](unsigned int cb) {
+		p += (PhysPt)CALLBACK_WriteInstr(p,cb);	/* 4 bytes, or 5 with the INT3 that the KVM core needs */
 	};
 
 	for (unsigned int i=0;i < DRIVER_SIZE;i++) phys_writeb(base+i,0);

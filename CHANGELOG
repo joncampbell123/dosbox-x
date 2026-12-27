@@ -419,6 +419,8 @@ Next version:
     there when ACPI is enabled. Setup of Windows 10 22H2 crashed without
     them ("Windows Setup could not configure Windows to run on this
     computer's hardware").
+  - [AI] Built-in packet driver, ODI and NDIS drivers: they did not work
+    with core=kvm.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
