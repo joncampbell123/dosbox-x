@@ -372,13 +372,14 @@ src/tools/cputest.
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
     at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
     the block sets them anyway. Not tested: a Windows or macOS host.
-  - [ ] Test IRQ 13 for x87 exceptions with core=kvm on an Intel host. The Pentium MMX laptop on the serial port has
-    no virtualization, so it was only good for a comparison with the real CPU. It needs an Intel CPU with VT-x, Linux,
-    read and write access to /dev/kvm and a DOSBox-X build with the KVM core. Build the test with
-    src/tools/cputest/build.sh and run X87IRQ.COM > OUT.TXT with core=kvm and with core=normal, cputype=pentium_mmx,
-    cycles=fixed 50000: both should give 34 lines, md5 25ddf691 without the CRs. If the guest gets INT 10h or hangs
-    instead, core=kvm has to find the exception in another way there. X87WAIT (CR0.NE set, 252 lines, 39311664) is
-    worth a run too, then a Win32 program with unmasked exceptions on Windows 98.
+  - [x] Test IRQ 13 for x87 exceptions with core=kvm on an Intel host (2026-12-27, Core i7-8565U, Linux 6.1). It did not
+    work: VMX keeps CR0.NE set for the CPU, so the guest got INT 10h instead of IRQ 13, and VM entry was refused after
+    some callbacks. Both fixed. X87IRQ, X87INT2 and X87CMP give the same as on an AMD host, and Windows 98 gives a Win32
+    program its 10000 exceptions (5 of 5 runs). See "Findings to keep in mind" in KVM-TODO.md.
+  - [ ] core=kvm on an Intel host with cputype=opteron: SYSCALL in 32-bit code of a 64-bit system (32-bit programs on
+    64-bit Linux use it on AMD CPUs) goes to an address cut to 32 bits. This is a bug of KVM: x86_emulate_insn() in
+    arch/x86/kvm/emulate.c still has the 32-bit mode after em_syscall() (seen in Linux 6.1, the same code in 6.18).
+    Perhaps DOSBox-X can catch it with a breakpoint at the cut address. LONG.COM shows it: it does not end.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
     ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
     more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
@@ -2549,6 +2550,15 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - SMBIOS 2.4 tables, BuildSMBIOSTable() in bios.cpp, option `smbios`. To check them: MEMDUMPBIN F000:0 10000 in the
   debugger, put 960 KB of zeros before it, `dmidecode -d file`. Linux 6.18 reads them too.
 - [ ] Not tested: 64-bit Windows 10, sound and network in Windows 10, other CPU cores, updates.
+- [ ] Windows 11 25H2 (64-bit only) does not boot (user, 2026-12-27). cputype=pentium_4: "needs a 64-bit processor".
+  cputype=opteron: triple fault after the logo, again and again.
+  - The kernel needs CPU features that the Opteron does not have. It looks for CMPXCHG16B, LAHF/SAHF in 64-bit mode and
+    SSE4.2 in CPUID (core=kvm: with any one of them missing it resets the PC) and uses POPCNT without looking (first #UD
+    on core=dynamic, before it has an interrupt table). It needs a newer CPU type: with core=kvm mostly CPUID bits, on
+    the emulated cores also SSE3, SSSE3, SSE4.1 and SSE4.2.
+  - With those bits reported (a test, core=kvm) the kernel stops with 5C HAL_INITIALIZATION_FAILED (110, 5250631, 14,
+    C0000001), too early for a blue screen: the logo stays. The cause is not known. The HAL's mapping of the local APIC
+    (registers C0h, 300h) is on the stack.
 - [ ] SMBIOS: no structures for the slots and the devices on the board. The structure for the CPU has no clock speed.
 
 # RTL8139 network card

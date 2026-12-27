@@ -806,6 +806,17 @@ throttles the guest by duty cycle.
   or auto, which includes kvm.
 - **Pages above 4GB** (`memory file` + `Mem4GBPageHandler`) are plain RAM in the memory file
   and have a slot of their own since 2026-12-26 (`KVM_ApplyMapChanges()`), for PSE-36 and PAE guests.
+- **Intel hosts** (tested 2026-12-27) differ from AMD hosts in this:
+  - VMX keeps CR0.NE set for the CPU whatever the guest has there. An x87 exception that is not masked gives the guest
+    #MF (INT 10h) and not a stop until IRQ 13. `kvm_dnow` has breakpoints on the guest's #MF handlers for that. Windows
+    98 has two interrupt tables, one with a ring 0 gate for vector 10h and one with a ring 3 gate. An exception in ring
+    0 through the second becomes #GP, so the #GP handler is watched too, as long as x87 exceptions are not masked. Do
+    not decide that from the table that is loaded at the moment: the guest changes it without an exit.
+  - VM entry is refused (reason 80000021h) with "blocking by STI" and IF clear. `KVM_PutState()` clears it when DOSBox-X
+    has changed the registers.
+  - There is no SYSCALL in 32-bit code, KVM's emulation of it is wrong in long mode (see TODO.md).
+- **The ring of queued writes** has room for 169, but Linux 6.1 can take it as full with 85, depending on the
+  position in it. The write then exits, which works; only the measurement of the cost failed.
 
 ## Open issues of the KVM core
 
