@@ -2448,8 +2448,9 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [x] src/tools/nettest.py --irq 5 --server pc98 --client pc98 card failed in 1 of 5 to 1 of
   10 runs. It was ETHNET, not the card: the first frame went out before the server was told
   that the link is up, so the other card still had no carrier when the program there answered.
-- [ ] The same command with ndis fails in about 1 of 40 runs: "packets lost in a burst" (10
-  frames of 1000 bytes). Also before 2026-12-26. Cause not known.
+- [x] The same command with ndis failed in about 1 of 20 runs: "packets lost in a burst" (10
+  frames of 1000 bytes). The transmit event of the NDIS and ODI drivers found itself 1e-13 ms
+  early and waited for the rest again and again, while the time stood still (all machines).
 - [ ] Changing the interrupt in the EEPROM takes effect at the next reset of the
   machine. Not tested. It is not saved when DOSBox-X ends.
 
