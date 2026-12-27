@@ -336,7 +336,7 @@ void FPU_FCHS()
 
 void FPU_FCLEX()
 {
-	if (fpu.sw.ES && !(cpu.cr0 & CR0_NUMERICERROR)) PIC_DeActivateIRQ(13);
+	fpu_detail::LowerIRQ();
 	fpu.sw.clearExceptions();
 }
 
@@ -522,7 +522,7 @@ void FPU_FFREE(int st)
 
 void FPU_FINIT()
 {
-	if (fpu.sw.ES && !(cpu.cr0 & CR0_NUMERICERROR)) PIC_DeActivateIRQ(13);
+	fpu_detail::LowerIRQ();
 	fpu.cw.init();
 	fpu.sw.init();
     fpu.regvalid = {};
@@ -846,6 +846,7 @@ void fpu_store_environment(PhysPt addr, bool op16)
 
 void fpu_load_environment(PhysPt addr, bool op16)
 {
+    fpu_detail::LowerIRQ();
     uint16_t tag = 0;
     if (op16) {
         fpu.cw = mem_readw(addr + 0);
@@ -1004,9 +1005,9 @@ void FPU_FPATAN()
 
 void FPU_FPOP()
 {
-	// FPU_NumericExceptionPending without the call when CR0.NE is clear (the usual case)
-	if ((cpu.cr0 & CR0_NUMERICERROR) && FPU_NumericExceptionPending()) {
-		// It is from this instruction, others do not get here. Invalid, denormal and zero divide come before the
+	if ((fpu.sw.reg & ~fpu.cw.reg & FPUStatusWord::exceptionMask) != 0 &&
+		((cpu.cr0 & CR0_NUMERICERROR) || fpu_detail::exception_new)) {
+		// It is from this instruction, with CR0.NE others do not get here. Invalid, denormal and zero divide come before the
 		// calculation: nothing has changed then. After the other ones the result is there, except in memory.
 		if ((fpu.sw.reg & ~fpu.cw.reg & (FPU_EX_INVALID | FPU_EX_DENORMAL | FPU_EX_ZERODIVIDE)) || fpu_detail::store_stopped) return;
 	}
@@ -2963,6 +2964,7 @@ void CPU_FXSAVE(PhysPt eaa) {
 void CPU_FXRSTOR(PhysPt eaa) {
 	/* Ref: [https://www.felixcloutier.com/x86/fxsave] */
 	fpu_last = {};
+	fpu_detail::LowerIRQ();
 	fpu.cw = mem_readw(eaa+0x000);					/* +0x000 FPU control word */
 	fpu.sw = mem_readw(eaa+0x002);					/* +0x002 FPU status word */
 	fpu_detail::UpdateSummary();
@@ -3019,6 +3021,7 @@ void FPU_GetFullState(CPU_FullState &state) {
 void FPU_SetFullState(const CPU_FullState &state) {
 	fpu.cw = state.fcw;
 	fpu.sw = state.fsw;
+	fpu_detail::StateReplaced();
 	for (auto i = 0; i < 8; i++) {
 		const int reg = (int)STV(i);
 		memcpy(&fpu.regs_80[reg].raw.l, &state.st[i][0], 8);
@@ -3068,6 +3071,7 @@ protected:
 #endif
         fpu_last = {};
         SerializeGlobalPOD::setBytes(stream);
+        fpu_detail::StateReplaced();
         /* states saved with core=kvm had 0 here whatever the guest's MXCSR was. No program unmasks
          * all the exceptions, so take the value after a reset. */
         if (fpu.mxcsr == 0) fpu.mxcsr = 0x1F80;

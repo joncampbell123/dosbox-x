@@ -824,7 +824,7 @@
 	CASE_B(0x9b)												/* WAIT */
 		if (FPU_WaitException()) RUNEXCEPTION();
 	#if C_FPU
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);
+		if (FPU_NumericException()) RUNEXCEPTION();
 	#endif
 		break; /* No waiting here */
 	CASE_W(0x9c)												/* PUSHF */

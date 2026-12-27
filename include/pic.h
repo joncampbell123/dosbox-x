@@ -98,6 +98,7 @@ void PIC_EdgeTrigger(Bitu irq,bool set=true);
 void PIC_SetLevelTriggered(unsigned int irq); /* ELCR, for the BIOS */
 
 void PIC_runIRQs(void);
+bool PIC_CanDeliverIRQ(Bitu irq);	/* requested, and PIC_runIRQs() would deliver it or one that comes before it */
 bool PIC_RunQueue(void);
 
 //Delay in milliseconds

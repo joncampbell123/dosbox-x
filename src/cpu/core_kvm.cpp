@@ -45,6 +45,7 @@
 #include "cpu.h"
 #include "cpu_state.h"
 #include "debug.h"
+#include "fpu.h"
 #include "inout.h"
 #include "lazyflags.h"
 #include "logging.h"
@@ -90,6 +91,11 @@ static struct {
 	bool		exit_on_emulation_failure = false;	/* KVM_CAP_EXIT_ON_EMULATION_FAILURE is on */
 	bool		emulate_one = false;	/* KVM could not emulate an instruction: the normal core runs it */
 	bool		emulate_dr = false;	/* the same for an access to a debug register, see kvm_dnow */
+	/* An x87 exception without CR0.NE, on the normal core (KVM_X87Run()), and the emulated time (ms)
+	 * from which CR0.TS has been set there, -1 while it is clear */
+	bool		x87 = false;
+	pic_tickindex_t	x87_ts = -1;
+	uint64_t	x87_rip = 0;	/* where the last time slice ended (KVM_X87Stopped()) */
 	bool		flush_tlb = false;	/* the vCPU's TLB may be out of date (see KVM_FlushGuestTLB()) */
 	uint32_t	tlb_count = 0;		/* PAGING_ClearTLBCount when the registers were fetched */
 	bool		set_tsc = false;	/* the vCPU's TSC is to become the host's plus tsc_offset (KVM_SetTSC()) */
@@ -141,7 +147,7 @@ static struct {
 	uint64_t	exit_guest = 0;	/* running average of the guest time of a short KVM_RUN, as capped (see KVM_Overhead()) */
 
 	/* statistics, logged when DOSBox-X exits */
-	uint64_t	runs = 0,io = 0,mmio = 0,coalesced = 0,callbacks = 0,int3 = 0,hlt = 0,windows = 0,slices = 0,puts = 0,gets = 0,emulated = 0;
+	uint64_t	runs = 0,io = 0,mmio = 0,x87s = 0,coalesced = 0,callbacks = 0,int3 = 0,hlt = 0,windows = 0,slices = 0,puts = 0,gets = 0,emulated = 0;
 } kvm;
 
 /* Planar and unchained VGA on an emulated core (KVM-TODO.md, step 26). In those modes every
@@ -1538,7 +1544,7 @@ bool CPU_Core_KVM_OnDynamicCore(void) {
 
 /* The guest's TSC goes on at KVM's rate (the host's) on the emulated core too */
 static bool KVM_VGA_RDTSC(int64_t &tsc) {
-	if (!kvm_vga.active || cpudecoder != &CPU_Core_KVM_Run) return false;
+	if ((!kvm_vga.active && !kvm.x87) || cpudecoder != &CPU_Core_KVM_Run) return false;
 	tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
 	return true;
 }
@@ -1586,7 +1592,7 @@ bool KVM_GetTSC(int64_t &tsc) {
 	bool CPU_IsHLTed(void);
 	/* also while the guest is halted, which is another decoder */
 	if ((CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder) != &CPU_Core_KVM_Run || kvm.failed) return false;
-	if (kvm_vga.active) {
+	if (kvm_vga.active || kvm.x87) {
 		tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
 		return true;
 	}
@@ -1600,7 +1606,7 @@ bool KVM_GetTSC(int64_t &tsc) {
 void KVM_SetTSC(int64_t tsc) {
 	kvm.tsc_offset = tsc - (int64_t)__rdtsc();
 	kvm.set_tsc = true;
-	if (kvm_vga.active) kvm_vga.tsc_offset = kvm.tsc_offset;
+	if (kvm_vga.active || kvm.x87) kvm_vga.tsc_offset = kvm.tsc_offset;
 }
 
 /* With auto-adjusted cycles, the cycles per millisecond are KVM host time (nanoseconds) under
@@ -1623,6 +1629,8 @@ static void KVM_VGASwapCycles(cpu_cycles_count_t &save,cpu_cycles_count_t to) {
 static void KVM_VGAStart(void) {
 	CPU_SyncState();
 	if (kvm.failed || cpu_long.active) return; /* in long mode there is no core for a while of video memory */
+	/* an x87 exception that the guest has not come to wait for yet, see KVM_X87Stopped() */
+	if (!(cpu.cr0 & (CR0_NUMERICERROR|CR0_TASKSWITCH|CR0_FPUEMULATION)) && FPU_UnmaskedExceptionPending()) FPU_RaiseIRQ();
 	/* the trap flag single steps natively under KVM */
 	if (reg_flags & FLAG_TF) return;
 
@@ -1751,10 +1759,82 @@ static Bits KVM_VGARun(void) {
 /* After a run under KVM: switch to the emulated core when video memory exits took a large share
  * of the guest's time */
 static void KVM_VGACheck(void) {
-	if (kvm_vga.core == NULL || kvm.failed || kvm_vga.win_ns < kvm_vga_window_ns) return;
+	if (kvm_vga.core == NULL || kvm.failed || kvm.x87 || kvm_vga.win_ns < kvm_vga_window_ns) return;
 	if (!KVM_InLongMode() && kvm_vga.vga_ns * 100u >= kvm_vga.win_ns * kvm_vga_switch_percent) KVM_VGAStart();
 	kvm_vga.win_ns = 0;
 	kvm_vga.vga_ns = 0;
+}
+
+/* An x87 exception that the guest has not masked, without CR0.NE (DOS, Windows 9x). The CPU then does
+ * not raise #MF at the next x87 instruction that waits but stops there until an interrupt comes: on a
+ * PC, IRQ 13. KVM does not tell about it. The timer's signal ends KVM_RUN and the guest stops at the
+ * same instruction again, for ever. */
+static bool KVM_X87Stopped(void) {
+	if (KVM_InLongMode()) return false;
+	/* it is still where the time slice before this one ended: reading the FPU state each time takes
+	 * about a microsecond */
+	if (kvm.sync_regs) {
+		const uint64_t rip = kvm.run->s.regs.regs.rip,last = kvm.x87_rip;
+		kvm.x87_rip = rip;
+		if (rip != last) return false;
+	}
+	struct kvm_sregs sr;
+	if (kvm.sync_regs) sr.cr0 = kvm.run->s.regs.sregs.cr0;
+	else if (ioctl(kvm.vcpu,KVM_GET_SREGS,&sr) < 0) return false;
+	/* with CR0.TS it may be another program's */
+	if (sr.cr0 & (CR0_NUMERICERROR|CR0_TASKSWITCH|CR0_FPUEMULATION)) return false;
+	struct kvm_xsave x;
+	if (ioctl(kvm.vcpu,KVM_GET_XSAVE,&x) < 0) return false;
+	const uint32_t cw = x.region[0] & 0xffffu,sw = x.region[0] >> 16u;
+	return (sw & 0x80u) != 0 && (sw & ~cw & 0x3fu) != 0;
+}
+
+/* IRQ 13 for it, and the normal core runs the guest until the exception is dealt with: the handler
+ * writes to port F0h, from where on the CPU ignores the exception until FNCLEX, FNINIT or FNSAVE.
+ * KVM has nothing for that. */
+static void KVM_X87Start(void) {
+	int64_t tsc;
+	if (!KVM_GetTSC(tsc)) return;
+	CPU_SyncState();
+	if (kvm.failed || cpu_long.active) return;
+	kvm_vga.tsc_offset = tsc - (int64_t)__rdtsc();
+	CPU_RDTSCHook = KVM_VGA_RDTSC;
+	kvm.x87 = true;
+	kvm.x87_ts = -1;
+	kvm.x87s++;
+	FPU_RaiseIRQ();
+}
+
+static void KVM_X87End(void) {
+	kvm.x87 = false;
+	CPU_RDTSCHook = NULL;
+}
+
+static Bits KVM_X87Run(void) {
+	const auto fix_decoder = []() {
+		/* a POPF or IRET that sets TF, see KVM_EmulateOne() */
+		if (cpudecoder == &CPU_Core_Normal_Run || cpudecoder == &CPU_Core_Normal_Trap_Run)
+			cpudecoder = &CPU_Core_KVM_Run;
+	};
+	Bits ret;
+	try {
+		ret = (reg_flags & FLAG_TF) ? CPU_Core_Normal_Trap_Run() : CPU_Core_Normal_Run();
+	}
+	catch (...) {
+		/* a guest page fault, handled by the main loop */
+		fix_decoder();
+		throw;
+	}
+	fix_decoder();
+
+	/* Windows 98 sets CR0.TS in its IRQ 13 handler, and raises the exception at the #NM of the
+	 * program's next x87 instruction. If none comes for a while another program runs. */
+	const pic_tickindex_t now = PIC_FullIndex();
+	if (!(cpu.cr0 & CR0_TASKSWITCH)) kvm.x87_ts = -1;
+	else if (kvm.x87_ts < 0) kvm.x87_ts = now;
+	if (cpu_long.active || (cpu.cr0 & CR0_NUMERICERROR) || !FPU_UnmaskedExceptionPending() ||
+		(kvm.x87_ts >= 0 && now - kvm.x87_ts >= 1.0)) KVM_X87End();
+	return ret;
 }
 
 bool KVM_CoreInUse(void) {
@@ -1763,6 +1843,7 @@ bool KVM_CoreInUse(void) {
 
 Bits CPU_Core_KVM_Run(void) {
 	if (kvm_vga.active) return KVM_VGARun();
+	if (kvm.x87) return KVM_X87Run();
 	Bits r = KVM_Run();
 	KVM_ShadowStore(); /* what the guest wrote to mode 13h memory, for DOSBox-X */
 	if (kvm.emulate_one || kvm.emulate_dr) {
@@ -2327,6 +2408,10 @@ static Bits KVM_Run(void) {
 					kvm_timer.deadline = 0;
 					kvm_timer.fired = 0;
 				}
+				if (KVM_X87Stopped()) {
+					KVM_X87Start();
+					return CBRET_NONE;
+				}
 				if (CPU_Cycles <= 0) break;
 				continue;
 			}
@@ -2494,14 +2579,14 @@ static void KVM_CoreShutdownSection(Section *sec) {
 
 void KVM_CoreShutdown(void) {
 	if (kvm_vga.active) kvm_vga.emulated_ms += PIC_FullIndex() - kvm_vga.since;
-	kvm_vga.active = false;
+	kvm_vga.active = kvm.x87 = false;
 	CPU_RDTSCHook = NULL;
 	CPU_CyclesFloorHook = NULL;
 	if (kvm.runs != 0)
-		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms); state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, queued write)",
+		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms), %llu x87 exceptions without CR0.NE; state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, queued write)",
 			(unsigned long long)kvm.runs,(unsigned long long)kvm.io,(unsigned long long)kvm.mmio,(unsigned long long)kvm.coalesced,(unsigned long long)kvm.callbacks,
 			(unsigned long long)kvm.int3,(unsigned long long)kvm.hlt,(unsigned long long)kvm.windows,(unsigned long long)kvm.slices,
-			(unsigned long long)kvm.emulated,(unsigned long long)kvm_vga.stretches,(double)kvm_vga.emulated_ms,(unsigned long long)kvm.puts,(unsigned long long)kvm.gets,
+			(unsigned long long)kvm.emulated,(unsigned long long)kvm_vga.stretches,(double)kvm_vga.emulated_ms,(unsigned long long)kvm.x87s,(unsigned long long)kvm.puts,(unsigned long long)kvm.gets,
 			(unsigned long long)kvm.exit_cost[0].avg,(unsigned long long)kvm.exit_cost[1].avg,(unsigned long long)kvm.exit_cost[2].avg,
 			(unsigned long long)kvm.exit_cost[3].avg,(unsigned long long)kvm.queued_write);
 	if (kvm.io != 0) {
@@ -2849,6 +2934,7 @@ static uint64_t KVM_MeasureQueuedWrite(int ring_page) {
 
 bool KVM_CoreInit(std::string &reason) {
 	KVM_VGAEnd();
+	if (kvm.x87) KVM_X87End();
 	KVM_VGASetup();
 	CPU_CyclesFloorHook = KVM_CyclesFloor;
 

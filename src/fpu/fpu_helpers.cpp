@@ -127,15 +127,36 @@ void CalculatePartialRemainder(T& dividend, T divisor, RemainderMode mode)
 
 bool store_stopped = false;
 
+// IRQ 13 was raised for the exception that is pending now. The flags stay set until FNCLEX, and the
+// interrupt comes once for them, also after the handler has lowered the line (port F0h)
+static bool irq_raised = false;
+bool exception_new = false;
+
 bool RaiseUnmaskedException()
 {
     store_stopped = false;
     fpu.sw.ES = true;
     fpu.sw.B = true;
 
-    if (!(cpu.cr0 & CR0_NUMERICERROR)) PIC_ActivateIRQ(fpu_irq);
+    if (!(cpu.cr0 & CR0_NUMERICERROR) && !irq_raised) {
+        irq_raised = true;
+        exception_new = true;
+        PIC_ActivateIRQ(fpu_irq);
+    }
 
     return true;
+}
+
+void LowerIRQ()
+{
+    if (fpu.sw.ES && !(cpu.cr0 & CR0_NUMERICERROR)) PIC_DeActivateIRQ(fpu_irq);
+    irq_raised = exception_new = false;
+}
+
+void StateReplaced()
+{
+    if (!fpu.sw.ES) irq_raised = false;
+    exception_new = false;
 }
 
 void UpdateSummary()
@@ -565,6 +586,21 @@ bool FPU_UnmaskedExceptionPending()
     const auto raised = fpu.sw.reg & FPUStatusWord::exceptionMask;
     const auto masked = fpu.cw.reg & FPUStatusWord::exceptionMask;
     return (raised & ~masked) != 0;
+}
+
+bool FPU_IRQWaiting()
+{
+    fpu_detail::exception_new = false; // the next instruction
+    if (CPU_ArchitectureType < CPU_ARCHTYPE_286) return false;
+    return fpu.sw.ES && PIC_CanDeliverIRQ(fpu_detail::fpu_irq);
+}
+
+void FPU_RaiseIRQ()
+{
+    PIC_DeActivateIRQ(fpu_detail::fpu_irq);
+    PIC_ActivateIRQ(fpu_detail::fpu_irq);
+    fpu_detail::irq_raised = true;
+    fpu_detail::exception_new = false;
 }
 
 bool FPU_NumericExceptionPending()

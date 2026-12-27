@@ -452,6 +452,13 @@ Next version:
     instruction that has it, so FNSTSW, FNSAVE and FNCLEX can run before
     it. FLDCW, FLDENV, FRSTOR, FXRSTOR and FNSTENV update the ES and B
     bits of the status word then.
+  - [AI] FPU emulation: with CR0.NE clear (DOS, Windows 95/98/ME), the
+    CPU stops at the next x87 or MMX instruction that waits until IRQ 13
+    comes for an exception that is not masked, and a write to port F0h
+    lowers IRQ 13. Windows 98 programs that unmask such exceptions now
+    get them (they got none), and do not hang on core=kvm any more. This
+    needs an AMD host for core=kvm. An instruction that such an
+    exception stops does not pop the register stack.
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys

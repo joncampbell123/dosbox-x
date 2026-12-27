@@ -206,7 +206,7 @@ template <typename T> static INLINE SegNames Core_FPUEASeg(const uint8_t rm,cons
 #define FPU_ESC(code) {														\
 	uint8_t rm=Fetchb();														\
 	if (rm >= 0xc0 && CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW && FPU_IsP6Instruction(code,rm)) goto illegal_opcode; \
-	if (FPU_Waits(code,rm) && FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);	\
+	if (FPU_Waits(code,rm) && FPU_NumericException()) RUNEXCEPTION();	\
 	if (rm >= 0xc0) {															\
 		FPU_ESC ## code ## _Normal(rm);										\
 		FPU_ESC_RECORD(code,rm);												\
@@ -219,7 +219,7 @@ template <typename T> static INLINE SegNames Core_FPUEASeg(const uint8_t rm,cons
 
 #define FPU_ESC_SIZE(code, op16) {														\
 	uint8_t rm=Fetchb();														\
-	if (FPU_Waits(code,rm) && FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);	\
+	if (FPU_Waits(code,rm) && FPU_NumericException()) RUNEXCEPTION();	\
 	if (rm >= 0xc0) {															\
 		FPU_ESC ## code ## _Normal(rm);										\
 		FPU_ESC_RECORD(code,rm);												\

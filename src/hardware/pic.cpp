@@ -653,6 +653,28 @@ void PIC_runIRQs(void) {
     if (GCC_UNLIKELY(apic_present) && APIC_HasInterrupt()) PIC_IRQCheck = 1;
 }
 
+bool CPU_IsTrapDecoder(void); /* cpu.cpp */
+
+bool PIC_CanDeliverIRQ(const Bitu irq) {
+    if (PIC_IRQ_hax[irq] != 0 || (apic_present && !APIC_PICConnected())) return false;
+    if (CPU_IsTrapDecoder() || !CPU_InterruptFlag()) return false;
+
+    const auto ready = [](const PIC_Controller &pic,const unsigned int n) {
+        return ((pic.irr & pic.imrr & pic.isrr) & (1u << n)) != 0 && (pic.special || n < pic.active_irq);
+    };
+    if (irq < 8) return ready(master,(unsigned int)irq);
+    return enable_slave_pic && ready(slave,(unsigned int)irq - 8u) && ready(master,(unsigned int)master_cascade_irq);
+}
+
+/* A write to this port on a PC/AT lowers IRQ 13, which the FPU raises for an exception without
+ * CR0.NE. The handler does this first, FNCLEX may come much later. */
+static void write_fpu_busy(Bitu port,Bitu val,Bitu iolen) {
+    (void)port;//UNUSED
+    (void)val;//UNUSED
+    (void)iolen;//UNUSED
+    PIC_DeActivateIRQ(13);
+}
+
 void PIC_SetIRQMask(Bitu irq, bool masked) {
     Bitu t = irq>7 ? (irq - 8): irq;
     PIC_Controller * pic=&pics[irq>7 ? 1 : 0];
@@ -1011,6 +1033,7 @@ static IO_WriteHandleObject PCXT_NMI_WriteHandler;
 
 static IO_ReadHandleObject ReadHandler[4];
 static IO_WriteHandleObject WriteHandler[4];
+static IO_WriteHandleObject FPUBusy_WriteHandler;
 
 static IO_ReadHandleObject ELCR_ReadHandler[2];
 static IO_WriteHandleObject ELCR_WriteHandler[2];
@@ -1057,6 +1080,7 @@ void PIC_Reset(Section *sec) {
     WriteHandler[2].Uninstall();
     WriteHandler[3].Uninstall();
     PCXT_NMI_WriteHandler.Uninstall();
+    FPUBusy_WriteHandler.Uninstall();
     for (unsigned int i=0;i < 2;i++) {
         ELCR_ReadHandler[i].Uninstall();
         ELCR_WriteHandler[i].Uninstall();
@@ -1204,6 +1228,9 @@ void PIC_Reset(Section *sec) {
     else if (!IS_PC98_ARCH && enable_pc_xt_nmi_mask) {
         PCXT_NMI_WriteHandler.Install(0xa0,pc_xt_nmi_write,IO_MB);
     }
+
+    if (enable_slave_pic && !IS_PC98_ARCH)
+        FPUBusy_WriteHandler.Install(0xf0,write_fpu_busy,IO_MB);
 
     have_elcr = enable_slave_pic && !IS_PC98_ARCH && pcibus_enable;
     if (have_elcr) {

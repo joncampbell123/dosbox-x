@@ -1886,6 +1886,12 @@ static bool CPU_FaultingAccessWrites(void) {
 
 void CPU_Exception(Bitu which, Bitu error)
 {
+    if (which == EXCEPTION_FPU_IRQ) {
+        PIC_IRQCheck = 1;
+        PIC_runIRQs();
+        return;
+    }
+
     assert(which < 0x20);
 //  LOG_MSG("Exception %d error %x", which, error);
 
@@ -6922,9 +6928,19 @@ bool FPU_WaitException(void) {
 
 bool FPU_NumericException(void)
 {
-	if (!FPU_NumericExceptionPending()) return false;
+	if (!FPU_UnmaskedExceptionPending()) return false;
 
-	cpu.exception.which = EXCEPTION_MF;
+	if (cpu.cr0 & CR0_NUMERICERROR) {
+		cpu.exception.which = EXCEPTION_MF;
+	}
+	else {
+		/* Without CR0.NE the CPU stops here until an interrupt comes, normally IRQ 13, which the
+		 * exception has raised. Windows 98 counts on the program not getting any further. Go on if
+		 * the interrupt cannot come: the handler has it already (it writes to port F0h, and the
+		 * CPU ignores the exception until FNCLEX), or it is masked, where a PC would hang. */
+		if (!FPU_IRQWaiting()) return false;
+		cpu.exception.which = EXCEPTION_FPU_IRQ;
+	}
 	cpu.exception.error = 0;
 	return true;
 }

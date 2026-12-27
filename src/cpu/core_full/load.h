@@ -535,7 +535,7 @@ l_M_Ed:
 	case D_WAIT:
 		if (FPU_WaitException()) EXCEPTION(EXCEPTION_NM);
 #if C_FPU
-		if (FPU_NumericExceptionPending()) EXCEPTION(EXCEPTION_MF);
+		if (FPU_NumericException()) RunException();
 #endif
 		goto nextopcode;
 	case D_NOP:

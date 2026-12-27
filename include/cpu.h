@@ -369,6 +369,9 @@ bool MMX_CoprocessorException(void);
 #define EXCEPTION_PF			14u
 #define EXCEPTION_MF			16u
 #define EXCEPTION_XM			19u
+/* No exception of the CPU: an x87 instruction waits for IRQ 13 (FPU_NumericException()), and
+ * CPU_Exception() delivers the interrupt instead. The instruction runs again after it */
+#define EXCEPTION_FPU_IRQ		0x20u
 
 /* MXCSR bits that LDMXCSR and FXRSTOR accept (no DAZ, as on the Pentium III), others #GP.
  * With the KVM core, which runs the guest on an emulated core now and then, the host CPU's

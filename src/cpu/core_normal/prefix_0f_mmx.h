@@ -26,9 +26,9 @@
 # define XMM_E(i)	fpu.xmmreg[i]
 #endif
 
-/* the MMX instructions wait for an x87 exception that is pending (#MF, with CR0.NE) */
+/* the MMX instructions wait for an x87 exception that is pending (FPU_NumericException()) */
 #ifndef MMX_ENTER
-# define MMX_WAIT()		do { if ((cpu.cr0 & CR0_NUMERICERROR) && FPU_NumericException()) goto mmx_cr0_exception; } while (0)
+# define MMX_WAIT()		do { if ((fpu.sw.reg & ~fpu.cw.reg & FPUStatusWord::exceptionMask) != 0 && FPU_NumericException()) goto mmx_cr0_exception; } while (0)
 # define MMX_ENTER()	do { MMX_WAIT(); EnterMMX(); } while (0)
 #endif
 

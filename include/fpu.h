@@ -190,6 +190,8 @@ void FPU_LOG_WARN(Bitu tree, bool ea, Bitu group, Bitu sub);
 // #MF on processors configured with CR0.NE.
 bool FPU_NumericExceptionPending();
 bool FPU_UnmaskedExceptionPending();
+bool FPU_IRQWaiting();		/* without CR0.NE, before an instruction that waits: IRQ 13 is raised for an exception and can be delivered now */
+void FPU_RaiseIRQ();		/* the exception that is pending raises IRQ 13 (again) */
 
 /* The last x87 instruction and its memory operand, as the CPU cores record them for every x87
  * instruction except the control ones (FPU_UpdatesPointers()). That must be cheap, so this only holds
