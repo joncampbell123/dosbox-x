@@ -355,8 +355,11 @@ src/tools/cputest.
     x87 within a block, TOP is known when a block is translated and checked once in it, stack faults go to the
     interpreter. FPTAN, FSINCOS, FXTRACT, FDECSTP, FINCSTP, FBLD, FBSTP and FNSTENV are interpreted. Popped registers are
     not written to memory, so the contents of empty registers differ from the interpreter. Test: LONGX, which also
-    showed several differences between fpu.cpp and the CPU, now fixed. Left there: with an unmasked underflow or
-    precision exception the CPU stores the result and pops, fpu.cpp does not.
+    showed several differences between fpu.cpp and the CPU, now fixed. Unmasked overflow, underflow and precision
+    exceptions store the result and pop as on the CPU too (2026-12-27; tests LONGU and X87POST). Left there: with CR0.NE
+    the 16-bit and 32-bit cores raise #MF at the instruction that has the exception, the CPU (and the 64-bit code here)
+    at the next x87 instruction that waits, so FNSAVE or FNSTSW can come first there. With CR0.NE clear (IRQ 13, DOS)
+    FPU_FPOP always pops. Hosts without the x86 FPU code do not change the exponent of the result.
     Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; MMX,
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
     at a time. When an instruction faults, the arithmetic flags in the frame can be old ones if a later instruction in
