@@ -10661,11 +10661,12 @@ void Add_VFiles(bool usecp) {
 #endif
 #if defined(C_SDL_NET) || defined(C_SDL2_NET)
 		PROGRAMS_MakeFile("ETHNET.COM",ETHNET_ProgramStart,"/SYSTEM/");
-#endif
+
 #if !defined(OSFREE)
 		if (NDIS_IsActive()) PROGRAMS_MakeFile("NETBIND.COM",NETBIND_ProgramStart,"/SYSTEM/");
 #endif
-	}
+#endif
+    }
 
 	/* These are IBM PC/XT/AT ONLY. They will not work in PC-98 mode. */
 	if (!IS_PC98_ARCH) {
