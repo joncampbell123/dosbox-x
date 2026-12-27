@@ -362,8 +362,8 @@ src/tools/cputest.
     program on Windows 98, whose VMCPD counts on that: it sets CR0.TS in its IRQ 13 handler and raises the exception at
     the #NM of the instruction). On core=kvm the vCPU just stays at the instruction, so KVM_X87Stopped() looks for that at
     the end of a time slice, and the normal core runs the guest until the exception is dealt with. Not tested: an Intel
-    host, where KVM keeps CR0.NE set for the CPU and the guest would get #MF (INT 10h) instead of IRQ 13. The BIOS has no
-    INT 75h handler that calls INT 2 as on a PC/AT. After an FCOM of a signaling NaN with invalid unmasked an AMD CPU sets
+    host, where KVM keeps CR0.NE set for the CPU and the guest would get #MF (INT 10h) instead of IRQ 13. The BIOS
+    handler of INT 75h calls INT 2 as on a PC/AT (2026-12-27; test X87INT2). After an FCOM of a signaling NaN with invalid unmasked an AMD CPU sets
     C3, C2 and C0, the emulation does not. Hosts without the x86 FPU code do not change the exponent of the result.
     Not done: 16-bit code, 16-bit addresses (67h) and other segments in compatibility mode are interpreted; MMX,
     3DNow!, RCL and RCR, PUSHA and POPA, string instructions and most system instructions are run by the interpreter one
