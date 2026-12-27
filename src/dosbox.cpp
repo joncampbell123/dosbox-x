@@ -437,6 +437,27 @@ static Uint32 SDL_ticks_last = 0,SDL_ticks_next = 0;
 extern bool pc88_running;	/* pc88_dosbox.cpp */
 Bits PC88_Run(void);
 
+/* see dosbox.h: how many DOSBOX_RunMachine() are on the host's stack, and how many of them are no nested calls */
+static unsigned int run_depth = 0, run_program_depth = 1;
+static std::vector<void (*)(void)> settle_calls;
+static uint32_t settle_since = 0;
+
+bool DOSBOX_InNestedCall(void) {
+    return run_depth > run_program_depth;
+}
+
+DOSBOX_ProgramLevel::DOSBOX_ProgramLevel() : before(run_program_depth) { run_program_depth = run_depth + 1; }
+DOSBOX_ProgramLevel::~DOSBOX_ProgramLevel() { run_program_depth = before; }
+
+/* false if there is nothing to do yet */
+static bool DOSBOX_RunSettled(void) {
+    if (DOSBOX_InNestedCall() && GetTicks() - settle_since < 100) return false;
+    std::vector<void (*)(void)> calls;
+    calls.swap(settle_calls);
+    for (auto fn : calls) (*fn)();
+    return true;
+}
+
 static Bitu Normal_Loop(void) {
     bool saved_allow = dosbox_allow_nonrecursive_page_fault;
     const bool nested_fault = PAGING_NestedFaults() != 0; /* this loop runs a page fault handler */
@@ -514,6 +535,10 @@ static Bitu Normal_Loop(void) {
 
                     last_callback = p_last_callback;
 
+                    /* returning 0: the loop function may be another one now */
+                    if (GCC_UNLIKELY(!settle_calls.empty()) && blah == 0 && DOSBOX_RunSettled())
+                        return 0;
+
 #ifdef DEBUG_CYCLE_OVERRUN_CALLBACK
                     {
                         extern char* CallBack_Description[CB_MAX];
@@ -535,6 +560,8 @@ static Bitu Normal_Loop(void) {
 #endif
             } else {
                 GFX_Events();
+                if (GCC_UNLIKELY(!settle_calls.empty()) && DOSBOX_RunSettled())
+                    return 0;
                 if (DOSBox_Paused() == false && ticksRemain > 0) {
                     TIMER_AddTick();
                     ticksRemain--;
@@ -761,8 +788,21 @@ void DOSBOX_SetNormalLoop() {
 volatile int runmachine_recursion = 0;
 #endif
 
+void DOSBOX_WhenSettled(void (*fn)(void)) {
+    if (!DOSBOX_InNestedCall() || loop != Normal_Loop || DOSBox_Paused()) {
+        (*fn)();
+        return;
+    }
+    if (settle_calls.empty()) settle_since = GetTicks();
+    settle_calls.push_back(fn);
+}
+
 void DOSBOX_RunMachine(void){
     Bitu ret;
+    struct Depth { /* also when an exception leaves the loop */
+        Depth() { run_depth++; }
+        ~Depth() { run_depth--; }
+    } depth;
 #if defined(C_DEBUG) && defined(C_DOSBOX_AGENT)
     dosbox_agent::AGENT_BridgeAttachToCurrentThread();
 #endif

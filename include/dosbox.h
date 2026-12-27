@@ -236,6 +236,24 @@ const char*             MSG_Get(char const *);                 // Get messages f
 std::string             formatString(const char* format, ...); // Generates a formatted string using a format specifier and variable arguments.
 
 void					DOSBOX_RunMachine();
+
+/* DOSBox-X code that runs guest code (CALLBACK_RunRealInt(), CALLBACK_Idle() and so on) does it in a DOSBOX_RunMachine()
+ * of its own, called from the callback. A save state does not contain the host's stack: one that is saved in such a call
+ * and loaded outside of it, or the other way round, continues in the wrong loop. */
+bool					DOSBOX_InNestedCall(void);
+/* Calls fn as soon as no such call is running. Most take microseconds; one that waits (for a key, for example) is not
+ * waited for longer than 100 ms of host time. At once if there is no such call, or the machine does not run. */
+void					DOSBOX_WhenSettled(void (*fn)(void));
+/* While it exists, the next DOSBOX_RunMachine() runs a program of the shell and does not count as a nested call */
+class DOSBOX_ProgramLevel {
+public:
+	DOSBOX_ProgramLevel();
+	~DOSBOX_ProgramLevel();
+	DOSBOX_ProgramLevel(const DOSBOX_ProgramLevel&) = delete;
+	DOSBOX_ProgramLevel& operator=(const DOSBOX_ProgramLevel&) = delete;
+private:
+	unsigned int before;
+};
 void					DOSBOX_SetLoop(LoopHandler * handler);
 void					DOSBOX_SetNormalLoop();
 

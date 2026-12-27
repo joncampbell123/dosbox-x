@@ -430,6 +430,13 @@ Next version:
   - [AI] Pro AudioSpectrum 16: sources that a program puts on the input
     mixer now follow their level and that of the input mixer, and IRQ 14
     can be selected.
+  - [AI] Save states: a state that was saved or loaded while the DOS
+    kernel or BIOS of DOSBox-X was in the middle of a call (reading the
+    DOS time, for example) could end the program at once, or not come
+    back to the DOS prompt after it. Saving and loading, and the BREAK
+    command of the debugger's mcp_server connection, now wait until such
+    a call is over, 100 ms at most. It could happen on every CPU core,
+    but mostly with core=kvm.
   - [AI] Save states now contain the Pro AudioSpectrum cards. Loading a
     state with such a card also no longer leaves an invalid DMA callback
     behind.

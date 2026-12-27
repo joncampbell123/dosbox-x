@@ -187,8 +187,7 @@ namespace
 		LOG_MSG("Active save slot: %d %s", (int)currentSlot + 1,  emptySlot ? "[Empty]" : "");
 	}
 
-	void SaveGameState(bool pressed) {
-		if (!pressed) return;
+	void SaveGameStateNow(void) {
 
 		GFX_LosingFocus();
 
@@ -208,8 +207,14 @@ namespace
 	}
 
 
-	void LoadGameState(bool pressed) {
+	void SaveGameState(bool pressed) {
 		if (!pressed) return;
+		/* the automatic save has set the slot for this call only, and waited itself (vga_draw.cpp) */
+		if (auto_save_state) SaveGameStateNow();
+		else DOSBOX_WhenSettled(SaveGameStateNow);
+	}
+
+	void LoadGameStateNow(void) {
 
 		//    if (SaveState::instance().isEmpty(currentSlot))
 		//    {
@@ -229,6 +234,10 @@ namespace
 		{
 			notifyError(err);
 		}
+	}
+
+	void LoadGameState(bool pressed) {
+		if (pressed) DOSBOX_WhenSettled(LoadGameStateNow);
 	}
 
 	void NextSaveSlot(bool pressed) {
@@ -434,9 +443,17 @@ int zipOutOpenFile(zipFile zf,const char *zfname,zip_fileinfo &zi,const bool com
 		NULL/*password*/,0/*crcFile*/,1/*zip64*/);
 }
 
+/* see DOSBOX_InNestedCall() */
+static void nested_call_note(const char *what) {
+	if (DOSBOX_InNestedCall())
+		LOG_MSG("Save state: %s inside a DOS or BIOS call that DOSBox-X runs. If a state is loaded in another such call, or "
+			"in none, the program may not continue correctly.", what);
+}
+
 bool SaveState::save(size_t slot) { //throw (Error)
 	if (slot >= SLOT_COUNT*MAX_PAGE)  return false;
 	CPU_SyncState();
+	nested_call_note("saving");
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
 #else
@@ -662,6 +679,7 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 
 	//	if (isEmpty(slot)) return;
 	CPU_SyncState(); /* the loaded state replaces DOSBox-X's copy, which then counts */
+	nested_call_note("loading");
 	bool load_err=false;
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
