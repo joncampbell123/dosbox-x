@@ -3169,3 +3169,37 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
   the last MCB in conventional memory while the driver initializes. PROTMAN.DOS,
   NE2000.DOS and MSIPX work with DEVICE and with LH DEVICE. PROTMAN.DOS keeps
   about 100 KB of memory until NETBIND has run.
+
+# 80-bit floating point (x87) on ARMv8 and other hosts without it
+
+(user, 2026-12-27): Is it possible to emulate 80-bit precision on ARMv8 targets like macOS? Can it be a
+dosbox.conf option, so that the user can choose between floating point precision and performance?
+
+Yes to both, not started. What is there now (read from the code, nothing measured yet):
+- ARMv8 has no 80-bit format in hardware. `long double` does not help: on macOS it is a 64-bit double, on ARM64
+  Linux a 128-bit format that the compiler's library calculates in software. So HAS_LONG_DOUBLE is not defined
+  there (include/dosbox.h), nor with Visual Studio. The arithmetic in src/fpu/fpu.cpp uses a host double: 53 bits of
+  mantissa instead of 64, 11 bits of exponent instead of 15.
+- Loads, stores and moves already keep all 80 bits (regs_80 with use80, fpu_float80.cpp). A calculation makes the
+  register a double.
+- FADD and the other arithmetic there ignore the precision control and rounding control of the control word.
+
+- [ ] Software arithmetic on the 64-bit mantissa for FADD, FSUB, FMUL, FDIV, FSQRT, FPREM/FPREM1, FRNDINT, FSCALE and
+  the compares, with integers only (ARMv8 has UMULH and CLZ for it), the precision and rounding control, denormals
+  and all exception flags. Results have to be the same bits as on an x87. sse_fp.cpp does this for float and double
+  and can be the model.
+- [ ] The transcendental instructions (FSIN, FCOS, FPTAN, FPATAN, F2XM1, FYL2X, FYL2XP1) with more than 64 bits inside.
+  Real CPUs differ from each other in the last bit, so there is no single right result to compare with.
+- [ ] A dosbox.conf option in [cpu], for example "fpu precision": auto, double (as now, fast) or extended (80-bit,
+  slower). Only for the builds that calculate with doubles; builds that use the host's x87 always have 80 bits.
+  Decide what auto is after measuring. dynamic_rec calls the C functions of fpu.cpp for x87 instructions on ARM64, so
+  the choice can be made there, without a second translator.
+- [ ] Make "extended" cheaper: a double gives the same result as the x87 if the operands are exact doubles and the
+  result is exact, or if the program has set the precision control to 53 bits and the exponent stays in the range
+  of a double. Then the host FPU can be used, with the software only for the rest.
+- [ ] Test it on x86-64: a build with the software arithmetic (a new define, since --disable-fpu-x86 alone uses the
+  long double) against the host's x87, with X87CMP, LONGX and LONGU of src/tools/cputest and random operands. Then
+  measure on an ARM64 machine: how much slower Quake and other x87 programs are than with doubles.
+
+Who needs it: programs that move 64-bit integers through FILD, FMUL and FISTP, compilers and mathematics programs that
+use `long double`, tests for the FPU. Copying with FILD/FISTP qword is already exact. Most games do not need it.
