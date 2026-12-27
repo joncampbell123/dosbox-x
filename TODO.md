@@ -2464,7 +2464,18 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   SP1 (its own driver, 5.640.630.2006) with core=kvm: 20 MB in each direction over TCP without a wrong byte, 6 to 8 MB/s.
 - DOSBox-X looks for packets once in a millisecond, so they come in groups. The card has a queue that lets them arrive
   one after the other at the speed of the link, otherwise the receive ring of the guest runs over.
-- [ ] Not tested: Windows 98, 2000 and XP, pcap and slirp.
+- [x] Windows 2000 (its own driver from 1999; no ACPI, `bios date=12/31/99`, `pci isa bridge=piix4`): found by itself,
+  20 MB in each direction without a wrong byte on KVM, dynamic_x86 and normal, clean shutdown. Its receive ring has only
+  16 KB, and on dynamic_x86 it needs 0.5 ms for a frame that takes 0.12 ms on the wire: 13 of 20 pings with 20000 bytes
+  were lost. Now a frame waits up to 50 ms for room in the ring, and the interrupt is repeated (Linux stops after 64
+  frames and counts on it): 40 of 40, and Linux has no errors any more (before up to 110 lost frames in 20 MB).
+- An installation of Windows 2000 without PCI bus gets it without a new Setup: expand pci.sys, pciide.sys, intelide.sys
+  and pciidex.sys from driver.cab, set the Start value of pci, pciide and intelide to 0, and add *PNP0A03, PCI#CC_0601,
+  PCI#CC_0101, PCI#VEN_8086&DEV_7110/7111 and Primary/Secondary_IDE_Channel to CriticalDeviceDatabase. Otherwise 7Bh.
+- [ ] Not tested: Windows 98 and XP, pcap and slirp.
+- [ ] Linux (core=kvm, cputype=opteron, cycles=max) sometimes measures its TSC much too fast at the start ("Fast TSC
+  calibration using PIT", 18 GHz on a host with 3.8 GHz) and its seconds are then too long. Seen in 2 of 10 starts, each time
+  that this fast calibration did not fail.
 - Not emulated: early interrupts, wake-up, boot ROM, flow control, C+ mode (that is the RTL8139C+, revision 20h).
 
 # AC'97 audio (Intel ICH) emulation
