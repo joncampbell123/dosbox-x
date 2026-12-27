@@ -414,6 +414,11 @@ Next version:
     instant mode=true" no longer wait at the hard drive data rate. The
     Windows 10 22H2 CD showed a black screen for 20 seconds while it
     loaded, now 3.
+  - [AI] Added SMBIOS (DMI) tables, which tell the guest about the
+    machine, and the option "smbios" in the [dosbox] section. They are
+    there when ACPI is enabled. Setup of Windows 10 22H2 crashed without
+    them ("Windows Setup could not configure Windows to run on this
+    computer's hardware").
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

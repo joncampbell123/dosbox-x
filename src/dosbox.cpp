@@ -2149,6 +2149,11 @@ void DOSBOX_SetupConfigSections(void) {
             "Windows XP ignores the PCI bus if the date is 01/01/92. With a later date and acpi=off it needs the \"pci isa bridge\" option\n"
             "to find the disk and the keyboard, unless the PCI bus is disabled.");
 
+    Pstring = secprop->Add_string("smbios", Property::Changeable::OnlyAtStart,"auto");
+    Pstring->Set_values(truefalseautoopt);
+    Pstring->Set_help("SMBIOS (DMI) tables in the BIOS, which tell the guest about the machine: maker, model, CPU and memory.\n"
+            "auto has them when ACPI is enabled. Windows 10 cannot be installed without them. Not used for PC-98.");
+
     // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pstring = secprop->Add_string("acpi rsd ptr location", Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_values(acpi_rsd_ptr_settings);

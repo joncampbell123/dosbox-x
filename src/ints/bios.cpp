@@ -11356,6 +11356,235 @@ static void ACPI_WriteGASIO(unsigned char *w,const unsigned int port,const unsig
 	host_writed(w+8,0);
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * SMBIOS 2.4 (System Management BIOS, DMTF DSP0134): what the machine is, for the guest's inventory.
+ * Windows takes the ID of the machine from here, and Setup of Windows 10 crashes without it: tssysprep.dll
+ * (RdpSysPrepRestoreOnline) does not check that GetSystemFirmwareTable() found nothing. */
+static PhysPt smbios_base = 0;		/* in the ROM BIOS area, 0 if there is none */
+
+class SMBIOSWriter {
+public:
+	std::vector<uint8_t> t;		/* the structures */
+	unsigned int count = 0,largest = 0;
+
+	void begin(uint8_t type,uint16_t handle) {
+		s.assign(4,0);
+		s[0] = type;
+		s[2] = (uint8_t)handle; s[3] = (uint8_t)(handle >> 8u);
+		str.clear();
+		strings = 0;
+	}
+	void b(uint8_t v) { s.push_back(v); }
+	void w(uint16_t v) { b((uint8_t)v); b((uint8_t)(v >> 8u)); }
+	void d(uint32_t v) { w((uint16_t)v); w((uint16_t)(v >> 16u)); }
+	void text(const std::string &x) {	/* a string is a number in the structure and follows after it */
+		if (x.empty()) { b(0); return; }
+		b(++strings);
+		str.insert(str.end(),x.begin(),x.end());
+		str.push_back(0);
+	}
+	void end(void) {
+		s[1] = (uint8_t)s.size();
+		if (str.empty()) str.push_back(0);	/* no strings: two zero bytes */
+		str.push_back(0);
+		largest = std::max(largest,(unsigned int)(s.size() + str.size()));
+		t.insert(t.end(),s.begin(),s.end());
+		t.insert(t.end(),str.begin(),str.end());
+		count++;
+	}
+private:
+	std::vector<uint8_t> s,str;
+	uint8_t strings = 0;
+};
+
+static void BuildSMBIOSTable(void) {
+	enum : uint16_t { H_BIOS = 0x000, H_SYSTEM = 0x100, H_CHASSIS = 0x300, H_CPU = 0x400, H_L1 = 0x700, H_L2 = 0x701,
+		H_ARRAY = 0x1000, H_MODULE = 0x1100, H_MAPPED = 0x1300, H_BOOT = 0x2000, H_END = 0x7F00, NONE = 0xFFFF };
+	const char maker[] = "DOSBox-X";
+	SMBIOSWriter m;
+
+	if (smbios_base != 0) ROMBIOS_FreeMemory(smbios_base);	/* from before a restart */
+	smbios_base = 0;
+	if (IS_PC98_ARCH || CPU_ArchitectureType < CPU_ARCHTYPE_486NEW) return;
+	{
+		const std::string s = static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_string("smbios");
+		if (s == "false" || s == "0" || (s == "auto" && !ACPI_enabled)) return;
+	}
+
+	/* the CPU as CPUID has it */
+	uint32_t signature = 0,features = 0;
+	char vendor[13] = "";
+	{
+		const uint32_t a = reg_eax,b = reg_ebx,c = reg_ecx,d = reg_edx;
+		reg_eax = 0;
+		if (CPU_CPUID()) {
+			host_writed((HostPt)vendor,reg_ebx); host_writed((HostPt)vendor+4,reg_edx); host_writed((HostPt)vendor+8,reg_ecx);
+			reg_eax = 1; reg_ecx = 0;
+			CPU_CPUID();
+			signature = reg_eax;
+			features = reg_edx;
+		}
+		reg_eax = a; reg_ebx = b; reg_ecx = c; reg_edx = d;
+	}
+	static const struct { unsigned int arch; uint8_t family; const char *name; } cpus[] = {
+		{ CPU_ARCHTYPE_486NEW,     0x06, "80486" },
+		{ CPU_ARCHTYPE_PENTIUM,    0x0B, "Pentium" },
+		{ CPU_ARCHTYPE_PMMXSLOW,   0x0E, "Pentium MMX" },
+		{ CPU_ARCHTYPE_K6,         0x19, "K6" },
+		{ CPU_ARCHTYPE_K6_2,       0x1A, "K6-2" },
+		{ CPU_ARCHTYPE_PPROSLOW,   0x0C, "Pentium Pro" },
+		{ CPU_ARCHTYPE_PENTIUMII,  0x0D, "Pentium II" },
+		{ CPU_ARCHTYPE_PENTIUMIII, 0x11, "Pentium III" },
+		{ CPU_ARCHTYPE_PENTIUM4,   0xB2, "Pentium 4" },
+		{ CPU_ARCHTYPE_OPTERON,    0x84, "Opteron" }
+	};
+	uint8_t family = 0x01;/*other*/
+	const char *name = "CPU";
+	for (const auto &c : cpus) if (c.arch == CPU_ArchitectureType) { family = c.family; name = c.name; }
+
+	/* the date with four digits for the year */
+	std::string date = bios_date_string;
+	if (date.length() == 8) date.insert(6,date[6] >= '8' ? "19" : "20");
+
+	m.begin(0/*BIOS*/,H_BIOS);
+	m.text(maker);
+	m.text(VERSION);
+	m.w(0xF000);			/* segment */
+	m.text(date);
+	m.b(0);				/* 64 KB of ROM */
+	/* PCI if it is there, Plug & Play, APM, boot from CD, EDD, INT 5h, 9h, 14h, 17h and 10h */
+	m.d((pcibus_enable ? 0x80u : 0u) | (ISAPNPBIOS ? 0x200u : 0u) | (APMBIOS ? 0x400u : 0u) | 0x8000u | 0x80000u | 0x7C000000u);
+	m.d(0);
+	m.b(ACPI_enabled ? 0x01 : 0x00);
+	m.b(0x04);			/* these tables describe the machine as far as it matters */
+	m.b(0xFF); m.b(0xFF);		/* no BIOS release number, nor one of an embedded controller */
+	m.b(0xFF); m.b(0xFF);
+	m.end();
+
+	m.begin(1/*system*/,H_SYSTEM);
+	m.text(maker);
+	m.text("DOSBox-X");
+	m.text("1.0");
+	m.text("0");
+	/* The same for every DOSBox-X, and not taken from the host: a guest does not get to know which machine it runs on.
+	 * Neither all 00h nor all FFh, that would mean "none". */
+	for (const uint8_t v : { 0x44,0x4F,0x53,0x42,0x6F,0x78,0x40,0x58,0x80,0x00,0x44,0x4F,0x53,0x42,0x6F,0x78 }) m.b(v);
+	m.b(0x06);			/* started by the power switch */
+	m.text("");
+	m.text("");
+	m.end();
+
+	m.begin(3/*chassis*/,H_CHASSIS);
+	m.text(maker);
+	m.b(0x03);			/* desktop */
+	m.text(""); m.text(""); m.text("");
+	m.b(0x03); m.b(0x03); m.b(0x03);	/* boot-up, power supply, thermal: safe */
+	m.b(0x02);			/* security: unknown */
+	m.d(0);
+	m.b(0); m.b(0);			/* height, power cords: not specified */
+	m.b(0); m.b(0);			/* no contained elements */
+	m.end();
+
+	m.begin(4/*CPU*/,H_CPU);
+	m.text("CPU 1");
+	m.b(0x03);			/* central processor */
+	m.b(family);
+	m.text(vendor);
+	m.d(signature); m.d(features);
+	m.text(name);
+	m.b(0); m.w(0); m.w(0); m.w(0);	/* voltage, clock and speeds: unknown */
+	m.b(0x41);			/* socket populated, CPU enabled */
+	m.b(0x01);			/* upgrade: other */
+	m.w(H_L1); m.w(H_L2); m.w(NONE);
+	m.text(""); m.text(""); m.text("");
+	m.end();
+
+	for (unsigned int l=0;l < 2;l++) {
+		const uint16_t kb = CPU_IsOpteron() ? (l == 0 ? 128 : 1024) : (l == 0 ? 32 : 512); /* the Opteron's as in CPUID */
+		m.begin(7/*cache*/,l == 0 ? H_L1 : H_L2);
+		m.text(l == 0 ? "L1" : "L2");
+		m.w((uint16_t)(0x0180u | l));	/* enabled, internal, write-back */
+		m.w(kb); m.w(kb);
+		m.w(0x02); m.w(0x02);		/* SRAM type, unknown */
+		m.b(0); m.b(0x02); m.b(0x05); m.b(0x02); /* speed, error correction and associativity unknown; unified */
+		m.end();
+	}
+
+	const uint64_t ram_kb = ((uint64_t)MEM_TotalPages() + (uint64_t)MEM_TotalPagesAt4GB()) * 4u;
+	m.begin(16/*memory array*/,H_ARRAY);
+	m.b(0x03); m.b(0x03); m.b(0x03);	/* on the board, system memory, no error correction */
+	m.d((uint32_t)std::min(ram_kb,(uint64_t)0x80000000u));
+	m.w(NONE);			/* no error information */
+	m.w(1);				/* one module */
+	m.end();
+
+	m.begin(17/*memory module*/,H_MODULE);
+	m.w(H_ARRAY); m.w(NONE);
+	m.w(64); m.w(64);
+	if (ram_kb < 0x7FFFu) m.w((uint16_t)(0x8000u | ram_kb));	/* in KB */
+	else m.w((uint16_t)std::min(ram_kb / 1024u,(uint64_t)0x7FFEu));	/* in MB */
+	m.b(0x09); m.b(0);		/* DIMM, not in a set */
+	m.text("DIMM 1"); m.text("");
+	m.b(0x02); m.w(0x0004);		/* type and details unknown */
+	m.w(0);				/* speed unknown */
+	m.text(""); m.text(""); m.text(""); m.text("");
+	m.end();
+
+	/* where the memory is, in KB: from 0, with what is above 4 GB on its own */
+	for (unsigned int i=0;i < 2;i++) {
+		const uint64_t from = i == 0 ? 0 : 0x400000u,kb = (uint64_t)(i == 0 ? MEM_TotalPages() : MEM_TotalPagesAt4GB()) * 4u;
+		if (kb == 0) continue;
+		m.begin(19/*mapped address*/,(uint16_t)(H_MAPPED + i));
+		m.d((uint32_t)from); m.d((uint32_t)(from + kb - 1u));
+		m.w(H_ARRAY);
+		m.b(1);
+		m.end();
+	}
+
+	m.begin(32/*boot*/,H_BOOT);
+	for (unsigned int i=0;i < 7;i++) m.b(0);	/* no errors */
+	m.end();
+
+	m.begin(127/*end*/,H_END);
+	m.end();
+
+	/* The entry point is on a 16-byte boundary in F0000h-FFFFFh, the structures follow it */
+	const Bitu size = 32u + m.t.size();
+	const Bitu base = ROMBIOS_GetMemory(size,"SMBIOS tables",/*paragraph align*/16);
+	if (base == 0) {
+		LOG_MSG("SMBIOS: no room in the ROM BIOS area for %u bytes",(unsigned int)size);
+		return;
+	}
+	if (base < 0xF0000u) {
+		LOG_MSG("SMBIOS: no room above F0000h");
+		ROMBIOS_FreeMemory(base);
+		return;
+	}
+	smbios_base = (PhysPt)base;
+
+	uint8_t e[32];
+	memset(e,0,sizeof(e));
+	memcpy(e,"_SM_",4);
+	e[0x05] = 0x1F;				/* length */
+	e[0x06] = 2; e[0x07] = 4;		/* version */
+	host_writew(e+0x08,(uint16_t)m.largest);
+	memcpy(e+0x10,"_DMI_",5);
+	host_writew(e+0x16,(uint16_t)m.t.size());
+	host_writed(e+0x18,smbios_base + 32u);
+	host_writew(e+0x1C,(uint16_t)m.count);
+	e[0x1E] = 0x24;				/* version, BCD */
+	uint8_t c = 0;
+	for (unsigned int i=0x10;i < 0x1F;i++) c += e[i];
+	e[0x15] = (uint8_t)(0u - c);
+	c = 0;
+	for (unsigned int i=0;i < 0x1F;i++) c += e[i];
+	e[0x04] = (uint8_t)(0u - c);
+
+	for (unsigned int i=0;i < sizeof(e);i++) phys_writeb(smbios_base + i,e[i]);
+	for (size_t i=0;i < m.t.size();i++) phys_writeb(smbios_base + 32u + (PhysPt)i,m.t[i]);
+	LOG(LOG_MISC,LOG_DEBUG)("SMBIOS: tables at 0x%lx, %u bytes",(unsigned long)smbios_base,(unsigned int)size);
+}
+
 void BuildACPITable(void) {
 	const bool acpi2 = ACPI_version >= 0x200; /* 64-bit tables */
 	const unsigned int rsdptr_len = acpi2 ? 36 : 20;
@@ -13009,6 +13238,7 @@ private:
 		BuildACPITable();
 		INT10_SetupEmulatedCall();
 	}
+	BuildSMBIOSTable();
 
         /* all the ROM code written above, over the one of before a reboot */
         MEM_CodeWritten(0,0x110000);
@@ -15332,6 +15562,7 @@ void ROMBIOS_Init() {
     rombios_alloc.name = "ROM BIOS";
     rombios_alloc.topDownAlloc = true;
     rombios_alloc.initSetRange(rombios_minimum_location,0xFFFF0 - 1);
+    smbios_base = 0;
 
     if (IS_PC98_ARCH) {
 	    /* TODO: Is this needed? And where? */
