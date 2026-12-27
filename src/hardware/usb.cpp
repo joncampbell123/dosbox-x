@@ -771,6 +771,7 @@ static void USB_OnReset(Section *sec) {
 		else {
 			base[c] = (uint32_t)section->Get_hex("membase") & ~(uint32_t)(USB_MEM_SIZE - 1u);
 			if (base[c] < 0x1000000u) base[c] = 0xF0110000u + c * USB_MEM_SIZE;
+			base[c] = MEM_DeviceBaseOutsideRAM("USB",base[c]);
 		}
 		const unsigned int irq = (unsigned int)section->Get_int("irq");
 		const unsigned int ports = (std::min)((std::max)((unsigned int)section->Get_int("ports"),1u),type->max_ports);

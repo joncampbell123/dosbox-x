@@ -4804,7 +4804,7 @@ bool ParseCommand(char* str) {
 		DEBUG_ShowMsg("OUT[P|W|D] [port] [data]  - I/O port write byte/word/dword.\n");
 
 		DEBUG_ShowMsg("HELP                      - Help\n");
-		DEBUG_ShowMsg("In 64-bit mode (cputype=opteron)--------------------\n");
+		DEBUG_ShowMsg("In 64-bit mode (cputype=opteron, core_i7)--------------------\n");
 		DEBUG_ShowMsg("Registers: RAX to R15 and parts of them (R8D, R8W, R8B), RIP, CR8, FSBASE, GSBASE, KGSBASE.\n");
 		DEBUG_ShowMsg("Addresses have 64 bits. FS:[offset] and GS:[offset] add the 64-bit base of the segment.\n");
 		DEBUG_ShowMsg("SM/SMV/SMP take q: as well as d: and w: before a value. SSE shows XMM0-XMM15 (reg 0-F).\n");

@@ -77,14 +77,14 @@ struct CPU_FullState {
 	/* model specific registers */
 	uint32_t	sysenter_cs,sysenter_esp,sysenter_eip;
 	bool		nxe;		/* EFER.NXE */
-	uint64_t	pat;		/* page attribute table, only cputype=pentium_4 and opteron can change it */
+	uint64_t	pat;		/* page attribute table, only cputype=pentium_4, opteron and core_i7 can change it */
 
-	/* cputype=opteron only */
+	/* cputype=opteron and core_i7 only */
 	bool		sce,lme;	/* EFER.SCE, EFER.LME */
-	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base;
+	uint64_t	star,lstar,cstar,sfmask,kernel_gs_base,tsc_aux;
 };
 
-/* What the CPU state has in long mode (cputype=opteron) and the rest of DOSBox-X cannot hold. While 'active' is
+/* What the CPU state has in long mode (cputype=opteron, core_i7) and the rest of DOSBox-X cannot hold. While 'active' is
  * set, this is the state that counts: the registers, segments and tables are here in their full size, and the 32-bit ones
  * (CPU_FullState and what it is made from) are the low halves, for reading only. Compatibility mode is long mode too. */
 struct CPU_LongSegment {

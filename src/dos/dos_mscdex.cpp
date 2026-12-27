@@ -555,14 +555,15 @@ int CMscdex::AddDrive(uint16_t _drive, char* physicalPath, uint8_t& subUnit)
 
 		// Create Callback Strategy
 		uint16_t off = sizeof(DOS_DeviceHeader::sDeviceHeader);
-		uint16_t call_strategy=CALLBACK_Allocate();
+		static uint16_t call_strategy = 0,call_interrupt = 0; /* kept when the PC restarts, there are not enough for new ones each time */
+		if (call_strategy == 0) call_strategy=CALLBACK_Allocate();
 		CallBack_Handlers[call_strategy]=MSCDEX_Strategy_Handler;
 		devHeader.SetStrategy(off);
 		off += (uint16_t)CALLBACK_WriteInstrLinear((LinearPt)PhysMake(seg,off),call_strategy);	//Callback instruction
 		real_writeb(seg,off++,(uint8_t)0xCB);		//A RETF Instruction
 		
 		// Create Callback Interrupt
-		uint16_t call_interrupt=CALLBACK_Allocate();
+		if (call_interrupt == 0) call_interrupt=CALLBACK_Allocate();
 		CallBack_Handlers[call_interrupt]=MSCDEX_Interrupt_Handler;
 		devHeader.SetInterrupt(off);
 		off += (uint16_t)CALLBACK_WriteInstrLinear((LinearPt)PhysMake(seg,off),call_interrupt);	//Callback instruction

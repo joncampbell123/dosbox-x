@@ -130,7 +130,7 @@ void Fxsave() {
 	if (Linear(m.ea_seg,m.ea,512,true) & 15u) Fault(EXCEPTION_GP);
 	ReadBlock(window,m.ea_seg,m.ea,512);
 	{ const Window w; CPU_FXSAVE(Window::Address()); }
-	if (!(fpu.sw & 0x80u)) { /* AMD's CPUs have the pointers there only with an exception */
+	if (!(fpu.sw & 0x80u) && !CPU_IsCoreI7()) { /* AMD's CPUs have the pointers there only with an exception */
 		memset(window + 6,0,18);
 	}
 	else if (m.pre.os == 8) { /* the 64-bit form has no selectors. DOSBox-X keeps 32 bits of the addresses */

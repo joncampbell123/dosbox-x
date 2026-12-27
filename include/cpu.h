@@ -53,6 +53,7 @@
 #define CPU_ARCHTYPE_PENTIUMII			0x65
 #define CPU_ARCHTYPE_PENTIUMIII			0x6A
 #define CPU_ARCHTYPE_PENTIUM4			0x6F
+#define CPU_ARCHTYPE_COREI7			0x7D	/* Intel Core i7 (Nehalem): 64-bit mode, SSE2, on core=kvm also up to SSE4.2 */
 #define CPU_ARCHTYPE_OPTERON			0x7F	/* AMD Opteron (K8): SSE2, 3DNow! with its extensions, SYSCALL, NX */
 
 #define FPU_ARCHTYPE_8087			0x00
@@ -134,6 +135,15 @@ static inline bool CPU_IsK6(void) {
 
 static inline bool CPU_IsOpteron(void) {
 	return CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON;
+}
+
+static inline bool CPU_IsCoreI7(void) {
+	return CPU_ArchitectureType == CPU_ARCHTYPE_COREI7;
+}
+
+/* the types with long mode, NX, a local APIC and the MSRs of SYSCALL and SWAPGS */
+static inline bool CPU_Is64BitType(void) {
+	return CPU_IsOpteron() || CPU_IsCoreI7();
 }
 
 /* 3DNow!, FEMMS, PREFETCH and PREFETCHW */
@@ -226,7 +236,7 @@ bool CPU_RDMSR(void);
 bool CPU_WRMSR(void);
 bool CPU_RDPMC(void);
 uint32_t CPU_GetCR4Mask(void);				/* the bits of CR4 that this CPU type has */
-uint64_t *CPU_K8_MSRPointer(const uint32_t index);	/* cputype=opteron, NULL: not one of the MSRs that are just stored */
+uint64_t *CPU_K8_MSRPointer(const uint32_t index);	/* cputype=opteron and core_i7, NULL: not one of the MSRs that are just stored */
 bool CPU_IsTrapDecoder(void);
 bool CPU_HasSYSCALL(void);
 bool CPU_SYSCALL(const uint32_t next_eip);
@@ -234,8 +244,8 @@ int CPU_SYSRET(void);
 uint64_t CPU_GetPAT(void);
 void CPU_SetPAT(const uint64_t pat);
 bool CPU_P4_OwnsMSR(const uint32_t index);
-bool CPU_K8_GetState(uint64_t (&v)[5],uint32_t &efer);
-void CPU_K8_SetState(const uint64_t (&v)[5],const uint32_t efer);
+bool CPU_K8_GetState(uint64_t (&v)[6],uint32_t &efer);
+void CPU_K8_SetState(const uint64_t (&v)[6],const uint32_t efer);
 bool CPU_K6_OwnsMSR(const uint32_t index);
 
 void CPU_Enable_SkipAutoAdjust(void);
@@ -793,12 +803,12 @@ static INLINE bool CPU_SSE(void) {
 
 // SSE2 instructions: SSE plus the "enable sse2" option, or a Pentium 4
 static INLINE bool CPU_SSE2(void) {
-	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsOpteron()) && CPU_SSE();
+	return (enable_sse2 || CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_Is64BitType()) && CPU_SSE();
 }
 
 // the CPU has SSE2, whether CR4 enables it or not (for the debugger's disassembler)
 static INLINE bool CPU_HasSSE2(void) {
-	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_IsOpteron() || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
+	return CPU_ArchitectureType == CPU_ARCHTYPE_PENTIUM4 || CPU_Is64BitType() || (enable_sse2 && CPU_ArchitectureType >= CPU_ARCHTYPE_PENTIUMIII);
 }
 
 // SSE exceptions enabled by bit 10

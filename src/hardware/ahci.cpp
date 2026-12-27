@@ -902,6 +902,7 @@ static void AHCI_OnReset(Section *sec) {
 		LOG_MSG("AHCI: membase is too low, using F0100000h");
 		membase = 0xF0100000u;
 	}
+	membase = MEM_DeviceBaseOutsideRAM("AHCI",membase);
 	const unsigned int irq = (unsigned int)section->Get_int("irq");
 	const unsigned int ports = (std::min)((std::max)((unsigned int)section->Get_int("ports"),1u),(unsigned int)SATA_MAX_PORTS);
 

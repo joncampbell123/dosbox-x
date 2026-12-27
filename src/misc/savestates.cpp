@@ -631,7 +631,7 @@ bool SaveState::save(size_t slot) { //throw (Error)
 		if ((errclose=zipOutOpenFile(zf,"CPU_Long_Mode",zi,compresssaveparts)) != ZIP_OK) { save_err = true; goto done; }
 		zip_ostreambuf zos(zf,compresssaveparts); std::ostream longmode(&zos);
 
-		longmode << "1";
+		longmode << (CPU_IsCoreI7() ? "core_i7" : "opteron");
 
 		if ((errclose=zos.close()) != ZIP_OK) { save_err = true; goto done; }
 	}
@@ -928,12 +928,27 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 		}
 	}
 
-	/* Only cputype=opteron has the 64-bit mode of the CPU: refused elsewhere, even if loading is forced */
-	if (!CPU_HasLongMode && unzLocateFile(zf,"CPU_Long_Mode",1/*case sensitive*/) == UNZ_OK) {
-		notifyError("This state cannot be loaded. The guest was in the 64-bit mode of the CPU when it was saved, which this CPU "
-			"type does not have.\n\nSet \"cputype\" to \"opteron\" in the [cpu] section, restart DOSBox-X, then load the state again.");
-		load_err=true;
-		goto done;
+	/* Only cputype=opteron and core_i7 have the 64-bit mode of the CPU: refused elsewhere, even if loading is forced. And
+	 * with the other one of the two: they have their own model specific registers, among them those of SYSCALL */
+	if (unzLocateFile(zf,"CPU_Long_Mode",1/*case sensitive*/) == UNZ_OK) {
+		if ((err=unzGetCurrentFileInfo64(zf,&file_info,NULL,0,NULL,0,NULL,0)) != UNZ_OK) { load_err=true; goto done; }
+		if ((err=unzOpenCurrentFile(zf)) != UNZ_OK) { load_err=true; goto done; }
+		zip_istreambuf zis(zf);
+
+		char buffer[64];
+		size_t length = (size_t)zis.xsgetn((zip_istreambuf::char_type*)buffer,sizeof(buffer)-1); buffer[length] = 0;
+		std::string saved_type = buffer;
+		if (saved_type == "1") saved_type = "opteron"; /* before there was core_i7 */
+
+		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
+
+		if (!CPU_HasLongMode || saved_type != (CPU_IsCoreI7() ? "core_i7" : "opteron")) {
+			notifyError("This state cannot be loaded. The guest was in the 64-bit mode of the CPU when it was saved, with "
+				"cputype=" + saved_type + ".\n\nSet \"cputype\" to \"" + saved_type + "\" in the [cpu] section, restart DOSBox-X, "
+				"then load the state again.");
+			load_err=true;
+			goto done;
+		}
 	}
 
 	/* the last question: nothing has been changed yet */

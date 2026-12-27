@@ -2460,7 +2460,7 @@ void NE2K_OnReset(Section* sec) {
 			}
 		}
 		else if (theNE2kDevice->s.rtl8139) {
-			if (!RTL8139_Create((uint32_t)test->base,RTL8139_MEMBASE,(unsigned int)test->irq,theNE2kDevice->s.physaddr)) {
+			if (!RTL8139_Create((uint32_t)test->base,MEM_DeviceBaseOutsideRAM("RTL8139",RTL8139_MEMBASE),(unsigned int)test->irq,theNE2kDevice->s.physaddr)) {
 				delete test;
 				test = NULL;
 			}
@@ -2477,7 +2477,7 @@ void NE2K_OnReset(Section* sec) {
 		}
 		if (ne2k_pnp) ne2k_pnp->BIOSConfigure();
 		if (ne2k_pci) ne2k_pci->BIOSConfigure();
-		if (theNE2kDevice->s.rtl8139) RTL8139_Reset((uint32_t)test->base,RTL8139_MEMBASE);
+		if (theNE2kDevice->s.rtl8139) RTL8139_Reset((uint32_t)test->base,MEM_DeviceBaseOutsideRAM("RTL8139",RTL8139_MEMBASE));
 	}
 }
 

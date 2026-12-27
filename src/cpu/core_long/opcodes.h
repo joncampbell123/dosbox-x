@@ -261,6 +261,8 @@ bool Opcode0F() {
 			if (!CPU_RDPMC()) Fault(EXCEPTION_GP);
 			SetReg(RAX,(uint32_t)reg_eax); SetReg(RDX,(uint32_t)reg_edx);
 			return false;
+		case 0x34: Sysenter(); return true;
+		case 0x35: Sysexit(); return true;
 		case 0xA0: StackSize(); WITH_OS(Push<T>((T)cpu_long.seg[fs].selector)); return false;
 		case 0xA8: StackSize(); WITH_OS(Push<T>((T)cpu_long.seg[gs].selector)); return false;
 		case 0xA1:

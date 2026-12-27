@@ -1024,6 +1024,7 @@ static void HDA_OnPowerOn(Section *sec) {
 		LOG_MSG("HD Audio: membase is too low, using F0000000h");
 		membase = 0xF0000000u;
 	}
+	membase = MEM_DeviceBaseOutsideRAM("HD Audio",membase);
 	const unsigned int irq = (unsigned int)section->Get_int("irq");
 
 	PCI_HDA_Device *pci = new PCI_HDA_Device(membase,irq);

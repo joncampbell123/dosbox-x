@@ -637,7 +637,7 @@ static bool KVM_TakeBackIRQ(void) {
 
 /* The MSRs the state has: SYSENTER CS, ESP, EIP, PAT */
 struct KVM_MSRs {
-	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 5 * sizeof(struct kvm_msr_entry)];
+	alignas(8) uint8_t	buf[sizeof(struct kvm_msrs) + 6 * sizeof(struct kvm_msr_entry)];
 	struct kvm_msrs*	h;
 	struct kvm_msr_entry*	e;
 
@@ -711,11 +711,13 @@ static bool KVM_DropEvent(void) {
 	return ioctl(kvm.vcpu,KVM_SET_VCPU_EVENTS,&ev) >= 0;
 }
 
-/* those of the Opteron for SYSCALL and SWAPGS */
-static void KVM_K8_MSRs(KVM_MSRs &m) {
-	static const uint32_t index[5] = { 0xC0000081u,0xC0000082u,0xC0000083u,0xC0000084u,0xC0000102u };
-	m.h->nmsrs = 5;
-	for (unsigned int i=0;i < 5;i++) { m.e[i].index = index[i]; m.e[i].data = 0; }
+/* those of the 64-bit types for SYSCALL and SWAPGS, and with cputype=core_i7 for RDTSCP. Returns how many */
+static bool kvm_rdtscp = false;
+static int KVM_K8_MSRs(KVM_MSRs &m) {
+	static const uint32_t index[6] = { 0xC0000081u,0xC0000082u,0xC0000083u,0xC0000084u,0xC0000102u,0xC0000103u };
+	m.h->nmsrs = kvm_rdtscp ? 6 : 5;
+	for (unsigned int i=0;i < 6;i++) { m.e[i].index = index[i]; m.e[i].data = 0; }
+	return (int)m.h->nmsrs;
 }
 
 /* SYSCALL and SYSRET of the AMD K6 run in the vCPU, their MSRs are DOSBox-X's (see KVM_SetMSRFilter()) */
@@ -898,11 +900,11 @@ static bool KVM_PutState(bool regs,bool rest) {
 		m.e[3].data = st.pat;
 		if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 4) return false;
 		if (CPU_IsK6() && !KVM_PutSyscallMSRs()) return false;
-		if (CPU_IsOpteron()) {
-			KVM_K8_MSRs(m);
+		if (CPU_Is64BitType()) {
+			const int n = KVM_K8_MSRs(m);
 			m.e[0].data = st.star; m.e[1].data = st.lstar; m.e[2].data = st.cstar;
-			m.e[3].data = st.sfmask; m.e[4].data = st.kernel_gs_base;
-			if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != 5) return false;
+			m.e[3].data = st.sfmask; m.e[4].data = st.kernel_gs_base; m.e[5].data = st.tsc_aux;
+			if (ioctl(kvm.vcpu,KVM_SET_MSRS,m.h) != n) return false;
 		}
 	}
 
@@ -947,7 +949,7 @@ static bool KVM_GetState(bool regs,bool rest) {
 		st.idt.base = (uint32_t)sr.idt.base; st.idt.limit = sr.idt.limit;
 		st.cr0 = (uint32_t)sr.cr0; st.cr2 = (uint32_t)sr.cr2; st.cr3 = (uint32_t)sr.cr3; st.cr4 = (uint32_t)sr.cr4;
 		if (!CPU_IsK6()) st.nxe = (sr.efer & 0x800u) != 0;
-		if (CPU_IsOpteron()) {
+		if (CPU_Is64BitType()) {
 			st.sce = (sr.efer & 1u) != 0;
 			st.lme = (sr.efer & 0x100u) != 0;
 		}
@@ -975,11 +977,12 @@ static bool KVM_GetState(bool regs,bool rest) {
 		cpu_long.sysenter_esp = m.e[1].data;
 		cpu_long.sysenter_eip = m.e[2].data;
 		st.pat = m.e[3].data;
-		if (CPU_IsOpteron()) {
-			KVM_K8_MSRs(m);
-			if (ioctl(kvm.vcpu,KVM_GET_MSRS,m.h) != 5) return false;
+		if (CPU_Is64BitType()) {
+			const int n = KVM_K8_MSRs(m);
+			if (ioctl(kvm.vcpu,KVM_GET_MSRS,m.h) != n) return false;
 			st.star = m.e[0].data; st.lstar = m.e[1].data; st.cstar = m.e[2].data;
 			st.sfmask = m.e[3].data; st.kernel_gs_base = m.e[4].data;
+			if (kvm_rdtscp) st.tsc_aux = m.e[5].data;
 		}
 	}
 
@@ -2882,7 +2885,9 @@ static uint32_t KVM_FindSupported(const struct kvm_cpuid2 *sup,uint32_t function
  * the features the host cannot provide */
 static bool KVM_SetCPUID(std::string &reason) {
 	bool CPU_HasExtendedCPUID(void);
+	extern bool CPU_CPUIDForKVM;
 	kvm_dnow.dnow = false;
+	kvm_rdtscp = false;
 	{
 		uint32_t a,b,c = 0,d;
 		kvm_dnow.x87 = __get_cpuid(1,&a,&b,&c,&d) && (c & 0x20u) != 0; /* VMX */
@@ -2913,6 +2918,7 @@ static bool KVM_SetCPUID(std::string &reason) {
 	std::vector<struct kvm_cpuid_entry2> entries;
 	const uint32_t save_eax = reg_eax,save_ebx = reg_ebx,save_ecx = reg_ecx,save_edx = reg_edx;
 
+	CPU_CPUIDForKVM = true;
 	reg_eax = 0; reg_ecx = 0;
 	if (CPU_CPUID()) {
 		const uint32_t max_leaf = reg_eax;
@@ -2939,6 +2945,22 @@ static bool KVM_SetCPUID(std::string &reason) {
 				e.edx &= sup_edx;
 				e.ecx &= sup_ecx;
 			}
+			if (leaf == 0x80000001u && CPU_IsCoreI7()) {
+				if (!(KVM_FindSupported(sup,leaf,3) & 0x08000000u)) e.edx &= ~0x08000000u;
+				kvm_rdtscp = (e.edx & 0x08000000u) != 0;
+				e.ecx &= KVM_FindSupported(sup,leaf,2);
+			}
+			if (CPU_IsCoreI7() && (leaf == 4 || leaf == 0xB)) { /* with ECX: the last entry is an empty one */
+				for (uint32_t n=0;;n++) {
+					reg_eax = leaf; reg_ecx = n;
+					CPU_CPUID();
+					e.index = n; e.flags = KVM_CPUID_FLAG_SIGNIFCANT_INDEX;
+					e.eax = reg_eax; e.ebx = reg_ebx; e.ecx = reg_ecx; e.edx = reg_edx;
+					entries.push_back(e);
+					if ((leaf == 4 ? e.eax : e.ebx) == 0) break;
+				}
+				continue;
+			}
 			if (leaf == 0x80000001u && CPU_HasSYSCALL()) {
 				/* "Auth", "Hygo": others have no SYSCALL outside 64-bit mode */
 				const uint32_t vendor = KVM_FindSupported(sup,0,1);
@@ -2961,6 +2983,7 @@ static bool KVM_SetCPUID(std::string &reason) {
 		LOG_MSG("KVM: the emulated CPU type has no CPUID instruction, but under KVM CPUID still runs and returns zeros");
 	}
 
+	CPU_CPUIDForKVM = false;
 	reg_eax = save_eax; reg_ebx = save_ebx; reg_ecx = save_ecx; reg_edx = save_edx;
 
 	std::vector<uint8_t> setbuf(sizeof(struct kvm_cpuid2) + entries.size()*sizeof(struct kvm_cpuid_entry2),0);
@@ -2991,7 +3014,7 @@ static void KVM_HandleMSR(void) {
 }
 #endif
 
-/* The MSRs KVM does not know, and those of the Pentium 4, the AMD K6 and the Opteron that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
+/* The MSRs KVM does not know, and those of the Pentium 4, the AMD K6, the Opteron and the Core i7 that DOSBox-X keeps itself, exit to DOSBox-X, so that they are
  * the same on all cores and in save states. Without this (Linux before 5.10) KVM raises #GP for what it does not know. */
 static void KVM_SetMSRFilter(void) {
 	bool CPU_CanHaveAPIC(void);
@@ -3006,12 +3029,12 @@ static void KVM_SetMSRFilter(void) {
 	if (ioctl(kvm.vm,KVM_ENABLE_CAP,&cap) < 0) return;
 
 	/* a clear bit: exit */
-	static uint8_t bitmap[0x600 / 8];
+	static uint8_t bitmap[0x700 / 8];
 	bool any = false;
 	memset(bitmap,0xFF,sizeof(bitmap));
-	for (uint32_t i=0;i < 0x600;i++) {
-		/* Opteron: all but those that the vCPU uses, so that those of the host's CPU are not there */
-		const bool k8 = CPU_IsOpteron() && i != 0x10 && (i < 0x174 || i > 0x176) && i != 0x277;
+	for (uint32_t i=0;i < 0x700;i++) {
+		/* Opteron and Core i7: all but those that the vCPU uses, so that those of the host's CPU are not there */
+		const bool k8 = CPU_Is64BitType() && i != 0x10 && (i < 0x174 || i > 0x176) && i != 0x277;
 		if (CPU_P4_OwnsMSR(i) || CPU_K6_OwnsMSR(i) || k8 || (i == 0x1B && CPU_CanHaveAPIC())) {
 			bitmap[i >> 3u] &= (uint8_t)~(1u << (i & 7u));
 			any = true;
@@ -3023,7 +3046,7 @@ static void KVM_SetMSRFilter(void) {
 	memset(&filter,0,sizeof(filter));
 	filter.flags = KVM_MSR_FILTER_DEFAULT_ALLOW;
 	filter.ranges[0].flags = KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE;
-	filter.ranges[0].nmsrs = 0x600;
+	filter.ranges[0].nmsrs = 0x700;
 	filter.ranges[0].base = 0;
 	filter.ranges[0].bitmap = bitmap;
 	static uint8_t amd_bitmap[8]; /* C0000080h-C00000BFh */
@@ -3037,7 +3060,7 @@ static void KVM_SetMSRFilter(void) {
 		filter.ranges[1].bitmap = amd_bitmap;
 	}
 	static uint8_t k8_bitmap[2][0x200 / 8]; /* C0010000h-C00101FFh, C0011000h-C00111FFh */
-	if (CPU_IsOpteron()) {
+	if (CPU_Is64BitType()) { /* AMD's, the Core i7 has none of them */
 		memset(k8_bitmap,0,sizeof(k8_bitmap));
 		for (unsigned int n=0;n < 2;n++) {
 			filter.ranges[1 + n].flags = KVM_MSR_FILTER_READ | KVM_MSR_FILTER_WRITE;

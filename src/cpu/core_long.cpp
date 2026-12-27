@@ -105,6 +105,8 @@ extern bool mustCompleteInstruction;	/* the debugger steps: a string instruction
 #endif
 extern bool cpu_triple_fault_reset;
 extern bool ignore_opcode_63;
+extern bool enable_syscall;
+extern uint16_t cpu_sep_cs;
 extern uint8_t lastint;
 void On_Software_CPU_Reset();
 int64_t CPU_RDTSC();
@@ -827,7 +829,7 @@ void NullSegment(const uint8_t seg,const uint16_t sel) {
 	memset(&s,0,sizeof(s));
 	s.selector = sel;
 	s.unusable = 1;
-	if (seg == fs || seg == gs) s.base = base; /* AMD's CPUs keep it */
+	if ((seg == fs || seg == gs) && !CPU_IsCoreI7()) s.base = base; /* AMD's CPUs keep it */
 	if (seg == ss) { s.dpl = dpl; s.db = 1; }
 }
 

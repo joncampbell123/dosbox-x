@@ -1456,9 +1456,10 @@ struct Translator : Emitter {
 				return true;
 			}
 			if (x87.host_c) X87Status(x87);
-			const unsigned int at = X87Two(other); /* FCOMI, FUCOMI, FCOMIP, FUCOMIP: C1 stays on AMD's CPUs */
+			const unsigned int at = X87Two(other); /* FCOMI, FUCOMI, FCOMIP, FUCOMIP: C1 stays on AMD's CPUs, Intel's clear it */
 			B(in->op); B((in->modrm & 0xF8u) | at);
 			SaveFlags();
+			if (CPU_IsCoreI7()) x87.clear_c1 = true;
 			x87.exceptions = true;
 			if (esc == 7u) X87Pop();
 			return true;

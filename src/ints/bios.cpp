@@ -11436,7 +11436,8 @@ static void BuildSMBIOSTable(void) {
 		{ CPU_ARCHTYPE_PENTIUMII,  0x0D, "Pentium II" },
 		{ CPU_ARCHTYPE_PENTIUMIII, 0x11, "Pentium III" },
 		{ CPU_ARCHTYPE_PENTIUM4,   0xB2, "Pentium 4" },
-		{ CPU_ARCHTYPE_OPTERON,    0x84, "Opteron" }
+		{ CPU_ARCHTYPE_OPTERON,    0x84, "Opteron" },
+		{ CPU_ARCHTYPE_COREI7,     0xC6, "Core i7" }
 	};
 	uint8_t family = 0x01;/*other*/
 	const char *name = "CPU";
@@ -11500,7 +11501,8 @@ static void BuildSMBIOSTable(void) {
 	m.end();
 
 	for (unsigned int l=0;l < 2;l++) {
-		const uint16_t kb = CPU_IsOpteron() ? (l == 0 ? 128 : 1024) : (l == 0 ? 32 : 512); /* the Opteron's as in CPUID */
+		const uint16_t kb = CPU_IsOpteron() ? (l == 0 ? 128 : 1024) : CPU_IsCoreI7() ? (l == 0 ? 64 : 256) :
+			(l == 0 ? 32 : 512); /* those of the Opteron and the Core i7 as in CPUID */
 		m.begin(7/*cache*/,l == 0 ? H_L1 : H_L2);
 		m.text(l == 0 ? "L1" : "L2");
 		m.w((uint16_t)(0x0180u | l));	/* enabled, internal, write-back */
@@ -13828,6 +13830,9 @@ startfunction:
 		    break;
 		case CPU_ARCHTYPE_OPTERON:
 		    cpuType = "AMD Opteron";
+		    break;
+		case CPU_ARCHTYPE_COREI7:
+		    cpuType = "Core i7";
 		    break;
                 case CPU_ARCHTYPE_MIXED:
                     cpuType = "Auto (mixed)";

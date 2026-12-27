@@ -323,6 +323,7 @@ static const char *def_menu_cpu_type[] =
     "cputype_pentium_iii",
     "cputype_pentium_4",
     "cputype_opteron",
+    "cputype_core_i7",
     "--",
     "cputype_experimental",
     NULL

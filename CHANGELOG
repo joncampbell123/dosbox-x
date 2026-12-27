@@ -489,6 +489,22 @@ Next version:
   - [AI] core=kvm: the instruction and operand pointers of the last x87
     instruction are kept when DOSBox-X changes the registers of the
     guest.
+  - [AI] cputype=core_i7: the first Intel Core i7 (Nehalem), a 64-bit
+    CPU. With core=kvm it also has what Windows 11 needs and the Opteron
+    does not have: SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B,
+    RDTSCP, and LAHF and SAHF in 64-bit mode. Setup of Windows 11 25H2
+    starts with it (core=kvm, no HPET is needed because the CPU reports
+    that its local APIC timer never stops). The other cores do not have
+    these instructions, but run the 64-bit mode of this type as well.
+  - [AI] A save state of a guest in 64-bit mode can only be loaded with
+    the cputype it was saved with, opteron or core_i7.
+  - [AI] With more than 3840MB of RAM (memsize=4000, for example), the
+    HD Audio, SATA, USB and RTL8139 controllers were at addresses where
+    there was RAM: 64-bit Windows Vista stopped with a blue screen,
+    Windows 11 restarted again and again. They move out of the way now.
+  - [AI] MSCDEX: DOSBox-X ended with "CALLBACK:Can't allocate handler"
+    when the PC was restarted more than 20 times with a CD-ROM drive
+    mounted in [autoexec].
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys
