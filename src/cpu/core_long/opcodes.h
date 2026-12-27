@@ -609,15 +609,20 @@ CORE_NOINLINE uint8_t TakePrefixes(uint8_t op) {
 
 /* The debugger stops at a software interrupt, or at an INT3 it has put there: the instruction is not run */
 #if C_DEBUG
+#if C_HEAVY_DEBUG
+const bool breakpoints_are_int3 = false; /* it checks them before every instruction */
+#else
+const bool breakpoints_are_int3 = true;
+#endif
 void Leave_();
 CORE_NOINLINE bool DebugStop(const uint8_t num,const bool int3) {
 	Leave_();
-	if (!(int3 && !C_HEAVY_DEBUG && DEBUG_Breakpoint()) && !DEBUG_IntBreakpoint(num)) return false;
+	if (!(int3 && breakpoints_are_int3 && DEBUG_Breakpoint()) && !DEBUG_IntBreakpoint(num)) return false;
 	m.debug_stop = true;
 	m.no_trap = true;
 	return true;
 }
-#define DEBUG_STOP_AT_INT(num,int3) if (GCC_UNLIKELY(m.debugger || ((int3) && !C_HEAVY_DEBUG)) && DebugStop(num,int3)) return true
+#define DEBUG_STOP_AT_INT(num,int3) if (GCC_UNLIKELY(m.debugger || ((int3) && breakpoints_are_int3)) && DebugStop(num,int3)) return true
 #else
 #define DEBUG_STOP_AT_INT(num,int3) do { } while (0)
 #endif
