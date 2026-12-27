@@ -2057,10 +2057,11 @@ Notes in PC98-DOS.md (from MS-DOS 5.00A on ~/emu/pc98a/boot.dsk).
   with another IRQ and DMA channel. Found with it: the DMA state had no transfer mode, so in a new process no card got data
   until the guest programmed the channel again (sb16 too), and a callback that is not in the table of dma.cpp was read
   from beyond the end of the table.
-- [ ] Pro AudioSpectrum leftovers: the volume keys (Ctrl+Alt+U/D/M) and INT 2Fh AX=BC05h of the DOS driver are not there.
-  FM music on `pas` and `pasplus` is about 9 dB
-  louder than on `pas16` and `sb16` in DOOM (FM scale 8230 instead of 32767 in PAS_ApplyMixer(), 7f7f3de92), with and
-  without a driver. MVSOUND.SYS 3.24 oddities in the emulation: see `src/tools/pastest/README.md`.
+- [x] Pro AudioSpectrum leftovers: the volume keys (Ctrl+Alt+U/D/M) and INT 2Fh AX=BC05h of the DOS driver, and the FM level of
+  `pas` and `pasplus`. The LMC835 of these cards is an equalizer that is used as a mixer: bit 6 of a level selects the input or
+  output mixer and is not part of the loudness, and "flat" is off. The table had it as one range of 24 dB. That was the reason
+  for the FM scale of 7f7f3de92, and FM at 0% could be heard. Now all three cards are equally loud (`pastest.py --levels`).
+  MVSOUND.SYS 3.24 oddities in the emulation: see `src/tools/pastest/README.md`.
 
 # Sound Blaster 16 emulation
 
