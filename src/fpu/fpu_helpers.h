@@ -58,6 +58,8 @@ void CompareToCpuFlags(int op1, int op2, bool ordered);
 
 // what CheckException does when an exception is unmasked: ES, B, the IRQ; returns true
 bool RaiseUnmaskedException();
+// after the masks have changed, with CR0.NE: ES and B say whether an exception is pending now
+void UpdateSummary();
 // The last store of a float or integer to memory that raised something stopped at it: nothing is written, and nothing popped
 extern bool store_stopped;
 // For these stores: raises what the conversion found. true: an exception that is not masked stops it. Precision does not

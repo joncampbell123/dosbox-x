@@ -48,11 +48,8 @@ unsigned int OperandSizeX87(const unsigned int esc,const unsigned int n,bool &st
 void X87(const unsigned int esc) {
 	DecodeModRM(0);
 	if (FPU_CoprocessorException()) Fault((uint8_t)cpu.exception.which);
-	/* these do not wait: FNINIT, FNCLEX, FNSTCW, FNSTSW, FNSTENV, FNSAVE */
 	const unsigned int n = m.reg & 7u;
-	const bool no_wait = m.mod == 3 ? (esc == 3 && n == 4) || (esc == 7 && m.modrm == 0xE0) :
-		(esc == 1 && n >= 6) || (esc == 5 && n >= 6);
-	if (!no_wait && FPU_NumericExceptionPending()) Fault(EXCEPTION_MF);
+	if (FPU_Waits(esc,m.modrm) && FPU_NumericExceptionPending()) Fault(EXCEPTION_MF);
 
 	const uint32_t insn = FPU_LAST_VALID | (m.no_prefix.os != 2 ? (uint32_t)FPU_LAST_BIG : 0u) | (esc << 8u) | m.modrm;
 	if (m.mod == 3) {

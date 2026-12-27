@@ -1319,9 +1319,12 @@ static void dyn_fpu_last_operand(const unsigned int esc,const uint8_t seg) {
 	gen_mov_word_from_reg(FC_ADDR,&fpu_last.ea,true);
 }
 
-// the ModR/M byte of an x87 instruction
+static void dyn_fpu_wait();	// decoder.h
+
+// the ModR/M byte of an x87 instruction, and the exception that is pending if the instruction waits for it
 static void dyn_fpu_get_modrm(const unsigned int esc) {
 	dyn_get_modrm();
+	if (FPU_Waits(esc,(Bitu)((decode.modrm.mod << 6) | (decode.modrm.reg << 3) | decode.modrm.rm))) dyn_fpu_wait();
 	if (decode.modrm.mod == 3) dyn_fpu_last_instruction(esc);
 }
 

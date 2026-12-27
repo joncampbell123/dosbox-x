@@ -446,6 +446,12 @@ Next version:
     stack popped as a real CPU does it (for overflow and underflow with
     another exponent), and a store to memory is left out for overflow
     and underflow.
+  - [AI] FPU emulation: with CR0.NE set (Windows NT, Linux), an
+    exception that is not masked comes at the next x87 or MMX
+    instruction that waits for it as on a real CPU, not at the
+    instruction that has it, so FNSTSW, FNSAVE and FNCLEX can run before
+    it. FLDCW, FLDENV, FRSTOR, FXRSTOR and FNSTENV update the ES and B
+    bits of the status word then.
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys

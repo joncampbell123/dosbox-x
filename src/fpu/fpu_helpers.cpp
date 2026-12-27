@@ -138,6 +138,12 @@ bool RaiseUnmaskedException()
     return true;
 }
 
+void UpdateSummary()
+{
+    // without CR0.NE, ES also says that IRQ 13 is raised, until FNCLEX or FNINIT
+    if (cpu.cr0 & CR0_NUMERICERROR) fpu.sw.ES = fpu.sw.B = FPU_UnmaskedExceptionPending();
+}
+
 bool StoreStops(unsigned int exceptions)
 {
     if (!exceptions) return false;

@@ -315,9 +315,7 @@ static void dyn_restoreregister(DynReg * src_reg, DynReg * dst_reg) {
  * the debugger cleared the FPU of a guest that never ran on this core */
 static bool using_normal_core = true;
 static bool dh_fpu_mode_changed = false;
-static bool dh_fpu_exception_pending = false;
 static bool dh_fpu_update_mode();
-static bool dh_fpu_take_numeric_exception(void);
 static bool dh_fpu_mode_change_pending(void);
 #endif
 
@@ -392,6 +390,7 @@ static void dh_fpu_copy_to_common()
 	FPU_SetTag(dyn_dh_fpu.state.tag);
 	fpu.cw = dyn_dh_fpu.cw;
 	fpu.sw = dyn_dh_fpu.state.sw;
+	fpu_detail::UpdateSummary();
 	const uint8_t* buffer = &dyn_dh_fpu.state.st_reg[0][0];
 	for (Bitu i = 0; i < 8; ++i)
 		memcpy(&fpu.p_regs[STV(i)], buffer + i * 10, 10);
@@ -413,14 +412,11 @@ static void dh_fpu_copy_from_common()
 
 static bool dh_fpu_update_mode()
 {
-	dh_fpu_exception_pending = false;
-
 	if (dyn_dh_fpu.dh_fpu_enabled) {
 		if (dh_fpu_exceptions_masked(dyn_dh_fpu.cw)) return false;
 
 		if (dyn_dh_fpu.state_used) gen_dh_fpu_save();
 		dh_fpu_copy_to_common();
-		dh_fpu_exception_pending = FPU_NumericExceptionPending();
 		dyn_dh_fpu.dh_fpu_enabled = false;
 		using_normal_core = true;
 		dh_fpu_mode_changed = true;
@@ -438,13 +434,6 @@ static bool dh_fpu_update_mode()
 	using_normal_core = false;
 	dh_fpu_mode_changed = true;
 	return true;
-}
-
-static bool dh_fpu_take_numeric_exception()
-{
-	const auto pending = dh_fpu_exception_pending;
-	dh_fpu_exception_pending = false;
-	return pending;
 }
 
 static bool dh_fpu_mode_change_pending()

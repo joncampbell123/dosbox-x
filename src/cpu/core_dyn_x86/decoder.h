@@ -485,8 +485,6 @@ static void dyn_check_bool_normal_al(void) {
 
 static void dyn_dh_fpu_post_instruction(void) {
 	gen_call_function((void *)&dh_fpu_update_mode, "");
-	gen_call_function((void *)&dh_fpu_take_numeric_exception, "");
-	dyn_check_bool_exception_al();
 	gen_call_function((void *)&dh_fpu_mode_change_pending, "");
 	dyn_check_bool_normal_al();
 }
@@ -525,12 +523,20 @@ static void dyn_check_nmirequest(void) {
 
 static void dyn_fpu_post_instruction(void) {
 	decode.pf_restore.dword = 0;		// the instruction is complete
-	gen_call_function((void *)&FPU_NumericException, "");
-	dyn_check_bool_exception_al();
 #ifdef X86_DYNFPU_DH_ENABLED
 	if (dyn_dh_fpu.dh_fpu_allowed) dyn_dh_fpu_post_instruction();
 #endif
 	dyn_check_irqrequest();
+}
+
+/* an exception of an earlier x87 instruction, before an x87 or MMX instruction that waits for it. While
+ * the blocks use the host FPU all exceptions are masked */
+static void dyn_fpu_wait(void) {
+#ifdef X86_DYNFPU_DH_ENABLED
+	if (dyn_dh_fpu.dh_fpu_enabled) return;
+#endif
+	gen_call_function((void *)&FPU_NumericException, "");
+	dyn_check_bool_exception_al();
 }
 
 static void dyn_fpu_post_wait() {
@@ -1847,9 +1853,10 @@ static void dyn_fpu_last_operand(const unsigned int esc) {
 	gen_save_host(&fpu_last.ea,DREG(EA),4);
 }
 
-/* the ModR/M byte of an x87 instruction */
+/* the ModR/M byte of an x87 instruction, and the exception that is pending if the instruction waits for it */
 static void dyn_fpu_get_modrm(const unsigned int esc) {
 	dyn_get_modrm();
+	if (FPU_Waits(esc,decode.modrm.val)) dyn_fpu_wait();
 	if (decode.modrm.val >= 0xc0) dyn_fpu_last_instruction(esc);
 }
 
@@ -3362,6 +3369,7 @@ static void dyn_fpu_ea_limit_check(const unsigned int code) {
 #define dyn_mmx_check()                                                   \
 	do {                                                                   \
 		dyn_mmx_pre_instruction();                                       \
+		dyn_fpu_wait();                                                  \
 		if ((dyn_dh_fpu.dh_fpu_enabled) && (!fpu_used)) dh_fpu_startup(); \
 	} while (0)
 #endif

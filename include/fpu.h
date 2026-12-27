@@ -235,6 +235,15 @@ static INLINE bool FPU_UpdatesPointers(const Bitu escape, const Bitu rm)
 	return true;
 }
 
+/* false for the instructions that do not wait for an exception that is pending: FNSTENV, FNSTCW, FNSAVE,
+ * FNSTSW, FNCLEX, FNINIT, FNENI, FNDISI, FNSETPM. The others raise it (#MF, with CR0.NE) before they do anything */
+static INLINE bool FPU_Waits(const Bitu escape, const Bitu rm)
+{
+	if (rm < 0xc0) return !((escape == 1 || escape == 5) && (rm & 0x30u) == 0x30u);
+	if (escape == 3) return (rm & 0xf8u) != 0xe0u;
+	return !(escape == 7 && rm == 0xe0u);
+}
+
 /* FLDENV, FNSTENV, FRSTOR, FNSAVE and FNINIT: read or replace the pointers */
 static INLINE bool FPU_AccessesPointers(const Bitu escape, const Bitu rm)
 {

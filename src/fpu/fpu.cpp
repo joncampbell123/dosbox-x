@@ -735,6 +735,7 @@ void FPU_FLD1()
 void FPU_FLDCW(PhysPt addr)
 {
 	fpu.cw = mem_readw(addr);
+	fpu_detail::UpdateSummary();
 }
 
 void FPU_ClearPointers()
@@ -855,6 +856,7 @@ void fpu_load_environment(PhysPt addr, bool op16)
         fpu.sw = static_cast<uint16_t>(mem_readd(addr + 4));
         tag = static_cast<uint16_t>(mem_readd(addr + 8));
     }
+    fpu_detail::UpdateSummary();
     FPU_LoadPointers(addr, op16);
     FPU_SetTag(tag);
 }
@@ -1442,6 +1444,7 @@ void FPU_FSTENV(PhysPt addr, bool op16)
     fpu_store_environment(addr, op16);
     // FNSTENV masks all floating-point exceptions after saving the environment.
     fpu.cw = fpu.cw.allMasked();
+    fpu_detail::UpdateSummary();
 }
 
 void FPU_FSAVE(PhysPt addr, bool op16)
@@ -2962,6 +2965,7 @@ void CPU_FXRSTOR(PhysPt eaa) {
 	fpu_last = {};
 	fpu.cw = mem_readw(eaa+0x000);					/* +0x000 FPU control word */
 	fpu.sw = mem_readw(eaa+0x002);					/* +0x002 FPU status word */
+	fpu_detail::UpdateSummary();
 	fpu.fop = mem_readw(eaa+0x006) & 0x7ffu;
 	fpu.fip = mem_readd(eaa+0x008);
 	fpu.fcs = mem_readw(eaa+0x00C);

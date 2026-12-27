@@ -60,22 +60,14 @@ static void dyn_fpu_check_irqrequest()
 
 #ifdef DRC_DH_FPU
 static void dh_emit_mode_exit(void);
+static bool dh_fpu_block(void);
 #endif
 
 // dh_mode: the block is translated for the host FPU (dyn_fpu_dh.h), and this instruction
-// ran in the common FPU code and may have unmasked an exception
+// ran in the common FPU code and may have unmasked an exception. An exception of the
+// instruction comes at the next one that waits (dyn_fpu_wait)
 static void dyn_fpu_post_instruction(bool dh_mode=false)
 {
-#ifdef DRC_INLINE_FPU_CHECKS
-	// FPU_NumericException does nothing unless an unmasked exception is
-	// pending: (sw & ~cw & 3Fh) != 0
-	uint8_t* none=gen_fpu_no_unmasked_exception();
-#endif
-	gen_call_function_raw(FPU_NumericException);
-	dyn_check_exception(FC_RETOP);
-#ifdef DRC_INLINE_FPU_CHECKS
-	gen_im_fill(none);
-#endif
 #ifdef DRC_DH_FPU
 	if (dh_mode) dh_emit_mode_exit();
 #else
@@ -89,6 +81,25 @@ static void dyn_fpu_post_wait()
 	gen_call_function_raw(FPU_NumericException);
 	dyn_check_exception(FC_RETOP);
 	dyn_fpu_check_irqrequest();
+}
+
+// an exception of an earlier x87 instruction, before one that waits for it (dyn_fpu_get_modrm)
+static void dyn_fpu_wait()
+{
+#ifdef DRC_DH_FPU
+	// all exceptions are masked in these blocks
+	if (dh_fpu_block()) return;
+#endif
+#ifdef DRC_INLINE_FPU_CHECKS
+	// FPU_NumericException does nothing unless an unmasked exception is
+	// pending: (sw & ~cw & 3Fh) != 0
+	uint8_t* none=gen_fpu_no_unmasked_exception();
+#endif
+	gen_call_function_raw(FPU_NumericException);
+	dyn_check_exception(FC_RETOP);
+#ifdef DRC_INLINE_FPU_CHECKS
+	gen_im_fill(none);
+#endif
 }
 
 static void dyn_fpu_pre_instruction()
