@@ -397,6 +397,9 @@ Next version:
     only one in each millisecond, which had limited a connection to
     about 1 MB/s. The messages for each Ethernet frame are only in the
     log file if debug messages are enabled.
+  - [AI] ETHNET: the other machines now hear that the link is up before
+    they get the first frame. A machine that answered at once could
+    still see the link as down, and its answer got lost.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,

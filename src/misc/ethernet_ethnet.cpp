@@ -854,6 +854,26 @@ static void ClientSendQueued(void);
 static bool ClientReceive(const uint32_t now);
 uint32_t NE2K_GetCardSpeed(void);
 
+/* Tells the server whether the network card here is in use
+ * SLI [https://www.rfc-editor.org/info/rfc3931/#section-6.14] repeated because packets can get lost */
+static void ClientSendLink(const uint32_t now) {
+	UDPpacket outPacket;
+	L2TPpacket pkt;
+
+	if (ethnetLinkSent != ethnetLocalLink) LOG_MSG("ETHNET: Telling the server that the link is %s",ethnetLocalLink?"up":"down");
+	ethnetLinkSent = ethnetLocalLink;
+	ethnetLinkNext = now + ETHNET_LINK_REPEAT;
+
+	pkt.clear().setseq(l2tp_ns,l2tp_nr).connection_id(l2tp_svr_control_connection_id).begin_control()
+		.avp_message_type(AVP_CTRL_MSG_TYPE_SLI)
+		.avp_local_session_id(l2tp_cli_session_id)
+		.avp_remote_session_id(l2tp_svr_session_id)
+		.avp_circuit_status(ethnetLinkSent);
+	pkt.finishwrite().fillUDPpacket(/*&*/outPacket,UDPChannel);
+	l2tp_ns++;
+	SDLNet_UDP_Send(ethnetClientSocket, outPacket.channel, &outPacket);
+}
+
 static void ETHNET_ClientLoop(void) {
 	uint32_t now = GetTicks();
 	UDPpacket outPacket;
@@ -870,21 +890,7 @@ static void ETHNET_ClientLoop(void) {
 		return;
 	}
 
-	/* SLI [https://www.rfc-editor.org/info/rfc3931/#section-6.14] repeated because packets can get lost */
-	if (ethnetLinkSent != ethnetLocalLink || (int32_t)(now - ethnetLinkNext) >= 0) {
-		if (ethnetLinkSent != ethnetLocalLink) LOG_MSG("ETHNET: Telling the server that the link is %s",ethnetLocalLink?"up":"down");
-		ethnetLinkSent = ethnetLocalLink;
-		ethnetLinkNext = now + ETHNET_LINK_REPEAT;
-
-		pkt.clear().setseq(l2tp_ns,l2tp_nr).connection_id(l2tp_svr_control_connection_id).begin_control()
-			.avp_message_type(AVP_CTRL_MSG_TYPE_SLI)
-			.avp_local_session_id(l2tp_cli_session_id)
-			.avp_remote_session_id(l2tp_svr_session_id)
-			.avp_circuit_status(ethnetLinkSent);
-		pkt.finishwrite().fillUDPpacket(/*&*/outPacket,UDPChannel);
-		l2tp_ns++;
-		SDLNet_UDP_Send(ethnetClientSocket, outPacket.channel, &outPacket);
-	}
+	if (ethnetLinkSent != ethnetLocalLink || (int32_t)(now - ethnetLinkNext) >= 0) ClientSendLink(now);
 
 	ClientSendQueued();
 	if (ethnetClientState != ETHNET_CLIENT_CONNECTED) return;
@@ -1738,6 +1744,13 @@ uint32_t EthnetEthernetConnection::GetLinkSpeed() const
 static void ClientSendPacket(const uint8_t* packet, int len)
 {
 	if (l2tp_ethpkt_ok && len >= 14) {
+		/* The first frame may come before ETHNET_ClientLoop() saw that the card runs. The other end has to know that
+		 * the link is up before it gets the frame, or its answer is lost. */
+		if (!ethnetLinkSent && ethnetClientState == ETHNET_CLIENT_CONNECTED) {
+			ethnetLocalLink = true;
+			ClientSendLink(GetTicks());
+		}
+
 		/* encapsulate into a data packet and send to server.
 		 * packet data includes ethernet header */
 		/* bytes 0-5: destination Ethernet MAC
