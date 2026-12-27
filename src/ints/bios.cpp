@@ -212,18 +212,25 @@ pic_tickindex_t ACPI_PMTIMER_BASE_TIME = 0;
 uint32_t ACPI_PMTIMER_BASE_COUNT = 0;
 uint32_t ACPI_PMTIMER_MASK = 0xFFFFFFu; /* 24-bit mode */
 
-uint32_t ACPI_PMTIMER(void) {
-	pic_tickindex_t pt = PIC_FullIndex() - ACPI_PMTIMER_BASE_TIME;
+static uint32_t ACPI_PMTIMER_At(const pic_tickindex_t when) {
+	const pic_tickindex_t pt = when - ACPI_PMTIMER_BASE_TIME;
 	/* through 64 bits: the count passes 32 bits after 20 minutes */
 	const uint64_t ct = (uint64_t)((pt * ACPI_PMTIMER_CLOCK_RATE) / 1000.0);
 	return (uint32_t)ct & ACPI_PMTIMER_MASK; /* the upper 8 bits of a 24-bit timer read 0 */
+}
+
+uint32_t ACPI_PMTIMER(void) {
+	return ACPI_PMTIMER_At(PIC_FullIndex());
 }
 
 void ACPI_PMTIMER_Event(Bitu /*val*/);
 void ACPI_PMTIMER_ScheduleNext(bool from_event=false) {
 	/* TMR_STS is set each time the top bit changes, in either direction, not only when the timer wraps */
 	const uint32_t half = (ACPI_PMTIMER_MASK >> 1u) + 1u;
-	const uint32_t now_ct = ACPI_PMTIMER();
+	/* In an event this is the time that the event was meant for, PIC_AddEvent() counts from there as well. With the time now,
+	 * the next event was early if this one was late. Windows took an interrupt before the change of the upper bit for a
+	 * whole turn of the timer and its performance counter went 4.7 seconds ahead. */
+	const uint32_t now_ct = ACPI_PMTIMER_At(PIC_GetCurrentEventTime());
 	uint32_t next_delay_ct = half - (now_ct & (half - 1u)) + 1u/*not before the change*/;
 	/* the event may come a little early: do not signal the same change again */
 	if (from_event && next_delay_ct < (half / 2u)) next_delay_ct += half;

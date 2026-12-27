@@ -380,6 +380,9 @@ Next version:
     rate. After each one that was late there was an extra one, 17 to 28%
     too many with core=kvm, and the clock of 64-bit Windows Vista was
     16% fast.
+  - [AI] The interrupt of the ACPI timer no longer comes too early after
+    one that was late (core=kvm). The performance counter of Windows
+    Vista went 4.7 seconds ahead now and then.
   - [AI] Floppy controller emulation ([fdc, primary]): the 32-bit floppy
     driver of Windows 95/98/ME now finds its drives. The start of the
     driver used to overwrite the boot sector of the disk in the drive,
