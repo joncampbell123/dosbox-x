@@ -207,13 +207,16 @@ struct {
 #if LONG_DYNAMIC
 /* the translated code and what calls it, see core_long/dyn.h */
 struct {
-	uint32_t	gen;			/* bits 0 to 3: DynMode(), the others count up when dyn_jump[] is not valid any more */
+	uint32_t	gen;			/* bits 0 to 4: DynMode(), the others count up when dyn_jump[] is not valid any more */
 	uint8_t		of;			/* OF while translated code runs */
 	bool		changed;		/* blocks were discarded */
 	bool		fault;			/* LongFault */
 	uint8_t		fault_vector;
 	uint32_t	fault_error;
 	uint32_t	host_mxcsr;
+	uint8_t		x87;			/* the host's x87 has the control word of the guest, see Translator::X87State */
+	uint16_t	host_cw;
+	uint8_t		environment[28];	/* for FNSTENV and FLDENV */
 	uint8_t		*pointer;		/* where the operand is, from DynSlow() */
 	uint64_t	temp;
 	uint64_t	link;			/* the DynLink that the block was left by */

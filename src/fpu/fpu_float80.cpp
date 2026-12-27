@@ -317,14 +317,12 @@ IntegerConversionResult convertToInteger(const FPU_Reg_80& val,
     }
 
     if (exponent > static_cast<int>(target_bits) ||
-        (exponent == static_cast<int>(target_bits) &&
-         (significand != extended_integer_bit || !sign))) {
+        (exponent == static_cast<int>(target_bits) && !sign)) {
         return invalid();
     }
 
-    const auto shift = exponent < static_cast<int>(target_bits)
-                               ? static_cast<unsigned int>(63 - exponent)
-                               : 0U;
+    // -32768.5 can still be rounded to -32768: that is seen below
+    const auto shift = static_cast<unsigned int>(63 - exponent);
     auto magnitude = shift < 64 ? significand >> shift : 0;
     bool inexact = false;
     bool round_up = false;

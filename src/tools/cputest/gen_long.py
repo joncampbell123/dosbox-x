@@ -18,7 +18,7 @@ SIZE = {1: "byte", 2: "word", 4: "dword", 8: "qword", 10: "tword", 16: "oword"}
 CF, PF, AF, ZF, SF, OF = 1, 4, 0x10, 0x40, 0x80, 0x800
 ALL = CF | PF | AF | ZF | SF | OF
 # flags of a test
-COMPAT, SSE, FLOAT, HIGH, DF, SMALLC = 1, 2, 4, 8, 16, 32
+COMPAT, SSE, FLOAT, HIGH, DF, SMALLC, X87 = 1, 2, 4, 8, 16, 32, 64
 tests = []
 
 def T(text, undef=0, flags=0, base=(), index=()):
@@ -416,13 +416,76 @@ tests = []
 for n in range(900): sequence(n % 3 == 2, True)
 longc = tests
 
+# LONGX.COM: sequences of x87 instructions with some integer ones, a third of them in 32-bit code. There are four values in the
+# x87 at the start, and all exceptions are masked. With --faults some are not, and some instructions
+# find an empty register or a full stack: DOSBox-X does not do all of that as the CPU does
+faults = "--faults" in sys.argv
+def x87(compat):
+    N = N32[:8] if compat else N64
+    base = random.sample([3, 6, 7] if compat else [3, 6, 7, 9, 13, 14], 2); index = random.choice((1, 2) if compat else (1, 2, 8, 10))
+    free = [r for r in range(8 if compat else 16) if r not in base + [index, 4]]
+    lines = []; labels = []; k = len(tests); depth = 4; undef = 0; count = random.randrange(8, 22); loop = random.randrange(6) == 0 and index != 1
+    if loop: lines += ["mov ecx,%d" % random.randrange(2, 7), ".l%d:" % k]; free = [r for r in free if r != 1]
+    def E():
+        b = N[random.choice(base)]; d = random.randrange(-56, 56)
+        e = ("[%s%+d]" % (b, d), "[%s+%s*%d%+d]" % (b, N[index], random.choice((1, 2, 4)), d), "[%s]" % b, "[%s+%d]" % (N[4], d + 60), "[abs BUF+%d]" % (d + 60))[random.randrange(5)]
+        return "[" + random.choice(("es:", "ds:", "ss:")) + e[1:] if compat and random.randrange(6) == 0 else e
+    def st(): return random.randrange(8) if faults and random.randrange(16) == 0 else random.randrange(max(depth, 1))
+    for n in range(count):
+        for x in [x for x in labels if x[0] == n]: lines.append(x[1] + ":"); labels.remove(x)
+        what = random.randrange(40); i = st(); r = N[random.choice(free)]
+        if (depth < 3 and what >= 9) or (loop and n == count - 1 and depth < 4): what = random.randrange(9)
+        if depth > 5 and what < 9: what = 9 + random.randrange(7)
+        if labels and not faults: what = random.choice((17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 34, 36, 37, 38, 39)) # the depth is the same with the jump
+        if what < 6: lines.append("%s %s" % (random.choice(("fld dword", "fld qword", "fld qword", "fld tword", "fild word", "fild dword", "fild qword")), E())); depth += 1
+        elif what < 8: lines.append("fld st%d" % i); depth += 1
+        elif what == 8: lines.append(random.choice("fld1 fldz fldpi fldl2e fldl2t fldlg2 fldln2".split())); depth += 1
+        elif what < 12: lines.append("%s %s" % (random.choice(("fstp dword", "fstp qword", "fstp qword", "fstp tword", "fistp word", "fistp dword", "fistp qword")), E())); depth -= 1
+        elif what < 14: lines.append("fstp st%d" % i); depth -= 1
+        elif what < 17: lines.append("%s st%d,st0" % (random.choice("faddp fmulp fsubp fsubrp fdivp fdivrp".split()), i or 1)); depth -= 1
+        elif what < 18: lines.append("%s %s" % (random.choice(("fst dword", "fst qword", "fist word", "fist dword")), E()))
+        elif what < 22: lines.append("%s %s %s" % (random.choice("fadd fmul fsub fsubr fdiv fdivr fcom".split()), random.choice(("dword", "qword")), E()))
+        elif what < 23: lines.append("%s %s %s" % (random.choice("fiadd fimul fisub fisubr fidiv fidivr ficom".split()), random.choice(("word", "dword")), E()))
+        elif what < 26: lines.append("%s %s" % (random.choice("fadd fmul fsub fsubr fdiv fdivr".split()), random.choice(("st0,st%d", "st%d,st0")) % i))
+        elif what < 29: lines.append("fxch st%d" % i)
+        elif what < 30: lines.append(random.choice(("fchs", "fabs", "fsqrt", "frndint", "fxam", "ftst", "fst st%d" % i, "fnop", "fwait", "fincstp\n\tfdecstp")))
+        elif what < 31:
+            t = random.choice("fpatan fyl2x fyl2xp1 fprem fprem1 fscale fsin fcos f2xm1 fptan fsincos fxtract".split())
+            if t in ("fptan", "fsincos") and not faults: lines += ["fstp st0", random.choice(("fldl2t", "fld1", "fldln2", "fldz"))] # they push nothing if the value is too large
+            lines.append(t)
+            depth += -1 if t in ("fpatan", "fyl2x", "fyl2xp1") else 1 if t in ("fptan", "fsincos", "fxtract") else 0
+        elif what < 33:
+            t = random.choice(("fcom st%d", "fucom st%d", "fcomp st%d", "fucomp st%d", "fcompp", "fucompp")); lines.append(t % i if "%" in t else t); depth -= t[-2:] == "pp" and 2 or ("p st" in t and 1 or 0)
+            if 0 in free: lines.append("fnstsw ax"); lines += ["sahf"] * (random.randrange(2) and compat)
+        elif what < 34:
+            t = random.choice("fcomi fucomi fcomip fucomip".split()); lines.append("%s st0,st%d" % (t, i)); depth -= t[-1] == "p"
+            if n + 1 < count and random.randrange(2): lines.append("j%s .j%d_%d" % (random.choice("b e be p ae ne a np".split()), k, n)); labels.append((n + 1, ".j%d_%d" % (k, n)))
+        elif what < 35: lines.append("fcmov%s st0,st%d" % (random.choice("b e be u nb ne nbe nu".split()), i))
+        elif what < 36:
+            t = random.randrange(8)
+            if t < 2: lines.append("fnstsw %s" % ("ax" if t and 0 in free else "word " + E()))
+            elif t < 4: lines.append("fnstcw " + E())
+            elif t < 6: lines += ["fnstcw [%s-60]" % N[4], "%s byte [%s-59],%d" % (random.choice(("or", "xor")), N[4], random.choice((4, 8, 12, 2))), "fldcw [%s-60]" % N[4]]
+            elif t == 6: lines.append("ffree st%d" % i if faults else "ffree st0\n\tfincstp"); depth -= not faults
+            else: lines.append(random.choice(("fnclex", "fbld tword " + E()) + (("fnstenv [%s-120]" % N[4], "fldcw " + E()) if faults else ())))
+            if lines[-1][:4] == "fbld": depth += 1
+        elif what < 38: lines.append("%s %s,%s" % (random.choice(("add", "mov", "sub", "xor", "cmp")), *random.choice(((r, E()), (E(), r)))))
+        elif what < 39: lines.append(random.choice(("inc %s" % r, "lea %s,%s" % (r, E().replace("es:", "").replace("ds:", "").replace("ss:", "")), "push %s\n\tpop %s" % (r, r))))
+        else: lines.append("j%s .j%d_%d" % (random.choice(CC), k, n)); labels.append((random.randrange(n + 1, count + 1), ".j%d_%d" % (k, n)))
+    for x in labels: lines.append(x[1] + ":")
+    if loop: lines += (["fld1"] * (4 - depth) + ["fstp st0"] * (depth - 4)) * (not faults) + ["dec ecx", "jnz .l%d" % k]
+    T("\n\t".join(lines).replace("fbld tword", "fbld").replace("fnstsw word", "fnstsw"), 0, FLOAT | X87 | (COMPAT if compat else 0), base, (index,))
+tests = []
+for n in range(700): x87(n % 3 == 2)
+longx = tests
+
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "long_run.inc")).read()
-for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs), ("longc", longc)):
+for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs), ("longc", longc), ("longx", longx)):
     lines = []
     for k, (text, undef, flags, a, s) in enumerate(tests):
         lines.append("; %d: %s" % (k, "; ".join(text.split("\n\t")).replace("\n", " ")))
         lines.append("\tdb .e%d-.s%d,%d\n\tdw %d,%d,%d\n\tbits %d\n.s%d:\t%s\n.e%d:" % (k, k, flags, undef, a, s, 32 if flags & COMPAT else 64, k, text, k))
     head = "COUNT\tequ %d\n" % len(tests)
-    open(os.path.join(out, name + ".asm"), "w").write(("%define DNOW\n" if name == "long3d" else "") + src.replace("%TESTS%", "%s\ntable:\n%s" % (head, "\n".join(lines))))
+    open(os.path.join(out, name + ".asm"), "w").write(("%define DNOW\n" if name == "long3d" else "%define FAULTS\n" if name == "longx" and faults else "") + src.replace("%TESTS%", "%s\ntable:\n%s" % (head, "\n".join(lines))))
     print(len(tests), "instructions in", name)

@@ -14,7 +14,10 @@
  *
  * The flags: an instruction does not store those that a later one in the block sets before anything reads them. If an instruction
  * in between faults, the exception handler gets old arithmetic flags in its frame. The program does not notice that, it starts
- * again at the instruction with the fault. */
+ * again at the instruction with the fault.
+ *
+ * The x87 instructions run on the host's x87 while the guest masks all exceptions, see Translator::X87State. TOP is a part of the
+ * block then, so there can be several of them for the same code. */
 
 #include <algorithm>
 #include <exception>
@@ -29,7 +32,7 @@ namespace {
 #include "dyn_emit.h"
 
 const unsigned int DYN_CACHE_SIZE = 32u * 1024u * 1024u;	/* host code. When it is full, everything starts again */
-const unsigned int DYN_BLOCK_ROOM = 64u * 1024u;		/* more than one block can need */
+const unsigned int DYN_BLOCK_ROOM = 128u * 1024u;		/* more than one block can need */
 const unsigned int DYN_MAX_BLOCKS = 128u * 1024u;
 const unsigned int DYN_MAX_INSNS = 48;				/* in a block */
 const unsigned int DYN_HASH = 64u * 1024u;
@@ -41,11 +44,14 @@ struct DynLink {			/* a jump to a block in the same page */
 	uint8_t		*at;		/* the distance in the jump */
 	const uint8_t	*unlinked;	/* where it goes without a block */
 	DynLink		*next;		/* the next jump to that block */
+	const struct DynBlock *variant;	/* the jump is from this block, which is for another TOP */
 };
 struct DynBlock {
 	uint64_t	rip,phys;
 	uint32_t	mode;
 	uint16_t	start,end;	/* in the page */
+	int8_t		top;		/* TOP of the x87 at its start, -1: any. All jumps go to the first block for a RIP,
+					 * and from there to newer ones for other values */
 	bool		valid;
 	uint8_t		*code;
 	DynBlock	*hash_next,*page_next;
@@ -59,8 +65,14 @@ struct {
 	uint32_t	code;		/* from the start of the cache */
 } dyn_jump[DYN_JUMPS];
 
-/* what of the CPU's mode is in the translated code. DYN_32: 32-bit code with flat segments, in compatibility mode */
-enum : uint32_t { DYN_USER = 1,DYN_SSE = 2,DYN_FP = 4,DYN_32 = 8,DYN_MODES = 16 };
+/* what of the CPU's mode is in the translated code. DYN_32: 32-bit code with flat segments, in compatibility mode. DYN_X87: x87
+ * instructions run, with all exceptions masked */
+enum : uint32_t { DYN_USER = 1,DYN_SSE = 2,DYN_FP = 4,DYN_32 = 8,DYN_X87 = 16,DYN_MODES = 32 };
+#if C_FPU_X86 && defined(HAS_LONG_DOUBLE)
+const bool DYN_HOST_X87 = true;
+#else
+const bool DYN_HOST_X87 = false;				/* the x87 emulation calculates in another way there */
+#endif
 
 void DynForgetJumps() {
 	dyn.gen += DYN_MODES;
@@ -80,7 +92,7 @@ struct {
 	uint8_t			*pos,*first;	/* in the cache: the next block, the first one */
 	intptr_t		exec;		/* add for the address where the code runs */
 	void			(*enter)(const uint8_t *code);
-	const uint8_t		*slow,*exit,*exit_saved,*dispatch;	/* these run there */
+	const uint8_t		*slow,*exit,*exit_saved,*dispatch,*x87_begin,*x87_conditions;	/* these run there */
 	bool			setting;	/* a page handler, from here */
 	bool			failed;
 } dc;
@@ -122,6 +134,7 @@ inline uint32_t DynMode() {
 		r |= DYN_SSE;
 		if ((fpu.mxcsr & 0x1F80u) == 0x1F80u) r |= DYN_FP; /* no SSE exceptions */
 	}
+	if (DYN_HOST_X87 && !(cpu.cr0 & (CR0_FPUEMULATION | CR0_TASKSWITCH)) && (fpu.cw.reg & 0x3Fu) == 0x3Fu) r |= DYN_X87;
 	return r;
 }
 inline void DynSetMode() { dyn.gen = (dyn.gen & ~(DYN_MODES - 1u)) | DynMode(); }
@@ -335,6 +348,7 @@ const uint8_t *DynInterpret(const DynCall &c,const uint8_t *here) {
 	DynFlagsIn();
 	if (dyn.fault) { DynGiveBack(c.left); return dc.exit_saved; }
 	if (c.kind == DYN_END || c.after == 0) {
+		DynGiveBack(c.left);
 		if (!DynCanContinue()) return dc.exit_saved;
 		DynSetMode();
 		return dc.dispatch;
@@ -375,7 +389,7 @@ bool DynInit() {
 	__get_cpuid(0x80000001u,&r[0],&r[1],&r[2],&r[3]);
 #endif
 	bool ok = (r[2] & 1u) != 0; /* LAHF, which the first x86-64 CPUs do not have in 64-bit code */
-	const void * const vars[] = { &tlb,&tlb + 1,&m,&m + 1,&dyn,&dyn + 1,dyn_jump,dyn_jump + DYN_JUMPS,&fpu,&fpu + 1,&CPU_Cycles,&cpu_regs };
+	const void * const vars[] = { &tlb,&tlb + 1,&m,&m + 1,&dyn,&dyn + 1,dyn_jump,dyn_jump + DYN_JUMPS,&fpu,&fpu + 1,&fpu_last,&CPU_Cycles,&cpu_regs };
 	for (const void *v : vars) if (std::abs(Emitter::Distance(v)) > 0x7FFF0000) ok = false;
 	if (!ok) {
 		LOG_MSG("CPU: no dynamic translation of 64-bit code on this host");
@@ -398,15 +412,19 @@ bool DynInit() {
 	return true;
 }
 
-/* the block at RIP, which is translated if it is worth it. NULL: there is none */
-const uint8_t *DynFind() {
+/* The block at RIP, which is translated if it is worth it. NULL: there is none. variant: it has to be for this TOP */
+const uint8_t *DynFind(const bool variant) {
 	const uint64_t rip = cpu_long.rip;
 	const TLBEntry e = Lookup(rip,TLB_EXEC,m.user,cs);
 	if (e.host == NULL) return NULL;
 	const uint64_t phys = e.phys | (rip & 0xFFFu);
 	const uint32_t mode = dyn.gen & (DYN_MODES - 1u),h = (uint32_t)(phys ^ (phys >> 14u)) & (DYN_HASH - 1u);
-	DynBlock *b = dc.hash[h];
-	while (b != NULL && (b->phys != phys || b->rip != rip || b->mode != mode)) b = b->hash_next;
+	DynBlock *b = NULL;
+	for (DynBlock *n = dc.hash[h];n != NULL;n = n->hash_next) {
+		if (n->phys != phys || n->rip != rip || n->mode != mode) continue;
+		if (!variant) b = n; /* the last one in the list is the first one that was made */
+		else if (n->top < 0 || n->top == (int8_t)(unsigned int)fpu.sw.top) { b = n; break; }
+	}
 	if (b == NULL) {
 		if (dc.visits[h] < DYN_VISITS) { dc.visits[h]++; return NULL; }
 		if (dc.pos + DYN_BLOCK_ROOM > cache_code + DYN_CACHE_SIZE || dc.blocks.size() == DYN_MAX_BLOCKS || dc.links_used + DYN_MAX_INSNS * 2u > dc.links.size()) {
@@ -414,22 +432,25 @@ const uint8_t *DynFind() {
 			DynReset();
 		}
 		Translator t;
+		t.mode = mode;
 		t.c32 = (mode & DYN_32) != 0;
 		if (!t.Decode(rip,e.host,(unsigned int)rip & 0xFFFu)) { dc.visits[h] = 0; return NULL; }
 		DynPage *page = DynGetPage(e.phys >> 12u,e.host);
 		if (page == NULL) return NULL;
 		{
 			const DynWrite w(dc.pos,DYN_BLOCK_ROOM);
-			b = t.Translate(phys,mode);
+			b = t.Translate(phys);
 		}
 		b->hash_next = dc.hash[h];
 		dc.hash[h] = b;
 		page->Add(b);
 	}
-	auto &j = dyn_jump[DynJumpIndex(rip)];
-	j.rip = rip;
-	j.gen = dyn.gen;
-	j.code = (uint32_t)(b->code - cache_code);
+	if (!variant) {
+		auto &j = dyn_jump[DynJumpIndex(rip)];
+		j.rip = rip;
+		j.gen = dyn.gen;
+		j.code = (uint32_t)(b->code - cache_code);
+	}
 	dyn.block = b;
 	return DynExec(b->code);
 }
@@ -447,7 +468,7 @@ void DynRun() {
 		const uint8_t *code = NULL;
 		if (GCC_LIKELY(DynCanContinue())) {
 			DynSetMode();
-			code = DynFind();
+			code = DynFind(dyn.link != 0 && ((const DynLink*)(uintptr_t)dyn.link)->variant != NULL);
 		}
 		else {
 			/* the interpreter alone */
@@ -465,9 +486,11 @@ void DynRun() {
 		if (code != NULL) {
 			if (dyn.link != 0 && !dyn.changed) { /* the last block jumps here */
 				DynLink *l = (DynLink*)(uintptr_t)dyn.link;
-				DynPatch(l->at,dyn.block->code);
-				l->next = dyn.block->from;
-				dyn.block->from = l;
+				if (l->variant < dyn.block) { /* only to newer ones, else they could go round in a circle */
+					DynPatch(l->at,dyn.block->code);
+					l->next = dyn.block->from;
+					dyn.block->from = l;
+				}
 			}
 			dyn.link = 0;
 			dyn.changed = false;

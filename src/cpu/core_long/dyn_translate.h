@@ -10,6 +10,7 @@ struct DynInsn {
 	const uint8_t	*bytes;
 	uint8_t		len;
 	uint8_t		rex,os,as,seg,rep;
+	uint8_t		flat_seg;	/* the prefix of a segment that is flat */
 	bool		p66,lock;
 	uint16_t	op;		/* 100h to 1FFh: 0F xx */
 	uint8_t		modrm,mod,reg,rm;	/* mod is 3 also without a ModR/M byte */
@@ -39,6 +40,29 @@ struct Translator : Emitter {
 	bool		guest_mxcsr;	/* the MXCSR of the host is that of the guest */
 	uint8_t		*body;
 
+	/* The x87. While a block runs, registers of the guest can be in those of the host, and what its instructions have done to
+	 * TOP, the tags, the status word and the pointers is only known here: X87Flush() writes it. The host has the control word of
+	 * the guest then (dyn.x87), and flags of exceptions only from the guest's instructions. TOP is a part of the block, which
+	 * checks it before its first x87 instruction */
+	struct X87State {
+		bool		ready;		/* dyn.x87 is set */
+		bool		known;		/* TOP is 'top', else that is a guess */
+		bool		entry;		/* TOP is as at the start of the block */
+		int8_t		entry_top;	/* the first check, -1: none */
+		uint8_t		top;
+		bool		top_dirty;
+		uint8_t		checked,valid,valid_dirty;	/* the tags, by the number of the register, not from TOP on */
+		uint8_t		held[8],count;	/* the registers in the host, from its ST(0) on */
+		uint8_t		dirty;		/* the ones of them that are not in memory */
+		uint16_t	host_c;		/* the condition codes that are in the host */
+		bool		clear_c1;
+		bool		exceptions;	/* there can be new ones in the host */
+		int8_t		insn,operand;	/* the last instruction, and with an operand in memory. -1: none here */
+
+		bool Status() const { return top_dirty || host_c || clear_c1 || exceptions; }
+		bool Pending() const { return Status() || valid_dirty || count || insn >= 0 || operand >= 0; }
+	} x87;
+
 	struct Slow {
 		uint8_t		*from[4];
 		unsigned int	froms;
@@ -49,12 +73,15 @@ struct Translator : Emitter {
 		bool		mxcsr,mxcsr_after;	/* the MXCSR of the guest is loaded, before and after the instruction */
 		bool		flags;		/* load the flags after the interpreter */
 		bool		finished;	/* 'after' is known */
+		X87State	x87,x87_after;
 	};
 	std::vector<Slow>	slow;
 	struct Exit {			/* a conditional jump out of the block */
 		uint8_t		*from;
 		uint64_t	target;
 		unsigned int	left;
+		X87State	x87;
+		bool		variant;	/* TOP is another one */
 	};
 	std::vector<Exit>	exits;
 
@@ -94,7 +121,7 @@ struct Translator : Emitter {
 	bool DecodeOne(DynInsn &i,const uint8_t * const p,const unsigned int avail,const uint64_t ip) {
 		unsigned int n = 0;
 		memset(&i,0,sizeof(i));
-		i.ip = ip; i.bytes = p; i.c32 = c32; i.os = 4; i.as = c32 ? 4 : 8; i.seg = NO_SEG; i.mod = 3; i.base = i.index = -1;
+		i.ip = ip; i.bytes = p; i.c32 = c32; i.os = 4; i.as = c32 ? 4 : 8; i.seg = i.flat_seg = NO_SEG; i.mod = 3; i.base = i.index = -1;
 		i.reads = DF_ALL;
 		for (;;) {
 			if (n == avail) return false;
@@ -115,7 +142,10 @@ struct Translator : Emitter {
 			else if (b == 0xF0) i.lock = true;
 			else if (b == 0xF2 || b == 0xF3) i.rep = b;
 			else if (b != 0x26 && b != 0x2E && b != 0x36 && b != 0x3E) { i.op = b; break; }
-			else if (c32) i.seg = b == 0x2E ? (uint8_t)cs : (uint8_t)NO_SEG; /* they are flat. In 64-bit code these do not count */
+			else if (c32) { /* they are flat. In 64-bit code these do not count */
+				i.seg = b == 0x2E ? (uint8_t)cs : (uint8_t)NO_SEG;
+				i.flat_seg = b == 0x26 ? (uint8_t)es : b == 0x36 ? (uint8_t)ss : (uint8_t)ds;
+			}
 			if (n > 14u) { i.end = true; return true; }
 		}
 		if (i.op == 0x0F) {
@@ -253,6 +283,18 @@ struct Translator : Emitter {
 			case 0x1AE: /* LDMXCSR and FXRSTOR change the mode */
 				if (i.mod != 3 && (n == 1u || n == 2u)) i.end = true;
 				flags(0,0); break;
+			case 0x9B: flags(0,0); break;
+			case 0xD8: case 0xD9: case 0xDC: case 0xDD: case 0xDE: case 0xDA: case 0xDB: case 0xDF:
+				if (i.mod == 3 && (op == 0xDA || op == 0xDB) && n < 4u) { /* FCMOVcc */
+					static const uint8_t reads[4] = { DF_CF,DF_REST,DF_CF | DF_REST,DF_REST };
+					flags(reads[n],0);
+				}
+				else if (i.mod == 3 && (op == 0xDB || op == 0xDF) && (n == 5u || n == 6u)) flags(0,DF_ALL); /* FCOMI */
+				else flags(0,0);
+				/* FLDENV, FRSTOR, FNSAVE and FNINIT can change the mode */
+				if (i.mod != 3 && ((op == 0xD9 && n == 4u) || (op == 0xDD && (n == 4u || n == 6u)))) i.end = true;
+				if (op == 0xDB && i.modrm == 0xE3) i.end = true;
+				break;
 			case 0x1C7: break;
 			case 0x10D: if (i.mod == 3) i.end = true; flags(0,0); break;
 			default:
@@ -284,6 +326,7 @@ struct Translator : Emitter {
 			DynInsn &i = insns[count];
 			if (!DecodeOne(i,host + offset,0x1000u - offset,(rip & ~(uint64_t)0xFFFu) + offset)) break;
 			count++;
+			if (i.op == 0xD9 && i.mod != 3 && (i.reg & 7u) == 5u && !(mode & DYN_X87)) i.end = true; /* FLDCW */
 			if (i.end) break;
 			offset += i.len;
 			if (!GoesOn(i)) break;
@@ -408,7 +451,7 @@ struct Translator : Emitter {
 	void Host(const unsigned int size,const uint8_t kind,const bool aligned=false) {
 		Slow s;
 		memset(&s,0,sizeof(s));
-		s.in = in; s.number = (int)number; s.kind = kind; s.size = (uint8_t)size; s.mxcsr = guest_mxcsr;
+		s.in = in; s.number = (int)number; s.kind = kind; s.size = (uint8_t)size; s.mxcsr = guest_mxcsr; s.x87 = x87;
 		if (aligned) { /* the interpreter raises the exception. It only gets there with an address that is not aligned */
 			Slow a = s;
 			a.kind = DYN_INTERPRET;
@@ -453,11 +496,12 @@ struct Translator : Emitter {
 	void StackPush() { Stack(-(int32_t)Word(),DYN_WRITE); }
 	void PushDone() { AddRSP(-(int32_t)Word()); }
 
-	/* the interpreter has to do it in this case */
-	void InterpretIf(const unsigned int cc) {
+	/* the interpreter has to do it in this case. leave: and the block ends there */
+	void InterpretIf(const unsigned int cc,const bool leave=false) {
 		Slow s;
 		memset(&s,0,sizeof(s));
-		s.in = in; s.number = (int)number; s.kind = DYN_INTERPRET; s.mxcsr = guest_mxcsr;
+		s.in = in; s.number = (int)number; s.kind = DYN_INTERPRET; s.mxcsr = guest_mxcsr; s.x87 = x87;
+		s.finished = leave;
 		AddJcc(s,cc);
 		slow.push_back(s);
 	}
@@ -482,12 +526,12 @@ struct Translator : Emitter {
 	void JmpCommon(const uint8_t *to) { uint8_t *p = Jmp(); host_writed(p,(uint32_t)(to - DynExec(pos))); }
 	void JccCommon(const unsigned int cc,const uint8_t *to) { uint8_t *p = Jcc(cc); host_writed(p,(uint32_t)(to - DynExec(pos))); }
 
-	struct Link { uint8_t *at; uint64_t target; };
+	struct Link { uint8_t *at; uint64_t target; bool variant; };
 	std::vector<Link>	links;
 	/* to a known RIP */
 	void Go(const uint64_t target) {
 		if (((target ^ insns[0].ip) >> 12u) == 0) {
-			const Link l = { Jmp(),target };
+			const Link l = { Jmp(),target,false };
 			links.push_back(l);
 			return;
 		}
@@ -526,7 +570,7 @@ struct Translator : Emitter {
 		FindRAX(a,b);
 		Slow s;
 		memset(&s,0,sizeof(s));
-		s.in = in; s.number = (int)number; s.kind = DYN_END; s.finished = true;
+		s.in = in; s.number = (int)number; s.kind = DYN_END; s.finished = true; s.x87 = s.x87_after = x87;
 		s.from[0] = a; s.from[1] = b; s.froms = 2;
 		slow.push_back(s);
 	}
@@ -1031,6 +1075,8 @@ struct Translator : Emitter {
 		x.from = Jcc(cc);
 		x.target = Target(*in);
 		x.left = count - number - 1u;
+		x.x87 = x87;
+		x.variant = false;
 		exits.push_back(x);
 		return true;
 	}
@@ -1064,6 +1110,423 @@ struct Translator : Emitter {
 			Load(H14,&dyn.temp);
 		}
 		JmpReg(H14);
+		return true;
+	}
+
+	/**************************************************************** x87 */
+
+	void CallCommon(const uint8_t *to) { B(0xE8); D(0); host_writed(pos - 4,(uint32_t)(to - DynExec(pos))); }
+	/* the host has the guest's control word, and no flags of exceptions of its own */
+	void X87Begin(X87State &x) {
+		if (x.ready) return;
+		RV(0,false,0x80,7,&dyn.x87); B(0);
+		uint8_t * const over = Jcc(CC_NE);
+		CallCommon(dc.x87_begin);
+		Here(over);
+		x.ready = true;
+		host_flags = 0;
+	}
+	/* before anything else runs. RAX stays */
+	void X87Leave() {
+		RV(0,false,0x80,7,&dyn.x87); B(0);
+		uint8_t * const over = Jcc(CC_E);
+		RV(0,false,0xD9,5,&dyn.host_cw);			/* FLDCW */
+		RV(0,false,0xC6,0,&dyn.x87); B(0);
+		Here(over);
+	}
+	/* the status word as the guest sees it. RAX and R14 change, R14 is the status word after it if there was something to do */
+	void X87Status(X87State &x) {
+		if (!x.Status()) return;
+		if (x.host_c || x.exceptions) {
+			B(0xDF); B(0xE0);				/* FNSTSW AX */
+			B(0x25); D((x.exceptions ? 0x3Fu : 0u) | x.host_c);	/* AND EAX */
+		}
+		RV(0,false,0x0FB7,H14,&fpu.sw);
+		RR(0,false,0x81,4,H14); D(0xFFFFu & ~(uint32_t)(x.host_c | (x.clear_c1 ? 0x200u : 0u) | (x.top_dirty ? 0x3800u : 0u)));
+		if (x.host_c || x.exceptions) RR(0,false,0x0B,H14,HAX);
+		if (x.top_dirty && x.top) { RR(0,false,0x81,1,H14); D((uint32_t)x.top << 11u); }
+		RV(0x66,false,0x89,H14,&fpu.sw);
+		x.host_c = 0; x.clear_c1 = x.exceptions = x.top_dirty = false;
+		host_flags = 0;
+	}
+	/* the registers in the host go to memory */
+	void X87Spill(X87State &x) {
+		for (unsigned int k=0;k < x.count;k++) {
+			if ((x.dirty >> x.held[k]) & 1u) RV(0,false,0xDB,7,&fpu.p_regs[x.held[k]]); /* FSTP */
+			else { B(0xDD); B(0xD8); }
+		}
+		x.count = 0;
+		x.dirty = 0;
+	}
+	void X87Flush(X87State &x) {
+		if (!x.Pending()) return;
+		X87Status(x);						/* first: the others change C1 */
+		X87Spill(x);
+		for (unsigned int r=0;r < 8u;r++) if ((x.valid_dirty >> r) & 1u) { RV(0,false,0xC6,0,&fpu.regvalid[r]); B((x.valid >> r) & 1u); }
+		x.valid_dirty = 0;
+		if (x.insn >= 0) {
+			const DynInsn &i = insns[x.insn];
+			RV(0,false,0xC7,0,&fpu_last.insn); D(FPU_LAST_VALID | FPU_LAST_BIG | ((i.op & 7u) << 8u) | i.modrm);
+			RV(0,false,0xC7,0,&fpu_last.eip); D((uint32_t)i.ip);
+			RV(0,false,0x0FB7,H14,&cpu_long.seg[cs].selector);
+			RV(0,false,0x89,H14,&fpu_last.cs);
+		}
+		if (x.operand >= 0) { /* fpu_last.ea is already there */
+			const DynInsn &i = insns[x.operand];
+			const unsigned int seg = i.flat_seg != NO_SEG ? i.flat_seg : i.seg != NO_SEG ? i.seg : (i.base == RSP || i.base == RBP) ? (unsigned int)ss : (unsigned int)ds;
+			RV(0,false,0x0FB7,H14,&cpu_long.seg[seg].selector);
+			RV(0,false,0x89,H14,&fpu_last.ds);
+			RV(0,false,0xC7,0,&fpu_last.ds_base); D(0);
+		}
+		x.insn = x.operand = -1;
+		host_flags = 0;
+	}
+	/* after a call: what X87Flush() wrote, back to the host. RAX stays */
+	void X87Resume(const X87State &x) {
+		if (!x.ready) return;
+		CallCommon(dc.x87_begin);
+		for (unsigned int k=x.count;k-- != 0;) RV(0,false,0xDB,5,&fpu.p_regs[x.held[k]]); /* FLD */
+		if (x.host_c) CallCommon(dc.x87_conditions);
+	}
+	/* The interpreter ran this one: what it did to the x87 is not known, unless it has nothing to do with it */
+	void X87Interpreted() {
+		const unsigned int op = in->op,n = in->reg & 7u;
+		x87.ready = false;
+		if (op >= 0xD8 && op <= 0xDF) {
+			/* TOP is only a guess. A block starts at the next x87 instruction if that is wrong */
+			static const int8_t alone[32] = { 0,0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-1,0,0,1,-1,1,-1,0,-1,1,0,1,0,-1,0,0,0,0 };
+			if (op == 0xD9 && in->modrm >= 0xE0) x87.top = (uint8_t)((x87.top + alone[in->modrm & 31u]) & 7u);
+			else if (op == 0xDF && in->mod != 3 && n == 4u) x87.top = (x87.top - 1u) & 7u;	/* FBLD */
+			else if (op == 0xDF && in->mod != 3 && n == 6u) x87.top = (x87.top + 1u) & 7u;	/* FBSTP */
+		}
+		else if (op >= 0x100 && op != 0x1AE) { if (!in->p66 && !in->rep) x87.top = 0; }		/* MMX */
+		else return;
+		x87.known = x87.entry = false;
+		x87.checked = 0;
+	}
+
+	/* for each instruction that uses the stack: TOP is known, there is room for two more in the host */
+	void X87Start() {
+		if (!x87.known) {
+			RV(0,false,0x0FB6,HAX,(const uint8_t*)&fpu.sw + 1);
+			B(0x24); B(0x38);				/* AND AL */
+			B(0x3C); B((unsigned int)x87.top << 3u);	/* CMP AL */
+			Exit x;
+			x.from = Jcc(CC_NE);
+			x.target = in->ip;
+			x.left = count - number;
+			x.x87 = x87;
+			x.variant = true;
+			exits.push_back(x);
+			x87.known = true;
+			if (x87.entry) x87.entry_top = (int8_t)x87.top;
+			host_flags = 0;
+		}
+		X87Begin(x87);
+		if (x87.host_c & ~0x200u) X87Status(x87);		/* the next one can change them. Most of them set C1 */
+	}
+	unsigned int ST(const unsigned int i) const { return (x87.top + i) & 7u; }
+	/* the register has to be valid, or empty: else the interpreter does it. false: it is always so */
+	bool X87Check(const unsigned int r,const bool valid) {
+		const uint8_t bit = (uint8_t)(1u << r);
+		if (x87.checked & bit) return ((x87.valid & bit) != 0) == valid;
+		RV(0,false,0x80,7,&fpu.regvalid[r]); B(valid ? 1 : 0);
+		InterpretIf(CC_NE,true);
+		x87.checked |= bit;
+		X87Valid(r,valid);
+		x87.valid_dirty &= (uint8_t)~bit;
+		host_flags = 0;
+		return true;
+	}
+	void X87Valid(const unsigned int r,const bool valid) {
+		const uint8_t bit = (uint8_t)(1u << r);
+		if (valid) x87.valid |= bit; else x87.valid &= (uint8_t)~bit;
+		x87.checked |= bit;
+		x87.valid_dirty |= bit;
+	}
+	int X87Find(const unsigned int r) const {
+		for (unsigned int k=0;k < x87.count;k++) if (x87.held[k] == r) return (int)k;
+		return -1;
+	}
+	/* the host has a new ST(0) */
+	void X87Hold(const unsigned int r,const bool dirty) {
+		memmove(x87.held + 1,x87.held,x87.count);
+		x87.held[0] = (uint8_t)r;
+		x87.count++;
+		if (dirty) x87.dirty |= (uint8_t)(1u << r);
+	}
+	/* the host's ST(0) is gone */
+	void X87Drop() {
+		x87.dirty &= (uint8_t)~(1u << x87.held[0]);
+		x87.count--;
+		memmove(x87.held,x87.held + 1,x87.count);
+	}
+	void X87Exchange(const int k) { /* FXCH */
+		if (k == 0) return;
+		B(0xD9); B(0xC8u + (unsigned int)k);
+		std::swap(x87.held[0],x87.held[k]);
+	}
+	void X87Room() { if (x87.count >= 6u) X87Spill(x87); }
+	/* ST(0) of the host is this register */
+	void X87Top(const unsigned int r) {
+		const int k = X87Find(r);
+		if (k >= 0) { X87Exchange(k); return; }
+		RV(0,false,0xDB,5,&fpu.p_regs[r]);			/* FLD */
+		X87Hold(r,false);
+	}
+	/* ST(0) is the guest's, and the other one is in the host as well. Returns its number there */
+	unsigned int X87Two(const unsigned int other) {
+		X87Room();
+		if (X87Find(other) < 0) X87Top(other);
+		X87Top(x87.top);
+		return (unsigned int)X87Find(other);
+	}
+	/* ST(0) and ST(1) are the guest's */
+	void X87Pair() {
+		const unsigned int a = ST(0),b = ST(1);
+		X87Room();
+		if (x87.count >= 2u && x87.held[0] == a && x87.held[1] == b) return;
+		X87Top(b);
+		const int k = X87Find(a);
+		if (k > 1) X87Exchange(1);				/* B is ST(1) after the next one */
+		X87Top(a);
+	}
+	void X87PushGuest() { x87.top = (x87.top - 1u) & 7u; x87.top_dirty = true; X87Valid(x87.top,true); }
+	void X87PopGuest() { X87Valid(x87.top,false); x87.top = (x87.top + 1u) & 7u; x87.top_dirty = true; }
+	void X87Pop() { X87Drop(); X87PopGuest(); }
+	void X87C1(const bool host) { x87.host_c = host ? 0x200u : 0u; x87.clear_c1 = !host; }
+	void X87Conditions(const unsigned int mask) { x87.host_c = (uint16_t)mask; x87.clear_c1 = false; x87.exceptions = true; }
+	void X87Dirty(const unsigned int r) { x87.dirty |= (uint8_t)(1u << r); }
+
+	/* the guest runs with all exceptions masked, so the host does the same with every value. Only empty and full stacks are left
+	 * to the interpreter. A register that is popped does not go to memory, nothing reads an empty one */
+	bool X87() {
+		if (!(mode & DYN_X87)) return false;
+		if (!(in->mod == 3 ? X87Registers() : X87Memory())) return false;
+		if (FPU_UpdatesPointers(in->op & 7u,in->modrm)) {
+			x87.insn = (int8_t)number;
+			if (in->mod != 3) x87.operand = (int8_t)number;
+		}
+		return true;
+	}
+	void X87Operand(const unsigned int size,const uint8_t kind) {
+		Memory(size,kind);
+		if (!FPU_UpdatesPointers(in->op & 7u,in->modrm)) return;
+		Address(H14);
+		RV(0,false,0x89,H14,&fpu_last.ea);
+	}
+	bool X87Memory() {
+		const unsigned int esc = in->op & 7u,n = in->reg & 7u;
+		if (!(esc & 1u)) { /* arithmetic */
+			X87Start();
+			if (!X87Check(ST(0),true)) return false;
+			X87Operand(esc == 4u ? 8u : esc == 6u ? 2u : 4u,DYN_READ);
+			X87Room();
+			X87Top(ST(0));
+			RM(0,false,in->op,(int)n,HAX,-1,0,0);
+			if (n == 2u || n == 3u) X87Conditions(0x4700);
+			else { X87Conditions(0x200); X87Dirty(ST(0)); }
+			if (n == 3u) X87Pop();
+			return true;
+		}
+		if (esc == 1u && n == 5u) { /* FLDCW */
+			X87Begin(x87);
+			Memory(2,DYN_READ);
+			RM(0,false,0x0FB7,H14,HAX,-1,0,0);
+			RR(0,false,0x8B,HAX,H14);
+			B(0x24); B(0x3F);				/* AND AL */
+			B(0x3C); B(0x3F);				/* CMP AL */
+			InterpretIf(CC_NE,true);			/* this mode ends */
+			RR(0,false,0x81,4,H14); D(FPUControlWord::maskNon8087);
+			GroupImm8(false,0x83,1,H14,FPUControlWord::reservedMask);
+			RV(0x66,false,0x89,H14,&fpu.cw);
+			RV(0,false,0xD9,5,&fpu.cw);
+			host_flags = 0;
+			return true;
+		}
+		if ((esc == 1u || esc == 5u) && n == 7u) { /* FNSTCW, FNSTSW */
+			if (esc == 5u) { if (x87.Status()) X87Begin(x87); X87Status(x87); }
+			Memory(2,DYN_WRITE);
+			RV(0,false,0x0FB7,H14,esc == 5u ? (const void*)&fpu.sw : (const void*)&fpu.cw);
+			RM(0x66,false,0x89,H14,HAX,-1,0,0);
+			return true;
+		}
+		static const uint8_t sizes[4][8] = { { 4,0,4,4,0,0,0,0 },{ 4,0,4,4,0,10,0,10 },{ 8,0,8,8,0,0,0,0 },{ 2,0,2,2,0,8,0,8 } };
+		const unsigned int size = sizes[esc >> 1u][n];
+		if (size == 0) return false;
+		const bool load = n == 0 || n == 5u;
+		X87Start();
+		if (!X87Check(load ? ST(7) : ST(0),!load)) return false;
+		X87Operand(size,load ? DYN_READ : DYN_WRITE);
+		X87Room();
+		if (!load) X87Top(ST(0));
+		RM(0,false,in->op,(int)n,HAX,-1,0,0);
+		if (load) {
+			X87PushGuest();
+			X87Hold(ST(0),true);
+			X87C1(false);
+			x87.exceptions = true;
+		}
+		else {
+			if (size == 10u) X87C1(false); else X87Conditions(0x200);
+			if (n != 2u) X87Pop();
+		}
+		return true;
+	}
+	bool X87Registers() {
+		const unsigned int esc = in->op & 7u,n = in->reg & 7u,k = in->modrm & 7u;
+		if (esc == 7u && in->modrm == 0xE0) { /* FNSTSW AX */
+			if (x87.Status()) X87Begin(x87);
+			X87Status(x87);
+			RV(0,false,0x0FB7,H14,&fpu.sw);
+			RR(0x66,false,0x8B,home[RAX],H14);
+			return true;
+		}
+		if (esc == 1u && in->modrm >= 0xE0) return X87Alone();
+		if ((esc == 1u || esc == 5u || esc == 7u) && n == 1u) { /* FXCH */
+			X87Start();
+			const unsigned int a = ST(0),b = ST(k);
+			if (!X87Check(a,true) || !X87Check(b,true)) return false;
+			if (k != 0) {
+				const unsigned int at = X87Two(b); /* only their names change */
+				x87.held[0] = (uint8_t)b; x87.held[at] = (uint8_t)a;
+				X87Dirty(a); X87Dirty(b);
+			}
+			X87C1(false);
+			return true;
+		}
+		if ((esc == 5u && (n == 2u || n == 3u)) || (esc == 1u && n == 3u) || (esc == 7u && (n == 2u || n == 3u))) return X87StoreRegister(k,!(esc == 5u && n == 2u));
+		if ((esc == 5u || esc == 7u) && n == 0) { /* FFREE, FFREEP */
+			X87Start();
+			const unsigned int r = ST(k);
+			if (esc == 7u && (k != 0 || !X87Check(r,true))) return false;
+			if (X87Find(r) >= 0) {
+				if (x87.host_c) X87Status(x87);
+				X87Exchange(X87Find(r));
+				RV(0,false,0xDB,7,&fpu.p_regs[r]);
+				X87Drop();
+			}
+			X87Valid(r,false);
+			if (esc == 7u) { x87.top = (x87.top + 1u) & 7u; x87.top_dirty = true; }
+			return true;
+		}
+		if (esc == 1u && n == 0) { /* FLD ST(i) */
+			X87Start();
+			const unsigned int from = ST(k),to = ST(7);
+			if (!X87Check(from,true) || !X87Check(to,false)) return false;
+			X87Room();
+			const int at = X87Find(from);
+			if (at >= 0) { B(0xD9); B(0xC0u + (unsigned int)at); }
+			else RV(0,false,0xDB,5,&fpu.p_regs[from]);
+			X87PushGuest();
+			X87Hold(to,true);
+			X87C1(false);
+			return true;
+		}
+		if (esc == 1u) return in->modrm == 0xD0; /* FNOP */
+		if ((esc == 6u && in->modrm == 0xD9) || (esc == 2u && in->modrm == 0xE9)) { /* FCOMPP, FUCOMPP */
+			X87Start();
+			if (!X87Check(ST(0),true) || !X87Check(ST(1),true)) return false;
+			X87Pair();
+			B(in->op); B(in->modrm);
+			X87Conditions(0x4700);
+			X87Pop();
+			X87Pop();
+			return true;
+		}
+		if (esc == 2u || esc == 3u) {
+			if (n >= 4u && !(esc == 3u && (n == 5u || n == 6u))) return false;
+		}
+		else if (esc == 6u && n == 3u) return false;
+		else if ((esc == 5u || esc == 7u) && (n > (esc == 5u ? 5u : 6u) || (esc == 7u && n == 4u))) return false;
+
+		/* two registers, one of them is ST(0) */
+		X87Start();
+		const unsigned int other = ST(k);
+		if (!X87Check(ST(0),true) || !X87Check(other,true)) return false;
+		if (esc == 2u || esc == 3u || esc == 7u) {
+			if (esc != 7u && n < 4u) { /* FCMOVcc */
+				static const uint8_t cc[4] = { CC_B,CC_E,CC_BE,CC_P };
+				if (x87.host_c) X87Status(x87);
+				const unsigned int at = X87Two(other),c = HostCondition(cc[n] | (esc & 1u));
+				B(0xDAu | (c & 1u));
+				B(0xC0u | ((c >> 1u) == (CC_P >> 1u) ? 0x18u : (c >> 1u) == (CC_B >> 1u) ? 0u : (c >> 1u) == (CC_E >> 1u) ? 8u : 0x10u) | at);
+				X87Dirty(ST(0));
+				return true;
+			}
+			if (x87.host_c) X87Status(x87);
+			const unsigned int at = X87Two(other); /* FCOMI, FUCOMI, FCOMIP, FUCOMIP: C1 stays on AMD's CPUs */
+			B(in->op); B((in->modrm & 0xF8u) | at);
+			SaveFlags();
+			x87.exceptions = true;
+			if (esc == 7u) X87Pop();
+			return true;
+		}
+		const unsigned int at = X87Two(other);
+		const bool compare = esc == 5u || n == 2u || n == 3u,pop = (esc == 5u && n == 5u) || (compare && n == 3u) || esc == 6u;
+		if (compare && esc != 5u) B(0xD8); else B(in->op);
+		B(0xC0u | (compare && esc == 6u ? 0x18u : n << 3u) | at);
+		if (compare) X87Conditions(0x4700);
+		else { X87Conditions(0x200); X87Dirty(esc == 0 ? ST(0) : other); }
+		if (pop) X87Pop();
+		return true;
+	}
+	/* FST and FSTP to a register: the host's register gets another name if it can */
+	bool X87StoreRegister(const unsigned int k,const bool pop) {
+		X87Start();
+		const unsigned int from = ST(0),to = ST(k);
+		if (!X87Check(from,true)) return false;
+		X87C1(false);
+		if (k == 0) {
+			if (!pop) return true;
+			const int at = X87Find(from);
+			if (at >= 0) { X87Exchange(at); B(0xDD); B(0xD8); X87Drop(); }
+			X87PopGuest();
+			return true;
+		}
+		X87Room();
+		X87Top(from);
+		const int at = X87Find(to);
+		if (at >= 0) { B(0xDD); B((pop ? 0xD8u : 0xD0u) + (unsigned int)at); X87Dirty(to); if (pop) X87Drop(); }
+		else if (pop) { x87.held[0] = (uint8_t)to; x87.dirty &= (uint8_t)~(1u << from); X87Dirty(to); }
+		else { B(0xD9); B(0xC0); X87Hold(to,true); }
+		X87Valid(to,true);
+		if (pop) X87PopGuest();
+		return true;
+	}
+	/* D9 E0 to D9 FF */
+	bool X87Alone() {
+		const unsigned int code = in->modrm;
+		unsigned int conditions = 0;
+		bool two = false,pop = false,constant = false;
+		switch (code) {
+			case 0xE0: case 0xE1: break;				/* FCHS, FABS */
+			case 0xE4: case 0xE5: conditions = 0x4700; break;	/* FTST, FXAM */
+			case 0xE8: case 0xE9: case 0xEA: case 0xEB: case 0xEC: case 0xED: case 0xEE: constant = true; break;
+			case 0xF0: case 0xFA: case 0xFC: conditions = 0x200; break;	/* F2XM1, FSQRT, FRNDINT */
+			case 0xFE: case 0xFF: conditions = 0x600; break;	/* FSIN, FCOS */
+			case 0xF1: case 0xF3: case 0xF9: conditions = 0x200; two = pop = true; break;	/* FYL2X, FPATAN, FYL2XP1 */
+			case 0xF5: case 0xF8: conditions = 0x4700; two = true; break;	/* FPREM1, FPREM */
+			case 0xFD: conditions = 0x200; two = true; break;	/* FSCALE */
+			default: return false;					/* FPTAN, FSINCOS and FXTRACT push, FDECSTP, FINCSTP */
+		}
+		X87Start();
+		if (constant) {
+			if (!X87Check(ST(7),false)) return false;
+			X87Room();
+			B(0xD9); B(code);
+			X87PushGuest();
+			X87Hold(ST(0),true);
+			X87C1(false);
+			return true;
+		}
+		if (!X87Check(ST(0),true) || (two && !X87Check(ST(1),true))) return false;
+		if (two) X87Pair(); else { X87Room(); X87Top(ST(0)); }
+		if (conditions == 0x4700 && two) { X87Status(x87); CallCommon(dc.x87_conditions); } /* FPREM leaves them for a NaN */
+		B(0xD9); B(code);
+		if (conditions) X87Conditions(conditions); else X87C1(false);
+		if (pop) { X87Pop(); X87Dirty(ST(0)); }
+		else if (code != 0xE4 && code != 0xE5) X87Dirty(ST(0));
 		return true;
 	}
 
@@ -1295,12 +1758,14 @@ struct Translator : Emitter {
 			case 0x88: case 0x89: case 0x8A: case 0x8B: return MoveOp();
 			case 0x8D: return LoadAddress();
 			case 0x98: case 0x99: return SignExtendAcc();
+			case 0x9B: return (mode & DYN_X87) != 0; /* FWAIT */
 			case 0x9C: return Pushf_();
 			case 0xA8: case 0xA9: return TestImmediate(size,true);
 			case 0xC0: case 0xC1: case 0xD0: case 0xD1: case 0xD2: case 0xD3: return Shift();
 			case 0xC2: case 0xC3: return Return();
 			case 0xC6: case 0xC7: return MoveImmediate();
 			case 0xC9: return Leave();
+			case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF: return X87();
 			case 0xE8: return Call();
 			case 0xE9: case 0xEB: Go(Target(*in)); return true;
 			case 0xF5: ByteVarImm(6,&cpu_long.rflags,FLAG_CF); host_flags = 0; return true;
@@ -1343,10 +1808,11 @@ struct Translator : Emitter {
 		return false;
 	}
 
-	DynBlock *Translate(const uint64_t phys,const uint32_t cpu_mode) {
-		mode = cpu_mode;
+	DynBlock *Translate(const uint64_t phys) {
 		host_flags = 0; host_flags_from = -1;
 		guest_mxcsr = false;
+		memset(&x87,0,sizeof(x87));
+		x87.top = (uint8_t)(unsigned int)fpu.sw.top; x87.entry = true; x87.entry_top = x87.insn = x87.operand = -1;
 		dc.pos = (uint8_t*)(((uintptr_t)dc.pos + 15u) & ~(uintptr_t)15u);
 		pos = dc.pos;
 		in = NULL;
@@ -1357,7 +1823,7 @@ struct Translator : Emitter {
 		b->rip = insns[0].ip; b->phys = phys; b->mode = mode;
 		b->start = (uint16_t)(phys & 0xFFFu);
 		b->end = (uint16_t)std::min((uint64_t)0x1000u,b->start + (last.ip - b->rip) + std::max((unsigned int)last.len,1u));
-		b->valid = true; b->code = pos; b->from = NULL; b->hash_next = b->page_next = NULL;
+		b->valid = true; b->top = -1; b->code = pos; b->from = NULL; b->hash_next = b->page_next = NULL;
 
 		/* CPU_Cycles counts as in the interpreter, but the block goes on to its end if it has begun */
 		RV(0,true,0x81,5,&CPU_Cycles); D(count);
@@ -1367,8 +1833,8 @@ struct Translator : Emitter {
 		bool goes_on = true;
 		for (number=0;number < count;number++) {
 			in = &insns[number];
-			const size_t slow_before = slow.size();
-			if (in->end || !GoesOn(*in)) GuestMXCSR(false);
+			const size_t slow_before = slow.size(),exits_before = exits.size();
+			if (in->end || !GoesOn(*in)) { GuestMXCSR(false); X87Flush(x87); }
 			uint8_t * const before = pos;
 			if (in->end) {
 				CallSlow(*in,number,DYN_END,0,NULL,NULL);
@@ -1377,16 +1843,22 @@ struct Translator : Emitter {
 			}
 			const uint8_t op_flags = host_flags;
 			const bool mxcsr = guest_mxcsr;
+			const X87State x87_before = x87;
 			if (!Native()) {
 				pos = before;
 				slow.resize(slow_before);
+				exits.resize(exits_before);
 				host_flags = op_flags;
 				guest_mxcsr = mxcsr;
+				x87 = x87_before;
 				GuestMXCSR(false);
+				X87Flush(x87);
 				CallSlow(*in,number,DYN_INTERPRET,0,NULL,pos + 5 + sizeof(DynCall));
 				host_flags = 0;
+				X87Interpreted();
 			}
-			for (size_t k=slow_before;k < slow.size();k++) if (!slow[k].finished) { slow[k].after = pos; slow[k].mxcsr_after = guest_mxcsr; slow[k].finished = true; }
+			for (size_t k=slow_before;k < slow.size();k++) if (!slow[k].finished) { slow[k].after = pos; slow[k].mxcsr_after = guest_mxcsr; slow[k].x87_after = x87; slow[k].finished = true; }
+			if (in->op >= 0xD8 && in->op <= 0xDF) for (size_t k=slow_before;k < slow.size();k++) slow[k].after = NULL;
 			if (!GoesOn(*in) && !IsConditional(in->op)) {
 				goes_on = false;
 				/* the interpreter has set RIP */
@@ -1395,8 +1867,11 @@ struct Translator : Emitter {
 		}
 		if (goes_on) {
 			GuestMXCSR(false);
+			X87Flush(x87);
 			Go(last.Next());
 		}
+
+		b->top = x87.entry_top;
 
 		/* the rare parts */
 		Here(over);
@@ -1407,30 +1882,42 @@ struct Translator : Emitter {
 		Store(&cpu_long.rip,HAX);
 		JmpCommon(dc.exit);
 
-		for (const Exit &x : exits) {
-			if (x.left == 0 && ((x.target ^ b->rip) >> 12u) == 0) { /* directly */
-				const Link l = { x.from,x.target };
+		for (Exit &x : exits) {
+			if (x.left == 0 && !x.x87.Pending() && ((x.target ^ b->rip) >> 12u) == 0) { /* directly */
+				const Link l = { x.from,x.target,false };
 				links.push_back(l);
 				continue;
 			}
 			Here(x.from);
+			X87Flush(x.x87);
 			if (x.left) { RV(0,true,0x81,0,&CPU_Cycles); D(x.left); }
 			Go(x.target);
+			if (x.variant) links.back().variant = true;
 		}
-		for (const Slow &s : slow) {
+		for (Slow &s : slow) {
 			for (unsigned int k=0;k < s.froms;k++) Here(s.from[k]);
 			const uint8_t *resume = s.resume,*after = s.after;
 			uint8_t *resume2 = NULL,*after2 = NULL;
 			if (s.mxcsr) { guest_mxcsr = true; GuestMXCSR(false); }
+			if (s.x87.Pending()) {
+				X87State x = s.x87;
+				Move(H15,HAX); /* the address */
+				X87Flush(x);
+				Move(HAX,H15);
+			}
 			uint8_t * const call = pos;
 			CallSlow(*s.in,(unsigned int)s.number,s.kind,s.size,resume,after);
-			if (s.mxcsr) {
-				guest_mxcsr = false;
-				if (resume) { resume2 = pos; RV(0,false,0x0FAE,2,&fpu.mxcsr); JmpTo(resume); }
+			guest_mxcsr = false;
+			if ((s.mxcsr || s.x87.ready) && resume) {
+				resume2 = pos;
+				if (s.mxcsr) RV(0,false,0x0FAE,2,&fpu.mxcsr);
+				X87Resume(s.x87);
+				JmpTo(resume);
 			}
-			if ((s.mxcsr_after || s.flags) && after) {
+			if ((s.mxcsr_after || s.flags || s.x87_after.ready) && after) {
 				after2 = pos;
 				if (s.mxcsr_after) RV(0,false,0x0FAE,2,&fpu.mxcsr);
+				X87Resume(s.x87_after);
 				if (s.flags) LoadFlags();
 				JmpTo(after);
 			}
@@ -1444,7 +1931,7 @@ struct Translator : Emitter {
 		for (const Link &l : links) {
 			DynLink * const d = &dc.links[dc.links_used++];
 			Here(l.at);
-			d->at = l.at; d->unlinked = pos; d->next = NULL;
+			d->at = l.at; d->unlinked = pos; d->next = NULL; d->variant = l.variant ? b : NULL;
 			Constant(H14,(uint64_t)(uintptr_t)d);
 			Store(&dyn.link,H14);
 			Constant(HAX,l.target);
@@ -1482,6 +1969,7 @@ struct Translator : Emitter {
 		dc.exit = DynExec(pos);
 		Registers(true);
 		dc.exit_saved = DynExec(pos);
+		X87Leave();
 		GroupImm8(true,0x83,0,HSP,8);
 		for (unsigned int i=sizeof(saved);i-- != 0;) push(0x58,saved[i]);
 		B(0xC3);
@@ -1489,6 +1977,7 @@ struct Translator : Emitter {
 		/* DynSlow(). The return address is that of the DynCall */
 		dc.slow = DynExec(pos);
 		Registers(true);
+		X87Leave();
 		Move(argument0,HAX);
 		RM(0,true,0x8B,argument1,HSP,-1,0,0);
 		GroupImm8(true,0x83,5,HSP,(unsigned int)room);
@@ -1499,6 +1988,23 @@ struct Translator : Emitter {
 		Registers(false);
 		Load(HAX,&dyn.pointer);
 		JmpReg(H14);
+
+		dc.x87_begin = DynExec(pos);
+		RV(0,false,0xD9,7,&dyn.host_cw);			/* FNSTCW */
+		B(0xDB); B(0xE2);					/* FNCLEX */
+		RV(0,false,0xD9,5,&fpu.cw);				/* FLDCW */
+		RV(0,false,0xC6,0,&dyn.x87); B(1);
+		B(0xC3);
+
+		/* the condition codes of the guest to the host */
+		dc.x87_conditions = DynExec(pos);
+		RV(0,false,0xD9,6,dyn.environment);			/* FNSTENV */
+		RV(0,false,0x0FB7,H14,&fpu.sw);
+		RR(0,false,0x81,4,H14); D(0x4700);
+		RV(0,false,0x81,4,dyn.environment + 4); D(~0x4700u);
+		RV(0,false,0x09,H14,dyn.environment + 4);
+		RV(0,false,0xD9,4,dyn.environment);			/* FLDENV */
+		B(0xC3);
 
 		dc.dispatch = DynExec(pos);
 		Load(HAX,&cpu_long.rip);

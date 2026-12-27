@@ -179,6 +179,7 @@ void FPU_F2XM1()
 
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_TRIG(f2xm1);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
@@ -342,14 +343,22 @@ void FPU_FCLEX()
 	fpu.sw.clearExceptions();
 }
 
-void FPU_FCMOV_B  (Bitu dst, Bitu src) { if (TFLG_B)   FPU_FST(src, dst); }
-void FPU_FCMOV_BE (Bitu dst, Bitu src) { if (TFLG_BE)  FPU_FST(src, dst); }
-void FPU_FCMOV_E  (Bitu dst, Bitu src) { if (TFLG_Z)   FPU_FST(src, dst); }
-void FPU_FCMOV_NB (Bitu dst, Bitu src) { if (TFLG_NB)  FPU_FST(src, dst); }
-void FPU_FCMOV_NBE(Bitu dst, Bitu src) { if (TFLG_NBE) FPU_FST(src, dst); }
-void FPU_FCMOV_NE (Bitu dst, Bitu src) { if (TFLG_NZ)  FPU_FST(src, dst); }
-void FPU_FCMOV_NU (Bitu dst, Bitu src) { if (TFLG_NP)  FPU_FST(src, dst); }
-void FPU_FCMOV_U  (Bitu dst, Bitu src) { if (TFLG_P)   FPU_FST(src, dst); }
+// FST clears C1, FCMOVcc does not (checked on a Zen 4)
+static void fpu_ConditionalMove(Bitu src, Bitu dst)
+{
+    const bool c1 = fpu.sw.C1 && fpu.regvalid[src];
+    FPU_FST(src, dst);
+    fpu.sw.C1 = c1;
+}
+
+void FPU_FCMOV_B  (Bitu dst, Bitu src) { if (TFLG_B)   fpu_ConditionalMove(src, dst); }
+void FPU_FCMOV_BE (Bitu dst, Bitu src) { if (TFLG_BE)  fpu_ConditionalMove(src, dst); }
+void FPU_FCMOV_E  (Bitu dst, Bitu src) { if (TFLG_Z)   fpu_ConditionalMove(src, dst); }
+void FPU_FCMOV_NB (Bitu dst, Bitu src) { if (TFLG_NB)  fpu_ConditionalMove(src, dst); }
+void FPU_FCMOV_NBE(Bitu dst, Bitu src) { if (TFLG_NBE) fpu_ConditionalMove(src, dst); }
+void FPU_FCMOV_NE (Bitu dst, Bitu src) { if (TFLG_NZ)  fpu_ConditionalMove(src, dst); }
+void FPU_FCMOV_NU (Bitu dst, Bitu src) { if (TFLG_NP)  fpu_ConditionalMove(src, dst); }
+void FPU_FCMOV_U  (Bitu dst, Bitu src) { if (TFLG_P)   fpu_ConditionalMove(src, dst); }
 
 void FPU_FCOM(int op1, int op2)
 {
@@ -383,6 +392,7 @@ void FPU_FCOS()
 
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_TRIG(fcos);
     fpu_KeepUnchangedConditions(old_sw, true); }
 #else
@@ -559,7 +569,8 @@ void FPU_FLD_F32_EA_V(uint32_t raw)
     val.raw = raw;
     fpu.ea_denormal = IsSubnormal(val);
 #ifdef HAS_LONG_DOUBLE
-	fpu.regs_80[8].v = static_cast<long double>(val.v);
+    if (IsSNaN(val)) float80::convertFrom(fpu.regs_80[8], val); // stays signaling, for the choice between two NaNs
+    else fpu.regs_80[8].v = static_cast<long double>(val.v);
 #else
     fpu.regs[8].v = static_cast<double>(val.v);
     fpu.use80[8] = false;
@@ -594,7 +605,8 @@ void FPU_FLD_F64_EA(PhysPt addr)
     val.raw = mem_readq(addr);
     fpu.ea_denormal = IsSubnormal(val);
 #ifdef HAS_LONG_DOUBLE
-	fpu.regs_80[8].v = static_cast<long double>(val.v);
+    if (IsSNaN(val)) float80::convertFrom(fpu.regs_80[8], val); // stays signaling, for the choice between two NaNs
+    else fpu.regs_80[8].v = static_cast<long double>(val.v);
 #else
     fpu.regs[8].v = val.v;
     fpu.use80[8] = false;
@@ -965,6 +977,7 @@ void FPU_FPATAN()
 
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_WITH_POP(fpatan);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
@@ -1030,6 +1043,7 @@ void FPU_FPTAN()
 #if C_FPU_X86
     const auto output = (TOP - 1) & 7;
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_PTAN();
     fpu_KeepUnchangedConditions(old_sw, true); }
     if (!fpu.sw.C2) fpu_Push(fpu.regs_80[output]);
@@ -1229,6 +1243,7 @@ void FPU_FSIN()
 
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_TRIG(fsin);
     fpu_KeepUnchangedConditions(old_sw, true); }
 #else
@@ -1285,6 +1300,7 @@ void FPU_FSINCOS()
 #if C_FPU_X86
     const auto output = (TOP - 1) & 7;
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_SINCOS();
     fpu_KeepUnchangedConditions(old_sw, true); }
     if (!fpu.sw.C2) fpu_Push(fpu.regs_80[output]);
@@ -1782,18 +1798,14 @@ void FPU_FXAM()
 void FPU_FXCH(int op1, int op2)
 {
     fpu.sw.C1 = 0;
-    std::swap(fpu.regvalid[op1], fpu.regvalid[op2]);
+    // An empty register becomes the default NaN first (checked on a Zen 4)
+    fpu_detail::StackValid(op1);
+    fpu_detail::StackValid(op2);
     std::swap(fpu.regs_80[op1], fpu.regs_80[op2]);
 #ifndef HAS_LONG_DOUBLE
     std::swap(fpu.regs[op1], fpu.regs[op2]);
     std::swap(fpu.use80[op1], fpu.use80[op2]);
 #endif
-    if (!fpu.regvalid[op1] || !fpu.regvalid[op2]) {
-        fpu.sw.IE = 1;
-        fpu.sw.SF = 1;
-        fpu.sw.C1 = 0;
-        if (fpu_detail::CheckException()) return;
-    }
 }
 
 void FPU_FXTRACT()
@@ -1910,6 +1922,7 @@ void FPU_FYL2X()
 
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_FYL2X(fyl2x);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
@@ -1963,6 +1976,7 @@ void FPU_FYL2XP1()
 
 #if C_FPU_X86
     { const uint16_t old_sw = fpu.sw.reg;
+    const FPUD_GuestControlWord cw;
     FPUD_WITH_POP(fyl2xp1);
     fpu_KeepUnchangedConditions(old_sw, false); }
 #else
@@ -2205,9 +2219,11 @@ void FPU_ESC1_Normal(Bitu rm) {
 			FPU_FPREM1();
 			break;
 		case 0x06:	/* FDECSTP */
+			fpu.sw.C1 = 0;
 			TOP = (TOP - 1) & 7;
 			break;
 		case 0x07:	/* FINCSTP */
+			fpu.sw.C1 = 0;
 			TOP = (TOP + 1) & 7;
 			break;
 		default:

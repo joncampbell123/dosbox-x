@@ -203,6 +203,7 @@ uint16_t GetTag()
 
 InputClass ClassifyInput(int op)
 {
+    if (InputIsUnsupported(op)) return InputClass::Unsupported; // also a pseudo-NaN
 #if C_FPU_X86 || defined(HAS_LONG_DOUBLE)
     return Classify(fpu.regs_80[op]);
 #else
@@ -366,6 +367,7 @@ static FPU_Reg_80 PropagatedNaN(int op1, int op2)
 
 bool CheckInputs(int op1, int op2, bool propagate_nan)
 {
+    fpu.sw.C1 = 0; // stays so if nothing is rounded
     const auto op2_valid = StackValid(op2);
     const auto op1_valid = StackValid(op1);
     if (!op1_valid || !op2_valid) return true;
@@ -453,25 +455,28 @@ void CompareToCpuFlags(int op1, int op2, bool ordered)
     SETFLAGBIT(SF, false);
     SETFLAGBIT(AF, false);
 
-    const auto old_c0 = fpu.sw.C0;
-    const auto old_c2 = fpu.sw.C2;
-    const auto old_c3 = fpu.sw.C3;
+    // not auto: that copies the whole status word, and back again below
+    const bool old_c0 = fpu.sw.C0;
+    // Intel's CPUs clear C1, AMD's leave it as it is (checked on a Zen 4)
+    const bool new_c1 = CPU_ArchitectureType == CPU_ARCHTYPE_OPTERON && fpu.sw.C1;
+    const bool old_c2 = fpu.sw.C2;
+    const bool old_c3 = fpu.sw.C3;
 
     if (Compare(op1, op2, ordered)) {
         fpu.sw.C0 = old_c0;
-        fpu.sw.C1 = 0;
+        fpu.sw.C1 = new_c1;
         fpu.sw.C2 = old_c2;
         fpu.sw.C3 = old_c3;
         return;
     }
 
-    const auto compare_c0 = fpu.sw.C0;
-    const auto compare_c2 = fpu.sw.C2;
-    const auto compare_c3 = fpu.sw.C3;
+    const bool compare_c0 = fpu.sw.C0;
+    const bool compare_c2 = fpu.sw.C2;
+    const bool compare_c3 = fpu.sw.C3;
 
-    // FCOMI and FUCOMI leave C0, C2, and C3 unchanged and clear C1.
+    // FCOMI and FUCOMI leave C0, C2, and C3 unchanged.
     fpu.sw.C0 = old_c0;
-    fpu.sw.C1 = 0;
+    fpu.sw.C1 = new_c1;
     fpu.sw.C2 = old_c2;
     fpu.sw.C3 = old_c3;
 

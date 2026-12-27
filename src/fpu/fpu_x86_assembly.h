@@ -8,6 +8,34 @@ static constexpr uint16_t sw_mask = FPUStatusWord::conditionMask;
 static constexpr uint16_t sw_mask = FPUStatusWord::conditionAndExceptionMask;
 #endif
 
+// The transcendental functions round as the guest's control word says. For the time that an object of this exists the
+// host has that control word, with all exceptions masked.
+class FPUD_GuestControlWord {
+public:
+	FPUD_GuestControlWord() {
+		const uint16_t guest = fpu.cw.allMasked();
+		uint16_t host;
+#if defined (_MSC_VER)
+		__asm fnstcw host
+		__asm fldcw guest
+#else
+		__asm__ volatile ("fnstcw %0\n fldcw %1" : "=m" (host) : "m" (guest));
+#endif
+		saved = host;
+	}
+	~FPUD_GuestControlWord() {
+		const uint16_t host = saved;
+#if defined (_MSC_VER)
+		__asm fldcw host
+#else
+		__asm__ volatile ("fldcw %0" : : "m" (host));
+#endif
+	}
+private:
+	FPUD_GuestControlWord(const FPUD_GuestControlWord&);
+	uint16_t saved;
+};
+
 #if defined (_MSC_VER)
 
 #ifdef WEAK_EXCEPTIONS

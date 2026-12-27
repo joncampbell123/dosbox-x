@@ -1,6 +1,6 @@
 ; LONGI.COM, see gen_long.py, which puts the instructions in place of the line with TESTS below.
 ; nasm -dONLY=n: the registers after each run of instruction n instead (20 qwords: RAX to R15 in the order of the CPU, flags,
-; error code and vector, RIP, checksum so far)
+; error code and vector, RIP, checksum so far). -dSTATE as well: FNSAVE's x87 state and six that are 0
 	cpu x64
 	org 100h
 	bits 16
@@ -285,7 +285,10 @@ run1:	mov	ebp,BUF-128			; operands and stack
 	movdqu	xmm %+ i,[xmms+i*16]
 	%assign i i+1
 	%endrep
-.ns:	mov	qword [vec],-1
+.ns:	test	byte [flags],64
+	jz	.nf
+	call	x87_make
+.nf:	mov	qword [vec],-1
 	and	qword [vip],0
 	mov	eax,10h				; for compatibility mode
 	mov	ds,eax
@@ -367,7 +370,10 @@ saved:	mov	[regs+8],rcx
 	movdqu	[xmms+i*16],xmm %+ i
 	%assign i i+1
 	%endrep
-.ns:	mov	eax,[rfl]			; checksum
+.ns:	test	byte [flags],64
+	jz	.nf
+	call	x87_save
+.nf:	mov	eax,[rfl]			; checksum
 	and	eax,[fmask]
 	mov	[rfl],rax
 	test	byte [flags],1
@@ -396,7 +402,12 @@ saved:	mov	[regs+8],rcx
 	lea	rsi,[xmms]
 	mov	ecx,33
 	call	sum
-.nx:	mov	[hash],r8
+.nx:	test	byte [flags],64
+	jz	.nh
+	lea	rsi,[x87s]
+	mov	ecx,14
+	call	sum
+.nh:	mov	[hash],r8
 %ifdef ONLY
 	cmp	dword [num],ONLY
 	jne	.no
@@ -405,7 +416,11 @@ saved:	mov	[regs+8],rcx
 	imul	eax,160
 	lea	rdi,[results]
 	add	rdi,rax
+%ifdef STATE
+	lea	rsi,[x87s]
+%else
 	lea	rsi,[regs]
+%endif
 	mov	ecx,20
 	rep movsq
 .no:
@@ -435,6 +450,148 @@ sum:	lodsq
 	xor	r8,rax
 	dec	ecx
 	jnz	sum
+	ret
+
+; a random state of the x87: with four values and all exceptions masked. With FAULTS other registers can be the empty ones, and
+; some of the time an exception is not masked
+x87_make:
+	lea	rbp,[x87s]
+	xor	eax,eax
+	mov	ecx,14
+.z:	mov	[rbp+rcx*8-8],rax
+	dec	ecx
+	jnz	.z
+	call	rng				; control word
+	mov	ecx,eax
+	and	eax,0f00h			; rounding and precision
+	mov	edx,eax
+	and	edx,300h
+	cmp	edx,100h
+	jne	.pc
+	or	ah,3
+.pc:	or	eax,7fh
+	shr	ecx,16
+	test	cl,7
+	jnz	.cw
+	test	cl,8
+	jz	.dc
+%ifndef FAULTS
+	jmp	.cw
+%endif
+	shr	ecx,4				; one that is not masked
+	and	ecx,3
+	jz	.dc
+	dec	ecx				; not the ones that come after the result: DOSBox-X does not store it then
+	btr	eax,ecx
+	jmp	.cw
+.dc:	mov	eax,37fh
+.cw:	mov	[rbp],eax
+	call	rng				; status word: TOP, condition codes, no exceptions or the inexact one
+	and	eax,7f00h
+	mov	ecx,eax
+	test	ah,1
+	jz	.pe
+	bt	dword [rbp],5
+	jnc	.pe
+	or	al,20h
+.pe:	mov	[rbp+4],eax
+	shr	ecx,11
+	and	ecx,7
+	mov	ebx,0ff00h			; the tags
+	call	rng
+%ifndef FAULTS
+	jmp	.tg
+%endif
+	test	al,7
+	jnz	.tg
+	shr	rax,8
+	movzx	ebx,ax
+	mov	edx,ebx				; only valid or empty
+	and	edx,5555h
+	add	edx,edx
+	and	ebx,0aaaah
+	and	ebx,edx
+	mov	edx,ebx
+	shr	edx,1
+	or	ebx,edx
+.tg:	add	ecx,ecx
+	rol	bx,cl
+	mov	[rbp+8],ebx
+	lea	rbp,[x87s+28]
+	mov	ebx,8
+.v:	call	rng				; the values
+	mov	ecx,eax
+	and	ecx,15
+	shr	rax,8
+	mov	edx,eax
+	and	edx,31
+	add	edx,3fffh-8			; the exponent
+	shr	eax,8
+	and	eax,8000h
+	or	edx,eax				; the sign
+	push	rdx
+	call	rng
+	pop	rdx
+	cmp	ecx,2
+	jb	.zero
+	je	.inf
+	cmp	ecx,4
+	jb	.nan
+	je	.den
+	cmp	ecx,8
+	jae	.nr
+	and	eax,3				; a small number, often an integer
+	ror	rax,2
+	jmp	.nr
+.nan:	or	edx,7fffh			; or another one that is invalid
+	jmp	.st
+.zero:	xor	eax,eax
+	and	edx,8000h
+	jmp	.st
+.inf:	xor	eax,eax
+	or	edx,7fffh
+.nr:	bts	rax,63
+	jmp	.st
+.den:	shr	rax,3
+	and	edx,8001h
+.st:	mov	[rbp],rax
+	mov	[rbp+8],dx
+	add	rbp,10
+	dec	ebx
+	jnz	.v
+	lea	rbp,[regs]
+	frstor	[x87s]
+	ret
+; the state after it. Registers that are empty do not count
+x87_save:
+	fnsave	[x87s]
+	lea	rdx,[x87s]
+%ifndef POINTERS
+	xor	eax,eax				; the last instruction and operand: core=kvm has what the host stores
+	mov	[rdx+12],rax
+	mov	[rdx+20],rax
+%endif
+	and	word [rdx+2],0			; DOSBox-X does not set these reserved words
+	and	word [rdx+6],0
+	and	word [rdx+10],0
+	mov	ecx,[rdx+4]
+	shr	ecx,11
+	and	ecx,7
+	add	ecx,ecx
+	mov	ebx,[rdx+8]
+	ror	bx,cl
+	mov	ecx,8
+	add	rdx,28
+.r:	mov	eax,ebx
+	and	eax,3
+	cmp	eax,3
+	jne	.u
+	and	qword [rdx],0
+	and	word [rdx+8],0
+.u:	shr	ebx,2
+	add	rdx,10
+	dec	ecx
+	jnz	.r
 	ret
 
 rng:	mov	rax,[seed]
@@ -638,6 +795,7 @@ vip	resq 1
 hash	resq 1
 seed	resq 1
 tpos	resq 1
+x87s	resq 20
 num	resd 1
 runs	resd 1
 fmask	resd 1
