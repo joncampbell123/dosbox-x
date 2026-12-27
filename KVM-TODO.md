@@ -916,6 +916,12 @@ throttles the guest by duty cycle.
 31. **OS/2** once the floppy controller emulation is complete.
 32. **The other open issues above.**
 
+- [ ] Loading a save state while a DOS program waits in Open Watcom's delay() fails in most runs (2026-12-27): the program
+  ends at once without an error, or does not come back to the DOS prompt afterwards ("Illegal Unhandled Interrupt Called
+  8" in the log of one run). 4 of 6 runs with core=kvm, sbtype=none, cycles=20000, saved and loaded with BREAK, SAVESTATE
+  or LOADSTATE, RUN over mcp_server, in the same process and in a new one. None of 2 with core=normal. The program makes
+  about 100000 callbacks a second, so the state is probably saved or loaded in the middle of one (not checked).
+  `src/tools/pastest/pastest.py --savestate --core kvm` shows it too.
 - [ ] Windows 98, seen on 2026-12-22 (settled image, cycles=max):
   - Once "E_Exit: BIOS error: POST function called while in protected/vm86
     mode" during the start after a PIIX4 PCI to ISA bridge had been installed.
