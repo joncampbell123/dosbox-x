@@ -39,6 +39,8 @@ bool InputIsInfinity(int op);
 bool InputIsNegative(int op);
 bool InputIsNaN(int op);
 bool InputIsZero(int op);
+// FPREM and FPREM1 have nothing to calculate
+bool RemainderIsDividend(int dividend, int divisor);
 bool CheckInputDenormals(int op);
 bool CheckInputDenormals(int op1, int op2);
 bool CheckInputs(int op);
@@ -56,6 +58,10 @@ void CompareToCpuFlags(int op1, int op2, bool ordered);
 
 // what CheckException does when an exception is unmasked: ES, B, the IRQ; returns true
 bool RaiseUnmaskedException();
+// The last store of a float or integer to memory that raised something stopped at it: nothing is written, and nothing popped
+extern bool store_stopped;
+// For these stores: raises what the conversion found. true: an exception that is not masked stops it. Precision does not
+bool StoreStops(unsigned int exceptions);
 // an unmasked exception flag is set: ES, B and the FPU IRQ (without CR0.NE); true then
 inline bool CheckException()
 {

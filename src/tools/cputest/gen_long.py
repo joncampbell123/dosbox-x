@@ -418,7 +418,8 @@ longc = tests
 
 # LONGX.COM: sequences of x87 instructions with some integer ones, a third of them in 32-bit code. There are four values in the
 # x87 at the start, and all exceptions are masked. With --faults some are not, and some instructions
-# find an empty register or a full stack: DOSBox-X does not do all of that as the CPU does
+# find an empty register or a full stack: DOSBox-X does not do all of that as the CPU does. LONGU.COM has the same
+# sequences, and some of the exceptions that come after the calculation are not masked: overflow, underflow and precision
 faults = "--faults" in sys.argv
 def x87(compat):
     N = N32[:8] if compat else N64
@@ -481,11 +482,12 @@ longx = tests
 
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "long_run.inc")).read()
-for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs), ("longc", longc), ("longx", longx)):
+for name, tests in (("longi", longi), ("long3d", dnow), ("longs", longs), ("longc", longc), ("longx", longx), ("longu", longx)):
     lines = []
     for k, (text, undef, flags, a, s) in enumerate(tests):
         lines.append("; %d: %s" % (k, "; ".join(text.split("\n\t")).replace("\n", " ")))
         lines.append("\tdb .e%d-.s%d,%d\n\tdw %d,%d,%d\n\tbits %d\n.s%d:\t%s\n.e%d:" % (k, k, flags, undef, a, s, 32 if flags & COMPAT else 64, k, text, k))
     head = "COUNT\tequ %d\n" % len(tests)
-    open(os.path.join(out, name + ".asm"), "w").write(("%define DNOW\n" if name == "long3d" else "%define FAULTS\n" if name == "longx" and faults else "") + src.replace("%TESTS%", "%s\ntable:\n%s" % (head, "\n".join(lines))))
+    open(os.path.join(out, name + ".asm"), "w").write(("%define DNOW\n" if name == "long3d" else "%define FAULTS\n" if name == "longx" and faults else
+        "%define UNMASKED\n" if name == "longu" else "") + src.replace("%TESTS%", "%s\ntable:\n%s" % (head, "\n".join(lines))))
     print(len(tests), "instructions in", name)

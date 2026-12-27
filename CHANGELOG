@@ -441,6 +441,11 @@ Next version:
     denormal flags; FXCH with an empty register gives a NaN; FIST and
     FISTP of numbers just below the smallest integer round to it; and C1
     is right after some more instructions, all like a real CPU.
+  - [AI] FPU emulation: with an overflow, underflow or precision
+    exception that is not masked, the result is stored and the register
+    stack popped as a real CPU does it (for overflow and underflow with
+    another exponent), and a store to memory is left out for overflow
+    and underflow.
   - [AI] core=kvm: a guest was very slow or hung after loading a save
     state that was made with a dynamic core.
   - [AI] Pro AudioSpectrum: the built-in DOS driver has the volume keys

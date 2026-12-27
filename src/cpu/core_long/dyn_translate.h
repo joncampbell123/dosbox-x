@@ -326,6 +326,7 @@ struct Translator : Emitter {
 			DynInsn &i = insns[count];
 			if (!DecodeOne(i,host + offset,0x1000u - offset,(rip & ~(uint64_t)0xFFFu) + offset)) break;
 			count++;
+			if (!(mode & DYN_X87) && ((i.op >= 0xD8 && i.op <= 0xDF) || i.op == 0x9B)) i.reads = DF_ALL; /* for the handler of an #MF */
 			if (i.op == 0xD9 && i.mod != 3 && (i.reg & 7u) == 5u && !(mode & DYN_X87)) i.end = true; /* FLDCW */
 			if (i.end) break;
 			offset += i.len;

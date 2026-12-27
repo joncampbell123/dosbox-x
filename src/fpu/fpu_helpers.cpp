@@ -125,14 +125,32 @@ void CalculatePartialRemainder(T& dividend, T divisor, RemainderMode mode)
 
 } // namespace
 
+bool store_stopped = false;
+
 bool RaiseUnmaskedException()
 {
+    store_stopped = false;
     fpu.sw.ES = true;
     fpu.sw.B = true;
 
     if (!(cpu.cr0 & CR0_NUMERICERROR)) PIC_ActivateIRQ(fpu_irq);
 
     return true;
+}
+
+bool StoreStops(unsigned int exceptions)
+{
+    if (!exceptions) return false;
+
+    const bool stops = (exceptions & ~fpu.cw.reg & (FPU_EX_INVALID | FPU_EX_OVERFLOW | FPU_EX_UNDERFLOW)) != 0;
+    if (stops) { // nothing is rounded then
+        exceptions &= ~static_cast<unsigned int>(FPU_EX_PRECISION);
+        fpu.sw.C1 = 0;
+    }
+    FPU_SetException(static_cast<uint16_t>(exceptions));
+    (void)CheckException();
+    store_stopped = stops;
+    return store_stopped;
 }
 
 bool IsRealMode()
@@ -281,6 +299,15 @@ bool InputIsZero(int op)
 #else
     return fpu.use80[op] ? IsZero(fpu.regs_80[op]) : IsZero(fpu.regs[op]);
 #endif
+}
+
+bool RemainderIsDividend(int dividend, int divisor)
+{
+    if (InputIsZero(dividend)) return true;
+#if C_FPU_X86
+    if (InputIsSubnormal(dividend)) return false; // an underflow if that is not masked
+#endif
+    return InputIsInfinity(divisor);
 }
 
 bool CheckInputDenormals(int op)

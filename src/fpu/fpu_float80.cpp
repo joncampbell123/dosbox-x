@@ -243,7 +243,8 @@ IEEEConversionResult convertToIEEE(const FPU_Reg_80& val, const IEEEFormat& form
     // x87 detects tininess before rounding, so an inexact value in the
     // subnormal range raises underflow even when rounding produces the
     // minimum normal value.
-    if (conversion.exceptions & FPU_EX_PRECISION)
+    // If underflow is not masked, also an exact one raises it.
+    if ((conversion.exceptions & FPU_EX_PRECISION) || !(fpu.cw.reg & FPU_EX_UNDERFLOW))
         conversion.exceptions |= FPU_EX_UNDERFLOW;
     if (fraction == (1ULL << format.fraction_bits)) {
         set_result(1, 0);

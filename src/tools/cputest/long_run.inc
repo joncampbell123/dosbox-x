@@ -453,7 +453,8 @@ sum:	lodsq
 	ret
 
 ; a random state of the x87: with four values and all exceptions masked. With FAULTS other registers can be the empty ones, and
-; some of the time an exception is not masked
+; some of the time an exception is not masked. With UNMASKED it is some of overflow, underflow and precision that are not, and
+; the values are near the limits of the formats more often
 x87_make:
 	lea	rbp,[x87s]
 	xor	eax,eax
@@ -470,6 +471,12 @@ x87_make:
 	jne	.pc
 	or	ah,3
 .pc:	or	eax,7fh
+%ifdef UNMASKED
+	shr	ecx,16
+	and	ecx,38h
+	xor	eax,ecx
+	jmp	.cw
+%endif
 	shr	ecx,16
 	test	cl,7
 	jnz	.cw
@@ -526,6 +533,13 @@ x87_make:
 	mov	edx,eax
 	and	edx,31
 	add	edx,3fffh-8			; the exponent
+%ifdef UNMASKED
+	mov	r8,rax
+	shr	r8,40
+	and	r8d,15
+	lea	r9,[.exp]
+	add	edx,[r9+r8*4]
+%endif
 	shr	eax,8
 	and	eax,8000h
 	or	edx,eax				; the sign
@@ -562,6 +576,10 @@ x87_make:
 	lea	rbp,[regs]
 	frstor	[x87s]
 	ret
+%ifdef UNMASKED
+	align	4
+.exp:	dd	0,0,0,0,0,0,-3ff6h,-3ff6h,-3fd0h,3fe0h,3fe0h,3fc0h,-126,126,-1022,1022
+%endif
 ; the state after it. Registers that are empty do not count
 x87_save:
 	fnsave	[x87s]

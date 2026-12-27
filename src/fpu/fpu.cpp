@@ -297,10 +297,7 @@ void FPU_FBST(PhysPt addr)
     }
 
     fpu.sw.C1 = rounded_up;
-    if (exceptions) {
-        FPU_SetException(exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(exceptions)) return;
 
     if (exceptions & FPU_EX_INVALID) {
         // Packed-BCD integer indefinite: 00 00 00 00 00 00 C0 00 FF FF.
@@ -996,6 +993,7 @@ void FPU_FPATAN()
     fpu.regs[STV(1)].v = std::atan2(y, x);
   #endif
     fpu_detail::SetStatusFromHostExceptions();
+    (void)fpu_detail::CheckException(); // FPU_FPOP() needs it
     FPU_FPOP();
 #endif
 
@@ -1005,7 +1003,11 @@ void FPU_FPATAN()
 void FPU_FPOP()
 {
 	// FPU_NumericExceptionPending without the call when CR0.NE is clear (the usual case)
-	if ((cpu.cr0 & CR0_NUMERICERROR) && FPU_NumericExceptionPending()) return;
+	if ((cpu.cr0 & CR0_NUMERICERROR) && FPU_NumericExceptionPending()) {
+		// It is from this instruction, others do not get here. Invalid, denormal and zero divide come before the
+		// calculation: nothing has changed then. After the other ones the result is there, except in memory.
+		if ((fpu.sw.reg & ~fpu.cw.reg & (FPU_EX_INVALID | FPU_EX_DENORMAL | FPU_EX_ZERODIVIDE)) || fpu_detail::store_stopped) return;
+	}
 
     fpu_detail::StackValid(TOP);
 	fpu.regvalid[TOP] = false;
@@ -1092,7 +1094,7 @@ void FPU_FPREM()
 
     if (fpu_detail::CheckInputDenormals(TOP, STV(1))) return;
 
-    if (fpu_detail::InputIsZero(TOP) || fpu_detail::InputIsInfinity(STV(1))) {
+    if (fpu_detail::RemainderIsDividend(TOP, STV(1))) {
         fpu.sw.C0 = 0;
         fpu.sw.C1 = 0;
         fpu.sw.C3 = 0;
@@ -1133,7 +1135,7 @@ void FPU_FPREM1()
 
     if (fpu_detail::CheckInputDenormals(TOP, STV(1))) return;
 
-    if (fpu_detail::InputIsZero(TOP) || fpu_detail::InputIsInfinity(STV(1))) {
+    if (fpu_detail::RemainderIsDividend(TOP, STV(1))) {
         fpu.sw.C0 = 0;
         fpu.sw.C1 = 0;
         fpu.sw.C3 = 0;
@@ -1471,8 +1473,7 @@ void FPU_FST_F32(PhysPt addr)
             r.v = f;
             fpu.sw.C1 = std::fabs(static_cast<double>(f)) > std::fabs(d);
             if (static_cast<double>(f) != d) {
-                FPU_SetException(FPU_EX_PRECISION);
-                if (fpu_detail::CheckException()) return;
+                if (fpu_detail::StoreStops(FPU_EX_PRECISION)) return;
             }
             mem_writed(addr, r.raw);
             return;
@@ -1502,10 +1503,7 @@ void FPU_FST_F32(PhysPt addr)
 
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writed(addr, result.raw);
 }
@@ -1531,10 +1529,7 @@ void FPU_FST_F64(PhysPt addr)
 
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writeq(addr, result.raw);
 }
@@ -1554,10 +1549,7 @@ void FPU_FST_I16(PhysPt addr)
     const auto conversion = float80::convertToI16(value);
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writew(addr, static_cast<uint16_t>(conversion.value));
 }
@@ -1573,10 +1565,7 @@ void FPU_FISTTP_I16(PhysPt addr)
     const auto conversion = float80::convertToI16Truncate(value);
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writew(addr, static_cast<uint16_t>(conversion.value));
     FPU_FPOP();
@@ -1590,10 +1579,7 @@ void FPU_FST_I32(PhysPt addr)
     const auto conversion = float80::convertToI32(value);
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writed(addr, static_cast<uint32_t>(conversion.value));
 }
@@ -1607,10 +1593,7 @@ void FPU_FISTTP_I32(PhysPt addr)
     const auto conversion = float80::convertToI32Truncate(value);
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writed(addr, static_cast<uint32_t>(conversion.value));
     FPU_FPOP();
@@ -1624,10 +1607,7 @@ void FPU_FST_I64(PhysPt addr)
     const auto conversion = float80::convertToI64(value);
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writeq(addr, static_cast<uint64_t>(conversion.value));
 }
@@ -1641,10 +1621,7 @@ void FPU_FISTTP_I64(PhysPt addr)
     const auto conversion = float80::convertToI64Truncate(value);
     fpu.sw.C1 = conversion.rounded_up;
 
-    if (conversion.exceptions) {
-        FPU_SetException(conversion.exceptions);
-        if (fpu_detail::CheckException()) return;
-    }
+    if (fpu_detail::StoreStops(conversion.exceptions)) return;
 
     mem_writeq(addr, static_cast<uint64_t>(conversion.value));
     FPU_FPOP();
@@ -1945,6 +1922,7 @@ void FPU_FYL2X()
     fpu.regs[y].v = multiplier * logarithm;
   #endif
     fpu_detail::SetStatusFromHostExceptions();
+    (void)fpu_detail::CheckException(); // FPU_FPOP() needs it
     FPU_FPOP();
 #endif
 
@@ -1995,6 +1973,7 @@ void FPU_FYL2XP1()
     fpu.regs[y].v = multiplier * std::log1p(input) / std::log(2.0);
   #endif
     fpu_detail::SetStatusFromHostExceptions();
+    (void)fpu_detail::CheckException(); // FPU_FPOP() needs it
     FPU_FPOP();
 #endif
 
