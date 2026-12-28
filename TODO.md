@@ -1427,7 +1427,9 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   state, FNCLEX left SF set (only the dynamic_x86 core that uses the host FPU was right). Checked with KVM: MMXSTATE.
 - [ ] Not NEON yet: HADDPS, ADDSUBPS, ROUNDPS. Programs that clear the exception flags of MXCSR often use the C++ code until
   the next inexact result.
-- [ ] RCPPS and RSQRTPS on x86 hosts are still calls with a table; the same computation would work there with SSE2.
+- [x] RCPPS, RCPSS, RSQRTPS and RSQRTSS in sse_fp.cpp are computed with the host too (h_rcp), 2026-12-27; f_rcp has the
+  special cases. Zen 4, dynamic_x86: RCPPS 16.1 -> 7.1 ns, RSQRTPS 16.9 -> 7.3, RCPSS 11.0 -> 7.1, RSQRTSS 10.7 -> 7.0.
+  ssefptest compares all intervals, exponents and signs.
 
 # KVM core (core=kvm) speed
 
