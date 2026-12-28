@@ -1862,8 +1862,8 @@ resource template checksums were wrong, no \_S5 and no power-off, the SCI was
 never released, TMR_STS came half as often as it should, no byte accesses to
 the PM1 registers, and the PM timer returned more than 24 bits.
 
-- [ ] The SCI has IRQ 9 alone: another device on IRQ 9 lowers or raises the line
-  without regard to it. Sharing needs a line state per source in the PIC.
+- [x] The SCI shares its IRQ with PCI devices: a line state per source in the
+  PIC (`PIC_SetIRQLine()`, pic.h).
 - [ ] GBL_RLS is only logged; the global lock and GBL_STS are not emulated.
 - [x] INT 15h E820h reports the ACPI region. All of it is type 4 (NVS), also
   the tables: they are in memory of their own, not in RAM that the guest
@@ -1871,8 +1871,17 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 - [x] The GPE0 block (82Ch) has events for the keyboard (3) and the mouse (4) as
   wake-up devices. It must exist in any case: ACPI.SYS of Windows 98 allocates
   0 bytes for its event table without one and crashes in the VMM.
-- [ ] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
-  reserved size` are never read. Implement or remove them.
+- [x] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
+  reserved size` were never read, 2026-12-27. Checked with
+  `src/tools/acpitest/acpitest.py` (normal, dynamic_x86, dynamic_rec, KVM) and
+  Linux. The states have the I/O base at the end, states of older versions
+  are taken as 820h. A Windows 98 installed without ACPI starts with them.
+  Not tested: Windows installed with ACPI (needs a new installation). The
+  Windows 2000 in ~/emu/win2k_vm was installed without ACPI and stops with
+  7Bh when it is on, whatever the settings and also with `bios
+  date=01/01/92` (the same before this change). With `acpi=off` it starts.
+- [ ] The debug ports (`ACPI_DEBUG_IO`, 840h) are in the DSDT, but the I/O
+  callout has only 32 ports from the base on: nothing is logged.
 - [x] A state of DOSBox-X's own DOS loads after another system was booted (2026-12-27): load() asks its questions, resets
   the machine, and the first shell loads the state at its prompt instead of running AUTOEXEC.BAT (`after_reset` in
   savestates.cpp). That needs the callbacks and DOS_GetMemory() blocks of the new DOS where a fresh start has them:
