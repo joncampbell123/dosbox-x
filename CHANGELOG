@@ -69,6 +69,8 @@ Next version:
   - [AI] IDE CD-ROM: MODE SENSE, READ TOC and others no longer fail with
     the error of an earlier command if the program did not ask for it
     with REQUEST SENSE.
+  - [AI] DOSBox-X can be compiled without SDL_net again, as the HX-DOS
+    version is.
   - [AI] IDE: int13fakev86io is on by default, so that Windows 95/98/ME
     find their hard disk with their own 32-bit disk driver. Without it
     the first IDE controller had an error (code 10) in the Device
