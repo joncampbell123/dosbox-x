@@ -3352,6 +3352,13 @@ controllers without registers.
   and "Unmount" are a medium change for the guest now; SATA had reported another
   drive, the others nothing. Test: `src/tools/atapitest/cdswap.py`, also in
   `ahcitest` and `usbtest`; the menu was checked by hand.
+- [x] Windows threw the new disc out when the disc was changed while it had the
+  tray locked ("Swap disk", new image, also with a drive letter), 2026-12-28: it
+  answers our EjectRequest event with START STOP UNIT (eject), which emptied the
+  drive. That eject is for the old disc now (`swapped_locked_at` in ide.cpp, up to
+  10 s after the change). Checked with Windows 98 on core=kvm: new image, swap with
+  and without a drive letter, unmount and a new image; `cdswap.py`. Not checked:
+  Windows 2000 and XP.
 - [x] type=aha1520pnp: ISA Plug & Play AHA-152x (ADP1522), Windows 98 finds and
   installs it. It installs the driver early in the start, when an IDE CD-ROM
   has no drive letter yet: the files of the Windows 98 CD have to be on a hard
