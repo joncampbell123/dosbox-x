@@ -41,7 +41,11 @@ struct MediaNeon {
 	bool high = false;		// store: the upper quadword
 	bool keep_exponent = false;	// MMX: don't write bits 64-79 of the x87 register
 	bool scalar = false;		// only the lowest element (size bytes) of the registers is read and written
-	bool rounds = false;		// the result can be inexact: check MXCSR
+	enum { EXACT, NEAREST, TRUNCATE } rounds = EXACT;	// the result can be inexact: check MXCSR. TRUNCATE: whatever it says about rounding
+	bool narrow = false;		// load only size bytes if the r/m operand is a register, the rest is zero
+	unsigned int out = 0;		// bytes of the result to write, 0: as many as are read
+	enum { VECTOR, TO_INT, TO_FLAGS } dest = VECTOR;	// TO_INT: convert v1 to a general register, TO_FLAGS: compare v0 with v1
+	bool dbl = false;		// for these two
 	unsigned int bad = 0;		// a vector register that has to be zero (its lowest element if scalar), 0: none
 
 	void add(const uint32_t op) {
@@ -184,7 +188,7 @@ static bool media_neon_arith(MediaNeon &p,const uint8_t op,const uint8_t imm,con
 	p.size = p.scalar ? (dbl ? 8 : 4) : 16;
 	p.align = !p.scalar;
 	p.load_g = !root;
-	p.rounds = !compare;
+	p.rounds = compare ? MediaNeon::EXACT : MediaNeon::NEAREST;
 	p.result = R;
 	p.bad = BAD;
 
@@ -257,6 +261,142 @@ static bool media_neon_arith(MediaNeon &p,const uint8_t op,const uint8_t imm,con
 		p.add(NEON3(vorr,BAD,BAD,T));
 	}
 	return true;
+}
+
+/* The conversions, COMISS and UCOMISS, as h_to_int, h_from_int, h_convert and h_comis in sse_fp.cpp. What x86 does in
+ * another way than NEON goes to the C++ code: NaN, numbers that don't fit into an integer (80000000h and IE on x86) and
+ * denormal operands or results. Denormals converted to an integer are only inexact. */
+static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int prefix) {
+	enum { A = 0,B = 1,R = 2,ONES = 3,SMALL = 4,BAD = 5,T = 6,U = 7,ZERO = 16,LIMIT = 17 };
+	const uint32_t vorr = 0x4ea01c00u,vorn = 0x4ee01c00u;
+	const bool none = prefix == MP_NONE,p66 = prefix == MP_66,f2 = prefix == MP_F2,f3 = prefix == MP_F3;
+
+	// ONES, and SMALL: 2 * the smallest normal number - 1
+	const auto constants = [&p](const bool dbl) {
+		p.add(0x4f07e7e0u | ONES);						// movi v.16b, #255
+		p.add((dbl ? 0x6f750400u : 0x6f380400u) | (ONES << 5) | SMALL);		// ushr
+	};
+	// to = 2 * |from| - 1
+	const auto twice = [&p](const bool dbl,const unsigned int to,const unsigned int from) {
+		p.add((dbl ? 0x4f415400u : 0x4f215400u) | (from << 5) | to);		// shl #1
+		p.add(NEON3(dbl ? 0x4ee08400u : 0x4ea08400u,to,to,ONES));		// add
+	};
+
+	p.result = R;
+	switch (op) {
+		case 0x2A:								// CVTSI2SS, CVTSI2SD (not the forms with an MMX register)
+			if (none || p66) return false;
+			p.size = 4;
+			p.general = true;
+			if (f3) {
+				p.out = 4;
+				p.rounds = MediaNeon::NEAREST;
+				p.add(0x5e21d800u | (B << 5) | R);				// scvtf s, s
+			}
+			else {
+				p.out = 8;
+				p.add(0x0f20a400u | (B << 5) | R);				// sshll v.2d, v.2s, #0
+				p.add(0x4e61d800u | (R << 5) | R);				// scvtf v.2d
+			}
+			return true;
+		case 0x2C:case 0x2D:							// CVTTSS2SI, CVTSS2SI and SD
+			if (none || p66) return false;
+			p.dbl = f2;
+			p.size = f2 ? 8 : 4;
+			p.narrow = true;
+			p.dest = MediaNeon::TO_INT;
+			p.rounds = op == 0x2C ? MediaNeon::TRUNCATE : MediaNeon::NEAREST;
+			return true;
+		case 0x2E:case 0x2F:							// UCOMISS, COMISS and SD
+			if (f2 || f3) return false;
+			p.dbl = p66;
+			p.size = p66 ? 8 : 4;
+			p.scalar = true;
+			p.load_g = true;
+			p.dest = MediaNeon::TO_FLAGS;
+			p.bad = BAD;
+			constants(p66);
+			twice(p66,T,A);
+			twice(p66,U,B);
+			p.add(NEON3(p66 ? 0x6ee03400u : 0x6ea03400u,T,SMALL,T));	// cmhi
+			p.add(NEON3(p66 ? 0x6ee03400u : 0x6ea03400u,U,SMALL,U));
+			p.add(NEON3(vorr,BAD,T,U));
+			return true;
+		case 0x5A:
+			p.bad = BAD;
+			constants(false);
+			if (none || f3) {						// CVTPS2PD, CVTSS2SD
+				p.size = none ? 8 : 4;
+				p.out = none ? 16 : 8;
+				p.narrow = true;
+				p.add(0x0e617800u | (B << 5) | R);				// fcvtl v.2d, v.2s
+				twice(false,T,B);
+				p.add(NEON3(0x6ea03400,T,SMALL,T));				// cmhi: a denormal operand
+				p.add(NEON3(0x4ea0d400,BAD,B,B));				// fsub: infinite or a NaN
+				p.add(NEON3(vorr,BAD,BAD,T));
+				return true;
+			}
+			// CVTPD2PS, CVTSD2SS: the upper elements of the result are zero
+			p.size = p66 ? 16 : 8;
+			p.out = p66 ? 16 : 4;
+			p.align = p66;
+			p.narrow = true;
+			p.rounds = MediaNeon::NEAREST;
+			p.add(0x0e616800u | (B << 5) | R);					// fcvtn v.2s, v.2d
+			p.add(0x4ee0d800u | (B << 5) | ZERO);				// fcmeq v.2d, #0.0
+			p.add(0x0ea12800u | (ZERO << 5) | ZERO);				// xtn v.2s, v.2d
+			p.add(NEON3(0x6ea08400,LIMIT,SMALL,ONES));				// sub
+			p.add(0x4f215400u | (R << 5) | T);					// shl #1: 0 has to stay 0 here
+			p.add(NEON3(vorr,T,T,ZERO));
+			p.add(NEON3(0x2ea03c00,T,LIMIT,T));					// cmhs v.2s: up to the smallest normal number
+			p.add(NEON3(0x4ea0d400,BAD,R,R));					// fsub: infinite or a NaN
+			p.add(NEON3(vorr,BAD,BAD,T));
+			return true;
+		case 0x5B:
+			if (f2) return false;
+			p.size = 16;
+			p.align = true;
+			if (none) {							// CVTDQ2PS
+				p.rounds = MediaNeon::NEAREST;
+				p.add(0x4e21d800u | (B << 5) | R);				// scvtf v.4s
+				return true;
+			}
+			p.bad = BAD;							// CVTPS2DQ, CVTTPS2DQ
+			p.rounds = f3 ? MediaNeon::TRUNCATE : MediaNeon::NEAREST;
+			p.add((f3 ? 0x4ea1b800u : 0x4e21a800u) | (B << 5) | R);		// fcvtzs, fcvtns v.4s
+			p.add(0x4f046400u | T);						// movi v.4s, #0x80, lsl #24
+			p.add(0x6f046400u | U);						// mvni: 7FFFFFFFh
+			p.add(NEON3(0x6ea08c00,T,T,R));					// cmeq: too large
+			p.add(NEON3(0x6ea08c00,U,U,R));
+			p.add(NEON3(vorr,BAD,T,U));
+			p.add(NEON3(0x4e20e400,T,B,B));					// fcmeq: a NaN
+			p.add(NEON3(vorn,BAD,BAD,T));
+			return true;
+		case 0xE6:
+			if (none) return false;
+			if (f3) {							// CVTDQ2PD
+				p.size = 8;
+				p.out = 16;
+				p.narrow = true;
+				p.add(0x0f20a400u | (B << 5) | R);				// sshll v.2d, v.2s, #0
+				p.add(0x4e61d800u | (R << 5) | R);				// scvtf v.2d
+				return true;
+			}
+			p.size = 16;							// CVTPD2DQ, CVTTPD2DQ
+			p.align = true;
+			p.bad = BAD;
+			p.rounds = p66 ? MediaNeon::TRUNCATE : MediaNeon::NEAREST;
+			p.add((p66 ? 0x4ee1b800u : 0x4e61a800u) | (B << 5) | U);		// fcvtzs, fcvtns v.2d
+			p.add(0x0ea12800u | (U << 5) | R);					// xtn v.2s, v.2d: the upper half is zero
+			p.add(0x0f20a400u | (R << 5) | T);					// sshll v.2d, v.2s, #0
+			p.add(NEON3(0x6ee08c00,T,T,U));					// cmeq v.2d: does it fit?
+			p.add(NEON3(0x4e60e400,U,B,B));					// fcmeq v.2d: a NaN
+			p.add(NEON3(0x4e201c00,T,T,U));					// and
+			p.add(0x6e205800u | (T << 5) | BAD);				// mvn
+			return true;
+		default:
+			return false;
+	}
 }
 
 // What to do for this instruction. False: call the C++ code
@@ -363,12 +503,16 @@ static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t im
 			return true;
 		case 0x51:case 0x58:case 0x59:case 0x5C:case 0x5D:case 0x5E:case 0x5F:case 0xC2:	// ADDPS, ADDPD, ADDSS, ADDSD ...
 			return media_neon_arith(p,op,imm,prefix);
+		case 0x2A:case 0x2C:case 0x2D:case 0x2E:case 0x2F:			// CVTSI2SS, CVTTSS2SI, CVTSS2SI, UCOMISS, COMISS and SD
+			return media_neon_convert(p,op,prefix);
 		default:
 			break;
 	}
 
-	// from here on SSE2, and without a prefix it is another instruction
-	if (none || !CPU_HasSSE2()) return false;
+	// from here on SSE2
+	if (!CPU_HasSSE2()) return false;
+	if (op == 0x5A || op == 0x5B || op == 0xE6) return media_neon_convert(p,op,prefix);
+	if (none) return false;							// another instruction
 	switch (op) {
 		case 0x6E:								// MOVD xmm, r/m32
 			if (!p66) return false;
@@ -486,7 +630,8 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 	if (p.rounds) {
 		gen_fpu_ldst(true,temp1,&fpu.mxcsr,4);
 		cache_addd( 0x52140000 + temp1 + (temp1 << 5) );			// eor w10, w10, #0x1000: PE is masked
-		cache_addd( 0x7214081f + (temp1 << 5) );				// tst w10, #0x7000: and rounding to nearest
+		if (p.rounds == MediaNeon::NEAREST) cache_addd( 0x7214081f + (temp1 << 5) );	// tst w10, #0x7000: and rounding to nearest
+		else cache_addd( 0x7214001f + (temp1 << 5) );				// tst w10, #0x1000
 		gen_im_jcc(fix,B_COND(DRC_CC_NE));
 		gen_im_jcc(fix,TBZ(temp1,5));						// the flag PE
 	}
@@ -516,7 +661,7 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 			cache_addd( 0x1e270000 + (temp1 << 5) + 1 );			// fmov s1, w10: the rest is 0
 		}
 	}
-	else if (!p.store) gen_fpu_ldst(true,DRC_V(1),reg_ptr(e),(p.result == 1 || p.scalar) ? p.size : full);
+	else if (!p.store) gen_fpu_ldst(true,DRC_V(1),reg_ptr(e),(p.result == 1 || p.scalar || p.narrow) ? p.size : full);
 
 	if (!p.store) {
 		const unsigned int width = p.scalar ? p.size : full;
@@ -534,7 +679,32 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 			}
 		}
 		const unsigned int d = p.to_e ? e : g;
-		gen_fpu_ldst(false,DRC_V(p.result),reg_ptr(d),width);
+		if (p.dest == MediaNeon::VECTOR) gen_fpu_ldst(false,DRC_V(p.result),reg_ptr(d),p.out ? p.out : width);
+		else {
+			const uint32_t sz = p.dbl ? 0x00400000u : 0u;
+			if (p.dest == MediaNeon::TO_INT) {
+				cache_addd( 0x1e212020 + sz );					// fcmp s1, s1
+				gen_im_jcc(fix,B_COND(DRC_CC_VS));				// a NaN
+				cache_addd( (p.rounds == MediaNeon::TRUNCATE ? 0x9e380020u : 0x9e200020u) + sz + temp1 );	// fcvtzs, fcvtns x10, s1
+				cache_addd( 0xeb20c01f + (temp1 << 5) + (temp1 << 16) );	// cmp x10, w10, sxtw: does it fit?
+				gen_im_jcc(fix,B_COND(DRC_CC_NE));
+				MOV_REG_WORD32_FROM_HOST_REG(temp1,d);
+			}
+			else {
+				static_assert(FMASK_TEST==0x8d5 && FLAG_ZF==0x40 && FLAG_CF==1 && t_UNKNOWN==0,"dyn_media_neon: flags of COMISS");
+				cache_addd( 0x1e212000 + sz );					// fcmp s0, s1
+				gen_im_jcc(fix,B_COND(DRC_CC_VS));				// a NaN
+				gen_im_ld(temp1,&reg_flags,4);
+				cache_addd( MOVZ(temp2,FMASK_TEST,0) );
+				cache_addd( BIC_REG_LSL_IMM(temp1,temp1,temp2,0) );
+				cache_addd( CSET(temp2,DRC_CC_EQ) );
+				cache_addd( ORR_REG_LSL_IMM(temp1,temp1,temp2,6) );		// ZF
+				cache_addd( CSET(temp2,DRC_CC_MI) );
+				cache_addd( ORR_REG_LSL_IMM(temp1,temp1,temp2,0) );		// CF
+				gen_im_st(temp1,&reg_flags,4);
+				gen_im_st((HostReg)31,&lflags.type,sizeof(lflags.type));	// str xzr: t_UNKNOWN
+			}
+		}
 		if (mmx && !p.keep_exponent) {
 			cache_addd( MOVZ(temp1,0xffff,0) );
 			gen_fpu_ldst(false,temp1,&reg_mmx[d]->fpu.e,2);

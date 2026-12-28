@@ -5,7 +5,7 @@ and memory. For the dynamic cores, which keep registers and flags in the host CP
 Needs a CPU with SSE2.
 MEDIAMOV (third argument "moves"): the same with mostly moves, shuffles, logic and shifts of MMX and XMM registers, which
 the ARMv8 back end of dynamic_rec translates (core_dynrec/dyn_media_neon.h).
-MEDIAFP (third argument "arith"): mostly SSE and SSE2 floating point arithmetic with ordinary numbers and some special ones
+MEDIAFP (third argument "arith"): mostly SSE and SSE2 floating point arithmetic and conversions with ordinary numbers and some special ones
 (zeros, denormals, limits, infinities, NaN), with several values of MXCSR: PE set or not, rounding, flush to zero.
 usage: gen_mediaseq.py OUTDIR [seed [moves|arith]]"""
 import random, sys
@@ -88,11 +88,37 @@ def media(label):
     if k == 10: return ['movd %s, %s' % ((xmm(), rm(r32, 4, 1, 'dword')) if rnd.random() < .5 else (rm(r32, 4, 1, 'dword'), xmm()))]
     return ['%s %s, %s' % ((rnd.choice(BOTH),) + ((xmm(), rm(xmm, 16, 16)) if rnd.random() < .5 else (mm(), rm(mm, 8))))]
 
+def convert(label):
+    x, y = ['xmm%d' % rnd.randrange(4), 'xmm%d' % rnd.randrange(4, 8)][::rnd.choice([1, -1])]
+    f, d = sorted([x, y])
+    k = rnd.randrange(9)
+    fm = lambda size: '[buf+%d]' % rnd.randrange(0, 64, size)
+    dm = lambda size: '[buf+%d]' % rnd.randrange(64, 128, size)
+    # new flags of MXCSR and a number near a limit in the source, in one of three
+    code = []
+    if rnd.random() < .3:
+        code = [rnd.choice(['ldmxcsr [modes]', 'ldmxcsr [modes+4]']),
+            rnd.choice(['movss %s, [fedges+%d]' % (f, 4 * rnd.randrange(8)), 'shufps %s, %s, %d' % (f, f, imm())]) if rnd.random() < .5 else
+            'movaps %s, [fedges+%d]' % (f, rnd.choice([0, 16])), 'mov%s, [dedges+%d]' % (rnd.choice(['sd ' + d, 'apd ' + d]), 16 * rnd.randrange(8))]
+    if k == 0: code += ['%s %s, %s' % (rnd.choice(['cvtsi2ss', 'cvtsi2sd']), xmm(), rm(r32, 4, 1, 'dword'))]
+    if k == 1: code += ['%s %s, %s' % (rnd.choice(['cvtss2si', 'cvttss2si']), r32(), rnd.choice([f, f, 'dword ' + fm(4)]))]
+    if k == 2: code += ['%s %s, %s' % (rnd.choice(['cvtsd2si', 'cvttsd2si']), r32(), rnd.choice([d, d, 'qword ' + dm(8)]))]
+    if k == 3: code += ['%s %s, %s' % (rnd.choice(['cvtps2dq', 'cvttps2dq', 'cvtps2dq', 'cvttps2dq', 'cvtdq2ps']), xmm(), rnd.choice([f, f, 'oword ' + fm(16)]))]
+    if k == 4: code += ['%s %s, %s' % (rnd.choice(['cvtpd2dq', 'cvttpd2dq', 'cvtpd2ps', 'cvtpd2ps']), xmm(), rnd.choice([d, d, 'oword ' + dm(16)]))]
+    if k == 5: code += ['%s %s, %s' % (rnd.choice(['cvtdq2pd', 'cvtps2pd', 'cvtps2pd']), xmm(), rnd.choice([f, f, 'qword ' + fm(4)]))]
+    if k == 6: code += rnd.choice([['cvtss2sd %s, %s' % (xmm(), rnd.choice([f, 'dword ' + fm(4)]))], ['cvtsd2ss %s, %s' % (xmm(), rnd.choice([d, 'qword ' + dm(8)]))]])
+    if k > 6:
+        op, a, b = rnd.choice([('ss', 'xmm%d' % rnd.randrange(4), rnd.choice([f, 'dword ' + fm(4)])), ('sd', 'xmm%d' % rnd.randrange(4, 8), rnd.choice([d, 'qword ' + dm(8)]))])
+        code += rnd.choice([[], ['add eax, ebx'], ['inc ecx'], ['sahf']]) + ['%scomi%s %s, %s' % (rnd.choice(['', 'u']), op, a, b)] + integer(label)
+    if rnd.random() < .5: code += ['stmxcsr [buf+%d]' % rnd.randrange(0, 128, 4)]
+    return code
+
 def arith(label):
     # floats are in xmm0-3 and the first half of buf, doubles in xmm4-7 and the second half
     d = rnd.random() < .5
     x = lambda: 'xmm%d' % (rnd.randrange(4) + 4 * d)
     m = lambda size: '[%sbuf+%d]' % (rnd.choice(['', '', 'fs:']), rnd.randrange(0, 64, size) + 64 * d)
+    if rnd.random() < .3: return convert(label)
     if rnd.random() < .15:
         # two numbers of the list with a new MXCSR: results near the smallest normal number, and the flags after it
         a, b = rnd.sample(['xmm%d' % (i + 4 * d) for i in range(4)], 2)
@@ -294,7 +320,11 @@ numbers:	mov di, xmms
 	add di, 8
 	loop .d
 	ret
-	align 4
+	align 16
+fedges:	dd 4EFFFFFFh, 0CF000000h, 3F000000h, 0C0200000h, 4F000000h, 0CF000001h, 3FC00000h, 7FC00000h
+dedges:	dq 41DFFFFFFFC00000h, 0C1E0000000000000h, 41DFFFFFFFE00000h, 3FE0000000000000h, 41DFFFFFFFDFFFFFh, 0C004000000000000h
+	dq 0C1E0000000100000h, 3FF8000000000000h, 0C1E0000000200000h, 41E0000000000000h, 3810000000000000h, 380FFFFFF0000000h
+	dq 47EFFFFFE0000000h, 380FFFFFEFFFFFFFh, 47EFFFFFF0000000h, 36A0000000000000h
 modes:	dd 1FA0h, 1F80h, 1FA0h, 3FA0h, 1FA0h, 9FA0h, 7FA0h, 5FA0h
 floats:	dd 0, 80000000h, 1, 807FFFFFh, 00800000h, 80800001h, 00FFFFFFh, 3F7FFFFFh
 	dd 3F800000h, 20000000h, 1F800001h, 7F7FFFFFh, 7F800000h, 0FF800000h, 7FC00001h, 7F800001h
