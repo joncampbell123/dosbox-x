@@ -17,6 +17,9 @@ Next version:
   - [AI] Save states: a DOS program that has COM1 to COM4, LPT2 or LPT3
     open as a file can go on using it after its state was loaded in a
     new DOSBox-X.
+  - [AI] core=kvm: VMCALL no longer resets the guest on an AMD host. It
+    raises the invalid opcode exception, and so do MONITOR and MWAIT, as
+    on the other cores.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not

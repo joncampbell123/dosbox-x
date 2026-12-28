@@ -3335,6 +3335,20 @@ bool KVM_CoreInit(std::string &reason) {
 		}
 	}
 
+	/* KVM replaces VMCALL in the guest's memory by the VMMCALL of an AMD host (or the reverse), and does nothing for
+	 * MONITOR and MWAIT even if the guest's CPUID does not have them. The emulated CPUs raise #UD for all of them. */
+#if defined(KVM_CAP_DISABLE_QUIRKS2) && defined(KVM_X86_QUIRK_FIX_HYPERCALL_INSN) && defined(KVM_X86_QUIRK_MWAIT_NEVER_UD_FAULTS)
+	const int quirks = ioctl(kvm.dev,KVM_CHECK_EXTENSION,KVM_CAP_DISABLE_QUIRKS2); /* those that can be disabled */
+	if (quirks > 0) {
+		struct kvm_enable_cap cap;
+		memset(&cap,0,sizeof(cap));
+		cap.cap = KVM_CAP_DISABLE_QUIRKS2;
+		cap.args[0] = (unsigned int)quirks & (KVM_X86_QUIRK_FIX_HYPERCALL_INSN | KVM_X86_QUIRK_MWAIT_NEVER_UD_FAULTS);
+		if (cap.args[0] != 0 && ioctl(kvm.vm,KVM_ENABLE_CAP,&cap) < 0)
+			LOG_MSG("KVM: cannot turn off the replacement of VMCALL: %s",strerror(errno));
+	}
+#endif
+
 	/* An instruction that KVM cannot emulate (on MMIO) exits to DOSBox-X at any CPL, without a
 	 * #UD for the guest (see KVM_EmulateOne()) */
 	kvm.exit_on_emulation_failure = false;
