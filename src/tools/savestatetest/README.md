@@ -41,3 +41,12 @@ Loads a state in a new DOSBox-X after the image file of drive D: (a CD-ROM or a 
 reads a file of drive E:, which comes after D: in the state, through an open handle and by a name in the current directory.
 It has to go on, and the log has to say that D: is missing. Before 2026-12-28 DOSBox-X crashed. Needs a DOSBox-X with the
 debugger, nasm, genisoimage and mtools, takes about 40 seconds.
+
+# An image transfer to the S3 ViRGE
+
+    virgexfer.py [--dosbox PATH] [--core CORE ...]
+
+`virgexfer.asm` sends an image to the ViRGE again and again, slowly, and compares the video memory after each. The state is
+saved in the middle of an image and loaded in the same DOSBox-X, while another image is on its way, and in a new one. The
+rest of the image has to arrive. Before 2026-12-28 it was lost. Needs a DOSBox-X with the debugger and nasm, takes about 30
+seconds.

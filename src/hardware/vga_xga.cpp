@@ -4644,9 +4644,11 @@ void POD_Load_VGA_XGA( std::istream& stream )
 	// - pure struct data
 	READ_POD( &xga, xga );
 
-	/* the image transfer callback is a host pointer and must not survive a state load */
-	xga.virge.imgxferport = NULL;
-	xga.virge.imgxferportfunc = NULL;
+	/* These are host pointers of the session that saved the state. All they tell is that a ViRGE image transfer was
+	 * active, which is always one of the BitBlt registers: go on with it, the guest sends the rest of the image. */
+	const bool transfer = xga.virge.imgxferport != NULL && xga.virge.bitbltstate.src_xrem != 0;
+	xga.virge.imgxferport = transfer ? &xga.virge.bitblt : NULL;
+	xga.virge.imgxferportfunc = transfer ? XGA_ViRGE_BitBlt_xferport : NULL;
 
 	POD_Load_VGA_S3D( stream );
 }
