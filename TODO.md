@@ -3440,6 +3440,14 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
     BIOS 1.4 s (KVM).
   - DMA was turned on in the registry: IDEDMADrive0=hex:03 in the Class\hdc key of the primary channel, and
     DMACurrentlyUsed=hex:01 in the Enum\ESDI key of the disk.
+- `int13fakev86io` with other versions, tested 2026-12-28 (copied files right in all runs):
+  - Windows ME: code 10 without it, works with it. Copying 32 MB: dynamic_x86 30 s with it, 9 s without; KVM 47 and 9 s.
+    DMA not tested.
+  - Windows for Workgroups 3.1 and Windows 3.11, with 32-bit disk access (WDCTRL) and through the BIOS: no difference.
+  - 32-bit disk access of Windows 3.x needs `int13fakeio=true` in [ide, primary] and `-reservecyl 1` for IMGMOUNT, else
+    Windows stops at the start: "validation failed at phase 03, 3F" (the BIOS has to report one cylinder less than the
+    drive parameter table).
+  - [ ] Windows for Workgroups 3.11 is not tested, nor its 32-bit file access (VFAT.386): no copy at hand.
 
 # DEVICE.COM and network drivers
 
