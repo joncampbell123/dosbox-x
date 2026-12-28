@@ -3282,8 +3282,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - [x] C2 error information in READ CD stays "no errors", also for a sector
     with a wrong EDC: C2 belongs to the CIRC, for which such a sector as
     copy protections record it is correct, and images do not have it.
-  - [ ] Bad sectors in images without whole sectors (ISO, 2048-byte
-    tracks, CHD/MDS sub-channel bad-sector maps) are not known.
+  - [x] Bad sectors in images without whole sectors (ISO, 2048-byte tracks)
+    cannot be known. CHD and MDS have no list of them either (libchdr,
+    libmirage), but a CHD with raw sectors has the wrong EDC: found since
+    2026-12-27, when raw reads of CHD images did not work at all yet.
+    Test for all sector formats: src/tools/atapitest/cdtrack.py.
+  - [ ] MDS files (Alcohol 120%) are not read, only the MDF as a plain image.
+  - [ ] CHD files made by chdman were not at hand, the test writes its own
+    (version 5, not compressed).
 
 # Hard disk BIOS
 
