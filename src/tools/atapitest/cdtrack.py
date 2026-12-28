@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """cdtrack.py [--dosbox PATH] [--keep] [FORMAT ...]
 
-A CD with a data track and three audio tracks, as CUE/BIN and CHD, with the data in all sector formats: the table of
+A CD with a data track and three audio tracks, as CUE/BIN, CHD and MDS/MDF, with the data in all sector formats: the table of
 contents and sectors of all tracks (CDTRACK.EXE) have to be those of the disc.
 Needs Open Watcom (WATCOM, or ~/src/open-watcom-v2/rel) and genisoimage."""
 import argparse, os, shutil, struct, subprocess, sys, tempfile, threading
@@ -13,7 +13,8 @@ from cdbad import edc
 
 DATA, PREGAP2, TRACK2, PREGAP3, TRACK3, TRACK4 = 202, 9, 101, 13, 102, 103 # sectors; no multiples of 4
 FORMATS = ['cue-mode1/2048', 'cue-mode1/2352', 'cue-mode2/2336', 'cue-mode2/2352', 'cue-mode1/2448',
-           'chd-MODE1', 'chd-MODE1_RAW', 'chd-MODE2', 'chd-MODE2_FORM1', 'chd-MODE2_RAW']
+           'chd-MODE1', 'chd-MODE1_RAW', 'chd-MODE2', 'chd-MODE2_FORM1', 'chd-MODE2_RAW',
+           'mds-mode1/2048', 'mds-mode1/2352', 'mds-mode2/2336', 'mds-mode2/2352', 'mds-mode1/2448', 'mdf-mode1/2352', 'mds2-mode1/2352']
 
 def bcd(n): return n // 10 * 16 + n % 10
 
@@ -42,7 +43,8 @@ class Disc:
         self.a3, self.a4 = [audio(3, i) for i in range(TRACK3)], [audio(4, i) for i in range(TRACK4)]
         self.start2 = DATA + PREGAP2
         self.start3 = self.start2 + TRACK2 + PREGAP3
-        self.start4 = self.start3 + TRACK3
+        self.gap4 = 6750 + 4500 + 150 if fmt.startswith('mds2') else 0 # lead-out, lead-in and pregap of a second session
+        self.start4 = self.start3 + TRACK3 + self.gap4
         self.end = self.start4 + TRACK4
 
     def stored(self, i):
@@ -52,6 +54,7 @@ class Disc:
 
     def write(self, work):
         if self.fmt.startswith('chd'): return self.write_chd(work)
+        if self.fmt.startswith('md'): return self.write_mds(work)
         name = os.path.join(work, 'cd')
         with open(name + '.bin', 'wb') as f:
             for i in range(DATA): f.write(self.stored(i) + (b'\x7e' * 96 if '2448' in self.kind else b''))
@@ -89,11 +92,41 @@ class Disc:
             f.write((head + b''.join(struct.pack('>I', first + i) for i in range(hunks)) + metas).ljust(first * hunk, b'\0') + body)
         return os.path.join(work, 'cd.chd')
 
+    def write_mds(self, work):
+        """version 1; the pregaps are not in the file; subchannel data after the sectors of all tracks"""
+        sub = b'\x7e' * 96 if '2448' in self.kind else b''
+        tracks = [([self.stored(i) for i in range(DATA)], 0, 150, 0xAB if self.mode2 else 0xAA), (self.a2[PREGAP2:], self.start2, PREGAP2, 0xA9),
+                  (self.a3, self.start3, PREGAP3, 0xA9), (self.a4, self.start4, 150 if self.gap4 else 0, 0xA9)]
+        sessions = [tracks[:3], tracks[3:]] if self.gap4 else [tracks]
+        blocks, extra, sblocks, at = b'', b'', b'', 0
+        first = 88 + 24 * len(sessions)
+        extras = first + 80 * (4 + 3 * len(sessions))
+        name = '*.mdf' if self.gap4 else 'cd.mdf'
+        with open(os.path.join(work, 'cd.mdf'), 'wb') as f:
+            n = 0
+            for i, ts in enumerate(sessions):
+                end = ts[-1][1] + len(ts[-1][0])
+                sblocks += struct.pack('<iiHBBHHII', ts[0][1] - 150, end, i + 1, len(ts) + 3, 3, n + 1, n + len(ts), 0, first + len(blocks))
+                for p in (0xA0, 0xA1, 0xA2): blocks += struct.pack('<BBBBB75x', 0, 0, 0x14, 0, p)
+                for sectors, start, pregap, mode in ts:
+                    n += 1
+                    blocks += struct.pack('<BBBBB7xIH18xIQII24x', mode, 8 if sub else 0, 0x10 if mode == 0xA9 else 0x14, 0, n, extras + len(extra),
+                                          len(sectors[0]) + len(sub), start, at, 1, extras + 32)
+                    extra += struct.pack('<II', pregap, len(sectors))
+                    for s in sectors: at += f.write(s + sub)
+        head = b'MEDIA DESCRIPTOR\1\5' + struct.pack('<HH58xII', 0, len(sessions), 88, 0)
+        with open(os.path.join(work, 'cd.mds'), 'wb') as f:
+            f.write(head + sblocks + blocks + extra + struct.pack('<IIII', extras + 48, 1, 0, 0) + name.encode('utf-16le') + b'\0\0')
+        return os.path.join(work, 'cd.' + self.fmt[:3])
+
     def sector(self, lba):
         """what READ and READ CD return: bytes, a sense code or None (not checked: made up by DOSBox-X)"""
         if lba < DATA:
             if lba == 100 and self.whole: return '3/11', '3/11'
             return self.user[lba], self.raw[lba] if self.whole else None
+        if self.start3 - PREGAP3 <= lba < self.start3 or self.fmt.startswith('md') and DATA <= lba < self.start2:
+            return '5/64', bytes(2352) # a pregap that is not in the file
+        if self.gap4 and self.start3 + TRACK3 <= lba < self.start4 - 150: return None, '5/21' # lead-out
         for start, data in ((DATA, self.a2), (self.start3, self.a3), (self.start4, self.a4)):
             if start <= lba < start + len(data): return '5/64', data[lba - start]
         return '5/64', None
@@ -109,7 +142,7 @@ def test(a, work, exe, iso, fmt):
     shutil.copy(exe, os.path.join(work, 'CDTRACK.EXE'))
     d = Disc(iso, fmt)
     image = d.write(work)
-    lbas = [0, 16, 100, DATA - 1, DATA, d.start2, d.start2 + TRACK2 - 1, d.start3, d.start3 + 50, d.start4 - 1, d.start4, d.end - 1]
+    lbas = [0, 16, 100, DATA - 1, DATA, d.start2, d.start2 + TRACK2 - 1, d.start3 - 1, d.start3, d.start3 + 50, d.start4 - d.gap4 - 1, d.start4 - d.gap4, d.start4, d.end - 1]
     want = ['tracks: 0 01/4=0 02/0=%d 03/0=%d 04/0=%d AA/0=%d' % (d.start2, d.start3, d.start4, d.end)]
     for l in lbas: want += [w and result(n, l, w) for n, w in zip(('READ', 'READ CD'), d.sector(l))]
     want.append('DONE')

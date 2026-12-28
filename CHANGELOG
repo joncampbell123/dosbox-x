@@ -40,6 +40,15 @@ Next version:
   - [AI] CHD images and images with 2448 bytes per sector: raw reads
     work (READ CD, also of audio), and bad sectors give read errors.
   - [AI] CUE sheets with MODE2/2336 data tracks can be mounted.
+  - [AI] IMGMOUNT: Alcohol 120% images can be mounted with their .mds
+    file, with audio tracks and sessions. Mounting the .mdf file uses
+    the .mds file next to it, too. The .mds files of DAEMON Tools
+    (version 2) are encrypted, for these the .mdf file is mounted as a
+    plain image as before.
+  - [AI] CD images: a pregap that is not in the image file reads as
+    silence, not as the end of the track before it. Audio tracks with
+    subchannel data in the file play without noise. Images of more than
+    4 GB no longer wrap around on Windows.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not

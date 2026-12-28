@@ -308,6 +308,7 @@ private:
 		virtual void setAudioPosition(uint32_t pos) = 0;
 		const uint16_t chunkSize = 0;
 		uint32_t audio_pos = UINT32_MAX; // last position when playing audio
+		uint32_t audio_skip = 0; // subchannel data after each sector when playing audio (binary files)
 	};
 
     //! \brief Binary file reader for the image
@@ -402,6 +403,7 @@ public:
 		int session = 1; // multisession discs: the session the track is in (1-based)
 		int dataSize = 0; // what is stored of a sector, if it is not sectorSize (CHD, subchannel data)
 		bool swapped = false; // big endian audio samples (CHD)
+		uint32_t generated = 0; // how many sectors from pregap on are not in the file
 		int Stored(void) const { return dataSize != 0 ? dataSize : (sectorSize == 2448 ? 2352 : sectorSize); }
 	};
     //! \brief Constructor, with parameter for subunit
@@ -473,6 +475,8 @@ private:
 	bool  LoadCueSheet(const char *cuefile);
 	bool  LoadChdFile(const char* chdfile);
 	bool  LoadCloneCDSheet(const char *cuefile);
+	bool  LoadMdsFile(const char *path);
+	bool  LoadMdsTracks(const std::vector<uint8_t> &mds, const std::string &mdsname, const std::string &mdfname);
 	bool  GetRealFileName(std::string& filename, std::string& pathname) const;
 	bool  GetCueKeyword(std::string &keyword, std::istream &in) const;
 	bool  GetCueFrame(int &frames, std::istream &in) const;

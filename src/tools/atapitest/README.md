@@ -19,8 +19,9 @@ The meaning of the page is that of SCSI-2, 14.3.3.3. Needs Open Watcom and genis
 
     cdtrack.py [--dosbox PATH] [--keep] [FORMAT ...]
 
-Makes a CD with a data track and three audio tracks, as CUE/BIN and CHD, with the data in all sector formats of both (2048,
-2336, 2352 and 2448 bytes, mode 1 and 2). One track has its pregap in the file, one has it not, no track has a multiple of 4
+Makes a CD with a data track and three audio tracks, as CUE/BIN, CHD and MDS/MDF, with the data in all sector formats of
+these (2048, 2336, 2352 and 2448 bytes, mode 1 and 2). `mdf-` mounts the .mdf file with the .mds file next to it, `mds2-` has
+two sessions. One track has its pregap in the file (not with MDS), one has it not and has to read as silence, no track has a multiple of 4
 sectors (CHD pads them). `cdtrack.c` reads the table of contents and sectors at the start and end of each track with READ(10)
 and READ CD, which have to be those of the disc; a bad sector has to fail if the image has whole sectors. Takes about 10
 seconds.
