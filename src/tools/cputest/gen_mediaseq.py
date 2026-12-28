@@ -5,7 +5,9 @@ and memory. For the dynamic cores, which keep registers and flags in the host CP
 Needs a CPU with SSE2.
 MEDIAMOV (third argument "moves"): the same with mostly moves, shuffles, logic and shifts of MMX and XMM registers, which
 the ARMv8 back end of dynamic_rec translates (core_dynrec/dyn_media_neon.h).
-usage: gen_mediaseq.py OUTDIR [seed [moves]]"""
+MEDIAFP (third argument "arith"): mostly SSE and SSE2 floating point arithmetic with ordinary numbers and some special ones
+(zeros, denormals, limits, infinities, NaN), with several values of MXCSR: PE set or not, rounding, flush to zero.
+usage: gen_mediaseq.py OUTDIR [seed [moves|arith]]"""
 import random, sys
 COUNT = 500
 rnd = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
@@ -86,12 +88,36 @@ def media(label):
     if k == 10: return ['movd %s, %s' % ((xmm(), rm(r32, 4, 1, 'dword')) if rnd.random() < .5 else (rm(r32, 4, 1, 'dword'), xmm()))]
     return ['%s %s, %s' % ((rnd.choice(BOTH),) + ((xmm(), rm(xmm, 16, 16)) if rnd.random() < .5 else (mm(), rm(mm, 8))))]
 
+def arith(label):
+    # floats are in xmm0-3 and the first half of buf, doubles in xmm4-7 and the second half
+    d = rnd.random() < .5
+    x = lambda: 'xmm%d' % (rnd.randrange(4) + 4 * d)
+    m = lambda size: '[%sbuf+%d]' % (rnd.choice(['', '', 'fs:']), rnd.randrange(0, 64, size) + 64 * d)
+    if rnd.random() < .15:
+        # two numbers of the list with a new MXCSR: results near the smallest normal number, and the flags after it
+        a, b = rnd.sample(['xmm%d' % (i + 4 * d) for i in range(4)], 2)
+        i, j = (rnd.choice([4, 5, 6, 7, 8]) for i in range(2)) if rnd.random() < .7 else (rnd.randrange(16) for i in range(2))
+        lst, size, mov = [('floats', 4, 'movss'), ('doubles', 8, 'movsd')][d]
+        packed = rnd.random() < .5
+        code = ['ldmxcsr [modes]', '%s %s, [%s+%d]' % (mov, a, lst, i * size), '%s %s, [%s+%d]' % (mov, b, lst, j * size)]
+        if packed: code += ['%s %s, %s, 0' % (['shufps', 'shufpd'][d], r, r) for r in (a, b)]
+        return code + ['%s%s%s %s, %s' % (rnd.choice(['mul', 'div', 'mul', 'div', 'add', 'sub']), 'sp'[packed], 'sd'[d], a, b), 'stmxcsr [buf+%d]' % rnd.randrange(0, 128, 4)]
+    k = rnd.randrange(12)
+    t, size = 'sp'[k & 1], [8 if d else 4, 16][k & 1]
+    src = lambda: x() if rnd.random() < .5 else ['dword ', 'qword ', 'oword '][[4, 8, 16].index(size)] + m(size)
+    t += 'sd'[d]
+    if k < 8: return ['%s%s %s, %s' % (rnd.choice(['add', 'sub', 'mul', 'div', 'add', 'sub', 'mul', 'min', 'max', 'sqrt']), t, x(), src())]
+    if k < 10: return ['cmp%s %s, %s, %d' % (t, x(), src().replace('qword ', ''), rnd.randrange(8))] if rnd.random() < .5 else ['%s %s, %s' % (['movaps', 'movapd'][d], x(), 'oword ' + m(16))]
+    # new ordinary numbers, so that the results do not all end as infinity
+    return ['%s %s, %s' % (['movaps', 'movapd'][d], x(), 'oword ' + m(16))]
+
 def x87(label):
     # the MMX registers are x87 registers: empty before and after
     return ['emms', 'fild dword %s' % mem(4), 'fiadd dword %s' % mem(4), 'fistp %s' % rnd.choice(['dword ' + mem(4), 'qword ' + mem(8)])]
 
 MOVES = sys.argv[3:4] == ['moves']
-out = open(sys.argv[1] + ('/mediamov.asm' if MOVES else '/mediaseq.asm'), 'w')
+ARITH = sys.argv[3:4] == ['arith']
+out = open(sys.argv[1] + ('/mediamov.asm' if MOVES else '/mediafp.asm' if ARITH else '/mediaseq.asm'), 'w')
 P = lambda s: out.write(s + '\n')
 P('''; made by gen_mediaseq.py
 	org 100h
@@ -124,8 +150,14 @@ fill:	call random
 	mov [buf+di-xmms+32], eax
 	add di, 4
 	loop .sm
-	mov dword [mxcsr], 1F80h
-	ldmxcsr [mxcsr]
+	mov dword [mxcsr], 1F80h''')
+if ARITH: P('''	mov bx, [runs]
+	and bx, 7
+	shl bx, 2
+	mov eax, [modes+bx]
+	mov [mxcsr], eax
+	call numbers''')
+P('''	ldmxcsr [mxcsr]
 	fninit
 	mov bx, [ptr_]
 	mov ax, [bx]
@@ -213,11 +245,68 @@ random:	mov eax, [seed]
 	mov [seed], eax
 	ret
 ''')
+if ARITH: P('''
+	; floats to the first half of the XMM registers and of buf, doubles to the second: exponents near that of 1.0 and
+	; random or short significands, one of 16 from the list
+numbers:	mov di, xmms
+	call .both
+	mov di, buf
+.both:	mov cx, 16
+.f:	call random
+	mov ebx, eax
+	call random
+	test bl, 15
+	jz .fs
+	and eax, 83FFFFFFh
+	add eax, 3E000000h
+	test bl, 16
+	jz .fw
+	and eax, 0FFF80000h
+	jmp .fw
+.fs:	shr ebx, 8
+	and bx, 15
+	shl bx, 2
+	mov eax, [floats+bx]
+.fw:	mov [di], eax
+	add di, 4
+	loop .f
+	mov cx, 8
+.d:	call random
+	mov ebx, eax
+	call random
+	mov [di], eax
+	call random
+	test bl, 15
+	jz .ds
+	and eax, 807FFFFFh
+	add eax, 3FC00000h
+	test bl, 16
+	jz .dw
+	mov dword [di], 0
+	jmp .dw
+.ds:	shr ebx, 8
+	and bx, 15
+	shl bx, 3
+	mov eax, [doubles+bx]
+	mov [di], eax
+	mov eax, [doubles+bx+4]
+.dw:	mov [di+4], eax
+	add di, 8
+	loop .d
+	ret
+	align 4
+modes:	dd 1FA0h, 1F80h, 1FA0h, 3FA0h, 1FA0h, 9FA0h, 7FA0h, 5FA0h
+floats:	dd 0, 80000000h, 1, 807FFFFFh, 00800000h, 80800001h, 00FFFFFFh, 3F7FFFFFh
+	dd 3F800000h, 20000000h, 1F800001h, 7F7FFFFFh, 7F800000h, 0FF800000h, 7FC00001h, 7F800001h
+doubles:	dq 0, 8000000000000000h, 1, 800FFFFFFFFFFFFFh, 0010000000000000h, 8010000000000001h, 001FFFFFFFFFFFFFh, 3FEFFFFFFFFFFFFFh
+	dq 3FF0000000000000h, 2000000000000000h, 1FF0000000000001h, 7FEFFFFFFFFFFFFFh, 7FF0000000000000h, 0FFF0000000000000h, 7FF8000000000001h, 7FF0000000000001h
+''')
 for n in range(COUNT):
     code = []
     # some with MMX, some without, some with x87 in between
     kinds = rnd.choice([[integer, mmx], [integer, sse], [integer, mmx, sse], [mmx, sse], [integer, mmx, sse, x87], [integer, sse, sse, x87]])
     if MOVES: kinds = kinds + [media] * 4
+    if ARITH: kinds = [arith] * 12 + [integer]
     for i in range(rnd.randrange(5, 14)):
         code += rnd.choice(kinds)('.l%d' % i)
     if x87 in kinds: code.append('emms')

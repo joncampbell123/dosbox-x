@@ -8,15 +8,16 @@
  */
 
 /* MMX and SSE instructions as NEON instructions (Advanced SIMD, part of every ARMv8 CPU in 64-bit mode that runs a
- * common operating system): moves, logic, shuffles and integer arithmetic, all without exception flags, so the result
- * is the same bit for bit. Included by decoder.h.
+ * common operating system). Moves, logic, shuffles and integer arithmetic have no exception flags, the result is the
+ * same bit for bit. Floating point arithmetic is done with ordinary numbers only, see media_neon_arith. Included by
+ * decoder.h.
  *
  * The inline code does the common case. Whatever it can't decide (CR0.EM, CR0.TS, CR4.OSFXSR, an x87 exception that
  * is pending, x87 registers that are not in MMX state, a misaligned operand, a segment limit, a page without a direct
  * pointer) branches to the call of CPU_MediaInsn that follows, which does the whole instruction and raises the
  * exceptions. Nothing is changed before the last of these branches.
  *
- * v0: the register of ModR/M.reg, v1: the r/m operand, v2 and v3: free. */
+ * v0: the register of ModR/M.reg, v1: the r/m operand, v2 to v7 and v16 to v31: free. */
 
 #define NEON3(op,d,n,m)		((uint32_t)(op) | (uint32_t)(d) | ((uint32_t)(n) << 5) | ((uint32_t)(m) << 16))
 // ins vd.t[i], vn.t[j], lg: 0 bytes, 1 words, 2 dwords, 3 qwords
@@ -27,7 +28,7 @@
 #define NEON_ZERO(d)		(0x6f00e400u | (uint32_t)(d))	// movi vd.2d, #0
 
 struct MediaNeon {
-	uint32_t code[8];
+	uint32_t code[32];
 	unsigned int count = 0;
 	bool load_g = false;		// v0 is needed
 	unsigned int result = 0;	// the vector register with the result
@@ -39,8 +40,14 @@ struct MediaNeon {
 	bool to_e = false;		// shifts by an immediate: ModR/M.rm is source and destination
 	bool high = false;		// store: the upper quadword
 	bool keep_exponent = false;	// MMX: don't write bits 64-79 of the x87 register
+	bool scalar = false;		// only the lowest element (size bytes) of the registers is read and written
+	bool rounds = false;		// the result can be inexact: check MXCSR
+	unsigned int bad = 0;		// a vector register that has to be zero (its lowest element if scalar), 0: none
 
-	void add(const uint32_t op) { code[count++] = op; }
+	void add(const uint32_t op) {
+		if (count >= sizeof(code)/sizeof(code[0])) E_Exit("dynrec: SSE instruction too long");
+		code[count++] = op;
+	}
 	// two operands: result in v0
 	void op(const uint32_t o,const unsigned int n=0,const unsigned int m=1) { load_g = true; add(NEON3(o,0,n,m)); }
 	// only the r/m operand
@@ -163,6 +170,95 @@ static bool media_neon_plan_integer(MediaNeon &p,const uint8_t op,const uint8_t 
 	}
 }
 
+/* ADDPS and the others, as h_vector and h_lane in sse_fp.cpp: if all operands and results are normal numbers or zeros and
+ * MXCSR says round to nearest, PE masked and already set, then there is no new exception flag and the host computes the
+ * same. The other cases go to the C++ code, also results that may have been a denormal before rounding. With a scalar
+ * instruction the upper elements of v0 and v1 are zero. */
+static bool media_neon_arith(MediaNeon &p,const uint8_t op,const uint8_t imm,const unsigned int prefix) {
+	const bool dbl = prefix == MP_66 || prefix == MP_F2;
+	const uint32_t sz = dbl ? 0x00400000u : 0u;
+	const bool divide = op == 0x5E,multiply = op == 0x59,root = op == 0x51,compare = op == 0xC2 || op == 0x5D || op == 0x5F;
+	enum { A = 0,B = 1,R = 2,ONES = 3,SMALL = 4,BAD = 5,T = 6,U = 7,ZERO = 16,LIMIT = 17 };
+
+	p.scalar = prefix == MP_F2 || prefix == MP_F3;
+	p.size = p.scalar ? (dbl ? 8 : 4) : 16;
+	p.align = !p.scalar;
+	p.load_g = !root;
+	p.rounds = !compare;
+	p.result = R;
+	p.bad = BAD;
+
+	switch (op) {
+		case 0x51: p.add((p.scalar ? 0x1e21c000u : 0x6ea1f800u) | sz | (B << 5) | R); break;	// fsqrt
+		case 0x58: p.add(NEON3((p.scalar ? 0x1e202800u : 0x4e20d400u) | sz,R,A,B)); break;	// fadd
+		case 0x59: p.add(NEON3((p.scalar ? 0x1e200800u : 0x6e20dc00u) | sz,R,A,B)); break;	// fmul
+		case 0x5C: p.add(NEON3((p.scalar ? 0x1e203800u : 0x4ea0d400u) | sz,R,A,B)); break;	// fsub
+		case 0x5E: p.add(NEON3((p.scalar ? 0x1e201800u : 0x6e20fc00u) | sz,R,A,B)); break;	// fdiv
+		case 0x5D:case 0x5F:									// MIN, MAX: fcmgt, bsl
+			if (op == 0x5D) p.add(NEON3(0x6ea0e400u | sz,R,B,A));
+			else p.add(NEON3(0x6ea0e400u | sz,R,A,B));
+			p.add(NEON3(0x6e601c00,R,A,B));
+			break;
+		case 0xC2:										// no NaN here
+			switch (imm & 7u) {
+				case 0:case 4: p.add(NEON3(0x4e20e400u | sz,R,A,B)); break;		// fcmeq
+				case 1: p.add(NEON3(0x6ea0e400u | sz,R,B,A)); break;			// fcmgt
+				case 2: p.add(NEON3(0x6e20e400u | sz,R,B,A)); break;			// fcmge
+				case 5: p.add(NEON3(0x6e20e400u | sz,R,A,B)); break;
+				case 6: p.add(NEON3(0x6ea0e400u | sz,R,A,B)); break;
+				case 3: p.add(NEON_ZERO(R)); break;
+				default: p.add(0x4f07e7e0u | R); break;					// movi v.16b, #255
+			}
+			if ((imm & 7u) == 4) p.add(0x6e205800u | (R << 5) | R);				// mvn
+			break;
+		default: return false;
+	}
+
+	const uint32_t ishl1 = dbl ? 0x4f415400u : 0x4f215400u;		// shl v, v, #1: without the sign
+	const uint32_t iadd = 0x4ea08400u | sz,isub = 0x6ea08400u | sz,icmhi = 0x6ea03400u | sz,icmhs = 0x6ea03c00u | sz,icmeq = 0x6ea08c00u | sz;
+	const uint32_t vorr = 0x4ea01c00u,vorn = 0x4ee01c00u;
+	p.add(0x4f07e7e0u | ONES);					// movi v.16b, #255
+	p.add((dbl ? 0x6f750400u : 0x6f380400u) | (ONES << 5) | SMALL);	// ushr: 2 * the smallest normal number - 1
+
+	// denormal operands: 2 * |x| - 1 < SMALL. For zero it is the largest number
+	p.add(ishl1 | (B << 5) | T);
+	p.add(NEON3(iadd,T,T,ONES));
+	if (multiply) p.add(NEON3(icmeq,ZERO,T,ONES));
+	p.add(NEON3(icmhi,BAD,SMALL,T));
+	if (!root) {
+		p.add(ishl1 | (A << 5) | T);
+		p.add(NEON3(iadd,T,T,ONES));
+		if (multiply || divide) p.add(NEON3(icmeq,U,T,ONES));
+		if (multiply) p.add(NEON3(vorr,ZERO,ZERO,U));
+		else if (divide) p.add(NEON_MOV(ZERO,U));
+		p.add(NEON3(icmhi,T,SMALL,T));
+		p.add(NEON3(vorr,BAD,BAD,T));
+	}
+	if (compare) {							// NaN operands
+		p.add(NEON3(0x4e20e400u | sz,T,A,A));
+		p.add(NEON3(0x4e20e400u | sz,U,B,B));
+		p.add(NEON3(vorn,BAD,BAD,T));
+		p.add(NEON3(vorn,BAD,BAD,U));
+		return true;
+	}
+	p.add(NEON3(0x4ea0d400u | sz,T,R,R));				// fsub: not zero if the result is infinite or a NaN
+	p.add(NEON3(vorr,BAD,BAD,T));
+	if (op == 0x58 || op == 0x5C) {					// a denormal result
+		p.add(ishl1 | (R << 5) | T);
+		p.add(NEON3(iadd,T,T,ONES));
+		p.add(NEON3(icmhi,T,SMALL,T));
+		p.add(NEON3(vorr,BAD,BAD,T));
+	}
+	else if (multiply || divide) {					// up to the smallest normal number, if no operand (the dividend) is zero
+		p.add(NEON3(isub,LIMIT,SMALL,ONES));
+		p.add(ishl1 | (R << 5) | T);
+		p.add(NEON3(vorr,T,T,ZERO));
+		p.add(NEON3(icmhs,T,LIMIT,T));
+		p.add(NEON3(vorr,BAD,BAD,T));
+	}
+	return true;
+}
+
 // What to do for this instruction. False: call the C++ code
 static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t imm,const unsigned int subop,const bool memory,const bool mmx) {
 	if (in.map != MEDIA_MAP_0F) return false;
@@ -265,6 +361,8 @@ static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t im
 				p.add(NEON_INS(3,2,1,1,(imm >> 1) & 1u));
 			}
 			return true;
+		case 0x51:case 0x58:case 0x59:case 0x5C:case 0x5D:case 0x5E:case 0x5F:case 0xC2:	// ADDPS, ADDPD, ADDSS, ADDSD ...
+			return media_neon_arith(p,op,imm,prefix);
 		default:
 			break;
 	}
@@ -385,6 +483,13 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 
 	DrcInlineMemFix fix;
 	media_neon_checks(fix,mmx);
+	if (p.rounds) {
+		gen_fpu_ldst(true,temp1,&fpu.mxcsr,4);
+		cache_addd( 0x52140000 + temp1 + (temp1 << 5) );			// eor w10, w10, #0x1000: PE is masked
+		cache_addd( 0x7214081f + (temp1 << 5) );				// tst w10, #0x7000: and rounding to nearest
+		gen_im_jcc(fix,B_COND(DRC_CC_NE));
+		gen_im_jcc(fix,TBZ(temp1,5));						// the flag PE
+	}
 	uint8_t *cold = nullptr,*check = nullptr,*access = nullptr;
 	if (memory) {
 		if (p.align) {
@@ -411,13 +516,25 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 			cache_addd( 0x1e270000 + (temp1 << 5) + 1 );			// fmov s1, w10: the rest is 0
 		}
 	}
-	else if (!p.store) gen_fpu_ldst(true,DRC_V(1),reg_ptr(e),p.result == 1 ? p.size : full);
+	else if (!p.store) gen_fpu_ldst(true,DRC_V(1),reg_ptr(e),(p.result == 1 || p.scalar) ? p.size : full);
 
 	if (!p.store) {
-		if (p.load_g) gen_fpu_ldst(true,DRC_V(0),reg_ptr(g),full);
+		const unsigned int width = p.scalar ? p.size : full;
+		if (p.load_g) gen_fpu_ldst(true,DRC_V(0),reg_ptr(g),width);
 		for (unsigned int i=0;i < p.count;i++) cache_addd( p.code[i] );
+		if (p.bad) {
+			if (!p.scalar) cache_addd( NEON3(0x6ea0a400,p.bad,p.bad,p.bad) );	// umaxp v.4s: to the lower half
+			if (width == 4) {
+				cache_addd( 0x1e260000 + (p.bad << 5) + temp1 );		// fmov w10, s
+				gen_im_jcc(fix,CBNZ32(temp1));
+			}
+			else {
+				cache_addd( 0x9e660000 + (p.bad << 5) + temp1 );		// fmov x10, d
+				gen_im_jcc(fix,CBNZ64(temp1));
+			}
+		}
 		const unsigned int d = p.to_e ? e : g;
-		gen_fpu_ldst(false,DRC_V(p.result),reg_ptr(d),full);
+		gen_fpu_ldst(false,DRC_V(p.result),reg_ptr(d),width);
 		if (mmx && !p.keep_exponent) {
 			cache_addd( MOVZ(temp1,0xffff,0) );
 			gen_fpu_ldst(false,temp1,&reg_mmx[d]->fpu.e,2);
