@@ -6,7 +6,7 @@
 ; The lines after these are results of ARPL, shifts by a count that is a multiple of 32, and CMPXCHG:
 ; the dword in memory, EAX, and the flags, with all of them set and clear before.
 ; nasm -f bin -o PFERR.COM pferr.asm. Plain DOS (real mode, no EMM386), 4 MB, 486 or later.
-	cpu 586
+	cpu 686
 	org 100h
 PAGE	equ 201000h		; the page that comes and goes
 M	equ PAGE+10h		; the operand
@@ -203,6 +203,16 @@ pm32:	mov	ax,10h			; flat data
 	T "movzx ecx,byte [ebp]",movzx ecx,byte [ebp]
 	T "bsf ecx,[ebp]",bsf ecx,[ebp]
 	T "imul ecx,[ebp]",imul ecx,[ebp]
+	T "stc; cmovc ecx,[ebp]",call .c58
+	T "clc; cmovc ecx,[ebp]",call .c59
+	jmp	.d58
+.c58:	stc
+	cmovc ecx,[ebp]
+	ret
+.c59:	clc
+	cmovc ecx,[ebp]
+	ret
+.d58:
 	T "lodsd",lodsd
 	T "mov edi,M+20h; movsd",call .c60
 	jmp	.d60

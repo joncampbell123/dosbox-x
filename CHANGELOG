@@ -523,6 +523,10 @@ Next version:
     memory operand, FXTRACT of a number that a double cannot hold was
     wrong, and MMX instructions after x87 instructions could see old
     register contents.
+  - [AI] core=dynamic_rec, the dynamic core of ARM hosts, translates
+    CMOVcc and BSWAP instead of leaving them to the normal core.
+    Compilers use them in programs for a Pentium Pro and later. A short
+    loop with one of them is about three times as fast.
   - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
     Visual Studio builds): "fpu precision=double" ignored the rounding
     direction set by the program when it added, subtracted, multiplied,

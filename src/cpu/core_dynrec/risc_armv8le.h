@@ -685,6 +685,19 @@ static void gen_extend_word(bool sign,HostReg reg) {
 	}
 }
 
+#define DRC_HAS_SELECT
+// dest_reg=src_reg if cond_reg is not zero (all 32bit)
+static void gen_mov_if_nonzero(HostReg dest_reg,HostReg src_reg,HostReg cond_reg) {
+	cache_addd( CMP_IMM(cond_reg, 0, 0) );                                                    // cmp cond_reg, #0
+	cache_addd( 0x1a801000 + dest_reg + (src_reg << 5) + ((uint32_t)dest_reg << 16) );    // csel dest_reg, src_reg, dest_reg, ne
+}
+
+#define DRC_HAS_BSWAP
+// swap the bytes of a 32bit register
+static void gen_bswap(HostReg reg) {
+	cache_addd( 0x5ac00800 + reg + (reg << 5) );      // rev reg, reg
+}
+
 // add a 32bit value from memory to a full register
 static void gen_add(HostReg reg,void* op) {
 	gen_mov_word_to_reg(temp3, op, 1);

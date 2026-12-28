@@ -408,6 +408,19 @@ restart_prefix:
 					dyn_set_byte_on_condition((BranchTypes)(dual_code&0xf));
 					break;
 
+				// conditional moves
+				case 0x40:case 0x41:case 0x42:case 0x43:case 0x44:case 0x45:case 0x46:case 0x47:
+				case 0x48:case 0x49:case 0x4a:case 0x4b:case 0x4c:case 0x4d:case 0x4e:case 0x4f:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
+					dyn_cmov_gvev((BranchTypes)(dual_code&0xf));
+					break;
+
+				// byte swaps
+				case 0xc8:case 0xc9:case 0xca:case 0xcb:case 0xcc:case 0xcd:case 0xce:case 0xcf:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_bswap(dual_code&7);
+					break;
+
 				// bit tests
 				case 0xa3:dyn_bit_test(0,false);break;
 				case 0xab:dyn_bit_test(1,false);break;

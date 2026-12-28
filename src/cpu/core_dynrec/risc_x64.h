@@ -263,6 +263,22 @@ static void gen_extend_word(bool sign,HostReg reg) {
 
 
 
+#define DRC_HAS_SELECT
+// dest_reg=src_reg if cond_reg is not zero (all 32bit)
+static void gen_mov_if_nonzero(HostReg dest_reg,HostReg src_reg,HostReg cond_reg) {
+	cache_addb(0x85);						// test cond_reg,cond_reg
+	cache_addb(0xc0+(cond_reg<<3)+cond_reg);
+	cache_addw(0x450f);						// cmovnz dest_reg,src_reg
+	cache_addb(0xc0+(dest_reg<<3)+src_reg);
+}
+
+#define DRC_HAS_BSWAP
+// swap the bytes of a 32bit register
+static void gen_bswap(HostReg reg) {
+	cache_addb(0x0f);						// bswap reg
+	cache_addb(0xc8+reg);
+}
+
 // add a 32bit value from memory to a full register
 static void gen_add(HostReg reg,void* op) {
 	gen_reg_memaddr(reg,op,0x03);		// add reg,[data]

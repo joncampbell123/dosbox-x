@@ -1172,6 +1172,57 @@ static void dyn_set_byte_on_condition(BranchTypes btype) {
 	}
 }
 
+/* CMOVcc Gv,Ev: a memory operand is read, and can fault, whatever the condition is. The source waits
+ * in FC_ADDR, which the condition's C call keeps (protected on the backends that need it). */
+static void dyn_cmov_gvev(BranchTypes btype) {
+	dyn_get_modrm();
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea(FC_ADDR);
+		dyn_read_word(FC_ADDR,FC_OP1,decode.big_op);
+		gen_mov_regs(FC_ADDR,FC_OP1);
+		gen_protect_addr_reg();
+	}
+	dyn_branchflag_to_reg(btype);
+	AcquireFlags(FMASK_TEST);
+	if (decode.modrm.mod<3) gen_restore_addr_reg();
+#ifdef DRC_HAS_SELECT
+	else MOV_REG_WORD_TO_HOST_REG(FC_ADDR,decode.modrm.rm,decode.big_op);
+	MOV_REG_WORD_TO_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+	gen_mov_if_nonzero(FC_OP2,FC_ADDR,FC_RETOP);
+	MOV_REG_WORD_FROM_HOST_REG(FC_OP2,decode.modrm.reg,decode.big_op);
+#else
+	const DRC_PTR_SIZE_IM unchanged=gen_create_branch_on_zero(FC_RETOP,true);
+	if (decode.modrm.mod==3) MOV_REG_WORD_TO_HOST_REG(FC_ADDR,decode.modrm.rm,decode.big_op);
+	MOV_REG_WORD_FROM_HOST_REG(FC_ADDR,decode.modrm.reg,decode.big_op);
+	gen_fill_branch(unchanged);
+#endif
+}
+
+#ifndef DRC_HAS_BSWAP
+static uint32_t DRC_CALL_CONV dynrec_bswap(uint32_t value) DRC_FC;
+static uint32_t DRC_CALL_CONV dynrec_bswap(uint32_t value) {
+	BSWAPD(value);
+	return value;
+}
+#endif
+
+// BSWAP reg. With a 16-bit operand the register becomes 0, as in the normal core
+static void dyn_bswap(uint8_t reg) {
+	if (!decode.big_op) {
+		gen_mov_dword_to_reg_imm(FC_OP1,0);
+		MOV_REG_WORD_FROM_HOST_REG(FC_OP1,reg,false);
+		return;
+	}
+	MOV_REG_WORD_TO_HOST_REG(FC_OP1,reg,true);
+#ifdef DRC_HAS_BSWAP
+	gen_bswap(FC_OP1);
+	MOV_REG_WORD_FROM_HOST_REG(FC_OP1,reg,true);
+#else
+	gen_call_function_raw(dynrec_bswap);
+	MOV_REG_WORD_FROM_HOST_REG(FC_RETOP,reg,true);
+#endif
+}
+
 static void dyn_bit_test_gencall(unsigned int op,bool dword) {
 	switch (op | (dword ? 4u : 0u)) {
 	case 0:gen_call_function_raw(dynrec_bt_word);break;
