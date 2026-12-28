@@ -1431,8 +1431,10 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
 - [x] ADDSUBPS and ROUNDPS (and PD, SS, SD) in sse_fp.cpp use the host (h_addsub, h_round), 2026-12-27. SSE2 has no ROUNDPS:
   |x| + 2^23 - 2^23, then 1 more or less for the other roundings. Zen 4, dynamic_x86: MOVAPS + ADDSUBPS 40.0 -> 13.2 ns,
   ROUNDPS 75.6 -> 13.5, ROUNDPD 31.7 -> 12.8, ROUNDSS 26.7 -> 12.4. ssefptest and MEDIASS3 have them.
-- [ ] Not NEON yet: DPPS, DPPD. Programs that clear the exception flags of MXCSR often use the C++ code until the next inexact
-  result.
+- [x] DPPS and DPPD, 2026-12-27: the elements that are not selected are zero, then MULPS and the sums, with the host in
+  sse_fp.cpp (h_dot) and as NEON (media_neon_dot, FADDP). MOVAPS + DPPS: Zen 4 with dynamic_x86 62.4 -> 19.3 ns, M1 54.8 ->
+  2.7; DPPD 40.8 -> 18.7 and 41.9 -> 2.5. Tests: ssefptest, MEDIASS3.
+- [ ] Programs that clear the exception flags of MXCSR often use the C++ code on ARMv8 until the next inexact result.
 - [x] RCPPS, RCPSS, RSQRTPS and RSQRTSS in sse_fp.cpp are computed with the host too (h_rcp), 2026-12-27; f_rcp has the
   special cases. Zen 4, dynamic_x86: RCPPS 16.1 -> 7.1 ns, RSQRTPS 16.9 -> 7.3, RCPSS 11.0 -> 7.1, RSQRTSS 10.7 -> 7.0.
   ssefptest compares all intervals, exponents and signs.
