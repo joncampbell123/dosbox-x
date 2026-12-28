@@ -3433,7 +3433,13 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
   `int13fakev86io=false` in [ide, primary], which was the default until 2026-12-28. Windows 95 the same.
 - With its own IDE driver Windows 98 copies files more slowly than through the BIOS (30 MB: dynamic_x86 45 against 35 s,
   KVM 79 against 16 s): each sector is 256 port accesses with the ISA I/O delay (0.18 ms), and KVM emulates REP OUTSW one
-  word at a time (0.4-0.6 ms a sector). Not tried: bus master DMA (`pci bus master`).
+  word at a time (0.4-0.6 ms a sector). Measured 2026-12-28, first edition, one run each (30 MB, KVM / dynamic_x86):
+  - default 77 / 39 s, `int13fakev86io=false` 17 / 22 s (35 s in an earlier run), `pci bus master=piix3` without DMA
+    48 / 33 s, with DMA 35-36 / 35 s: what is left is the seek and rotation time of the emulated disk.
+  - with `hard disk instant mode=true`: default 41 / 24 s, piix3 without DMA 23 s (KVM), with DMA 0.7 / 1.2 s, through the
+    BIOS 1.4 s (KVM).
+  - DMA was turned on in the registry: IDEDMADrive0=hex:03 in the Class\hdc key of the primary channel, and
+    DMACurrentlyUsed=hex:01 in the Enum\ESDI key of the disk.
 
 # DEVICE.COM and network drivers
 
