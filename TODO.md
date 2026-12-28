@@ -1639,6 +1639,24 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
 - [x] Start-up: the first slot build took about 160-190 ms; done in step 22 (a few ms). A
   whole start and exit takes 0.28 s on KVM, 0.20 s on the other cores (2026-12-19).
 
+# KVM core on Windows (Windows Hypervisor Platform)
+
+- [ ] The same kind of core for Windows (idea of the user, 2026-12-27), with the API that QEMU's whpx accelerator
+  uses (WinHvPlatform.dll, `winhvplatform.h`, MinGW has it). An assessment from core_kvm.cpp and the headers, nothing
+  is built or measured. Users need a 64-bit Windows with the optional feature "Windows Hypervisor Platform" on.
+  - [ ] First a small Windows program that measures the time of an exit (port I/O, device memory) and how exactly
+    WHvCancelRunVirtualProcessor() ends a run. That decides if it is worth it. Needs a real Windows PC.
+  - Has a counterpart: the VM and its memory, registers, XSAVE state, port I/O, HLT, interrupt window, MSR and exception
+    exits, dirty pages (WHvQueryGpaRangeDirtyBitmap), and WHvSuspendPartitionTime() for save states.
+  - Device memory: KVM decodes the instruction, Windows only reports the exit. Use the emulated core for it, or
+    WinHvEmulation.dll.
+  - No counterpart found for coalesced MMIO (the queued video memory writes) and for the shared register page
+    (KVM_CAP_SYNC_REGS). Planar VGA modes are probably slower.
+  - The end of a time slice is a POSIX timer signal, on Windows it has to be a second thread that cancels the run.
+  - core_kvm.cpp has KVM calls throughout: split off what both can use (time accounting, choice of the core, 3DNow!
+    and x87 handling) before a second one is written.
+  - Load the DLL at run time, so that DOSBox-X still starts without it.
+
 # Normal core (core=normal) speed
 
 Measured 2026-12-16 on x86-64 (Ryzen 9 7940HS), --enable-debug build of main-ai
