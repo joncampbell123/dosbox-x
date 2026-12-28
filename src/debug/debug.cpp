@@ -3323,6 +3323,11 @@ bool ParseCommand(char* str) {
 			DEBUG_ShowMsg("DEBUG: %s failed: %s (the log says why)\n", command.c_str(), target.c_str());
 			return false;
 		}
+		bool SaveState_LoadsAfterReset(void);
+		if (load && SaveState_LoadsAfterReset()) {
+			DEBUG_ShowMsg("DEBUG: RUN resets the machine, DOSBox-X's own DOS then loads %s\n", target.c_str());
+			return true;
+		}
 		DEBUG_ShowMsg("DEBUG: %s %s\n", load ? "Loaded" : "Saved", target.c_str());
 		bool SaveState_SavedNested(void);
 		if (!load && SaveState_SavedNested())

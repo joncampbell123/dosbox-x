@@ -3707,6 +3707,12 @@ void ResetSystem(bool pressed) {
     throw int(3);
 }
 
+/* Reset for a save state of DOSBox-X's own DOS (savestates.cpp), without the BIOS startup screen */
+void ResetForLoadState(void) {
+	bootfast=true;
+	ResetSystem(true);
+}
+
 void RebootGuest(bool pressed) {
     if (!pressed) return;
 

@@ -811,13 +811,17 @@ void DOSBOX_SetNormalLoop() {
 volatile int runmachine_recursion = 0;
 #endif
 
+void DOSBOX_QueueSettled(void (*fn)(void)) {
+    if (settle_calls.empty()) settle_since = GetTicks();
+    settle_calls.push_back(fn);
+}
+
 void DOSBOX_WhenSettled(void (*fn)(void)) {
     if (loop != Normal_Loop || DOSBOX_CanSaveState() || DOSBox_Paused()) {
         (*fn)();
         return;
     }
-    if (settle_calls.empty()) settle_since = GetTicks();
-    settle_calls.push_back(fn);
+    DOSBOX_QueueSettled(fn);
 }
 
 void DOSBOX_RunMachine(void){

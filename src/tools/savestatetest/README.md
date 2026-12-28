@@ -15,9 +15,9 @@ runs it in PC-98 mode, with three more letters for the line template of AH=0Ah: 
 after ESC T (F2), which waits for a character. With `i` as a third letter the state is saved at a breakpoint in the
 program's timer interrupt handler. `odi` saves at one in an INT 10h hook during screen output, where the call cannot be done
 again: that state must only load at that stop. With `P` for Y the new DOSBox-X loads the state at the DOS prompt, with
-`forceloadstate=true`. `--extra`
-adds configuration lines, for example `'[dos]\ndos idle api=true'` or `'[dos]\nems=emm386'`. Four runs at a time, about 15
-seconds for each four.
+`forceloadstate=true`. With `B` it has booted another system from a floppy disk image, and resets the machine to get its own
+DOS back for the state. `--extra` adds configuration lines, for example `'[dos]\ndos idle api=true'` or
+`'[dos]\nems=emm386'`. Four runs at a time, about 15 seconds for each four.
 
 Needs a DOSBox-X with the debugger and Open Watcom (`WATCOM`, default `~/src/open-watcom-v2/rel`).
 

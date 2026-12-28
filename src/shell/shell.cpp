@@ -1456,6 +1456,8 @@ bool DOS_Shell::OSFreeOperatingSystemNotFound(void) {
 static bool once_block = false;
 #endif
 
+bool SaveState_LoadAfterReset(void); /* savestates.cpp */
+
 void DOS_Shell::Run(void) {
 	shellrun=true;
 	char input_line[CMD_MAXLINE] = {0};
@@ -1484,7 +1486,7 @@ void DOS_Shell::Run(void) {
 		return;
 	}
 
-	bool optInit=cmd->FindString("/INIT",line,true);
+	bool optInit=cmd->FindString("/INIT",line,true), load_state=false;
 	if (this != first_shell && !optInit)
 		WriteOut(optK?"\n":"DOSBox-X command shell [Version %s %s]\nCopyright DOSBox-X Team. All rights reserved.\n\n",VERSION,SDL_STRING);
 
@@ -1492,7 +1494,10 @@ void DOS_Shell::Run(void) {
 		input_line[CMD_MAXLINE - 1u] = 0;
 		strncpy(input_line, line.c_str(), CMD_MAXLINE - 1u);
 		line.erase();
-		ParseLine(input_line);
+		/* the machine was reset to load a save state, which brings its own drives: no AUTOEXEC.BAT,
+		 * which may boot the other system again */
+		if (this == first_shell && SaveState_LoadAfterReset()) load_state = true;
+		else ParseLine(input_line);
 	}
 	if (!exit) {
 		RunningProgram = "COMMAND";
@@ -1511,7 +1516,8 @@ void DOS_Shell::Run(void) {
 				}
 			} else input_line[0]='\0';
 		} else {
-			if (optInit && control->opt_exit) break;
+			if (optInit && control->opt_exit && !load_state) break;
+			load_state = false;
 #if defined(OSFREE)
 			if (!once_block) {
 				once_block = true;

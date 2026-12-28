@@ -54,6 +54,7 @@ bool auto_save_state=false;
 bool noremark_save_state = false;
 bool force_load_state = false;
 void DiskImages_Save(std::ostream &stream); /* dos_files.cpp */
+void ResetForLoadState(void); /* sdlmain.cpp */
 std::string saveloaderr="";
 void refresh_slots(void);
 void GFX_LosingFocus(void), GFX_ReleaseMouse(void), MAPPER_ReleaseAllKeys(void), resetFontSize(void);
@@ -717,6 +718,58 @@ bool SaveState_IsLoading(void) {
 	return savestate_loading;
 }
 
+/* DOSBox-X's own DOS is gone once another system was booted. A state of it is loaded by its first shell after a reset,
+ * which brings it back. All questions are asked before the reset. */
+static struct {
+	bool reset, load; /* to do: the reset, then the loading */
+	size_t slot;
+	bool use_file, unattended;
+	std::string file;
+} after_reset;
+
+static void load_after_reset(void) {
+	if (!after_reset.load) return;
+	after_reset.load = false;
+	struct Restore { /* the menu's own settings, however this ends */
+		const bool unattended = unattended_save_state, use_file = use_save_file, force = force_load_state;
+		const std::string name = savefilename;
+		~Restore() { unattended_save_state = unattended; use_save_file = use_file; force_load_state = force; savefilename = name; }
+	} restore;
+	unattended_save_state = after_reset.unattended;
+	use_save_file = after_reset.use_file;
+	savefilename = after_reset.file;
+	force_load_state = true;
+	try {
+		if (!SaveState::instance().load(after_reset.slot)) LOG_MSG("Save state: not loaded after the reset");
+#if defined(USE_TTF)
+		else if (ttf.inUse) resetFontSize();
+#endif
+	}
+	catch (const SaveState::Error& err) {
+		notifyError(err);
+	}
+}
+
+static void reset_for_load(void) {
+	if (!after_reset.reset) return;
+	after_reset.reset = false;
+	LOG_MSG("Save state: resetting the machine, the state is one of DOSBox-X's own DOS");
+	ResetForLoadState();
+}
+
+/* for the debugger: the state is not loaded yet */
+bool SaveState_LoadsAfterReset(void) {
+	return after_reset.reset;
+}
+
+/* for the first shell: true if it has to go to its prompt at once, where the state is loaded */
+bool SaveState_LoadAfterReset(void) {
+	after_reset.reset = false;
+	if (!after_reset.load) return false;
+	DOSBOX_QueueSettled(load_after_reset);
+	return true;
+}
+
 bool SaveState::load(size_t slot) const { //throw (Error)
 	struct LoadingFlag {
 		LoadingFlag() { savestate_loading = true; }
@@ -725,7 +778,8 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 
 	//	if (isEmpty(slot)) return;
 	CPU_SyncState(); /* the loaded state replaces DOSBox-X's copy, which then counts */
-	bool load_err=false;
+	bool load_err=false,reset=false;
+	after_reset.reset=after_reset.load=false;
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
 #else
@@ -963,13 +1017,7 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 
 		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
 
-		/* DOSBox-X's own DOS is gone once another system was booted, and only a restart brings it back */
-		if (dos_kernel_disabled && !guest) {
-			notifyError("This state cannot be loaded now. It was saved in the DOS of DOSBox-X, but another system "
-				"has been booted since.\n\nRestart DOSBox-X, then load the state again.");
-			load_err=true;
-			goto done;
-		}
+		reset = dos_kernel_disabled && !guest;
 
 		if (!problems.empty()) {
 			LOG_MSG("The hard disk images are not as they were when the state was saved:\n%s",problems.c_str());
@@ -995,6 +1043,17 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 			load_err=true;
 			goto done;
 		}
+	}
+
+	if (reset) {
+		after_reset.slot = slot;
+		after_reset.use_file = use_save_file;
+		after_reset.file = savefilename;
+		after_reset.unattended = unattended_save_state;
+		after_reset.reset = after_reset.load = true;
+		unzClose(zf);
+		DOSBOX_QueueSettled(reset_for_load);
+		return true;
 	}
 
 	for (CompEntry::const_iterator i = components.begin(); i != components.end(); ++i) {

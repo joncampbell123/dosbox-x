@@ -18,8 +18,8 @@ def machine(a, d, core, letter):
         f.write('[dosbox]\nmachine=%s\nmemsize=8\ncaptures=%s\nmcp_server=%d\ndebugger headless=true\n[cpu]\ncore=%s\ncputype=pentium\n'
                 'cycles=20000\n[midi]\nmpu401=none\nmididevice=none\n[sblaster]\nsbtype=none\n'
                 '%s\n[dosbox]\nforceloadstate=%s\n[autoexec]\nmount c "%s"\nc:\n%s\n' %
-                ('pc98' if a.pc98 else 'svga_s3', d, ctl.port, core, a.extra.replace('\\n', '\n'), 'true' if letter == 'wP' else 'false', d, '' if letter == 'wP' else
-                 'savestat ' + letter.replace('P', 'd') + (' 9' if a.pc98 else '') + '\nexit'))
+                ('pc98' if a.pc98 else 'svga_s3', d, ctl.port, core, a.extra.replace('\\n', '\n'), 'true' if letter in ('wP', 'wB') else 'false', d, '' if letter == 'wP' else 'boot boot.img' if letter == 'wB' else
+                 'savestat ' + letter.replace('P', 'd').replace('B', 'd') + (' 9' if a.pc98 else '') + '\nexit'))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
     with open(os.path.join(d, letter + '.log'), 'w') as log:
         proc = subprocess.Popen([a.dosbox, '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch'],
@@ -50,6 +50,8 @@ def ends(d, proc):
 def test(a, d, core, what):
     os.mkdir(d)
     shutil.copy(a.exe, os.path.join(d, 'SAVESTAT.EXE'))
+    with open(os.path.join(d, 'boot.img'), 'wb') as f: # another "system": STI, HLT, JMP to the HLT
+        f.write((b'\xFB\xF4\xEB\xFD' + bytes(506) + b'\x55\xAA').ljust(1474560, b'\0'))
     sav, proc = os.path.join(d, 'test.sav'), None
     try:
         ctl, proc = machine(a, d, core, what)
@@ -80,9 +82,13 @@ def test(a, d, core, what):
         commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
         ends(d, proc)
         ctl, proc = machine(a, d, core, 'w' + what[1:2])
-        if what[1] == 'P': # at the DOS prompt, which has to stay after the program
-            time.sleep(1.5)
-            commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')
+        if what[1] in 'PB': # at the DOS prompt, which has to stay after the program. Or in another system
+            time.sleep(2)
+            commands(ctl, 'BREAK')
+            ok, lines = ctl.req('EXEC LOADSTATE ' + sav)
+            if not ok: raise IOError('LOADSTATE failed: ' + ' / '.join(lines)[:200])
+            if ('resets the machine' in ' '.join(lines)) != (what[1] == 'B'): raise IOError('LOADSTATE: ' + ' / '.join(lines)[:200])
+            commands(ctl, 'EXEC RUN')
             wait_for(d, 'end.now', proc)
             time.sleep(0.5)
             if proc.poll() is not None: raise IOError('the DOS prompt is gone')
@@ -108,7 +114,7 @@ def main():
     p.add_argument('--keep', action='store_true')
     a = p.parse_args()
     a.dosbox = os.path.abspath(a.dosbox)
-    if not a.what: a.what = ['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb', '8di', 'd8i', 'pbi', 'dP'] + (['ed', '8e', 'fd', 'gdi'] if a.pc98 else ['odi'])
+    if not a.what: a.what = ['dd', 'dd', 'd8', '8d', '3a', 'a3', '1c', 'c1', 'pd', '8p', 'bp', 'pb', '8di', 'd8i', 'pbi', 'dP', 'dB', '8B'] + (['ed', '8e', 'fd', 'gdi'] if a.pc98 else ['odi'])
     work = tempfile.mkdtemp(prefix='savestatetest.')
     good = True
     try:

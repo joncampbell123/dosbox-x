@@ -12777,7 +12777,10 @@ private:
                     real_writew(0x40,0xd2,0x0000);
                     real_writeb(0x40,0xd4,0xff);    /* tandy DAC init value */
                     real_writed(0x40,0xd6,0x00000000);
-                    /* install the DAC callback handler */
+                    /* install the DAC callback handler. A reset runs this again: free the ones from
+                     * before first, or all later callbacks get other numbers */
+                    delete tandy_DAC_callback[0];
+                    delete tandy_DAC_callback[1];
                     tandy_DAC_callback[0]=new CALLBACK_HandlerObject();
                     tandy_DAC_callback[1]=new CALLBACK_HandlerObject();
                     tandy_DAC_callback[0]->Install(&IRQ_TandyDAC,CB_IRET,"Tandy DAC IRQ");

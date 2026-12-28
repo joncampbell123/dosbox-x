@@ -2,10 +2,11 @@ Next version:
   - [AI] Save states: loading a state of a booted system such as Linux
     or Windows 98 at the DOS prompt of a new DOSBox-X ended it with a
     triple fault, because its DOS wrote to memory through the page
-    tables of the guest. It works now. A state of a DOS program that is
-    loaded after another system was booted is refused with a message,
-    that crashed. The dynamic cores stay in use for it as well, with
-    "use dynamic core with paging on" on auto the normal core took over.
+    tables of the guest. It works now, and the dynamic cores stay in use
+    for it. A state of DOSBox-X's own DOS can be loaded after another
+    system was booted, that crashed: DOSBox-X resets the machine first,
+    which brings its DOS back, and does not run the [autoexec] section
+    then.
   - [AI] Save states contain the registers and buffers of the serial
     ports now. Before, a guest that uses a serial port got no interrupts
     from it after loading its state in a new DOSBox-X, and lost most of
