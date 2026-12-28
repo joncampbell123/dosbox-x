@@ -900,9 +900,11 @@ throttles the guest by duty cycle.
   has to go into kvm_run's sregs too, or the next KVM_RUN sets the old one again.
 - **NMI (2026-12-26):** goes into the vCPU with KVM_NMI, which also holds back another one until the IRET. Before,
   DOSBox-X delivered it with an EIP that was not up to date and, since it never saw the IRET, only once.
-- **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ends with "Ran out
-  of CacheBlocks" partway through the test, also with the build from before this session; the
-  normal core and KVM run it. A dynamic core problem, not investigated.
+- **Windows 3.1 standard mode (`win /s`) under EMM386 on the dynamic core** ended with "Ran out
+  of CacheBlocks" partway through the test in October. Fixed by a later change: on 2026-12-27
+  the version of 2026-10-26 failed the same test and the current one passed it, with
+  dynamic_x86 and dynamic_rec, several CPU types and "dynamic core cache block size" 1 too.
+  Which change it was is not known.
 - **Windows 95 with 16 MB** (`~/emu/win95/dosbox.conf`, `memsize=16`): under KVM the desktop
   came up but the Win32 test program started from `WIN.INI` did not run in 400 s; the dynamic
   core ran it, and so did KVM with 32 MB, and the build from before steps 24-26 behaved the
