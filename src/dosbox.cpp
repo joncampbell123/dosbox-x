@@ -2238,22 +2238,23 @@ void DOSBOX_SetupConfigSections(void) {
     Pstring->Set_help("SMBIOS (DMI) tables in the BIOS, which tell the guest about the machine: maker, model, CPU and memory.\n"
             "auto has them when ACPI is enabled. Windows 10 cannot be installed without them. Not used for PC-98.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pstring = secprop->Add_string("acpi rsd ptr location", Property::Changeable::OnlyAtStart,"auto");
     Pstring->Set_values(acpi_rsd_ptr_settings);
-    Pstring->Set_help("Where to store the Root System Description Pointer structure. You can have it stored in the ROM BIOS area, or the Extended Bios Data Area.");
+    Pstring->Set_help("Where to store the Root System Description Pointer structure. You can have it stored in the ROM BIOS area (auto), or the Extended Bios Data Area.\n"
+            "The latter takes 1KB of conventional memory.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pint = secprop->Add_int("acpi sci irq", Property::Changeable::WhenIdle,-1);
-    Pint->Set_help("IRQ to assign as ACPI system control interrupt. set to -1 to automatically assign.");
+    Pint->Set_help("IRQ to assign as ACPI system control interrupt: 9, 10 or 11. set to -1 to automatically assign (9).\n"
+            "PCI devices can share it, but do not use the IRQ of an ISA card. Choose the setting before you install Windows and keep it.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Phex = secprop->Add_hex("acpi iobase",Property::Changeable::WhenIdle,0);
-    Phex->Set_help("I/O port base for the ACPI device Power Management registers. Set to 0 for automatic assignment.");
+    Phex->Set_help("I/O port base for the ACPI device Power Management registers. Set to 0 for automatic assignment (820).\n"
+            "It has to be a multiple of 20h from 800h on, with 0, 4, 8 or C as the third digit from the right (for example 1000, 4000 or B000),\n"
+            "because the other addresses belong to ISA cards. The registers take 30h ports.");
 
-    // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pint = secprop->Add_int("acpi reserved size", Property::Changeable::WhenIdle,0);
-    Pint->Set_help("Amount of memory at top to reserve for ACPI structures and tables. Set to 0 for automatic assignment.");
+    Pint->Set_help("Amount of memory in KB to reserve for ACPI structures and tables, just below the end of the 4GB address space. Rounded up to a power of 2\n"
+            "from 64 to 8192. Set to 0 for automatic assignment (256).");
 
     // TODO: At some point we are going to REQUIRE the user to set this option to emulate a memsize option beyond
     //       some threshhold, say, 4GB, or probably less, in order not to grind the system to a halt if insufficient

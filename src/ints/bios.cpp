@@ -122,10 +122,45 @@ unsigned int ACPI_PM_TMR_BLK = 0x830;
 unsigned int ACPI_GPE0_BLK = 0x82C;
 static constexpr unsigned int ACPI_GPE0_BLK_LEN = 4; /* half status, half enable */
 /* reset register, ACPI 2.0 or later */
-static constexpr unsigned int ACPI_RESET_REG = 0x834;
+static unsigned int ACPI_RESET_REG = 0x834;
 static constexpr unsigned char ACPI_RESET_VALUE = 0x01;
 /* debug region 0x840-0x84F */
 unsigned int ACPI_DEBUG_IO = 0x840;
+
+static constexpr unsigned int ACPI_IO_BASE_DEFAULT = 0x820;
+
+/* all ACPI ports, 48 of them */
+static void ACPI_SetIOBase(const unsigned int base) {
+	ACPI_IO_BASE = base;
+	ACPI_PM1A_EVT_BLK = base;
+	ACPI_PM1A_CNT_BLK = base + 0x04;
+	ACPI_SMI_CMD = base + 0x08;
+	ACPI_GPE0_BLK = base + 0x0C;
+	ACPI_PM_TMR_BLK = base + 0x10;
+	ACPI_RESET_REG = base + 0x14;
+	/* base + 0x18: INT10_EmuCallRead() */
+	ACPI_DEBUG_IO = base + 0x20;
+}
+
+/* "acpi iobase" */
+static void ACPI_ChooseIOBase(const unsigned int base) {
+	bool PCI_UsesIO(const uint32_t first,const uint32_t last);
+
+	ACPI_SetIOBase(ACPI_IO_BASE_DEFAULT);
+	if (base == 0) return;
+	/* bits 8 and 9: ISA cards decode 10 bits of the address, 100h to 3FFh are theirs. CF8h: the PCI configuration ports */
+	if (base < 0x800 || base > 0xFFC0 || (base & 0x31Fu) != 0 || (base + 0x2Fu >= 0xCF8 && base <= 0xCFF))
+		LOG_MSG("ACPI: \"acpi iobase\" cannot be %xh, using %xh. It has to be a multiple of 20h from 800h on, with 0, 4, 8 or C as the third digit from the right",
+			base,ACPI_IO_BASE_DEFAULT);
+	else if (pcibus_enable && PCI_UsesIO(base,base + 0x2Fu))
+		LOG_MSG("ACPI: \"acpi iobase\" %xh is in use by a PCI device, using %xh",base,ACPI_IO_BASE_DEFAULT);
+	else
+		ACPI_SetIOBase(base);
+}
+
+/* "acpi rsd ptr location": 1KB at the top of conventional memory, the Extended BIOS Data Area. 0 if there is none. */
+static bool ACPI_WantEBDA = false;
+static PhysPt BIOS_EBDA_base = 0;
 
 std::string ibm_rom_basic;
 size_t ibm_rom_basic_size = 0;
@@ -8304,6 +8339,16 @@ static Bitu INT15_Handler(void) {
         reg_ah = 0;
         CALLBACK_SCF(false);
         break;
+    case 0xC1:  /* Get the segment of the Extended BIOS Data Area */
+        if (BIOS_EBDA_base != 0) {
+            CPU_SetSegGeneral(es,(uint16_t)(BIOS_EBDA_base >> 4u));
+            CALLBACK_SCF(false);
+        }
+        else {
+            reg_ah = 0x86;
+            CALLBACK_SCF(true);
+        }
+        break;
     case 0x4f:  /* BIOS - Keyboard intercept */
         /* Carry should be set but let's just set it just in case */
         CALLBACK_SCF(true);
@@ -11603,8 +11648,9 @@ void BuildACPITable(void) {
 	/* XSDT (ACPI 2.0): the list for the guests that know ACPI 2.0, with 64-bit addresses. The others use the RSDT. */
 	unsigned char *xsdt = f + (rsdt_reserved / 2u);
 
-	/* RSD PTR is written to the legacy BIOS region, on a 16-byte boundary */
-	Bitu rsdptr = ROMBIOS_GetMemory(rsdptr_len,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
+	/* RSD PTR is written to the legacy BIOS region or the first KB of the EBDA, on a 16-byte boundary */
+	Bitu rsdptr = BIOS_EBDA_base != 0 ? (BIOS_EBDA_base + 0x10u) :
+		ROMBIOS_GetMemory(rsdptr_len,"ACPI BIOS Root System Description Pointer",/*paragraph align*/16);
 	if (rsdptr == 0) E_Exit("ACPI BIOS RSD PTR alloc fail");
 	LOG(LOG_MISC,LOG_DEBUG)("ACPI: RSD PTR at 0x%lx",(unsigned long)rsdptr);
 
@@ -11937,7 +11983,15 @@ private:
 				for (const auto &v : versions) {
 					if (s == v.name) {
 						ACPI_version = v.version;
+						/* a power of 2, with room for the tables and below 8MB for the APICs */
+						const int kb = section->Get_int("acpi reserved size");
 						ACPI_REGION_SIZE = (256u << 10u); // 256KB
+						if (kb > 0) {
+							ACPI_REGION_SIZE = (64u << 10u);
+							while (ACPI_REGION_SIZE < (8u << 20u) && (ACPI_REGION_SIZE >> 10u) < (uint32_t)kb) ACPI_REGION_SIZE <<= 1u;
+							if ((ACPI_REGION_SIZE >> 10u) != (uint32_t)kb)
+								LOG_MSG("ACPI: \"acpi reserved size\" is %u KB instead of %d",(unsigned int)(ACPI_REGION_SIZE >> 10u),kb);
+						}
 					}
 				}
 				if (ACPI_version == 0)
@@ -11945,11 +11999,13 @@ private:
 			}
 		}
 
-		/* TODO: Read from dosbox.conf */
+		ACPI_WantEBDA = false;
 		if (ACPI_version != 0) {
+			const int irq = section->Get_int("acpi sci irq");
 			ACPI_IRQ = 9;
-			ACPI_IO_BASE = 0x820;
-			ACPI_SMI_CMD = 0x828;
+			if (irq == 10 || irq == 11) ACPI_IRQ = irq;
+			else if (irq != 9 && irq != 2 && irq >= 0) LOG_MSG("ACPI: \"acpi sci irq\" cannot be %d, only 9, 10 or 11. Using 9",irq);
+			ACPI_WantEBDA = std::string(section->Get_string("acpi rsd ptr location")) == "ebda";
 		}
 	}
 
@@ -12729,6 +12785,20 @@ private:
         // FIXME: We're using IBM PC memory size storage even in PC-98 mode.
         //        This cannot be removed, because the DOS kernel uses this variable even in PC-98 mode.
         mem_writew(BIOS_MEMORY_SIZE,t_conv);
+
+        /* The Extended BIOS Data Area takes the last KB of conventional memory */
+        BIOS_EBDA_base = 0;
+        if (ACPI_enabled && ACPI_WantEBDA) {
+            if (t_conv >= 128 && t_conv <= 640 && machine != MCH_TANDY && machine != MCH_PCJR) {
+                BIOS_EBDA_base = (PhysPt)((t_conv - 1u) << 10u);
+                for (unsigned int i=0;i < 1024;i++) phys_writeb(BIOS_EBDA_base+i,0);
+                phys_writeb(BIOS_EBDA_base,1); /* size in KB */
+                mem_writew(BIOS_MEMORY_SIZE,(uint16_t)(t_conv - 1u));
+                mem_writew(BIOS_EXTENDED_BIOS_DATA_SEGMENT,(uint16_t)(BIOS_EBDA_base >> 4u));
+                if (E280_table_entries != 0 && E280_table[0].base == 0 && E280_table[0].length > BIOS_EBDA_base) E280_table[0].length = BIOS_EBDA_base;
+            }
+            else LOG_MSG("ACPI: no room for an Extended BIOS Data Area, the RSD PTR is in the BIOS");
+        }
         // According to Ripsaw, Tandy systems hold the real memory size in a normally reserved field [https://www.vogons.org/viewtopic.php?p=948898#p948898]
         // According to the PCjr hardware reference library that memory location means the same thing
         if (machine == MCH_PCJR || machine == MCH_TANDY) mem_writew(BIOS_MEMORY_SIZE+2,t_conv_real);
@@ -12960,7 +13030,7 @@ private:
                         phys_writeb(data+3,0x00);                   // Submodel ID
                     }
                     phys_writeb(data+4,0x01);                   // Bios Revision
-                    phys_writeb(data+5,(1<<6)|(1<<5)|(1<<4));   // Feature Byte 1
+                    phys_writeb(data+5,(1<<6)|(1<<5)|(1<<4)|(BIOS_EBDA_base != 0 ? (1<<2) : 0)); // Feature Byte 1
                 }
                 phys_writeb(data+6,(1<<6));             // Feature Byte 2
                 phys_writeb(data+7,0);                  // Feature Byte 3
@@ -13246,6 +13316,7 @@ private:
 		{
 			IO_CalloutObject *obj = IO_GetCallout(acpi_iocallout);
 			if (obj == NULL) E_Exit("Failed to get ACPI IO callout");
+			ACPI_ChooseIOBase((unsigned int)static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_hex("acpi iobase"));
 			obj->Install(ACPI_IO_BASE,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(0x20)),acpi_cb_port_r,acpi_cb_port_w);
 			IO_PutCallout(obj);
 		}
@@ -15132,6 +15203,8 @@ private:
 		r.sleeping = ACPI_Sleeping ? 1 : 0;
 		WRITE_POD(&r,r);
 		WRITE_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
+		const uint32_t iobase = ACPI_IO_BASE; /* since 2026-12-27, older versions do not read it */
+		WRITE_POD(&iobase,iobase);
 	}
 
 	void setBytes(std::istream& stream) override {
@@ -15169,8 +15242,18 @@ private:
 
 		Registers r = {};
 		READ_POD_SIZE(&r,v == 1 ? registers_v1 : sizeof(r));
+		std::vector<unsigned char> tables(ACPI_buffer_size);
+		READ_POD_SIZE(tables.data(),tables.size());
+		uint32_t iobase = 0;
+		READ_POD(&iobase,iobase);
+		if (stream.gcount() != (std::streamsize)sizeof(iobase)) iobase = ACPI_IO_BASE_DEFAULT; /* an older state. The stream cannot peek() */
+		if (iobase != ACPI_IO_BASE) {
+			LOG_MSG("ACPI: the save state needs \"acpi iobase=%x\", ACPI state not loaded",(unsigned int)iobase);
+			setRegisters(Registers());
+			return;
+		}
 		setRegisters(r);
-		READ_POD_SIZE(ACPI_buffer,ACPI_buffer_size);
+		memcpy(ACPI_buffer,tables.data(),tables.size());
 	}
 } dummy_acpi;
 

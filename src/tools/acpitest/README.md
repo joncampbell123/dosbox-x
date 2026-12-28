@@ -17,3 +17,14 @@ and TMR_STS, and that the SCI comes once for each event and is released.
 - `ACPITEST B` enters standby (S1) and waits for a key or the power button.
 
 Every line must end in `OK`. Run it without EMM386.
+
+The line `Setup:` says where the RSD PTR, the RSDT, the registers and the EBDA are, which IRQ the SCI has, and how much
+conventional memory INT 12h and E820h report (KB and bytes, in hexadecimal).
+
+## All settings
+
+    acpitest.py [--dosbox PATH] [--core CORE ...] [--keep]
+
+Runs `ACPITEST` with values of `acpi sci irq`, `acpi iobase`, `acpi rsd ptr location` and `acpi reserved size`, also with
+ones that cannot be used (a message in the log and the default), and loads a save state with the same and with another
+`acpi iobase`. About 40 seconds for one core. Needs nasm and a DOSBox-X with the debugger.

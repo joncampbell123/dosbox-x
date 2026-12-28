@@ -18,8 +18,25 @@
 	and al,0DFh
 	mov [mode],al
 
-; RSD PTR: E0000-FFFFF on 16 bytes
-	mov esi,0E0000h
+; RSD PTR: the first KB of the EBDA, then E0000-FFFFF, on 16 bytes
+	mov ax,40h
+	mov es,ax
+	movzx esi,word [es:0Eh]
+	push cs
+	pop es
+	cmp si,8000h
+	jb .bios
+	cmp si,0A000h
+	jae .bios
+	shl esi,4
+	mov cx,64
+.x:	a32 cmp dword [fs:esi],'RSD '
+	jne .xn
+	a32 cmp dword [fs:esi+4],'PTR '
+	je .got
+.xn:	add esi,16
+	loop .x
+.bios:	mov esi,0E0000h
 .f:	a32 cmp dword [fs:esi],'RSD '
 	jne .n
 	a32 cmp dword [fs:esi+4],'PTR '
@@ -72,6 +89,7 @@
 	mov dx,m_dsdt
 	call result
 
+	call setup
 ; INT 15h E820h: the tables must be in ACPI memory (type 3 or 4)
 	xor ebx,ebx
 .e:	mov di,buf
@@ -536,6 +554,65 @@ sum:	push esi
 	pop esi
 	ret
 
+; where everything is, for acpitest.py
+setup:	mov dx,m_srsd
+	mov eax,[rsdp]
+	call hex
+	mov dx,m_srst
+	mov eax,[rsdt]
+	call hex
+	mov dx,m_sirq
+	movzx eax,byte [irq]
+	call hex
+	mov dx,m_sevt
+	movzx eax,word [evt]
+	call hex
+	int 12h
+	movzx eax,ax
+	mov dx,m_smem
+	call hex
+	xor ebx,ebx			; the first entry of E820h: conventional memory
+	mov di,buf
+	mov ecx,20
+	mov edx,'PAMS'
+	mov eax,0E820h
+	int 15h
+	mov eax,[buf+8]
+	mov dx,m_sram
+	call hex
+	push es
+	mov ax,0C100h
+	int 15h
+	mov ax,es
+	pop es
+	movzx eax,ax
+	jnc .c
+	xor eax,eax
+.c:	mov dx,m_sebd
+	call hex
+	mov dx,m_crlf
+	mov ah,9
+	int 21h
+	ret
+; the text at dx and eax in hexadecimal
+hex:	push eax
+	mov ah,9
+	int 21h
+	pop eax
+	mov cx,8
+.d:	rol eax,4
+	push eax
+	and al,15
+	cmp al,10
+	sbb al,69h
+	das
+	mov dl,al
+	mov ah,2
+	int 21h
+	pop eax
+	loop .d
+	ret
+
 ; print the text at dx and OK if al = 0, FAIL if not
 result:	push ax
 	mov ah,9
@@ -798,6 +875,14 @@ m_wbtn	db 'Woken by the power button: OK',13,10,'$'
 m_wkey	db 'Woken by the keyboard: OK',13,10,'$'
 m_wnone	db 'Woken by an unknown event: FAIL',13,10,'$'
 m_wclr	db 'Wake status cleared: $'
+m_srsd	db 'Setup: rsdp=$'
+m_srst	db ' rsdt=$'
+m_sirq	db ' irq=$'
+m_sevt	db ' ports=$'
+m_smem	db ' int12=$'
+m_sram	db ' e820=$'
+m_sebd	db ' ebda=$'
+m_crlf	db 13,10,'$'
 m_ok	db 'OK',13,10,'$'
 m_fail	db 'FAIL',13,10,'$'
 f_facp	db 'FACP.AML',0

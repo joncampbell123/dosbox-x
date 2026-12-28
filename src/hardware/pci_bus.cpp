@@ -447,6 +447,23 @@ bool PCI_GetInterrupt(unsigned int bus,unsigned int slot,uint8_t &pin,uint8_t &l
 	return true;
 }
 
+/* does a PCI device have I/O ports in this range (base address registers)? */
+bool PCI_UsesIO(const uint32_t first,const uint32_t last) {
+	for (unsigned int bus=0;bus < PCI_MAX_PCIBUSSES;bus++) {
+		for (unsigned int slot=0;slot < PCI_MAX_PCIDEVICES;slot++) {
+			const PCI_Device *dev = pci_devices[bus][slot];
+			if (dev == NULL) continue;
+			for (unsigned int reg=0x10;reg < 0x28;reg += 4) {
+				const uint32_t bar = host_readd(dev->config+reg), mask = host_readd(dev->config_writemask+reg) & 0xFFFCu;
+				if (!(bar & 1u) || mask == 0 || (bar & 0xFFFCu) == 0) continue;
+				const uint32_t base = bar & 0xFFFCu, size = mask & (~mask + 1u);
+				if (base <= last && first < base + size) return true;
+			}
+		}
+	}
+	return false;
+}
+
 bool UnregisterPCIDevice(PCI_Device* device) {
 	unsigned int bus,dev;
 

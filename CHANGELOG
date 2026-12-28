@@ -49,6 +49,11 @@ Next version:
     silence, not as the end of the track before it. Audio tracks with
     subchannel data in the file play without noise. Images of more than
     4 GB no longer wrap around on Windows.
+  - [AI] ACPI: the options "acpi sci irq", "acpi iobase", "acpi rsd ptr
+    location" and "acpi reserved size" work, they had no effect before.
+    The interrupt can be 9, 10 or 11. With "acpi rsd ptr location=ebda"
+    there is an Extended BIOS Data Area at the top of conventional
+    memory (INT 15h AH=C1h). The defaults are the same as before.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not
