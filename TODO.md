@@ -1385,13 +1385,29 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   dynamic_nodhfpu, dynamic_rec and full, all as on Linux.
 - [ ] Still all in software: 32-bit x86 builds with Clang. Not tested: Visual Studio (one lane at a time there, no vector
   types).
-- [ ] Translate the most common SSE instructions to NEON in dynamic_rec. Measured on the M1, 2026-12-27, one instruction in a
-  loop: ADD 1.9 ns, MOV from memory 1.0; MOVAPS 4.8 (from memory 8.4, to memory 9.2), XORPS 4.6, SHUFPS 5.5, PADDD 6.2,
-  PADDD and PXOR with MMX registers 8.2, ADDPS 11.6, MULPS 11.3, ADDSS 12.3, MULSS 12.9 (FMUL, for comparison, 19). Order:
-  - moves, logic and integer adds between registers and from/to memory: no exception flags, so NEON gives the same bits;
-  - in sse_fp.cpp about a tenth of the time of ADDPS is memcpy with a variable length (_platform_memmove);
-  - ADDPS, MULPS and so on last: NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON, the
-    checks have to stay.
+- [x] The common MMX and SSE instructions without exception flags are NEON instructions in dynamic_rec on ARMv8
+  (core_dynrec/dyn_media_neon.h), 2026-12-27: moves, logic, shuffles, and integer add, subtract, compare, minimum, maximum,
+  average, multiply, pack, unpack and shift by an immediate. The checks (CR0, CR4, MMX state) run once in a block;
+  everything unusual goes to CPU_MediaInsn, so the exceptions are as before. x28 holds the address of fpu. One instruction
+  in a loop on the M1, before and now (chains where each needs the result before it, except MOVAPS):
+
+  | Instruction | M1 |
+  |---|---|
+  | ADD, for comparison | 1.7 ns |
+  | MOVAPS between registers | 4.8 -> 0.3 ns |
+  | MOVAPS from memory, to memory | 8.4 -> 1.1 ns, 9.2 -> 1.1 ns |
+  | XORPS, PADDD | 4.6 -> 3.3 ns, 6.2 -> 3.3 ns |
+  | PADDD, PXOR with MMX registers | 8.2 -> 3.3 ns |
+  | SHUFPS | 5.5 -> 5.2 ns |
+
+  Most of the 3.3 ns is the way of the result through memory (fpu.xmmreg) to the next instruction. Tests on the M1: MMX,
+  SSE4, MEDIASEQ and the new MEDIAMOV with several seeds and the rest of cputest; Linux 6.18 (i686) with eight processes that
+  use MMX, SSE2 and x87 gives the results of KVM, and that program is about four times as fast as before (2.4 -> 0.6 s).
+- [ ] Next for ARMv8, if it is worth it: keep XMM registers in vector registers of the host between the instructions of a
+  block; PSHUFB and the other SSSE3/SSE4.1 integer instructions, PMOVMSKB, PEXTRW, PINSRW, PSADBW, shifts by a register.
+- [ ] ADDPS, MULPS and so on in C++: about a tenth of the time of ADDPS on the M1 is memcpy with a variable length in
+  sse_fp.cpp (_platform_memmove). To NEON only after that: NaN results, denormals and the exception flags of MXCSR differ
+  between SSE and NEON, the checks have to stay.
 
 # KVM core (core=kvm) speed
 
