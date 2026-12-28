@@ -1202,6 +1202,8 @@ void getdrivezpath(std::string &path, std::string const& dirname) {
     }
 }
 
+bool VFILE_RoomForHostFiles(void);
+
 //  Change the argument name 'dir' to 'target_dir' to completely prevent shadowing issues
 void drivezRegister(std::string const& path, std::string const& target_dir, bool usecp) {
     int cp = dos.loaded_codepage;
@@ -1272,6 +1274,10 @@ void drivezRegister(std::string const& path, std::string const& target_dir, bool
     // PHASE 1: Register all regular files in the current directory first
     for(std::string const& name : names) {
         if(!name.size() || name.back() == '/') continue;
+        if(!VFILE_RoomForHostFiles()) {
+            LOG_MSG("Too many files for drive Z:, the rest of %s is missing", path.c_str());
+            break;
+        }
         if((!strcasecmp(name.c_str(), "AUTOEXEC.BAT") || !strcasecmp(name.c_str(), "CONFIG.SYS")) && target_dir == "/") continue;
 
         FILE* f = NULL;
@@ -1317,6 +1323,7 @@ void drivezRegister(std::string const& path, std::string const& target_dir, bool
     // PHASE 2: Process subdirectories and recurse down afterwards
     for(std::string const& name : names) {
         if(!name.size() || name.back() != '/') continue;
+        if(!VFILE_RoomForHostFiles()) break;
 
         ht_stat_t temp_stat;
         host_name_ptr = CodePageGuestToHost((path + CROSS_FILESPLIT + name).c_str());

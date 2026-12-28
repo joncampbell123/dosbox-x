@@ -1,4 +1,12 @@
 Next version:
+  - [AI] Drive Z: is no longer limited to 500 files. With more than
+    about 360 files in the "drivez" folder, AUTOEXEC.BAT was missing on
+    drive Z:, so that DOSBox-X started with 'Bad command or filename -
+    "AUTOEXEC.BAT"' and did not run the [autoexec] section. With more
+    files, INTRO and other built-in programs were missing as well. If
+    the folder has too many files even for the new limit of about 63000,
+    the rest of them is left out with a message in the log, and the
+    built-in files stay. (Issue #6097)
   - [AI] core=kvm: with many fixed cycles the emulated PC ran in slow
     motion while a program polled an I/O port or the keyboard, because
     the time that the host needs for that did not count: with 200000
