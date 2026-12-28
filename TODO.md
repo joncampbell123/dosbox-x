@@ -1385,8 +1385,13 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   dynamic_nodhfpu, dynamic_rec and full, all as on Linux.
 - [ ] Still all in software: 32-bit x86 builds with Clang. Not tested: Visual Studio (one lane at a time there, no vector
   types).
-- [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
-  MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
+- [ ] Translate the most common SSE instructions to NEON in dynamic_rec. Measured on the M1, 2026-12-27, one instruction in a
+  loop: ADD 1.9 ns, MOV from memory 1.0; MOVAPS 4.8 (from memory 8.4, to memory 9.2), XORPS 4.6, SHUFPS 5.5, PADDD 6.2,
+  PADDD and PXOR with MMX registers 8.2, ADDPS 11.6, MULPS 11.3, ADDSS 12.3, MULSS 12.9 (FMUL, for comparison, 19). Order:
+  - moves, logic and integer adds between registers and from/to memory: no exception flags, so NEON gives the same bits;
+  - in sse_fp.cpp about a tenth of the time of ADDPS is memcpy with a variable length (_platform_memmove);
+  - ADDPS, MULPS and so on last: NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON, the
+    checks have to stay.
 
 # KVM core (core=kvm) speed
 
