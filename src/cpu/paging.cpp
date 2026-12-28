@@ -2018,6 +2018,7 @@ void POD_Load_CPU_Paging( std::istream& stream )
 	READ_POD( &paging.firstmb, paging.firstmb );
 	MEM_NotifyMapChange(MEM_MAPCHANGE_FIRSTMB,0,0);
 	READ_POD( &paging.enabled, paging.enabled );
+	if (auto_determine_dynamic_core_paging && paging.enabled) use_dynamic_core_with_paging = true; /* as PAGING_Enable() does */
 
 	READ_POD( &pf_queue, pf_queue );
 	paging.pdpte_valid = false; /* until the component "CPU_SystemPAE" is loaded, see cpu.cpp */

@@ -4,7 +4,8 @@ Next version:
     triple fault, because its DOS wrote to memory through the page
     tables of the guest. It works now. A state of a DOS program that is
     loaded after another system was booted is refused with a message,
-    that crashed.
+    that crashed. The dynamic cores stay in use for it as well, with
+    "use dynamic core with paging on" on auto the normal core took over.
   - [AI] Save states contain the registers and buffers of the serial
     ports now. Before, a guest that uses a serial port got no interrupts
     from it after loading its state in a new DOSBox-X, and lost most of
