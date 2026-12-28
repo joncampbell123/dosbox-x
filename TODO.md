@@ -1929,7 +1929,8 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   - Drive letters in DOS (Drives[]) whose image file is gone are dropped with a message in the log. Until 2026-12-28 that
     crashed: the data of the drive in the state was not skipped, and the rest was read from the wrong place. Test:
     src/tools/savestatetest/drivegone.py.
-  - A state saved during a ViRGE image transfer loses the rest of the transfer.
+  - [x] A state saved during a ViRGE image transfer lost the rest of the transfer, fixed on 2026-12-28. Test:
+    src/tools/savestatetest/virgexfer.py.
 
 ## ACPI version (`acpi=`)
 
