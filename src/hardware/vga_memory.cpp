@@ -83,7 +83,7 @@ bool vga_memio_lfb_delay = false;
 void VGAMEM_USEC_read_delay() {
 	VGA_MemReadCount++;
 	if (vga_memio_delay_ns > 0) {
-		Bits delaycyc = (CPU_CycleMax * vga_memio_delay_ns) / 1000000;
+		Bits delaycyc = (Bits)(((int64_t)CPU_CycleMax * vga_memio_delay_ns) / 1000000); /* Bits has 32 bits on 32-bit hosts */
 //		if(GCC_UNLIKELY(CPU_Cycles < 3*delaycyc)) delaycyc = 0; //Else port access will set cycles to 0. which might trigger problem with games which read 16 bit values
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;
@@ -92,7 +92,7 @@ void VGAMEM_USEC_read_delay() {
 
 void VGAMEM_USEC_write_delay() {
 	if (vga_memio_delay_ns > 0) {
-		Bits delaycyc = (CPU_CycleMax * vga_memio_delay_ns * 3) / (1000000 * 4);
+		Bits delaycyc = (Bits)(((int64_t)CPU_CycleMax * vga_memio_delay_ns * 3) / (1000000 * 4));
 //		if(GCC_UNLIKELY(CPU_Cycles < 3*delaycyc)) delaycyc = 0; //Else port access will set cycles to 0. which might trigger problem with games which read 16 bit values
 		CPU_Cycles -= delaycyc;
 		CPU_IODelayRemoved += delaycyc;

@@ -26,6 +26,10 @@ Next version:
     in 16 colours and mode X that draw few frames per second (Duke
     Nukem) no longer switch between KVM and the emulated core all the
     time, and are as fast as on the dynamic core.
+  - [AI] 32-bit builds: above about 700000 cycles the delay of a port
+    write ("iodelay") became negative, so the guest got time instead of
+    losing it, and games ran at the wrong speed. The same for
+    "vmemdelay".
   - [AI] MSCDEX: programs that read sectors of a CD image directly get a
     read error for bad ones (wrong EDC), which copy protections look
     for, as with the emulated IDE drive. A failed read returns the error
