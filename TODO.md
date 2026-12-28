@@ -1875,7 +1875,11 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 
 - [x] The SCI shares its IRQ with PCI devices: a line state per source in the
   PIC (`PIC_SetIRQLine()`, pic.h).
-- [ ] GBL_RLS is only logged; the global lock and GBL_STS are not emulated.
+- [x] GBL_RLS is only logged and GBL_STS is never set: not needed (checked 2026-12-28). They are for the side that waits
+  for the global lock, and this BIOS never takes it or waits for it; no field in the DSDT uses it. The lock itself is in the
+  FACS, where the guest can take and release it. Linux 6.18 and the Setup of Windows XP SP3, Vista and 7 (KVM, start only)
+  enable the event (GBL_EN) and never write GBL_RLS. It would be needed for hardware that the BIOS and the guest share
+  through the lock, such as an embedded controller.
 - [x] INT 15h E820h reports the ACPI region. All of it is type 4 (NVS), also
   the tables: they are in memory of their own, not in RAM that the guest
   could reclaim.
