@@ -1880,8 +1880,9 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   Windows 2000 in ~/emu/win2k_vm was installed without ACPI and stops with
   7Bh when it is on, whatever the settings and also with `bios
   date=01/01/92` (the same before this change). With `acpi=off` it starts.
-- [ ] The debug ports (`ACPI_DEBUG_IO`, 840h) are in the DSDT, but the I/O
-  callout has only 32 ports from the base on: nothing is logged.
+- [x] The debug port (`ACPI_DEBUG_IO`, 840h, `\DBGV` in the DSDT) was not
+  connected, 2026-12-27. AML code can write numbers of 32 bits to the log with
+  it (`misc=debug` in [log]). Checked by `acpitest.py`.
 - [x] A state of DOSBox-X's own DOS loads after another system was booted (2026-12-27): load() asks its questions, resets
   the machine, and the first shell loads the state at its prompt instead of running AUTOEXEC.BAT (`after_reset` in
   savestates.cpp). That needs the callbacks and DOS_GetMemory() blocks of the new DOS where a fresh start has them:
