@@ -1,4 +1,12 @@
 Next version:
+  - [AI] Weitek coprocessor emulation: "weitek=true" in the [dosbox]
+    section was a stub that ignored all accesses. It is a working WTL
+    3167 now if cputype is a 386, or a WTL 4167 if it is a 486, at the
+    memory address C0000000h: all instructions in single and double
+    precision, rounding modes, exceptions with IRQ 13, and save states.
+    Weitek's own test and diagnostic programs accept both. The setting
+    and cputype can be changed at run time. It works on all cores, but
+    is slow with core=kvm.
   - [AI] SCSI host adapter emulation: type=am53c974 is an AMD PCscsi
     (Am53C974) on the PCI bus. Windows 98, 2000 and XP find it by
     themselves and come with a driver for it, also for Setup of Windows

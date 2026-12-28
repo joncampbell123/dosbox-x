@@ -36,6 +36,7 @@
 
 // TODO: #ifdef FPU...
 #include "fpu.h"
+#include "weitek.h"
 
 /* dynamic core, policy, method, and flags.
  * We're going to make dynamic core more flexible, AND make sure
@@ -73,7 +74,6 @@ public:
 bool lmsw_allow_clear_pe_bit = false;
 bool mask_stack_ptr_on_enter = false;
 
-bool enable_weitek = false;
 
 bool CPU_NMI_gate = true;
 bool CPU_NMI_active = false;
@@ -4954,57 +4954,6 @@ void CPU_Reset_AutoAdjust(void) {
 	ticksScheduled = 0;
 }
 
-class Weitek_PageHandler : public PageHandler {
-public:
-	Weitek_PageHandler(HostPt /*addr*/){
-		flags=PFLAG_NOCODE;
-	}
-
-	~Weitek_PageHandler() {
-	}
-
-	uint8_t readb(PhysPt addr) override;
-	void writeb(PhysPt addr,uint8_t val) override;
-	uint16_t readw(PhysPt addr) override;
-	void writew(PhysPt addr,uint16_t val) override;
-	uint32_t readd(PhysPt addr) override;
-	void writed(PhysPt addr,uint32_t val) override;
-};
-
-uint8_t Weitek_PageHandler::readb(PhysPt addr) {
-	LOG_MSG("Weitek stub: readb at 0x%lx",(unsigned long)addr);
-	return (uint8_t)-1;
-}
-void Weitek_PageHandler::writeb(PhysPt addr,uint8_t val) {
-	LOG_MSG("Weitek stub: writeb at 0x%lx val=0x%lx",(unsigned long)addr,(unsigned long)val);
-}
-
-uint16_t Weitek_PageHandler::readw(PhysPt addr) {
-	LOG_MSG("Weitek stub: readw at 0x%lx",(unsigned long)addr);
-	return (uint16_t)-1;
-}
-
-void Weitek_PageHandler::writew(PhysPt addr,uint16_t val) {
-	LOG_MSG("Weitek stub: writew at 0x%lx val=0x%lx",(unsigned long)addr,(unsigned long)val);
-}
-
-uint32_t Weitek_PageHandler::readd(PhysPt addr) {
-	LOG_MSG("Weitek stub: readd at 0x%lx",(unsigned long)addr);
-	return (uint32_t)-1;
-}
-
-void Weitek_PageHandler::writed(PhysPt addr,uint32_t val) {
-	LOG_MSG("Weitek stub: writed at 0x%lx val=0x%lx",(unsigned long)addr,(unsigned long)val);
-}
-
-Weitek_PageHandler weitek_pagehandler(nullptr);
-
-PageHandler* weitek_memio_cb(MEM_CalloutObject &co,Bitu phys_page) {
-    (void)co; // UNUSED
-    (void)phys_page; // UNUSED
-    return &weitek_pagehandler;
-}
-
 bool CpuType_Auto(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
     (void)menu;//UNUSED
     (void)menuitem;//UNUSED
@@ -5028,40 +4977,6 @@ bool CpuType_ByName(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
 }
 
 static int pcpu_type = -1;
-
-static MEM_Callout_t weitek_lfb_cb = MEM_Callout_t_none;
-static Bitu weitek_lfb = 0xC0000000UL;
-static Bitu weitek_lfb_pages = 0x2000000UL >> 12UL; /* "The coprocessor will respond to memory addresses 0xC0000000-0xC1FFFFFF" */
-
-void Weitek_Init() {
-	// weitek coprocessor emulation?
-	if (CPU_ArchitectureType == CPU_ARCHTYPE_386 || CPU_ArchitectureType == CPU_ARCHTYPE_486OLD || CPU_ArchitectureType == CPU_ARCHTYPE_486NEW) {
-		const Section_prop *dsection = static_cast<Section_prop *>(control->GetSection("dosbox"));
-
-		enable_weitek = dsection->Get_bool("weitek");
-		if (enable_weitek) {
-			LOG_MSG("Weitek coprocessor emulation enabled");
-
-			if (weitek_lfb_cb == MEM_Callout_t_none) {
-				weitek_lfb_cb = MEM_AllocateCallout(MEM_TYPE_MB);
-				if (weitek_lfb_cb == MEM_Callout_t_none) E_Exit("Unable to allocate weitek cb for LFB");
-			}
-
-			{
-				MEM_CalloutObject *cb = MEM_GetCallout(weitek_lfb_cb);
-
-				assert(cb != NULL);
-				cb->Uninstall();
-				cb->Install(weitek_lfb>>12UL,MEMMASK_Combine(MEMMASK_FULL,MEMMASK_Range(weitek_lfb_pages)),weitek_memio_cb);
-
-				MEM_PutCallout(cb);
-			}
-		}
-	}
-	else {
-		enable_weitek = false;
-	}
-}
 
 class CPU: public Module_base {
 private:
@@ -5943,6 +5858,7 @@ void CPU_OnReset(Section* sec) {
 
 void CPU_OnSectionPropChange(Section *x) {
 	if (test != NULL) test->Change_Config(x);
+	Weitek_ConfigChanged();	/* the coprocessor depends on cputype */
 }
 
 void CPU_PreInit() {

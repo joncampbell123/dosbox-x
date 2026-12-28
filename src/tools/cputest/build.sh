@@ -5,7 +5,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/out}
 mkdir -p "$out"
-for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit seglimop rotnop lazyjcc idle cpuinfo undef smcdisp fpuconv fpuarith vgawrite mulflags iostring stackframe mmx 3dnow long cmovseq mediaseq; do
+for g in setcc_bt lazyflags flagedge rmw rmwpage strings strlimit seglimop rotnop lazyjcc idle cpuinfo undef smcdisp fpuconv fpuarith vgawrite mulflags iostring stackframe mmx 3dnow long cmovseq mediaseq weitek; do
 	python3 "$here/gen_$g.py" "$out" >/dev/null
 done
 python3 "$here/gen_mediaseq.py" "$out" 1 moves >/dev/null

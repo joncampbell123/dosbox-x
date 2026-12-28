@@ -1228,6 +1228,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClCompile Include="..\src\cpu\cpu.cpp" />
     <ClCompile Include="..\src\cpu\flags.cpp" />
     <ClCompile Include="..\src\cpu\sse_fp.cpp" />
+    <ClCompile Include="..\src\cpu\weitek.cpp" />
     <ClCompile Include="..\src\cpu\sse4.cpp" />
     <ClCompile Include="..\src\cpu\media_insn.cpp" />
     <ClCompile Include="..\src\cpu\mmx.cpp" />

@@ -59,6 +59,7 @@ extern bool PS1AudioCard;
 #include <sys/stat.h>
 #include "version_string.h"
 #include "floppy.h"
+#include "weitek.h"
 
 #define DOSBOX_INCLUDE
 #include "iglib.h"
@@ -7729,7 +7730,6 @@ static Bitu PC98_BIOS_LIO(void) {
 }
 
 
-extern bool enable_weitek;
 
 static Bitu INT11_Handler(void) {
     if (enable_weitek) reg_eax = (1u << 24u)/*Weitek math coprocessor present*/;

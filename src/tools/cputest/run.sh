@@ -18,10 +18,12 @@ run() {
 	case $1 in IOS.COM|STF.COM) paging=true;; esac
 	nx=auto
 	case $1 in NX.COM) nx=true;; esac
+	weitek=false
+	case $1 in WEITEK.COM) weitek=true;; esac
 	apic=auto
 	case $1 in APIC.COM) apic=true;; esac
-	printf '[dosbox]\nmemsize=16\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\nenable nx=%s\nenable apic=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
-		"$paging" "$nx" "$apic" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
+	printf '[dosbox]\nmemsize=16\nweitek=%s\n[dos]\nems=false\n[cpu]\nuse dynamic core with paging on=%s\nenable nx=%s\nenable apic=%s\ncore=%s\ncputype=%s\ncycles=%s\n[autoexec]\nmount c %s\nc:\n%s > OUT.TXT\nexit\n' \
+		"$weitek" "$paging" "$nx" "$apic" "$2" "$3" "$4" "$w" "$1" > "$w/run.conf"
 	rm -f "$w/OUT.TXT"
 	timeout 600 "$dbx" -conf "$w/run.conf" -nopromptquit -nopromptfolder -fastlaunch -time-limit 300 >/dev/null 2>&1
 	if [ -e "$w/OUT.TXT" ]; then
@@ -82,6 +84,13 @@ for cpu in 486 pentium ppro_slow; do
 	line="CMOV $cpu:"
 	for core in normal dynamic_x86 dynamic_rec full; do
 		line="$line $core=$(run CMOV.COM $core $cpu 'fixed 50000')"
+	done
+	echo "$line"
+done
+for cpu in 386 486; do
+	line="WEITEK $cpu:"
+	for core in normal dynamic_x86 dynamic_rec full; do
+		line="$line $core=$(run WEITEK.COM $core $cpu 'fixed 50000')"
 	done
 	echo "$line"
 done
