@@ -282,8 +282,18 @@ static struct {
 } kvm_shadow;
 
 static MEM_PageInfo KVM_PageAt(Bitu page) {
-	if (page < LINK_START && !kvm_mem.paging)
+	if (page < LINK_START && paging.firstmb[page] != page) {
+		/* With paging the page is what is below the EMS page. The guest hardly uses that, but it can turn paging
+		 * off without an exit and go on with the EMS page: nothing is mapped, so that its first access exits
+		 * (KVM_HandleMMIO()) */
+		if (kvm_mem.paging) {
+			MEM_PageInfo info = MEM_ClassifyPage(page);
+			info.kind = MEM_PAGE_DEVICE;
+			info.host = NULL;
+			return info;
+		}
 		page = paging.firstmb[page];
+	}
 	if (kvm_shadow.active && page >= 0xA0u && page < 0xB0u) {
 		MEM_PageInfo info = MEM_ClassifyPage(page);
 		info.kind = MEM_PAGE_RAM;
@@ -401,6 +411,19 @@ static inline bool KVM_VideoDevice(PhysPt64 a) {
 		(kvm.voodoo_window != 0 && a >= kvm.voodoo_window && a < (PhysPt64)kvm.voodoo_window + VOODOO_LFB_SIZE);
 }
 
+/* Whether paging is on, wherever the guest's state is. The guest turns it on and off without an exit. Without
+ * KVM_CAP_SYNC_REGS it is what DOSBox-X saw last. */
+static inline bool KVM_GuestPaging(void) {
+	if (kvm.in_kvm && kvm.sync_regs) return (kvm.run->s.regs.sregs.cr0 & CR0_PAGING) != 0;
+	return paging.enabled;
+}
+
+/* paging.firstmb[] maps something: EMS pages */
+static bool KVM_FirstMBRemapped(void) {
+	for (uint32_t i=0;i < LINK_START;i++) if (paging.firstmb[i] != i) return true;
+	return false;
+}
+
 static bool KVM_ApplyMapChanges(void) {
 	/* everything the address lines reach, up to 4GB, and the RAM above */
 	Bitu pages = MEM_PageMask() + 1u;
@@ -410,9 +433,10 @@ static bool KVM_ApplyMapChanges(void) {
 		KVM_MarkDirty(0,~(Bitu)0);
 	}
 
-	if (kvm_mem.paging != paging.enabled) {
-		kvm_mem.paging = paging.enabled;
-		KVM_MarkDirty(0,LINK_START-1u);
+	const bool guest_paging = KVM_GuestPaging();
+	if (kvm_mem.paging != guest_paging) {
+		kvm_mem.paging = guest_paging;
+		if (KVM_FirstMBRemapped()) KVM_MarkDirty(0,LINK_START-1u);
 	}
 	if (!kvm_mem.dirty) return true;
 	kvm_mem.dirty = false;
@@ -1320,8 +1344,13 @@ static void KVM_HandleIO(void) {
 
 static void KVM_HandleMMIO(void) {
 	struct kvm_run *run = kvm.run;
-	const PhysPt64 a = (PhysPt64)run->mmio.phys_addr;
+	PhysPt64 a = (PhysPt64)run->mmio.phys_addr;
 	uint8_t *data = run->mmio.data;
+
+	/* The guest turned paging off since the slots were built, and this is its first access to an EMS page:
+	 * KVM_ApplyMapChanges() maps it before the guest goes on */
+	if (a < ((PhysPt64)LINK_START << 12u) && !KVM_GuestPaging())
+		a = ((PhysPt64)paging.firstmb[a >> 12u] << 12u) | (a & 0xFFFu);
 
 	/* a page whose handler was not known when the slots were built: the access below finds
 	 * it, and then it may turn out to be memory that can be mapped (a PCI LFB, for example) */

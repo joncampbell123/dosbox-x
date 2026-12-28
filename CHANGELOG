@@ -9,6 +9,10 @@ Next version:
     built-in files stay. (Issue #6097)
   - [AI] The files of the "drivez" folder no longer stay in memory a
     second time after the start, and once more after each RESCAN.
+  - [AI] core=kvm: a program that uses EMS memory and turns paging on
+    and off itself, as a DOS extender does, could read wrong data from
+    the EMS page frame back in real mode, and what it wrote there was
+    lost.
   - [AI] core=kvm: with many fixed cycles the emulated PC ran in slow
     motion while a program polled an I/O port or the keyboard, because
     the time that the host needs for that did not count: with 200000
