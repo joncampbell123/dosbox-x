@@ -1580,6 +1580,41 @@ if test x$enable_kvm = xyes; then
     esac
 fi
 
+dnl FEATURE: Position independent executable (PIE). Many Linux distributions have compilers that make one by
+dnl default. On 32-bit x86 that is slow, because the CPU has no addressing relative to EIP: most functions call
+dnl another one to find out where they are. The Doom timedemo took 70% more CPU time with core=dynamic_rec.
+AC_ARG_ENABLE(pie,AC_HELP_STRING([--enable-pie],[Make a position independent executable if the compiler does so by default (default yes, except on 32-bit x86 Linux, where it is slow)]),enable_pie=$enableval,enable_pie=auto)
+AC_MSG_CHECKING([whether to turn off position independent executables])
+if test x$enable_pie = xauto; then
+    case "$host_os-$c_targetcpu" in
+        linux*-x86)
+            dnl not against flags that ask for it
+            case " $CFLAGS $CXXFLAGS $LDFLAGS " in
+                *" -fpie "* | *" -fPIE "* | *" -pie "* | *" -static-pie "*) ;;
+                *) enable_pie=no ;;
+            esac
+            ;;
+    esac
+fi
+if test x$enable_pie = xno; then
+    pie_save_CFLAGS="$CFLAGS"
+    pie_save_CXXFLAGS="$CXXFLAGS"
+    pie_save_LDFLAGS="$LDFLAGS"
+    CFLAGS="$CFLAGS -fno-pie"
+    CXXFLAGS="$CXXFLAGS -fno-pie"
+    LDFLAGS="$LDFLAGS -no-pie"
+    AC_LINK_IFELSE([AC_LANG_PROGRAM([[int pie_test_var;]],[[return pie_test_var;]])],[
+        AC_MSG_RESULT(yes)
+    ],[
+        AC_MSG_RESULT([no, the compiler does not have -no-pie])
+        CFLAGS="$pie_save_CFLAGS"
+        CXXFLAGS="$pie_save_CXXFLAGS"
+        LDFLAGS="$pie_save_LDFLAGS"
+    ])
+else
+    AC_MSG_RESULT(no)
+fi
+
 dnl FEATURE: Whether to use Direct3D 9 output
 AH_TEMPLATE(HAVE_D3D9_H,[Define to 1 to use Direct3D 9 display output support])
 AC_ARG_ENABLE(d3d9,AC_HELP_STRING([--enable-d3d9],[Enable Direct3D 9 support]),enable_d3d9=$enableval,enable_d3d9=no)

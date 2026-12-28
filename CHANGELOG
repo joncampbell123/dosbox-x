@@ -30,6 +30,10 @@ Next version:
     write ("iodelay") became negative, so the guest got time instead of
     losing it, and games ran at the wrong speed. The same for
     "vmemdelay".
+  - [AI] 32-bit x86 Linux builds are no longer position independent
+    executables (PIE), which made core=dynamic_rec take about 70% more
+    CPU time and core=dynamic_x86 about 10%. --enable-pie brings it
+    back.
   - [AI] MSCDEX: programs that read sectors of a CD image directly get a
     read error for bad ones (wrong EDC), which copy protections look
     for, as with the emulated IDE drive. A failed read returns the error
