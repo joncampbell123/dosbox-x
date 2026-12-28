@@ -2417,6 +2417,97 @@ static void dyn_cmpxchg_evgv(void) {
 	gen_releasereg(DREG(TMPB));
 }
 
+static void dyn_cmpxchg_ebgb(void) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.reg&3];const uint8_t src_i=decode.modrm.reg&4;
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_byte(DREG(EA),DREG(TMPB),false);
+		// the flags change after the write
+		gen_protectflags();
+		// TMPW keeps the old value
+		gen_dop_word(DOP_MOV,true,DREG(TMPW),DREG(TMPB));
+		// all registers of the conditional MOV are loaded before the branch
+		gen_preloadreg(src);
+		gen_dop_byte(DOP_CMP,DREG(EAX),0,DREG(TMPB),0);
+		uint8_t * branch=gen_create_branch(BR_NZ);
+		gen_dop_byte(DOP_MOV,DREG(TMPB),0,src,src_i);
+		gen_fill_branch(branch);
+		dyn_write_byte_release(DREG(EA),DREG(TMPB),false);
+		gen_dop_word(DOP_MOV,true,DREG(TMPB),DREG(TMPW));
+		gen_releasereg(DREG(TMPW));
+		gen_discardflags();
+		gen_dop_byte(DOP_CMP,DREG(EAX),0,DREG(TMPB),0);
+		gen_dop_byte(DOP_MOV,DREG(EAX),0,DREG(TMPB),0);
+	} else {
+		DynReg * dst=&DynRegs[decode.modrm.rm&3];const uint8_t dst_i=decode.modrm.rm&4;
+		gen_discardflags();
+		gen_dop_byte(DOP_MOV,DREG(TMPB),0,dst,dst_i);
+		gen_preloadreg(src);
+		// at most four registers, as many as can hold bytes: all stay loaded
+		gen_dop_byte(DOP_CMP,DREG(EAX),0,DREG(TMPB),0);
+		uint8_t * branch=gen_create_branch(BR_NZ);
+		gen_dop_byte(DOP_MOV,dst,dst_i,src,src_i);
+		gen_fill_branch(branch);
+		// AL as the destination was equal and has the new value
+		if (decode.modrm.rm!=G_EAX) gen_dop_byte(DOP_MOV,DREG(EAX),0,DREG(TMPB),0);
+	}
+	gen_releasereg(DREG(TMPB));
+}
+
+static void dyn_xadd_ebgb(void) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.reg&3];const uint8_t src_i=decode.modrm.reg&4;
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_byte(DREG(EA),DREG(TMPB),false);
+		// the flags and the register change after the write. TMPW keeps the old value
+		gen_protectflags();
+		gen_dop_word(DOP_MOV,true,DREG(TMPW),DREG(TMPB));
+		gen_dop_byte(DOP_ADD,DREG(TMPB),0,src,src_i);
+		dyn_write_byte_release(DREG(EA),DREG(TMPB),false);
+		gen_dop_word(DOP_MOV,true,DREG(TMPB),DREG(TMPW));
+		gen_releasereg(DREG(TMPW));
+		gen_discardflags();
+		gen_dop_byte(DOP_ADD,src,src_i,DREG(TMPB),0);
+		gen_dop_byte(DOP_MOV,src,src_i,DREG(TMPB),0);
+	} else {
+		DynReg * dst=&DynRegs[decode.modrm.rm&3];const uint8_t dst_i=decode.modrm.rm&4;
+		gen_discardflags();
+		gen_dop_byte(DOP_MOV,DREG(TMPB),0,dst,dst_i);
+		gen_dop_byte(DOP_ADD,DREG(TMPB),0,src,src_i);
+		gen_dop_byte(DOP_MOV,src,src_i,dst,dst_i);
+		gen_dop_byte(DOP_MOV,dst,dst_i,DREG(TMPB),0);
+	}
+	gen_releasereg(DREG(TMPB));
+}
+
+static void dyn_xadd_evgv(void) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.reg];
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_word(DREG(EA),DREG(TMPW),decode.big_op);
+		// the flags and the register change after the write
+		gen_protectflags();
+		gen_dop_word(DOP_MOV,decode.big_op,DREG(TMPB),DREG(TMPW));
+		gen_dop_word(DOP_ADD,decode.big_op,DREG(TMPB),src);
+		dyn_write_word_release(DREG(EA),DREG(TMPB),decode.big_op);
+		gen_releasereg(DREG(TMPB));
+		gen_discardflags();
+		gen_dop_word(DOP_ADD,decode.big_op,src,DREG(TMPW));
+		gen_dop_word(DOP_MOV,decode.big_op,src,DREG(TMPW));
+	} else {
+		DynReg * dst=&DynRegs[decode.modrm.rm];
+		gen_discardflags();
+		gen_dop_word(DOP_MOV,decode.big_op,DREG(TMPW),dst);
+		gen_dop_word(DOP_ADD,decode.big_op,DREG(TMPW),src);
+		gen_dop_word(DOP_MOV,decode.big_op,src,dst);
+		gen_dop_word(DOP_MOV,decode.big_op,dst,DREG(TMPW));
+	}
+	gen_releasereg(DREG(TMPW));
+}
+
 static void dyn_dshift_ev_gv(bool left,bool immediate) {
 	dyn_get_modrm();
 	DynReg * rm_reg=&DynRegs[decode.modrm.reg];
@@ -3575,9 +3666,19 @@ restart_prefix:
 			/* Imul Ev,Gv */
 			case 0xaf:dyn_imul_gvev(0);break;
 			/* CMPXCHG */
-			case 0xb1:
+			case 0xb0:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				dyn_cmpxchg_ebgb();break;
+			case 0xb1:
+				if (CPU_ArchitectureType<(decode.big_op ? CPU_ARCHTYPE_486NEW : CPU_ARCHTYPE_486OLD)) goto illegalopcode;
 				dyn_cmpxchg_evgv();break;
+			/* XADD */
+			case 0xc0:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				dyn_xadd_ebgb();break;
+			case 0xc1:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				dyn_xadd_evgv();break;
 			/* LFS,LGS */
 			case 0xb4:
 				dyn_get_modrm();

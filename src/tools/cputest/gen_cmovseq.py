@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""CMOVSEQ: random sequences of CMOVcc, BSWAP, SETcc and Jcc between instructions that set the flags, in real mode with
-16-bit and 32-bit operands. One line for each: its number and a checksum of 16 runs over the registers, the defined
-flags and memory. For the dynamic cores, which translate CMOVcc with what they know of the last instruction with flags.
+"""CMOVSEQ: random sequences of CMOVcc, BSWAP, CMPXCHG, XADD, SETcc and Jcc between instructions that set the flags, in
+real mode with 8-bit, 16-bit and 32-bit operands. One line for each: its number and a checksum of 16 runs over the
+registers, the defined flags and memory. For the dynamic cores, which translate CMOVcc with what they know of the last instruction with flags.
 usage: gen_cmovseq.py OUTDIR [seed]"""
 import random, sys
 COUNT = 600
@@ -38,7 +38,15 @@ def flags(label):
 
 def other(label):
     size = rnd.choice([16, 32, 32])
-    kind = rnd.randrange(14)
+    kind = rnd.randrange(20)
+    if kind >= 14:
+        size = rnd.choice([8, 16, 32])
+        dst = operand(size)
+        if kind < 17:
+            return ['xadd %s, %s' % (dst, register(size))]
+        acc = {8: 'al', 16: 'ax', 32: 'eax'}[size]
+        equal = ['mov %s, %s' % (acc, dst)] if rnd.random() < .5 else []
+        return equal + ['cmpxchg %s, %s' % (dst, register(size))]
     if kind < 7:
         return ['cmov%s %s, %s' % (rnd.choice(CC), register(size), operand(size))]
     if kind < 10:

@@ -523,11 +523,15 @@ Next version:
     memory operand, FXTRACT of a number that a double cannot hold was
     wrong, and MMX instructions after x87 instructions could see old
     register contents.
-  - [AI] The dynamic cores translate CMOVcc and BSWAP instead of leaving
-    them to the normal core: dynamic_x86 as well as dynamic_rec, the
-    dynamic core of ARM hosts. Compilers use them in programs for a
-    Pentium Pro and later. A short loop with one of them takes less than
-    half of the time.
+  - [AI] The dynamic cores translate CMOVcc, BSWAP, CMPXCHG and XADD
+    instead of leaving them to the normal core: dynamic_x86 as well as
+    dynamic_rec, the dynamic core of ARM hosts. Compilers use them in
+    programs for a 486, a Pentium Pro and later. A short loop with one
+    of them takes less than half of the time.
+  - [AI] core=full: XADD with the same register twice gave the old value
+    instead of the sum, and XADD did not raise an invalid opcode
+    exception on a 386. core=dynamic_x86 ran the 32-bit CMPXCHG with
+    cputype=486old, which the other cores refuse.
   - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
     Visual Studio builds): "fpu precision=double" ignored the rounding
     direction set by the program when it added, subtracted, multiplied,

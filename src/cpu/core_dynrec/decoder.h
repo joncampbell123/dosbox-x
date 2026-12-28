@@ -421,6 +421,26 @@ restart_prefix:
 					dyn_bswap(dual_code&7);
 					break;
 
+				// CMPXCHG
+				case 0xb0:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_cmpxchg_ebgb();
+					break;
+				case 0xb1:
+					if (CPU_ArchitectureType<(decode.big_op ? CPU_ARCHTYPE_486NEW : CPU_ARCHTYPE_486OLD)) goto illegalopcode;
+					dyn_cmpxchg_evgv();
+					break;
+
+				// XADD
+				case 0xc0:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_xadd_ebgb();
+					break;
+				case 0xc1:
+					if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+					dyn_xadd_evgv();
+					break;
+
 				// bit tests
 				case 0xa3:dyn_bit_test(0,false);break;
 				case 0xab:dyn_bit_test(1,false);break;

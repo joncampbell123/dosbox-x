@@ -334,7 +334,7 @@ static OpCode OpCodeTable[1024]={
 {L_MODRM	,0			,S_Gw	,M_Ebx	},{L_MODRM	,0			,S_Gw	,M_Ewx	},
 
 /* 0x1c0 - 0x1cc */
-{L_MODRM		,t_ADDb			,S_EbGb		,M_GbEb		},{L_MODRM		,t_ADDw		,S_EwGw		,M_GwEw	},
+{L_MODRM		,O_XADDb		,S_EbGb		,M_GbEb		},{L_MODRM		,O_XADDw	,S_EwGw		,M_GwEw	},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 {L_MMX		,0			,0		,0		},{L_MODRM	,O_CMPXCHG8B	,0		,0		},
@@ -690,7 +690,7 @@ static OpCode OpCodeTable[1024]={
 {L_MODRM	,0			,S_Gd	,M_Ebx	},{L_MODRM	,0			,S_Gd	,M_Ewx	},
 
 /* 0x3c0 - 0x3cc */
-{L_MODRM		,t_ADDb			,S_EbGb		,M_GbEb		},{L_MODRM		,t_ADDd		,S_EdGd		,M_GdEd	},
+{L_MODRM		,O_XADDb		,S_EbGb		,M_GbEb		},{L_MODRM		,O_XADDd	,S_EdGd		,M_GdEd	},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 {L_MMX		,0			,0		,0		},{L_MMX	,0			,0		,0		},
 {L_MMX		,0			,0		,0		},{L_MODRM	,O_CMPXCHG8B	,0		,0		},

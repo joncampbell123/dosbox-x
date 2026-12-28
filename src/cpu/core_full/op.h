@@ -24,6 +24,13 @@ switch (inst.code.op) {
 		inst_op1_d=lf_resd=lf_var1d + lf_var2d;
 		lflags.type=inst.code.op;
 		break;
+	case O_XADDb:	case O_XADDw:	case O_XADDd:
+		if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+		lf_var1d=inst_op1_d;
+		lf_var2d=inst_op2_d;
+		inst_op1_d=lf_resd=lf_var1d + lf_var2d;
+		lflags.type=(inst.code.op==O_XADDb) ? t_ADDb : (inst.code.op==O_XADDw) ? t_ADDw : t_ADDd;
+		break;
 	case t_CMPb:	case t_CMPw:	case t_CMPd:
 	case t_SUBb:	case t_SUBw:	case t_SUBd:
 		lf_var1d=inst_op1_d;

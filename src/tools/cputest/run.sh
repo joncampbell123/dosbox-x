@@ -71,6 +71,13 @@ for t in "CMOVSEQ ppro_slow" "PFERR pentium_iii" "3DNOW k6" "3DNOW k6_2" "K6SYS 
 	done
 	echo "$line"
 done
+for cpu in 386 486old 486 pentium_iii; do
+	line="NEWOPS $cpu:"
+	for core in normal dynamic_x86 dynamic_rec full; do
+		line="$line $core=$(run NEWOPS.COM $core $cpu 'fixed 50000')"
+	done
+	echo "$line"
+done
 for cpu in 486 pentium ppro_slow; do
 	line="CMOV $cpu:"
 	for core in normal dynamic_x86 dynamic_rec full; do
