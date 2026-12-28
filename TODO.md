@@ -925,10 +925,10 @@ cache stubs 4%. Candidates, largest first:
   branch of mem.h had no host_readq, added). Measured: normal core MMX loop
   (MMB.COM) 129.1 G -> 125.9 G host cycles (-2.5%); normal core double loop
   unchanged within noise (the FPU arithmetic in fpu.cpp dominates).
-- [ ] dynamic_nodhfpu (dynamic_x86 without the host FPU): NMT.COM prints FPU
-  result 0D2F instead of 8000 (normal, simple, dynamic_x86 with host FPU). Same
-  in upstream and all builds of this branch; probably MMX state (host MMX
-  registers) and the emulated FPU not aliasing after the MMX part of the test.
+- [x] dynamic_nodhfpu (dynamic_x86 without the host FPU): NMT.COM printed FPU
+  result 0D2F instead of 8000. No longer seen (2026-12-28): the x87, MMX and SSE
+  programs of src/tools/cputest and the new XMIX give the normal core's results.
+  NMT.COM itself was not kept, so which change fixed it is not known.
 - [ ] SSE/SSE2 (cputype=pentium_iii, pentium_4) are not translated: every SSE
   instruction ends the block and runs in the normal core's C emulation. x86-64
   hosts always have SSE2, so guest SSE/SSE2 could run as host instructions on
