@@ -2006,9 +2006,9 @@ table, field, flag, object and AML opcode.
   resources of the current settings; the reserved ports of the ACPI
   registers; \_PR processor object.
 - [x] PCI interrupt routing: _PRT with one link device for each IRQ in use.
-- [ ] The link devices are fixed to the IRQ of dosbox.conf. Real ones
-  (_PRS/_SRS/_DIS on the PIRQ registers) depend on the PIIX IRQ routing in
-  the section above.
+- [x] The link devices are fixed to the IRQ of dosbox.conf. Real ones
+  (_PRS/_SRS/_DIS on the PIRQ registers) are not needed, no more than the PIRQ
+  registers themselves (see "The PIRQ registers of the bridge").
 - [ ] Put the registers where the chipset has them when PIIX4 is emulated:
   the PIIX4 power management function (8086:7113) with its PMBASE register.
   Only the PIIX4 IDE function (7111) exists now.
@@ -2057,9 +2057,15 @@ table, field, flag, object and AML opcode.
   with ACPI and PIIX4, where the ISA bus in the DSDT has the address of the
   bridge: sound, power button. An XP or 2000 that was installed without the
   bridge stops with 7Bh when it is added. Windows 98 installs both bridges.
-- [ ] The PIRQ registers of the bridge have no effect, there is no $PIR table
-  (INT 1Ah AX=B10Eh). Windows 2000 and XP take the IRQ of the ES1371 from its
-  PCI configuration and do not need it.
+- [x] The PIRQ registers of the bridge have no effect, there is no $PIR table
+  (INT 1Ah AX=B10Eh): not needed. Each PCI card has the IRQ of dosbox.conf in
+  its interrupt line register, as if the BIOS had routed it. Windows 2000 and
+  XP take it from there (ES1371), and Linux 6.18 without ACPI too: its RTL8139
+  driver gets its interrupts on IRQ 10 and 11, with and without the PIIX4
+  bridge (KVM, dynamic_x86, 2026-12-28).
+- [ ] PCI BIOS: the protected mode entry point that INT 1Ah AX=B101h returns in
+  EDI does nothing but log (PCI_PM_Handler in pci_bus.cpp), and it returns with
+  IRETD, where callers use a far call. No guest that uses it is known.
 - [x] Windows 2000 with `acpi=off` (upgrade from Windows 98 without ACPI, KVM,
   HAL "Standard PC") is like XP: with the date 01/01/92 no PCI bus and no
   ES1371; with `bios date=12/31/99` setup stops with 7Bh, with
@@ -2708,8 +2714,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     component "AudioPCI").
   - The interrupt is raised as the mixer produces samples (about 1 ms
     granularity), not per sample.
-  - A PCI interrupt router ($PIR table, PIIX PIRQ registers) instead of the
-    fixed IRQ.
+  - The IRQ is fixed. A PCI interrupt router ($PIR table, PIIX PIRQ registers)
+    is not needed, see "The PIRQ registers of the bridge".
   - Windows 95 driver tested (57beace7b, src/tools/audiopci/w95test.py
     --image ~/emu/win95/hdd --package ~/emu/win95/ref/pci_1370.exe): it
     installs without questions, lists AudioPCI Wave Out, MIDI Synth, MIDI
