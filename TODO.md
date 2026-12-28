@@ -1376,8 +1376,12 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   src/tools/ssefptest compares both ways: 1000 million operations on x86-64 and 600 million on an Apple M1, no difference.
   One instruction on a Zen 4, dynamic_x86, before and now: ADDPS 36 -> 10 ns, MULPS 38 -> 9, DIVPS 41 -> 10, SQRTPS 88 -> 8,
   RSQRTPS 55 -> 18 (a table), MULPD 24 -> 10, MULSS 14 -> 9, CVTTSS2SI 12 -> 8; exact results while PE is clear 17 ns.
-- [ ] 32-bit x86 builds still do all SSE arithmetic in software: the compiler uses the x87 there (FLT_EVAL_METHOD 2). SSE2
-  intrinsics with a check of the host CPU would do. Not tested: Visual Studio (one lane at a time there, no vector types).
+- [x] The same in 32-bit x86 builds with GCC, 2026-12-27: the host functions are compiled for SSE2 with a target pragma and
+  run if the host CPU has SSE2. There must be no x87 or MMX instruction in them, dynamic_x86 has the registers of the guest
+  in the host FPU during the call: check with objdump after changes. One instruction on a Zen 4, dynamic_x86, before and
+  now: ADDPS 64 -> 21 ns, DIVPS 88 -> 21, SQRTPS 250 -> 20, MULPD 53 -> 21, MULSS 22 -> 18.
+- [ ] Still all in software: 32-bit x86 builds with Clang. Not tested: 32-bit Windows (MinGW) and Visual Studio (one lane at
+  a time there, no vector types).
 - [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
   MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
 
