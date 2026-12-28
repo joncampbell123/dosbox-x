@@ -392,6 +392,31 @@ src/tools/cputest.
     more than 4 GB of memory. Needs PAE first.
   - References: ~/decomp/decomp-doc/x86 (AMD64 differences, paging, system registers, MSRs).
 
+## Weitek coprocessor (user, 2026-12-27)
+
+- [ ] Full emulation of the Weitek coprocessors (WTL 1167, 3167 "Abacus" for the 386, 4167 for the 486), based on the stub
+  that is there: option "weitek" ([dosbox], only with a 386 or 486 cputype), Weitek_PageHandler and Weitek_Init() in
+  src/cpu/cpu.cpp. It takes the 32 MB from C0000000h, writes each access to the log, ignores writes and reads all ones.
+  INT 11h sets bit 24 of EAX.
+  - How it works: the address of a memory access is the instruction, the data are an operand. As Open Watcom's
+    disassembler decodes it (~/src/open-watcom-v2/bld/wdisasm: c/wcode.c, h/wcode.h): offset bits 10-14 operation, bit 15
+    double precision, bits 2-6 destination register, bits 7-9 with bits 0-1 source register; register 0 is the data bus.
+    Operations: load, store, add, subtract, multiply, divide, negate, absolute value, square root, multiply and
+    accumulate, compare, test, conversions, load and store of the context register. To confirm with Weitek's documents.
+  - To do: 31 single precision registers, also used in pairs as doubles; context register (rounding, exception masks and
+    flags, condition codes); exceptions and their interrupt; what 8-bit and 16-bit accesses, REP MOVSD and unaligned
+    addresses do (the low address bits are part of the instruction); differences between the three chips.
+  - Arithmetic: 32-bit and 64-bit only, not the 80-bit x87. The code of src/cpu/sse_fp.cpp may be usable.
+  - Detection: INT 11h EAX bit 24 (present) and bit 23 (page tables of the EMS manager are right for it), perhaps
+    port E4h bit 0 (~/decomp/decomp-doc/x86/interrupts/int11h.md). With paging or in virtual 8086 mode the
+    program or the memory manager has to map C0000000h.
+  - Stub: Weitek_Init() runs once at the start, so a later change of cputype or of the option has no effect, and the
+    memory range is never released. No reset, no save state. Remove the log line for each access.
+  - Cores: all go through the page handler. With core=kvm each access leaves the guest, which will be slow; the dynamic
+    cores could call the emulation directly.
+  - Needed: Weitek's manuals (the ABACUS Software Designer's Guide, Doc 8967, September 1989, is one), programs that use
+    the chip, and a test program in src/tools with results from a real one if possible.
+
 ## Dynamic x86 core (core=dynamic_x86) speed
 
 Profiling: DOSBOX_X_PERF=jitdump and scripts/perf-dyn-x86.sh (6e58bdbf6).
