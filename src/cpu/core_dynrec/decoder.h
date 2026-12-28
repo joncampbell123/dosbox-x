@@ -157,21 +157,6 @@ static bool dynrec_media_store(uint32_t insn,PhysPt ea,const CacheBlockDynRec * 
 	return true;
 }
 
-// is 0F op (map: 0F 38 op, 0F 3A op) with a memory operand a store?
-static bool dyn_media_is_store(uint8_t op,unsigned int map,unsigned int prefix) {
-	if (map==MEDIA_MAP_0F38) return false;
-	if (map==MEDIA_MAP_0F3A) return op>=0x14 && op<=0x17;	// PEXTRx, EXTRACTPS
-	switch (op) {
-		case 0x11:case 0x13:case 0x17:case 0x29:case 0x2b:case 0x7f:
-		case 0xae:case 0xc3:case 0xd6:case 0xe7:
-			return true;
-		case 0x7e:		// F3: MOVQ to a register
-			return prefix!=MP_F3 || !CPU_HasSSE2();
-		default:
-			return false;
-	}
-}
-
 /* MMX, 3DNow! and SSE instructions, 0F op: a call of CPU_MediaInsn, which has the checks (CPU type, CR0, CR4,
  * segment limit, alignment) and raises the exceptions. False if they are left to the normal core. */
 static bool dyn_media(uint8_t op) {
@@ -179,51 +164,43 @@ static bool dyn_media(uint8_t op) {
 	// two prefixes that select an instruction: only the normal core knows which one was the last
 	const bool prefix66=(decode.big_op!=cpu.code.big);
 	if (prefix66 && decode.rep!=REP_NONE) return false;
-	const unsigned int prefix=prefix66 ? MP_66 : (decode.rep==REP_NZ) ? MP_F2 : (decode.rep==REP_Z) ? MP_F3 : MP_NONE;
-
-	const uint8_t first=op;
-	unsigned int map=MEDIA_MAP_0F;
+	MediaDecoded in;
+	in.prefix=prefix66 ? MP_66 : (decode.rep==REP_NZ) ? MP_F2 : (decode.rep==REP_Z) ? MP_F3 : MP_NONE;
+	in.first=in.op=op;
 	if (op==0x38 || op==0x3a) {
 		if (!CPU_HasSSE4()) return false;
-		map=(op==0x38) ? MEDIA_MAP_0F38 : MEDIA_MAP_0F3A;
-		op=decode_fetchb();
+		in.map=(op==0x38) ? MEDIA_MAP_0F38 : MEDIA_MAP_0F3A;
+		in.op=decode_fetchb();
 	}
-	const bool no_modrm=(first==0x77 || first==0x0e);	// EMMS, FEMMS
 	uint8_t modrm=0,imm=0,seg=0;
 	bool memory=false;
-	if (!no_modrm) {
+	if (in.HasModRM()) {
 		dyn_get_modrm();
 		modrm=(uint8_t)((decode.modrm.mod<<6)|(decode.modrm.reg<<3)|decode.modrm.rm);
 		memory=(decode.modrm.mod<3);
 		// FXSAVE, FXRSTOR and what came later: rare, and they use the whole FPU state
-		if (first==0xae && (decode.modrm.reg<2 || decode.modrm.reg==4)) return false;
+		if (in.first==0xae && (decode.modrm.reg<2 || decode.modrm.reg==4)) return false;
 		if (memory) {
 			dyn_fill_ea(FC_ADDR);
 			seg=decode.ea_seg;
 			decode.ea_seg=DRC_EA_SEG_NONE;
 		}
-		if ((first>=0x70 && first<=0x73) || first==0xc2 || (first>=0xc4 && first<=0xc6) || first==0x0f || first==0x3a) imm=decode_fetchb();
+		if (in.HasImm8()) imm=decode_fetchb();
 	}
 
 #ifdef DRC_DH_FPU
 	if (drc_dh.active) {
 		// the MMX registers are in the host FPU
-		if (first==0x2a || first==0x2c || first==0x2d) {
-			if (prefix==MP_NONE || prefix==MP_66) gen_call_function_raw(dh_fpu_flush);
-		}
-		else if (first==0x0f || first==0x0e || first==0x38 || first==0x3a || (first>=0x60 && first!=0xc2 && first!=0xc6)) {
-			if (prefix==MP_NONE || first==0xd6) gen_call_function_raw(dh_fpu_flush);
-			else gen_call_function_raw(dh_fpu_flush_no_sse2);
-		}
+		const MediaDecoded::MMXUse mmx=in.UsesMMX();
+		if (mmx==MediaDecoded::MEDIA_MMX_YES) gen_call_function_raw(dh_fpu_flush);
+		else if (mmx==MediaDecoded::MEDIA_MMX_UNLESS_SSE2) gen_call_function_raw(dh_fpu_flush_no_sse2);
 	}
 #endif
-	// COMISS, UCOMISS, POPCNT, PTEST and PCMPxSTRx fill the flags and change some or all of them
-	if (first==0x2e || first==0x2f || first==0xb8 || (first==0x38 && op==0x17) ||
-		(first==0x3a && op>=0x60 && op<=0x63)) AcquireFlags(FMASK_TEST);
+	if (in.ChangesFlags()) AcquireFlags(FMASK_TEST);
 
-	const uint32_t insn=MediaInsn(op,modrm,imm,map,prefix,decode.big_op,seg);
+	const uint32_t insn=MediaInsn(in.op,modrm,imm,in.map,in.prefix,decode.big_op,seg);
 	if (memory) {
-		if (dyn_media_is_store(op,map,prefix)) gen_call_function_IRA(dyn_pf(dynrec_media_store),insn,FC_ADDR,(DRC_PTR_SIZE_IM)decode.block);
+		if (in.IsStore()) gen_call_function_IRA(dyn_pf(dynrec_media_store),insn,FC_ADDR,(DRC_PTR_SIZE_IM)decode.block);
 		else gen_call_function_IR(dyn_pf(CPU_MediaInsn),insn,FC_ADDR);
 		dyn_check_pagefault();
 	}

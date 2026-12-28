@@ -538,6 +538,17 @@ Next version:
     core. Programs that use many of them run faster, for example a loop
     with one PADDD or MOVAPS in 9 instructions two to three times as
     fast.
+  - [AI] The dynamic_x86 core calls the code for SSE to SSE4.2
+    instructions, and for MMX instructions it does not translate itself,
+    from its translated code instead of going through the normal core
+    for every one of them. On x86-64 hosts it translates the MMX
+    instructions that came with the Pentium III (PSHUFW, PAVGB,
+    PMOVMSKB...).
+  - [AI] Programs that use MMX no longer hang with core=dynamic_nodhfpu,
+    or with core=dynamic_x86 while x87 exceptions are unmasked: the
+    translated MMX code used the host FPU, which was not set up for it.
+  - [AI] core=dynamic_x86 in 32-bit builds: a MOVQ to memory that
+    changes the instructions right after it takes effect at once.
   - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
     Visual Studio builds): "fpu precision=double" ignored the rounding
     direction set by the program when it added, subtracted, multiplied,

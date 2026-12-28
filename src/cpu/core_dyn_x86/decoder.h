@@ -3479,6 +3479,104 @@ static void dyn_fpu_ea_limit_check(const unsigned int code) {
 	} while (0)
 #endif
 
+#if C_FPU
+#include "media_insn.h"
+
+/* The operand address is the first parameter: DREG(EA) is gone if its register is loaded with another one */
+static bool dyn_media_load(PhysPt ea,uint32_t insn) {
+	return CPU_MediaInsn(insn,ea);
+}
+
+/* If a store of an MMX or SSE register changed the code of the block it is in, the rest of the block is out
+ * of date: leave it, the normal core does the store once more and goes on from there. Every
+ * block sets cache.block.running when it is entered. */
+static bool dyn_media_store(PhysPt ea,uint32_t insn) {
+	if (CPU_MediaInsn(insn,ea)) return true;
+	if (GCC_LIKELY(cache.block.running->page.handler!=nullptr)) return false;
+	cpu.exception.which=SMC_CURRENT_BLOCK;
+	return true;
+}
+
+#ifdef X86_DYNFPU_DH_ENABLED
+static void dh_fpu_copy_to_common();
+static void dh_fpu_copy_from_common();
+
+/* The same for instructions that use the MMX registers while those are in the host FPU: they go to the
+ * common FPU and back. The host FPU has the ones of the host then, translated code loads them again. */
+static bool dyn_media_dh(PhysPt ea,uint32_t insn) {
+	if (dyn_dh_fpu.state_used) gen_dh_fpu_save();
+	if (dyn_dh_fpu.state_dirty) dh_fpu_copy_to_common();
+	struct Back { ~Back() { dh_fpu_copy_from_common(); } } back; (void)back;	// after a page fault too
+	return dyn_media_store(ea,insn);
+}
+
+/* and for those that only use them without SSE2: rare, for the normal core */
+static bool dyn_media_sse2(PhysPt ea,uint32_t insn) {
+	if (CPU_SSE2()) return dyn_media_store(ea,insn);
+	cpu.exception.which=SMC_CURRENT_BLOCK;
+	return true;
+}
+#endif
+
+/* MMX, 3DNow! and SSE instructions, 0F op: a call of CPU_MediaInsn, which has the checks (CPU type, CR0, CR4,
+ * segment limit, alignment) and raises the exceptions. False if they are left to the normal core.
+ * host_fpu: this block has the FPU registers in the host FPU, false if they are not there any more. */
+static bool dyn_media(uint8_t op,bool & host_fpu) {
+	if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) return false;
+	// two prefixes that select an instruction: only the normal core knows which one was the last
+	const bool prefix66=(decode.big_op!=cpu.code.big);
+	if (prefix66 && decode.rep!=REP_NONE) return false;
+	MediaDecoded in;
+	in.prefix=prefix66 ? MP_66 : (decode.rep==REP_NZ) ? MP_F2 : (decode.rep==REP_Z) ? MP_F3 : MP_NONE;
+	in.first=in.op=op;
+	if (op==0x38 || op==0x3a) {
+		if (!CPU_HasSSE4()) return false;
+		in.map=(op==0x38) ? MEDIA_MAP_0F38 : MEDIA_MAP_0F3A;
+		in.op=decode_fetchb();
+	}
+	uint8_t imm=0;
+	decode.modrm.val=0xc0;
+	decode.modrm.mod=3;
+	if (in.HasModRM()) {
+		dyn_get_modrm();
+		// FXSAVE, FXRSTOR and what came later: rare, and they use the whole FPU state
+		if (in.first==0xae && (decode.modrm.reg<2 || decode.modrm.reg==4)) return false;
+		if (decode.modrm.mod<3) dyn_fill_ea();
+		if (in.HasImm8()) imm=decode_fetchb();
+	}
+	const bool memory=(decode.modrm.mod<3);
+
+	void * func=(void*)&dyn_media_store;
+#ifdef X86_DYNFPU_DH_ENABLED
+	if (dyn_dh_fpu.dh_fpu_enabled) {
+		const MediaDecoded::MMXUse mmx=in.UsesMMX();
+		if (mmx==MediaDecoded::MEDIA_MMX_YES) {
+			func=(void*)&dyn_media_dh;
+			host_fpu=false;
+		}
+		else if (mmx==MediaDecoded::MEDIA_MMX_UNLESS_SSE2) func=(void*)&dyn_media_sse2;
+	}
+#endif
+	if (func==(void*)&dyn_media_store && !(memory && in.IsStore())) func=(void*)&dyn_media_load;
+
+	// the helper uses the general registers in cpu_regs
+	if (in.UsesGeneralRegs(!memory)) for (unsigned int i=G_EAX;i<=G_EDI;i++) gen_releasereg(&DynRegs[i]);
+	const bool flags=in.ChangesFlags();
+	gen_protectflags();
+	if (flags) dyn_flags_gen_to_host();
+
+	const uint32_t insn=MediaInsn(in.op,(uint8_t)decode.modrm.val,imm,in.map,in.prefix,decode.big_op,memory && decode.ea_check ? decode.ea_seg : 7u);
+	decode.ea_check=false;
+	if (memory) {
+		dyn_call_function_pagefault_check(func,"%Drd%Id",DREG(EA),insn);
+	}
+	else gen_call_function(func,"%Id%Id",0u,insn);
+	dyn_check_bool_exception_al();
+	if (flags) dyn_flags_host_to_gen();
+	return true;
+}
+#endif
+
 #include "lock.h"
 static INLINE uint8_t LockPrefixRead(PhysPt address) {
 	return mem_readb(address);
@@ -3611,7 +3709,7 @@ restart_prefix:
 			/* LSL */
 			case 0x03: dyn_larlsl(false);break;
 			/* hinting NOPs */
-			case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
+			case 0x18:case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
 				dyn_get_modrm();	/* NOP Ev: decode the operand bytes, access nothing */
 				if (decode.modrm.mod<3) {
@@ -3711,12 +3809,12 @@ restart_prefix:
 			case 0xed:case 0xef:case 0xf1:case 0xf2:case 0xf3:case 0xf5:
 			case 0xf8:case 0xf9:case 0xfa:case 0xfc:case 0xfd:case 0xfe:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_op(dual_code); break;
 			/* SHIFT mm, imm8*/
 			case 0x71:case 0x72:case 0x73:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				/* register operand with /2, /4 (not 0F 73) or /6 only. The rest is #UD and must not
 				 * reach the host CPU (SIGILL): the normal core raises it */
 				dyn_get_modrm();
@@ -3726,22 +3824,22 @@ restart_prefix:
 			/* MOVD mm, r/m32 */
 			case 0x6e:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movd_pqed(); break;
 			/* MOVQ mm, mm/m64 */
 			case 0x6f:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movq_pqqq(); break;
 			/* MOVD r/m32, mm */
 			case 0x7e:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movd_edpq(); break;
 			/* MOVQ mm/m64, mm */
 			case 0x7f:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
-				if (decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;	/* 66/F2/F3 0F xx is SSE2, let the normal core raise #UD */
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;	/* 66/F2/F3 0F xx is SSE2 */
 				dyn_mmx_check(); dyn_mmx_movq_qqpq(); break;
 			/* PREFETCH, PREFETCHW (AMD): decode the operand bytes, access nothing */
 			case 0x0d:
@@ -3753,7 +3851,8 @@ restart_prefix:
 				break;
 			/* 3DNow! mm, mm/m64 */
 			case 0x0f: {
-				if (!CPU_Has3DNow() || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto illegalopcode;
+				if (!CPU_Has3DNow()) goto illegalopcode;
+				if (!dyn_dh_fpu.dh_fpu_enabled || decode.rep != REP_NONE || decode.big_op != cpu.code.big) goto media;
 				const int suffix = dyn_3dnow_suffix();
 				if (suffix < 0 || !AMD3DNow_Valid((uint8_t)suffix)) goto illegalopcode;
 				dyn_mmx_check(); dyn_mmx_3dnow(); break;
@@ -3761,11 +3860,46 @@ restart_prefix:
 			/* FEMMS */
 			case 0x0e:
 				if (!CPU_Has3DNow()) goto illegalopcode;
+				if (!dyn_dh_fpu.dh_fpu_enabled) goto media;
 				dyn_mmx_check(); dyn_mmx_emms(); break;
 			/* EMMS */
 			case 0x77:
 				if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) goto illegalopcode;
+				if (!dyn_dh_fpu.dh_fpu_enabled) goto media;
 				dyn_mmx_check(); dyn_mmx_emms(); break;
+#endif
+
+#if C_FPU
+			/* SSE, and MMX that is not translated above. Not MASKMOVQ (F7), which writes to EDI */
+			case 0x10:case 0x11:case 0x12:case 0x13:case 0x14:case 0x15:case 0x16:case 0x17:
+			case 0x28:case 0x29:case 0x2a:case 0x2b:case 0x2c:case 0x2d:case 0x2e:case 0x2f:
+			case 0x38:case 0x3a:
+			case 0x50:case 0x51:case 0x52:case 0x53:case 0x54:case 0x55:case 0x56:case 0x57:
+			case 0x58:case 0x59:case 0x5a:case 0x5b:case 0x5c:case 0x5d:case 0x5e:case 0x5f:
+			case 0x6c:case 0x6d:case 0x70:case 0x7c:case 0x7d:
+			case 0xae:case 0xb8:case 0xc2:case 0xc3:case 0xc4:case 0xc5:case 0xc6:
+			case 0xd0:case 0xd4:case 0xd6:case 0xd7:case 0xda:case 0xde:case 0xe0:case 0xe3:
+			case 0xe4:case 0xe6:case 0xe7:case 0xea:case 0xee:case 0xf0:case 0xf4:case 0xf6:case 0xfb:
+#if defined(X86_DYNREC_MMX_ENABLED) && defined(X86_DYNFPU_DH_ENABLED)
+#if C_TARGETCPU == X86_64
+				if (dyn_dh_fpu.dh_fpu_enabled && decode.rep == REP_NONE && decode.big_op == cpu.code.big && dyn_mmx_sse_translated(dual_code)) {
+					dyn_mmx_check(); dyn_mmx_sse(dual_code); break;
+				}
+#endif
+			media:
+			{
+				bool host_fpu=fpu_used;
+				if (!dyn_media((uint8_t)dual_code,host_fpu)) goto illegalopcode;
+				fpu_used=host_fpu;
+				break;
+			}
+#else
+			{
+				bool host_fpu=false;
+				if (!dyn_media((uint8_t)dual_code,host_fpu)) goto illegalopcode;
+				break;
+			}
+#endif
 #endif
 
 			default:
