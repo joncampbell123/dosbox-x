@@ -380,9 +380,11 @@ src/tools/cputest.
     64-bit Linux use it on AMD CPUs) goes to an address cut to 32 bits. This is a bug of KVM: x86_emulate_insn() in
     arch/x86/kvm/emulate.c still has the 32-bit mode after em_syscall() (seen in Linux 6.1, the same code in 6.18).
     Perhaps DOSBox-X can catch it with a breakpoint at the cut address. LONG.COM shows it: it does not end.
-  - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
-    ACPI timer 20 to 60 ms apart and marks the TSC unstable. The hang of 40 s or more with console=ttyS0 after
-    that was probably the serial port, whose registers were not in the state until 2026-12-27 (not tried again with ACPI).
+  - [x] Linux with ACPI after loading a save state (core=kvm): the hang of 40 s or more with console=ttyS0 is gone since
+    the serial ports are in the state (2026-12-27, 11 states from all parts of a boot and test run). The TSC jumped by 0.6
+    to 1.8 s, the time of saving and loading: fixed, KVM_HoldTSC(), `tscjump.py`. Linux still marks the TSC unstable now
+    and then, already while it boots: with cycles=max the emulated time falls behind the host's (80 to 120 ms in half a
+    second) while the guest makes many exits, until the cycles are adjusted. It uses the ACPI timer then.
   - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
     reads it on every AMD CPU so early that a #GP ends in a double fault (bug check 7F, 8).
   - KVM on a host without 3DNow!: a guest that loads a new interrupt table and runs 3DNow! instructions before
