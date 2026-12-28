@@ -402,9 +402,7 @@ bool CDROM_Interface_Image::CHDFile::read(uint8_t* buffer,int64_t offset, int co
     }
 
     // copy data
-    // the overlying read code thinks there is a sync header
-    // so for 2048 sector size images we need to subtract 16 from the offset to account for the missing sync header
-    uint8_t* source = this->hunk_buffer + ((uint64_t)offset - (uint64_t)needed_hunk * this->header->hunkbytes) - ((uint64_t)16 * this->skip_sync);
+    uint8_t* source = this->hunk_buffer + ((uint64_t)offset - (uint64_t)needed_hunk * this->header->hunkbytes);
     memcpy(buffer, source, min(count, RAW_SECTOR_SIZE));
 
     return true;
@@ -712,7 +710,7 @@ bool CDROM_Interface_Image::PlayAudioSector(unsigned long start, unsigned long l
 				                                    : &MixerChannel::AddSamples_m16_nonnative;
 
 			const float bytesPerMs = (float)(rate * channels * 2 / 1000.0);
-			player.playbackTotal = lround(len * tracks[track].sectorSize * bytesPerMs / 176.4);
+			player.playbackTotal = lround(len * (double)RAW_SECTOR_SIZE * bytesPerMs / 176.4);
 			player.playbackRemaining = player.playbackTotal;
 
             LOG_MSG("CDROM: Playing track # %d %.1f min.-mark", tracks[track].number, offset * (1 / 10584000.0));
@@ -845,6 +843,14 @@ int CDROM_Interface_Image::GetTrack(unsigned long sector)
     return -1;
 }
 
+/* where the 2048 bytes of user data are in what an image stores of a data sector */
+static int UserDataOffset(int stored, bool mode2)
+{
+	if (stored == 2352) return mode2 ? 24 : 16; /* sync, header, sub-header of mode 2 */
+	if (stored == 2336) return 8; /* mode 2 without sync and header */
+	return 0;
+}
+
 bool CDROM_Interface_Image::ReadSector(uint8_t *buffer, bool raw, unsigned long sector)
 {
 	const int track = GetTrack(sector)-1;
@@ -852,12 +858,14 @@ bool CDROM_Interface_Image::ReadSector(uint8_t *buffer, bool raw, unsigned long 
     if (track < 0) return false;
     int64_t seek = (int64_t)(tracks[track].skip + (sector - tracks[track].start) * tracks[track].sectorSize);
 	int length = (raw ? RAW_SECTOR_SIZE : COOKED_SECTOR_SIZE);
-	if (tracks[track].sectorSize != RAW_SECTOR_SIZE && raw) return false;
-	if ((tracks[track].sectorSize == RAW_SECTOR_SIZE || tracks[track].sectorSize == 2448) && !tracks[track].mode2 && !raw) seek += 16;
-	if (tracks[track].mode2 && !raw) seek += 24;
+	const int stored = tracks[track].Stored();
+	if (raw && stored != RAW_SECTOR_SIZE) return false;
+	if (!raw) seek += UserDataOffset(stored, tracks[track].mode2);
 
 	// LOG_MSG("CDROM: ReadSector track=%d, desired raw=%s, sector=%ld, length=%d", track, raw ? "true":"false", sector, length);
-	return tracks[track].file->read(buffer, seek, length);
+	if (!tracks[track].file->read(buffer, seek, length)) return false;
+	if (tracks[track].swapped) Endian_A16_Swap(buffer, (uint32_t)length / 2u);
+	return true;
 }
 
 /* EDC of a CD-ROM data sector (ECMA-130 Annex A: CRC-32, x^32+x^31+x^16+x^15+x^4+x^3+x+1, LSB first) */
@@ -885,7 +893,7 @@ bool CDROM_Interface_Image::SectorHasBadEDC(unsigned long sector)
 {
 	const int track = GetTrack(sector)-1;
 	if (track < 0) return false;
-	if (tracks[track].sectorSize != RAW_SECTOR_SIZE && tracks[track].sectorSize != 2448) return false;
+	if (tracks[track].Stored() != RAW_SECTOR_SIZE) return false;
 	if (!(tracks[track].attr & 0x40)) return false; /* audio */
 
 	uint8_t raw[RAW_SECTOR_SIZE];
@@ -1132,9 +1140,8 @@ bool CDROM_Interface_Image::LoadIsoFile(const char* filename)
 bool CDROM_Interface_Image::CanReadPVD(TrackFile *file, int sectorSize, bool mode2) const
 {
 	uint8_t pvd[COOKED_SECTOR_SIZE];
-	int seek = 16 * sectorSize;	// first vd is located at sector 16
-	if ((sectorSize == RAW_SECTOR_SIZE || sectorSize == 2448) && !mode2) seek += 16;
-	if (mode2) seek += 24;
+	const int offset = UserDataOffset(sectorSize == 2448 ? RAW_SECTOR_SIZE : sectorSize, mode2);
+	int seek = 16 * sectorSize + offset;	// first vd is located at sector 16
 	file->read(pvd, seek, COOKED_SECTOR_SIZE);
 	// pvd[0] = descriptor type, pvd[1..5] = standard identifier, pvd[6] = iso version (+8 for High Sierra)
 	if ((pvd[0] == 1 && !strncmp((char*)(&pvd[1]), "CD001", 5) && pvd[6] == 1) ||
@@ -1143,9 +1150,7 @@ bool CDROM_Interface_Image::CanReadPVD(TrackFile *file, int sectorSize, bool mod
 
 #if !defined(OSFREE)
 	// Hm, maybe the ISO image is pure UDF
-	seek = 256 * sectorSize;	// anchor volume descriptor pointer at sector 256
-	if ((sectorSize == RAW_SECTOR_SIZE || sectorSize == 2448) && !mode2) seek += 16;
-	if (mode2) seek += 24;
+	seek = 256 * sectorSize + offset;	// anchor volume descriptor pointer at sector 256
 	file->read(pvd, seek, COOKED_SECTOR_SIZE);
 	{
 		UDFTagId aid;
@@ -1672,6 +1677,7 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
         UINT32 tag          = 0;
         UINT8  flags        = 0;
         int    total_frames = 0;
+        int    prev_padding = 0; // sectors in the file after the previous track
         while (chd_get_metadata(file->getChd(), CDROM_TRACK_METADATA2_TAG, index, &metadata, 256, &count, &tag, &flags) == CHDERR_NONE) {
             // parse track
             // TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:206931 PREGAP:0 P
@@ -1680,6 +1686,8 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
             track.skip                 = 0;
             currPregap                 = 0;
             prestart                   = -1;
+            bool   pregap_stored       = false;
+            int    frames              = 0;
             for (unsigned int i = 0; i < tokens.size(); i++) {
                 // "TRACK:1" > "TRACK" "1"
                 std::vector<string> track_meta = split_string_to_list(tokens[i], ":");
@@ -1692,33 +1700,31 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
                 } else if (key == "TYPE") {
                     // track type
                     if (value == "AUDIO") {
-                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.dataSize   = RAW_SECTOR_SIZE;
                         track.attr       = 0;
                         track.mode2      = false;
                     } else if (value == "MODE1") {
-                        track.sectorSize = COOKED_SECTOR_SIZE;
+                        track.dataSize   = COOKED_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = false;
-                        file->skip_sync  = true;
                     } else if (value == "MODE1_RAW") {
-                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.dataSize   = RAW_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = false;
-                    } else if (value == "MODE2") {
-                        track.sectorSize = 2336;
+                    } else if (value == "MODE2" || value == "MODE2_FORM_MIX") {
+                        track.dataSize   = 2336;
                         track.attr       = 0x40;
                         track.mode2      = true;
                     } else if (value == "MODE2_FORM1") {
-                        track.sectorSize = COOKED_SECTOR_SIZE;
+                        track.dataSize   = COOKED_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = true;
-                        file->skip_sync  = true;
                     } else if (value == "MODE2_FORM2") {
-                        track.sectorSize = 2336;
+                        track.dataSize   = 2324; // user data only
                         track.attr       = 0x40;
                         track.mode2      = true;
                     } else if (value == "MODE2_RAW") {
-                        track.sectorSize = RAW_SECTOR_SIZE;
+                        track.dataSize   = RAW_SECTOR_SIZE;
                         track.attr       = 0x40;
                         track.mode2      = true;
                     } else {
@@ -1731,28 +1737,36 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
                         // is subchannel data even supported?
                     }
                 } else if (key == "FRAMES") {
-                    int frames    = std::stoi(value);
+                    frames        = std::stoi(value);
                     track.start   = total_frames;
                     total_frames += frames;
                     track.length  = frames;
 
                 } else if (key == "PREGAP") {
                     currPregap = std::stoi(value);
+                } else if (key == "PGTYPE") {
+                    // "VAUDIO": the pregap is in the file, "AUDIO": it is not (PREGAP in a cue sheet)
+                    pregap_stored = value[0] == 'V';
                 }
 
             }
 
-            // chd has the pregap added to FRAMES
+            // chd has the pregap added to FRAMES if it is in the file
             // this is needed or track.start and track.length do not match with LoadCueSheet for the same image
             // creates the same track list as LoadCueSheet
-            if (currPregap) {
+            if (currPregap && pregap_stored) {
                 prestart      = track.start;
                 track.start  += currPregap;
                 track.length -= currPregap;
+                currPregap    = 0;
             }
 
             track.sectorSize = 2448; // chd always uses 2448
-            if (!AddTrack(track, shift, prestart, totalPregap, 0)) {
+            track.swapped    = track.attr == 0;
+            // the tracks are padded to multiples of 4 sectors in the file, AddTrack adds this to the offset
+            track.skip       = (uint32_t)(prev_padding * track.sectorSize);
+            prev_padding     = (4 - frames % 4) % 4;
+            if (!AddTrack(track, shift, prestart, totalPregap, currPregap)) {
                 return false;
             }
 
@@ -1767,6 +1781,7 @@ bool CDROM_Interface_Image::LoadChdFile(const char* chdfile)
         track.attr   = 0; // sync with load iso
         track.start  = 0;
         track.length = 0;
+        track.skip   = 0;
         track.file   = NULL;
         if (!AddTrack(track, shift, -1, totalPregap, 0)) return false;
 

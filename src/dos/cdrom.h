@@ -385,8 +385,6 @@ private:
               std::thread* hunk_thread       = nullptr; // used for prefetch
               bool         hunk_thread_error = true;
 #endif
-    public:
-              bool         skip_sync         = false;   // this will fail if a CHD contains 2048 and 2352 sector tracks
      };
 
 public:
@@ -397,11 +395,14 @@ public:
         uint32_t start;  // sector number where track starts
         uint32_t length;
         uint32_t skip;
-		int sectorSize;
+		int sectorSize;  // distance from one sector to the next in the file
         uint32_t pregap; // sector number where pregap starts
 		bool mode2;
 		TrackFile *file;
 		int session = 1; // multisession discs: the session the track is in (1-based)
+		int dataSize = 0; // what is stored of a sector, if it is not sectorSize (CHD, subchannel data)
+		bool swapped = false; // big endian audio samples (CHD)
+		int Stored(void) const { return dataSize != 0 ? dataSize : (sectorSize == 2448 ? 2352 : sectorSize); }
 	};
     //! \brief Constructor, with parameter for subunit
 	CDROM_Interface_Image           (uint8_t subUnit);

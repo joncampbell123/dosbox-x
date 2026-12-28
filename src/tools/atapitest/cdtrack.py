@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""cdtrack.py [--dosbox PATH] [--keep] [FORMAT ...]
+
+A CD with a data track and three audio tracks, as CUE/BIN and CHD, with the data in all sector formats: the table of
+contents and sectors of all tracks (CDTRACK.EXE) have to be those of the disc.
+Needs Open Watcom (WATCOM, or ~/src/open-watcom-v2/rel) and genisoimage."""
+import argparse, os, shutil, struct, subprocess, sys, tempfile, threading
+
+sys.dont_write_bytecode = True
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(here, '..', 'mscdextest'))
+from cdbad import edc
+
+DATA, PREGAP2, TRACK2, PREGAP3, TRACK3, TRACK4 = 202, 9, 101, 13, 102, 103 # sectors; no multiples of 4
+FORMATS = ['cue-mode1/2048', 'cue-mode1/2352', 'cue-mode2/2336', 'cue-mode2/2352', 'cue-mode1/2448',
+           'chd-MODE1', 'chd-MODE1_RAW', 'chd-MODE2', 'chd-MODE2_FORM1', 'chd-MODE2_RAW']
+
+def bcd(n): return n // 10 * 16 + n % 10
+
+def raw_sector(lba, user, mode2):
+    m = lba + 150
+    head = b'\0' + b'\xff' * 10 + b'\0' + bytes([bcd(m // 4500), bcd(m // 75 % 60), bcd(m % 75), 2 if mode2 else 1])
+    if mode2:
+        body = bytes([0, 0, 8, 0] * 2) + user
+        return head + body + edc(body).to_bytes(4, 'little') + bytes([lba & 255]) * 276
+    return head + user + edc(head + user).to_bytes(4, 'little') + bytes(8) + bytes([lba & 255]) * 276
+
+def audio(track, n): return struct.pack('<I', track << 16 | n) * 588
+
+class Disc:
+    def __init__(self, iso, fmt):
+        self.fmt, self.kind = fmt, fmt.split('-')[1].upper()
+        self.mode2 = 'MODE2' in self.kind
+        with open(iso, 'rb') as f: data = f.read()
+        data = data.ljust(DATA * 2048, b'\x5a')
+        self.user = [data[i * 2048:i * 2048 + 2048] for i in range(DATA)]
+        self.user[100] = b'bad sector'.ljust(2048, b'\x55')
+        self.raw = [raw_sector(i, u, self.mode2) for i, u in enumerate(self.user)]
+        self.whole = self.kind.endswith(('2352', '2448', 'RAW'))
+        if self.whole: self.raw[100] = self.raw[100][:2060] + b'\1\2\3\4' + self.raw[100][2064:2072] + b'\4\3\2\1' + self.raw[100][2076:]
+        self.a2 = [audio(1, i) for i in range(PREGAP2)] + [audio(2, i) for i in range(TRACK2)]
+        self.a3, self.a4 = [audio(3, i) for i in range(TRACK3)], [audio(4, i) for i in range(TRACK4)]
+        self.start2 = DATA + PREGAP2
+        self.start3 = self.start2 + TRACK2 + PREGAP3
+        self.start4 = self.start3 + TRACK3
+        self.end = self.start4 + TRACK4
+
+    def stored(self, i):
+        """the data sector as the image has it"""
+        if self.whole: return self.raw[i]
+        return self.raw[i][16:] if self.kind in ('MODE2/2336', 'MODE2') else self.user[i]
+
+    def write(self, work):
+        if self.fmt.startswith('chd'): return self.write_chd(work)
+        name = os.path.join(work, 'cd')
+        with open(name + '.bin', 'wb') as f:
+            for i in range(DATA): f.write(self.stored(i) + (b'\x7e' * 96 if '2448' in self.kind else b''))
+        with open(name + '2.bin', 'wb') as f: f.write(b''.join(self.a2 + self.a3 + self.a4))
+        msf = lambda n: '%02d:%02d:%02d' % (n // 4500, n // 75 % 60, n % 75)
+        with open(name + '.cue', 'w') as f:
+            f.write('FILE "cd.bin" BINARY\n  TRACK 01 %s\n    INDEX 01 00:00:00\nFILE "cd2.bin" BINARY\n' % self.kind)
+            f.write('  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 %s\n' % msf(PREGAP2))
+            f.write('  TRACK 03 AUDIO\n    PREGAP %s\n    INDEX 01 %s\n' % (msf(PREGAP3), msf(len(self.a2))))
+            f.write('  TRACK 04 AUDIO\n    INDEX 01 %s\n' % msf(len(self.a2) + TRACK3))
+        return name + '.cue'
+
+    def write_chd(self, work):
+        """version 5, not compressed; frames of 2352 + 96 bytes, 8 in a hunk, tracks padded to 4 frames, big endian audio"""
+        def swap(s): return b''.join(s[i:i + 2][::-1] for i in range(0, 2352, 2))
+        tracks = [([self.stored(i) for i in range(DATA)], self.kind, 0, 'MODE1'), ([swap(s) for s in self.a2], 'AUDIO', PREGAP2, 'VAUDIO'),
+                  ([swap(s) for s in self.a3], 'AUDIO', PREGAP3, 'AUDIO'), ([swap(s) for s in self.a4], 'AUDIO', 0, 'MODE1')]
+        frames, meta = [], []
+        for n, (sectors, kind, pregap, pgtype) in enumerate(tracks):
+            meta.append(b'TRACK:%d TYPE:%s SUBTYPE:NONE FRAMES:%d PREGAP:%d PGTYPE:%s PGSUB:NONE POSTGAP:0\0' %
+                        (n + 1, kind.encode(), len(sectors), pregap, pgtype.encode()))
+            frames += [s.ljust(2352, b'\0') + b'\x7e' * 96 for s in sectors] + [b'\x99' * 2448] * (-len(sectors) % 4)
+        size, hunk = len(frames) * 2448, 8 * 2448
+        body = b''.join(frames)
+        hunks = (len(body) + hunk - 1) // hunk
+        body = body.ljust(hunks * hunk, b'\0')
+        at = 124 + 4 * hunks # map, metadata, then the hunks at a multiple of their size
+        metas = b''
+        for i, m in enumerate(meta):
+            nxt = 0 if i == len(meta) - 1 else at + len(metas) + 16 + len(m)
+            metas += b'CHT2' + struct.pack('>IQ', 1 << 24 | len(m), nxt) + m
+        first = (at + len(metas) + hunk - 1) // hunk
+        head = b'MComprHD' + struct.pack('>II4IQQQII', 124, 5, 0, 0, 0, 0, size, 124, at, hunk, 2448) + bytes(60)
+        with open(os.path.join(work, 'cd.chd'), 'wb') as f:
+            f.write((head + b''.join(struct.pack('>I', first + i) for i in range(hunks)) + metas).ljust(first * hunk, b'\0') + body)
+        return os.path.join(work, 'cd.chd')
+
+    def sector(self, lba):
+        """what READ and READ CD return: bytes, a sense code or None (not checked: made up by DOSBox-X)"""
+        if lba < DATA:
+            if lba == 100 and self.whole: return '3/11', '3/11'
+            return self.user[lba], self.raw[lba] if self.whole else None
+        for start, data in ((DATA, self.a2), (self.start3, self.a3), (self.start4, self.a4)):
+            if start <= lba < start + len(data): return '5/64', data[lba - start]
+        return '5/64', None
+
+def result(name, lba, want):
+    if isinstance(want, str): return '%s %d: sense %s' % (name, lba, want)
+    s = 0
+    for b in want: s = (s * 33 + b) & 0xFFFFFFFF
+    return '%s %d: %d %08X' % (name, lba, len(want), s)
+
+def test(a, work, exe, iso, fmt):
+    os.mkdir(work)
+    shutil.copy(exe, os.path.join(work, 'CDTRACK.EXE'))
+    d = Disc(iso, fmt)
+    image = d.write(work)
+    lbas = [0, 16, 100, DATA - 1, DATA, d.start2, d.start2 + TRACK2 - 1, d.start3, d.start3 + 50, d.start4 - 1, d.start4, d.end - 1]
+    want = ['tracks: 0 01/4=0 02/0=%d 03/0=%d 04/0=%d AA/0=%d' % (d.start2, d.start3, d.start4, d.end)]
+    for l in lbas: want += [w and result(n, l, w) for n, w in zip(('READ', 'READ CD'), d.sector(l))]
+    want.append('DONE')
+    conf = os.path.join(work, 'dosbox.conf')
+    with open(conf, 'w') as f:
+        f.write('[dosbox]\nmemsize=16\n[cpu]\ncputype=pentium\n[midi]\nmpu401=none\nmididevice=none\n'
+                '[ide, secondary]\ncd-rom instant mode=true\n[autoexec]\nimgmount d "%s" -t cdrom -ide 2m\n'
+                'mount c "%s"\nc:\ncdtrack %s > OUT.TXT\nexit\n' % (image, work, ' '.join(map(str, lbas))))
+    env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
+    with open(os.path.join(work, 'log'), 'w') as log:
+        subprocess.run([os.path.abspath(a.dosbox), '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch',
+                        '-time-limit', '30'], cwd=work, env=env, stdout=log, stderr=log, timeout=60)
+    got = []
+    if os.path.exists(os.path.join(work, 'OUT.TXT')):
+        with open(os.path.join(work, 'OUT.TXT')) as f: got = f.read().splitlines()
+    got += ['nothing'] * (len(want) - len(got))
+    return ['  %s   <- should be: %s' % (g, w) for g, w in zip(got, want) if w is not None and g != w]
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--dosbox', default=os.path.join(here, '..', '..', 'dosbox-x'))
+    p.add_argument('--keep', action='store_true', help='keep the temporary directory')
+    p.add_argument('formats', nargs='*', metavar='FORMAT', help='default: ' + ' '.join(FORMATS))
+    a = p.parse_args()
+    work, results = tempfile.mkdtemp(prefix='cdtrack.'), {}
+    try:
+        watcom = os.path.expanduser(os.environ.get('WATCOM', '~/src/open-watcom-v2/rel'))
+        env = dict(os.environ, WATCOM=watcom, INCLUDE=os.path.join(watcom, 'h'),
+                   PATH=os.pathsep.join([os.path.join(watcom, 'binl64'), os.path.join(watcom, 'binl'), os.environ['PATH']]))
+        subprocess.run(['wcl', '-bt=dos', '-ml', '-q', os.path.join(here, 'cdtrack.c')], cwd=work, env=env, check=True)
+        os.mkdir(os.path.join(work, 'files'))
+        with open(os.path.join(work, 'files', 'TEST.TXT'), 'w') as f: f.write('test\n')
+        iso = os.path.join(work, 'cd.iso')
+        subprocess.run(['genisoimage', '-quiet', '-V', 'CDTRACK', '-o', iso, os.path.join(work, 'files')], check=True)
+        formats = a.formats or FORMATS
+        def run(f):
+            try: results[f] = test(a, os.path.join(work, f.replace('/', '-')), os.path.join(work, 'cdtrack.exe'), iso, f)
+            except Exception as e: results[f] = ['  ' + repr(e)]
+        for i in range(0, len(formats), 4): # four at a time
+            threads = [threading.Thread(target=run, args=(f,)) for f in formats[i:i + 4]]
+            for t in threads: t.start()
+            for t in threads: t.join()
+        for f in formats: print('\n'.join(['%s: %s' % (f, 'wrong' if results[f] else 'ok')] + results[f]))
+        good = not any(results.values())
+        print('PASSED' if good else 'FAILED')
+        return 0 if good else 1
+    finally:
+        if a.keep: print(work)
+        else: shutil.rmtree(work, ignore_errors=True)
+
+if __name__ == '__main__': sys.exit(main())

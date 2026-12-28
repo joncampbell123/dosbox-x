@@ -32,6 +32,14 @@ Next version:
   - [AI] IDE CD-ROM: MODE SENSE, READ TOC and others no longer fail with
     the error of an earlier command if the program did not ask for it
     with REQUEST SENSE.
+  - [AI] CHD images: audio tracks played with clicks if the data track
+    has 2048 bytes per sector, and the play position was 4% slow. Tracks
+    after the first one were read up to 3 sectors off for each track
+    (padding), tracks with a pregap that is not in the file had wrong
+    positions, and MODE2 tracks without whole sectors were not readable.
+  - [AI] CHD images and images with 2448 bytes per sector: raw reads
+    work (READ CD, also of audio), and bad sectors give read errors.
+  - [AI] CUE sheets with MODE2/2336 data tracks can be mounted.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not

@@ -1,4 +1,6 @@
-# ATAPI CD-ROM drive: the read error recovery page
+# ATAPI CD-ROM drive
+
+## The read error recovery page
 
     cdretry.py [--dosbox PATH] [--core CORE] [--keep]
 
@@ -12,3 +14,15 @@ in `../mscdextest`):
 - a command after a failed one works without a REQUEST SENSE in between
 
 The meaning of the page is that of SCSI-2, 14.3.3.3. Needs Open Watcom and genisoimage, takes about 15 seconds.
+
+## Tracks and sector formats of images
+
+    cdtrack.py [--dosbox PATH] [--keep] [FORMAT ...]
+
+Makes a CD with a data track and three audio tracks, as CUE/BIN and CHD, with the data in all sector formats of both (2048,
+2336, 2352 and 2448 bytes, mode 1 and 2). One track has its pregap in the file, one has it not, no track has a multiple of 4
+sectors (CHD pads them). `cdtrack.c` reads the table of contents and sectors at the start and end of each track with READ(10)
+and READ CD, which have to be those of the disc; a bad sector has to fail if the image has whole sectors. Takes about 10
+seconds.
+
+`atapi.h` has the packet commands for both programs.
