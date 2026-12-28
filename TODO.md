@@ -1347,7 +1347,24 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
 
   Tests: MMX, SSE4, 3DNOW, FPUSTATE, PFERR (now with MMX and SSE), MEDIASMC (stores into the running block) and the rest
   of cputest on x86-64, a 32-bit build and the M1; Linux 6.18 (i686) with several processes that use MMX, SSE and x87.
-- [ ] The same for dynamic_x86, which has its own MMX translation (dyn_mmx.h) but ends the block at SSE.
+- [x] The same for dynamic_x86 (dyn_media in core_dyn_x86/decoder.h). It still translates MMX to host MMX while the block
+  has the FPU registers in the host FPU, on x86-64 hosts now also the instructions that came with SSE (dyn_mmx_sse); the
+  rest (CVTPI2PS, PINSRW from memory, PSHUFB mm...) moves the registers to the common FPU and back, about 20 ns. Without
+  the host FPU (dynamic_nodhfpu, unmasked x87 exceptions) all MMX goes through CPU_MediaInsn: the host MMX code ran on a
+  host FPU that was not set up, and programs hung. The loop on a Zen 4, before and now:
+
+  | One more | dynamic_x86 |
+  |---|---|
+  | ADD, PADDD | 0.16, 0.18 s |
+  | PSHUFW, PAVGB, PMOVMSKB, PINSRW | 1.17 to 1.24 -> 0.18 s |
+  | MOVNTQ | 1.30 -> 0.22 s |
+  | MOVAPS from memory, to memory | 1.11 -> 0.31 s, 1.38 -> 0.48 s |
+  | UCOMISS, CVTTSS2SI | 1.06 -> 0.36 s, 1.18 -> 0.42 s |
+  | MULSS, ADDPS | 1.27 -> 0.50 s, 1.82 -> 0.99 s |
+
+  Tests: as above, and MEDIASEQ (random sequences of MMX, SSE, SSE2, x87 and integer instructions).
+- [ ] 32-bit builds, dynamic_x86: FST, FSTP and FISTP of 64 bits (FPU_FST_64) and 80 bits do not notice that they changed
+  the block they are in, as MOVQ did (seen in the code, not tested).
 - [ ] ADDPS is slow in the C++ code itself (sse_fp.cpp, about 35 ns on a Zen 4, MULSS 13 ns): look for a faster way there.
 - [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
   MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
