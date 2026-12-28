@@ -3305,8 +3305,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     subchannel data, DVD. Tested with files written by cdtrack.py only, no
     real version 1 file was at hand.
   - [ ] MDS version 2 (DAEMON Tools) is encrypted (libmirage's image-mdx
-    reads it): mounted as a plain MDF, so without audio tracks. Images split
-    into several files (.mdf, .md1...) are refused.
+    reads it): mounted as a plain MDF, so without audio tracks.
+  - [x] Images split into several files (.mdf, .md1...), 2026-12-28. Version 1 has the names; for version 2 they are
+    found by their names (FindMdfParts, cdrom_image.cpp), and the volume descriptor decides whether .mdf is the first
+    or the last if there is a .md0 too. No real split image was at hand. The two real MDS files here (FMP music disc,
+    ~/emu/dostest/box) are version 2 with one data track.
+  - [ ] Files beyond 4 GB of a DVD image read wrong data in DOS: isoFile (drive_iso.cpp) has 32-bit file positions,
+    and EXTENT_LOCATION(de) * ISO_FRAMESIZE overflows. Found 2026-12-28 with a plain .iso, not a regression. Reading
+    sectors (IDE) is right.
   - [ ] READ(10) in the lead-out between two sessions fails with 3/11, READ
     CD with 5/21; what real drives return is not known.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
