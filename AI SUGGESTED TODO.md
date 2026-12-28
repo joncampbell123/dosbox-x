@@ -4794,6 +4794,17 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
   cycles. A port write then gives the guest cycles instead of taking them, and games run too fast.
 - How: calculate the four products in 64 bits.
 
+**PCI BIOS: wrong return values** (03fb9e723, `INT1A_Handler()` in `src/ints/bios.cpp`,
+AH=B1h).
+- Why: a function that is not supported sets the carry flag, but leaves AH at B1h, which is not a
+  return code of the PCI BIOS. A search (AL=02h) for a device FFFFh of vendor FFFFh succeeds and
+  returns an empty slot, because that reads as FFFFFFFFh.
+- How: return AH=81h (function not supported) in the default case. In the search, return AH=83h
+  (bad vendor ID) with the carry flag set if DX is FFFFh, before looking at the bus.
+- Test: call AX=B10Eh, B17Fh, and B102h with DX=FFFFh from a DOS program. On `main-ai`:
+  `src/tools/pcibios`. No program is known that has trouble with it.
+- Only the code of master was compared, it was not tried there.
+
 ### 5. Sound
 
 **Sound Blaster: sample rate after a DSP reset** (d1696efe2, issue #6839, `DSP_Reset()` in
