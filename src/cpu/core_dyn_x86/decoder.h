@@ -2365,6 +2365,20 @@ static void dyn_mov_ev_gw(bool sign) {
 	}
 }
 
+/* CMOVcc Gv,Ev: a memory operand is read, and can fault, whatever the condition is */
+static void dyn_cmov_gvev(BranchTypes btype) {
+	dyn_get_modrm();
+	DynReg * src=&DynRegs[decode.modrm.rm];
+	if (decode.modrm.mod<3) {
+		dyn_fill_ea();
+		dyn_read_word_release(DREG(EA),DREG(TMPW),decode.big_op);
+		src=DREG(TMPW);
+	}
+	gen_needflags();
+	gen_cmov_word(btype,decode.big_op,&DynRegs[decode.modrm.reg],src);
+	if (decode.modrm.mod<3) gen_releasereg(DREG(TMPW));
+}
+
 static void dyn_cmpxchg_evgv(void) {
 	dyn_get_modrm();
 	if (decode.modrm.mod<3) {
@@ -3513,6 +3527,18 @@ restart_prefix:
 					dyn_fill_ea(false);
 					gen_releasereg(DREG(EA));
 				}
+				break;
+			/* CMOVcc */
+			case 0x40:case 0x41:case 0x42:case 0x43:case 0x44:case 0x45:case 0x46:case 0x47:
+			case 0x48:case 0x49:case 0x4a:case 0x4b:case 0x4c:case 0x4d:case 0x4e:case 0x4f:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
+				dyn_cmov_gvev((BranchTypes)(dual_code&0xf));
+				break;
+			/* BSWAP: with a 16-bit operand the register becomes 0, as in the normal core */
+			case 0xc8:case 0xc9:case 0xca:case 0xcb:case 0xcc:case 0xcd:case 0xce:case 0xcf:
+				if (CPU_ArchitectureType<CPU_ARCHTYPE_486OLD) goto illegalopcode;
+				if (decode.big_op) gen_bswap(&DynRegs[dual_code&7]);
+				else gen_dop_word_imm(DOP_MOV,false,&DynRegs[dual_code&7],0);
 				break;
 			/* Short conditional jumps */
 			case 0x80:case 0x81:case 0x82:case 0x83:case 0x84:case 0x85:case 0x86:case 0x87:	
