@@ -61,6 +61,9 @@ Next version:
     changed if another image is mounted in such a drive or it is
     unmounted, from the menu or with IMGMOUNT -replace. Before, it could
     go on with the contents of the old disc.
+  - [AI] CD-ROM drives: if the disc is changed ("Swap disk", another
+    image) while Windows has the tray locked, the new disc stays in the
+    drive. Before, Windows ejected it at once, and the drive was empty.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not

@@ -779,6 +779,7 @@ public:
     Bitu TransferSectorSize;
     int loading_mode;
     bool has_changed;
+    double swapped_locked_at = -1e9;    /* PIC_FullIndex() when the disc was changed while the guest had the tray locked */
 public:
     unsigned char sense[256];
     Bitu sense_length;
@@ -2324,7 +2325,24 @@ void IDEATAPICDROMDevice::start_stop_unit() {
     if (LOEJ) {
         LOG(LOG_MISC,LOG_DEBUG)("ATAPI CD-ROM drive is being asked to %s the media",START ? "LOAD" : "EJECT");
 
-        if (!START) {
+        const double since = PIC_FullIndex() - swapped_locked_at;
+
+        if (!START && since >= 0 && since < 10000) {
+            /* the answer to our EjectRequest (Windows does this): it is for the old disc, which is not in the drive any more.
+             * The new one stays, to the guest it is inserted now */
+            LOG(LOG_MISC,LOG_DEBUG)("The guest lets the disc go that was changed already, the new one stays in the drive");
+            swapped_locked_at = -1e9;
+            PIC_RemoveSpecificEvents(IDE_ATAPI_SpinDown,pk);
+            PIC_RemoveSpecificEvents(IDE_ATAPI_SpinUpComplete,pk);
+            PIC_RemoveSpecificEvents(IDE_ATAPI_CDInsertion,pk);
+            PIC_AddEvent(IDE_ATAPI_CDInsertion,cd_insertion_time/*ms*/,pk);
+            loading_mode = LOAD_INSERT_CD;
+            tray_open = false;
+            rb_valid = false;
+            has_changed = true;
+            post_media_event(0x03/*MediaRemoval*/);
+        }
+        else if (!START) {
             /* the tray opens: the disc is out. Treated as unmounting the drive (an "empty" CD-ROM image) */
             if (cdrom) cdrom->StopAudio();
             LOG(LOG_MISC,LOG_DEBUG)("Interpreting EJECT as a command to unmount the drive (replace with empty image)");
@@ -5085,6 +5103,7 @@ static void IDE_ATAPI_MediaChanged(IDEATAPICDROMDevice *atapi,unsigned int pk,bo
 	if (atapi->locked) {
 		LOG_MSG("IDE ATAPI: the disc was changed while the guest had the tray locked\n");
 		atapi->post_media_event(0x01/*EjectRequest*/);
+		if (!empty) atapi->swapped_locked_at = PIC_FullIndex(); /* see start_stop_unit() */
 	}
 	atapi->post_media_event(0x03/*MediaRemoval*/);
 	atapi->tray_open = false;

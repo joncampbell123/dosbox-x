@@ -7,7 +7,8 @@ import argparse, os, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 expected = ''.join(d + ': sense 0/00, disc 1\nreplaced: sense 6/28\n' + d + ': sense 0/00, disc 2\nreplaced: sense 6/28\n' +
-                   d + ': sense 0/00, disc 1\nthen: sense 0/00\n' for d in ('IDE', 'SCSI')) + 'DONE\n'
+                   d + ': sense 0/00, disc 1\nthen: sense 0/00\nlocked, replaced, eject: sense 0/00\n' + d +
+                   ': sense 0/00, disc 2\nsecond eject: sense 0/00\nthen: sense 2/3A\n' for d in ('IDE', 'SCSI')) + 'DONE\n'
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

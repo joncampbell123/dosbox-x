@@ -61,6 +61,25 @@ static void content(void) {
 	printf("%s: sense %X/%02X, disc %u\n",scsi ? "SCSI" : "IDE",r >> 8,r & 255,buf[0]);
 }
 
+/* as Windows does it: the tray is locked, the user changes the disc, the guest gets an eject request and opens the tray.
+ * The new disc must not be thrown out. A second eject is a real one. */
+static void locked(void) {
+	char c[80];
+	int k;
+	command(0x1E,0); cdb[4] = 1; run(0);
+	sprintf(c,"imgmount :%s cd2.iso -t iso -replace >NUL",scsi ? "scsi:3" : "ide:2m");
+	system(c);
+	for (k = 0; k < 2; k++) {
+		unsigned r;
+		command(0x1E,0); run(0);
+		command(0x1B,0); cdb[4] = 2;
+		r = run(0);
+		printf("%s eject: sense %X/%02X\n",k ? "second" : "locked, replaced,",r >> 8,r & 255);
+		if (k == 0) content();
+		else { ready(); r = ready(); printf("then: sense %X/%02X\n",r >> 8,r & 255); }
+	}
+}
+
 static void swap(int n) {
 	char c[80];
 	unsigned r;
@@ -90,6 +109,7 @@ int main(void) {
 		swap(1);
 		n = ready();
 		printf("then: sense %X/%02X\n",n >> 8,n & 255);
+		locked();
 	}
 	printf("DONE\n");
 	return 0;
