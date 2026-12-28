@@ -1332,9 +1332,23 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   needs 0.40 to 0.44 s with them on the M1, before 0.90 to 1.10 s; with dynamic_x86 on a Zen 4 0.16 to 0.22 s, before 1.1
   to 1.2 s with XADD and the 8-bit CMPXCHG. Tests: CMOVSEQ, NEWOPS (#UD), PFERR, CX8PAGE. CMOVSEQ found that core=full gave
   a wrong result for XADD with the same register twice, fixed.
-- [ ] Call the C++ code for MMX, 3DNow! and SSE from the translated code, as for the x87, so that the block goes on.
-  Memory operands need the segment limit, alignment (#GP) and page fault checks, and CR0.TS, CR0.EM and CR4.OSFXSR have
-  to be checked.
+- [x] dynamic_rec calls the C++ code for MMX, 3DNow! and SSE (dyn_media in core_dynrec/decoder.h, CPU_MediaInsn in
+  media_insn.cpp, which includes core_normal/prefix_0f_mmx.h), and the block goes on. The normal core still runs MASKMOVQ,
+  FXSAVE, FXRSTOR and instructions with 66h and F2h/F3h together. The loop above, before and now:
+
+  | One more | M1 | Zen 4 |
+  |---|---|---|
+  | ADD | 0.38 s | 0.22 s |
+  | PADDD | 0.95 -> 0.47 s | 0.96 -> 0.36 s |
+  | MOVAPS from memory | 0.99 -> 0.47 s | 1.06 -> 0.33 s |
+  | MOVAPS to memory | 1.11 -> 0.52 s | 1.19 -> 0.49 s |
+  | MULSS | 1.12 -> 0.52 s | 1.26 -> 0.48 s |
+  | ADDPS | 1.45 -> 0.82 s | 1.59 -> 0.95 s |
+
+  Tests: MMX, SSE4, 3DNOW, FPUSTATE, PFERR (now with MMX and SSE), MEDIASMC (stores into the running block) and the rest
+  of cputest on x86-64, a 32-bit build and the M1; Linux 6.18 (i686) with several processes that use MMX, SSE and x87.
+- [ ] The same for dynamic_x86, which has its own MMX translation (dyn_mmx.h) but ends the block at SSE.
+- [ ] ADDPS is slow in the C++ code itself (sse_fp.cpp, about 35 ns on a Zen 4, MULSS 13 ns): look for a faster way there.
 - [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
   MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
 
