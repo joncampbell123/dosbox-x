@@ -1408,9 +1408,13 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
 - [x] sse_fp.cpp: the results are stored with a fixed size (h_store), not with a memcpy of variable length, which was a call
   of the library, 2026-12-27. M1: ADDPS 11.6 -> 10.5 ns, MULPS 11.3 -> 10.1, ADDSS 12.2 -> 10.5, MULSS 12.9 -> 10.9. Zen 4,
   dynamic_x86: ADDPS 10.9 -> 9.7, MULPS 11.8 -> 9.4, ADDSS 11.2 -> 8.1, MULSS 10.0 -> 8.2.
-- [ ] ADDPS, MULPS and so on to NEON: NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON,
-  the checks have to stay. The inline code could do what h_vector and h_lane do (rounding to nearest, PE masked and set,
-  normal numbers and zeros) and leave the rest to CPU_MediaInsn.
+- [x] ADDPS, SUBPS, MULPS, DIVPS, MINPS, MAXPS, SQRTPS, CMPPS and the PD, SS and SD forms are NEON instructions too
+  (media_neon_arith), 2026-12-27, if all operands and results are normal numbers or zeros and MXCSR says round to nearest,
+  PE masked and already set. The rest goes to the C++ code, which costs about 1 ns more than before. M1: ADDPS, MULPS, ADDSS,
+  MULSS 11.3-12.9 -> 3.2 ns, ADDPD 12.2 -> 3.3, MINPS 11.0 -> 4.0, SQRTPS 10.6 -> 0.8, MOVAPS + DIVPS 11.7 -> 1.7, MOVAPS +
+  CMPPS 12.0 -> 1.3. Test: MEDIAFP of cputest, the same on normal, dynamic_x86, dynamic_rec (x86-64 and M1), full and KVM.
+- [ ] Not NEON yet: conversions (CVTPS2DQ, CVTTSS2SI, CVTSI2SS ...), COMISS, UCOMISS, RCPPS, RSQRTPS, HADDPS, ADDSUBPS, ROUNDPS.
+  Programs that clear the exception flags of MXCSR often use the C++ code until the next inexact result.
 
 # KVM core (core=kvm) speed
 
