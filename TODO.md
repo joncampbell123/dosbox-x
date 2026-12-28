@@ -1366,6 +1366,10 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
 - [x] x87 stores that change the block they are in (X87SMC). Not only 32-bit builds: FSTP m80, FBSTP and FNSTCW on every
   host, and nearly all x87 stores with the common FPU code (dynamic_nodhfpu, dynamic_rec on ARM and in 32-bit builds) ran
   the old instructions. Clear() of a block sets cache_cleared; after such a store the block tests it and is left.
+- [x] Windows with the translated CMOVcc, CMPXCHG, XADD, BSWAP, MMX and SSE code, 2026-12-27, pentium_iii: Windows 98 and
+  Windows 2000 on dynamic_x86 and dynamic_rec, with a program that runs integer, x87, MMX, SSE and changing code in four
+  threads and compares each result; all as on KVM. Windows XP SP3 only up to the recovery console of its CD, there was no
+  installed XP to test with. Windows 2000 (without ACPI) restarts instead of switching off, on KVM too.
 - [ ] ADDPS is slow in the C++ code itself (sse_fp.cpp, about 35 ns on a Zen 4, MULSS 13 ns): look for a faster way there.
 - [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
   MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
