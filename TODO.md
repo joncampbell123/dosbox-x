@@ -3287,7 +3287,14 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     libmirage), but a CHD with raw sectors has the wrong EDC: found since
     2026-12-27, when raw reads of CHD images did not work at all yet.
     Test for all sector formats: src/tools/atapitest/cdtrack.py.
-  - [ ] MDS files (Alcohol 120%) are not read, only the MDF as a plain image.
+  - [x] MDS files (Alcohol 120%, version 1): track table, audio, sessions,
+    subchannel data, DVD. Tested with files written by cdtrack.py only, no
+    real version 1 file was at hand.
+  - [ ] MDS version 2 (DAEMON Tools) is encrypted (libmirage's image-mdx
+    reads it): mounted as a plain MDF, so without audio tracks. Images split
+    into several files (.mdf, .md1...) are refused.
+  - [ ] READ(10) in the lead-out between two sessions fails with 3/11, READ
+    CD with 5/21; what real drives return is not known.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
     (version 5, not compressed).
 
