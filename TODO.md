@@ -3429,9 +3429,11 @@ command prompt with ACPI), `[fdc, primary] enable=true`.
   drive later works.
 - [ ] Decide whether the drive type should be a setting, or 1.44 MB for all 3.5"
   disks up to that size: DOS and FORMAT use the type and geometry of INT 13h.
-- [ ] Windows 98 with ACPI: one of the two "Standard IDE/ESDI Hard Disk Controller"
-  entries has code 10. The CD-ROM of the secondary one can not be read while the
-  devices are installed again (copy the W98 folder to C: first).
+- [x] Windows 98, one of the two "Standard IDE/ESDI Hard Disk Controller" entries has code 10: not ACPI, but
+  `int13fakev86io=false` in [ide, primary], which was the default until 2026-12-28. Windows 95 the same.
+- With its own IDE driver Windows 98 copies files more slowly than through the BIOS (30 MB: dynamic_x86 45 against 35 s,
+  KVM 79 against 16 s): each sector is 256 port accesses with the ISA I/O delay (0.18 ms), and KVM emulates REP OUTSW one
+  word at a time (0.4-0.6 ms a sector). Not tried: bus master DMA (`pci bus master`).
 
 # DEVICE.COM and network drivers
 
