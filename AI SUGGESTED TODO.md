@@ -4927,6 +4927,20 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
   `src/tools/savestatetest/drivegone.py`.
 - Only the code of master was compared, the crash was not tried there.
 
+**Save states: the S3 ViRGE loses the rest of an image** (cdb646df6, `POD_Load_VGA_XGA()` in
+`src/hardware/vga_xga.cpp`).
+- Why: `xga.virge.imgxferport` and `imgxferportfunc` say where the data of an image transfer goes.
+  They are host pointers, so loading a state rightly drops the saved values, but sets them to NULL.
+  If the state was saved during a transfer, the rest of the image is ignored, and that part of the
+  screen stays wrong until the program draws it again.
+- How: a saved `imgxferport` that is not NULL says that a transfer was active. If so, and
+  `bitbltstate.src_xrem` is not 0 (`XGA_ViRGE_BitBlt_xferport()` has an assert for that), set the
+  pointers to `xga.virge.bitblt` and `XGA_ViRGE_BitBlt_xferport` of this session, otherwise to NULL.
+  The rest of the transfer is in the state already, the format does not change.
+- Test: send an image slowly with a BitBlt command that has bit 7 set, save and load a state in the
+  middle, and compare the video memory. On `main-ai`: `src/tools/savestatetest/virgexfer.py`.
+- Only the code of master was compared, it was not tried there.
+
 **Debugger: DOSBox-X hangs on exit** (9d707a392, `src/debug/debug.cpp`, `src/shell/shell.cpp`).
 - Why: on exit the shell closes its files. For a file that was written to, that reads the date
   with INT 21h. If the machine is stopped in the debugger, the call never returns.
