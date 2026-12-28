@@ -1073,6 +1073,11 @@ Next version:
     The BIOS sets the interrupts of PCI devices and of ACPI to level. The
     ES1371 repeated the same fraction of a second, or did not play, in
     Windows 2000 and XP installed without ACPI.
+  - [AI] PCI BIOS: the entry point for 32-bit protected mode, which INT
+    1Ah AX=B101h returns in EDI, works with the same functions as INT
+    1Ah. Before, a program that called it crashed. If it causes
+    problems, it can be turned off with the new setting "pci bios
+    protected mode entry point" in [dosbox].
   - [AI] PCI BIOS (INT 1Ah AH=B1h): functions that are not supported
     return AH=81h, and a search for a device with the vendor ID FFFFh
     fails with AH=83h instead of finding an empty slot.

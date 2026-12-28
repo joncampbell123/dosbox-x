@@ -3322,6 +3322,139 @@ static void InitRtc () {
     WriteCmosByte(0x0b, (ReadCmosByte(0x0b) & 0x7bu/*clear=SET[7]|DM[2]*/) | 0x02u/*set=24/12[1]*/);
 }
 
+/* PCI BIOS function in AL, for INT 1Ah AH=B1h and the protected mode entry point (pci_bus.cpp). The registers are those of
+ * the guest. Returns false if the function failed: the caller sets the carry flag, which is in another place for each. */
+bool PCI_BIOS_Call(void) {
+    bool error = true;
+
+    if (!pcibus_enable) return false;
+
+    LOG(LOG_BIOS,LOG_WARN)("PCI BIOS call %2X",reg_al);
+    switch (reg_al) {
+        case 0x01:  // installation check
+            if (PCI_IsInitialized()) {
+                reg_ah=0x00;
+                reg_al=0x01;    // cfg space mechanism 1 supported
+                reg_bx=0x0210;  // ver 2.10
+                reg_cx=0x0000;  // only one PCI bus
+                reg_edx=0x20494350;
+                /* PCI BIOS 2.0c of Intel: physical address of the entry point. Later versions do not have it. */
+                if (PCI_GetPModeInterface() != 0) reg_edi=(uint32_t)PCI_GetPModeInterface();
+                error=false;
+            } else {
+                error=true;
+            }
+            break;
+        case 0x02: {    // find device
+            if (reg_dx==0xffff) { // what an empty slot has
+                reg_ah=0x83;    // bad vendor ID
+                error=true;
+                break;
+            }
+            Bitu devnr=0u;
+            Bitu count=0x100u;
+            uint32_t devicetag=((unsigned int)reg_cx<<16u)|reg_dx;
+            Bits found=-1;
+            for (Bitu i=0; i<=count; i++) {
+                IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
+                if (IO_ReadD(0xcfc)==devicetag) {
+                    if (devnr==reg_si) {
+                        found=(Bits)i;
+                        break;
+                    } else {
+                        // device found, but not the SIth device
+                        devnr++;
+                    }
+                }
+            }
+            if (found>=0) {
+                reg_ah=0x00;
+                reg_bh=0x00;    // bus 0
+                reg_bl=(uint8_t)(found&0xff);
+                error=false;
+            } else {
+                reg_ah=0x86;    // device not found
+                error=true;
+            }
+            }
+            break;
+        case 0x03: {    // find device by class code
+            Bitu devnr=0;
+            Bitu count=0x100u;
+            uint32_t classtag=reg_ecx&0xffffffu;
+            Bits found=-1;
+            for (Bitu i=0; i<=count; i++) {
+                IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
+                if (IO_ReadD(0xcfc)!=0xffffffffu) {
+                    IO_WriteD(0xcf8,0x80000000u|(i<<8u)|0x08u);
+                    if ((IO_ReadD(0xcfc)>>8u)==classtag) {
+                        if (devnr==reg_si) {
+                            found=(Bits)i;
+                            break;
+                        } else {
+                            // device found, but not the SIth device
+                            devnr++;
+                        }
+                    }
+                }
+            }
+            if (found>=0) {
+                reg_ah=0x00;
+                reg_bh=0x00;    // bus 0
+                reg_bl=(uint8_t)found & 0xffu;
+                error=false;
+            } else {
+                reg_ah=0x86;    // device not found
+                error=true;
+            }
+            }
+            break;
+        case 0x08:  // read configuration byte
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_cl=IO_ReadB(0xcfc+(reg_di&3u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x09:  // read configuration word
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_cx=IO_ReadW(0xcfc+(reg_di&2u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0a:  // read configuration dword
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            reg_ecx=IO_ReadD(0xcfc+(reg_di&3u));
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0b:  // write configuration byte
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteB(0xcfc+(reg_di&3u),reg_cl);
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0c:  // write configuration word
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteW(0xcfc+(reg_di&2u),reg_cx);
+            error=false;
+            reg_ah=0x00;
+            break;
+        case 0x0d:  // write configuration dword
+            IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
+            IO_WriteD(0xcfc+((unsigned int)reg_di&3u),reg_ecx);
+            error=false;
+            reg_ah=0x00;
+            break;
+        default:
+            LOG(LOG_BIOS,LOG_ERROR)("PCI BIOS: unknown function %x (%x %x %x)",
+                reg_ax,reg_bx,reg_cx,reg_dx);
+            reg_ah=0x81;    // function not supported
+            error=true;
+            break;
+    }
+    return !error;
+}
+
 static Bitu INT1A_Handler(void) {
     CALLBACK_SIF(true);
     switch (reg_ah) {
@@ -3405,133 +3538,7 @@ static Bitu INT1A_Handler(void) {
         TandyDAC_Handler(reg_ah);
         break;
     case 0xb1:      /* PCI Bios Calls */
-        if (pcibus_enable) {
-            LOG(LOG_BIOS,LOG_WARN)("INT1A:PCI bios call %2X",reg_al);
-            switch (reg_al) {
-                case 0x01:  // installation check
-                    if (PCI_IsInitialized()) {
-                        reg_ah=0x00;
-                        reg_al=0x01;    // cfg space mechanism 1 supported
-                        reg_bx=0x0210;  // ver 2.10
-                        reg_cx=0x0000;  // only one PCI bus
-                        reg_edx=0x20494350;
-                        reg_edi=PCI_GetPModeInterface();
-                        CALLBACK_SCF(false);
-                    } else {
-                        CALLBACK_SCF(true);
-                    }
-                    break;
-                case 0x02: {    // find device
-                    if (reg_dx==0xffff) { // what an empty slot has
-                        reg_ah=0x83;    // bad vendor ID
-                        CALLBACK_SCF(true);
-                        break;
-                    }
-                    Bitu devnr=0u;
-                    Bitu count=0x100u;
-                    uint32_t devicetag=((unsigned int)reg_cx<<16u)|reg_dx;
-                    Bits found=-1;
-                    for (Bitu i=0; i<=count; i++) {
-                        IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
-                        if (IO_ReadD(0xcfc)==devicetag) {
-                            if (devnr==reg_si) {
-                                found=(Bits)i;
-                                break;
-                            } else {
-                                // device found, but not the SIth device
-                                devnr++;
-                            }
-                        }
-                    }
-                    if (found>=0) {
-                        reg_ah=0x00;
-                        reg_bh=0x00;    // bus 0
-                        reg_bl=(uint8_t)(found&0xff);
-                        CALLBACK_SCF(false);
-                    } else {
-                        reg_ah=0x86;    // device not found
-                        CALLBACK_SCF(true);
-                    }
-                    }
-                    break;
-                case 0x03: {    // find device by class code
-                    Bitu devnr=0;
-                    Bitu count=0x100u;
-                    uint32_t classtag=reg_ecx&0xffffffu;
-                    Bits found=-1;
-                    for (Bitu i=0; i<=count; i++) {
-                        IO_WriteD(0xcf8,0x80000000u|(i<<8u)); // query unique device/subdevice entries
-                        if (IO_ReadD(0xcfc)!=0xffffffffu) {
-                            IO_WriteD(0xcf8,0x80000000u|(i<<8u)|0x08u);
-                            if ((IO_ReadD(0xcfc)>>8u)==classtag) {
-                                if (devnr==reg_si) {
-                                    found=(Bits)i;
-                                    break;
-                                } else {
-                                    // device found, but not the SIth device
-                                    devnr++;
-                                }
-                            }
-                        }
-                    }
-                    if (found>=0) {
-                        reg_ah=0x00;
-                        reg_bh=0x00;    // bus 0
-                        reg_bl=(uint8_t)found & 0xffu;
-                        CALLBACK_SCF(false);
-                    } else {
-                        reg_ah=0x86;    // device not found
-                        CALLBACK_SCF(true);
-                    }
-                    }
-                    break;
-                case 0x08:  // read configuration byte
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_cl=IO_ReadB(0xcfc+(reg_di&3u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x09:  // read configuration word
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_cx=IO_ReadW(0xcfc+(reg_di&2u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0a:  // read configuration dword
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    reg_ecx=IO_ReadD(0xcfc+(reg_di&3u));
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0b:  // write configuration byte
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteB(0xcfc+(reg_di&3u),reg_cl);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0c:  // write configuration word
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteW(0xcfc+(reg_di&2u),reg_cx);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                case 0x0d:  // write configuration dword
-                    IO_WriteD(0xcf8,0x80000000u|((unsigned int)reg_bx<<8u)|(reg_di&0xfcu));
-                    IO_WriteD(0xcfc+((unsigned int)reg_di&3u),reg_ecx);
-                    CALLBACK_SCF(false);
-                    reg_ah=0x00;
-                    break;
-                default:
-                    LOG(LOG_BIOS,LOG_ERROR)("INT1A:PCI BIOS: unknown function %x (%x %x %x)",
-                        reg_ax,reg_bx,reg_cx,reg_dx);
-                    reg_ah=0x81;    // function not supported
-                    CALLBACK_SCF(true);
-                    break;
-            }
-        }
-        else {
-            CALLBACK_SCF(true);
-        }
+        CALLBACK_SCF(!PCI_BIOS_Call());
         break;
     default:
         LOG(LOG_BIOS,LOG_ERROR)("INT1A:Undefined call %2X",reg_ah);

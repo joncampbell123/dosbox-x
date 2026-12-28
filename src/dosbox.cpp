@@ -2444,6 +2444,10 @@ void DOSBOX_SetupConfigSections(void) {
     Pbool = secprop->Add_bool("enable pci bus",Property::Changeable::OnlyAtStart,true);
     Pbool->Set_help("Enable PCI bus emulation");
 
+    Pbool = secprop->Add_bool("pci bios protected mode entry point",Property::Changeable::OnlyAtStart,true);
+    Pbool->Set_help("If set, INT 1Ah AX=B101h returns the address of an entry point for 32-bit programs in EDI, as the PCI BIOS 2.0c of Intel does.\n"
+            "Later versions of the PCI BIOS do not have it. Turn it off if a program crashes when it uses the entry point.");
+
     const char *isabridge_choices[] = { "none", "piix3", "piix4", nullptr };
     Pstring = secprop->Add_string("pci isa bridge",Property::Changeable::OnlyAtStart,"none");
     Pstring->Set_values(isabridge_choices);

@@ -108,8 +108,13 @@ static Bitu read_pci(Bitu port,Bitu iolen) {
 }
 
 
+/* Entry point for protected mode, which INT 1Ah AX=B101h returns in EDI. It is called with a far call from 32-bit code, with
+ * the registers of INT 1Ah. There are no flags on the stack as with an interrupt, the carry flag is returned as it is. */
 static Bitu PCI_PM_Handler() {
-	LOG(LOG_PCI,LOG_WARN)("PCI PMode handler, unhandled function %x",reg_ax);
+	bool ok = false;
+	if (reg_ah == 0xB1) ok = PCI_BIOS_Call();
+	else reg_ah = 0x81;	/* function not supported */
+	SETFLAGBIT(CF,!ok);
 	return CBRET_NONE;
 }
 
@@ -408,6 +413,7 @@ static IO_WriteHandleObject PCI_WriteHandler[5];
 static IO_ReadHandleObject PCI_ReadHandler[5];
 
 static CALLBACK_HandlerObject callback_pci;
+static bool pcibios_pm_entry = true;
 
 static PhysPt GetPModeCallbackPointer(void) {
 	return Real2Phys(callback_pci.Get_RealPointer());
@@ -432,7 +438,7 @@ static void InitializePCI(void) {
 		PCI_ReadHandler[1+ct].Install(0xcfc+ct,read_pci,msk);
 	}
 
-	callback_pci.Install(&PCI_PM_Handler,CB_IRETD,"PCI PM");
+	callback_pci.Install(&PCI_PM_Handler,CB_RETF,"PCI PM"); /* RETF is a 32-bit one in 32-bit code */
 
 	initialized=true;
 }
@@ -678,8 +684,9 @@ void PCI_RemoveSST_Device(void) {
 	}
 }
 
+/* physical address of the entry point for protected mode, 0 if there is none */
 PhysPt PCI_GetPModeInterface(void) {
-	if (!pcibus_enable) return 0;
+	if (!pcibus_enable || !pcibios_pm_entry) return 0;
 	return GetPModeCallbackPointer();
 }
 
@@ -695,6 +702,7 @@ void PCI_OnPowerOn(Section *sec) {
 	Deinitialize();
 
 	pcibus_enable = secprop->Get_bool("enable pci bus");
+	pcibios_pm_entry = secprop->Get_bool("pci bios protected mode entry point");
 	if (pcibus_enable) InitializePCI();
 
 	const std::string bridge = secprop->Get_string("pci isa bridge");
