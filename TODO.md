@@ -1368,7 +1368,7 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   the old instructions. Clear() of a block sets cache_cleared; after such a store the block tests it and is left.
 - [x] Windows with the translated CMOVcc, CMPXCHG, XADD, BSWAP, MMX and SSE code, 2026-12-27, pentium_iii: Windows 98 and
   Windows 2000 on dynamic_x86 and dynamic_rec, with a program that runs integer, x87, MMX, SSE and changing code in four
-  threads and compares each result; all as on KVM. Windows XP SP3 only up to the recovery console of its CD, there was no
+  threads and compares each result; all as on KVM. The same again after the faster SSE arithmetic (cce765e0c). Windows XP SP3 only up to the recovery console of its CD, there was no
   installed XP to test with. Windows 2000 (without ACPI) restarts instead of switching off, on KVM too.
 - [x] Faster SSE arithmetic (sse_fp.cpp), 2026-12-27. With rounding to nearest, PE masked and only normal numbers and zeros
   the host does it (functions h_..., vector types of GCC and Clang, so on ARMv8 too); the MXCSR of the host is not touched.
