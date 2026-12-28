@@ -755,13 +755,15 @@ cache stubs 4%. Candidates, largest first:
   - [x] dynamic_rec: an instruction dropped at a page that is not present was still decoded (as zeros,
     an ADD) and removed the flags of the instructions before it: CMP | JZ in ntdll.dll, XP restarted
     during its boot once the check above made this path common. InvalidateFlags() leaves the code alone now.
-  - [ ] 32-bit hosts: dynamic_rec has no page fault restart, PAGELINK fails at the EIP of the fault
-    (the start of the block). The page checks work there (passes without the EIP check).
+  - [x] 32-bit hosts: dynamic_rec had no page fault restart, PAGELINK failed at the EIP of the fault
+    (the start of the block). Done for x86 in ffb02d808, PAGELINK passes (2026-12-28).
   - [ ] Not checked: the ARM64 build of this. The code it uses passed PAGELINK on x86-64 without
     DRC_PAGE_CHECK. ARMv4-v7 and MIPS are unchanged, with "use dynamic core with paging=auto" they
     use the normal core for a booted guest with paging.
-  - [ ] dynamic_rec on 32-bit x86 hosts: PFSWITCH ends DOSBox-X ("Illegal descriptor type 0 for int
-    8"), the page fault restart is only for x86-64 hosts (2ccd0e8e0).
+  - [x] dynamic_rec on 32-bit x86 hosts: PFSWITCH ended DOSBox-X ("Illegal descriptor type 0 for int
+    8"), the page fault restart was only for x86-64 hosts (2ccd0e8e0). Done in ffb02d808. Checked with
+    a 32-bit build of eb8a9dba5 (2026-12-28): the programs of cputest/run.sh, 188 with their CPU types, on normal,
+    dynamic_x86, dynamic_rec and dynamic_nodhfpu give the results of a 64-bit build.
   - [x] dynamic_rec: LGDT, LIDT, INVLPG, LLDT and LTR at CPL 1-3 and undefined forms of 0F 00, 0F 01
     and FE ended DOSBox-X, 2026-12-24. The CPL was checked when the code was translated, not when it
     ran. They go to the normal core now. dynamic_x86 ran the operand of undefined FE forms as code,
@@ -881,11 +883,9 @@ cache stubs 4%. Candidates, largest first:
   status on normal, 386, 486_prefetch, dynamic_x86 and dynamic_nodhfpu. The
   simple and 8086 cores have no limit checks (by design); the 286 cores give no
   fault for a word at FFFFh in real mode either, so none for FPU operands.
-- [ ] dynamic_x86 on 32-bit hosts: the x86 code generator checks limits only
-  inside each memory access (dyn_seglimit_check_x86), so dyn_fpu_ea_limit_check
-  is a no-op there: 16/32-bit FPU operands keep the per-access check (after a
-  host store pop), 64/80-bit, environment and FSAVE areas are unchecked. Not
-  buildable/testable here.
+- [x] dynamic_x86 on 32-bit hosts: the x86 code generator checked limits only
+  inside each memory access (dyn_seglimit_check_x86), and dyn_fpu_ea_limit_check
+  was a no-op there. It checks the whole operand now, as on x86-64 (df594e224).
 - [x] dynrec FPU operands: FPL.COM gives 16 of the 24 faults and a different FPU
   status hash (state changed before some faults). Same treatment as dynamic_x86
   (check the whole operand after the EA, before the FPU operation).
@@ -1353,10 +1353,10 @@ backends fall back to the normal core for a booted OS with paging.
   RAM. Doom timedemo (ARM64, host user+sys): demo1 10.0 -> 8.0 s, demo2 5.9 -> 3.9 s,
   demo3 10.5 -> 8.5 s, results identical; cputest (IDL included) unchanged. No call
   loop was found while Windows 95 boots. dynamic_x86 does not use it.
-- [ ] 32-bit x86 Linux builds give Doom timedemo 124 realtics, 64-bit builds
-  184, on both dynamic cores with the same sources (found 2026-12-17, also
-  without idle skipping). The emulated time per guest instruction differs
-  somewhere; find out where.
+- [x] 32-bit x86 Linux builds gave Doom timedemo 124 realtics, 64-bit builds
+  184, on both dynamic cores with the same sources (found 2026-12-17). The
+  delay of a port write overflowed 32 bits above about 700000 cycles and became
+  negative (iohandler.cpp, 2026-12-28). Now 220 on both at cycles=1000000.
 
 ## Pentium Pro, MMX and SSE instructions (user, 2026-12-27)
 
