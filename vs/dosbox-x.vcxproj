@@ -1909,6 +1909,7 @@ for /d %%i in ("$(SolutionDir)\..\contrib\translations\*") do copy "%%i\*.lng" "
     <ClInclude Include="..\src\cpu\core_dynrec\decoder_basic.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\decoder_opcodes.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\dyn_fpu.h" />
+    <ClInclude Include="..\src\cpu\core_dynrec\dyn_media_neon.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\operators.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\risc_armv4le-common.h" />
     <ClInclude Include="..\src\cpu\core_dynrec\risc_armv4le-o3.h" />

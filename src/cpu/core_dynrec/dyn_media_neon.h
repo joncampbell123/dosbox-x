@@ -1,0 +1,446 @@
+/*
+ *  Copyright (C) 2026  The DOSBox-X Team
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ */
+
+/* MMX and SSE instructions as NEON instructions (Advanced SIMD, part of every ARMv8 CPU in 64-bit mode that runs a
+ * common operating system): moves, logic, shuffles and integer arithmetic, all without exception flags, so the result
+ * is the same bit for bit. Included by decoder.h.
+ *
+ * The inline code does the common case. Whatever it can't decide (CR0.EM, CR0.TS, CR4.OSFXSR, an x87 exception that
+ * is pending, x87 registers that are not in MMX state, a misaligned operand, a segment limit, a page without a direct
+ * pointer) branches to the call of CPU_MediaInsn that follows, which does the whole instruction and raises the
+ * exceptions. Nothing is changed before the last of these branches.
+ *
+ * v0: the register of ModR/M.reg, v1: the r/m operand, v2 and v3: free. */
+
+#define NEON3(op,d,n,m)		((uint32_t)(op) | (uint32_t)(d) | ((uint32_t)(n) << 5) | ((uint32_t)(m) << 16))
+// ins vd.t[i], vn.t[j], lg: 0 bytes, 1 words, 2 dwords, 3 qwords
+#define NEON_INS(lg,d,i,n,j)	(0x6e000400u | (uint32_t)(d) | ((uint32_t)(n) << 5) | ((((uint32_t)(i) * 2u + 1u) << (lg)) << 16) | (((uint32_t)(j) << (lg)) << 11))
+// dup vd.t, vn.t[j] (128 bits)
+#define NEON_DUP(lg,d,n,j)	(0x4e000400u | (uint32_t)(d) | ((uint32_t)(n) << 5) | ((((uint32_t)(j) * 2u + 1u) << (lg)) << 16))
+#define NEON_MOV(d,n)		NEON3(0x4ea01c00,d,n,n)		// mov vd.16b, vn.16b
+#define NEON_ZERO(d)		(0x6f00e400u | (uint32_t)(d))	// movi vd.2d, #0
+
+struct MediaNeon {
+	uint32_t code[8];
+	unsigned int count = 0;
+	bool load_g = false;		// v0 is needed
+	unsigned int result = 0;	// the vector register with the result
+	unsigned int size = 0;		// of the memory operand in bytes
+	bool align = false;		// it has to be aligned to 16 bytes
+	bool store = false;		// memory or a general register is the destination
+	bool swap = false;		// ModR/M.rm is the destination, ModR/M.reg the source
+	bool general = false;		// the r/m operand is a general register if not memory
+	bool to_e = false;		// shifts by an immediate: ModR/M.rm is source and destination
+	bool high = false;		// store: the upper quadword
+	bool keep_exponent = false;	// MMX: don't write bits 64-79 of the x87 register
+
+	void add(const uint32_t op) { code[count++] = op; }
+	// two operands: result in v0
+	void op(const uint32_t o,const unsigned int n=0,const unsigned int m=1) { load_g = true; add(NEON3(o,0,n,m)); }
+	// only the r/m operand
+	void move(void) { result = 1; }
+};
+
+// a shuffle of 4 words or dwords from v1 to v2, elements 4-7 of the source with base 4
+static void media_neon_shuffle(MediaNeon &p,const unsigned int lg,const uint8_t imm) {
+	p.result = 2;
+	p.add(NEON_DUP(lg,2,1,imm & 3u));
+	for (unsigned int k=1;k < 4;k++) {
+		const unsigned int from = (imm >> (2u*k)) & 3u;
+		if (from != (imm & 3u)) p.add(NEON_INS(lg,2,k,1,from));
+	}
+}
+
+/* The integer instructions with two operands that are one NEON instruction, for 128 bits. With the MMX registers the
+ * lower half of the result is used, those for which that is not right are in media_neon_plan. 0: another one */
+static uint32_t media_neon_integer(const uint8_t op) {
+	switch (op) {
+		case 0x60: return 0x4e003800;	// PUNPCKLBW: zip1 .16b
+		case 0x61: return 0x4e403800;	// PUNPCKLWD: zip1 .8h
+		case 0x62: return 0x4e803800;	// PUNPCKLDQ: zip1 .4s
+		case 0x64: return 0x4e203400;	// PCMPGTB: cmgt .16b
+		case 0x65: return 0x4e603400;	// PCMPGTW
+		case 0x66: return 0x4ea03400;	// PCMPGTD
+		case 0x74: return 0x6e208c00;	// PCMPEQB: cmeq .16b
+		case 0x75: return 0x6e608c00;	// PCMPEQW
+		case 0x76: return 0x6ea08c00;	// PCMPEQD
+		case 0xD5: return 0x4e609c00;	// PMULLW: mul .8h
+		case 0xD8: return 0x6e202c00;	// PSUBUSB: uqsub .16b
+		case 0xD9: return 0x6e602c00;	// PSUBUSW
+		case 0xDA: return 0x6e206c00;	// PMINUB: umin .16b
+		case 0xDB: return 0x4e201c00;	// PAND: and .16b
+		case 0xDC: return 0x6e200c00;	// PADDUSB: uqadd .16b
+		case 0xDD: return 0x6e600c00;	// PADDUSW
+		case 0xDE: return 0x6e206400;	// PMAXUB: umax .16b
+		case 0xE0: return 0x6e201400;	// PAVGB: urhadd .16b
+		case 0xE3: return 0x6e601400;	// PAVGW
+		case 0xE8: return 0x4e202c00;	// PSUBSB: sqsub .16b
+		case 0xE9: return 0x4e602c00;	// PSUBSW
+		case 0xEA: return 0x4e606c00;	// PMINSW: smin .8h
+		case 0xEB: return 0x4ea01c00;	// POR: orr .16b
+		case 0xEC: return 0x4e200c00;	// PADDSB: sqadd .16b
+		case 0xED: return 0x4e600c00;	// PADDSW
+		case 0xEE: return 0x4e606400;	// PMAXSW: smax .8h
+		case 0xEF: return 0x6e201c00;	// PXOR: eor .16b
+		case 0xF8: return 0x6e208400;	// PSUBB: sub .16b
+		case 0xF9: return 0x6e608400;	// PSUBW
+		case 0xFA: return 0x6ea08400;	// PSUBD
+		case 0xFC: return 0x4e208400;	// PADDB: add .16b
+		case 0xFD: return 0x4e608400;	// PADDW
+		case 0xFE: return 0x4ea08400;	// PADDD
+		default: return 0;
+	}
+}
+
+// The MMX and the 66h forms of the integer instructions. False: not one of them
+static bool media_neon_plan_integer(MediaNeon &p,const uint8_t op,const uint8_t imm,const unsigned int subop,const bool memory,const bool mmx) {
+	p.size = mmx ? 8 : 16;
+	p.align = !mmx;
+	if (const uint32_t o = media_neon_integer(op)) {
+		p.op(o);
+		if (mmx && op >= 0x60 && op <= 0x62) p.size = 4;	// PUNPCKLxx mm, m32
+		return true;
+	}
+	switch (op) {
+		case 0xDF: p.op(0x4e601c00,1,0); return true;		// PANDN: bic v0, v1, v0
+		case 0x63:case 0x67:case 0x6B: {			// PACKSSWB, PACKUSWB, PACKSSDW: sqxtn, sqxtun
+			const uint32_t o = op == 0x63 ? 0x0e214800u : op == 0x67 ? 0x2e212800u : 0x0e614800u;
+			p.load_g = true;
+			if (mmx) {
+				p.add(NEON_INS(3,0,1,1,0));
+				p.add(o | (0u << 5) | 0u);
+			}
+			else {
+				p.add(o | (0u << 5) | 2u);
+				p.add(o | 0x40000000u | (1u << 5) | 2u);	// the second half: sqxtn2, sqxtun2
+				p.result = 2;
+			}
+			return true;
+		}
+		case 0x68:case 0x69:case 0x6A: {			// PUNPCKHBW, PUNPCKHWD, PUNPCKHDQ: zip2
+			const uint32_t o = 0x4e007800u | ((uint32_t)(op - 0x68u) << 22);
+			p.op(mmx ? o & ~0x40000000u : o);
+			return true;
+		}
+		case 0xE4:case 0xE5:					// PMULHUW, PMULHW: umull, smull
+		case 0xF5: {						// PMADDWD
+			const uint32_t mull = op == 0xE4 ? 0x2e60c000u : 0x0e60c000u;
+			p.op(mull | 2u);
+			if (!mmx) p.add(NEON3(mull | 0x40000000u,3,0,1));
+			const unsigned int h = mmx ? 2 : 3;
+			p.add(op == 0xF5 ? NEON3(0x4ea0bc00,0,2,h) : NEON3(0x4e405800,0,2,h));	// addp .4s, uzp2 .8h
+			return true;
+		}
+		case 0x71:case 0x72:case 0x73: {			// shifts by an immediate
+			if (memory) return false;
+			const unsigned int bits = op == 0x71 ? 16u : op == 0x72 ? 32u : 64u;
+			p.to_e = true;
+			if (subop == 3 || subop == 7) {			// PSRLDQ, PSLLDQ: bytes
+				if (op != 0x73 || mmx) return false;
+				if (imm == 0) { p.move(); return true; }
+				p.add(NEON_ZERO(2));
+				p.result = 2;
+				if (imm > 15) return true;
+				p.add(subop == 3 ? NEON3(0x6e000000u | ((uint32_t)imm << 11),2,1,2) : NEON3(0x6e000000u | ((uint32_t)(16u-imm) << 11),2,2,1));	// ext
+				return true;
+			}
+			if (subop != 2 && subop != 6 && (subop != 4 || op == 0x73)) return false;
+			if (imm == 0) { p.move(); return true; }
+			p.result = 2;
+			if (imm >= bits && subop != 4) p.add(NEON_ZERO(2));
+			else if (subop == 6) p.add(0x4f005400u | ((bits+imm) << 16) | (1u << 5) | 2u);	// shl
+			else p.add((subop == 4 ? 0x4f000400u : 0x6f000400u) | ((2u*bits-(imm < bits ? imm : bits)) << 16) | (1u << 5) | 2u);	// sshr, ushr
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
+// What to do for this instruction. False: call the C++ code
+static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t imm,const unsigned int subop,const bool memory,const bool mmx) {
+	if (in.map != MEDIA_MAP_0F) return false;
+	const uint8_t op = in.op;
+	const unsigned int prefix = in.prefix;
+	if (mmx) {
+		if (prefix != MP_NONE || CPU_ArchitectureType < CPU_ARCHTYPE_PMMXSLOW) return false;
+		switch (op) {
+			case 0x70:case 0xDA:case 0xDE:case 0xE0:case 0xE3:case 0xE4:case 0xE7:case 0xEA:case 0xEE:
+				if (CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUMIII) return false;
+				break;
+			default:
+				break;
+		}
+		p.size = 8;
+		switch (op) {
+			case 0x6E: p.size = 4; p.general = true; p.move(); return true;			// MOVD mm, r/m32
+			case 0x7E: p.size = 4; p.general = true; p.store = true; return true;		// MOVD r/m32, mm
+			case 0x6F: p.move(); return true;						// MOVQ mm, mm/m64
+			case 0x7F:									// MOVQ mm/m64, mm
+				if (memory) p.store = true;
+				else { p.swap = true; p.keep_exponent = true; p.move(); }
+				return true;
+			case 0xE7: p.store = true; return memory;					// MOVNTQ
+			case 0x70: media_neon_shuffle(p,1,imm); return true;				// PSHUFW
+			default: return media_neon_plan_integer(p,op,imm,subop,memory,true);
+		}
+	}
+
+	const bool none = prefix == MP_NONE,p66 = prefix == MP_66,f2 = prefix == MP_F2,f3 = prefix == MP_F3;
+	if (CPU_ArchitectureType < CPU_ARCHTYPE_PENTIUMIII) return false;
+	if ((p66 || f2) && !CPU_HasSSE2()) return false;
+	p.size = 16;
+	switch (op) {
+		case 0x10:case 0x11:							// MOVUPS, MOVUPD, MOVSS, MOVSD
+			if (f3 || f2) p.size = f3 ? 4 : 8;
+			if (op == 0x11) {
+				if (memory) { p.store = true; return true; }
+				p.swap = true;
+			}
+			if (memory || none || p66) p.move();
+			else { p.load_g = true; p.add(f3 ? NEON_INS(2,0,0,1,0) : NEON_INS(3,0,0,1,0)); }
+			return true;
+		case 0x12:								// MOVLPS, MOVHLPS, MOVLPD, MOVDDUP, MOVSLDUP
+		case 0x16:								// MOVHPS, MOVLHPS, MOVHPD, MOVSHDUP
+			if (f2 || f3) {
+				if (!CPU_HasSSE4() || (f2 && op == 0x16)) return false;
+				p.result = 0;
+				if (f2) { p.size = 8; p.add(NEON_DUP(3,0,1,0)); }
+				else { p.align = true; p.add(NEON3(op == 0x12 ? 0x4e802800 : 0x4e806800,0,1,1)); }	// trn1, trn2
+				return true;
+			}
+			if (p66 && !memory) return false;
+			p.size = 8;
+			p.load_g = true;
+			p.add(op == 0x16 ? NEON_INS(3,0,1,1,0) : memory ? NEON_INS(3,0,0,1,0) : NEON_INS(3,0,0,1,1));
+			return true;
+		case 0x13:case 0x17:							// MOVLPS, MOVHPS, MOVLPD, MOVHPD to memory
+			if (f2 || f3 || !memory) return false;
+			p.size = 8;
+			p.store = true;
+			p.high = op == 0x17;
+			return true;
+		case 0x14:case 0x15:							// UNPCKxPS, UNPCKxPD: zip1, zip2
+			if (f2 || f3) return false;
+			p.align = true;
+			p.op((none ? 0x4e803800u : 0x4ec03800u) | (op == 0x15 ? 0x4000u : 0u));
+			return true;
+		case 0x28:								// MOVAPS, MOVAPD
+			if (f2 || f3) return false;
+			p.align = true;
+			p.move();
+			return true;
+		case 0x29:case 0x2B:							// and to memory, MOVNTPS, MOVNTPD
+			if (f2 || f3) return false;
+			p.align = true;
+			if (memory) p.store = true;
+			else if (op == 0x2B) return false;
+			else { p.swap = true; p.move(); }
+			return true;
+		case 0x54:case 0x55:case 0x56:case 0x57:				// ANDPS, ANDNPS, ORPS, XORPS and PD
+			if (f2 || f3) return false;
+			p.align = true;
+			if (op == 0x55) p.op(0x4e601c00,1,0);				// bic v0, v1, v0
+			else p.op(op == 0x54 ? 0x4e201c00 : op == 0x56 ? 0x4ea01c00 : 0x6e201c00);
+			return true;
+		case 0xC6:								// SHUFPS, SHUFPD
+			if (f2 || f3) return false;
+			p.align = true;
+			p.load_g = true;
+			p.result = 2;
+			if (none) {
+				p.add(NEON_DUP(2,2,0,imm & 3u));
+				if (((imm >> 2) & 3u) != (imm & 3u)) p.add(NEON_INS(2,2,1,0,(imm >> 2) & 3u));
+				p.add(NEON_INS(2,2,2,1,(imm >> 4) & 3u));
+				p.add(NEON_INS(2,2,3,1,(imm >> 6) & 3u));
+			}
+			else {
+				p.add(NEON_DUP(3,2,0,imm & 1u));
+				p.add(NEON_INS(3,2,1,1,(imm >> 1) & 1u));
+			}
+			return true;
+		default:
+			break;
+	}
+
+	// from here on SSE2, and without a prefix it is another instruction
+	if (none || !CPU_HasSSE2()) return false;
+	switch (op) {
+		case 0x6E:								// MOVD xmm, r/m32
+			if (!p66) return false;
+			p.size = 4; p.general = true; p.move();
+			return true;
+		case 0x7E:								// MOVD r/m32, xmm and MOVQ xmm, xmm/m64
+			if (p66) { p.size = 4; p.general = true; p.store = true; return true; }
+			if (!f3) return false;
+			p.size = 8; p.move();
+			return true;
+		case 0xD6:								// MOVQ xmm/m64, xmm
+			if (!p66) return false;
+			p.size = 8;
+			if (memory) p.store = true;
+			else { p.swap = true; p.move(); }
+			return true;
+		case 0x6F:case 0x7F:							// MOVDQA, MOVDQU
+			if (f2) return false;
+			p.align = p66;
+			if (op == 0x6F) p.move();
+			else if (memory) p.store = true;
+			else { p.swap = true; p.move(); }
+			return true;
+		case 0xE7:								// MOVNTDQ
+			if (!p66 || !memory) return false;
+			p.align = true; p.store = true;
+			return true;
+		case 0x70:								// PSHUFD, PSHUFLW, PSHUFHW
+			p.align = true;
+			if (p66) media_neon_shuffle(p,2,imm);
+			else {
+				const unsigned int base = f3 ? 4u : 0u;
+				p.result = 2;
+				p.add(NEON_MOV(2,1));
+				for (unsigned int k=0;k < 4;k++) {
+					const unsigned int from = (imm >> (2u*k)) & 3u;
+					if (from != k) p.add(NEON_INS(1,2,base+k,1,base+from));
+				}
+			}
+			return true;
+		case 0x6C: if (!p66) return false; p.align = true; p.op(0x4ec03800); return true;	// PUNPCKLQDQ: zip1 .2d
+		case 0x6D: if (!p66) return false; p.align = true; p.op(0x4ec07800); return true;	// PUNPCKHQDQ: zip2 .2d
+		case 0xD4: if (!p66) return false; p.align = true; p.op(0x4ee08400); return true;	// PADDQ
+		case 0xFB: if (!p66) return false; p.align = true; p.op(0x6ee08400); return true;	// PSUBQ
+		case 0xF4:								// PMULUDQ
+			if (!p66) return false;
+			p.align = true;
+			p.load_g = true;
+			p.add(NEON3(0x4e801800,2,0,0));					// uzp1 v2.4s, v0.4s, v0.4s
+			p.add(NEON3(0x4e801800,3,1,1));
+			p.add(NEON3(0x2ea0c000,0,2,3));					// umull v0.2d, v2.2s, v3.2s
+			return true;
+		default:
+			return p66 && media_neon_plan_integer(p,op,imm,subop,memory,false);
+	}
+}
+
+/* The checks that CPU_MediaInsn starts with. decode.media_ready has those that an instruction before in this block has
+ * already passed: instructions that change CR0 or CR4 end the block, a page fault leaves it, and x87 instructions, EMMS and
+ * FEMMS clear MEDIA_READY_MMX. */
+static void media_neon_checks(DrcInlineMemFix &fix,const bool mmx) {
+	if (!(decode.media_ready & (MEDIA_READY_SSE | MEDIA_READY_MMX))) {
+		gen_im_ld(temp1,&cpu.cr0,4);
+		static_assert((CR0_FPUEMULATION|CR0_TASKSWITCH)==0xc,"media_neon_checks: tst #0xc");
+		cache_addd( 0x721e041f + (temp1 << 5) );				// tst w10, #0xc
+		gen_im_jcc(fix,B_COND(DRC_CC_NE));
+	}
+	if (!mmx) {
+		if (!(decode.media_ready & MEDIA_READY_SSE)) {
+			gen_im_ld(temp1,&cpu.cr4,4);
+			gen_im_jcc(fix,TBZ(temp1,9));					// CR4.OSFXSR
+		}
+		return;
+	}
+	if (decode.media_ready & MEDIA_READY_MMX) return;
+	// what EnterMMX makes: TOP 0, all registers valid and with 80 bits. And no x87 exception is pending
+	gen_fpu_ldst(true,temp1,&fpu.sw.reg,2);
+	gen_fpu_ldst(true,temp2,&fpu.cw.reg,2);
+	cache_addd( BIC_REG_LSL_IMM(temp2,temp1,temp2,0) );				// bic w11, w10, w11
+	cache_addd( 0x7200141f + (temp2 << 5) );					// tst w11, #0x3f
+	gen_im_jcc(fix,B_COND(DRC_CC_NE));
+	cache_addd( 0x7215081f + (temp1 << 5) );					// tst w10, #0x3800
+	gen_im_jcc(fix,B_COND(DRC_CC_NE));
+	gen_fpu_ldst(true,temp1,&fpu.regvalid[0],8);
+	gen_fpu_ldst(true,temp2,&fpu.use80[0],8);
+	cache_addd( AND64_REG_LSL_IMM(temp1,temp1,temp2,0) );
+	cache_addd( 0xb200c3e0 + temp2 );						// mov x11, #0x0101010101010101
+	cache_addd( CMP64_REG(temp1,temp2) );
+	gen_im_jcc(fix,B_COND(DRC_CC_NE));
+}
+static_assert(sizeof(bool)==1 && sizeof(fpu.regvalid)==9 && sizeof(fpu.use80)==9,"media_neon_checks: eight bool in a register");
+
+// of the translated instructions: does this one use the MMX registers (or the XMM registers)?
+static bool dyn_media_is_mmx(const MediaDecoded &in) {
+	return in.UsesMMX() == MediaDecoded::MEDIA_MMX_YES && !(in.op == 0xD6 && in.prefix == MP_66);
+}
+
+/* Emits the inline code. The linear address of a memory operand is in FC_ADDR. Returns the branch over the call of the
+ * C++ code that has to follow, nullptr if the instruction is not translated. */
+static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const bool memory,const uint8_t seg) {
+	const bool mmx = dyn_media_is_mmx(in);
+	// prefixes that are ignored without SSE2
+	if (in.UsesMMX() == MediaDecoded::MEDIA_MMX_UNLESS_SSE2 && !CPU_HasSSE2()) return nullptr;
+
+	MediaNeon p;
+	if (!media_neon_plan(p,in,imm,(unsigned int)decode.modrm.reg,memory,mmx)) return nullptr;
+
+	const unsigned int full = mmx ? 8u : 16u;
+	const auto reg_ptr = [mmx](const unsigned int i) -> void * { return mmx ? (void*)reg_mmx[i] : (void*)&fpu.xmmreg[i]; };
+	unsigned int g = (unsigned int)decode.modrm.reg,e = (unsigned int)decode.modrm.rm;
+	if (p.swap) std::swap(g,e);
+
+	DrcInlineMemFix fix;
+	media_neon_checks(fix,mmx);
+	uint8_t *cold = nullptr,*check = nullptr,*access = nullptr;
+	if (memory) {
+		if (p.align) {
+			cache_addd( 0x72000c1f + (FC_ADDR << 5) );			// tst w19, #15
+			gen_im_jcc(fix,B_COND(DRC_CC_NE));
+		}
+		const HostReg v = p.store ? DRC_V(0) : DRC_V(1);
+		if (p.store) gen_fpu_ldst(true,v,(uint8_t*)reg_ptr(g)+(p.high ? 8 : 0),p.size);
+		if (seg != DRC_EA_SEG_NONE && do_seg_limits) {
+			gen_im_ld(HOST_x15,&Segs_fast[seg],1);
+			check = cache.pos;
+			cache_addd( TBZ(HOST_x15,p.store ? SEGS_FAST_FLAT_WRITE_BIT : SEGS_FAST_FLAT_READ_BIT) );
+			access = cache.pos;
+		}
+		gen_im_tlb_access(fix,FC_ADDR,v,p.size,p.store,false,&fix,false,p.store ? &cold : nullptr);
+	}
+	else if (p.general) {
+		if (p.store) {
+			gen_fpu_ldst(true,temp1,reg_ptr(g),4);
+			MOV_REG_WORD32_FROM_HOST_REG(temp1,e);
+		}
+		else {
+			MOV_REG_VAL_TO_HOST_REG(temp1,e);
+			cache_addd( 0x1e270000 + (temp1 << 5) + 1 );			// fmov s1, w10: the rest is 0
+		}
+	}
+	else if (!p.store) gen_fpu_ldst(true,DRC_V(1),reg_ptr(e),p.result == 1 ? p.size : full);
+
+	if (!p.store) {
+		if (p.load_g) gen_fpu_ldst(true,DRC_V(0),reg_ptr(g),full);
+		for (unsigned int i=0;i < p.count;i++) cache_addd( p.code[i] );
+		const unsigned int d = p.to_e ? e : g;
+		gen_fpu_ldst(false,DRC_V(p.result),reg_ptr(d),full);
+		if (mmx && !p.keep_exponent) {
+			cache_addd( MOVZ(temp1,0xffff,0) );
+			gen_fpu_ldst(false,temp1,&reg_mmx[d]->fpu.e,2);
+		}
+	}
+
+	uint8_t * const done = gen_im_b();
+	if (check) {
+		gen_im_patch(check);
+		gen_im_seg_check(fix,FC_ADDR,p.size,p.store,seg);
+		gen_im_b_to(access);
+	}
+	if (cold) {
+		gen_im_patch(cold);
+		gen_im_codepage_write(fix,FC_ADDR,DRC_V(0),p.size,false);
+		gen_im_b_to(done);
+	}
+	gen_im_fill_all(fix);
+	return done;
+}
+
+#undef NEON3
+#undef NEON_INS
+#undef NEON_DUP
+#undef NEON_MOV
+#undef NEON_ZERO

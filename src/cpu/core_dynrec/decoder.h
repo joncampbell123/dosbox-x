@@ -144,6 +144,7 @@ static void dyn_fpu_pre_instruction()
 #define DYN_FPU_ESC(n,p6)											\
 			if (!enable_fpu) goto let_normal_core_handle_it;		\
 			if (p6 && dyn_fpu_is_p6_instruction(n)) goto let_normal_core_handle_it; \
+			decode.media_ready&=~MEDIA_READY_MMX;					\
 			dyn_fpu_pre_instruction();								\
 			dyn_fpu_esc##n();										\
 			dyn_fpu_check_code_changed(n);							\
@@ -170,6 +171,10 @@ static bool dynrec_media_store(uint32_t insn,PhysPt ea,const CacheBlockDynRec * 
 	return true;
 }
 
+#ifdef DRC_MEDIA_NEON
+#include "dyn_media_neon.h"
+#endif
+
 /* MMX, 3DNow! and SSE instructions, 0F op: a call of CPU_MediaInsn, which has the checks (CPU type, CR0, CR4,
  * segment limit, alignment) and raises the exceptions. False if they are left to the normal core. */
 static bool dyn_media(uint8_t op) {
@@ -185,7 +190,7 @@ static bool dyn_media(uint8_t op) {
 		in.map=(op==0x38) ? MEDIA_MAP_0F38 : MEDIA_MAP_0F3A;
 		in.op=decode_fetchb();
 	}
-	uint8_t modrm=0,imm=0,seg=0;
+	uint8_t modrm=0,imm=0,seg=0,ea_seg=DRC_EA_SEG_NONE;
 	bool memory=false;
 	if (in.HasModRM()) {
 		dyn_get_modrm();
@@ -195,7 +200,7 @@ static bool dyn_media(uint8_t op) {
 		if (in.first==0xae && (decode.modrm.reg<2 || decode.modrm.reg==4)) return false;
 		if (memory) {
 			dyn_fill_ea(FC_ADDR);
-			seg=decode.ea_seg;
+			seg=ea_seg=decode.ea_seg;
 			decode.ea_seg=DRC_EA_SEG_NONE;
 		}
 		if (in.HasImm8()) imm=decode_fetchb();
@@ -212,6 +217,9 @@ static bool dyn_media(uint8_t op) {
 	if (in.ChangesFlags()) AcquireFlags(FMASK_TEST);
 
 	const uint32_t insn=MediaInsn(in.op,modrm,imm,in.map,in.prefix,decode.big_op,seg);
+#ifdef DRC_MEDIA_NEON
+	uint8_t* const done=dyn_media_neon(in,imm,memory,ea_seg);
+#endif
 	if (memory) {
 		if (in.IsStore()) gen_call_function_IRA(dyn_pf(dynrec_media_store),insn,FC_ADDR,(DRC_PTR_SIZE_IM)decode.block);
 		else gen_call_function_IR(dyn_pf(CPU_MediaInsn),insn,FC_ADDR);
@@ -219,6 +227,16 @@ static bool dyn_media(uint8_t op) {
 	}
 	else gen_call_function_II(CPU_MediaInsn,insn,0);
 	dyn_check_exception(FC_RETOP);
+#ifdef DRC_MEDIA_NEON
+	if (done) {
+		gen_im_fill(done);
+		// also after the call: it did the same checks
+		decode.media_ready|=dyn_media_is_mmx(in) ? MEDIA_READY_MMX : MEDIA_READY_SSE;
+	}
+	else if (op==0x77 || op==0x0e) decode.media_ready&=~MEDIA_READY_MMX;	// EMMS, FEMMS
+#else
+	(void)ea_seg;
+#endif
 	return true;
 }
 #endif
@@ -288,6 +306,7 @@ static CacheBlockDynRec * CreateCacheBlock(CodePageHandlerDynRec * codepage,Phys
 	save_info_dynrec[used_save_info_dynrec++].fpu_last_insn=decode.fpu_last.insn;
 
 	decode.cycles=0;
+	decode.media_ready=0;
 	dyn_fpu_last_forget();
 	decode.insn_fpu_last=decode.fpu_last;
 #ifdef DYN_IDLE_SKIP

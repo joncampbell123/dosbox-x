@@ -3,7 +3,9 @@
 One line for each: its number and a checksum of 16 runs over the general, MMX and XMM registers, MXCSR, the defined flags
 and memory. For the dynamic cores, which keep registers and flags in the host CPU between the calls of the C++ code.
 Needs a CPU with SSE2.
-usage: gen_mediaseq.py OUTDIR [seed]"""
+MEDIAMOV (third argument "moves"): the same with mostly moves, shuffles, logic and shifts of MMX and XMM registers, which
+the ARMv8 back end of dynamic_rec translates (core_dynrec/dyn_media_neon.h).
+usage: gen_mediaseq.py OUTDIR [seed [moves]]"""
 import random, sys
 COUNT = 500
 rnd = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
@@ -70,11 +72,26 @@ def sse(label):
     if k == 15: return ['%s %s, %s' % (('movss',) + ((xmm(), rm(xmm, 4, 1, 'dword')) if rnd.random() < .5 else (rm(xmm, 4, 1, 'dword'), xmm())))]
     return ['%s %s, %s, %d' % (rnd.choice(['cmpps', 'cmppd']), xmm(), rm(xmm, 16, 16), rnd.randrange(8))]
 
+def media(label):
+    k = rnd.randrange(13)
+    if k == 0: return ['%s %s, %s' % (rnd.choice(['movlps', 'movhps', 'movlpd', 'movhpd']), xmm(), 'qword ' + mem(8))]
+    if k == 1: return ['%s %s, %s' % (rnd.choice(['movlps', 'movhps', 'movlpd', 'movhpd']), 'qword ' + mem(8), xmm())]
+    if k == 2: return ['%s %s, %s' % (rnd.choice(['movhlps', 'movlhps', 'movss', 'movsd', 'movapd', 'movupd']), xmm(), xmm())]
+    if k == 3: return ['movq %s, %s' % ((xmm(), rm(xmm, 8, 1, 'qword')) if rnd.random() < .5 else (rm(xmm, 8, 1, 'qword'), xmm()))]
+    if k == 4: return ['movsd %s, %s' % ((xmm(), 'qword ' + mem(8)) if rnd.random() < .5 else ('qword ' + mem(8), xmm()))]
+    if k == 5: return ['%s %s, %s' % (rnd.choice(['unpcklps', 'unpckhps', 'unpcklpd', 'unpckhpd', 'punpcklqdq', 'punpckhqdq', 'andpd', 'andnpd', 'orpd', 'xorpd', 'andnps', 'pandn']), xmm(), rm(xmm, 16, 16))]
+    if k < 8: return ['%s %s, %d' % (rnd.choice(['psrlw', 'psrld', 'psrlq', 'psraw', 'psrad', 'psllw', 'pslld', 'psllq', 'psrldq', 'pslldq']), xmm(), rnd.choice([0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, rnd.randrange(16), rnd.randrange(16)]))]
+    if k == 8: return ['%s %s, %d' % (rnd.choice(['psrlw', 'psrld', 'psrlq', 'psraw', 'psrad', 'psllw', 'pslld', 'psllq']), mm(), rnd.choice([0, 1, 8, 15, 16, 31, 32, 63, 64, 255, rnd.randrange(16)]))]
+    if k == 9: return ['%s %s, %s' % (rnd.choice(['movntps', 'movntpd', 'movntdq', 'movaps', 'movapd', 'movdqa']), 'oword ' + mem(16, 16), xmm())]
+    if k == 10: return ['movd %s, %s' % ((xmm(), rm(r32, 4, 1, 'dword')) if rnd.random() < .5 else (rm(r32, 4, 1, 'dword'), xmm()))]
+    return ['%s %s, %s' % ((rnd.choice(BOTH),) + ((xmm(), rm(xmm, 16, 16)) if rnd.random() < .5 else (mm(), rm(mm, 8))))]
+
 def x87(label):
     # the MMX registers are x87 registers: empty before and after
     return ['emms', 'fild dword %s' % mem(4), 'fiadd dword %s' % mem(4), 'fistp %s' % rnd.choice(['dword ' + mem(4), 'qword ' + mem(8)])]
 
-out = open(sys.argv[1] + '/mediaseq.asm', 'w')
+MOVES = sys.argv[3:4] == ['moves']
+out = open(sys.argv[1] + ('/mediamov.asm' if MOVES else '/mediaseq.asm'), 'w')
 P = lambda s: out.write(s + '\n')
 P('''; made by gen_mediaseq.py
 	org 100h
@@ -200,6 +217,7 @@ for n in range(COUNT):
     code = []
     # some with MMX, some without, some with x87 in between
     kinds = rnd.choice([[integer, mmx], [integer, sse], [integer, mmx, sse], [mmx, sse], [integer, mmx, sse, x87], [integer, sse, sse, x87]])
+    if MOVES: kinds = kinds + [media] * 4
     for i in range(rnd.randrange(5, 14)):
         code += rnd.choice(kinds)('.l%d' % i)
     if x87 in kinds: code.append('emms')

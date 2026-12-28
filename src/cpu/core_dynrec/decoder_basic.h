@@ -139,7 +139,12 @@ static struct DynDecodeDynRec {
 	uint8_t * insn_cache_pos;	// where the code of the current instruction starts (see dyn_pf_drop_insn)
 	Bitu insn_save_info;		// and its first entry in save_info_dynrec
 	bool pf_abort;			// the instruction stream ran into a page that can't be used as code
+
+	uint8_t media_ready;		// MEDIA_READY_*: checks that an instruction before in this block has passed
 } decode;
+
+#define MEDIA_READY_SSE	1u	// SSE instructions can run: CR0.EM, CR0.TS, CR4.OSFXSR
+#define MEDIA_READY_MMX	2u	// the x87 registers are in MMX state, CR0.EM and CR0.TS are clear
 
 
 static bool MakeCodePage(Bitu lin_addr,CodePageHandlerDynRec * &cph) {
