@@ -14,7 +14,8 @@ from cdbad import edc
 DATA, PREGAP2, TRACK2, PREGAP3, TRACK3, TRACK4 = 202, 9, 101, 13, 102, 103 # sectors; no multiples of 4
 FORMATS = ['cue-mode1/2048', 'cue-mode1/2352', 'cue-mode2/2336', 'cue-mode2/2352', 'cue-mode1/2448',
            'chd-MODE1', 'chd-MODE1_RAW', 'chd-MODE2', 'chd-MODE2_FORM1', 'chd-MODE2_RAW',
-           'mds-mode1/2048', 'mds-mode1/2352', 'mds-mode2/2336', 'mds-mode2/2352', 'mds-mode1/2448', 'mdf-mode1/2352', 'mds2-mode1/2352']
+           'mds-mode1/2048', 'mds-mode1/2352', 'mds-mode2/2336', 'mds-mode2/2352', 'mds-mode1/2448', 'mdf-mode1/2352', 'mds2-mode1/2352',
+           'mdsx-mode1/2352', 'mdfx-mode1/2448', 'mdsx-mode1/2048', 'mdn-mode1/2048', 'mdn-mode1/2352', 'mdl-mode1/2048']
 
 def bcd(n): return n // 10 * 16 + n % 10
 
@@ -46,6 +47,7 @@ class Disc:
         self.gap4 = 6750 + 4500 + 150 if fmt.startswith('mds2') else 0 # lead-out, lead-in and pregap of a second session
         self.start4 = self.start3 + TRACK3 + self.gap4
         self.end = self.start4 + TRACK4
+        self.data_only = fmt[:3] in ('mdn', 'mdl')
 
     def stored(self, i):
         """the data sector as the image has it"""
@@ -94,6 +96,9 @@ class Disc:
 
     def write_mds(self, work):
         """version 1; the pregaps are not in the file; subchannel data after the sectors of all tracks"""
+        if self.data_only: # no list: .mdf .md1 .md2, or .md0 .md1 .mdf
+            self.split(work, b''.join(self.stored(i) for i in range(DATA)), ['cd.mdf', 'cd.md1', 'cd.md2'] if self.fmt[:3] == 'mdn' else ['cd.md0', 'cd.md1', 'cd.mdf'])
+            return os.path.join(work, 'cd.mdf')
         sub = b'\x7e' * 96 if '2448' in self.kind else b''
         tracks = [([self.stored(i) for i in range(DATA)], 0, 150, 0xAB if self.mode2 else 0xAA), (self.a2[PREGAP2:], self.start2, PREGAP2, 0xA9),
                   (self.a3, self.start3, PREGAP3, 0xA9), (self.a4, self.start4, 150 if self.gap4 else 0, 0xA9)]
@@ -101,7 +106,7 @@ class Disc:
         blocks, extra, sblocks, at = b'', b'', b'', 0
         first = 88 + 24 * len(sessions)
         extras = first + 80 * (4 + 3 * len(sessions))
-        name = '*.mdf' if self.gap4 else 'cd.mdf'
+        names = ['cd.mdf', 'cd.md1', 'cd.md2'] if self.fmt[3] == 'x' else ['*.mdf' if self.gap4 else 'cd.mdf']
         with open(os.path.join(work, 'cd.mdf'), 'wb') as f:
             n = 0
             for i, ts in enumerate(sessions):
@@ -111,13 +116,26 @@ class Disc:
                 for sectors, start, pregap, mode in ts:
                     n += 1
                     blocks += struct.pack('<BBBBB7xIH18xIQII24x', mode, 8 if sub else 0, 0x10 if mode == 0xA9 else 0x14, 0, n, extras + len(extra),
-                                          len(sectors[0]) + len(sub), start, at, 1, extras + 32)
+                                          len(sectors[0]) + len(sub), start, at, len(names), extras + 32)
                     extra += struct.pack('<II', pregap, len(sectors))
                     for s in sectors: at += f.write(s + sub)
+        if len(names) > 1:
+            with open(os.path.join(work, 'cd.mdf'), 'rb') as f: data = f.read()
+            self.split(work, data, names)
+        foot, text = b'', b''
+        for name in names:
+            foot += struct.pack('<IIII', extras + 32 + 16 * len(names) + len(text), 1, 0, 0)
+            text += name.encode('utf-16le') + b'\0\0'
         head = b'MEDIA DESCRIPTOR\1\5' + struct.pack('<HH58xII', 0, len(sessions), 88, 0)
         with open(os.path.join(work, 'cd.mds'), 'wb') as f:
-            f.write(head + sblocks + blocks + extra + struct.pack('<IIII', extras + 48, 1, 0, 0) + name.encode('utf-16le') + b'\0\0')
+            f.write(head + sblocks + blocks + extra + foot + text)
         return os.path.join(work, 'cd.' + self.fmt[:3])
+
+    def split(self, work, data, names):
+        """the parts do not end between two sectors"""
+        size = len(data) // len(names) // 4 * 4 + 1000
+        for i, name in enumerate(names):
+            with open(os.path.join(work, name), 'wb') as f: f.write(data[i * size:(i + 1) * size])
 
     def sector(self, lba):
         """what READ and READ CD return: bytes, a sense code or None (not checked: made up by DOSBox-X)"""
@@ -144,6 +162,10 @@ def test(a, work, exe, iso, fmt):
     image = d.write(work)
     lbas = [0, 16, 100, DATA - 1, DATA, d.start2, d.start2 + TRACK2 - 1, d.start3 - 1, d.start3, d.start3 + 50, d.start4 - d.gap4 - 1, d.start4 - d.gap4, d.start4, d.end - 1]
     want = ['tracks: 0 01/4=0 02/0=%d 03/0=%d 04/0=%d AA/0=%d' % (d.start2, d.start3, d.start4, d.end)]
+    if d.data_only:
+        want = ['tracks: 0 01/4=0 AA/0=%d' % DATA]
+        lbas = [0, 16, 100] + list(range(60, 75)) + list(range(130, 145)) + [DATA - 1]
+    elif fmt[3] == 'x': lbas += [d.start2 + 5, d.start2 + 60, d.start4 + 20]
     for l in lbas: want += [w and result(n, l, w) for n, w in zip(('READ', 'READ CD'), d.sector(l))]
     want.append('DONE')
     conf = os.path.join(work, 'dosbox.conf')

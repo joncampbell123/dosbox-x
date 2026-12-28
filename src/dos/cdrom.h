@@ -333,6 +333,33 @@ private:
 		std::ifstream   *file;
 	};
 
+	//! \brief Several files that are one image, one after the other
+	class SplitFile : public TrackFile {
+	public:
+		SplitFile       (const std::vector<std::string> &names, bool &error);
+		~SplitFile      ();
+
+		SplitFile       () = delete;
+		SplitFile       (const SplitFile&) = delete; // prevent copying
+		SplitFile&      operator= (const SplitFile&) = delete; // prevent assignment
+
+		bool            read(uint8_t *buffer,int64_t offset, int count) override;
+		bool            seek(int64_t offset) override { return offset >= 0 && offset <= length; }
+		uint16_t          decode(uint8_t *buffer) override;
+		uint16_t          getEndian() override { return parts[0].file->getEndian(); }
+		uint32_t          getRate() override { return 44100; }
+		uint8_t           getChannels() override { return 2; }
+		int64_t           getLength() override { return length; }
+		void setAudioPosition(uint32_t pos) override { audio_pos = pos; }
+	private:
+		struct Part {
+			BinaryFile *file;
+			int64_t start, length;
+		};
+		std::vector<Part> parts;
+		int64_t length = 0;
+	};
+
 	class AudioFile : public TrackFile {
 	public:
 		AudioFile       (const char *filename, bool &error);
@@ -475,8 +502,12 @@ private:
 	bool  LoadCueSheet(const char *cuefile);
 	bool  LoadChdFile(const char* chdfile);
 	bool  LoadCloneCDSheet(const char *cuefile);
-	bool  LoadMdsFile(const char *path);
-	bool  LoadMdsTracks(const std::vector<uint8_t> &mds, const std::string &mdsname, const std::string &mdfname);
+	bool  LoadMdsFile(const char *path, bool &refused);
+	static bool FileExists(const std::string &name);
+	static TrackFile* OpenImage(const std::vector<std::string> &names);
+	static std::vector<std::vector<std::string>> FindMdfParts(const std::string &name);
+	bool  DetectSectorType(Track &track) const;
+	bool  LoadMdsTracks(const std::vector<uint8_t> &mds, const std::string &mdsname, const std::string &mdfname, bool &refused);
 	bool  GetRealFileName(std::string& filename, std::string& pathname) const;
 	bool  GetCueKeyword(std::string &keyword, std::istream &in) const;
 	bool  GetCueFrame(int &frames, std::istream &in) const;

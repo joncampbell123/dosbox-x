@@ -69,6 +69,11 @@ Next version:
   - [AI] IDE CD-ROM: MODE SENSE, READ TOC and others no longer fail with
     the error of an earlier command if the program did not ask for it
     with REQUEST SENSE.
+  - [AI] MDS/MDF images of CDs and DVDs that are split into several
+    files (.mdf, .md1, .md2 and so on, or .md0, .md1) can be mounted.
+    Before, they were refused, or only the first file was used and the
+    rest of the disc was missing without a message. If a file of the
+    image is missing, the log says so.
   - [AI] CHD images: audio tracks played with clicks if the data track
     has 2048 bytes per sector, and the play position was 4% slow. Tracks
     after the first one were read up to 3 sectors off for each track
