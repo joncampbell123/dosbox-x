@@ -11,6 +11,10 @@ Next version:
     ports now. Before, a guest that uses a serial port got no interrupts
     from it after loading its state in a new DOSBox-X, and lost most of
     its output.
+  - [AI] IPX emulation works again after a booted guest system restarted
+    the PC with a jump to the reset vector. The interrupt handler for
+    its event service routines was missing then, so a program was not
+    told about packets.
   - [AI] Weitek coprocessor emulation: "weitek=true" in the [dosbox]
     section was a stub that ignored all accesses. It is a working WTL
     3167 now if cputype is a 386, or a WTL 4167 if it is a 486, at the

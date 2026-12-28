@@ -22,6 +22,9 @@ print PASS:
 
     ipxtest.py [--link tunnel|ethnet] [--server MACHINE] [--client MACHINE] [--core CORE]
 
+With `--restart jump` or `--restart reset` the client boots another system first, which restarts the PC with a jump to
+the reset vector or with a reset (not on PC-98).
+
 With `--server pc98` or `--client pc98` it tests PC-98 mode.
 
 One side can also be a machine with a real IPX driver for the NE2000 card
