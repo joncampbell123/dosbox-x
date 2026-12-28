@@ -2063,9 +2063,17 @@ table, field, flag, object and AML opcode.
   XP take it from there (ES1371), and Linux 6.18 without ACPI too: its RTL8139
   driver gets its interrupts on IRQ 10 and 11, with and without the PIIX4
   bridge (KVM, dynamic_x86, 2026-12-28).
-- [ ] PCI BIOS: the protected mode entry point that INT 1Ah AX=B101h returns in
-  EDI does nothing but log (PCI_PM_Handler in pci_bus.cpp), and it returns with
-  IRETD, where callers use a far call. No guest that uses it is known.
+- [x] PCI BIOS: the protected mode entry point that INT 1Ah AX=B101h returns in
+  EDI did nothing, and each 32-bit caller got a triple fault (IRETD for 16-bit
+  code instead of RETF). It works since 2026-12-28, with the functions of INT
+  1Ah. `pci bios protected mode entry point=false` turns it off. No guest that
+  uses it is known. Test: src/tools/pcibios. There is no BIOS32 directory: Linux
+  would use it instead of the direct access to the bus, which works.
+- [ ] When the Pentium MMX laptop is connected again (user, 2026-12-28): see if
+  the PCI BIOS entry point works there as expected, if its BIOS has one. Run
+  PCIBIOS.COM of src/tools/pcibios without W (that would write to a PCI device)
+  and without EMM386. It says if there is none. R and P lines should be the
+  same, with 0 at the end of P.
 - [x] Windows 2000 with `acpi=off` (upgrade from Windows 98 without ACPI, KVM,
   HAL "Standard PC") is like XP: with the date 01/01/92 no PCI bus and no
   ES1371; with `bios date=12/31/99` setup stops with 7Bh, with
