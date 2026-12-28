@@ -1301,6 +1301,35 @@ backends fall back to the normal core for a booted OS with paging.
   without idle skipping). The emulated time per guest instruction differs
   somewhere; find out where.
 
+## Pentium Pro, MMX and SSE instructions (user, 2026-12-27)
+
+The ARMv8 dynamic core, as dynamic_rec on every host, translates none of CMOVcc, BSWAP, CMPXCHG, XADD, CMPXCHG8B, MMX,
+3DNow! and SSE to SSE4.2: each one ends the block and the normal core runs it (illegalopcode in CreateCacheBlock,
+core_dynrec/decoder.h). 64-bit code is interpreted by core_long.cpp, its translation (core_long/dyn.h) needs an x86-64
+host. Measured on an Apple M1, a loop of 8 integer instructions and one more, 20 million times, host CPU time (0.12 s of
+it is the start):
+
+| One more | dynamic_rec | normal |
+|---|---|---|
+| ADD | 0.39 s | 1.79 s |
+| FADD (translated to a call of the C++ code) | 0.53 s | 2.05 s |
+| BSWAP, XADD, CMPXCHG | 0.88 to 0.92 s | 1.77 to 1.80 s |
+| CMOVcc, PADDD, MOVAPS from memory | 0.97 to 1.00 s | 1.84 to 1.87 s |
+| ADDPS | 1.25 s | 2.13 s |
+
+So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated ones.
+
+- [x] The results are right on ARM: MMX, SSE4, CMOV, FPUSTATE, 3DNOW, P4SYS, K8SYS, I7SYS and the LONG programs of
+  src/tools/cputest, 20 pairs of program and cputype on core=normal, dynamic_rec and full, are the same on the M1 as on
+  x86-64.
+- [ ] Translate CMOVcc, BSWAP, CMPXCHG and XADD. Compilers use CMOVcc and BSWAP in ordinary code for a Pentium Pro and
+  later. They need #UD with an older cputype, as in the normal core.
+- [ ] Call the C++ code for MMX, 3DNow! and SSE from the translated code, as for the x87, so that the block goes on.
+  Memory operands need the segment limit, alignment (#GP) and page fault checks, and CR0.TS, CR0.EM and CR4.OSFXSR have
+  to be checked.
+- [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
+  MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
+
 # KVM core (core=kvm) speed
 
 Plan, status and the measurements so far are in KVM-TODO.md (steps 15-26, "Open issues").
