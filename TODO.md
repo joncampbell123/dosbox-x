@@ -1380,8 +1380,11 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   run if the host CPU has SSE2. There must be no x87 or MMX instruction in them, dynamic_x86 has the registers of the guest
   in the host FPU during the call: check with objdump after changes. One instruction on a Zen 4, dynamic_x86, before and
   now: ADDPS 64 -> 21 ns, DIVPS 88 -> 21, SQRTPS 250 -> 20, MULPD 53 -> 21, MULSS 22 -> 18.
-- [ ] Still all in software: 32-bit x86 builds with Clang. Not tested: 32-bit Windows (MinGW) and Visual Studio (one lane at
-  a time there, no vector types).
+- [x] Windows builds with MinGW (GCC 13 on Linux, SDL2, 32-bit and 64-bit), 2026-12-27, run under Wine: ssefptest (also with
+  -march=pentium, as build-mingw-lowend9x) and 14 pairs of program and cputype of cputest on core=normal, dynamic_x86,
+  dynamic_nodhfpu, dynamic_rec and full, all as on Linux.
+- [ ] Still all in software: 32-bit x86 builds with Clang. Not tested: Visual Studio (one lane at a time there, no vector
+  types).
 - [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
   MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
 
