@@ -316,6 +316,7 @@ bool CPU_STI_SliceEnd(bool if_before);
 bool CPU_IsHLTed(void);
 
 bool CPU_IO_Exception(Bitu port,Bitu size);
+bool CPU_IO_IsTrapped(Bitu port,Bitu size);
 
 void CPU_ENTER(bool use32,Bitu bytes,Bitu level);
 void init_vm86_fake_io();

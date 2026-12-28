@@ -1546,24 +1546,28 @@ static bool CPU_SwitchTask(Bitu new_tss_selector,TSwitchType tstype,uint32_t old
 	return true;
 }
 
-bool CPU_IO_Exception(Bitu port,Bitu size) {
+/* whether the current code gets an exception if it accesses the port: by IOPL and the I/O permission bitmap of the TSS */
+bool CPU_IO_IsTrapped(Bitu port,Bitu size) {
+	bool trapped=false;
 	if (cpu.pmode && ((GETFLAG_IOPL<cpu.cpl) || GETFLAG(VM))) {
+		trapped=true;
 		cpu.mpl=0;
-		if (!cpu_tss.is386) goto doexception;
 		/* the offset of the bitmap, and always two bytes of the bitmap, must be within the limit */
-		if (cpu_tss.limit<0x67) goto doexception;
-		PhysPt bwhere=cpu_tss.base+0x66;
-		uint16_t ofs=mem_readw(bwhere);
-		if ((Bitu)ofs+(port/8)+1u>cpu_tss.limit) goto doexception;
-		bwhere=(PhysPt)(cpu_tss.base+ofs+(port/8));
-		uint16_t map=mem_readw(bwhere);
-		uint16_t mask=(0xffffu >> (16u - size)) << (port & 7u);
-		if (map & mask) goto doexception;
+		if (cpu_tss.is386 && cpu_tss.limit>=0x67) {
+			const uint16_t ofs=mem_readw((PhysPt)(cpu_tss.base+0x66));
+			if ((Bitu)ofs+(port/8)+1u<=cpu_tss.limit) {
+				const uint16_t map=mem_readw((PhysPt)(cpu_tss.base+ofs+(port/8)));
+				const uint16_t mask=(0xffffu >> (16u - size)) << (port & 7u);
+				trapped=(map & mask)!=0;
+			}
+		}
 		cpu.mpl=3;
 	}
-	return false;
-doexception:
-	cpu.mpl=3;
+	return trapped;
+}
+
+bool CPU_IO_Exception(Bitu port,Bitu size) {
+	if (!CPU_IO_IsTrapped(port,size)) return false;
 	LOG(LOG_CPU,LOG_NORMAL)("IO Exception port %X",port);
 	return CPU_PrepareException(EXCEPTION_GP,0);
 }

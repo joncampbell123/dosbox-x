@@ -6137,11 +6137,12 @@ void DOSBOX_SetupConfigSections(void) {
                 "you must enable this option (and use -reservecyl 1) if you want 32-bit\n"
                 "disk access to work correctly in DOSBox-X.");
 
-        Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::WhenIdle,false);
+        Pbool = secprop->Add_bool("int13fakev86io",Property::Changeable::WhenIdle,true);
         if (i == 0) Pbool->Set_help(
-                "If set, and int13fakeio is set, certain INT 13h commands will cause IDE emulation to\n"
-                "issue fake CPU I/O traps (GPF) in virtual 8086 mode and a fake IRQ signal. You must\n"
-                "enable this option if you want 32-bit disk access in Windows 95 to work with DOSBox-X.");
+                "If set, INT 13h hard disk reads and resets from virtual 8086 mode access the IDE ports in a way\n"
+                "that the guest OS can trap, as a BIOS does. The 32-bit disk driver of Windows 95/98/ME needs this\n"
+                "to find its drives, otherwise the controller has an error (code 10) in the Device Manager and\n"
+                "all disk access goes through the BIOS. If not set, INT 13h is faster in virtual 8086 mode.");
 
         Pbool = secprop->Add_bool("enable pio32",Property::Changeable::WhenIdle,false);
         if (i == 0) Pbool->Set_help(

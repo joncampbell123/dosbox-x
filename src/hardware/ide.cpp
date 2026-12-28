@@ -5760,6 +5760,20 @@ bool IDE_GetPhysGeometry(unsigned char disk,uint32_t &heads,uint32_t &cyl,uint32
 
 
 
+/* whether an INT 13h call for the disk has to be seen in the registers of this controller (int13fakeio) or by
+ * a guest OS that traps its ports in virtual 8086 mode (int13fakev86io), as Windows 95/98/ME do while they look
+ * for their drives. EMM386 does not: there the port accesses would only make INT 13h slow. */
+static bool IDE_FakesBIOSDisk(IDEController *ide,unsigned char disk) {
+    if (!ide->int13fakeio && !(ide->int13fakev86io && IDE_CPU_Is_Vm86() && CPU_IO_IsTrapped(ide->base_io+7u,1))) return false;
+
+    for (unsigned int ms=0;ms < 2;ms++) {
+        IDEDevice *dev = ide->device[ms];
+        if (dev != NULL && dev->type == IDE_TYPE_HDD && ((IDEATADevice*)dev)->bios_disk_index == disk-0x80+2) return true;
+    }
+
+    return false;
+}
+
 /* INT 13h extensions */
 void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba,bool to_buffer,uint16_t buf_seg,uint16_t buf_off) {
     IDEController *ide;
@@ -5772,7 +5786,7 @@ void IDE_EmuINT13DiskReadByBIOS_LBA(unsigned char disk,uint64_t lba,bool to_buff
     for (idx=0;idx < MAX_IDE_CONTROLLERS;idx++) {
         ide = GetIDEController(idx);
         if (ide == NULL) continue;
-        if (!ide->int13fakeio && !ide->int13fakev86io) continue;
+        if (!IDE_FakesBIOSDisk(ide,disk)) continue;
 
         /* TODO: Print a warning message if the IDE controller is busy (debug/warning message) */
 
@@ -5873,7 +5887,7 @@ void IDE_EmuINT13DiskReadByBIOS(unsigned char disk,unsigned int cyl,unsigned int
     for (idx=0;idx < MAX_IDE_CONTROLLERS;idx++) {
         ide = GetIDEController(idx);
         if (ide == NULL) continue;
-        if (!ide->int13fakeio && !ide->int13fakev86io) continue;
+        if (!IDE_FakesBIOSDisk(ide,disk)) continue;
 
         /* TODO: Print a warning message if the IDE controller is busy (debug/warning message) */
 
@@ -6074,7 +6088,7 @@ void IDE_ResetDiskByBIOS(unsigned char disk) {
     for (idx=0;idx < MAX_IDE_CONTROLLERS;idx++) {
         ide = GetIDEController(idx);
         if (ide == NULL) continue;
-        if (!ide->int13fakeio && !ide->int13fakev86io) continue;
+        if (!IDE_FakesBIOSDisk(ide,disk)) continue;
 
         /* TODO: Print a warning message if the IDE controller is busy (debug/warning message) */
 
