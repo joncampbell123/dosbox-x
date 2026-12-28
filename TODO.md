@@ -404,9 +404,13 @@ src/tools/cputest.
     Operations: load, store, add, subtract, multiply, divide, negate, absolute value, square root, multiply and
     accumulate, compare, test, conversions, load and store of the context register.
   - Weitek's data sheet of the 4167 (July 1989, DOC 8943, a scan of 32 pages) is in ~/doc/weitek (user, 2026-12-27). It
-    confirms the bit layout (page 25, with ADD.S = 0) and lists all instructions (pages 21 to 23), but not the other
-    operation numbers, the bits of the context register or the revision level: for those it refers to the Software
-    Designer's Guide. It says that software for the 1167 and 3167 runs on it; SUB, SQRT and MACD are not on the 1167.
+    confirms the bit layout (page 25, with ADD.S = 0) and lists all instructions (pages 21 to 23). It says that software for the 1167 and
+    3167 runs on it; SUB, SQRT and MACD are not on the 1167.
+  - Weitek's data sheet of the 3167 (September 1988, 64 pages, with text) has the rest:
+    https://www.bitsavers.org/components/weitek/dataSheets/WTL-3167_80386_Floating-Point_Coprocessor_Sep88.pdf
+    Printed page 21 to 23 registers and context register, 32 and 33 all operation numbers and operands, 34 and 35 accesses,
+    42 to 48 rounding, exceptions and tables of the results for zero, denormal, infinity and NaN.
+    The operation numbers are those of Open Watcom.
   - Registers: ws0 to ws31 single precision, ws0 with restrictions; pairs are the doubles wd0, wd2 to wd30, the upper half
     in the even register. MAC adds to ws2, MACD to wd2. A double from the CPU: the lower half is loaded into ws1 first, then
     the upper half is the operand.
@@ -414,12 +418,19 @@ src/tools/cputest.
     all bits set and sign 0. Four rounding modes. Exceptions: undefined opcode (also a read that is not a store), precision,
     overflow, underflow, zero divide, invalid. An unmasked one raises an interrupt some time later, IRQ 13 on
     AT-compatible systems (page 6).
-  - Context register: 03FF0000h masks and clears all exceptions and rounds to nearest; B8000000h, then WFSTRL reads the
-    revision level (bits 8 to 15 are 0 for the first 1167); 16000000h, 56000000h, 98000000h, 64000000h, A0000000h and
-    30000000h are parts of the power-up sequence (pages 18 and 19).
-  - To find out: the rest of the context register, condition codes of the compares, what 8-bit and 16-bit accesses, REP MOVSD
-    and unaligned addresses do (the low address bits are part of the instruction and come from the byte enables; block moves
-    are WFLDSD and WFSTSD), differences between the three chips.
+  - Context register: bits 28-31 MDSEL (0000 loads all fields, 1100 all but the mode; other values set up the chip), 26-27
+    rounding (0 nearest, 1 zero, 2 up, 3 down), 25 conversions to integer always toward zero, 24 fast mode (always 1), 16-23
+    exception masks (1 = masked), 8-15 condition codes, 0-7 exceptions so far. Exceptions from bit 7 down: data chain
+    (never set by the 3167), undefined opcode, precision, underflow, overflow, zero divide, enabled exception (the level of
+    the interrupt line), invalid. The compares set Z (bit 14), C2 (10) and C0 (8) as FCOM would: equal 100, less 001,
+    greater 000, unordered 111.
+  - Power-up sequence of programs: B8000000h, then WFSTRL reads the revision level (bits 8 to 15 are 0 for the first 1167);
+    16000000h or 56000000h and 98000000h; 64000000h, A0000000h, 30000000h; 03FF0000h (4167, pages 18 and 19).
+  - Accesses: an instruction with two registers works with any access, usually a byte (MOV [addr],AL), whose address has the
+    source in bits 0-1. A misaligned dword is two accesses and so two instructions. REP MOVSD and REP STOSD go through
+    the destination registers, also with arithmetic instructions.
+  - To find out: how WFSTRL is encoded and the revision levels, what a word or a byte as an operand from the bus does,
+    undefined condition code bits, how late the interrupt comes.
   - Arithmetic: 32-bit and 64-bit only, not the 80-bit x87. The code of src/cpu/sse_fp.cpp may be usable.
   - Detection: INT 11h EAX bit 24 (present) and bit 23 (page tables of the EMS manager are right for it), perhaps
     port E4h bit 0 (~/decomp/decomp-doc/x86/interrupts/int11h.md). With paging or in virtual 8086 mode the
@@ -428,8 +439,7 @@ src/tools/cputest.
     memory range is never released. No reset, no save state. Remove the log line for each access.
   - Cores: all go through the page handler. With core=kvm each access leaves the guest, which will be slow; the dynamic
     cores could call the emulation directly.
-  - Needed: the Abacus Software Designer's Guide (Doc 8967, September 1989), programs that use
-    the chip, and a test program in src/tools with results from a real one if possible.
+  - Needed: programs that use the chip, and a test program in src/tools with results from a real one if possible.
 
 ## Dynamic x86 core (core=dynamic_x86) speed
 
