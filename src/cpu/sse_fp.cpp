@@ -32,10 +32,19 @@
  *   operand, and IE for any NaN.
  * - DE is set for a denormal operand (no DAZ on the Pentium III), but not for x/0 (ZE only).
  * - RCP/RSQRT treat denormals as zero, flush results below 2^-126 to zero and set no flags. The
- *   result is the Pentium III table value (see f_rcp). */
+ *   result is the Pentium III table value (see f_rcp).
+ *
+ * The common case does not need any of this: with rounding to nearest, PE masked, and only normal numbers
+ * and zeros as operands and results, no flag but PE can change and the host computes the same bits (IEEE
+ * 754). The functions h_... below do that and return false in all other cases, for the software to do it.
+ * They do not look at or change the host's MXCSR, which takes longer than the arithmetic. */
 
 #include "dosbox.h"
 
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+#include <type_traits>
 #include <utility>
 #include "fpu.h"
 #include "sse_fp.h"
@@ -48,6 +57,20 @@
 #define F_PE		0x20u
 
 #define QNAN_DEF	0xFFC00000u
+
+/* the host computes float as float and double as double, nothing is reordered. Not with the x87 of 32-bit
+ * x86 builds. SSEFP_SOFTWARE: for src/tools/ssefptest */
+#if !defined(SSEFP_SOFTWARE) && defined(FLT_EVAL_METHOD) && !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+# if FLT_EVAL_METHOD == 0
+#  define SSEFP_HOST 1
+#  if defined(__GNUC__)
+#   define SSEFP_HOST_VECTOR 1	/* vector types of GCC and Clang */
+#  endif
+#  if defined(__SSE2__)
+#   include <emmintrin.h>
+#  endif
+# endif
+#endif
 
 namespace {
 
@@ -379,12 +402,16 @@ uint32_t f_rcp(uint32_t x,bool rsq) {
 		if (s) return QNAN_DEF;
 		if (f_isinf(x)) return 0;
 		/* x = 2^ue * (2049+2i)/2048 at the middle of the interval, 1/sqrt(x) * 2^12 rounded */
-		const unsigned n = 2049u + 2u * (m >> 13u);
+		static uint16_t table[2][1024];		/* 0: not computed yet */
 		const int ue = e - 127;
-		uint64_t a;
-		if (ue & 1) { a = (uint64_t)1u << 36u; er = 127 - (ue - 1) / 2 - 1; }
-		else { a = (uint64_t)1u << 37u; er = 127 - ue / 2 - 1; }
-		q = (isqrt64((a * 4u) / n) + 1u) >> 1u;
+		const unsigned odd = (unsigned)ue & 1u;
+		er = 127 - (ue - (int)odd) / 2 - 1;
+		uint16_t &t = table[odd][m >> 13u];
+		if (t == 0) {
+			const unsigned n = 2049u + 2u * (m >> 13u);
+			t = (uint16_t)((isqrt64((((uint64_t)1u << (37u - odd)) * 4u) / n) + 1u) >> 1u);
+		}
+		q = t;
 	}
 	else {
 		if (f_isinf(x)) return s;
@@ -419,10 +446,298 @@ bool resolve(unsigned pre,unsigned post) {
 	return (post & um) != 0;
 }
 
+#ifdef SSEFP_HOST
+template <typename T> struct HT;
+template <> struct HT<uint32_t> { typedef float F; };
+template <> struct HT<uint64_t> { typedef double F; };
+
+inline float h_val(uint32_t x) { float f; memcpy(&f,&x,sizeof(f)); return f; }
+inline double h_val(uint64_t x) { double f; memcpy(&f,&x,sizeof(f)); return f; }
+inline uint32_t h_bits(float f) { uint32_t x; memcpy(&x,&f,sizeof(x)); return x; }
+inline uint64_t h_bits(double f) { uint64_t x; memcpy(&x,&f,sizeof(x)); return x; }
+
+/* normal and not zero */
+template <typename T> inline bool h_normal(T x) { return (T)((x & ~c_sign<T>()) - c_hid<T>()) < (T)(c_inf<T>() - c_hid<T>()); }
+template <typename T> inline bool h_ok(T x) { return h_normal(x) || f_iszero(x); }
+
+/* rounding to nearest and PE masked */
+inline bool h_mode(void) { return (fpu.mxcsr & 0x7000u) == 0x1000u; }
+inline bool h_pe_masked(void) { return (fpu.mxcsr & 0x1000u) != 0; }
+
+/* was r, the result of a op b, rounded? The operands and r are normal or zero. The products of the significands
+ * are compared modulo 2^64: they differ by less than 2^55 */
+template <typename T> bool h_inexact(unsigned op,T a,T b,T r) {
+	int ea,eb,er;
+	T ma,mb,mr;
+
+	switch (op) {
+		case SSEFP_ADD: case SSEFP_SUB: {
+			/* the rounding error of an addition is a number of the same type (Knuth) */
+			typedef typename HT<T>::F F;
+			const F x = h_val(a),y = op == SSEFP_SUB ? -h_val(b) : h_val(b),z = h_val(r);
+			const F v = z - x,u = z - v;
+			return (x - u) + (y - v) != (F)0;
+		}
+		case SSEFP_MUL:
+			if (f_iszero(r)) return false;
+			f_unp(a,ea,ma); f_unp(b,eb,mb); f_unp(r,er,mr);
+			return (uint64_t)ma * (uint64_t)mb != (uint64_t)mr << (unsigned)(er - ea - eb);
+		case SSEFP_DIV:
+			if (f_iszero(r)) return false;
+			f_unp(a,ea,ma); f_unp(b,eb,mb); f_unp(r,er,mr);
+			return (uint64_t)mr * (uint64_t)mb != (uint64_t)ma << (unsigned)(ea - er - eb);
+		case SSEFP_SQRT:
+			if (f_iszero(r)) return false;
+			f_unp(b,eb,mb); f_unp(r,er,mr);
+			return (uint64_t)mr * (uint64_t)mr != (uint64_t)mb << (unsigned)(eb - 2 * er);
+		default:
+			return false;
+	}
+}
+
+template <typename T> inline bool h_cmp(typename HT<T>::F a,typename HT<T>::F b,unsigned pred) {
+	switch (pred & 7u) {		/* no NaN here */
+		case 0: return a == b;
+		case 1: return a < b;
+		case 2: return a <= b;
+		case 3: return false;
+		case 4: return a != b;
+		case 5: return a >= b;
+		case 6: return a > b;
+		default: return true;
+	}
+}
+
+/* res = a op b, false if the software has to do it */
+template <typename T> inline bool h_lane(unsigned op,T &res,T a,T b,unsigned imm) {
+	const typename HT<T>::F x = h_val(a),y = h_val(b);
+
+	if (op != SSEFP_SQRT && !h_ok(a)) return false;
+	if (!h_ok(b)) return false;
+	switch (op) {
+		case SSEFP_ADD:
+		case SSEFP_SUB:
+			res = h_bits(op == SSEFP_ADD ? x + y : x - y);
+			return h_normal(res) || (f_iszero(res) && ((a ^ b) & ~c_sign<T>()) == 0);
+		case SSEFP_MUL:
+			res = h_bits(x * y);	/* the smallest normal number may be a denormal rounded up */
+			return (h_normal(res) && (res & ~c_sign<T>()) != c_hid<T>()) || f_iszero(a) || f_iszero(b);
+		case SSEFP_DIV:
+			if (f_iszero(b)) return false;
+			res = h_bits(x / y);
+			return (h_normal(res) && (res & ~c_sign<T>()) != c_hid<T>()) || f_iszero(a);
+		case SSEFP_MIN: res = x < y ? a : b; return true;
+		case SSEFP_MAX: res = x > y ? a : b; return true;
+		case SSEFP_SQRT:
+			if (SGN(b) && !f_iszero(b)) return false;
+			res = h_bits(std::sqrt(y));
+			return true;
+		case SSEFP_CMP: res = h_cmp<T>(x,y,imm) ? (T)~(T)0 : (T)0; return true;
+		default: return false;
+	}
+}
+
+#ifdef SSEFP_HOST_VECTOR
+template <typename T> struct VT;
+template <> struct VT<uint32_t> {
+	typedef float V __attribute__((vector_size(16)));
+	typedef int32_t I __attribute__((vector_size(16)));
+	static inline V all(float f) { return V{f,f,f,f}; }
+	static inline I all(int32_t i) { return I{i,i,i,i}; }
+	static inline float min(void) { return FLT_MIN; }
+	static inline float max(void) { return FLT_MAX; }
+};
+template <> struct VT<uint64_t> {
+	typedef double V __attribute__((vector_size(16)));
+	typedef int64_t I __attribute__((vector_size(16)));
+	static inline V all(double f) { return V{f,f}; }
+	static inline I all(int64_t i) { return I{i,i}; }
+	static inline double min(void) { return DBL_MIN; }
+	static inline double max(void) { return DBL_MAX; }
+};
+
+template <typename V> inline V v_sqrt(V v) {
+	for (unsigned k=0;k < sizeof(v) / sizeof(v[0]);k++) v[k] = std::sqrt(v[k]);
+	return v;
+}
+#if defined(__SSE2__)
+template <> inline VT<uint32_t>::V v_sqrt(VT<uint32_t>::V v) { return (VT<uint32_t>::V)_mm_sqrt_ps((__m128)v); }
+template <> inline VT<uint64_t>::V v_sqrt(VT<uint64_t>::V v) { return (VT<uint64_t>::V)_mm_sqrt_pd((__m128d)v); }
+#endif
+
+/* h_lane() for all lanes of a register */
+template <typename T> inline bool h_vector(unsigned op,T *res,const T *d,const T *s,unsigned imm) {
+	typedef VT<T> X;
+	typedef typename X::V V;
+	typedef typename X::I I;
+	typedef typename std::make_signed<T>::type S;
+	const I mask = X::all((S)(c_sign<T>() - 1u));
+	const V lo = X::all(X::min()),hi = X::all(X::max());
+	V a,b,v;
+	I ok;
+
+	memcpy(&a,d,16); memcpy(&b,s,16);
+	const I ma = (I)a & mask,mb = (I)b & mask;
+	const I az = (I)(ma == 0),bz = (I)(mb == 0);
+	ok = ((I)((V)mb >= lo) & (I)((V)mb <= hi)) | bz;
+	if (op != SSEFP_SQRT) ok &= ((I)((V)ma >= lo) & (I)((V)ma <= hi)) | az;
+	switch (op) {
+		case SSEFP_ADD:
+		case SSEFP_SUB: {
+			v = op == SSEFP_ADD ? a + b : a - b;
+			const I m = (I)v & mask;
+			ok &= ((I)((V)m >= lo) & (I)((V)m <= hi)) | ((I)(m == 0) & (I)(ma == mb));
+			break;
+		}
+		case SSEFP_MUL: {
+			v = a * b;
+			const V m = (V)((I)v & mask);
+			ok &= ((I)(m > lo) & (I)(m <= hi)) | az | bz;
+			break;
+		}
+		case SSEFP_DIV: {
+			v = a / b;
+			const V m = (V)((I)v & mask);
+			ok &= (((I)(m > lo) & (I)(m <= hi)) | az) & ~bz;
+			break;
+		}
+		case SSEFP_MIN: { const I m = (I)(a < b); v = (V)((m & (I)a) | (~m & (I)b)); break; }
+		case SSEFP_MAX: { const I m = (I)(a > b); v = (V)((m & (I)a) | (~m & (I)b)); break; }
+		case SSEFP_SQRT:
+			ok &= (I)(b >= X::all((typename HT<T>::F)0));
+			v = v_sqrt(b);
+			break;
+		case SSEFP_CMP: {
+			I m;
+			switch (imm & 7u) {		/* no NaN here */
+				case 0: m = (I)(a == b); break;
+				case 1: m = (I)(a < b); break;
+				case 2: m = (I)(a <= b); break;
+				case 3: m = X::all((S)0); break;
+				case 4: m = (I)(a != b); break;
+				case 5: m = (I)(a >= b); break;
+				case 6: m = (I)(a > b); break;
+				default: m = X::all((S)-1); break;
+			}
+			v = (V)m;
+			break;
+		}
+		default: return false;
+	}
+	uint64_t q[2];
+	memcpy(q,&ok,16);
+	if ((q[0] & q[1]) != ~(uint64_t)0) return false;
+	memcpy(res,&v,16);
+	return true;
+}
+#endif
+
+template <typename T> inline bool h_arith(unsigned op,T *d,const T *s,unsigned lanes,unsigned imm) {
+	T res[4];
+
+	if (!h_mode()) return false;
+#ifdef SSEFP_HOST_VECTOR
+	if (lanes * sizeof(T) == 16u) {
+		if (!h_vector(op,res,d,s,imm)) return false;
+	}
+	else
+#endif
+	for (unsigned k=0;k < lanes;k++) {
+		if (!h_lane(op,res[k],d[k],s[k],imm)) return false;
+	}
+	if (!(fpu.mxcsr & F_PE)) {		/* it stays set until the program clears it */
+		for (unsigned k=0;k < lanes;k++) {
+			if (h_inexact(op,d[k],s[k],res[k])) { fpu.mxcsr |= F_PE; break; }
+		}
+	}
+	memcpy(d,res,lanes * sizeof(T));
+	return true;
+}
+
+template <typename T> inline bool h_to_int(uint32_t *d,const T *s,unsigned lanes,bool trunc) {
+	uint32_t res[4];
+	bool inx = false;
+
+	if (trunc ? !h_pe_masked() : !h_mode()) return false;
+	for (unsigned k=0;k < lanes;k++) {
+		if (!h_ok(s[k])) return false;
+		const double x = (double)h_val(s[k]);
+		if (!(x > -2147483647.0 && x < 2147483647.0)) return false;
+		/* 1.5 * 2^52 + x is rounded to an integer, its lower bits are that integer */
+		const int32_t q = trunc ? (int32_t)x : (int32_t)(uint32_t)h_bits(x + 6755399441055744.0);
+		if ((double)q != x) inx = true;
+		res[k] = (uint32_t)q;
+	}
+	if (inx) fpu.mxcsr |= F_PE;
+	memcpy(d,res,lanes * sizeof(d[0]));
+	return true;
+}
+
+inline bool h_from_int(uint32_t *d,const uint32_t *s,unsigned lanes) {
+	uint32_t res[4];
+	bool inx = false;
+
+	if (!h_mode()) return false;
+	for (unsigned k=0;k < lanes;k++) {
+		const float f = (float)(int32_t)s[k];
+		if ((double)f != (double)(int32_t)s[k]) inx = true;
+		res[k] = h_bits(f);
+	}
+	if (inx) fpu.mxcsr |= F_PE;
+	memcpy(d,res,lanes * sizeof(d[0]));
+	return true;
+}
+
+inline bool h_from_int(uint64_t *d,const uint32_t *s,unsigned lanes) {
+	uint64_t res[2];
+
+	if (lanes > 2) return false;
+	for (unsigned k=0;k < lanes;k++) res[k] = h_bits((double)(int32_t)s[k]);
+	memcpy(d,res,lanes * sizeof(d[0]));
+	return true;
+}
+
+inline bool h_convert(uint64_t *d,const uint32_t *s,unsigned lanes) {
+	uint64_t res[2];
+
+	for (unsigned k=0;k < lanes;k++) {
+		if (!h_ok(s[k])) return false;
+		res[k] = h_bits((double)h_val(s[k]));
+	}
+	memcpy(d,res,lanes * sizeof(d[0]));
+	return true;
+}
+
+inline bool h_convert(uint32_t *d,const uint64_t *s,unsigned lanes) {
+	uint32_t res[2];
+	bool inx = false;
+
+	if (!h_mode()) return false;
+	for (unsigned k=0;k < lanes;k++) {
+		if (!h_ok(s[k])) return false;
+		const double x = h_val(s[k]);
+		const float f = (float)x;
+		res[k] = h_bits(f);
+		if (!(h_normal(res[k]) && (res[k] & 0x7FFFFFFFu) != 0x00800000u) && !f_iszero(s[k])) return false;
+		if ((double)f != x) inx = true;
+	}
+	if (inx) fpu.mxcsr |= F_PE;
+	memcpy(d,res,lanes * sizeof(d[0]));
+	return true;
+}
+#else
+template <typename T> inline bool h_arith(unsigned,T *,const T *,unsigned,unsigned) { return false; }
+template <typename T> inline bool h_to_int(uint32_t *,const T *,unsigned,bool) { return false; }
+template <typename T> inline bool h_from_int(T *,const uint32_t *,unsigned) { return false; }
+template <typename D,typename S> inline bool h_convert(D *,const S *,unsigned) { return false; }
+#endif
+
 inline uint32_t rcp_lane(uint32_t x,bool rsq) { return f_rcp(x,rsq); }
 inline uint64_t rcp_lane(uint64_t x,bool) { return x; }		/* SSE2 has no RCPPD, RSQRTPD */
 
 template <typename T> bool arith(unsigned op,T *d,const T *s,unsigned lanes,unsigned imm) {
+	if (h_arith(op,d,s,lanes,imm)) return false;
+
 	const Mode md = mode_now();
 	unsigned pre = 0,post = 0;
 	T res[4];
@@ -449,6 +764,13 @@ template <typename T> bool arith(unsigned op,T *d,const T *s,unsigned lanes,unsi
 }
 
 template <typename T> bool comis(T a,T b,bool quiet,uint32_t *zpc) {
+#ifdef SSEFP_HOST
+	if (h_ok(a) && h_ok(b)) {
+		const typename HT<T>::F x = h_val(a),y = h_val(b);
+		*zpc = x == y ? 0x40u : x < y ? 0x01u : 0u;
+		return false;
+	}
+#endif
 	const unsigned c = f_cmp(a,b);
 	unsigned pre = 0;
 
@@ -463,6 +785,8 @@ template <typename T> bool comis(T a,T b,bool quiet,uint32_t *zpc) {
 }
 
 template <typename T> bool from_int(T *d,const uint32_t *s,unsigned lanes) {
+	if (h_from_int(d,s,lanes)) return false;
+
 	const Mode md = mode_now();
 	unsigned post = 0;
 	T res[4];
@@ -479,6 +803,8 @@ template <typename T> bool from_int(T *d,const uint32_t *s,unsigned lanes) {
 }
 
 template <typename T> bool to_int(uint32_t *d,const T *s,unsigned lanes,bool trunc) {
+	if (h_to_int(d,s,lanes,trunc)) return false;
+
 	Mode md = mode_now();
 	unsigned pre = 0,post = 0;
 	uint32_t res[4];
@@ -555,13 +881,19 @@ template <typename T> bool to_int64(uint64_t &d,const T a,bool trunc) {
 template <typename T> bool horizontal(T *d,const T *s,const unsigned lanes,const bool sub) {
 	const Mode md = mode_now();
 	unsigned pre = 0,post = 0;
-	T res[4];
+	T res[4],a[4],b[4];
 
 	for (unsigned k=0;k < lanes;k++) {
 		const T *from = k < lanes / 2u ? d : s;
 		const unsigned i = (k % (lanes / 2u)) * 2u;
-		res[k] = f_add(md,from[i],from[i + 1u],sub,pre,post);
+		a[k] = from[i];
+		b[k] = from[i + 1u];
 	}
+	if (h_arith(sub ? (unsigned)SSEFP_SUB : (unsigned)SSEFP_ADD,a,b,lanes,0)) {
+		memcpy(d,a,lanes * sizeof(T));
+		return false;
+	}
+	for (unsigned k=0;k < lanes;k++) res[k] = f_add(md,a[k],b[k],sub,pre,post);
 	if (resolve(pre,post)) return true;
 	for (unsigned k=0;k < lanes;k++) d[k] = res[k];
 	return false;
@@ -637,6 +969,8 @@ inline void nan_cvt(uint32_t &d,uint64_t s) { d = ((uint32_t)SGN(s) << 31u) | c_
 
 /* float to double and double to float */
 template <typename D,typename S> bool convert(D *d,const S *s,unsigned lanes) {
+	if (h_convert(d,s,lanes)) return false;
+
 	const Mode md = mode_now();
 	unsigned pre = 0,post = 0;
 	D res[2];

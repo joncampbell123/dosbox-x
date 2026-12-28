@@ -554,6 +554,12 @@ Next version:
     The old instructions ran once more after 80-bit, BCD and control
     word stores, and in 32-bit builds, on ARM and with
     core=dynamic_nodhfpu after most x87 stores.
+  - [AI] SSE floating point instructions are faster on 64-bit hosts
+    (ADDPS, MULPS and DIVPS about four times, SQRTPS eleven times,
+    single values like MULSS about 1.5 times), on all cores except
+    core=kvm, which runs them on the host CPU. The host computes
+    ordinary numbers when rounding to nearest; special cases are still
+    done in software, with the same results and flags as before.
   - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
     Visual Studio builds): "fpu precision=double" ignored the rounding
     direction set by the program when it added, subtracted, multiplied,
