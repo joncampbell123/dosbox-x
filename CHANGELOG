@@ -1,4 +1,9 @@
 Next version:
+  - [AI] core=kvm: with many fixed cycles the emulated PC ran in slow
+    motion while a program polled an I/O port or the keyboard, because
+    the time that the host needs for that did not count: with 200000
+    cycles "Starting Windows 95..." stayed for 27 seconds instead of 4.
+    Now the emulated time keeps up with the host as with cycles=max.
   - [AI] The help text of the "core" option says how Windows 95 starts
     with core=kvm without patcher9x: with "cycles=fixed 30000" until the
     desktop is there. With cycles=max it stops with "Windows protection

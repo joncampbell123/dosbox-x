@@ -34,3 +34,19 @@ host and with low fixed cycles, where a millisecond has little time for the gues
 | cycles=50000 | 63-77 / 60-79 | 6-8 / 1-2 |
 | cycles=200000 | 12-15 / 11-19 | 0 / 0 |
 | cycles=max | 0-1 / 5-7 | 0 / 0-1 |
+
+# polltest: the emulated PC keeps up with the host while a program polls
+
+    nasm -f bin -o polltest.com polltest.asm
+    polltest K
+
+Polls for 2 seconds of the BIOS timer: P port 40h, V port 3DAh, K the keyboard (INT 16h), N only the timer's
+counter. It prints the number of turns; what counts is the time on the host's clock (not the time stamps of files
+that the guest writes, they have the emulated time). On the KVM core with fixed cycles, seconds of the host:
+
+| core=kvm | before 2026-12-28: P, V, K | since |
+|---|---|---|
+| cycles=fixed 20000 | 2.0, 2.0, 2.2 | 2.0, 2.0, 2.1 |
+| cycles=fixed 60000 | 3.2, 3.2, 6.7 | 2.1, 2.1, 2.2 |
+| cycles=fixed 200000 | 7.0, 6.9, 23.7 | 2.1, 2.1, 2.1 |
+| cycles=fixed 1000000 | 10.2, 9.9, 104.9 | 2.1, 2.1, 2.1 |

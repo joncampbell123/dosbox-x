@@ -1474,6 +1474,8 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
  * passes for the host, until the adjustment follows after up to 250 ms. Linux measures its TSC with the PIT in 5 ms: it
  * saw 18 GHz on a CPU with 4 GHz. So the emulated time goes on at least as fast as the host's while the guest runs:
  * CPU_CycleMax cycles are an emulated millisecond (or less of the host's time with cycles=max 50%, for example).
+ * With fixed cycles too: a guest that only polls a port or the keyboard has little time of its own per exit, and with
+ * many cycles per millisecond an emulated second took several of the host's (12 with INT 16h and 200000 cycles).
  * KVM host time: nanoseconds, ran is KVM_RUN with the exit. */
 static void KVM_KeepUp(uint64_t mark,uint64_t ran,cpu_cycles_count_t charged) {
 	static uint64_t last = 0; /* KVM host time: nanoseconds, the end of the last KVM_RUN */
@@ -1485,10 +1487,19 @@ static void KVM_KeepUp(uint64_t mark,uint64_t ran,cpu_cycles_count_t charged) {
 	const Bits delay = (Bits)CPU_IODelayRemoved - last_delay;
 	last_delay = (Bits)CPU_IODelayRemoved;
 	if (delay > 0) charged += (cpu_cycles_count_t)delay;
-	if (!CPU_CycleAutoAdjust || CPU_CyclePercUsed <= 0) return;
+	const uint64_t perc = CPU_CycleAutoAdjust ? (uint64_t)std::max((Bits)CPU_CyclePercUsed,(Bits)0) : 100u;
+	if (perc == 0) return;
 	/* KVM host time, nanoseconds to cycles */
-	const cpu_cycles_count_t least = (cpu_cycles_count_t)(((ran + between) * (uint64_t)CPU_CycleMax) / (10000u * (uint64_t)CPU_CyclePercUsed));
-	if (charged < least) CPU_Cycles -= least - charged;
+	const cpu_cycles_count_t least = (cpu_cycles_count_t)(((ran + between) * (uint64_t)CPU_CycleMax) / (10000u * perc));
+	/* With fixed cycles the guest may use the host less than all the time. What it ran ahead of the host's time, up to
+	 * an emulated millisecond, pays for the exits first: only a guest that falls behind is charged for them. */
+	static cpu_cycles_count_t ahead = 0;
+	if (CPU_CycleAutoAdjust) ahead = 0;
+	ahead = std::min(ahead + charged - least,CPU_CycleMax);
+	if (ahead < 0) {
+		CPU_Cycles += ahead;
+		ahead = 0;
+	}
 }
 
 /* Run the instruction that KVM could not emulate on the normal core, which accesses MMIO
