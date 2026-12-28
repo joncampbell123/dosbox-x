@@ -3357,8 +3357,9 @@ controllers without registers.
   answers our EjectRequest event with START STOP UNIT (eject), which emptied the
   drive. That eject is for the old disc now (`swapped_locked_at` in ide.cpp, up to
   10 s after the change). Checked with Windows 98 on core=kvm: new image, swap with
-  and without a drive letter, unmount and a new image; `cdswap.py`. Not checked:
-  Windows 2000 and XP.
+  and without a drive letter, unmount and a new image; `cdswap.py`. Windows 2000
+  did not lock the tray in this test (folder of the CD open), so it does not get
+  into this case; the same steps work there. Not checked: XP.
 - [x] type=aha1520pnp: ISA Plug & Play AHA-152x (ADP1522), Windows 98 finds and
   installs it. It installs the driver early in the start, when an IDE CD-ROM
   has no drive letter yet: the files of the Windows 98 CD have to be on a hard
