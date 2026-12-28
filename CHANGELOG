@@ -563,9 +563,12 @@ Next version:
     too if they are compiled with GCC and the host CPU has SSE2.
   - [AI] The dynamic core translates common MMX and SSE instructions
     (moves, logic, shuffles, integer and floating point arithmetic,
-    conversions) to NEON instructions on 64-bit ARM hosts like Apple
-    Silicon and the Raspberry Pi. Programs that use many of them can run
-    several times faster.
+    conversions, RCPPS and RSQRTPS) to NEON instructions on 64-bit ARM
+    hosts like Apple Silicon and the Raspberry Pi. Programs that use
+    many of them can run several times faster.
+  - [AI] CVTPD2PI, CVTTPD2PI and CVTPI2PD with an MMX register change
+    the FPU to MMX state like the other MMX instructions, and FNCLEX
+    clears the stack fault flag too, as on a real CPU.
   - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
     Visual Studio builds): "fpu precision=double" ignored the rounding
     direction set by the program when it added, subtracted, multiplied,

@@ -7,7 +7,8 @@ MEDIAMOV (third argument "moves"): the same with mostly moves, shuffles, logic a
 the ARMv8 back end of dynamic_rec translates (core_dynrec/dyn_media_neon.h).
 MEDIAFP (third argument "arith"): mostly SSE and SSE2 floating point arithmetic and conversions with ordinary numbers and some special ones
 (zeros, denormals, limits, infinities, NaN), with several values of MXCSR: PE set or not, rounding, flush to zero.
-usage: gen_mediaseq.py OUTDIR [seed [moves|arith]]"""
+MEDIARCP (third argument "rcp"): MEDIAFP with RCPPS, RSQRTPS and the SS forms. Real CPUs differ in their results.
+usage: gen_mediaseq.py OUTDIR [seed [moves|arith|rcp]]"""
 import random, sys
 COUNT = 500
 rnd = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
@@ -91,7 +92,7 @@ def media(label):
 def convert(label):
     x, y = ['xmm%d' % rnd.randrange(4), 'xmm%d' % rnd.randrange(4, 8)][::rnd.choice([1, -1])]
     f, d = sorted([x, y])
-    k = rnd.randrange(9)
+    k = rnd.randrange(12)
     fm = lambda size: '[buf+%d]' % rnd.randrange(0, 64, size)
     dm = lambda size: '[buf+%d]' % rnd.randrange(64, 128, size)
     # new flags of MXCSR and a number near a limit in the source, in one of three
@@ -107,17 +108,30 @@ def convert(label):
     if k == 4: code += ['%s %s, %s' % (rnd.choice(['cvtpd2dq', 'cvttpd2dq', 'cvtpd2ps', 'cvtpd2ps']), xmm(), rnd.choice([d, d, 'oword ' + dm(16)]))]
     if k == 5: code += ['%s %s, %s' % (rnd.choice(['cvtdq2pd', 'cvtps2pd', 'cvtps2pd']), xmm(), rnd.choice([f, f, 'qword ' + fm(4)]))]
     if k == 6: code += rnd.choice([['cvtss2sd %s, %s' % (xmm(), rnd.choice([f, 'dword ' + fm(4)]))], ['cvtsd2ss %s, %s' % (xmm(), rnd.choice([d, 'qword ' + dm(8)]))]])
-    if k > 6:
+    if k > 8:
+        # with an MMX register: also the change to MMX state (TOP, and FLD1 finds a used register), and that CVTPI2xx with memory does not
+        code += rnd.choice([[], [], ['emms'], ['fninit', 'fld1'], ['fninit', 'fldz', 'fld1']])
+        code += [rnd.choice(['cvtpi2ps %s, %s' % (xmm(), rm(mm, 8)), 'cvtpi2pd %s, %s' % (xmm(), rm(mm, 8)),
+            '%s %s, %s' % (rnd.choice(['cvtps2pi', 'cvttps2pi']), mm(), rnd.choice([f, f, 'qword ' + fm(4)])),
+            '%s %s, %s' % (rnd.choice(['cvtpd2pi', 'cvttpd2pi']), mm(), rnd.choice([d, d, 'oword ' + dm(16)]))])]
+        code += rnd.choice([[], ['%s %s, %s' % (rnd.choice(MMX), mm(), mm())], ['fld1', 'fnstsw [buf+%d]' % rnd.randrange(0, 128, 4), 'fnclex']])
+    elif k > 6:
         op, a, b = rnd.choice([('ss', 'xmm%d' % rnd.randrange(4), rnd.choice([f, 'dword ' + fm(4)])), ('sd', 'xmm%d' % rnd.randrange(4, 8), rnd.choice([d, 'qword ' + dm(8)]))])
         code += rnd.choice([[], ['add eax, ebx'], ['inc ecx'], ['sahf']]) + ['%scomi%s %s, %s' % (rnd.choice(['', 'u']), op, a, b)] + integer(label)
     if rnd.random() < .5: code += ['stmxcsr [buf+%d]' % rnd.randrange(0, 128, 4)]
     return code
+
+def reciprocal(label):
+    a, b = 'xmm%d' % rnd.randrange(4), 'xmm%d' % rnd.randrange(4)
+    if rnd.random() < .5: return ['%s %s, %s' % (rnd.choice(['rcpps', 'rsqrtps']), a, rnd.choice([b, 'oword [buf+%d]' % rnd.randrange(0, 64, 16)]))]
+    return ['%s %s, %s' % (rnd.choice(['rcpss', 'rsqrtss']), a, rnd.choice([b, 'dword [%sbuf+%d]' % (rnd.choice(['', 'fs:']), rnd.randrange(0, 64, 4))]))]
 
 def arith(label):
     # floats are in xmm0-3 and the first half of buf, doubles in xmm4-7 and the second half
     d = rnd.random() < .5
     x = lambda: 'xmm%d' % (rnd.randrange(4) + 4 * d)
     m = lambda size: '[%sbuf+%d]' % (rnd.choice(['', '', 'fs:']), rnd.randrange(0, 64, size) + 64 * d)
+    if RCP and rnd.random() < .4: return reciprocal(label)
     if rnd.random() < .3: return convert(label)
     if rnd.random() < .15:
         # two numbers of the list with a new MXCSR: results near the smallest normal number, and the flags after it
@@ -142,8 +156,9 @@ def x87(label):
     return ['emms', 'fild dword %s' % mem(4), 'fiadd dword %s' % mem(4), 'fistp %s' % rnd.choice(['dword ' + mem(4), 'qword ' + mem(8)])]
 
 MOVES = sys.argv[3:4] == ['moves']
-ARITH = sys.argv[3:4] == ['arith']
-out = open(sys.argv[1] + ('/mediamov.asm' if MOVES else '/mediafp.asm' if ARITH else '/mediaseq.asm'), 'w')
+RCP = sys.argv[3:4] == ['rcp']
+ARITH = RCP or sys.argv[3:4] == ['arith']
+out = open(sys.argv[1] + ('/mediamov.asm' if MOVES else '/mediarcp.asm' if RCP else '/mediafp.asm' if ARITH else '/mediaseq.asm'), 'w')
 P = lambda s: out.write(s + '\n')
 P('''; made by gen_mediaseq.py
 	org 100h

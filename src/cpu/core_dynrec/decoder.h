@@ -231,7 +231,7 @@ static bool dyn_media(uint8_t op) {
 	if (done) {
 		gen_im_fill(done);
 		// also after the call: it did the same checks
-		decode.media_ready|=dyn_media_is_mmx(in) ? MEDIA_READY_MMX : MEDIA_READY_SSE;
+		decode.media_ready|=dyn_media_needs(in,memory);
 	}
 	else if (op==0x77 || op==0x0e) decode.media_ready&=~MEDIA_READY_MMX;	// EMMS, FEMMS
 #else

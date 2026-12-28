@@ -586,6 +586,7 @@
 			case MP_66:									/* 66 0F 2A CVTPI2PD reg, mm/m64 */
 				SSE2_PROLOGUE();
 				if (rm >= 0xc0) {
+					MMX_ENTER();
 					SSE2_CVTPI2PD(XMM_G(reg),*reg_mmx[rm & 7]);
 				} else {
 					GetEAa;
@@ -675,6 +676,7 @@
 				break;
 			case MP_66:									/* 66 0F 2C CVTTPD2PI mm, xmm/m128 */
 				SSE2_PROLOGUE();
+				MMX_ENTER();
 				if (rm >= 0xc0) {
 					if (SSE2_CVTTPD2PI(*reg_mmx[reg],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {
@@ -733,6 +735,7 @@
 				break;
 			case MP_66:									/* 66 0F 2D CVTPD2PI mm, xmm/m128 */
 				SSE2_PROLOGUE();
+				MMX_ENTER();
 				if (rm >= 0xc0) {
 					if (SSE2_CVTPD2PI(*reg_mmx[reg],XMM_E(rm & 7))) SSE_SIMD_EXCEPTION();
 				} else {

@@ -162,6 +162,7 @@ struct FPUStatusWord
 	void clearExceptions()
 	{
 		IE = false; DE = false; ZE = false; OE = false; UE = false; PE = false;
+		SF = false; // also cleared by FNCLEX (checked on a Zen 4)
 		ES = false;
         B = false;
 	}

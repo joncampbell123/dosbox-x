@@ -46,6 +46,8 @@ struct MediaNeon {
 	unsigned int out = 0;		// bytes of the result to write, 0: as many as are read
 	enum { VECTOR, TO_INT, TO_FLAGS } dest = VECTOR;	// TO_INT: convert v1 to a general register, TO_FLAGS: compare v0 with v1
 	bool dbl = false;		// for these two
+	bool mmx_source = false;	// SSE instructions with an MMX register: the r/m operand is one if not memory
+	bool mmx_dest = false;		// ModR/M.reg is one
 	unsigned int bad = 0;		// a vector register that has to be zero (its lowest element if scalar), 0: none
 
 	void add(const uint32_t op) {
@@ -263,12 +265,87 @@ static bool media_neon_arith(MediaNeon &p,const uint8_t op,const uint8_t imm,con
 	return true;
 }
 
+// v2 = the four floats in v1 as integers
+static void media_neon_floats_to_int(MediaNeon &p,const bool truncate) {
+	enum { B = 1,R = 2,BAD = 5,T = 6,U = 7 };
+	p.size = 16;
+	p.align = true;
+	p.result = R;
+	p.bad = BAD;
+	p.rounds = truncate ? MediaNeon::TRUNCATE : MediaNeon::NEAREST;
+	p.add((truncate ? 0x4ea1b800u : 0x4e21a800u) | (B << 5) | R);	// fcvtzs, fcvtns v.4s
+	p.add(0x4f046400u | T);						// movi v.4s, #0x80, lsl #24
+	p.add(0x6f046400u | U);						// mvni: 7FFFFFFFh
+	p.add(NEON3(0x6ea08c00,T,T,R));					// cmeq: too large
+	p.add(NEON3(0x6ea08c00,U,U,R));
+	p.add(NEON3(0x4ea01c00,BAD,T,U));				// orr
+	p.add(NEON3(0x4e20e400,T,B,B));					// fcmeq: a NaN
+	p.add(NEON3(0x4ee01c00,BAD,BAD,T));				// orn
+}
+
+// the lower half of v2 = the two doubles in v1 as 32-bit integers, the upper half is zero
+static void media_neon_doubles_to_int(MediaNeon &p,const bool truncate) {
+	enum { B = 1,R = 2,BAD = 5,T = 6,U = 7 };
+	p.size = 16;
+	p.align = true;
+	p.result = R;
+	p.bad = BAD;
+	p.rounds = truncate ? MediaNeon::TRUNCATE : MediaNeon::NEAREST;
+	p.add((truncate ? 0x4ee1b800u : 0x4e61a800u) | (B << 5) | U);	// fcvtzs, fcvtns v.2d
+	p.add(0x0ea12800u | (U << 5) | R);				// xtn v.2s, v.2d
+	p.add(0x0f20a400u | (R << 5) | T);				// sshll v.2d, v.2s, #0
+	p.add(NEON3(0x6ee08c00,T,T,U));					// cmeq v.2d: does it fit?
+	p.add(NEON3(0x4e60e400,U,B,B));					// fcmeq v.2d: a NaN
+	p.add(NEON3(0x4e201c00,T,T,U));					// and
+	p.add(0x6e205800u | (T << 5) | BAD);				// mvn
+}
+
+/* RCPPS, RCPSS, RSQRTPS, RSQRTSS: the results of f_rcp in sse_fp.cpp, which are those of a Pentium III: the upper 11 (RCP)
+ * or 10 (RSQRT) bits of the significand select an interval, the result is that of the number in its middle, rounded to
+ * 13 bits. No exception flags. 1/sqrt(x) in two steps gives the same for all intervals. 1/x needs the direction in which
+ * the division rounded: in one interval the quotient is just below the middle of two results and is rounded to it. */
+static bool media_neon_reciprocal(MediaNeon &p,const bool root,const bool scalar) {
+	enum { B = 1,R = 2,ONES = 3,SMALL = 4,BAD = 5,T = 6,U = 7,Y = 16,ONE = 17 };
+	const uint32_t drop = root ? 13u : 12u;		// bits of the significand that are not used
+	p.scalar = scalar;
+	p.size = scalar ? 4 : 16;
+	p.align = !scalar;
+	p.result = R;
+	p.bad = BAD;
+
+	p.add(0x6f000400u | ((64u - drop) << 16) | (B << 5) | Y);	// ushr
+	p.add(0x4f005400u | ((32u + drop) << 16) | (Y << 5) | Y);	// shl
+	p.add((root ? 0x4f003600u : 0x4f003500u) | Y);			// orr v.4s, #0x10 or #8, lsl #8: the middle
+	p.add(0x4f03f600u | ONE);					// fmov v.4s, #1.0
+	if (root) p.add((scalar ? 0x1e21c000u : 0x6ea1f800u) | (Y << 5) | Y);	// fsqrt
+	p.add(NEON3(scalar ? 0x1e201800u : 0x6e20fc00u,R,ONE,Y));	// fdiv
+
+	// zero, denormal (operand or result), infinite, NaN, root of a negative number
+	p.add(0x4f07e7e0u | ONES);					// movi v.16b, #255
+	p.add(0x6f380400u | (ONES << 5) | SMALL);			// ushr: 2 * the smallest normal number - 1
+	p.add(0x4f215400u | (B << 5) | T);				// shl #1: without the sign
+	p.add(0x4f215400u | (R << 5) | U);
+	p.add(NEON3(0x6ea06c00,T,T,U));					// umin
+	p.add(NEON3(0x6ea03c00,T,SMALL,T));				// cmhs
+	p.add(NEON3(0x4ea0d400,BAD,R,R));				// fsub
+	p.add(NEON3(0x4ea01c00,BAD,BAD,T));				// orr
+
+	if (!root) {
+		p.add(NEON3(0x4ea0cc00,ONE,R,Y));			// fmls: 1 - R * Y
+		p.add(0x4ea0e800u | (ONE << 5) | ONE);			// fcmlt #0.0: -1 if R was rounded up
+		p.add(NEON3(0x4ea08400,R,R,ONE));			// add
+	}
+	p.add(0x6f002400u | ((64u - 11u) << 16) | (R << 5) | R);	// urshr #11: rounds to 13 bits
+	p.add(0x4f005400u | ((32u + 11u) << 16) | (R << 5) | R);	// shl #11
+	return true;
+}
+
 /* The conversions, COMISS and UCOMISS, as h_to_int, h_from_int, h_convert and h_comis in sse_fp.cpp. What x86 does in
  * another way than NEON goes to the C++ code: NaN, numbers that don't fit into an integer (80000000h and IE on x86) and
  * denormal operands or results. Denormals converted to an integer are only inexact. */
 static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int prefix) {
 	enum { A = 0,B = 1,R = 2,ONES = 3,SMALL = 4,BAD = 5,T = 6,U = 7,ZERO = 16,LIMIT = 17 };
-	const uint32_t vorr = 0x4ea01c00u,vorn = 0x4ee01c00u;
+	const uint32_t vorr = 0x4ea01c00u;
 	const bool none = prefix == MP_NONE,p66 = prefix == MP_66,f2 = prefix == MP_F2,f3 = prefix == MP_F3;
 
 	// ONES, and SMALL: 2 * the smallest normal number - 1
@@ -284,8 +361,22 @@ static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int 
 
 	p.result = R;
 	switch (op) {
-		case 0x2A:								// CVTSI2SS, CVTSI2SD (not the forms with an MMX register)
-			if (none || p66) return false;
+		case 0x2A:								// CVTSI2SS, CVTSI2SD
+			if (none || p66) {						// CVTPI2PS, CVTPI2PD xmm, mm/m64
+				p.size = 8;
+				p.out = none ? 8 : 16;
+				p.narrow = true;
+				p.mmx_source = true;
+				if (none) {
+					p.rounds = MediaNeon::NEAREST;
+					p.add(0x4e21d800u | (B << 5) | R);			// scvtf v.4s
+				}
+				else {
+					p.add(0x0f20a400u | (B << 5) | R);			// sshll v.2d, v.2s, #0
+					p.add(0x4e61d800u | (R << 5) | R);			// scvtf v.2d
+				}
+				return true;
+			}
 			p.size = 4;
 			p.general = true;
 			if (f3) {
@@ -300,7 +391,18 @@ static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int 
 			}
 			return true;
 		case 0x2C:case 0x2D:							// CVTTSS2SI, CVTSS2SI and SD
-			if (none || p66) return false;
+			if (none || p66) {						// CVTTPS2PI, CVTPS2PI, CVTTPD2PI, CVTPD2PI
+				if (none) {
+					media_neon_floats_to_int(p,op == 0x2C);
+					p.size = 8;
+					p.align = false;
+					p.narrow = true;
+				}
+				else media_neon_doubles_to_int(p,op == 0x2C);
+				p.out = 8;
+				p.mmx_dest = true;
+				return true;
+			}
 			p.dbl = f2;
 			p.size = f2 ? 8 : 4;
 			p.narrow = true;
@@ -354,23 +456,14 @@ static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int 
 			return true;
 		case 0x5B:
 			if (f2) return false;
-			p.size = 16;
-			p.align = true;
 			if (none) {							// CVTDQ2PS
+				p.size = 16;
+				p.align = true;
 				p.rounds = MediaNeon::NEAREST;
 				p.add(0x4e21d800u | (B << 5) | R);				// scvtf v.4s
 				return true;
 			}
-			p.bad = BAD;							// CVTPS2DQ, CVTTPS2DQ
-			p.rounds = f3 ? MediaNeon::TRUNCATE : MediaNeon::NEAREST;
-			p.add((f3 ? 0x4ea1b800u : 0x4e21a800u) | (B << 5) | R);		// fcvtzs, fcvtns v.4s
-			p.add(0x4f046400u | T);						// movi v.4s, #0x80, lsl #24
-			p.add(0x6f046400u | U);						// mvni: 7FFFFFFFh
-			p.add(NEON3(0x6ea08c00,T,T,R));					// cmeq: too large
-			p.add(NEON3(0x6ea08c00,U,U,R));
-			p.add(NEON3(vorr,BAD,T,U));
-			p.add(NEON3(0x4e20e400,T,B,B));					// fcmeq: a NaN
-			p.add(NEON3(vorn,BAD,BAD,T));
+			media_neon_floats_to_int(p,f3);					// CVTPS2DQ, CVTTPS2DQ
 			return true;
 		case 0xE6:
 			if (none) return false;
@@ -382,17 +475,7 @@ static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int 
 				p.add(0x4e61d800u | (R << 5) | R);				// scvtf v.2d
 				return true;
 			}
-			p.size = 16;							// CVTPD2DQ, CVTTPD2DQ
-			p.align = true;
-			p.bad = BAD;
-			p.rounds = p66 ? MediaNeon::TRUNCATE : MediaNeon::NEAREST;
-			p.add((p66 ? 0x4ee1b800u : 0x4e61a800u) | (B << 5) | U);		// fcvtzs, fcvtns v.2d
-			p.add(0x0ea12800u | (U << 5) | R);					// xtn v.2s, v.2d: the upper half is zero
-			p.add(0x0f20a400u | (R << 5) | T);					// sshll v.2d, v.2s, #0
-			p.add(NEON3(0x6ee08c00,T,T,U));					// cmeq v.2d: does it fit?
-			p.add(NEON3(0x4e60e400,U,B,B));					// fcmeq v.2d: a NaN
-			p.add(NEON3(0x4e201c00,T,T,U));					// and
-			p.add(0x6e205800u | (T << 5) | BAD);				// mvn
+			media_neon_doubles_to_int(p,p66);				// CVTPD2DQ, CVTTPD2DQ
 			return true;
 		default:
 			return false;
@@ -503,6 +586,9 @@ static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t im
 			return true;
 		case 0x51:case 0x58:case 0x59:case 0x5C:case 0x5D:case 0x5E:case 0x5F:case 0xC2:	// ADDPS, ADDPD, ADDSS, ADDSD ...
 			return media_neon_arith(p,op,imm,prefix);
+		case 0x52:case 0x53:							// RSQRTPS, RCPPS and SS
+			if (p66 || f2) return false;
+			return media_neon_reciprocal(p,op == 0x52,f3);
 		case 0x2A:case 0x2C:case 0x2D:case 0x2E:case 0x2F:			// CVTSI2SS, CVTTSS2SI, CVTSS2SI, UCOMISS, COMISS and SD
 			return media_neon_convert(p,op,prefix);
 		default:
@@ -573,21 +659,18 @@ static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t im
 /* The checks that CPU_MediaInsn starts with. decode.media_ready has those that an instruction before in this block has
  * already passed: instructions that change CR0 or CR4 end the block, a page fault leaves it, and x87 instructions, EMMS and
  * FEMMS clear MEDIA_READY_MMX. */
-static void media_neon_checks(DrcInlineMemFix &fix,const bool mmx) {
+static void media_neon_checks(DrcInlineMemFix &fix,const uint8_t need) {
 	if (!(decode.media_ready & (MEDIA_READY_SSE | MEDIA_READY_MMX))) {
 		gen_im_ld(temp1,&cpu.cr0,4);
 		static_assert((CR0_FPUEMULATION|CR0_TASKSWITCH)==0xc,"media_neon_checks: tst #0xc");
 		cache_addd( 0x721e041f + (temp1 << 5) );				// tst w10, #0xc
 		gen_im_jcc(fix,B_COND(DRC_CC_NE));
 	}
-	if (!mmx) {
-		if (!(decode.media_ready & MEDIA_READY_SSE)) {
-			gen_im_ld(temp1,&cpu.cr4,4);
-			gen_im_jcc(fix,TBZ(temp1,9));					// CR4.OSFXSR
-		}
-		return;
+	if (need & ~decode.media_ready & MEDIA_READY_SSE) {
+		gen_im_ld(temp1,&cpu.cr4,4);
+		gen_im_jcc(fix,TBZ(temp1,9));						// CR4.OSFXSR
 	}
-	if (decode.media_ready & MEDIA_READY_MMX) return;
+	if (!(need & ~decode.media_ready & MEDIA_READY_MMX)) return;
 	// what EnterMMX makes: TOP 0, all registers valid and with 80 bits. And no x87 exception is pending
 	gen_fpu_ldst(true,temp1,&fpu.sw.reg,2);
 	gen_fpu_ldst(true,temp2,&fpu.cw.reg,2);
@@ -605,15 +688,26 @@ static void media_neon_checks(DrcInlineMemFix &fix,const bool mmx) {
 }
 static_assert(sizeof(bool)==1 && sizeof(fpu.regvalid)==9 && sizeof(fpu.use80)==9,"media_neon_checks: eight bool in a register");
 
-// of the translated instructions: does this one use the MMX registers (or the XMM registers)?
-static bool dyn_media_is_mmx(const MediaDecoded &in) {
-	return in.UsesMMX() == MediaDecoded::MEDIA_MMX_YES && !(in.op == 0xD6 && in.prefix == MP_66);
+// CVTPI2PS, CVTTPS2PI, CVTPS2PI and the PD forms: an XMM and an MMX register
+static bool media_is_mixed(const MediaDecoded &in) {
+	return (in.op == 0x2A || in.op == 0x2C || in.op == 0x2D) && in.map == MEDIA_MAP_0F && (in.prefix == MP_NONE || in.prefix == MP_66);
+}
+
+// of the translated instructions: does this one use only the MMX registers?
+static bool media_is_mmx(const MediaDecoded &in) {
+	return in.UsesMMX() == MediaDecoded::MEDIA_MMX_YES && !(in.op == 0xD6 && in.prefix == MP_66) && !media_is_mixed(in);
+}
+
+// The checks that a translated instruction needs, MEDIA_READY_xxx. CVTPI2PS xmm, m64 does not change to MMX state
+static uint8_t dyn_media_needs(const MediaDecoded &in,const bool memory) {
+	if (media_is_mixed(in)) return (in.op == 0x2A && memory) ? MEDIA_READY_SSE : (MEDIA_READY_SSE | MEDIA_READY_MMX);
+	return media_is_mmx(in) ? MEDIA_READY_MMX : MEDIA_READY_SSE;
 }
 
 /* Emits the inline code. The linear address of a memory operand is in FC_ADDR. Returns the branch over the call of the
  * C++ code that has to follow, nullptr if the instruction is not translated. */
 static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const bool memory,const uint8_t seg) {
-	const bool mmx = dyn_media_is_mmx(in);
+	const bool mmx = media_is_mmx(in);
 	// prefixes that are ignored without SSE2
 	if (in.UsesMMX() == MediaDecoded::MEDIA_MMX_UNLESS_SSE2 && !CPU_HasSSE2()) return nullptr;
 
@@ -626,7 +720,7 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 	if (p.swap) std::swap(g,e);
 
 	DrcInlineMemFix fix;
-	media_neon_checks(fix,mmx);
+	media_neon_checks(fix,dyn_media_needs(in,memory));
 	if (p.rounds) {
 		gen_fpu_ldst(true,temp1,&fpu.mxcsr,4);
 		cache_addd( 0x52140000 + temp1 + (temp1 << 5) );			// eor w10, w10, #0x1000: PE is masked
@@ -661,7 +755,7 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 			cache_addd( 0x1e270000 + (temp1 << 5) + 1 );			// fmov s1, w10: the rest is 0
 		}
 	}
-	else if (!p.store) gen_fpu_ldst(true,DRC_V(1),reg_ptr(e),(p.result == 1 || p.scalar || p.narrow) ? p.size : full);
+	else if (!p.store) gen_fpu_ldst(true,DRC_V(1),p.mmx_source ? (void*)reg_mmx[e] : reg_ptr(e),(p.result == 1 || p.scalar || p.narrow) ? p.size : full);
 
 	if (!p.store) {
 		const unsigned int width = p.scalar ? p.size : full;
@@ -679,7 +773,7 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 			}
 		}
 		const unsigned int d = p.to_e ? e : g;
-		if (p.dest == MediaNeon::VECTOR) gen_fpu_ldst(false,DRC_V(p.result),reg_ptr(d),p.out ? p.out : width);
+		if (p.dest == MediaNeon::VECTOR) gen_fpu_ldst(false,DRC_V(p.result),p.mmx_dest ? (void*)reg_mmx[d] : reg_ptr(d),p.out ? p.out : width);
 		else {
 			const uint32_t sz = p.dbl ? 0x00400000u : 0u;
 			if (p.dest == MediaNeon::TO_INT) {
@@ -705,7 +799,7 @@ static uint8_t * dyn_media_neon(const MediaDecoded &in,const uint8_t imm,const b
 				gen_im_st((HostReg)31,&lflags.type,sizeof(lflags.type));	// str xzr: t_UNKNOWN
 			}
 		}
-		if (mmx && !p.keep_exponent) {
+		if ((mmx || p.mmx_dest) && !p.keep_exponent) {
 			cache_addd( MOVZ(temp1,0xffff,0) );
 			gen_fpu_ldst(false,temp1,&reg_mmx[d]->fpu.e,2);
 		}
