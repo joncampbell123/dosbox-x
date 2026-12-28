@@ -69,6 +69,11 @@ Next version:
   - [AI] IDE CD-ROM: MODE SENSE, READ TOC and others no longer fail with
     the error of an earlier command if the program did not ask for it
     with REQUEST SENSE.
+  - [AI] Timer (PIT): a program and an interrupt handler or thread that
+    both read a counter no longer get the low and high byte of the count
+    in the wrong order from then on. The clock of the HX DOS extender
+    was up to 27 ms wrong, and the HX-DOS version of DOSBox-X ran about
+    3% too slow in DOSBox-X, with more breaks in the sound.
   - [AI] DOSBox-X can be compiled without SDL_net again, as the HX-DOS
     version is.
   - [AI] IDE: int13fakev86io is on by default, so that Windows 95/98/ME
