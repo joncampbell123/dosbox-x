@@ -1303,11 +1303,11 @@ backends fall back to the normal core for a booted OS with paging.
 
 ## Pentium Pro, MMX and SSE instructions (user, 2026-12-27)
 
-The ARMv8 dynamic core, as dynamic_rec on every host, translates none of CMOVcc, BSWAP, CMPXCHG, XADD, CMPXCHG8B, MMX,
-3DNow! and SSE to SSE4.2: each one ends the block and the normal core runs it (illegalopcode in CreateCacheBlock,
-core_dynrec/decoder.h). 64-bit code is interpreted by core_long.cpp, its translation (core_long/dyn.h) needs an x86-64
-host. Measured on an Apple M1, a loop of 8 integer instructions and one more, 20 million times, host CPU time (0.12 s of
-it is the start):
+The ARMv8 dynamic core, as dynamic_rec on every host, translates none of CMPXCHG, XADD, CMPXCHG8B, MMX, 3DNow! and SSE to
+SSE4.2 (nor CMOVcc and BSWAP until the change below): each one ends the block and the normal core runs it (illegalopcode
+in CreateCacheBlock, core_dynrec/decoder.h). 64-bit code is interpreted by core_long.cpp, its translation
+(core_long/dyn.h) needs an x86-64 host. Measured on an Apple M1 before that change, a loop of 8 integer instructions and
+one more, 20 million times, host CPU time (0.12 s of it is the start):
 
 | One more | dynamic_rec | normal |
 |---|---|---|
@@ -1322,8 +1322,11 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
 - [x] The results are right on ARM: MMX, SSE4, CMOV, FPUSTATE, 3DNOW, P4SYS, K8SYS, I7SYS and the LONG programs of
   src/tools/cputest, 20 pairs of program and cputype on core=normal, dynamic_rec and full, are the same on the M1 as on
   x86-64.
-- [ ] Translate CMOVcc, BSWAP, CMPXCHG and XADD. Compilers use CMOVcc and BSWAP in ordinary code for a Pentium Pro and
-  later. They need #UD with an older cputype, as in the normal core.
+- [x] CMOVcc and BSWAP are translated (dyn_cmov_gvev, dyn_bswap), on ARMv8 with CSEL and REV, on x86-64 with CMOVNZ and
+  BSWAP, on other hosts with a jump and a call. The loop above needs 0.40 s with CMOVcc and 0.38 s with BSWAP on the M1,
+  as with ADD. Tests: CMOVSEQ (random sequences), CMOV, PFERR.
+- [ ] Translate CMPXCHG and XADD. They need #UD with an older cputype, as in the normal core.
+- [ ] dynamic_x86 leaves CMOVcc and BSWAP to the normal core too: on a Zen 4 the loop needs 1.05 and 1.0 s, with ADD 0.16 s.
 - [ ] Call the C++ code for MMX, 3DNow! and SSE from the translated code, as for the x87, so that the block goes on.
   Memory operands need the segment limit, alignment (#GP) and page fault checks, and CR0.TS, CR0.EM and CR4.OSFXSR have
   to be checked.
