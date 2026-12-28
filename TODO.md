@@ -1303,10 +1303,10 @@ backends fall back to the normal core for a booted OS with paging.
 
 ## Pentium Pro, MMX and SSE instructions (user, 2026-12-27)
 
-The ARMv8 dynamic core, as dynamic_rec on every host, translates none of CMPXCHG, XADD, CMPXCHG8B, MMX, 3DNow! and SSE to
-SSE4.2 (nor CMOVcc and BSWAP until the change below): each one ends the block and the normal core runs it (illegalopcode
+The ARMv8 dynamic core, as dynamic_rec on every host, translates none of CMPXCHG8B, MMX, 3DNow! and SSE to SSE4.2 (nor
+CMOVcc, BSWAP, CMPXCHG and XADD until the changes below): each one ends the block and the normal core runs it (illegalopcode
 in CreateCacheBlock, core_dynrec/decoder.h). 64-bit code is interpreted by core_long.cpp, its translation
-(core_long/dyn.h) needs an x86-64 host. Measured on an Apple M1 before that change, a loop of 8 integer instructions and
+(core_long/dyn.h) needs an x86-64 host. Measured on an Apple M1 before those changes, a loop of 8 integer instructions and
 one more, 20 million times, host CPU time (0.12 s of it is the start):
 
 | One more | dynamic_rec | normal |
@@ -1325,10 +1325,13 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
 - [x] CMOVcc and BSWAP are translated (dyn_cmov_gvev, dyn_bswap), on ARMv8 with CSEL and REV, on x86-64 with CMOVNZ and
   BSWAP, on other hosts with a jump and a call. The loop above needs 0.40 s with CMOVcc and 0.38 s with BSWAP on the M1,
   as with ADD. Tests: CMOVSEQ (random sequences), CMOV, PFERR.
-- [ ] Translate CMPXCHG and XADD. They need #UD with an older cputype, as in the normal core.
 - [x] dynamic_x86 translates them too (dyn_cmov_gvev, gen_cmov_word, gen_bswap): on a Zen 4 the loop needs 0.16 s, as with
   ADD, before 1.1 s with CMOVcc and 1.0 s with BSWAP. The 32-bit back end uses a jump and MOV, for hosts older than the
   Pentium Pro. Tests as above on 64-bit and 32-bit builds, and Linux 6.18 built for i686 boots and runs a test program.
+- [x] CMPXCHG and XADD are translated on both dynamic cores (dynamic_x86 had only the 16-bit and 32-bit CMPXCHG). The loop
+  needs 0.40 to 0.44 s with them on the M1, before 0.90 to 1.10 s; with dynamic_x86 on a Zen 4 0.16 to 0.22 s, before 1.1
+  to 1.2 s with XADD and the 8-bit CMPXCHG. Tests: CMOVSEQ, NEWOPS (#UD), PFERR, CX8PAGE. CMOVSEQ found that core=full gave
+  a wrong result for XADD with the same register twice, fixed.
 - [ ] Call the C++ code for MMX, 3DNow! and SSE from the translated code, as for the x87, so that the block goes on.
   Memory operands need the segment limit, alignment (#GP) and page fault checks, and CR0.TS, CR0.EM and CR4.OSFXSR have
   to be checked.
