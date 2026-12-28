@@ -1370,7 +1370,14 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   Windows 2000 on dynamic_x86 and dynamic_rec, with a program that runs integer, x87, MMX, SSE and changing code in four
   threads and compares each result; all as on KVM. Windows XP SP3 only up to the recovery console of its CD, there was no
   installed XP to test with. Windows 2000 (without ACPI) restarts instead of switching off, on KVM too.
-- [ ] ADDPS is slow in the C++ code itself (sse_fp.cpp, about 35 ns on a Zen 4, MULSS 13 ns): look for a faster way there.
+- [x] Faster SSE arithmetic (sse_fp.cpp), 2026-12-27. With rounding to nearest, PE masked and only normal numbers and zeros
+  the host does it (functions h_..., vector types of GCC and Clang, so on ARMv8 too); the MXCSR of the host is not touched.
+  While PE is clear, h_inexact() finds out whether the result was rounded. Everything else goes to the software as before.
+  src/tools/ssefptest compares both ways: 1000 million operations on x86-64 and 600 million on an Apple M1, no difference.
+  One instruction on a Zen 4, dynamic_x86, before and now: ADDPS 36 -> 10 ns, MULPS 38 -> 9, DIVPS 41 -> 10, SQRTPS 88 -> 8,
+  RSQRTPS 55 -> 18 (a table), MULPD 24 -> 10, MULSS 14 -> 9, CVTTSS2SI 12 -> 8; exact results while PE is clear 17 ns.
+- [ ] 32-bit x86 builds still do all SSE arithmetic in software: the compiler uses the x87 there (FLT_EVAL_METHOD 2). SSE2
+  intrinsics with a check of the host CPU would do. Not tested: Visual Studio (one lane at a time there, no vector types).
 - [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
   MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.
 
