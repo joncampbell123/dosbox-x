@@ -20,6 +20,7 @@
  */
 
 #include <stdio.h>
+#include <memory>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -1203,6 +1204,7 @@ void getdrivezpath(std::string &path, std::string const& dirname) {
 }
 
 bool VFILE_RoomForHostFiles(void);
+void VFILE_RegisterOwned(const char* name, const std::shared_ptr<uint8_t>& data, uint32_t size, const char* dir);
 
 //  Change the argument name 'dir' to 'target_dir' to completely prevent shadowing issues
 void drivezRegister(std::string const& path, std::string const& target_dir, bool usecp) {
@@ -1316,7 +1318,7 @@ void drivezRegister(std::string const& path, std::string const& target_dir, bool
             if (f_data) fread(f_data, sizeof(char), f_size, f);
             fclose(f);
         }
-        if(f_data) VFILE_Register(name.c_str(), f_data, f_size, vfile_dir_context.c_str());
+        if(f_data) VFILE_RegisterOwned(name.c_str(), std::shared_ptr<uint8_t>(f_data, free), f_size, vfile_dir_context.c_str());
         fztime = fzdate = 0;
     }
 

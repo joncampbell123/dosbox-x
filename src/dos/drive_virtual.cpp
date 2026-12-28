@@ -22,6 +22,7 @@
 #include <time.h>
 #include <vector>
 #include <string>
+#include <memory>
 #include <unordered_map>
 #include <cctype>
 #include <algorithm>
@@ -41,6 +42,7 @@ struct VFILE_Block {
 	const char * name;
 	const char * lname;
 	uint8_t * data;
+	std::shared_ptr<uint8_t> owner; /* of data, if the entry owns it (files of "drivez") */
 	uint32_t size;
 	uint16_t date;
 	uint16_t time;
@@ -269,7 +271,7 @@ bool case_insensitive_equal(const std::string& str1, const std::string& str2) {
         });
 }
 
-void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* dir) {
+static void VFILE_Add(const char* name, uint8_t* data, uint32_t size, const char* dir, const std::shared_ptr<uint8_t>& owner) {
     if(!name || !dir) return; // Null pointer guard
     if(vfpos >= MAX_VFILES) {
         LOG_MSG("Drive Z: is full, %s is missing", name);
@@ -389,6 +391,7 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
 
     new_file->intprog = internal_program;
     new_file->data = data;
+    new_file->owner = owner;
     new_file->size = size;
     new_file->date = fztime || fzdate ? fzdate : DOS_PackDate(2002, 10, 1);
     new_file->time = fztime || fzdate ? fztime : DOS_PackTime(12, 34, 56);
@@ -401,6 +404,16 @@ void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* 
 
     //LOG_MSG("[DEBUG Register] SUCCESS: Created entry '%s' at array slot index: %u (Parent onpos context: %u, isdir: %d)",
     //    name, assigned_index, new_file->onpos, new_file->isdir);
+}
+
+/* The data has to stay valid as long as the entry exists */
+void VFILE_Register(const char* name, uint8_t* data, uint32_t size, const char* dir) {
+    VFILE_Add(name, data, size, dir, nullptr);
+}
+
+/* The data is freed with the entry, or when the last DOS file handle to it is closed */
+void VFILE_RegisterOwned(const char* name, const std::shared_ptr<uint8_t>& data, uint32_t size, const char* dir) {
+    VFILE_Add(name, data.get(), size, dir, data);
 }
 
 void VFILE_Remove(const char *name,const char *dir = "") {
@@ -452,7 +465,7 @@ uint32_t VFILE_GetCPIData(const char *filename, std::vector<uint8_t> &cpibuf) {
 
 class Virtual_File : public DOS_File {
 public:
-	Virtual_File(uint8_t * in_data,uint32_t in_size);
+	Virtual_File(uint8_t * in_data,uint32_t in_size,const std::shared_ptr<uint8_t> &in_owner);
 	bool Read(uint8_t * data,uint16_t * size) override;
 	bool Write(const uint8_t * data,uint16_t * size) override;
 	bool Seek(uint32_t * new_pos,uint32_t type) override;
@@ -462,9 +475,10 @@ private:
 	uint32_t file_size;
     uint32_t file_pos = 0;
 	uint8_t * file_data;
+	std::shared_ptr<uint8_t> owner; /* keeps the data if the drive is rescanned while the file is open */
 };
 
-Virtual_File::Virtual_File(uint8_t* in_data, uint32_t in_size) : file_size(in_size), file_data(in_data) {
+Virtual_File::Virtual_File(uint8_t* in_data, uint32_t in_size, const std::shared_ptr<uint8_t>& in_owner) : file_size(in_size), file_data(in_data), owner(in_owner) {
 	date=DOS_PackDate(2002,10,1);
 	time=DOS_PackTime(12,34,56);
 	open=true;
@@ -615,7 +629,7 @@ bool Virtual_Drive::FileOpen(DOS_File** file, const char* name, uint32_t flags) 
                 (strcasecmp(target_file_name.c_str(), cur_file->lname) == 0);
 
             if(match) {
-                Virtual_File* vfile = new Virtual_File(cur_file->data, cur_file->size);
+                Virtual_File* vfile = new Virtual_File(cur_file->data, cur_file->size, cur_file->owner);
                 vfile->SetName(cur_file->name);
                 vfile->flags = flags;
                 *file = vfile;
