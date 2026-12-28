@@ -499,6 +499,13 @@ H_INLINE uint64_t h_bits(double f) { uint64_t x; memcpy(&x,&f,sizeof(x)); return
 template <typename T> H_INLINE bool h_normal(T x) { return (T)((x & ~c_sign<T>()) - c_hid<T>()) < (T)(c_inf<T>() - c_hid<T>()); }
 template <typename T> H_INLINE bool h_ok(T x) { return h_normal(x) || f_iszero(x); }
 
+/* d = res, 1, 2 or 4 lanes: sizes that the compiler knows, a memcpy with a variable length is a call of the library */
+template <typename T,size_t N> H_INLINE void h_store(T *d,const T (&res)[N],unsigned lanes) {
+	if (lanes == 1) d[0] = res[0];
+	else if (N < 4 || lanes == 2) memcpy(d,res,2 * sizeof(T));
+	else memcpy(d,res,N * sizeof(T));
+}
+
 /* rounding to nearest and PE masked */
 H_INLINE bool h_mode(void) { return (fpu.mxcsr & 0x7000u) == 0x1000u; }
 H_INLINE bool h_pe_masked(void) { return (fpu.mxcsr & 0x1000u) != 0; }
@@ -693,7 +700,7 @@ template <typename T> H_ENTRY bool h_arith(unsigned op,T *d,const T *s,unsigned 
 			if (h_inexact(op,d[k],s[k],res[k])) { fpu.mxcsr |= F_PE; break; }
 		}
 	}
-	memcpy(d,res,lanes * sizeof(T));
+	h_store(d,res,lanes);
 	return true;
 }
 
@@ -712,7 +719,7 @@ template <typename T> H_ENTRY bool h_to_int(uint32_t *d,const T *s,unsigned lane
 		res[k] = (uint32_t)q;
 	}
 	if (inx) fpu.mxcsr |= F_PE;
-	memcpy(d,res,lanes * sizeof(d[0]));
+	h_store(d,res,lanes);
 	return true;
 }
 
@@ -727,7 +734,7 @@ H_ENTRY bool h_from_int(uint32_t *d,const uint32_t *s,unsigned lanes) {
 		res[k] = h_bits(f);
 	}
 	if (inx) fpu.mxcsr |= F_PE;
-	memcpy(d,res,lanes * sizeof(d[0]));
+	h_store(d,res,lanes);
 	return true;
 }
 
@@ -736,7 +743,7 @@ H_ENTRY bool h_from_int(uint64_t *d,const uint32_t *s,unsigned lanes) {
 
 	if (lanes > 2) return false;
 	for (unsigned k=0;k < lanes;k++) res[k] = h_bits((double)(int32_t)s[k]);
-	memcpy(d,res,lanes * sizeof(d[0]));
+	h_store(d,res,lanes);
 	return true;
 }
 
@@ -747,7 +754,7 @@ H_ENTRY bool h_convert(uint64_t *d,const uint32_t *s,unsigned lanes) {
 		if (!h_ok(s[k])) return false;
 		res[k] = h_bits((double)h_val(s[k]));
 	}
-	memcpy(d,res,lanes * sizeof(d[0]));
+	h_store(d,res,lanes);
 	return true;
 }
 
@@ -765,7 +772,7 @@ H_ENTRY bool h_convert(uint32_t *d,const uint64_t *s,unsigned lanes) {
 		if ((double)f != x) inx = true;
 	}
 	if (inx) fpu.mxcsr |= F_PE;
-	memcpy(d,res,lanes * sizeof(d[0]));
+	h_store(d,res,lanes);
 	return true;
 }
 
