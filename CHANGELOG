@@ -20,6 +20,12 @@ Next version:
   - [AI] core=kvm: VMCALL no longer resets the guest on an AMD host. It
     raises the invalid opcode exception, and so do MONITOR and MWAIT, as
     on the other cores.
+  - [AI] MSCDEX: programs that read sectors of a CD image directly get a
+    read error for bad ones (wrong EDC), which copy protections look
+    for, as with the emulated IDE drive. A failed read returns the error
+    codes of Microsoft's MSCDEX, and no undefined data.
+  - [AI] MSCDEX: READ LONG PREFETCH wrote the sectors to the transfer
+    address, which is 0 there, over the interrupt vector table.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not

@@ -781,7 +781,10 @@ bool CDROM_Interface_Image::ReadSectors(PhysPt buffer, bool raw, unsigned long s
 	bool success = true; //Gobliiins reads 0 sectors
 	for(unsigned long i = 0; i < num; i++) {
 		success = ReadSector(&buf[i * sectorSize], raw, sector + i);
-		if (!success) break;
+		if (!success) {
+			buflen = i * sectorSize; // those before it
+			break;
+		}
 	}
 
 	MEM_BlockWrite(buffer, buf, buflen);
