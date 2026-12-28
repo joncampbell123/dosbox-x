@@ -381,8 +381,8 @@ src/tools/cputest.
     arch/x86/kvm/emulate.c still has the 32-bit mode after em_syscall() (seen in Linux 6.1, the same code in 6.18).
     Perhaps DOSBox-X can catch it with a breakpoint at the cut address. LONG.COM shows it: it does not end.
   - [ ] Linux with ACPI after loading a save state (core=kvm, also before stage 5): its clock watchdog sees the TSC and the
-    ACPI timer 20 to 60 ms apart and marks the TSC unstable. With console=ttyS0 the guest then seems to hang for 40 s or
-    more: the serial port of the new session sends nothing, and the kernel waits for it at each character.
+    ACPI timer 20 to 60 ms apart and marks the TSC unstable. The hang of 40 s or more with console=ttyS0 after
+    that was probably the serial port, whose registers were not in the state until 2026-12-27 (not tried again with ACPI).
   - VM_CR (C0010114h) has to exist although AMD documents it with SVM, which this CPU does not have: Windows 8
     reads it on every AMD CPU so early that a #GP ends in a double fault (bug check 7F, 8).
   - KVM on a host without 3DNow!: a guest that loads a new interrupt table and runs 3DNow! instructions before
@@ -2904,12 +2904,15 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 
 # Loading a save state writes through the guest's paging
 
-- [ ] Found on 2026-12-25 with Linux, not related to USB: loading a state that was saved while the guest had paging on
-  ends DOSBox-X (terminate after a triple fault) or resets the machine, if the guest does not map the low memory
-  that DOSBox-X's DOS uses. The CPU component is loaded before the DOS one, and POD_Load_DOS_Files()
-  (src/dos/dos_files.cpp) writes to guest memory with paging; so does ~DOS(), called from SerializeDos::setBytes()
-  when the state is loaded while DOSBox-X's own DOS still runs. Windows 7 and XP map that memory. To repeat: boot any
-  Linux, SAVESTATE and LOADSTATE.
+- [x] Fixed on 2026-12-27: loading a state of Linux or Windows 98 at the DOS prompt ended DOSBox-X with a triple fault. The
+  CPU component is loaded before the DOS one, which wrote to guest memory through the page tables of the guest. Paging is
+  off now while "Dos" is loaded (LoadWithoutPaging in src/dos/dos.cpp; "Memory" comes later and replaces the memory), and
+  DOS_Shell no longer frees its memory once the DOS kernel is gone. Tested with Linux 6.18 on the normal, dynamic_x86,
+  dynamic_rec and KVM cores, loaded at the DOS prompt and in a session with Linux, and with Windows 98 on KVM.
+- [x] The registers of the serial ports are in the component "Serial" (serialport.cpp), except those of a PC-98, which are in
+  "PC98_RS232C". What is connected (modem, nullmodem, mouse) keeps its own state and is not in the save state.
+- [ ] A state of DOSBox-X's own DOS cannot be loaded after another system was booted: its DOS would have to be started again
+  first. It is refused with a message.
 
 # HD Audio (Intel High Definition Audio) emulation
 
