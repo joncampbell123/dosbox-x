@@ -555,7 +555,11 @@ sum:	push esi
 	ret
 
 ; where everything is, for acpitest.py
-setup:	mov dx,m_srsd
+setup:	mov dx,[evt]			; the debug port of DOSBox-X (DBGV in the DSDT) writes to its log
+	add dx,20h
+	mov eax,0ACD1DB60h
+	out dx,eax
+	mov dx,m_srsd
 	mov eax,[rsdp]
 	call hex
 	mov dx,m_srst

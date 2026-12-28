@@ -35,7 +35,7 @@ def start(a, d, core, settings, command, control=False):
     shutil.copy(a.com, os.path.join(d, 'ACPITEST.COM'))
     ctl = ap.Control() if control else None
     with open(os.path.join(d, 'dosbox.conf'), 'w') as f:
-        f.write('[midi]\nmpu401=none\nmididevice=none\n[cpu]\ncore=%s\ncputype=pentium_ii\ncycles=%s\n[autoexec]\nmount c "%s"\nc:\n%s\nexit\n'
+        f.write('[log]\nmisc=debug\n[midi]\nmpu401=none\nmididevice=none\n[cpu]\ncore=%s\ncputype=pentium_ii\ncycles=%s\n[autoexec]\nmount c "%s"\nc:\n%s\nexit\n'
                 '[dosbox]\nmemsize=32\n%s\n%s\n' % (core, 'max' if core == 'kvm' else '50000', d, command, 'mcp_server=%d\ndebugger headless=true' % ctl.port if ctl else '', settings))
     with open(os.path.join(d, 'log'), 'w') as log:
         proc = subprocess.Popen([os.path.abspath(a.dosbox), '-conf', 'dosbox.conf', '-nopromptquit', '-nopromptfolder', '-fastlaunch', '-time-limit', '50'],
@@ -76,6 +76,7 @@ def run(a, d, core, test):
     if v['e820'] > (0xA0000 if not ebda else top): bad.append('E820h has RAM up to %x' % v['e820'])
     if ebda and not (v['ebda'] << 4 == top and top <= v['rsdp'] < top + 1024): bad.append('no EBDA: %s' % m.group(1))
     if not ebda and not (v['ebda'] == 0 and v['rsdp'] >= 0xE0000): bad.append('EBDA: %s' % m.group(1))
+    if log.count('ACPI debug: 0xacd1db60') != 1: bad.append('debug port: %d messages' % log.count('ACPI debug:'))
     said = bool(re.search(r'ACPI: "acpi (sci irq|iobase|reserved size)"', log))
     if message is not None and said != message: bad.append('message: %s' % said)
     return bad

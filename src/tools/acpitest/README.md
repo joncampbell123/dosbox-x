@@ -20,6 +20,8 @@ Every line must end in `OK`. Run it without EMM386.
 
 The line `Setup:` says where the RSD PTR, the RSDT, the registers and the EBDA are, which IRQ the SCI has, and how much
 conventional memory INT 12h and E820h report (KB and bytes, in hexadecimal).
+Before it, the program writes ACD1DB60h to the debug port (`\DBGV` in the DSDT, the I/O base + 20h), which DOSBox-X logs
+with `misc=debug` in [log].
 
 ## All settings
 

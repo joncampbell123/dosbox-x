@@ -360,6 +360,7 @@ static constexpr unsigned char ACPI_SLP_TYP_S5 = 5;
 static bool ACPI_Sleeping = false; /* in S1, until a wake event */
 
 static IO_Callout_t acpi_iocallout = IO_Callout_t_none;
+static IO_Callout_t acpi_debug_iocallout = IO_Callout_t_none;
 
 static unsigned int ACPI_PM1_Enable = 0;
 static unsigned int ACPI_PM1_Status = 0;
@@ -454,7 +455,7 @@ void ACPI_PMTIMER_Event(Bitu /*val*/) {
 
 /* you can't very well write strings with this, but you could write codes */
 static void acpi_cb_port_debug_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
-	LOG(LOG_MISC,LOG_DEBUG)("ACPI debug: 0x%x\n",(unsigned int)val);
+	LOG(LOG_MISC,LOG_DEBUG)("ACPI debug: 0x%x",(unsigned int)val);
 }
 
 static void acpi_cb_port_smi_cmd_w(Bitu /*port*/,Bitu val,Bitu /*iolen*/) {
@@ -659,8 +660,6 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 		return acpi_cb_port_smi_cmd_w;
 	else if (port == ACPI_RESET_REG && ACPI_version >= 0x200)
 		return acpi_cb_port_reset_w;
-	else if (port == ACPI_DEBUG_IO && iolen >= 4)
-		return acpi_cb_port_debug_w;
 	else if (port == (ACPI_IO_BASE+0x18u) && iolen <= 2)
 		return INT10_EmuCallWrite;
 	else if ((port & (~3u)) == ACPI_PM_TMR_BLK) {
@@ -668,6 +667,15 @@ static IO_WriteHandler* acpi_cb_port_w(IO_CalloutObject &co,Bitu port,Bitu iolen
 	}
 
 	return NULL;
+}
+
+/* the debug ports have a callout of their own: with the other registers they are 48 ports, not a power of 2 */
+static IO_ReadHandler* acpi_debug_cb_port_r(IO_CalloutObject &/*co*/,Bitu /*port*/,Bitu /*iolen*/) {
+	return NULL;
+}
+
+static IO_WriteHandler* acpi_debug_cb_port_w(IO_CalloutObject &/*co*/,Bitu port,Bitu iolen) {
+	return (port == ACPI_DEBUG_IO && iolen >= 4) ? acpi_cb_port_debug_w : NULL;
 }
 
 bool MEM_map_ROM_physmem(Bitu start,Bitu end);
@@ -12390,6 +12398,10 @@ private:
             IO_FreeCallout(acpi_iocallout);
             acpi_iocallout = IO_Callout_t_none;
         }
+        if (acpi_debug_iocallout != IO_Callout_t_none) {
+            IO_FreeCallout(acpi_debug_iocallout);
+            acpi_debug_iocallout = IO_Callout_t_none;
+        }
 
         if (BOCHS_PORT_E9) {
             delete BOCHS_PORT_E9;
@@ -13310,7 +13322,9 @@ private:
 	if (ACPI_enabled) {
 		if (acpi_iocallout == IO_Callout_t_none)
 			acpi_iocallout = IO_AllocateCallout(IO_TYPE_MB);
-		if (acpi_iocallout == IO_Callout_t_none)
+		if (acpi_debug_iocallout == IO_Callout_t_none)
+			acpi_debug_iocallout = IO_AllocateCallout(IO_TYPE_MB);
+		if (acpi_iocallout == IO_Callout_t_none || acpi_debug_iocallout == IO_Callout_t_none)
 			E_Exit("Failed to get ACPI IO callout handle");
 
 		{
@@ -13318,6 +13332,11 @@ private:
 			if (obj == NULL) E_Exit("Failed to get ACPI IO callout");
 			ACPI_ChooseIOBase((unsigned int)static_cast<Section_prop *>(control->GetSection("dosbox"))->Get_hex("acpi iobase"));
 			obj->Install(ACPI_IO_BASE,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(0x20)),acpi_cb_port_r,acpi_cb_port_w);
+			IO_PutCallout(obj);
+
+			obj = IO_GetCallout(acpi_debug_iocallout);
+			if (obj == NULL) E_Exit("Failed to get ACPI IO callout");
+			obj->Install(ACPI_DEBUG_IO,IOMASK_Combine(IOMASK_FULL,IOMASK_Range(0x10)),acpi_debug_cb_port_r,acpi_debug_cb_port_w);
 			IO_PutCallout(obj);
 		}
 
@@ -15066,6 +15085,10 @@ public:
         if (acpi_iocallout != IO_Callout_t_none) {
             IO_FreeCallout(acpi_iocallout);
             acpi_iocallout = IO_Callout_t_none;
+        }
+        if (acpi_debug_iocallout != IO_Callout_t_none) {
+            IO_FreeCallout(acpi_debug_iocallout);
+            acpi_debug_iocallout = IO_Callout_t_none;
         }
 
         if (BOCHS_PORT_E9) {

@@ -53,7 +53,8 @@ Next version:
     location" and "acpi reserved size" work, they had no effect before.
     The interrupt can be 9, 10 or 11. With "acpi rsd ptr location=ebda"
     there is an Extended BIOS Data Area at the top of conventional
-    memory (INT 15h AH=C1h). The defaults are the same as before.
+    memory (INT 15h AH=C1h). The defaults are the same as before. The
+    debug port of the DSDT (I/O base + 20h) writes to the log.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not
