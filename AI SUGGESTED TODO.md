@@ -23,6 +23,8 @@ EMSTEST and so on) were small ad-hoc programs and are not in the repository.
   them is in master in any form (`git cherry` finds no equivalents).
 - To bring this document up to date after more work on `main-ai`, list the commits after
   `a0d427709` with `git log --no-merges a0d427709..main-ai` and describe those.
+- Of the later commits, only `ea7086c71`, `92c50319d`, `97e2b62a6` and `b2cadc43d` are described
+  so far (2026-12-28), in the last section, "Fixes for bugs that master has too".
 
 ## Provenance of the commits
 
@@ -70,6 +72,9 @@ subsections with prerequisites first.
 6. **Vulkan output and Vulkan 3dfx rendering.**
 7. **Metal output and Metal 3dfx rendering.**
 8. **KVM CPU core.**
+9. **Fixes for bugs that master has too (December 2026).** Drive Z: with a large `drivez` folder,
+   files beyond 4 GB on DVD images, and the byte order of the timer chip. They need nothing from
+   the other sections and are good candidates to do first.
 
 Dependencies between sections:
 - **3dfx work:**
@@ -4368,3 +4373,169 @@ exit counter (`in 040h 12345, out 3c9h ...`). Then unmap `kvm_run` and close the
 - A run-time CPU type change needs a new vCPU on newer kernels (subsection 5).
 - Windows 95 with `memsize=16` did not run its test program in 400 s under KVM (it did with 32 MB
   and on the dynamic core); probably a Windows dialog rather than the core, not investigated.
+
+## Fixes for bugs that master has too (December 2026)
+
+These four fixes were made on `main-ai`, but the bugs are in `master` as well. They were checked
+against `master` at `9f9a12ae5` on 2026-12-28: the tests below fail there, and pass with the
+changes described here (Linux, SDL 1 build; not built for Windows or macOS). They are independent
+of the rest of this document. Subsection 2 builds on subsection 1.
+
+### 1. Drive Z: `[autoexec]` does not run with many files in the `drivez` folder
+
+(ea7086c71, issue #6097)
+
+**What.** The file table of the virtual drive (`src/dos/drive_virtual.cpp`) grows as needed instead
+of ending at 500 entries, and the files of the host's `drivez` folder can't take the entries that
+the built-in files need.
+
+**Why.** The `[autoexec]` section runs as the virtual file `Z:\AUTOEXEC.BAT`, which is registered
+last. The files of the `drivez` folder come first. `VFILE_Register()` returns without a message when
+`vfpos` reaches `MAX_VFILES` (500), so with more than about 360 files in `drivez` the
+`AUTOEXEC.BAT` is missing, and with more files also INTRO and other built-in programs. DOSBox-X then
+starts with `Bad command or filename - "AUTOEXEC.BAT"`. Since `4e7761d39` the files in all levels of
+subfolders count too, so the limit is reached sooner. This explains the message in issue #6097, but
+nobody has confirmed yet that the reporters have a large `drivez` folder.
+
+**How.**
+1. Replace the fixed arrays `vfnames` and `vfsnames` with containers that grow. `VFILE_Block` keeps
+   pointers to the names, so the text of a name must not move when the container grows: allocate
+   each name separately. Index 0 stays the root folder.
+2. Raise the limit to 65535. It can't be higher, because the index of a folder goes into the 16-bit
+   directory ID of the DTA.
+3. Reserve entries for the built-in files (2000 on `main-ai`). In `drivezRegister()`
+   (`src/dos/drive_local.cpp`), stop before the reserved entries are reached, in the loop over the
+   files and in the loop over the subfolders, and log that files are missing.
+4. Log a message in `VFILE_Register()` when the table is full, instead of returning silently.
+5. The searches by name go through all entries, some of them with a loop inside a loop: the short
+   name generation (`VFILE_Generate_SFN()`), the search for the parent folder and the check for
+   duplicates in `VFILE_Register()`, and the folder search in `Virtual_Drive::FindFirst()`. With
+   thousands of files that makes the start slow. `main-ai` uses two hash tables, for long and for
+   short names, with the lower case name and the index of the parent folder as the key. If a name
+   is found more than once, the lowest index has to win, as before.
+6. Put the emptying of the table into one function, for `VFILE_Shutdown()` and
+   `Virtual_Drive::EmptyCache()`. It also has to clear the parent folder that `VFILE_Register()`
+   remembers from its last call (`last_normalized_dir`, `last_resolved_onpos`). These are static
+   variables inside the function now, so after a rescan they can name an index of the old table.
+7. `VFILE_Remove()` has to remove the names from the hash tables as well.
+
+**Testing.** Make a `drivez` folder with 600 small files in the working directory, and an
+`[autoexec]` section that writes a file to a mounted folder. Before the change the file is not
+written. After it, the file is there, `DIR Z:\SYSTEM\INTRO.COM` finds the program, and the last of
+the 600 files can be read, also after `RESCAN Z:`. Repeat with 20 files as a comparison.
+
+CHANGELOG: "Drive Z: is no longer limited to 500 files. With more than about 360 files in the
+"drivez" folder, AUTOEXEC.BAT was missing on drive Z:, so that DOSBox-X started with 'Bad command or
+filename - "AUTOEXEC.BAT"' and did not run the [autoexec] section. (Issue #6097)"
+
+### 2. Drive Z: the files of the `drivez` folder stay in memory after a rescan
+
+(92c50319d; do subsection 1 first)
+
+**What.** The memory with the contents of a `drivez` file is freed when its entry is removed.
+
+**Why.** `drivezRegister()` allocates memory for each file, reads the file into it and hands it to
+`VFILE_Register()`. Nothing frees it when the drive is emptied. The folder is therefore in memory
+twice after the start, and once more after each `RESCAN`.
+
+**How.**
+1. The entry of such a file has to own its data. The data of built-in files must not be freed,
+   because it is static or belongs to someone else. So `VFILE_Block` needs an owner that can be
+   empty, and `drivezRegister()` needs its own way to register a file whose data is handed over.
+2. A file can be open during a rescan; a running batch file on drive Z: is the usual case. The open
+   file (`Virtual_File`) has to share the ownership, so that the memory is freed only when the
+   entry is gone and the last handle is closed. A shared pointer with `free` as its deleter does
+   this. Freeing the memory in `EmptyCache()` directly would leave such a handle with a dangling
+   pointer.
+3. If registering fails (table full, name already there), the data has to be freed too. With a
+   shared pointer that happens by itself.
+
+**Testing.** Put some large files into `drivez`, run `RESCAN Z:` several times and watch the memory
+use of the process: it must not grow by the size of the folder each time. Run a batch file from
+drive Z: that calls `RESCAN Z:` and then has further commands: they must still run. A build with
+AddressSanitizer is useful here. (The memory use was not measured on `master`.)
+
+CHANGELOG: "The files of the "drivez" folder no longer stay in memory a second time after the start,
+and once more after each RESCAN."
+
+### 3. Mounted DVD images: wrong data from files beyond 4 GB, and wrong seeks with UDF
+
+(97e2b62a6)
+
+**What.** Two fixes in the class `isoFile` in `src/dos/drive_iso.cpp`, which reads files of a mounted
+CD or DVD image for DOSBox-X's own DOS.
+
+**Why.**
+- `isoFile` keeps its positions (`fileBegin`, `filePos`, `fileEnd`) as byte positions on the disc in
+  32 bits. `isoDrive::FileOpen()` calculates the beginning as the sector times 2048, which overflows
+  for a file that begins beyond 4 GB. Programs then get data from another place of the disc, without
+  an error. For a file that crosses the 4 GB position, `fileEnd` overflows, and reads return a wrong
+  length or nothing.
+- With UDF, `isoFile::Read()` sets `filePos` to the number of bytes that it has just read instead of
+  adding it. The next seek relative to the current position goes to the wrong place. This does not
+  need a large image. UDF is used with DOS version 7.10 or higher, or with `-o udf`.
+
+**How.**
+1. Store the first sector of the file, the position within the file, and the size of the file. None
+   of them needs more than 32 bits.
+2. Pass the sector from `FileOpen()` to the constructor, without the multiplication. The UDF branch
+   passes 0, as it does not use it.
+3. In `Read()`, limit the size with "size minus position" and not with "position plus count", which
+   can overflow for a file of almost 4 GB. Do it before the UDF branch, so that it holds for both.
+   The sector to read is the first sector plus the position divided by 2048.
+4. In the UDF branch of `Read()`, add the number of bytes read to the position.
+5. In `Seek()`, calculate with positions within the file. A position beyond the end, or before the
+   beginning (which wraps around to a large number), becomes the end of the file, as before. With
+   UDF, take the position that `UDFextent_seek()` returns.
+6. `GetSeekPos()` returns the position within the file.
+
+**Testing.** `src/tools/isotest/isobig.py` on `main-ai` makes an image with files before, across and
+beyond the first 4 GB, one of them with 4 GB - 1 bytes. It reads them in DOS with ISO 9660 and with
+UDF. The image has holes and needs only a few MB on the disk. On `master`, 378 of 634 results are
+wrong with ISO 9660 and 300 of 634 with UDF; after the change all are right. By hand: mount an image
+of a full DVD, copy a file from its end, and compare it with the original.
+
+CHANGELOG: "Mounted CD and DVD images: files beyond the first 4 GB of a DVD image had wrong data in
+DOS, without an error." and "Mounted CD and DVD images with UDF (DOS version 7.10 or higher, or -o
+udf): seeking relative to the current position in a file went to the wrong place after a read."
+
+### 4. Timer (PIT): bytes of the count in the wrong order after an interrupted read
+
+(b2cadc43d)
+
+**What.** In `src/hardware/timer.cpp`, a latch command (counter latch or read-back) makes the next
+reads start with the low byte, unless half of an already latched count is still to be read.
+
+**Why.** A counter in the mode "low byte, then high byte" returns the two bytes in turn. Suppose a
+program sends a latch command, and an interrupt handler or another thread reads the same counter
+before the program reads its two bytes. The program then reads one byte too many, of a count that is
+not latched, and `read_state` stays at "high byte next". The following latch commands did not change
+that, so the program got the bytes of all later counts in the wrong order, not only of the one that
+was disturbed. The clock of the HX DOS extender (`GetTickCount()` with more than one thread) was up to
+27 ms wrong because of it.
+
+**How.**
+1. Add a flag to `PIT_Block` that says that the count was latched by a command and is not read
+   completely yet.
+2. Use a new function for the latch commands in `write_p43()`: for the counter latch command and for
+   the three counters of the read-back command. If `read_state` is "high byte next" (0) and the flag
+   is not set, set `read_state` back to "low byte first" (3). Then set the flag and call
+   `counter_latch()` as before.
+3. Leave the other callers of `counter_latch()` alone, for example the one for reads without a latch
+   command.
+4. In `read_latch()`, clear the flag where the last byte of the count is read: after the high byte in
+   the low/high mode, and after the only byte in the two modes with one byte.
+5. If the flag is set and `read_state` is 0, the program is in the middle of reading a latched count.
+   The order must not start again there.
+6. Save states contain `PIT_Block` as it is in memory. On `main-ai` the flag is at the end of the
+   struct, in what was padding, so that the size stays the same and old save states still load.
+   Check the size of the struct before and after the change.
+
+**Testing.** `src/tools/pittest/pitlatch.c` on `main-ai` is a DOS program that shows the order of the
+bytes in 8 cases. On `master` 2 of them differ (normal and dynamic core), after the change none. Its
+expected results come from the data sheet and from another emulation of the chip; **it has not been
+run on a real PC yet**, which would be worth doing first. Also check programs that depend on the
+timer, for example the Doom II timedemo and games that play digitized sound through the PC speaker.
+
+CHANGELOG: "Timer (PIT): a program and an interrupt handler or thread that both read a counter no
+longer get the low and high byte of the count in the wrong order from then on."
