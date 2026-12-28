@@ -6182,7 +6182,9 @@ void DOSBOX_SetupConfigSections(void) {
                     "  piix4: Intel PIIX4 IDE (8086:7111), Ultra DMA mode 2 (33MB/s)\n"
                     "Operating systems with a driver for these load it and may use DMA (Windows 98 and later,\n"
                     "Windows NT, Linux). The \"pnp\" setting does not apply to these channels (the PCI function\n"
-                    "reports them, not ISA PnP). Not available in PC-98 mode.");
+                    "reports them, not ISA PnP). Not available in PC-98 mode.\n"
+                    "Windows 98 finds the controller as new hardware and may ask for its CD. DMA has to be turned on\n"
+                    "for the disk in the Device Manager. The disk is fastest together with \"hard disk instant mode\".");
         }
 
         Pint = secprop->Add_int("cd-rom spinup time",Property::Changeable::WhenIdle,0/*use IDE or CD-ROM default*/);
@@ -6224,7 +6226,8 @@ void DOSBOX_SetupConfigSections(void) {
                 "sectors have to turn past the heads at the \"hard drive data rate limit\" ([dos] section), and a\n"
                 "disk that was spun down (power management) has to spin up again. Like a real drive it reads ahead\n"
                 "and caches writes. BIOS disk access (INT 13h, PC-98 INT 1Bh) to the disk takes the same time as the\n"
-                "BIOS carrying it out with ATA commands on the same drive would, so both see the same drive state.");
+                "BIOS carrying it out with ATA commands on the same drive would, so both see the same drive state.\n"
+                "Windows 98 copies files much faster with it, most of all with DMA (see \"pci bus master\").");
 
         Pint = secprop->Add_int("hard disk rpm",Property::Changeable::WhenIdle,0/*default*/);
         if (i == 0) Pint->Set_help("Rotational speed of the emulated IDE hard disk. Set to 0 for the default (5400).");
