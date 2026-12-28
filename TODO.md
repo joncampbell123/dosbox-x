@@ -3268,9 +3268,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   on normal and dynamic_x86 with the error alone (checked headless); the
   user confirmed it with the delay build, which was not run headless.
   Open:
-  - [ ] MSCDEX/DOS-level reads (CDROM_Interface::ReadSectors) do not check
-    SectorHasBadEDC; DOS-based protections reading bad sectors through
-    MSCDEX still get the data.
+  - [x] MSCDEX: sectors that a program reads itself (INT 2Fh AX=1508h, READ
+    LONG) are checked with SectorHasBadEDC since 2026-12-27, with the error
+    codes of MSCDEX 2.23 (src/tools/mscdextest). In 31 raw images of games
+    only The Sims has bad sectors.
+  - [ ] DOS files with bad sectors still read without an error (isoFile::Read).
+    Real DOS calls INT 24h. Left so on purpose: changed images (translated
+    games) have files with the wrong EDC. Do it if a protection needs it.
   - [ ] MODE SELECT of the read error recovery page (01h) is only logged:
     the retry count and DCR/TB bits a program sets are not used.
   - [ ] C2 error information in READ CD is always "no errors"; a bad sector
