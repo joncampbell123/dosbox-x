@@ -394,10 +394,10 @@ src/tools/cputest.
 
 ## Weitek coprocessor (user, 2026-12-27)
 
-- [ ] Full emulation of the Weitek coprocessors (WTL 1167, 3167 "Abacus" for the 386, 4167 for the 486), based on the stub
-  that is there: option "weitek" ([dosbox], only with a 386 or 486 cputype), Weitek_PageHandler and Weitek_Init() in
-  src/cpu/cpu.cpp. It takes the 32 MB from C0000000h, writes each access to the log, ignores writes and reads all ones.
-  INT 11h sets bit 24 of EAX.
+- [x] Emulation of the Weitek 3167 "Abacus" (cputype=386) and 4167 (486): src/cpu/weitek.cpp, option "weitek" in [dosbox].
+  Weitek's 67TEST and 67DIAG (WeitekDisk.zip on geekdot.com) accept both chips on all cores and core=kvm, their Mandelbrot
+  and shading demos draw the same pictures as with the x87. Test program: WEITEK in src/tools/cputest. The notes about the
+  hardware:
   - How it works: the address of a memory access is the instruction, the data are an operand. As Open Watcom's
     disassembler decodes it (~/src/open-watcom-v2/bld/wdisasm: c/wcode.c, h/wcode.h): offset bits 10-14 operation, bit 15
     double precision, bits 2-6 destination register, bits 7-9 with bits 0-1 source register; register 0 is the data bus.
@@ -429,17 +429,22 @@ src/tools/cputest.
   - Accesses: an instruction with two registers works with any access, usually a byte (MOV [addr],AL), whose address has the
     source in bits 0-1. A misaligned dword is two accesses and so two instructions. REP MOVSD and REP STOSD go through
     the destination registers, also with arithmetic instructions.
-  - To find out: how WFSTRL is encoded and the revision levels, what a word or a byte as an operand from the bus does,
-    undefined condition code bits, how late the interrupt comes.
-  - Arithmetic: 32-bit and 64-bit only, not the 80-bit x87. The code of src/cpu/sse_fp.cpp may be usable.
+  - Found out with Weitek's programs, 67MACROS.EQU and the description of 86Box pull request 9035: WFSTRL is the store of the
+    context register with register 31, masked with FF00h (0200h: 4167 revision H1A, 0: 3167); WFMULN is (-a) * b, so a
+    zero gets the other sign, but WFNEG is 0 - a; FIX of a number that is too large sets the overflow and precision
+    flags; operation 3Fh is undefined only on the 4167; the macros load and store doubles with two single accesses.
   - Detection: INT 11h EAX bit 24 (present) and bit 23 (page tables of the EMS manager are right for it), perhaps
     port E4h bit 0 (~/decomp/decomp-doc/x86/interrupts/int11h.md). With paging or in virtual 8086 mode the
     program or the memory manager has to map C0000000h.
-  - Stub: Weitek_Init() runs once at the start, so a later change of cputype or of the option has no effect, and the
-    memory range is never released. No reset, no save state. Remove the log line for each access.
-  - Cores: all go through the page handler. With core=kvm each access leaves the guest, which will be slow; the dynamic
-    cores could call the emulation directly.
-  - Needed: programs that use the chip, and a test program in src/tools with results from a real one if possible.
+- [ ] Weitek, what is left:
+  - The WTL 1167 (no SUB, SQRT and MACD, another revision). No program is known that needs it.
+  - Timing: an instruction takes no more time than another memory access. The interrupt comes at once,
+    the real one some time later.
+  - Not known: what a word or a byte as an operand from the bus does (the other bits are zero here), and the undefined
+    condition code bits. No results from a real chip except those in Weitek's programs.
+  - Speed: all cores go through the page handler, about 60 to 90 ns for each access on a Zen 4. With core=kvm each
+    access leaves the guest and takes more than 2.5 microseconds. The dynamic cores could call the emulation directly.
+  - Try real programs that use the chip.
 
 ## Dynamic x86 core (core=dynamic_x86) speed
 
