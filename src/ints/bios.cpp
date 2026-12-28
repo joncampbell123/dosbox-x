@@ -3422,6 +3422,11 @@ static Bitu INT1A_Handler(void) {
                     }
                     break;
                 case 0x02: {    // find device
+                    if (reg_dx==0xffff) { // what an empty slot has
+                        reg_ah=0x83;    // bad vendor ID
+                        CALLBACK_SCF(true);
+                        break;
+                    }
                     Bitu devnr=0u;
                     Bitu count=0x100u;
                     uint32_t devicetag=((unsigned int)reg_cx<<16u)|reg_dx;
@@ -3519,6 +3524,7 @@ static Bitu INT1A_Handler(void) {
                 default:
                     LOG(LOG_BIOS,LOG_ERROR)("INT1A:PCI BIOS: unknown function %x (%x %x %x)",
                         reg_ax,reg_bx,reg_cx,reg_dx);
+                    reg_ah=0x81;    // function not supported
                     CALLBACK_SCF(true);
                     break;
             }
