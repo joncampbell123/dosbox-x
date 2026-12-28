@@ -265,6 +265,53 @@ static bool media_neon_arith(MediaNeon &p,const uint8_t op,const uint8_t imm,con
 	return true;
 }
 
+/* HADDPS, HSUBPS, ADDSUBPS and PD: ADDPS or SUBPS after a change of the operands. x + (-y) is the same as x - y for the
+ * numbers that are not left to the C++ code, also the sign of a zero */
+static bool media_neon_sse3(MediaNeon &p,const uint8_t op,const bool dbl) {
+	enum { A = 0,B = 1,T = 6 };
+	if (op == 0xD0) {
+		p.add(0x4f046400u | T);						// movi v.4s, #0x80, lsl #24
+		if (dbl) {
+			p.add(0x4f605400u | (T << 5) | T);			// shl v.2d, #32
+			p.add(0x0ea01c00u | (T << 16) | (T << 5) | T);		// mov v.8b: only the lower double
+		}
+		else p.add(0x6f600400u | (T << 5) | T);				// ushr v.2d, #32: the floats 0 and 2
+		p.add(NEON3(0x6e201c00,B,B,T));					// eor
+	}
+	else {
+		const uint32_t sz = dbl ? 0x00400000u : 0u;
+		p.add(NEON3(0x4e801800u | sz,T,A,B));				// uzp1: the even elements of v0, v1
+		p.add(NEON3(0x4e805800u | sz,B,A,B));				// uzp2: the odd ones
+		p.add(NEON_MOV(A,T));
+	}
+	return media_neon_arith(p,op == 0x7D ? 0x5C : 0x58,0,dbl ? MP_66 : MP_NONE);
+}
+
+/* ROUNDPS, ROUNDPD, ROUNDSS, ROUNDSD (0F 3A 08-0B), as round_int in sse_fp.cpp. Denormals, infinite numbers and zeros are
+ * as on x86, a NaN goes to the C++ code. No PE if bit 3 of the immediate is set */
+static bool media_neon_round(MediaNeon &p,const uint8_t op,const uint8_t imm) {
+	enum { B = 1,R = 2,BAD = 5 };
+	static const uint32_t frint[4] = { 0x4e218800,0x4e219800,0x4ea18800,0x4ea19800 };	// frintn, frintm, frintp, frintz v.4s
+	const uint32_t sz = (op & 1u) ? 0x00400000u : 0u;
+
+	if (op >= 0x0A) {
+		p.size = p.out = sz ? 8 : 4;
+		p.narrow = true;
+	}
+	else {
+		p.size = 16;
+		p.align = true;
+	}
+	p.result = R;
+	p.bad = BAD;
+	// bit 2: the rounding of MXCSR, only to nearest here. TRUNCATE: PE is masked and set, whatever MXCSR says about rounding
+	p.rounds = (imm & 4u) ? MediaNeon::NEAREST : (imm & 8u) ? MediaNeon::EXACT : MediaNeon::TRUNCATE;
+	p.add(frint[(imm & 4u) ? 0u : (imm & 3u)] | sz | (B << 5) | R);
+	p.add(NEON3(0x4e20e400u | sz,BAD,B,B));					// fcmeq
+	p.add(0x6e205800u | (BAD << 5) | BAD);					// mvn: a NaN
+	return true;
+}
+
 // v2 = the four floats in v1 as integers
 static void media_neon_floats_to_int(MediaNeon &p,const bool truncate) {
 	enum { B = 1,R = 2,BAD = 5,T = 6,U = 7 };
@@ -484,6 +531,8 @@ static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int 
 
 // What to do for this instruction. False: call the C++ code
 static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t imm,const unsigned int subop,const bool memory,const bool mmx) {
+	if (in.map == MEDIA_MAP_0F3A && in.prefix == MP_66 && in.op >= 0x08 && in.op <= 0x0B)
+		return CPU_HasSSE4() && media_neon_round(p,in.op,imm);
 	if (in.map != MEDIA_MAP_0F) return false;
 	const uint8_t op = in.op;
 	const unsigned int prefix = in.prefix;
@@ -599,6 +648,7 @@ static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t im
 	if (!CPU_HasSSE2()) return false;
 	if (op == 0x5A || op == 0x5B || op == 0xE6) return media_neon_convert(p,op,prefix);
 	if (none) return false;							// another instruction
+	if (op == 0x7C || op == 0x7D || op == 0xD0) return !f3 && CPU_HasSSE4() && media_neon_sse3(p,op,p66);
 	switch (op) {
 		case 0x6E:								// MOVD xmm, r/m32
 			if (!p66) return false;

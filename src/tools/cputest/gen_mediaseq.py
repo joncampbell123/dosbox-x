@@ -8,7 +8,8 @@ the ARMv8 back end of dynamic_rec translates (core_dynrec/dyn_media_neon.h).
 MEDIAFP (third argument "arith"): mostly SSE and SSE2 floating point arithmetic and conversions with ordinary numbers and some special ones
 (zeros, denormals, limits, infinities, NaN), with several values of MXCSR: PE set or not, rounding, flush to zero.
 MEDIARCP (third argument "rcp"): MEDIAFP with RCPPS, RSQRTPS and the SS forms. Real CPUs differ in their results.
-usage: gen_mediaseq.py OUTDIR [seed [moves|arith|rcp]]"""
+MEDIASS3 (third argument "sse3"): MEDIAFP with HADDPS, HSUBPS, ADDSUBPS, ROUNDPS and the PD, SS and SD forms: needs SSE4.1.
+usage: gen_mediaseq.py OUTDIR [seed [moves|arith|rcp|sse3]]"""
 import random, sys
 COUNT = 500
 rnd = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
@@ -126,12 +127,24 @@ def reciprocal(label):
     if rnd.random() < .5: return ['%s %s, %s' % (rnd.choice(['rcpps', 'rsqrtps']), a, rnd.choice([b, 'oword [buf+%d]' % rnd.randrange(0, 64, 16)]))]
     return ['%s %s, %s' % (rnd.choice(['rcpss', 'rsqrtss']), a, rnd.choice([b, 'dword [%sbuf+%d]' % (rnd.choice(['', 'fs:']), rnd.randrange(0, 64, 4))]))]
 
+def sse3(label):
+    d = rnd.random() < .5
+    x = lambda: 'xmm%d' % (rnd.randrange(4) + 4 * d)
+    m = lambda size: '%s [%sbuf+%d]' % ({4: 'dword', 8: 'qword', 16: 'oword'}[size], rnd.choice(['', 'fs:']), rnd.randrange(0, 64, size) + 64 * d)
+    size = rnd.choice([16, 8 if d else 4])
+    code = ['ldmxcsr [modes+%d]' % (4 * rnd.randrange(8))] if rnd.random() < .3 else []
+    if rnd.random() < .5: code += ['%s%s %s, %s' % (rnd.choice(['haddp', 'hsubp', 'addsubp']), 'sd'[d], x(), rnd.choice([x(), m(16)]))]
+    else: code += ['round%s%s %s, %s, %d' % ('p' if size == 16 else 's', 'sd'[d], x(), rnd.choice([x(), m(size)]), rnd.randrange(16))]
+    if rnd.random() < .5: code += ['stmxcsr [buf+%d]' % rnd.randrange(0, 128, 4)]
+    return code
+
 def arith(label):
     # floats are in xmm0-3 and the first half of buf, doubles in xmm4-7 and the second half
     d = rnd.random() < .5
     x = lambda: 'xmm%d' % (rnd.randrange(4) + 4 * d)
     m = lambda size: '[%sbuf+%d]' % (rnd.choice(['', '', 'fs:']), rnd.randrange(0, 64, size) + 64 * d)
     if RCP and rnd.random() < .4: return reciprocal(label)
+    if SSE3 and rnd.random() < .5: return sse3(label)
     if rnd.random() < .3: return convert(label)
     if rnd.random() < .15:
         # two numbers of the list with a new MXCSR: results near the smallest normal number, and the flags after it
@@ -157,13 +170,13 @@ def x87(label):
 
 MOVES = sys.argv[3:4] == ['moves']
 RCP = sys.argv[3:4] == ['rcp']
-ARITH = RCP or sys.argv[3:4] == ['arith']
-out = open(sys.argv[1] + ('/mediamov.asm' if MOVES else '/mediarcp.asm' if RCP else '/mediafp.asm' if ARITH else '/mediaseq.asm'), 'w')
+SSE3 = sys.argv[3:4] == ['sse3']
+ARITH = RCP or SSE3 or sys.argv[3:4] == ['arith']
+out = open(sys.argv[1] + ('/mediamov.asm' if MOVES else '/mediarcp.asm' if RCP else '/mediass3.asm' if SSE3 else '/mediafp.asm' if ARITH else '/mediaseq.asm'), 'w')
 P = lambda s: out.write(s + '\n')
 P('''; made by gen_mediaseq.py
 	org 100h
-	cpu p4
-	bits 16
+''' + ('' if SSE3 else '	cpu p4\n') + '''	bits 16
 	push cs
 	pop fs
 	mov eax, cr4
