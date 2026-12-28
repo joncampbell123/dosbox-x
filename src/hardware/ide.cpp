@@ -754,6 +754,9 @@ public:
     bool instant = false;               /* [ide] cd-rom instant mode */
     unsigned int max_speed = 8;         /* [ide] cd-rom max speed, in x (150KB/s) */
     unsigned int cur_speed = 8;         /* SET CD SPEED */
+    /* read error recovery page (MODE SELECT) */
+    uint8_t read_retries = 3;
+    bool no_ecc = false;                /* DCR: only the CIRC corrects and reports errors, not the EDC and ECC */
     double tray_time = 1500;
     Bitu head_lba = 0;                  /* position of the optical pickup */
     bool rb_valid = false;              /* read buffer: sectors read ahead after the last read */
@@ -915,7 +918,7 @@ bool IDE_CDROMInstantMode(char drv) {
  * ------------------------------------------------------------------------------------------ */
 
 #define IDE_CD_READ_BUFFER_SECTORS      64u     /* read buffer (128KB) */
-#define IDE_CD_READ_RETRIES             3u      /* Read Retry Count of the read error recovery page */
+#define IDE_CD_READ_RETRIES             3u      /* Read Retry Count of the read error recovery page, by default */
 #define IDE_CD_SEEK_MIN_MS              20.0
 #define IDE_CD_SEEK_FULL_MS             250.0
 #define IDE_CD_COMMAND_MS               1.0     /* command overhead */
@@ -940,6 +943,8 @@ void IDEATAPICDROMDevice::mech_init() {
     max_speed = controller->cd_max_speed > 0 ? (unsigned int)controller->cd_max_speed : 8u;
     if (max_speed > 72) max_speed = 72;
     cur_speed = max_speed;
+    read_retries = IDE_CD_READ_RETRIES;
+    no_ecc = false;
     tray_time = controller->cd_tray_time > 0 ? (double)controller->cd_tray_time : 1500.0;
     head_lba = 0;
     rb_valid = false;
@@ -963,7 +968,7 @@ double IDEATAPICDROMDevice::cd_access(Bitu lba,Bitu n,double t) {
      * then tries to read it once more per retry of the read error recovery page, each time
      * jumping back a track and waiting a revolution for the sector to come around, and gives up
      * (the command fails there). The read-ahead stops at the sector too. */
-    const long bad = (n != 0) ? atapi_first_bad_sector(getMSCDEXDrive(),lba,n) : -1;
+    const long bad = (n != 0 && !no_ecc) ? atapi_first_bad_sector(getMSCDEXDrive(),lba,n) : -1;
     if (bad >= 0) {
         const Bitu good = (Bitu)bad - lba;
         const double r = cd_radius((Bitu)bad);
@@ -978,7 +983,7 @@ double IDEATAPICDROMDevice::cd_access(Bitu lba,Bitu n,double t) {
             t += good * sector_ms;
         }
         const double rev_ms = 2.0 * 3.14159265358979 * (cur_speed <= 12 ? r : 58.0) / (1300.0 * cur_speed) * 1000.0;
-        t += (1u + IDE_CD_READ_RETRIES) * rev_ms + IDE_CD_READ_RETRIES * IDE_CD_SEEK_MIN_MS;
+        t += (1u + read_retries) * rev_ms + read_retries * IDE_CD_SEEK_MIN_MS;
         head_lba = (Bitu)bad + 1u;
         rb_valid = false;
         return t;
@@ -1563,7 +1568,9 @@ void IDEATAPICDROMDevice::mode_sense() {
 
     if (PAGE == 0x01 || PAGE == 0x3F) { /* Read error recovery MMC-3 Section 6.3.4 table 344 */
         unsigned char *p = page_begin(0x01,10);
-        if (PC != 1) p[1] = 3;          /* +3 Read Retry Count */
+        /* +2 TB, RC, PER, DTE (always 0) and DCR, +3 Read Retry Count; PC 1: which can be changed, 2: defaults */
+        p[0] = (PC == 1 || (PC == 0 && no_ecc)) ? 0x01 : 0x00;
+        p[1] = (PC == 1) ? 0xFF : ((PC == 2) ? IDE_CD_READ_RETRIES : read_retries);
     }
     if (PAGE == 0x0D || PAGE == 0x3F) { /* CD device parameters */
         unsigned char *p = page_begin(0x0D,6);
@@ -2049,7 +2056,7 @@ void IDEATAPICDROMDevice::on_atapi_busy_time() {
             {
                 CDROM_Interface *cdrom = getMSCDEXDrive();
                 /* a sector the drive cannot correct (bad EDC in the image) fails the read */
-                const long bad = atapi_first_bad_sector(cdrom,LBA,TransferLength);
+                const long bad = no_ecc ? -1 : atapi_first_bad_sector(cdrom,LBA,TransferLength);
                 if (bad >= 0) {
                     set_sense_read_error((Bitu)bad);
                     LOG(LOG_MISC,LOG_DEBUG)("ATAPI: READ of %lu sectors at %lu: uncorrectable sector %ld (bad EDC)",
@@ -2680,6 +2687,8 @@ void IDEATAPICDROMDevice::host_reset_complete() {
     IDEDevice::host_reset_complete();
     if (power_state == 4) power_state = 3; /* a reset wakes the drive from sleep */
     rmsn_enabled = rmsn_mc = rmsn_mcr = false; /* resets disable Media Status Notification */
+    read_retries = IDE_CD_READ_RETRIES;
+    no_ecc = false;
     dma_cmd = false;
 }
 
@@ -2698,7 +2707,8 @@ void IDEATAPICDROMDevice::on_mode_select_io_complete() {
 
     /* the mode parameter header (8 bytes for MODE SELECT(10), 4 bytes for (6)) is followed by
      * the block descriptors and the mode pages. Windows 95 seems to send all zeros in the
-     * header, so ignore it. Nothing in the mode pages is changeable, they are only logged. */
+     * header, so ignore it. Only the read error recovery page can be changed (see mode_sense()),
+     * the others are only logged. */
 
     scan = sector + (ten ? 8 : 4);
     if (controller->scsi != NULL) scan += ten ? (((unsigned int)sector[6] << 8u) + sector[7]) : sector[3]; /* block descriptors */
@@ -2714,6 +2724,11 @@ void IDEATAPICDROMDevice::on_mode_select_io_complete() {
         }
 
         LOG(LOG_MISC,LOG_DEBUG)("ATAPI MODE SELECT, PAGE 0x%02x len=%u",PAGE,LEN);
+        if ((PAGE & 0x3F) == 0x01 && LEN >= 2) {
+            no_ecc = (scan[0] & 0x01) != 0;
+            read_retries = scan[1];
+            LOG(LOG_MISC,LOG_DEBUG)("ATAPI: read error recovery 0x%02x, %u retries",scan[0],scan[1]);
+        }
         scan += LEN;
     }
 }
@@ -3680,7 +3695,10 @@ int IDEATAPICDROMDevice::read_cd_sector(Bitu lba,unsigned char *out) {
         return -1;
     }
 
-    if (cdrom->ReadSectorsHost(raw,true,(unsigned long)lba,1)) {
+    const bool bad = cdrom->SectorHasBadEDC((unsigned long)lba);
+
+    /* a bad sector of the image is in raw[] even if the function fails because of the intermediate field */
+    if (cdrom->ReadSectorsHost(raw,true,(unsigned long)lba,1) || (bad && no_ecc)) {
         if (mode == 0) kind = 1;
         else if (raw[15] == 2) {
             /* CD-ROM XA (Form 1/2) sectors have the sub-header twice */
@@ -3711,8 +3729,9 @@ int IDEATAPICDROMDevice::read_cd_sector(Bitu lba,unsigned char *out) {
     const uint8_t f = rcd_flags;
 
     /* user data or EDC/ECC of a sector the drive cannot correct: the read fails (the read error
-     * recovery page reports no DCR/TB, so the drive does not transfer the block anyway) */
-    if (kind != 1 && (f & 0x18) && cdrom->SectorHasBadEDC((unsigned long)lba)) {
+     * recovery page has no TB, so the drive does not transfer the block anyway). With DCR the
+     * drive does not look at the EDC. */
+    if (kind != 1 && (f & 0x18) && bad && !no_ecc) {
         set_sense_read_error(lba);
         LOG(LOG_MISC,LOG_DEBUG)("ATAPI: READ CD at %lu: uncorrectable sector (bad EDC)",(unsigned long)lba);
         return -1;
@@ -3751,7 +3770,8 @@ int IDEATAPICDROMDevice::read_cd_sector(Bitu lba,unsigned char *out) {
         }
     }
 
-    /* C2 error information: no errors (294 bytes), plus the block error byte and a pad byte */
+    /* C2 error information: no errors (294 bytes), plus the block error byte and a pad byte. An image
+     * does not have it, and a sector recorded with a wrong EDC is correct for the CIRC, where C2 belongs. */
     const unsigned int ef = (f >> 1) & 3u;
     if (ef == 1) { memset(w,0,294); w += 294; }
     else if (ef == 2) { memset(w,0,296); w += 296; }
@@ -4053,6 +4073,10 @@ static uint8_t atapi_media_status_bits(IDEATAPICDROMDevice *d) {
 }
 
 void IDEATAPICDROMDevice::atapi_cmd_completion() {
+    /* the error of an earlier command ends with the next one, or MODE SENSE, READ TOC and others would
+     * fail with it. (GET EVENT STATUS NOTIFICATION is polled by the system, maybe before REQUEST SENSE.) */
+    if (atapi_cmd[0] != 0x03 && atapi_cmd[0] != 0x4A) set_sense(0);
+
     /* LOAD/UNLOAD MEDIUM of a drive with one slot is START STOP UNIT with LoEj */
     if (atapi_cmd[0] == 0xA6) {
         if (atapi_cmd[8] != 0) {
@@ -6843,6 +6867,8 @@ void IDEATAPICDROMDevice::writecommand(uint8_t cmd) {
             break;
         case 0x08: /* DEVICE RESET */
             rmsn_enabled = rmsn_mc = rmsn_mcr = false;
+            read_retries = IDE_CD_READ_RETRIES;
+            no_ecc = false;
             status = 0x00;
             drivehead &= 0x10;
             count = 0x01;
@@ -10931,6 +10957,9 @@ public:
     bool loading() const { return i != NULL; }
     bool good() const { return i != NULL ? !i->fail() : !o->fail(); }
 
+    /* saving, or loading and the block does not end here */
+    bool more() { return i == NULL || (good() && i->peek() != std::istream::traits_type::eof()); }
+
     void raw(void *p,size_t len) {
         if (o != NULL) o->write((const char*)p,(std::streamsize)len);
         else i->read((char*)p,(std::streamsize)len);
@@ -11077,6 +11106,7 @@ void IDE_StateATAPI(IDEStateIO &s,IDEATAPICDROMDevice &d) {
     s.num(d.rmsn_enabled,d.rmsn_mc,d.rmsn_mcr,d.mwdma_sel,d.udma_sel,d.cur_speed);
     s.num(d.tray_open,d.tray_moving,d.locked,d.media_event,d.power_event,d.power_state,d.loading_mode,d.has_changed);
     s.num(d.head_lba,d.rb_valid,d.rb_first,d.rb_next,d.rb_limit,d.rb_time);
+    if (s.more()) s.num(d.read_retries,d.no_ecc); /* not in older states */
 }
 
 void IDE_StateController(IDEStateIO &s,IDEController &c) {

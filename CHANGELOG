@@ -26,6 +26,12 @@ Next version:
     codes of Microsoft's MSCDEX, and no undefined data.
   - [AI] MSCDEX: READ LONG PREFETCH wrote the sectors to the transfer
     address, which is 0 there, over the interrupt vector table.
+  - [AI] IDE CD-ROM: MODE SELECT of the read error recovery page works
+    for the retry count and DCR, which returns bad sectors of raw images
+    without an error.
+  - [AI] IDE CD-ROM: MODE SENSE, READ TOC and others no longer fail with
+    the error of an earlier command if the program did not ask for it
+    with REQUEST SENSE.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not
