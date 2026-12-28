@@ -1428,8 +1428,9 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
 - [x] HADDPS, HSUBPS, ADDSUBPS, ROUNDPS and the PD, SS and SD forms are NEON instructions too, 2026-12-27. M1: MOVAPS + HADDPS
   11.4 -> 1.6 ns, MOVAPS + ADDSUBPS 30.3 -> 1.7, ROUNDPS 67.2 -> 0.5, ROUNDSD 25.9 -> 0.5. Test: MEDIASS3 of cputest, the same
   on normal, dynamic_x86, dynamic_rec (x86-64 and M1), full and KVM.
-- [ ] ADDSUBPS and ROUNDPS in sse_fp.cpp are always software (addsub, round_int), slow on x86 hosts. h_arith with changed
-  signs would do the first, SSE2 has no instruction for the second.
+- [x] ADDSUBPS and ROUNDPS (and PD, SS, SD) in sse_fp.cpp use the host (h_addsub, h_round), 2026-12-27. SSE2 has no ROUNDPS:
+  |x| + 2^23 - 2^23, then 1 more or less for the other roundings. Zen 4, dynamic_x86: MOVAPS + ADDSUBPS 40.0 -> 13.2 ns,
+  ROUNDPS 75.6 -> 13.5, ROUNDPD 31.7 -> 12.8, ROUNDSS 26.7 -> 12.4. ssefptest and MEDIASS3 have them.
 - [ ] Not NEON yet: DPPS, DPPD. Programs that clear the exception flags of MXCSR often use the C++ code until the next inexact
   result.
 - [x] RCPPS, RCPSS, RSQRTPS and RSQRTSS in sse_fp.cpp are computed with the host too (h_rcp), 2026-12-27; f_rcp has the
