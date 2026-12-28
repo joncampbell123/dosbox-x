@@ -3310,9 +3310,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     found by their names (FindMdfParts, cdrom_image.cpp), and the volume descriptor decides whether .mdf is the first
     or the last if there is a .md0 too. No real split image was at hand. The two real MDS files here (FMP music disc,
     ~/emu/dostest/box) are version 2 with one data track.
-  - [ ] Files beyond 4 GB of a DVD image read wrong data in DOS: isoFile (drive_iso.cpp) has 32-bit file positions,
-    and EXTENT_LOCATION(de) * ISO_FRAMESIZE overflows. Found 2026-12-28 with a plain .iso, not a regression. Reading
-    sectors (IDE) is right.
+  - [x] Files beyond 4 GB of a DVD image had wrong data in DOS (32-bit positions on the disc in isoFile), and with UDF
+    the position in the file was wrong after a read, 2026-12-28. Test: src/tools/isotest.
   - [ ] READ(10) in the lead-out between two sessions fails with 3/11, READ
     CD with 5/21; what real drives return is not known.
   - [ ] CHD files made by chdman were not at hand, the test writes its own
