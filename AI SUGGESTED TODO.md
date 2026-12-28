@@ -4805,6 +4805,24 @@ AH=B1h).
   `src/tools/pcibios`. No program is known that has trouble with it.
 - Only the code of master was compared, it was not tried there.
 
+**PCI BIOS: the protected mode entry point crashes the guest** (92851398a,
+`PCI_PM_Handler()` in `src/hardware/pci_bus.cpp`, `INT1A_Handler()` in `src/ints/bios.cpp`).
+- Why: INT 1Ah AX=B101h returns the address of an entry point for 32-bit programs in EDI, as the PCI
+  BIOS 2.0c of Intel does. The handler behind it only writes to the log. Its callback is of the type
+  `CB_IRETD`, whose prefix makes it a 16-bit IRET in 32-bit code: it returns to a wrong address, and
+  the guest gets a triple fault.
+- How: put the functions of INT 1Ah AH=B1h into a function of their own that returns whether the
+  call failed, and use it for both. INT 1Ah sets the carry flag on the stack with `CALLBACK_SCF()`,
+  the entry point is reached with a far call and sets it in `reg_flags`. Its callback has to be of
+  the type `CB_RETF`, which is a 32-bit return in 32-bit code.
+- Add a setting to turn the entry point off, in case it causes problems: on `main-ai` it is
+  `pci bios protected mode entry point` in [dosbox], default true. If it is off, leave EDI as it is,
+  like later versions of the PCI BIOS.
+- Do not add a BIOS32 directory with it: Linux would use that instead of the direct access to the
+  PCI bus, which works.
+- Test: `src/tools/pcibios` on `main-ai` calls each function in both ways and compares. No program is
+  known that uses the entry point. Only the code of master was compared, it was not tried there.
+
 ### 5. Sound
 
 **Sound Blaster: sample rate after a DSP reset** (d1696efe2, issue #6839, `DSP_Reset()` in
