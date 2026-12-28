@@ -138,16 +138,18 @@ static struct {
 	bool		in_shadow = false;
 
 	/* KVM host time, nanoseconds: what going into the guest and out again costs, which is not
-	 * charged to the guest (see KVM_Overhead()): for port I/O, MMIO, callback (debug) and HLT
-	 * exits, and for each write queued in the coalesced MMIO ring, one instruction each or a
-	 * string instruction's (burst) */
+	 * charged to the guest (see KVM_Overhead()): for port I/O, MMIO, callback (debug), HLT and
+	 * interrupt window exits, and for each write queued in the coalesced MMIO ring, one
+	 * instruction each or a string instruction's (burst) */
 	struct Cost {
 		uint64_t	avg = 0,min = 0;
-	}		exit_cost[4];
+	}		exit_cost[5];
 	/* what a write queued in the coalesced MMIO ring costs at the most: an exit that KVM
 	 * handles itself (KVM_MeasureQueuedWrite()). KVM host time: nanoseconds. */
 	uint64_t	queued_write = 0;
 	uint64_t	last_exit_cost = 0;	/* the estimate for the last exit, 0 for a signal */
+	/* KVM_RUNs that ended on time, less those during which the host ran something else, see KVM_Run() */
+	unsigned int	on_time = 32;
 	/* requested IRQs that only the PIC masks hold back, and since when (see KVM_MaskedIRQBudget()) */
 	bool		pic_masks_queued = false;
 	uint64_t	apic_base = 0;		/* what the vCPU has in this MSR */
@@ -182,7 +184,7 @@ static struct {
 	pic_tickindex_t	check = 0,since = 0;
 	uint32_t	writes = 0,reads = 0;
 	uint32_t	voodoo = 0;	/* and to the Voodoo, both */
-	unsigned int	quiet = 0,quiet_max = 1; /* checks in a row with few accesses, and how many it takes to go back */
+	unsigned int	quiet = 0;	/* checks in a row with few accesses */
 
 	/* with auto-adjusted cycles, KVM's (nanoseconds) and the emulated core's (instructions),
 	 * swapped when switching */
@@ -201,12 +203,15 @@ static struct {
 static const uint64_t kvm_vga_window_ns = 20000000u;
 static const unsigned int kvm_vga_switch_percent = 40,kvm_vga_stay_percent = 25;
 static const pic_tickindex_t kvm_vga_period_ms = 50;
-/* KVM host time, nanoseconds: how far a KVM_RUN may run past the slice timer as guest time */
+/* KVM host time, nanoseconds: how far a KVM_RUN may run past the slice timer before the
+ * rest is taken for time the host ran something else (KVM_KeepUp(), KVM_CyclesFloor()) */
 static const uint64_t kvm_preempt_margin = 20000u;
 /* KVM host time, nanoseconds: see KVM_CyclesFloor() */
 static const uint64_t kvm_min_guest_ns = 200000u;
-/* how many such periods in a row without much use of the Voodoo it takes to go back, once it was used */
-static const unsigned int kvm_vga_voodoo_quiet = 4;
+/* how many such periods in a row without much use of video memory or the Voodoo it takes to go back.
+ * A game that draws 15 frames per second (Duke Nukem) has periods without any between two frames, and
+ * with one period it went back and forth twice a second and lost 8% of its frames. */
+static const unsigned int kvm_vga_quiet = 4;
 
 /* Guest physical memory as KVM memory slots (see KVM-TODO.md, step 8). A slot maps a run of
  * pages that are host memory to KVM (read-only for MEM_PAGE_READONLY); other pages have no slot,
@@ -1407,8 +1412,8 @@ static uint64_t KVM_Estimate(decltype(kvm.exit_cost[0]) &c,uint64_t sample,bool 
  * handles itself within KVM_RUN: a write instruction is an exit of its own, while a string
  * instruction's writes are queued by KVM's instruction emulator in one go, several times
  * cheaper each. Estimated for each kind of exit that comes back at once (port I/O, MMIO, which
- * KVM decodes and emulates and so costs more, a callback, HLT) from the KVM_RUNs that ended
- * with it and queued no writes. A queued write counts as what a write instruction's exit costs
+ * KVM decodes and emulates and so costs more, a callback, HLT, an interrupt window) from the
+ * KVM_RUNs that ended with it and queued no writes. A queued write counts as what a write instruction's exit costs
  * (measured once, see KVM_MeasureQueuedWrite()), so a string instruction's writes take all of
  * the KVM_RUN's time and the guest's other work is what is left. (Estimated from the KVM_RUNs
  * themselves, the cost of a queued write came out differently from run to run: the shortest
@@ -1426,6 +1431,7 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 			case KVM_EXIT_MMIO:	i = 1; break;
 			case KVM_EXIT_DEBUG:	i = 2; break;
 			case KVM_EXIT_HLT:	i = 3; break;
+			case KVM_EXIT_IRQ_WINDOW_OPEN:	i = 4; break;
 			/* an MMIO access that KVM failed to emulate costs about what an MMIO exit does */
 			case KVM_EXIT_INTERNAL_ERROR:
 				i = (kvm.run->internal.suberror == KVM_INTERNAL_ERROR_EMULATION) ? 1 : -1;
@@ -1447,12 +1453,12 @@ static uint64_t KVM_Overhead(int r,uint64_t elapsed,uint64_t max_ran) {
 	 * one took nothing off. A guest that exits all the time (polling 3DAh for the retrace, port
 	 * I/O) gets few guest nanoseconds per emulated millisecond at cycles=max, so 2 us were 50 us
 	 * of emulated time at once, most of a vertical retrace, and the guest missed it. So a short
-	 * KVM_RUN (a port I/O, MMIO or callback exit within a few exit costs) is charged at most
-	 * twice what such KVM_RUNs ran lately, plus 200 ns. The average follows the capped values,
+	 * KVM_RUN (a port I/O, MMIO, callback or interrupt window exit within a few exit costs) is
+	 * charged at most twice what such KVM_RUNs ran lately, plus 200 ns. The average follows the capped values,
 	 * so that a guest that does more between its exits gets there within a few dozen exits.
 	 * KVM host time: nanoseconds. */
 	uint64_t ran = std::min(elapsed - std::min(elapsed,overhead),max_ran);
-	if (i >= 0 && i <= 2 && kvm.last_exit_cost != 0 && elapsed < 4u * kvm.last_exit_cost) {
+	if (i >= 0 && i != 3 && kvm.last_exit_cost != 0 && elapsed < 4u * kvm.last_exit_cost) {
 		const uint64_t cap = 2u * kvm.exit_guest + 200u;
 		ran = std::min(ran,cap);
 		if (ran >= kvm.exit_guest) kvm.exit_guest += (ran - kvm.exit_guest) / 16u;
@@ -1722,7 +1728,6 @@ static void KVM_VGAStart(void) {
 	kvm_vga.reads = VGA_MemReadCount;
 	kvm_vga.voodoo = Voodoo_MemWriteCount + Voodoo_MemReadCount;
 	kvm_vga.quiet = 0;
-	kvm_vga.quiet_max = 1;
 	kvm_vga.stretches++;
 }
 
@@ -1803,12 +1808,11 @@ static Bits KVM_VGARun(void) {
 		uint64_t work = period;
 		if (CPU_CycleAutoAdjust && cost * 100u >= period)
 			work = std::min(period,cost + (uint64_t)((now - kvm_vga.check) * (double)CPU_CycleMax * 0.5));
-		/* a Glide program writes a frame's triangles at once and may then compute the next frame
-		 * for longer than a period: not back to KVM between two frames */
-		if (voodoo != 0) kvm_vga.quiet_max = kvm_vga_voodoo_quiet;
+		/* a program draws a frame at once (a Glide program its triangles) and may then compute the
+		 * next one or wait for longer than a period: not back to KVM between two frames */
 		if (cost * 100u < work * kvm_vga_stay_percent) kvm_vga.quiet++;
 		else kvm_vga.quiet = 0;
-		if (kvm_vga.quiet >= kvm_vga.quiet_max) {
+		if (kvm_vga.quiet >= kvm_vga_quiet) {
 			KVM_VGAEnd();
 		}
 		else {
@@ -2594,9 +2598,25 @@ static Bits KVM_Run(void) {
 			max_ran = std::min(elapsed,(kvm_timer.deadline > mark) ? (kvm_timer.deadline - mark) : (uint64_t)0);
 		/* The timer ends the guest's run at the budget, and the signal takes a few microseconds.
 		 * Much longer than that, and the host ran something else meanwhile (a loaded host takes
-		 * the CPU away for milliseconds), which is not the guest's time. KVM host time:
-		 * nanoseconds. */
-		max_ran = std::min(max_ran,budget + kvm_preempt_margin);
+		 * the CPU away for milliseconds), which is not the guest's time. Nor are the few
+		 * microseconds: at low cycle counts (20000: 20 us of guest time per emulated
+		 * millisecond) they were a millisecond or more, and the next timer interrupt came before
+		 * the guest had left the handler of the last one. A program that waits for one value of
+		 * its tick counter (Cosmo's Cosmic Adventure, measuring the CPU) missed it and hung. So
+		 * the budget at the most.
+		 * When the host ran something else, nobody knows how much of the budget the guest got: a
+		 * quarter then, so that it has most of its time left before the next timer interrupt. This
+		 * comes several times in a row, but no more often than KVM_RUNs end on time, or a host
+		 * whose timers are always that late would run the guest at a fraction of its speed.
+		 * KVM host time: nanoseconds. */
+		if (elapsed <= budget + kvm_preempt_margin) {
+			if (kvm.on_time < 32u) kvm.on_time++;
+		}
+		else if (kvm.on_time > 0) {
+			kvm.on_time--;
+			max_ran = std::min(max_ran,budget / 4u);
+		}
+		max_ran = std::min(max_ran,budget);
 		const uint64_t overhead = KVM_Overhead(r,elapsed,max_ran); /* KVM host time: nanoseconds */
 		const cpu_cycles_count_t charged = PIC_HostTimeAccount(overhead);
 		KVM_KeepUp(mark,std::min(elapsed,budget + kvm_preempt_margin),charged);
@@ -2804,12 +2824,12 @@ void KVM_CoreShutdown(void) {
 	CPU_RDTSCHook = NULL;
 	CPU_CyclesFloorHook = NULL;
 	if (kvm.runs != 0)
-		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms), %llu x87 exceptions without CR0.NE; state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, queued write)",
+		LOG_MSG("KVM: %llu KVM_RUN calls: %llu port I/O, %llu MMIO (and %llu queued writes), %llu callbacks, %llu guest INT3, %llu HLT, %llu interrupt windows, %llu slices ended, %llu instructions emulated, %llu times on the emulated core for video memory (%.0f ms), %llu x87 exceptions without CR0.NE; state put %llu times, fetched %llu times; exit cost %llu/%llu/%llu/%llu/%llu/%llu ns (I/O, MMIO, callback, HLT, interrupt window, queued write)",
 			(unsigned long long)kvm.runs,(unsigned long long)kvm.io,(unsigned long long)kvm.mmio,(unsigned long long)kvm.coalesced,(unsigned long long)kvm.callbacks,
 			(unsigned long long)kvm.int3,(unsigned long long)kvm.hlt,(unsigned long long)kvm.windows,(unsigned long long)kvm.slices,
 			(unsigned long long)kvm.emulated,(unsigned long long)kvm_vga.stretches,(double)kvm_vga.emulated_ms,(unsigned long long)kvm.x87s,(unsigned long long)kvm.puts,(unsigned long long)kvm.gets,
 			(unsigned long long)kvm.exit_cost[0].avg,(unsigned long long)kvm.exit_cost[1].avg,(unsigned long long)kvm.exit_cost[2].avg,
-			(unsigned long long)kvm.exit_cost[3].avg,(unsigned long long)kvm.queued_write);
+			(unsigned long long)kvm.exit_cost[3].avg,(unsigned long long)kvm.exit_cost[4].avg,(unsigned long long)kvm.queued_write);
 	if (kvm.io != 0) {
 		/* the busiest ports */
 		std::string busy;
