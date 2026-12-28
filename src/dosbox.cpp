@@ -3445,7 +3445,9 @@ void DOSBOX_SetupConfigSections(void) {
             "booted guest OS has paging enabled (see \"use dynamic core with paging on\").\n"
             "kvm runs guest code with hardware virtualization (Linux KVM). It is experimental and only in builds made with --enable-kvm.\n"
             "Windows 95/98 must be patched with patcher9x (https://github.com/JHRobotics/patcher9x) to run with the kvm setting: they have\n"
-            "bugs that show on modern host CPUs (a missing TLB flush, timing loops), and programs or Windows itself crash now and then without it.");
+            "bugs that show on modern host CPUs (a missing TLB flush, timing loops), and programs or Windows itself crash now and then without it.\n"
+            "Windows 95 without the patch stops with \"Windows protection error\" while it starts, unless cycles is low then: use\n"
+            "\"cycles=fixed 30000\" and set cycles to max once the desktop is there.");
     Pstring->SetBasic(true);
 
     Pstring = secprop->Add_string("callback int3 prefix",Property::Changeable::OnlyAtStart,"auto");
