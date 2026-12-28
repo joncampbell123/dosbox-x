@@ -1326,7 +1326,9 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   BSWAP, on other hosts with a jump and a call. The loop above needs 0.40 s with CMOVcc and 0.38 s with BSWAP on the M1,
   as with ADD. Tests: CMOVSEQ (random sequences), CMOV, PFERR.
 - [ ] Translate CMPXCHG and XADD. They need #UD with an older cputype, as in the normal core.
-- [ ] dynamic_x86 leaves CMOVcc and BSWAP to the normal core too: on a Zen 4 the loop needs 1.05 and 1.0 s, with ADD 0.16 s.
+- [x] dynamic_x86 translates them too (dyn_cmov_gvev, gen_cmov_word, gen_bswap): on a Zen 4 the loop needs 0.16 s, as with
+  ADD, before 1.1 s with CMOVcc and 1.0 s with BSWAP. The 32-bit back end uses a jump and MOV, for hosts older than the
+  Pentium Pro. Tests as above on 64-bit and 32-bit builds, and Linux 6.18 built for i686 boots and runs a test program.
 - [ ] Call the C++ code for MMX, 3DNow! and SSE from the translated code, as for the x87, so that the block goes on.
   Memory operands need the segment limit, alignment (#GP) and page fault checks, and CR0.TS, CR0.EM and CR4.OSFXSR have
   to be checked.
