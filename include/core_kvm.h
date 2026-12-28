@@ -47,10 +47,12 @@ bool KVM_IsCore(void);
 /* An NMI for the guest while its registers are in the vCPU, which delivers it. False: DOSBox-X has to do it */
 bool KVM_GiveNMI(void);
 
-/* Save states: the guest's time stamp counter, if the vCPU has it (false: CPU_RDTSC() does), and setting it, which
- * takes effect when the guest runs under KVM again */
+/* Save states: the guest's time stamp counter, if the vCPU has it (false: CPU_RDTSC() does), and setting it to
+ * what it was at the emulated time when. It goes on from there when the guest runs under KVM again */
 bool KVM_GetTSC(int64_t &tsc);
-void KVM_SetTSC(int64_t tsc);
+void KVM_SetTSC(int64_t tsc,double when);
+/* It stops until the guest runs again */
+void KVM_HoldTSC(void);
 #endif
 
 #endif

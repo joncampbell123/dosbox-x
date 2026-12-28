@@ -19,6 +19,7 @@
 #include "callback.h"
 #include "cpu.h"
 #include "cpu_state.h"
+#include "core_kvm.h"
 #ifdef WIN32
 #include "direct.h"
 #endif
@@ -494,6 +495,9 @@ static void nested_call_loaded(const bool at_prompt) {
 bool SaveState::save(size_t slot) { //throw (Error)
 	if (slot >= SLOT_COUNT*MAX_PAGE)  return false;
 	CPU_SyncState();
+#if C_KVM
+	KVM_HoldTSC(); /* the guest is not to see the time that saving takes */
+#endif
 	/* the program waits for a key in a DOS call: save it before the call */
 	const DOS_RestartInputCall restart;
 	saving_restart = restart.active;

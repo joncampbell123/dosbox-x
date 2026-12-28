@@ -23,3 +23,12 @@ Needs a DOSBox-X with the debugger and Open Watcom (`WATCOM`, default `~/src/ope
 
 core=kvm shows the problem best, since the guest spends most of its time in callbacks there: without the wait about half
 of the runs fail.
+
+# The time stamp counter across a save state
+
+    tscjump.py [--dosbox PATH] [--core CORE ...] [--memsize MB]
+
+`tscjump.asm` compares the time stamp counter with the BIOS timer while a state is saved, and after loading it in a new
+DOSBox-X. The guest must not see the time that this takes, which core=kvm has to take care of, since its counter is that of
+the host. Up to 250 ms are allowed for the stop in the debugger. The output goes to COM1, so this tests open COM ports too.
+Needs nasm, takes about 25 seconds.

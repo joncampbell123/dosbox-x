@@ -3394,7 +3394,8 @@ static const char * const savestate_devices[] = {
 	"AUX",
 	"EMMXXXX0", /* raiden needs this */
 	"CLOCK$",
-	"MVPROAS" /* the built-in Pro AudioSpectrum driver, pasdrv.cpp */
+	"MVPROAS", /* the built-in Pro AudioSpectrum driver, pasdrv.cpp */
+	"COM1", "COM2", "COM3", "COM4", "LPT2", "LPT3" /* no room for more: FEh and FFh have other meanings */
 };
 static const uint8_t savestate_device_count = (uint8_t)(sizeof(savestate_devices) / sizeof(savestate_devices[0]));
 static const uint8_t savestate_device_first = 0xf0;

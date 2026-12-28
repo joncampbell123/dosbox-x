@@ -101,6 +101,11 @@ static struct {
 	uint32_t	tlb_count = 0;		/* PAGING_ClearTLBCount when the registers were fetched */
 	bool		set_tsc = false;	/* the vCPU's TSC is to become the host's plus tsc_offset (KVM_SetTSC()) */
 	int64_t		tsc_offset = 0;
+	/* It does not count while a state is saved or loaded: it had tsc_value at the emulated time tsc_time, and
+	 * tsc_offset follows when the guest runs again (KVM_StartTSC()) */
+	bool		tsc_held = false;
+	int64_t		tsc_value = 0;
+	pic_tickindex_t	tsc_time = 0;
 
 	/* Coalesced MMIO: writes to the video memory window are queued in this ring instead of
 	 * each exiting, and applied when KVM_RUN returns (see KVM_FlushWrites()) */
@@ -1625,10 +1630,28 @@ static bool KVM_WriteTSC(void) {
 	return ioctl(kvm.vcpu,KVM_SET_MSRS,msrs) == 1;
 }
 
+/* what it is by the emulated time, which goes on in a HLT */
+static int64_t KVM_HeldTSC(void) {
+	static const int khz = ioctl(kvm.vcpu,KVM_GET_TSC_KHZ,0);
+	const pic_tickindex_t ms = PIC_FullIndex() - kvm.tsc_time;
+	return kvm.tsc_value + ((khz > 0 && ms > 0) ? (int64_t)(ms * (pic_tickindex_t)khz) : 0);
+}
+
+static void KVM_StartTSC(void) {
+	kvm.tsc_offset = KVM_HeldTSC() - (int64_t)__rdtsc();
+	kvm.tsc_held = false;
+	kvm.set_tsc = true;
+	if (kvm_vga.active || kvm.x87) kvm_vga.tsc_offset = kvm.tsc_offset;
+}
+
 bool KVM_GetTSC(int64_t &tsc) {
 	bool CPU_IsHLTed(void);
 	/* also while the guest is halted, which is another decoder */
 	if ((CPU_IsHLTed() ? cpu.hlt.old_decoder : cpudecoder) != &CPU_Core_KVM_Run || kvm.failed) return false;
+	if (kvm.tsc_held) {
+		tsc = KVM_HeldTSC();
+		return true;
+	}
 	if (kvm_vga.active || kvm.x87) {
 		tsc = (int64_t)__rdtsc() + kvm_vga.tsc_offset;
 		return true;
@@ -1640,10 +1663,15 @@ bool KVM_GetTSC(int64_t &tsc) {
 	return KVM_ReadTSC(tsc);
 }
 
-void KVM_SetTSC(int64_t tsc) {
-	kvm.tsc_offset = tsc - (int64_t)__rdtsc();
-	kvm.set_tsc = true;
-	if (kvm_vga.active || kvm.x87) kvm_vga.tsc_offset = kvm.tsc_offset;
+void KVM_SetTSC(int64_t tsc,double when) {
+	kvm.tsc_held = true;
+	kvm.tsc_value = tsc;
+	kvm.tsc_time = (pic_tickindex_t)when;
+}
+
+void KVM_HoldTSC(void) {
+	int64_t tsc;
+	if (KVM_GetTSC(tsc)) KVM_SetTSC(tsc,(double)PIC_FullIndex());
 }
 
 /* With auto-adjusted cycles, the cycles per millisecond are KVM host time (nanoseconds) under
@@ -2454,6 +2482,7 @@ static bool KVM_PutAPICBase(void) {
 }
 
 static Bits KVM_Run(void) {
+	if (kvm.tsc_held && !kvm.failed) KVM_StartTSC();
 #if C_DEBUG
 	/* Stopped in the debugger, or the debugger needs to see every instruction (heavy debugging
 	 * breakpoints, interrupt breakpoints, CPU logging): use the emulated core. This can change

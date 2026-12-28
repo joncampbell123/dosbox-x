@@ -7345,7 +7345,7 @@ void setBytes(std::istream& stream) override
     READ_POD( &psn, psn );
     rdtsc_pic_base = (pic_tickindex_t)tsc_time;
 #if C_KVM
-    KVM_SetTSC((int64_t)rdtsc_count_base);
+    KVM_SetTSC((int64_t)rdtsc_count_base,tsc_time);
 #endif
     p3psn.enabled = psn != 0;
 

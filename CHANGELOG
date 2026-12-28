@@ -11,6 +11,12 @@ Next version:
     ports now. Before, a guest that uses a serial port got no interrupts
     from it after loading its state in a new DOSBox-X, and lost most of
     its output.
+  - [AI] Save states: with core=kvm the time stamp counter no longer
+    jumps ahead by the time that saving and loading take, up to 2
+    seconds, which a guest such as Linux saw as a jump of its clock.
+  - [AI] Save states: a DOS program that has COM1 to COM4, LPT2 or LPT3
+    open as a file can go on using it after its state was loaded in a
+    new DOSBox-X.
   - [AI] IPX emulation works again after a booted guest system restarted
     the PC with a jump to the reset vector. The interrupt handler for
     its event service routines was missing then, so a program was not
