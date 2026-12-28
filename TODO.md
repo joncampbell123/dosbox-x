@@ -1813,9 +1813,12 @@ table) through memory. Branch prediction is not the problem.
     than 20 ms), so that its mixer ran dry. The cause was the PIT of the outer DOSBox-X: after a read that another thread
     interrupted, it returned the bytes of the count in the wrong order for good. src/tools/pittest.
   - [ ] Run src/tools/pittest/pitlatch.c on a real PC: its expected results come from the data sheet and Linux KVM.
-  - [ ] About every second run still has 20 or more jumps in the waveform a second, from the start to the end, though the
-    mixer does not run dry. The others are clean. Cause not known; perhaps SB16.DLL and the DMA use the same half of the
-    buffer.
+  - [x] Many runs still have about 20 jumps in the waveform a second, from the start to the end, though the mixer does not
+    run dry. Not DOSBox-X: HX's SB16.DLL writes one half of its 16 KB buffer (8192 bytes) at every interrupt without
+    checking that so much is free. Where it writes depends on how the sound starts: at 6080 while 200 plays is right, at
+    1600 while 8400 plays overwrites what is being played, and it stays so. The interrupts come every 46.4 ms, with one
+    write each. SDL blocks of 2048 or 4096 samples instead of 2940 do not help: 6 of 8 runs wrote to the half that plays.
+    Not tried: starting the sound in another way (waveOutPause(), then waveOutRestart() with both blocks queued).
   - [ ] At the exit the last block of sound repeats for up to a second.
 - [ ] HX-DOS, HX side (not DOSBox-X): in a waveOut test program a busy main
   thread halved how often WOM_DONE arrived (178 of 376 buffers in 8 s), and a
