@@ -23,8 +23,9 @@ EMSTEST and so on) were small ad-hoc programs and are not in the repository.
   them is in master in any form (`git cherry` finds no equivalents).
 - To bring this document up to date after more work on `main-ai`, list the commits after
   `a0d427709` with `git log --no-merges a0d427709..main-ai` and describe those.
-- Of the later commits, only `ea7086c71`, `92c50319d`, `97e2b62a6` and `b2cadc43d` are described
-  so far (2026-12-28), in the last section, "Fixes for bugs that master has too".
+- Of the later commits, only fixes for bugs that `master` has as well are described so far
+  (2026-12-28), in the last two sections. New features and the later work on the KVM core and the
+  dynamic cores are missing.
 
 ## Provenance of the commits
 
@@ -75,6 +76,9 @@ subsections with prerequisites first.
 9. **Fixes for bugs that master has too (December 2026).** Drive Z: with a large `drivez` folder,
    files beyond 4 GB on DVD images, and the byte order of the timer chip. They need nothing from
    the other sections and are good candidates to do first.
+10. **More fixes for bugs that master has too (October to December 2026).** Short descriptions of
+    about 40 fixes: exits and crashes, CPU, video, timer and keyboard, sound, CD-ROM, DOS, save
+    states and the build. They are independent of each other.
 
 Dependencies between sections:
 - **3dfx work:**
@@ -4539,3 +4543,411 @@ timer, for example the Doom II timedemo and games that play digitized sound thro
 
 CHANGELOG: "Timer (PIT): a program and an interrupt handler or thread that both read a counter no
 longer get the low and high byte of the count in the wrong order from then on."
+
+## More fixes for bugs that master has too (October to December 2026)
+
+A selection from the `main-ai` commits after `a0d427709`: bugs in code that `master` has as well.
+**How they were checked:** the code of `master` at `43e7ccbd5` was compared with each fix on
+2026-12-28, and it still has the old behaviour. Unlike the four fixes of the previous section,
+they were not built or run on `master`. "Seen with" and the tests are from `main-ai`. The fixes do
+not depend on each other unless the text says so. Test programs named with a path are on
+`main-ai`.
+
+Not covered: new features, the KVM core, and fixes that need code that only `main-ai` has.
+
+### 1. Crashes and exits caused by the guest
+
+**IRET to a descriptor that is not a code segment** (37510ab94, `CPU_IRET()` in
+`src/cpu/cpu.cpp`).
+- Why: DOSBox-X ends with "IRET:Illegal descriptor type". The CPU raises #GP with the selector.
+  Windows 95 does such an IRET while it shuts down, because the code selector of a 16-bit program
+  was freed already, and its fault handler deals with it.
+- How: in the default case of the switch over the descriptor type, raise #GP with the return
+  selector without its RPL bits as the error code, and return.
+- Test: shut down Windows 95 after running a 16-bit program.
+
+**IRET with the VM flag at CPL 1 to 3** (c47cac1fd, same function).
+- Why: DOSBox-X ends with "IRET from pmode to v86 with CPL!=0". Only at CPL 0 does the flag lead
+  to virtual 8086 mode. At other levels the CPU does an ordinary protected mode return and does
+  not load the flag. Seen with Gravis MEGA-EM 2.07, which still does not run after this fix alone.
+- How: remove the exit and let the code go on to the protected mode return. Check that the flag
+  masks used there leave VM out, as they do now.
+
+**INT 21h AH=53h** (part of 5f7ed396d, `src/dos/dos.cpp`).
+- Why: the call (translate a BIOS parameter block to a drive parameter block) ends DOSBox-X. SETUP
+  of Windows 1.01 uses it after formatting a floppy disk.
+- How: read the BPB at DS:SI (the fields of the boot sector from offset 0Bh) and fill in the DPB
+  at ES:BP. Use the layout that AH=32h has for the reported DOS version: from 4.0 on the number of
+  sectors per FAT is a word, and the fields after it move by one byte. A 16-bit sector count of 0
+  means that the 32-bit count is valid (DOS 4.0+). Calculate the first data sector, the highest
+  cluster number and the shift count. Leave the drive and unit number, the device header and the
+  link to the next DPB alone.
+
+**A picture height of 4 billion lines** (6b86e9851, `VGA_SetupDrawing()` in
+`src/hardware/vga_draw.cpp`).
+- Why: if the vertical blanking covers the whole picture, `vblank_skip` is larger than `vdend`,
+  and the subtraction wraps around. The table for the aspect ratio then uses up the memory of the
+  host.
+- How: before the subtraction, limit `vblank_skip` to `vdend` - 1 (0 if `vdend` is 0).
+
+**Exit while AUTOTYPE is typing** (ce5a9eada, `src/gui/sdl_mapper.cpp`).
+- Why: `MAPPER_Shutdown()` deletes the key events while the thread of AUTOTYPE can still press
+  one. The thread is stopped only in the destructor of a static object, which runs later. 6 of 6
+  exits during a fast sequence crashed.
+- How: stop the thread and wait for its end at the beginning of `MAPPER_Shutdown()`. Let the
+  thread wait on a condition variable instead of sleeping, so that the exit does not have to wait
+  up to 30 seconds. A key that is pressed has to be released before the thread ends.
+
+**Unmounting D: releases hard disk 3** (7dc6f7cc4, `src/dos/dos_programs.cpp`).
+- Why: `UnmountHelper()` releases `imageDiskList[i_drive]`, but from C: on the index of a drive
+  letter has nothing to do with the number of a BIOS hard disk. If another letter uses that disk,
+  the next access crashes. IMGMOUNT deletes an entry in the same way.
+- How: release the entry with the same index only for A: and B:, or if the user gave a number
+  instead of a letter. In IMGMOUNT, only for indexes below 2.
+- Test: mount hard disk images as drive number 3 and as another letter, unmount D:, and read from
+  the other letter.
+
+**Log files of gigabytes** (9a73c90a1, `default_handler()` in `src/cpu/callback.cpp`).
+- Why: a guest that is stuck in a loop through an interrupt vector that nobody has set writes a
+  line to the log at every pass: 1.2 GB in 50 seconds.
+- How: count the calls for each vector, log the first 8, and say in the eighth line that further
+  calls are not logged. The counter must not wrap around.
+
+### 2. CPU emulation
+
+**CMPXCHG sets only ZF** (921206306, `core_normal/prefix_0f.h`, `core_normal/prefix_66_0f.h`,
+`core_full/op.h`).
+- Why: the CPU sets CF, PF, AF, SF, ZF and OF as CMP of the accumulator with the destination does.
+  The dynamic_x86 core does that already for words and dwords.
+- How: set the lazy flags as CMP does, with the accumulator as the first and the destination as
+  the second operand. Do it after the write to memory, so that a page fault leaves the flags
+  unchanged, and before the accumulator is changed. CMPXCHG8B changes only ZF and is right.
+- Test: compare the flags with those of CMP for equal, less, greater and overflow, starting from
+  inverted flags. The write also has to happen when the values differ.
+
+**PF and OF depend on when they are read** (c2be3653f and a part of b0c3a46f6,
+`src/cpu/flags.cpp`).
+- Why: conditional jumps read the flags with `get_PF()` and `get_OF()`, PUSHF and interrupts with
+  `FillFlags()`, and the two differ. A condition gives another result if an interrupt comes in
+  between.
+- How:
+  1. `get_PF()`: PF is the parity of the low 8 bits of the result for every operand size. Now it
+     takes the parity of all 16 or 32 bits for ADD, SUB, AND, SHL and others.
+  2. `get_OF()` for SHL: the top bit of the result XOR CF, as `FillFlags()` has it.
+  3. `get_OF()` for SHR by 1: the top bit of the original value. The comparison with 80h (8000h,
+     80000000h) is "greater" now and has to be "greater or equal".
+- Test: for each instruction and many operands, compare each condition read directly with the same
+  condition after PUSHF and POPF.
+
+**Writes across a page boundary are done by half** (014efd161, `src/cpu/paging.cpp`,
+`src/hardware/memory.cpp`).
+- Why: a word or dword that crosses into another page is written byte by byte. If the second page
+  faults, the bytes in the first one are written already, and the instruction starts again with
+  half changed data. The CPU checks both pages first. The loader of Windows XP relocates DLLs with
+  ADD to memory, and copy-on-write pages got a part of the value twice: the first start stopped at
+  "Please wait...".
+- How: add a function that checks whether a write to an address would fault and raises (or for the
+  "checked" functions prepares) the same page fault, without writing. It uses the page tables as
+  the page handlers do, including 4 MB pages, and returns at once if the TLB has the page as
+  writable. Call it for both pages in the unaligned write functions before the first byte. In the
+  mode in which the page fault is handled recursively, check again after the handler has returned.
+- Test: at ring 0, ADD and MOV across a boundary into a read-only and into a not present page, on
+  all cores.
+
+**A block exit loses the carry of EIP** (e6a84abd4, `core_dyn_x86/decoder.h`,
+`core_dynrec/decoder_basic.h`, `core_dynrec/decoder_opcodes.h`).
+- Why: the code at the end of a block adds to EIP with the operand size of the last opcode
+  (`decode.big_op`). With a 66h prefix in 32-bit code that is 16 bits, and a carry over a 64 KB
+  boundary is lost. An interrupted REP string instruction then goes on 64 KB too low. Windows XP
+  stopped at some starts with 7Eh because of it.
+- How: use the size of the code segment (`cpu.code.big`) for an interrupted string instruction,
+  for the exits with trap and with an opcode for the normal core, for the EIP of an instruction
+  that can fault, and for a branch that is not taken. For a branch that is taken the operand size
+  counts: leave it.
+- Test: `src/tools/cputest/eipcarry.asm`.
+
+**Hint NOPs run their operand as code** (84c73614b, issue #6792, all cores).
+- Why: 0F 19 to 0F 1F (and 0F 18 before the Pentium III) skip only the opcode. The ModR/M byte,
+  SIB and displacement are then executed as instructions.
+- How: decode the operand with its full length, but do not access the memory and do not check the
+  segment limit. Below the Pentium Pro raise #UD, in dynamic_rec too. On the Pentium III all forms
+  of 0F 18 decode the operand and do nothing. The full core needs an entry for it in the 16-bit
+  and in the 32-bit table.
+- Test: 16-bit and 32-bit addressing, SIB, all displacement sizes, prefixes, addresses beyond the
+  limit.
+
+**MOV to segment register 6 or 7** (8ac523837, `core_dyn_x86/decoder.h`, opcode 8Eh).
+- Why and how: there are no such registers, and the CPU raises #UD. The decoder rejects only CS.
+  Treat every register above GS like CS. dynamic_rec: see 319ca4cf2 in subsection 8.
+
+**RDMSR and WRMSR** (5f6575e67, `CPU_RDMSR()`, `CPU_WRMSR()` and the opcodes in the cores).
+- Why: a failing instruction raises #UD, but the CPU raises #GP(0). Windows Server 2003 with
+  `cputype=pentium` stops at MSR 8Bh, which it writes and reads on every Intel CPU.
+- How: #UD only if the CPU has no MSRs ("enable msr" off). #GP(0) outside of ring 0 and for an MSR
+  that the CPU does not have; "ignore undefined msr" still applies to the latter. On a Pentium
+  ignore writes to 8Bh and return 0 for it. Return the time stamp counter for MSR 10h. Correct the
+  help text of "ignore undefined msr".
+
+**EDX after a CPU reset** (813b0b779, issue #6951, `src/cpu/cpu.cpp`, `src/hardware/memory.cpp`).
+- Why: from the 386 on, a reset leaves family, model and stepping in EDX. Programs use that to
+  identify a 386 or 486. DOSBox-X has ABCDh there.
+- How: move the values that CPUID leaf 1 returns in EAX into one function for all CPU types, with
+  0308h for the 386 and 0402h or 0422h (without FPU) for the 486 types without CPUID. Use it for
+  CPUID, for `On_Software_286_reset_vector()` and for `On_Software_CPU_Reset()`. Keep ABCDh below
+  the 386.
+
+**DS and ES swapped after a reset with shutdown code 09h** (b3b56a0b6,
+`On_Software_286_int15_block_move_return()` in `src/hardware/memory.cpp`).
+- Why: the AT BIOS pushes all registers, then ES, then DS. DS therefore has to be popped first.
+  The code has a FIXME for this order. OS/2 1.0 reads the wrong byte and leaves the keyboard
+  interrupt disabled.
+- How: swap the two pops. Windows 3.1 in standard mode with `cputype=286` still has to work.
+
+### 3. Video
+
+**MCGA: every line of 320x200 with 256 colours shows the first line** (3e08ab2eb, MCGA part of
+`VGA_SetupDrawing()`).
+- Why: `vga.draw.blocks` is not set for `M_VGA`, so it has the value of the last mode, and that is
+  0 after text mode.
+- How: set it so that the line length (4 times this value) is 320 bytes.
+
+**Port 3DAh bit 0** (a7fce17b6, `vga_read_p3da()` in `src/hardware/vga_misc.cpp`, `vga_draw.cpp`).
+- Why: on EGA and VGA the bit is the inverted display enable signal: it is set from the end of the
+  active display to the end of the line. DOSBox-X sets it only during the horizontal blanking. In
+  mode 0Dh that leaves a gap at the end of the line. Commander Keen 4 to 6 then miss the vertical
+  blanking and change the start address in the middle of the picture.
+- How: calculate `vga.draw.delay.hdend` for EGA and VGA as well (the other machines have it), and
+  set the bit whenever the time in the line is at or after it. The vertical part stays as it is.
+- Test: Commander Keen 4 with `machine=vgaonly`: the scrolling has to be steady. Check other
+  programs that wait for the horizontal retrace.
+
+**Black screen on MDA and Hercules with `-fastlaunch`** (ee9da89c8, `INT10_Startup()` in
+`src/ints/int10.cpp`).
+- Why: the start sets mode 3, which leaves the CRTC of a monochrome card without values.
+- How: use mode 7 for `MCH_HERC` and `MCH_MDA`, in both calls (`INT10_SetVideoMode()`,
+  `SetTrueVideoMode()`).
+
+**normal3x, normal4x and normal5x in 320 pixel wide modes** (d5a3565f6, `src/gui/render.cpp`,
+`vga_draw.cpp`).
+- Why: with doublescan, 320x200 comes as 320x400. That counts as low resolution only horizontally,
+  and the scaler that only doubles the width is used: 640x400 whatever scaler is selected.
+- How: if one of these scalers is selected, set up modes that are low resolution in both
+  directions as with `doublescan=false`. Set the mode up again if a change of the scaler changes
+  this. Leave 640x200 and modes with 400 real lines alone.
+
+### 4. Timer, keyboard, clock and ports
+
+**PIT: IRQ 0 comes too late after a control word** (4f2af90e3, `write_p43()` in
+`src/hardware/timer.cpp`).
+- Why: OUT takes the first state of the new mode as soon as the control word is written. The code
+  reads OUT before it sets `new_mode`, so OUT is calculated from the old count with the new mode,
+  and the edge can move to the write of the count. The music of Corncob 3D 3.42 and the game then
+  wait 3 minutes.
+- How: set `new_mode` before the output is read for IRQ 0.
+
+**Keyboard: a key replaces an answer of the controller** (93a6b94fc, `src/hardware/keyboard.cpp`).
+- Why: port 60h holds one byte, but a waiting scan code is put over an answer that the guest has
+  not read yet. Windows 2000 and XP then take a key pressed during the start for the command byte,
+  write it back, and keyboard and PS/2 mouse stay dead.
+- How:
+  1. Remember whether the unread byte in port 60h is an answer. While it is, do not transfer
+     anything over it. An answer may still replace an unread scan code, because programs that poll
+     expect it. Leave the PCjr as it is.
+  2. Continue with the next byte when port 60h is read, also if only answers are waiting.
+  3. Send the answers also if the mouse port is disabled. Now they stay in the buffer until it is
+     full. Check the length of the buffer for "full", not the read position.
+  4. After a keyboard reset send only AAh. The 00h after it belongs to the mouse.
+  5. If the command byte enables IRQ 1 or 12 while a byte is waiting, raise that interrupt.
+- Test: press keys all the time while Windows 2000 or XP starts. `src/tools/kbdtest`.
+
+**Keyboard controller command D3h** (2d2a7e4bb, `write_p60()`).
+- Why: after its data byte the command stays active. The next bytes for the keyboard come back as
+  mouse data.
+- How: set the command back to `CMD_NONE` in the case of `CMD_WRITEAUXOUT`, as the others do.
+
+**RTC: too many periodic interrupts** (fbe1b7bfd, `cmos_timerevent()` in `src/hardware/cmos.cpp`).
+- Why: the time to the next event is calculated from the time now, but `PIC_AddEvent()` counts
+  from the time that the current event was meant for. After a late event the next one is too
+  early, and an extra one follows.
+- How: use the time that the event was meant for, and schedule the next one after exactly one
+  period. `PIC_GetCurrentEventTime()` returns that time. Check periodic rates that are not 1024 Hz
+  as well.
+
+**INT 1Ah: Windows 98 starts with the clock an hour fast** (d39c72b65, `src/ints/bios.cpp`).
+- Why: `InitRtc()` sets the daylight saving bit (bit 0) of RTC register B. AH=02h returns it in
+  DL, and IO.SYS of Windows 98 adds an hour then.
+- How: do not set the bit. Two more errors are next to it: the mask in `InitRtc()` keeps bit 2
+  (binary mode) although the comment says that it is cleared, and AH=03h takes the daylight saving
+  bit from DH (the seconds) instead of DL.
+
+**INT 17h AH=01h waits in host time** (99c5f7add, `RunIdleTime()` in
+`src/hardware/parport/parport.cpp`).
+- Why: the half second is waited in a loop on the clock of the host. In turbo mode that is up to
+  19 seconds for the guest. Windows 95 and 98 do this at every start.
+- How: wait for the emulated time (`PIC_FullIndex()`) with interrupts running. Keep the host time
+  for devices outside of the emulation (`reallpt`, external programs).
+
+**32-bit builds: I/O delays become negative** (6f527332c, `IO_USEC_read_delay()` and
+`IO_USEC_write_delay()` in `src/hardware/iohandler.cpp`, the same for video memory in
+`src/hardware/vga_memory.cpp`).
+- Why: cycles times nanoseconds times 3 is calculated in 32 bits and overflows above about 700000
+  cycles. A port write then gives the guest cycles instead of taking them, and games run too fast.
+- How: calculate the four products in 64 bits.
+
+### 5. Sound
+
+**Sound Blaster: sample rate after a DSP reset** (d1696efe2, issue #6839, `DSP_Reset()` in
+`src/hardware/sblaster.cpp`).
+- Why: the reset sets 22050 Hz, but leaves `timeconst` at 0. The old playback commands use that
+  and play at 3906 Hz if the program has not sent command 40h. Blood on the Floor (1997) does not
+  find the card.
+- How: set `timeconst` to 211 (22.2 kHz). The other field, `time_constant`, is not used anywhere.
+
+**CS4231 (Gravis Ultrasound MAX, Windows Sound System)** (c3f1c4460, 7a81f2467, 80cb242ac,
+`src/hardware/cs4231.cpp`).
+- `AuxVol()`: bits 4-0 of the AUX registers are a gain: 00h is +12 dB, 08h is 0 dB, 1Fh is -34.5
+  dB. The code takes them as attenuation and converts dB as power (divided by 10) instead of
+  amplitude (divided by 20). The GF1 of a GUS MAX is much too quiet because of it.
+- `Reset()`: the four AUX registers have to start with 88h (muted, 0 dB) and not 80h.
+- `ReadDmaByte()`: do not read from a masked DMA channel, treat it as no data. Now each sample
+  writes a warning to the log.
+- The first two belong together.
+
+### 6. CD-ROM and disk images
+
+**Size of discs with more than 2.35 GB** (09843de24, `struct SMSF` in `src/dos/cdrom.h`).
+- Why: the minutes have 8 bits, but sector numbers are calculated from them. From 256 minutes on,
+  the size of a DVD wraps around. Windows Vista Setup says that `install.wim` is missing or
+  damaged.
+- How: make the field 16 bits wide. Check the code that copies it to a guest: there it stays one
+  byte.
+
+**CHD images** (472025bdf, `src/dos/cdrom_image.cpp`, `cdrom.h`).
+- Why: every sector takes 2448 bytes in the file, but 2048 to 2352 of them are used.
+  `LoadChdFile()` sets the sector size to 2448 for all tracks, which leads to several errors:
+  - With a 2048-byte data track, all reads are 16 bytes too early (`skip_sync`): audio tracks
+    click.
+  - Tracks are padded to a multiple of 4 sectors in the file. That is not skipped, so later tracks
+    are read up to 3 sectors off for each track before them.
+  - A pregap that is not in the file (PGTYPE without a leading V) is taken from the track.
+  - The play position is calculated with 2448 bytes for each sector and is 4% slow.
+  - `ReadSector()` refuses raw reads of all sectors with 2448 bytes.
+- How: keep the distance between two sectors apart from the number of bytes that are stored.
+  Calculate the offset of the user data from the stored size: 16 for 2352 bytes (24 in mode 2), 8
+  for 2336, else 0. That also makes CUE sheets with MODE2/2336 work, whose sectors begin with the
+  sub-header. Remove `skip_sync`. Audio in a CHD is big endian: swap it for raw reads too.
+- Test: `src/tools/atapitest/cdtrack.py`, or compare a CHD with the CUE image that it was made
+  from.
+
+**MSCDEX: READ LONG PREFETCH overwrites the interrupt vectors** (part of b9d3f4fe6, request 82h in
+`MSCDEX_Interrupt_Handler()`, `src/dos/dos_mscdex.cpp`).
+- Why: the command is a hint for the drive. Its transfer address is 0, but the sectors are written
+  there.
+- How: do nothing for 82h. Also return an error (0Bh, read fault) for READ LONG (80h) if the read
+  fails: the result is not looked at now.
+
+**INT 13h AH=15h for 360K drives** (part of 5f7ed396d, `src/ints/bios_int13.cpp`).
+- Why: a 360K drive has no disk change line, but the call reports one. SETUP of Windows 1.01 then
+  takes every drive for a 1.2M drive and formats 360K disks wrongly.
+- How: report a change line only for drives of 1.2M and more and for 720K (BIOS drive type 2 or
+  higher).
+
+**VFD images with another format on track 0** (74e160b0a, `src/ints/imagedisk_vfd.cpp`).
+- Why: 2HD disks of N88-BASIC have sectors of 128 bytes on track 0 and 256 bytes elsewhere, so the
+  geometry is not found.
+- How: if the sector size of track 0 differs, look at track 1 for the number of sectors and heads.
+  If the format is not in the list of geometries, take the geometry from the sector table of the
+  image.
+
+### 7. DOS, IPX, save states, debugger and build
+
+**DOS: date but no time for a file extended with an FCB** (f4c83497c, `DOS_FCBIncreaseSize()`).
+- Why and how: hours, minutes and seconds are calculated but not used. Pack them into the time, as
+  `DOS_FCBWrite()` does.
+
+**PC-98: DATE and TIME have no effect** (cb58cb338, `DOS_SetSystemDate()`, `DOS_SetSystemTime()`).
+- Why: both have a TODO for PC-98. TIME /H also writes to the tick counter of the IBM PC, which is
+  something else on PC-98.
+- How: set the calendar with INT 1Ch AH=01h. It takes date and time together as 6 bytes in BCD at
+  ES:BX (year, month in the upper and day of the week in the lower half, day, hour, minute,
+  second), so read the other half first. `master` has no AH=01h in `INT1C_PC98_Handler()`, so add
+  it first (daa8c5ea7): keep the difference from the clock of the host, and use it in AH=00h.
+
+**PC-98: BOOT reports hard disks that do not exist** (e83eaf993, `src/dos/dos_programs.cpp`).
+- Why: bits 8 to 11 of the word at 055Ch are the hard disks. BOOT sets them for floppy drives, and
+  some games on boot disks then wait for a hard disk.
+- How: set only the bits for the 1MB (0-3) and the 640KB (4-7) drives.
+
+**IPX does not receive in PC-98 mode** (d56548df4, `src/hardware/ipx.cpp`).
+- Why: the event routines run from IRQ 11 with the vector (73h) and the interrupt controller ports
+  of the IBM PC. On PC-98 the ports and vectors differ, and IRQ 11 belongs to the floppy
+  controller.
+- How: use IRQ 14 (INT 16h) on PC-98, with the ports 08h and 00h for the end of interrupt, first
+  for the IRQ and then for the cascade (IRQ 7). The interval marker (function 8) must not read
+  0040:006C there; count from the emulated time at 18.2 Hz.
+
+**Save states: Windows crashes in a new session** (730fb4591, `src/cpu/cpu.cpp`).
+- Why: CR4, the three SYSENTER MSRs and the base of the time stamp counter are not saved, and
+  CR0.WP is not given to the paging code after loading. Windows XP stops with 7Fh.
+- How: save them in a new component that may be missing, so that old states still load. `master`
+  has no way yet to mark a component as optional; without one, old states would be refused. Call
+  `PAGING_SetWP()` after loading CR0.
+
+**Save states: memory of the Gravis Ultrasound** (15e87badc, `src/hardware/gus.cpp`).
+- Why: `myGUS` is saved as raw bytes, but the memory of the card is only a pointer in it. The
+  memory is not saved, and loading in another process sets the pointer to a wrong address.
+- How: keep the pointer and the size of the current session when the struct is loaded. Save the
+  memory as its own record at the end, with a tag and the size, so that states without it still
+  load.
+
+**Save states: crash with devices as open files** (d8f9e1743, `POD_Save_DOS_Files()` and
+`POD_Load_DOS_Files()`).
+- Why: the state says only that a file handle is a device, not which one. If nothing is open there
+  while loading, the code uses a null pointer, for example with a Windows 3.1 session loaded at
+  the DOS prompt. It also stops at the first device that is open where the state has a file. The
+  rest is then read from the wrong place.
+- How: save which device it is (NUL, CON, LPT1, PRN, AUX, EMMXXXX0) and open it again while
+  loading. Skip the entry with a warning in states that do not tell. Do not leave the loop at a
+  device.
+
+**Debugger: DOSBox-X hangs on exit** (9d707a392, `src/debug/debug.cpp`, `src/shell/shell.cpp`).
+- Why: on exit the shell closes its files. For a file that was written to, that reads the date
+  with INT 21h. If the machine is stopped in the debugger, the call never returns.
+- How: during the cleanup let the machine run in the normal loop, and ignore breakpoints and the
+  debugger key. If DOSBox-X only restarts, put the state of the debugger back afterwards.
+
+**32-bit x86 Linux builds are slow** (016cff246, `configure.ac`).
+- Why: many compilers make position independent executables by default. 32-bit x86 has no
+  addressing relative to EIP, and the Doom timedemo took 70% more CPU time with
+  `core=dynamic_rec`.
+- How: for this target add `-fno-pie` for the compiler and `-no-pie` for the linker, if a test
+  program links with them. Do not do it if the user's flags ask for PIE. Offer `--enable-pie`.
+
+### 8. Fixes without an AI line in the commit
+
+These commits are not marked as AI-written, and `master` does not have them. They may not need a
+new implementation; that is for the maintainers to judge. The first five are fixes for GitHub
+issues that were committed to `main-ai` by the maintainer.
+
+| Commit | Author | What it fixes |
+|---|---|---|
+| 2e8be4f27 | Jonathan Campbell | IDIV of the most negative number by -1 crashed DOSBox-X (#6793) |
+| 86ed71cc1 | Jonathan Campbell | Dynamic cores: memory leak at each reset of the code cache (#6794) |
+| 7780b7abd | Jonathan Campbell | A write to the second copy of the BIOS ROM ended DOSBox-X (#6795) |
+| 55a4b223e | Jonathan Campbell | Page faults with 4 MB pages: missing access check, exit (#6796) |
+| 319ca4cf2 | Jonathan Campbell | dynamic_rec: MOV to CS and to segment registers 6 and 7 (#6797) |
+| bc655f23e | Matt D. | dynamic_x86: POP changed its register before a page fault |
+| 4458a606d | Marcos Hernandez | dynamic_x86: larger memory leak at a reset of the code cache |
+| 0881fe50a, 48145d7d0, 35243210c | Marcos Hernandez | Dynamic cores: exit with "CacheBlock overrun", table overflow |
+| a77aff740, 396ed8482 | Marcos Hernandez | dynamic_rec on 32-bit ARM: does not compile, wrong jump |
+| ca6d6dc54, 22e20a6ee, 61ec981e0 | Marcos Hernandez | CD audio: volume four times too high, swapped channels, buffer overflow |
+| 91852c22d, a2e77dc66, e1b33a695 | Marcos Hernandez | Buffer overflows with long file names and long mount paths |
+| af477daba, 1513056dd, 5b7f7784c | Marcos Hernandez | Buffer overflows in the folder check and in ATTRIB |
+| 91d917431 | Marcos Hernandez | FAT drives: file name copied without its end |
+| 2aee89f5b | Marcos Hernandez | DOS: endless loop after a division by zero in a program |
+| fb48f1bce, 23cb35680, 68e057956 | Marcos Hernandez | Debugger: memory breakpoints with wrong or missing values |
+| f16f945e6 | Matt D. | DOS: directory searches kept their copy of the folder |
+| 7fa905f0b | Ted Bullock | Interrupts were blocked while an NMI is handled |
+
+`37d2b3662` (S3 graphics engine, issue #5869) has no AI line, but its text says that ChatGPT
+suggested the changes. It is not listed for that reason.
