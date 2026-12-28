@@ -389,15 +389,11 @@ bool drive_mountimg_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * con
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        const char *e = s; while (isdigit(*e)) e++; if (*e == 'm' || *e == 's') e++;
-        const std::string opts = std::string(s,(size_t)(e-s));
-
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
         GFX_ReleaseMouse();
-        MenuBrowseImageFile(-1, false, false, false, "ide", opts);
+        MenuBrowseImageFile(-1, false, false, false, place->spec, place->opts);
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
 
@@ -428,15 +424,11 @@ bool drive_mountimgs_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * co
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        const char *e = s; while (isdigit(*e)) e++; if (*e == 'm' || *e == 's') e++;
-        const std::string opts = std::string(s,(size_t)(e-s));
-
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
         GFX_ReleaseMouse();
-        MenuBrowseImageFile(-1, false, false, true, "ide", opts);
+        MenuBrowseImageFile(-1, false, false, true, place->spec, place->opts);
         MAPPER_ReleaseAllKeys();
         GFX_LosingFocus();
 
@@ -544,8 +536,6 @@ bool drive_saveimg_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * cons
     return true;
 }
 
-bool IDE_CDROM_Eject(int index,bool slave);
-
 bool drive_unmount_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const menuitem) {
     (void)menu;//UNUSED
     (void)menuitem;//UNUSED
@@ -557,21 +547,8 @@ bool drive_unmount_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * cons
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        int idx = (int)strtoul(s,(char**)(&s),10) - 1;
-        bool ms = false;
-
-        if (*s == 'm') {
-                ms = false;
-                s++;
-        }
-        else if (*s == 's') {
-                ms = true;
-                s++;
-        }
-
-        IDE_CDROM_Eject(idx,ms);
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
+        IDE_CDROM_RemoveDisc((signed char)place->index,place->slave);
         return true;
     }
     else {
@@ -596,21 +573,8 @@ bool drive_swap_menu_callback(DOSBoxMenu * const menu,DOSBoxMenu::item * const m
         drive = mname[6] - 'A';
         if (drive < 0 || drive >= DOS_DRIVES) return false;
     }
-    else if (!strncmp(mname,"IDEDrive",8)) { /* IDEDrive1m for example */
-        const char *s = mname + 8;
-        int idx = (int)strtoul(s,(char**)(&s),10) - 1;
-        bool ms = false;
-
-        if (*s == 'm') {
-                ms = false;
-                s++;
-        }
-        else if (*s == 's') {
-                ms = true;
-                s++;
-        }
-
-        IDE_ATAPI_MediaChangeNotify(idx,ms,!dos_kernel_disabled);
+    else if (const IDEMenuPlace *place = IDE_MenuPlaceOf(mname)) { /* IDEDrive1m, SCSIDrive3 for example */
+        IDE_ATAPI_MediaChangeNotify((signed char)place->index,place->slave,!dos_kernel_disabled);
         return true;
     }
     else {
@@ -3876,29 +3840,20 @@ void AllocCallback1() {
                 }
             }
 
-	    {
-                char name[128],tmp[128];
+            /* CD-ROM drives without a drive letter */
+            for (const auto &place : IDE_MenuPlaces()) {
+                mainMenu.alloc_item(DOSBoxMenu::submenu_type_id,place.name).set_text(place.text);
 
-                /* Additional menus for IDE-only device mounts */
-                for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++) {
-                    for (unsigned int ms=0;ms < 2;ms++) {
-                        sprintf(name,"IDEDrive%u%c",ide+1,ms?'s':'m');
-                        sprintf(tmp,"IDE %u%c",ide+1,ms?'s':'m');
-
-                        DOSBoxMenu::item &ditem = mainMenu.alloc_item(DOSBoxMenu::submenu_type_id,name);
-                        ditem.set_text(tmp);
-
-                        for (size_t i=0;drive_opts[i][0] != NULL;i++) {
-	                    const std::string sname = std::string(name) + "_" + drive_opts[i][0];
-                            if (!strcmp(drive_opts[i][1], "--"))
-                                mainMenu.alloc_item(DOSBoxMenu::separator_type_id,sname);
-                            else
-                                mainMenu.alloc_item(DOSBoxMenu::item_type_id,sname).set_text(drive_opts[i][1]).set_callback_function(drive_callbacks[i]);
-	                }
-	            }
-	        }
-	    }
-
+                for (size_t i=0;drive_opts[i][0] != NULL;i++) {
+                    const std::string sname = place.name + "_" + drive_opts[i][0];
+                    if (!IDE_MenuPlaceHas(place,drive_opts[i][0]))
+                        continue;
+                    if (!strcmp(drive_opts[i][1], "--"))
+                        mainMenu.alloc_item(DOSBoxMenu::separator_type_id,sname);
+                    else
+                        mainMenu.alloc_item(DOSBoxMenu::item_type_id,sname).set_text(drive_opts[i][1]).set_callback_function(drive_callbacks[i]);
+                }
+            }
         }
 
         {

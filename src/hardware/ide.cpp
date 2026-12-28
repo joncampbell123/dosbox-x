@@ -858,6 +858,8 @@ const char* master_slave[] = { "Master", "Slave" };
 
 static IDEController* idecontroller[MAX_DRIVE_CONTROLLERS]={};
 
+extern const char *drive_opts[][2];
+
 /* where a drive is, for messages */
 static std::string drive_place(int index,bool slave) {
     if (index >= IDE_USB_FIRST) return "USB port " + std::to_string((index - IDE_USB_FIRST) / USB_MAX_PORTS + 1) + ":" + std::to_string((index - IDE_USB_FIRST) % USB_MAX_PORTS + 1);
@@ -5210,11 +5212,26 @@ bool IDE_CDROM_Eject(int index,bool slave) {
         return true;
 }
 
+/* the disc in the drive is another one, or there is none */
+static void IDE_CDROM_DiscReplaced(IDEATAPICDROMDevice *dev,signed char index,bool slave) {
+	IDE_ATAPI_MediaChanged(dev,IDEEventPack(index,slave).get(),/*immediate*/!dos_kernel_disabled);
+}
+
+bool IDE_CDROM_RemoveDisc(signed char index,bool slave) {
+	if (!IDE_is_CDROM(index,slave)) return false;
+
+	IDEATAPICDROMDevice *dev = static_cast<IDEATAPICDROMDevice*>(idecontroller[index]->device[slave?1:0]);
+	if (!IDE_CDROM_Eject(index,slave)) return false;
+	IDE_CDROM_DiscReplaced(dev,index,slave);
+	return true;
+}
+
 static void IDE_BM_BiosSetupDrive(unsigned int ch,unsigned int drv);
 
 bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Interface*> &cds,bool opt_replace) {
 	IDEATAPICDROMDevice *dev;
 	IDEController *c;
+	bool replaced = false;
 
 	if (index < 0 || index >= MAX_DRIVE_CONTROLLERS)
 		return false;
@@ -5236,6 +5253,7 @@ bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Inter
 
 		dev->drop_all_cds();
 		(dev->cdrom = cds[0])->Addref();
+		replaced = true;
 	}
 	else {
 		if (c->device[slave?1:0] != NULL) {
@@ -5260,7 +5278,8 @@ bool IDE_CDROM_Attach(signed char index,bool slave,const std::vector<CDROM_Inter
 	}
 
 	c->device[slave?1:0] = (IDEDevice*)dev;
-	c->drive_changed();
+	if (replaced) IDE_CDROM_DiscReplaced(dev,index,slave);	/* another disc in the same drive */
+	else c->drive_changed();
 	LOG_MSG("IMGMOUNT: CD-ROM image mounted to (%s)", drive_place(index,slave).c_str());
 	if (index <= 1) IDE_BM_BiosSetupDrive((unsigned int)index,slave ? 1u : 0u);
 	DOS_EnableDriveIDEMenu((unsigned char)index,slave);
@@ -5446,6 +5465,7 @@ void IDE_CDROM_DetachAll() {
             }
         }
     }
+    DOS_EnableDriveIDEMenuAll();
 }
 
 /* bios_disk_index = index into BIOS INT 13h disk array: imageDisk *imageDiskList[MAX_DISK_IMAGES]; */
@@ -10150,74 +10170,73 @@ void BIOS_Post_register_IDE() {
     IDE_BM_BiosSetup();
 }
 
-void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
-	if (idx < MAX_IDE_CONTROLLERS) {
-		IDEController *ctl = idecontroller[idx];
-		IDEDevice *dev = ctl ? ctl->device[ms] : NULL;
-        IDEATAPICDROMDevice* cdrom = nullptr;
-		bool cdromchange = false;
-		bool do_hide = true;
-		std::string name;
-		char bname[128];
+/* ---- the Drive menu: CD-ROM drives without a drive letter ---- */
 
-		sprintf(bname,"IDEDrive%u%c",idx+1,ms?'s':'m');
+const std::vector<IDEMenuPlace> &IDE_MenuPlaces(void) {
+	static std::vector<IDEMenuPlace> places;
 
-		if (dev) {
-			if (dev->type == IDE_TYPE_CDROM) {
-				cdrom = dynamic_cast<IDEATAPICDROMDevice*>(dev);
-				if (cdrom) {
-					if (!cdrom->mscdex) {
-						do_hide = false;
-					}
-				}
-			}
-		}
+	if (places.empty()) {
+		auto add = [](const char *kind,const std::string &spec,const std::string &opts,int index,bool slave) {
+			IDEMenuPlace p;
+			p.name = std::string(kind) + "Drive" + opts;
+			p.text = std::string(kind) + " " + opts;
+			p.spec = spec;
+			p.opts = opts;
+			p.index = index;
+			p.slave = slave;
+			places.push_back(p);
+		};
 
-		if (cdrom) {
-			cdromchange = true;
-		}
-
-		/* why even show the drive if booted into a guest OS and no drive attached? */
-		/* NTS: The vertical menu divide between A-M and N-Z might get weird depending on
-		 *      the menu API involved so to prevent that, always show drives A, B, and Z */
-		name = bname;
-		mainMenu.get_item(name).hide(do_hide).refresh_item(mainMenu);
-
-#if defined (WIN32)
-		name = std::string(bname) + "_mountauto";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-#endif
-		name = std::string(bname) + "_mounthd";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_mountcd";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_mountfd";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_mountfro";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_mountarc";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_mountimg";
-		mainMenu.get_item(name).enable(cdromchange).refresh_item(mainMenu);
-		name = std::string(bname) + "_mountimgs";
-		mainMenu.get_item(name).enable(cdromchange).refresh_item(mainMenu);
-		name = std::string(bname) + "_mountiro";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_unmount";
-		mainMenu.get_item(name).enable(cdromchange).refresh_item(mainMenu);
-		name = std::string(bname) + "_swap";
-		mainMenu.get_item(name).enable(cdromchange).refresh_item(mainMenu);
-		name = std::string(bname) + "_rescan";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_info";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_boot";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_bootimg";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
-		name = std::string(bname) + "_saveimg";
-		mainMenu.get_item(name).enable(false).refresh_item(mainMenu);
+		for (int i=0;i < MAX_IDE_CONTROLLERS * 2;i++)
+			add("IDE","ide",std::to_string(i / 2 + 1) + (i & 1 ? "s" : "m"),i / 2,(i & 1) != 0);
+		for (int id=0;id < SCSI_MAX_TARGETS;id++)
+			if (SCSI_ValidDriveID(id)) add("SCSI","scsi",std::to_string(id),IDE_SCSI_INDEX(id),IDE_SCSI_SLAVE(id));
+		for (int port=0;port < SATA_MAX_PORTS;port++)
+			add("SATA","sata",std::to_string(port),IDE_SATA_INDEX(port),false);
+		for (int place=0;place < IDE_USB_CONTROLLERS;place++)
+			add("USB","usb",std::to_string(place / USB_MAX_PORTS + 1) + ":" + std::to_string(place % USB_MAX_PORTS + 1),IDE_USB_INDEX(place),false);
 	}
+
+	return places;
+}
+
+const IDEMenuPlace *IDE_MenuPlaceOf(const std::string &item) {
+	const std::string name = item.substr(0,item.find('_'));
+	for (const auto &p : IDE_MenuPlaces()) if (p.name == name) return &p;
+	return NULL;
+}
+
+/* the commands that can be used with such a drive */
+static bool ide_menu_command(const std::string &command) {
+	return command == "mountimg" || command == "mountimgs" || command == "unmount" || command == "swap";
+}
+
+bool IDE_MenuPlaceHas(const IDEMenuPlace &place,const std::string &command) {
+	/* those of IDE have all commands of a drive letter, the language files have translations of them */
+	return place.spec == "ide" || ide_menu_command(command);
+}
+
+static void ide_menu_enable(const IDEMenuPlace &place) {
+	IDEController *c = idecontroller[place.index];
+	IDEDevice *dev = c != NULL ? c->device[place.slave ? 1 : 0] : NULL;
+	IDEATAPICDROMDevice *cdrom = (dev != NULL && dev->type == IDE_TYPE_CDROM) ? dynamic_cast<IDEATAPICDROMDevice*>(dev) : NULL;
+
+	if (!mainMenu.item_exists(place.name)) return;
+	mainMenu.get_item(place.name).hide(cdrom == NULL || cdrom->mscdex).refresh_item(mainMenu);
+	for (size_t i=0;drive_opts[i][0] != NULL;i++) {
+		const std::string name = place.name + "_" + drive_opts[i][0];
+		if (strcmp(drive_opts[i][1],"--") != 0 && mainMenu.item_exists(name))
+			mainMenu.get_item(name).enable(cdrom != NULL && ide_menu_command(drive_opts[i][0])).refresh_item(mainMenu);
+	}
+}
+
+void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms) {
+	for (const auto &p : IDE_MenuPlaces())
+		if ((unsigned int)p.index == idx && p.slave == (ms != 0)) ide_menu_enable(p);
+}
+
+void DOS_EnableDriveIDEMenuAll(void) {
+	for (const auto &p : IDE_MenuPlaces()) ide_menu_enable(p);
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -10583,6 +10602,7 @@ void IDE_SCSI_DestroyBus(void) {
             idecontroller[MAX_IDE_CONTROLLERS + i] = NULL;
         }
     }
+    DOS_EnableDriveIDEMenuAll();
 }
 
 void IDE_USB_CreatePorts(Section *settings,SCSIHost *host,unsigned int controller,unsigned int ports,unsigned int not_a_drive) {
@@ -10602,6 +10622,7 @@ void IDE_USB_DestroyPorts(unsigned int controller) {
             idecontroller[n] = NULL;
         }
     }
+    DOS_EnableDriveIDEMenuAll();
 }
 
 bool IDE_SCSI_IsDisk(unsigned int id) {
@@ -10759,6 +10780,7 @@ void IDE_SATA_DestroyPorts(void) {
             idecontroller[IDE_SATA_FIRST + i] = NULL;
         }
     }
+    DOS_EnableDriveIDEMenuAll();
 }
 
 bool IDE_SATA_StateLoaded(unsigned int port) {

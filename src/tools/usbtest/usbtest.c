@@ -591,6 +591,8 @@ static u32 sense(unsigned addr) {
 	return ((u32)(buf[2] & 15) << 16) | ((u32)buf[12] << 8) | buf[13];
 }
 
+static void cdrom(void);
+
 /* the CD-ROM of the OHCI or EHCI controller is drive D, the one of the UHCI controller drive E */
 static void hotplug(void) {
 	char cmd[64];
@@ -615,6 +617,41 @@ static void hotplug(void) {
 	system(cmd);
 	if (xhci) x_next(2);
 	enumerate(2);
+}
+
+/* the drive without a drive letter: another disc is not another drive */
+static void replace(void) {
+	static const u8 tur[6] = { 0 };
+	char cmd[64];
+	unsigned i;
+	u32 s = 0;
+
+	sprintf(cmd,"imgmount -u %c >NUL",first ? 'd' : 'e');
+	system(cmd);
+	if (xhci) x_next(2);
+	if (ohci) R32(0x58) = 0x001F0000UL;
+	else if (xhci) XPORT(1) = 0xFE0200UL;
+	else if (ehci) { E32(0x48) = 0x1002; E32(0x04) = 0x04; }
+	else outpw(io + 0x12,0x000A);
+	sprintf(cmd,"imgmount :usb:%c:2 c:\\cd1.iso -t iso >NUL",first ? '1' : '2');
+	system(cmd);
+	if (xhci) x_next(2);
+	enumerate(2);
+	cdrom();
+	s = port_get(1);
+	sprintf(cmd,"imgmount :usb:%c:2 c:\\other.iso -t iso -replace >NUL",first ? '1' : '2');
+	system(cmd);
+	check("replaced the disc: port 2 is as before",port_get(1),s);
+	for (i = 0; i < 100 && command(2,tur,6,NULL,0,0) != 0; i++) {
+		if (i == 0) s = sense(2); else sense(2);
+		wait_ticks(1);
+	}
+	check("  the first sense was: medium changed",i > 0 ? s : 0,0x062800UL);
+	check("  READ(10)",rw(2,0x28,300,1,2048,buf),0);
+	check("  data of the new disc",*(u32 *)buf,0x5A5A5A5AUL);
+	sprintf(cmd,"imgmount :usb:%c:2 c:\\cd1.iso -t iso -replace >NUL",first ? '1' : '2');
+	system(cmd);
+	cdrom();
 }
 
 static u32 rnd_state = 12345;
@@ -1003,6 +1040,7 @@ static int controller(unsigned devfn) {
 	fflush(lg);
 	hotplug();
 	cdrom();
+	replace();
 	fflush(lg);
 	if (first) tablet();
 	if (xhci) { /* a report that does not come: the endpoint is stopped, and goes on later */

@@ -26,4 +26,12 @@ sectors (CHD pads them). `cdtrack.c` reads the table of contents and sectors at 
 and READ CD, which have to be those of the disc; a bad sector has to fail if the image has whole sectors. Takes about 10
 seconds.
 
-`atapi.h` has the packet commands for both programs.
+## Another image in the drive
+
+    cdswap.py [--dosbox PATH] [--core CORE] [--keep]
+
+`cdswap.c` replaces the image of a CD-ROM drive without a drive letter (`IMGMOUNT :ide:2m FILE -replace`), on IDE and on SCSI
+(through the ASPI manager). The next command has to fail with 6/28h, medium changed, and then the new disc is read. SATA and
+USB are tested in the same way by `../ahcitest` and `../usbtest`. Takes about 5 seconds.
+
+`atapi.h` has the packet commands for these programs.

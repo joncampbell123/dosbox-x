@@ -6074,7 +6074,7 @@ void DOS_ShutdownDrives() {
 	}
 }
 
-void DOS_EnableDriveIDEMenu(unsigned int idx,unsigned char ms);
+void DOS_EnableDriveIDEMenuAll(void);
 void update_pc98_function_row(unsigned char setting,bool force_redraw=false);
 void DOS_Casemap_Free();
 
@@ -6154,9 +6154,7 @@ void DOS_DoShutDown() {
 
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 }
 
 void DOS_GetMemory_reinit();
@@ -6186,9 +6184,7 @@ void DOS_Startup(Section* sec) {
 	force_conversion=true;
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 
 	force_conversion=false;
 }
@@ -6229,9 +6225,7 @@ void DOS_Init() {
 	item->set_text("Rescan all drives");
 	for (char drv='A';drv <= 'Z';drv++) DOS_EnableDriveMenu(drv);
 
-	for (unsigned int ide=0;ide < MAX_IDE_CONTROLLERS;ide++)
-		for (unsigned int ms=0;ms < 2;ms++)
-			DOS_EnableDriveIDEMenu(ide,ms);
+	DOS_EnableDriveIDEMenuAll();
 }
 
 #if !defined(OSFREE)

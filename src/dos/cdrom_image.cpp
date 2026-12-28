@@ -491,7 +491,10 @@ CDROM_Interface_Image::CDROM_Interface_Image(uint8_t subUnit)
 CDROM_Interface_Image::~CDROM_Interface_Image()
 {
 	refCount--;
-	if (player.cd == this) player.cd = NULL;
+	if (player.cd == this) { // it is the one that plays: its tracks are about to go
+		StopAudio();
+		player.cd = NULL;
+	}
 	ClearTracks();
 	// Stop playback before wiping out the CD Player
 	if (refCount == 0) {
