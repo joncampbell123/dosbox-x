@@ -1357,6 +1357,12 @@ backends fall back to the normal core for a booted OS with paging.
   184, on both dynamic cores with the same sources (found 2026-12-17). The
   delay of a port write overflowed 32 bits above about 700000 cycles and became
   negative (iohandler.cpp, 2026-12-28). Now 220 on both at cycles=1000000.
+- [x] 32-bit x86 Linux builds are slow as PIE (Ubuntu's gcc makes one by default): host user time of the Doom
+  timedemo at cycles=1000000 (2026-12-28), dynamic_rec 20.5 s, 11.9 s without PIE (64-bit 4.0 s); dynamic_x86
+  8.8 s, 8.0 s (64-bit 5.0 s). configure turns it off there now. What is left of the difference in dynamic_rec
+  are the inline paths that risc_x86.h does not have (DRC_INLINE_MEM, DRC_INLINE_LAZYFLAGS, DRC_DISPATCH, ...). Not
+  planned: core=auto takes dynamic_x86 on x86. Compare builds of the same kind: --enable-debug=heavy turns off the
+  dispatch stub, which makes dynamic_x86 slower than dynamic_rec.
 
 ## Pentium Pro, MMX and SSE instructions (user, 2026-12-27)
 
