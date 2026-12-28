@@ -1413,8 +1413,14 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   PE masked and already set. The rest goes to the C++ code, which costs about 1 ns more than before. M1: ADDPS, MULPS, ADDSS,
   MULSS 11.3-12.9 -> 3.2 ns, ADDPD 12.2 -> 3.3, MINPS 11.0 -> 4.0, SQRTPS 10.6 -> 0.8, MOVAPS + DIVPS 11.7 -> 1.7, MOVAPS +
   CMPPS 12.0 -> 1.3. Test: MEDIAFP of cputest, the same on normal, dynamic_x86, dynamic_rec (x86-64 and M1), full and KVM.
-- [ ] Not NEON yet: conversions (CVTPS2DQ, CVTTSS2SI, CVTSI2SS ...), COMISS, UCOMISS, RCPPS, RSQRTPS, HADDPS, ADDSUBPS, ROUNDPS.
-  Programs that clear the exception flags of MXCSR often use the C++ code until the next inexact result.
+- [x] The conversions between floats, doubles and 32-bit integers with XMM and general registers, COMISS, UCOMISS, COMISD
+  and UCOMISD are NEON instructions too (media_neon_convert), 2026-12-27. NaN, denormals and integers that don't fit go to
+  the C++ code. M1, a new result in each instruction, no chain: CVTTSS2SI 9.4 -> 0.7 ns, CVTSI2SS 9.7 -> 0.4, CVTTPS2DQ 12.5
+  -> 0.8, CVTDQ2PS 9.7 -> 0.4, CVTPS2PD 10.0 -> 0.8, CVTPD2PS 10.6 -> 1.0, COMISS 6.6 -> 1.4. MEDIAFP tests them with
+  numbers near the limits.
+- [ ] Not NEON yet: the conversions with MMX registers (CVTPI2PS, CVTPS2PI, CVTTPS2PI ..., programs for the Pentium III),
+  RCPPS, RSQRTPS (a table in C++), HADDPS, ADDSUBPS, ROUNDPS. Programs that clear the exception flags of MXCSR often use
+  the C++ code until the next inexact result.
 
 # KVM core (core=kvm) speed
 
