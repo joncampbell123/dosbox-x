@@ -6987,6 +6987,26 @@ extern void POD_Load_DOS_Tables( std::istream& stream );
 
 namespace
 {
+	/* "CPU" is loaded before "Dos", and paging may be on then. What DOS writes to its memory while it is taken away or
+	 * loaded has to go to that memory, not to where the guest's page tables put it, or raise page faults: Linux maps
+	 * nothing there. "Memory" is loaded later and replaces it all, so not PAGING_Enable(), which reads the page tables. */
+	class LoadWithoutPaging
+	{
+		public:
+			LoadWithoutPaging() : enabled(paging.enabled) { set(false); }
+			~LoadWithoutPaging() { set(enabled); }
+			LoadWithoutPaging(const LoadWithoutPaging &) = delete;
+			LoadWithoutPaging &operator=(const LoadWithoutPaging &) = delete;
+
+		private:
+			static void set(const bool on) {
+				if (paging.enabled == on) return;
+				paging.enabled = on;
+				PAGING_ClearTLB();
+			}
+			const bool enabled;
+	};
+
 	class SerializeDos : public SerializeGlobalPOD
 	{
 		public:
@@ -7038,6 +7058,7 @@ namespace
 			void setBytes(std::istream& stream) override
 			{
 				SerializeGlobalPOD::setBytes(stream);
+				const LoadWithoutPaging without_paging;
 
 				//***********************************************
 				//***********************************************

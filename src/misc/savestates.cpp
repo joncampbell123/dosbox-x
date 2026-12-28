@@ -963,6 +963,14 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 
 		if ((err=zis.close()) != ZIP_OK) { load_err=true; goto done; }
 
+		/* DOSBox-X's own DOS is gone once another system was booted, and only a restart brings it back */
+		if (dos_kernel_disabled && !guest) {
+			notifyError("This state cannot be loaded now. It was saved in the DOS of DOSBox-X, but another system "
+				"has been booted since.\n\nRestart DOSBox-X, then load the state again.");
+			load_err=true;
+			goto done;
+		}
+
 		if (!problems.empty()) {
 			LOG_MSG("The hard disk images are not as they were when the state was saved:\n%s",problems.c_str());
 			/* DOSBox-X's own DOS reads the disk again, and programs save files all the time: no question there */

@@ -349,6 +349,8 @@ DOS_Shell::~DOS_Shell() {
 	/* shell termination is not handled like a normal program.
 	 * memory allocated by the shell is not automatically freed on termination.
 	 * files are not automatically closed */
+	/* unless the state of a machine with another system was loaded, the memory is that system's */
+	if (dos_kernel_disabled) free_your_own_psp = false;
 	if (free_your_own_psp && psp && psp->GetSegment()) {
 		DOS_FreeProcessMemory(psp->GetSegment());
         free_your_own_psp = false;

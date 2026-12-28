@@ -1,4 +1,14 @@
 Next version:
+  - [AI] Save states: loading a state of a booted system such as Linux
+    or Windows 98 at the DOS prompt of a new DOSBox-X ended it with a
+    triple fault, because its DOS wrote to memory through the page
+    tables of the guest. It works now. A state of a DOS program that is
+    loaded after another system was booted is refused with a message,
+    that crashed.
+  - [AI] Save states contain the registers and buffers of the serial
+    ports now. Before, a guest that uses a serial port got no interrupts
+    from it after loading its state in a new DOSBox-X, and lost most of
+    its output.
   - [AI] Weitek coprocessor emulation: "weitek=true" in the [dosbox]
     section was a stub that ignored all accesses. It is a working WTL
     3167 now if cputype is a 386, or a WTL 4167 if it is a 486, at the
