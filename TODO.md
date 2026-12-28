@@ -1405,9 +1405,12 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   use MMX, SSE2 and x87 gives the results of KVM, and that program is about four times as fast as before (2.4 -> 0.6 s).
 - [ ] Next for ARMv8, if it is worth it: keep XMM registers in vector registers of the host between the instructions of a
   block; PSHUFB and the other SSSE3/SSE4.1 integer instructions, PMOVMSKB, PEXTRW, PINSRW, PSADBW, shifts by a register.
-- [ ] ADDPS, MULPS and so on in C++: about a tenth of the time of ADDPS on the M1 is memcpy with a variable length in
-  sse_fp.cpp (_platform_memmove). To NEON only after that: NaN results, denormals and the exception flags of MXCSR differ
-  between SSE and NEON, the checks have to stay.
+- [x] sse_fp.cpp: the results are stored with a fixed size (h_store), not with a memcpy of variable length, which was a call
+  of the library, 2026-12-27. M1: ADDPS 11.6 -> 10.5 ns, MULPS 11.3 -> 10.1, ADDSS 12.2 -> 10.5, MULSS 12.9 -> 10.9. Zen 4,
+  dynamic_x86: ADDPS 10.9 -> 9.7, MULPS 11.8 -> 9.4, ADDSS 11.2 -> 8.1, MULSS 10.0 -> 8.2.
+- [ ] ADDPS, MULPS and so on to NEON: NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON,
+  the checks have to stay. The inline code could do what h_vector and h_lane do (rounding to nearest, PE masked and set,
+  normal numbers and zeros) and leave the rest to CPU_MediaInsn.
 
 # KVM core (core=kvm) speed
 
