@@ -90,6 +90,10 @@ static struct {
 	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES
 } cache;
 
+// set when a block is thrown away, 0 when the translated code is entered: a store that finds it set
+// may have changed the block it is in, and leaves the block
+static uint32_t cache_cleared=0;
+
 
 // cache memory pointers, to be malloc'd later
 static uint8_t * cache_code_start_ptr=NULL;
@@ -543,6 +547,7 @@ static CacheBlockDynRec * cache_getblock(void) {
 }
 
 void CacheBlockDynRec::Clear(void) {
+	cache_cleared=1;
 	gen_dispatch_forget(this);
 	// check if this is not a cross page block
 	if (hash.index) for (Bitu ind=0;ind<2;ind++) {

@@ -1363,8 +1363,9 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   | MULSS, ADDPS | 1.27 -> 0.50 s, 1.82 -> 0.99 s |
 
   Tests: as above, and MEDIASEQ (random sequences of MMX, SSE, SSE2, x87 and integer instructions).
-- [ ] 32-bit builds, dynamic_x86: FST, FSTP and FISTP of 64 bits (FPU_FST_64) and 80 bits do not notice that they changed
-  the block they are in, as MOVQ did (seen in the code, not tested).
+- [x] x87 stores that change the block they are in (X87SMC). Not only 32-bit builds: FSTP m80, FBSTP and FNSTCW on every
+  host, and nearly all x87 stores with the common FPU code (dynamic_nodhfpu, dynamic_rec on ARM and in 32-bit builds) ran
+  the old instructions. Clear() of a block sets cache_cleared; after such a store the block tests it and is left.
 - [ ] ADDPS is slow in the C++ code itself (sse_fp.cpp, about 35 ns on a Zen 4, MULSS 13 ns): look for a faster way there.
 - [ ] Then, if measurements show that it is worth it, translate the most common SSE instructions (moves, logic, ADDPS,
   MULPS, integer adds) to NEON. NaN results, denormals and the exception flags of MXCSR differ between SSE and NEON.

@@ -549,6 +549,11 @@ Next version:
     translated MMX code used the host FPU, which was not set up for it.
   - [AI] core=dynamic_x86 in 32-bit builds: a MOVQ to memory that
     changes the instructions right after it takes effect at once.
+  - [AI] Dynamic cores: x87 instructions that store over the
+    instructions right after them take effect at once, as on a real CPU.
+    The old instructions ran once more after 80-bit, BCD and control
+    word stores, and in 32-bit builds, on ARM and with
+    core=dynamic_nodhfpu after most x87 stores.
   - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
     Visual Studio builds): "fpu precision=double" ignored the rounding
     direction set by the program when it added, subtracted, multiplied,

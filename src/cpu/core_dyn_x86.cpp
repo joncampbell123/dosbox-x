@@ -592,6 +592,7 @@ run_block:
 	block_entry=block->cache.xstart;
 run_block_at:
 	cache.block.running=nullptr;
+	cache_cleared=0;
 	core_dyn.pagefault = false;
 	BlockReturnDynX86 ret=safe_gen_runcode(block_entry);
 

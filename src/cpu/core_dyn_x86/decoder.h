@@ -691,6 +691,30 @@ static void * get_wrapped_call_function(const char* ops) {
 static void dh_fpu_mem_revert(uint8_t inst, uint8_t group);
 #endif
 
+/* After an x87 store that a function did: if it has changed translated code, leave the block, the
+ * instructions after it may be new. The normal core runs the next one. */
+static void dyn_fpu_check_code_changed(const unsigned int esc) {
+	bool write;
+	if (decode.modrm.val >= 0xc0) return;
+	const uint32_t size=FPU_EAOperandSize(esc,decode.modrm.reg,!decode.big_op,CPU_HasFISTTP(),write);
+	if (!size || !write) return;
+#ifdef X86_DYNFPU_DH_ENABLED
+	// the memory access code of dh_fpu_write_temp has checked this already; FNSTCW calls a function
+	if (dyn_dh_fpu.dh_fpu_enabled && !(esc==1 && decode.modrm.reg==7) &&
+	    (size<=4 || (size==8 && C_TARGETCPU==X86_64))) return;
+#endif
+	gen_protectflags();
+	gen_test_host_byte(&cache_cleared,1);
+	save_info[used_save_info].branch_pos=gen_create_branch_long(BR_NZ);
+	dyn_savestate(&save_info[used_save_info].state);
+	if (!decode.cycles) decode.cycles++;
+	save_info[used_save_info].cycles=decode.cycles;
+	save_info[used_save_info].eip_change=decode.code-decode.code_start;
+	if (!cpu.code.big) save_info[used_save_info].eip_change&=0xffff;
+	save_info[used_save_info].type=sti_irq;
+	save_info[used_save_info++].fpu_last_insn=decode.fpu_last_insn;
+}
+
 // the largest stub dyn_fill_blocks has emitted, so the decoder reserves room for the owed ones
 static Bitu dyn_stub_bytes_max=64;
 
@@ -4242,6 +4266,7 @@ restart_prefix:
 				dyn_fpu_esc1();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(1);
 			break;
 		case 0xda:
 			if (!enable_fpu) goto let_normal_core_handle_it;
@@ -4278,6 +4303,7 @@ restart_prefix:
 				dyn_fpu_esc3();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(3);
 			break;
 		case 0xdc:
 			if (!enable_fpu) goto let_normal_core_handle_it;
@@ -4312,6 +4338,7 @@ restart_prefix:
 				dyn_fpu_esc5();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(5);
 			break;
 		case 0xde:
 			if (!enable_fpu) goto let_normal_core_handle_it;
@@ -4347,6 +4374,7 @@ restart_prefix:
 				dyn_fpu_esc7();
 				dyn_fpu_post_instruction();
 			}
+			dyn_fpu_check_code_changed(7);
 			break;
 #endif
 		//Loops

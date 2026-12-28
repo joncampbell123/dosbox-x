@@ -69,6 +69,10 @@ static struct {
 	Bitu pages_made;		// page handlers made so far, up to CACHE_PAGES
 } cache;
 
+// set when a block is thrown away, 0 when the translated code is entered: a store that finds it set
+// may have changed the block it is in, and leaves the block
+static uint32_t cache_cleared=0;
+
 static CacheBlock link_blocks[2];
 
 void CacheBlock::Unlink(Bitu index) {
@@ -427,6 +431,7 @@ static CacheBlock * cache_getblock(void) {
 
 void CacheBlock::Clear(void) {
 	Bitu ind;
+	cache_cleared=1;
 	/* Check if this is not a cross page block */
 	if (hash.index) for (ind=0;ind<2;ind++) {
 		CacheBlock * fromlink=link[ind].from;

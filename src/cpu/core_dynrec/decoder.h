@@ -63,6 +63,17 @@ static void dh_emit_mode_exit(void);
 static bool dh_fpu_block(void);
 #endif
 
+// after an x87 store that a function did: it may have changed the instructions after it
+static void dyn_fpu_check_code_changed(const unsigned int esc)
+{
+	bool write;
+	if (decode.modrm.mod==3 ||
+	    !FPU_EAOperandSize(esc,decode.modrm.reg,!decode.big_op,CPU_HasFISTTP(),write) ||
+	    !write) return;
+	gen_mov_word_to_reg(FC_RETOP,(void*)&cache_cleared,true);
+	dyn_fpu_exit_after(gen_create_branch_long_nonzero(FC_RETOP, true));
+}
+
 // dh_mode: the block is translated for the host FPU (dyn_fpu_dh.h), and this instruction
 // ran in the common FPU code and may have unmasked an exception. An exception of the
 // instruction comes at the next one that waits (dyn_fpu_wait)
@@ -126,6 +137,7 @@ static void dyn_fpu_pre_instruction()
 				break;												\
 			}														\
 			dyn_fpu_esc##n();										\
+			dyn_fpu_check_code_changed(n);							\
 			dyn_fpu_post_instruction();								\
 			break;
 #else
@@ -134,6 +146,7 @@ static void dyn_fpu_pre_instruction()
 			if (p6 && dyn_fpu_is_p6_instruction(n)) goto let_normal_core_handle_it; \
 			dyn_fpu_pre_instruction();								\
 			dyn_fpu_esc##n();										\
+			dyn_fpu_check_code_changed(n);							\
 			dyn_fpu_post_instruction();								\
 			break;
 #endif

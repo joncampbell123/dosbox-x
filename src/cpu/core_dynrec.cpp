@@ -378,6 +378,7 @@ run_block:
 		block_entry=block->cache.xstart;
 run_block_at:
 		cache.block.running=nullptr;
+		cache_cleared=0;
 		// now we're ready to run the dynamic code block
 //		BlockReturnDynRec ret=((BlockReturnDynRec (*)(void))(block->cache.start))();
 		BlockReturnDynRec ret=core_dynrec.runcode(block_entry);
