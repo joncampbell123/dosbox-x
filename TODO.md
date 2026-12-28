@@ -3346,7 +3346,12 @@ controllers without registers.
 - [ ] ASPI, left: scatter/gather and the residual length (neither driver above has them, later ones do), CDBs longer than
   12 bytes, WINASPI.DLL of other makers and versions, Windows 3.0, Windows for Workgroups 3.11 (not tested).
 - [ ] BusLogic cards, which are close to the AHA-1542.
-- [ ] The Drive menu has no entries for SCSI drives without a drive letter.
+- [x] The Drive menu has entries for CD-ROM drives without a drive letter on SCSI,
+  SATA and USB too, 2026-12-27 (`IDE_MenuPlaces()` in ide.cpp), with the four
+  commands that such a drive can have. A new image (menu, `IMGMOUNT ... -replace`)
+  and "Unmount" are a medium change for the guest now; SATA had reported another
+  drive, the others nothing. Test: `src/tools/atapitest/cdswap.py`, also in
+  `ahcitest` and `usbtest`; the menu was checked by hand.
 - [x] type=aha1520pnp: ISA Plug & Play AHA-152x (ADP1522), Windows 98 finds and
   installs it. It installs the driver early in the start, when an IDE CD-ROM
   has no drive letter yet: the files of the Windows 98 CD have to be on a hard
