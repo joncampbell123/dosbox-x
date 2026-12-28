@@ -402,10 +402,24 @@ src/tools/cputest.
     disassembler decodes it (~/src/open-watcom-v2/bld/wdisasm: c/wcode.c, h/wcode.h): offset bits 10-14 operation, bit 15
     double precision, bits 2-6 destination register, bits 7-9 with bits 0-1 source register; register 0 is the data bus.
     Operations: load, store, add, subtract, multiply, divide, negate, absolute value, square root, multiply and
-    accumulate, compare, test, conversions, load and store of the context register. To confirm with Weitek's documents.
-  - To do: 31 single precision registers, also used in pairs as doubles; context register (rounding, exception masks and
-    flags, condition codes); exceptions and their interrupt; what 8-bit and 16-bit accesses, REP MOVSD and unaligned
-    addresses do (the low address bits are part of the instruction); differences between the three chips.
+    accumulate, compare, test, conversions, load and store of the context register.
+  - Weitek's data sheet of the 4167 (July 1989, DOC 8943, a scan of 32 pages) is in ~/doc/weitek (user, 2026-12-27). It
+    confirms the bit layout (page 25, with ADD.S = 0) and lists all instructions (pages 21 to 23), but not the other
+    operation numbers, the bits of the context register or the revision level: for those it refers to the Software
+    Designer's Guide. It says that software for the 1167 and 3167 runs on it; SUB, SQRT and MACD are not on the 1167.
+  - Registers: ws0 to ws31 single precision, ws0 with restrictions; pairs are the doubles wd0, wd2 to wd30, the upper half
+    in the even register. MAC adds to ws2, MACD to wd2. A double from the CPU: the lower half is loaded into ws1 first, then
+    the upper half is the operand.
+  - Numbers (pages 26 to 28): always "fast mode", denormal operands and results are zero. Invalid operations give a NaN with
+    all bits set and sign 0. Four rounding modes. Exceptions: undefined opcode (also a read that is not a store), precision,
+    overflow, underflow, zero divide, invalid. An unmasked one raises an interrupt some time later, IRQ 13 on
+    AT-compatible systems (page 6).
+  - Context register: 03FF0000h masks and clears all exceptions and rounds to nearest; B8000000h, then WFSTRL reads the
+    revision level (bits 8 to 15 are 0 for the first 1167); 16000000h, 56000000h, 98000000h, 64000000h, A0000000h and
+    30000000h are parts of the power-up sequence (pages 18 and 19).
+  - To find out: the rest of the context register, condition codes of the compares, what 8-bit and 16-bit accesses, REP MOVSD
+    and unaligned addresses do (the low address bits are part of the instruction and come from the byte enables; block moves
+    are WFLDSD and WFSTSD), differences between the three chips.
   - Arithmetic: 32-bit and 64-bit only, not the 80-bit x87. The code of src/cpu/sse_fp.cpp may be usable.
   - Detection: INT 11h EAX bit 24 (present) and bit 23 (page tables of the EMS manager are right for it), perhaps
     port E4h bit 0 (~/decomp/decomp-doc/x86/interrupts/int11h.md). With paging or in virtual 8086 mode the
@@ -414,7 +428,7 @@ src/tools/cputest.
     memory range is never released. No reset, no save state. Remove the log line for each access.
   - Cores: all go through the page handler. With core=kvm each access leaves the guest, which will be slow; the dynamic
     cores could call the emulation directly.
-  - Needed: Weitek's manuals (the ABACUS Software Designer's Guide, Doc 8967, September 1989, is one), programs that use
+  - Needed: the Abacus Software Designer's Guide (Doc 8967, September 1989), programs that use
     the chip, and a test program in src/tools with results from a real one if possible.
 
 ## Dynamic x86 core (core=dynamic_x86) speed
@@ -1393,7 +1407,9 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   the old instructions. Clear() of a block sets cache_cleared; after such a store the block tests it and is left.
 - [x] Windows with the translated CMOVcc, CMPXCHG, XADD, BSWAP, MMX and SSE code, 2026-12-27, pentium_iii: Windows 98 and
   Windows 2000 on dynamic_x86 and dynamic_rec, with a program that runs integer, x87, MMX, SSE and changing code in four
-  threads and compares each result; all as on KVM. The same again after the faster SSE arithmetic (cce765e0c). Windows XP SP3 only up to the recovery console of its CD, there was no
+  threads and compares each result; all as on KVM. The same again after the faster SSE arithmetic (cce765e0c) and, with
+  pentium_iii and pentium_4 and more SSE instructions in the program (conversions, RCPPS, RSQRTSS, compares, shuffles),
+  after the faster RCPPS to DPPS (02157f2e7). Windows XP SP3 only up to the recovery console of its CD, there was no
   installed XP to test with. Windows 2000 (without ACPI) restarts instead of switching off, on KVM too.
 - [x] Faster SSE arithmetic (sse_fp.cpp), 2026-12-27. With rounding to nearest, PE masked and only normal numbers and zeros
   the host does it (functions h_..., vector types of GCC and Clang, so on ARMv8 too); the MXCSR of the host is not touched.
