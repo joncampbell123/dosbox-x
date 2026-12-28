@@ -37,6 +37,10 @@ static const bool have_host = false;
 #endif
 #undef SSEFP_HOST
 #undef SSEFP_HOST_VECTOR
+#undef SSEFP_HOST_SSE2
+#undef SSEFP_HOST_X86
+#undef H_INLINE
+#undef H_ENTRY
 #define SSEFP_SOFTWARE
 namespace soft {
 #include "../../cpu/sse_fp.cpp"
