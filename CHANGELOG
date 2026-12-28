@@ -1073,6 +1073,9 @@ Next version:
     The BIOS sets the interrupts of PCI devices and of ACPI to level. The
     ES1371 repeated the same fraction of a second, or did not play, in
     Windows 2000 and XP installed without ACPI.
+  - [AI] -time-limit: the time no longer starts over when the guest
+    restarts, and loading a save state no longer changes it. A guest
+    that crashed and restarted again and again was never stopped.
   - [AI] PCI BIOS: the entry point for 32-bit protected mode, which INT
     1Ah AX=B101h returns in EDI, works with the same functions as INT
     1Ah. Before, a program that called it crashed. If it causes

@@ -1003,8 +1003,9 @@ void TIMER_AddTick(void) {
     CPU_CycleLeft += CPU_CycleMax + CPU_Cycles;
     CPU_Cycles = 0;
 
-    /* timeout */
-    if (time_limit_ms != 0 && PIC_Ticks >= time_limit_ms)
+    /* timeout (-time-limit), in emulated time. Not PIC_Ticks: a reset of the guest and loading a save state change that. */
+    static uint64_t time_limit_ticks = 0;
+    if (time_limit_ms != 0 && ++time_limit_ticks >= time_limit_ms)
         throw int(1);
 
     /* Go through the list of scheduled events and lower their index with 1000 */
