@@ -1,5 +1,6 @@
 /* Compares the two ways of src/cpu/sse_fp.cpp to do SSE arithmetic, with the floating point of the host and in
- * software: result, MXCSR and return value of every operation for random and special operands. Build and run:
+ * software: result, MXCSR and return value of every operation for random and special operands, and the reciprocals
+ * (RCPPS, RSQRTPS) for all numbers that differ in the bits they use. Build and run:
  *   g++ -O2 -std=gnu++14 -Iinclude -I. $(sdl2-config --cflags) -o ssefptest src/tools/ssefptest/ssefptest.cpp
  *   (in the source tree, after configure)
  *   ./ssefptest [seconds] [seed]   */
@@ -112,9 +113,27 @@ template <typename T> static void one(void) {
 	}
 }
 
+/* RCPPS, RSQRTPS, RCPSS, RSQRTSS: the first and the last number of all intervals (the upper 12 bits of the significand) with
+ * all exponents and signs */
+static void reciprocals(void) {
+	for (uint32_t i = 0;i < 0x200000u;i += 4) for (unsigned v = 0;v < 4;v++) {
+		const unsigned op = v & 1 ? SSEFP_RSQRT : SSEFP_RCP,lanes = v & 2 ? 1 : 4;
+		uint32_t x[4],a[4] = {0,0,0,0},b[4] = {0,0,0,0};
+		for (unsigned low = 0;low < 2;low++) for (unsigned first = 0;first < 4;first += lanes) {
+			for (unsigned k = 0;k < 4;k++) x[k] = ((i + ((first + k) & 3)) << 11) | (low ? 0x7FF : 0);
+			fpu.mxcsr = 0x1F80;
+			host::SSEFP_Arith(op,a,x,lanes,0);
+			soft::SSEFP_Arith(op,b,x,lanes,0);
+			count++;
+			if (memcmp(a,b,16) || fpu.mxcsr != 0x1F80) { printf("DIFFERENT: %s lanes %u: %08x: %08x / %08x\n",v & 1 ? "RSQRT" : "RCP",lanes,x[0],a[0],b[0]); exit(1); }
+		}
+	}
+}
+
 int main(int argc,char **argv) {
 	const double sec = argc > 1 ? atof(argv[1]) : 20;
 	state = (argc > 2 ? strtoull(argv[2],nullptr,0) : 1) * 0x9E3779B97F4A7C15ull;
+	reciprocals();
 	const clock_t end = clock() + (clock_t)(sec * CLOCKS_PER_SEC);
 	while (clock() < end) for (unsigned i = 0;i < 20000;i++) { one<uint32_t>(); one<uint64_t>(); }
 	printf("%llu operations, no difference%s\n",(unsigned long long)count,have_host ? "" : " (this build has no host arithmetic, nothing was tested)");

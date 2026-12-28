@@ -704,6 +704,59 @@ template <typename T> H_ENTRY bool h_arith(unsigned op,T *d,const T *s,unsigned 
 	return true;
 }
 
+/* RCPPS, RSQRTPS: the numbers of f_rcp without its table. x with the middle of its interval as significand, 1/x or 1/sqrt(x)
+ * as float, rounded to 13 bits: compared for all intervals and exponents. In one interval of RCP (1984 of 2048) 1/x is just
+ * below the middle between two results and the division rounds to that middle: 1 less there. Zero, denormal, infinite, NaN,
+ * the root of a negative number and results below 2^-126 are left to f_rcp */
+H_INLINE bool h_rcp_lane(uint32_t &res,uint32_t x,bool rsq) {
+	const uint32_t drop = rsq ? 0x1FFFu : 0xFFFu,y = (x & ~drop) | ((drop + 1u) >> 1u);
+
+	if (!h_normal(x) || (rsq && SGN(x))) return false;
+	uint32_t r = h_bits(1.0f / (rsq ? h_sqrt(h_val(y)) : h_val(y)));
+	if (!h_normal(r)) return false;
+	if (!rsq && (x & 0x7FF000u) == (1984u << 12u)) r--;
+	res = (r + 0x400u) & ~0x7FFu;
+	return true;
+}
+
+#ifdef SSEFP_HOST_VECTOR
+H_INLINE bool h_rcp_vector(uint32_t *d,const uint32_t *s,bool rsq) {
+	typedef VT<uint32_t> X;
+	const X::I mask = X::all((int32_t)0x7FFFFFFF);
+	const X::V lo = X::all(X::min()),hi = X::all(X::max());
+	const int32_t drop = rsq ? 0x1FFF : 0xFFF;
+	X::I x;
+
+	memcpy(&x,s,16);
+	X::V y = (X::V)((x & X::all(~drop)) | X::all((drop + 1) >> 1));
+	const X::V ax = (X::V)(rsq ? x : x & mask);
+	if (rsq) y = v_sqrt(y);
+	X::I r = (X::I)(X::all(1.0f) / y);
+	const X::V ar = (X::V)(r & mask);
+	const X::I ok = (X::I)(ax >= lo) & (X::I)(ax <= hi) & (X::I)(ar >= lo) & (X::I)(ar <= hi);
+	uint64_t q[2];
+	memcpy(q,&ok,16);
+	if ((q[0] & q[1]) != ~(uint64_t)0) return false;
+	if (!rsq) r += (X::I)((x & X::all((int32_t)0x7FF000)) == X::all((int32_t)(1984 << 12)));
+	r = (r + X::all((int32_t)0x400)) & X::all((int32_t)~0x7FF);
+	memcpy(d,&r,16);
+	return true;
+}
+#endif
+
+H_ENTRY bool h_rcp(uint32_t *d,const uint32_t *s,unsigned lanes,bool rsq) {
+#ifdef SSEFP_HOST_VECTOR
+	if (lanes == 4) return h_rcp_vector(d,s,rsq);
+#endif
+	uint32_t res[4];
+	for (unsigned k=0;k < lanes;k++) {
+		if (!h_rcp_lane(res[k],s[k],rsq)) return false;
+	}
+	h_store(d,res,lanes);
+	return true;
+}
+inline bool h_rcp(uint64_t *,const uint64_t *,unsigned,bool) { return false; }
+
 template <typename T> H_ENTRY bool h_to_int(uint32_t *d,const T *s,unsigned lanes,bool trunc) {
 	uint32_t res[4];
 	bool inx = false;
@@ -791,6 +844,7 @@ template <typename T> H_ENTRY bool h_comis(T a,T b,uint32_t *zpc) {
 const bool h_cpu = false;
 template <typename T> inline bool h_comis(T,T,uint32_t *) { return false; }
 template <typename T> inline bool h_arith(unsigned,T *,const T *,unsigned,unsigned) { return false; }
+template <typename T> inline bool h_rcp(T *,const T *,unsigned,bool) { return false; }
 template <typename T> inline bool h_to_int(uint32_t *,const T *,unsigned,bool) { return false; }
 template <typename T> inline bool h_from_int(T *,const uint32_t *,unsigned) { return false; }
 template <typename D,typename S> inline bool h_convert(D *,const S *,unsigned) { return false; }
@@ -800,7 +854,12 @@ inline uint32_t rcp_lane(uint32_t x,bool rsq) { return f_rcp(x,rsq); }
 inline uint64_t rcp_lane(uint64_t x,bool) { return x; }		/* SSE2 has no RCPPD, RSQRTPD */
 
 template <typename T> bool arith(unsigned op,T *d,const T *s,unsigned lanes,unsigned imm) {
-	if (h_cpu && op < SSEFP_RCP && h_arith(op,d,s,lanes,imm)) return false;	/* RCP and RSQRT: a table */
+	if (h_cpu) {
+		if (op == SSEFP_RCP || op == SSEFP_RSQRT) {
+			if (h_rcp(d,s,lanes,op == SSEFP_RSQRT)) return false;
+		}
+		else if (h_arith(op,d,s,lanes,imm)) return false;
+	}
 
 	const Mode md = mode_now();
 	unsigned pre = 0,post = 0;

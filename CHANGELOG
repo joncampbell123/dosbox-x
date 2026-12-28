@@ -560,7 +560,9 @@ Next version:
     which runs them on the host CPU. The host computes ordinary numbers
     when rounding to nearest; special cases are still done in software,
     with the same results and flags as before. 32-bit x86 builds gain
-    too if they are compiled with GCC and the host CPU has SSE2.
+    too if they are compiled with GCC and the host CPU has SSE2. RCPPS
+    and RSQRTPS are computed instead of looked up in a table, with the
+    same results.
   - [AI] The dynamic core translates common MMX and SSE instructions
     (moves, logic, shuffles, integer and floating point arithmetic,
     conversions, RCPPS and RSQRTPS) to NEON instructions on 64-bit ARM
