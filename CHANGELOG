@@ -562,12 +562,12 @@ Next version:
     with the same results and flags as before. 32-bit x86 builds gain
     too if they are compiled with GCC and the host CPU has SSE2. RCPPS
     and RSQRTPS are computed instead of looked up in a table, with the
-    same results. ADDSUBPS and ROUNDPS are done by the host too, three
-    to five times faster.
+    same results. ADDSUBPS, ROUNDPS and DPPS are done by the host too,
+    three to five times faster.
   - [AI] The dynamic core translates common MMX and SSE instructions
     (moves, logic, shuffles, integer and floating point arithmetic,
-    conversions, RCPPS, RSQRTPS, HADDPS, ADDSUBPS and ROUNDPS) to NEON
-    instructions on 64-bit ARM hosts like Apple Silicon and the
+    conversions, RCPPS, RSQRTPS, HADDPS, ADDSUBPS, ROUNDPS and DPPS) to
+    NEON instructions on 64-bit ARM hosts like Apple Silicon and the
     Raspberry Pi. Programs that use many of them can run several times
     faster.
   - [AI] CVTPD2PI, CVTTPD2PI and CVTPI2PD with an MMX register change

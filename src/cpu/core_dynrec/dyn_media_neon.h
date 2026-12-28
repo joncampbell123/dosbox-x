@@ -28,7 +28,7 @@
 #define NEON_ZERO(d)		(0x6f00e400u | (uint32_t)(d))	// movi vd.2d, #0
 
 struct MediaNeon {
-	uint32_t code[32];
+	uint32_t code[64];
 	unsigned int count = 0;
 	bool load_g = false;		// v0 is needed
 	unsigned int result = 0;	// the vector register with the result
@@ -287,6 +287,52 @@ static bool media_neon_sse3(MediaNeon &p,const uint8_t op,const bool dbl) {
 	return media_neon_arith(p,op == 0x7D ? 0x5C : 0x58,0,dbl ? MP_66 : MP_NONE);
 }
 
+// v[reg] = all bits of the elements in select (bits 0-3 floats, 0-1 doubles). tmp is changed
+static void media_neon_mask(MediaNeon &p,const unsigned int reg,const unsigned int tmp,const unsigned int select,const bool dbl) {
+	// movi d, #imm64: a bit of the immediate for each byte. The upper half is zero
+	const auto movi = [&p](const unsigned int r,const unsigned int bytes) {
+		p.add(0x2f00e400u | ((bytes >> 5) << 16) | ((bytes & 31u) << 5) | r);
+	};
+	const unsigned int lo = dbl ? ((select & 1u) ? 0xffu : 0u) : (((select & 1u) ? 0x0fu : 0u) | ((select & 2u) ? 0xf0u : 0u));
+	const unsigned int hi = dbl ? ((select & 2u) ? 0xffu : 0u) : (((select & 4u) ? 0x0fu : 0u) | ((select & 8u) ? 0xf0u : 0u));
+	movi(reg,lo);
+	if (hi) {
+		movi(tmp,hi);
+		p.add(NEON_INS(3,reg,1,tmp,0));
+	}
+}
+
+/* DPPS, DPPD (0F 3A 40, 41): MULPS with the operands that are not selected as zero, then one or two FADDP, whose results
+ * have to be normal numbers or zeros too. An infinite sum shows in the last one */
+static bool media_neon_dot(MediaNeon &p,const uint8_t imm,const bool dbl) {
+	enum { A = 0,B = 1,R = 2,ONES = 3,SMALL = 4,BAD = 5,T = 6,U = 7,SUM = 18 };
+	const uint32_t sz = dbl ? 0x00400000u : 0u;
+	const unsigned int all = dbl ? 3u : 15u,in = ((unsigned int)imm >> 4) & all,out = imm & all;
+
+	if (in != all) {
+		media_neon_mask(p,T,U,in,dbl);
+		p.add(NEON3(0x4e201c00,A,A,T));					// and
+		p.add(NEON3(0x4e201c00,B,B,T));
+	}
+	if (!media_neon_arith(p,0x59,0,dbl ? MP_66 : MP_NONE)) return false;	// leaves ONES and SMALL
+	for (unsigned int step=0;step < (dbl ? 1u : 2u);step++) {
+		const unsigned int from = step ? SUM : R;
+		p.add(NEON3(0x6e20d400u | sz,SUM,from,from));			// faddp
+		p.add((dbl ? 0x4f415400u : 0x4f215400u) | (SUM << 5) | T);	// shl #1
+		p.add(NEON3(0x4ea08400u | sz,T,T,ONES));			// add
+		p.add(NEON3(0x6ea03400u | sz,T,SMALL,T));			// cmhi: denormal
+		p.add(NEON3(0x4ea01c00,BAD,BAD,T));				// orr
+	}
+	p.add(NEON3(0x4ea0d400u | sz,T,SUM,SUM));				// fsub: infinite or a NaN
+	p.add(NEON3(0x4ea01c00,BAD,BAD,T));
+	if (out != all) {
+		media_neon_mask(p,T,U,out,dbl);
+		p.add(NEON3(0x4e201c00,SUM,SUM,T));
+	}
+	p.result = SUM;
+	return true;
+}
+
 /* ROUNDPS, ROUNDPD, ROUNDSS, ROUNDSD (0F 3A 08-0B), as round_int in sse_fp.cpp. Denormals, infinite numbers and zeros are
  * as on x86, a NaN goes to the C++ code. No PE if bit 3 of the immediate is set */
 static bool media_neon_round(MediaNeon &p,const uint8_t op,const uint8_t imm) {
@@ -533,6 +579,8 @@ static bool media_neon_convert(MediaNeon &p,const uint8_t op,const unsigned int 
 static bool media_neon_plan(MediaNeon &p,const MediaDecoded &in,const uint8_t imm,const unsigned int subop,const bool memory,const bool mmx) {
 	if (in.map == MEDIA_MAP_0F3A && in.prefix == MP_66 && in.op >= 0x08 && in.op <= 0x0B)
 		return CPU_HasSSE4() && media_neon_round(p,in.op,imm);
+	if (in.map == MEDIA_MAP_0F3A && in.prefix == MP_66 && (in.op == 0x40 || in.op == 0x41))
+		return CPU_HasSSE4() && media_neon_dot(p,imm,in.op == 0x41);
 	if (in.map != MEDIA_MAP_0F) return false;
 	const uint8_t op = in.op;
 	const unsigned int prefix = in.prefix;

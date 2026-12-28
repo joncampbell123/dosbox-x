@@ -773,6 +773,55 @@ template <typename T> H_ENTRY bool h_addsub(T *d,const T *s,unsigned lanes) {
 	return h_arith((unsigned)SSEFP_ADD,d,b,lanes,0);
 }
 
+/* DPPS, DPPD: elements that are not selected are zero, so that they do not matter */
+#ifdef SSEFP_HOST_VECTOR
+H_INLINE VT<uint32_t>::I h_select(const uint32_t *,unsigned bits) {
+	const VT<uint32_t>::I b = { 1,2,4,8 };
+	return (VT<uint32_t>::I)((VT<uint32_t>::all((int32_t)bits) & b) != 0);
+}
+H_INLINE VT<uint64_t>::I h_select(const uint64_t *,unsigned bits) {
+	const VT<uint64_t>::I b = { 1,2 };
+	return (VT<uint64_t>::I)((VT<uint64_t>::all((int64_t)bits) & b) != 0);
+}
+#endif
+
+template <typename T> H_ENTRY bool h_dot(T *d,const T *s,unsigned imm) {
+	const unsigned lanes = 16u / (unsigned)sizeof(T);
+	T a[4],b[4],v[4],x,y,sum;
+
+	if (!h_mode()) return false;
+#ifdef SSEFP_HOST_VECTOR
+	typename VT<T>::I t;
+	const typename VT<T>::I m = h_select(d,imm >> 4u);
+	memcpy(&t,d,16); t &= m; memcpy(a,&t,16);
+	memcpy(&t,s,16); t &= m; memcpy(b,&t,16);
+	if (!h_vector(SSEFP_MUL,v,a,b,0)) return false;
+#else
+	for (unsigned k=0;k < lanes;k++) {
+		const T m = (T)0 - (T)((imm >> (4u + k)) & 1u);
+		a[k] = d[k] & m;
+		b[k] = s[k] & m;
+		if (!h_lane(SSEFP_MUL,v[k],a[k],b[k],0)) return false;
+	}
+#endif
+	if (!h_lane(SSEFP_ADD,x,v[0],v[1],0)) return false;
+	sum = x;
+	if (lanes == 4 && (!h_lane(SSEFP_ADD,y,v[2],v[3],0) || !h_lane(SSEFP_ADD,sum,x,y,0))) return false;
+	if (!(fpu.mxcsr & F_PE)) {
+		bool inx = h_inexact(SSEFP_ADD,v[0],v[1],x);
+		if (lanes == 4) inx = inx || h_inexact(SSEFP_ADD,v[2],v[3],y) || h_inexact(SSEFP_ADD,x,y,sum);
+		for (unsigned k=0;k < lanes;k++) inx = inx || h_inexact(SSEFP_MUL,a[k],b[k],v[k]);
+		if (inx) fpu.mxcsr |= F_PE;
+	}
+#ifdef SSEFP_HOST_VECTOR
+	t = VT<T>::all((typename std::make_signed<T>::type)sum) & h_select(d,imm);
+	memcpy(d,&t,16);
+#else
+	for (unsigned k=0;k < lanes;k++) d[k] = ((imm >> k) & 1u) ? sum : (T)0;
+#endif
+	return true;
+}
+
 /* ROUNDPS and the like with rounding rc: |x| + 2^23 (floats) or 2^52 (doubles) has no fraction, the host rounds it to
  * nearest. For another rounding the result is 1 less or 1 more if that went the wrong way. Larger numbers have no fraction */
 template <typename T> H_INLINE bool h_round_lane(T &res,T x,unsigned rc,bool &inx) {
@@ -939,6 +988,7 @@ template <typename T> inline bool h_comis(T,T,uint32_t *) { return false; }
 template <typename T> inline bool h_arith(unsigned,T *,const T *,unsigned,unsigned) { return false; }
 template <typename T> inline bool h_rcp(T *,const T *,unsigned,bool) { return false; }
 template <typename T> inline bool h_addsub(T *,const T *,unsigned) { return false; }
+template <typename T> inline bool h_dot(T *,const T *,unsigned) { return false; }
 template <typename T> inline bool h_round(T *,const T *,unsigned,unsigned) { return false; }
 template <typename T> inline bool h_to_int(uint32_t *,const T *,unsigned,bool) { return false; }
 template <typename T> inline bool h_from_int(T *,const uint32_t *,unsigned) { return false; }
@@ -1165,6 +1215,8 @@ template <typename T> bool round_int(T *d,const T *s,const unsigned lanes,const 
 
 /* DPPS, DPPD: the products, then their sums. Each step has its exceptions */
 template <typename T> bool dot(T *d,const T *s,const unsigned lanes,const unsigned imm) {
+	if (h_cpu && h_dot(d,s,imm)) return false;
+
 	const Mode md = mode_now();
 	unsigned pre = 0,post = 0;
 	T v[4];

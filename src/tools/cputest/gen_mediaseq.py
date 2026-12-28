@@ -8,7 +8,7 @@ the ARMv8 back end of dynamic_rec translates (core_dynrec/dyn_media_neon.h).
 MEDIAFP (third argument "arith"): mostly SSE and SSE2 floating point arithmetic and conversions with ordinary numbers and some special ones
 (zeros, denormals, limits, infinities, NaN), with several values of MXCSR: PE set or not, rounding, flush to zero.
 MEDIARCP (third argument "rcp"): MEDIAFP with RCPPS, RSQRTPS and the SS forms. Real CPUs differ in their results.
-MEDIASS3 (third argument "sse3"): MEDIAFP with HADDPS, HSUBPS, ADDSUBPS, ROUNDPS and the PD, SS and SD forms: needs SSE4.1.
+MEDIASS3 (third argument "sse3"): MEDIAFP with HADDPS, HSUBPS, ADDSUBPS, ROUNDPS, DPPS and the PD, SS and SD forms: needs SSE4.1.
 usage: gen_mediaseq.py OUTDIR [seed [moves|arith|rcp|sse3]]"""
 import random, sys
 COUNT = 500
@@ -133,7 +133,14 @@ def sse3(label):
     m = lambda size: '%s [%sbuf+%d]' % ({4: 'dword', 8: 'qword', 16: 'oword'}[size], rnd.choice(['', 'fs:']), rnd.randrange(0, 64, size) + 64 * d)
     size = rnd.choice([16, 8 if d else 4])
     code = ['ldmxcsr [modes+%d]' % (4 * rnd.randrange(8))] if rnd.random() < .3 else []
-    if rnd.random() < .5: code += ['%s%s %s, %s' % (rnd.choice(['haddp', 'hsubp', 'addsubp']), 'sd'[d], x(), rnd.choice([x(), m(16)]))]
+    k = rnd.random()
+    if k < .1:
+        # sums that are too large or denormal, in the first or the second step
+        a, b = rnd.sample(['xmm%d' % (i + 4 * d) for i in range(4)], 2)
+        code = ['ldmxcsr [modes]', 'movaps %s, [%s+%d]' % (a, ['fsums', 'dsums'][d], 16 * rnd.randrange([6, 4][d])), 'movaps %s, [%s]' % (b, ['fones', 'dones'][d]),
+            'dpp%s %s, %s, %d' % ('sd'[d], *rnd.choice([(a, b), (b, a)]), rnd.choice([255, 255, 0x7F, 0x31, imm()]))]
+    elif k < .3: code += ['dpp%s %s, %s, %d' % ('sd'[d], x(), rnd.choice([x(), m(16)]), rnd.choice([255, 0x71, 0x7F, 0x31, 0xF1, imm(), imm(), imm()]))]
+    elif k < .65: code += ['%s%s %s, %s' % (rnd.choice(['haddp', 'hsubp', 'addsubp']), 'sd'[d], x(), rnd.choice([x(), m(16)]))]
     else: code += ['round%s%s %s, %s, %d' % ('p' if size == 16 else 's', 'sd'[d], x(), rnd.choice([x(), m(size)]), rnd.randrange(16))]
     if rnd.random() < .5: code += ['stmxcsr [buf+%d]' % rnd.randrange(0, 128, 4)]
     return code
@@ -353,7 +360,13 @@ fedges:	dd 4EFFFFFFh, 0CF000000h, 3F000000h, 0C0200000h, 4F000000h, 0CF000001h, 
 dedges:	dq 41DFFFFFFFC00000h, 0C1E0000000000000h, 41DFFFFFFFE00000h, 3FE0000000000000h, 41DFFFFFFFDFFFFFh, 0C004000000000000h
 	dq 0C1E0000000100000h, 3FF8000000000000h, 0C1E0000000200000h, 41E0000000000000h, 3810000000000000h, 380FFFFFF0000000h
 	dq 47EFFFFFE0000000h, 380FFFFFEFFFFFFFh, 47EFFFFFF0000000h, 36A0000000000000h
-modes:	dd 1FA0h, 1F80h, 1FA0h, 3FA0h, 1FA0h, 9FA0h, 7FA0h, 5FA0h
+''' + ('''fones:	dd 3F800000h, 3F800000h, 3F800000h, 3F800000h
+fsums:	dd 7F7FFFFFh, 7F7FFFFFh, 0, 0, 7F7FFFFFh, 0, 7F7FFFFFh, 3F800000h, 0FF7FFFFFh, 0FF7FFFFFh, 7F7FFFFFh, 7F7FFFFFh
+	dd 00800001h, 80800000h, 0, 0, 00800003h, 0, 80800001h, 0, 0, 0, 00800001h, 80800000h
+dones:	dq 3FF0000000000000h, 3FF0000000000000h
+dsums:	dq 7FEFFFFFFFFFFFFFh, 7FEFFFFFFFFFFFFFh, 0FFEFFFFFFFFFFFFFh, 0FFEFFFFFFFFFFFFFh
+	dq 0010000000000001h, 8010000000000000h, 7FEFFFFFFFFFFFFFh, 0FFEFFFFFFFFFFFFFh
+''' if SSE3 else '') + '''modes:	dd 1FA0h, 1F80h, 1FA0h, 3FA0h, 1FA0h, 9FA0h, 7FA0h, 5FA0h
 floats:	dd 0, 80000000h, 1, 807FFFFFh, 00800000h, 80800001h, 00FFFFFFh, 3F7FFFFFh
 	dd 3F800000h, 20000000h, 1F800001h, 7F7FFFFFh, 7F800000h, 0FF800000h, 7FC00001h, 7F800001h
 doubles:	dq 0, 8000000000000000h, 1, 800FFFFFFFFFFFFFh, 0010000000000000h, 8010000000000001h, 001FFFFFFFFFFFFFh, 3FEFFFFFFFFFFFFFh
