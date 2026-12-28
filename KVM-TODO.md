@@ -848,10 +848,21 @@ throttles the guest by duty cycle.
   core: exit costs vary, and the estimate (`KVM_Overhead()`) errs towards charging the guest,
   so that it never gets free time. (Mode 13h no longer exits, step 21.)
 - **Planar and unchained VGA modes** (16 colours, mode X/Y) exit for every video memory
-  access under KVM; the guest runs on an emulated core while that dominates (step 26). The
-  thresholds (40% to switch, 25% to stay, 20 ms and 50 ms) are first guesses, tuned on FastDoom
-  only. A guest whose VGA use comes in short bursts may switch often, and each switch back
-  resets the dynamic core's code cache.
+  access under KVM; the guest runs on an emulated core while that dominates (step 26). It goes
+  back after four periods of 50 ms in a row with little access (2026-12-28; one period before, four
+  only after Voodoo use). Measured in 45 s: Duke Nukem 1 3 switches instead of 88 and 16 frames
+  per second as on the dynamic core instead of 14.7, Cosmo 10 instead of 182 and Keen 4 11 as
+  before, both with the same frame rate; Wolfenstein 3D, FastDoom and Quake unchanged.
+  Resetting the dynamic core's code cache at each switch back costs 0.02-0.05 ms and
+  translating the code again 1.0-1.6 ms: at most 0.5% of the time (Cosmo, 170 switches).
+- **Timer interrupts back to back (2026-12-28).** Cosmo sometimes hung at its start (2 of about
+  165 runs): it sets its tick counter to -1 and waits for 0, and two ticks came before its loop
+  ran again. A KVM_RUN was charged up to 20 us more than its budget (a whole emulated millisecond
+  at 20000 cycles), and an exit for an interrupt window its whole cost. Now: the budget at the
+  most, the cost of an interrupt window exit is estimated like that of the others, and a KVM_RUN
+  that ended more than 20 us late (the host ran something else) is charged a quarter of its
+  budget. Test and numbers: `src/tools/pictest/ticktest.asm`. Taking the thread's CPU time for the
+  time the guest ran did not help. CBBENCH takes about 5% longer.
 - **Short slices** (exit-bound guests at `cycles=max`) still spend part of their time
   re-arming the slice timer.
 - **Paging changes inside the guest are not noticed** until the state is fetched: the first MB

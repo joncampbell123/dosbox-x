@@ -1622,12 +1622,10 @@ exit plus DOSBox-X's handling) and to the switches to an emulated core.
   access, so the guest goes to the emulated core (step 26). Ways to keep it in KVM:
   coalesced (queued) writes for the write modes whose result does not depend on
   reads (write mode 0 with all planes enabled and no logical op, mode 2), or a host
-  shadow of the planes for reads; and tune the switch thresholds on more games than
-  FastDoom.
-- [ ] Switching back from the emulated core resets the whole dynamic code cache. Keep
-  it and drop only the blocks whose code pages KVM wrote (dirty page log,
-  `KVM_GET_DIRTY_LOG` on the RAM slot), so a game that switches often does not
-  recompile everything each time.
+  shadow of the planes for reads.
+- [x] Switching back from the emulated core resets the whole dynamic code cache. Measured
+  (2026-12-28) and left as it is: translating the code again takes at most 0.5% of the time,
+  and a game now switches much less (KVM-TODO.md, open issues).
 - [x] Voodoo register and LFB writes were MMIO exits each: queued now, and a guest that uses
   the Voodoo heavily runs on the emulated core (KVM-TODO.md step 34). TRIP about 5 -> 120 fps.
 - [x] Glide in Windows 9x and the OpenGL Voodoo output on the KVM core: NATURE95 (Vertigo,
