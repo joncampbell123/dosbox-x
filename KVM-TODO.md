@@ -895,6 +895,12 @@ throttles the guest by duty cycle.
   350 MHz and up (AMDK6UPD.EXE replaces NDIS.VXD) and the unofficial FIX95CPU (patches both
   drivers) apply to guests under KVM too. Nothing to fix in DOSBox-X: slowing LOOP down is
   not something KVM can do.
+  **With `cycles=max` it now fails every time (2026-12-28):** 7 of 7 boots, since 65d9085f7 (the emulated time
+  keeps up with the TSC during exits, which Linux needs): 0 of 4 boots worked with it, 4 of 4 with the version before.
+  Low cycles make the loops take longer in emulated time. Boots that worked: `max limit 100000` 3 of 4,
+  `max limit 60000` 9 of 10, `fixed 60000` 17 of 18 (then the error did not name NDIS, so probably ESDI_506.PDR),
+  `fixed 30000` 22 of 22. Switching to automatic cycles on the desktop worked in 2 of 2 runs, a program there got 13 times
+  faster. A restart of Windows needs the low cycles again. The help text of `core` says so.
 - **3DNow! (cputype=k6_2, 2026-12-25):** current CPUs raise #UD for it, which goes to the guest without an exit.
   So a hardware breakpoint sits on the guest's #UD handler (up to 4 handlers are remembered, looked up in
   the IDT before each KVM_RUN). If the instruction was a 3DNow! one, the exception is undone and the normal
@@ -916,13 +922,12 @@ throttles the guest by duty cycle.
   the version of 2026-10-26 failed the same test and the current one passed it, with
   dynamic_x86 and dynamic_rec, several CPU types and "dynamic core cache block size" 1 too.
   Which change it was is not known.
-- **Windows 95 with 16 MB** (`~/emu/win95/dosbox.conf`, `memsize=16`): under KVM the desktop
-  came up but the Win32 test program started from `WIN.INI` did not run in 400 s; the dynamic
-  core ran it, and so did KVM with 32 MB, and the build from before steps 24-26 behaved the
-  same. Probably Windows waiting on something rather than the KVM core: a prompt about the
-  daylight saving time change, the NE2000 card not working (the test configuration leaves it
-  out; AUTOTYPE's Enter dismissed one such dialog), or reinstalling the IDE driver and asking
-  to restart. Not investigated yet.
+- [x] **Windows 95 with 16 MB** (`memsize=16`): a program in `WIN.INI` did not run under KVM (seen in October). Not
+  so on 2026-12-28, with `cycles=fixed 60000` and `max limit 60000`: it runs once the message about the network adapter
+  that is not there has been closed.
+- **"Starting Windows 95..." takes long with high fixed cycles:** 15 s with `cycles=fixed 120000`, 24 s with 200000 (5 s
+  on core=dynamic), more than 30 s with 400000, but about 2 s with `cycles=max`. Probably the wait for F8, which polls,
+  see "Exit-heavy guests" above. Not investigated.
 
 - [x] **Windows XP does not use DMA for the CD-ROM drive during Setup: by design of XP.** Its
   `atapi.sys` (SP3) checks mode page 2Ah (the function at 1AD10h) at 1DD72h, but skips the
