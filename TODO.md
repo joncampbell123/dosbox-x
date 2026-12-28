@@ -1852,6 +1852,12 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   0 bytes for its event table without one and crashes in the VMM.
 - [ ] `acpi rsd ptr location`, `acpi sci irq`, `acpi iobase` and `acpi
   reserved size` are never read. Implement or remove them.
+- [x] A state of DOSBox-X's own DOS loads after another system was booted (2026-12-27): load() asks its questions, resets
+  the machine, and the first shell loads the state at its prompt instead of running AUTOEXEC.BAT (`after_reset` in
+  savestates.cpp). That needs the callbacks and DOS_GetMemory() blocks of the new DOS where a fresh start has them:
+  compared for svga_s3, cga, tandy and EMM386, and with IPX, NE2000 and GUS. Not the same if the guest only jumps to
+  FFFF:0000 instead of resetting the CPU: IPX has no memory for its interrupt handler then (not fixed). Test:
+  `savestatetest.py --what dB 8B`, also with `--pc98`.
 - [x] Save states contain the ACPI registers, the PM timer event and the table
   memory (`ACPITEST S` in `src/tools/acpitest`, normal, dynamic_x86,
   dynamic_rec and KVM cores).
