@@ -1418,9 +1418,16 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   the C++ code. M1, a new result in each instruction, no chain: CVTTSS2SI 9.4 -> 0.7 ns, CVTSI2SS 9.7 -> 0.4, CVTTPS2DQ 12.5
   -> 0.8, CVTDQ2PS 9.7 -> 0.4, CVTPS2PD 10.0 -> 0.8, CVTPD2PS 10.6 -> 1.0, COMISS 6.6 -> 1.4. MEDIAFP tests them with
   numbers near the limits.
-- [ ] Not NEON yet: the conversions with MMX registers (CVTPI2PS, CVTPS2PI, CVTTPS2PI ..., programs for the Pentium III),
-  RCPPS, RSQRTPS (a table in C++), HADDPS, ADDSUBPS, ROUNDPS. Programs that clear the exception flags of MXCSR often use
-  the C++ code until the next inexact result.
+- [x] CVTPI2PS, CVTPS2PI, CVTTPS2PI, their PD forms, RCPPS, RCPSS, RSQRTPS and RSQRTSS are NEON instructions too, 2026-12-27.
+  The table of f_rcp is computed: x with the middle of its interval as significand, FSQRT, FDIV, rounded to 13 bits; 1/x
+  needs the sign of 1 - r*x for one interval (1984 of 2048), where the quotient is just below the middle of two results.
+  Compared with f_rcp for all intervals and exponents (776192 numbers). M1, no chain: CVTPI2PS 11.3 -> 0.4 ns, CVTTPS2PI
+  12.2 -> 0.9, CVTPI2PD 7.2 -> 0.4, CVTTPD2PI 9.7 -> 0.9, RCPPS 16.5 -> 1.6, RSQRTPS 17.7 -> 1.6.
+- [x] Found by the new tests and fixed on all cores, 2026-12-27: CVTPD2PI, CVTTPD2PI and CVTPI2PD xmm, mm did not change to MMX
+  state, FNCLEX left SF set (only the dynamic_x86 core that uses the host FPU was right). Checked with KVM: MMXSTATE.
+- [ ] Not NEON yet: HADDPS, ADDSUBPS, ROUNDPS. Programs that clear the exception flags of MXCSR often use the C++ code until
+  the next inexact result.
+- [ ] RCPPS and RSQRTPS on x86 hosts are still calls with a table; the same computation would work there with SSE2.
 
 # KVM core (core=kvm) speed
 
