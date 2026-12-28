@@ -1926,7 +1926,9 @@ the PM1 registers, and the PM timer returned more than 24 bits.
   before loading if the image was changed after that or is missing (entry "Disk_Images" of the state: time of the last
   write, and a write counter for the same session). Only hard disk images; for floppies and VHD parents it does not
   look. Open:
-  - Drive letters in DOS (Drives[]) whose image file is gone are still dropped with only a message in the log.
+  - Drive letters in DOS (Drives[]) whose image file is gone are dropped with a message in the log. Until 2026-12-28 that
+    crashed: the data of the drive in the state was not skipped, and the rest was read from the wrong place. Test:
+    src/tools/savestatetest/drivegone.py.
   - A state saved during a ViRGE image transfer loses the rest of the transfer.
 
 ## ACPI version (`acpi=`)
