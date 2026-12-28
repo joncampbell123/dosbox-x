@@ -925,9 +925,14 @@ throttles the guest by duty cycle.
 - [x] **Windows 95 with 16 MB** (`memsize=16`): a program in `WIN.INI` did not run under KVM (seen in October). Not
   so on 2026-12-28, with `cycles=fixed 60000` and `max limit 60000`: it runs once the message about the network adapter
   that is not there has been closed.
-- **"Starting Windows 95..." takes long with high fixed cycles:** 15 s with `cycles=fixed 120000`, 24 s with 200000 (5 s
-  on core=dynamic), more than 30 s with 400000, but about 2 s with `cycles=max`. Probably the wait for F8, which polls,
-  see "Exit-heavy guests" above. Not investigated.
+- [x] **Slow motion with high fixed cycles while the guest polls** (2026-12-28; found as "Starting Windows 95..." for 24-27 s
+  with `cycles=fixed 200000`, now 4 s). A cycle is a nanosecond that the guest runs, the exits did not count, and
+  `KVM_KeepUp()` was only for auto-adjusted cycles: 2 s of INT 16h polling took 24 s of the host with 200000 cycles, 105 s with
+  1000000. Now with fixed cycles too, but only when the guest falls behind: what it ran ahead of the host's time, up to an
+  emulated millisecond, pays for the exits first. (Charging each exit made FastDoom 5% slower at 60000 cycles.) Test:
+  `src/tools/pictest/polltest.asm`. FastDoom, Doom, Quake, Cosmo, Duke Nukem 1, Keen 4, Windows 98 and
+  Windows 95 (`fixed 30000`, 8 of 8 boots) are as before; late timer ticks (ticktest) too. The TSC against the PIT with
+  200000 cycles (tscpit): 4.1 GHz, 14-17 before.
 
 - [x] **Windows XP does not use DMA for the CD-ROM drive during Setup: by design of XP.** Its
   `atapi.sys` (SP3) checks mode page 2Ah (the function at 1AD10h) at 1DD72h, but skips the
