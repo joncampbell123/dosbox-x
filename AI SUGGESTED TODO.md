@@ -4910,6 +4910,23 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
   loading. Skip the entry with a warning in states that do not tell. Do not leave the loop at a
   device.
 
+**Save states: crash if the image of a drive is gone** (1f6edc5f8, `POD_Load_DOS_Files()` in
+`src/dos/dos_files.cpp`).
+- Why: a state has the data of `DOS_Drive::SaveState()` for each drive. If a CD-ROM or floppy image
+  cannot be mounted again, because the file was moved or renamed, `LoadState()` is not called, and
+  its data stays in the stream. The other drives, the open files and the disk images are then read
+  from the wrong place, and DOSBox-X crashes.
+- How: if there is no drive after the attempt to mount it, read as many bytes as `SaveState()`
+  wrote (`nocachedir`, `readonly`, `curdir` and `info`) and throw them away. Best do that in a
+  static function next to `DOS_Drive::LoadState()`, so that both are changed together. Use `read()`
+  and not `ignore()`: the stream of a save state has only `xsgetn()`, so `ignore()` skips nothing.
+  A CD image that is missing is not in the log at all now: write a message with the drive letter
+  and the file name. The format of the states does not change.
+- Test: mount a CD image as D: and a folder as E:, run a program that reads a file of E: all the
+  time, save a state, rename the image, and load the state in a new DOSBox-X. On `main-ai`:
+  `src/tools/savestatetest/drivegone.py`.
+- Only the code of master was compared, the crash was not tried there.
+
 **Debugger: DOSBox-X hangs on exit** (9d707a392, `src/debug/debug.cpp`, `src/shell/shell.cpp`).
 - Why: on exit the shell closes its files. For a file that was written to, that reads the date
   with INT 21h. If the machine is stopped in the debugger, the call never returns.
