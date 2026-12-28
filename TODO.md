@@ -1425,8 +1425,13 @@ So one such instruction costs about 25 to 45 ns, as much as 15 to 25 translated 
   12.2 -> 0.9, CVTPI2PD 7.2 -> 0.4, CVTTPD2PI 9.7 -> 0.9, RCPPS 16.5 -> 1.6, RSQRTPS 17.7 -> 1.6.
 - [x] Found by the new tests and fixed on all cores, 2026-12-27: CVTPD2PI, CVTTPD2PI and CVTPI2PD xmm, mm did not change to MMX
   state, FNCLEX left SF set (only the dynamic_x86 core that uses the host FPU was right). Checked with KVM: MMXSTATE.
-- [ ] Not NEON yet: HADDPS, ADDSUBPS, ROUNDPS. Programs that clear the exception flags of MXCSR often use the C++ code until
-  the next inexact result.
+- [x] HADDPS, HSUBPS, ADDSUBPS, ROUNDPS and the PD, SS and SD forms are NEON instructions too, 2026-12-27. M1: MOVAPS + HADDPS
+  11.4 -> 1.6 ns, MOVAPS + ADDSUBPS 30.3 -> 1.7, ROUNDPS 67.2 -> 0.5, ROUNDSD 25.9 -> 0.5. Test: MEDIASS3 of cputest, the same
+  on normal, dynamic_x86, dynamic_rec (x86-64 and M1), full and KVM.
+- [ ] ADDSUBPS and ROUNDPS in sse_fp.cpp are always software (addsub, round_int), slow on x86 hosts. h_arith with changed
+  signs would do the first, SSE2 has no instruction for the second.
+- [ ] Not NEON yet: DPPS, DPPD. Programs that clear the exception flags of MXCSR often use the C++ code until the next inexact
+  result.
 - [x] RCPPS, RCPSS, RSQRTPS and RSQRTSS in sse_fp.cpp are computed with the host too (h_rcp), 2026-12-27; f_rcp has the
   special cases. Zen 4, dynamic_x86: RCPPS 16.1 -> 7.1 ns, RSQRTPS 16.9 -> 7.3, RCPSS 11.0 -> 7.1, RSQRTSS 10.7 -> 7.0.
   ssefptest compares all intervals, exponents and signs.
