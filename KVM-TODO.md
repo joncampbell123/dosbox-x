@@ -865,9 +865,12 @@ throttles the guest by duty cycle.
   time the guest ran did not help. CBBENCH takes about 5% longer.
 - **Short slices** (exit-bound guests at `cycles=max`) still spend part of their time
   re-arming the slice timer.
-- **Paging changes inside the guest are not noticed** until the state is fetched: the first MB
-  layout (`firstmb`, EMS) follows the paging state DOSBox-X last saw. With
-  `KVM_CAP_SYNC_REGS` the core can check CR0 after every exit.
+- [x] **Paging changes inside the guest were not noticed** until the state was fetched (fixed 2026-12-28): the EMS page
+  frame (`firstmb`) followed the paging state that DOSBox-X saw last. A program that turned paging on, called the
+  BIOS and went back to real mode read the RAM below the EMS pages, and its writes went there. Now CR0 in
+  `kvm_run` is checked before each KVM_RUN, and while paging is on nothing is mapped at the page frame: the first access
+  after paging was turned off exits, and goes to the EMS page. Left: right after paging was turned on, the EMS pages
+  are still there until the next exit, and hosts without `KVM_CAP_SYNC_REGS` are as before. Test: `src/tools/emspaging`.
 - **A port handler that reads guest linear memory and faults** (`GuestPageFaultException`)
   while its I/O exit is still pending would raise the #PF after the I/O instruction instead
   of at it. No such handler is known to fault in practice (Glide's parameters are in DOS
