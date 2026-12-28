@@ -3275,10 +3275,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - [ ] DOS files with bad sectors still read without an error (isoFile::Read).
     Real DOS calls INT 24h. Left so on purpose: changed images (translated
     games) have files with the wrong EDC. Do it if a protection needs it.
-  - [ ] MODE SELECT of the read error recovery page (01h) is only logged:
-    the retry count and DCR/TB bits a program sets are not used.
-  - [ ] C2 error information in READ CD is always "no errors"; a bad sector
-    asked for with C2 pointers but without user data/EDC reads clean.
+  - [x] MODE SELECT of the read error recovery page (01h): the retry count
+    and DCR are used since 2026-12-27 (src/tools/atapitest). TB and RC (the
+    bad sector is transferred, then the error) are reported as not
+    changeable. Windows 98 reads a CD with a bad sector correctly.
+  - [x] C2 error information in READ CD stays "no errors", also for a sector
+    with a wrong EDC: C2 belongs to the CIRC, for which such a sector as
+    copy protections record it is correct, and images do not have it.
   - [ ] Bad sectors in images without whole sectors (ISO, 2048-byte
     tracks, CHD/MDS sub-channel bad-sector maps) are not known.
 
