@@ -532,6 +532,12 @@ Next version:
     instead of the sum, and XADD did not raise an invalid opcode
     exception on a 386. core=dynamic_x86 ran the 32-bit CMPXCHG with
     cputype=486old, which the other cores refuse.
+  - [AI] The dynamic_rec core calls the code for MMX, 3DNow! and SSE to
+    SSE4.2 instructions from its translated code, instead of ending the
+    translated block at every one of them and going through the normal
+    core. Programs that use many of them run faster, for example a loop
+    with one PADDD or MOVAPS in 9 instructions two to three times as
+    fast.
   - [AI] FPU on hosts without 80-bit floating point (ARM CPUs, 64-bit
     Visual Studio builds): "fpu precision=double" ignored the rounding
     direction set by the program when it added, subtracted, multiplied,

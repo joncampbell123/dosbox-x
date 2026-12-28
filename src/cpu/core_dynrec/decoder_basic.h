@@ -622,6 +622,13 @@ template <typename T> static DRC_PTR_SIZE_IM INLINE gen_call_function_IR(const T
     return gen_call_function_setup(func, 2);
 }
 
+template <typename T> static DRC_PTR_SIZE_IM INLINE gen_call_function_IRA(const T func,Bitu op1,Bitu op2,DRC_PTR_SIZE_IM op3) {
+    gen_load_param_addr(op3,2);
+    gen_load_param_reg(op2,1);
+    gen_load_param_imm(op1,0);
+    return gen_call_function_setup(func, 3);
+}
+
 template <typename T> static DRC_PTR_SIZE_IM INLINE gen_call_function_I(const T func,Bitu op) {
     gen_load_param_imm(op,0);
     return gen_call_function_setup(func, 1);

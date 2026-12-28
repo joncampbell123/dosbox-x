@@ -138,6 +138,101 @@ static void dyn_fpu_pre_instruction()
 			break;
 #endif
 
+#if C_FPU
+#include "media_insn.h"
+
+#ifdef DRC_DH_FPU
+// before an instruction that uses the XMM registers with SSE2, and the MMX registers without it
+static void dh_fpu_flush_no_sse2(void) {
+	if (!CPU_SSE2()) dh_fpu_flush();
+}
+#endif
+
+/* An MMX or SSE instruction that stores a register. If that changed the code of the block it is in, the rest of the
+ * block is out of date: leave it, the normal core does the store once more and goes on from there. */
+static bool dynrec_media_store(uint32_t insn,PhysPt ea,const CacheBlockDynRec * block) {
+	if (CPU_MediaInsn(insn,ea)) return true;
+	if (GCC_LIKELY(block->page.handler!=nullptr)) return false;
+	cpu.exception.which=SMC_CURRENT_BLOCK;
+	return true;
+}
+
+// is 0F op (map: 0F 38 op, 0F 3A op) with a memory operand a store?
+static bool dyn_media_is_store(uint8_t op,unsigned int map,unsigned int prefix) {
+	if (map==MEDIA_MAP_0F38) return false;
+	if (map==MEDIA_MAP_0F3A) return op>=0x14 && op<=0x17;	// PEXTRx, EXTRACTPS
+	switch (op) {
+		case 0x11:case 0x13:case 0x17:case 0x29:case 0x2b:case 0x7f:
+		case 0xae:case 0xc3:case 0xd6:case 0xe7:
+			return true;
+		case 0x7e:		// F3: MOVQ to a register
+			return prefix!=MP_F3 || !CPU_HasSSE2();
+		default:
+			return false;
+	}
+}
+
+/* MMX, 3DNow! and SSE instructions, 0F op: a call of CPU_MediaInsn, which has the checks (CPU type, CR0, CR4,
+ * segment limit, alignment) and raises the exceptions. False if they are left to the normal core. */
+static bool dyn_media(uint8_t op) {
+	if (CPU_ArchitectureType<CPU_ARCHTYPE_PMMXSLOW) return false;
+	// two prefixes that select an instruction: only the normal core knows which one was the last
+	const bool prefix66=(decode.big_op!=cpu.code.big);
+	if (prefix66 && decode.rep!=REP_NONE) return false;
+	const unsigned int prefix=prefix66 ? MP_66 : (decode.rep==REP_NZ) ? MP_F2 : (decode.rep==REP_Z) ? MP_F3 : MP_NONE;
+
+	const uint8_t first=op;
+	unsigned int map=MEDIA_MAP_0F;
+	if (op==0x38 || op==0x3a) {
+		if (!CPU_HasSSE4()) return false;
+		map=(op==0x38) ? MEDIA_MAP_0F38 : MEDIA_MAP_0F3A;
+		op=decode_fetchb();
+	}
+	const bool no_modrm=(first==0x77 || first==0x0e);	// EMMS, FEMMS
+	uint8_t modrm=0,imm=0,seg=0;
+	bool memory=false;
+	if (!no_modrm) {
+		dyn_get_modrm();
+		modrm=(uint8_t)((decode.modrm.mod<<6)|(decode.modrm.reg<<3)|decode.modrm.rm);
+		memory=(decode.modrm.mod<3);
+		// FXSAVE, FXRSTOR and what came later: rare, and they use the whole FPU state
+		if (first==0xae && (decode.modrm.reg<2 || decode.modrm.reg==4)) return false;
+		if (memory) {
+			dyn_fill_ea(FC_ADDR);
+			seg=decode.ea_seg;
+			decode.ea_seg=DRC_EA_SEG_NONE;
+		}
+		if ((first>=0x70 && first<=0x73) || first==0xc2 || (first>=0xc4 && first<=0xc6) || first==0x0f || first==0x3a) imm=decode_fetchb();
+	}
+
+#ifdef DRC_DH_FPU
+	if (drc_dh.active) {
+		// the MMX registers are in the host FPU
+		if (first==0x2a || first==0x2c || first==0x2d) {
+			if (prefix==MP_NONE || prefix==MP_66) gen_call_function_raw(dh_fpu_flush);
+		}
+		else if (first==0x0f || first==0x0e || first==0x38 || first==0x3a || (first>=0x60 && first!=0xc2 && first!=0xc6)) {
+			if (prefix==MP_NONE || first==0xd6) gen_call_function_raw(dh_fpu_flush);
+			else gen_call_function_raw(dh_fpu_flush_no_sse2);
+		}
+	}
+#endif
+	// COMISS, UCOMISS, POPCNT, PTEST and PCMPxSTRx fill the flags and change some or all of them
+	if (first==0x2e || first==0x2f || first==0xb8 || (first==0x38 && op==0x17) ||
+		(first==0x3a && op>=0x60 && op<=0x63)) AcquireFlags(FMASK_TEST);
+
+	const uint32_t insn=MediaInsn(op,modrm,imm,map,prefix,decode.big_op,seg);
+	if (memory) {
+		if (dyn_media_is_store(op,map,prefix)) gen_call_function_IRA(dyn_pf(dynrec_media_store),insn,FC_ADDR,(DRC_PTR_SIZE_IM)decode.block);
+		else gen_call_function_IR(dyn_pf(CPU_MediaInsn),insn,FC_ADDR);
+		dyn_check_pagefault();
+	}
+	else gen_call_function_II(CPU_MediaInsn,insn,0);
+	dyn_check_exception(FC_RETOP);
+	return true;
+}
+#endif
+
 #include "lock.h"
 static INLINE uint8_t LockPrefixRead(PhysPt address) {
 	return mem_readb(address);
@@ -385,7 +480,39 @@ restart_prefix:
 					dyn_larlsl(false);
 					break; */
 
-				// hinting NOPs
+#if C_FPU
+				// MMX, 3DNow! and SSE. Not MASKMOVQ (F7), which writes to EDI
+				case 0x0e:case 0x0f:
+				case 0x10:case 0x11:case 0x12:case 0x13:case 0x14:case 0x15:case 0x16:case 0x17:
+				case 0x28:case 0x29:case 0x2a:case 0x2b:case 0x2c:case 0x2d:case 0x2e:case 0x2f:
+				case 0x38:case 0x3a:
+				case 0x50:case 0x51:case 0x52:case 0x53:case 0x54:case 0x55:case 0x56:case 0x57:
+				case 0x58:case 0x59:case 0x5a:case 0x5b:case 0x5c:case 0x5d:case 0x5e:case 0x5f:
+				case 0x60:case 0x61:case 0x62:case 0x63:case 0x64:case 0x65:case 0x66:case 0x67:
+				case 0x68:case 0x69:case 0x6a:case 0x6b:case 0x6c:case 0x6d:case 0x6e:case 0x6f:
+				case 0x70:case 0x71:case 0x72:case 0x73:case 0x74:case 0x75:case 0x76:case 0x77:
+				case 0x7c:case 0x7d:case 0x7e:case 0x7f:
+				case 0xae:case 0xb8:case 0xc2:case 0xc3:case 0xc4:case 0xc5:case 0xc6:
+				case 0xd0:case 0xd1:case 0xd2:case 0xd3:case 0xd4:case 0xd5:case 0xd6:case 0xd7:
+				case 0xd8:case 0xd9:case 0xda:case 0xdb:case 0xdc:case 0xdd:case 0xde:case 0xdf:
+				case 0xe0:case 0xe1:case 0xe2:case 0xe3:case 0xe4:case 0xe5:case 0xe6:case 0xe7:
+				case 0xe8:case 0xe9:case 0xea:case 0xeb:case 0xec:case 0xed:case 0xee:case 0xef:
+				case 0xf0:case 0xf1:case 0xf2:case 0xf3:case 0xf4:case 0xf5:case 0xf6:
+				case 0xf8:case 0xf9:case 0xfa:case 0xfb:case 0xfc:case 0xfd:case 0xfe:
+					if (!dyn_media((uint8_t)dual_code)) goto illegalopcode;
+					break;
+#endif
+
+				// PREFETCH, PREFETCHW (AMD)
+				case 0x0d:
+					if (!CPU_Has3DNow()) goto illegalopcode;
+					dyn_get_modrm();
+					if (decode.modrm.mod==3) goto illegalopcode;
+					dyn_fill_ea(FC_ADDR,false);
+					break;
+
+				// PREFETCHh and hinting NOPs
+				case 0x18:
 				case 0x19:case 0x1a:case 0x1b:case 0x1c:case 0x1d:case 0x1e:case 0x1f:
 					if (CPU_ArchitectureType<CPU_ARCHTYPE_PPROSLOW) goto illegalopcode;
 					dyn_get_modrm();	// NOP Ev: decode the operand bytes, access nothing
