@@ -562,7 +562,8 @@ Next version:
     with the same results and flags as before. 32-bit x86 builds gain
     too if they are compiled with GCC and the host CPU has SSE2. RCPPS
     and RSQRTPS are computed instead of looked up in a table, with the
-    same results.
+    same results. ADDSUBPS and ROUNDPS are done by the host too, three
+    to five times faster.
   - [AI] The dynamic core translates common MMX and SSE instructions
     (moves, logic, shuffles, integer and floating point arithmetic,
     conversions, RCPPS, RSQRTPS, HADDPS, ADDSUBPS and ROUNDPS) to NEON

@@ -757,6 +757,99 @@ H_ENTRY bool h_rcp(uint32_t *d,const uint32_t *s,unsigned lanes,bool rsq) {
 }
 inline bool h_rcp(uint64_t *,const uint64_t *,unsigned,bool) { return false; }
 
+/* ADDSUBPS, ADDSUBPD: x - y is x + (-y) but for a NaN, which is not done here */
+template <typename T> H_ENTRY bool h_addsub(T *d,const T *s,unsigned lanes) {
+	T b[4];
+
+#ifdef SSEFP_HOST_VECTOR
+	const T sign[4] = { c_sign<T>(),0,sizeof(T) == 4 ? c_sign<T>() : (T)0,0 };
+	typename VT<T>::I v,m;
+	memcpy(&v,s,16); memcpy(&m,sign,16);
+	v ^= m;
+	memcpy(b,&v,16);
+#else
+	for (unsigned k=0;k < lanes;k++) b[k] = (k & 1u) ? s[k] : s[k] ^ c_sign<T>();
+#endif
+	return h_arith((unsigned)SSEFP_ADD,d,b,lanes,0);
+}
+
+/* ROUNDPS and the like with rounding rc: |x| + 2^23 (floats) or 2^52 (doubles) has no fraction, the host rounds it to
+ * nearest. For another rounding the result is 1 less or 1 more if that went the wrong way. Larger numbers have no fraction */
+template <typename T> H_INLINE bool h_round_lane(T &res,T x,unsigned rc,bool &inx) {
+	typedef typename HT<T>::F F;
+	const F big = sizeof(T) == 4 ? (F)8388608.0 : (F)4503599627370496.0;
+	const T sign = x & c_sign<T>();
+
+	if (f_isnan(x)) return false;
+	const F a = h_val((T)(x ^ sign));
+	if (!(a < big)) { res = x; return true; }
+	F v = a + big;
+	v -= big;
+	if (v != a) inx = true;
+	if (rc == 3 || (rc == 1 && !sign) || (rc == 2 && sign)) { if (v > a) v -= (F)1; }
+	else if (rc != 0 && v < a) v += (F)1;
+	res = h_bits(v) | sign;
+	return true;
+}
+
+#ifdef SSEFP_HOST_VECTOR
+template <typename T> H_INLINE bool h_round_vector(T *res,const T *s,unsigned rc,bool &inx) {
+	typedef VT<T> X;
+	typedef typename X::V V;
+	typedef typename X::I I;
+	typedef typename std::make_signed<T>::type S;
+	typedef typename HT<T>::F F;
+	const V big = X::all(sizeof(T) == 4 ? (F)8388608.0 : (F)4503599627370496.0),one = X::all((F)1);
+	const I mask = X::all((S)(c_sign<T>() - 1u));
+	uint64_t q[2];
+	V x;
+
+	memcpy(&x,s,16);
+	I m = (I)(x == x);			/* no NaN */
+	memcpy(q,&m,16);
+	if ((q[0] & q[1]) != ~(uint64_t)0) return false;
+	const I sign = (I)x & ~mask;
+	const V a = (V)((I)x & mask);
+	const I fraction = (I)(a < big);
+	V v = a + big;
+	v -= big;
+	m = (I)(v != a) & fraction;
+	memcpy(q,&m,16);
+	if ((q[0] | q[1]) != 0) inx = true;
+	if (rc != 0) {
+		const I less = (I)(v > a) & (I)one,more = (I)(v < a) & (I)one;
+		if (rc == 3) v -= (V)less;
+		else {				/* down: the magnitude of negative numbers up, up: that of positive ones */
+			const I negative = (I)(sign != 0),up = rc == 1 ? negative : ~negative;
+			v = v - (V)(less & ~up) + (V)(more & up);
+		}
+	}
+	v = (V)((fraction & ((I)v | sign)) | (~fraction & (I)x));
+	memcpy(res,&v,16);
+	return true;
+}
+#endif
+
+template <typename T> H_ENTRY bool h_round(T *d,const T *s,unsigned lanes,unsigned imm) {
+	const unsigned rc = (imm & 4u) ? (unsigned)(fpu.mxcsr >> 13u) & 3u : imm & 3u;
+	bool inx = false;
+	T res[4];
+
+	if (!(imm & 8u) && !h_pe_masked()) return false;
+#ifdef SSEFP_HOST_VECTOR
+	if (lanes * sizeof(T) == 16u) {
+		if (!h_round_vector(res,s,rc,inx)) return false;
+	}
+	else
+#endif
+	for (unsigned k=0;k < lanes;k++) {
+		if (!h_round_lane(res[k],s[k],rc,inx)) return false;
+	}
+	if (inx && !(imm & 8u)) fpu.mxcsr |= F_PE;
+	h_store(d,res,lanes);
+	return true;
+}
+
 template <typename T> H_ENTRY bool h_to_int(uint32_t *d,const T *s,unsigned lanes,bool trunc) {
 	uint32_t res[4];
 	bool inx = false;
@@ -845,6 +938,8 @@ const bool h_cpu = false;
 template <typename T> inline bool h_comis(T,T,uint32_t *) { return false; }
 template <typename T> inline bool h_arith(unsigned,T *,const T *,unsigned,unsigned) { return false; }
 template <typename T> inline bool h_rcp(T *,const T *,unsigned,bool) { return false; }
+template <typename T> inline bool h_addsub(T *,const T *,unsigned) { return false; }
+template <typename T> inline bool h_round(T *,const T *,unsigned,unsigned) { return false; }
 template <typename T> inline bool h_to_int(uint32_t *,const T *,unsigned,bool) { return false; }
 template <typename T> inline bool h_from_int(T *,const uint32_t *,unsigned) { return false; }
 template <typename D,typename S> inline bool h_convert(D *,const S *,unsigned) { return false; }
@@ -1019,6 +1114,8 @@ template <typename T> bool horizontal(T *d,const T *s,const unsigned lanes,const
 
 /* ADDSUBPS, ADDSUBPD: subtracts in the even lanes */
 template <typename T> bool addsub(T *d,const T *s,const unsigned lanes) {
+	if (h_cpu && h_addsub(d,s,lanes)) return false;
+
 	const Mode md = mode_now();
 	unsigned pre = 0,post = 0;
 	T res[4];
@@ -1033,6 +1130,8 @@ template <typename T> bool addsub(T *d,const T *s,const unsigned lanes) {
 
 /* ROUNDPS and the like. imm: bits 0 and 1 the rounding, bit 2: the one of the MXCSR, bit 3: no PE. Denormals do not set DE */
 template <typename T> bool round_int(T *d,const T *s,const unsigned lanes,const unsigned imm) {
+	if (h_cpu && h_round(d,s,lanes,imm)) return false;
+
 	Mode md = mode_now();
 	unsigned pre = 0,post = 0;
 	T res[4];
