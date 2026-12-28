@@ -822,8 +822,9 @@ cache stubs 4%. Candidates, largest first:
       (stack allocated in the wrong context, thread started in the right one).
     - Making that disk read 400 ms slower did not cause the crash in 8 boots: the other threads do
       not run at fixed times. Not seen on a real machine or compared with one.
-  - [ ] core=kvm: VMCALL (0F 01 C1) at CPL 0 resets the guest on an AMD host instead of raising #UD.
-    Old software has no reason to use it.
+  - [x] core=kvm: VMCALL (0F 01 C1) at CPL 0 reset the guest on an AMD host instead of raising #UD. Fixed on 2026-12-27
+    with KVM_CAP_DISABLE_QUIRKS2, also MONITOR and MWAIT. Left: the host's own hypercall instruction (VMMCALL on AMD)
+    does nothing but return an error in EAX, KVM has no switch for that. Test: VMOPS.
   - [x] The x87 instruction and operand pointers (FIP, FCS, FDP, FDS, FOP), 2026-12-25: only an unmasked
     exception updated them, now every x87 instruction except the control ones does, on all cores. The
     dynamic cores store the operand address for each memory operand, the rest once per block (fpu_last
@@ -2919,8 +2920,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   dynamic_rec and KVM cores, loaded at the DOS prompt and in a session with Linux, and with Windows 98 on KVM.
 - [x] The registers of the serial ports are in the component "Serial" (serialport.cpp), except those of a PC-98, which are in
   "PC98_RS232C". What is connected (modem, nullmodem, mouse) keeps its own state and is not in the save state.
-- [ ] A state of DOSBox-X's own DOS cannot be loaded after another system was booted: its DOS would have to be started again
-  first. It is refused with a message.
+- [x] A state of DOSBox-X's own DOS could not be loaded after another system was booted. Done on 2026-12-27, see "A state of
+  DOSBox-X's own DOS loads after another system was booted" above.
 
 # HD Audio (Intel High Definition Audio) emulation
 
