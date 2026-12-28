@@ -1806,13 +1806,17 @@ table) through memory. Branch prediction is not the problem.
 - [x] HX-DOS: sound played about 5% slow and low (440 Hz tone recorded as
   416 Hz): HX's SB16.DLL plays 48000 Hz at about 45454 Hz. Fixed in aa142d3e1:
   mixer rate defaults to 44100 in HX-DOS builds (tone now 441 Hz).
-- [ ] HX-DOS: short dropouts at 44100 Hz, about one a second (9-19 gaps of
-  10-20 ms in a 13-15 s tone, against 3-4 at 48000 where the slow playback
-  kept the queue full). Not changed by 4 SDL waveOut buffers instead of 2,
-  blocksize 2048, the outer mixer at 48000, or inner cycles=1000. Suspects:
-  HX's waveOut completion thread timing, or clock drift between the nested
-  emulators (test setup: HX build run inside the Linux DOSBox-X, outer audio
-  recorded with SDL_AUDIODRIVER=disk, PC speaker tone program).
+- [ ] HX-DOS: sound inside the Linux DOSBox-X, measured again on 2026-12-28. The dropouts noted here before were mostly
+  the recording (SDL_AUDIODRIVER=disk without SDL_DISKAUDIODELAY) and the dynamic core, which is too slow for this nested
+  test (a 15 s tone takes 71 s). Use core=kvm outside and DX-CAPTURE /A /-D.
+  - [x] HX's clocks were up to 27 ms wrong, and the inner DOSBox-X lost 3% of the time (increaseticks() cuts steps of more
+    than 20 ms), so that its mixer ran dry. The cause was the PIT of the outer DOSBox-X: after a read that another thread
+    interrupted, it returned the bytes of the count in the wrong order for good. src/tools/pittest.
+  - [ ] Run src/tools/pittest/pitlatch.c on a real PC: its expected results come from the data sheet and Linux KVM.
+  - [ ] About every second run still has 20 or more jumps in the waveform a second, from the start to the end, though the
+    mixer does not run dry. The others are clean. Cause not known; perhaps SB16.DLL and the DMA use the same half of the
+    buffer.
+  - [ ] At the exit the last block of sound repeats for up to a second.
 - [ ] HX-DOS, HX side (not DOSBox-X): in a waveOut test program a busy main
   thread halved how often WOM_DONE arrived (178 of 376 buffers in 8 s), and a
   main thread in timed waits on the audio thread crashed in HDPMI (exception
