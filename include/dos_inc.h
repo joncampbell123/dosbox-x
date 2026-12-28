@@ -1015,6 +1015,8 @@ extern DOS_Block dos;
  * typed of a line already is saved with it (DOS_SaveInputCall()). DOS_RestartInputCall puts the registers there while a
  * state is saved; the program does the call again after loading. */
 bool DOS_InputCallWaits(void);
+/* true while the first shell waits for a key at its prompt */
+bool DOS_PromptWaits(void);
 /* CON waits for a key in INT 16h, called with this stack, and has read this many bytes to data */
 struct DOS_ConWait {
 	bool active, polls;

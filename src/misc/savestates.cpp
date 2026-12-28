@@ -480,12 +480,13 @@ private:
 }
 
 /* A state was loaded: the program in it goes on in the emulation loop that it needs */
-static void nested_call_loaded(void) {
+static void nested_call_loaded(const bool at_prompt) {
 	/* not at the prompt of the shell, which goes on there after the program of the state */
 	const bool same = loaded_program == (DOSBOX_ProgramRuns() ? 1 : 0);
 	if (loaded_nested == 0 && same && DOSBOX_LeaveNestedCalls()) return;
 	if (loaded_nested == (DOSBOX_InNestedCall() ? 1 : 0)) return;
 	if (loaded_nested < 0 && !DOSBOX_InNestedCall()) return;
+	if (loaded_nested == 0 && loaded_program == 1 && at_prompt) return; /* the shell reads its next command after the program */
 	LOG_MSG("Save state: %s inside a DOS or BIOS call that DOSBox-X runs. The program may not continue correctly.",
 		loaded_nested > 0 ? "the state was saved" : "loaded");
 }
@@ -779,6 +780,7 @@ bool SaveState::load(size_t slot) const { //throw (Error)
 	//	if (isEmpty(slot)) return;
 	CPU_SyncState(); /* the loaded state replaces DOSBox-X's copy, which then counts */
 	bool load_err=false,reset=false;
+	const bool at_prompt=DOS_PromptWaits();
 	after_reset.reset=after_reset.load=false;
 #ifdef C_SDL2
         SDL_PauseAudioDevice(SDL2_AudioDevice, 0);
@@ -1080,7 +1082,7 @@ done:
 	}
 
 	if (!dos_kernel_disabled) flagged_restore((char *)save.c_str());
-	if (!load_err) nested_call_loaded();
+	if (!load_err) nested_call_loaded(at_prompt);
 	if (!load_err) LOG_MSG("[%s]: Loaded. (Slot %d)", getTime().c_str(), (int)slot+1);
 	return !load_err;
 }

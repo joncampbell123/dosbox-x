@@ -92,6 +92,8 @@ def test(a, d, core, what):
             wait_for(d, 'end.now', proc)
             time.sleep(0.5)
             if proc.poll() is not None: raise IOError('the DOS prompt is gone')
+            with open(os.path.join(d, 'w' + what[1] + '.log'), errors='replace') as f:
+                if 'may not continue correctly' in f.read(): raise IOError('the log warns, but all is well')
             return 'ok'
         wait_for(d, 'wait.now', proc)
         commands(ctl, 'BREAK', 'EXEC LOADSTATE ' + sav, 'EXEC RUN')

@@ -1709,6 +1709,10 @@ bool DOS_FinishLostCall(void) {
     return true;
 }
 
+bool DOS_PromptWaits(void) {
+    return !input_call.valid && !dos_kernel_disabled && !DOSBOX_ProgramRuns() && DOSBOX_NestedCalls() == 1 && dos_con_wait.active;
+}
+
 bool DOS_InputCallWaits(void) {
     bool INT16_InStub(bool polled);
     if (!DOS_NestedCallRestarts() || input_call.query) return false;
