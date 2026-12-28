@@ -3877,6 +3877,8 @@ void POD_Load_DOS_Files( std::istream& stream )
                         mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, mediaid);
                         clist.push_back(lcv);
                     }
+                    else
+                        LOG_MSG("Error: Cannot restore drive %c: from CD image %s\n", 'A'+lcv, dinfo+9);
                 } else if (!strncmp(dinfo,"fatDrive ",9)) {
 #if !defined(OSFREE)
                     fatDrive* newDrive = NULL;
@@ -3911,11 +3913,12 @@ void POD_Load_DOS_Files( std::istream& stream )
                         DOS_EnableDriveMenu('A'+lcv);
                         mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, opts.mediaid);
                     } else if ((!opts.mounttype || opts.mounttype==3) && *(dinfo+9))
-                        LOG_MSG("Error: Cannot restore drive from image file %s\n", dinfo+9);
+                        LOG_MSG("Error: Cannot restore drive %c: from image file %s\n", 'A'+lcv, dinfo+9);
 #endif
                 }
             }
 			if( Drives[lcv] ) Drives[lcv]->LoadState(stream);
+			else DOS_Drive::SkipState(stream); /* its image is gone */
 		}
 
 		//Alien Carnage - game creates and unlinks temp files
@@ -4025,6 +4028,8 @@ void POD_Load_DOS_Files( std::istream& stream )
                     mem_writeb(Real2Phys(dos.tables.mediaid) + lcv*dos.tables.dpb_size, mediaid);
                     clist.push_back(lcv);
                 }
+                else
+                    LOG_MSG("Error: Cannot restore drive %c: from CD image %s\n", 'A'+lcv, dinfo+9);
             }
         }
     }

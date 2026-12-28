@@ -32,3 +32,12 @@ of the runs fail.
 DOSBox-X. The guest must not see the time that this takes, which core=kvm has to take care of, since its counter is that of
 the host. Up to 250 ms are allowed for the stop in the debugger. The output goes to COM1, so this tests open COM ports too.
 Needs nasm, takes about 25 seconds.
+
+# A drive whose image file is gone
+
+    drivegone.py [--dosbox PATH] [--core CORE ...]
+
+Loads a state in a new DOSBox-X after the image file of drive D: (a CD-ROM or a floppy disk) was removed. `drivegone.asm`
+reads a file of drive E:, which comes after D: in the state, through an open handle and by a name in the current directory.
+It has to go on, and the log has to say that D: is missing. Before 2026-12-28 DOSBox-X crashed. Needs a DOSBox-X with the
+debugger, nasm, genisoimage and mtools, takes about 40 seconds.

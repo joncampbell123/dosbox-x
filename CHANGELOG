@@ -22,6 +22,10 @@ Next version:
     with core=kvm without patcher9x: with "cycles=fixed 30000" until the
     desktop is there. With cycles=max it stops with "Windows protection
     error".
+  - [AI] Save states: loading a state crashed DOSBox-X if the image file
+    of a CD-ROM or floppy drive that was mounted when it was saved is
+    gone or has another name. Now only this drive is missing after
+    loading, with a message in the log.
   - [AI] Save states: loading a state of a booted system such as Linux
     or Windows 98 at the DOS prompt of a new DOSBox-X ended it with a
     triple fault, because its DOS wrote to memory through the page

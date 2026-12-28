@@ -647,6 +647,14 @@ void DOS_Drive::LoadState( std::istream& stream )
 	READ_POD( &info, info );
 }
 
+/* what SaveState() wrote for a drive that is not there any more, so that the stream continues with what follows */
+void DOS_Drive::SkipState( std::istream& stream )
+{
+	/* not ignore(), which the stream of a save state does not have */
+	char skipped[sizeof(nocachedir) + sizeof(readonly) + sizeof(curdir) + sizeof(info)];
+	READ_POD( &skipped, skipped );
+}
+
 void DriveManager::SaveState( std::ostream& stream )
 {
 	// - pure data
