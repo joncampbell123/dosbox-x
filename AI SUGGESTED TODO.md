@@ -4794,6 +4794,17 @@ Not covered: new features, the KVM core, and fixes that need code that only `mai
   cycles. A port write then gives the guest cycles instead of taking them, and games run too fast.
 - How: calculate the four products in 64 bits.
 
+**-time-limit: starts over at each restart of the guest** (51d5f2eb1, `TIMER_AddTick()`
+in `src/hardware/pic.cpp`).
+- Why: the limit is compared with `PIC_Ticks`, which a reset of the guest sets to 0. A guest that
+  crashes and restarts again and again is never stopped, which automatic tests rely on. Loading a
+  save state sets `PIC_Ticks` to the value of the state, so the limit comes too early or too late.
+- How: count the calls of `TIMER_AddTick()` in a variable of its own, which nothing else changes, and
+  compare that. The limit stays in emulated time; say so in the help text of the option
+  (`src/gui/sdlmain.cpp`).
+- Test: `-time-limit 10` with a program that jumps to FFFF:0000 every three seconds. On `main-ai`:
+  `src/tools/timelimit`. Only the code of master was compared, it was not tried there.
+
 **PCI BIOS: wrong return values** (03fb9e723, `INT1A_Handler()` in `src/ints/bios.cpp`,
 AH=B1h).
 - Why: a function that is not supported sets the carry flag, but leaves AH at B1h, which is not a
