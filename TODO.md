@@ -2896,7 +2896,10 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [x] More than 3840 MB of RAM: HD Audio, SATA, USB and RTL8139 have their registers at F0000000h to F012xxxxh, where there
   was RAM then (up to F8000000h). 64-bit Vista stopped with C000021A, Windows 11 restarted again and again. They move to
   FE8xxxxxh and up in that case (MEM_DeviceBaseOutsideRAM()). RAM above 4 GB needs `memory file`.
-- [ ] SMBIOS: no structures for the slots and the devices on the board. The structure for the CPU has no clock speed.
+- [x] SMBIOS (2026-12-29): clock speed of the CPU (DSP0134 does not allow an unknown one), mainboard and the devices on it.
+  The speed is the usual one of the CPU type, not the cycles. No slots: the devices are all listed as part of the board,
+  so none are needed. The K6 and K6-2 had the family codes of the K5 and K6. Checked with dmidecode (12 CPU types, PCI and
+  ISA devices, after a restart), Linux 6.18 and Windows 10 (wmic). Windows measures the speed of the CPU itself.
 
 # RTL8139 network card
 
