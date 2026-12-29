@@ -81,7 +81,10 @@ class C86Ctl {
                 continue;
             auto *info = static_cast<IGimic2 *>(ptr);
             ChipType type = Unknown;
-            const int result = info->getModuleType(&type);
+            int result = info->getModuleType(&type);
+            // OPN3L has a fixed clock. Override C86CTL's saved PLL setting on OPNA.
+            if (result == 0 && type == Opna)
+                result = info->setPLLClock(7987200);
             info->Release();
             if (result != 0 || (type != Opna && type != Opn3l))
                 continue;

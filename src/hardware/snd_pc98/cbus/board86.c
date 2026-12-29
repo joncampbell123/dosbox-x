@@ -28,8 +28,12 @@ static void IOOUTCALL opna_o18a(UINT port, REG8 dat) {
 		return;
 	}
 	S98_put(NORMAL2608, addr, dat);
-    if (board86_reg_write && (opn.extend || addr < 0x10 || addr >= 0x20))
-        board86_reg_write(addr, dat);
+    if (board86_reg_write) {
+        const int rhythm_reg = addr >= 0x10 && addr < 0x20;
+        const int upper_key = addr == 0x28 && (dat & 4);
+        if (opn.extend || (!rhythm_reg && !upper_key))
+            board86_reg_write(addr, dat);
+    }
 	if (addr < 0x10) {
 		if (addr != 0x0e) {
 			psggen_setreg(&psg1, addr, dat);
@@ -152,11 +156,15 @@ static REG8 IOINPCALL opna_i18e(UINT port) {
 
 static void extendchannel(REG8 enable) {
 
-    if (board86_reg_write && opn.extend && !enable) {
-        // Damp rhythm and release FM channels 4-6 when disabling the extension.
-        board86_reg_write(0x10, 0xbf);
-        for (UINT ch = 4; ch <= 6; ++ch)
-            board86_reg_write(0x28, ch);
+    if (board86_reg_write && opn.extend != enable) {
+        if (!enable)
+            board86_reg_write(0x10, 0xbf);
+        // Key codes 4-6 map to indices 3-5. The emulator retains each slot mask.
+        for (UINT ch = 4; ch <= 6; ++ch) {
+            const REG8 mask = enable ? (opngen.keyreg[ch - 1] & 0xf0) : 0;
+            if (!enable || mask)
+                board86_reg_write(0x28, mask | ch);
+        }
     }
 	opn.extend = enable;
 	if (enable) {
