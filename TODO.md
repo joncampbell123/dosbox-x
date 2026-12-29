@@ -2830,8 +2830,9 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     bytes) of the guest, and 62% of that hardly ever runs (3 memory accesses per block, each with all of it):
     - [x] One check and one exit for page faults and other exceptions of a memory access (dyn_check_mem_exception_al):
       about 990 bytes, desktop after 6:55 instead of 7:26 minutes, started together.
-    - [ ] One slow path for the limit check and the access (now 117 + 151 bytes per block, and exits of 94 + 103 bytes):
-      estimated 150 to 200 bytes less.
+    - [x] One slow path for the limit check and the access (dyn_access_*): 761 bytes, desktop after 5:44 instead of 6:54
+      minutes, started together. Doom 957 -> 740 bytes. Video memory has no TLB pointer and always takes this path:
+      without the quick compare at the start of dyn_access_limit_faults Doom was 2% slower.
     - [ ] dyn_codepage_write_inline (94 bytes per block) as shared routines: estimated 80 bytes less.
   - [x] cycles=max is much slower than cycles=fixed 400000 here: desktop after 15:13 and 15:07 minutes instead of 8:09
     (256 MB cache). Left as it is (2026-12-28). While Windows starts it mostly runs new code, and then about 70000
