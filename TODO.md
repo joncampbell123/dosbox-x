@@ -2917,7 +2917,13 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   and pciidex.sys from driver.cab, set the Start value of pci, pciide and intelide to 0, and add *PNP0A03, PCI#CC_0601,
   PCI#CC_0101, PCI#VEN_8086&DEV_7110/7111 and Primary/Secondary_IDE_Channel to CriticalDeviceDatabase. Otherwise 7Bh.
 - [x] Windows 10 22H2 (32-bit): see "Windows 10 Setup".
-- [ ] Not tested: Windows 98 and XP, pcap and slirp.
+- [x] Windows ME (its own driver, dynamic_x86, 2026-12-28): found by itself, two restarts. Two machines connected with
+  ETHNET, two runs: 20 MB in each direction over TCP without a wrong byte, 40 of 40 pings with 20000 bytes, no errors in
+  netstat, 700 to 750 KB/s. A log of the frames shows no repeated ones and 2.3 ms from one machine to the other; 60% of
+  the time are pauses of about 170 ms after the last frame of each third 64 KB block, where Windows holds back its
+  acknowledgement (delayed ACK). On core=kvm one of the two stopped with 0E in KERNEL32 during the setup, as Windows 9x
+  without patcher9x does there (KVM-TODO.md); not examined.
+- [ ] Not tested: Windows XP (no installed copy at hand), pcap and slirp. Windows 98 SE brings no driver for it.
 - [x] Linux (core=kvm, cputype=opteron, cycles=max) measured its TSC much too fast at the start ("Fast TSC calibration
   using PIT", 18 to 22 GHz on a host with 4 GHz, in 10 of 12 starts on an idle host). See "RDTSC" in KVM-TODO.md.
 - Not emulated: early interrupts, wake-up, boot ROM, flow control, C+ mode (that is the RTL8139C+, revision 20h).
