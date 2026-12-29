@@ -3010,11 +3010,16 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     reads, in the same (normal) and in another process (dynamic_x86, kvm). The other types without a change.
   - Linux 6.18 (i386) on normal, dynamic_x86 and kvm: disk and CD-ROM on both controllers at once, next to EHCI, OHCI
     and another xHCI controller; disk reads with 70 to 250 MB/s.
-  - Windows: not tested. There was no Windows 8 or later at hand, and no NEC driver for Windows XP to 7.
+  - Windows 10 (22H2, 32-bit) on kvm, 2026-12-28, with its own drivers: disk, CD-ROM and tablet. 100 MB read, written
+    and compared on the disk, 100 MB compared on the CD-ROM, file system clean, switches off. Disk 8 and 6.5 MB/s, with
+    `hard disk instant mode=true` in [usb1] about 140 and 115 MB/s. In the same way the disk on EHCI (about 17 MB/s) and
+    the CD-ROM on OHCI (1.1 MB/s).
+  - Windows XP to 7: not tested, NEC's driver was not at hand.
 - [ ] USB, left:
   - USB tablet: the graphical part of Windows XP Setup is not tested (the license page comes before it).
-  - xHCI: Windows 8 and later, NEC's driver with Windows XP to 7, and suspend in a guest.
-  - EHCI: installed Windows systems (only their Setup was used), Windows 2000 SP4, and unplugging in Windows or Linux.
+  - xHCI: NEC's driver with Windows XP to 7, and suspend and unplugging in Windows.
+  - EHCI: installed Windows systems other than 10 and 64-bit Vista, Windows 2000 SP4, and unplugging in Windows or
+    Linux.
   - Windows 2000: not tested. The installation at hand (without ACPI) sees no PCI bus, and stops with 7Bh when
     `pci isa bridge=piix4` is added, with and without USB.
   - DOS drivers, and starting Windows Setup from a USB drive: not tested. INT 13h and MSCDEX are DOSBox-X's own.
