@@ -835,6 +835,13 @@ bool CMscdex::ReadSectorsMSF(uint8_t subUnit, bool raw, uint32_t start, uint16_t
 bool CMscdex::ReadProgramSectors(uint8_t subUnit, bool raw, uint32_t sector, uint16_t num, PhysPt data) {
 	if (subUnit>=numDrives) return false;
 	const bool image = cdrom[subUnit]->class_id == CDROM_Interface::INTERFACE_TYPE::ID_IMAGE;
+	if (image && !raw && num != 0) { // a drive refuses a READ(10) that goes past the end of the disc as a whole, not a READ CD
+		int first, last;
+		TMSF leadOut;
+		if (cdrom[subUnit]->GetAudioTracks(first,last,leadOut) &&
+			(uint64_t)sector + num + 150u > ((uint64_t)leadOut.min * 60u + leadOut.sec) * 75u + leadOut.fr)
+			return dinfo[subUnit].lastResult = false;
+	}
 	for (uint16_t i=0; image && i < num; i++) {
 		const bool audio = !raw && cdrom[subUnit]->GetSectorMode(sector+i) == 0;
 		if (audio || cdrom[subUnit]->SectorHasBadEDC(sector+i)) {

@@ -28,6 +28,14 @@ expected = """1508 good: ok, 10 EE EE EE
 80 data and audio: status 800B, count 4, 20 20 EE EE
 80 raw audio: status 0100, count 1, 30 EE EE EE
 80 raw data and audio: status 0100, count 4, 20 20 30 30
+1508 last: ok, 40 40 EE EE
+1508 past the end: error 15, EE EE EE EE
+1508 long, past the end: error 15, EE EE EE EE
+80 last: status 0100, count 2, 40 40 EE EE
+80 past the end: status 800B, count 4, EE EE EE EE
+80 long, past the end: status 800B, count 27, EE EE EE EE
+80 raw last: status 0100, count 2, 40 40 EE EE
+80 raw past the end: status 800B, count 4, 40 40 EE EE
 DONE
 """
 
@@ -54,11 +62,17 @@ def make_cd(work):
             sector = head + data[lba * 2048:lba * 2048 + 2048]
             f.write(head + b'\x55' * 2336 if lba == first + 2 else sector + edc(sector).to_bytes(4, 'little') + bytes(284))
         f.write(b'\x30' * 2352 * 300)
-    audio = len(data) // 2048
+        audio = len(data) // 2048
+        end = audio + 300 + 30
+        for lba in range(end - 30, end):
+            m = lba + 150
+            sector = b'\0' + b'\xff' * 10 + b'\0' + bytes([bcd(m // 4500), bcd(m // 75 % 60), bcd(m % 75), 1]) + b'\x40' * 2048
+            f.write(sector + edc(sector).to_bytes(4, 'little') + bytes(284))
     with open(os.path.join(work, 'cd.cue'), 'w') as f:
-        f.write('FILE "cd.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n'
-                '    INDEX 01 %02d:%02d:%02d\n' % (audio // 4500, audio // 75 % 60, audio % 75))
-    return first, audio
+        msf = lambda n: '%02d:%02d:%02d' % (n // 4500, n // 75 % 60, n % 75)
+        f.write('FILE "cd.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 %s\n'
+                '  TRACK 03 MODE1/2352\n    INDEX 01 %s\n' % (msf(audio), msf(audio + 300)))
+    return first, audio, end
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -71,11 +85,11 @@ def main():
         env = dict(os.environ, WATCOM=watcom, INCLUDE=os.path.join(watcom, 'h'),
                    PATH=os.pathsep.join([os.path.join(watcom, 'binl64'), os.path.join(watcom, 'binl'), os.environ['PATH']]))
         subprocess.run(['wcl', '-bt=dos', '-ml', '-q', os.path.join(here, 'cdbad.c')], cwd=work, env=env, check=True)
-        first, audio = make_cd(work)
+        first, audio, end = make_cd(work)
         conf = os.path.join(work, 'dosbox.conf')
         with open(conf, 'w') as f:
             f.write('[dosbox]\nmemsize=16\n[midi]\nmpu401=none\nmididevice=none\n[autoexec]\nimgmount d "%s" -t cdrom -ide 2m\n'
-                    'mount c "%s"\nc:\ncdbad %d %d > out.txt\nexit\n' % (os.path.join(work, 'cd.cue'), work, first, audio))
+                    'mount c "%s"\nc:\ncdbad %d %d %d > out.txt\nexit\n' % (os.path.join(work, 'cd.cue'), work, first, audio, end))
         env = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy')
         with open(os.path.join(work, 'log'), 'w') as log:
             subprocess.run([os.path.abspath(a.dosbox), '-conf', conf, '-nopromptquit', '-nopromptfolder', '-fastlaunch',

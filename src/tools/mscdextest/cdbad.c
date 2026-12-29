@@ -1,13 +1,14 @@
-/* CDBAD: reads a bad CD-ROM sector through MSCDEX, for cdbad.py. CDBAD <first sector> <audio>: from the first on the CD has 8
- * sectors, each filled with 10h + its number; the third one is bad. The last 2 sectors of the data track, in front of the
- * first of the audio track, are filled with 20h, the audio with 30h. wcl -bt=dos -ml cdbad.c */
+/* CDBAD: reads a bad CD-ROM sector through MSCDEX, for cdbad.py. CDBAD <first sector> <audio> <end>: from the first
+ * on the CD has 8 sectors, each filled with 10h + its number; the third one is bad. The last 2 sectors of the data track, in
+ * front of the first of the audio track, are filled with 20h, the audio with 30h, the data track at the end of the CD with
+ * 40h. wcl -bt=dos -ml cdbad.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dos.h>
 #include <i86.h>
 
-static unsigned char buf[4 * 2352];
+static unsigned char buf[27U * 2352];
 #pragma pack(push,1)
 static struct {
 	unsigned char length, unit, command;
@@ -74,6 +75,7 @@ int main(int argc,char **argv) {
 	union REGS r;
 	unsigned long first = argc > 1 ? strtoul(argv[1],0,10) : 0;
 	unsigned long audio = argc > 2 ? strtoul(argv[2],0,10) : 0;
+	unsigned long end = argc > 3 ? strtoul(argv[3],0,10) : 0;
 
 	r.w.ax = 0x1500;
 	r.w.bx = 0;
@@ -103,6 +105,14 @@ int main(int argc,char **argv) {
 	request("data and audio",0x80,audio - 2,4,0);
 	request("raw audio",0x80,audio,1,1);
 	request("raw data and audio",0x80,audio - 2,4,1);
+	absolute("last",end - 2,2);
+	absolute("past the end",end - 2,4);
+	absolute("long, past the end",end - 20,27);
+	request("last",0x80,end - 2,2,0);
+	request("past the end",0x80,end - 2,4,0);
+	request("long, past the end",0x80,end - 20,27,0);
+	request("raw last",0x80,end - 2,2,1);
+	request("raw past the end",0x80,end - 2,4,1);
 	printf("DONE\n");
 	return 0;
 }

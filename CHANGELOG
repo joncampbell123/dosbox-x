@@ -157,6 +157,9 @@ Next version:
   - [AI] CUE sheets: the files that a sheet names are looked for in the
     folder of the sheet first, then in the working directory. Another
     disc's file with the same name could be mounted without a message.
+  - [AI] MSCDEX: a read of data that goes past the end of the disc fails
+    as a whole, as with Microsoft's MSCDEX. The sectors in front of the
+    end were transferred before the error.
   - [AI] MSCDEX: raw reads (2352 bytes a sector) of ISO files and other
     images that have only the user data of a sector work. The rest of
     the sector is made up, as the emulated ATAPI drive does.
