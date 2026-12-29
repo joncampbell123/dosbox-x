@@ -1942,7 +1942,8 @@ the PM1 registers, and the PM timer returned more than 24 bits.
 
 The setting decides which version of the specification is emulated, so
 everything the guest can see has to follow it (ACPI_version, 100h = 1.0,
-10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c, 300h to 30Bh = 3.0 to 3.0b). 1.0 and 1.0b differ only in the log so
+10Bh = 1.0b, 200h to 20Ch = 2.0 to 2.0c, 300h to 30Bh = 3.0 to 3.0b,
+400h and 40Ah = 4.0 and 4.0a). 1.0 and 1.0b differ only in the log so
 far, and so do 2.0 to 2.0c.
 
 Reference: `apis/acpi` in the decomp-doc repository, compiled from every
@@ -1964,8 +1965,15 @@ table, field, flag, object and AML opcode.
   and 3.0b on KVM, 3.0a on dynamic_x86) without ACPI errors, powers off; Windows 10
   (3.0b, HPET, KVM) starts, and powers off; Windows 7 Setup (3.0b, KVM) up to its first page.
   Not tested: Windows XP with an APIC.
-- [ ] 4.0 and later. Until a version is done, selecting it leaves ACPI off and
-  logs a warning. 4.0 needs only MADT revision 3 and FACS version 2 in the tables.
+- [x] 4.0 and 4.0a (2026-12-29): MADT revision 3 and FACS version 2, the FACP is the one
+  of 3.0b. The flag 64BIT_WAKE_SUPPORTED_F is clear: there is no sleep state that wakes
+  through the waking vector. The new tables and objects (hardware errors, power meters,
+  fans, batteries, wake alarm) are optional and for things that are not emulated.
+  Windows 98 to XP see the new version of the FACS, nothing else is new for them
+  without an APIC; not tested with 4.0. Tested as 3.0 above: ACPITEST, Linux (4.0 on
+  KVM, 4.0a on dynamic_x86), Windows 10 and the first page of Windows 7 Setup (4.0a).
+- [ ] 5.0 and later. Until a version is done, selecting it leaves ACPI off and
+  logs a warning. 5.0 has a longer FACP (268 bytes, revision 5).
 - With 2.0 there are two FACPs: the RSDT has the one of ACPI 1.0 (116 bytes), the
   XSDT the one of 2.0 (244 bytes). Keep that for later versions. The HAL of Windows
   2000 copies the FACP of the RSDT with the length in its header into a global of
