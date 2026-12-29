@@ -800,6 +800,12 @@ throttles the guest by duty cycle.
   the Voodoo registers): the KVM core runs such an instruction on the normal core (step 24).
   It does `REP OUTSW`/`OUTSD` one element per exit (it batches `REP INSW`), which is why the
   IDE data port writes are queued.
+  For other ports `KVM_RepOut()` does most of a long `REP OUTS` itself since 2026-12-29: after four exits
+  of the same instruction it takes the registers, sends the elements up to the end of the page while there
+  is emulated time, and leaves the last one to KVM. Before, each element cost about 10 us, since KVM enters
+  the guest again after each. In 1000 bytes per second, before / after / dynamic_x86: NE2000 packets 190 /
+  2850 / 3690, writes to an AHA-1520 (`REP OUTSW` of 128 bytes) 216 / 1336 / 2912. Not in long mode.
+  Test: src/tools/cputest/repouts.asm.
 - **Windows 98 image** (`~/emu/win98`): `BootGUI=0`, it boots to the DOS prompt. A test copy
   needs `WIN` in `AUTOEXEC.BAT` (step 24).
 - **Changing the CPU type at run time** calls `KVM_CoreInit()` again, which sets the CPUID

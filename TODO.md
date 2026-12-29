@@ -2900,6 +2900,8 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Windows 10 (core=kvm, opteron) has its desktop after 56 instead of 68 s, twice: its timer interrupts come from the HPET,
     and it no longer reads register C of the RTC for each (370000 reads). QueryPerformanceCounter() takes 12 to 20 us with
     the HPET or the ACPI timer, and 0.03 us with cputype=core_i7, whose time stamp counter it uses.
+- [ ] src/tools/nettest.py --core kvm fails now and then (2026-12-29): "time to send" of rtl8139test, and "packets lost in a
+  burst" of oditest and ndistest, together in about half of the runs of all five tests at once. Not examined.
 - [x] Linux on core=kvm measured its TSC too slow at the start when it printed little (`quiet`): 0.4 to 2.1 GHz on a host
   with 4 GHz (6.18 i386, all starts), and its clock was too fast then, once 4.5 times. Fixed 2026-12-29, see "TSC" in
   KVM-TODO.md: 3992 MHz in 12 of 12 starts, pentium_iii and opteron, cycles=max and fixed 100000.
