@@ -2892,7 +2892,18 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
 - [x] Windows 11 25H2 on the dynamic core (core=dynamic_x86, memsize=3000, acpi=2.0): Setup is at its first page, the
   language settings, after 200 seconds. Not tested further, and not with the interpreters, which are too slow for it.
 - [ ] core_i7 is not tested on an Intel host.
-- [ ] HPET.
+- [x] HPET (2026-12-29), option `hpet` in [dosbox], off by default (user): src/hardware/hpet.cpp, as in Intel's ICH. ACPI
+  table, device PNP0103, legacy replacement for IRQ 0 and 8, pins 20 to 23 of the I/O APIC, save states. No FSB
+  interrupts. Specification: IA-PC HPET 1.0a (Intel).
+  - Tests: src/tools/hpettest on all cores, with and without APIC. Linux 6.18 with clocksource=hpet: 10 s of the RTC are 10.00 s.
+    Windows 10: device without an error, clock right. Setup of Windows 7 and of 64-bit Vista starts. XP and 11 not tested.
+  - Windows 10 (core=kvm, opteron) has its desktop after 56 instead of 68 s, twice: its timer interrupts come from the HPET,
+    and it no longer reads register C of the RTC for each (370000 reads). QueryPerformanceCounter() takes 12 to 20 us with
+    the HPET or the ACPI timer, and 0.03 us with cputype=core_i7, whose time stamp counter it uses.
+- [ ] Linux on core=kvm measures its TSC too slow at the start when it prints little (`quiet`): 0.4 to 2.1 GHz on a host
+  with 4 GHz, in every start (6.18 i386, pentium_iii and opteron, cycles max and fixed, also before the HPET). Its clock is
+  too fast then, once 4.5 times for the whole run. dynamic_x86 is right (100.004 MHz with cycles=100000). So the
+  emulated time goes on too fast while the guest polls port 61h; see KVM_KeepUp(), which was made for the opposite.
 - [x] More than 3840 MB of RAM: HD Audio, SATA, USB and RTL8139 have their registers at F0000000h to F012xxxxh, where there
   was RAM then (up to F8000000h). 64-bit Vista stopped with C000021A, Windows 11 restarted again and again. They move to
   FE8xxxxxh and up in that case (MEM_DeviceBaseOutsideRAM()). RAM above 4 GB needs `memory file`.
