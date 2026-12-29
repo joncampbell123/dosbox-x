@@ -1,4 +1,4 @@
-; ACPI test for DOS (acpi=1.0 to 4.0a): checks the tables, the PM1 registers, the PM timer and the SCI.
+; ACPI test for DOS (acpi=1.0 to 6.0): checks the tables, the PM1 registers, the PM timer and the SCI.
 ; nasm -f bin -o ACPITEST.COM acpitest.asm
 ;   ACPITEST      run the checks, and write the tables to DSDT.AML and FACP.AML (for iasl -d)
 ;   ACPITEST W    enable ACPI, then wait up to 10 seconds for the power button
@@ -666,7 +666,7 @@ result:	push ax
 
 ; al = 0 if the tables have the layout of their ACPI version. RSD PTR revision 0 is ACPI 1.0: FACP revision 1 with
 ; 116 bytes, DSDT revision 1. Revision 2 is ACPI 2.0: a longer RSD PTR, the same FACP in the RSDT, and in the XSDT a FACP
-; revision 3 (4 with ACPI 3.0) with 244 bytes, whose 64-bit fields are the same as the 32-bit ones, a reset register,
+; revision 3 (4 with ACPI 3.0) with 244 bytes, 5 with 268 or 6 with 276, whose 64-bit fields are the same as the 32-bit ones, a reset register,
 ; DSDT revision 2, FACS version 1 (2 with ACPI 4.0).
 layout:	mov esi,[rsdp]
 	mov ebx,[facp]
@@ -738,13 +738,26 @@ layout:	mov esi,[rsdp]
 	a32 cmp [fs:esi+4],eax
 	jne .bad
 	a32 mov al,[fs:ebx+8]		; FACP
+	mov edx,244
 	cmp al,3
+	jb .bad
+	cmp al,5			; 3 and 4 have the same length
+	jb .rev
+	mov dx,268			; ACPI 5.0
 	je .rev
-	cmp al,4			; ACPI 3.0
+	mov dx,276			; ACPI 6.0
+	cmp al,6
 	jne .bad
 .rev:	a32 mov ecx,[fs:ebx+4]
-	cmp ecx,244
+	cmp ecx,edx
 	jne .bad
+.new:	cmp edx,244			; the new fields are not used
+	je .old
+	dec edx
+	a32 cmp byte [fs:ebx+edx],0
+	jne .bad
+	jmp .new
+.old:
 	mov esi,ebx
 	call sum
 	or al,al
@@ -791,13 +804,28 @@ layout:	mov esi,[rsdp]
 	a32 movzx eax,byte [fs:ebx+edx]
 	shl ax,3+8			; bits, space 1 (I/O)
 	inc ax
+	a32 cmp byte [fs:ebx+8],4	; access size, ACPI 3.0
+	jb .gnone
+	mov ecx,1
+	cmp di,220			; bytes for GPE0, dwords for the timer, words for PM1
+	je .gsize
+	mov cl,3
+	cmp di,208
+	je .gsize
+	mov cl,2
+.gsize:	shl ecx,24
+	or eax,ecx
 .gnone:	a32 cmp [fs:ebx+edi],eax
 	jne .bad
 	cmp si,gasend
 	jb .g
 	a32 test byte [fs:ebx+113],4	; RESET_REG_SUP
 	jz .bad
-	a32 cmp dword [fs:ebx+116],0801h ; I/O, 8 bits
+	mov eax,0801h			; I/O, 8 bits
+	a32 cmp byte [fs:ebx+8],4
+	jb .rst
+	or eax,1000000h			; byte access
+.rst:	a32 cmp [fs:ebx+116],eax
 	jne .bad
 	a32 cmp word [fs:ebx+120],0
 	je .bad

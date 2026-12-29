@@ -1,6 +1,6 @@
 # ACPI test for DOS
 
-`ACPITEST.COM` checks the ACPI emulation (`acpi=1.0` to `4.0a` in [dosbox]) from real mode:
+`ACPITEST.COM` checks the ACPI emulation (`acpi=1.0` to `6.0` in [dosbox]) from real mode:
 table checksums, the layout of the tables (1.0 or 2.0 and later, by the revision of the RSD PTR), the tables in the E820h memory map, ACPI_ENABLE/SCI_EN, the GPE0 block, byte, word and dword access to the PM1 registers, the PM timer
 and TMR_STS, and that the SCI comes once for each event and is released.
 

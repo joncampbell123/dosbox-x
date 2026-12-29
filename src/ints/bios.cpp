@@ -11437,12 +11437,14 @@ static unsigned char *ACPI_HPET(unsigned char *w,unsigned char *f) {
 	return hpet.finish();
 }
 
-/* Generic Address Structure (ACPI 2.0): a register block in I/O space */
-static void ACPI_WriteGASIO(unsigned char *w,const unsigned int port,const unsigned int bytes) {
+/* Generic Address Structure (ACPI 2.0): a register block in I/O space, and the size of an access to it. With a FACP of
+ * revision 5 or later Windows 10 takes an undefined size as bytes, finds that too small for the PM1 registers and stops
+ * setting up ACPI and the interrupt controllers. It hangs at its logo then. */
+static void ACPI_WriteGASIO(unsigned char *w,const unsigned int port,const unsigned int bytes,const unsigned int access_bytes) {
 	w[0] = 1; // address space: system I/O
 	w[1] = (unsigned char)(bytes * 8u); // register bit width
 	w[2] = 0; // register bit offset
-	w[3] = 0; // reserved, the access size of ACPI 3.0
+	w[3] = ACPI_version < 0x300 ? 0 : (access_bytes == 4 ? 3 : (unsigned char)access_bytes); // reserved before ACPI 3.0
 	host_writed(w+4,port);
 	host_writed(w+8,0);
 }
@@ -11875,6 +11877,9 @@ void BuildACPITable(void) {
 	/* Fixed ACPI Description Table (FACP). With ACPI 2.0 there are two: the RSDT has one as in ACPI 1.0, the XSDT has the
 	 * longer one. The HAL of Windows 2000 needs that: it copies the FACP of the RSDT, however long it is, into a buffer of
 	 * 132 bytes, over pointers that it frees when the machine wakes from standby (blue screen 1Eh). */
+	const unsigned char facp2_rev = ACPI_version >= 0x600 ? 6 : (ACPI_version >= 0x500 ? 5 : (ACPI_version >= 0x300 ? 4 : 3));
+	/* ACPI 5.0 adds the sleep registers of machines without the PM1 registers, 6.0 the name of a hypervisor. Zero: not there. */
+	const unsigned int facp2_len = facp2_rev >= 6 ? 276 : (facp2_rev >= 5 ? 268 : 244);
 	for (unsigned int pass=0;pass < (acpi2 ? 2u : 1u);pass++) {
 		const bool facp2 = pass != 0;
 		ACPISysDescTableWriter facp;
@@ -11891,7 +11896,7 @@ void BuildACPITable(void) {
 			rsdt_tw_ofs += 4;
 		}
 
-		facp.begin(w,f,facp2 ? 244 : 116).setSig("FACP").setRev(facp2 ? (ACPI_version >= 0x300 ? 4 : 3) : 1);
+		facp.begin(w,f,facp2 ? facp2_len : 116).setSig("FACP").setRev(facp2 ? facp2_rev : 1);
 		host_writed(w+36,acpiofs2phys( acpiptr2ofs( facs ) ) ); // FIRMWARE_CTRL (FACS table)
 		host_writed(w+40,acpiofs2phys( acpiptr2ofs( dsdt_base ) ) ); // DSDT
 		w[44] = 0; // dual PIC PC-AT type implementation, reserved in ACPI 2.0
@@ -11917,14 +11922,14 @@ void BuildACPITable(void) {
 			(facp2 ? (1u << 10u) : 0u)/*RESET_REG_SUP*/);
 		if (facp2) {
 			host_writew(w+109,(1u << 0u)/*LEGACY_DEVICES*/|(1u << 1u)/*8042*/|(no_msi_flag ? (1u << 3u) : 0u)/*MSI not supported*/); // IAPC_BOOT_ARCH
-			ACPI_WriteGASIO(w+116,ACPI_RESET_REG,1); // RESET_REG
+			ACPI_WriteGASIO(w+116,ACPI_RESET_REG,1,1); // RESET_REG
 			w[128] = ACPI_RESET_VALUE; // RESET_VALUE
 			host_writed(w+132,host_readd(w+36)); // X_FIRMWARE_CTRL
 			host_writed(w+140,host_readd(w+40)); // X_DSDT
-			ACPI_WriteGASIO(w+148,ACPI_PM1A_EVT_BLK,w[88]); // X_PM1a_EVT_BLK
-			ACPI_WriteGASIO(w+172,ACPI_PM1A_CNT_BLK,w[89]); // X_PM1a_CNT_BLK
-			ACPI_WriteGASIO(w+208,ACPI_PM_TMR_BLK,w[91]); // X_PM_TMR_BLK
-			ACPI_WriteGASIO(w+220,ACPI_GPE0_BLK,w[92]); // X_GPE0_BLK
+			ACPI_WriteGASIO(w+148,ACPI_PM1A_EVT_BLK,w[88],2); // X_PM1a_EVT_BLK
+			ACPI_WriteGASIO(w+172,ACPI_PM1A_CNT_BLK,w[89],2); // X_PM1a_CNT_BLK
+			ACPI_WriteGASIO(w+208,ACPI_PM_TMR_BLK,w[91],4); // X_PM_TMR_BLK
+			ACPI_WriteGASIO(w+220,ACPI_GPE0_BLK,w[92],1); // X_GPE0_BLK
 			/* the blocks that do not exist are all zero */
 		}
 		LOG(LOG_MISC,LOG_DEBUG)("ACPI: FACP at 0x%lx len 0x%lx",(unsigned long)facp_offset,(unsigned long)facp.get_tablesize());
@@ -12103,7 +12108,8 @@ private:
 					{ "1.0",  0x100 }, { "1.0b", 0x10B },
 					{ "2.0",  0x200 }, { "2.0a", 0x20A }, { "2.0b", 0x20B }, { "2.0c", 0x20C },
 					{ "3.0",  0x300 }, { "3.0a", 0x30A }, { "3.0b", 0x30B },
-					{ "4.0",  0x400 }, { "4.0a", 0x40A }
+					{ "4.0",  0x400 }, { "4.0a", 0x40A },
+					{ "5.0",  0x500 }, { "5.0a", 0x50A }, { "6.0",  0x600 }
 				};
 				for (const auto &v : versions) {
 					if (s == v.name) {
@@ -12120,7 +12126,7 @@ private:
 					}
 				}
 				if (ACPI_version == 0)
-					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not implemented yet, ACPI is off. The newest one is acpi=4.0a",s.c_str());
+					LOG(LOG_MISC,LOG_WARN)("ACPI version %s is not known, ACPI is off",s.c_str());
 			}
 		}
 

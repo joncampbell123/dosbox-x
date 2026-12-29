@@ -23,6 +23,10 @@ TESTS = [
     ('acpi=3.0b\nacpi rsd ptr location=ebda', 9, 0x820, 256, True, False),
     ('acpi=4.0', 9, 0x820, 256, False, False),
     ('acpi=4.0a' + APIC, 9, 0x820, 256, False, False),
+    ('acpi=5.0', 9, 0x820, 256, False, False),
+    ('acpi=5.0a' + APIC, 9, 0x820, 256, False, False),
+    ('acpi=6.0', 9, 0x820, 256, False, False),
+    ('acpi=6.0' + APIC, 9, 0x820, 256, False, False),
     ('acpi=2.0c' + APIC, 9, 0x820, 256, False, False),
     ('acpi=3.0b' + APIC, 9, 0x820, 256, False, False),
     ('acpi=1.0b\nacpi sci irq=10', 10, 0x820, 256, False, False),
@@ -42,6 +46,7 @@ TESTS = [
 REVISIONS = {
     '1.0': (1, 1, 0, 0), '1.0b': (1, 1, 0, 0), '2.0': (3, 1, 3, 1), '2.0c': (3, 1, 3, 1),
     '3.0': (4, 2, 3, 1), '3.0a': (4, 2, 11, 1), '3.0b': (4, 2, 11, 1), '4.0': (4, 3, 11, 2), '4.0a': (4, 3, 11, 2),
+    '5.0': (5, 3, 11, 2), '5.0a': (5, 3, 11, 2), '6.0': (6, 3, 11, 2),
 }
 
 def start(a, d, core, settings, command, control=False):

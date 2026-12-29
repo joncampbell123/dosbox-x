@@ -2219,7 +2219,7 @@ void DOSBOX_SetupConfigSections(void) {
     // STUB OPTION, NOT YET FULLY IMPLEMENTED
     Pstring = secprop->Add_string("acpi", Property::Changeable::OnlyAtStart,"off");
     Pstring->Set_values(acpisettings);
-    Pstring->Set_help("ACPI emulation, and what version of the specification to follow. Versions after 4.0a are not implemented yet and leave ACPI off.\n"
+    Pstring->Set_help("ACPI emulation, and what version of the specification to follow.\n"
             "WARNING: This option is very experimental at this time and should not be enabled unless you're willing to accept the consequences.\n"
             "         Intended for use with ACPI-aware OSes including Linux and Windows 98/ME/2000/XP. This option will also slightly reduce available\n"
             "         system memory to make room for the ACPI tables, just as real BIOSes do, and reserve an IRQ for ACPI functions.\n"
