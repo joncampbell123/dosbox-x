@@ -4908,6 +4908,21 @@ AH=B1h).
 - Test: `src/tools/pcibios` on `main-ai` calls each function in both ways and compares. No program is
   known that uses the entry point. Only the code of master was compared, it was not tried there.
 
+**A beep or a disk delay takes a whole host CPU** (eac0bf8d2, 0cae43099 and f25703cbe,
+`src/cpu/callback.cpp`, `src/ints/int10_char.cpp`, `src/dos/dev_con.h`, `src/dos/dos.cpp`).
+- Why: the beep (character 07h) and `diskio_delay()` call `CALLBACK_Idle()` until the time is up.
+  Each call runs a few instructions, so the loop goes around thousands of times in a millisecond. 40
+  beeps (13 s) took 11.7 s of host CPU time at `cycles=max` on `main-ai`, and 0.6 s after the change.
+- How: add a function that waits until a given time and halts the emulated CPU meanwhile, on the
+  first NOP of the stub that `CALLBACK_Idle()` uses. An event of the PIC at the end time moves EIP
+  past that NOP if the CPU is still halted there. An interrupt ends the halt earlier, so the caller
+  repeats it until the time is reached. Less than one cycle left counts as reached, else the loop
+  never ends. Do not add a callback for it: that would renumber the later ones, which save states
+  keep in memory. The event has to be added at the end of the table in `src/hardware/pic.cpp`.
+- Test: beeps from a DOS program have to take the same time and give the same number of timer ticks,
+  also with EMM386 (V86 mode).
+- Only the code of master was compared, it was not tried there.
+
 ### 5. Sound
 
 **Sound Blaster: sample rate after a DSP reset** (d1696efe2, issue #6839, `DSP_Reset()` in
@@ -5031,6 +5046,34 @@ READ(12) in `src/hardware/ide.cpp`).
 - Test: `src/tools/atapitest/cdtrack.py` on `main-ai`, the lines `READ sector+number`. Also copy
   files in Windows 98 from a disc with audio tracks, one of them at the very end of the data track:
   Windows reads ahead and has to cope with the error.
+
+**Raw reads fail for images without whole sectors** (4c4d3eac1, 3618ec012 and 20baab0cf,
+`src/dos/dos_mscdex.cpp`, `src/dos/cdrom_image.cpp`, `src/hardware/ide.cpp`).
+- Why: a program can ask for whole sectors of 2352 bytes, with READ LONG in raw mode through MSCDEX
+  or with READ CD from the ATAPI drive. `CDROM_Interface_Image::ReadSector()` refuses that if the
+  image has fewer bytes a sector: ISO files, CUE sheets with 2048 or 2336. A real drive can always
+  do it.
+- How:
+  - With 2048 bytes a sector, make up the rest from the data (ECMA-130, 14 and annex A): sync,
+    header with the address in BCD (minute, second, frame, with the 150 sectors in front of sector 0)
+    and the mode, EDC and ECC. Mode 2 needs the sub-header twice too: 0, 0, 8, 0.
+  - With 2336 bytes a sector, only sync and header are missing. Take all the rest from the image:
+    the sectors of Video CDs are often of form 2, with 2324 bytes of data, and come out wrong if they
+    are made up from 2048 bytes.
+  - One function for MSCDEX and the drive is enough. Audio, and images with whole sectors, need no
+    change.
+- Test: `src/tools/mscdextest/cdraw.py` and `src/tools/atapitest/cdtrack.py` on `main-ai`. The first
+  one checks the ECC with its syndromes. Microsoft's MSCDEX returned the same bytes from the emulated
+  drive of `main-ai`.
+
+**MSCDEX: reads past the end of the disc** (c0ca959fc, `src/dos/dos_mscdex.cpp`).
+- Why: a cooked read (INT 2Fh AX=1508h, READ LONG) that starts on the disc and ends behind it
+  transfers the last sectors before the error. With Microsoft's MSCDEX nothing is transferred: the
+  drive refuses the whole command.
+- How: if the image has a lead-out in front of the last sector asked for, return the error at once.
+  Only for programs' own cooked reads of images: a raw read does transfer the sectors in front of
+  the end, with Microsoft's too.
+- Test: `src/tools/mscdextest/cdbad.py` on `main-ai`, the lines with "past the end".
 
 ### 7. DOS, IPX, save states, debugger and build
 
