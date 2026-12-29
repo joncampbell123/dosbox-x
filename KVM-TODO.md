@@ -435,8 +435,12 @@ throttles the guest by duty cycle.
     without DOSBox-X seeing it, and the dynamic core's code pages have page handlers of their
     own (`MEM_SetPageHandler()`), which would be MMIO under KVM; the reset puts the old ones
     back and the slots follow.
-  - **TSC:** on the emulated core, `CPU_RDTSC()` gives the host's TSC plus KVM's offset for the
-    guest (`CPU_RDTSCHook`), so it goes on at the same rate and never goes back.
+  - **TSC:** on the emulated core, `CPU_RDTSC()` goes on from the guest's TSC in KVM at the host's
+    rate, but with the emulated time (`CPU_RDTSCHook`, `KVM_HeldTSC()`), and never goes back. Back in
+    KVM the vCPU's TSC gets that value. Until 2026-12-29 it was the host's TSC. The emulated time
+    comes in bursts there (10 ms in 1.4 ms of the host's, after the guest had fallen behind), and Linux,
+    which draws its console and then measures the TSC, got 0.4 to 2 GHz instead of 4. Test:
+    src/tools/cputest/tscvga.asm: 220 to 5594 MHz before, 3991 to 3993 now.
   - **Cycles:** with auto-adjusted cycles, KVM's (nanoseconds) and the emulated core's
     (instructions) are kept apart and swapped at each switch; the cycles left in the current
     millisecond are scaled and the auto-adjustment starts over. The emulated core starts at

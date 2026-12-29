@@ -2900,10 +2900,9 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
   - Windows 10 (core=kvm, opteron) has its desktop after 56 instead of 68 s, twice: its timer interrupts come from the HPET,
     and it no longer reads register C of the RTC for each (370000 reads). QueryPerformanceCounter() takes 12 to 20 us with
     the HPET or the ACPI timer, and 0.03 us with cputype=core_i7, whose time stamp counter it uses.
-- [ ] Linux on core=kvm measures its TSC too slow at the start when it prints little (`quiet`): 0.4 to 2.1 GHz on a host
-  with 4 GHz, in every start (6.18 i386, pentium_iii and opteron, cycles max and fixed, also before the HPET). Its clock is
-  too fast then, once 4.5 times for the whole run. dynamic_x86 is right (100.004 MHz with cycles=100000). So the
-  emulated time goes on too fast while the guest polls port 61h; see KVM_KeepUp(), which was made for the opposite.
+- [x] Linux on core=kvm measured its TSC too slow at the start when it printed little (`quiet`): 0.4 to 2.1 GHz on a host
+  with 4 GHz (6.18 i386, all starts), and its clock was too fast then, once 4.5 times. Fixed 2026-12-29, see "TSC" in
+  KVM-TODO.md: 3992 MHz in 12 of 12 starts, pentium_iii and opteron, cycles=max and fixed 100000.
 - [x] More than 3840 MB of RAM: HD Audio, SATA, USB and RTL8139 have their registers at F0000000h to F012xxxxh, where there
   was RAM then (up to F8000000h). 64-bit Vista stopped with C000021A, Windows 11 restarted again and again. They move to
   FE8xxxxxh and up in that case (MEM_DeviceBaseOutsideRAM()). RAM above 4 GB needs `memory file`.
