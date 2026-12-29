@@ -2827,9 +2827,19 @@ User request: https://github.com/joncampbell123/dosbox-x/issues/6838
     no difference. dynamic_rec still has 32 MB.
   - [ ] 256 MB is still too small for Windows 10: 95% of the blocks were pushed out, and the 16384 code pages ran out
     too. A block seems to take about 1 KB: smaller blocks would help more than a larger cache.
-  - [ ] cycles=max settles at 30000 to 200000 cycles with a busy guest, although the core does at least 360000, and leaves
-    40% of the host time unused. Probably increaseticks(): each step that takes more than 15 ms cuts the cycles down to as
-    little as a third. Not proven.
+  - [x] cycles=max is much slower than cycles=fixed 400000 here: desktop after 15:13 and 15:07 minutes instead of 8:09
+    (256 MB cache). Left as it is (2026-12-28). While Windows starts it mostly runs new code, and then about 70000
+    cycles are all the host can do; the 360000 are only for code that is already translated. The cut to a third in
+    increaseticks() never happened. The other immediate cut did, 3.6 times per second: after a step of more than 15 ms
+    (`ticksAdded > 15`) the cycles go down at once by 12% or more, and up only every 250 ms.
+    - Without any immediate cut: 10:40 minutes. But on a busy host Doom and Quake then lose 1.1 to 1.9 s in 20 s in
+      steps of more than 20 ms, instead of 0.1 to 0.3 s (cores normal, dynamic_x86, kvm; Quake on kvm about 2 s either
+      way). On an idle host no difference.
+    - Cut only if the step also took longer than the time that it emulated: games as before, but Windows 10 needs 15:45,
+      just as many cuts. Only if that happens twice in a row: 13:08, and the games lose 0.3 to 0.6 s.
+    - The rest is probably no fault: with fixed cycles the clock of the guest runs slower than real time, so Windows
+      does less of its regular work until the desktop is there (about 72 G cycles, estimated, instead of 105 G). Use
+      fixed cycles for Windows 10 on the dynamic core.
 - [ ] Not tested: 64-bit Windows 10, the other CPU cores, updates, a real network.
 - [x] Windows 11 25H2 (64-bit only) did not boot (user, 2026-12-27). Its kernel looks for CMPXCHG16B, LAHF/SAHF in 64-bit
   mode and SSE4.2 in CPUID and uses POPCNT without looking, which the Opteron does not have (triple fault after the logo).
